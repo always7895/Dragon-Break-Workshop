@@ -8,6 +8,7 @@ there. Sizes above VERIFIED_MAX are reported as UNVERIFIED.
 from __future__ import annotations
 
 import base64
+import contextlib
 import hashlib
 import os
 import re
@@ -21,9 +22,10 @@ from pathlib import Path
 
 import modops
 from modops_size import (VERIFIED_MAX, SMOKE, size_label, size_policy,
-                         tier_budget_table)
+                         tier_budget_table, cumulative_rows)
+import modops_toolpins as toolpins
 
-SCHEMA = "modops.static-audit.v2"
+SCHEMA = "modops.static-audit.v3"
 ARCHIVE_KINDS = ("nexus", "github", "https", "direct")
 FOMOD_CONFIG = "fomod/moduleconfig.xml"
 # INI keys that ask the player something on first launch or show a banner.
@@ -123,15 +125,18 @@ def winning_file(ctx, order, relative, *, include_overwrite=True):
 
 
 def find_7zip(ctx):
-    """Use an existing 7-Zip only; the audit never downloads one."""
-    specified = os.environ.get("MODOPS_7Z")
-    candidates = [Path(specified)] if specified else [
-        Path(ctx.tools) / "7zip" / "7za.exe", Path(ctx.tools) / "7zip" / "7z.exe",
+    """Use an existing pinned 7-Zip only; the audit never downloads one."""
+    specified = toolpins.env_override("7zip")
+    if specified:
+        return specified
+    candidates = [
+        Path(ctx.tools) / "7zip" / "7za.exe", Path(ctx.tools) / "7zip" / "x64" / "7za.exe",
+        Path(ctx.tools) / "7zip" / "7z.exe",
         Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "7-Zip" / "7z.exe"]
     command = shutil.which("7z") or shutil.which("7za")
     if command:
         candidates.append(Path(command))
-    return next((c for c in candidates if c.is_file()), None)
+    return next((c for c in candidates if toolpins.matches("7zip", c)), None)
 
 
 def archive_members(path, seven_zip):
@@ -554,10 +559,68 @@ def slot_audit(catalogue, ctx, size):
     with tempfile.TemporaryDirectory(prefix="modops-audit-fresh-") as empty:
         fresh_args = _args_like(ctx, mo2=empty)
         fresh = tier_budget_table(catalogue, ctx=modops.Context(fresh_args), max_size=size)
-    live = tier_budget_table(catalogue, ctx=ctx, max_size=size) \
+    # The live table decides pending replacements with requires_install: give it the rows
+    # after go's texture step, on copies, so the catalogue in memory stays unchanged.
+    live = tier_budget_table(catalogue, ctx=ctx, max_size=size,
+                             prepare=lambda rows: go_texture_variants(ctx, [dict(r) for r in rows])) \
         if (Path(ctx.mo2) / "mods").is_dir() else []
     ok = all(not r["over"] for r in fresh + live)
     return {"fresh": fresh, "installed": live, "ok": ok}
+
+
+@contextlib.contextmanager
+def _readonly_nexus_inventory():
+    """Stand-in for go's resolve_nexus(inventory_only=True) inside the texture step.
+
+    go's inventory hashes unknown archives, may ask Nexus for MD5 matches and rewrites
+    downloads/.modops-nexus-cache.json. The audit makes no calls and no writes: a higher
+    variant counts as present when its archive name exists in downloads or the download
+    cache (bytes not hashed). go would then reinstall from that archive, and dll_audit
+    judges the row from that same local archive, never from the older installed copy.
+    """
+    original = modops.resolve_nexus
+
+    def inventory(ctx, entries, **_kw):
+        folders = [Path(ctx.downloads)]
+        if getattr(ctx, "download_cache", None):
+            folders.append(Path(ctx.download_cache))
+        present = {}
+        for entry in entries:
+            archive = next((v.get("archive") for v in (entry.get("variants") or {}).values()
+                            if isinstance(v, dict) and modops._variant_fileid(v) == entry["fileid"]),
+                           None)
+            if not isinstance(archive, str) or not archive or "/" in archive or "\\" in archive:
+                continue
+            hit = next((folder / archive for folder in folders if (folder / archive).is_file()), None)
+            if hit is not None:
+                present[entry["name"]] = hit
+        return present
+
+    modops.resolve_nexus = inventory
+    try:
+        yield
+    finally:
+        modops.resolve_nexus = original
+
+
+def go_selected_rows(ctx):
+    """The selected rows as go sees them before install decisions.
+
+    go runs go_texture_tier (hardware tier, modops.py run_go) and read_catalogue then applies
+    the variants: an installed lower or evidence-free texture row keeps its copy and loses its
+    catalogue reinstall token (apply_texture_variants). In memory only; read-only here.
+    """
+    with _readonly_nexus_inventory():
+        modops.go_texture_tier(ctx, modops.read_catalogue(ctx))
+        return modops.read_catalogue(ctx)
+
+
+def go_texture_variants(ctx, rows):
+    """apply_texture_variants with go's tier decisions (go_selected_rows must run first)."""
+    if getattr(ctx, "_texture_tier", None):
+        with _readonly_nexus_inventory():
+            modops.apply_texture_variants(ctx, rows)
+    return rows
 
 
 def _args_like(ctx, **overrides):
@@ -947,7 +1010,327 @@ def prompt_audit(ctx, rows, presets, *, fomod=None):
     }
 
 
-def static_audit(ctx, *, seven_zip=None, inspect_archives=True, presets=None):
+def requirement_audit(ctx, catalogue, rows, size, *, nexus_audit=None):
+    """Requirement closure of the selected size, without network or writes.
+
+    Catalogue links: every requires/patch_for target of a selected row must itself be
+    selected (read_catalogue silently skips a row whose target is missing; here that is a
+    failure). Nexus links: the offline requirement audit over the cached metadata
+    (persist=False writes nothing) must report no blocked, unverified or auto-added row.
+    REVIEW rows are listed; go treats them as warnings too.
+    """
+    selected = {row["name"].casefold() for row in rows}
+    filtered, missing = [], []
+    for row in cumulative_rows(catalogue, size):
+        if row["name"].casefold() in selected:
+            continue
+        absent = [(field, str(target)) for field in ("requires", "patch_for")
+                  for target in row.get(field, ()) if str(target).casefold() not in selected]
+        if absent:
+            missing.extend({"mod": row["name"], "field": field, "target": target}
+                           for field, target in absent)
+        else:
+            filtered.append({"mod": row["name"],
+                             "reason": "runtime or keep_disabled filter (intentional)"})
+    if nexus_audit is None:
+        from modops_requirements import audit as nexus_audit
+    nexus = {"offline": True}
+    try:
+        _, report = nexus_audit(ctx, offline=True, persist=False)
+    except Exception as exc:  # noqa: BLE001 - an unavailable audit is a failure, not a crash
+        nexus["error"] = f"{type(exc).__name__}: {exc}"
+    else:
+        parents = report.get("parents", [])
+        nexus.update(
+            summary=report.get("summary", {}), audited_utc=report.get("audited_utc"),
+            cached=report.get("cached"),
+            blocked=sorted(p["name"] for p in parents if p.get("state") == "BLOCKED"),
+            unverified=sorted(p["name"] for p in parents
+                              if p.get("state") == "REQUIREMENTS_UNVERIFIED_THIS_RUN"),
+            auto_added=sorted(str(item.get("name")) for item in report.get("auto_added", [])),
+            # Installed rows whose Nexus metadata is missing keep their last state in go;
+            # that is no proof of closure, so the audit fails on them.
+            keep_last_good=sorted(p["name"] for p in parents if p.get("action") == "KEEP_LAST_GOOD"),
+            review=[{"mod": p["name"],
+                     "reasons": sorted({str(r.get("reason")) for r in p.get("requirements", [])
+                                        if r.get("state") == "REVIEW"})}
+                    for p in parents if p.get("state") == "REVIEW"])
+    ok = (not missing and "error" not in nexus and not nexus["blocked"]
+          and not nexus["unverified"] and not nexus["auto_added"] and not nexus["keep_last_good"])
+    return {"ok": ok, "catalogue_missing": missing, "filtered": filtered,
+            "nexus": nexus}
+
+
+def _reviewed_overlaps(rules):
+    """{(name, group): reason} from modops-rules.json exclusive_reviewed.
+
+    Format: "exclusive_reviewed": [{"name": "<catalogue row>", "group": "<exclusive group>",
+    "reason": "<owner decision>"}]. An item without a reason acknowledges nothing.
+    """
+    items = rules.get("exclusive_reviewed", []) if isinstance(rules, dict) else []
+    return {(str(item["name"]).casefold(), str(item["group"])): str(item["reason"]).strip()
+            for item in items if isinstance(item, dict) and item.get("name") and item.get("group")
+            and str(item.get("reason") or "").strip()}
+
+
+def duplicate_audit(rules, catalogue, rows, size):
+    """Two mods doing the same job, judged by the exclusive_groups rules of the add gate.
+
+    Only the selected rows count (filtered rows are never installed). Hard groups (both
+    declared sides enabled) always fail. Soft overlaps use the add gate's functional match
+    (modops_add._exclusive, REVIEW there): rows up to VERIFIED_MAX are the live-verified
+    baseline and are listed only; a row above it fails unless modops-rules.json
+    exclusive_reviewed records the owner's decision for that row and group (listed, passes).
+    """
+    import modops_add
+    chosen = list(rows)
+    hard = [{"group": group, "reason": reason, "mods": names}
+            for group, reason, names in modops_add.exclusive_conflicts(rules, chosen)]
+    policy = size_policy(catalogue)
+    from modops_size import tier_of
+    view = {"entries": chosen}
+    reviewed = _reviewed_overlaps(rules)
+    baseline, new, acknowledged = [], [], []
+    for row in chosen:
+        group, others = modops_add._exclusive(
+            view, rules, row.get("modid"), name=str(row.get("name", "")),
+            category=str(row.get("category", "")))
+        if group is None:
+            continue
+        tier = tier_of(row, policy)
+        item = {"mod": row["name"], "tier": tier, "group": group, "with": others}
+        if size == SMOKE or tier <= VERIFIED_MAX:
+            baseline.append(item)
+        elif (row["name"].casefold(), group) in reviewed:
+            acknowledged.append(dict(item, reviewed=reviewed[(row["name"].casefold(), group)]))
+        else:
+            new.append(item)
+    return {"ok": not hard and not new, "hard_conflicts": hard,
+            "overlaps_above_verified": new, "overlaps_reviewed": acknowledged,
+            "baseline_overlaps": baseline}
+
+
+def _skse_dlls(folder):
+    """(relative, path) of DLLs directly in SKSE/Plugins, and the count of other DLLs."""
+    plugins, other = [], 0
+    for path in folder.rglob("*"):
+        if path.suffix.casefold() != ".dll" or not path.is_file():
+            continue
+        parts = path.relative_to(folder).parts
+        if len(parts) == 3 and parts[0].casefold() == "skse" and parts[1].casefold() == "plugins":
+            plugins.append(path)
+        else:
+            other += 1
+    return plugins, other
+
+
+def _is_skse_member(member):
+    """An archive member that installs as SKSE/Plugins/<name>.dll (any root or variant folder)."""
+    parts = member.split("/")
+    return (len(parts) >= 3 and parts[-1].endswith(".dll")
+            and parts[-2] == "plugins" and parts[-3] == "skse")
+
+
+def _extract_dlls(archive, seven_zip, dest):
+    """Extract only *.dll members of archive below dest; False when that is impossible."""
+    if archive.suffix.casefold() == ".zip":
+        try:
+            with zipfile.ZipFile(archive) as source:
+                for index, info in enumerate(source.infolist()):
+                    name = info.filename.replace("\\", "/")
+                    if info.is_dir() or not name.casefold().endswith(".dll"):
+                        continue
+                    parts = [p for p in name.split("/") if p not in ("", ".")]
+                    if not parts or ".." in parts or ":" in name:
+                        return False
+                    target = dest.joinpath(str(index), *parts)
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    with source.open(info) as data, target.open("wb") as out:
+                        shutil.copyfileobj(data, out)
+            return True
+        except (OSError, zipfile.BadZipFile, NotImplementedError):
+            return False
+    if seven_zip is None:
+        return False
+    try:
+        result = subprocess.run([str(seven_zip), "x", "-y", "-p", "-bd", f"-o{dest}", "-ir!*.dll",
+                                 "--", str(archive)], stdin=subprocess.DEVNULL, capture_output=True,
+                                text=True, errors="replace", timeout=600, check=False,
+                                creationflags=NO_WINDOW)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return result.returncode == 0
+
+
+def _archive_providers(ctx, row, seven_zip, scratch, parser):
+    """SKSE plugin DLLs a row's local archive would install, judged without installing.
+
+    Returns (providers, other_dll_count, reason): providers is [(dll_name, path, info)];
+    reason is None when decided, else why the row stays uninspected. Variant folders
+    (an installer choice) decide only when every variant of a DLL agrees on pass/fail.
+    """
+    archive = _archive_for(ctx, row)
+    if archive is None:
+        return [], 0, "no local archive"
+    members = archive_members(archive, seven_zip)
+    if members is None:
+        return [], 0, f"archive listing unreadable: {archive.name}"
+    dll_members = [m for m in members if m.endswith(".dll")]
+    plugin_names = {m.rsplit("/", 1)[-1] for m in dll_members if _is_skse_member(m)}
+    other = len(dll_members) - sum(_is_skse_member(m) for m in dll_members)
+    if not plugin_names:
+        return [], other, None
+    dest = Path(tempfile.mkdtemp(prefix="dll-", dir=scratch))
+    if not _extract_dlls(archive, seven_zip, dest):
+        return [], other, f"archive DLLs not extractable: {archive.name}"
+    found = {}
+    for path in dest.rglob("*"):
+        relative = path.relative_to(dest).as_posix().casefold()
+        if path.is_file() and _is_skse_member(relative):
+            found.setdefault(path.name.casefold(), []).append(path)
+    if set(found) != plugin_names:
+        return [], other, f"archive DLLs not extractable: {archive.name}"
+    providers = []
+    for key in sorted(found):
+        infos = [(path, _dll_status(parser, path)) for path in sorted(found[key])]
+        passed = {info["status"] in ("HEADER_OK", "NON_PLUGIN") for _, info in infos}
+        if len(passed) > 1:
+            return [], other, (f"{found[key][0].name}: {len(infos)} variants disagree; "
+                               "the installer choice decides")
+        providers.append((found[key][0].name, *infos[0]))
+    return providers, other, None
+
+
+def _dll_status(parser, path):
+    info = parser(path)
+    status = info.get("status", "UNKNOWN")
+    if status == "UNKNOWN" and info.get("skse_exports_absent"):
+        status = "NON_PLUGIN"  # helper library without SKSE exports
+    return {"status": status, "reason": info.get("reason", status)}
+
+
+def go_mod_order(ctx, rows):
+    """Lowest-first MO2 order as go writes it.
+
+    write_profile: sort_mods (a dependent overrides its dependency) with the persistent
+    ModOps - First Run SKSE component pinned on top; run_conflicts then reapplies the
+    catalogue after/before rules (reapply_priority -> priority_order).
+    """
+    from modops_conflicts import priority_order
+    from modops_first_run import MOD_NAME as first_run
+    highest = [name for name in modops.sort_mods(rows) if name.casefold() != first_run.casefold()]
+    folder = Path(ctx.mo2) / "mods" / first_run
+    if folder.is_dir() and not folder.is_symlink():
+        highest.insert(0, first_run)
+    low_first, _ = priority_order(reversed(highest), rows)
+    return low_first
+
+
+def dll_audit(ctx, catalogue, rows, *, parser=None, seven_zip=None):
+    """1.7.104 header check of every winning SKSE plugin DLL in the selected rows.
+
+    Evidence is the installed folder of each row that go keeps as installed
+    (requires_install False; read-only because static_audit sets acquire_only), else the
+    row's local archive: an archive without SKSE/Plugins DLLs is clean, one with them has
+    only its DLLs extracted to a temporary folder and parsed. A row stays uninspected only
+    when no archive is available or it cannot be read. Rows without an install receipt are
+    inspected and listed. The winner is MO2's: overwrite, else the last provider in go's
+    order (go_mod_order); installed folders are resolved by winning_file. If go's order is
+    unavailable every provider must pass. A selected runtime_unsupported row fails.
+    """
+    from modops_stability import RUNTIME, parse_skse_version
+    parser = parser or (lambda path: parse_skse_version(path, runtime=RUNTIME))
+    try:
+        order, order_error = go_mod_order(ctx, rows), None
+    except (modops.ModopsError, ValueError) as exc:
+        order, order_error = [], f"go mod order unavailable: {exc}"
+    rank = {name.casefold(): index for index, name in enumerate(order)}
+    providers, uninspected, no_receipt, from_archive, other = {}, [], [], [], 0
+    installed = []
+    with tempfile.TemporaryDirectory(prefix="modops-audit-dll-") as scratch:
+        for row in rows:
+            name, kind = row["name"], row.get("kind")
+            folder = Path(ctx.mo2) / "mods" / name
+            if kind == "generated":
+                continue  # toolkit outputs: plugins and meshes, never SKSE DLLs
+            if kind in ARCHIVE_KINDS and (not folder.is_dir() or modops.requires_install(ctx, row)):
+                why = "not installed" if not folder.is_dir() else "go would reinstall this row"
+                found, extra, reason = _archive_providers(ctx, row, seven_zip, scratch, parser)
+                other += extra
+                if reason is not None:
+                    uninspected.append({"mod": name, "reason": f"{why}; {reason}"})
+                    continue
+                from_archive.append({"mod": name, "reason": why, "skse_dlls": len(found)})
+                for dll, path, info in found:
+                    providers.setdefault(dll.casefold(), []).append((name, path, info))
+                continue
+            if not folder.is_dir():
+                continue
+            if kind in ARCHIVE_KINDS and not (folder / ".modops-install.json").is_file():
+                no_receipt.append(name)
+            installed.append(name)
+        from modops_first_run import MOD_NAME as first_run
+        if (Path(ctx.mo2) / "mods" / first_run).is_dir():
+            installed.append(first_run)
+        for name in installed + ["<overwrite>"]:
+            folder = Path(ctx.mo2) / ("overwrite" if name == "<overwrite>" else "mods/" + name)
+            if not folder.is_dir():
+                continue
+            dlls, extra = _skse_dlls(folder)
+            other += extra
+            for path in dlls:
+                providers.setdefault(path.name.casefold(), []).append((name, path, None))
+        installed_order = [n for n in order if n in set(installed)]
+        winners, shadowed, failures = [], [], []
+        for key in sorted(providers):
+            found = providers[key]
+            if order_error is not None:
+                checked = found
+            else:
+                # winning_file resolves installed folders and overwrite exactly as MO2 does;
+                # archive rows then compete by the same go order.
+                pick = winning_file(ctx, installed_order, "SKSE/Plugins/" + found[0][1].name)
+                pool = [item for item in found if item[2] is not None]
+                if pick is not None:
+                    pool.append(next(item for item in found if item[0] == pick[0]))
+                if not pool:
+                    checked = found  # no MO2 resolution: every provider must pass
+                elif pick is not None and pick[0] == "<overwrite>":
+                    checked = [pool[-1]]
+                else:
+                    checked = [max(pool, key=lambda item: rank.get(item[0].casefold(), -1))]
+            for name, path, _ in found:
+                if all(name != pick for pick, _, _ in checked):
+                    shadowed.append({"dll": path.name, "mod": name})
+            for name, path, info in checked:
+                info = info or _dll_status(parser, path)
+                row = {"dll": path.name, "mod": name, "status": info["status"],
+                       "reason": info["reason"]}
+                winners.append(row)
+                if info["status"] not in ("HEADER_OK", "NON_PLUGIN"):
+                    failures.append(row)
+    unsupported = []
+    selected = {row["name"].casefold(): row for row in rows}
+    selected_ids = {row.get("modid") for row in rows if type(row.get("modid")) is int}
+    for item in catalogue.get("runtime_unsupported", []):
+        if not isinstance(item, dict):
+            continue
+        if (str(item.get("name", "")).casefold() in selected
+                or (type(item.get("modid")) is int and item["modid"] in selected_ids)):
+            unsupported.append({"name": item.get("name"), "modid": item.get("modid"),
+                                "reason": item.get("reason", "")})
+    return {"ok": not failures and not uninspected and not unsupported and order_error is None,
+            "runtime": ".".join(map(str, RUNTIME)), "order_error": order_error,
+            "winners_checked": len(winners), "failures": failures,
+            "uninspected": uninspected, "inspected_from_archive": from_archive,
+            "runtime_unsupported_selected": unsupported,
+            "shadowed": shadowed, "other_dlls": other, "inspected_without_receipt": no_receipt,
+            "status_counts": {s: sum(r["status"] == s for r in winners)
+                              for s in sorted({r["status"] for r in winners})}}
+
+
+def static_audit(ctx, *, seven_zip=None, inspect_archives=True, presets=None,
+                 nexus_audit=None, dll_parser=None):
     # acquire_only stops requires_install from repairing flattened SKSE folders,
     # so the budget measurement never moves files in the evidence instance.
     ctx.acquire_only = True
@@ -955,7 +1338,7 @@ def static_audit(ctx, *, seven_zip=None, inspect_archives=True, presets=None):
     policy = size_policy(catalogue)
     from modops_size import selected_size
     size = selected_size(ctx, catalogue)
-    rows = modops.read_catalogue(ctx)
+    rows = go_selected_rows(ctx)
     if presets is None:
         presets = _read_json(modops.ROOT / "config" / "mcm-presets.json") or {}
     if seven_zip is None and inspect_archives:
@@ -967,6 +1350,9 @@ def static_audit(ctx, *, seven_zip=None, inspect_archives=True, presets=None):
         "slots": slot_audit(catalogue, ctx, size),
         "masters": master_audit(ctx, rows, size, fomod=fomod),
         "first_run": prompt_audit(ctx, rows, presets, fomod=fomod),
+        "requirements": requirement_audit(ctx, catalogue, rows, size, nexus_audit=nexus_audit),
+        "duplicates": duplicate_audit(ctx.rules, catalogue, rows, size),
+        "dlls": dll_audit(ctx, catalogue, rows, parser=dll_parser, seven_zip=seven_zip),
     }
     higher = [{"size": n, "label": "UNVERIFIED"} for n in range(
         VERIFIED_MAX + policy["size_unit"], policy["size_max"] + 1, policy["size_unit"])]
@@ -1022,5 +1408,33 @@ def print_summary(report):
               + (": " + prompt.get("reason", "") if not prompt["handled"] else ""))
     for key in p["unregistered_keys"]:
         print("[audit] unregistered first-run key: " + key)
+    r, d, dll = s["requirements"], s["duplicates"], s["dlls"]
+    nexus = r["nexus"]
+    print(f"[audit] requirements: catalogue links missing {len(r['catalogue_missing'])}; "
+          + (f"nexus audit ERROR {nexus['error']}" if "error" in nexus else
+             f"nexus blocked {len(nexus['blocked'])}, unverified {len(nexus['unverified'])}, "
+             f"auto-added {len(nexus['auto_added'])}, review {len(nexus['review'])}"))
+    for row in r["catalogue_missing"]:
+        print(f"[audit] requirement missing: {row['mod']} {row['field']} -> {row['target']}")
+    for name in (nexus.get("blocked", []) + nexus.get("unverified", []) + nexus.get("auto_added", [])
+                 + nexus.get("keep_last_good", [])):
+        print("[audit] requirement not closed: " + name)
+    print(f"[audit] duplicates: hard {len(d['hard_conflicts'])}; above {report['verified_max']} "
+          f"{len(d['overlaps_above_verified'])}; reviewed {len(d['overlaps_reviewed'])}; "
+          f"baseline {len(d['baseline_overlaps'])}")
+    for row in d["hard_conflicts"]:
+        print(f"[audit] exclusive {row['group']}: " + ", ".join(row["mods"]))
+    for row in d["overlaps_above_verified"]:
+        print(f"[audit] duplicate function {row['group']}: {row['mod']} with " + ", ".join(row["with"]))
+    print(f"[audit] SKSE DLLs {dll['runtime']}: {dll['winners_checked']} winners, "
+          f"failed {len(dll['failures'])}, from archives {len(dll['inspected_from_archive'])}, "
+          f"uninspected {len(dll['uninspected'])}, "
+          f"unsupported selected {len(dll['runtime_unsupported_selected'])}")
+    for row in dll["failures"]:
+        print(f"[audit] DLL {row['status']}: {row['mod']} {row['dll']}: {row['reason']}")
+    for row in dll["uninspected"]:
+        print(f"[audit] DLL uninspected: {row['mod']}: {row['reason']}")
+    for row in dll["runtime_unsupported_selected"]:
+        print(f"[audit] runtime unsupported selected: {row['name']}")
     print(f"[audit] tiers above {report['verified_max']}: UNVERIFIED")
     print(f"[audit] result {report['result']}")

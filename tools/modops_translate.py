@@ -3774,6 +3774,25 @@ def build_cht_fill(ctx, dictionary, out_path, scan=None, japanese_source=None):
                 record_refusals[(p["name"].casefold(), formid)].append(entry["reason"])
             elif entry.get("plugin"):
                 record_refusals[(p["name"].casefold(), None)].append(entry["reason"])
+    # A fill must only master plugins that load in this profile. One fill with an absent or
+    # inactive master would make publication refuse the whole overlay, leaving the previous
+    # fill to be deactivated by the master repair on every following go. Skip just that fill;
+    # the conflict patch's fill re-asserts records for the others and is never dropped alone.
+    from modops import BASE_MASTERS
+    loaded = {p["name"].casefold() for p in sc.parsed if not _is_generated_fill(p)}
+    loaded |= {m.casefold() for m in BASE_MASTERS}
+    kept_built = []
+    for p, b in built:
+        absent = [m for m in b.get("masters", ()) if m.casefold() not in loaded]
+        # Only fills that carry records are skipped: a records-free fill (header only) is kept
+        # because test_smoke_cht_fill_winning_parent expects the winning-parent fill to stay.
+        if absent and b["records"] and not _is_conflict_patch(p):
+            reason = "fill master inactive or absent: " + ", ".join(absent)
+            skipped["records"].append({"plugin": p["name"], "mod": p["mod"], "reason": reason})
+            record_refusals[(p["name"].casefold(), None)].append(reason)
+            continue
+        kept_built.append((p, b))
+    built = kept_built
     emitted_keys = {(p["path"], key) for p, b in built for key in b["keys"]}
     for gap in refill_emitted:
         if (sc.parsed[gap["parsed"]]["path"], (gap["origin"], gap["object_id"])) in emitted_keys:

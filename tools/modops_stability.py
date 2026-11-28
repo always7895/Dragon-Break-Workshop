@@ -33,6 +33,7 @@ from modops_shared import (
     require_desktop_lease,
     terminate_tree,
 )
+import modops_toolpins as toolpins
 
 FULL_LIMIT = 254
 LIGHT_LIMIT = 4096
@@ -1765,17 +1766,14 @@ def skse_scan(ctx, *, fix=False, snapshot_fn=None, parser=None, exempt_mods=()):
 
 def ensure_loot(ctx):
     """Pinned LOOT v0.29.2 portable archive verified by its publisher SHA256."""
-    env = os.environ.get("MODOPS_LOOT_EXE")
+    env = toolpins.env_override("loot")
     if env:
-        exe = Path(env)
-        if not exe.is_file():
-            raise ValueError("MODOPS_LOOT_EXE not found")
-        return exe
+        return env
     root = ctx.tools / "loot"
     # The archive unpacks into a versioned subfolder; reuse it when present.
     found = list(root.rglob("LOOT.exe")) if root.is_dir() else []
     if len(found) == 1:
-        return found[0]
+        return toolpins.require("loot", found[0])
     if not ctx.seven_zip:
         ctx.seven_zip = _modops().ensure_7zip(ctx)
     raw = ctx.tools / "downloads" / LOOT_PIN["asset"]
@@ -1784,7 +1782,7 @@ def ensure_loot(ctx):
     matches = list(root.rglob("LOOT.exe"))
     if len(matches) != 1:
         raise ValueError("pinned LOOT archive missing unique LOOT.exe")
-    return matches[0]
+    return toolpins.require("loot", matches[0])
 
 
 def ensure_loot_data(ctx, game_path=None, local_path=None):

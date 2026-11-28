@@ -6,15 +6,16 @@ write=False. Every criterion is one row with status DONE, NOT_DONE or MISSING, t
 and the reason. A missing report is MISSING, and a MISSING row is NOT_DONE for the overall result.
 
 Reports read (profile folder unless noted):
-  modops-verify.json, modops-lod-run.json, modops-grass-auto.json, modops-loot.json,
+  modops-verify.json, modops-lod-run.json, modops-lod-gates.json, modops-grass-auto.json, modops-loot.json,
   modops-world.json (combat_qa, perf, log_gates.e4), modops-textures.json (purple_gate),
   modops-finalscan.json (E7 verify_final_winners report, written by the controller hook in go),
   the conflict patch receipt (mods/ModOps - Conflict Patch/.modops-generate.json summary) and,
   when newer than that receipt, modops-conflict-report.json (T12e),
   modops-e5.json (E5), modops-mcm-verify.json (E6a), modops-newgame-e3.json (E3),
-  modops-second-go.json (controller marker), modops-refcount.json (report only),
-  modops-deleted-records.json (F11) and the
-  PGPatcher receipt in mods/PGPatcher Output. CS is compared now through
+  modops-second-go.json (controller marker), modops-deleted-records.json (F11), the PGPatcher
+  receipt in mods/PGPatcher Output and the F2 critical reports: modops-generator-ownership.json,
+  modops-autogen.json (EasyNPC), modops-skse-scan.json, modops-refcount.json and
+  modops-masters.json. CS is compared now through
   modops_stability.tune(dry_run=True); grass is bound to the current fingerprint.
 Controller hooks: done_report(ctx, go_report=None, go_started=...) is called last in go; the
 in-memory go report is ctx._go_report. Every per-run file must be written at or after go_started.
@@ -42,6 +43,22 @@ ALLOWLIST_FILES = ("config/log-gate-allowlists.json", "config/texture-qa-allowli
 OPTIONAL_ALLOWLIST_FILES = ("config/final-english-allowlist.json",  # E7; checked when present
                             "config/quick-auto-clean.json")  # F11 vetted QuickAutoClean plugins
 BODY_STATUSES = ("CURRENT", "GENERATED")
+OWNERSHIP_REPORT = "modops-generator-ownership.json"
+AUTOGEN_REPORT = "modops-autogen.json"
+EASYNPC_OK = ("CURRENT", "DISABLED")
+# Not a blocker (only FAILED and unknown states block): the output is disabled, so the game is safe.
+# Value = the owner step shown with the warning.
+EASYNPC_WARN = {
+    "REJECTED": "the same plugin set failed before and is not retried; change the plugin set"
+                " (add, remove or update a mod) to allow a new EasyNPC run, or fix the cause named above",
+    "TOOL_MISSING": "EasyNPC is not installed, so its output stays disabled; install EasyNPC to"
+                    " generate it",
+}
+# SKSE DLL statuses that prove the winning DLL fits 1.7.104 (header or a current matching-runtime
+# log); NON_PLUGIN is a DLL the log names as no SKSE plugin at all.
+SKSE_OK = ("LOADED", "HEADER_OK", "NON_PLUGIN")
+# F2: a critical row that is not DONE stops go before the game stage and makes go exit != 0.
+CRITICAL_ROWS = ("generators", "loot", "skse_dlls", "refcount", "masters", "purple")
 
 
 
@@ -252,7 +269,7 @@ def _check_verify(run: _Run):
 def _check_lod(run: _Run):
     ctx = run.ctx
     ev = "modops-lod-run.json"
-    crit = "LOD CURRENT with the current fingerprint"
+    crit = "LOD CURRENT with the current fingerprint and the post-LOD gates PASS"
     data = _read(_profile(ctx) / ev)
     if data is None:
         return _row("lod", crit, MISSING, ev, "modops-lod-run.json missing")
@@ -265,29 +282,54 @@ def _check_lod(run: _Run):
         return _row("lod", crit, MISSING, ev, "current LOD fingerprint unavailable")
     if data.get("fingerprint") != now:
         return _row("lod", crit, NOT_DONE, ev, "LOD fingerprint differs from the current one")
-    return _row("lod", crit, DONE, ev, "CURRENT, fingerprint equal")
+    auto = _read(_profile(ctx) / "modops-lod-auto.json")
+    ev += "; modops-lod-auto.json"
+    if not isinstance(auto, dict):
+        return _row("lod", crit, MISSING if auto is None else NOT_DONE, ev,
+                    "modops-lod-auto.json (chain state) missing or unreadable")
+    if auto.get("status") != "CURRENT" or auto.get("input_fingerprint") != now:
+        return _row("lod", crit, NOT_DONE, ev,
+                    f"LOD chain state {auto.get('status')} (rolled back, rejected or for another fingerprint)")
+    try:
+        import modops_autogen
+        if (_profile(ctx) / modops_autogen.PENDING_LOD_FILE).exists():
+            return _row("lod", crit, NOT_DONE, ev, "a generated LOD chain is still pending (not verified)")
+    except Exception:  # noqa: BLE001
+        pass
+    gates = _read(_profile(ctx) / "modops-lod-gates.json")
+    ev += "; modops-lod-gates.json"
+    if not isinstance(gates, dict):
+        return _row("lod", crit, MISSING if gates is None else NOT_DONE, ev,
+                    "post-LOD gates (order, placement, budgets) not recorded")
+    if gates.get("fingerprint") != now or gates.get("status") != "PASS":
+        problems = "; ".join(str(p) for p in (gates.get("problems") or [])[:3])
+        return _row("lod", crit, NOT_DONE, ev,
+                    f"post-LOD gates {gates.get('status')} for this fingerprint: {problems}".rstrip(": "))
+    return _row("lod", crit, DONE, ev, "CURRENT, fingerprint equal, post-LOD gates PASS")
 
 
 def _check_grass(run: _Run):
+    """DONE only while the cache is ready and loaded now; a DONE receipt alone proves nothing."""
     ctx = run.ctx
-    crit = "grass cache current (fingerprint bound)"
+    crit = "grass cache ready and loaded now (live status; receipt fingerprint bound)"
     ev = "modops-grass-auto.json fingerprint; grass_precache(execute=False) status"
     state = _read(_profile(ctx) / "modops-grass-auto.json")
+    receipt = ""
     if isinstance(state, dict) and state.get("status") == "DONE":
         now = _current_grass_fingerprint(ctx)
-        if now is not None and state.get("fingerprint") == now:
-            return _row("grass", crit, DONE, ev, "DONE with the current fingerprint")
+        receipt = ("DONE receipt with the current fingerprint" if now is not None
+                   and state.get("fingerprint") == now else "DONE receipt for another fingerprint")
     status = _grass_cache_status(ctx)
     if status is None:
-        return _row("grass", crit, MISSING, ev, "grass status unavailable and no current DONE receipt")
+        return _row("grass", crit, MISSING, ev, "grass status unavailable" + (f" ({receipt})" if receipt else ""))
     try:
         import modops_autogen
         ready = modops_autogen.GRASS_READY
     except Exception:  # noqa: BLE001
         ready = ("PASS", "ALREADY_DONE", "PREGENERATED", "CACHE_CLAIMED", "VERIFIED")
     if status in ready:
-        return _row("grass", crit, DONE, ev, f"cache {status}")
-    return _row("grass", crit, NOT_DONE, ev, f"cache {status}")
+        return _row("grass", crit, DONE, ev, f"cache {status}" + (f"; {receipt}" if receipt else ""))
+    return _row("grass", crit, NOT_DONE, ev, f"cache {status}" + (f"; {receipt}" if receipt else ""))
 
 
 def _check_loot(run: _Run):
@@ -378,6 +420,126 @@ def _check_purple(run: _Run):
     if value is None:
         return _row("purple", crit, MISSING, ev, "purple_gate missing")
     return _row("purple", crit, DONE if value == "PASS" else NOT_DONE, ev, str(value))
+
+
+def _check_generators(run: _Run):
+    crit = "EasyNPC not FAILED and every generator output won by its own generator"
+    own, bad = _fresh_read(run, "generators", crit, OWNERSHIP_REPORT, anchor="pipeline")
+    if bad:
+        return bad
+    problems = own.get("problems")
+    if not isinstance(problems, list):
+        return _row("generators", crit, MISSING, OWNERSHIP_REPORT, "problems missing")
+    if problems:
+        return _row("generators", crit, NOT_DONE, OWNERSHIP_REPORT,
+                    "generator output ownership violated: " + "; ".join(map(str, problems[:3])))
+    auto, bad = _fresh_read(run, "generators", crit, AUTOGEN_REPORT, anchor="pipeline")
+    if bad:
+        return bad
+    if auto.get("error"):
+        return _row("generators", crit, NOT_DONE, AUTOGEN_REPORT, "EasyNPC FAILED: " + str(auto["error"]))
+    easynpc = auto.get("easynpc")
+    if easynpc is None:
+        if (_catalogue(run.ctx).get("easynpc_generation") or {}).get("enabled"):
+            return _row("generators", crit, MISSING, AUTOGEN_REPORT, "easynpc missing although enabled")
+        return _row("generators", crit, DONE, OWNERSHIP_REPORT, "ownership PASS; EasyNPC not enabled")
+    status = easynpc.get("status") if isinstance(easynpc, dict) else easynpc
+    why = (easynpc.get("error") or easynpc.get("reason") or easynpc.get("note")
+           if isinstance(easynpc, dict) else None)
+    if status in EASYNPC_WARN:
+        # The same inputs already failed once; the output is disabled and the game is safe. This is
+        # not a blocker: it clears by itself when the plugin set (the input fingerprint) changes.
+        row = _row("generators", crit, DONE, AUTOGEN_REPORT,
+                   f"ownership PASS; EasyNPC {status} (output disabled, not blocking)")
+        row["warning"] = (f"EasyNPC {status}" + (f": {why}" if why else "") + "; " +
+                          EASYNPC_WARN[status])
+        return row
+    if status not in EASYNPC_OK:
+        return _row("generators", crit, NOT_DONE, AUTOGEN_REPORT,
+                    f"EasyNPC {status}" + (f": {why}" if why else ""))
+    return _row("generators", crit, DONE, AUTOGEN_REPORT, f"ownership PASS; EasyNPC {status}")
+
+
+def _check_skse_dlls(run: _Run):
+    crit = "every enabled SKSE DLL loaded or its header declares the installed runtime"
+    ev = "modops-skse-scan.json"
+    data, bad = _fresh_read(run, "skse_dlls", crit, ev, anchor="pipeline")
+    if bad:
+        return bad
+    dlls = data.get("dlls")
+    if not isinstance(dlls, list):
+        return _row("skse_dlls", crit, MISSING, ev, "dlls missing")
+    if data.get("unreadable_mods"):
+        return _row("skse_dlls", crit, NOT_DONE, ev, "UNVERIFIED_UNREADABLE: " + ", ".join(
+            str(m.get("name") if isinstance(m, dict) else m) for m in data["unreadable_mods"][:5]))
+    open_rows = []
+    for row in dlls:
+        if not isinstance(row, dict):
+            open_rows.append("malformed row")
+            continue
+        # An unknown winner (unreadable higher provider) is as unverified as a bad header.
+        if not (row.get("effective") or row.get("winner") is None):
+            continue
+        status = row.get("status")
+        not_plugin = status == "UNKNOWN" and (row.get("header") or {}).get("skse_exports_absent")
+        if status not in SKSE_OK and not not_plugin:
+            open_rows.append(f"{row.get('mod')}: {row.get('dll')} {status}")
+    if open_rows:
+        return _row("skse_dlls", crit, NOT_DONE, ev, "; ".join(open_rows[:5]) +
+                    (f" (+{len(open_rows) - 5} more)" if len(open_rows) > 5 else ""))
+    return _row("skse_dlls", crit, DONE, ev, f"{len(dlls)} DLL rows, every enabled one verified")
+
+
+def _check_refcount(run: _Run):
+    from modops_refcount import FAIL_THRESHOLD
+    crit = f"placed references (spec_count) below {FAIL_THRESHOLD}, every active plugin counted"
+    ev = "modops-refcount.json"
+    data, bad = _fresh_read(run, "refcount", crit, ev, anchor="pipeline")
+    if bad:
+        return bad
+    if data.get("error"):
+        return _row("refcount", crit, NOT_DONE, ev, str(data["error"]))
+    spec = data.get("spec_count")
+    if not isinstance(spec, int) or isinstance(spec, bool):
+        return _row("refcount", crit, MISSING, ev, "spec_count missing")
+    uncounted = len(data.get("missing") or []) + len(data.get("unreadable") or [])
+    if uncounted:
+        return _row("refcount", crit, NOT_DONE, ev, f"{uncounted} active plugin(s) not counted")
+    if spec >= FAIL_THRESHOLD or data.get("status") == "FAIL":
+        return _row("refcount", crit, NOT_DONE, ev, f"spec_count {spec} >= {FAIL_THRESHOLD}")
+    return _row("refcount", crit, DONE, ev, f"spec_count {spec} < {FAIL_THRESHOLD}")
+
+
+def _check_masters(run: _Run):
+    crit = "no plugin of the load order lost to a missing master"
+    ev = "modops-masters.json"
+    data, bad = _fresh_read(run, "masters", crit, ev, anchor="pipeline")
+    if bad:
+        return bad
+    lost = data.get("missing_masters")
+    if not isinstance(lost, list):
+        return _row("masters", crit, MISSING, ev, "missing_masters missing")
+    if lost:
+        shown = "; ".join(f"{x.get('plugin')} needs {', '.join(x.get('missing') or [])}"
+                          if isinstance(x, dict) else str(x) for x in lost[:5])
+        return _row("masters", crit, NOT_DONE, ev, f"{len(lost)} plugin(s) inactive: {shown}")
+    return _row("masters", crit, DONE, ev, "every listed plugin has its masters")
+
+
+_CRITICAL_CHECKS = (_check_generators, _check_loot, _check_skse_dlls, _check_refcount,
+                    _check_masters, _check_purple)
+
+
+def critical_rows(ctx, *, go_started=None, pipeline_started=None):
+    """F2: the critical rows alone, computed exactly as done_report computes them."""
+    run = _Run(ctx, None, go_started, pipeline_started, True)
+    return [check(run) for check in _CRITICAL_CHECKS]
+
+
+def critical_open(report):
+    """Critical rows of a done report that are not DONE; any one makes go exit != 0."""
+    rows = report.get("rows") if isinstance(report, dict) else None
+    return [r for r in rows or () if r.get("id") in CRITICAL_ROWS and r.get("status") != DONE]
 
 
 def _check_english(run: _Run):
@@ -644,12 +806,6 @@ def _check_allowlists(run: _Run):
 
 def _shown(ctx, go_report):
     """Report-only facts. Never a gate."""
-    refs = _read(_profile(ctx) / "modops-refcount.json")
-    if isinstance(refs, dict):
-        refcount = {"status": refs.get("status"), "total": refs.get("total"),
-                    "spec_count": refs.get("spec_count"), "gate": "REPORT_ONLY"}
-    else:
-        refcount = {"status": MISSING, "gate": "REPORT_ONLY"}
     pagefile = go_report.get("pagefile") if isinstance(go_report, dict) else None
     if pagefile is None:
         verify = _read(_profile(ctx) / "modops-verify.json")
@@ -663,11 +819,11 @@ def _shown(ctx, go_report):
     tiers = (_catalogue(ctx).get("scale") or {}).get("tier_status")
     tier = tiers.get("1500") if isinstance(tiers, dict) else None
     tier_status = {"1500": tier if tier == "VERIFIED" else "UNVERIFIED", "gate": "REPORT_ONLY"}
-    return {"reference_count": refcount, "pagefile": pagefile, "tier_status": tier_status}
+    return {"pagefile": pagefile, "tier_status": tier_status}
 
 
 LABEL_ZH = {
-    "verify": "LOD 後的驗證啟動通過", "lod": "LOD 為最新且指紋相符", "grass": "草地快取為最新",
+    "verify": "LOD 後的驗證啟動通過", "lod": "LOD 為最新、指紋相符且 LOD 後檢查通過", "grass": "草地快取為最新",
     "loot": "LOOT 排序通過", "world": "世界檢查通過", "combat": "戰鬥檢查通過", "performance": "效能檢查通過",
     "visits": "白漫城與地城造訪無當機紀錄", "log_papyrus": "Papyrus 日誌閘門通過",
     "log_d3dx9_preload": "d3dx9_42 預載閘門通過", "log_community_shaders": "Community Shaders 日誌閘門通過",
@@ -677,6 +833,8 @@ LABEL_ZH = {
     "cs": "Community Shaders 設定比對相符", "newgame_e3": "新遊戲、存檔、讀檔與附屬檔閘門通過",
     "second_go": "立即第二次 go 不重建任何項目", "freshness": "已知本次 go 的開始時間", "allowlists": "所有例外都在附理由的白名單中",
     "deleted_records": "非官方外掛沒有勝出的已刪除導航網格",
+    "generators": "EasyNPC 未失敗且生成器輸出由其生成器勝出", "skse_dlls": "啟用的 SKSE DLL 皆符合 1.7.104",
+    "refcount": "放置參照數低於 800000", "masters": "沒有外掛因缺少主檔而停用",
 }
 STATE_ZH = {DONE: "完成", NOT_DONE: "未完成", MISSING: "缺報告"}
 
@@ -689,8 +847,10 @@ def _summary_zh(rows, overall, shown):
         if reason.startswith(STALE):
             reason = "此次 go 之前的舊報告（" + reason + "）"
         lines.append(f"[{STATE_ZH[r['status']]}] {LABEL_ZH.get(r['id'], r['id'])}：{reason or '無'}")
-    refs = shown["reference_count"]
-    lines.append(f"參考：引用數僅供報告，不作閘門（狀態 {refs.get('status')}，總數 {refs.get('total')}）")
+        if r.get("warning"):
+            lines.append("  警告（不阻擋）：" + str(r["warning"]))
+    lines.append("關鍵項目（未完成時 go 在啟動遊戲前停止並以非零結束）：" + "、".join(
+        LABEL_ZH[rid] for rid in CRITICAL_ROWS))
     pf = shown["pagefile"] or {}
     limit = pf.get("commit_limit_gb")
     lines.append("分頁檔（僅顯示，不修改）：" + str(pf.get("status"))
@@ -722,6 +882,10 @@ def done_report(ctx, go_report=None, *, go_started=None, pipeline_started=None, 
         _check_lod(run),
         _check_grass(run),
         _check_loot(run),
+        _check_generators(run),
+        _check_skse_dlls(run),
+        _check_refcount(run),
+        _check_masters(run),
         _check_world_block(run, "world", "world PASS", None),
         _check_world_block(run, "combat", "combat PASS", "combat_qa"),
         _check_world_block(run, "performance", "performance PASS", "perf"),

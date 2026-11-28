@@ -266,12 +266,46 @@ def set_aside_old_log(log_path):
         return ""
 
 
+def check_switches(tool):
+    """Raise UNSUPPORTED_SWITCH for an argument no `allowed_switches` regex fully matches."""
+    allowed = tool.get("allowed_switches")
+    if allowed is None:
+        return
+    for arg in tool.get("args", []):
+        if not any(re.fullmatch(pattern, str(arg)) for pattern in allowed):
+            raise AutogenError(f"UNSUPPORTED_SWITCH: {tool['label']}: {arg}")
+
+
+def check_final_log(hooks, tool, *, attempts=3, pause=2):
+    """After the tool exited: no `final_log["errors"]` line and every `final_log["required"]` line.
+
+    DynDOLOD and TexGen write their log when they close (Messages help page), so this read, not the
+    polling during the run, is the evidence. Returns the matched required lines."""
+    spec = tool.get("final_log")
+    if not spec:
+        return []
+    bad = re.compile(spec["errors"], re.M) if spec.get("errors") else None
+    missing = list(spec.get("required", ()))
+    for index in range(attempts):
+        text = _read_log_candidate(hooks, tool["log_path"])
+        hit = bad.search(text) if bad is not None else None
+        if hit:
+            raise AutogenError(f"LOG_ERROR: {tool['label']}: {hit.group(0).strip()[:300]}")
+        missing = [p for p in spec.get("required", ()) if not re.search(p, text, re.M)]
+        if not missing:
+            return list(spec.get("required", ()))
+        if index + 1 < attempts:
+            hooks.sleep(pause)
+    raise AutogenError(f"LOG_INCOMPLETE: {tool['label']}: missing {missing[0]}")
+
+
 def run_gui_tool(hooks, tool, *, evidence_path):
     """Run one GUI generator end to end.
 
     tool keys: label, exe, args, process, title_regex, setup_steps, start_steps,
     finish_steps, log_path, success_regex, failure_regex, timeout_seconds,
-    idle_wait_seconds. Returns the evidence dict (status SUCCESS).
+    idle_wait_seconds, optional allowed_switches and final_log (checked before launch and after
+    exit). Returns the evidence dict (status SUCCESS).
     """
     label = tool["label"]
     started = hooks.now()
@@ -280,6 +314,7 @@ def run_gui_tool(hooks, tool, *, evidence_path):
     evidence = {"tool": label, "status": "RUNNING", "args": list(tool.get("args", []))}
     proc = None
     try:
+        check_switches(tool)
         evidence["guard"] = guard(hooks, label, idle_wait_seconds=int(tool.get("idle_wait_seconds", 0)))
         if hooks.launch is None:
             raise AutogenError(f"NO_LAUNCHER: {label}")
@@ -346,6 +381,15 @@ def run_gui_tool(hooks, tool, *, evidence_path):
             hooks.terminate(proc.pid)
             _wait_process_exit(proc, min(15, exit_wait))
             raise AutogenError(f"EXIT_TIMEOUT: {label}: process did not exit after finish")
+        # `proc` is the launcher: for the MO2 `ModOrganizer.exe run` hooks it is MO2's own result, not
+        # TexGen's or DynDOLOD's exit code, and no MO2 interface exposes the tool's code [INFERENCE:
+        # MO2 source not on this machine]. The tool's log (check_final_log) carries the real gate; a
+        # direct launch still returns the tool's own exit code.
+        code = proc.poll() if proc is not None else None
+        evidence["exit_code"] = code
+        if isinstance(code, int) and code != 0:
+            raise AutogenError(f"TOOL_EXIT_CODE: {label}: {code}")
+        evidence["final_log"] = check_final_log(hooks, tool)
         evidence["status"] = "SUCCESS"
         return evidence
     except AutogenError as exc:

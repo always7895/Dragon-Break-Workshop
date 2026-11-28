@@ -19,6 +19,10 @@ import modops_gui_run as gr  # noqa: E402
 import modops_newgame as ng  # noqa: E402
 import modops_uia as uia  # noqa: E402
 
+# A finished TexGen/DynDOLOD log: the documented end lines (F5 final log gate).
+LOD_LOG_OK = ("Done\nTexGen completed successfully\nDynDOLOD plugins generated successfully\n"
+              + "".join(f"LODGen generated object LOD for {w} successfully\n" for w in ag.DEFAULT_WORLDSPACES))
+
 
 class FakeClock:
     def __init__(self):
@@ -304,7 +308,7 @@ class LodAutomationTests(FakeMO2, unittest.TestCase):
             out = Path(args[1][3:].rstrip("\\"))
             out.mkdir(parents=True, exist_ok=True)
             (out / "out.bin").write_bytes(Path(exe).name.encode())
-            logs[str(Path(exe).parent / (ag.DEFAULT_TOOLS[Path(exe).stem.lower()]["log"]))] = "Done\nTexGen completed successfully\nDynDOLOD completed successfully\n"
+            logs[str(Path(exe).parent / (ag.DEFAULT_TOOLS[Path(exe).stem.lower()]["log"]))] = LOD_LOG_OK
             return FakeProc(clock=self.clock)
 
         hooks.launch = launch

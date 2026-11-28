@@ -16,6 +16,11 @@ class RefillProvenanceSmoke(_smoke.FakeMO2, unittest.TestCase):
     weap = staticmethod(_smoke.GapSmoke.weap)
     LOSER, WINNER = "Bawbs.esp", "Adamant.esp"
 
+    def profile(self, mods_high_first, plugins):
+        """Every plugin here masters M.esm; a fill whose master is not loaded is skipped by design."""
+        self.mod("M", {"M.esm": _smoke.plugin_bytes([])})
+        _smoke.GapSmoke.profile(self, [*mods_high_first, "M"], ["M.esm", *plugins])
+
     def loser(self, axe_id=0x00000800, axe="Bound Axe"):
         return self.plugin(self.weap(axe_id, FULL=axe),
                            self.weap(0x01000801, FULL="Own Sword"), masters=["M.esm"])

@@ -10,10 +10,11 @@ class DryRunSmoke(FakeMO2, unittest.TestCase):
         self.catalog([self.entry("Simple"), self.entry("Nexus", kind="nexus",
                      modid=99, fileid=77, archive="old-retry.bin")])
         before = set(str(p) for p in self.base.rglob("*"))
-        env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "ANTHROPIC")) and k != "CI"}
+        # go refuses a MODOPS_RULES override that differs from config/modops-rules.json.
+        env = {k: v for k, v in os.environ.items()
+               if not k.startswith(("CLAUDE", "ANTHROPIC")) and k not in ("CI", "MODOPS_RULES")}
         env.update(MODOPS_NO_MODEL_CONFIG="1", PYTHONDONTWRITEBYTECODE="1",
-                   MODOPS_LOCAL_SETTINGS=str(self.base / "absent.json"),
-                   MODOPS_RULES=str(self.base / "rules.json"))
+                   MODOPS_LOCAL_SETTINGS=str(self.base / "absent.json"))
         cmd = [sys.executable, "-B", str(ROOT / "tools" / "modops.py"), "go", "--profile", "Smoke",
                "--dry-run", "--catalog", str(self.base / "catalog.json"), "--mo2", str(self.mo2),
                "--game-root", str(self.game), "--ini-dir", str(self.ini)]

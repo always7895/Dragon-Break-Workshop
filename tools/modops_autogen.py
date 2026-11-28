@@ -24,6 +24,7 @@ import time
 
 from modops_gui_run import (AutogenError, COMPLETION_DIALOGS, Hooks, guard, install_output, read_state,
                             run_gui_tool, sha256_text, write_state)
+import modops_toolpins as toolpins
 
 PLUGIN_SUFFIXES = (".esp", ".esm", ".esl")
 REJECTED_STATES = ("ROLLED_BACK", "REJECTED")
@@ -39,10 +40,25 @@ TOOL_EXE_CANDIDATES = {
 DEFAULT_WORLDSPACES = ["Tamriel", "DLC2SolstheimWorld", "DLC01SoulCairn", "DLC2ApocryphaWorld",
                        "DLC01FalmerValley"]
 # Real success lines. TexGen: "[02:32] TexGen completed successfully" (live log 20261124, line 2184;
-# it never prints "Done"). DynDOLOD: its executable holds the same format string "%s completed
-# successfully" shared with TexGen (read-only string scan of DynDOLODx64.exe, no run).
+# it never prints "Done"). DynDOLOD: Generation-Instructions ("It should end with the log message
+# 'DynDOLOD plugins generated successfully' and lines like 'LODGen generated object LOD for
+# [WORLDSPACE] successfully' for each selected worldspace"); its executable also holds the
+# "%s completed successfully" format TexGen prints, so polling accepts either line.
 TEXGEN_SUCCESS = r"(?m)^.*TexGen completed successfully.*$"
-DYNDOLOD_SUCCESS = r"(?m)^.*DynDOLOD completed successfully.*$"
+DYNDOLOD_SUCCESS = r"(?m)^.*DynDOLOD (?:completed|plugins generated) successfully.*$"
+DYNDOLOD_PLUGINS_DONE = r"(?m)^.*DynDOLOD plugins generated successfully.*$"
+# Path switches of Help_Command-Line-Argument ("TexGen/DynDOLOD ... support the same Command Line
+# Switches of xEdit"), parsed by xEdit 4.1.5f xeInit.pas (O:423, T:355, D:360, M:433, P:494).
+# A folder ends with a backslash; -p: names plugins.txt.
+LOD_SWITCHES = (r"-sse", r"-[omdtOMDT]:[^\"]+\\", r"-[pP]:[^\"]+\.txt")
+# Log lines that mean the run did not finish properly (strings of TexGenx64/DynDOLODx64 Alpha-221,
+# read-only scan). "<Error: File not found ...>" is not here: the Messages page calls those OS
+# messages and TexGen still completes with them (live log 20261124).
+LOD_LOG_ERRORS = (r"(?m)^.*(?:\bFatal: |LODGen process error, exit code|LOD generation error: "
+                  r"|LOD meshes generation error: |Occlusion generation aborted|Occlusion\.esp is not "
+                  r"the last plugin|Not all textures were converted|Executing Texconv failure"
+                  r"|Error: Could not save: |Error: Unable to save file: "
+                  r"|LODGen failed to generate object LOD).*$")
 DEFAULT_TOOLS = {
     "texgen": {"exe": "TexGen.exe", "process": "TexGen64", "title_regex": "TexGen",
                "output_mod": "TexGen Output", "log": "Logs/TexGen_SSE_log.txt",
@@ -739,9 +755,9 @@ def prepare_xlodgen(ctx, ensure_xedit):
     target_dir = Path(ctx.tools) / "xlodgen"
     target = target_dir / "xLODGen.exe"
     target_dir.mkdir(parents=True, exist_ok=True)
-    if not target.is_file() or target.stat().st_size != xedit.stat().st_size:
+    if not toolpins.matches("xlodgen", target):
         shutil.copy2(xedit, target)
-    return target
+    return toolpins.require("xlodgen", target)
 
 
 MODULE_SELECTION = {"op": "click", "id": "btnOK", "name": "OK", "window": "Module Selection",
@@ -833,6 +849,12 @@ def build_lod_tools(ctx, automation, paths, work: Path, preset):
             tools[-1]["completion_ready"] = lambda d=native_dir: _has_files(d)
         if key in COMPLETION_DIALOGS:
             tools[-1]["completion_dialog"] = COMPLETION_DIALOGS[key]
+        tools[-1]["allowed_switches"] = LOD_SWITCHES
+        required = {"texgen": [TEXGEN_SUCCESS],
+                    "dyndolod": [DYNDOLOD_PLUGINS_DONE] + [
+                        rf"(?mi)^.*LODGen generated object LOD for {re.escape(w)} successfully.*$"
+                        for w in worldspaces]}.get(key, [])
+        tools[-1]["final_log"] = {"required": required, "errors": LOD_LOG_ERRORS}
     return tools
 
 
@@ -898,7 +920,8 @@ def autogen_lod(ctx, spec, hooks: Hooks, *, snapshot, restore, ensure_xedit, fre
         candidates = (override_exe,) if override_exe else TOOL_EXE_CANDIDATES[key]
         found = find_tool(mods, candidates, preferred_mods=preferred_standalone, strict=strict_match)
         if found:
-            paths[key] = found
+            # An installed but unpinned TexGen/DynDOLOD build is refused, never run.
+            paths[key] = toolpins.require(key, found)
         else:
             missing.append(override_exe or DEFAULT_TOOLS[key]["exe"])
     resources_entries = [e for e in entries if _is_dyndolod_resources_entry(e)]
@@ -923,7 +946,7 @@ def autogen_lod(ctx, spec, hooks: Hooks, *, snapshot, restore, ensure_xedit, fre
         return {"status": "NEEDS_GENERATION", "fingerprint": fingerprint}
     paths["xlodgen"] = prepare_xlodgen(ctx, ensure_xedit)
     for key in ("texgen", "dyndolod"):
-        paths[key] = stage_standalone_tool(ctx, paths[key])
+        paths[key] = toolpins.require(key, stage_standalone_tool(ctx, paths[key]), origin="staged copy")
     work = ctx.mo2 / "modops" / "autogen" / "lod"
     shutil.rmtree(work, ignore_errors=True)
     (work / "tmp").mkdir(parents=True, exist_ok=True)
@@ -1280,6 +1303,8 @@ def autogen_easynpc(ctx, spec, hooks: Hooks, *, snapshot, restore, execute=True)
         disabled = _disable_mismatched_output(ctx, mods, output_mod)
         return {"status": "TOOL_MISSING", "note": "EasyNPC executable not found under MO2 tools or mods",
                 "disabled": disabled}
+    toolpins.require("easynpc", exe)
+    toolpins.check_dotnet("easynpc", exe)
     if not execute:
         disabled = _disable_mismatched_output(ctx, mods, output_mod)
         return {"status": "NEEDS_GENERATION", "fingerprint": fingerprint, "disabled": disabled}
@@ -1589,15 +1614,21 @@ def grass_after_verify(ctx, scale, hooks: Hooks, *, grass_precache, fingerprint)
     try:
         current = grass_precache(ctx, execute=False)
     except Exception as exc:  # noqa: BLE001 - evidence only, never blocks play
-        return {"status": "SKIPPED", "reason": f"{type(exc).__name__}: {exc}"}
+        return {"status": "SKIPPED", "reason": f"{type(exc).__name__}: {exc}",
+                "error": f"{type(exc).__name__}: {exc}"}
     if current.get("status") in GRASS_READY:
         return {"status": "CURRENT", "cache": current.get("status")}
     if current.get("status") not in ("NEEDS_PRECACHE", "NEEDS_CONSUMER_CONFIG"):
         return {"status": "SKIPPED", "reason": str(current.get("status"))}
-    if state.get("fingerprint") == fingerprint and state.get("status") in ("FAILED", "DONE"):
-        return {"status": "ALREADY_TRIED", "previous": state.get("status")}
+    if state.get("fingerprint") == fingerprint and state.get("status") == "FAILED":
+        return {"status": "ALREADY_TRIED", "previous": "FAILED"}
+    # A DONE receipt whose cache is no longer ready (or no longer loaded) is not a pass: the cache
+    # is rebuilt or re-claimed once; a failed retry is recorded as FAILED and not repeated.
+    retried = state.get("fingerprint") == fingerprint and state.get("status") == "DONE"
     budget = int(scale.get("grass_timeout_seconds", 10800))
     result = {"fingerprint": fingerprint, "budget_seconds": budget}
+    if retried:
+        result["retry_of_done"] = str(current.get("status"))
     try:
         guard(hooks, "grass precache", idle_wait_seconds=int(scale.get("grass_idle_wait_seconds", 1800)))
         outcome = grass_precache(ctx, execute=True, timeout_seconds=budget)

@@ -60,6 +60,7 @@ from modops_shared import (
 )
 from modops_synthesis import run_synthesis
 from modops_synthesis_install import ensure_synthesis_bundle
+import modops_toolpins as toolpins
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNTIME = "1.7.104"
@@ -607,47 +608,103 @@ def github_latest(repo):
 
 
 
+def pinned_tool(name, path, origin=None):
+    """path when its SHA-256 is in the modops_toolpins table for this tool, else ModopsError."""
+    try:
+        return toolpins.require(name, path, origin=origin)
+    except toolpins.ToolPinError as exc:
+        raise ModopsError(str(exc)) from None
+
+
+def pinned_override(name):
+    """The tool's MODOPS_* override, accepted only when its SHA-256 matches a pin; None when unset."""
+    try:
+        return toolpins.env_override(name)
+    except toolpins.ToolPinError as exc:
+        raise ModopsError(str(exc)) from None
+
+
+def require_tool_dotnet(name, exe):
+    """Refuse a tool whose .NET runtime is missing, naming the exact download step."""
+    try:
+        return toolpins.check_dotnet(name, exe)
+    except toolpins.ToolPinError as exc:
+        raise ModopsError(str(exc)) from None
+
+
+def require_pinned_rules(ctx: Context):
+    """go/update apply config/modops-rules.json; a MODOPS_RULES override must be byte-identical."""
+    pinned = ROOT / "config" / "modops-rules.json"
+    if ctx.rules_file.resolve() == pinned.resolve():
+        return
+    expected = sha256(pinned) if pinned.is_file() else None
+    actual = sha256(ctx.rules_file) if ctx.rules_file.is_file() else None
+    if actual is None or actual != expected:
+        raise ModopsError(f"MODOPS_RULES override {ctx.rules_file} "
+                          + (f"has SHA-256 {actual}" if actual else "does not exist")
+                          + f", not the pinned config/modops-rules.json ({expected}); unset MODOPS_RULES "
+                          "or commit the rules change to config/modops-rules.json")
+
+
 def ensure_7zip(ctx: Context):
-    specified = os.environ.get("MODOPS_7Z")
-    candidates = [Path(specified)] if specified else [
+    specified = pinned_override("7zip")
+    if specified:
+        ctx.seven_zip = specified
+        return specified
+    candidates = [
         ctx.tools / "7zip" / "7za.exe",
+        ctx.tools / "7zip" / "x64" / "7za.exe",
         ctx.tools / "7zip" / "7z.exe",
         Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "7-Zip" / "7z.exe",
     ]
     command = shutil.which("7z") or shutil.which("7za")
     if command:
         candidates.append(Path(command))
+    unpinned = []
     for candidate in candidates:
         if candidate.is_file():
-            ctx.seven_zip = candidate
-            return candidate
+            actual = toolpins.file_sha256(candidate)
+            if toolpins.is_pinned("7zip", actual):
+                if unpinned:
+                    print(f"[tools] local 7-Zip {', '.join(unpinned)} is unpinned; "
+                          f"using the pinned 7-Zip {candidate}")
+                ctx.seven_zip = candidate
+                return candidate
+            unpinned.append(f"{candidate} (SHA-256 {actual})")
     out = ctx.tools / "7zip"
     archive = ctx.tools / "downloads" / "7z2606-extra.7z"
+    if unpinned:
+        print(f"[tools] local 7-Zip {', '.join(unpinned)} is unpinned (not in modops_toolpins); "
+              f"using the pinned 7-Zip {SEVEN_ZIP['version']} archive {archive} "
+              f"(SHA-256 {SEVEN_ZIP['sha256']}, downloaded from {SEVEN_ZIP['url']} when absent)")
     download_verified(SEVEN_ZIP["url"], archive, SEVEN_ZIP["sha256"])
     out.mkdir(parents=True, exist_ok=True)
     # Windows 11's bsdtar/libarchive can extract 7z without installing anything.
     result = subprocess.run(["tar", "-xf", str(archive), "-C", str(out)],
                             capture_output=True, text=True, timeout=120, check=False, creationflags=NO_WINDOW)
     if result.returncode:
-        raise ModopsError("portable 7-Zip extraction failed; install 7-Zip and set MODOPS_7Z")
+        raise ModopsError("portable 7-Zip extraction failed; install 7-Zip 26.02 and set MODOPS_7Z")
     for name in ("7za.exe", "7z.exe"):
         for path in out.rglob(name):
-            ctx.seven_zip = path
-            return path
-    raise ModopsError("pinned 7-Zip archive did not contain the expected executable")
+            if toolpins.matches("7zip", path):
+                ctx.seven_zip = path
+                return path
+    raise ModopsError("pinned 7-Zip archive did not contain a pinned executable")
 
 
 def ensure_pandora(ctx: Context):
-    specified = os.environ.get("MODOPS_PANDORA_EXE")
-    if specified and Path(specified).is_file():
-        ctx.pandora = Path(specified)
+    specified = pinned_override("pandora")
+    if specified:
+        require_tool_dotnet("pandora", specified)
+        ctx.pandora = specified
         return ctx.pandora
     # One folder per pinned tag, so changing the pin provisions the new release.
     out = ctx.tools / "pandora" / PANDORA_TAG
     if out.is_dir():
         for name in PANDORA_EXES:
             for p in out.rglob(name):
-                ctx.pandora = p
+                ctx.pandora = pinned_tool("pandora", p)
+                require_tool_dotnet("pandora", p)
                 return p
     release = github_asset(PANDORA_REPO, PANDORA_TAG, PANDORA_ASSET)
     if release["sha256"] != PANDORA_SHA256:
@@ -657,7 +714,8 @@ def ensure_pandora(ctx: Context):
     extract(archive, out, ctx.seven_zip)
     for name in PANDORA_EXES:
         for p in out.rglob(name):
-            ctx.pandora = p
+            ctx.pandora = pinned_tool("pandora", p)
+            require_tool_dotnet("pandora", p)
             return p
     raise ModopsError(f"Pandora {PANDORA_TAG} downloaded but executable not found")
 
@@ -1654,7 +1712,14 @@ def requires_install(ctx: Context, entry: dict, *, update=False):
                     print(f"[install] {entry['name']}: rule change pending archive")
                     rule_changed = False
             if rule_changed:
-                print(f"[install] {entry['name']}: install selection rules changed; reinstalling")
+                # requires_install runs many times per go: report each mod once per run.
+                notified = getattr(ctx, "_rules_reinstall_notified", None)
+                if notified is None:
+                    notified = set()
+                    ctx._rules_reinstall_notified = notified
+                if entry["name"].casefold() not in notified:
+                    print(f"[install] {entry['name']}: install selection rules changed; reinstalling")
+                    notified.add(entry["name"].casefold())
                 return True
     if entry.get("kind") in ("nexus", "github", "https", "direct"):
         if missing_payload(folder, entry):
@@ -3185,10 +3250,13 @@ def hide_excluded_local_files(ctx: Context, entries):
 
 def require_generator_ownership(ctx: Context):
     """Fail go when a generator output is won by a mod other than its generator, or by a file
-    whose hash differs from the generator's receipt."""
+    whose hash differs from the generator's receipt. Writes modops-generator-ownership.json (F2:
+    the done row "generators" reads it)."""
     import modops_conflicts as conflicts
     problems = conflicts.generator_ownership_problems(
         ctx.mo2, conflicts.ordered_mods(ctx.profile_dir), generated=_generated_mods(ctx))
+    write_json(ctx.profile_dir / "modops-generator-ownership.json",
+               {"schema": "modops.generator-ownership.v1", "problems": problems})
     if problems:
         raise ModopsError("generator output ownership violated: " + "; ".join(problems[:8]) +
                           (f" (+{len(problems) - 8} more)" if len(problems) > 8 else ""))
@@ -3208,7 +3276,10 @@ def require_valid_load_order(ctx: Context):
 
 
 def repair_active_masters(ctx: Context):
-    """Deactivate active plugins with absent, inactive or later TES4 masters."""
+    """Deactivate active plugins with absent, inactive or later TES4 masters.
+
+    modops-masters.json also lists missing_masters (F2 gate): every plugin this process deactivated
+    for an absent master that is still listed, visible, inactive and missing a master now."""
     from modops_conflicts import ordered_mods, plugin_paths
     path = ctx.profile_dir / "plugins.txt"
     if not path.is_file():
@@ -3260,8 +3331,25 @@ def repair_active_masters(ctx: Context):
         print("[masters] deactivated " + str(len(deactivated)) +
               " plugins with missing masters: " +
               ", ".join(item["plugin"] for item in deactivated))
+    lost = getattr(ctx, "_missing_master_plugins", None)
+    if lost is None:
+        lost = {}
+        ctx._missing_master_plugins = lost
+    for item in deactivated:
+        if any(str(m).endswith(" (missing)") for m in item["masters"]):
+            lost[item["plugin"].casefold()] = item["plugin"]
+    final_active = {line[1:].strip().casefold() for line in lines if line.startswith("*")}
+    missing_masters = []
+    for key, name in sorted(lost.items()):
+        item = visible.get(key)
+        if key in final_active or item is None or key not in listed:
+            continue
+        absent = [m for m in plugin_masters(item["path"]) if m.casefold() not in visible]
+        if absent:
+            missing_masters.append({"plugin": name, "missing": absent})
     write_json(ctx.profile_dir / "modops-masters.json",
-               {"schema": "modops.masters.v1", "deactivated": deactivated})
+               {"schema": "modops.masters.v1", "deactivated": deactivated,
+                "missing_masters": missing_masters})
     return deactivated
 
 
@@ -3636,6 +3724,12 @@ def write_profile(ctx: Context, entries, *, keep_plugin_order=False):
         if item.casefold() in synthesis_keys and item.casefold() not in present:
             plugins.append(item)
             present.add(item.casefold())
+    import modops_lod
+    if any(p.casefold() in modops_lod.LOD_PLUGIN_KEYS for p in plugins):
+        # F5: the LOD plugins keep their documented places whatever the sort did.
+        is_master, _, masters_of = _lod_order_inputs(ctx)
+        plugins = modops_lod.place_lod_plugins(plugins, is_master, tail=synthesis_keys,
+                                               masters_of=masters_of)
     if changed:
         write_json(quarantine_file, quarantine)
     write_json(ctx.profile_dir / "modops-cht-priority.json",
@@ -3805,16 +3899,23 @@ def run_mo2_generator(ctx: Context, exe: Path, arguments: list[str], label: str,
 
 
 def find_pgpatcher(ctx: Context):
-    configured = os.environ.get("MODOPS_PGPATCHER_EXE")
-    if configured and Path(configured).is_file():
-        return Path(configured)
+    """The pinned PGPatcher executable (or None when none is installed); an installed but
+    unpinned build, or a MODOPS_PGPATCHER_EXE override that is not pinned, is refused."""
+    configured = pinned_override("pgpatcher")
+    if configured:
+        require_tool_dotnet("pgpatcher", configured)
+        return configured
     mods = ctx.mo2 / "mods"
+    found = []
     if mods.is_dir():
         # Newest versioned folder first; an older one may remain until prune.
         for folder in sorted(mods.glob("PGPatcher*"), reverse=True):
-            for exe in folder.rglob("PGPatcher.exe"):
-                return exe
-    return None
+            found += folder.rglob("PGPatcher.exe")
+    for exe in found:
+        if toolpins.matches("pgpatcher", exe):
+            require_tool_dotnet("pgpatcher", exe)
+            return exe
+    return pinned_tool("pgpatcher", found[0]) if found else None
 
 
 def carry_pgpatcher_settings(ctx: Context, exe: Path):
@@ -4288,18 +4389,19 @@ def go_mcm_verify(ctx, presets, applied=None):
 
 
 def go_refcount_report(ctx):
-    """E12 after the order is final: report only (the counting rule has no verified source)."""
+    """E12 after the order is final. F2: the done row "refcount" gates on this report."""
     try:
         import modops_refcount
         game = getattr(ctx, "game", None)
         report = modops_refcount.count_refs(ctx.mo2, ctx.profile_dir,
                                             (Path(game) / "Data") if game else None)
-    except Exception as exc:  # noqa: BLE001 - never a gate
-        print(f"[refcount] report unavailable: {type(exc).__name__}")
-        return None
+    except Exception as exc:  # noqa: BLE001 - a FAIL report with the cause (the refcount row reads it)
+        print(f"[refcount] report unavailable: {type(exc).__name__}: {exc}")
+        report = {"schema": "modops.refcount.v1", "status": "FAIL", "spec_count": None,
+                  "error": f"{type(exc).__name__}: {exc}"}
     write_json(ctx.profile_dir / "modops-refcount.json", report)
     print(f"[refcount] {report.get('status')}: spec_count {report.get('spec_count')}, "
-          f"total {report.get('total')} (report only)")
+          f"total {report.get('total')}")
     return report
 
 
@@ -4370,8 +4472,14 @@ def lod_grass_failure(lod, grass):
     if isinstance(lod, dict) and (lod.get("status") in LOD_FAILED_STATUSES
                                   or (lod.get("status") == "SKIPPED" and lod.get("error"))):
         return "LOD_" + str(lod.get("status"))
-    if isinstance(grass, dict) and grass.get("status") == "FAILED":
+    if isinstance(grass, dict) and (
+            grass.get("status") == "FAILED"
+            or (grass.get("status") == "ALREADY_TRIED" and grass.get("previous") == "FAILED")):
         return "GRASS_FAILED"
+    if isinstance(grass, dict) and grass.get("status") == "ALREADY_TRIED":
+        return "GRASS_NOT_READY"  # a DONE receipt whose cache is no longer ready or loaded
+    if isinstance(grass, dict) and grass.get("status") == "SKIPPED" and grass.get("error"):
+        return "GRASS_SKIPPED"
     return None
 
 
@@ -4391,13 +4499,101 @@ def lod_holders_need_fill(ctx):
     return bool(active & set(LOD_HOLDERS)) and bool(cht_fill_enabled(ctx.profile_dir))
 
 
+def _lod_order_inputs(ctx):
+    """(is_master, tail, masters_of) for modops_lod placement: the engine master test on the winning
+    file, the retained Synthesis plugins, which write_profile keeps after the CHT fills, and the
+    TES4 master names of a plugin (empty when it is not visible)."""
+    import modops_conflicts as conflicts
+    visible = conflicts.plugin_paths(ctx.mo2, ctx.game, conflicts.ordered_mods(ctx.profile_dir))
+    cache = {}
+
+    def is_master(name):
+        item = visible.get(str(name).casefold())
+        return conflicts.is_master_plugin(name, item["path"] if item else None, cache)
+    synthesis = _retained_synthesis(ctx) or {}
+    masters_cache = {}
+
+    def masters_of(name):
+        key = str(name).casefold()
+        if key not in masters_cache:
+            item = visible.get(key)
+            masters_cache[key] = [str(m) for m in plugin_masters(item["path"])] if item else []
+        return masters_cache[key]
+    return is_master, [p.casefold() for p in synthesis.get("plugins", [])], masters_of
+
+
+def lock_lod_order(ctx):
+    """F5: DynDOLOD.esm, DynDOLOD.esp and Occlusion.esp where DynDOLOD documents them, after any
+    reorder (LOOT). Returns the rewritten profile files."""
+    import modops_lod
+    path = ctx.profile_dir / "plugins.txt"
+    text = path.read_text(encoding="utf-8-sig").casefold() if path.is_file() else ""
+    if not any(name in text for name in modops_lod.LOD_PLUGIN_KEYS):
+        return []
+    is_master, tail, masters_of = _lod_order_inputs(ctx)
+    changed = modops_lod.lock_lod_order(ctx.profile_dir, is_master, write_text, tail, masters_of)
+    if changed:
+        print("[lod] DynDOLOD.esm/DynDOLOD.esp/Occlusion.esp placed per the DynDOLOD load order rules")
+    return changed
+
+
 def _post_lod_gates(ctx, capacity_fn):
-    """Capacity (read only) and the load-order validator; both raise ModopsError on failure."""
+    """Capacity (read only), the F5 LOD gates and the load-order validator (modops-lod-gates.json is
+    the done report's evidence), then the F2 critical rows over evidence taken now: generator
+    ownership and the reference count are rewritten with DynDOLOD.esp and Occlusion.esp active
+    (masters are rewritten by the caller); each raises ModopsError on failure."""
+    import modops_autogen as autogen
+    import modops_lod
+    import modops_refcount
     result = capacity_fn(ctx, fix=False)
     write_json(ctx.profile_dir / "modops-capacity-post-lod.json", result)
+    is_master, tail, masters_of = _lod_order_inputs(ctx)
+    is_light, where = _esl_lookup(ctx)
+    implicit = [n for n in implicit_game_plugins(ctx) if n.casefold() in where]
+    report = modops_lod.post_lod_report(
+        ctx, result, implicit=implicit, is_master=is_master, is_light=is_light, tail=tail,
+        masters_of=masters_of, fingerprint_now=autogen.lod_fingerprint(ctx),
+        count_refs=modops_refcount.count_refs)
+    # The persisted verdict must equal the exception: the capacity flag and the load-order validator
+    # count as gate problems before modops-lod-gates.json is written.
     if result.get("over_capacity"):
-        raise ModopsError("post-LOD plugin capacity exceeded; see modops-capacity-post-lod.json")
-    require_valid_load_order(ctx)
+        report["problems"].append("PLUGIN_CAPACITY: post-LOD plugin capacity exceeded "
+                                  "(modops-capacity-post-lod.json)")
+    try:
+        require_valid_load_order(ctx)
+    except ModopsError as exc:
+        report["problems"].append("LOAD_ORDER: " + str(exc))
+    if report["problems"]:
+        report["status"] = "FAIL"
+    write_json(ctx.profile_dir / modops_lod.GATES_FILE, report)
+    if report["status"] != "PASS":
+        raise ModopsError("post-LOD gate FAIL (" + modops_lod.GATES_FILE + "): "
+                          + "; ".join(report["problems"][:4]))
+    # F2: the critical rows over evidence taken now (DynDOLOD.esp/Occlusion.esp active); a failure
+    # rewrites the gates file as FAIL so it matches the exception.
+    try:
+        require_generator_ownership(ctx)
+        go_refcount_report(ctx)
+        require_critical_gates(ctx)
+    except ModopsError as exc:
+        fail_lod_gates(ctx, "CRITICAL: " + str(exc))
+        raise
+
+
+def fail_lod_gates(ctx, why):
+    """Rewrite modops-lod-gates.json as FAIL (a later step invalidated the LOD it vouched for)."""
+    import modops_lod
+    path = ctx.profile_dir / modops_lod.GATES_FILE
+    try:
+        report = load_json(path)
+    except (OSError, ValueError):
+        report = {}
+    if not isinstance(report, dict):
+        report = {}
+    report.setdefault("schema", modops_lod.GATES_SCHEMA)
+    report["status"] = "FAIL"
+    report["problems"] = list(report.get("problems") or []) + [why]
+    write_json(path, report)
 
 
 def post_lod_final_verify(ctx, args, entries, capacity_fn):
@@ -4416,14 +4612,14 @@ def post_lod_final_verify(ctx, args, entries, capacity_fn):
         from modops_plugincheck import gate as plugin_gate
         plugin_gate(ctx, fix=True)
         repair_active_masters(ctx)
-        require_generator_ownership(ctx)
-        _post_lod_gates(ctx, capacity_fn)
+        _post_lod_gates(ctx, capacity_fn)  # includes the generator ownership and refcount rewrite
         # The conflict patch takes DynDOLOD.esp and Occlusion.esp as bases and loads after them:
         # rebuild the generated tail in order (its fingerprint detects the change; no LOD rerun).
         print("[lod] post-LOD generated tail: conflict patch, CHT fills, Face Forward")
         go_conflict_patch(ctx, entries)
         go_cht_fill(ctx)
         go_face_forward(ctx, entries)
+        go_texture_refresh(ctx, entries)  # the purple gate judges the report taken after this tail
         _post_lod_gates(ctx, capacity_fn)
         # F11: the final plugin set (LOD chain and rebuilt tail) is scanned before the final seal.
         go_deleted_records_gate(ctx)
@@ -4435,6 +4631,13 @@ def post_lod_final_verify(ctx, args, entries, capacity_fn):
     print("[lod] LOD generated in this run: final VERIFY launch")
     outcome = run_one_game_stage(ctx, args, entries)
     report.update(ctx._go_launch_budget.record())  # the final launch's pids, not the pre-LOD copy
+    if outcome != 0:
+        # A failed or rolled-back final VERIFY leaves no PASS gates receipt and no CURRENT chain.
+        try:
+            fail_lod_gates(ctx, "FINAL_VERIFY_FAILED: the final VERIFY launch did not pass "
+                                f"(result {report.get('result')})")
+        except (OSError, ValueError, TypeError) as exc:
+            print("[lod] could not mark the gates FAIL: " + type(exc).__name__)
     if outcome == 0:
         autogen.clear_pending_lod(ctx)
         try:
@@ -4448,7 +4651,7 @@ def post_lod_final_verify(ctx, args, entries, capacity_fn):
 
 def finish_after_lod(ctx, args, entries, outcome, lod, grass, capacity_fn):
     """E1 tail of a VERIFY go: LOD or grass failure fails go; a LOD chain generated in this run
-    gets the final VERIFY launch; a CURRENT chain does not."""
+    gets the final VERIFY launch; a CURRENT chain does not, but it passes the same post-LOD gates."""
     failed = lod_grass_failure(lod, grass)
     if failed:
         print("[lod] " + failed + " fails go")
@@ -4457,6 +4660,14 @@ def finish_after_lod(ctx, args, entries, outcome, lod, grass, capacity_fn):
         return outcome or 1
     if lod_generated(lod):
         return post_lod_final_verify(ctx, args, entries, capacity_fn)
+    if isinstance(lod, dict) and lod.get("status") == "CURRENT":
+        try:
+            _post_lod_gates(ctx, capacity_fn)
+        except ModopsError as exc:
+            print("[lod] post-LOD gate failed: " + str(exc))
+            if outcome == 0:
+                post_verify_failed(ctx, "POST_LOD_GATE")
+            return outcome or 1
     return outcome
 
 
@@ -5237,19 +5448,20 @@ def build_identity():
 
 
 def xedit_executable(ctx: Context):
-    explicit = os.environ.get("MODOPS_XEDIT_EXE")
+    explicit = pinned_override("xedit")
     if explicit:
-        return Path(explicit) if Path(explicit).is_file() else None
+        return explicit
     candidates = [ctx.tools / "xEdit" / "SSEEdit.exe", ctx.mo2 / "tools" / "SSEEdit.exe"]
     # Versioned installs such as MO2/tools/xEdit-4.1.5f/SSEEdit64.exe, newest name last.
     for base in (ctx.tools, ctx.mo2 / "tools"):
         if base.is_dir():
             for folder in sorted(base.glob("xEdit*"), reverse=True):
                 candidates += [folder / "SSEEdit64.exe", folder / "SSEEdit.exe"]
-    for path in candidates:
-        if path.is_file():
+    present = [path for path in candidates if path.is_file()]
+    for path in present:
+        if toolpins.matches("xedit", path):
             return path
-    return None
+    return pinned_tool("xedit", present[0]) if present else None
 
 
 def run_quick_auto_clean(ctx: Context, dirty, active, *, allowlist=None):
@@ -5583,6 +5795,7 @@ def run_scale_command(args):
         result=skse_scan(ctx,fix=args.fix)
     elif command=="loot":
         result=loot_sort(ctx,provision=not args.no_provision)
+        lock_lod_order(ctx)
         write_json(ctx.profile_dir/"modops-loot.json",result)
     elif command=="soak":
         result=soak(ctx,minutes=args.minutes,qa_save=args.qa_save)
@@ -7456,6 +7669,17 @@ def run_texture_qa(ctx, entries, *, changed_mods=()):
         return report
 
 
+def go_texture_refresh(ctx, entries):
+    """F2: material QA again over the final generated outputs. The purple gate never reads the
+    report taken before this go's PGPatcher run (or any later generator or LOD output)."""
+    if ctx.dry:
+        return None
+    generated = [e["name"] for e in entries if isinstance(e, dict) and e.get("kind") == "generated"]
+    generated += ["ModOps - Conflict Patch", "ModOps - CHT Fill"]
+    print("[textures] material QA again over this go's generated outputs (purple gate)")
+    return run_texture_qa(ctx, entries, changed_mods=generated)
+
+
 def _go_lock_paths(ctx):
     """Stable OS-lock path, outside the profile snapshot/restore boundary."""
     stem = hashlib.sha256(ctx.profile.casefold().encode("utf-8")).hexdigest()[:20]
@@ -7868,6 +8092,7 @@ def run_go(args):
     if getattr(args, "qa_save", None) is not None:
         raise ModopsError("go --qa-save is obsolete; use standalone soak")
     ctx = Context(args)
+    require_pinned_rules(ctx)
     ctx._go_started = time.time()  # E9: start of this go (wall clock epoch)
     from modops_size import profile_size, SMOKE
     smoke = (ctx.size == SMOKE if ctx.size is not None else profile_size(ctx) == SMOKE)
@@ -7969,18 +8194,20 @@ def run_go(args):
             fastpath_current(ctx, entries, requires_install=requires_install)):
         from modops_compat import compat
         from modops_plugincheck import gate as plugin_gate
+        from modops_fastpath import stored_pipeline_started
         cap = capacity(ctx, fix=False)
         baseline = baseline_status(ctx, entries)
         plug = plugin_gate(ctx, fix=False, output=False)
         dlls = compat(ctx, entries=entries)
+        pipeline_started = stored_pipeline_started(ctx)
+        open_gates = critical_gate_failures(ctx, pipeline_started=pipeline_started)
         if (not cap.get("over_capacity") and baseline.get("ready") is True and
-                not plug.get("malformed") and not plug.get("blocked")):
+                not plug.get("malformed") and not plug.get("blocked") and not open_gates):
             require_compatible_plugins(dlls)
             print("[fastpath] SHA-256 receipt current: unchanged install, sort,"
                   " LOOT, generators, translation skipped; safety gates verified")
-            from modops_fastpath import compared_summary, stored_pipeline_started
+            from modops_fastpath import compared_summary
             compared = compared_summary(ctx)
-            pipeline_started = stored_pipeline_started(ctx)
             outcome = run_one_game_stage(ctx, args, entries)
             if outcome == 0:
                 try:
@@ -7990,9 +8217,12 @@ def run_go(args):
             outcome = e3_last_step(ctx, outcome)
             final_english_report(ctx)  # E7
             go_second_go_marker(ctx, compared, rebuilt=[], outcome=outcome)
-            go_done_report(ctx, pipeline_started=pipeline_started)
-            return outcome
-        print("[fastpath] safety gate changed: full prelaunch pipeline required")
+            return critical_outcome(go_done_report(ctx, pipeline_started=pipeline_started), outcome)
+        if open_gates:
+            print("[fastpath] critical gate open (" + ", ".join(r["id"] for r in open_gates) +
+                  "): full prelaunch pipeline required")
+        else:
+            print("[fastpath] safety gate changed: full prelaunch pipeline required")
     skylink_found=modops_worldqa.skylink_profile_warning(ctx)
     if skylink_found:
         print("[warning] SkyLink plugin active outside the QA launch ("+", ".join(skylink_found)+"): disable it; it is QA-only.")
@@ -8275,6 +8505,7 @@ def run_go(args):
         refresh_grass()
         print(f"[loot] LOOT {LOOT_PIN['tag']} on a plugin-only view outside MO2 (pinned hash)")
         loot=go_loot(ctx,loot_sort)
+        lock_lod_order(ctx)  # F5: LOOT never moves the LOD plugins
         refresh_grass()
         write_json(ctx.profile_dir/"modops-loot.json",loot)
         loot_plugins_hash=sha256(ctx.profile_dir/"plugins.txt")
@@ -8315,6 +8546,7 @@ def run_go(args):
             _sync_active_plugins_after_isolation(ctx)
             refresh_grass()
             loot=go_loot(ctx,loot_sort)
+            lock_lod_order(ctx)
             refresh_grass()
             write_json(ctx.profile_dir/"modops-loot.json",loot)
         require_generator_ownership(ctx)
@@ -8400,10 +8632,14 @@ def run_go(args):
     repair_active_masters(ctx)
     require_generator_ownership(ctx)
     require_valid_load_order(ctx)
-    go_refcount_report(ctx)  # E12: report only, order is final here
+    go_refcount_report(ctx)  # E12, order is final here (F2: a critical row)
     go_deleted_records_gate(ctx)  # F11: a winning deleted navmesh fails go before the seal
     if synthesis_order_hash and sha256(ctx.profile_dir / "plugins.txt") != synthesis_order_hash:
         raise ModopsError("plugin activation changed after Synthesis; rerun go to rebuild before QA")
+    go_texture_refresh(ctx, entries)  # F2: the purple gate judges the report after the generators
+    # F2: after the last report a critical row reads, before grass, the prelaunch seal and the
+    # game. Outside the restore block: finished work stays for the next go.
+    require_critical_gates(ctx)
     refresh_grass(generate=True)
     # The installation pipeline has already cleared capacity, DLL, plugin,
     # MCM, dependencies and compatibility gates. Certify THAT phase now,
@@ -8469,7 +8705,44 @@ def run_go(args):
         outcome = finish_after_lod(ctx, args, entries, outcome, lod_result, grass_result, capacity)
         outcome = e3_last_step(ctx, outcome)  # E3: the last VERIFY step
         final_english_report(ctx)  # E7: report only; the done report gates on it
-        go_done_report(ctx)  # E9: the very last step; never changes the exit code
+        outcome = critical_outcome(go_done_report(ctx), outcome)  # E9 + F2: the very last step
+    return outcome
+
+
+def critical_gate_failures(ctx, *, pipeline_started=None, warn=False):
+    """F2: the critical done rows (modops_done.CRITICAL_ROWS) that are not DONE now. A DONE row
+    may carry a non-blocking "warning" (EasyNPC REJECTED); warn=True prints it."""
+    if ctx.dry:
+        return []
+    import modops_done
+    rows = modops_done.critical_rows(ctx, go_started=getattr(ctx, "_go_started", None),
+                                     pipeline_started=pipeline_started)
+    if warn:
+        for row in rows:
+            if row.get("warning"):
+                print(f"[critical] WARN {row['id']}: {row['warning']}")
+    return [r for r in rows if r["status"] != modops_done.DONE]
+
+
+def _critical_text(rows):
+    return "; ".join(f"{r['id']} {r['status']}: {r['reason']}" for r in rows)
+
+
+def require_critical_gates(ctx, *, pipeline_started=None):
+    """F2: stop go before the game stage while a critical row is open. The failure path of
+    _record_go_verification then writes modops-done.json with that row NOT_DONE; go exits 1."""
+    failures = critical_gate_failures(ctx, pipeline_started=pipeline_started, warn=True)
+    if failures:
+        raise ModopsError("critical gate FAIL, game not launched: " + _critical_text(failures))
+
+
+def critical_outcome(report, outcome):
+    """F2: a done report with an open critical row makes go exit 1 (never turns a failure into 0)."""
+    import modops_done
+    failures = modops_done.critical_open(report)
+    if outcome == 0 and failures:
+        safe_go_failure_notice("[done] critical row NOT_DONE, exit 1: " + _critical_text(failures))
+        return 1
     return outcome
 
 
@@ -8490,7 +8763,8 @@ def go_second_go_marker(ctx, compared, rebuilt, outcome=0):
 
 
 def go_done_report(ctx, *, pipeline_started=None):
-    """E9: write modops-done.json and print the overall status. Never changes the go exit code."""
+    """E9: write modops-done.json and print the overall status. Returns the report (None on a
+    report failure); run_go passes it to critical_outcome for the exit code (F2)."""
     if ctx.dry:
         return None
     ctx._done_written = True  # the failure path in _record_go_verification skips a second write
@@ -8996,6 +9270,7 @@ def prune(ctx: Context, entries, archives=True):
 
 def run_update(args):
     ctx = Context(args)
+    require_pinned_rules(ctx)
     entries = read_catalogue(ctx)
     import modops_lean
     modops_lean.run(ctx, entries=entries)  # redundancy check before any other stage

@@ -51,6 +51,8 @@ def good_reports():
     """Every report file a fully passing run leaves behind. A value of None means the file is absent."""
     return {
         "modops-lod-run.json": {"status": "CURRENT", "fingerprint": "lodfp", "pending": []},
+        "modops-lod-gates.json": {"status": "PASS", "fingerprint": "lodfp", "problems": []},
+        "modops-lod-auto.json": {"status": "CURRENT", "input_fingerprint": "lodfp"},
         "modops-loot.json": {"status": "PASS"},
         "modops-world.json": {
             "status": "PASS",
@@ -70,7 +72,14 @@ def good_reports():
                                    "reload_cosave": {"status": "PASS"}, "cosave_log": {"status": "PASS"}},
         "modops-second-go.json": {"status": "PASS", "rebuilt": [], "compared": "abc123",
                                   "generated_at": "2099-01-01T00:00:00+00:00"},
-        "modops-refcount.json": {"status": "REPORTED", "total": 1234, "spec_count": 99},
+        "modops-refcount.json": {"status": "REPORT", "total": 1234, "spec_count": 99,
+                                 "missing": [], "unreadable": []},
+        "modops-generator-ownership.json": {"schema": "modops.generator-ownership.v1", "problems": []},
+        "modops-autogen.json": {"easynpc": {"status": "CURRENT"}},
+        "modops-skse-scan.json": {"dlls": [{"mod": "SKSE", "dll": "a.dll", "status": "LOADED",
+                                            "effective": True, "winner": "SKSE"}],
+                                  "unreadable_mods": []},
+        "modops-masters.json": {"schema": "modops.masters.v1", "deactivated": [], "missing_masters": []},
         "modops-grass-auto.json": {"status": "DONE", "fingerprint": "grassfp"},
         "modops-deleted-records.json": {"status": "WARN", "udr": {"winning": 3},
                                         "navmesh": {"winning_deleted": [], "official_winning_deleted": [{}]}},
@@ -130,7 +139,7 @@ class DoneReportTests(unittest.TestCase):
             path.write_text(json.dumps(data), encoding="utf-8")
 
     def run_report(self, overrides=None, *, lod_fp="lodfp", body=PG_BODY, write_reports=True, go_report="good",
-                   go_started=None, pipeline_started=None, from_go=False, cs=CS_OK, grass_fp="grassfp", grass_cache="NEEDS_PRECACHE"):
+                   go_started=None, pipeline_started=None, from_go=False, cs=CS_OK, grass_fp="grassfp", grass_cache="ALREADY_DONE"):
         if write_reports:
             self.write_profile(overrides)
         if go_report == "good":
@@ -160,7 +169,7 @@ class DoneReportTests(unittest.TestCase):
         report = self.run_report()
         self.assertEqual(report["status"], "DONE", [r for r in report["rows"] if r["status"] != "DONE"])
         self.assertIn("全部完成", report["summary_zh"])
-        self.assertIn("參考", report["summary_zh"])
+        self.assertIn("關鍵項目", report["summary_zh"])
 
     def test_writes_modops_done_json(self):
         self.write_profile()
@@ -255,12 +264,41 @@ class DoneReportTests(unittest.TestCase):
         report = self.run_report(lod_fp="other")
         self.assert_row(report, "lod", "NOT_DONE")
 
+    def test_lod_post_gates_fail_missing_or_stale_are_not_done(self):
+        failed = {"status": "FAIL", "fingerprint": "lodfp", "problems": ["REFS_OVER_LIMIT: 812000 >= 800000"]}
+        report = self.run_report({"modops-lod-gates.json": failed})
+        self.assert_row(report, "lod", "NOT_DONE")
+        self.assertNotEqual("DONE", report["status"])
+        older = {"status": "PASS", "fingerprint": "older", "problems": []}
+        self.assert_row(self.run_report({"modops-lod-gates.json": older}), "lod", "NOT_DONE")
+        self.assert_row(self.run_report({"modops-lod-gates.json": None}), "lod", "MISSING")
+
+    def test_rolled_back_or_pending_lod_chain_is_not_done(self):
+        # modops-lod-run.json stays CURRENT and the gates PASS after a failed final VERIFY.
+        for state in ({"status": "ROLLED_BACK", "input_fingerprint": "lodfp"},
+                      {"status": "CURRENT", "input_fingerprint": "older"}):
+            row = self.assert_row(self.run_report({"modops-lod-auto.json": state}), "lod", "NOT_DONE")
+            self.assertIn("LOD chain state", row["reason"])
+        self.assert_row(self.run_report({"modops-lod-auto.json": None}), "lod", "MISSING")
+        self.write_profile()
+        (self.profile / "modops-autogen-fresh.json").write_text("{}", encoding="utf-8")
+        row = self.assert_row(self.run_report(write_reports=False), "lod", "NOT_DONE")
+        self.assertIn("pending", row["reason"])
+
     def test_grass_done_from_older_fingerprint_is_not_done(self):
-        report = self.run_report(grass_fp="newer")
+        report = self.run_report(grass_fp="newer", grass_cache="NEEDS_PRECACHE")
         self.assert_row(report, "grass", "NOT_DONE")
 
+    def test_grass_done_receipt_needs_a_ready_loaded_cache(self):
+        for status in ("NEEDS_PRECACHE", "NEEDS_CONSUMER_CONFIG"):
+            row = self.assert_row(self.run_report(grass_cache=status), "grass", "NOT_DONE")
+            self.assertIn(status, row["reason"])
+        self.assert_row(self.run_report(grass_cache=None), "grass", "MISSING")
+        self.assert_row(self.run_report(grass_cache="PASS"), "grass", "DONE")
+
     def test_grass_failed_is_not_done(self):
-        report = self.run_report({"modops-grass-auto.json": {"status": "FAILED", "fingerprint": "grassfp"}})
+        report = self.run_report({"modops-grass-auto.json": {"status": "FAILED", "fingerprint": "grassfp"}},
+                                 grass_cache="NEEDS_PRECACHE")
         self.assert_row(report, "grass", "NOT_DONE")
 
     def test_grass_pregenerated_without_auto_file_is_done(self):
@@ -414,13 +452,71 @@ class DoneReportTests(unittest.TestCase):
         world["log_gates"] = e4_wrap(community_shaders={"status": "UNVERIFIED", "reason": "CS_FORMAT_UNKNOWN"})
         self.assert_row(self.run_report({"modops-world.json": world}), "log_community_shaders", "NOT_DONE")
 
-    def test_reference_count_and_tier_are_report_only(self):
-        report = self.run_report({"modops-refcount.json": {"status": "REPORTED", "total": 900000}})
-        self.assertEqual(report["status"], "DONE")
-        self.assertEqual(report["shown"]["reference_count"]["gate"], "REPORT_ONLY")
-        self.assertEqual(report["shown"]["reference_count"]["total"], 900000)
-        self.assertEqual(report["shown"]["tier_status"]["1500"], "UNVERIFIED")
-        self.assertFalse(any(r["id"] in ("refcount", "tier_status") for r in report["rows"]))
+    def test_reference_count_gates_on_spec_count_and_tier_is_report_only(self):
+        total_only = self.run_report({"modops-refcount.json": {
+            "status": "REPORT", "total": 900000, "spec_count": 99, "missing": [], "unreadable": []}})
+        self.assertEqual(total_only["status"], "DONE")
+        self.assertNotIn("reference_count", total_only["shown"])
+        self.assertEqual(total_only["shown"]["tier_status"]["1500"], "UNVERIFIED")
+        self.assertFalse(any(r["id"] == "tier_status" for r in total_only["rows"]))
+        for spec, status in ((799_999, "DONE"), (800_000, "NOT_DONE")):
+            report = self.run_report({"modops-refcount.json": {
+                "status": "REPORT", "total": spec, "spec_count": spec, "missing": [], "unreadable": []}})
+            self.assert_row(report, "refcount", status)
+        uncounted = self.run_report({"modops-refcount.json": {
+            "status": "REPORT", "total": 1, "spec_count": 1, "missing": ["Gone.esp"], "unreadable": []}})
+        self.assert_row(uncounted, "refcount", "NOT_DONE")
+
+    def test_critical_rows_not_done(self):
+        bad = {
+            "generators": [
+                {"modops-autogen.json": {"easynpc": {"status": "FAILED", "error": "FACE_COVERAGE_REGRESSION"}}},
+                {"modops-autogen.json": {"easynpc": {"status": "NEEDS_GENERATION"}}},
+                {"modops-autogen.json": {"error": "OSError: boom"}},
+                {"modops-generator-ownership.json": {"problems": ["NPC.esp differs from its receipt hash"]}},
+            ],
+            "skse_dlls": [
+                {"modops-skse-scan.json": {"dlls": [{"mod": "M", "dll": "m.dll", "status": "HEADER_BAD",
+                                                     "effective": True, "winner": "M"}]}},
+                {"modops-skse-scan.json": {"dlls": [{"mod": "M", "dll": "m.dll", "status": "UNKNOWN",
+                                                     "effective": True, "winner": "M", "header": {}}]}},
+                {"modops-skse-scan.json": {"dlls": [{"mod": "M", "dll": "m.dll", "status": "UNKNOWN",
+                                                     "effective": False, "winner": None}]}},
+                {"modops-skse-scan.json": {"dlls": [], "unreadable_mods": [{"name": "Locked"}]}},
+            ],
+            "masters": [
+                {"modops-masters.json": {"deactivated": [], "missing_masters": [
+                    {"plugin": "Fill.esp", "missing": ["Gone.esp"]}]}},
+            ],
+            "loot": [{"modops-loot.json": {"status": "FALLBACK"}}],
+            "purple": [{"modops-textures.json": {"purple_gate": "FAIL"}}],
+        }
+        for rid, cases in bad.items():
+            for overrides in cases:
+                with self.subTest(rid=rid, overrides=overrides):
+                    report = self.run_report(overrides)
+                    self.assert_row(report, rid, "NOT_DONE")
+                    self.assertEqual([rid], [r["id"] for r in modops_done.critical_open(report)])
+
+    def test_critical_rows_pass_on_harmless_evidence(self):
+        report = self.run_report({
+            "modops-autogen.json": {"himbo": {"status": "CURRENT"}},  # EasyNPC not enabled
+            "modops-skse-scan.json": {"dlls": [
+                {"mod": "C", "dll": "msdia140.dll", "status": "NON_PLUGIN", "effective": True, "winner": "C"},
+                {"mod": "H", "dll": "h.dll", "status": "UNKNOWN", "effective": True, "winner": "H",
+                 "header": {"skse_exports_absent": True}},
+                {"mod": "Old", "dll": "a.dll", "status": "HEADER_BAD", "effective": False, "winner": "SKSE"}]},
+        })
+        for rid in modops_done.CRITICAL_ROWS:
+            self.assert_row(report, rid, "DONE")
+        self.assertEqual([], modops_done.critical_open(report))
+
+    def test_missing_critical_report_is_open(self):
+        for name in ("modops-generator-ownership.json", "modops-autogen.json", "modops-skse-scan.json",
+                     "modops-refcount.json", "modops-masters.json"):
+            with self.subTest(name=name):
+                report = self.run_report({name: None})
+                self.assertTrue(modops_done.critical_open(report))
 
     def test_tier_1500_verified_only_when_catalogue_says_so(self):
         with mock.patch.object(modops_done, "_catalogue",

@@ -604,6 +604,296 @@ class StaticAuditSmoke(FakeMO2, unittest.TestCase):
         self.assertFalse(p["ied-intro-banner"]["handled"])
         self.assertEqual("FAIL", report["result"])
 
+    def test_requirement_closure_names_skipped_rows_and_open_nexus_parents(self):
+        target = self.entry("Old Runtime Target", supported_runtimes=["1.5.97"])
+        patch = self.entry("Target Patch", tier=1500, patch_for=["Old Runtime Target"])
+        keeper = self.entry("Keeper", requires=["Base"])
+        base = self.entry("Base")
+        self.catalog([target, patch, keeper, base])
+        self.ctx.size = 1500
+        catalogue = modops.load_json(self.ctx.catalogue)
+        rows = modops.read_catalogue(self.ctx)
+        calls = []
+
+        def nexus(ctx, **kw):
+            calls.append(kw)
+            return [], {"parents": [
+                {"name": "Keeper", "state": "SATISFIED", "requirements": []},
+                {"name": "Held", "state": "REQUIREMENTS_UNVERIFIED_THIS_RUN",
+                 "requirements": []},
+                {"name": "Warned", "state": "REVIEW", "requirements": [
+                    {"state": "REVIEW", "reason": "suggested X"}]},
+                {"name": "Kept", "state": "METADATA_FAILURE", "action": "KEEP_LAST_GOOD",
+                 "requirements": []}],
+                "auto_added": [], "summary": {}}
+
+        section = audit.requirement_audit(self.ctx, catalogue, rows, 1500, nexus_audit=nexus)
+        self.assertEqual([{"offline": True, "persist": False}], calls)
+        self.assertEqual([{"mod": "Target Patch", "field": "patch_for",
+                           "target": "Old Runtime Target"}], section["catalogue_missing"])
+        self.assertEqual(["Old Runtime Target"], [x["mod"] for x in section["filtered"]])
+        self.assertEqual(["Held"], section["nexus"]["unverified"])
+        self.assertEqual(["Kept"], section["nexus"]["keep_last_good"])
+        self.assertEqual([{"mod": "Warned", "reasons": ["suggested X"]}],
+                         section["nexus"]["review"])
+        self.assertFalse(section["ok"])
+        self.catalog([keeper, base])
+        catalogue = modops.load_json(self.ctx.catalogue)
+        clean = audit.requirement_audit(
+            self.ctx, catalogue, modops.read_catalogue(self.ctx), 1500,
+            nexus_audit=lambda ctx, **kw: ([], {"parents": [], "auto_added": []}))
+        self.assertTrue(clean["ok"])
+        kept_only = audit.requirement_audit(
+            self.ctx, catalogue, modops.read_catalogue(self.ctx), 1500,
+            nexus_audit=lambda ctx, **kw: ([], {"parents": [
+                {"name": "Kept", "state": "METADATA_FAILURE", "action": "KEEP_LAST_GOOD"}],
+                "auto_added": []}))
+        self.assertFalse(kept_only["ok"])
+
+    def test_duplicate_function_fails_only_above_verified_tier(self):
+        rules = {"exclusive_groups": [
+            {"group": "weather", "mod_names": ["Base Weathers"],
+             "match_words": r"\bweathers?\b"},
+            {"group": "body", "modids": [11, 12], "hard": True,
+             "hard_sides": [[11], [12]], "reason": "two body replacers"}]}
+        rows = [self.nexus("Base Weathers", 1, 1),
+                self.nexus("Old Weather Tweak", 2, 2),
+                self.nexus("New Weathers", 3, 3, tier=1500),
+                self.nexus("Weather Patch", 4, 4, tier=1500)]
+        catalogue = {"entries": rows}
+        at1500 = audit.duplicate_audit(rules, catalogue, rows, 1500)
+        self.assertEqual([("New Weathers", "weather", ["Base Weathers"])],
+                         [(x["mod"], x["group"], x["with"])
+                          for x in at1500["overlaps_above_verified"]])
+        self.assertEqual(["Old Weather Tweak"],
+                         [x["mod"] for x in at1500["baseline_overlaps"]])
+        self.assertFalse(at1500["ok"])
+        self.assertTrue(audit.duplicate_audit(rules, catalogue, rows[:2], 1000)["ok"])
+        bodies = [self.nexus("Body A", 11, 1), self.nexus("Body B", 12, 2)]
+        catalogue["entries"] += bodies
+        hard = audit.duplicate_audit(rules, catalogue, rows[:2] + bodies, 1000)
+        self.assertEqual([["Body A", "Body B"]], [x["mods"] for x in hard["hard_conflicts"]])
+        self.assertFalse(hard["ok"])
+        # A row go filters out (not in the selected rows) is never installed.
+        self.assertTrue(audit.duplicate_audit(rules, catalogue, rows[:2] + bodies[:1], 1000)["ok"])
+
+    def test_exclusive_reviewed_keeps_overlap_listed_but_passing(self):
+        rules = {"exclusive_groups": [{"group": "weather", "mod_names": ["Base Weathers"],
+                                       "match_words": r"\bweathers?\b"}],
+                 "exclusive_reviewed": [
+                     {"name": "new weathers", "group": "weather",
+                      "reason": "sky meshes only; Base Weathers keeps the weather records"},
+                     {"name": "Other Weathers", "group": "weather", "reason": " "},
+                     {"name": "Third Weathers", "group": "lighting", "reason": "wrong group"}]}
+        rows = [self.nexus("Base Weathers", 1, 1),
+                self.nexus("New Weathers", 3, 3, tier=1500),
+                self.nexus("Other Weathers", 5, 5, tier=1500),
+                self.nexus("Third Weathers", 6, 6, tier=1500)]
+        section = audit.duplicate_audit(rules, {"entries": rows}, rows, 1500)
+        self.assertEqual([("New Weathers", "weather", ["Base Weathers"],
+                           "sky meshes only; Base Weathers keeps the weather records")],
+                         [(x["mod"], x["group"], x["with"], x["reviewed"])
+                          for x in section["overlaps_reviewed"]])
+        # Blank reason and a different group acknowledge nothing.
+        self.assertEqual(["Other Weathers", "Third Weathers"],
+                         [x["mod"] for x in section["overlaps_above_verified"]])
+        self.assertFalse(section["ok"])
+        reviewed = audit.duplicate_audit(rules, {"entries": rows[:2]}, rows[:2], 1500)
+        self.assertTrue(reviewed["ok"])
+        self.assertEqual(["New Weathers"], [x["mod"] for x in reviewed["overlaps_reviewed"]])
+
+    def test_dll_audit_checks_go_order_winner_and_unsupported_rows(self):
+        # IED shape: the 1.7.104 update depends on the base mod and must win its DLL,
+        # even though its catalogue priority is lower.
+        old = self.nexus("Old DLL", 1, 10, archive="Old.zip", priority=2)
+        new = self.nexus("New DLL", 2, 20, archive="New.zip", priority=1,
+                         dependencies=["Old DLL"])
+        helper = self.nexus("Helper", 3, 30, archive="Helper.zip", priority=3)
+        rows = [old, new, helper]
+        self.catalog(rows)
+        for row, files in ((old, {"SKSE/Plugins/Shared.dll": b"MZ old"}),
+                           (new, {"SKSE/Plugins/Shared.dll": b"MZ new"}),
+                           (helper, {"SKSE/Plugins/Lib.dll": b"MZ helper",
+                                     "Tools/Other.dll": b"MZ other"})):
+            self.plain_archive(row["archive"], {"Data/" + k: v for k, v in files.items()})
+            self.install(row["name"], self.receipt(row), files)
+        verdict = {"Old DLL": {"status": "HEADER_BAD", "reason": "1.6.640 only"},
+                   "New DLL": {"status": "HEADER_OK"},
+                   "Helper": {"status": "UNKNOWN", "skse_exports_absent": True}}
+        owner = {b"MZ old": "Old DLL", b"MZ new": "New DLL", b"MZ helper": "Helper"}
+        parser = lambda path: verdict[owner[path.read_bytes()]]
+        catalogue = modops.load_json(self.ctx.catalogue)
+        section = audit.dll_audit(self.ctx, catalogue, rows, parser=parser)
+        self.assertEqual([], section["failures"])
+        self.assertEqual([{"dll": "Shared.dll", "mod": "Old DLL"}], section["shadowed"])
+        self.assertEqual({"HEADER_OK": 1, "NON_PLUGIN": 1}, section["status_counts"])
+        self.assertEqual(1, section["other_dlls"])
+        self.assertTrue(section["ok"])
+        verdict["New DLL"] = {"status": "HEADER_BAD", "reason": "excludes 1.7.104"}
+        failed = audit.dll_audit(self.ctx, catalogue, rows, parser=parser)
+        self.assertEqual([("New DLL", "Shared.dll", "HEADER_BAD")],
+                         [(x["mod"], x["dll"], x["status"]) for x in failed["failures"]])
+        self.assertFalse(failed["ok"])
+        verdict["New DLL"] = {"status": "HEADER_OK"}
+        catalogue["runtime_unsupported"] = [{"modid": 3, "name": "Helper lib", "reason": "SE only"}]
+        unsupported = audit.dll_audit(self.ctx, catalogue, rows, parser=parser)
+        self.assertEqual(["Helper lib"],
+                         [x["name"] for x in unsupported["runtime_unsupported_selected"]])
+        self.assertFalse(unsupported["ok"])
+        (self.mo2 / "mods" / "Helper" / ".modops-install.json").unlink()
+        catalogue.pop("runtime_unsupported")
+        legacy = audit.dll_audit(self.ctx, catalogue, rows, parser=parser)
+        self.assertEqual(["Helper"], legacy["inspected_without_receipt"])
+        self.assertTrue(legacy["ok"])
+        new["required_files"] = ["SKSE/Plugins/Gone.dll"]
+        stale = audit.dll_audit(self.ctx, catalogue, rows, parser=parser)
+        # The reinstalled row is judged from its archive and still wins in go order.
+        self.assertEqual([], stale["uninspected"])
+        self.assertEqual([{"mod": "New DLL", "reason": "go would reinstall this row", "skse_dlls": 1}],
+                         stale["inspected_from_archive"])
+        self.assertEqual([], stale["failures"])
+        self.assertEqual([{"dll": "Shared.dll", "mod": "Old DLL"}], stale["shadowed"])
+        self.assertTrue(stale["ok"])
+        verdict["New DLL"] = {"status": "HEADER_BAD", "reason": "excludes 1.7.104"}
+        self.assertEqual(["New DLL"], [x["mod"] for x in audit.dll_audit(
+            self.ctx, catalogue, rows, parser=parser)["failures"]])
+        verdict["New DLL"] = {"status": "HEADER_OK"}
+        (self.mo2 / "downloads" / "New.zip").unlink()
+        gone = audit.dll_audit(self.ctx, catalogue, rows, parser=parser)
+        self.assertEqual([("New DLL", "go would reinstall this row; no local archive")],
+                         [(x["mod"], x["reason"]) for x in gone["uninspected"]])
+        self.assertFalse(gone["ok"])
+
+    def test_dll_audit_reads_archives_of_rows_go_would_install(self):
+        # 2K texture shape: reinstall-tagged, archive without any DLL -> clean.
+        texture = self.nexus("Texture 2K", 1, 10, archive="Texture.zip",
+                             reinstall="2026-11-25-4k-unpin")
+        plugin = self.nexus("New Plugin", 2, 20, archive="Plugin.zip")
+        variants = self.nexus("Variants", 3, 30, archive="Variants.zip")
+        missing = self.nexus("No Archive", 4, 40, archive="Absent.zip")
+        rows = [texture, plugin, variants, missing]
+        self.catalog(rows)
+        self.plain_archive("Texture.zip", {"textures/a.dds": b"dds"})
+        self.install("Texture 2K", self.receipt(texture), {"textures/a.dds": b"dds"})
+        self.plain_archive("Plugin.zip", {"Plugin/SKSE/Plugins/New.dll": b"MZ plugin",
+                                          "Plugin/Tools/Helper.dll": b"MZ tool"})
+        self.plain_archive("Variants.zip", {"SE/SKSE/Plugins/V.dll": b"MZ se",
+                                            "AE/SKSE/Plugins/V.dll": b"MZ ae"})
+        seen = []
+        status = {b"MZ plugin": "HEADER_OK", b"MZ se": "HEADER_BAD", b"MZ ae": "HEADER_OK"}
+
+        def parser(path):
+            seen.append(path.read_bytes())
+            return {"status": status[path.read_bytes()], "reason": "fixture"}
+
+        catalogue = modops.load_json(self.ctx.catalogue)
+        self.assertTrue(modops.requires_install(self.ctx, texture))
+        section = audit.dll_audit(self.ctx, catalogue, rows, parser=parser)
+        archived = {x["mod"]: x for x in section["inspected_from_archive"]}
+        self.assertEqual(0, archived["Texture 2K"]["skse_dlls"])
+        self.assertEqual("go would reinstall this row", archived["Texture 2K"]["reason"])
+        self.assertEqual(1, archived["New Plugin"]["skse_dlls"])
+        self.assertIn(b"MZ plugin", seen)
+        self.assertNotIn(b"MZ tool", seen)  # not an SKSE plugin path
+        self.assertEqual({"HEADER_OK": 1}, section["status_counts"])
+        self.assertEqual(1, section["other_dlls"])
+        self.assertEqual({"Variants": "not installed; V.dll: 2 variants disagree; the installer choice decides",
+                          "No Archive": "not installed; no local archive"},
+                         {x["mod"]: x["reason"] for x in section["uninspected"]})
+        self.assertFalse(section["ok"])
+        status[b"MZ se"] = "HEADER_OK"
+        rows = [texture, plugin, variants]
+        clean = audit.dll_audit(self.ctx, catalogue, rows, parser=parser)
+        self.assertEqual([], clean["uninspected"])
+        self.assertEqual(2, clean["winners_checked"])
+        self.assertTrue(clean["ok"])
+        status[b"MZ plugin"] = "HEADER_BAD"
+        bad = audit.dll_audit(self.ctx, catalogue, rows, parser=parser)
+        self.assertEqual([("New Plugin", "New.dll")], [(x["mod"], x["dll"]) for x in bad["failures"]])
+        self.assertFalse(bad["ok"])
+
+    def test_dll_winner_follows_after_rules_first_run_and_overwrite(self):
+        low = self.nexus("Low", 1, 10, archive="Low.zip", after=["High"])
+        high = self.nexus("High", 2, 20, archive="High.zip")
+        rows = [low, high]
+        self.catalog(rows)
+        for row, data in ((low, b"MZ low"), (high, b"MZ high")):
+            self.plain_archive(row["archive"], {"SKSE/Plugins/Same.dll": data})
+            self.install(row["name"], self.receipt(row), {"SKSE/Plugins/Same.dll": data})
+        status = {b"MZ low": "HEADER_OK", b"MZ high": "HEADER_BAD",
+                  b"MZ first": "HEADER_OK", b"MZ over": "HEADER_OK"}
+        parser = lambda path: {"status": status[path.read_bytes()]}
+        catalogue = modops.load_json(self.ctx.catalogue)
+        shadowed = lambda section: sorted(x["mod"] for x in section["shadowed"])
+        # after=["High"] lifts Low above High whatever the sort order says.
+        section = audit.dll_audit(self.ctx, catalogue, rows, parser=parser)
+        self.assertEqual(["High"], shadowed(section))
+        self.assertTrue(section["ok"])
+        import modops_first_run
+        status[b"MZ low"] = "HEADER_BAD"
+        self.install(modops_first_run.MOD_NAME, None, {"SKSE/Plugins/Same.dll": b"MZ first"})
+        section = audit.dll_audit(self.ctx, catalogue, rows, parser=parser)
+        self.assertEqual(["High", "Low"], shadowed(section))
+        self.assertTrue(section["ok"])
+        status[b"MZ first"] = "HEADER_BAD"
+        overwrite = self.mo2 / "overwrite" / "SKSE" / "Plugins"
+        overwrite.mkdir(parents=True)
+        (overwrite / "Same.dll").write_bytes(b"MZ over")
+        section = audit.dll_audit(self.ctx, catalogue, rows, parser=parser)
+        self.assertEqual(sorted(["High", "Low", modops_first_run.MOD_NAME]), shadowed(section))
+        self.assertTrue(section["ok"])  # the overwrite copy wins and passes
+        self.assertEqual(1, section["winners_checked"])
+
+    def test_dll_audit_follows_go_texture_step_for_reinstall_tagged_rows(self):
+        # F12 live shape: a 2K-installed row without receipt carries the catalogue
+        # "4k-unpin" token. go's texture step keeps the installed lower copy and drops the
+        # token, so the audit must judge the installed copy, not report "go would reinstall".
+        from unittest import mock
+        import modops_stability
+        row = self.nexus("Tex DLL", 7, 300, archive="four.zip", reinstall="2026-11-25-4k-unpin",
+                         variants={"2K": {"fileid": 200, "archive": "two.7z"},
+                                   "4K": {"fileid": 300, "archive": "four.zip"}})
+        self.catalog([row])
+        folder = self.install("Tex DLL", None, {"SKSE/Plugins/Tex.dll": b"MZ installed",
+                                                "textures/a.dds": b"dds"})
+        (folder / "meta.ini").write_text("[General]\nmodid=7\nfileid=200\n", encoding="utf-8")
+        seen = []
+
+        def parser(path):
+            seen.append(path.read_bytes())
+            return {"status": "HEADER_OK", "reason": "fixture"}
+
+        hardware = {"vram_bytes": 32 * 2**30, "display_height": 2160}
+        catalogue = modops.load_json(self.ctx.catalogue)
+        before = self.snapshot()
+
+        def judged():
+            with mock.patch.object(modops_stability, "planning_hardware", return_value=hardware):
+                rows = audit.go_selected_rows(self.ctx)
+            return rows, audit.dll_audit(self.ctx, catalogue, rows, parser=parser)
+
+        raw = audit.dll_audit(self.ctx, catalogue, modops.read_catalogue(self.ctx), parser=parser)
+        self.assertEqual(["Tex DLL"], [x["mod"] for x in raw["uninspected"]])  # the old false FAIL
+        rows, section = judged()
+        self.assertNotIn("reinstall", rows[0])
+        self.assertEqual(200, rows[0]["fileid"])
+        self.assertEqual([], section["uninspected"])
+        self.assertEqual(["Tex DLL"], section["inspected_without_receipt"])
+        self.assertEqual([b"MZ installed"], seen)  # the installed copy was parsed
+        self.assertEqual(1, section["winners_checked"])
+        self.assertTrue(section["ok"])
+        # The higher variant's archive is local: go upgrades from it, so the audit judges it.
+        self.plain_archive("four.zip", {"SKSE/Plugins/Tex.dll": b"MZ archive"})
+        self.ctx._texture_decided = {}
+        rows, section = judged()
+        self.assertEqual("2026-11-25-4k-unpin", rows[0]["reinstall"])
+        self.assertEqual([{"mod": "Tex DLL", "reason": "go would reinstall this row", "skse_dlls": 1}],
+                         section["inspected_from_archive"])
+        self.assertEqual(1, section["winners_checked"])
+        after = self.snapshot()
+        after.pop(str(self.mo2 / "downloads" / "four.zip"))
+        self.assertEqual(before, after)  # nothing written, no Nexus cache file
+
 
 
 if __name__ == "__main__":

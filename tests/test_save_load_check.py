@@ -418,8 +418,14 @@ class SaveLoadOffline(unittest.TestCase):
     def test_unstable_cosave_is_preserved_without_copying_it(self):
         def changing_cosave():
             if self.load_crashes():
-                with self.ess.with_suffix(".skse").open("ab") as handle:
+                cosave = self.ess.with_suffix(".skse")
+                with cosave.open("ab") as handle:
                     handle.write(b"still writing")
+                # An append stamps the real, coarse OS clock, which can land at or before the
+                # fake-clock start (time.time() taken in setUp) and trip the "newly owned" check
+                # instead of the stability check this test is about. Stamp it like FakeConsole does.
+                stamp = self.clock.epoch() + 0.5
+                os.utime(cosave, (stamp, stamp))
 
         self.clock.on_advance = changing_cosave
         result = self.run_check(health_check=self.load_crashes)

@@ -5,7 +5,7 @@ plugin's winning file. Reports spec_count (temporary refs, persistent flag 0x400
 in plugins that are neither ESM-flagged nor .esl) and total (all counted records,
 context only). Neither is the runtime handle count. Record bodies are never read.
 The counting rule is NOT verified against an upstream xEdit source (see SOURCE
-below), so the status is always REPORT and FAIL is unreachable.
+below); F2 still gates on it: spec_count at or above FAIL_THRESHOLD is FAIL.
 """
 from __future__ import annotations
 
@@ -30,11 +30,10 @@ ESL_FLAG = 0x200
 PERSISTENT_FLAG = 0x400
 
 
-def verdict(total, *, verified=SOURCE["verified"]):
-    """FAIL only with a verified source and a count at or above the threshold; else REPORT."""
-    if verified and total >= FAIL_THRESHOLD:
-        return "FAIL"
-    return "REPORT"
+def verdict(total):
+    """FAIL at or above the threshold, else REPORT. The count rule is unverified (SOURCE), so a
+    count below the threshold is a report, never a PASS."""
+    return "FAIL" if total >= FAIL_THRESHOLD else "REPORT"
 
 
 def active_plugins(profile_dir: Path):
@@ -88,8 +87,13 @@ def count_plugin(path: Path):
     return everything, temporary, tes4["flags"]
 
 
-def count_refs(mo2: Path, profile_dir: Path, game_data: Path | None = None):
+def count_refs(mo2: Path, profile_dir: Path, game_data: Path | None = None, implicit=()):
+    """`implicit`: plugins the engine loads without a plugins.txt row (base masters, Skyrim.ccc
+    creations); those not listed are counted ahead of the listed ones."""
     names = active_plugins(profile_dir)
+    if names is not None and implicit:
+        listed = {n.casefold() for n in names}
+        names = [n for n in implicit if n.casefold() not in listed] + names
     if names is None:
         return {"status": "REPORT", "error": "NO_PLUGINS_TXT", "spec_count": 0, "total": 0,
                 "top": [], "source": SOURCE, "plugins": 0, "unreadable": []}

@@ -11,6 +11,18 @@ sys.path.insert(0, str(ROOT / "tools"))
 import modops
 
 
+def trust_synthetic_tools(test):
+    """Accept synthetic tool executables (placeholder bytes) for tests of other behaviour.
+
+    The pin table and .NET checks themselves are covered by test_f4_tool_pins."""
+    import modops_toolpins
+    for name, value in (("is_pinned", lambda name, sha256: True),
+                        ("check_dotnet", lambda name, exe, **_: {"tool": name, "dotnet": "NOT_REQUIRED"})):
+        patcher = mock.patch.object(modops_toolpins, name, value)
+        patcher.start()
+        test.addCleanup(patcher.stop)
+
+
 class FakeMO2:
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="minimal-smoke-")
@@ -27,6 +39,19 @@ class FakeMO2:
         })
         self.settings.start()
         self.addCleanup(self.settings.stop)
+        # Synthetic rules (MODOPS_RULES above) are a test seam; go/update refuse them for real
+        # runs (require_pinned_rules), tested on its own in test_f4_tool_pins.
+        rules_gate = mock.patch.object(modops, "require_pinned_rules", lambda ctx: None)
+        rules_gate.start()
+        self.addCleanup(rules_gate.stop)
+        trust_synthetic_tools(self)
+        # F2: a fake tree carries none of the critical reports (LOOT, SKSE scan, masters, ...), so
+        # go-level smoke tests hold the F2 gates open-neutral; test_f2_critical_gates covers them.
+        for target, value in (("critical_gate_failures", lambda *a, **k: []),
+                              ("critical_outcome", lambda report, outcome: outcome)):
+            patcher = mock.patch.object(modops, target, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
         self.mo2 = self.base / "MO2"
         self.game = self.base / "Game"
         self.ini = self.base / "MyGames"

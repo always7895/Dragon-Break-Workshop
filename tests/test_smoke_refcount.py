@@ -97,10 +97,9 @@ class RefCountSmoke(unittest.TestCase):
         self.assertEqual(sorted(counts, reverse=True), counts)
         self.assertEqual(25, counts[0])
 
-    def test_verdict_requires_verified_source(self):
-        self.assertEqual("REPORT", rc.verdict(800_000, verified=False))
-        self.assertEqual("FAIL", rc.verdict(800_000, verified=True))
-        self.assertEqual("REPORT", rc.verdict(799_999, verified=True))
+    def test_verdict_fails_at_the_threshold_without_a_verified_source(self):
+        self.assertEqual("FAIL", rc.verdict(800_000))
+        self.assertEqual("REPORT", rc.verdict(799_999))
 
     def test_nested_world_cell_groups_compressed_refr_and_esl(self):
         mod = self.mo2 / "mods" / "ModB"

@@ -105,7 +105,7 @@ class StagedToolTests(unittest.TestCase):
             for path in staged:
                 self.assertEqual(Path(case.ctx.tools) / ag.STAGED_TOOL_DIR, path.parent)
         finally:
-            case.tearDown()
+            case.doCleanups()
 
 
 class UiTreePersistenceTests(unittest.TestCase):
@@ -126,7 +126,7 @@ class UiTreePersistenceTests(unittest.TestCase):
             state = json.loads((case.profile / "modops-lod-auto.json").read_text(encoding="utf-8"))
             self.assertEqual(tree, state["ui_tree"])
         finally:
-            case.tearDown()
+            case.doCleanups()
 
     def test_launched_pid_reaches_the_uia_spec(self):
         clock = _t35.FakeClock()

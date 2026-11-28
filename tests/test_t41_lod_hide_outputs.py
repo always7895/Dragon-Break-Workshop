@@ -77,7 +77,7 @@ def _lod_case():
 class LodRunTests(unittest.TestCase):
     def setUp(self):
         self.case = _lod_case()
-        self.addCleanup(self.case.tearDown)
+        self.addCleanup(self.case.doCleanups)
 
     def test_each_tool_sees_only_fresh_outputs(self):
         case = self.case
@@ -157,7 +157,7 @@ class DialogTests(unittest.TestCase):
 
     def test_autogen_records_dialog_without_failing_go(self):
         case = _lod_case()
-        self.addCleanup(case.tearDown)
+        self.addCleanup(case.doCleanups)
         hooks = _t35.make_hooks(case.clock, uia_driver=DialogUia())  # log never reaches Done
         result = case.run_lod(hooks)
         self.assertEqual("FAILED", result["status"])

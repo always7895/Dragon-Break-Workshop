@@ -375,8 +375,11 @@ def cumulative_rows(catalogue, size):
             and selected_entry(row, catalogue, size)]
 
 
-def tier_budget_table(catalogue, *, ctx=None, reporter=None, max_size=None):
-    """Budget only requested cumulative sizes; engine limits do not scale."""
+def tier_budget_table(catalogue, *, ctx=None, reporter=None, max_size=None, prepare=None):
+    """Budget only requested cumulative sizes; engine limits do not scale.
+
+    `prepare` maps each size's rows before measuring (the static audit applies go's
+    in-memory texture step so requires_install sees what go sees)."""
     from modops import plugin_budget, plugin_budget_policy
     policy = size_policy(catalogue)
     budget_policy = plugin_budget_policy(catalogue)
@@ -389,6 +392,8 @@ def tier_budget_table(catalogue, *, ctx=None, reporter=None, max_size=None):
     result = []
     for size in tiers:
         rows = cumulative_rows(catalogue, size)
+        if prepare is not None:
+            rows = prepare(rows)
         budget = plugin_budget(rows, ctx)
         row = {"size": size, "entries": len(rows),
                "full": budget["full"], "light": budget["light"],

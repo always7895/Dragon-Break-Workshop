@@ -10,7 +10,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from easynpc_fixture import make_plugin  # noqa: E402
 from fixture import FakeMO2, ROOT  # noqa: E402
-from test_t35_no_manual import FakeClock, FakeProc, FakeUia, make_hooks  # noqa: E402
+from test_t35_no_manual import LOD_LOG_OK, FakeClock, FakeProc, FakeUia, make_hooks  # noqa: E402
 
 import modops  # noqa: E402
 import modops_autogen as ag  # noqa: E402
@@ -72,7 +72,7 @@ class LodDetectionAndResourcesTests(FakeMO2, unittest.TestCase):
             (out / "out.bin").write_bytes(b"ok")
             key = "texgen" if "texgen" in p.stem.lower() else (
                 "xlodgen" if "xlodgen" in p.stem.lower() else "dyndolod")
-            logs[str(p.parent / ag.DEFAULT_TOOLS[key]["log"])] = "Done\nTexGen completed successfully\nDynDOLOD completed successfully\n"
+            logs[str(p.parent / ag.DEFAULT_TOOLS[key]["log"])] = LOD_LOG_OK
             return FakeProc(clock=self.clock)
 
         hooks.launch = launch

@@ -61,7 +61,7 @@ class E1FinalVerify(TempCase):
                 mock.patch.object(modops, "run_lod_chain", side_effect=AssertionError("no second LOD")), \
                 mock.patch.object(modops, "_post_verify_lod", side_effect=AssertionError("no second LOD")), \
                 mock.patch.object(modops, "go_cht_fill", lambda c: calls.append("fill")), \
-                mock.patch.object(modops, "go_face_forward", lambda c, e: calls.append("face")), \
+                mock.patch.object(modops, "go_face_forward", lambda c, e: calls.append("face")),                 mock.patch.object(modops, "go_texture_refresh", lambda c, e: None), \
                 mock.patch.object(modops, "pagefile_report", lambda: {"status": "REPORTED"}),                 mock.patch.object(modops, "repair_active_masters", lambda c: calls.append("repair")),                 mock.patch.object(modops, "require_generator_ownership", lambda c: calls.append("owner")),                 mock.patch("modops_plugincheck.gate", lambda c, fix=False, **k: calls.append("plugin_gate")), \
                 mock.patch("modops_autogen.load_pending_lod", lambda c: [{"mod": "DynDOLOD Output"}]), \
                 mock.patch("modops_autogen.clear_pending_lod", lambda c: calls.append("clear")), \
@@ -77,7 +77,8 @@ class E1FinalVerify(TempCase):
         self.assertEqual(0, result)
         self.assertEqual(1, calls.count("verify"))
         keep = ("profile", "plugin_gate", "repair", "owner", "gates", "verify")
-        self.assertEqual(["profile", "plugin_gate", "repair", "owner", "gates", "gates", "verify"],
+        # generator ownership and the refcount run inside _post_lod_gates (mocked here)
+        self.assertEqual(["profile", "plugin_gate", "repair", "gates", "gates", "verify"],
                          [c for c in calls if c in keep])
         self.assertEqual(0, budgets[0].launch_attempts)
         self.assertIsNot(old, budgets[0])
@@ -140,7 +141,7 @@ class E1FinalVerify(TempCase):
                 mock.patch.object(modops, "require_generator_ownership", lambda c: None), \
                 mock.patch.object(modops, "go_conflict_patch", lambda c, e: None), \
                 mock.patch.object(modops, "go_cht_fill", lambda c: None), \
-                mock.patch.object(modops, "go_face_forward", lambda c, e: None), \
+                mock.patch.object(modops, "go_face_forward", lambda c, e: None),                 mock.patch.object(modops, "go_texture_refresh", lambda c, e: None), \
                 mock.patch.object(modops, "run_one_game_stage", lambda c, a, e: 0), \
                 mock.patch("modops_plugincheck.gate", lambda *a, **k: None), \
                 mock.patch("modops_autogen.load_pending_lod", lambda c: []), \
@@ -155,12 +156,56 @@ class E1FinalVerify(TempCase):
     def test_post_lod_gates_report_capacity_and_validator(self):
         ctx = make_ctx(self.root)
         order = []
-        with mock.patch.object(modops, "require_valid_load_order", lambda c: order.append("validator")):
+        verdict = {"status": "PASS", "problems": []}
+        with mock.patch.object(modops, "require_valid_load_order", lambda c: order.append("validator")),                 mock.patch.object(modops, "require_generator_ownership", lambda c: order.append("owner")),                 mock.patch.object(modops, "go_refcount_report", lambda c: order.append("refs")),                 mock.patch.object(modops, "require_critical_gates", lambda c: order.append("critical")),                 mock.patch.object(modops, "_lod_order_inputs", lambda c: (lambda n: False, [], lambda n: [])),                 mock.patch.object(modops, "_esl_lookup", lambda c: (lambda n: False, {})),                 mock.patch("modops_autogen.lod_fingerprint", lambda c: "fp"),                 mock.patch("modops_lod.post_lod_report", lambda *a, **k: dict(verdict)):
             modops._post_lod_gates(ctx, lambda c, fix: order.append(("capacity", fix)) or {"over_capacity": False})
-        self.assertEqual([("capacity", False), "validator"], order)
-        with mock.patch.object(modops, "require_valid_load_order", lambda c: None):
+            self.assertEqual([("capacity", False), "validator", "owner", "refs", "critical"], order)
             with self.assertRaises(modops.ModopsError):
                 modops._post_lod_gates(ctx, lambda c, fix: {"over_capacity": True})
+            verdict.update(status="FAIL", problems=["ORDER_DRIFT: x"])
+            with self.assertRaisesRegex(modops.ModopsError, "ORDER_DRIFT"):
+                modops._post_lod_gates(ctx, lambda c, fix: {"over_capacity": False})
+        self.assertEqual("FAIL", json.loads((ctx.profile_dir / "modops-lod-gates.json").read_text())["status"])
+
+    def test_validator_failure_is_persisted_as_a_gates_fail(self):
+        ctx = make_ctx(self.root)
+        (ctx.profile_dir / "modops-lod-gates.json").write_text("{}", encoding="utf-8")
+
+        def validator(c):
+            raise modops.ModopsError("plugin DynDOLOD.esp loads after ModOps - CHT Fill.esp, which masters it")
+        with mock.patch.object(modops, "require_valid_load_order", validator),                 mock.patch.object(modops, "_lod_order_inputs", lambda c: (lambda n: False, [], lambda n: [])),                 mock.patch.object(modops, "_esl_lookup", lambda c: (lambda n: False, {})),                 mock.patch("modops_autogen.lod_fingerprint", lambda c: "fp"),                 mock.patch("modops_lod.post_lod_report",
+                           lambda *a, **k: {"status": "PASS", "problems": [], "fingerprint": "fp"}):
+            with self.assertRaisesRegex(modops.ModopsError, "post-LOD gate FAIL.*LOAD_ORDER"):
+                modops._post_lod_gates(ctx, lambda c, fix: {"over_capacity": False})
+            written = json.loads((ctx.profile_dir / "modops-lod-gates.json").read_text())
+            self.assertEqual("FAIL", written["status"])
+            self.assertTrue(written["problems"][0].startswith("LOAD_ORDER: "))
+            # The capacity flag alone is a gate problem too, and the file is written before the raise.
+            with mock.patch.object(modops, "require_valid_load_order", lambda c: None),                     self.assertRaises(modops.ModopsError):
+                modops._post_lod_gates(ctx, lambda c, fix: {"over_capacity": True})
+            written = json.loads((ctx.profile_dir / "modops-lod-gates.json").read_text())
+            self.assertEqual(("FAIL", True), (written["status"], any(
+                p.startswith("PLUGIN_CAPACITY") for p in written["problems"])))
+
+    def test_failed_final_verify_leaves_no_pass_gates_receipt(self):
+        for outcome in (1, 2):
+            ctx = make_ctx(self.root)
+            ctx._go_report["result"] = "VERIFY_PASS"
+            (ctx.profile_dir / "modops-lod-gates.json").write_text(
+                json.dumps({"schema": "modops.lod-gates.v1", "status": "PASS", "problems": [],
+                            "fingerprint": "fp"}), encoding="utf-8")
+            cleared = []
+
+            def stage(c, a, e):
+                c._go_report["result"] = "VERIFY_UNVERIFIED"  # what a rollback leaves
+                return outcome
+            with mock.patch.object(modops, "write_profile", lambda *a: None),                     mock.patch.object(modops, "_post_lod_gates", lambda *a: None),                     mock.patch.object(modops, "repair_active_masters", lambda c: None),                     mock.patch.object(modops, "require_generator_ownership", lambda c: None),                     mock.patch.object(modops, "go_conflict_patch", lambda c, e: None),                     mock.patch.object(modops, "go_cht_fill", lambda c: None),                     mock.patch.object(modops, "go_face_forward", lambda c, e: None),                     mock.patch.object(modops, "run_one_game_stage", stage),                     mock.patch("modops_plugincheck.gate", lambda *a, **k: None),                     mock.patch("modops_autogen.load_pending_lod", lambda c: []),                     mock.patch("modops_autogen.clear_pending_lod", lambda c: cleared.append(1)),                     mock.patch("modops_fastpath.seal", side_effect=AssertionError("no seal")):
+                self.assertEqual(outcome, modops.post_lod_final_verify(
+                    ctx, SimpleNamespace(), [], lambda *a, **k: {}))
+            written = json.loads((ctx.profile_dir / "modops-lod-gates.json").read_text())
+            self.assertEqual("FAIL", written["status"])
+            self.assertTrue(any(p.startswith("FINAL_VERIFY_FAILED") for p in written["problems"]))
+            self.assertEqual([], cleared)
 
     def test_pagefile_report_is_read_only_and_never_raises(self):
         self.assertIn(modops.pagefile_report()["status"], ("REPORTED", "UNVERIFIED"))
@@ -422,10 +467,12 @@ class E12Hook(TempCase):
             self.assertEqual("FAIL", modops.go_refcount_report(ctx)["status"])  # no raise
         self.assertTrue((ctx.profile_dir / "modops-refcount.json").is_file())
 
-    def test_an_error_is_swallowed(self):
+    def test_an_error_is_swallowed_and_leaves_a_fail_report_with_the_cause(self):
         ctx = make_ctx(self.root)
         with mock.patch("modops_refcount.count_refs", side_effect=ValueError("x")):
-            self.assertIsNone(modops.go_refcount_report(ctx))
+            report = modops.go_refcount_report(ctx)  # no raise
+        self.assertEqual(("FAIL", "ValueError: x"), (report["status"], report["error"]))
+        self.assertEqual(report, modops.load_json(ctx.profile_dir / "modops-refcount.json"))
 
 
 
@@ -440,7 +487,7 @@ class E13PandoraInPlaceHook(unittest.TestCase):
                 pass
         self.host = Host()
         self.host.setUp()
-        self.addCleanup(self.host.tearDown)
+        self.addCleanup(self.host.doCleanups)
         host = self.host
         host.ctx.profile_dir.mkdir(exist_ok=True)
         (host.ctx.profile_dir / "modlist.txt").write_text("+First\n", encoding="utf-8")

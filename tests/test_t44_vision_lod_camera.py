@@ -313,7 +313,7 @@ class LodAutogenT44Tests(unittest.TestCase):
                 pass
         self.case = Case()
         self.case.setUp()
-        self.addCleanup(self.case.tearDown)
+        self.addCleanup(self.case.doCleanups)
 
     def test_xlodgen_supports_terrain_capability_check(self):
         with tempfile.TemporaryDirectory() as tmp:
