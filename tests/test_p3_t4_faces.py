@@ -155,6 +155,20 @@ class FaceModelTests(Base):
         self.assertNotIn("face_coverage", verdict)
 
 
+class HeadTablesTests(Base):
+    def test_race_override_of_the_later_plugin_wins_whichever_is_read_first(self):
+        # Dawnguard overrides Skyrim's vampire race head parts; the table used to keep the plugin read
+        # last (set iteration, hash seed), so 61 vampires flipped to a false PNAM mismatch in one run.
+        write_plugin(self.game / "Dawnguard.esm", ["Skyrim.esm"], {b"RACE": {
+            RACE: [(b"EDID", b"R\0"), (b"NAM0", b""), (b"MNAM", b""), (b"HEAD", u32(HEAD_HAIR))]}})
+        plugins = {"skyrim.esm": self.game / "Skyrim.esm", "dawnguard.esm": self.game / "Dawnguard.esm"}
+        for first in ("skyrim.esm", "dawnguard.esm"):
+            tables = chk.HeadTables(plugins, ["skyrim.esm", "dawnguard.esm"])
+            tables._load(first)
+            tables._load("dawnguard.esm" if first == "skyrim.esm" else "skyrim.esm")
+            self.assertEqual(["skyrim.esm:000211"], tables.race_defaults("skyrim.esm:000100", False), first)
+
+
 class EngineModelTests(Base):
     def test_non_origin_folder_is_never_a_provider(self):
         # OBIS-style copy under its own plugin folder: the engine reads skyrim.esm/ only.

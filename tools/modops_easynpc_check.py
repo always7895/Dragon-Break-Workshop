@@ -305,10 +305,18 @@ def npc_face_records(path):
 
 
 class HeadTables:
-    """HDPT types and RACE default head parts per sex, read lazily from the origin plugins."""
+    """HDPT types and RACE default head parts per sex, read lazily from the origin plugins.
 
-    def __init__(self, plugins):
+    A RACE or HDPT type override is taken from the plugin that is last in `order`, whichever plugin is read first
+    (set iteration made it hash-seed dependent: Dawnguard's vampire races were sometimes replaced by
+    Skyrim.esm's and 61 vampires showed a false PNAM mismatch).
+    """
+
+    def __init__(self, plugins, order=()):
         self.plugins = plugins
+        self.rank = {n: i for i, n in enumerate(order)}
+        self.race_rank = {}
+        self.type_rank = {}
         self._loaded = set()
         self.types = {}
         self.defined = set()
@@ -329,8 +337,10 @@ class HeadTables:
                     if tag == b"HDPT":
                         self.defined.add(key)
                         for sub, payload in subs:
-                            if sub == b"PNAM" and len(payload) == 4:
+                            rank = self.rank.get(origin, -1)
+                            if sub == b"PNAM" and len(payload) == 4 and rank >= self.type_rank.get(key, -1):
                                 self.types[key] = struct.unpack("<I", payload)[0]
+                                self.type_rank[key] = rank
                     elif tag == b"RACE":
                         heads, inhead, sex = {0: [], 1: []}, False, None
                         for sub, payload in subs:
@@ -342,7 +352,8 @@ class HeadTables:
                                 sex = 1
                             elif inhead and sex is not None and sub == b"HEAD" and len(payload) == 4:
                                 heads[sex].append(_ref(names, struct.unpack("<I", payload)[0]))
-                        self.races[key] = heads
+                        if self.rank.get(origin, -1) >= self.race_rank.get(key, -1):
+                            self.races[key], self.race_rank[key] = heads, self.rank.get(origin, -1)
         except (OSError, ValueError, struct.error):
             return
 
@@ -650,7 +661,7 @@ class FaceModel:
         lowered = [m.casefold() for m in mods_lowest_first]
         spot = lowered.index((output_mod or "").casefold()) if (output_mod or "").casefold() in lowered else len(lowered)
         self.out_rank = spot - 0.5
-        self.tables = HeadTables(dict(self.plugins, **({self.own: esp} if esp is not None else {})))
+        self.tables = HeadTables(dict(self.plugins, **({self.own: esp} if esp is not None else {})), self.order)
         self._dropped = None
 
     def dropped_without_output(self):
