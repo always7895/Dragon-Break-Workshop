@@ -66,7 +66,10 @@ class World:
         elif command == "combat_heal":
             s.update(dummy_health=100.0, dummy_stagger_latched=False, dummy_staggered=False)
         elif command == "combat_hp1":
-            s["dummy_health"] = 1.0
+            if "hp1_once" in self.fail:
+                self.fail.discard("hp1_once")   # the first hp1 does not stick (L1 run 5), the next does
+            else:
+                s["dummy_health"] = 1.0
         elif command == "combat_weapon_1h":
             s.update(right_weapon_type=1, right_is_sword=True, right_empty=False)
         elif command == "combat_weapon_2h":
@@ -84,6 +87,8 @@ class World:
             ok = "face" not in self.fail
             s.update(face_loaded=ok, face_camera=ok, first_person=ok, third_person=not ok, face_distance=90.0)
             self.aimed = ok
+            if command == "face_dummy":
+                s["pos_x"] += 300   # the player is placed next to the circling dummy, off the QA spot
         elif command == "face_end":
             s.update(face_camera=False, first_person=False, third_person=True)
         elif command == "combat_remove":
@@ -91,7 +96,7 @@ class World:
         elif command == "combat_horse":
             s.update(horse_present=True, horse_loaded="horse" not in self.fail)
         elif command == "combat_mount":
-            s["mounted"] = "mount" not in self.fail
+            s["mounted"] = "mount" not in self.fail and wq.qa_at_spot(s)   # the horse is placed ahead of the player
         reply = dict(s, ok=ok, command=command)
         if guard:
             guard()
@@ -197,6 +202,13 @@ class CombatGroupTests(unittest.TestCase):
         row = rows(result)["light_attack"]
         self.assertEqual("UNVERIFIED", row["status"])
         self.assertIn("DUMMY_AIM_UNVERIFIED", row["reason"])
+
+    def test_aiming_rows_return_the_player_to_the_spot_and_hp1_is_resent(self):
+        result, world, _ = run(hp1_once=True)
+        self.assertEqual("PASS", result["status"], [(x["name"], x["reason"]) for x in result["groups"]])
+        self.assertEqual(2, world.calls.count("combat_hp1"))
+        self.assertTrue(wq.qa_at_spot(world.s))
+        self.assertGreaterEqual(world.calls.count("spot"), 4)   # row, after light attack, after kill, cleanup
 
     def test_shout_row_passes_only_on_real_cast_evidence(self):
         result, _, _ = run()

@@ -195,6 +195,12 @@ def run_combat(sender, native, capture, *, health_check, window_state,
         reply, ok = until(qa_at_spot, 4.0)
         return verdict(ok, "QA_SPOT_READ_BACK", "QA_SPOT_UNVERIFIED")
 
+    def back_to_spot():
+        """Aiming teleports the player next to the circling dummy (L1 run 5: facing a wall, horse refused);
+        every later row and the horse spawn expect the QA spot pose."""
+        if at_spot()["status"] != "PASS":
+            raise RuntimeError("QA_SPOT_UNVERIFIED")
+
     def dummy_spawn():
         reply, ok = until(lambda s: s.get("dummy_present") is True and s.get("dummy_loaded") is True
                           and s.get("dummy_ai_held") is True and _num(s.get("dummy_distance"))
@@ -247,14 +253,17 @@ def run_combat(sender, native, capture, *, health_check, window_state,
             raise RuntimeError("DUMMY_HEALTH_UNVERIFIED")
         samples = []
         reply = before
-        for _ in range(3):
-            aim_at_dummy()
-            settle_for_input()
-            samples += swing()
-            reply, hit = until(lambda s: _num(s.get("dummy_health")) and s["dummy_health"] < health0 - 0.01
-                               or s.get("dummy_dead") is True, 2.5)
-            if hit:
-                break
+        try:
+            for _ in range(3):
+                aim_at_dummy()
+                settle_for_input()
+                samples += swing()
+                reply, hit = until(lambda s: _num(s.get("dummy_health")) and s["dummy_health"] < health0 - 0.01
+                                   or s.get("dummy_dead") is True, 2.5)
+                if hit:
+                    break
+        finally:
+            back_to_spot()
         passed = bool(_num(reply.get("dummy_health")) and reply["dummy_health"] < health0 - 0.01)
         return verdict(passed, "LIGHT_ATTACK_TARGET_HEALTH_DROPPED", "LIGHT_ATTACK_NO_HEALTH_DROP",
                        health_before=health0, health_after=reply.get("dummy_health"), attack_states=samples,
@@ -378,18 +387,22 @@ def run_combat(sender, native, capture, *, health_check, window_state,
         equip("combat_weapon_1h", lambda s: s.get("right_is_sword") is True)
         ensure_drawn()
         ask("combat_heal")
-        ask("combat_hp1")
-        low, ok = until(lambda s: _num(s.get("dummy_health")) and s["dummy_health"] <= 1.5, 2.0)
+        # Re-sent until read back: run 5 read the dummy above 1.5 after one hp1 (cause not proven).
+        low, ok = until(lambda s: s.get("ok") is True and _num(s.get("dummy_health")) and s["dummy_health"] <= 1.5,
+                        2.0, command="combat_hp1", must_ok=False)
         if not ok:
             raise RuntimeError("DUMMY_ONE_HEALTH_UNVERIFIED")
         reply = low
-        for _ in range(5):
-            aim_at_dummy()
-            settle_for_input()
-            swing()
-            reply, dead = until(lambda s: s.get("dummy_dead") is True, 2.0)
-            if dead:
-                break
+        try:
+            for _ in range(5):
+                aim_at_dummy()
+                settle_for_input()
+                swing()
+                reply, dead = until(lambda s: s.get("dummy_dead") is True, 2.0)
+                if dead:
+                    break
+        finally:
+            back_to_spot()
         return verdict(reply.get("dummy_dead") is True, "DUMMY_KILLED", "DUMMY_NOT_DEAD",
                        health_start=1.0, dummy_dead=reply.get("dummy_dead"))
 
