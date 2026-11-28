@@ -67,7 +67,7 @@ class VisionRouteTests(unittest.TestCase):
         with mock.patch.object(vision, "_llm_result",
                                side_effect=lambda b, m, d, mime, p, *, timeout: got.setdefault(b, timeout) and QUOTA):
             vision.judge(self.img, "q", CHOICES, "a", listing=LISTING)
-        self.assertEqual(vision.VERDICT_BUDGET - vision.LATER_RESERVE_S, got["claude-cli"])
+        self.assertAlmostEqual(vision.VERDICT_BUDGET - vision.LATER_RESERVE_S, got["claude-cli"], delta=0.5)  # real clock ticks
         self.assertLessEqual(vision.MODEL_TIMEOUT, vision.VERDICT_BUDGET)
 
     @unittest.skipUnless(os.name == "nt", "CREATE_NO_WINDOW is Windows only")
