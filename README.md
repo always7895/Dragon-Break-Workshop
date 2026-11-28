@@ -51,7 +51,7 @@ Already bound by default and left alone: TDM lock-on (middle mouse), TK Dodge (G
 
 ## Limits
 
-- The **1,000 tier** has live evidence on an existing installation; **1,500 and higher tiers are unverified**. The extra 500 entries at 1,500 are catalogue candidates, not proof of an install. The smoke tier passed a cold install from zero in an isolated root; fresh-PC setup and a fresh full-tier install have not been end-to-end verified.
+- The **1,000 tier** has live evidence on an existing installation. The **1,500 tier** is the audited ceiling (`VERIFIED_MAX`) with no live run yet; **tiers above 1,500 are unverified**. The extra 500 entries at 1,500 are catalogue candidates, not proof of an install. The smoke tier passed a cold install from zero in an isolated root; fresh-PC setup and a fresh full-tier install have not been end-to-end verified.
 - About **2 of 12** recent 1,000-tier VERIFY runs crashed while loading the save-check save right after the in-world action checks. 42 repeated save/load cycles, with and without the QA plugin, did not reproduce it, so the cause is unknown. A crash always fails the run.
 - Another program that opens a console window during VERIFY (for example a scheduled task) can take the foreground. The run then stops as UNVERIFIED instead of typing into that window; rerun it.
 - Kept in English on purpose: **93 kept-original strings** (89 distinct cipher-script, acronym, code and animation-tag texts, listed in `cht-todo.json` `kept_source_entries`), **970 editor-style identifiers**, **2 skipped localization overrides** (a localized winning parent), the Rainbows Remade startup line (an SKSE DLL message, not a script) and the SkyUI `MCM: Registered <N> new menu(s).` line.

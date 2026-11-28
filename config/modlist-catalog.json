@@ -6376,7 +6376,9 @@
    "tier": 1500,
    "version": "1.0",
    "why": "added by owner URL 2026-11-21",
-   "enabled": true,
+   "enabled": false,
+   "keep_installed": true,
+   "disabled_reason": "Dropped from tier 1500 (P8 P1.1b): duplicated the exclusive weather group with Azurite Weathers III; the weather group keeps the sky meshes. The installed folder is kept, never deleted.",
    "patch_for": [],
    "dependencies": [],
    "priority": 122

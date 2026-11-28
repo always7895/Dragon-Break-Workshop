@@ -79,10 +79,11 @@ class NoInlineJudging(unittest.TestCase):
             self.assertNotIn("camera_verdict", row)
         self.assertNotIn("camera_judge", wq.run_action_qa.__code__.co_varnames)
 
-    def test_vision_default_order_claude_first_systemone_second(self):
+    def test_vision_default_order_claude_then_agy_no_systemone(self):
         order = models.DEFAULT_ORDERS["vision"]
         self.assertEqual("claude-cli", order[0])
-        self.assertEqual("systemone", order[1])
+        self.assertEqual("agy", order[1]["backend"])
+        self.assertNotIn("systemone", order)
 
     def test_judge_records_backend_and_time(self):
         listing = {"jobs": {"vision": [{"backend": "claude-cli"}]},

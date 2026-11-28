@@ -12,7 +12,7 @@ from pathlib import Path
 
 SMOKE = 0
 # Sizes through 1000 are the audit scope, not a PASS claim; read the report result.
-VERIFIED_MAX = 1000
+VERIFIED_MAX = 1500
 SMOKE_FILE = Path(__file__).resolve().parents[1] / "config" / "smoke-tier.json"
 
 

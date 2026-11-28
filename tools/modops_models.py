@@ -63,12 +63,9 @@ DEFAULT_ORDERS = {
     "screen": ("claude-cli", "omp", "codex-cli", "command"),
     "triage": ("claude-cli", "omp", "codex-cli", "command"),
     "choice": ("systemone", "claude-cli", "omp"),
-    "vision": ("claude-cli", "systemone",
-               {"backend": "agy", "model": "gemini-3.8-flash-low"},
-               {"backend": "agy", "model": "gemini-4-hydrogen-low"},
-               "codex-cli", "omp",
-               "openai-compatible:11434", "openai-compatible:1234",
-               "openai-compatible:8080", "none"),
+    # Claude CLI first (4-5 s), hidden agy Flash-medium second (13-16 s). CPU System One took 245-521 s
+    # per verdict, so it is off the default order (still usable when a settings file lists it).
+    "vision": ("claude-cli", {"backend": "agy", "model": "gemini-3.8-flash-medium"}, "none"),
 }
 MAX_PROMPT = 20000
 MAX_OUTPUT = 2 << 20

@@ -124,12 +124,9 @@ class VisionResilienceTests(unittest.TestCase):
     def test_agy_vision_llm_result_and_default_orders(self):
         self.assertEqual("gemini-3.8-flash-low", models.DEFAULT_MODELS["agy"])
         order = models.DEFAULT_ORDERS["vision"]
-        self.assertEqual("claude-cli", order[0])
-        self.assertEqual("systemone", order[1])
         self.assertEqual("none", order[-1])
         agy_entries = [x for x in order if isinstance(x, dict) and x.get("backend") == "agy"]
-        self.assertEqual(["gemini-3.8-flash-low", "gemini-4-hydrogen-low"],
-                         [x["model"] for x in agy_entries])
+        self.assertEqual(["gemini-3.8-flash-medium"], [x["model"] for x in agy_entries])
 
         seen = {}
 

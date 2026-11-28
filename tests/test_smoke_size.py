@@ -53,7 +53,7 @@ class SizeUnitsSmoke(FakeMO2, unittest.TestCase):
         self.assertEqual(10000, validate_tier(10000, policy))
 
     def test_cli_sizes_json_is_read_only_no_mo2_required(self):
-        self.catalogue([self.entry("A"), self.entry("B", tier=1500)])
+        self.catalogue([self.entry("A"), self.entry("B", tier=2000)])
         before = self.ctx.catalogue.read_bytes()
         process = subprocess.run([sys.executable, "-B", str(
             Path(__file__).resolve().parents[1] / "tools" / "modops.py"),
@@ -61,8 +61,8 @@ class SizeUnitsSmoke(FakeMO2, unittest.TestCase):
             capture_output=True, text=True, timeout=20)
         self.assertEqual(0, process.returncode, process.stderr)
         self.assertEqual({"size": 1000, "unit": 500, "max": 10000,
-                          "tiers": {"1000": 1, "1500": 1},
-                          "verified_max": 1000, "unverified": [1500]},
+                          "tiers": {"1000": 1, "2000": 1},
+                          "verified_max": 1500, "unverified": [2000]},
                          json.loads(process.stdout))
         self.assertEqual(before, self.ctx.catalogue.read_bytes())
         self.assertEqual(1500, sizes_json(

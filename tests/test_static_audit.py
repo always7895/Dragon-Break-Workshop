@@ -77,6 +77,20 @@ class StaticAuditSmoke(FakeMO2, unittest.TestCase):
         return audit.static_audit(self.ctx, **kw)
 
 
+    def test_static_audit_baseline_is_explicit_for_temp_catalogue(self):
+        self.ctx.rules = {"fomod_choices": {"89496:807132": ["Step / Armor / Enabled"]}}
+        self.catalog([self.nexus("Winged Hussar Armor and Weapons 1.3", 89496, 807132)])
+        # The repo baseline must not leak into a temp catalogue.
+        self.assertFalse(self.run_audit()["sections"]["fomod"]["ok"])
+        sections = self.run_audit(baseline={})["sections"]
+        baseline = {name: sorted(audit.finding_keys(name, sections[name])) for name in audit.BASELINED}
+        passed = self.run_audit(baseline=baseline)["sections"]["fomod"]
+        self.assertTrue(passed["ok"])
+        self.assertEqual([], passed["new_findings"])
+        failed = self.run_audit(baseline=dict(baseline, fomod=baseline["fomod"][1:]))["sections"]["fomod"]
+        self.assertFalse(failed["ok"])
+        self.assertEqual(1, len(failed["new_findings"]))
+
     def test_pass_is_read_only_and_counts_rules(self):
         self.ctx.rules = {"fomod_choices": {"1:10": ["Step / Group / Option A"]}}
         rows = [self.nexus("Pinned", 1, 10, plugins=["Pinned.esp"],
@@ -121,7 +135,7 @@ class StaticAuditSmoke(FakeMO2, unittest.TestCase):
         # a green FOMOD/master report alone is not unattended readiness.
         self.assertTrue(report["sections"]["masters"]["ok"])
         self.assertEqual(("FAIL", "AUDITED"), (report["result"], report["size_label"]))
-        self.assertEqual(1500, report["higher_tiers"][0]["size"])
+        self.assertEqual(modops_size.VERIFIED_MAX + 500, report["higher_tiers"][0]["size"])
         self.assertTrue(all(t["label"] == "UNVERIFIED" for t in report["higher_tiers"]))
 
     def test_stale_receipt_archive_only_fomod_and_orphan_pin_fail(self):
@@ -147,7 +161,7 @@ class StaticAuditSmoke(FakeMO2, unittest.TestCase):
     def test_unresolved_and_higher_tier_masters(self):
         consumer = self.nexus("Consumer", 1, 11, plugins=["Consumer.esp"],
                               archive="Consumer.zip")
-        later = self.nexus("Later", 2, 22, tier=1500,
+        later = self.nexus("Later", 2, 22, tier=2000,
                            plugins=["Later.esm"], archive="Later.zip")
         self.catalog([consumer, later])
         self.plain_archive("Consumer.zip", {
@@ -159,7 +173,7 @@ class StaticAuditSmoke(FakeMO2, unittest.TestCase):
         masters = self.run_audit()["sections"]["masters"]
         self.assertEqual(["Later.esm", "Missing.esm"],
                          [row["master"] for row in masters["unresolved"]])
-        self.ctx.size = 1500
+        self.ctx.size = 2000
         report = self.run_audit()
         self.assertEqual(["Missing.esm"],
                          [row["master"] for row in
@@ -209,10 +223,11 @@ class StaticAuditSmoke(FakeMO2, unittest.TestCase):
 
     def test_size_labels_in_cli_outputs(self):
         self.assertEqual("AUDITED", modops_size.size_label(1000))
-        self.assertEqual("UNVERIFIED", modops_size.size_label(1500))
+        self.assertEqual("AUDITED", modops_size.size_label(1500))
+        self.assertEqual("UNVERIFIED", modops_size.size_label(2000))
         self.assertEqual("AUDITED", modops_size.size_label(modops_size.SMOKE))
-        value = {"entries": [self.entry("A"), self.entry("B", tier=1500)], "scale": {}}
-        self.assertEqual([1500], modops_size.sizes_json(value)["unverified"])
+        value = {"entries": [self.entry("A"), self.entry("B", tier=2000)], "scale": {}}
+        self.assertEqual([2000], modops_size.sizes_json(value)["unverified"])
         lines = []
         modops_size.tier_budget_table(value, reporter=lines.append)
         self.assertNotIn("UNVERIFIED", lines[0])
@@ -231,7 +246,8 @@ class StaticAuditSmoke(FakeMO2, unittest.TestCase):
              "--profile", "Smoke", "--catalog", str(self.ctx.catalogue),
              "--output", str(output)],
             capture_output=True, text=True, timeout=60, env=env)
-        self.assertIn("[audit] tiers above 1000: UNVERIFIED", process.stdout, process.stderr)
+        self.assertIn(f"[audit] tiers above {modops_size.VERIFIED_MAX}: UNVERIFIED",
+                      process.stdout, process.stderr)
         self.assertEqual(before, self.snapshot())
         self.assertEqual(audit.SCHEMA, modops.load_json(output)["schema"])
 
@@ -658,8 +674,8 @@ class StaticAuditSmoke(FakeMO2, unittest.TestCase):
              "hard_sides": [[11], [12]], "reason": "two body replacers"}]}
         rows = [self.nexus("Base Weathers", 1, 1),
                 self.nexus("Old Weather Tweak", 2, 2),
-                self.nexus("New Weathers", 3, 3, tier=1500),
-                self.nexus("Weather Patch", 4, 4, tier=1500)]
+                self.nexus("New Weathers", 3, 3, tier=2000),
+                self.nexus("Weather Patch", 4, 4, tier=2000)]
         catalogue = {"entries": rows}
         at1500 = audit.duplicate_audit(rules, catalogue, rows, 1500)
         self.assertEqual([("New Weathers", "weather", ["Base Weathers"])],
@@ -686,9 +702,9 @@ class StaticAuditSmoke(FakeMO2, unittest.TestCase):
                      {"name": "Other Weathers", "group": "weather", "reason": " "},
                      {"name": "Third Weathers", "group": "lighting", "reason": "wrong group"}]}
         rows = [self.nexus("Base Weathers", 1, 1),
-                self.nexus("New Weathers", 3, 3, tier=1500),
-                self.nexus("Other Weathers", 5, 5, tier=1500),
-                self.nexus("Third Weathers", 6, 6, tier=1500)]
+                self.nexus("New Weathers", 3, 3, tier=2000),
+                self.nexus("Other Weathers", 5, 5, tier=2000),
+                self.nexus("Third Weathers", 6, 6, tier=2000)]
         section = audit.duplicate_audit(rules, {"entries": rows}, rows, 1500)
         self.assertEqual([("New Weathers", "weather", ["Base Weathers"],
                            "sky meshes only; Base Weathers keeps the weather records")],
@@ -894,6 +910,75 @@ class StaticAuditSmoke(FakeMO2, unittest.TestCase):
         after.pop(str(self.mo2 / "downloads" / "four.zip"))
         self.assertEqual(before, after)  # nothing written, no Nexus cache file
 
+
+
+PROMPTS = [
+    {"id": "mcm-first-run", "handled": False, "providers_missing": ["Precision"],
+     "generator_selected": True},
+    {"id": "oar-welcome-banner", "handled": False, "reason": "no verified safe value in fresh downloadable INI",
+     "fresh_winner": "OpenAnimationReplacer", "fresh_value": "true"},
+    {"id": "skse-plugin-message-box", "handled": False, "dll_evidence": ["Mod: Plugin.dll"]},
+]
+
+
+class StaticAuditBaselineTests(unittest.TestCase):
+    def sections(self, uncovered=(), unresolved=(), prompts=()):
+        return {
+            "fomod": {"ok": not uncovered, "uncovered": list(uncovered), "unmatched_pins": {},
+                      "unmatched_preferences": {}, "orphan_pins": [], "orphan_preferences": [],
+                      "classifications": [{"name": n, "classification": "FOMOD_UNCOVERED",
+                                           "reason": "pinned archive has no readable FOMOD ModuleConfig"}
+                                          for n in uncovered]},
+            "masters": {"ok": not unresolved, "declared_not_deployed": [],
+                        "unverified_consumers": [], "generated_unverified": [],
+                        "loose_game_data_masters": [], "unresolved": [
+                            {"mod": m, "plugin": "a.esp", "master": "b.esp"} for m in unresolved]},
+            "first_run": {"ok": not prompts, "unverified_sources": [], "prompts": list(prompts),
+                          "unregistered_keys": []},
+        }
+
+    def test_baseline_passes_known_findings_and_fails_new_ones(self):
+        known = self.sections(uncovered=["Old Mod"], unresolved=["Old Master"], prompts=PROMPTS)
+        baseline = {name: sorted(audit.finding_keys(name, known[name])) for name in audit.BASELINED}
+        audit.apply_baseline(known, baseline)
+        self.assertTrue(all(known[name]["ok"] for name in audit.BASELINED))
+        self.assertTrue(all(known[name]["new_findings"] == [] for name in audit.BASELINED))
+
+        base = dict(uncovered=["Old Mod"], unresolved=["Old Master"], prompts=PROMPTS)
+        grown_prompts = [dict(PROMPTS[0], providers_missing=["Precision", "FEC"]),
+                         dict(PROMPTS[1], fresh_value="false"),
+                         dict(PROMPTS[2], dll_evidence=["Mod: Plugin.dll", "New: New.dll"])]
+        cases = {
+            "fomod": self.sections(**dict(base, uncovered=["Old Mod", "New Mod"])),
+            "masters": self.sections(**dict(base, unresolved=["Old Master", "New Master"])),
+            "first_run mcm": self.sections(**dict(base, prompts=[grown_prompts[0]] + PROMPTS[1:])),
+            "first_run ini": self.sections(**dict(base, prompts=[PROMPTS[0], grown_prompts[1], PROMPTS[2]])),
+            "first_run skse": self.sections(**dict(base, prompts=PROMPTS[:2] + [grown_prompts[2]])),
+        }
+        for label, grown in cases.items():
+            audit.apply_baseline(grown, baseline)
+            name = label.split()[0]
+            self.assertFalse(grown[name]["ok"], label)
+            self.assertEqual(1, len(grown[name]["new_findings"]), label)
+
+    def test_missing_baseline_keeps_failures(self):
+        failing = self.sections(uncovered=["Old Mod"], prompts=PROMPTS)
+        audit.apply_baseline(failing, {})
+        self.assertFalse(failing["fomod"]["ok"])
+        self.assertFalse(failing["first_run"]["ok"])
+
+
+class SmootherSkiesTierTests(FakeMO2, unittest.TestCase):
+    def test_smoother_skies_is_dropped_at_1500_and_kept_installed_at_1000(self):
+        self.ctx.catalogue = modops.ROOT / "config" / "modlist-catalog.json"
+        self.ctx.size = 1500
+        self.assertNotIn("Smoother Skies 1.0", [e["name"] for e in modops.read_catalogue(self.ctx)])
+        entry = next(e for e in modops.load_json(self.ctx.catalogue)["entries"]
+                     if e["name"] == "Smoother Skies 1.0")
+        self.assertIs(True, entry.get("keep_installed"))
+        self.assertTrue(entry.get("disabled_reason"))
+        self.ctx.size = 1000
+        self.assertIn("Smoother Skies 1.0", [e["name"] for e in modops._kept_disabled_entries(self.ctx)])
 
 
 if __name__ == "__main__":

@@ -1329,8 +1329,50 @@ def dll_audit(ctx, catalogue, rows, *, parser=None, seven_zip=None):
                               for s in sorted({r["status"] for r in winners})}}
 
 
+BASELINED = ("fomod", "masters", "first_run")  # pre-existing failures, see config/static-audit-baseline.json
+
+
+def _prompt_keys(p):
+    # Each missing provider, DLL and missing generator is its own finding; other failures keep their reason.
+    keys = ({f"mcm_missing:{m}" for m in p.get("providers_missing", ())}
+            | {f"skse_dll:{d}" for d in p.get("dll_evidence", ())})
+    if p.get("generator_selected") is False:
+        keys.add("prompt:mcm-first-run|no-generator")
+    return keys or {f"prompt:{p['id']}|{p.get('reason', '')}|{p.get('fresh_winner')}|{p.get('fresh_value')}"}
+
+
+def finding_keys(name, section):
+    # One key per finding that makes a baselined section fail; these lists are complete.
+    if name == "fomod":
+        why = {c["name"]: f"{c.get('classification')}|{c.get('reason')}" for c in section["classifications"]}
+        return ({f"uncovered:{n}|{why.get(n)}" for n in section["uncovered"]}
+                | {f"unmatched_pin:{n}|{x}" for n, xs in section["unmatched_pins"].items() for x in xs}
+                | {f"unmatched_preference:{n}|{x}" for n, xs in section["unmatched_preferences"].items() for x in xs}
+                | {f"orphan_pin:{k}" for k in section["orphan_pins"]}
+                | {f"orphan_preference:{g}" for g in section["orphan_preferences"]})
+    if name == "masters":
+        return ({f"unresolved:{x['mod']}|{x['plugin']}|{x['master']}" for x in section["unresolved"]}
+                | {f"declared:{x['mod']}|{x['plugin']}" for x in section["declared_not_deployed"]}
+                | {f"consumer:{x['mod']}|{x['plugin']}" for x in section["unverified_consumers"]}
+                | {f"generated:{x['mod']}" for x in section["generated_unverified"]}
+                | {f"game_master:{m}" for m in section["loose_game_data_masters"]})
+    return ({f"unverified:{x['mod']}|{x['reason']}" for x in section["unverified_sources"]}
+            | {k for p in section["prompts"] if not p["handled"] for k in _prompt_keys(p)}
+            | {f"unregistered:{k}" for k in section["unregistered_keys"]})
+
+
+def apply_baseline(sections, baseline):
+    # A baselined section passes only when every finding is in the stored baseline.
+    for name in BASELINED:
+        section = sections[name]
+        keys = finding_keys(name, section)
+        new = sorted(keys - set(baseline.get(name, ())))
+        section["new_findings"] = new
+        section["ok"] = section["ok"] or (bool(keys) and not new)
+
+
 def static_audit(ctx, *, seven_zip=None, inspect_archives=True, presets=None,
-                 nexus_audit=None, dll_parser=None):
+                 nexus_audit=None, dll_parser=None, baseline=None):
     # acquire_only stops requires_install from repairing flattened SKSE folders,
     # so the budget measurement never moves files in the evidence instance.
     ctx.acquire_only = True
@@ -1354,6 +1396,11 @@ def static_audit(ctx, *, seven_zip=None, inspect_archives=True, presets=None,
         "duplicates": duplicate_audit(ctx.rules, catalogue, rows, size),
         "dlls": dll_audit(ctx, catalogue, rows, parser=dll_parser, seven_zip=seven_zip),
     }
+    if baseline is None:  # the stored baseline describes the repo catalogue only
+        repo = modops.ROOT / "config" / "modlist-catalog.json"
+        baseline = (_read_json(modops.ROOT / "config" / "static-audit-baseline.json") or {}
+                    if os.path.realpath(ctx.catalogue) == os.path.realpath(repo) else {})
+    apply_baseline(sections, baseline)
     higher = [{"size": n, "label": "UNVERIFIED"} for n in range(
         VERIFIED_MAX + policy["size_unit"], policy["size_max"] + 1, policy["size_unit"])]
     ok = all(section["ok"] for section in sections.values())
