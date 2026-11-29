@@ -87,6 +87,11 @@ class MenuStallFlow(unittest.TestCase):
         for folder in (self.ctx.mo2, self.ctx.game, self.ctx.ini,
                        self.ctx.profile_dir, self.ctx.backup):
             folder.mkdir(parents=True)
+        # game_launch_claim calls the real headroom guard (stops LLM servers, reads VRAM): never here.
+        import modops_hostlock
+        headroom = mock.patch.object(modops_hostlock, "guard_game_launch", lambda: None)
+        headroom.start()
+        self.addCleanup(headroom.stop)
 
     def simulate(self, screen="menu", *, signal=False, native_arrival=None):
         clock = Clock()

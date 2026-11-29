@@ -52,6 +52,17 @@ PERF_SECONDS_TARGET = 90
 PERF_MIN_SECONDS = 60.0
 PERF_MEDIAN_FPS_MIN = 90.0
 PERF_P1_LOW_FPS_MIN = 60.0
+# The native counter times BSTimer updates (game main-loop frames), never presented frames, so frame
+# generation does not inflate it. With frame generation on, the player sees about twice the rendered
+# rate, so the rendered floor is 60 median / 45 1% low; with it off or unknown the 90 / 60 floor stands.
+PERF_FG_MEDIAN_FPS_MIN = 60.0
+PERF_FG_P1_LOW_FPS_MIN = 45.0
+# Longest single frame allowed in a sample. Run-9/10/11-era samples peaked at 44.9, 35.2 and 31.1 ms, so
+# 50 ms (20 fps for one frame) passes the known-good runs and still fails a real stall.
+PERF_HITCH_MAX_MS = 50.0
+PERF_VISTA_SETTLE_S = 6.0    # after the weather/hour lock, before the vista sample starts
+PERF_VISTA_SECONDS = 25.0    # vista sample length; PERF_VISTA_MIN_SECONDS of frames must arrive
+PERF_VISTA_MIN_SECONDS = 20.0
 PERF_VRAM_DELTA_MAX_MIB = 27 * 1024   # 27 GB read as GiB of the nvidia-smi MiB figure
 FACE_FIX_DLL = "facegenfixes.dll"     # Face Discoloration Fix SE 1.0.4
 
@@ -135,9 +146,9 @@ def run_combat(sender, native, capture, *, health_check, window_state,
         return dict(detail, status="PASS" if passed else "FAIL", reason=reason_ok if passed else reason_bad)
 
     def settle_for_input():
-        """Readiness wait (no fixed sleep): not staggered, not mid-attack, no menu."""
-        reply, ok = until(lambda s: s.get("staggered") is False and s.get("attack_state") == 0
-                          and s.get("menu_blocked") is False, 5.0)
+        """Readiness wait (no fixed sleep) shared with action QA: not staggered, not mid-attack, no menu."""
+        from modops_worldqa import qa_input_ready
+        reply, ok = until(qa_input_ready, 5.0)
         if not ok:
             raise RuntimeError("PLAYER_NOT_READY_FOR_INPUT")
         return reply
@@ -149,6 +160,7 @@ def run_combat(sender, native, capture, *, health_check, window_state,
         reply, ok = until(lambda s: s.get("ready_weapon_input_enabled") is True, 3.5)
         if not ok:
             raise RuntimeError("READY_WEAPON_PERMISSION_UNVERIFIED")
+        settle_for_input()
         sender.key(COMBAT_KEYS["ready_weapon"]["key"])
         reply, ok = until(lambda s: s.get("weapon_drawn") is True, 4.0)
         if not ok:
@@ -475,6 +487,7 @@ def run_combat(sender, native, capture, *, health_check, window_state,
         dismounted = False
         if mounted:
             for _ in range(3):
+                settle_for_input()
                 sender.key(COMBAT_KEYS["activate"]["key"], 120)
                 reply, dismounted = until(lambda s: s.get("mounted") is False, 4.0)
                 if dismounted:
@@ -636,12 +649,34 @@ def native_perf(reply):
     return {k[len("perf_"):]: reply[k] for k in keys}
 
 
-def evaluate_perf(frames, monitor, active=None):
-    """Gate: median >= 90 fps (the lower of the whole sample and the combat-and-walk part),
-    1% low >= 60 fps, peak VRAM minus baseline < 27 GB."""
+def perf_floors(frame_generation):
+    """(median fps, 1% low fps) floors on rendered frames."""
+    if frame_generation is True:
+        return PERF_FG_MEDIAN_FPS_MIN, PERF_FG_P1_LOW_FPS_MIN
+    return PERF_MEDIAN_FPS_MIN, PERF_P1_LOW_FPS_MIN
+
+
+def _frame_failure(frames, median, frame_generation):
+    """The failing frame-time reason, or None: median, 1% low, then the single-frame hitch ceiling."""
+    median_min, low_min = perf_floors(frame_generation)
+    if median < median_min:
+        return "PERF_MEDIAN_FPS_BELOW_%d" % median_min
+    if frames["p1_low_fps"] < low_min:
+        return "PERF_P1_LOW_FPS_BELOW_%d" % low_min
+    if frames["max_frame_ms"] > PERF_HITCH_MAX_MS:
+        return "PERF_HITCH_ABOVE_%dMS" % PERF_HITCH_MAX_MS
+    return None
+
+
+def evaluate_perf(frames, monitor, active=None, frame_generation=None):
+    """Gate on rendered frames: median >= 90 fps (the lower of the whole sample and the combat-and-walk
+    part), 1% low >= 60 fps (60 / 45 when `frame_generation` is True), no frame above the hitch ceiling,
+    peak VRAM minus baseline < 27 GB."""
+    median_min, low_min = perf_floors(frame_generation)
     out = {"status": "UNVERIFIED", "reason": "PERF_NOT_RUN", "target_seconds": PERF_SECONDS_TARGET,
-           "gates": {"median_fps_min": PERF_MEDIAN_FPS_MIN, "p1_low_fps_min": PERF_P1_LOW_FPS_MIN,
-                     "vram_delta_max_mib": PERF_VRAM_DELTA_MAX_MIB}}
+           "frame_generation": frame_generation,
+           "gates": {"median_fps_min": median_min, "p1_low_fps_min": low_min,
+                     "max_frame_ms": PERF_HITCH_MAX_MS, "vram_delta_max_mib": PERF_VRAM_DELTA_MAX_MIB}}
     if frames is None or not frames.get("frames"):
         out["reason"] = "PERF_SAMPLE_UNAVAILABLE"
         return out
@@ -657,10 +692,9 @@ def evaluate_perf(frames, monitor, active=None):
         out["median_fps_active"] = active["median_fps"]   # combat + walk only, before the idle extension
         median = min(median, active["median_fps"])
     out["median_fps_gated"] = median
-    if median < PERF_MEDIAN_FPS_MIN:
-        out.update(status="FAIL", reason="PERF_MEDIAN_FPS_BELOW_%d" % PERF_MEDIAN_FPS_MIN)
-    elif frames["p1_low_fps"] < PERF_P1_LOW_FPS_MIN:
-        out.update(status="FAIL", reason="PERF_P1_LOW_FPS_BELOW_%d" % PERF_P1_LOW_FPS_MIN)
+    failure = _frame_failure(frames, median, frame_generation)
+    if failure:
+        out.update(status="FAIL", reason=failure)
     elif out["vram"]["delta_mib"] is None:
         out["reason"] = "PERF_VRAM_UNAVAILABLE"
     elif out["vram"]["delta_mib"] >= PERF_VRAM_DELTA_MAX_MIB:
@@ -668,6 +702,37 @@ def evaluate_perf(frames, monitor, active=None):
     else:
         out.update(status="PASS", reason="PERF_GATES_MET")
     return out
+
+
+def evaluate_vista_perf(frames, locked, frame_generation=None):
+    """Gate the locked weather/time vista sample with the same rendered-frame floors and hitch ceiling.
+    `locked` is the vista_lock reply; without a confirmed lock the sample proves nothing."""
+    out = {"status": "UNVERIFIED", "reason": "PERF_VISTA_NOT_RUN", "frame_generation": frame_generation}
+    if not isinstance(locked, dict) or locked.get("ok") is not True or locked.get("vista_locked") is not True:
+        out["reason"] = "PERF_VISTA_LOCK_UNCONFIRMED"
+        return out
+    out.update(weather=locked.get("vista_weather"), game_hour=locked.get("vista_hour"))
+    if frames is None or not frames.get("frames"):
+        out["reason"] = "PERF_VISTA_SAMPLE_UNAVAILABLE"
+        return out
+    out["frame_time"] = dict(frames)
+    if frames.get("seconds", 0) < PERF_VISTA_MIN_SECONDS:
+        out["reason"] = "PERF_VISTA_SAMPLE_TOO_SHORT"
+        return out
+    failure = _frame_failure(frames, frames["median_fps"], frame_generation)
+    if failure:
+        out.update(status="FAIL", reason=failure.replace("PERF_", "PERF_VISTA_", 1))
+    else:
+        out.update(status="PASS", reason="PERF_VISTA_GATES_MET")
+    return out
+
+
+def merge_vista(perf, vista):
+    """Attach the vista verdict to the perf block; a traversal PASS only stands when the vista passed too."""
+    perf["vista"] = vista
+    if perf.get("status") == "PASS" and vista.get("status") != "PASS":
+        perf.update(status=vista["status"], reason=vista["reason"])
+    return perf
 
 
 # ---- world gate -------------------------------------------------------------------------------------

@@ -36,6 +36,13 @@ class QACocForkOffline(FakeMO2, unittest.TestCase):
             self.assertEqual(digest, hashlib.sha256(path.read_bytes()).hexdigest())
         self.assertEqual(self.pin["dll_sha256"], wq.qa_tool(self.ctx)["dll_sha256"])
 
+    def test_player_graph_sink_starts_with_the_session_and_reports_attack_events(self):
+        src = wq.QA_COC_SOURCE.read_text(encoding="utf-8")
+        prepare = src[src.index('command == "prepare"'):]
+        self.assertIn("InstallPlayerGraphSink(player)", prepare[:prepare.index("else if")])
+        for needle in ('"attack_events":{}', '"power_attack_events":{}', '"attack_event_age_ms":{}', "weaponswing", "hitframe"):
+            self.assertIn(needle, src)
+
     def test_native_source_uses_nonblocking_task_queues_and_one_shot_latch(self):
         src = wq.QA_COC_SOURCE.read_text(encoding="utf-8")
         for required in ("kDataLoaded", "AddUITask(", "AwaitMainMenu",

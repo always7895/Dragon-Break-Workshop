@@ -85,6 +85,9 @@ NATIVE_REQUEST_TIMEOUT_S = 6.0
 AUTOSAVE_TIMER_WARN_S = 540   # the autosave addon fires a Papyrus timer at 10 minutes
 PERF_EXTENSION_MAX_S = 40     # idle extension so the perf sample reaches its minimum length
 NATIVE_RERUN_ERRORS = ("NATIVE_REPLY_TIMEOUT", "NATIVE_REQUEST_PUBLISH_TIMEOUT")
+ATTACK_LATCH_S = 2.5  # the same non-zero attack_state this long is a latched kDraw (L1 run 11), not a swing
+ATTACK_EVENT_QUIET_MS = 800  # no attack graph event this long = the swing is over (graph events replace attack_state)
+NATIVE_READY_WAIT_S = 5.0  # fresh-request window for a not-yet-ready native state before it stays a hard FAIL
 ACTION_QA_BUDGET_S = 300.0  # fail-closed 5-minute cap; normal native replies much faster
 CAMERA_JUDGED_GROUPS = ("third_person", "jump_sprint", "draw_sword", "light_attacks",
                          "power_attack", "block", "flames")
@@ -1331,7 +1334,7 @@ class NativeQAControl:
                 "combat_spawn", "combat_engage", "combat_heal", "combat_hp1", "combat_remove",
                 "combat_horse", "combat_mount", "combat_dodge", "combat_weapon_1h", "combat_weapon_2h",
                 "combat_weapon_unarmed", "face_dummy", "face_alvor", "face_sigrid", "face_end",
-                "perf_start", "perf_stop", "perf_sample",
+                "perf_start", "perf_stop", "perf_sample", "perf_reset", "vista_lock", "vista_release",
                 # L3 stability pass: collision off + speedmult 250 with readback
                 "l3_fly_on", "l3_fly_off"}
 
@@ -1545,10 +1548,41 @@ def save_native_state_with_focus_recovery(sender, native, recovery, health_check
     return native.request("state", guard=_native_poll_guard(sender.guard))
 
 
-def qa_native_ready(state):
+def qa_native_ready(state, *, allow_combat=False):
     return (state.get("ok") is True and state.get("ready") is True and state.get("protected") is True and
             state.get("tutorials_disabled") is True and state.get("bindings_standard") is True and
-            state.get("in_combat") is False and state.get("menu_blocked") is False)
+            (allow_combat or state.get("in_combat") is False) and state.get("menu_blocked") is False)
+
+
+def qa_attack_events_live(state):
+    return type(state.get("attack_events")) is int and state["attack_events"] > 0
+
+
+def qa_attack_evidence(power, base, state):
+    """A fresh attack graph event after the request, or a fresh attack_state 0 -> >0 (A1c rule)."""
+    key = "power_attack_events" if power else "attack_events"
+    count = state.get(key)
+    if type(count) is int and count > (base.get(key) if type(base.get(key)) is int else 0):
+        return True
+    attack = state.get("attack_state")
+    return base.get("attack_state") == 0 and type(attack) is int and attack > 0
+
+
+def qa_input_ready(state, *, allow_latched=False):
+    """Safe moment for any action or combat input: idle, steady and no menu open.
+
+    Shared by action QA and combat QA (L1 run 11 pressed into a latched attack_state and an open combat).
+    `allow_latched`: a kDraw that stopped moving is not a swing in progress, so it does not block inputs."""
+    attack = state.get("attack_state")
+    age = state.get("attack_event_age_ms")
+    if type(age) is int and 0 <= age < ATTACK_EVENT_QUIET_MS:
+        return False
+    # Once graph events arrive they judge the swing; a non-zero attack_state alone no longer blocks.
+    live = qa_attack_events_live(state)
+    return ((attack == 0 or ((allow_latched or live) and type(attack) is int and attack > 0))
+            and state.get("staggered") is False
+            and state.get("menu_blocked") is False
+            and not any(v for k, v in state.items() if k.endswith("_menu_open")))
 
 
 def qa_native_world_observed(state, pid):
@@ -1819,6 +1853,26 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
     focus and always releases held keys/buttons, even on timeout or interruption.
     """
     clock, sleep = clock or time.monotonic, sleep or time.sleep
+    # An attack that wakes a bystander (L1 run 11, power_attack) opens combat; the protected player
+    # takes no harm and the later save check clears it with combat_quiet, so no row needs it closed.
+    # Combat that was already open when the run began (no calm read yet) still blocks every row.
+    calm_seen = []
+    attack_seen = [None, None]  # [value, first seen at] of the current non-zero attack_state
+
+    def attack_latched(s):
+        value = s.get("attack_state")
+        if type(value) is not int or value <= 0:
+            attack_seen[:] = [None, None]
+            return False
+        if attack_seen[0] != value:
+            attack_seen[:] = [value, clock()]
+        return clock() - attack_seen[1] >= ATTACK_LATCH_S
+
+    def action_ready(s):
+        if qa_native_ready(s):
+            calm_seen.append(True)
+            return True
+        return bool(calm_seen) and qa_native_ready(s, allow_combat=True)
     started = clock()
     result = {"status": "UNVERIFIED", "claim": "exercised_actions_observed_stability",
               "animation_review": "REVIEW_REQUIRED", "balance_review": "N/A_QA_PROTECTION",
@@ -1903,6 +1957,7 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
         stage_index = len(getattr(native, "stage_timings", ()))
         observed_ids = set()
         def observe(reply):
+            attack_latched(reply)  # every fresh reply feeds the latch timer
             ident = reply.get("request_id")
             if row is not None and reply and (not ident or ident not in observed_ids):
                 row["state_samples"].append({"t_s": round(clock()-started, 3),
@@ -1945,7 +2000,15 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
                     timeout=max(0, deadline-clock()), retry_timeouts=retry_timeouts)
             else:
                 observe(reply)
-            if not qa_native_ready(reply):
+                if not action_ready(reply):
+                    # Fresh requests, bounded; a read that stays unready falls through to the hard fail below.
+                    try:
+                        reply = native.await_state(reply, lambda r: observe(r) and action_ready(r),
+                            guard=native_guard, timeout=NATIVE_READY_WAIT_S, retry_timeouts=True)
+                    except NativeQAError as exc:
+                        if str(exc) != "NATIVE_STATE_UNVERIFIED":
+                            raise
+            if not action_ready(reply):
                 if row is not None:
                     row["failing_criterion"] = "native_ready"
                 raise ActionQAError("NATIVE_ACTION_STATE_UNVERIFIED")
@@ -2025,7 +2088,7 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
         def active(s):
             name = row["name"]
             if name == "jump_sprint":
-                if s and not qa_native_ready(s):
+                if s and not action_ready(s):
                     raise ActionQAError("NATIVE_ACTION_STATE_UNVERIFIED")
                 # The mailbox's final read can return a real but late reply.
                 if s.get("sprinting") is True and clock() > sprint_deadline:
@@ -2037,7 +2100,7 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
                 return s.get("blocking") is True
             if name == "flames":
                 return s.get("casting_flames") is True
-            return type(s.get("attack_state")) is int and s["attack_state"] > 0
+            return qa_attack_evidence(name == "power_attack", row.get("attack_base") or {}, s)
         row["during"] = state(predicate=active, until=sprint_deadline,
                               retry_timeouts=row["name"] == "jump_sprint", request_guard=active_guard,
                               criterion="sprinting_true" if row["name"] == "jump_sprint" else row["name"] + "_active")
@@ -2111,9 +2174,9 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
     def locomotion_permission(flag, deadline, current=None):
         deadline = min(deadline, clock() + SPRINT_OBSERVE_S)
         def enabled(sample):
-            if not qa_native_ready(sample):
+            if not action_ready(sample):
                 raise ActionQAError("NATIVE_ACTION_STATE_UNVERIFIED")
-            return sample.get(flag) is True
+            return sample.get(flag) is True and qa_input_ready(sample, allow_latched=attack_latched(sample))
 
         if current is None or not enabled(current):
             current = state(predicate=enabled, until=deadline, criterion=flag, request_guard=camera_guard)
@@ -2121,7 +2184,19 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
             raise ActionQAError("ACTION_OBSERVATION_DEADLINE")
         return current
 
-    def key(name, ms=80, during=False, *, until=None):
+    def ready_for_input():
+        """One wait before every action input: fresh echoed replies until idle, steady, menu closed."""
+        try:
+            return state(predicate=lambda s: action_ready(s) and qa_input_ready(s, allow_latched=attack_latched(s)),
+                         observe_timeout=NATIVE_READY_WAIT_S, retry_timeouts=True, criterion="input_ready")
+        except NativeQAError as exc:
+            if str(exc) != "NATIVE_STATE_UNVERIFIED":
+                raise
+            raise ActionQAError("NATIVE_ACTION_STATE_UNVERIFIED") from exc
+
+    def key(name, ms=80, during=False, *, until=None, ready=True):
+        if ready:
+            ready_for_input()
         guard()
         if until is not None and clock() + ms / 1000 >= until:
             raise ActionQAError("WEAPON_TRANSITION_DEADLINE" if name == "R" else "ACTION_OBSERVATION_DEADLINE")
@@ -2129,6 +2204,12 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
         sender.key(name, ms, during=held if during else None)
 
     def button(name, ms, during=True):
+        idle = ready_for_input()
+        # A swing is only proof when attack_state starts at 0; a latched kDraw cannot show a fresh 0 -> >0.
+        if row["name"] in ("light_attacks", "power_attack") and not any("button" in i for i in row["input"]):
+            row["attack_base"] = idle
+            if idle.get("attack_state") != 0 and not qa_attack_events_live(idle):
+                raise ActionQAError("ATTACK_STATE_STUCK")
         row["input"].append({"button": name, "hold_ms": ms})
         guard()
         sender.button(name, ms, during=held if during else None)
@@ -2139,7 +2220,7 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
         deadline = min(started + ACTION_QA_BUDGET_S, clock() + 12)
 
         def check(s):
-            if not qa_native_ready(s):
+            if not action_ready(s):
                 raise ActionQAError("NATIVE_ACTION_STATE_UNVERIFIED")
             # Drawing is proven with an empty left hand or with the Flames
             # spell the flames group leaves equipped; sheathing needs Flames.
@@ -2224,7 +2305,7 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
                     raise
                 # The last request could have been lost or delayed. Re-read
                 # before deciding whether another toggle is actually needed.
-                current = state(predicate=qa_native_ready, observe_timeout=deadline-clock(),
+                current = state(predicate=action_ready, observe_timeout=deadline-clock(),
                                 retry_timeouts=True, request_guard=camera_guard, criterion=criterion)
         row["failing_criterion"] = criterion
         raise NativeQAError("NATIVE_STATE_UNVERIFIED")
@@ -2241,7 +2322,7 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
         if reply.get("ok") is not True:
             raise ActionQAError("QA_SPOT_REFUSED")
         try:
-            placed = state(predicate=lambda s: qa_native_ready(s) and qa_at_spot(s),
+            placed = state(predicate=lambda s: action_ready(s) and qa_at_spot(s),
                            observe_timeout=8, retry_timeouts=True,
                            request_guard=camera_guard, criterion="at_qa_spot")
         except NativeQAError as exc:
@@ -2389,7 +2470,7 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
                             # pitch at the spot, not the COC arrival pitch (T22 run 103658
                             # failed CAMERA_RESET_UNVERIFIED against the arrival pitch 0.2058).
                             initial = dict(initial, pitch=placed.get("pitch"))
-                    current = (state(predicate=qa_native_ready, retry_timeouts=True, request_guard=camera_guard,
+                    current = (state(predicate=action_ready, retry_timeouts=True, request_guard=camera_guard,
                                      criterion="native_ready") if name == "third_person"
                                else state())
                     if pin_camera and name in CAMERA_JUDGED_GROUPS and name != "third_person":
@@ -2427,7 +2508,7 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
                         deadline = min(started + ACTION_QA_BUDGET_S, clock() + SPRINT_OBSERVE_S)
                         locomotion_permission("jump_input_enabled", deadline, current)
                         # key() rechecks the deadline after its foreground/health guard.
-                        key("Space", 150, until=min(started + ACTION_QA_BUDGET_S, deadline + .15))
+                        key("Space", 150, until=min(started + ACTION_QA_BUDGET_S, deadline + .15), ready=False)
                         land_at = clock() + 1
                         deadline = min(started + ACTION_QA_BUDGET_S, deadline + 1.15)
                         binding = locomotion_permission("sprint_input_enabled", deadline)
@@ -2473,8 +2554,8 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
                         else:
                             button("right", 1800 if name == "flames" else 1000)
                         during = row.get("during") or {}
-                        if name in ("light_attacks", "power_attack") and not (
-                                type(during.get("attack_state")) is int and during["attack_state"] > 0):
+                        if name in ("light_attacks", "power_attack") and not qa_attack_evidence(
+                                name == "power_attack", row.get("attack_base") or {}, during):
                             raise ActionQAError("ATTACK_STATE_UNVERIFIED")
                         if name == "block" and during.get("blocking") is not True:
                             raise ActionQAError("BLOCK_STATE_UNVERIFIED")
@@ -2570,7 +2651,21 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
                         row.setdefault("camera_report", {})["shot"] = {
                             "status": "SKIPPED", "reason": "CAMERA_FRAMING_NOT_VERIFIED"}
                     guard()
-                    row["after"] = state()
+                    if name in ("light_attacks", "power_attack"):
+                        # The swing proved itself with a fresh 0 -> >0 (button() refuses a non-zero start).
+                        # Afterwards attack_state settles at 0, or stays latched (a later swing then refuses).
+                        try:
+                            row["after"] = state(predicate=lambda s: (s.get("attack_state") == 0 or attack_latched(s)
+                                                                 or (qa_attack_events_live(s) and qa_input_ready(s, allow_latched=True))),
+                                                 observe_timeout=NATIVE_READY_WAIT_S + ATTACK_LATCH_S,
+                                                 retry_timeouts=True, criterion="attack_state_idle")
+                        except NativeQAError as exc:
+                            if str(exc) != "NATIVE_STATE_UNVERIFIED":
+                                raise
+                            raise ActionQAError("ATTACK_STATE_STUCK") from exc
+                        row["attack_state_latched"] = row["after"].get("attack_state") != 0
+                    else:
+                        row["after"] = state()
                     row["runtime_logs"] = logs()
                     row["inputs_sent"] = sender.sent-before_sent
                     row["key_events"] = [dict(event, t_s=round(event["monotonic_s"]-started, 3))
@@ -2657,7 +2752,7 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
                             pending[0].join(3)
                         pending = None
                         sync = native.request("state", guard=native_guard, timeout=NATIVE_REQUEST_TIMEOUT_S)
-                        note["resync"] = {"command": "state", "ok": bool(qa_native_ready(sync)),
+                        note["resync"] = {"command": "state", "ok": bool(action_ready(sync)),
                                           "request_id": sync.get("request_id"), "at_s": round(clock()-started, 3)}
                     except (NativeQAError, ActionQAError, ForegroundLost, OSError, ValueError) as sync_exc:
                         note["resync"] = {"command": "state", "ok": False, "error": str(sync_exc)}
@@ -4175,6 +4270,7 @@ def console_cost_s(command, *, save=False):
 
 def native_step_cost_s(step):
     """Worst-case seconds of one native step, derived from its real timeout constants."""
+    import modops_combat_qa
     import modops_uiqa
     visit_console = max(console_cost_s(c) for c in modops_visits.VISIT_COMMANDS)
     visit = (visit_console + FOCUS_RETURN_S + modops_visits.ARRIVAL_TIMEOUT_S + modops_visits.STABLE_S
@@ -4189,6 +4285,9 @@ def native_step_cost_s(step):
     table = {
         "equipment_restore": NATIVE_REQUEST_TIMEOUT_S + NATIVE_STATE_WAIT_S,
         "walk_post": walk_post,
+        # vista sample: lock, reset, start, stop and release requests, the settle and the sample
+        "vista_perf": (5 * NATIVE_REQUEST_TIMEOUT_S + modops_combat_qa.PERF_VISTA_SETTLE_S
+                       + modops_combat_qa.PERF_VISTA_SECONDS),
         # perf yaw step of the extension: a request plus its 2 s wait
         "perf_yaw": NATIVE_REQUEST_TIMEOUT_S + 2.0,
         # walk + its focus pauses + perf_start and perf_sample + the 40 s perf extension + walk_post
@@ -4248,6 +4347,31 @@ class NativeSessionBudget:
     def deadline_before(self, *later):
         """Epoch by which a bounded phase must end so that the `later` steps and the tail still fit."""
         return self.end - sum(native_step_cost_s(s) for s in later) - NATIVE_TAIL_S
+
+
+def run_vista_perf(request, wait, budget, frame_generation):
+    """Locked weather and hour, settle, one fixed rendered-frame sample, release.
+
+    `request(command)` is the perf_request wrapper (None for a refused or lost reply), `wait(s)` is true
+    when the run must stop (then None is returned). A step that does not fit the native session is
+    UNVERIFIED, never skipped silently."""
+    import modops_combat_qa as qa
+    if budget is not None and not budget.fits(
+            "vista_perf", extra=native_step_cost_s("walk_post") + native_step_cost_s("idle")):
+        return {"status": "UNVERIFIED", "reason": "PERF_VISTA_" + NATIVE_SESSION_BUDGET}
+    locked, frames = request("vista_lock"), None
+    try:
+        if isinstance(locked, dict) and locked.get("vista_locked") is True:
+            if wait(qa.PERF_VISTA_SETTLE_S):
+                return None
+            request("perf_reset")
+            request("perf_start")
+            if wait(qa.PERF_VISTA_SECONDS):
+                return None
+            frames = qa.native_perf(request("perf_stop"))
+    finally:
+        request("vista_release")
+    return qa.evaluate_vista_perf(frames, locked, frame_generation)
 
 
 def before_native_deadline(deadline, fn, *args, clock=time.time):
@@ -6945,7 +7069,14 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
             perf_final = perf_request("perf_stop")
             perf_running = False
             vram.stop()
-            res["perf"] = combat_qa.evaluate_perf(combat_qa.native_perf(perf_final), vram, active=seen or None)
+            import modops_loggates
+            fg = modops_loggates.frame_generation_enabled(ctx, state["launched"])
+            res["perf"] = combat_qa.evaluate_perf(combat_qa.native_perf(perf_final), vram, active=seen or None,
+                                                  frame_generation=fg)
+            vista = run_vista_perf(perf_request, wait, native_budget, fg)
+            if vista is None:
+                return
+            combat_qa.merge_vista(res["perf"], vista)
             mark("perf_end")
         if vision_jobs:
             vision_jobs["submit"]()   # the perf sample has ended: verdicts may compute from here

@@ -145,6 +145,25 @@ class CommunityShaders(unittest.TestCase):
         row = gates.gate_community_shaders(text)
         self.assertEqual("FAIL", row["status"])
 
+    def test_four_digit_thread_id_is_space_padded(self):  # derived: live run 11 wrote "[5612 ]" lines
+        text = fixture("cs_clean_trim.log").replace("[62712]", "[5612 ]")
+        row = gates.gate_community_shaders(text)
+        self.assertEqual(("PASS", "CS_CLEAN_ACTIVE"), (row["status"], row["reason"]))
+        failing = text + "[20:09:00.000] [5612 ] [E] Shader compile failed for ImageSpace: test\n"
+        self.assertEqual("FAIL", gates.gate_community_shaders(failing)["status"])
+
+    def test_frame_generation_enabled_reads_this_runs_log(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ctx = SimpleNamespace(ini=Path(tmp))
+            (Path(tmp) / "SKSE").mkdir()
+            log = Path(tmp) / "SKSE" / "CommunityShaders.log"
+            self.assertFalse(gates.frame_generation_enabled(ctx, None))
+            log.write_text(fixture("cs_unconfirmed_trim.log"), encoding="utf-8")
+            self.assertFalse(gates.frame_generation_enabled(ctx, None))
+            log.write_text(fixture("cs_clean_trim.log"), encoding="utf-8")
+            self.assertTrue(gates.frame_generation_enabled(ctx, None))
+            self.assertFalse(gates.frame_generation_enabled(ctx, time.time() + 60))   # stale log
+
     def test_other_format_is_unverified(self):
         row = gates.gate_community_shaders(fixture("d3dx9_42_preload.log"))
         self.assertEqual("UNVERIFIED", row["status"])

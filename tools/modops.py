@@ -2994,6 +2994,11 @@ def game_save_backup(ctx):
 
 
 def game_launch_claim(ctx):
+    import modops_hostlock
+    try:
+        modops_hostlock.guard_game_launch()
+    except modops_hostlock.HostLockError as exc:
+        raise ModopsError(str(exc)) from None
     budget = getattr(ctx, "_go_launch_budget", None)
     if budget is not None:
         budget.claim()
@@ -10780,4 +10785,11 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    import modops_hostlock
+    try:  # every command holds the host lock: generators and game launches run inside it
+        with modops_hostlock.held("modops " + " ".join(sys.argv[1:2])):
+            code = main()
+    except modops_hostlock.HostLockError as exc:
+        print(f"[hostlock] {exc}", file=sys.stderr)
+        code = 3
+    raise SystemExit(code)

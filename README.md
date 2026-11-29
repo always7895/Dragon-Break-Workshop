@@ -40,6 +40,7 @@ The toolkit assigns these keyboard defaults through `config/mcm-presets.json` (M
 |---|---|---|
 | Photo Mode: open photo mode | F7 | 65 |
 | Photo Mode: open gallery | F8 | 66 |
+| Photo Mode: take photo | Numpad 0 | 82 |
 | Follower Stats: open window | F6 | 64 |
 | True Directional Movement: switch target left | Numpad 4 | 75 |
 | True Directional Movement: switch target right | Numpad 6 | 77 |

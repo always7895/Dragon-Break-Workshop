@@ -44,6 +44,11 @@ class FakeMO2:
         rules_gate = mock.patch.object(modops, "require_pinned_rules", lambda ctx: None)
         rules_gate.start()
         self.addCleanup(rules_gate.stop)
+        # The launch headroom guard reads real RAM/VRAM and may stop LLM servers: tests never do.
+        import modops_hostlock
+        headroom = mock.patch.object(modops_hostlock, "guard_game_launch", lambda: None)
+        headroom.start()
+        self.addCleanup(headroom.stop)
         trust_synthetic_tools(self)
         # F2: a fake tree carries none of the critical reports (LOOT, SKSE scan, masters, ...), so
         # go-level smoke tests hold the F2 gates open-neutral; test_f2_critical_gates covers them.

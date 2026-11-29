@@ -358,6 +358,83 @@ class PerfAndGateTests(unittest.TestCase):
         self.assertEqual(("FAIL", "PERF_VRAM_DELTA_ABOVE_27GB"), (r["status"], r["reason"]))
         self.assertEqual("PASS", cq.evaluate_perf(self.frames(), self.monitor(2000, 2000 + 27 * 1024 - 1))["status"])
 
+    def test_frame_generation_selects_the_rendered_frame_floors(self):
+        m = self.monitor(2000, 20000)
+        slow = self.frames(median_fps=70.0, p1_low_fps=50.0)   # rendered 70 / 50: FG passes, no FG fails
+        r = cq.evaluate_perf(slow, m, frame_generation=True)
+        self.assertEqual(("PASS", (60.0, 45.0)), (r["status"], (r["gates"]["median_fps_min"], r["gates"]["p1_low_fps_min"])))
+        self.assertEqual("PERF_MEDIAN_FPS_BELOW_90", cq.evaluate_perf(slow, m, frame_generation=False)["reason"])
+        self.assertEqual("PERF_MEDIAN_FPS_BELOW_90", cq.evaluate_perf(slow, m)["reason"])   # unknown: strict
+        self.assertEqual("PERF_MEDIAN_FPS_BELOW_60",
+                         cq.evaluate_perf(self.frames(median_fps=59.9), m, frame_generation=True)["reason"])
+        self.assertEqual("PERF_P1_LOW_FPS_BELOW_45",
+                         cq.evaluate_perf(self.frames(p1_low_fps=44.0), m, frame_generation=True)["reason"])
+
+    def test_hitch_ceiling_fails_one_long_frame(self):
+        m = self.monitor(2000, 20000)
+        self.assertEqual("PASS", cq.evaluate_perf(self.frames(max_frame_ms=50.0), m)["status"])
+        r = cq.evaluate_perf(self.frames(max_frame_ms=50.1), m)
+        self.assertEqual(("FAIL", "PERF_HITCH_ABOVE_50MS"), (r["status"], r["reason"]))
+
+    def test_vista_gate_and_merge(self):
+        locked = {"ok": True, "vista_locked": True, "vista_weather": 1, "vista_hour": 12.0}
+        frames = self.frames(seconds=24.0)
+        r = cq.evaluate_vista_perf(frames, locked, frame_generation=False)
+        self.assertEqual(("PASS", "PERF_VISTA_GATES_MET", 12.0), (r["status"], r["reason"], r["game_hour"]))
+        self.assertEqual("PERF_VISTA_MEDIAN_FPS_BELOW_90",
+                         cq.evaluate_vista_perf(self.frames(seconds=24.0, median_fps=80.0), locked)["reason"])
+        self.assertEqual("PERF_VISTA_MEDIAN_FPS_BELOW_60",
+                         cq.evaluate_vista_perf(self.frames(seconds=24.0, median_fps=55.0), locked, True)["reason"])
+        self.assertEqual("PASS", cq.evaluate_vista_perf(self.frames(seconds=24.0, median_fps=65.0), locked, True)["status"])
+        self.assertEqual("PERF_VISTA_HITCH_ABOVE_50MS",
+                         cq.evaluate_vista_perf(self.frames(seconds=24.0, max_frame_ms=80.0), locked)["reason"])
+        self.assertEqual("PERF_VISTA_SAMPLE_TOO_SHORT", cq.evaluate_vista_perf(self.frames(seconds=5.0), locked)["reason"])
+        self.assertEqual("PERF_VISTA_SAMPLE_UNAVAILABLE", cq.evaluate_vista_perf(None, locked)["reason"])
+        for bad in (None, {"ok": True, "vista_locked": False}, {"ok": False, "vista_locked": True}):
+            self.assertEqual("PERF_VISTA_LOCK_UNCONFIRMED", cq.evaluate_vista_perf(frames, bad)["reason"])
+        perf = {"status": "PASS", "reason": "PERF_GATES_MET"}
+        cq.merge_vista(perf, {"status": "FAIL", "reason": "PERF_VISTA_HITCH_ABOVE_50MS"})
+        self.assertEqual(("FAIL", "PERF_VISTA_HITCH_ABOVE_50MS"), (perf["status"], perf["reason"]))
+        perf = {"status": "FAIL", "reason": "PERF_MEDIAN_FPS_BELOW_90"}
+        cq.merge_vista(perf, {"status": "UNVERIFIED", "reason": "PERF_VISTA_LOCK_UNCONFIRMED"})
+        self.assertEqual("PERF_MEDIAN_FPS_BELOW_90", perf["reason"])   # an earlier failure survives
+        perf = {"status": "PASS", "reason": "PERF_GATES_MET"}
+        cq.merge_vista(perf, {"status": "PASS", "reason": "PERF_VISTA_GATES_MET"})
+        self.assertEqual("PASS", perf["status"])
+
+    def test_run_vista_perf_sequence_budget_and_release(self):
+        sent, waits = [], []
+        sample = dict(ok=True, perf_frames=2000, perf_seconds=24.0, perf_median_fps=100.0, perf_p1_low_fps=70.0,
+                      perf_avg_fps=99.0, perf_max_frame_ms=20.0)
+
+        def request(command):
+            sent.append(command)
+            if command == "vista_lock":
+                return {"ok": True, "vista_locked": True, "vista_weather": 7, "vista_hour": 12.0}
+            return sample if command == "perf_stop" else {"ok": True}
+
+        r = wq.run_vista_perf(request, lambda s: waits.append(s) or False, None, False)
+        self.assertEqual("PASS", r["status"])
+        self.assertEqual(["vista_lock", "perf_reset", "perf_start", "perf_stop", "vista_release"], sent)
+        self.assertEqual([cq.PERF_VISTA_SETTLE_S, cq.PERF_VISTA_SECONDS], waits)
+        sent.clear()
+        self.assertIsNone(wq.run_vista_perf(request, lambda s: True, None, False))   # a recorded failure stops it
+        self.assertEqual("vista_release", sent[-1])
+        sent.clear()
+        r = wq.run_vista_perf(lambda c: sent.append(c) or None, lambda s: False, None, False)   # lost reply
+        self.assertEqual(("UNVERIFIED", "PERF_VISTA_LOCK_UNCONFIRMED", ["vista_lock", "vista_release"]),
+                         (r["status"], r["reason"], sent))
+        budget = wq.NativeSessionBudget(end=100.0, clock=lambda: 99.0)   # one second left: nothing fits
+        sent.clear()
+        r = wq.run_vista_perf(request, lambda s: False, budget, False)
+        self.assertEqual(("UNVERIFIED", "PERF_VISTA_NATIVE_SESSION_BUDGET", []), (r["status"], r["reason"], sent))
+
+    def test_vista_native_source_locks_and_releases(self):
+        src = (ROOT / "tools/qa_coc/ModOpsQACoc.cpp").read_text(encoding="utf-8")
+        for needle in ("sky->ForceWeather(weather, true)", "ReleaseWeatherOverride()", "calendar->gameHour->value = 12.0f",
+                       '"vista_locked":{}', "Vista(false);"):
+            self.assertIn(needle, src)
+
     def test_gate_uses_the_lower_of_whole_and_active_median(self):
         m = self.monitor(2000, 20000)
         active = dict(self.frames(median_fps=85.0, seconds=30.0))
@@ -465,7 +542,8 @@ class WiringTests(unittest.TestCase):
         src = (ROOT / "tools/qa_coc/ModOpsQACoc.cpp").read_text(encoding="utf-8")
         new = {"combat_spawn", "combat_engage", "combat_heal", "combat_hp1", "combat_remove", "combat_horse",
                "combat_mount", "combat_dodge", "combat_weapon_1h", "combat_weapon_2h", "combat_weapon_unarmed",
-               "face_dummy", "face_alvor", "face_sigrid", "face_end", "perf_start", "perf_stop", "perf_sample"}
+               "face_dummy", "face_alvor", "face_sigrid", "face_end", "perf_start", "perf_stop", "perf_sample",
+               "perf_reset", "vista_lock", "vista_release"}
         self.assertTrue(new <= wq.NativeQAControl.COMMANDS)
         for command in new:
             self.assertIn('command != "%s"' % command, src)

@@ -62,5 +62,5 @@ jobs:
           $env:TEMP='C:\t\LONGTE~1'
           $env:TMP='C:\t\LONGTE~1'
           $env:MODOPS_TEST_ROOT=(Get-Location).Path
-          python -B -m unittest discover -s tests -p 'test_*.py'
+          python -B .\tools\modops_hostlock.py run ci-suite -- python -B -m unittest discover -s tests -p 'test_*.py'
           if ($LASTEXITCODE -ne 0) { throw 'tests failed' }

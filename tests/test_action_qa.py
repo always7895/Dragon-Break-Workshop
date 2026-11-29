@@ -19,7 +19,7 @@ def ready(**changes):
                 sword_right=True, left_empty=True, flames_left=False,
                 first_person=True, third_person=False, weapon_drawn=False,
                 sprinting=False, sprint_scan=0x38, blocking=False, casting_flames=False,
-                attack_state=0, pitch=0., aim_known=True, aim_actor=False,
+                attack_state=0, staggered=False, pitch=0., aim_known=True, aim_actor=False,
                 equipment_restored=False, zoom_valid=True, zoom_target=1.0, zoom_current=1.0,
                 zoom_framed_by_qa=False, **changes)
 
@@ -351,7 +351,7 @@ class ActionQAOffline(unittest.TestCase):
     def test_unsafe_reply_while_waiting_aborts_even_if_next_sample_would_be_safe(self):
         for phase, field, allowed in (("jump", "jump_input_enabled", ["F"]),
                                       ("sprint", "sprint_input_enabled", ["F", "Space"])):
-            for unsafe in ("in_combat", "menu_blocked"):
+            for unsafe in ("menu_blocked",):  # combat opened mid-run is allowed (A1b), see test_a1_input_ready
                 with self.subTest(phase=phase, unsafe=unsafe):
                     interrupted = False
                     def replay(age, reply):

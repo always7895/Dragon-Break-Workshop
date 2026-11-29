@@ -99,6 +99,8 @@ namespace
     struct OriginalZoom { bool captured = false; float target = 0.0f, current = 0.0f; } originalZoom;
     // L3 stability pass: tcl (collision) and speedmult 250, both restored by l3_fly_off and RestoreAll.
     struct L3State { bool fly = false; float speed = 0.0f; } l3;
+    // Vista perf sample: the sky's current weather held with ForceWeather and the game hour set to noon.
+    std::atomic<bool> vistaLocked{ false };
     bool qaActivateIssued = false;
     RE::FormID qaBookRef = 0;
     bool bookBaseFormTried = false;
@@ -346,7 +348,8 @@ namespace
     RE::ActorHandle dummyHandle, horseHandle;
     bool dummyAiHeld = false, faceCameraActive = false;
     RE::FormID dummySinkFor = 0;
-    std::atomic<std::uint32_t> tkDodgeEvents{ 0 }, dummyStaggerEvents{ 0 };
+    std::atomic<std::uint32_t> tkDodgeEvents{ 0 }, dummyStaggerEvents{ 0 }, attackEvents{ 0 }, powerAttackEvents{ 0 };
+    std::atomic<std::int64_t> lastAttackEventMs{ -1 };   // steady-clock ms of the newest attack graph event
     std::atomic<bool> dummyStaggerLatched{ false };
     std::mutex lastEventMutex;
     std::string lastGraphEvent;
@@ -383,6 +386,15 @@ namespace
             for (auto& c : lower) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
             if (player) {
                 if (lower.rfind("tkdr_dodgestart", 0) == 0 || lower.rfind("tkdodge", 0) == 0) tkDodgeEvents.fetch_add(1);
+                // Action QA attack evidence: swing, hit-frame and stop events (vanilla and BFCO names).
+                if (lower.find("weaponswing") != std::string::npos || lower.find("weaponleftswing") != std::string::npos ||
+                    lower.find("hitframe") != std::string::npos || lower.find("attackstop") != std::string::npos ||
+                    lower.find("attackstart") != std::string::npos || lower.find("attackpower") != std::string::npos) {
+                    attackEvents.fetch_add(1);
+                    if (lower.find("power") != std::string::npos) powerAttackEvents.fetch_add(1);
+                    lastAttackEventMs.store(std::chrono::duration_cast<std::chrono::milliseconds>(
+                        std::chrono::steady_clock::now().time_since_epoch()).count());
+                }
                 std::unique_lock<std::mutex> lock(lastEventMutex, std::try_to_lock);
                 if (lock.owns_lock()) {
                     lastGraphEvent.clear();
@@ -750,11 +762,41 @@ namespace
         Log(on ? "QA_L3_FLY_ON" : "QA_L3_FLY_OFF");
         return true;
     }
+    // shortcut: locks the weather the sky already shows (the exterior's own region weather), not a named
+    // heavy weather; the reply records its FormID and the hour so the sample stays comparable.
+    bool Vista(bool on) {
+        auto* sky = RE::Sky::GetSingleton();
+        if (!on) {
+            if (vistaLocked.exchange(false)) {
+                if (sky) sky->ReleaseWeatherOverride();
+                Log("QA_VISTA_RELEASED");
+            }
+            return true;
+        }
+        auto* calendar = RE::Calendar::GetSingleton();
+        if (!sky || !calendar || !calendar->gameHour) return false;
+        auto* weather = sky->currentWeather ? sky->currentWeather : sky->defaultWeather;
+        if (!weather) return false;
+        sky->ForceWeather(weather, true);
+        calendar->gameHour->value = 12.0f;
+        vistaLocked.store(true);
+        Log("QA_VISTA_LOCKED");
+        return true;
+    }
+    std::uint32_t VistaWeatherID() {
+        auto* sky = RE::Sky::GetSingleton();
+        return sky && sky->currentWeather ? sky->currentWeather->GetFormID() : 0;
+    }
+    float VistaHour() {
+        auto* calendar = RE::Calendar::GetSingleton();
+        return calendar && calendar->gameHour ? Finite(calendar->gameHour->value) : 0.0f;
+    }
     bool RestoreAll() {
         if (!original.captured) return true;
         auto* player = RE::PlayerCharacter::GetSingleton();
         auto* tutorials = TutorialSetting();
         if (!player || !tutorials) return false;
+        Vista(false);
         const bool flyRestored = L3Fly(player, false);
         const bool equipment = RestoreEquipment(player) && flyRestored;
         if (!original.restoreRequested) {
@@ -934,15 +976,19 @@ namespace
         const bool dodgingKnown = ready && player->GetGraphVariableBool(kTkDodgingVariable, dodgingValue);
         const int weaponType = ready ? RightWeaponType(player) : -1;
         const auto perf = perfLast;
+        const auto lastAttackMs = lastAttackEventMs.load();
+        const auto nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        const std::int64_t attackEventAgeMs = lastAttackMs < 0 ? -1 : (std::min)(nowMs - lastAttackMs, std::int64_t{ 600000 });
         std::string lastEvent;
         { std::lock_guard<std::mutex> lock(lastEventMutex); lastEvent = lastGraphEvent; }
         return fmt::format(
-            R"("dummy_present":{},"dummy_ref":{},"dummy_loaded":{},"dummy_dead":{},"dummy_health":{},"dummy_health_max":{},"dummy_distance":{},"dummy_staggered":{},"dummy_ragdoll":{},"dummy_stagger_latched":{},"dummy_stagger_events":{},"dummy_ai_held":{},"horse_present":{},"horse_loaded":{},"mounted":{},"tdm_lock_known":{},"tdm_target_lock":{},"tk_dodging_known":{},"tk_dodging":{},"tk_dodge_events":{},"dodge_notify":{},"last_graph_event":"{}","shout_recovery":{},"right_weapon_type":{},"right_is_sword":{},"right_empty":{},"face_loaded":{},"face_distance":{},"face_camera":{},"perf_active":{},"perf_frames":{},"perf_seconds":{},"perf_median_fps":{},"perf_p1_low_fps":{},"perf_avg_fps":{},"perf_max_frame_ms":{})",
+            R"("dummy_present":{},"dummy_ref":{},"dummy_loaded":{},"dummy_dead":{},"dummy_health":{},"dummy_health_max":{},"dummy_distance":{},"dummy_staggered":{},"dummy_ragdoll":{},"dummy_stagger_latched":{},"dummy_stagger_events":{},"dummy_ai_held":{},"horse_present":{},"horse_loaded":{},"mounted":{},"tdm_lock_known":{},"tdm_target_lock":{},"tk_dodging_known":{},"tk_dodging":{},"tk_dodge_events":{},"dodge_notify":{},"last_graph_event":"{}","attack_events":{},"power_attack_events":{},"attack_event_age_ms":{},"shout_recovery":{},"right_weapon_type":{},"right_is_sword":{},"right_empty":{},"face_loaded":{},"face_distance":{},"face_camera":{},"perf_active":{},"perf_frames":{},"perf_seconds":{},"perf_median_fps":{},"perf_p1_low_fps":{},"perf_avg_fps":{},"perf_max_frame_ms":{})",
             present, dummyRef, loaded, dead, health, healthMax, distance, staggered, ragdoll,
             dummyStaggerLatched.load(), dummyStaggerEvents.load(), dummyAiHeld,
             ActorUsable(horse), horse && horse->Is3DLoaded(), ready && player->IsOnMount(),
             lockKnown, lockKnown && lockValue, dodgingKnown, dodgingKnown && dodgingValue,
-            tkDodgeEvents.load(), dodgeNotifyResult, lastEvent, ready ? Finite(player->GetVoiceRecoveryTime()) : 0.0f,
+            tkDodgeEvents.load(), dodgeNotifyResult, lastEvent, attackEvents.load(), powerAttackEvents.load(), attackEventAgeMs,
+            ready ? Finite(player->GetVoiceRecoveryTime()) : 0.0f,
             weaponType, ready && Sword() && player->GetEquippedObject(false) == Sword(),
             ready && !player->GetEquippedObject(false), faceSubjectLoaded, faceDistanceNow, faceCameraActive,
             perfActive.load(), perf.frames, Finite(perf.seconds), Finite(perf.medianFps), Finite(perf.p1LowFps),
@@ -972,7 +1018,7 @@ namespace
         else if (ready && command == "state" && original.equipmentRestoreRequested) ok = RestoreEquipment(player) && protectionVerified;
         else if (ready && protectionVerified && command == "prepare") {
             ok = PreparePlayer(player);
-            if (ok) { InstallInputTraceSink(); StartInputTrace(); }
+            if (ok) { InstallInputTraceSink(); StartInputTrace(); InstallPlayerGraphSink(player); }
         }
         else if (ready && command == "equipment_restore") ok = RestoreEquipment(player) && protectionVerified;
         else if (ready && protectionVerified && command == "book") {
@@ -1304,6 +1350,12 @@ namespace
         else if (ready && command == "perf_start") { PerfStart(); }
         else if (ready && command == "perf_stop") { perfActive.store(false); PerfCompute(); Log("QA_PERF_STOPPED"); }
         else if (ready && command == "perf_sample") { PerfCompute(); }
+        else if (ready && command == "perf_reset") {
+            perfActive.store(false);
+            { std::lock_guard<std::mutex> lock(perfMutex); perfIntervalsMs.clear(); }
+            PerfCompute();
+        }
+        else if (ready && (command == "vista_lock" || command == "vista_release")) { ok = Vista(command == "vista_lock"); }
         if (!ok) StopInputTrace();
         auto* tutorials = TutorialSetting();
         auto* camera = RE::PlayerCamera::GetSingleton();
@@ -1371,7 +1423,9 @@ namespace
             full.pop_back();
             full += "," + CombatFields(ready ? player : nullptr, ready) +
                 fmt::format(R"(,"l3_fly":{},"speed_mult":{})", l3.fly,
-                            ready ? player->AsActorValueOwner()->GetActorValue(RE::ActorValue::kSpeedMult) : 0.0f) + "}";
+                            ready ? player->AsActorValueOwner()->GetActorValue(RE::ActorValue::kSpeedMult) : 0.0f) +
+                fmt::format(R"(,"vista_locked":{},"vista_weather":{},"vista_hour":{})", vistaLocked.load(),
+                            VistaWeatherID(), VistaHour()) + "}";
         }
         return { id, command, full, ok, seen, queued, run };
     }
@@ -1402,7 +1456,8 @@ namespace
             command != "combat_mount" && command != "combat_dodge" && command != "combat_weapon_1h" && command != "combat_weapon_2h" &&
             command != "combat_weapon_unarmed" && command != "face_dummy" && command != "face_alvor" &&
             command != "face_sigrid" && command != "face_end" && command != "perf_start" &&
-            command != "perf_stop" && command != "perf_sample" &&
+            command != "perf_stop" && command != "perf_sample" && command != "perf_reset" &&
+            command != "vista_lock" && command != "vista_release" &&
             command != "l3_fly_on" && command != "l3_fly_off") return;
         static std::string seenId;
         static Clock::time_point seenAt{};

@@ -284,7 +284,8 @@ _PAPYRUS_DUMP_TEXT = re.compile(r"\b(dumping stacks?|stack dump)\b", re.I)
 _PAPYRUS_FRAME = re.compile(r'\.(\w+)\.\w+\(\)\s+-\s+"([^"]*)"')  # <script>.<function>() - "<file>"
 _D3DX9_HOOK = re.compile(r"registering preload hook\s*$", re.I)
 _D3DX9_FAILED = re.compile(r"\bfail", re.I)
-_CS_LINE = re.compile(r"^\[\d{2}:\d{2}:\d{2}\.\d{3}\] \[\d+\] \[([IWEDC])\] (.*)$")
+# The thread id is space-padded to five characters ("[5612 ]" for a four-digit id), so allow padding.
+_CS_LINE = re.compile(r"^\[\d{2}:\d{2}:\d{2}\.\d{3}\] \[ *\d+ *\] \[([IWEDC])\] (.*)$")
 _CS_FRAMEGEN = re.compile(r"\[Frame Generation\] Frame Generation enabled")
 _CS_UPSCALER = re.compile(r"\[Streamline\] DLSS is available|\[Upscaling\].*\b(enabled|active)\b", re.I)
 # PROVISIONAL: the SKSE "Loading plugin list:" block maps (old -> new) per plugin. A plugin that
@@ -441,6 +442,13 @@ def gate_community_shaders(text):
         missing = [name for name, found in (("frame_generation", framegen), ("upscaler", upscaler)) if not found]
         return _e4_unverified("CS_ACTIVE_NOT_CONFIRMED", detail=",".join(missing), evidence=evidence)
     return {"status": "PASS", "reason": "CS_CLEAN_ACTIVE", "blocking": False, "evidence": evidence}
+
+
+def frame_generation_enabled(ctx, launched_at):
+    """True only when this run's CommunityShaders.log says frame generation is enabled (else False, so
+    the stricter 90 / 60 perf floor applies)."""
+    text, _problem = read_run_log(Path(ctx.ini) / "SKSE" / "CommunityShaders.log", launched_at)
+    return bool(text) and _CS_FRAMEGEN.search(text) is not None
 
 
 def _skse_plugin_map(log_text):

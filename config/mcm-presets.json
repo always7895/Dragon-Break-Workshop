@@ -87,7 +87,8 @@
   "PhotoMode": {
     "Controls": {
       "iOpenPhotoModeKey": 65,
-      "iOpenGalleryKey": 66
+      "iOpenGalleryKey": 66,
+      "iTakePhotoKey": 82
     },
     "Settings": {
       "bFreezeTimeOnStart": 0
