@@ -53,6 +53,23 @@ class Bridge:
         return reply
 
 
+class BlockWakesBystanderBridge(Bridge):
+    """Combat opens after the block row; like the native command, flames is refused in combat."""
+    woke = False
+    def request(self, command, **kwargs):
+        if command == "combat_quiet":
+            self.woke = False
+            self.state["in_combat"] = False
+        elif self.state["blocking"]:
+            self.woke = True
+        elif self.woke:
+            self.state["in_combat"] = True
+        if command == "flames" and self.state["in_combat"]:
+            self.calls.append(command)
+            return dict(self.state, ok=False)
+        return super().request(command, **kwargs)
+
+
 class ActorInLineBridge(Bridge):
     """An actor stands in the crosshair until the camera looks away (pitch <= -1.1)."""
     def request(self, command, **kwargs):
@@ -688,6 +705,11 @@ class ActionQAOffline(unittest.TestCase):
             result, _, _ = self.run_actions()
         self.assertEqual("FAIL", result["status"], result)
         self.assertEqual("GAME_HEALTH_FAILED", result["reason"])
+
+    def test_flames_quiets_combat_opened_by_a_bystander(self):
+        result, _, bridge = self.run_actions(bridge_factory=BlockWakesBystanderBridge)
+        self.assertEqual("PASS", result["status"], result.get("reason"))
+        self.assertLess(bridge.calls.index("combat_quiet"), len(bridge.calls) - 1 - bridge.calls[::-1].index("flames"))
 
     def test_order_empty_left_block_then_flames_and_final_restore(self):
         result, sender, bridge = self.run_actions()

@@ -2543,7 +2543,18 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
                         if current.get("sword_right") is not True or not left_ready:
                             raise ActionQAError("SWORD_BLOCK_SETUP_UNVERIFIED")
                         if name == "flames":
-                            current = state("flames", lambda s: s.get("flames_left") is True and s.get("sword_right") is True)
+                            # The native flames command is refused (ok=false) while the player is in combat
+                            # (L1 run 14: a bystander woke during block); combat_quiet clears it, then retry.
+                            try:
+                                state("flames")
+                            except ActionQAError as exc:
+                                if str(exc) != "NATIVE_ACTION_STATE_UNVERIFIED":
+                                    raise
+                                row.pop("failing_criterion", None)
+                                state("combat_quiet")
+                                state(predicate=lambda s: s.get("in_combat") is False)
+                                state("flames")
+                            current = state(predicate=lambda s: s.get("flames_left") is True and s.get("sword_right") is True)
                             row["equipment"] = current
                         if name == "light_attacks":
                             button("left", 80, during=False)
