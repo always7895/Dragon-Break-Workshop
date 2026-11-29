@@ -105,6 +105,11 @@ class StartupCombatRecovery(unittest.TestCase):
         self.assertNotIn("3000.0f", quiet)
         self.assertNotIn("Is3DLoaded() &&", quiet)
 
+    def test_native_logs_mount_refusal_state_and_resheathes_during_restore(self):
+        cpp = (ROOT / "tools/qa_coc/ModOpsQACoc.cpp").read_text(encoding="utf-8")
+        self.assertIn("QA_COMBAT_MOUNT_REFUSED_STATE", cpp)
+        self.assertIn("IsWeaponDrawn() != original.drawn) player->DrawWeaponMagicHands(original.drawn)", cpp)
+
     def test_combat_quiet_retries_up_to_three_times(self):
         import inspect
         from modops_worldqa_startup import await_action_startup_quiet

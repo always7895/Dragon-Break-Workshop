@@ -53,6 +53,10 @@ class World:
         self.clock.t += 0.05
         if self.dead_at is not None and self.clock.t >= self.dead_at:
             s["dummy_dead"] = True
+            if "killmove" in self.fail:
+                s.update(attack_state=0, third_person=True)
+        elif self.dead_at is not None and "killmove" in self.fail:
+            s.update(attack_state=1, third_person=False)   # the kill-move camera and animation
         ok = True
         if command == "spot":
             s.update(pos_x=wq.QA_SPOT["x"], pos_y=wq.QA_SPOT["y"], pos_z=wq.QA_SPOT["z"], yaw=wq.QA_SPOT["yaw"])
@@ -61,7 +65,7 @@ class World:
         elif command == "combat_spawn":
             if "spawn" in self.fail:
                 ok = False
-            elif ("hold" in self.fail and s["dummy_present"]) or ("late_dead" in self.fail and s["dummy_dead"]):
+            elif ("hold" in self.fail and s["dummy_present"]) or ("late_dead" in self.fail and s["dummy_dead"]) or ("killmove" in self.fail and self.dead_at is not None):
                 pass   # an engaged dummy is never re-placed or held again
             else:
                 s.update(dummy_present=True, dummy_loaded=True, dummy_ai_held=True, dummy_dead=False,
@@ -113,9 +117,12 @@ class World:
         elif command == "combat_remove":
             s.update(dummy_present=False, horse_present=False, dummy_ref=0)
         elif command == "combat_horse":
+            if not s["horse_present"]:
+                self.horses = getattr(self, "horses", 0) + 1
             s.update(horse_present=True, horse_loaded="horse" not in self.fail)
         elif command == "combat_mount":
-            s["mounted"] = "mount" not in self.fail and wq.qa_at_spot(s)   # the horse is placed ahead of the player
+            refused = "mount_first_refused" in self.fail and getattr(self, "horses", 0) < 2
+            s["mounted"] = "mount" not in self.fail and not refused and wq.qa_at_spot(s)   # the horse is placed ahead of the player
         reply = dict(s, ok=ok, command=command)
         if guard:
             guard()
@@ -165,7 +172,9 @@ class World:
             if s["dummy_health"] <= 0 and "kill" not in self.fail:
                 s["dummy_dead"] = True
         if aimed and s["dummy_health"] <= 1.0 and "kill" not in self.fail:
-            if "late_dead" in self.fail:
+            if "killmove" in self.fail:
+                self.dead_at = self.clock.t + 4.0
+            elif "late_dead" in self.fail:
                 self.dead_at = self.clock.t + self.late_s
             else:
                 s["dummy_dead"] = True
@@ -333,6 +342,17 @@ class CombatGroupTests(unittest.TestCase):
                     World.late_s = 2.1
                 row = rows(result)["kill"]
                 self.assertEqual("PASS", row["status"], row)
+
+    def test_kill_move_is_waited_out_and_counts_as_one_swing(self):
+        result, world, _ = run(killmove=True)
+        row = rows(result)["kill"]
+        self.assertEqual(("PASS", 1), (row["status"], row["swings"]), row)
+
+    def test_mount_is_retried_with_a_new_horse_after_a_refusal(self):
+        result, world, _ = run(mount_first_refused=True)
+        row = rows(result)["mount_dismount"]
+        self.assertEqual("PASS", row["status"], row)
+        self.assertEqual(2, world.horses)
 
     def test_tdm_signal_unreadable_is_unverified(self):
         result, _, _ = run(lock_unknown=True)

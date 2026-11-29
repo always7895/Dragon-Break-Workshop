@@ -519,6 +519,14 @@ namespace
         if (!ActorUsable(horse) || !horse->Is3DLoaded() || player->IsOnMount()) return false;
         const bool issued = horse->ActivateRef(player, 0, nullptr, 1, false);
         Log(issued ? "QA_COMBAT_MOUNT_REQUESTED" : "QA_COMBAT_MOUNT_REFUSED");
+        if (!issued)
+            SKSE::log::info("event=QA_COMBAT_MOUNT_REFUSED_STATE horse_dead={} horse_in_combat={} horse_hostile={} "
+                            "horse_ai={} horse_z={:.0f} player_z={:.0f} distance={:.0f} same_cell={} "
+                            "player_killmove={} player_in_combat={} tid={}",
+                            horse->IsDead(), horse->IsInCombat(), horse->IsHostileToActor(player),
+                            horse->IsAIEnabled(), horse->GetPositionZ(), player->GetPositionZ(),
+                            horse->GetDistance(player), horse->GetParentCell() == player->GetParentCell(),
+                            player->IsInKillMove(), player->IsInCombat(), ::GetCurrentThreadId());
         return issued;
     }
     int RightWeaponType(RE::PlayerCharacter* player) {
@@ -710,6 +718,9 @@ namespace
             player->DrawWeaponMagicHands(original.drawn);
             original.equipmentRestoreRequested = true;
         }
+        // L1 r17: the weapon was drawn again after the first sheathe (the re-equip lands late) and nothing
+        // sheathed it, so `weapon_drawn` failed every later state. Re-issue the original draw state until it holds.
+        if (PlayerState(player)->IsWeaponDrawn() != original.drawn) player->DrawWeaponMagicHands(original.drawn);
         std::string failed;
         const auto term = [&failed](bool good, const char* name) {
             if (!good) failed += (failed.empty() ? "\"" : ",\"") + std::string(name) + "\"";

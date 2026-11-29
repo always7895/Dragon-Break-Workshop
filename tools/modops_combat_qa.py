@@ -480,6 +480,13 @@ def run_combat(sender, native, capture, *, health_check, window_state,
             samples = swing()
             swings += 1
             reply, dead = until(lambda s: s.get("dummy_dead") is True, 3.5)
+            if not dead:
+                # L1 r17: a swing at a 1-health dummy starts a kill-move (camera neither first nor third person,
+                # attack_state 1 then 3 for ~4 s, health regenerating) and the death only registers at its
+                # end. Wait for the kill-move to finish instead of holding a dying dummy.
+                reply, dead = until(lambda s: s.get("dummy_dead") is True
+                                    or (s.get("attack_state") == 0 and s.get("third_person") is True), 8.0)
+                dead = reply.get("dummy_dead") is True
             if dead:
                 break
         same = reply is not None and reply.get("dummy_ref") == ref
@@ -499,15 +506,31 @@ def run_combat(sender, native, capture, *, health_check, window_state,
 
     def mount_dismount():
         back_to_spot()           # the horse is placed ahead of the player: it must stand at the QA spot
-        ask("combat_horse")
-        reply, ready = until(lambda s: s.get("horse_present") is True and s.get("horse_loaded") is True,
-                             FACE_LOADED_WAIT_S, command="combat_horse", interval=0.3)
-        if not ready:
-            return {"status": "UNVERIFIED", "reason": "HORSE_NOT_LOADED"}
+        # L1 r17: the horse was placed while the player was still falling from the spot (z -100 -> -137)
+        # and every mount was refused; wait until the player has landed, and place the horse again once.
+        last_z = []
+
+        def landed(s):
+            z = s.get("pos_z")
+            still = bool(last_z) and _num(z) and abs(z - last_z[-1]) < 0.5
+            last_z.append(z)
+            return still
+        until(landed, 4.0, interval=0.3)
         mounted = False
-        for _ in range(3):
-            ask("combat_mount", must_ok=False)
-            reply, mounted = until(lambda s: s.get("mounted") is True, 5.0)
+        for placement in range(2):
+            if placement:
+                ask("combat_remove")
+                until(lambda s: s.get("horse_present") is False, 4.0)
+            ask("combat_horse")
+            reply, ready = until(lambda s: s.get("horse_present") is True and s.get("horse_loaded") is True,
+                                 FACE_LOADED_WAIT_S, command="combat_horse", interval=0.3)
+            if not ready:
+                return {"status": "UNVERIFIED", "reason": "HORSE_NOT_LOADED"}
+            for _ in range(3 if placement else 2):
+                ask("combat_mount", must_ok=False)
+                reply, mounted = until(lambda s: s.get("mounted") is True, 5.0)
+                if mounted:
+                    break
             if mounted:
                 break
         tpose_path = frame("mounted") if mounted else None   # vision sample #3: the mounted pose
