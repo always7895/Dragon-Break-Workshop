@@ -148,6 +148,8 @@ LANGUAGE_KIND_NOTE = {
     "mcm_list": (
         " In this MCM screen the entries of the mod list on the left are MOD NAMES, which are "
         "proper nouns and are allowed to be English or any language; do not count them. "
+        "The SkyUI logo picture (text such as 'MCM SKYRIM VERSION 4 SE') is artwork, not a "
+        "label, and is also allowed. "
         "Headers, hints, buttons, the description area and every other label must be Traditional "
         "Chinese."),
     "mcm_page": (

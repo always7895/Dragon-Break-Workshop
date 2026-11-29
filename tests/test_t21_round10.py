@@ -299,6 +299,7 @@ class Round11LanguageTests(unittest.TestCase):
         lang = dict((k, p) for k, p, _, _ in ui.question_parts("mcm_list"))["language"]
         self.assertIn("MCM: Registered <N> new menu(s).", lang)
         self.assertIn("MOD NAMES", lang)
+        self.assertIn("SkyUI logo", lang)   # L1 run 12: logo artwork text is not a label
         menu = dict((k, p) for k, p, _, _ in ui.question_parts("main_menu"))["language"]
         self.assertIn("news panel", menu)
         self.assertIn("must still be Traditional Chinese", menu)

@@ -430,8 +430,12 @@ def run_combat(sender, native, capture, *, health_check, window_state,
         equip("combat_weapon_1h", lambda s: s.get("right_is_sword") is True)
         ensure_drawn()
         ask("combat_heal")
-        ref, reply = None, None
-        for _ in range(5):
+        ref, reply, swings, samples = None, None, 0, []
+        # L1 run 12: four of the five tries ended at the reach check (the dummy read beyond 150 after hp1) and
+        # sent no swing, so one real swing decided the row. Only swings count toward the 3; skips are cheap.
+        for _ in range(8):
+            if swings == 3:
+                break
             held = hold_dummy(DUMMY_MELEE_REACH)
             settle_for_input()
             # hp1 is the last native read before the swing (L1 run 10: the dummy read 29 after one hp1 sent
@@ -452,7 +456,8 @@ def run_combat(sender, native, capture, *, health_check, window_state,
                 return verdict(False, "", "DUMMY_ACTOR_CHANGED", dummy_ref=ref, dummy_ref_now=low.get("dummy_ref"))
             if not (_num(low.get("dummy_distance")) and low["dummy_distance"] <= DUMMY_MELEE_REACH):
                 continue    # drifted since the hold: place it again, no swing at air
-            swing()
+            samples = swing()
+            swings += 1
             reply, dead = until(lambda s: s.get("dummy_dead") is True, 2.0)
             if dead:
                 break
@@ -462,7 +467,8 @@ def run_combat(sender, native, capture, *, health_check, window_state,
                        "DUMMY_ACTOR_CHANGED" if dead else "DUMMY_NOT_DEAD", dummy_ref=ref,
                        health_start=low.get("dummy_health") if low else None,
                        health_after=(reply or {}).get("dummy_health"), dummy_dead=(reply or {}).get("dummy_dead"),
-                       dummy_distance=(reply or {}).get("dummy_distance"))
+                       dummy_distance=(reply or {}).get("dummy_distance"), swings=swings, attack_states=samples,
+                       attack_events=(reply or {}).get("attack_events"))
 
     def remove_dummy():
         ask("combat_remove")
