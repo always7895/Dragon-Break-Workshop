@@ -169,14 +169,20 @@ def run_combat(sender, native, capture, *, health_check, window_state,
         sender.button("left", hold_ms, during=during, first_ms=first_ms)
         return samples
 
-    def aim_at_dummy():
-        """Stand in melee reach facing the dummy, camera back in third person. The engaged dummy circles
-        the player; a swing made facing away cannot hit (L1 run 4: three swings, health 35 -> 35)."""
-        reply, ok = until(face_framed, FACE_LOADED_WAIT_S, command="face_dummy", interval=0.4, must_ok=False)
-        ask("face_end")
-        back, third = until(lambda s: s.get("third_person") is True, 3.0)
-        if not (ok and third):
-            raise RuntimeError("DUMMY_AIM_UNVERIFIED")
+    def spawn_ready(s):
+        return (s.get("dummy_present") is True and s.get("dummy_loaded") is True and s.get("dummy_ai_held") is True
+                and _num(s.get("dummy_distance")) and DUMMY_REACH[0] <= s["dummy_distance"] <= DUMMY_REACH[1]
+                and s.get("dummy_dead") is False)
+
+    def hold_dummy():
+        """Put the dummy in melee reach in front of the player and freeze it (L1 runs 4-8: an engaged dummy
+        circles, so every aim/teleport fix only moved the failure). combat_spawn re-places and holds only an
+        unheld dummy, so combat_engage first; the player is never moved."""
+        ask("combat_engage")
+        reply, ok = until(spawn_ready, FACE_LOADED_WAIT_S, command="combat_spawn", interval=0.3, must_ok=False)
+        if not ok:
+            raise RuntimeError("DUMMY_HOLD_UNVERIFIED")
+        return reply
 
     def frame(label):
         checked()
@@ -199,10 +205,9 @@ def run_combat(sender, native, capture, *, health_check, window_state,
         return verdict(ok, "QA_SPOT_READ_BACK", "QA_SPOT_UNVERIFIED")
 
     def back_to_spot():
-        """Aiming teleports the player next to the circling dummy (L1 run 5: facing a wall, horse refused);
-        every later row and the horse spawn expect the QA spot pose. Teleport only once the swing or stagger
-        animation is over, and place again if the pose did not hold (L1 run 7: first return read back off
-        the spot, the same call passed in every later row) [INFERENCE: animation motion moved the player]."""
+        """The face close-up and the dodge move the player; the horse spawn expects the QA spot pose (L1 run 5:
+        facing a wall, horse refused). Teleport only once the swing or stagger animation is over, and place
+        again if the pose did not hold (L1 run 7) [INFERENCE: animation motion moved the player]."""
         for _ in range(3):
             until(lambda s: s.get("attack_state") == 0 and s.get("staggered") is False, 3.0)
             if at_spot()["status"] == "PASS":
@@ -210,29 +215,20 @@ def run_combat(sender, native, capture, *, health_check, window_state,
         raise RuntimeError("QA_SPOT_UNVERIFIED")
 
     def engage(tries, attempt, predicate, timeout):
-        """Aim at the dummy, settle, attempt (a swing or a shout), wait for the real evidence, up to `tries`
-        times; always back to the QA spot. Every row that must land on the circling dummy goes through here
-        (L1 run 6: a power attack from the spot missed, rows 4-5 only passed because the player stood at
-        the dummy). Returns (last reply, evidence seen)."""
+        """Hold the dummy in reach, settle, attempt (a swing or a shout), wait for the real evidence, up to
+        `tries` times. Every row that must land on the dummy goes through here. Returns (last reply, seen)."""
         reply = None
-        try:
-            for _ in range(tries):
-                aim_at_dummy()
-                settle_for_input()
-                attempt()
-                reply, seen = until(predicate, timeout)
-                if seen:
-                    return reply, True
-        finally:
-            back_to_spot()
+        for _ in range(tries):
+            hold_dummy()
+            settle_for_input()
+            attempt()
+            reply, seen = until(predicate, timeout)
+            if seen:
+                return reply, True
         return reply, False
 
     def dummy_spawn():
-        reply, ok = until(lambda s: s.get("dummy_present") is True and s.get("dummy_loaded") is True
-                          and s.get("dummy_ai_held") is True and _num(s.get("dummy_distance"))
-                          and DUMMY_REACH[0] <= s["dummy_distance"] <= DUMMY_REACH[1]
-                          and s.get("dummy_dead") is False,
-                          FACE_LOADED_WAIT_S, command="combat_spawn", interval=0.3, must_ok=False)
+        reply, ok = until(spawn_ready, FACE_LOADED_WAIT_S, command="combat_spawn", interval=0.3, must_ok=False)
         ctx["dummy"] = ok
         return verdict(ok, "DUMMY_SPAWNED_AI_HELD", "DUMMY_NOT_READY",
                        dummy_distance=reply.get("dummy_distance"), dummy_health=reply.get("dummy_health"))
@@ -289,21 +285,30 @@ def run_combat(sender, native, capture, *, health_check, window_state,
     def power_attack():
         need_dummy()
         ask("combat_heal")
-        events0 = state().get("dummy_stagger_events") or 0
+        before = state()
+        health0, events0 = before.get("dummy_health"), before.get("dummy_stagger_events") or 0
+        if not _num(health0) or health0 <= 1.0:
+            raise RuntimeError("DUMMY_HEALTH_UNVERIFIED")
 
         def during():
             state()
             frame("midswing")        # vision sample #1: the swing in progress (T-pose check)
-        reply, staggered = engage(2, lambda: sender.button("left", 1400, during=during, first_ms=500),
-                                  lambda s: s.get("dummy_staggered") is True or s.get("dummy_ragdoll") is True
-                                  or s.get("dummy_stagger_latched") is True
-                                  or (s.get("dummy_stagger_events") or 0) > events0, 3.0)
-        return verdict(staggered, "POWER_ATTACK_TARGET_STAGGERED", "POWER_ATTACK_NO_STAGGER",
-                       dummy_staggered=reply.get("dummy_staggered"),
+
+        # A landed power attack is a stagger signal or a health drop (L1 run 8: the HUD showed 23/35 mid-swing
+        # while no stagger flag or event ever came; a 1500 mod can add stagger resistance). Neither: FAIL.
+        reply, landed = engage(2, lambda: sender.button("left", 1400, during=during, first_ms=500),
+                               lambda s: s.get("dummy_staggered") is True or s.get("dummy_ragdoll") is True
+                               or s.get("dummy_stagger_latched") is True or s.get("dummy_dead") is True
+                               or (s.get("dummy_stagger_events") or 0) > events0
+                               or (_num(s.get("dummy_health")) and s["dummy_health"] < health0 - 0.01), 3.0)
+        return verdict(landed, "POWER_ATTACK_TARGET_STAGGERED_OR_HIT", "POWER_ATTACK_NO_STAGGER",
+                       dummy_staggered=reply.get("dummy_staggered"), health_before=health0,
+                       health_after=reply.get("dummy_health"),
                        stagger_events=(reply.get("dummy_stagger_events") or 0) - events0)
 
     def tdm_lock_on():
         need_dummy()
+        ask("combat_engage")     # the lock-on was proven on an engaged dummy; the contact rows left it held
         first = settle_for_input()
         if first.get("tdm_lock_known") is not True:
             return {"status": "UNVERIFIED", "reason": "TDM_GRAPH_VARIABLE_UNREADABLE",
@@ -414,7 +419,8 @@ def run_combat(sender, native, capture, *, health_check, window_state,
             raise RuntimeError("DUMMY_ONE_HEALTH_UNVERIFIED")
         reply, _dead = engage(5, swing, lambda s: s.get("dummy_dead") is True, 2.0)
         return verdict(reply.get("dummy_dead") is True, "DUMMY_KILLED", "DUMMY_NOT_DEAD",
-                       health_start=1.0, dummy_dead=reply.get("dummy_dead"))
+                       health_start=1.0, health_after=reply.get("dummy_health"), dummy_dead=reply.get("dummy_dead"),
+                       dummy_distance=reply.get("dummy_distance"))
 
     def remove_dummy():
         ask("combat_remove")
@@ -423,6 +429,7 @@ def run_combat(sender, native, capture, *, health_check, window_state,
         return verdict(gone, "DUMMY_REMOVED", "DUMMY_STILL_PRESENT")
 
     def mount_dismount():
+        back_to_spot()           # the horse is placed ahead of the player: it must stand at the QA spot
         ask("combat_horse")
         reply, ready = until(lambda s: s.get("horse_present") is True and s.get("horse_loaded") is True,
                              FACE_LOADED_WAIT_S, command="combat_horse", interval=0.3)

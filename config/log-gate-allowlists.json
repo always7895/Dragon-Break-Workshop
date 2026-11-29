@@ -178,6 +178,11 @@
    "script": "UIMenuLoad",
    "quest": "UICosmeticMenu",
    "reason": "UIExtensions 1.2.0: every start logs 'Script CosmeticMenu cannot be bound to UICosmeticMenu' and 'Unable to link types' for OpenMenu/OnLoadMenu (a type the script needs is not loaded; CosmeticMenu.pex and UIMenuLoad.pex are both in UIExtensions.bsa, so the cause is a missing dependency, not a lost file; not traced further), so the quest script object is invalid and the alias UIMenuLoad.OnPlayerLoadGame call is aborted on each save load. The dump first showed in L1 run 6 (07:04:34) because that was the first run whose save-check reload passed; the bind errors were already in runs 3-5. Only the unused cosmetic menu is lost. Scoped to the UIMenuLoad script on the UICosmeticMenu quest"
+  },
+  {
+   "pattern": "Unable to call RegisterForSingleUpdate - no native object bound to the script object",
+   "script": "MAG_ResistanceTracker_Script",
+   "reason": "Adamant 6.0.4 (Adamant.esp references MAG_ResistanceTracker_Script and Adamant.bsa ships its pex): L1 run 8 logged one block at 09:59:04, the save-check reload, from OnEffectStart of an active magic effect whose native object was already gone while the save was loading ([None] owner, no quest). Only that effect instance's resistance poll is not registered; the run 5-7 Papyrus logs do not contain it (the run 7 reload crashed before this point). Scoped to this script and message; any other RegisterForSingleUpdate failure still FAILs"
   }
  ],
  "pandora_warn_allowlist": [

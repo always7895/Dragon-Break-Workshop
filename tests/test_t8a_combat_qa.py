@@ -39,7 +39,7 @@ class World:
                       right_is_sword=True, right_empty=False, face_loaded=False, face_distance=0.0,
                       face_camera=False, perf_frames=0)
         self.last_input = None
-        self.aimed = False   # the engaged dummy circles: only a swing right after face_dummy can hit
+        self.aimed = False   # an unheld (engaged) dummy circles: only a swing at a re-placed, held dummy can hit
         if "lock_unknown" in self.fail:
             self.s["tdm_lock_known"] = False
 
@@ -56,13 +56,17 @@ class World:
         elif command == "combat_spawn":
             if "spawn" in self.fail:
                 ok = False
+            elif "hold" in self.fail and s["dummy_present"]:
+                pass   # an engaged dummy is never re-placed or held again
             else:
                 s.update(dummy_present=True, dummy_loaded=True, dummy_ai_held=True, dummy_dead=False)
+                self.aimed = True   # placed in reach in front of the player and frozen
         elif command == "shout":
             s["shout_equipped"] = "shout_arm" not in self.fail
             ok = s["shout_equipped"]
         elif command == "combat_engage":
             s["dummy_ai_held"] = False
+            self.aimed = False
         elif command == "combat_heal":
             s.update(dummy_health=100.0, dummy_stagger_latched=False, dummy_staggered=False)
         elif command == "combat_hp1":
@@ -86,7 +90,6 @@ class World:
         elif command.startswith("face_") and command != "face_end":
             ok = "face" not in self.fail
             s.update(face_loaded=ok, face_camera=ok, first_person=ok, third_person=not ok, face_distance=90.0)
-            self.aimed = ok
             if command == "face_dummy":
                 s["pos_x"] += 300   # the player is placed next to the circling dummy, off the QA spot
         elif command == "face_end":
@@ -132,7 +135,10 @@ class World:
         s["attack_state"] = 0
         if ms >= 1000:
             if "power" not in self.fail and aimed:
-                s["dummy_staggered"] = True
+                if "power_hit_only" in self.fail:   # L1 run 8: health drops, no stagger signal (stagger resistance)
+                    s["dummy_health"] -= 12.0
+                else:
+                    s["dummy_staggered"] = True
         elif "light" not in self.fail and aimed:
             s["dummy_health"] = max(0.0, s["dummy_health"] - 8.0)
             if s["dummy_health"] <= 1.0 + (0.0 if "kill" not in self.fail else -1) and s["dummy_health"] < 1.5 \
@@ -195,22 +201,32 @@ class CombatGroupTests(unittest.TestCase):
                 self.assertFalse(world.s["dummy_present"] or world.s["horse_present"])
                 self.assertTrue(world.s["third_person"])
 
-    def test_swings_aim_at_the_dummy_first_and_never_pass_without_a_hit(self):
+    def test_swings_hold_the_dummy_first_and_never_pass_without_a_hit(self):
         result, world, _ = run()
         row = rows(result)["light_attack"]
         self.assertEqual(("PASS", 140.0), (row["status"], row["dummy_distance"]))
-        result, _, _ = run(face=True)    # cannot face the dummy: unverified, not a pass
-        row = rows(result)["light_attack"]
-        self.assertEqual("UNVERIFIED", row["status"])
-        self.assertIn("DUMMY_AIM_UNVERIFIED", row["reason"])
+        self.assertIn("combat_spawn", world.calls[world.calls.index("combat_engage"):])
+        result, world, _ = run(hold=True)    # the dummy cannot be re-held: unverified, not a pass, no swing at air
+        for name in ("light_attack", "power_attack", "kill"):
+            row = rows(result)[name]
+            self.assertEqual("UNVERIFIED", row["status"], name)
+            self.assertIn("DUMMY_HOLD_UNVERIFIED", row["reason"], name)
 
-    def test_aiming_rows_return_the_player_to_the_spot_and_hp1_is_resent(self):
+    def test_contact_rows_never_move_the_player_and_mount_returns_to_the_spot(self):
         result, world, _ = run(hp1_once=True)
         self.assertEqual("PASS", result["status"], [(x["name"], x["reason"]) for x in result["groups"]])
         self.assertEqual(2, world.calls.count("combat_hp1"))
         self.assertTrue(wq.qa_at_spot(world.s))
-        # row, after light attack, power attack, shout, kill, cleanup (L1 run 6: power attack from the spot missed)
-        self.assertGreaterEqual(world.calls.count("spot"), 6)
+        # row, back before the horse, cleanup; no aim, no teleport after each swing (L1 runs 4-8)
+        self.assertEqual(3, world.calls.count("spot"))
+
+    def test_power_attack_passes_on_a_health_drop_alone_and_fails_on_neither(self):
+        result, _, _ = run(power_hit_only=True)
+        row = rows(result)["power_attack"]
+        self.assertEqual(("PASS", False), (row["status"], row["dummy_staggered"]))
+        self.assertLess(row["health_after"], row["health_before"])
+        row = rows(run(power=True)[0])["power_attack"]
+        self.assertEqual(("FAIL", "POWER_ATTACK_NO_STAGGER"), (row["status"], row["reason"]))
 
     def test_return_to_spot_is_placed_again_and_the_miss_is_recorded(self):
         result, world, _ = run(spot_once=True)

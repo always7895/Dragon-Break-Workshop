@@ -70,6 +70,15 @@ class LiveDefects(unittest.TestCase):
             row = self.run_gate(block(msg, frame(script, "OnPlayerLoadGame", who)))
             self.assertEqual(1, row["unlisted_stack_blocks"], script)
 
+    def test_adamant_resistance_tracker_listed_for_its_script_and_message_only(self):
+        msg = "Unable to call RegisterForSingleUpdate - no native object bound to the script object, or object is of incorrect type"
+        listed = block(msg, frame("MAG_ResistanceTracker_Script", "OnEffectStart", "None"))
+        self.assertEqual(0, self.run_gate(listed)["unlisted_stack_blocks"])
+        other_script = block(msg, frame("SomeOtherScript", "OnEffectStart", "None"))
+        other_message = block("Cannot call Enable() on a None object", frame("MAG_ResistanceTracker_Script", "OnEffectStart", "None"))
+        for text in (other_script, other_message):
+            self.assertEqual(1, self.run_gate(text)["unlisted_stack_blocks"])
+
     def test_quest_field_never_matches_a_framesless_block(self):
         row = self.run_gate(STAMP + SKI + "\nstack:\n")
         self.assertEqual(1, row["unlisted_stack_blocks"])
