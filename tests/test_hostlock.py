@@ -70,6 +70,49 @@ class HostLockTests(unittest.TestCase):
                 mock.patch.object(hl, "free_vram_mib", return_value=24 * 1024):
             hl.guard_game_launch()  # exactly at both floors passes
 
+    def test_low_vram_stops_comfy_then_launch_allowed_when_freed(self):
+        settings = self.dir / "local-settings.json"
+        settings.write_text(json.dumps({"studio_root": "D:/studio", "studio_python": "py.exe"}))
+        with mock.patch.dict(os.environ, {"MODOPS_LOCAL_SETTINGS": str(settings)}), \
+                mock.patch.object(hl, "stop_llm_servers", return_value=[]), \
+                mock.patch.object(hl, "free_ram_bytes", return_value=70 * 1024 ** 3), \
+                mock.patch.object(hl, "free_vram_mib", side_effect=[5800, 5800, 24 * 1024]), \
+                mock.patch.object(hl.time, "sleep"), \
+                mock.patch.object(hl.subprocess, "run", return_value=mock.Mock(returncode=0)) as run:
+            hl.guard_game_launch()  # VRAM recovers on the second poll
+        run.assert_called_once()
+        self.assertEqual(run.call_args.args[0], ["py.exe", "-X", "utf8", "-m", "studio.services", "stop", "comfy"])
+        self.assertEqual(run.call_args.kwargs["cwd"], "D:/studio")
+        self.assertEqual(run.call_args.kwargs["timeout"], 120)
+
+    def test_comfy_not_freed_refuses_with_evidence(self):
+        settings = self.dir / "local-settings.json"
+        settings.write_text(json.dumps({"studio_root": "D:/studio", "studio_python": "py.exe"}))
+        with mock.patch.dict(os.environ, {"MODOPS_LOCAL_SETTINGS": str(settings)}), \
+                mock.patch.object(hl, "stop_llm_servers", return_value=[]), \
+                mock.patch.object(hl, "free_ram_bytes", return_value=70 * 1024 ** 3), \
+                mock.patch.object(hl, "free_vram_mib", return_value=5800), \
+                mock.patch.object(hl.time, "sleep"), \
+                mock.patch.object(hl.time, "monotonic", side_effect=[0, 0, 31]), \
+                mock.patch.object(hl.subprocess, "run", return_value=mock.Mock(returncode=0)):
+            with self.assertRaisesRegex(hl.HostLockError, "free VRAM 5.7 GB.*stopped comfy"):
+                hl.guard_game_launch()
+
+    def test_no_comfy_call_without_studio_settings(self):
+        partial = self.dir / "partial.json"
+        partial.write_text(json.dumps({"studio_root": "D:/studio"}))  # no studio_python
+        for settings in (self.dir / "missing.json", partial):
+            with self.subTest(settings=settings.name), \
+                    mock.patch.dict(os.environ, {"MODOPS_LOCAL_SETTINGS": str(settings)}), \
+                    mock.patch.object(hl, "stop_llm_servers", return_value=[]), \
+                    mock.patch.object(hl, "free_ram_bytes", return_value=70 * 1024 ** 3), \
+                    mock.patch.object(hl, "free_vram_mib", return_value=5800), \
+                    mock.patch.object(hl.subprocess, "run") as run:
+                with self.assertRaisesRegex(hl.HostLockError, "need 24") as ctx:
+                    hl.guard_game_launch()
+                run.assert_not_called()
+                self.assertNotIn("comfy", str(ctx.exception))
+
 
 if __name__ == "__main__":
     unittest.main()

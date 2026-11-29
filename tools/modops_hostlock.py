@@ -132,15 +132,44 @@ def free_vram_mib() -> int:
         raise HostLockError(f"cannot read VRAM via nvidia-smi: {exc}") from None
 
 
+def stop_comfy() -> str | None:
+    """Stop ComfyUI via the studio package when local-settings has studio_root and studio_python;
+    None when not configured. Same settings file as modops.read_local_settings (no import: avoids a cycle)."""
+    path = Path(os.environ.get("MODOPS_LOCAL_SETTINGS") or Path(__file__).resolve().parents[1] / "config" / "local-settings.json")
+    try:
+        settings = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    root, python = (settings or {}).get("studio_root"), (settings or {}).get("studio_python")
+    if not (isinstance(root, str) and root.strip() and isinstance(python, str) and python.strip()):
+        return None
+    try:
+        rc = subprocess.run([python, "-X", "utf8", "-m", "studio.services", "stop", "comfy"], cwd=root,
+                            capture_output=True, timeout=120,
+                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).returncode
+    except (OSError, subprocess.SubprocessError) as exc:
+        return f"comfy stop failed: {exc}"
+    return "stopped comfy" if rc == 0 else f"comfy stop exit {rc}"
+
+
 def guard_game_launch() -> None:
     """Before a Skyrim launch: stop local LLM servers, then refuse without RAM and VRAM headroom.
+    Low VRAM also stops ComfyUI (when configured) and waits up to 30 s for it to be freed.
     The caller holds the host lock, so no job can be using those servers."""
     stopped = stop_llm_servers()
     ram, vram = free_ram_bytes(), free_vram_mib()
+    comfy = None
+    if vram < VRAM_MIN_MIB:
+        comfy = stop_comfy()
+        deadline = time.monotonic() + 30
+        while comfy and vram < VRAM_MIN_MIB and time.monotonic() < deadline:
+            time.sleep(2)
+            vram = free_vram_mib()
     if ram < RAM_MIN_BYTES or vram < VRAM_MIN_MIB:
         raise HostLockError(
             f"game launch refused: free RAM {ram / 1024 ** 3:.1f} GB (need 64), "
-            f"free VRAM {vram / 1024:.1f} GB (need 24); stopped LLM pids {stopped}")
+            f"free VRAM {vram / 1024:.1f} GB (need 24); stopped LLM pids {stopped}"
+            + (f"; {comfy}" if comfy else ""))
 
 
 def _main(argv: list[str]) -> int:
