@@ -916,6 +916,8 @@ namespace
         const bool present = ActorUsable(dummy);
         float health = 0.0f, healthMax = 0.0f, distance = 0.0f;
         bool dead = false, staggered = false, ragdoll = false, loaded = false;
+        // Reference form id (not the base): the kill row proves it is the same actor from hold to readback.
+        const RE::FormID dummyRef = present ? dummy->GetFormID() : 0;
         if (present) {
             health = Finite(dummy->AsActorValueOwner()->GetActorValue(RE::ActorValue::kHealth));
             healthMax = Finite(dummy->GetActorValueMax(RE::ActorValue::kHealth));
@@ -935,8 +937,8 @@ namespace
         std::string lastEvent;
         { std::lock_guard<std::mutex> lock(lastEventMutex); lastEvent = lastGraphEvent; }
         return fmt::format(
-            R"("dummy_present":{},"dummy_loaded":{},"dummy_dead":{},"dummy_health":{},"dummy_health_max":{},"dummy_distance":{},"dummy_staggered":{},"dummy_ragdoll":{},"dummy_stagger_latched":{},"dummy_stagger_events":{},"dummy_ai_held":{},"horse_present":{},"horse_loaded":{},"mounted":{},"tdm_lock_known":{},"tdm_target_lock":{},"tk_dodging_known":{},"tk_dodging":{},"tk_dodge_events":{},"dodge_notify":{},"last_graph_event":"{}","shout_recovery":{},"right_weapon_type":{},"right_is_sword":{},"right_empty":{},"face_loaded":{},"face_distance":{},"face_camera":{},"perf_active":{},"perf_frames":{},"perf_seconds":{},"perf_median_fps":{},"perf_p1_low_fps":{},"perf_avg_fps":{},"perf_max_frame_ms":{})",
-            present, loaded, dead, health, healthMax, distance, staggered, ragdoll,
+            R"("dummy_present":{},"dummy_ref":{},"dummy_loaded":{},"dummy_dead":{},"dummy_health":{},"dummy_health_max":{},"dummy_distance":{},"dummy_staggered":{},"dummy_ragdoll":{},"dummy_stagger_latched":{},"dummy_stagger_events":{},"dummy_ai_held":{},"horse_present":{},"horse_loaded":{},"mounted":{},"tdm_lock_known":{},"tdm_target_lock":{},"tk_dodging_known":{},"tk_dodging":{},"tk_dodge_events":{},"dodge_notify":{},"last_graph_event":"{}","shout_recovery":{},"right_weapon_type":{},"right_is_sword":{},"right_empty":{},"face_loaded":{},"face_distance":{},"face_camera":{},"perf_active":{},"perf_frames":{},"perf_seconds":{},"perf_median_fps":{},"perf_p1_low_fps":{},"perf_avg_fps":{},"perf_max_frame_ms":{})",
+            present, dummyRef, loaded, dead, health, healthMax, distance, staggered, ragdoll,
             dummyStaggerLatched.load(), dummyStaggerEvents.load(), dummyAiHeld,
             ActorUsable(horse), horse && horse->Is3DLoaded(), ready && player->IsOnMount(),
             lockKnown, lockKnown && lockValue, dodgingKnown, dodgingKnown && dodgingValue,

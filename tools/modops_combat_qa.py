@@ -33,6 +33,8 @@ COMBAT_KEYS = {
 }
 WEAPON_TWO_HANDED = (5, 6)       # WEAPON_TYPE kTwoHandSword, kTwoHandAxe
 DUMMY_REACH = (60.0, 320.0)      # spawn distance window of the held dummy, units
+DUMMY_MELEE_REACH = 150.0        # a swing needs the dummy this close (native places it at 140)
+DUMMY_ONE_HEALTH_MAX = 1.5       # a dummy above this is not at one health
 
 FACE_SUBJECTS = (("dummy", "face_dummy"), ("alvor", "face_alvor"), ("sigrid", "face_sigrid"))
 FACE_QUESTION = ("This is a close-up of a character's face in Skyrim. Does the face skin tone match the "
@@ -169,20 +171,26 @@ def run_combat(sender, native, capture, *, health_check, window_state,
         sender.button("left", hold_ms, during=during, first_ms=first_ms)
         return samples
 
-    def spawn_ready(s):
+    def spawn_ready(s, far=DUMMY_REACH[1]):
         return (s.get("dummy_present") is True and s.get("dummy_loaded") is True and s.get("dummy_ai_held") is True
-                and _num(s.get("dummy_distance")) and DUMMY_REACH[0] <= s["dummy_distance"] <= DUMMY_REACH[1]
+                and _num(s.get("dummy_distance")) and DUMMY_REACH[0] <= s["dummy_distance"] <= far
                 and s.get("dummy_dead") is False)
 
-    def hold_dummy():
+    def hold_dummy(far=DUMMY_REACH[1]):
         """Put the dummy in melee reach in front of the player and freeze it (L1 runs 4-8: an engaged dummy
         circles, so every aim/teleport fix only moved the failure). combat_spawn re-places and holds only an
-        unheld dummy, so combat_engage first; the player is never moved."""
-        ask("combat_engage")
-        reply, ok = until(spawn_ready, FACE_LOADED_WAIT_S, command="combat_spawn", interval=0.3, must_ok=False)
-        if not ok:
-            raise RuntimeError("DUMMY_HOLD_UNVERIFIED")
-        return reply
+        unheld dummy, so combat_engage first; the player is never moved. A dummy held beyond `far` is
+        engaged and placed again (L1 run 10: held at 232 units, reach 140)."""
+        for _ in range(3):
+            ask("combat_engage")
+            reply, _ok = until(lambda s: spawn_ready(s, far) or (s.get("dummy_loaded") is True
+                                                                  and s.get("dummy_ai_held") is True),
+                               FACE_LOADED_WAIT_S, command="combat_spawn", interval=0.3, must_ok=False)
+            if spawn_ready(reply, far):
+                return reply
+            if reply.get("dummy_ai_held") is not True:
+                break    # never held: polling again cannot help
+        raise RuntimeError("DUMMY_HOLD_UNVERIFIED")
 
     def frame(label):
         checked()
@@ -410,15 +418,39 @@ def run_combat(sender, native, capture, *, health_check, window_state,
         equip("combat_weapon_1h", lambda s: s.get("right_is_sword") is True)
         ensure_drawn()
         ask("combat_heal")
-        # Re-sent until read back: run 5 read the dummy above 1.5 after one hp1 (cause not proven).
-        low, ok = until(lambda s: s.get("ok") is True and _num(s.get("dummy_health")) and s["dummy_health"] <= 1.5,
-                        2.0, command="combat_hp1", must_ok=False)
-        if not ok:
-            raise RuntimeError("DUMMY_ONE_HEALTH_UNVERIFIED")
-        reply, _dead = engage(5, swing, lambda s: s.get("dummy_dead") is True, 2.0)
-        return verdict(reply.get("dummy_dead") is True, "DUMMY_KILLED", "DUMMY_NOT_DEAD",
-                       health_start=1.0, health_after=reply.get("dummy_health"), dummy_dead=reply.get("dummy_dead"),
-                       dummy_distance=reply.get("dummy_distance"))
+        ref, reply = None, None
+        for _ in range(5):
+            held = hold_dummy(DUMMY_MELEE_REACH)
+            settle_for_input()
+            # hp1 is the last native read before the swing (L1 run 10: the dummy read 29 after one hp1 sent
+            # before five engage cycles): resent up to 3 times until read back, and it also proves the
+            # actor reference and the reach at the swing.
+            low = None
+            for _ in range(3):
+                low = ask("combat_hp1", must_ok=False)
+                if low.get("ok") is True and _num(low.get("dummy_health")) and low["dummy_health"] <= DUMMY_ONE_HEALTH_MAX:
+                    break
+            else:
+                return {"status": "UNVERIFIED", "reason": "DUMMY_ONE_HEALTH_UNVERIFIED",
+                        "health_after": low.get("dummy_health")}
+            ref = ref or held.get("dummy_ref")
+            if not ref:
+                return {"status": "UNVERIFIED", "reason": "DUMMY_REF_UNVERIFIED"}
+            if held.get("dummy_ref") != ref or low.get("dummy_ref") != ref:
+                return verdict(False, "", "DUMMY_ACTOR_CHANGED", dummy_ref=ref, dummy_ref_now=low.get("dummy_ref"))
+            if not (_num(low.get("dummy_distance")) and low["dummy_distance"] <= DUMMY_MELEE_REACH):
+                continue    # drifted since the hold: place it again, no swing at air
+            swing()
+            reply, dead = until(lambda s: s.get("dummy_dead") is True, 2.0)
+            if dead:
+                break
+        same = reply is not None and reply.get("dummy_ref") == ref
+        dead = reply is not None and reply.get("dummy_dead") is True
+        return verdict(dead and same, "DUMMY_KILLED_SAME_ACTOR",
+                       "DUMMY_ACTOR_CHANGED" if dead else "DUMMY_NOT_DEAD", dummy_ref=ref,
+                       health_start=low.get("dummy_health") if low else None,
+                       health_after=(reply or {}).get("dummy_health"), dummy_dead=(reply or {}).get("dummy_dead"),
+                       dummy_distance=(reply or {}).get("dummy_distance"))
 
     def remove_dummy():
         ask("combat_remove")
@@ -485,6 +517,7 @@ def run_combat(sender, native, capture, *, health_check, window_state,
         result["cleanup"] = cleanup
         result["elapsed_s"] = round(clock() - started, 3)
         failed = [r for r in result["groups"] if r["status"] != "PASS" and not r.get("report_only")]
+        result["rows"] = {r["name"]: r["status"] for r in result["groups"]}   # every row, one line
         if not result["groups"]:
             result.update(status="UNVERIFIED", reason="NOT_STARTED")
         elif failed:
@@ -640,23 +673,27 @@ def evaluate_perf(frames, monitor, active=None):
 # ---- world gate -------------------------------------------------------------------------------------
 
 def world_gate(res, *, combat_vision=None):
-    """The reason the world must be UNVERIFIED because of this task's checks, else None.
+    """The reasons (joined by ";") the world must be UNVERIFIED because of this task's checks, else None.
 
+    Every failing gate is listed: a failed combat row no longer hides the perf row (L1 run 10).
     `combat_vision` maps "face-<subject>" and "tpose-<label>" to vision verdicts."""
+    reasons = []
     combat = res.get("combat_qa")
     if not isinstance(combat, dict) or combat.get("status") != "PASS":
-        return "COMBAT_QA_" + str((combat or {}).get("reason") or "MISSING")
+        reasons.append("COMBAT_QA_" + str((combat or {}).get("reason") or "MISSING"))
     perf = res.get("perf")
-    if not isinstance(perf, dict) or perf.get("status") != "PASS":
-        return str((perf or {}).get("reason") or "PERF_MISSING") if isinstance(perf, dict) else "PERF_MISSING"
+    if not isinstance(perf, dict):
+        reasons.append("PERF_MISSING")
+    elif perf.get("status") != "PASS":
+        reasons.append(str(perf.get("reason") or "PERF_MISSING"))
     fix = res.get("face_discoloration_fix")
     if not isinstance(fix, dict) or fix.get("status") != "PASS":
-        return "FACE_FIX_" + str((fix or {}).get("reason") or "MISSING")
+        reasons.append("FACE_FIX_" + str((fix or {}).get("reason") or "MISSING"))
     vision = combat_vision if isinstance(combat_vision, dict) else res.get("combat_vision") or {}
     for subject, _command in FACE_SUBJECTS:
         if (vision.get("face-" + subject) or {}).get("status") != "PASS":
-            return "COMBAT_FACE_CLOSEUP_" + subject.upper() + "_NOT_PASS"
+            reasons.append("COMBAT_FACE_CLOSEUP_" + subject.upper() + "_NOT_PASS")
     for key, verdict in vision.items():
         if key.startswith("tpose-") and (verdict or {}).get("status") == "FAIL":
-            return "COMBAT_T_POSE_DETECTED_" + key[len("tpose-"):].upper()
-    return None
+            reasons.append("COMBAT_T_POSE_DETECTED_" + key[len("tpose-"):].upper())
+    return ";".join(reasons) or None

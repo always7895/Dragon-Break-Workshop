@@ -757,6 +757,25 @@ class SaveLoadOffline(unittest.TestCase):
                 self.assertEqual([], self.sender.keys)  # never send the first Grave
                 self.assertEqual([], self.sender.commands)
 
+    def test_panel_absent_fallback_refuses_a_near_black_current_frame(self):
+        original = self.capture
+
+        def dim(label):
+            frame = original(label)
+            if label == "save-check-save-console-before":   # above the 3.0 black floor, below the fallback minimum
+                frame["image"]["grid"] = [v * 0.1 for v in frame["image"]["grid"]]
+                frame["image"]["mean_luma"] = round(sum(frame["image"]["grid"]) / 144, 2)
+            return frame
+
+        self.capture = dim
+        result = self._mirror_before_save(lambda: True)
+        proof = result["commands"]["save"]["before_closed_world_proof"]
+        self.assertTrue(proof["panel_absent"] and proof["native_world_observed"], proof)
+        self.assertFalse(proof["frame_not_black"], proof)
+        self.assertFalse(proof["verified"], proof)
+        self.assertEqual(("UNVERIFIED", "SAVE_INPUT_CONSOLE_STATE_UNCERTAIN"), (result["status"], result["reason"]))
+        self.assertEqual([], self.sender.keys)
+
     def _assert_moving_actor_refused(self, probe):
         self._mirror_before_load()
         result = self.run_check(post_load_state=probe)

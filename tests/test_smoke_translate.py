@@ -859,6 +859,21 @@ class ResourceFillSmoke(FakeMO2, unittest.TestCase):
         with self.assertRaises(ValueError):
             tr.fill_translation_txt(raw, {EN: "鐵劍\n$NEW\t鍵"})
 
+    def test_missing_dll_key_of_quickloot_ie_is_appended_and_translated_from_the_real_dictionary(self):
+        key = "$qlie_SortRule_Enchanted"
+        raw = b"\xff\xfe" + "$qlie_SortRule_Gold\tGold\r\n".encode("utf-16-le")
+        full = tr.add_missing_translation_keys(raw, "QuickLootIE_english.txt")
+        self.assertIn(key + "\tEnchanted Items\r\n", full[2:].decode("utf-16-le"))
+        self.assertEqual(full, tr.add_missing_translation_keys(full, "quicklootie_ENGLISH.txt"))   # idempotent
+        self.assertEqual(raw, tr.add_missing_translation_keys(raw, "Other_english.txt"))
+        no_newline = raw[:-4]    # the last line has no line ending: one is added before the key
+        self.assertIn("Gold\r\n" + key, tr.add_missing_translation_keys(no_newline, "QuickLootIE_english.txt")[2:].decode("utf-16-le"))
+        dictionary = json.loads((Path(__file__).resolve().parents[1] / "config" / "cht-dictionary.json")
+                                .read_text(encoding="utf-8"))["entries"]
+        data, changed = tr.fill_translation_txt(full, dictionary)
+        self.assertEqual("附魔物品", changed[key.casefold()])
+        self.assertIn(key + "\t附魔物品", data[2:].decode("utf-16-le"))
+
     def test_all_string_formats_rebuild_offsets_and_retain_untouched_payloads(self):
         for kind in ("strings", "dlstrings", "ilstrings"):
             with self.subTest(kind=kind):

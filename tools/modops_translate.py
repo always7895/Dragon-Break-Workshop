@@ -889,6 +889,27 @@ def parse_translation_txt(path):
     return _parse_translation_txt_data(path.read_bytes())
 
 
+# Keys a shipped DLL reads that its own english file lacks. They are appended (English value) to that
+# provider file before the fill, so the dictionary translates them like any other line. QuickLoot IE 4.1.3:
+# the DLL reads $qlie_SortRule_Enchanted, QuickLootIE_english.txt never defines it (MCM showed the raw key).
+_MISSING_TRANSLATION_KEYS = {
+    "quicklootie_english.txt": (("$qlie_SortRule_Enchanted", "Enchanted Items"),)}
+
+
+def add_missing_translation_keys(data, name):
+    """`data` (UTF-16LE with BOM) plus the known-missing keys of file `name` that it does not define."""
+    missing = _MISSING_TRANSLATION_KEYS.get(name.casefold(), ())
+    if not missing or not data.startswith(b"\xff\xfe"):
+        return data
+    text = data[2:].decode("utf-16-le")
+    have = {line.partition("\t")[0].strip().casefold() for line in text.splitlines()}
+    extra = "".join(f"{key}\t{value}\r\n" for key, value in missing if key.casefold() not in have)
+    if not extra:
+        return data
+    lead = "" if not text or text.endswith("\n") else "\r\n"
+    return data + (lead + extra).encode("utf-16-le")
+
+
 def fill_translation_txt(data, dictionary):
     """Patch value byte spans only. Require the runtime UTF-16LE BOM, retain all other bytes."""
     if not data.startswith(b"\xff\xfe"):
@@ -3060,7 +3081,7 @@ def _resource_fills(sc, dictionary):
             if not any(_translation_for(v, dictionary) is not None
                        for v in parse_translation_txt(source).values()):
                 continue
-            raw = source.read_bytes()
+            raw = add_missing_translation_keys(source.read_bytes(), source.name)
             data, changed = fill_translation_txt(raw, dictionary)
             relative = "Interface/" + ("Translations/" if rel.startswith("interface/translations/") else "") + source.name
             surface = "translation_txt"

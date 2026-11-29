@@ -33,12 +33,13 @@ class World:
                       stamina_current=100.0, shout_equipped=False, dummy_present=False, dummy_loaded=False,
                       dummy_dead=False, dummy_health=100.0, dummy_distance=140.0, dummy_staggered=False,
                       dummy_ragdoll=False, dummy_stagger_latched=False, dummy_stagger_events=0,
-                      dummy_ai_held=False, horse_present=False, horse_loaded=False, mounted=False,
+                      dummy_ai_held=False, dummy_ref=0, horse_present=False, horse_loaded=False, mounted=False,
                       tdm_lock_known=True, tdm_target_lock=False, tk_dodging=False, tk_dodge_events=0,
                       dodge_notify=-1, last_graph_event="", shout_recovery=0.0, right_weapon_type=1,
                       right_is_sword=True, right_empty=False, face_loaded=False, face_distance=0.0,
                       face_camera=False, perf_frames=0)
         self.last_input = None
+        self.swing_distances = []   # the dummy distance at every attack button press
         self.aimed = False   # an unheld (engaged) dummy circles: only a swing at a re-placed, held dummy can hit
         if "lock_unknown" in self.fail:
             self.s["tdm_lock_known"] = False
@@ -59,7 +60,8 @@ class World:
             elif "hold" in self.fail and s["dummy_present"]:
                 pass   # an engaged dummy is never re-placed or held again
             else:
-                s.update(dummy_present=True, dummy_loaded=True, dummy_ai_held=True, dummy_dead=False)
+                s.update(dummy_present=True, dummy_loaded=True, dummy_ai_held=True, dummy_dead=False,
+                         dummy_distance=140.0, dummy_ref=0 if "noref" in self.fail else (s["dummy_ref"] or 0x0010AB12))
                 self.aimed = True   # placed in reach in front of the player and frozen
         elif command == "shout":
             s["shout_equipped"] = "shout_arm" not in self.fail
@@ -70,7 +72,14 @@ class World:
         elif command == "combat_heal":
             s.update(dummy_health=100.0, dummy_stagger_latched=False, dummy_staggered=False)
         elif command == "combat_hp1":
-            if "hp1_once" in self.fail:
+            if "newref" in self.fail:
+                s["dummy_ref"] += 1     # another actor answers the hp1 (reference form id changed)
+            if "drift" in self.fail:
+                self.fail.discard("drift")
+                s["dummy_distance"] = 232.0   # L1 run 10: the held dummy ended 232 units away, reach is 140
+            if "hp1_never" in self.fail:
+                s["dummy_health"] = 29.0      # healed back every time
+            elif "hp1_once" in self.fail:
                 self.fail.discard("hp1_once")   # the first hp1 does not stick (L1 run 5), the next does
             else:
                 s["dummy_health"] = 1.0
@@ -95,7 +104,7 @@ class World:
         elif command == "face_end":
             s.update(face_camera=False, first_person=False, third_person=True)
         elif command == "combat_remove":
-            s.update(dummy_present=False, horse_present=False)
+            s.update(dummy_present=False, horse_present=False, dummy_ref=0)
         elif command == "combat_horse":
             s.update(horse_present=True, horse_loaded="horse" not in self.fail)
         elif command == "combat_mount":
@@ -129,6 +138,7 @@ class World:
                 s["tdm_target_lock"] = not s["tdm_target_lock"]
             return
         aimed, self.aimed = self.aimed, False
+        self.swing_distances.append(s["dummy_distance"])
         s["attack_state"] = 2 if "no_attack_state" not in self.fail else 0
         if during:
             during()
@@ -219,6 +229,32 @@ class CombatGroupTests(unittest.TestCase):
         self.assertTrue(wq.qa_at_spot(world.s))
         # row, back before the horse, cleanup; no aim, no teleport after each swing (L1 runs 4-8)
         self.assertEqual(3, world.calls.count("spot"))
+
+    def test_kill_asserts_the_same_actor_reference_and_passes_only_on_dead(self):
+        result, world, _ = run()
+        row = rows(result)["kill"]
+        self.assertEqual(("PASS", "DUMMY_KILLED_SAME_ACTOR", 0x0010AB12), (row["status"], row["reason"], row["dummy_ref"]))
+        row = rows(run(newref=True)[0])["kill"]      # a different reference id after the hp1: never a pass
+        self.assertEqual(("FAIL", "DUMMY_ACTOR_CHANGED"), (row["status"], row["reason"]))
+        row = rows(run(noref=True)[0])["kill"]       # an old DLL without the field proves nothing
+        self.assertEqual(("UNVERIFIED", "DUMMY_REF_UNVERIFIED"), (row["status"], row["reason"]))
+
+    def test_kill_places_the_dummy_again_when_it_drifted_out_of_reach(self):
+        result, world, _ = run(drift=True)
+        self.assertEqual("PASS", rows(result)["kill"]["status"], rows(result)["kill"])
+        self.assertTrue(world.swing_distances)
+        self.assertLessEqual(max(world.swing_distances), cq.DUMMY_MELEE_REACH)   # no swing at air
+        self.assertEqual(1, [r for r in result["groups"] if r["name"] == "kill"].__len__())
+
+    def test_kill_one_health_is_resent_three_times_then_unverified_and_the_run_is_not_a_pass(self):
+        result, world, _ = run(hp1_never=True)
+        row = rows(result)["kill"]
+        self.assertEqual(("UNVERIFIED", "DUMMY_ONE_HEALTH_UNVERIFIED"), (row["status"], row["reason"]))
+        self.assertEqual(3, world.calls.count("combat_hp1"))
+        self.assertEqual("UNVERIFIED", result["status"])    # go exits non-zero on anything but PASS
+        self.assertTrue(result["reason"].startswith("COMBAT_ROW_KILL"))
+        self.assertEqual("UNVERIFIED", result["rows"]["kill"])    # every row is listed with its status
+        self.assertEqual(16, len(result["rows"]))
 
     def test_power_attack_passes_on_a_health_drop_and_a_stagger_alone_never_passes(self):
         result, _, _ = run()
@@ -405,6 +441,12 @@ class FaceFixAndWorldGateTests(unittest.TestCase):
         r["combat_vision"]["tpose-mounted"] = {"status": "UNVERIFIED"}
         self.assertIsNone(cq.world_gate(r))
 
+    def test_world_gate_lists_perf_even_when_a_combat_row_failed(self):
+        r = self.good()
+        r["combat_qa"] = {"status": "UNVERIFIED", "reason": "COMBAT_ROW_KILL_DUMMY_NOT_DEAD"}
+        r["perf"] = {"status": "FAIL", "reason": "PERF_P1_LOW_FPS_BELOW_60"}
+        self.assertEqual("COMBAT_QA_COMBAT_ROW_KILL_DUMMY_NOT_DEAD;PERF_P1_LOW_FPS_BELOW_60", cq.world_gate(r))
+
     def test_vision_judges_use_the_required_question(self):
         seen = []
 
@@ -430,7 +472,7 @@ class WiringTests(unittest.TestCase):
         for old in ("state", "spot", "camera_frame", "yaw_step", "prepare", "restore"):
             self.assertIn(old, wq.NativeQAControl.COMMANDS)
         for needle in ("kBanditBase = 0x1BCD8", "kAlvorRef = 0x13482", "kSigridRef = 0x13483", "TDM_TargetLock",
-                       "NotifyAnimationGraph(kTkDodgeEvent)", "BSTimer::GetSingleton"):
+                       "NotifyAnimationGraph(kTkDodgeEvent)", "BSTimer::GetSingleton", '"dummy_ref":{}'):
             self.assertIn(needle, src)
 
     def test_middle_button_is_sendable(self):

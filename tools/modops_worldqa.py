@@ -1067,7 +1067,8 @@ def _console_closed_reference_proof(reference, before, sender):
         native_world = reference.get("native_world")
         proof["panel_absent"] = True
         proof["native_world_observed"] = bool(callable(native_world) and native_world() is True)
-        proof["verified"] = proof["native_world_observed"]
+        proof["frame_not_black"] = before["image"]["mean_luma"] >= CONSOLE_FALLBACK_MIN_LUMA
+        proof["verified"] = proof["native_world_observed"] and proof["frame_not_black"]
     if proof["verified"]:
         proof["reason"] = "CLOSED_WORLD_REFERENCE_MATCH"
     return proof
@@ -4912,6 +4913,7 @@ WORLD_MIN_LUMA = 15.0               # COC arrival only
 WORLD_MIN_SPREAD = 12.0             # COC arrival only
 WORLD_BLACK_FLOOR_LUMA = 3.0        # after-walk and final
 WORLD_BLACK_FLOOR_SPREAD = 3.0
+CONSOLE_FALLBACK_MIN_LUMA = 8.0      # the panel-absent save-check fallback needs a clearly non-black frame
 WORLD_MIN_GRID_CHANGE = 12.0
 # Night Riverwood (2026-11-15): grid delta 11.748 / mean luma ~16.8 = ~0.70.
 # The 0.40 fallback requires visible frames AND independent shape-change proof.
