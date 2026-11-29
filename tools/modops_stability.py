@@ -1154,6 +1154,41 @@ def _tune_snapshot(ctx, changed, snapshot_fn):
     return snap
 
 
+def _norm(value):
+    """Compare key for a readback: true/false and 1/0 are one value, numbers compare as floats
+    (1.2 == 1.200000, 1 == True), text ignores case and outer spaces (the game and mods rewrite those)."""
+    text = str(int(value) if isinstance(value, bool) else value).strip().casefold()
+    text = {"true": "1", "false": "0"}.get(text, text)
+    try:
+        return float(text)
+    except ValueError:
+        return text
+
+
+def readback(ctx, presets=None, *, hardware=None):
+    """After the game exits: FAIL if any value tune() or the MCM presets set was overwritten.
+
+    Reuses tune(dry_run=True), which plans against the effective files (overwrite first, then
+    enabled mods by modlist priority; profile INIs where tune wrote them), so any planned change is
+    a value the game or a mod replaced. modops_mcm.verify_applied does the same for MCM Helper INIs.
+    Returns {"status": PASS|FAIL|UNVERIFIED, "differences": [...]}; UNVERIFIED means a check could not run."""
+    diffs = []
+    try:
+        plan = tune(ctx, dry_run=True, hardware=hardware)
+        for entry in plan["files"]:
+            for row in entry["settings"]:
+                old = row["old"] if isinstance(row["old"], list) else [row["old"]]
+                if not old or any(_norm(v) != _norm(row["new"]) for v in old):
+                    diffs.append(f"{entry['path']} [{row['section']}] {row['key']}: "
+                                 f"expected {row['new']!r}, got {row['old']!r}")
+        import modops_mcm
+        mcm = modops_mcm.verify_applied(ctx, presets)
+        diffs += [d for d in mcm["differences"] if d != "no applicable preset to verify"]
+    except Exception as exc:  # noqa: BLE001 - an unreadable check is UNVERIFIED, never a hidden PASS
+        return {"status": "UNVERIFIED", "differences": diffs, "error": f"{type(exc).__name__}: {exc}"}
+    return {"status": "FAIL" if diffs else "PASS", "differences": diffs}
+
+
 def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=None):
     """Plan or apply game-local settings to the effective MO2 files."""
     hardware = dict(_tune_hardware() if hardware is None else hardware)

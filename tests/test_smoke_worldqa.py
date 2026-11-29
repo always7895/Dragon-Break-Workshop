@@ -1431,6 +1431,15 @@ class ProbeFlowSmoke(WorldQaSmoke):
         self.assertIn("walk", result)
         self.assert_inis_restored()
 
+    def test_failed_restore_never_masks_the_first_failure_reason(self):
+        # L1 r15: the finally-block restore overwrote the real reason; it is secondary evidence now.
+        result, _ = self.run_probe(pids=lambda: {4242}, calibrated=True,
+            action_result={"status": "FAIL", "reason": "ACTION_WINDOW_HUNG"},
+            restore_result={"status": "UNVERIFIED", "error": "NATIVE_REPLY_TIMEOUT"})
+        self.assertEqual(("UNVERIFIED", "ACTION_QA_ACTION_WINDOW_HUNG"), (result["status"], result["reason"]))
+        self.assertEqual("UNVERIFIED", result["qa_player_restore"]["status"])
+        self.assertEqual(["QA_PLAYER_RESTORE_UNVERIFIED"], result["secondary_reasons"])
+
     def test_prepare_actions_walk_then_restore_verified(self):
         order = []
         result, _ = self.run_probe(

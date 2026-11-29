@@ -31,7 +31,7 @@ def await_action_startup_quiet(
     recover_combat=None,
     combat_recovery_after_s=12.0,
     combat_recovery_cooldown_s=25.0,
-    max_combat_recoveries=2,
+    max_combat_recoveries=3,
 ):
     clock = clock or time.monotonic
     sleep = sleep or time.sleep

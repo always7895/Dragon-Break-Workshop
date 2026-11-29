@@ -7382,7 +7382,12 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
             if (native_prepared and res["qa_player_restore"]["status"] == "UNVERIFIED" and res["status"] != "CRASH"
                     and res["reason"] not in ("IN_GAME_MESSAGE_BOX", "DESKTOP_LEASE_LOST")
                     and not visits_failed):
-                finish("QA_PLAYER_RESTORE_UNVERIFIED", status="UNVERIFIED")
+                # The restore result is secondary evidence once an earlier gate named a failure
+                # (L1 r15: COMBAT_QUIET_NOT_VERIFIED was masked); it only names a run that had none.
+                if res["status"] != "PASS" and res["reason"] not in (None, NATIVE_SESSION_BUDGET):
+                    res["secondary_reasons"] = [*res.get("secondary_reasons", []), "QA_PLAYER_RESTORE_UNVERIFIED"]
+                else:
+                    finish("QA_PLAYER_RESTORE_UNVERIFIED", status="UNVERIFIED")
         try:
             settle_pending_vision()  # early exit: after the restore, still bounded by the deadline
         except Exception as exc:  # evidence only; the run already has a non-PASS reason

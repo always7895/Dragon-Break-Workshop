@@ -95,6 +95,21 @@ class StartupCombatRecovery(unittest.TestCase):
         self.assertIn("QA_COMBAT_TARGET_LIMIT", cpp)
         self.assertNotIn("ToggleGlobalAI", cpp)
 
+    def test_native_combat_quiet_scans_every_process_list_and_reports_diagnostics(self):
+        cpp = (ROOT / "tools/qa_coc/ModOpsQACoc.cpp").read_text(encoding="utf-8")
+        for needle in ("highActorHandles", "middleHighActorHandles", "middleLowActorHandles", "lowActorHandles",
+                       "QA_COMBAT_CANDIDATE", '"quiet_affected":{}', "quiet_player_still_in_combat",
+                       '"restore_failed_terms":{}', "QA_EQUIPMENT_RESTORE_FAILED_TERMS"):
+            self.assertIn(needle, cpp)
+        quiet = cpp[cpp.index('command == "combat_quiet"'):cpp.index("QA_COMBAT_ALREADY_QUIET")]
+        self.assertNotIn("3000.0f", quiet)
+        self.assertNotIn("Is3DLoaded() &&", quiet)
+
+    def test_combat_quiet_retries_up_to_three_times(self):
+        import inspect
+        from modops_worldqa_startup import await_action_startup_quiet
+        self.assertEqual(3, inspect.signature(await_action_startup_quiet).parameters["max_combat_recoveries"].default)
+
 
 class McmPageEveryVisibleLabel(unittest.TestCase):
     def test_prompt_enforces_one_english_label_rule_even_on_correct_mcm(self):

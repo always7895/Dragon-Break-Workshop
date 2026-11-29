@@ -4420,6 +4420,16 @@ def go_mcm_verify(ctx, presets, applied=None):
     return report
 
 
+def go_readback(ctx):
+    """After the game exits (VERIFY, and a C1 preset's exit): every toolkit-set value must still be
+    in its effective file. A FAIL names each key, expected and actual value; the caller fails the run."""
+    import modops_stability
+    report = modops_stability.readback(ctx, load_json(ROOT/"config"/"mcm-presets.json"))
+    write_json(ctx.profile_dir / "modops-readback.json", report)
+    print(f"[readback] {report['status']}: {len(report['differences'])} difference(s)")
+    return report
+
+
 def go_refcount_report(ctx):
     """E12 after the order is final. F2: the done row "refcount" gates on this report."""
     try:
@@ -5829,7 +5839,7 @@ def run_scale_command(args):
     if command=="capacity":
         result=capacity(ctx,fix=args.fix)
     elif command=="tune":
-        result=tune(ctx,fps=args.fps,vrr=args.vrr,dry_run=args.dry_run)
+        result=go_readback(ctx) if getattr(args, "readback", False) else tune(ctx,fps=args.fps,vrr=args.vrr,dry_run=args.dry_run)
     elif command=="skse-scan":
         result=skse_scan(ctx,fix=args.fix)
     elif command=="loot":
@@ -5879,6 +5889,8 @@ def run_scale_command(args):
     if command=="baseline" and not result["ready"]:
         return 1
     if command=="soak" and result.get("status")!="PASS":
+        return 1
+    if command=="tune" and getattr(args, "readback", False) and result["status"]=="FAIL":
         return 1
     return 0
 
@@ -8722,6 +8734,11 @@ def run_go(args):
         if ctx._go_report.get("result") == "VERIFY_PASS":
             post_verify_failed(ctx, "CHT_FILL_RECEIPT")
         return 1
+    if outcome == 0 and ctx._go_report["mode"] == "VERIFY":
+        readback = go_readback(ctx)
+        if readback["status"] == "FAIL":
+            post_verify_failed(ctx, "READBACK: " + "; ".join(readback["differences"][:5]))
+            return 1
     lod_result = grass_result = None
     if outcome == 0 and ctx._go_report["mode"] == "VERIFY":
         grass_result = _post_verify_grass(ctx, scale, grass_precache)
@@ -10609,6 +10626,8 @@ def main(argv=None):
             sub.add_argument("--vrr", choices=("on", "off", "unknown"),
                              help="override catalogue/probed VRR state")
             sub.add_argument("--dry-run", action="store_true")
+            sub.add_argument("--readback", action="store_true",
+                             help="after the game exits: FAIL if any value tune or the MCM presets set was overwritten")
         elif command == "loot":
             sub.add_argument("--no-provision", action="store_true")
         elif command == "soak":

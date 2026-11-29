@@ -346,6 +346,10 @@ namespace
     constexpr const char* kTdmLockVariable = "TDM_TargetLock";   // graph variable written by TrueDirectionalMovement
     constexpr const char* kTkDodgingVariable = "bIsDodging";     // graph variable of TK Dodge RE Addon
     RE::ActorHandle dummyHandle, horseHandle;
+    // Last combat_quiet / RestoreEquipment diagnostics, appended to every reply.
+    std::int32_t quietAffected = -1, quietCandidates = 0;
+    bool quietPlayerStill = false;
+    std::string restoreFailedTerms = "[]";
     bool dummyAiHeld = false, faceCameraActive = false;
     RE::FormID dummySinkFor = 0;
     std::atomic<std::uint32_t> tkDodgeEvents{ 0 }, dummyStaggerEvents{ 0 }, attackEvents{ 0 }, powerAttackEvents{ 0 };
@@ -706,19 +710,27 @@ namespace
             player->DrawWeaponMagicHands(original.drawn);
             original.equipmentRestoreRequested = true;
         }
-        const bool verified = EquippedID(player, false) == original.right &&
-            EquippedID(player, true) == original.left && SwordCount(player) == original.swordCount &&
-            player->HasSpell(Flames()) == original.knowsFlames &&
-            (!Healing() || player->HasSpell(Healing()) == original.knowsHealing) &&
-            (!LongBow() || QAItemCount(player, LongBow()) == original.bowCount) &&
-            (!IronArrow() || QAItemCount(player, IronArrow()) == original.arrowCount) &&
-            (!QABook() || QAItemCount(player, QABook()) == original.bookCount) &&
-            (!QAShield() || QAItemCount(player, QAShield()) == original.shieldCount) &&
-            (!Greatsword() || QAItemCount(player, Greatsword()) == original.greatswordCount) &&
-            !CombatActorsPresent() &&
-            (!QAShout() || (player->HasShout(QAShout()) == original.knowsShout &&
-                (player->GetCurrentShout() ? player->GetCurrentShout()->GetFormID() : 0) == original.shout)) &&
-            PlayerState(player)->IsWeaponDrawn() == original.drawn;
+        std::string failed;
+        const auto term = [&failed](bool good, const char* name) {
+            if (!good) failed += (failed.empty() ? "\"" : ",\"") + std::string(name) + "\"";
+        };
+        term(EquippedID(player, false) == original.right, "right_hand");
+        term(EquippedID(player, true) == original.left, "left_hand");
+        term(SwordCount(player) == original.swordCount, "sword_count");
+        term(player->HasSpell(Flames()) == original.knowsFlames, "flames_spell");
+        term(!Healing() || player->HasSpell(Healing()) == original.knowsHealing, "healing_spell");
+        term(!LongBow() || QAItemCount(player, LongBow()) == original.bowCount, "bow_count");
+        term(!IronArrow() || QAItemCount(player, IronArrow()) == original.arrowCount, "arrow_count");
+        term(!QABook() || QAItemCount(player, QABook()) == original.bookCount, "book_count");
+        term(!QAShield() || QAItemCount(player, QAShield()) == original.shieldCount, "shield_count");
+        term(!Greatsword() || QAItemCount(player, Greatsword()) == original.greatswordCount, "greatsword_count");
+        term(!CombatActorsPresent(), "combat_actors_present");
+        term(!QAShout() || (player->HasShout(QAShout()) == original.knowsShout &&
+                (player->GetCurrentShout() ? player->GetCurrentShout()->GetFormID() : 0) == original.shout), "shout");
+        term(PlayerState(player)->IsWeaponDrawn() == original.drawn, "weapon_drawn");
+        const bool verified = failed.empty();
+        restoreFailedTerms = "[" + failed + "]";
+        if (!verified) SKSE::log::info("event=QA_EQUIPMENT_RESTORE_FAILED_TERMS terms={}", restoreFailedTerms);
         original.equipmentRestored = verified;
         Log(verified ? "QA_EQUIPMENT_RESTORED_VERIFIED" : "QA_EQUIPMENT_RESTORE_UNVERIFIED");
         return verified;
@@ -1153,19 +1165,31 @@ namespace
             // actor IDs, commands, locations or parameters are accepted.
             ok = original.captured && !original.restoreRequested &&
                  RE::PlayerCharacter::IsGodMode() && !ui->GameIsPaused();
+            quietAffected = -1; quietCandidates = 0; quietPlayerStill = false;
             if (ok && player->IsInCombat()) {
                 std::vector<RE::Actor*> aggressors;
                 bool overflow = false;
-                if (auto* world = RE::TES::GetSingleton()) {
-                    world->ForEachReferenceInRange(player, 3000.0f, [&](RE::TESObjectREFR* ref) {
-                        auto* actor = ref ? ref->As<RE::Actor>() : nullptr;
-                        if (actor && actor != player && actor->Is3DLoaded() &&
-                            actor->IsInCombat() && actor->IsCombatTarget(player)) {
-                            if (aggressors.size() < 12) aggressors.push_back(actor);
-                            else overflow = true;
-                        }
-                        return RE::BSContainer::ForEachResult::kContinue;
-                    });
+                // Every actor that is in combat with the player as target, loaded or not and at any
+                // distance (L1 r15: the 3D-loaded 3000-unit scan found none while the player stayed
+                // in combat). Nothing else is touched.
+                const auto consider = [&](const RE::ActorHandle& handle) {
+                    auto* actor = ActorFromHandle(handle);
+                    if (!actor || actor == player) return;
+                    const bool hostile = actor->IsInCombat() && actor->IsCombatTarget(player);
+                    SKSE::log::info("event=QA_COMBAT_CANDIDATE form_id={:08X} name=[{}] distance={:.0f} loaded={} "
+                                    "in_combat={} targets_player={} tid={}",
+                                    actor->GetFormID(), actor->GetName(), actor->GetDistance(player),
+                                    actor->Is3DLoaded(), actor->IsInCombat(), hostile, ::GetCurrentThreadId());
+                    ++quietCandidates;
+                    if (!hostile) return;
+                    if (std::find(aggressors.begin(), aggressors.end(), actor) != aggressors.end()) return;
+                    if (aggressors.size() < 12) aggressors.push_back(actor);
+                    else overflow = true;
+                };
+                if (auto* lists = RE::ProcessLists::GetSingleton()) {
+                    for (auto* list : { &lists->highActorHandles, &lists->middleHighActorHandles,
+                                        &lists->middleLowActorHandles, &lists->lowActorHandles })
+                        for (auto& handle : *list) consider(handle);
                 } else {
                     ok = false;
                 }
@@ -1176,12 +1200,14 @@ namespace
                     for (auto* actor : aggressors) {
                         SKSE::log::info("event=QA_COMBAT_TARGET form_id={:08X} name=[{}] tid={}",
                                         actor->GetFormID(), actor->GetName(), ::GetCurrentThreadId());
-                        actor->StopCombat();  // only a nearby actor targeting the QA player
+                        actor->StopCombat();  // only an actor targeting the QA player
                     }
                     player->StopCombat();
-                    SKSE::log::info("event=QA_COMBAT_QUIET_REQUESTED affected={} "
+                    quietAffected = static_cast<std::int32_t>(aggressors.size());
+                    quietPlayerStill = player->IsInCombat();
+                    SKSE::log::info("event=QA_COMBAT_QUIET_REQUESTED affected={} candidates={} "
                                     "player_still_in_combat={} tid={}",
-                                    aggressors.size(), player->IsInCombat(), ::GetCurrentThreadId());
+                                    aggressors.size(), quietCandidates, quietPlayerStill, ::GetCurrentThreadId());
                 }
             } else if (ok) {
                 Log("QA_COMBAT_ALREADY_QUIET");
@@ -1425,7 +1451,9 @@ namespace
                 fmt::format(R"(,"l3_fly":{},"speed_mult":{})", l3.fly,
                             ready ? player->AsActorValueOwner()->GetActorValue(RE::ActorValue::kSpeedMult) : 0.0f) +
                 fmt::format(R"(,"vista_locked":{},"vista_weather":{},"vista_hour":{})", vistaLocked.load(),
-                            VistaWeatherID(), VistaHour()) + "}";
+                            VistaWeatherID(), VistaHour()) +
+                fmt::format(R"(,"quiet_affected":{},"quiet_candidates":{},"quiet_player_still_in_combat":{},"restore_failed_terms":{})",
+                            quietAffected, quietCandidates, quietPlayerStill, restoreFailedTerms) + "}";
         }
         return { id, command, full, ok, seen, queued, run };
     }

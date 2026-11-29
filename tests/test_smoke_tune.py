@@ -184,6 +184,31 @@ class TuneSmoke(FakeMO2, unittest.TestCase):
             self.assertIn(key + " = 1", prefs)
         self.assertIn("LogLevel = message", self.base_display.read_text(encoding="utf-8"))
 
+    def test_readback_fails_overwritten_value_and_reads_overwrite_shadow(self):
+        tune(self.ctx, hardware=self.hardware)
+        self.assertEqual("PASS", modops_stability.readback(self.ctx, hardware=self.hardware)["status"])
+        shadow = self.mo2 / "overwrite" / "SKSE" / "Plugins" / "SSEDisplayTweaks_Custom.ini"
+        shadow.parent.mkdir(parents=True)
+        shadow.write_text("[Render]\nFramerateLimit=60\n", encoding="utf-8")
+        result = modops_stability.readback(self.ctx, hardware=self.hardware)
+        self.assertEqual("FAIL", result["status"])
+        self.assertTrue(any(str(shadow) in d and "FramerateLimit" in d and "'60'" in d
+                            for d in result["differences"]), result["differences"])
+        prefs = self.ctx.profile_dir / "SkyrimPrefs.ini"
+        shadow.unlink()
+        prefs.write_text(prefs.read_text(encoding="utf-8").replace(
+            "bToggleSparkles = 1", "bToggleSparkles = 0"), encoding="utf-8")
+        self.assertTrue(any("bToggleSparkles" in d and "expected '1'" in d for d in
+                            modops_stability.readback(self.ctx, hardware=self.hardware)["differences"]))
+
+    def test_readback_accepts_normalised_equal_values(self):
+        tune(self.ctx, hardware=self.hardware)
+        prefs = self.ctx.profile_dir / "SkyrimPrefs.ini"
+        prefs.write_text(prefs.read_text(encoding="utf-8").replace(
+            "bToggleSparkles = 1", "BTOGGLESPARKLES = true").replace(
+            "fShadowDistance = 10000", "fShadowDistance = 10000.000000"), encoding="utf-8")
+        self.assertEqual([], modops_stability.readback(self.ctx, hardware=self.hardware)["differences"])
+
     def test_plugin_ini_quality_values_from_plugin_own_files(self):
         plugins = self.mo2 / "mods" / "Plugins" / "SKSE" / "Plugins"
         plugins.mkdir(parents=True)
