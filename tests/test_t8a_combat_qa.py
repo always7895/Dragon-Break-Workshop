@@ -65,7 +65,7 @@ class World:
         elif command == "combat_spawn":
             if "spawn" in self.fail:
                 ok = False
-            elif ("hold" in self.fail and s["dummy_present"]) or ("late_dead" in self.fail and s["dummy_dead"]) or ("killmove" in self.fail and self.dead_at is not None):
+            elif ("hold" in self.fail and s["dummy_present"]) or ("late_dead" in self.fail and s["dummy_dead"]) or ("killmove" in self.fail and self.dead_at is not None) or ("dies_on_release" in self.fail and s["dummy_dead"]):
                 pass   # an engaged dummy is never re-placed or held again
             else:
                 s.update(dummy_present=True, dummy_loaded=True, dummy_ai_held=True, dummy_dead=False,
@@ -75,6 +75,8 @@ class World:
             s["shout_equipped"] = "shout_arm" not in self.fail
             ok = s["shout_equipped"]
         elif command == "combat_engage":
+            if getattr(self, "pending_death", False):
+                s.update(dummy_dead=True, dummy_ragdoll=True)   # the released AI plays the kill reaction
             s["dummy_ai_held"] = False
             self.aimed = False
         elif command == "combat_heal":
@@ -154,7 +156,9 @@ class World:
             return
         aimed, self.aimed = self.aimed, False
         self.swing_distances.append(s["dummy_distance"])
-        s["attack_state"] = 2 if "no_attack_state" not in self.fail else 0
+        s["attack_state"] = 2 if "no_attack_state" not in self.fail and "events_only" not in self.fail else 0
+        if "no_attack_state" not in self.fail:
+            s["attack_events"] = s.get("attack_events", 0) + 1
         if during:
             during()
         s["attack_state"] = 0
@@ -167,12 +171,14 @@ class World:
         elif "light" not in self.fail and aimed:
             s["dummy_health"] = max(0.0, s["dummy_health"] - 8.0)
             if s["dummy_health"] <= 1.0 + (0.0 if "kill" not in self.fail else -1) and s["dummy_health"] < 1.5 \
-                    and "kill" not in self.fail:
+                    and "kill" not in self.fail and "dies_on_release" not in self.fail:
                 s["dummy_dead"] = True
-            if s["dummy_health"] <= 0 and "kill" not in self.fail:
+            if s["dummy_health"] <= 0 and "kill" not in self.fail and "dies_on_release" not in self.fail:
                 s["dummy_dead"] = True
         if aimed and s["dummy_health"] <= 1.0 and "kill" not in self.fail:
-            if "killmove" in self.fail:
+            if "dies_on_release" in self.fail:
+                self.pending_death = True
+            elif "killmove" in self.fail:
                 self.dead_at = self.clock.t + 4.0
             elif "late_dead" in self.fail:
                 self.dead_at = self.clock.t + self.late_s
@@ -353,6 +359,20 @@ class CombatGroupTests(unittest.TestCase):
         row = rows(result)["mount_dismount"]
         self.assertEqual("PASS", row["status"], row)
         self.assertEqual(2, world.horses)
+
+    def test_two_handed_and_unarmed_accept_a_graph_event_when_the_attack_state_stays_zero(self):
+        result, _, _ = run(events_only=True)
+        for name in ("two_handed", "unarmed"):
+            row = rows(result)[name]
+            self.assertEqual("PASS", row["status"], row)
+            self.assertTrue(row["attack_event_seen"])
+            self.assertEqual(0, row["attack_states"][0])
+
+    def test_kill_move_on_a_held_dummy_that_dies_when_released_is_a_kill(self):
+        result, _, _ = run(dies_on_release=True)
+        row = rows(result)["kill"]
+        self.assertEqual("PASS", row["status"], row)
+        self.assertTrue(row["dummy_dead"])
 
     def test_tdm_signal_unreadable_is_unverified(self):
         result, _, _ = run(lock_unknown=True)

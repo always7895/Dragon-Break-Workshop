@@ -189,7 +189,7 @@ def run_combat(sender, native, capture, *, health_check, window_state,
                 and _num(s.get("dummy_distance")) and DUMMY_REACH[0] <= s["dummy_distance"] <= far
                 and s.get("dummy_dead") is False)
 
-    def hold_dummy(far=DUMMY_REACH[1]):
+    def hold_dummy(far=DUMMY_REACH[1], allow_dead=False):
         """Put the dummy in melee reach in front of the player and freeze it (L1 runs 4-8: an engaged dummy
         circles, so every aim/teleport fix only moved the failure). combat_spawn re-places and holds only an
         unheld dummy, so combat_engage first; the player is never moved. A dummy held beyond `far` is
@@ -199,7 +199,7 @@ def run_combat(sender, native, capture, *, health_check, window_state,
             reply, _ok = until(lambda s: spawn_ready(s, far) or (s.get("dummy_loaded") is True
                                                                   and s.get("dummy_ai_held") is True),
                                FACE_LOADED_WAIT_S, command="combat_spawn", interval=0.3, must_ok=False)
-            if spawn_ready(reply, far):
+            if spawn_ready(reply, far) or (allow_dead and reply.get("dummy_dead") is True):
                 return reply
             if reply.get("dummy_ai_held") is not True:
                 break    # never held: polling again cannot help
@@ -426,11 +426,17 @@ def run_combat(sender, native, capture, *, health_check, window_state,
         reply = equip(command, predicate)
         ensure_drawn()
         settle_for_input()
+        events0 = state().get("attack_events") or 0
         samples = swing()
-        swung = any(type(v) is int and v > 0 for v in samples)
-        after = state()
+        # L1 r18: in this modlist meleeAttackState can stay 0 through a real swing while the player graph
+        # sink counts the attack event (attack_events 53 -> 54), as action QA already trusts: a fresh graph
+        # event after the press is the evidence, the attack state only a fallback.
+        after, event = until(lambda s: (s.get("attack_events") or 0) > events0, 1.5)
+        swung = bool(event) or any(type(v) is int and v > 0 for v in samples)
         return verdict(swung, reason_ok, reason_bad, weapon_type=reply.get("right_weapon_type"),
-                       attack_states=samples, right_empty=after.get("right_empty"))
+                       attack_states=samples, right_empty=after.get("right_empty"),
+                       weapon_drawn=after.get("weapon_drawn"), attack_event_seen=bool(event),
+                       attack_events=(events0, after.get("attack_events") or 0))
 
     def two_handed():
         return weapon_row("combat_weapon_2h", lambda s: s.get("right_weapon_type") in WEAPON_TWO_HANDED,
@@ -457,7 +463,13 @@ def run_combat(sender, native, capture, *, health_check, window_state,
                 reply = state()
                 if reply.get("dummy_dead") is True:
                     break
-            held = hold_dummy(DUMMY_MELEE_REACH)
+            # L1 r18: a held (AI-frozen) dummy does not play the kill-move reaction; it died only when the
+            # next hold released its AI (combat_engage) and was then refused as "not held". Dead with the
+            # same reference is the kill, so the hold hands the dead reply back instead of raising.
+            held = hold_dummy(DUMMY_MELEE_REACH, allow_dead=bool(swings))
+            if held.get("dummy_dead") is True:
+                reply = held
+                break
             settle_for_input()
             # hp1 is the last native read before the swing (L1 run 10: the dummy read 29 after one hp1 sent
             # before five engage cycles): resent up to 3 times until read back, and it also proves the
