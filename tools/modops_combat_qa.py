@@ -294,12 +294,10 @@ def run_combat(sender, native, capture, *, health_check, window_state,
             state()
             frame("midswing")        # vision sample #1: the swing in progress (T-pose check)
 
-        # A landed power attack is a stagger signal or a health drop (L1 run 8: the HUD showed 23/35 mid-swing
-        # while no stagger flag or event ever came; a 1500 mod can add stagger resistance). Neither: FAIL.
+        # PASS only on a health drop or death: a stagger flag alone is recorded but never passes (a 1500 mod
+        # can add stagger resistance, and a stagger without damage is not a landed power attack).
         reply, landed = engage(2, lambda: sender.button("left", 1400, during=during, first_ms=500),
-                               lambda s: s.get("dummy_staggered") is True or s.get("dummy_ragdoll") is True
-                               or s.get("dummy_stagger_latched") is True or s.get("dummy_dead") is True
-                               or (s.get("dummy_stagger_events") or 0) > events0
+                               lambda s: s.get("dummy_dead") is True
                                or (_num(s.get("dummy_health")) and s["dummy_health"] < health0 - 0.01), 3.0)
         return verdict(landed, "POWER_ATTACK_TARGET_STAGGERED_OR_HIT", "POWER_ATTACK_NO_STAGGER",
                        dummy_staggered=reply.get("dummy_staggered"), health_before=health0,

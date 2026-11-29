@@ -729,6 +729,34 @@ class SaveLoadOffline(unittest.TestCase):
         self.assertTrue(proof["verified"] and proof["panel_absent"] and proof["native_world_observed"], proof)
         self.assertEqual("PASS", result["status"], result)
 
+    def _mirror_before_save(self, native_world):
+        # Mirror the walk-final reference rows: same row means (no panel), different shape.
+        reference = self.closed_world_reference()
+        grid = reference["frame"]["image"]["grid"]
+        reference["frame"]["image"]["grid"] = [
+            v for r in range(9) for v in reversed(grid[r * 16:r * 16 + 16])]
+        if native_world is not None:
+            reference["native_world"] = native_world
+        return self.run_check(closed_world_reference=reference)
+
+    def test_idle_actor_moved_since_walk_final_allows_save_with_native_world(self):
+        # live L1 run 9: corr 0.80 (idle arm against a wall), no panel, menu-free native state
+        result = self._mirror_before_save(lambda: True)
+        proof = result["commands"]["save"]["before_closed_world_proof"]
+        self.assertLess(proof["grid_correlation"], wq.CONSOLE_CLOSED_MATCH_MIN_CORR)
+        self.assertTrue(proof["verified"] and proof["panel_absent"] and proof["native_world_observed"], proof)
+        self.assertEqual("PASS", result["status"], result)
+
+    def test_idle_actor_moved_since_walk_final_refuses_save_without_native_world(self):
+        for native_world in (None, lambda: False):
+            with self.subTest(native_world=native_world):
+                self.sender.keys.clear()
+                result = self._mirror_before_save(native_world)
+                self.assertEqual(("UNVERIFIED", "SAVE_INPUT_CONSOLE_STATE_UNCERTAIN"),
+                                 (result["status"], result["reason"]))
+                self.assertEqual([], self.sender.keys)  # never send the first Grave
+                self.assertEqual([], self.sender.commands)
+
     def _assert_moving_actor_refused(self, probe):
         self._mirror_before_load()
         result = self.run_check(post_load_state=probe)

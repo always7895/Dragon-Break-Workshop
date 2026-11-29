@@ -47,6 +47,7 @@ from modops_shared import (
     backup_directory_identity,
     direct_backup_manifests,
     game_launch_env,
+    folder_digest,
     hash_file,
     inherited_temp_dir,
     owner_gone,
@@ -131,6 +132,21 @@ def write_text(path: Path, contents: str):
 
 def write_json(path: Path, obj):
     write_text(path, json.dumps(obj, indent=2, ensure_ascii=False, sort_keys=True) + "\n")
+
+
+def record_tool(ctx, tool, status, reason=""):
+    """One go-log line and one go-report entry per tool decision: CURRENT, or RAN plus why."""
+    print(f"[tool] {tool} {status}" + (f" ({reason})" if reason else ""))
+    report = getattr(ctx, "_go_report", None)
+    if isinstance(report, dict):
+        report.setdefault("tools", {}).setdefault(tool, []).append({"decision": status, "reason": reason})
+
+
+def changed_inputs(receipt, current):
+    """Why a receipt no longer matches: the input classes whose value differs, or "no receipt"."""
+    if not isinstance(receipt, dict) or not any(key in receipt for key in current):
+        return "no receipt"
+    return "changed: " + ", ".join(key for key, value in current.items() if receipt.get(key) != value)
 
 
 def write_catalogue(path: Path, catalogue):
@@ -2127,14 +2143,25 @@ def identify_nexus_downloads(entries, folder: Path, hash_lookup=None):
 
 def go_loot(ctx: Context, loot_sort):
     """Use LOOT only on proven success; otherwise retain deterministic order."""
-    from modops_stability import LOOT_MASTERLIST_PIN, LOOT_PRELUDE_PIN
+    from modops_stability import LOOT_MASTERLIST_PIN, LOOT_PRELUDE_PIN, loot_remember, loot_reuse
+    try:  # a missing, unreadable or partial receipt is simply a LOOT run
+        reused, state = loot_reuse(ctx)
+    except (ValueError, KeyError, TypeError, OSError) as exc:
+        reused, state = None, {"reason": "receipt unusable: " + type(exc).__name__}
+    if reused is not None:
+        record_tool(ctx, "LOOT", "CURRENT", "plugins, order, game files and pins unchanged")
+        return reused
     try:
         result = loot_sort(ctx)
     except (ValueError, ModopsError, OSError) as exc:
         # LootCleanupError deliberately propagates: owned process cleanup is a hard gate.
         result = {"status": "FALLBACK", "reason": str(exc)}
     if result.get("status") == "PASS":
+        record_tool(ctx, "LOOT", "RAN", state["reason"])
+        if "fingerprint" in state:
+            loot_remember(ctx, state, result)
         return result
+    record_tool(ctx, "LOOT", "RAN", state["reason"] + "; no PASS, no receipt")
     result = dict(result)
     result["status"] = "FALLBACK"
     result.setdefault("reason", "LOOT sort completion not verified")
@@ -4842,13 +4869,16 @@ def generate(ctx: Context, entries):
             leaked = in_place_guard(modops_pandora.find_leaked, mods_dir, enabled_names, output, orig)
             moved_pre = in_place_guard(modops_pandora.recover_leaked, leaked, mods_dir, output, orig,
                                        dry=ctx.dry)
-            if (not stale_overwrite["regenerate"]
-                    and previous.get("modlist_sha256") == plan_hash
-                    and previous.get("input_fingerprint") == pandora_inputs
-                    and previous.get("active_patches") == plan["active"]
-                    and previous.get("pandora_tag") == PANDORA_TAG):
+            pandora_state = {"modlist_sha256": plan_hash, "input_fingerprint": pandora_inputs,
+                             "active_patches": plan["active"], "pandora_tag": PANDORA_TAG,
+                             "output_sha256": folder_digest(output)}
+            if not stale_overwrite["regenerate"] and all(
+                    previous.get(key) == value for key, value in pandora_state.items()):
                 print("[generate] Pandora output already current")
+                record_tool(ctx, "Pandora", "CURRENT", "inputs and output files unchanged")
             else:
+                record_tool(ctx, "Pandora", "RAN", "stale overwrite behavior files moved"
+                            if stale_overwrite["regenerate"] else changed_inputs(previous, pandora_state))
                 print("[generate] Pandora active patches: " + ", ".join(plan["active"]))
                 spec_errors, unchecked = modops_pandora.check_spec(plan, patch_spec)
                 if spec_errors:
@@ -4881,9 +4911,7 @@ def generate(ctx: Context, entries):
                     modops_pandora.verify_output(output, plan, patch_spec)
                 except modops_pandora.PandoraPatchMissing as exc:
                     raise ModopsError(str(exc)) from exc
-                write_json(state, {"modlist_sha256": plan_hash, "pandora_tag": PANDORA_TAG,
-                                   "input_fingerprint": pandora_inputs,
-                                   "active_patches": plan["active"],
+                write_json(state, {**pandora_state, "output_sha256": folder_digest(output),
                                    "in_place_moved": list(moved_pre) + list(in_place)})
                 touched = True
         finally:
@@ -4902,6 +4930,8 @@ def generate(ctx: Context, entries):
             # Additive KSA/extra-set builds are advisory: report, never fail go.
             body = {"status": "UNVERIFIED", "reason": str(exc)}
         ctx._bodyslide_status = body.get("status")  # read by the E5 report
+        record_tool(ctx, "BodySlide", "CURRENT" if body.get("status") == "CURRENT" else "RAN",
+                    body.get("reason", ""))
         print(f"[generate] BodySlide {body['status']}: {body.get('mesh_count', 0)} meshes"
               + (f"; {body['added_count']} added" if "added_count" in body else "")
               + (f" ({body['reason']})" if body.get("reason") else ""))
@@ -4909,6 +4939,8 @@ def generate(ctx: Context, entries):
             touched = True
     himbo_report = run_himbo_early(ctx)
     if himbo_report is not None:
+        record_tool(ctx, "HIMBO", "CURRENT" if himbo_report.get("status") == "CURRENT" else "RAN",
+                    himbo_report.get("reason", ""))
         print(f"[generate] HIMBO {himbo_report.get('status')}"
               + (f" ({himbo_report['reason']})" if himbo_report.get("reason") else ""))
         if himbo_report.get("status") == "GENERATED":
@@ -4936,6 +4968,8 @@ def generate(ctx: Context, entries):
                   "re-running PGPatcher once")
         exe_hash = sha256(exe) if exe else receipt.get("exe_sha256")
         pg_payload = {"versions": pg_tools, "exe_sha256": exe_hash}
+        # Bulk textures and meshes are identified by path and size; the plugin by content.
+        out_digest = folder_digest(output, (".esp",)) if state.is_file() else None
         hidden_local = hidden_local_files(ctx, entries)
         if hidden_local:
             pg_payload["hidden_local_files"] = hidden_local
@@ -4946,13 +4980,18 @@ def generate(ctx: Context, entries):
                 and receipt.get("modlist_sha256") == plan_hash
                 and receipt.get("input_fingerprint") == pg_inputs
                 and receipt.get("body_inputs", {}) == body_inputs
+                and (exe is None or receipt.get("output_sha256") == out_digest)
                 and not (texture_rerun and exe is not None)
                 and receipt.get("lod_hidden") and (output / "PGPatcher.esp").is_file()):
             if exe is None:
                 print("[generate] retaining current PGPatcher output; executable not configured")
             else:
                 print("[generate] PGPatcher output already current")
+                record_tool(ctx, "PGPatcher", "CURRENT", "inputs, upstream receipts and output files unchanged")
         else:
+            record_tool(ctx, "PGPatcher", "RAN", "purple texture rows re-run" if texture_rerun else changed_inputs(
+                receipt, {"modlist_sha256": plan_hash, "input_fingerprint": pg_inputs,
+                          "body_inputs": body_inputs, "output_sha256": out_digest}))
             if exe is None:
                 raise ModopsError("PGPatcher output is not current: install PGPatcher or set MODOPS_PGPATCHER_EXE")
             else:
@@ -4972,6 +5011,7 @@ def generate(ctx: Context, entries):
                         write_json(state, {"modlist_sha256": plan_hash, "generator": "PGPatcher",
                                            "input_fingerprint": pg_inputs, "exe_sha256": exe_hash,
                                            "body_inputs": body_inputs,
+                                           "output_sha256": folder_digest(output, (".esp",)),
                                            "lod_hidden": True,
                                            "texture_purple_sha256": purple_signature})
                     except Exception:
@@ -5756,7 +5796,7 @@ def _grass_safety_failure(error):
 def run_scale_command(args):
     from modops_stability import (
         baseline_status,capacity,tune,skse_scan,loot_sort,soak,
-        hardware_report,disk_preflight,grass_precache)
+        hardware_report,disk_preflight,grass_precache,crash_capture_preflight)
     ctx=Context(args)
     command=args.command
     if command in ("capacity","tune","skse-scan","compat","loot","soak","grass","baseline") and not ctx.profile_dir.is_dir():
@@ -5824,7 +5864,8 @@ def run_scale_command(args):
         result=baseline_status(ctx,read_catalogue(ctx))
     elif command=="preflight":
         result={"hardware":hardware_report(ctx),
-                "disk":disk_preflight(ctx,read_catalogue(ctx))}
+                "disk":disk_preflight(ctx,read_catalogue(ctx)),
+                "crash_capture":crash_capture_preflight(ctx)}
     else:
         raise ModopsError("unknown stability command")
     print(json.dumps(result,ensure_ascii=False,indent=2,default=str))
@@ -6035,11 +6076,16 @@ def generate_conflict_patch(ctx, entries=None):
         if not stray and listed and all((output / p).is_file() and sha256(output / p) == files.get(p) for p in listed):
             _conflict_patch_rows(ctx, listed)
             print(f"[conflict-patch] current: {receipt.get('records', 0)} record(s) in {len(listed)} plugin(s)")
+            record_tool(ctx, "conflict-patch", "CURRENT", "inputs and plugin hashes unchanged")
             return {"status": "CURRENT", "records": receipt.get("records", 0), "masterlist": pin_info}
         if not stray and receipt.get("plugins") == []:
             _conflict_patch_rows(ctx, [])
             print("[conflict-patch] current: nothing to patch")
+            record_tool(ctx, "conflict-patch", "CURRENT", "inputs unchanged; nothing to patch")
             return {"status": "CURRENT", "records": 0, "masterlist": pin_info}
+    record_tool(ctx, "conflict-patch", "RAN", "no receipt" if not receipt else
+                "plugin, rule or Bash Tag inputs changed" if receipt.get("fingerprint") != fingerprint
+                else "output missing or changed")
     result = cp.run(order, visible, generated, tagger.tags)
     summary = cp.summarize(result)
     fix_rows = result.get("vmad_fixes", [])
@@ -6410,6 +6456,9 @@ def generate_cht_fill(ctx):
                             for p, digest in reports_expected.items()))
 
         cached = receipt.get("fingerprint") == fingerprint and intact()
+        record_tool(ctx, "CHT fill", "CURRENT" if cached else "RAN", "inputs and output files unchanged" if cached
+                    else "no receipt" if not receipt.get("fingerprint") else "input fingerprint changed"
+                    if receipt.get("fingerprint") != fingerprint else "output missing or changed")
         parked = None if cached else _parked_cht_fill(ctx, name, schema, fingerprint)
         package = temp / "package"
         if cached:
@@ -7030,6 +7079,9 @@ def _lstring_overlay_owned(folder):
     return receipt if ok else {}
 
 
+_LSTRING_SCAN = {}  # (path, size, mtime_ns) -> scan; one go runs the repair three times
+
+
 def repair_lstring_defects(ctx):
     """Detect localized-flag plugins with inline lstrings in CHT mods and repair them in an overlay.
 
@@ -7046,7 +7098,7 @@ def repair_lstring_defects(ctx):
         raise ModopsError(f"{name}: refusing to overwrite a non-owned folder")
     old = _lstring_overlay_owned(output)
     enabled = conflicts.ordered_mods(ctx.profile_dir)
-    defects = ls.find_defects(ctx.mo2, enabled)
+    defects = ls.find_defects(ctx.mo2, enabled, cache=_LSTRING_SCAN)
     report = {"schema": "modops.lstring-scan.v1", "defects": [], "repaired": [], "failed": []}
     files, repaired = {}, []
     for row in defects:
@@ -7074,11 +7126,16 @@ def repair_lstring_defects(ctx):
             if listed:
                 write_text(modlist, "\n".join(r for i, r in enumerate(rows) if i not in listed) + "\n")
             print(f"[lstring] no defects remain; removed {name}")
+            record_tool(ctx, "lstring", "RAN", "defects gone; overlay removed")
+        else:
+            record_tool(ctx, "lstring", "CURRENT", "no malformed CHT plugin")
         return report
     intact = (old.get("outputs") == digests and all(
         (output / rel).is_file() and sha256(output / rel) == digest for rel, digest in digests.items())
         and {p.relative_to(output).as_posix() for p in output.rglob("*") if p.is_file()}
         == set(digests) | {ls.RECEIPT_NAME, "meta.ini"})
+    record_tool(ctx, "lstring", "CURRENT" if intact else "RAN",
+                "overlay output hashes unchanged" if intact else "overlay missing or its repaired plugins changed")
     if not intact:
         snapshot(ctx, mods=[name])
         if output.exists():
@@ -7640,7 +7697,9 @@ def run_texture_qa(ctx, entries, *, changed_mods=()):
     try:
         from modops_textures import (texture_qa, summary as textures_summary,
                                      purple_gate, gate_line)
-        texture_report = texture_qa(ctx, entries, changed_mods=changed_mods)
+        texture_report = texture_qa(
+            ctx, entries, changed_mods=changed_mods,
+            cache_path=None if getattr(ctx, "dry", False) else ctx.profile_dir / "modops-textures-cache.json")
         gate = purple_gate(texture_report)
         texture_report["purple_gate"] = gate["status"]
         texture_report["purple_outside_allowlist"] = gate["purple_outside_allowlist"]
@@ -7648,6 +7707,10 @@ def run_texture_qa(ctx, entries, *, changed_mods=()):
         write_json(ctx.profile_dir / "modops-textures.json", texture_report)
         print(textures_summary(texture_report))
         print(gate_line(gate))
+        misses = texture_report.get("cache_misses")
+        record_tool(ctx, "textures", "CURRENT" if misses == 0 else "RAN",
+                    f"{misses} of {texture_report.get('scanned_meshes')} winning meshes re-read; "
+                    "the purple gate covers every winner")
         return texture_report
     except Exception as exc:
         print(f"[textures] QA skipped: {type(exc).__name__}: {exc}")
@@ -7907,8 +7970,14 @@ def run_one_game_stage(ctx, args, entries):
     review = modops_worldqa.advisor_wanted(ctx, args)
     report["advisor_enabled"] = review
     print(f"[verify] one game: kDataLoaded -> COC Riverwood -> walk {modops_worldqa.WALK_SECONDS} s -> stability {modops_worldqa.IDLE_SECONDS} s, full UI+camera QA, then Whiterun and dungeon visits")
-    check_requested = bool(getattr(args, "save_check", False) or getattr(args, "_smoke", False))
-    world = modops_worldqa.world_qa(ctx, review=review, save_check=check_requested, visual_checks=True)
+    l3 = bool(getattr(args, "l3", False))   # L3 stability pass instead of the visual QA (needs the save-check)
+    check_requested = bool(getattr(args, "save_check", False) or getattr(args, "_smoke", False) or l3)
+    world = modops_worldqa.world_qa(ctx, review=review, save_check=check_requested, visual_checks=not l3, l3=l3)
+    if l3:
+        report["l3"] = world.get("l3") or {"status": "UNVERIFIED", "reason": "NO_L3_EVIDENCE"}
+        print(f"[l3] {report['l3'].get('status')} ({report['l3'].get('reason')}): cells "
+              f"{report['l3'].get('cell_asserts', 0)}/{len(modops_worldqa.modops_l3.CHAIN)}, grid changes "
+              f"{report['l3'].get('grid_changes', 0)}, reloads {report['l3'].get('reloads', 0)}/{modops_worldqa.modops_l3.CYCLES}")
     if check_requested:
         save = world.get("save_check") or {
             "status": "UNVERIFIED", "reason": "NO_SAVE_CHECK_EVIDENCE"}
@@ -7953,6 +8022,7 @@ def run_one_game_stage(ctx, args, entries):
         print(advisor_line)
     gate = (world.get("status") == "PASS" and
             (not check_requested or report["save_check"].get("status") == "PASS") and
+            (not l3 or report["l3"].get("status") == "PASS") and
             report["startup"].get("status") == "PASS" and
             world.get("profile_restored") is True and
             world.get("game_closed") is True and
@@ -10511,6 +10581,8 @@ def main(argv=None):
             sub.add_argument("--soak-minutes", type=int, default=None,
                              help="obsolete for go; use standalone soak --minutes")
             sub.add_argument("--no-world-qa", action="store_true", help="skip the in-world QA stage")
+            sub.add_argument("--l3", action="store_true",
+                             help="run the L3 stability pass (8 cells, 60 s flight, 8 reloads) instead of the visual QA")
             save_check_mode = sub.add_mutually_exclusive_group()
             save_check_mode.add_argument("--save-check", action="store_true",
                                          help="opt in to save/reload verification after the Riverwood walk and idle")

@@ -135,10 +135,10 @@ class World:
         s["attack_state"] = 0
         if ms >= 1000:
             if "power" not in self.fail and aimed:
-                if "power_hit_only" in self.fail:   # L1 run 8: health drops, no stagger signal (stagger resistance)
-                    s["dummy_health"] -= 12.0
-                else:
+                if "stagger_only" in self.fail:     # a stagger flag with no damage: must not pass
                     s["dummy_staggered"] = True
+                else:                               # L1 run 8: the health drop is the landed evidence
+                    s["dummy_health"] -= 12.0
         elif "light" not in self.fail and aimed:
             s["dummy_health"] = max(0.0, s["dummy_health"] - 8.0)
             if s["dummy_health"] <= 1.0 + (0.0 if "kill" not in self.fail else -1) and s["dummy_health"] < 1.5 \
@@ -220,11 +220,14 @@ class CombatGroupTests(unittest.TestCase):
         # row, back before the horse, cleanup; no aim, no teleport after each swing (L1 runs 4-8)
         self.assertEqual(3, world.calls.count("spot"))
 
-    def test_power_attack_passes_on_a_health_drop_alone_and_fails_on_neither(self):
-        result, _, _ = run(power_hit_only=True)
+    def test_power_attack_passes_on_a_health_drop_and_a_stagger_alone_never_passes(self):
+        result, _, _ = run()
         row = rows(result)["power_attack"]
         self.assertEqual(("PASS", False), (row["status"], row["dummy_staggered"]))
         self.assertLess(row["health_after"], row["health_before"])
+        row = rows(run(stagger_only=True)[0])["power_attack"]     # stagger flag, no damage: FAIL, still recorded
+        self.assertEqual(("FAIL", "POWER_ATTACK_NO_STAGGER"), (row["status"], row["reason"]))
+        self.assertTrue(row["dummy_staggered"])
         row = rows(run(power=True)[0])["power_attack"]
         self.assertEqual(("FAIL", "POWER_ATTACK_NO_STAGGER"), (row["status"], row["reason"]))
 

@@ -61,7 +61,8 @@ def cell_matches(spec, obs):
         return False
     if spec["kind"] == "interior":
         return obs["exterior"] is False and obs["cell_form_id"] == spec["form_id"]
-    return obs["exterior"] is True and obs.get("worldspace_form_id") == spec["worldspace_form_id"]
+    return (obs["exterior"] is True and obs.get("worldspace_form_id") == spec["worldspace_form_id"]
+            and (not spec.get("exact") or obs["cell_form_id"] == spec["form_id"]))
 
 
 def _cell_view(obs):

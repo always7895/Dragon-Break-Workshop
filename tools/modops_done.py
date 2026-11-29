@@ -819,7 +819,8 @@ def _shown(ctx, go_report):
     tiers = (_catalogue(ctx).get("scale") or {}).get("tier_status")
     tier = tiers.get("1500") if isinstance(tiers, dict) else None
     tier_status = {"1500": tier if tier == "VERIFIED" else "UNVERIFIED", "gate": "REPORT_ONLY"}
-    return {"pagefile": pagefile, "tier_status": tier_status}
+    tools = go_report.get("tools") if isinstance(go_report, dict) else None
+    return {"pagefile": pagefile, "tier_status": tier_status, "tool_decisions": tools or {}}
 
 
 LABEL_ZH = {
@@ -856,6 +857,10 @@ def _summary_zh(rows, overall, shown):
     lines.append("分頁檔（僅顯示，不修改）：" + str(pf.get("status"))
                  + (f"，提交上限 {limit} GB" if limit is not None else ""))
     lines.append("1500 規模狀態（僅顯示）：" + ("已驗證" if shown["tier_status"]["1500"] == "VERIFIED" else "未驗證"))
+    if shown.get("tool_decisions"):
+        lines.append("工具決策（僅顯示，CURRENT 為略過、RAN 為執行）：" + "、".join(
+            f"{tool} {rows[-1]['decision']}（{rows[-1]['reason']}）" if rows[-1]["reason"] else f"{tool} {rows[-1]['decision']}"
+            for tool, rows in shown["tool_decisions"].items() if rows))
     return "\n".join(lines) + "\n"
 
 

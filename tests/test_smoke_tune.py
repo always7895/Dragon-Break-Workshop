@@ -156,6 +156,34 @@ class TuneSmoke(FakeMO2, unittest.TestCase):
                          "gpu": "NVIDIA GeForce RTX 5090", "vram_mib": 32607,
                          "cpu_cores": 8, "ram_bytes": 192 * 2**30}
 
+    def test_quicklootie_trace_logging_goes_to_overwrite_copy_and_restores(self):
+        mod = self.mo2 / "mods" / "QuickLoot" / "SKSE" / "Plugins"
+        mod.mkdir(parents=True)
+        source = mod / "QuickLootIE.json"
+        raw = b'{\n\t// comment\n\t"logLevel": "trace",\n\t"logFlush": "trace",\n\t"logEvents": false\n}\n'
+        source.write_bytes(raw)
+        profile = self.ctx.profile_dir / "modlist.txt"
+        profile.write_text("+QuickLoot\n" + profile.read_text(encoding="utf-8"), encoding="utf-8")
+        target = self.mo2 / "overwrite" / "SKSE" / "Plugins" / "QuickLootIE.json"
+        result = tune(self.ctx, hardware=self.hardware)
+        self.assertEqual(raw, source.read_bytes())
+        self.assertEqual(raw.replace(b'"trace"', b'"info"'), target.read_bytes())
+        self.assertIsNone(tune(self.ctx, hardware=self.hardware)["snapshot"])
+        modops.restore(Path(result["snapshot"]))
+        self.assertFalse(target.exists())
+        source.write_bytes(raw.replace(b'"logFlush": "trace"', b'"logFlush": "warn"'))
+        tune(self.ctx, hardware=self.hardware)
+        self.assertIn(b'"logFlush": "warn"', target.read_bytes())
+        self.assertIn(b'"logLevel": "info"', target.read_bytes())
+
+    def test_ultra_ini_display_keys_and_display_tweaks_log_level(self):
+        tune(self.ctx, hardware=self.hardware)
+        prefs = (self.ctx.profile_dir / "SkyrimPrefs.ini").read_text(encoding="utf-8")
+        for key in ("bUsePrecipitationOcclusion", "bEnableImprovedSnow",
+                    "bEnableProjecteUVDiffuseNormals", "bToggleSparkles"):
+            self.assertIn(key + " = 1", prefs)
+        self.assertIn("LogLevel = message", self.base_display.read_text(encoding="utf-8"))
+
     def test_custom_winner_and_240hz_vrr_states(self):
         for vrr in (True, False, None):
             with self.subTest(vrr=vrr):

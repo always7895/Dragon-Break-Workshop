@@ -97,6 +97,8 @@ namespace
         bool addedGreatsword = false;
     } original;
     struct OriginalZoom { bool captured = false; float target = 0.0f, current = 0.0f; } originalZoom;
+    // L3 stability pass: tcl (collision) and speedmult 250, both restored by l3_fly_off and RestoreAll.
+    struct L3State { bool fly = false; float speed = 0.0f; } l3;
     bool qaActivateIssued = false;
     RE::FormID qaBookRef = 0;
     bool bookBaseFormTried = false;
@@ -723,12 +725,38 @@ namespace
         const float target = state->targetZoomOffset, current = state->currentZoomOffset;
         return { target, current, std::isfinite(target) && std::isfinite(current) };
     }
+    bool ToggleCollision(RE::PlayerCharacter* player) {
+        auto* factory = RE::IFormFactory::GetConcreteFormFactoryByType<RE::Script>();
+        auto* script = factory ? factory->Create() : nullptr;
+        if (!script) return false;
+        script->SetCommand("tcl");
+        script->CompileAndRun(player);
+        delete script;
+        return true;
+    }
+    bool L3Fly(RE::PlayerCharacter* player, bool on) {
+        if (on == l3.fly) return true;
+        auto* values = player->AsActorValueOwner();
+        if (on) {
+            l3.speed = values->GetActorValue(RE::ActorValue::kSpeedMult);
+            values->SetActorValue(RE::ActorValue::kSpeedMult, 250.0f);
+        }
+        if (!ToggleCollision(player)) {
+            if (on) values->SetActorValue(RE::ActorValue::kSpeedMult, l3.speed);
+            return false;
+        }
+        if (!on) values->SetActorValue(RE::ActorValue::kSpeedMult, l3.speed);
+        l3.fly = on;
+        Log(on ? "QA_L3_FLY_ON" : "QA_L3_FLY_OFF");
+        return true;
+    }
     bool RestoreAll() {
         if (!original.captured) return true;
         auto* player = RE::PlayerCharacter::GetSingleton();
         auto* tutorials = TutorialSetting();
         if (!player || !tutorials) return false;
-        const bool equipment = RestoreEquipment(player);
+        const bool flyRestored = L3Fly(player, false);
+        const bool equipment = RestoreEquipment(player) && flyRestored;
         if (!original.restoreRequested) {
             SetVerifiedGodMode(player, original.god);
             tutorials->SetBool(original.tutorials);
@@ -1268,6 +1296,9 @@ namespace
                 Log("QA_FACE_END");
             }
         }
+        else if (ready && protectionVerified && (command == "l3_fly_on" || command == "l3_fly_off")) {
+            ok = L3Fly(player, command == "l3_fly_on");
+        }
         else if (ready && command == "perf_start") { PerfStart(); }
         else if (ready && command == "perf_stop") { perfActive.store(false); PerfCompute(); Log("QA_PERF_STOPPED"); }
         else if (ready && command == "perf_sample") { PerfCompute(); }
@@ -1336,7 +1367,9 @@ namespace
         std::string full = body;
         if (!full.empty() && full.back() == '}') {
             full.pop_back();
-            full += "," + CombatFields(ready ? player : nullptr, ready) + "}";
+            full += "," + CombatFields(ready ? player : nullptr, ready) +
+                fmt::format(R"(,"l3_fly":{},"speed_mult":{})", l3.fly,
+                            ready ? player->AsActorValueOwner()->GetActorValue(RE::ActorValue::kSpeedMult) : 0.0f) + "}";
         }
         return { id, command, full, ok, seen, queued, run };
     }
@@ -1367,7 +1400,8 @@ namespace
             command != "combat_mount" && command != "combat_dodge" && command != "combat_weapon_1h" && command != "combat_weapon_2h" &&
             command != "combat_weapon_unarmed" && command != "face_dummy" && command != "face_alvor" &&
             command != "face_sigrid" && command != "face_end" && command != "perf_start" &&
-            command != "perf_stop" && command != "perf_sample") return;
+            command != "perf_stop" && command != "perf_sample" &&
+            command != "l3_fly_on" && command != "l3_fly_off") return;
         static std::string seenId;
         static Clock::time_point seenAt{};
         static Clock::time_point pendingNoticeAt{};

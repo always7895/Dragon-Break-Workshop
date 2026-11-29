@@ -55,6 +55,7 @@ import zipfile
 import zlib
 from pathlib import Path
 
+import modops_l3
 import modops_visits
 from modops_shared import DesktopLeaseError, atomic_replace_bytes, game_launch_env, hash_file, require_desktop_lease
 from modops_size import SMOKE
@@ -596,7 +597,7 @@ class ForegroundLost(Exception):
 
 SCAN = {"W": 0x11, "S": 0x1F, "LShift": 0x2A, "LCtrl": 0x1D, "F12": 0x58, "Enter": 0x1C,
         "Grave": 0x29, "C": 0x2E, "O": 0x18, "Space": 0x39, "R": 0x13,
-        "I": 0x17, "V": 0x2F, "E": 0x12, "D": 0x20,
+        "I": 0x17, "V": 0x2F, "CapsLock": 0x3A, "E": 0x12, "D": 0x20,
         "A": 0x1E, "M": 0x32, "P": 0x19, "Q": 0x10, "H": 0x23,
         "K": 0x25, "L": 0x26, "F": 0x21, "LAlt": 0x38, "Escape": 0x01, "Minus": 0x0C,
         "J": 0x24, "B": 0x30, "Z": 0x2C, "Tab": 0x0F, "Up": 0xC8,
@@ -1056,11 +1057,11 @@ def _console_closed_reference_proof(reference, before, sender):
     # Preserve raw delta as diagnostic evidence only; water animation can
     # move it by several luma levels while the camera/HUD structure agrees.
     proof["verified"] = correlation >= CONSOLE_CLOSED_MATCH_MIN_CORR
-    if (not proof["verified"] and reference["source"] == "pre_load_closed" and
-            _postload_console_panel_proof(before)["closed"]):
-        # The saved-close frame is >2 s old and the third-person camera and idle actor keep
-        # moving after the save (live L1 run 3: corr 0.64 with no panel). The verified save
-        # close, same PID and no input since carry the provenance. The panel detector cannot
+    if (not proof["verified"] and _postload_console_panel_proof(before)["closed"]):
+        # The reference frame is >1 s old and the third-person camera and idle actor keep
+        # moving (live L1 run 3: corr 0.64 with no panel; run 9: 0.80 from an idle arm against a
+        # wall, world_qa_final). The verified walk or save close, same PID and no input since
+        # carry the provenance. The panel detector cannot
         # see game menus/popups, so a fresh no-input native state (menu_blocked false, same
         # PID) must also show a usable 3D world; no native state keeps it uncertain.
         native_world = reference.get("native_world")
@@ -1329,7 +1330,9 @@ class NativeQAControl:
                 "combat_spawn", "combat_engage", "combat_heal", "combat_hp1", "combat_remove",
                 "combat_horse", "combat_mount", "combat_dodge", "combat_weapon_1h", "combat_weapon_2h",
                 "combat_weapon_unarmed", "face_dummy", "face_alvor", "face_sigrid", "face_end",
-                "perf_start", "perf_stop", "perf_sample"}
+                "perf_start", "perf_stop", "perf_sample",
+                # L3 stability pass: collision off + speedmult 250 with readback
+                "l3_fly_on", "l3_fly_off"}
 
     def __init__(self, ctx, pid, *, clock=None, sleep=None, launched_at=None):
         self.pid = pid
@@ -2772,9 +2775,101 @@ def run_visits_stage(res, evidence, *, sky_ok, sender, capture, wait, sample, al
     return False
 
 
+def run_l3_stage(res, evidence, *, sky_ok, sender, native, capture, wait, sample, alive, crash_probe, save_cycle,
+                 check, finish, mark, latest_crash, clock=time.monotonic):
+    """The L3 stability pass (modops_l3): 8 cells with a save/reload each, and a 60 s flight. Writes res["l3"];
+    returns True when the caller must stop (the failure is recorded)."""
+    mark("l3_start")
+
+    def stop(reason, status="UNVERIFIED"):
+        res["l3"] = dict(res.get("l3") or {"schema": modops_l3.SCHEMA}, status=status, reason=reason)
+        finish(reason, status=status)
+        return True
+
+    def request(command):
+        return native.request(command)
+
+    def safe_sample():
+        try:
+            return sample()
+        except Exception as exc:  # a sampler bug is a failed observation, never an abort
+            return {"loaded": False, "reason": f"sampler raised {type(exc).__name__}"}
+
+    if not sky_ok:
+        return stop("L3_SKYLINK_UNAVAILABLE")
+
+    def yaw(command):
+        try:
+            reply = request(command)
+        except (NativeQAError, OSError, ValueError):
+            return None
+        return reply.get("yaw") if reply.get("ok") is True else None
+
+    def hop(spec):
+        turner = modops_l3.Turner(lambda: yaw("state"), lambda: yaw("yaw_step"))
+        seen = {"at_target": False}
+
+        def at_spec():
+            raw = safe_sample()
+            seen["at_target"] = modops_visits.cell_matches(spec, modops_visits.observe(raw))
+            return raw
+
+        def tick(seconds):   # one 30 degree turn per poll, only once the target cell is loaded
+            if seen["at_target"]:
+                turner()
+            return wait(seconds)
+
+        def send(before):
+            return send_guarded_console_command(
+                sender, spec["command"], capture=lambda label: capture(f"l3-{spec['key']}-{label}"),
+                visit_world_closed={"verified": before.get("loaded") is True, "source": "skylink_loaded_world"})
+        record, aborted = modops_visits.run_visit(
+            spec, send=send, sample=at_spec, tick=tick, alive=alive, crash_probe=crash_probe, clock=clock,
+            stable_s=modops_l3.IDLE_S)
+        record["turn_rad"] = round(turner.total, 2)
+        return record, aborted
+
+    def run():
+        def hold_forward(seconds, probe):
+            end = clock() + seconds
+            while clock() < end and not check():
+                sender.key("W", hold_ms=int(modops_l3.PROBE_S * 1000), during=probe)
+
+        def toggle_run():
+            sender.key("CapsLock")
+            sender.key("CapsLock")
+        ev = modops_l3.straight_run(
+            request=request, jump=lambda: sender.key("Space", hold_ms=250), toggle_run=toggle_run,
+            hold_forward=hold_forward,
+            probe=lambda: modops_l3.grid_of(modops_visits.observe(safe_sample()).get("position")))
+        crash = crash_probe()
+        if crash or not alive():
+            ev["error"] = "NEW_CRASH_LOG" if crash else "PROCESS_EXIT"
+        return ev
+
+    def cycle(number, spec):
+        saved = save_cycle(number + 1)   # cycle_no > 1: fresh closed-world frame and history checkpoint
+        after = modops_visits.observe(safe_sample())
+        status, reason = saved.get("status"), saved.get("reason")
+        if status == "PASS" and not modops_visits.cell_matches(spec, after):
+            status, reason = ("FAIL", "RELOAD_WRONG_CELL") if after.get("loaded") else ("UNVERIFIED", "RELOAD_CELL_UNREAD")
+        return {"status": status, "reason": reason, "cell": modops_visits._cell_view(after),
+                "save": {k: saved.get(k) for k in ("status", "reason", "timings")}}
+
+    res["l3"] = modops_l3.run_l3(hop=hop, run=run, cycle=cycle)
+    mark("l3_end")
+    reason = res["l3"]["reason"]
+    if res["l3"]["status"] == "PASS":
+        return False
+    if reason in modops_l3.CRASH_REASONS:
+        finish(reason, crash=latest_crash())
+        return True
+    return stop("L3_" + str(reason).upper())
+
+
 def _visit_commands():
     import modops_visits
-    return modops_visits.VISIT_COMMANDS
+    return modops_visits.VISIT_COMMANDS + modops_l3.COMMANDS
 
 
 def send_guarded_console_command(sender, command, *, capture=None, epoch=None,
@@ -5888,7 +5983,7 @@ def mo2_running():
 
 def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
          advisor=None, save_check=False, history_checkpoint=None,
-         visual_checks=False, save_check_cycles=1, skip_ui_menus=False):
+         visual_checks=False, save_check_cycles=1, skip_ui_menus=False, l3=False):
     """The launch and the phases. Fills `res`; returns when done or on the first failure.
 
     res["evidence"] is the calibration record: launch time, a timeline (seconds since launch) of every
@@ -6944,6 +7039,13 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
                 quiet["after_in_combat"] = (after or {}).get("in_combat") if isinstance(after, dict) else None
                 return after
 
+            def _native_world_now():
+                # Read-only native state (sends no keys); any failure keeps the save refused.
+                try:
+                    return qa_native_world_observed(read_save_check_state(), state["pid"])
+                except (NativeQAError, ForegroundLost, OSError, ValueError):
+                    return False
+
             checks = (evidence.get("calibration") or {}).get("checks") or {}
             closed_world_reference = {
                 "source": "world_qa_final", "pid": state["pid"],
@@ -6951,6 +7053,7 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
                 "world_qa_passed": res["status"] == "PASS",
                 "walk_checks": {key: (checks.get(key) or {}).get("passed")
                                 for key in CONSOLE_REQUIRED_WALK_CHECKS},
+                "native_world": _native_world_now,
             }
             def one_save_check(cycle_no=1):
                 if (cycle_no > 1 and native_budget is not None and
@@ -6996,6 +7099,21 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
                     finish(NATIVE_SESSION_BUDGET, status="UNVERIFIED")
                 else:
                     finish("SAVE_CHECK_" + outcome["reason"], status="UNVERIFIED")
+            if l3 and res["status"] == "PASS":
+                # The L3 pass follows the Riverwood save-check. Every L3 reload keeps its history proof.
+                save_check_cycles = max(save_check_cycles, 2)
+                state["phase"] = "l3"
+                import modops_skylink
+                if run_l3_stage(
+                        res, evidence, sky_ok=evidence["skylink"]["enabled"] and evidence["skylink"]["plugin_loaded"],
+                        sender=sender, native=native, capture=shot, wait=wait,
+                        sample=lambda: modops_skylink.world_state(state["pid"], timeout=SKYLINK_TIMEOUT),
+                        alive=lambda: state["pid"] in st.skyrim_pids(),
+                        crash_probe=lambda: (st.latest_crash(ctx, after=baseline_mtime) or {}).get("log"),
+                        save_cycle=one_save_check, check=check, finish=finish, mark=mark,
+                        latest_crash=lambda: st.latest_crash(ctx, after=baseline_mtime)):
+                    visits_failed = True   # keep the L3 failure reason through the restore check
+                    return
         if (visual_checks and res["status"] == "PASS" and
                 isinstance(res.get("ui_qa"), dict) and res["ui_qa"].get("phase") == "menus"):
             # The Mod Configuration pages run AFTER the save/load proof: opening
@@ -7198,7 +7316,7 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
 
 def live_world_probe(ctx, *, walk_seconds=WALK_SECONDS, idle_seconds=IDLE_SECONDS,
                      screenshots=True, review=False, advisor_client=None, holder=None,
-                     save_check=False, visual_checks=False):
+                     save_check=False, visual_checks=False, l3=False):
     """One QA launch: main menu -> disposable Riverwood -> walk -> idle -> stop.
 
     The world is entered by the QA mod COC On Load (ensure_qa_mod), enabled in modlist.txt for this
@@ -7292,7 +7410,7 @@ def live_world_probe(ctx, *, walk_seconds=WALK_SECONDS, idle_seconds=IDLE_SECOND
                      screenshots=screenshots, run_dir=run_dir,
                      advisor=LiveAdvisor(advisor_client) if review and screenshots else None,
                      save_check=save_check, history_checkpoint=observed_history if save_check else None,
-                     visual_checks=visual_checks, save_check_cycles=cycles, skip_ui_menus=skip_menus)
+                     visual_checks=visual_checks, save_check_cycles=cycles, skip_ui_menus=skip_menus, l3=l3)
                 if history is not None:
                     command = (res.get("save_check_history_command")
                                or res.get("save_check", {}).get("commands", {}).get("save") or {})

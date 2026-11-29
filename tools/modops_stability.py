@@ -1213,7 +1213,8 @@ def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=N
                    max(1, refresh // 2 - 3) if fg and vrr_value is True else
                    refresh // 2 if fg else
                    max(1, refresh - 3) if vrr_value is True else refresh)
-    render = {("Render", "Fullscreen"): "false", ("Render", "Borderless"): "true",
+    render = {("Main", "LogLevel"): "message",  # shipped debug level; "message" is in the ini's own level list
+              ("Render", "Fullscreen"): "false", ("Render", "Borderless"): "true",
               ("Render", "BorderlessUpscale"): "false", ("Render", "EnableVSync"): "true",
               ("Render", "VSyncPresentInterval"): "1", ("Render", "EnableTearing"): "false",
               ("Render", "SwapEffect"): "flip_discard", ("Render", "SwapBufferCount"): "3",
@@ -1260,6 +1261,9 @@ def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=N
                             ("Display", "iReflectionResolutionDivider"): "1",
                             ("Particles", "iMaxDesired"): "2000", ("Decals", "uMaxDecals"): "2000",
                             ("Display", "fInteriorShadowDistance"): "3000", ("Display", "bFXAAEnabled"): "0",
+                            # Ultra.ini of the game install sets these four to 1; the profile still has 0
+                            ("Display", "bUsePrecipitationOcclusion"): "1", ("Display", "bEnableImprovedSnow"): "1",
+                            ("Display", "bEnableProjecteUVDiffuseNormals"): "1", ("Display", "bToggleSparkles"): "1",
                             ("Display", "bUseTAA"): "0", ("Display", "bSAOEnable"): "0",
                             ("Display", "bScreenSpaceReflectionEnabled"): "0",
                             ("LOD", "fLODFadeOutMultObjects"): "15", ("LOD", "fLODFadeOutMultItems"): "10",
@@ -1330,6 +1334,21 @@ def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=N
             if row["old"] != [value]:
                 changes.append({"file": str(path), **row})
         files.append({"path": str(path), "settings": entries, "changed": path in outputs})
+    # QuickLoot IE ships trace logging that flushes every line; "info" is the DLL's own default level.
+    # The edited copy goes to overwrite so the source mod folder stays untouched.
+    quickloot = _find_config(ctx, "SKSE/Plugins/QuickLootIE.json")
+    if quickloot:
+        target = ctx.mo2 / "overwrite" / "SKSE" / "Plugins" / "QuickLootIE.json"
+        text, encoding, bom = _tune_text(quickloot)
+        rows = []
+        for key in ("logLevel", "logFlush"):
+            text, count = re.subn(rf'("{key}"\s*:\s*)"trace"', r'\1"info"', text)
+            if count:
+                rows.append({"section": "", "key": key, "old": ["trace"], "new": "info"})
+        if rows:
+            outputs[target] = bom + text.encode(encoding)
+            changes += [{"file": str(target), **row} for row in rows]
+            files.append({"path": str(target), "settings": rows, "changed": True})
     cs_entries = []
     if cs and upscale and refresh:
         desired = {"frameGenerationMode": int(fg), "frameGenerationForceEnable": 0,
@@ -1523,6 +1542,54 @@ def hardware_report(ctx, *, execute=None, nvidia=None):
     return {"schema": "modops.hardware-report.v1", **mem,
             "disks": disks, "pagefile": pagefile,
             "windows_settings_changed": False}
+
+
+def _wer_localdumps():
+    """Values of WER LocalDumps\\SkyrimSE.exe (HKCU first, then HKLM); None when absent or not Windows."""
+    if os.name != "nt":
+        return None
+    import winreg
+    key = r"Software\Microsoft\Windows\Windows Error Reporting\LocalDumps\SkyrimSE.exe"
+    for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+        try:
+            with winreg.OpenKey(hive, key) as handle:
+                values = {}
+                for name in ("DumpFolder", "DumpType", "DumpCount"):
+                    try:
+                        values[name] = winreg.QueryValueEx(handle, name)[0]
+                    except OSError:
+                        pass
+                return values
+        except OSError:
+            continue
+    return None
+
+
+def crash_capture_preflight(ctx, *, wer_reader=None):
+    """Report only (WARN never blocks): can a SkyrimSE.exe crash be captured for diagnosis?
+    Each problem string is the fix text. The load line is CrashLogger.dll in SKSE logs (SSE build)."""
+    problems = []
+    wer = (wer_reader or _wer_localdumps)() or {}
+    if not wer:
+        problems.append(r"WER LocalDumps\SkyrimSE.exe not set: add HKCU\Software\Microsoft\Windows\Windows "
+                        r"Error Reporting\LocalDumps\SkyrimSE.exe with DumpFolder, DumpType=1, DumpCount=5")
+    else:
+        folder = os.path.expandvars(str(wer.get("DumpFolder") or ""))
+        if not folder or not os.path.isdir(folder) or not os.access(folder, os.W_OK):
+            problems.append("WER DumpFolder missing or not writable: create the folder and point DumpFolder at it")
+        if int(wer.get("DumpType") or 0) < 1:
+            problems.append("WER DumpType must be 1 or 2: set DumpType=1")
+        if int(wer.get("DumpCount") or 0) < 1:
+            problems.append("WER DumpCount must be at least 1: set DumpCount=5")
+    log = Path(ctx.ini) / "SKSE" / "skse64.log"
+    lines = [line for line in (log.read_text(encoding="utf-8", errors="replace") if log.is_file() else "")
+             .splitlines() if "crashlogger" in line.lower()]
+    if not any(re.search(r"plugin CrashLogger(SSE)?\.dll .*loaded correctly", line, re.I) for line in lines):
+        problems.append("CrashLogger load line missing in skse64.log: install CrashLogger and start the game once")
+    errors = [line for line in lines if re.search(r"error|fail", line, re.I)]
+    if errors:
+        problems.append("CrashLogger init error in skse64.log: " + errors[-1][:200])
+    return {"status": "WARN" if problems else "PASS", "problems": problems}
 
 
 def disk_preflight(ctx, entries, *, size_lookup=None):
@@ -2119,15 +2186,9 @@ def _loot_link_requirement_files(ctx, game, data):
     return copied
 
 
-def _loot_build_view(ctx, root):
-    """Plugin-only game view outside USVFS: Data holds hardlinks to the winning
-    plugins, appdata holds the seeded plugins.txt. Besides game-root files and SKSE
-    DLL/INI files nothing else is linked, so LOOT sees no BSAs (asset-overlap edges from archives are not available)."""
+def _loot_seed(ctx):
+    """(visible, active, implicit, names): the winning plugins LOOT is seeded with, in seed order."""
     from modops_conflicts import ordered_mods, plugin_paths
-    _loot_remove_view(root)  # a view left by a crashed run is never reused
-    game, data, appdata = root / "game", root / "game" / "Data", root / "appdata"
-    data.mkdir(parents=True)
-    appdata.mkdir(parents=True)
     visible = plugin_paths(ctx.mo2, ctx.game, ordered_mods(ctx.profile_dir))
     listed = _loot_plugin_lines(ctx.profile_dir / "plugins.txt")
     active = {name.casefold() for on, name in listed if on}
@@ -2140,6 +2201,18 @@ def _loot_build_view(ctx, root):
         if key in visible and key not in seen:
             seen.add(key)
             names.append(visible[key]["name"])
+    return visible, active, implicit, names
+
+
+def _loot_build_view(ctx, root):
+    """Plugin-only game view outside USVFS: Data holds hardlinks to the winning
+    plugins, appdata holds the seeded plugins.txt. Besides game-root files and SKSE
+    DLL/INI files nothing else is linked, so LOOT sees no BSAs (asset-overlap edges from archives are not available)."""
+    _loot_remove_view(root)  # a view left by a crashed run is never reused
+    game, data, appdata = root / "game", root / "game" / "Data", root / "appdata"
+    data.mkdir(parents=True)
+    appdata.mkdir(parents=True)
+    visible, active, implicit, names = _loot_seed(ctx)
     copied = 0
     for name in [*implicit, *names]:
         found = visible[name.casefold()]
@@ -2169,6 +2242,12 @@ def _loot_apply_order(ctx, view):
     expected = {n.casefold() for n in view["names"]}
     if len(result) != len(view["names"]) or {n.casefold() for n in result} != expected:
         raise ValueError("LOOT plugins.txt readback does not match the seeded plugin set")
+    return _loot_write_order(ctx, *_loot_order_texts(ctx, view["implicit"], result))
+
+
+def _loot_order_texts(ctx, implicit_names, result):
+    """(plugins.txt, loadorder.txt) text for a LOOT order, composed over the current profile rows."""
+    implicit = {n.casefold() for n in implicit_names}
     profile = ctx.profile_dir
     rows = _loot_plugin_lines(profile / "plugins.txt")
     flags = {name.casefold(): on for on, name in rows}
@@ -2177,11 +2256,17 @@ def _loot_apply_order(ctx, view):
     old = [name for _on, name in _loot_plugin_lines(profile / "loadorder.txt")]
     tail = [n for n in old if n.casefold() not in placed]
     plugins_text = "# Generated by Dragon Break Workshop\n" + "".join(
-        ("*" if flags.get(n.casefold(), True) else "") + n + "\n" for n in view["implicit"]
+        ("*" if flags.get(n.casefold(), True) else "") + n + "\n" for n in implicit_names
     ) + "".join(
         ("*" if flags.get(n.casefold()) else "") + n + "\n" for n in result) + "".join(
         ("*" if on else "") + n + "\n" for on, n in rest)
-    order_text = "".join(n + "\n" for n in [*view["implicit"], *result, *tail])
+    order_text = "".join(n + "\n" for n in [*implicit_names, *result, *tail])
+    return plugins_text, order_text
+
+
+def _loot_write_order(ctx, plugins_text, order_text):
+    """Write the pair; False when loadorder.txt already holds this order."""
+    profile = ctx.profile_dir
     order_file = profile / "loadorder.txt"
     if order_file.is_file() and order_file.read_bytes() == order_text.encode("utf-8"):
         return False  # LOOT left the order as it was: write nothing
@@ -2219,6 +2304,116 @@ def _loot_restore_real(real_file, real_before):
         atomic_replace_bytes(real_file, real_before, durable=True)
         return True
     return False
+
+
+LOOT_RECEIPT = "modops-loot-receipt.json"
+LOOT_RECEIPT_SCHEMA = "modops.loot-receipt.v1"
+LOOT_RECEIPT_KEEP = 4  # the first and the final LOOT run of a go each keep an entry
+
+
+def _digest(value):
+    return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def _loot_inputs(ctx):
+    """(parts, implicit, names): one digest per input class a pinned LOOT run reads.
+
+    seed = the seeded order and active flags; plugins = every winning plugin's sha256 (stat-keyed
+    cache, so an unchanged tree costs no re-read); files = game-root and SKSE DLL/INI identities the
+    masterlist conditions test; pins = LOOT, masterlist and prelude hashes."""
+    import modops_leveled as lv
+    visible, active, implicit, names = _loot_seed(ctx)
+    cache_file = ctx.profile_dir / "modops-loot-hashes.json"
+    try:
+        cache = json.loads(cache_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        cache = {}
+    cache = cache if isinstance(cache, dict) else {}
+    before = json.dumps(cache, sort_keys=True)
+    rows = [[n, lv._plugin_sha(visible[n.casefold()]["path"], cache)] for n in [*implicit, *names]]
+    used = {str(visible[n.casefold()]["path"]) for n in [*implicit, *names]}
+    for stale in [k for k in cache if k not in used]:
+        del cache[stale]
+    if json.dumps(cache, sort_keys=True) != before:
+        _modops().write_json(cache_file, cache)
+    from modops_conflicts import ordered_mods
+    folders = [ctx.game / "Data" / "SKSE" / "Plugins"] if ctx.game else []
+    folders += [ctx.mo2 / "mods" / m / "SKSE" / "Plugins" for m in ordered_mods(ctx.profile_dir)]
+    folders.append(ctx.mo2 / "overwrite" / "SKSE" / "Plugins")
+    found = [ctx.game] if ctx.game else []
+    identity = []
+    for folder in found + folders:
+        if not folder.is_dir():
+            continue
+        for path in sorted(folder.iterdir()):
+            if path.is_file() and (folder in found or path.suffix.lower() in (".dll", ".ini")):
+                try:
+                    info = path.stat()
+                except OSError:
+                    continue
+                identity.append([str(path), info.st_size, info.st_mtime_ns])
+    parts = {"seed": _digest([[n, n.casefold() in active] for n in [*implicit, *names]]),
+             "plugins": _digest(rows), "files": _digest(identity),
+             "pins": _digest([LOOT_PIN["sha256"], LOOT_MASTERLIST_PIN["sha256"],
+                              LOOT_PRELUDE_PIN["sha256"], LOOT_RECEIPT_SCHEMA])}
+    return parts, implicit, names
+
+
+def _loot_receipt_entries(ctx):
+    try:
+        data = json.loads((ctx.profile_dir / LOOT_RECEIPT).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    ok = isinstance(data, dict) and data.get("schema") == LOOT_RECEIPT_SCHEMA and isinstance(data.get("entries"), dict)
+    return data["entries"] if ok else {}
+
+
+def loot_reuse(ctx):
+    """(result, state): the stored PASS applied again when every LOOT input is unchanged and the
+    stored order still composes to the receipted profile files; else (None, state) and LOOT runs.
+    state["reason"] says which input class changed."""
+    parts, implicit, names = _loot_inputs(ctx)
+    state = {"fingerprint": _digest(parts), "parts": parts, "names": {n.casefold() for n in names}}
+    entries = _loot_receipt_entries(ctx)
+    entry = entries.get(state["fingerprint"])
+    if not isinstance(entry, dict):
+        last = next(reversed(entries.values()), None) if entries else None
+        old = last.get("parts") if isinstance(last, dict) and isinstance(last.get("parts"), dict) else {}
+        state["reason"] = ("changed: " + ", ".join(k for k in parts if parts[k] != old.get(k))
+                           if old else "no receipt")
+        return None, state
+    order = entry.get("order")
+    if (not isinstance(order, list) or not isinstance(entry.get("result"), dict)
+            or len(order) != len(names) or {str(n).casefold() for n in order} != state["names"]):
+        state["reason"] = "receipt order does not fit the plugin set"
+        return None, state
+    plugins_text, order_text = _loot_order_texts(ctx, implicit, order)
+    if (hashlib.sha256(plugins_text.encode("utf-8")).hexdigest() != entry.get("plugins_sha256")
+            or hashlib.sha256(order_text.encode("utf-8")).hexdigest() != entry.get("loadorder_sha256")):
+        state["reason"] = "profile rows differ from the receipted output"
+        return None, state
+    _loot_write_order(ctx, plugins_text, order_text)
+    return {**entry["result"], "status": "PASS", "reused_receipt": state["fingerprint"]}, state
+
+
+def loot_remember(ctx, state, result):
+    """Store a verified PASS (after success only). A receipt that cannot be written is never fatal."""
+    profile = ctx.profile_dir
+    try:
+        order = [n for _on, n in _loot_plugin_lines(profile / "loadorder.txt") if n.casefold() in state["names"]]
+        if len(order) != len(state["names"]):
+            return
+        entries = _loot_receipt_entries(ctx)
+        entries.pop(state["fingerprint"], None)
+        entries[state["fingerprint"]] = {
+            "parts": state["parts"], "order": order,
+            "plugins_sha256": hash_file(profile / "plugins.txt"),
+            "loadorder_sha256": hash_file(profile / "loadorder.txt"),
+            "result": {k: v for k, v in result.items() if k != "reused_receipt"}}
+        keep = dict(list(entries.items())[-LOOT_RECEIPT_KEEP:])
+        _modops().write_json(profile / LOOT_RECEIPT, {"schema": LOOT_RECEIPT_SCHEMA, "entries": keep})
+    except (OSError, ValueError):
+        pass
 
 
 def loot_sort(ctx, *, exe=None, runner=None, provision=True, order_digest=None,

@@ -66,6 +66,24 @@ def hash_file(path: Path, algorithm: str = "sha256") -> str:
     return h.hexdigest()
 
 
+def folder_digest(folder: Path, hash_suffixes=None) -> str:
+    """SHA-256 over the sorted (relative path, content hash or size) rows of a generator output.
+
+    Files named meta.ini or .modops-* (MO2 and receipt bookkeeping) are not output. A file whose
+    suffix is not in hash_suffixes is identified by size only (None hashes every file).
+    shortcut: size-only rows miss an in-place edit that keeps the byte count, fine for bulk
+    textures and meshes; list the suffixes whose content matters.
+    """
+    base, rows = Path(folder), []
+    for path in sorted(base.rglob("*")):
+        if not path.is_file() or path.name == "meta.ini" or path.name.startswith(".modops-"):
+            continue
+        by_content = hash_suffixes is None or path.suffix.casefold() in hash_suffixes
+        rows.append([path.relative_to(base).as_posix(),
+                     hash_file(path) if by_content else path.stat().st_size])
+    return hashlib.sha256(json.dumps(rows, ensure_ascii=False).encode("utf-8")).hexdigest()
+
+
 def generator_modlist_sha256(path: Path, output_mod: str):
     """Hash every MO2 modlist row except the generator's own publication row.
 
