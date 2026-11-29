@@ -24,6 +24,7 @@ class Clock:
 
 class World:
     """A tiny native world: replies carry every field the group reads; flags inject failures."""
+    late_s = 2.1   # late_dead: seconds from the swing to the death read
 
     def __init__(self, clock, **fail):
         self.clock, self.fail, self.calls = clock, set(fail), []
@@ -40,6 +41,7 @@ class World:
                       face_camera=False, perf_frames=0)
         self.last_input = None
         self.swing_distances = []   # the dummy distance at every attack button press
+        self.dead_at = None   # late_dead: the killing blow registers after the swing window
         self.aimed = False   # an unheld (engaged) dummy circles: only a swing at a re-placed, held dummy can hit
         if "lock_unknown" in self.fail:
             self.s["tdm_lock_known"] = False
@@ -49,6 +51,8 @@ class World:
         s = self.s
         self.calls.append(command)
         self.clock.t += 0.05
+        if self.dead_at is not None and self.clock.t >= self.dead_at:
+            s["dummy_dead"] = True
         ok = True
         if command == "spot":
             s.update(pos_x=wq.QA_SPOT["x"], pos_y=wq.QA_SPOT["y"], pos_z=wq.QA_SPOT["z"], yaw=wq.QA_SPOT["yaw"])
@@ -57,7 +61,7 @@ class World:
         elif command == "combat_spawn":
             if "spawn" in self.fail:
                 ok = False
-            elif "hold" in self.fail and s["dummy_present"]:
+            elif ("hold" in self.fail and s["dummy_present"]) or ("late_dead" in self.fail and s["dummy_dead"]):
                 pass   # an engaged dummy is never re-placed or held again
             else:
                 s.update(dummy_present=True, dummy_loaded=True, dummy_ai_held=True, dummy_dead=False,
@@ -137,7 +141,8 @@ class World:
     def button(self, name, ms, during=None, first_ms=600):
         s = self.s
         if name == "middle":
-            if "lock" not in self.fail:
+            self.presses = getattr(self, "presses", 0) + 1
+            if "lock" not in self.fail and not ("lock_second" in self.fail and self.presses == 1):
                 s["tdm_target_lock"] = not s["tdm_target_lock"]
             return
         aimed, self.aimed = self.aimed, False
@@ -160,7 +165,10 @@ class World:
             if s["dummy_health"] <= 0 and "kill" not in self.fail:
                 s["dummy_dead"] = True
         if aimed and s["dummy_health"] <= 1.0 and "kill" not in self.fail:
-            s["dummy_dead"] = True
+            if "late_dead" in self.fail:
+                self.dead_at = self.clock.t + self.late_s
+            else:
+                s["dummy_dead"] = True
 
 
 def run(**fail):
@@ -309,6 +317,22 @@ class CombatGroupTests(unittest.TestCase):
         row = rows(result)["tk_dodge"]
         self.assertEqual("PASS", row["status"])
         self.assertFalse(row["stamina_dropped"])
+
+    def test_tdm_lock_is_retried_once_with_a_held_dummy(self):
+        result, world, _ = run(lock_second=True)
+        self.assertEqual("PASS", rows(result)["tdm_lock_on"]["status"], rows(result)["tdm_lock_on"])
+        self.assertEqual(2, world.presses - 1)     # the second press locked, the third released
+
+    def test_kill_registering_after_the_swing_window_is_not_a_hold_failure(self):
+        for late in (2.1, 3.55):
+            with self.subTest(late=late):
+                World.late_s = late
+                try:
+                    result, world, _ = run(late_dead=True)
+                finally:
+                    World.late_s = 2.1
+                row = rows(result)["kill"]
+                self.assertEqual("PASS", row["status"], row)
 
     def test_tdm_signal_unreadable_is_unverified(self):
         result, _, _ = run(lock_unknown=True)

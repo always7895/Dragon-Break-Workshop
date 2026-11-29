@@ -14,7 +14,7 @@ import threading
 import time
 from pathlib import Path
 
-COMBAT_BUDGET_S = 100            # the group targets about 90 s; a hard cap, never an open wait
+COMBAT_BUDGET_S = 120            # run 16 used 90 s; R16 retries add ~8 s. Still a hard cap, never an open wait
 FOCUS_WAIT_S = 20
 FACE_LOADED_WAIT_S = 10.0        # an NPC brought to the spot needs a few frames to load
 FACE_SETTLE_S = 2.0              # a just-loaded NPC fades in and its AI may turn away (L1 run 13: Sigrid, seen from behind, semi-transparent)
@@ -336,19 +336,25 @@ def run_combat(sender, native, capture, *, health_check, window_state,
     def tdm_lock_on():
         need_dummy()
         ask("combat_engage")     # the lock-on was proven on an engaged dummy; the contact rows left it held
-        first = settle_for_input()
-        if first.get("tdm_lock_known") is not True:
-            return {"status": "UNVERIFIED", "reason": "TDM_GRAPH_VARIABLE_UNREADABLE",
-                    "signal": "graph variable TDM_TargetLock on the player"}
-        if first.get("tdm_target_lock") is True:      # already locked: release first
+        locked, released = False, None
+        for attempt in range(2):
+            if attempt:
+                # L1 r16: the engaged dummy circled at 50-250 units and the lock showed up 0.4 s after the
+                # window; the retry puts it back in front of the player (held) and presses once more.
+                hold_dummy()
+            first = settle_for_input()
+            if first.get("tdm_lock_known") is not True:
+                return {"status": "UNVERIFIED", "reason": "TDM_GRAPH_VARIABLE_UNREADABLE",
+                        "signal": "graph variable TDM_TargetLock on the player"}
+            if first.get("tdm_target_lock") is True:      # already locked: release first
+                sender.button(COMBAT_KEYS["tdm_lock_on"]["button"], 80)
+                until(lambda s: s.get("tdm_target_lock") is False, 2.0)
             sender.button(COMBAT_KEYS["tdm_lock_on"]["button"], 80)
-            until(lambda s: s.get("tdm_target_lock") is False, 2.0)
-        sender.button(COMBAT_KEYS["tdm_lock_on"]["button"], 80)
-        reply, locked = until(lambda s: s.get("tdm_target_lock") is True, 2.5)
-        released = None
-        if locked:
-            sender.button(COMBAT_KEYS["tdm_lock_on"]["button"], 80)
-            after, released = until(lambda s: s.get("tdm_target_lock") is False, 2.0)
+            reply, locked = until(lambda s: s.get("tdm_target_lock") is True, 4.0)
+            if locked:
+                sender.button(COMBAT_KEYS["tdm_lock_on"]["button"], 80)
+                after, released = until(lambda s: s.get("tdm_target_lock") is False, 2.0)
+                break
         return verdict(locked, "TDM_LOCK_ON_GRAPH_VARIABLE_TRUE", "TDM_LOCK_ON_NOT_OBSERVED",
                        signal="graph variable TDM_TargetLock on the player", released=released)
 
@@ -445,6 +451,12 @@ def run_combat(sender, native, capture, *, health_check, window_state,
         for _ in range(8):
             if swings == 3:
                 break
+            if swings:
+                # L1 r16: the killing blow registered after the 2 s window; a dead dummy is the answer,
+                # not a reason to hold it again (DUMMY_HOLD_UNVERIFIED).
+                reply = state()
+                if reply.get("dummy_dead") is True:
+                    break
             held = hold_dummy(DUMMY_MELEE_REACH)
             settle_for_input()
             # hp1 is the last native read before the swing (L1 run 10: the dummy read 29 after one hp1 sent
@@ -467,7 +479,7 @@ def run_combat(sender, native, capture, *, health_check, window_state,
                 continue    # drifted since the hold: place it again, no swing at air
             samples = swing()
             swings += 1
-            reply, dead = until(lambda s: s.get("dummy_dead") is True, 2.0)
+            reply, dead = until(lambda s: s.get("dummy_dead") is True, 3.5)
             if dead:
                 break
         same = reply is not None and reply.get("dummy_ref") == ref
