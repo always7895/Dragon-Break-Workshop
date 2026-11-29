@@ -51,8 +51,8 @@ class World:
         ok = True
         if command == "spot":
             s.update(pos_x=wq.QA_SPOT["x"], pos_y=wq.QA_SPOT["y"], pos_z=wq.QA_SPOT["z"], yaw=wq.QA_SPOT["yaw"])
-            if "spot" in self.fail:
-                s["pos_x"] += 900
+            if "spot" in self.fail or ("spot_once" in self.fail and self.calls.count("spot") == 2):
+                s["pos_x"] += 900   # spot_once: only the first return after an aimed row misses (L1 run 7)
         elif command == "combat_spawn":
             if "spawn" in self.fail:
                 ok = False
@@ -211,6 +211,12 @@ class CombatGroupTests(unittest.TestCase):
         self.assertTrue(wq.qa_at_spot(world.s))
         # row, after light attack, power attack, shout, kill, cleanup (L1 run 6: power attack from the spot missed)
         self.assertGreaterEqual(world.calls.count("spot"), 6)
+
+    def test_return_to_spot_is_placed_again_and_the_miss_is_recorded(self):
+        result, world, _ = run(spot_once=True)
+        self.assertEqual("PASS", result["status"], [(x["name"], x["reason"]) for x in result["groups"]])
+        self.assertEqual(1, len(result["spot_misses"]))
+        self.assertEqual(wq.QA_SPOT["x"] + 900, result["spot_misses"][0]["pos_x"])
 
     def test_shout_row_passes_only_on_real_cast_evidence(self):
         result, _, _ = run()

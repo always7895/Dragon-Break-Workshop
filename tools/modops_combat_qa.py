@@ -193,13 +193,21 @@ def run_combat(sender, native, capture, *, health_check, window_state,
         from modops_worldqa import qa_at_spot
         reply = ask("spot")
         reply, ok = until(qa_at_spot, 4.0)
+        if not ok:   # L1 run 7: the first return failed and no pose was logged
+            result.setdefault("spot_misses", []).append(
+                {key: reply.get(key) for key in ("pos_x", "pos_y", "pos_z", "yaw", "attack_state", "staggered")})
         return verdict(ok, "QA_SPOT_READ_BACK", "QA_SPOT_UNVERIFIED")
 
     def back_to_spot():
         """Aiming teleports the player next to the circling dummy (L1 run 5: facing a wall, horse refused);
-        every later row and the horse spawn expect the QA spot pose."""
-        if at_spot()["status"] != "PASS":
-            raise RuntimeError("QA_SPOT_UNVERIFIED")
+        every later row and the horse spawn expect the QA spot pose. Teleport only once the swing or stagger
+        animation is over, and place again if the pose did not hold (L1 run 7: first return read back off
+        the spot, the same call passed in every later row) [INFERENCE: animation motion moved the player]."""
+        for _ in range(3):
+            until(lambda s: s.get("attack_state") == 0 and s.get("staggered") is False, 3.0)
+            if at_spot()["status"] == "PASS":
+                return
+        raise RuntimeError("QA_SPOT_UNVERIFIED")
 
     def engage(tries, attempt, predicate, timeout):
         """Aim at the dummy, settle, attempt (a swing or a shout), wait for the real evidence, up to `tries`
