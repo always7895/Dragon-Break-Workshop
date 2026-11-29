@@ -17,6 +17,7 @@ from pathlib import Path
 COMBAT_BUDGET_S = 100            # the group targets about 90 s; a hard cap, never an open wait
 FOCUS_WAIT_S = 20
 FACE_LOADED_WAIT_S = 10.0        # an NPC brought to the spot needs a few frames to load
+FACE_SETTLE_S = 2.0              # a just-loaded NPC fades in and its AI may turn away (L1 run 13: Sigrid, seen from behind, semi-transparent)
 # Keys the group presses. One place only. TDM lock-on: the mod default uTargetLockKey=258 (middle mouse
 # button) in MCM/Config/TrueDirectionalMovement/settings.ini; config/hotkey-defaults.json records it as
 # "already bound by default". TK Dodge RE Addon reads uDodgeKey from SKSE/Plugins/tk-dodge.toml; the
@@ -264,7 +265,15 @@ def run_combat(sender, native, capture, *, health_check, window_state,
 
     def face(name, command):
         """Frame a face and photograph it; judged later by vision."""
-        reply, ok = until(face_framed, FACE_LOADED_WAIT_S, command=command, interval=0.4, must_ok=False)
+        for _ in range(2):   # each poll re-aims the subject at the player; one bounded retry if the frame slips
+            reply, ok = until(face_framed, FACE_LOADED_WAIT_S, command=command, interval=0.4, must_ok=False)
+            end = clock() + FACE_SETTLE_S
+            while ok and clock() < end:
+                sleep(0.4)
+                reply = ask(command, must_ok=False)
+                ok = face_framed(reply)
+            if ok:
+                break
         path = frame("face-" + name) if ok else None
         after = ask(command, must_ok=False) if ok else reply
         still = bool(ok and after.get("ok") is True and _num(after.get("face_distance"))

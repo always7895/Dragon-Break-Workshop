@@ -98,6 +98,9 @@ class World:
                 s["stamina_current"] = 85.0
         elif command.startswith("face_") and command != "face_end":
             ok = "face" not in self.fail
+            if "face_slip" in self.fail and command == "face_sigrid":   # the subject turns away once during the settle
+                self.slips = getattr(self, "slips", 0) + 1
+                ok = self.slips != 3
             s.update(face_loaded=ok, face_camera=ok, first_person=ok, third_person=not ok, face_distance=90.0)
             if command == "face_dummy":
                 s["pos_x"] += 300   # the player is placed next to the circling dummy, off the QA spot
@@ -175,6 +178,12 @@ def rows(result):
 
 
 class CombatGroupTests(unittest.TestCase):
+    def test_face_settles_and_retries_once_when_the_frame_slips(self):
+        result, world, shots = run(face_slip=1)
+        self.assertEqual("PASS", rows(result)["face_sigrid"]["status"])
+        self.assertGreaterEqual(world.calls.count("face_sigrid"), 3 + 5)   # slip, then a full 2 s settle again
+        self.assertEqual(1, shots.count("combat-face-sigrid"))
+
     def test_all_rows_pass_and_world_is_cleaned(self):
         result, world, shots = run()
         r = rows(result)

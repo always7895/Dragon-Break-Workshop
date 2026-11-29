@@ -54,6 +54,9 @@ LOD_SWITCHES = (r"-sse", r"-[omdtOMDT]:[^\"]+\\", r"-[pP]:[^\"]+\.txt")
 # Log lines that mean the run did not finish properly (strings of TexGenx64/DynDOLODx64 Alpha-221,
 # read-only scan). "<Error: File not found ...>" is not here: the Messages page calls those OS
 # messages and TexGen still completes with them (live log 20261124).
+# A line that starts with "Error: " (after the "[mm:ss] " stamp) is a modal error that stops the run
+# (L1 run 13: "Error: Found <plugin>. It contains DynDOLOD.esp as a master."); fail fast on it.
+LOD_FAILURE_REGEX = (r"(?mi)^(?:.*\bfatal\b.*|(?:\[[0-9:]+\]\s*)?Error: (?!File not found).*)$")
 LOD_LOG_ERRORS = (r"(?m)^.*(?:\bFatal: |LODGen process error, exit code|LOD generation error: "
                   r"|LOD meshes generation error: |Occlusion generation aborted|Occlusion\.esp is not "
                   r"the last plugin|Not all textures were converted|Executing Texconv failure"
@@ -62,15 +65,15 @@ LOD_LOG_ERRORS = (r"(?m)^.*(?:\bFatal: |LODGen process error, exit code|LOD gene
 DEFAULT_TOOLS = {
     "texgen": {"exe": "TexGen.exe", "process": "TexGen64", "title_regex": "TexGen",
                "output_mod": "TexGen Output", "log": "Logs/TexGen_SSE_log.txt",
-               "success_regex": TEXGEN_SUCCESS, "failure_regex": r"(?mi)^.*\bfatal\b.*$",
+               "success_regex": TEXGEN_SUCCESS, "failure_regex": LOD_FAILURE_REGEX,
                "timeout_seconds": 7200},
     "xlodgen": {"exe": "xLODGen.exe", "process": "xLODGen", "title_regex": "LODGen",
                 "output_mod": "xLODGen Terrain Output", "log": "xLODGen_log.txt",
-                "success_regex": r"(?m)^.*\bDone\b.*$", "failure_regex": r"(?mi)^.*\bfatal\b.*$",
+                "success_regex": r"(?m)^.*\bDone\b.*$", "failure_regex": LOD_FAILURE_REGEX,
                 "timeout_seconds": 7200},
     "dyndolod": {"exe": "DynDOLOD.exe", "process": "DynDOLOD64", "title_regex": "DynDOLOD",
                  "output_mod": "DynDOLOD Output", "log": "Logs/DynDOLOD_SSE_log.txt",
-                 "success_regex": DYNDOLOD_SUCCESS, "failure_regex": r"(?mi)^.*\bfatal\b.*$",
+                 "success_regex": DYNDOLOD_SUCCESS, "failure_regex": LOD_FAILURE_REGEX,
                  "timeout_seconds": 10800},
 }
 
@@ -175,9 +178,10 @@ class LodOutputsHidden:
     disk until install_output replaces them.
     """
 
-    def __init__(self, profile_dir, bases):
+    def __init__(self, profile_dir, bases, deactivate=()):
         self.profile_dir = Path(profile_dir)
         self.bases = list(bases)
+        self.deactivate = {str(n).casefold() for n in deactivate}
         self.hidden = []
         self._files = []
 
@@ -199,8 +203,17 @@ class LodOutputsHidden:
             def render(self, text):
                 return owner._render(text)
 
+        class _Plugins(wq.ProfileFile):
+            def render(self, text):
+                # DynDOLOD refuses a plugin that masters its own outputs; the sidecar restores the row.
+                if not owner.deactivate:
+                    return None
+                return "".join(
+                    line[1:] if line.startswith("*") and line.strip()[1:].casefold() in owner.deactivate
+                    else line for line in text.splitlines(keepends=True)).encode("utf-8")
+
         self._files = [_ModList(self.profile_dir / "modlist.txt"),
-                       wq.ProfileFile(self.profile_dir / "plugins.txt")]
+                       _Plugins(self.profile_dir / "plugins.txt")]
         entered = []
         try:
             for item in self._files:
@@ -233,6 +246,20 @@ def _plugins(folder: Path):
         return sorted(p for p in folder.iterdir() if p.is_file() and p.suffix.casefold() in PLUGIN_SUFFIXES)
     except OSError:
         return []
+
+
+def lod_output_dependents(ctx):
+    """Plugins of enabled mods whose masters name DynDOLOD.esm/.esp or Occlusion.esp (the tail the
+    previous go rebuilt after LOD); a LOD tool refuses to run while one is active."""
+    from modops_conflicts import _plugin_masters
+    found = []
+    for mod in enabled_mods(ctx.profile_dir):
+        for plugin in _plugins(ctx.mo2 / "mods" / mod):
+            masters = _plugin_masters({"path": plugin})
+            if (plugin.name.casefold() not in LOD_OUTPUT_PLUGIN_NAMES
+                    and any(str(m).casefold() in LOD_OUTPUT_PLUGIN_NAMES for m in masters)):
+                found.append(plugin.name)
+    return found
 
 
 def enabled_mods(profile_dir: Path):
@@ -955,6 +982,7 @@ def autogen_lod(ctx, spec, hooks: Hooks, *, snapshot, restore, ensure_xedit, fre
     write_state(state_path, {**state, "status": "RUNNING", "input_fingerprint": fingerprint})
     result = {"status": "RUNNING", "fingerprint": fingerprint, "preset": preset, "tools": {}}
     installed_snapshots = []
+    dependents = lod_output_dependents(ctx)
     try:
         built = build_lod_tools(ctx, automation, paths, work, preset)
         skip_reasons = {}
@@ -995,7 +1023,7 @@ def autogen_lod(ctx, spec, hooks: Hooks, *, snapshot, restore, ensure_xedit, fre
             # Tools that already regenerated (or are preserved/reused) keep their output visible;
             # the old output of this tool and of every later tool that will run is hidden from the VFS.
             pending = [t for t in built[index:] if t["key"] not in skip_reasons]
-            with LodOutputsHidden(ctx.profile_dir, hidden_outputs(pending)) as hidden:
+            with LodOutputsHidden(ctx.profile_dir, hidden_outputs(pending), dependents) as hidden:
                 tool["hidden_outputs"] = list(hidden.hidden)
                 evidence = run_gui_tool(hooks, tool, evidence_path=work / f"{key}-evidence.json")
             evidence["hidden_outputs"] = tool["hidden_outputs"]

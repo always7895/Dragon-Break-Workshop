@@ -1290,12 +1290,23 @@ def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=N
          "GUI", "DisableIntroBanner", "true"),
         ("OpenAnimationReplacer.dll", "OpenAnimationReplacer.ini",
          "UI", "bShowWelcomeBanner", "false"),
+        # Values taken from each plugin's own files (AUDIT-ingame.md): IED's DLL default next to the
+        # LogLevel key is "message" (shipped ini says debug); Animation Motion Revolution's ini comment
+        # lists 2 = info; CBPC's ini comments say "decrease SkipFramesPelvis for smoother animation"
+        # and "I suggest leaving ActorBounceDistance at 4096".
+        ("ImmersiveEquipmentDisplays.dll", "ImmersiveEquipmentDisplays.ini", "General", "LogLevel", "message"),
+        ("AnimationMotionRevolution.dll", "AnimationMotionRevolution.ini", "Debug", "uLogLevel", "2"),
+        ("CBPCSystem.ini", "CBPCSystem.ini", "", "SkipFramesPelvis", "0"),
+        ("CBPCSystem.ini", "CBPCSystem.ini", "", "ActorBounceDistance", "4096"),
     ):
         plugin = "SKSE/Plugins/" + dll
         ini = "SKSE/Plugins/" + relative
         if _find_config(ctx, plugin) or _find_config(ctx, ini):
             target = (_find_config(ctx, ini) or
                       ctx.mo2 / "overwrite" / "SKSE" / "Plugins" / relative)
+            # CBPCSystem.ini has no [section]: rewrite only a key that exists, never add a "[]" header.
+            if not section and ("", key.casefold()) not in _tune_values(_tune_text(target)[0]):
+                continue
             updates[target][(section, key)] = value
     engine_text, _, _ = _tune_text(engine)
     existing_engine = _tune_values(engine_text)

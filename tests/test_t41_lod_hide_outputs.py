@@ -57,6 +57,21 @@ class HideTests(unittest.TestCase):
         self.assertEqual(MODLIST.encode(), (self.profile / "modlist.txt").read_bytes())
         self.assertEqual(b"*DynDOLOD.esp\r\n", (self.profile / "plugins.txt").read_bytes())
 
+    def test_deactivates_plugins_that_master_lod_outputs_then_restores(self):
+        orig = b"*DynDOLOD.esp\r\n*ModOps - CHT Fill - X.esp\r\n*Other.esp\r\n"
+        (self.profile / "plugins.txt").write_bytes(orig)
+        with ag.LodOutputsHidden(self.profile, [], ["ModOps - CHT Fill - X.esp"]):
+            self.assertEqual(b"*DynDOLOD.esp\r\nModOps - CHT Fill - X.esp\r\n*Other.esp\r\n",
+                             (self.profile / "plugins.txt").read_bytes())
+        self.assertEqual(orig, (self.profile / "plugins.txt").read_bytes())
+
+    def test_modal_error_line_fails_fast_but_file_not_found_does_not(self):
+        import re
+        bad = re.compile(ag.DEFAULT_TOOLS["dyndolod"]["failure_regex"])
+        self.assertTrue(bad.search("[00:05] Error: Found X.esp. It contains DynDOLOD.esp as a master."))
+        self.assertTrue(bad.search("Error: Found X.esp. Remove it."))
+        self.assertFalse(bad.search("[01:03] <Error: File not found textures/a.dds. Used by b.nif>"))
+        self.assertFalse(bad.search("Error: File not found textures/a.dds"))
 
 def _lod_case():
     class Case(_t35.LodAutomationTests):

@@ -184,6 +184,29 @@ class TuneSmoke(FakeMO2, unittest.TestCase):
             self.assertIn(key + " = 1", prefs)
         self.assertIn("LogLevel = message", self.base_display.read_text(encoding="utf-8"))
 
+    def test_plugin_ini_quality_values_from_plugin_own_files(self):
+        plugins = self.mo2 / "mods" / "Plugins" / "SKSE" / "Plugins"
+        plugins.mkdir(parents=True)
+        (plugins / "CBPCSystem.ini").write_text(
+            "SkipFrames = 0 #keep\nSkipFramesPelvis = 1       #decrease for smoother\n"
+            "ActorBounceDistance = 2048 #I suggest 4096\n", encoding="utf-8")
+        (plugins / "ImmersiveEquipmentDisplays.ini").write_text("[General]\nLogLevel=debug\n", encoding="utf-8")
+        (plugins / "AnimationMotionRevolution.ini").write_text("[Debug]\nuLogLevel=1\n", encoding="utf-8")
+        profile = self.ctx.profile_dir / "modlist.txt"
+        profile.write_text("+Plugins\n" + profile.read_text(encoding="utf-8"), encoding="utf-8")
+        tune(self.ctx, hardware=self.hardware)
+        text = (plugins / "CBPCSystem.ini").read_text(encoding="utf-8")
+        self.assertIn("SkipFramesPelvis = 0       #decrease", text)
+        self.assertIn("ActorBounceDistance = 4096 #I suggest", text)
+        self.assertNotIn("[]", text)
+        self.assertIn("LogLevel = message", (plugins / "ImmersiveEquipmentDisplays.ini").read_text(encoding="utf-8"))
+        self.assertIn("uLogLevel = 2", (plugins / "AnimationMotionRevolution.ini").read_text(encoding="utf-8"))
+        self.assertIsNone(tune(self.ctx, hardware=self.hardware)["snapshot"])
+        # a CBPC ini without the keys is left alone (no "[]" header is added)
+        (plugins / "CBPCSystem.ini").write_text("SkipFrames = 0\n", encoding="utf-8")
+        tune(self.ctx, hardware=self.hardware)
+        self.assertEqual("SkipFrames = 0\n", (plugins / "CBPCSystem.ini").read_text(encoding="utf-8"))
+
     def test_custom_winner_and_240hz_vrr_states(self):
         for vrr in (True, False, None):
             with self.subTest(vrr=vrr):
