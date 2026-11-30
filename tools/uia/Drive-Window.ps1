@@ -235,18 +235,15 @@ function Get-TaskDialogRows($window) {
     return $rows
 }
 
-# The tool's modal error box (DynDOLOD: a window with a Pane named "Exit DynDOLOD"; the success
-# prompt has a Button of that name instead). Returns its title and texts, or "" when absent. Read only.
+# The tool's modal error box (DynDOLOD: a task dialog whose CCPushButton is named "Exit DynDOLOD"). Returns its title and texts, or "" when absent. Read only.
 function Get-ErrorPaneText($window, [string]$paneName) {
     if (-not $paneName) { return "" }
     try {
-        $both = New-Object System.Windows.Automation.AndCondition(
-            (New-Object System.Windows.Automation.PropertyCondition(
-                [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
-                [System.Windows.Automation.ControlType]::Pane)),
-            (New-Object System.Windows.Automation.PropertyCondition(
-                [System.Windows.Automation.AutomationElement]::NameProperty, $paneName)))
-        if (-not $window.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $both)) { return "" }
+        # Name + task-dialog button class: the live box reports it as a Button (L1 run 24 probe).
+        $named = New-Object System.Windows.Automation.PropertyCondition(
+            [System.Windows.Automation.AutomationElement]::NameProperty, $paneName)
+        $hit = $window.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $named)
+        if (-not $hit -or $hit.Current.ClassName -ne "CCPushButton") { return "" }
         $texts = @()
         foreach ($t in $window.FindAll([System.Windows.Automation.TreeScope]::Descendants,
                                        [System.Windows.Automation.Condition]::TrueCondition)) {

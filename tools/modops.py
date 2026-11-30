@@ -8686,6 +8686,8 @@ def run_go(args):
             refresh_grass()
         else:
             print("[conflicts] skipped (no patches, dirty plugins or Synthesis configured)")
+            # DynDOLOD refuses deleted large references in the official masters (L1 run 23/24).
+            print(f"[clean-masters] {json.dumps(clean_official_masters(ctx))}")
         print("[lstring] repair malformed CHT plugins before the generators (EasyNPC input)")
         go_lstring_repair(ctx)
         refresh_grass()
