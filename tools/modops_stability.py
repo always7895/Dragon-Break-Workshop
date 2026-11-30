@@ -2887,11 +2887,13 @@ def _grass_walk(root):
                 yield relative, path
 
 
-def _grass_text_sha256(path: Path, *, strip_comments: bool = False, ini: bool = False):
+def _grass_text_sha256(path: Path, *, strip_comments: bool = False, ini: bool = False, drop=()):
     """Hash raw bytes of a profile/INI text file after normalizing line endings (and optional comments).
 
     MO2 normalizes plugins.txt/loadorder.txt/modlist.txt to CRLF and may rewrite
     header comments when launching a child process via `ModOrganizer.exe run`.
+    drop: casefolded plugin names ignored in the strip_comments form (MO2 rewrites plugins.txt
+    without the implicit base masters and Skyrim.ccc creations; run 29 saw that as a change).
     """
     if not path.is_file():
         return None
@@ -2908,7 +2910,8 @@ def _grass_text_sha256(path: Path, *, strip_comments: bool = False, ini: bool = 
         if raw.startswith(b"\xef\xbb\xbf"):
             raw = raw[3:]
         lines = [line for line in raw.split(b"\n")
-                 if line.strip() and not line.lstrip().startswith(b"#")]
+                 if line.strip() and not line.lstrip().startswith(b"#")
+                 and line.strip().lstrip(b"*").decode("utf-8", "replace").casefold() not in drop]
         raw = b"\n".join(lines) + (b"\n" if lines else b"")
     return hashlib.sha256(raw).hexdigest()
 
@@ -2986,13 +2989,15 @@ def _grass_inputs(ctx, config):
     local = bool(re.search(r"(?im)^\s*LocalSettings\s*=\s*(true|1)\s*$", text))
     ini_dir = ctx.profile_dir if local else ctx.ini
     profiles = {}
+    implicit = {name.casefold() for name in _modops().implicit_game_plugins(ctx)}
     for label, root, names, strip_comments in (
             ("profile", ctx.profile_dir, ("plugins.txt", "loadorder.txt"), True),
             ("ini", ini_dir, ("Skyrim.ini", "SkyrimCustom.ini"), False),
             ("game", ctx.game, ("Skyrim.ccc", "Skyrim.ini"), False)):
         for name in names:
             profiles[label + "/" + name] = _grass_text_sha256(
-                root / name, strip_comments=strip_comments, ini=name.endswith(".ini"))
+                root / name, strip_comments=strip_comments, ini=name.endswith(".ini"),
+                drop=implicit if name == "plugins.txt" else ())
     modlist = ctx.profile_dir / "modlist.txt"
     data = {"schema": "modops.grass-inputs.v2", "profile": ctx.profile,
             "modlist_sha256": _grass_modlist_sha256(modlist),

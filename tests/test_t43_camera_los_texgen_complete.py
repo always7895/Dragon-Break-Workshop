@@ -132,6 +132,22 @@ class CompletionDialogTests(unittest.TestCase):
         zip_only = PROBE.replace("[buttons: Exit TexGen, ", "[buttons: ")
         self.assertEqual("", gr.completion_button(self.tool(), zip_only))
 
+    def test_run29_error_pane_text_with_buttons_is_the_completion_prompt(self):
+        # The error-pane probe (no " | " part) once lacked the button list, so run 29 failed TOOL_DIALOG.
+        text = ("tool dialog: Elapsed Time: 02:22, Total Elapsed Time: 02:22: Exit TexGen, zip and exit, check "
+                "log or restart? The zip option will only pack the relevant files [buttons: Exit TexGen, "
+                "Zip and Exit, Check log, Restart]")
+        self.assertEqual("Exit TexGen", gr.completion_button(self.tool(), text))
+        self.assertEqual("", gr.completion_button(self.tool(), text.split(" [buttons: ")[0]))
+        self.assertEqual("Exit DynDOLOD", gr.completion_button(
+            self.tool("dyndolod"), text.replace("TexGen", "DynDOLOD", 3).replace("Zip and Exit, ", "")))
+
+    def test_driver_reports_pane_buttons_and_may_click_the_panes_own_button(self):
+        ps1 = (ROOT / "tools/uia/Drive-Window.ps1").read_text(encoding="utf-8-sig")
+        pane = ps1[ps1.index("function Get-ErrorPaneText"):ps1.index("function Use-Pattern")]
+        self.assertIn('" [buttons: "', pane)
+        self.assertIn("if ($label -ne [string]$spec.error_pane)", ps1)
+
     def test_other_dialogs_are_not_completion_prompts(self):
         found = ("tool dialog: TexGen: Found stitched object LOD textures from earlier TexGen generation "
                  "installed in game folder. [buttons: Ignore, Exit TexGen]")

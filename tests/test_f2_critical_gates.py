@@ -269,5 +269,20 @@ class GoPathWithGatesEnabled(s1h.GoIdempotenceTests):
         self.assertFalse((self.ctx.profile_dir / modops_fastpath.RECEIPT).exists())  # the old seal is removed
 
 
+    def test_fast_path_runs_readback_and_a_fail_returns_1(self):
+        first, _ = self.go_with([mock.patch("modops_fastpath.final_blockers", lambda *a: [])])
+        self.assertEqual(0, first)
+        readback = mock.Mock(return_value={"status": "FAIL", "differences": ["x"]})
+        failed = mock.Mock()
+        code, output = self.go_with(self.real_gates([]) + [
+            mock.patch.object(modops, "run_one_game_stage", mock.Mock(return_value=0)),
+            mock.patch.object(modops, "go_readback", readback),
+            mock.patch.object(modops, "post_verify_failed", failed)])
+        self.assertIn("SHA-256 receipt current", output)
+        self.assertEqual(1, code)
+        readback.assert_called_once()
+        failed.assert_called_once()
+
+
 if __name__ == "__main__":
     unittest.main()

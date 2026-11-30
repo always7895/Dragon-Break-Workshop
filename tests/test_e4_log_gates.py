@@ -89,6 +89,15 @@ class Papyrus(unittest.TestCase):
         other_msg = log.replace("Cannot clear a non-optional alias", "Cannot call Stop() on a None object")
         self.assertEqual(1, gates.gate_papyrus(other_msg, ALLOW)["unlisted_stack_blocks"])
 
+    def test_run29_firefly_master_none_is_cleared_only_for_firefly(self):
+        log = "\n".join([
+            "[12/01/2026 - 02:56:51AM] error: Cannot call Master() on a None object, aborting function call",
+            "stack:",
+            '\t[ (FF0010A1)].Firefly.RequestMasterTickIn() - "Critter.psc" Line ?',
+            '\t[ (FF0010A1)].Firefly.OnTranslationFailed() - "Critter.psc" Line ?', ""])
+        self.assertEqual("PASS", gates.gate_papyrus(log, ALLOW)["status"])
+        self.assertEqual(1, gates.gate_papyrus(log.replace("Firefly", "OtherCritter"), ALLOW)["unlisted_stack_blocks"])
+
     def test_window_with_no_entries_is_unverified(self):
         row = gates.gate_papyrus(fixture("papyrus_live_trim.log"), ALLOW, since=dt.datetime(2026, 11, 26))
         self.assertEqual("UNVERIFIED", row["status"])

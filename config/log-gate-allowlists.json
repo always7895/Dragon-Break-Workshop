@@ -196,6 +196,11 @@
    "reason": "Critter Master - Script Call Reduction 7.1 (its critterMoth.pex and Critter.psc, source shipped): L1 run 20 logged one block at 09:31:00 from OnLoad -> GoToNewPlant -> PlaceDummyMarker -> MoveToNode on a flight marker whose 3D was not loaded yet (a race after the script's own CheckFor3D guard). Only that moth's flight step fails and the script then deletes the critter or retries; ambient wildlife, unrelated to the QA actions (no QA dummy or horse is involved); scoped to this script and message"
   },
   {
+   "pattern": "Cannot call Master\\(\\) on a None object",
+   "script": "Firefly",
+   "reason": "Critter Master - Script Call Reduction 7.1 (Firefly extends Critter.psc): L1 run 29 logged one block at 02:56:51 (Firefly.OnTranslationFailed -> OnCritterGoalFailed -> RequestMasterTick -> RequestMasterTickIn) in the same second as the CritterSpawn/CritterMaster cell-detach blocks, when the QA visit hop (console COC) unloaded the cell and the master quest reference was already gone. Only that firefly's tick request is skipped; ambient wildlife; scoped to this script and message"
+  },
+  {
    "pattern": "Array index [0-9]+ is out of range",
    "script": "(?:CritterSpawn|critterSpawn01|CritterMaster)",
    "reason": "Vanilla CritterSpawn.psc (Critter Master - Script Call Reduction 7.1 / CritterSpawn Congestion Fix 1.54): L1 run 23 logged 8 blocks at 14:27:31 (run 24: 8 more, incl. the critterSpawn01 subclass and CritterMaster.DropCrittersInQueue) from OnCellDetach/OnUnload -> _HandleDetach when the native QA visit hop (console COC) unloaded the cell before the spawner had registered any critter (empty array). Only that spawner's cleanup loop aborts; the critters are unloaded with the cell; scoped to this script and message"

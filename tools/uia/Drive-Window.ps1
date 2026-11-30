@@ -260,7 +260,16 @@ function Get-ErrorPaneText($window, [string]$paneName) {
             }
             catch { continue }
         }
-        return ([string]$window.Current.Name) + ": " + ($texts -join " ")
+        # The buttons let the caller tell the tool's success prompt ("Exit TexGen, zip and exit, ...")
+        # from a real error box; without them the completion prompt looked like an error (run 29).
+        $buttons = @()
+        foreach ($b in $window.FindAll([System.Windows.Automation.TreeScope]::Descendants,
+                 (New-Object System.Windows.Automation.PropertyCondition(
+                     [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+                     [System.Windows.Automation.ControlType]::Button)))) {
+            $buttons += [string]$b.Current.Name
+        }
+        return ([string]$window.Current.Name) + ": " + ($texts -join " ") + " [buttons: " + ($buttons -join ", ") + "]"
     }
     catch { return "" }
 }
@@ -344,9 +353,12 @@ foreach ($step in $spec.steps) {
                         foreach ($w in $allTop) { $candidates += $w }
                     }
                     # The error box is a child of the main window, not of the step's window (L1 run 23).
-                    foreach ($cand in @(Find-Windows ([string]$spec.process) "")) {
-                        $paneText = Get-ErrorPaneText $cand ([string]$spec.error_pane)
-                        if ($paneText) { $script:dialogText = $paneText; break }
+                    # Clicking the pane's own button (the completion prompt's "Exit <tool>") must not abort on it.
+                    if ($label -ne [string]$spec.error_pane) {
+                        foreach ($cand in @(Find-Windows ([string]$spec.process) "")) {
+                            $paneText = Get-ErrorPaneText $cand ([string]$spec.error_pane)
+                            if ($paneText) { $script:dialogText = $paneText; break }
+                        }
                     }
                     if ($script:dialogText) { break }
                     foreach ($cand in $candidates) {

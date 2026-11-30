@@ -8400,6 +8400,8 @@ def run_go(args):
             from modops_fastpath import compared_summary
             compared = compared_summary(ctx)
             outcome = run_one_game_stage(ctx, args, entries)
+            if go_readback_failed(ctx, outcome):
+                return 1
             outcome = e3_last_step(ctx, outcome)
             final_english_report(ctx)  # E7
             go_second_go_marker(ctx, compared, rebuilt=[], outcome=outcome)
@@ -8846,11 +8848,8 @@ def run_go(args):
         if ctx._go_report.get("result") == "VERIFY_PASS":
             post_verify_failed(ctx, "CHT_FILL_RECEIPT")
         return 1
-    if outcome == 0 and ctx._go_report["mode"] == "VERIFY":
-        readback = go_readback(ctx)
-        if readback["status"] == "FAIL":
-            post_verify_failed(ctx, "READBACK: " + "; ".join(readback["differences"][:5]))
-            return 1
+    if go_readback_failed(ctx, outcome):
+        return 1
     lod_result = grass_result = None
     if outcome == 0 and ctx._go_report["mode"] == "VERIFY":
         grass_result = _post_verify_grass(ctx, scale, grass_precache)
@@ -8939,6 +8938,17 @@ def critical_outcome(report, outcome):
         safe_go_failure_notice("[done] critical row NOT_DONE, exit 1: " + _critical_text(failures))
         return 1
     return outcome
+
+
+def go_readback_failed(ctx, outcome):
+    """After a passing VERIFY game stage: run the readback; True when it failed the go."""
+    if outcome != 0 or ctx._go_report["mode"] != "VERIFY":
+        return False
+    readback = go_readback(ctx)
+    if readback["status"] != "FAIL":
+        return False
+    post_verify_failed(ctx, "READBACK: " + "; ".join(readback["differences"][:5]))
+    return True
 
 
 def go_second_go_marker(ctx, compared, rebuilt, outcome=0):
