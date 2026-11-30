@@ -3135,6 +3135,15 @@ class WorldCalibrationSmoke(WorldQaSmoke):
                 self.assertFalse(result["checks"]["walk_grid_changed"]["passed"])
                 self.assertEqual("UNVERIFIED", result["status"])
 
+    def test_walk_ends_before_the_native_only_perf_extension_and_full_qa_is_never_unattended(self):
+        # L1 r21: a regained focus incident during the perf extension was counted as a walk foreground loss
+        # (walk_end was marked after the extension) and the full-QA run ended PASS_UNATTENDED.
+        src = Path(wq.__file__).read_text(encoding="utf-8")
+        body = src[src.index("walk = walk_phase(sender, walk_seconds"):src.index("res[\"walk\"] = {k: walk[k]")]
+        self.assertLess(body.index('mark("walk_end")'), body.index('perf_request("perf_sample")'))
+        self.assertEqual(1, src.count('mark("walk_end")'))
+        self.assertIn('"FULL_QA_ROWS_NOT_RUN"', src)
+
     def test_refused_walk_is_not_pass(self):
         data = self.world_fixture()
         data["walk"]["refused"] = True

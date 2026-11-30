@@ -105,6 +105,20 @@ class ThiefOwnerEvidence(unittest.TestCase):
         self.assertEqual([201, 202, 203], [c["pid"] for c in info["children"]])
         self.assertEqual("python.exe", info["children"][1]["exe"])
 
+    def test_live_ancestry_reports_the_thief_command_line(self):
+        with mock.patch.object(stability, "_process_table", return_value=self.TABLE),                 mock.patch.object(stability, "_process_cmdlines",
+                                  return_value={200: "wt.exe -d D:/x", 202: "python.exe job.py"}) as lines:
+            info = stability.process_ancestry(200)
+        self.assertEqual("wt.exe -d D:/x", info["cmdline"])
+        self.assertEqual("python.exe job.py", info["children"][1]["cmdline"])
+        self.assertEqual([200, 201, 202, 203], lines.call_args[0][0])
+
+    def test_table_lookup_never_spawns_a_command_line_query(self):
+        with mock.patch.object(stability, "_process_cmdlines") as lines:
+            info = stability.process_ancestry(200, table=self.TABLE)
+        lines.assert_not_called()
+        self.assertNotIn("cmdline", info)
+
     def test_unknown_pid_is_empty_evidence(self):
         self.assertIsNone(stability.process_ancestry(999, table=self.TABLE)["ppid"])
 

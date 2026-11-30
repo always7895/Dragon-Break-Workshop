@@ -4026,6 +4026,7 @@ def process_ancestry(pid, *, table=None, depth=3, limit=12):
     powershell, node) under OpenConsole.exe/WindowsTerminal.exe, so the descendants name
     the process that asked for the window. Read-only.
     """
+    live = table is None   # a real lookup also reads command lines; tests pass a table
     table = _process_table() if table is None else table
     info = {"pid": pid, "ppid": None, "exe": None, "parent_exe": None, "children": []}
     if not isinstance(pid, int) or pid not in table:
@@ -4043,7 +4044,34 @@ def process_ancestry(pid, *, table=None, depth=3, limit=12):
                 if len(info["children"]) < limit:
                     info["children"].append({"pid": child, "ppid": cparent, "exe": cexe})
                 frontier.append((child, level + 1))
+    if live:
+        lines = _process_cmdlines([pid] + [child["pid"] for child in info["children"]])
+        info["cmdline"] = lines.get(pid)
+        for child in info["children"]:
+            child["cmdline"] = lines.get(child["pid"])
     return info
+
+
+def _process_cmdlines(pids, timeout=6.0):
+    """{pid: command line} through one read-only CIM query; {} on any failure (evidence only)."""
+    pids = [p for p in pids if isinstance(p, int)]
+    if not pids:
+        return {}
+    import subprocess
+    script = ("Get-CimInstance Win32_Process -Filter '" + " OR ".join(f"ProcessId={p}" for p in pids) +
+              "' | ForEach-Object { \"$($_.ProcessId)`t$($_.CommandLine)\" }")
+    try:
+        out = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
+                             capture_output=True, text=True, timeout=timeout,
+                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return {}
+    rows = {}
+    for line in out.splitlines():
+        pid, _, text = line.partition("	")
+        if pid.strip().isdigit():
+            rows[int(pid)] = text.strip()[:500]
+    return rows
 
 
 def _last_input_tick():

@@ -6361,6 +6361,12 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
                 return finish("FULL_QA_NOT_RUN_FOREGROUND_DENIED", status="UNVERIFIED")
             return finish("WORLD_CHECK_FOREGROUND_ENTIRE_WALK",
                           status="PASS_UNATTENDED")
+        if visual_checks and (decision["status"] == "PASS_UNATTENDED" or (
+                decision["status"] == "PASS" and "actions" not in res)):
+            # Full QA was requested: PASS_UNATTENDED is the owner-absent smoke label and a PASS without the
+            # native rows is not a PASS, on every path (L1 r19, r21).
+            reason = decision["reason"] if decision["status"] != "PASS" else "FULL_QA_ROWS_NOT_RUN"
+            return finish(reason, status="UNVERIFIED")
         return finish(decision["reason"], status=decision["status"])
 
     def skylink_sample(label):
@@ -7060,6 +7066,10 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
         walk = walk_phase(sender, walk_seconds, walk_check, stamp=since_launch,
                           on_action=lambda name: state.update(walk_action=name), recovery=focus)
         state["walk_action"] = None
+        # L1 r21: the walk ends here. The perf extension and the vista sample that follow are native-only (no
+        # input), so a focus incident during them (a scheduled PowerShell window, regained 7 s later) must not
+        # count as a walk foreground loss; it stays recorded in evidence.foreground.
+        mark("walk_end")
         if perf_running:
             # The sample needs PERF_MIN_SECONDS of frames: extend it by idling (protected player) up to a cap.
             seen = combat_qa.native_perf(perf_request("perf_sample")) or {}
@@ -7097,7 +7107,6 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
             vision_jobs["submit"]()   # the perf sample has ended: verdicts may compute from here
         res["walk"] = {k: walk[k] for k in ("seconds", "actions", "refused", "status", "log",
                                             "interruptions")}
-        mark("walk_end")
         if walk["failure"]:
             return
         after_walk = shot("after-walk")
