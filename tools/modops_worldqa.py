@@ -2813,16 +2813,41 @@ def visits_due(visual_checks, smoke, screenshots, status):
     return bool(visual_checks and not smoke and screenshots and status == "PASS")
 
 
+def native_world_sample(native):
+    """A modops_skylink.world_state-shaped sample from the plugin's own state readback (sends no keys).
+
+    loaded is true only while the plugin reports a ready world: the player has a parent cell and 3D and
+    neither the main menu nor the loading screen is open, so a pending load reads as not loaded."""
+    try:
+        reply = native.request("state", timeout=1.0)
+    except (NativeQAError, OSError, ValueError) as exc:
+        return {"loaded": False, "reason": "native " + str(exc)[:80]}
+    cell_id, world_id = reply.get("cell_form_id"), reply.get("worldspace_form_id")
+    if (reply.get("ready") is not True or type(cell_id) is not int or cell_id == 0 or
+            type(world_id) is not int or type(reply.get("cell_exterior")) is not bool):
+        return {"loaded": False, "reason": "NATIVE_NOT_READY"}
+    cell = {"formId": f"{cell_id:08X}", "name": None, "isExterior": reply["cell_exterior"]}
+    if cell["isExterior"]:
+        cell["worldspaceFormId"] = f"{world_id:08X}"
+    return {"loaded": True, "cell": cell,
+            "position": {axis: reply.get("pos_" + axis) for axis in ("x", "y", "z")}}
+
+
 def run_visits_stage(res, evidence, *, sky_ok, sender, capture, wait, sample, alive, crash_probe, finish,
                      mark, since_launch, latest_crash, recover_focus=None, clock=time.monotonic,
-                     visit_fits=None):
-    """The VERIFY visit stage. Writes res["visits"]; returns True when the caller must stop (failure recorded)."""
+                     visit_fits=None, native_sample=None):
+    """The VERIFY visit stage. Writes res["visits"]; returns True when the caller must stop (failure recorded).
+
+    Without SkyLink the cell readback comes from native_sample (the QA plugin's state reply)."""
     import modops_visits as vm
     mark("visits_start")
-    if not sky_ok:
+    if not sky_ok and native_sample is None:
         res["visits"] = vm.unavailable_blocks("SKYLINK_UNAVAILABLE")
         finish("VISIT_SKYLINK_UNAVAILABLE", status="UNVERIFIED")
         return True
+    source = "skylink_loaded_world" if sky_ok else "native_loaded_world"
+    sample = sample if sky_ok else native_sample
+    evidence["visits_world_source"] = source
 
     def safe_sample():
         try:
@@ -2836,7 +2861,7 @@ def run_visits_stage(res, evidence, *, sky_ok, sender, capture, wait, sample, al
     def send_for(command, before):
         key = spec_for(command)["key"]
         world_closed = {"verified": isinstance(before, dict) and before.get("loaded") is True,
-                        "source": "skylink_loaded_world"}
+                        "source": source}
 
         def once():
             return send_guarded_console_command(
@@ -2883,9 +2908,10 @@ def run_visits_stage(res, evidence, *, sky_ok, sender, capture, wait, sample, al
 
 
 def run_l3_stage(res, evidence, *, sky_ok, sender, native, capture, wait, sample, alive, crash_probe, save_cycle,
-                 check, finish, mark, latest_crash, clock=time.monotonic):
+                 check, finish, mark, latest_crash, clock=time.monotonic, native_sample=None):
     """The L3 stability pass (modops_l3): 8 cells with a save/reload each, and a 60 s flight. Writes res["l3"];
-    returns True when the caller must stop (the failure is recorded)."""
+    returns True when the caller must stop (the failure is recorded).
+    Without SkyLink the cell and position readback comes from native_sample (native_world_sample)."""
     mark("l3_start")
 
     def stop(reason, status="UNVERIFIED"):
@@ -2902,8 +2928,12 @@ def run_l3_stage(res, evidence, *, sky_ok, sender, native, capture, wait, sample
         except Exception as exc:  # a sampler bug is a failed observation, never an abort
             return {"loaded": False, "reason": f"sampler raised {type(exc).__name__}"}
 
-    if not sky_ok:
+    if not sky_ok and native_sample is None:
         return stop("L3_SKYLINK_UNAVAILABLE")
+    source = "skylink_loaded_world" if sky_ok else "native_loaded_world"
+    if not sky_ok:
+        sample = native_sample
+    evidence["l3_world_source"] = source
 
     def yaw(command):
         try:
@@ -2929,7 +2959,7 @@ def run_l3_stage(res, evidence, *, sky_ok, sender, native, capture, wait, sample
         def send(before):
             return send_guarded_console_command(
                 sender, spec["command"], capture=lambda label: capture(f"l3-{spec['key']}-{label}"),
-                visit_world_closed={"verified": before.get("loaded") is True, "source": "skylink_loaded_world"})
+                visit_world_closed={"verified": before.get("loaded") is True, "source": source})
         record, aborted = modops_visits.run_visit(
             spec, send=send, sample=at_spec, tick=tick, alive=alive, crash_probe=crash_probe, clock=clock,
             stable_s=modops_l3.IDLE_S)
@@ -3044,7 +3074,9 @@ def send_guarded_console_command(sender, command, *, capture=None, epoch=None,
         if visit:
             closed = {"verified": visit_world_closed.get("verified") is True and
                       _save_check_world_frame(original),
-                      "source": visit_world_closed.get("source"), "reason": "SKYLINK_LOADED_WORLD"}
+                      "source": visit_world_closed.get("source"),
+                      "reason": ("NATIVE_LOADED_WORLD" if visit_world_closed.get("source") == "native_loaded_world"
+                                 else "SKYLINK_LOADED_WORLD")}
         else:
             closed = _console_closed_reference_proof(closed_world_reference, original, sender)
         outcome["before_world_proof"] = closed  # stable evidence key for review
@@ -7265,6 +7297,7 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
                         res, evidence, sky_ok=evidence["skylink"]["enabled"] and evidence["skylink"]["plugin_loaded"],
                         sender=sender, native=native, capture=shot, wait=wait,
                         sample=lambda: modops_skylink.world_state(state["pid"], timeout=SKYLINK_TIMEOUT),
+                        native_sample=lambda: native_world_sample(native),
                         alive=lambda: state["pid"] in st.skyrim_pids(),
                         crash_probe=lambda: (st.latest_crash(ctx, after=baseline_mtime) or {}).get("log"),
                         save_cycle=one_save_check, check=check, finish=finish, mark=mark,
@@ -7351,6 +7384,7 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
             if run_visits_stage(
                     res, evidence, sky_ok=sky_ok, sender=sender, capture=shot, wait=wait,
                     sample=lambda: modops_skylink.world_state(state["pid"], timeout=SKYLINK_TIMEOUT),
+                    native_sample=lambda: native_world_sample(native),
                     alive=lambda: state["pid"] in st.skyrim_pids(),
                     crash_probe=visit_crash,
                     finish=finish, mark=mark, since_launch=since_launch,

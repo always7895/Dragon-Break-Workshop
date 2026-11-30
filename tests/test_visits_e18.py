@@ -276,7 +276,7 @@ class Stage(unittest.TestCase):
         return sample
 
     def run_stage(self, sample, *, sky_ok=True, crash=None, alive=True, recover=None, sender_status="SENT", sender_obj=None,
-                  visit_fits=None):
+                  visit_fits=None, native_sample=None):
         calls = {"n": 0}
 
         def fake_send(sender, command, *, capture, visit_world_closed):
@@ -293,7 +293,44 @@ class Stage(unittest.TestCase):
             wait=self.tick, sample=sample, alive=lambda: alive, crash_probe=lambda: crash,
             finish=self.finish, mark=lambda e: None, since_launch=lambda: self.t["now"],
             latest_crash=lambda: {"log": crash} if crash else None, recover_focus=recover,
-            clock=lambda: self.t["now"], visit_fits=visit_fits)
+            clock=lambda: self.t["now"], visit_fits=visit_fits, native_sample=native_sample)
+
+    def test_without_skylink_the_native_readback_drives_the_visits(self):
+        script = list(self.PASSING)
+        last = {"k": "riverwood"}
+
+        def native_sample():
+            if script:
+                last["k"] = script.pop(0)
+            return Driver.CELLS[last["k"]]
+        never = lambda: self.fail("SkyLink sampled")  # noqa: E731
+        self.assertFalse(self.run_stage(never, sky_ok=False, native_sample=native_sample))
+        self.assertEqual(["PASS", "PASS"], [self.res["visits"][k]["status"] for k in ("whiterun", "dungeon")])
+        self.assertEqual("native_loaded_world", self.sent_proof["source"])
+        self.assertEqual("native_loaded_world", self.evidence["visits_world_source"])
+
+    def test_native_world_sample_reads_cell_and_loading_end(self):
+        class Native:
+            reply = {}
+
+            def request(self, command, timeout=None):
+                if isinstance(self.reply, Exception):
+                    raise self.reply
+                return self.reply
+        native = Native()
+        native.reply = {"ready": True, "cell_form_id": 0x1A27F, "cell_exterior": True,
+                        "worldspace_form_id": 0x1A26F, "pos_x": 1.0, "pos_y": 2.0, "pos_z": 3.0}
+        obs = mv.observe(wq.native_world_sample(native))
+        self.assertTrue(mv.cell_matches(WHITERUN, obs))
+        self.assertFalse(mv.cell_matches(DUNGEON, obs))
+        native.reply = {"ready": True, "cell_form_id": 0x371DE, "cell_exterior": False, "worldspace_form_id": 0}
+        self.assertTrue(mv.cell_matches(DUNGEON, mv.observe(wq.native_world_sample(native))))
+        native.reply = dict(native.reply, ready=False)   # loading screen up
+        self.assertFalse(wq.native_world_sample(native)["loaded"])
+        native.reply = {"ready": True}   # an old plugin without the cell fields
+        self.assertEqual("NATIVE_NOT_READY", wq.native_world_sample(native)["reason"])
+        native.reply = wq.NativeQAError("NATIVE_REPLY_TIMEOUT")
+        self.assertFalse(wq.native_world_sample(native)["loaded"])
 
     def test_stage_gate_skips_smoke_no_screenshots_and_not_pass(self):
         self.assertTrue(wq.visits_due(True, False, True, "PASS"))

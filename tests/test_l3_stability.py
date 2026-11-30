@@ -1,6 +1,7 @@
 """Offline tests for the L3 stability pass (modops_l3 driven with a fake game, native plugin and save-check)."""
 import math
 import unittest
+from unittest import mock
 
 import fixture  # noqa: F401 - puts tools/ on sys.path
 import modops_l3 as l3
@@ -177,6 +178,47 @@ class L3Pass(unittest.TestCase):
             l3.straight_run(request=game.request, jump=lambda: None, toggle_run=lambda: None,
                             hold_forward=boom, probe=lambda: None)
         self.assertEqual((False, 100.0), (game.fly, game.speed))
+
+
+class L3Stage(unittest.TestCase):
+    """run_l3_stage picks the cell readback: SkyLink, else the native sample, else a precise UNVERIFIED."""
+
+    def stage(self, **kwargs):
+        self.res, self.evidence, self.done, self.proofs = {}, {}, [], []
+        spec = l3.CHAIN[0]
+
+        def fake_run_l3(*, hop, run, cycle):
+            record, _ = hop(spec)
+            return {"status": "PASS", "reason": "OK", "hop": record}
+
+        def fake_send(sender, command, *, capture, visit_world_closed):
+            self.proofs.append(visit_world_closed)
+            return {"status": "REFUSED", "reason": "X", "keys": 0}
+        self.spec = spec
+        with mock.patch.object(l3, "run_l3", fake_run_l3),                 mock.patch.object(wq, "send_guarded_console_command", fake_send):
+            return wq.run_l3_stage(
+                self.res, self.evidence, sender=object(), native=None, capture=lambda l: None, wait=lambda s: False,
+                alive=lambda: True, crash_probe=lambda: None, save_cycle=None, check=lambda: False,
+                finish=lambda reason, **kw: self.done.append(reason), mark=lambda e: None,
+                latest_crash=lambda: None, **kwargs)
+
+    def test_neither_path_is_unverified_with_a_reason(self):
+        self.assertTrue(self.stage(sky_ok=False, sample=lambda: self.fail("sampled")))
+        self.assertEqual(["L3_SKYLINK_UNAVAILABLE"], self.done)
+
+    def test_native_sample_replaces_skylink_when_it_is_off(self):
+        loaded = sky(l3.CHAIN[0])
+        calls = []
+        self.assertFalse(self.stage(sky_ok=False, sample=lambda: self.fail("SkyLink sampled"),
+                                    native_sample=lambda: calls.append(1) or loaded))
+        self.assertTrue(calls)
+        self.assertEqual("native_loaded_world", self.evidence["l3_world_source"])
+        self.assertEqual("native_loaded_world", self.proofs[0]["source"])
+
+    def test_skylink_stays_the_source_when_it_is_on(self):
+        self.assertFalse(self.stage(sky_ok=True, sample=lambda: sky(l3.CHAIN[0]),
+                                    native_sample=lambda: self.fail("native sampled")))
+        self.assertEqual("skylink_loaded_world", self.evidence["l3_world_source"])
 
 
 class Helpers(unittest.TestCase):

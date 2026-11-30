@@ -235,6 +235,39 @@ function Get-TaskDialogRows($window) {
     return $rows
 }
 
+# The tool's modal error box (DynDOLOD: a window with a Pane named "Exit DynDOLOD"; the success
+# prompt has a Button of that name instead). Returns its title and texts, or "" when absent. Read only.
+function Get-ErrorPaneText($window, [string]$paneName) {
+    if (-not $paneName) { return "" }
+    try {
+        $both = New-Object System.Windows.Automation.AndCondition(
+            (New-Object System.Windows.Automation.PropertyCondition(
+                [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+                [System.Windows.Automation.ControlType]::Pane)),
+            (New-Object System.Windows.Automation.PropertyCondition(
+                [System.Windows.Automation.AutomationElement]::NameProperty, $paneName)))
+        if (-not $window.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $both)) { return "" }
+        $texts = @()
+        foreach ($t in $window.FindAll([System.Windows.Automation.TreeScope]::Descendants,
+                                       [System.Windows.Automation.Condition]::TrueCondition)) {
+            try {
+                $type = $t.Current.ControlType
+                if ($type -ne [System.Windows.Automation.ControlType]::Text -and
+                    $type -ne [System.Windows.Automation.ControlType]::Edit) { continue }
+                $name = [string]$t.Current.Name
+                if (-not $name) {
+                    $vp = Use-Pattern $t ([System.Windows.Automation.ValuePattern]::Pattern)
+                    if ($vp) { $name = [string]$vp.Current.Value }
+                }
+                if ($name) { $texts += $name }
+            }
+            catch { continue }
+        }
+        return ([string]$window.Current.Name) + ": " + ($texts -join " ")
+    }
+    catch { return "" }
+}
+
 function Use-Pattern($element, $pattern) {
     $object = $null
     if ($element.TryGetCurrentPattern($pattern, [ref]$object)) { return $object }
@@ -266,7 +299,8 @@ foreach ($step in $spec.steps) {
         if ($op -eq "dialog") {
             $entry.ok = $true
             foreach ($w in @(Find-Windows ([string]$spec.process) "")) {
-                $text = Get-ToolDialogText $w
+                $text = Get-ErrorPaneText $w ([string]$spec.error_pane)
+                if (-not $text) { $text = Get-ToolDialogText $w }
                 if ($text) { $entry.ok = $false; $entry.error = "tool dialog: " + $text; $ok = $false; break }
                 $taskRows = @(Get-TaskDialogRows $w)
                 if ($taskRows.Count -gt 0) {
@@ -312,6 +346,11 @@ foreach ($step in $spec.steps) {
                         $allTop = @(Find-Windows ([string]$spec.process) "")
                         foreach ($w in $allTop) { $candidates += $w }
                     }
+                    foreach ($cand in $candidates) {
+                        $paneText = Get-ErrorPaneText $cand ([string]$spec.error_pane)
+                        if ($paneText) { $script:dialogText = $paneText; break }
+                    }
+                    if ($script:dialogText) { break }
                     foreach ($cand in $candidates) {
                         try {
                             $dlg = Find-ByProperty $cand ([System.Windows.Automation.AutomationElement]::AutomationIdProperty) "MainInstruction"

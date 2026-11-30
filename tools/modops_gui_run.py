@@ -322,6 +322,8 @@ def run_gui_tool(hooks, tool, *, evidence_path):
         proc = hooks.launch(tool["exe"], list(tool.get("args", [])))
         base = {"process": tool.get("process", ""), "title_regex": tool.get("title_regex", ""),
                 "timeout": int(tool.get("ui_timeout_seconds", 120))}
+        if tool.get("error_pane"):
+            base["error_pane"] = tool["error_pane"]  # modal error box: the driver fails within seconds
         launched_pid = getattr(proc, "pid", None)
         if isinstance(launched_pid, int) and launched_pid > 0:
             base["root_pid"] = launched_pid  # the window may belong to a child of the launcher

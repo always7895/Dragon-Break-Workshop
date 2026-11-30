@@ -65,6 +65,57 @@ class HideTests(unittest.TestCase):
                              (self.profile / "plugins.txt").read_bytes())
         self.assertEqual(orig, (self.profile / "plugins.txt").read_bytes())
 
+    def test_dependent_plugin_files_are_vfs_hidden_then_restored(self):
+        mod = self.profile / "mods" / "Fill"
+        mod.mkdir(parents=True)
+        plugin = mod / "ModOps - CHT Fill - X.esp"
+        plugin.write_bytes(b"P")
+        (self.profile / "plugins.txt").write_bytes(b"*ModOps - CHT Fill - X.esp\r\n")
+        with self.assertRaises(RuntimeError):
+            with ag.LodOutputsHidden(self.profile, [], [plugin]):
+                self.assertFalse(plugin.exists())
+                self.assertTrue(plugin.with_name(plugin.name + ".mohidden").is_file())
+                raise RuntimeError("tool failed")
+        self.assertEqual(b"P", plugin.read_bytes())
+        self.assertFalse(plugin.with_name(plugin.name + ".mohidden").exists())
+
+    def test_dependents_are_returned_as_paths(self):
+        import struct
+        mo2 = self.profile / "mo2"
+        (mo2 / "mods" / "Fill").mkdir(parents=True)
+        (self.profile / "modlist.txt").write_bytes(b"+Fill\n")
+        sub = b"MAST" + struct.pack("<H", 13) + b"DynDOLOD.esp\0"
+        (mo2 / "mods" / "Fill" / "A.esp").write_bytes(b"TES4" + struct.pack("<IIII", len(sub), 0, 0, 0)
+                                                     + struct.pack("<I", 0) + sub)
+        ctx = type("C", (), {"mo2": mo2, "profile_dir": self.profile})()
+        self.assertEqual([mo2 / "mods" / "Fill" / "A.esp"], ag.lod_output_dependents(ctx))
+        # A go killed mid-LOD left the rename behind: the next scan restores it.
+        a = mo2 / "mods" / "Fill" / "A.esp"
+        a.rename(a.with_name("A.esp.mohidden"))
+        self.assertEqual([a], ag.lod_output_dependents(ctx))
+        self.assertTrue(a.is_file())
+
+    def test_error_pane_reaches_the_driver_and_fails_the_start_step(self):
+        tool = DialogTests().tool()
+        tool["error_pane"] = "Exit DynDOLOD"
+        self.assertEqual("Exit DynDOLOD", ag.DEFAULT_TOOLS["dyndolod"]["error_pane"])
+        specs = []
+
+        class Driver(_t35.FakeUia):
+            def run(self, spec):
+                specs.append(spec)
+                return {"ok": False, "steps": [{"op": "click", "ok": False, "error":
+                        "tool dialog: DynDOLOD: Found X.esp. It contains DynDOLOD.esp as a master."}]}
+
+        hooks = _t35.make_hooks(_t35.FakeClock(), uia_driver=Driver())
+        with tempfile.TemporaryDirectory() as folder:
+            with self.assertRaisesRegex(gr.AutogenError, "UI_STEP_FAILED: texgen start: tool dialog: .*Found X"):
+                gr.run_gui_tool(hooks, tool, evidence_path=Path(folder) / "e.json")
+        self.assertEqual("Exit DynDOLOD", specs[0]["error_pane"])
+        self.assertEqual([4242], hooks.terminated)
+        text = uia.SCRIPT.read_text(encoding="utf-8-sig")
+        self.assertIn("Get-ErrorPaneText", text)
+
     def test_modal_error_line_fails_fast_but_file_not_found_does_not(self):
         import re
         bad = re.compile(ag.DEFAULT_TOOLS["dyndolod"]["failure_regex"])

@@ -1464,7 +1464,12 @@ namespace
                 fmt::format(R"(,"vista_locked":{},"vista_weather":{},"vista_hour":{})", vistaLocked.load(),
                             VistaWeatherID(), VistaHour()) +
                 fmt::format(R"(,"quiet_affected":{},"quiet_candidates":{},"quiet_player_still_in_combat":{},"restore_failed_terms":{})",
-                            quietAffected, quietCandidates, quietPlayerStill, restoreFailedTerms) + "}";
+                            quietAffected, quietCandidates, quietPlayerStill, restoreFailedTerms) +
+                // Visit readback: identity of the loaded cell/worldspace (0 when not ready or interior).
+                fmt::format(R"(,"cell_form_id":{},"cell_exterior":{},"worldspace_form_id":{})",
+                            ready ? player->GetParentCell()->GetFormID() : 0u,
+                            ready && player->GetParentCell()->IsExteriorCell(),
+                            ready && player->GetWorldspace() ? player->GetWorldspace()->GetFormID() : 0u) + "}";
         }
         return { id, command, full, ok, seen, queued, run };
     }

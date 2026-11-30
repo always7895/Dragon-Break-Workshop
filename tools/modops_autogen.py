@@ -65,6 +65,7 @@ LOD_LOG_ERRORS = (r"(?m)^.*(?:\bFatal: |LODGen process error, exit code|LOD gene
 DEFAULT_TOOLS = {
     "texgen": {"exe": "TexGen.exe", "process": "TexGen64", "title_regex": "TexGen",
                "output_mod": "TexGen Output", "log": "Logs/TexGen_SSE_log.txt",
+               "error_pane": "Exit TexGen",
                "success_regex": TEXGEN_SUCCESS, "failure_regex": LOD_FAILURE_REGEX,
                "timeout_seconds": 7200},
     "xlodgen": {"exe": "xLODGen.exe", "process": "xLODGen", "title_regex": "LODGen",
@@ -73,6 +74,7 @@ DEFAULT_TOOLS = {
                 "timeout_seconds": 7200},
     "dyndolod": {"exe": "DynDOLOD.exe", "process": "DynDOLOD64", "title_regex": "DynDOLOD",
                  "output_mod": "DynDOLOD Output", "log": "Logs/DynDOLOD_SSE_log.txt",
+                 "error_pane": "Exit DynDOLOD",
                  "success_regex": DYNDOLOD_SUCCESS, "failure_regex": LOD_FAILURE_REGEX,
                  "timeout_seconds": 10800},
 }
@@ -175,15 +177,30 @@ class LodOutputsHidden:
     Backs up modlist.txt and plugins.txt next to the files (worldqa ProfileFile sidecars, so
     restore_stale_overrides repairs a killed run at the start of the next go) and restores
     the original bytes on exit, even after an error. Nothing is deleted: the old outputs stay on
-    disk until install_output replaces them.
+    disk until install_output replaces them. `deactivate` (plugin files, or bare names) are also
+    renamed to `.mohidden` for the run: DynDOLOD lists plugins from the VFS Data folder, not only
+    the active ones, so un-starring a row in plugins.txt was not enough (L1 run 22).
     """
 
     def __init__(self, profile_dir, bases, deactivate=()):
         self.profile_dir = Path(profile_dir)
         self.bases = list(bases)
-        self.deactivate = {str(n).casefold() for n in deactivate}
+        self.deactivate = {Path(str(n)).name.casefold() for n in deactivate}
+        self._plugin_files = [Path(n) for n in deactivate if Path(str(n)).is_file()]
+        self._renamed = []
         self.hidden = []
         self._files = []
+
+    def _unhide(self):
+        error = None
+        while self._renamed:
+            path = self._renamed.pop()
+            try:
+                os.replace(path.with_name(path.name + ".mohidden"), path)
+            except OSError as caught:
+                error = error or caught
+        if error is not None:
+            raise error
 
     def _render(self, text):
         out = []
@@ -219,14 +236,24 @@ class LodOutputsHidden:
             for item in self._files:
                 item.__enter__()
                 entered.append(item)
+            for path in self._plugin_files:
+                os.replace(path, path.with_name(path.name + ".mohidden"))
+                self._renamed.append(path)
         except BaseException:
-            for item in reversed(entered):
-                item.__exit__(None, None, None)
+            try:
+                self._unhide()
+            finally:
+                for item in reversed(entered):
+                    item.__exit__(None, None, None)
             raise
         return self
 
     def __exit__(self, *exc):
         error = None
+        try:
+            self._unhide()
+        except OSError as caught:
+            error = caught
         for item in reversed(self._files):
             try:
                 item.__exit__(*exc)
@@ -250,15 +277,23 @@ def _plugins(folder: Path):
 
 def lod_output_dependents(ctx):
     """Plugins of enabled mods whose masters name DynDOLOD.esm/.esp or Occlusion.esp (the tail the
-    previous go rebuilt after LOD); a LOD tool refuses to run while one is active."""
+    previous go rebuilt after LOD); a LOD tool refuses to run while one is present. Returns file paths."""
     from modops_conflicts import _plugin_masters
     found = []
     for mod in enabled_mods(ctx.profile_dir):
-        for plugin in _plugins(ctx.mo2 / "mods" / mod):
+        # A go killed mid-LOD leaves LodOutputsHidden renames behind; restore them first.
+        folder = ctx.mo2 / "mods" / mod
+        for stale in (folder.glob("*.mohidden") if folder.is_dir() else ()):
+            orig = stale.with_name(stale.name[:-len(".mohidden")])
+            if (orig.suffix.casefold() in PLUGIN_SUFFIXES and not orig.exists()
+                    and any(str(m).casefold() in LOD_OUTPUT_PLUGIN_NAMES
+                            for m in _plugin_masters({"path": stale}))):
+                os.replace(stale, orig)
+        for plugin in _plugins(folder):
             masters = _plugin_masters({"path": plugin})
             if (plugin.name.casefold() not in LOD_OUTPUT_PLUGIN_NAMES
                     and any(str(m).casefold() in LOD_OUTPUT_PLUGIN_NAMES for m in masters)):
-                found.append(plugin.name)
+                found.append(plugin)
     return found
 
 
@@ -861,6 +896,7 @@ def build_lod_tools(ctx, automation, paths, work: Path, preset):
             "args": ["-sse", f'-o:{out}\\', f'-t:{work / "tmp"}\\'],
             "process": process,
             "title_regex": override.get("title_regex", default["title_regex"]),
+            "error_pane": override.get("error_pane", default.get("error_pane", "")),
             "log_path": str(exe.parent / log_rel),
             "success_regex": override.get("success_regex", default["success_regex"]),
             "failure_regex": override.get("failure_regex", default["failure_regex"]),
