@@ -6355,6 +6355,10 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
         if no_foreground:
             # Preserve the legacy unattended classification when the owner
             # retains focus and no walk was even attempted. It is never PASS.
+            if visual_checks:
+                # L1 r19: the owner/agent window kept focus from the start, no input was sent and none of the
+                # native QA rows ran; a run that was asked for full QA is never labelled PASS_*.
+                return finish("FULL_QA_NOT_RUN_FOREGROUND_DENIED", status="UNVERIFIED")
             return finish("WORLD_CHECK_FOREGROUND_ENTIRE_WALK",
                           status="PASS_UNATTENDED")
         return finish(decision["reason"], status=decision["status"])

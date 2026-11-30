@@ -2915,7 +2915,7 @@ class WorldCalibrationSmoke(WorldQaSmoke):
             def sleep(self, seconds):
                 self.value += seconds
 
-        def simulate(*, last_crash=None, last_pid=None):
+        def simulate(*, last_crash=None, last_pid=None, visual=False):
             st = mock.Mock()
             counts = {"crash": 0, "pid": 0}
             def pids():
@@ -2974,11 +2974,14 @@ class WorldCalibrationSmoke(WorldQaSmoke):
                 stack.enter_context(mock.patch.object(modops, "skyrim_running",
                                                       return_value=True))
                 wq._run(self.ctx, st, result, walk_seconds=0, idle_seconds=1,
-                        screenshots=False, run_dir=self.base)
+                        screenshots=False, run_dir=self.base, visual_checks=visual)
             return result, counts
 
         normal, counts = simulate()
         self.assertEqual("PASS_UNATTENDED", normal["status"])
+        full, _ = simulate(visual=True)     # L1 r19: full QA asked, owner kept focus, no row ran
+        self.assertEqual(("UNVERIFIED", "FULL_QA_NOT_RUN_FOREGROUND_DENIED"), (full["status"], full["reason"]))
+        self.assertFalse(full["verified"])
         self.assertGreater(counts["crash"], 2)
         self.assertGreater(counts["pid"], 2)
         crashing, _ = simulate(last_crash=counts["crash"])
