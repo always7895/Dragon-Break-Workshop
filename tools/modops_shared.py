@@ -699,8 +699,10 @@ def xedit_skip_developer_message(settings=None, today=None):
     """Mark xEdit's "A message from the developer" box as shown today, so a headless xEdit run does
     not wait on it (L1 run 25: QuickAutoClean timed out on it). Same effect as clicking Close."""
     import datetime
-    path = Path(settings or Path(os.environ.get("LOCALAPPDATA", "")) / "Skyrim Special Edition"
-                / "Plugins.sseviewsettings")
+    local = os.environ.get("LOCALAPPDATA", "")
+    if not (settings or local):
+        return
+    path = Path(settings or Path(local) / "Skyrim Special Edition" / "Plugins.sseviewsettings")
     serial = ((today or datetime.date.today()) - datetime.date(1899, 12, 30)).days  # Delphi TDate
     try:
         text = path.read_text(encoding="utf-8-sig")
@@ -716,4 +718,7 @@ def xedit_skip_developer_message(settings=None, today=None):
         new = (re.sub(r"(?m)^LastShownOn=.*$", f"LastShownOn={serial}", body) if "LastShownOn=" in body
                else body.replace("[DeveloperMessage]", f"[DeveloperMessage]\nLastShownOn={serial}", 1))
         text = text[:section.start()] + new + text[section.end():]
-    atomic_replace_bytes(path, text.encode("utf-8"), make_parents=True)
+    try:
+        atomic_replace_bytes(path, text.encode("utf-8"), make_parents=True)
+    except OSError:
+        pass  # best effort: the run then waits on the box and times out as before

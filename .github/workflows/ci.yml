@@ -62,5 +62,8 @@ jobs:
           $env:TEMP='C:\t\LONGTE~1'
           $env:TMP='C:\t\LONGTE~1'
           $env:MODOPS_TEST_ROOT=(Get-Location).Path
-          python -B .\tools\modops_hostlock.py run ci-suite -- python -B -m unittest discover -s tests -p 'test_*.py'
-          if ($LASTEXITCODE -ne 0) { throw 'tests failed' }
+          # The host lock starts the suite without a console, so its output goes to a file.
+          python -B .\tools\modops_hostlock.py run ci-suite -- cmd /c "python -B -m unittest discover -s tests -p test_*.py > %TEMP%\ci-suite.log 2>&1"
+          $code = $LASTEXITCODE
+          Get-Content $env:TEMP\ci-suite.log | Select-String -Pattern '^(FAIL|ERROR):|^Ran |^OK|^FAILED' | Select-Object -Last 40
+          if ($code -ne 0) { Get-Content $env:TEMP\ci-suite.log -Tail 120; throw 'tests failed' }
