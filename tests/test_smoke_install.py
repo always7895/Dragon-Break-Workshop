@@ -523,7 +523,8 @@ class XEditSmoke(FakeMO2, unittest.TestCase):
         self.assertEqual("RAN",status[0]["status"])
         cmd=executed.call_args.args[0]
         self.assertEqual(["run","--arguments"],cmd[3:5])
-        self.assertIn("-quickautoclean",cmd[5])
+        self.assertIn("-qac",cmd[5])
+        self.assertIn("-autoload",cmd[5])
         self.assertIn("-autoexit",cmd[5])
         self.assertIn("-D:",cmd[5])
         self.assertIn("-I:",cmd[5])

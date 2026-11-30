@@ -693,3 +693,27 @@ def aside_owner(target):
         yield marker
     finally:
         marker.unlink(missing_ok=True)
+
+
+def xedit_skip_developer_message(settings=None, today=None):
+    """Mark xEdit's "A message from the developer" box as shown today, so a headless xEdit run does
+    not wait on it (L1 run 25: QuickAutoClean timed out on it). Same effect as clicking Close."""
+    import datetime
+    path = Path(settings or Path(os.environ.get("LOCALAPPDATA", "")) / "Skyrim Special Edition"
+                / "Plugins.sseviewsettings")
+    serial = ((today or datetime.date.today()) - datetime.date(1899, 12, 30)).days  # Delphi TDate
+    try:
+        text = path.read_text(encoding="utf-8-sig")
+    except FileNotFoundError:
+        text = ""
+    except OSError:
+        return
+    section = re.search(r"(?ms)^\[DeveloperMessage\][^\[]*", text)
+    if section is None:
+        text = (text.rstrip("\n") + "\n\n" if text.strip() else "") + f"[DeveloperMessage]\nLastShownOn={serial}\n"
+    else:
+        body = section.group()
+        new = (re.sub(r"(?m)^LastShownOn=.*$", f"LastShownOn={serial}", body) if "LastShownOn=" in body
+               else body.replace("[DeveloperMessage]", f"[DeveloperMessage]\nLastShownOn={serial}", 1))
+        text = text[:section.start()] + new + text[section.end():]
+    atomic_replace_bytes(path, text.encode("utf-8"), make_parents=True)

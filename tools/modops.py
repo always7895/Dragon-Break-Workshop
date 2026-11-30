@@ -48,6 +48,7 @@ from modops_shared import (
     direct_backup_manifests,
     game_launch_env,
     folder_digest,
+    xedit_skip_developer_message,
     hash_file,
     inherited_temp_dir,
     owner_gone,
@@ -3890,6 +3891,8 @@ def run_mo2_generator(ctx: Context, exe: Path, arguments: list[str], label: str,
     check=False returns the exit code and preserves TimeoutExpired. A done_file
     identifies a completed generator whose remaining dialog must be closed.
     """
+    if "edit" in Path(exe).stem.casefold():
+        xedit_skip_developer_message()
     command_args = subprocess.list2cmdline(arguments)
     cmd = [str(ctx.mo2 / "ModOrganizer.exe"), "-p", ctx.profile,
            "run", "--arguments", command_args, str(exe)]
@@ -5560,7 +5563,7 @@ def run_quick_auto_clean(ctx: Context, dirty, active, *, allowlist=None):
         elif ctx.game is None or not (ctx.ini / "Skyrim.ini").is_file():
             outcome.append({"plugin": plugin, "status": "SKIP", "reason": "GAME_DATA_OR_INI_NOT_CONFIGURED"})
         else:
-            args = ["-quickautoclean", "-autoexit", "-D:" + str(ctx.game / "Data"),
+            args = ["-qac", "-autoexit", "-autoload", "-D:" + str(ctx.game / "Data"),
                     "-I:" + str(ctx.ini / "Skyrim.ini"), plugin]
             run_mo2_generator(ctx, exe, args, "xEdit Quick Auto Clean")
             overwrite = ctx.mo2 / "overwrite" / target["name"]
@@ -5632,7 +5635,7 @@ def clean_official_masters(ctx: Context):
         if not enabled:
             _enable_mod_top(ctx, CLEAN_MASTERS_MOD)  # xEdit must see the copy through the VFS
             enabled = True
-        run_mo2_generator(ctx, exe, ["-quickautoclean", "-autoexit", "-D:" + str(ctx.game / "Data"),
+        run_mo2_generator(ctx, exe, ["-qac", "-autoexit", "-autoload", "-D:" + str(ctx.game / "Data"),
                                      "-I:" + str(ctx.ini / "Skyrim.ini"), plugin],
                           "xEdit Quick Auto Clean (vanilla master)")
         overwrite = ctx.mo2 / "overwrite" / plugin

@@ -368,5 +368,21 @@ class QuickAutoCleanAllowlist(FakeMO2, unittest.TestCase):
         self.assertEqual(3, len(calls))
 
 
+class XeditDeveloperMessage(unittest.TestCase):
+    def test_marks_message_shown_today(self):
+        import datetime
+        from modops_shared import xedit_skip_developer_message
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "Plugins.sseviewsettings"
+            day = datetime.date(2026, 11, 30)
+            xedit_skip_developer_message(path, day)  # missing file: section is created
+            self.assertEqual("[DeveloperMessage]\nLastShownOn=46356\n", path.read_text())
+            path.write_text("[frmMain]\nLeft=1\n\n[DeveloperMessage]\nLastShownOn=46261\nVersion=4010506\n\n"
+                            "[Init]\nFirstStart=1\n")
+            xedit_skip_developer_message(path, day)
+            self.assertEqual("[frmMain]\nLeft=1\n\n[DeveloperMessage]\nLastShownOn=46356\nVersion=4010506\n\n"
+                             "[Init]\nFirstStart=1\n", path.read_text())
+
+
 if __name__ == "__main__":
     unittest.main()

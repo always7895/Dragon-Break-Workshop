@@ -24,7 +24,7 @@ import uuid
 
 import modops
 from modops_conflicts import ordered_mods, plugin_paths
-from modops_shared import inherited_temp_dir
+from modops_shared import inherited_temp_dir, xedit_skip_developer_message
 
 
 PIN = {
@@ -330,6 +330,7 @@ def check_generated_plugin(ctx, plugin, *, runner=None) -> dict:
                  "-D:" + str(ctx.game / "Data"), "-I:" + str(ctx.ini / "Skyrim.ini"),
                  "-T:" + str(temporary) + os.sep, "-P:" + str(selection),
                  "-R:" + str(log), target["plugin"]]
+    xedit_skip_developer_message()
     command = [str(ctx.mo2 / "ModOrganizer.exe"), "-p", ctx.profile, "run",
                "--arguments", subprocess.list2cmdline(arguments), str(exe)]
     result = {"command": command, "arguments": arguments, "run_dir": str(run_dir),
