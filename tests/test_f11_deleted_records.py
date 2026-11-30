@@ -323,6 +323,50 @@ class QuickAutoCleanAllowlist(FakeMO2, unittest.TestCase):
         self.assertEqual((modops.sha256(folder / "Dirty.esp"), modops.sha256(overwrite), "OUTPUT_IN_OVERWRITE"),
                          (stored["before_sha256"], stored["overwrite_sha256"], stored["output"]))
 
+    def test_official_masters_cleaned_in_generated_mod_keyed_to_source_hash(self):
+        data = self.game / "Data"
+        for name in ("Update.esm", "Dawnguard.esm", "Skyrim.esm"):
+            (data / name).write_bytes(b"TES4" + name.encode())
+        sources = {n: modops.sha256(data / n) for n in ("Update.esm", "Dawnguard.esm", "Skyrim.esm")}
+        profile = self.ctx.profile_dir
+        profile.mkdir(parents=True)
+        (profile / "modlist.txt").write_text("# Generated\n+Other\n", encoding="utf-8")
+        (self.ini / "Skyrim.ini").write_text("[General]\n", encoding="utf-8")
+        exe = self.base / "SSEEdit.exe"
+        exe.write_bytes(b"fake")
+        calls = []
+
+        def xedit(cmd, **kwargs):
+            plugin = json.loads(json.dumps(cmd))[-2].split()[-1]
+            calls.append(plugin)
+            out = self.mo2 / "overwrite" / plugin
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_bytes(b"CLEANED" + plugin.encode())
+            process = mock.MagicMock()
+            process.wait.return_value = 0
+            return process
+        with mock.patch.dict(os.environ, {"MODOPS_XEDIT_EXE": str(exe)}), \
+             mock.patch.object(modops.subprocess, "Popen", side_effect=xedit):
+            first = modops.clean_official_masters(self.ctx)
+            second = modops.clean_official_masters(self.ctx)
+        mod = self.mo2 / "mods" / modops.CLEAN_MASTERS_MOD
+        self.assertEqual(["RAN", "RAN", "SKIP", "SKIP"], [r["status"] for r in first])
+        self.assertEqual(["CURRENT", "CURRENT", "SKIP", "SKIP"], [r["status"] for r in second])
+        self.assertEqual(2, len(calls))
+        self.assertEqual(b"CLEANEDUpdate.esm", (mod / "Update.esm").read_bytes())
+        self.assertFalse((mod / "Skyrim.esm").exists())
+        self.assertEqual({n: modops.sha256(data / n) for n in sources}, sources)  # game files untouched
+        self.assertFalse((self.mo2 / "overwrite" / "Update.esm").exists())
+        self.assertEqual(["# Generated", "+" + modops.CLEAN_MASTERS_MOD, "+Other"],
+                         (profile / "modlist.txt").read_text(encoding="utf-8").splitlines())
+        # A game update (new source hash) cleans again.
+        (data / "Update.esm").write_bytes(b"TES4 patched")
+        with mock.patch.dict(os.environ, {"MODOPS_XEDIT_EXE": str(exe)}), \
+             mock.patch.object(modops.subprocess, "Popen", side_effect=xedit):
+            third = modops.clean_official_masters(self.ctx)
+        self.assertEqual("RAN", third[0]["status"])
+        self.assertEqual(3, len(calls))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -282,7 +282,7 @@ class LogGates(unittest.TestCase):
 
     def test_baseline_file_shape(self):
         pairs = gates.bdi_baseline_pairs(ALLOW)
-        self.assertEqual(105, len(pairs))
+        self.assertEqual(112, len(pairs))  # 105 character-graph pairs + 7 DraugrBehavior (L1 run 23)
         self.assertTrue(all(reason for reason in pairs.values()))
         self.assertTrue(all(item.get("reason") for item in ALLOW["pandora_warn_allowlist"]))
 

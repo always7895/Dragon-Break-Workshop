@@ -3525,6 +3525,9 @@ def write_profile(ctx: Context, entries, *, keep_plugin_order=False):
             "modops - first run" not in {name.casefold() for name in available}):
         position = 1 if available and available[0] == "ModOps - MCM Presets" else 0
         available.insert(position, "ModOps - First Run")
+    if (clean_masters_owned(ctx.mo2 / "mods" / CLEAN_MASTERS_MOD)
+            and CLEAN_MASTERS_MOD.casefold() not in {name.casefold() for name in available}):
+        available.insert(0, CLEAN_MASTERS_MOD)
     if (ctx.mo2 / "mods" / "SKSE Scripts").is_dir() and "SKSE Scripts" not in available:
         available.append("SKSE Scripts")
     from modops_overwrite import QUARANTINE_MOD as stale_overwrite_mod
@@ -5578,6 +5581,87 @@ def run_quick_auto_clean(ctx: Context, dirty, active, *, allowlist=None):
     return outcome
 
 
+CLEAN_MASTERS_MOD = "ModOps - Cleaned Vanilla Masters"
+CLEAN_MASTERS_RECEIPT = ".modops-clean-masters.json"
+
+
+def clean_masters_owned(folder: Path) -> bool:
+    return (folder.is_dir() and not folder.is_symlink() and (folder / CLEAN_MASTERS_RECEIPT).is_file())
+
+
+def clean_official_masters(ctx: Context):
+    """DynDOLOD/STEP way: xEdit Quick Auto Clean on copies of the official masters, kept in a
+    generated MO2 mod that overrides the game Data files (never modified). The receipt keys each
+    copy to the source SHA-256, so xEdit reruns only after a game update. Skyrim.esm is never cleaned."""
+    from modops_deleted_records import OFFICIAL_CLEAN_MASTERS
+    mod = ctx.mo2 / "mods" / CLEAN_MASTERS_MOD
+    receipt_path = mod / CLEAN_MASTERS_RECEIPT
+    if mod.exists() and not clean_masters_owned(mod):
+        raise ModopsError(f"{CLEAN_MASTERS_MOD}: refusing to use a non-owned folder")
+    try:
+        receipt = load_json(receipt_path) if receipt_path.is_file() else {}
+    except (OSError, ValueError):
+        receipt = {}
+    masters = receipt.get("masters") if isinstance(receipt.get("masters"), dict) else {}
+    exe = xedit_executable(ctx)
+    outcome, enabled = [], False
+    for plugin in OFFICIAL_CLEAN_MASTERS:
+        source = ctx.game / "Data" / plugin if ctx.game else None
+        if source is None or not source.is_file():
+            outcome.append({"plugin": plugin, "status": "SKIP", "reason": "NOT_IN_GAME_DATA"})
+            continue
+        before, copy = sha256(source), mod / plugin
+        record = masters.get(plugin.casefold())
+        if (isinstance(record, dict) and record.get("source_sha256") == before and copy.is_file()
+                and sha256(copy) == record.get("cleaned_sha256")):
+            outcome.append({"plugin": plugin, "status": "CURRENT", "sha256": before})
+            continue
+        if exe is None:
+            outcome.append({"plugin": plugin, "status": "SKIP", "reason": "XEDIT_NOT_INSTALLED"})
+            continue
+        if not (ctx.ini / "Skyrim.ini").is_file():
+            outcome.append({"plugin": plugin, "status": "SKIP", "reason": "GAME_DATA_OR_INI_NOT_CONFIGURED"})
+            continue
+        mod.mkdir(parents=True, exist_ok=True)
+        if not (mod / "meta.ini").exists():
+            write_text(mod / "meta.ini", "[General]\ncategory=0\n")
+        masters.pop(plugin.casefold(), None)
+        write_json(receipt_path, {"schema": "modops.clean-masters.v1", "mod": CLEAN_MASTERS_MOD,
+                                  "masters": masters})  # unfinished copy stays unkeyed
+        shutil.copy2(source, copy)
+        if not enabled:
+            _enable_mod_top(ctx, CLEAN_MASTERS_MOD)  # xEdit must see the copy through the VFS
+            enabled = True
+        run_mo2_generator(ctx, exe, ["-quickautoclean", "-autoexit", "-D:" + str(ctx.game / "Data"),
+                                     "-I:" + str(ctx.ini / "Skyrim.ini"), plugin],
+                          "xEdit Quick Auto Clean (vanilla master)")
+        overwrite = ctx.mo2 / "overwrite" / plugin
+        if overwrite.is_file():  # the VFS redirects xEdit's save of the copy into overwrite
+            os.replace(overwrite, copy)
+        after = sha256(copy)
+        record = {"source_sha256": before, "cleaned_sha256": after, "changed": before != after,
+                  "cleaned_at": now()}
+        masters[plugin.casefold()] = record
+        write_json(receipt_path, {"schema": "modops.clean-masters.v1", "mod": CLEAN_MASTERS_MOD,
+                                  "masters": masters})
+        outcome.append({"plugin": plugin, "status": "RAN", **record})
+    return outcome
+
+
+def _enable_mod_top(ctx: Context, name: str):
+    """Make sure modlist.txt has an enabled row for name (new rows go to the top = highest priority)."""
+    modlist = ctx.profile_dir / "modlist.txt"
+    rows = modlist.read_text(encoding="utf-8-sig").splitlines()
+    for i, row in enumerate(rows):
+        if row[:1] in ("+", "-") and row[1:].strip().casefold() == name.casefold():
+            rows[i] = "+" + row[1:]
+            break
+    else:
+        top = next((i for i, row in enumerate(rows) if not row.startswith("#")), len(rows))
+        rows.insert(top, "+" + name)
+    write_text(modlist, "\n".join(rows) + "\n")
+
+
 def reapply_priority(ctx: Context, all_entries, fix):
     """Apply low-to-high rules and write the resulting highest-first file."""
     from modops_conflicts import profile_mods, priority_order
@@ -5739,6 +5823,7 @@ def run_conflicts(ctx: Context, entries, *, fix=False, wait_seconds=None, synthe
     synthesis_config = raw.get("synthesis", {})
     if synthesis and _synthesis_configured(synthesis_config):
         touched.append(simple_name(synthesis_config.get("output_mod", "Synthesis Output")))
+    touched.append(CLEAN_MASTERS_MOD)
     snap = snapshot(ctx, mods=sorted(set(touched)))
     try:
         missing = [p for p in patches if not (ctx.mo2 / "mods" / p["name"]).is_dir()]
@@ -5751,7 +5836,11 @@ def run_conflicts(ctx: Context, entries, *, fix=False, wait_seconds=None, synthe
         output = {"priority_reordered": changed}
         output["synthesis"] = {"status": "DEFERRED"} if not synthesis else {"status": "NOT_CONFIGURED"}
         active = ordered_mods(profile)
-        output["xedit"] = run_quick_auto_clean(ctx, dirty, active)
+        output["clean_masters"] = clean_official_masters(ctx)
+        from modops_deleted_records import OFFICIAL_CLEAN_MASTERS
+        official = {name.casefold() for name in OFFICIAL_CLEAN_MASTERS}
+        output["xedit"] = run_quick_auto_clean(
+            ctx, [p for p in dirty if str(p).casefold() not in official], ordered_mods(profile))
         if synthesis:
             all_entries, output["synthesis"] = apply_synthesis(ctx, all_entries, synthesis_config)
         report = conflicts_report(ctx, all_entries, fixed=True, patches=patches,
@@ -8989,6 +9078,7 @@ def _prune_plan(ctx, entries, archives):
     # keep it so the exact receipt is reused instead of recreated on every go.
     keep = {e["name"].casefold() for e in entries} | {
         "skse scripts", FILL_MOD.casefold(), FONT_MOD.casefold(), _REPAIR_MOD.casefold(),
+        CLEAN_MASTERS_MOD.casefold(),
         _FIRST_RUN_MOD.casefold(), "modops - face forward", "modops - conflict patch"}
     # Preserve only compatible enabled future-tier mods and their owner-clicked
     # Nexus archives; disabled or runtime-filtered entries keep original prune semantics.

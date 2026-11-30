@@ -346,7 +346,8 @@ foreach ($step in $spec.steps) {
                         $allTop = @(Find-Windows ([string]$spec.process) "")
                         foreach ($w in $allTop) { $candidates += $w }
                     }
-                    foreach ($cand in $candidates) {
+                    # The error box is a child of the main window, not of the step's window (L1 run 23).
+                    foreach ($cand in @(Find-Windows ([string]$spec.process) "")) {
                         $paneText = Get-ErrorPaneText $cand ([string]$spec.error_pane)
                         if ($paneText) { $script:dialogText = $paneText; break }
                     }
