@@ -1,6 +1,8 @@
 """E3: AP console drive, landing proof from the .ess, dedicated slot, co-save gate, reload.
 
 Every game, key and log is a fake; no process is started."""
+import os
+import time
 from pathlib import Path
 import struct
 import sys
@@ -78,6 +80,11 @@ class E3(unittest.TestCase):
             make_sse_save(full=plugins or ACTIVE, location=location))
         if skse is not None:
             (self.saves / (name + ".skse")).write_bytes(b"x" * skse)
+        # Rewrites in one filesystem tick keep the old mtime; the code under test needs a newer one.
+        self._tick = getattr(self, "_tick", 0) + 1
+        stamp = time.time_ns() + self._tick * 10_000_000
+        for path in self.saves.glob(name + ".*"):
+            os.utime(path, ns=(stamp, stamp))
 
     def owner(self, name, size=7):
         (self.saves / name).write_bytes(b"o" * size)

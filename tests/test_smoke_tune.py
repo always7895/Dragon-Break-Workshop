@@ -605,3 +605,21 @@ class TuneSmoke(FakeMO2, unittest.TestCase):
         report = modops_stability.dxgi_proxy_report(self.ctx)
         self.assertEqual(("PASS", [], []), (report["status"], report["found"], report["unknown"]))
         tune(self.ctx, hardware=self.hardware)
+
+    def test_c1_preset_overrides_tune_and_kept_winner_passes_readback(self):
+        preset = {"name": "t", "ini": {"SkyrimPrefs.ini": {"Display": {"iShadowMapResolution": 2048}}},
+                  "cs": {"Screen Space Shadows": {"SampleCount": 1}, "Upscaling": {"qualityMode": 2,
+                                                                                   "frameGenerationMode": 0}}}
+        tune(self.ctx, hardware=self.hardware, preset=preset)
+        self.assertIn("iShadowMapResolution = 2048", (self.ctx.profile_dir / "SkyrimPrefs.ini").read_text(encoding="utf-8"))
+        cs = json.loads(self.cs.read_text(encoding="utf-8"))
+        self.assertEqual((1, 2, 0), (cs["Screen Space Shadows"]["SampleCount"], cs["Upscaling"]["qualityMode"],
+                                     cs["Upscaling"]["frameGenerationMode"]))
+        self.assertEqual("FAIL", modops_stability.readback(self.ctx, hardware=self.hardware)["status"])  # no winner kept
+        (self.ctx.profile_dir / "modops-c1.json").write_text(
+            json.dumps({"winner": {"name": "t", "preset": preset}}), encoding="utf-8")
+        self.assertEqual("PASS", modops_stability.readback(self.ctx, hardware=self.hardware)["status"])
+        (self.ctx.profile_dir / "modops-c1.json").write_text(json.dumps({"winner": None}), encoding="utf-8")
+        tune(self.ctx, hardware=self.hardware)   # no winner: back to the baseline values
+        self.assertIn("iShadowMapResolution = 4096", (self.ctx.profile_dir / "SkyrimPrefs.ini").read_text(encoding="utf-8"))
+        self.assertEqual(1, json.loads(self.cs.read_text(encoding="utf-8"))["Upscaling"]["frameGenerationMode"])

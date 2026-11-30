@@ -2545,11 +2545,16 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
                         if name == "flames":
                             # The native flames command is refused (ok=false) while the player is in combat
                             # (L1 run 14: a bystander woke during block); combat_quiet clears it, then retry.
+                            # A refusal can also come back as a later state read that action_ready accepts
+                            # (combat is allowed once calm was seen): no flames_left while in combat is a refusal.
                             try:
-                                state("flames")
+                                reply = state("flames")
+                                refused = reply.get("flames_left") is not True and reply.get("in_combat") is True
                             except ActionQAError as exc:
                                 if str(exc) != "NATIVE_ACTION_STATE_UNVERIFIED":
                                     raise
+                                refused = True
+                            if refused:
                                 row.pop("failing_criterion", None)
                                 state("combat_quiet")
                                 state(predicate=lambda s: s.get("in_combat") is False)
@@ -3002,6 +3007,40 @@ def run_l3_stage(res, evidence, *, sky_ok, sender, native, capture, wait, sample
         finish(reason, crash=latest_crash())
         return True
     return stop("L3_" + str(reason).upper())
+
+
+def run_c1_stage(res, evidence, *, cfg, fg, sky_ok, sender, perf_request, capture, wait, sample, native_sample,
+                 alive, crash_probe, budget, finish, mark, latest_crash, clock=time.monotonic):
+    """C1 quality ladder sample (modops_c1): hop to 3 fixed vistas, warm up, one locked-weather perf sample
+    each. Writes res["c1"]; returns True when the caller must stop (the failure is recorded)."""
+    import modops_c1
+    mark("c1_start")
+    if not sky_ok and native_sample is None:
+        res["c1"] = {"fg": fg, "vistas": []}
+        finish("C1_SKYLINK_UNAVAILABLE", status="UNVERIFIED")
+        return True
+    source = "skylink_loaded_world" if sky_ok else "native_loaded_world"
+    sample = sample if sky_ok else native_sample
+
+    def hop(spec):
+        def send(before):
+            return send_guarded_console_command(
+                sender, spec["command"], capture=lambda label: capture(f"c1-{spec['key']}-{label}"),
+                visit_world_closed={"verified": before.get("loaded") is True, "source": source})
+        return modops_visits.run_visit(spec, send=send, sample=sample, tick=wait, alive=alive,
+                                       crash_probe=crash_probe, clock=clock)
+
+    # Gate every vista at the 60 / 45 floors whatever the run's FG state; the real state is recorded as fg.
+    rows = modops_c1.run_stage(cfg["specs"], hop=hop, warmup_s=cfg["warmup_s"], wait=wait, fg=fg,
+                               vista=lambda: run_vista_perf(perf_request, wait, budget, True))
+    res["c1"] = {"fg": fg, "vistas": rows or []}
+    mark("c1_end")
+    if rows is None:
+        return True   # check() inside wait() already recorded the crash or exit
+    if crash_probe() or not alive():
+        finish("NEW_CRASH_LOG" if crash_probe() else "PROCESS_EXIT", crash=latest_crash())
+        return True
+    return False
 
 
 def _visit_commands():
@@ -6152,7 +6191,7 @@ def mo2_running():
 
 def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
          advisor=None, save_check=False, history_checkpoint=None,
-         visual_checks=False, save_check_cycles=1, skip_ui_menus=False, l3=False):
+         visual_checks=False, save_check_cycles=1, skip_ui_menus=False, l3=False, c1=False):
     """The launch and the phases. Fills `res`; returns when done or on the first failure.
 
     res["evidence"] is the calibration record: launch time, a timeline (seconds since launch) of every
@@ -7304,6 +7343,23 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
                         latest_crash=lambda: st.latest_crash(ctx, after=baseline_mtime)):
                     visits_failed = True   # keep the L3 failure reason through the restore check
                     return
+        if c1 and res["status"] == "PASS":
+            import modops_c1
+            import modops_loggates
+            import modops_skylink
+            state["phase"] = "c1"
+            if run_c1_stage(
+                    res, evidence, cfg=modops_c1.load_config(),
+                    fg=modops_loggates.frame_generation_enabled(ctx, state["launched"]),
+                    sky_ok=evidence["skylink"]["enabled"] and evidence["skylink"]["plugin_loaded"],
+                    sender=sender, perf_request=perf_request, capture=shot, wait=wait,
+                    sample=lambda: modops_skylink.world_state(state["pid"], timeout=SKYLINK_TIMEOUT),
+                    native_sample=lambda: native_world_sample(native),
+                    alive=lambda: state["pid"] in st.skyrim_pids(),
+                    crash_probe=lambda: (st.latest_crash(ctx, after=baseline_mtime) or {}).get("log"),
+                    budget=native_budget, finish=finish, mark=mark,
+                    latest_crash=lambda: st.latest_crash(ctx, after=baseline_mtime)):
+                return
         if (visual_checks and res["status"] == "PASS" and
                 isinstance(res.get("ui_qa"), dict) and res["ui_qa"].get("phase") == "menus"):
             # The Mod Configuration pages run AFTER the save/load proof: opening
@@ -7512,7 +7568,7 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
 
 def live_world_probe(ctx, *, walk_seconds=WALK_SECONDS, idle_seconds=IDLE_SECONDS,
                      screenshots=True, review=False, advisor_client=None, holder=None,
-                     save_check=False, visual_checks=False, l3=False):
+                     save_check=False, visual_checks=False, l3=False, c1=False):
     """One QA launch: main menu -> disposable Riverwood -> walk -> idle -> stop.
 
     The world is entered by the QA mod COC On Load (ensure_qa_mod), enabled in modlist.txt for this
@@ -7606,7 +7662,7 @@ def live_world_probe(ctx, *, walk_seconds=WALK_SECONDS, idle_seconds=IDLE_SECOND
                      screenshots=screenshots, run_dir=run_dir,
                      advisor=LiveAdvisor(advisor_client) if review and screenshots else None,
                      save_check=save_check, history_checkpoint=observed_history if save_check else None,
-                     visual_checks=visual_checks, save_check_cycles=cycles, skip_ui_menus=skip_menus, l3=l3)
+                     visual_checks=visual_checks, save_check_cycles=cycles, skip_ui_menus=skip_menus, l3=l3, c1=c1)
                 if history is not None:
                     command = (res.get("save_check_history_command")
                                or res.get("save_check", {}).get("commands", {}).get("save") or {})

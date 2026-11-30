@@ -84,6 +84,10 @@ class PollingBridge(Bridge):
         return wq.NativeQAControl.await_state(adapter, reply, predicate, **kwargs)
 
 
+class PollingBlockWakesBridge(BlockWakesBystanderBridge, PollingBridge):
+    """Real await_state: the refused flames read settles on a later in-combat state (L1 run 26)."""
+
+
 class LocomotionBridge(PollingBridge):
     """Replay time-varying native replies, switching phases only on actual inputs."""
     def __init__(self, clock, **scenarios):
@@ -710,6 +714,11 @@ class ActionQAOffline(unittest.TestCase):
         result, _, bridge = self.run_actions(bridge_factory=BlockWakesBystanderBridge)
         self.assertEqual("PASS", result["status"], result.get("reason"))
         self.assertLess(bridge.calls.index("combat_quiet"), len(bridge.calls) - 1 - bridge.calls[::-1].index("flames"))
+
+    def test_flames_quiets_lingering_combat_with_polling_reads(self):
+        result, _, bridge = self.run_actions(bridge_factory=PollingBlockWakesBridge)
+        self.assertEqual("PASS", result["status"], result.get("reason"))
+        self.assertIn("combat_quiet", bridge.calls)
 
     def test_order_empty_left_block_then_flames_and_final_restore(self):
         result, sender, bridge = self.run_actions()

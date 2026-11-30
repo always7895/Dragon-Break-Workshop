@@ -1189,8 +1189,21 @@ def readback(ctx, presets=None, *, hardware=None):
     return {"status": "FAIL" if diffs else "PASS", "differences": diffs}
 
 
-def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=None):
-    """Plan or apply game-local settings to the effective MO2 files."""
+def c1_winner_preset(ctx):
+    """The kept C1 quality preset (modops-c1.json winner), or {} when none was chosen or the file is unreadable."""
+    try:
+        data = json.loads((ctx.profile_dir / "modops-c1.json").read_text(encoding="utf-8"))
+        return (data.get("winner") or {}).get("preset") or {}
+    except (OSError, ValueError, AttributeError):
+        return {}
+
+
+def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=None, preset=None):
+    """Plan or apply game-local settings to the effective MO2 files.
+
+    `preset` ({"ini": {file: {section: {key: v}}}, "cs": {section: {key: v}}}) overrides tune's own values;
+    None means the kept C1 winner, so a readback judges the winner."""
+    preset = c1_winner_preset(ctx) if preset is None else preset
     hardware = dict(_tune_hardware() if hardware is None else hardware)
     scale = (_modops().load_json(ctx.catalogue).get("scale", {})
              if ctx.catalogue.is_file() else {})
@@ -1306,6 +1319,12 @@ def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=N
     if width and height:
         ini_settings["SkyrimPrefs.ini"].update({("Display", "iSize W"): str(int(width)),
                                                 ("Display", "iSize H"): str(int(height))})
+    for filename, sections in (preset.get("ini") or {}).items():
+        for section, keys in sections.items():
+            for key, value in keys.items():
+                ini_settings.setdefault(filename, {})[(section, key)] = str(value)
+    preset_cs = {(section, key): value for section, keys in (preset.get("cs") or {}).items()
+                 for key, value in keys.items()}
     updates = defaultdict(dict)
     # NGIO generates this INI only on first launch. Seed its first-run question
     # marker through the normal snapshotted INI path, retaining existing owner
@@ -1412,6 +1431,7 @@ def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=N
             # Upscaling.cpp:249-250 presetIndex = 4 - qualityMode, so qualityMode 0 selects DLAA.
             desired.update(upscaleMethod=3, qualityMode=0)
         desired["reflexLowLatencyMode"] = False if fg else nvidia_rtx
+        desired.update({key: value for (section, key), value in preset_cs.items() if section == "Upscaling"})
         missing = [key for key in desired if key not in upscale]
         if missing:
             raise ValueError("Community Shaders Upscaling keys missing from SettingsUser.json, "
@@ -1425,7 +1445,8 @@ def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=N
     # and the stored type (0/1 integer or boolean) is kept. Upscaling, HDR, UnifiedWater and
     # Exponential Height Fog are deliberately absent so they stay as they are.
     if cs and isinstance(cs_data, dict):
-        for (section, key), value in CS_FEATURE_SETTINGS.items():
+        for (section, key), value in {**CS_FEATURE_SETTINGS, **{
+                k: v for k, v in preset_cs.items() if k[0] != "Upscaling"}}.items():
             block = cs_data.get(section)
             if not isinstance(block, dict) or key not in block:
                 raise ValueError(f"Community Shaders {section}/{key} missing from SettingsUser.json; "
@@ -2866,7 +2887,7 @@ def _grass_walk(root):
                 yield relative, path
 
 
-def _grass_text_sha256(path: Path, *, strip_comments: bool = False):
+def _grass_text_sha256(path: Path, *, strip_comments: bool = False, ini: bool = False):
     """Hash raw bytes of a profile/INI text file after normalizing line endings (and optional comments).
 
     MO2 normalizes plugins.txt/loadorder.txt/modlist.txt to CRLF and may rewrite
@@ -2875,6 +2896,10 @@ def _grass_text_sha256(path: Path, *, strip_comments: bool = False):
     if not path.is_file():
         return None
     raw = path.read_bytes()
+    if ini:  # MO2's `run` rewrites Skyrim.ini formatting; identity is the parsed values
+        text = raw.decode("utf-16" if raw.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8-sig", "replace")
+        values = sorted([list(k), v] for k, v in _grass_ini_values(text).items())
+        return hashlib.sha256(json.dumps(values, ensure_ascii=False).encode("utf-8")).hexdigest()
     if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
         raw = raw.replace(b"\r\x00\n\x00", b"\n\x00").replace(b"\x00\r\x00\n", b"\x00\n")
         return hashlib.sha256(raw).hexdigest()
@@ -2966,7 +2991,8 @@ def _grass_inputs(ctx, config):
             ("ini", ini_dir, ("Skyrim.ini", "SkyrimCustom.ini"), False),
             ("game", ctx.game, ("Skyrim.ccc", "Skyrim.ini"), False)):
         for name in names:
-            profiles[label + "/" + name] = _grass_text_sha256(root / name, strip_comments=strip_comments)
+            profiles[label + "/" + name] = _grass_text_sha256(
+                root / name, strip_comments=strip_comments, ini=name.endswith(".ini"))
     modlist = ctx.profile_dir / "modlist.txt"
     data = {"schema": "modops.grass-inputs.v2", "profile": ctx.profile,
             "modlist_sha256": _grass_modlist_sha256(modlist),
@@ -3498,8 +3524,13 @@ def grass_precache(ctx, *, execute=False, timeout_seconds=3600):
             log = _grass_run(ctx, exe, args, timeout_seconds, run)
             await_helpers_exit(timeout_s=30.0)  # exit proven before any later game launch
             complete = _grass_completion(out, log, config)
-            if _grass_inputs(ctx, config)[0] != fingerprint:
-                raise ValueError("grass inputs changed during generation; old cache retained")
+            after, after_inputs, _ = _grass_inputs(ctx, config)
+            if after != fingerprint:
+                moved = sorted(k for part in ("files", "profile_files") for k in
+                               set(inputs[part]) | set(after_inputs[part])
+                               if inputs[part].get(k) != after_inputs[part].get(k))
+                raise ValueError("grass inputs changed during generation; old cache retained"
+                                 + (f" (changed: {', '.join(moved[:5])})" if moved else ""))
             _grass_idle(ctx)
             if _grass_visible(ctx, replacement=staged) != complete["files"]:
                 raise ValueError("other enabled/Overwrite caches would pollute the generated cache")

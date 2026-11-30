@@ -4436,6 +4436,22 @@ def go_readback(ctx):
     return report
 
 
+def go_c1(ctx):
+    """tune --c1: quality ladder (config/c1-presets.json), one fresh launch per trial; keeps the best passing
+    preset applied (profile modops-c1.json), then reads it back. Never run inside go's single launch."""
+    import modops_c1, modops_worldqa
+    from modops_stability import tune
+    report = modops_c1.run_ladder(
+        modops_c1.load_config(),
+        run=lambda: modops_worldqa.world_qa(ctx, review=False, save_check=False, visual_checks=False, c1=True),
+        apply=lambda preset: tune(ctx, preset=preset),
+        save=lambda data: write_json(ctx.profile_dir / "modops-c1.json", data),
+        readback=lambda: go_readback(ctx))
+    print(f"[c1] {report['status']} ({report['reason']}): winner "
+          f"{(report['winner'] or {}).get('name')}, fg_ab {(report['fg_ab'] or {}).get('status')}")
+    return report
+
+
 def go_refcount_report(ctx):
     """E12 after the order is final. F2: the done row "refcount" gates on this report."""
     try:
@@ -5931,7 +5947,7 @@ def run_scale_command(args):
     if command=="capacity":
         result=capacity(ctx,fix=args.fix)
     elif command=="tune":
-        result=go_readback(ctx) if getattr(args, "readback", False) else tune(ctx,fps=args.fps,vrr=args.vrr,dry_run=args.dry_run)
+        result=go_c1(ctx) if getattr(args, "c1", False) else go_readback(ctx) if getattr(args, "readback", False) else tune(ctx,fps=args.fps,vrr=args.vrr,dry_run=args.dry_run)
     elif command=="skse-scan":
         result=skse_scan(ctx,fix=args.fix)
     elif command=="loot":
@@ -5983,6 +5999,8 @@ def run_scale_command(args):
     if command=="soak" and result.get("status")!="PASS":
         return 1
     if command=="tune" and getattr(args, "readback", False) and result["status"]=="FAIL":
+        return 1
+    if command=="tune" and getattr(args, "c1", False) and result["status"]!="PASS":
         return 1
     return 0
 
@@ -10721,6 +10739,8 @@ def main(argv=None):
             sub.add_argument("--vrr", choices=("on", "off", "unknown"),
                              help="override catalogue/probed VRR state")
             sub.add_argument("--dry-run", action="store_true")
+            sub.add_argument("--c1", action="store_true",
+                             help="C1 quality ladder: fresh launch per preset, keep the best passing one, FG A/B, readback")
             sub.add_argument("--readback", action="store_true",
                              help="after the game exits: FAIL if any value tune or the MCM presets set was overwritten")
         elif command == "loot":

@@ -481,6 +481,15 @@ class GrassFingerprintTests(FakeMO2, unittest.TestCase):
         changed, _, _ = st._grass_inputs(self.ctx, cfg)
         self.assertNotEqual(before, changed)
 
+    def test_grass_ini_identity_is_values_not_formatting(self):
+        ini = self.ini / "Skyrim.ini"
+        ini.write_bytes(b"[General]\nsLanguage = ENGLISH\n;c\n\n[Grass]\nbAllowLoadGrass=0\n")
+        base = st._grass_text_sha256(ini, ini=True)
+        ini.write_bytes(b"[Grass]\r\nbAllowLoadGrass=0\r\n[General]\r\nsLanguage=ENGLISH\r\n")
+        self.assertEqual(base, st._grass_text_sha256(ini, ini=True))
+        ini.write_bytes(b"[General]\nsLanguage=ENGLISH\n[Grass]\nbAllowLoadGrass=1\n")
+        self.assertNotEqual(base, st._grass_text_sha256(ini, ini=True))
+
     def test_m1_raw_byte_hashing_and_star_rows_preserved(self):
         ini = self.ini / "Skyrim.ini"
         ini.write_bytes(b"[General]\nsName=caf\xe9\r\n")

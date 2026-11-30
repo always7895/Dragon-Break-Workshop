@@ -1,0 +1,27 @@
+{
+ "vistas": ["whiterun", "riften", "windhelm"],
+ "warmup_s": 20,
+ "fg_ratio_max": 1.25,
+ "presets": [
+  {"name": "ultra",
+   "ini": {"SkyrimPrefs.ini": {"Display": {"iShadowMapResolution": 4096, "fShadowDistance": 10000},
+                               "LOD": {"fLODFadeOutMultObjects": 15, "fLODFadeOutMultItems": 10, "fLODFadeOutMultActors": 10}}},
+   "cs": {"Screen Space GI": {"ResolutionMode": 0}, "Screen Space Shadows": {"SampleCount": 3}, "Extended Materials": {"EnableTerrain": 1},
+          "Upscaling": {"upscaleMethod": 3, "qualityMode": 0}}},
+  {"name": "high",
+   "ini": {"SkyrimPrefs.ini": {"Display": {"iShadowMapResolution": 2048, "fShadowDistance": 8000},
+                               "LOD": {"fLODFadeOutMultObjects": 12, "fLODFadeOutMultItems": 8, "fLODFadeOutMultActors": 8}}},
+   "cs": {"Screen Space GI": {"ResolutionMode": 1}, "Screen Space Shadows": {"SampleCount": 2}, "Extended Materials": {"EnableTerrain": 1},
+          "Upscaling": {"upscaleMethod": 3, "qualityMode": 1}}},
+  {"name": "medium",
+   "ini": {"SkyrimPrefs.ini": {"Display": {"iShadowMapResolution": 2048, "fShadowDistance": 6000},
+                               "LOD": {"fLODFadeOutMultObjects": 8, "fLODFadeOutMultItems": 6, "fLODFadeOutMultActors": 6}}},
+   "cs": {"Screen Space GI": {"ResolutionMode": 1}, "Screen Space Shadows": {"SampleCount": 1}, "Extended Materials": {"EnableTerrain": 0},
+          "Upscaling": {"upscaleMethod": 3, "qualityMode": 2}}},
+  {"name": "low",
+   "ini": {"SkyrimPrefs.ini": {"Display": {"iShadowMapResolution": 1024, "fShadowDistance": 4000},
+                               "LOD": {"fLODFadeOutMultObjects": 5, "fLODFadeOutMultItems": 4, "fLODFadeOutMultActors": 4}}},
+   "cs": {"Screen Space GI": {"ResolutionMode": 1}, "Screen Space Shadows": {"SampleCount": 1}, "Extended Materials": {"EnableTerrain": 0},
+          "Upscaling": {"upscaleMethod": 3, "qualityMode": 3}}}
+ ]
+}
