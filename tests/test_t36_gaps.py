@@ -516,7 +516,12 @@ class GrassFingerprintTests(FakeMO2, unittest.TestCase):
         m_before = st._grass_modlist_sha256(modlist)
         modlist.write_bytes(b"# comment\n+ModA\n*DLC: Dawnguard\n")
         self.assertEqual(m_before, st._grass_modlist_sha256(modlist))
+        # run30: MO2 rewrites its "*" DLC/CC/Unmanaged rows on exit; they are not mod inputs
         modlist.write_bytes(b"+ModA\n*DLC: Dragonborn\n")
+        self.assertEqual(m_before, st._grass_modlist_sha256(modlist))
+        modlist.write_bytes(b"+ModA\n")
+        self.assertEqual(m_before, st._grass_modlist_sha256(modlist))
+        modlist.write_bytes(b"-ModA\n*DLC: Dawnguard\n")
         self.assertNotEqual(m_before, st._grass_modlist_sha256(modlist))
 
     def test_grass_precache_succeeds_when_mo2_normalizes_profile_files(self):
@@ -555,6 +560,27 @@ class GrassFingerprintTests(FakeMO2, unittest.TestCase):
             result = st.grass_precache(self.ctx, execute=True, timeout_seconds=60)
         self.assertEqual("PASS", result["status"], result)
         self.assertEqual(1, result["cgid_count"])
+
+    def test_run30_changed_inputs_are_named_even_outside_file_maps(self):
+        (self.mo2 / "mods" / "NGIO" / "SKSE" / "Plugins").mkdir(parents=True)
+        (self.mo2 / "mods" / "NGIO" / "SKSE" / "Plugins" / "GrassControl.ini").write_text(
+            "[GrassConfig]\nUse-grass-cache = true\n", encoding="utf-8")
+
+        def fake_tool(ctx, config, dest):
+            dest.mkdir(parents=True, exist_ok=True)
+            return dest / "FasterNGIO.exe"
+
+        def fake_run(ctx, exe, args, timeout_seconds, run):
+            (self.profile / "modlist.txt").write_text("-ModA\n", encoding="utf-8")  # real change
+            return "all 0 worldspace(s): wrote 0 file(s), skipped 0, empty 0, failed 0, ok\n"
+
+        with mock.patch.object(st, "_grass_idle"), \
+                mock.patch.object(st, "_grass_tool", side_effect=fake_tool), \
+                mock.patch.object(st, "_grass_run", side_effect=fake_run), \
+                mock.patch.object(st, "_grass_completion", return_value={"files": {}}), \
+                mock.patch.object(st, "await_helpers_exit"):
+            with self.assertRaisesRegex(ValueError, r"changed: .*modlist_sha256"):
+                st.grass_precache(self.ctx, execute=True, timeout_seconds=60)
 
 
 class HimboDetectionTests(FakeMO2, unittest.TestCase):

@@ -4164,6 +4164,9 @@ def run_lod_chain(ctx, entries):
         modops_worldqa.restore_stale_overrides(ctx.profile_dir)
     except OSError as exc:
         print(f"[lod] WARNING: stale profile override not restored: {exc}")
+    # Standalone `lod` skips go's hide: a stale DynDOLOD.esp/Occlusion.esp copy in another mod
+    # would make DynDOLOD stop with "DynDOLOD.esp already exists".
+    hide_stale_generator_copies(ctx)
     try:
         from modops_stability import hardware_report
         ram = hardware_report(ctx).get("free_ram_gb")

@@ -285,7 +285,10 @@ def lod_output_dependents(ctx):
         folder = ctx.mo2 / "mods" / mod
         for stale in (folder.glob("*.mohidden") if folder.is_dir() else ()):
             orig = stale.with_name(stale.name[:-len(".mohidden")])
+            # A generator output name hidden here is a stale copy hidden by hide_stale_generator_copies,
+            # not a dependent hidden by LodOutputsHidden: restoring it re-creates "DynDOLOD.esp already exists".
             if (orig.suffix.casefold() in PLUGIN_SUFFIXES and not orig.exists()
+                    and orig.name.casefold() not in LOD_OUTPUT_PLUGIN_NAMES
                     and any(str(m).casefold() in LOD_OUTPUT_PLUGIN_NAMES
                             for m in _plugin_masters({"path": stale}))):
                 os.replace(stale, orig)

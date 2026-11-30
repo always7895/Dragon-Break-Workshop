@@ -44,6 +44,8 @@ class RealInstallOneIsolation(FakeMO2, unittest.TestCase):
 
     def test_real_install_one_reads_only_and_writes_only_the_sandbox(self):
         (self.folder / REL).write_bytes(b"BFCO generated")  # newer than the receipt
+        newer = (self.folder / ".modops-install.json").stat().st_mtime_ns + 10**9  # same-tick write raced the receipt
+        os.utime(self.folder / REL, ns=(newer, newer))
         output = self.mo2 / "mods" / "Pandora Output"
         listing(output, [REL])
         before = (fingerprint(self.mo2), fingerprint(self.cache))
@@ -63,6 +65,7 @@ class RealInstallOneIsolation(FakeMO2, unittest.TestCase):
     def test_file_older_than_receipt_is_unknown_not_leaked(self):
         receipt = (self.folder / ".modops-install.json").stat().st_mtime_ns
         (self.folder / REL).write_bytes(b"BFCO generated")  # newer: a real leak candidate
+        os.utime(self.folder / REL, ns=(receipt + 10**9, receipt + 10**9))
         (self.folder / OLD).write_bytes(b"different variant")
         os.utime(self.folder / OLD, ns=(receipt - 10**9, receipt - 10**9))
         output = self.mo2 / "mods" / "Pandora Output"

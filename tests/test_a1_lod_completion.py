@@ -172,9 +172,11 @@ class TriggerTests(unittest.TestCase):
                     mock.patch("modops_autogen.lod_chain_state", return_value={"complete": False, "present": []}), \
                     mock.patch("modops_autogen.disable_partial_lod_chain", return_value=[]), \
                     mock.patch("modops_worldqa.restore_stale_overrides"), \
+                    mock.patch.object(modops, "hide_stale_generator_copies") as hide, \
                     mock.patch("modops_stability.hardware_report", return_value={}), \
                     contextlib.redirect_stdout(out):
                 modops.run_lod_chain(ctx, [])
+            hide.assert_called_once_with(ctx)  # run30: stale DynDOLOD.esp copies hidden before the chain
         self.assertIn("[lod] xlodgen: PRESERVED_PREBUILT (XEDIT_NO_TERRAIN_LOD)", out.getvalue())
 
 

@@ -95,6 +95,20 @@ class HideTests(unittest.TestCase):
         self.assertEqual([a], ag.lod_output_dependents(ctx))
         self.assertTrue(a.is_file())
 
+    def test_hidden_stale_generator_copy_is_not_restored_as_a_killed_run_leftover(self):
+        import struct
+        mo2 = self.profile / "mo2"
+        folder = mo2 / "mods" / "Overlay"
+        folder.mkdir(parents=True)
+        (self.profile / "modlist.txt").write_bytes(b"+Overlay\n")
+        sub = b"MAST" + struct.pack("<H", 13) + b"DynDOLOD.esm\0"
+        stale = folder / "DynDOLOD.esp.mohidden"
+        stale.write_bytes(b"TES4" + struct.pack("<IIII", len(sub), 0, 0, 0) + struct.pack("<I", 0) + sub)
+        ctx = type("C", (), {"mo2": mo2, "profile_dir": self.profile})()
+        self.assertEqual([], ag.lod_output_dependents(ctx))
+        self.assertTrue(stale.is_file())
+        self.assertFalse((folder / "DynDOLOD.esp").exists())
+
     def test_error_pane_reaches_the_driver_and_fails_the_start_step(self):
         tool = DialogTests().tool()
         tool["error_pane"] = "Exit DynDOLOD"

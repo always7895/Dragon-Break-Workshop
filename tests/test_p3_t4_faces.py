@@ -1,5 +1,6 @@
 """P3 T4: EasyNPC face check (engine model, race defaults, regression gate) and facegen QA row."""
 from pathlib import Path
+import os
 import struct
 import sys
 import tempfile
@@ -340,7 +341,9 @@ class FaceForwardTests(Base):
         fill = self.mods / "Fill" / "Fill.esp"
         data = bytearray(fill.read_bytes())
         data[-1] ^= 0x01  # same size, different content
+        before = fill.stat().st_mtime_ns
         fill.write_bytes(bytes(data))
+        os.utime(fill, ns=(before + 10**9, before + 10**9))  # same-size write inside one tick keeps mtime
         self.assertNotEqual("CURRENT", ff.run(self.load_order(), self.base, self.state)["status"])
 
     def test_localized_winner_is_skipped_and_reported(self):

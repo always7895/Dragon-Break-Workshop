@@ -2917,7 +2917,11 @@ def _grass_text_sha256(path: Path, *, strip_comments: bool = False, ini: bool = 
 
 
 def _grass_modlist_sha256(path: Path):
-    """Hash normalized +/-/* modlist raw-byte rows excluding Grass Cache and MO2 comment lines."""
+    """Hash normalized +/- modlist raw-byte rows excluding Grass Cache and MO2 comment lines.
+
+    "*" rows (DLC, Creation Club, Unmanaged) are MO2's view of the game Data folder, which `run`
+    rewrites on exit; the Data folder itself and Skyrim.ccc are inputs, so the rows are not.
+    """
     if not path.is_file():
         return None
     raw = path.read_bytes()
@@ -2931,7 +2935,7 @@ def _grass_modlist_sha256(path: Path):
             continue
         if stripped[:1] in (b"+", b"-") and stripped[1:].strip().lower() == b"grass cache":
             continue
-        if stripped[:1] in (b"+", b"-", b"*"):
+        if stripped[:1] in (b"+", b"-"):
             rows.append(stripped)
     return hashlib.sha256(b"\n".join(rows) + (b"\n" if rows else b"")).hexdigest()
 
@@ -3531,9 +3535,12 @@ def grass_precache(ctx, *, execute=False, timeout_seconds=3600):
             complete = _grass_completion(out, log, config)
             after, after_inputs, _ = _grass_inputs(ctx, config)
             if after != fingerprint:
-                moved = sorted(k for part in ("files", "profile_files") for k in
-                               set(inputs[part]) | set(after_inputs[part])
-                               if inputs[part].get(k) != after_inputs[part].get(k))
+                moved = sorted(
+                    [k for part in ("files", "profile_files") for k in
+                     set(inputs[part]) | set(after_inputs[part])
+                     if inputs[part].get(k) != after_inputs[part].get(k)]
+                    + [k for k in set(inputs) | set(after_inputs) if k not in ("files", "profile_files")
+                       and inputs.get(k) != after_inputs.get(k)])
                 raise ValueError("grass inputs changed during generation; old cache retained"
                                  + (f" (changed: {', '.join(moved[:5])})" if moved else ""))
             _grass_idle(ctx)

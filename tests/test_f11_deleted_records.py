@@ -63,7 +63,13 @@ class DeletedRecordsBase(unittest.TestCase):
                                       refs=record(b"REFR", 0x000900) + record(b"REFR", 0x000901)))
 
     def write(self, name, data):
-        (self.mod / name).write_bytes(data)
+        path = self.mod / name
+        old = path.stat().st_mtime_ns if path.exists() else 0
+        path.write_bytes(data)
+        # A same-size rewrite inside one timestamp tick would hit the stat cache; real edits move mtime.
+        st = path.stat()
+        if st.st_mtime_ns <= old:
+            os.utime(path, ns=(st.st_atime_ns, old + 1_000_000))
 
     def order(self, *names):
         (self.profile / "plugins.txt").write_text("".join("*" + n + "\n" for n in names), encoding="utf-8")
