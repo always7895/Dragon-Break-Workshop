@@ -289,9 +289,10 @@ class CombatGroupTests(unittest.TestCase):
         self.assertLessEqual(max(world.swing_distances), cq.DUMMY_MELEE_REACH)   # no swing at air
         self.assertEqual(1, [r for r in result["groups"] if r["name"] == "kill"].__len__())
 
-    def test_kill_gives_three_real_swings_and_records_them(self):
-        row = rows(run(kill=True)[0])["kill"]      # nothing ever kills it: three swings, then FAIL with evidence
-        self.assertEqual(("FAIL", "DUMMY_NOT_DEAD", 3), (row["status"], row["reason"], row["swings"]))
+    def test_kill_gives_five_real_swings_alternating_with_power_attacks(self):
+        result, world, _ = run(kill=True)      # nothing ever kills it: the whole budget, then FAIL with evidence
+        row = rows(result)["kill"]
+        self.assertEqual(("FAIL", "DUMMY_NOT_DEAD", cq.KILL_SWINGS), (row["status"], row["reason"], row["swings"]))
         self.assertEqual([2], row["attack_states"])
 
     def test_kill_one_health_is_resent_three_times_then_unverified_and_the_run_is_not_a_pass(self):

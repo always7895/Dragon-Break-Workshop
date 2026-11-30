@@ -14,7 +14,7 @@ import threading
 import time
 from pathlib import Path
 
-COMBAT_BUDGET_S = 120            # run 16 used 90 s; R16 retries add ~8 s. Still a hard cap, never an open wait
+COMBAT_BUDGET_S = 180            # run 27 used 116 s of 120 with 3 kill swings; 5 swings add ~30 s. Still a hard cap
 FOCUS_WAIT_S = 20
 FACE_LOADED_WAIT_S = 10.0        # an NPC brought to the spot needs a few frames to load
 FACE_SETTLE_S = 2.0              # a just-loaded NPC fades in and its AI may turn away (L1 run 13: Sigrid, seen from behind, semi-transparent)
@@ -35,6 +35,7 @@ COMBAT_KEYS = {
 WEAPON_TWO_HANDED = (5, 6)       # WEAPON_TYPE kTwoHandSword, kTwoHandAxe
 DUMMY_REACH = (60.0, 320.0)      # spawn distance window of the held dummy, units
 DUMMY_MELEE_REACH = 150.0        # a swing needs the dummy this close (native places it at 140)
+KILL_SWINGS = 5                  # real swings the kill row may spend (a swing at 140 units can miss)
 DUMMY_ONE_HEALTH_MAX = 1.5       # a dummy above this is not at one health
 
 FACE_SUBJECTS = (("dummy", "face_dummy"), ("alvor", "face_alvor"), ("sigrid", "face_sigrid"))
@@ -453,9 +454,9 @@ def run_combat(sender, native, capture, *, health_check, window_state,
         ask("combat_heal")
         ref, reply, swings, samples = None, None, 0, []
         # L1 run 12: four of the five tries ended at the reach check (the dummy read beyond 150 after hp1) and
-        # sent no swing, so one real swing decided the row. Only swings count toward the 3; skips are cheap.
-        for _ in range(8):
-            if swings == 3:
+        # sent no swing, so one real swing decided the row. Only swings count toward the budget; skips are cheap.
+        for _ in range(KILL_SWINGS * 3):
+            if swings == KILL_SWINGS:
                 break
             if swings:
                 # L1 r16: the killing blow registered after the 2 s window; a dead dummy is the answer,
@@ -489,7 +490,9 @@ def run_combat(sender, native, capture, *, health_check, window_state,
                 return verdict(False, "", "DUMMY_ACTOR_CHANGED", dummy_ref=ref, dummy_ref_now=low.get("dummy_ref"))
             if not (_num(low.get("dummy_distance")) and low["dummy_distance"] <= DUMMY_MELEE_REACH):
                 continue    # drifted since the hold: place it again, no swing at air
-            samples = swing()
+            # L1 r27: three light swings at the 140-unit placement all missed (health stayed 1). A light swing
+            # reaches less than a power attack (lunge), so every second swing is a power attack; more tries.
+            samples = swing() if swings % 2 == 0 else swing(1400, 500)
             swings += 1
             reply, dead = until(lambda s: s.get("dummy_dead") is True, 3.5)
             if not dead:
