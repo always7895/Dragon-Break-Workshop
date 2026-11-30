@@ -39,6 +39,8 @@ class World:
                       dodge_notify=-1, last_graph_event="", shout_recovery=0.0, right_weapon_type=1,
                       right_is_sword=True, right_empty=False, face_loaded=False, face_distance=0.0,
                       face_camera=False, perf_frames=0)
+        if "rehold_cancels" in self.fail:
+            self.fail.add("dies_on_release")
         self.last_input = None
         self.swing_distances = []   # the dummy distance at every attack button press
         self.dead_at = None   # late_dead: the killing blow registers after the swing window
@@ -51,6 +53,12 @@ class World:
         s = self.s
         self.calls.append(command)
         self.clock.t += 0.05
+        if getattr(self, "armed", False):
+            if command == "combat_spawn":
+                self.armed = False          # re-placed and re-frozen before the death was processed
+            elif command == "state":
+                s.update(dummy_dead=True, dummy_ragdoll=True)
+                self.armed = False
         if self.dead_at is not None and self.clock.t >= self.dead_at:
             s["dummy_dead"] = True
             if "killmove" in self.fail:
@@ -76,7 +84,10 @@ class World:
             ok = s["shout_equipped"]
         elif command == "combat_engage":
             if getattr(self, "pending_death", False):
-                s.update(dummy_dead=True, dummy_ragdoll=True)   # the released AI plays the kill reaction
+                if "rehold_cancels" in self.fail:
+                    self.armed = True       # dies on the next plain state read, not on a re-place
+                else:
+                    s.update(dummy_dead=True, dummy_ragdoll=True)   # the released AI plays the kill reaction
             s["dummy_ai_held"] = False
             self.aimed = False
         elif command == "combat_heal":
@@ -373,6 +384,12 @@ class CombatGroupTests(unittest.TestCase):
         row = rows(result)["kill"]
         self.assertEqual("PASS", row["status"], row)
         self.assertTrue(row["dummy_dead"])
+
+    def test_dummy_is_released_and_watched_not_re_placed_after_the_kill_move(self):
+        result, world, _ = run(rehold_cancels=True)
+        row = rows(result)["kill"]
+        self.assertEqual("PASS", row["status"], row)
+        self.assertEqual(1, row["swings"])
 
     def test_tdm_signal_unreadable_is_unverified(self):
         result, _, _ = run(lock_unknown=True)

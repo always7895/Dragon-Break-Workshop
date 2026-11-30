@@ -183,6 +183,17 @@
    "pattern": "Unable to call RegisterForSingleUpdate - no native object bound to the script object",
    "script": "MAG_ResistanceTracker_Script",
    "reason": "Adamant 6.0.4 (Adamant.esp references MAG_ResistanceTracker_Script and Adamant.bsa ships its pex): L1 run 8 logged one block at 09:59:04, the save-check reload, from OnEffectStart of an active magic effect whose native object was already gone while the save was loading ([None] owner, no quest). Only that effect instance's resistance poll is not registered; the run 5-7 Papyrus logs do not contain it (the run 7 reload crashed before this point). Scoped to this script and message; any other RegisterForSingleUpdate failure still FAILs"
+  },
+  {
+   "pattern": "Cannot clear a non-optional alias",
+   "script": "REL_SeekerScript",
+   "quest": "REL_SearchQuest",
+   "reason": "Seeking Out Sneaks 1.0.0 (REL_SeekerScript.psc, source shipped in the mod): L1 run 20 logged one block at 09:31:16, the QA kill row killing the QA bandit dummy while it was the REL_Seeker1 alias. OnDeath calls Self.Clear() on a non-optional alias (the native call aborts with this error), then SeekerQuest.Stop() and Start() still run and reset every alias, which is what the script wants. Only the failed Clear() is lost; scoped to this script, this quest and this message"
+  },
+  {
+   "pattern": "does not have any 3d and so cannot be moved to",
+   "script": "critterMoth",
+   "reason": "Critter Master - Script Call Reduction 7.1 (its critterMoth.pex and Critter.psc, source shipped): L1 run 20 logged one block at 09:31:00 from OnLoad -> GoToNewPlant -> PlaceDummyMarker -> MoveToNode on a flight marker whose 3D was not loaded yet (a race after the script's own CheckFor3D guard). Only that moth's flight step fails and the script then deletes the critter or retries; ambient wildlife, unrelated to the QA actions (no QA dummy or horse is involved); scoped to this script and message"
   }
  ],
  "pandora_warn_allowlist": [

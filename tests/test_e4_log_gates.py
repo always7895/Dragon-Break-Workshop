@@ -71,6 +71,24 @@ class Papyrus(unittest.TestCase):
         row = gates.gate_papyrus(fixture("papyrus_live_trim.log"), scoped)
         self.assertEqual(1, row["unlisted_stack_blocks"])  # the framesless CFTO block stays FAIL
 
+    def test_run20_seeker_and_moth_blocks_are_cleared_only_in_their_scope(self):
+        log = "\n".join([
+            "[11/30/2026 - 09:31:00AM] error:  (FF000E72): does not have any 3d and so cannot be moved to.",
+            "stack:",
+            '\t[ (FF000EB0)].ObjectReference.MoveToNode() - "<native>" Line ?',
+            '\t[ (FF000B0E)].critterMoth.PlaceDummyMarker() - "Critter.psc" Line ?',
+            "[11/30/2026 - 09:31:16AM] error: alias REL_Seeker1 on quest REL_SearchQuest (FE19ED62): "
+            "Cannot clear a non-optional alias.",
+            "stack:",
+            '\t[alias REL_Seeker1 on quest REL_SearchQuest (FE19ED62)].REL_SeekerScript.Clear() - "<native>" Line ?',
+            '\t[alias REL_Seeker1 on quest REL_SearchQuest (FE19ED62)].REL_SeekerScript.OnDeath() - '
+            '"REL_SeekerScript.psc" Line ?', ""])
+        self.assertEqual("PASS", gates.gate_papyrus(log, ALLOW)["status"])
+        other_quest = log.replace("REL_SearchQuest", "OtherQuest")
+        self.assertEqual(1, gates.gate_papyrus(other_quest, ALLOW)["unlisted_stack_blocks"])
+        other_msg = log.replace("Cannot clear a non-optional alias", "Cannot call Stop() on a None object")
+        self.assertEqual(1, gates.gate_papyrus(other_msg, ALLOW)["unlisted_stack_blocks"])
+
     def test_window_with_no_entries_is_unverified(self):
         row = gates.gate_papyrus(fixture("papyrus_live_trim.log"), ALLOW, since=dt.datetime(2026, 11, 26))
         self.assertEqual("UNVERIFIED", row["status"])

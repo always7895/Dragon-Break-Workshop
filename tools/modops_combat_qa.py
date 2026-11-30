@@ -499,6 +499,12 @@ def run_combat(sender, native, capture, *, health_check, window_state,
                 reply, dead = until(lambda s: s.get("dummy_dead") is True
                                     or (s.get("attack_state") == 0 and s.get("third_person") is True), 8.0)
                 dead = reply.get("dummy_dead") is True
+            if not dead:
+                # L1 r20: the kill-move drove the dummy's health to -49 but a held (AI-off) actor never has its
+                # death processed, and the next hold's combat_spawn re-placed and re-froze it within 0.3 s of the
+                # release. Release the AI and watch it with plain state reads (no re-place) for the native death.
+                ask("combat_engage", must_ok=False)
+                reply, dead = until(lambda s: s.get("dummy_dead") is True, 4.0)
             if dead:
                 break
         same = reply is not None and reply.get("dummy_ref") == ref
