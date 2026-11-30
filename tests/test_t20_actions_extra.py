@@ -8,7 +8,8 @@ import modops_actions_extra as extra
 
 
 class FakeNative:
-    def __init__(self, *, bow=True, target=True, shout=True):
+    def __init__(self, *, bow=True, target=True, shout=True, combat=False):
+        self.combat=combat
         self.bow=bow
         self.target=target
         self.shout=shout
@@ -23,6 +24,10 @@ class FakeNative:
             "container_menu_open":False,"menu_blocked":False}
     def request(self,command,**kwargs):
         self.commands.append(command)
+        if command=="combat_quiet":
+            self.combat=False
+        elif self.combat and command in ("bow","healing","shout","equip"):
+            return dict(self.state,ok=False,in_combat=True)   # L1 r28: refused while in combat
         if command=="bow":
             if self.bow:self.state.update(bow_right=True,arrow_current=True)
         if command=="healing":
@@ -117,6 +122,15 @@ class ExtraActionOffline(unittest.TestCase):
         group=next(g for g in result["groups"] if g["name"]=="activate_door_or_container")
         self.assertEqual("UNVERIFIED",group["status"])
         self.assertEqual("UNVERIFIED",result["status"])
+
+    def test_commands_refused_in_combat_are_quieted_and_retried(self):
+        native=FakeNative(combat=True)
+        sender=FakeSender(native)
+        result=extra.run_extra(sender,native,lambda label:{"path":label},health_check=lambda:False,
+            window_state=lambda:{"hung":False},sleep=lambda seconds:None)
+        self.assertEqual("PASS",result["status"],result)
+        self.assertIn("combat_quiet",native.commands)
+        self.assertLess(native.commands.index("combat_quiet"),native.commands.index("bow",native.commands.index("bow")+1))
 
     def test_missing_supported_native_bow_is_not_waived(self):
         result,native,sender,images=self.run_sample(bow=False)

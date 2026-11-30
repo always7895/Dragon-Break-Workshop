@@ -43,6 +43,11 @@ def run_extra(sender, native, capture, *, health_check, window_state,
     def state(command="state"):
         checked()
         reply = native.request(command, guard=sender.guard)
+        if command != "state" and isinstance(reply, dict) and reply.get("ok") is not True and reply.get("in_combat") is True:
+            # L1 r28: equipment commands are refused in combat and a far bandit re-engages the player
+            # right after any earlier quiet: quiet immediately before the retry (as flames does).
+            native.request("combat_quiet", guard=sender.guard)
+            reply = native.request(command, guard=sender.guard)
         if not isinstance(reply, dict) or reply.get("ok") is not True or reply.get("ready") is not True:
             raise RuntimeError("NATIVE_STATE_UNVERIFIED")
         return reply

@@ -45,6 +45,8 @@ class World:
         self.swing_distances = []   # the dummy distance at every attack button press
         self.dead_at = None   # late_dead: the killing blow registers after the swing window
         self.aimed = False   # an unheld (engaged) dummy circles: only a swing at a re-placed, held dummy can hit
+        if "combat" in self.fail or "combat_sticky" in self.fail:
+            self.s["in_combat"] = True
         if "lock_unknown" in self.fail:
             self.s["tdm_lock_known"] = False
 
@@ -79,9 +81,16 @@ class World:
                 s.update(dummy_present=True, dummy_loaded=True, dummy_ai_held=True, dummy_dead=False,
                          dummy_distance=140.0, dummy_ref=0 if "noref" in self.fail else (s["dummy_ref"] or 0x0010AB12))
                 self.aimed = True   # placed in reach in front of the player and frozen
+        elif command == "combat_quiet":
+            self.quiets = getattr(self, "quiets", 0) + 1
+            if "combat_sticky" not in self.fail or self.quiets > 1:
+                s["in_combat"] = False
         elif command == "shout":
-            s["shout_equipped"] = "shout_arm" not in self.fail
-            ok = s["shout_equipped"]
+            if s.get("in_combat"):
+                ok = False      # L1 r28: the native shout is refused while the player is in combat
+            else:
+                s["shout_equipped"] = "shout_arm" not in self.fail
+                ok = s["shout_equipped"]
         elif command == "combat_engage":
             if getattr(self, "pending_death", False):
                 if "rehold_cancels" in self.fail:
@@ -91,7 +100,10 @@ class World:
             s["dummy_ai_held"] = False
             self.aimed = False
         elif command == "combat_heal":
-            s.update(dummy_health=100.0, dummy_stagger_latched=False, dummy_staggered=False)
+            if s["dummy_dead"] and "lingering_kill" in self.fail:
+                ok = False      # L1 r28: heal refuses a dead dummy
+            else:
+                s.update(dummy_health=100.0, dummy_stagger_latched=False, dummy_staggered=False)
         elif command == "combat_hp1":
             if "newref" in self.fail:
                 s["dummy_ref"] += 1     # another actor answers the hp1 (reference form id changed)
@@ -179,6 +191,8 @@ class World:
                     s["dummy_staggered"] = True
                 else:                               # L1 run 8: the health drop is the landed evidence
                     s["dummy_health"] -= 12.0
+                    if "lingering_kill" in self.fail:
+                        s.update(dummy_health=-5.0, dummy_dead=True)   # L1 r28: the swing in flight kills it
         elif "light" not in self.fail and aimed:
             s["dummy_health"] = max(0.0, s["dummy_health"] - 8.0)
             if s["dummy_health"] <= 1.0 + (0.0 if "kill" not in self.fail else -1) and s["dummy_health"] < 1.5 \
@@ -334,6 +348,21 @@ class CombatGroupTests(unittest.TestCase):
         self.assertTrue(row["report_only"])
         self.assertEqual("PASS", rows(result)["shout_arm"]["status"])   # taught + equipped stays proven
         self.assertEqual("PASS", result["status"])                      # report-only: the group is not failed
+
+    def test_shout_arm_quiets_a_lingering_combat_first_and_again_if_it_returns(self):
+        for flag in ("combat", "combat_sticky"):
+            with self.subTest(flag):
+                result, world, _ = run(**{flag: True})
+                self.assertEqual("PASS", rows(result)["shout_arm"]["status"], rows(result)["shout_arm"])
+                self.assertEqual("PASS", rows(result)["shout_cast"]["status"])
+                self.assertEqual("PASS", result["status"], [(x["name"], x["reason"]) for x in result["groups"]])
+                self.assertLess(world.calls.index("combat_quiet"), world.calls.index("shout"))
+
+    def test_dead_dummy_after_the_power_row_is_replaced_not_a_cascade(self):
+        result, world, _ = run(lingering_kill=True)
+        self.assertEqual("PASS", result["status"], [(x["name"], x["reason"]) for x in result["groups"]])
+        self.assertEqual("PASS", rows(result)["tdm_lock_on"]["status"])
+        self.assertGreaterEqual(world.calls.count("combat_remove"), 2)   # the replacement plus the dummy_removed row
 
     def test_dodge_movement_alone_is_not_a_dodge(self):
         result, world, _ = run(dodge_noanim=True)

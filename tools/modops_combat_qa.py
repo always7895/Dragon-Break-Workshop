@@ -206,6 +206,17 @@ def run_combat(sender, native, capture, *, health_check, window_state,
                 break    # never held: polling again cannot help
         raise RuntimeError("DUMMY_HOLD_UNVERIFIED")
 
+    def heal():
+        """Restore the dummy. A refused heal means it is dead (L1 r28: a lingering swing killed the 3-health
+        dummy after the power row and every later heal was refused): remove it and place a fresh held one."""
+        if ask("combat_heal", must_ok=False).get("ok") is True:
+            return
+        ask("combat_remove")
+        _reply, placed = until(spawn_ready, FACE_LOADED_WAIT_S, command="combat_spawn", interval=0.3, must_ok=False)
+        if not placed:
+            raise RuntimeError("DUMMY_RESPAWN_UNVERIFIED")
+        ask("combat_heal")
+
     def frame(label):
         checked()
         shot = capture("combat-" + label)
@@ -257,7 +268,14 @@ def run_combat(sender, native, capture, *, health_check, window_state,
 
     def shout_arm():
         # The native shout command refuses while the player is in combat, so it runs before the dummy engages.
-        reply, ok = until(lambda s: s.get("shout_equipped") is True, 4.0, command="shout", must_ok=False)
+        # L1 r28: a bandit 3400 units away kept the player in combat; quiet it right before the request
+        # (as flames does), and again if it re-engaged during the poll.
+        for _ in range(3):
+            if state().get("in_combat") is True:
+                ask("combat_quiet", must_ok=False)
+            reply, ok = until(lambda s: s.get("shout_equipped") is True, 4.0, command="shout", must_ok=False)
+            if ok or reply.get("in_combat") is not True:
+                break
         return verdict(ok, "SHOUT_UNLOCKED_AND_EQUIPPED", "SHOUT_NOT_EQUIPPED")
 
     def face_framed(s):
@@ -298,7 +316,7 @@ def run_combat(sender, native, capture, *, health_check, window_state,
         ask("combat_engage")
         equip("combat_weapon_1h", lambda s: s.get("right_is_sword") is True)
         ensure_drawn()
-        ask("combat_heal")
+        heal()
         before = state()
         health0 = before.get("dummy_health")
         if not _num(health0) or health0 <= 1.0:
@@ -314,7 +332,7 @@ def run_combat(sender, native, capture, *, health_check, window_state,
 
     def power_attack():
         need_dummy()
-        ask("combat_heal")
+        heal()
         before = state()
         health0, events0 = before.get("dummy_health"), before.get("dummy_stagger_events") or 0
         if not _num(health0) or health0 <= 1.0:
@@ -336,6 +354,8 @@ def run_combat(sender, native, capture, *, health_check, window_state,
 
     def tdm_lock_on():
         need_dummy()
+        settle_for_input()       # the power row's swing may still be landing on the 3-health dummy
+        heal()
         ask("combat_engage")     # the lock-on was proven on an engaged dummy; the contact rows left it held
         locked, released = False, None
         for attempt in range(2):
@@ -393,7 +413,7 @@ def run_combat(sender, native, capture, *, health_check, window_state,
         need_dummy()
         if state().get("shout_equipped") is not True:
             raise RuntimeError("NATIVE_SHOUT_NOT_EQUIPPED")
-        ask("combat_heal")
+        heal()
         before = state()
         events0 = before.get("dummy_stagger_events") or 0
         cooldown0 = before.get("shout_recovery")
@@ -423,7 +443,7 @@ def run_combat(sender, native, capture, *, health_check, window_state,
 
     def weapon_row(command, predicate, reason_ok, reason_bad):
         need_dummy()
-        ask("combat_heal")
+        heal()
         reply = equip(command, predicate)
         ensure_drawn()
         settle_for_input()
@@ -451,7 +471,7 @@ def run_combat(sender, native, capture, *, health_check, window_state,
         need_dummy()
         equip("combat_weapon_1h", lambda s: s.get("right_is_sword") is True)
         ensure_drawn()
-        ask("combat_heal")
+        heal()
         ref, reply, swings, samples = None, None, 0, []
         # L1 run 12: four of the five tries ended at the reach check (the dummy read beyond 150 after hp1) and
         # sent no swing, so one real swing decided the row. Only swings count toward the budget; skips are cheap.
