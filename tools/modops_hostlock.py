@@ -29,6 +29,8 @@ LOCK_ENV = "MODOPS_HOST_LOCK"
 LLM_NAMES = frozenset({"abyss", "llama-server", "delta-inference"})  # image stems, casefolded
 RAM_MIN_BYTES = 64 * 1024 ** 3
 VRAM_MIN_MIB = 24 * 1024
+COMFY_BUSY_WAIT_S = 6 * 3600  # production job holds the GPU lease; force kill is not allowed
+COMFY_BUSY_RETRY_S = 300
 
 
 class HostLockError(RuntimeError):
@@ -161,8 +163,14 @@ def guard_game_launch() -> None:
     comfy = None
     if vram < VRAM_MIN_MIB:
         comfy = stop_comfy()
+        for _ in range(COMFY_BUSY_WAIT_S // COMFY_BUSY_RETRY_S):
+            if not (comfy or "").startswith("comfy stop exit"):
+                break
+            print(f"[hostlock] ComfyUI busy (production); retry in {COMFY_BUSY_RETRY_S} s", flush=True)
+            time.sleep(COMFY_BUSY_RETRY_S)
+            comfy = stop_comfy()
         deadline = time.monotonic() + 30
-        while comfy and vram < VRAM_MIN_MIB and time.monotonic() < deadline:
+        while comfy and not comfy.startswith("comfy stop exit") and vram < VRAM_MIN_MIB and time.monotonic() < deadline:
             time.sleep(2)
             vram = free_vram_mib()
     if ram < RAM_MIN_BYTES or vram < VRAM_MIN_MIB:

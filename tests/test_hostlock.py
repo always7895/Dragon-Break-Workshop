@@ -98,6 +98,19 @@ class HostLockTests(unittest.TestCase):
             with self.assertRaisesRegex(hl.HostLockError, "free VRAM 5.7 GB.*stopped comfy"):
                 hl.guard_game_launch()
 
+    def test_comfy_busy_is_retried_until_stopped_or_bound(self):
+        free = [5800, 24 * 1024]
+        common = (mock.patch.object(hl, "stop_llm_servers", return_value=[]),
+                  mock.patch.object(hl, "free_ram_bytes", return_value=70 * 1024 ** 3))
+        with common[0], common[1], mock.patch.object(hl, "free_vram_mib", side_effect=free),                 mock.patch.object(hl.time, "sleep") as sleep,                 mock.patch.object(hl, "stop_comfy", side_effect=["comfy stop exit 1", "comfy stop exit 1", "stopped comfy"]) as stop:
+            hl.guard_game_launch()
+        self.assertEqual(stop.call_count, 3)
+        self.assertEqual([c.args[0] for c in sleep.call_args_list[:2]], [hl.COMFY_BUSY_RETRY_S] * 2)
+        with common[0], common[1], mock.patch.object(hl, "free_vram_mib", return_value=900),                 mock.patch.object(hl.time, "sleep"),                 mock.patch.object(hl, "stop_comfy", return_value="comfy stop exit 1") as stop:
+            with self.assertRaisesRegex(hl.HostLockError, "comfy stop exit 1"):
+                hl.guard_game_launch()
+        self.assertEqual(stop.call_count, hl.COMFY_BUSY_WAIT_S // hl.COMFY_BUSY_RETRY_S + 1)
+
     def test_no_comfy_call_without_studio_settings(self):
         partial = self.dir / "partial.json"
         partial.write_text(json.dumps({"studio_root": "D:/studio"}))  # no studio_python
