@@ -69,6 +69,7 @@ class World:
             s.update(attack_state=1, third_person=False)   # the kill-move camera and animation
         ok = True
         if command == "spot":
+            ok = "spot_refused" not in self.fail
             s.update(pos_x=wq.QA_SPOT["x"], pos_y=wq.QA_SPOT["y"], pos_z=wq.QA_SPOT["z"], yaw=wq.QA_SPOT["yaw"])
             if "spot" in self.fail or ("spot_once" in self.fail and self.calls.count("spot") == 2):
                 s["pos_x"] += 900   # spot_once: only the first return after an aimed row misses (L1 run 7)
@@ -351,6 +352,13 @@ class CombatGroupTests(unittest.TestCase):
         self.assertEqual("PASS", result["status"], [(x["name"], x["reason"]) for x in result["groups"]])
         self.assertEqual(1, len(result["spot_misses"]))
         self.assertEqual(wq.QA_SPOT["x"] + 900, result["spot_misses"][0]["pos_x"])
+
+    def test_refused_spot_is_unverified_with_the_state_recorded(self):
+        result, _, _ = run(spot_refused=True)
+        row = rows(result)["spot"]
+        self.assertEqual(("FAIL", "QA_SPOT_REFUSED"), (row["status"], row["reason"]))
+        self.assertTrue(result["spot_misses"][0]["refused"])
+        self.assertIn("in_combat", result["spot_misses"][0])
 
     def test_shout_row_passes_only_on_real_cast_evidence(self):
         result, _, _ = run()

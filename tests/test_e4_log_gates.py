@@ -98,6 +98,17 @@ class Papyrus(unittest.TestCase):
         self.assertEqual("PASS", gates.gate_papyrus(log, ALLOW)["status"])
         self.assertEqual(1, gates.gate_papyrus(log.replace("Firefly", "OtherCritter"), ALLOW)["unlisted_stack_blocks"])
 
+    def test_run33_zia_artifact_scripts_are_cleared_only_in_scope(self):
+        def block(script, quest="ZIA"):
+            return "\n".join([
+                "[12/01/2026 - 01:34:07PM] error: Cannot call GetItemCount() on a None object, aborting function call",
+                "stack:",
+                f'	[alias A on quest {quest} (3522932D)].{script}.BladeOwned() - "{script}.psc" Line ?',
+                f'	[alias A on quest {quest} (3522932D)].{script}.OnItemAdded() - "{script}.psc" Line ?', ""])
+        for script in ("zbb_v7_aliasscript", "ZSM_V7_AliasScript"):
+            self.assertEqual("PASS", gates.gate_papyrus(block(script), ALLOW)["status"])
+        self.assertEqual(1, gates.gate_papyrus(block("Other_AliasScript"), ALLOW)["unlisted_stack_blocks"])
+
     def test_window_with_no_entries_is_unverified(self):
         row = gates.gate_papyrus(fixture("papyrus_live_trim.log"), ALLOW, since=dt.datetime(2026, 11, 26))
         self.assertEqual("UNVERIFIED", row["status"])

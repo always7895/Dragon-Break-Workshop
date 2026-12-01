@@ -113,12 +113,12 @@
   },
   {
    "pattern": "Cannot call GetItemCount\\(\\) on a None object",
-   "script": "ZWT_V7_AliasScript",
-   "reason": "Zim's Immersive Artifacts 1.7.4 (row 19): optional alias not filled"
+   "script": "ZWT_V7_AliasScript|ZBB_V7_AliasScript|ZSM_V7_AliasScript",
+   "reason": "Zim's Immersive Artifacts 1.7.4 (row 19; run 33 added Bloodskal Blade and Staff of Magnus): every artifact alias script runs the same OnItemAdded -> *Owned() GetItemCount on an optional alias not filled, logged together at 01:34:07 with Wuuthrad; benign"
   },
   {
    "pattern": "Assigning None to a non-object variable",
-   "script": "ZWT_V7_AliasScript",
+   "script": "ZWT_V7_AliasScript|ZBB_V7_AliasScript|ZSM_V7_AliasScript",
    "reason": "Zim's Immersive Artifacts 1.7.4 (row 19): None-to-temp warning that follows the unfilled alias"
   },
   {

@@ -233,7 +233,13 @@ def run_combat(sender, native, capture, *, health_check, window_state,
     # -- rows ------------------------------------------------------------------------------------
     def at_spot():
         from modops_worldqa import qa_at_spot
-        reply = ask("spot")
+        reply = ask("spot", must_ok=False)
+        if reply.get("ok") is not True:   # run 33: refused for 30+ s after the kill row; the plugin logs no cause
+            result.setdefault("spot_misses", []).append(
+                {"refused": True, **{key: reply.get(key) for key in (
+                    "pos_x", "pos_y", "pos_z", "yaw", "attack_state", "staggered", "in_combat", "menu_blocked",
+                    "third_person", "first_person", "protected")}})
+            return verdict(False, "", "QA_SPOT_REFUSED")
         reply, ok = until(qa_at_spot, 4.0)
         if not ok:   # L1 run 7: the first return failed and no pose was logged
             result.setdefault("spot_misses", []).append(
