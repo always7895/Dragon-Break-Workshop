@@ -856,7 +856,7 @@ def analyse(order, visible, generated, tagger, *, meta=None, progress=None):
                                 "reasons": [[R.KEPT, "NO_BASE_IN_DEFINING_MASTER", ""]]})
                 continue
             winner = ov[-1]
-            later_gen = [g for g in gen_by.get(rk, []) if pos[g] > pos[winner]]
+            later_gen = [g for g in gen_by.get(rk, []) if pos[g] > pos[winner] and not g.startswith("modops - ")]
             if any(all(o in masters[p] for o in ov if o != p) for p in [winner] + later_gen):
                 final[R.RESOLVED] += 1
                 final_reason[(R.RESOLVED, "WINNER_OR_LATER_PLUGIN_MASTERS_ALL")] += 1

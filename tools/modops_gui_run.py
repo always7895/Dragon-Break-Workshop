@@ -364,7 +364,10 @@ def run_gui_tool(hooks, tool, *, evidence_path):
                 return ""
             evidence["completion_dialog"] = {"text": text, "clicked": button}
             hooks.lease(label + " completion")
-            run_ui(hooks, dict(base, steps=[{"op": "click", "name": button, "timeout": 30}]),
+            # Strip error_pane: the completion prompt shares the dialog pane with Exit, so
+            # Drive-Window.ps1 would abort on it when clicking another button such as Save and Exit.
+            click_base = {k: v for k, v in base.items() if k != "error_pane"}
+            run_ui(hooks, dict(click_base, steps=[{"op": "click", "name": button, "timeout": 30}]),
                    label + " completion")
             return button
 

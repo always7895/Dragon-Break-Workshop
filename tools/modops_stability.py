@@ -2254,7 +2254,10 @@ def _loot_link_requirement_files(ctx, game, data):
 
 
 def _loot_seed(ctx):
-    """(visible, active, implicit, names): the winning plugins LOOT is seeded with, in seed order."""
+    """(visible, active, implicit, names): the winning plugins LOOT is seeded with, in seed order.
+
+    Post-LOOT ModOps - * outputs stay at the tail outside LOOT.
+    """
     from modops_conflicts import ordered_mods, plugin_paths
     visible = plugin_paths(ctx.mo2, ctx.game, ordered_mods(ctx.profile_dir))
     listed = _loot_plugin_lines(ctx.profile_dir / "plugins.txt")
@@ -2265,7 +2268,7 @@ def _loot_seed(ctx):
     seen, names = {n.casefold() for n in implicit}, []
     for name in order:
         key = name.casefold()
-        if key in visible and key not in seen:
+        if key in visible and key not in seen and not key.startswith("modops - "):
             seen.add(key)
             names.append(visible[key]["name"])
     return visible, active, implicit, names

@@ -275,6 +275,21 @@ class Forwarding(Env, unittest.TestCase):
         self.assertEqual([self.sky_key(0x900), self.sky_key(0x901)], self.keys(subs, "KWDA"))
         self.assertEqual("gen.esp", result["items"][0][1]["source"])
 
+    def test_modops_fill_after_winner_does_not_suppress_conflict_patch(self):
+        self.game_plugin(SKY, plugin([group_of("ARMO", [armo(0x800, "Base", [0x900])])], masters=()))
+        self.mod("ModA", {"A.esp": plugin([group_of("ARMO", [armo(0x800, "Base", [0x900, 0x901])])])})
+        self.mod("ModB", {"B.esp": plugin([group_of("ARMO", [armo(0x800, "Winner", [0x900])])])})
+        self.mod("Fill", {"ModOps - CHT Fill - ModOps - Conflict Patch.esp": plugin(
+            [group_of("ARMO", [armo(0x800, "Winner", [0x900])])], (SKY, "A.esp", "B.esp"))})
+        plain, _, _ = self.execute(["ModB", "ModA"], ["A.esp", "B.esp"], {"a.esp": {"Keywords"}})
+        with_fill, order, visible = self.execute(
+            ["Fill", "ModB", "ModA"], ["A.esp", "B.esp", "ModOps - CHT Fill - ModOps - Conflict Patch.esp"],
+            {"a.esp": {"Keywords"}}, generated=["ModOps - CHT Fill - ModOps - Conflict Patch.esp"])
+        self.assertEqual(plain["analysis"]["classes"], with_fill["analysis"]["classes"])
+        path, _, _ = self.written(with_fill, order, visible)
+        subs = self.read_back(path)[("skyrim.esm", 0x800, b"ARMO")]
+        self.assertEqual([self.sky_key(0x900), self.sky_key(0x901)], self.keys(subs, "KWDA"))
+
     def test_a_group_the_generator_changed_is_never_forwarded(self):
         self.game_plugin(SKY, plugin([group_of("ARMO", [armo(0x800, "Base", [0x900])])], masters=()))
         self.mod("ModA", {"A.esp": plugin([group_of("ARMO", [armo(0x800, "Base", [0x900, 0x901])])])})

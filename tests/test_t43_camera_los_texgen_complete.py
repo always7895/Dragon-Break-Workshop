@@ -300,6 +300,32 @@ class CompletionDialogTests(unittest.TestCase):
         self.assertEqual(gr.COMPLETION_DIALOGS["dyndolod"], tools["dyndolod"]["completion_dialog"])
         self.assertEqual(Path("E:/tools") / "TexGen_Output", tools["texgen"]["native_output_dir"])
         self.assertEqual(Path("E:/tools") / "DynDOLOD_Output", tools["dyndolod"]["native_output_dir"])
+        self.assertEqual(300, tools["dyndolod"]["exit_wait_seconds"])
+
+    def test_dyndolod_completion_click_omits_error_pane(self):
+        text = ("tool dialog: Elapsed Time: 00:02: Save DynDOLOD plugins, save plugins and zip output, "
+                "exit DynDOLOD without saving, check the log? [buttons: Save and Exit, Exit DynDOLOD]")
+        result, driver, _h, _p = self.run_tool(
+            self.tool("dyndolod", error_pane="Exit DynDOLOD"), {"log.txt": ""}, probe_text=text, from_poll=1)
+        self.assertEqual("SUCCESS", result["status"], result)
+        self.assertEqual(["Start", "Save and Exit"], self.clicks(driver))
+        self.assertEqual("Exit DynDOLOD", driver.specs[0].get("error_pane"))
+        self.assertNotIn("error_pane", driver.specs[1])
+
+    def test_dyndolod_final_log_accepts_lodgen_exe_name_and_still_requires_every_worldspace(self):
+        ctx = type("Ctx", (), {})()
+        paths = {k: Path("E:/tools") / (k + ".exe") for k in ("texgen", "xlodgen", "dyndolod")}
+        tool = next(t for t in ag.build_lod_tools(ctx, {"enabled": True}, paths, Path("E:/work"), "High")
+                    if t["key"] == "dyndolod")
+        lines = ["[09:04] DynDOLOD plugins generated successfully"] + [
+            f"[09:04] LODGenx64Win10.exe generated object LOD for {w} successfully"
+            for w in ag.DEFAULT_WORLDSPACES
+        ]
+        hooks = _t35.make_hooks(_t35.FakeClock(), logs={tool["log_path"]: "\n".join(lines) + "\n"})
+        self.assertEqual(len(lines), len(gr.check_final_log(hooks, tool)))
+        hooks_missing = _t35.make_hooks(_t35.FakeClock(), logs={tool["log_path"]: "\n".join(lines[:-1]) + "\n"})
+        with self.assertRaisesRegex(gr.AutogenError, "LOG_INCOMPLETE: dyndolod: .*DLC01FalmerValley"):
+            gr.check_final_log(hooks_missing, tool)
 
     def test_xlodgen_has_no_completion_prompt_and_keeps_the_log_flow(self):
         # The pinned xLODGen.exe (renamed xEdit) carries none of the "Exit %s, zip and exit" strings:

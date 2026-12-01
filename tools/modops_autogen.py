@@ -76,6 +76,7 @@ DEFAULT_TOOLS = {
                  "output_mod": "DynDOLOD Output", "log": "Logs/DynDOLOD_SSE_log.txt",
                  "error_pane": "Exit DynDOLOD",
                  "success_regex": DYNDOLOD_SUCCESS, "failure_regex": LOD_FAILURE_REGEX,
+                 "exit_wait_seconds": 300,
                  "timeout_seconds": 10800},
 }
 
@@ -904,6 +905,7 @@ def build_lod_tools(ctx, automation, paths, work: Path, preset):
             "success_regex": override.get("success_regex", default["success_regex"]),
             "failure_regex": override.get("failure_regex", default["failure_regex"]),
             "timeout_seconds": int(override.get("timeout_seconds", default["timeout_seconds"])),
+            "exit_wait_seconds": int(override.get("exit_wait_seconds", default.get("exit_wait_seconds", 60))),
             "idle_wait_seconds": int(automation.get("idle_wait_seconds", 1800)),
             "ui_timeout_seconds": int(override.get("ui_timeout_seconds", 600)),
             "output_dir": out, "output_mod": override.get("output_mod", default["output_mod"]),
@@ -918,7 +920,7 @@ def build_lod_tools(ctx, automation, paths, work: Path, preset):
         tools[-1]["allowed_switches"] = LOD_SWITCHES
         required = {"texgen": [TEXGEN_SUCCESS],
                     "dyndolod": [DYNDOLOD_PLUGINS_DONE] + [
-                        rf"(?mi)^.*LODGen generated object LOD for {re.escape(w)} successfully.*$"
+                        rf"(?mi)^.*\bLODGen\S* generated object LOD for {re.escape(w)} successfully.*$"
                         for w in worldspaces]}.get(key, [])
         tools[-1]["final_log"] = {"required": required, "errors": LOD_LOG_ERRORS}
     return tools
@@ -1244,7 +1246,7 @@ def easynpc_fingerprint(ctx):
     repair of the plugins EasyNPC failed to analyse allows exactly one new attempt. Without a
     repair overlay it equals the plugin fingerprint."""
     base = plugin_fingerprint(ctx, skip=lambda n: bool(OUTPUT_RE.match(n)) or n.casefold().startswith(
-        ("easynpc", "modops - cht fill")))
+        ("easynpc", "modops - cht fill", "modops - conflict patch", "modops - face forward")))
     repair = lstring_repair_rows(ctx)
     return sha256_text([base, repair]) if repair else base
 

@@ -163,6 +163,17 @@ class GenerationGateTests(FakeMO2, unittest.TestCase):
         (self.profile / "modlist.txt").write_text("+ModOps - CHT Fill\n+Lux\n", encoding="utf-8")
         self.assertEqual(before, ag.easynpc_fingerprint(self.ctx))
 
+    def test_post_loot_conflict_patch_and_face_forward_are_not_easynpc_inputs(self):
+        before = ag.easynpc_fingerprint(self.ctx)
+        for mod, plugin in (("ModOps - Conflict Patch", "ModOps - Conflict Patch.esp"),
+                            ("ModOps - Face Forward", "ModOps - Face Forward.esp")):
+            folder = self.mo2 / "mods" / mod
+            folder.mkdir()
+            (folder / plugin).write_bytes(b"p")
+        (self.profile / "modlist.txt").write_text(
+            "+ModOps - Face Forward\n+ModOps - Conflict Patch\n+Lux\n", encoding="utf-8")
+        self.assertEqual(before, ag.easynpc_fingerprint(self.ctx))
+
 
 class RollbackTests(FakeMO2, unittest.TestCase):
     def setUp(self):

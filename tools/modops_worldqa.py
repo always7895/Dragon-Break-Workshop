@@ -2363,18 +2363,38 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
         view (the player faces along the road; the camera follows the heading).
         A refusal or a position that does not read back is UNVERIFIED.
         """
-        timed("focus_guard", sender.guard)
-        reply = native.request("spot", guard=native_guard)
-        if reply.get("ok") is not True:
-            raise ActionQAError("QA_SPOT_REFUSED")
-        try:
-            placed = state(predicate=lambda s: action_ready(s) and qa_at_spot(s),
-                           observe_timeout=8, retry_timeouts=True,
-                           request_guard=camera_guard, criterion="at_qa_spot")
-        except NativeQAError as exc:
-            if str(exc) != "NATIVE_STATE_UNVERIFIED":
-                raise
-            raise ActionQAError("QA_SPOT_UNVERIFIED") from exc
+        for attempt in range(2):
+            timed("focus_guard", sender.guard)
+            reply = native.request("spot", guard=native_guard)
+            if reply.get("ok") is not True:
+                raise ActionQAError("QA_SPOT_REFUSED")
+            outage = {"seen": False}
+
+            def at_spot_ready(s):
+                if not qa_controls_on(s):
+                    outage["seen"] = True
+                    return False
+                return action_ready(s) and qa_at_spot(s)
+
+            try:
+                placed = state(predicate=at_spot_ready,
+                               observe_timeout=8, retry_timeouts=True,
+                               request_guard=camera_guard, criterion="at_qa_spot")
+                break
+            except NativeQAError as exc:
+                if str(exc) != "NATIVE_STATE_UNVERIFIED":
+                    raise
+                if attempt == 0 and outage["seen"]:
+                    row.pop("failing_criterion", None)
+                    try:
+                        ready_for_input()
+                    except ActionQAError as wait_exc:
+                        if str(wait_exc) != "NATIVE_ACTION_STATE_UNVERIFIED":
+                            raise
+                        row["failing_criterion"] = "at_qa_spot"
+                        raise ActionQAError("QA_SPOT_UNVERIFIED") from wait_exc
+                    continue
+                raise ActionQAError("QA_SPOT_UNVERIFIED") from exc
         row.pop("failing_criterion", None)
         row["qa_spot"] = {k: placed.get(k) for k in ("pos_x", "pos_y", "pos_z", "yaw")}
         return placed
@@ -2528,6 +2548,10 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
                             current = framed
                     if name == "third_person":
                         current = set_camera(current, first=False)
+                        if place_spot and not qa_at_spot(current):
+                            placed = place_at_spot()
+                            initial = dict(initial, pitch=placed.get("pitch"))
+                            current = placed
                         # Native pin first, so the shot never depends on wheel easing.
                         if pin_camera:
                             frame_camera()
