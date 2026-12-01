@@ -103,7 +103,8 @@ class World:
             if s["dummy_dead"] and "lingering_kill" in self.fail:
                 ok = False      # L1 r28: heal refuses a dead dummy
             else:
-                s.update(dummy_health=100.0, dummy_stagger_latched=False, dummy_staggered=False)
+                s.update(dummy_health=20.0 if "stuck" in self.fail else 100.0, dummy_stagger_latched=False,
+                         dummy_staggered=False)
         elif command == "combat_hp1":
             if "newref" in self.fail:
                 s["dummy_ref"] += 1     # another actor answers the hp1 (reference form id changed)
@@ -141,6 +142,7 @@ class World:
             s.update(face_camera=False, first_person=False, third_person=True)
         elif command == "combat_remove":
             s.update(dummy_present=False, horse_present=False, dummy_ref=0)
+            self.fresh = True
         elif command == "combat_horse":
             if not s["horse_present"]:
                 self.horses = getattr(self, "horses", 0) + 1
@@ -178,6 +180,8 @@ class World:
                 s["tdm_target_lock"] = not s["tdm_target_lock"]
             return
         aimed, self.aimed = self.aimed, False
+        if "stuck" in self.fail and s["dummy_health"] <= 1.0 and not getattr(self, "fresh", False):
+            aimed = False    # L1 r32: the dummy that survived the kill-move takes no damage until it is replaced
         self.swing_distances.append(s["dummy_distance"])
         s["attack_state"] = 2 if "no_attack_state" not in self.fail and "events_only" not in self.fail else 0
         if "no_attack_state" not in self.fail:
@@ -401,6 +405,17 @@ class CombatGroupTests(unittest.TestCase):
                     World.late_s = 2.1
                 row = rows(result)["kill"]
                 self.assertEqual("PASS", row["status"], row)
+
+    def test_kill_replaces_a_dummy_that_survived_the_kill_move_and_kills_it_by_damage(self):
+        # run 32: health stayed 1 after the first swing and four more swings did nothing (66 s, DUMMY_NOT_DEAD)
+        result, world, _ = run(stuck=True)
+        row = rows(result)["kill"]
+        self.assertEqual(("PASS", True), (row["status"], row["fresh_dummy"]), row)
+        self.assertEqual(1, world.calls.count("combat_hp1"))        # no second hp1 swing at the stuck actor
+        self.assertLess(row["swings"], cq.KILL_SWINGS)
+        self.assertEqual("PASS", result["status"], [(x["name"], x["reason"]) for x in result["groups"]])
+        row = rows(run()[0])["kill"]
+        self.assertFalse(row["fresh_dummy"])                         # the normal kill-move path is unchanged
 
     def test_kill_move_is_waited_out_and_counts_as_one_swing(self):
         result, world, _ = run(killmove=True)

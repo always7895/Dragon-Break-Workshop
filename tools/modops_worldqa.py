@@ -995,6 +995,11 @@ SAVE_CHECK_SAVE_TIMEOUT = 90.0
 SAVE_CHECK_LOAD_TIMEOUT = 180.0
 SAVE_CHECK_STABLE_SECONDS = 2.0
 SAVE_CHECK_POST_SECONDS = 20.0
+# What the session gate counts for the two waits. The timeouts above are hang guards (the 1500 modlist wrote
+# the save and reloaded it in 5.7 MB / 7.5 s, run 29); counting them made the gate need 462.5 s and skipped
+# the release gate with 410.7 s left (run 32), while the hang itself ends the run UNVERIFIED anyway.
+SAVE_CHECK_GATE_SAVE_S = 30.0
+SAVE_CHECK_GATE_LOAD_S = 60.0
 
 
 def _qa_save_paths(ctx):
@@ -4381,8 +4386,8 @@ def native_step_cost_s(step):
         # wait, post-load capture, post-load window and the closing capture (the refusal retry and
         # every extra diagnostic cycle are gated on their own)
         "save_check": (state_reads + console_cost_s("save " + QA_SAVE_NAME, save=True)
-                       + SAVE_CHECK_SAVE_TIMEOUT + CAPTURE_TIMEOUT_S
-                       + console_cost_s("load " + QA_SAVE_NAME) + SAVE_CHECK_LOAD_TIMEOUT
+                       + min(SAVE_CHECK_SAVE_TIMEOUT, SAVE_CHECK_GATE_SAVE_S) + CAPTURE_TIMEOUT_S
+                       + console_cost_s("load " + QA_SAVE_NAME) + min(SAVE_CHECK_LOAD_TIMEOUT, SAVE_CHECK_GATE_LOAD_S)
                        + LOAD_POLL_OVERSHOOT_S + CAPTURE_TIMEOUT_S + SAVE_CHECK_POST_SECONDS
                        + 2.0 + CAPTURE_TIMEOUT_S),
         # budget-exempt menu close after an early exit: 4 x (Escape + 0.2 s + polls) with a bounded

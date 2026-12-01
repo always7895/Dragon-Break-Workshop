@@ -445,8 +445,10 @@ class NativeStepCostTable(unittest.TestCase):
         self.assertEqual(wq.IDLE_SECONDS + wq.WALK_FOREGROUND_RETURN_S + cap, wq.native_step_cost_s("idle"))
         self.assertEqual(req + 2.0, wq.native_step_cost_s("perf_yaw"))
         self.assertGreaterEqual(wq.native_step_cost_s("save_check"),
-                                wq.SAVE_CHECK_SAVE_TIMEOUT + wq.SAVE_CHECK_LOAD_TIMEOUT
+                                wq.SAVE_CHECK_GATE_SAVE_S + wq.SAVE_CHECK_GATE_LOAD_S
                                 + wq.SAVE_CHECK_POST_SECONDS)
+        self.assertLessEqual(wq.SAVE_CHECK_GATE_SAVE_S, wq.SAVE_CHECK_SAVE_TIMEOUT)
+        self.assertLessEqual(wq.SAVE_CHECK_GATE_LOAD_S, wq.SAVE_CHECK_LOAD_TIMEOUT)
         visit = (wq.console_cost_s("coc bleakfallsbarrow01") + wq.FOCUS_RETURN_S + visits.ARRIVAL_TIMEOUT_S
                  + visits.STABLE_S + visits.POLL_S + wq.SKYLINK_TIMEOUT)
         self.assertEqual(visit, wq.native_step_cost_s("visit"))
@@ -519,6 +521,14 @@ class SessionBudgetGate(unittest.TestCase):
         self.now[0] += 0.5
         self.assertFalse(self.budget.fits("save_check"))
         self.assertEqual("save_check", self.budget.skipped[-1]["step"])
+
+    def test_replay_of_run_32_keeps_the_save_check_gate_open_with_410_seconds_left(self):
+        # modops-world.json 20261201-114359: combat ended armed+389, idle ended with 410.7 s left and the
+        # gate needed 462.5 s (hang timeouts counted); a healthy game needs about 45 s for the save/load.
+        self.now[0] = 1000.0 + 900.0 - 410.7
+        self.assertTrue(self.budget.fits("save_check"))
+        self.assertEqual([], self.budget.skipped)
+        self.assertLess(wq.native_step_cost_s("save_check") + wq.NATIVE_TAIL_S, 410.7 - 100.0)
 
     def test_replay_of_run_20261127_033305_restores_before_session_end_minus_reserve(self):
         # Recorded timeline: combat ends armed+243 and a CPU-System-One menu phase spends its whole

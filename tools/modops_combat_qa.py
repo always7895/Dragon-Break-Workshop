@@ -36,6 +36,7 @@ WEAPON_TWO_HANDED = (5, 6)       # WEAPON_TYPE kTwoHandSword, kTwoHandAxe
 DUMMY_REACH = (60.0, 320.0)      # spawn distance window of the held dummy, units
 DUMMY_MELEE_REACH = 150.0        # a swing needs the dummy this close (native places it at 140)
 KILL_SWINGS = 5                  # real swings the kill row may spend (a swing at 140 units can miss)
+KILL_DAMAGE_SWINGS = 4           # swings on a fresh, healed dummy when the hp1 kill-move left the first one unhittable
 DUMMY_ONE_HEALTH_MAX = 1.5       # a dummy above this is not at one health
 
 FACE_SHOTS = 3   # bounded frames per face subject
@@ -207,10 +208,11 @@ def run_combat(sender, native, capture, *, health_check, window_state,
                 break    # never held: polling again cannot help
         raise RuntimeError("DUMMY_HOLD_UNVERIFIED")
 
-    def heal():
+    def heal(fresh=False):
         """Restore the dummy. A refused heal means it is dead (L1 r28: a lingering swing killed the 3-health
-        dummy after the power row and every later heal was refused): remove it and place a fresh held one."""
-        if ask("combat_heal", must_ok=False).get("ok") is True:
+        dummy after the power row and every later heal was refused): remove it and place a fresh held one.
+        `fresh` skips the heal and replaces the actor (L1 r32: a dummy that survived a kill-move took no damage)."""
+        if not fresh and ask("combat_heal", must_ok=False).get("ok") is True:
             return
         ask("combat_remove")
         _reply, placed = until(spawn_ready, FACE_LOADED_WAIT_S, command="combat_spawn", interval=0.3, must_ok=False)
@@ -481,7 +483,7 @@ def run_combat(sender, native, capture, *, health_check, window_state,
         equip("combat_weapon_1h", lambda s: s.get("right_is_sword") is True)
         ensure_drawn()
         heal()
-        ref, reply, swings, samples = None, None, 0, []
+        ref, reply, swings, samples, stuck = None, None, 0, [], False
         # L1 run 12: four of the five tries ended at the reach check (the dummy read beyond 150 after hp1) and
         # sent no swing, so one real swing decided the row. Only swings count toward the budget; skips are cheap.
         for _ in range(KILL_SWINGS * 3):
@@ -539,6 +541,31 @@ def run_combat(sender, native, capture, *, health_check, window_state,
                 reply, dead = until(lambda s: s.get("dummy_dead") is True, 4.0)
             if dead:
                 break
+            # L1 r27/r32: the first swing at the 1-health dummy played the kill-move (KillStruggle) but the dummy
+            # kept 1 health (a finished kill-move leaves it at -49), and the next 4-5 swings at 140 units with the
+            # crosshair on it did nothing at all: the actor stays unhittable after an aborted kill-move. More hp1
+            # swings only burn ~13 s each (run 32: 66 s), so replace it and kill it by damage, the way the passing
+            # light and power rows land their hits.
+            if _num(reply.get("dummy_health")) and reply["dummy_health"] > 0:
+                stuck = True
+                break
+        if stuck:
+            heal(fresh=True)
+            ref = state().get("dummy_ref")
+            if not ref:
+                return {"status": "UNVERIFIED", "reason": "DUMMY_REF_UNVERIFIED"}
+            for hit in range(KILL_DAMAGE_SWINGS):
+                health0 = state().get("dummy_health")
+                reply, _hit = engage(1, lambda: swing() if hit % 2 == 0 else swing(1400, 500),
+                                     lambda s: s.get("dummy_dead") is True
+                                     or (_num(s.get("dummy_health")) and s["dummy_health"] < health0 - 0.01), 3.0)
+                swings += 1
+                if reply.get("dummy_dead") is True or (_num(reply.get("dummy_health")) and reply["dummy_health"] <= 0):
+                    break
+            if reply.get("dummy_dead") is not True:
+                # a held (AI-off) actor never has its death processed (L1 r20): release it and watch
+                ask("combat_engage", must_ok=False)
+                reply, _dead = until(lambda s: s.get("dummy_dead") is True, 4.0)
         same = reply is not None and reply.get("dummy_ref") == ref
         dead = reply is not None and reply.get("dummy_dead") is True
         return verdict(dead and same, "DUMMY_KILLED_SAME_ACTOR",
@@ -546,7 +573,7 @@ def run_combat(sender, native, capture, *, health_check, window_state,
                        health_start=low.get("dummy_health") if low else None,
                        health_after=(reply or {}).get("dummy_health"), dummy_dead=(reply or {}).get("dummy_dead"),
                        dummy_distance=(reply or {}).get("dummy_distance"), swings=swings, attack_states=samples,
-                       attack_events=(reply or {}).get("attack_events"))
+                       attack_events=(reply or {}).get("attack_events"), fresh_dummy=stuck)
 
     def remove_dummy():
         ask("combat_remove")
