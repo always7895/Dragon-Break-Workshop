@@ -109,6 +109,18 @@ class Papyrus(unittest.TestCase):
             self.assertEqual("PASS", gates.gate_papyrus(block(script), ALLOW)["status"])
         self.assertEqual(1, gates.gate_papyrus(block("Other_AliasScript"), ALLOW)["unlisted_stack_blocks"])
 
+    def test_unlisted_third_party_block_is_report_only(self):
+        def block(script):
+            return "\n".join([
+                "[12/01/2026 - 01:34:07PM] error: Cannot call Foo() on a None object, aborting function call",
+                "stack:",
+                f'	[ (FF001234)].{script}.Run() - "{script}.psc" Line ?', ""])
+        row = gates.gate_papyrus(block("SomeModScript"), ALLOW)
+        self.assertEqual(("PASS", 1, 0), (row["status"], row["unlisted_stack_blocks"], row["blocking_stack_blocks"]))
+        self.assertEqual("FAIL", gates.gate_papyrus(block("ModOpsQAScript"), ALLOW)["status"])
+        deep = block("SomeModScript") + '\t[ (FF001234)].ModOpsQAHelper.Run() - "ModOpsQAHelper.psc" Line ?\n'
+        self.assertEqual("FAIL", gates.gate_papyrus(deep, ALLOW)["status"])   # a QA script in a later frame
+
     def test_window_with_no_entries_is_unverified(self):
         row = gates.gate_papyrus(fixture("papyrus_live_trim.log"), ALLOW, since=dt.datetime(2026, 11, 26))
         self.assertEqual("UNVERIFIED", row["status"])

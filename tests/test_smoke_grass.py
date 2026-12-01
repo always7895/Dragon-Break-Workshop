@@ -456,7 +456,7 @@ class GrassPrecacheSmoke(FakeMO2, unittest.TestCase):
             return write_text(path, content)
 
         def fail_restore(path, content):
-            if path == modlist:
+            if path == modlist and path.read_bytes() == b'partial profile':  # not the run-time ProfileFile restore
                 raise OSError('injected profile restore failure')
             return write_bytes(path, content)
 

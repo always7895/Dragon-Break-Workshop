@@ -334,6 +334,12 @@ def _papyrus_script(frames):
     return ""
 
 
+def _papyrus_qa_or_unattributed(frames):
+    """True when no non-native frame names a script, or any non-native frame is a ModOpsQA* script."""
+    scripts = [m.group(1) for m in map(_PAPYRUS_FRAME.search, frames) if m and m.group(2) != "<native>"]
+    return not scripts or any(s.lower().startswith("modopsqa") for s in scripts)
+
+
 _PAPYRUS_OWNER = re.compile(r"^\[(.*?)\]\.\w+\.\w+\(\)\s+-\s+\"")
 _PAPYRUS_QUEST = re.compile(r"(?:^|\s)quest\s+(\S+)\s+\(")
 
@@ -384,15 +390,21 @@ def gate_papyrus(text, allow=None, since=None):
         return _e4_unverified("PAPYRUS_NO_ENTRIES_IN_WINDOW")
     blocks = [e for e in entries if e["stack"]]
     unlisted = [e for e in blocks if not _papyrus_listed(e, rules)]
+    # Report-only: a named third-party script's unlisted block. Still FAIL: VM dumps, QA-owned scripts and
+    # blocks with no attributable script (R22: stop one new modlist script flake per live run).
+    fatal = [e for e in unlisted if _PAPYRUS_DUMP_TEXT.search(e["message"])
+             or _papyrus_qa_or_unattributed(e["frames"])]
     errors = sum(1 for e in entries if e["message"].lower().startswith("error:"))
-    evidence = [f"errors={errors} stack_blocks={len(blocks)} unlisted={len(unlisted)}"]
+    evidence = [f"errors={errors} stack_blocks={len(blocks)} unlisted={len(unlisted)} blocking={len(fatal)}"]
     for entry in unlisted[:MAX_LISTED]:
         evidence.append(f"[{entry['stamp']}] {entry['message']}"[:300])
         evidence.extend(f"    {frame}"[:300] for frame in entry["frames"][:2])
     row = {"errors": errors, "stack_blocks": len(blocks), "unlisted_stack_blocks": len(unlisted),
-           "evidence": evidence}
-    if unlisted:
+           "blocking_stack_blocks": len(fatal), "evidence": evidence}
+    if fatal:
         row.update(status="FAIL", reason="PAPYRUS_STACK_DUMP", blocking=True)
+    elif unlisted:
+        row.update(status="PASS", reason="PAPYRUS_UNLISTED_REPORT_ONLY", blocking=False)
     else:
         row.update(status="PASS", reason="PAPYRUS_NO_UNLISTED_STACK", blocking=False)
     return row

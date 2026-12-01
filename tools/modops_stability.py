@@ -2898,9 +2898,13 @@ def _grass_text_sha256(path: Path, *, strip_comments: bool = False, ini: bool = 
     if not path.is_file():
         return None
     raw = path.read_bytes()
-    if ini:  # MO2's `run` rewrites Skyrim.ini formatting; identity is the parsed values
+    if ini:  # MO2's `run` rewrites INI formatting; identity is the parsed [Grass] values and uGridsToLoad
         text = raw.decode("utf-16" if raw.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8-sig", "replace")
-        values = sorted([list(k), v] for k, v in _grass_ini_values(text).items())
+        fades = {key.casefold() for _, _, key in GRASS_FADE_KEYS}  # grass_apply_policy rewrites these after the pass
+        values = sorted([list(k), v] for k, v in _grass_ini_values(text).items()
+                        if (k[0] == "grass" and k[1] not in fades) or k == ("general", "ugridstoload"))
+        if not values:  # a file MO2 just created (SkyrimCustom.ini) equals an absent one
+            return None
         return hashlib.sha256(json.dumps(values, ensure_ascii=False).encode("utf-8")).hexdigest()
     if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
         raw = raw.replace(b"\r\x00\n\x00", b"\n\x00").replace(b"\x00\r\x00\n", b"\x00\n")
@@ -2909,8 +2913,9 @@ def _grass_text_sha256(path: Path, *, strip_comments: bool = False, ini: bool = 
     if strip_comments:
         if raw.startswith(b"\xef\xbb\xbf"):
             raw = raw[3:]
-        lines = [line for line in raw.split(b"\n")
-                 if line.strip() and not line.lstrip().startswith(b"#")
+        # only active "*" rows are inputs; MO2 rewrites case and drops unstarred or missing rows
+        lines = [line.strip().decode("utf-8", "replace").casefold().encode() for line in raw.split(b"\n")
+                 if line.strip().startswith(b"*")
                  and line.strip().lstrip(b"*").decode("utf-8", "replace").casefold() not in drop]
         raw = b"\n".join(lines) + (b"\n" if lines else b"")
     return hashlib.sha256(raw).hexdigest()
@@ -2931,13 +2936,6 @@ def _grass_modlist_rows(path: Path):
         raw = raw[3:]
     rows = [line.strip() for line in raw.replace(b"\r\n", b"\n").replace(b"\r", b"\n").split(b"\n")]
     return [r for r in rows if r[:1] == b"+" and r[1:].strip().lower() != b"grass cache"]
-
-
-def _grass_modlist_sha256(path: Path):
-    rows = _grass_modlist_rows(path)
-    if rows is None:
-        return None
-    return hashlib.sha256(b"\n".join(rows) + (b"\n" if rows else b"")).hexdigest()
 
 
 def _grass_modlist_diff(before, after):
@@ -2990,10 +2988,10 @@ def _grass_inputs(ctx, config):
             settings = sorted([list(k), v] for k, v in _grass_ini_values(_tune_text(path)[0]).items()
                               if k not in consumer_keys)
             if settings:
-                files[relative] = {"provider": owner, "settings": settings}
+                files[relative] = {"provider": owner.casefold(), "settings": settings}
             continue
         stat = path.stat()
-        row = {"provider": owner, "size": stat.st_size, "mtime_ns": stat.st_mtime_ns}
+        row = {"provider": owner.casefold(), "size": stat.st_size, "mtime_ns": stat.st_mtime_ns}
         if stat.st_size <= GRASS_HASH_MAX:
             row["sha256"] = _modops().sha256(path)
         files[relative] = row
@@ -3004,19 +3002,17 @@ def _grass_inputs(ctx, config):
     profiles = {}
     implicit = {name.casefold() for name in _modops().implicit_game_plugins(ctx)}
     for label, root, names, strip_comments in (
-            ("profile", ctx.profile_dir, ("plugins.txt", "loadorder.txt"), True),
+            ("profile", ctx.profile_dir, ("plugins.txt",), True),
             ("ini", ini_dir, ("Skyrim.ini", "SkyrimCustom.ini"), False),
             ("game", ctx.game, ("Skyrim.ccc", "Skyrim.ini"), False)):
         for name in names:
             profiles[label + "/" + name] = _grass_text_sha256(
                 root / name, strip_comments=strip_comments, ini=name.endswith(".ini"),
                 drop=implicit if name == "plugins.txt" else ())
-    modlist = ctx.profile_dir / "modlist.txt"
     data = {"schema": "modops.grass-inputs.v2", "profile": ctx.profile,
-            "modlist_sha256": _grass_modlist_sha256(modlist),
             "hash_max": GRASS_HASH_MAX,
             "game": str(ctx.game.resolve()), "ini_dir": str(ini_dir.resolve()),
-            "mods": [m for m in ordered_mods(ctx.profile_dir) if m.casefold() != "grass cache"],
+            "mods": [m.casefold() for m in ordered_mods(ctx.profile_dir) if m.casefold() != "grass cache"],
             "files": files, "profile_files": profiles, "generator": config}
     fingerprint = hashlib.sha256(json.dumps(data, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
     return fingerprint, data, ini_dir
@@ -3445,6 +3441,20 @@ def _grass_stop_windows_tree(proc):
 
 
 def _grass_run(ctx, exe, arguments, timeout_seconds, run):
+    """Run the generator through MO2; MO2 rewrites profile files on `run`, so restore them after."""
+    import contextlib
+    from modops_worldqa import ProfileFile, RestoreFailed
+    try:
+        with contextlib.ExitStack() as stack:
+            for name in ("modlist.txt", "plugins.txt", "loadorder.txt",
+                         "Skyrim.ini", "SkyrimPrefs.ini", "SkyrimCustom.ini"):
+                stack.enter_context(ProfileFile(ctx.profile_dir / name))
+            return _grass_run_mo2(ctx, exe, arguments, timeout_seconds, run)
+    except RestoreFailed as exc:  # the profile is in an unknown state: callers must not downgrade this to SKIPPED
+        raise GrassSafetyError(str(exc)) from exc
+
+
+def _grass_run_mo2(ctx, exe, arguments, timeout_seconds, run):
     """Run the generator through MO2; return its own log from the file the shim wrote."""
     import sys
     shim, log, status = run / "grass-shim.py", run / "fasterngio.log", run / "fasterngio.exit"
@@ -3486,6 +3496,11 @@ def grass_precache(ctx, *, execute=False, timeout_seconds=3600):
     generation; a count or a legacy profile PASS cannot admit an unrelated cache.
     """
     from modops_conflicts import ordered_mods
+    from modops_worldqa import restore_stale_overrides
+    try:  # a killed grass run leaves sidecars: undo them before the inputs are fingerprinted
+        restore_stale_overrides(ctx.profile_dir)
+    except OSError as exc:
+        raise GrassSafetyError(f"stale override not restored: {exc}") from exc
     try:
         config = _grass_config(ctx)
         fingerprint, inputs, ini_dir = _grass_inputs(ctx, config)

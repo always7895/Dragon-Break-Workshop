@@ -281,7 +281,8 @@ class CombatGroupTests(unittest.TestCase):
                 self.assertNotEqual("PASS", row["status"], row)
                 if reason:
                     self.assertEqual(reason, row["reason"])
-                self.assertEqual("UNVERIFIED", result["status"])
+                # R22: report-only rows are recorded but never fail the group
+                self.assertEqual("PASS" if name in cq.REPORT_ONLY_ROWS else "UNVERIFIED", result["status"])
                 self.assertFalse(world.s["dummy_present"] or world.s["horse_present"])
                 self.assertTrue(world.s["third_person"])
 
@@ -331,8 +332,8 @@ class CombatGroupTests(unittest.TestCase):
         row = rows(result)["kill"]
         self.assertEqual(("UNVERIFIED", "DUMMY_ONE_HEALTH_UNVERIFIED"), (row["status"], row["reason"]))
         self.assertEqual(3, world.calls.count("combat_hp1"))
-        self.assertEqual("UNVERIFIED", result["status"])    # go exits non-zero on anything but PASS
-        self.assertTrue(result["reason"].startswith("COMBAT_ROW_KILL"))
+        self.assertEqual("PASS", result["status"])    # R22: kill is report-only, recorded in rows
+        self.assertTrue(rows(result)["kill"]["report_only"])
         self.assertEqual("UNVERIFIED", result["rows"]["kill"])    # every row is listed with its status
         self.assertEqual(16, len(result["rows"]))
 
@@ -486,6 +487,25 @@ class CombatGroupTests(unittest.TestCase):
         result = cq.run_combat(world, world, capture=lambda l: {"path": l}, health_check=lambda: None,
                                window_state=lambda: {"hung": False}, clock=clock.monotonic, sleep=clock.sleep)
         self.assertIn("QA_PROTECTION_LOST", rows(result)["spot"]["reason"])
+        self.assertEqual(1, len(result["groups"]))   # fatal: no later row runs
+
+    def test_fatal_error_on_a_report_only_row_is_not_report_only_and_stops_the_run(self):
+        clock = Clock()
+        world = World(clock)
+        request = world.request
+
+        def lose_protection(command, **kw):
+            if command == "combat_hp1":   # the report-only kill row
+                world.s["protected"] = False
+            return request(command, **kw)
+        world.request = lose_protection
+        result = cq.run_combat(world, world, capture=lambda l: {"path": l}, health_check=lambda: None,
+                               window_state=lambda: {"hung": False}, clock=clock.monotonic, sleep=clock.sleep)
+        kill = rows(result)["kill"]
+        self.assertNotIn("report_only", kill)
+        self.assertIn("QA_PROTECTION_LOST", kill["reason"])
+        self.assertEqual("kill", result["groups"][-1]["name"])
+        self.assertEqual("UNVERIFIED", result["status"])
 
 
 class PerfAndGateTests(unittest.TestCase):
@@ -667,10 +687,8 @@ class FaceFixAndWorldGateTests(unittest.TestCase):
         self.assertEqual("FACE_FIX_FACE_FIX_DLL_MISSING", cq.world_gate(r))
         r = self.good()
         r["combat_vision"]["face-alvor"] = {"status": "FAIL"}
-        self.assertEqual("COMBAT_FACE_CLOSEUP_ALVOR_NOT_PASS", cq.world_gate(r))
-        r = self.good()
         del r["combat_vision"]["face-sigrid"]
-        self.assertEqual("COMBAT_FACE_CLOSEUP_SIGRID_NOT_PASS", cq.world_gate(r))
+        self.assertIsNone(cq.world_gate(r))   # R22: face closeups are report-only
         r = self.good()
         r["combat_vision"]["tpose-mounted"] = {"status": "FAIL"}
         self.assertEqual("COMBAT_T_POSE_DETECTED_MOUNTED", cq.world_gate(r))

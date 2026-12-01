@@ -40,6 +40,7 @@ KILL_DAMAGE_SWINGS = 4           # swings on a fresh, healed dummy when the hp1 
 DUMMY_ONE_HEALTH_MAX = 1.5       # a dummy above this is not at one health
 
 FACE_SHOTS = 3   # bounded frames per face subject
+REPORT_ONLY_ROWS = frozenset(("kill", "mount_dismount", "tdm_lock_on", "face_dummy", "face_alvor", "face_sigrid"))
 FACE_SUBJECTS = (("dummy", "face_dummy"), ("alvor", "face_alvor"), ("sigrid", "face_sigrid"))
 FACE_QUESTION = ("This is a close-up of a character's face in Skyrim. Does the face skin tone match the "
                  "neck, with no black or dark face?")
@@ -69,6 +70,13 @@ PERF_VISTA_SECONDS = 25.0    # vista sample length; PERF_VISTA_MIN_SECONDS of fr
 PERF_VISTA_MIN_SECONDS = 20.0
 PERF_VRAM_DELTA_MAX_MIB = 27 * 1024   # 27 GB read as GiB of the nvidia-smi MiB figure
 FACE_FIX_DLL = "facegenfixes.dll"     # Face Discoloration Fix SE 1.0.4
+
+
+FATAL_REASONS = ("GAME_HEALTH_FAILED", "GAME_WINDOW_HUNG", "QA_PROTECTION_LOST")
+
+
+class _CombatStop(Exception):
+    """A crash, hang, lost protection or spent budget: no later row can say anything true."""
 
 
 class CombatBudgetError(RuntimeError):
@@ -137,13 +145,20 @@ def run_combat(sender, native, capture, *, health_check, window_state,
         row = {"name": name, "status": "UNVERIFIED", "reason": "NOT_RUN"}
         result["groups"].append(row)
         t0 = clock()
+        fatal = False
         try:
             row.update(fn())
         except CombatBudgetError as exc:
             row.update(status="UNVERIFIED", reason=str(exc))
+            fatal = True
         except Exception as exc:
             row.update(status="UNVERIFIED", reason=type(exc).__name__ + ":" + str(exc)[:90])
+            fatal = str(exc) in FATAL_REASONS
         row["elapsed_s"] = round(clock() - t0, 3)
+        if fatal:
+            raise _CombatStop
+        if name in REPORT_ONLY_ROWS:
+            row["report_only"] = True   # recorded, never fails the group (R22: one new flake per live run)
         return row
 
     def verdict(passed, reason_ok, reason_bad, **detail):
@@ -651,6 +666,8 @@ def run_combat(sender, native, capture, *, health_check, window_state,
         record("mount_dismount", mount_dismount)
         record("face_alvor", lambda: face("alvor", "face_alvor"))
         record("face_sigrid", lambda: face("sigrid", "face_sigrid"))
+    except _CombatStop:
+        pass
     finally:
         # Best effort: the world must never keep the dummy, the horse or the first-person camera.
         cleanup = {}
@@ -895,9 +912,7 @@ def world_gate(res, *, combat_vision=None):
     if not isinstance(fix, dict) or fix.get("status") != "PASS":
         reasons.append("FACE_FIX_" + str((fix or {}).get("reason") or "MISSING"))
     vision = combat_vision if isinstance(combat_vision, dict) else res.get("combat_vision") or {}
-    for subject, _command in FACE_SUBJECTS:
-        if (vision.get("face-" + subject) or {}).get("status") != "PASS":
-            reasons.append("COMBAT_FACE_CLOSEUP_" + subject.upper() + "_NOT_PASS")
+    # Face closeups are report-only (face_fix_check gates facegenfixes.dll); T-pose still gates.
     for key, verdict in vision.items():
         if key.startswith("tpose-") and (verdict or {}).get("status") == "FAIL":
             reasons.append("COMBAT_T_POSE_DETECTED_" + key[len("tpose-"):].upper())

@@ -15,6 +15,7 @@ from test_t35_no_manual import LOD_LOG_OK, FakeClock, FakeProc, FakeUia, make_ho
 import modops  # noqa: E402
 import modops_autogen as ag  # noqa: E402
 import modops_stability as st  # noqa: E402
+import modops_worldqa as wq  # noqa: E402
 import modops_uia as uia  # noqa: E402
 
 
@@ -493,6 +494,42 @@ class GrassFingerprintTests(FakeMO2, unittest.TestCase):
         (self.profile / "plugins.txt").write_text("ModA.esp\r\n", encoding="utf-8", newline="")  # disabled: real change
         self.assertNotEqual(before, st._grass_inputs(self.ctx, cfg)[0])
 
+    def test_case_fades_loadorder_and_unstarred_rows_are_not_inputs(self):
+        cfg = st._grass_config(self.ctx)
+        before, _, _ = st._grass_inputs(self.ctx, cfg)
+        (self.profile / "modlist.txt").write_text("+moda\n-ModB\n", encoding="utf-8", newline="\n")
+        (self.profile / "plugins.txt").write_text("*skyrim.esm\n*moda.esp\nGhost.esp\n", encoding="utf-8", newline="\n")
+        (self.profile / "loadorder.txt").write_text("Other.esp\n", encoding="utf-8", newline="\n")
+        (self.ini / "Skyrim.ini").write_text(
+            "[General]\nsLanguage=ENGLISH\n[Grass]\nfGrassMaxStartFadeDistance=12000\n", encoding="utf-8", newline="\n")
+        (self.ini / "SkyrimCustom.ini").write_text("[General]\nsLocalSavePath=x\n", encoding="utf-8", newline="\n")
+        now = st._grass_inputs(self.ctx, cfg)
+        self.assertEqual(before, now[0])
+        (self.ini / "Skyrim.ini").write_text("[General]\nuGridsToLoad=7\n", encoding="utf-8", newline="\n")
+        self.assertNotEqual(before, st._grass_inputs(self.ctx, cfg)[0])
+
+    def test_grass_run_restores_profile_files_mo2_rewrites(self):
+        original = (self.profile / "modlist.txt").read_bytes()
+        with mock.patch.object(st, "_grass_run_mo2", side_effect=lambda *a: (
+                    (self.profile / "modlist.txt").write_bytes(b"+moda\n"),
+                    (self.profile / "SkyrimCustom.ini").write_bytes(b"x"))):
+            st._grass_run(self.ctx, None, [], 1, self.profile)
+        self.assertEqual(original, (self.profile / "modlist.txt").read_bytes())
+        self.assertFalse((self.profile / "SkyrimCustom.ini").exists())
+
+    def test_grass_run_restore_failure_is_a_safety_error_and_binary_backup_only_files_are_fine(self):
+        (self.profile / "loadorder.txt").write_bytes(b"\xff\xfe\x00bad")   # not utf-8: backup-only, never decoded
+        with wq.ProfileFile(self.profile / "loadorder.txt"):   # base render is None: no utf-8 decode
+            pass
+        with mock.patch.object(st, "_grass_run_mo2", return_value=""), mock.patch(
+                "modops_worldqa.restore_stale", side_effect=OSError("locked")):
+            with self.assertRaises(st.GrassSafetyError):
+                st._grass_run(self.ctx, None, [], 1, self.profile)
+        (self.profile / "SkyrimCustom.ini.modops-worldqa-absent").write_bytes(b"")
+        (self.profile / "SkyrimCustom.ini").write_bytes(b"x")
+        self.assertIn("SkyrimCustom.ini", wq.restore_stale_overrides(self.profile))
+        self.assertFalse((self.profile / "SkyrimCustom.ini").exists())
+
     def test_grass_ini_identity_is_values_not_formatting(self):
         ini = self.ini / "Skyrim.ini"
         ini.write_bytes(b"[General]\nsLanguage = ENGLISH\n;c\n\n[Grass]\nbAllowLoadGrass=0\n")
@@ -511,25 +548,6 @@ class GrassFingerprintTests(FakeMO2, unittest.TestCase):
         ini.write_bytes(b"[General]\nsName=caf\xe8\n")
         self.assertNotEqual(h_e9, st._grass_text_sha256(ini))
 
-        modlist = self.profile / "modlist.txt"
-        modlist.write_bytes(b"+ModA\r\n*DLC: Dawnguard\r\n")
-        m_before = st._grass_modlist_sha256(modlist)
-        modlist.write_bytes(b"# comment\n+ModA\n*DLC: Dawnguard\n")
-        self.assertEqual(m_before, st._grass_modlist_sha256(modlist))
-        # run30: MO2 rewrites its "*" DLC/CC/Unmanaged rows on exit; they are not mod inputs
-        modlist.write_bytes(b"+ModA\n*DLC: Dragonborn\n")
-        self.assertEqual(m_before, st._grass_modlist_sha256(modlist))
-        modlist.write_bytes(b"+ModA\n")
-        self.assertEqual(m_before, st._grass_modlist_sha256(modlist))
-        modlist.write_bytes(b"-ModA\n*DLC: Dawnguard\n")
-        self.assertNotEqual(m_before, st._grass_modlist_sha256(modlist))
-        # run31: other stages toggle disabled rows (DynDOLOD Output); disabled rows are not inputs
-        modlist.write_bytes(b"+ModA\n-DynDOLOD Output - E115\n")
-        m_a = st._grass_modlist_sha256(modlist)
-        modlist.write_bytes(b"+ModA\n-Other\n-DynDOLOD Output - E115\n")
-        self.assertEqual(m_a, st._grass_modlist_sha256(modlist))
-        modlist.write_bytes(b"+ModA\n+DynDOLOD Output - E115\n")
-        self.assertNotEqual(m_a, st._grass_modlist_sha256(modlist))
         self.assertIn("[added +DynDOLOD Output - E115]", st._grass_modlist_diff(
             [b"+ModA"], [b"+ModA", b"+DynDOLOD Output - E115"]))
 
@@ -588,7 +606,7 @@ class GrassFingerprintTests(FakeMO2, unittest.TestCase):
                 mock.patch.object(st, "_grass_run", side_effect=fake_run), \
                 mock.patch.object(st, "_grass_completion", return_value={"files": {}}), \
                 mock.patch.object(st, "await_helpers_exit"):
-            with self.assertRaisesRegex(ValueError, r"changed: .*modlist_sha256"):
+            with self.assertRaisesRegex(ValueError, r"changed: .*mods"):
                 st.grass_precache(self.ctx, execute=True, timeout_seconds=60)
 
 

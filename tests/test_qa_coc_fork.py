@@ -50,6 +50,10 @@ class QACocForkOffline(FakeMO2, unittest.TestCase):
                          "QA_CONSOLE_NOT_READY", "COC_SUBMITTED", "GetCurrentThreadId",
                          "std::chrono::seconds(180)", "compare_exchange_strong"):
             self.assertIn(required, src)
+        self.assertIn("held - original.arrowCount", src)  # arrows restore by delta, not a fixed 30
+        self.assertNotIn("IronArrow(), 30, RE::ITEM_REMOVE_REASON::kRemove", src)
+        self.assertIn("IronArrow() && original.arrowCount >= 0", src)  # no addedArrows guard: a shortfall is added back
+        self.assertIn("IronArrow(), nullptr, original.arrowCount - held, nullptr", src)
         self.assertIn("std::thread poster(", src)  # timer only, no game/UI access
         self.assertIn("std::this_thread::sleep_for(std::chrono::milliseconds(100))", src)
         self.assertNotIn("CenterOnCell(", src)

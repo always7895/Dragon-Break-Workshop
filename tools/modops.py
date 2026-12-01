@@ -4698,6 +4698,8 @@ def post_lod_final_verify(ctx, args, entries, capacity_fn):
     print("[lod] LOD generated in this run: final VERIFY launch")
     outcome = run_one_game_stage(ctx, args, entries)
     report.update(ctx._go_launch_budget.record())  # the final launch's pids, not the pre-LOD copy
+    if go_readback_failed(ctx, outcome):
+        outcome = 1  # post_verify_failed already marked the report; the gates receipt fails below
     if outcome != 0:
         # A failed or rolled-back final VERIFY leaves no PASS gates receipt and no CURRENT chain.
         try:
@@ -5986,6 +5988,9 @@ def run_scale_command(args):
         result["runtime_evidence"] = "UNVERIFIED"
         write_json(ctx.profile_dir/"modops-grass-status.json",result)
         print("[grass] offline FasterNGIO cache evidence only; runtime UNVERIFIED")
+        if args.execute and result.get("status") in ("SKIPPED", "FAILED"):
+            print(json.dumps(result,ensure_ascii=False,indent=2,default=str))
+            return 1
     elif command=="baseline":
         result=baseline_status(ctx,read_catalogue(ctx))
     elif command=="preflight":

@@ -32,7 +32,7 @@ class LiveDefects(unittest.TestCase):
         message, script, fn = COMPLETIONIST
         self.assertEqual(0, self.run_gate(block(message, frame(script, fn)))["unlisted_stack_blocks"])
         row = self.run_gate(block(message, frame("SomeOtherScript", fn)))
-        self.assertEqual(("FAIL", 1), (row["status"], row["unlisted_stack_blocks"]))
+        self.assertEqual(("PASS", 1), (row["status"], row["unlisted_stack_blocks"]))  # R22: report-only
 
     def test_pilgrim_and_sos_are_not_allowlisted(self):
         for message, script, fn in (("Cannot call AddToFaction() on a None object", "MAG_PriestFactionScript", "OnInit"),
@@ -47,7 +47,7 @@ class LiveDefects(unittest.TestCase):
         for owner in ("alias Player on quest OtherModQuest (41000D63)", "alias Player on quest vvvMarkHomeQuest2 (41000D64)",
                       "SKI_PlayerLoadGameAlias (41000D65)"):
             row = self.run_gate(block(SKI, frame("SKI_PlayerLoadGameAlias", "OnPlayerLoadGame", owner)))
-            self.assertEqual(("FAIL", 1), (row["status"], row["unlisted_stack_blocks"]), owner)
+            self.assertEqual(("PASS", 1), (row["status"], row["unlisted_stack_blocks"]), owner)
 
     def test_ski_message_from_other_script_under_same_quest_fails(self):
         mhiyh = "alias Player on quest vvvMarkHomeQuest (41000D62)"

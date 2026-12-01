@@ -243,7 +243,9 @@ def restore_stale(path):
 def restore_stale_overrides(profile_dir):
     """restore_stale for every profile file this module overrides: the inis and the modlist.txt /
     plugins.txt around the QA mod (call before any normal launch)."""
-    return [name for name in PROFILE_INIS + PROFILE_LISTS if restore_stale(Path(profile_dir) / name)]
+    # loadorder.txt and SkyrimCustom.ini are overridden by the grass run (modops_stability._grass_run)
+    names = PROFILE_INIS + PROFILE_LISTS + ("loadorder.txt", "SkyrimCustom.ini")
+    return [name for name in names if restore_stale(Path(profile_dir) / name)]
 
 
 class RestoreFailed(OSError):
@@ -273,7 +275,9 @@ class ProfileFile:
         except OSError as exc:
             raise RestoreFailed(f"{self.path}: stale override not restored: {exc}") from exc
         self.original = self.path.read_bytes() if self.path.is_file() else None
-        text = self.original.decode("utf-8-sig") if self.original is not None else ""
+        # a backup-only subclass (render not overridden) never reads the text: do not fail on its encoding
+        text = (self.original.decode("utf-8-sig")
+                if self.original is not None and type(self).render is not ProfileFile.render else "")
         self.path.parent.mkdir(parents=True, exist_ok=True)
         backup, absent = _sidecars(self.path)
         staging = Path(f"{backup}.tmp")
@@ -300,7 +304,10 @@ class ProfileFile:
     def __exit__(self, *_exc):
         if not self.applied:
             return False
-        restore_stale(self.path)
+        try:
+            restore_stale(self.path)
+        except OSError as exc:
+            raise RestoreFailed(f"{self.path}: restore failed: {exc}") from exc
         self.applied = False
         return False
 
@@ -6975,7 +6982,9 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
             # check() still applies all dialog/crash/identity/IME checks.
             pids = st.skyrim_pids()
             return check(current_pids=pids), _skyrim_pid_alive(state["pid"], st.skyrim_pids)
-        actions = run_action_qa(ui_sender, native,
+        # c1 and l3 are stability passes with their own cells: no action rows there.
+        actions = {"status": "SKIPPED", "reason": "C1_L3_MODE", "groups": []} if (c1 or l3) else run_action_qa(
+            ui_sender, native,
             capture=lambda label: capture_window(state["pid"], run_dir / (label+".png"),
                                                   timeout=3, max_width=1280, max_bytes=3_000_000),
             health_check=check, process_alive=lambda: state["pid"] in st.skyrim_pids(),
@@ -6985,7 +6994,7 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
             defer_equipment_restore=visual_checks, place_spot=True, pin_camera=True)
         res["actions"] = actions
         mark("actions_end")
-        if actions["status"] != "PASS":
+        if actions["status"] not in ("PASS", "SKIPPED"):
             if check():
                 return
             finish("ACTION_QA_" + actions["reason"], status="UNVERIFIED")
@@ -7110,7 +7119,7 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
         # (an unprotected player drifted into combat before the save). Only the
         # equipment is restored here; the full native restore runs after the
         # save-check and the MCM pages, and the finally block restores on any exit.
-        if visual_checks:
+        if visual_checks or actions["status"] == "SKIPPED":   # skipped rows restored nothing
             try:
                 equipment = native.await_state(
                     native.request("equipment_restore", guard=_native_poll_guard(ui_sender.guard)),

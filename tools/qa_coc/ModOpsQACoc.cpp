@@ -681,8 +681,14 @@ namespace
                     nullptr, 1, nullptr, false, true, false, true);
             if (original.addedBow && LongBow())
                 player->RemoveItem(LongBow(), 1, RE::ITEM_REMOVE_REASON::kRemove, nullptr, nullptr);
-            if (original.addedArrows && IronArrow())
-                player->RemoveItem(IronArrow(), 30, RE::ITEM_REMOVE_REASON::kRemove, nullptr, nullptr);
+            if (IronArrow() && original.arrowCount >= 0) {
+                // Delta, not a fixed 30: arrows fired or picked up since capture shift the count either way.
+                const auto held = QAItemCount(player, IronArrow());
+                if (held > original.arrowCount)
+                    player->RemoveItem(IronArrow(), held - original.arrowCount, RE::ITEM_REMOVE_REASON::kRemove, nullptr, nullptr);
+                else if (held < original.arrowCount)
+                    player->AddObjectToContainer(IronArrow(), nullptr, original.arrowCount - held, nullptr);
+            }
             if (qaBookRef) {
                 if (auto* placed = RE::TESForm::LookupByID<RE::TESObjectREFR>(qaBookRef)) {
                     placed->Disable();

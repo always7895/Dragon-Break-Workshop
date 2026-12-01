@@ -153,6 +153,16 @@ class E1FinalVerify(TempCase):
         self.assertEqual("VERIFY_PASS", ctx._go_report["first_verify_outcome"])
         self.assertIsNot(old, ctx._go_launch_budget)
 
+    def test_post_lod_final_verify_runs_the_readback_and_fails_on_it(self):
+        ctx = make_ctx(self.root)
+        ctx._go_report["result"] = "VERIFY_PASS"
+        seen = []
+        with mock.patch.object(modops, "write_profile", lambda *a: None),                 mock.patch.object(modops, "_post_lod_gates", lambda *a: None),                 mock.patch.object(modops, "repair_active_masters", lambda c: None),                 mock.patch.object(modops, "go_conflict_patch", lambda c, e: None),                 mock.patch.object(modops, "go_cht_fill", lambda c: None),                 mock.patch.object(modops, "go_face_forward", lambda c, e: None),                 mock.patch.object(modops, "go_texture_refresh", lambda c, e: None),                 mock.patch.object(modops, "run_one_game_stage", lambda c, a, e: 0),                 mock.patch.object(modops, "go_readback_failed", lambda c, o: seen.append(o) or True),                 mock.patch.object(modops, "fail_lod_gates", lambda c, m: seen.append(m)),                 mock.patch("modops_plugincheck.gate", lambda *a, **k: None),                 mock.patch("modops_autogen.load_pending_lod", lambda c: []),                 mock.patch("modops_autogen.clear_pending_lod", lambda c: seen.append("cleared")),                 mock.patch.object(modops, "go_deleted_records_gate", lambda c: None):
+            self.assertEqual(1, modops.post_lod_final_verify(ctx, SimpleNamespace(), [], lambda *a, **k: {}))
+        self.assertEqual(0, seen[0])
+        self.assertTrue(seen[1].startswith("FINAL_VERIFY_FAILED"))
+        self.assertNotIn("cleared", seen)
+
     def test_post_lod_gates_report_capacity_and_validator(self):
         ctx = make_ctx(self.root)
         order = []

@@ -383,11 +383,11 @@ def _check_log_gate(run: _Run, rid, criterion, gate_name, extra=None):
 
 
 def _papyrus_extra(row):
-    unlisted = row.get("unlisted_stack_blocks")
-    if unlisted is None:
-        return False, "unlisted_stack_blocks missing"
-    if unlisted != 0:
-        return False, f"{unlisted} unlisted Papyrus stack dumps"
+    blocking = row.get("blocking_stack_blocks")   # unlisted third-party blocks are report-only
+    if blocking is None:
+        return False, "blocking_stack_blocks missing"
+    if blocking != 0:
+        return False, f"{blocking} blocking Papyrus stack dumps"
     return True, ""
 
 

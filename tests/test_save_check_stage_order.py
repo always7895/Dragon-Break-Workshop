@@ -45,7 +45,9 @@ def _assert_stage_order(test, source):
 
     # An action-QA failure returns before the later save-check guard.
     early = [n for n in ast.walk(run) if isinstance(n, ast.If)
-             and matches(n.test, 'actions["status"] != "PASS"')
+             and (matches(n.test, 'actions["status"] != "PASS"')
+                  # c1/l3 skip the action rows (SKIPPED), which is not a failure
+                  or matches(n.test, 'actions["status"] not in ("PASS", "SKIPPED")'))
              and any(isinstance(k, ast.Return) for k in ast.walk(n))]
     test.assertEqual(len(early), 1, "Failure must return before save-check")
     test.assertLess(action[0].lineno, early[0].lineno)

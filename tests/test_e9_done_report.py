@@ -33,7 +33,7 @@ def conflict_summary(**override):
 
 def e4_wrap(**statuses):
     """A modops-world.json log_gates record, merged by the real merge_e4."""
-    rows = {"papyrus": {"status": "PASS", "unlisted_stack_blocks": 0},
+    rows = {"papyrus": {"status": "PASS", "unlisted_stack_blocks": 0, "blocking_stack_blocks": 0},
             "engine_fixes_preload": {"status": "PASS", "reason": "D3DX9_PRELOAD_OK"},
             "community_shaders": {"status": "PASS", "reason": "CS_CLEAN_ACTIVE"},
             "skse_cosave": {"status": "PASS", "reason": "SKSE_PLUGIN_LIST_CLEAN"}}
@@ -311,9 +311,14 @@ class DoneReportTests(unittest.TestCase):
         row = self.assert_row(report, "loot", "NOT_DONE")
         self.assertIn("FALLBACK", row["reason"])
 
+    def test_papyrus_report_only_unlisted_blocks_stay_done(self):
+        world = good_reports()["modops-world.json"]
+        world["log_gates"] = e4_wrap(papyrus={"status": "PASS", "unlisted_stack_blocks": 3, "blocking_stack_blocks": 0})
+        self.assert_row(self.run_report({"modops-world.json": world}), "log_papyrus", "DONE")
+
     def test_papyrus_unlisted_dumps_not_done(self):
         world = good_reports()["modops-world.json"]
-        world["log_gates"] = e4_wrap(papyrus={"status": "FAIL", "unlisted_stack_blocks": 3})
+        world["log_gates"] = e4_wrap(papyrus={"status": "FAIL", "unlisted_stack_blocks": 3, "blocking_stack_blocks": 3})
         report = self.run_report({"modops-world.json": world})
         self.assert_row(report, "log_papyrus", "NOT_DONE")
 
