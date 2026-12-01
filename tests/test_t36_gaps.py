@@ -523,6 +523,15 @@ class GrassFingerprintTests(FakeMO2, unittest.TestCase):
         self.assertEqual(m_before, st._grass_modlist_sha256(modlist))
         modlist.write_bytes(b"-ModA\n*DLC: Dawnguard\n")
         self.assertNotEqual(m_before, st._grass_modlist_sha256(modlist))
+        # run31: other stages toggle disabled rows (DynDOLOD Output); disabled rows are not inputs
+        modlist.write_bytes(b"+ModA\n-DynDOLOD Output - E115\n")
+        m_a = st._grass_modlist_sha256(modlist)
+        modlist.write_bytes(b"+ModA\n-Other\n-DynDOLOD Output - E115\n")
+        self.assertEqual(m_a, st._grass_modlist_sha256(modlist))
+        modlist.write_bytes(b"+ModA\n+DynDOLOD Output - E115\n")
+        self.assertNotEqual(m_a, st._grass_modlist_sha256(modlist))
+        self.assertIn("[added +DynDOLOD Output - E115]", st._grass_modlist_diff(
+            [b"+ModA"], [b"+ModA", b"+DynDOLOD Output - E115"]))
 
     def test_grass_precache_succeeds_when_mo2_normalizes_profile_files(self):
         (self.mo2 / "mods" / "NGIO").mkdir(parents=True)

@@ -7069,7 +7069,7 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
                 for item in combat_result.get("faces") or []:
                     combat_jobs["face-" + item["subject"]] = vision_pool.submit(
                         before_native_deadline, session_deadline, functools.partial(
-                            combat_qa.judge_face, item["path"], judge_frame, ctx.profile_dir))
+                            combat_qa.judge_face, item.get("paths") or item["path"], judge_frame, ctx.profile_dir))
                 for item in combat_result.get("frames") or []:
                     if item.get("label") in ("midswing", "shout", "mounted"):
                         combat_jobs["tpose-" + item["label"]] = vision_pool.submit(

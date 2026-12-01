@@ -2916,9 +2916,11 @@ def _grass_text_sha256(path: Path, *, strip_comments: bool = False, ini: bool = 
     return hashlib.sha256(raw).hexdigest()
 
 
-def _grass_modlist_sha256(path: Path):
-    """Hash normalized +/- modlist raw-byte rows excluding Grass Cache and MO2 comment lines.
+def _grass_modlist_rows(path: Path):
+    """Enabled "+" modlist rows (raw bytes, in order) excluding Grass Cache; None when absent.
 
+    Disabled "-" rows are not inputs (files and the enabled mod list are fingerprinted
+    separately) and other stages toggle them, e.g. DynDOLOD Output, so they never count.
     "*" rows (DLC, Creation Club, Unmanaged) are MO2's view of the game Data folder, which `run`
     rewrites on exit; the Data folder itself and Skyrim.ccc are inputs, so the rows are not.
     """
@@ -2927,17 +2929,24 @@ def _grass_modlist_sha256(path: Path):
     raw = path.read_bytes()
     if raw.startswith(b"\xef\xbb\xbf"):
         raw = raw[3:]
-    raw = raw.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
-    rows = []
-    for line in raw.split(b"\n"):
-        stripped = line.strip()
-        if not stripped or stripped.startswith(b"#"):
-            continue
-        if stripped[:1] in (b"+", b"-") and stripped[1:].strip().lower() == b"grass cache":
-            continue
-        if stripped[:1] in (b"+", b"-"):
-            rows.append(stripped)
+    rows = [line.strip() for line in raw.replace(b"\r\n", b"\n").replace(b"\r", b"\n").split(b"\n")]
+    return [r for r in rows if r[:1] == b"+" and r[1:].strip().lower() != b"grass cache"]
+
+
+def _grass_modlist_sha256(path: Path):
+    rows = _grass_modlist_rows(path)
+    if rows is None:
+        return None
     return hashlib.sha256(b"\n".join(rows) + (b"\n" if rows else b"")).hexdigest()
+
+
+def _grass_modlist_diff(before, after):
+    """Short added/removed row summary for the "inputs changed" error."""
+    old, new = set(before or ()), set(after or ())
+    parts = [sign + row.decode("utf-8", "replace") for sign, rows in
+             (("added ", [r for r in (after or ()) if r not in old]), ("removed ", [r for r in (before or ()) if r not in new]))
+             for row in rows[:5]]
+    return "; modlist rows " + ", ".join(f"[{p}]" for p in parts) if parts else ""
 
 
 def _grass_inputs(ctx, config):
@@ -3530,6 +3539,7 @@ def grass_precache(ctx, *, execute=False, timeout_seconds=3600):
                     "--world", ",".join(config["worlds"]), "--reject", "cpu",
                     "--placement", "vanilla", "--game-ini-dir", str(ini_dir),
                     "--write-empty-cells", "--seasons", config["seasons"]]
+            rows_before = _grass_modlist_rows(ctx.profile_dir / "modlist.txt")
             log = _grass_run(ctx, exe, args, timeout_seconds, run)
             await_helpers_exit(timeout_s=30.0)  # exit proven before any later game launch
             complete = _grass_completion(out, log, config)
@@ -3542,7 +3552,9 @@ def grass_precache(ctx, *, execute=False, timeout_seconds=3600):
                     + [k for k in set(inputs) | set(after_inputs) if k not in ("files", "profile_files")
                        and inputs.get(k) != after_inputs.get(k)])
                 raise ValueError("grass inputs changed during generation; old cache retained"
-                                 + (f" (changed: {', '.join(moved[:5])})" if moved else ""))
+                                 + (f" (changed: {', '.join(moved[:5])})" if moved else "")
+                                 + _grass_modlist_diff(
+                                     rows_before, _grass_modlist_rows(ctx.profile_dir / "modlist.txt")))
             _grass_idle(ctx)
             if _grass_visible(ctx, replacement=staged) != complete["files"]:
                 raise ValueError("other enabled/Overwrite caches would pollute the generated cache")

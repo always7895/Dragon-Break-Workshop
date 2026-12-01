@@ -38,6 +38,7 @@ DUMMY_MELEE_REACH = 150.0        # a swing needs the dummy this close (native pl
 KILL_SWINGS = 5                  # real swings the kill row may spend (a swing at 140 units can miss)
 DUMMY_ONE_HEALTH_MAX = 1.5       # a dummy above this is not at one health
 
+FACE_SHOTS = 3   # bounded frames per face subject
 FACE_SUBJECTS = (("dummy", "face_dummy"), ("alvor", "face_alvor"), ("sigrid", "face_sigrid"))
 FACE_QUESTION = ("This is a close-up of a character's face in Skyrim. Does the face skin tone match the "
                  "neck, with no black or dark face?")
@@ -293,7 +294,15 @@ def run_combat(sender, native, capture, *, health_check, window_state,
                 ok = face_framed(reply)
             if ok:
                 break
-        path = frame("face-" + name) if ok else None
+        # R31: the native flags can hold while the subject turns away (Alvor's back, run 31). Take a few
+        # frames, re-polling between them; vision judges them in order and the first PASS counts.
+        paths = []
+        for shot in range(FACE_SHOTS if ok else 0):
+            if shot:
+                if not face_framed(ask(command, must_ok=False)):
+                    break   # keep the frames already taken
+            paths.append(frame("face-" + name + ("" if not shot else "-%d" % (shot + 1))))
+        path = paths[0] if paths else None
         after = ask(command, must_ok=False) if ok else reply
         still = bool(ok and after.get("ok") is True and _num(after.get("face_distance"))
                      and after["face_distance"] <= 160.0)
@@ -302,7 +311,7 @@ def run_combat(sender, native, capture, *, health_check, window_state,
         if not third:
             raise RuntimeError("FACE_CAMERA_NOT_RESTORED")
         if ok and still and path:
-            result["faces"].append({"subject": name, "path": path})
+            result["faces"].append({"subject": name, "path": path, "paths": [p for p in paths if p]})
         passed = bool(ok and still and path)
         return verdict(passed, "FACE_FRAMED_SCREENSHOT", "FACE_NOT_FRAMED",
                        subject=name, face_distance=reply.get("face_distance"), screenshot=path)
@@ -645,7 +654,14 @@ def _frame_verdict(path, question, choices, expected, judge, profile_dir):
 
 
 def judge_face(path, judge, profile_dir=None):
-    return _frame_verdict(path, FACE_QUESTION, FACE_CHOICES, "match", judge, profile_dir)
+    """`path` is one screenshot or the list taken for a subject: the first PASS wins, else the first verdict."""
+    first = None
+    for one in (path if isinstance(path, (list, tuple)) else [path]):
+        out = _frame_verdict(one, FACE_QUESTION, FACE_CHOICES, "match", judge, profile_dir)
+        if out.get("status") == "PASS":
+            return out
+        first = first or out
+    return first or _frame_verdict(None, FACE_QUESTION, FACE_CHOICES, "match", judge, profile_dir)
 
 
 def judge_tpose(path, judge, profile_dir=None):

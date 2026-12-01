@@ -145,6 +145,11 @@ class UiTreePersistenceTests(unittest.TestCase):
         for needle in ("Win32_Process", "root_pid", "MainInstruction", "tool dialog:"):
             self.assertIn(needle, text)
 
+    def test_world_list_rows_match_by_editor_id_prefix(self):
+        # Live run 31: rows read "Tamriel (FULL name) - Skyrim.esm [Seasons]", never the bare EditorID.
+        text = (ROOT / "tools" / "uia" / "Drive-Window.ps1").read_text(encoding="utf-8-sig")
+        self.assertIn('$have.StartsWith($w + " (")', text)
+
 
 class EasyNpcCauseTests(unittest.TestCase):
     def test_inline_names_in_a_localized_plugin_are_detected(self):

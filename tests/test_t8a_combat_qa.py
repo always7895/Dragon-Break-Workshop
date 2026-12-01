@@ -231,6 +231,18 @@ class CombatGroupTests(unittest.TestCase):
         self.assertEqual("PASS", rows(result)["face_sigrid"]["status"])
         self.assertGreaterEqual(world.calls.count("face_sigrid"), 3 + 5)   # slip, then a full 2 s settle again
         self.assertEqual(1, shots.count("combat-face-sigrid"))
+        self.assertEqual(cq.FACE_SHOTS, len([x for x in shots if x.startswith("combat-face-sigrid")]))
+
+    def test_face_judge_takes_first_pass_of_several_frames(self):
+        seen = []
+
+        def judge(path, *_a, **_k):
+            seen.append(path)
+            return {"status": "PASS" if path == "b.png" else "FAIL"}
+        self.assertEqual("PASS", cq.judge_face(["a.png", "b.png", "c.png"], judge)["status"])
+        self.assertEqual(["a.png", "b.png"], seen)
+        self.assertEqual("FAIL", cq.judge_face(["a.png", "c.png"], judge)["status"])
+        self.assertEqual("PASS", cq.judge_face("b.png", judge)["status"])
 
     def test_all_rows_pass_and_world_is_cleaned(self):
         result, world, shots = run()

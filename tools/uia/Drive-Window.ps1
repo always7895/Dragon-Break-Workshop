@@ -118,7 +118,10 @@ function Find-Element($window, $step) {
             $scanned++
             if ($scanned -gt 3000) { break }
             try {
-                if ($wanted -contains (Normalize-UiName $el.Current.Name)) { return $el }
+                $have = Normalize-UiName $el.Current.Name
+                if ($wanted -contains $have) { return $el }
+                # DynDOLOD world list rows read "EditorID (FULL name) - plugin" (live run 31)
+                foreach ($w in $wanted) { if ($have.StartsWith($w + " (")) { return $el } }
             }
             catch { continue }
         }
@@ -410,13 +413,22 @@ foreach ($step in $spec.steps) {
                 }
                 elseif ($op -eq "check") {
                     $pattern = Use-Pattern $element ([System.Windows.Automation.TogglePattern]::Pattern)
-                    if (-not $pattern) { throw "element has no TogglePattern" }
-                    $want = [System.Windows.Automation.ToggleState]::Off
-                    if ($step.state) { $want = [System.Windows.Automation.ToggleState]::On }
-                    $guard = 0
-                    while ($pattern.Current.ToggleState -ne $want -and $guard -lt 3) { $pattern.Toggle(); $guard++ }
-                    if ($pattern.Current.ToggleState -ne $want) { throw "toggle did not reach the requested state" }
-                    $entry.ok = $true
+                    if (-not $pattern) {
+                        # DynDOLOD's worldspace list is a multi-select list box: "checked" means selected (run 31).
+                        $sel = Use-Pattern $element ([System.Windows.Automation.SelectionItemPattern]::Pattern)
+                        if (-not $sel) { throw "element has no TogglePattern or SelectionItemPattern" }
+                        if ($step.state) { $sel.AddToSelection() } else { $sel.RemoveFromSelection() }
+                        if ([bool]$sel.Current.IsSelected -ne [bool]$step.state) { throw "selection did not reach the requested state" }
+                        $entry.ok = $true
+                    }
+                    else {
+                        $want = [System.Windows.Automation.ToggleState]::Off
+                        if ($step.state) { $want = [System.Windows.Automation.ToggleState]::On }
+                        $guard = 0
+                        while ($pattern.Current.ToggleState -ne $want -and $guard -lt 3) { $pattern.Toggle(); $guard++ }
+                        if ($pattern.Current.ToggleState -ne $want) { throw "toggle did not reach the requested state" }
+                        $entry.ok = $true
+                    }
                 }
                 elseif ($op -eq "set_text") {
                     $pattern = Use-Pattern $element ([System.Windows.Automation.ValuePattern]::Pattern)
