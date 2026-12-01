@@ -267,6 +267,31 @@ class CompletionDialogTests(unittest.TestCase):
         self.assertEqual("SUCCESS", result["status"])
         self.assertEqual(["Start", "Save and Exit"], self.clicks(driver))
 
+    def test_dyndolod_save_plugins_prompt_proves_completion_before_its_log_exists(self):
+        text = ("tool dialog: Elapsed Time: 00:03: Save DynDOLOD plugins, save plugins and zip output, exit "
+                "DynDOLOD without saving, check the log? | zip [buttons: Save and Exit, Save, Zip and Exit, "
+                "Exit DynDOLOD, Check log, Close]")
+        result, driver, hooks, path = self.run_tool(self.tool("dyndolod"), {"log.txt": ""},
+                                                    probe_text=text, from_poll=1)
+        self.assertEqual("SUCCESS", result["status"], result)
+        self.assertEqual(["Start", "Save and Exit"], self.clicks(driver))
+        failed, driver, _h, _p = self.run_tool(self.tool("dyndolod"), {"log.txt": "fatal: boom\n"},
+                                               probe_text=text, from_poll=1)
+        self.assertIsInstance(failed, gr.AutogenError)
+        self.assertNotIn("Save and Exit", self.clicks(driver))
+
+    def test_prompt_proof_needs_an_empty_log_and_final_log_enforces_failure_lines(self):
+        text = ("tool dialog: DynDOLOD: Save DynDOLOD plugins, save plugins and zip output, exit "
+                "DynDOLOD without saving, check the log? | zip [buttons: Save and Exit, Exit DynDOLOD]")
+        result, driver, _h, _p = self.run_tool(self.tool("dyndolod"), {"log.txt": "working\n"},
+                                               probe_text=text, from_poll=1)
+        self.assertIsInstance(result, gr.AutogenError)  # a non-empty log without success is not completion
+        self.assertNotIn("Save and Exit", self.clicks(driver))
+        hooks = _t35.make_hooks(_t35.FakeClock(), logs={"log.txt": "ok\nfatal: late\n"})
+        tool = self.tool("dyndolod", final_log={"required": [], "errors": r"NOPE"})
+        with self.assertRaisesRegex(gr.AutogenError, "LOG_ERROR"):
+            gr.check_final_log(hooks, tool)
+
     def test_build_lod_tools_wires_prompts_and_native_output_folders(self):
         ctx = type("Ctx", (), {})()
         paths = {k: Path("E:/tools") / (k + ".exe") for k in ("texgen", "xlodgen", "dyndolod")}

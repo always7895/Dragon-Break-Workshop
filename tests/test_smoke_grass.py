@@ -197,12 +197,12 @@ class GrassPrecacheSmoke(FakeMO2, unittest.TestCase):
                    self.ini / 'Skyrim.ini', self.game / 'Data' / 'Seasons' / 'Rules_WIN.ini']
         for path in changes:
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(b'initial')
+            path.write_bytes(b'[Grass]\nx=1\n')  # Skyrim.ini counts only [Grass] values
         self.generate()
         for path in changes:
             original = path.read_bytes()
             with self.subTest(path=path.name):
-                path.write_bytes(b'changed')
+                path.write_bytes(b'[Grass]\nx=2\n')
                 self.assertEqual('NEEDS_PRECACHE', stability.grass_precache(self.ctx)['status'])
                 path.write_bytes(original)
         self.config['seasons'] = 'off'
@@ -613,6 +613,29 @@ class GrassPrecacheSmoke(FakeMO2, unittest.TestCase):
             path.write_bytes(b'b' * 101)
             os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
             self.assertEqual('NEEDS_PRECACHE', stability.grass_precache(self.ctx)['status'])
+
+    def test_regenerated_pgpatcher_output_with_same_bytes_keeps_the_fingerprint(self):
+        mod = self.mo2 / 'mods' / 'PGPatcher Output' / 'meshes'
+        mod.mkdir(parents=True)
+        big, small = mod / 'big.nif', mod / 'small.nif'
+        big.write_bytes(b'a' * 100)
+        small.write_bytes(b'b' * 10)
+        modops.write_text(self.ctx.profile_dir / 'modlist.txt', '+PGPatcher Output\n# Owner order\n')
+        with mock.patch.object(stability, 'GRASS_HASH_MAX', 30):
+            fingerprint = lambda: stability._grass_inputs(self.ctx, stability._grass_config(self.ctx))[0]
+            hashed = []
+            real = modops.sha256
+            with mock.patch.object(modops, 'sha256', lambda t: hashed.append(Path(t).name) or real(t)):
+                first, again = fingerprint(), fingerprint()
+            self.assertEqual(first, again)
+            self.assertEqual(1, hashed.count('big.nif'))  # unchanged large output is hashed once per process
+            stamp = big.stat()
+            for path in (big, small):  # go rewrote identical bytes: only the mtime moved
+                os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns + 5_000_000_000))
+            self.assertEqual(first, fingerprint())
+            big.write_bytes(b'c' * 100)  # real content change at the same size
+            self.assertNotEqual(first, fingerprint())
+            self.assertEqual(1, sum(k.endswith('big.nif') for k in stability._GRASS_HASH_CACHE))  # entries replaced
 
 
 if __name__ == '__main__':

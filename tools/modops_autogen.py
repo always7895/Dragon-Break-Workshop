@@ -912,7 +912,7 @@ def build_lod_tools(ctx, automation, paths, work: Path, preset):
         if native_name:
             native_dir = exe.parent / native_name
             tools[-1]["native_output_dir"] = native_dir
-            tools[-1]["completion_ready"] = lambda d=native_dir: _has_files(d)
+            tools[-1]["completion_ready"] = lambda d=native_dir, o=out: _has_files(d) or _has_files(o)
         if key in COMPLETION_DIALOGS:
             tools[-1]["completion_dialog"] = COMPLETION_DIALOGS[key]
         tools[-1]["allowed_switches"] = LOD_SWITCHES

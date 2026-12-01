@@ -87,6 +87,7 @@ PERF_EXTENSION_MAX_S = 40     # idle extension so the perf sample reaches its mi
 NATIVE_RERUN_ERRORS = ("NATIVE_REPLY_TIMEOUT", "NATIVE_REQUEST_PUBLISH_TIMEOUT")
 ATTACK_LATCH_S = 2.5  # the same non-zero attack_state this long is a latched kDraw (L1 run 11), not a swing
 ATTACK_EVENT_QUIET_MS = 800  # no attack graph event this long = the swing is over (graph events replace attack_state)
+NATIVE_CONTROLS_WAIT_S = 20.0  # input_ready window: covers a ~10 s control outage
 NATIVE_READY_WAIT_S = 5.0  # fresh-request window for a not-yet-ready native state before it stays a hard FAIL
 ACTION_QA_BUDGET_S = 300.0  # fail-closed 5-minute cap; normal native replies much faster
 CAMERA_JUDGED_GROUPS = ("third_person", "jump_sprint", "draw_sword", "light_attacks",
@@ -1580,6 +1581,15 @@ def qa_attack_evidence(power, base, state):
     return base.get("attack_state") == 0 and type(attack) is int and attack > 0
 
 
+def qa_controls_on(state):
+    """Jump, ready-weapon and sprint input are not switched off (an unknown value passes).
+
+    L1 run 35: right after the spot teleport these three went false for ~10 s while movement stayed on,
+    and the F presses sent meanwhile were swallowed. Cause not identified (see RESULT-R35 round 2)."""
+    return all(state.get(k) is not False for k in ("jump_input_enabled", "ready_weapon_input_enabled",
+                                                   "sprint_input_enabled"))
+
+
 def qa_input_ready(state, *, allow_latched=False):
     """Safe moment for any action or combat input: idle, steady and no menu open.
 
@@ -2196,11 +2206,13 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
             raise ActionQAError("ACTION_OBSERVATION_DEADLINE")
         return current
 
-    def ready_for_input():
+    def ready_for_input(until=None):
         """One wait before every action input: fresh echoed replies until idle, steady, menu closed."""
         try:
-            return state(predicate=lambda s: action_ready(s) and qa_input_ready(s, allow_latched=attack_latched(s)),
-                         observe_timeout=NATIVE_READY_WAIT_S, retry_timeouts=True, criterion="input_ready")
+            return state(predicate=lambda s: action_ready(s) and qa_input_ready(s, allow_latched=attack_latched(s))
+                         and qa_controls_on(s),
+                         observe_timeout=NATIVE_CONTROLS_WAIT_S, retry_timeouts=True, criterion="input_ready",
+                         until=until)
         except NativeQAError as exc:
             if str(exc) != "NATIVE_STATE_UNVERIFIED":
                 raise
@@ -2208,7 +2220,12 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
 
     def key(name, ms=80, during=False, *, until=None, ready=True):
         if ready:
-            ready_for_input()
+            try:
+                ready_for_input(until)
+            except ActionQAError as exc:  # the shared wait ran into this key's own deadline
+                if str(exc) == "ACTION_OBSERVATION_DEADLINE" and name == "R":
+                    raise ActionQAError("WEAPON_TRANSITION_DEADLINE") from exc
+                raise
         guard()
         if until is not None and clock() + ms / 1000 >= until:
             raise ActionQAError("WEAPON_TRANSITION_DEADLINE" if name == "R" else "ACTION_OBSERVATION_DEADLINE")
@@ -2290,17 +2307,34 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
         timed("focus_guard", sender.guard)
 
     def set_camera(current, *, first):
-        deadline = min(started + ACTION_QA_BUDGET_S, clock() + 12)
         criterion = "first_person_true" if first else "third_person_true"
+
+        def at_target(s):
+            if camera_is(s, first=first):
+                return True
+            if camera_is(s, first=not first):
+                return False
+            raise ActionQAError("CAMERA_STATE_UNVERIFIED")
+
+        if not at_target(current):
+            # The one long wait (a control outage can last ~10 s) comes before the toggle window starts.
+            current = ready_for_input()
+            at_target(current)
+        deadline = min(started + ACTION_QA_BUDGET_S, clock() + 12)
         attempts = 0
         while clock() < deadline:
-            if not camera_is(current, first=first):
-                if not camera_is(current, first=not first):
-                    raise ActionQAError("CAMERA_STATE_UNVERIFIED")
+            if not at_target(current):
                 if attempts >= 2:
                     raise NativeQAError("NATIVE_STATE_UNVERIFIED")
-                key("F")
-                attempts += 1
+                try:
+                    current = ready_for_input(deadline)  # fresh read, bounded by the toggle window
+                    if not at_target(current):
+                        key("F", until=deadline, ready=False)
+                        attempts += 1
+                except ActionQAError as exc:
+                    if str(exc) not in ("NATIVE_ACTION_STATE_UNVERIFIED", "ACTION_OBSERVATION_DEADLINE"):
+                        raise
+                    break
             remaining = deadline - clock()
             if remaining <= 0:
                 break

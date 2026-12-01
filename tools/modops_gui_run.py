@@ -150,8 +150,10 @@ COMPLETION_DIALOGS = {
                      r"(?:Exit DynDOLOD(?:, zip and exit)?, check log or restart\?|"
                      r"Save DynDOLOD plugins, save plugins and zip output, exit DynDOLOD without saving, check the log\?)"
                  ),
-                 "buttons": ("Save and Exit", "Save & Exit", "Exit DynDOLOD")},
-}
+                 "buttons": ("Save and Exit", "Save & Exit", "Exit DynDOLOD"),
+                 # DynDOLOD writes its log file only on save, so this end-of-generation prompt
+                 # (live run 35: no log yet at 13:42) is itself the proof of completion.
+                 "proof_regex": r"Save DynDOLOD plugins, save plugins and zip output"}}
 _UNSAFE_BUTTON = re.compile(r"(?i)zip|check log|restart|ignore|cancel|close")
 
 
@@ -176,7 +178,7 @@ def completion_button(tool, text):
     return ""
 
 
-def log_confirms_completion(hooks, tool, *, attempts=3, pause=2):
+def log_confirms_completion(hooks, tool, *, attempts=3, pause=2, prompt=""):
     """True when the tool log shows success and no failure. A tool that wrote no log at all is
     confirmed by `completion_ready()` (its output folder holds files); a failure line never is."""
     ok = re.compile(tool["success_regex"], re.M) if tool.get("success_regex") else None
@@ -188,6 +190,9 @@ def log_confirms_completion(hooks, tool, *, attempts=3, pause=2):
         if ok is not None and ok.search(text):
             return True
         if not text.strip():
+            proof = (tool.get("completion_dialog") or {}).get("proof_regex")
+            if proof and re.search(proof, str(prompt)):
+                return True  # no log yet (DynDOLOD writes it on save): the end prompt is the proof
             ready = tool.get("completion_ready")
             if callable(ready) and ready():
                 return True
@@ -285,10 +290,12 @@ def check_final_log(hooks, tool, *, attempts=3, pause=2):
     if not spec:
         return []
     bad = re.compile(spec["errors"], re.M) if spec.get("errors") else None
+    # A log written only on save was never polled: the run's own failure lines count here too.
+    fail = re.compile(tool["failure_regex"], re.M) if tool.get("failure_regex") else None
     missing = list(spec.get("required", ()))
     for index in range(attempts):
         text = _read_log_candidate(hooks, tool["log_path"])
-        hit = bad.search(text) if bad is not None else None
+        hit = (bad.search(text) if bad is not None else None) or (fail.search(text) if fail is not None else None)
         if hit:
             raise AutogenError(f"LOG_ERROR: {tool['label']}: {hit.group(0).strip()[:300]}")
         missing = [p for p in spec.get("required", ()) if not re.search(p, text, re.M)]
@@ -352,7 +359,8 @@ def run_gui_tool(hooks, tool, *, evidence_path):
         def answer_completion(text):
             """Click the safe exit button of the tool's own completion prompt; "" for anything else."""
             button = completion_button(tool, text)
-            if not button or not log_confirms_completion(hooks, tool):
+            instruction = str(text).partition(" [buttons: ")[0].split(" | ")[0]
+            if not button or not log_confirms_completion(hooks, tool, prompt=instruction):
                 return ""
             evidence["completion_dialog"] = {"text": text, "clicked": button}
             hooks.lease(label + " completion")

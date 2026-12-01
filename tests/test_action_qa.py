@@ -971,6 +971,59 @@ class ActionQAOffline(unittest.TestCase):
         self.assertEqual(2, sender.events.count("F"))
         self.assertEqual("third_person_true", result["groups"][0]["failing_criterion"])
 
+    def test_inputs_wait_for_jump_ready_weapon_and_sprint_controls_after_the_spot(self):
+        # L1 run 35: ~10 s after the spot jump, ready-weapon and sprint input were off (movement on);
+        # both F presses fell into that window and the group failed NATIVE_STATE_UNVERIFIED.
+        holder, at_press = [], []
+        class LoadingBridge(PollingBridge):
+            loading = 0
+            def request(bridge, command, **kwargs):
+                if command == "state" and not bridge.calls.count("state"):
+                    bridge.loading = 25  # the spot load starts just before the camera group
+                if command == "state" and bridge.loading:
+                    bridge.loading -= 1
+                    bridge.state.update(jump_input_enabled=False, ready_weapon_input_enabled=False)
+                elif command == "state":
+                    bridge.state.update(jump_input_enabled=True, ready_weapon_input_enabled=True)
+                return super().request(command, **kwargs)
+        def factory(clock):
+            holder.append(LoadingBridge(clock))
+            return holder[0]
+        original = Sender.key
+        def key(sender, name, ms=80, *, during=None):
+            if name == "F":
+                at_press.append(holder[0].state["jump_input_enabled"])
+            return original(sender, name, ms, during=during)
+        with mock.patch.object(Sender, "key", key):
+            result, sender, _ = self.run_actions(bridge_factory=factory)
+        self.assertEqual("PASS", result["status"], result)
+        self.assertTrue(at_press and all(at_press), at_press)
+
+    def test_camera_already_at_target_after_the_outage_wait_sends_no_toggle(self):
+        class OutageBridge(PollingBridge):
+            loading = 0
+            def request(bridge, command, **kwargs):
+                if command == "state" and not bridge.calls.count("state"):
+                    bridge.loading = 8
+                if command == "state" and bridge.loading:
+                    bridge.loading -= 1
+                    bridge.state.update(jump_input_enabled=False)
+                    if not bridge.loading:  # the camera ends up third person on its own
+                        bridge.state.update(jump_input_enabled=True, first_person=False, third_person=True)
+                return super().request(command, **kwargs)
+        result, sender, _ = self.run_actions(bridge_factory=OutageBridge)
+        self.assertEqual("PASS", result["status"], result)
+        self.assertEqual(1, sender.events.count("F"))  # only the final first-person restoration
+
+    def test_no_camera_toggle_when_controls_never_return(self):
+        class StuckBridge(PollingBridge):
+            def request(bridge, command, **kwargs):
+                bridge.state.update(ready_weapon_input_enabled=False)
+                return super().request(command, **kwargs)
+        result, sender, _ = self.run_actions(bridge_factory=StuckBridge)
+        self.assertEqual("UNVERIFIED", result["status"])
+        self.assertNotIn("F", sender.events)
+
     def test_camera_retries_once_after_verified_ignored_toggle(self):
         from types import SimpleNamespace
         original = Sender.key

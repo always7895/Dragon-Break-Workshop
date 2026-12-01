@@ -2663,6 +2663,10 @@ def _grass_roots(ctx, *, replacement=None):
 # winners are identified by provider path, size and mtime_ns. Ordinary play touches
 # none of the inputs below, so it never invalidates a cache.
 GRASS_HASH_MAX = 64 * 1024
+# Outputs go regenerates with identical bytes and a new mtime: content, not mtime, is their identity.
+GRASS_ALWAYS_HASH = ("pgpatcher output", "easynpc output", "modops - conflict patch",
+                     "modops - cht fill", "modops - face forward")
+_GRASS_HASH_CACHE = {}  # path -> (stamp, sha256); one entry per path, bounds the rehash of large outputs
 GRASS_CONSUMER = ("GrassConfig", "Use-grass-cache")
 # Consumer-side switches the cache does not depend on: never fingerprint inputs, so applying the
 # policy below cannot invalidate the cache it was applied for.
@@ -2953,7 +2957,7 @@ def _grass_inputs(ctx, config):
     Plugins, BSAs, meshes (.nif), the plugin INIs, NGIO/Seasons configuration and the
     two Seasons/tweaks DLLs, plus load order and the game INIs. Textures, LOD, unrelated
     INIs (MCM settings, shader cache) and SkyrimPrefs.ini are not inputs. Files up to
-    GRASS_HASH_MAX are content-hashed; larger ones record provider, size and mtime_ns.
+    GRASS_HASH_MAX are content-hashed; larger ones record provider, size and mtime_ns (content-hashed when go regenerates them).
     Whole BSAs invalidate even when a changed member is shadowed. Output caches are
     never inputs. GrassControl.ini contributes its parsed values except the consumer
     switch, which the cache does not depend on.
@@ -2991,9 +2995,18 @@ def _grass_inputs(ctx, config):
                 files[relative] = {"provider": owner.casefold(), "settings": settings}
             continue
         stat = path.stat()
-        row = {"provider": owner.casefold(), "size": stat.st_size, "mtime_ns": stat.st_mtime_ns}
+        row = {"provider": owner.casefold(), "size": stat.st_size}
+        # go regenerates PGPatcher meshes with identical bytes and a new mtime: identity is content
         if stat.st_size <= GRASS_HASH_MAX:
             row["sha256"] = _modops().sha256(path)
+        elif owner.casefold() in GRASS_ALWAYS_HASH:
+            stamp = (stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_ino, stat.st_dev)
+            cached = _GRASS_HASH_CACHE.get(str(path))
+            if cached is None or cached[0] != stamp:
+                cached = _GRASS_HASH_CACHE[str(path)] = (stamp, _modops().sha256(path))
+            row["sha256"] = cached[1]
+        else:
+            row["mtime_ns"] = stat.st_mtime_ns
         files[relative] = row
     settings = ctx.profile_dir / "settings.ini"
     text = settings.read_text(encoding="utf-8-sig") if settings.is_file() else ""
