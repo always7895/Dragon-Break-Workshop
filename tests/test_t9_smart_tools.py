@@ -128,6 +128,30 @@ class LootReceiptTests(FakeMO2, unittest.TestCase):
         self.go(order="")
         self.assertEqual(2, self.runs)
 
+    def test_runtime_game_logs_and_ini_mtime_do_not_rerun_loot_but_ini_content_does(self):
+        import os
+        ini_dir = self.mo2 / "overwrite" / "SKSE" / "Plugins"
+        ini_dir.mkdir(parents=True, exist_ok=True)
+        ini_path = ini_dir / "CompareEquipmentNG.ini"
+        ini_path.write_text("[General]\nEnabled=true\n", encoding="utf-8")
+        self.go()
+        self.assertEqual(1, self.runs)
+        self.reset_profile()
+        (self.game / "d3dx9_42.log").write_text("runtime launch log", encoding="utf-8")
+        stat = ini_path.stat()
+        os.utime(ini_path, ns=(stat.st_atime_ns, stat.st_mtime_ns + 5_000_000_000))
+        self.go()
+        self.assertEqual(1, self.runs)
+        self.assertEqual(["RAN", "CURRENT"], decisions(self.ctx, "LOOT"))
+        self.reset_profile()
+        ini_path.write_text("[General]\nEnabled=false\n", encoding="utf-8")
+        stat2 = ini_path.stat()
+        if stat2.st_mtime_ns == stat.st_mtime_ns + 5_000_000_000:
+            os.utime(ini_path, ns=(stat2.st_atime_ns, stat2.st_mtime_ns + 1_000_000_000))
+        self.go()
+        self.assertEqual(2, self.runs)
+        self.assertEqual("changed: files", self.ctx._go_report["tools"]["LOOT"][-1]["reason"])
+
 
 class GeneratorOutputTests(FakeMO2, unittest.TestCase):
     def setUp(self):
@@ -217,6 +241,32 @@ class GeneratorOutputTests(FakeMO2, unittest.TestCase):
         self.broken = False
         receipt = modops.load_json(self.pg_out / ".modops-generate.json")
         self.assertEqual({"b": "1"}, receipt["body_inputs"])  # the new inputs were never receipted
+
+    def test_separators_and_post_generate_mods_do_not_invalidate_pandora_or_pgpatcher(self):
+        entries = [self.entry("Pandora Engine"),
+                   self.entry("PGPatcher Output", kind="generated"),
+                   self.entry("PGPatcher 2.4.0", kind="github", tag="2.4.0")]
+        self.generate(entries, body={"b": "1"})
+        self.assertEqual(["Pandora", "PGPatcher"], self.runs)
+        (self.ctx.profile_dir / "modlist.txt").write_text(
+            "+ModOps - Face Forward\n"
+            "+ModOps - CHT Fill\n"
+            "+ModOps - Conflict Patch\n"
+            "-ModOps Generated 001_separator\n"
+            "+DynDOLOD Output - E115\n"
+            "+TexGen Output - E114\n"
+            "+xLODGen Terrain Output - E113\n"
+            "+Grass Cache\n"
+            "+First\n+Second\n",
+            encoding="utf-8",
+        )
+        self.generate(entries, body={"b": "1"})
+        self.assertEqual(["Pandora", "PGPatcher"], self.runs)
+        self.assertEqual(["RAN", "CURRENT"], decisions(self.ctx, "Pandora"))
+        self.assertEqual(["RAN", "CURRENT"], decisions(self.ctx, "PGPatcher"))
+        (self.ctx.profile_dir / "modlist.txt").write_text("+First\n+Second\n+RealThird\n", encoding="utf-8")
+        self.generate(entries, body={"b": "1"})
+        self.assertEqual(4, len(self.runs))
 
 
 class TextureCacheTests(FakeMO2, unittest.TestCase):

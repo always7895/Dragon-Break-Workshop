@@ -122,7 +122,7 @@ class VisionRouteTests(unittest.TestCase):
         seen = []
         vision.judge(self.img, "q", CHOICES, "a", listing=listing,
                      invoke=lambda b, m, *a: seen.append(m) or GOOD)
-        self.assertEqual(["gemini-3.8-flash-medium"], seen)
+        self.assertEqual(["gemini-4-hydrogen-medium"], seen)
 
     def test_agy_queue_wait_is_bounded_by_its_timeout(self):
         held = [vision._AGY_SEMAPHORE.acquire() for _ in range(4)]  # saturate the 4-slot pool

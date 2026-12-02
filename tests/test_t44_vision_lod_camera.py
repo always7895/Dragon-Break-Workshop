@@ -122,11 +122,11 @@ class VisionResilienceTests(unittest.TestCase):
         self.assertEqual("systemone", res2["backend"])
 
     def test_agy_vision_llm_result_and_default_orders(self):
-        self.assertEqual("gemini-3.8-flash-low", models.DEFAULT_MODELS["agy"])
+        self.assertEqual("gemini-4-hydrogen-low", models.DEFAULT_MODELS["agy"])
         order = models.DEFAULT_ORDERS["vision"]
         self.assertEqual("none", order[-1])
         agy_entries = [x for x in order if isinstance(x, dict) and x.get("backend") == "agy"]
-        self.assertEqual(["gemini-3.8-flash-medium"], [x["model"] for x in agy_entries])
+        self.assertEqual(["gemini-4-hydrogen-medium"], [x["model"] for x in agy_entries])
 
         seen = {}
 
@@ -146,7 +146,7 @@ class VisionResilienceTests(unittest.TestCase):
 
         with mock.patch.object(vision, "_stable_native_executable", return_value="agy.exe"), \
              mock.patch.object(models, "_process", side_effect=fake_proc):
-            out = vision._llm_result("agy", "gemini-3.8-flash-low",
+            out = vision._llm_result("agy", "gemini-4-hydrogen-low",
                                      self.img.read_bytes(), "image/png",
                                      vision._prompt("Pick?", self.choices), timeout=20)
         self.assertTrue(out["ok"], out)
@@ -158,8 +158,27 @@ class VisionResilienceTests(unittest.TestCase):
         self.assertIn("--disable-slash-commands", seen["argv"])
         self.assertIn("--output-format", seen["argv"])
         self.assertEqual("json", seen["argv"][seen["argv"].index("--output-format") + 1])
-        self.assertEqual("gemini-3.8-flash-low", seen["argv"][seen["argv"].index("--model") + 1])
+        self.assertEqual("gemini-4-hydrogen-low", seen["argv"][seen["argv"].index("--model") + 1])
         self.assertNotIn("--mode", seen["argv"])
+
+    def test_pick_agy_model_falls_back_when_configured_model_disappears(self):
+        avail = ["gemini-4-carbon-high", "gemini-4-hydrogen-medium", "gemini-4-neon-low"]
+        self.assertEqual("gemini-4-hydrogen-medium", models._pick_agy_model("gemini-4-hydrogen-medium", avail))
+        self.assertEqual("gemini-4-hydrogen-medium", models._pick_agy_model("gemini-3.8-flash-medium", avail))
+        self.assertEqual("gemini-4-carbon-high", models._pick_agy_model("gemini-3.8-flash-high", avail))
+        self.assertEqual("gemini-4-neon-low", models._pick_agy_model("gemini-4-hydrogen-low", avail))
+        seen = []
+        listing = {
+            "backends": [{"name": "agy", "status": "AVAILABLE", "models": avail}],
+            "jobs": {"vision": [{"backend": "agy", "model": "gemini-3.8-flash-medium"}, {"backend": "none"}]},
+        }
+        out = vision.judge(
+            self.img, "Q?", self.choices, "a", listing=listing,
+            invoke=lambda b, m, *a: seen.append((b, m)) or {
+                "ok": True, "answer": {"choice": "a", "confidence": 0.95, "reason": "ok"}},
+        )
+        self.assertEqual("PASS", out["status"])
+        self.assertEqual([("agy", "gemini-4-hydrogen-medium")], seen)
 
     def test_agy_canary_stream_json_denial_and_fail_closed(self):
         profile = Path(self.temp.name) / "profile"

@@ -146,7 +146,7 @@ class VisionOffline(unittest.TestCase):
 
     def test_order_default_and_schema(self):
         self.assertIn("vision", models.MODEL_JOBS)
-        self.assertEqual(("claude-cli", {"backend": "agy", "model": "gemini-3.8-flash-medium"}, "none"),
+        self.assertEqual(("claude-cli", {"backend": "agy", "model": "gemini-4-hydrogen-medium"}, "none"),
                          models.DEFAULT_ORDERS["vision"])
 
 

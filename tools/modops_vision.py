@@ -25,7 +25,7 @@ MIN_ATTEMPT_S = 3.0
 # Kept free for the later agy Flash-medium backend (13-16 s) so a slow first one cannot starve it.
 LATER_RESERVE_S = 16.0
 # Vision's agy default when an entry names no model (flash-low once answered without the image).
-VISION_AGY_MODEL = "gemini-3.8-flash-medium"
+VISION_AGY_MODEL = "gemini-4-hydrogen-medium"
 # Bound concurrent agy CLI processes so vision pools never storm the host during live verify.
 _AGY_SEMAPHORE = threading.BoundedSemaphore(4)
 # A CLI shim can be temporarily missing during npm's own transient work.
@@ -384,6 +384,9 @@ def judge(image_path, question, choices, expected, *, settings=None, profile_dir
             if backend == "none":
                 break
             model_name = _entry_model(entry, backend)
+            if backend == "agy":
+                model_name = models._pick_agy_model(
+                    model_name, status_by_name.get("agy", {}).get("models"))
             if backend not in status_by_name or status_by_name[backend].get("status") not in (
                     "AVAILABLE",):
                 result["attempts"].append({"backend": backend, "status": "UNAVAILABLE"})

@@ -861,11 +861,15 @@ class Renewal(Env, unittest.TestCase):
         self.assertRebuilds(False)
 
     def test_update_and_same_size_update(self):
+        import os
         self.go()
         path = self.mo2 / "mods" / "ModB" / "B.esp"
         original = path.read_bytes()
+        before_ns = path.stat().st_mtime_ns
         path.write_bytes(original.replace(b"Winner", b"Winnes"))     # same size
         self.assertEqual(len(original), path.stat().st_size)
+        if path.stat().st_mtime_ns == before_ns:
+            os.utime(path, ns=(path.stat().st_atime_ns, before_ns + 1_000_000_000))
         self.assertRebuilds()
         self.assertRebuilds(False)
         path.write_bytes(plugin([group_of("ARMO", [armo(0x800, "Winner2", [0x900, 0x902])])]))  # new size

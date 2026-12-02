@@ -2379,6 +2379,7 @@ def _loot_restore_real(real_file, real_before):
 LOOT_RECEIPT = "modops-loot-receipt.json"
 LOOT_RECEIPT_SCHEMA = "modops.loot-receipt.v1"
 LOOT_RECEIPT_KEEP = 4  # the first and the final LOOT run of a go each keep an entry
+_GAME_ROOT_LOOT_EXTS = frozenset((".exe", ".dll", ".ccc", ".esm", ".esp", ".esl", ".ini", ".bsa"))
 
 
 def _digest(value):
@@ -2402,10 +2403,6 @@ def _loot_inputs(ctx):
     before = json.dumps(cache, sort_keys=True)
     rows = [[n, lv._plugin_sha(visible[n.casefold()]["path"], cache)] for n in [*implicit, *names]]
     used = {str(visible[n.casefold()]["path"]) for n in [*implicit, *names]}
-    for stale in [k for k in cache if k not in used]:
-        del cache[stale]
-    if json.dumps(cache, sort_keys=True) != before:
-        _modops().write_json(cache_file, cache)
     from modops_conflicts import ordered_mods
     folders = [ctx.game / "Data" / "SKSE" / "Plugins"] if ctx.game else []
     folders += [ctx.mo2 / "mods" / m / "SKSE" / "Plugins" for m in ordered_mods(ctx.profile_dir)]
@@ -2416,12 +2413,27 @@ def _loot_inputs(ctx):
         if not folder.is_dir():
             continue
         for path in sorted(folder.iterdir()):
-            if path.is_file() and (folder in found or path.suffix.lower() in (".dll", ".ini")):
-                try:
-                    info = path.stat()
-                except OSError:
+            if not path.is_file():
+                continue
+            ext = path.suffix.lower()
+            if folder in found:
+                if ext not in _GAME_ROOT_LOOT_EXTS:
                     continue
-                identity.append([str(path), info.st_size, info.st_mtime_ns])
+            elif ext not in (".dll", ".ini"):
+                continue
+            if ext == ".ini":
+                used.add(str(path))
+                identity.append([str(path), lv._plugin_sha(path, cache)])
+                continue
+            try:
+                info = path.stat()
+            except OSError:
+                continue
+            identity.append([str(path), info.st_size, info.st_mtime_ns])
+    for stale in [k for k in cache if k not in used]:
+        del cache[stale]
+    if json.dumps(cache, sort_keys=True) != before:
+        _modops().write_json(cache_file, cache)
     parts = {"seed": _digest([[n, n.casefold() in active] for n in [*implicit, *names]]),
              "plugins": _digest(rows), "files": _digest(identity),
              "pins": _digest([LOOT_PIN["sha256"], LOOT_MASTERLIST_PIN["sha256"],

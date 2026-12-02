@@ -4860,6 +4860,25 @@ def _start_new_game_driver(ctx, pid):
         return None
 
 
+_POST_GENERATE_MODS = frozenset((
+    "modops - face forward",
+    "modops - cht fill",
+    "modops - conflict patch",
+    "dyndolod output - e115",
+    "texgen output - e114",
+    "xlodgen terrain output - e113",
+    "grass cache",
+    "modops - grass cache",
+))
+
+
+def _generate_fingerprint_mods(ordered_mods):
+    """Filter out MO2 separators and post-generate outputs from Pandora/PGPatcher input hashes."""
+    return [line for line in ordered_mods
+            if not line.endswith("_separator")
+            and line[1:].casefold() not in _POST_GENERATE_MODS]
+
+
 def generate(ctx: Context, entries):
     # Stable across the first generation creating its own output directories.
     manifest = [(e["name"], installed_meta(ctx, e).get("sha256") or e.get("version") or "")
@@ -4868,9 +4887,10 @@ def generate(ctx: Context, entries):
     modlist = ctx.profile_dir / "modlist.txt"
     ordered_mods = ([line for line in modlist.read_text(encoding="utf-8-sig").splitlines()
                      if line.startswith(("+", "-"))] if modlist.is_file() else [])
+    fp_mods = _generate_fingerprint_mods(ordered_mods)
 
     def input_fingerprint(tool):
-        data = {"modlist": ordered_mods, "tool": tool}
+        data = {"modlist": fp_mods, "tool": tool}
         return hashlib.sha256(json.dumps(data, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
 
     touched = False

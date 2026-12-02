@@ -50,23 +50,44 @@ HEALTH_TIMEOUT = 1
 DEFAULT_MODELS = {
     "claude-cli": "claude-opus-5-5",
     "omp": "openai-codex/gpt-6-astra",
-    "agy": "gemini-3.8-flash-low",
+    "agy": "gemini-4-hydrogen-low",
     "systemone": SYSTEMONE_MODEL,
 }
 DEFAULT_ORDERS = {
     # Owner dispatch for phase 2a explicitly chooses a subscription
     # Claude fallback after agy's two Gemini choices; announce the fallback
     # rather than silently switching providers for untrusted mod strings.
-    "translate": ({"backend": "agy", "model": "gemini-4-argon-high"},
-                  {"backend": "agy", "model": "gemini-3.8-flash-high"},
+    "translate": ({"backend": "agy", "model": "gemini-4-carbon-high"},
+                  {"backend": "agy", "model": "gemini-4-hydrogen-high"},
                   {"backend": "claude-cli", "model": "claude-sonnet-5-5"}),
     "screen": ("claude-cli", "omp", "codex-cli", "command"),
     "triage": ("claude-cli", "omp", "codex-cli", "command"),
     "choice": ("systemone", "claude-cli", "omp"),
-    # Claude CLI first (4-5 s), hidden agy Flash-medium second (13-16 s). CPU System One took 245-521 s
+    # Claude CLI first (4-5 s), hidden agy Flash-medium second (8-16 s). CPU System One took 245-521 s
     # per verdict, so it is off the default order (still usable when a settings file lists it).
-    "vision": ("claude-cli", {"backend": "agy", "model": "gemini-3.8-flash-medium"}, "none"),
+    "vision": ("claude-cli", {"backend": "agy", "model": "gemini-4-hydrogen-medium"}, "none"),
 }
+
+
+def _pick_agy_model(preferred, available=None):
+    """Resolve an agy model name, keeping tier when the CLI renames model families."""
+    if not available or (preferred and preferred in available):
+        return preferred
+    tier = next(
+        (suffix for suffix in ("-xhigh", "-high", "-medium", "-low")
+         if preferred and preferred.endswith(suffix)),
+        "-medium",
+    )
+    for cand in (f"gemini-4-hydrogen{tier}", f"gemini-4-carbon{tier}", f"gemini-4-neon{tier}"):
+        if cand in available:
+            return cand
+    for item in available:
+        if item.startswith("gemini-") and item.endswith(tier):
+            return item
+    for item in available:
+        if item.startswith("gemini-"):
+            return item
+    return preferred
 MAX_PROMPT = 20000
 MAX_OUTPUT = 2 << 20
 MAX_TIMEOUT = 120
@@ -874,9 +895,10 @@ def agy_isolation_canary(profile_dir, *, runner=None, version=None):
         # Use --settings with explicit read-only permissions and --output-format
         # stream-json so tool-denial step_update events are emitted cleanly
         # without the --mode plan + --disable-slash-commands warning.
+        canary_model = _pick_agy_model(DEFAULT_MODELS["agy"], _agy_models() if runner is None else None)
         args = ["agy", "--settings", _AGY_READONLY_SETTINGS, "--sandbox",
                 "--disable-slash-commands", "--output-format", "stream-json",
-                "--print-timeout", "25s", "--model", "gemini-3.8-flash-low",
+                "--print-timeout", "25s", "--model", canary_model,
                 "--json-schema", json.dumps(schema, separators=(",", ":")),
                 "--print=" + prompt]
         call = runner or _process
