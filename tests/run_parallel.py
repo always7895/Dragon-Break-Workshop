@@ -18,6 +18,7 @@ SKIPPED_RE = re.compile(r"^(?:OK|FAILED)\b[^\n]*\bskipped=(\d+)", re.M)
 DEFAULT_MODULE_TIMEOUT = 300
 SHARD_FILE_BYTES = 80 * 1024
 SHARD_SIZE = 10
+SERIAL_MODULES = frozenset(("test_f10_clean_profile",))
 
 
 def _worker_env(tests_dir: Path, temp_dir: str) -> dict[str, str]:
@@ -51,7 +52,7 @@ def _discover_module_targets(tests_dir: Path, module_name: str, temp_dir: str) -
         "\ndef walk(s):\n"
         "  for x in s:\n"
         "    if isinstance(x, unittest.TestSuite): walk(x)\n"
-        "    else: rows.append((x.id(), 'setUpClass' in type(x).__dict__ or 'tearDownClass' in type(x).__dict__))\n"
+        "    else: rows.append((x.id(), any('setUpClass' in c.__dict__ or 'tearDownClass' in c.__dict__ for c in type(x).__mro__ if c is not unittest.TestCase)))\n"
         "walk(suite);"
         "print(json.dumps({'bad_mod': bad_mod, 'rows': rows}))"
     )
@@ -107,10 +108,10 @@ def _run_target(args):
         )
         elapsed = time.monotonic() - t0
         out = proc.stdout or ""
-        ran_m = RAN_RE.search(out)
-        skip_m = SKIPPED_RE.search(out)
-        ran = int(ran_m.group(1)) if ran_m else None
-        skipped = int(skip_m.group(1)) if skip_m else 0
+        ran_matches = RAN_RE.findall(out)
+        skip_matches = SKIPPED_RE.findall(out)
+        ran = int(ran_matches[-1]) if ran_matches else None
+        skipped = int(skip_matches[-1]) if skip_matches else 0
         ok = (proc.returncode == 0 and ran is not None)
         return label, ok, ran, skipped, elapsed, out
     except subprocess.TimeoutExpired as exc:
@@ -146,6 +147,8 @@ def main(argv=None):
     try:
         tasks = []
         for mod in modules:
+            if mod in SERIAL_MODULES:
+                continue
             shards = _discover_module_targets(tests_dir, mod, run_temp)
             size = (tests_dir / f"{mod}.py").stat().st_size
             for idx, targets in enumerate(shards):
@@ -158,6 +161,9 @@ def main(argv=None):
             futs = [pool.submit(_run_target, task) for _, task in tasks]
             for fut in as_completed(futs):
                 results.append(fut.result())
+        for mod in modules:
+            if mod in SERIAL_MODULES:
+                results.append(_run_target((str(tests_dir), mod, [mod], run_temp, ns.timeout)))
     finally:
         shutil.rmtree(run_temp, ignore_errors=True)
 
