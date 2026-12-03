@@ -297,10 +297,11 @@ def _run_bodyslide_merge(ctx, config, *, execute, runner=None):
             _need(result.returncode == 0, f"BodySlide CLI returned {result.returncode}; output rejected")
             files, tree = _body_output_files(output), (_safe_tree(target) if target.is_dir() else {})
             previous = receipt.get("files", {}) if isinstance(receipt.get("files"), dict) else {}
+            prev_cf, files_cf = {k.casefold(): (k, v) for k, v in previous.items()}, {k.casefold() for k in files}
             added = {rel: d for rel, d in files.items() if rel.casefold() not in tree}
-            rebuilt = {rel: d for rel, d in files.items() if rel not in added and rel in previous and (previous[rel] != d or _hash(tree[rel.casefold()][1]) != d)}
-            owner_stale = [rel for rel, d in files.items() if changed and rel not in added and rel not in previous and _hash(tree[rel.casefold()][1]) != d]
-            obsolete = sorted(rel for rel in previous if rel not in files and _plain(target.joinpath(*rel.split("/"))))
+            rebuilt = {rel: d for rel, d in files.items() if rel not in added and rel.casefold() in prev_cf and (prev_cf[rel.casefold()][1] != d or _hash(tree[rel.casefold()][1]) != d)}
+            owner_stale = [rel for rel, d in files.items() if changed and rel not in added and rel.casefold() not in prev_cf and _hash(tree[rel.casefold()][1]) != d]
+            obsolete = sorted(rel for rel in previous if rel.casefold() not in files_cf and _plain(target.joinpath(*rel.split("/"))))
             snapshot = None
             try:
                 if added or rebuilt or obsolete:
@@ -311,7 +312,7 @@ def _run_bodyslide_merge(ctx, config, *, execute, runner=None):
                         shutil.copy2(output.joinpath(*rel.split("/")), dest)
                     for rel in obsolete: target.joinpath(*rel.split("/")).unlink()
                 advanced = recorded if owner_stale else source_fp
-                kept = {rel: d for rel, d in files.items() if rel in added or rel in previous}
+                kept = {rel: d for rel, d in files.items() if rel in added or rel.casefold() in prev_cf}
                 if target.is_dir(): _modops().write_json(receipt_path, {"schema": "modops.bodyslide-additions.v1", "input_fingerprint": fingerprint, "preset": active_cfg["preset"], "groups": list(active_cfg["groups"]), **({"cold_install": True} if cold else {}), "files": dict(sorted(kept.items())), "source_fingerprints": dict(sorted(advanced.items())), "rebuilt": sorted(rebuilt), "removed": obsolete, "owner_stale": sorted(owner_stale), "snapshot": str(snapshot) if snapshot else None})
             except BaseException:
                 if not had_target and target.is_dir(): shutil.rmtree(target, ignore_errors=True)

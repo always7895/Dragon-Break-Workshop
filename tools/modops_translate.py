@@ -1165,11 +1165,11 @@ def _record_paths(mm, size, start):
         yield rec, tuple(g[0] for g in stack)
         cursor = rec[4]
 _PARENT_FORM_IDS = {b"DIAL": frozenset((b"BNAM", b"QNAM")),
-                    b"CELL": frozenset((b"LTMP", b"XLCN", b"XCWT", b"XOWN", b"XILL", b"XCCM", b"XCAS", b"XEZN", b"XCMO", b"XCIM")),
+                    b"CELL": frozenset((b"LTMP", b"XLCN", b"XCWT", b"XOWN", b"XILL", b"XCCM", b"XCAS", b"XEZN", b"XCMO", b"XCIM", b"XGLB")),
                     b"WRLD": frozenset((b"LTMP", b"XEZN", b"XLCN", b"WNAM", b"CNAM", b"NAM2", b"NAM3", b"INAM", b"ZNAM"))}
 _PARENT_FORM_ID_ARRAYS = {b"DIAL": frozenset(), b"CELL": frozenset((b"XCLR",)), b"WRLD": frozenset()}
 _PARENT_NON_FORM_IDS = {b"DIAL": frozenset((b"EDID", b"FULL", b"PNAM", b"DATA", b"SNAM", b"TIFC")),
-    b"CELL": frozenset((b"EDID", b"FULL", b"DATA", b"XCLC", b"XCLL", b"XCLW", b"XNAM", b"XWEM", b"XRNK", b"TVDT", b"MHDT")),
+    b"CELL": frozenset((b"EDID", b"FULL", b"DATA", b"XCLC", b"XCLL", b"XCLW", b"XNAM", b"XWEM", b"XRNK", b"TVDT", b"MHDT", b"LNAM", b"XWCN", b"XWCS", b"XWCU")),
     b"WRLD": frozenset((b"EDID", b"FULL", b"WCTR", b"PNAM", b"NAM4", b"DNAM", b"ICON", b"MICO", b"MODL", b"MODT", b"MNAM", b"ONAM", b"NAMA", b"DATA", b"NAM0", b"NAM9", b"TNAM", b"UNAM", b"XWEM", b"NNAM", b"XNAM", b"MHDT")),
 }
 _PARENT_FIXED_NO_IDS = {b"DIAL": {b"PNAM": (4,), b"DATA": (4,), b"SNAM": (4,), b"TIFC": (4,)}, b"CELL": {b"DATA": (1, 2), b"XCLW": (4,), b"XRNK": (4,)},

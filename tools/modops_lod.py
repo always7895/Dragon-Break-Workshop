@@ -58,8 +58,9 @@ def place_lod_plugins(names, is_master, tail=(), masters_of=None):
 def placement_problems(names, is_master, tail=(), masters_of=None):
     names = list(names)
     want, have = place_lod_plugins(names, is_master, tail, masters_of), {n.casefold(): i for i, n in enumerate(names)}
-    return [] if want == names else [f"LOD_ORDER: {n} at {have[n.casefold()] + 1}, expected {i + 1}"
-                                     for i, n in enumerate(want) if n.casefold() in LOD_PLUGIN_KEYS and have[n.casefold()] != i]
+    if want == names: return []
+    moved = [f"LOD_ORDER: {n} at {have[n.casefold()] + 1}, expected {i + 1}" for i, n in enumerate(want) if n.casefold() in LOD_PLUGIN_KEYS and have[n.casefold()] != i]
+    return moved or [f"LOD_ORDER: {n} at {have[n.casefold()] + 1}, expected {i + 1}" for i, n in enumerate(want) if have[n.casefold()] != i]
 def lock_lod_order(profile_dir, is_master, write_text, tail=(), masters_of=None):
     changed = []
     for filename in ("plugins.txt", "loadorder.txt"):

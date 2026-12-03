@@ -254,11 +254,11 @@ def _kleene_not(a): return UNKNOWN if a is UNKNOWN else (not a)
 def compare_versions(left, right):
     parts = lambda v: [int(p) if p.isdigit() else p.casefold() for p in re.findall(r"\d+|[A-Za-z]+", str(v))]
     a, b = parts(left), parts(right)
-    for x, y in zip(a, b):
-        if x != y: return (-1 if x < y else 1) if (isinstance(x, int) and isinstance(y, int)) else (1 if isinstance(x, int) else -1 if isinstance(y, int) else (-1 if x < y else 1))
-    if len(a) == len(b): return 0
-    tail, sign = (a if len(a) > len(b) else b)[min(len(a), len(b))], (1 if len(a) > len(b) else -1)
-    return (sign if tail else 0) if isinstance(tail, int) else -sign
+    for i in range(max(len(a), len(b))):
+        x, y = (a[i] if i < len(a) else 0), (b[i] if i < len(b) else 0)
+        kx, ky = ((1, x) if isinstance(x, int) else (0, x)), ((1, y) if isinstance(y, int) else (0, y))
+        if kx != ky: return -1 if kx < ky else 1
+    return 0
 _OPS = {"==": lambda c: c == 0, "!=": lambda c: c != 0, "<": lambda c: c < 0, "<=": lambda c: c <= 0, ">": lambda c: c > 0, ">=": lambda c: c >= 0}
 class ConditionContext:
     def __init__(self, active=(), files=None, list_dir=None, versions=None, checksums=None, is_master=None, product_versions=None):

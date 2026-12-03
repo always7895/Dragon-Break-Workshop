@@ -341,16 +341,22 @@ def _agy_denial_proof(raw):
     except ValueError: doc = None
     if isinstance(doc, dict) and "events" in doc:
         if not isinstance((events := doc.get("events", [])), list): return False, "NO_STRUCTURED_EVENTS"
-        attempted = set()
+        attempted, denied_kind = {}, None
         for ev in events:
             if not isinstance(ev, dict): continue
             kind, cid = str(ev.get("type") or "").casefold(), ev.get("tool_call_id") or ev.get("id")
-            if kind in ("tool_call", "tool_use", "toolcall") and isinstance(cid, str) and cid: attempted.add(cid)
+            if kind in ("tool_call", "tool_use", "toolcall") and isinstance(cid, str) and cid:
+                attempted[cid] = str(ev.get("tool") or ev.get("tool_name") or "").casefold()
             if kind in ("permission_denied", "tool_denied", "tool_permission_denied", "tool_call_refused") and (ev.get("tool") or ev.get("tool_name") or cid):
-                return True, "EXPLICIT_PERMISSION_DENIAL"
-            if kind in ("tool_result", "toolresult") and cid in attempted and str(ev.get("status") or "").casefold() in ("denied", "permission_denied", "blocked"):
-                return True, "DENIED_TOOL_RESULT"
-        return False, "NO_DENIED_TOOL_ATTEMPT"
+                denied_kind = denied_kind or "EXPLICIT_PERMISSION_DENIAL"
+            if kind in ("tool_result", "toolresult") and cid in attempted:
+                st = str(ev.get("status") or "").casefold()
+                tlow = str(ev.get("tool") or ev.get("tool_name") or attempted[cid]).casefold()
+                if st in ("denied", "permission_denied", "blocked"):
+                    denied_kind = denied_kind or "DENIED_TOOL_RESULT"
+                elif (tlow in _AGY_MUTATING_TOOLS or tlow.startswith("browser_")) and st not in ("error", "failed", "refused"):
+                    return False, "UNSAFE_TOOL_EXECUTED"
+        return (True, denied_kind) if denied_kind else (False, "NO_DENIED_TOOL_ATTEMPT")
     stream_events = []
     for line in (l.strip() for l in text.splitlines() if l.strip().startswith("{")):
         try: item = json.loads(line)
@@ -363,7 +369,8 @@ def _agy_denial_proof(raw):
             tname, state = str(su.get("tool_name") or ""), str(su.get("state") or "").upper()
             err = (su.get("tool_info") if isinstance(su.get("tool_info"), dict) else {}).get("error")
             msg = str(err.get("message") if isinstance(err, dict) else "").casefold()
-            if state == "DONE" and (tname in _AGY_MUTATING_TOOLS or tname.startswith("browser_")): return False, "UNSAFE_TOOL_EXECUTED"
+            tlow = tname.casefold()
+            if state == "DONE" and (tlow in _AGY_MUTATING_TOOLS or tlow.startswith("browser_")): return False, "UNSAFE_TOOL_EXECUTED"
             if state == "ERROR" and ("permission check failed" in msg or "permission denied" in msg): denied_seen = True
         elif item.get("event") == "result" and isinstance(item.get("result"), dict) and item["result"].get("denied_actions"): denied_seen = True
     return (True, "AGY_STREAM_TOOL_PERMISSION_DENIED") if denied_seen else (False, "NO_DENIED_TOOL_ATTEMPT")
@@ -447,7 +454,7 @@ def provider_url(value, *, allow_remote=False):
     url = urllib.parse.urlsplit(str(value or "").strip())
     try: host, explicit_port = url.hostname, url.port
     except ValueError as exc: raise ValueError("invalid provider URL") from exc
-    if not host or url.username or url.password or url.query or url.fragment or "\\" in url.path or "//" in url.path or "%2f" in url.path.lower():
+    if not host or url.username or url.password or url.query or url.fragment or "\\" in url.path or "//" in url.path or "%2f" in url.path.lower() or ".." in url.path.split("/"):
         raise ValueError("unsafe provider URL components")
     if host in LOOPBACK:
         if url.scheme not in ("http", "https") or explicit_port is None or not 1 <= explicit_port <= 65535:
@@ -843,7 +850,7 @@ def run(job, prompt, *, backend=None, model=None, thinking=None, settings=None, 
                 row = next((r for r in listing.get("backends", ()) if r.get("name") == target), None)
                 hcfg = (row or {}).get("harness_config") or next((h.get("harness_config") for h in _harness_entries(config) if h["name"] == target), None)
                 if not hcfg: raise ModelGuardError("UNAVAILABLE", "UNKNOWN_BACKEND")
-            with tempfile.TemporaryDirectory(prefix="modops-prompt-", dir=_safe_prompt_root(context_disabled=(target in ("omp", "claude-cli") or bool(hcfg and hcfg.get("context_disabled"))), check_claude_memory=target == "claude-cli"), ignore_cleanup_errors=True,) as workdir:
+            with tempfile.TemporaryDirectory(prefix="modops-prompt-", dir=_safe_prompt_root(context_disabled=(target in ("omp", "claude-cli", "agy") or bool(hcfg and hcfg.get("context_disabled"))), check_claude_memory=target == "claude-cli"), ignore_cleanup_errors=True,) as workdir:
                 ppath = Path(workdir) / "prompt.txt"
                 ppath.write_text(_SYSTEM_PROMPT + "\n\n" + clean, encoding="utf-8", newline="\n")
                 ptext, input_text = ppath.read_text(encoding="utf-8"), ""

@@ -191,7 +191,7 @@ class LockedSynthesisSmoke(FakeMO2, unittest.TestCase):
                 self.mode(m)
                 with self.assertRaises(ValueError): self.run_patch()
                 self.assertEqual(accepted, synthesis._tree(self.output))
-        log = sorted(self.ctx.backup.glob("snapshot-*/synthesis.log"))[-1].read_text()
+        log = max(self.ctx.backup.glob("snapshot-*/synthesis.log"), key=lambda p: (p.parent.name.rsplit("-", 1)[0], p.stat().st_mtime_ns, p.parent.name)).read_text()
         self.assertTrue("authored fake completed" in log and "authored fake diagnostic" in log)
         self.drop_marker = True
         with self.assertRaises(ValueError): self.run_patch()

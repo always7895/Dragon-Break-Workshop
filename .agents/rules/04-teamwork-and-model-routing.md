@@ -6,8 +6,8 @@
 - **Language split**: communicate with the owner in **Traditional Chinese**; write all code, commit messages, rules, and docs in **English** (except approved bilingual P8 planning docs).
 
 ## Mandatory Model Roster
-- **Antigravity**: use `claude-opus-5-5`, `gemini-4-carbon`, or `gemini-4-hydrogen`.
-  - **Never** use quota-exhausted `claudeAgent/*` or `antigravity/gemini-4-neon`.
+- **Antigravity**: **prioritize `claude-opus-5-5` whenever quota is available** (recovered quota takes immediate precedence for planning, architecture, integration, code review, and complex execution). If `claude-opus-5-5` hits its 5-hour or weekly quota cap, pause/wait for reset and **resume prioritizing `claude-opus-5-5` immediately upon recovery**; only use `gemini-4-carbon` or `gemini-4-hydrogen` for parallel/fast helper tasks or temporary continuity while waiting.
+  - **Never** use quota-exhausted `claudeAgent/*` (`claude-cli` outside active Antigravity quota) or `antigravity/gemini-4-neon`.
 - **Gemini Web via Ego Lite**:
   - `4 Neon`: mandatory adversarial audit before commits.
   - `4 Carbon`: architecture design and JSON/data schemas.

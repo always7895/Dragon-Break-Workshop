@@ -74,12 +74,18 @@ def referenced_backup_names(ctx):
     if (b := getattr(ctx, "_go_launch_budget", None)) is not None and getattr(b, "backup", None): names.add(Path(b.backup).name.casefold())
     names.update(str(k).casefold() for k in getattr(ctx, "_backup_completions", {}) or {})
     return names
+def _mtime_ns(path):
+    try: return path.stat().st_mtime_ns
+    except OSError: return 0
+def _backup_key(path):
+    stem = path.name.rsplit("-", 1)[0] if "-" in path.name else path.name
+    return (stem, max(_mtime_ns(path), _mtime_ns(path / "manifest.json")), path.name)
 def backup_victims(ctx):
     victims, kept = [], {}
     if not ctx.backup.is_dir(): return victims, kept
     referenced = referenced_backup_names(ctx)
     for prefix, keep in (("snapshot-", KEEP_SNAPSHOTS), ("saves-", KEEP_SAVES)):
-        folders, kname = _newest((p for p in ctx.backup.iterdir() if p.is_dir() and not _link(p) and p.name.startswith(prefix)), lambda p: p.name), prefix.rstrip("-")
+        folders, kname = _newest((p for p in ctx.backup.iterdir() if p.is_dir() and not _link(p) and p.name.startswith(prefix)), _backup_key), prefix.rstrip("-")
         kept[kname] = 0
         for idx, folder in enumerate(folders):
             if idx < keep or folder.name.casefold() in referenced: kept[kname] += 1

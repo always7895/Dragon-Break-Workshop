@@ -1,7 +1,7 @@
 """E9: the done report. Reads the reports that go already writes and decides DONE or NOT_DONE."""
 from __future__ import annotations
 from modops_stability import _try
-import json, os
+import json, math, os
 from datetime import datetime, timezone
 from pathlib import Path
 from modops_shared import active_plugins_list, write_json
@@ -33,7 +33,7 @@ def _mtime(path: Path):
     return _try(lambda: os.path.getmtime(path), None, OSError)
 def _epoch(value):
     if value is None or isinstance(value, bool): return None
-    if isinstance(value, (int, float)): return float(value)
+    if isinstance(value, (int, float)): return float(value) if math.isfinite(value) else None
     if not isinstance(value, datetime):
         try: value = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
         except ValueError: return None
