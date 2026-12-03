@@ -972,7 +972,7 @@ class ModelsSmoke(unittest.TestCase):
         self.assertIn("--sandbox", called[0])
         self.assertIn("--disable-slash-commands", called[0])
         self.assertIn("--print-timeout", called[0])
-        self.assertIn("25s", called[0])
+        self.assertIn("45s", called[0])
         self.assertTrue(any(x.startswith("--print=") for x in called[0]))
         self.assertNotIn("--dangerously-skip-permissions", called[0])
         # A CLI permission-denied tool result + Job Object proof passes.

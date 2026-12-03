@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+import inspect
 import json
 import math
 import shutil
@@ -72,8 +73,10 @@ def _is_quota_failure(response):
     return models._classify_limit_text(err) == "QUOTA_EXHAUSTED"
 
 
-def _stable_native_executable(name):
+def _stable_native_executable(name, *, backend=None, settings=None):
     fresh = models._direct_executable(name)
+    if not fresh and settings is not None:
+        fresh = models._resolve_cli_executable(backend or name, name, models._settings(settings))
     if fresh:
         p = Path(fresh)
         if p.is_file() and not p.is_symlink():
@@ -164,7 +167,8 @@ def _image(image_path):
     return p, data, "image/" + kind
 
 
-def _llm_result(backend, model_name, content, mime, prompt, *, timeout):
+def _llm_result(backend, model_name, content, mime, prompt, *, timeout,
+                settings=None, profile_dir=None, harness_config=None):
     """Existing no-tools model harness; image copied to a private prompt folder."""
     with tempfile.TemporaryDirectory(
         prefix="modops-vision-",
@@ -181,7 +185,7 @@ def _llm_result(backend, model_name, content, mime, prompt, *, timeout):
                 {"type": "text", "text": prompt},
                 {"type": "image", "source": {"type": "base64", "media_type": mime,
                                               "data": base64.b64encode(content).decode("ascii")}}]}}
-            executable = _stable_native_executable("claude")
+            executable = _stable_native_executable("claude", backend=backend, settings=settings)
             args = [executable, "-p", "--model=" + (model_name or "claude-opus-5-5"),
                     "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
                     "--tools", "", "--allowedTools", "", "--permission-mode", "plan",
@@ -190,7 +194,7 @@ def _llm_result(backend, model_name, content, mime, prompt, *, timeout):
                     "--settings", '{"disableAllHooks":true,"enabledPlugins":{}}']
             stdin = json.dumps(payload, ensure_ascii=False) + "\n"
         elif backend == "agy":
-            executable = _stable_native_executable("agy")
+            executable = _stable_native_executable("agy", backend=backend, settings=settings)
             chosen_model = model_name or VISION_AGY_MODEL
             agy_prompt = (
                 f"Read {copied.name} in the current directory and judge only its visible pixels. "
@@ -208,17 +212,17 @@ def _llm_result(backend, model_name, content, mime, prompt, *, timeout):
         elif backend == "omp":
             agent = models._ensure_omp_profile()
             # The trusted model catalog and isolated profile must permit the route.
-            listing = models.detect()
+            listing = models.detect(settings=settings, profile_dir=profile_dir)
             matches = [r for r in listing["backends"] if r["name"] == "omp"]
             rows = matches[0].get("models", []) if matches else []
             selection = next((r for r in rows if r.get("id") == model_name and r.get("status") == "AVAILABLE"), None)
             if selection is None:
                 raise ValueError("VISION_OMP_ROUTE_UNVERIFIED")
             models._omp_model_guard(model_name, selection.get("provider"),
-                                    models._settings(),
+                                    models._settings(settings),
                                     provider_urls=models._omp_provider_urls(agent / "models.yml"))
             overlay = models._omp_overlay(directory, model_name)
-            executable = _stable_native_executable("omp")
+            executable = _stable_native_executable("omp", backend=backend, settings=settings)
             args = [executable, "--profile=modops", "-p", "--mode", "json",
                     "--no-session", "--no-tools", "--no-extensions", "--no-skills",
                     "--no-rules", "--no-context-files", "--no-lsp", "--no-pty",
@@ -228,10 +232,21 @@ def _llm_result(backend, model_name, content, mime, prompt, *, timeout):
                     "@" + str(text_file)]
             stdin = ""
         elif backend == "codex-cli":
-            executable = _stable_native_executable("codex")
+            executable = _stable_native_executable("codex", backend=backend, settings=settings)
             args = [executable, "exec", "--sandbox", "read-only",
                     "--skip-git-repo-check", "--image", str(copied), "-"]
             stdin = prompt
+        elif backend.startswith("harness:") and isinstance(harness_config, dict):
+            if not harness_config.get("supports_vision"):
+                return {"ok": False, "status": "UNAVAILABLE", "error": "VISION_ATTACHMENT_UNSUPPORTED"}
+            exe_name = harness_config["executable"]
+            executable = _stable_native_executable(exe_name, backend=backend, settings=settings)
+            args = [executable if i == 0 else a.replace("{image}", str(copied))
+                    .replace("{prompt_file}", str(text_file))
+                    .replace("{prompt}", prompt)
+                    .replace("{model}", model_name or "")
+                    for i, a in enumerate(harness_config.get("argv", [exe_name]))]
+            stdin = prompt if harness_config.get("stdin") == "prompt" else ""
         else:
             return {"ok": False, "status": "UNAVAILABLE", "error": "VISION_ATTACHMENT_UNSUPPORTED"}
         if not executable:
@@ -275,6 +290,9 @@ def _llm_result(backend, model_name, content, mime, prompt, *, timeout):
         else:
             parsed = models._parse_answer(result["stdout"], backend)
         return {"ok": True, "answer": parsed}
+
+
+_REAL_LLM_RESULT = _llm_result
 
 
 def _extract_json(text):
@@ -326,10 +344,12 @@ def _local_llm(backend, model_name, content, mime, prompt, *, timeout):
     return {"ok": True, "answer": _extract_json(result["choices"][0]["message"]["content"])}
 
 
-def _entry_model(entry, backend):
+def _entry_model(entry, backend, row=None):
     model = entry.get("model") if isinstance(entry, dict) else None
     if not model and backend == "agy":
         model = VISION_AGY_MODEL
+    if not model and isinstance(row, dict) and row.get("models"):
+        model = row["models"][0]
     return model or models.DEFAULT_MODELS.get(backend) or ""
 
 
@@ -339,8 +359,8 @@ def _later_runnable(entries, status_by_name):
         name = entry["backend"] if isinstance(entry, dict) else entry
         if name == "none":
             return False
-        if (status_by_name.get(name, {}).get("status") == "AVAILABLE"
-                and not _is_tripped(name, _entry_model(entry, name))):
+        row = status_by_name.get(name, {})
+        if row.get("status") == "AVAILABLE" and not _is_tripped(name, _entry_model(entry, name, row)):
             return True
     return False
 
@@ -359,7 +379,7 @@ def _systemone(client, image_path, question, choices):
 
 
 def judge(image_path, question, choices, expected, *, settings=None, profile_dir=None,
-          client_factory=None, invoke=None, listing=None, timeout=MODEL_TIMEOUT):
+          client_factory=None, invoke=None, listing=None, timeout=MODEL_TIMEOUT, http_post=None):
     """Strict PASS/FAIL/UNVERIFIED. UNVERIFIED is NEVER success.
 
     Backends are tried in the configured order (default claude-cli, then hidden agy Gemini Flash); the
@@ -383,10 +403,10 @@ def judge(image_path, question, choices, expected, *, settings=None, profile_dir
             backend = entry["backend"] if isinstance(entry, dict) else entry
             if backend == "none":
                 break
-            model_name = _entry_model(entry, backend)
+            row = status_by_name.get(backend, {})
+            model_name = _entry_model(entry, backend, row)
             if backend == "agy":
-                model_name = models._pick_agy_model(
-                    model_name, status_by_name.get("agy", {}).get("models"))
+                model_name = models._pick_agy_model(model_name, row.get("models"))
             if backend not in status_by_name or status_by_name[backend].get("status") not in (
                     "AVAILABLE",):
                 result["attempts"].append({"backend": backend, "status": "UNAVAILABLE"})
@@ -411,10 +431,35 @@ def judge(image_path, question, choices, expected, *, settings=None, profile_dir
                         (client_factory or _studio_client)(), path, question, choices)
                 elif backend.startswith("openai-compatible:"):
                     response = _local_llm(backend, model_name, data, mime, prompt, timeout=timeout)
+                elif backend.startswith("provider:"):
+                    pcfg = row.get("provider_config") or {}
+                    answer = models.call_provider(
+                        pcfg, prompt, model=model_name or pcfg.get("model"),
+                        image_bytes=data, mime=mime, timeout=left,
+                        http_post=http_post or models._http_json)
+                    response = {"ok": True, "answer": answer}
                 else:
-                    response = _llm_result(backend, model_name, data, mime, prompt, timeout=left)
+                    if _llm_result is _REAL_LLM_RESULT:
+                        response = _llm_result(
+                            backend, model_name, data, mime, prompt, timeout=left,
+                            settings=settings, profile_dir=profile_dir,
+                            harness_config=row.get("harness_config"))
+                    else:
+                        side = getattr(_llm_result, "side_effect", None)
+                        target = side if callable(side) else _llm_result
+                        sig = inspect.signature(target)
+                        has_var = any(p.kind is inspect.Parameter.VAR_KEYWORD
+                                      for p in sig.parameters.values())
+                        extra = {k: v for k, v in (
+                            ("settings", settings),
+                            ("profile_dir", profile_dir),
+                            ("harness_config", row.get("harness_config")),
+                        ) if has_var or k in sig.parameters}
+                        response = _llm_result(
+                            backend, model_name, data, mime, prompt, timeout=left, **extra)
                 if not response.get("ok"):
-                    if backend in ("claude-cli", "agy", "omp", "codex-cli") and _is_quota_failure(response):
+                    if (backend in ("claude-cli", "agy", "omp", "codex-cli")
+                            or backend.startswith(("provider:", "harness:"))) and _is_quota_failure(response):
                         _trip_backend(backend, model_name, "QUOTA_EXHAUSTED")
                     result["attempts"].append({"backend": backend, "status": "UNVERIFIED",
                                                "reason": str(response.get("error"))[:100],

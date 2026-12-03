@@ -60,7 +60,8 @@ class HostLockTests(unittest.TestCase):
         self.assertEqual(hl.llm_pids_from_tasklist(listing), [101, 202, 303])
 
     def test_launch_refused_without_headroom(self):
-        with mock.patch.object(hl, "stop_llm_servers", return_value=[101]), \
+        with mock.patch.object(hl, "LLM_RECLAIM_WAIT_S", 0), \
+                mock.patch.object(hl, "stop_llm_servers", return_value=[101]), \
                 mock.patch.object(hl, "free_ram_bytes", return_value=10 * 1024 ** 3), \
                 mock.patch.object(hl, "free_vram_mib", return_value=30 * 1024):
             with self.assertRaisesRegex(hl.HostLockError, "free RAM 10.0 GB"):
@@ -125,6 +126,31 @@ class HostLockTests(unittest.TestCase):
                     hl.guard_game_launch()
                 run.assert_not_called()
                 self.assertNotIn("comfy", str(ctx.exception))
+
+    def test_stop_llm_servers_stops_abyss_via_studio_before_terminate(self):
+        abyss_row = '"abyss.exe","101","Console","1","131,000 K"\n'
+        llama_row = '"llama-server.exe","202","Console","1","9 K"\n'
+        with mock.patch.object(hl.subprocess, "run", side_effect=[mock.Mock(stdout=abyss_row), mock.Mock(stdout="")]), \
+                mock.patch.object(hl, "stop_abyss", return_value="stopped abyss") as stop_abyss, \
+                mock.patch.object(hl, "terminate_tree") as term:
+            self.assertEqual(hl.stop_llm_servers(), [101])
+        stop_abyss.assert_called_once()
+        term.assert_not_called()
+        with mock.patch.object(hl.subprocess, "run", side_effect=[mock.Mock(stdout=abyss_row + llama_row), mock.Mock(stdout=llama_row)]), \
+                mock.patch.object(hl, "stop_abyss", return_value="stopped abyss") as stop_abyss, \
+                mock.patch.object(hl, "terminate_tree") as term:
+            self.assertEqual(hl.stop_llm_servers(), [101, 202])
+        stop_abyss.assert_called_once()
+        term.assert_called_once_with(202, timeout=30)
+
+    def test_guard_game_launch_waits_for_ram_reclaim_after_llm_stop(self):
+        with mock.patch.object(hl, "stop_llm_servers", return_value=[101]), \
+                mock.patch.object(hl, "free_ram_bytes", side_effect=[20 * 1024 ** 3, 120 * 1024 ** 3]) as ram, \
+                mock.patch.object(hl, "free_vram_mib", return_value=30 * 1024), \
+                mock.patch.object(hl.time, "sleep") as sleep:
+            hl.guard_game_launch()
+        self.assertEqual(ram.call_count, 2)
+        sleep.assert_called_once_with(2)
 
 
 if __name__ == "__main__":

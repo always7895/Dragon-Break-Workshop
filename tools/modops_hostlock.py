@@ -31,6 +31,7 @@ RAM_MIN_BYTES = 64 * 1024 ** 3
 VRAM_MIN_MIB = 24 * 1024
 COMFY_BUSY_WAIT_S = 6 * 3600  # production job holds the GPU lease; force kill is not allowed
 COMFY_BUSY_RETRY_S = 300
+LLM_RECLAIM_WAIT_S = 30
 
 
 class HostLockError(RuntimeError):
@@ -98,12 +99,24 @@ def llm_pids_from_tasklist(text: str) -> list[int]:
     return pids
 
 
+def _tasklist_csv() -> str:
+    return subprocess.run(
+        ["tasklist", "/FO", "CSV", "/NH"], capture_output=True, text=True,
+        timeout=30, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    ).stdout
+
+
 def stop_llm_servers() -> list[int]:
     """Stop known local LLM servers. Called only while this process holds the lock."""
-    listing = subprocess.run(["tasklist", "/FO", "CSV", "/NH"], capture_output=True, text=True,
-                             timeout=30, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    pids = llm_pids_from_tasklist(listing.stdout)
-    for pid in pids:
+    listing = _tasklist_csv()
+    pids = llm_pids_from_tasklist(listing)
+    if any(len(row) >= 2 and row[0].rsplit(".", 1)[0].casefold() == "abyss" and row[1].isdigit()
+           for row in csv.reader(io.StringIO(listing))):
+        stop_abyss()
+        remaining = llm_pids_from_tasklist(_tasklist_csv())
+    else:
+        remaining = pids
+    for pid in remaining:
         terminate_tree(pid, timeout=30)
     return pids
 
@@ -134,8 +147,8 @@ def free_vram_mib() -> int:
         raise HostLockError(f"cannot read VRAM via nvidia-smi: {exc}") from None
 
 
-def stop_comfy() -> str | None:
-    """Stop ComfyUI via the studio package when local-settings has studio_root and studio_python;
+def _stop_studio_service(service: str) -> str | None:
+    """Stop a Studio GPU service when local-settings configures studio_root and studio_python;
     None when not configured. Same settings file as modops.read_local_settings (no import: avoids a cycle)."""
     path = Path(os.environ.get("MODOPS_LOCAL_SETTINGS") or Path(__file__).resolve().parents[1] / "config" / "local-settings.json")
     try:
@@ -146,12 +159,22 @@ def stop_comfy() -> str | None:
     if not (isinstance(root, str) and root.strip() and isinstance(python, str) and python.strip()):
         return None
     try:
-        rc = subprocess.run([python, "-X", "utf8", "-m", "studio.services", "stop", "comfy"], cwd=root,
+        rc = subprocess.run([python, "-X", "utf8", "-m", "studio.services", "stop", service], cwd=root,
                             capture_output=True, timeout=120,
                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).returncode
     except (OSError, subprocess.SubprocessError) as exc:
-        return f"comfy stop failed: {exc}"
-    return "stopped comfy" if rc == 0 else f"comfy stop exit {rc}"
+        return f"{service} stop failed: {exc}"
+    return f"stopped {service}" if rc == 0 else f"{service} stop exit {rc}"
+
+
+def stop_comfy() -> str | None:
+    """Stop ComfyUI via the studio package when local-settings has studio_root and studio_python."""
+    return _stop_studio_service("comfy")
+
+
+def stop_abyss() -> str | None:
+    """Stop Abyss/DeepSeek supervisor via the studio package when local-settings configures it."""
+    return _stop_studio_service("abyss")
 
 
 def guard_game_launch() -> None:
@@ -160,6 +183,11 @@ def guard_game_launch() -> None:
     The caller holds the host lock, so no job can be using those servers."""
     stopped = stop_llm_servers()
     ram, vram = free_ram_bytes(), free_vram_mib()
+    if stopped and (ram < RAM_MIN_BYTES or vram < VRAM_MIN_MIB) and LLM_RECLAIM_WAIT_S > 0:
+        deadline = time.monotonic() + LLM_RECLAIM_WAIT_S
+        while (ram < RAM_MIN_BYTES or vram < VRAM_MIN_MIB) and time.monotonic() < deadline:
+            time.sleep(2)
+            ram, vram = free_ram_bytes(), free_vram_mib()
     comfy = None
     if vram < VRAM_MIN_MIB:
         comfy = stop_comfy()

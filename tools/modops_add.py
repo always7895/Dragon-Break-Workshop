@@ -916,7 +916,10 @@ def pending_nexus_click_entries(page):
         entries.append({"name": name or "Pending Nexus file",
                         "kind": "nexus", "modid": int(match.group(2)),
                         "fileid": int(fid[0]), "archive": ""})
-    if "click Files / Slow Download" in markup and not entries:
+    required_markup = re.sub(
+        r'<li\s+data-group="(?:4k|compat)"[^>]*>.*?</li>',
+        "", markup, flags=re.I | re.S)
+    if "click Files / Slow Download" in required_markup and not entries:
         raise ValueError("existing pending Nexus click page could not be preserved")
     return entries
 

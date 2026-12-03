@@ -385,8 +385,45 @@ def official_glossary(game, profile_dir):
     return report
 
 
+_REAL_APPLY_TABLE = owner_terms.apply_table
+_REAL_APPLY = owner_terms.apply
+_REAL_BATCH_PROBLEMS = tr.batch_problems
+_AUTHORITY_SOURCE_CACHE: dict[tuple, dict[str, str]] = {}
+
+
 def _authority_tables(official, hand, overrides, learned):
     """Explicit priority: official > hand > reviewed overrides > model."""
+    if (owner_terms.apply_table is _REAL_APPLY_TABLE
+            and owner_terms.apply is _REAL_APPLY
+            and tr.batch_problems is _REAL_BATCH_PROBLEMS):
+        rules = owner_terms.load_rules()
+        rules_sig = tuple((r.id, r.trigger.pattern, r.trigger.flags, r.pairs, tuple(r.accept)) for r in rules)
+        higher = {}
+        for source in (overrides, hand, official):
+            tok = getattr(source, "_cache_token", None)
+            if tok is not None:
+                ckey = (tok, rules_sig)
+                cleaned = _AUTHORITY_SOURCE_CACHE.get(ckey)
+                if cleaned is None:
+                    cleaned = {
+                        key: owner_terms.apply(key, value, rules)
+                        for key, value in source.items()
+                        if isinstance(key, str) and isinstance(value, str)
+                        and tr.batch_problems(key, value) is None
+                    }
+                    _AUTHORITY_SOURCE_CACHE[ckey] = cleaned
+                higher.update(cleaned)
+            else:
+                for key, value in source.items():
+                    if (isinstance(key, str) and isinstance(value, str)
+                            and tr.batch_problems(key, value) is None):
+                        higher[key] = owner_terms.apply(key, value, rules)
+        learned_only = {}
+        for key, value in learned.items():
+            if (key not in higher and isinstance(key, str) and isinstance(value, str)
+                    and tr.batch_problems(key, value) is None):
+                learned_only[key] = owner_terms.apply(key, value, rules)
+        return {**learned_only, **higher}
     pick = {}
     for source in (learned, overrides, hand, official):
         for key, value in source.items():

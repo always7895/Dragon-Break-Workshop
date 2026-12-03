@@ -1,22 +1,10 @@
-"""Remove stale MO2 overwrite files that shadow generator outputs.
-
-A file left in MO2's overwrite folder wins over every mod, so an old behavior
-or generator file there silently replaces the freshly generated one. Such files
-are regenerable and are deleted (the pre-install snapshot protects the profile).
-Only files the toolkit cannot regenerate are kept: a plugin config the owner may
-have edited moves into its owning mod when that mod is identifiable, otherwise
-into one disabled quarantine mod with a receipt. A file that cannot be deleted
-(locked) falls back to the same quarantine. The quarantine deletes entries older
-than the retention and removes itself once empty. The caller regenerates Pandora
-when a behavior file was affected.
-"""
+"""Remove stale MO2 overwrite files that shadow generator outputs."""
 from __future__ import annotations
 
-import hashlib
-import json
-import os
 import shutil
 import time
+
+from modops_shared import hash_file, read_json_or, write_json
 
 QUARANTINE_MOD = "ModOps - Stale Overwrite (Disabled)"
 RECEIPT = ".modops-overwrite-quarantine.json"
@@ -30,16 +18,11 @@ def _is_link(path):
 
 
 def _is_behavior(low):
-    return (low.startswith("meshes/actors/") and "/behaviors/" in low
-            and low.endswith(".hkx"))
+    return low.startswith("meshes/actors/") and "/behaviors/" in low and low.endswith(".hkx")
 
 
 def _sha256(path):
-    value = hashlib.sha256()
-    with path.open("rb") as stream:
-        for block in iter(lambda: stream.read(1 << 20), b""):
-            value.update(block)
-    return value.hexdigest()
+    return hash_file(path)
 
 
 def scan(ctx, entries):
@@ -48,28 +31,23 @@ def scan(ctx, entries):
     if not overwrite.is_dir() or _is_link(overwrite):
         return []
     mods = ctx.mo2 / "mods"
-    generators = [mods / e["name"] for e in entries
-                  if e.get("kind") == "generated" and (mods / e["name"]).is_dir()]
-    pandora = [g for g in generators if "pandora" in g.name.casefold()]
+    gens = [mods / e["name"] for e in entries if e.get("kind") == "generated" and (mods / e["name"]).is_dir()]
+    pandora = {g for g in gens if "pandora" in g.name.casefold()}
     rows = []
     for path in sorted(overwrite.rglob("*")):
         if _is_link(path) or not path.is_file():
             continue
         rel = path.relative_to(overwrite).as_posix()
         low = rel.casefold()
-        reason, regenerate = None, False
         if low.startswith("data/"):
-            reason = "NESTED_DATA"
+            reason, regen = "NESTED_DATA", False
         elif _is_behavior(low):
-            reason, regenerate = "STALE_BEHAVIOR", True
+            reason, regen = "STALE_BEHAVIOR", True
         else:
-            for generator in generators:
-                if (generator / rel).is_file():
-                    reason = "SHADOWS_GENERATOR_OUTPUT:" + generator.name
-                    regenerate = generator in pandora
-                    break
+            hit = next((g for g in gens if (g / rel).is_file()), None)
+            reason, regen = (f"SHADOWS_GENERATOR_OUTPUT:{hit.name}", hit in pandora) if hit else (None, False)
         if reason:
-            rows.append({"path": rel, "reason": reason, "regenerate": regenerate})
+            rows.append({"path": rel, "reason": reason, "regenerate": regen})
     return rows
 
 
@@ -83,48 +61,36 @@ def pending(ctx, entries):
 
 
 def _load_receipt(path):
-    try:
-        receipt = json.loads(path.read_text(encoding="utf-8"))
-        if receipt.get("schema") == SCHEMA and isinstance(receipt.get("files"), list):
-            return receipt
-    except (OSError, ValueError):
-        pass
+    receipt = read_json_or(path, encoding="utf-8")
+    if isinstance(receipt, dict) and receipt.get("schema") == SCHEMA and isinstance(receipt.get("files"), list):
+        return receipt
     return {"schema": SCHEMA, "files": []}
 
 
 def _write_receipt(path, receipt):
-    temp = path.with_name(path.name + ".new")
-    temp.write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n",
-                    encoding="utf-8", newline="\n")
-    os.replace(temp, path)
+    write_json(path, receipt, indent=2, sort_keys=True)
 
 
 def _owning_mod(ctx, entries, rel):
     """The one installed non-generated mod that already holds the plugin's folder."""
-    low = rel.casefold()
-    stripped = rel[5:] if low.startswith("data/") else rel
+    stripped = rel[5:] if rel.casefold().startswith("data/") else rel
     parent = stripped.rpartition("/")[0]
-    generated = {e["name"].casefold() for e in entries if e.get("kind") == "generated"}
-    generated.add(QUARANTINE_MOD.casefold())
+    generated = {e["name"].casefold() for e in entries if e.get("kind") == "generated"} | {QUARANTINE_MOD.casefold()}
     mods = ctx.mo2 / "mods"
-    owners = []
-    if parent and mods.is_dir():
-        for folder in sorted(mods.iterdir()):
-            if (folder.is_dir() and not _is_link(folder)
-                    and folder.name.casefold() not in generated
-                    and folder.joinpath(*parent.split("/")).is_dir()):
-                owners.append(folder)
+    owners = [
+        folder for folder in (sorted(mods.iterdir()) if parent and mods.is_dir() else ())
+        if folder.is_dir() and not _is_link(folder) and folder.name.casefold() not in generated
+        and folder.joinpath(*parent.split("/")).is_dir()
+    ]
     if len(owners) != 1 or owners[0].joinpath(*stripped.split("/")).exists():
         return None, stripped
     return owners[0], stripped
 
 
 def _prune_empty_dirs(root):
-    # Drop only directories the removal emptied; the root itself stays.
-    for directory in sorted((p for p in root.rglob("*") if p.is_dir()),
-                            key=lambda p: len(p.parts), reverse=True):
+    for d in sorted((p for p in root.rglob("*") if p.is_dir()), key=lambda p: len(p.parts), reverse=True):
         try:
-            directory.rmdir()
+            d.rmdir()
         except OSError:
             pass
 
@@ -140,14 +106,11 @@ def quarantine(ctx, entries, *, dry_run=False, now=None):
         print(f"[overwrite] DRY-RUN: {len(rows)} stale overwrite file(s) would be removed")
         return result
     stamp = time.time() if now is None else now
-    overwrite = ctx.mo2 / "overwrite"
-    folder = ctx.mo2 / "mods" / QUARANTINE_MOD
-    receipt_path = folder / RECEIPT
-    receipt = None
+    overwrite, folder = ctx.mo2 / "overwrite", ctx.mo2 / "mods" / QUARANTINE_MOD
+    receipt_path, receipt = folder / RECEIPT, None
     for row in rows:
         source = overwrite.joinpath(*row["path"].split("/"))
-        keep = row["reason"] == "NESTED_DATA" and _is_user_config(row["path"].casefold())
-        if keep:
+        if row["reason"] == "NESTED_DATA" and _is_user_config(row["path"].casefold()):
             owner, stripped = _owning_mod(ctx, entries, row["path"])
             if owner is not None:
                 try:
@@ -163,7 +126,7 @@ def quarantine(ctx, entries, *, dry_run=False, now=None):
                 size = source.stat().st_size
                 source.unlink()
             except OSError:
-                pass  # locked: fall through to the quarantine copy
+                pass
             else:
                 result["deleted"].append(row["path"])
                 result["bytes_deleted"] += size
@@ -173,20 +136,16 @@ def quarantine(ctx, entries, *, dry_run=False, now=None):
             folder.mkdir(parents=True, exist_ok=True)
             receipt = _load_receipt(receipt_path)
             if not (folder / "meta.ini").exists():
-                (folder / "meta.ini").write_text("[General]\ncategory=0\n", encoding="utf-8",
-                                                 newline="\n")
-        destination = folder.joinpath(*row["path"].split("/"))
-        index = 0
-        while destination.exists():
-            index += 1
-            destination = destination.with_name(f"{destination.name}.dup{index}")
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        digest = _sha256(source)
-        size = source.stat().st_size
-        shutil.move(str(source), str(destination))
-        receipt["files"].append({
-            "path": row["path"], "stored_as": destination.relative_to(folder).as_posix(),
-            "reason": row["reason"], "sha256": digest, "bytes": size, "at": stamp})
+                (folder / "meta.ini").write_text("[General]\ncategory=0\n", encoding="utf-8", newline="\n")
+        dst, idx = folder.joinpath(*row["path"].split("/")), 0
+        while dst.exists():
+            idx += 1
+            dst = dst.with_name(f"{dst.name}.dup{idx}")
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        digest, size = _sha256(source), source.stat().st_size
+        shutil.move(str(source), str(dst))
+        receipt["files"].append({"path": row["path"], "stored_as": dst.relative_to(folder).as_posix(),
+                                 "reason": row["reason"], "sha256": digest, "bytes": size, "at": stamp})
         result["moved"].append(row["path"])
         print(f"[overwrite] quarantined {row['path']} ({row['reason']}) -> {QUARANTINE_MOD}")
     if receipt is not None:
@@ -203,13 +162,11 @@ def cleanup(ctx, *, dry_run=False, now=None, retention_days=RETENTION_DAYS):
         return out
     stamp = time.time() if now is None else now
     receipt_path = folder / RECEIPT
-    receipt = _load_receipt(receipt_path)
-    kept = []
+    receipt, kept = _load_receipt(receipt_path), []
     for item in receipt["files"]:
         at = item.get("at")
         if at is None:
-            item = dict(item, at=stamp)  # legacy entry: retention starts now
-            at = stamp
+            item, at = dict(item, at=stamp), stamp
         stored = folder.joinpath(*str(item.get("stored_as", "")).split("/"))
         if not stored.is_file() or _is_link(stored):
             continue
@@ -223,18 +180,14 @@ def cleanup(ctx, *, dry_run=False, now=None, retention_days=RETENTION_DAYS):
             out["files"] += 1
             out["bytes"] += size
         except OSError:
-            kept.append(item)  # locked: keep the entry and retry next run
+            kept.append(item)
     if dry_run:
         return out
     receipt["files"] = kept
-    if kept:
+    if kept or any(p.is_file() and p.name not in ("meta.ini", RECEIPT, RECEIPT + ".new") for p in folder.rglob("*")):
         _write_receipt(receipt_path, receipt)
-        _prune_empty_dirs(folder)
-        return out
-    leftovers = [p for p in folder.rglob("*")
-                 if p.is_file() and p.name not in ("meta.ini", RECEIPT, RECEIPT + ".new")]
-    if leftovers:
-        _write_receipt(receipt_path, receipt)
+        if kept:
+            _prune_empty_dirs(folder)
         return out
     try:
         shutil.rmtree(folder)

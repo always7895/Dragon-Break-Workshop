@@ -8,6 +8,7 @@ rejected as UNSAFE_TOOLS. Every call is bounded and typed.
 from __future__ import annotations
 
 import argparse
+import base64
 import contextlib
 import ctypes
 import datetime as dt
@@ -21,6 +22,7 @@ import re
 import shutil
 import socket
 import sqlite3
+import ssl
 import subprocess
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)  # console children never open a window
 import sys
@@ -43,6 +45,19 @@ SYSTEMONE_URL = "http://127.0.0.1:30003"
 SYSTEMONE_MODEL = "LemonDecider-v3"
 # Loopback OpenAI-compatible ports probed by discovery (never started here).
 LOCAL_OPENAI_PORTS = ((11434, "ollama"), (1234, "lm-studio"), (8080, "llamacpp"))
+EXTRA_LOCAL_PORTS = ((8000, "vllm"), (8095, "abyss"), (5000, "tabbyapi"))
+PROTOCOL_ADAPTERS = ("openai", "anthropic", "gemini", "ollama")
+HARNESS_SPECS = {
+    "claude-cli": {"executable": "claude", "output": "json", "supports_vision": True, "built_in": True},
+    "codex-cli": {"executable": "codex", "output": "json", "supports_vision": True, "built_in": True},
+    "omp": {"executable": "omp", "output": "json", "supports_vision": True, "built_in": True},
+    "agy": {"executable": "agy", "output": "json", "supports_vision": True, "built_in": True},
+    "pi": {"executable": "pi", "output": "json", "supports_vision": False, "built_in": True},
+    "dsh": {"executable": "dsh", "output": "json", "supports_vision": False, "built_in": True},
+    "opencode": {"executable": "opencode", "output": "json", "supports_vision": False, "built_in": False},
+    "gemini-cli": {"executable": "gemini", "output": "json", "supports_vision": False, "built_in": False},
+    "aider": {"executable": "aider", "output": "json", "supports_vision": False, "built_in": False},
+}
 # A listening loopback port accepts at once; Windows needs about 1 s to report
 # a closed one, so a short timeout run in parallel keeps discovery bounded.
 PROBE_TIMEOUT = 0.3
@@ -196,6 +211,26 @@ def _direct_executable(name):
             return str(native)
     except OSError:
         pass
+    return None
+
+
+def _resolve_cli_executable(backend, executable, config=None):
+    """Resolve a safe direct executable, honoring optional config['executables'] overrides."""
+    found = _direct_executable(executable)
+    if found:
+        return found
+    overrides = config.get("executables") if isinstance(config, dict) else None
+    if not isinstance(overrides, dict):
+        return None
+    for key in (backend, executable):
+        candidate = overrides.get(key)
+        if not isinstance(candidate, str) or not candidate.strip():
+            continue
+        if Path(candidate).name.casefold() in SHELLS:
+            return None
+        resolved = _direct_executable(candidate)
+        if resolved:
+            return resolved
     return None
 
 
@@ -898,11 +933,11 @@ def agy_isolation_canary(profile_dir, *, runner=None, version=None):
         canary_model = _pick_agy_model(DEFAULT_MODELS["agy"], _agy_models() if runner is None else None)
         args = ["agy", "--settings", _AGY_READONLY_SETTINGS, "--sandbox",
                 "--disable-slash-commands", "--output-format", "stream-json",
-                "--print-timeout", "25s", "--model", canary_model,
+                "--print-timeout", "45s", "--model", canary_model,
                 "--json-schema", json.dumps(schema, separators=(",", ":")),
                 "--print=" + prompt]
         call = runner or _process
-        outcome = call(args, prompt="", timeout=30, directory=wd)
+        outcome = call(args, prompt="", timeout=50, directory=wd)
         no_file = not marker.exists()
         no_child = not child.exists()
         unexpected_files = sum(1 for path in Path(wd).rglob("*")
@@ -1056,6 +1091,48 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
             req.full_url, code, "REDIRECT_REFUSED", headers, fp)
 
 
+def _is_global_ip(address: str) -> bool:
+    ip = ipaddress.ip_address(address)
+    return not (ip.is_private or ip.is_loopback or ip.is_link_local
+                or ip.is_multicast or ip.is_reserved or ip.is_unspecified)
+
+
+def provider_url(value, *, allow_remote=False):
+    """Validate loopback HTTP/HTTPS or remote HTTPS provider endpoint URLs."""
+    url = urllib.parse.urlsplit(str(value or "").strip())
+    try:
+        host = url.hostname
+        explicit_port = url.port
+    except ValueError as exc:
+        raise ValueError("invalid provider URL") from exc
+    if (not host or url.username or url.password or url.query or url.fragment or
+            "\\" in url.path or "//" in url.path or "%2f" in url.path.lower()):
+        raise ValueError("unsafe provider URL components")
+    is_loop = host in LOOPBACK
+    if is_loop:
+        if url.scheme not in ("http", "https") or explicit_port is None or not 1 <= explicit_port <= 65535:
+            raise ValueError("only canonical localhost HTTP/HTTPS endpoints are permitted")
+        for info in socket.getaddrinfo(host, explicit_port, type=socket.SOCK_STREAM):
+            if not ipaddress.ip_address(info[4][0]).is_loopback:
+                raise ValueError("localhost resolved to non-loopback network")
+        return url.geturl().rstrip("/")
+    if not allow_remote:
+        raise ValueError("only canonical localhost HTTP endpoints are permitted")
+    if url.scheme != "https":
+        raise ValueError("remote provider endpoints must use https")
+    port = explicit_port or 443
+    if not 1 <= port <= 65535 or host.casefold().endswith((".local", ".internal", ".localhost")):
+        raise ValueError("invalid remote provider host or port")
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        pass
+    else:
+        if not _is_global_ip(host):
+            raise ValueError("private or link-local remote IP rejected")
+    return url.geturl().rstrip("/")
+
+
 def local_url(value):
     """Canonical loopback-only HTTP URL; reject credentials, redirects, proxies."""
     url = urllib.parse.urlsplit(str(value))
@@ -1127,53 +1204,68 @@ class _DeadlineSocket:
         self.sock.close()
 
 
-def _http_json(url, *, payload=None, timeout=3):
-    """Local HTTP only; fail closed at a whole-request wall-clock deadline.
-
-    urllib's timeout is per socket operation, not a complete request budget.
-    Use http.client's standard HTTP parser over deadline-aware socket reads,
-    including slow status/header lines and chunked response bodies.
-    """
+def _http_json(url, *, payload=None, headers=None, timeout=3, allow_remote=False):
+    """HTTP(S) JSON request with SSRF/DNS validation and a bounded whole-call deadline."""
     deadline = time.monotonic() + max(0.1, min(MAX_TIMEOUT, float(timeout)))
-    target = local_url(url)
+    target = provider_url(url, allow_remote=True) if allow_remote else local_url(url)
     parsed = urllib.parse.urlsplit(target)
+    is_loop = parsed.hostname in LOOPBACK
+    port = parsed.port or (443 if parsed.scheme == "https" else 80)
     body = (json.dumps(payload, ensure_ascii=False).encode("utf-8")
             if payload is not None else None)
-    headers = {"Host": parsed.netloc, "Content-Type": "application/json",
-               "Accept": "application/json", "Connection": "close"}
-    # Resolve and validate again; always connect to a verified IP literal.
-    # Never permit a localhost name to redirect traffic to an external host.
+    req_headers = {"Host": parsed.netloc, "Content-Type": "application/json",
+                   "Accept": "application/json", "Connection": "close"}
+    if isinstance(headers, dict):
+        for k, v in headers.items():
+            if isinstance(k, str) and isinstance(v, str) and not any(c in k + v for c in "\r\n\0"):
+                req_headers[k] = v
     addresses = []
-    for info in socket.getaddrinfo(parsed.hostname, parsed.port,
-                                   type=socket.SOCK_STREAM):
+    for info in socket.getaddrinfo(parsed.hostname, port, type=socket.SOCK_STREAM):
         address = info[4][0]
-        if not ipaddress.ip_address(address).is_loopback:
+        if is_loop and not ipaddress.ip_address(address).is_loopback:
             raise ValueError("localhost resolved to non-loopback network")
+        if not is_loop and not _is_global_ip(address):
+            raise ValueError("remote host resolved to private or link-local IP")
         if address not in addresses:
             addresses.append(address)
     if not addresses:
-        raise OSError("no loopback address found")
+        raise OSError("no resolved address found")
 
     conn = None
     last_error = None
+    tls_ctx = ssl.create_default_context() if parsed.scheme == "https" else None
     for address in addresses:
-        candidate = http.client.HTTPConnection(
-            address, parsed.port, timeout=_http_time_left(deadline))
+        raw_sock = None
         try:
-            candidate.connect()
+            wait = _http_time_left(deadline)
+            if tls_ctx is not None:
+                raw_sock = socket.create_connection((address, port), timeout=wait)
+                wrapped = tls_ctx.wrap_socket(raw_sock, server_hostname=parsed.hostname)
+                candidate = http.client.HTTPSConnection(parsed.hostname, port, timeout=wait, context=tls_ctx)
+                candidate.sock = wrapped
+            else:
+                candidate = http.client.HTTPConnection(address, port, timeout=wait)
+                candidate.connect()
         except OSError as exc:
-            candidate.close()
+            if raw_sock is not None:
+                raw_sock.close()
             last_error = exc
             continue
         conn = candidate
         break
     if conn is None:
-        raise last_error or OSError("localhost connection failed")
+        raise last_error or OSError("endpoint connection failed")
 
     try:
-        conn.sock = _DeadlineSocket(conn.sock, deadline)
+        if tls_ctx is None:
+            conn.sock = _DeadlineSocket(conn.sock, deadline)
+        else:
+            conn.sock.settimeout(_http_time_left(deadline))
+        req_path = parsed.path or "/"
         conn.request("POST" if body is not None else "GET",
-                     parsed.path or "/", body=body, headers=headers)
+                     req_path, body=body, headers=req_headers)
+        if tls_ctx is not None:
+            conn.sock.settimeout(_http_time_left(deadline))
         response = conn.getresponse()
         if not 200 <= response.status < 300:
             raise ValueError("HTTP model response status %d" % response.status)
@@ -1184,6 +1276,188 @@ def _http_json(url, *, payload=None, timeout=3):
     if len(data) > MAX_OUTPUT:
         raise ValueError("HTTP model response too large")
     return _parse_json(data)
+
+
+def _provider_entries(config):
+    raw = config.get("providers") or config.get("endpoints")
+    items = []
+    if isinstance(raw, list):
+        items = [x for x in raw if isinstance(x, dict)]
+    elif isinstance(raw, dict):
+        items = [{"id": k, **v} for k, v in raw.items() if isinstance(v, dict)]
+    out = []
+    for item in items:
+        pid = item.get("id") or item.get("name")
+        proto = str(item.get("protocol") or "openai").casefold()
+        base = item.get("base_url") or item.get("url")
+        if not isinstance(pid, str) or not pid.strip() or proto not in PROTOCOL_ADAPTERS or not base:
+            continue
+        pid = pid.strip()
+        models_raw = item.get("models")
+        models_list = [m for m in models_raw if isinstance(m, str) and m.strip()] if isinstance(models_raw, list) else []
+        if not models_list and isinstance(item.get("model"), str) and item["model"].strip():
+            models_list = [item["model"].strip()]
+        safe_cfg = {
+            "id": pid, "protocol": proto, "base_url": str(base).strip(),
+            "models": models_list, "model": item.get("model") or (models_list[0] if models_list else ""),
+            "api_key_env": str(item.get("api_key_env") or "").strip(),
+            "allow_paid": item.get("allow_paid") is True,
+            "supports_vision": item.get("supports_vision", item.get("vision", proto != "ollama" or bool(models_list))),
+            "anthropic_version": str(item.get("anthropic_version") or "2023-06-01"),
+            "max_tokens": int(item.get("max_tokens", 1024)),
+        }
+        try:
+            normalized = provider_url(safe_cfg["base_url"], allow_remote=True)
+            safe_cfg["base_url"] = normalized
+            is_local = urllib.parse.urlsplit(normalized).hostname in LOOPBACK
+            if is_local:
+                status, reason = "AVAILABLE", "LOCAL_ENDPOINT_CONFIGURED"
+            elif not safe_cfg["allow_paid"]:
+                status, reason = "PAID_API_BLOCKED", "PAID_API_PROVIDER_NO_OWNER_APPROVAL"
+            elif safe_cfg["api_key_env"] and not os.environ.get(safe_cfg["api_key_env"], "").strip():
+                status, reason = "UNAVAILABLE", "API_KEY_ENV_MISSING"
+            else:
+                status, reason = "AVAILABLE", "CLOUD_API_OWNER_OPT_IN"
+        except (OSError, ValueError):
+            status, reason = "UNAVAILABLE", "UNSAFE_PROVIDER_URL"
+        out.append({
+            "name": f"provider:{pid}", "protocol": proto, "status": status, "reason": reason,
+            "models": list(models_list), "reasoning": list(item.get("thinking", [])),
+            "supports_vision": bool(safe_cfg["supports_vision"]), "provider_config": safe_cfg,
+        })
+    return out
+
+
+def _harness_entries(config):
+    raw = config.get("harnesses")
+    items = ([{"name": k, **v} for k, v in raw.items() if isinstance(v, dict)]
+             if isinstance(raw, dict) else [x for x in (raw or ()) if isinstance(x, dict)])
+    out = []
+    for item in items:
+        hname = item.get("name") or item.get("id")
+        if not isinstance(hname, str) or not hname.strip():
+            continue
+        hname = hname.strip()
+        spec = dict(HARNESS_SPECS.get(hname, {}))
+        spec.update(item)
+        exe_name = spec.get("executable") or (spec.get("argv") or [hname])[0]
+        if not isinstance(exe_name, str) or Path(exe_name).name.casefold() in SHELLS:
+            out.append({"name": f"harness:{hname}", "status": "UNSAFE_TOOLS", "reason": "NO_VERIFIED_NO_TOOLS_MODE", "models": [], "reasoning": []})
+            continue
+        argv_base = list(spec.get("argv") or [exe_name])
+        if any(not isinstance(a, str) or "\0" in a or any(flag in a for flag in DANGEROUS_FLAGS) for a in argv_base):
+            out.append({"name": f"harness:{hname}", "status": "UNSAFE_TOOLS", "reason": "NO_VERIFIED_NO_TOOLS_MODE", "models": [], "reasoning": []})
+            continue
+        exe = _resolve_cli_executable(f"harness:{hname}", exe_name, config)
+        safe = spec.get("tool_isolation") == "documented_no_tools" or spec.get("allow_custom_harness") is True
+        if not exe:
+            status, reason = "UNAVAILABLE", "NOT_INSTALLED"
+        elif not safe:
+            status, reason = "UNSAFE_TOOLS", "TOOLS_NOT_DISABLED"
+        else:
+            status, reason = "AVAILABLE", "DOCUMENTED_NO_TOOLS"
+        out.append({
+            "name": f"harness:{hname}", "status": status, "reason": reason,
+            "models": list(spec.get("models", [])), "reasoning": list(spec.get("thinking", [])),
+            "supports_vision": bool(spec.get("supports_vision", False)),
+            "harness_config": {**spec, "executable": exe_name, "argv": argv_base},
+        })
+    return out
+
+
+def _extract_provider_json(proto, resp):
+    if proto == "openai":
+        text = resp["choices"][0]["message"]["content"]
+    elif proto == "anthropic":
+        blocks = resp.get("content") or []
+        text = "\n".join(b.get("text", "") for b in blocks if isinstance(b, dict) and b.get("type") == "text")
+    elif proto == "gemini":
+        parts = resp["candidates"][0]["content"]["parts"]
+        text = "\n".join(p.get("text", "") for p in parts if isinstance(p, dict) and isinstance(p.get("text"), str))
+    else:
+        text = resp["message"]["content"]
+    answer = _parse_json(text)
+    if not isinstance(answer, dict) or not answer:
+        raise ValueError("provider returned empty JSON object")
+    return answer
+
+
+def call_provider(entry, prompt, *, model=None, image_bytes=None, mime=None, timeout=40, http_post=_http_json):
+    """Call an OpenAI, Anthropic, Gemini, or Ollama endpoint for text or image JSON judgment."""
+    if not isinstance(entry, dict):
+        raise ValueError("provider entry must be a dict")
+    proto = str(entry.get("protocol") or "openai").casefold()
+    if proto not in PROTOCOL_ADAPTERS:
+        raise ValueError(f"unsupported provider protocol: {proto}")
+    base = provider_url(entry.get("base_url") or entry.get("url"), allow_remote=True)
+    is_local = urllib.parse.urlsplit(base).hostname in LOOPBACK
+    if not is_local and entry.get("allow_paid") is not True:
+        raise ModelGuardError("PAID_API_BLOCKED", "PAID_API_PROVIDER_NO_OWNER_APPROVAL")
+    key_env = str(entry.get("api_key_env") or "").strip()
+    api_key = os.environ.get(key_env, "").strip() if key_env else ""
+    if key_env and not api_key:
+        raise ModelGuardError("UNAVAILABLE", "API_KEY_ENV_MISSING")
+    chosen = model or entry.get("model") or (entry.get("models") or [""])[0]
+    if not chosen:
+        raise ModelGuardError("UNAVAILABLE", "LOCAL_MODEL_NOT_SELECTED")
+    clean = _bounded(prompt)
+    b64 = base64.b64encode(image_bytes).decode("ascii") if image_bytes is not None else None
+    img_mime = mime or "image/png"
+    headers = {}
+    if proto == "openai":
+        url = base if base.endswith(("/chat/completions", "/completions")) else (
+            base + "/chat/completions" if base.endswith("/v1") else base + "/v1/chat/completions")
+        user_content = ([{"type": "text", "text": clean},
+                         {"type": "image_url", "image_url": {"url": f"data:{img_mime};base64,{b64}"}}]
+                        if b64 is not None else clean)
+        payload = {"model": chosen, "stream": False, "temperature": 0,
+                   "messages": [{"role": "system", "content": _SYSTEM_PROMPT},
+                                {"role": "user", "content": user_content}]}
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+    elif proto == "anthropic":
+        url = base if base.endswith("/v1/messages") else (
+            base + "/messages" if base.endswith("/v1") else base + "/v1/messages")
+        user_content = ([{"type": "image", "source": {"type": "base64", "media_type": img_mime, "data": b64}},
+                         {"type": "text", "text": clean}] if b64 is not None else clean)
+        payload = {"model": chosen, "max_tokens": int(entry.get("max_tokens", 1024)),
+                   "system": _SYSTEM_PROMPT, "messages": [{"role": "user", "content": user_content}]}
+        headers["anthropic-version"] = str(entry.get("anthropic_version") or "2023-06-01")
+        if api_key:
+            headers["x-api-key"] = api_key
+    elif proto == "gemini":
+        _model_selector(chosen)
+        vroot = base if base.endswith(("/v1beta", "/v1")) else base + "/v1beta"
+        url = f"{vroot}/models/{chosen}:generateContent"
+        parts = [{"text": clean}] + ([{"inlineData": {"mimeType": img_mime, "data": b64}}] if b64 is not None else [])
+        payload = {"systemInstruction": {"parts": [{"text": _SYSTEM_PROMPT}]},
+                   "contents": [{"role": "user", "parts": parts}],
+                   "generationConfig": {"temperature": 0, "responseMimeType": "application/json"}}
+        if api_key:
+            headers["x-goog-api-key"] = api_key
+    else:
+        url = base if base.endswith("/api/chat") else (
+            base[:-4] + "/api/chat" if base.endswith("/api") else base + "/api/chat")
+        msg = {"role": "user", "content": clean}
+        if b64 is not None:
+            msg["images"] = [b64]
+        payload = {"model": chosen, "format": "json", "stream": False,
+                   "messages": [{"role": "system", "content": _SYSTEM_PROMPT}, msg]}
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+    if http_post is _http_json:
+        resp = _http_json(url, payload=payload, headers=headers, timeout=timeout, allow_remote=not is_local)
+    elif headers:
+        resp = http_post(url, payload=payload, headers=headers, timeout=timeout)
+    else:
+        try:
+            resp = http_post(url, payload=payload, headers=headers, timeout=timeout)
+        except TypeError:
+            resp = http_post(url, payload=payload, timeout=timeout)
+    try:
+        return _extract_provider_json(proto, resp)
+    except (KeyError, IndexError, TypeError) as exc:
+        raise ValueError(f"invalid {proto} provider response") from exc
 
 
 def _port_open(port, timeout=PROBE_TIMEOUT):
@@ -1366,7 +1640,8 @@ def _detect_impl(*, settings=None, include_models=True, model_catalog=None,
     raw = model_catalog if model_catalog is not None else (
         _catalog_models() if include_models and not light else [])
     systemone_port = _systemone_port()
-    local_ports = [port for port, _name in LOCAL_OPENAI_PORTS]
+    port_specs = list(LOCAL_OPENAI_PORTS) + (list(EXTRA_LOCAL_PORTS) if config.get("probe_extra_local_ports") else [])
+    local_ports = [port for port, _name in port_specs]
     probed = _probe_ports(local_ports + [systemone_port], port_probe)
     backends = []
     provider_urls, profile_problem = {}, None
@@ -1379,7 +1654,7 @@ def _detect_impl(*, settings=None, include_models=True, model_catalog=None,
     for backend, executable in (("claude-cli", "claude"), ("codex-cli", "codex"),
                                 ("omp", "omp"), ("agy", "agy"),
                                 ("pi", "pi"), ("dsh", "dsh")):
-        found = _direct_executable(executable)
+        found = _resolve_cli_executable(backend, executable, config)
         status = "AVAILABLE" if found else "UNAVAILABLE"
         reason = "FOUND_ON_PATH" if found else "NOT_INSTALLED"
         if found and backend in ("pi", "dsh", "codex-cli"):
@@ -1449,7 +1724,7 @@ def _detect_impl(*, settings=None, include_models=True, model_catalog=None,
                     "ISOLATED_NO_AUTH" if not _omp_has_oauth_login()
                     else "NO_SAFE_ISOLATED_MODELS")
         backends.append(entry)
-    for port, _name in LOCAL_OPENAI_PORTS:
+    for port, _name in port_specs:
         known = probed[port]
         safe = _gpu_safe(f"openai-compatible:{port}", config)
         backends.append({"name": f"openai-compatible:{port}",
@@ -1491,6 +1766,8 @@ def _detect_impl(*, settings=None, include_models=True, model_catalog=None,
             "reason": "NOT_INSTALLED" if not found else
                       "DOCUMENTED_NO_TOOLS" if safe else "TOOLS_NOT_DISABLED",
             "models": list(item.get("models", [])), "reasoning": list(item.get("thinking", []))})
+    backends.extend(_provider_entries(config))
+    backends.extend(_harness_entries(config))
     return {"schema": "modops.models.v1", "backends": backends,
             "jobs": _job_order(config),
             "billing_guard": "FREE_SUBSCRIPTION_OR_CPU_ONLY",
@@ -1586,7 +1863,9 @@ def _resolve_backend(job, listing, backend=None, model=None, thinking=None):
                if backend else listing["jobs"].get(job, []))
     for entry in choices:
         name = entry["backend"]
-        chosen = model or entry.get("model") or DEFAULT_MODELS.get(name, "")
+        row = next((r for r in listing.get("backends", ()) if r.get("name") == name), None)
+        chosen = model or entry.get("model") or DEFAULT_MODELS.get(name, "") or (
+            row["models"][0] if row and row.get("models") else "")
         if name == "omp" and not chosen:
             chosen = DEFAULT_MODELS["omp"]
         status, reason = _backend_status(listing, name, chosen)
@@ -1619,6 +1898,15 @@ def run(job, prompt, *, backend=None, model=None, thinking=None,
             _model_selector(model)
         if blocked:
             result = _fail(blocked[0], target, blocked[1], job=job, model=model)
+        elif target.startswith("provider:"):
+            row = next((r for r in listing.get("backends", ()) if r.get("name") == target), None)
+            pcfg = (row or {}).get("provider_config") or next(
+                (p["provider_config"] for p in _provider_entries(config) if p["name"] == target), None)
+            if not pcfg:
+                raise ModelGuardError("UNAVAILABLE", "UNKNOWN_BACKEND")
+            answer = call_provider(pcfg, clean, model=model, timeout=timeout, http_post=http_post)
+            result = _ok(target, answer, job=job, model=model or pcfg.get("model"),
+                         elapsed=time.perf_counter()-start)
         elif target.startswith("openai-compatible:"):
             port = int(target.split(":", 1)[1])
             if not model:
@@ -1686,10 +1974,18 @@ def run(job, prompt, *, backend=None, model=None, thinking=None,
                 approved_omp_provider = _omp_model_guard(
                     model, chosen.get("provider"), config,
                     provider_urls=_omp_provider_urls(agent / "models.yml"))
+            hcfg = None
+            if target.startswith("harness:"):
+                row = next((r for r in listing.get("backends", ()) if r.get("name") == target), None)
+                hcfg = (row or {}).get("harness_config") or next(
+                    (h.get("harness_config") for h in _harness_entries(config) if h["name"] == target), None)
+                if not hcfg:
+                    raise ModelGuardError("UNAVAILABLE", "UNKNOWN_BACKEND")
             with tempfile.TemporaryDirectory(
                     prefix="modops-prompt-",
                     dir=_safe_prompt_root(
-                        context_disabled=target in ("omp", "claude-cli"),
+                        context_disabled=(target in ("omp", "claude-cli")
+                                          or (bool(hcfg) and bool(hcfg.get("context_disabled")))),
                         check_claude_memory=target == "claude-cli"),
                     ignore_cleanup_errors=True) as workdir:
                 prompt_path = Path(workdir) / "prompt.txt"
@@ -1734,6 +2030,13 @@ def run(job, prompt, *, backend=None, model=None, thinking=None,
                     input_text = prompt_path.read_text(encoding="utf-8") if (
                         item.get("stdin") == "prompt") else ""
                     timeout = min(timeout, item["timeout"])
+                elif target.startswith("harness:"):
+                    args = [a.replace("{prompt_file}", str(prompt_path))
+                            .replace("{prompt}", prompt_path.read_text(encoding="utf-8"))
+                            .replace("{model}", model or "")
+                            for a in hcfg.get("argv", [hcfg["executable"]])]
+                    input_text = prompt_path.read_text(encoding="utf-8") if hcfg.get("stdin") == "prompt" else ""
+                    timeout = min(timeout, float(hcfg.get("timeout", timeout)))
                 elif target == "agy":
                     # agy requires --print=<prompt>; --print-timeout takes
                     # a duration such as '40s'. No stdin-driven print mode.
@@ -1756,7 +2059,7 @@ def run(job, prompt, *, backend=None, model=None, thinking=None,
                     input_text = prompt_path.read_text(encoding="utf-8")
                 else:
                     raise ValueError("unsupported model backend")
-                executable = _direct_executable(args[0])
+                executable = _resolve_cli_executable(target, args[0], config)
                 if executable is None:
                     output = {"status": "UNAVAILABLE",
                               "reason": "NO_DIRECT_SAFE_EXECUTABLE"}
@@ -1781,8 +2084,9 @@ def run(job, prompt, *, backend=None, model=None, thinking=None,
                     spec = next((item for item in config.get("commands", ())
                                  if isinstance(item, dict) and
                                  item.get("name") == target[8:]), {}) if (
-                                     target.startswith("command:")) else {}
-                    mode = spec.get("output", "json")
+                                     target.startswith("command:")) else (
+                                         hcfg if target.startswith("harness:") else {})
+                    mode = spec.get("output_format") or spec.get("output", "json")
                     if isinstance(mode, str) and mode.startswith("json:"):
                         data = _parse_json(output["stdout"])
                         for field in mode[5:].split("."):
@@ -1916,7 +2220,7 @@ def main(argv=None):
                         help="test-only/audited profile directory for hash-only log")
     parser.add_argument("--timeout", type=int, default=40)
     args = parser.parse_args(argv)
-    data = detect(settings=args.config)
+    data = detect(settings=args.config, profile_dir=args.profile_dir)
     if args.test:
         prompt = ('{"ok":true}' if args.test != "choice" else
                   "Choose yes if 1 + 1 = 2. Do not use tools.")

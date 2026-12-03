@@ -515,13 +515,54 @@ def texture_qa(ctx, entries, *, budget_seconds=None, changed_mods=(),
                 -1 if owner == "OVERWRITE" else priority.get(owner.casefold(), 1 << 30),
                 rel)
 
+    def _scan_nif(item):
+        mesh, (owner, file) = item
+        try:
+            st = file.stat()
+            if st.st_size > MAX_NIF_SIZE:
+                return mesh, owner, None, None, ValueError("NIF_EXCEEDS_32_MIB")
+            cache_key = json.dumps([
+                PARSER_VERSION, mesh, owner.casefold(),
+                st.st_size, st.st_mtime_ns], separators=(",", ":"))
+            value = cached.get(cache_key)
+            if (isinstance(value, list) and all(
+                    isinstance(row, dict) and
+                    isinstance(row.get("path"), str) and
+                    row.get("method") in ("NISTRING", "LENGTH_PREFIXED")
+                    for row in value)):
+                return mesh, owner, cache_key, (value, True), None
+            return mesh, owner, cache_key, (texture_slots(file.read_bytes()), False), None
+        except (OSError, ValueError) as exc:
+            return mesh, owner, None, None, exc
+
     ordered = sorted(winners.items(), key=priority_key)
-    for index, (mesh, (owner, file)) in enumerate(ordered):
-        if now() >= deadline:
+    def _iter_scanned():
+        if clock is None and len(ordered) > 64:
+            import concurrent.futures
+            chunk_size = 512
+            workers = min(16, (os.cpu_count() or 4) * 2)
+            with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+                for start in range(0, len(ordered), chunk_size):
+                    if now() >= deadline:
+                        yield ("_TIMEOUT_", start)
+                        return
+                    for res in pool.map(_scan_nif, ordered[start:start + chunk_size]):
+                        yield res
+        else:
+            for item in ordered:
+                if now() >= deadline:
+                    yield ("_TIMEOUT_", None)
+                    return
+                yield _scan_nif(item)
+
+    for index, entry in enumerate(_iter_scanned()):
+        if entry[0] == "_TIMEOUT_":
+            timeout_idx = entry[1] if entry[1] is not None else index
             result["status"] = "PARTIAL_TIME_LIMIT"
-            result["mods_not_reached"] = sorted({name for _, (name, _) in ordered[index:]
+            result["mods_not_reached"] = sorted({name for _, (name, _) in ordered[timeout_idx:]
                                                    if name != "OVERWRITE"})
             break
+        mesh, owner, cache_key, payload, exc = entry
         result["scanned_meshes"] += 1
         if progress_every and result["scanned_meshes"] % progress_every == 0:
             try:
@@ -535,28 +576,7 @@ def texture_qa(ctx, entries, *, budget_seconds=None, changed_mods=(),
         upstream_loose = len(origin_chain) > 1  # shortcut: archive-only sources trust the curated row, no re-read
         if "pgpatcher" in owner.casefold():
             upstream = origin_chain[-2] if upstream_loose else archive_owner.get(mesh)
-        try:
-            stat = file.stat()
-            if stat.st_size > MAX_NIF_SIZE:
-                raise ValueError("NIF_EXCEEDS_32_MIB")
-            cache_key = json.dumps([
-                PARSER_VERSION, mesh, owner.casefold(),
-                stat.st_size, stat.st_mtime_ns], separators=(",", ":"))
-            used_cache_keys.add(cache_key)
-            value = cached.get(cache_key)
-            if (isinstance(value, list) and all(
-                    isinstance(item, dict) and
-                    isinstance(item.get("path"), str) and
-                    item.get("method") in ("NISTRING", "LENGTH_PREFIXED")
-                    for item in value)):
-                details = value
-                result["cache_hits"] += 1
-            else:
-                details = texture_slots(file.read_bytes())
-                result["cache_misses"] += 1
-                updated_cache[cache_key] = details
-                cache_dirty = True
-        except (OSError, ValueError) as exc:
+        if exc is not None:
             result["rows"].append({
                 "status": "UNVERIFIED", "severity": "UNVERIFIED",
                 "mesh": mesh, "mod": owner, "source_mod": upstream,
@@ -564,6 +584,14 @@ def texture_qa(ctx, entries, *, budget_seconds=None, changed_mods=(),
                 "reason": type(exc).__name__ + ": " + str(exc)})
             result["unverified_count"] += 1
             continue
+        details, is_hit = payload
+        used_cache_keys.add(cache_key)
+        if is_hit:
+            result["cache_hits"] += 1
+        else:
+            result["cache_misses"] += 1
+            updated_cache[cache_key] = details
+            cache_dirty = True
         missing = [item for item in details if item["path"] not in loose
                    and item["path"] not in archive_resources]
         still_missing = []

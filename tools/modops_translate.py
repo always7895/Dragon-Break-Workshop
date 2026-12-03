@@ -2146,17 +2146,75 @@ def fit_table(sc):
 
 # ---------------------------------------------------------------- dictionary
 
+class _CachedDict(dict):
+    """Dict carrying a file cache token that clears automatically on any in-place mutation."""
+    __slots__ = ("_cache_token",)
+
+    def __init__(self, mapping=(), token=None):
+        super().__init__(mapping)
+        self._cache_token = token
+
+    def __setitem__(self, key, value):
+        self._cache_token = None
+        return super().__setitem__(key, value)
+
+    def __delitem__(self, key):
+        self._cache_token = None
+        return super().__delitem__(key)
+
+    def update(self, *args, **kwargs):
+        self._cache_token = None
+        return super().update(*args, **kwargs)
+
+    def pop(self, *args):
+        self._cache_token = None
+        return super().pop(*args)
+
+    def popitem(self):
+        self._cache_token = None
+        return super().popitem()
+
+    def clear(self):
+        self._cache_token = None
+        return super().clear()
+
+    def setdefault(self, key, default=None):
+        if key not in self:
+            self._cache_token = None
+        return super().setdefault(key, default)
+
+    def __ior__(self, other):
+        self._cache_token = None
+        return super().__ior__(other)
+
+
+_DICTIONARY_CACHE: dict[str, tuple[int, int, dict[str, str]]] = {}
+
+
 def load_dictionary(path):
     """The hand dictionary {EN text: CHT text} of config/cht-dictionary.json (empty if absent)."""
     path = Path(path)
     if not path.is_file():
         return {}
+    try:
+        st = path.stat()
+        key = str(path.resolve())
+    except OSError:
+        st, key = None, None
+    if st is not None and key is not None:
+        cached = _DICTIONARY_CACHE.get(key)
+        if cached is not None and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
+            return _CachedDict(cached[2], (key, st.st_mtime_ns, st.st_size))
     data = json.loads(path.read_text(encoding="utf-8-sig"))
     entries = data.get("entries") if isinstance(data, dict) else None
     if not isinstance(entries, dict) or not all(isinstance(k, str) and isinstance(v, str)
                                                 for k, v in entries.items()):
         raise ValueError(f"{path}: 'entries' must map EN text to CHT text")
-    return dict(entries)
+    loaded = dict(entries)
+    if st is not None and key is not None:
+        _DICTIONARY_CACHE[key] = (st.st_mtime_ns, st.st_size, loaded)
+        return _CachedDict(loaded, (key, st.st_mtime_ns, st.st_size))
+    return loaded
 
 
 def merge_dictionary(hand, harvested):
@@ -4095,6 +4153,15 @@ def is_enforced_glossary_term(term, lowercase_words=()):
 
 _GLOSSARY_EN_ENDINGS = (".", "?", "!", "…")
 _GLOSSARY_ZH_SENTENCE = frozenset("。？！；，…")
+_HTML_TAG_RE = re.compile(r"<[^>]*>")
+_GLOSSARY_MISS = object()
+_GLOSSARY_ENTRY_CACHE: dict[tuple, dict] = {}
+
+
+@lru_cache(maxsize=32)
+def _mainland_re(terms):
+    parts = [re.escape(t) for t in terms if t]
+    return re.compile("|".join(parts)) if parts else None
 
 
 def glossary_ambiguous_keys(entries, official_ambiguous=(), chosen_keys=()):
@@ -4105,11 +4172,16 @@ def glossary_ambiguous_keys(entries, official_ambiguous=(), chosen_keys=()):
     *official* ambiguity. Different translations for casefold-colliding keys
     inside the merged dictionary remain blocked, even when chosen manually.
     """
-    values = defaultdict(set)
+    seen = {}
+    collisions = set()
     for en, zh in entries.items():
         if isinstance(en, str) and isinstance(zh, str):
-            values[en.casefold()].add(zh)
-    collisions = {en for en, variants in values.items() if len(variants) > 1}
+            key = en.casefold()
+            prev = seen.get(key)
+            if prev is None:
+                seen[key] = zh
+            elif prev != zh:
+                collisions.add(key)
     chosen = {en.casefold() for en in chosen_keys if isinstance(en, str)}
     official = {en.casefold() for en in official_ambiguous
                 if isinstance(en, str)}
@@ -4131,13 +4203,14 @@ def glossary_term_value(en, zh, *, lowercase_words=(),
             not is_enforced_glossary_term(en, lowercase_words)):
         return None
     words = _WORD.findall(en)
+    mre = _mainland_re(tuple(mainland_terms))
     if (not words or len(words) > 4 or
             en.rstrip().endswith(_GLOSSARY_EN_ENDINGS) or
             any(mark in zh for mark in _GLOSSARY_ZH_SENTENCE) or
             en.casefold() in ambiguous_keys or
-            any(bad and bad in zh for bad in mainland_terms)):
+            (mre is not None and mre.search(zh) is not None)):
         return None
-    display = re.sub(r"<[^>]*>", "", zh)
+    display = _HTML_TAG_RE.sub("", zh) if "<" in zh else zh
     if len("".join(display.split())) > max(10, 4 * len(words) + 6):
         return None
     return zh
@@ -4154,11 +4227,76 @@ class _GlossaryIndex(dict):
         self.forms = {}
 
 
+_REAL_GLOSSARY_TERM_VALUE = glossary_term_value
+_REAL_IS_ENFORCED_GLOSSARY_TERM = is_enforced_glossary_term
+_REAL_IS_GLOSSARY_STOPWORD = is_glossary_stopword
+
+
 def glossary_index(entries, limit_words=_MAX_TERM_WORDS, *,
                    lowercase_words=(), ambiguous_keys=(), mainland_terms=()):
     """Casefolded index with every approved same-translation surface form."""
     blocked = glossary_ambiguous_keys(entries, ambiguous_keys)
     index = _GlossaryIndex()
+    if (glossary_term_value is _REAL_GLOSSARY_TERM_VALUE
+            and is_enforced_glossary_term is _REAL_IS_ENFORCED_GLOSSARY_TERM
+            and is_glossary_stopword is _REAL_IS_GLOSSARY_STOPWORD
+            and isinstance(limit_words, int)):
+        mterms = tuple(mainland_terms)
+        lc_set = lowercase_words if isinstance(lowercase_words, (set, frozenset)) else frozenset(lowercase_words)
+        cache = _GLOSSARY_ENTRY_CACHE.get(mterms)
+        if cache is None:
+            if len(_GLOSSARY_ENTRY_CACHE) >= 16:
+                _GLOSSARY_ENTRY_CACHE.pop(next(iter(_GLOSSARY_ENTRY_CACHE)))
+            cache = {}
+            _GLOSSARY_ENTRY_CACHE[mterms] = cache
+        mre = _mainland_re(mterms)
+        miss = _GLOSSARY_MISS
+        for en, cht in entries.items():
+            if not (isinstance(en, str) and isinstance(cht, str)):
+                words = _WORD.findall(en)
+                if (0 < len(words) <= limit_words and len(en) <= 80
+                        and en.strip() == en and "{" not in en and "{" not in cht and
+                        glossary_term_value(en, cht, lowercase_words=lowercase_words,
+                                            ambiguous_keys=blocked,
+                                            mainland_terms=mainland_terms) is not None):
+                    key = " ".join(w.casefold() for w in words)
+                    previous = index.setdefault(key, (en, cht))
+                    if previous[1] == cht:
+                        variants = index.forms.setdefault(key, [])
+                        if en not in variants:
+                            variants.append(en)
+                continue
+            pair = (en, cht)
+            cached = cache.get(pair, miss)
+            if cached is miss:
+                words = _WORD.findall(en)
+                nwords = len(words)
+                if (not words or nwords > 4 or len(en) > 80 or not cht
+                        or en.strip() != en or "{" in en or "{" in cht
+                        or is_glossary_stopword(en)
+                        or en.rstrip().endswith(_GLOSSARY_EN_ENDINGS)
+                        or any(mark in cht for mark in _GLOSSARY_ZH_SENTENCE)
+                        or (mre is not None and mre.search(cht) is not None)):
+                    cached = None
+                else:
+                    display = _HTML_TAG_RE.sub("", cht) if "<" in cht else cht
+                    if len("".join(display.split())) > max(10, 4 * nwords + 6):
+                        cached = None
+                    else:
+                        word0_cf = words[0].casefold() if nwords == 1 else None
+                        cached = (nwords, word0_cf, " ".join(w.casefold() for w in words), en.casefold())
+                if len(cache) < 200000:
+                    cache[pair] = cached
+            if (cached is not None and cached[0] <= limit_words
+                    and (cached[1] is None or cached[1] not in lc_set)
+                    and cached[3] not in blocked):
+                key = cached[2]
+                previous = index.setdefault(key, pair)
+                if previous[1] == cht:
+                    variants = index.forms.setdefault(key, [])
+                    if en not in variants:
+                        variants.append(en)
+        return index
     for en, cht in entries.items():
         words = _WORD.findall(en)
         # A label that carries a format placeholder ("Master ({})") is not a name to enforce.

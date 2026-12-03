@@ -736,7 +736,7 @@ def publish_candidates(ctx, catalogue, report, results, *, apply_fn=None, page=N
         try:
             applied = apply(ctx, catalogue, prepared, include_review=True, selected_keys=keys)
         except modops.ModopsError as exc:
-            if not per_row_fallback:
+            if not per_row_fallback or "owner-click page" in str(exc):
                 raise
             # one refused row (a requirement, a budget) must not block the others
             done = []
