@@ -1231,6 +1231,8 @@ def _remap_winning_parent(path, kind, identity, master_names, raw_masters, load_
     _fl, form, body = _unpack_parent_raw(winner, kind, "winning parent")
     values, chunks = [form], []
     for tag, payload in iter_subrecords(body):
+        if kind == b"WRLD" and tag == b"OFST":
+            continue
         if localized and tag == b"FULL":
             payload = _inline_parent_full(path, kind, payload, resolve)
         offsets = _parent_offsets(kind, tag, payload, "winning parent malformed subrecord")
@@ -1277,6 +1279,8 @@ def _parent_semantic_record(raw, kind, master_names, inline_full=None):
         return names[idx], val & 0xFFFFFF
     fields = []
     for tag, payload in iter_subrecords(body):
+        if kind == b"WRLD" and tag == b"OFST":
+            continue
         if inline_full is not None and tag == b"FULL":
             payload = inline_full(payload)
         offsets = _parent_offsets(kind, tag, payload, f"{pfx}: subrecord")

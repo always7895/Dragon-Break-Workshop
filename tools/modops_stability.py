@@ -1536,7 +1536,7 @@ def _qa_save_preflight(ctx, qa_save):
     return None
 def _tasklist_pids(names, *, runner=None, windows=None):
     import csv
-    if (os.name == "nt") if windows is None else not windows: return set()
+    if not ((os.name == "nt") if windows is None else windows): return set()
     runner = runner or subprocess.run
     found = set()
     for name in names:

@@ -5,7 +5,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-import modops, modops_autodebug, modops_worldqa as wq
+import modops, modops_autodebug, modops_stability, modops_worldqa as wq
 
 def budget(details):
     b = modops.GameLaunchBudget()
@@ -97,6 +97,15 @@ class WerCloneAndKnobsTests(unittest.TestCase):
         ri, si, _ = self.probe({"save_check_cycles": 0})
         self.assertEqual((("CRASH", "PROCESS_EXIT", 2), ("QA_DIAGNOSTIC_SETTING_INVALID", {})),
                          ((rc["status"], rc["reason"], rc["diagnostic"]["save_check_cycles"]), (ri["reason"], si)))
+
+    def test_skyrim_pids_windows_guard(self):
+        fake = lambda *_a, **_kw: SimpleNamespace(returncode=0, stdout='"SkyrimSE.exe","4242","Console","1","1,000 K"\n')
+        with mock.patch.object(modops_stability.os, "name", "nt"):
+            self.assertEqual({4242}, modops_stability.skyrim_pids(runner=fake))
+            self.assertEqual(set(), modops_stability.skyrim_pids(runner=fake, windows=False))
+        with mock.patch.object(modops_stability.os, "name", "posix"):
+            self.assertEqual(set(), modops_stability.skyrim_pids(runner=fake))
+            self.assertEqual({4242}, modops_stability.skyrim_pids(runner=fake, windows=True))
 
 if __name__ == "__main__":
     unittest.main()

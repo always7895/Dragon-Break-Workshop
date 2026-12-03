@@ -151,11 +151,19 @@ class WinningParentFillSmoke(FakeMO2, unittest.TestCase):
             self.assertEqual((identity, set()), (verified[(text, "EN", "INFO.NAM1 " + name)], ambiguous))
         self.assertFalse(tr._fill_source_prefix_matches(dict(fill, name="ModOps - CHT Fill - Other.esp"), src_b))
         src_w2 = plugin_bytes([group("WRLD", record("WRLD", 0x800, [sub("FULL", z("Original world"))]) + group(u32(0x800), record("CELL", 0x801, [sub("FULL", z("Child cell")), sub("DATA", b"\x01\0")]), 1))])
-        for fields, reason in (([sub("RNAM", struct.pack("<hhI", 0, 0, 2) + struct.pack("<Ihh", 0x111, 1, 2))], "winning parent malformed subrecord RNAM"), ([sub("OFST", u32(0))], "winning parent has unmapped subrecord OFST")):
-            self.install("A", src_w2, "A.esp"), self.install("Patch", plugin_bytes([group("WRLD", record("WRLD", 0x800, fields))], masters=["A.esp"]), "Patch.esp")
+        for fields, reason in (([sub("RNAM", struct.pack("<hhI", 0, 0, 2) + struct.pack("<Ihh", 0x111, 1, 2))], "winning parent malformed subrecord RNAM"), ([sub("UNKN", u32(0))], "winning parent has unmapped subrecord UNKN")):
+            self.install("A", src_w2, "A.esp")
+            self.install("Patch", plugin_bytes([group("WRLD", record("WRLD", 0x800, fields))], masters=["A.esp"]), "Patch.esp")
             self.profile(["A", "Patch"], ["A.esp", "Patch.esp"])
             _, res_k = self.fill({"Child cell": "子區域"})
             self.assertEqual((0, set(), 1, reason), (res_k["records"], res_k["filled"], len(res_k["skipped"]["records"]), res_k["skipped"]["records"][0]["reason"]))
+        self.install("A", src_w2, "A.esp")
+        self.install("Ofst", plugin_bytes([group("WRLD", record("WRLD", 0x800, [sub("FULL", z("W world")), sub("OFST", u32(0))]))], masters=["A.esp"]), "Ofst.esp")
+        self.profile(["A", "Ofst"], ["A.esp", "Ofst.esp"])
+        _, res_ofst = self.fill({"Child cell": "子區域"})
+        _, recs_ofst = self.inspect(res_ofst["files"][0]["path"])
+        ofst_tags = [k for k, _v in iter_subrecords(recs_ofst["WRLD", 0x800]["body"])]
+        self.assertEqual((2, 1, [], z("W world"), False), (res_ofst["records"], res_ofst["strings"], res_ofst["skipped"]["records"], recs_ofst["WRLD", 0x800]["fields"][b"FULL"], b"OFST" in ofst_tags))
         rnam_pre = struct.pack("<hhI", -3, 7, 2)
         win_rnam = plugin_bytes([group("WRLD", record("WRLD", 0x01000800, [sub("FULL", z("W world")), sub("RNAM", rnam_pre + struct.pack("<Ihh", 0x444, 4, 5) + struct.pack("<Ihh", 0x01000333, -7, 8))]))], masters=["Auxiliary.esm", "A.esp"])
         self.install("A", src_w2, "A.esp"), self.install("Aux", plugin_bytes([]), "Auxiliary.esm"), self.install("W", win_rnam, "W.esp")
