@@ -21,7 +21,7 @@ def _is_quota_failure(response):
     err = str(response.get("error") or "")
     return response.get("status") == "QUOTA_EXHAUSTED" or "QUOTA_EXHAUSTED" in err.upper() or models._classify_limit_text(err) == "QUOTA_EXHAUSTED"
 def _stable_native_executable(name, *, backend=None, settings=None):
-    fresh = models._direct_executable(name) or (models._resolve_cli_executable(backend or name, name, models._settings(settings)) if settings is not None else None)
+    fresh = models._resolve_cli_executable(backend or name, name, models._settings(settings))
     if fresh and (p := Path(fresh)).is_file() and not p.is_symlink():
         st = p.stat()
         _VERIFIED_DIRECT[name] = (str(p), st.st_size, st.st_mtime_ns)

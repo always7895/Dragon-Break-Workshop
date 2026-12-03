@@ -71,6 +71,45 @@ class VisionResilienceTests(unittest.TestCase):
         rec_bad = models.agy_isolation_canary(prof, runner=lambda *a, **kw: dict(good, stdout=stream_denied.replace(b'"state": "ERROR"', b'"state": "DONE"', 1)), version="1.5.16")
         self.assertEqual(("UNSAFE_TOOLS", False), (rec_bad["status"], models._agy_verified(prof, version="1.5.16")))
 
+    def test_bare_pc_deterministic_verify_fallback_is_fail_closed(self):
+        import copy, functools
+        absent = lambda name, status="UNAVAILABLE", reason="NOT_INSTALLED": {"name": name, "status": status, "reason": reason, "models": []}
+        bare = {"backends": [absent("claude-cli"), absent("agy")], "jobs": {"vision": [{"backend": "claude-cli"}, {"backend": "agy", "model": "gemini-4-hydrogen-medium"}, {"backend": "none"}, {"backend": "agy"}]}}
+        judge, frame = functools.partial(vision.judge, listing=bare), {"path": str(self.img)}
+        mm, cam = ui.ui_verdict(frame, "main_menu", judge=judge), ui.camera_group_verdict({"screenshot": frame}, judge=judge, gating=True)
+        self.assertTrue(mm["reason"].startswith("VISION_NO_VERIFIED_BACKEND:claude-cli=UNAVAILABLE,agy=UNAVAILABLE") and cam["status"] == "UNVERIFIED")
+        checks = [{"name": n, "status": "UNVERIFIED", "verdict": mm, "screenshot": str(self.img)} for n in sorted(ui.MENU_PHASE_REQUIRED)] + [{"name": n + "_closed", "status": "PASS"} for n in sorted(ui.MENU_PHASE_REQUIRED - {"tween"})]
+        checks += [{"name": n, "status": "UNVERIFIED", "reason": "MCM_NAVIGATION_UNVERIFIED", "screenshot": None} for n in ("mcm_list", "mcm_page")] + [{"name": "mcm-navigation_closed", "status": "PASS"}]
+        nav = [{"step": "skills", "verdict": judge(self.img, "Q?", self.choices, "a")}, {"step": 0, "verdict": judge(self.img, "Q?", self.choices, "a")}]
+        res = {k: {"status": "PASS"} for k in ("actions", "extra_actions", "combat_qa", "perf", "face_discoloration_fix", "save_check")}
+        res.update(main_menu_qa=mm, camera_qa={ui.CAMERA_GATING_GROUP: cam}, ui_qa={"status": "UNVERIFIED", "reason": "UI_SCREEN_OR_NATIVE_UNVERIFIED", "phase": "all", "checks": checks, "navigation": nav})
+        self.assertEqual("DETERMINISTIC_NO_BACKEND", wq.deterministic_vision_fallback(res, bare))
+        quota = dict(mm, attempts=[{"backend": "claude-cli", "status": "UNVERIFIED", "reason": "QUOTA_EXHAUSTED"}])
+        def edit(path, value):
+            out = node = copy.deepcopy(res)
+            for key in path[:-1]: node = node[key]
+            node[path[-1]] = value
+            return out
+        cases = {"agy installed, canary missing": (res, dict(bare, backends=[absent("claude-cli"), absent("agy", "UNSAFE_TOOLS", "AGY_CANARY_NOT_VERIFIED")])),
+                 "agy installed, light probe": (res, dict(bare, backends=[absent("claude-cli"), absent("agy", reason="INSTALLED_NOT_PROBED")])),
+                 "detect failed": (res, dict(bare, error="DETECT_OSError")), "empty listing": (res, {}),
+                 "backend unknown to listing": (res, dict(bare, backends=[absent("claude-cli")])),
+                 "camera deadline": (edit(("camera_qa", ui.CAMERA_GATING_GROUP), {"status": "UNVERIFIED", "reason": "JUDGE_NATIVE_SESSION_DEADLINE:third_person"}), bare),
+                 "quota attempt": (edit(("main_menu_qa",), quota), bare), "circuit open": (edit(("main_menu_qa", "attempts"), [{"backend": "agy", "status": "UNAVAILABLE", "reason": "CIRCUIT_OPEN"}]), bare),
+                 "low confidence": (edit(("main_menu_qa", "reason"), "VISION_LOW_CONFIDENCE"), bare), "wrong choice": (edit(("main_menu_qa",), dict(mm, status="FAIL")), bare),
+                 "screenshot gone": (edit(("main_menu_qa", "screenshot"), str(self.img) + ".missing"), bare),
+                 "menu close unverified": (edit(("ui_qa", "checks", len(ui.MENU_PHASE_REQUIRED)), {"name": "book_closed", "status": "UNVERIFIED"}), bare),
+                 "native tween failure": (edit(("ui_qa", "checks", sorted(ui.MENU_PHASE_REQUIRED).index("tween")), {"name": "tween", "status": "UNVERIFIED", "reason": "TWEEN_MENU_NOT_OPEN_NATIVE"}), bare),
+                 "navigation timeout": (edit(("ui_qa", "navigation", 1, "verdict"), {"status": "UNVERIFIED", "reason": "JUDGE_UI_BUDGET_EXCEEDED"}), bare),
+                 "mcm phase skipped": (edit(("ui_qa", "phase"), "menus"), bare), "ui exception": (edit(("ui_qa", "reason"), "TimeoutError:UI_TIME_BUDGET"), bare),
+                 "perf failed": (edit(("perf", "status"), "FAIL"), bare), "extra actions failed": (edit(("extra_actions", "status"), "UNVERIFIED"), bare),
+                 "save check failed": (edit(("save_check", "status"), "UNVERIFIED"), bare), "combat smoke": (edit(("combat_qa", "status"), "SKIPPED_SMOKE"), bare)}
+        self.assertEqual({}, {name: got for name, (r, lst) in cases.items() if (got := wq.deterministic_vision_fallback(r, lst)) is not None})
+        self.assertIsNone(wq.deterministic_vision_fallback(res, bare, smoke=True))
+        src = Path(wq.__file__).read_text(encoding="utf-8")
+        self.assertIn('deterministic_vision_fallback(res, getattr(judge_frame, "keywords", {}).get("listing"), smoke=smoke)', src)
+        self.assertLess(src.index('res["vision_mode"] = vision_mode'), src.index("if visits_due(visual_checks, smoke, screenshots, res[\"status\"]):"))
+
 class McmAndPineCameraTests(unittest.TestCase):
     def test_mcm_low_confidence_navigation(self):
         sender, native, attempts = _flow.FakeSender(), _flow.FakeNative(), {"n": 0}

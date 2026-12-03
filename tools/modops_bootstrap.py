@@ -14,6 +14,7 @@ PAGEFILE_MIN_MB, OWNER_WAIT_SECONDS, STATE_SCHEMA = 20480, 3600, "dragonbreak.bo
 PAGEFILE_STEP = f"Press Win+R, run sysdm.cpl, open Advanced > Performance Settings > Advanced > Virtual memory > Change, select the system drive, choose 'System managed size' (or a custom maximum of at least {PAGEFILE_MIN_MB} MB), click Set and OK, then restart Windows."
 DEFENDER_STEP = "Open Windows Security > Virus & threat protection > Manage settings > Exclusions > Add or remove exclusions > Add an exclusion > Folder, and add each folder listed here."
 STEAM_UPDATE_STEP = "In Steam open Library, right-click Skyrim Special Edition > Properties > Updates and set Automatic Updates to 'Only update this game when I launch it'; always start the game from Dragon Break Workshop, never with Steam's Play button. A Steam update past 1.7.104 stops every SKSE plugin and bootstrap refuses to continue until 1.7.104 is restored."
+ONEDRIVE_STEP = "Set ini_dir in config/local-settings.json to an absolute folder outside OneDrive (for example C:\\DBW\\INIs) or turn off OneDrive Documents backup in OneDrive Settings > Sync and backup > Manage backup, and keep portable MO2 (portable.txt) with profile-local INIs and saves enabled (LocalSettings=true, LocalSaves=true / local_ini=true, local_saves=true in profiles/<profile>/settings.ini) so OneDrive cannot lock or overwrite INIs and saves."
 def pagefile_status(entries):
     """Classify the registry PagingFiles value: (status, detail)."""
     if entries is None: return "UNVERIFIED", "the pagefile setting could not be read"
@@ -26,6 +27,8 @@ def pagefile_status(entries):
     if managed: return "OK", "system-managed pagefile"
     return ('OK', f'custom pagefile maximum {maximum} MB') if maximum >= PAGEFILE_MIN_MB else ('WARN', f'custom pagefile maximum is {maximum} MB, below {PAGEFILE_MIN_MB} MB') if maximum else ('WARN', 'no pagefile is configured')
 def _folded(path): return os.path.normcase(os.path.realpath(str(path))).rstrip("\\/")
+def is_onedrive_path(path):
+    return bool(path) and any((c := p.strip().casefold()) == "onedrive" or c.startswith("onedrive - ") for p in re.split(r"[\\/]+", str(path)) if p.strip())
 def under_any(path, roots):
     target = _folded(path)
     return next((r for r in roots if (b := _folded(r) if r else "") and (target == b or target.startswith(b + os.sep))), None)
@@ -214,7 +217,8 @@ class Bootstrap:
         game = settings.get("game_root") or (str(Path(settings["game_data"]).parent) if settings.get("game_data") else None)
         game = Path(game).resolve() if game else discover_game(self.ops.steam_roots())
         _need(version_tuple(actual := self.ops.runtime_version(game / "SkyrimSE.exe"))[:3] == SUPPORTED_RUNTIME, f"Unsupported Skyrim runtime {actual}; required 1.7.104")
-        defaults = {"game_root": str(game), "game_data": str(game / "Data"), "mo2_root": str(self.project / "MO2"), "backup_dir": str(self.project / "Backups"), "ini_dir": None if "ini_dir" in settings else str(Path(self.ops.documents()).resolve() / "My Games" / "Skyrim Special Edition")}
+        self._ini_overridden = "ini_dir" in settings
+        defaults = {"game_root": str(game), "game_data": str(game / "Data"), "mo2_root": str(self.project / "MO2"), "backup_dir": str(self.project / "Backups"), "ini_dir": None if self._ini_overridden else str(Path(self.ops.documents()).resolve() / "My Games" / "Skyrim Special Edition")}
         for k, v in defaults.items(): settings.setdefault(k, v)
         settings.setdefault("downloads_dir", str(Path(settings["mo2_root"]).resolve() / "downloads"))
         for k in (*defaults, "downloads_dir"): _need(isinstance(settings[k], str) and settings[k].strip() and Path(settings[k]).is_absolute(), f"Existing local setting {k} is empty or invalid (must be absolute)")
@@ -235,6 +239,23 @@ class Bootstrap:
         _need(any((self.context.ini / n).exists() for n in ("Skyrim.ini", "SkyrimPrefs.ini")) or self.ops.game_registry_path(), f"Skyrim Special Edition has never been started on this PC: there are no INIs in {self.context.ini} and no Bethesda 'Installed Path' registry entry. Owner step: in Steam set Skyrim Special Edition > Properties > Updates to 'Only update this game when I launch it' (cancel any update Steam starts), start it once (Play), wait for the launcher or main menu, quit, then start again.")
     def refuse_missing_masters(self):
         _need(not (missing := [n for n in REQUIRED_MASTERS if not (self.game / "Data" / n).is_file()]), f"Required game masters are missing from {self.game / 'Data'}: {', '.join(missing)}. Skyrim Special Edition always includes Dawnguard, HearthFires and Dragonborn, so the install is damaged or a tool deleted them. Restore them from a backup of this game version, or run Steam > Library > right-click Skyrim Special Edition > Properties > Installed Files > Verify integrity of game files (this downloads Steam's current version: afterwards the game must still report 1.7.104), then start again.")
+    def _onedrive_preflight(self):
+        try: docs = self.ops.documents()
+        except (BootstrapError, OSError): docs = None
+        ini_od, docs_od = is_onedrive_path(self.context.ini), is_onedrive_path(docs)
+        portable = "portable.txt present" if (self.context.mo2 / "portable.txt").is_file() else "portable.txt provisioned by bootstrap"
+        sp = self.context.profile_dir / "settings.ini"
+        stxt = sp.read_text(encoding="utf-8-sig", errors="replace") if sp.is_file() else ""
+        local_off = bool(re.search(r"(?im)^\s*(?:LocalSettings|local_ini|LocalSaves|local_saves)\s*=\s*(?:false|0)\s*$", stxt))
+        local_note = "profile-local INIs/saves disabled in settings.ini" if local_off else ("profile LocalSettings=true, LocalSaves=true" if sp.is_file() else "profile-local INIs/saves set on profile write")
+        isolated_override = not ini_od and docs is not None and under_any(self.context.ini, [docs]) is None and getattr(self, "_ini_overridden", False)
+        if ini_od or (docs_od and (not isolated_override or local_off)):
+            why = f"Skyrim INI folder is under OneDrive: {self.context.ini}" if ini_od else f"Windows Documents resolves to OneDrive ({docs}) without isolated non-OneDrive ini_dir/profile-local settings (ini_dir={self.context.ini})"
+            return {"check": "onedrive_documents", "status": "WARN", "detail": f"{why} ({portable}; {local_note})", "owner_step": ONEDRIVE_STEP}
+        if docs is None and not getattr(self, "_ini_overridden", False):
+            return {"check": "onedrive_documents", "status": "UNVERIFIED", "detail": f"Windows Documents folder could not be resolved; ini_dir={self.context.ini}", "owner_step": ONEDRIVE_STEP}
+        detail = f"Documents is under OneDrive ({docs}), isolated via ini_dir={self.context.ini} ({portable}; {local_note})" if docs_od else f"Documents and ini_dir are outside OneDrive ({self.context.ini})"
+        return {"check": "onedrive_documents", "status": "OK", "detail": detail, "owner_step": None}
     def preflight(self):
         status, detail = pagefile_status(self.ops.pagefile_entries())
         folders = [str(p) for p in dict.fromkeys((self.game, self.context.mo2, self.tools_dir(self.settings), Path(self.settings["downloads_dir"])))]
@@ -246,6 +267,7 @@ class Bootstrap:
             {"check": "pagefile", "status": status, "detail": detail, "owner_step": None if status == "OK" else PAGEFILE_STEP},
             {"check": "defender_exclusions", "status": "UNVERIFIED", "detail": "Windows Defender exclusions are not readable without administrator rights or Defender is not active; check them yourself: " + "; ".join(folders), "owner_step": DEFENDER_STEP} if exclusions is None else {"check": "defender_exclusions", "status": "WARN" if uncovered else "OK", "detail": ("not excluded from scanning: " + "; ".join(uncovered)) if uncovered else "all game, MO2, tools and downloads folders are excluded", "owner_step": DEFENDER_STEP if uncovered else None},
             {"check": "steam_auto_update", "status": "UNVERIFIED", "detail": f"no Steam appmanifest next to {self.game}", "owner_step": STEAM_UPDATE_STEP} if beh is None else {"check": "steam_auto_update", "status": "OK" if beh == "1" else "WARN", "detail": f"appmanifest AutoUpdateBehavior={beh}" + ("" if beh == "1" else " (Steam updates the game automatically)"), "owner_step": None if beh == "1" else STEAM_UPDATE_STEP},
+            self._onedrive_preflight(),
         ]
         for r in rows: print(f"[preflight] {r['status']} {r['check']}: {r['detail']}." + (f" Owner step: {r['owner_step']}" if r["owner_step"] else ""), flush=True)
         self.receipt["preflight"] = rows

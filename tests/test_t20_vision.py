@@ -1,5 +1,5 @@
 """T20 screenshot model verdicts: no live service or CLI spawned."""
-import sys, tempfile, threading, time, unittest
+import json, sys, tempfile, threading, time, unittest
 from pathlib import Path
 from unittest import mock
 
@@ -75,6 +75,13 @@ class VisionOffline(unittest.TestCase):
             self.assertEqual((str(native), str(native)), (v._stable_native_executable("claude"), v._stable_native_executable("claude")))
             native.write_bytes(b"changed binary after validation")
             self.assertIsNone(v._stable_native_executable("claude"))
+        v._VERIFIED_DIRECT.clear()
+        agy_exe = Path(self.temp.name) / "agy.exe"
+        agy_exe.write_bytes(b"fake agy binary")
+        cfg = Path(self.temp.name) / "local-settings.json"
+        cfg.write_text(json.dumps({"models": {"executables": {"agy": str(agy_exe)}}}), encoding="utf-8")
+        with mock.patch.object(models, "LOCAL_SETTINGS", cfg), mock.patch.object(models.shutil, "which", return_value=None):
+            self.assertEqual(str(agy_exe), v._stable_native_executable("agy", backend="agy"))
         v._VERIFIED_DIRECT.clear()
         self.assertTrue("vision" in models.MODEL_JOBS and models.DEFAULT_ORDERS["vision"] == ("claude-cli", {"backend": "agy", "model": "gemini-4-hydrogen-medium"}, "none"))
 

@@ -238,5 +238,37 @@ class FreshBootstrapOffline(unittest.TestCase):
             self.assertTrue(bool(__import__("re").match(r"^[0-9a-f]{64}$", pins["artifacts"][name]["sha256"])) and pins["artifacts"][name]["url"].startswith("https://"))
         rel = (ROOT / ".github/workflows/release.yml").read_text()
         self.assertTrue(pins["artifacts"]["python"]["url"] in rel and pins["artifacts"]["python"]["sha256"].upper() in rel and pins["artifacts"]["skse"]["owner_click"])
+    def test_onedrive_documents_isolation_preflight(self):
+        for p, exp in ((None, False), ("", False), (r"C:\Users\Owner\Documents", False), (r"C:\Users\Owner\OneDriveTemp", False), (r"C:\Temp\onedrive-smoke-1\Docs", False), (r"C:\Users\Owner\OneDrive\Documents", True), ("C:/Users/Owner/onedrive/Documents/My Games", True), (r"C:\Users\Owner\OneDrive - Personal\Documents", True), (Path(r"D:\Users\Owner\OneDrive - Contoso Corp\Documents"), True)):
+            self.assertIs(exp, boot.is_onedrive_path(p), p)
+        row = lambda rows: next(r for r in rows if r["check"] == "onedrive_documents")
+        inst = self.bootstrap()
+        inst.discover()
+        r_ok = row(inst.preflight())
+        self.assertEqual(("OK", None), (r_ok["status"], r_ok["owner_step"]))
+        od_docs = self.base / "OneDrive" / "Documents"
+        with mock.patch.object(self.ops, "documents", return_value=od_docs):
+            self.setUp()
+            with mock.patch.object(self.ops, "documents", return_value=od_docs):
+                rec = self.bootstrap().prepare()
+                r_warn = row(rec["preflight"])
+                self.assertEqual(("PROVISIONED", "WARN"), (rec["status"], r_warn["status"]))
+                self.assertTrue(all(tok in r_warn["owner_step"] for tok in ("ini_dir", "local-settings.json", "portable.txt", "local_ini=true", "local_saves=true")))
+                iso = self.base / "Isolated INIs"
+                (self.project / "config" / "local-settings.json").write_text(json.dumps({"game_root": str(self.game), "ini_dir": str(iso)}), encoding="utf-8")
+                inst_iso = self.bootstrap()
+                inst_iso.discover()
+                r_iso = row(inst_iso.preflight())
+                self.assertEqual(("OK", None), (r_iso["status"], r_iso["owner_step"]))
+                inst_iso.context.profile_dir.mkdir(parents=True, exist_ok=True)
+                (inst_iso.context.profile_dir / "settings.ini").write_text("[General]\nlocal_ini=false\nlocal_saves=true\n", encoding="utf-8")
+                self.assertEqual("WARN", row(inst_iso.preflight())["status"])
+        self.setUp()
+        od_ini = self.base / "OneDrive - Personal" / "SkyrimINIs"
+        (self.project / "config").mkdir()
+        (self.project / "config" / "local-settings.json").write_text(json.dumps({"game_root": str(self.game), "ini_dir": str(od_ini)}), encoding="utf-8")
+        inst_od_ini = self.bootstrap()
+        inst_od_ini.discover()
+        self.assertEqual("WARN", row(inst_od_ini.preflight())["status"])
 if __name__ == "__main__":
     unittest.main()

@@ -146,5 +146,61 @@ class BuildPipelineSmoke(FakeMO2, unittest.TestCase):
         self.catalog([])
         with mock.patch.object(modops, "Context", return_value=self.ctx),  mock.patch.object(build, "build_pipeline_status", return_value={"root": {"status": "PRESENT_ON_DISK"}, "engine_fixes": {"status": "ENABLED_8192_EXPECTED"}, "address_library": {"status": "PRESENT"}, "bodyslide": {"status": "GENERATED", "mesh_count": 14}, "synthesis": {"status": "NOT_CONFIGURED", "patchers": []}}),  contextlib.redirect_stdout(StringIO()):
             self.assertEqual((0, 1), (modops.main(["build-pipeline", "--config", str(cfg)]), modops.main(["build-pipeline", "--config", str(cfg), "--strict"])))
+    def test_bodyslide_cold_install_empty_target_and_group_selection(self):
+        for bad in ({"cold_install_groups": []}, {"cold_install_groups": ["dup", "dup"]}, {"cold_install_groups": ["bad,name"]}, {"cold_install_all_groups": "yes"}, {"cold_install_all_groups": 1}, {"unknown_key": True}):
+            with self.assertRaises(ValueError):
+                build._body_config({**self.config, **bad})
+        self.assertIsNotNone(build._body_config({**self.config, "merge_missing": True, "cold_install_groups": ["CBBE", "CBBE Bodies"], "cold_install_all_groups": False}))
+        seen_groups = []
+        def merge_runner(args, **kw):
+            groups = args[args.index("--groupbuild") + 1].split(",")
+            seen_groups.append(groups)
+            out = Path(args[args.index("--targetdir") + 1])
+            for g in groups:
+                slug = g.lower().replace(" ", "_")
+                p = out / "meshes" / f"{slug}.nif"
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_bytes(f"mesh:{g}".encode())
+            return subprocess.CompletedProcess(args, 0, "ok")
+        mcfg = {**self.config, "merge_missing": True, "cold_install_groups": ["CBBE", "CBBE Bodies"]}
+        self.assertFalse(self.target.exists())
+        probe = build.run_bodyslide(self.ctx, mcfg, execute=False)
+        self.assertEqual(("NEEDS_BUILD", True), (probe["status"], probe.get("cold_install")))
+        r1 = build.run_bodyslide(self.ctx, mcfg, execute=True, runner=merge_runner)
+        rec1 = modops.load_json(self.target / build.BODY_ADDITIONS)
+        snap_manifest = modops.load_json(Path(rec1["snapshot"]) / "manifest.json")
+        self.assertEqual(("GENERATED", True, True, [], ["CBBE", "CBBE Bodies"], 2, [["CBBE", "CBBE Bodies"]]),
+                         (r1["status"], r1.get("cold_install"), rec1.get("cold_install"), rec1["owner_stale"], rec1["groups"], r1["added_count"], seen_groups))
+        self.assertTrue(any(r["root"] == "mods" and r["rel"] == "BodySlide Output" and r["exists"] is False for r in snap_manifest["records"]))
+        r2 = build.run_bodyslide(self.ctx, mcfg, execute=True, runner=merge_runner)
+        self.assertEqual(("CURRENT", 1, 2), (r2["status"], len(seen_groups), len(list(self.target.rglob("*.nif")))))
+        cat_data = {"build_pipeline": {"bodyslide": mcfg}}
+        modops.write_json(self.ctx.catalogue, {"schema": "modops.modlist-catalog.v1", "entries": [], **cat_data})
+        fps = modops.body_receipt_fingerprints(self.ctx, cat_data)
+        self.assertEqual({build.BODY_ADDITIONS: rec1["input_fingerprint"]}, fps)
+        for p in list(self.target.rglob("*.nif")):
+            p.unlink()
+        (self.target / "meta.ini").write_text("[General]\n", encoding="utf-8")
+        modops.write_json(self.target / build.BODY_ADDITIONS, {"schema": "modops.bodyslide-additions.v1", "input_fingerprint": rec1["input_fingerprint"], "files": {}, "owner_stale": []})
+        self.assertFalse(build._merge_current(self.target, modops.load_json(self.target / build.BODY_ADDITIONS), rec1["input_fingerprint"]))
+        extra = self.mo2 / "mods" / "DisabledMod" / "CalienteTools" / "BodySlide"
+        for sub in ("SliderGroups", "SliderSets"):
+            (extra / sub).mkdir(parents=True)
+        (extra / "SliderSets" / "d.osp").write_bytes(b"<SliderSet/>")
+        (extra / "SliderGroups" / "d.xml").write_text('<SliderGroups><Group name="Disabled Group"/></SliderGroups>', encoding="utf-8")
+        (self.ctx.profile_dir / "modlist.txt").write_text("+BodySlide and Outfit Studio 6.1.0\n+CBBE\n+3BA\n-DisabledMod\n", encoding="utf-8")
+        seen_groups.clear()
+        acfg = {**self.config, "merge_missing": True, "source_mods": ["CBBE", "3BA", "DisabledMod"], "cold_install_all_groups": True}
+        r_all = build.run_bodyslide(self.ctx, acfg, execute=True, runner=merge_runner)
+        self.assertEqual(("GENERATED", [["CBBE", "CBBE Bodies"]], "CURRENT"),
+                         (r_all["status"], seen_groups, build.run_bodyslide(self.ctx, acfg, execute=True, runner=merge_runner)["status"]))
+        self.setUp()
+        (self.target / "meshes").mkdir(parents=True)
+        (self.target / "meshes" / "owner.nif").write_bytes(b"owner prebuilt")
+        seen_groups.clear()
+        r_warm = build.run_bodyslide(self.ctx, {**self.config, "merge_missing": True, "cold_install_groups": ["CBBE", "CBBE Bodies"]}, execute=True, runner=merge_runner)
+        rec_warm = modops.load_json(self.target / build.BODY_ADDITIONS)
+        self.assertEqual(("GENERATED", [["CBBE Bodies"]], None, b"owner prebuilt"),
+                         (r_warm["status"], seen_groups, rec_warm.get("cold_install"), (self.target / "meshes" / "owner.nif").read_bytes()))
 if __name__ == "__main__":
     unittest.main()

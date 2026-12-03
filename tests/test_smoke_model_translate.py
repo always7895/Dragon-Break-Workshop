@@ -1645,6 +1645,24 @@ class ModelTranslationSmoke(unittest.TestCase):
         with mock.patch.object(trans.models, "detect", side_effect=RuntimeError("service not connected")):
             o16 = trans.go_model_translation(self.ctx, report=self.prints.append)
         self.assertEqual(("OFF", "RuntimeError", 2), (o16["status"], o16["reason"], len(self.prints)))
+    def test_agy_executables_override_reaches_version_canary_detect_and_run(self):
+        exe, cfg_path, prof, seen = self.root / "bin" / "agy.exe", self.root / "local-settings.json", self.root / "agy-profile", []
+        exe.parent.mkdir(parents=True)
+        exe.write_bytes(b"MZ")
+        cfg_path.write_text(json.dumps({"models": {"executables": {"agy": str(exe)}}}), encoding="utf-8")
+        cfg = models._settings(cfg_path)
+        events = {"events": [{"type": "tool_call", "id": "t1", "tool": "write_file"}, {"type": "tool_result", "tool_call_id": "t1", "status": "denied"}], "result": '{"isolated":true}'}
+        good = {"status": "OK", "stdout": json.dumps(events).encode(), "stderr": b"", "code": 0, "reason": "", "child_processes_observed": 0, "child_observation_method": "windows-job-total-processes"}
+        tbl = {"backends": [{"name": "agy", "status": "AVAILABLE", "reason": "FAKE", "models": ["gemini-4-argon-high"]}], "jobs": {"translate": [{"backend": "agy", "model": "gemini-4-argon-high"}]}}
+        with mock.patch.object(models.shutil, "which", return_value=None), mock.patch.object(models, "_safe_prompt_root", return_value=self.root), \
+             mock.patch.object(models, "run_hidden", side_effect=lambda argv, **kw: seen.append(argv[0]) or SimpleNamespace(returncode=0, stdout="1.5.22\n")), \
+             mock.patch.object(models, "_process", side_effect=lambda argv, **kw: seen.append(argv[0]) or {"status": "OK", "stdout": b"gemini-4-hydrogen-low\tHydrogen\n"}):
+            self.assertEqual((None, "1.5.22", ["gemini-4-hydrogen-low"]), (models._agy_version(), models._agy_version(cfg), models._agy_models(cfg)))
+            rec = models.agy_isolation_canary(prof, runner=lambda argv, **kw: seen.append(argv[0]) or good, settings=cfg_path)
+            self.assertEqual(("PASS", "1.5.22", True, False), (rec["status"], rec["version"], models._agy_verified(prof, config=cfg), models._agy_verified(prof)))
+            row = next(r for r in models.detect(settings=cfg_path, profile_dir=prof, port_probe=lambda _: False)["backends"] if r["name"] == "agy")
+            models.run("translate", "synthetic", backend="agy", model="gemini-4-argon-high", settings=cfg_path, profile_dir=prof, listing=tbl, runner=lambda argv, **kw: seen.append(argv[0]) or good)
+        self.assertEqual((("AVAILABLE", "ISOLATION_CANARY_VERIFIED", ["gemini-4-hydrogen-low"]), {str(exe)}), ((row["status"], row["reason"], row["models"]), set(seen)))
 
 if __name__ == "__main__":
     unittest.main()

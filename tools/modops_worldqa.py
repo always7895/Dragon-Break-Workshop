@@ -1437,6 +1437,52 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive, windo
         if not result["within_budget"]: result.update(status="UNVERIFIED", reason="ACTION_TIME_BUDGET")
     return result
 def visits_due(visual_checks, smoke, screenshots, status): return bool(visual_checks and not smoke and screenshots and status == "PASS")
+# Bare-PC deterministic VERIFY fallback. A PC with ZERO vision backends cannot judge screenshots, so the
+# visual gate would always end VISUAL_OR_ACTION_QA_UNVERIFIED. Native evidence alone is accepted only when:
+# 1. the detect() listing is healthy and every vision-job backend before "none" is UNAVAILABLE with a
+#    not-present reason. Installed-but-unverified (UNSAFE_TOOLS, INSTALLED_NOT_PROBED, ISOLATED_NO_AUTH) stays strict;
+# 2. every non-PASS visual verdict is VISION_NO_VERIFIED_BACKEND, all its attempts are bare UNAVAILABLE
+#    (no CIRCUIT_OPEN, error, quota, timeout, low confidence or wrong choice), and its screenshot is on disk;
+# 3. actions, extra_actions, combat_qa, perf, face fix and a run save_check passed; every native menu close
+#    passed; every required UI row exists; MCM rows are missing only because navigation had no backend.
+# Smoke runs never qualify. Log gates still run after the game closes.
+VISION_ABSENT_REASONS = frozenset(("NOT_INSTALLED", "LOCAL_PORT_CLOSED", "LOCAL_CPU_SERVICE_DOWN"))
+def _shot_on_disk(path): return isinstance(path, str) and bool(path) and Path(path).is_file()
+def _no_backend_verdict(verdict):
+    if not isinstance(verdict, dict) or verdict.get("status") != "UNVERIFIED" or "recheck" in verdict or not str(verdict.get("reason") or "").startswith("VISION_NO_VERIFIED_BACKEND:"): return False
+    leaves, stack = [], [verdict]
+    while stack:
+        item = stack.pop()
+        if not isinstance(item, dict) or not isinstance(item.get("parts") or {}, dict): return False
+        if "attempts" in item: leaves.append(item)
+        stack.extend((item.get("parts") or {}).values())
+    return bool(leaves) and all(str(v.get("reason") or "").startswith("VISION_NO_VERIFIED_BACKEND:") and v.get("answer") is None and isinstance(v["attempts"], list) and v["attempts"]
+                                and all(isinstance(a, dict) and a.get("status") == "UNAVAILABLE" and not a.get("reason") for a in v["attempts"]) for v in leaves)
+def _ui_no_backend_ok(ui):
+    import modops_uiqa as uq
+    if not isinstance(ui, dict) or ui.get("phase") != "all" or ui.get("reason") not in ("UI_SCREEN_OR_NATIVE_UNVERIFIED", "ALL_UI_AND_CLOSURES_JUDGED", "DOCUMENTED_NATIVE_LIMITATIONS"): return False
+    checks, nav = ui.get("checks"), [n for n in (ui.get("navigation") or ()) if isinstance(n, dict) and n.get("verdict") is not None]
+    if not isinstance(checks, list) or not all(isinstance(c, dict) for c in checks) or not all(_no_backend_verdict(n["verdict"]) for n in nav): return False
+    closes = [c for c in checks if str(c.get("name")).endswith("_closed")]
+    if not closes or any(c.get("status") != "PASS" or c.get("name") == "cleanup_closed" for c in closes) or not (uq.MENU_PHASE_REQUIRED | uq.MCM_PHASE_REQUIRED) <= {c.get("name") for c in checks}: return False
+    mcm_nav = any(isinstance(n.get("step"), int) for n in nav)
+    for c in (c for c in checks if not str(c.get("name")).endswith("_closed") and c.get("status") not in ("PASS", "NATIVE_UNAVAILABLE")):
+        if not ((_no_backend_verdict(c["verdict"]) and _shot_on_disk(c.get("screenshot"))) if c.get("verdict") is not None else (mcm_nav and c.get("name") in uq.MCM_PHASE_REQUIRED and c.get("reason") == "MCM_NAVIGATION_UNVERIFIED")): return False
+    return True
+def deterministic_vision_fallback(res, listing, *, smoke=False):
+    """Return "DETERMINISTIC_NO_BACKEND" when the bare-PC rule above holds, else None (fail closed)."""
+    import modops_uiqa as uq
+    if smoke or not isinstance(res, dict) or not isinstance(listing, dict) or listing.get("error"): return None
+    rows, order = {r.get("name"): r for r in (listing.get("backends") or ()) if isinstance(r, dict)}, []
+    for entry in ((listing.get("jobs") or {}).get("vision") or ()):
+        if (name := entry.get("backend") if isinstance(entry, dict) else entry) == "none": break
+        order.append(name)
+    if not order or any((rows.get(b) or {}).get("status") != "UNAVAILABLE" or rows[b].get("reason") not in VISION_ABSENT_REASONS for b in order): return None
+    st = lambda key: res[key].get("status") if isinstance(res.get(key), dict) else None
+    if (st("actions"), st("combat_qa"), st("perf"), st("face_discoloration_fix")) != ("PASS",) * 4 or st("extra_actions") not in ("PASS", "PASS_WITH_NATIVE_EXCEPTIONS") or (res.get("save_check") and st("save_check") != "PASS"): return None
+    for v in (res.get("main_menu_qa"), (res.get("camera_qa") or {}).get(uq.CAMERA_GATING_GROUP)):
+        if not ((v or {}).get("status") == "PASS" or (_no_backend_verdict(v) and _shot_on_disk(v.get("screenshot")))): return None
+    return "DETERMINISTIC_NO_BACKEND" if _ui_no_backend_ok(res.get("ui_qa")) else None
 def native_world_sample(native):
     reply = _try_or(lambda: native.request("state", timeout=1.0), None, (NativeQAError, OSError, ValueError), lambda exc: "native " + str(exc)[:80])
     if isinstance(reply, str): return {"loaded": False, "reason": reply}
@@ -3478,7 +3524,10 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
             visual = [res.get("main_menu_qa"), (res.get("camera_qa") or {}).get(modops_uiqa.CAMERA_GATING_GROUP), res.get("ui_qa")]
             ui_ok = (res.get("ui_qa") or {}).get("status") in ("PASS", "PASS_WITH_NATIVE_EXCEPTIONS")
             if (any((r or {}).get("status") != "PASS" for r in visual[:-1]) or not ui_ok or (res.get("ui_qa") or {}).get("phase") == "menus" or (res.get("extra_actions") or {}).get("status") not in ("PASS", "PASS_WITH_NATIVE_EXCEPTIONS")):
-                finish("VISUAL_OR_ACTION_QA_UNVERIFIED", status="UNVERIFIED")
+                if (vision_mode := deterministic_vision_fallback(res, getattr(judge_frame, "keywords", {}).get("listing"), smoke=smoke)):
+                    res["vision_mode"] = vision_mode
+                    print("[world] WARNING: no vision backend is installed; VERIFY accepted deterministic native evidence only (" + vision_mode + ")")
+                else: finish("VISUAL_OR_ACTION_QA_UNVERIFIED", status="UNVERIFIED")
             if res["status"] == "PASS" and not smoke:
                 gate_reason = combat_qa.world_gate(res)
                 if gate_reason: finish(gate_reason, status="UNVERIFIED")
