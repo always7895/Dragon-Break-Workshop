@@ -543,6 +543,8 @@ class ProbeFlowSmoke(WorldQaSmoke):
             *[mock.patch.object(modops, k, v) for k, v in (("skyrim_running", lambda: launched["yes"]),)],
             *[mock.patch.object(stability, k, **kw) for k, kw in (
                 ("FocusRecovery", dict(new=make_focus)), ("_skyrim_hwnd", dict(return_value=100)), ("_last_input_tick", dict(return_value=1000)),
+                ("display_awake", dict(side_effect=lambda: contextlib.nullcontext(False))),
+                ("desktop_isolation_status", dict(return_value={"thread_desktop": None, "input_desktop": None, "isolated": False})),
                 ("_foreground_window_info", dict(side_effect=lambda: {"hwnd": 100 if fg_pid() == 4242 else 200, "pid": fg_pid(), "exe": "skyrimse.exe" if fg_pid() == 4242 else "other.exe", "class": "Skyrim" if fg_pid() == 4242 else "Other", "title": "Skyrim Special Edition" if fg_pid() == 4242 else "Other"})),
                 ("skyrim_pids", dict(new=lambda **_k: pids() if launched["yes"] else set())), ("latest_crash", dict(new=lambda _c, after=None: crash if after is not None else None)),
                 ("_data_loaded", dict(side_effect=lambda *a, **k: self.polls_at_data_loaded.append(self.watches[0].polls if self.watches else None) or loaded)),

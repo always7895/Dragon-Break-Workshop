@@ -3107,11 +3107,16 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
         failure = check()
         if not failure: advise()
         return failure
+    _awake = contextlib.ExitStack()
     try:
         state["launched"] = time.time()
         state["sampled"] = time.monotonic()
         evidence["launched_at"] = dt.datetime.fromtimestamp(state["launched"], dt.timezone.utc).isoformat()
         evidence["launched_at_local"] = dt.datetime.fromtimestamp(state["launched"]).astimezone().isoformat()
+        if callable(awake_fn := getattr(st, "display_awake", None)) and hasattr(cm := awake_fn(), "__enter__") and hasattr(cm, "__exit__"):
+            evidence["display_awake"] = bool(_awake.enter_context(cm))
+        if callable(desk_fn := getattr(st, "desktop_isolation_status", None)) and isinstance(desk := desk_fn(), dict):
+            evidence["desktop"] = desk
         import modops
         managed = require_desktop_lease("worldqa_launch") is not None
         modops.game_launch_claim(ctx)
@@ -3599,6 +3604,8 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
             if advisor is not None:
                 advisor.join(ADVISOR_JOIN)
                 res["advisor"] = advisor.evidence()
+        with contextlib.suppress(Exception):
+            _awake.close()
         _apply_log_gates(ctx, res, state["launched"], finish)
 def live_world_probe(ctx, *, walk_seconds=WALK_SECONDS, idle_seconds=IDLE_SECONDS, screenshots=True, review=False,
                      advisor_client=None, holder=None, save_check=False, visual_checks=False, l3=False, c1=False):

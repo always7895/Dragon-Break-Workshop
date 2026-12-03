@@ -22,7 +22,7 @@ def _swap_dir(staged, target, previous):
     except BaseException:
         if moved: previous.rename(target)
         raise
-import configparser, ctypes, datetime as dt, hashlib, json, os, re, shutil, signal, stat, struct, subprocess, tempfile, threading, time
+import configparser, contextlib, ctypes, datetime as dt, hashlib, json, os, re, shutil, signal, stat, struct, subprocess, tempfile, threading, time
 from collections import defaultdict
 from pathlib import Path
 from modops_shared import DesktopLeaseError, active_plugins_list, atomic_replace_bytes, game_launch_env, hash_file, inherited_temp_dir, read_json_or, require_desktop_lease, run_hidden, sha256_bytes, sha256_json, terminate_tree, wapi, write_json
@@ -1691,6 +1691,47 @@ def _last_input_tick():
     info = LASTINPUTINFO(ctypes.sizeof(LASTINPUTINFO), 0)
     return int(info.dwTime) if u.GetLastInputInfo(ctypes.byref(info)) else None
 def _tick_ms(): return int(wapi(_k32(), "GetTickCount", ctypes.c_uint32)()) if os.name == "nt" else None
+ES_CONTINUOUS, ES_SYSTEM_REQUIRED, ES_DISPLAY_REQUIRED = 0x80000000, 0x00000001, 0x00000002
+@contextlib.contextmanager
+def display_awake(*, kernel32=None):
+    """Hold ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED during unattended live runs."""
+    if os.name != "nt" and kernel32 is None:
+        yield False
+        return
+    fn = _try(lambda: wapi(kernel32 if kernel32 is not None else _k32(), "SetThreadExecutionState", ctypes.c_uint32, ctypes.c_uint32), None, (OSError, AttributeError, TypeError, ValueError))
+    prev = _try(lambda: fn(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED), 0, (OSError, AttributeError, TypeError, ValueError)) if fn is not None else 0
+    try:
+        yield bool(prev)
+    finally:
+        if prev and fn is not None:
+            _try(lambda: fn(ES_CONTINUOUS), 0, (OSError, AttributeError, TypeError, ValueError))
+def desktop_isolation_status(*, user32=None, kernel32=None):
+    """Return thread/input desktop names and whether this thread runs off the input desktop."""
+    if os.name != "nt" and user32 is None and kernel32 is None:
+        return {"thread_desktop": None, "input_desktop": None, "isolated": False}
+    from ctypes import wintypes
+    td, inp, inp_h = None, None, None
+    try:
+        u, k = user32 if user32 is not None else _u32(), kernel32 if kernel32 is not None else _k32()
+        dw, h_t = wintypes.DWORD, wintypes.HANDLE
+        tid_fn, td_fn = wapi(k, "GetCurrentThreadId", dw), wapi(u, "GetThreadDesktop", h_t, dw)
+        open_in, close_d = wapi(u, "OpenInputDesktop", h_t, dw, wintypes.BOOL, dw), wapi(u, "CloseDesktop", wintypes.BOOL, h_t)
+        query = wapi(u, "GetUserObjectInformationW", wintypes.BOOL, h_t, ctypes.c_int, ctypes.c_void_p, dw, ctypes.POINTER(dw))
+        def _name(handle):
+            if not handle:
+                return None
+            buf, needed = ctypes.create_unicode_buffer(128), dw()
+            return buf.value if query(handle, 2, buf, ctypes.sizeof(buf), ctypes.byref(needed)) else None
+        td = _name(td_fn(tid_fn()))
+        inp_h = open_in(0, False, 0x0001)
+        try:
+            inp = _name(inp_h)
+        finally:
+            if inp_h:
+                _try(lambda: close_d(inp_h), False, (OSError, AttributeError, TypeError, ValueError))
+    except (OSError, AttributeError, TypeError, ValueError):
+        pass
+    return {"thread_desktop": td, "input_desktop": inp, "isolated": bool(td and inp and td.casefold() != inp.casefold())}
 def _foreground_skyrim(pid, *, trace=None, user32=None, allow_alt=False):
     if trace is not None: trace["activation_input"] = "none"
     if os.name != "nt" and user32 is None: return False, "foreground activation requires Windows"
