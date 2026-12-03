@@ -296,6 +296,128 @@ class PropertyInvariantsTest(FakeMO2, unittest.TestCase):
         for sym in ("Find-StepScope", "Find-BlockingDialog", "Send-ButtonClick", "Invoke-ClickWithRetry", "0x00F5"):
             self.assertIn(sym, txt)
 
+    def test_prop_lod_fingerprint_ignores_post_lod_tail(self):
+        import modops_autogen as ag
+        def build(tag, ff=b"FF01", ff_on=True, base=b"BASE", cht=b"CHT1"):
+            mo2 = self.base / "lodfp" / tag
+            prof = mo2 / "profiles" / "P"
+            prof.mkdir(parents=True)
+            rows = (("Base", "Base.esp", base), ("DynDOLOD Output", "DynDOLOD.esp", b"LOD1"),
+                    ("ModOps - CHT Fill - Base", "ModOps - CHT Fill - Base.esp", cht),
+                    ("ModOps - Face Forward", "ModOps - Face Forward.esp", ff))
+            for mod, name, data in rows:
+                (mo2 / "mods" / mod).mkdir(parents=True)
+                (mo2 / "mods" / mod / name).write_bytes(data)
+            (prof / "modlist.txt").write_text("".join("+" + r[0] + "\n" for r in reversed(rows)), encoding="utf-8")
+            act = ["*Base.esp", "*DynDOLOD.esp", "*ModOps - CHT Fill - Base.esp", ("*" if ff_on else "") + "ModOps - Face Forward.esp"]
+            (prof / "plugins.txt").write_text("\n".join(act) + "\n", encoding="utf-8")
+            return ag.lod_fingerprint(SimpleNamespace(mo2=mo2, profile_dir=prof), cache={})
+        base = build("b0")
+        for i in range(10):
+            ff, on, cht = self.rng.randbytes(self.rng.randint(1, 48)), self.rng.random() < 0.5, self.rng.randbytes(8)
+            self.assertEqual(base, build(f"t{i}", ff=ff, ff_on=on, cht=cht), i)
+        self.assertNotEqual(base, build("control", base=b"BAS2"))
+
+    def test_prop_lod_lock_preserves_rows_and_syncs_loadorder(self):
+        is_m = lambda n: n.lower().endswith(".esm")
+        write = lambda path, text: path.write_text(text, encoding="utf-8")
+        pool = ["X.esm", "Y.esm", "A.esp", "B.esp", "C.esp", "DynDOLOD.esm", "DynDOLOD.esp", "Occlusion.esp",
+                "ModOps - Conflict Patch.esp", "ModOps - CHT Fill.esp", "ModOps - Face Forward.esp"]
+        for trial in range(150):
+            prof = self.base / "lock" / str(trial)
+            prof.mkdir(parents=True)
+            ns = self.rng.sample(pool, self.rng.randint(3, len(pool)))
+            act = {n.casefold(): self.rng.random() < 0.8 for n in ns}
+            rows = [("*" if act[n.casefold()] else "") + n for n in ns]
+            if trial % 5 == 0:
+                rows.append(self.rng.choice(rows).lstrip("*"))
+            lo_pool = [n for idx, n in enumerate(ns) if trial % 7 != 0 or idx % 2 == 0]
+            lo = ["Skyrim.esm", "Update.esm", "ccBGSSSE001-Fish.esm", *lo_pool] + (["Hidden.esm"] if trial % 3 == 0 else [])
+            (prof / "plugins.txt").write_text("\n".join(rows) + "\n", encoding="utf-8")
+            (prof / "loadorder.txt").write_text("\n".join(lo) + "\n", encoding="utf-8")
+            lod.lock_lod_order(prof, is_m, write)
+            out = [r.strip() for r in (prof / "plugins.txt").read_text(encoding="utf-8").splitlines() if r.strip()]
+            names = [r.lstrip("*") for r in out]
+            self.assertEqual(len(names), len({n.casefold() for n in names}), trial)
+            self.assertEqual(act, {r.lstrip("*").casefold(): r.startswith("*") for r in out}, trial)
+            keys = {n.casefold() for n in names}
+            lo_out = [r.strip() for r in (prof / "loadorder.txt").read_text(encoding="utf-8").splitlines() if r.strip()]
+            self.assertEqual([n.casefold() for n in names], [n.casefold() for n in lo_out if n.casefold() in keys], trial)
+            unlisted = [r.casefold() for r in lo if r.casefold() not in keys]
+            self.assertEqual(unlisted, [r.casefold() for r in lo_out if r.casefold() not in keys], trial)
+            if "A.esp" in keys and "ccBGSSSE001-Fish.esm" not in keys:
+                self.assertLess(lo_out.index("ccBGSSSE001-Fish.esm"), lo_out.index("A.esp"), trial)
+            self.assertEqual([], lod.lock_lod_order(prof, is_m, write), trial)
+
+    def test_prop_display_awake_nesting_and_desktop_tristate(self):
+        state = {"cur": 0x80000000}
+        def set_state(flags):
+            prev = state["cur"]
+            if flags & 0x80000000:
+                state["cur"] = flags
+            return prev
+        k32 = SimpleNamespace(SetThreadExecutionState=set_state, GetCurrentThreadId=lambda: 7)
+        def nest(level):
+            with st.display_awake(kernel32=k32):
+                if level > 1:
+                    nest(level - 1)
+                self.assertEqual(0x80000003, state["cur"], level)
+        for depth in range(1, 5):
+            nest(depth)
+            self.assertEqual(0x80000000, state["cur"], depth)
+        calls_os = []
+        oneshot_rec = SimpleNamespace(SetThreadExecutionState=lambda flags: (calls_os.append(flags), 1)[1], GetCurrentThreadId=lambda: 7)
+        with st.display_awake(kernel32=oneshot_rec):
+            pass
+        self.assertEqual([0x80000003, 0x80000001], calls_os)
+        names = {101: "Default"}
+        def query(handle, index, buf, size, needed):
+            if handle in names:
+                buf.value = names[handle]
+                return True
+            return False
+        locked = SimpleNamespace(GetThreadDesktop=lambda tid: 101, OpenInputDesktop=lambda flags, inherit, access: 0,
+                                 GetUserObjectInformationW=query, CloseDesktop=lambda h: True)
+        res = st.desktop_isolation_status(user32=locked, kernel32=k32)
+        self.assertEqual(("Default", None, None), (res["thread_desktop"], res["input_desktop"], res["isolated"]))
+
+    def test_prop_conflict_patch_lod_input_ignores_modops_tail(self):
+        root = self.base / "cpfp"
+        root.mkdir()
+        paths = {n: root / n for n in ("Base.esp", "DynDOLOD.esp", "ModOps - Face Forward.esp", "ModOps - CHT Fill.esp")}
+        for p in paths.values():
+            p.write_bytes(b"1111")
+        order, vis = list(paths), {n.casefold(): {"path": str(p)} for n, p in paths.items()}
+        before = cp.lod_input_fingerprint(order, vis, cache={})
+        for _ in range(8):
+            paths["ModOps - Face Forward.esp"].write_bytes(self.rng.randbytes(16))
+            paths["ModOps - CHT Fill.esp"].write_bytes(self.rng.randbytes(16))
+            self.assertEqual(before, cp.lod_input_fingerprint(order, vis, cache={}))
+        paths["Base.esp"].write_bytes(b"2222")
+        self.assertNotEqual(before, cp.lod_input_fingerprint(order, vis, cache={}))
+
+    def test_prop_lod_profile_capture_and_partial_disable_sync_loadorder(self):
+        import modops_autogen as ag
+        prof, mo2 = self.base / "i5" / "prof", self.base / "i5" / "mo2"
+        prof.mkdir(parents=True)
+        (mo2 / "mods" / "DynDOLOD Output").mkdir(parents=True)
+        (mo2 / "mods" / "DynDOLOD Output" / "DynDOLOD.esp").write_bytes(b"LOD")
+        ml, pl, lo = b"+Base\n+DynDOLOD Output\n", b"*Base.esp\n*DynDOLOD.esp\n", b"Base.esp\nDynDOLOD.esp\n"
+        for name, data in (("modlist.txt", ml), ("plugins.txt", pl), ("loadorder.txt", lo)):
+            (prof / name).write_bytes(data)
+        with ag.LodOutputsHidden(prof, ["DynDOLOD Output"]):
+            (prof / "loadorder.txt").write_bytes(b"MUTATED\n")
+        self.assertEqual((ml, pl, lo), tuple((prof / n).read_bytes() for n in ("modlist.txt", "plugins.txt", "loadorder.txt")))
+        with self.assertRaises(RuntimeError), ag.LodOutputsHidden(prof, ["DynDOLOD Output"]):
+            (prof / "loadorder.txt").write_bytes(b"MUTATED\n")
+            raise RuntimeError("boom")
+        self.assertEqual(lo, (prof / "loadorder.txt").read_bytes())
+        ctx = SimpleNamespace(mo2=mo2, profile_dir=prof)
+        disabled = ag.disable_partial_lod_chain(ctx)
+        self.assertEqual(["DynDOLOD Output"], disabled)
+        self.assertEqual(["*Base.esp"], (prof / "plugins.txt").read_text(encoding="utf-8").splitlines())
+        self.assertEqual(["Base.esp"], (prof / "loadorder.txt").read_text(encoding="utf-8").splitlines())
+
 
 if __name__ == "__main__":
     unittest.main()

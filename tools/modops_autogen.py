@@ -24,6 +24,7 @@ DEFAULT_TOOLS = {"texgen": {"exe": "TexGen.exe", "process": "TexGen64", "title_r
 NATIVE_OUTPUT_DIRS = {"texgen": "TexGen_Output", "dyndolod": "DynDOLOD_Output"}
 STAGED_TOOL_DIR, _KEEP_STAGED, PENDING_LOD_FILE = "dyndolod-standalone", (".ini",), "modops-autogen-fresh.json"
 LOD_STRING_ONLY_RE = re.compile(r"(?i)^modops - cht (fill|lstring repair)")
+LOD_TAIL_SKIP_RE = re.compile(r"(?i)^modops - face forward")
 _LOD_SHA_CACHE, CONFLICT_PATCH_MOD = {}, "ModOps - Conflict Patch"
 LOD_OUTPUT_PLUGIN_NAMES = ("dyndolod.esp", "dyndolod.esm", "occlusion.esp")
 MODULE_SELECTION = {"op": "click", "id": "btnOK", "name": "OK", "window": "Module Selection", "optional": True, "timeout": 300}
@@ -99,7 +100,7 @@ class LodOutputsHidden:
         class _Plugins(wq.ProfileFile):
             def render(self, text):
                 return None if not owner.deactivate else "".join(line[1:] if line.startswith("*") and line.strip()[1:].casefold() in owner.deactivate else line for line in text.splitlines(keepends=True)).encode("utf-8")
-        self._files = [_ModList(self.profile_dir / "modlist.txt"), _Plugins(self.profile_dir / "plugins.txt")]
+        self._files = [_ModList(self.profile_dir / "modlist.txt"), _Plugins(self.profile_dir / "plugins.txt"), wq.ProfileFile(self.profile_dir / "loadorder.txt")]
         entered = []
         try:
             for item in self._files:
@@ -221,7 +222,7 @@ def _cached_sha(path, cache):
     digest = sha256_bytes(Path(path).read_bytes())
     cache[str(path)] = [st.st_size, st.st_mtime_ns, digest]
     return digest
-def lod_skipped(name): return bool(OUTPUT_RE.match(name)) or bool(LOD_STRING_ONLY_RE.match(name))
+def lod_skipped(name): return bool(OUTPUT_RE.match(name)) or bool(LOD_STRING_ONLY_RE.match(name)) or bool(LOD_TAIL_SKIP_RE.match(name))
 def _patch_rows(ctx, mod, plugins, cache):
     rec = read_state(ctx.mo2 / "mods" / mod / ".modops-generate.json")
     if isinstance((val := rec.get("lod_fingerprint") if isinstance(rec, dict) else None), str) and val: return [[mod, "patch-inputs", val]]
@@ -234,7 +235,7 @@ def _active_plugin_rows(ctx, output_plugins):
         from modops_conflicts import read_plugin_list
         names = read_plugin_list(Path(ctx.profile_dir) / "plugins.txt", active_only=True)
     except (OSError, ValueError, ImportError): return []
-    return [n for n in names if n.casefold() not in output_plugins and not LOD_STRING_ONLY_RE.match(n) and n.casefold() not in LOD_OUTPUT_PLUGIN_NAMES]
+    return [n for n in names if n.casefold() not in output_plugins and not LOD_STRING_ONLY_RE.match(n) and not LOD_TAIL_SKIP_RE.match(n) and n.casefold() not in LOD_OUTPUT_PLUGIN_NAMES]
 def lod_fingerprint(ctx, cache=None):
     cache = _LOD_SHA_CACHE if cache is None else cache
     rows, out_plugs = [], set()
@@ -513,11 +514,12 @@ def disable_partial_lod_chain(ctx):
         disable_output(ctx, mod)
         plugin_names.update(p.name.casefold() for p in _plugins(mods / mod))
     quarantine_outputs(ctx, state["present"])
-    plugins = Path(ctx.profile_dir) / "plugins.txt"
-    try: lines = plugins.read_text(encoding="utf-8-sig").splitlines()
-    except OSError: return list(state["present"])
-    kept = [l for l in lines if l.lstrip("*").strip().casefold() not in plugin_names]
-    if kept != lines: atomic_replace_bytes(plugins, ("\n".join(kept) + "\n").encode("utf-8"))
+    for fname in ("plugins.txt", "loadorder.txt"):
+        target = Path(ctx.profile_dir) / fname
+        try: lines = target.read_text(encoding="utf-8-sig").splitlines()
+        except OSError: continue
+        kept = [l for l in lines if l.lstrip("*").strip().casefold() not in plugin_names]
+        if kept != lines: atomic_replace_bytes(target, ("\n".join(kept) + "\n").encode("utf-8"))
     return list(state["present"])
 def lstring_repair_rows(ctx):
     from modops_lstring import OVERLAY_MOD

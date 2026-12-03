@@ -61,20 +61,67 @@ def placement_problems(names, is_master, tail=(), masters_of=None):
     if want == names: return []
     moved = [f"LOD_ORDER: {n} at {have[n.casefold()] + 1}, expected {i + 1}" for i, n in enumerate(want) if n.casefold() in LOD_PLUGIN_KEYS and have[n.casefold()] != i]
     return moved or [f"LOD_ORDER: {n} at {have[n.casefold()] + 1}, expected {i + 1}" for i, n in enumerate(want) if have[n.casefold()] != i]
+def _dedupe_rows(lines, *, track_active=False):
+    kept, slots, names, active = [], [], [], {}
+    for ln in lines:
+        s = ln.strip()
+        if not s or s.startswith("#"):
+            kept.append(ln)
+            continue
+        is_act = track_active and s.startswith("*")
+        name = s.lstrip("*").strip()
+        key = name.casefold()
+        if key in active:
+            if is_act: active[key] = True
+            continue
+        active[key] = is_act
+        slots.append(len(kept))
+        names.append(name)
+        kept.append(ln)
+    return kept, slots, names, active
 def lock_lod_order(profile_dir, is_master, write_text, tail=(), masters_of=None):
-    changed = []
-    for filename in ("plugins.txt", "loadorder.txt"):
-        path = Path(profile_dir) / filename
-        if not path.is_file(): continue
-        lines = path.read_text(encoding="utf-8-sig").splitlines()
-        slots = [i for i, ln in enumerate(lines) if ln.strip() and not ln.lstrip().startswith("#")]
-        names = [lines[i].strip().lstrip("*").strip() for i in slots]
+    changed, placed = [], None
+    p_path = Path(profile_dir) / "plugins.txt"
+    if p_path.is_file():
+        orig = p_path.read_text(encoding="utf-8-sig").splitlines()
+        kept, slots, names, active = _dedupe_rows(orig, track_active=True)
         placed = place_lod_plugins(names, is_master, tail, masters_of)
-        if placed != names:
-            rows = {n.casefold(): lines[i] for i, n in zip(slots, names)}
-            for i, name in zip(slots, placed): lines[i] = rows[name.casefold()]
-            write_text(path, "\n".join(lines) + "\n")
-            changed.append(filename)
+        for i, name in zip(slots, placed): kept[i] = ("*" if active[name.casefold()] else "") + name
+        if kept != orig:
+            write_text(p_path, "\n".join(kept) + "\n")
+            changed.append("plugins.txt")
+    lo_path = Path(profile_dir) / "loadorder.txt"
+    if lo_path.is_file():
+        orig_lo = lo_path.read_text(encoding="utf-8-sig").splitlines()
+        lo_kept, lo_slots, lo_names, _ = _dedupe_rows(orig_lo, track_active=False)
+        lo_rows = {n.casefold(): lo_kept[i] for i, n in zip(lo_slots, lo_names)}
+        if placed is not None:
+            p_keys = {n.casefold() for n in placed}
+            existing_slots = [i for i, n in zip(lo_slots, lo_names) if n.casefold() in p_keys]
+            existing_placed = [n for n in placed if n.casefold() in lo_rows]
+            for i, name in zip(existing_slots, existing_placed): lo_kept[i] = lo_rows[name.casefold()]
+            if not p_keys <= set(lo_rows):
+                after, before_first, last_key, seen_existing = {}, [], None, False
+                for n in placed:
+                    k = n.casefold()
+                    if k in lo_rows: last_key, seen_existing = k, True
+                    elif seen_existing: after.setdefault(last_key, []).append(n)
+                    else: before_first.append(n)
+                if not existing_placed:
+                    lo_kept = lo_kept + list(placed)
+                else:
+                    first_key, slot_set, rebuilt = existing_placed[0].casefold(), set(existing_slots), []
+                    for idx, ln in enumerate(lo_kept):
+                        lk = ln.strip().casefold() if idx in slot_set else None
+                        if lk == first_key: rebuilt.extend(before_first)
+                        rebuilt.append(ln)
+                        if lk in after: rebuilt.extend(after[lk])
+                    lo_kept = rebuilt
+        else:
+            for i, name in zip(lo_slots, place_lod_plugins(lo_names, is_master, tail, masters_of)): lo_kept[i] = lo_rows[name.casefold()]
+        if lo_kept != orig_lo:
+            write_text(lo_path, "\n".join(lo_kept) + "\n")
+            changed.append("loadorder.txt")
     return changed
 def post_lod_report(ctx, capacity_result, *, implicit, is_master, is_light, fingerprint_now, count_refs, tail=(), masters_of=None):
     from modops_refcount import FAIL_THRESHOLD

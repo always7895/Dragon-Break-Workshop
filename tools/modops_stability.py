@@ -1704,11 +1704,11 @@ def display_awake(*, kernel32=None):
         yield bool(prev)
     finally:
         if prev and fn is not None:
-            _try(lambda: fn(ES_CONTINUOUS), 0, (OSError, AttributeError, TypeError, ValueError))
+            _try(lambda: fn(prev | ES_CONTINUOUS), 0, (OSError, AttributeError, TypeError, ValueError))
 def desktop_isolation_status(*, user32=None, kernel32=None):
     """Return thread/input desktop names and whether this thread runs off the input desktop."""
     if os.name != "nt" and user32 is None and kernel32 is None:
-        return {"thread_desktop": None, "input_desktop": None, "isolated": False}
+        return {"thread_desktop": None, "input_desktop": None, "isolated": None}
     from ctypes import wintypes
     td, inp, inp_h = None, None, None
     try:
@@ -1721,7 +1721,7 @@ def desktop_isolation_status(*, user32=None, kernel32=None):
             if not handle:
                 return None
             buf, needed = ctypes.create_unicode_buffer(128), dw()
-            return buf.value if query(handle, 2, buf, ctypes.sizeof(buf), ctypes.byref(needed)) else None
+            return buf.value.strip("\x00") if query(handle, 2, buf, ctypes.sizeof(buf), ctypes.byref(needed)) else None
         td = _name(td_fn(tid_fn()))
         inp_h = open_in(0, False, 0x0001)
         try:
@@ -1731,7 +1731,7 @@ def desktop_isolation_status(*, user32=None, kernel32=None):
                 _try(lambda: close_d(inp_h), False, (OSError, AttributeError, TypeError, ValueError))
     except (OSError, AttributeError, TypeError, ValueError):
         pass
-    return {"thread_desktop": td, "input_desktop": inp, "isolated": bool(td and inp and td.casefold() != inp.casefold())}
+    return {"thread_desktop": td, "input_desktop": inp, "isolated": (td.casefold() != inp.casefold()) if (td and inp) else None}
 def _foreground_skyrim(pid, *, trace=None, user32=None, allow_alt=False):
     if trace is not None: trace["activation_input"] = "none"
     if os.name != "nt" and user32 is None: return False, "foreground activation requires Windows"
