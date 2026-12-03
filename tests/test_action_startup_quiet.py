@@ -1,114 +1,51 @@
 """R3: no jump/sprint input during a busy initialization, strict native proof kept."""
-import ast
-import sys
-import unittest
+import ast, sys, unittest
 from pathlib import Path
-
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 from modops_worldqa_startup import await_action_startup_quiet
-
-
 class _Clock:
     def __init__(self):
         self.t = 0.0
-
-    def now(self):
-        return self.t
-
     def sleep(self, seconds):
         self.t += seconds
-
-
 class StartupQuietGateTests(unittest.TestCase):
     def setUp(self):
-        self.clock = _Clock()
-        self.guards = 0
-        self.probes = 0
-
+        self.clock, self.guards, self.probes = _Clock(), 0, 0
     def run_gate(self, stamp=None, latency=0.05, state=True, health=False, **kwargs):
         def guard():
             self.guards += 1
-
         def probe():
             self.probes += 1
             self.clock.sleep(latency)
             return {"ready": state}
-
-        def read_stamp():
-            return stamp(self.clock.t) if callable(stamp) else stamp
-
-        return await_action_startup_quiet(
-            read_log_stamp=read_stamp, probe_state=probe,
-            valid_state=lambda r: r.get("ready") is True,
-            guard=guard, health_check=lambda: health,
-            clock=self.clock.now, sleep=self.clock.sleep,
-            **kwargs)
-
-    def test_pass_only_after_quiet_duration_and_four_fast_native_samples(self):
+        return await_action_startup_quiet( read_log_stamp=lambda: stamp(self.clock.t) if callable(stamp) else stamp, probe_state=probe, valid_state=lambda r: r.get("ready") is True, guard=guard, health_check=lambda: health, clock=lambda: self.clock.t, sleep=self.clock.sleep, **kwargs)
+    def test_startup_quiet_gate_outcomes(self):
         out = self.run_gate(stamp=lambda t: 1 if t < 15 else 2)
-        self.assertEqual(out["status"], "PASS")
+        self.assertEqual("PASS", out["status"])
         self.assertGreaterEqual(out["elapsed_s"], 25)
         self.assertGreaterEqual(out["samples"][-1]["quiet_s"], 10)
         self.assertGreaterEqual(out["samples"][-1]["consecutive_fast"], 4)
         self.assertGreaterEqual(self.guards, 4)
-
-    def test_persistent_papyrus_activity_never_authorizes_actions(self):
-        out = self.run_gate(stamp=lambda t: int(t // 2),
-                            max_wait_s=16, min_settle_s=5, quiet_s=8)
-        self.assertEqual(out["status"], "UNVERIFIED")
-        self.assertEqual(out["reason"], "STARTUP_QUIET_DEADLINE")
-
-    def test_consistently_slow_native_replies_cannot_pass(self):
-        out = self.run_gate(stamp=1, latency=1.3,
-                            max_wait_s=12, min_settle_s=3, quiet_s=3)
-        self.assertEqual(out["status"], "UNVERIFIED")
+        self.assertEqual(("UNVERIFIED", "STARTUP_QUIET_DEADLINE"), (lambda o: (o["status"], o["reason"]))( self.run_gate(stamp=lambda t: int(t // 2), max_wait_s=16, min_settle_s=5, quiet_s=8)))
+        out = self.run_gate(stamp=1, latency=1.3, max_wait_s=12, min_settle_s=3, quiet_s=3)
+        self.assertEqual("UNVERIFIED", out["status"])
         self.assertFalse(any(s["native_fast_ready"] for s in out["samples"]))
-
-    def test_health_failure_is_fail_closed_without_input(self):
-        out = self.run_gate(stamp=1, health=True)
-        self.assertEqual(out["reason"], "GAME_HEALTH_FAILED")
-        self.assertEqual(self.probes, 0)
-
-    def test_absent_papyrus_log_never_passes(self):
-        out = self.run_gate(stamp=None)
-        self.assertEqual(out["reason"], "PAPYRUS_LOG_UNAVAILABLE")
-
-    def test_foreground_failure_aborts(self):
+        self.setUp()
+        self.assertEqual("GAME_HEALTH_FAILED", self.run_gate(stamp=1, health=True)["reason"])
+        self.assertEqual(0, self.probes)
+        self.assertEqual("PAPYRUS_LOG_UNAVAILABLE", self.run_gate(stamp=None)["reason"])
         class ForegroundLost(Exception):
             pass
-
-        def guard():
-            raise ForegroundLost()
-
-        out = await_action_startup_quiet(
-            read_log_stamp=lambda: 1, probe_state=lambda: {},
-            valid_state=bool, guard=guard, health_check=lambda: False,
-            clock=self.clock.now, sleep=self.clock.sleep)
-        self.assertEqual(out["status"], "UNVERIFIED")
-        self.assertEqual(out["reason"], "HEALTH_OR_FOREGROUND_UNVERIFIED")
-
+        out = await_action_startup_quiet( read_log_stamp=lambda: 1, probe_state=lambda: {}, valid_state=bool, guard=lambda: (_ for _ in ()).throw(ForegroundLost()), health_check=lambda: False, clock=lambda: self.clock.t, sleep=self.clock.sleep)
+        self.assertEqual(("UNVERIFIED", "HEALTH_OR_FOREGROUND_UNVERIFIED"), (out["status"], out["reason"]))
     def test_source_preflight_order_and_mandatory_sprinting_true(self):
-        source = (ROOT / "tools" / "modops_worldqa.py").read_text(encoding="utf-8-sig")
-        tree = ast.parse(source)
+        tree = ast.parse((ROOT / "tools" / "modops_worldqa.py").read_text(encoding="utf-8-sig"))
         main = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_run")
-        named_calls = [
-            (n.func.id, n.lineno) for n in ast.walk(main)
-            if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)]
-        names = dict(named_calls)
+        names = {n.func.id: n.lineno for n in ast.walk(main) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)}
         self.assertLess(names["await_action_startup_quiet"], names["run_action_qa"])
         action = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "run_action_qa")
-        seen = False
-        for n in ast.walk(action):
-            if (isinstance(n, ast.Compare) and
-                len(n.ops) == 1 and isinstance(n.ops[0], ast.Is) and
-                isinstance(n.comparators[0], ast.Constant) and n.comparators[0].value is True and
-                isinstance(n.left, ast.Call) and isinstance(n.left.func, ast.Attribute) and
-                n.left.func.attr == "get" and n.left.args and
-                isinstance(n.left.args[0], ast.Constant) and n.left.args[0].value == "sprinting"):
-                seen = True
+        seen = any( isinstance(n, ast.Compare) and len(n.ops) == 1 and isinstance(n.ops[0], ast.Is) and isinstance(n.comparators[0], ast.Constant) and n.comparators[0].value is True and isinstance(n.left, ast.Call) and isinstance(n.left.func, ast.Attribute) and n.left.func.attr == "get" and n.left.args and isinstance(n.left.args[0], ast.Constant) and n.left.args[0].value == "sprinting" for n in ast.walk(action))
         self.assertTrue(seen, "native sprinting_true must still be required")
-
-
 if __name__ == "__main__":
     unittest.main()

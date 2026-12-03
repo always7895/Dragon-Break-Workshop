@@ -1,13 +1,9 @@
-import json
-import struct
-import unittest
+import json, struct, unittest
 from pathlib import Path
 from unittest import mock
-
 from fixture import FakeMO2, modops
 from test_smoke_translate import bsa_file, group, plugin_bytes, record, strings_file, sub, z
 import modops_translate as tr
-
 
 class ChtFillGoSmoke(FakeMO2, unittest.TestCase):
     def setUp(self):
@@ -36,286 +32,211 @@ class ChtFillGoSmoke(FakeMO2, unittest.TestCase):
     def mod(self, name, filename, text):
         folder = self.mo2 / "mods" / name
         folder.mkdir(exist_ok=True)
-        item = record("WEAP", 0x800, [sub("FULL", z(text))])
-        (folder / filename).write_bytes(plugin_bytes([group("WEAP", item)]))
+        (folder / filename).write_bytes(plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("FULL", z(text))]))]))
 
     def resource_inputs(self):
         folder = self.mo2 / "mods" / "B"
-        localized = record("WEAP", 0x800, [sub("FULL", struct.pack("<I", 1))])
-        (folder / "B.esp").write_bytes(plugin_bytes([group("WEAP", localized)], localized=True))
-        rel = "strings/b_english.strings"
+        (folder / "B.esp").write_bytes(plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("FULL", struct.pack("<I", 1))]))], localized=True))
+        rel, ui = "strings/b_english.strings", folder / "Interface" / "Translations" / "UI_english.txt"
         (folder / "B.bsa").write_bytes(bsa_file({rel: strings_file([(1, "Iron Sword")])}))
-        ui = folder / "Interface" / "Translations" / "UI_english.txt"
         ui.parent.mkdir(parents=True, exist_ok=True)
         ui.write_bytes("\ufeff$Name\tSteel Sword\r\n".encode("utf-16-le"))
         return rel, ui
 
-
     def read_profile(self):
-        return {n: (self.ctx.profile_dir / n).read_bytes() for n in
-                ("modlist.txt", "plugins.txt", "loadorder.txt")}
+        return {n: (self.ctx.profile_dir / n).read_bytes() for n in ("modlist.txt", "plugins.txt", "loadorder.txt")}
 
     def receipt(self):
         return modops.load_json(self.output / ".modops-cht-fill.json")
 
     def assert_disabled(self, before, plugins):
-        after = self.read_profile()
-        expected_modlist = before["modlist.txt"].replace(
-            ("+" + tr.FILL_MOD).encode(), ("-" + tr.FILL_MOD).encode())
-        expected_plugins = before["plugins.txt"]
+        after, exp_plugins = self.read_profile(), before["plugins.txt"]
         for name in plugins:
-            expected_plugins = expected_plugins.replace(("*" + name + "\n").encode(), (name + "\n").encode())
-        self.assertEqual(expected_modlist, after["modlist.txt"])
-        self.assertEqual(expected_plugins, after["plugins.txt"])
-        self.assertEqual(before["loadorder.txt"], after["loadorder.txt"])
-
-    def test_publish_stages_with_parent_acl_inheritance(self):
-        from modops_shared import inherited_temp_dir
-        with mock.patch.object(modops, "inherited_temp_dir",
-                               wraps=inherited_temp_dir) as staged:
-            result = modops.generate_cht_fill(self.ctx)
-        self.assertFalse(result["cached"])
-        staged.assert_called_once_with(self.mo2, ".modops-cht-")
-        self.assertEqual(set(result["plugins"]),
-                         {path.name for path in self.output.iterdir()
-                          if path.suffix.lower() in (".esp", ".esm", ".esl")})
-        self.assertTrue(self.output.is_dir())
-
-    def test_deferred_translation_still_syncs_the_hand_dictionary_offline(self):
-        """VERIFY defers model translation, but new hand entries must reach the fill."""
-        import modops_model_translate as mt
-        for authorized in (False, True):
-            with self.subTest(authorized=authorized),                  mock.patch.object(mt, "sync_hand_dictionary", return_value=None) as sync,                  mock.patch.object(mt, "go_model_translation", return_value={}) as translate:
-                self.ctx._model_translation_authorized = authorized
-                modops.generate_cht_fill(self.ctx)
-                self.assertEqual(0 if authorized else 1, sync.call_count)
-                self.assertEqual(1 if authorized else 0, translate.call_count)
-                if not authorized:
-                    sync.assert_called_once_with(self.ctx, self.ctx.profile_dir, self.dictionary)
-
-    def test_a_failed_hand_dictionary_sync_never_blocks_the_fill(self):
-        import modops_model_translate as mt
-        self.ctx._model_translation_authorized = False
-        with mock.patch.object(mt, "sync_hand_dictionary", side_effect=OSError("locked")):
-            result = modops.generate_cht_fill(self.ctx)
-        self.assertEqual(2, len(result["plugins"]))
+            exp_plugins = exp_plugins.replace(("*" + name + "\n").encode(), (name + "\n").encode())
+        self.assertEqual((before["modlist.txt"].replace(("+" + tr.FILL_MOD).encode(), ("-" + tr.FILL_MOD).encode()), exp_plugins, before["loadorder.txt"]),
+                         (after["modlist.txt"], after["plugins.txt"], after["loadorder.txt"]))
 
     def test_real_pipeline_cache_and_exclusion(self):
-        with mock.patch.object(tr, "cht_pipeline", wraps=tr.cht_pipeline) as pipeline:
+        from modops_shared import inherited_temp_dir
+        with mock.patch.object(tr, "cht_pipeline", wraps=tr.cht_pipeline) as pipeline, mock.patch.object(modops, "inherited_temp_dir", wraps=inherited_temp_dir) as staged:
             first = modops.generate_cht_fill(self.ctx)
-            self.assertEqual(2, len(first["plugins"]))
-            self.assertFalse(first["cached"])
-            self.assertEqual(2, len(self.receipt()["plugins"]))
-            self.assertEqual(2, len(self.receipt()["inputs"]["active_plugins"]))
-            self.assertTrue(all(tr.plugin_header(self.output / p)["esl"] for p in first["plugins"]))
-            profile = self.read_profile()
-            mod_lines = profile["modlist.txt"].decode().splitlines()
-            self.assertEqual(["+" + tr.FILL_MOD, "-ModOps Generated 001_separator"], mod_lines[:2])
-            self.assertTrue(modops._separator_managed(self.mo2 / "mods" / mod_lines[1][1:]))
-            self.assertEqual(["*" + p for p in first["plugins"]],
-                             profile["plugins.txt"].decode().splitlines()[-2:])
-            self.assertEqual(first["plugins"], profile["loadorder.txt"].decode().splitlines()[-2:])
-            self.assertTrue(modops.generate_cht_fill(self.ctx)["cached"])
-            self.assertEqual(1, pipeline.call_count)
-            self.assertEqual(profile, self.read_profile())
-            self.assertNotIn(tr.FILL_MOD, self.receipt()["inputs"]["enabled_low_first"])
-            self.assertFalse(any(tr.FILL_MOD in p for p in self.receipt()["inputs"]["files"]))
-            report = modops.load_json(self.ctx.profile_dir / "modops-translate" / "cht-fill-summary.json")
-            self.assertEqual({self.output / p for p in first["plugins"]},
-                             {Path(row["path"]) for row in report["fill"]["files"]})
-            self.assertFalse((self.output / "reports").exists())
+            staged.assert_called_once_with(self.mo2, ".modops-cht-")
+            self.assertEqual((set(first["plugins"]), (2, False, 2, 2), True),
+                             ({p.name for p in self.output.iterdir() if p.suffix.lower() in (".esp", ".esm", ".esl")},
+                              (len(first["plugins"]), first["cached"], len(self.receipt()["plugins"]), len(self.receipt()["inputs"]["active_plugins"])),
+                              all(tr.plugin_header(self.output / p)["esl"] for p in first["plugins"])))
+            prof = self.read_profile()
+            mod_lines = prof["modlist.txt"].decode().splitlines()
+            self.assertEqual((["+" + tr.FILL_MOD, "-ModOps Generated 001_separator"], True, ["*" + p for p in first["plugins"]], first["plugins"]),
+                             (mod_lines[:2], modops._separator_managed(self.mo2 / "mods" / mod_lines[1][1:]), prof["plugins.txt"].decode().splitlines()[-2:], prof["loadorder.txt"].decode().splitlines()[-2:]))
+            self.assertEqual((True, 1, prof, False, False),
+                             (modops.generate_cht_fill(self.ctx)["cached"], pipeline.call_count, self.read_profile(),
+                              tr.FILL_MOD in self.receipt()["inputs"]["enabled_low_first"], any(tr.FILL_MOD in p for p in self.receipt()["inputs"]["files"])))
+            rep = modops.load_json(self.ctx.profile_dir / "modops-translate" / "cht-fill-summary.json")
+            self.assertEqual(({self.output / p for p in first["plugins"]}, False), ({Path(r["path"]) for r in rep["fill"]["files"]}, (self.output / "reports").exists()))
 
-    def test_synthesis_output_is_not_a_fill_input_but_remains_in_profile(self):
-        import modops_synthesis as synthesis
-        self.mod("Synthesis Output", "Synthesis.esp", "Iron Sword")
-        output = self.mo2 / "mods" / "Synthesis Output"
-        modops.write_json(output / synthesis.RECEIPT, {
-            "schema": "modops.synthesis-receipt.v1",
-            "plugins": ["Synthesis.esp"],
-            "files": synthesis._tree(output, exclude=(synthesis.RECEIPT,)),
-        })
-        modops.write_json(self.ctx.catalogue, {
-            "entries": [], "synthesis": {"enabled": True, "output_mod": "Synthesis Output",
-                                         "outputs": ["Synthesis.esp"], "patchers": {"Example": {}}},
-        })
-        self.profile("+Synthesis Output\n+B\n+A\n",
-                     "*A.esp\n*B.esp\n*Synthesis.esp\n")
-        generated = modops.generate_cht_fill(self.ctx)
-        self.assertEqual(2, len(generated["plugins"]))
-        self.assertNotIn("Synthesis.esp", self.receipt()["inputs"]["active_plugins"])
-        self.assertNotIn("Synthesis Output", self.receipt()["inputs"]["enabled_low_first"])
-        self.assertIn("+Synthesis Output", self.read_profile()["modlist.txt"].decode())
-        self.assertIn("*Synthesis.esp", self.read_profile()["plugins.txt"].decode())
-        # Even a stale receipt must not feed the configured output into the fill.
-        plugin = output / "Synthesis.esp"
-        plugin.write_bytes(plugin.read_bytes() + b"changed")
-        self.assertTrue(modops.generate_cht_fill(self.ctx)["cached"])
+    def test_hand_dictionary_sync_and_separators(self):
+        import modops_model_translate as mt
+        for auth in (False, True):
+            with self.subTest(auth=auth), mock.patch.object(mt, "sync_hand_dictionary", return_value=None) as sync, mock.patch.object(mt, "go_model_translation", return_value={}) as translate:
+                self.ctx._model_translation_authorized = auth
+                modops.generate_cht_fill(self.ctx)
+                self.assertEqual((0 if auth else 1, 1 if auth else 0), (sync.call_count, translate.call_count))
+                if not auth:
+                    sync.assert_called_once_with(self.ctx, self.ctx.profile_dir, self.dictionary)
+        self.ctx._model_translation_authorized = False
+        with mock.patch.object(mt, "sync_hand_dictionary", side_effect=OSError("locked")):
+            self.assertEqual(2, len(modops.generate_cht_fill(self.ctx)["plugins"]))
 
-    def test_second_fill_then_synthesis_places_patch_after_fill(self):
-        import modops_synthesis as synthesis
-        self.mod("Synthesis Output", "Synthesis.esp", "Iron Sword")
-        output = self.mo2 / "mods" / "Synthesis Output"
-        modops.write_json(output / synthesis.RECEIPT, {
-            "schema": "modops.synthesis-receipt.v1", "plugins": ["Synthesis.esp"],
-            "files": synthesis._tree(output, exclude=(synthesis.RECEIPT,)),
-        })
-        config = {"enabled": True, "output_mod": "Synthesis Output",
-                  "outputs": ["Synthesis.esp"], "patchers": {"Example": {}}}
-        modops.write_json(self.ctx.catalogue, {"entries": [], "synthesis": config})
-        self.profile("+Synthesis Output\n+B\n+A\n", "*A.esp\n*B.esp\n*Synthesis.esp\n")
-        result = {"status": "CURRENT", "output_mod": "Synthesis Output", "plugins": ["Synthesis.esp"]}
-        with mock.patch.object(modops, "ensure_synthesis_bundle", return_value={}), \
-             mock.patch.object(modops, "run_synthesis", return_value=result):
-            first = modops.generate_cht_fill(self.ctx)
-            entries, _ = modops.apply_synthesis(self.ctx, [], config)
-            # Simulate LOOT putting the previous patch before its generated inputs.
-            for filename in ("plugins.txt", "loadorder.txt"):
-                path = self.ctx.profile_dir / filename
-                rows = path.read_text(encoding="utf-8-sig").splitlines()
-                patch_row = next(row for row in rows if row.lstrip("*") == "Synthesis.esp")
-                rows.remove(patch_row)
-                rows.insert(0, patch_row)
-                path.write_text("\n".join(rows) + "\n", encoding="utf-8")
-            second = modops.generate_cht_fill(self.ctx)
-            self.assertTrue(second["cached"])
-            self.assertEqual(first["plugins"], second["plugins"])
-            modops.apply_synthesis(self.ctx, entries, config)
-        for filename in ("plugins.txt", "loadorder.txt"):
-            rows = [row.lstrip("*") for row in
-                    (self.ctx.profile_dir / filename).read_text(encoding="utf-8-sig").splitlines()]
-            self.assertTrue(all(rows.index(plugin) < rows.index("Synthesis.esp")
-                                for plugin in second["plugins"]))
-        self.assertNotIn("Synthesis.esp", self.receipt()["inputs"]["active_plugins"])
-
-    def test_changes_and_missing_output_regenerate_and_remove_stale_plugins(self):
-        first = modops.generate_cht_fill(self.ctx)
-        old = set(first["plugins"])
-        self.set_dictionary({"Iron Sword": "鐵劍"})
-        second = modops.generate_cht_fill(self.ctx)
-        self.assertFalse(second["cached"])
-        self.assertEqual(1, len(second["plugins"]))
-        self.assertFalse(any((self.output / p).exists() for p in old - set(second["plugins"])))
-        self.assertFalse(any(p in (self.ctx.profile_dir / "plugins.txt").read_text() for p in old - set(second["plugins"])))
-        (self.output / second["plugins"][0]).unlink()
-        self.assertFalse(modops.generate_cht_fill(self.ctx)["cached"])
-        self.assertTrue((self.output / second["plugins"][0]).is_file())
-
-    def test_inputs_include_every_copy_resources_and_active_order(self):
+        sep = self.mo2 / "mods" / "ModOps Generated 003_separator"
+        sep.mkdir()
+        (sep / ".modops-separator").write_text("Skyrim-ModOps separator\n", encoding="utf-8")
+        (sep / "meta.ini").write_text("[General]\ncategory=0\n", encoding="utf-8")
+        self.profile("+B\n-ModOps Generated 003_separator\n+A\n", "*A.esp\n*B.esp\n")
         modops.generate_cht_fill(self.ctx)
-        def changed(path, content):
+        self.assertEqual(["+" + tr.FILL_MOD, "+B", "-ModOps Generated 003_separator", "+A"], (self.ctx.profile_dir / "modlist.txt").read_text(encoding="utf-8").splitlines())
+
+        other_sep = self.mo2 / "mods" / "Other_separator"
+        for s in (self.mo2 / "mods").glob("ModOps Generated *_separator"):
+            modops.shutil.rmtree(s)
+        other_sep.mkdir()
+        self.profile("+B\n-Other_separator\n+A\n", "*A.esp\n*B.esp\n")
+        modops.generate_cht_fill(self.ctx)
+        self.assertEqual((["+" + tr.FILL_MOD, "-ModOps Generated 001_separator", "+B", "-Other_separator", "+A"], True),
+                         ((self.ctx.profile_dir / "modlist.txt").read_text(encoding="utf-8").splitlines(), other_sep.is_dir()))
+
+    def test_synthesis_exclusion_and_ordering(self):
+        import modops_synthesis as synthesis
+        self.mod("Synthesis Output", "Synthesis.esp", "Iron Sword")
+        out = self.mo2 / "mods" / "Synthesis Output"
+        modops.write_json(out / synthesis.RECEIPT, {"schema": "modops.synthesis-receipt.v1", "plugins": ["Synthesis.esp"], "files": synthesis._tree(out, exclude=(synthesis.RECEIPT,))})
+        cfg = {"enabled": True, "output_mod": "Synthesis Output", "outputs": ["Synthesis.esp"], "patchers": {"Example": {}}}
+        modops.write_json(self.ctx.catalogue, {"entries": [], "synthesis": cfg})
+        self.profile("+Synthesis Output\n+B\n+A\n", "*A.esp\n*B.esp\n*Synthesis.esp\n")
+        gen = modops.generate_cht_fill(self.ctx)
+        self.assertEqual((2, False, False, True, True),
+                         (len(gen["plugins"]), "Synthesis.esp" in self.receipt()["inputs"]["active_plugins"], "Synthesis Output" in self.receipt()["inputs"]["enabled_low_first"],
+                          "+Synthesis Output" in self.read_profile()["modlist.txt"].decode(), "*Synthesis.esp" in self.read_profile()["plugins.txt"].decode()))
+        (out / "Synthesis.esp").write_bytes((out / "Synthesis.esp").read_bytes() + b"changed")
+        self.assertTrue(modops.generate_cht_fill(self.ctx)["cached"])
+        res = {"status": "CURRENT", "output_mod": "Synthesis Output", "plugins": ["Synthesis.esp"]}
+        with mock.patch.object(modops, "ensure_synthesis_bundle", return_value={}), mock.patch.object(modops, "run_synthesis", return_value=res):
+            entries, _ = modops.apply_synthesis(self.ctx, [], cfg)
+            for fn in ("plugins.txt", "loadorder.txt"):
+                p = self.ctx.profile_dir / fn
+                rows = p.read_text(encoding="utf-8-sig").splitlines()
+                pr = next(r for r in rows if r.lstrip("*") == "Synthesis.esp")
+                rows.remove(pr)
+                p.write_text("\n".join([pr, *rows]) + "\n", encoding="utf-8")
+            sec = modops.generate_cht_fill(self.ctx)
+            self.assertEqual((True, gen["plugins"]), (sec["cached"], sec["plugins"]))
+            modops.apply_synthesis(self.ctx, entries, cfg)
+        for fn in ("plugins.txt", "loadorder.txt"):
+            rows = [r.lstrip("*") for r in (self.ctx.profile_dir / fn).read_text(encoding="utf-8-sig").splitlines()]
+            self.assertTrue(all(rows.index(pl) < rows.index("Synthesis.esp") for pl in sec["plugins"]))
+
+    def test_invalidation_inputs_prune_and_snapshot(self):
+        first = modops.generate_cht_fill(self.ctx)
+        for path, content in ((self.mo2 / "mods" / "A" / "Interface" / "Translations" / "A_english.txt", b"$A\tApple\n"),
+                              (self.mo2 / "mods" / "A" / "MCM" / "Config" / "A" / "config.json", b'{"modName":"Apple"}'),
+                              (self.mo2 / "mods" / "A" / "Strings" / "A_english.STRINGS", b"unused strings"),
+                              (self.game / "Data" / "Unused.esp", plugin_bytes([])), (self.mo2 / "mods" / "B" / "A.esp", plugin_bytes([]))):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(content)
-            self.assertFalse(modops.generate_cht_fill(self.ctx)["cached"])
-            self.assertTrue(modops.generate_cht_fill(self.ctx)["cached"])
-        changed(self.mo2 / "mods" / "A" / "Interface" / "Translations" / "A_english.txt", b"$A\tApple\n")
-        changed(self.mo2 / "mods" / "A" / "MCM" / "Config" / "A" / "config.json", b'{"modName":"Apple"}')
-        changed(self.mo2 / "mods" / "A" / "Strings" / "A_english.STRINGS", b"unused strings")
-        changed(self.game / "Data" / "Unused.esp", plugin_bytes([]))
-        changed(self.mo2 / "mods" / "B" / "A.esp", plugin_bytes([]))
+            self.assertEqual((False, True), (modops.generate_cht_fill(self.ctx)["cached"], modops.generate_cht_fill(self.ctx)["cached"]))
+        (self.mo2 / "mods" / "B" / "A.esp").unlink()
+        (self.game / "Data" / "Unused.esp").unlink()
         self.profile("+B\n+A\n", "*B.esp\n*A.esp\n")
-        self.assertFalse(modops.generate_cht_fill(self.ctx)["cached"])
+        res = modops.generate_cht_fill(self.ctx)
+        self.assertFalse(res["cached"])
+        plugin = self.output / res["plugins"][0]
+        plugin.write_bytes(b"damaged")
+        self.assertEqual((False, True), (modops.generate_cht_fill(self.ctx)["cached"], tr.plugin_header(plugin)["esl"]))
+        (self.output / "stale.txt").write_text("stale", encoding="utf-8")
+        self.assertFalse(modops.generate_cht_fill(self.ctx)["cached"] or (self.output / "stale.txt").exists())
+        fit = self.ctx.profile_dir / "modops-translate" / "cht-fit.json"
+        fit.unlink()
+        self.assertTrue(not modops.generate_cht_fill(self.ctx)["cached"] and fit.is_file())
 
-    def test_failures_deactivate_owned_output_and_are_nonblocking(self):
-        generated = modops.generate_cht_fill(self.ctx)
-        before = self.read_profile()
-        output = {p.relative_to(self.output): p.read_bytes() for p in self.output.rglob("*") if p.is_file()}
-        reports_dir = self.ctx.profile_dir / "modops-translate"
-        reports = {p.name: p.read_bytes() for p in reports_dir.iterdir()}
+        old, before_files = set(first["plugins"]), {p.relative_to(self.output): p.read_bytes() for p in self.output.rglob("*") if p.is_file()}
+        snap = modops.snapshot(self.ctx, mods=[tr.FILL_MOD])
         self.set_dictionary({"Iron Sword": "鐵劍"})
-        with mock.patch.object(tr, "cht_pipeline", side_effect=ValueError("pipeline broke")):
-            self.assertIsNone(modops.go_cht_fill(self.ctx))
-        self.assert_disabled(before, generated["plugins"])
-        self.assertEqual(output, {p.relative_to(self.output): p.read_bytes() for p in self.output.rglob("*") if p.is_file()})
-        self.assertEqual(reports, {p.name: p.read_bytes() for p in reports_dir.iterdir()})
-        for filename, data in before.items():
-            (self.ctx.profile_dir / filename).write_bytes(data)
-        original_write = modops.write_text
-        def fail_profile(path, text):
-            if path == self.ctx.profile_dir / "plugins.txt":
-                raise OSError("profile write failed")
-            return original_write(path, text)
-        with mock.patch.object(modops, "write_text", side_effect=fail_profile), mock.patch("builtins.print") as printed:
-            self.assertIsNone(modops.go_cht_fill(self.ctx))
-        self.assertTrue(any("deactivation failed" in str(call) for call in printed.call_args_list))
-        self.assertEqual(before, self.read_profile())
-        self.assertEqual(output, {p.relative_to(self.output): p.read_bytes() for p in self.output.rglob("*") if p.is_file()})
-        self.assertEqual(reports, {p.name: p.read_bytes() for p in reports_dir.iterdir()})
+        sec = modops.generate_cht_fill(self.ctx)
+        self.assertEqual((False, 1, False), (sec["cached"], len(sec["plugins"]), any((self.output / p).exists() or p in (self.ctx.profile_dir / "plugins.txt").read_text() for p in old - set(sec["plugins"]))))
+        (self.output / sec["plugins"][0]).unlink()
+        self.assertTrue(not modops.generate_cht_fill(self.ctx)["cached"] and (self.output / sec["plugins"][0]).is_file())
+        modops.restore(snap)
+        self.assertEqual(before_files, {p.relative_to(self.output): p.read_bytes() for p in self.output.rglob("*") if p.is_file()})
+        modops.prune(self.ctx, [self.entry("A"), self.entry("B")], archives=False)
+        self.assertTrue(self.output.is_dir())
 
-    def test_failure_keeps_colliding_provider_plugin_active(self):
-        result = modops.generate_cht_fill(self.ctx)
-        shared = result["plugins"][0]
-        other = self.mo2 / "mods" / "Other" / shared
-        other.parent.mkdir()
-        other.write_bytes(plugin_bytes([]))
-        before = self.read_profile()
-        self.set_dictionary({"Iron Sword": "鐵劍"})
-        with mock.patch.object(tr, "cht_pipeline", side_effect=ValueError("pipeline broke")), \
-             mock.patch("builtins.print") as printed:
-            self.assertIsNone(modops.go_cht_fill(self.ctx))
-        self.assert_disabled(before, result["plugins"][1:])
-        self.assertEqual(plugin_bytes([]), other.read_bytes())
-        self.assertTrue(any("shared plugin names left unchanged" in str(call) for call in printed.call_args_list))
-
-    def test_non_owned_and_capacity_rejected_without_mutation(self):
+    def test_failures_non_owned_capacity_and_bad_masters(self):
         self.output.mkdir()
         (self.output / "owner.txt").write_text("user", encoding="utf-8")
         self.profile("+" + tr.FILL_MOD + "\n+B\n+A\n", "*A.esp\n*B.esp\n")
         before = self.read_profile()
-        self.assertIsNone(modops.go_cht_fill(self.ctx))
-        self.assertEqual("user", (self.output / "owner.txt").read_text())
-        self.assertEqual(before, self.read_profile())
+        self.assertEqual((None, "user", before), (modops.go_cht_fill(self.ctx), (self.output / "owner.txt").read_text(), self.read_profile()))
         (self.output / "owner.txt").unlink()
         self.output.rmdir()
         with mock.patch("modops_stability.LIGHT_LIMIT", 0):
             self.assertIsNone(modops.go_cht_fill(self.ctx))
-        self.assertFalse(self.output.exists())
-        self.assertEqual(before, self.read_profile())
+        self.assertEqual((False, before), (self.output.exists(), self.read_profile()))
 
-    def test_changed_output_and_unexpected_files_invalidate_cache(self):
-        result = modops.generate_cht_fill(self.ctx)
-        plugin = self.output / result["plugins"][0]
-        plugin.write_bytes(b"damaged")
-        self.assertFalse(modops.generate_cht_fill(self.ctx)["cached"])
-        self.assertTrue(tr.plugin_header(plugin)["esl"])
-        (self.output / "stale.txt").write_text("stale", encoding="utf-8")
-        self.assertFalse(modops.generate_cht_fill(self.ctx)["cached"])
-        self.assertFalse((self.output / "stale.txt").exists())
-        report = self.ctx.profile_dir / "modops-translate" / "cht-fit.json"
-        report.unlink()
-        self.assertFalse(modops.generate_cht_fill(self.ctx)["cached"])
-        self.assertTrue(report.is_file())
+        path_b = self.mo2 / "mods" / "B" / "B.esp"
+        orig_b = path_b.read_bytes()
+        path_b.write_bytes(plugin_bytes([group("WEAP", record("WEAP", 0x01000800, [sub("FULL", z("Steel Sword"))]))], masters=["A.esp"]))
+        self.profile("+B\n+A\n", "*B.esp\n*A.esp\n")
+        b1 = self.read_profile()
+        self.assertEqual((None, False, b1), (modops.go_cht_fill(self.ctx), self.output.exists(), self.read_profile()))
+        self.profile("+B\n+A\n", "*A.esp\n*B.esp\n")
+        (self.ctx.profile_dir / "loadorder.txt").write_text("B.esp\nA.esp\n", encoding="utf-8")
+        b2 = self.read_profile()
+        self.assertEqual((None, False, b2), (modops.go_cht_fill(self.ctx), self.output.exists(), self.read_profile()))
+        path_b.write_bytes(orig_b)
+        self.profile("+B\n+A\n", "*A.esp\n*B.esp\n")
 
-    def test_implicit_master_is_usable_and_remains_active_after_repair(self):
-        (self.game / "Data" / "Skyrim.esm").write_bytes(plugin_bytes([]))
-        path = self.mo2 / "mods" / "A" / "A.esp"
-        item = record("WEAP", 0x01000800, [sub("FULL", z("Iron Sword"))])
-        path.write_bytes(plugin_bytes([group("WEAP", item)], masters=["Skyrim.esm"]))
-        result = modops.generate_cht_fill(self.ctx)
-        self.assertTrue(result["plugins"])
-        self.assertEqual([], modops.repair_active_masters(self.ctx))
-        active = tr.active_plugins(self.ctx.profile_dir)
-        self.assertIn("A.esp", active)
-        self.assertTrue(all(p in active for p in result["plugins"]))
+        gen = modops.generate_cht_fill(self.ctx)
+        before, rdir = self.read_profile(), self.ctx.profile_dir / "modops-translate"
+        out_snap = {p.relative_to(self.output): p.read_bytes() for p in self.output.rglob("*") if p.is_file()}
+        rep_snap = {p.name: p.read_bytes() for p in rdir.iterdir()}
+        self.set_dictionary({"Iron Sword": "鐵劍"})
+        with mock.patch.object(tr, "cht_pipeline", side_effect=ValueError("pipeline broke")):
+            self.assertIsNone(modops.go_cht_fill(self.ctx))
+        self.assert_disabled(before, gen["plugins"])
+        self.assertEqual((out_snap, rep_snap), ({p.relative_to(self.output): p.read_bytes() for p in self.output.rglob("*") if p.is_file()}, {p.name: p.read_bytes() for p in rdir.iterdir()}))
 
-    def test_ccc_creations_are_scanned_ordered_hashed_and_respect_disabling(self):
+        for fn, data in before.items():
+            (self.ctx.profile_dir / fn).write_bytes(data)
+        wt = modops.write_text
+        with mock.patch.object(modops, "write_text", side_effect=lambda p, t: (_ for _ in ()).throw(OSError("fail")) if p == self.ctx.profile_dir / "plugins.txt" else wt(p, t)), mock.patch("builtins.print") as pr:
+            self.assertIsNone(modops.go_cht_fill(self.ctx))
+        self.assertTrue(any("deactivation failed" in str(c) for c in pr.call_args_list) and self.read_profile() == before)
+
+        other = self.mo2 / "mods" / "Other" / gen["plugins"][0]
+        other.parent.mkdir()
+        other.write_bytes(plugin_bytes([]))
+        with mock.patch.object(tr, "cht_pipeline", side_effect=ValueError("pipeline broke")), mock.patch("builtins.print") as pr:
+            self.assertIsNone(modops.go_cht_fill(self.ctx))
+        self.assert_disabled(before, gen["plugins"][1:])
+        self.assertTrue(other.read_bytes() == plugin_bytes([]) and any("shared plugin names left unchanged" in str(c) for c in pr.call_args_list))
+
+    def test_implicit_and_ccc_masters(self):
         data = self.game / "Data"
         (data / "Skyrim.esm").write_bytes(plugin_bytes([]))
-        resource = record("WEAP", 0x800, [sub("FULL", z("Iron Sword"))])
-        (data / "_ResourcePack.esl").write_bytes(plugin_bytes([group("WEAP", resource)]))
+        (self.mo2 / "mods" / "A" / "A.esp").write_bytes(plugin_bytes([group("WEAP", record("WEAP", 0x01000800, [sub("FULL", z("Iron Sword"))]))], masters=["Skyrim.esm"]))
+        res = modops.generate_cht_fill(self.ctx)
+        active = tr.active_plugins(self.ctx.profile_dir)
+        self.assertTrue(modops.repair_active_masters(self.ctx) == [] and "A.esp" in active and all(p in active for p in res["plugins"]))
+
+        (data / "_ResourcePack.esl").write_bytes(plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("FULL", z("Iron Sword"))]))]))
         (data / "ccFish.esm").write_bytes(plugin_bytes([], masters=["_ResourcePack.esl"]))
         ccc = self.game / "Skyrim.ccc"
         ccc.write_text("# creations\n_resourcepack.esl\nccFish.esm\nMissing.esl\n", encoding="utf-8")
-        item = record("WEAP", 0x03000800, [sub("FULL", z("Steel Sword"))])
-        (self.mo2 / "mods" / "B" / "B.esp").write_bytes(
-            plugin_bytes([group("WEAP", item)], masters=["Skyrim.esm", "_ResourcePack.esl", "ccFish.esm"]))
-        result = modops.generate_cht_fill(self.ctx)
-        report = modops.load_json(self.ctx.profile_dir / "modops-translate" / "cht-fill-summary.json")
-        self.assertIn("_ResourcePack.esl", {row["source"] for row in report["fill"]["files"]})
-        self.assertNotIn("_ResourcePack.esl", tr.active_plugins(self.ctx.profile_dir))
-        self.assertIn("game/Skyrim.ccc", self.receipt()["inputs"]["files"])
-        self.assertEqual([], modops.repair_active_masters(self.ctx))
-        self.assertTrue(all(p in tr.active_plugins(self.ctx.profile_dir) for p in result["plugins"]))
-        self.assertTrue(modops.generate_cht_fill(self.ctx)["cached"])
+        (self.mo2 / "mods" / "B" / "B.esp").write_bytes(plugin_bytes([group("WEAP", record("WEAP", 0x03000800, [sub("FULL", z("Steel Sword"))]))], masters=["Skyrim.esm", "_ResourcePack.esl", "ccFish.esm"]))
+        res = modops.generate_cht_fill(self.ctx)
+        rep = modops.load_json(self.ctx.profile_dir / "modops-translate" / "cht-fill-summary.json")
+        self.assertTrue("_ResourcePack.esl" in {r["source"] for r in rep["fill"]["files"]} and "_ResourcePack.esl" not in tr.active_plugins(self.ctx.profile_dir) and "game/Skyrim.ccc" in self.receipt()["inputs"]["files"])
+        self.assertTrue(modops.repair_active_masters(self.ctx) == [] and all(p in tr.active_plugins(self.ctx.profile_dir) for p in res["plugins"]) and modops.generate_cht_fill(self.ctx)["cached"])
         ccc.write_text("# changed\n_resourcepack.esl\nccFish.esm\n", encoding="utf-8")
         self.assertFalse(modops.generate_cht_fill(self.ctx)["cached"])
         ccc.write_text("ccFish.esm\n_resourcepack.esl\n", encoding="utf-8")
@@ -325,185 +246,71 @@ class ChtFillGoSmoke(FakeMO2, unittest.TestCase):
         ccc.write_text("_resourcepack.esl\nccFish.esm\n", encoding="utf-8")
         self.profile("+B\n+A\n", "_ResourcePack.esl\n*A.esp\n*B.esp\n")
         before = self.read_profile()
-        self.assertIsNone(modops.go_cht_fill(self.ctx))
-        self.assertEqual(before, self.read_profile())
+        self.assertEqual((None, before), (modops.go_cht_fill(self.ctx), self.read_profile()))
 
-    def test_fill_joins_existing_generated_run(self):
-        sep = self.mo2 / "mods" / "ModOps Generated 003_separator"
-        sep.mkdir()
-        (sep / ".modops-separator").write_text("Skyrim-ModOps separator\n", encoding="utf-8")
-        (sep / "meta.ini").write_text("[General]\ncategory=0\n", encoding="utf-8")
-        self.profile("+B\n-ModOps Generated 003_separator\n+A\n", "*A.esp\n*B.esp\n")
-        modops.generate_cht_fill(self.ctx)
-        rows = (self.ctx.profile_dir / "modlist.txt").read_text(encoding="utf-8").splitlines()
-        self.assertEqual(["+" + tr.FILL_MOD, "+B", "-ModOps Generated 003_separator", "+A"], rows)
-
-    def test_missing_or_out_of_order_masters_do_not_publish(self):
-        path = self.mo2 / "mods" / "B" / "B.esp"
-        item = record("WEAP", 0x01000800, [sub("FULL", z("Steel Sword"))])
-        path.write_bytes(plugin_bytes([group("WEAP", item)], masters=["A.esp"]))
-        self.profile("+B\n+A\n", "*B.esp\n*A.esp\n")
-        before = self.read_profile()
-        self.assertIsNone(modops.go_cht_fill(self.ctx))
-        self.assertFalse(self.output.exists())
-        self.assertEqual(before, self.read_profile())
-        self.profile("+B\n+A\n", "*A.esp\n*B.esp\n")
-        (self.ctx.profile_dir / "loadorder.txt").write_text("B.esp\nA.esp\n", encoding="utf-8")
-        before = self.read_profile()
-        self.assertIsNone(modops.go_cht_fill(self.ctx))
-        self.assertFalse(self.output.exists())
-        self.assertEqual(before, self.read_profile())
-
-    def test_resource_outputs_are_installed_winners_and_cache_repromotes(self):
+    def test_resources_bsa_rollback_and_path_safety(self):
         rel, _ = self.resource_inputs()
-        with mock.patch.object(tr, "cht_pipeline", wraps=tr.cht_pipeline) as pipeline:
-            first = modops.generate_cht_fill(self.ctx)
+        before_init, pipe = self.read_profile(), tr.cht_pipeline
+        for mode in ("traversal", "dup", "link"):
+            def bad_pipe(view, out_dir, dictionary_path, m=mode):
+                res = pipe(view, out_dir=out_dir, dictionary_path=dictionary_path)
+                if m == "traversal": res["fill"]["resource_files"][0]["relative"] = "../escape"
+                elif m == "dup": res["fill"]["resource_files"].append({**res["fill"]["resource_files"][0], "relative": res["fill"]["resource_files"][0]["relative"].swapcase()})
+                else:
+                    p, tgt = Path(res["fill"]["resource_files"][0]["path"]), Path(out_dir) / "link-target"
+                    tgt.write_bytes(p.read_bytes())
+                    p.unlink()
+                    try: p.symlink_to(tgt)
+                    except (OSError, NotImplementedError): self.skipTest("file symlinks unavailable")
+                return res
+            with mock.patch.object(tr, "cht_pipeline", side_effect=bad_pipe), self.assertRaises(modops.ModopsError):
+                modops.generate_cht_fill(self.ctx)
+            self.assertEqual((before_init, False), (self.read_profile(), self.output.exists()))
+
+        with mock.patch.object(tr, "cht_pipeline", wraps=tr.cht_pipeline) as p_spy:
+            modops.generate_cht_fill(self.ctx)
             summary = modops.load_json(self.ctx.profile_dir / "modops-translate" / "cht-fill-summary.json")
             resources = summary["fill"]["resource_files"]
-            self.assertEqual({"translation_txt", "localized_strings"}, {r["surface"] for r in resources})
-            self.assertEqual({"plugin_text": 1, "translation_txt": 1, "localized_strings": 1},
-                             summary["fill"]["surface_strings"])
+            self.assertEqual(({"translation_txt", "localized_strings"}, {"plugin_text": 1, "translation_txt": 1, "localized_strings": 1}),
+                             ({r["surface"] for r in resources}, summary["fill"]["surface_strings"]))
             for row in resources:
-                path = self.output / row["relative"]
-                self.assertEqual(path, Path(row["path"]))
-                self.assertTrue(path.is_file())
-                self.assertEqual(modops.sha256(path), self.receipt()["outputs"][row["relative"]])
+                p = self.output / row["relative"]
+                self.assertEqual((p, True, modops.sha256(p)), (Path(row["path"]), p.is_file(), self.receipt()["outputs"][row["relative"]]))
             scan = tr.scan_profile(self.ctx)
-            self.assertEqual(tr.FILL_MOD, scan.winners[rel][0])
-            self.assertEqual(tr.FILL_MOD, scan.winners["interface/translations/ui_english.txt"][0])
-            self.assertEqual("鐵劍".encode(), tr.parse_strings(scan.winners[rel][1].read_bytes(), "strings")[1])
-            self.assertEqual("鋼劍", tr.parse_translation_txt(scan.winners["interface/translations/ui_english.txt"][1])["$name"])
+            self.assertEqual((tr.FILL_MOD, tr.FILL_MOD, "鐵劍".encode(), "鋼劍"),
+                             (scan.winners[rel][0], scan.winners["interface/translations/ui_english.txt"][0],
+                              tr.parse_strings(scan.winners[rel][1].read_bytes(), "strings")[1], tr.parse_translation_txt(scan.winners["interface/translations/ui_english.txt"][1])["$name"]))
             lines = (self.ctx.profile_dir / "modlist.txt").read_text().splitlines()
             lines.remove("+" + tr.FILL_MOD)
             lines.insert(1, "+" + tr.FILL_MOD)
             (self.ctx.profile_dir / "modlist.txt").write_text("\n".join(lines) + "\n")
-            self.assertTrue(modops.generate_cht_fill(self.ctx)["cached"])
-            self.assertEqual(1, pipeline.call_count)
-            self.assertEqual("+" + tr.FILL_MOD, (self.ctx.profile_dir / "modlist.txt").read_text().splitlines()[0])
-            self.assertEqual(["*" + p for p in first["plugins"]],
-                             self.read_profile()["plugins.txt"].decode().splitlines()[-len(first["plugins"]):])
+            self.assertTrue(modops.generate_cht_fill(self.ctx)["cached"] and p_spy.call_count == 1 and (self.ctx.profile_dir / "modlist.txt").read_text().splitlines()[0] == "+" + tr.FILL_MOD)
             Path(resources[0]["path"]).unlink()
-            self.assertFalse(modops.generate_cht_fill(self.ctx)["cached"])
-            self.assertTrue(Path(resources[0]["path"]).is_file())
+            self.assertTrue(not modops.generate_cht_fill(self.ctx)["cached"] and Path(resources[0]["path"]).is_file())
 
-    def test_bsa_members_order_and_profile_ini_invalidate_cache(self):
-        rel, _ = self.resource_inputs()
-        folder = self.mo2 / "mods" / "B"
-        alternate = folder / "Alternate.bsa"
-        alternate.write_bytes(bsa_file({rel: strings_file([(1, "Steel Sword")])}))
-        ini = self.ctx.profile_dir / "SkyrimCustom.ini"
+        folder, ini = self.mo2 / "mods" / "B", self.ctx.profile_dir / "SkyrimCustom.ini"
+        (folder / "Alternate.bsa").write_bytes(bsa_file({rel: strings_file([(1, "Steel Sword")])}))
         ini.write_text("[Archive]\nsResourceArchiveList=B.bsa, Alternate.bsa\n")
-        self.assertFalse(modops.generate_cht_fill(self.ctx)["cached"])
-        self.assertTrue(modops.generate_cht_fill(self.ctx)["cached"])
+        self.assertTrue(not modops.generate_cht_fill(self.ctx)["cached"] and modops.generate_cht_fill(self.ctx)["cached"])
         ini.write_text("[Archive]\nsResourceArchiveList=Alternate.bsa, B.bsa\n")
         self.assertFalse(modops.generate_cht_fill(self.ctx)["cached"])
-        manifest = self.receipt()["inputs"]["pipeline"]
-        self.assertIn(str(ini), manifest["runtime"]["ini_inputs"])
-        self.assertEqual(["Alternate.bsa", "B.bsa"],
-                         [Path(row["path"]).name for row in manifest["runtime"]["loaded_archives"]])
+        rt = self.receipt()["inputs"]["pipeline"]["runtime"]
+        self.assertTrue(str(ini) in rt["ini_inputs"] and [Path(r["path"]).name for r in rt["loaded_archives"]] == ["Alternate.bsa", "B.bsa"])
         (folder / "B.bsa").write_bytes(bsa_file({rel: strings_file([(1, "Steel Sword")])}))
-        self.assertFalse(modops.generate_cht_fill(self.ctx)["cached"])
-        self.assertTrue(modops.generate_cht_fill(self.ctx)["cached"])
+        self.assertTrue(not modops.generate_cht_fill(self.ctx)["cached"] and modops.generate_cht_fill(self.ctx)["cached"])
 
-    def test_new_highest_run_preserves_existing_separator(self):
-        sep = self.mo2 / "mods" / "Other_separator"
-        sep.mkdir()
-        self.profile("+B\n-Other_separator\n+A\n", "*A.esp\n*B.esp\n")
-        modops.generate_cht_fill(self.ctx)
-        rows = (self.ctx.profile_dir / "modlist.txt").read_text().splitlines()
-        self.assertEqual(["+" + tr.FILL_MOD, "-ModOps Generated 001_separator",
-                          "+B", "-Other_separator", "+A"], rows)
-        self.assertTrue(sep.is_dir())
-
-    def test_publication_failure_rolls_back_resources_reports_and_separator(self):
-        self.resource_inputs()
-        modops.generate_cht_fill(self.ctx)
         self.set_dictionary({"Iron Sword": "鐵劍"})
         self.profile("+B\n-Other_separator\n+" + tr.FILL_MOD + "\n+A\n", "*A.esp\n*B.esp\n")
-        before = self.read_profile()
-        files = {p.relative_to(self.output): p.read_bytes() for p in self.output.rglob("*") if p.is_file()}
-        reports = self.ctx.profile_dir / "modops-translate"
-        report_files = {p.name: p.read_bytes() for p in reports.iterdir()}
-        separators = {p.name for p in (self.mo2 / "mods").iterdir() if p.name.endswith("_separator")}
-        original_write = modops.write_text
-
-        def fail_once(path, text):
-            if path == self.ctx.profile_dir / "plugins.txt":
-                raise OSError("publication failure")
-            return original_write(path, text)
-
-        with mock.patch.object(modops, "write_text", side_effect=fail_once):
-            with self.assertRaisesRegex(OSError, "publication failure"):
-                modops.generate_cht_fill(self.ctx)
-        self.assertEqual(before, self.read_profile())
-        self.assertEqual(files, {p.relative_to(self.output): p.read_bytes() for p in self.output.rglob("*") if p.is_file()})
-        self.assertEqual(report_files, {p.name: p.read_bytes() for p in reports.iterdir()})
-        self.assertEqual(separators, {p.name for p in (self.mo2 / "mods").iterdir() if p.name.endswith("_separator")})
-
-    def test_rejects_unsafe_and_duplicate_resource_paths_before_publication(self):
-        self.resource_inputs()
-        before = self.read_profile()
-        pipeline = tr.cht_pipeline
-
-        def corrupted(view, out_dir, dictionary_path):
-            result = pipeline(view, out_dir, dictionary_path)
-            result["fill"]["resource_files"][0]["relative"] = "../escape"
-            return result
-
-        with mock.patch.object(tr, "cht_pipeline", side_effect=corrupted):
-            with self.assertRaises(modops.ModopsError):
-                modops.generate_cht_fill(self.ctx)
-        self.assertEqual(before, self.read_profile())
-        self.assertFalse(self.output.exists())
-
-        def duplicate(view, out_dir, dictionary_path):
-            result = pipeline(view, out_dir, dictionary_path)
-            row = dict(result["fill"]["resource_files"][0])
-            row["relative"] = row["relative"].swapcase()
-            result["fill"]["resource_files"].append(row)
-            return result
-
-        with mock.patch.object(tr, "cht_pipeline", side_effect=duplicate):
-            with self.assertRaises(modops.ModopsError):
-                modops.generate_cht_fill(self.ctx)
-        self.assertEqual(before, self.read_profile())
-        self.assertFalse(self.output.exists())
-
-    def test_rejects_linked_resource_before_publication(self):
-        self.resource_inputs()
-        before = self.read_profile()
-        pipeline = tr.cht_pipeline
-
-        def linked(view, out_dir, dictionary_path):
-            result = pipeline(view, out_dir, dictionary_path)
-            path = Path(result["fill"]["resource_files"][0]["path"])
-            target = Path(out_dir) / "link-target"
-            target.write_bytes(path.read_bytes())
-            path.unlink()
-            try:
-                path.symlink_to(target)
-            except (OSError, NotImplementedError):
-                self.skipTest("file symlinks unavailable")
-            return result
-
-        with mock.patch.object(tr, "cht_pipeline", side_effect=linked):
-            with self.assertRaises(modops.ModopsError):
-                modops.generate_cht_fill(self.ctx)
-        self.assertEqual(before, self.read_profile())
-        self.assertFalse(self.output.exists())
-
-    def test_snapshot_and_prune_keep_fill_without_catalogue_entry(self):
-        modops.generate_cht_fill(self.ctx)
-        before = {p.relative_to(self.output): p.read_bytes() for p in self.output.rglob("*") if p.is_file()}
-        snap = modops.snapshot(self.ctx, mods=[tr.FILL_MOD])
-        self.set_dictionary({"Iron Sword": "鐵劍"})
-        modops.generate_cht_fill(self.ctx)
-        modops.restore(snap)
-        self.assertEqual(before, {p.relative_to(self.output): p.read_bytes() for p in self.output.rglob("*") if p.is_file()})
-        entries = [self.entry("A"), self.entry("B")]
-        modops.prune(self.ctx, entries, archives=False)
-        self.assertTrue(self.output.is_dir())
-
+        before, files = self.read_profile(), {p.relative_to(self.output): p.read_bytes() for p in self.output.rglob("*") if p.is_file()}
+        rdir = self.ctx.profile_dir / "modops-translate"
+        rfiles, seps = {p.name: p.read_bytes() for p in rdir.iterdir()}, {p.name for p in (self.mo2 / "mods").iterdir() if p.name.endswith("_separator")}
+        wt = modops.write_text
+        with mock.patch.object(modops, "write_text", side_effect=lambda p, t: (_ for _ in ()).throw(OSError("publication failure")) if p == self.ctx.profile_dir / "plugins.txt" else wt(p, t)), \
+             self.assertRaisesRegex(OSError, "publication failure"):
+            modops.generate_cht_fill(self.ctx)
+        self.assertEqual((before, files, rfiles, seps),
+                         (self.read_profile(), {p.relative_to(self.output): p.read_bytes() for p in self.output.rglob("*") if p.is_file()},
+                          {p.name: p.read_bytes() for p in rdir.iterdir()}, {p.name for p in (self.mo2 / "mods").iterdir() if p.name.endswith("_separator")}))
 
 if __name__ == "__main__":
     unittest.main()

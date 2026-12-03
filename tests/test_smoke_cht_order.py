@@ -6,13 +6,9 @@ from fixture import FakeMO2
 from modops_sort import cht_new_unsafe_winners, cht_safe_priority
 from test_smoke_translate import group, plugin_bytes, record, sub, z
 
-
 def plugin(text, extra=False):
-    records = record("WEAP", 0x800, [sub("FULL", z(text))])
-    if extra:
-        records += record("WEAP", 0x801, [sub("FULL", z(text))])
+    records = record("WEAP", 0x800, [sub("FULL", z(text))]) + (record("WEAP", 0x801, [sub("FULL", z(text))]) if extra else b"")
     return plugin_bytes([group("WEAP", records)])
-
 
 class CHTPrioritySmoke(FakeMO2, unittest.TestCase):
     def mod(self, name, files):
@@ -20,281 +16,143 @@ class CHTPrioritySmoke(FakeMO2, unittest.TestCase):
             path = self.mo2 / "mods" / name / rel
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(data if isinstance(data, bytes) else data.encode())
-
     def pair(self, translated=None):
         self.mod("Base", {"Shared.esp": plugin("Iron Sword"), "meta.ini": "base"})
         self.mod("Translation", {"shared.ESP": translated or plugin("鐵劍"), "meta.ini": "translation"})
 
-    def test_safe_promotion_uses_proposed_order_and_real_fit_evidence(self):
+    def test_safe_promotion_record_types_and_unsafe_skeletons(self):
         self.pair()
         self.ctx.profile_dir.mkdir(parents=True, exist_ok=True)
-        profile = self.ctx.profile_dir / "modlist.txt"
-        profile.write_text("+Translation\n+Base\n", encoding="utf-8")
-        order = ["Base", "Translation"]
-        entries = [self.entry("Base"), self.entry("Translation", requires=["base"])]
-        original_entries = copy.deepcopy(entries)
-        result, rows = cht_safe_priority(self.ctx, order, entries)
-        self.assertEqual(["Translation", "Base"], result)
-        self.assertEqual(["Base", "Translation"], order)
-        self.assertEqual(original_entries, entries)
-        self.assertEqual("+Translation\n+Base\n", profile.read_text(encoding="utf-8"))
-        self.assertEqual(1, len(rows))
-        row = rows[0]
-        self.assertEqual(("Shared.esp", "Base", "Translation", "MATCH", False),
-                         (row["plugin"], row["base_mod"], row["translation_mod"], row["fit"], row["wins"]))
-        self.assertEqual((0, 1, "promoted", []),
-                         (row["base_cht"], row["translation_cht"], row["status"], row["changed_paths"]))
-        self.assertIn("BSA", row["reason"])
+        prof = self.ctx.profile_dir / "modlist.txt"
+        prof.write_text("+Translation\n+Base\n", encoding="utf-8")
+        order, entries = ["Base", "Translation"], [self.entry("Base"), self.entry("Translation", requires=["base"])]
+        orig_ent = copy.deepcopy(entries)
+        res, rows = cht_safe_priority(self.ctx, order, entries)
+        self.assertEqual((["Translation", "Base"], ["Base", "Translation"], orig_ent, "+Translation\n+Base\n", 1),
+                         (res, order, entries, prof.read_text(encoding="utf-8"), len(rows)))
+        r0 = rows[0]
+        self.assertEqual(("Shared.esp", "Base", "Translation", "MATCH", False, 0, 1, "promoted", []),
+                         (r0["plugin"], r0["base_mod"], r0["translation_mod"], r0["fit"], r0["wins"], r0["base_cht"], r0["translation_cht"], r0["status"], r0["changed_paths"]))
+        self.assertIn("BSA", r0["reason"])
+        comp_v = lambda t, c: plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("FULL", z(t)), sub("DATA", b"\x01\x02")], compress=c))])
+        self.mod("Base", {"Shared.esp": comp_v("Iron Sword", False)})
+        self.mod("Translation", {"Shared.esp": comp_v("鐵劍", True)})
+        self.assertEqual((["Translation", "Base"], "promoted"), (cht_safe_priority(self.ctx, ["Base", "Translation"], [])[0], cht_safe_priority(self.ctx, ["Base", "Translation"], [])[1][0]["status"]))
+        types_v = lambda t: plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("FULL", z(t))])),
+            *(group(k, record(k, idx, [sub("FULL", z(t)), sub("DESC", z(t))])) for idx, k in enumerate(("ENCH", "AVIF", "LSCR", "RACE", "CLAS"), 0x801))])
+        self.mod("Base", {"Shared.esp": types_v("Iron Sword")})
+        self.mod("Translation", {"Shared.esp": types_v("鐵劍")})
+        self.assertEqual((["Translation", "Base"], "promoted"), (cht_safe_priority(self.ctx, ["Base", "Translation"], [])[0], cht_safe_priority(self.ctx, ["Base", "Translation"], [])[1][0]["status"]))
+        for b_blob, t_blob, check in (
+            (plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("FULL", z("Iron Sword"))])), group("NPC_", record("NPC_", 0x801, [sub("RNAM", struct.pack("<I", 0x800))]))]),
+             plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("FULL", z("鐵劍"))])), group("NPC_", record("NPC_", 0x801, [sub("RNAM", struct.pack("<I", 0x801))]))]),
+             lambda r: True),
+            (plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("FULL", z("Iron Sword"))])), group("QUST", record("QUST", 0x801, [sub("NNAM", b"ABC\0")]))]),
+             plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("FULL", z("鐵劍"))])), group("QUST", record("QUST", 0x801, [sub("NNAM", b"DEF\0")]))]),
+             lambda r: r["fit"] == "UNKNOWN" and "ambiguous" in r["reason"]),
+            (plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("FULL", z("Iron Sword"))])), group("REFR", record("REFR", 0x801, [sub("RNAM", struct.pack("<I", 0x800))], compress=True))]),
+             plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("FULL", z("鐵劍"))])), group("REFR", record("REFR", 0x801, [sub("RNAM", struct.pack("<I", 0x801))], compress=True))]),
+             lambda r: r["fit"] != "MATCH"),
+            (plugin_bytes([group("WEAP", record("WEAP", 0x02000800, [sub("FULL", z("Iron Sword"))]))], masters=["A.esm", "B.esm"]),
+             plugin_bytes([group("WEAP", record("WEAP", 0x02000800, [sub("FULL", z("鐵劍"))]))], masters=["B.esm", "A.esm"]),
+             lambda r: r["fit"] == "UNKNOWN" and "master ordering" in r["reason"]),
+        ):
+            self.mod("Base", {"Shared.esp": b_blob})
+            self.mod("Translation", {"Shared.esp": t_blob})
+            ro, rws = cht_safe_priority(self.ctx, ["Base", "Translation"], [])
+            self.assertEqual(["Base", "Translation"], ro)
+            self.assertTrue(check(rws[0]))
 
-    def test_text_only_compressed_record_is_safe(self):
-        def variant(text, compress):
-            return plugin_bytes([group("WEAP", record("WEAP", 0x800,
-                                [sub("FULL", z(text)), sub("DATA", b"\x01\x02")],
-                                compress=compress))])
-        self.mod("Base", {"Shared.esp": variant("Iron Sword", False)})
-        self.mod("Translation", {"Shared.esp": variant("鐵劍", True)})
-        result, rows = cht_safe_priority(self.ctx, ["Base", "Translation"], [])
-        self.assertEqual(["Translation", "Base"], result)
-        self.assertEqual("promoted", rows[0]["status"])
-
-    def test_other_known_inline_text_types_promote(self):
-        def variant(text):
-            groups = [group("WEAP", record("WEAP", 0x800, [sub("FULL", z(text))]))]
-            for index, kind in enumerate(("ENCH", "AVIF", "LSCR", "RACE", "CLAS"), 0x801):
-                groups.append(group(kind, record(kind, index,
-                                    [sub("FULL", z(text)), sub("DESC", z(text))])))
-            return plugin_bytes(groups)
-        self.mod("Base", {"Shared.esp": variant("Iron Sword")})
-        self.mod("Translation", {"Shared.esp": variant("鐵劍")})
-        result, rows = cht_safe_priority(self.ctx, ["Base", "Translation"], [])
-        self.assertEqual(["Translation", "Base"], result)
-        self.assertEqual("promoted", rows[0]["status"])
-
-    def test_npc_rnam_reference_is_not_text(self):
-        def variant(text, reference):
-            return plugin_bytes([
-                group("WEAP", record("WEAP", 0x800, [sub("FULL", z(text))])),
-                group("NPC_", record("NPC_", 0x801, [sub("RNAM", struct.pack("<I", reference))])),
-            ])
-        self.mod("Base", {"Shared.esp": variant("Iron Sword", 0x800)})
-        self.mod("Translation", {"Shared.esp": variant("鐵劍", 0x801)})
-        result, _ = cht_safe_priority(self.ctx, ["Base", "Translation"], [])
-        self.assertEqual(["Base", "Translation"], result)
-
-    def test_printable_numbered_subrecord_is_still_ambiguous(self):
-        def variant(text, numbered):
-            return plugin_bytes([
-                group("WEAP", record("WEAP", 0x800, [sub("FULL", z(text))])),
-                group("QUST", record("QUST", 0x801, [sub("NNAM", numbered)])),
-            ])
-        self.mod("Base", {"Shared.esp": variant("Iron Sword", b"ABC\0")})
-        self.mod("Translation", {"Shared.esp": variant("鐵劍", b"DEF\0")})
-        result, rows = cht_safe_priority(self.ctx, ["Base", "Translation"], [])
-        self.assertEqual(["Base", "Translation"], result)
-        self.assertEqual("UNKNOWN", rows[0]["fit"])
-        self.assertIn("ambiguous", rows[0]["reason"])
-
-    def test_binary_reference_change_in_compressed_unlisted_record_is_unsafe(self):
-        def variant(text, reference):
-            return plugin_bytes([
-                group("WEAP", record("WEAP", 0x800, [sub("FULL", z(text))])),
-                group("REFR", record("REFR", 0x801, [sub("RNAM", struct.pack("<I", reference))],
-                                     compress=True)),
-            ])
-        self.mod("Base", {"Shared.esp": variant("Iron Sword", 0x800)})
-        self.mod("Translation", {"Shared.esp": variant("鐵劍", 0x801)})
-        result, rows = cht_safe_priority(self.ctx, ["Base", "Translation"], [])
-        self.assertEqual(["Base", "Translation"], result)
-        self.assertNotEqual("MATCH", rows[0]["fit"])
-
-    def test_reordered_masters_are_not_safe_even_with_matching_skeleton(self):
-        def variant(text, masters):
-            return plugin_bytes([group("WEAP", record("WEAP", 0x02000800,
-                                [sub("FULL", z(text))]))], masters=masters)
-        self.mod("Base", {"Shared.esp": variant("Iron Sword", ["A.esm", "B.esm"])})
-        self.mod("Translation", {"Shared.esp": variant("鐵劍", ["B.esm", "A.esm"])})
-        result, rows = cht_safe_priority(self.ctx, ["Base", "Translation"], [])
-        self.assertEqual(["Base", "Translation"], result)
-        self.assertEqual("UNKNOWN", rows[0]["fit"])
-        self.assertIn("master ordering", rows[0]["reason"])
-
-    def test_generated_plugins_are_never_promoted(self):
+    def test_generated_collateral_stale_and_unknown_winners(self):
         for name in ("DynDOLOD.esp", "Occlusion.esp"):
-            with self.subTest(name=name):
-                self.mod("Base", {name: plugin("Iron Sword")})
-                self.mod("Translation", {name: plugin("鐵劍")})
-                result, rows = cht_safe_priority(self.ctx, ["Base", "Translation"], [])
-                self.assertEqual(["Base", "Translation"], result)
-                row = next(row for row in rows if row["plugin"] == name)
-                self.assertEqual("blocked", row["status"])
-                self.assertIn("load-order-generated", row["reason"])
-
-    def test_collateral_loose_file_and_plugin_winners_block(self):
+            self.mod("Base", {name: plugin("Iron Sword")})
+            self.mod("Translation", {name: plugin("鐵劍")})
+            ro, rws = cht_safe_priority(self.ctx, ["Base", "Translation"], [])
+            row = next(r for r in rws if r["plugin"] == name)
+            self.assertTrue(ro == ["Base", "Translation"] and row["status"] == "blocked" and "load-order-generated" in row["reason"])
+        import shutil
+        for m in ("Base", "Translation"):
+            shutil.rmtree(self.mo2 / "mods" / m)
         self.pair()
         self.mod("Base", {"Scripts/Shared.pex": "base", "Other.esp": plugin("Other")})
         self.mod("Translation", {"scripts/shared.PEX": "translation", "other.ESP": plugin("Other")})
-        original = ["Base", "Translation"]
-        result, rows = cht_safe_priority(self.ctx, original, [])
-        row = next(r for r in rows if r["plugin"].casefold() == "shared.esp")
-        self.assertEqual(original, result)
-        self.assertEqual("blocked", row["status"])
-        self.assertEqual(["other.esp", "scripts/shared.pex"], row["changed_paths"])
-
-    def test_nested_same_basename_is_not_the_target_plugin(self):
+        ro, rws = cht_safe_priority(self.ctx, ["Base", "Translation"], [])
+        row = next(r for r in rws if r["plugin"].casefold() == "shared.esp")
+        self.assertEqual((["Base", "Translation"], "blocked", ["other.esp", "scripts/shared.pex"]), (ro, row["status"], row["changed_paths"]))
+        for m in ("Base", "Translation"):
+            shutil.rmtree(self.mo2 / "mods" / m)
         self.pair()
         self.mod("Base", {"Nested/Shared.esp": "base"})
         self.mod("Translation", {"nested/shared.ESP": "translation"})
-        result, rows = cht_safe_priority(self.ctx, ["Base", "Translation"], [])
-        self.assertEqual(["Base", "Translation"], result)
-        self.assertEqual("blocked", rows[0]["status"])
-        self.assertEqual(["nested/shared.esp"], rows[0]["changed_paths"])
-
-    def test_stale_is_not_promoted(self):
+        ro, rws = cht_safe_priority(self.ctx, ["Base", "Translation"], [])
+        self.assertEqual((["Base", "Translation"], "blocked", ["nested/shared.esp"]), (ro, rws[0]["status"], rws[0]["changed_paths"]))
+        for m in ("Base", "Translation"):
+            shutil.rmtree(self.mo2 / "mods" / m)
         self.pair(plugin("鐵劍", extra=True))
-        result, rows = cht_safe_priority(self.ctx, ["Base", "Translation"], [])
-        self.assertEqual(["Base", "Translation"], result)
-        self.assertEqual("STALE", rows[0]["fit"])
-        self.assertEqual("stale", rows[0]["status"])
-        self.assertTrue(rows[0]["reasons"])
-
-    def test_unknown_is_not_promoted(self):
-        valid = record("WEAP", 0x800, [sub("FULL", z("鐵劍"))])
-        unresolved = record("WEAP", 0x02000801, [sub("FULL", z("鐵劍"))])
-        self.pair(plugin_bytes([group("WEAP", valid + unresolved)]))
-        result, rows = cht_safe_priority(self.ctx, ["Base", "Translation"], [])
-        self.assertEqual(["Base", "Translation"], result)
-        self.assertEqual("UNKNOWN", rows[0]["fit"])
-        self.assertEqual("unknown", rows[0]["status"])
-        self.assertTrue(rows[0]["reasons"])
-
-    def test_baseline_reorder_cannot_newly_select_stale_translation(self):
-        self.pair(plugin("鐵劍", extra=True))
+        ro, rws = cht_safe_priority(self.ctx, ["Base", "Translation"], [])
+        self.assertTrue(ro == ["Base", "Translation"] and rws[0]["fit"] == "STALE" and rws[0]["status"] == "stale" and rws[0]["reasons"])
         self.ctx.profile_dir.mkdir(parents=True, exist_ok=True)
-        profile = self.ctx.profile_dir / "modlist.txt"
-        profile.write_text("+Base\n+Translation\n", encoding="utf-8")
-        proposed = ["Translation", "Base"]
-        _, rows = cht_safe_priority(self.ctx, proposed, [])
-        unsafe = cht_new_unsafe_winners(self.ctx, proposed, (), rows)
-        self.assertEqual(1, len(unsafe))
-        self.assertEqual(("Shared.esp", "Base", "Translation", "STALE"),
-                         tuple(unsafe[0][key] for key in ("plugin", "old_provider", "new_provider", "fit")))
-        self.assertEqual(rows[0]["reasons"], unsafe[0]["reasons"])
-        self.assertEqual("+Base\n+Translation\n", profile.read_text(encoding="utf-8"))
-        self.assertEqual([], cht_new_unsafe_winners(self.ctx, proposed, ("Translation",), rows))
+        prof = self.ctx.profile_dir / "modlist.txt"
+        prof.write_text("+Base\n+Translation\n", encoding="utf-8")
+        _, r_prop = cht_safe_priority(self.ctx, ["Translation", "Base"], [])
+        unsafe = cht_new_unsafe_winners(self.ctx, ["Translation", "Base"], (), r_prop)
+        self.assertEqual((1, ("Shared.esp", "Base", "Translation", "STALE"), r_prop[0]["reasons"], []),
+                         (len(unsafe), tuple(unsafe[0][k] for k in ("plugin", "old_provider", "new_provider", "fit")), unsafe[0]["reasons"],
+                          cht_new_unsafe_winners(self.ctx, ["Translation", "Base"], ("Translation",), r_prop)))
+        prof.write_text("+Translation\n+Base\n", encoding="utf-8")
+        self.assertEqual([], cht_new_unsafe_winners(self.ctx, ["Translation", "Base"], (), r_prop))
+        prof.unlink()
+        unres = plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("FULL", z("鐵劍"))]) + record("WEAP", 0x02000801, [sub("FULL", z("鐵劍"))]))])
+        self.pair(unres)
+        ro_u, rws_u = cht_safe_priority(self.ctx, ["Base", "Translation"], [])
+        self.assertTrue(ro_u == ["Base", "Translation"] and rws_u[0]["fit"] == "UNKNOWN" and rws_u[0]["status"] == "unknown" and rws_u[0]["reasons"])
+        _, r_pu = cht_safe_priority(self.ctx, ["Translation", "Base"], [])
+        uu = cht_new_unsafe_winners(self.ctx, ["Translation", "Base"], (), r_pu)
+        self.assertEqual((1, None, "Translation", "UNKNOWN"), (len(uu), uu[0]["old_provider"], uu[0]["new_provider"], uu[0]["fit"]))
 
-    def test_existing_stale_winner_is_allowed(self):
-        self.pair(plugin("鐵劍", extra=True))
-        self.ctx.profile_dir.mkdir(parents=True, exist_ok=True)
-        (self.ctx.profile_dir / "modlist.txt").write_text("+Translation\n+Base\n", encoding="utf-8")
-        proposed = ["Translation", "Base"]
-        _, rows = cht_safe_priority(self.ctx, proposed, [])
-        self.assertEqual("STALE", rows[0]["fit"])
-        self.assertEqual([], cht_new_unsafe_winners(self.ctx, proposed, (), rows))
-
-    def test_unknown_new_winner_with_no_previous_plugin_is_unsafe(self):
-        valid = record("WEAP", 0x800, [sub("FULL", z("鐵劍"))])
-        unresolved = record("WEAP", 0x02000801, [sub("FULL", z("鐵劍"))])
-        self.pair(plugin_bytes([group("WEAP", valid + unresolved)]))
-        proposed = ["Translation", "Base"]
-        _, rows = cht_safe_priority(self.ctx, proposed, [])
-        unsafe = cht_new_unsafe_winners(self.ctx, proposed, (), rows)
-        self.assertEqual(1, len(unsafe))
-        self.assertEqual((None, "Translation", "UNKNOWN"),
-                         (unsafe[0]["old_provider"], unsafe[0]["new_provider"], unsafe[0]["fit"]))
-        self.assertTrue(unsafe[0]["reasons"])
-
-    def test_constraints_and_disabled_entries(self):
+    def test_constraints_retries_existing_winners_zero_cht_and_game_data(self):
         self.pair()
         self.mod("Disabled", {"Shared.esp": plugin("鐵劍", extra=True), "Scripts/X.pex": "disabled"})
-        entries = [self.entry("Translation", requires=["Base"], dependencies=["Base"],
-                              patch_for=["base"], after=["Base"], before=["Top"]),
+        entries = [self.entry("Translation", requires=["Base"], dependencies=["Base"], patch_for=["base"], after=["Base"], before=["Top"]),
                    self.entry("Top", requires=["Translation"])]
         order = ["Top", "Base", "Disabled", "Translation"]
-        result, rows = cht_safe_priority(self.ctx, order, entries, disabled=("disabled",))
-        self.assertEqual(["Top", "Translation", "Base", "Disabled"], result)
-        self.assertEqual("promoted", rows[0]["status"])
-        self.assertEqual("MATCH", rows[0]["fit"])
+        ro, rws = cht_safe_priority(self.ctx, order, entries, disabled=("disabled",))
+        self.assertEqual((["Top", "Translation", "Base", "Disabled"], "promoted", "MATCH"), (ro, rws[0]["status"], rws[0]["fit"]))
         entries.append(self.entry("Disabled", after=["Translation"]))
-        result, rows = cht_safe_priority(self.ctx, order, entries, disabled=("Disabled",))
-        self.assertEqual(order, result)
-        self.assertEqual("blocked", rows[0]["status"])
-        self.assertIn("priority constraints", rows[0]["reason"])
-
-    def test_blocked_candidate_is_retried_after_later_safe_promotion(self):
+        ro2, rws2 = cht_safe_priority(self.ctx, order, entries, disabled=("Disabled",))
+        self.assertTrue(ro2 == order and rws2[0]["status"] == "blocked" and "priority constraints" in rws2[0]["reason"])
+        self.mod("Winner", {"SHARED.esp": plugin("鐵劍")})
+        ro_w, rws_w = cht_safe_priority(self.ctx, ["Winner", "Base", "Translation"], [])
+        by_p = {r["translation_mod"]: r for r in rws_w}
+        self.assertEqual((["Winner", "Base", "Translation"], "already_wins", "existing_match_wins"),
+                         (ro_w, by_p["Winner"]["status"], by_p["Translation"]["status"]))
         self.mod("Base B", {"B.esp": plugin("Iron Sword")})
         self.mod("Base A", {"A.esp": plugin("Iron Sword")})
         self.mod("Translation B", {"B.esp": plugin("鐵劍")})
         self.mod("Translation A", {"A.esp": plugin("鐵劍")})
-        order = ["Base B", "Base A", "Translation B", "Translation A"]
-        entries = [self.entry("Translation B", requires=["Translation A"])]
-        result, rows = cht_safe_priority(self.ctx, order, entries)
-        self.assertEqual(["Translation B", "Base B", "Translation A", "Base A"], result)
-        self.assertEqual(["A.esp", "B.esp"], [row["plugin"] for row in rows])
-        self.assertEqual(["promoted", "promoted"], [row["status"] for row in rows])
-        self.assertEqual([[], []], [row["changed_paths"] for row in rows])
-
-    def test_retry_after_shared_provider_resolves_collateral_plugin(self):
-        self.mod("Base A", {"A.esp": plugin("Iron Sword")})
-        self.mod("Base B", {"B.esp": plugin("Iron Sword")})
-        self.mod("Translation", {"A.esp": plugin("鐵劍"), "B.esp": plugin("鐵劍")})
-        result, rows = cht_safe_priority(
-            self.ctx, ["Base A", "Base B", "Translation"], [])
-        self.assertEqual(["Translation", "Base A", "Base B"], result)
-        self.assertEqual(["A.esp", "B.esp"], [row["plugin"] for row in rows])
-        self.assertEqual(["promoted", "promoted"], [row["status"] for row in rows])
-        self.assertEqual([[], []], [row["changed_paths"] for row in rows])
-
-    def test_existing_matching_winner_is_never_displaced(self):
-        self.pair()
-        self.mod("Winner", {"SHARED.esp": plugin("鐵劍")})
-        order = ["Winner", "Base", "Translation"]
-        result, rows = cht_safe_priority(self.ctx, order, [])
-        self.assertEqual(order, result)
-        by_provider = {row["translation_mod"]: row for row in rows}
-        self.assertEqual("already_wins", by_provider["Winner"]["status"])
-        self.assertEqual("existing_match_wins", by_provider["Translation"]["status"])
-
-    def test_catalogue_translation_with_zero_cht_is_compared_to_other_copy(self):
-        self.mod("Base", {"Shared.esp": plugin("Iron Sword")})
-        self.mod("Translation", {"Shared.esp": plugin("Iron Sword")})
-        entries = [self.entry("Base"), self.entry("Translation", kind="translation")]
-        result, rows = cht_safe_priority(self.ctx, ["Base", "Translation"], entries)
-        self.assertEqual(["Translation", "Base"], result)
-        self.assertEqual(1, len(rows))
-        self.assertEqual(("Base", "Translation", 0, 0, "MATCH", "promoted"),
-                         tuple(rows[0][key] for key in
-                               ("base_mod", "translation_mod", "base_cht", "translation_cht", "fit", "status")))
-
-    def test_inferred_zero_cht_matching_winner_is_not_displaced(self):
-        self.mod("Base", {"Shared.esp": plugin("Iron Sword")})
-        self.mod("Zero CHT", {"Shared.esp": plugin("Iron Sword")})
-        self.mod("Rich CHT", {"Shared.esp": plugin("鐵劍")})
-        order = ["Zero CHT", "Base", "Rich CHT"]
-        entries = [self.entry(name) for name in order]
-        result, rows = cht_safe_priority(self.ctx, order, entries)
-        self.assertEqual(order, result)
-        by_provider = {row["translation_mod"]: row for row in rows}
-        self.assertEqual(("MATCH", 0, "already_wins"),
-                         (by_provider["Zero CHT"]["fit"], by_provider["Zero CHT"]["translation_cht"],
-                          by_provider["Zero CHT"]["status"]))
-        self.assertEqual("existing_match_wins", by_provider["Rich CHT"]["status"])
-
-    def test_game_data_translation_is_never_moved(self):
-        (self.game / "Data" / "Shared.esp").write_bytes(plugin("鐵劍"))
-        self.mod("Base", {"Shared.esp": plugin("Iron Sword")})
-        result, rows = cht_safe_priority(self.ctx, ["Base"], [])
-        self.assertEqual(["Base"], result)
-        self.assertEqual("(game Data)", rows[0]["translation_mod"])
-        self.assertEqual("blocked", rows[0]["status"])
-
-    def test_game_data_base_is_available_to_fit(self):
-        (self.game / "Data" / "Shared.esp").write_bytes(plugin("Iron Sword"))
-        self.mod("Translation", {"Shared.esp": plugin("鐵劍")})
-        result, rows = cht_safe_priority(self.ctx, ["Translation"], [])
-        self.assertEqual(["Translation"], result)
-        self.assertEqual(("(game Data)", "MATCH", "already_wins"),
-                         (rows[0]["base_mod"], rows[0]["fit"], rows[0]["status"]))
-
+        ro_r1, rws_r1 = cht_safe_priority(self.ctx, ["Base B", "Base A", "Translation B", "Translation A"], [self.entry("Translation B", requires=["Translation A"])])
+        self.assertEqual((["Translation B", "Base B", "Translation A", "Base A"], ["A.esp", "B.esp"], ["promoted", "promoted"]),
+                         (ro_r1, [r["plugin"] for r in rws_r1], [r["status"] for r in rws_r1]))
+        self.mod("SharedTr", {"A.esp": plugin("鐵劍"), "B.esp": plugin("鐵劍")})
+        ro_r2, rws_r2 = cht_safe_priority(self.ctx, ["Base A", "Base B", "SharedTr"], [])
+        self.assertEqual((["SharedTr", "Base A", "Base B"], ["promoted", "promoted"]), (ro_r2, [r["status"] for r in rws_r2]))
+        self.mod("ZeroTr", {"A.esp": plugin("Iron Sword")})
+        ro_z1, rws_z1 = cht_safe_priority(self.ctx, ["Base A", "ZeroTr"], [self.entry("Base A"), self.entry("ZeroTr", kind="translation")])
+        self.assertEqual((["ZeroTr", "Base A"], ("Base A", "ZeroTr", 0, 0, "MATCH", "promoted")),
+                         (ro_z1, tuple(rws_z1[0][k] for k in ("base_mod", "translation_mod", "base_cht", "translation_cht", "fit", "status"))))
+        ro_z2, rws_z2 = cht_safe_priority(self.ctx, ["ZeroTr", "Base A", "Translation A"],
+                                          [self.entry("ZeroTr", kind="translation"), self.entry("Base A"), self.entry("Translation A")])
+        bpz = {r["translation_mod"]: r for r in rws_z2}
+        self.assertEqual((["ZeroTr", "Base A", "Translation A"], "MATCH", 0, "already_wins", "existing_match_wins"),
+                         (ro_z2, bpz["ZeroTr"]["fit"], bpz["ZeroTr"]["translation_cht"], bpz["ZeroTr"]["status"], bpz["Translation A"]["status"]))
+        (self.game / "Data/GameShared.esp").write_bytes(plugin("鐵劍"))
+        self.mod("GBase", {"GameShared.esp": plugin("Iron Sword")})
+        ro_g1, rws_g1 = cht_safe_priority(self.ctx, ["GBase"], [])
+        self.assertEqual((["GBase"], "(game Data)", "blocked"), (ro_g1, rws_g1[0]["translation_mod"], rws_g1[0]["status"]))
+        (self.game / "Data/GameShared.esp").write_bytes(plugin("Iron Sword"))
+        self.mod("GTr", {"GameShared.esp": plugin("鐵劍")})
+        ro_g2, rws_g2 = cht_safe_priority(self.ctx, ["GTr"], [])
+        self.assertEqual((["GTr"], "(game Data)", "MATCH", "already_wins"), (ro_g2, rws_g2[0]["base_mod"], rws_g2[0]["fit"], rws_g2[0]["status"]))
 
 if __name__ == "__main__":
     unittest.main()

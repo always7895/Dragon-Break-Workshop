@@ -1,302 +1,121 @@
 """LOOT runs once on a plugin-only hardlinked view outside MO2/USVFS (P3 D1)."""
-import os
-import subprocess
-import unittest
+import os, subprocess, tomllib, unittest
 from types import SimpleNamespace
 from unittest import mock
-
 from fixture import FakeMO2, modops
 import modops_stability as stability
 
-
 class LootViewTests(FakeMO2, unittest.TestCase):
-
     def setUp(self):
         super().setUp()
         self.profile = self.ctx.profile_dir
         self.profile.mkdir(parents=True)
         for name in ("Skyrim.esm", "Update.esm"):
             (self.game / "Data" / name).write_bytes(b"TES4" + name.encode())
-        (self.game / "Data" / "Skyrim - Textures.bsa").write_bytes(b"BSA")
-        for mod, files in {"Low": {"A.esp": b"low-A", "B.esp": b"B"},
-                           "High": {"A.esp": b"high-A", "C.esl": b"C", "x.bsa": b"BSA"}}.items():
+        (self.game / "Data/Skyrim - Textures.bsa").write_bytes(b"BSA")
+        for mod, files in {"Low": {"A.esp": b"low-A", "B.esp": b"B"}, "High": {"A.esp": b"high-A", "C.esl": b"C", "x.bsa": b"BSA"}}.items():
             (self.mo2 / "mods" / mod).mkdir()
-            for name, data in files.items():
-                (self.mo2 / "mods" / mod / name).write_bytes(data)
+            for n, d in files.items():
+                (self.mo2 / "mods" / mod / n).write_bytes(d)
         (self.profile / "modlist.txt").write_text("+High\n+Low\n", encoding="utf-8")
-        (self.profile / "plugins.txt").write_text(
-            "# comment\n*Skyrim.esm\n*Update.esm\n*A.esp\nB.esp\n*C.esl\n*Gone.esp\n",
-            encoding="utf-8")
+        self._reset_plugins()
         (self.game / "Skyrim.ccc").write_text("Fish.esm\n", encoding="utf-8")
-        (self.profile / "loadorder.txt").write_text(
-            "Skyrim.esm\nUpdate.esm\nA.esp\nB.esp\nC.esl\nGone.esp\n", encoding="utf-8")
-        self.root = stability._loot_view_root(self.ctx)
-        self.data = self.base / "loot-data"
+        self.root, self.data = stability._loot_view_root(self.ctx), self.base / "loot-data"
         self.data.mkdir()
 
+    def _reset_plugins(self):
+        (self.profile / "plugins.txt").write_text("# comment\n*Skyrim.esm\n*Update.esm\n*A.esp\nB.esp\n*C.esl\n*Gone.esp\n", encoding="utf-8")
+        (self.profile / "loadorder.txt").write_text("Skyrim.esm\nUpdate.esm\nA.esp\nB.esp\nC.esl\nGone.esp\n", encoding="utf-8")
+
     def sort_with(self, writer, **kw):
-        """Run loot_sort with a fake process whose side effect is writer(view_appdata)."""
-        commands = []
-        appdata = self.root / "appdata" / "plugins.txt"
-
-        def runner(command, **kwargs):
-            commands.append((command, kwargs))
-            def communicate(timeout):
-                writer(appdata)
-                return "", ""
-            return SimpleNamespace(pid=77, returncode=0, communicate=communicate)
+        commands, appdata = [], self.root / "appdata/plugins.txt"
+        runner = lambda cmd, **kwargs: (commands.append((cmd, kwargs)), SimpleNamespace(pid=77, returncode=0, communicate=lambda timeout: (writer(appdata), ("", ""))[1]))[1]
         with mock.patch.object(stability, "ensure_loot_data", return_value=self.data) as ensure:
-            result = stability.loot_sort(self.ctx, exe=self.base / "LOOT.exe",
-                                         runner=runner, **kw)
-        return result, commands, ensure
+            return stability.loot_sort(self.ctx, exe=self.base / "LOOT.exe", runner=runner, **kw), commands, ensure
 
-    def test_view_holds_only_winning_plugins_as_hardlinks(self):
-        view = stability._loot_build_view(self.ctx, self.root)
-        data = self.root / "game" / "Data"
-        self.assertEqual(["A.esp", "B.esp", "C.esl", "Skyrim.esm", "Update.esm"],
-                         sorted(p.name for p in data.iterdir()))
-        self.assertEqual(b"high-A", (data / "A.esp").read_bytes())
-        self.assertTrue(os.path.samefile(data / "A.esp", self.mo2 / "mods" / "High" / "A.esp"))
-        self.assertTrue(os.path.samefile(data / "Skyrim.esm", self.game / "Data" / "Skyrim.esm"))
-        self.assertTrue((self.root / "game" / "SkyrimSE.exe").is_file())
-        self.assertEqual(["A.esp", "B.esp", "C.esl"], view["names"])
-        self.assertEqual(0, view["copied_instead_of_linked"])
-        lines = (self.root / "appdata" / "plugins.txt").read_text().splitlines()
-        self.assertEqual(["*A.esp", "B.esp", "*C.esl"], lines)
-
-    def test_pass_applies_loot_order_without_mo2_and_removes_view(self):
-        def write(path):
-            path.write_text("*C.esl\nB.esp\n*A.esp\n", encoding="utf-8")
-        result, commands, ensure = self.sort_with(write)
-        self.assertEqual("PASS", result["status"])
-        self.assertEqual("loadorder_sha256_changed", result["completion_evidence"])
-        command = commands[0][0]
-        self.assertEqual(str(self.base / "LOOT.exe"), command[0])
-        self.assertNotIn("ModOrganizer.exe", " ".join(command))
-        self.assertIn("--game-path=" + str(self.root / "game"), command)
-        self.assertIn("--auto-sort", command)
-        self.assertEqual(self.root / "game", ensure.call_args.kwargs["game_path"])
-        self.assertEqual(self.root / "appdata", ensure.call_args.kwargs["local_path"])
-        self.assertEqual(1800, result["timeout_seconds"])
-        self.assertEqual(
-            ["# Generated by Dragon Break Workshop", "*Skyrim.esm", "*Update.esm",
-             "*C.esl", "B.esp", "*A.esp", "*Gone.esp"],
-            (self.profile / "plugins.txt").read_text().splitlines())
-        self.assertEqual(
-            ["Skyrim.esm", "Update.esm", "C.esl", "B.esp", "A.esp", "Gone.esp"],
-            (self.profile / "loadorder.txt").read_text().splitlines())
-        self.assertFalse(self.root.exists())
-
-    def test_loot_output_listing_implicit_plugins_still_passes(self):
-        result, _c, _e = self.sort_with(lambda p: p.write_text(
-            "*Skyrim.esm\n*Update.esm\n*C.esl\nB.esp\n*A.esp\n", encoding="utf-8"))
-        self.assertEqual("PASS", result["status"])
-        self.assertEqual(["# Generated by Dragon Break Workshop", "*Skyrim.esm", "*Update.esm"],
-                         (self.profile / "plugins.txt").read_text().splitlines()[:3])
-        self.assertEqual(["Skyrim.esm", "Update.esm", "C.esl"],
-                         (self.profile / "loadorder.txt").read_text().splitlines()[:3])
-
-    def test_skyrim_ccc_is_linked_into_view(self):
-        stability._loot_build_view(self.ctx, self.root)
-        self.assertTrue(os.path.samefile(self.root / "game" / "Skyrim.ccc",
-                                         self.game / "Skyrim.ccc"))
-
-    def test_byte_identical_view_plugins_is_fallback_not_pass(self):
-        result, _c, _e = self.sort_with(lambda p: None)
-        self.assertEqual("FALLBACK", result["status"])
-        self.assertEqual("UNCHANGED_UNVERIFIED", result["reason_code"])
-        text = (self.profile / "plugins.txt").read_text()
-        self.assertIn("*Gone.esp", text)
-        self.assertNotIn("Generated by Dragon Break", text)
-
-    def test_unchanged_order_after_loot_write_leaves_profile_files_untouched(self):
-        # LOOT rewrites the view file (CRLF to LF) but keeps the same order.
-        (self.profile / "plugins.txt").write_bytes(
-            b"# Generated by Dragon Break Workshop\n*Skyrim.esm\n*Update.esm\n*A.esp\nB.esp\n*C.esl\n")
-        (self.profile / "loadorder.txt").write_bytes(
-            b"Skyrim.esm\nUpdate.esm\nA.esp\nB.esp\nC.esl\n")
-        before = [(self.profile / n).read_bytes() for n in ("plugins.txt", "loadorder.txt")]
-        result, _c, _e = self.sort_with(lambda p: p.write_text(
-            "*A.esp\nB.esp\n*C.esl\n", encoding="utf-8"))
-        self.assertEqual("FALLBACK", result["status"])
-        self.assertEqual("UNCHANGED_UNVERIFIED", result["reason_code"])
-        self.assertEqual(before, [(self.profile / n).read_bytes()
-                                  for n in ("plugins.txt", "loadorder.txt")])
-
-    def test_second_profile_write_failure_restores_first_file(self):
-        before = (self.profile / "plugins.txt").read_bytes()
-        real_write = modops.write_text
-
-        def flaky(path, text):
-            if path.name == "loadorder.txt":
-                raise OSError("disk full")
-            return real_write(path, text)
-        with mock.patch.object(modops, "write_text", side_effect=flaky):
-            result, _c, _e = self.sort_with(lambda p: p.write_text(
-                "*C.esl\nB.esp\n*A.esp\n", encoding="utf-8"))
-        self.assertEqual("FALLBACK", result["status"])
-        self.assertEqual(before, (self.profile / "plugins.txt").read_bytes())
-
-    def test_real_appdata_file_created_by_loot_is_deleted(self):
-        real = self.base / "Local" / "Skyrim Special Edition" / "plugins.txt"
-
-        def write(path):
-            real.parent.mkdir(parents=True)
-            real.write_bytes(b"*New.esp")
-            path.write_text("*C.esl\nB.esp\n*A.esp\n", encoding="utf-8")
-        with mock.patch.dict(os.environ, {"LOCALAPPDATA": str(self.base / "Local")}):
-            result, _c, _e = self.sort_with(write)
-        self.assertEqual("FALLBACK", result["status"])
-        self.assertFalse(real.exists())
-
-    def test_real_appdata_restored_when_cleanup_error_propagates(self):
-        real = self.base / "Local" / "Skyrim Special Edition" / "plugins.txt"
-        real.parent.mkdir(parents=True)
-        real.write_bytes(b"*Owner.esp")
-        proc = mock.Mock(pid=8)
-        proc.poll.return_value = None
-
-        def communicate(timeout):
-            real.write_bytes(b"*Changed.esp")
-            raise subprocess.TimeoutExpired("LOOT", timeout)
-        proc.communicate.side_effect = communicate
-        with mock.patch.dict(os.environ, {"LOCALAPPDATA": str(self.base / "Local")}), \
-             mock.patch.object(stability, "ensure_loot_data", return_value=self.data), \
-             mock.patch.object(stability, "_loot_windows", return_value=[]), \
-             mock.patch.object(stability, "terminate_tree",
-                               return_value=SimpleNamespace(returncode=1)):
-            with self.assertRaises(stability.LootCleanupError):
-                stability.loot_sort(self.ctx, exe=self.base / "LOOT.exe",
-                                    runner=lambda *a, **k: proc,
-                                    clock=iter((0, 0, 1801)).__next__)
-        self.assertEqual(b"*Owner.esp", real.read_bytes())
-
-    def test_mismatching_readback_is_fallback_and_profile_untouched(self):
-        before = (self.profile / "plugins.txt").read_bytes()
-        result, _c, _e = self.sort_with(lambda p: p.write_text("*A.esp\n", encoding="utf-8"))
-        self.assertEqual("FALLBACK", result["status"])
-        self.assertIn("readback", result["reason"])
-        self.assertEqual(before, (self.profile / "plugins.txt").read_bytes())
-        self.assertFalse(self.root.exists())
-
-    def test_cap_is_1800_seconds(self):
-        waits = []
-        proc = mock.Mock(pid=5)
-        proc.poll.side_effect = [None, 0]
-        proc.wait.return_value = 0
-
-        def communicate(timeout):
-            waits.append(timeout)
-            raise subprocess.TimeoutExpired("LOOT", timeout)
-        proc.communicate.side_effect = communicate
-        with mock.patch.object(stability, "ensure_loot_data", return_value=self.data), \
-             mock.patch.object(stability, "_loot_windows", return_value=[]), \
-             mock.patch.object(stability, "terminate_tree",
-                               return_value=SimpleNamespace(returncode=0)):
-            outcome = modops.go_loot(self.ctx, lambda ctx: stability.loot_sort(
-                ctx, exe=self.base / "LOOT.exe", runner=lambda *a, **k: proc,
-                clock=iter((0, 0, 1799, 1800)).__next__))
-        self.assertEqual([2, 1], waits)
-        self.assertEqual("FALLBACK", outcome["status"])
-        self.assertIn("TimeoutExpired after 1800s", outcome["reason"])
-        self.assertFalse(self.root.exists())
-
-    def test_view_removed_when_launch_setup_fails(self):
-        with mock.patch.object(stability, "ensure_loot_data",
-                               side_effect=ValueError("SHA256 mismatch")):
-            outcome = modops.go_loot(self.ctx, lambda ctx: stability.loot_sort(
-                ctx, exe=self.base / "LOOT.exe", runner=mock.Mock()))
-        self.assertEqual("FALLBACK", outcome["status"])
-        self.assertFalse(self.root.exists())
-
-    def test_view_removed_when_process_cleanup_aborts(self):
-        proc = mock.Mock(pid=6)
-        proc.poll.return_value = None
-        proc.communicate.side_effect = subprocess.TimeoutExpired("LOOT", 2)
-        with mock.patch.object(stability, "ensure_loot_data", return_value=self.data), \
-             mock.patch.object(stability, "_loot_windows", return_value=[]), \
-             mock.patch.object(stability, "terminate_tree",
-                               return_value=SimpleNamespace(returncode=1)):
-            with self.assertRaises(stability.LootCleanupError):
-                stability.loot_sort(self.ctx, exe=self.base / "LOOT.exe",
-                                    runner=lambda *a, **k: proc,
-                                    clock=iter((0, 0, 1801)).__next__)
-        self.assertFalse(self.root.exists())
-
-    def test_stale_view_is_replaced_not_reused(self):
-        (self.root / "game" / "Data").mkdir(parents=True)
-        (self.root / "game" / "Data" / "Stale.esp").write_bytes(b"x")
-        stability._loot_build_view(self.ctx, self.root)
-        self.assertFalse((self.root / "game" / "Data" / "Stale.esp").exists())
-
-    def test_real_appdata_plugins_restored_if_loot_ignores_local_path(self):
-        real_dir = self.base / "Local" / "Skyrim Special Edition"
-        real_dir.mkdir(parents=True)
-        real = real_dir / "plugins.txt"
-        real.write_bytes(b"*Owner.esp\r\n")
-
-        def write(path):
-            real.write_bytes(b"*Changed.esp\r\n")
-            path.write_text("*A.esp\nB.esp\n*C.esl\n", encoding="utf-8")
-        with mock.patch.dict(os.environ, {"LOCALAPPDATA": str(self.base / "Local")}):
-            result, _c, _e = self.sort_with(write)
-        self.assertEqual("FALLBACK", result["status"])
-        self.assertTrue(result["real_appdata_plugins_restored"])
-        self.assertEqual(b"*Owner.esp\r\n", real.read_bytes())
-
-    def test_settings_toml_points_at_view(self):
+    def test_view_construction_pass_ordering_and_post_loot_tails(self):
+        (self.root / "game/Data").mkdir(parents=True)
+        (self.root / "game/Data/Stale.esp").write_bytes(b"x")
+        view, data = stability._loot_build_view(self.ctx, self.root), self.root / "game/Data"
+        self.assertEqual((False, ["A.esp", "B.esp", "C.esl", "Skyrim.esm", "Update.esm"], b"high-A", ["A.esp", "B.esp", "C.esl"], 0, ["*A.esp", "B.esp", "*C.esl"]),
+                         ((data / "Stale.esp").exists(), sorted(p.name for p in data.iterdir()), (data / "A.esp").read_bytes(), view["names"],
+                          view["copied_instead_of_linked"], (self.root / "appdata/plugins.txt").read_text().splitlines()))
+        self.assertTrue(os.path.samefile(data / "A.esp", self.mo2 / "mods/High/A.esp") and os.path.samefile(data / "Skyrim.esm", self.game / "Data/Skyrim.esm")
+                        and os.path.samefile(self.root / "game/Skyrim.ccc", self.game / "Skyrim.ccc") and (self.root / "game/SkyrimSE.exe").is_file())
+        res, cmds, ensure = self.sort_with(lambda p: p.write_text("*C.esl\nB.esp\n*A.esp\n", encoding="utf-8"))
+        cmd = cmds[0][0]
+        self.assertEqual(("PASS", "loadorder_sha256_changed", str(self.base / "LOOT.exe"), 1800, self.root / "game", self.root / "appdata",
+                          ["# Generated by Dragon Break Workshop", "*Skyrim.esm", "*Update.esm", "*C.esl", "B.esp", "*A.esp", "*Gone.esp"],
+                          ["Skyrim.esm", "Update.esm", "C.esl", "B.esp", "A.esp", "Gone.esp"]),
+                         (res["status"], res["completion_evidence"], cmd[0], res["timeout_seconds"], ensure.call_args.kwargs["game_path"], ensure.call_args.kwargs["local_path"],
+                          (self.profile / "plugins.txt").read_text().splitlines(), (self.profile / "loadorder.txt").read_text().splitlines()))
+        self.assertTrue("ModOrganizer.exe" not in " ".join(cmd) and f"--game-path={self.root / 'game'}" in cmd and "--auto-sort" in cmd and not self.root.exists())
+        self._reset_plugins()
+        r_imp, _, _ = self.sort_with(lambda p: p.write_text("*Skyrim.esm\n*Update.esm\n*C.esl\nB.esp\n*A.esp\n", encoding="utf-8"))
+        self.assertEqual(("PASS", ["# Generated by Dragon Break Workshop", "*Skyrim.esm", "*Update.esm"], ["Skyrim.esm", "Update.esm", "C.esl"]),
+                         (r_imp["status"], (self.profile / "plugins.txt").read_text().splitlines()[:3], (self.profile / "loadorder.txt").read_text().splitlines()[:3]))
         from test_loot_timeout import LootTimeoutRegression
-        helper = LootTimeoutRegression("test_isolated_pins_settings_and_sha_reverified")
-        (master_pin, prelude_pin), payloads = helper._fake_pins()
-
-        def download(url, path, _sha):
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(payloads[url])
-            return path
-        import tomllib
-        with mock.patch.object(stability, "LOOT_MASTERLIST_PIN", master_pin), \
-             mock.patch.object(stability, "LOOT_PRELUDE_PIN", prelude_pin), \
-             mock.patch.object(modops, "download_verified", side_effect=download):
-            data = stability.ensure_loot_data(
-                self.ctx, game_path=self.root / "game", local_path=self.root / "appdata")
-        game = tomllib.loads((data / "settings.toml").read_text(encoding="utf-8"))["games"][0]
-        self.assertEqual(str(self.root / "game"), game["path"])
-        self.assertEqual(str(self.root / "appdata"), game["local_path"])
-
-    def test_post_loot_modops_outputs_stay_at_tail_outside_loot_seed(self):
-        extra_mods = {
-            "ModOps - Conflict Patch": {"ModOps - Conflict Patch.esp": b"cp"},
-            "ModOps - CHT Fill": {"ModOps - CHT Fill - A.esp": b"fill"},
-            "ModOps - Face Forward": {"ModOps - Face Forward.esp": b"ff"},
-            "ModOps - CHT Lstring Repair": {"D.esp": b"d"},
-        }
-        for mod, files in extra_mods.items():
+        (mpin, ppin), payloads = LootTimeoutRegression("test_isolated_pins_settings_and_sha_reverified")._fake_pins()
+        with mock.patch.object(stability, "LOOT_MASTERLIST_PIN", mpin), mock.patch.object(stability, "LOOT_PRELUDE_PIN", ppin), \
+             mock.patch.object(modops, "download_verified", side_effect=lambda u, p, _s: (p.parent.mkdir(parents=True, exist_ok=True), p.write_bytes(payloads[u]), p)[2]):
+            ld = stability.ensure_loot_data(self.ctx, game_path=self.root / "game", local_path=self.root / "appdata")
+        gm = tomllib.loads((ld / "settings.toml").read_text(encoding="utf-8"))["games"][0]
+        self.assertEqual((str(self.root / "game"), str(self.root / "appdata")), (gm["path"], gm["local_path"]))
+        for mod, fn, raw in (("ModOps - Conflict Patch", "ModOps - Conflict Patch.esp", b"cp"), ("ModOps - CHT Fill", "ModOps - CHT Fill - A.esp", b"fill"),
+                             ("ModOps - Face Forward", "ModOps - Face Forward.esp", b"ff"), ("ModOps - CHT Lstring Repair", "D.esp", b"d")):
             (self.mo2 / "mods" / mod).mkdir()
-            for name, data in files.items():
-                (self.mo2 / "mods" / mod / name).write_bytes(data)
-        (self.profile / "modlist.txt").write_text(
-            "+ModOps - Face Forward\n+ModOps - CHT Fill\n+ModOps - Conflict Patch\n"
-            "+ModOps - CHT Lstring Repair\n+High\n+Low\n", encoding="utf-8")
+            (self.mo2 / "mods" / mod / fn).write_bytes(raw)
+        (self.profile / "modlist.txt").write_text("+ModOps - Face Forward\n+ModOps - CHT Fill\n+ModOps - Conflict Patch\n+ModOps - CHT Lstring Repair\n+High\n+Low\n", encoding="utf-8")
         tail = ["ModOps - Conflict Patch.esp", "ModOps - CHT Fill - A.esp", "ModOps - Face Forward.esp"]
-        (self.profile / "plugins.txt").write_text(
-            "# comment\n*Skyrim.esm\n*Update.esm\n*A.esp\nB.esp\n*C.esl\n*D.esp\n"
-            + "".join("*" + n + "\n" for n in tail), encoding="utf-8")
-        (self.profile / "loadorder.txt").write_text(
-            "Skyrim.esm\nUpdate.esm\nA.esp\nB.esp\nC.esl\nD.esp\n" + "\n".join(tail) + "\n", encoding="utf-8")
-        view = stability._loot_build_view(self.ctx, self.root)
-        self.assertEqual(["A.esp", "B.esp", "C.esl", "D.esp"], view["names"])
-        for n in tail:
-            self.assertFalse((self.root / "game" / "Data" / n).exists())
-        result, _c, _e = self.sort_with(lambda p: p.write_text("*D.esp\n*C.esl\nB.esp\n*A.esp\n", encoding="utf-8"))
-        self.assertEqual("PASS", result["status"])
-        self.assertEqual(
-            ["# Generated by Dragon Break Workshop", "*Skyrim.esm", "*Update.esm",
-             "*D.esp", "*C.esl", "B.esp", "*A.esp", *("*" + n for n in tail)],
-            (self.profile / "plugins.txt").read_text().splitlines())
-        self.assertEqual(
-            ["Skyrim.esm", "Update.esm", "D.esp", "C.esl", "B.esp", "A.esp", *tail],
-            (self.profile / "loadorder.txt").read_text().splitlines())
+        (self.profile / "plugins.txt").write_text("# comment\n*Skyrim.esm\n*Update.esm\n*A.esp\nB.esp\n*C.esl\n*D.esp\n" + "".join(f"*{n}\n" for n in tail), encoding="utf-8")
+        (self.profile / "loadorder.txt").write_text("Skyrim.esm\nUpdate.esm\nA.esp\nB.esp\nC.esl\nD.esp\n" + "\n".join(tail) + "\n", encoding="utf-8")
+        vw = stability._loot_build_view(self.ctx, self.root)
+        self.assertTrue(vw["names"] == ["A.esp", "B.esp", "C.esl", "D.esp"] and all(not (self.root / "game/Data" / n).exists() for n in tail))
+        rt, _, _ = self.sort_with(lambda p: p.write_text("*D.esp\n*C.esl\nB.esp\n*A.esp\n", encoding="utf-8"))
+        self.assertEqual(("PASS", ["# Generated by Dragon Break Workshop", "*Skyrim.esm", "*Update.esm", "*D.esp", "*C.esl", "B.esp", "*A.esp", *(f"*{n}" for n in tail)],
+                          ["Skyrim.esm", "Update.esm", "D.esp", "C.esl", "B.esp", "A.esp", *tail]),
+                         (rt["status"], (self.profile / "plugins.txt").read_text().splitlines(), (self.profile / "loadorder.txt").read_text().splitlines()))
 
+    def test_fallbacks_rollbacks_appdata_protection_and_timeouts(self):
+        r1, _, _ = self.sort_with(lambda _: None)
+        t1 = (self.profile / "plugins.txt").read_text()
+        self.assertTrue((r1["status"], r1["reason_code"]) == ("FALLBACK", "UNCHANGED_UNVERIFIED") and "*Gone.esp" in t1 and "Generated by Dragon Break" not in t1)
+        (self.profile / "plugins.txt").write_bytes(b"# Generated by Dragon Break Workshop\n*Skyrim.esm\n*Update.esm\n*A.esp\nB.esp\n*C.esl\n")
+        (self.profile / "loadorder.txt").write_bytes(b"Skyrim.esm\nUpdate.esm\nA.esp\nB.esp\nC.esl\n")
+        before = [(self.profile / n).read_bytes() for n in ("plugins.txt", "loadorder.txt")]
+        r2, _, _ = self.sort_with(lambda p: p.write_text("*A.esp\nB.esp\n*C.esl\n", encoding="utf-8"))
+        self.assertEqual(("FALLBACK", "UNCHANGED_UNVERIFIED", before), (r2["status"], r2["reason_code"], [(self.profile / n).read_bytes() for n in ("plugins.txt", "loadorder.txt")]))
+        p_before, real_w = (self.profile / "plugins.txt").read_bytes(), modops.write_text
+        with mock.patch.object(modops, "write_text", side_effect=lambda p, t: (_ for _ in ()).throw(OSError("disk full")) if p.name == "loadorder.txt" else real_w(p, t)):
+            r3, _, _ = self.sort_with(lambda p: p.write_text("*C.esl\nB.esp\n*A.esp\n", encoding="utf-8"))
+        r_mis, _, _ = self.sort_with(lambda p: p.write_text("*A.esp\n", encoding="utf-8"))
+        self.assertTrue((r3["status"], r_mis["status"]) == ("FALLBACK", "FALLBACK") and "readback" in r_mis["reason"]
+                        and (self.profile / "plugins.txt").read_bytes() == p_before and not self.root.exists())
+        real = self.base / "Local/Skyrim Special Edition/plugins.txt"
+        with mock.patch.dict(os.environ, {"LOCALAPPDATA": str(self.base / "Local")}):
+            r_new, _, _ = self.sort_with(lambda p: (real.parent.mkdir(parents=True, exist_ok=True), real.write_bytes(b"*New.esp"), p.write_text("*C.esl\nB.esp\n*A.esp\n", encoding="utf-8")))
+            self.assertEqual(("FALLBACK", False), (r_new["status"], real.exists()))
+            real.parent.mkdir(parents=True, exist_ok=True)
+            real.write_bytes(b"*Owner.esp\r\n")
+            r_ign, _, _ = self.sort_with(lambda p: (real.write_bytes(b"*Changed.esp\r\n"), p.write_text("*A.esp\nB.esp\n*C.esl\n", encoding="utf-8")))
+            self.assertEqual(("FALLBACK", True, b"*Owner.esp\r\n"), (r_ign["status"], r_ign["real_appdata_plugins_restored"], real.read_bytes()))
+            real.write_bytes(b"*Owner.esp")
+            proc = mock.Mock(pid=8, poll=mock.Mock(return_value=None),
+                             communicate=mock.Mock(side_effect=lambda timeout: (real.write_bytes(b"*Changed.esp"), (_ for _ in ()).throw(subprocess.TimeoutExpired("LOOT", timeout)))))
+            with mock.patch.object(stability, "ensure_loot_data", return_value=self.data), mock.patch.object(stability, "_loot_windows", return_value=[]), \
+                 mock.patch.object(stability, "terminate_tree", return_value=SimpleNamespace(returncode=1)), self.assertRaises(stability.LootCleanupError):
+                stability.loot_sort(self.ctx, exe=self.base / "LOOT.exe", runner=lambda *a, **k: proc, clock=iter((0, 0, 1801)).__next__)
+            self.assertTrue(real.read_bytes() == b"*Owner.esp" and not self.root.exists())
+        waits = []
+        pt = mock.Mock(pid=5, poll=mock.Mock(side_effect=[None, 0]), wait=mock.Mock(return_value=0),
+                       communicate=mock.Mock(side_effect=lambda timeout: (waits.append(timeout), (_ for _ in ()).throw(subprocess.TimeoutExpired("LOOT", timeout)))))
+        with mock.patch.object(stability, "ensure_loot_data", return_value=self.data), mock.patch.object(stability, "_loot_windows", return_value=[]), \
+             mock.patch.object(stability, "terminate_tree", return_value=SimpleNamespace(returncode=0)):
+            out_t = modops.go_loot(self.ctx, lambda ctx: stability.loot_sort(ctx, exe=self.base / "LOOT.exe", runner=lambda *a, **k: pt, clock=iter((0, 0, 1799, 1800)).__next__))
+        self.assertTrue(waits == [2, 1] and out_t["status"] == "FALLBACK" and "TimeoutExpired after 1800s" in out_t["reason"] and not self.root.exists())
+        with mock.patch.object(stability, "ensure_loot_data", side_effect=ValueError("SHA256 mismatch")):
+            out_s = modops.go_loot(self.ctx, lambda ctx: stability.loot_sort(ctx, exe=self.base / "LOOT.exe", runner=mock.Mock()))
+        self.assertEqual(("FALLBACK", False), (out_s["status"], self.root.exists()))
 
 if __name__ == "__main__":
     unittest.main()

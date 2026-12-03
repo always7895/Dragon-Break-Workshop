@@ -1,257 +1,124 @@
-"""F9 bare-PC preflight, refusals and resumable owner-download wait.
-
-Reuses the offline fresh-bootstrap fixture: fake registry/Defender/pagefile
-probes, temporary folders, no network, installer, MO2 or game launch.
-"""
-import contextlib
-import io
-import json
-import unittest
-
-from fixture import ROOT  # noqa: F401  (puts tools/ on sys.path)
-import modops_bootstrap as boot
-import test_fresh_bootstrap as fresh
-
-
+"""F9 bare-PC preflight, refusals and resumable owner-download wait."""
+import contextlib, io, json, unittest
+from fixture import ROOT  # noqa: F401
+import modops_bootstrap as boot, test_fresh_bootstrap as fresh
 class _Case(unittest.TestCase):
-    def setUp(self):
-        fresh.FreshBootstrapOffline.setUp(self)
-
+    def setUp(self): fresh.FreshBootstrapOffline.setUp(self)
     seed_skse = fresh.FreshBootstrapOffline.seed_skse
-
-    def bootstrap(self, project=None):
-        return boot.Bootstrap(project or self.project, ops=self.ops, pins=self.pins, profile="Smoke")
-
+    def bootstrap(self, project=None): return boot.Bootstrap(project or self.project, ops=self.ops, pins=self.pins, profile="Smoke")
     def prepare(self):
         out = io.StringIO()
-        with contextlib.redirect_stdout(out):
-            receipt = self.bootstrap().prepare()
-        return receipt, out.getvalue()
-
-    def row(self, receipt, check):
-        return next(row for row in receipt["preflight"] if row["check"] == check)
-
+        with contextlib.redirect_stdout(out): return self.bootstrap().prepare(), out.getvalue()
+    def row(self, receipt, check): return next(r for r in receipt["preflight"] if r["check"] == check)
     def write_settings(self, **values):
-        path = self.project / "config" / "local-settings.json"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(values), encoding="utf-8")
-
-    def actions(self):
-        return [event[0] for event in self.ops.events]
-
-
+        p = self.project / "config" / "local-settings.json"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps(values), encoding="utf-8")
+    def actions(self): return [e[0] for e in self.ops.events]
 class PreflightWarnings(_Case):
-    def test_small_custom_pagefile_warns_with_owner_step_and_continues(self):
-        self.ops.paging_files = ["C:\\pagefile.sys 4096 8192"]
-        receipt, out = self.prepare()
-        row = self.row(receipt, "pagefile")
-        self.assertEqual("WARN", row["status"])
-        self.assertIn("8192 MB, below 20480 MB", row["detail"])
-        self.assertIn("[preflight] WARN pagefile", out)
-        self.assertIn("sysdm.cpl", out)
-        self.assertIn("System managed size", out)
-        self.assertEqual("PROVISIONED", receipt["status"])
-
-    def test_pagefile_classification(self):
-        self.assertEqual("OK", boot.pagefile_status(["?:\\pagefile.sys"])[0])
-        self.assertEqual("OK", boot.pagefile_status(["C:\\pagefile.sys 0 0"])[0])
-        self.assertEqual("OK", boot.pagefile_status(["C:\\pagefile.sys 16384 20480"])[0])
-        self.assertEqual("OK", boot.pagefile_status(["C:\\pagefile.sys 4096 10240", "D:\\pagefile.sys 4096 10240"])[0])
+    def test_pagefile_defender_and_steam_auto_update_preflights(self):
+        for pf, exp_st in ((["?:\\pagefile.sys"], "OK"), (["C:\\pagefile.sys 0 0"], "OK"), (["C:\\pagefile.sys 16384 20480"], "OK"), (["C:\\pagefile.sys 4096 10240", "D:\\pagefile.sys 4096 10240"], "OK"), ([""], "WARN"), (None, "UNVERIFIED")):
+            self.assertEqual(exp_st, boot.pagefile_status(pf)[0])
         self.assertEqual(("WARN", "no pagefile is configured"), boot.pagefile_status([""]))
-        self.assertEqual("UNVERIFIED", boot.pagefile_status(None)[0])
-
-    def test_folders_missing_from_defender_exclusions_warn_by_name(self):
+        self.ops.paging_files = ["C:\\pagefile.sys 4096 8192"]
+        rec, out = self.prepare()
+        row = self.row(rec, "pagefile")
+        self.assertTrue((row["status"], rec["status"]) == ("WARN", "PROVISIONED") and "8192 MB, below 20480 MB" in row["detail"] and "[preflight] WARN pagefile" in out and "sysdm.cpl" in out and "System managed size" in out and self.row(rec, "defender_exclusions")["status"] == "OK" and self.row(rec, "steam_auto_update")["status"] == "WARN" and "AutoUpdateBehavior=0" in self.row(rec, "steam_auto_update")["detail"] and "Only update this game when I launch it" in out)
+        self.setUp()
         self.ops.exclusions = [str(self.game)]
-        receipt, out = self.prepare()
-        row = self.row(receipt, "defender_exclusions")
-        self.assertEqual("WARN", row["status"])
-        mo2 = (self.project / "MO2").resolve()
-        self.assertIn(str(mo2), row["detail"])
-        self.assertIn(str((self.project / "ModOps-Tools").resolve()), row["detail"])
-        self.assertIn(str(mo2 / "downloads"), row["detail"])
-        self.assertNotIn(str(self.game.resolve()) + ";", row["detail"] + ";")
-        self.assertIn("Virus & threat protection > Manage settings > Exclusions", out)
-
-    def test_unreadable_defender_list_is_unverified_with_owner_step(self):
+        rec2, out2 = self.prepare()
+        r_def, mo2 = self.row(rec2, "defender_exclusions"), (self.project / "MO2").resolve()
+        self.assertTrue(r_def["status"] == "WARN" and all(str(p) in r_def["detail"] for p in (mo2, (self.project / "ModOps-Tools").resolve(), mo2 / "downloads")) and str(self.game.resolve()) + ";" not in r_def["detail"] + ";" and "Virus & threat protection > Manage settings > Exclusions" in out2)
+        self.setUp()
         self.ops.exclusions = None
-        receipt, out = self.prepare()
-        row = self.row(receipt, "defender_exclusions")
-        self.assertEqual("UNVERIFIED", row["status"])
-        self.assertIn("administrator", row["detail"])
-        self.assertIn("[preflight] UNVERIFIED defender_exclusions", out)
-
-    def test_excluded_parent_folder_covers_every_folder(self):
-        receipt, _ = self.prepare()
-        self.assertEqual("OK", self.row(receipt, "defender_exclusions")["status"])
-
-    def test_steam_auto_update_warns_unless_only_on_launch(self):
-        receipt, out = self.prepare()
-        row = self.row(receipt, "steam_auto_update")
-        self.assertEqual("WARN", row["status"])
-        self.assertIn("AutoUpdateBehavior=0", row["detail"])
-        self.assertIn("Only update this game when I launch it", out)
-        manifest = self.library / "steamapps" / "appmanifest_489830.acf"
-        manifest.write_text('"AppState" { "appid" "489830" "installdir" "Skyrim Special Edition" '
-                            '"AutoUpdateBehavior" "1" }', encoding="utf-8")
-        receipt, _ = self.prepare()
-        self.assertEqual("OK", self.row(receipt, "steam_auto_update")["status"])
-
-
+        rec3, out3 = self.prepare()
+        self.assertTrue(self.row(rec3, "defender_exclusions")["status"] == "UNVERIFIED" and "administrator" in self.row(rec3, "defender_exclusions")["detail"] and "[preflight] UNVERIFIED defender_exclusions" in out3)
+        self.setUp()
+        (self.library / "steamapps" / "appmanifest_489830.acf").write_text('"AppState" { "appid" "489830" "installdir" "Skyrim Special Edition" "AutoUpdateBehavior" "1" }', encoding="utf-8")
+        self.assertEqual("OK", self.row(self.prepare()[0], "steam_auto_update")["status"])
 class Refusals(_Case):
-    def test_game_under_program_files_refused_with_steam_move_step(self):
+    def test_program_files_never_launched_existing_inis_and_missing_dlc(self):
         game = self.base / "Program Files (x86)" / "Steam" / "steamapps" / "common" / "Skyrim Special Edition"
         game.mkdir(parents=True)
         (game / "SkyrimSE.exe").write_bytes(b"synthetic")
         self.write_settings(game_root=str(game))
-        with self.assertRaisesRegex(boot.BootstrapError, "Skyrim game folder is inside .*Program Files") as caught:
+        with self.assertRaisesRegex(boot.BootstrapError, "Skyrim game folder is inside .*Program Files") as c1:
             self.bootstrap().prepare()
-        self.assertIn("Settings > Storage", str(caught.exception))
-        self.assertIn("choose Move", str(caught.exception))
-        self.assertEqual({"game_root": str(game)},
-                         json.loads((self.project / "config" / "local-settings.json").read_text()))
-
-    def test_mo2_under_program_files_refused_with_move_step(self):
+        self.assertTrue("Settings > Storage" in str(c1.exception) and "choose Move" in str(c1.exception) and json.loads((self.project / "config" / "local-settings.json").read_text()) == {"game_root": str(game)})
+        self.setUp()
         self.write_settings(mo2_root=str(self.base / "Program Files" / "MO2"))
-        with self.assertRaisesRegex(boot.BootstrapError, "MO2 folder is inside") as caught:
+        with self.assertRaisesRegex(boot.BootstrapError, "MO2 folder is inside") as c2:
             self.bootstrap().prepare()
-        self.assertIn("C:\\DBW", str(caught.exception))
-        self.assertNotIn("snapshot", self.actions())
-
-    def test_workshop_folder_under_program_files_refused(self):
-        project = self.base / "Program Files" / "Dragon Break Workshop"
-        project.mkdir(parents=True)
-        with self.assertRaisesRegex(boot.BootstrapError, "Dragon Break Workshop folder is inside"):
-            self.bootstrap(project).prepare()
-        self.assertFalse((project / "config" / "local-settings.json").exists())
-
-    def test_never_launched_game_asks_for_one_steam_launch(self):
+        self.assertTrue("C:\\DBW" in str(c2.exception) and "snapshot" not in self.actions())
+        proj = self.base / "Program Files" / "Dragon Break Workshop"
+        proj.mkdir(parents=True)
+        self.assertRaisesRegex(boot.BootstrapError, "Dragon Break Workshop folder is inside", lambda: self.bootstrap(proj).prepare())
+        self.assertFalse((proj / "config" / "local-settings.json").exists())
+        self.setUp()
         self.ops.registry_path = None
-        with self.assertRaisesRegex(boot.BootstrapError, "never been started") as caught:
+        with self.assertRaisesRegex(boot.BootstrapError, "never been started") as c3:
             self.bootstrap().prepare()
-        self.assertIn("Only update this game when I launch it", str(caught.exception))
-        self.assertIn("start it once (Play)", str(caught.exception))
-        self.assertIn("quit, then start again", str(caught.exception))
-        self.assertFalse(any(a in self.actions() for a in ("download", "snapshot", "consent")))
-
-    def test_existing_inis_count_as_launched_without_registry(self):
-        self.ops.registry_path = None
+        self.assertTrue(all(s in str(c3.exception) for s in ("Only update this game when I launch it", "start it once (Play)", "quit, then start again")) and not any(a in self.actions() for a in ("download", "snapshot", "consent")))
         docs = self.base / "Redirected Documents" / "My Games" / "Skyrim Special Edition"
         docs.mkdir(parents=True)
         (docs / "Skyrim.ini").write_bytes(b"[General]\n")
-        receipt, _ = self.prepare()
-        self.assertEqual("PROVISIONED", receipt["status"])
-
-    def test_missing_dlc_master_refused_before_any_install(self):
-        (self.game / "Data" / "Dragonborn.esm").unlink()
-        (self.game / "Data" / "HearthFires.esm").unlink()
-        with self.assertRaisesRegex(boot.BootstrapError, "masters are missing .*HearthFires.esm, Dragonborn.esm") as caught:
+        self.assertEqual("PROVISIONED", self.prepare()[0]["status"])
+        self.setUp()
+        for m in ("Dragonborn.esm", "HearthFires.esm"):
+            (self.game / "Data" / m).unlink()
+        with self.assertRaisesRegex(boot.BootstrapError, "masters are missing .*HearthFires.esm, Dragonborn.esm") as c4:
             self.bootstrap().prepare()
-        self.assertIn("Verify integrity of game files", str(caught.exception))
-        self.assertFalse(any(a in self.actions() for a in ("download", "snapshot", "consent")))
-        self.assertFalse((self.game / "skse64_loader.exe").exists())
-
-
+        self.assertTrue("Verify integrity of game files" in str(c4.exception) and not any(a in self.actions() for a in ("download", "snapshot", "consent")) and not (self.game / "skse64_loader.exe").exists())
 class RuntimeAndInis(_Case):
-    def test_missing_vc_runtime_without_consent_names_official_package(self):
+    def test_vc_runtime_states_and_inis_creation_or_missing_source(self):
         self.ops.vc_consent = None
-        with self.assertRaisesRegex(boot.BootstrapError, "owner action required") as caught:
+        with self.assertRaisesRegex(boot.BootstrapError, "owner action required") as c1:
             self.bootstrap().prepare()
-        self.assertIn(boot.VC_RUNTIME_PAGE, str(caught.exception))
-        self.assertIn(self.pins["artifacts"]["vcredist"]["url"], str(caught.exception))
-        self.assertNotIn("installer", self.actions())
-        self.assertNotIn(("download", self.pins["artifacts"]["vcredist"]["url"]), self.ops.events)
-
-    def test_declined_vc_runtime_stops(self):
+        self.assertTrue(boot.VC_RUNTIME_PAGE in str(c1.exception) and self.pins["artifacts"]["vcredist"]["url"] in str(c1.exception) and "installer" not in self.actions() and ("download", self.pins["artifacts"]["vcredist"]["url"]) not in self.ops.events)
         self.ops.vc_consent = False
-        with self.assertRaisesRegex(boot.BootstrapError, "installation was declined"):
-            self.bootstrap().prepare()
+        self.assertRaisesRegex(boot.BootstrapError, "installation was declined", lambda: self.bootstrap().prepare())
         self.assertNotIn("installer", self.actions())
-
-    def test_installed_vc_runtime_is_not_prompted_or_downloaded(self):
+        self.setUp()
         self.ops.vc_installed = True
-        receipt, _ = self.prepare()
-        self.assertEqual("PROVISIONED", receipt["status"])
-        self.assertFalse(any(a in self.actions() for a in ("consent", "installer", "signature")))
-
-    def test_inis_created_from_game_defaults_after_snapshot(self):
-        instance = self.bootstrap()
-        instance.discover()
-        instance.ensure_inis()
-        docs = instance.context.ini
-        self.assertEqual((self.game / "Skyrim_Default.ini").read_bytes(), (docs / "Skyrim.ini").read_bytes())
-        self.assertEqual((self.game / "Medium.ini").read_bytes(), (docs / "SkyrimPrefs.ini").read_bytes())
-        self.assertEqual(["Skyrim.ini", "SkyrimPrefs.ini"],
-                         sorted(boot.Path(row["copy"]).name for row in instance.receipt["inis"]))
-        self.assertIn("snapshot", self.actions())
-
-    def test_missing_game_ini_source_refused_without_writes(self):
+        self.assertTrue(self.prepare()[0]["status"] == "PROVISIONED" and not any(a in self.actions() for a in ("consent", "installer", "signature")))
+        self.setUp()
+        inst = self.bootstrap()
+        inst.discover()
+        inst.ensure_inis()
+        docs = inst.context.ini
+        self.assertTrue(((self.game / "Skyrim_Default.ini").read_bytes(), (self.game / "Medium.ini").read_bytes(), ["Skyrim.ini", "SkyrimPrefs.ini"]) == ((docs / "Skyrim.ini").read_bytes(), (docs / "SkyrimPrefs.ini").read_bytes(), sorted(boot.Path(r["copy"]).name for r in inst.receipt["inis"])) and "snapshot" in self.actions())
+        self.setUp()
         (self.game / "Medium.ini").unlink()
-        instance = self.bootstrap()
-        instance.discover()
-        with self.assertRaisesRegex(boot.BootstrapError, "Game-supplied source for SkyrimPrefs.ini is missing"):
-            instance.ensure_inis()
-        self.assertFalse((instance.context.ini / "Skyrim.ini").exists())
-        self.assertNotIn("snapshot", self.actions())
-
-
+        inst2 = self.bootstrap()
+        inst2.discover()
+        self.assertRaisesRegex(boot.BootstrapError, "Game-supplied source for SkyrimPrefs.ini is missing", lambda: inst2.ensure_inis())
+        self.assertTrue(not (inst2.context.ini / "Skyrim.ini").exists() and "snapshot" not in self.actions())
 class ResumeAfterTimeout(_Case):
     def setUp(self):
         super().setUp()
-        # MO2 becomes an owner click; it is requested after runtime and INIs finish.
         self.pins["artifacts"]["mo2"]["owner_click"] = True
-
     def provision(self, wait_seconds=2):
-        clock = {"now": 0}
-
-        def sleep(seconds):
-            clock["now"] += seconds
-
-        out = io.StringIO()
+        clock, out = {"now": 0}, io.StringIO()
         with contextlib.redirect_stdout(out):
-            result = boot.provision(self.bootstrap(), clock=lambda: clock["now"], sleep=sleep,
-                                    wait_seconds=wait_seconds)
-        return result, out.getvalue()
-
-    def test_rerun_after_timeout_continues_without_redoing_finished_steps(self):
+            return boot.provision(self.bootstrap(), clock=lambda: clock["now"], sleep=lambda s: clock.__setitem__("now", clock["now"] + s), wait_seconds=wait_seconds), out.getvalue()
+    def test_rerun_after_timeout_and_new_missing_file_reopens_page(self):
         with self.assertRaisesRegex(boot.BootstrapError, "did not arrive .*press Start again: bootstrap resumes"):
             self.provision()
-        state = json.loads((self.project / ".bootstrap" / "state.json").read_text())
-        self.assertEqual("WAITING_OWNER_DOWNLOADS", state["status"])
-        self.assertEqual(["mo2"], state["missing"])
-        self.assertTrue(state["page_opened"])
-        self.assertEqual(["runtime", "inis"], state["completed"])
-        first_snapshots = state["receipt"]["snapshots"]
-        self.assertTrue(first_snapshots)
-        self.assertEqual(1, self.actions().count("open_page"))
-        self.assertEqual(1, self.actions().count("installer"))
-
+        sp = self.project / ".bootstrap" / "state.json"
+        st = json.loads(sp.read_text())
+        first_snaps = st["receipt"]["snapshots"]
+        self.assertTrue((st["status"], st["missing"], st["page_opened"], st["completed"], self.actions().count("open_page"), self.actions().count("installer")) == ("WAITING_OWNER_DOWNLOADS", ["mo2"], True, ["runtime", "inis"], 1, 1) and bool(first_snaps))
         pin = self.pins["artifacts"]["mo2"]
         (self.owner_downloads / pin["filename"]).write_bytes(self.payloads[pin["url"]])
-        receipt, out = self.provision()
-        self.assertEqual("PROVISIONED", receipt["status"])
-        self.assertIn("Resuming the run that stopped", out)
-        self.assertIn("completed steps: runtime, inis", out)
-        # The page is not reopened, the runtime is not reinstalled, INIs are not recopied.
-        self.assertEqual(1, self.actions().count("open_page"))
-        self.assertEqual(1, self.actions().count("installer"))
-        self.assertEqual(1, self.actions().count("consent"))
-        self.assertTrue(set(first_snapshots) <= set(receipt["snapshots"]))
-        self.assertEqual(2, len(receipt["inis"]))
-        state = json.loads((self.project / ".bootstrap" / "state.json").read_text())
-        self.assertEqual("PROVISIONED", state["status"])
-        self.assertEqual(b"synthetic MO2", (self.project / "MO2" / "ModOrganizer.exe").read_bytes())
-
-    def test_new_missing_file_after_resume_reopens_the_page(self):
-        with self.assertRaises(boot.BootstrapError):
-            self.provision()
-        state_path = self.project / ".bootstrap" / "state.json"
-        state = json.loads(state_path.read_text())
-        state["missing"] = ["skse"]
-        state_path.write_text(json.dumps(state), encoding="utf-8")
-        with self.assertRaises(boot.BootstrapError):
-            self.provision()
+        rec, out = self.provision()
+        self.assertTrue((rec["status"], self.actions().count("open_page"), self.actions().count("installer"), self.actions().count("consent"), len(rec["inis"]), json.loads(sp.read_text())["status"], (self.project / "MO2" / "ModOrganizer.exe").read_bytes()) == ("PROVISIONED", 1, 1, 1, 2, "PROVISIONED", b"synthetic MO2") and "Resuming the run that stopped" in out and "completed steps: runtime, inis" in out and set(first_snaps) <= set(rec["snapshots"]))
+        self.setUp()
+        sp = self.project / ".bootstrap" / "state.json"
+        self.assertRaises(boot.BootstrapError, lambda: self.provision())
+        st2 = json.loads(sp.read_text())
+        st2["missing"] = ["skse"]
+        sp.write_text(json.dumps(st2), encoding="utf-8")
+        self.assertRaises(boot.BootstrapError, lambda: self.provision())
         self.assertEqual(2, self.actions().count("open_page"))
-
-
 if __name__ == "__main__":
     unittest.main()

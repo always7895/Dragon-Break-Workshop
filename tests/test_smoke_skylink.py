@@ -1,293 +1,137 @@
 """Offline SkyLink transport/schema tests; no installed game, DLL or named pipe used."""
-import copy
-import json
-import unittest
+import copy, json, unittest
 from unittest import mock
-
-from fixture import ROOT  # establishes the existing tools import path
+from fixture import ROOT  # noqa: F401
 import modops_skylink as skylink
 
-
 class Clock:
-    def __init__(self):
-        self.now = 0.0
-
-    def monotonic(self):
-        return self.now
-
-    def sleep(self, seconds):
-        self.now += seconds
-
+    now = 0.0
+    monotonic = lambda self: self.now
+    sleep = lambda self, s: setattr(self, "now", self.now + s)
 
 class Pipe:
     """Nonblocking byte stream with partial writes and split response frames."""
-
     def __init__(self, server, response, *, split=7, write_size=9):
-        self.server_pid = server.pid
-        self.server, self.response = server, response
-        self.split, self.write_size = split, write_size
-        self.written = bytearray()
-        self.reply = None
-        self.closed = False
-
+        self.server_pid, self.server, self.response, self.split, self.write_size = server.pid, server, response, split, write_size
+        self.written, self.reply, self.closed = bytearray(), None, False
     def write(self, data):
-        if self.server.stall_write:
-            return 0
-        count = min(self.write_size, len(data))
-        self.written.extend(data[:count])
+        if self.server.stall_write: return 0
+        c = min(self.write_size, len(data))
+        self.written.extend(data[:c])
         if self.written.endswith(b"\n"):
-            request = json.loads(self.written)
-            self.server.actions.append(request)
-            self.reply = bytearray(self.response(request))
-        return count
-
+            req = json.loads(self.written)
+            self.server.actions.append(req)
+            self.reply = bytearray(self.response(req))
+        return c
     def read(self, size):
-        if self.server.stall_read:
-            return None
-        if not self.reply:
-            return b""
-        count = min(size, self.split, len(self.reply))
-        result = bytes(self.reply[:count])
-        del self.reply[:count]
-        return result
-
-    def close(self):
-        self.closed = True
-
+        if self.server.stall_read: return None
+        if not self.reply: return b""
+        c = min(size, self.split, len(self.reply))
+        res, self.reply = bytes(self.reply[:c]), self.reply[c:]
+        return res
+    close = lambda self: setattr(self, "closed", True)
 
 class Server:
     def __init__(self, data=None, *, pid=42, response=None, split=7, errors=None):
-        self.pid, self.data = pid, data or {}
-        self.actions, self.pipes = [], []
+        self.pid, self.data, self.actions, self.pipes, self.response, self.split, self.errors = pid, data or {}, [], [], response, split, errors or {}
         self.stall_write = self.stall_read = False
-        self.response, self.split, self.errors = response, split, errors or {}
-
     def connect(self, deadline):
-        def response(request):
-            if self.response:
-                return self.response(request)
-            if request["action"] in self.errors:  # GameThread turns {"error"} into success:false
-                return (json.dumps({"id": request["id"], "success": False,
-                                    "error": self.errors[request["action"]]}) + "\n").encode()
-            return (json.dumps({"id": request["id"], "success": True,
-                                "data": self.data[request["action"]]}, ensure_ascii=False) + "\n").encode()
-        pipe = Pipe(self, response, split=self.split)
+        def resp(req):
+            if self.response: return self.response(req)
+            if req["action"] in self.errors: return (json.dumps({"id": req["id"], "success": False, "error": self.errors[req["action"]]}) + "\n").encode()
+            return (json.dumps({"id": req["id"], "success": True, "data": self.data[req["action"]]}, ensure_ascii=False) + "\n").encode()
+        pipe = Pipe(self, resp, split=self.split)
         self.pipes.append(pipe)
         return pipe
 
-
 def world_samples(cell_name="", cell_form="00009713", exterior=True):
-    # Riverwood01 (0x9713) has no FULL name upstream: cell name is "" and cellName matches it.
-    cell = {"name": cell_name, "formId": cell_form, "isExterior": exterior, "isInterior": not exterior,
-            "posX": 1.5, "posY": -2, "posZ": 0}
-    player = {"name": "Dragonborn", "level": 1, "cellName": cell_name,
-              "worldspaceName": "Tamriel" if exterior else "interior", "posX": 1.5, "posY": -2, "posZ": 0}
-    if exterior:  # upstream emits worldspace fields for exteriors only
-        cell.update(worldspace="Tamriel", worldspaceFormId="0000003C")
-    return {
-        "get_player_info": player,
-        "get_cell_info": cell,
-        "get_menu_state": {"openMenus": [], "menuCount": 0, "gameIsPaused": False},
-        "get_game_safety": {"safe": True, "isLoading": False, "isPaused": False,
-                            "isSaving": False, "isInDialogue": False},
-    }
-
+    cell = {"name": cell_name, "formId": cell_form, "isExterior": exterior, "isInterior": not exterior, "posX": 1.5, "posY": -2, "posZ": 0}
+    if exterior: cell.update(worldspace="Tamriel", worldspaceFormId="0000003C")
+    return {"get_player_info": {"name": "Dragonborn", "level": 1, "cellName": cell_name, "worldspaceName": "Tamriel" if exterior else "interior", "posX": 1.5, "posY": -2, "posZ": 0},
+            "get_cell_info": cell, "get_menu_state": {"openMenus": [], "menuCount": 0, "gameIsPaused": False},
+            "get_game_safety": {"safe": True, "isLoading": False, "isPaused": False, "isSaving": False, "isInDialogue": False}}
 
 class SkyLinkSmoke(unittest.TestCase):
-    def test_fragmented_utf8_and_partial_writes_preserve_world_evidence(self):
-        server = Server(world_samples(cell_name="河木鎮", cell_form="00013BAF", exterior=False), split=1)
-        state = skylink.world_state(42, transport_factory=server.connect)
-        self.assertTrue(state["loaded"])
-        self.assertEqual(state["cell"]["formId"], "00013BAF")
-        self.assertEqual(state["position"], {"x": 1.5, "y": -2, "z": 0})
-        self.assertEqual(state["evidence"]["samples"]["get_player_info"]["cellName"], "河木鎮")
-        self.assertTrue(all(pipe.closed for pipe in server.pipes))
-
-    def test_unnamed_exterior_cell_loads_by_its_form_id(self):
-        server = Server(world_samples())
-        state = skylink.world_state(42, transport_factory=server.connect)
-        self.assertTrue(state["loaded"])
-        self.assertEqual(state["cell"]["formId"], "00009713")
-        self.assertEqual(state["cell"]["name"], "")
-
-    def test_wrong_pid_never_sends_request_and_closes(self):
-        server = Server(world_samples(), pid=99)
-        state = skylink.world_state(42, transport_factory=server.connect)
-        self.assertEqual(state["status"], "UNVERIFIED")
-        self.assertFalse(state["loaded"])
-        self.assertEqual(server.actions, [])
-        self.assertEqual(bytes(server.pipes[0].written), b"")
-        self.assertTrue(server.pipes[0].closed)
-
-    def test_all_mutating_and_unknown_actions_fail_before_connect(self):
+    def test_world_state_utf8_unnamed_cell_and_wrong_pid(self):
+        s1 = Server(world_samples(cell_name="河木鎮", cell_form="00013BAF", exterior=False), split=1)
+        st1 = skylink.world_state(42, transport_factory=s1.connect)
+        self.assertEqual((True, "00013BAF", {"x": 1.5, "y": -2, "z": 0}, "河木鎮", True), (st1["loaded"], st1["cell"]["formId"], st1["position"], st1["evidence"]["samples"]["get_player_info"]["cellName"], all(p.closed for p in s1.pipes)))
+        st2 = skylink.world_state(42, transport_factory=Server(world_samples()).connect)
+        self.assertEqual((True, "00009713", ""), (st2["loaded"], st2["cell"]["formId"], st2["cell"]["name"]))
+        s3 = Server(world_samples(), pid=99)
+        st3 = skylink.world_state(42, transport_factory=s3.connect)
+        self.assertEqual(("UNVERIFIED", False, [], b"", True), (st3["status"], st3["loaded"], s3.actions, bytes(s3.pipes[0].written), s3.pipes[0].closed))
+    def test_action_whitelist_and_parameter_validation(self):
         factory = mock.Mock()
-        client = skylink.Client(42, transport_factory=factory)
+        c0 = skylink.Client(42, transport_factory=factory)
         for action in ("teleport", "execute_console", "set_quest_stage", "add_item", "get_quest_stages", ""):
-            with self.subTest(action=action), self.assertRaises(skylink.SkyLinkError):
-                client.request(action)
+            with self.subTest(action=action), self.assertRaises(skylink.SkyLinkError): c0.request(action)
         factory.assert_not_called()
-
-    def test_read_queries_and_quest_stage_do_not_allow_extra_parameters(self):
-        server = Server({"get_quest_stage": {"stage": 20}, "get_load_order": ["Skyrim.esm"],
-                         "get_loaded_skse_plugins": ["SkyrimMCPPlugin"]})
-        client = skylink.Client(42, transport_factory=server.connect)
-        self.assertEqual(client.request("get_quest_stage", {"formId": "0003372B"}), {"stage": 20})
-        self.assertEqual(client.request("get_load_order"), ["Skyrim.esm"])
-        self.assertEqual(client.request("get_loaded_skse_plugins"), ["SkyrimMCPPlugin"])
-        for action, params in (("get_cell_info", {"command": "coc riverwood"}),
-                               ("get_quest_stage", {"formId": "0003372B", "stage": 200}),
-                               ("get_quest_stage", {"formId": "0003372B; quit"}),
-                               ("get_quest_stage", {})):
-            with self.subTest(params=params), self.assertRaises(skylink.SkyLinkError):
-                client.request(action, params)
-        self.assertEqual(len(server.actions), 3)
-
-    def test_stalled_read_and_write_share_bounded_request_deadline(self):
+        srv = Server({"get_quest_stage": {"stage": 20}, "get_load_order": ["Skyrim.esm"], "get_loaded_skse_plugins": ["SkyrimMCPPlugin"]})
+        c1 = skylink.Client(42, transport_factory=srv.connect)
+        self.assertEqual(({"stage": 20}, ["Skyrim.esm"], ["SkyrimMCPPlugin"]), (c1.request("get_quest_stage", {"formId": "0003372B"}), c1.request("get_load_order"), c1.request("get_loaded_skse_plugins")))
+        for act, params in (("get_cell_info", {"command": "coc riverwood"}), ("get_quest_stage", {"formId": "0003372B", "stage": 200}), ("get_quest_stage", {"formId": "0003372B; quit"}), ("get_quest_stage", {})):
+            with self.subTest(params=params), self.assertRaises(skylink.SkyLinkError): c1.request(act, params)
+        self.assertEqual(len(srv.actions), 3)
+    def test_deadlines_bounds_and_malformed_responses(self):
         for stall in ("stall_read", "stall_write"):
             with self.subTest(stall=stall):
-                clock = Clock()
-                server = Server(world_samples())
-                setattr(server, stall, True)
-                client = skylink.Client(42, timeout=0.02, transport_factory=server.connect)
-                with mock.patch.object(skylink.time, "monotonic", clock.monotonic), \
-                        mock.patch.object(skylink.time, "sleep", clock.sleep):
-                    with self.assertRaises(skylink.SkyLinkError):
-                        client.request("get_cell_info")
-                self.assertLessEqual(clock.now, 0.021)
-                self.assertTrue(server.pipes[0].closed)
-
-    def test_connection_time_is_part_of_request_deadline(self):
-        clock = Clock()
-        server = Server(world_samples())
-        def connect(deadline):
-            clock.now = deadline + 1
-            return server.connect(deadline)
-        client = skylink.Client(42, timeout=0.02, transport_factory=connect)
-        with mock.patch.object(skylink.time, "monotonic", clock.monotonic):
-            with self.assertRaises(skylink.SkyLinkError):
-                client.request("get_player_info")
-        self.assertEqual(server.actions, [])
-        self.assertTrue(server.pipes[0].closed)
-
-    def test_response_bound_covers_unterminated_and_terminated_frames(self):
+                clk, srv = Clock(), Server(world_samples())
+                setattr(srv, stall, True)
+                with mock.patch.object(skylink.time, "monotonic", clk.monotonic), mock.patch.object(skylink.time, "sleep", clk.sleep), self.assertRaises(skylink.SkyLinkError):
+                    skylink.Client(42, timeout=0.02, transport_factory=srv.connect).request("get_cell_info")
+                self.assertTrue(clk.now <= 0.021 and srv.pipes[0].closed)
+        clk2, srv2 = Clock(), Server(world_samples())
+        with mock.patch.object(skylink.time, "monotonic", clk2.monotonic), self.assertRaises(skylink.SkyLinkError):
+            skylink.Client(42, timeout=0.02, transport_factory=lambda dl: (setattr(clk2, "now", dl + 1), srv2.connect(dl))[1]).request("get_player_info")
+        self.assertTrue(srv2.actions == [] and srv2.pipes[0].closed)
         for tail in (b"", b"\n"):
-            server = Server(response=lambda request: b"x" * 257 + tail, split=4096)
-            client = skylink.Client(42, max_bytes=256, transport_factory=server.connect)
-            with self.subTest(tail=tail), self.assertRaises(skylink.SkyLinkError):
-                client.request("get_player_info")
-            self.assertTrue(server.pipes[0].closed)
-
-    def test_rejects_malformed_mismatched_and_ambiguous_responses(self):
-        responses = (
-            lambda r: b"\xff\n",
-            lambda r: b"{broken}\n",
-            lambda r: b"[]\n",
-            lambda r: b'{"id":"other","success":true,"data":{}}\n',
-            lambda r: json.dumps({"id": r["id"], "success": 1, "data": {}}).encode() + b"\n",
-            lambda r: ('{"id":"' + r["id"] + '","success":true,"success":false,"data":{}}\n').encode(),
-            lambda r: ('{"id":"' + r["id"] + '","success":true,"data":NaN}\n').encode(),
-            lambda r: json.dumps({"id": r["id"], "success": True}).encode() + b"\n",
-            lambda r: json.dumps({"id": r["id"], "success": False, "error": "not ready"}).encode() + b"\n",
-            lambda r: b"{}\n{}\n",
-            lambda r: b'{"unfinished":true}',
-        )
-        for index, response in enumerate(responses):
-            server = Server(response=response, split=4096)
-            with self.subTest(index=index), self.assertRaises(skylink.SkyLinkError):
-                skylink.Client(42, transport_factory=server.connect).request("get_player_info")
-            self.assertTrue(server.pipes[0].closed)
-
-    def test_main_menu_loading_and_null_player_never_count_as_world(self):
-        variants = [
-            ("get_menu_state", {"openMenus": ["InventoryMenu"], "menuCount": 1}),
-            # Upstream does not enumerate Main Menu: paused/saving also veto entry.
-            ("get_menu_state", {"gameIsPaused": True}),
-            ("get_game_safety", {"safe": False, "isSaving": True}),
-            ("get_game_safety", {"isLoading": True}),
-            ("get_game_safety", {"isInDialogue": True}),  # MINOR-2: dialogue opens no upstream menu
-            ("get_player_info", None),
-            ("get_cell_info", {"formId": "00000000"}),
-        ]
-        for action, change in variants:
+            srv = Server(response=lambda req: b"x" * 257 + tail, split=4096)
+            with self.subTest(tail=tail), self.assertRaises(skylink.SkyLinkError): skylink.Client(42, max_bytes=256, transport_factory=srv.connect).request("get_player_info")
+            self.assertTrue(srv.pipes[0].closed)
+        responses = (lambda r: b"\xff\n", lambda r: b"{broken}\n", lambda r: b"[]\n", lambda r: b'{"id":"other","success":true,"data":{}}\n',
+                     lambda r: json.dumps({"id": r["id"], "success": 1, "data": {}}).encode() + b"\n", lambda r: f'{{"id":"{r["id"]}","success":true,"success":false,"data":{{}}}}\n'.encode(),
+                     lambda r: f'{{"id":"{r["id"]}","success":true,"data":NaN}}\n'.encode(), lambda r: json.dumps({"id": r["id"], "success": True}).encode() + b"\n",
+                     lambda r: json.dumps({"id": r["id"], "success": False, "error": "not ready"}).encode() + b"\n", lambda r: b"{}\n{}\n", lambda r: b'{"unfinished":true}')
+        for idx, resp in enumerate(responses):
+            srv = Server(response=resp, split=4096)
+            with self.subTest(index=idx), self.assertRaises(skylink.SkyLinkError): skylink.Client(42, transport_factory=srv.connect).request("get_player_info")
+            self.assertTrue(srv.pipes[0].closed)
+    def test_non_world_errors_and_invalid_samples(self):
+        for act, chg in (("get_menu_state", {"openMenus": ["InventoryMenu"], "menuCount": 1}), ("get_menu_state", {"gameIsPaused": True}), ("get_game_safety", {"safe": False, "isSaving": True}),
+                         ("get_game_safety", {"isLoading": True}), ("get_game_safety", {"isInDialogue": True}), ("get_player_info", None), ("get_cell_info", {"formId": "00000000"})):
             samples = world_samples()
-            if action == "get_player_info":
-                samples[action] = change
-            else:
-                samples[action].update(change)
-            with self.subTest(action=action, change=change):
-                state = skylink.world_state(42, transport_factory=Server(samples).connect)
-                self.assertEqual(state["status"], "UNVERIFIED")
-                self.assertFalse(state["loaded"])
-
-    def test_main_menu_and_player_errors_arrive_as_success_false_envelopes(self):
-        # Upstream turns {"error"} results into success:false; that must never count as data.
-        for action, error in (("get_cell_info", "Cell not available"),
-                              ("get_player_info", "Player not available")):
-            server = Server(world_samples(), errors={action: error})
-            with self.subTest(action=action):
-                state = skylink.world_state(42, transport_factory=server.connect)
-                self.assertEqual(state["status"], "UNVERIFIED")
-                self.assertNotIn(action, state["evidence"]["samples"])
-
-    def test_server_error_text_reaches_the_reason_escaped_and_capped(self):
-        hostile = "A" * 5000 + "\x1b[2J\n"
-        server = Server(world_samples(), response=lambda request: (json.dumps(
-            {"id": request["id"], "success": False, "error": hostile}) + "\n").encode())
-        state = skylink.world_state(42, transport_factory=server.connect)
-        self.assertEqual(state["status"], "UNVERIFIED")
-        self.assertLess(len(state["reason"]), 400)
-        self.assertNotIn("\x1b", state["reason"])
-        self.assertNotIn("\n", state["reason"])
-
-    def test_incomplete_or_transitioning_samples_fail_closed(self):
-        for action, field, value in (
-            ("get_player_info", "cellName", "Whiterun"),
-            ("get_player_info", "posX", None),
-            ("get_player_info", "posX", 10**400),
-            ("get_player_info", "level", False),
-            ("get_cell_info", "formId", "garbage"),
-            ("get_cell_info", "name", None),
-            ("get_menu_state", "openMenus", None),
-            ("get_menu_state", "menuCount", 3),
-            ("get_game_safety", "safe", 1),
-            ("get_game_safety", "isLoading", None),
-            ("get_game_safety", "isSaving", None),
-            ("get_game_safety", "isInDialogue", True),
-            ("get_game_safety", "isInDialogue", None),
-            ("get_cell_info", "isExterior", "yes"),
-            ("get_cell_info", "isInterior", True),
-            ("get_cell_info", "worldspaceFormId", "00000000"),
-            ("get_cell_info", "worldspace", "Blackreach"),
-            ("get_player_info", "worldspaceName", "Blackreach"),
-            ("get_player_info", "posX", 90000),
-        ):
+            if act == "get_player_info": samples[act] = chg
+            else: samples[act].update(chg)
+            with self.subTest(action=act, change=chg):
+                st = skylink.world_state(42, transport_factory=Server(samples).connect)
+                self.assertEqual(("UNVERIFIED", False), (st["status"], st["loaded"]))
+        for act, err in (("get_cell_info", "Cell not available"), ("get_player_info", "Player not available")):
+            with self.subTest(action=act):
+                st = skylink.world_state(42, transport_factory=Server(world_samples(), errors={act: err}).connect)
+                self.assertTrue(st["status"] == "UNVERIFIED" and act not in st["evidence"]["samples"])
+        st_h = skylink.world_state(42, transport_factory=Server(world_samples(), response=lambda r: (json.dumps({"id": r["id"], "success": False, "error": "A" * 5000 + "\x1b[2J\n"}) + "\n").encode()).connect)
+        self.assertTrue(st_h["status"] == "UNVERIFIED" and len(st_h["reason"]) < 400 and "\x1b" not in st_h["reason"] and "\n" not in st_h["reason"])
+        for act, fld, val in (("get_player_info", "cellName", "Whiterun"), ("get_player_info", "posX", None), ("get_player_info", "posX", 10**400), ("get_player_info", "level", False),
+                              ("get_cell_info", "formId", "garbage"), ("get_cell_info", "name", None), ("get_menu_state", "openMenus", None), ("get_menu_state", "menuCount", 3),
+                              ("get_game_safety", "safe", 1), ("get_game_safety", "isLoading", None), ("get_game_safety", "isSaving", None), ("get_game_safety", "isInDialogue", True),
+                              ("get_game_safety", "isInDialogue", None), ("get_cell_info", "isExterior", "yes"), ("get_cell_info", "isInterior", True), ("get_cell_info", "worldspaceFormId", "00000000"),
+                              ("get_cell_info", "worldspace", "Blackreach"), ("get_player_info", "worldspaceName", "Blackreach"), ("get_player_info", "posX", 90000)):
             samples = copy.deepcopy(world_samples())
-            samples[action][field] = value
-            with self.subTest(action=action, field=field):
-                state = skylink.world_state(42, transport_factory=Server(samples).connect)
-                self.assertFalse(state["loaded"])
-                self.assertEqual(state["status"], "UNVERIFIED")
-
-    def test_invalid_pid_and_bounds_never_connect(self):
+            samples[act][fld] = val
+            with self.subTest(action=act, field=fld):
+                st = skylink.world_state(42, transport_factory=Server(samples).connect)
+                self.assertEqual((False, "UNVERIFIED"), (st["loaded"], st["status"]))
         for pid in (None, 0, -1, True, 2**32, "42"):
-            with self.subTest(pid=pid), self.assertRaises(ValueError):
-                skylink.Client(pid)
-        for options in ({"timeout": 0}, {"timeout": float("inf")}, {"timeout": True},
-                        {"max_bytes": skylink.MAX_FRAME_BYTES + 1}, {"max_bytes": 0}):
-            with self.subTest(options=options), self.assertRaises(ValueError):
-                skylink.Client(42, **options)
-        state = skylink.world_state(0)
-        self.assertFalse(state["loaded"])
-        self.assertEqual(state["status"], "UNVERIFIED")
-
+            with self.subTest(pid=pid), self.assertRaises(ValueError): skylink.Client(pid)
+        for opts in ({"timeout": 0}, {"timeout": float("inf")}, {"timeout": True}, {"max_bytes": skylink.MAX_FRAME_BYTES + 1}, {"max_bytes": 0}):
+            with self.subTest(options=opts), self.assertRaises(ValueError): skylink.Client(42, **opts)
+        self.assertEqual((False, "UNVERIFIED"), (skylink.world_state(0)["loaded"], skylink.world_state(0)["status"]))
 
 class WritePipeSmoke(unittest.TestCase):
     def test_a_closed_pipe_on_write_fails_at_once_instead_of_spinning_to_the_deadline(self):
         pipe = object.__new__(skylink._WindowsPipe)
-        pipe.handle = 1
-        pipe.api = mock.Mock()
+        pipe.handle, pipe.api = 1, mock.Mock()
         pipe.api.WriteFile.return_value = 0
-        with mock.patch.object(skylink.ctypes, "get_last_error", return_value=232), \
-                self.assertRaises(skylink.SkyLinkError):
-            pipe.write(b"{}\n")
+        with mock.patch.object(skylink.ctypes, "get_last_error", return_value=232), self.assertRaises(skylink.SkyLinkError): pipe.write(b"{}\n")
         self.assertEqual(pipe.api.WriteFile.call_count, 1)

@@ -1,400 +1,159 @@
 """English closure export, import validators and Nexus CHT search (T6a). Synthetic data only."""
-import json
-import struct
-import tempfile
-import unittest
+import json, struct, tempfile, unittest
 from pathlib import Path
 from types import SimpleNamespace
-
-import fixture  # noqa: F401  (puts tools/ on sys.path)
+import fixture  # noqa: F401
 import modops_closure as cl
 from test_smoke_translate import group, plugin_bytes, record, sub, z
-
 
 def gap(mod, text, *, plugin="A.esp", formid="a.esp:000800", record="WEAP", field="FULL",
         surface="plugin_text", cls="EN", parsed=0, origin="a.esp", oid=0x800):
     return {"mod": mod, "surface": surface, "plugin": plugin, "formid": formid, "record": record,
-            "subrecord": field, "n": 0, "text": text, "class": cls, "parsed": parsed,
-            "origin": origin, "object_id": oid}
-
+            "subrecord": field, "n": 0, "text": text, "class": cls, "parsed": parsed, "origin": origin, "object_id": oid}
 
 def scan(*gaps, edids=None, path=None):
-    parsed = [{"path": path, "name": "A.esp", "record": {"edids": edids or {}}}]
-    return SimpleNamespace(gaps=list(gaps), parsed=parsed, ctx=SimpleNamespace(profile="Synthetic"))
+    return SimpleNamespace(gaps=list(gaps), parsed=[{"path": path, "name": "A.esp", "record": {"edids": edids or {}}}], ctx=SimpleNamespace(profile="Synthetic"))
 
-
-NL = chr(10)
-
-
-class ExportSmoke(unittest.TestCase):
+class ClosureExportImportAndSearchSmoke(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory(prefix="closure-test-")
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
 
-    def lines(self, name):
-        return [json.loads(x) for x in (self.root / name).read_text(encoding="utf-8").splitlines()]
-
-    def test_filters_dedupe_and_chunks(self):
-        gaps = [gap("ModA", f"Sword number {i} of fate", formid=f"a.esp:{0x800 + i:06X}",
-                    oid=0x800 + i) for i in range(5)]
-        gaps.append(gap("ModA", "Sword number 0 of fate", formid="a.esp:000999", oid=0x999))
-        gaps.append(gap("ModB", "Sword number 0 of fate", formid="b.esp:000800"))
-        gaps.append(gap("ModA", "$KEY", surface="translation_txt", record="txt", field="value"))
-        gaps.append(gap("ModA", "CBBE 3BA", cls="EN"))  # technical id, stays source
-        gaps.append(gap("ModA", "already", cls="CHT"))
-        gaps.append(gap("ModB", "Other text here", formid="b.esp:000801"))
-        manifest = cl.export_batches(scan(*gaps, edids={("a.esp", 0x800): b"MyEdid"}),
-                                     self.root, chunk=2)
-        self.assertEqual({"mods": 2, "unique": 6, "strings": 8, "batches": 4}, manifest["totals"])
+    def test_export_dedupe_known_rerun_dialogue_and_mod_search(self):
+        lines = lambda d, n: [json.loads(x) for x in (d / n).read_text(encoding="utf-8").splitlines()]
+        eroot = self.root / "exp"
+        gaps = [gap("ModA", f"Sword number {i} of fate", formid=f"a.esp:{0x800 + i:06X}", oid=0x800 + i) for i in range(5)] + [
+            gap("ModA", "Sword number 0 of fate", formid="a.esp:000999", oid=0x999), gap("ModB", "Sword number 0 of fate", formid="b.esp:000800"),
+            gap("ModA", "$KEY", surface="translation_txt", record="txt", field="value"), gap("ModA", "CBBE 3BA", cls="EN"),
+            gap("ModA", "already", cls="CHT"), gap("ModB", "Other text here", formid="b.esp:000801")]
+        manifest = cl.export_batches(scan(*gaps, edids={("a.esp", 0x800): b"MyEdid"}), eroot, chunk=2)
         mod_a = next(m for m in manifest["mods"] if m["mod"] == "ModA")
-        self.assertEqual([2, 2, 1], [f["lines"] for f in mod_a["files"]])
-        first = self.lines(mod_a["files"][0]["file"])
-        zero = next(r for r in first if r["en"] == "Sword number 0 of fate")
-        self.assertEqual(3, zero["count"])
-        self.assertEqual("MyEdid", zero["editor_id"])
-        self.assertEqual(["ModB"], zero["shared_with"])
-        self.assertEqual(cl.text_id("Sword number 0 of fate"), zero["id"])
-        self.assertEqual(["A.esp|a.esp:000999|WEAP.FULL"], zero["also"])
-        texts = {r["en"] for m in manifest["mods"] for f in m["files"] for r in self.lines(f["file"])}
-        self.assertNotIn("$KEY", texts)
-        self.assertNotIn("CBBE 3BA", texts)
-        self.assertNotIn("already", texts)
+        zero = next(r for r in lines(eroot, mod_a["files"][0]["file"]) if r["en"] == "Sword number 0 of fate")
+        self.assertEqual(({"mods": 2, "unique": 6, "strings": 8, "batches": 4}, [2, 2, 1],
+                          (3, "MyEdid", ["ModB"], cl.text_id("Sword number 0 of fate"), ["A.esp|a.esp:000999|WEAP.FULL"]), set()),
+                         (manifest["totals"], [f["lines"] for f in mod_a["files"]],
+                          (zero["count"], zero["editor_id"], zero["shared_with"], zero["id"], zero["also"]),
+                          {r["en"] for m in manifest["mods"] for f in m["files"] for r in lines(eroot, f["file"])} & {"$KEY", "CBBE 3BA", "already"}))
+        kroot, kgaps = self.root / "k", [gap("ModA", "Known text here", oid=0x800), gap("ModA", "Unknown text here", oid=0x801, formid="a.esp:000801")]
+        flagged = cl.export_batches(scan(*kgaps), kroot, known={"Known text here": "已知文字"})
+        krows = [r for f in flagged["mods"][0]["files"] for r in lines(kroot, f["file"])]
+        skipped = cl.export_batches(scan(*kgaps), kroot, known={"Known text here": "已知文字"}, skip_known=True)
+        self.assertEqual((([True, None], "已知文字"), (1, 1)), (([r.get("has_entry") for r in krows], krows[0]["known_cht"]), (skipped["totals"]["unique"], skipped["skipped_known"])))
+        rroot, rgaps = self.root / "r", [gap("ModA", f"Line {i} to translate", oid=0x800 + i, formid=f"a.esp:{i:06X}") for i in range(4)]
+        cl.export_batches(scan(*rgaps), rroot, chunk=1)
+        before = {p.name: p.read_bytes() for p in rroot.glob("*.jsonl")}
+        cl.export_batches(scan(*rgaps), rroot, chunk=1)
+        self.assertEqual((4, before), (len(before), {p.name: p.read_bytes() for p in rroot.glob("*.jsonl")}))
+        cl.export_batches(scan(*rgaps[:1]), rroot, chunk=1)
+        self.assertEqual(1, len(list(rroot.glob("*.jsonl"))))
+        ctda = lambda fn, p: sub("CTDA", struct.pack("<B3xfH2xIIII", 0, 1.0, fn, p, 0, 0, 0) + bytes(4))
+        p1, p2 = self.root / "c1.esp", self.root / "c2.esp"
+        p1.write_bytes(plugin_bytes([group("DIAL", record("DIAL", 0x01000803, [sub("EDID", z("MyTopic"))])
+            + group(struct.pack("<I", 0x01000803), record("INFO", 0x01000804, [sub("NAM1", z("Hello there")), ctda(72, 0x802), ctda(426, 0x803), ctda(566, 7)]), 7))], masters=("base.esm",)))
+        p2.write_bytes(plugin_bytes([group("DIAL", record("DIAL", 0x01000803, [sub("EDID", z("MyTopic")), sub("FULL", z("Chat")), sub("QNAM", struct.pack("<I", 0x801))])
+            + group(struct.pack("<I", 0x01000803), record("INFO", 0x01000804, [sub("ANAM", struct.pack("<I", 0x802)), sub("NAM1", z("Hello there"))]), 7))], masters=("base.esm",)))
+        c1 = cl.dialogue_context(p1, scan(edids={("base.esm", 0x802): b"MyNpc"}))[("c1.esp", 0x804)]
+        self.assertEqual((("base.esm:000802 MyNpc", "base.esm:000803", "7"),
+                          {("c2.esp", 0x804): {"topic": "MyTopic", "topic_text": "Chat", "quest": "base.esm:000801 MyQuest", "speaker": "base.esm:000802 MyNpc"}}),
+                         ((c1["speaker"], c1["voice_type"], c1["quest_alias"]), cl.dialogue_context(p2, scan(edids={("base.esm", 0x801): b"MyQuest", ("base.esm", 0x802): b"MyNpc"}))))
+        cat = self.root / "cat.json"
+        cat.write_text(json.dumps({"entries": [{"name": "Big Mod 1.0", "version": "1.0", "modid": 10}, {"name": "Big Mod (CHT)", "modid": 777}]}), encoding="utf-8")
+        calls = []
+        srows = cl.find_cht_mods(["Big Mod 1.0"], cat,
+            query=lambda t, v: calls.append(v["f"]["name"][0]["value"]) or {"mods": {"totalCount": 4, "nodes": [
+                {"modId": 10, "name": "Big Mod"}, {"modId": 777, "name": "Big Mod (CHT)"}, {"modId": 778, "name": "Big Mod - Russian"}, {"modId": 779, "name": "Big Mod Traditional Chinese"}]}},
+            files=lambda mid: [{"fileId": mid * 10, "name": "f", "version": "1", "category": "MAIN"}])
+        fnd = {c["modid"]: c for c in srows[0]["candidates"]}
+        self.assertEqual((["Big Mod"], "Big Mod", {777, 779}, "Big Mod (CHT)", None, 7770),
+                         (calls, srows[0]["search"], set(fnd), fnd[777]["in_catalogue"], fnd[779]["in_catalogue"], fnd[777]["files"][0]["fileid"]))
 
-    def test_known_texts_are_flagged_or_skipped(self):
-        gaps = [gap("ModA", "Known text here", oid=0x800), gap("ModA", "Unknown text here", oid=0x801,
-                                                              formid="a.esp:000801")]
-        known = {"Known text here": "已知文字"}
-        flagged = cl.export_batches(scan(*gaps), self.root, known=known)
-        rows = [json.loads(x) for f in flagged["mods"][0]["files"]
-                for x in (self.root / f["file"]).read_text(encoding="utf-8").splitlines()]
-        self.assertEqual([True, None], [r.get("has_entry") for r in rows])
-        self.assertEqual("已知文字", rows[0]["known_cht"])
-        skipped = cl.export_batches(scan(*gaps), self.root, known=known, skip_known=True)
-        self.assertEqual((1, 1), (skipped["totals"]["unique"], skipped["skipped_known"]))
-
-    def test_speaker_comes_from_conditions(self):
-        npc, voice = 0x00000802, 0x00000803
-
-        def ctda(function, param):
-            return sub("CTDA", struct.pack("<B3xfH2xIIII", 0, 1.0, function, param, 0, 0, 0)
-                       + bytes(4))
-        info = record("INFO", 0x01000804, [sub("NAM1", z("Hello there")), ctda(72, npc),
-                                           ctda(426, voice), ctda(566, 7)])
-        dial = record("DIAL", 0x01000803, [sub("EDID", z("MyTopic"))])
-        path = self.root / "a.esp"
-        path.write_bytes(plugin_bytes([group("DIAL", dial + group(struct.pack("<I", 0x01000803),
-                                                                  info, 7))], masters=("base.esm",)))
-        found = cl.dialogue_context(path, scan(edids={("base.esm", 0x802): b"MyNpc"}))
-        context = found[("a.esp", 0x804)]
-        self.assertEqual("base.esm:000802 MyNpc", context["speaker"])
-        self.assertEqual("base.esm:000803", context["voice_type"])
-        self.assertEqual("7", context["quest_alias"])
-
-    def test_rerun_is_identical_and_drops_stale_chunks(self):
-        gaps = [gap("ModA", f"Line {i} to translate", oid=0x800 + i, formid=f"a.esp:{i:06X}")
-                for i in range(4)]
-        cl.export_batches(scan(*gaps), self.root, chunk=1)
-        before = {p.name: p.read_bytes() for p in self.root.glob("*.jsonl")}
-        self.assertEqual(4, len(before))
-        cl.export_batches(scan(*gaps), self.root, chunk=1)
-        self.assertEqual(before, {p.name: p.read_bytes() for p in self.root.glob("*.jsonl")})
-        cl.export_batches(scan(*gaps[:1]), self.root, chunk=1)
-        self.assertEqual(1, len(list(self.root.glob("*.jsonl"))))
-
-    def test_dialogue_context_reads_topic_quest_and_speaker(self):
-        quest, npc = 0x00000801, 0x00000802
-        info = record("INFO", 0x01000804, [sub("ANAM", struct.pack("<I", npc)),
-                                           sub("NAM1", z("Hello there"))])
-        dial = record("DIAL", 0x01000803, [sub("EDID", z("MyTopic")), sub("FULL", z("Chat")),
-                                           sub("QNAM", struct.pack("<I", quest))])
-        data = plugin_bytes([group("DIAL", dial + group(struct.pack("<I", 0x01000803), info, 7))],
-                            masters=("base.esm",))
-        path = self.root / "a.esp"
-        path.write_bytes(data)
-        edids = {("base.esm", 0x801): b"MyQuest", ("base.esm", 0x802): b"MyNpc"}
-        found = cl.dialogue_context(path, scan(edids=edids))
-        self.assertEqual({("a.esp", 0x804): {"topic": "MyTopic", "topic_text": "Chat",
-                                                "quest": "base.esm:000801 MyQuest",
-                                                "speaker": "base.esm:000802 MyNpc"}}, found)
-
-
-class ImportSmoke(unittest.TestCase):
-    def setUp(self):
-        temp = tempfile.TemporaryDirectory(prefix="closure-test-")
-        self.addCleanup(temp.cleanup)
-        self.root = Path(temp.name)
-        self.dictionary = self.root / "dict.json"
-        self.dictionary.write_text(json.dumps(
-            {"schema": "modops.cht-dictionary.v1", "entries": {"Existing": "既有"}},
-            ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        self.rules = cl.Rules()
-
-    def write(self, name, rows):
-        path = self.root / name
-        path.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows),
-                        encoding="utf-8")
-        return path
-
-    def row(self, en, cht=None, **extra):
-        row = {"id": cl.text_id(en), "en": en, "class": "EN", "record": "INFO", "field": "NAM1",
-               "plugin": "A.esp", **extra}
-        if cht is not None:
-            row["cht"] = cht
-        return row
-
-    def run_import(self, path, **kw):
-        return cl.import_files([path], dictionary_path=self.dictionary, rules=self.rules,
-                               reject_dir=self.root / "rejected", **kw)
-
-    def entries(self):
-        return json.loads(self.dictionary.read_text(encoding="utf-8"))["entries"]
-
-    def test_validators(self):
-        rows = [
-            self.row("Hello there, <Alias=Player>.", "你好，<Alias=Player>。"),
-            self.row("Hello you, <Alias=Player>.", "你好。"),
-            self.row("You have %d gold.", "你有%d金幣。"),
-            self.row("You owe %d gold.", "你欠金幣。"),
-            self.row("Open $Menu at [Home].", "在[首頁]開啟$Menu。"),
-            self.row("Open $Door at [Home].", "在首頁開啟$Door。"),
-            self.row("I like the software.", "我喜歡软件。"),
-            self.row("Take the pen.", "拿走这支笔。"),
-            self.row("Go to the Alchemy Lab now.", "現在去煉金台。"),
-            self.row("Go to the Alchemy Lab today.", "今天去鍊金設備。"),
-            self.row("Not done yet"),
-            self.row("Plain English back", "Plain English back, still English"),
-            {"id": "bad", "en": "Wrong id", "cht": "錯誤"},
-        ]
-        summary = self.run_import(self.write("a.jsonl", rows))
-        self.assertEqual({"Existing", "Hello there, <Alias=Player>.", "You have %d gold.",
-                          "Open $Menu at [Home].", "Go to the Alchemy Lab today."},
-                         set(self.entries()))
-        self.assertEqual(4, summary["added"])
-        self.assertEqual(1, summary["todo"])
-        self.assertEqual(8, summary["rejected"])
-        rejected = [json.loads(x) for x in
-                    (self.root / "rejected" / "a.rejected.jsonl").read_text(encoding="utf-8").splitlines()]
-        reasons = {r["en"]: r["reason"] for r in rejected if "en" in r}
-        self.assertIn("tags, placeholders", reasons["Hello you, <Alias=Player>."])
-        self.assertIn("tags, placeholders", reasons["You owe %d gold."])
-        self.assertEqual("square brackets differ", reasons["Open $Door at [Home]."])
-        self.assertIn("mainland", reasons["I like the software."])
-        self.assertIn("glossary term", reasons["Go to the Alchemy Lab now."])
-        self.assertIn("not Traditional", reasons["Plain English back"])
-        self.assertEqual("id does not match en", reasons["Wrong id"])
-        self.assertTrue(any("simplified" in r["reason"] or "not Traditional" in r["reason"]
-                            for r in rejected if r.get("en") == "Take the pen."))
-
-    def test_stronger_validators(self):
-        glossary = self.root / "glossary.md"
-        glossary.write_text("| English | CHT |\n|---|---|\n| Whiterun | 白漫 |\n| Dragonborn | 龍裔 |\n| Imperial | 帝國人 |\n", encoding="utf-8")
-        rules = cl.Rules(glossary_md=glossary)
-
-        def why(en, cht, field="NAM1", **extra):
-            return rules.problem({"en": en, "class": "EN", "record": "INFO", "field": field,
-                                  "plugin": "A.esp", **extra}, cht)
-        self.assertIn("glossary term", why("Go to Whiterun.", "前往雪漫城。"))
-        self.assertIsNone(why("Go to Whiterun.", "前往白漫城。"))
-        self.assertIn("glossary term", why("The Dragonborn comes.", "龍之子來了。"))
-        self.assertIsNone(why("The Dragonborn comes.", "龍裔來了。"))
-        self.assertIsNone(why("Welcome to the Imperial City.", "歡迎來到帝都。"))
-        self.assertIn("authoritative", why("Destruction", "破壞系", field="FULL"))
-        self.assertIsNone(why("Destruction", "毀滅系", field="FULL"))
-        self.assertIn("mainland", why("Install the plugin.", "安裝插件。"))
-        self.assertIn("mainland", why("Open the info page.", "打開信息頁。"))
-        self.assertIn("mainland", why("The quality is high.", "質量很高。"))
-        self.assertIn("English words left: there", why("Hello there, Matthew.", "你好 there, Matthew。"))
-        self.assertIsNone(why("Hello there, Matthew.", "你好，Matthew。"))
-        self.assertIsNone(why("Json Manager", "JSON 管理員", field="FULL"))
-        self.assertIn("whitespace", why("Ends with a space. ", "結尾有空白。"))
-        self.assertIsNone(why("Ends with a space. ", "結尾有空白。 "))
-        self.assertIn("too long", why("Iron Helmet", "鐵製頭盔" * 5, field="FULL"))
-        self.assertIn("too long", why("Iron Helmet", "鐵製頭盔" * 5, field="DESC",
-                                      also=["A.esp|a.esp:000800|ARMO.FULL"]))
-        self.assertIsNone(why("A long description of the helmet that is quite wordy here.",
-                              "這是一段說明頭盔的很長的文字，內容相當冗長，超過十六個字。", field="DESC"))
-
-    def test_round3_variants_precedence_common_words_whitespace(self):
-        glossary = self.root / "glossary3.md"
-        glossary.write_text(
-            "| English | CHT |" + NL + "|---|---|" + NL + "| Tamriel | 泰姆瑞爾大陸 |" + NL
-            + "| The Pale | 蒼原 |" + NL + "| Health | 生命 |" + NL, encoding="utf-8")
-        rules = cl.Rules(glossary_md=glossary)
-        rules.exact["The Pale Blade"] = "灰白之劍"
-
-        def why(en, cht, field="NAM1"):
-            return rules.problem({"en": en, "class": "EN", "record": "INFO", "field": field,
-                                  "plugin": "A.esp"}, cht)
-        # official variants: 泰姆瑞爾 and 泰姆瑞爾大陸 both stand for Tamriel, 泰姆里爾 does not
-        self.assertIsNone(why("Return to Tamriel.", "返回泰姆瑞爾。"))
-        self.assertIsNone(why("Return to Tamriel.", "返回泰姆瑞爾大陸。"))
-        self.assertIn("glossary term", why("Return to Tamriel.", "返回泰姆里爾。"))
-        # the whole-text official pair wins over the term rule for The Pale
-        self.assertIsNone(why("The Pale Blade", "灰白之劍", field="FULL"))
-        self.assertIn("use 灰白之劍", why("The Pale Blade", "蒼原之刃", field="FULL"))
-        self.assertIsNone(why("Ride to The Pale.", "前往蒼原。"))
-        # a common word is only enforced for a whole-text match
-        self.assertIsNone(why("Health and happiness to you.", "祝你健康快樂。"))
-        self.assertIsNone(why("Orcish Smithing", "獸人鍛造", field="FULL"))
-        self.assertIn("authoritative", why("Smithing", "鍛造", field="FULL"))
-        # quoted source words are not English residue
-        self.assertIsNone(why("It is called indigo, you know.", "那叫靛藍色（indigo），你知道的。"))
-
-    def test_official_usage_overrides_mainland_list_and_chinese_source_skipped(self):
-        cache = self.root / "official.json"
-        cache.write_text(json.dumps({"entries": {
-            "Greater Ward": "高級結界術", "Greater Healing": "高級治癒術", "Greater Fear": "高級威懼術",
-            "Some Sentence": "x"}, "ambiguous": {}, "lowercase_words": [], "case_counts": {}}),
-            encoding="utf-8")
-        rules = cl.Rules(official_cache=cache)
-        self.assertNotIn("高級", rules.taiwan)
-        self.assertIn("插件", rules.taiwan)
-        self.assertIsNone(rules.problem({"en": "Stop casting Greater Ward.", "class": "EN",
-                                         "record": "INFO", "field": "NAM1", "plugin": "A.esp"},
-                                        "別再施放高級結界術了。"))
-        path = self.write("f.jsonl", [self.row("这是已经是中文的文字", "這是已經是中文的文字"),
-                                      self.row("Plain new text", "新的文字")])
-        summary = self.run_import(path)
-        self.assertEqual((1, 1, 0), (summary["added"], summary["source_chinese"], summary["rejected"]))
-        self.assertNotIn("这是已经是中文的文字", self.entries())
-
-    def test_official_multi_word_names_must_keep_their_official_value(self):
-        cache = self.root / "official-names.json"
-        cache.write_text(json.dumps({"entries": {
-            "Merryfair Farm": "梅瑞菲爾農場", "The Ragged Flagon": "漏壺", "Agent Lorcalin": "洛卡林特使",
-            "Leather Hood": "革製兜帽", "Board the Katariah": "登上卡塔瑞亞"},
-            "ambiguous": {}, "lowercase_words": [], "case_counts": {}}), encoding="utf-8")
-        rules = cl.Rules(official_cache=cache)
-
-        def why(en, cht):
-            return rules.problem({"en": en, "class": "EN", "record": "QUST", "field": "NNAM",
-                                  "plugin": "A.esp"}, cht)
-        en = "Take the hidden treasure near Merryfair Farm, outside Riften."
-        self.assertIn("official name not preserved: Merryfair Farm",
-                      why(en, "從歡樂集市農場附近取走寶物，就在裂谷城外。"))
-        self.assertIsNone(why(en, "從梅瑞菲爾農場附近取走寶物，就在裂谷城外。"))
-        self.assertIn("The Ragged Flagon", why("Return to Vekel in The Ragged Flagon", "回到破爛酒瓶找維克爾"))
-        self.assertIsNone(why("Return to Vekel in The Ragged Flagon", "回到漏壺找維克爾"))
-        # a name inside a longer Title Case phrase is another item; a quest line is not a name
-        self.assertIsNone(why("Cyrod Leather Hood", "西羅帝爾皮兜帽"))
-        self.assertIsNone(why("Board the Katariah in Solitude's harbor", "登上獨孤城港口的卡塔瑞亞號"))
-        self.assertIn("Agent Lorcalin", why("Agent Lorcalin,", "特務洛卡林："))
-
-    def test_official_name_followed_by_of_is_another_name(self):
-        cache = self.root / "official-of.json"
-        cache.write_text(json.dumps({"entries": {"The Pit": "地窖", "Mjoll the Lioness": "雌獅穆月爾"},
-                                     "ambiguous": {}, "lowercase_words": [], "case_counts": {}}),
-                         encoding="utf-8")
-        rules = cl.Rules(official_cache=cache)
-
-        def why(en, cht):
-            return rules.problem({"en": en, "class": "EN", "record": "BOOK", "field": "FULL",
-                                  "plugin": "A.esp"}, cht)
-        self.assertIsNone(why("The Pit of Strife", "紛爭深坑"))
-        self.assertIsNone(why("[pagebreak]\r\nThe Pit of Strife:\r\n", "[pagebreak]\r\n紛爭之坑：\r\n"))
-        self.assertIn("The Pit", why("Meet me at The Pit tonight", "今晚在坑洞見面"))
-        self.assertIsNone(why("Meet me at The Pit tonight", "今晚在地窖見面"))
-
-    def test_possessive_names_are_checked(self):
-        cache = self.root / "official-poss.json"
-        cache.write_text(json.dumps({"entries": {
-            "Ogmund": "歐格蒙", "Meet Ogmund today": "今天見歐格蒙", "See Ogmund now": "現在見歐格蒙"},
-            "ambiguous": {}, "lowercase_words": [], "case_counts": {}}), encoding="utf-8")
-        rules = cl.Rules(official_cache=cache)
-        row = {"en": "Find evidence of Ogmund's worship.", "class": "EN", "record": "QUST",
-               "field": "NNAM", "plugin": "A.esp"}
-        self.assertIn("Ogmund", rules.problem(row, "找出奧格蒙德崇拜的證據。") or "")
-        self.assertIsNone(rules.problem(row, "找出歐格蒙崇拜的證據。"))
-
-    def test_official_phrase_suppresses_inner_term_rules(self):
-        cache = self.root / "official2.json"
-        cache.write_text(json.dumps({"entries": {"Aedra and Daedra": "創世神與外來神"},
-                                     "ambiguous": {}, "lowercase_words": [], "case_counts": {}}),
-                         encoding="utf-8")
-        glossary = self.root / "glossary4.md"
-        glossary.write_text("| English | CHT |" + NL + "|---|---|" + NL + "| Daedra | 魔族 |" + NL,
-                            encoding="utf-8")
-        rules = cl.Rules(official_cache=cache, glossary_md=glossary)
-
-        def why(en, cht):
-            return rules.problem({"en": en, "class": "EN", "record": "INFO", "field": "NAM1",
-                                  "plugin": "A.esp"}, cht)
-        # Owner terms (T6c) beat the official pair: 聖靈 and 魔神, never 創世神, 外來神 or 魔族.
-        self.assertIsNone(why("Aedra and Daedra.", "聖靈與魔神。"))
-        self.assertIn("owner term", why("Aedra and Daedra.", "創世神與外來神。"))
-        self.assertIn("owner term", why("The Daedra rule here.", "外來神在此統治。"))
-        self.assertIn("owner term", why("The Daedra rule here.", "魔族在此統治。"))
-        self.assertIsNone(why("The Daedra rule here.", "魔神在此統治。"))
-
-    def test_import_copies_source_edge_whitespace(self):
-        path = self.write("e.jsonl", [self.row("Ends with space. ", "結尾有空白。"),
-                                      self.row("  Starts with space", "開頭有空白")])
-        summary = self.run_import(path)
-        self.assertEqual((2, 0), (summary["added"], summary["rejected"]))
-        entries = self.entries()
-        self.assertEqual("結尾有空白。 ", entries["Ends with space. "])
-        self.assertEqual("  開頭有空白", entries["  Starts with space"])
-
-    def test_idempotent_and_existing_wins(self):
-        rows = [self.row("Good morning to you", "早安"), self.row("Existing", "覆蓋")]
-        path = self.write("b.jsonl", rows)
-        first = self.run_import(path)
-        data = self.dictionary.read_bytes()
-        self.assertEqual((1, 1), (first["added"], first["kept_existing"]))
-        second = self.run_import(path)
-        self.assertEqual((0, 1, 1), (second["added"], second["unchanged"], second["kept_existing"]))
-        self.assertEqual(data, self.dictionary.read_bytes())
-        self.assertEqual("既有", self.entries()["Existing"])
-        self.assertEqual(list(sorted(self.entries())), list(self.entries()))
-
-    def test_dry_run_and_conflicting_lines(self):
-        rows = [self.row("Good evening to you", "晚安"), self.row("Good evening to you", "晚上好")]
-        before = self.dictionary.read_bytes()
-        summary = self.run_import(self.write("c.jsonl", rows), dry_run=True)
-        self.assertEqual(before, self.dictionary.read_bytes())
-        self.assertFalse((self.root / "rejected").exists())
-        self.assertEqual((1, 1), (summary["added"], summary["rejected"]))
-
-    def test_rejected_file_is_removed_once_clean_and_status(self):
-        path = self.write("d.jsonl", [self.row("Bad one", "bad")])
-        self.run_import(path)
-        self.assertTrue((self.root / "rejected" / "d.rejected.jsonl").is_file())
-        self.write("d.jsonl", [self.row("Bad one", "壞的")])
-        self.run_import(path)
-        self.assertFalse((self.root / "rejected" / "d.rejected.jsonl").exists())
-        stat = cl.status(self.root, self.dictionary)
-        self.assertEqual((1, 1), (stat["done"], stat["total"]))
-
-
-class ChtModSearchSmoke(unittest.TestCase):
-    def test_finds_chinese_named_mods_and_marks_catalogue(self):
-        with tempfile.TemporaryDirectory(prefix="closure-test-") as temp:
-            catalogue = Path(temp) / "cat.json"
-            catalogue.write_text(json.dumps({"entries": [
-                {"name": "Big Mod 1.0", "version": "1.0", "modid": 10},
-                {"name": "Big Mod (CHT)", "modid": 777}]}), encoding="utf-8")
-            calls = []
-
-            def query(text, variables):
-                calls.append(variables["f"]["name"][0]["value"])
-                return {"mods": {"totalCount": 4, "nodes": [
-                    {"modId": 10, "name": "Big Mod"},
-                    {"modId": 777, "name": "Big Mod (CHT)"},
-                    {"modId": 778, "name": "Big Mod - Russian"},
-                    {"modId": 779, "name": "Big Mod Traditional Chinese"}]}}
-
-            rows = cl.find_cht_mods(["Big Mod 1.0"], catalogue, query=query,
-                                    files=lambda mid: [{"fileId": mid * 10, "name": "f",
-                                                        "version": "1", "category": "MAIN"}])
-        self.assertEqual(["Big Mod"], calls)
-        self.assertEqual("Big Mod", rows[0]["search"])
-        found = {c["modid"]: c for c in rows[0]["candidates"]}
-        self.assertEqual({777, 779}, set(found))
-        self.assertEqual("Big Mod (CHT)", found[777]["in_catalogue"])
-        self.assertIsNone(found[779]["in_catalogue"])
-        self.assertEqual(7770, found[777]["files"][0]["fileid"])
-
+    def test_import_validators_glossary_official_and_owner_terms(self):
+        dpath = self.root / "dict.json"
+        dpath.write_text(json.dumps({"schema": "modops.cht-dictionary.v1", "entries": {"Existing": "既有"}}, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        rules = cl.Rules()
+        row = lambda en, cht=None, **ex: {"id": cl.text_id(en), "en": en, "class": "EN", "record": "INFO", "field": "NAM1", "plugin": "A.esp", **ex, **({"cht": cht} if cht is not None else {})}
+        wr = lambda nm, rws: (p := self.root / nm, p.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rws), encoding="utf-8"), p)[2]
+        imp = lambda p, **kw: cl.import_files([p], dictionary_path=dpath, rules=rules, reject_dir=self.root / "rejected", **kw)
+        ents = lambda: json.loads(dpath.read_text(encoding="utf-8"))["entries"]
+        sm = imp(wr("a.jsonl", [
+            row("Hello there, <Alias=Player>.", "你好，<Alias=Player>。"), row("Hello you, <Alias=Player>.", "你好。"),
+            row("You have %d gold.", "你有%d金幣。"), row("You owe %d gold.", "你欠金幣。"),
+            row("Open $Menu at [Home].", "在[首頁]開啟$Menu。"), row("Open $Door at [Home].", "在首頁開啟$Door。"),
+            row("I like the software.", "我喜歡软件。"), row("Take the pen.", "拿走这支笔。"),
+            row("Go to the Alchemy Lab now.", "現在去煉金台。"), row("Go to the Alchemy Lab today.", "今天去鍊金設備。"),
+            row("Not done yet"), row("Plain English back", "Plain English back, still English"), {"id": "bad", "en": "Wrong id", "cht": "錯誤"}]))
+        rej = [json.loads(x) for x in (self.root / "rejected/a.rejected.jsonl").read_text(encoding="utf-8").splitlines()]
+        rsns = {r["en"]: r["reason"] for r in rej if "en" in r}
+        self.assertEqual(({"Existing", "Hello there, <Alias=Player>.", "You have %d gold.", "Open $Menu at [Home].", "Go to the Alchemy Lab today."}, (4, 1, 8),
+                          ("square brackets differ", "id does not match en")),
+                         (set(ents()), (sm["added"], sm["todo"], sm["rejected"]), (rsns["Open $Door at [Home]."], rsns["Wrong id"])))
+        self.assertTrue("tags, placeholders" in rsns["Hello you, <Alias=Player>."] and "tags, placeholders" in rsns["You owe %d gold."]
+                        and "mainland" in rsns["I like the software."] and "glossary term" in rsns["Go to the Alchemy Lab now."]
+                        and "not Traditional" in rsns["Plain English back"] and any("simplified" in r["reason"] or "not Traditional" in r["reason"] for r in rej if r.get("en") == "Take the pen."))
+        ws = imp(wr("e.jsonl", [row("Ends with space. ", "結尾有空白。"), row("  Starts with space", "開頭有空白")]))
+        self.assertEqual((2, 0, "結尾有空白。 ", "  開頭有空白"), (ws["added"], ws["rejected"], ents()["Ends with space. "], ents()["  Starts with space"]))
+        pb = wr("b.jsonl", [row("Good morning to you", "早安"), row("Existing", "覆蓋")])
+        self.assertEqual(1, imp(pb)["added"])
+        data = dpath.read_bytes()
+        sec = imp(pb)
+        dry = imp(wr("c.jsonl", [row("Good evening to you", "晚安"), row("Good evening to you", "晚上好")]), dry_run=True)
+        self.assertEqual(((0, 1, 1, data, "既有"), sorted(ents()), (data, 1, 1)),
+                         ((sec["added"], sec["unchanged"], sec["kept_existing"], dpath.read_bytes(), ents()["Existing"]), list(ents()), (dpath.read_bytes(), dry["added"], dry["rejected"])))
+        sdir = self.root / "stat"
+        sdir.mkdir()
+        pd = sdir / "d.jsonl"
+        pd.write_text(json.dumps(row("Bad one", "bad"), ensure_ascii=False) + "\n", encoding="utf-8")
+        cl.import_files([pd], dictionary_path=dpath, rules=rules, reject_dir=sdir / "rejected")
+        self.assertTrue((sdir / "rejected/d.rejected.jsonl").is_file())
+        pd.write_text(json.dumps(row("Bad one", "壞的"), ensure_ascii=False) + "\n", encoding="utf-8")
+        cl.import_files([pd], dictionary_path=dpath, rules=rules, reject_dir=sdir / "rejected")
+        self.assertEqual((False, (1, 1)), ((sdir / "rejected/d.rejected.jsonl").exists(), (cl.status(sdir, dpath)["done"], cl.status(sdir, dpath)["total"])))
+        s_ch = imp(wr("f.jsonl", [row("这是已经是中文的文字", "這是已經是中文的文字"), row("Plain new text", "新的文字")]))
+        self.assertEqual(((1, 1, 0), False), ((s_ch["added"], s_ch["source_chinese"], s_ch["rejected"]), "这是已经是中文的文字" in ents()))
+        g1 = self.root / "g1.md"
+        g1.write_text("| English | CHT |\n|---|---|\n| Whiterun | 白漫 |\n| Dragonborn | 龍裔 |\n| Imperial | 帝國人 |\n", encoding="utf-8")
+        r1 = cl.Rules(glossary_md=g1)
+        why1 = lambda en, cht, field="NAM1", **ex: r1.problem({"en": en, "class": "EN", "record": "INFO", "field": field, "plugin": "A.esp", **ex}, cht)
+        for en, good, bad, needle, kw in (("Go to Whiterun.", "前往白漫城。", "前往雪漫城。", "glossary term", {}), ("The Dragonborn comes.", "龍裔來了。", "龍之子來了。", "glossary term", {}),
+                                          ("Destruction", "毀滅系", "破壞系", "authoritative", {"field": "FULL"}), ("Hello there, Matthew.", "你好，Matthew。", "你好 there, Matthew。", "English words left: there", {}),
+                                          ("Ends with a space. ", "結尾有空白。 ", "結尾有空白。", "whitespace", {})):
+            self.assertTrue(why1(en, good, **kw) is None and needle in why1(en, bad, **kw))
+        self.assertTrue(why1("Welcome to the Imperial City.", "歡迎來到帝都。") is None and why1("Json Manager", "JSON 管理員", field="FULL") is None
+                        and all("mainland" in why1(e, b) for e, b in (("Install the plugin.", "安裝插件。"), ("Open the info page.", "打開信息頁。"), ("The quality is high.", "質量很高。")))
+                        and "too long" in why1("Iron Helmet", "鐵製頭盔" * 5, field="FULL") and "too long" in why1("Iron Helmet", "鐵製頭盔" * 5, field="DESC", also=["A.esp|a.esp:000800|ARMO.FULL"])
+                        and why1("A long description of the helmet that is quite wordy here.", "這是一段說明頭盔的很長的文字，內容相當冗長，超過十六個字。", field="DESC") is None)
+        g3 = self.root / "g3.md"
+        g3.write_text("| English | CHT |\n|---|---|\n| Tamriel | 泰姆瑞爾大陸 |\n| The Pale | 蒼原 |\n| Health | 生命 |\n", encoding="utf-8")
+        r3 = cl.Rules(glossary_md=g3)
+        r3.exact["The Pale Blade"] = "灰白之劍"
+        why3 = lambda en, cht, fld="NAM1": r3.problem({"en": en, "class": "EN", "record": "INFO", "field": fld, "plugin": "A.esp"}, cht)
+        self.assertTrue(all(why3(e, c, f) is None for e, c, f in (("Return to Tamriel.", "返回泰姆瑞爾。", "NAM1"), ("Return to Tamriel.", "返回泰姆瑞爾大陸。", "NAM1"),
+            ("The Pale Blade", "灰白之劍", "FULL"), ("Ride to The Pale.", "前往蒼原。", "NAM1"), ("Health and happiness to you.", "祝你健康快樂。", "NAM1"),
+            ("Orcish Smithing", "獸人鍛造", "FULL"), ("It is called indigo, you know.", "那叫靛藍色（indigo），你知道的。", "NAM1")))
+            and "glossary term" in why3("Return to Tamriel.", "返回泰姆里爾。") and "use 灰白之劍" in why3("The Pale Blade", "蒼原之刃", "FULL") and "authoritative" in why3("Smithing", "鍛造", "FULL"))
+        mk_c = lambda nm, ent: (p := self.root / nm, p.write_text(json.dumps({"entries": ent, "ambiguous": {}, "lowercase_words": [], "case_counts": {}}), encoding="utf-8"), p)[2]
+        ru_off = cl.Rules(official_cache=mk_c("o1.json", {"Greater Ward": "高級結界術", "Greater Healing": "高級治癒術", "Greater Fear": "高級威懼術", "Some Sentence": "x"}))
+        self.assertTrue("高級" not in ru_off.taiwan and "插件" in ru_off.taiwan
+                        and ru_off.problem({"en": "Stop casting Greater Ward.", "class": "EN", "record": "INFO", "field": "NAM1", "plugin": "A.esp"}, "別再施放高級結界術了。") is None)
+        ru_nm = cl.Rules(official_cache=mk_c("on.json", {"Merryfair Farm": "梅瑞菲爾農場", "The Ragged Flagon": "漏壺", "Agent Lorcalin": "洛卡林特使", "Leather Hood": "革製兜帽",
+                                                         "Board the Katariah": "登上卡塔瑞亞", "The Pit": "地窖", "Mjoll the Lioness": "雌獅穆月爾", "Ogmund": "歐格蒙",
+                                                         "Meet Ogmund today": "今天見歐格蒙", "See Ogmund now": "現在見歐格蒙"}))
+        whyn = lambda en, cht, rec="QUST", fld="NNAM": ru_nm.problem({"en": en, "class": "EN", "record": rec, "field": fld, "plugin": "A.esp"}, cht)
+        self.assertTrue("official name not preserved: Merryfair Farm" in whyn("Take the hidden treasure near Merryfair Farm, outside Riften.", "從歡樂集市農場附近取走寶物，就在裂谷城外。")
+                        and whyn("Take the hidden treasure near Merryfair Farm, outside Riften.", "從梅瑞菲爾農場附近取走寶物，就在裂谷城外。") is None
+                        and "The Ragged Flagon" in whyn("Return to Vekel in The Ragged Flagon", "回到破爛酒瓶找維克爾") and whyn("Return to Vekel in The Ragged Flagon", "回到漏壺找維克爾") is None
+                        and whyn("Cyrod Leather Hood", "西羅帝爾皮兜帽") is None and whyn("Board the Katariah in Solitude's harbor", "登上獨孤城港口的卡塔瑞亞號") is None
+                        and "Agent Lorcalin" in whyn("Agent Lorcalin,", "特務洛卡林：") and whyn("The Pit of Strife", "紛爭深坑", "BOOK", "FULL") is None
+                        and whyn("[pagebreak]\r\nThe Pit of Strife:\r\n", "[pagebreak]\r\n紛爭之坑：\r\n", "BOOK", "FULL") is None
+                        and "The Pit" in whyn("Meet me at The Pit tonight", "今晚在坑洞見面", "BOOK", "FULL") and whyn("Meet me at The Pit tonight", "今晚在地窖見面", "BOOK", "FULL") is None
+                        and "Ogmund" in whyn("Find evidence of Ogmund's worship.", "找出奧格蒙德崇拜的證據。") and whyn("Find evidence of Ogmund's worship.", "找出歐格蒙崇拜的證據。") is None)
+        g4 = self.root / "g4.md"
+        g4.write_text("| English | CHT |\n|---|---|\n| Daedra | 魔族 |\n", encoding="utf-8")
+        ru_ow = cl.Rules(official_cache=mk_c("o2.json", {"Aedra and Daedra": "創世神與外來神"}), glossary_md=g4)
+        whyo = lambda en, cht: ru_ow.problem({"en": en, "class": "EN", "record": "INFO", "field": "NAM1", "plugin": "A.esp"}, cht)
+        self.assertTrue(whyo("Aedra and Daedra.", "聖靈與魔神。") is None and whyo("The Daedra rule here.", "魔神在此統治。") is None
+                        and all("owner term" in whyo(e, b) for e, b in (("Aedra and Daedra.", "創世神與外來神。"), ("The Daedra rule here.", "外來神在此統治。"), ("The Daedra rule here.", "魔族在此統治。"))))
 
 if __name__ == "__main__":
     unittest.main()

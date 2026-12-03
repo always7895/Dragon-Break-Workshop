@@ -1,250 +1,122 @@
-"""Offline checks for the single owner download page (E8): merge, dedupe, cache removal,
-URL-only section, FOMOD info rows, atomic write and legacy redirects. No network."""
-import hashlib
-import json
-import tempfile
-import unittest
+"""Offline checks for the single owner download page (E8): merge, dedupe, cache removal,"""
+import hashlib, json, re, tempfile, unittest
 from pathlib import Path
 from unittest import mock
-
 from fixture import modops
-import modops_owner_click as owner
-import modops_add
+import modops_add, modops_owner_click as owner
 
-
-def _nexus(name, modid, fileid, archive):
-    return {"name": name, "kind": "nexus", "modid": modid, "fileid": fileid, "archive": archive}
-
+_nexus = lambda name, modid, fileid, archive: {"name": name, "kind": "nexus", "modid": modid, "fileid": fileid, "archive": archive}
 
 class OwnerDownloadPageTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
-        self.cache = self.root / "cache"
+        self.cache, self.downloads = self.root / "cache", self.root / "downloads"
         self.cache.mkdir()
-        self.downloads = self.root / "downloads"
         self.downloads.mkdir()
-        # Any network use is a test failure.
         for target in ("urllib.request.urlopen", "modops.nexus_query", "modops.nexus_files"):
-            patcher = mock.patch(target, side_effect=AssertionError("network used: " + target))
-            patcher.start()
-            self.addCleanup(patcher.stop)
+            p = mock.patch(target, side_effect=AssertionError("network used: " + target))
+            p.start()
+            self.addCleanup(p.stop)
 
     def cache_archive(self, name, modid, fileid, data):
-        path = self.cache / name
-        path.write_bytes(data)
-        index_path = self.cache / modops.CACHE_INDEX
-        rows = {}
-        if index_path.is_file():
-            rows = json.loads(index_path.read_text(encoding="utf-8"))["archives"]
-        rows[name] = {"kind": "nexus", "modid": modid, "fileid": fileid, "size": len(data),
-                      "sha256": hashlib.sha256(data).hexdigest(),
-                      "md5": hashlib.md5(data).hexdigest()}
-        index_path.write_text(json.dumps({"schema": "dbw.archive-cache.v1", "archives": rows}),
-                              encoding="utf-8")
-        return path
+        p, ip = self.cache / name, self.cache / modops.CACHE_INDEX
+        p.write_bytes(data)
+        rows = json.loads(ip.read_text(encoding="utf-8"))["archives"] if ip.is_file() else {}
+        rows[name] = {"kind": "nexus", "modid": modid, "fileid": fileid, "size": len(data), "sha256": hashlib.sha256(data).hexdigest(), "md5": hashlib.md5(data).hexdigest()}
+        ip.write_text(json.dumps({"schema": "dbw.archive-cache.v1", "archives": rows}), encoding="utf-8")
+        return p
 
-    def test_merge_three_sources_and_dedupe_by_modid_fileid(self):
-        required = [_nexus("Alpha", 50, 70, "alpha.7z")]
-        optional = [{"name": "Alpha 4K", "modid": 50, "fileid": 70, "archive": "alpha-4k.7z"},
-                    {"name": "Beta 4K", "modid": 53, "fileid": 73, "archive": "beta-4k.7z"}]
-        compat = [{"status": "PENDING_OWNER_CLICK", "nexus_modid": 52, "file_id": 72,
-                   "file_name": "Gamma Patch.7z", "file_check": "MATCH", "patch_plugins": ["Gamma Patch.esp"],
-                   "patch_for": ["Gamma Mod"], "trigger_plugin": "Gamma.esp"}]
-        plan = owner.owner_click_plan(required=required, optional_4k=optional,
-                                      compat_candidates=compat, cache_roots=[self.cache])
-        counts = plan["counts"]
-        self.assertEqual(1, counts["groups"]["required"])
-        self.assertEqual(1, counts["groups"]["compat"])
-        self.assertEqual(1, counts["groups"]["4k"])
-        self.assertEqual(3, counts["download_rows"])  # (50,70) merged once, so 2 4K sources become 1 row
-        self.assertEqual(1, counts["merged_duplicates"])
-        alpha = plan["groups"]["required"][0]
-        self.assertEqual((50, 70), (alpha["modid"], alpha["fileid"]))
-        self.assertEqual(["required", "4K"], alpha["reasons"])
-        self.assertEqual("https://www.nexusmods.com/skyrimspecialedition/mods/52?tab=files&file_id=72",
-                         plan["groups"]["compat"][0]["url"])
-        self.assertEqual("compatibility patch for Gamma Mod", plan["groups"]["compat"][0]["reasons"][0])
-        self.assertEqual("Gamma Patch.esp", plan["groups"]["compat"][0]["mod_name"])
-        self.assertEqual(3, sum(counts["sources"].values()) - counts["merged_duplicates"])
-
-    def test_cached_verified_rows_removed_corrupt_cache_kept(self):
+    def test_merge_cache_arrived_url_only_pin_and_non_nexus(self):
+        opt = [{"name": "Alpha 4K", "modid": 50, "fileid": 70, "archive": "alpha-4k.7z"}, {"name": "Beta 4K", "modid": 53, "fileid": 73, "archive": "beta-4k.7z"}]
+        compat = [{"status": "PENDING_OWNER_CLICK", "nexus_modid": 52, "file_id": 72, "file_name": "Gamma Patch.7z", "file_check": "MATCH",
+                   "patch_plugins": ["Gamma Patch.esp"], "patch_for": ["Gamma Mod"], "trigger_plugin": "Gamma.esp"}]
+        plan = owner.owner_click_plan(required=[_nexus("Alpha", 50, 70, "alpha.7z")], optional_4k=opt, compat_candidates=compat, cache_roots=[self.cache])
+        c, a = plan["counts"], plan["groups"]["required"][0]
+        self.assertEqual((1, 1, 1, 3, 1, (50, 70), ["required", "4K"], "https://www.nexusmods.com/skyrimspecialedition/mods/52?tab=files&file_id=72",
+                          "compatibility patch for Gamma Mod", "Gamma Patch.esp", 3),
+                         (c["groups"]["required"], c["groups"]["compat"], c["groups"]["4k"], c["download_rows"], c["merged_duplicates"],
+                          (a["modid"], a["fileid"]), a["reasons"], plan["groups"]["compat"][0]["url"], plan["groups"]["compat"][0]["reasons"][0],
+                          plan["groups"]["compat"][0]["mod_name"], sum(c["sources"].values()) - c["merged_duplicates"]))
         self.cache_archive("good.7z", 60, 80, b"good bytes")
         bad = self.cache_archive("bad.7z", 61, 81, b"expected bytes")
-        bad.write_bytes(b"tampered bytes")  # same name, wrong content
-        required = [_nexus("Good", 60, 80, "good.7z"), _nexus("Bad", 61, 81, "bad.7z"),
-                    _nexus("Owed", 62, 82, "owed.7z")]
-        plan = owner.owner_click_plan(required=required, cache_roots=[self.cache])
-        self.assertEqual([(61, 81), (62, 82)], [(r["modid"], r["fileid"]) for r in plan["groups"]["required"]])
-        self.assertEqual(1, plan["counts"]["cached_removed"]["required"])
-        self.assertEqual(b"tampered bytes", bad.read_bytes())  # read only, never quarantined
-        self.assertTrue((self.cache / "good.7z").is_file())
+        bad.write_bytes(b"tampered bytes")
+        p2 = owner.owner_click_plan(required=[_nexus("Good", 60, 80, "good.7z"), _nexus("Bad", 61, 81, "bad.7z"), _nexus("Owed", 62, 82, "owed.7z")], cache_roots=[self.cache])
+        self.assertEqual(([(61, 81), (62, 82)], 1, b"tampered bytes", True),
+                         ([(r["modid"], r["fileid"]) for r in p2["groups"]["required"]], p2["counts"]["cached_removed"]["required"], bad.read_bytes(), (self.cache / "good.7z").is_file()))
+        p3 = owner.owner_click_plan(required=[_nexus("Alpha", 50, 70, "a.7z"), _nexus("Beta", 51, 71, "b.7z")], arrived=[(50, 70)], cache_roots=[])
+        self.assertEqual([(51, 71)], [(r["modid"], r["fileid"]) for r in p3["groups"]["required"]])
+        p4 = owner.owner_click_plan(required=[{"name": "No File Id", "kind": "nexus", "modid": 90, "fileid": None, "archive": ""}],
+                                    compat_candidates=[{"status": "MASTERLIST_URL_ONLY", "nexus_modid": 91, "file_id": None, "trigger_plugin": "Url.esp",
+                                                        "url_text": ["https://www.nexusmods.com/skyrimspecialedition/mods/91"], "patch_for": [], "patch_plugins": []}], cache_roots=[])
+        pg4 = owner.render_owner_download_html(p4)
+        self.assertEqual((0, 2, []), (p4["counts"]["download_rows"], p4["counts"]["url_only_rows"], modops_add.pending_nexus_click_entries(self._write(pg4))))
+        self.assertTrue("<code>https://www.nexusmods.com/skyrimspecialedition/mods/90?tab=files</code>" in pg4 and "mods/91" in pg4 and '<li><a href="https://www.nexusmods.com/skyrimspecialedition/mods/91' not in pg4)
+        p5 = owner.owner_click_plan(compat_candidates=[{"status": "PENDING_OWNER_CLICK", "nexus_modid": 70, "file_id": 700, "file_name": "Pinned.7z", "file_check": "MATCH",
+                                                        "patch_plugins": ["Pinned.esp"], "patch_for": ["Base"], "trigger_plugin": "Base.esp"}],
+                                    needs_fomod_pin=[{"modid": 70, "fileid": 700, "name": "Pinned.7z"}], cache_roots=[])
+        pg5 = owner.render_owner_download_html(p5)
+        self.assertTrue((p5["counts"]["groups"]["compat"], p5["counts"]["needs_fomod_pin_info"]) == (0, 1) and "mods/70?tab=files&amp;file_id=700" not in pg5.split("Info only")[0] and "not a download" in pg5)
+        p6 = owner.owner_click_plan(required=[{"name": "Gh", "kind": "github", "repo": "a/b", "tag": "v1", "archive": "x.zip"}, _nexus("Alpha", 50, 70, "a.7z")], cache_roots=[])
+        self.assertEqual((1, 1), (p6["counts"]["non_nexus_skipped"], p6["counts"]["groups"]["required"]))
 
-    def test_arrived_pairs_dropped_like_cached(self):
-        required = [_nexus("Alpha", 50, 70, "a.7z"), _nexus("Beta", 51, 71, "b.7z")]
-        plan = owner.owner_click_plan(required=required, arrived=[(50, 70)], cache_roots=[])
-        self.assertEqual([(51, 71)], [(r["modid"], r["fileid"]) for r in plan["groups"]["required"]])
-
-    def test_url_only_section_is_plain_text_and_not_a_download(self):
-        required = [{"name": "No File Id", "kind": "nexus", "modid": 90, "fileid": None, "archive": ""}]
-        compat = [{"status": "MASTERLIST_URL_ONLY", "nexus_modid": 91, "file_id": None,
-                   "trigger_plugin": "Url.esp", "url_text": ["https://www.nexusmods.com/skyrimspecialedition/mods/91"],
-                   "patch_for": [], "patch_plugins": []}]
-        plan = owner.owner_click_plan(required=required, compat_candidates=compat, cache_roots=[])
-        self.assertEqual(0, plan["counts"]["download_rows"])
-        self.assertEqual(2, plan["counts"]["url_only_rows"])
-        page = owner.render_owner_download_html(plan)
-        self.assertIn("<code>https://www.nexusmods.com/skyrimspecialedition/mods/90?tab=files</code>", page)
-        self.assertIn("mods/91", page)
-        self.assertNotIn('<li><a href="https://www.nexusmods.com/skyrimspecialedition/mods/91', page)
-        self.assertEqual([], modops_add.pending_nexus_click_entries(self._write(page)))
-
-    def test_needs_fomod_pin_is_info_only(self):
-        compat = [{"status": "PENDING_OWNER_CLICK", "nexus_modid": 70, "file_id": 700,
-                   "file_name": "Pinned.7z", "file_check": "MATCH", "patch_plugins": ["Pinned.esp"], "patch_for": ["Base"],
-                   "trigger_plugin": "Base.esp"}]
-        pins = [{"modid": 70, "fileid": 700, "name": "Pinned.7z"}]
-        plan = owner.owner_click_plan(compat_candidates=compat, needs_fomod_pin=pins, cache_roots=[])
-        self.assertEqual(0, plan["counts"]["groups"]["compat"])
-        self.assertEqual(1, plan["counts"]["needs_fomod_pin_info"])
-        page = owner.render_owner_download_html(plan)
-        self.assertNotIn("mods/70?tab=files&amp;file_id=700", page.split("Info only")[0])
-        self.assertIn("not a download", page)
-
-    def test_non_nexus_assets_not_listed_on_owner_page(self):
-        required = [{"name": "Gh", "kind": "github", "repo": "a/b", "tag": "v1", "archive": "x.zip"},
-                    _nexus("Alpha", 50, 70, "a.7z")]
-        plan = owner.owner_click_plan(required=required, cache_roots=[])
-        self.assertEqual(1, plan["counts"]["non_nexus_skipped"])
-        self.assertEqual(1, plan["counts"]["groups"]["required"])
-
-    def test_write_is_atomic_and_legacy_4k_names_redirect(self):
-        required = [_nexus("Alpha", 50, 70, "a.7z")]
-        optional = [{"name": "Beta 4K", "modid": 53, "fileid": 73, "archive": "beta-4k.7z"}]
-        plan = owner.write_owner_download_page(self.downloads, required=required,
-                                               optional_4k=optional, cache_roots=[self.cache])
+    def test_write_atomic_legacy_validation_and_compat_confirmation(self):
+        opt = [{"name": "Beta 4K", "modid": 53, "fileid": 73, "archive": "beta-4k.7z"}]
+        plan = owner.write_owner_download_page(self.downloads, required=[_nexus("Alpha", 50, 70, "a.7z")], optional_4k=opt, cache_roots=[self.cache])
         page = self.downloads / "modops-nexus-click.html"
-        self.assertEqual(str(page), plan["page"])
-        text = page.read_text(encoding="utf-8")
-        self.assertIn("Overall: 0/1 done; 1 needed.", text)
-        self.assertIn("optional 4K upgrades", text)
-        self.assertNotIn("Compatibility patches", text)  # no compatibility rows, no empty heading
-        self.assertEqual({"modops-nexus-click.html", "modops-nexus-click-4k.html",
-                          "modops-nexus-click-4k-part2.html"} - {"modops-nexus-click.html"},
-                         {Path(p).name for p in plan["legacy"]})
-        stub = (self.downloads / "modops-nexus-click-4k.html").read_text(encoding="utf-8")
-        self.assertIn('content="0; url=modops-nexus-click.html"', stub)
-        self.assertNotIn("click Files", stub)
-        self.assertEqual([], [p for p in self.downloads.iterdir() if p.name.endswith(".modops-tmp")])
-        # the add path reads back required rows only: 4K and compatibility rows are marked
-        entries = modops_add.pending_nexus_click_entries(page)
-        self.assertEqual({(50, 70)}, {(e["modid"], e["fileid"]) for e in entries})
-        self.assertIn('<li data-group="4k">', text)
-
-    def test_write_without_legacy_leaves_old_names_alone(self):
+        text, stub = page.read_text(encoding="utf-8"), (self.downloads / "modops-nexus-click-4k.html").read_text(encoding="utf-8")
+        self.assertEqual((str(page), {"modops-nexus-click-4k.html", "modops-nexus-click-4k-part2.html"}, [], {(50, 70)}),
+                         (plan["page"], {Path(p).name for p in plan["legacy"]}, [p for p in self.downloads.iterdir() if p.name.endswith(".modops-tmp")], {(e["modid"], e["fileid"]) for e in modops_add.pending_nexus_click_entries(page)}))
+        self.assertTrue("Overall: 0/1 done; 1 needed." in text and "optional 4K upgrades" in text and "Compatibility patches" not in text and '<li data-group="4k">' in text and 'content="0; url=modops-nexus-click.html"' in stub and "click Files" not in stub)
         (self.downloads / "modops-nexus-click-4k.html").write_text("old", encoding="utf-8")
-        plan = owner.write_owner_download_page(self.downloads, required=[_nexus("A", 1, 2, "a.7z")],
-                                               cache_roots=[], write_legacy=False)
-        self.assertEqual([], plan["legacy"])
-        self.assertEqual("old", (self.downloads / "modops-nexus-click-4k.html").read_text(encoding="utf-8"))
+        p2 = owner.write_owner_download_page(self.downloads, required=[_nexus("A", 1, 2, "a.7z")], cache_roots=[], write_legacy=False)
+        self.assertEqual(([], "old"), (p2["legacy"], (self.downloads / "modops-nexus-click-4k.html").read_text(encoding="utf-8")))
+        for kw, pat in (({"required": [{"name": "X", "kind": "nexus", "modid": None, "fileid": 3}]}, "lacks modid"), ({"needs_fomod_pin": [{"modid": 1, "fileid": None, "name": "Z"}]}, "exact modid/fileid")):
+            with self.assertRaisesRegex(ValueError, pat): owner.owner_click_plan(cache_roots=[], **kw)
+        item = lambda check, fid, **ex: {"status": "PENDING_OWNER_CLICK", "nexus_modid": 80, "file_id": fid, "file_name": "P.7z", "file_check": check,
+                                         "patch_plugins": ["P.esp"], "patch_for": ["Base"], "trigger_plugin": "Base.esp", "url_text": []} | ex
+        p3 = owner.owner_click_plan(compat_candidates=[item("MATCH", 800), item("NAME_ONLY", 801), item("MATCH", 803, patch_check="MISMATCH"), item("MATCH", 806, needs_pin=True), item(None, 810)], cache_roots=[])
+        t3 = owner.render_owner_download_html(p3)
+        self.assertEqual(([800], 4), ([r["fileid"] for r in p3["groups"]["compat"]], p3["counts"]["compat_unconfirmed"]))
+        self.assertTrue("file not confirmed: NAME_ONLY" in t3 and "file not confirmed: MATCH/MISMATCH" in t3 and all(f"file_id={fid}" not in t3 for fid in (801, 803, 806, 810)))
 
-    def test_rejects_invalid_ids_instead_of_guessing(self):
-        with self.assertRaisesRegex(ValueError, "lacks modid"):
-            owner.owner_click_plan(required=[{"name": "X", "kind": "nexus", "modid": None, "fileid": 3}],
-                                   cache_roots=[])
-        with self.assertRaisesRegex(ValueError, "exact modid/fileid"):
-            owner.owner_click_plan(needs_fomod_pin=[{"modid": 1, "fileid": None, "name": "Z"}],
-                                   cache_roots=[])
-
-    def test_compat_rows_need_a_confirmed_file(self):
-        def item(check, fid, **extra):
-            row = {"status": "PENDING_OWNER_CLICK", "nexus_modid": 80, "file_id": fid,
-                   "file_name": "P.7z", "file_check": check, "patch_plugins": ["P.esp"],
-                   "patch_for": ["Base"], "trigger_plugin": "Base.esp", "url_text": []}
-            row.update(extra)
-            return row
-        compat = [item("MATCH", 800), item("NAME_ONLY", 801),
-                  item("MATCH", 803, patch_check="MISMATCH"), item("MATCH", 806, needs_pin=True),
-                  item(None, 810)]
-        plan = owner.owner_click_plan(compat_candidates=compat, cache_roots=[])
-        self.assertEqual([800], [r["fileid"] for r in plan["groups"]["compat"]])
-        self.assertEqual(4, plan["counts"]["compat_unconfirmed"])
-        text = owner.render_owner_download_html(plan)
-        self.assertIn("file not confirmed: NAME_ONLY", text)
-        self.assertIn("file not confirmed: MATCH/MISMATCH", text)
-        for fileid in (801, 803, 806, 810):
-            self.assertNotIn("file_id=%d" % fileid, text)
-
-    def test_page_keeps_overall_progress_and_auto_refresh(self):
-        required = [_nexus("Mod %02d" % i, 100 + i, 200 + i, "m%02d.7z" % i) for i in range(30)]
-        plan = owner.owner_click_plan(required=required, arrived=[(100 + i, 200 + i) for i in range(5)],
-                                      cache_roots=[])
-        text = owner.render_owner_download_html(plan)
-        self.assertIn("Overall: 5/30 done; 25 needed. 5 archive(s) arrived (MD5 verified)", text)
-        self.assertIn('<meta http-equiv="refresh" content="5">', text)
-        small = owner.render_owner_download_html(owner.owner_click_plan(required=required[:3], cache_roots=[]))
-        self.assertNotIn("refresh", small)
-        self.assertIn("Overall: 0/3 done; 3 needed.", small)
-        done = owner.render_owner_download_html(owner.owner_click_plan(
-            required=required[:3], arrived=[(100 + i, 200 + i) for i in range(3)], cache_roots=[]))
-        self.assertIn("Nothing to click", done)
-        self.assertNotIn("<li", done)
-
-    def test_every_value_is_escaped(self):
-        required = [{"name": "<script>alert(1)</script>", "kind": "nexus", "modid": 5, "fileid": 6,
-                     "archive": '"><img src=x onerror=alert(2)>'}]
-        compat = [{"status": "MASTERLIST_URL_ONLY", "nexus_modid": 7, "trigger_plugin": "<b>X</b>.esp",
-                   "url_text": ["javascript:alert(3)", '"><svg onload=alert(4)>'], "patch_for": ['"><i>'],
-                   "patch_plugins": []}]
-        pins = [{"modid": 8, "fileid": 9, "name": "<u onclick=alert(5)>"}]
-        text = owner.render_owner_download_html(owner.owner_click_plan(
-            required=required, compat_candidates=compat, needs_fomod_pin=pins, cache_roots=[]))
-        for needle in ("<script>", "<img", "<svg", "<b>", "<i>", "<u ", 'href="javascript'):
-            self.assertNotIn(needle, text)
-        self.assertIn("&lt;script&gt;", text)
-        hrefs = __import__("re").findall(r'href="([^"]+)"', text)
-        self.assertTrue(all(h.startswith("https://www.nexusmods.com/skyrimspecialedition/mods/") for h in hrefs))
-
-    def test_one_builder_for_every_writer(self):
-        """nexus_click_page, the add path and the compat page all give the same page."""
-        required = [_nexus("Alpha", 50, 70, "a.7z")]
-        optional = [{"name": "Beta 4K", "modid": 53, "fileid": 73, "archive": "beta-4k.7z"}]
+    def test_progress_escaping_single_builder_and_4k_state(self):
+        req = [_nexus(f"Mod {i:02d}", 100 + i, 200 + i, f"m{i:02d}.7z") for i in range(30)]
+        t1 = owner.render_owner_download_html(owner.owner_click_plan(required=req, arrived=[(100 + i, 200 + i) for i in range(5)], cache_roots=[]))
+        t2 = owner.render_owner_download_html(owner.owner_click_plan(required=req[:3], cache_roots=[]))
+        t3 = owner.render_owner_download_html(owner.owner_click_plan(required=req[:3], arrived=[(100 + i, 200 + i) for i in range(3)], cache_roots=[]))
+        self.assertTrue("Overall: 5/30 done; 25 needed. 5 archive(s) arrived (MD5 verified)" in t1 and '<meta http-equiv="refresh" content="5">' in t1
+                        and "refresh" not in t2 and "Overall: 0/3 done; 3 needed." in t2 and "Nothing to click" in t3 and "<li" not in t3)
+        esc = owner.render_owner_download_html(owner.owner_click_plan(
+            required=[{"name": "<script>alert(1)</script>", "kind": "nexus", "modid": 5, "fileid": 6, "archive": '"><img src=x onerror=alert(2)>'}],
+            compat_candidates=[{"status": "MASTERLIST_URL_ONLY", "nexus_modid": 7, "trigger_plugin": "<b>X</b>.esp", "url_text": ["javascript:alert(3)", '"><svg onload=alert(4)>'], "patch_for": ['"><i>'], "patch_plugins": []}],
+            needs_fomod_pin=[{"modid": 8, "fileid": 9, "name": "<u onclick=alert(5)>"}], cache_roots=[]))
+        self.assertTrue(all(n not in esc for n in ("<script>", "<img", "<svg", "<b>", "<i>", "<u ", 'href="javascript')) and "&lt;script&gt;" in esc)
+        self.assertTrue(all(h.startswith("https://www.nexusmods.com/skyrimspecialedition/mods/") for h in re.findall(r'href="([^"]+)"', esc)))
+        opt = [{"name": "Beta 4K", "modid": 53, "fileid": 73, "archive": "beta-4k.7z"}]
         direct = self.downloads / "direct.html"
-        modops.nexus_click_page(required, direct, optional=optional)
-        built = owner.write_owner_download_page(self.downloads, required=required, optional_4k=optional,
-                                                write_legacy=False)
-        self.assertEqual(direct.read_text(encoding="utf-8"),
-                         (self.downloads / "modops-nexus-click.html").read_text(encoding="utf-8"))
-        self.assertEqual("modops-nexus-click.html", Path(built["page"]).name)
-
-    def test_four_k_rows_stay_optional_after_an_add(self):
-        """A writer that knows only the required list (the add path) keeps the saved 4K rows as 4K
-        rows and never turns them into required downloads."""
+        modops.nexus_click_page([_nexus("Alpha", 50, 70, "a.7z")], direct, optional=opt)
+        built = owner.write_owner_download_page(self.downloads, required=[_nexus("Alpha", 50, 70, "a.7z")], optional_4k=opt, write_legacy=False)
+        self.assertEqual((direct.read_text(encoding="utf-8"), "modops-nexus-click.html"), ((self.downloads / "modops-nexus-click.html").read_text(encoding="utf-8"), Path(built["page"]).name))
         class Ctx:
-            downloads = self.downloads
-            download_cache = None
+            downloads, download_cache = self.downloads, None
         ctx = Ctx()
-        optional = [{"name": "Beta 4K", "modid": 53, "fileid": 73, "archive": "beta-4k.7z"}]
-        owner.write_page_with_state(ctx, [_nexus("Alpha", 50, 70, "a.7z")], optional=optional)
+        owner.write_page_with_state(ctx, [_nexus("Alpha", 50, 70, "a.7z")], optional=opt)
         page = self.downloads / "modops-nexus-click.html"
         pending = modops_add.pending_nexus_click_entries(page)
         self.assertEqual([(50, 70)], [(e["modid"], e["fileid"]) for e in pending])
-        owner.write_page_with_state(ctx, pending + [_nexus("Gamma", 51, 71, "g.7z")])  # as apply_selected does
-        text = page.read_text(encoding="utf-8")
-        self.assertIn("Overall: 0/2 done; 2 needed.", text)
-        self.assertIn('<li data-group="4k"><a href=', text)
-        self.assertEqual({(50, 70), (51, 71)},
-                         {(e["modid"], e["fileid"]) for e in modops_add.pending_nexus_click_entries(page)})
-        # an acquire pass that has the 4K list of its run replaces the saved list
+        owner.write_page_with_state(ctx, pending + [_nexus("Gamma", 51, 71, "g.7z")])
+        txt = page.read_text(encoding="utf-8")
+        self.assertTrue("Overall: 0/2 done; 2 needed." in txt and '<li data-group="4k"><a href=' in txt)
+        self.assertEqual({(50, 70), (51, 71)}, {(e["modid"], e["fileid"]) for e in modops_add.pending_nexus_click_entries(page)})
         owner.write_page_with_state(ctx, [], optional=[])
         self.assertNotIn("optional 4K", page.read_text(encoding="utf-8"))
 
     def _write(self, text):
-        path = self.downloads / "probe-page.html"
-        path.write_text(text, encoding="utf-8")
-        return path
-
+        p = self.downloads / "probe-page.html"
+        p.write_text(text, encoding="utf-8")
+        return p
 
 if __name__ == "__main__":
     unittest.main()

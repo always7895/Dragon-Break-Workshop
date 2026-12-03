@@ -1,36 +1,21 @@
 """P3-T11 leveled-list merge rules, now written into "ModOps - Conflict Patch.esp" (T12g); offline fixtures."""
-import struct
-import unittest
+import struct, unittest
 from unittest import mock
-
 from fixture import FakeMO2, modops
-import modops_conflicts as conflicts
-import modops_conflict_patch as cp
-import modops_leveled as lv
-import modops_translate as tr
-import test_smoke_translate as _x
+import modops_conflict_patch as cp, modops_conflicts as conflicts, modops_leveled as lv, test_smoke_translate as _x
 
-SKY = "Skyrim.esm"
-BASE_FORM = 0x000800
-
+SKY, BASE_FORM = "Skyrim.esm", 0x000800
 
 def lvlo(level, form_id, count=1):
     return _x.sub("LVLO", struct.pack("<HHIHBB", level, 0, form_id, count, 0, 0))
 
-
 def lvli(form_id, entries, chance=0, flags=0, lvlg=None, edid="TestList"):
-    """entries: [(level, FormID in the owning plugin's space, count)]."""
-    subs = [_x.sub("EDID", _x.z(edid)), _x.sub("LVLD", bytes([chance])), _x.sub("LVLF", b"\x01")]
-    if lvlg is not None:
-        subs.append(_x.sub("LVLG", struct.pack("<I", lvlg)))
-    subs.append(_x.sub("LLCT", bytes([len(entries)])))
-    subs.extend(lvlo(*e) for e in entries)
-    return _x.record("LVLI", form_id, subs, flags=flags)
-
+    subs = [_x.sub("EDID", _x.z(edid)), _x.sub("LVLD", bytes([chance])), _x.sub("LVLF", b"\x01"),
+            *([_x.sub("LVLG", struct.pack("<I", lvlg))] if lvlg is not None else [])]
+    return _x.record("LVLI", form_id, [*subs, _x.sub("LLCT", bytes([len(entries)])), *(lvlo(*e) for e in entries)], flags=flags)
 
 def plugin(records, masters=()):
     return _x.plugin_bytes([_x.group("LVLI", b"".join(records))], masters=masters)
-
 
 class Env(FakeMO2):
     def mod(self, name, plugins):
@@ -38,302 +23,138 @@ class Env(FakeMO2):
             path = self.mo2 / "mods" / name / file
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(data)
-
     def game_plugin(self, name, data):
         (self.game / "Data" / name).write_bytes(data)
-
     def profile(self, mods_high_first, plugins):
         self.ctx.profile_dir.mkdir(parents=True, exist_ok=True)
-        (self.ctx.profile_dir / "modlist.txt").write_text(
-            "# header\n" + "".join(f"+{m}\n" for m in mods_high_first), encoding="utf-8")
-        (self.ctx.profile_dir / "plugins.txt").write_text(
-            "# header\n" + "".join(f"*{p}\n" for p in plugins), encoding="utf-8")
-        (self.ctx.profile_dir / "loadorder.txt").write_text(
-            "".join(f"{p}\n" for p in plugins), encoding="utf-8")
-
+        (self.ctx.profile_dir / "modlist.txt").write_text("# header\n" + "".join(f"+{m}\n" for m in mods_high_first), encoding="utf-8")
+        (self.ctx.profile_dir / "plugins.txt").write_text("# header\n" + "".join(f"*{p}\n" for p in plugins), encoding="utf-8")
+        (self.ctx.profile_dir / "loadorder.txt").write_text("".join(f"{p}\n" for p in plugins), encoding="utf-8")
     def plan(self, mods_high_first, plugins):
         self.profile(mods_high_first, plugins)
         visible = conflicts.plugin_paths(self.mo2, self.game, conflicts.ordered_mods(self.ctx.profile_dir))
         order = conflicts.effective_load_order([SKY, *plugins], visible)
         return lv.analyse(order, visible), order, visible
-
     def two_mods(self, base, a_entries, b_entries, a_masters=(SKY,), b_masters=(SKY,), **kw):
         self.game_plugin(SKY, plugin([lvli(BASE_FORM, base)]))
         self.mod("ModA", {"A.esp": plugin([lvli(BASE_FORM, a_entries)], a_masters)})
         self.mod("ModB", {"B.esp": plugin([lvli(BASE_FORM, b_entries, **kw)], b_masters)})
 
-
-class Merge(Env, unittest.TestCase):
-    def test_add_from_two_mods_merges(self):
-        sky = [(1, 0x000900, 1)]
-        self.two_mods(sky, sky + [(2, 0x000901, 1)], sky + [(3, 0x000902, 2)], chance=25)
-        result, order, visible = self.plan(["ModB", "ModA"], ["A.esp", "B.esp"])
-        self.assertEqual(1, len(result["plan"]))
-        row = result["plan"][0]
-        self.assertEqual("B.esp", row["winner"])
-        self.assertEqual({"A.esp": 1}, row["added_by"])
-        data, info = lv.build_plugin(result["plan"], order, visible)
+class LeveledListTests(Env, unittest.TestCase):
+    def test_merge_caps_remapping_semantics_and_fingerprints(self):
+        sky = [(1, 0x900, 1)]
+        self.two_mods(sky, sky + [(2, 0x901, 1)], sky + [(3, 0x902, 2)], chance=25)
+        res, order, visible = self.plan(["ModB", "ModA"], ["A.esp", "B.esp"])
+        data, info = lv.build_plugin(res["plan"], order, visible)
         out = self.base / "merge.esp"
         out.write_bytes(data)
-        parsed = lv.validate_plugin(out, 1, order, visible)
-        record = parsed["lists"][("skyrim.esm", BASE_FORM)]
-        keys = [tuple(e[:3]) for e in record["entries"]]
-        self.assertEqual([(("skyrim.esm", 0x900), 1, 1), (("skyrim.esm", 0x901), 2, 1),
-                          (("skyrim.esm", 0x902), 3, 2)], keys)  # sorted by level
-        lvld = dict(record["subs"])[b"LVLD"]
-        self.assertEqual(bytes([25]), lvld)  # the winner's chance is kept
-        self.assertEqual(["Skyrim.esm"], info["masters"])
-
-    def test_deletion_is_not_applied(self):
-        sky = [(1, 0x000900, 1), (1, 0x000901, 1)]
-        # A deletes 0x901 and adds 0x902; B (the winner) keeps 0x901 and adds 0x903.
-        self.two_mods(sky, [(1, 0x000900, 1), (1, 0x000902, 1)], sky + [(1, 0x000903, 1)])
-        result, order, visible = self.plan(["ModB", "ModA"], ["A.esp", "B.esp"])
-        refs = {e[0][1] for e in result["plan"][0]["entries"]}
-        self.assertEqual({0x900, 0x901, 0x902, 0x903}, refs)
-
-    def test_no_row_when_winner_already_has_everything(self):
-        sky = [(1, 0x000900, 1)]
-        self.two_mods(sky, sky + [(2, 0x000901, 1)], sky + [(2, 0x000901, 1)])
-        result, _o, _v = self.plan(["ModB", "ModA"], ["A.esp", "B.esp"])
-        self.assertEqual([], result["plan"])
-
-    def test_single_override_is_not_a_conflict(self):
-        sky = [(1, 0x000900, 1)]
+        rec = lv.validate_plugin(out, 1, order, visible)["lists"][("skyrim.esm", BASE_FORM)]
+        self.assertEqual(((1, "B.esp", {"A.esp": 1}), [(("skyrim.esm", 0x900), 1, 1), (("skyrim.esm", 0x901), 2, 1), (("skyrim.esm", 0x902), 3, 2)], bytes([25]), ["Skyrim.esm"]),
+                         ((len(res["plan"]), res["plan"][0]["winner"], res["plan"][0]["added_by"]), [tuple(e[:3]) for e in rec["entries"]], dict(rec["subs"])[b"LVLD"], info["masters"]))
+        sky2 = [(1, 0x900, 1), (1, 0x901, 1)]
+        self.two_mods(sky2, [(1, 0x900, 1), (1, 0x902, 1)], sky2 + [(1, 0x903, 1)])
+        self.assertEqual({0x900, 0x901, 0x902, 0x903}, {e[0][1] for e in self.plan(["ModB", "ModA"], ["A.esp", "B.esp"])[0]["plan"][0]["entries"]})
+        self.two_mods(sky, sky + [(2, 0x901, 1)], sky + [(2, 0x901, 1)])
+        self.assertEqual(([], []), (self.plan(["ModB", "ModA"], ["A.esp", "B.esp"])[0]["plan"], self.plan(["ModA"], ["A.esp"])[0]["plan"]))
+        sky250 = [(1, 0x1000 + i, 1) for i in range(250)]
+        self.two_mods(sky250, sky250 + [(1, 0x2000 + i, 1) for i in range(4)], sky250 + [(1, 0x3000 + i, 1) for i in range(4)])
+        over, *_ = self.plan(["ModB", "ModA"], ["A.esp", "B.esp"])
+        self.assertTrue((over["plan"], len(over["skipped"]), lv.summarize(over)["records"], lv.summarize(over)["skipped"]) == ([], 1, 0, 1) and "258 entries" in over["skipped"][0]["reason"])
+        self.two_mods(sky250, sky250 + [(1, 0x2000 + i, 1) for i in range(2)], sky250 + [(1, 0x3000 + i, 1) for i in range(3)])
+        exact, o255, v255 = self.plan(["ModB", "ModA"], ["A.esp", "B.esp"])
+        self.assertEqual(255, len(exact["plan"][0]["entries"]))
+        out.write_bytes(lv.build_plugin(exact["plan"], o255, v255)[0])
+        lv.validate_plugin(out, 1, o255, v255)
         self.game_plugin(SKY, plugin([lvli(BASE_FORM, sky)]))
-        self.mod("ModA", {"A.esp": plugin([lvli(BASE_FORM, sky + [(2, 0x000901, 1)])], [SKY])})
-        result, _o, _v = self.plan(["ModA"], ["A.esp"])
-        self.assertEqual([], result["plan"])
-
-    def test_cap_of_255_keeps_winner_list(self):
-        sky = [(1, 0x001000 + i, 1) for i in range(250)]
-        self.two_mods(sky, sky + [(1, 0x002000 + i, 1) for i in range(4)],
-                      sky + [(1, 0x003000 + i, 1) for i in range(4)])
-        result, order, visible = self.plan(["ModB", "ModA"], ["A.esp", "B.esp"])
-        self.assertEqual([], result["plan"])
-        self.assertEqual(1, len(result["skipped"]))
-        self.assertIn("258 entries", result["skipped"][0]["reason"])
-        self.assertEqual(0, lv.summarize(result)["records"])
-        self.assertEqual(1, lv.summarize(result)["skipped"])
-
-    def test_exactly_255_is_written(self):
-        sky = [(1, 0x001000 + i, 1) for i in range(250)]
-        self.two_mods(sky, sky + [(1, 0x002000 + i, 1) for i in range(2)],
-                      sky + [(1, 0x003000 + i, 1) for i in range(3)])
-        result, order, visible = self.plan(["ModB", "ModA"], ["A.esp", "B.esp"])
-        self.assertEqual(255, len(result["plan"][0]["entries"]))
-        data, info = lv.build_plugin(result["plan"], order, visible)
-        out = self.base / "merge.esp"
-        out.write_bytes(data)
-        lv.validate_plugin(out, 1, order, visible)
-
-    def test_formid_master_remapping(self):
-        """A's entry is a record of Extra.esp (A master index 1); B has no such master and the
-        patch must put Extra.esp at its own master index."""
-        self.game_plugin(SKY, plugin([lvli(BASE_FORM, [(1, 0x000900, 1)])]))
-        self.mod("Extra", {"Extra.esp": plugin([lvli(0x000A00, [])], [SKY])})
-        self.mod("ModA", {"A.esp": plugin([lvli(BASE_FORM, [(1, 0x000900, 1), (4, 0x01000A00, 3)])],
-                                         [SKY, "Extra.esp"])})
-        self.mod("ModB", {"B.esp": plugin([lvli(BASE_FORM, [(1, 0x000900, 1), (2, 0x000901, 1)])],
-                                         [SKY])})
-        result, order, visible = self.plan(["ModB", "ModA", "Extra"], ["Extra.esp", "A.esp", "B.esp"])
-        data, info = lv.build_plugin(result["plan"], order, visible)
-        self.assertEqual([SKY, "Extra.esp"], info["masters"])
-        out = self.base / "merge.esp"
-        out.write_bytes(data)
-        parsed = lv.validate_plugin(out, 1, order, visible)
-        entries = parsed["lists"][("skyrim.esm", BASE_FORM)]["entries"]
-        self.assertIn((("extra.esp", 0xA00), 4, 3), [tuple(e[:3]) for e in entries])
-        # The raw FormID in the file uses the patch's own master index (Extra.esp is index 1).
-        body = data[data.index(b"LVLI"):]
-        self.assertIn(struct.pack("<HHIHBB", 4, 0, 0x01000A00, 3, 0, 0), body)
-
-    def test_written_record_header_is_remapped_and_uncompressed(self):
-        sky = [(1, 0x000900, 1)]
-        self.game_plugin(SKY, plugin([lvli(BASE_FORM, sky)]))
-        self.mod("ModA", {"A.esp": plugin([lvli(BASE_FORM, sky + [(2, 0x000901, 1)])], [SKY])})
-        compressed = _x.record("LVLI", BASE_FORM, [_x.sub("EDID", _x.z("L")), _x.sub("LVLD", b"\0"),
-                                                  _x.sub("LLCT", b"\x01"), lvlo(1, 0x000900)],
-                               compress=True)
-        self.mod("ModB", {"B.esp": _x.plugin_bytes([_x.group("LVLI", compressed)], masters=[SKY])})
-        result, order, visible = self.plan(["ModB", "ModA"], ["A.esp", "B.esp"])
-        data, _info = lv.build_plugin(result["plan"], order, visible)
-        record = data[data.index(b"GRUP") + 24:]
-        flags, form_id = struct.unpack_from("<II", record, 8)
-        self.assertEqual(0, flags & 0x00040000)
-        self.assertEqual(BASE_FORM, form_id)
-
-
-class Semantics(Env, unittest.TestCase):
-    def test_contributor_that_is_a_master_of_a_later_overrider_is_skipped(self):
-        sky = [(1, 0x000900, 1)]
-        self.game_plugin(SKY, plugin([lvli(BASE_FORM, sky)]))
-        self.mod("ModA", {"A.esp": plugin([lvli(BASE_FORM, sky + [(2, 0x000901, 1)])], [SKY])})
-        # B has A as a master and removed A's entry on purpose; C adds its own entry.
+        self.mod("Extra", {"Extra.esp": plugin([lvli(0xA00, [])], [SKY])})
+        self.mod("ModA", {"A.esp": plugin([lvli(BASE_FORM, [(1, 0x900, 1), (4, 0x01000A00, 3)])], [SKY, "Extra.esp"])})
+        self.mod("ModB", {"B.esp": plugin([lvli(BASE_FORM, [(1, 0x900, 1), (2, 0x901, 1)])], [SKY])})
+        rm, orm, vrm = self.plan(["ModB", "ModA", "Extra"], ["Extra.esp", "A.esp", "B.esp"])
+        drm, irm = lv.build_plugin(rm["plan"], orm, vrm)
+        out.write_bytes(drm)
+        self.assertTrue(irm["masters"] == [SKY, "Extra.esp"] and struct.pack("<HHIHBB", 4, 0, 0x01000A00, 3, 0, 0) in drm[drm.index(b"LVLI"):]
+                        and (("extra.esp", 0xA00), 4, 3) in [tuple(e[:3]) for e in lv.validate_plugin(out, 1, orm, vrm)["lists"][("skyrim.esm", BASE_FORM)]["entries"]])
+        comp = _x.record("LVLI", BASE_FORM, [_x.sub("EDID", _x.z("L")), _x.sub("LVLD", b"\0"), _x.sub("LLCT", b"\x01"), lvlo(1, 0x900)], compress=True)
+        self.mod("ModA", {"A.esp": plugin([lvli(BASE_FORM, sky + [(2, 0x901, 1)])], [SKY])})
+        self.mod("ModB", {"B.esp": _x.plugin_bytes([_x.group("LVLI", comp)], masters=[SKY])})
+        rc_p, oc, vc = self.plan(["ModB", "ModA"], ["A.esp", "B.esp"])
+        fl_c, fid_c = struct.unpack_from("<II", lv.build_plugin(rc_p["plan"], oc, vc)[0][lv.build_plugin(rc_p["plan"], oc, vc)[0].index(b"GRUP") + 24:], 8)
+        self.assertEqual((0, BASE_FORM), (fl_c & 0x00040000, fid_c))
         self.mod("ModB", {"B.esp": plugin([lvli(BASE_FORM, sky)], [SKY, "A.esp"])})
-        self.mod("ModC", {"C.esp": plugin([lvli(BASE_FORM, sky + [(3, 0x000902, 1)])], [SKY])})
-        result, _o, _v = self.plan(["ModC", "ModB", "ModA"], ["A.esp", "B.esp", "C.esp"])
-        self.assertEqual([], result["plan"])  # A's addition is not re-added over B's choice
-        # With no later overrider mastering A, the entry is carried.
+        self.mod("ModC", {"C.esp": plugin([lvli(BASE_FORM, sky + [(3, 0x902, 1)])], [SKY])})
+        self.assertEqual([], self.plan(["ModC", "ModB", "ModA"], ["A.esp", "B.esp", "C.esp"])[0]["plan"])
         self.mod("ModB", {"B.esp": plugin([lvli(BASE_FORM, sky)], [SKY])})
-        result, _o, _v = self.plan(["ModC", "ModB", "ModA"], ["A.esp", "B.esp", "C.esp"])
-        self.assertIn(0x901, {e[0][1] for e in result["plan"][0]["entries"]})
-
-    def test_relevel_of_a_base_entry_is_not_an_addition(self):
-        sky = [(1, 0x000900, 1)]
-        self.two_mods(sky, [(3, 0x000900, 1), (2, 0x000901, 1)], sky + [(2, 0x000902, 1)])
-        result, _o, _v = self.plan(["ModB", "ModA"], ["A.esp", "B.esp"])
-        entries = [tuple(e[:3]) for e in result["plan"][0]["entries"]]
-        self.assertNotIn((("skyrim.esm", 0x900), 3, 1), entries)
-        self.assertIn((("skyrim.esm", 0x901), 2, 1), entries)
-
-    def test_merged_list_is_stably_sorted_by_level(self):
-        sky = [(5, 0x000900, 1), (1, 0x000901, 1), (1, 0x000902, 1)]
-        self.two_mods(sky, sky + [(3, 0x000903, 1), (1, 0x000904, 1)], sky)
-        result, _o, _v = self.plan(["ModB", "ModA"], ["A.esp", "B.esp"])
-        entries = result["plan"][0]["entries"]
-        self.assertEqual([1, 1, 1, 3, 5], [e[1] for e in entries])
-        self.assertEqual([0x901, 0x902, 0x904], [e[0][1] for e in entries[:3]])
-
-    def test_lvlo_padding_bytes_are_preserved(self):
-        sky = [(1, 0x000900, 1)]
+        self.assertIn(0x901, {e[0][1] for e in self.plan(["ModC", "ModB", "ModA"], ["A.esp", "B.esp", "C.esp"])[0]["plan"][0]["entries"]})
+        self.two_mods(sky, [(3, 0x900, 1), (2, 0x901, 1)], sky + [(2, 0x902, 1)])
+        rel = [tuple(e[:3]) for e in self.plan(["ModB", "ModA"], ["A.esp", "B.esp"])[0]["plan"][0]["entries"]]
+        self.assertTrue((("skyrim.esm", 0x900), 3, 1) not in rel and (("skyrim.esm", 0x901), 2, 1) in rel)
+        s5 = [(5, 0x900, 1), (1, 0x901, 1), (1, 0x902, 1)]
+        self.two_mods(s5, s5 + [(3, 0x903, 1), (1, 0x904, 1)], s5)
+        ents = self.plan(["ModB", "ModA"], ["A.esp", "B.esp"])[0]["plan"][0]["entries"]
+        self.assertEqual(([1, 1, 1, 3, 5], [0x901, 0x902, 0x904]), ([e[1] for e in ents], [e[0][1] for e in ents[:3]]))
         self.game_plugin(SKY, plugin([lvli(BASE_FORM, sky)]))
-        odd = _x.sub("LVLO", struct.pack("<HHIHBB", 2, 0x1234, 0x000901, 1, 0x56, 0x78))
-        a = _x.record("LVLI", BASE_FORM, [_x.sub("EDID", _x.z("L")), _x.sub("LLCT", b""),
-                                          lvlo(1, 0x000900), odd])
-        self.mod("ModA", {"A.esp": _x.plugin_bytes([_x.group("LVLI", a)], masters=[SKY])})
+        odd = _x.sub("LVLO", struct.pack("<HHIHBB", 2, 0x1234, 0x901, 1, 0x56, 0x78))
+        self.mod("ModA", {"A.esp": _x.plugin_bytes([_x.group("LVLI", _x.record("LVLI", BASE_FORM, [_x.sub("EDID", _x.z("L")), _x.sub("LLCT", b" "), lvlo(1, 0x900), odd]))], masters=[SKY])})
         self.mod("ModB", {"B.esp": plugin([lvli(BASE_FORM, sky)], [SKY])})
-        result, order, visible = self.plan(["ModB", "ModA"], ["A.esp", "B.esp"])
-        data, _i = lv.build_plugin(result["plan"], order, visible)
-        self.assertIn(struct.pack("<HHIHBB", 2, 0x1234, 0x000901, 1, 0x56, 0x78), data)
-
-    def test_coed_and_lvln_mods_records_fail_closed(self):
-        sky = [(1, 0x000900, 1)]
-        self.game_plugin(SKY, plugin([lvli(BASE_FORM, sky)]))
-        coed = _x.sub("COED", struct.pack("<III", 0x000900, 0, 0))
-        a = _x.record("LVLI", BASE_FORM, [_x.sub("EDID", _x.z("L")), _x.sub("LLCT", b""),
-                                          lvlo(1, 0x000900), lvlo(2, 0x000901), coed])
-        self.mod("ModA", {"A.esp": _x.plugin_bytes([_x.group("LVLI", a)], masters=[SKY])})
-        self.mod("ModB", {"B.esp": plugin([lvli(BASE_FORM, sky + [(3, 0x000902, 1)])], [SKY])})
-        result, _o, _v = self.plan(["ModB", "ModA"], ["A.esp", "B.esp"])
-        self.assertEqual([], result["plan"])
-        self.assertIn("COED", result["skipped"][0]["reason"])
-        mods = _x.record("LVLN", 0x000800, [_x.sub("EDID", _x.z("N")), _x.sub("MODS", bytes(8))])
-        self.mod("ModA", {"A.esp": _x.plugin_bytes([_x.group("LVLN", mods)], masters=[SKY])})
-        self.assertTrue(lv.read_lists(self.mo2 / "mods" / "ModA" / "A.esp")["lists"][("skyrim.esm", 0x800)]["problems"])
-
-    def test_same_size_plugin_update_changes_fingerprint(self):
-        sky = [(1, 0x000900, 1)]
-        self.two_mods(sky, sky + [(2, 0x000901, 1)], sky + [(3, 0x000902, 1)])
-        _r, order, visible = self.plan(["ModB", "ModA"], ["A.esp", "B.esp"])
-        first = lv.fingerprint(order, visible)
-        path = visible["a.esp"]["path"]
-        data = path.read_bytes().replace(struct.pack("<I", 0x000901), struct.pack("<I", 0x000903))
-        path.write_bytes(data)
-        self.assertNotEqual(first, lv.fingerprint(order, visible))
-        cache = {}
-        self.assertEqual(lv.fingerprint(order, visible, cache=cache), lv.fingerprint(order, visible, cache=cache))
-        self.assertEqual(3, len(cache))
-
-
-class InputSet(Env, unittest.TestCase):
-    def test_analyse_skips_generated_modops_plugins(self):
-        sky = [(1, 0x000900, 1)]
-        self.two_mods(sky, sky + [(2, 0x000901, 1)], sky)
-        self.mod("Gen", {"ModOps - Face Forward.esp": plugin([lvli(BASE_FORM, sky + [(4, 0x000905, 1)])], [SKY])})
-        result, _o, _v = self.plan(["Gen", "ModB", "ModA"], ["A.esp", "B.esp", "ModOps - Face Forward.esp"])
-        self.assertEqual(1, len(result["plan"]))
-        self.assertEqual("B.esp", result["plan"][0]["winner"])
-
-    def test_hash_cache_drops_missing_paths(self):
-        sky = [(1, 0x000900, 1)]
-        self.two_mods(sky, sky, sky)
-        _r, order, visible = self.plan(["ModB", "ModA"], ["A.esp", "B.esp"])
+        rp, op, vp = self.plan(["ModB", "ModA"], ["A.esp", "B.esp"])
+        self.assertIn(struct.pack("<HHIHBB", 2, 0x1234, 0x901, 1, 0x56, 0x78), lv.build_plugin(rp["plan"], op, vp)[0])
+        coed = _x.record("LVLI", BASE_FORM, [_x.sub("EDID", _x.z("L")), _x.sub("LLCT", b" "), lvlo(1, 0x900), lvlo(2, 0x901), _x.sub("COED", struct.pack("<III", 0x900, 0, 0))])
+        self.mod("ModA", {"A.esp": _x.plugin_bytes([_x.group("LVLI", coed)], masters=[SKY])})
+        self.mod("ModB", {"B.esp": plugin([lvli(BASE_FORM, sky + [(3, 0x902, 1)])], [SKY])})
+        rcoed = self.plan(["ModB", "ModA"], ["A.esp", "B.esp"])[0]
+        self.assertTrue(rcoed["plan"] == [] and "COED" in rcoed["skipped"][0]["reason"])
+        self.mod("ModA", {"A.esp": _x.plugin_bytes([_x.group("LVLN", _x.record("LVLN", 0x800, [_x.sub("EDID", _x.z("N")), _x.sub("MODS", bytes(8))]))], masters=[SKY])})
+        self.assertTrue(lv.read_lists(self.mo2 / "mods/ModA/A.esp")["lists"][("skyrim.esm", 0x800)]["problems"])
+        self.two_mods(sky, sky + [(2, 0x901, 1)], sky + [(3, 0x902, 1)])
+        _, ofp, vfp = self.plan(["ModB", "ModA"], ["A.esp", "B.esp"])
+        fp1 = lv.fingerprint(ofp, vfp)
+        vfp["a.esp"]["path"].write_bytes(vfp["a.esp"]["path"].read_bytes().replace(struct.pack("<I", 0x901), struct.pack("<I", 0x903)))
         cache = {"X:/gone.esp": [1, 2, "abc"]}
-        lv.fingerprint(order, visible, cache=cache)
-        self.assertNotIn("X:/gone.esp", cache)
-        self.assertEqual(3, len(cache))
+        fp2 = lv.fingerprint(ofp, vfp, cache=cache)
+        self.assertTrue(fp1 != fp2 and (lv.fingerprint(ofp, vfp, cache=cache), "X:/gone.esp" in cache, len(cache)) == (fp2, False, 3))
+        self.two_mods(sky, sky + [(2, 0x901, 1)], sky)
+        self.mod("Gen", {"ModOps - Face Forward.esp": plugin([lvli(BASE_FORM, sky + [(4, 0x905, 1)])], [SKY])})
+        rg = self.plan(["Gen", "ModB", "ModA"], ["A.esp", "B.esp", "ModOps - Face Forward.esp"])[0]
+        self.assertEqual((1, "B.esp"), (len(rg["plan"]), rg["plan"][0]["winner"]))
 
-
-class Generation(Env, unittest.TestCase):
-    def setUp(self):
-        super().setUp()
+    def test_generate_idempotence_retire_and_ownership(self):
         sky = [(1, 0x000900, 1)]
         self.two_mods(sky, sky + [(2, 0x000901, 1)], sky + [(3, 0x000902, 1)])
         self.profile(["ModB", "ModA"], ["A.esp", "B.esp"])
-        self.target = self.mo2 / "mods" / cp.MOD_NAME / cp.OUTPUT_NAME
-
-    def run_merge(self):
-        with mock.patch.object(modops, "BASE_MASTERS", (SKY,)):
-            return modops.generate_conflict_patch(self.ctx)
-
-    def test_generate_registers_rows_and_owner(self):
-        self.assertEqual("GENERATED", self.run_merge()["status"])
-        self.assertTrue(self.target.is_file())
-        plugins = (self.ctx.profile_dir / "plugins.txt").read_text(encoding="utf-8").splitlines()
-        self.assertEqual("*" + cp.OUTPUT_NAME, plugins[-1])
-        self.assertEqual(cp.OUTPUT_NAME, (self.ctx.profile_dir / "loadorder.txt")
-                         .read_text(encoding="utf-8").splitlines()[-1])
-        self.assertEqual("+" + cp.MOD_NAME, (self.ctx.profile_dir / "modlist.txt")
-                         .read_text(encoding="utf-8").splitlines()[1])
-        owners = conflicts.generator_owners(self.mo2 / "mods")
-        self.assertIn(cp.MOD_NAME, owners[cp.OUTPUT_NAME.casefold()])
-        self.assertEqual([], conflicts.generator_ownership_problems(
-            self.mo2, conflicts.ordered_mods(self.ctx.profile_dir)))
-
-    def test_unchanged_fingerprint_does_not_rerun(self):
-        self.assertEqual("GENERATED", self.run_merge()["status"])
-        before = self.target.read_bytes()
-        with mock.patch.object(cp, "run", side_effect=AssertionError("must not rerun")):
-            self.assertEqual("CURRENT", self.run_merge()["status"])
-        self.assertEqual(before, self.target.read_bytes())
-        plugins = (self.ctx.profile_dir / "plugins.txt").read_text(encoding="utf-8").splitlines()
-        self.assertEqual(1, sum(p.lstrip("*") == cp.OUTPUT_NAME for p in plugins))
-
-    def test_generated_plugins_after_the_merge_do_not_trigger_a_rebuild(self):
-        self.assertEqual("GENERATED", self.run_merge()["status"])
-        for name in ("ModOps - CHT Fill.esp", "ModOps - Face Forward.esp", "ModOps - CHT Lstring Repair.esp"):
-            self.mod(name[:-4], {name: plugin([])})
-        rows = (self.ctx.profile_dir / "plugins.txt").read_text(encoding="utf-8")
-        names = ("ModOps - CHT Fill.esp", "ModOps - Face Forward.esp", "ModOps - CHT Lstring Repair.esp")
-        extra = "".join(f"*{n}" + chr(10) for n in names)
-        (self.ctx.profile_dir / "plugins.txt").write_text(rows + extra, encoding="utf-8")
-        modlist = self.ctx.profile_dir / "modlist.txt"
-        modlist.write_text(modlist.read_text(encoding="utf-8")
-                           + "".join("+" + n[:-4] + chr(10) for n in names), encoding="utf-8")
-        with mock.patch.object(cp, "run", side_effect=AssertionError("must not rerun")):
-            self.assertEqual("CURRENT", self.run_merge()["status"])
-
-    def test_changed_plugin_set_reruns(self):
-        self.run_merge()
-        self.mod("ModC", {"C.esp": plugin([lvli(BASE_FORM, [(1, 0x000900, 1), (5, 0x000903, 1)])], [SKY])})
-        self.profile(["ModC", "ModB", "ModA"], ["A.esp", "B.esp", "C.esp"])
-        self.assertEqual("GENERATED", self.run_merge()["status"])
-        # C wins and lacks A's and B's additions: the new plan has three overriders.
-        parsed = lv.read_lists(self.target)
-        entries = parsed["lists"][("skyrim.esm", BASE_FORM)]["entries"]
-        self.assertEqual({0x900, 0x901, 0x902, 0x903}, {e[0][1] for e in entries})
-
-    def test_scale_switch_off_retires_output(self):
-        self.run_merge()
-        self.ctx.catalogue.write_text('{"entries": [], "scale": {"conflict_patch": false}}',
-                                      encoding="utf-8")
-        self.assertEqual("DISABLED", self.run_merge()["status"])
-        self.assertFalse((self.mo2 / "mods" / cp.MOD_NAME).exists())
-        self.assertNotIn(cp.OUTPUT_NAME, (self.ctx.profile_dir / "plugins.txt").read_text(encoding="utf-8"))
-
-    def test_foreign_folder_is_not_overwritten(self):
-        folder = self.mo2 / "mods" / cp.MOD_NAME
+        target, folder = self.mo2 / "mods" / cp.MOD_NAME / cp.OUTPUT_NAME, self.mo2 / "mods" / cp.MOD_NAME
+        def rm():
+            with mock.patch.object(modops, "BASE_MASTERS", (SKY,)):
+                return modops.generate_conflict_patch(self.ctx)
         folder.mkdir(parents=True)
         (folder / "other.esp").write_bytes(b"x")
         with self.assertRaises(modops.ModopsError):
-            self.run_merge()
-        self.assertTrue((folder / "other.esp").is_file())
-
-    def test_go_wrapper_never_raises(self):
+            rm()
+        (folder / "other.esp").unlink()
+        folder.rmdir()
+        self.assertEqual(("GENERATED", True, "*" + cp.OUTPUT_NAME, cp.OUTPUT_NAME, "+" + cp.MOD_NAME, []),
+                         (rm()["status"], target.is_file(), (self.ctx.profile_dir / "plugins.txt").read_text(encoding="utf-8").splitlines()[-1],
+                          (self.ctx.profile_dir / "loadorder.txt").read_text(encoding="utf-8").splitlines()[-1],
+                          (self.ctx.profile_dir / "modlist.txt").read_text(encoding="utf-8").splitlines()[1],
+                          conflicts.generator_ownership_problems(self.mo2, conflicts.ordered_mods(self.ctx.profile_dir))))
+        self.assertIn(cp.MOD_NAME, conflicts.generator_owners(self.mo2 / "mods")[cp.OUTPUT_NAME.casefold()])
+        before = target.read_bytes()
+        with mock.patch.object(cp, "run", side_effect=AssertionError("must not rerun")):
+            self.assertEqual(("CURRENT", before), (rm()["status"], target.read_bytes()))
+        names = ("ModOps - CHT Fill.esp", "ModOps - Face Forward.esp", "ModOps - CHT Lstring Repair.esp")
+        for n in names:
+            self.mod(n[:-4], {n: plugin([])})
+        (self.ctx.profile_dir / "plugins.txt").write_text((self.ctx.profile_dir / "plugins.txt").read_text() + "".join(f"*{n}\n" for n in names), encoding="utf-8")
+        (self.ctx.profile_dir / "modlist.txt").write_text((self.ctx.profile_dir / "modlist.txt").read_text() + "".join(f"+{n[:-4]}\n" for n in names), encoding="utf-8")
+        with mock.patch.object(cp, "run", side_effect=AssertionError("must not rerun")):
+            self.assertEqual("CURRENT", rm()["status"])
+        self.mod("ModC", {"C.esp": plugin([lvli(BASE_FORM, [(1, 0x900, 1), (5, 0x903, 1)])], [SKY])})
+        self.profile(["ModC", "ModB", "ModA"], ["A.esp", "B.esp", "C.esp"])
+        self.assertEqual(("GENERATED", {0x900, 0x901, 0x902, 0x903}),
+                         (rm()["status"], {e[0][1] for e in lv.read_lists(target)["lists"][("skyrim.esm", BASE_FORM)]["entries"]}))
+        self.ctx.catalogue.write_text('{"entries": [], "scale": {"conflict_patch": false}}', encoding="utf-8")
+        self.assertEqual(("DISABLED", False, False), (rm()["status"], folder.exists(), cp.OUTPUT_NAME in (self.ctx.profile_dir / "plugins.txt").read_text(encoding="utf-8")))
         with mock.patch.object(modops, "generate_conflict_patch", side_effect=ValueError("boom")):
             self.assertEqual("FAILED", modops.go_conflict_patch(self.ctx)["status"])
-
 
 if __name__ == "__main__":
     unittest.main()

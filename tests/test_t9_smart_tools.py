@@ -1,174 +1,121 @@
 """T9: each always-run tool skips (CURRENT) on unchanged inputs and outputs, else runs (RAN)."""
-import json
-import unittest
+import json, os, unittest
 from types import SimpleNamespace
 from unittest import mock
-
 from fixture import FakeMO2, modops
-import modops_stability as stability
-import test_smoke_textures as textures_fixture
+import modops_done, modops_stability as stability, test_smoke_textures as textures_fixture
 
-
-def decisions(ctx, tool):
-    return [row["decision"] for row in ctx._go_report.get("tools", {}).get(tool, [])]
-
+decisions = lambda ctx, tool: [r["decision"] for r in ctx._go_report.get("tools", {}).get(tool, [])]
 
 class LootReceiptTests(FakeMO2, unittest.TestCase):
-    SEED_PLUGINS = "# comment\n*Skyrim.esm\n*Update.esm\n*A.esp\nB.esp\n*C.esl\n"
-    SEED_ORDER = "Skyrim.esm\nUpdate.esm\nA.esp\nB.esp\nC.esl\n"
+    SEED_PLUGINS, SEED_ORDER = "# comment\n*Skyrim.esm\n*Update.esm\n*A.esp\nB.esp\n*C.esl\n", "Skyrim.esm\nUpdate.esm\nA.esp\nB.esp\nC.esl\n"
 
     def setUp(self):
         super().setUp()
-        self.ctx._go_report = {}
-        self.profile = self.ctx.profile_dir
+        self.ctx._go_report, self.profile = {}, self.ctx.profile_dir
         self.profile.mkdir(parents=True)
-        for name in ("Skyrim.esm", "Update.esm"):
-            (self.game / "Data" / name).write_bytes(b"TES4" + name.encode())
+        for n in ("Skyrim.esm", "Update.esm"):
+            (self.game / "Data" / n).write_bytes(b"TES4" + n.encode())
         for mod, files in {"Low": {"A.esp": b"low-A", "B.esp": b"B"}, "High": {"C.esl": b"C"}}.items():
             (self.mo2 / "mods" / mod).mkdir()
-            for name, data in files.items():
-                (self.mo2 / "mods" / mod / name).write_bytes(data)
+            for n, d in files.items():
+                (self.mo2 / "mods" / mod / n).write_bytes(d)
         (self.profile / "modlist.txt").write_text("+High\n+Low\n", encoding="utf-8")
         self.reset_profile()
-        self.data = self.base / "loot-data"
+        self.data, self.runs, self.root = self.base / "loot-data", 0, stability._loot_view_root(self.ctx)
         self.data.mkdir()
-        self.runs = 0
-        self.root = stability._loot_view_root(self.ctx)
 
     def reset_profile(self):
-        """The deterministic pre-LOOT profile every go starts from."""
         (self.profile / "plugins.txt").write_text(self.SEED_PLUGINS, encoding="utf-8")
         (self.profile / "loadorder.txt").write_text(self.SEED_ORDER, encoding="utf-8")
 
-    def sorter(self, order="*C.esl\nB.esp\n*A.esp\n"):
+    def go(self, order="*C.esl\nB.esp\n*A.esp\n"):
         def loot_sort(ctx):
-            def runner(command, **kwargs):
-                self.runs += 1
-
-                def communicate(timeout):
-                    if order:
-                        (self.root / "appdata" / "plugins.txt").write_text(order, encoding="utf-8")
-                    return "", ""
-                return SimpleNamespace(pid=77, returncode=0, communicate=communicate)
+            comm = lambda timeout=None: ((self.root / "appdata" / "plugins.txt").write_text(order, encoding="utf-8") if order else None, ("", ""))[-1]
             with mock.patch.object(stability, "ensure_loot_data", return_value=self.data):
-                return stability.loot_sort(ctx, exe=self.base / "LOOT.exe", runner=runner)
-        return loot_sort
+                return stability.loot_sort(ctx, exe=self.base / "LOOT.exe", runner=lambda c, **k: setattr(self, "runs", self.runs + 1) or SimpleNamespace(pid=77, returncode=0, communicate=comm))
+        return modops.go_loot(self.ctx, loot_sort)
 
-    def go(self, **kw):
-        return modops.go_loot(self.ctx, self.sorter(**kw))
-
-    def receipt(self):
-        return json.loads((self.profile / stability.LOOT_RECEIPT).read_text(encoding="utf-8"))
-
-    def test_unchanged_inputs_skip_lOOT_and_reapply_the_same_order(self):
+    def test_loot_receipt_caching_invalidation_and_failures(self):
         first = self.go()
         sorted_files = [(self.profile / n).read_bytes() for n in ("plugins.txt", "loadorder.txt")]
         self.reset_profile()
         second = self.go()
-        self.assertEqual(1, self.runs)
-        self.assertEqual(["RAN", "CURRENT"], decisions(self.ctx, "LOOT"))
-        self.assertEqual(("PASS", "PASS"), (first["status"], second["status"]))
-        self.assertEqual(second["reused_receipt"], self.receipt()["entries"].popitem()[0])
-        self.assertEqual(sorted_files, [(self.profile / n).read_bytes() for n in ("plugins.txt", "loadorder.txt")])
-
-    def test_changed_plugin_reruns_and_names_the_input(self):
-        self.go()
+        rpath = self.profile / stability.LOOT_RECEIPT
+        receipt = lambda: json.loads(rpath.read_text(encoding="utf-8"))
+        self.assertEqual((1, ["RAN", "CURRENT"], ("PASS", "PASS"), receipt()["entries"].popitem()[0], sorted_files),
+                         (self.runs, decisions(self.ctx, "LOOT"), (first["status"], second["status"]), second["reused_receipt"], [(self.profile / n).read_bytes() for n in ("plugins.txt", "loadorder.txt")]))
         self.reset_profile()
-        (self.mo2 / "mods" / "High" / "C.esl").write_bytes(b"regenerated by an upstream tool")
+        (self.mo2 / "mods" / "High" / "C.esl").write_bytes(b"regenerated")
         self.go()
-        self.assertEqual(2, self.runs)
-        reason = self.ctx._go_report["tools"]["LOOT"][-1]["reason"]
-        self.assertEqual("changed: plugins", reason)
-
-    def test_changed_seed_or_plugin_set_reruns(self):
-        self.go()
+        self.assertEqual((2, "changed: plugins"), (self.runs, self.ctx._go_report["tools"]["LOOT"][-1]["reason"]))
         (self.profile / "plugins.txt").write_text(self.SEED_PLUGINS.replace("B.esp", "*B.esp"), encoding="utf-8")
         self.go()
-        (self.mo2 / "mods" / "High" / "New.esp").write_bytes(b"new generated plugin")
+        (self.mo2 / "mods" / "High" / "New.esp").write_bytes(b"new")
         (self.profile / "plugins.txt").write_text(self.SEED_PLUGINS + "New.esp\n", encoding="utf-8")
         (self.profile / "loadorder.txt").write_text(self.SEED_ORDER + "New.esp\n", encoding="utf-8")
         self.go()
-        self.assertEqual(3, self.runs)
-
-    def test_changed_game_file_reruns(self):
+        self.assertEqual(4, self.runs)
+        (self.mo2 / "mods" / "High" / "New.esp").unlink()
+        rpath.unlink(missing_ok=True)
+        self.reset_profile()
         self.go()
         self.reset_profile()
-        (self.game / "skse64_1_7_104.dll").write_bytes(b"updated SKSE runtime")
+        (self.game / "skse64_1_7_104.dll").write_bytes(b"updated SKSE")
         self.go()
-        self.assertEqual(2, self.runs)
         self.assertEqual("changed: files", self.ctx._go_report["tools"]["LOOT"][-1]["reason"])
-
-    def test_missing_partial_or_tampered_receipt_runs(self):
-        self.go()
-        path = self.profile / stability.LOOT_RECEIPT
-        for broken in ("{not json", json.dumps({"schema": "other", "entries": {}}),
-                       json.dumps({"schema": stability.LOOT_RECEIPT_SCHEMA, "entries": {"x": 1}})):
+        before_runs = self.runs
+        for broken in ("{not json", json.dumps({"schema": "other", "entries": {}}), json.dumps({"schema": stability.LOOT_RECEIPT_SCHEMA, "entries": {"x": 1}}), None):
             self.reset_profile()
-            path.write_text(broken, encoding="utf-8")
+            rpath.unlink() if broken is None else rpath.write_text(broken, encoding="utf-8")
             self.go()
+        self.assertEqual(before_runs + 4, self.runs)
         self.reset_profile()
-        path.unlink()
+        data = receipt()
+        next(iter(data["entries"].values()))["loadorder_sha256"] = "0" * 64
+        rpath.write_text(json.dumps(data), encoding="utf-8")
         self.go()
-        self.assertEqual(5, self.runs)
+        self.assertEqual("profile rows differ from the receipted output", self.ctx._go_report["tools"]["LOOT"][-1]["reason"].split(";")[0])
+        rpath.unlink()
         self.reset_profile()
-        data = self.receipt()
-        entry = next(iter(data["entries"].values()))
-        entry["loadorder_sha256"] = "0" * 64
-        path.write_text(json.dumps(data), encoding="utf-8")
-        self.go()
-        self.assertEqual(6, self.runs)
-        self.assertEqual("profile rows differ from the receipted output",
-                         self.ctx._go_report["tools"]["LOOT"][-1]["reason"].split(";")[0])
-
-    def test_failed_loot_writes_no_receipt(self):
-        result = self.go(order="")
-        self.assertEqual("FALLBACK", result["status"])
-        self.assertFalse((self.profile / stability.LOOT_RECEIPT).exists())
+        b_fail = self.runs
+        self.assertEqual(("FALLBACK", False), (self.go(order="")["status"], rpath.exists()))
         self.reset_profile()
         self.go(order="")
-        self.assertEqual(2, self.runs)
+        self.assertEqual(b_fail + 2, self.runs)
 
-    def test_runtime_game_logs_and_ini_mtime_do_not_rerun_loot_but_ini_content_does(self):
-        import os
-        ini_dir = self.mo2 / "overwrite" / "SKSE" / "Plugins"
-        ini_dir.mkdir(parents=True, exist_ok=True)
-        ini_path = ini_dir / "CompareEquipmentNG.ini"
-        ini_path.write_text("[General]\nEnabled=true\n", encoding="utf-8")
+    def test_runtime_logs_and_ini_mtime_vs_content(self):
+        ini_p = self.mo2 / "overwrite" / "SKSE" / "Plugins" / "CompareEquipmentNG.ini"
+        ini_p.parent.mkdir(parents=True, exist_ok=True)
+        ini_p.write_text("[General]\nEnabled=true\n", encoding="utf-8")
         self.go()
-        self.assertEqual(1, self.runs)
         self.reset_profile()
-        (self.game / "d3dx9_42.log").write_text("runtime launch log", encoding="utf-8")
-        stat = ini_path.stat()
-        os.utime(ini_path, ns=(stat.st_atime_ns, stat.st_mtime_ns + 5_000_000_000))
+        (self.game / "d3dx9_42.log").write_text("runtime log", encoding="utf-8")
+        st = ini_p.stat()
+        os.utime(ini_p, ns=(st.st_atime_ns, st.st_mtime_ns + 5_000_000_000))
         self.go()
-        self.assertEqual(1, self.runs)
-        self.assertEqual(["RAN", "CURRENT"], decisions(self.ctx, "LOOT"))
+        self.assertEqual((1, ["RAN", "CURRENT"]), (self.runs, decisions(self.ctx, "LOOT")))
         self.reset_profile()
-        ini_path.write_text("[General]\nEnabled=false\n", encoding="utf-8")
-        stat2 = ini_path.stat()
-        if stat2.st_mtime_ns == stat.st_mtime_ns + 5_000_000_000:
-            os.utime(ini_path, ns=(stat2.st_atime_ns, stat2.st_mtime_ns + 1_000_000_000))
+        ini_p.write_text("[General]\nEnabled=false\n", encoding="utf-8")
+        st2 = ini_p.stat()
+        if st2.st_mtime_ns == st.st_mtime_ns + 5_000_000_000:
+            os.utime(ini_p, ns=(st2.st_atime_ns, st2.st_mtime_ns + 1_000_000_000))
         self.go()
-        self.assertEqual(2, self.runs)
-        self.assertEqual("changed: files", self.ctx._go_report["tools"]["LOOT"][-1]["reason"])
+        self.assertEqual((2, "changed: files"), (self.runs, self.ctx._go_report["tools"]["LOOT"][-1]["reason"]))
 
-
-class GeneratorOutputTests(FakeMO2, unittest.TestCase):
+class GeneratorAndOtherSmartToolsTests(FakeMO2, unittest.TestCase):
     def setUp(self):
         super().setUp()
-        self.ctx._go_report = {}
+        self.ctx._go_report, self.broken, self.runs = {}, False, []
         self.ctx.profile_dir.mkdir(exist_ok=True)
         (self.ctx.profile_dir / "modlist.txt").write_text("+First\n+Second\n", encoding="utf-8")
-        self.ctx.catalogue.write_text("{}", encoding="utf-8")  # body_receipt_fingerprints is read when it exists
+        self.ctx.catalogue.write_text("{}", encoding="utf-8")
         self.exe = self.base / "tool.exe"
         self.exe.write_bytes(b"tool")
         self.ctx.pandora = self.exe
-        self.pandora_out = self.mo2 / "mods" / "Pandora Output"
-        self.pg_out = self.mo2 / "mods" / "PGPatcher Output"
-        self.broken = False
-        self.runs = []
+        self.pandora_out, self.pg_out = self.mo2 / "mods" / "Pandora Output", self.mo2 / "mods" / "PGPatcher Output"
 
-    def run_generator(self, ctx, executable, arguments, label, done_file=None):
+    def run_generator(self, ctx, exe, args, label, done_file=None):
         self.runs.append(label)
         if self.broken:
             raise modops.ModopsError("generator died")
@@ -181,140 +128,83 @@ class GeneratorOutputTests(FakeMO2, unittest.TestCase):
             (self.pg_out / "textures" / "a.dds").write_bytes(b"12345")
 
     def generate(self, entries, body=None):
-        body = {} if body is None else body
-        with mock.patch.object(modops, "find_pgpatcher", return_value=self.exe), \
-             mock.patch.object(modops, "run_mo2_generator", side_effect=self.run_generator), \
-             mock.patch.object(modops, "body_receipt_fingerprints", return_value=body), \
-             mock.patch.object(modops, "write_profile"):
+        with mock.patch.object(modops, "find_pgpatcher", return_value=self.exe), mock.patch.object(modops, "run_mo2_generator", side_effect=self.run_generator), \
+             mock.patch.object(modops, "body_receipt_fingerprints", return_value={} if body is None else body), mock.patch.object(modops, "write_profile"):
             return modops.generate(self.ctx, entries)
 
-    def test_pandora_current_until_an_output_file_changes_or_vanishes(self):
-        entries = [self.entry("Pandora Engine")]
-        self.generate(entries)
-        self.generate(entries)
-        self.assertEqual(["Pandora"], self.runs)
-        self.assertEqual(["RAN", "CURRENT"], decisions(self.ctx, "Pandora"))
-        (self.pandora_out / "meshes" / "a.hkx").write_bytes(b"edited")
-        self.generate(entries)
-        self.assertEqual(["RAN", "CURRENT", "RAN"], decisions(self.ctx, "Pandora"))
-        self.assertEqual("changed: output_sha256", self.ctx._go_report["tools"]["Pandora"][-1]["reason"])
-        (self.pandora_out / "meshes" / "a.hkx").unlink()
-        self.generate(entries)
-        self.assertEqual(3, len(self.runs))
-        self.generate(entries)
-        self.assertEqual(3, len(self.runs))
-
-    def test_failed_pandora_leaves_no_receipt(self):
-        entries = [self.entry("Pandora Engine")]
+    def test_pandora_and_pgpatcher_caching(self):
+        p_ent, pg_ent = [self.entry("Pandora Engine")], [self.entry("PGPatcher Output", kind="generated"), self.entry("PGPatcher 2.4.0", kind="github", tag="2.4.0")]
         self.broken = True
         with self.assertRaises(modops.ModopsError):
-            self.generate(entries)
+            self.generate(p_ent)
         self.assertFalse((self.pandora_out / ".modops-generate.json").exists())
-
-    def test_pgpatcher_current_until_output_or_upstream_receipt_changes(self):
-        entries = [self.entry("PGPatcher Output", kind="generated"),
-                   self.entry("PGPatcher 2.4.0", kind="github", tag="2.4.0")]
-        self.generate(entries, body={"b": "1"})
-        self.generate(entries, body={"b": "1"})
-        self.assertEqual(["PGPatcher"], self.runs)
-        self.generate(entries, body={"b": "2"})  # upstream BodySlide or HIMBO reran
-        self.assertEqual(2, len(self.runs))
-        self.assertEqual("changed: body_inputs", self.ctx._go_report["tools"]["PGPatcher"][-1]["reason"])
-        (self.pg_out / "textures" / "a.dds").write_bytes(b"1234567")  # size differs
-        self.generate(entries, body={"b": "2"})
+        self.broken, self.runs, self.ctx._go_report = False, [], {}
+        self.generate(p_ent)
+        self.generate(p_ent)
+        self.assertEqual((["Pandora"], ["RAN", "CURRENT"]), (self.runs, decisions(self.ctx, "Pandora")))
+        (self.pandora_out / "meshes" / "a.hkx").write_bytes(b"edited")
+        self.generate(p_ent)
+        self.assertEqual((["RAN", "CURRENT", "RAN"], "changed: output_sha256"), (decisions(self.ctx, "Pandora"), self.ctx._go_report["tools"]["Pandora"][-1]["reason"]))
+        (self.pandora_out / "meshes" / "a.hkx").unlink()
+        self.generate(p_ent)
+        self.generate(p_ent)
         self.assertEqual(3, len(self.runs))
-        (self.pg_out / "PGPatcher.esp").write_bytes(b"edited plugin")
-        self.generate(entries, body={"b": "2"})
-        self.assertEqual(4, len(self.runs))
-        (self.pg_out / "textures" / "a.dds").unlink()
-        self.generate(entries, body={"b": "2"})
-        self.assertEqual(5, len(self.runs))
-        self.assertEqual(["RAN", "CURRENT", "RAN", "RAN", "RAN", "RAN"], decisions(self.ctx, "PGPatcher"))
 
-    def test_failed_pgpatcher_keeps_the_previous_receipt_state(self):
-        entries = [self.entry("PGPatcher Output", kind="generated"),
-                   self.entry("PGPatcher 2.4.0", kind="github", tag="2.4.0")]
-        self.generate(entries, body={"b": "1"})
+        self.ctx._go_report, self.runs = {}, []
+        self.generate(pg_ent, body={"b": "1"})
+        self.generate(pg_ent, body={"b": "1"})
+        self.assertEqual(["PGPatcher"], self.runs)
         self.broken = True
         with self.assertRaises(modops.ModopsError):
-            self.generate(entries, body={"b": "2"})
+            self.generate(pg_ent, body={"b": "2"})
         self.broken = False
-        receipt = modops.load_json(self.pg_out / ".modops-generate.json")
-        self.assertEqual({"b": "1"}, receipt["body_inputs"])  # the new inputs were never receipted
+        self.assertEqual({"b": "1"}, modops.load_json(self.pg_out / ".modops-generate.json")["body_inputs"])
+        self.runs.pop()
+        self.ctx._go_report["tools"]["PGPatcher"].pop()
+        self.generate(pg_ent, body={"b": "2"})
+        self.assertEqual((2, "changed: body_inputs"), (len(self.runs), self.ctx._go_report["tools"]["PGPatcher"][-1]["reason"]))
+        for mut in (lambda: (self.pg_out / "textures" / "a.dds").write_bytes(b"1234567"), lambda: (self.pg_out / "PGPatcher.esp").write_bytes(b"edited plugin"), lambda: (self.pg_out / "textures" / "a.dds").unlink()):
+            mut()
+            self.generate(pg_ent, body={"b": "2"})
+        self.assertEqual((5, ["RAN", "CURRENT", "RAN", "RAN", "RAN", "RAN"]), (len(self.runs), decisions(self.ctx, "PGPatcher")))
 
-    def test_separators_and_post_generate_mods_do_not_invalidate_pandora_or_pgpatcher(self):
-        entries = [self.entry("Pandora Engine"),
-                   self.entry("PGPatcher Output", kind="generated"),
-                   self.entry("PGPatcher 2.4.0", kind="github", tag="2.4.0")]
-        self.generate(entries, body={"b": "1"})
-        self.assertEqual(["Pandora", "PGPatcher"], self.runs)
-        (self.ctx.profile_dir / "modlist.txt").write_text(
-            "+ModOps - Face Forward\n"
-            "+ModOps - CHT Fill\n"
-            "+ModOps - Conflict Patch\n"
-            "-ModOps Generated 001_separator\n"
-            "+DynDOLOD Output - E115\n"
-            "+TexGen Output - E114\n"
-            "+xLODGen Terrain Output - E113\n"
-            "+Grass Cache\n"
-            "+First\n+Second\n",
-            encoding="utf-8",
-        )
-        self.generate(entries, body={"b": "1"})
-        self.assertEqual(["Pandora", "PGPatcher"], self.runs)
-        self.assertEqual(["RAN", "CURRENT"], decisions(self.ctx, "Pandora"))
-        self.assertEqual(["RAN", "CURRENT"], decisions(self.ctx, "PGPatcher"))
+        self.ctx._go_report, self.runs, both = {}, [], p_ent + pg_ent
+        self.generate(both, body={"b": "1"})
+        self.runs.clear()
+        self.ctx._go_report = {}
+        (self.ctx.profile_dir / "modlist.txt").write_text("+First\n+Second\n", encoding="utf-8")
+        modops.shutil.rmtree(self.pandora_out)
+        modops.shutil.rmtree(self.pg_out)
+        self.generate(both, body={"b": "1"})
+        (self.ctx.profile_dir / "modlist.txt").write_text("+ModOps - Face Forward\n+ModOps - CHT Fill\n+ModOps - Conflict Patch\n-ModOps Generated 001_separator\n+DynDOLOD Output - E115\n+TexGen Output - E114\n+xLODGen Terrain Output - E113\n+Grass Cache\n+First\n+Second\n", encoding="utf-8")
+        self.generate(both, body={"b": "1"})
+        self.assertEqual((["Pandora", "PGPatcher"], ["RAN", "CURRENT"], ["RAN", "CURRENT"]), (self.runs, decisions(self.ctx, "Pandora"), decisions(self.ctx, "PGPatcher")))
         (self.ctx.profile_dir / "modlist.txt").write_text("+First\n+Second\n+RealThird\n", encoding="utf-8")
-        self.generate(entries, body={"b": "1"})
+        self.generate(both, body={"b": "1"})
         self.assertEqual(4, len(self.runs))
 
-
-class TextureCacheTests(FakeMO2, unittest.TestCase):
-    def test_go_scan_persists_its_cache_and_the_second_scan_reparses_nothing(self):
+    def test_textures_lstring_and_done_report_decisions(self):
         self.ctx._go_report = {}
-        self.ctx.profile_dir.mkdir(parents=True, exist_ok=True)
         folder = self.mo2 / "mods" / "Mesh Mod" / "meshes" / "props"
         folder.mkdir(parents=True)
-        (folder / "a.nif").write_bytes(textures_fixture.proper_nif_fixture(
-            b"BSShaderTextureSet\0textures\\props\\missing.dds\0"))
-        entry = self.entry("Mesh Mod")
-        first = modops.run_texture_qa(self.ctx, [entry])
-        self.assertEqual((0, 1), (first["cache_hits"], first["cache_misses"]))
-        self.assertTrue((self.ctx.profile_dir / "modops-textures-cache.json").is_file())
-        second = modops.run_texture_qa(self.ctx, [entry])
-        self.assertEqual((1, 0), (second["cache_hits"], second["cache_misses"]))
-        self.assertEqual(first["rows"], second["rows"])  # the gate still judges every winner
-        self.assertEqual(first["purple_gate"], second["purple_gate"])
-        self.assertEqual(["RAN", "CURRENT"], decisions(self.ctx, "textures"))
+        (folder / "a.nif").write_bytes(textures_fixture.proper_nif_fixture(b"BSShaderTextureSet\0textures\\props\\missing.dds\0"))
+        ent = [self.entry("Mesh Mod")]
+        t1, t2 = modops.run_texture_qa(self.ctx, ent), modops.run_texture_qa(self.ctx, ent)
+        self.assertEqual(((0, 1), True, (1, 0), t1["rows"], t1["purple_gate"], ["RAN", "CURRENT"]),
+                         ((t1["cache_hits"], t1["cache_misses"]), (self.ctx.profile_dir / "modops-textures-cache.json").is_file(), (t2["cache_hits"], t2["cache_misses"]), t2["rows"], t2["purple_gate"], decisions(self.ctx, "textures")))
         old = (folder / "a.nif").stat()
-        (folder / "a.nif").write_bytes(textures_fixture.proper_nif_fixture(
-            b"BSShaderTextureSet\0textures\\props\\other.dds\0"))
-        import os
+        (folder / "a.nif").write_bytes(textures_fixture.proper_nif_fixture(b"BSShaderTextureSet\0textures\\props\\other.dds\0"))
         os.utime(folder / "a.nif", ns=(old.st_atime_ns, old.st_mtime_ns + 2_000_000_000))
-        third = modops.run_texture_qa(self.ctx, [entry])
-        self.assertEqual(1, third["cache_misses"])
-
-
-class LstringDecisionTests(FakeMO2, unittest.TestCase):
-    def test_no_defects_is_current_and_reported(self):
-        self.ctx._go_report = {}
-        self.ctx.profile_dir.mkdir(parents=True, exist_ok=True)
+        self.assertEqual(1, modops.run_texture_qa(self.ctx, ent)["cache_misses"])
         (self.ctx.profile_dir / "modlist.txt").write_text("+Mod\n", encoding="utf-8")
         (self.mo2 / "mods" / "Mod").mkdir()
         modops.go_lstring_repair(self.ctx)
         self.assertEqual(["CURRENT"], decisions(self.ctx, "lstring"))
-
-
-class DoneReportShowsDecisions(FakeMO2, unittest.TestCase):
-    def test_done_report_lists_tool_decisions(self):
-        import modops_done
         self.ctx._go_report = {}
         modops.record_tool(self.ctx, "LOOT", "CURRENT", "plugins, order, game files and pins unchanged")
         shown = modops_done._shown(self.ctx, self.ctx._go_report)
         self.assertEqual("CURRENT", shown["tool_decisions"]["LOOT"][0]["decision"])
-        self.assertIn("LOOT CURRENT", modops_done._summary_zh(
-            [], modops_done.DONE, {**shown, "pagefile": {}, "tier_status": {"1500": "x"}}))
-
+        self.assertIn("LOOT CURRENT", modops_done._summary_zh([], modops_done.DONE, {**shown, "pagefile": {}, "tier_status": {"1500": "x"}}))
 
 if __name__ == "__main__":
     unittest.main()
