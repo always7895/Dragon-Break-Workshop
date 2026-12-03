@@ -129,6 +129,24 @@ function Find-Element($window, $step) {
     return $null
 }
 
+function Find-StepScope($cand, [string]$stepTitle) {
+    if (-not $cand -or -not $stepTitle) { return $cand }
+    try {
+        if ([string]$cand.Current.Name -match $stepTitle) { return $cand }
+        $winCond = New-Object System.Windows.Automation.PropertyCondition(
+            [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+            [System.Windows.Automation.ControlType]::Window)
+        foreach ($sub in $cand.FindAll([System.Windows.Automation.TreeScope]::Descendants, $winCond)) {
+            try {
+                if ([string]$sub.Current.Name -match $stepTitle) { return $sub }
+            }
+            catch { continue }
+        }
+    }
+    catch {}
+    return $cand
+}
+
 function Normalize-UiName([string]$text) {
     if (-not $text) { return "" }
     return (($text -replace "&", "") -replace "\s+", " ").Trim().ToLowerInvariant()
@@ -160,6 +178,7 @@ function Get-UiTree([string]$process) {
                     if ($rows.Count -ge 500) { break }
                     try {
                         $kc = $k.Current
+                        if ($kc.IsOffscreen -and ([string]$kc.ControlType.ProgrammaticName -eq "ControlType.ListItem")) { continue }
                         $rows += @{ depth = 1; name = [string]$kc.Name; id = [string]$kc.AutomationId
                                     type = [string]$kc.ControlType.ProgrammaticName; class = [string]$kc.ClassName
                                     enabled = [bool]$kc.IsEnabled; offscreen = [bool]$kc.IsOffscreen }
@@ -289,6 +308,115 @@ function Step-TimeoutSeconds($step, [int]$defaultTimeout) {
     return $defaultTimeout
 }
 
+function Find-BlockingDialog($spec, $step, [string]$label) {
+    $isCompletion = ($label -match "^(Save and Exit|Save & Exit|Exit DynDOLOD|Exit TexGen)$")
+    foreach ($w in @(Find-Windows ([string]$spec.process) "")) {
+        if ($label -ne [string]$spec.error_pane -and -not $isCompletion) {
+            $paneText = Get-ErrorPaneText $w ([string]$spec.error_pane)
+            if ($paneText) { return $paneText }
+        }
+        try {
+            $dlg = Find-ByProperty $w ([System.Windows.Automation.AutomationElement]::AutomationIdProperty) "MainInstruction"
+            if ($dlg -and $dlg.Current.Name -match "not allowed|cannot|can't|failed|error|invalid") {
+                return [string]$dlg.Current.Name
+            }
+        }
+        catch {}
+        try {
+            if (-not (Find-Element (Find-StepScope $w ([string]$step.window)) $step)) {
+                $boxText = Get-ToolDialogText $w
+                if ($boxText) { return $boxText }
+            }
+        }
+        catch {}
+    }
+    return ""
+}
+
+function Send-ButtonClick($element) {
+    if (-not $element) { return $false }
+    try {
+        if (-not $element.Current.IsEnabled) { return $false }
+        if ($element.Current.ControlType -ne [System.Windows.Automation.ControlType]::Button) { return $false }
+        $hwnd = [int]$element.Current.NativeWindowHandle
+        if ($hwnd -eq 0) { return $false }
+        if (-not ("ModOpsUiaNative" -as [type])) {
+            Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public static class ModOpsUiaNative {
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    public static extern bool PostMessageW(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+}
+"@
+        }
+        if ([ModOpsUiaNative]::PostMessageW([IntPtr]$hwnd, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero)) {
+            Start-Sleep -Milliseconds 300
+            return $true
+        }
+    }
+    catch {}
+    return $false
+}
+
+function Invoke-ClickWithRetry($element, $window, $spec, $step, [string]$stepTitle, [string]$label, [datetime]$stepDeadline) {
+    $lastErr = ""
+    $currentEl = $element
+    $currentWin = $window
+    for ($attempt = 0; $attempt -lt 5; $attempt++) {
+        if ($attempt -gt 0 -and (Get-Date) -ge $stepDeadline) { break }
+        try {
+            $wp = Use-Pattern $currentWin ([System.Windows.Automation.WindowPattern]::Pattern)
+            if ($wp -and $wp.Current.WindowVisualState -eq [System.Windows.Automation.WindowVisualState]::Minimized) {
+                $wp.SetWindowVisualState([System.Windows.Automation.WindowVisualState]::Normal)
+                Start-Sleep -Milliseconds 150
+            }
+        }
+        catch {}
+        try { $currentEl.SetFocus() } catch {}
+        try {
+            $pattern = Use-Pattern $currentEl ([System.Windows.Automation.InvokePattern]::Pattern)
+            if ($pattern) { $pattern.Invoke(); return }
+            $sel = Use-Pattern $currentEl ([System.Windows.Automation.SelectionItemPattern]::Pattern)
+            if ($sel) { $sel.Select(); return }
+            $tog = Use-Pattern $currentEl ([System.Windows.Automation.TogglePattern]::Pattern)
+            if (-not $tog) { throw "element has no InvokePattern or SelectionItemPattern" }
+            $tog.Toggle(); return
+        }
+        catch {
+            $lastErr = $_.Exception.Message
+            if ($lastErr -eq "element has no InvokePattern or SelectionItemPattern") { throw }
+            $blocking = Find-BlockingDialog $spec $step $label
+            if ($blocking) { throw "tool dialog: " + $blocking }
+            if ((Get-Date) -ge $stepDeadline) { break }
+            Start-Sleep -Milliseconds 500
+            $refound = $null
+            foreach ($cand in @(Find-Windows ([string]$spec.process) $stepTitle)) {
+                $el = Find-Element (Find-StepScope $cand $stepTitle) $step
+                if ($el -and $el.Current.IsEnabled) { $refound = $el; $currentWin = $cand; break }
+            }
+            if (-not $refound -and $stepTitle) {
+                foreach ($cand in @(Find-Windows ([string]$spec.process) "")) {
+                    $el = Find-Element (Find-StepScope $cand $stepTitle) $step
+                    if ($el -and $el.Current.IsEnabled) { $refound = $el; $currentWin = $cand; break }
+                }
+            }
+            if ($refound) { $currentEl = $refound }
+        }
+    }
+    $blocking = Find-BlockingDialog $spec $step $label
+    if ($blocking) { throw "tool dialog: " + $blocking }
+    if (Send-ButtonClick $currentEl) { return }
+    $cls = ""; $typ = ""; $en = $false; $off = $false; $hwnd = 0
+    try {
+        $c = $currentEl.Current
+        $cls = [string]$c.ClassName; $typ = [string]$c.ControlType.ProgrammaticName
+        $en = [bool]$c.IsEnabled; $off = [bool]$c.IsOffscreen; $hwnd = [int]$c.NativeWindowHandle
+    }
+    catch {}
+    throw "$lastErr [class=$cls type=$typ enabled=$en offscreen=$off hwnd=$hwnd]"
+}
+
 $spec = Get-Content -LiteralPath $SpecPath -Raw -Encoding UTF8 | ConvertFrom-Json
 if ($spec.root_pid) { $script:rootPid = [int]$spec.root_pid }
 $defaultTimeout = [int]$spec.timeout
@@ -371,7 +499,7 @@ foreach ($step in $spec.steps) {
                                 $script:dialogText = [string]$dlg.Current.Name
                                 break
                             }
-                            $el = Find-Element $cand $step
+                            $el = Find-Element (Find-StepScope $cand $stepTitle) $step
                             if ($el -and (-not $needEnabled -or $el.Current.IsEnabled)) {
                                 $element = $el
                                 $window = $cand
@@ -394,17 +522,8 @@ foreach ($step in $spec.steps) {
                 if (-not $element) { throw "element not found: " + $label }
                 if ($op -eq "exists") { $entry.ok = $true }
                 elseif ($op -eq "click") {
-                    $pattern = Use-Pattern $element ([System.Windows.Automation.InvokePattern]::Pattern)
-                    if ($pattern) { $pattern.Invoke(); $entry.ok = $true }
-                    else {
-                        $sel = Use-Pattern $element ([System.Windows.Automation.SelectionItemPattern]::Pattern)
-                        if ($sel) { $sel.Select(); $entry.ok = $true }
-                        else {
-                            $tog = Use-Pattern $element ([System.Windows.Automation.TogglePattern]::Pattern)
-                            if (-not $tog) { throw "element has no InvokePattern or SelectionItemPattern" }
-                            $tog.Toggle(); $entry.ok = $true
-                        }
-                    }
+                    Invoke-ClickWithRetry $element $window $spec $step $stepTitle $label $stepDeadline
+                    $entry.ok = $true
                 }
                 elseif ($op -eq "select") {
                     $pattern = Use-Pattern $element ([System.Windows.Automation.SelectionItemPattern]::Pattern)

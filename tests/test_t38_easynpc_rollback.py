@@ -147,7 +147,7 @@ class UiTreeEvidenceTests(unittest.TestCase):
         self.assertEqual(("FAILED", "ControlType.Button", "TButton", 500, []), (data["status"], data["ui_tree"][1]["type"], data["ui_tree"][1]["class"], len(gr.normalize_ui_tree([[{"name": str(i)} for i in range(900)], "junk", None], limit=500)), gr.normalize_ui_tree(None)))
         raw = (ROOT / "tools/uia/Drive-Window.ps1").read_bytes()
         text = raw.decode("utf-8-sig")
-        self.assertTrue(raw.startswith(b"\xef\xbb\xbf") and b"\r" not in raw and all(n in text for n in ("function Get-UiTree", "function Normalize-UiName", "ControlType.ProgrammaticName", "AutomationId", "$report.tree = @(Get-UiTree", '-replace "&", ""')) and text.index("function Normalize-UiName") < text.index("$spec = Get-Content"))
+        self.assertTrue(raw.startswith(b"\xef\xbb\xbf") and b"\r" not in raw and all(n in text for n in ("function Get-UiTree", "function Find-StepScope", "function Invoke-ClickWithRetry", "function Normalize-UiName", "ControlType.ProgrammaticName", "ControlType.ListItem", "PostMessageW", "0x00F5", "AutomationId", "$report.tree = @(Get-UiTree", '-replace "&", ""')) and text.index("function Normalize-UiName") < text.index("$spec = Get-Content"))
         start = ag.ui_steps("texgen", "High", ["Tamriel"])["start_steps"][0]
         self.assertTrue(start["window"] == "TexGen Options" and "&Start" in start["fallbacks"])
 if __name__ == "__main__":
