@@ -11,7 +11,6 @@ SCRIPT = ROOT / "tools" / "uia" / "Drive-Window.ps1"
 POWERSHELL = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
 OPS = frozenset(("wait_window", "check", "select", "click", "set_text", "exists", "close", "dialog"))
 
-
 def validate_spec(spec):
     if not isinstance(spec, dict) or not isinstance(spec.get("steps"), list):
         raise ValueError("UI spec needs a steps list")
@@ -26,7 +25,6 @@ def validate_spec(spec):
     if not spec.get("process") and not spec.get("title_regex"):
         raise ValueError("UI spec must name a process or a title pattern; never an arbitrary window")
     return spec
-
 
 def task_dialog_text(rows):
     """Format Win32 TaskDialog (class '#32770') rows into one line, or '' when absent."""
@@ -55,7 +53,6 @@ def task_dialog_text(rows):
         + f" [buttons: {', '.join(d['buttons'])}]"
         for d in dialogs
     )
-
 
 class UiaPowerShell:
     def __init__(self, *, runner=subprocess.run, powershell=POWERSHELL, script=SCRIPT):

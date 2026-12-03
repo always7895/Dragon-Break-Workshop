@@ -6,7 +6,6 @@ import os
 
 from modops_shared import _wapi
 
-
 class WinImeApi:
     """Thin Win32 boundary: injected fakes in tests never call the real APIs."""
 
@@ -58,7 +57,6 @@ class WinImeApi:
             raise TimeoutError("SendMessageTimeoutW failed or timed out")
         return int(reply.value)
 
-
 def close_window_ime(pid, hwnd, *, backend=None, main_hwnd=None):
     """Attempt one IME-close operation on exactly one owned main game HWND."""
     res = {"hwnd": hwnd, "pid": pid, "before": None, "after": None,
@@ -109,7 +107,6 @@ def close_window_ime(pid, hwnd, *, backend=None, main_hwnd=None):
     except (OSError, RuntimeError, ValueError, AttributeError, TypeError, TimeoutError) as exc:
         res["error"] = f"{type(exc).__name__}: {exc}"
     return res
-
 
 class GameImeGuard:
     """Cached window-local IME evidence, with explicit bounded retry at safe phases."""

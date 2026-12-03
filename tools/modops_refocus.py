@@ -9,7 +9,6 @@ OWNER_INPUT_WINDOW_MS = 1500
 SETTLE_S = 1.5
 POLL_S = 0.1
 
-
 def make_refocus(pid, stability, *, sender=None, events=None, tries=MAX_TRIES, sleep=time.sleep):
     """Return refocus() -> bool; each call appends one evidence event."""
     ledger = events if events is not None else []
@@ -78,7 +77,6 @@ def make_refocus(pid, stability, *, sender=None, events=None, tries=MAX_TRIES, s
 
     refocus.events = ledger
     return refocus
-
 
 class RefocusSender:
     """Same interface as InputSender; every guard first tries a bounded refocus."""

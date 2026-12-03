@@ -51,7 +51,7 @@ def inherited_temp_dir(parent, prefix):
     for _ in range(32):
         stage = parent / (prefix + secrets.token_hex(10))
         try:
-            os.mkdir(stage)  # Inherit parent security descriptor (no explicit mode).
+            os.mkdir(stage)
             break
         except FileExistsError:
             continue
@@ -212,6 +212,9 @@ def _wapi(dll, name: str, restype, *argtypes):
     fn = getattr(lib, name)
     fn.argtypes, fn.restype = argtypes, restype
     return fn
+
+wapi = _wapi
+checked_win32 = _checked_win32
 
 def _lease_process_info(pid: int) -> tuple[int, int, str, bool]:
     """Return (session_id, start_filetime, DOMAIN\\User, alive) for a Windows PID."""

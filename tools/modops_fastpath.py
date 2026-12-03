@@ -22,16 +22,13 @@ CONFIG_FILES = (
 )
 DELETED_RECORDS_REPORT = "modops-deleted-records.json"
 
-
 def digest(path):
     return hash_file(path)
-
 
 def _safe_file(path):
     p = Path(path)
     return (p.is_file() and not p.is_symlink() and not any(
         parent.is_symlink() or getattr(parent, "is_junction", lambda: False)() for parent in p.parents))
-
 
 def watched(ctx, entries):
     """Watch inputs, output certificates, installed receipts and mod membership."""
@@ -77,17 +74,14 @@ def watched(ctx, entries):
                     files[f"overlay/{mod}/{p.relative_to(folder).as_posix()}"] = p
     return metadata, files
 
-
 def manifest(ctx, entries):
     metadata, files = watched(ctx, entries)
     if any(not _safe_file(p) for p in files.values()):
         raise OSError("watched file is missing or linked")
     return {"metadata": metadata, "files": {name: digest(p) for name, p in files.items()}}
 
-
 def _receipt(ctx):
     return ctx.profile_dir / RECEIPT
-
 
 def current(ctx, entries, *, requires_install):
     """Return a PRELAUNCH cache hit; live world is ALWAYS reverified."""
@@ -104,13 +98,11 @@ def current(ctx, entries, *, requires_install):
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
         return False
 
-
 def stored_pipeline_started(ctx):
     """Epoch start of the full go that sealed the current receipt, or None."""
     proof = read_json_or(_receipt(ctx), encoding="utf-8")
     value = proof.get("pipeline_started") if isinstance(proof, dict) else None
     return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
-
 
 def receipt_digest(ctx):
     """SHA-256 of the current receipt file, or None."""
@@ -118,7 +110,6 @@ def receipt_digest(ctx):
         return digest(_receipt(ctx))
     except OSError:
         return None
-
 
 def compared_summary(ctx):
     """What a fastpath decision compared: receipt hash, canonical manifest digest and watched file count."""
@@ -130,7 +121,6 @@ def compared_summary(ctx):
                 "watched_files": len(data.get("files") or {}), "source": proof.get("source")}
     except (OSError, ValueError, TypeError, AttributeError):
         return None
-
 
 def seal(ctx, entries, *, source="go-prelaunch", evidence_hashes=None, pipeline_started=None):
     """Certify only successful prelaunch invariants, NEVER world QA or save PASS."""
@@ -148,11 +138,9 @@ def seal(ctx, entries, *, source="go-prelaunch", evidence_hashes=None, pipeline_
     atomic_replace_bytes(path, raw, suffix=".new")
     return path
 
-
 def _report_status(ctx, name):
     data = read_json_or(ctx.profile_dir / name, encoding="utf-8")
     return data.get("status") if isinstance(data, dict) else None
-
 
 def final_blockers(ctx, outcome, done):
     """F13: why the final seal must not be written."""
@@ -172,7 +160,6 @@ def final_blockers(ctx, outcome, done):
     if status not in ("PASS", "WARN"):
         why.append(f"{DELETED_RECORDS_REPORT} {status or 'missing'}")
     return why
-
 
 def final_seal(ctx, entries, outcome, done, **kwargs):
     """F13: the only seal of a VERIFY go; any blocker removes a stale seal."""

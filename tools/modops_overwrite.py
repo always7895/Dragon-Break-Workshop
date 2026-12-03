@@ -12,18 +12,14 @@ SCHEMA = "modops.overwrite-quarantine.v1"
 RETENTION_DAYS = 30
 USER_CONFIG_EXT = (".ini", ".json", ".toml", ".cfg", ".yaml", ".yml")
 
-
 def _is_link(path):
     return path.is_symlink() or getattr(path, "is_junction", lambda: False)()
-
 
 def _is_behavior(low):
     return low.startswith("meshes/actors/") and "/behaviors/" in low and low.endswith(".hkx")
 
-
 def _sha256(path):
     return hash_file(path)
-
 
 def scan(ctx, entries):
     """Read-only list of overwrite files that must be quarantined."""
@@ -50,15 +46,12 @@ def scan(ctx, entries):
             rows.append({"path": rel, "reason": reason, "regenerate": regen})
     return rows
 
-
 def _is_user_config(low):
     stripped = low[5:] if low.startswith("data/") else low
     return stripped.startswith("skse/plugins/") and stripped.endswith(USER_CONFIG_EXT)
 
-
 def pending(ctx, entries):
     return bool(scan(ctx, entries))
-
 
 def _load_receipt(path):
     receipt = read_json_or(path, encoding="utf-8")
@@ -66,10 +59,8 @@ def _load_receipt(path):
         return receipt
     return {"schema": SCHEMA, "files": []}
 
-
 def _write_receipt(path, receipt):
     write_json(path, receipt, indent=2, sort_keys=True)
-
 
 def _owning_mod(ctx, entries, rel):
     """The one installed non-generated mod that already holds the plugin's folder."""
@@ -86,14 +77,12 @@ def _owning_mod(ctx, entries, rel):
         return None, stripped
     return owners[0], stripped
 
-
 def _prune_empty_dirs(root):
     for d in sorted((p for p in root.rglob("*") if p.is_dir()), key=lambda p: len(p.parts), reverse=True):
         try:
             d.rmdir()
         except OSError:
             pass
-
 
 def quarantine(ctx, entries, *, dry_run=False, now=None):
     """Delete regenerable stale overwrite files; keep only what cannot be deleted."""
@@ -152,7 +141,6 @@ def quarantine(ctx, entries, *, dry_run=False, now=None):
         _write_receipt(receipt_path, receipt)
     _prune_empty_dirs(overwrite)
     return result
-
 
 def cleanup(ctx, *, dry_run=False, now=None, retention_days=RETENTION_DAYS):
     """Delete quarantine entries past the retention; remove the mod once it is empty."""
