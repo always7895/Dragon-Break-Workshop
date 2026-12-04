@@ -1071,7 +1071,19 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive, windo
         except NativeQAError as exc:
             if str(exc) != "NATIVE_STATE_UNVERIFIED": raise
             raise ActionQAError(err_reason) from exc
-    ready_for_input = lambda until=None: state_or("NATIVE_ACTION_STATE_UNVERIFIED", predicate=lambda s: action_ready(s) and qa_input_ready(s, allow_latched=attack_latched(s)) and qa_controls_on(s), observe_timeout=NATIVE_CONTROLS_WAIT_S, retry_timeouts=True, criterion="input_ready", until=until)
+    def ready_for_input(until=None):
+        outage = {"seen": False}
+        def is_ready(s):
+            if not qa_controls_on(s):
+                outage["seen"] = True
+                return False
+            return action_ready(s) and qa_input_ready(s, allow_latched=attack_latched(s))
+        rep = state_or("NATIVE_ACTION_STATE_UNVERIFIED", predicate=is_ready, observe_timeout=NATIVE_CONTROLS_WAIT_S, retry_timeouts=True, criterion="input_ready", until=until)
+        if outage["seen"]:
+            spot_outage[0] = True
+            wait_s = min(1.2, max(0.0, until - clock() - 0.5)) if until is not None else 1.2
+            if wait_s > 0: sleep(wait_s)
+        return rep
     def key(name, ms=80, during=False, *, until=None, ready=True):
         if ready:
             try:
@@ -1083,11 +1095,27 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive, windo
         _must(until is None or clock() + ms / 1000 < until, "WEAPON_TRANSITION_DEADLINE" if name == "R" else "ACTION_OBSERVATION_DEADLINE")
         row["input"].append({"key": name, "hold_ms": ms})
         sender.key(name, ms, during=held if during else None)
+    def toggle_r(want, check, crit=None, *, until=None, timeout=12, force_retry=False):
+        attempt = 0
+        while True:
+            key("R", until=until)
+            tries = 3 if (force_retry or spot_outage[0]) else 1
+            try:
+                obs = {"observe_timeout": (min(3.5, max(0.5, until - clock())) if until is not None else 3.5) if attempt + 1 < tries else timeout}
+                res_s = state(predicate=lambda s: check(s) is want, until=until, criterion=crit, **obs)
+                if until is not None: _must(clock() <= until, "WEAPON_TRANSITION_DEADLINE")
+                return res_s
+            except NativeQAError as exc:
+                attempt += 1
+                if attempt >= tries or str(exc) != "NATIVE_STATE_UNVERIFIED" or (until is not None and clock() >= until - 0.5): raise
+                row.pop("failing_criterion", None)
     def recycle_stance():
+        had = stance_stale[0] or spot_outage[0]
         stance_stale[0], cur = False, state()
+        if had: sleep(1.2)
         for want in ((False, True) if cur.get("weapon_drawn") is True else (True,)):
-            key("R")
-            state(predicate=lambda s, w=want: s.get("weapon_drawn") is w, observe_timeout=NATIVE_REQUEST_TIMEOUT_S)
+            toggle_r(want, lambda s: s.get("weapon_drawn"), timeout=NATIVE_REQUEST_TIMEOUT_S, force_retry=had)
+        stance_stale[0] = spot_outage[0] = False
     def button(name, ms, during=True):
         idle = ready_for_input()
         if stance_stale[0]:
@@ -1114,18 +1142,8 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive, windo
                 raise ActionQAError("WEAPON_TOGGLE_SOURCE_UNVERIFIED")
             return s.get("ready_weapon_input_enabled") is True
         def press_r_to(want, crit):
-            tries = 3 if spot_outage[0] else 1
-            spot_outage[0] = False
-            for attempt in range(tries):
-                key("R", until=dl)
-                try:
-                    obs = {"observe_timeout": min(3.5, max(0.5, dl - clock()))} if attempt + 1 < tries else {}
-                    res_s = state(predicate=lambda s: check_w(s) is want, until=dl, criterion=crit, **obs)
-                    _must(clock() <= dl, "WEAPON_TRANSITION_DEADLINE")
-                    return res_s
-                except NativeQAError as exc:
-                    if attempt + 1 >= tries or str(exc) != "NATIVE_STATE_UNVERIFIED" or clock() >= dl - 0.5: raise
-                    row.pop("failing_criterion", None)
+            try: return toggle_r(want, check_w, crit, until=dl)
+            finally: spot_outage[0] = False
         if not can_toggle(current): state(predicate=can_toggle, until=dl, criterion="ready_weapon_input_enabled")
         if pre:
             ident = pre["sample"].get("request_id")
@@ -1181,7 +1199,7 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive, windo
                 placed = state(predicate=at_spot_ready, observe_timeout=8, retry_timeouts=True, request_guard=camera_guard, criterion="at_qa_spot")
                 if outage["seen"]:
                     spot_outage[0] = True
-                    sleep(1.0)
+                    sleep(1.2)
                 break
             except NativeQAError as exc:
                 if str(exc) != "NATIVE_STATE_UNVERIFIED": raise
@@ -1193,8 +1211,9 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive, windo
                         if str(wait_exc) != "NATIVE_ACTION_STATE_UNVERIFIED": raise
                         row["failing_criterion"] = "at_qa_spot"
                         raise ActionQAError("QA_SPOT_UNVERIFIED") from wait_exc
-                    spot_outage[0] = True
-                    sleep(1.0)
+                    if not spot_outage[0]:
+                        spot_outage[0] = True
+                        sleep(1.2)
                     continue
                 raise ActionQAError("QA_SPOT_UNVERIFIED") from exc
         row.pop("failing_criterion", None)

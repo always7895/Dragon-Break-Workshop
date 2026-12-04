@@ -508,6 +508,39 @@ class ActionQAOffline(unittest.TestCase):
         self.assertEqual(("PASS", True, 2), (res["status"], outage_done[0], sheathe_r[0]))
         self.assertEqual(2, sum(1 for i in sfp["input"] if i.get("key") == "R"))
 
+    def test_block_recycle_stance_retries_r_after_control_outage(self):
+        orig_btn, orig_key, r_cnt, outage_done = Sender.button, Sender.key, [0], [False]
+        class BlockOutageBridge(PollingBridge):
+            def request(self, cmd, **kw):
+                rep = super().request(cmd, **kw)
+                if hasattr(self, "_outage_end"):
+                    if self.clock.monotonic() < self._outage_end:
+                        rep.update(ready_weapon_input_enabled=False, jump_input_enabled=False, sprint_input_enabled=False, blocking=False)
+                    else:
+                        outage_done[0] = True
+                return rep
+        def btn_hook(sender, name, ms, *, during=None):
+            if name == "right" and sender.bridge.state["left_empty"] and not hasattr(sender.bridge, "_outage_end"):
+                sender.bridge._outage_end = sender.clock.monotonic() + 9.0
+                try: sender.action(name, ms, during)
+                finally: sender.bridge.state.update(attack_state=0, blocking=False, casting_flames=False)
+                return
+            return orig_btn(sender, name, ms, during=during)
+        def key_hook(sender, name, ms=80, *, during=None):
+            if name == "R" and outage_done[0]:
+                r_cnt[0] += 1
+                if r_cnt[0] == 1:
+                    sender.sent += 1
+                    sender.events.append("R")
+                    sender.clock.sleep(ms / 1000.0)
+                    return
+            return orig_key(sender, name, ms, during=during)
+        with mock.patch.object(Sender, "button", btn_hook), mock.patch.object(Sender, "key", key_hook):
+            res, _, _ = self.run_actions(bridge_factory=BlockOutageBridge)
+        blk = next(g for g in res["groups"] if g["name"] == "block")
+        self.assertEqual(("PASS", True, 4), (res["status"], outage_done[0], r_cnt[0]))
+        self.assertEqual(["right", "R", "R", "R", "right"], [i.get("key") or i.get("button") for i in blk["input"]])
+
 class _ChannelBridge(Bridge):
     def __init__(self, clock, ctx, *, on_respond=None, slow_guard_s=0):
         super().__init__(clock)
