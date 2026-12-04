@@ -400,9 +400,9 @@ def run_ui_checks(sender, native, capture, *, judge=modops_vision.judge, profile
     def settled_mcm_page(label):
         if not poll_flag("journal_menu_open", 18): return None, {"native_signal": False, "settled": False}
         previous, frame, settled = None, None, False
-        sleep(MCM_PAGE_FIRST_SETTLE_S + 0.3)
+        sleep(MCM_PAGE_FIRST_SETTLE_S)
         for _ in range(4):
-            sleep(0.20)
+            sleep(0.12)
             frame = shot(label)
             path = _fpath(frame)
             digest = _try_or(lambda: sha256_bytes(Path(path).read_bytes()) if path else None)

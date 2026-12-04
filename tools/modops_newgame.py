@@ -1,6 +1,6 @@
 """Fully automatic new game for go --play, plus first-load defaults and classic MCM steps."""
 from __future__ import annotations
-import json, re, struct, threading, time
+import json, mmap, re, struct, threading, time
 from pathlib import Path, PurePosixPath
 from modops_shared import read_json_or, sha256_bytes
 DEFAULTS_MOD, RECEIPT, SCHEMA = "ModOps - New Game Defaults", ".modops-newgame-defaults.json", "modops.newgame-defaults.v1"
@@ -11,7 +11,7 @@ SCANCODES = {"enter": (0x1C, False), "escape": (0x01, False), "space": (0x39, Fa
 for _row, _start in (("qwertyuiop", 0x10), ("asdfghjkl", 0x1E), ("zxcvbnm", 0x2C), ("1234567890", 0x02)):
     for _i, _c in enumerate(_row): SCANCODES.setdefault(_c, (_start + _i, False))
 AP_AUTOSAVE_OFF = {("MAIN", "bSaveOnPause"): "0", ("MAIN", "bSaveOnTravel"): "0", ("MAIN", "bSaveOnWait"): "0", ("MAIN", "bSaveOnRest"): "0", ("SaveGame", "fAutosaveEveryXMins"): "9999"}
-MENU_STEPS = [{"wait": 6}, {"key": "up", "repeat": 10}, {"key": "down", "repeat": "saves_exist"}, {"key": "enter"}, {"wait": 20}, {"key": "enter", "repeat": 6, "wait_between": 4}]
+MENU_STEPS = [{"wait": 3}, {"key": "up", "repeat": 10}, {"key": "down", "repeat": "saves_exist"}, {"key": "enter"}, {"wait": 2}, {"key": "enter"}, {"wait": 38}, {"key": "r"}, {"wait": 2}, {"key": "a"}, {"wait": 1}, {"key": "enter"}, {"wait": 2}, {"key": "enter", "repeat": 3, "wait_between": 3}]
 DEFAULT_STEPS = [dict(s) for s in MENU_STEPS]
 _sha = sha256_bytes
 class NewGameError(RuntimeError):
@@ -176,8 +176,8 @@ def runtime_formid(load_order, plugin, local, is_light=False):
     _must_ng(slot <= 0xFD, "plugin index out of range")
     return "%02X%06X" % (slot, local & 0xFFFFFF)
 def resolve_ap_refs(plugin_path, load_order, *, is_light=False, plugin=AP_PLUGIN):
-    import mmap
     from modops_conflicts import COMPRESSED, PluginError, iter_records, iter_subrecords, read_tes4
+    from modops_lstring import entry_text, table_entries
     from modops_plugincheck import _decompress
     path, wanted = Path(plugin_path), {"menu": AP_MENU_SCRIPT.encode(), "trigger": AP_TRIGGER_SCRIPT.encode()}
     direct, bases, refrs, cells, cell_name = {"menu": set(), "trigger": set()}, {"menu": set(), "trigger": set()}, [], {}, None
@@ -185,7 +185,8 @@ def resolve_ap_refs(plugin_path, load_order, *, is_light=False, plugin=AP_PLUGIN
         size = path.stat().st_size
         with path.open("rb") as handle:
             header = read_tes4(handle, size)
-            own = len(header["masters"])
+            own, loc = len(header["masters"]), bool(header["flags"] & 0x80)
+            strings = {sid: entry_text("strings", raw).decode("utf-8", "replace") for sd in [p for p in (path.parent / "Strings", path.parent / "strings") if p.is_dir()][:1] for sf in sd.iterdir() if sf.is_file() and sf.name.casefold() == f"{path.stem}_english.strings".casefold() for sid, raw in table_entries(sf.read_bytes(), "strings")} if loc else {}
             with mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ) as mm:
                 for pos, kind, flags, formid, end, _ in iter_records(mm, size, header["start"]):
                     if kind in (b"NAVM", b"NAVI") or formid >> 24 != own: continue
@@ -193,7 +194,8 @@ def resolve_ap_refs(plugin_path, load_order, *, is_light=False, plugin=AP_PLUGIN
                     base, vmad, full = None, b"", None
                     for tag, payload in iter_subrecords(body):
                         if tag == b"VMAD": vmad = payload
-                        elif tag == b"FULL" and kind == b"CELL": full = payload.rstrip(b"\0").decode("cp1252", "replace")
+                        elif tag == b"FULL" and kind == b"CELL":
+                            full = (strings.get(int.from_bytes(payload, "little"), "") if loc and len(payload) == 4 else payload.rstrip(b"\0").decode("utf-8" if loc else "cp1252", "replace"))
                         elif tag == b"NAME" and kind == b"REFR" and len(payload) == 4: base = int.from_bytes(payload, "little")
                     if kind == b"CELL": cell_name = full
                     folded = vmad.lower()

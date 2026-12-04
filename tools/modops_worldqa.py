@@ -3329,7 +3329,7 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
             return ok
         state["phase"] = "action_startup_quiet"
         res["action_startup_quiet"] = await_action_startup_quiet(read_log_stamp=papyrus_startup_stamp, probe_state=lambda: native.request("state", guard=_native_poll_guard(ui_sender.guard)),
-            valid_state=ready_for_action_qa, guard=ui_sender.guard, health_check=check, passive_focus_return_s=6.0, min_settle_s=12.0, quiet_s=5.0,
+            valid_state=ready_for_action_qa, guard=ui_sender.guard, health_check=check, passive_focus_return_s=6.0, min_settle_s=5.0, quiet_s=3.0,
             recover_combat=lambda: native.request("combat_quiet", guard=_native_poll_guard(ui_sender.guard)))
         if startup_last_invalid: res["action_startup_quiet"]["last_invalid_state"] = dict(startup_last_invalid)
         if res["action_startup_quiet"]["status"] != "PASS": return fail_if_live("ACTION_STARTUP_NOT_QUIET", status="UNVERIFIED")
@@ -3365,7 +3365,7 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
             cam_groups = {g.get("name"): g for g in actions.get("groups", [])}
             smoke_menu_report_only = ("language",) if smoke else ()
             smoke_ui_flags = {"language_gating": not smoke, "mcm_gating": not smoke}
-            vision_pool = concurrent.futures.ThreadPoolExecutor(max_workers=3, thread_name_prefix="vision-judge")
+            vision_pool = concurrent.futures.ThreadPoolExecutor(max_workers=5, thread_name_prefix="vision-judge")
             coc_lines = _coc_log_lines(ctx, state["launched"])
             session_deadline = native_session_deadline(coc_lines, state["launched"])
             native_budget = NativeSessionBudget(native_session_end(coc_lines, state["launched"]))

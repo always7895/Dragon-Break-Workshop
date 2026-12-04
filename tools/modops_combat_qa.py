@@ -133,7 +133,7 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
             reply, ok = until(face_framed, FACE_LOADED_WAIT_S, command=command, interval=0.4, must_ok=False)
             end = clock() + FACE_SETTLE_S
             while ok and clock() < end:
-                sleep(0.4)
+                sleep(0.25)
                 reply = ask(command, must_ok=False)
                 ok = face_framed(reply)
             if ok: break

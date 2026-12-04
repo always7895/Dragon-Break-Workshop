@@ -232,8 +232,10 @@ def _safe_cached_sha(p, cache):
     except OSError: return "unreadable"
 def _active_plugin_rows(ctx, output_plugins):
     try:
+        from modops import implicit_game_plugins
         from modops_conflicts import read_plugin_list
         names = read_plugin_list(Path(ctx.profile_dir) / "plugins.txt", active_only=True)
+        if getattr(ctx, "game", None): names = [n for n in implicit_game_plugins(ctx) if n.casefold() not in {x.casefold() for x in names}] + names
     except (OSError, ValueError, ImportError): return []
     return [n for n in names if n.casefold() not in output_plugins and not LOD_STRING_ONLY_RE.match(n) and not LOD_TAIL_SKIP_RE.match(n) and n.casefold() not in LOD_OUTPUT_PLUGIN_NAMES]
 def lod_fingerprint(ctx, cache=None):

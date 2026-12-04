@@ -57,6 +57,15 @@ class E3(unittest.TestCase):
         esp.write_bytes(esp.read_bytes().replace(b"APEnterGameTrigger", b"apentergametrigger"))
         refs2 = ng.resolve_ap_refs(esp, ACTIVE)
         self.assertEqual((["02000802"], ["???"]), (refs2["trigger"], refs2["start_cells"]))
+        import modops_lstring as _ls
+        loc_dir = self.saves / "loc_ap"
+        (loc_dir / "Strings").mkdir(parents=True)
+        (loc_dir / "Strings" / "AlternatePerspective_English.STRINGS").write_bytes(_ls.build_table([(0x207, "Localized Start".encode("utf-8") + b"\0")]))
+        loc_esp = loc_dir / "AlternatePerspective.esp"
+        loc_data = bytearray(esp.read_bytes())
+        loc_data[8:12] = struct.pack("<I", 0x80)
+        loc_esp.write_bytes(bytes(loc_data).replace(subrec(b"FULL", b"???\0"), subrec(b"FULL", struct.pack("<I", 0x207))))
+        self.assertEqual(["Localized Start"], ng.resolve_ap_refs(loc_esp, ACTIVE)["start_cells"])
         esp.write_bytes(esp.read_bytes().replace(b"apentergametrigger", b"APEnterGameTriggxx"))
         with self.assertRaises(ng.NewGameError): ng.resolve_ap_refs(esp, ACTIVE)
 

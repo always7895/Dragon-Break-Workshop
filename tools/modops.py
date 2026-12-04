@@ -2178,28 +2178,29 @@ def go_ap_cycle(ctx, *, cycle=None, spec=None):
     if not (isinstance(spec, dict) and spec.get("enabled") and spec.get("ap_cycle", True) is not False): return None
     import modops_newgame, modops_worldqa
     from modops_conflicts import read_plugin_list
-    from modops_stability import _skyrim_hwnd, stop_owned_skyrim
+    from modops_stability import MENU_SETTLE, _data_loaded, _skyrim_hwnd, display_awake, skyrim_pids, stop_owned_skyrim
     evidence_path = ctx.profile_dir / "modops-newgame-e3.json"
     try:
         is_light, where = _esl_lookup(ctx)
-        base = {n.casefold() for n in BASE_MASTERS}
-        active = list(BASE_MASTERS) + [n for n in read_plugin_list(ctx.profile_dir / "plugins.txt", active_only=True) if n.casefold() not in base]
+        implicit = implicit_game_plugins(ctx)
+        active = list(implicit) + [n for n in read_plugin_list(ctx.profile_dir / "plugins.txt", active_only=True) if n.casefold() not in {m.casefold() for m in implicit}]
         if (hit := where.get(modops_newgame.AP_PLUGIN.casefold())) is None: raise modops_newgame.NewGameError(modops_newgame.AP_PLUGIN + " is not installed")
         refs = modops_newgame.resolve_ap_refs(hit[0], active, is_light=is_light)
     except (OSError, ValueError, modops_newgame.NewGameError) as exc:
-        evidence = {"status": "UNVERIFIED", "reason": f"{type(exc).__name__}: {exc}"}
-        write_json(evidence_path, evidence)
-        return _log_ret("[newgame] E3 UNVERIFIED: " + evidence["reason"], evidence)
+        return (write_json(evidence_path, (evidence := {"status": "UNVERIFIED", "reason": f"{type(exc).__name__}: {exc}"})), _log_ret("[newgame] E3 UNVERIFIED: " + evidence["reason"], evidence))[1]
     def do_launch():
-        ctx._go_launch_budget = GameLaunchBudget()
+        ctx._go_launch_budget, t0 = GameLaunchBudget(), time.time()
         launch(ctx, timeout=int(spec.get("launch_timeout", 180)), keep_open=True, keep_profile_overrides=True)
-        info = ctx._last_game_launch
-        _req(info.get("booted") and info.get("game_pids"), "[newgame] game did not boot")
-        return info["game_pids"][0]
+        _req((info := ctx._last_game_launch).get("booted") and info.get("game_pids"), "[newgame] game did not boot")
+        pid, dl = info["game_pids"][0], time.monotonic() + max(180, int(spec.get("launch_timeout", 180)))
+        while time.monotonic() < dl and pid in skyrim_pids() and not _data_loaded(ctx, t0): time.sleep(2)
+        time.sleep(MENU_SETTLE + 3)
+        modops_worldqa._try_or(lambda: __import__("modops_ime").GameImeGuard(pid).ensure(), None, Exception)
+        return pid
     verify_budget = ctx._go_launch_budget
     try:
         with contextlib.ExitStack() as stack:
-            for name, settings in modops_newgame.ini_overrides().items(): stack.enter_context(modops_worldqa.ProfileIni(ctx.profile_dir / name, settings))
+            for item in (display_awake(), *(modops_worldqa.ProfileIni(ctx.profile_dir / n, s) for n, s in modops_newgame.ini_overrides().items())): stack.enter_context(item)
             evidence = (cycle or modops_newgame.run_ap_cycle)(
                 spec, saves_dir=Path(ctx.ini) / "Saves", active=active, refs=refs, launch=do_launch,
                 close=lambda _pid: stop_owned_skyrim(set()), sender=modops_newgame.KeySender(_skyrim_hwnd),

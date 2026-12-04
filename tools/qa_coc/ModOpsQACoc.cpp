@@ -339,7 +339,7 @@ namespace
     constexpr RE::FormID kHorseBase = 0x23AB2;    // EncHorseSaddledBrown
     constexpr RE::FormID kAlvorRef = 0x13482;     // AlvorREF (NPC_ 0x13475)
     constexpr RE::FormID kSigridRef = 0x13483;    // SigridREF (NPC_ 0x13476)
-    constexpr float kDummyDistance = 120.0f;      // melee reach in front of the QA player
+    constexpr float kDummyDistance = 110.0f;      // melee reach in front of the QA player
     constexpr float kHorseDistance = 420.0f;
     constexpr float kFaceDistance = 90.0f;        // eye-to-face distance of the close-up
     constexpr float kTwoPi = 6.2831853f;
@@ -347,7 +347,7 @@ namespace
     constexpr RE::FormID kKillMoveGlobal = 0x00100F19;         // KillMove TESGlobal (Skyrim.esm)
     constexpr const char* kTdmLockVariable = "TDM_TargetLock";   // graph variable written by TrueDirectionalMovement
     constexpr const char* kTkDodgingVariable = "bIsDodging";     // graph variable of TK Dodge RE Addon
-    RE::ActorHandle dummyHandle, horseHandle;
+    RE::ActorHandle dummyHandle, horseHandle, faceRestrainedHandle;
     // Last combat_quiet / RestoreEquipment diagnostics, appended to every reply.
     std::int32_t quietAffected = -1, quietCandidates = 0;
     bool quietPlayerStill = false;
@@ -542,8 +542,16 @@ namespace
         }
         handle = RE::ActorHandle();
     }
+    void ReleaseRestrainedFaceActor() {
+        if (auto* restrained = ActorFromHandle(faceRestrainedHandle); ActorUsable(restrained)) {
+            if (auto* st = restrained->AsActorState(); st && st->GetLifeState() == RE::ACTOR_LIFE_STATE::kRestrained)
+                restrained->SetLifeState(RE::ACTOR_LIFE_STATE::kAlive);
+        }
+        faceRestrainedHandle = RE::ActorHandle();
+    }
     // Remove the dummy and the horse. A mounted horse is left alone (the caller must dismount first).
     void CleanupCombatActors(RE::PlayerCharacter* player) {
+        ReleaseRestrainedFaceActor();
         RemoveActor(dummyHandle);
         dummyAiHeld = dummyEngaged = dummyFrozenForFace = false;
         if (ActorFromHandle(horseHandle) && player && player->IsOnMount()) {
@@ -598,7 +606,7 @@ namespace
         const float dx = dummy->GetPositionX() - player->GetPositionX();
         const float dy = dummy->GetPositionY() - player->GetPositionY();
         const float distSq = dx * dx + dy * dy;
-        constexpr float kMaxDist = kDummyDistance * 1.4f;
+        constexpr float kMaxDist = 125.0f;
         constexpr float kMinDist = 45.0f;
         if (distSq > kMaxDist * kMaxDist || distSq < kMinDist * kMinDist) {
             const auto ahead = AheadOf(player, kDummyDistance);
@@ -627,6 +635,11 @@ namespace
     bool DummyToOneHealth() {
         auto* dummy = ActorFromHandle(dummyHandle);
         if (!ActorUsable(dummy) || dummy->IsDead()) return false;
+        if (auto* player = RE::PlayerCharacter::GetSingleton(); player && dummy->GetDistance(player) > 115.0f) {
+            const auto ahead = AheadOf(player, 105.0f);
+            dummy->SetPosition(RE::NiPoint3(ahead.x, ahead.y, player->GetPositionZ()), true);
+            dummy->SetAngle(RE::NiPoint3(0.0f, 0.0f, HeadingTo(dummy->GetPosition(), player->GetPosition())));
+        }
         auto* owner = dummy->AsActorValueOwner();
         const float health = owner->GetActorValue(RE::ActorValue::kHealth);
         if (health > 1.0f) owner->DamageActorValue(RE::ActorValue::kHealth, health - 1.0f);
@@ -650,6 +663,12 @@ namespace
     bool MountHorse(RE::PlayerCharacter* player) {
         auto* horse = ActorFromHandle(horseHandle);
         if (!ActorUsable(horse) || !horse->Is3DLoaded() || player->IsOnMount()) return false;
+        if (auto* pl = RE::ProcessLists::GetSingleton()) {
+            pl->StopCombatAndAlarmOnActor(player, false);
+            pl->StopCombatAndAlarmOnActor(horse, false);
+        }
+        player->StopCombat();
+        horse->StopCombat();
         const bool issued = horse->ActivateRef(player, 0, nullptr, 1, false);
         Log(issued ? "QA_COMBAT_MOUNT_REQUESTED" : "QA_COMBAT_MOUNT_REFUSED");
         if (!issued)
@@ -699,9 +718,24 @@ namespace
             dummyFrozenForFace = true;
             Log("QA_FACE_DUMMY_AI_FROZEN");
         } else if (which != 0) {
-            const auto ahead = AheadOf(player, kDummyDistance);
-            subject->SetPosition(ahead, true);
-            subject->SetAngle(RE::NiPoint3(0.0f, 0.0f, HeadingTo(ahead, player->GetPosition())));
+            if (auto* pl = RE::ProcessLists::GetSingleton()) {
+                pl->StopCombatAndAlarmOnActor(player, false);
+                pl->StopCombatAndAlarmOnActor(subject, false);
+            }
+            player->StopCombat();
+            subject->StopCombat();
+            subject->StopAlarmOnActor();
+            subject->StopMoving(1.0f);
+            if (faceRestrainedHandle != subject->GetHandle()) {
+                ReleaseRestrainedFaceActor();
+                const auto ahead = AheadOf(player, kDummyDistance);
+                subject->SetPosition(RE::NiPoint3(ahead.x, ahead.y, player->GetPositionZ()), true);
+                subject->SetLifeState(RE::ACTOR_LIFE_STATE::kRestrained);
+                faceRestrainedHandle = subject->GetHandle();
+            }
+            const float faceYaw = HeadingTo(subject->GetPosition(), player->GetPosition());
+            subject->SetHeading(faceYaw);
+            subject->SetAngle(RE::NiPoint3(0.0f, 0.0f, faceYaw));
         }
         const auto target = subject->GetPosition();
         const auto from = player->GetPosition();
@@ -717,6 +751,7 @@ namespace
         return true;
     }
     void EndFaceCamera(RE::PlayerCharacter* player) {
+        ReleaseRestrainedFaceActor();
         if (dummyFrozenForFace) {
             if (auto* dummy = ActorFromHandle(dummyHandle); ActorUsable(dummy) && !dummy->IsDead())
                 dummy->EnableAI(true);
@@ -1993,6 +2028,7 @@ namespace
             }
             dummyHandle = RE::ActorHandle();
             horseHandle = RE::ActorHandle();
+            faceRestrainedHandle = RE::ActorHandle();
             dummyAiHeld = dummyEngaged = dummyFrozenForFace = combatNoTgm = false;
             killMoveState = KillMoveState{};
             Log("QA_PRELOAD_SINKS_DETACHED");

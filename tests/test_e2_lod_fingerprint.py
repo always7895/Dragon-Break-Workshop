@@ -60,6 +60,13 @@ class LodFingerprintTests(unittest.TestCase):
             o1, o2, o3 = put("*p.esp", "*q.esp"), put("*q.esp", "*p.esp"), put("*q.esp", "p.esp")
             self.assertEqual(3, len({o1, o2, o3}))
             self.assertEqual(o2, put("*q.esp", "*p.esp", "*DynDOLOD.esp", "*ModOps - CHT Fill - Base.esp"))
+            game = Path(root) / "game_implicit"
+            (game / "Data").mkdir(parents=True)
+            for m in ("Skyrim.esm", "Update.esm", "Dawnguard.esm", "HearthFires.esm", "Dragonborn.esm", "ccBGSSSE001-Fish.esm"): (game / "Data" / m).write_bytes(b"")
+            (game / "Skyrim.ccc").write_text("ccBGSSSE001-Fish.esm\n", encoding="utf-8")
+            ctx_o.game = game
+            full_imp = put("*Skyrim.esm", "*Update.esm", "*Dawnguard.esm", "*HearthFires.esm", "*Dragonborn.esm", "*ccBGSSSE001-Fish.esm", "*p.esp")
+            self.assertEqual(full_imp, put("*p.esp"))
 
     def test_conflict_patch_receipt_and_lod_input_fingerprint(self):
         with tempfile.TemporaryDirectory() as root:
