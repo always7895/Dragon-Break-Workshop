@@ -2198,14 +2198,24 @@ def go_ap_cycle(ctx, *, cycle=None, spec=None):
         ime = lambda: modops_worldqa._try_or(lambda: __import__("modops_ime").GameImeGuard(pid).ensure(), None, Exception)
         if not isinstance(r := ime(), dict) or r.get("status") != "IME_CLOSED": (time.sleep(1.5), ime())
         return pid
-    verify_budget = ctx._go_launch_budget
+    def _e3_hook(tag, pid):
+        if tag in ("main_menu", "before_chargen", "before_ap_menu") and os.name == "nt":
+            modops_worldqa._try_or(lambda: __import__("ctypes").WinDLL("user32", use_last_error=True).SetCursorPos(0, 0), None, Exception)
+        if tag == "before_chargen":
+            g = __import__("modops_ime").GameImeGuard(pid)
+            if not isinstance(r := modops_worldqa._try_or(lambda: g.ensure(retry=True, phase="chargen"), None, Exception), dict) or r.get("status") != "IME_CLOSED":
+                (time.sleep(1.0), modops_worldqa._try_or(lambda: g.ensure(retry=True, phase="chargen"), None, Exception))
+        shot_dir = ctx.profile_dir / "modops-worldqa" / "e3-latest"
+        modops_worldqa._try_or(lambda: (shot_dir.mkdir(parents=True, exist_ok=True), modops_worldqa.capture_window(pid, shot_dir / f"e3-{tag}.png", timeout=3, max_width=modops_worldqa.VISION_MAX_W, max_bytes=modops_worldqa.VISION_MAX_B)), None, Exception)
+    verify_budget, saves_dir = ctx._go_launch_budget, modops_newgame.resolve_saves_dir(ctx)
     try:
         with contextlib.ExitStack() as stack:
             for item in (display_awake(), *(modops_worldqa.ProfileIni(ctx.profile_dir / n, s) for n, s in modops_newgame.ini_overrides().items())): stack.enter_context(item)
+            extra = {"on_hook": _e3_hook} if cycle is None else {}
             evidence = (cycle or modops_newgame.run_ap_cycle)(
-                spec, saves_dir=Path(ctx.ini) / "Saves", active=active, refs=refs, launch=do_launch,
+                spec, saves_dir=saves_dir, active=active, refs=refs, launch=do_launch,
                 close=lambda _pid: stop_owned_skyrim(set()), sender=modops_newgame.KeySender(_skyrim_hwnd),
-                read_skse_log=lambda: (Path(ctx.ini) / "SKSE" / "skse64.log").read_text(encoding="utf-8", errors="replace"))
+                read_skse_log=lambda: (Path(ctx.ini) / "SKSE" / "skse64.log").read_text(encoding="utf-8", errors="replace"), **extra)
     finally:
         ctx._go_report["new_game_e3_launch"] = ctx._go_launch_budget.record()
         ctx._go_launch_budget = verify_budget
@@ -2223,9 +2233,10 @@ def _start_new_game_driver(ctx, pid):
     try:
         if not (isinstance((spec := load_json(ctx.catalogue).get("new_game") if ctx.catalogue.is_file() else None), dict) and spec.get("enabled")): return None
         import modops_newgame
-        if modops_newgame.saves_exist(ctx.ini / "Saves") and not spec.get("always"): return _log_ret("[newgame] saves exist; Continue is left to the owner (set new_game.always to override)", None)
+        saves_dir = modops_newgame.resolve_saves_dir(ctx)
+        if modops_newgame.saves_exist(saves_dir) and not spec.get("always"): return _log_ret("[newgame] saves exist; Continue is left to the owner (set new_game.always to override)", None)
         from modops_stability import _skyrim_hwnd
-        return _log_ret("[newgame] automatic new game started; landing stays UNVERIFIED until a ready signal", modops_newgame.start_in_background(ctx, spec, pid, sender=modops_newgame.KeySender(_skyrim_hwnd), saves_dir=ctx.ini / "Saves", evidence_path=ctx.profile_dir / "modops-newgame.json"))
+        return _log_ret("[newgame] automatic new game started; landing stays UNVERIFIED until a ready signal", modops_newgame.start_in_background(ctx, spec, pid, sender=modops_newgame.KeySender(_skyrim_hwnd), saves_dir=saves_dir, evidence_path=ctx.profile_dir / "modops-newgame.json"))
     except Exception as exc: return _log_ret("[newgame] not started: " + type(exc).__name__, None)
 _POST_GENERATE_MODS = frozenset(("modops - face forward", "modops - cht fill", "modops - conflict patch", "dyndolod output - e115", "texgen output - e114", "xlodgen terrain output - e113", "grass cache", "modops - grass cache",))
 def generate(ctx: Context, entries):

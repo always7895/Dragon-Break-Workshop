@@ -1158,13 +1158,13 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive, windo
                 current = state(predicate=action_ready, observe_timeout=dl - clock(), retry_timeouts=True, request_guard=camera_guard, criterion=criterion)
         row["failing_criterion"] = criterion
         raise NativeQAError("NATIVE_STATE_UNVERIFIED")
-    def place_at_spot():
+    def place_at_spot(require_controls=True):
         for attempt in range(2):
             timed("focus_guard", sender.guard)
             _must(native.request("spot", guard=native_guard).get("ok") is True, "QA_SPOT_REFUSED")
             outage = {"seen": False}
             def at_spot_ready(s):
-                if not qa_controls_on(s):
+                if require_controls and not qa_controls_on(s):
                     outage["seen"] = True
                     return False
                 return action_ready(s) and qa_at_spot(s)
@@ -1388,7 +1388,7 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive, windo
                         try:
                             guard()
                             if place_spot and pin_camera:
-                                place_at_spot()
+                                place_at_spot(require_controls=False)
                                 frame_camera()
                                 clear_camera_view(name + "-recheck")
                             level_camera(initial.get("pitch"), tolerance=0.12)
@@ -3364,7 +3364,7 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
                 evidence["world_run_s_at_combat_end"] = round(since_launch(), 1)
                 if since_launch() > AUTOSAVE_TIMER_WARN_S: evidence["autosave_timer_warning"] = "world ran past %d s before the walk" % AUTOSAVE_TIMER_WARN_S
             judge_frame = functools.partial(modops_vision.judge, listing=modops_models.detect(profile_dir=ctx.profile_dir))
-            cam_groups, bg_sem = {g.get("name"): g for g in actions.get("groups", [])}, threading.Semaphore(6)
+            cam_groups, bg_sem = {g.get("name"): g for g in actions.get("groups", [])}, threading.Semaphore(5)
             def bg_judge(*a, **kw):
                 with bg_sem: return judge_frame(*a, **kw)
             smoke_menu_report_only = ("language",) if smoke else ()

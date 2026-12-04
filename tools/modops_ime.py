@@ -1,14 +1,10 @@
 """Best-effort Skyrim window-local IME close (Windows IMM32, stdlib only)."""
 from __future__ import annotations
-
 import ctypes
 import os
-
 from modops_shared import _wapi
-
 class WinImeApi:
     """Thin Win32 boundary: injected fakes in tests never call the real APIs."""
-
     def __init__(self):
         if os.name != "nt":
             raise OSError("WINDOWS_ONLY")
@@ -27,36 +23,28 @@ class WinImeApi:
             (self.imm32, "ImmGetDefaultIMEWnd", w.HWND, (w.HWND,)),
         ):
             _wapi(dll, name, res, *args)
-
     def pid_of(self, hwnd):
         if not hwnd:
             return None
         pid = self.w.DWORD()
         self.user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
         return int(pid.value) or None
-
     def get_context(self, hwnd):
         return self.imm32.ImmGetContext(hwnd) or None
-
     def get_open(self, context):
         return bool(self.imm32.ImmGetOpenStatus(context))
-
     def set_closed(self, context):
         return bool(self.imm32.ImmSetOpenStatus(context, False))
-
     def release(self, hwnd, context):
         return bool(self.imm32.ImmReleaseContext(hwnd, context))
-
     def default_ime_hwnd(self, hwnd):
         return self.imm32.ImmGetDefaultIMEWnd(hwnd) or None
-
     def message(self, hwnd, command, value=0, timeout_ms=300):
         reply = ctypes.c_size_t()
         if not self.user32.SendMessageTimeoutW(
                 hwnd, 0x0283, command, value, 0x0002, timeout_ms, ctypes.byref(reply)):
             raise TimeoutError("SendMessageTimeoutW failed or timed out")
         return int(reply.value)
-
 def close_window_ime(pid, hwnd, *, backend=None, main_hwnd=None):
     """Attempt one IME-close operation on exactly one owned main game HWND."""
     res = {"hwnd": hwnd, "pid": pid, "before": None, "after": None,
@@ -107,17 +95,13 @@ def close_window_ime(pid, hwnd, *, backend=None, main_hwnd=None):
     except (OSError, RuntimeError, ValueError, AttributeError, TypeError, TimeoutError) as exc:
         res["error"] = f"{type(exc).__name__}: {exc}"
     return res
-
 class GameImeGuard:
     """Cached window-local IME evidence, with explicit bounded retry at safe phases."""
-
     MAX_ATTEMPTS = 3
-
     def __init__(self, pid, *, backend=None, main_hwnd=None):
         self.pid, self.backend, self.main_hwnd, self._attempted = pid, backend, main_hwnd, {}
         self.last = {"hwnd": None, "pid": pid, "before": None, "after": None,
                      "method": None, "status": "IME_UNVERIFIED", "error": "GAME_HWND_NOT_READY"}
-
     def ensure(self, *, hwnd=None, refresh=False, retry=False, phase=None):
         """Return cached evidence unless an explicit, bounded retry is allowed."""
         if self._attempted and hwnd is None and not (refresh or retry):

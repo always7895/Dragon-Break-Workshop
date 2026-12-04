@@ -11,7 +11,7 @@ SCANCODES = {"enter": (0x1C, False), "escape": (0x01, False), "space": (0x39, Fa
 for _row, _start in (("qwertyuiop", 0x10), ("asdfghjkl", 0x1E), ("zxcvbnm", 0x2C), ("1234567890", 0x02)):
     for _i, _c in enumerate(_row): SCANCODES.setdefault(_c, (_start + _i, False))
 AP_AUTOSAVE_OFF = {("MAIN", "bSaveOnPause"): "0", ("MAIN", "bSaveOnTravel"): "0", ("MAIN", "bSaveOnWait"): "0", ("MAIN", "bSaveOnRest"): "0", ("SaveGame", "fAutosaveEveryXMins"): "9999"}
-MENU_STEPS = [{"wait": 3}, {"key": "up", "repeat": 10}, {"key": "down", "repeat": "saves_exist"}, {"key": "enter"}, {"wait": 2}, {"key": "enter"}, {"wait": 65}, {"key": "r"}, {"wait": 2}, {"key": "a"}, {"wait": 1}, {"key": "enter"}, {"wait": 2}, {"key": "enter", "repeat": 3, "wait_between": 3}]
+MENU_STEPS = [{"wait": 3}, {"key": "up", "repeat": 10}, {"key": "down", "repeat": "saves_exist"}, {"key": "enter"}, {"wait": 2}, {"key": "enter"}, {"wait": 65}, {"hook": "before_chargen"}, {"key": "r"}, {"wait": 2}, {"key": "left"}, {"wait": 0.5}, {"key": "enter"}, {"wait": 2}, {"key": "left"}, {"wait": 0.5}, {"key": "enter"}, {"wait": 2}, {"key": "left"}, {"wait": 0.5}, {"key": "enter"}, {"hook": "after_chargen"}]
 DEFAULT_STEPS = [dict(s) for s in MENU_STEPS]
 _sha = sha256_bytes
 class NewGameError(RuntimeError):
@@ -65,6 +65,12 @@ def apply_defaults(ctx, spec, *, snapshot, restore, installed_names=()):
         restore(snap)
         raise
     return dict(result, status="WRITTEN", snapshot=str(snap))
+def resolve_saves_dir(ctx):
+    profile = getattr(ctx, "profile_dir", None)
+    if profile is not None and (settings := Path(profile) / "settings.ini").is_file():
+        if any(re.match(r"^\s*local_?saves\s*=\s*(?:true|1)\s*(?:[#;].*)?$", ln, re.I) for ln in settings.read_text(encoding="utf-8-sig", errors="replace").splitlines()):
+            return Path(profile) / "saves"
+    return Path(ctx.ini) / "Saves"
 def saves_exist(saves_dir):
     from modops_worldqa import _try_or
     return bool(_try_or(lambda: any(Path(saves_dir).glob("*.ess")), False))
@@ -84,9 +90,10 @@ class KeySender:
             event = INPUT(type=1, ki=KEYBDINPUT(0, code & 0x7F, 0x0008 | (0x0001 if extended else 0) | (0x0002 if up else 0), 0, 0))
             _must_ng(user32.SendInput(1, ctypes.byref(event), ctypes.sizeof(event)) == 1, "SendInput failed for " + key)
             time.sleep(0.06 if up else 0.08)
-def _exec_steps(steps, sender, pid, sleep, *, check_key=False, before_key=None, sent=None):
+def _exec_steps(steps, sender, pid, sleep, *, check_key=False, before_key=None, sent=None, on_hook=None):
     for step in steps:
         if "wait" in step: sleep(float(step["wait"]))
+        if "hook" in step and callable(on_hook): on_hook(step["hook"], pid)
         if "key" in step:
             key = step["key"]
             _must_ng(not check_key or key in SCANCODES, "unknown key: " + str(key))
@@ -251,18 +258,21 @@ def prove_landing(sender, pid, *, saves_dir, active, deadline, sleep=time.sleep,
             if result["status"] in ("PASS", "FAIL"): return result
         if now() >= deadline: return result
         sleep(interval)
-def drive_ap(sender, pid, refs, *, choice_keys=("enter",), judge=None, sleep=time.sleep):
+def drive_ap(sender, pid, refs, *, choice_keys=("down", "down", "enter"), judge=None, sleep=time.sleep, on_hook=None):
+    if callable(on_hook): on_hook("before_ap_menu", pid)
     _in_console(sender, pid, sleep, "prid " + refs["menu"][0], "activate player")
-    sleep(3.0)
+    sleep(3.5)
+    if callable(on_hook): on_hook("ap_menu", pid)
     _must_ng(judge is None or judge("menu") is not False, "AP menu was not shown")
     for key in choice_keys:
         sender.send(pid, key)
         sleep(1.0)
-    sleep(2.0)
+    sleep(2.5)
     _in_console(sender, pid, sleep, "player.moveto " + refs["trigger"][0])
+    if callable(on_hook): on_hook("after_moveto", pid)
 def _unlink_save_pair(saves: Path, stem: str):
     for suffix in (".ess", ".skse"): (saves / (stem + suffix)).unlink(missing_ok=True)
-def run_ap_cycle(spec, *, saves_dir, active, refs, launch, close, sender, read_skse_log, judge=None, sleep=time.sleep, now=time.monotonic, slot=SAVE_SLOT):
+def run_ap_cycle(spec, *, saves_dir, active, refs, launch, close, sender, read_skse_log, judge=None, sleep=time.sleep, now=time.monotonic, slot=SAVE_SLOT, on_hook=None):
     markers = tuple(spec.get("start_location_markers") or START_MARKERS)
     exact, saves, budget = tuple(refs.get("start_cells") or ()), Path(saves_dir), int(spec.get("timeout_seconds", 900))
     evidence, open_pids = {"status": "UNVERIFIED", "steps": []}, []
@@ -278,9 +288,10 @@ def run_ap_cycle(spec, *, saves_dir, active, refs, launch, close, sender, read_s
             close(pid)
     try:
         pid = start()
-        _exec_steps(resolve_steps({"steps": MENU_STEPS}, saves_dir=saves), sender, pid, sleep)
+        if callable(on_hook): on_hook("main_menu", pid)
+        _exec_steps(resolve_steps({"steps": MENU_STEPS}, saves_dir=saves), sender, pid, sleep, on_hook=on_hook)
         sleep(float(spec.get("ap_start_wait", 30)))
-        drive_ap(sender, pid, refs, judge=judge, sleep=sleep)
+        drive_ap(sender, pid, refs, judge=judge, sleep=sleep, on_hook=on_hook)
         evidence["steps"].append("ap_driven")
         first = prove_landing(sender, pid, saves_dir=saves, active=active, deadline=now() + budget, sleep=sleep, now=now, slot=slot, markers=markers, exact=exact)
         evidence["landing"], evidence["cosave"] = first, cosave_status(saves, slot)

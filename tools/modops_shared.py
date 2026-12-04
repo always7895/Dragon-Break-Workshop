@@ -1,6 +1,5 @@
 """Shared stdlib-only file, process, lease, and MO2 helpers for ModOps tools."""
 from __future__ import annotations
-
 import ctypes
 from ctypes import wintypes
 import datetime
@@ -22,7 +21,6 @@ import tempfile
 import time
 from contextlib import contextmanager
 from pathlib import Path
-
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 _LEASE_ENV_KEYS = (
     "DBW_LEASE_STATE_PATH", "DBW_LEASE_RUN_ID", "DBW_LEASE_ATTEMPT_ID",
@@ -38,10 +36,8 @@ _LEASE_MAX_TTL = 86400
 _LEASE_IO_TIMEOUT = 0.75
 _PRUNE_BARRIER_KEYS = ("DBW_PRUNE_BARRIER_REQUIRED", "DBW_PRUNE_BARRIER_SCRIPT", "DBW_PRUNE_BARRIER_SHA256")
 OWNER_SUFFIX = ".modops-owner.json"
-
 class DesktopLeaseError(RuntimeError):
     """Raised when an active DBW desktop lease is incomplete, expired, or revoked."""
-
 @contextmanager
 def inherited_temp_dir(parent, prefix):
     """Stage publishable folders with the parent's DACL, not tempfile's 0o700."""
@@ -71,15 +67,12 @@ def inherited_temp_dir(parent, prefix):
             if original is not None and hasattr(original, "add_note"):
                 original.add_note(message)
             print(f"[temp] warning: {message}", file=sys.stderr)
-
 def sha256_bytes(data: bytes) -> str:
     """Return lowercase hex SHA-256 of bytes."""
     return hashlib.sha256(data).hexdigest()
-
 def sha256_json(obj) -> str:
     """Return deterministic SHA-256 hex digest of a JSON-serializable value."""
     return sha256_bytes(json.dumps(obj, ensure_ascii=False, sort_keys=True).encode("utf-8"))
-
 def hash_file(path: Path, algorithm: str = "sha256") -> str:
     """Hash file contents in bounded 1 MiB chunks."""
     h = hashlib.new(algorithm)
@@ -87,7 +80,6 @@ def hash_file(path: Path, algorithm: str = "sha256") -> str:
         for chunk in iter(lambda: handle.read(1 << 20), b""):
             h.update(chunk)
     return h.hexdigest()
-
 def folder_digest(folder: Path, hash_suffixes=None) -> str:
     """SHA-256 over sorted (relative posix path, content hash or size) rows in folder."""
     base, rows = Path(folder), []
@@ -97,7 +89,6 @@ def folder_digest(folder: Path, hash_suffixes=None) -> str:
             rows.append([path.relative_to(base).as_posix(),
                          hash_file(path) if by_content else path.stat().st_size])
     return sha256_bytes(json.dumps(rows, ensure_ascii=False).encode("utf-8"))
-
 def generator_modlist_sha256(path: Path, output_mod: str):
     """Hash every MO2 modlist row except the generator's own output mod row."""
     path = Path(path)
@@ -111,19 +102,16 @@ def generator_modlist_sha256(path: Path, output_mod: str):
         if not (line[:1] in ("+", "-") and line[1:].strip().casefold() == wanted)
     )
     return sha256_bytes(stable.encode("utf-8"))
-
 def read_json(path: Path, *, encoding="utf-8-sig"):
     """Read a UTF-8 JSON file; callers retain their own validation/fallbacks."""
     with Path(path).open(encoding=encoding) as handle:
         return json.load(handle)
-
 def read_json_or(path: Path, default=None, *, encoding="utf-8-sig"):
     """Read JSON from path, returning default on missing/unreadable/invalid JSON."""
     try:
         return read_json(path, encoding=encoding)
     except (OSError, ValueError):
         return default
-
 def atomic_replace_bytes(path: Path, data: bytes, *, make_parents=False,
                          durable=False, suffix=".modops-tmp") -> None:
     """Atomically replace path via an adjacent temp file."""
@@ -149,12 +137,10 @@ def atomic_replace_bytes(path: Path, data: bytes, *, make_parents=False,
         os.replace(temp, path)
     finally:
         temp.unlink(missing_ok=True)
-
 def write_json(path: Path, obj, *, indent=2, sort_keys=True) -> None:
     """Atomically write obj as UTF-8 JSON with trailing LF."""
     text = json.dumps(obj, ensure_ascii=False, indent=indent, sort_keys=sort_keys) + "\n"
     atomic_replace_bytes(path, text.encode("utf-8"), make_parents=True)
-
 def run_hidden(argv, *, cwd=None, env=None, timeout=None, check=False, text=True,
                input=None, capture_output=True, stdin=None):
     """Run a child process with CREATE_NO_WINDOW on Windows."""
@@ -162,7 +148,6 @@ def run_hidden(argv, *, cwd=None, env=None, timeout=None, check=False, text=True
         argv, cwd=cwd, env=env, timeout=timeout, check=check, text=text,
         input=input, capture_output=capture_output, stdin=stdin, creationflags=_NO_WINDOW,
     )
-
 def terminate_tree(pid: int, *, runner=None, text=False, timeout=None):
     """Stop only a caller-owned Windows process tree via taskkill."""
     opts = {"capture_output": True, "check": False, "creationflags": _NO_WINDOW}
@@ -171,7 +156,6 @@ def terminate_tree(pid: int, *, runner=None, text=False, timeout=None):
     if timeout is not None:
         opts["timeout"] = timeout
     return (runner or subprocess.run)(["taskkill", "/PID", str(pid), "/T", "/F"], **opts)
-
 def game_launch_env(base_env=None):
     """Return a child environment with per-process HighDpiAware."""
     env = dict(os.environ if base_env is None else base_env)
@@ -180,42 +164,33 @@ def game_launch_env(base_env=None):
         tokens.append("HighDpiAware")
     env["__COMPAT_LAYER"] = " ".join(tokens)
     return env
-
 def _profile_lines(profile_dir, filename: str, prefixes: tuple[str, ...]) -> list[str]:
     path = Path(profile_dir) / filename
     return [line for line in path.read_text(encoding="utf-8-sig").splitlines()
             if line.startswith(prefixes)] if path.is_file() else []
-
 def read_modlist_lines(profile_dir) -> list[str]:
     """Return active/inactive (+/-) mod lines from MO2 modlist.txt."""
     return _profile_lines(profile_dir, "modlist.txt", ("+", "-"))
-
 def enabled_mods(profile_dir) -> list[str]:
     """Return enabled mod names (without leading '+') from MO2 modlist.txt."""
     return [line[1:] for line in read_modlist_lines(profile_dir) if line.startswith("+")]
-
 def active_plugins_list(profile_dir) -> list[str]:
     """Return enabled plugin names from MO2 plugins.txt."""
     return [line[1:].strip() for line in _profile_lines(profile_dir, "plugins.txt", ("*",))]
-
 def _checked_win32(value):
     if not value:
         raise ctypes.WinError(ctypes.get_last_error())
     return value
-
 def _req(cond, msg: str) -> None:
     if not cond:
         raise DesktopLeaseError(msg)
-
 def _wapi(dll, name: str, restype, *argtypes):
     lib = ctypes.WinDLL(dll, use_last_error=True) if isinstance(dll, str) else dll
     fn = getattr(lib, name)
     fn.argtypes, fn.restype = argtypes, restype
     return fn
-
 wapi = _wapi
 checked_win32 = _checked_win32
-
 def _lease_process_info(pid: int) -> tuple[int, int, str, bool]:
     """Return (session_id, start_filetime, DOMAIN\\User, alive) for a Windows PID."""
     k, a = ctypes.WinDLL("kernel32", use_last_error=True), ctypes.WinDLL("advapi32", use_last_error=True)
@@ -255,7 +230,6 @@ def _lease_process_info(pid: int) -> tuple[int, int, str, bool]:
             close_h(token)
     finally:
         close_h(handle)
-
 def _lease_listener_pid(port: int) -> int:
     """Return the unique loopback TCP listener PID bound to port."""
     dw = wintypes.DWORD
@@ -281,7 +255,6 @@ def _lease_listener_pid(port: int) -> int:
             raise DesktopLeaseError("Lease endpoint does not have a unique loopback listener")
         return matches[0]
     raise DesktopLeaseError("TCP listener table did not stabilize")
-
 def _lease_challenge(state: dict) -> None:
     """Authenticate a live holder over loopback HMAC-SHA256 challenge-response."""
     nonce = secrets.token_hex(32)
@@ -303,7 +276,6 @@ def _lease_challenge(state: dict) -> None:
             reply.extend(part)
     if not hmac.compare_digest(bytes(reply), expected):
         raise DesktopLeaseError("Invalid live lease challenge response")
-
 def _no_reparse_file(path: Path) -> Path:
     abs_path = Path(os.path.abspath(path))
     for node in (abs_path, *abs_path.parents):
@@ -313,7 +285,6 @@ def _no_reparse_file(path: Path) -> Path:
     if not stat.S_ISREG(abs_path.lstat().st_mode):
         raise DesktopLeaseError(f"Expected regular file: {abs_path}")
     return abs_path
-
 def _validate_lease_state(state: object, now: float) -> dict:
     _req(type(state) is dict and state.keys() in (_LEASE_FIELDS, _LEASE_FIELDS | {"input_desktop"}), "Malformed lease state")
     if "input_desktop" in state:
@@ -328,7 +299,6 @@ def _validate_lease_state(state: object, now: float) -> dict:
     _req(all(type(n) in (int, float) and math.isfinite(n) for n in (issued, expires, ttl))
          and 0 < ttl <= _LEASE_MAX_TTL and expires == issued + ttl and issued <= now < expires, "Lease is stale, future-dated or expired")
     return state
-
 def _desktop_fence_path(session_id: int) -> Path:
     k = ctypes.WinDLL("kernel32", use_last_error=True)
     get_p, close_h = _wapi(k, "GetCurrentProcess", wintypes.HANDLE), _wapi(k, "CloseHandle", wintypes.BOOL, wintypes.HANDLE)
@@ -344,7 +314,6 @@ def _desktop_fence_path(session_id: int) -> Path:
     finally:
         _checked_win32(close_h(token))
     return Path(folder.value) / "DragonBreak" / "desktop-leases" / f".desktop-lease-session-{session_id}.json"
-
 def _lease_desktop_names() -> tuple[str, str, str]:
     u, dw, h = ctypes.WinDLL("user32", use_last_error=True), wintypes.DWORD, wintypes.HANDLE
     tid = _wapi("kernel32", "GetCurrentThreadId", dw)
@@ -360,7 +329,6 @@ def _lease_desktop_names() -> tuple[str, str, str]:
         return name(station()), name(t_desk(tid())), name(active)
     finally:
         _checked_win32(close_d(active))
-
 def _lease_session_active(session_id: int) -> bool:
     w = ctypes.WinDLL("wtsapi32", use_last_error=True)
     query = _wapi(w, "WTSQuerySessionInformationW", wintypes.BOOL, wintypes.HANDLE, wintypes.DWORD,
@@ -374,7 +342,6 @@ def _lease_session_active(session_id: int) -> bool:
         return ctypes.cast(data, ctypes.POINTER(ctypes.c_int)).contents.value == 0
     finally:
         free(data)
-
 def require_desktop_lease(context: str = "") -> dict | None:
     """Verify active DBW_LEASE_* env vars if present; inert no-op when all are unset."""
     env = {key: os.environ.get(key, "").strip() for key in _LEASE_ENV_KEYS}
@@ -417,7 +384,6 @@ def require_desktop_lease(context: str = "") -> dict | None:
         return dict(state)
     except Exception as exc:
         raise DesktopLeaseError(f"DESKTOP_LEASE_LOST:{context}: {exc}") from exc
-
 def direct_backup_manifests(backup_dir: Path) -> dict[str, str]:
     """Return sorted {name: manifest_sha256_or_empty} for direct snapshot-/saves- dirs."""
     if not backup_dir.is_dir():
@@ -427,13 +393,11 @@ def direct_backup_manifests(backup_dir: Path) -> dict[str, str]:
         for e in sorted(backup_dir.iterdir(), key=lambda p: p.name)
         if e.is_dir() and e.name.startswith(("snapshot-", "saves-"))
     }
-
 def backup_directory_identity(backup: Path) -> dict:
     info = backup.lstat()
     if not stat.S_ISDIR(info.st_mode) or info.st_ino <= 0 or getattr(info, "st_file_attributes", 0) & 0x400:
         raise RuntimeError(f"Backup does not have a stable directory identity: {backup}")
     return {"device": info.st_dev, "file_id": info.st_ino, "birth_ns": getattr(info, "st_birthtime_ns", None)}
-
 def backup_completion_identity(backup: Path) -> dict:
     """Bind a completed direct backup to its directory and manifest bytes."""
     before = backup_directory_identity(backup)
@@ -441,7 +405,6 @@ def backup_completion_identity(backup: Path) -> dict:
     if before != backup_directory_identity(backup):
         raise RuntimeError(f"Backup changed while recording completion: {backup}")
     return {**before, "manifest_sha256": digest}
-
 def pre_prune_barrier_script() -> bytes | None:
     if not any(key in os.environ for key in _PRUNE_BARRIER_KEYS):
         return None
@@ -452,7 +415,6 @@ def pre_prune_barrier_script() -> bytes | None:
     if sha256_bytes(script) != digest.lower():
         raise RuntimeError("Pre-prune barrier script SHA-256 mismatch")
     return script
-
 def run_pre_prune_barrier(
     ctx, *, script_bytes: bytes, keep_mod_names, keep_archive_names, archives: bool,
     direct_backups: dict[str, str], victims: dict[str, list[str]],
@@ -495,7 +457,6 @@ def run_pre_prune_barrier(
     if direct_backup_manifests(ctx.backup) != direct_backups:
         raise RuntimeError("Backup roots changed during pre-prune preservation")
     return receipt
-
 def process_start(pid):
     """Return Windows process creation FILETIME, None when gone, or unknown."""
     if type(pid) is not int or pid < 1:
@@ -521,11 +482,9 @@ def process_start(pid):
         return None
     except (OSError, ValueError, IndexError):
         return "unknown"
-
 def owner_record():
     """Owner record of this process for a folder a later run must not touch while it lives."""
     return {"pid": os.getpid(), "start": process_start(os.getpid())}
-
 def owner_gone(record):
     """True when the process of an owner record is gone or reused."""
     if not isinstance(record, dict):
@@ -536,7 +495,6 @@ def owner_gone(record):
     if current == "unknown" or record.get("start") in (None, "unknown"):
         return False
     return current != record.get("start")
-
 @contextmanager
 def aside_owner(target):
     """Mark target's aside folders as owned by this process during replacement."""
@@ -548,7 +506,6 @@ def aside_owner(target):
         yield marker
     finally:
         marker.unlink(missing_ok=True)
-
 def xedit_skip_developer_message(settings=None, today=None):
     """Mark xEdit's developer message dialog as shown today so headless runs do not block."""
     local = os.environ.get("LOCALAPPDATA", "")

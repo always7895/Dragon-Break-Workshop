@@ -327,7 +327,7 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
             mounted = any(((r := ask("combat_mount", must_ok=False)).get("ok") is True and until(lambda s: s.get("mounted") is True, 3.0)[1]) or (r.get("ok") is not True and (sleep(0.3), False)[1]) for _ in range(3 if placement else 2))
             if mounted: break
         tpose_path = (sleep(0.8), frame("mounted"))[1] if mounted else None
-        dismounted = bool(mounted and any((settle_for_input(), sender.key(COMBAT_KEYS["activate"]["key"], 120), until(lambda s: s.get("mounted") is False, 2.6)[1])[2] for _ in range(4)))
+        dismounted = bool(mounted and any((settle_for_input(), sender.key(COMBAT_KEYS["activate"]["key"], 120), until(lambda s: s.get("mounted") is False, 3.0)[1])[2] for _ in range(4)))
         ask("combat_remove")
         _, gone = until(lambda s: s.get("horse_present") is False, 4.0)
         return verdict(bool(mounted and dismounted and gone), "MOUNTED_TRUE_THEN_FALSE_HORSE_REMOVED", "MOUNT_NOT_OBSERVED" if not mounted else ("DISMOUNT_NOT_OBSERVED" if not dismounted else "HORSE_STILL_PRESENT"),

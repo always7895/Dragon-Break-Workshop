@@ -123,7 +123,12 @@ class E3LastStep(TempCase):
             self.assertEqual((0, {}), self.run_step(catalogue=cat)[:2])
         self.assertEqual((1, {}), self.run_step(outcome=1)[:2])
         res, seen, ctx = self.run_step()
-        self.assertTrue(((0, "PASS", "PASS")) == ((res, json.loads((ctx.profile_dir / "modops-newgame-e3.json").read_text())["status"], ctx._go_report["new_game_e3"])) and ("bSaveOnPause = 0" in seen["ini"] and "fAutosaveEveryXMins = 9999" in seen["ini"] and "bSaveOnPause=1" in (ctx.profile_dir / "SkyrimPrefs.ini").read_text(encoding="utf-8") and "launch" in seen["kw"] and "close" in seen["kw"]))
+        self.assertTrue(((0, "PASS", "PASS")) == ((res, json.loads((ctx.profile_dir / "modops-newgame-e3.json").read_text())["status"], ctx._go_report["new_game_e3"])) and ("bSaveOnPause = 0" in seen["ini"] and "fAutosaveEveryXMins = 9999" in seen["ini"] and "bSaveOnPause=1" in (ctx.profile_dir / "SkyrimPrefs.ini").read_text(encoding="utf-8") and "launch" in seen["kw"] and "close" in seen["kw"] and seen["kw"]["saves_dir"] == ctx.ini / "Saves"))
+        (ctx.profile_dir / "settings.ini").write_text("[General]\nLocalSaves=true\n", encoding="utf-8")
+        seen_local = {}
+        with mock.patch.object(modops, "_esl_lookup", lambda c: (lambda n: False, {"alternateperspective.esp": (self.root / "AlternatePerspective.esp", "AP")})), mock.patch("modops_newgame.resolve_ap_refs", lambda p, order, is_light=False: {"menu": ["1"], "trigger": ["2"], "start_cells": []}):
+            modops.go_ap_cycle(ctx, cycle=lambda spec, **kw: seen_local.update(kw) or {"status": "PASS"})
+        self.assertEqual(ctx.profile_dir / "saves", seen_local["saves_dir"])
         r_fail, _, ctx_f = self.run_step(status="FAIL")
         self.assertTrue((r_fail, ctx_f._go_report["result"], ctx_f._go_report["post_verify_failure"], ctx_f._go_launch_budget.launch_attempts) == (1, "POST_VERIFY_FAILED", "E3_FAIL", 0) and "new_game_e3_launch" in ctx_f._go_report)
         r_unv, _, ctx_u = self.run_step(status="UNVERIFIED")
