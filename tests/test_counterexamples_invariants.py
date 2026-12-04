@@ -390,11 +390,13 @@ class HostDiscoveryPinAndAuditCounterexamples(unittest.TestCase):
         self.assertGreater(checked, 0)
 
         with tempfile.TemporaryDirectory(prefix="ce-par-syn-") as tmp:
-            tdir = Path(tmp)
+            tdir, work = Path(tmp) / "suite", Path(tmp) / "work"
+            for d in (tdir, work): d.mkdir()
             _write_lf(tdir / "test_bad_syntax.py", "def broken(:\n    pass\n")
-            self.assertEqual([["test_bad_syntax"]], run_par._discover_module_targets(tdir, "test_bad_syntax", tmp))
-            label, ok, _ran, _skipped, _elapsed, out = run_par._run_target((str(tdir), "test_bad_syntax", ["test_bad_syntax"], tmp, 15))
+            self.assertEqual([["test_bad_syntax"]], run_par._discover_module_targets(tdir, "test_bad_syntax", str(work)))
+            label, ok, _ran, _skipped, _elapsed, out = run_par._run_target((str(tdir), "test_bad_syntax", ["test_bad_syntax"], str(work), 15))
             self.assertEqual(("test_bad_syntax", False, True), (label, ok, "SyntaxError" in out))
+            self.assertEqual([], list(tdir.rglob("__pycache__")))
         self.assertEqual([], list((ROOT / "tools").rglob("__pycache__")) + list(td.rglob("__pycache__")))
 
     def test_ce9_qa_coc_pin_match_and_1_byte_tamper_fails_closed(self):

@@ -37,6 +37,7 @@ jobs:
       - name: Python syntax
         shell: powershell
         run: |
+          $env:PYTHONPYCACHEPREFIX = Join-Path $env:RUNNER_TEMP 'pyc'
           $files = @('.\tools\modops.py', '.\tools\modops_sort.py', '.\tools\modops_conflicts.py', '.\tools\modops_stability.py') + @(Get-ChildItem .\tests -Filter '*.py' -File | ForEach-Object { $_.FullName })
           python -B -m py_compile @files
           if ($LASTEXITCODE -ne 0) { throw 'py_compile failed' }
