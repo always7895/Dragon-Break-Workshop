@@ -1323,6 +1323,11 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive, windo
                                 except NativeQAError as exc:
                                     if attempt or str(exc) != "NATIVE_STATE_UNVERIFIED": raise
                                     row.pop("failing_criterion", None)
+                                    cur = state()
+                                    if cur.get("last_graph_event") == "PickNewIdle":
+                                        for want in ((False, True) if cur.get("weapon_drawn") is True else (True,)):
+                                            key("R")
+                                            state(predicate=lambda s, w=want: s.get("weapon_drawn") is w, observe_timeout=NATIVE_REQUEST_TIMEOUT_S)
                                     sleep(0.35)
                         during = row.get("during") or {}
                         _must(name not in ("light_attacks", "power_attack") or qa_attack_evidence(name == "power_attack", row.get("attack_base") or {}, during), "ATTACK_STATE_UNVERIFIED")
@@ -3323,22 +3328,17 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
                   and type(reply.get("first_person")) is bool and type(reply.get("third_person")) is bool and reply["first_person"] != reply["third_person"])
             if not ok and isinstance(reply, dict):
                 startup_last_invalid.clear()
-                startup_last_invalid.update({k: reply.get(k) for k in ("ok", "ready", "protected", "tutorials_disabled", "bindings_standard", "in_combat", "menu_blocked", "control_map_present",
-                    "movement_controls_enabled", "jump_input_enabled", "sprint_input_enabled", "stamina_valid", "first_person", "third_person", "weapon_drawn", "sneaking", "swimming", "staggered", "sitting")})
+                startup_last_invalid.update({k: reply.get(k) for k in ("ok", "ready", "protected", "tutorials_disabled", "bindings_standard", "in_combat", "menu_blocked", "control_map_present", "movement_controls_enabled", "jump_input_enabled", "sprint_input_enabled", "stamina_valid", "first_person", "third_person", "weapon_drawn", "sneaking", "swimming", "staggered", "sitting")})
             return ok
         state["phase"] = "action_startup_quiet"
-        res["action_startup_quiet"] = await_action_startup_quiet(read_log_stamp=papyrus_startup_stamp, probe_state=lambda: native.request("state", guard=_native_poll_guard(ui_sender.guard)),
-            valid_state=ready_for_action_qa, guard=ui_sender.guard, health_check=check, passive_focus_return_s=6.0, min_settle_s=5.0, quiet_s=3.0,
-            recover_combat=lambda: native.request("combat_quiet", guard=_native_poll_guard(ui_sender.guard)))
+        res["action_startup_quiet"] = await_action_startup_quiet(read_log_stamp=papyrus_startup_stamp, probe_state=lambda: native.request("state", guard=_native_poll_guard(ui_sender.guard)), valid_state=ready_for_action_qa, guard=ui_sender.guard, health_check=check, passive_focus_return_s=6.0, min_settle_s=12.0, quiet_s=5.0, recover_combat=lambda: native.request("combat_quiet", guard=_native_poll_guard(ui_sender.guard)))
         if startup_last_invalid: res["action_startup_quiet"]["last_invalid_state"] = dict(startup_last_invalid)
         if res["action_startup_quiet"]["status"] != "PASS": return fail_if_live("ACTION_STARTUP_NOT_QUIET", status="UNVERIFIED")
         state["phase"], log_baseline = "actions", action_log_baseline(ctx)
         baseline_errors = {k: v for k, v in log_baseline.items() if isinstance(v, dict)}
         if baseline_errors: evidence["action_log_baseline_errors"] = baseline_errors
         mark("actions_start")
-        actions = {"status": "SKIPPED", "reason": "C1_L3_MODE", "groups": []} if (c1 or l3) else run_action_qa(ui_sender, native, capture=ui_cap, health_check=check, process_alive=pid_alive,
-            health_and_process=lambda: (check(current_pids=st.skyrim_pids()), _skyrim_pid_alive(state["pid"], st.skyrim_pids)), window_state=win_hung, logs=lambda: action_runtime_logs(ctx, state["launched"], log_baseline),
-            defer_equipment_restore=visual_checks, place_spot=True, pin_camera=True)
+        actions = {"status": "SKIPPED", "reason": "C1_L3_MODE", "groups": []} if (c1 or l3) else run_action_qa(ui_sender, native, capture=ui_cap, health_check=check, process_alive=pid_alive, health_and_process=lambda: (check(current_pids=st.skyrim_pids()), _skyrim_pid_alive(state["pid"], st.skyrim_pids)), window_state=win_hung, logs=lambda: action_runtime_logs(ctx, state["launched"], log_baseline), defer_equipment_restore=visual_checks, place_spot=True, pin_camera=True)
         res["actions"] = actions
         mark("actions_end")
         if actions["status"] not in ("PASS", "SKIPPED"): return fail_if_live("ACTION_QA_" + actions["reason"], status="UNVERIFIED")
@@ -3364,7 +3364,7 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
             cam_groups = {g.get("name"): g for g in actions.get("groups", [])}
             smoke_menu_report_only = ("language",) if smoke else ()
             smoke_ui_flags = {"language_gating": not smoke, "mcm_gating": not smoke}
-            vision_pool = concurrent.futures.ThreadPoolExecutor(max_workers=5, thread_name_prefix="vision-judge")
+            vision_pool = concurrent.futures.ThreadPoolExecutor(max_workers=8, thread_name_prefix="vision-judge")
             coc_lines = _coc_log_lines(ctx, state["launched"])
             session_deadline = native_session_deadline(coc_lines, state["launched"])
             native_budget = NativeSessionBudget(native_session_end(coc_lines, state["launched"]))
@@ -3374,8 +3374,7 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
             mcm_gating_flag = not smoke
             def submit_pending_vision():
                 if vision_jobs.get("menu") is not None: return
-                camera_jobs.update({lbl: vision_pool.submit(camera_group_verdict, cam_groups.get(lbl) or {}, judge=judge_frame, profile_dir=ctx.profile_dir,
-                    gating=(lbl == modops_uiqa.CAMERA_GATING_GROUP), time_left=lambda: session_deadline - time.time()) for lbl in CAMERA_JUDGED_GROUPS})
+                camera_jobs.update({lbl: vision_pool.submit(camera_group_verdict, cam_groups.get(lbl) or {}, judge=judge_frame, profile_dir=ctx.profile_dir, gating=(lbl == modops_uiqa.CAMERA_GATING_GROUP), time_left=lambda: session_deadline - time.time()) for lbl in CAMERA_JUDGED_GROUPS})
                 combat_res = res.get("combat_qa") if isinstance(res.get("combat_qa"), dict) else {}
                 combat_jobs.update({"face-" + i["subject"]: vision_pool.submit(before_native_deadline, session_deadline, functools.partial(combat_qa.judge_face, i.get("paths") or i["path"], judge_frame, ctx.profile_dir)) for i in (combat_res.get("faces") or [])})
                 combat_jobs.update({"tpose-" + i["label"]: vision_pool.submit(before_native_deadline, session_deadline, functools.partial(combat_qa.judge_tpose, i["path"], judge_frame, ctx.profile_dir))

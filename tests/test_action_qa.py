@@ -451,6 +451,27 @@ class ActionQAOffline(unittest.TestCase):
         blk_fail = res_fail["groups"][-1]
         self.assertEqual(("UNVERIFIED", "block", "NATIVE_STATE_UNVERIFIED", "block_active", 2), (res_fail["status"], res_fail["failed_group"], res_fail["reason"], blk_fail["failing_criterion"], len(blk_fail["input"])))
 
+    def test_block_recycles_stance_from_picknewidle_on_retry(self):
+        orig_btn, orig_key, r_seen = Sender.button, Sender.key, []
+        def key_hook(sender, name, ms=80, *, during=None):
+            res = orig_key(sender, name, ms, during=during)
+            if name == "R" and sender.bridge.state.get("last_graph_event") == "PickNewIdle":
+                r_seen.append(sender.bridge.state["weapon_drawn"])
+                if r_seen == [False, True]: sender.bridge.state["last_graph_event"] = ""
+            return res
+        def btn_hook(sender, name, ms, *, during=None):
+            if name == "right" and sender.bridge.state["left_empty"] and r_seen != [False, True]:
+                sender.bridge.state["last_graph_event"] = "PickNewIdle"
+                try: sender.action(name, ms, during)
+                finally: sender.bridge.state.update(attack_state=0, blocking=False, casting_flames=False)
+                return
+            return orig_btn(sender, name, ms, during=during)
+        with mock.patch.object(Sender, "button", btn_hook), mock.patch.object(Sender, "key", key_hook):
+            res, _, _ = self.run_actions(bridge_factory=PollingBridge)
+        blk = next(g for g in res["groups"] if g["name"] == "block")
+        self.assertEqual(("PASS", [False, True], True, False, ["right", "R", "R", "right"]),
+                         (res["status"], r_seen, blk["during"]["blocking"], "failing_criterion" in blk, [i.get("key") or i.get("button") for i in blk["input"]]))
+
 class _ChannelBridge(Bridge):
     def __init__(self, clock, ctx, *, on_respond=None, slow_guard_s=0):
         super().__init__(clock)
