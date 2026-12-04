@@ -109,7 +109,7 @@ class DataGapTests(unittest.TestCase):
         presets = modops_mcm.json.loads((modops.ROOT / "config" / "mcm-presets.json").read_text(encoding="utf-8"))
         modops_mcm._validate(presets)
         ok = presets["__policy__"]["defaults_ok"]
-        self.assertTrue(len(ok) == 8 and not (set(ok) & (set(presets) - {"__policy__"})))
+        self.assertTrue(set(ok) == {"CompassNavigationOverhaul"} and len(set(presets) - {"__policy__"}) == 18 and not (set(ok) & (set(presets) - {"__policy__"})))
         bad = json.loads(json.dumps(presets))
         bad["__policy__"]["defaults_ok"]["Precision"] = "clash"
         self.assertRaises(modops_mcm.MCMPresetError, lambda: modops_mcm._validate(bad))

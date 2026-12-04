@@ -4,7 +4,8 @@ import base64, inspect, json, math, subprocess, tempfile, threading, time
 from pathlib import Path
 import modops_models as models
 THRESHOLD, MAX_IMAGE, MAX_REASON, MAX_ENGLISH_TEXT, MAX_ENGLISH_LEN = 0.80, 3_000_000, 180, 30, 120
-MODEL_TIMEOUT, VERDICT_BUDGET, MIN_ATTEMPT_S, LATER_RESERVE_S = 28.0, 30.0, 3.0, 16.0
+MODEL_TIMEOUT, VERDICT_BUDGET, MIN_ATTEMPT_S, LATER_RESERVE_S = 35.0, 50.0, 3.0, 10.0
+CAPTURE_MAX_W, CAPTURE_MAX_B = 960, 450_000
 VISION_AGY_MODEL = "gemini-4-hydrogen-medium"
 _AGY_SEMAPHORE = threading.BoundedSemaphore(4)
 _VERIFIED_DIRECT, _TRIPPED_BACKENDS = {}, {}
@@ -155,7 +156,9 @@ def _later_runnable(entries, status_by_name):
         name = entry["backend"] if isinstance(entry, dict) else entry
         if name == "none": return False
         row = status_by_name.get(name, {})
-        if row.get("status") == "AVAILABLE" and not _is_tripped(name, _entry_model(entry, name, row)): return True
+        m = _entry_model(entry, name, row)
+        if name == "agy": m = models._pick_agy_model(m, row.get("models"))
+        if row.get("status") == "AVAILABLE" and not _is_tripped(name, m): return True
     return False
 def _systemone(client, image_path, question, choices):
     if client.state() != "ready": return {"ok": False, "status": "UNAVAILABLE", "error": "SYSTEMONE_NOT_READY"}

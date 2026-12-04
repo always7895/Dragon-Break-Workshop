@@ -8,7 +8,7 @@ import modops_l3, modops_visits
 from modops_shared import (DesktopLeaseError, atomic_replace_bytes, checked_win32, game_launch_env, hash_file, require_desktop_lease, run_hidden, wapi)
 from modops_size import SMOKE
 SCENARIO_CELL, WORLD_SIGNAL_CALIBRATED = "riverwood", False
-WORLD_TIMEOUT, MENU_STALL_SAMPLE_EVERY, MENU_COC_RESEND_AT, WORLD_SETTLE = 300, 30, 120, 10
+WORLD_TIMEOUT, MENU_STALL_SAMPLE_EVERY, MENU_COC_RESEND_AT, WORLD_SETTLE = 300, 30, 120, 4
 WALK_SECONDS, IDLE_SECONDS, CHECK_EVERY, SAMPLE_EVERY, DUMP_WAIT, HOLD_SLICE_MS = 6, 6, 3, 15, 20, 100
 NATIVE_REQUEST_TIMEOUT_S, AUTOSAVE_TIMER_WARN_S, PERF_EXTENSION_MAX_S = 6.0, 540, 40
 NATIVE_RERUN_ERRORS = ("NATIVE_REPLY_TIMEOUT", "NATIVE_REQUEST_PUBLISH_TIMEOUT")
@@ -44,7 +44,8 @@ SCAN = {"W": 0x11, "S": 0x1F, "LShift": 0x2A, "LCtrl": 0x1D, "F12": 0x58, "Enter
         "Q": 0x10, "H": 0x23, "K": 0x25, "L": 0x26, "F": 0x21, "LAlt": 0x38, "Escape": 0x01, "Minus": 0x0C, "J": 0x24, "B": 0x30, "Z": 0x2C, "Tab": 0x0F, "Up": 0xC8, "Down": 0xD0, "Left": 0xCB, "Right": 0xCD, "T": 0x14, "U": 0x16, "G": 0x22, "N": 0x31, "1": 0x02, "0": 0x0B}
 QA_SAVE_NAME = "modopsqasavecheck"
 SAVE_CHECK_SAVE_TIMEOUT, SAVE_CHECK_LOAD_TIMEOUT = 90.0, 180.0
-SAVE_CHECK_STABLE_SECONDS, SAVE_CHECK_POST_SECONDS = 2.0, 20.0
+SAVE_CHECK_STABLE_SECONDS, SAVE_CHECK_POST_SECONDS = 2.0, 8.0
+VISION_MAX_W, VISION_MAX_B = 960, 450_000
 SAVE_CHECK_GATE_SAVE_S, SAVE_CHECK_GATE_LOAD_S = 30.0, 60.0
 CONSOLE_STILL_GRID_NOISE, CONSOLE_CLOSED_MATCH_MIN_CORR = 0.48, 0.85
 CONSOLE_REQUIRED_WALK_CHECKS = ("walk_completed", "walk_grid_changed", "walk_shape_changed", "foreground_entire_walk")
@@ -616,8 +617,8 @@ def _native_poll_guard(guard):
     return guarded
 class NativeQAControl:
     COMMANDS = {"prepare", "state", "flames", "bow", "healing", "book", "open_book", "shout", "equip", "activate", "equipment_restore", "restore", "combat_quiet", "spot", "camera_frame", "camera_unframe", "camera_los", "yaw_step",
-                "combat_spawn", "combat_engage", "combat_heal", "combat_hp1", "combat_remove", "combat_horse", "combat_mount", "combat_dodge", "combat_weapon_1h", "combat_weapon_2h", "combat_weapon_unarmed", "face_dummy", "face_alvor",
-                "face_sigrid", "face_end", "perf_start", "perf_stop", "perf_sample", "perf_reset", "vista_lock", "vista_release", "l3_fly_on", "l3_fly_off"}
+                "combat_spawn", "combat_engage", "combat_heal", "combat_hp1", "combat_remove", "combat_horse", "combat_mount", "combat_dodge", "combat_weapon_1h", "combat_weapon_2h", "combat_weapon_unarmed",
+                "combat_killmove_prep", "combat_killmove_restore", "face_dummy", "face_alvor", "face_sigrid", "face_end", "perf_start", "perf_stop", "perf_sample", "perf_reset", "vista_lock", "vista_release", "l3_fly_on", "l3_fly_off"}
     def __init__(self, ctx, pid, *, clock=None, sleep=None, launched_at=None):
         self.pid, self.launched_at = pid, launched_at
         self.request_path = Path(ctx.ini) / "SKSE" / f"ModOpsQACoc-{pid}.request"
@@ -1224,7 +1225,7 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive, windo
         for _ in range(total // 6):
             guard()
             sender.wheel(step)
-            sleep(0.3)
+            sleep(0.1)
     def record_trace(limit=None):
         events = getattr(sender, "key_events", ())[key_trace_start:]
         return [dict(ev, t_s=round(ev["monotonic_s"] - started, 3)) for ev in (events[-limit:] if limit else events)]
@@ -1313,7 +1314,7 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive, windo
                             current = row["equipment"] = state(predicate=lambda s: s.get("flames_left") is True and s.get("sword_right") is True)
                         if name == "light_attacks":
                             button("left", 80, during=False)
-                            sleep(0.6)
+                            sleep(0.35)
                             button("left", 100)
                         elif name == "power_attack": button("left", 1400)
                         else: button("right", 1800 if name == "flames" else 1000)
@@ -1343,7 +1344,7 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive, windo
                             level = level_camera(initial.get("pitch"), current=row.get("during") or current)
                             if level.get("third_person") is not True or abs(level["pitch"] - initial["pitch"]) > 0.13: soft_fail("level", "THIRD_PERSON_LEVEL_UNVERIFIED")
                             else: row["camera_level"] = {"third_person": level["third_person"], "pitch": level["pitch"], "target_pitch": initial["pitch"]}
-                    if name != "sheathe_first_person" and callable(getattr(sender, "wheel", None)): sleep(0.2)
+                    if name != "sheathe_first_person" and callable(getattr(sender, "wheel", None)): sleep(0.08)
                     if pin_camera and name in CAMERA_JUDGED_GROUPS and pending is None: clear_camera_view(name)
                     if pin_camera and name in CAMERA_JUDGED_GROUPS and shot_ok:
                         if pending is None:
@@ -1380,7 +1381,7 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive, windo
                                 frame_camera()
                                 clear_camera_view(name + "-recheck")
                             level_camera(initial.get("pitch"), tolerance=0.12)
-                            sleep(0.2)
+                            sleep(0.08)
                             row["camera_extra_screenshot"] = get_capture(start_capture(name + "-recheck"))
                         except (ActionQAError, NativeQAError, OSError, ValueError) as extra_exc: row["camera_extra_error"] = str(extra_exc)
                     row.update(status="PASS", reason="EXERCISED_OBSERVED_STABILITY", ended_s=round(clock() - started, 3))
@@ -2602,8 +2603,14 @@ def capture_window(pid, path, *, timeout=10, max_width=None, max_bytes=None):
                 if all(rgb[c::3].count(rgb[c]) == width * height for c in range(3)): outcome = {"error": "SCREENSHOT_BLANK"}
                 else:
                     try:
-                        if max_width and width > max_width: width, height, rgb = _decimate(width, height, rgb, max_width)
+                        w0, h0, rgb0 = width, height, rgb
+                        step = -(-w0 // max_width) if max_width and w0 > max_width else 1
+                        if step > 1: width, height, rgb = _decimate(w0, h0, rgb0, max_width)
                         image, png = frame_metrics(width, height, rgb), encode_png(width, height, rgb)
+                        while max_bytes and len(png) > max_bytes and w0 > 240 and -(-w0 // (step + 1)) >= 240:
+                            step += 1
+                            width, height, rgb = _decimate(w0, h0, rgb0, -(-w0 // step))
+                            image, png = frame_metrics(width, height, rgb), encode_png(width, height, rgb)
                     except Exception as exc: outcome = {"error": f"SCREENSHOT_PREPARE_FAILED: {type(exc).__name__}: {exc}"}
                     else:
                         outcome = {"error": "SCREENSHOT_TOO_LARGE", "bytes": len(png)} if max_bytes and len(png) > max_bytes else {"path": str(path), "size": [width, height], "image": image}
@@ -3077,10 +3084,10 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
             if on_tick: on_tick()
         return False
     frame_state = lambda: {"stage": state["phase"], "seconds_since_launch": since_launch(), "controller_signal": state["signal"], "walk_action": state["walk_action"]}
-    def shot(label, timeout=CAPTURE_TIMEOUT_S):
+    def shot(label, timeout=CAPTURE_TIMEOUT_S, *, max_w=VISION_MAX_W, max_b=VISION_MAX_B):
         if not screenshots or state["pid"] is None: return
         started = time.monotonic()
-        out = capture_window(state["pid"], run_dir / f"{label}.png", timeout=timeout)
+        out = capture_window(state["pid"], run_dir / f"{label}.png", timeout=timeout, max_width=max_w, max_bytes=max_b)
         out.update(capture_s=round(time.monotonic() - started, 3), label=label, t=since_launch())
         res["screenshots"].append(out)
         if advisor is not None and "path" in out: advisor.submit(out["path"], frame_state())
@@ -3155,7 +3162,7 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
         state["phase"], loaded, menu_end = "main_menu_wait", False, time.monotonic() + st.MENU_TIMEOUT
         initial_menu_frame = None
         res["main_menu_signal"] = menu_signal = {"status": "NOT_SEEN"}
-        ui_cap = lambda label, *, max_w=1280, max_b=3_000_000: capture_window(state["pid"], run_dir / f"{label}.png", timeout=3, max_width=max_w, max_bytes=max_b)
+        ui_cap = lambda label, *, max_w=VISION_MAX_W, max_b=VISION_MAX_B: capture_window(state["pid"], run_dir / f"{label}.png", timeout=3, max_width=max_w, max_bytes=max_b)
         def capture_menu_if_rendered():
             nonlocal initial_menu_frame
             if not visual_checks or initial_menu_frame is not None: return
@@ -3298,7 +3305,7 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
                     return
         arrival = shot("arrival", ARRIVAL_CAPTURE_TIMEOUT_S)
         retry_ime_when_responsive("arrival")
-        protected_capture = (lambda lbl: shot(lbl, ARRIVAL_CAPTURE_TIMEOUT_S)) if screenshots else (lambda lbl: capture_window(state["pid"], run_dir / f"{lbl}.png", timeout=ARRIVAL_CAPTURE_TIMEOUT_S))
+        protected_capture = (lambda lbl: shot(lbl, ARRIVAL_CAPTURE_TIMEOUT_S)) if screenshots else (lambda lbl: ui_cap(lbl))
         arrival = arrival or protected_capture("arrival-protection")
         native, native_prepared = native or NativeQAControl(ctx, state["pid"], launched_at=state["launched"]), True
         protection = res["qa_player_protection"] = protect_qa_player(ui_sender, arrival, protected_capture, native=native)
@@ -3511,7 +3518,7 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
                 res["mcm_skipped"] = {"status": "UNVERIFIED", "reason": NATIVE_SESSION_BUDGET}
             else:
                 state["phase"] = "mcm_ui"
-                mcm_ui = modops_uiqa.run_ui_checks(ui_sender, native, capture=lambda lbl: ui_cap(lbl, max_w=1600, max_b=2_900_000),
+                mcm_ui = modops_uiqa.run_ui_checks(ui_sender, native, capture=ui_cap,
                     profile_dir=ctx.profile_dir, health_check=check, judge=judge_frame, phase="mcm", deadline_s=native_budget.deadline_before("visits", "menu_close") - native_budget.clock(), **smoke_ui_flags)
                 res["ui_qa"] = modops_uiqa.merge_ui_results(res["ui_qa"], mcm_ui)
                 if "CLOSE_UNVERIFIED" in mcm_ui.get("reason", ""): return fail_if_live("UI_MENU_CLOSE_UNVERIFIED")

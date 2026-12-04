@@ -1444,4 +1444,55 @@ class PerProcessDpiAndForegroundOwnerTests(WorldQaSmoke):
             stack.enter_context(mock.patch.object(wq, "WORLD_TIMEOUT", 0.01))
             wq._run(self.ctx, st, res, walk_seconds=0, idle_seconds=0, screenshots=False, run_dir=self.base)
         self.assertEqual(([True, False], owner), ([r["skyrim"] for r in res["evidence"]["foreground"]], res["evidence"]["foreground"][1]["owner"]))
+class LaneT2LiveQaContractsSmoke(unittest.TestCase):
+    def test_vision_budget_downscaling_perf_order_and_killmove(self):
+        import inspect, modops_combat_qa as cqa, modops_models as models, modops_uiqa as uiqa, modops_vision as vision
+        self.assertEqual((35.0, 50.0, 3.0, 10.0, 960, 450_000), (vision.MODEL_TIMEOUT, vision.VERDICT_BUDGET, vision.MIN_ATTEMPT_S, vision.LATER_RESERVE_S, vision.CAPTURE_MAX_W, vision.CAPTURE_MAX_B))
+        self.assertEqual((4, 8.0, 45, 35.0, 12.0, 2.0, 9.0, 960, 450_000, 0.8, 8.0), (wq.WORLD_SETTLE, wq.SAVE_CHECK_POST_SECONDS, cqa.PERF_SECONDS_TARGET, cqa.PERF_MIN_SECONDS, cqa.PERF_VISTA_SECONDS, cqa.PERF_VISTA_SETTLE_S, cqa.PERF_VISTA_MIN_SECONDS, wq.VISION_MAX_W, wq.VISION_MAX_B, uiqa.MCM_PAGE_FIRST_SETTLE_S, uiqa.HUD_QUIET_MAX_S))
+        self.assertGreaterEqual(min(vision.MODEL_TIMEOUT, vision.VERDICT_BUDGET - vision.LATER_RESERVE_S), 35.0)
+        vision.reset_tripped_backends()
+        self.addCleanup(vision.reset_tripped_backends)
+        status_by_name = {"agy": {"name": "agy", "status": "AVAILABLE", "models": []}}
+        with mock.patch.object(models, "_pick_agy_model", return_value="gemini-4-hydrogen-medium"):
+            self.assertTrue(vision._later_runnable(["agy"], status_by_name))
+            with vision._TRIPPED_LOCK:
+                vision._TRIPPED_BACKENDS["agy:gemini-4-hydrogen-medium"] = "QUOTA_EXHAUSTED"
+            self.assertFalse(vision._later_runnable(["agy"], status_by_name))
+        noisy = os.urandom(960 * 540 * 3)
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "noisy.png"
+            with mock.patch.object(wq.os, "name", "nt"), mock.patch.object(wq, "_thread_dpi_aware"), mock.patch.object(wq, "_skyrim_hwnd", return_value=1), mock.patch.object(wq, "_print_window", return_value=(960, 540, noisy)):
+                capped = wq.capture_window(4242, p, max_width=960, max_bytes=450_000)
+            self.assertTrue("path" in capped and capped["size"][0] < 960 and p.stat().st_size <= 450_000, capped)
+        run_src, vista_src = inspect.getsource(wq._run), inspect.getsource(wq.run_vista_perf)
+        self.assertTrue(vista_src.index('"vista_lock"') < vista_src.index('"perf_start"') < vista_src.index('"perf_stop"') < vista_src.index('"vista_release"'))
+        perf_stop_idx = run_src.rindex('perf_request("perf_stop")')
+        vista_idx = run_src.index("run_vista_perf(", perf_stop_idx)
+        submit_idx = run_src.index('vision_jobs["submit"]()', perf_stop_idx)
+        self.assertTrue(perf_stop_idx < vista_idx < submit_idx)
+        from test_t8a_combat_qa import Clock, World
+        clock, caps, sleeps = Clock(), [], []
+        world = World(clock)
+        orig_req = world.request
+        def km_req(cmd, **kw):
+            out = orig_req(cmd, **kw)
+            if "combat_hp1" in world.calls and world.s.get("dummy_dead"):
+                seen = sum(1 for c in world.calls[world.calls.index("combat_hp1"):] if c == "state")
+                out.update(player_in_killmove=(seen == 1), killmove_events=1, killmove_age_ms=150 if seen == 1 else 700)
+            return out
+        world.request = km_req
+        res = cqa.run_combat(world, world, capture=lambda lbl: (caps.append(lbl), {"path": lbl + ".png"})[-1], health_check=lambda: None, window_state=lambda: {"hung": False}, sleep=lambda dt_s: (sleeps.append(round(float(dt_s), 3)), clock.sleep(dt_s))[-1], clock=clock.monotonic)
+        self.assertEqual("PASS", res["status"], res)
+        self.assertIn("combat-killmove", caps)
+        self.assertIn(0.3, sleeps)
+        self.assertLess(world.calls.index("combat_killmove_prep"), world.calls.index("combat_hp1"))
+        self.assertGreater(world.calls.index("combat_killmove_restore"), world.calls.index("combat_hp1"))
+        clock2 = Clock()
+        world2 = World(clock2)
+        orig_req2 = world2.request
+        world2.request = lambda cmd, **kw: (_ for _ in ()).throw(RuntimeError("hp1_boom")) if cmd == "combat_hp1" else orig_req2(cmd, **kw)
+        res2 = cqa.run_combat(world2, world2, capture=lambda lbl: {"path": lbl + ".png"}, health_check=lambda: None, window_state=lambda: {"hung": False}, sleep=clock2.sleep, clock=clock2.monotonic)
+        self.assertEqual("RuntimeError:hp1_boom", next(g["reason"] for g in res2["groups"] if g["name"] == "kill"))
+        self.assertIn("combat_killmove_prep", world2.calls)
+        self.assertIn("combat_killmove_restore", world2.calls)
 if __name__ == "__main__": unittest.main()

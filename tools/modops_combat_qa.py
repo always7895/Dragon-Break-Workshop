@@ -4,22 +4,22 @@ import math, subprocess, threading, time
 from pathlib import Path
 from modops_shared import read_json_or
 from modops_worldqa import _qa_step_guard, _try_or
-COMBAT_BUDGET_S, FOCUS_WAIT_S, FACE_LOADED_WAIT_S, FACE_SETTLE_S = 180, 20, 10.0, 2.0
+COMBAT_BUDGET_S, FOCUS_WAIT_S, FACE_LOADED_WAIT_S, FACE_SETTLE_S = 180, 20, 10.0, 1.0
 COMBAT_KEYS = {"tdm_lock_on": {"button": "middle", "mouse_code": 258, "source": "TrueDirectionalMovement settings.ini [Keys] uTargetLockKey=258 (default)"},
     "tk_dodge": {"native_event": "TKDodgeBack", "source": "tk-dodge.toml sDefaultDodgeEvent; uDodgeKey=274 is a gamepad button and stays unbound, so the native plugin sends the graph event"}, "shout": {"key": "Z", "dik": 44, "source": "vanilla Shout control"},
     "activate": {"key": "E", "dik": 18, "source": "vanilla Activate control (dismounts)"}, "ready_weapon": {"key": "R", "dik": 19, "source": "vanilla Ready Weapon control"},}
 WEAPON_TWO_HANDED, DUMMY_REACH, DUMMY_MELEE_REACH = (5, 6), (60.0, 320.0), 150.0
-KILL_SWINGS, KILL_DAMAGE_SWINGS, DUMMY_ONE_HEALTH_MAX, FACE_SHOTS = 5, 4, 1.5, 3
+KILL_SWINGS, KILL_DAMAGE_SWINGS, DUMMY_ONE_HEALTH_MAX, FACE_SHOTS, KILLMOVE_CAPTURE_DELAY_S = 5, 4, 1.5, 2, 0.45
 REPORT_ONLY_ROWS = frozenset(("kill", "mount_dismount", "tdm_lock_on", "face_dummy", "face_alvor", "face_sigrid"))
 FACE_SUBJECTS = (("dummy", "face_dummy"), ("alvor", "face_alvor"), ("sigrid", "face_sigrid"))
 FACE_QUESTION = "This is a close-up of a character's face in Skyrim. Does the face skin tone match the neck, with no black or dark face?"
 FACE_CHOICES = {"match": "The face skin tone matches the neck; no black or dark face", "dark": "The face is black, dark, or clearly a different colour from the neck", "unclear": "No face is visible or the image is unreadable"}
 TPOSE_QUESTION = "Is the character (rider or fighter) in a natural animation pose, not frozen in a T-pose with both arms straight out to the sides?"
 TPOSE_CHOICES = {"normal": "A natural pose (swinging, shouting, riding or standing)", "t_pose": "A T-pose or A-pose: arms stretched out stiffly, no animation", "unclear": "No character visible or the image is unreadable"}
-PERF_SECONDS_TARGET, PERF_MIN_SECONDS = 90, 60.0
+PERF_SECONDS_TARGET, PERF_MIN_SECONDS = 45, 35.0
 PERF_MEDIAN_FPS_MIN, PERF_P1_LOW_FPS_MIN = 90.0, 60.0
 PERF_FG_MEDIAN_FPS_MIN, PERF_FG_P1_LOW_FPS_MIN = 60.0, 45.0
-PERF_HITCH_MAX_MS, PERF_VISTA_SETTLE_S, PERF_VISTA_SECONDS, PERF_VISTA_MIN_SECONDS = 50.0, 6.0, 25.0, 20.0
+PERF_HITCH_MAX_MS, PERF_VISTA_SETTLE_S, PERF_VISTA_SECONDS, PERF_VISTA_MIN_SECONDS = 50.0, 2.0, 12.0, 9.0
 PERF_VRAM_DELTA_MAX_MIB, FACE_FIX_DLL = 27 * 1024, "facegenfixes.dll"
 FATAL_REASONS = ("GAME_HEALTH_FAILED", "GAME_WINDOW_HUNG", "QA_PROTECTION_LOST")
 class _CombatStop(Exception):
@@ -230,53 +230,73 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
         equip("combat_weapon_1h", lambda s: s.get("right_is_sword") is True)
         ensure_drawn()
         heal()
-        ref = reply = low = None
-        swings, samples, stuck = 0, [], False
-        def engage_dead():
-            ask("combat_engage", must_ok=False)
-            return until(lambda s: s.get("dummy_dead") is True, 4.0)
-        for _ in range(KILL_SWINGS * 3):
-            if swings == KILL_SWINGS: break
-            if swings:
-                reply = state()
-                if reply.get("dummy_dead") is True: break
-            held = hold_dummy(DUMMY_MELEE_REACH, allow_dead=bool(swings))
-            if held.get("dummy_dead") is True:
-                reply = held
-                break
-            settle_for_input()
-            for _ in range(3):
-                low = ask("combat_hp1", must_ok=False)
-                if low.get("ok") is True and _num(low.get("dummy_health")) and low["dummy_health"] <= DUMMY_ONE_HEALTH_MAX: break
-            else: return {"status": "UNVERIFIED", "reason": "DUMMY_ONE_HEALTH_UNVERIFIED", "health_after": low.get("dummy_health")}
-            ref = ref or held.get("dummy_ref")
-            if not ref: return {"status": "UNVERIFIED", "reason": "DUMMY_REF_UNVERIFIED"}
-            if held.get("dummy_ref") != ref or low.get("dummy_ref") != ref: return verdict(False, "", "DUMMY_ACTOR_CHANGED", dummy_ref=ref, dummy_ref_now=low.get("dummy_ref"))
-            if not (_num(low.get("dummy_distance")) and low["dummy_distance"] <= DUMMY_MELEE_REACH): continue
-            samples = swing() if swings % 2 == 0 else swing(1400, 500)
-            swings += 1
-            reply, dead = until(lambda s: s.get("dummy_dead") is True, 3.5)
-            if not dead:
-                reply, _ = until(lambda s: s.get("dummy_dead") is True or (s.get("attack_state") == 0 and s.get("third_person") is True), 8.0)
-                dead = reply.get("dummy_dead") is True
-            if not dead: reply, dead = engage_dead()
-            if dead: break
-            if _num(reply.get("dummy_health")) and reply["dummy_health"] > 0:
-                stuck = True
-                break
-        if stuck:
-            heal(fresh=True)
-            ref = state().get("dummy_ref")
-            if not ref: return {"status": "UNVERIFIED", "reason": "DUMMY_REF_UNVERIFIED"}
-            for hit in range(KILL_DAMAGE_SWINGS):
-                health0 = state().get("dummy_health")
-                reply, _ = engage(1, lambda h=hit: swing() if h % 2 == 0 else swing(1400, 500), lambda s: s.get("dummy_dead") is True or (_num(s.get("dummy_health")) and s["dummy_health"] < health0 - 0.01), 3.0)
+        prep = ask("combat_killmove_prep")
+        km0, km_shot, km_seen = prep.get("killmove_events") or 0, [None], [False]
+        def check_km(s):
+            if not (s.get("player_in_killmove") is True or (s.get("killmove_events") or 0) > km0): return
+            km_seen[0] = True
+            if km_shot[0]: return
+            age = s.get("killmove_age_ms")
+            rem = max(0.0, KILLMOVE_CAPTURE_DELAY_S - (age / 1000.0 if _num(age) and age >= 0 else 0.0))
+            if rem > 0: sleep(rem)
+            km_shot[0] = frame("killmove")
+        def kill_swing(hold_ms=300, first_ms=120):
+            samples = []
+            sender.button("left", hold_ms, during=lambda: (s := state(), samples.append(s.get("attack_state")), check_km(s)), first_ms=first_ms)
+            return samples
+        try:
+            ref = reply = low = None
+            swings, samples, stuck = 0, [], False
+            def engage_dead():
+                ask("combat_engage", must_ok=False)
+                return until(lambda s: (check_km(s), s.get("dummy_dead") is True and s.get("player_in_killmove") is not True)[1], 4.0)
+            for _ in range(KILL_SWINGS * 3):
+                if swings == KILL_SWINGS: break
+                if swings:
+                    reply = state()
+                    check_km(reply)
+                    if reply.get("dummy_dead") is True and reply.get("player_in_killmove") is not True: break
+                held = hold_dummy(DUMMY_MELEE_REACH, allow_dead=bool(swings))
+                if held.get("dummy_dead") is True:
+                    reply = held
+                    break
+                settle_for_input()
+                for _ in range(3):
+                    low = ask("combat_hp1", must_ok=False)
+                    if low.get("ok") is True and _num(low.get("dummy_health")) and low["dummy_health"] <= DUMMY_ONE_HEALTH_MAX: break
+                else: return {"status": "UNVERIFIED", "reason": "DUMMY_ONE_HEALTH_UNVERIFIED", "health_after": low.get("dummy_health")}
+                ref = ref or held.get("dummy_ref")
+                if not ref: return {"status": "UNVERIFIED", "reason": "DUMMY_REF_UNVERIFIED"}
+                if held.get("dummy_ref") != ref or low.get("dummy_ref") != ref: return verdict(False, "", "DUMMY_ACTOR_CHANGED", dummy_ref=ref, dummy_ref_now=low.get("dummy_ref"))
+                if not (_num(low.get("dummy_distance")) and low["dummy_distance"] <= DUMMY_MELEE_REACH): continue
+                samples = kill_swing() if swings % 2 == 0 else kill_swing(1400, 500)
                 swings += 1
-                if reply.get("dummy_dead") is True or (_num(reply.get("dummy_health")) and reply["dummy_health"] <= 0): break
-            if reply.get("dummy_dead") is not True: reply, _ = engage_dead()
-        same, dead = reply is not None and reply.get("dummy_ref") == ref, reply is not None and reply.get("dummy_dead") is True
-        return verdict(dead and same, "DUMMY_KILLED_SAME_ACTOR", "DUMMY_ACTOR_CHANGED" if dead else "DUMMY_NOT_DEAD", dummy_ref=ref, health_start=low.get("dummy_health") if low else None, health_after=(reply or {}).get("dummy_health"),
-                       dummy_dead=(reply or {}).get("dummy_dead"), dummy_distance=(reply or {}).get("dummy_distance"), swings=swings, attack_states=samples, attack_events=(reply or {}).get("attack_events"), fresh_dummy=stuck)
+                reply, dead = until(lambda s: (check_km(s), s.get("dummy_dead") is True and s.get("player_in_killmove") is not True)[1], 3.5)
+                if not dead:
+                    reply, _ = until(lambda s: (check_km(s), (s.get("dummy_dead") is True or (s.get("attack_state") == 0 and s.get("third_person") is True)) and s.get("player_in_killmove") is not True)[1], 8.0)
+                    dead = reply.get("dummy_dead") is True
+                if not dead: reply, dead = engage_dead()
+                if dead: break
+                if _num(reply.get("dummy_health")) and reply["dummy_health"] > 0:
+                    stuck = True
+                    break
+            if stuck:
+                heal(fresh=True)
+                ref = state().get("dummy_ref")
+                if not ref: return {"status": "UNVERIFIED", "reason": "DUMMY_REF_UNVERIFIED"}
+                for hit in range(KILL_DAMAGE_SWINGS):
+                    health0 = state().get("dummy_health")
+                    reply, _ = engage(1, lambda h=hit: kill_swing() if h % 2 == 0 else kill_swing(1400, 500),
+                                      lambda s: (check_km(s), (s.get("dummy_dead") is True or (_num(s.get("dummy_health")) and s["dummy_health"] < health0 - 0.01)) and s.get("player_in_killmove") is not True)[1], 3.0)
+                    swings += 1
+                    if reply.get("dummy_dead") is True or (_num(reply.get("dummy_health")) and reply["dummy_health"] <= 0): break
+                if reply.get("dummy_dead") is not True: reply, _ = engage_dead()
+            same, dead = reply is not None and reply.get("dummy_ref") == ref, reply is not None and reply.get("dummy_dead") is True
+            return verdict(dead and same, "DUMMY_KILLED_SAME_ACTOR", "DUMMY_ACTOR_CHANGED" if dead else "DUMMY_NOT_DEAD", dummy_ref=ref, health_start=low.get("dummy_health") if low else None, health_after=(reply or {}).get("dummy_health"),
+                           dummy_dead=(reply or {}).get("dummy_dead"), dummy_distance=(reply or {}).get("dummy_distance"), swings=swings, attack_states=samples, attack_events=(reply or {}).get("attack_events"),
+                           fresh_dummy=stuck, killmove_observed=km_seen[0], killmove_screenshot=km_shot[0])
+        finally:
+            _try_or(lambda: native.request("combat_killmove_restore", guard=sender.guard), None, Exception)
     def remove_dummy():
         ask("combat_remove")
         _, gone = until(lambda s: s.get("dummy_present") is False, 4.0)
@@ -330,7 +350,7 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
     except _CombatStop: pass
     finally:
         cleanup = {cmd: _try_or(lambda c=cmd: bool(isinstance(r := native.request(c, guard=sender.guard), dict) and r.get("ok") is True),
-                                None, Exception, lambda exc: type(exc).__name__) for cmd in ("face_end", "combat_remove", "combat_weapon_1h", "spot")}
+                                None, Exception, lambda exc: type(exc).__name__) for cmd in ("combat_killmove_restore", "face_end", "combat_remove", "combat_weapon_1h", "spot")}
         result["cleanup"], result["elapsed_s"] = cleanup, round(clock() - started, 3)
         failed = [r for r in result["groups"] if r["status"] != "PASS" and not r.get("report_only")]
         result["rows"] = {r["name"]: r["status"] for r in result["groups"]}

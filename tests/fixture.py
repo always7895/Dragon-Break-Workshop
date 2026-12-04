@@ -87,7 +87,7 @@ class FakeMO2:
                 (modops_plugincheck.time, "sleep", lambda *_a, **_k: None),
                 (modops, "build_identity", _cached_build_identity),
                 (modops_autodebug, "event_evidence", lambda *_a, **_k: None),
-                (os, "fsync", lambda _fd: None),
+                (os, "fsync", lambda fd: os.fstat(fd) and None),
             ):
                 patcher = mock.patch.object(tgt, attr, side_effect=fn)
                 patcher.start()

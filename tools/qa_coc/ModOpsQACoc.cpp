@@ -339,7 +339,7 @@ namespace
     constexpr RE::FormID kHorseBase = 0x23AB2;    // EncHorseSaddledBrown
     constexpr RE::FormID kAlvorRef = 0x13482;     // AlvorREF (NPC_ 0x13475)
     constexpr RE::FormID kSigridRef = 0x13483;    // SigridREF (NPC_ 0x13476)
-    constexpr float kDummyDistance = 140.0f;      // melee reach in front of the QA player
+    constexpr float kDummyDistance = 120.0f;      // melee reach in front of the QA player
     constexpr float kHorseDistance = 420.0f;
     constexpr float kFaceDistance = 90.0f;        // eye-to-face distance of the close-up
     constexpr float kTwoPi = 6.2831853f;
@@ -350,10 +350,16 @@ namespace
     std::int32_t quietAffected = -1, quietCandidates = 0;
     bool quietPlayerStill = false;
     std::string restoreFailedTerms = "[]";
-    bool dummyAiHeld = false, faceCameraActive = false;
+    bool dummyAiHeld = false, dummyEngaged = false, dummyFrozenForFace = false, faceCameraActive = false, combatNoTgm = false;
+    RE::NiPoint3 faceSavedPos{}, faceSavedAng{};
+    bool faceSavedValid = false;
+    struct KillMoveState {
+        bool active = false, hasRandom = false, hasVats = false, vats = false;
+        float random = 50.0f;
+    } killMoveState;
     RE::FormID dummySinkFor = 0;
-    std::atomic<std::uint32_t> tkDodgeEvents{ 0 }, dummyStaggerEvents{ 0 }, attackEvents{ 0 }, powerAttackEvents{ 0 };
-    std::atomic<std::int64_t> lastAttackEventMs{ -1 };   // steady-clock ms of the newest attack graph event
+    std::atomic<std::uint32_t> tkDodgeEvents{ 0 }, dummyStaggerEvents{ 0 }, attackEvents{ 0 }, powerAttackEvents{ 0 }, killMoveEvents{ 0 };
+    std::atomic<std::int64_t> lastAttackEventMs{ -1 }, lastKillMoveStartMs{ -1 };   // steady-clock ms of newest graph events
     std::atomic<bool> dummyStaggerLatched{ false };
     std::mutex lastEventMutex;
     std::string lastGraphEvent;
@@ -390,6 +396,11 @@ namespace
             for (auto& c : lower) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
             if (player) {
                 if (lower.rfind("tkdr_dodgestart", 0) == 0 || lower.rfind("tkdodge", 0) == 0) tkDodgeEvents.fetch_add(1);
+                if (lower.find("killmovestart") != std::string::npos || lower.find("pairedkillmove") != std::string::npos) {
+                    killMoveEvents.fetch_add(1);
+                    lastKillMoveStartMs.store(std::chrono::duration_cast<std::chrono::milliseconds>(
+                        std::chrono::steady_clock::now().time_since_epoch()).count());
+                }
                 // Action QA attack evidence: swing, hit-frame and stop events (vanilla and BFCO names).
                 if (lower.find("weaponswing") != std::string::npos || lower.find("weaponleftswing") != std::string::npos ||
                     lower.find("hitframe") != std::string::npos || lower.find("attackstop") != std::string::npos ||
@@ -422,6 +433,85 @@ namespace
         Log(playerGraphSinkInstalled ? "QA_COMBAT_PLAYER_GRAPH_SINK" : "QA_COMBAT_PLAYER_GRAPH_SINK_FAILED");
     }
 
+    bool IsQaProtected() {
+        return RE::PlayerCharacter::IsGodMode() || (original.captured && !original.restoreRequested && combatNoTgm);
+    }
+    void TopUpPlayerVitals(RE::PlayerCharacter* player) {
+        if (!player) return;
+        if (auto* owner = player->AsActorValueOwner()) {
+            for (auto av : { RE::ActorValue::kHealth, RE::ActorValue::kStamina }) {
+                const float missing = player->GetActorValueMax(av) - owner->GetActorValue(av);
+                if (std::isfinite(missing) && missing > 0.0f) owner->RestoreActorValue(av, missing);
+            }
+        }
+    }
+    void ConfigureActiveDummy(RE::Actor* dummy, bool aggressive) {
+        if (!ActorUsable(dummy)) return;
+        if (auto* owner = dummy->AsActorValueOwner()) {
+            owner->SetActorValue(RE::ActorValue::kAggression, aggressive ? 2.0f : 0.0f);
+            owner->SetActorValue(RE::ActorValue::kConfidence, 4.0f);
+            owner->SetActorValue(RE::ActorValue::kAttackDamageMult, 0.0f);
+            owner->SetActorValue(RE::ActorValue::kUnarmedDamage, 0.0f);
+            owner->SetActorValue(RE::ActorValue::kCombatHealthRegenMultiply, 0.0f);
+        }
+    }
+    RE::Setting* KillMoveRandomSetting() {
+        auto* gs = RE::GameSettingCollection::GetSingleton();
+        return gs ? gs->GetSetting("fKillMoveRandom") : nullptr;
+    }
+    RE::Setting* VatsDisableSetting() {
+        if (auto* ini = RE::INISettingCollection::GetSingleton())
+            if (auto* s = ini->GetSetting("bVATSDisable:VATS")) return s;
+        auto* pref = RE::INIPrefSettingCollection::GetSingleton();
+        return pref ? pref->GetSetting("bVATSDisable:VATS") : nullptr;
+    }
+    bool PrepKillMove(RE::PlayerCharacter* player) {
+        auto* km = KillMoveRandomSetting();
+        if (!km || !player) return false;
+        if (!killMoveState.active) {
+            killMoveState.random = km->GetFloat();
+            killMoveState.hasRandom = true;
+            if (auto* vd = VatsDisableSetting()) {
+                killMoveState.vats = vd->GetBool();
+                killMoveState.hasVats = true;
+            }
+            killMoveState.active = true;
+        }
+        km->SetFloat(100.0f);
+        if (killMoveState.hasVats)
+            if (auto* vd = VatsDisableSetting()) vd->SetBool(false);
+        combatNoTgm = true;
+        SetVerifiedGodMode(player, false);
+        TopUpPlayerVitals(player);
+        if (auto* dummy = ActorFromHandle(dummyHandle); ActorUsable(dummy) && dummy->Is3DLoaded() && !dummy->IsDead()) {
+            ConfigureActiveDummy(dummy, true);
+            dummy->EnableAI(true);
+            dummyFrozenForFace = false;
+            if (!dummy->IsInCombat()) dummy->StartCombat(player);
+        }
+        Log("QA_COMBAT_KILLMOVE_PREPPED");
+        return std::fabs(km->GetFloat() - 100.0f) < 0.01f;
+    }
+    bool RestoreKillMove(RE::PlayerCharacter* player) {
+        bool ok = true;
+        if (killMoveState.active) {
+            if (killMoveState.hasRandom) {
+                if (auto* km = KillMoveRandomSetting()) {
+                    km->SetFloat(killMoveState.random);
+                    ok = std::fabs(km->GetFloat() - killMoveState.random) < 0.01f;
+                } else ok = false;
+            }
+            if (killMoveState.hasVats)
+                if (auto* vd = VatsDisableSetting()) vd->SetBool(killMoveState.vats);
+            if (ok) killMoveState = KillMoveState{};
+        }
+        if (original.captured && !original.restoreRequested && player) {
+            combatNoTgm = false;
+            ok = SetVerifiedGodMode(player, true) && ok;
+        }
+        Log(ok ? "QA_COMBAT_KILLMOVE_RESTORED" : "QA_COMBAT_KILLMOVE_RESTORE_UNVERIFIED");
+        return ok;
+    }
     bool CombatActorsPresent() {
         return ActorUsable(ActorFromHandle(dummyHandle)) || ActorUsable(ActorFromHandle(horseHandle));
     }
@@ -435,11 +525,15 @@ namespace
     // Remove the dummy and the horse. A mounted horse is left alone (the caller must dismount first).
     void CleanupCombatActors(RE::PlayerCharacter* player) {
         RemoveActor(dummyHandle);
-        dummyAiHeld = false;
+        dummyAiHeld = dummyEngaged = dummyFrozenForFace = false;
         if (ActorFromHandle(horseHandle) && player && player->IsOnMount()) {
             Log("QA_COMBAT_HORSE_KEPT_WHILE_MOUNTED");
         } else {
             RemoveActor(horseHandle);
+        }
+        if (!killMoveState.active && original.captured && !original.restoreRequested && player) {
+            combatNoTgm = false;
+            SetVerifiedGodMode(player, true);
         }
         Log("QA_COMBAT_ACTORS_REMOVED");
     }
@@ -452,23 +546,25 @@ namespace
             dummy = placed ? placed->As<RE::Actor>() : nullptr;
             if (!dummy) return false;
             dummyHandle = dummy->GetHandle();
-            dummyAiHeld = false;
+            dummyAiHeld = dummyEngaged = dummyFrozenForFace = false;
             dummyStaggerLatched.store(false);
-            // Unaggressive until the player's first hit engages it (it does not start the fight itself).
-            dummy->AsActorValueOwner()->SetActorValue(RE::ActorValue::kAggression, 0.0f);
+            ConfigureActiveDummy(dummy, false);
             Log("QA_COMBAT_DUMMY_PLACED");
         }
         if (dummySinkFor != dummy->GetFormID() && dummy->AddAnimationGraphEventSink(&dummyGraphSink)) {
             dummySinkFor = dummy->GetFormID();
             Log("QA_COMBAT_DUMMY_GRAPH_SINK");
         }
+        ConfigureActiveDummy(dummy, dummyEngaged);
         if (!dummyAiHeld) {
-            dummy->SetPosition(AheadOf(player, kDummyDistance), true);
+            const auto ahead = AheadOf(player, kDummyDistance);
+            dummy->SetPosition(RE::NiPoint3(ahead.x, ahead.y, player->GetPositionZ()), true);
             dummy->SetAngle(RE::NiPoint3(0.0f, 0.0f, HeadingTo(dummy->GetPosition(), player->GetPosition())));
-            if (dummy->Is3DLoaded()) {   // hold the AI only once the actor has its animation graph
-                dummy->EnableAI(false);
+            if (dummy->Is3DLoaded()) {   // keep active AI on flat road so Precision & paired killmoves work natively
+                if (!dummyFrozenForFace) dummy->EnableAI(true);
+                if (dummyEngaged && !dummy->IsDead() && !dummy->IsInCombat()) dummy->StartCombat(player);
                 dummyAiHeld = true;
-                Log("QA_COMBAT_DUMMY_AI_HELD");
+                Log("QA_COMBAT_DUMMY_AI_ACTIVE");
             }
         }
         return true;
@@ -476,6 +572,12 @@ namespace
     bool EngageDummy(RE::PlayerCharacter* player) {
         auto* dummy = ActorFromHandle(dummyHandle);
         if (!ActorUsable(dummy) || !dummy->Is3DLoaded()) return false;
+        combatNoTgm = true;
+        SetVerifiedGodMode(player, false);
+        TopUpPlayerVitals(player);
+        dummyEngaged = true;
+        dummyFrozenForFace = false;
+        ConfigureActiveDummy(dummy, true);
         dummy->EnableAI(true);
         dummyAiHeld = false;
         dummy->StartCombat(player);
@@ -556,7 +658,16 @@ namespace
         }
         if (!subject->Is3DLoaded()) return false;
         faceSubjectLoaded = true;
-        if (which != 0) {
+        if (!faceSavedValid) {
+            faceSavedPos = player->GetPosition();
+            faceSavedAng = RE::NiPoint3(player->GetAngleX(), player->GetAngleY(), player->GetAngleZ());
+            faceSavedValid = true;
+        }
+        if (which == 0 && !dummyFrozenForFace) {
+            subject->EnableAI(false);
+            dummyFrozenForFace = true;
+            Log("QA_FACE_DUMMY_AI_FROZEN");
+        } else if (which != 0) {
             const auto ahead = AheadOf(player, kDummyDistance);
             subject->SetPosition(ahead, true);
             subject->SetAngle(RE::NiPoint3(0.0f, 0.0f, HeadingTo(ahead, player->GetPosition())));
@@ -573,6 +684,23 @@ namespace
         if (auto* camera = RE::PlayerCamera::GetSingleton()) { camera->ForceFirstPerson(); faceCameraActive = true; }
         faceDistanceNow = Finite(player->GetPosition().GetDistance(subject->GetPosition()));
         return true;
+    }
+    void EndFaceCamera(RE::PlayerCharacter* player) {
+        if (dummyFrozenForFace) {
+            if (auto* dummy = ActorFromHandle(dummyHandle); ActorUsable(dummy) && !dummy->IsDead())
+                dummy->EnableAI(true);
+            dummyFrozenForFace = false;
+            Log("QA_FACE_DUMMY_AI_RESTORED");
+        }
+        if (faceCameraActive) {
+            if (auto* cam = RE::PlayerCamera::GetSingleton()) cam->ForceThirdPerson();
+            faceCameraActive = false;
+        }
+        if (faceSavedValid && player) {
+            player->SetPosition(faceSavedPos, true);
+            player->SetAngle(faceSavedAng);
+            faceSavedValid = false;
+        }
     }
 
     // Frame-time sampler. BSTimer is the game's main-loop timer: its fields change once per rendered
@@ -663,8 +791,9 @@ namespace
         if (!original.captured) return true;
         if (!player->GetParentCell() || !player->Is3DLoaded()) return false;
         if (!original.equipmentRestoreRequested) {
+            EndFaceCamera(player);
+            RestoreKillMove(player);
             CleanupCombatActors(player);
-            if (faceCameraActive) { if (auto* cam = RE::PlayerCamera::GetSingleton()) cam->ForceThirdPerson(); faceCameraActive = false; }
             ClearHand(player, true); ClearHand(player, false);
             EquipForm(player, RE::TESForm::LookupByID(original.right), false);
             EquipForm(player, RE::TESForm::LookupByID(original.left), true);
@@ -742,6 +871,7 @@ namespace
         term(!QAShield() || QAItemCount(player, QAShield()) == original.shieldCount, "shield_count");
         term(!Greatsword() || QAItemCount(player, Greatsword()) == original.greatswordCount, "greatsword_count");
         term(!CombatActorsPresent(), "combat_actors_present");
+        term(!killMoveState.active, "killmove_setting");
         term(!QAShout() || (player->HasShout(QAShout()) == original.knowsShout &&
                 (player->GetCurrentShout() ? player->GetCurrentShout()->GetFormID() : 0) == original.shout), "shout");
         term(PlayerState(player)->IsWeaponDrawn() == original.drawn, "weapon_drawn");
@@ -826,6 +956,8 @@ namespace
         auto* tutorials = TutorialSetting();
         if (!player || !tutorials) return false;
         Vista(false);
+        RestoreKillMove(player);
+        combatNoTgm = false;
         const bool flyRestored = L3Fly(player, false);
         const bool equipment = RestoreEquipment(player) && flyRestored;
         if (!original.restoreRequested) {
@@ -979,7 +1111,7 @@ namespace
     }
 
     bool CombatAllowed(RE::UI* ui) {
-        return original.captured && !original.restoreRequested && RE::PlayerCharacter::IsGodMode() &&
+        return original.captured && !original.restoreRequested && IsQaProtected() &&
                ui && !ui->GameIsPaused();
     }
     std::string CombatFields(RE::PlayerCharacter* player, bool ready) {
@@ -1006,17 +1138,22 @@ namespace
         const int weaponType = ready ? RightWeaponType(player) : -1;
         const auto perf = perfLast;
         const auto lastAttackMs = lastAttackEventMs.load();
+        const auto lastKillMoveMs = lastKillMoveStartMs.load();
         const auto nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
         const std::int64_t attackEventAgeMs = lastAttackMs < 0 ? -1 : (std::min)(nowMs - lastAttackMs, std::int64_t{ 600000 });
+        const std::int64_t killMoveAgeMs = lastKillMoveMs < 0 ? -1 : (std::min)(nowMs - lastKillMoveMs, std::int64_t{ 600000 });
+        auto* kmSetting = KillMoveRandomSetting();
         std::string lastEvent;
         { std::lock_guard<std::mutex> lock(lastEventMutex); lastEvent = lastGraphEvent; }
         return fmt::format(
-            R"("dummy_present":{},"dummy_ref":{},"dummy_loaded":{},"dummy_dead":{},"dummy_health":{},"dummy_health_max":{},"dummy_distance":{},"dummy_staggered":{},"dummy_ragdoll":{},"dummy_stagger_latched":{},"dummy_stagger_events":{},"dummy_ai_held":{},"horse_present":{},"horse_loaded":{},"mounted":{},"tdm_lock_known":{},"tdm_target_lock":{},"tk_dodging_known":{},"tk_dodging":{},"tk_dodge_events":{},"dodge_notify":{},"last_graph_event":"{}","attack_events":{},"power_attack_events":{},"attack_event_age_ms":{},"shout_recovery":{},"right_weapon_type":{},"right_is_sword":{},"right_empty":{},"face_loaded":{},"face_distance":{},"face_camera":{},"perf_active":{},"perf_frames":{},"perf_seconds":{},"perf_median_fps":{},"perf_p1_low_fps":{},"perf_avg_fps":{},"perf_max_frame_ms":{})",
+            R"("dummy_present":{},"dummy_ref":{},"dummy_loaded":{},"dummy_dead":{},"dummy_health":{},"dummy_health_max":{},"dummy_distance":{},"dummy_staggered":{},"dummy_ragdoll":{},"dummy_stagger_latched":{},"dummy_stagger_events":{},"dummy_ai_held":{},"dummy_ai_enabled":{},"horse_present":{},"horse_loaded":{},"mounted":{},"tdm_lock_known":{},"tdm_target_lock":{},"tk_dodging_known":{},"tk_dodging":{},"tk_dodge_events":{},"dodge_notify":{},"last_graph_event":"{}","attack_events":{},"power_attack_events":{},"attack_event_age_ms":{},"player_in_killmove":{},"killmove_events":{},"killmove_age_ms":{},"killmove_prep_active":{},"killmove_random":{},"shout_recovery":{},"right_weapon_type":{},"right_is_sword":{},"right_empty":{},"face_loaded":{},"face_distance":{},"face_camera":{},"perf_active":{},"perf_frames":{},"perf_seconds":{},"perf_median_fps":{},"perf_p1_low_fps":{},"perf_avg_fps":{},"perf_max_frame_ms":{})",
             present, dummyRef, loaded, dead, health, healthMax, distance, staggered, ragdoll,
-            dummyStaggerLatched.load(), dummyStaggerEvents.load(), dummyAiHeld,
+            dummyStaggerLatched.load(), dummyStaggerEvents.load(), dummyAiHeld, present && dummy->IsAIEnabled(),
             ActorUsable(horse), horse && horse->Is3DLoaded(), ready && player->IsOnMount(),
             lockKnown, lockKnown && lockValue, dodgingKnown, dodgingKnown && dodgingValue,
             tkDodgeEvents.load(), dodgeNotifyResult, lastEvent, attackEvents.load(), powerAttackEvents.load(), attackEventAgeMs,
+            ready && player->IsInKillMove(), killMoveEvents.load(), killMoveAgeMs, killMoveState.active,
+            kmSetting ? Finite(kmSetting->GetFloat()) : -1.0f,
             ready ? Finite(player->GetVoiceRecoveryTime()) : 0.0f,
             weaponType, ready && Sword() && player->GetEquippedObject(false) == Sword(),
             ready && !player->GetEquippedObject(false), faceSubjectLoaded, faceDistanceNow, faceCameraActive,
@@ -1033,7 +1170,10 @@ namespace
         bool protectionVerified = true;
         if (ready && original.captured && !original.restoreRequested) {
             auto* tutorials = TutorialSetting();
-            if (!RE::PlayerCharacter::IsGodMode() || (tutorials && tutorials->GetBool())) {
+            if (combatNoTgm) {
+                TopUpPlayerVitals(player);
+                if (tutorials && tutorials->GetBool()) tutorials->SetBool(false);
+            } else if (!RE::PlayerCharacter::IsGodMode() || (tutorials && tutorials->GetBool())) {
                 protectionVerified = SetVerifiedGodMode(player, true);
                 if (tutorials) tutorials->SetBool(false);
                 Log("QA_PROTECTION_REESTABLISHED");
@@ -1181,7 +1321,7 @@ namespace
             // alter factions or touch actors fighting one another. No arbitrary
             // actor IDs, commands, locations or parameters are accepted.
             ok = original.captured && !original.restoreRequested &&
-                 RE::PlayerCharacter::IsGodMode() && !ui->GameIsPaused();
+                 IsQaProtected() && !ui->GameIsPaused();
             quietAffected = -1; quietCandidates = 0; quietPlayerStill = false;
             if (ok && player->IsInCombat()) {
                 std::vector<RE::Actor*> aggressors;
@@ -1239,7 +1379,7 @@ namespace
             auto* cell = player->GetParentCell();
             const float dx = player->GetPositionX() - kSpotX, dy = player->GetPositionY() - kSpotY;
             ok = original.captured && !original.restoreRequested &&
-                 RE::PlayerCharacter::IsGodMode() && !ui->GameIsPaused() &&
+                 IsQaProtected() && !ui->GameIsPaused() &&
                  cell && cell->IsExteriorCell() &&
                  std::sqrt(dx * dx + dy * dy) < kSpotMaxSourceDistance;
             if (ok) {
@@ -1374,6 +1514,13 @@ namespace
                 Log("QA_COMBAT_WEAPON_REQUESTED");
             }
         }
+        else if (ready && protectionVerified && command == "combat_killmove_prep") {
+            ok = CombatAllowed(ui);
+            if (ok) { InstallPlayerGraphSink(player); ok = PrepKillMove(player); }
+        }
+        else if (ready && protectionVerified && command == "combat_killmove_restore") {
+            ok = original.captured && !original.restoreRequested && RestoreKillMove(player);
+        }
         else if (ready && protectionVerified && (command == "face_dummy" || command == "face_alvor" ||
                                                  command == "face_sigrid")) {
             ok = CombatAllowed(ui) &&
@@ -1382,8 +1529,7 @@ namespace
         else if (ready && protectionVerified && command == "face_end") {
             ok = CombatAllowed(ui);
             if (ok) {
-                if (auto* cam = RE::PlayerCamera::GetSingleton()) cam->ForceThirdPerson();
-                faceCameraActive = false;
+                EndFaceCamera(player);
                 Log("QA_FACE_END");
             }
         }
@@ -1422,7 +1568,7 @@ namespace
         const auto zoom = ReadZoom(camera);
         const auto body = fmt::format(
             R"({{"schema":"modops.qa-control.v1","pid":{},"request_id":"{}","command":"{}","ok":{},"ready":{},"protected":{},"tutorials_disabled":{},"sword_right":{},"left_empty":{},"flames_left":{},"in_combat":{},"third_person":{},"first_person":{},"weapon_drawn":{},"sprinting":{},"running":{},"sprint_scan":{},"moving_forward":{},"walking":{},"sneaking":{},"swimming":{},"sitting":{},"staggered":{},"control_map_present":{},"movement_controls_enabled":{},"ready_weapon_input_enabled":{},"jump_input_enabled":{},"sprint_input_enabled":{},"stamina_valid":{},"stamina_current":{},"stamina_max":{},"blocking":{},"casting_flames":{},"attack_state":{},"pitch":{},"aim_actor":{},"aim_known":{},"bindings_standard":{},"equipment_restored":{},"restored":{},"menu_blocked":{},"original_protected":{},"original_tutorials":{},"original_right":{},"original_left":{},"bow_right":{},"arrow_current":{},"healing_left":{},"casting_healing":{},"book_available":{},"activate_safe":{},"shout_ready":{},"book_menu_open":{},"inventory_menu_open":{},"magic_menu_open":{},"map_menu_open":{},"stats_menu_open":{},"journal_menu_open":{},"shout_equipped":{},"container_menu_open":{},"shield_worn":{},"activate_issued":{},"pos_x":{},"pos_y":{},"pos_z":{},"yaw":{},"zoom_valid":{},"zoom_target":{},"zoom_current":{},"zoom_framed_by_qa":{},"camera_x":{},"camera_y":{},"camera_z":{},"los_checked":{},"los_head_clear":{},"los_feet_clear":{}}})",
-            ::GetCurrentProcessId(), id, command, ok, ready, RE::PlayerCharacter::IsGodMode(),
+            ::GetCurrentProcessId(), id, command, ok, ready, IsQaProtected(),
             tutorials && !tutorials->GetBool(), ready && player->GetEquippedObject(false) == Sword(),
             ready && !player->GetEquippedObject(true), ready && player->GetEquippedObject(true) == Flames(),
             ready && player->IsInCombat(), camera && camera->IsInThirdPerson(), camera && camera->IsInFirstPerson(),
@@ -1504,7 +1650,8 @@ namespace
             command != "combat_spawn" && command != "combat_engage" && command != "combat_heal" &&
             command != "combat_hp1" && command != "combat_remove" && command != "combat_horse" &&
             command != "combat_mount" && command != "combat_dodge" && command != "combat_weapon_1h" && command != "combat_weapon_2h" &&
-            command != "combat_weapon_unarmed" && command != "face_dummy" && command != "face_alvor" &&
+            command != "combat_weapon_unarmed" && command != "combat_killmove_prep" && command != "combat_killmove_restore" &&
+            command != "face_dummy" && command != "face_alvor" &&
             command != "face_sigrid" && command != "face_end" && command != "perf_start" &&
             command != "perf_stop" && command != "perf_sample" && command != "perf_reset" &&
             command != "vista_lock" && command != "vista_release" &&

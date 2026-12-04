@@ -20,7 +20,7 @@ DEFAULT_MODULE_TIMEOUT = 300
 SHARD_FILE_BYTES = 120 * 1024
 SHARD_SIZE = 8
 SHARD_MAX_CHUNKS = 4
-BATCH_GROUPS = 20
+BATCH_GROUPS = 24
 SERIAL_MODULES = frozenset(("test_f10_clean_profile",))
 UNSHARDABLE_MODULES = frozenset((
     "test_smoke_models", "test_p8_v1_vision_route", "test_smoke_xedit_go",
@@ -36,7 +36,7 @@ CRITICAL_MODULES = frozenset((
     "test_smoke_reference_index", "test_e9_done_report",
     "test_property_invariants", "test_f14_native_session_expiry",
 ))
-STANDALONE_STAGGER = {"test_qa_coc_fork": 35_000_000, "test_release_pipeline": 25_000_000}
+STANDALONE_STAGGER = {"test_qa_coc_fork": 35_000_000, "test_rc20_lease_prune_guards": 32_000_000, "test_release_pipeline": 25_000_000}
 BATCH_WEIGHT_OVERRIDES = {
     "test_action_qa": 5000,
     "test_f6_kill_resume": 4300,
@@ -44,7 +44,9 @@ BATCH_WEIGHT_OVERRIDES = {
     "test_smoke_compat": 3200,
     "test_smoke_cht_fill_go": 3000,
     "test_smoke_synthesis_go": 3000,
-    "test_rc20_lease_prune_guards": 3000,
+    "test_smoke_launcher": 3000,
+    "test_t21_round6": 2000,
+    "test_counterexamples_invariants": 1400,
     "test_smoke_xedit": 2800,
     "test_smoke_requirements": 2500,
     "test_t20_fastpath": 2300,

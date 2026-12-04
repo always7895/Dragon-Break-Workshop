@@ -49,7 +49,7 @@ class VisionRouteTests(unittest.TestCase):
         seen, clock = {}, [0.0]
         with mock.patch.object(vision.time, "monotonic", side_effect=lambda: clock[0]):
             out = self.judge(lambda b, *a: (seen.__setitem__(b, vision.VERDICT_BUDGET - clock[0]),
-                                            clock.__setitem__(0, clock[0] + 28), QUOTA)[2])
+                                            clock.__setitem__(0, clock[0] + vision.VERDICT_BUDGET - 2), QUOTA)[2])
         self.assertEqual((["claude-cli"], "UNVERIFIED"), (list(seen), out["status"]))
         self.assertIn("agy=VERDICT_BUDGET_SPENT", out["reason"])
 
@@ -73,11 +73,11 @@ class VisionRouteTests(unittest.TestCase):
             return got
 
         got = probe()
-        self.assertAlmostEqual(vision.VERDICT_BUDGET - vision.LATER_RESERVE_S, got["claude-cli"], delta=0.5)
+        self.assertAlmostEqual(min(vision.MODEL_TIMEOUT, vision.VERDICT_BUDGET - vision.LATER_RESERVE_S), got["claude-cli"], delta=0.5)
         self.assertLessEqual(vision.MODEL_TIMEOUT, vision.VERDICT_BUDGET)
         got2 = probe(clock_val=[0.0])
-        self.assertAlmostEqual(14, got2["claude-cli"], delta=0.01)
-        self.assertGreaterEqual(got2["agy"], 13)
+        self.assertAlmostEqual(35, got2["claude-cli"], delta=0.01)
+        self.assertAlmostEqual(15, got2["agy"], delta=0.01)
         got3 = probe(listing={"jobs": {"vision": [{"backend": "claude-cli"}, {"backend": "agy"}, {"backend": "none"}]},
                               "backends": [{"name": "claude-cli", "status": "AVAILABLE"}, {"name": "agy", "status": "UNAVAILABLE"}]})
         self.assertAlmostEqual(vision.MODEL_TIMEOUT, got3["claude-cli"], delta=0.5)

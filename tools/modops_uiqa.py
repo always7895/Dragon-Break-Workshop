@@ -8,8 +8,8 @@ from modops_worldqa import _must, _try_or
 UI_BUDGET_S, JUDGE_RESULT_TIMEOUT_S = 420.0, 360.0
 CLOSE_POLLS, CLOSE_READ_TIMEOUT_S = 3, 2.0
 SKILLS_ENTER_ATTEMPTS, SKILLS_OPEN_POLLS = 2, 14
-MCM_PAGE_FIRST_SETTLE_S, MCM_ROW_LIMIT, MARGINAL_CONFIDENCE = 2.5, 10, 0.85
-HUD_QUIET_MAX_S, HUD_QUIET_POLL_S, HUD_TEXT_CELL_LUMA, HUD_TEXT_MAX_CELLS = 24.0, 2.0, 170, 3
+MCM_PAGE_FIRST_SETTLE_S, MCM_ROW_LIMIT, MARGINAL_CONFIDENCE = 0.8, 10, 0.85
+HUD_QUIET_MAX_S, HUD_QUIET_POLL_S, HUD_TEXT_CELL_LUMA, HUD_TEXT_MAX_CELLS = 8.0, 0.8, 170, 3
 MENU_PHASE_REQUIRED = {"inventory", "magic", "map", "skills", "journal", "book", "tween"}
 MCM_PHASE_REQUIRED = {"mcm_list", "mcm_page"}
 MENU_FLAG = {"inventory": "inventory_menu_open", "magic": "magic_menu_open", "map": "map_menu_open", "skills": "stats_menu_open", "journal": "journal_menu_open"}
@@ -275,11 +275,11 @@ def run_ui_checks(sender, native, capture, *, judge=modops_vision.judge, profile
     close_confirmed = lambda cur: cur.get("menu_blocked") is False and not any(cur.get(f) is True for f in close_flags[1:])
     def close_menu(name):
         for attempt in range(1, 5):
-            tap("Escape", enforce_budget=False, wait_s=0.20)
+            tap("Escape", enforce_budget=False, wait_s=0.15)
             cur = _native_state(sender, native, timeout=CLOSE_READ_TIMEOUT_S)
             for _ in range(CLOSE_POLLS):
                 if close_confirmed(cur): break
-                sleep(0.25)
+                sleep(0.18)
                 cur = _native_state(sender, native, timeout=CLOSE_READ_TIMEOUT_S)
             if close_confirmed(cur):
                 result["checks"].append({"name": name + "_closed", "status": "PASS", "proof": "NATIVE_MENU_CLOSED", "attempt": attempt, "native_flags": {k: cur.get(k) for k in close_flags}})
@@ -292,8 +292,8 @@ def run_ui_checks(sender, native, capture, *, judge=modops_vision.judge, profile
         for key in keys: tap(key)
         flag = MENU_FLAG.get(name)
         opened = True if flag is None else poll_flag(flag, 14)
-        if flag is None: sleep(0.25)
-        sleep(0.5 if opened else 0.2)
+        if flag is None: sleep(0.15)
+        sleep(0.25 if opened else 0.15)
         row = check_menu(name)
         must_close(name)
         return row
@@ -318,7 +318,7 @@ def run_ui_checks(sender, native, capture, *, judge=modops_vision.judge, profile
                     entered = True
                     break
                 if st.get("menu_blocked") is not True and not open_tween(): break
-            tap("Up", wait_s=0.35)
+            tap("Up", wait_s=0.25)
             shot_frame = shot("skills-nav" if attempt == 0 else "skills-nav-retry")
             if attempt == 0: check_menu("tween", frame=shot_frame)
             path = _fpath(shot_frame)
@@ -331,7 +331,7 @@ def run_ui_checks(sender, native, capture, *, judge=modops_vision.judge, profile
             result["navigation"].append({"step": "skills", "attempt": attempt, "choice": selected, "verdict": verdict, "screenshot": path, "enter_sent": not (confident_wrong or budget_cut)})
             _must(not budget_cut, "UI_TIME_BUDGET", TimeoutError)
             if confident_wrong: continue
-            if selected != "skills_open": tap("Enter", wait_s=0.65)
+            if selected != "skills_open": tap("Enter", wait_s=0.40)
             if poll_flag("stats_menu_open", SKILLS_OPEN_POLLS, sleep_first=False):
                 entered = True
                 break
@@ -339,7 +339,7 @@ def run_ui_checks(sender, native, capture, *, judge=modops_vision.judge, profile
             sent = any(n.get("enter_sent") for n in result["navigation"] if n.get("step") == "skills")
             report_missing("skills", "NATIVE_SKILLS_MENU_NOT_OPEN" if sent else "SKILLS_NAVIGATION_UNVERIFIED")
             return must_close("skills-nav")
-        sleep(0.40)
+        sleep(0.25)
         check_menu("skills")
         must_close("skills")
     def open_book():
@@ -357,7 +357,7 @@ def run_ui_checks(sender, native, capture, *, judge=modops_vision.judge, profile
                 opened = True
                 break
         if not opened: return report_missing("book", "NATIVE_BOOK_MENU_NOT_OPEN")
-        sleep(1.8)
+        sleep(0.8)
         check_menu("book")
         must_close("book")
     def choose_zh_row(frame):
@@ -374,8 +374,8 @@ def run_ui_checks(sender, native, capture, *, judge=modops_vision.judge, profile
         if not poll_flag("journal_menu_open", 12): return None, {"native_signal": False, "settled": False}
         previous, frame, settled = None, None, False
         sleep(MCM_PAGE_FIRST_SETTLE_S)
-        for _ in range(6):
-            sleep(0.5)
+        for _ in range(4):
+            sleep(0.25)
             frame = shot(label)
             path = _fpath(frame)
             digest = _try_or(lambda: sha256_bytes(Path(path).read_bytes()) if path else None)
@@ -390,9 +390,9 @@ def run_ui_checks(sender, native, capture, *, judge=modops_vision.judge, profile
         must_close("mcm-navigation")
     def route_mcm():
         _native_state(sender, native, blocked=False)
-        tap("Escape", wait_s=0.35)
-        found_list = None
-        for index in range(12):
+        tap("Escape", wait_s=0.25)
+        found_list, saw_below = None, False
+        for index in range(8):
             frame = shot(f"mcm-nav-{index}")
             path = _fpath(frame)
             verdict = (steering(bounded_judge(path,
@@ -406,18 +406,25 @@ def run_ui_checks(sender, native, capture, *, judge=modops_vision.judge, profile
                 break
             if selected == "mcm_selected":
                 _must(_native_state(sender, native).get("journal_menu_open") is True, "NATIVE_MCM_CONTEXT_UNVERIFIED", RuntimeError)
-                tap("Enter", wait_s=0.45)
+                tap("Enter", wait_s=0.35)
                 found_list = shot("mcm_list")
                 break
-            tap({"mcm_above": "Up", "mcm_below": "Down", "need_system": "Right"}[selected], wait_s=0.12 if selected == "mcm_below" and index < 3 else 0.0)
-            if selected == "mcm_below" and index < 3: tap("Down")
-            sleep(0.18)
+            if selected == "need_system":
+                for _ in range(2 if index == 0 else 1): tap("Right", wait_s=0.08)
+            elif selected == "mcm_below" and not saw_below:
+                saw_below = True
+                for _ in range(3): tap("Down", wait_s=0.08)
+            else: tap("Up" if selected == "mcm_above" else "Down")
+            sleep(0.14)
         if found_list is None: return abort_mcm("MCM_LIST_NOT_REACHED")
-        check_menu("mcm_list", frame=found_list, wait=True)
-        list_verdict = result["checks"][-1].get("verdict") or {}
-        if result["checks"][-1]["status"] != "PASS" and ((list_verdict.get("parts") or {}).get("screen") or {}).get("status") != "PASS":
+        check_menu("mcm_list", frame=found_list)
+        list_row, list_fut = pending.pop()
+        zh_steps = choose_zh_row(found_list)
+        settle(list_row, list_fut)
+        list_verdict = list_row.get("verdict") or {}
+        if list_row["status"] != "PASS" and ((list_verdict.get("parts") or {}).get("screen") or {}).get("status") != "PASS":
             return abort_mcm("MCM_LIST_VISUAL_UNVERIFIED", include_list=False)
-        for _ in range(choose_zh_row(found_list)): tap("Down", wait_s=0.15)
+        for _ in range(max(1, zh_steps)): tap("Down", wait_s=0.10)
         opened_page = None
         for index in range(5):
             frame = shot(f"mcm-mod-select-{index}")

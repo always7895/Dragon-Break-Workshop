@@ -1,0 +1,112 @@
+{
+  "schema": "modops.runtime-settings-presets.v1",
+  "community_shaders": {
+    "path": "SKSE/Plugins/CommunityShaders/SettingsUser.json",
+    "compiler_threads_formula": "max(2, min(physical_cores - 2, free_ram_gb // 2, 12))",
+    "compiler_threads_section": "Advanced",
+    "compiler_threads_key": "Compiler Threads",
+    "min_threads": 2,
+    "max_threads": 12,
+    "ensure": {
+      "Menu": {
+        "FirstTimeSetupCompleted": true
+      }
+    },
+    "tune_owned_sections": [
+      "Upscaling",
+      "Image Based Lighting",
+      "Extended Materials",
+      "Screen Space Shadows",
+      "Disable at Boot",
+      "Screen Space GI"
+    ]
+  },
+  "oar": {
+    "path": "SKSE/Plugins/OpenAnimationReplacer.ini",
+    "engine_fixes_path": "SKSE/Plugins/EngineFixes.toml",
+    "gate": {
+      "section": "Fixes",
+      "key": "bAnimationLoadSignedCrash",
+      "value": "true"
+    },
+    "section": "General",
+    "key": "uAnimationLimit",
+    "value": "65536",
+    "tune_owned": [
+      ["UI", "bShowWelcomeBanner"]
+    ]
+  },
+  "ini": {
+    "SkyrimPrefs.ini": {
+      "Interface": {
+        "bGeneralSubtitles": "1",
+        "bDialogueSubtitles": "1"
+      }
+    },
+    "Skyrim.ini": {
+      "VATS": {
+        "bVATSDisable": "0"
+      }
+    },
+    "havok_guard": {
+      "display_tweaks_files": [
+        "SKSE/Plugins/SSEDisplayTweaks.ini",
+        "SKSE/Plugins/SSEDisplayTweaks_Custom.ini"
+      ],
+      "section": "HAVOK",
+      "key": "DynamicMaxTimeScaling",
+      "forbidden_skyrim_ini_keys": [
+        ["HAVOK", "fMaxTime"],
+        ["HAVOK", "fMaxTimeComplex"]
+      ]
+    }
+  },
+  "classic_papyrus_mcms": [
+    {"mod": "Simple Fishing Overhaul - Animations and Improved Quest Dialogue 1.2", "plugin": "Simple Fishing Overhaul.esp", "script": "SFO_MCM.pex", "bucket": "GLOB", "mechanism": "GlobalVariable SetValue"},
+    {"mod": "OBIS SE - Organized Bandits In Skyrim Special Edition 2.76", "plugin": "OBIS SE.esp", "script": "obis_mcmenu.pex", "bucket": "GLOB", "mechanism": "GlobalVariable SetValue"},
+    {"mod": "Wet and Cold SE 2.4.0", "plugin": "WetandCold.esp", "script": "_wetskyuiconfig.pex", "bucket": "GLOB", "mechanism": "GlobalVariable SetValue"},
+    {"mod": "Hide Quest Items in Container Menu 0.9", "plugin": "hideQuestItems.esp", "script": "hideQuestItemsMCMScript.pex", "bucket": "GLOB", "mechanism": "GlobalVariable SetValue"},
+    {"mod": "Simple Taxes Extended 1.1.1", "plugin": "SimpleTaxes_Extended.esp", "script": "stmcmscript.pex", "bucket": "GLOB", "mechanism": "GlobalVariable SetValue"},
+    {"mod": "Sidequests of Skyrim 0.8.3", "plugin": "Sidequests of Skyrim.esp", "script": "randomQuestMCMScript.pex", "bucket": "GLOB", "mechanism": "GlobalVariable SetValue"},
+    {"mod": "Footprints 1.6.1", "plugin": "Footprints.esp", "script": "footprintsconfigmenu.pex", "bucket": "GLOB", "mechanism": "GlobalVariable SetValue"},
+    {"mod": "Relationship Dialogue Overhaul - RDO SE Final", "plugin": "Relationship Dialogue Overhaul.esp", "script": "rdo_mcmconfig.pex", "bucket": "GLOB", "mechanism": "GlobalVariable SetValue"},
+    {"mod": "Extended Encounters 1.7.1 ESL", "plugin": "Extended Encounters.esp", "script": "ee_mcmscript.pex", "bucket": "GLOB", "mechanism": "GlobalVariable SetValue"},
+    {"mod": "Trade and Barter 2.2", "plugin": "trade & barter.esp", "script": "tradebarter_mcmscript.pex", "bucket": "GLOB", "mechanism": "GlobalVariable SetValue"},
+    {"mod": "Run For Your Lives 4.0.8", "plugin": "run for your lives.esp", "script": "arth_rfyl_configmenu.pex", "bucket": "GLOB", "mechanism": "GlobalVariable SetValue"},
+    {"mod": "Shooting Stars SE 1.3", "plugin": "ShootingStars.esp", "script": "_starskyuiconfig.pex", "bucket": "GLOB", "mechanism": "GlobalVariable SetValue"},
+    {"mod": "R.A.S.S. Rain Ash And Snow Shaders - Wet Frost Cold Dust 3.5.1", "plugin": "RASS - Visual Effects.esl", "script": "_rass_init_mcm.pex", "bucket": "GLOB", "mechanism": "GlobalVariable SetValue"},
+    {"mod": "EVG Conditional Idles 1.51", "plugin": "EVGConditionalIdles.esp", "script": "EVGCI1p5_MCM.pex", "bucket": "JSON", "mechanism": "SKSE/Plugins/MCMCreator/evgcinewmcmwoot.json"},
+    {"mod": "EVG CLAMBER - Slope Animations 1.0", "plugin": "evgCLAMBER.esp", "script": "CLAMBER_MCMSCRIPT.pex", "bucket": "JSON", "mechanism": "SKSE/Plugins/MCMCreator/evgclambermcmcrtr.json"},
+    {"mod": "Dynamic Crafting Animations 1.2.2", "plugin": "CraftingAnimations.esp", "script": "CA_MCMScript.pex", "bucket": "JSON", "mechanism": "SKSE/Plugins/StorageUtilData/CraftingAnimations/*.json"},
+    {"mod": "CBBE 3BA", "plugin": "3BBB.esp", "script": "Mus3BAddonMCM.pex", "bucket": "JSON", "mechanism": "SKSE/Plugins/StorageUtilData/CBBE 3BA/PhysicsManager.json"},
+    {"mod": "Completionist - Skyrim Completion Tracker NG 5.0.0.4", "plugin": "Completionist.esp", "script": "Completionist_MCMScript.pex", "bucket": "JSON", "mechanism": "Completionist native JSON persistence"},
+    {"mod": "Wearable Lanterns 4.0.3", "plugin": "Chesko_WearableLantern.esp", "script": "_wl_skyuiconfigpanelscript.pex", "bucket": "JSON", "mechanism": "PapyrusUtil JSON profile storage"},
+    {"mod": "Toggle Compass Hotkey 1.4", "plugin": "toggle compass hotkey.esp", "script": "hcommcmscript.pex", "bucket": "MCM Recorder", "mechanism": "Keybind and quest state"},
+    {"mod": "Immersive Armors 8.1", "plugin": "Hothtrooper44_ArmorCompilation.esp", "script": "ecks_iaconfigmenu.pex", "bucket": "MCM Recorder", "mechanism": "Quest properties"},
+    {"mod": "Lucien - Immersive Fully Voiced Male Follower 1.7.2", "plugin": "Lucien.esp", "script": "jr_lucienconfigmenu.pex", "bucket": "MCM Recorder", "mechanism": "Quest properties"},
+    {"mod": "moreHUD Light Master - SE and AE 5.4.7.0", "plugin": "AHZmoreHUD.esp", "script": "ahzconfigmenu.pex", "bucket": "MCM Recorder", "mechanism": "Quest properties and widget state"},
+    {"mod": "Viewable Faction Ranks 1.1.11", "plugin": "ViewableFactionRanks.esp", "script": "FactionRanksMCMBothDLC.pex", "bucket": "MCM Recorder", "mechanism": "Quest properties"},
+    {"mod": "Quest Journal Search 1.5.0", "plugin": "QuestJournalSearch.esp", "script": "QJS_MCM.pex", "bucket": "MCM Recorder", "mechanism": "Quest properties"}
+  ],
+  "tier_a_skse_configs": [
+    {"path": "SKSE/Plugins/EngineFixes.toml", "managed_by": "modops_stability.tune + modops_mcm.apply_runtime_settings (Fixes gate check)"},
+    {"path": "SKSE/Plugins/SSEDisplayTweaks.ini", "managed_by": "modops_stability.tune"},
+    {"path": "SKSE/Plugins/SSEDisplayTweaks_Custom.ini", "managed_by": "modops_stability.tune"},
+    {"path": "SKSE/Plugins/CommunityShaders/SettingsUser.json", "managed_by": "modops_stability.tune + modops_mcm.apply_runtime_settings (Advanced.Compiler Threads, Menu.FirstTimeSetupCompleted)"},
+    {"path": "SKSE/Plugins/OpenAnimationReplacer.ini", "managed_by": "modops_stability.tune (UI.bShowWelcomeBanner) + modops_mcm.apply_runtime_settings (General.uAnimationLimit)"},
+    {"path": "SKSE/Plugins/CrashLogger.ini", "managed_by": "audit_only"},
+    {"path": "SKSE/Plugins/po3_Tweaks.ini", "managed_by": "audit_only"},
+    {"path": "SKSE/Plugins/PapyrusTweaks.ini", "managed_by": "audit_only"},
+    {"path": "SKSE/Plugins/ActorLimitFix.json", "managed_by": "audit_only"},
+    {"path": "SKSE/Plugins/BugFixesSSE.json", "managed_by": "audit_only"},
+    {"path": "SKSE/Plugins/ScrambledBugs.json", "managed_by": "audit_only"},
+    {"path": "SKSE/Plugins/Precision/Precision_base.toml", "managed_by": "audit_only"},
+    {"path": "SKSE/Plugins/TrueDirectionalMovement/TrueDirectionalMovement_base.toml", "managed_by": "audit_only"},
+    {"path": "SKSE/Plugins/TrueHUD/TrueHUD_base.ini", "managed_by": "audit_only"},
+    {"path": "SKSE/Plugins/ImmersiveEquipmentDisplays.ini", "managed_by": "modops_stability.tune"},
+    {"path": "SKSE/Plugins/QuickLootIE.json", "managed_by": "modops_stability.tune"},
+    {"path": "SKSE/Plugins/AnimationMotionRevolution.ini", "managed_by": "modops_stability.tune"},
+    {"path": "SKSE/Plugins/CBPCSystem.ini", "managed_by": "modops_stability.tune"},
+    {"path": "SKSE/Plugins/GrassControl.ini", "managed_by": "modops_stability.tune"}
+  ]
+}

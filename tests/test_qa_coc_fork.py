@@ -30,7 +30,9 @@ class QACocForkOffline(FakeMO2, unittest.TestCase):
                        'QA_EQUIPMENT_RESTORED_VERIFIED', 'QA_PREPARE_VERIFIED', 'QA_FLAMES_EQUIP_VERIFIED', 'GetMappedKey', 'IsInCombat()',
                        'IsCasting(Flames())', 'command != "equipment_restore"', 'command != "restore"', 'requestPath', 'lastRequest', 'id.size() != 32',
                        '0x12EB7', '0x12FCD', 'left ? 0x13F43 : 0x13F42', 'ActorState1.running[bit7]', 'ActorState1.sprinting[bit8]',
-                       'inputTraceManager->RemoveEventSink(&inputTraceSink)', 'inputTraceSinkInstalled.exchange(false)', 'run_to_publish_ms'):
+                       'inputTraceManager->RemoveEventSink(&inputTraceSink)', 'inputTraceSinkInstalled.exchange(false)', 'run_to_publish_ms',
+                       'killmovestart', 'pairedkillmove', '"player_in_killmove":{}', '"killmove_events":{}', '"killmove_age_ms":{}', '"dummy_ai_enabled":{}',
+                       'combat_killmove_prep', 'combat_killmove_restore', 'fKillMoveRandom', 'QA_FACE_DUMMY_AI_FROZEN', 'QA_FACE_DUMMY_AI_RESTORED', 'QA_COMBAT_DUMMY_AI_ACTIVE'):
             self.assertIn(needle, src)
         for forbidden in ("IronArrow(), 30, RE::ITEM_REMOVE_REASON::kRemove", "CenterOnCell(", "ExecuteCommand("): self.assertNotIn(forbidden, src)
 

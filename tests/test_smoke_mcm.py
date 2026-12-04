@@ -261,5 +261,68 @@ class VerifyAppliedSmoke(unittest.TestCase):
         self.set_modlist("Bad", "Synth")
         self.assertEqual({"mods_with_mcm": 1, "without_preset_ok": [], "without_preset_unreviewed": []}, modops_mcm.mcm_coverage(self.ctx, self.presets))
 
+class RuntimeSettingsAuditSmoke(FakeMO2, unittest.TestCase):
+    def _seed_stack(self, *, signed_crash="true", dyn_havok="true"):
+        self.ctx.profile_dir.mkdir(parents=True, exist_ok=True)
+        (self.mo2 / "overwrite").mkdir(parents=True, exist_ok=True)
+        _w(self.ctx.profile_dir / "modlist.txt", f"+{modops_mcm.MOD_NAME}\n+Engine\n+Display\n+Shaders\n+OAR_A\n+OAR_B\n+Precision\n")
+        _w(self.ctx.profile_dir / "SkyrimPrefs.ini", "[Interface]\nbGeneralSubtitles=0\nbDialogueSubtitles=0\n")
+        _w(self.ctx.profile_dir / "Skyrim.ini", "[General]\nuGridsToLoad=5\n")
+        _w(self.mo2 / "mods" / "Engine" / "SKSE" / "Plugins" / "EngineFixes.toml", f"[Fixes]\nbAnimationLoadSignedCrash = {signed_crash}\n[Patches]\nbFormCaching = true\n[Debug]\nbDisableTBB = false\n[MemoryManager]\nbOverrideMemoryManager = true\n")
+        _w(self.mo2 / "mods" / "Display" / "SKSE" / "Plugins" / "SSEDisplayTweaks.ini", f"[HAVOK]\nDynamicMaxTimeScaling={dyn_havok}\n[Render]\nFullscreen=false\n")
+        _w(self.mo2 / "mods" / "Shaders" / "SKSE" / "Plugins" / "CommunityShaders" / "SettingsUser.json", json.dumps({
+            "Advanced": {"Compiler Threads": 2},
+            "Menu": {"FirstTimeSetupCompleted": False},
+            "Image Based Lighting": {"EnableIBL": 0},
+            "Extended Materials": {"EnableTerrain": 0},
+            "Screen Space Shadows": {"SampleCount": 1},
+            "Disable at Boot": {"Effects11": False},
+            "Upscaling": {"frameGenerationMode": 0, "frameGenerationForceEnable": 0, "frameGenerationAllowInMenus": False, "frameLimitMode": 0, "reflexLowLatencyBoost": False, "reflexUseFPSLimit": False, "presetDLSS": 0, "sharpnessEnabledDLSS": False, "reflexLowLatencyMode": False, "upscaleMethod": 3, "qualityMode": 0},
+        }, indent=1) + "\n")
+        _w(self.mo2 / "mods" / "OAR_A" / "SKSE" / "Plugins" / "OpenAnimationReplacer.ini", "[General]\nuAnimationLimit = 32767\n[UI]\nbShowWelcomeBanner = true\n")
+        _w(self.mo2 / "mods" / "OAR_B" / "SKSE" / "Plugins" / "OpenAnimationReplacer.ini", "[General]\nuAnimationLimit = 32767\n")
+        _w(self.mo2 / "mods" / "Precision" / "MCM" / "Config" / "Precision" / "settings.ini", "[AttackCollisions]\nbAttackCollisionsEnabled=1\nbEnableJumpIframes=1\nbNoPlayerTeammateAttackCollision=1\n[Debug]\nbDebug=0\n[Trails]\nbDisplayTrails=1\n[Hitstop]\nbEnableHitstop=1\nbApplyHitstopToTarget=1\n[Recoil]\nbRecoilPlayer=1\nbRecoilNPC=1\nbRecoilPowerAttack=1\n")
+        (self.mo2 / "mods" / modops_mcm.MOD_NAME).mkdir(parents=True, exist_ok=True)
+        quiet(modops_mcm.apply, self.mo2, self.ctx.profile_dir, json.loads((modops_mcm.PRESETS_FILE).read_text(encoding="utf-8")))
+
+    def test_runtime_settings_tune_zero_conflict_oar_gate_and_audit(self):
+        import modops_stability as st
+        self._seed_stack(signed_crash="true", dyn_havok="true")
+        hw = {"width": 1920, "height": 1080, "refresh_hz": 120, "vrr": True, "gpu": "NVIDIA RTX 4090"}
+        st.tune(self.ctx, hardware=hw)
+        dry = quiet(modops_mcm.apply_runtime_settings, self.ctx, dry_run=True, cpu_cores=16, ram_gb=64)
+        self.assertEqual(("DRY_RUN", 12, False), (dry["status"], dry["hardware"]["compiler_threads"], (self.ctx.profile_dir / modops_mcm.AUDIT_FILE).exists()))
+        rep = quiet(modops_mcm.apply_runtime_settings, self.ctx, cpu_cores=10, ram_gb=12)
+        self.assertEqual(("APPLIED", 6, True, False), (rep["status"], rep["hardware"]["compiler_threads"], rep["ini"]["havok_dynamic_scaling"], rep["ini"]["static_fmaxtime_written"]))
+        self.assertEqual("PASS", modops_mcm.verify_runtime_settings(self.ctx, cpu_cores=10, ram_gb=12)["status"])
+        self.assertEqual("PASS", st.readback(self.ctx, hardware=hw)["status"])
+        self.assertNotIn("fmaxtime", (self.ctx.profile_dir / "Skyrim.ini").read_text(encoding="utf-8").lower())
+        self.assertEqual(25, rep["classic_papyrus_mcms"]["total"])
+        self.assertEqual({"GLOB", "JSON", "MCM Recorder"}, set(rep["classic_papyrus_mcms"]["buckets"]))
+        self.assertTrue(any("duplicate OpenAnimationReplacer.ini" in w for w in rep["warnings"]))
+        self.assertTrue((self.ctx.profile_dir / modops_mcm.AUDIT_FILE).is_file())
+        self.assertIsNotNone(rep["snapshot"])
+
+    def test_oar_blocked_when_signed_crash_false_and_thread_bounds(self):
+        self._seed_stack(signed_crash="false", dyn_havok="true")
+        rep = quiet(modops_mcm.apply_runtime_settings, self.ctx, cpu_cores=2, ram_gb=4)
+        self.assertEqual(("APPLIED_WITH_BLOCKS", "BLOCKED", 2), (rep["status"], rep["oar"]["status"], rep["hardware"]["compiler_threads"]))
+        self.assertIn("bAnimationLoadSignedCrash", rep["oar"]["blocked_reason"])
+        self.assertIn("uAnimationLimit = 32767", (self.mo2 / "mods" / "OAR_A" / "SKSE" / "Plugins" / "OpenAnimationReplacer.ini").read_text(encoding="utf-8"))
+        self.assertEqual("PASS", modops_mcm.verify_runtime_settings(self.ctx, cpu_cores=2, ram_gb=4)["status"])
+        self.assertEqual(5, modops_mcm._probe_hw(self.ctx, 16, 10, {"min_threads": 2, "max_threads": 12})["compiler_threads"])
+
+    def test_mcm_presets_expanded_coverage_and_overwrite_shadow(self):
+        presets = json.loads(modops_mcm.PRESETS_FILE.read_text(encoding="utf-8"))
+        self.assertEqual({"CompassNavigationOverhaul"}, set(presets["__policy__"]["defaults_ok"]))
+        for pid in ("AMatterOfTime", "Atlas Map Markers", "Azurite Weathers - MCM", "FloatingSubtitles", "Missives", "PotionDrinkingGrantsAlchemyXP", "SkyUI_SE"):
+            self.assertIn(pid, presets)
+        self.ctx.profile_dir.mkdir(parents=True, exist_ok=True)
+        _w(self.ctx.profile_dir / "modlist.txt", f"+{modops_mcm.MOD_NAME}\n+Source\n")
+        _w(self.mo2 / "mods" / "Source" / "MCM" / "Config" / "FloatingSubtitles" / "settings.ini", "[Settings]\nbGeneralSubtitles=1\nbDialogueSubtitles=0\nbUseBTPSWidgetPosition=1\nbUseTrueHUDWidgetPosition=1\nbRequireLineOfSight=1\n")
+        _w(self.mo2 / "overwrite" / "MCM" / "Settings" / "FloatingSubtitles.ini", "[Settings]\nbDialogueSubtitles=0\n")
+        rep = quiet(modops_mcm.apply, self.mo2, self.ctx.profile_dir, presets)
+        self.assertEqual([{"preset": "FloatingSubtitles", "path": str(self.mo2 / "overwrite" / "MCM" / "Settings" / "FloatingSubtitles.ini"), "required": False}], rep["overwrite_shadows"])
+
 if __name__ == "__main__":
     unittest.main()

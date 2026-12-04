@@ -123,6 +123,76 @@
       "bKeyAttackComb": 1
     }
   },
+  "AMatterOfTime": {
+    "Settings": {
+      "bSymbol1Shown": "true",
+      "bIGClockShown": "true",
+      "bIGDateShown": "true"
+    },
+    "Maintenance": {
+      "bEnabled": 1,
+      "bVerbose": 0
+    }
+  },
+  "Atlas Map Markers": {
+    "General": {
+      "iATLASMainVisibilityInt": 1
+    },
+    "Maintenance": {
+      "bEnabled": 1,
+      "bVerbose": 0
+    }
+  },
+  "Azurite Weathers - MCM": {
+    "Options": {
+      "iNightBrightness": 1,
+      "iInteriorBrightness": 1,
+      "iSunBrightness": 0,
+      "bSomberWeather": 0,
+      "bSeasons": 0
+    }
+  },
+  "FloatingSubtitles": {
+    "Settings": {
+      "bGeneralSubtitles": 1,
+      "bDialogueSubtitles": 1,
+      "bUseBTPSWidgetPosition": 1,
+      "bUseTrueHUDWidgetPosition": 1,
+      "bRequireLineOfSight": 1
+    }
+  },
+  "Missives": {
+    "General": {
+      "fQuestRefresh": 3
+    },
+    "Maintenance": {
+      "bEnabled": 1,
+      "bVerbose": 0
+    }
+  },
+  "PotionDrinkingGrantsAlchemyXP": {
+    "General": {
+      "fXPMult": 1.0
+    },
+    "Main": {
+      "fPotionMult": 1.0,
+      "fPoisonMult": 1.0,
+      "fFoodMult": 0.0
+    }
+  },
+  "SkyUI_SE": {
+    "ItemList": {
+      "iFontSize": 1,
+      "iQuantityMinCount": 6,
+      "bNoIconColors": 0
+    },
+    "EffectWidget": {
+      "bEnabled": 1
+    },
+    "FavoritesMenu": {
+      "bHelpEnabled": 1
+    }
+  },
   "__policy__": {
     "required": [
       "BetterThirdPersonSelection",
@@ -139,14 +209,7 @@
       ]
     },
     "defaults_ok": {
-      "AMatterOfTime": "catalogue only asks to persist clock placement; author defaults kept",
-      "Atlas Map Markers": "catalogue only asks to persist marker settings; author defaults kept",
-      "Azurite Weathers - MCM": "catalogue requires no value; author defaults kept",
-      "CompassNavigationOverhaul": "plugin disabled on 1.7.104 (no MCM page); nothing to preset",
-      "FloatingSubtitles": "catalogue requires no value; CJK font is not an MCM key; author defaults kept",
-      "Missives": "catalogue only asks to persist settings; author defaults kept",
-      "PotionDrinkingGrantsAlchemyXP": "catalogue requires no value; author defaults kept",
-      "SkyUI_SE": "catalogue requires no value; author defaults kept"
+      "CompassNavigationOverhaul": "plugin disabled on 1.7.104 (no MCM page); nothing to preset"
     }
   }
 }

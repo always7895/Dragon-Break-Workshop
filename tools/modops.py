@@ -1995,13 +1995,25 @@ def go_mcm_verify(ctx, presets, applied=None):
     _req(report.get("status") != "FAIL", "[mcm] applied settings differ from the presets; see modops-mcm-verify.json: " + json.dumps(report.get("differences", [])[:3], default=str))
     return report
 def go_readback(ctx):
-    import modops_stability
-    write_json(ctx.profile_dir / "modops-readback.json", (report := modops_stability.readback(ctx, load_json(ROOT / "config" / "mcm-presets.json"))))
+    import modops_mcm, modops_stability
+    report = modops_stability.readback(ctx, load_json(ROOT / "config" / "mcm-presets.json"))
+    try: rt = modops_mcm.verify_runtime_settings(ctx)
+    except Exception as exc: rt = {"status": "UNVERIFIED", "differences": [], "error": f"{type(exc).__name__}: {exc}"}
+    if rt["status"] == "FAIL":
+        report["status"] = "FAIL"
+        report["differences"].extend(rt["differences"])
+    report["runtime_settings"] = rt
+    write_json(ctx.profile_dir / "modops-readback.json", report)
+    write_json(ctx.profile_dir / modops_mcm.AUDIT_FILE, rt)
     return _log_ret(f"[readback] {report['status']}: {len(report['differences'])} difference(s)", report)
+def _tune_with_runtime(ctx, **kw):
+    import modops_mcm, modops_stability
+    res = modops_stability.tune(ctx, **kw)
+    res["runtime_settings"] = modops_mcm.apply_runtime_settings(ctx, dry_run=bool(kw.get("dry_run")))
+    return res
 def go_c1(ctx):
     import modops_c1, modops_worldqa
-    from modops_stability import tune
-    report = modops_c1.run_ladder(modops_c1.load_config(), run=lambda: modops_worldqa.world_qa(ctx, review=False, save_check=False, visual_checks=False, c1=True), apply=lambda preset: tune(ctx, preset=preset), save=lambda data: write_json(ctx.profile_dir / "modops-c1.json", data), readback=lambda: go_readback(ctx))
+    report = modops_c1.run_ladder(modops_c1.load_config(), run=lambda: modops_worldqa.world_qa(ctx, review=False, save_check=False, visual_checks=False, c1=True), apply=lambda preset: _tune_with_runtime(ctx, preset=preset), save=lambda data: write_json(ctx.profile_dir / "modops-c1.json", data), readback=lambda: go_readback(ctx))
     return _log_ret(f"[c1] {report['status']} ({report['reason']}): winner {(report['winner'] or {}).get('name')}, fg_ab {(report['fg_ab'] or {}).get('status')}", report)
 def go_refcount_report(ctx):
     try:
@@ -2759,7 +2771,7 @@ def run_scale_command(args):
         if args.fix: print("[compat] quarantined: " + (", ".join(result["disabled"]) or "none"))
         return 1 if result.get("report_write_errors") else _log_ret(f"[compat] reports: {ctx.profile_dir / 'modops-compat.json'}; {ctx.profile_dir / 'modops-compat.md'}", 0)
     if command == "capacity": result = capacity(ctx, fix=args.fix)
-    elif command == "tune": result = go_c1(ctx) if getattr(args, "c1", False) else go_readback(ctx) if getattr(args, "readback", False) else tune(ctx, fps=args.fps, vrr=args.vrr, dry_run=args.dry_run)
+    elif command == "tune": result = go_c1(ctx) if getattr(args, "c1", False) else go_readback(ctx) if getattr(args, "readback", False) else _tune_with_runtime(ctx, fps=args.fps, vrr=args.vrr, dry_run=args.dry_run)
     elif command == "skse-scan": result = skse_scan(ctx, fix=args.fix)
     elif command == "loot":
         result=loot_sort(ctx,provision=not args.no_provision)
@@ -4049,6 +4061,7 @@ def run_go(args):
             mcm_report = modops_mcm.apply(ctx.mo2, ctx.profile_dir, (mcm_presets := load_json(ROOT / "config" / "mcm-presets.json")), dry_run=False, snapshot_dir=snap)
             require_mcm_presets(mcm_report)
             go_mcm_verify(ctx, mcm_presets, mcm_report)  # E6a: the apply just ran, so a FAIL is real
+            modops_mcm.apply_runtime_settings(ctx)
         except ModopsError: raise
         except Exception as exc: raise ModopsError(f"[mcm] preset application FAILED: {exc}") from exc
         refresh_grass()

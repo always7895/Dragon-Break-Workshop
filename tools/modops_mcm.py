@@ -1,9 +1,11 @@
 """Automatic MCM Helper presets: one generated MCM/Settings overlay mod, no menu."""
 from __future__ import annotations
 from modops_stability import _try
-import configparser, hashlib, json, re, stat
+import configparser, hashlib, json, os, re, stat
 from pathlib import Path
-from modops_shared import atomic_replace_bytes, enabled_mods as _shared_enabled_mods, read_json_or, sha256_bytes
+from types import SimpleNamespace
+import modops_stability as _stab
+from modops_shared import atomic_replace_bytes, enabled_mods as _shared_enabled_mods, read_json_or, sha256_bytes, write_json
 MOD_NAME = "ModOps - MCM Presets"
 BUNDLED_SCHEMAS = Path(__file__).resolve().parent.parent / "config" / "mcm-bundled-schemas.json"
 RECEIPT, SCHEMA = ".modops-mcm-presets.json", "modops.mcm-presets.v1"
@@ -249,12 +251,14 @@ def apply(mo2_dir, profile_dir, presets, dry_run=False, *, snapshot_dir=None):
     mods_dir, in_profile = mo2 / "mods", MOD_NAME.casefold() in {n.casefold() for n in everything}
     enabled = [n for n in everything if n.casefold() != MOD_NAME.casefold()]
     folder, previous = mods_dir / MOD_NAME, _load_receipt(mods_dir / MOD_NAME / RECEIPT)
-    report = {"dry_run": dry_run, "mod_folder": str(folder), "in_profile": in_profile, "presets": {}, "files": [], "removed": [], "receipt": "unchanged", "blockers": []}
+    report = {"dry_run": dry_run, "mod_folder": str(folder), "in_profile": in_profile, "presets": {}, "files": [], "removed": [], "receipt": "unchanged", "blockers": [], "overwrite_shadows": []}
     writes, receipt_presets, expected_pairs = {}, {}, {}
     for pid, sections in presets.items():
         if pid == "__policy__": continue
         entry, applied = _plan_preset(mo2, mods_dir, enabled, pid, sections, previous, intentional_owners.get(pid, ()))
         report["presets"][pid] = entry
+        if entry.get("provider", "").casefold() == "overwrite":
+            report["overwrite_shadows"].append({"preset": pid, "path": entry["provider_path"], "required": pid in required})
         if applied is None: continue
         rel = f"MCM/Settings/{pid}.ini"
         if entry["outcome"] == "OVERWRITE_DRIFT":
@@ -379,3 +383,104 @@ def mcm_coverage(ctx, presets=None):
         for pid in ids:
             if pid.casefold() not in known: (ok_rows if pid.casefold() in ok else unreviewed).append({"mod": name, "mcm_id": pid, **({"reason": ok[pid.casefold()]} if pid.casefold() in ok else {})})
     return {"mods_with_mcm": len(rows), "without_preset_ok": ok_rows, "without_preset_unreviewed": unreviewed}
+RUNTIME_PRESETS_FILE = Path(__file__).resolve().parent.parent / "config" / "runtime-settings-presets.json"
+AUDIT_FILE, AUDIT_SCHEMA = "modops-settings-audit.json", "modops.settings-audit.v1"
+def _probe_hw(ctx, cpu_cores, ram_gb, cs_cfg):
+    hw_ctx = SimpleNamespace(mo2=ctx.mo2, game=getattr(ctx, "game", None))
+    cores = int(cpu_cores) if cpu_cores is not None else int((_try(lambda: _stab.planning_hardware(hw_ctx), {}) or {}).get("cpu_cores") or os.cpu_count() or 4)
+    ram = float(ram_gb) if ram_gb is not None else float((_try(lambda: _stab.hardware_report(hw_ctx), {}) or {}).get("free_ram_gb") or 8)
+    threads = max(int(cs_cfg.get("min_threads", 2)), min(cores - 2, int(ram // 2), int(cs_cfg.get("max_threads", 12))))
+    return {"cpu_cores": cores, "free_ram_gb": ram, "compiler_threads": threads}
+def _find_all_rel(roots, rel: str):
+    parts = Path(rel).parts
+    return [(owner, hit) for owner, root in roots if (hit := _find(root, parts)) is not None and hit.is_file()]
+def _plan_runtime_settings(ctx, *, cpu_cores=None, ram_gb=None):
+    cfg = json.loads(RUNTIME_PRESETS_FILE.read_text(encoding="utf-8"))
+    mo2, prof = Path(ctx.mo2), Path(ctx.profile_dir)
+    roots = [("overwrite", mo2 / "overwrite")] + [(n, mo2 / "mods" / n) for n in enabled_mods(prof)]
+    cs_cfg, oar_cfg, ini_cfg = cfg["community_shaders"], cfg["oar"], cfg["ini"]
+    hw = _probe_hw(ctx, cpu_cores, ram_gb, cs_cfg)
+    writes, diffs, warnings, blocked = {}, [], [], []
+    if (cs_hits := _find_all_rel(roots, cs_cfg["path"])):
+        cs_owner, cs_path = cs_hits[0]
+        cs_text, cs_enc, cs_bom = _stab._tune_text(cs_path)
+        cs_data = json.loads(cs_text)
+        adv_sec, adv_key = cs_cfg["compiler_threads_section"], cs_cfg["compiler_threads_key"]
+        adv, cs_changes = cs_data.setdefault(adv_sec, {}), []
+        if adv.get(adv_key) != hw["compiler_threads"] or type(adv.get(adv_key)) is not int:
+            cs_changes.append(f"{adv_sec}.{adv_key}: {adv.get(adv_key)!r} -> {hw['compiler_threads']!r}")
+            adv[adv_key] = hw["compiler_threads"]
+        for sec, pairs in cs_cfg.get("ensure", {}).items():
+            blk = cs_data.setdefault(sec, {})
+            for k, v in pairs.items():
+                if blk.get(k) != v or type(blk.get(k)) is not type(v):
+                    cs_changes.append(f"{sec}.{k}: {blk.get(k)!r} -> {v!r}")
+                    blk[k] = v
+        if cs_changes:
+            diffs.extend(f"{cs_path} {c}" for c in cs_changes)
+            nl = "\r\n" if "\r\n" in cs_text else "\n"
+            writes[cs_path] = cs_bom + (json.dumps(cs_data, indent=1, ensure_ascii=False).replace("\n", nl) + (nl if cs_text.endswith(("\n", "\r")) else "")).encode(cs_enc)
+        cs_audit = {"status": "DRIFT" if cs_changes else "OK", "path": str(cs_path), "owner": cs_owner, "compiler_threads": hw["compiler_threads"], "first_time_setup_completed": True, "changes": cs_changes}
+    else: cs_audit = {"status": "NOT_APPLICABLE", "reason": "SettingsUser.json not found"}
+    ef_hits = _find_all_rel(roots, oar_cfg["engine_fixes_path"])
+    ef_vals = _stab._tune_values(_stab._tune_text(ef_hits[0][1])[0]) if ef_hits else {}
+    gate = oar_cfg["gate"]
+    signed_ok = any(v.casefold() == gate["value"].casefold() for v in ef_vals.get((gate["section"].casefold(), gate["key"].casefold()), ()))
+    if len(oar_hits := _find_all_rel(roots, oar_cfg["path"])) > 1:
+        warnings.append(f"duplicate OpenAnimationReplacer.ini: winner={oar_hits[0][0]}, shadowed={[o for o, _ in oar_hits[1:]]}")
+        print(f"[mcm] WARNING: {warnings[-1]}")
+    if oar_hits:
+        oar_owner, oar_path = oar_hits[0]
+        oar_text, oar_enc, oar_bom = _stab._tune_text(oar_path)
+        sec, key, want = oar_cfg["section"], oar_cfg["key"], str(oar_cfg["value"])
+        cur_lim = _stab._tune_values(oar_text).get((sec.casefold(), key.casefold()), [])
+        if signed_ok:
+            if (dirty := cur_lim != [want]):
+                diffs.append(f"{oar_path} [{sec}] {key}: expected {want!r}, got {cur_lim!r}")
+                writes[oar_path] = oar_bom + _stab._section_values(oar_text, {(sec, key): want}).encode(oar_enc)
+            oar_audit = {"status": "DRIFT" if dirty else "OK", "path": str(oar_path), "owner": oar_owner, "duplicates": [o for o, _ in oar_hits], "animation_limit": int(want), "signed_crash_fix": True}
+        else:
+            reason = f"{oar_cfg['engine_fixes_path']} [{gate['section']}] {gate['key']} is not {gate['value']}"
+            blocked.append({"component": "oar", "reason": reason})
+            if any(_try(lambda x=v: int(x) > 32767, False, ValueError) for v in cur_lim): diffs.append(f"{oar_path} [{sec}] {key}: >32767 while {gate['key']}!=true")
+            oar_audit = {"status": "BLOCKED", "path": str(oar_path), "owner": oar_owner, "duplicates": [o for o, _ in oar_hits], "blocked_reason": reason, "signed_crash_fix": False}
+    else: oar_audit = {"status": "NOT_APPLICABLE", "duplicates": [], "signed_crash_fix": signed_ok}
+    hg, dt_vals = ini_cfg["havok_guard"], {}
+    for rel in hg["display_tweaks_files"]:
+        if (hits := _find_all_rel(roots, rel)): dt_vals.update(_stab._tune_values(_stab._tune_text(hits[0][1])[0]))
+    dyn_havok = dt_vals.get((hg["section"].casefold(), hg["key"].casefold()), [""])[-1].casefold() == "true"
+    ini_audit, ctx_ini = {"havok_dynamic_scaling": dyn_havok, "static_fmaxtime_written": False, "files": {}}, getattr(ctx, "ini", None)
+    for fn in ("SkyrimPrefs.ini", "Skyrim.ini"):
+        target = prof / fn
+        text, enc, bom = _stab._tune_text(target if target.is_file() else (Path(ctx_ini) / fn if ctx_ini and (Path(ctx_ini) / fn).is_file() else target))
+        old, pairs = _stab._tune_values(text), {(s, k): str(v) for s, kvs in ini_cfg.get(fn, {}).items() for k, v in kvs.items()}
+        if fn == "Skyrim.ini" and dyn_havok:
+            for fs, fk in hg["forbidden_skyrim_ini_keys"]: pairs.pop((fs, fk), None)
+        if (f_diffs := [f"{target} [{s}] {k}: expected {v!r}, got {old.get((s.casefold(), k.casefold()), [])!r}" for (s, k), v in pairs.items() if old.get((s.casefold(), k.casefold())) != [v]]):
+            diffs.extend(f_diffs)
+            writes[target] = bom + _stab._section_values(text, pairs).encode(enc)
+        ini_audit["files"][fn] = {"path": str(target), "status": "DRIFT" if f_diffs else "OK", "keys": {f"{s}.{k}": v for (s, k), v in pairs.items()}}
+    buckets = {"GLOB": [], "JSON": [], "MCM Recorder": []}
+    for row in cfg["classic_papyrus_mcms"]: buckets[row["bucket"]].append(row["mod"])
+    tier_a = [{"path": r["path"], "owner": hits[0][0] if hits else None, "shadows": [o for o, _ in hits[1:]]} for r in cfg["tier_a_skse_configs"] for hits in (_find_all_rel(roots, r["path"]),)]
+    ow_mcm = _find(mo2 / "overwrite", ("MCM", "Settings"))
+    ow_shadows = sorted(p.stem for p in ow_mcm.iterdir() if p.is_file() and p.suffix.casefold() == ".ini") if ow_mcm and ow_mcm.is_dir() else []
+    return {"schema": AUDIT_SCHEMA, "hardware": hw, "community_shaders": cs_audit, "oar": oar_audit, "ini": ini_audit, "classic_papyrus_mcms": {"total": len(cfg["classic_papyrus_mcms"]), "buckets": buckets}, "tier_a_skse_configs": tier_a, "overwrite_mcm_shadows": ow_shadows, "warnings": warnings, "blocked": blocked}, writes, diffs
+def apply_runtime_settings(ctx, *, dry_run=False, cpu_cores=None, ram_gb=None):
+    audit, writes, _ = _plan_runtime_settings(ctx, cpu_cores=cpu_cores, ram_gb=ram_gb)
+    snap = None
+    if writes and not dry_run:
+        if all(getattr(ctx, a, None) for a in ("backup", "ini", "profile")): snap = str(_stab._tune_snapshot(ctx, list(writes), None))
+        try:
+            for path, content in writes.items(): _write_atomic(path, content)
+        except Exception:
+            if snap is not None: __import__("modops").restore(Path(snap))
+            raise
+    for sec in (audit["community_shaders"], audit["oar"], *audit["ini"]["files"].values()):
+        if sec.get("status") == "DRIFT": sec["status"] = "WOULD_WRITE" if dry_run else "APPLIED"
+    audit.update(dry_run=dry_run, snapshot=snap, written_files=[] if dry_run else [str(p) for p in writes], status="DRY_RUN" if dry_run else ("APPLIED_WITH_BLOCKS" if audit["blocked"] else "APPLIED"))
+    if not dry_run: write_json(Path(ctx.profile_dir) / AUDIT_FILE, audit)
+    return audit
+def verify_runtime_settings(ctx, *, cpu_cores=None, ram_gb=None):
+    audit, _, diffs = _plan_runtime_settings(ctx, cpu_cores=cpu_cores, ram_gb=ram_gb)
+    return {**audit, "status": "FAIL" if diffs else "PASS", "differences": diffs}
