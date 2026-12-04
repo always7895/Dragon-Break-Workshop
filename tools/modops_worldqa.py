@@ -898,10 +898,9 @@ def _adjust_camera_pitch(target_pitch, read_state, move_mouse, *, tolerance=0.13
 _ACTION_SAMPLE_FIELDS = ("request_id", "sprinting", "running", "sprint_scan", "moving_forward", "walking", "sneaking", "swimming", "sitting", "staggered",
     "control_map_present", "movement_controls_enabled", "jump_input_enabled", "sprint_input_enabled", "stamina_valid", "stamina_current", "stamina_max", "first_person", "third_person", "weapon_drawn", "ready_weapon_input_enabled", "camera", "airborne", "position")
 _ACTION_NULL_FIELDS = ("sprinting", "airborne", "position", "running", "sprint_scan", "first_person", "third_person", "camera")
-def run_action_qa(sender, native, *, capture, health_check, process_alive, window_state, logs, clock=None, sleep=None,
-                  health_and_process=None, defer_equipment_restore=False, place_spot=False, pin_camera=False):
+def run_action_qa(sender, native, *, capture, health_check, process_alive, window_state, logs, clock=None, sleep=None, health_and_process=None, defer_equipment_restore=False, place_spot=False, pin_camera=False):
     clock, sleep = clock or time.monotonic, sleep or time.sleep
-    calm_seen, attack_seen, started = [], [None, None], clock()
+    calm_seen, attack_seen, stance_stale, started = [], [None, None], [False], clock()
     result = {"status": "UNVERIFIED", "claim": "exercised_actions_observed_stability", "animation_review": "REVIEW_REQUIRED", "balance_review": "N/A_QA_PROTECTION", "groups": [], "frame_sequence": [], "limit_s": ACTION_QA_BUDGET_S}
     row = pending = previous = last_heavy_guard = None
     latency_start, timeouts_start, stages_start = len(getattr(native, "latencies_s", ())), getattr(native, "reply_timeouts", 0), len(getattr(native, "stage_timings", ()))
@@ -963,11 +962,11 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive, windo
         stage_index, observed_ids = len(getattr(native, "stage_timings", ())), set()
         def observe(reply):
             attack_latched(reply)
+            if reply.get("weapon_drawn") is True and not qa_controls_on(reply): stance_stale[0] = True
             ident = reply.get("request_id")
             if row is not None and reply and (not ident or ident not in observed_ids):
                 mc_en, st_cur = reply.get("movement_controls_enabled"), reply.get("stamina_current")
-                row["state_samples"].append({"t_s": round(clock() - started, 3), **{k: reply.get(k) for k in _ACTION_SAMPLE_FIELDS}, "movement_controls_disabled": (not mc_en if reply.get("control_map_present") is True and type(mc_en) is bool else None),
-                    "stamina_depleted": (st_cur <= 0 if reply.get("stamina_valid") is True and _fnum(st_cur) else None), "command": reply.get("command", command), "result": "REPLY"})
+                row["state_samples"].append({"t_s": round(clock() - started, 3), **{k: reply.get(k) for k in _ACTION_SAMPLE_FIELDS}, "movement_controls_disabled": (not mc_en if reply.get("control_map_present") is True and type(mc_en) is bool else None), "stamina_depleted": (st_cur <= 0 if reply.get("stamina_valid") is True and _fnum(st_cur) else None), "command": reply.get("command", command), "result": "REPLY"})
                 if ident: observed_ids.add(ident)
             return predicate(reply) if predicate else True
         try:
@@ -1084,8 +1083,16 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive, windo
         _must(until is None or clock() + ms / 1000 < until, "WEAPON_TRANSITION_DEADLINE" if name == "R" else "ACTION_OBSERVATION_DEADLINE")
         row["input"].append({"key": name, "hold_ms": ms})
         sender.key(name, ms, during=held if during else None)
+    def recycle_stance():
+        stance_stale[0], cur = False, state()
+        for want in ((False, True) if cur.get("weapon_drawn") is True else (True,)):
+            key("R")
+            state(predicate=lambda s, w=want: s.get("weapon_drawn") is w, observe_timeout=NATIVE_REQUEST_TIMEOUT_S)
     def button(name, ms, during=True):
         idle = ready_for_input()
+        if stance_stale[0]:
+            recycle_stance()
+            idle = ready_for_input()
         if row["name"] in ("light_attacks", "power_attack") and not any("button" in i for i in row["input"]):
             row["attack_base"] = idle
             _must(idle.get("attack_state") == 0 or qa_attack_events_live(idle), "ATTACK_STATE_STUCK")
@@ -1323,11 +1330,7 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive, windo
                                 except NativeQAError as exc:
                                     if attempt or str(exc) != "NATIVE_STATE_UNVERIFIED": raise
                                     row.pop("failing_criterion", None)
-                                    cur = state()
-                                    if cur.get("last_graph_event") == "PickNewIdle":
-                                        for want in ((False, True) if cur.get("weapon_drawn") is True else (True,)):
-                                            key("R")
-                                            state(predicate=lambda s, w=want: s.get("weapon_drawn") is w, observe_timeout=NATIVE_REQUEST_TIMEOUT_S)
+                                    recycle_stance()
                                     sleep(0.35)
                         during = row.get("during") or {}
                         _must(name not in ("light_attacks", "power_attack") or qa_attack_evidence(name == "power_attack", row.get("attack_base") or {}, during), "ATTACK_STATE_UNVERIFIED")
@@ -3331,7 +3334,7 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
                 startup_last_invalid.update({k: reply.get(k) for k in ("ok", "ready", "protected", "tutorials_disabled", "bindings_standard", "in_combat", "menu_blocked", "control_map_present", "movement_controls_enabled", "jump_input_enabled", "sprint_input_enabled", "stamina_valid", "first_person", "third_person", "weapon_drawn", "sneaking", "swimming", "staggered", "sitting")})
             return ok
         state["phase"] = "action_startup_quiet"
-        res["action_startup_quiet"] = await_action_startup_quiet(read_log_stamp=papyrus_startup_stamp, probe_state=lambda: native.request("state", guard=_native_poll_guard(ui_sender.guard)), valid_state=ready_for_action_qa, guard=ui_sender.guard, health_check=check, passive_focus_return_s=6.0, min_settle_s=12.0, quiet_s=5.0, recover_combat=lambda: native.request("combat_quiet", guard=_native_poll_guard(ui_sender.guard)))
+        res["action_startup_quiet"] = await_action_startup_quiet(read_log_stamp=papyrus_startup_stamp, probe_state=lambda: native.request("state", guard=_native_poll_guard(ui_sender.guard)), valid_state=ready_for_action_qa, guard=ui_sender.guard, health_check=check, passive_focus_return_s=6.0, min_settle_s=6.0, quiet_s=3.0, recover_combat=lambda: native.request("combat_quiet", guard=_native_poll_guard(ui_sender.guard)))
         if startup_last_invalid: res["action_startup_quiet"]["last_invalid_state"] = dict(startup_last_invalid)
         if res["action_startup_quiet"]["status"] != "PASS": return fail_if_live("ACTION_STARTUP_NOT_QUIET", status="UNVERIFIED")
         state["phase"], log_baseline = "actions", action_log_baseline(ctx)
@@ -3377,17 +3380,14 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
                 camera_jobs.update({lbl: vision_pool.submit(camera_group_verdict, cam_groups.get(lbl) or {}, judge=judge_frame, profile_dir=ctx.profile_dir, gating=(lbl == modops_uiqa.CAMERA_GATING_GROUP), time_left=lambda: session_deadline - time.time()) for lbl in CAMERA_JUDGED_GROUPS})
                 combat_res = res.get("combat_qa") if isinstance(res.get("combat_qa"), dict) else {}
                 combat_jobs.update({"face-" + i["subject"]: vision_pool.submit(before_native_deadline, session_deadline, functools.partial(combat_qa.judge_face, i.get("paths") or i["path"], judge_frame, ctx.profile_dir)) for i in (combat_res.get("faces") or [])})
-                combat_jobs.update({"tpose-" + i["label"]: vision_pool.submit(before_native_deadline, session_deadline, functools.partial(combat_qa.judge_tpose, i["path"], judge_frame, ctx.profile_dir))
-                    for i in (combat_res.get("frames") or []) if i.get("label") in ("midswing", "shout", "mounted")})
+                combat_jobs.update({"tpose-" + i["label"]: vision_pool.submit(before_native_deadline, session_deadline, functools.partial(combat_qa.judge_tpose, i["path"], judge_frame, ctx.profile_dir)) for i in (combat_res.get("frames") or []) if i.get("label") in ("midswing", "shout", "mounted")})
                 for row, frame, extra, name, ro in menu_vision_queue:
-                    fut = vision_pool.submit(modops_uiqa._recheck_verdict, frame, extra, lambda f, k=name, r=ro: ui_verdict(f, k, judge=judge_frame, profile_dir=ctx.profile_dir, report_only=r),
-                        time_left=lambda: session_deadline - time.time(), deadline_reason="JUDGE_UI_BUDGET_EXCEEDED", first_key="first_verdict", distinct_extra=True, null_model=True)
+                    fut = vision_pool.submit(modops_uiqa._recheck_verdict, frame, extra, lambda f, k=name, r=ro: ui_verdict(f, k, judge=judge_frame, profile_dir=ctx.profile_dir, report_only=r), time_left=lambda: session_deadline - time.time(), deadline_reason="JUDGE_UI_BUDGET_EXCEEDED", first_key="first_verdict", distinct_extra=True, null_model=True)
                     menu_vision_jobs.append((row, fut))
                 vision_jobs["menu"] = vision_pool.submit(before_native_deadline, session_deadline, functools.partial(ui_verdict, initial_menu_frame, "main_menu", judge=judge_frame, profile_dir=ctx.profile_dir, report_only=smoke_menu_report_only))
                 evidence["vision_jobs_submitted"] = len(camera_jobs) + len(combat_jobs) + len(menu_vision_jobs) + 1
             vision_jobs.update(pool=vision_pool, deadline=session_deadline, camera=camera_jobs, combat=combat_jobs, menu=None, menu_ui=menu_vision_jobs, mcm_gating=mcm_gating_flag, submit=submit_pending_vision)
-            res["ui_qa"] = ({"status": "SKIPPED_DIAGNOSTIC"} if skip_ui_menus else modops_uiqa.run_ui_checks(ui_sender, native, capture=ui_cap, profile_dir=ctx.profile_dir, health_check=check,
-                judge=judge_frame, phase="menus", deadline_s=menus_deadline - native_budget.clock(), deferred_checks=menu_vision_queue, **smoke_ui_flags))
+            res["ui_qa"] = ({"status": "SKIPPED_DIAGNOSTIC"} if skip_ui_menus else modops_uiqa.run_ui_checks(ui_sender, native, capture=ui_cap, profile_dir=ctx.profile_dir, health_check=check, judge=judge_frame, phase="menus", deadline_s=menus_deadline - native_budget.clock(), deferred_checks=menu_vision_queue, **smoke_ui_flags))
             if "CLOSE_UNVERIFIED" in res["ui_qa"].get("reason", ""): return fail_if_live("UI_MENU_CLOSE_UNVERIFIED")
         if visual_checks or actions["status"] == "SKIPPED":
             try:

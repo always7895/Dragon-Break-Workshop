@@ -445,32 +445,36 @@ class ActionQAOffline(unittest.TestCase):
         with mock.patch.object(Sender, "button", drop_first_block):
             res, _, _ = self.run_actions(bridge_factory=PollingBridge)
         blk = next(g for g in res["groups"] if g["name"] == "block")
-        self.assertEqual(("PASS", True, 2, True, False), (res["status"], dropped[0], len(blk["input"]), blk["during"]["blocking"], "failing_criterion" in blk))
-        self.assertEqual([{"button": "right", "hold_ms": 1000}, {"button": "right", "hold_ms": 1000}], blk["input"])
+        self.assertEqual(("PASS", True, True, False, ["right", "R", "R", "right"]),
+                         (res["status"], dropped[0], blk["during"]["blocking"], "failing_criterion" in blk, [i.get("key") or i.get("button") for i in blk["input"]]))
         res_fail, _, _ = self.run_actions("unconfirmed_block", bridge_factory=PollingBridge)
         blk_fail = res_fail["groups"][-1]
-        self.assertEqual(("UNVERIFIED", "block", "NATIVE_STATE_UNVERIFIED", "block_active", 2), (res_fail["status"], res_fail["failed_group"], res_fail["reason"], blk_fail["failing_criterion"], len(blk_fail["input"])))
+        self.assertEqual(("UNVERIFIED", "block", "NATIVE_STATE_UNVERIFIED", "block_active", 4), (res_fail["status"], res_fail["failed_group"], res_fail["reason"], blk_fail["failing_criterion"], len(blk_fail["input"])))
 
-    def test_block_recycles_stance_from_picknewidle_on_retry(self):
-        orig_btn, orig_key, r_seen = Sender.button, Sender.key, []
+    def test_drawn_control_outage_recycles_stance_before_next_button(self):
+        orig_btn, orig_key, armed, pa_blocked, r_seen = Sender.button, Sender.key, [0], [False], []
+        class OutageBridge(PollingBridge):
+            def request(self, cmd, **kw):
+                rep = super().request(cmd, **kw)
+                if cmd == "state" and rep["weapon_drawn"] and armed[0] >= 2 and not pa_blocked[0]:
+                    pa_blocked[0] = True
+                    rep.update(ready_weapon_input_enabled=False, jump_input_enabled=False, last_graph_event="Collision_SRecoil_End_FailSafe")
+                return rep
         def key_hook(sender, name, ms=80, *, during=None):
             res = orig_key(sender, name, ms, during=during)
-            if name == "R" and sender.bridge.state.get("last_graph_event") == "PickNewIdle":
-                r_seen.append(sender.bridge.state["weapon_drawn"])
-                if r_seen == [False, True]: sender.bridge.state["last_graph_event"] = ""
+            if name == "R" and pa_blocked[0]: r_seen.append(sender.bridge.state["weapon_drawn"])
             return res
         def btn_hook(sender, name, ms, *, during=None):
-            if name == "right" and sender.bridge.state["left_empty"] and r_seen != [False, True]:
-                sender.bridge.state["last_graph_event"] = "PickNewIdle"
+            if name == "left": armed[0] += 1
+            if name == "left" and ms == 1400 and r_seen[:2] != [False, True]:
                 try: sender.action(name, ms, during)
                 finally: sender.bridge.state.update(attack_state=0, blocking=False, casting_flames=False)
                 return
             return orig_btn(sender, name, ms, during=during)
         with mock.patch.object(Sender, "button", btn_hook), mock.patch.object(Sender, "key", key_hook):
-            res, _, _ = self.run_actions(bridge_factory=PollingBridge)
-        blk = next(g for g in res["groups"] if g["name"] == "block")
-        self.assertEqual(("PASS", [False, True], True, False, ["right", "R", "R", "right"]),
-                         (res["status"], r_seen, blk["during"]["blocking"], "failing_criterion" in blk, [i.get("key") or i.get("button") for i in blk["input"]]))
+            res, _, _ = self.run_actions(bridge_factory=OutageBridge)
+        pa = next(g for g in res["groups"] if g["name"] == "power_attack")
+        self.assertEqual(("PASS", True, [False, True], ["R", "R", "left"]), (res["status"], pa_blocked[0], r_seen[:2], [i.get("key") or i.get("button") for i in pa["input"]]))
 
 class _ChannelBridge(Bridge):
     def __init__(self, clock, ctx, *, on_respond=None, slow_guard_s=0):
