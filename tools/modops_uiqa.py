@@ -317,13 +317,14 @@ def run_ui_checks(sender, native, capture, *, judge=modops_vision.judge, profile
     def must_close(name): _must(close_menu(name), "UI_CLOSE_UNVERIFIED:" + name, RuntimeError)
     def direct(name, keys):
         _native_state(sender, native, blocked=False)
-        for key in keys: tap(key)
         flag = MENU_FLAG.get(name)
-        if flag is not None: poll_flag(flag, 20)
+        for attempt in range(2):
+            for key in keys: tap(key)
+            if flag is None or poll_flag(flag, 20 if attempt == 0 else 14) or _native_state(sender, native).get("menu_blocked") is True: break
         sleep(0.15)
         row = check_menu(name)
         must_close(name)
-        return row
+        return (sleep(0.4) if name == "map" else None, row)[1]
     def open_tween():
         for _ in range(2):
             if _native_state(sender, native).get("menu_blocked") is True: return True

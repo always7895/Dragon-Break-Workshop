@@ -339,7 +339,7 @@ namespace
     constexpr RE::FormID kHorseBase = 0x23AB2;    // EncHorseSaddledBrown
     constexpr RE::FormID kAlvorRef = 0x13482;     // AlvorREF (NPC_ 0x13475)
     constexpr RE::FormID kSigridRef = 0x13483;    // SigridREF (NPC_ 0x13476)
-    constexpr float kDummyDistance = 110.0f;      // melee reach in front of the QA player
+    constexpr float kDummyDistance = 90.0f;       // melee reach in front of the QA player
     constexpr float kHorseDistance = 420.0f;
     constexpr float kFaceDistance = 90.0f;        // eye-to-face distance of the close-up
     constexpr float kTwoPi = 6.2831853f;
@@ -355,6 +355,7 @@ namespace
     bool dummyAiHeld = false, dummyEngaged = false, dummyFrozenForFace = false, faceCameraActive = false, combatNoTgm = false;
     RE::NiPoint3 faceSavedPos{}, faceSavedAng{};
     bool faceSavedValid = false;
+    float faceSavedSpeedMult = -1.0f;
     struct KillMoveState {
         bool active = false, hasRandom = false, hasEnable = false, hasVats = false, vats = false;
         float random = 50.0f, enableVal = 1.0f;
@@ -546,7 +547,12 @@ namespace
         if (auto* restrained = ActorFromHandle(faceRestrainedHandle); ActorUsable(restrained)) {
             if (auto* st = restrained->AsActorState(); st && st->GetLifeState() == RE::ACTOR_LIFE_STATE::kRestrained)
                 restrained->SetLifeState(RE::ACTOR_LIFE_STATE::kAlive);
+            if (faceSavedSpeedMult >= 0.0f) {
+                if (auto* owner = restrained->AsActorValueOwner())
+                    owner->SetActorValue(RE::ActorValue::kSpeedMult, faceSavedSpeedMult);
+            }
         }
+        faceSavedSpeedMult = -1.0f;
         faceRestrainedHandle = RE::ActorHandle();
     }
     // Remove the dummy and the horse. A mounted horse is left alone (the caller must dismount first).
@@ -635,8 +641,8 @@ namespace
     bool DummyToOneHealth() {
         auto* dummy = ActorFromHandle(dummyHandle);
         if (!ActorUsable(dummy) || dummy->IsDead()) return false;
-        if (auto* player = RE::PlayerCharacter::GetSingleton(); player && dummy->GetDistance(player) > 115.0f) {
-            const auto ahead = AheadOf(player, 105.0f);
+        if (auto* player = RE::PlayerCharacter::GetSingleton(); player && dummy->GetDistance(player) > 100.0f) {
+            const auto ahead = AheadOf(player, 85.0f);
             dummy->SetPosition(RE::NiPoint3(ahead.x, ahead.y, player->GetPositionZ()), true);
             dummy->SetAngle(RE::NiPoint3(0.0f, 0.0f, HeadingTo(dummy->GetPosition(), player->GetPosition())));
         }
@@ -728,22 +734,37 @@ namespace
             subject->StopMoving(1.0f);
             if (faceRestrainedHandle != subject->GetHandle()) {
                 ReleaseRestrainedFaceActor();
-                const auto ahead = AheadOf(player, kDummyDistance);
-                subject->SetPosition(RE::NiPoint3(ahead.x, ahead.y, player->GetPositionZ()), true);
+                if (auto* owner = subject->AsActorValueOwner()) {
+                    const float cur = owner->GetActorValue(RE::ActorValue::kSpeedMult);
+                    faceSavedSpeedMult = (std::isfinite(cur) && cur > 0.0f) ? cur : 100.0f;
+                    owner->SetActorValue(RE::ActorValue::kSpeedMult, 0.0f);
+                } else {
+                    faceSavedSpeedMult = -1.0f;
+                }
                 subject->SetLifeState(RE::ACTOR_LIFE_STATE::kRestrained);
                 faceRestrainedHandle = subject->GetHandle();
             }
-            const float faceYaw = HeadingTo(subject->GetPosition(), player->GetPosition());
-            subject->SetHeading(faceYaw);
-            subject->SetAngle(RE::NiPoint3(0.0f, 0.0f, faceYaw));
+            const RE::NiPoint3 roadSpot(faceSavedPos.x + std::sin(faceSavedAng.z) * kDummyDistance,
+                                        faceSavedPos.y + std::cos(faceSavedAng.z) * kDummyDistance, faceSavedPos.z);
+            subject->SetPosition(roadSpot, true);
+            subject->StopMoving(1.0f);
         }
         const auto target = subject->GetPosition();
-        const auto from = player->GetPosition();
-        const float heading = HeadingTo(from, target);
-        const float length = from.GetDistance(target);
-        if (!std::isfinite(length) || length < 1.0f) return false;
-        const RE::NiPoint3 place(target.x - std::sin(heading) * kFaceDistance,
+        RE::NiPoint3 place;
+        float heading = 0.0f;
+        if (which != 0 && std::isfinite(subject->GetAngleZ())) {
+            const float npcYaw = subject->GetAngleZ();
+            place = RE::NiPoint3(target.x + std::sin(npcYaw) * kFaceDistance,
+                                 target.y + std::cos(npcYaw) * kFaceDistance, target.z);
+            heading = HeadingTo(place, target);
+        } else {
+            const auto from = player->GetPosition();
+            heading = HeadingTo(from, target);
+            const float length = from.GetDistance(target);
+            if (!std::isfinite(length) || length < 1.0f) return false;
+            place = RE::NiPoint3(target.x - std::sin(heading) * kFaceDistance,
                                  target.y - std::cos(heading) * kFaceDistance, target.z);
+        }
         player->SetPosition(place, true);
         player->SetAngle(RE::NiPoint3(0.0f, 0.0f, heading));
         if (auto* camera = RE::PlayerCamera::GetSingleton()) { camera->ForceFirstPerson(); faceCameraActive = true; }

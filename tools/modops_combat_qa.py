@@ -162,7 +162,7 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
         equip("combat_weapon_1h", lambda s: s.get("right_is_sword") is True)
         ensure_drawn()
         samples = []
-        _, health0, reply, _ = damage_probe(3, lambda: samples.extend(swing()), 2.5)
+        _, health0, reply, _ = damage_probe(3, lambda: samples.extend(swing()), 1.4)
         return verdict(bool(_num(reply.get("dummy_health")) and reply["dummy_health"] < health0 - 0.01), "LIGHT_ATTACK_TARGET_HEALTH_DROPPED", "LIGHT_ATTACK_NO_HEALTH_DROP",
                        health_before=health0, health_after=reply.get("dummy_health"), attack_states=samples, dummy_distance=reply.get("dummy_distance"))
     def power_attack():
@@ -326,8 +326,8 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
                 return {"status": "UNVERIFIED", "reason": "HORSE_NOT_LOADED"}
             mounted = any(((r := ask("combat_mount", must_ok=False)).get("ok") is True and until(lambda s: s.get("mounted") is True, 3.0)[1]) or (r.get("ok") is not True and (sleep(0.3), False)[1]) for _ in range(3 if placement else 2))
             if mounted: break
-        tpose_path = frame("mounted") if mounted else None
-        dismounted = bool(mounted and any((settle_for_input(), sender.key(COMBAT_KEYS["activate"]["key"], 120), until(lambda s: s.get("mounted") is False, 3.0)[1])[2] for _ in range(3)))
+        tpose_path = (sleep(0.8), frame("mounted"))[1] if mounted else None
+        dismounted = bool(mounted and any((settle_for_input(), sender.key(COMBAT_KEYS["activate"]["key"], 120), until(lambda s: s.get("mounted") is False, 4.0)[1])[2] for _ in range(3)))
         ask("combat_remove")
         _, gone = until(lambda s: s.get("horse_present") is False, 4.0)
         return verdict(bool(mounted and dismounted and gone), "MOUNTED_TRUE_THEN_FALSE_HORSE_REMOVED", "MOUNT_NOT_OBSERVED" if not mounted else ("DISMOUNT_NOT_OBSERVED" if not dismounted else "HORSE_STILL_PRESENT"),

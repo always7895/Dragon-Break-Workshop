@@ -120,7 +120,7 @@ class EvaluateE4(unittest.TestCase):
                           rows["skse_cosave"]["status"], all(r["path"] for r in rows.values())))
         (self.game / "d3dx9_42.log").unlink()
         m = gates.evaluate_e4(self.ctx, self.launched, allow=ALLOW)["engine_fixes_preload"]
-        old = time.time() - 10 * 86400
+        old = self.launched - 10 * 86400
         os.utime(self.ini / "SKSE" / "CommunityShaders.log", (old, old))
         s = gates.evaluate_e4(self.ctx, self.launched, allow=ALLOW)["community_shaders"]
         self.ctx.ini = None

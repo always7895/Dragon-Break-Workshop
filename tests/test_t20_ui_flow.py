@@ -119,6 +119,44 @@ class UIFlowOffline(unittest.TestCase):
         self.assertIn("UI_CLOSE_UNVERIFIED", r3["reason"])
         self.assertNotIn("P", self.sender.keys)
 
+    def test_direct_menu_retries_once_when_first_key_is_swallowed(self):
+        class SwallowFirstJournalSender(FakeSender):
+            def __init__(self):
+                super().__init__()
+                self.journal_taps = 0
+
+            def key(self, name, hold_ms=80):
+                if name == "J":
+                    self.journal_taps += 1
+                    self.keys.append(name)
+                    if self.journal_taps == 1:
+                        return
+                    self.native.journal_open = True
+                    return
+                super().key(name, hold_ms)
+                if name == "Escape":
+                    self.native.journal_open = False
+
+        class JournalNative(FakeNative):
+            def __init__(self):
+                super().__init__()
+                self.journal_open = False
+
+            def request(self, command, **kw):
+                reply = super().request(command, **kw)
+                if "journal_menu_open" in reply:
+                    j_open = bool(reply.get("journal_menu_open") or self.journal_open)
+                    reply = {**reply, "journal_menu_open": j_open, "menu_blocked": bool(reply.get("menu_blocked") or self.journal_open)}
+                return reply
+
+        self.native = JournalNative()
+        self.sender = SwallowFirstJournalSender()
+        self.sender.native = self.native
+        r = self.run_case()
+        self.assertEqual("PASS", r["status"], r)
+        self.assertEqual(2, self.sender.keys.count("J"))
+        self.assertEqual("PASS", next(row["status"] for row in r["checks"] if row["name"] == "journal"))
+
 
 if __name__ == "__main__":
     unittest.main()
