@@ -476,6 +476,38 @@ class ActionQAOffline(unittest.TestCase):
         pa = next(g for g in res["groups"] if g["name"] == "power_attack")
         self.assertEqual(("PASS", True, [False, True], ["R", "R", "left"]), (res["status"], pa_blocked[0], r_seen[:2], [i.get("key") or i.get("button") for i in pa["input"]]))
 
+    def test_sheathe_retries_r_after_spot_control_outage(self):
+        orig_key, sheathe_r, outage_done = Sender.key, [0], [False]
+        class SheatheOutageBridge(PollingBridge):
+            def request(self, cmd, **kw):
+                rep = super().request(cmd, **kw)
+                if cmd == "spot":
+                    self.state.update(pos_x=wq.QA_SPOT["x"], pos_y=wq.QA_SPOT["y"], pos_z=wq.QA_SPOT["z"], yaw=wq.QA_SPOT["yaw"])
+                    rep.update(pos_x=wq.QA_SPOT["x"], pos_y=wq.QA_SPOT["y"], pos_z=wq.QA_SPOT["z"], yaw=wq.QA_SPOT["yaw"])
+                    if self.state.get("flames_left") and not outage_done[0] and not hasattr(self, "_outage_end"):
+                        self._outage_end = self.clock.monotonic() + 9.0
+                if hasattr(self, "_outage_end"):
+                    if self.clock.monotonic() < self._outage_end:
+                        rep["ready_weapon_input_enabled"] = False
+                    else:
+                        outage_done[0] = True
+                return rep
+        def key_hook(sender, name, ms=80, *, during=None):
+            if name == "R" and outage_done[0]:
+                sheathe_r[0] += 1
+                if sheathe_r[0] == 1:
+                    sender.sent += 1
+                    sender.events.append("R")
+                    sender.clock.sleep(ms / 1000.0)
+                    return
+            return orig_key(sender, name, ms, during=during)
+        orig_run = wq.run_action_qa
+        with mock.patch.object(Sender, "key", key_hook), mock.patch.object(wq, "run_action_qa", lambda *a, **k: orig_run(*a, **{**k, "place_spot": True})):
+            res, _, _ = self.run_actions(bridge_factory=SheatheOutageBridge)
+        sfp = next(g for g in res["groups"] if g["name"] == "sheathe_first_person")
+        self.assertEqual(("PASS", True, 2), (res["status"], outage_done[0], sheathe_r[0]))
+        self.assertEqual(2, sum(1 for i in sfp["input"] if i.get("key") == "R"))
+
 class _ChannelBridge(Bridge):
     def __init__(self, clock, ctx, *, on_respond=None, slow_guard_s=0):
         super().__init__(clock)

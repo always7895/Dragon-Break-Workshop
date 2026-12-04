@@ -900,7 +900,7 @@ _ACTION_SAMPLE_FIELDS = ("request_id", "sprinting", "running", "sprint_scan", "m
 _ACTION_NULL_FIELDS = ("sprinting", "airborne", "position", "running", "sprint_scan", "first_person", "third_person", "camera")
 def run_action_qa(sender, native, *, capture, health_check, process_alive, window_state, logs, clock=None, sleep=None, health_and_process=None, defer_equipment_restore=False, place_spot=False, pin_camera=False):
     clock, sleep = clock or time.monotonic, sleep or time.sleep
-    calm_seen, attack_seen, stance_stale, started = [], [None, None], [False], clock()
+    calm_seen, attack_seen, stance_stale, spot_outage, started = [], [None, None], [False], [False], clock()
     result = {"status": "UNVERIFIED", "claim": "exercised_actions_observed_stability", "animation_review": "REVIEW_REQUIRED", "balance_review": "N/A_QA_PROTECTION", "groups": [], "frame_sequence": [], "limit_s": ACTION_QA_BUDGET_S}
     row = pending = previous = last_heavy_guard = None
     latency_start, timeouts_start, stages_start = len(getattr(native, "latencies_s", ())), getattr(native, "reply_timeouts", 0), len(getattr(native, "stage_timings", ()))
@@ -1114,10 +1114,18 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive, windo
                 raise ActionQAError("WEAPON_TOGGLE_SOURCE_UNVERIFIED")
             return s.get("ready_weapon_input_enabled") is True
         def press_r_to(want, crit):
-            key("R", until=dl)
-            res_s = state(predicate=lambda s: check_w(s) is want, until=dl, criterion=crit)
-            _must(clock() <= dl, "WEAPON_TRANSITION_DEADLINE")
-            return res_s
+            tries = 3 if spot_outage[0] else 1
+            spot_outage[0] = False
+            for attempt in range(tries):
+                key("R", until=dl)
+                try:
+                    obs = {"observe_timeout": min(3.5, max(0.5, dl - clock()))} if attempt + 1 < tries else {}
+                    res_s = state(predicate=lambda s: check_w(s) is want, until=dl, criterion=crit, **obs)
+                    _must(clock() <= dl, "WEAPON_TRANSITION_DEADLINE")
+                    return res_s
+                except NativeQAError as exc:
+                    if attempt + 1 >= tries or str(exc) != "NATIVE_STATE_UNVERIFIED" or clock() >= dl - 0.5: raise
+                    row.pop("failing_criterion", None)
         if not can_toggle(current): state(predicate=can_toggle, until=dl, criterion="ready_weapon_input_enabled")
         if pre:
             ident = pre["sample"].get("request_id")
@@ -1159,6 +1167,7 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive, windo
         row["failing_criterion"] = criterion
         raise NativeQAError("NATIVE_STATE_UNVERIFIED")
     def place_at_spot(require_controls=True):
+        spot_outage[0] = False
         for attempt in range(2):
             timed("focus_guard", sender.guard)
             _must(native.request("spot", guard=native_guard).get("ok") is True, "QA_SPOT_REFUSED")
@@ -1170,6 +1179,9 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive, windo
                 return action_ready(s) and qa_at_spot(s)
             try:
                 placed = state(predicate=at_spot_ready, observe_timeout=8, retry_timeouts=True, request_guard=camera_guard, criterion="at_qa_spot")
+                if outage["seen"]:
+                    spot_outage[0] = True
+                    sleep(1.0)
                 break
             except NativeQAError as exc:
                 if str(exc) != "NATIVE_STATE_UNVERIFIED": raise
@@ -1181,6 +1193,8 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive, windo
                         if str(wait_exc) != "NATIVE_ACTION_STATE_UNVERIFIED": raise
                         row["failing_criterion"] = "at_qa_spot"
                         raise ActionQAError("QA_SPOT_UNVERIFIED") from wait_exc
+                    spot_outage[0] = True
+                    sleep(1.0)
                     continue
                 raise ActionQAError("QA_SPOT_UNVERIFIED") from exc
         row.pop("failing_criterion", None)
