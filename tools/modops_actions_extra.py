@@ -2,7 +2,7 @@
 from __future__ import annotations
 import time
 from modops_worldqa import _adjust_camera_pitch, _qa_step_guard
-EXTRA_BUDGET_S, FOCUS_WAIT_S, HEALING_ATTEMPTS, HEALING_SAMPLES = 95, 20, 3, 4
+EXTRA_BUDGET_S, FOCUS_WAIT_S, HEALING_ATTEMPTS, HEALING_SAMPLES = 95, 20, 3, 12
 def run_extra(sender, native, capture, *, health_check, window_state, clock=time.monotonic, sleep=time.sleep, trace=None):
     started = clock()
     result = {"status": "UNVERIFIED", "groups": [], "budget_s": EXTRA_BUDGET_S, "reason": "NOT_STARTED"}
@@ -40,13 +40,24 @@ def run_extra(sender, native, capture, *, health_check, window_state, clock=time
             if cur.get("pitch") is not None and cur.get("aim_actor") is False and cur.get("aim_known") is True: break
             sender.mouse(0, -1500, steps=8)
         else: return verdict(False, "", "SAFE_BOW_AIM_UNVERIFIED")
-        observations = []
+        observations, exercised = [], False
+        def bow_sample():
+            nonlocal exercised
+            for _ in range(8):
+                reading = state()
+                observations.append(reading)
+                if type(reading.get("attack_state")) is int and reading["attack_state"] > 0:
+                    exercised = True
+                    return
+                sleep(0.10)
         try:
-            sender.button("left", 1400, during=lambda: observations.append(state()))
+            for attempt in range(2):
+                if attempt: sleep(0.25)
+                sender.button("left", 1400, during=bow_sample, first_ms=350)
+                if exercised: break
         finally:
             _adjust_camera_pitch(target, state, lambda step: sender.mouse(0, step, steps=2), err_cls=RuntimeError, bad_target="PITCH_TARGET_UNKNOWN", bad_pitch="PITCH_UNKNOWN", bad_reset="PITCH_NOT_LEVEL")
         screen = view("bow_shot")
-        exercised = bool(observations and type(observations[0].get("attack_state")) is int and observations[0]["attack_state"] > 0)
         return verdict(bool(exercised and screen), "BOW_STATE_AND_FRAME", "NATIVE_BOW_RELEASE_UNVERIFIED", observed=observations, screenshot=screen)
     def healing():
         if await_native("healing", ("healing_left",)).get("healing_left") is not True: return verdict(False, "", "NATIVE_HEALING_EQUIPMENT_UNVERIFIED")
@@ -63,7 +74,7 @@ def run_extra(sender, native, capture, *, health_check, window_state, clock=time
                     if reading.get("casting_healing") is True:
                         cast = True
                         return
-                    sleep(0.05)
+                    sleep(0.08)
             sender.button("right", 1400, during=sample, first_ms=120)
             if cast: break
         screen = view("healing")

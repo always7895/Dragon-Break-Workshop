@@ -3,7 +3,7 @@ import datetime as _dt
 import json as _json
 from modops_shared import atomic_replace_bytes, read_json
 SCHEMA = "modops.visits.v1"
-ARRIVAL_TIMEOUT_S, STABLE_S, POLL_S, MAX_BAD_SAMPLES = 90.0, 8.0, 1.0, 2
+ARRIVAL_TIMEOUT_S, STABLE_S, POLL_S, MAX_BAD_SAMPLES = 90.0, 5.0, 1.0, 2
 BUDGET_REASON, WHITERUN_WORLDSPACE_ID = "NATIVE_SESSION_BUDGET", 0x0001A26F
 VISITS = ({"key": "whiterun", "command": "coc whiterunorigin", "editor_id": "WhiterunOrigin", "form_id": 0x0001A27F, "kind": "exterior", "worldspace_form_id": WHITERUN_WORLDSPACE_ID, "worldspace_editor_id": "WhiterunWorld"},
     {"key": "dungeon", "command": "coc bleakfallsbarrow01", "editor_id": "BleakFallsBarrow01", "form_id": 0x000371DE, "kind": "interior"},)

@@ -145,7 +145,7 @@ rows = lambda result: {r["name"]: r for r in result["groups"]}
 class CombatGroupTests(unittest.TestCase):
     def test_face_all_pass_and_failures(self):
         result, world, shots = run(face_slip=1)
-        self.assertTrue((rows(result)["face_sigrid"]["status"], shots.count("combat-face-sigrid"), len([x for x in shots if x.startswith("combat-face-sigrid")])) == ("PASS", 1, cq.FACE_SHOTS) and world.calls.count("face_sigrid") >= 8)
+        self.assertTrue((rows(result)["face_sigrid"]["status"], shots.count("combat-face-sigrid"), len([x for x in shots if x.startswith("combat-face-sigrid")])) == ("PASS", 1, cq.FACE_SHOTS) and world.calls.count("face_sigrid") >= 6 + cq.FACE_SHOTS)
         seen = []
         judge = lambda p, *_a, **_k: (seen.append(p), {"status": "PASS" if p == "b.png" else "FAIL"})[1]
         self.assertEqual(("PASS", ["a.png", "b.png"], "FAIL", "PASS"), (cq.judge_face(["a.png", "b.png", "c.png"], judge)["status"], list(seen), cq.judge_face(["a.png", "c.png"], judge)["status"], cq.judge_face("b.png", judge)["status"]))

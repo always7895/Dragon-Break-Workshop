@@ -4,12 +4,12 @@ import math, subprocess, threading, time
 from pathlib import Path
 from modops_shared import read_json_or
 from modops_worldqa import _qa_step_guard, _try_or
-COMBAT_BUDGET_S, FOCUS_WAIT_S, FACE_LOADED_WAIT_S, FACE_SETTLE_S = 180, 20, 10.0, 1.0
+COMBAT_BUDGET_S, FOCUS_WAIT_S, FACE_LOADED_WAIT_S, FACE_SETTLE_S = 180, 20, 10.0, 0.5
 COMBAT_KEYS = {"tdm_lock_on": {"button": "middle", "mouse_code": 258, "source": "TrueDirectionalMovement settings.ini [Keys] uTargetLockKey=258 (default)"},
     "tk_dodge": {"native_event": "TKDodgeBack", "source": "tk-dodge.toml sDefaultDodgeEvent; uDodgeKey=274 is a gamepad button and stays unbound, so the native plugin sends the graph event"}, "shout": {"key": "Z", "dik": 44, "source": "vanilla Shout control"},
     "activate": {"key": "E", "dik": 18, "source": "vanilla Activate control (dismounts)"}, "ready_weapon": {"key": "R", "dik": 19, "source": "vanilla Ready Weapon control"},}
 WEAPON_TWO_HANDED, DUMMY_REACH, DUMMY_MELEE_REACH = (5, 6), (60.0, 320.0), 150.0
-KILL_SWINGS, KILL_DAMAGE_SWINGS, DUMMY_ONE_HEALTH_MAX, FACE_SHOTS, KILLMOVE_CAPTURE_DELAY_S = 5, 4, 1.5, 2, 0.45
+KILL_SWINGS, KILL_DAMAGE_SWINGS, DUMMY_ONE_HEALTH_MAX, FACE_SHOTS, KILLMOVE_CAPTURE_DELAY_S = 5, 4, 1.5, 1, 0.45
 REPORT_ONLY_ROWS = frozenset(("kill", "mount_dismount", "tdm_lock_on", "face_dummy", "face_alvor", "face_sigrid"))
 FACE_SUBJECTS = (("dummy", "face_dummy"), ("alvor", "face_alvor"), ("sigrid", "face_sigrid"))
 FACE_QUESTION = "This is a close-up of a character's face in Skyrim. Does the face skin tone match the neck, with no black or dark face?"
@@ -214,7 +214,7 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
         events0, cooldown0 = before.get("dummy_stagger_events") or 0, before.get("shout_recovery")
         cast_of = lambda s: _num(s.get("shout_recovery")) and s["shout_recovery"] > 0.0
         stagger_of = lambda s: bool(s.get("dummy_staggered") is True or s.get("dummy_ragdoll") is True or s.get("dummy_stagger_latched") is True or (s.get("dummy_stagger_events") or 0) > events0)
-        reply, evidence = engage(1, lambda: sender.key(COMBAT_KEYS["shout"]["key"], 1200, during=lambda: (state(), frame("shout"))), lambda s: cast_of(s) or stagger_of(s), 4.0)
+        reply, evidence = engage(1, lambda: sender.key(COMBAT_KEYS["shout"]["key"], 1200, during=lambda: (state(), frame("shout"))), lambda s: cast_of(s) or stagger_of(s), 1.5)
         out = verdict(evidence, "SHOUT_CAST_EVIDENCE_COOLDOWN_OR_STAGGER", "SHOUT_NOT_CAST_NO_EVIDENCE", cooldown_before=cooldown0, cooldown_after=reply.get("shout_recovery"), cooldown_set=bool(cast_of(reply)), target_staggered=bool(stagger_of(reply)), report_only=True)
         return out if evidence else dict(out, status="UNVERIFIED")
     def weapon_row(command, predicate, reason_ok, reason_bad):
@@ -324,10 +324,10 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
             ask("combat_horse")
             if not until(lambda s: s.get("horse_present") is True and s.get("horse_loaded") is True, FACE_LOADED_WAIT_S, command="combat_horse", interval=0.3)[1]:
                 return {"status": "UNVERIFIED", "reason": "HORSE_NOT_LOADED"}
-            mounted = any((ask("combat_mount", must_ok=False), until(lambda s: s.get("mounted") is True, 5.0)[1])[1] for _ in range(3 if placement else 2))
+            mounted = any(((r := ask("combat_mount", must_ok=False)).get("ok") is True and until(lambda s: s.get("mounted") is True, 3.0)[1]) or (r.get("ok") is not True and (sleep(0.3), False)[1]) for _ in range(3 if placement else 2))
             if mounted: break
         tpose_path = frame("mounted") if mounted else None
-        dismounted = bool(mounted and any((settle_for_input(), sender.key(COMBAT_KEYS["activate"]["key"], 120), until(lambda s: s.get("mounted") is False, 4.0)[1])[2] for _ in range(3)))
+        dismounted = bool(mounted and any((settle_for_input(), sender.key(COMBAT_KEYS["activate"]["key"], 120), until(lambda s: s.get("mounted") is False, 3.0)[1])[2] for _ in range(3)))
         ask("combat_remove")
         _, gone = until(lambda s: s.get("horse_present") is False, 4.0)
         return verdict(bool(mounted and dismounted and gone), "MOUNTED_TRUE_THEN_FALSE_HORSE_REMOVED", "MOUNT_NOT_OBSERVED" if not mounted else ("DISMOUNT_NOT_OBSERVED" if not dismounted else "HORSE_STILL_PRESENT"),

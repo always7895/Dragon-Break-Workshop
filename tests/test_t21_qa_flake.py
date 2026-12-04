@@ -142,5 +142,31 @@ class TabMenuAndCameraJudge(unittest.TestCase):
             if key: self.assertIn(needle, sc[key]["choices"])
         self.assertEqual({"third_person", "jump_sprint", "draw_sword", "light_attacks", "power_attack", "block", "flames"}, set(wq.CAMERA_JUDGED_GROUPS))
 
+    def test_deferred_checks_and_finalize_ui_result(self):
+        sender, native = _flow.FakeSender(), _flow.FakeNative()
+        sender.native = native
+        deferred = []
+        res = uiqa.run_ui_checks(sender, native, lambda l: {"path": f"fake/{l}.png"},
+            judge=lambda p, pr, ch, ex, **kw: {"status": "PASS", "backend": "fake", "answer": {"choice": ex, "confidence": .97}},
+            health_check=lambda: False, sleep=lambda _s: None, phase="menus", deferred_checks=deferred)
+        self.assertEqual(("DEFERRED", "UI_VISION_DEFERRED", 7), (res["status"], res["reason"], len(deferred)))
+        fail_merge = uiqa.merge_ui_results({"status": "DEFERRED", "phase": "menus", "checks": [], "navigation": []},
+            {"status": "UNVERIFIED", "phase": "mcm", "reason": "MCM_LIST_NOT_REACHED", "checks": [], "navigation": []})
+        self.assertEqual(("UNVERIFIED", "MCM_LIST_NOT_REACHED"), (fail_merge["status"], fail_merge["reason"]))
+        pass_merge = uiqa.merge_ui_results(res, {"status": "PASS", "phase": "mcm", "checks": [], "navigation": []})
+        self.assertEqual(("DEFERRED", "all"), (pass_merge["status"], pass_merge["phase"]))
+        uiqa.finalize_ui_result(pass_merge, mcm_gating=True)
+        self.assertTrue(pass_merge["status"] == "UNVERIFIED" and {"mcm_list", "mcm_page"}.issubset(set(pass_merge["missing"])))
+        for row, _frame, _extra, _name, _ro in deferred:
+            uiqa.apply_ui_verdict(row, {"status": "PASS", "backend": "fake", "answer": {"choice": "screen_ok", "confidence": .97}})
+        miss_skills = {**res, "checks": [dict(r) for r in res["checks"] if r["name"] != "skills"]}
+        uiqa.finalize_ui_result(miss_skills, mcm_gating=True)
+        self.assertEqual(("UNVERIFIED", ["skills"]), (miss_skills["status"], miss_skills["missing"]))
+        bad_close = {**res, "checks": [dict(r, status="UNVERIFIED" if r["name"] == "inventory_closed" else r["status"]) for r in res["checks"]]}
+        uiqa.finalize_ui_result(bad_close, mcm_gating=True)
+        self.assertEqual(("UNVERIFIED", []), (bad_close["status"], bad_close["missing"]))
+        uiqa.finalize_ui_result(res, mcm_gating=True)
+        self.assertEqual(("PASS", "ALL_UI_AND_CLOSURES_JUDGED"), (res["status"], res["reason"]))
+
 if __name__ == "__main__":
     unittest.main()

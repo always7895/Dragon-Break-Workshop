@@ -128,7 +128,7 @@ class UiBudgetAndMenuCloseTests(unittest.TestCase):
         self.assertTrue(not st_cut["enter_sent"] and "Enter" not in s_cut.keys and "UI_TIME_BUDGET" in r_cut["reason"] and not n_cut.blocked)
         rm, sm, nm, r_m, t_m = self.run_blocked("mcm", "mcm-nav-0")
         self.assertTrue(r_m.is_set() and t_m < 8 and rm["status"] == "UNVERIFIED" and not nm.blocked and "CLOSE_UNVERIFIED" not in rm["reason"])
-        self.assertEqual(("JUDGE_UI_BUDGET_EXCEEDED", ["Escape", "Escape"], {"MCM_NAVIGATION_UNVERIFIED"}),
+        self.assertEqual(("JUDGE_UI_BUDGET_EXCEEDED", ["Escape", "Down", "Down", "Down", "Down", "Down", "Escape"], {"MCM_NAVIGATION_UNVERIFIED"}),
                          (rm["navigation"][0]["verdict"]["reason"], sm.keys, {c.get("reason") for c in rm["checks"] if c["name"].startswith("mcm_") and not c["name"].endswith("_closed")}))
         for blocked_exp, step_name in (("none", "mcm-row"), ("mod_selected", "mod-0")):
             rel = threading.Event()

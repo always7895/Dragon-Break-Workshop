@@ -1614,7 +1614,7 @@ def _dialog_dlls(ctx, title):
     log = Path(ctx.ini) / "SKSE" / "skse64.log"
     text = log.read_text(encoding="utf-8", errors="replace") if log.is_file() else ""
     return sorted(set(re.findall(r"(?m)^plugin (\S+\.dll) \(.*\) (?:must be recompiled|reported as incompatible|disabled)", text)))
-MENU_TIMEOUT, STALL_PROBE_AT, STALL_SECOND_PROBE_AFTER, START_COMMAND, MENU_SETTLE = 900, 300, 45, None, 10
+MENU_TIMEOUT, STALL_PROBE_AT, STALL_SECOND_PROBE_AFTER, START_COMMAND, MENU_SETTLE = 900, 300, 45, None, 3
 def _process_cpu_seconds(pid):
     if os.name != "nt": return None
     try:

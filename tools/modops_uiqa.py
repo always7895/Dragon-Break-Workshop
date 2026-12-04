@@ -183,8 +183,10 @@ def merge_ui_results(first, second):
     if all(v in ok for v in statuses):
         merged["status"] = "PASS_WITH_NATIVE_EXCEPTIONS" if "PASS_WITH_NATIVE_EXCEPTIONS" in statuses else "PASS"
         merged["reason"] = first.get("reason") if merged["status"] != "PASS" else "ALL_UI_AND_CLOSURES_JUDGED"
+    elif first.get("status") == "DEFERRED" and second.get("status") in ok:
+        merged.update(status="DEFERRED", reason="UI_VISION_DEFERRED")
     else:
-        bad = first if first.get("status") not in ok else second
+        bad = second if first.get("status") == "DEFERRED" else (first if first.get("status") not in ok else second)
         merged.update(status="UNVERIFIED", reason=bad.get("reason", "UI_SCREEN_OR_NATIVE_UNVERIFIED"))
     ro = list(first.get("report_only") or []) + list(second.get("report_only") or [])
     if ro: merged["report_only"] = ro
@@ -202,8 +204,35 @@ def wait_hud_quiet(capture, guard, *, clock=time.monotonic, sleep=time.sleep, ma
         quiet = quiet + 1 if last <= HUD_TEXT_MAX_CELLS else 0
         if quiet >= 2 or clock() - begin >= max_s: return {"status": "QUIET" if quiet >= 2 else "TIMEOUT", "polls": polls, "waited_s": round(clock() - begin, 2), "text_cells": last}
         sleep(poll_s)
+def _mcm_right_panel_blank(frame):
+    grid = ((frame or {}).get("image") or {}).get("grid")
+    return isinstance(grid, list) and len(grid) == 144 and all(type(grid[r * 16 + c]) in (int, float) and grid[r * 16 + c] < 3.0 for r in range(2, 7) for c in range(5, 13))
+def apply_ui_verdict(row, verdict):
+    row["verdict"], row["status"] = verdict, verdict["status"]
+    english = log_english_text(row.get("name"), verdict)
+    if english: row["english_text"] = english
+    recheck = verdict.get("recheck") or {}
+    if recheck.get("second_screenshot") and recheck.get("kept", "second") == "second": row["screenshot"] = recheck["second_screenshot"]
+def finalize_ui_result(result, *, mcm_gating=True):
+    phase, checks = result.get("phase", "all"), result.get("checks", [])
+    required = (MENU_PHASE_REQUIRED | MCM_PHASE_REQUIRED if phase == "all" else MENU_PHASE_REQUIRED if phase == "menus" else MCM_PHASE_REQUIRED) - (set() if mcm_gating else MCM_PHASE_REQUIRED)
+    checked = {r["name"] for r in checks if r.get("status") == "PASS" and r["name"] in required}
+    exceptions = [r["name"] for r in checks if r["name"] == "book" and r.get("status") == "UNVERIFIED" and r.get("reason") in BOOK_NATIVE_EXCEPTIONS]
+    for name in (n for n in exceptions if n in required):
+        checked.add(name)
+        for r in (r for r in checks if r["name"] == name): r.update(status="NATIVE_UNAVAILABLE", native_reason=r["reason"])
+    close_checks = [r for r in checks if r["name"].endswith("_closed")]
+    report_only = [it for r in checks for it in (([{"name": r["name"], "status": r.get("status"), "reason": r.get("reason") or (r.get("verdict") or {}).get("reason")}] if not mcm_gating and r["name"] in MCM_PHASE_REQUIRED else [])
+        + [{"name": f"{r['name']}.{x.get('part')}", "status": x.get("status"), "reason": x.get("reason")} for x in ((r.get("verdict") or {}).get("report_only") or [])])]
+    if report_only: result["report_only"] = report_only
+    if required.issubset(checked) and (close_checks or not required) and all(r["status"] == "PASS" for r in close_checks):
+        result.pop("missing", None)
+        if exceptions: result.update(status="PASS_WITH_NATIVE_EXCEPTIONS", reason="DOCUMENTED_NATIVE_LIMITATIONS", exceptions=exceptions)
+        else: result.update(status="PASS", reason="ALL_UI_AND_CLOSURES_JUDGED")
+    else: result.update(status="UNVERIFIED", reason="UI_SCREEN_OR_NATIVE_UNVERIFIED", missing=sorted(required - checked))
+    return result
 def run_ui_checks(sender, native, capture, *, judge=modops_vision.judge, profile_dir=None, health_check=None,
-                  phase="all", clock=time.monotonic, sleep=time.sleep, language_gating=True, mcm_gating=True, deadline_s=None):
+                  phase="all", clock=time.monotonic, sleep=time.sleep, language_gating=True, mcm_gating=True, deadline_s=None, deferred_checks=None):
     _must(phase in ("all", "menus", "mcm"), "phase must be all, menus or mcm", ValueError)
     call_start = clock()
     hud_wait = wait_hud_quiet(capture, sender.guard, clock=clock, sleep=sleep) if phase in ("all", "menus") else None
@@ -253,11 +282,7 @@ def run_ui_checks(sender, native, capture, *, judge=modops_vision.judge, profile
             future.cancel()
             verdict = timeout_verdict(remaining, screenshot=row.get("screenshot"))
         except Exception as exc: verdict = {"status": "UNVERIFIED", "reason": "JUDGE_" + type(exc).__name__, "backend": None, "model": None, "screenshot": row.get("screenshot")}
-        row["verdict"], row["status"] = verdict, verdict["status"]
-        english = log_english_text(row.get("name"), verdict)
-        if english: row["english_text"] = english
-        recheck = verdict.get("recheck") or {}
-        if recheck.get("second_screenshot") and recheck.get("kept", "second") == "second": row["screenshot"] = recheck["second_screenshot"]
+        apply_ui_verdict(row, verdict)
     def settle_all():
         for row, future in pending: settle(row, future)
         pending.clear()
@@ -267,6 +292,9 @@ def run_ui_checks(sender, native, capture, *, judge=modops_vision.judge, profile
         row = {"name": name, "status": "UNVERIFIED", "verdict": None, "screenshot": _fpath(frame)}
         if _fpath(extra): row["extra_screenshot"] = extra["path"]
         result["checks"].append(row)
+        if deferred_checks is not None and not wait:
+            deferred_checks.append((row, frame, extra, name, row_report_only))
+            return row
         future = pool.submit(_recheck_verdict, frame, extra, lambda f: ui_verdict(f, name, judge=judge, profile_dir=profile_dir, report_only=row_report_only),
                              time_left=budget_left, deadline_reason="JUDGE_UI_BUDGET_EXCEEDED", first_key="first_verdict", distinct_extra=True, null_model=True)
         settle(row, future) if wait else pending.append((row, future))
@@ -338,7 +366,7 @@ def run_ui_checks(sender, native, capture, *, judge=modops_vision.judge, profile
             sent = any(n.get("enter_sent") for n in result["navigation"] if n.get("step") == "skills")
             report_missing("skills", "NATIVE_SKILLS_MENU_NOT_OPEN" if sent else "SKILLS_NAVIGATION_UNVERIFIED")
             return must_close("skills-nav")
-        sleep(0.15)
+        sleep(0.85)
         check_menu("skills")
         must_close("skills")
     def open_book():
@@ -390,6 +418,8 @@ def run_ui_checks(sender, native, capture, *, judge=modops_vision.judge, profile
     def route_mcm():
         _native_state(sender, native, blocked=False)
         tap("Escape", wait_s=0.20)
+        for _ in range(5): tap("Down", wait_s=0.06)
+        sleep(0.12)
         found_list, saw_below = None, False
         for index in range(8):
             frame = shot(f"mcm-nav-{index}")
@@ -417,32 +447,38 @@ def run_ui_checks(sender, native, capture, *, judge=modops_vision.judge, profile
             sleep(0.14)
         if found_list is None: return abort_mcm("MCM_LIST_NOT_REACHED")
         check_menu("mcm_list", frame=found_list)
-        list_row, list_fut = pending.pop()
         zh_steps = choose_zh_row(found_list)
-        settle(list_row, list_fut)
-        list_verdict = list_row.get("verdict") or {}
-        if list_row["status"] != "PASS" and ((list_verdict.get("parts") or {}).get("screen") or {}).get("status") != "PASS":
-            return abort_mcm("MCM_LIST_VISUAL_UNVERIFIED", include_list=False)
         for _ in range(max(1, zh_steps)): tap("Down", wait_s=0.10)
         opened_page = None
-        for index in range(5):
-            frame = shot(f"mcm-mod-select-{index}")
-            path = _fpath(frame)
-            answer = (steering(bounded_judge(path, "On the SkyUI Mod Configuration list, is an ordinary installed mod entry highlighted? Do not select dangerous quit/delete actions.", MOD_CHOICES, "mod_selected", profile_dir=profile_dir)) if path else {"status": "UNVERIFIED"})
-            selection = model_navigation_choice(answer, MOD_CHOICES)
-            result["navigation"].append({"step": f"mod-{index}", "choice": selection, "verdict": answer, "screenshot": path})
-            if selection == "page":
-                opened_page = frame
-                break
-            if selection == "mod_selected":
-                tap("Enter")
-                opened_page, settle_info = settled_mcm_page("mcm_page")
-                result["navigation"].append({"step": "mcm-page-settle", **settle_info})
-                break
-            low_conf = selection is None and isinstance(answer, dict) and answer.get("reason") == "VISION_LOW_CONFIDENCE"
-            if selection == "mod_unselected" or (low_conf and (answer.get("answer") or {}).get("choice") not in ("error", "wrong") and _native_state(sender, native).get("journal_menu_open") is True):
-                tap("Down", wait_s=0.2)
-            else: break
+        if zh_steps >= 1:
+            tap("Enter")
+            opened_page, settle_info = settled_mcm_page("mcm_page")
+            result["navigation"].append({"step": "mcm-page-settle", **settle_info})
+        else:
+            for index in range(5):
+                frame = shot(f"mcm-mod-select-{index}")
+                path = _fpath(frame)
+                answer = (steering(bounded_judge(path, "On the SkyUI Mod Configuration list, is an ordinary installed mod entry highlighted? Do not select dangerous quit/delete actions.", MOD_CHOICES, "mod_selected", profile_dir=profile_dir)) if path else {"status": "UNVERIFIED"})
+                selection = model_navigation_choice(answer, MOD_CHOICES)
+                result["navigation"].append({"step": f"mod-{index}", "choice": selection, "verdict": answer, "screenshot": path})
+                if selection == "page":
+                    opened_page = frame
+                    break
+                if selection == "mod_selected":
+                    tap("Enter")
+                    opened_page, settle_info = settled_mcm_page("mcm_page")
+                    result["navigation"].append({"step": "mcm-page-settle", **settle_info})
+                    break
+                low_conf = selection is None and isinstance(answer, dict) and answer.get("reason") == "VISION_LOW_CONFIDENCE"
+                if selection == "mod_unselected" or (low_conf and (answer.get("answer") or {}).get("choice") not in ("error", "wrong") and _native_state(sender, native).get("journal_menu_open") is True):
+                    tap("Down", wait_s=0.2)
+                else: break
+        if opened_page is not None and _mcm_right_panel_blank(opened_page) and _native_state(sender, native).get("journal_menu_open") is True:
+            tap("Down", wait_s=0.15)
+            tap("Enter", wait_s=0.35)
+            sub_page, settle_info = settled_mcm_page("mcm_page")
+            result["navigation"].append({"step": "mcm-page-subtab", **settle_info})
+            if sub_page is not None: opened_page = sub_page
         if opened_page is None: report_missing("mcm_page", "MCM_PAGE_NOT_REACHED")
         else:
             check_menu("mcm_page", frame=opened_page, wait=True)
@@ -457,25 +493,16 @@ def run_ui_checks(sender, native, capture, *, judge=modops_vision.judge, profile
         must_close("mcm")
     try:
         if phase in ("all", "menus"):
-            for name, keys in (("inventory", ("I",)), ("magic", ("P",)), ("map", ("M",))): direct(name, keys)
+            direct("inventory", ("I",))
             open_skills()
-            direct("journal", ("J",))
+            for name, keys in (("magic", ("P",)), ("map", ("M",)), ("journal", ("J",))): direct(name, keys)
             open_book()
         if phase in ("all", "mcm"): route_mcm()
         settle_all()
-        checked = {r["name"] for r in result["checks"] if r.get("status") == "PASS" and r["name"] in required}
-        exceptions = [r["name"] for r in result["checks"] if r["name"] == "book" and r.get("status") == "UNVERIFIED" and r.get("reason") in BOOK_NATIVE_EXCEPTIONS]
-        for name in (n for n in exceptions if n in required):
-            checked.add(name)
-            for r in (r for r in result["checks"] if r["name"] == name): r.update(status="NATIVE_UNAVAILABLE", native_reason=r["reason"])
         close_checks = [r for r in result["checks"] if r["name"].endswith("_closed")]
-        report_only = [it for r in result["checks"] for it in (([{"name": r["name"], "status": r.get("status"), "reason": r.get("reason") or (r.get("verdict") or {}).get("reason")}] if not mcm_gating and r["name"] in MCM_PHASE_REQUIRED else [])
-            + [{"name": f"{r['name']}.{x.get('part')}", "status": x.get("status"), "reason": x.get("reason")} for x in ((r.get("verdict") or {}).get("report_only") or [])])]
-        if report_only: result["report_only"] = report_only
-        if required.issubset(checked) and (close_checks or not required) and all(r["status"] == "PASS" for r in close_checks):
-            if exceptions: result.update(status="PASS_WITH_NATIVE_EXCEPTIONS", reason="DOCUMENTED_NATIVE_LIMITATIONS", exceptions=exceptions)
-            else: result.update(status="PASS", reason="ALL_UI_AND_CLOSURES_JUDGED")
-        else: result.update(status="UNVERIFIED", reason="UI_SCREEN_OR_NATIVE_UNVERIFIED", missing=sorted(required - checked))
+        if deferred_checks is not None and deferred_checks and (not close_checks or all(r["status"] == "PASS" for r in close_checks)):
+            result.update(status="DEFERRED", reason="UI_VISION_DEFERRED")
+        else: finalize_ui_result(result, mcm_gating=mcm_gating)
     except Exception as exc:
         result.update(status="UNVERIFIED", reason=f"{type(exc).__name__}:{str(exc)[:100]}")
         if "CLOSE_UNVERIFIED" not in result["reason"] and "GAME_HEALTH_FAILED" not in result["reason"]:

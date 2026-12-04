@@ -90,5 +90,33 @@ class ExtraActionOffline(unittest.TestCase):
                 result, _, sender, _ = self.run_sample(**kw)
                 self.assertEqual(("UNVERIFIED", []), (result["status"], sender.buttons))
 
+    def test_fast_ipc_multi_sample_bow_and_healing_passes(self):
+        native = FakeNative()
+        bow_reads, heal_reads, hold_tag = [0], [0], [None]
+        orig_req = native.request
+        def req(cmd, **kw):
+            rep = orig_req(cmd, **kw)
+            if cmd == "state" and hold_tag[0] == "left":
+                bow_reads[0] += 1
+                rep["attack_state"] = 1 if bow_reads[0] >= 3 else 0
+            elif cmd == "state" and hold_tag[0] == "right":
+                heal_reads[0] += 1
+                rep["casting_healing"] = heal_reads[0] >= 8
+            return rep
+        native.request = req
+        sender = FakeSender(native)
+        def fast_btn(name, ms=80, **kw):
+            sender.buttons.append((name, ms))
+            hold_tag[0] = name
+            try:
+                if kw.get("during"): kw["during"]()
+            finally:
+                hold_tag[0] = None
+        sender.button = fast_btn
+        res = extra.run_extra(sender, native, lambda l: {"path": f"fake/{l}.png"}, health_check=lambda: False, window_state=lambda: {"hung": False}, sleep=lambda _s: None)
+        groups = {g["name"]: g for g in res["groups"]}
+        self.assertGreaterEqual(extra.HEALING_SAMPLES, 12)
+        self.assertEqual(("PASS", 3, "PASS", 8), (groups["bow_shot"]["status"], bow_reads[0], groups["restoration_healing"]["status"], heal_reads[0]))
+
 if __name__ == "__main__":
     unittest.main()

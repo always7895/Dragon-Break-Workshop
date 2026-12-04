@@ -9,7 +9,7 @@ from modops_shared import (DesktopLeaseError, atomic_replace_bytes, checked_win3
 from modops_size import SMOKE
 SCENARIO_CELL, WORLD_SIGNAL_CALIBRATED = "riverwood", False
 WORLD_TIMEOUT, MENU_STALL_SAMPLE_EVERY, MENU_COC_RESEND_AT, WORLD_SETTLE = 300, 30, 120, 4
-WALK_SECONDS, IDLE_SECONDS, CHECK_EVERY, SAMPLE_EVERY, DUMP_WAIT, HOLD_SLICE_MS = 6, 6, 3, 15, 20, 100
+WALK_SECONDS, IDLE_SECONDS, CHECK_EVERY, SAMPLE_EVERY, DUMP_WAIT, HOLD_SLICE_MS = 5, 5, 3, 15, 20, 100
 NATIVE_REQUEST_TIMEOUT_S, AUTOSAVE_TIMER_WARN_S, PERF_EXTENSION_MAX_S = 6.0, 540, 40
 NATIVE_RERUN_ERRORS = ("NATIVE_REPLY_TIMEOUT", "NATIVE_REQUEST_PUBLISH_TIMEOUT")
 ATTACK_LATCH_S, ATTACK_EVENT_QUIET_MS = 2.5, 800
@@ -435,9 +435,11 @@ class InputSender:
             self._emit("worldqa_mouse", lambda: self._send_mouse(dx // steps, dy // steps))
             self._sleep(0.01)
 def _type_console_chars(sender, command, sleep, *, guard_each=False):
+    fast = isinstance(sender, InputSender)
     for i, char in enumerate(command):
         if guard_each: sender.guard()
-        sender.key("Space" if char == " " else char.upper())
+        code = "Space" if char == " " else char.upper()
+        sender.key(code, 45) if fast else sender.key(code)
         if i + 1 < len(command):
             sleep(0.04)
             sender.guard()
@@ -1145,7 +1147,7 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive, windo
             rem = dl - clock()
             if rem <= 0: break
             try:
-                reply = state(predicate=lambda s: camera_is(s, first=first), observe_timeout=min(6.5, rem), retry_timeouts=True, request_guard=camera_guard, criterion=criterion)
+                reply = state(predicate=lambda s: camera_is(s, first=first), observe_timeout=min(5.0, rem), retry_timeouts=True, request_guard=camera_guard, criterion=criterion)
                 row.pop("failing_criterion", None)
                 return reply
             except NativeQAError as exc:
@@ -1618,7 +1620,7 @@ def send_guarded_console_command(sender, command, *, capture=None, epoch=None, c
         timed_do("open_key_s", lambda: sender.key("Grave"))
         timed_do("open_settle_s", lambda: (sleep(0.6), sender.guard()))
         opened = snapshot("open")
-        timed_do("console_pause_sample_s", lambda: (sleep(1.5), sender.guard()))
+        timed_do("console_pause_sample_s", lambda: (sleep(0.8), sender.guard()))
         paused = snapshot("open_paused")
         proof = _console_open_proof(original, opened, paused, closed)
         outcome.update(console_open_proof=proof, open_grid_delta=proof["grid_delta"], open_signed_grid_delta=proof["signed_grid_delta"])
@@ -2977,6 +2979,10 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
             res["camera_qa"], res["combat_vision"] = settle_vision_jobs(vision_jobs["camera"], deadline), settle_vision_jobs(vision_jobs["combat"], deadline)
             res["main_menu_qa"] = settle_vision_jobs({"main_menu": vision_jobs["menu"]}, deadline)["main_menu"]
             modops_uiqa.log_english_text("main_menu", res["main_menu_qa"])
+            for row, fut in (vision_jobs.get("menu_ui") or ()):
+                modops_uiqa.apply_ui_verdict(row, settle_vision_jobs({row["name"]: fut}, deadline)[row["name"]])
+            if vision_jobs.get("menu_ui") and isinstance(res.get("ui_qa"), dict) and res["ui_qa"].get("status") == "DEFERRED":
+                modops_uiqa.finalize_ui_result(res["ui_qa"], mcm_gating=vision_jobs.get("mcm_gating", True))
         finally:
             vision_jobs.clear()
             pool.shutdown(wait=False, cancel_futures=True)
@@ -3359,13 +3365,14 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
             cam_groups = {g.get("name"): g for g in actions.get("groups", [])}
             smoke_menu_report_only = ("language",) if smoke else ()
             smoke_ui_flags = {"language_gating": not smoke, "mcm_gating": not smoke}
-            vision_pool = concurrent.futures.ThreadPoolExecutor(max_workers=4, thread_name_prefix="vision-judge")
+            vision_pool = concurrent.futures.ThreadPoolExecutor(max_workers=3, thread_name_prefix="vision-judge")
             coc_lines = _coc_log_lines(ctx, state["launched"])
             session_deadline = native_session_deadline(coc_lines, state["launched"])
             native_budget = NativeSessionBudget(native_session_end(coc_lines, state["launched"]))
             menus_deadline = native_budget.deadline_before(*MENUS_LATER_STEPS)
             evidence.update(native_session_deadline_t=round(session_deadline - state["launched"], 1), native_session_end_t=round(native_budget.end - state["launched"], 1), native_menus_deadline_t=round(menus_deadline - state["launched"], 1))
-            camera_jobs, combat_jobs = {}, {}
+            camera_jobs, combat_jobs, menu_vision_queue, menu_vision_jobs = {}, {}, [], []
+            mcm_gating_flag = not smoke
             def submit_pending_vision():
                 if vision_jobs.get("menu") is not None: return
                 camera_jobs.update({lbl: vision_pool.submit(camera_group_verdict, cam_groups.get(lbl) or {}, judge=judge_frame, profile_dir=ctx.profile_dir,
@@ -3374,11 +3381,15 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
                 combat_jobs.update({"face-" + i["subject"]: vision_pool.submit(before_native_deadline, session_deadline, functools.partial(combat_qa.judge_face, i.get("paths") or i["path"], judge_frame, ctx.profile_dir)) for i in (combat_res.get("faces") or [])})
                 combat_jobs.update({"tpose-" + i["label"]: vision_pool.submit(before_native_deadline, session_deadline, functools.partial(combat_qa.judge_tpose, i["path"], judge_frame, ctx.profile_dir))
                     for i in (combat_res.get("frames") or []) if i.get("label") in ("midswing", "shout", "mounted")})
+                for row, frame, extra, name, ro in menu_vision_queue:
+                    fut = vision_pool.submit(modops_uiqa._recheck_verdict, frame, extra, lambda f, k=name, r=ro: ui_verdict(f, k, judge=judge_frame, profile_dir=ctx.profile_dir, report_only=r),
+                        time_left=lambda: session_deadline - time.time(), deadline_reason="JUDGE_UI_BUDGET_EXCEEDED", first_key="first_verdict", distinct_extra=True, null_model=True)
+                    menu_vision_jobs.append((row, fut))
                 vision_jobs["menu"] = vision_pool.submit(before_native_deadline, session_deadline, functools.partial(ui_verdict, initial_menu_frame, "main_menu", judge=judge_frame, profile_dir=ctx.profile_dir, report_only=smoke_menu_report_only))
-                evidence["vision_jobs_submitted"] = len(camera_jobs) + len(combat_jobs) + 1
-            vision_jobs.update(pool=vision_pool, deadline=session_deadline, camera=camera_jobs, combat=combat_jobs, menu=None, submit=submit_pending_vision)
+                evidence["vision_jobs_submitted"] = len(camera_jobs) + len(combat_jobs) + len(menu_vision_jobs) + 1
+            vision_jobs.update(pool=vision_pool, deadline=session_deadline, camera=camera_jobs, combat=combat_jobs, menu=None, menu_ui=menu_vision_jobs, mcm_gating=mcm_gating_flag, submit=submit_pending_vision)
             res["ui_qa"] = ({"status": "SKIPPED_DIAGNOSTIC"} if skip_ui_menus else modops_uiqa.run_ui_checks(ui_sender, native, capture=ui_cap, profile_dir=ctx.profile_dir, health_check=check,
-                judge=judge_frame, phase="menus", deadline_s=menus_deadline - native_budget.clock(), **smoke_ui_flags))
+                judge=judge_frame, phase="menus", deadline_s=menus_deadline - native_budget.clock(), deferred_checks=menu_vision_queue, **smoke_ui_flags))
             if "CLOSE_UNVERIFIED" in res["ui_qa"].get("reason", ""): return fail_if_live("UI_MENU_CLOSE_UNVERIFIED")
         if visual_checks or actions["status"] == "SKIPPED":
             try:

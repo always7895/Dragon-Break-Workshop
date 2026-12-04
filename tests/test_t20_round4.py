@@ -70,6 +70,31 @@ class McmPageSignal(unittest.TestCase):
         r2 = ui.run_ui_checks(s2, n2, lambda l: {"path": f"fake/{l}.png"}, judge=j2, health_check=lambda: False, sleep=lambda s: None)
         self.assertTrue(["PASS"] == [c["status"] for c in r2["checks"] if c["name"] == "mcm_page"] and len(seen) == 2 and any(n.get("step") == "mcm-page-retry" for n in r2["navigation"]))
 
+    def test_mcm_blank_right_panel_detection_and_subtab_advance(self):
+        blank = [0.1] * 144
+        populated = list(blank)
+        populated[3 * 16 + 7] = 48.5
+        self.assertTrue(ui._mcm_right_panel_blank({"image": {"grid": blank}}))
+        self.assertFalse(ui._mcm_right_panel_blank({"image": {"grid": populated}}))
+        self.assertFalse(ui._mcm_right_panel_blank({"image": {"grid": [0.1] * 10}}))
+        self.assertFalse(ui._mcm_right_panel_blank(None))
+        from test_t20_ui_flow import FakeNative, FakeSender
+        s3, n3, mcm_page_judged, cap_count = FakeSender(), FakeNative(), [], [0]
+        s3.native = n3
+        def cap(l):
+            if l == "ui-mcm_page":
+                cap_count[0] += 1
+                grid = blank if cap_count[0] <= 2 else populated
+                return {"path": f"fake/{l}.png", "image": {"grid": grid}}
+            return {"path": f"fake/{l}.png"}
+        def j3(p, pr, ch, ex, **kw):
+            if ex == "mcm_selected": n3.mcm_mode = True
+            if "row_3" in ch: return {"status": "STEER", "reason": "NAVIGATION_STEP_NOT_FINAL", "answer": {"choice": "row_3", "confidence": .99}}
+            if ex == "screen_ok" and "mcm_page" in str(p): mcm_page_judged.append(p)
+            return {"status": "PASS", "backend": "fake", "answer": {"choice": ex, "confidence": .97}}
+        r3 = ui.run_ui_checks(s3, n3, cap, judge=j3, health_check=lambda: False, sleep=lambda _s: None, phase="mcm")
+        self.assertTrue(r3["status"] == "PASS" and len(mcm_page_judged) == 1 and any(n.get("step") == "mcm-page-subtab" for n in r3["navigation"]))
+
 
 if __name__ == "__main__":
     unittest.main()
