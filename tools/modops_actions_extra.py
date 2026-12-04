@@ -61,6 +61,7 @@ def run_extra(sender, native, capture, *, health_check, window_state, clock=time
         return verdict(bool(exercised and screen), "BOW_STATE_AND_FRAME", "NATIVE_BOW_RELEASE_UNVERIFIED", observed=observations, screenshot=screen)
     def healing():
         if await_native("healing", ("healing_left",)).get("healing_left") is not True: return verdict(False, "", "NATIVE_HEALING_EQUIPMENT_UNVERIFIED")
+        sleep(0.5)
         observations, cast = [], False
         for attempt in range(HEALING_ATTEMPTS):
             if attempt:

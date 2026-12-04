@@ -2194,8 +2194,9 @@ def go_ap_cycle(ctx, *, cycle=None, spec=None):
         _req((info := ctx._last_game_launch).get("booted") and info.get("game_pids"), "[newgame] game did not boot")
         pid, dl = info["game_pids"][0], time.monotonic() + max(180, int(spec.get("launch_timeout", 180)))
         while time.monotonic() < dl and pid in skyrim_pids() and not _data_loaded(ctx, t0): time.sleep(2)
-        time.sleep(MENU_SETTLE + 3)
-        modops_worldqa._try_or(lambda: __import__("modops_ime").GameImeGuard(pid).ensure(), None, Exception)
+        time.sleep(MENU_SETTLE + 18)
+        ime = lambda: modops_worldqa._try_or(lambda: __import__("modops_ime").GameImeGuard(pid).ensure(), None, Exception)
+        if not isinstance(r := ime(), dict) or r.get("status") != "IME_CLOSED": (time.sleep(1.5), ime())
         return pid
     verify_budget = ctx._go_launch_budget
     try:

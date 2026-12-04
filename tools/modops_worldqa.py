@@ -1150,7 +1150,7 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive, windo
             rem = dl - clock()
             if rem <= 0: break
             try:
-                reply = state(predicate=lambda s: camera_is(s, first=first), observe_timeout=min(5.0, rem), retry_timeouts=True, request_guard=camera_guard, criterion=criterion)
+                reply = state(predicate=lambda s: camera_is(s, first=first), observe_timeout=min(5.0, rem), retry_timeouts=(attempts != 1), request_guard=camera_guard, criterion=criterion)
                 row.pop("failing_criterion", None)
                 return reply
             except NativeQAError as exc:
@@ -2981,7 +2981,6 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
         if not vision_jobs: return
         import modops_uiqa
         pool, deadline, submit = vision_jobs.pop("pool"), vision_jobs.pop("deadline"), vision_jobs.pop("submit")
-        vision_jobs.pop("bg_release", lambda: None)()
         try:
             submit()
             res["camera_qa"], res["combat_vision"] = settle_vision_jobs(vision_jobs["camera"], deadline), settle_vision_jobs(vision_jobs["combat"], deadline)
@@ -3365,7 +3364,7 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
                 evidence["world_run_s_at_combat_end"] = round(since_launch(), 1)
                 if since_launch() > AUTOSAVE_TIMER_WARN_S: evidence["autosave_timer_warning"] = "world ran past %d s before the walk" % AUTOSAVE_TIMER_WARN_S
             judge_frame = functools.partial(modops_vision.judge, listing=modops_models.detect(profile_dir=ctx.profile_dir))
-            cam_groups, bg_sem = {g.get("name"): g for g in actions.get("groups", [])}, threading.Semaphore(5)
+            cam_groups, bg_sem = {g.get("name"): g for g in actions.get("groups", [])}, threading.Semaphore(6)
             def bg_judge(*a, **kw):
                 with bg_sem: return judge_frame(*a, **kw)
             smoke_menu_report_only = ("language",) if smoke else ()
@@ -3378,16 +3377,14 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
             camera_jobs, combat_jobs, menu_vision_queue, menu_vision_jobs, mcm_gating_flag = {}, {}, [], [], not smoke
             def submit_pending_vision():
                 if vision_jobs.get("menu") is not None: return
-                camera_jobs.update({lbl: vision_pool.submit(camera_group_verdict, cam_groups.get(lbl) or {}, judge=bg_judge, profile_dir=ctx.profile_dir, gating=(lbl == modops_uiqa.CAMERA_GATING_GROUP), time_left=lambda: session_deadline - time.time()) for lbl in CAMERA_JUDGED_GROUPS})
+                vision_jobs["menu"] = vision_pool.submit(before_native_deadline, session_deadline, functools.partial(ui_verdict, initial_menu_frame, "main_menu", judge=bg_judge, profile_dir=ctx.profile_dir, report_only=smoke_menu_report_only))
+                menu_vision_jobs.extend((row, vision_pool.submit(modops_uiqa._recheck_verdict, frame, extra, lambda f, k=name, r=ro: ui_verdict(f, k, judge=bg_judge, profile_dir=ctx.profile_dir, report_only=r), time_left=lambda: session_deadline - time.time(), deadline_reason="JUDGE_UI_BUDGET_EXCEEDED", first_key="first_verdict", distinct_extra=True, null_model=True)) for row, frame, extra, name, ro in menu_vision_queue)
+                camera_jobs.update({lbl: vision_pool.submit(camera_group_verdict, cam_groups.get(lbl) or {}, judge=bg_judge, profile_dir=ctx.profile_dir, gating=(lbl == modops_uiqa.CAMERA_GATING_GROUP), time_left=lambda: session_deadline - time.time()) for lbl in sorted(CAMERA_JUDGED_GROUPS, key=lambda l: l == modops_uiqa.CAMERA_GATING_GROUP)})
                 combat_res = res.get("combat_qa") if isinstance(res.get("combat_qa"), dict) else {}
                 combat_jobs.update({"face-" + i["subject"]: vision_pool.submit(before_native_deadline, session_deadline, functools.partial(combat_qa.judge_face, i.get("paths") or i["path"], bg_judge, ctx.profile_dir)) for i in (combat_res.get("faces") or [])})
                 combat_jobs.update({"tpose-" + i["label"]: vision_pool.submit(before_native_deadline, session_deadline, functools.partial(combat_qa.judge_tpose, i["path"], bg_judge, ctx.profile_dir)) for i in (combat_res.get("frames") or []) if i.get("label") in ("midswing", "shout", "mounted")})
-                for row, frame, extra, name, ro in menu_vision_queue:
-                    fut = vision_pool.submit(modops_uiqa._recheck_verdict, frame, extra, lambda f, k=name, r=ro: ui_verdict(f, k, judge=bg_judge, profile_dir=ctx.profile_dir, report_only=r), time_left=lambda: session_deadline - time.time(), deadline_reason="JUDGE_UI_BUDGET_EXCEEDED", first_key="first_verdict", distinct_extra=True, null_model=True)
-                    menu_vision_jobs.append((row, fut))
-                vision_jobs["menu"] = vision_pool.submit(before_native_deadline, session_deadline, functools.partial(ui_verdict, initial_menu_frame, "main_menu", judge=bg_judge, profile_dir=ctx.profile_dir, report_only=smoke_menu_report_only))
                 evidence["vision_jobs_submitted"] = len(camera_jobs) + len(combat_jobs) + len(menu_vision_jobs) + 1
-            vision_jobs.update(pool=vision_pool, deadline=session_deadline, camera=camera_jobs, combat=combat_jobs, menu=None, menu_ui=menu_vision_jobs, mcm_gating=mcm_gating_flag, bg_release=bg_sem.release, submit=submit_pending_vision)
+            vision_jobs.update(pool=vision_pool, deadline=session_deadline, camera=camera_jobs, combat=combat_jobs, menu=None, menu_ui=menu_vision_jobs, mcm_gating=mcm_gating_flag, submit=submit_pending_vision)
             res["ui_qa"] = ({"status": "SKIPPED_DIAGNOSTIC"} if skip_ui_menus else modops_uiqa.run_ui_checks(ui_sender, native, capture=ui_cap, profile_dir=ctx.profile_dir, health_check=check, judge=judge_frame, phase="menus", deadline_s=menus_deadline - native_budget.clock(), deferred_checks=menu_vision_queue, **smoke_ui_flags))
             if "CLOSE_UNVERIFIED" in res["ui_qa"].get("reason", ""): return fail_if_live("UI_MENU_CLOSE_UNVERIFIED")
         if visual_checks or actions["status"] == "SKIPPED":

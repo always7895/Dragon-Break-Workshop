@@ -340,7 +340,7 @@ namespace
     constexpr RE::FormID kAlvorRef = 0x13482;     // AlvorREF (NPC_ 0x13475)
     constexpr RE::FormID kSigridRef = 0x13483;    // SigridREF (NPC_ 0x13476)
     constexpr float kDummyDistance = 90.0f;       // melee reach in front of the QA player
-    constexpr float kHorseDistance = 420.0f;
+    constexpr float kHorseDistance = 200.0f;
     constexpr float kFaceDistance = 90.0f;        // eye-to-face distance of the close-up
     constexpr float kTwoPi = 6.2831853f;
     constexpr RE::FormID kKillMoveRandomGlobal = 0x0005159D;   // KillMoveRandom TESGlobal (Skyrim.esm)
@@ -719,6 +719,17 @@ namespace
             faceSavedAng = RE::NiPoint3(player->GetAngleX(), player->GetAngleY(), player->GetAngleZ());
             faceSavedValid = true;
         }
+        if (which == 0) {
+            const float eastYaw = faceSavedAng.z;
+            const RE::NiPoint3 camPlace(faceSavedPos.x + std::sin(eastYaw) * kFaceDistance,
+                                        faceSavedPos.y + std::cos(eastYaw) * kFaceDistance, faceSavedPos.z);
+            player->SetPosition(camPlace, true);
+            player->SetAngle(RE::NiPoint3(0.0f, 0.0f, HeadingTo(camPlace, faceSavedPos)));
+            subject->StopCombat();
+            subject->StopMoving(1.0f);
+            subject->SetPosition(faceSavedPos, true);
+            subject->SetAngle(RE::NiPoint3(0.0f, 0.0f, eastYaw));
+        }
         if (which == 0 && !dummyFrozenForFace) {
             subject->EnableAI(false);
             dummyFrozenForFace = true;
@@ -752,10 +763,10 @@ namespace
         const auto target = subject->GetPosition();
         RE::NiPoint3 place;
         float heading = 0.0f;
-        if (which != 0 && std::isfinite(subject->GetAngleZ())) {
-            const float npcYaw = subject->GetAngleZ();
-            place = RE::NiPoint3(target.x + std::sin(npcYaw) * kFaceDistance,
-                                 target.y + std::cos(npcYaw) * kFaceDistance, target.z);
+        const float actorYaw = (which == 0) ? faceSavedAng.z : subject->GetAngleZ();
+        if (std::isfinite(actorYaw)) {
+            place = RE::NiPoint3(target.x + std::sin(actorYaw) * kFaceDistance,
+                                 target.y + std::cos(actorYaw) * kFaceDistance, target.z);
             heading = HeadingTo(place, target);
         } else {
             const auto from = player->GetPosition();
@@ -773,11 +784,12 @@ namespace
     }
     void EndFaceCamera(RE::PlayerCharacter* player) {
         ReleaseRestrainedFaceActor();
-        if (dummyFrozenForFace) {
-            if (auto* dummy = ActorFromHandle(dummyHandle); ActorUsable(dummy) && !dummy->IsDead())
-                dummy->EnableAI(true);
-            dummyFrozenForFace = false;
-            Log("QA_FACE_DUMMY_AI_RESTORED");
+        if (dummyFrozenForFace && faceSavedValid) {
+            if (auto* frozenDummy = ActorFromHandle(dummyHandle); ActorUsable(frozenDummy) && !frozenDummy->IsDead()) {
+                const RE::NiPoint3 staging(faceSavedPos.x + std::sin(faceSavedAng.z) * (kFaceDistance + 120.0f),
+                                           faceSavedPos.y + std::cos(faceSavedAng.z) * (kFaceDistance + 120.0f), faceSavedPos.z);
+                frozenDummy->SetPosition(staging, true);
+            }
         }
         if (faceCameraActive) {
             if (auto* cam = RE::PlayerCamera::GetSingleton()) cam->ForceThirdPerson();
@@ -786,8 +798,21 @@ namespace
         if (faceSavedValid && player) {
             player->SetPosition(faceSavedPos, true);
             player->SetAngle(faceSavedAng);
-            faceSavedValid = false;
         }
+        if (dummyFrozenForFace) {
+            if (auto* dummy = ActorFromHandle(dummyHandle); ActorUsable(dummy) && !dummy->IsDead()) {
+                if (faceSavedValid) {
+                    const RE::NiPoint3 ahead(faceSavedPos.x + std::sin(faceSavedAng.z) * kDummyDistance,
+                                             faceSavedPos.y + std::cos(faceSavedAng.z) * kDummyDistance, faceSavedPos.z);
+                    dummy->SetPosition(ahead, true);
+                    dummy->SetAngle(RE::NiPoint3(0.0f, 0.0f, HeadingTo(ahead, faceSavedPos)));
+                }
+                dummy->EnableAI(true);
+            }
+            dummyFrozenForFace = false;
+            Log("QA_FACE_DUMMY_AI_RESTORED");
+        }
+        faceSavedValid = false;
     }
 
     // Frame-time sampler. BSTimer is the game's main-loop timer: its fields change once per rendered

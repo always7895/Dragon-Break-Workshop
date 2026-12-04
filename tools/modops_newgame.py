@@ -6,12 +6,12 @@ from modops_shared import read_json_or, sha256_bytes
 DEFAULTS_MOD, RECEIPT, SCHEMA = "ModOps - New Game Defaults", ".modops-newgame-defaults.json", "modops.newgame-defaults.v1"
 SAVE_SLOT, AP_PLUGIN, AP_MENU_SCRIPT, AP_TRIGGER_SCRIPT = "modopsng", "AlternatePerspective.esp", "APOpenStartMenu", "APEnterGameTrigger"
 START_MARKERS = ("alternate perspective", "ap start", "apstart", "start cell")
-SCANCODES = {"enter": (0x1C, False), "escape": (0x01, False), "space": (0x39, False), "up": (0xC8, True), "down": (0xD0, True), "left": (0xCB, True), "right": (0xCD, True), "y": (0x15, False),
+SCANCODES = {"enter": (0x1C, False), "escape": (0x01, False), "space": (0x39, False), "up": (0x48, True), "down": (0x50, True), "left": (0x4B, True), "right": (0x4D, True), "y": (0x15, False),
              "n": (0x31, False), "e": (0x12, False), "tab": (0x0F, False), "grave": (0x29, False), "period": (0x34, False)}
 for _row, _start in (("qwertyuiop", 0x10), ("asdfghjkl", 0x1E), ("zxcvbnm", 0x2C), ("1234567890", 0x02)):
     for _i, _c in enumerate(_row): SCANCODES.setdefault(_c, (_start + _i, False))
 AP_AUTOSAVE_OFF = {("MAIN", "bSaveOnPause"): "0", ("MAIN", "bSaveOnTravel"): "0", ("MAIN", "bSaveOnWait"): "0", ("MAIN", "bSaveOnRest"): "0", ("SaveGame", "fAutosaveEveryXMins"): "9999"}
-MENU_STEPS = [{"wait": 3}, {"key": "up", "repeat": 10}, {"key": "down", "repeat": "saves_exist"}, {"key": "enter"}, {"wait": 2}, {"key": "enter"}, {"wait": 38}, {"key": "r"}, {"wait": 2}, {"key": "a"}, {"wait": 1}, {"key": "enter"}, {"wait": 2}, {"key": "enter", "repeat": 3, "wait_between": 3}]
+MENU_STEPS = [{"wait": 3}, {"key": "up", "repeat": 10}, {"key": "down", "repeat": "saves_exist"}, {"key": "enter"}, {"wait": 2}, {"key": "enter"}, {"wait": 65}, {"key": "r"}, {"wait": 2}, {"key": "a"}, {"wait": 1}, {"key": "enter"}, {"wait": 2}, {"key": "enter", "repeat": 3, "wait_between": 3}]
 DEFAULT_STEPS = [dict(s) for s in MENU_STEPS]
 _sha = sha256_bytes
 class NewGameError(RuntimeError):
@@ -77,12 +77,13 @@ class KeySender:
         from modops_worldqa import _input_types
         code, extended = SCANCODES[key]
         hwnd, user32 = self.hwnd_for_pid(pid), ctypes.WinDLL("user32", use_last_error=True)
+        if hwnd and user32.IsIconic(hwnd): (user32.ShowWindow(hwnd, 9), time.sleep(0.2))
         if hwnd: user32.SetForegroundWindow(hwnd)
         INPUT, KEYBDINPUT, _ = _input_types()
         for up in (False, True):
-            event = INPUT(type=1, ki=KEYBDINPUT(0, code, 0x0008 | (0x0001 if extended else 0) | (0x0002 if up else 0), 0, 0))
+            event = INPUT(type=1, ki=KEYBDINPUT(0, code & 0x7F, 0x0008 | (0x0001 if extended else 0) | (0x0002 if up else 0), 0, 0))
             _must_ng(user32.SendInput(1, ctypes.byref(event), ctypes.sizeof(event)) == 1, "SendInput failed for " + key)
-            time.sleep(0.06)
+            time.sleep(0.06 if up else 0.08)
 def _exec_steps(steps, sender, pid, sleep, *, check_key=False, before_key=None, sent=None):
     for step in steps:
         if "wait" in step: sleep(float(step["wait"]))

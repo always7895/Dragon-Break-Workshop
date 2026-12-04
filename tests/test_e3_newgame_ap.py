@@ -111,8 +111,20 @@ class E3(unittest.TestCase):
         self.assertEqual(("PASS", 3), (res["status"], seen[0]))
         for p in self.saves.glob("modopsng.*"): p.unlink()
         c2 = [0]
-        self.assertEqual("UNVERIFIED", ng.prove_landing(Sender(), 1, saves_dir=self.saves, active=ACTIVE, deadline=30,
-                         sleep=lambda s: c2.__setitem__(0, c2[0] + s), now=lambda: c2[0])["status"])
+        self.assertEqual(("UNVERIFIED", True, 30), (ng.prove_landing(Sender(), 1, saves_dir=self.saves, active=ACTIVE, deadline=30,
+                         sleep=lambda s: c2.__setitem__(0, c2[0] + s), now=lambda: c2[0])["status"],
+                         all(0 <= code <= 0x7F for code, _ in ng.SCANCODES.values()),
+                         (ng.SCANCODES["up"], ng.SCANCODES["down"], ng.SCANCODES["left"], ng.SCANCODES["right"]) == ((0x48, True), (0x50, True), (0x4B, True), (0x4D, True)) and 30))
+        import ctypes
+        calls, sent = [], []
+        class U32:
+            IsIconic = staticmethod(lambda h: calls.append(("iconic", h)) or True)
+            ShowWindow = staticmethod(lambda h, n: calls.append(("show", h, n)) or True)
+            SetForegroundWindow = staticmethod(lambda h: calls.append(("fg", h)) or True)
+            SendInput = staticmethod(lambda n, p, sz: sent.append((p._obj.ki.wVk, p._obj.ki.wScan, p._obj.ki.dwFlags)) or 1)
+        with mock.patch.object(ctypes, "WinDLL", return_value=U32), mock.patch.object(ng.time, "sleep"):
+            ng.KeySender(lambda _pid: 777).send(1, "up")
+        self.assertEqual(([("iconic", 777), ("show", 777, 9), ("fg", 777)], [(0, 0x48, 0x0009), (0, 0x48, 0x000B)]), (calls, sent))
 
     def test_saves_cosave_ini_and_close_on_error(self):
         self.owner("owner1.ess")
