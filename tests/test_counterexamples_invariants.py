@@ -228,21 +228,21 @@ class CombatAndSettingsCounterexamples(FakeMO2, unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             st.tune(self.ctx, hardware=hw)
             rep = mcm.apply_runtime_settings(self.ctx, cpu_cores=20, ram_gb=64)
-        self.assertEqual(("APPLIED", "APPLIED", 65536, 12, True, False), (
-            rep["status"], rep["oar"]["status"], rep["oar"]["animation_limit"],
+        self.assertEqual(("APPLIED", "APPLIED", 65534, True, 12, True, False), (
+            rep["status"], rep["oar"]["status"], rep["oar"]["animation_limit"], rep["oar"]["increase_animation_limit"],
             rep["hardware"]["compiler_threads"], rep["ini"]["havok_dynamic_scaling"], rep["ini"]["static_fmaxtime_written"],
         ))
         self.assertTrue(any("duplicate OpenAnimationReplacer.ini" in w for w in rep["warnings"]))
-        cs_raw = cs_file.read_bytes()
-        self.assertTrue(cs_raw.startswith(b"\xef\xbb\xbf") and json.loads(cs_raw.decode("utf-8-sig"))["Advanced"]["Compiler Threads"] == 12)
-        self.assertIn("uAnimationLimit = 65536", (self.mo2 / "mods" / "OAR_A" / "SKSE" / "Plugins" / "OpenAnimationReplacer.ini").read_text(encoding="utf-8"))
+        oar_ini = (self.mo2 / "mods" / "OAR_A" / "SKSE" / "Plugins" / "OpenAnimationReplacer.ini").read_text(encoding="utf-8")
+        self.assertTrue((cs_raw := cs_file.read_bytes()).startswith(b"\xef\xbb\xbf") and json.loads(cs_raw.decode("utf-8-sig"))["Advanced"]["Compiler Threads"] == 12 and "uAnimationLimit = 65534" in oar_ini and "bIncreaseAnimationLimit = true" in oar_ini)
+        (bad_rt := self.base / "bad-rt.json").write_text(mcm.RUNTIME_PRESETS_FILE.read_text(encoding="utf-8").replace("65534", "65536"), encoding="utf-8")
+        with mock.patch.object(mcm, "RUNTIME_PRESETS_FILE", bad_rt), self.assertRaises(mcm.MCMPresetError): mcm.verify_runtime_settings(self.ctx, cpu_cores=20, ram_gb=64)
 
         sky_ini = (self.ctx.profile_dir / "Skyrim.ini").read_text(encoding="utf-8")
         prefs_ini = (self.ctx.profile_dir / "SkyrimPrefs.ini").read_text(encoding="utf-8")
         self.assertNotIn("fmaxtime", sky_ini.lower())
         cp, cp_p = configparser.ConfigParser(interpolation=None, strict=False), configparser.ConfigParser(interpolation=None, strict=False)
-        cp.read_string(sky_ini)
-        cp_p.read_string(prefs_ini)
+        for parser_obj, ini_txt in ((cp, sky_ini), (cp_p, prefs_ini)): parser_obj.read_string(ini_txt)
         self.assertEqual(("0", "1", "1"), (cp.get("VATS", "bVATSDisable"), cp_p.get("Interface", "bGeneralSubtitles"), cp_p.get("Interface", "bDialogueSubtitles")))
         self.assertEqual((25, {"GLOB", "JSON", "MCM Recorder"}, 19), (rep["classic_papyrus_mcms"]["total"], set(rep["classic_papyrus_mcms"]["buckets"]), len(rep["tier_a_skse_configs"])))
         self.assertEqual(("PASS", "PASS"), (mcm.verify_runtime_settings(self.ctx, cpu_cores=20, ram_gb=64)["status"], st.readback(self.ctx, hardware=hw)["status"]))

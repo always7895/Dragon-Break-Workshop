@@ -433,12 +433,15 @@ def _plan_runtime_settings(ctx, *, cpu_cores=None, ram_gb=None):
         oar_owner, oar_path = oar_hits[0]
         oar_text, oar_enc, oar_bom = _stab._tune_text(oar_path)
         sec, key, want = oar_cfg["section"], oar_cfg["key"], str(oar_cfg["value"])
-        cur_lim = _stab._tune_values(oar_text).get((sec.casefold(), key.casefold()), [])
+        _need(int(want) <= 65534, "OAR uAnimationLimit must be <= 65534")
+        oar_vals = _stab._tune_values(oar_text)
+        cur_lim = oar_vals.get((sec.casefold(), key.casefold()), [])
+        oar_pairs = {(sec, key): want, **{(es, ek): str(ev) for es, kvs in oar_cfg.get("extra", {}).items() for ek, ev in kvs.items()}}
         if signed_ok:
-            if (dirty := cur_lim != [want]):
-                diffs.append(f"{oar_path} [{sec}] {key}: expected {want!r}, got {cur_lim!r}")
-                writes[oar_path] = oar_bom + _stab._section_values(oar_text, {(sec, key): want}).encode(oar_enc)
-            oar_audit = {"status": "DRIFT" if dirty else "OK", "path": str(oar_path), "owner": oar_owner, "duplicates": [o for o, _ in oar_hits], "animation_limit": int(want), "signed_crash_fix": True}
+            if (oar_diffs := [f"{oar_path} [{s}] {k}: expected {v!r}, got {oar_vals.get((s.casefold(), k.casefold()), [])!r}" for (s, k), v in oar_pairs.items() if oar_vals.get((s.casefold(), k.casefold())) != [v]]):
+                diffs.extend(oar_diffs)
+                writes[oar_path] = oar_bom + _stab._section_values(oar_text, oar_pairs).encode(oar_enc)
+            oar_audit = {"status": "DRIFT" if oar_diffs else "OK", "path": str(oar_path), "owner": oar_owner, "duplicates": [o for o, _ in oar_hits], "animation_limit": int(want), "increase_animation_limit": True, "signed_crash_fix": True}
         else:
             reason = f"{oar_cfg['engine_fixes_path']} [{gate['section']}] {gate['key']} is not {gate['value']}"
             blocked.append({"component": "oar", "reason": reason})

@@ -31,7 +31,12 @@
     },
     "section": "General",
     "key": "uAnimationLimit",
-    "value": "65536",
+    "value": "65534",
+    "extra": {
+      "Experimental": {
+        "bIncreaseAnimationLimit": "true"
+      }
+    },
     "tune_owned": [
       ["UI", "bShowWelcomeBanner"]
     ]
