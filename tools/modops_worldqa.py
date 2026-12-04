@@ -669,7 +669,7 @@ class NativeQAControl:
                 except OSError as exc:
                     if getattr(exc, "winerror", None) not in (5, 32, 33): raise
                     if self.clock() >= deadline: raise NativeQAError("NATIVE_REQUEST_PUBLISH_TIMEOUT") from exc
-                    self.sleep(min(0.05, max(0, deadline - self.clock())))
+                    self.sleep(min(0.015, max(0, deadline - self.clock())))
             poll_guard, final_read = getattr(guard, "native_poll_guard", None), False
             while True:
                 rs = self.clock()
@@ -696,7 +696,7 @@ class NativeQAControl:
                 if poll_guard and self.clock() >= next_guard:
                     check_guard(poll_guard)
                     continue
-                self.sleep(min(0.05, max(0, deadline - self.clock())))
+                self.sleep(min(0.015, max(0, deadline - self.clock())))
         except (NativeQAError, OSError, ValueError) as exc:
             timings["error"] = str(exc)
             raise
@@ -3323,7 +3323,7 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
             return ok
         state["phase"] = "action_startup_quiet"
         res["action_startup_quiet"] = await_action_startup_quiet(read_log_stamp=papyrus_startup_stamp, probe_state=lambda: native.request("state", guard=_native_poll_guard(ui_sender.guard)),
-            valid_state=ready_for_action_qa, guard=ui_sender.guard, health_check=check, passive_focus_return_s=6.0,
+            valid_state=ready_for_action_qa, guard=ui_sender.guard, health_check=check, passive_focus_return_s=6.0, min_settle_s=12.0, quiet_s=5.0,
             recover_combat=lambda: native.request("combat_quiet", guard=_native_poll_guard(ui_sender.guard)))
         if startup_last_invalid: res["action_startup_quiet"]["last_invalid_state"] = dict(startup_last_invalid)
         if res["action_startup_quiet"]["status"] != "PASS": return fail_if_live("ACTION_STARTUP_NOT_QUIET", status="UNVERIFIED")

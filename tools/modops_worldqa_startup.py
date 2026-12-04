@@ -101,7 +101,9 @@ def await_action_startup_quiet(*, read_log_stamp, probe_state, valid_state, guar
             status, reason = "PASS", "STARTUP_BURST_QUIET_AND_NATIVE_FAST_READY"
             break
         remaining = max_wait_s - (clock() - started)
-        if remaining > 0: sleep(min(sample_interval_s, remaining))
+        if remaining > 0:
+            need = max(min_settle_s - elapsed, quiet_s - quiet_elapsed) if quiet_since is not None and consecutive >= fast_samples else sample_interval_s
+            sleep(min(sample_interval_s, remaining, need) if need > 0 else min(sample_interval_s, remaining))
     if status != "PASS" and reason == "STARTUP_QUIET_DEADLINE" and combat_recoveries:
         reason = "COMBAT_QUIET_NOT_VERIFIED" if isinstance(last_reply, dict) and last_reply.get("in_combat") is True else "POST_COMBAT_NATIVE_STATE_UNVERIFIED"
     return {"status": status, "reason": reason, "elapsed_s": round(clock() - started, 3), "requirements": {"min_settle_s": min_settle_s, "quiet_s": quiet_s, "max_wait_s": max_wait_s, "max_reply_s": max_reply_s,

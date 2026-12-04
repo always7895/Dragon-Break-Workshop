@@ -343,6 +343,8 @@ namespace
     constexpr float kHorseDistance = 420.0f;
     constexpr float kFaceDistance = 90.0f;        // eye-to-face distance of the close-up
     constexpr float kTwoPi = 6.2831853f;
+    constexpr RE::FormID kKillMoveRandomGlobal = 0x0005159D;   // KillMoveRandom TESGlobal (Skyrim.esm)
+    constexpr RE::FormID kKillMoveGlobal = 0x00100F19;         // KillMove TESGlobal (Skyrim.esm)
     constexpr const char* kTdmLockVariable = "TDM_TargetLock";   // graph variable written by TrueDirectionalMovement
     constexpr const char* kTkDodgingVariable = "bIsDodging";     // graph variable of TK Dodge RE Addon
     RE::ActorHandle dummyHandle, horseHandle;
@@ -354,8 +356,8 @@ namespace
     RE::NiPoint3 faceSavedPos{}, faceSavedAng{};
     bool faceSavedValid = false;
     struct KillMoveState {
-        bool active = false, hasRandom = false, hasVats = false, vats = false;
-        float random = 50.0f;
+        bool active = false, hasRandom = false, hasEnable = false, hasVats = false, vats = false;
+        float random = 50.0f, enableVal = 1.0f;
     } killMoveState;
     RE::FormID dummySinkFor = 0;
     std::atomic<std::uint32_t> tkDodgeEvents{ 0 }, dummyStaggerEvents{ 0 }, attackEvents{ 0 }, powerAttackEvents{ 0 }, killMoveEvents{ 0 };
@@ -455,9 +457,11 @@ namespace
             owner->SetActorValue(RE::ActorValue::kCombatHealthRegenMultiply, 0.0f);
         }
     }
-    RE::Setting* KillMoveRandomSetting() {
-        auto* gs = RE::GameSettingCollection::GetSingleton();
-        return gs ? gs->GetSetting("fKillMoveRandom") : nullptr;
+    RE::TESGlobal* KillMoveRandomGlobal() {
+        return RE::TESForm::LookupByID<RE::TESGlobal>(kKillMoveRandomGlobal);
+    }
+    RE::TESGlobal* KillMoveGlobal() {
+        return RE::TESForm::LookupByID<RE::TESGlobal>(kKillMoveGlobal);
     }
     RE::Setting* VatsDisableSetting() {
         if (auto* ini = RE::INISettingCollection::GetSingleton())
@@ -466,18 +470,24 @@ namespace
         return pref ? pref->GetSetting("bVATSDisable:VATS") : nullptr;
     }
     bool PrepKillMove(RE::PlayerCharacter* player) {
-        auto* km = KillMoveRandomSetting();
+        auto* km = KillMoveRandomGlobal();
         if (!km || !player) return false;
+        auto* ke = KillMoveGlobal();
         if (!killMoveState.active) {
-            killMoveState.random = km->GetFloat();
+            killMoveState.random = km->value;
             killMoveState.hasRandom = true;
+            if (ke) {
+                killMoveState.enableVal = ke->value;
+                killMoveState.hasEnable = true;
+            }
             if (auto* vd = VatsDisableSetting()) {
                 killMoveState.vats = vd->GetBool();
                 killMoveState.hasVats = true;
             }
             killMoveState.active = true;
         }
-        km->SetFloat(100.0f);
+        km->value = 100.0f;
+        if (ke) ke->value = 1.0f;
         if (killMoveState.hasVats)
             if (auto* vd = VatsDisableSetting()) vd->SetBool(false);
         combatNoTgm = true;
@@ -490,15 +500,21 @@ namespace
             if (!dummy->IsInCombat()) dummy->StartCombat(player);
         }
         Log("QA_COMBAT_KILLMOVE_PREPPED");
-        return std::fabs(km->GetFloat() - 100.0f) < 0.01f;
+        return std::fabs(km->value - 100.0f) < 0.01f;
     }
     bool RestoreKillMove(RE::PlayerCharacter* player) {
         bool ok = true;
         if (killMoveState.active) {
             if (killMoveState.hasRandom) {
-                if (auto* km = KillMoveRandomSetting()) {
-                    km->SetFloat(killMoveState.random);
-                    ok = std::fabs(km->GetFloat() - killMoveState.random) < 0.01f;
+                if (auto* km = KillMoveRandomGlobal()) {
+                    km->value = killMoveState.random;
+                    ok = std::fabs(km->value - killMoveState.random) < 0.01f;
+                } else ok = false;
+            }
+            if (killMoveState.hasEnable) {
+                if (auto* ke = KillMoveGlobal()) {
+                    ke->value = killMoveState.enableVal;
+                    ok = std::fabs(ke->value - killMoveState.enableVal) < 0.01f && ok;
                 } else ok = false;
             }
             if (killMoveState.hasVats)
@@ -517,6 +533,10 @@ namespace
     }
     void RemoveActor(RE::ActorHandle& handle) {
         if (auto* actor = ActorFromHandle(handle)) {
+            if (dummySinkFor != 0 && dummySinkFor == actor->GetFormID()) {
+                if (!actor->IsDeleted()) actor->RemoveAnimationGraphEventSink(&dummyGraphSink);
+                dummySinkFor = 0;
+            }
             actor->Disable();
             actor->SetDelete(true);
         }
@@ -556,7 +576,7 @@ namespace
             Log("QA_COMBAT_DUMMY_GRAPH_SINK");
         }
         ConfigureActiveDummy(dummy, dummyEngaged);
-        if (!dummyAiHeld) {
+        if (!dummyAiHeld && !dummy->IsDead()) {
             const auto ahead = AheadOf(player, kDummyDistance);
             dummy->SetPosition(RE::NiPoint3(ahead.x, ahead.y, player->GetPositionZ()), true);
             dummy->SetAngle(RE::NiPoint3(0.0f, 0.0f, HeadingTo(dummy->GetPosition(), player->GetPosition())));
@@ -571,10 +591,21 @@ namespace
     }
     bool EngageDummy(RE::PlayerCharacter* player) {
         auto* dummy = ActorFromHandle(dummyHandle);
-        if (!ActorUsable(dummy) || !dummy->Is3DLoaded()) return false;
+        if (!player || !ActorUsable(dummy) || !dummy->Is3DLoaded() || dummy->IsDead()) return false;
         combatNoTgm = true;
         SetVerifiedGodMode(player, false);
         TopUpPlayerVitals(player);
+        const float dx = dummy->GetPositionX() - player->GetPositionX();
+        const float dy = dummy->GetPositionY() - player->GetPositionY();
+        const float distSq = dx * dx + dy * dy;
+        constexpr float kMaxDist = kDummyDistance * 1.4f;
+        constexpr float kMinDist = 45.0f;
+        if (distSq > kMaxDist * kMaxDist || distSq < kMinDist * kMinDist) {
+            const auto ahead = AheadOf(player, kDummyDistance);
+            dummy->SetPosition(RE::NiPoint3(ahead.x, ahead.y, player->GetPositionZ()), true);
+            dummy->SetAngle(RE::NiPoint3(0.0f, 0.0f, HeadingTo(dummy->GetPosition(), player->GetPosition())));
+            Log("QA_COMBAT_DUMMY_REPOSITIONED");
+        }
         dummyEngaged = true;
         dummyFrozenForFace = false;
         ConfigureActiveDummy(dummy, true);
@@ -960,6 +991,10 @@ namespace
         combatNoTgm = false;
         const bool flyRestored = L3Fly(player, false);
         const bool equipment = RestoreEquipment(player) && flyRestored;
+        if (playerGraphSinkInstalled) {
+            if (ActorUsable(player)) player->RemoveAnimationGraphEventSink(&playerGraphSink);
+            playerGraphSinkInstalled = false;
+        }
         if (!original.restoreRequested) {
             SetVerifiedGodMode(player, original.god);
             tutorials->SetBool(original.tutorials);
@@ -1142,7 +1177,7 @@ namespace
         const auto nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
         const std::int64_t attackEventAgeMs = lastAttackMs < 0 ? -1 : (std::min)(nowMs - lastAttackMs, std::int64_t{ 600000 });
         const std::int64_t killMoveAgeMs = lastKillMoveMs < 0 ? -1 : (std::min)(nowMs - lastKillMoveMs, std::int64_t{ 600000 });
-        auto* kmSetting = KillMoveRandomSetting();
+        auto* kmGlobal = ready ? KillMoveRandomGlobal() : nullptr;
         std::string lastEvent;
         { std::lock_guard<std::mutex> lock(lastEventMutex); lastEvent = lastGraphEvent; }
         return fmt::format(
@@ -1153,7 +1188,7 @@ namespace
             lockKnown, lockKnown && lockValue, dodgingKnown, dodgingKnown && dodgingValue,
             tkDodgeEvents.load(), dodgeNotifyResult, lastEvent, attackEvents.load(), powerAttackEvents.load(), attackEventAgeMs,
             ready && player->IsInKillMove(), killMoveEvents.load(), killMoveAgeMs, killMoveState.active,
-            kmSetting ? Finite(kmSetting->GetFloat()) : -1.0f,
+            kmGlobal ? Finite(kmGlobal->value) : -1.0f,
             ready ? Finite(player->GetVoiceRecoveryTime()) : 0.0f,
             weaponType, ready && Sword() && player->GetEquippedObject(false) == Sword(),
             ready && !player->GetEquippedObject(false), faceSubjectLoaded, faceDistanceNow, faceCameraActive,
@@ -1776,10 +1811,11 @@ namespace
         StartInputTraceWriter();
         const auto stopAt = Clock::now() + std::chrono::seconds(900);
         std::thread poster([stopAt] {
+            std::uint32_t pollTick = 0;
             while (Clock::now() < stopAt) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                std::this_thread::sleep_for(std::chrono::milliseconds(15));
                 const auto current = phase.load();
-                if (current != Phase::Done && current != Phase::Failed) PostPoll();
+                if (current != Phase::Done && current != Phase::Failed && (pollTick++ % 7) == 0) PostPoll();
                 PostControl();
             }
             controlExpired.store(true);
@@ -1941,7 +1977,35 @@ namespace
 
     void OnMessage(SKSE::MessagingInterface::Message* message)
     {
-        if (!message || message->type != SKSE::MessagingInterface::kDataLoaded) {
+        if (!message) return;
+        if (message->type == SKSE::MessagingInterface::kPreLoadGame) {
+            if (playerGraphSinkInstalled) {
+                if (auto* player = RE::PlayerCharacter::GetSingleton(); ActorUsable(player)) {
+                    player->RemoveAnimationGraphEventSink(&playerGraphSink);
+                }
+                playerGraphSinkInstalled = false;
+            }
+            if (dummySinkFor != 0) {
+                if (auto* dummy = ActorFromHandle(dummyHandle); ActorUsable(dummy) && dummySinkFor == dummy->GetFormID()) {
+                    dummy->RemoveAnimationGraphEventSink(&dummyGraphSink);
+                }
+                dummySinkFor = 0;
+            }
+            dummyHandle = RE::ActorHandle();
+            horseHandle = RE::ActorHandle();
+            dummyAiHeld = dummyEngaged = dummyFrozenForFace = combatNoTgm = false;
+            killMoveState = KillMoveState{};
+            Log("QA_PRELOAD_SINKS_DETACHED");
+            return;
+        }
+        if (message->type == SKSE::MessagingInterface::kPostLoadGame) {
+            playerGraphSinkInstalled = false;
+            dummySinkFor = 0;
+            killMoveState = KillMoveState{};
+            Log("QA_POSTLOAD_STATE_RESET");
+            return;
+        }
+        if (message->type != SKSE::MessagingInterface::kDataLoaded) {
             return;
         }
         bool expected = false;

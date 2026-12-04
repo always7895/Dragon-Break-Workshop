@@ -74,10 +74,14 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
         return samples
     spawn_ready = lambda s, far=DUMMY_REACH[1]: (s.get("dummy_present") is True and s.get("dummy_loaded") is True and s.get("dummy_ai_held") is True and _num(s.get("dummy_distance")) and DUMMY_REACH[0] <= s["dummy_distance"] <= far and s.get("dummy_dead") is False)
     def hold_dummy(far=DUMMY_REACH[1], allow_dead=False):
+        if not allow_dead and state().get("dummy_dead") is True: heal(fresh=True)
         for _ in range(3):
             ask("combat_engage")
             reply, _ = until(lambda s: spawn_ready(s, far) or (s.get("dummy_loaded") is True and s.get("dummy_ai_held") is True), FACE_LOADED_WAIT_S, command="combat_spawn", interval=0.3, must_ok=False)
             if spawn_ready(reply, far) or (allow_dead and reply.get("dummy_dead") is True): return reply
+            if reply.get("dummy_dead") is True and not allow_dead:
+                heal(fresh=True)
+                continue
             if reply.get("dummy_ai_held") is not True: break
         raise RuntimeError("DUMMY_HOLD_UNVERIFIED")
     def heal(fresh=False):
@@ -258,7 +262,8 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
                     if reply.get("dummy_dead") is True and reply.get("player_in_killmove") is not True: break
                 held = hold_dummy(DUMMY_MELEE_REACH, allow_dead=bool(swings))
                 if held.get("dummy_dead") is True:
-                    reply = held
+                    check_km(held)
+                    reply = engage_dead()[0] if held.get("player_in_killmove") is True else held
                     break
                 settle_for_input()
                 for _ in range(3):

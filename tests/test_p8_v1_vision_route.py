@@ -106,7 +106,7 @@ class VisionRouteTests(unittest.TestCase):
                    listing={"jobs": {"vision": [{"backend": "agy"}]}, "backends": [{"name": "agy", "status": "AVAILABLE"}]})
         self.assertEqual(["gemini-4-hydrogen-medium"], seen_m)
 
-        held = [vision._AGY_SEMAPHORE.acquire() for _ in range(4)]
+        held = [vision._AGY_SEMAPHORE.acquire() for _ in range(6)]
         self.addCleanup(lambda: [vision._AGY_SEMAPHORE.release() for _ in held])
         with mock.patch.object(vision, "_stable_native_executable", return_value="agy.exe"), \
              mock.patch.object(models, "_process") as proc:

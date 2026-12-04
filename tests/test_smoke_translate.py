@@ -1031,5 +1031,106 @@ class GapSmoke(_ProfileBase, unittest.TestCase):
                           (summ["coverage"]["before"]["percent_cht"], summ["coverage"]["after"]["percent_cht"]),
                           summ["todo"]["strings"], len(summ["fill"]["files"]), json.loads((out_p / "cht-fill-summary.json").read_text(encoding="utf-8"))["coverage"]))
 
+    def test_corrupted_strings_repair_and_vanilla_preservation(self):
+        raw_table = lambda rows, kind="strings": tr._build_strings_table([(sid, tr._encode_strings_entry(kind, b)) for sid, b in rows])
+        for bad in (b"??????????!", b"???", "??\ufffd?".encode("utf-8"), b"???\x85\x85??????"):
+            self.assertTrue(tr._is_corrupted_string(bad), bad)
+        for ok in (b"What?? Really?", "真正的諾德人永不退縮！".encode("utf-8"), b"?", b""):
+            self.assertFalse(tr._is_corrupted_string(ok), ok)
+        il_corrupt = raw_table([
+            (0x00021E, b"??????????!"),
+            (0x0001B9, b"???\x85\x85??????"),
+            (0x01050C, "??\ufffd?".encode("utf-8")),
+            (0x000300, b"????????"),
+            (0x000301, b"???"),
+            (0x000999, b"???"),
+            (0x000998, b"???"),
+            (0x000997, b"What?? Really?"),
+        ], "ilstrings")
+        en_map = {
+            0x00021E: b"True Nords never back down!",
+            0x0001B9: b"Is there... something I can do for you?",
+            0x01050C: b"\xc3\xa1 \xc3\xa9",
+            0x000300: b"Iron Sword",
+            0x000301: b"Worship the Daedra",
+            0x000999: b"???",
+        }
+        cn_map = {
+            0x00021E: "真正的诺德人永不退缩！".encode("utf-8"),
+            0x0001B9: "有什么……可以效劳的？".encode("utf-8"),
+            0x01050C: "．．．".encode("utf-8"),
+            0x000300: "铁剑".encode("utf-8"),
+            0x000301: "崇拜魔族".encode("utf-8"),
+            0x000999: "？？？".encode("utf-8"),
+            0x000998: "不該蓋過".encode("utf-8"),
+        }
+        repaired_raw, repaired = tr.repair_corrupted_strings(il_corrupt, "ilstrings", {"Iron Sword": "鐵製長劍"}, cn_map, en_map)
+        parsed = tr.parse_strings(repaired_raw, "ilstrings")
+        self.assertEqual({
+            0x00021E: "真正的諾德人永不退縮！",
+            0x0001B9: "有什麼……可以效勞的？",
+            0x01050C: "．．．",
+            0x000300: "鐵製長劍",
+            0x000301: "崇拜魔神",
+        }, repaired)
+        self.assertEqual((b"???", b"???", b"What?? Really?"), (parsed[0x000999], parsed[0x000998], parsed[0x000997]))
+        for v in parsed.values():
+            self.assertNotIn("\ufffd", v.decode("utf-8"))
+
+        sky_il_cn = raw_table([(0x00021E, cn_map[0x00021E]), (0x0001B9, cn_map[0x0001B9]), (0x000999, cn_map[0x000999])], "ilstrings")
+        sky_il_en = raw_table([(0x00021E, en_map[0x00021E]), (0x0001B9, en_map[0x0001B9]), (0x000999, en_map[0x000999])], "ilstrings")
+        sky_st_cn = raw_table([(0x01050C, cn_map[0x01050C])], "strings")
+        sky_st_en = raw_table([(0x01050C, en_map[0x01050C])], "strings")
+        dg_st_cn = raw_table([(0x000401, "黎明守卫".encode("utf-8"))], "strings")
+        dg_st_en = raw_table([(0x000401, b"Dawnguard")], "strings")
+        (self.game / "Data" / "Skyrim - Interface.bsa").write_bytes(bsa_file({
+            "strings/skyrim_chinese.ilstrings": sky_il_cn,
+            "strings/skyrim_english.ilstrings": sky_il_en,
+            "strings/skyrim_chinese.strings": sky_st_cn,
+            "strings/skyrim_english.strings": sky_st_en,
+            "strings/dawnguard_chinese.strings": dg_st_cn,
+            "strings/dawnguard_english.strings": dg_st_en,
+        }, version=105, compressed=True))
+
+        sky_esp = plugin_bytes([group("DIAL", group(U32(0x800), record("INFO", 0x801, [sub("NAM1", U32(0x00021E))]), 7)),
+                                group("WEAP", record("WEAP", 0x802, [sub("FULL", U32(0x01050C))]))], localized=True)
+        dg_esp = plugin_bytes([group("WEAP", record("WEAP", 0x810, [sub("FULL", U32(0x000401))]))], localized=True)
+        ap_esp = plugin_bytes([group("CELL", record("CELL", 0x820, [sub("FULL", U32(0x000501))]))], localized=True)
+        self.mod("Base Game", {"Skyrim.esm": sky_esp, "Dawnguard.esm": dg_esp})
+        self.mod("CHT - Base", {
+            "Strings/skyrim_english.ilstrings": raw_table([(0x00021E, b"??????????!"), (0x0001B9, b"???\x85\x85??????"), (0x000999, b"???")], "ilstrings"),
+            "Strings/skyrim_english.strings": raw_table([(0x01050C, "??\ufffd?".encode("utf-8"))], "strings"),
+            "Strings/dawnguard_english.strings": raw_table([(0x000401, b"?????")], "strings"),
+        })
+        self.mod("Alternate Perspective", {
+            "AlternatePerspective.esp": ap_esp,
+            "Strings/AlternatePerspective_english.STRINGS": raw_table([(0x000501, b"???")], "strings"),
+        })
+        self.profile(["Base Game", "CHT - Base", "Alternate Perspective"], ["Skyrim.esm", "Dawnguard.esm", "AlternatePerspective.esp"])
+        sc = tr.scan_profile(self.ctx)
+        self.assertEqual(self.ctx.game, sc.game)
+        cache = {}
+        with mock.patch.object(tr._archives, "bsa_inventory", wraps=tr._archives.bsa_inventory) as inv_spy:
+            c1, e1 = tr._official_bsa_strings(self.game, "skyrim", "ilstrings", cache)
+            c2, e2 = tr._official_bsa_strings(self.game, "skyrim", "ilstrings", cache)
+            tr._official_bsa_strings(self.game, "skyrim", "strings", cache)
+            self.assertEqual((({}, {}), 1, (c1, e1)), (tr._official_bsa_strings(self.game, "alternateperspective", "strings", cache), inv_spy.call_count, (c2, e2)))
+        empty_hand = self.base / "empty-hand.json"
+        empty_hand.write_text('{"entries": {}}', encoding="utf-8")
+        p1 = tr.cht_pipeline(self.ctx, self.base / "repair-pipe", empty_hand)
+        emitted = {r["relative"]: Path(r["path"]).read_bytes() for r in p1["fill"]["resource_files"]}
+        self.assertEqual({"Strings/skyrim_english.ilstrings", "Strings/skyrim_english.strings", "Strings/dawnguard_english.strings"}, set(emitted))
+        il_out = tr.parse_strings(emitted["Strings/skyrim_english.ilstrings"], "ilstrings")
+        st_out = tr.parse_strings(emitted["Strings/skyrim_english.strings"], "strings")
+        dg_out = tr.parse_strings(emitted["Strings/dawnguard_english.strings"], "strings")
+        self.assertEqual(("真正的諾德人永不退縮！".encode("utf-8"), "有什麼……可以效勞的？".encode("utf-8"), b"???", "．．．".encode("utf-8"), "黎明守衛".encode("utf-8")),
+                         (il_out[0x00021E], il_out[0x0001B9], il_out[0x000999], st_out[0x01050C], dg_out[0x000401]))
+        for blob, kind in ((emitted["Strings/skyrim_english.ilstrings"], "ilstrings"), (emitted["Strings/skyrim_english.strings"], "strings"), (emitted["Strings/dawnguard_english.strings"], "strings")):
+            for v in tr.parse_strings(blob, kind).values():
+                self.assertNotIn("\ufffd", v.decode("utf-8"))
+        self._install_fill(p1["fill"], ["Base Game", "CHT - Base", "Alternate Perspective"], ["Skyrim.esm", "Dawnguard.esm", "AlternatePerspective.esp"])
+        p2 = tr.cht_pipeline(self.ctx, self.base / "repair-pipe-2", empty_hand)
+        self.assertEqual(emitted, {r["relative"]: Path(r["path"]).read_bytes() for r in p2["fill"]["resource_files"]})
+
 if __name__ == "__main__":
     unittest.main()

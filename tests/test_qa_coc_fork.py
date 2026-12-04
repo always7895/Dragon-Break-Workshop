@@ -32,7 +32,11 @@ class QACocForkOffline(FakeMO2, unittest.TestCase):
                        '0x12EB7', '0x12FCD', 'left ? 0x13F43 : 0x13F42', 'ActorState1.running[bit7]', 'ActorState1.sprinting[bit8]',
                        'inputTraceManager->RemoveEventSink(&inputTraceSink)', 'inputTraceSinkInstalled.exchange(false)', 'run_to_publish_ms',
                        'killmovestart', 'pairedkillmove', '"player_in_killmove":{}', '"killmove_events":{}', '"killmove_age_ms":{}', '"dummy_ai_enabled":{}',
-                       'combat_killmove_prep', 'combat_killmove_restore', 'fKillMoveRandom', 'QA_FACE_DUMMY_AI_FROZEN', 'QA_FACE_DUMMY_AI_RESTORED', 'QA_COMBAT_DUMMY_AI_ACTIVE'):
+                       'combat_killmove_prep', 'combat_killmove_restore', 'kKillMoveRandomGlobal = 0x0005159D', 'kKillMoveGlobal = 0x00100F19',
+                       'TESForm::LookupByID<RE::TESGlobal>(kKillMoveRandomGlobal)', 'TESForm::LookupByID<RE::TESGlobal>(kKillMoveGlobal)',
+                       'std::fabs(km->value - 100.0f) < 0.01f', 'RemoveAnimationGraphEventSink(&dummyGraphSink)',
+                       'RemoveAnimationGraphEventSink(&playerGraphSink)', 'kPreLoadGame', 'kPostLoadGame', 'QA_COMBAT_DUMMY_REPOSITIONED',
+                       'QA_FACE_DUMMY_AI_FROZEN', 'QA_FACE_DUMMY_AI_RESTORED', 'QA_COMBAT_DUMMY_AI_ACTIVE'):
             self.assertIn(needle, src)
         for forbidden in ("IronArrow(), 30, RE::ITEM_REMOVE_REASON::kRemove", "CenterOnCell(", "ExecuteCommand("): self.assertNotIn(forbidden, src)
 
@@ -206,6 +210,24 @@ class QACocForkOffline(FakeMO2, unittest.TestCase):
             self.assertEqual(0, built.returncode, built.stdout + built.stderr)
             for r in runs:
                 self.assertEqual(0, r.returncode, r.stdout + r.stderr)
+
+    def test_hold_dummy_respawns_stale_dead_dummy(self):
+        import modops_combat_qa as cq
+        from test_t8a_combat_qa import Clock, World
+        clock = Clock()
+        world = World(clock)
+        orig_req = world.request
+        killed_once = [False]
+        def stale_dead_req(cmd, **kw):
+            if cmd == "combat_engage" and "combat_dodge" in world.calls and not killed_once[0]:
+                killed_once[0] = True
+                world.s.update(dummy_dead=True, dummy_health=0.0)
+            return orig_req(cmd, **kw)
+        world.request = stale_dead_req
+        res = cq.run_combat(world, world, capture=lambda l: {"path": l + ".png"}, health_check=lambda: None, window_state=lambda: {"hung": False}, clock=clock.monotonic, sleep=clock.sleep)
+        rows = {r["name"]: r for r in res["groups"]}
+        self.assertEqual(("PASS", "PASS", True), (res["status"], rows["shout_cast"]["status"], killed_once[0]), rows)
+        self.assertGreaterEqual(world.calls.count("combat_remove"), 2)
 
 if __name__ == "__main__":
     unittest.main()

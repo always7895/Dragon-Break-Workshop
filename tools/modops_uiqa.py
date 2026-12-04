@@ -7,9 +7,9 @@ from modops_shared import sha256_bytes
 from modops_worldqa import _must, _try_or
 UI_BUDGET_S, JUDGE_RESULT_TIMEOUT_S = 420.0, 360.0
 CLOSE_POLLS, CLOSE_READ_TIMEOUT_S = 3, 2.0
-SKILLS_ENTER_ATTEMPTS, SKILLS_OPEN_POLLS = 2, 14
+SKILLS_ENTER_ATTEMPTS, SKILLS_OPEN_POLLS = 2, 20
 MCM_PAGE_FIRST_SETTLE_S, MCM_ROW_LIMIT, MARGINAL_CONFIDENCE = 0.8, 10, 0.85
-HUD_QUIET_MAX_S, HUD_QUIET_POLL_S, HUD_TEXT_CELL_LUMA, HUD_TEXT_MAX_CELLS = 8.0, 0.8, 170, 3
+HUD_QUIET_MAX_S, HUD_QUIET_POLL_S, HUD_TEXT_CELL_LUMA, HUD_TEXT_MAX_CELLS = 8.0, 0.5, 170, 3
 MENU_PHASE_REQUIRED = {"inventory", "magic", "map", "skills", "journal", "book", "tween"}
 MCM_PHASE_REQUIRED = {"mcm_list", "mcm_page"}
 MENU_FLAG = {"inventory": "inventory_menu_open", "magic": "magic_menu_open", "map": "map_menu_open", "skills": "stats_menu_open", "journal": "journal_menu_open"}
@@ -225,7 +225,7 @@ def run_ui_checks(sender, native, capture, *, judge=modops_vision.judge, profile
     def shot(label):
         guard()
         return capture("ui-" + label)
-    def poll_flag(flag, polls, delay=0.25, sleep_first=True):
+    def poll_flag(flag, polls, delay=0.15, sleep_first=True):
         for _ in range(polls):
             if sleep_first: sleep(delay)
             if _native_state(sender, native).get(flag) is True: return True
@@ -275,11 +275,11 @@ def run_ui_checks(sender, native, capture, *, judge=modops_vision.judge, profile
     close_confirmed = lambda cur: cur.get("menu_blocked") is False and not any(cur.get(f) is True for f in close_flags[1:])
     def close_menu(name):
         for attempt in range(1, 5):
-            tap("Escape", enforce_budget=False, wait_s=0.15)
+            tap("Escape", enforce_budget=False, wait_s=0.12)
             cur = _native_state(sender, native, timeout=CLOSE_READ_TIMEOUT_S)
             for _ in range(CLOSE_POLLS):
                 if close_confirmed(cur): break
-                sleep(0.18)
+                sleep(0.15)
                 cur = _native_state(sender, native, timeout=CLOSE_READ_TIMEOUT_S)
             if close_confirmed(cur):
                 result["checks"].append({"name": name + "_closed", "status": "PASS", "proof": "NATIVE_MENU_CLOSED", "attempt": attempt, "native_flags": {k: cur.get(k) for k in close_flags}})
@@ -291,9 +291,8 @@ def run_ui_checks(sender, native, capture, *, judge=modops_vision.judge, profile
         _native_state(sender, native, blocked=False)
         for key in keys: tap(key)
         flag = MENU_FLAG.get(name)
-        opened = True if flag is None else poll_flag(flag, 14)
-        if flag is None: sleep(0.15)
-        sleep(0.25 if opened else 0.15)
+        if flag is not None: poll_flag(flag, 20)
+        sleep(0.15)
         row = check_menu(name)
         must_close(name)
         return row
@@ -301,7 +300,7 @@ def run_ui_checks(sender, native, capture, *, judge=modops_vision.judge, profile
         for _ in range(2):
             if _native_state(sender, native).get("menu_blocked") is True: return True
             tap("Tab")
-            if poll_flag("menu_blocked", 16): return True
+            if poll_flag("menu_blocked", 22): return True
         return False
     def open_skills():
         _native_state(sender, native, blocked=False)
@@ -318,7 +317,7 @@ def run_ui_checks(sender, native, capture, *, judge=modops_vision.judge, profile
                     entered = True
                     break
                 if st.get("menu_blocked") is not True and not open_tween(): break
-            tap("Up", wait_s=0.25)
+            tap("Up", wait_s=0.18)
             shot_frame = shot("skills-nav" if attempt == 0 else "skills-nav-retry")
             if attempt == 0: check_menu("tween", frame=shot_frame)
             path = _fpath(shot_frame)
@@ -331,7 +330,7 @@ def run_ui_checks(sender, native, capture, *, judge=modops_vision.judge, profile
             result["navigation"].append({"step": "skills", "attempt": attempt, "choice": selected, "verdict": verdict, "screenshot": path, "enter_sent": not (confident_wrong or budget_cut)})
             _must(not budget_cut, "UI_TIME_BUDGET", TimeoutError)
             if confident_wrong: continue
-            if selected != "skills_open": tap("Enter", wait_s=0.40)
+            if selected != "skills_open": tap("Enter", wait_s=0.25)
             if poll_flag("stats_menu_open", SKILLS_OPEN_POLLS, sleep_first=False):
                 entered = True
                 break
@@ -339,7 +338,7 @@ def run_ui_checks(sender, native, capture, *, judge=modops_vision.judge, profile
             sent = any(n.get("enter_sent") for n in result["navigation"] if n.get("step") == "skills")
             report_missing("skills", "NATIVE_SKILLS_MENU_NOT_OPEN" if sent else "SKILLS_NAVIGATION_UNVERIFIED")
             return must_close("skills-nav")
-        sleep(0.25)
+        sleep(0.15)
         check_menu("skills")
         must_close("skills")
     def open_book():
@@ -353,11 +352,11 @@ def run_ui_checks(sender, native, capture, *, judge=modops_vision.judge, profile
                     opened = True
                     break
                 return report_missing("book", "NATIVE_BOOK_OPEN_REFUSED")
-            if poll_flag("book_menu_open", 8 if attempt == 3 else 6):
+            if poll_flag("book_menu_open", 15 if attempt == 3 else 11):
                 opened = True
                 break
         if not opened: return report_missing("book", "NATIVE_BOOK_MENU_NOT_OPEN")
-        sleep(0.8)
+        sleep(0.45)
         check_menu("book")
         must_close("book")
     def choose_zh_row(frame):
@@ -371,11 +370,11 @@ def run_ui_checks(sender, native, capture, *, judge=modops_vision.judge, profile
         result["navigation"].append({"step": "mcm-row", "choice": choice, "verdict": verdict, "screenshot": path})
         return int(choice[4:]) if isinstance(choice, str) and choice.startswith("row_") else 0
     def settled_mcm_page(label):
-        if not poll_flag("journal_menu_open", 12): return None, {"native_signal": False, "settled": False}
+        if not poll_flag("journal_menu_open", 18): return None, {"native_signal": False, "settled": False}
         previous, frame, settled = None, None, False
-        sleep(MCM_PAGE_FIRST_SETTLE_S)
+        sleep(MCM_PAGE_FIRST_SETTLE_S + 0.3)
         for _ in range(4):
-            sleep(0.25)
+            sleep(0.20)
             frame = shot(label)
             path = _fpath(frame)
             digest = _try_or(lambda: sha256_bytes(Path(path).read_bytes()) if path else None)
@@ -390,7 +389,7 @@ def run_ui_checks(sender, native, capture, *, judge=modops_vision.judge, profile
         must_close("mcm-navigation")
     def route_mcm():
         _native_state(sender, native, blocked=False)
-        tap("Escape", wait_s=0.25)
+        tap("Escape", wait_s=0.20)
         found_list, saw_below = None, False
         for index in range(8):
             frame = shot(f"mcm-nav-{index}")
@@ -413,7 +412,7 @@ def run_ui_checks(sender, native, capture, *, judge=modops_vision.judge, profile
                 for _ in range(2 if index == 0 else 1): tap("Right", wait_s=0.08)
             elif selected == "mcm_below" and not saw_below:
                 saw_below = True
-                for _ in range(3): tap("Down", wait_s=0.08)
+                for _ in range(5): tap("Down", wait_s=0.08)
             else: tap("Up" if selected == "mcm_above" else "Down")
             sleep(0.14)
         if found_list is None: return abort_mcm("MCM_LIST_NOT_REACHED")
@@ -451,7 +450,7 @@ def run_ui_checks(sender, native, capture, *, judge=modops_vision.judge, profile
                 first = result["checks"].pop()
                 _native_state(sender, native)
                 tap("Down", wait_s=0.2)
-                tap("Enter", wait_s=1.0)
+                tap("Enter", wait_s=0.5)
                 retry, info = settled_mcm_page("mcm_page_retry")
                 result["navigation"].append({"step": "mcm-page-retry", **info, "first_verdict": first.get("verdict")})
                 result["checks"].append(first) if retry is None else check_menu("mcm_page", frame=retry, wait=True)

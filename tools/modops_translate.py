@@ -134,6 +134,49 @@ def _rewrite_strings(data, kind, fn):
     return (_build_strings_table(rows) if changed else data), changed
 def fill_strings(data, kind, dictionary):
     return _rewrite_strings(data, kind, lambda _sid, raw: _translation_for(decode_text(raw), dictionary) if dictionary else None)
+_CORRUPT_Q, _WORD_OR_CJK = re.compile(r"\?{2,}|？{2,}"), re.compile(r"[\w\u4e00-\u9fff]")
+def _decode_utf8(raw):
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+def _is_corrupted_string(raw):
+    if (s := _decode_utf8(raw)) is not None:
+        return "\ufffd" in s or (bool(_CORRUPT_Q.search(s)) and not _WORD_OR_CJK.search(s))
+    try:
+        s950 = raw.decode("cp950")
+    except UnicodeDecodeError:
+        return True
+    return "\ufffd" in s950 or bool(_CORRUPT_Q.search(s950)) or not _WORD_OR_CJK.search(s950)
+def _official_bsa_strings(game_dir, stem, kind, cache=None):
+    stem_cf, kind_cf = stem.casefold(), kind.casefold()
+    if not game_dir or stem_cf not in ("skyrim", "update", "dawnguard", "hearthfires", "dragonborn") or not (bsa := Path(game_dir) / "Data" / "Skyrim - Interface.bsa").is_file():
+        return {}, {}
+    if (key := (str(bsa), stem_cf, kind_cf)) not in (cache := {} if cache is None else cache):
+        try:
+            if (inv := cache.get(("inv", str(bsa)))) is None:
+                inv = cache[("inv", str(bsa))] = {r["name"].casefold(): r for r in _archives.bsa_inventory(bsa)}
+            total = bsa.stat().st_size
+            with bsa.open("rb") as h:
+                out = {lang: parse_strings(_archives._member(h, r["offset"], r["length"] & 0x3fffffff, total, bool(r["flags"] & 4) ^ bool(r["length"] & 0x40000000), bsa=True, embedded=bool(r["flags"] & 0x100), version=r["version"]), kind_cf)
+                       for lang in ("chinese", "english") if (r := inv.get(f"strings/{stem_cf}_{lang}.{kind_cf}"))}
+            cache[key] = (out.get("chinese", {}), out.get("english", {}))
+        except (OSError, ValueError, struct.error, zlib.error):
+            cache[key] = ({}, {})
+    return cache[key]
+def repair_corrupted_strings(data, kind, dictionary, cn_map, en_map):
+    def fix(sid, raw):
+        if not _is_corrupted_string(raw):
+            return None
+        txt, en_txt = _decode_utf8(raw), (decode_text(en_raw) if (en_raw := en_map.get(sid) if en_map else None) is not None else None)
+        en_ok = bool(en_txt is not None and "\ufffd" not in en_txt and _WORD_OR_CJK.search(en_txt))
+        if txt is not None and "\ufffd" not in txt and not en_ok:
+            return None
+        rep = _translation_for(en_txt, dictionary) if (en_txt is not None and dictionary) else None
+        if (rep is None or "\ufffd" in rep) and cn_map and (cn_raw := cn_map.get(sid)) and not _is_corrupted_string(cn_raw):
+            rep = owner_terms.apply(en_txt, _s2twp_output(cn_raw.decode("utf-8")))
+        return None if (rep is None or "\ufffd" in rep or rep == txt) else rep
+    return _rewrite_strings(data, kind, fix)
 def _open_plugin(path, handler):
     with path.open("rb") as f:
         size = f.seek(0, 2)
@@ -761,7 +804,7 @@ def _init_scan(ctx, extra=(), extra_resources=()):
     from modops import BASE_MASTERS
     from modops_conflicts import ordered_mods, plugin_paths
     sc = Scan()
-    sc.ctx, sc.enabled, sc.cache = ctx, ordered_mods(ctx.profile_dir), {}
+    sc.ctx, sc.game, sc.enabled, sc.cache = ctx, getattr(ctx, "game", None), ordered_mods(ctx.profile_dir), {}
     sc.priority = {m: i for i, m in enumerate(sc.enabled)}
     sc.visible = plugin_paths(ctx.mo2, ctx.game, sc.enabled) | {n.casefold(): {"name": n, "path": Path(p), "provider": FILL_MOD} for n, p in extra}
     order, seen = [], set()
@@ -1498,7 +1541,7 @@ def _cht_skse_font_fills(sc):
     return prepared
 def _resource_fills(sc, dictionary):
     localized = {Path(p["name"]).stem.casefold() for p in sc.parsed if p["record"]["localized"]}
-    prepared = []
+    prepared, bsa_cache = [], {}
     for rel, (owner, source) in sorted(sc.winners.items()):
         if owner == FILL_MOD:
             if (orig := next(((m, p) for m, p in reversed(sc.providers.get(rel, ())) if m != FILL_MOD), None)) is None:
@@ -1516,6 +1559,8 @@ def _resource_fills(sc, dictionary):
                 continue
             raw = source.read_bytes()
             data, changed = fill_strings(raw, kind, dictionary)
+            data, repaired = repair_corrupted_strings(data, kind, dictionary, *_official_bsa_strings(getattr(sc, "game", getattr(getattr(sc, "ctx", None), "game", None)), stem, kind, bsa_cache))
+            changed.update(repaired)
             relative, surface = "Strings/" + source.name, "localized_strings"
         elif re.fullmatch(r"interface/tweenoptions/(?:categories/)?[^/]+\.json", rel):
             raw = source.read_bytes()
@@ -1553,11 +1598,7 @@ def _resource_fills(sc, dictionary):
 def owner_term_strings(base, current, kind, skip=()):
     rules, english = owner_terms.load_rules(), parse_strings(base, kind)
     def rewrite(sid, raw):
-        if sid in english and sid not in skip:
-            try:
-                old = raw.decode("utf-8")
-            except UnicodeDecodeError:
-                return None
+        if sid in english and sid not in skip and (old := _decode_utf8(raw)) is not None:
             return new if (new := owner_terms.apply(decode_text(english[sid]), old, rules)) != old else None
         return None
     return _rewrite_strings(current, kind, rewrite)
@@ -2326,7 +2367,8 @@ def cht_pipeline_inputs(ctx, dictionary_path=None, scan=None, *, excluded_texts=
         Path(dictionary_path) if dictionary_path else ROOT / "config/cht-dictionary.json", Path(__file__),
         Path(__import__("modops_conflicts").__file__), owner_terms.DEFAULT_PATH, Path(owner_terms.__file__),
         JAPANESE_SOURCE_PATH, Path(__import__("modops_closure").__file__), Path(s2twp.__file__),
-        ROOT / "config/cht-glossary-overrides.json", ROOT / "config/cht-taiwan-terms.json", ROOT / "config/cht-s2t-ambiguous.json",}
+        ROOT / "config/cht-glossary-overrides.json", ROOT / "config/cht-taiwan-terms.json", ROOT / "config/cht-s2t-ambiguous.json",
+        *([bsa] if (g := getattr(ctx, "game", None)) and (bsa := Path(g) / "Data" / "Skyrim - Interface.bsa").is_file() else ()),}
     return {"language": "english", "enabled_low_first": sc.enabled, "active_plugins": active_plugins(ctx.profile_dir), "runtime": sc.runtime,
             "files": {str(p): (hash_file(p) if p.is_file() else None) for p in sorted(paths)},
             "resources": {rel: [{"mod": m, "source": str(s), "sha256": sha256_bytes(s.read_bytes())} for m, s in ch] for rel, ch in sorted(sc.providers.items())},

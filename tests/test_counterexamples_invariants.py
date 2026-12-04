@@ -79,9 +79,9 @@ class VisionAndCaptureCounterexamples(unittest.TestCase):
             for _ in range(5):
                 with self.assertRaises(RuntimeError):
                     vision._llm_result("agy", "gemini-4-hydrogen-medium", self.img.read_bytes(), "image/png", "prompt", timeout=5.0)
-        acquired = sum(1 for _ in range(4) if vision._AGY_SEMAPHORE.acquire(blocking=False))
+        acquired = sum(1 for _ in range(6) if vision._AGY_SEMAPHORE.acquire(blocking=False))
         try:
-            self.assertEqual(4, acquired)
+            self.assertEqual(6, acquired)
         finally:
             for _ in range(acquired):
                 vision._AGY_SEMAPHORE.release()
@@ -145,8 +145,11 @@ class CombatAndSettingsCounterexamples(FakeMO2, unittest.TestCase):
         cpp = (ROOT / "tools" / "qa_coc" / "ModOpsQACoc.cpp").read_text(encoding="utf-8")
         self.assertEqual(0.45, combat_qa.KILLMOVE_CAPTURE_DELAY_S)
         for snippet in ("owner->SetActorValue(RE::ActorValue::kConfidence, 4.0f);", "owner->SetActorValue(RE::ActorValue::kAttackDamageMult, 0.0f);",
-                        "owner->SetActorValue(RE::ActorValue::kUnarmedDamage, 0.0f);", "combatNoTgm = true;", "SetVerifiedGodMode(player, false);", "dummy->EnableAI(true);"):
+                        "owner->SetActorValue(RE::ActorValue::kUnarmedDamage, 0.0f);", "combatNoTgm = true;", "SetVerifiedGodMode(player, false);", "dummy->EnableAI(true);",
+                        "constexpr RE::FormID kKillMoveRandomGlobal = 0x0005159D;", "constexpr RE::FormID kKillMoveGlobal = 0x00100F19;",
+                        "RemoveAnimationGraphEventSink(&dummyGraphSink);", "RemoveAnimationGraphEventSink(&playerGraphSink);", "kPreLoadGame", "kPostLoadGame"):
             self.assertIn(snippet, cpp)
+        self.assertNotIn("GameSettingCollection::GetSingleton()->GetSetting(\"fKillMoveRandom\")", cpp)
         self.assertEqual(1, cpp.count("EnableAI(false)"))
         face_blk = cpp[cpp.index("bool FrameFace("):cpp.index("void EndFaceCamera(")]
         end_blk = cpp[cpp.index("void EndFaceCamera("):cpp.index("std::mutex perfMutex;")]
@@ -273,6 +276,22 @@ class CombatAndSettingsCounterexamples(FakeMO2, unittest.TestCase):
         self.assertEqual("value is not Traditional Chinese", tr.batch_problems("Iron Sword", "철검"))
         usable, rejected = tr.usable_dictionary({"Iron Sword": "철검", "철검": "鐵劍", "Use %s": "使用 %d", "Good %s": "良好 %s"})
         self.assertEqual(({"Good %s": "良好 %s"}, 3), (usable, len(rejected)))
+
+        import struct
+        def _pack_il(rows):
+            head, body = bytearray(), bytearray()
+            for sid, b in rows:
+                head += struct.pack("<II", sid, len(body))
+                body += struct.pack("<I", len(b) + 1) + b + b"\x00"
+            return struct.pack("<II", len(rows), len(body)) + bytes(head) + bytes(body)
+        corrupt_il = _pack_il([(0x00021E, b"??????????!"), (0x0001B9, b"???\x85\x85??????"), (0x01050C, "？\ufffd".encode("utf-8")), (0x000001, b"???"), (0x000002, b"?????"), (0x000003, "鐵劍".encode("cp950"))])
+        en_map = {0x00021E: b"True Nords never back down!", 0x0001B9: b"Is there... something I can do for you?", 0x01050C: b"Symbols", 0x000001: b"???", 0x000002: b"What\x92s this?!", 0x000003: b"Iron Sword"}
+        cn_map = {0x00021E: "真正的诺德人永不退缩！".encode("utf-8"), 0x0001B9: "有什么……可以效劳的？".encode("utf-8"), 0x01050C: "符號".encode("utf-8"), 0x000001: b"???", 0x000002: "這是什麼？！".encode("utf-8"), 0x000003: b""}
+        repaired_raw, repaired = tr.repair_corrupted_strings(corrupt_il, "ilstrings", {"Symbols": "標準符號"}, cn_map, en_map)
+        repaired_tbl = tr.parse_strings(repaired_raw, "ilstrings")
+        self.assertEqual(("真正的諾德人永不退縮！", "有什麼……可以效勞的？", "標準符號", "???", "這是什麼？！", "鐵劍"),
+                         (repaired_tbl[0x00021E].decode("utf-8"), repaired_tbl[0x0001B9].decode("utf-8"), repaired_tbl[0x01050C].decode("utf-8"), repaired_tbl[0x000001].decode("utf-8"), repaired_tbl[0x000002].decode("utf-8"), repaired_tbl[0x000003].decode("cp950")))
+        self.assertEqual({0x00021E, 0x0001B9, 0x01050C, 0x000002}, set(repaired))
 
         target = self.base / "atomic.json"
         target.write_bytes(b"PRIOR_BYTES")
