@@ -45,10 +45,12 @@ class FakeSender:
 class ExtraActionOffline(unittest.TestCase):
     def run_sample(self, *, bow=True, health=lambda: False, clock=None, target=True, shout=True, combat=False, hung=False, sender_key=None):
         native = FakeNative(bow=bow, target=target, shout=shout, combat=combat)
-        sender, rows = FakeSender(native), []
+        sender, rows, vclk = FakeSender(native), [], [0.0]
         if sender_key: sender.key = sender_key
+        clk_fn = (lambda: vclk[0]) if clock is None else clock
+        slp_fn = (lambda _s: None) if clock is not None else (lambda s: vclk.__setitem__(0, vclk[0] + max(float(s or 0), 0.1)))
         value = extra.run_extra(sender, native, lambda l: (rows.append(l), {"path": f"fake/{l}.png"})[1], health_check=health,
-                                window_state=lambda: {"hung": hung}, sleep=lambda _s: None, **({} if clock is None else {"clock": clock}))
+                                window_state=lambda: {"hung": hung}, sleep=slp_fn, clock=clk_fn)
         return value, native, sender, rows
 
     def test_every_category_passes_with_native_proof(self):

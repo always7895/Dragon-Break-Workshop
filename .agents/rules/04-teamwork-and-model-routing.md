@@ -12,6 +12,8 @@
   - `4 Neon`: mandatory adversarial audit before commits.
   - `4 Carbon`: architecture design and JSON/data schemas.
   - `4 Hydrogen`: source screening and catalog tables.
+  - **Task mode rule**: always enable **Task (`任務`) mode** (`role:button[name="任務"]`, verified active) on every Gemini Web dispatch, click Task confirm buttons (`開始研究`, `繼續`, `執行`, `Start research`, `Continue`) during collection, attach plain-text context via `上傳檔案` when needed, and always release TaskSpace 4 via `task.finish({ keep })` in `finally`.
+  - **Reasoning tier rule**: default to the **highest reasoning level** (`4 Neon` / `深入分析`, plus the highest thinking/reasoning toggle if exposed in the UI) for both **Chat** and **Task (`任務`)** modes across all Gemini Web dispatches, falling back to `4 Carbon` then `4 Hydrogen` only if `4 Neon` hits a rate or quota cap.
   - **Prompt rule**: send **plain-English prose only** (no code blocks, diffs, or URLs) to avoid Gemini Web code-review refusals.
 
 ## Failure and Escalation

@@ -1,5 +1,6 @@
 """Read-only/offline regression for the pinned VERIFY-only ModOpsQACoc DLL."""
 import hashlib, json, os, subprocess, time, unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest import mock
 from fixture import FakeMO2, ROOT, modops
@@ -164,18 +165,13 @@ class QACocForkOffline(FakeMO2, unittest.TestCase):
                    "PostControl(); if (published.size()!=1 || published[0]!=b) return 6; simulatedTid=45816; write(c); PostControl(); if (tasks.queue.size()!=3) return 7;\n"
                    "tasks.queue[2](); if (processed.size()!=2 || processed[1]!=c || controlPending) return 8; PostControl();\n"
                    "if (processed.size()!=2 || processed[1]!=c || published.size()!=2 || published[1]!=c) return 12; return 0; }\n")
-        source, exe = self.base / "dispatch-fixture.cpp", self.base / "dispatch-fixture.exe"
         setup = subprocess.run([os.environ["COMSPEC"], "/d", "/c", "call", str(vcvars), "10.0.26100.0", "-vcvars_ver=14.44.35207", ">nul", "&&", "set"],
                                cwd=self.base, capture_output=True, text=True, timeout=120)
         self.assertEqual(0, setup.returncode, setup.stderr)
         env = dict(os.environ, **{k: v for l in setup.stdout.splitlines() if "=" in l and not l.startswith("=") for k, v in [l.split("=", 1)]})
+        jobs = []
         def compile_and_run(cpp_text, *args, timeout=20):
-            source.write_text(cpp_text, encoding="utf-8")
-            built = subprocess.run([str(compiler), "/nologo", "/std:c++17", "/EHsc", f"/Fe:{exe}", str(source)], cwd=self.base, env=env, capture_output=True, text=True, timeout=120)
-            self.assertEqual(0, built.returncode, built.stdout + built.stderr)
-            for a in (args or ((),)):
-                r = subprocess.run([str(exe), *(a if isinstance(a, tuple) else (a,))], capture_output=True, text=True, timeout=timeout)
-                self.assertEqual(0, r.returncode, r.stdout + r.stderr)
+            jobs.append((cpp_text, args or ((),), timeout))
         compile_and_run(harness, (str(self.base / "request.txt"),), timeout=10)
         survival = "bool PrepareSurvivalPrompt()\n    {" + src.split("    bool PrepareSurvivalPrompt()\n    {", 1)[1].split("    void SubmitOnUI()", 1)[0]
         submit = "void SubmitOnUI()\n    {" + src.split("    void SubmitOnUI()\n    {", 1)[1].split("    void Poll()\n    {", 1)[0]
@@ -193,6 +189,21 @@ class QACocForkOffline(FakeMO2, unittest.TestCase):
         self.assertNotEqual(isolated, trace)
         poster = ("void StartClockPoster()\n    {" + src.split("    void StartClockPoster()\n    {", 1)[1].split("    bool PrepareSurvivalPrompt()", 1)[0]).replace("std::chrono::seconds(900)", "std::chrono::milliseconds(120)")
         compile_and_run((ROOT / "tests/fixtures/qa_coc_trace_expiry.cpp").read_text(encoding="utf-8").replace("// NATIVE_FUNCTIONS", isolated).replace("// POSTER_FUNCTION", poster), timeout=10)
+        def _run_fx(item):
+            idx, (cpp_text, args_list, timeout) = item
+            fx_dir = self.base / f"fx-{idx}"
+            fx_dir.mkdir(parents=True, exist_ok=True)
+            src_p, obj_p, exe_p = fx_dir / f"dispatch-{idx}.cpp", fx_dir / f"dispatch-{idx}.obj", fx_dir / f"dispatch-{idx}.exe"
+            src_p.write_text(cpp_text, encoding="utf-8")
+            built = subprocess.run([str(compiler), "/nologo", "/std:c++17", "/EHsc", f"/Fo:{obj_p}", f"/Fe:{exe_p}", str(src_p)], cwd=fx_dir, env=env, capture_output=True, text=True, timeout=120)
+            runs = [subprocess.run([str(exe_p), *(a if isinstance(a, tuple) else (a,))], capture_output=True, text=True, timeout=timeout) for a in args_list] if built.returncode == 0 else []
+            return built, runs
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            outcomes = list(pool.map(_run_fx, enumerate(jobs)))
+        for built, runs in outcomes:
+            self.assertEqual(0, built.returncode, built.stdout + built.stderr)
+            for r in runs:
+                self.assertEqual(0, r.returncode, r.stdout + r.stderr)
 
 if __name__ == "__main__":
     unittest.main()

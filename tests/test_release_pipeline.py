@@ -1,5 +1,6 @@
 """Offline contract checks for tagged, source-allowlisted Dragon Break releases."""
 import hashlib, json, os, pathlib, re, shutil, subprocess, sys, tempfile, textwrap, unittest, zipfile
+from concurrent.futures import ThreadPoolExecutor
 REPO = pathlib.Path(__file__).resolve().parents[1]
 RELEASE, CI = REPO / ".github" / "workflows" / "release.yml", REPO / ".github" / "workflows" / "ci.yml"
 BUILD, PROGRAM, UI = REPO / "tools" / "launcher" / "build.ps1", REPO / "tools" / "launcher" / "Program.cs", REPO / "tools" / "launcher" / "UI.cs"
@@ -120,30 +121,48 @@ class ReleasePipelineContract(unittest.TestCase):
         self.assertTrue("BuildInfo.DisplayName" in UI.read_text(encoding="utf-8") and 'if not exist "%~dp0.git"' in (REPO / "go.cmd").read_text())
     @unittest.skipUnless(shutil.which("powershell.exe"), "PowerShell 5.1 unavailable")
     def test_workflow_run_blocks_and_build_ps1_parse(self):
-        for name, script in list(self.steps.items()) + [("build.ps1", None)]:
-            with self.subTest(step=name):
-                cmd = (f"$err=$null; [void][Management.Automation.Language.Parser]::ParseFile('{str(BUILD).replace(chr(39), chr(39)*2)}',[ref]$null,[ref]$err); if($err){{ $err | Out-String | Write-Output; exit 1 }}" if script is None else f"$err=$null; [void][Management.Automation.Language.Parser]::ParseInput('{script.replace(chr(39), chr(39)*2)}',[ref]$null,[ref]$err); if($err){{ $err | Out-String | Write-Output; exit 1 }}")
-                res = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", cmd], capture_output=True, text=True, timeout=30)
-                self.assertEqual(0, res.returncode, res.stdout + res.stderr)
+        items = [{"name": name, "script": script} for name, script in self.steps.items()] + [{"name": "build.ps1", "path": str(BUILD)}]
+        with tempfile.TemporaryDirectory(prefix="ps-parse-") as td:
+            spec, ps1 = pathlib.Path(td) / "items.json", pathlib.Path(td) / "check.ps1"
+            spec.write_text(json.dumps(items), encoding="utf-8")
+            ps1.write_text("\n".join([
+                "$items = Get-Content -LiteralPath $args[0] -Raw -Encoding UTF8 | ConvertFrom-Json",
+                "$rows = foreach ($it in $items) {",
+                "  $err = $null",
+                "  if ($it.PSObject.Properties['path']) { [void][Management.Automation.Language.Parser]::ParseFile($it.path, [ref]$null, [ref]$err) }",
+                "  else { [void][Management.Automation.Language.Parser]::ParseInput($it.script, [ref]$null, [ref]$err) }",
+                "  [pscustomobject]@{ name = [string]$it.name; error = if ($err) { ($err | Out-String) } else { '' } }",
+                "}",
+                "ConvertTo-Json -InputObject @($rows) -Compress",
+            ]), encoding="utf-8-sig")
+            res = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(ps1), str(spec)], capture_output=True, text=True, timeout=60)
+            self.assertEqual(0, res.returncode, res.stdout + res.stderr)
+            errors = {row["name"]: row["error"] for row in json.loads(res.stdout)}
+        for item in items:
+            with self.subTest(step=item["name"]):
+                self.assertEqual("", errors[item["name"]], errors[item["name"]])
     @unittest.skipUnless(shutil.which("powershell.exe") and pathlib.Path(r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe").is_file(), "PowerShell 5.1 or C# 5 compiler unavailable")
     def test_no_git_path_embeds_unknown_version_and_warns(self):
         limited = dict(os.environ)
         limited.pop("DRAGONBREAK_COMMIT_SHA", None)
         limited["PATH"] = f"{pathlib.Path(sys.executable).parent};C:/Windows/system32;C:/Windows;C:/Windows/System32/WindowsPowerShell/v1.0"
         with tempfile.TemporaryDirectory(prefix="dragonbreak-no-git-") as folder:
-            exe = pathlib.Path(folder) / "DragonBreak.exe"
-            cmd = ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(BUILD), "-OutputFile", str(exe), "-NoManifest"]
-            built = subprocess.run(cmd, cwd=REPO, env=limited, capture_output=True, text=True, timeout=120)
+            base, explicit = pathlib.Path(folder), "a" * 40
+            exe, exe_explicit = base / "b0" / "DragonBreak.exe", base / "b3" / "DragonBreak.exe"
+            jobs = [
+                (["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(BUILD), "-OutputFile", str(exe), "-NoManifest"], limited, 120),
+                (["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(BUILD), "-OutputFile", str(base / "b1" / "bad1.exe"), "-NoManifest", "-CommitSha", "unknown"], limited, 30),
+                (["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(BUILD), "-OutputFile", str(base / "b2" / "bad2.exe"), "-NoManifest"], dict(limited, DRAGONBREAK_COMMIT_SHA="unknown"), 30),
+                (["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(BUILD), "-OutputFile", str(exe_explicit), "-NoManifest", "-CommitSha", explicit], dict(limited, DRAGONBREAK_COMMIT_SHA="unknown"), 120),
+            ]
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                built, bad1, bad2, valid = list(pool.map(lambda j: subprocess.run(j[0], cwd=REPO, env=j[1], capture_output=True, text=True, timeout=j[2]), jobs))
             self.assertTrue(built.returncode == 0 and exe.is_file() and "WARNING" in built.stdout + built.stderr and "commit SHA unknown" in built.stdout + built.stderr, built.stdout + built.stderr)
-            ver = subprocess.run([str(exe), "--version"], cwd=REPO, env=limited, capture_output=True, text=True, timeout=30)
-            self.assertEqual((0, "unknown"), (ver.returncode, ver.stdout.strip()))
-            for extra, env_ov in ((["-CommitSha", "unknown"], {}), ([], {"DRAGONBREAK_COMMIT_SHA": "unknown"})):
-                bad = subprocess.run(cmd + extra, cwd=REPO, env=dict(limited, **env_ov), capture_output=True, text=True, timeout=30)
+            for bad in (bad1, bad2):
                 self.assertTrue(bad.returncode != 0 and "CommitSha must be a 40-hex commit SHA" in bad.stdout + bad.stderr)
-            explicit = "a" * 40
-            valid = subprocess.run(cmd + ["-CommitSha", explicit], cwd=REPO, env=dict(limited, DRAGONBREAK_COMMIT_SHA="unknown"), capture_output=True, text=True, timeout=120)
             self.assertEqual(0, valid.returncode, valid.stdout + valid.stderr)
-            ver2 = subprocess.run([str(exe), "--version"], cwd=REPO, env=limited, capture_output=True, text=True, timeout=30)
-            self.assertEqual((0, explicit), (ver2.returncode, ver2.stdout.strip()))
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                ver, ver2 = list(pool.map(lambda target: subprocess.run([str(target), "--version"], cwd=REPO, env=limited, capture_output=True, text=True, timeout=30), (exe, exe_explicit)))
+            self.assertEqual(((0, "unknown"), (0, explicit)), ((ver.returncode, ver.stdout.strip()), (ver2.returncode, ver2.stdout.strip())))
 if __name__ == "__main__":
     unittest.main()

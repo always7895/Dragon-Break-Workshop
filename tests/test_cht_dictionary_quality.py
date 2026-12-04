@@ -19,6 +19,8 @@ NON_CANON = (
     (r"\bGreat War\b", "(?<!浩)大戰(?!爭)", None), ("Whiterun", "雪漫|白漆", None), ("Dragonhide", "龍皮術重甲|龍皮術輕甲", None),
     ("Morthal", "莫薩|莫索", None), ("Falkreath", "法克里斯|福克雷斯", None), ("Helgen", "海爾根", None), ("Kynareth", "凱納瑞斯", None),
     ("Dawnguard", "曙光守衛|破曉守衛", None), ("Sovngarde", "索加德", None), ("Argonian", "阿爾戈尼亞|阿格尼安", None), ("Dunmer", "敦墨", None))
+NON_CANON_RE = tuple((t, re.compile(t, re.I), re.compile(bad), lim) for t, bad, lim in NON_CANON)
+ALREADY_RE = re.compile(r"\balready\b")
 SOFT_TERMS = frozenset(("Skyrim", "Follower", "Dragonhide", "Fear", "Fury", "Calm", "Flames", "Invisibility", "Courage",
     "Alchemy", "Archery", "Conjuration", "Destruction", "Illusion", "Restoration", "Alteration", "Smithing", "Perk",
     "Rage", "Stagger", "Terror", "Seeker", "Oblivion", "Dungeon", "Speech", "One-handed", "Poison Resistance",
@@ -47,23 +49,36 @@ class DictionaryQualityTests(unittest.TestCase):
                           ("Dawnguard", "暮光守衛"), ("Helgen", "聖地鎮"), ("Kynareth", "凱娜瑞絲"), ("Chaurus", "巢蟻"),
                           ("Mammoth", "長毛象"), ("Atronach", "元素"), ("Magicka", "法力"), ("Stamina", "精力")):
             self.assertEqual(exp, official.get(term), term)
-        probs = []
-        for row in overrides:
-            term, choose = row["english"], row["choose"]
-            if term not in SOFT_TERMS:
-                pat = re.compile(r"(?<![A-Za-z])" + re.escape(term) + r"(?![A-Za-z])")
-                for k, v in entries.items():
-                    if (not k.startswith(SKIP_PREFIX) and pat.search(k)
-                            and (term, hashlib.sha1(k.encode("utf-8")).hexdigest()[:12]) not in EXEMPT_KEYS and choose not in v):
-                        probs.append((term, choose, k[:40]))
+        active = [
+            (row["english"], row["choose"], re.compile(r"(?<![A-Za-z])" + re.escape(row["english"]) + r"(?![A-Za-z])"))
+            for row in overrides
+            if row["english"] not in SOFT_TERMS
+        ]
+        terms = sorted({term for term, _choose, _pat in active}, key=len, reverse=True)
+        any_pat = re.compile(r"(?<![A-Za-z])(?:" + "|".join(re.escape(t) for t in terms) + r")(?![A-Za-z])") if terms else None
+        cands = (
+            [
+                (k, v, hashlib.sha1(k.encode("utf-8")).hexdigest()[:12])
+                for k, v in entries.items()
+                if not k.startswith(SKIP_PREFIX) and any_pat.search(k)
+            ]
+            if any_pat is not None
+            else []
+        )
+        probs = [
+            (term, choose, k[:40])
+            for term, choose, pat in active
+            for k, v, kh in cands
+            if choose not in v and pat.search(k) and (term, kh) not in EXEMPT_KEYS
+        ]
         self.assertEqual([], probs)
-        self.assertEqual([], [(t, k[:40]) for k, v in entries.items() for t, bad, lim in NON_CANON
-                              if re.search(t, k, re.I) and (lim is None or len(k) < lim) and re.search(bad, v)])
+        self.assertEqual([], [(t, k[:40]) for k, v in entries.items() for t, t_re, bad_re, lim in NON_CANON_RE
+                              if (lim is None or len(k) < lim) and t_re.search(k) and bad_re.search(v)])
         self.assertEqual([], [k[:40] for k, v in entries.items() if tr.batch_problems(k, v)])
         idx = tr.glossary_index({"Master ({})": "大師 ({})", "Master Wizard": "大師級巫師"})
         self.assertTrue("master" not in idx and "master wizard" in idx)
         self.assertEqual([], [k[:40] for k, v in entries.items() if "({})" in v and not k.endswith("({})")])
-        self.assertEqual([], [k[:40] for k, v in entries.items() if re.search(r"\balready\b", v)])
+        self.assertEqual([], [k[:40] for k, v in entries.items() if ALREADY_RE.search(v)])
         for k in ("黑檀岩長劍", "竹筐後背包：鮮花", "薩里克"):
             self.assertEqual("CHT", tr.classify_source(k))
         self.assertEqual("CHS", tr.classify_source("我万分感激"))

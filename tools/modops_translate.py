@@ -1050,8 +1050,9 @@ def load_dictionary(path):
         _DICTIONARY_CACHE[key] = (st.st_mtime_ns, st.st_size, loaded)
         return _CachedDict(loaded, (key, st.st_mtime_ns, st.st_size))
     return loaded
+_USABLE_FILL_CACHE: dict[tuple, tuple[dict[str, str], list[dict[str, str]]]] = {}
 def merge_dictionary(hand, harvested):
-    return {**harvested, **hand}
+    return _CachedDict(hand, hand._cache_token) if not harvested and isinstance(hand, _CachedDict) and hand._cache_token is not None else {**harvested, **hand}
 def usable_dictionary(entries):
     usable, rejected = {}, []
     for en, cht in entries.items():
@@ -1064,11 +1065,20 @@ def usable_dictionary(entries):
             usable[en] = cht
     return usable, rejected
 def _usable_fill_dictionary(sc, dictionary):
-    fb = dict(dictionary)
+    extra = {}
     for gap in (*sc.gaps, *getattr(sc, "refill_gaps", ())):
-        if isinstance(txt := gap.get("text"), str) and txt not in fb and not _KANA.search(txt) and (conv := _translation_for(txt, {})) is not None:
-            fb[txt] = conv
-    return usable_dictionary(owner_terms.apply_table(fb))
+        if isinstance(txt := gap.get("text"), str) and txt not in dictionary and txt not in extra and not _KANA.search(txt) and (conv := _translation_for(txt, {})) is not None:
+            extra[txt] = conv
+    tok = dictionary._cache_token if isinstance(dictionary, _CachedDict) else None
+    if tok is None:
+        return usable_dictionary(owner_terms.apply_table({**dictionary, **extra} if extra else dictionary))
+    key = (tok, id(owner_terms.apply_table), id(owner_terms.apply), tuple(id(r) for r in owner_terms.load_rules()), id(classify_source), id(classify))
+    if (base := _USABLE_FILL_CACHE.get(key)) is None:
+        base = _USABLE_FILL_CACHE[key] = usable_dictionary(owner_terms.apply_table(dictionary))
+    if not extra:
+        return dict(base[0]), [dict(r) for r in base[1]]
+    eu, er = usable_dictionary(owner_terms.apply_table(extra))
+    return {**base[0], **eu}, [dict(r) for r in base[1]] + er
 _GLUED_EDID = re.compile(r"^[A-Za-z][A-Za-z0-9_]{3,}(?=[\u4e00-\u9fff])")
 def broken_cht_copy(en, cht):
     return bool(m := _GLUED_EDID.match(cht)) and m.group(0).casefold() not in en.casefold()

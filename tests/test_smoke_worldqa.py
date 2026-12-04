@@ -537,6 +537,8 @@ class ProbeFlowSmoke(WorldQaSmoke):
         protect = lambda *a, **_kw: (self.protection_calls.append(a), protection_hook() if protection_hook else None, protection_result or {"status": "SENT", "command": "prepare"})[-1]
         native_mock = mock.Mock(cleanup=mock.Mock(return_value=[]), restore=mock.Mock(side_effect=lambda **_kw: (restore_hook() if restore_hook else None) or restore_result or {"status": "VERIFIED"}))
         if native_setup: native_setup(native_mock)
+        real_sleep, vclk = time.sleep, [time.monotonic()]
+        fake_sleep = (lambda s: vclk.__setitem__(0, vclk[0] + (0.002 if abs(float(s or 0) - 0.25) < 1e-6 else max(float(s or 0), 0.005)))) if advisor_client is None else (lambda s: (real_sleep(0.003), vclk.__setitem__(0, vclk[0] + min(0.002 if abs(float(s or 0) - 0.25) < 1e-6 else max(float(s or 0), 0.02), 0.15))))
         patches = [
             mock.patch("modops_worldqa_startup.await_action_startup_quiet", side_effect=lambda **kw: self.startup_gate_calls.append(len(self.protection_calls)) or {"status": "PASS"}),
             mock.patch("modops_ime.GameImeGuard", ime_guard_factory or make_ime),
@@ -562,7 +564,7 @@ class ProbeFlowSmoke(WorldQaSmoke):
                 ("coc_plugin_evidence", dict(return_value=coc or {"loaded": True, "line": "plugin CocOnLoad.dll (00000001 CocOnLoad 01000010) loaded correctly (handle 7)", "rejected_lines": [], "log": "skse64.log"})),
                 ("coc_log_tail", dict(return_value=["tail line"])), ("mo2_running", dict(return_value=mo2_busy)), ("coc_command_failure", dict(return_value=coc_failure)),
                 ("_send_scan", dict(new=send_scan)), ("_send_mouse", dict(new=lambda *a: calls["mouse"].append(a))))],
-            mock.patch.object(wq.time, "sleep", lambda _s: None), mock.patch.object(wq.subprocess, "Popen", side_effect=start)]
+            mock.patch.object(wq.time, "sleep", side_effect=fake_sleep), mock.patch.object(wq.time, "monotonic", side_effect=lambda: vclk[0]), mock.patch.object(wq.subprocess, "Popen", side_effect=start)]
         if responsive is not None: patches.append(mock.patch.object(wq, "owned_skyrim_window_hung", return_value=responsive))
         if forbid_win32: patches.append(mock.patch.object(wq.ctypes, "WinDLL", create=True, side_effect=AssertionError("no Win32 call on this path")))
         if walk_hook or before_walk_hook:
@@ -1420,7 +1422,8 @@ class PerProcessDpiAndForegroundOwnerTests(WorldQaSmoke):
             self.assertEqual("HighDpiAware", popen_launch.call_args.kwargs["env"]["__COMPAT_LAYER"])
             with contextlib.ExitStack() as stack:
                 for tgt, attr, val in ((stability, "skyrim_pids", set()), (modops, "skyrim_running", True), (stability, "skyrim_dll_dialog", None), (stability, "latest_crash", None), (stability, "_data_loaded", True)): stack.enter_context(mock.patch.object(tgt, attr, return_value=val))
-                for tgt, attr in ((stability, "stop_owned_skyrim"), (stability.time, "sleep")): stack.enter_context(mock.patch.object(tgt, attr))
+                clk = [0.0]
+                for tgt, attr, kw in ((stability, "stop_owned_skyrim", {}), (stability.time, "sleep", {"side_effect": lambda s: clk.__setitem__(0, clk[0] + max(float(s or 0), 0.1))}), (stability.time, "monotonic", {"side_effect": lambda: (clk.__setitem__(0, clk[0] + 0.1), clk[0])[-1]})): stack.enter_context(mock.patch.object(tgt, attr, **kw))
                 stack.enter_context(mock.patch.object(stability, "MENU_SETTLE", 0))
                 popen_soak = stack.enter_context(mock.patch.object(stability.subprocess, "Popen", return_value=mo2))
                 stability.live_soak_probe(self.ctx, minutes=1)
@@ -1432,9 +1435,10 @@ class PerProcessDpiAndForegroundOwnerTests(WorldQaSmoke):
         st.FocusRecovery.return_value = mock.Mock(events=[], is_front=mock.Mock(return_value=False), wait=mock.Mock(return_value={"back": False, "failure": None, "event": {}}))
         res = wq._base_result()
         res["evidence"]["skylink_qa"] = {"status": "disabled"}
+        clk = [1000.0]
         with contextlib.ExitStack() as stack:
             for tgt, attr in ((modops, "game_launch_claim"), (modops, "game_pid_observed")): stack.enter_context(mock.patch.object(tgt, attr))
-            for tgt, attr, val in ((modops, "skyrim_running", lambda: state["launched"]), (wq.subprocess, "Popen", lambda *_a, **_k: state.update(launched=True) or mock.Mock(poll=mock.Mock(return_value=0))), (wq, "_foreground_pid", lambda: 4242 if state["front"] else 8888), (wq, "_foreground_hwnd", lambda: 100 if state["front"] else 777), (wq.time, "sleep", lambda _s: (state.__setitem__("sleeps", state["sleeps"] + 1), state.__setitem__("front", False) if state["sleeps"] >= 2 else None))): stack.enter_context(mock.patch.object(tgt, attr, side_effect=val))
+            for tgt, attr, val in ((modops, "skyrim_running", lambda: state["launched"]), (wq.subprocess, "Popen", lambda *_a, **_k: state.update(launched=True) or mock.Mock(poll=mock.Mock(return_value=0))), (wq, "_foreground_pid", lambda: 4242 if state["front"] else 8888), (wq, "_foreground_hwnd", lambda: 100 if state["front"] else 777), (wq.time, "monotonic", lambda: clk[0]), (wq.time, "sleep", lambda _s: (clk.__setitem__(0, clk[0] + max(float(_s or 0), 0.005)), state.__setitem__("sleeps", state["sleeps"] + 1), state.__setitem__("front", False) if state["sleeps"] >= 2 else None))): stack.enter_context(mock.patch.object(tgt, attr, side_effect=val))
             stack.enter_context(mock.patch("modops_ime.GameImeGuard", return_value=mock.Mock(last={"status": "IME_CLOSED"}, ensure=mock.Mock(return_value={"status": "IME_CLOSED"}))))
             for attr, val in (("SignalWatch", mock.Mock(poll=mock.Mock(return_value=False), evidence=mock.Mock(return_value={"done": False, "events": []}))), ("InputSender", mock.Mock()), ("_skyrim_hwnd", 100), ("coc_plugin_evidence", {"loaded": True}), ("coc_command_failure", None), ("_papyrus_marker", None), ("_coc_log_lines", []), ("papyrus_activity_signal", None)): stack.enter_context(mock.patch.object(wq, attr, return_value=val))
             stack.enter_context(mock.patch.object(wq, "WORLD_TIMEOUT", 0.01))

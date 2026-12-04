@@ -565,7 +565,8 @@ class GoCompatReportSmoke(FakeMO2, unittest.TestCase):
                     stack.enter_context(mock.patch.object(modops_compat, "compat", return_value={"launch_blockers": []}))
                     stack.enter_context(mock.patch.object(modops_compat, "summary", side_effect=failure))
                 stack.enter_context(mock.patch("modops_mcm.apply", return_value={"blockers": []}))
-                for name, res in {"capacity": {"over_capacity": False}, "tune": {}, "skse_scan": {"disabled": []}, "loot_sort": {"dirty_plugins": []}, "grass_precache": {"status": "PREGENERATED"}, "baseline_status": {"ready": True, "blockers": [], "unverified": []}, "soak": {"status": "PASS"}}.items():
+                stack.enter_context(mock.patch("modops_models.detect", return_value={"schema": "modops.models.v1", "backends": [], "jobs": {"translate": [], "vision": []}, "billing_guard": "FREE_SUBSCRIPTION_OR_CPU_ONLY", "model_count": 0}))
+                for name, res in {"hardware_report": {"free_ram_gb": 32.0}, "disk_preflight": {"warnings": []}, "capacity": {"over_capacity": False}, "tune": {}, "skse_scan": {"disabled": []}, "loot_sort": {"dirty_plugins": []}, "grass_precache": {"status": "PREGENERATED"}, "baseline_status": {"ready": True, "blockers": [], "unverified": []}, "soak": {"status": "PASS"}}.items():
                     stack.enter_context(mock.patch.object(modops_stability, name, return_value=res))
                 self.assertEqual(1, modops.main(args))
                 restore.assert_called()

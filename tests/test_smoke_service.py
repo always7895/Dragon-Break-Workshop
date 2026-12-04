@@ -1,6 +1,7 @@
 """Offline verification service contract: fake child, TEMP queue, no go or schtasks."""
 from copy import copy
 import json, os, pathlib, struct, subprocess, sys, tempfile, time, unittest
+from concurrent.futures import ThreadPoolExecutor
 from unittest import mock
 from fixture import FakeMO2, modops
 
@@ -17,12 +18,17 @@ class VerificationServiceSmoke(unittest.TestCase):
             built = subprocess.run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(BUILD), "-OutputFile", str(app), "-NoManifest"],
                                    cwd=REPO, text=True, capture_output=True, timeout=120)
             self.assertEqual((0, True), (built.returncode, app.is_file()), built.stdout + built.stderr)
-            tested = subprocess.run([str(app), "--service-self-test"], cwd=temp, env=dict(os.environ, DRAGONBREAK_SELFTEST="1"), text=True, capture_output=True, timeout=40)
+            cmds = [
+                ([str(app), "--service-self-test"], temp, dict(os.environ, DRAGONBREAK_SELFTEST="1"), 40),
+                ([str(app), "--render", str(folder / "service-96.png"), "--render-dpi", "96"], REPO, os.environ, 30),
+                ([str(app), "--render", str(folder / "service-144.png"), "--render-dpi", "144"], REPO, os.environ, 30),
+            ]
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                tested, r96, r144 = list(pool.map(lambda c: subprocess.run(c[0], cwd=c[1], env=c[2], text=True, capture_output=True, timeout=c[3]), cmds))
             self.assertEqual((0, True), (tested.returncode, "SERVICE-SELF-TEST PASS" in tested.stdout), tested.stdout + tested.stderr)
-            for dpi, dimensions in ((96, (1100, 710)), (144, (1650, 1065))):
+            for dpi, dimensions, rendered in ((96, (1100, 710), r96), (144, (1650, 1065), r144)):
                 with self.subTest(dpi=dpi):
                     output = folder / f"service-{dpi}.png"
-                    rendered = subprocess.run([str(app), "--render", str(output), "--render-dpi", str(dpi)], cwd=REPO, text=True, capture_output=True, timeout=30)
                     self.assertEqual((0, True), (rendered.returncode, output.is_file()), rendered.stdout + rendered.stderr)
                     data = output.read_bytes()
                     self.assertEqual((True, dimensions, True), (data.startswith(b"\x89PNG\r\n\x1a\n"), struct.unpack(">II", data[16:24]), len(data) > 12000))

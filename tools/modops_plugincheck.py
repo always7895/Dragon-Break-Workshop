@@ -83,8 +83,9 @@ def scan_plugin(path):
 def profile_winners(ctx): return read_plugin_list(Path(ctx.profile_dir) / "plugins.txt", active_only=True), plugin_paths(Path(ctx.mo2), Path(ctx.game) if ctx.game else None, ordered_mods(Path(ctx.profile_dir)))
 def _proven_vmad(result): return result.get("status") == "MALFORMED" and bool(result.get("vmad_errors") or any("VmadError:" in str(m) for m in result.get("errors", ())))
 def _deactivatable(result): return result.get("status") == "MISSING" or _proven_vmad(result)
-def gate(ctx, *, fix=False, scan_one=scan_plugin, output=True, sleeper=time.sleep):
+def gate(ctx, *, fix=False, scan_one=scan_plugin, output=True, sleeper=None):
     import modops
+    sleeper = time.sleep if sleeper is None else sleeper
     active, visible = profile_winners(ctx)
     if (reported := getattr(ctx, "_plugincheck_logged", None)) is None: reported = ctx._plugincheck_logged = set()
     scanned = []

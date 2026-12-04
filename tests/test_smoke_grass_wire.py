@@ -31,6 +31,8 @@ class GrassWiringSmoke(FakeMO2, unittest.TestCase):
                 mock.patch.object(modops, "run_one_game_stage", return_value=0), mock.patch.object(modops, "prune", side_effect=AssertionError("no prune")),
                 mock.patch.object(modops_mcm, "apply", return_value={"blockers": []}), mock.patch.object(stability, "capacity", return_value={"over_capacity": False}),
                 mock.patch.object(stability, "tune", return_value={}), mock.patch.object(stability, "skse_scan", return_value={}),
+                mock.patch.object(stability, "hardware_report", return_value={"free_ram_gb": 32.0}), mock.patch.object(stability, "disk_preflight", return_value={"warnings": []}),
+                mock.patch("modops_models.detect", return_value={"schema": "modops.models.v1", "backends": [], "jobs": {"translate": [], "vision": []}, "billing_guard": "FREE_SUBSCRIPTION_OR_CPU_ONLY", "model_count": 0}),
                 mock.patch.object(stability, "grass_precache", side_effect=grass),
                 mock.patch.object(stability, "baseline_status", return_value={"ready": True, "blockers": [], "unverified": []}),
                 mock.patch.object(stability, "soak", side_effect=AssertionError("default go must not soak")),

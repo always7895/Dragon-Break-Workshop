@@ -123,10 +123,17 @@ class GeneratorTimeoutSmoke(FakeMO2, unittest.TestCase):
             def expire(timeout=None):
                 nonlocal child_handle
                 deadline = time.monotonic() + 5
-                while not marker.is_file() and time.monotonic() < deadline:
+                raw = None
+                while time.monotonic() < deadline:
+                    if marker.is_file():
+                        try:
+                            raw = marker.read_text(encoding="ascii")
+                            break
+                        except PermissionError:
+                            pass
                     time.sleep(0.01)
-                self.assertTrue(marker.is_file(), "authored child did not start")
-                cpid = int(marker.read_text(encoding="ascii"))
+                self.assertTrue(raw is not None, "authored child did not start")
+                cpid = int(raw)
                 owned.add(cpid)
                 child_handle = kernel.OpenProcess(0x00100000, False, cpid)
                 self.assertTrue(child_handle)
