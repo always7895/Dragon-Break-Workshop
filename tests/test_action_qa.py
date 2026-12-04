@@ -433,6 +433,24 @@ class ActionQAOffline(unittest.TestCase):
         with self.assertRaises(wq.ForegroundLost): wq.InputSender(4242, foreground_pid=lambda: 999, send_button=lambda *a: sent2.append(a)).button("left")
         self.assertEqual([], sent2)
 
+    def test_block_retries_once_when_first_hold_drops(self):
+        orig_button, dropped = Sender.button, [False]
+        def drop_first_block(sender, name, ms, *, during=None):
+            if name == "right" and sender.bridge.state["left_empty"] and not dropped[0]:
+                dropped[0] = True
+                try: sender.action(name, ms, during)
+                finally: sender.bridge.state.update(attack_state=0, blocking=False, casting_flames=False)
+                return
+            return orig_button(sender, name, ms, during=during)
+        with mock.patch.object(Sender, "button", drop_first_block):
+            res, _, _ = self.run_actions(bridge_factory=PollingBridge)
+        blk = next(g for g in res["groups"] if g["name"] == "block")
+        self.assertEqual(("PASS", True, 2, True, False), (res["status"], dropped[0], len(blk["input"]), blk["during"]["blocking"], "failing_criterion" in blk))
+        self.assertEqual([{"button": "right", "hold_ms": 1000}, {"button": "right", "hold_ms": 1000}], blk["input"])
+        res_fail, _, _ = self.run_actions("unconfirmed_block", bridge_factory=PollingBridge)
+        blk_fail = res_fail["groups"][-1]
+        self.assertEqual(("UNVERIFIED", "block", "NATIVE_STATE_UNVERIFIED", "block_active", 2), (res_fail["status"], res_fail["failed_group"], res_fail["reason"], blk_fail["failing_criterion"], len(blk_fail["input"])))
+
 class _ChannelBridge(Bridge):
     def __init__(self, clock, ctx, *, on_respond=None, slow_guard_s=0):
         super().__init__(clock)

@@ -995,8 +995,7 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive, windo
             if row is not None:
                 for stg in list(getattr(native, "stage_timings", ()))[stage_index:]:
                     if stg.get("result") != "REPLY":
-                        row["state_samples"].append({"t_s": round(stg.get("started_monotonic_s", clock()) + stg.get("elapsed_s", 0) - started, 3), "request_id": stg.get("request_id"), **{k: None for k in _ACTION_NULL_FIELDS},
-                            "command": stg.get("command"), "result": stg.get("result"), "error": stg.get("error")})
+                        row["state_samples"].append({"t_s": round(stg.get("started_monotonic_s", clock()) + stg.get("elapsed_s", 0) - started, 3), "request_id": stg.get("request_id"), **{k: None for k in _ACTION_NULL_FIELDS}, "command": stg.get("command"), "result": stg.get("result"), "error": stg.get("error")})
                 row["state_samples"].sort(key=lambda s: s["t_s"])
     def start_capture(label):
         box = {}
@@ -1039,10 +1038,9 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive, windo
                 return s.get("sprinting") is True
             if name in ("block", "flames"): return s.get("blocking" if name == "block" else "casting_flames") is True
             return qa_attack_evidence(name == "power_attack", row.get("attack_base") or {}, s)
-        row["during"] = state(predicate=active, until=sprint_deadline, retry_timeouts=is_sprint, request_guard=active_guard, criterion="sprinting_true" if is_sprint else row["name"] + "_active")
+        row["during"] = state(predicate=active, observe_timeout=NATIVE_REQUEST_TIMEOUT_S if row["name"] in ("power_attack", "block", "flames") else 12, until=sprint_deadline, retry_timeouts=is_sprint, request_guard=active_guard, criterion="sprinting_true" if is_sprint else row["name"] + "_active")
         if pending is None: pending = start_capture(row["name"])
-    level_camera = lambda target_pitch, *, tolerance=0.13, current=None: _adjust_camera_pitch(
-        target_pitch, state, lambda step: (guard(), sender.mouse(0, step, steps=2)), tolerance=tolerance, current=current, check_after=False)
+    level_camera = lambda target_pitch, *, tolerance=0.13, current=None: _adjust_camera_pitch(target_pitch, state, lambda step: (guard(), sender.mouse(0, step, steps=2)), tolerance=tolerance, current=current, check_after=False)
     def aim_safely():
         first = state()
         if first.get("aim_known") is True and first.get("aim_actor") is False and _fnum(first.get("pitch")):
@@ -1074,9 +1072,7 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive, windo
         except NativeQAError as exc:
             if str(exc) != "NATIVE_STATE_UNVERIFIED": raise
             raise ActionQAError(err_reason) from exc
-    ready_for_input = lambda until=None: state_or("NATIVE_ACTION_STATE_UNVERIFIED",
-        predicate=lambda s: action_ready(s) and qa_input_ready(s, allow_latched=attack_latched(s)) and qa_controls_on(s),
-        observe_timeout=NATIVE_CONTROLS_WAIT_S, retry_timeouts=True, criterion="input_ready", until=until)
+    ready_for_input = lambda until=None: state_or("NATIVE_ACTION_STATE_UNVERIFIED", predicate=lambda s: action_ready(s) and qa_input_ready(s, allow_latched=attack_latched(s)) and qa_controls_on(s), observe_timeout=NATIVE_CONTROLS_WAIT_S, retry_timeouts=True, criterion="input_ready", until=until)
     def key(name, ms=80, during=False, *, until=None, ready=True):
         if ready:
             try:
@@ -1318,8 +1314,16 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive, windo
                             button("left", 80, during=False)
                             sleep(0.35)
                             button("left", 100)
-                        elif name == "power_attack": button("left", 1400)
-                        else: button("right", 1800 if name == "flames" else 1000)
+                        else:
+                            btn, ms = ("left", 1400) if name == "power_attack" else ("right", 1800 if name == "flames" else 1000)
+                            for attempt in range(2):
+                                try:
+                                    button(btn, ms)
+                                    break
+                                except NativeQAError as exc:
+                                    if attempt or str(exc) != "NATIVE_STATE_UNVERIFIED": raise
+                                    row.pop("failing_criterion", None)
+                                    sleep(0.35)
                         during = row.get("during") or {}
                         _must(name not in ("light_attacks", "power_attack") or qa_attack_evidence(name == "power_attack", row.get("attack_base") or {}, during), "ATTACK_STATE_UNVERIFIED")
                         _must(name != "block" or during.get("blocking") is True, "BLOCK_STATE_UNVERIFIED")
@@ -1350,8 +1354,7 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive, windo
                     if pin_camera and name in CAMERA_JUDGED_GROUPS and pending is None: clear_camera_view(name)
                     if pin_camera and name in CAMERA_JUDGED_GROUPS and shot_ok:
                         if pending is None:
-                            read_frame_at_shot = lambda: state(predicate=qa_camera_framed, observe_timeout=6, retry_timeouts=True,
-                                                               request_guard=camera_guard, criterion="camera_framed_at_shot")
+                            read_frame_at_shot = lambda: state(predicate=qa_camera_framed, observe_timeout=6, retry_timeouts=True, request_guard=camera_guard, criterion="camera_framed_at_shot")
                             ensure = soft_camera("camera_framed_at_shot", read_frame_at_shot) if soft else read_frame_at_shot()
                             if ensure is None: shot_ok = False
                             else: row["camera_frame_at_shot"] = {k: ensure[k] for k in ("zoom_target", "zoom_current", "pitch")}
@@ -1366,12 +1369,10 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive, windo
                         row.setdefault("camera_report", {})["shot"] = {"status": "SKIPPED", "reason": "CAMERA_FRAMING_NOT_VERIFIED"}
                     guard()
                     if name in ("light_attacks", "power_attack"):
-                        row["after"] = state_or("ATTACK_STATE_STUCK", predicate=lambda s: s.get("attack_state") == 0 or attack_latched(s) or (qa_attack_events_live(s) and qa_input_ready(s, allow_latched=True)),
-                            observe_timeout=NATIVE_READY_WAIT_S + ATTACK_LATCH_S, retry_timeouts=True, criterion="attack_state_idle")
+                        row["after"] = state_or("ATTACK_STATE_STUCK", predicate=lambda s: s.get("attack_state") == 0 or attack_latched(s) or (qa_attack_events_live(s) and qa_input_ready(s, allow_latched=True)), observe_timeout=NATIVE_READY_WAIT_S + ATTACK_LATCH_S, retry_timeouts=True, criterion="attack_state_idle")
                         row["attack_state_latched"] = row["after"].get("attack_state") != 0
                     else: row["after"] = state()
-                    row.update(runtime_logs=logs(), inputs_sent=sender.sent - before_sent, key_events=record_trace(),
-                               key_events_dropped=getattr(sender, "key_events_dropped", 0) - key_trace_dropped)
+                    row.update(runtime_logs=logs(), inputs_sent=sender.sent - before_sent, key_events=record_trace(), key_events_dropped=getattr(sender, "key_events_dropped", 0) - key_trace_dropped)
                     _must(row["runtime_logs"]["status"] == "PASS", "ACTION_RUNTIME_LOGS_" + row["runtime_logs"]["status"], status=row["runtime_logs"]["status"])
                     if shot_ok and row["frame_delta"] <= 0: soft_fail("frame_delta", "ACTION_FRAME_UNCHANGED")
                     row.update(completion_safety())
@@ -1420,10 +1421,8 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive, windo
                         continue
                 status = exc.status if isinstance(exc, ActionQAError) else "UNVERIFIED"
                 if row is not None:
-                    row.update(status=status, reason=str(exc), ended_s=round(clock() - started, 3), key_events=record_trace(),
-                               key_events_dropped=getattr(sender, "key_events_dropped", 0) - key_trace_dropped)
-                    for k, v in (("failing_criterion", str(exc)), ("inputs_sent", sender.sent - before_sent), ("process_alive", timed("process_alive", process_alive)), ("no_new_crash", not timed("health_check", health_check)),
-                                 ("window", timed("window_state", window_state)), ("runtime_logs", logs())):
+                    row.update(status=status, reason=str(exc), ended_s=round(clock() - started, 3), key_events=record_trace(), key_events_dropped=getattr(sender, "key_events_dropped", 0) - key_trace_dropped)
+                    for k, v in (("failing_criterion", str(exc)), ("inputs_sent", sender.sent - before_sent), ("process_alive", timed("process_alive", process_alive)), ("no_new_crash", not timed("health_check", health_check)), ("window", timed("window_state", window_state)), ("runtime_logs", logs())):
                         row.setdefault(k, v)
                     if pending and not pending[0].is_alive():
                         frame = pending[1].get("frame")
