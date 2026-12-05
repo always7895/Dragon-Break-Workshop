@@ -185,6 +185,9 @@ class E5E6aE12Hooks(TempCase):
                 self.assertEqual(st, modops.go_e5_report(ctx)["status"])
         c_no = make_ctx(self.root / "no", catalogue={"build_pipeline": {}})
         self.assertTrue(modops.go_e5_report(c_no) is None and not (c_no.profile_dir / "modops-e5.json").exists())
+        c_smoke = make_ctx(self.root / "smoke", catalogue=self.CAT)
+        c_smoke.size = 0
+        self.assertTrue(modops.go_e5_report(c_smoke) is None and not (c_smoke.profile_dir / "modops-e5.json").exists())
         with mock.patch("modops_build_pipeline.e5_report", side_effect=OSError("x")):
             self.assertEqual("UNVERIFIED", modops.go_e5_report(ctx)["status"])
         src = Path(modops.__file__).read_text(encoding="utf-8")

@@ -1974,7 +1974,7 @@ def _post_verify_grass(ctx, scale, grass_precache):
     except Exception: fingerprint = ""
     return _log_ret(f"[grass] post-verify: {(result := autogen.grass_after_verify(ctx, scale, autogen.default_hooks(ctx), grass_precache=grass_precache, fingerprint=fingerprint)).get('status')}", result)
 def go_e5_report(ctx):
-    if ctx.dry or not ctx.catalogue.is_file() or not ctx.profile_dir.is_dir(): return None
+    if ctx.dry or not ctx.catalogue.is_file() or not ctx.profile_dir.is_dir() or getattr(ctx, "_size_selected", getattr(ctx, "size", None)) == 0: return None
     if not isinstance((body := build.get("bodyslide") if isinstance((build := load_json(ctx.catalogue).get("build_pipeline") or {}), dict) else None), dict): return None
     try:
         from modops_build_pipeline import e5_report
