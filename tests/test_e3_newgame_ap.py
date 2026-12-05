@@ -125,13 +125,16 @@ class E3(unittest.TestCase):
         res = ng.prove_landing(s3, 1, saves_dir=self.saves, active=ACTIVE, deadline=1000, sleep=sleep, now=lambda: clock[0])
         self.assertEqual(("PASS", 3), (res["status"], seen[0]))
         for p in self.saves.glob("modopsng.*"): p.unlink()
-        s4, c4, con_open, buf = Sender(), [0], [True], [[]]
+        s4, c4, con_open, buf, closes, stray = Sender(), [0], [True], [[]], [0], []
         orig_send = s4.send
+        s4.closes = lambda: closes[0]
         def parity_send(pid, key):
             orig_send(pid, key)
             if key == "grave":
+                closes[0] += con_open[0]
                 con_open[0] = not con_open[0]
                 buf[0].clear()
+            elif not con_open[0]: stray.append(key)
             elif con_open[0]:
                 if key == "enter":
                     if "".join(buf[0]) == "save modopsng": self.ess(location="Helgen Inn")
@@ -139,7 +142,7 @@ class E3(unittest.TestCase):
                 else: buf[0].append(" " if key == "space" else "." if key == "period" else key)
         s4.send = parity_send
         res4 = ng.prove_landing(s4, 1, saves_dir=self.saves, active=ACTIVE, deadline=1000, sleep=lambda s: c4.__setitem__(0, c4[0] + s), now=lambda: c4[0])
-        self.assertEqual(("PASS", "Helgen Inn"), (res4["status"], res4["location"]))
+        self.assertEqual(("PASS", "Helgen Inn", [], False), (res4["status"], res4["location"], stray, con_open[0]))
         for p in self.saves.glob("modopsng.*"): p.unlink()
         c2 = [0]
         self.assertEqual(("UNVERIFIED", True, 30), (ng.prove_landing(Sender(), 1, saves_dir=self.saves, active=ACTIVE, deadline=30,

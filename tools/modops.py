@@ -2214,7 +2214,7 @@ def go_ap_cycle(ctx, *, cycle=None, spec=None):
             extra = {"on_hook": _e3_hook} if cycle is None else {}
             evidence = (cycle or modops_newgame.run_ap_cycle)(
                 spec, saves_dir=saves_dir, active=active, refs=refs, launch=do_launch,
-                close=lambda _pid: stop_owned_skyrim(set()), sender=modops_newgame.KeySender(_skyrim_hwnd),
+                close=lambda _pid: stop_owned_skyrim(set()), sender=modops_newgame.KeySender(_skyrim_hwnd, closes=lambda: modops_worldqa._try_or(lambda: (Path(ctx.ini) / "SKSE" / "po3_ConsolePlusPlus.log").read_text(encoding="utf-8", errors="replace").count("Saving console history"), 0, OSError)),
                 read_skse_log=lambda: (Path(ctx.ini) / "SKSE" / "skse64.log").read_text(encoding="utf-8", errors="replace"), **extra)
     finally:
         ctx._go_report["new_game_e3_launch"] = ctx._go_launch_budget.record()

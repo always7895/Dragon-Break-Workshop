@@ -77,7 +77,7 @@ def saves_exist(saves_dir):
 def resolve_steps(spec, *, saves_dir):
     return [dict(s, repeat=(1 if saves_exist(saves_dir) else 0)) if s.get("repeat") == "saves_exist" else dict(s) for s in (spec.get("steps") or DEFAULT_STEPS)]
 class KeySender:
-    def __init__(self, hwnd_for_pid): self.hwnd_for_pid = hwnd_for_pid
+    def __init__(self, hwnd_for_pid, closes=lambda: 0): self.hwnd_for_pid, self.closes = hwnd_for_pid, closes
     def send(self, pid, key):
         import ctypes
         from modops_worldqa import _input_types
@@ -139,8 +139,10 @@ def console_command(sender, pid, text, *, sleep=time.sleep):
     sender.send(pid, "enter")
     sleep(1.0)
 def _in_console(sender, pid, sleep, *cmds, hold_s=0.0):
+    closes = getattr(sender, "closes", lambda: 0)()
     sender.send(pid, "grave")
     sleep(1.0)
+    if getattr(sender, "closes", lambda: 0)() > closes: (sender.send(pid, "grave"), sleep(1.0))  # a loading screen reopened the console, so that grave closed it
     for cmd in cmds: console_command(sender, pid, cmd, sleep=sleep)
     if hold_s: sleep(hold_s)
     sender.send(pid, "grave")
@@ -256,7 +258,6 @@ def prove_landing(sender, pid, *, saves_dir, active, deadline, sleep=time.sleep,
         if ess.is_file() and ess.stat().st_mtime_ns > newer_than_ns:
             result = landing_from_ess(ess, active, markers=markers, exact=exact)
             if result["status"] in ("PASS", "FAIL"): return result
-        else: sender.send(pid, "grave")
         if now() >= deadline: return result
         sleep(interval)
 def drive_ap(sender, pid, refs, *, choice_keys=("down", "enter"), judge=None, sleep=time.sleep, on_hook=None):
