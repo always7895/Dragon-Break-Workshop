@@ -107,10 +107,10 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
         reply, ok = until(qa_at_spot, 4.0)
         if not ok: result.setdefault("spot_misses", []).append({k: reply.get(k) for k in ("pos_x", "pos_y", "pos_z", "yaw", "attack_state", "staggered")})
         return verdict(ok, "QA_SPOT_READ_BACK", "QA_SPOT_UNVERIFIED")
-    def engage(tries, attempt, predicate, timeout):
+    def engage(tries, attempt, predicate, timeout, far=DUMMY_REACH[1]):
         reply = None
         for _ in range(tries):
-            hold_dummy()
+            hold_dummy(far)
             settle_for_input()
             attempt()
             reply, seen = until(predicate, timeout)
@@ -154,7 +154,7 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
         before = state()
         health0 = before.get("dummy_health")
         _must_rt(_num(health0) and health0 > 1.0, "DUMMY_HEALTH_UNVERIFIED")
-        reply, hit = engage(tries, act, lambda s: s.get("dummy_dead") is True or (_num(s.get("dummy_health")) and s["dummy_health"] < health0 - 0.01), timeout)
+        reply, hit = engage(tries, act, lambda s: s.get("dummy_dead") is True or (_num(s.get("dummy_health")) and s["dummy_health"] < health0 - 0.01), timeout, DUMMY_MELEE_REACH)
         return before, health0, reply, hit
     def light_attack():
         need_dummy()
@@ -167,7 +167,7 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
                        health_before=health0, health_after=reply.get("dummy_health"), attack_states=samples, dummy_distance=reply.get("dummy_distance"))
     def power_attack():
         need_dummy()
-        before, health0, reply, landed = damage_probe(2, lambda: sender.button("left", 1400, during=lambda: (state(), frame("midswing")), first_ms=500), 3.0)
+        before, health0, reply, landed = damage_probe(3, lambda: sender.button("left", 1400, during=lambda: (state(), frame("midswing")), first_ms=500), 3.0)
         return verdict(landed, "POWER_ATTACK_TARGET_STAGGERED_OR_HIT", "POWER_ATTACK_NO_STAGGER", dummy_staggered=reply.get("dummy_staggered"), health_before=health0,
                        health_after=reply.get("dummy_health"), stagger_events=(reply.get("dummy_stagger_events") or 0) - (before.get("dummy_stagger_events") or 0))
     def tdm_lock_on():
