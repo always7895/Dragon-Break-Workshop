@@ -256,6 +256,7 @@ def prove_landing(sender, pid, *, saves_dir, active, deadline, sleep=time.sleep,
         if ess.is_file() and ess.stat().st_mtime_ns > newer_than_ns:
             result = landing_from_ess(ess, active, markers=markers, exact=exact)
             if result["status"] in ("PASS", "FAIL"): return result
+        else: sender.send(pid, "grave")
         if now() >= deadline: return result
         sleep(interval)
 def drive_ap(sender, pid, refs, *, choice_keys=("down", "enter"), judge=None, sleep=time.sleep, on_hook=None):
@@ -270,6 +271,7 @@ def drive_ap(sender, pid, refs, *, choice_keys=("down", "enter"), judge=None, sl
     sleep(2.5)
     _in_console(sender, pid, sleep, "player.moveto " + refs["trigger"][0])
     if callable(on_hook): on_hook("after_moveto", pid)
+    sleep(5.0)
 def _unlink_save_pair(saves: Path, stem: str):
     for suffix in (".ess", ".skse"): (saves / (stem + suffix)).unlink(missing_ok=True)
 def run_ap_cycle(spec, *, saves_dir, active, refs, launch, close, sender, read_skse_log, judge=None, sleep=time.sleep, now=time.monotonic, slot=SAVE_SLOT, on_hook=None):

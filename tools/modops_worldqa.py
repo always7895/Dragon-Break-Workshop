@@ -3010,22 +3010,24 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
         evidence["native_session_budget"] = list(native_budget.skipped)
         if res["status"] == "PASS" or res["reason"] is None: finish(NATIVE_SESSION_BUDGET, status="UNVERIFIED", **details)
         return True
-    def settle_pending_vision():
+    def settle_pending_vision(gating_only=False):
         if not vision_jobs: return
         import modops_uiqa
-        pool, deadline, submit = vision_jobs.pop("pool"), vision_jobs.pop("deadline"), vision_jobs.pop("submit")
+        pool, deadline, submit = vision_jobs["pool"], vision_jobs["deadline"], vision_jobs["submit"]
         try:
             submit()
-            res["camera_qa"], res["combat_vision"] = settle_vision_jobs(vision_jobs["camera"], deadline), settle_vision_jobs(vision_jobs["combat"], deadline)
-            res["main_menu_qa"] = settle_vision_jobs({"main_menu": vision_jobs["menu"]}, deadline)["main_menu"]
-            modops_uiqa.log_english_text("main_menu", res["main_menu_qa"])
-            for row, fut in (vision_jobs.get("menu_ui") or ()):
-                modops_uiqa.apply_ui_verdict(row, settle_vision_jobs({row["name"]: fut}, deadline)[row["name"]])
-            if vision_jobs.get("menu_ui") and isinstance(res.get("ui_qa"), dict) and res["ui_qa"].get("status") == "DEFERRED":
-                modops_uiqa.finalize_ui_result(res["ui_qa"], mcm_gating=vision_jobs.get("mcm_gating", True))
+            cam, cbt = vision_jobs["camera"], vision_jobs["combat"]
+            cg = {k: cam.pop(k) for k in list(cam) if not gating_only or k == modops_uiqa.CAMERA_GATING_GROUP}
+            bg = {k: cbt.pop(k) for k in list(cbt) if not gating_only or k.startswith("tpose-")}
+            if cg: res.setdefault("camera_qa", {}).update(settle_vision_jobs(cg, deadline))
+            if bg: res.setdefault("combat_vision", {}).update(settle_vision_jobs(bg, deadline))
+            if vision_jobs.get("menu") is not None:
+                res["main_menu_qa"] = settle_vision_jobs({"main_menu": vision_jobs.pop("menu")}, deadline)["main_menu"]
+                modops_uiqa.log_english_text("main_menu", res["main_menu_qa"])
+            for row, fut in vision_jobs.pop("menu_ui", ()): modops_uiqa.apply_ui_verdict(row, settle_vision_jobs({row["name"]: fut}, deadline)[row["name"]])
+            if isinstance(res.get("ui_qa"), dict) and res["ui_qa"].get("status") == "DEFERRED": modops_uiqa.finalize_ui_result(res["ui_qa"], mcm_gating=vision_jobs.get("mcm_gating", True))
         finally:
-            vision_jobs.clear()
-            pool.shutdown(wait=False, cancel_futures=True)
+            if not gating_only: (vision_jobs.clear(), pool.shutdown(wait=False, cancel_futures=True))
     def mark(event):
         state["signal"] = event
         evidence.setdefault("timeline", []).append({"t": since_launch(), "event": event})
@@ -3409,13 +3411,13 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
             evidence.update(native_session_deadline_t=round(session_deadline - state["launched"], 1), native_session_end_t=round(native_budget.end - state["launched"], 1), native_menus_deadline_t=round(menus_deadline - state["launched"], 1))
             camera_jobs, combat_jobs, menu_vision_queue, menu_vision_jobs, mcm_gating_flag = {}, {}, [], [], not smoke
             def submit_pending_vision():
-                if vision_jobs.get("menu") is not None: return
+                if "vision_jobs_submitted" in evidence: return
                 vision_jobs["menu"] = vision_pool.submit(before_native_deadline, session_deadline, functools.partial(ui_verdict, initial_menu_frame, "main_menu", judge=bg_judge, profile_dir=ctx.profile_dir, report_only=smoke_menu_report_only))
                 menu_vision_jobs.extend((row, vision_pool.submit(modops_uiqa._recheck_verdict, frame, extra, lambda f, k=name, r=ro: ui_verdict(f, k, judge=bg_judge, profile_dir=ctx.profile_dir, report_only=r), time_left=lambda: session_deadline - time.time(), deadline_reason="JUDGE_UI_BUDGET_EXCEEDED", first_key="first_verdict", distinct_extra=True, null_model=True)) for row, frame, extra, name, ro in menu_vision_queue)
-                camera_jobs.update({lbl: vision_pool.submit(camera_group_verdict, cam_groups.get(lbl) or {}, judge=bg_judge, profile_dir=ctx.profile_dir, gating=(lbl == modops_uiqa.CAMERA_GATING_GROUP), time_left=lambda: session_deadline - time.time()) for lbl in sorted(CAMERA_JUDGED_GROUPS, key=lambda l: l == modops_uiqa.CAMERA_GATING_GROUP)})
                 combat_res = res.get("combat_qa") if isinstance(res.get("combat_qa"), dict) else {}
-                combat_jobs.update({"face-" + i["subject"]: vision_pool.submit(before_native_deadline, session_deadline, functools.partial(combat_qa.judge_face, i.get("paths") or i["path"], bg_judge, ctx.profile_dir)) for i in (combat_res.get("faces") or [])})
                 combat_jobs.update({"tpose-" + i["label"]: vision_pool.submit(before_native_deadline, session_deadline, functools.partial(combat_qa.judge_tpose, i["path"], bg_judge, ctx.profile_dir)) for i in (combat_res.get("frames") or []) if i.get("label") in ("midswing", "shout", "mounted")})
+                camera_jobs.update({lbl: vision_pool.submit(camera_group_verdict, cam_groups.get(lbl) or {}, judge=bg_judge, profile_dir=ctx.profile_dir, gating=(lbl == modops_uiqa.CAMERA_GATING_GROUP), time_left=lambda: session_deadline - time.time()) for lbl in sorted(CAMERA_JUDGED_GROUPS, key=lambda l: l != modops_uiqa.CAMERA_GATING_GROUP)})
+                combat_jobs.update({"face-" + i["subject"]: vision_pool.submit(before_native_deadline, session_deadline, functools.partial(combat_qa.judge_face, i.get("paths") or i["path"], bg_judge, ctx.profile_dir)) for i in (combat_res.get("faces") or [])})
                 evidence["vision_jobs_submitted"] = len(camera_jobs) + len(combat_jobs) + len(menu_vision_jobs) + 1
             vision_jobs.update(pool=vision_pool, deadline=session_deadline, camera=camera_jobs, combat=combat_jobs, menu=None, menu_ui=menu_vision_jobs, mcm_gating=mcm_gating_flag, submit=submit_pending_vision)
             res["ui_qa"] = ({"status": "SKIPPED_DIAGNOSTIC"} if skip_ui_menus else modops_uiqa.run_ui_checks(ui_sender, native, capture=ui_cap, profile_dir=ctx.profile_dir, health_check=check, judge=judge_frame, phase="menus", deadline_s=menus_deadline - native_budget.clock(), deferred_checks=menu_vision_queue, **smoke_ui_flags))
@@ -3561,12 +3563,8 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
                 mcm_ui = modops_uiqa.run_ui_checks(ui_sender, native, capture=ui_cap, profile_dir=ctx.profile_dir, health_check=check, judge=judge_frame, phase="mcm", deadline_s=native_budget.deadline_before("visits", "menu_close") - native_budget.clock(), **smoke_ui_flags)
                 res["ui_qa"] = modops_uiqa.merge_ui_results(res["ui_qa"], mcm_ui)
                 if "CLOSE_UNVERIFIED" in mcm_ui.get("reason", ""): return fail_if_live("UI_MENU_CLOSE_UNVERIFIED")
-        settle_pending_vision()
+        settle_pending_vision(gating_only=True)
         if visual_checks and res["status"] == "PASS":
-            _, camera_warnings = modops_uiqa.camera_gate(res.get("camera_qa"))
-            if camera_warnings:
-                res["camera_warnings"] = camera_warnings
-                print("[world] WARNING: report-only camera verdicts: " + ", ".join(f"{w['group']}={w['status']}" for w in camera_warnings))
             smoke_ro = [{"name": "main_menu." + str(i.get("part")), "status": i.get("status"), "reason": i.get("reason")} for i in ((res.get("main_menu_qa") or {}).get("report_only") or [])] + list((res.get("ui_qa") or {}).get("report_only") or [])
             smoke_ro = [w for w in smoke_ro if w.get("status") != "PASS"]
             if smoke and smoke_ro:
@@ -3593,6 +3591,10 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
                 if native_budget is not None and native_budget.skipped: evidence["native_session_budget"] = list(native_budget.skipped)
                 visits_failed = res.get("reason") != NATIVE_SESSION_BUDGET
                 return
+        settle_pending_vision()
+        if visual_checks and res["status"] == "PASS" and (camera_warnings := modops_uiqa.camera_gate(res.get("camera_qa"))[1]):
+            res["camera_warnings"] = camera_warnings
+            print("[world] WARNING: report-only camera verdicts: " + ", ".join(f"{w['group']}={w['status']}" for w in camera_warnings))
         # Full native restore after the save-check and the MCM pages (T22).
         do_restore = lambda extra=(): _try_or(lambda: native.restore(alive=pid_alive), None, (NativeQAError, OSError, ValueError, *extra), lambda exc: {"status": "UNVERIFIED", "error": str(exc)})
         restored = do_restore()
