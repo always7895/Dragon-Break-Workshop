@@ -129,5 +129,19 @@ class L3PassAndStageTests(unittest.TestCase):
                                 alive=lambda: True, crash_probe=lambda: None, save_cycle=saves, check=lambda: False, finish=lambda r, **k: None, mark=lambda e: None, latest_crash=lambda: None)
             self.assertEqual((want_calls, want), (calls, (ev["l3"]["cyc"]["status"], ev["l3"]["cyc"].get("first_save"))))
 
+    def test_l3_cycle_console_not_open_recovery(self):
+        nope, amb = "SAVE_INPUT_CONSOLE_NOT_OPEN", "CONSOLE_STATE_AMBIGUOUS"
+        for states, want in (([False, True, False], (["Grave"], 6, [2, 10], "PASS", "OK")), ([False, True, True], (["Grave"], 0, [2], "UNVERIFIED", amb)),
+                             ([True, False], ([], 0, [2], "UNVERIFIED", amb)), ([False, False], ([], 0, [2], "UNVERIFIED", nope))):
+            keys, steps, calls, ev = [], [], [], {}
+            native = mock.Mock(request=lambda cmd, q=list(states): {"ok": True, "menu_blocked": q.pop(0)} if cmd == "state" else steps.append(cmd) or {"ok": True, "yaw": 0.0})
+            saves = lambda n: calls.append(n) or ({"status": "UNVERIFIED", "reason": nope, "timings": {"t": 1}} if len(calls) == 1 else {"status": "PASS", "reason": "OK"})
+            with mock.patch.object(l3, "run_l3", lambda *, hop, run, cycle: {"status": "PASS", "reason": "OK", "cyc": cycle(1, l3.CHAIN[0])}):
+                wq.run_l3_stage(ev, {}, sky_ok=True, sender=mock.Mock(key=keys.append), native=native, capture=lambda l: None, wait=lambda s: False, sample=lambda: sky(l3.CHAIN[0]),
+                                alive=lambda: True, crash_probe=lambda: None, save_cycle=saves, check=lambda: False, finish=lambda r, **k: None, mark=lambda e: None, latest_crash=lambda: None)
+            cyc = ev["l3"]["cyc"]
+            self.assertEqual(want, (keys, len(steps), calls, cyc["status"], cyc["reason"]), states)
+            self.assertEqual({"t": 1} if want[4] != "OK" else None, cyc["save"]["timings"], states)
+
 if __name__ == "__main__":
     unittest.main()

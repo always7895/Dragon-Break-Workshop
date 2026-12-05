@@ -1481,15 +1481,7 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive, windo
         if not result["within_budget"]: result.update(status="UNVERIFIED", reason="ACTION_TIME_BUDGET")
     return result
 def visits_due(visual_checks, smoke, screenshots, status): return bool(visual_checks and not smoke and screenshots and status == "PASS")
-# Bare-PC deterministic VERIFY fallback. A PC with ZERO vision backends cannot judge screenshots, so the
-# visual gate would always end VISUAL_OR_ACTION_QA_UNVERIFIED. Native evidence alone is accepted only when:
-# 1. the detect() listing is healthy and every vision-job backend before "none" is UNAVAILABLE with a
-#    not-present reason. Installed-but-unverified (UNSAFE_TOOLS, INSTALLED_NOT_PROBED, ISOLATED_NO_AUTH) stays strict;
-# 2. every non-PASS visual verdict is VISION_NO_VERIFIED_BACKEND, all its attempts are bare UNAVAILABLE
-#    (no CIRCUIT_OPEN, error, quota, timeout, low confidence or wrong choice), and its screenshot is on disk;
-# 3. actions, extra_actions, combat_qa, perf, face fix and a run save_check passed; every native menu close
-#    passed; every required UI row exists; MCM rows are missing only because navigation had no backend.
-# Smoke runs never qualify. Log gates still run after the game closes.
+# Bare-PC VERIFY fallback (zero vision backends): native evidence passes only if every vision backend is absent, every visual miss is VISION_NO_VERIFIED_BACKEND with its shot on disk, and all native gates passed; never for smoke.
 VISION_ABSENT_REASONS = frozenset(("NOT_INSTALLED", "LOCAL_PORT_CLOSED", "LOCAL_CPU_SERVICE_DOWN"))
 def _shot_on_disk(path): return isinstance(path, str) and bool(path) and Path(path).is_file()
 def _no_backend_verdict(verdict):
@@ -1601,10 +1593,18 @@ def run_l3_stage(res, evidence, *, sky_ok, sender, native, capture, wait, sample
         crash = crash_probe()
         if crash or not alive(): ev["error"] = "NEW_CRASH_LOG" if crash else "PROCESS_EXIT"
         return ev
+    blocked = lambda: _try_or(lambda: r.get("menu_blocked") if isinstance(r := native.request("state"), dict) and r.get("ok") is True else None, None, (NativeQAError, OSError, ValueError)) if native is not None else None
     def cycle(number, spec):
-        first = save_cycle(number + 1)  # one retry: a passing Riften NPC swallowed the typed save in L3 run 5
-        saved, after = (save_cycle(number + 9) if first.get("reason") == "SAVE_FILE_NOT_CREATED" else first), modops_visits.observe(safe_sample())
-        status, reason = saved.get("status"), saved.get("reason")
+        pre_b, first = blocked(), save_cycle(number + 1)  # retries: a Riften NPC swallowed the typed save (L3 run 5); a dark doorway hid the opened console (run 6)
+        why, fail = first.get("reason"), {"status": "UNVERIFIED", "timings": first.get("timings") or {}}
+        if why == "SAVE_FILE_NOT_CREATED": saved = save_cycle(number + 9)
+        elif why != "SAVE_INPUT_CONSOLE_NOT_OPEN" or (blocked() is not True and pre_b is not True): saved = first
+        elif pre_b is not False: saved = dict(fail, reason="CONSOLE_STATE_AMBIGUOUS")  # a menu may have been up before the save: never toggle Grave blind
+        else:  # menu_blocked went False -> True during the save, so the save opened the console: close it, turn away from the doorway, retry
+            closed = (sender.key("Grave"), not wait(0.6) and blocked() is False)[1]  # still blocked: Dialogue, Pause or another menu is up
+            for _ in range(6 if closed else 0): yaw("yaw_step")  # 6 yaw steps = 180 degrees
+            saved = (save_cycle(number + 9) if not wait(0.5) else dict(fail, reason="L3_ABORTED")) if closed else dict(fail, reason="CONSOLE_STATE_AMBIGUOUS")
+        status, reason, after = saved.get("status"), saved.get("reason"), modops_visits.observe(safe_sample())
         if status == "PASS" and not modops_visits.cell_matches(spec, after):
             status, reason = ("FAIL", "RELOAD_WRONG_CELL") if after.get("loaded") else ("UNVERIFIED", "RELOAD_CELL_UNREAD")
         return {"status": status, "reason": reason, "cell": modops_visits._cell_view(after), "save": {k: saved.get(k) for k in ("status", "reason", "timings")}, **({} if first is saved else {"first_save": {k: first.get(k) for k in ("status", "reason")}})}
