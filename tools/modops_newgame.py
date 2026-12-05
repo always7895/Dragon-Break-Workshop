@@ -11,7 +11,7 @@ SCANCODES = {"enter": (0x1C, False), "escape": (0x01, False), "space": (0x39, Fa
 for _row, _start in (("qwertyuiop", 0x10), ("asdfghjkl", 0x1E), ("zxcvbnm", 0x2C), ("1234567890", 0x02)):
     for _i, _c in enumerate(_row): SCANCODES.setdefault(_c, (_start + _i, False))
 AP_AUTOSAVE_OFF = {("MAIN", "bSaveOnPause"): "0", ("MAIN", "bSaveOnTravel"): "0", ("MAIN", "bSaveOnWait"): "0", ("MAIN", "bSaveOnRest"): "0", ("SaveGame", "fAutosaveEveryXMins"): "9999"}
-MENU_STEPS = [{"wait": 3}, {"key": "up", "repeat": 10}, {"key": "down", "repeat": "saves_exist"}, {"key": "enter"}, {"wait": 2}, {"key": "enter"}, {"wait": 65}, {"hook": "before_chargen"}, {"key": "r"}, {"wait": 2}, {"key": "left"}, {"wait": 0.5}, {"key": "enter"}, {"wait": 2}, {"key": "left"}, {"wait": 0.5}, {"key": "enter"}, {"wait": 2}, {"key": "left"}, {"wait": 0.5}, {"key": "enter"}, {"hook": "after_chargen"}]
+MENU_STEPS = [{"wait": 3}, {"key": "up", "repeat": 10}, {"key": "down", "repeat": "saves_exist"}, {"key": "enter"}, {"wait": 2}, {"key": "enter"}, {"wait": 65}, {"hook": "before_chargen"}, {"key": "r"}, {"wait": 2}, {"key": "left"}, {"wait": 0.5}, {"key": "enter"}, {"wait": 2}, {"key": "p"}, {"wait": 0.5}, {"key": "enter"}, {"wait": 2}, {"key": "left"}, {"wait": 0.5}, {"key": "enter"}, {"wait": 2}, {"hook": "after_chargen"}]
 DEFAULT_STEPS = [dict(s) for s in MENU_STEPS]
 _sha = sha256_bytes
 class NewGameError(RuntimeError):
@@ -258,7 +258,7 @@ def prove_landing(sender, pid, *, saves_dir, active, deadline, sleep=time.sleep,
             if result["status"] in ("PASS", "FAIL"): return result
         if now() >= deadline: return result
         sleep(interval)
-def drive_ap(sender, pid, refs, *, choice_keys=("down", "down", "enter"), judge=None, sleep=time.sleep, on_hook=None):
+def drive_ap(sender, pid, refs, *, choice_keys=("down", "enter"), judge=None, sleep=time.sleep, on_hook=None):
     if callable(on_hook): on_hook("before_ap_menu", pid)
     _in_console(sender, pid, sleep, "prid " + refs["menu"][0], "activate player")
     sleep(3.5)
