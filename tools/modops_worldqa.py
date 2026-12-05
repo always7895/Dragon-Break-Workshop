@@ -1597,7 +1597,7 @@ def run_l3_stage(res, evidence, *, sky_ok, sender, native, capture, wait, sample
             end = clock() + seconds
             while clock() < end and not check(): sender.key("W", hold_ms=int(modops_l3.PROBE_S * 1000), during=probe)
         ev = modops_l3.straight_run(request=native.request, jump=lambda: sender.key("Space", hold_ms=250), toggle_run=lambda: (sender.key("CapsLock"), sender.key("CapsLock")), hold_forward=hold_forward,
-            probe=lambda: modops_l3.grid_of(modops_visits.observe(safe_sample()).get("position")))
+            probe=lambda: modops_l3.grid_of((p := modops_visits.observe(safe_sample()).get("position"), evidence.setdefault("l3_positions", []).append(p))[0]))
         crash = crash_probe()
         if crash or not alive(): ev["error"] = "NEW_CRASH_LOG" if crash else "PROCESS_EXIT"
         return ev
