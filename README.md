@@ -1,26 +1,37 @@
 # Dragon Break Workshop
 
-Dragon Break Workshop prepares a Mod Organizer 2 (MO2) profile for Steam Skyrim Special Edition **1.7.104** on Windows. The 1,000 tier has prior live verification on an existing installation. A new run must earn its own `VERIFY_PASS`.
+Dragon Break Workshop prepares a portable Mod Organizer 2 (MO2) installation and profile for Steam Skyrim Special Edition **1.7.104** on Windows, with Traditional Chinese (Taiwan) localization. Both the **1,000** and **1,500** tiers (`1,581` catalogue entries: `1,072` at tier `1000` and `509` at tier `1500`; `1,577` enabled, `4` kept-disabled) have live `VERIFY_PASS`, `C1` quality-ladder, `L3` long-run stability, grass precache, DynDOLOD, and `L2` second-`go` fastpath evidence on an existing installation. Every new installation or profile run must earn its own `VERIFY_PASS`.
 
-## Start
+## Bare-PC cold install and start
 
-You need Windows, Steam Skyrim SE 1.7.104 with the three official DLCs, and internet access. The Python toolkit uses Python 3 and the standard library. The launcher can provision pinned Python and other missing prerequisites. A free Nexus Mods account is needed for missing Nexus archives; Premium is not required.
+1. **Prepare Steam Skyrim SE 1.7.104 outside `Program Files`:**
+   - Install Steam Skyrim Special Edition **1.7.104** with `Skyrim.esm`, `Update.esm`, `Dawnguard.esm`, `HearthFires.esm`, and `Dragonborn.esm` in a Steam library **outside** `C:\Program Files` and `C:\Program Files (x86)` (if installed there, open Steam > Settings > Storage, add a library such as `D:\SteamLibrary` or `E:\SteamLibrary`, and Move Skyrim Special Edition).
+   - In Steam > Library > right-click **Skyrim Special Edition** > Properties > Updates, set Automatic Updates to **Only update this game when I launch it**. After first-time initialization, always start the game through Dragon Break Workshop, never with Steam's Play button.
+   - If Skyrim Special Edition has never been started on this PC (no `Skyrim.ini` or `SkyrimPrefs.ini` under `Documents\My Games\Skyrim Special Edition` and no Bethesda `Installed Path` registry entry), start it **once** from Steam to the launcher or main menu so default INIs exist, then quit immediately.
+2. **Extract to a short plain folder outside OneDrive:**
+   - Extract the release archive (or clone the repository) to a plain folder with no symlinks or junctions, outside `Program Files` and OneDrive, at most **34 characters** long (for example `C:\DBW` or `E:\DBW-ColdTest-v110`, keeping `<root>\MO2` at most **38 characters** so the deepest staged mod path stays within Windows `MAX_PATH` 259 characters).
+   - Path-depth scope: for `E:\DBW-ColdTest-v110` the computed deepest leaf is `245` characters (`<= 259`): `<mo2_root>\mods\` plus the larger of an installed mod path (`194`) and the install staging leaf `.modops-stage-<32 hex>\unpacked\` plus the deepest catalogue-relative path (`159`). This bound does not cover 7-Zip extraction under `%TEMP%\modops-archive-*`, FOMOD source paths inside an archive, or generated `McmRecorder/` targets; keep `%TEMP%` short. `M1` neither sets nor requires `LongPathsEnabled = 1`; the `<= 259` bound is the only supported path limit.
+   - Recommended OS checks (reported by bootstrap `[preflight]`): set the Windows pagefile to **System managed size** or a custom maximum of at least `20480 MB` (code enforces only `PAGEFILE_MIN_MB = 20480` as a warning; a `>= 40 GB` commit ceiling is recommended, not enforced, for 1,500-tier LOD and grass generation), and add Windows Defender folder exclusions for `<game_root>`, `<root>\MO2`, `<root>\ModOps-Tools`, and `<root>\MO2\downloads`.
+3. **Optional `config/local-settings.json` overrides:**
+   - Every key in `config/local-settings.json` is optional; copy from `config/local-settings.example.json` only to override a derived default (`mo2_root` defaults to `<root>\MO2`, `backup_dir` to `<root>\Backups`, `tools_dir` to `<root>\ModOps-Tools`, `downloads_dir` to `<mo2_root>\downloads`).
+   - **Archive cache (`download_cache_dir`):** when `<mo2_root>` is on a non-system drive (such as `D:` or `E:`), `download_cache_dir` defaults automatically to `<drive>\DBW-Cache` (for example `E:\DBW-Cache`); otherwise set `"download_cache_dir"` to an absolute non-overlapping folder or `"off"`. A read-only `DBW-Cache` is supported: cached archives verify by SHA-256/MD5, and cache-miss retention logs a non-fatal warning without stopping `go`.
+   - **OneDrive Documents isolation:** if Windows redirects `Documents` into OneDrive, set `"ini_dir"` in `config/local-settings.json` to an absolute folder outside OneDrive (for example `"C:\\DBW\\INIs"`). Portable MO2 (`portable.txt`) keeps `LocalSettings=true` and `LocalSaves=true` in `profiles/<profile>/settings.ini`.
+4. **Build (source only), configure, and press Start:**
+   - In a release folder, double-click **`DragonBreak.exe`** beside `tools/modops.py`. In a source checkout, run **`go.cmd`**; it compiles `DragonBreak.exe` offline if stale and opens the launcher.
+   - Open **Settings**, choose profile (`ModOps-Main`) and size (`Smoke test`, `1000`, or `1500`), leave `--play` unchecked for verification, save, and click **Start**.
+   - **Verify (default):** prepares the profile, runs one SKSE startup, Riverwood world QA, Whiterun/dungeon visits (full tiers), closes the game, runs post-verify generators/readback/E3 new-game checks when due, and runs guarded cleanup. Only completed checks produce `VERIFY_PASS`.
+   - **Play:** enable `--play` in Settings to launch a normal-profile session and keep it open. Play mode is not in-world VERIFY.
+   - **Smoke:** a 14-entry cold-install verification profile (`config/smoke-tier.json`), self-contained with zero owner-local mod dependencies.
+5. **Owner actions during launcher and bootstrap provisioning:**
+   - Host runtime prerequisites: Microsoft Visual C++ 2015-2022 Redistributable x64 (`>= 14.44.35211.0`, SHA-256 pinned `VC_redist.x64.exe`) is required by SSE Engine Fixes and the SKSE plugins; approve its one-time prompt and Windows UAC dialog if missing. `.NET Desktop Runtime` is required only when a pinned tool that is not self-contained (such as `Pandora`) runs; the Synthesis bundle is self-contained and `DragonBreak.exe` uses the in-box .NET Framework 4.x.
+   - `DragonBreak.exe` provisions embeddable Python `3.13.15` (SHA-256 pinned) when no verified Python 3.12+ exists; bootstrap then downloads and SHA-256-verifies `7zr.exe` `26.06`, portable MO2 `2.5.2`, and SSE Engine Fixes Part 2 (`6.0.2`) when missing. If `skse64_loader.exe` and `skse64_1_7_104.dll` are not yet in `<game_root>` and `skse64_2_03_01.7z` is not in `<downloads_dir>` or `Downloads`, bootstrap opens `<downloads_dir>/modops-bootstrap-downloads.html`; click the official SKSE `2.3.1` link once and bootstrap resumes automatically.
+   - For Nexus archives not already in `<downloads_dir>` or `download_cache_dir`, sign in on Nexus Mods (free account; Premium is not required), solve any CAPTCHA, and click the listed links on the automatically opened `<downloads_dir>/modops-nexus-click.html` page. The toolkit never automates Nexus website clicks and resumes once arriving archives pass hash checks.
 
-Double-click **`DragonBreak.exe`** in the project root beside `tools/modops.py`. In a source checkout, run **`go.cmd`**; it builds the executable if stale, then starts it. Choose the profile and size in Settings, then Start.
-
-- **Verify:** the default runs the prepared profile through one SKSE startup and Riverwood world QA, closes the game, and checks cleanup. Only completed checks can produce `VERIFY_PASS`.
-- **Play:** enable `--play` in Settings to keep a normal-profile session open. This is not in-world VERIFY.
-- **Smoke:** a 14-entry test profile, not proof of a fresh full installation.
-
-The toolkit checks requirements and archive identity, acquires verified GitHub/direct files, installs verified archives, prepares MO2/SKSE and other pinned prerequisites, sets profile order, runs LOOT with a guarded fallback, applies configured generators, prepares Traditional Chinese localization, and checks compatibility before launch. It snapshots affected files before changes and backs up saves before the game starts. Optional generators run only when configured and safe. After a complete VERIFY, guarded cleanup removes obsolete mods, unneeded downloads and older backups; cleanup failure prevents `VERIFY_PASS`.
-
-**Owner actions:** sign in, solve CAPTCHA, make any payment or upgrade decision, and click Nexus download links on the automatically opened `<downloads>/modops-nexus-click.html` page. The software never automates Nexus website download clicks. It resumes once the required local archives pass identity checks. Missing bootstrap prerequisites may have a separate download page.
-
-For an already configured installation, the direct CLI is `python -B tools/modops.py go --profile ModOps-Main`; it does **not** bootstrap missing launcher prerequisites. Preview without changes using `go --profile ModOps-Main --dry-run`.
+For an already provisioned installation, the direct CLI is `python -B tools/modops.py go --profile ModOps-Main --size 1500`; it does **not** provision missing launcher Python or bootstrap prerequisites. Preview without changes using `python -B tools/modops.py go --profile ModOps-Main --dry-run`.
 
 ## Unattended verification
 
-`DragonBreak.exe --service` consumes a file named `request` in the configured `service.queue` (default `%LOCALAPPDATA%\DragonBreak\runner`). `DragonBreak.exe --install-service` registers the logon task. The service uses `service.worktree` (default: the folder `DragonBreak.exe` runs from), writes `run-<stamp>.log`, `run-<stamp>.exit` and `runner.log`, and honors a `stop` file. Do not place a new request while another run is active. Every path in `config/local-settings.json` is optional; `config/local-settings.example.json` lists each key with its derived default.
+`DragonBreak.exe --service` consumes a file named `request` in the configured `service.queue` (default `%LOCALAPPDATA%\DragonBreak\runner`). `DragonBreak.exe --install-service` registers the logon task. The service uses `service.worktree` (default: the folder `DragonBreak.exe` runs from), writes `run-<stamp>.log`, `run-<stamp>.exit` and `runner.log`, and honors a `stop` file. Do not place a new request while another run is active. Every path in `config/local-settings.json` is optional; `config/local-settings.example.json` lists each path key with its derived default.
 
 ## Recovery and evidence
 
@@ -30,7 +41,7 @@ Affected MO2 profile, INI, mod and game-root files are recorded under `<backup_d
 python -B tools/modops.py restore --snapshot "D:\path\to\snapshot-folder"
 ```
 
-This restores snapshot contents, **not** the separate save backup. Check `<mo2_root>/profiles/<profile>/modops-verify.json`, `modops-world.json`, `modops-worldqa/<stamp>/`, other `modops-*.json` receipts, `logs/go-*.log`, and the service queue logs. A file, a log line or a successful offline test alone is not a live-world PASS.
+This restores snapshot contents, **not** the separate save backup. Live acceptance requires structured receipts under `<mo2_root>/profiles/<profile>/`: `modops-verify.json` (`VERIFY_PASS`), `modops-world.json`, `modops-done.json`, `modops-c1.json` (`tune --c1`), `modops-second-go.json` (second-`go` fastpath), `modops-newgame-e3.json`, `modops-worldqa/<stamp>/`, `logs/go-*.log`, and service queue logs. A file on disk, a log line, or an offline unit test alone is never a live-world PASS.
 
 ## Controls
 
@@ -52,21 +63,28 @@ Already bound by default and left alone: TDM lock-on (middle mouse), TK Dodge (G
 
 ## Limits
 
-- The **1,000 tier** has live evidence on an existing installation. The **1,500 tier** is the audited ceiling (`VERIFIED_MAX`) with no live run yet; **tiers above 1,500 are unverified**. The extra 500 entries at 1,500 are catalogue candidates, not proof of an install. The smoke tier passed a cold install from zero in an isolated root; fresh-PC setup and a fresh full-tier install have not been end-to-end verified.
-- About **2 of 12** recent 1,000-tier VERIFY runs crashed while loading the save-check save right after the in-world action checks. 42 repeated save/load cycles, with and without the QA plugin, did not reproduce it, so the cause is unknown. A crash always fails the run.
-- Another program that opens a console window during VERIFY (for example a scheduled task) can take the foreground. The run then stops as UNVERIFIED instead of typing into that window; rerun it.
-- Kept in English on purpose: **93 kept-original strings** (89 distinct cipher-script, acronym, code and animation-tag texts, listed in `cht-todo.json` `kept_source_entries`), **970 editor-style identifiers**, **2 skipped localization overrides** (a localized winning parent), the Rainbows Remade startup line (an SKSE DLL message, not a script) and the SkyUI `MCM: Registered <N> new menu(s).` line.
-- Grass precache may fall back to live grass; a verified grass cache is not guaranteed.
-- Runtime repair has **not** been proven against a real crash. A boot or offline PASS is not proof of crash-free play.
-- RaceMenu has no 1.7.104 build: no character-creation sliders, and the plugins that need it (XPMSE, RaceMenu morph patches) stay disabled; the Compass Navigation Overhaul MCM page is lost for the same runtime reason.
-- Optional framework APIs are not installed (NPCs Names Distributor, Perk Entry Point Extender, SmoothCam, Merge Mapper). The matching plugins log a notice and run without those features; add them to the catalogue only if the features are wanted.
-- Classic (non-MCM Helper) MCM menus cannot be preset. The only owner in-game steps are the ones a catalogue note requires: EVG Conditional Idles (disable Shield Cover and Modesty), Simple Fishing Overhaul (bait mechanic) and new-game-only setups (Starfrost and Survival, Real Rabbits HD, Simple Taxes Extended). MCM Helper menus without a preset are recorded under `__policy__.defaults_ok` in `config/mcm-presets.json`.
-- Missing or incompatible pinned tools, archives, runtime components, or permissions can block the run. Nexus owner clicks remain mandatory for missing Nexus downloads.
+- **Tier verification and cold-install scope:** the **1,000** and **1,500** tiers (`VERIFIED_MAX = 1500`, `scale.tier_status["1500"] = "VERIFIED"`) are live-verified; **tiers above 1,500 are `UNVERIFIED`**. In `v1.1.0`, the **Smoke** tier (`14` entries) passes a cold install from zero archives in an isolated root (`Smoke` requires a configured local vision CLI backend such as `agy` or `claude`). Full `1,000`/`1,500` profiles still reference **78 `local`** and **22 `translation`** owner-supplied entries (plus `1` Nexus entry awaiting a pinned `fileid`) that `acquire` does not fabricate on an unseeded PC; zero-seed full-tier cold provisioning is scheduled for `v1.2.0`.
+- **Known save-check crash:** About **2 of 12** recent 1,000-tier VERIFY runs crashed while loading the save-check save right after the in-world action checks. 42 repeated save/load cycles, with and without the QA plugin, did not reproduce it, so the cause is unknown. A crash always fails the run.
+- **Bare-PC vision fallback:** on non-smoke `VERIFY` runs where zero AI vision backends are installed on the PC (`NOT_INSTALLED`, `LOCAL_PORT_CLOSED`, or `LOCAL_CPU_SERVICE_DOWN` in `tools/modops_worldqa.py::VISION_ABSENT_REASONS`), `tools/modops_worldqa.py::deterministic_vision_fallback` accepts `DETERMINISTIC_NO_BACKEND` only when all native startup, action, combat, performance, face-fix, UI-closure, and save-check gates pass and screenshots are written to disk. Smoke runs never qualify, and if a vision CLI is installed, screenshot judgments remain strict.
+- **Foreground focus:** another program that steals the foreground window during `VERIFY` stops the run as `UNVERIFIED` instead of sending synthetic keys to the wrong window; rerun when the desktop is idle.
+- **Kept in English on purpose:** **93 kept-original strings** (89 distinct cipher-script, acronym, code and animation-tag texts, listed in `cht-todo.json` `kept_source_entries`), **970 editor-style identifiers**, **2 skipped localization overrides** (a localized winning parent), the Rainbows Remade startup line (an SKSE DLL message, not a script), and the SkyUI `MCM: Registered <N> new menu(s).` line.
+- **Grass precache and LOD:** offline `FasterNGIO 1.6` precache (`python -B tools/modops.py grass --profile ModOps-Main --execute`) and `DynDOLOD` (`python -B tools/modops.py lod --profile ModOps-Main`) require an idle MO2/Skyrim desktop and run sequentially (grass before LOD). `VERIFY` consumes an existing valid grass cache or skips inline helper execution cleanly.
+- **Runtime and framework limits on 1.7.104:** RaceMenu and standalone HDT-SMP/FSMP have no verified `1.7.104` DLL builds, so RaceMenu morph plugins stay disabled and SMP cloth/hair physics remain inert (CBPC bounce remains active); Compass Navigation Overhaul loses its MCM page for the same runtime reason. Optional framework APIs (NPCs Names Distributor, Perk Entry Point Extender, SmoothCam, Merge Mapper) are omitted unless added to the catalogue. Runtime repair has not been proven against an arbitrary crash, and a boot or offline PASS is not proof of crash-free play.
+- **Classic MCM menus:** non-MCM-Helper menus cannot be written offline in `v1.1.0`; optional in-game preferences (EVG Conditional Idles, Simple Fishing Overhaul, Starfrost, Real Rabbits HD, Simple Taxes, Toggle Compass Hotkey) use playable defaults unless adjusted by the owner. MCM Helper menus intentionally left at author defaults are listed under `__policy__.defaults_ok` in `config/mcm-presets.json`.
+- **Mandatory owner boundaries:** credentials, sign-in, CAPTCHA, payment decisions, and Nexus website download clicks remain owner-only.
 
 ## Development
 
+Verified baseline on `develop`: commit `e5b1817fd5a8d7eb40de337a87440333360258b9` (self-hosted GitHub Actions run `47522456489` on `Skyrim-ModOps-Dev-Windows`: `success`). Codebase size at `e5b1817f`: `76` flat `tools/*.py` files (`32,497` LOC) and `218` `tests/*.py` files (`38,913` LOC), combined `71,410` LOC (`<= 74,000` M1 cap, `78.27` mean bytes/line); `tools/modops.py` exposes `27` CLI subcommands. LOC ceilings: `M1` (`v1.1.0`) keeps `tools/*.py <= 32,500`; the post-`v1.1.0` `M2+` 6-engine consolidation may use `tools/*.py <= 36,000`, and `M2+` engine code is never merged into `M1`.
+
+Offline verification gates (`.agents/rules/04-teamwork-and-model-routing.md` and `.agents/rules/05-ultra-lean-lifecycle-and-precision.md`):
+
 ```powershell
+python -B tests/run_parallel.py
 python -B -m unittest discover -s tests -p "test_*.py"
 ```
+
+- `python -B tests/run_parallel.py` passes all `891` tests (including `7` precision tests in `tests/test_precision_required_settings.py`) in `<= 33.0s` across dual `TEMP` runs with `0` repository `__pycache__` directories.
+- `tests/test_smoke_model_translate.py` completes in `< 90s`.
 
 See [localization](docs/LOCALIZATION.md), [mod sources](docs/MOD-SOURCE-POLICY.md) and [build pipeline](docs/build-pipeline.md).
