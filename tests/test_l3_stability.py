@@ -69,8 +69,9 @@ class L3PassAndStageTests(unittest.TestCase):
     def test_l3_pass_flight_commands_and_failures(self):
         game = Game()
         out = drive(game)
-        self.assertEqual(("PASS", "L3_STABLE", 8, 8, ["coc whiterun", "save", "fly_on", "fly_off", "coc mare", "save"], 8, False, 100.0),
-                         (out["status"], out["reason"], out["cell_asserts"], out["reloads"], game.events[:6], game.events.count("save"), game.fly, game.speed))
+        on = game.events.index("fly_on")
+        self.assertEqual(("PASS", "L3_STABLE", 8, 8, ["coc whiterun", "save", "coc mare", "save"], ["coc falkreath", "save", "fly_on", "fly_off", "coc barrow"], 8, False, 100.0),
+                         (out["status"], out["reason"], out["cell_asserts"], out["reloads"], game.events[:4], game.events[on - 2:on + 3], game.events.count("save"), game.fly, game.speed))
         self.assertTrue(out["grid_changes"] >= l3.MIN_GRID_CHANGES and all(h["turn_rad"] >= l3.MIN_TURN_RAD for h in out["hops"].values()))
         self.assertEqual(8, len(l3.CHAIN))
         self.assertTrue(all(c in wq._visit_commands() and all(ch == " " or "a" <= ch <= "z" or "0" <= ch <= "9" for ch in c) for c in l3.COMMANDS))
@@ -83,7 +84,7 @@ class L3PassAndStageTests(unittest.TestCase):
         cr = drive(gc)
         self.assertEqual(("CRASH", True, "PROCESS_EXIT", 4), (cr["status"], cr["crash"], cr["reason"], gc.hops))
         gl = drive(Game(grid_step=100.0))
-        self.assertEqual(("FAIL", "GRID_CHANGES_LOW", 1), (gl["status"], gl["reason"], gl["reloads"]))
+        self.assertEqual(("FAIL", "GRID_CHANGES_LOW", 7), (gl["status"], gl["reason"], gl["reloads"]))
         self.assertEqual(("UNVERIFIED", "TURN_UNVERIFIED"), (drive(Game(), turn=False)["status"], drive(Game(), turn=False)["reason"]))
         sr = drive(Game(), save_status="FAIL")
         self.assertEqual(("FAIL", "SAVE_REFUSED_BY_GAME", 0), (sr["status"], sr["reason"], sr["reloads"]))
@@ -91,7 +92,7 @@ class L3PassAndStageTests(unittest.TestCase):
         real_req = gf.request
         gf.request = lambda cmd: (dict(real_req(cmd), l3_fly=True) if cmd == "l3_fly_off" else real_req(cmd))
         uf = drive(gf)
-        self.assertEqual(("UNVERIFIED", "FLY_RESTORE_UNVERIFIED", ["coc whiterun", "save", "fly_on", "fly_off"]), (uf["status"], uf["reason"], gf.events))
+        self.assertEqual(("UNVERIFIED", "FLY_RESTORE_UNVERIFIED", ["coc falkreath", "save", "fly_on", "fly_off"], 16), (uf["status"], uf["reason"], gf.events[-4:], len(gf.events)))
         gr = Game()
         with self.assertRaises(RuntimeError):
             l3.straight_run(request=gr.request, jump=lambda: None, toggle_run=lambda: None,

@@ -64,7 +64,7 @@ def run_l3(*, hop, run, cycle):
         out["cycles"].append(record)
         if record.get("status") != "PASS": return done(record.get("status") or "UNVERIFIED", str(record.get("reason")))
         out["reloads"] += 1
-        if number == 1:
+        if spec.get("worldspace_editor_id") == "Tamriel":  # city worldspace bounds clamped the Whiterun run after ~7000 units (L3 run 3)
             ev = out["run"] = run()
             out["grid_changes"] = ev.get("grid_changes", 0)
             if ev.get("error") in CRASH_REASONS: return done("FAIL", ev["error"])
