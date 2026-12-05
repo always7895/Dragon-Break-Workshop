@@ -1,5 +1,5 @@
 """W-M2-1 OD-1A: single UAC helper. Offline: no real UAC, no registry writes."""
-import base64, contextlib, hashlib, itertools, json, os, random, re, shutil, subprocess, sys, tempfile, unittest
+import ast, base64, contextlib, hashlib, itertools, json, os, random, re, shutil, subprocess, sys, tempfile, unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -228,7 +228,7 @@ class StaticScope(unittest.TestCase):
     KEYS = {r"HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management", r"HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem",
             r"HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting", r"HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\SkyrimSE.exe"}
     GLOBAL = re.compile(r"winreg\.(SetValue|SetValueEx|CreateKey|CreateKeyEx|DeleteKey|DeleteKeyEx|DeleteValue)\b|Set-MpPreference|Add-MpPreference|MpCmdRun|New-LocalUser|\bnet\s+(user|localgroup)\b|\breg(\.exe)?\s+(add|delete|import)\b|CreateSubKey|DeleteSubKey|Registry\.SetValue|(Set|New|Remove)-ItemProperty|LongPathsEnabled", re.I)
-    EXEMPT = {"bootstrap-elevated.ps1": re.compile(r"\b(Set|New|Remove)-ItemProperty\b|\bAdd-MpPreference\b|MpCmdRun|LongPathsEnabled", re.I), "modops_elevate.py": re.compile(r"LongPathsEnabled")}
+    EXEMPT = {"bootstrap-elevated.ps1": re.compile(r"\b(Set|New|Remove)-ItemProperty\b|\bAdd-MpPreference\b|MpCmdRun|LongPathsEnabled", re.I), "modops_elevate.py": re.compile(r"LongPathsEnabled"), "modops_bootstrap.py": re.compile(r"LongPathsEnabled|winreg\.(CreateKeyEx|SetValueEx)\b")}
 
     def test_helper_scope(self):
         raw = PS1.read_bytes()
@@ -249,6 +249,20 @@ class StaticScope(unittest.TestCase):
         hits = [f"{p.name}:{n}" for p in files for n, l in enumerate(p.read_text(encoding="utf-8-sig").splitlines(), 1) if self.GLOBAL.search(strip(p, l))]
         self.assertEqual([], hits)
         self.assertEqual(["modops_bootstrap.py", "modops_elevate.py"], [p.name for p in sorted(TOOLS.glob("*.py")) if '"runas"' in p.read_text(encoding="utf-8")])
+        boot_src = (TOOLS / "modops_bootstrap.py").read_text(encoding="utf-8")
+        boot_tree = ast.parse(boot_src)
+        reg_cls = next(n for n in boot_tree.body if isinstance(n, ast.ClassDef) and n.name == "BethesdaRegistry")
+        allowed_calls = {id(c) for c in ast.walk(reg_cls) if isinstance(c, ast.Call)}
+        bad_reg_calls = [
+            node.lineno for node in ast.walk(boot_tree)
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+            and isinstance(node.func.value, ast.Name) and node.func.value.id == "winreg"
+            and node.func.attr in ("CreateKeyEx", "SetValueEx") and id(node) not in allowed_calls
+        ]
+        self.assertEqual([], bad_reg_calls)
+        boot_mod = __import__("modops_bootstrap")
+        self.assertEqual(r"SOFTWARE\Bethesda Softworks\Skyrim Special Edition", boot_mod.BethesdaRegistry.KEY)
+        self.assertEqual("Installed Path", boot_mod.BethesdaRegistry.NAME)
 
 
 @unittest.skipUnless(os.name == "nt" and shutil.which("powershell.exe"), "Windows PowerShell 5.1 only")

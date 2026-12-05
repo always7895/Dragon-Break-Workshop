@@ -1,6 +1,6 @@
 """Pinned first-run provisioning before the launcher's normal go command."""
 from __future__ import annotations
-import configparser, ctypes, html, json, os, re, shutil, subprocess, sys, tempfile, time, urllib.parse, urllib.request, uuid, webbrowser
+import configparser, ctypes, html, json, ntpath, os, re, shutil, subprocess, sys, tempfile, time, urllib.parse, urllib.request, uuid, webbrowser
 from pathlib import Path
 from types import SimpleNamespace
 from modops_shared import atomic_replace_bytes, hash_file, read_json_or, wapi, write_json
@@ -451,6 +451,347 @@ def provision(bootstrap, *, clock=time.monotonic, sleep=time.sleep, wait_seconds
                 if all(bootstrap.find_archive(n) for n in pending.missing): break
                 sleep(1)
             else: raise BootstrapError(f"Required owner downloads did not arrive within {wait_seconds // 60} minutes: {', '.join(pending.missing)}. Progress is saved in {bootstrap.state_path}. Download the files from {pending.page}, then press Start again: bootstrap resumes at this step and keeps the finished ones.")
+APP_ID, TARGET = "489830", (1, 7, 104)
+# shortcut: 1500 = modops_hardware.SIZE_RULES 220 GiB, +80/500 extrapolated; recalibrate per tier
+TIER_GB = {1000: 150, 1500: 220, 2000: 300, 2500: 380, 3000: 460}
+GAME_DRIVE_GB, PAGEFILE_MIN_GB = 5, 20  # SKSE/root files + logs; = PAGEFILE_MIN_MB 20480
+ORDER = ("steam", "runtime", "auto_update", "space", "long_paths", "pagefile", "vcredist", "dotnet",
+         "controlled_folder_access", "onedrive_kfm")
+REG_STEAM = (("HKCU", r"Software\Valve\Steam", "SteamPath"),
+             ("HKLM", r"SOFTWARE\WOW6432Node\Valve\Steam", "InstallPath"),
+             ("HKLM", r"SOFTWARE\Valve\Steam", "InstallPath"))
+AUTO_UPDATE_ON_LAUNCH = "1"  # appmanifest AutoUpdateBehavior: 0 always, 1 only on launch, 2 high
+STEPS = {
+    "steam": "Install Steam and Skyrim Special Edition (app 489830), start it once, then rerun.",
+    "runtime": "Restore runtime 1.7.104 (Steam depot or downgrade patcher); keep auto-update "
+               "on 'only on launch'.",
+    "auto_update": "Steam > Skyrim SE > Properties > Updates: 'Only update this game when I "
+                   "launch it', so 1.7.104 is never patched behind the toolkit.",
+    "controlled_folder_access": "Allow SkyrimSE.exe, skse64_loader.exe and ModOrganizer.exe in "
+                                "Defender Controlled Folder Access, or the saves cannot be written.",
+    "onedrive_kfm": "Move Documents (and mo2_root) out of OneDrive Known Folder Move; synced "
+                    "saves and INIs lock and roll back.",
+    "space": "Free disk space on the listed drives or set mo2_root to a larger drive.",
+    "long_paths": "Accept the one UAC prompt: modops_elevate sets LongPathsEnabled=1.",
+    "pagefile": "Accept the one UAC prompt: modops_elevate sets a system-managed pagefile "
+                "(>= 20 GB commit).",
+    "vcredist": "Accept the VC++ 2015-2022 x64 install offered by bootstrap.ensure_runtime.",
+    "dotnet": "Accept the .NET Desktop Runtime install offered by the elevation helper.",
+}
+class VdfError(ValueError):
+    pass
+def _tokens(text):
+    """Valve KeyValues tokens: quoted strings (with escapes), bare words, braces."""
+    i, n, esc = 0, len(text), {"n": "\n", "t": "\t", "\\": "\\", '"': '"'}
+    while i < n:
+        c = text[i]
+        if c.isspace():
+            i += 1
+        elif text.startswith("//", i):
+            j = text.find("\n", i)
+            i = n if j < 0 else j
+        elif c in "{}":
+            yield c, c
+            i += 1
+        elif c == '"':
+            out, i = [], i + 1
+            while i < n and text[i] != '"':
+                if text[i] == "\\" and i + 1 < n:
+                    out.append(esc.get(text[i + 1], "\\" + text[i + 1]))
+                    i += 2
+                else:
+                    out.append(text[i])
+                    i += 1
+            if i >= n:
+                raise VdfError("unterminated string")
+            yield "s", "".join(out)
+            i += 1
+        else:
+            j = i
+            while j < n and not text[j].isspace() and text[j] not in '{}"':
+                j += 1
+            if not text.startswith("[$", i):  # shortcut: platform conditionals dropped
+                yield "s", text[i:j]
+            i = j
+def _object(it, nested):
+    out = {}
+    for kind, key in it:
+        if kind == "}":
+            if nested:
+                return out
+            raise VdfError("unbalanced '}'")
+        if kind != "s":
+            raise VdfError("expected a key")
+        kind, value = next(it, ("eof", None))
+        if kind not in ("s", "{"):
+            raise VdfError(f"missing value for {key!r}")
+        out[key] = _object(it, True) if kind == "{" else value
+    if nested:
+        raise VdfError("unclosed '{'")
+    return out
+def parse_kv(text):
+    return _object(iter(list(_tokens(text.lstrip("\ufeff")))), False)
+def kv_get(node, key):
+    if not isinstance(node, dict):
+        return None
+    return next((v for k, v in node.items() if k.casefold() == key.casefold()), None)
+def libraries(kv):
+    """[(path, app ids or None)] from legacy ("1" "D:\\Lib") or modern ("path"/"apps")."""
+    out = []
+    for key, val in (kv_get(kv, "libraryfolders") or {}).items():
+        path = val if isinstance(val, str) else kv_get(val, "path")
+        apps = kv_get(val, "apps")
+        if key.isdigit() and isinstance(path, str) and path.strip():
+            out.append((path, frozenset(apps) if isinstance(apps, dict) else None))
+    return out
+def steam_roots_from_registry(read_reg):
+    """Steam roots from HKCU SteamPath, then the 32- and 64-bit HKLM InstallPath, deduplicated."""
+    out, seen = [], set()
+    for hive, key, value in REG_STEAM:
+        raw = read_reg(hive, key, value)
+        if isinstance(raw, str) and raw.strip():
+            root = ntpath.normpath(raw.strip().replace("/", "\\"))
+            if ntpath.normcase(root) not in seen:
+                seen.add(ntpath.normcase(root))
+                out.append(root)
+    return out
+def discover_skyrim(steam_roots, *, read_text, is_file, app_id=APP_ID, mounted=None, notes=None):
+    """First fully installed (StateFlags 4) copy; `notes` collects why other libraries failed."""
+    notes = [] if notes is None else notes
+    for root in steam_roots:
+        text = read_text(ntpath.join(root, "steamapps", "libraryfolders.vdf"))
+        libs, seen = [(root, None)] + (libraries(parse_kv(text)) if text else []), set()
+        for lib, apps in sorted(libs, key=lambda la: la[1] is None or app_id not in la[1]):
+            if (fold := ntpath.normcase(ntpath.normpath(lib))) in seen:
+                continue
+            seen.add(fold)
+            if mounted and not mounted(_drive(lib)):
+                notes.append(f"library on unmounted drive {_drive(lib)}")
+                continue
+            acf = read_text(ntpath.join(lib, "steamapps", f"appmanifest_{app_id}.acf"))
+            state = kv_get(parse_kv(acf), "AppState") if acf else None
+            folder = str(kv_get(state, "installdir") or "")
+            if str(kv_get(state, "appid")) != app_id or folder in ("", ".", "..") or any(
+                    c in folder for c in "/\\:"):
+                continue
+            if str(kv_get(state, "StateFlags")) != "4":  # 4 = fully installed, no pending update
+                notes.append(f"{lib}: StateFlags {kv_get(state, 'StateFlags')} (not fully installed)")
+                continue
+            game = ntpath.join(lib, "steamapps", "common", folder)
+            if is_file(ntpath.join(game, "SkyrimSE.exe")):
+                return {"steam_root": root, "library": lib, "game_root": game,
+                        "auto_update": str(kv_get(state, "AutoUpdateBehavior"))}
+    return None
+def _drive(path): return ntpath.splitdrive(str(path))[0].upper() or "?"
+def preflight(*, steam_roots, mo2_root, tier, flags, read_text, is_file, file_version,
+              free_gb, target=TARGET, mounted=None):
+    """Deterministic verdict + ordered remediation; settings replaces hand-edited JSON."""
+    if tier not in TIER_GB:
+        raise ValueError(f"unknown tier {tier}")
+    rows, notes = {}, []
+    try:
+        found = discover_skyrim(steam_roots, read_text=read_text, is_file=is_file,
+                                mounted=mounted, notes=notes)
+        why = "; ".join(["Skyrim SE not found"] + notes)
+    except VdfError as exc:
+        found, why = None, f"malformed Steam VDF: {exc}"
+    rows["steam"] = ("PASS", found["game_root"]) if found else ("FAIL", why)
+    if found:
+        ver = file_version(ntpath.join(found["game_root"], "SkyrimSE.exe"))
+        rows["runtime"] = ("UNVERIFIED", "FileVersion unreadable") if not ver else (
+            "PASS" if version_tuple(ver)[:3] == target else "FAIL", f"FileVersion {ver}")
+        rows["auto_update"] = ("PASS" if found["auto_update"] == AUTO_UPDATE_ON_LAUNCH else "FAIL",
+                               f"AutoUpdateBehavior {found['auto_update']}")
+    need = {_drive(mo2_root): TIER_GB[tier]}
+    if found:
+        need[_drive(found["game_root"])] = need.get(_drive(found["game_root"]), 0) + GAME_DRIVE_GB
+    short = {d: (free_gb(d), gb) for d, gb in sorted(need.items())}
+    unknown = sorted(d for d, (have, _) in short.items() if have is None)
+    low = [f"{d} {have:.0f}/{gb} GB" for d, (have, gb) in short.items() if have is not None
+           and have < gb]
+    rows["space"] = ("FAIL", "; ".join(low)) if low else (
+        ("UNVERIFIED", "unreadable " + ",".join(unknown)) if unknown else ("PASS", str(need)))
+    commit = flags.get("pagefile_commit_gb")
+    for name, ok in (("long_paths", flags.get("long_paths_enabled")),
+                     ("pagefile", None if commit is None else commit >= PAGEFILE_MIN_GB),
+                     ("vcredist", flags.get("vcredist_ok")),
+                     ("dotnet", flags.get("dotnet_desktop_ok"))):
+        rows[name] = ("UNVERIFIED", "not probed") if ok is None else (
+            ("PASS", "ok") if ok else ("FAIL", f"{name} not ready"))
+    cfa = flags.get("controlled_folder_access")  # Get-MpPreference: 0 off, 1 block, 2 audit
+    rows["controlled_folder_access"] = ("UNVERIFIED", "not probed") if cfa is None else (
+        ("FAIL", "CFA blocks unlisted writers") if cfa == 1 and not flags.get("cfa_apps_allowed")
+        else ("PASS", f"CFA mode {cfa}"))
+    docs = flags.get("documents_path")
+    synced = [p for p in (docs, mo2_root) if p and "onedrive" in str(p).casefold()]
+    rows["onedrive_kfm"] = ("UNVERIFIED", "not probed") if docs is None else (
+        ("FAIL", "OneDrive: " + ", ".join(synced)) if synced else ("PASS", "ok"))
+    checks = [{"check": k, "status": rows[k][0], "detail": rows[k][1]} for k in ORDER if k in rows]
+    states = {c["status"] for c in checks}
+    status = "BLOCKED" if "FAIL" in states else "UNVERIFIED" if "UNVERIFIED" in states else "READY"
+    settings = {"game_root": found["game_root"], "game_data": ntpath.join(found["game_root"],
+                "Data")} if found else {}
+    return {"schema": "dbw.host-preflight.v1", "tier": tier, "status": status, "checks": checks,
+            "remediation": [STEPS[c["check"]] for c in checks if c["status"] != "PASS"],
+            "settings": settings}
+FULLY_INSTALLED = 4  # StateFlags bit 2 = StateFullyInstalled
+DEFAULT_RES = (1920, 1080)
+# CHT comes from translated plugin strings: modops_translate refuses sLanguage != ENGLISH.
+SKYRIM_KEYS = (("General", "sLanguage", "ENGLISH"),)
+PREFS_KEYS = (("Interface", "bDialogueSubtitles", "1"),
+              ("Interface", "bGeneralSubtitles", "1"),
+              ("Display", "bFull Screen", "0"), ("Display", "bBorderless", "1"))
+PREFS_SOURCES = ("SkyrimPrefs.ini", "Skyrim\\SkyrimPrefs.ini", "Medium.ini",
+                 "Skyrim\\Medium.ini")
+def verify_install(library, *, read_text, is_file):
+    """Return (game_root, None) when the manifest proves a full install, else (None, why)."""
+    acf = read_text(ntpath.join(library, "steamapps", f"appmanifest_{APP_ID}.acf"))
+    if not acf:
+        return None, "appmanifest_489830.acf missing"
+    try:
+        state = kv_get(parse_kv(acf), "AppState")
+    except VdfError as exc:
+        return None, f"appmanifest unreadable: {exc}"
+    if str(kv_get(state, "appid")) != APP_ID:
+        return None, "appmanifest appid is not 489830"
+    flags = str(kv_get(state, "StateFlags") or "")
+    if not flags.isdigit() or not int(flags) & FULLY_INSTALLED:
+        return None, f"StateFlags {flags or 'absent'} lacks fully-installed bit 4"
+    folder = str(kv_get(state, "installdir") or "")
+    if folder.strip() in ("", ".", "..") or any(c in folder for c in "/\\:"):
+        return None, f"unsafe installdir {folder!r}"
+    game = ntpath.join(library, "steamapps", "common", folder)
+    if not is_file(ntpath.join(game, "SkyrimSE.exe")):
+        return None, "SkyrimSE.exe missing"
+    return game, None
+def set_ini(text, section, key, value):
+    """Set one key, keeping every other line. Section/key match ignores case like the game."""
+    lines, sec, at, end = text.splitlines(), None, None, None
+    for i, line in enumerate(lines):
+        s = line.strip()
+        if s.startswith("[") and s.endswith("]"):
+            sec = s[1:-1].strip().casefold()
+            if sec == section.casefold():
+                end = i + 1
+        elif sec == section.casefold():
+            end = i + 1 if s else end
+            if s.partition("=")[0].strip().casefold() == key.casefold():
+                at = i
+    if at is not None:
+        lines[at] = f"{key}={value}"
+    elif end is not None:
+        lines.insert(end, f"{key}={value}")
+    else:
+        lines += ([""] if lines else []) + [f"[{section}]", f"{key}={value}"]
+    return "\r\n".join(lines) + "\r\n"
+def resolution(hardware):
+    """(width, height) from modops_hardware, or 1920x1080 when absent or implausible."""
+    try:
+        w, h = int((hardware or {})["width"]), int((hardware or {})["height"])
+    except (KeyError, TypeError, ValueError):
+        return DEFAULT_RES
+    return (w, h) if 640 <= w <= 16384 and 480 <= h <= 16384 else DEFAULT_RES
+def write_atomic(path, text):
+    folder = ntpath.dirname(path)
+    os.makedirs(folder, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".seed-", suffix=".tmp", dir=folder)
+    try:
+        with os.fdopen(fd, "wb") as out:
+            out.write(text.encode("utf-8"))
+            out.flush()
+            os.fsync(out.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+        raise
+def is_readonly(path):
+    return os.path.exists(path) and not os.access(path, os.W_OK)
+def onedrive_roots(env=None):
+    """OneDrive sync roots; Known Folder Move puts Documents inside one of them."""
+    env = os.environ if env is None else env
+    return [env[k] for k in ("OneDrive", "OneDriveConsumer", "OneDriveCommercial") if env.get(k)]
+def _under(path, root):
+    p, r = (ntpath.normcase(ntpath.normpath(x)).rstrip("\\") for x in (path, root))
+    return p == r or p.startswith(r + "\\")
+class BethesdaRegistry:
+    """HKLM\\SOFTWARE\\WOW6432Node\\Bethesda Softworks\\Skyrim Special Edition, value Installed Path."""
+    KEY, NAME = r"SOFTWARE\Bethesda Softworks\Skyrim Special Edition", "Installed Path"
+    def get(self):
+        import winreg
+        try:
+            with winreg.OpenKeyEx(winreg.HKEY_LOCAL_MACHINE, self.KEY, 0,
+                                  0x20019 | winreg.KEY_WOW64_32KEY) as key:
+                return winreg.QueryValueEx(key, self.NAME)[0]
+        except OSError:
+            return None
+    def set(self, value):
+        import winreg
+        with winreg.CreateKeyEx(winreg.HKEY_LOCAL_MACHINE, self.KEY, 0,
+                                0x20006 | winreg.KEY_WOW64_32KEY) as key:
+            winreg.SetValueEx(key, self.NAME, 0, winreg.REG_SZ, value)
+def seed_environment(game, *, registry, local_appdata, make_dir=os.makedirs):
+    """Installed Path registry value and %LOCALAPPDATA%\\Skyrim Special Edition (plugins.txt)."""
+    want, have = game.rstrip("\\") + "\\", registry.get()
+    status = "PRESENT"
+    if not isinstance(have, str) or ntpath.normcase(have.rstrip("\\")) != ntpath.normcase(game.rstrip("\\")):
+        try:
+            registry.set(want)
+            status = "SEEDED" if registry.get() == want else "VERIFY_FAILED"
+        except PermissionError:
+            status = "ELEVATION_REQUIRED"
+    if not local_appdata:
+        return {"registry": status, "appdata": "LOCALAPPDATA_UNSET"}
+    make_dir(ntpath.join(local_appdata, "Skyrim Special Edition"), exist_ok=True)
+    return {"registry": status, "appdata": "ENSURED"}
+def _blocked(verdict, reason):
+    return {"verdict": verdict, "seeded": [], "reason": reason}
+def seed_first_launch(*, library, ini_dir, hardware=None, read_text, is_file,
+                      write=write_atomic, profile_dir=None, cloud_roots=None,
+                      readonly=is_readonly, registry=None, local_appdata=None,
+                      make_dir=os.makedirs):
+    """SEEDED / ALREADY_PRESENT / BLOCKED_*; idempotent, never overwrites an owner INI.
+
+    With profile_dir (MO2 LocalSettings) the profile's Skyrim.ini / SkyrimPrefs.ini are
+    seeded too, so the game sees the same keys with and without the MO2 VFS."""
+    dirs = {"": ini_dir, **({"profile/": profile_dir} if profile_dir else {})}
+    roots = onedrive_roots() if cloud_roots is None else cloud_roots
+    cloud = [d for d in dirs.values() if any(_under(d, r) for r in roots)]
+    if cloud:
+        return _blocked("BLOCKED_ONEDRIVE", f"INI folder inside OneDrive: {cloud[0]}")
+    targets = {p + n: ntpath.join(d, n) for p, d in dirs.items()
+               for n in ("Skyrim.ini", "SkyrimPrefs.ini")}
+    locked = [t for t, p in targets.items() if is_file(p) and readonly(p)]
+    if locked:
+        return _blocked("BLOCKED_READ_ONLY_INI", "read-only INI: " + ", ".join(locked))
+    missing = [t for t, p in targets.items() if not is_file(p)]
+    local = None
+    if profile_dir:
+        text = (read_text(ntpath.join(profile_dir, "settings.ini")) or "").casefold()
+        local = "localsettings=true" in text.replace(" ", "")
+    if not missing:
+        return {"verdict": "ALREADY_PRESENT", "seeded": [], "reason": None,
+                "local_settings": local}
+    game, why = verify_install(library, read_text=read_text, is_file=is_file)
+    base = read_text(ntpath.join(game, "Skyrim_Default.ini")) if game else None
+    if not base:
+        return _blocked("BLOCKED_UNINSTALLED", why or "Skyrim_Default.ini missing")
+    w, h = resolution(hardware)
+    prefs = next((t for t in (read_text(ntpath.join(game, s)) for s in PREFS_SOURCES)
+                  if t), "")
+    texts = {"Skyrim.ini": (base, SKYRIM_KEYS),
+             "SkyrimPrefs.ini": (prefs, PREFS_KEYS + (("Display", "iSize W", str(w)),
+                                                      ("Display", "iSize H", str(h))))}
+    for name in missing:
+        text, keys = texts[ntpath.basename(targets[name])]
+        for section, key, value in keys:
+            text = set_ini(text.lstrip("\ufeff"), section, key, value)
+        write(targets[name], text)
+    env = seed_environment(game, registry=registry or BethesdaRegistry(), make_dir=make_dir,
+                           local_appdata=os.environ.get("LOCALAPPDATA") if local_appdata is None
+                           else local_appdata)
+    return {"verdict": "SEEDED", "seeded": missing, "game_root": game,
+            "resolution": f"{w}x{h}", "reason": None, "local_settings": local, **env}
 def main(argv=None):
     args = list(sys.argv[1:] if argv is None else argv)
     if not args or args[0] != "go": return print("Use modops_bootstrap.py go --profile <profile> [go options]", file=sys.stderr) or 2

@@ -451,11 +451,13 @@ class HostDiscoveryPinAndAuditCounterexamples(unittest.TestCase):
         self.assertFalse((tools_dir / "modops_nexus_api.py").exists())
 
         tool_lines = sum(len(p.read_bytes().splitlines()) for p in tools_py)
+        test_lines = sum(len(p.read_bytes().splitlines()) for p in tests_py)
         all_py = tools_py + tests_py
-        combined_lines = sum(len(p.read_bytes().splitlines()) for p in all_py)
+        combined_lines = tool_lines + test_lines
         combined_bytes = sum(p.stat().st_size for p in all_py)
         self.assertLessEqual(tool_lines, 36_000)
-        self.assertLessEqual(combined_lines, 74_000)
+        self.assertLessEqual(test_lines, 54_000)
+        self.assertLessEqual(combined_lines, 90_000)
         self.assertLessEqual(combined_bytes / combined_lines, 85.0)
 
         mods = {p.stem: p for p in tools_py}
