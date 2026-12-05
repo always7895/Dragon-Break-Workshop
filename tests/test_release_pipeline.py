@@ -87,7 +87,7 @@ class ReleasePipelineContract(unittest.TestCase):
                 self.assertRegex(action, r"^[\w.-]+/[\w.-]+@[0-9a-fA-F]{40}$")
         ci_co = re.search(r"(?m)^\s*uses:\s*actions/checkout@([0-9a-fA-F]{40})\s*$", self.ci)
         self.assertTrue(ci_co is not None and "actions/checkout@" + ci_co.group(1) in uses)
-        for txt in ("git rev-parse --verify HEAD", "refs/tags/", "^{commit}", "Checkout is not the tagged commit", "-CommitSha $env:RELEASE_SHA", "DragonBreak.exe", "--version", "WaitForExit(15000)", "ZipFile]::OpenRead", "Get-FileHash", "RELEASE_SHA256"):
+        for txt in ("git rev-parse --verify HEAD", "refs/tags/", "^{commit}", "Checkout is not the tagged commit", "PYTHONPYCACHEPREFIX", "-CommitSha $env:RELEASE_SHA", "DragonBreak.exe", "--version", "WaitForExit(15000)", "ZipFile]::OpenRead", "Get-FileHash", "RELEASE_SHA256"):
             with self.subTest(contract=txt):
                 self.assertIn(txt, self.release)
         for allowed_tok in ("go.cmd", "README.md", "tools", "config", "docs", "LICENSE", "config/local-settings.example.json"):
