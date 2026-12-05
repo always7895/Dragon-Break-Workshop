@@ -2199,9 +2199,9 @@ def go_ap_cycle(ctx, *, cycle=None, spec=None):
         if not isinstance(r := ime(), dict) or r.get("status") != "IME_CLOSED": (time.sleep(1.5), ime())
         return pid
     def _e3_hook(tag, pid):
-        if tag in ("main_menu", "before_chargen", "before_ap_menu") and os.name == "nt":
+        if tag in ("main_menu", "before_chargen", "before_ap_menu", "reload_menu") and os.name == "nt":
             modops_worldqa._try_or(lambda: __import__("ctypes").WinDLL("user32", use_last_error=True).SetCursorPos(0, 0), None, Exception)
-        if tag == "before_chargen":
+        if tag in ("before_chargen", "reload_menu", "after_load"):  # console text is WM_CHAR, so an open IME swallows it
             g = __import__("modops_ime").GameImeGuard(pid)
             if not isinstance(r := modops_worldqa._try_or(lambda: g.ensure(retry=True, phase="chargen"), None, Exception), dict) or r.get("status") != "IME_CLOSED":
                 (time.sleep(1.0), modops_worldqa._try_or(lambda: g.ensure(retry=True, phase="chargen"), None, Exception))

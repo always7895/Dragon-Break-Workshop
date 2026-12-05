@@ -304,8 +304,10 @@ def run_ap_cycle(spec, *, saves_dir, active, refs, launch, close, sender, read_s
             stamp = (saves / (slot + ".ess")).stat().st_mtime_ns
             pid = start()
             sleep(6.0)
+            if callable(on_hook): on_hook("reload_menu", pid)
             console_load(sender, pid, slot, sleep=sleep)
             sleep(float(spec.get("load_wait", 45)))
+            if callable(on_hook): on_hook("after_load", pid)
             second = prove_landing(sender, pid, saves_dir=saves, active=active, deadline=now() + budget,
                                    sleep=sleep, now=now, slot=slot, newer_than_ns=stamp, markers=markers, exact=exact)
             evidence.update(reload=second, reload_cosave=cosave_status(saves, slot), cosave_log=cosave_log_gate(read_skse_log()))

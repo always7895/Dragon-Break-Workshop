@@ -195,7 +195,7 @@ class E3(unittest.TestCase):
                              launch=lambda: 3, close=closed2.append, sender=boom, read_skse_log=lambda: "", sleep=lambda _s: None)
         self.assertEqual(("FAIL", [7], "FAIL", [3]), (r1["status"], closed, r2["status"], closed2))
 
-    def run_cycle(self, *, skse_after=5, location="Whiterun", gate="ok", touch_owner=False, ap_save=False):
+    def run_cycle(self, *, skse_after=5, location="Whiterun", gate="ok", touch_owner=False, ap_save=False, hooks=None):
         sender, clock, launches, seen = Sender(), [0], [], [0]
         self.owner("owner1.ess")
         def sleep(seconds):
@@ -213,15 +213,17 @@ class E3(unittest.TestCase):
         with mock.patch.dict(sys.modules, {"modops_loggates": stub}):
             res = ng.run_ap_cycle({"timeout_seconds": 60}, saves_dir=self.saves, active=ACTIVE, refs={"menu": ["1"], "trigger": ["2"]},
                                   launch=lambda: launches.append(1) or len(launches), close=lambda _p: None,
-                                  sender=sender, read_skse_log=lambda: "", sleep=sleep, now=lambda: clock[0])
+                                  sender=sender, read_skse_log=lambda: "", sleep=sleep, now=lambda: clock[0],
+                                  on_hook=None if hooks is None else lambda tag, _p: tag in ("reload_menu", "after_load") and hooks.append((tag, sender.typed()[-1:])))
         return res, launches
 
     def test_cycle_outcomes(self):
         r_ap, _ = self.run_cycle(ap_save=True)
         self.assertEqual(("PASS", ["Save1_X.ess", "Save1_X.skse"], False, True),
                          (r_ap["status"], r_ap["cycle_saves"], (self.saves / "Save1_X.ess").exists() or (self.saves / "Save1_X.skse").exists(), (self.saves / "owner1.ess").exists()))
-        r_ok, l_ok = self.run_cycle()
+        r_ok, l_ok = self.run_cycle(hooks=(hooks := []))
         self.assertEqual(("PASS", 2, True), (r_ok["status"], len(l_ok), r_ok["owner_saves_untouched"]))
+        self.assertEqual([("reload_menu", ["save modopsng"]), ("after_load", ["load modopsng"])], hooks)
         for name, kw, exp_status, exp_launches in (("zero_cosave", {"skse_after": 0}, "FAIL", None), ("owner_touch", {"touch_owner": True}, "FAIL", None),
                                                    ("missing_gate", {"gate": "missing"}, "UNVERIFIED", None), ("never_landed", {"location": "AP Start Cell"}, "UNVERIFIED", 1)):
             with self.subTest(name=name):
