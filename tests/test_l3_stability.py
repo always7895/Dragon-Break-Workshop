@@ -117,9 +117,9 @@ class L3PassAndStageTests(unittest.TestCase):
         self.assertEqual((2, (-1, 0), None), (l3.grid_changes([(0, 0), None, (0, 0), (1, 0), (1, 0), (2, 0)]), l3.grid_of({"x": -1.0, "y": 4095.0}), l3.grid_of({"x": float("nan"), "y": 0})))
         yaw = [0.0]
         turner = l3.Turner(lambda: yaw[0], lambda: (yaw.__setitem__(0, (yaw[0] + math.pi / 6) % math.tau), yaw[0])[1])
-        for _ in range(12):
+        for _ in range(6):
             turner()
-        self.assertAlmostEqual(math.tau, turner.total, places=6)
+        self.assertEqual((round(math.tau, 6), 12), (round(turner.total, 6), turner.steps))
 
 if __name__ == "__main__":
     unittest.main()

@@ -15,10 +15,10 @@ class Turner:
     def __init__(self, read_yaw, step_yaw): self.read, self.step, self.prev, self.total, self.steps = read_yaw, step_yaw, None, 0.0, 0
     def __call__(self):
         if self.prev is None: self.prev = self.read()
-        yaw = self.step()
-        if self.prev is not None and type(yaw) in (int, float) and math.isfinite(yaw):
-            self.total += (yaw - self.prev) % math.tau
-            self.prev, self.steps = yaw, self.steps + 1
+        for yaw in (self.step(), self.step()):  # 30-degree native steps: one per ~1.25 s sample turned only 270 degrees in the 12 s idle (L3 run 1)
+            if self.prev is not None and type(yaw) in (int, float) and math.isfinite(yaw):
+                self.total += (yaw - self.prev) % math.tau
+                self.prev, self.steps = yaw, self.steps + 1
 def grid_of(position):
     try:
         x, y = float(position["x"]), float(position["y"])
