@@ -1,0 +1,10 @@
+{
+ "schema": "modops.tool.v1",
+ "tool": "Caprica",
+ "use": "Q3: compile ModOpsClassicMcmInit.psc against the VFS-winner .psc headers",
+ "exe": "Caprica/Caprica.exe",
+ "sha256": "",
+ "pin_status": "OWNER_PIN_REQUIRED",
+ "argv": ["{exe}", "--game=skyrim", "--import={imports}", "--output={out}", "--flags=TESV_Papyrus_Flags.flg", "--all-warnings-as-errors", "{src}"],
+ "note": "Empty sha256 makes modops_classic_mcm refuse to run the tool (Rule 02, no TOFU). The .pex header time and host names are normalised after compile. Pin the release hash and confirm argv against it before M2-W3 lands."
+}
