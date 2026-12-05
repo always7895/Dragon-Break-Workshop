@@ -1377,7 +1377,7 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive, windo
                         if current.get("weapon_drawn") is False:
                             row["weapon_state_at_start"] = "sheathed"
                             current = set_weapon_drawn(current, drawn=True)
-                            sleep(1.0)
+                            sleep(2.0)  # run 26: R 1.3 s after the drawn flag was swallowed by the sword+flames draw
                         current = set_weapon_drawn(current, drawn=False)
                         if zoom_state["detents"] and callable(getattr(sender, "wheel", None)):
                             wheel_steps(6, zoom_state["detents"])
