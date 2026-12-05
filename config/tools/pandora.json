@@ -1,0 +1,20 @@
+{
+  "schema": "modops.tool-manifest.v1",
+  "tool_id": "pandora",
+  "display_name": "Pandora Behaviour Engine+",
+  "phase": "mesh_build",
+  "mode": "mo2_cli",
+  "pin": {
+    "label": "Pandora Behaviour Engine+",
+    "version": "v5.0.0-beta",
+    "source": "https://github.com/Monitor221hz/Pandora-Behaviour-Engine-Plus/releases/tag/v5.0.0-beta (Pandora_Behaviour_Engine_v5.0.0-beta.zip)",
+    "env": "MODOPS_PANDORA_EXE",
+    "sha256": {
+      "f086ff045f53a3bdad623dcb4e3a4352adaa9236f78aa66f81ce8aede425f410": "Pandora Behaviour Engine+.exe v5.0.0-beta"
+    },
+    "dotnet": {
+      "kind": "framework",
+      "runtimeconfig": "Pandora Behaviour Engine+.runtimeconfig.json"
+    }
+  }
+}

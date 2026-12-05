@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 from modops_shared import atomic_replace_bytes, hash_file, read_json
-ROOT = Path(__file__).resolve().parent.parent
+from modops_tool_engine import ROOT
 SOURCE, DLL, POLICY = ROOT / "tools" / "first_run" / "ModOpsFirstRun.cpp", ROOT / "tools" / "first_run" / "dist" / "ModOpsFirstRun.dll", ROOT / "config" / "first-run-policy.json"
 MOD_NAME, REL, RECEIPT, SCHEMA = "ModOps - First Run", "SKSE/Plugins/ModOpsFirstRun.dll", ".modops-first-run.json", "modops.first-run.v1"
 sha256 = hash_file

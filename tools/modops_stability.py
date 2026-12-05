@@ -27,13 +27,13 @@ from collections import defaultdict
 from pathlib import Path
 from modops_shared import DesktopLeaseError, active_plugins_list, atomic_replace_bytes, game_launch_env, hash_file, inherited_temp_dir, read_json_or, require_desktop_lease, run_hidden, sha256_bytes, sha256_json, terminate_tree, wapi, write_json
 import modops_toolpins as toolpins
-NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+from modops_tool_engine import NO_WINDOW, PLUGIN_SUFFIXES as PLUGIN_LIGHT_SUFFIXES, modops as _modops, require_idle
+from modops_config_engine import surface, surface_rows
 FULL_LIMIT, LIGHT_LIMIT, LIGHT_FLAG, RUNTIME = 254, 4096, 0x200, (1, 7, 104, 0)
 LOOT_PIN = {"repo": "loot/loot", "tag": "0.29.2", "asset": "loot_0.29.2-win64.7z", "sha256": "10685b03a43a77a7644b5c417eb757f6b405425f3c4d9abeaab4faaa967fb6e0", "url": "https://github.com/loot/loot/releases/download/0.29.2/loot_0.29.2-win64.7z",}
 LOOT_MASTERLIST_PIN = {"commit": "86055b8651fe6b17ef10e641172f6a75434a4d60", "pinned": "2026-11-12", "sha256": "143506305430371d0ae8ed9694884a772dc7a7056bf78b0aec8b653f084bae94", "url": "https://raw.githubusercontent.com/loot/skyrimse/86055b8651fe6b17ef10e641172f6a75434a4d60/masterlist.yaml",}
 LOOT_PRELUDE_PIN = {"commit": "3ae09f060500468d937f38bf23ffc40b2c950d13", "sha256": "d766b2d98565c2147bfeedf8df8385aae1c32731fc0b14b1bdb1ee54d1729711", "url": "https://raw.githubusercontent.com/loot/prelude/3ae09f060500468d937f38bf23ffc40b2c950d13/prelude.yaml",}
 LOOT_TIMEOUT_SECONDS, LOOT_POLL_SECONDS, LOOT_CANCEL_TEXT, LOOT_LOAD_MARKER, LOOT_LOG_HEAD_BYTES, LOOT_LOG_TAIL_BYTES, LOOT_SORT_COMPLETE_MARKERS = 1800, 2, "auto-sort has been cancelled", "parsing the prelude and masterlist", 256 * 1024, 512 * 1024, ()
-def _modops(): return __import__("modops")
 _plugin_list = active_plugins_list
 def _read_header(path: Path):
     from modops_conflicts import read_tes4
@@ -61,7 +61,6 @@ def eligibility(info: dict):
     if info["new_records"] >= 4096: return False, "TOO_MANY_NEW_RECORDS"
     return (False, 'NEW_FORMID_OUT_OF_RANGE') if any((not 0 <= fid <= 4095 for fid in info['new_ids'])) else (True, 'ELIGIBLE')
 PLUGIN_LIGHT_RULE_FIELDS = ("clear_esl_flags", "variant_subdir", "fomod_choices", "fomod_preferences")
-PLUGIN_LIGHT_SUFFIXES = (".esp", ".esm", ".esl")
 def plugin_owner_id(entry):
     """Bind a catalogue entry to its exact archive, even without Nexus IDs."""
     modid, fileid = entry.get("modid"), entry.get("fileid")
@@ -444,8 +443,7 @@ def planning_hardware(ctx):
             if isinstance(value, int) and value > 0: facts["vram_bytes"] = value
     except (ImportError, AttributeError, OSError, ValueError): pass
     return facts
-CS_FEATURE_SETTINGS = {("Image Based Lighting", "EnableIBL"): 1, ("Extended Materials", "EnableTerrain"): 1, ("Screen Space Shadows", "SampleCount"): 3}
-PROXY_DLL_NAMES = ("d3d9.dll", "d3d10.dll", "d3d10_1.dll", "d3d11.dll", "d3d12.dll", "dxgi.dll")
+CS_FEATURE_SETTINGS, PROXY_DLL_NAMES = {(s, k): v for s, k, v in surface("community_shaders_c1")["feature_settings"]}, tuple(surface("community_shaders_c1")["proxy_dll_names"])
 PROXY_ALLOWLIST = {}
 def dxgi_proxy_report(ctx, allowlist=None, root_receipt=None):
     """Read-only DXGI/D3D proxy scan. Only game-root copies can FAIL."""
@@ -1066,12 +1064,8 @@ def _grass_roots(ctx, *, replacement=None):
 GRASS_HASH_MAX = 64 * 1024
 GRASS_ALWAYS_HASH = ("pgpatcher output", "easynpc output", "modops - conflict patch", "modops - cht fill", "modops - face forward")
 _GRASS_HASH_CACHE = {}
-GRASS_CONSUMER = ("GrassConfig", "Use-grass-cache")
-GRASS_POLICY_KEYS = (("GrassConfig", "Use-grass-cache", "true"), ("GrassConfig", "Extend-grass-distance", "true"), ("GrassConfig", "Only-load-from-cache", "true"))
-GRASS_FADE = "12000"
-GRASS_CONSUMER_EDIT = "[GrassConfig] Use-grass-cache = true in SKSE/Plugins/GrassControl.ini"
-_GRASS_CONFIG_REL = "skse/plugins/grasscontrol.ini"
-_GRASS_SKSE_FILES = {_GRASS_CONFIG_REL, "skse/plugins/po3_seasonsofskyrim.ini", "skse/plugins/po3_seasonsofskyrim.dll", "skse/plugins/po3_tweaks.dll", "skse/plugins/ngio-ng.dll"}
+GRASS_CONSUMER, GRASS_POLICY_KEYS, GRASS_CONSUMER_EDIT, _GRASS_CONFIG_REL = tuple(surface("skse_plugin_ini")["grass_consumer"]), surface_rows("skse_plugin_ini", "grass_policy_keys"), surface("skse_plugin_ini")["grass_consumer_edit"], surface("skse_plugin_ini")["grass_config_rel"]
+GRASS_FADE, _GRASS_SKSE_FILES = surface("skyrim_ini")["grass_fade"], set(surface("skse_plugin_ini")["grass_skse_files"])
 def _grass_ini_values(text): return {k: v[-1] for k, v in _tune_values(text).items()}
 def _grass_set_flag(text, section, key, value): return _section_values(text, {(section, key): value})
 def _grass_winner(ctx, relative):
@@ -1091,7 +1085,7 @@ def _grass_enable_consumer(ctx, consumer):
     path.parent.mkdir(parents=True, exist_ok=True)
     atomic_replace_bytes(path, bom + _grass_set_flag(text, *GRASS_CONSUMER, "true").encode(enc))
     return path, orig
-GRASS_FADE_KEYS = (("SkyrimPrefs.ini", "Grass", "fGrassStartFadeDistance"), ("SkyrimPrefs.ini", "Grass", "fGrassMaxStartFadeDistance"), ("Skyrim.ini", "Grass", "fGrassMaxStartFadeDistance"))
+GRASS_FADE_KEYS = surface_rows("skyrim_ini", "grass_fade_keys")
 def _grass_apply_fade(ctx, value):
     changed = []
     for name, sec, key in GRASS_FADE_KEYS:
@@ -1247,9 +1241,7 @@ def _grass_tool(ctx, config, destination):
     exe = destination / "FasterNGIO.exe"
     _modops().check_hash(exe, config["exe_sha256"])
     return exe
-def _grass_idle(ctx):
-    from modops_worldqa import mo2_running
-    if mo2_running() or _modops().skyrim_running(): raise ValueError("close MO2 and Skyrim before offline grass generation/publication")
+def _grass_idle(ctx): require_idle("offline grass generation/publication")
 _GRASS_SHIM = 'import subprocess, sys\nlog, status, program = sys.argv[1:4]\ntry:\n    with open(log, "wb") as out: code = subprocess.run([program] + sys.argv[4:], stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT).returncode\nexcept OSError as error:\n    with open(log, "ab") as out: out.write(("shim could not start the program: %s\\n" % error).encode("utf-8", "replace"))\n    code = 127\nwith open(status, "w") as out: out.write(str(code))\n'
 def _toolhelp_processes(*, strict=False):
     table = {}

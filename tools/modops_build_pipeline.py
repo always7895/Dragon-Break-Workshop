@@ -6,12 +6,10 @@ from pathlib import Path
 from modops_shared import atomic_replace_bytes, hash_file, read_json_or, sha256_json
 ROOT_NAMES = ("skse64_loader.exe", "skse64_1_7_104.dll", "d3dx9_42.dll")
 BODY_RECEIPT, BODY_LOG, BODY_ADDITIONS = ".modops-bodyslide.json", ".modops-bodyslide.log", ".modops-bodyslide-additions.json"
-BODY_PARTS = ("SliderSets", "SliderGroups", "SliderPresets", "ShapeData", "SliderCategories")
-def _modops(): return __import__("modops")
+from modops_tool_engine import manifest, modops as _modops, need as _need, require_idle
+BODY_PARTS = tuple(manifest("bodyslide")["tree_parts"])
 def _hash(path): return hash_file(path)
 def _digest(obj): return sha256_json(obj)
-def _need(cond, msg, exc=ValueError):
-    if not cond: raise exc(msg)
 def _plain(path): return (p := Path(path)).is_file() and not p.is_symlink() and not getattr(p, "is_junction", lambda: False)()
 def _safe_tree(root):
     _need(root.is_dir() and not root.is_symlink() and not getattr(root, "is_junction", lambda: False)(), f"not a plain directory: {root}")
@@ -23,9 +21,7 @@ def _safe_tree(root):
             _need((folded := (rel := p.relative_to(root).as_posix()).casefold()) not in files, f"case-colliding path: {rel}")
             files[folded] = (rel, p)
     return {k: files[k] for k in sorted(files)}
-def _idle():
-    from modops_worldqa import mo2_running
-    _need(not (mo2_running() or _modops().skyrim_running()), "close MO2 and Skyrim before offline build or game-root deployment")
+def _idle(): require_idle("offline build or game-root deployment")
 def root_inventory(ctx, names=ROOT_NAMES):
     if ctx.game is None or not ctx.game.is_dir(): return {"status": "NO_GAME_ROOT", "files": {}}
     results = {}

@@ -4,10 +4,10 @@ import contextlib, copy, hashlib, json, os, re, shutil, signal, subprocess, sys,
 from pathlib import Path, PurePosixPath
 from modops_conflicts import iter_records, ordered_mods, read_tes4
 from modops_shared import active_plugins_list, generator_modlist_sha256, inherited_temp_dir, process_start, require_desktop_lease, terminate_tree, wapi
-SOURCE_COMMIT, CLI_TYPE, PROFILE_TYPE = "d8150fb29d544216081e37e2704e56e3b48460f7", "Synthesis.Bethesda.Execution.Settings.CliPatcherSettings, Synthesis.Bethesda.Execution", "Synthesis.Bethesda.Execution.Settings.V2.SynthesisProfile, Synthesis.Bethesda.Execution"
+from modops_tool_engine import manifest, modops as _modops, require_idle
+SOURCE_COMMIT, CLI_TYPE, PROFILE_TYPE = (manifest("synthesis")[k] for k in ("source_commit", "cli_type", "profile_type"))
 RECEIPT, PERSISTENCE, LOCK_NAME = ".modops-synthesis.json", ".modops-synthesis-persistence", ".synthesis-generation.lock"
 _ARCHIVE_CACHE, PLUGIN_SUFFIXES = {}, {".esp", ".esm", ".esl"}
-def _modops(): return __import__("modops")
 def _digest(value): return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")).hexdigest()
 def _pairs(items):
     result = {}
@@ -150,9 +150,7 @@ def _outputs(root, expected, inputs, max_masters):
             for _ in iter_records(stream, size, header["start"]): pass
         available.add(name.casefold())
     return files
-def _idle(ctx):
-    from modops_worldqa import mo2_running
-    if mo2_running() or _modops().skyrim_running(): raise ValueError("close MO2 and Skyrim before locked Synthesis execution/publication")
+def _idle(ctx): require_idle("locked Synthesis execution/publication")
 from modops_stability import _GRASS_SHIM as _SHIM, _swap_dir
 def _windows_descendant_handles(root_pid): return __import__("modops_stability")._grass_windows_descendant_handles(root_pid)
 def _stop_windows_tree(proc): return __import__("modops_stability").stop_windows_tree(proc, drain=False, descendants_fn=_windows_descendant_handles, terminate_fn=terminate_tree)

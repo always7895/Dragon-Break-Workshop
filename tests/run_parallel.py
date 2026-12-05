@@ -24,7 +24,7 @@ BATCH_GROUPS = 24
 SERIAL_MODULES = frozenset(("test_f10_clean_profile",))
 UNSHARDABLE_MODULES = frozenset((
     "test_smoke_models", "test_p8_v1_vision_route", "test_smoke_xedit_go",
-    "test_loot_timeout", "test_property_invariants", "test_smoke_mo2",
+    "test_loot_timeout", "test_property_invariants",
 ))
 SHARD_HEAVY = frozenset((
     "test_smoke_synthesis", "test_smoke_install", "test_smoke_worldqa",

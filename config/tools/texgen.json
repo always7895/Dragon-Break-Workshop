@@ -1,0 +1,37 @@
+{
+  "schema": "modops.tool-manifest.v1",
+  "tool_id": "texgen",
+  "display_name": "TexGen",
+  "phase": "lod_gen",
+  "mode": "mo2_gui_automated",
+  "pin": {
+    "label": "TexGen",
+    "version": "DynDOLOD 3 Standalone Alpha-221 (3.0.0.221)",
+    "source": "https://www.nexusmods.com/skyrimspecialedition/mods/68518 (DynDOLOD 3 Alpha-221)",
+    "sha256": {
+      "072c9d349e4d5517ad0e3c4edae58abed079f3a01ed7e8906576a77d9e726a67": "TexGenx64.exe 3.0.0.221"
+    },
+    "dotnet": null
+  },
+  "defaults": {
+    "exe": "TexGen.exe",
+    "process": "TexGen64",
+    "title_regex": "TexGen",
+    "output_mod": "TexGen Output",
+    "log": "Logs/TexGen_SSE_log.txt",
+    "error_pane": "Exit TexGen",
+    "success_regex": "(?m)^.*TexGen completed successfully.*$",
+    "failure_regex": "(?mi)^(?:.*\\bfatal\\b.*|(?:\\[[0-9:]+\\]\\s*)?Error: (?!File not found).*)$",
+    "timeout_seconds": 7200
+  },
+  "exe_candidates": [
+    "TexGenx64.exe",
+    "TexGen.exe"
+  ],
+  "completion_dialog": {
+    "instruction_regex": "Exit TexGen(?:, zip and exit)?, check log or restart\\?",
+    "buttons": [
+      "Exit TexGen"
+    ]
+  }
+}

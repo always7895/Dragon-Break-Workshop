@@ -1,7 +1,7 @@
 """Executable counterexample and invariant suite (CE-1..CE-10 / INV-1..INV-9)."""
 from __future__ import annotations
 
-import configparser, contextlib, errno, hashlib, importlib, inspect, io, json, os
+import ast, configparser, contextlib, errno, hashlib, importlib, inspect, io, json, os
 from pathlib import Path
 import random, subprocess, sys, tempfile, tokenize, unicodedata, unittest
 from unittest import mock
@@ -446,7 +446,7 @@ class HostDiscoveryPinAndAuditCounterexamples(unittest.TestCase):
     def test_ce10_repo_layout_budgets_line_endings_tokens_and_no_nexus_api(self):
         tools_dir, tests_dir = ROOT / "tools", ROOT / "tests"
         tools_py, tests_py = sorted(tools_dir.glob("*.py")), sorted(tests_dir.glob("*.py"))
-        self.assertLessEqual(len(tools_py), 76)
+        self.assertLessEqual(len(tools_py), 80)
         self.assertEqual([], [p for p in tools_dir.rglob("*.py") if p.parent != tools_dir])
         self.assertFalse((tools_dir / "modops_nexus_api.py").exists())
 
@@ -454,9 +454,31 @@ class HostDiscoveryPinAndAuditCounterexamples(unittest.TestCase):
         all_py = tools_py + tests_py
         combined_lines = sum(len(p.read_bytes().splitlines()) for p in all_py)
         combined_bytes = sum(p.stat().st_size for p in all_py)
-        self.assertLessEqual(tool_lines, 32_500)
+        self.assertLessEqual(tool_lines, 36_000)
         self.assertLessEqual(combined_lines, 74_000)
-        self.assertLessEqual(combined_bytes / combined_lines, 83.3)
+        self.assertLessEqual(combined_bytes / combined_lines, 85.0)
+
+        mods = {p.stem: p for p in tools_py}
+        graph = {}
+        for name, path in mods.items():
+            deps = set()
+            for top in ast.parse(path.read_text(encoding="utf-8-sig")).body:
+                for node in (ast.walk(top) if not isinstance(top, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) else ()):
+                    if isinstance(node, ast.Import): deps |= {a.name.split(".")[0] for a in node.names}
+                    elif isinstance(node, ast.ImportFrom) and node.module and not node.level: deps.add(node.module.split(".")[0])
+            graph[name] = sorted(d for d in deps if d in mods and d != name)
+        state, cycles = {}, []
+        def visit(node, stack):
+            state[node] = 1
+            stack.append(node)
+            for nxt in graph[node]:
+                if state.get(nxt) == 1: cycles.append(stack[stack.index(nxt):] + [nxt])
+                elif not state.get(nxt): visit(nxt, stack)
+            stack.pop()
+            state[node] = 2
+        for name in sorted(graph):
+            if not state.get(name): visit(name, [])
+        self.assertEqual([], cycles)
 
         for path in tools_py:
             raw = path.read_bytes()

@@ -1,0 +1,23 @@
+{
+  "schema": "modops.tool-manifest.v1",
+  "tool_id": "bodyslide",
+  "display_name": "BodySlide",
+  "phase": "mesh_build",
+  "mode": "mo2_cli",
+  "pin": {
+    "label": "BodySlide",
+    "version": "6.1.0",
+    "source": "BodySlide and Outfit Studio 6.1.0 (Nexus SSE mod 201)",
+    "sha256": {
+      "5c19458f3e0f1a9370255178f18b1de563d8a1891c7a375066ca490d5659c4d9": "BodySlide.exe 6.1.0"
+    },
+    "dotnet": null
+  },
+  "tree_parts": [
+    "SliderSets",
+    "SliderGroups",
+    "SliderPresets",
+    "ShapeData",
+    "SliderCategories"
+  ]
+}

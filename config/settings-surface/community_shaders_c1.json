@@ -1,0 +1,31 @@
+{
+  "schema": "modops.settings-surface.v1",
+  "surface_id": "community_shaders_c1",
+  "format": "json",
+  "target": "SKSE/Plugins/CommunityShaders/SettingsUser.json",
+  "feature_settings": [
+    [
+      "Image Based Lighting",
+      "EnableIBL",
+      1
+    ],
+    [
+      "Extended Materials",
+      "EnableTerrain",
+      1
+    ],
+    [
+      "Screen Space Shadows",
+      "SampleCount",
+      3
+    ]
+  ],
+  "proxy_dll_names": [
+    "d3d9.dll",
+    "d3d10.dll",
+    "d3d10_1.dll",
+    "d3d11.dll",
+    "d3d12.dll",
+    "dxgi.dll"
+  ]
+}

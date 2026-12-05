@@ -6,6 +6,7 @@ import modops_conflict_rules as R
 import modops_leveled as lv
 from modops_conflicts import (COMPRESSED, PluginError, decompress_record, iter_records, iter_subrecords,
                               pack_grup, pack_record, pack_subrecord, read_tes4, resolve_formid, stat_sha256)
+from modops_decision_engine import compact_masters, read_record, tes4_bytes as _tes4_bytes
 from modops_shared import read_json
 MOD_NAME = "ModOps - Conflict Patch"
 OUTPUT_NAME, RECEIPT_SCHEMA = "ModOps - Conflict Patch.esp", "modops.conflict-patch-receipt.v1"
@@ -181,9 +182,8 @@ class Reader:
         return h
     def record(self, pk, rk):
         meta, (pos, end, flags) = self.meta[pk], self.meta[pk]["recs"][rk]
-        (h := self._handle(pk)).seek(pos)
-        hdr, body = h.read(24), h.read(end - pos - 24)
-        return {"type": rk[2], "flags": flags, "header": hdr, "subs": list(iter_subrecords(decompress_record(body) if flags & COMPRESSED else body)), "masters": meta["masters"], "own": meta["name"], "strings": self.strings(pk)}
+        hdr, body = read_record(self._handle(pk), pos, end, flags)
+        return {"type": rk[2], "flags": flags, "header": hdr, "subs": list(iter_subrecords(body)), "masters": meta["masters"], "own": meta["name"], "strings": self.strings(pk)}
     def strings(self, pk):
         if not self.meta[pk].get("flags", 0) & 0x80: return None
         return self.tables.setdefault(pk, StringTables(self.meta[pk]["path"])).resolve
@@ -584,14 +584,11 @@ def _world_group(worlds, cells, fid):
         return wdata + (_grup(struct.pack("<I", wfid), 1, body) if body else b"")
     return _grup(b"WRLD", 0, b"".join(one(w) for w in sorted(worlds)))
 def build_plugin(items, order, visible, number=1):
-    from modops_translate import _tes4_bytes
     pos, used, worlds = {str(n).casefold(): i for i, n in enumerate(order)}, set(), {}
     for kind, item in items:
         used |= _origins(kind, item)
         if kind == "rec" and item.get("world"): worlds[item["world"]["key"]] = item["world"]["built"]
-    masters = sorted(used, key=lambda k: pos.get(k, 0))
-    index, by_type, cells = {k: i for i, k in enumerate(masters)}, collections.defaultdict(list), collections.defaultdict(list)
-    fid = lambda k: (index[k[0]] << 24) | k[1] if k else 0
+    (masters, fid), by_type, cells = compact_masters(used, pos), collections.defaultdict(list), collections.defaultdict(list)
     for kind, item in items:
         if kind == "rec" and item.get("world"): cells[item["world"]["key"]].append((tuple(item["grid"]), record_data(item, fid)[1]))
         else: by_type[item["type"]].append(record_data(item, fid) if kind == "rec" else lv.row_record(item, fid))

@@ -1,6 +1,7 @@
 """Shared engine for unattended GUI generators (DynDOLOD, TexGen, xLODGen, EasyNPC)."""
 from __future__ import annotations
 from modops_stability import _try
+from modops_tool_engine import manifest
 import json, os, re, shutil, subprocess, time, urllib.request
 from pathlib import Path
 from modops_shared import aside_owner, hash_file, read_json_or, require_desktop_lease, sha256_json, terminate_tree, write_json
@@ -48,7 +49,7 @@ def wait_for_log(hooks, log_path, success, failure, deadline, *, poll_seconds=5,
             if dialog(): return "DIALOG"
         if hooks.now() >= deadline: return "TIMEOUT"
         hooks.sleep(poll_seconds)
-COMPLETION_DIALOGS = {"texgen": {"instruction_regex": r"Exit TexGen(?:, zip and exit)?, check log or restart\?", "buttons": ("Exit TexGen",)}, "dyndolod": {"instruction_regex": r"(?:Exit DynDOLOD(?:, zip and exit)?, check log or restart\?|Save DynDOLOD plugins, save plugins and zip output, exit DynDOLOD without saving, check the log\?)", "buttons": ("Save and Exit", "Save & Exit", "Exit DynDOLOD"), "proof_regex": r"Save DynDOLOD plugins, save plugins and zip output"}}
+COMPLETION_DIALOGS = {t: {k: tuple(v) if k == "buttons" else v for k, v in manifest(t)["completion_dialog"].items()} for t in ("texgen", "dyndolod")}
 _UNSAFE_BUTTON = re.compile(r"(?i)zip|check log|restart|ignore|cancel|close")
 def completion_button(tool, text):
     if not (spec := tool.get("completion_dialog")) or not text: return ""

@@ -1,0 +1,85 @@
+{
+  "schema": "modops.tool-manifest.v1",
+  "tool_id": "easynpc",
+  "display_name": "EasyNPC",
+  "phase": "patch_gen",
+  "mode": "mo2_gui_automated",
+  "pin": {
+    "label": "EasyNPC",
+    "version": "0.9.6",
+    "source": "EasyNPC 0.9.6 release (Nexus SSE mod 52313), installed as MO2/tools/EasyNPC-0.9.6",
+    "sha256": {
+      "561b10004c5d8b04350ab4e805acce490442a9eb0fb7b68aac960452aee112ae": "EasyNPC.exe 0.9.6"
+    },
+    "dotnet": {
+      "kind": "bundled",
+      "files": [
+        "coreclr.dll",
+        "wpfgfx_cor3.dll"
+      ]
+    }
+  },
+  "defaults": {
+    "exe": "EasyNPC.exe",
+    "process": "EasyNPC",
+    "title_regex": "EasyNPC",
+    "output_mod": "EasyNPC Output",
+    "log": "EasyNPC.log",
+    "args": [],
+    "ui_timeout_seconds": 300,
+    "success_regex": "(?m)^.*(?:\\b(Build|Merge) (complete|finished|done)\\b|All tasks completed).*$",
+    "failure_regex": "(?mi)^.*(?:\\[ERR\\](?! Analysis failed for )|\\[FTL\\]|\\b(fatal|unhandled exception|Faulted)\\b|cannot complete|failed to complete(?: or cancel)?|Unexpected error during build|Exception was not handled).*$",
+    "timeout_seconds": 5400
+  },
+  "setup_steps": [
+    {
+      "op": "click",
+      "id": "IgnoreButton",
+      "name": "Proceed Anyway",
+      "optional": true,
+      "timeout": 10
+    },
+    {
+      "op": "click",
+      "id": "WelcomeDoneButton",
+      "name": "I'm Done",
+      "optional": true,
+      "timeout": 10
+    },
+    {
+      "op": "click",
+      "id": "ConfirmLoad",
+      "name": "OK",
+      "optional": true,
+      "timeout": 180
+    },
+    {
+      "op": "click",
+      "id": "ContinueButton",
+      "name": "Continue to Profile",
+      "optional": true,
+      "timeout": 15
+    },
+    {
+      "op": "click",
+      "name": "Build",
+      "optional": true,
+      "timeout": 60
+    }
+  ],
+  "start_steps": [
+    {
+      "op": "click",
+      "id": "BuildButton",
+      "name": "Build",
+      "fallbacks": [
+        "Build Anyway"
+      ]
+    }
+  ],
+  "finish_steps": [
+    {
+      "op": "close"
+    }
+  ]
+}

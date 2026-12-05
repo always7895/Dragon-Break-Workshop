@@ -5,7 +5,7 @@ import datetime as dt
 import json, os, struct, subprocess
 from pathlib import Path
 from modops_shared import active_plugins_list
-NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+from modops_tool_engine import NO_WINDOW
 SYSTEM_DLLS = {"skyrimse.exe", "enginefixes.dll", "gameoverlayrenderer64.dll", "gameoverlayrenderer.dll", "steamclient64.dll", "steamclient.dll", "ucrtbase.dll", "kernel32.dll", "kernelbase.dll", "ntdll.dll", "user32.dll", "win32u.dll", "msvcp140.dll", "vcruntime140.dll"}
 MAX_DUMP_BYTES = 1 << 33
 PROTECTED_PREFIXES = ("SKSE64", "Address Library for SKSE Plugins", "SSE Engine Fixes")

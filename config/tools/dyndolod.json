@@ -1,0 +1,42 @@
+{
+  "schema": "modops.tool-manifest.v1",
+  "tool_id": "dyndolod",
+  "display_name": "DynDOLOD",
+  "phase": "lod_gen",
+  "mode": "mo2_gui_automated",
+  "pin": {
+    "label": "DynDOLOD",
+    "version": "DynDOLOD 3 Standalone Alpha-221 (3.0.0.221)",
+    "source": "https://www.nexusmods.com/skyrimspecialedition/mods/68518 (DynDOLOD 3 Alpha-221)",
+    "sha256": {
+      "9f782200dd22ef5a4ebe329fb7d95c7ce97a04125078bdd6fd5c5ef8e40b4dc6": "DynDOLODx64.exe 3.0.0.221"
+    },
+    "dotnet": null
+  },
+  "defaults": {
+    "exe": "DynDOLOD.exe",
+    "process": "DynDOLOD64",
+    "title_regex": "DynDOLOD",
+    "output_mod": "DynDOLOD Output",
+    "log": "Logs/DynDOLOD_SSE_log.txt",
+    "error_pane": "Exit DynDOLOD",
+    "success_regex": "(?m)^.*DynDOLOD (?:completed|plugins generated) successfully.*$",
+    "failure_regex": "(?mi)^(?:.*\\bfatal\\b.*|(?:\\[[0-9:]+\\]\\s*)?Error: (?!File not found).*)$",
+    "exit_wait_seconds": 300,
+    "timeout_seconds": 10800
+  },
+  "exe_candidates": [
+    "DynDOLODx64.exe",
+    "DynDOLOD.exe"
+  ],
+  "completion_dialog": {
+    "instruction_regex": "(?:Exit DynDOLOD(?:, zip and exit)?, check log or restart\\?|Save DynDOLOD plugins, save plugins and zip output, exit DynDOLOD without saving, check the log\\?)",
+    "buttons": [
+      "Save and Exit",
+      "Save & Exit",
+      "Exit DynDOLOD"
+    ],
+    "proof_regex": "Save DynDOLOD plugins, save plugins and zip output"
+  },
+  "log_errors": "(?m)^.*(?:\\bFatal: |LODGen process error, exit code|LOD generation error: |LOD meshes generation error: |Occlusion generation aborted|Occlusion\\.esp is not the last plugin|Not all textures were converted|Executing Texconv failure|Error: Could not save: |Error: Unable to save file: |LODGen failed to generate object LOD).*$"
+}

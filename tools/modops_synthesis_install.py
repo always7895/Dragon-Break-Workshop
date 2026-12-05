@@ -4,11 +4,12 @@ import contextlib, ctypes, errno, json, os, re, shutil, subprocess, sys, urllib.
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from xml.sax.saxutils import quoteattr
 from modops_shared import hash_file, inherited_temp_dir, read_json
+from modops_tool_engine import manifest
 _ROOT = Path(__file__).resolve().parent.parent
 _MANIFEST, _FEED, _INSTALL_DIR = _ROOT / "config" / "synthesis-cli-lock.json", _ROOT / "config" / "synthesis-feed-lock.json", "synthesis-0.36.6"
 _MANIFEST_HASH = "511c4dec40d7df9dde1c9428d970b8485aee8561967d3b3d768152149bb9ca2f"
 _FEED_HASH = "a3a391df1f6439043599cf5dcde9719dd63b828f074c3cf4327d70286bfa9e99"
-_COMMIT = "d8150fb29d544216081e37e2704e56e3b48460f7"
+_COMMIT = manifest("synthesis")["source_commit"]
 _SOURCE_URL, _SOURCE_HASH = "https://codeload.github.com/Mutagen-Modding/Synthesis/zip/" + _COMMIT, "1d36df454674af33e86937e87fdbbe6ee372b1411b37c87508eb7c614db94729"
 _SDK_URL = "https://builds.dotnet.microsoft.com/dotnet/Sdk/10.0.403/dotnet-sdk-10.0.403-win-x64.zip"
 _SDK_HASH = "7a114c318fa7f1d9822991b534b2814d0e78386ceda816b371f5141acefe741d87ccb606ede06cadac8f9ac5070e32b708a67bbd1619ff5e5a7858a27874ef48"

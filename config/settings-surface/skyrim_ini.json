@@ -1,0 +1,24 @@
+{
+  "schema": "modops.settings-surface.v1",
+  "surface_id": "skyrim_ini",
+  "format": "ini",
+  "target": "Skyrim.ini, SkyrimPrefs.ini",
+  "grass_fade": "12000",
+  "grass_fade_keys": [
+    [
+      "SkyrimPrefs.ini",
+      "Grass",
+      "fGrassStartFadeDistance"
+    ],
+    [
+      "SkyrimPrefs.ini",
+      "Grass",
+      "fGrassMaxStartFadeDistance"
+    ],
+    [
+      "Skyrim.ini",
+      "Grass",
+      "fGrassMaxStartFadeDistance"
+    ]
+  ]
+}

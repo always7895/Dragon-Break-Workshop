@@ -3,6 +3,7 @@ import hashlib, json, struct, zlib
 from pathlib import Path
 from modops_conflicts import (COMPRESSED, PluginError, decompress_record, iter_records, iter_subrecords,
                               pack_grup, pack_record, pack_subrecord, read_tes4, resolve_formid, stat_sha256)
+from modops_decision_engine import compact_masters, read_record, tes4_bytes as _tes4_bytes
 from modops_shared import hash_file
 TYPES = (b"LVLI", b"LVLN", b"LVSP")
 MOD_NAME, OUTPUT_NAME, RECEIPT_NAME, RECEIPT_SCHEMA = "ModOps - Leveled List Merge", "ModOps - Leveled List Merge.esp", ".modops-generate.json", "modops.leveled-merge-receipt.v1"
@@ -22,9 +23,7 @@ def read_lists(path):
             if kind not in TYPES: continue
             try:
                 key = resolve_formid(form_id, masters, path.name)
-                f.seek(pos)
-                hdr, body = f.read(24), f.read(end - pos - 24)
-                if flags & COMPRESSED: body = decompress_record(body)
+                hdr, body = read_record(f, pos, end, flags)
                 rec, pending = {"type": kind, "flags": flags, "header": hdr, "formid": form_id, "subs": [], "entries": [], "lvlg": None, "problems": []}, None
                 for tag, payload in iter_subrecords(body):
                     if tag == b"LVLO":
@@ -99,7 +98,6 @@ def row_record(row, fid):
     body += b"".join(pack_subrecord(*s) for s in tail)
     return (out_fid := fid(row["key"])), pack_record(rec["header"], body, out_fid)
 def build_plugin(plan, order, visible):
-    from modops_translate import _tes4_bytes
     pos = {str(n).casefold(): i for i, n in enumerate(order)}
     names, used, kept, dropped = {}, set(), [], []
     for row in sorted(plan, key=lambda r: (pos.get(r["key"][0], 0), r["key"][1])):
@@ -115,9 +113,7 @@ def build_plugin(plan, order, visible):
             continue
         used |= keys
         kept.append(row)
-    masters = sorted(used, key=lambda k: pos.get(k, 0))
-    index, groups = {k: i for i, k in enumerate(masters)}, {}
-    fid = lambda k: (index[k[0]] << 24) | k[1] if k else 0
+    (masters, fid), groups = compact_masters(used, pos), {}
     for row in kept: groups.setdefault(row["type"], []).append(row_record(row, fid))
     content = b"".join(pack_grup(kind, b"".join(d for _f, d in sorted(groups[kind]))) for kind in ("LVLI", "LVLN", "LVSP") if groups.get(kind))
     return _tes4_bytes([names[k] for k in masters], len(kept), description=b"ModOps leveled list merge\0") + content, {"records": len(kept), "masters": [visible[k]["name"] for k in masters], "dropped": dropped}

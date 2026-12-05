@@ -1,0 +1,23 @@
+{
+  "schema": "modops.tool-manifest.v1",
+  "tool_id": "fasterngio",
+  "display_name": "FasterNGIO",
+  "phase": "grass_cache",
+  "mode": "mo2_cli",
+  "pin": {
+    "label": "FasterNGIO",
+    "version": "1.6",
+    "source": "https://github.com/panthuncia/FasterNGIO/releases/download/1.6/FasterNGIO-Windows.zip",
+    "sha256": {
+      "e955a84cc48b1d1448adf92c796da896190e40c6ea1ac46d1b83282d3970331c": "FasterNGIO.exe 1.6"
+    },
+    "dotnet": null
+  },
+  "runtime": {
+    "budget_seconds": 7200,
+    "max_restarts": 12,
+    "stall_seconds": 600,
+    "poll_seconds": 15,
+    "no_progress_exits": 2
+  }
+}

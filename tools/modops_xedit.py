@@ -1,12 +1,13 @@
 """Pinned, opt-in xEdit checks for one winning generated plugin at a time."""
 from __future__ import annotations
 from modops_stability import _try
+from modops_tool_engine import manifest
 import codecs, contextlib, locale, os, re, shutil, subprocess, time, uuid
 from pathlib import Path
 import modops
 from modops_conflicts import ordered_mods, plugin_paths
 from modops_shared import hash_file, inherited_temp_dir, sha256_bytes, xedit_skip_developer_message
-PIN = {"repository": "TES5Edit/TES5Edit", "version": "4.1.5f", "tag": "xedit-4.1.5f", "commit": "f5c00f3fa3ee39511185515802647246c807f759", "asset": "xEdit.4.1.5f.7z", "asset_id": 164685964, "url": "https://github.com/TES5Edit/TES5Edit/releases/download/xedit-4.1.5f/xEdit.4.1.5f.7z", "sha256": "54c014da621f83f06a64fd92ddb8e32ed3082d1c65f543dc1c4e432130dced08", "exe_sha256": "659faddd8dc061a9d2eddd20de925821b87e377284ce179f4538ff78bb2420cd", "path": "xEdit-4.1.5f/SSEEdit64.exe", "archive_executable": "xTESEdit64.exe"}
+PIN = manifest("xedit_check")["release"]
 _ELAPSED = r"(?:[1-9][0-9]*:)?[0-5][0-9]:[0-5][0-9]"
 _TIMESTAMP, _FILE_HEADER = re.compile(r"^\[" + _ELAPSED + r"\]\s?"), re.compile(r"(?:\[[0-9A-Fa-f]{2}(?:[ :][0-9A-Fa-f]{3})?\] )?(.+)")
 _START, _TARGET, _DONE = "Start: Checking for Errors", "Checking for Errors in ", "--= All Done =--"

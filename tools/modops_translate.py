@@ -5,6 +5,7 @@ from functools import lru_cache
 from pathlib import Path
 import modops_archive_refs as _archives
 from modops_conflicts import PluginError, effective_load_order, iter_records, iter_subrecords, read_tes4
+from modops_decision_engine import tes4_bytes as _tes4_bytes
 from modops_lstring import (_body as _record_body, _child, _sub_bytes as _encode_sub, build_table as _build_strings_table,
                             encode_entry as _encode_strings_entry, string_spans as _lstring_spans, table_kind as strings_kind)
 from modops_lz4 import _lz4_block, _lz4_decode
@@ -1197,10 +1198,6 @@ def _rebuild_body(body, wanted, replacements):
     return None if b"".join(orig) != body else (b"".join(rebuilt), replaced)
 def _record_bytes(source_header, body):
     return source_header[0:4] + struct.pack("<II", len(body), struct.unpack_from("<I", source_header, 8)[0] & ~0x00040000) + source_header[12:24] + body
-def _tes4_bytes(raw_masters, record_count, description=b"ModOps CHT dictionary fill\0"):
-    body = (_encode_sub(b"HEDR", struct.pack("<fII", 1.71, record_count, 0x800)) + _encode_sub(b"CNAM", b"ModOps\0")
-            + _encode_sub(b"SNAM", description) + b"".join(_encode_sub(b"MAST", r) + _encode_sub(b"DATA", b"\0" * 8) for r in raw_masters))
-    return b"TES4" + struct.pack("<II", len(body), 0x200) + struct.pack("<IIHH", 0, 0, 44, 0) + body
 def _record_paths(mm, size, start):
     cursor, stack = start, []
     for rec in iter_records(mm, size, start, top=_TOP_GROUPS):
@@ -1471,7 +1468,7 @@ def _fill_one(plugin, items, record_winners, *, load_order=(), winning_cache=Non
         return b"".join(parts), gcnt
     content, gcnt = emit(tree)
     out["records"] = len(selected)
-    out["data"] = _tes4_bytes(out["raw_masters"], out["records"] + gcnt) + content
+    out["data"] = _tes4_bytes(out["raw_masters"], out["records"], grup_count=gcnt) + content
     return out
 _CHT_SKSE_FONT, _CHT_FULL_CJK_FONT = "NotoSansJP-Medium.ttf", "JunkItOverlay-CJK.ttf"
 _CHT_FONT_TARGETS = (
@@ -2366,7 +2363,7 @@ def cht_pipeline_inputs(ctx, dictionary_path=None, scan=None, *, excluded_texts=
     paths = {it["path"] for it in sc.visible.values()} | {c["path"] for ch in plugin_copies(sc).values() for c in ch} | {
         Path(dictionary_path) if dictionary_path else ROOT / "config/cht-dictionary.json", Path(__file__),
         Path(__import__("modops_conflicts").__file__), owner_terms.DEFAULT_PATH, Path(owner_terms.__file__),
-        JAPANESE_SOURCE_PATH, Path(__import__("modops_closure").__file__), Path(s2twp.__file__),
+        JAPANESE_SOURCE_PATH, Path(__import__("modops_closure").__file__), Path(s2twp.__file__), Path(__import__("modops_decision_engine").__file__),
         ROOT / "config/cht-glossary-overrides.json", ROOT / "config/cht-taiwan-terms.json", ROOT / "config/cht-s2t-ambiguous.json",
         *([bsa] if (g := getattr(ctx, "game", None)) and (bsa := Path(g) / "Data" / "Skyrim - Interface.bsa").is_file() else ()),}
     return {"language": "english", "enabled_low_first": sc.enabled, "active_plugins": active_plugins(ctx.profile_dir), "runtime": sc.runtime,

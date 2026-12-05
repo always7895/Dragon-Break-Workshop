@@ -6,16 +6,15 @@ from pathlib import Path
 from types import SimpleNamespace
 import modops_stability as _stab
 from modops_shared import atomic_replace_bytes, enabled_mods as _shared_enabled_mods, read_json_or, sha256_bytes, write_json
-MOD_NAME = "ModOps - MCM Presets"
+from modops_tool_engine import need
+from modops_config_engine import surface
+MOD_NAME, RECEIPT, SCHEMA, OVERWRITE_ADOPTION_CAP, OVERWRITE_SNAPSHOT_SCHEMA, AUDIT_FILE, AUDIT_SCHEMA = (surface("mcm_helper_settings")[k] for k in ("mod_name", "receipt", "receipt_schema", "overwrite_adoption_cap", "overwrite_snapshot_schema", "audit_file", "audit_schema"))
 BUNDLED_SCHEMAS = Path(__file__).resolve().parent.parent / "config" / "mcm-bundled-schemas.json"
-RECEIPT, SCHEMA = ".modops-mcm-presets.json", "modops.mcm-presets.v1"
 PRESET_ID = re.compile(r"[A-Za-z0-9_ .-]+")
-OVERWRITE_ADOPTION_CAP, OVERWRITE_SNAPSHOT_SCHEMA = 64 * 1024, "modops.mcm-overwrite.v1"
 class MCMPresetError(Exception):
     pass
 _sha256 = sha256_bytes
-def _need(cond, msg):
-    if not cond: raise MCMPresetError(msg)
+def _need(cond, msg): need(cond, msg, MCMPresetError)
 def _no_links(nodes, fmt):
     for node in nodes: _need(not (node.is_symlink() or getattr(node, "is_junction", lambda: False)()), fmt.format(node))
 def _child(folder: Path, name: str):
@@ -384,7 +383,6 @@ def mcm_coverage(ctx, presets=None):
             if pid.casefold() not in known: (ok_rows if pid.casefold() in ok else unreviewed).append({"mod": name, "mcm_id": pid, **({"reason": ok[pid.casefold()]} if pid.casefold() in ok else {})})
     return {"mods_with_mcm": len(rows), "without_preset_ok": ok_rows, "without_preset_unreviewed": unreviewed}
 RUNTIME_PRESETS_FILE = Path(__file__).resolve().parent.parent / "config" / "runtime-settings-presets.json"
-AUDIT_FILE, AUDIT_SCHEMA = "modops-settings-audit.json", "modops.settings-audit.v1"
 def _probe_hw(ctx, cpu_cores, ram_gb, cs_cfg):
     hw_ctx = SimpleNamespace(mo2=ctx.mo2, game=getattr(ctx, "game", None))
     cores = int(cpu_cores) if cpu_cores is not None else int((_try(lambda: _stab.planning_hardware(hw_ctx), {}) or {}).get("cpu_cores") or os.cpu_count() or 4)

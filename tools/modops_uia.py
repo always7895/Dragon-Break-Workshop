@@ -6,7 +6,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-ROOT = Path(__file__).resolve().parent.parent
+from modops_tool_engine import ROOT
 SCRIPT = ROOT / "tools" / "uia" / "Drive-Window.ps1"
 POWERSHELL = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
 OPS = frozenset(("wait_window", "check", "select", "click", "set_text", "exists", "close", "dialog"))

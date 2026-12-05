@@ -1,0 +1,26 @@
+{
+  "schema": "modops.tool-manifest.v1",
+  "tool_id": "xlodgen",
+  "display_name": "xLODGen",
+  "phase": "lod_gen",
+  "mode": "mo2_gui_automated",
+  "pin": {
+    "label": "xLODGen (renamed xEdit)",
+    "version": "xEdit 4.1.5f",
+    "source": "copy of the pinned xEdit 4.1.5f executable",
+    "sha256": {
+      "659faddd8dc061a9d2eddd20de925821b87e377284ce179f4538ff78bb2420cd": "xLODGen.exe = SSEEdit64.exe 4.1.5f"
+    },
+    "dotnet": null
+  },
+  "defaults": {
+    "exe": "xLODGen.exe",
+    "process": "xLODGen",
+    "title_regex": "LODGen",
+    "output_mod": "xLODGen Terrain Output",
+    "log": "xLODGen_log.txt",
+    "success_regex": "(?m)^.*\\bDone\\b.*$",
+    "failure_regex": "(?mi)^(?:.*\\bfatal\\b.*|(?:\\[[0-9:]+\\]\\s*)?Error: (?!File not found).*)$",
+    "timeout_seconds": 7200
+  }
+}

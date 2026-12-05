@@ -4,6 +4,7 @@ import configparser, ctypes, html, json, os, re, shutil, subprocess, sys, tempfi
 from pathlib import Path
 from types import SimpleNamespace
 from modops_shared import atomic_replace_bytes, hash_file, read_json_or, wapi, write_json
+from modops_tool_engine import need
 SUPPORTED_RUNTIME, STEAM_APP_ID = (1, 7, 104), "489830"
 PIN_FILE = Path(__file__).resolve().parents[1] / "config" / "bootstrap-lock.json"
 WINDOWS_MAX_PATH, DEEPEST_INSTALLED_MOD_PATH, DEEPEST_MOD_RELATIVE_PATH = 260, 194, 159
@@ -26,6 +27,11 @@ def pagefile_status(entries):
         else: maximum += sizes[1]
     if managed: return "OK", "system-managed pagefile"
     return ('OK', f'custom pagefile maximum {maximum} MB') if maximum >= PAGEFILE_MIN_MB else ('WARN', f'custom pagefile maximum is {maximum} MB, below {PAGEFILE_MIN_MB} MB') if maximum else ('WARN', 'no pagefile is configured')
+def flags_from_elevate(state, *, pagefile_min_mb=None):
+    """modops_elevate.probe() states -> preflight flags; UNVERIFIED stays None. The state is injected, so neither module imports the other."""
+    ok = lambda name: None if state.get(name, "UNVERIFIED") == "UNVERIFIED" else state[name] in ("COMPLIANT", "SETTLED", "NOT_APPLICABLE")
+    page, floor = ok("pagefile"), PAGEFILE_MIN_MB if pagefile_min_mb is None else pagefile_min_mb
+    return {"long_paths_enabled": ok("long_paths"), "vcredist_ok": ok("vcredist"), "dotnet_desktop_ok": ok("dotnet_desktop"), "pagefile_commit_gb": None if page is None else floor // 1024 if page else 0}
 def _folded(path): return os.path.normcase(os.path.realpath(str(path))).rstrip("\\/")
 def is_onedrive_path(path):
     return bool(path) and any((c := p.strip().casefold()) == "onedrive" or c.startswith("onedrive - ") for p in re.split(r"[\\/]+", str(path)) if p.strip())
@@ -40,8 +46,7 @@ def steam_auto_update(manifest_text):
     return str(state.get("AutoUpdateBehavior", "0") if isinstance(state, dict) else "0")
 class BootstrapError(RuntimeError):
     pass
-def _need(cond, msg):
-    if not cond: raise BootstrapError(msg)
+def _need(cond, msg): need(cond, msg, BootstrapError)
 def deepest_mod_path_length(mo2_root): return len(str(Path(mo2_root) / "mods")) + 1 + max(DEEPEST_INSTALLED_MOD_PATH, INSTALL_STAGING_PREFIX + DEEPEST_MOD_RELATIVE_PATH)
 def require_short_install_root(mo2_root):
     deepest, limit = deepest_mod_path_length(mo2_root), WINDOWS_MAX_PATH - 1

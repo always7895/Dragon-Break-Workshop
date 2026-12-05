@@ -214,8 +214,7 @@ jobs:
                                   'tools/qa_coc/CMakeLists.txt', 'tools/qa_coc/vcpkg.json',
                                   'tools/qa_coc/build.ps1', 'tools/qa_coc/README.md',
                                   'tools/qa_coc/LICENSE', 'tools/qa_coc/dist/ModOpsQACoc.dll',
-                                  'tools/first_run/dist/ModOpsFirstRun.dll',
-                                  'tools/MO2-API-BRIDGE-LICENSE.txt')) {
+                                  'tools/first_run/dist/ModOpsFirstRun.dll')) {
             if (-not $names.ContainsKey($required)) { throw "Missing release content: $required" }
           }
           if (@($names.Keys | Where-Object { $_ -like 'docs/*' }).Count -eq 0) { throw 'No docs packaged' }

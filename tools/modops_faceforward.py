@@ -4,6 +4,7 @@ import hashlib, json, os, shutil, struct
 from pathlib import Path
 import modops_easynpc_check as chk
 from modops_conflicts import COMPRESSED, decompress_record, iter_records, iter_subrecords, pack_grup, pack_record, pack_subrecord, read_tes4, stat_sha256
+from modops_decision_engine import read_record
 from modops_shared import read_json_or, sha256_bytes, write_json
 MOD, PLUGIN, SCHEMA, RECEIPT, STATE = "ModOps - Face Forward", "ModOps - Face Forward.esp", "modops.face-forward-receipt.v1", ".modops-generate.json", "modops-face-forward.json"
 FACE_TAGS, HEAD_GROUP = frozenset(chk.FACE_SUBS), (b"PNAM", b"HCLF")
@@ -27,9 +28,7 @@ def _raw_npcs(path, keys):
             if tag != b"NPC_": continue
             key = (folded[min(form >> 24, len(folded) - 1)], f"{form & 0xFFFFFF:08x}")
             if key not in keys: continue
-            f.seek(pos)
-            header, body = f.read(24), f.read(end - pos - 24)
-            if flags & COMPRESSED: body = decompress_record(body)
+            header, body = read_record(f, pos, end, flags)
             found[key] = (header, list(iter_subrecords(body)), names)
     return found
 def _load_order(ctx_like):

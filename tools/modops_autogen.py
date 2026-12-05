@@ -6,21 +6,18 @@ from pathlib import Path
 from modops_gui_run import COMPLETION_DIALOGS, AutogenError, Hooks, guard, install_output, read_state, run_gui_tool, sha256_text, write_state
 from modops_shared import atomic_replace_bytes, hash_file, read_json_or, sha256_bytes
 import modops_toolpins as toolpins
-PLUGIN_SUFFIXES = (".esp", ".esm", ".esl")
+from modops_tool_engine import PLUGIN_SUFFIXES, manifest
 REJECTED_STATES = ("ROLLED_BACK", "REJECTED")
 OUTPUT_RE = re.compile(r"(?i)^(dyndolod output|texgen output|xlodgen .*output|pgpatcher output)")
 CRLF = chr(13) + chr(10)
 LOD_TOOL_ORDER = ("texgen", "xlodgen", "dyndolod")
 DYNDOLOD_STANDALONE_MODID, DYNDOLOD_RESOURCES_MODID = 68518, 52897
-TOOL_EXE_CANDIDATES = {"texgen": ("TexGenx64.exe", "TexGen.exe"), "dyndolod": ("DynDOLODx64.exe", "DynDOLOD.exe")}
+TOOL_EXE_CANDIDATES = {t: tuple(manifest(t)["exe_candidates"]) for t in ("texgen", "dyndolod")}
 DEFAULT_WORLDSPACES = ["Tamriel", "DLC2SolstheimWorld", "DLC01SoulCairn", "DLC2ApocryphaWorld", "DLC01FalmerValley"]
-TEXGEN_SUCCESS = r"(?m)^.*TexGen completed successfully.*$"
-DYNDOLOD_SUCCESS = r"(?m)^.*DynDOLOD (?:completed|plugins generated) successfully.*$"
 DYNDOLOD_PLUGINS_DONE = r"(?m)^.*DynDOLOD plugins generated successfully.*$"
 LOD_SWITCHES = (r"-sse", r"-[omdtOMDT]:[^\"]+\\", r"-[pP]:[^\"]+\.txt")
-LOD_FAILURE_REGEX = r"(?mi)^(?:.*\bfatal\b.*|(?:\[[0-9:]+\]\s*)?Error: (?!File not found).*)$"
-LOD_LOG_ERRORS = (r"(?m)^.*(?:\bFatal: |LODGen process error, exit code|LOD generation error: |LOD meshes generation error: " r"|Occlusion generation aborted|Occlusion\.esp is not the last plugin|Not all textures were converted" r"|Executing Texconv failure|Error: Could not save: |Error: Unable to save file: |LODGen failed to generate object LOD).*$")
-DEFAULT_TOOLS = {"texgen": {"exe": "TexGen.exe", "process": "TexGen64", "title_regex": "TexGen", "output_mod": "TexGen Output", "log": "Logs/TexGen_SSE_log.txt", "error_pane": "Exit TexGen", "success_regex": TEXGEN_SUCCESS, "failure_regex": LOD_FAILURE_REGEX, "timeout_seconds": 7200}, "xlodgen": {"exe": "xLODGen.exe", "process": "xLODGen", "title_regex": "LODGen", "output_mod": "xLODGen Terrain Output", "log": "xLODGen_log.txt", "success_regex": r"(?m)^.*\bDone\b.*$", "failure_regex": LOD_FAILURE_REGEX, "timeout_seconds": 7200}, "dyndolod": {"exe": "DynDOLOD.exe", "process": "DynDOLOD64", "title_regex": "DynDOLOD", "output_mod": "DynDOLOD Output", "log": "Logs/DynDOLOD_SSE_log.txt", "error_pane": "Exit DynDOLOD", "success_regex": DYNDOLOD_SUCCESS, "failure_regex": LOD_FAILURE_REGEX, "exit_wait_seconds": 300, "timeout_seconds": 10800},}
+DEFAULT_TOOLS = {t: manifest(t)["defaults"] for t in ("texgen", "xlodgen", "dyndolod")}
+TEXGEN_SUCCESS, DYNDOLOD_SUCCESS, LOD_FAILURE_REGEX, LOD_LOG_ERRORS = DEFAULT_TOOLS["texgen"]["success_regex"], DEFAULT_TOOLS["dyndolod"]["success_regex"], DEFAULT_TOOLS["texgen"]["failure_regex"], manifest("dyndolod")["log_errors"]
 NATIVE_OUTPUT_DIRS = {"texgen": "TexGen_Output", "dyndolod": "DynDOLOD_Output"}
 STAGED_TOOL_DIR, _KEEP_STAGED, PENDING_LOD_FILE = "dyndolod-standalone", (".ini",), "modops-autogen-fresh.json"
 LOD_STRING_ONLY_RE = re.compile(r"(?i)^modops - cht (fill|lstring repair)")
@@ -28,10 +25,9 @@ LOD_TAIL_SKIP_RE = re.compile(r"(?i)^modops - face forward")
 _LOD_SHA_CACHE, CONFLICT_PATCH_MOD = {}, "ModOps - Conflict Patch"
 LOD_OUTPUT_PLUGIN_NAMES = ("dyndolod.esp", "dyndolod.esm", "occlusion.esp")
 MODULE_SELECTION = {"op": "click", "id": "btnOK", "name": "OK", "window": "Module Selection", "optional": True, "timeout": 300}
-EASYNPC_DEFAULTS = {"exe": "EasyNPC.exe", "process": "EasyNPC", "title_regex": "EasyNPC", "output_mod": "EasyNPC Output", "log": "EasyNPC.log", "args": [], "ui_timeout_seconds": 300, "success_regex": r"(?m)^.*(?:\b(Build|Merge) (complete|finished|done)\b|All tasks completed).*$", "failure_regex": r"(?mi)^.*(?:\[ERR\](?! Analysis failed for )|\[FTL\]|\b(fatal|unhandled exception|Faulted)\b|cannot complete|failed to complete(?: or cancel)?|Unexpected error during build|Exception was not handled).*$", "timeout_seconds": 5400, "setup_steps": [{"op": "click", "id": "IgnoreButton", "name": "Proceed Anyway", "optional": True, "timeout": 10}, {"op": "click", "id": "WelcomeDoneButton", "name": "I'm Done", "optional": True, "timeout": 10},
-        {"op": "click", "id": "ConfirmLoad", "name": "OK", "optional": True, "timeout": 180}, {"op": "click", "id": "ContinueButton", "name": "Continue to Profile", "optional": True, "timeout": 15}, {"op": "click", "name": "Build", "optional": True, "timeout": 60},], "start_steps": [{"op": "click", "id": "BuildButton", "name": "Build", "fallbacks": ["Build Anyway"]}], "finish_steps": [{"op": "close"}],}
+EASYNPC_DEFAULTS = {**manifest("easynpc")["defaults"], **{k: manifest("easynpc")[k] for k in ("setup_steps", "start_steps", "finish_steps")}}
 BODY_PARTS = ("SliderPresets", "SliderGroups", "SliderSets")
-BODYSLIDE_TREE_PARTS = ("SliderSets", "SliderGroups", "SliderPresets", "ShapeData", "SliderCategories")
+BODYSLIDE_TREE_PARTS = tuple(manifest("bodyslide")["tree_parts"])
 GRASS_READY = ("PASS", "ALREADY_DONE", "PREGENERATED", "CACHE_CLAIMED", "VERIFIED")
 def _ensure_dyndolod_wizard_ini(staged_dir: Path):
     ini = Path(staged_dir) / "Edit Scripts" / "DynDOLOD" / "DynDOLOD_SSE.ini"
