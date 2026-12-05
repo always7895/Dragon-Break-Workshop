@@ -118,5 +118,31 @@ class ExtraActionOffline(unittest.TestCase):
         self.assertGreaterEqual(extra.HEALING_SAMPLES, 12)
         self.assertEqual(("PASS", 3, "PASS", 8), (groups["bow_shot"]["status"], bow_reads[0], groups["restoration_healing"]["status"], heal_reads[0]))
 
+    def test_bow_waits_for_control_outage_and_retries_r(self):
+        t = [0.0]
+        native = FakeNative()
+        native.state["weapon_drawn"] = False
+        orig_req = native.request
+        def req(cmd, **kw):
+            rep = orig_req(cmd, **kw)
+            rep["ready_weapon_input_enabled"] = t[0] >= 9.0
+            return rep
+        native.request = req
+        sender, r_calls = FakeSender(native), [0]
+        orig_key = sender.key
+        def key_hook(name, ms=80):
+            if name == "R":
+                r_calls[0] += 1
+                if r_calls[0] == 1:
+                    sender.keys.append(name)
+                    return
+                native.state["weapon_drawn"] = True
+            orig_key(name, ms)
+        sender.key = key_hook
+        res = extra.run_extra(sender, native, lambda l: {"path": f"fake/{l}.png"}, health_check=lambda: False, window_state=lambda: {"hung": False},
+                              clock=lambda: t[0], sleep=lambda s: t.__setitem__(0, t[0] + s))
+        bow_row = next(g for g in res["groups"] if g["name"] == "bow_shot")
+        self.assertEqual(("PASS", "PASS", 2), (res["status"], bow_row["status"], r_calls[0]))
+
 if __name__ == "__main__":
     unittest.main()

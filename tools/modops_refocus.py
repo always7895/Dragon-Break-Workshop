@@ -1,22 +1,17 @@
 """Bounded foreground recovery for VERIFY UI and action QA."""
 from __future__ import annotations
-
 import time
-
 MAX_TRIES = 3
 MAX_EVENTS = 20
 OWNER_INPUT_WINDOW_MS = 1500
 SETTLE_S = 1.5
 POLL_S = 0.1
-
 def make_refocus(pid, stability, *, sender=None, events=None, tries=MAX_TRIES, sleep=time.sleep):
     """Return refocus() -> bool; each call appends one evidence event."""
     ledger = events if events is not None else []
-
     def is_front():
         hwnd = stability._skyrim_hwnd(pid)
         return bool(hwnd and stability._foreground_hwnd() == hwnd)
-
     def owner_typing():
         try:
             last, now = stability._last_input_tick(), stability._tick_ms()
@@ -25,7 +20,6 @@ def make_refocus(pid, stability, *, sender=None, events=None, tries=MAX_TRIES, s
         if last is None or now is None:
             return True
         return ((now - last) & 0xFFFFFFFF) <= OWNER_INPUT_WINDOW_MS and last != getattr(sender, "_last_injected_tick", None)
-
     def refocus():
         if is_front():
             return True

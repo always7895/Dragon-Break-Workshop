@@ -32,9 +32,14 @@ def run_extra(sender, native, capture, *, health_check, window_state, clock=time
         equipped = await_native("bow", ("bow_right", "arrow_current"))
         if equipped.get("bow_right") is not True or equipped.get("arrow_current") is not True: return verdict(False, "", "NATIVE_BOW_EQUIPMENT_UNVERIFIED")
         if beginning.get("weapon_drawn") is False:
-            if await_native("state", ("ready_weapon_input_enabled",)).get("ready_weapon_input_enabled") is not True: return verdict(False, "", "BOW_READY_WEAPON_PERMISSION_UNVERIFIED")
-            sender.key("R")
-        if await_native("state", ("weapon_drawn",)).get("weapon_drawn") is not True: return verdict(False, "", "BOW_NOT_DRAWN")
+            outage = state().get("ready_weapon_input_enabled") is not True
+            if outage and await_native("state", ("ready_weapon_input_enabled",), timeout_s=16.0).get("ready_weapon_input_enabled") is not True: return verdict(False, "", "BOW_READY_WEAPON_PERMISSION_UNVERIFIED")
+            if outage: sleep(1.2)
+            for _ in range(3 if outage else 1):
+                sender.key("R")
+                if await_native("state", ("weapon_drawn",)).get("weapon_drawn") is True: break
+            else: return verdict(False, "", "BOW_NOT_DRAWN")
+        elif await_native("state", ("weapon_drawn",)).get("weapon_drawn") is not True: return verdict(False, "", "BOW_NOT_DRAWN")
         for _ in range(5):
             cur = state()
             if cur.get("pitch") is not None and cur.get("aim_actor") is False and cur.get("aim_known") is True: break
