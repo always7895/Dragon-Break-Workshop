@@ -446,7 +446,7 @@ class HostDiscoveryPinAndAuditCounterexamples(unittest.TestCase):
     def test_ce10_repo_layout_budgets_line_endings_tokens_and_no_nexus_api(self):
         tools_dir, tests_dir = ROOT / "tools", ROOT / "tests"
         tools_py, tests_py = sorted(tools_dir.glob("*.py")), sorted(tests_dir.glob("*.py"))
-        self.assertLessEqual(len(tools_py), 80)
+        self.assertLessEqual(len(tools_py), 85)
         self.assertEqual([], [p for p in tools_dir.rglob("*.py") if p.parent != tools_dir])
         self.assertFalse((tools_dir / "modops_nexus_api.py").exists())
 

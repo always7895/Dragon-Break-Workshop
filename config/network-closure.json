@@ -1,0 +1,56 @@
+{
+  "schema": "modops.network-closure.v1",
+  "hosts": [
+    "www.python.org",
+    "github.com",
+    "api.github.com",
+    "objects.githubusercontent.com",
+    "release-assets.githubusercontent.com",
+    "raw.githubusercontent.com",
+    "download.visualstudio.microsoft.com",
+    "api.nexusmods.com",
+    "127.0.0.1",
+    "::1",
+    "codeload.github.com",
+    "builds.dotnet.microsoft.com",
+    "api.nuget.org"
+  ],
+  "hosts_note": "Last three: hash-pinned Synthesis provisioning fetches in tools/modops_synthesis_install.py (_SOURCE_URL, _SDK_URL, NuGet flat container).",
+  "nexus_cdn_suffixes": [
+    ".nexus-cdn.com"
+  ],
+  "nexus_cdn_note": "From the T5b modops_nexus_api fixture (cf-files.nexus-cdn.com); recheck against a real Premium download_link reply before M3 relies on it.",
+  "owner_page_hosts": [
+    "www.nexusmods.com",
+    "learn.microsoft.com",
+    "www.7-zip.org",
+    "dotnet.microsoft.com"
+  ],
+  "owner_page_note": "Links written into owner click pages, pin sources or owner-step messages; the toolkit never fetches them (Nexus ToS section 11 for nexusmods.com).",
+  "gateway": "tools/modops_net.py (staged as slices/modops_net_slice.py): fetch() for pinned HTTPS artifacts, loopback_get() for 127.0.0.1/::1, both with ProxyHandler({}) and revalidated, auth-stripping redirects.",
+  "remediation": {
+    "tools/modops.py#Request": "Two sites (GitHub metadata POST/GET and release download). Metadata: modops_net.fetch-style JSON call with hosts=[api.github.com], redirects=0. Download: modops_net.fetch(url, sha256=pin) with hosts=[github.com, objects.githubusercontent.com, release-assets.githubusercontent.com]; unpinned assets raise UNPINNED_ARTIFACT_BLOCKED.",
+    "tools/modops_bootstrap.py#Request": "Bootstrap.download -> modops_net.fetch(url, sha256=installer pin) with hosts=[www.python.org, download.visualstudio.microsoft.com, builds.dotnet.microsoft.com]; the bare startswith check goes away.",
+    "tools/modops_gui_run.py#urlopen": "default_fetch_json(COMFY_QUEUE_URL) -> modops_net.loopback_get; only http://127.0.0.1:<port> or [::1] is accepted and system proxies are ignored.",
+    "tools/modops_models.py#HTTPSConnection": "Model backends are local or owner-configured; route through modops_net with the backend host added to an owner-approved allowlist entry, TLS via ssl.create_default_context(). No pin applies to API responses, so the call uses a JSON helper with redirects=0.",
+    "tools/modops_models.py#HTTPConnection": "Plain-HTTP model backends are allowed only on loopback: modops_net.loopback_get / loopback POST helper; non-loopback http is refused with LOOPBACK_ONLY.",
+    "tools/modops_synthesis_install.py#Request": "_download -> modops_net.fetch(url, sha256=lock digest) with hosts=[codeload.github.com, builds.dotnet.microsoft.com, api.nuget.org]; the gateway re-validates every redirect hop instead of the post-hoc geturl() check.",
+    "tools/modops_nexus_api.py#Request": "M3 Nexus REST v1 client (staged in T5b future-m3). _get builds the Request only after urlsplit pins hostname == API_HOST (api.nexusmods.com), no port and a /v1/ path; default_transport() sends it through gateway_transport(modops_net): check_url(hosts=[api.nexusmods.com]) then modops_net.build_opener(redirects=0), so ProxyHandler({}) applies and every redirect hop is refused (the unredirected apikey never crosses hosts). No pin applies to API JSON; Premium download_link replies are returned as https URLs on nexus_cdn_suffixes and never fetched here.",
+    "tools/modops_nexus_api.py#urllib.request": "Request/HTTPRedirectHandler types plus a pre-M3 fallback opener (ProxyHandler({}), every redirect refused) used only while tools/modops_net.py is absent; once modops_net is importable every send goes through gateway_transport(modops_net). M2 integration removes the fallback with the gateway import.",
+    "config/modlist-catalog.json#/qa_tools/skylink/sha256": "SkyLink is disabled (enabled=false, archive=null). Before enabling: owner downloads Nexus mod 175682 file 735824 once by click, the toolkit records its SHA-256 here; until then any fetch of it raises UNPINNED_ARTIFACT_BLOCKED.",
+    "NET_IMPORT_OUTSIDE_GATEWAY": "M2 integration moves every urllib.request / http.client / socket use into tools/modops_net.py; this gate fails the scan until each import is gone.",
+    "NET_SHELL_OUTSIDE_GATEWAY": "Replace any curl / Invoke-WebRequest / Invoke-RestMethod invocation with modops_net.fetch; a string that only mentions the tool name must be reworded."
+  },
+  "unresolved_hosts": [
+    {
+      "source": "SkyrimGuild",
+      "status": "UNRESOLVED",
+      "note": "Tier 3 human-gated source; hostname not verified, nothing may contact it until an owner-confirmed host is added."
+    },
+    {
+      "source": "Ed25519-signed advisory registry",
+      "status": "UNRESOLVED",
+      "note": "Registry host and public key not chosen; no fetch is allowed until both are pinned here."
+    }
+  ]
+}

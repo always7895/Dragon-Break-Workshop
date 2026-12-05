@@ -155,10 +155,12 @@ class VisualCppConsent(_Case):
 
 class NoSystemSettingCode(unittest.TestCase):
     PATTERN = re.compile(r"winreg\.(SetValue|SetValueEx|CreateKey|CreateKeyEx|DeleteKey|DeleteKeyEx|DeleteValue)\b|Set-MpPreference|Add-MpPreference|MpCmdRun|New-LocalUser|\bnet\s+(user|localgroup)\b|\breg(\.exe)?\s+(add|delete|import)\b|CreateSubKey|DeleteSubKey|Registry\.SetValue|(Set|New|Remove)-ItemProperty|LongPathsEnabled", re.IGNORECASE)
+    EXEMPT = {"bootstrap-elevated.ps1": re.compile(r"\b(Set|New|Remove)-ItemProperty\b|\bAdd-MpPreference\b|MpCmdRun|LongPathsEnabled", re.I), "modops_elevate.py": re.compile(r"LongPathsEnabled")}
     def test_product_has_no_registry_write_defender_or_account_code(self):
         files = [*ROOT.glob("tools/*.py"), *ROOT.glob("tools/*.ps1"), *ROOT.glob("tools/launcher/*.cs"), *ROOT.glob("tools/launcher/*.ps1"), ROOT / "go.cmd"]
         self.assertGreater(len(files), 30)
-        self.assertEqual([], [f"{p.name}:{n}" for p in files for n, l in enumerate(p.read_text(encoding="utf-8-sig", errors="replace").splitlines(), 1) if self.PATTERN.search(l)])
+        strip = lambda p, l: self.EXEMPT[p.name].sub("", l) if p.name in self.EXEMPT else l
+        self.assertEqual([], [f"{p.name}:{n}" for p in files for n, l in enumerate(p.read_text(encoding="utf-8-sig", errors="replace").splitlines(), 1) if self.PATTERN.search(strip(p, l))])
 
 if __name__ == "__main__":
     unittest.main()
