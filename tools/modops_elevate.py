@@ -71,9 +71,10 @@ def _reg(hive, key, name):
 
 def check_root(path, *, host=None):
     s, host, home = str(path or ""), host or NativeHost(None), os.environ.get("USERPROFILE") or ""
+    sys_users = (os.environ.get("SystemDrive") or (os.environ.get("SystemRoot") or r"C:\Windows")[:2]).rstrip("\\/") + r"\Users"
     bad = [os.environ.get(k) for k in ("SystemRoot", "ProgramFiles", "ProgramFiles(x86)", "ProgramData", "TEMP", "TMP")]
     ok = SAFE_RE.match(s) and len(s) > 3 and os.path.normpath(s) == s and not {".", ".."} & set(s[3:].split("\\"))
-    ok = ok and not any(b and (_under(s, b) or _under(b, s)) for b in bad) and not any(h and _under(h, s) for h in (home, os.path.dirname(home)))
+    ok = ok and not any(b and (_under(s, b) or _under(b, s)) for b in bad) and not any(h and _under(h, s) for h in (home, os.path.dirname(home), sys_users))
     if not ok or not host.drive_fixed(s) or any(host.is_reparse(p) for p in (Path(s), *Path(s).parents)): raise ElevationError(f"ROOT_REJECTED: {s!r}")
     return s
 def pagefile_target(ram_mb, *, floor_mb=FLOOR_MB, minimum=PAGEFILE_MIN_MB):

@@ -129,6 +129,10 @@ class RootContainment(ScratchCase):
         host.reparse.clear()
         host.fixed = False
         self.assertRaises(el.ElevationError, el.check_root, self.b.game_root, host=host)
+        with mock.patch.dict(os.environ, {"USERPROFILE": r"C:\Windows\ServiceProfiles\NetworkService"}):
+            with self.assertRaises(el.ElevationError) as cm:
+                el.check_root(r"C:\Users", host=host)
+            self.assertEqual(20, cm.exception.code)
 
     def test_native_host_accepts_lane_scratch(self):
         self.assertEqual(self.b.mo2_root, el.check_root(self.b.mo2_root))

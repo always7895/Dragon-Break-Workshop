@@ -141,7 +141,12 @@ class ReportAndLive(unittest.TestCase):
         self.assertTrue(all(a["vram_bytes"] >= 0 and len(a["luid"]) == 2 for a in adapters))
         gpu = hw.select_primary_gpu(adapters)
         disp = hw.probe_hdr_display(gpu["luid"], backend=b)
-        self.assertGreater(disp["width"] * disp["height"], 0)
+        sid = ctypes.c_ulong(1)
+        self.assertTrue(ctypes.WinDLL("kernel32").ProcessIdToSessionId(os.getpid(), ctypes.byref(sid)))
+        if sid.value != 0:
+            self.assertGreater(disp["width"] * disp["height"], 0)
+        else:
+            self.assertTrue(disp["width"] >= 0 and disp["height"] >= 0 and disp["aspect"] in ("other", "16:9", "21:9", "32:9", "16:10"))
         self.assertGreater(b.system_memory_bytes(), GIB)
 
     def test_ccd_physical_resolution_overrides_dpi_virtualized_rect(self):
