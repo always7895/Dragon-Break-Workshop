@@ -36,9 +36,9 @@ class QACocForkOffline(FakeMO2, unittest.TestCase):
                        'TESForm::LookupByID<RE::TESGlobal>(kKillMoveRandomGlobal)', 'TESForm::LookupByID<RE::TESGlobal>(kKillMoveGlobal)',
                        'std::fabs(km->value - 100.0f) < 0.01f', 'RemoveAnimationGraphEventSink(&dummyGraphSink)',
                        'RemoveAnimationGraphEventSink(&playerGraphSink)', 'kPreLoadGame', 'kPostLoadGame', 'QA_COMBAT_DUMMY_REPOSITIONED',
-                       'QA_FACE_DUMMY_AI_FROZEN', 'QA_FACE_DUMMY_AI_RESTORED', 'QA_COMBAT_DUMMY_AI_ACTIVE'):
+                       'QA_FACE_DUMMY_AI_FROZEN', 'QA_FACE_DUMMY_AI_RESTORED', 'QA_COMBAT_DUMMY_AI_ACTIVE', 'script->CompileAndRun(nullptr);'):
             self.assertIn(needle, src)
-        for forbidden in ("IronArrow(), 30, RE::ITEM_REMOVE_REASON::kRemove", "CenterOnCell(", "ExecuteCommand("): self.assertNotIn(forbidden, src)
+        for forbidden in ("IronArrow(), 30, RE::ITEM_REMOVE_REASON::kRemove", "CenterOnCell(", "ExecuteCommand(", "script->CompileAndRun(player);"): self.assertNotIn(forbidden, src)
 
         control = src.split("    ControlResult BuildControlReply(", 1)[1].split("    void PostControl()", 1)[0]
         self.assertGreater(control.index("ReadStamina(ready ? player : nullptr)"), control.index("PreparePlayer(player)"))

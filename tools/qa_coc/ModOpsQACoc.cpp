@@ -1011,12 +1011,13 @@ namespace
         const float target = state->targetZoomOffset, current = state->currentZoomOffset;
         return { target, current, std::isfinite(target) && std::isfinite(current) };
     }
-    bool ToggleCollision(RE::PlayerCharacter* player) {
+    bool ToggleCollision() {
         auto* factory = RE::IFormFactory::GetConcreteFormFactoryByType<RE::Script>();
         auto* script = factory ? factory->Create() : nullptr;
         if (!script) return false;
         script->SetCommand("tcl");
-        script->CompileAndRun(player);
+        // No target: global tcl (free-fly noclip); player.tcl left terrain collision on.
+        script->CompileAndRun(nullptr);
         delete script;
         return true;
     }
@@ -1027,7 +1028,7 @@ namespace
             l3.speed = values->GetActorValue(RE::ActorValue::kSpeedMult);
             values->SetActorValue(RE::ActorValue::kSpeedMult, 250.0f);
         }
-        if (!ToggleCollision(player)) {
+        if (!ToggleCollision()) {
             if (on) values->SetActorValue(RE::ActorValue::kSpeedMult, l3.speed);
             return false;
         }
