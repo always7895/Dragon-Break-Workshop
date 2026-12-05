@@ -688,6 +688,14 @@ class NativeTransportOffline(FakeMO2, unittest.TestCase):
             orig_rep(*args, **kw)
             self.clock.on_advance = self.reply
         with mock.patch.object(wq, "atomic_replace_bytes", side_effect=publish): self.assertTrue(self.client.request("state", timeout=1)["ok"] and len(attempts) == 3)
+        real_unlink, perm_left = Path.unlink, [2]
+        def flaky_unlink(p, *a, **kw):
+            if p == self.client.request_path and perm_left[0] > 0:
+                perm_left[0] -= 1
+                raise PermissionError(13, "sharing violation")
+            return real_unlink(p, *a, **kw)
+        with mock.patch.object(Path, "unlink", flaky_unlink):
+            self.assertEqual(([], False, 0), (self.client.cleanup(), self.client.request_path.exists(), perm_left[0]))
         self.setUp()
         t_attempts = []
         with mock.patch.object(self.client, "request", side_effect=lambda *a, timeout, **kw: (t_attempts.append(timeout), self.clock.sleep(timeout), (_ for _ in ()).throw(wq.NativeQAError("NATIVE_REPLY_TIMEOUT")))), \

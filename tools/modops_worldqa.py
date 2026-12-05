@@ -732,13 +732,15 @@ class NativeQAControl:
     def cleanup(self):
         errors, replies = [], [self.reply_for(ident) for ident in self.ids]
         for path in [self.request_path, self.reply_path, *replies, *(p.with_name(p.name + ".tmp") for p in replies)]:
-            try:
-                _no_symlinks(path)
-                if path.is_file():
-                    text = path.read_text(encoding="utf-8")
-                    _must(text.split(" ", 1)[0] in self.ids if path == self.request_path else json.loads(text).get("request_id") in self.ids, "foreign control file preserved", ValueError)
-                    path.unlink()
-            except (OSError, ValueError) as exc: errors.append(f"{path}: {exc}")
+            for attempt in range(6):
+                try:
+                    _no_symlinks(path)
+                    if path.is_file(): _must((path.read_text(encoding="utf-8").split(" ", 1)[0] if path == self.request_path else json.loads(path.read_text(encoding="utf-8")).get("request_id")) in self.ids, "foreign control file preserved", ValueError)
+                    path.unlink(missing_ok=True)
+                except (OSError, ValueError) as exc:
+                    if isinstance(exc, PermissionError) and attempt < 5: self.sleep(0.15)
+                    elif errors.append(f"{path}: {exc}") is None: break
+                else: break
         return errors
 def save_native_state_with_focus_recovery(sender, native, recovery, health_check, stamp):
     try:
@@ -3633,11 +3635,6 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
             try:
                 if owned_game is not None: owned_game.stop()
                 elif mo2 is not None and not managed: st.stop_owned_skyrim(original_pids)
-                if native is not None:
-                    errors = native.cleanup()
-                    if errors:
-                        evidence["native_cleanup_errors"] = errors
-                        if res["status"] != "CRASH": finish("QA_NATIVE_CLEANUP_UNVERIFIED", status="UNVERIFIED")
             except DRIVER_ERRORS as exc: evidence["cleanup_error"] = f"stop_owned_skyrim: {type(exc).__name__}: {exc}"
             finally:
                 if owned_game is not None: owned_game.close()
@@ -3658,6 +3655,9 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
                 except DRIVER_ERRORS as exc:
                     res["game_closed"] = False
                     evidence.setdefault("cleanup_error", "game closure unverified: " + type(exc).__name__)
+            if native is not None and (errors := native.cleanup()):
+                evidence["native_cleanup_errors"] = errors
+                if res["status"] != "CRASH": finish("QA_NATIVE_CLEANUP_UNVERIFIED", status="UNVERIFIED")
         finally:
             if advisor is not None:
                 advisor.join(ADVISOR_JOIN)
