@@ -3015,7 +3015,7 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
     win_hung = lambda: owned_skyrim_window_hung(state["pid"])
     latest_crash_now = lambda: st.latest_crash(ctx, after=baseline_mtime)
     def perf_request(cmd):
-        return None if native is None else _try_or(lambda: native.request(cmd, guard=_native_poll_guard(ui_sender.guard)), None, (NativeQAError, OSError, ValueError, DesktopLeaseError),
+        return None if native is None else _try_or(lambda: native.request(cmd, guard=_native_poll_guard(ui_sender.guard)), None, (NativeQAError, OSError, ValueError, DesktopLeaseError, ForegroundLost),
             lambda exc: (evidence.setdefault("perf_errors", []).append({"command": cmd, "error": str(exc)}), None)[1])
     def budget_skip(step, *, extra=0.0, **details):
         if native_budget is None or native_budget.fits(step, extra=extra): return False
@@ -3404,7 +3404,27 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
                 perf_request("perf_start")
                 perf_running = True
                 vram.start()
-                res["combat_qa"] = combat_qa.run_combat(ui_sender, native, capture=ui_cap, health_check=check, window_state=win_hung)
+                @contextlib.contextmanager
+                def pause_perf():  # keep PrintWindow and face-teleport stalls out of p1_low_fps; PerfStart keeps intervals
+                    nonlocal perf_running
+                    if not perf_running:
+                        yield
+                        return
+                    perf_request("perf_stop")
+                    perf_running = False
+                    body_err = None
+                    try: yield
+                    except BaseException as exc:
+                        body_err = exc
+                        raise
+                    finally:
+                        try: perf_request("perf_start")
+                        except Exception:
+                            if body_err is None: raise
+                        finally: perf_running = True
+                def combat_cap(label):
+                    with pause_perf(): return ui_cap(label)
+                res["combat_qa"] = combat_qa.run_combat(ui_sender, native, capture=combat_cap, health_check=check, window_state=win_hung, perf_pause=pause_perf)
                 perf_request("perf_stop")
                 perf_running = False
                 mark("combat_end")
@@ -3427,7 +3447,7 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
                 vision_jobs["menu"] = vision_pool.submit(before_native_deadline, session_deadline, functools.partial(ui_verdict, initial_menu_frame, "main_menu", judge=bg_judge, profile_dir=ctx.profile_dir, report_only=smoke_menu_report_only))
                 menu_vision_jobs.extend((row, vision_pool.submit(modops_uiqa._recheck_verdict, frame, extra, lambda f, k=name, r=ro: ui_verdict(f, k, judge=bg_judge, profile_dir=ctx.profile_dir, report_only=r), time_left=lambda: session_deadline - time.time(), deadline_reason="JUDGE_UI_BUDGET_EXCEEDED", first_key="first_verdict", distinct_extra=True, null_model=True)) for row, frame, extra, name, ro in menu_vision_queue)
                 combat_res = res.get("combat_qa") if isinstance(res.get("combat_qa"), dict) else {}
-                combat_jobs.update({"tpose-" + i["label"]: vision_pool.submit(before_native_deadline, session_deadline, functools.partial(combat_qa.judge_tpose, i["path"], bg_judge, ctx.profile_dir)) for i in (combat_res.get("frames") or []) if i.get("label") in ("midswing", "shout", "mounted")})
+                combat_jobs.update({"tpose-" + lbl: vision_pool.submit(before_native_deadline, session_deadline, functools.partial(combat_qa.judge_tpose, paths, bg_judge, ctx.profile_dir)) for lbl, paths in combat_qa.tpose_frames(combat_res.get("frames")).items()})
                 camera_jobs.update({lbl: vision_pool.submit(camera_group_verdict, cam_groups.get(lbl) or {}, judge=bg_judge, profile_dir=ctx.profile_dir, gating=(lbl == modops_uiqa.CAMERA_GATING_GROUP), time_left=lambda: session_deadline - time.time()) for lbl in sorted(CAMERA_JUDGED_GROUPS, key=lambda l: l != modops_uiqa.CAMERA_GATING_GROUP)})
                 combat_jobs.update({"face-" + i["subject"]: vision_pool.submit(before_native_deadline, session_deadline, functools.partial(combat_qa.judge_face, i.get("paths") or i["path"], bg_judge, ctx.profile_dir)) for i in (combat_res.get("faces") or [])})
                 evidence["vision_jobs_submitted"] = len(camera_jobs) + len(combat_jobs) + len(menu_vision_jobs) + 1

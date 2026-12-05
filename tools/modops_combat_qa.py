@@ -1,6 +1,6 @@
 """VERIFY combat group, face close-ups, frame-time gate and the Face Discoloration Fix check."""
 from __future__ import annotations
-import math, subprocess, threading, time
+import contextlib, math, subprocess, threading, time
 from pathlib import Path
 from modops_shared import read_json_or
 from modops_worldqa import _qa_step_guard, _try_or
@@ -29,7 +29,7 @@ class CombatBudgetError(RuntimeError):
 def _num(value): return type(value) in (int, float) and math.isfinite(value)
 def _must_rt(ok, code):
     if not ok: raise RuntimeError(code)
-def run_combat(sender, native, capture, *, health_check, window_state, clock=time.monotonic, sleep=time.sleep, budget_s=COMBAT_BUDGET_S):
+def run_combat(sender, native, capture, *, health_check, window_state, clock=time.monotonic, sleep=time.sleep, budget_s=COMBAT_BUDGET_S, perf_pause=None):
     started = clock()
     result = {"status": "UNVERIFIED", "reason": "NOT_STARTED", "groups": [], "budget_s": budget_s, "keys": COMBAT_KEYS, "frames": [], "faces": []}
     checked = lambda: _qa_step_guard(sender, started, budget_s, FOCUS_WAIT_S, health_check, window_state, clock, sleep, lambda: CombatBudgetError("COMBAT_ACTION_BUDGET"))
@@ -89,9 +89,9 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
         ask("combat_remove")
         _must_rt(until(spawn_ready, FACE_LOADED_WAIT_S, command="combat_spawn", interval=0.3, must_ok=False)[1], "DUMMY_RESPAWN_UNVERIFIED")
         ask("combat_heal")
-    def frame(label):
+    def frame(label, name=None):
         checked()
-        shot = capture("combat-" + label)
+        shot = capture("combat-" + (name or label))
         path = shot.get("path") if isinstance(shot, dict) else None
         if path: result["frames"].append({"label": label, "path": path})
         return path
@@ -129,27 +129,28 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
         return verdict(ok, "SHOUT_UNLOCKED_AND_EQUIPPED", "SHOUT_NOT_EQUIPPED")
     face_framed = lambda s: (s.get("ok") is True and s.get("face_loaded") is True and s.get("face_camera") is True and s.get("first_person") is True and _num(s.get("face_distance")) and s["face_distance"] <= 160.0)
     def face(name, command):
-        for _ in range(2):
-            reply, ok = until(face_framed, FACE_LOADED_WAIT_S, command=command, interval=0.4, must_ok=False)
-            end = clock() + FACE_SETTLE_S
-            while ok and clock() < end:
-                sleep(0.25)
-                reply = ask(command, must_ok=False)
-                ok = face_framed(reply)
-            if ok: break
-        paths = []
-        for shot in range(FACE_SHOTS if ok else 0):
-            if shot and not face_framed(ask(command, must_ok=False)): break
-            paths.append(frame("face-" + name + ("" if not shot else f"-{shot + 1}")))
-        path = paths[0] if paths else None
-        after = ask(command, must_ok=False) if ok else reply
-        still = bool(ok and after.get("ok") is True and _num(after.get("face_distance")) and after["face_distance"] <= 160.0)
-        ask("face_end")
-        _must_rt(until(lambda s: s.get("third_person") is True, 3.0)[1], "FACE_CAMERA_NOT_RESTORED")
-        ask("camera_frame", must_ok=False)
-        passed = bool(ok and still and path)
-        if passed: result["faces"].append({"subject": name, "path": path, "paths": [p for p in paths if p]})
-        return verdict(passed, "FACE_FRAMED_SCREENSHOT", "FACE_NOT_FRAMED", subject=name, face_distance=reply.get("face_distance"), screenshot=path)
+        with (perf_pause or contextlib.nullcontext)():  # NPC teleport and PrintWindow stalls are not gameplay frames
+            for _ in range(2):
+                reply, ok = until(face_framed, FACE_LOADED_WAIT_S, command=command, interval=0.4, must_ok=False)
+                end = clock() + FACE_SETTLE_S
+                while ok and clock() < end:
+                    sleep(0.25)
+                    reply = ask(command, must_ok=False)
+                    ok = face_framed(reply)
+                if ok: break
+            paths = []
+            for shot in range(FACE_SHOTS if ok else 0):
+                if shot and not face_framed(ask(command, must_ok=False)): break
+                paths.append(frame("face-" + name + ("" if not shot else f"-{shot + 1}")))
+            path = paths[0] if paths else None
+            after = ask(command, must_ok=False) if ok else reply
+            still = bool(ok and after.get("ok") is True and _num(after.get("face_distance")) and after["face_distance"] <= 160.0)
+            ask("face_end")
+            _must_rt(until(lambda s: s.get("third_person") is True, 3.0)[1], "FACE_CAMERA_NOT_RESTORED")
+            ask("camera_frame", must_ok=False)
+            passed = bool(ok and still and path)
+            if passed: result["faces"].append({"subject": name, "path": path, "paths": [p for p in paths if p]})
+            return verdict(passed, "FACE_FRAMED_SCREENSHOT", "FACE_NOT_FRAMED", subject=name, face_distance=reply.get("face_distance"), screenshot=path)
     def damage_probe(tries, act, timeout):
         heal()
         before = state()
@@ -168,7 +169,17 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
                        health_before=health0, health_after=reply.get("dummy_health"), attack_states=samples, dummy_distance=reply.get("dummy_distance"))
     def power_attack():
         need_dummy()
-        before, health0, reply, landed = damage_probe(3, lambda: sender.button("left", 1400, during=lambda: (state(), frame("midswing")), first_ms=500), 3.0)
+        from modops_worldqa import qa_at_spot
+        if not qa_at_spot(state()):  # face_dummy leaves the player off QA_SPOT, framing midswing through roadside foliage
+            if at_spot()["status"] != "PASS": at_spot()
+            ask("camera_frame", must_ok=False)
+        def mid():  # unique file per shot so a retry never overwrites an earlier midswing frame
+            n = 1 + sum(f["label"] == "midswing" for f in result["frames"])
+            return frame("midswing", "midswing" if n == 1 else f"midswing-{n}")
+        before, health0, reply, landed = damage_probe(3, lambda: sender.button("left", 1400, during=lambda: (state(), mid()), first_ms=500), 3.0)
+        if landed and sum(f["label"] == "midswing" for f in result["frames"]) == 1:
+            ask("yaw_step", must_ok=False)
+            mid()
         return verdict(landed, "POWER_ATTACK_TARGET_STAGGERED_OR_HIT", "POWER_ATTACK_NO_STAGGER", dummy_staggered=reply.get("dummy_staggered"), health_before=health0,
                        health_after=reply.get("dummy_health"), stagger_events=(reply.get("dummy_stagger_events") or 0) - (before.get("dummy_stagger_events") or 0))
     def tdm_lock_on():
@@ -375,7 +386,19 @@ def judge_face(path, judge, profile_dir=None):
         if out.get("status") == "PASS": return out
         first = first or out
     return first or _frame_verdict(None, FACE_QUESTION, FACE_CHOICES, "match", judge, profile_dir)
-def judge_tpose(path, judge, profile_dir=None): return _frame_verdict(path, TPOSE_QUESTION, TPOSE_CHOICES, "normal", judge, profile_dir)
+def judge_tpose(path, judge, profile_dir=None):
+    first = None
+    for one in (path if isinstance(path, (list, tuple)) else [path]):
+        out = _frame_verdict(one, TPOSE_QUESTION, TPOSE_CHOICES, "normal", judge, profile_dir)
+        status, choice = out.get("status"), (out.get("answer") or {}).get("choice")
+        if status != "UNVERIFIED" and choice != "unclear": return out
+        if first is None or (first.get("status") != "FAIL" and status == "FAIL"): first = out
+    return first or _frame_verdict(None, TPOSE_QUESTION, TPOSE_CHOICES, "normal", judge, profile_dir)
+def tpose_frames(frames):
+    groups = {}
+    for i in frames or []:
+        if i.get("label") in ("midswing", "shout", "mounted"): groups.setdefault(i["label"], []).append(i["path"])
+    return {k: v if len(v) > 1 else v[0] for k, v in groups.items()}
 def face_fix_check(profile_dir):
     scan = read_json_or(Path(profile_dir) / "modops-skse-scan.json", encoding="utf-8")
     if not isinstance(scan, dict): return {"status": "UNVERIFIED", "reason": "SKSE_SCAN_MISSING", "dll": FACE_FIX_DLL}

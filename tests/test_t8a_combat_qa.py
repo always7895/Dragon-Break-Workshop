@@ -1,5 +1,5 @@
 """T8a: combat group, face close-ups, perf gate and Face Discoloration Fix check, all with a faked native reply."""
-import json, sys, tempfile, unittest
+import ast, contextlib, inspect, json, sys, tempfile, textwrap, unittest
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixture import ROOT
@@ -168,7 +168,7 @@ class CombatGroupTests(unittest.TestCase):
         res, world, _ = run(hp1_once=True)
         rk = rows(res)["kill"]
         self.assertTrue((res["status"], world.calls.count("combat_hp1"), wq.qa_at_spot(world.s), world.calls.count("spot"), (rows(res)["light_attack"]["status"], rows(res)["light_attack"]["dummy_distance"]),
-                         (rk["status"], rk["reason"], rk["dummy_ref"], rk["fresh_dummy"])) == ("PASS", 2, True, 3, ("PASS", 140.0), ("PASS", "DUMMY_KILLED_SAME_ACTOR", 0x0010AB12, False))
+                         (rk["status"], rk["reason"], rk["dummy_ref"], rk["fresh_dummy"])) == ("PASS", 2, True, 4, ("PASS", 140.0), ("PASS", "DUMMY_KILLED_SAME_ACTOR", 0x0010AB12, False))
                         and "combat_spawn" in world.calls[world.calls.index("combat_engage"):])
         res_hold, _, _ = run(hold=True)
         self.assertTrue(all(rows(res_hold)[n]["status"] == "UNVERIFIED" and "DUMMY_HOLD_UNVERIFIED" in rows(res_hold)[n]["reason"] for n in ("light_attack", "power_attack", "kill")))
@@ -300,6 +300,73 @@ class PerfFaceAndWiringTests(unittest.TestCase):
         self.assertTrue(new <= wq.NativeQAControl.COMMANDS and all(f'command != "{c}"' in src for c in new) and all(o in wq.NativeQAControl.COMMANDS for o in ("state", "spot", "camera_frame", "yaw_step", "prepare", "restore"))
                         and all(n in src for n in ("kBanditBase = 0x1BCD8", "kAlvorRef = 0x13482", "kSigridRef = 0x13483", "TDM_TargetLock", "NotifyAnimationGraph(kTkDodgeEvent)", "BSTimer::GetSingleton", '"dummy_ref":{}'))
                         and "middle" in cq.COMBAT_KEYS["tdm_lock_on"]["button"] and wq.InputSender(1, foreground_pid=lambda: 1, send_scan=lambda *a: None, send_mouse=lambda *a: None, send_button=lambda n, u: None, sleep=lambda _s: None) is not None)
+class M2PerfPauseMidswingTposeTests(unittest.TestCase):
+    def combat(self, **fail):
+        clock, paused, log, shots = Clock(), [False], [], []
+        world = World(clock, **fail)
+        orig = world.request
+        world.request = lambda cmd, **kw: (log.append((cmd, paused[0])), orig(cmd, **kw))[1]
+        @contextlib.contextmanager
+        def pause():
+            paused[0] = True
+            try: yield
+            finally: paused[0] = False
+        cap = lambda l: (shots.append((l, paused[0], wq.qa_at_spot(world.s))), {"path": l + ".png"})[1]
+        res = cq.run_combat(world, world, capture=cap, health_check=lambda: None, window_state=lambda: {"hung": False}, clock=clock.monotonic, sleep=clock.sleep, perf_pause=pause)
+        return res, log, shots
+    def test_perf_pause_scope_recenter_and_unique_midswing(self):
+        res, log, shots = self.combat()
+        cmds = [c for c, _ in log]
+        self.assertEqual("PASS", res["status"], [(x["name"], x["reason"]) for x in res["groups"]])
+        cleanup = len(cmds) - 1 - cmds[::-1].index("combat_killmove_restore")
+        self.assertTrue(all(p for c, p in log[:cleanup] if c.startswith("face_")) and sum(c.startswith("face_") for c, _ in log[:cleanup]) >= 6 and all(p for l, p, _ in shots if l.startswith("combat-face-")))
+        self.assertFalse(any(p for c, p in log if c in ("combat_engage", "combat_hp1", "combat_dodge", "combat_mount", "combat_weapon_2h", "yaw_step")) or any(p for l, p, _ in shots if not l.startswith("combat-face-")))
+        recenter = cmds.index("spot", cmds.index("face_dummy"))
+        self.assertTrue(recenter < cmds.index("camera_frame", recenter) < cmds.index("yaw_step") and cmds.count("spot") == 4)
+        self.assertEqual([("combat-midswing", True), ("combat-midswing-2", True)], [(l, at) for l, _, at in shots if l.startswith("combat-midswing")])
+        self.assertEqual(["combat-midswing.png", "combat-midswing-2.png"], [f["path"] for f in res["frames"] if f["label"] == "midswing"])
+        res_p, log_p, _ = self.combat(power=True)
+        self.assertEqual((["combat-midswing.png", "combat-midswing-2.png", "combat-midswing-3.png"], False), ([f["path"] for f in res_p["frames"] if f["label"] == "midswing"], any(c == "yaw_step" for c, _ in log_p)))
+        self.assertEqual({"midswing": ["a", "b"], "shout": "s", "mounted": "m"}, cq.tpose_frames([{"label": "midswing", "path": "a"}, {"label": "face-x", "path": "f"}, {"label": "shout", "path": "s"}, {"label": "midswing", "path": "b"}, {"label": "mounted", "path": "m"}, {"label": "killmove", "path": "k"}]))
+        self.assertEqual({}, cq.tpose_frames(None))
+    def test_judge_tpose_list_is_fail_closed(self):
+        v = {"normal": {"status": "PASS", "answer": {"choice": "normal"}}, "unclear": {"status": "FAIL", "reason": "VISION_WRONG_CHOICE", "answer": {"choice": "unclear"}},
+             "t_pose": {"status": "FAIL", "reason": "VISION_WRONG_CHOICE", "answer": {"choice": "t_pose"}}, "low": {"status": "UNVERIFIED", "reason": "VISION_LOW_CONFIDENCE", "answer": {"choice": "normal"}},
+             "low_tpose": {"status": "UNVERIFIED", "reason": "VISION_LOW_CONFIDENCE", "answer": {"choice": "t_pose"}}}
+        for paths, exp, judged in ((["normal"], "PASS", ["normal"]), (["unclear", "normal"], "PASS", ["unclear", "normal"]), (["t_pose", "normal"], "FAIL", ["t_pose"]),
+                                   (["unclear", "unclear"], "FAIL", ["unclear", "unclear"]), (["low", "normal"], "PASS", ["low", "normal"]), (["low_tpose", "t_pose"], "FAIL", ["low_tpose", "t_pose"]),
+                                   (["low", "unclear"], "FAIL", ["low", "unclear"]), (["unclear", "low"], "FAIL", ["unclear", "low"]), ("normal", "PASS", ["normal"]), ([], "UNVERIFIED", [])):
+            seen = []
+            out = cq.judge_tpose(paths, lambda p, *a, **k: (seen.append(p), v[p])[1])
+            self.assertEqual((exp, judged), (out["status"], seen), paths)
+        self.assertEqual("t_pose", cq.judge_tpose(["unclear", "t_pose", "normal"], lambda p, *a, **k: v[p])["answer"]["choice"])
+    def test_run_wiring_pause_reentrant_and_ce2_order(self):
+        run_src = inspect.getsource(wq._run)
+        stop_idx = run_src.rindex('perf_request("perf_stop")')
+        self.assertTrue(run_src.index("def pause_perf(") < stop_idx < run_src.index("run_vista_perf(", stop_idx) < run_src.index('vision_jobs["submit"]()', stop_idx))
+        self.assertTrue(all(n in run_src for n in ("capture=combat_cap", "perf_pause=pause_perf", "with pause_perf(): return ui_cap(label)", 'combat_qa.tpose_frames(combat_res.get("frames"))', "DesktopLeaseError, ForegroundLost")))
+        node = next(n for n in ast.walk(ast.parse(textwrap.dedent(run_src))) if isinstance(n, ast.FunctionDef) and n.name == "pause_perf")
+        body = textwrap.indent(textwrap.dedent("\n".join(textwrap.dedent(run_src).splitlines()[node.decorator_list[0].lineno - 1:node.end_lineno])), "    ")
+        scope = {"contextlib": contextlib}
+        exec("def make(perf_request, perf_running):\n" + body + "\n    return pause_perf, lambda: perf_running\n", scope)
+        for running, exp in ((True, ["perf_stop", "perf_start"]), (False, [])):
+            sent = []
+            pause, now = scope["make"](sent.append, running)
+            with pause():
+                with pause(): self.assertFalse(now())
+            self.assertEqual((exp, running), (sent, now()))
+        pause_stop_err, now_stop = scope["make"](lambda cmd: (_ for _ in ()).throw(RuntimeError("stop_err")), True)
+        with self.assertRaisesRegex(RuntimeError, "stop_err"):
+            with pause_stop_err(): pass
+        self.assertTrue(now_stop())
+        pause_both, now_both = scope["make"](lambda cmd: (_ for _ in ()).throw(RuntimeError("start_err")) if cmd == "perf_start" else None, True)
+        with self.assertRaisesRegex(RuntimeError, "body_fatal"):
+            with pause_both(): raise RuntimeError("body_fatal")
+        self.assertTrue(now_both())
+        pause_start_err, now_start = scope["make"](lambda cmd: (_ for _ in ()).throw(RuntimeError("start_err")) if cmd == "perf_start" else None, True)
+        with self.assertRaisesRegex(RuntimeError, "start_err"):
+            with pause_start_err(): pass
+        self.assertTrue(now_start())
 
 if __name__ == "__main__":
     unittest.main()
