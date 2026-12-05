@@ -121,6 +121,13 @@ class L3PassAndStageTests(unittest.TestCase):
         for _ in range(8):
             turner()
         self.assertEqual((round(math.tau, 6), 12), (round(turner.total, 6), turner.steps))
+        for first, want_calls, want in (("SAVE_FILE_NOT_CREATED", [2, 10], ("PASS", {"status": "UNVERIFIED", "reason": "SAVE_FILE_NOT_CREATED"})), ("SAVE_REFUSED_BY_GAME", [2], ("UNVERIFIED", None))):
+            calls, ev = [], {}
+            saves = lambda n, f=first: calls.append(n) or ({"status": "UNVERIFIED", "reason": f} if len(calls) == 1 else {"status": "PASS", "reason": "OK"})
+            with mock.patch.object(l3, "run_l3", lambda *, hop, run, cycle: {"status": "PASS", "reason": "OK", "cyc": cycle(1, l3.CHAIN[0])}):
+                wq.run_l3_stage(ev, {}, sky_ok=True, sender=object(), native=None, capture=lambda l: None, wait=lambda s: False, sample=lambda: sky(l3.CHAIN[0]),
+                                alive=lambda: True, crash_probe=lambda: None, save_cycle=saves, check=lambda: False, finish=lambda r, **k: None, mark=lambda e: None, latest_crash=lambda: None)
+            self.assertEqual((want_calls, want), (calls, (ev["l3"]["cyc"]["status"], ev["l3"]["cyc"].get("first_save"))))
 
 if __name__ == "__main__":
     unittest.main()

@@ -1602,11 +1602,12 @@ def run_l3_stage(res, evidence, *, sky_ok, sender, native, capture, wait, sample
         if crash or not alive(): ev["error"] = "NEW_CRASH_LOG" if crash else "PROCESS_EXIT"
         return ev
     def cycle(number, spec):
-        saved, after = save_cycle(number + 1), modops_visits.observe(safe_sample())
+        first = save_cycle(number + 1)  # one retry: a passing Riften NPC swallowed the typed save in L3 run 5
+        saved, after = (save_cycle(number + 9) if first.get("reason") == "SAVE_FILE_NOT_CREATED" else first), modops_visits.observe(safe_sample())
         status, reason = saved.get("status"), saved.get("reason")
         if status == "PASS" and not modops_visits.cell_matches(spec, after):
             status, reason = ("FAIL", "RELOAD_WRONG_CELL") if after.get("loaded") else ("UNVERIFIED", "RELOAD_CELL_UNREAD")
-        return {"status": status, "reason": reason, "cell": modops_visits._cell_view(after), "save": {k: saved.get(k) for k in ("status", "reason", "timings")}}
+        return {"status": status, "reason": reason, "cell": modops_visits._cell_view(after), "save": {k: saved.get(k) for k in ("status", "reason", "timings")}, **({} if first is saved else {"first_save": {k: first.get(k) for k in ("status", "reason")}})}
     res["l3"] = modops_l3.run_l3(hop=hop, run=run, cycle=cycle)
     mark("l3_end")
     reason = res["l3"]["reason"]
