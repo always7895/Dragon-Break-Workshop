@@ -59,6 +59,12 @@ class SmokeTierTests(unittest.TestCase):
         out_p = next(p for e in self.catalogue["entries"] if e.get("enabled", True) and e.get("tier", 1000) <= 1000 and e["name"] not in names for p in e.get("plugins", []) if isinstance(p, str))
         with patch("modops_saverefs.newest_save_plugin_sets", return_value=({out_p.casefold()}, False)), contextlib.redirect_stdout(io.StringIO()), self.assertRaisesRegex(modops.ModopsError, "disable save plugins"):
             modops_size.describe_go_resize(self.ctx, self.catalogue, rows)
+        (self.profile / "modops-size.json").unlink()
+        with patch("modops_saverefs.newest_save_plugin_sets", return_value=({out_p.casefold()}, False)):
+            self.assertEqual({"previous": 0, "new": 0, "enabled": [], "disabled": []}, modops_size.describe_go_resize(self.ctx, self.catalogue, rows))
+        (self.profile / "modlist.txt").write_text("+SomeMod\n", encoding="utf-8")
+        with patch("modops_saverefs.newest_save_plugin_sets", return_value=({out_p.casefold()}, False)), contextlib.redirect_stdout(io.StringIO()), self.assertRaisesRegex(modops.ModopsError, "disable save plugins"):
+            modops_size.describe_go_resize(self.ctx, self.catalogue, rows)
 
     def test_1000_selection_cli_guards_and_verify_gate(self):
         self.ctx.size = 1000

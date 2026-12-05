@@ -73,8 +73,9 @@ def commit_go_size(ctx, catalogue, *, clock=None):
 def describe_go_resize(ctx, catalogue, selected_rows, *, allow_save_loss=False):
     from modops import read_catalogue
     from modops_saverefs import newest_save_plugin_sets
-    policy, saved = size_policy(catalogue), profile_size(ctx, size_policy(catalogue))
-    before, after = policy["size"] if saved is None else saved, selected_size(ctx, catalogue)
+    policy, saved, after = size_policy(catalogue), profile_size(ctx, size_policy(catalogue)), selected_size(ctx, catalogue)
+    has_profile = getattr(ctx, "profile_dir", None) is not None and (Path(ctx.profile_dir) / "modlist.txt").is_file()
+    before = saved if saved is not None else (policy["size"] if has_profile else after)
     if before == after: return {"previous": before, "new": after, "enabled": [], "disabled": []}
     orig, prev_sel, prev_high = getattr(ctx, "size", None), getattr(ctx, "_size_selected", None), getattr(ctx, "_size_higher_count", None)
     try:
