@@ -370,17 +370,6 @@ def screened_rows(results):
         if isinstance(row.get("translation_row"), dict): walk(row["translation_row"], parent=selection_key(row))
     for res in results: walk(res)
     return out
-def _all_candidates(rows):
-    done, out = set(), []
-    def visit(row):
-        for item in row.get("also_needed", []):
-            if isinstance(item, dict) and item.get("entry"): visit(item)
-        name = ((row.get("entry") or {}).get("name") or "").casefold()
-        if name and name not in done:
-            done.add(name)
-            out.append(row)
-    for res in rows: visit(res)
-    return out
 def pending_nexus_click_entries(page):
     page = Path(page)
     if not page.is_file(): return []

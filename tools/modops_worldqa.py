@@ -1586,8 +1586,16 @@ def run_l3_stage(res, evidence, *, sky_ok, sender, native, capture, wait, sample
         return record, aborted
     def run():
         def hold_forward(seconds, probe):
-            end = clock() + seconds
-            while clock() < end and not check(): sender.key("W", hold_ms=int(modops_l3.PROBE_S * 1000), during=probe)
+            end, pos = clock() + seconds, evidence.setdefault("l3_positions", [])
+            while clock() < end and not check():
+                before_n = len(pos)
+                sender.key("W", hold_ms=int(modops_l3.PROBE_S * 1000), during=probe)
+                a, b = pos[-2:] if len(pos) > before_n and len(pos) >= 2 else (None, None)
+                if check() or not (isinstance(a, dict) and isinstance(b, dict) and all(_fnum(p.get(k)) for p in (a, b) for k in "xy")): continue
+                if (b["x"] - a["x"]) ** 2 + (b["y"] - a["y"]) ** 2 < 90000.0:  # under 300 units per probe: stuck on a tree, rock or wall
+                    for _ in range(2): yaw("yaw_step")  # 2 x 30 degrees
+                    sender.key("Space", hold_ms=250)
+                    evidence["l3_stall_turns"] = evidence.get("l3_stall_turns", 0) + 1
         ev = modops_l3.straight_run(request=native.request, jump=lambda: sender.key("Space", hold_ms=250), toggle_run=lambda: (sender.key("CapsLock"), sender.key("CapsLock")), hold_forward=hold_forward,
             probe=lambda: modops_l3.grid_of((p := modops_visits.observe(safe_sample()).get("position"), evidence.setdefault("l3_positions", []).append(p))[0]))
         crash = crash_probe()

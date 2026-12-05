@@ -143,5 +143,27 @@ class L3PassAndStageTests(unittest.TestCase):
             self.assertEqual(want, (keys, len(steps), calls, cyc["status"], cyc["reason"]), states)
             self.assertEqual({"t": 1} if want[4] != "OK" else None, cyc["save"]["timings"], states)
 
+    def test_l3_flight_stall_turns(self):
+        def fly(position):
+            t, keys, cmds, ev = [0.0], [], [], {}
+            def key(name, hold_ms=None, during=None):
+                keys.append((name, hold_ms))
+                if name == "W":
+                    t[0] += l3.PROBE_S
+                    during()
+            fast = lambda c: c == "l3_fly_on"
+            native = mock.Mock(request=lambda c: cmds.append(c) or {"ok": True, "yaw": 0.0, "l3_fly": fast(c), "speed_mult": l3.SPEED if fast(c) else 100.0})
+            n_w = lambda: sum(k == "W" for k, _ in keys)
+            with mock.patch.object(l3, "run_l3", lambda *, hop, run, cycle: {"status": "PASS", "reason": "OK", "run": run()}):
+                wq.run_l3_stage({}, ev, sky_ok=True, sender=mock.Mock(key=key), native=native, capture=lambda l: None, wait=lambda s: False,
+                                sample=lambda: dict(sky(l3.CHAIN[0]), position=position(n_w())), alive=lambda: True, crash_probe=lambda: None,
+                                save_cycle=None, check=lambda: False, finish=lambda r, **k: None, mark=lambda e: None, latest_crash=lambda: None, clock=lambda: t[0])
+            return n_w(), cmds.count("yaw_step"), keys.count(("Space", 250)), ev.get("l3_stall_turns", 0)
+        n_probes = int(l3.RUN_S / l3.PROBE_S)
+        self.assertEqual((n_probes, 0, 1, 0), fly(lambda n: {"x": 1000.0 * n, "y": 0.0}))
+        self.assertEqual((n_probes, 2, 2, 1), fly(lambda n: {"x": 1000.0 * n - (900.0 if n >= 3 else 0.0), "y": 0.0}))
+        self.assertEqual((n_probes, 0, 1, 0), fly(lambda n: None))
+        self.assertEqual((n_probes, 0, 1, 0), fly(lambda n: {"x": float("nan"), "y": 0.0}))
+
 if __name__ == "__main__":
     unittest.main()
