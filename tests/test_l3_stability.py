@@ -74,7 +74,7 @@ class L3PassAndStageTests(unittest.TestCase):
                          (out["status"], out["reason"], out["cell_asserts"], out["reloads"], game.events[:4], game.events[on - 2:on + 3], game.events.count("save"), game.fly, game.speed))
         self.assertTrue(out["grid_changes"] >= l3.MIN_GRID_CHANGES and all(h["turn_rad"] >= l3.MIN_TURN_RAD for h in out["hops"].values()))
         self.assertEqual(8, len(l3.CHAIN))
-        self.assertTrue(all(c in wq._visit_commands() and all(ch == " " or "a" <= ch <= "z" or "0" <= ch <= "9" for ch in c) for c in l3.COMMANDS))
+        self.assertTrue(all(c in wq._visit_commands() and all(ch == " " or ("a" <= ch <= "z" or "0" <= ch <= "9") and ch.upper() in wq.SCAN for ch in c) for c in l3.COMMANDS))
         self.assertTrue({"l3_fly_on", "l3_fly_off"} <= wq.NativeQAControl.COMMANDS)
         spec6 = l3.CHAIN[6]
         self.assertEqual((False, True), (mv.cell_matches(spec6, mv.observe(sky(dict(spec6, form_id=0x9C81)))), mv.cell_matches(spec6, mv.observe(sky(spec6)))))

@@ -41,7 +41,7 @@ SKYLINK_MOD, SKYLINK_DLL = QA_MOD_PREFIX + "SkyLink", "SKSE/Plugins/SkyrimMCPPlu
 AUTOSAVE_OFF = {("MAIN", "bSaveOnPause"): "0", ("MAIN", "bSaveOnTravel"): "0", ("MAIN", "bSaveOnWait"): "0", ("MAIN", "bSaveOnRest"): "0", ("SaveGame", "fAutosaveEveryXMins"): "9999"}
 QA_GRASS_OFF = {("Grass", "bAllowCreateGrass"): "0", ("Grass", "bAllowLoadGrass"): "0"}
 SCAN = {"W": 0x11, "S": 0x1F, "LShift": 0x2A, "LCtrl": 0x1D, "F12": 0x58, "Enter": 0x1C, "Grave": 0x29, "C": 0x2E, "O": 0x18, "Space": 0x39, "R": 0x13, "I": 0x17, "V": 0x2F, "CapsLock": 0x3A, "E": 0x12, "D": 0x20, "A": 0x1E, "M": 0x32, "P": 0x19,
-        "Q": 0x10, "H": 0x23, "K": 0x25, "L": 0x26, "F": 0x21, "LAlt": 0x38, "Escape": 0x01, "Minus": 0x0C, "J": 0x24, "B": 0x30, "Z": 0x2C, "Tab": 0x0F, "Up": 0xC8, "Down": 0xD0, "Left": 0xCB, "Right": 0xCD, "T": 0x14, "U": 0x16, "G": 0x22, "N": 0x31, "1": 0x02, "0": 0x0B}
+        "Q": 0x10, "H": 0x23, "K": 0x25, "L": 0x26, "F": 0x21, "LAlt": 0x38, "Escape": 0x01, "Minus": 0x0C, "J": 0x24, "B": 0x30, "Z": 0x2C, "Tab": 0x0F, "Up": 0xC8, "Down": 0xD0, "Left": 0xCB, "Right": 0xCD, "T": 0x14, "U": 0x16, "G": 0x22, "N": 0x31, "X": 0x2D, "1": 0x02, "0": 0x0B}
 QA_SAVE_NAME = "modopsqasavecheck"
 SAVE_CHECK_SAVE_TIMEOUT, SAVE_CHECK_LOAD_TIMEOUT = 90.0, 180.0
 SAVE_CHECK_STABLE_SECONDS, SAVE_CHECK_POST_SECONDS = 2.0, 8.0
