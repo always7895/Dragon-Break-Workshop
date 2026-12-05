@@ -97,6 +97,9 @@ namespace
         bool addedGreatsword = false;
     } original;
     struct OriginalZoom { bool captured = false; float target = 0.0f, current = 0.0f; } originalZoom;
+    // The vanilla courier force-greets about 80 s into every session; its Dialogue Menu disables controls mid-QA.
+    constexpr RE::FormID kCourierRef = 0x39FB7;
+    bool courierDisabled = false;
     // L3 stability pass: tcl (collision) and speedmult 250, both restored by l3_fly_off and RestoreAll.
     struct L3State { bool fly = false; float speed = 0.0f; } l3;
     // Vista perf sample: the sky's current weather held with ForceWeather and the game hour set to noon.
@@ -1062,12 +1065,19 @@ namespace
         auto* calendar = RE::Calendar::GetSingleton();
         return calendar && calendar->gameHour ? Finite(calendar->gameHour->value) : 0.0f;
     }
+    void QuietCourier(bool quiet) {
+        auto* courier = RE::TESForm::LookupByID<RE::TESObjectREFR>(kCourierRef);
+        if (!courier) return;
+        if (quiet && !courier->IsDisabled()) { courier->Disable(); courierDisabled = true; Log("QA_COURIER_DISABLED"); }
+        else if (!quiet && courierDisabled) { courier->Enable(false); courierDisabled = false; Log("QA_COURIER_RESTORED"); }
+    }
     bool RestoreAll() {
         if (!original.captured) return true;
         auto* player = RE::PlayerCharacter::GetSingleton();
         auto* tutorials = TutorialSetting();
         if (!player || !tutorials) return false;
         Vista(false);
+        QuietCourier(false);
         RestoreKillMove(player);
         combatNoTgm = false;
         const bool flyRestored = L3Fly(player, false);
@@ -1303,7 +1313,7 @@ namespace
         else if (ready && command == "state" && original.equipmentRestoreRequested) ok = RestoreEquipment(player) && protectionVerified;
         else if (ready && protectionVerified && command == "prepare") {
             ok = PreparePlayer(player);
-            if (ok) { InstallInputTraceSink(); StartInputTrace(); InstallPlayerGraphSink(player); }
+            if (ok) { InstallInputTraceSink(); StartInputTrace(); InstallPlayerGraphSink(player); QuietCourier(true); }
         }
         else if (ready && command == "equipment_restore") ok = RestoreEquipment(player) && protectionVerified;
         else if (ready && protectionVerified && command == "book") {
