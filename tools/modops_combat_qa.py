@@ -146,6 +146,7 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
         still = bool(ok and after.get("ok") is True and _num(after.get("face_distance")) and after["face_distance"] <= 160.0)
         ask("face_end")
         _must_rt(until(lambda s: s.get("third_person") is True, 3.0)[1], "FACE_CAMERA_NOT_RESTORED")
+        ask("camera_frame", must_ok=False)
         passed = bool(ok and still and path)
         if passed: result["faces"].append({"subject": name, "path": path, "paths": [p for p in paths if p]})
         return verdict(passed, "FACE_FRAMED_SCREENSHOT", "FACE_NOT_FRAMED", subject=name, face_distance=reply.get("face_distance"), screenshot=path)
@@ -355,7 +356,7 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
     except _CombatStop: pass
     finally:
         cleanup = {cmd: _try_or(lambda c=cmd: bool(isinstance(r := native.request(c, guard=sender.guard), dict) and r.get("ok") is True),
-                                None, Exception, lambda exc: type(exc).__name__) for cmd in ("combat_killmove_restore", "face_end", "combat_remove", "combat_weapon_1h", "spot")}
+                                None, Exception, lambda exc: type(exc).__name__) for cmd in ("combat_killmove_restore", "face_end", "camera_unframe", "combat_remove", "combat_weapon_1h", "spot")}
         result["cleanup"], result["elapsed_s"] = cleanup, round(clock() - started, 3)
         failed = [r for r in result["groups"] if r["status"] != "PASS" and not r.get("report_only")]
         result["rows"] = {r["name"]: r["status"] for r in result["groups"]}

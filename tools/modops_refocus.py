@@ -68,16 +68,12 @@ def make_refocus(pid, stability, *, sender=None, events=None, tries=MAX_TRIES, s
             if error == "desktop_lease_lost":
                 break
         return False
-
     refocus.events = ledger
     return refocus
-
 class RefocusSender:
     """Same interface as InputSender; every guard first tries a bounded refocus."""
-
     def __init__(self, sender, refocus):
         self._sender, self._refocus = sender, refocus
-
     def guard(self):
         try:
             return self._sender.guard()
