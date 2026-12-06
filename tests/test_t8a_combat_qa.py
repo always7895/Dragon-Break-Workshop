@@ -23,7 +23,7 @@ class World:
                       last_graph_event="", shout_recovery=0.0, right_weapon_type=1, right_is_sword=True, right_empty=False,
                       face_loaded=False, face_distance=0.0, face_camera=False, perf_frames=0)
         if "rehold_cancels" in self.fail: self.fail.add("dies_on_release")
-        self.last_input, self.swing_distances, self.dead_at, self.aimed = None, [], None, False
+        self.last_input, self.swing_distances, self.dead_at, self.aimed, self.mouses = None, [], None, False, []
         if "combat" in self.fail or "combat_sticky" in self.fail: self.s["in_combat"] = True
         if "lock_unknown" in self.fail: self.s["tdm_lock_known"] = False
     def request(self, command, guard=None, timeout=6.0):
@@ -98,6 +98,7 @@ class World:
         if guard: guard()
         return reply
     def guard(self): return None
+    def mouse(self, dx, dy, steps=10): self.mouses.append((dx, dy))
     def key(self, name, ms=80, during=None):
         s = self.s
         if during: during()
@@ -313,9 +314,11 @@ class M2PerfPauseMidswingTposeTests(unittest.TestCase):
             finally: paused[0] = False
         cap = lambda l: (shots.append((l, paused[0], wq.qa_at_spot(world.s))), {"path": l + ".png"})[1]
         res = cq.run_combat(world, world, capture=cap, health_check=lambda: None, window_state=lambda: {"hung": False}, clock=clock.monotonic, sleep=clock.sleep, perf_pause=pause)
+        self._last_world = world
         return res, log, shots
     def test_perf_pause_scope_recenter_and_unique_midswing(self):
         res, log, shots = self.combat()
+        mouses = list(self._last_world.mouses)
         cmds = [c for c, _ in log]
         self.assertEqual("PASS", res["status"], [(x["name"], x["reason"]) for x in res["groups"]])
         cleanup = len(cmds) - 1 - cmds[::-1].index("combat_killmove_restore")
@@ -334,6 +337,14 @@ class M2PerfPauseMidswingTposeTests(unittest.TestCase):
         self.assertEqual((["combat-midswing.png", "combat-midswing-2.png", "combat-midswing-3.png"], False), ([f["path"] for f in res_p["frames"] if f["label"] == "midswing"], any(c == "yaw_step" for c, _ in log_p)))
         self.assertEqual({"midswing": ["a", "b"], "shout": "s", "mounted": "m"}, cq.tpose_frames([{"label": "midswing", "path": "a"}, {"label": "face-x", "path": "f"}, {"label": "shout", "path": "s"}, {"label": "midswing", "path": "b"}, {"label": "mounted", "path": "m"}, {"label": "killmove", "path": "k"}]))
         self.assertEqual({}, cq.tpose_frames(None))
+        mounted_paths = ["combat-mounted.png", "combat-mounted-2.png", "combat-mounted-3.png"]
+        self.assertEqual(mounted_paths, [f["path"] for f in res["frames"] if f["label"] == "mounted"])
+        self.assertEqual(mounted_paths, cq.tpose_frames(res["frames"])["mounted"])
+        self.assertTrue({"combat-mounted", "combat-mounted-2", "combat-mounted-3"} <= {l for l, p, _ in shots if not p} and mouses == [(900, 0), (900, 0)])
+        res_m, _, _ = self.combat(mount=True)
+        self.assertEqual(([], []), ([f for f in res_m["frames"] if f["label"] == "mounted"], self._last_world.mouses))
+        v3 = {"normal": {"status": "PASS", "answer": {"choice": "normal"}}, "unclear": {"status": "FAIL", "reason": "VISION_WRONG_CHOICE", "answer": {"choice": "unclear"}}, "t_pose": {"status": "FAIL", "reason": "VISION_WRONG_CHOICE", "answer": {"choice": "t_pose"}}}
+        self.assertEqual(("PASS", "FAIL", "FAIL"), (cq.judge_tpose(["unclear", "normal", "unclear"], lambda p, *a, **k: v3[p])["status"], cq.judge_tpose(["unclear", "t_pose", "normal"], lambda p, *a, **k: v3[p])["status"], cq.judge_tpose(["unclear", "unclear", "unclear"], lambda p, *a, **k: v3[p])["status"]))
     def test_perf_pause_heal_respawn_horse_retry_and_cleanup_error_safety(self):
         cleanup_cmds = ("combat_killmove_restore", "face_end", "camera_unframe", "combat_remove", "combat_weapon_1h", "spot")
         for flag in ("stuck", "lingering_kill"):

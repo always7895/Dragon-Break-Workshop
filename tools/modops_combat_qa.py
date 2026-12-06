@@ -344,7 +344,15 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
                     return {"status": "UNVERIFIED", "reason": "HORSE_NOT_LOADED"}
             mounted = any(((r := ask("combat_mount", must_ok=False)).get("ok") is True and until(lambda s: s.get("mounted") is True, 3.0)[1]) or (r.get("ok") is not True and (sleep(0.3), False)[1]) for _ in range(3 if placement else 2))
             if mounted: break
-        tpose_path = (sleep(0.8), frame("mounted"))[1] if mounted else None
+        tpose_path = None
+        if mounted:
+            sleep(0.8)
+            tpose_path = frame("mounted")
+            if callable(getattr(sender, "mouse", None)):
+                for n in (2, 3):  # orbit mounted camera across 3 angles so roadside boulders never mask the rider
+                    sender.mouse(900, 0)
+                    sleep(0.25)
+                    frame("mounted", f"mounted-{n}")
         dismounted = bool(mounted and any((settle_for_input(), sender.key(COMBAT_KEYS["activate"]["key"], 120), until(lambda s: s.get("mounted") is False, 3.0)[1])[2] for _ in range(4)))
         with pause():
             ask("combat_remove")
