@@ -84,10 +84,12 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
                 continue
             if reply.get("dummy_ai_held") is not True: break
         raise RuntimeError("DUMMY_HOLD_UNVERIFIED")
+    pause = perf_pause or contextlib.nullcontext  # spawn, teleport and PrintWindow stalls are QA harness setup, not gameplay frames
     def heal(fresh=False):
         if not fresh and ask("combat_heal", must_ok=False).get("ok") is True: return
-        ask("combat_remove")
-        _must_rt(until(spawn_ready, FACE_LOADED_WAIT_S, command="combat_spawn", interval=0.3, must_ok=False)[1], "DUMMY_RESPAWN_UNVERIFIED")
+        with pause():
+            ask("combat_remove")
+            _must_rt(until(spawn_ready, FACE_LOADED_WAIT_S, command="combat_spawn", interval=0.3, must_ok=False)[1], "DUMMY_RESPAWN_UNVERIFIED")
         ask("combat_heal")
     def frame(label, name=None):
         checked()
@@ -98,15 +100,16 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
     ctx = {"dummy": False}
     need_dummy = lambda: _must_rt(ctx["dummy"], "SKIPPED_NO_DUMMY")
     def at_spot():
-        from modops_worldqa import qa_at_spot
-        reply = ask("spot", must_ok=False)
-        if reply.get("ok") is not True:
-            keys = ("pos_x", "pos_y", "pos_z", "yaw", "attack_state", "staggered", "in_combat", "menu_blocked", "third_person", "first_person", "protected")
-            result.setdefault("spot_misses", []).append({"refused": True, **{k: reply.get(k) for k in keys}})
-            return verdict(False, "", "QA_SPOT_REFUSED")
-        reply, ok = until(qa_at_spot, 4.0)
-        if not ok: result.setdefault("spot_misses", []).append({k: reply.get(k) for k in ("pos_x", "pos_y", "pos_z", "yaw", "attack_state", "staggered")})
-        return verdict(ok, "QA_SPOT_READ_BACK", "QA_SPOT_UNVERIFIED")
+        with pause():
+            from modops_worldqa import qa_at_spot
+            reply = ask("spot", must_ok=False)
+            if reply.get("ok") is not True:
+                keys = ("pos_x", "pos_y", "pos_z", "yaw", "attack_state", "staggered", "in_combat", "menu_blocked", "third_person", "first_person", "protected")
+                result.setdefault("spot_misses", []).append({"refused": True, **{k: reply.get(k) for k in keys}})
+                return verdict(False, "", "QA_SPOT_REFUSED")
+            reply, ok = until(qa_at_spot, 4.0)
+            if not ok: result.setdefault("spot_misses", []).append({k: reply.get(k) for k in ("pos_x", "pos_y", "pos_z", "yaw", "attack_state", "staggered")})
+            return verdict(ok, "QA_SPOT_READ_BACK", "QA_SPOT_UNVERIFIED")
     def engage(tries, attempt, predicate, timeout, far=DUMMY_REACH[1]):
         reply = None
         for _ in range(tries):
@@ -117,9 +120,10 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
             if seen: return reply, True
         return reply, False
     def dummy_spawn():
-        reply, ok = until(spawn_ready, FACE_LOADED_WAIT_S, command="combat_spawn", interval=0.3, must_ok=False)
-        ctx["dummy"] = ok
-        return verdict(ok, "DUMMY_SPAWNED_AI_HELD", "DUMMY_NOT_READY", dummy_distance=reply.get("dummy_distance"), dummy_health=reply.get("dummy_health"))
+        with pause():
+            reply, ok = until(spawn_ready, FACE_LOADED_WAIT_S, command="combat_spawn", interval=0.3, must_ok=False)
+            ctx["dummy"] = ok
+            return verdict(ok, "DUMMY_SPAWNED_AI_HELD", "DUMMY_NOT_READY", dummy_distance=reply.get("dummy_distance"), dummy_health=reply.get("dummy_health"))
     def shout_arm():
         ok = False
         for _ in range(3):
@@ -129,7 +133,7 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
         return verdict(ok, "SHOUT_UNLOCKED_AND_EQUIPPED", "SHOUT_NOT_EQUIPPED")
     face_framed = lambda s: (s.get("ok") is True and s.get("face_loaded") is True and s.get("face_camera") is True and s.get("first_person") is True and _num(s.get("face_distance")) and s["face_distance"] <= 160.0)
     def face(name, command):
-        with (perf_pause or contextlib.nullcontext)():  # NPC teleport and PrintWindow stalls are not gameplay frames
+        with pause():
             for _ in range(2):
                 reply, ok = until(face_framed, FACE_LOADED_WAIT_S, command=command, interval=0.4, must_ok=False)
                 end = clock() + FACE_SETTLE_S
@@ -315,10 +319,11 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
         finally:
             _try_or(lambda: native.request("combat_killmove_restore", guard=sender.guard), None, Exception)
     def remove_dummy():
-        ask("combat_remove")
-        _, gone = until(lambda s: s.get("dummy_present") is False, 4.0)
-        ctx["dummy"] = False
-        return verdict(gone, "DUMMY_REMOVED", "DUMMY_STILL_PRESENT")
+        with pause():
+            ask("combat_remove")
+            _, gone = until(lambda s: s.get("dummy_present") is False, 4.0)
+            ctx["dummy"] = False
+            return verdict(gone, "DUMMY_REMOVED", "DUMMY_STILL_PRESENT")
     def mount_dismount():
         _must_rt(any((until(lambda s: s.get("attack_state") == 0 and s.get("staggered") is False, 3.0), at_spot()["status"] == "PASS")[1] for _ in range(3)), "QA_SPOT_UNVERIFIED")
         last_z = []
@@ -330,18 +335,20 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
         until(landed, 4.0, interval=0.3)
         mounted = False
         for placement in range(2):
-            if placement:
-                ask("combat_remove")
-                until(lambda s: s.get("horse_present") is False, 4.0)
-            ask("combat_horse")
-            if not until(lambda s: s.get("horse_present") is True and s.get("horse_loaded") is True, FACE_LOADED_WAIT_S, command="combat_horse", interval=0.3)[1]:
-                return {"status": "UNVERIFIED", "reason": "HORSE_NOT_LOADED"}
+            with pause():
+                if placement:
+                    ask("combat_remove")
+                    until(lambda s: s.get("horse_present") is False, 4.0)
+                ask("combat_horse")
+                if not until(lambda s: s.get("horse_present") is True and s.get("horse_loaded") is True, FACE_LOADED_WAIT_S, command="combat_horse", interval=0.3)[1]:
+                    return {"status": "UNVERIFIED", "reason": "HORSE_NOT_LOADED"}
             mounted = any(((r := ask("combat_mount", must_ok=False)).get("ok") is True and until(lambda s: s.get("mounted") is True, 3.0)[1]) or (r.get("ok") is not True and (sleep(0.3), False)[1]) for _ in range(3 if placement else 2))
             if mounted: break
         tpose_path = (sleep(0.8), frame("mounted"))[1] if mounted else None
         dismounted = bool(mounted and any((settle_for_input(), sender.key(COMBAT_KEYS["activate"]["key"], 120), until(lambda s: s.get("mounted") is False, 3.0)[1])[2] for _ in range(4)))
-        ask("combat_remove")
-        _, gone = until(lambda s: s.get("horse_present") is False, 4.0)
+        with pause():
+            ask("combat_remove")
+            _, gone = until(lambda s: s.get("horse_present") is False, 4.0)
         return verdict(bool(mounted and dismounted and gone), "MOUNTED_TRUE_THEN_FALSE_HORSE_REMOVED", "MOUNT_NOT_OBSERVED" if not mounted else ("DISMOUNT_NOT_OBSERVED" if not dismounted else "HORSE_STILL_PRESENT"),
                        mounted=mounted, dismounted=dismounted, horse_removed=gone, screenshot=tpose_path)
     rows = (("spot", at_spot), ("dummy_spawn", dummy_spawn), ("face_dummy", lambda: face("dummy", "face_dummy") if ctx["dummy"] else {"status": "UNVERIFIED", "reason": "SKIPPED_NO_DUMMY"}), ("shout_arm", shout_arm), ("light_attack", light_attack), ("power_attack", power_attack),
@@ -366,8 +373,16 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
             if name in REPORT_ONLY_ROWS: row["report_only"] = True
     except _CombatStop: pass
     finally:
-        cleanup = {cmd: _try_or(lambda c=cmd: bool(isinstance(r := native.request(c, guard=sender.guard), dict) and r.get("ok") is True),
-                                None, Exception, lambda exc: type(exc).__name__) for cmd in ("combat_killmove_restore", "face_end", "camera_unframe", "combat_remove", "combat_weapon_1h", "spot")}
+        cmds = ("combat_killmove_restore", "face_end", "camera_unframe", "combat_remove", "combat_weapon_1h", "spot")
+        cleanup = {}
+        def do_cleanup():
+            for c in cmds:
+                if c not in cleanup:
+                    cleanup[c] = _try_or(lambda cmd=c: bool(isinstance(r := native.request(cmd, guard=sender.guard), dict) and r.get("ok") is True),
+                                         None, Exception, lambda exc: type(exc).__name__)
+        try:
+            with pause(): do_cleanup()
+        except Exception: do_cleanup()
         result["cleanup"], result["elapsed_s"] = cleanup, round(clock() - started, 3)
         failed = [r for r in result["groups"] if r["status"] != "PASS" and not r.get("report_only")]
         result["rows"] = {r["name"]: r["status"] for r in result["groups"]}

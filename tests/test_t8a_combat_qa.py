@@ -321,6 +321,11 @@ class M2PerfPauseMidswingTposeTests(unittest.TestCase):
         cleanup = len(cmds) - 1 - cmds[::-1].index("combat_killmove_restore")
         self.assertTrue(all(p for c, p in log[:cleanup] if c.startswith("face_")) and sum(c.startswith("face_") for c, _ in log[:cleanup]) >= 6 and all(p for l, p, _ in shots if l.startswith("combat-face-")))
         self.assertFalse(any(p for c, p in log if c in ("combat_engage", "combat_hp1", "combat_dodge", "combat_mount", "combat_weapon_2h", "yaw_step")) or any(p for l, p, _ in shots if not l.startswith("combat-face-")))
+        setup = [p for c, p in log[:cleanup] if c in ("spot", "combat_horse", "combat_remove")] + [p for c, p in log[:cmds.index("combat_engage")] if c == "combat_spawn"]
+        self.assertTrue(all(setup) and len(setup) >= 7 and {"combat-midswing", "combat-shout", "combat-mounted"} <= {l for l, p, _ in shots if not p})
+        cleanup_cmds = ("combat_killmove_restore", "face_end", "camera_unframe", "combat_remove", "combat_weapon_1h", "spot")
+        self.assertEqual([(c, True) for c in cleanup_cmds], log[cleanup:])
+        self.assertTrue(all(p for c, p in log if c in ("spot", "combat_horse", "combat_remove", "face_end")))
         recenter = cmds.index("spot", cmds.index("face_dummy"))
         self.assertTrue(recenter < cmds.index("camera_frame", recenter) < cmds.index("yaw_step") and cmds.count("spot") == 4)
         self.assertEqual([("combat-midswing", True), ("combat-midswing-2", True)], [(l, at) for l, _, at in shots if l.startswith("combat-midswing")])
@@ -329,6 +334,48 @@ class M2PerfPauseMidswingTposeTests(unittest.TestCase):
         self.assertEqual((["combat-midswing.png", "combat-midswing-2.png", "combat-midswing-3.png"], False), ([f["path"] for f in res_p["frames"] if f["label"] == "midswing"], any(c == "yaw_step" for c, _ in log_p)))
         self.assertEqual({"midswing": ["a", "b"], "shout": "s", "mounted": "m"}, cq.tpose_frames([{"label": "midswing", "path": "a"}, {"label": "face-x", "path": "f"}, {"label": "shout", "path": "s"}, {"label": "midswing", "path": "b"}, {"label": "mounted", "path": "m"}, {"label": "killmove", "path": "k"}]))
         self.assertEqual({}, cq.tpose_frames(None))
+    def test_perf_pause_heal_respawn_horse_retry_and_cleanup_error_safety(self):
+        cleanup_cmds = ("combat_killmove_restore", "face_end", "camera_unframe", "combat_remove", "combat_weapon_1h", "spot")
+        for flag in ("stuck", "lingering_kill"):
+            res, log, _ = self.combat(**{flag: True})
+            cmds = [c for c, _ in log]
+            cleanup = len(cmds) - 1 - cmds[::-1].index("combat_killmove_restore")
+            engage_idx = cmds.index("combat_engage")
+            self.assertEqual("PASS", res["status"], flag)
+            self.assertTrue(all(p for c, p in log if c in ("combat_remove", "spot", "combat_horse", "face_end")))
+            self.assertTrue(all(p for i, (c, p) in enumerate(log) if c == "combat_spawn" and (i < engage_idx or log[i - 1][0] == "combat_remove")))
+            self.assertTrue(any(cmds[i] == "combat_remove" and cmds[i + 1] == "combat_spawn" and log[i][1] and log[i + 1][1] for i in range(cleanup - 1)))
+            self.assertTrue(any(c == "combat_heal" and not p for c, p in log) and not any(p for c, p in log if c in ("combat_heal", "combat_engage", "combat_hp1", "combat_dodge", "combat_mount", "combat_weapon_2h", "yaw_step")))
+            self.assertEqual([(c, True) for c in cleanup_cmds], log[cleanup:])
+        res_h, log_h, _ = self.combat(mount_first_refused=True)
+        self.assertTrue(res_h["status"] == "PASS" and sum(c == "combat_horse" for c, _ in log_h) >= 2 and all(p for c, p in log_h if c in ("combat_horse", "combat_remove")))
+        self.assertTrue(any(c == "combat_mount" for c, _ in log_h) and not any(p for c, p in log_h if c == "combat_mount"))
+        for when in ("enter", "exit"):
+            clock, paused, log = Clock(), [False], []
+            box = {"sigrid": False, "after_sigrid": False, "tail_idx": None, "tripped": False}
+            world = World(clock)
+            orig = world.request
+            def req(cmd, _orig=orig, _box=box, _log=log, _paused=paused, **kw):
+                _log.append((cmd, _paused[0]))
+                if cmd == "face_sigrid": _box["sigrid"] = True
+                return _orig(cmd, **kw)
+            world.request = req
+            class CleanupErrPause:
+                def __enter__(self, _box=box, _paused=paused, _when=when):
+                    if _box["after_sigrid"] and _when == "enter" and not _box["tripped"]:
+                        _box["tripped"] = True
+                        raise RuntimeError("pause_enter_err")
+                    _paused[0] = True
+                def __exit__(self, *exc, _box=box, _paused=paused, _log=log, _when=when):
+                    _paused[0] = False
+                    if _box["after_sigrid"] and _when == "exit" and not _box["tripped"]:
+                        _box["tripped"] = True
+                        raise RuntimeError("pause_exit_err")
+                    if _box["sigrid"] and not _box["after_sigrid"]:
+                        _box["after_sigrid"], _box["tail_idx"] = True, len(_log)
+            res_e = cq.run_combat(world, world, capture=lambda l: {"path": l + ".png"}, health_check=lambda: None, window_state=lambda: {"hung": False}, clock=clock.monotonic, sleep=clock.sleep, perf_pause=CleanupErrPause)
+            self.assertTrue(box["tripped"] and res_e["status"] == "PASS" and list(res_e["cleanup"]) == list(cleanup_cmds) and all(v is True for v in res_e["cleanup"].values()))
+            self.assertEqual([(c, when == "exit") for c in cleanup_cmds], log[box["tail_idx"]:])
     def test_judge_tpose_list_is_fail_closed(self):
         v = {"normal": {"status": "PASS", "answer": {"choice": "normal"}}, "unclear": {"status": "FAIL", "reason": "VISION_WRONG_CHOICE", "answer": {"choice": "unclear"}},
              "t_pose": {"status": "FAIL", "reason": "VISION_WRONG_CHOICE", "answer": {"choice": "t_pose"}}, "low": {"status": "UNVERIFIED", "reason": "VISION_LOW_CONFIDENCE", "answer": {"choice": "normal"}},
