@@ -36,8 +36,19 @@ class QACocForkOffline(FakeMO2, unittest.TestCase):
                        'TESForm::LookupByID<RE::TESGlobal>(kKillMoveRandomGlobal)', 'TESForm::LookupByID<RE::TESGlobal>(kKillMoveGlobal)',
                        'std::fabs(km->value - 100.0f) < 0.01f', 'RemoveAnimationGraphEventSink(&dummyGraphSink)',
                        'RemoveAnimationGraphEventSink(&playerGraphSink)', 'kPreLoadGame', 'kPostLoadGame', 'QA_COMBAT_DUMMY_REPOSITIONED',
-                       'QA_FACE_DUMMY_AI_FROZEN', 'QA_FACE_DUMMY_AI_RESTORED', 'QA_COMBAT_DUMMY_AI_ACTIVE', 'script->CompileAndRun(nullptr);'):
+                       'QA_FACE_DUMMY_AI_FROZEN', 'QA_FACE_DUMMY_AI_RESTORED', 'QA_COMBAT_DUMMY_AI_ACTIVE', 'script->CompileAndRun(nullptr);',
+                       'bool courierQuietActive = false;', 'if (courierQuietActive && command != "restore") QuietCourier(true);',
+                       'ui->IsMenuOpen(RE::DialogueMenu::MENU_NAME)', 'handle && topics && topics->IsCurrentSpeaker(handle)',
+                       'QA_COURIER_DIALOGUE_CLOSED'):
             self.assertIn(needle, src)
+        quiet_fn = src.split("    void QuietCourier(bool quiet)", 1)[1].split("    bool RestoreAll()", 1)[0]
+        self.assertLess(quiet_fn.index("IsCurrentSpeaker(handle)"), quiet_fn.index("courier->Disable()"))
+        self.assertLess(quiet_fn.index("QA_COURIER_DIALOGUE_CLOSED"), quiet_fn.index("courier->Disable()"))
+        pre_load = src.split("SKSE::MessagingInterface::kPreLoadGame", 1)[1].split("SKSE::MessagingInterface::kPostLoadGame", 1)[0]
+        post_load = src.split("SKSE::MessagingInterface::kPostLoadGame", 1)[1].split("SKSE::MessagingInterface::kDataLoaded", 1)[0]
+        for load_blk in (pre_load, post_load):
+            self.assertIn("courierDisabled = false;", load_blk)
+            self.assertNotIn("courierQuietActive =", load_blk)
         for forbidden in ("IronArrow(), 30, RE::ITEM_REMOVE_REASON::kRemove", "CenterOnCell(", "ExecuteCommand(", "script->CompileAndRun(player);"): self.assertNotIn(forbidden, src)
 
         control = src.split("    ControlResult BuildControlReply(", 1)[1].split("    void PostControl()", 1)[0]

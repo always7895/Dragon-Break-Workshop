@@ -100,6 +100,7 @@ namespace
     // The vanilla courier force-greets about 80 s into every session; its Dialogue Menu disables controls mid-QA.
     constexpr RE::FormID kCourierRef = 0x39FB7;
     bool courierDisabled = false;
+    bool courierQuietActive = false;
     // L3 stability pass: tcl (collision) and speedmult 250, both restored by l3_fly_off and RestoreAll.
     struct L3State { bool fly = false; float speed = 0.0f; } l3;
     // Vista perf sample: the sky's current weather held with ForceWeather and the game hour set to noon.
@@ -1067,10 +1068,30 @@ namespace
         return calendar && calendar->gameHour ? Finite(calendar->gameHour->value) : 0.0f;
     }
     void QuietCourier(bool quiet) {
+        courierQuietActive = quiet;
         auto* courier = RE::TESForm::LookupByID<RE::TESObjectREFR>(kCourierRef);
         if (!courier) return;
-        if (quiet && !courier->IsDisabled()) { courier->Disable(); courierDisabled = true; Log("QA_COURIER_DISABLED"); }
-        else if (!quiet && courierDisabled) { courier->Enable(false); courierDisabled = false; Log("QA_COURIER_RESTORED"); }
+        if (quiet) {
+            if (auto* ui = RE::UI::GetSingleton(); ui && ui->IsMenuOpen(RE::DialogueMenu::MENU_NAME)) {
+                const auto handle = courier->GetHandle();
+                if (auto* topics = RE::MenuTopicManager::GetSingleton();
+                    handle && topics && topics->IsCurrentSpeaker(handle)) {
+                    if (auto* queue = RE::UIMessageQueue::GetSingleton()) {
+                        queue->AddMessage(RE::DialogueMenu::MENU_NAME, RE::UI_MESSAGE_TYPE::kHide, nullptr);
+                        Log("QA_COURIER_DIALOGUE_CLOSED");
+                    }
+                }
+            }
+            if (!courier->IsDisabled()) {
+                courier->Disable();
+                courierDisabled = true;
+                Log("QA_COURIER_DISABLED");
+            }
+        } else if (courierDisabled) {
+            courier->Enable(false);
+            courierDisabled = false;
+            Log("QA_COURIER_RESTORED");
+        }
     }
     bool RestoreAll() {
         if (!original.captured) return true;
@@ -1296,6 +1317,7 @@ namespace
             !ui->IsMenuOpen(RE::MainMenu::MENU_NAME) && !ui->IsMenuOpen(RE::LoadingMenu::MENU_NAME);
         bool protectionVerified = true;
         if (ready && original.captured && !original.restoreRequested) {
+            if (courierQuietActive && command != "restore") QuietCourier(true);
             auto* tutorials = TutorialSetting();
             if (combatNoTgm) {
                 TopUpPlayerVitals(player);
@@ -2087,6 +2109,7 @@ namespace
             horseHandle = RE::ActorHandle();
             faceRestrainedHandle = RE::ActorHandle();
             dummyAiHeld = dummyEngaged = dummyFrozenForFace = combatNoTgm = false;
+            courierDisabled = false;
             killMoveState = KillMoveState{};
             Log("QA_PRELOAD_SINKS_DETACHED");
             return;
@@ -2094,6 +2117,7 @@ namespace
         if (message->type == SKSE::MessagingInterface::kPostLoadGame) {
             playerGraphSinkInstalled = false;
             dummySinkFor = 0;
+            courierDisabled = false;
             killMoveState = KillMoveState{};
             Log("QA_POSTLOAD_STATE_RESET");
             return;
