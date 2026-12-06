@@ -1129,7 +1129,7 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive, windo
         row["input"].append({"button": name, "hold_ms": ms})
         guard()
         sender.button(name, ms, during=held if during else None)
-    def set_weapon_drawn(current, *, drawn):
+    def set_weapon_drawn(current, *, drawn, force_retry=False):
         dl, pre = min(started + ACTION_QA_BUDGET_S, clock() + 12), {}
         def check_w(s):
             _must(action_ready(s), "NATIVE_ACTION_STATE_UNVERIFIED")
@@ -1144,7 +1144,7 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive, windo
                 raise ActionQAError("WEAPON_TOGGLE_SOURCE_UNVERIFIED")
             return s.get("ready_weapon_input_enabled") is True
         def press_r_to(want, crit):
-            try: return toggle_r(want, check_w, crit, until=dl)
+            try: return toggle_r(want, check_w, crit, until=dl, force_retry=force_retry)
             finally: spot_outage[0] = False
         if not can_toggle(current): state(predicate=can_toggle, until=dl, criterion="ready_weapon_input_enabled")
         if pre:
@@ -1352,6 +1352,10 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive, windo
                                 state(predicate=lambda s: s.get("in_combat") is False)
                                 state("flames")
                             current = row["equipment"] = state(predicate=lambda s: s.get("flames_left") is True and s.get("sword_right") is True)
+                            if current.get("weapon_drawn") is False:
+                                stance_stale[0] = False
+                                current = set_weapon_drawn(current, drawn=True, force_retry=True)
+                                sleep(0.5)
                         if name == "light_attacks":
                             button("left", 80, during=False)
                             sleep(0.35)
@@ -1380,7 +1384,7 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive, windo
                             row["weapon_state_at_start"] = "sheathed"
                             current = set_weapon_drawn(current, drawn=True)
                             sleep(2.0)  # run 26: R 1.3 s after the drawn flag was swallowed by the sword+flames draw
-                        current = set_weapon_drawn(current, drawn=False)
+                        current = set_weapon_drawn(current, drawn=False, force_retry=(row.get("weapon_state_at_start") == "sheathed"))
                         if zoom_state["detents"] and callable(getattr(sender, "wheel", None)):
                             wheel_steps(6, zoom_state["detents"])
                             row["zoom_restored_detents"], zoom_state["detents"] = zoom_state["detents"], 0
