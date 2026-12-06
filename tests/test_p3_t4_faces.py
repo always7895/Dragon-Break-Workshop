@@ -1,5 +1,5 @@
 """P3 T4: EasyNPC face check (engine model, race defaults, regression gate) and facegen QA row."""
-import os, struct, sys, tempfile, unittest
+import os, struct, sys, tempfile, unittest, unittest.mock
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import fixture  # noqa: E402,F401
@@ -208,6 +208,83 @@ class FaceForwardProfileTests(FakeMO2, unittest.TestCase):
         try: self.assertIsNone(modops.go_face_forward(self.ctx, self.entries))
         finally: ff.run = orig
         self.assertEqual(["*ZZ-Base.esp", ff.PLUGIN, "*AA-Fill.esp"], (self.ctx.profile_dir / "plugins.txt").read_text(encoding="utf-8").splitlines())
+    def test_current_status_repairs_only_out_of_order_profile(self):
+        import modops_synthesis as synthesis
+        folder = self.mo2 / "mods" / ff.MOD
+        current = {"status": "CURRENT", "changed": False, "npcs": ["skyrim.esm:00000800"]}
+        modops.write_profile(self.ctx, self.entries)
+        with unittest.mock.patch.object(ff, "run", return_value=current), unittest.mock.patch.object(modops, "write_profile", wraps=modops.write_profile) as wp:
+            self.assertEqual("CURRENT", modops.go_face_forward(self.ctx, self.entries)["status"])
+            self.assertEqual(0, wp.call_count)
+        (folder / "AA-Forward.esp").unlink()
+        (folder / ff.PLUGIN).write_bytes(tes4(["AA-Fill.esp"]))
+        modops.write_json(folder / ff.RECEIPT, {"schema": ff.SCHEMA, "mod": ff.MOD, "plugins": [ff.PLUGIN]})
+        self.rows("modlist.txt", ["+" + tr.FILL_MOD, "+" + ff.MOD, "+Provider"])
+        self.rows("plugins.txt", ["*ZZ-Base.esp", "*" + ff.PLUGIN, "*AA-Fill.esp"])
+        self.rows("loadorder.txt", ["ZZ-Base.esp", ff.PLUGIN, "AA-Fill.esp"])
+        with unittest.mock.patch.object(ff, "run", return_value=current), unittest.mock.patch.object(modops, "write_profile", wraps=modops.write_profile) as wp:
+            res = modops.go_face_forward(self.ctx, self.entries)
+            self.assertEqual("CURRENT", res["status"])
+            self.assertEqual(1, wp.call_count)
+            self.assertTrue(wp.call_args.kwargs.get("keep_plugin_order"))
+            mods = (self.ctx.profile_dir / "modlist.txt").read_text(encoding="utf-8").splitlines()
+            self.assertLess(mods.index("+" + ff.MOD), mods.index("+" + tr.FILL_MOD))
+            for fn, star in (("plugins.txt", "*"), ("loadorder.txt", "")):
+                rows = (self.ctx.profile_dir / fn).read_text(encoding="utf-8").splitlines()
+                self.assertLess(rows.index(star + "AA-Fill.esp"), rows.index(star + ff.PLUGIN))
+            wp.reset_mock()
+            modops.go_face_forward(self.ctx, self.entries)
+            self.assertEqual(0, wp.call_count)
+            self.rows("modlist.txt", ["-" + ff.MOD, "+" + ff.MOD, "+" + tr.FILL_MOD, "+Provider"])
+            modops.go_face_forward(self.ctx, self.entries)
+            self.assertEqual(0, wp.call_count)
+            synth_out = self.mo2 / "mods" / "Synthesis Output"
+            synth_out.mkdir()
+            (synth_out / "Synthesis.esp").write_bytes(real_tes4())
+            modops.write_json(synth_out / synthesis.RECEIPT, {"schema": "modops.synthesis-receipt.v1", "plugins": ["Synthesis.esp"], "files": synthesis._tree(synth_out, exclude=(synthesis.RECEIPT,))})
+            modops.write_json(self.ctx.catalogue, {"entries": [], "synthesis": {"enabled": True, "output_mod": "Synthesis Output", "outputs": ["Synthesis.esp"], "patchers": {"Example": {}}}})
+            self.rows("modlist.txt", ["+" + ff.MOD, "+" + tr.FILL_MOD, "+Synthesis Output", "+Provider"])
+            self.rows("plugins.txt", ["*ZZ-Base.esp", "*AA-Fill.esp", "*Synthesis.esp", "*" + ff.PLUGIN])
+            self.rows("loadorder.txt", ["ZZ-Base.esp", "AA-Fill.esp", "Synthesis.esp", ff.PLUGIN])
+            modops.go_face_forward(self.ctx, self.entries)
+            self.assertEqual(1, wp.call_count)
+            for fn, star in (("plugins.txt", "*"), ("loadorder.txt", "")):
+                rows = (self.ctx.profile_dir / fn).read_text(encoding="utf-8").splitlines()
+                self.assertEqual([star + "ZZ-Base.esp", star + "AA-Fill.esp", star + ff.PLUGIN, star + "Synthesis.esp"], rows[-4:])
+            wp.reset_mock()
+            modops.go_face_forward(self.ctx, self.entries)
+            self.assertEqual(0, wp.call_count)
+            (folder / ff.PLUGIN).write_bytes(tes4(["ZZ-Base.esp"]))
+            modops.write_json(self.ctx.catalogue, {"entries": []})
+            (self.mo2 / "mods" / "Extra").mkdir()
+            (self.mo2 / "mods" / "Extra" / "ZZ-Extra.esp").write_bytes(real_tes4())
+            entries_extra = self.entries + [self.entry("Extra", plugins=["ZZ-Extra.esp"])]
+            self.rows("modlist.txt", ["+" + ff.MOD, "+Extra", "+Provider"])
+            self.rows("plugins.txt", ["*ZZ-Base.esp", "*" + ff.PLUGIN, "*ZZ-Extra.esp"])
+            self.rows("loadorder.txt", ["ZZ-Base.esp", ff.PLUGIN, "ZZ-Extra.esp"])
+            modops.go_face_forward(self.ctx, entries_extra)
+            self.assertEqual(1, wp.call_count)
+            wp.reset_mock()
+            modops.go_face_forward(self.ctx, entries_extra)
+            self.assertEqual(0, wp.call_count)
+            modops.write_json(folder / ff.RECEIPT, {"schema": ff.SCHEMA, "mod": ff.MOD, "plugins": ["  "]})
+            self.rows("plugins.txt", ["*ZZ-Base.esp", "*" + ff.PLUGIN, "*ZZ-Extra.esp"])
+            self.rows("loadorder.txt", ["ZZ-Base.esp", ff.PLUGIN, "ZZ-Extra.esp"])
+            modops.go_face_forward(self.ctx, entries_extra)
+            self.assertEqual(1, wp.call_count)
+            for fn, star in (("plugins.txt", "*"), ("loadorder.txt", "")):
+                rows = (self.ctx.profile_dir / fn).read_text(encoding="utf-8").splitlines()
+                self.assertEqual([star + "ZZ-Base.esp", star + "ZZ-Extra.esp", star + ff.PLUGIN], rows[-3:])
+            wp.reset_mock()
+            modops.go_face_forward(self.ctx, entries_extra)
+            self.assertEqual(0, wp.call_count)
+            (folder / ff.PLUGIN).write_bytes(tes4(["AA-Fill.esp"]))
+            self.rows("modlist.txt", ["+" + tr.FILL_MOD, "+" + ff.MOD, "+Provider"])
+            self.rows("plugins.txt", ["*ZZ-Base.esp", "*" + ff.PLUGIN, "*AA-Fill.esp"])
+            self.rows("loadorder.txt", ["ZZ-Base.esp", ff.PLUGIN, "AA-Fill.esp"])
+            modops.go_face_forward(self.ctx, self.entries)
+            self.assertEqual(1, wp.call_count)
+            self.assertEqual(["*ZZ-Base.esp", "*AA-Fill.esp", "*" + ff.PLUGIN], (self.ctx.profile_dir / "plugins.txt").read_text(encoding="utf-8").splitlines()[-3:])
 
 class FillViewTests(_fill.ChtFillGoSmoke):
     """The fill-free view of generate_cht_fill drops Face Forward like Synthesis (fill, forward, fill)."""
@@ -224,9 +301,55 @@ class FillViewTests(_fill.ChtFillGoSmoke):
         self.set_dictionary({"Iron Sword": "鐵劍", "Steel Sword": "鋼劍", "Extra": "額外"})
         (self.mo2 / "mods" / "A" / "A.esp").write_bytes(plugin_bytes([group("WEAP", record("WEAP", 0x800, [tsub("FULL", z("Iron Sword"))]) + record("WEAP", 0x801, [tsub("FULL", z("Extra"))]))]))
         second = modops.generate_cht_fill(self.ctx)
-        self.assertTrue(not second.get("cached") and "+" + ff.MOD in (profile / "modlist.txt").read_text(encoding="utf-8")
-                        and "*" + ff.PLUGIN in (profile / "plugins.txt").read_text(encoding="utf-8") and "+" + tr.FILL_MOD in (profile / "modlist.txt").read_text(encoding="utf-8")
-                        and modops.generate_cht_fill(self.ctx)["cached"] and ff.PLUGIN not in self.receipt()["inputs"]["active_plugins"])
+        third = modops.generate_cht_fill(self.ctx)
+        mods = (profile / "modlist.txt").read_text(encoding="utf-8").splitlines()
+        for fn in ("plugins.txt", "loadorder.txt"):
+            rows = [r.lstrip("*") for r in (profile / fn).read_text(encoding="utf-8").splitlines()]
+            self.assertTrue(all(rows.index(pl) < rows.index(ff.PLUGIN) for pl in second["plugins"]), fn)
+        self.assertTrue(not second.get("cached") and third["cached"] and mods.index("+" + ff.MOD) < mods.index("+" + tr.FILL_MOD)
+                        and "*" + ff.PLUGIN in (profile / "plugins.txt").read_text(encoding="utf-8")
+                        and ff.PLUGIN not in self.receipt()["inputs"]["active_plugins"] and modops.repair_active_masters(self.ctx) == [])
+    def test_fill_tail_order_with_header_face_forward_and_synthesis(self):
+        import modops_synthesis as synthesis
+        first = modops.generate_cht_fill(self.ctx)
+        folder = self.mo2 / "mods" / ff.MOD
+        folder.mkdir()
+        (folder / ff.PLUGIN).write_bytes(plugin_bytes([group("WEAP", record("WEAP", 0x800, [tsub("FULL", z("Iron Sword"))]))], masters=("A.esp", first["plugins"][0])))
+        modops.write_json(folder / ff.RECEIPT, {"schema": ff.SCHEMA, "mod": ff.MOD, "plugins": [ff.PLUGIN]})
+        self.mod("Synthesis Output", "Synthesis.esp", "Iron Sword")
+        synth_out = self.mo2 / "mods" / "Synthesis Output"
+        modops.write_json(synth_out / synthesis.RECEIPT, {"schema": "modops.synthesis-receipt.v1", "plugins": ["Synthesis.esp"], "files": synthesis._tree(synth_out, exclude=(synthesis.RECEIPT,))})
+        modops.write_json(self.ctx.catalogue, {"entries": [], "synthesis": {"enabled": True, "output_mod": "Synthesis Output", "outputs": ["Synthesis.esp"], "patchers": {"Example": {}}}})
+        profile = self.ctx.profile_dir
+        sep = next(p.name for p in (self.mo2 / "mods").glob("ModOps Generated *_separator"))
+        def scramble(fill_plugins):
+            self.profile(f"\n# Generated by Dragon Break Workshop\n+{tr.FILL_MOD}\n+{ff.MOD}\n+{ff.MOD}\n-{sep}\n+Synthesis Output\n+B\n+A\n",
+                         "\n".join(["*A.esp", "*B.esp", "*Synthesis.esp", "*" + ff.PLUGIN, *("*" + p for p in fill_plugins)]) + "\n")
+            (profile / "loadorder.txt").write_text("\n".join(["A.esp", "B.esp", "Synthesis.esp", ff.PLUGIN, *fill_plugins]) + "\n", encoding="utf-8")
+        def assert_order(fill_plugins):
+            mods = (profile / "modlist.txt").read_text(encoding="utf-8").splitlines()
+            self.assertEqual(["", "# Generated by Dragon Break Workshop", "+" + ff.MOD, "+" + tr.FILL_MOD], mods[:4])
+            self.assertEqual(1, mods.count("+" + ff.MOD))
+            for fn in ("plugins.txt", "loadorder.txt"):
+                rows = [r.lstrip("*") for r in (profile / fn).read_text(encoding="utf-8").splitlines() if r.strip()]
+                ff_pos, synth_pos = rows.index(ff.PLUGIN), rows.index("Synthesis.esp")
+                self.assertTrue(all(rows.index(pl) < ff_pos for pl in fill_plugins) and ff_pos < synth_pos, fn)
+            self.assertEqual([], modops.repair_active_masters(self.ctx))
+        scramble(first["plugins"])
+        cached = modops.generate_cht_fill(self.ctx)
+        self.assertTrue(cached["cached"])
+        assert_order(cached["plugins"])
+        self.set_dictionary({"Iron Sword": "鐵劍", "Steel Sword": "鋼劍", "Extra": "額外"})
+        (self.mo2 / "mods" / "A" / "A.esp").write_bytes(plugin_bytes([group("WEAP", record("WEAP", 0x800, [tsub("FULL", z("Iron Sword"))]) + record("WEAP", 0x801, [tsub("FULL", z("Extra"))]))]))
+        scramble(cached["plugins"])
+        rebuilt = modops.generate_cht_fill(self.ctx)
+        self.assertFalse(rebuilt["cached"])
+        assert_order(rebuilt["plugins"])
+        modops.write_json(folder / ff.RECEIPT, {"schema": ff.SCHEMA, "mod": ff.MOD, "plugins": ["  "]})
+        scramble(rebuilt["plugins"])
+        fallback = modops.generate_cht_fill(self.ctx)
+        self.assertTrue(fallback["cached"])
+        assert_order(fallback["plugins"])
 
 for _name in unittest.TestLoader().getTestCaseNames(_fill.ChtFillGoSmoke): setattr(FillViewTests, _name, None)
 

@@ -1711,7 +1711,7 @@ def write_profile(ctx: Context, entries, *, keep_plugin_order=False):
     ff_keys = set()
     if ff_owned and ff_name and ff_name.casefold() in enabled_names:
         append_actual({"name": ff_name, "kind": "generated"})
-        ff_keys = {str(p).casefold() for p in _json_dict(ctx.mo2 / "mods" / ff_name / _ff.RECEIPT).get("plugins", [])}
+        ff_keys = {p.casefold() for p in _face_forward_plugins(ctx, _ff)}
     fill_keys = set()
     if fill_owned and fill_name and fill_name.casefold() in enabled_names:
         append_actual({"name": fill_name, "kind": "generated"})
@@ -3007,6 +3007,11 @@ def park_rebuilt_cht_fill(ctx, snap):
     shutil.copytree(folder, stage / "output")
     os.replace(stage, park)
     return park
+def _face_forward_plugins(ctx, faceforward):
+    rec = read_json_or(ctx.mo2 / "mods" / faceforward.MOD / faceforward.RECEIPT)
+    raw = rec.get("plugins") if isinstance(rec, dict) else None
+    cleaned = [p.strip() for p in raw if isinstance(p, str) and p.strip()] if isinstance(raw, list) else []
+    return cleaned or [faceforward.PLUGIN]
 def generate_cht_fill(ctx):
     import copy, modops_closure, modops_conflicts as conflicts, modops_faceforward as _ff, modops_model_translate as model_translate, modops_owner_terms, modops_translate as tr
     from modops_stability import FULL_LIMIT, LIGHT_LIMIT
@@ -3036,16 +3041,18 @@ def generate_cht_fill(ctx):
             _req(isinstance(outputs, list) and all(isinstance(p, str) and simple_name(p) == p and Path(p).suffix.casefold() in _PLUGIN_EXTS for p in outputs), "invalid configured Synthesis outputs")
             synth_plugins.extend(outputs)
             _req(synth_plugins, "configured Synthesis requires explicit output plugins")
-        view_drop, view_drop_plugins = [synth_name] if synth_name else [], list(synth_plugins) if synth_name else []
-        if _ff.owned(ctx.mo2 / "mods" / _ff.MOD):
-            view_drop.append(_ff.MOD)
-            ff_rec = read_json_or(ctx.mo2 / "mods" / _ff.MOD / _ff.RECEIPT)
-            view_drop_plugins.extend([str(p) for p in ff_rec.get("plugins", [])] if isinstance(ff_rec, dict) else [_ff.PLUGIN])
+        ff_owned = _ff.owned(ctx.mo2 / "mods" / _ff.MOD)
+        ff_plugins = _face_forward_plugins(ctx, _ff) if ff_owned else []
+        view_drop = ([synth_name] if synth_name else []) + ([_ff.MOD] if ff_owned else [])
+        view_drop_plugins = ([p.strip() for p in synth_plugins if isinstance(p, str) and p.strip()] if synth_name else []) + ff_plugins
         drop_keys = {n.casefold() for n in view_drop}
         write_text(view.profile_dir / "modlist.txt", "\n".join(([l for l in mod_lines if not (l.strip()[:1] in "+-" and l.strip()[1:].strip().casefold() in drop_keys)] if view_drop else mod_lines)) + "\n")
         synth_only = ({p.casefold() for p in view_drop_plugins} - set(conflicts.plugin_paths(ctx.mo2, ctx.game, conflicts.ordered_mods(view.profile_dir))) if view_drop else set())
-        view_filter = lambda rows: [l for l in rows if not (l.strip() and not l.lstrip().startswith("#") and l.strip().lstrip("*").casefold() in synth_only)]
-        view_plugins, view_load = view_filter(plugin_lines), view_filter(load_lines)
+        ff_tail_keys = {p.casefold() for p in ff_plugins} & synth_only
+        synth_tail_keys = synth_only - ff_tail_keys
+        row_key = lambda l: l.strip().lstrip("*").strip().casefold() if l.strip() and not l.lstrip().startswith("#") else ""
+        view_plugins = [l for l in plugin_lines if row_key(l) not in synth_only]
+        view_load = [l for l in load_lines if row_key(l) not in synth_only]
         for fn, rows in (("plugins.txt", view_plugins), ("loadorder.txt", view_load)): write_text(view.profile_dir / fn, "\n".join(rows) + "\n")
         for fn in ("Skyrim.ini", "SkyrimCustom.ini", "initweaks.ini", tr.STALE_RECEIPT):
             if (src := ctx.profile_dir / fn).is_file(): shutil.copy2(src, view.profile_dir / fn)
@@ -3162,14 +3169,20 @@ def generate_cht_fill(ctx):
             write_json(package / CHT_FILL_RECEIPT, {"schema": schema, "mod": name, "fingerprint": fingerprint, "inputs": inputs, "plugins": plugins, "outputs": {p.relative_to(package).as_posix(): sha256(p) for p in package.rglob("*") if p.is_file()}, "report_outputs": {p: sha256(reports / p) for p in CHT_FILL_REPORTS},})
         first_sep = next((l.strip()[1:] for l in mod_lines if l.strip()[:1] in "+-" and l.strip()[1:].strip().casefold().endswith("_separator")), None)
         join_first, new_separator, updated_mods = first_sep is not None and re.fullmatch(r"ModOps Generated \d+_separator", first_sep, re.I) and _separator_managed(ctx.mo2 / "mods" / first_sep), None, list(mod_lines)
-        if join_first: updated_mods.insert(0, "+" + name)
+        ff_first = next((l for l in updated_mods if l.strip()[:1] in "+-" and l.strip()[1:].strip().casefold() == _ff.MOD.casefold()), None) if ff_owned else None
+        ff_mod_rows = [ff_first.strip()] if ff_first and ff_first.strip()[:1] == "+" else []
+        if ff_mod_rows:
+            updated_mods = [l for l in updated_mods if not (l.strip()[:1] in "+-" and l.strip()[1:].strip().casefold() == _ff.MOD.casefold())]
+        head_idx = next((i for i, l in enumerate(updated_mods) if l.strip() and not l.lstrip().startswith("#")), len(updated_mods))
+        if join_first: updated_mods[head_idx:head_idx] = [*ff_mod_rows, "+" + name]
         else:
             mods_dir = ctx.mo2 / "mods"
             existing, num = {p.name.casefold() for p in mods_dir.iterdir()} | {l.strip()[1:].strip().casefold() for l in mod_lines if l.strip()[:1] in "+-"}, 1
             while _separator_name("Generated", num).casefold() in existing: num += 1
             new_separator = mods_dir / _separator_name("Generated", num)
-            updated_mods[0:0] = ["+" + name, "-" + new_separator.name]
-        profile_updates = {"modlist.txt": "\n".join(updated_mods) + "\n", "plugins.txt": "\n".join([*plugin_lines, *("*" + p for p in plugins)]) + "\n", "loadorder.txt": "\n".join([*load_lines, *plugins]) + "\n"}
+            updated_mods[head_idx:head_idx] = [*ff_mod_rows, "+" + name, "-" + new_separator.name]
+        tail_rows = lambda rows: [l for l in rows if row_key(l) in ff_tail_keys] + [l for l in rows if row_key(l) in synth_tail_keys]
+        profile_updates = {"modlist.txt": "\n".join(updated_mods) + "\n", "plugins.txt": "\n".join([*view_plugins, *("*" + p for p in plugins), *tail_rows(plugin_lines)]) + "\n", "loadorder.txt": "\n".join([*view_load, *plugins, *tail_rows(load_lines)]) + "\n"}
         report_originals = {p: (reports_dir / p).read_bytes() if (reports_dir / p).is_file() else None for p in CHT_FILL_REPORTS} if not cached else {}
         reports_existed, previous, moved, published, separator_created = reports_dir.is_dir(), temp / "previous", False, False, False
         swap_mode = None
@@ -3432,6 +3445,27 @@ def repair_lstring_defects(ctx):
 def go_lstring_repair(ctx):
     try: return repair_lstring_defects(ctx)
     except Exception as exc: return _log_ret(f"[lstring] warning: repair failed: {type(exc).__name__}: {exc}", None)
+def _face_forward_needs_profile(ctx, faceforward):
+    from modops_conflicts import read_plugin_list
+    from modops_translate import FILL_MOD
+    rows = read_modlist_lines(ctx.profile_dir)
+    ff_mod, fill_mod = faceforward.MOD.casefold(), FILL_MOD.casefold()
+    ff_row = next((r for r in rows if r[1:].strip().casefold() == ff_mod), None)
+    if ff_row is not None and ff_row.startswith("-"): return False
+    enabled = [r[1:].strip().casefold() for r in rows if r.startswith("+")]
+    if ff_mod not in enabled or (fill_mod in enabled and enabled.index(ff_mod) > enabled.index(fill_mod)): return True
+    if not (lo_path := ctx.profile_dir / "loadorder.txt").is_file(): return True
+    ff_keys = {p.casefold() for p in _face_forward_plugins(ctx, faceforward)}
+    retained = _retained_synthesis(ctx)
+    synth_keys = {p.strip().casefold() for p in retained["plugins"] if isinstance(p, str) and p.strip()} if retained else set()
+    for seq in (read_plugin_list(ctx.profile_dir / "plugins.txt", active_only=True), read_plugin_list(lo_path)):
+        keys = [p.casefold() for p in seq]
+        if not ff_keys <= set(keys): return True
+        ff_pos = [i for i, k in enumerate(keys) if k in ff_keys]
+        first_ff, last_ff = ff_pos[0], ff_pos[-1]
+        if any(k not in ff_keys and k not in synth_keys for k in keys[first_ff + 1:]): return True
+        if any(k in synth_keys for k in keys[:last_ff]): return True
+    return False
 def go_face_forward(ctx, entries):
     from modops_conflicts import ordered_mods, read_plugin_list
     import modops_faceforward as faceforward
@@ -3449,7 +3483,7 @@ def go_face_forward(ctx, entries):
         _report_face_forward_leftovers(ctx, None)
         return None
     print(f"[face-forward] {result['status']}: {len(result.get('npcs', []))} NPC(s)" + (f"; unfixed {len(result['unfixed'])}" if result.get("unfixed") else ""))
-    if result.get("changed"): write_profile(ctx, entries, keep_plugin_order=True)
+    if result.get("changed") or (result.get("status") == "CURRENT" and result.get("npcs") and faceforward.owned(ctx.mo2 / "mods" / faceforward.MOD) and _face_forward_needs_profile(ctx, faceforward)): write_profile(ctx, entries, keep_plugin_order=True)
     _report_face_forward_leftovers(ctx, result)
     return result
 def _report_face_forward_leftovers(ctx, result):
