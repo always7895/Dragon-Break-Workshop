@@ -73,18 +73,19 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
         sender.button("left", hold_ms, during=lambda: samples.append(state().get("attack_state")), first_ms=first_ms)
         return samples
     spawn_ready = lambda s, far=DUMMY_REACH[1]: (s.get("dummy_present") is True and s.get("dummy_loaded") is True and s.get("dummy_ai_held") is True and _num(s.get("dummy_distance")) and DUMMY_REACH[0] <= s["dummy_distance"] <= far and s.get("dummy_dead") is False)
+    pause = perf_pause or contextlib.nullcontext  # spawn, teleport and PrintWindow stalls are QA harness setup, not gameplay frames
     def hold_dummy(far=DUMMY_REACH[1], allow_dead=False):
         if not allow_dead and state().get("dummy_dead") is True: heal(fresh=True)
         for _ in range(3):
             ask("combat_engage")
-            reply, _ = until(lambda s: spawn_ready(s, far) or (s.get("dummy_loaded") is True and s.get("dummy_ai_held") is True), FACE_LOADED_WAIT_S, command="combat_spawn", interval=0.3, must_ok=False)
+            with pause():
+                reply, _ = until(lambda s: spawn_ready(s, far) or (s.get("dummy_loaded") is True and s.get("dummy_ai_held") is True), FACE_LOADED_WAIT_S, command="combat_spawn", interval=0.3, must_ok=False)
             if spawn_ready(reply, far) or (allow_dead and reply.get("dummy_dead") is True): return reply
             if reply.get("dummy_dead") is True and not allow_dead:
                 heal(fresh=True)
                 continue
             if reply.get("dummy_ai_held") is not True: break
         raise RuntimeError("DUMMY_HOLD_UNVERIFIED")
-    pause = perf_pause or contextlib.nullcontext  # spawn, teleport and PrintWindow stalls are QA harness setup, not gameplay frames
     def heal(fresh=False):
         if not fresh and ask("combat_heal", must_ok=False).get("ok") is True: return
         with pause():
@@ -238,11 +239,17 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
         heal()
         reply = equip(command, predicate)
         ensure_drawn()
-        settle_for_input()
-        events0 = state().get("attack_events") or 0
-        samples = swing()
-        after, event = until(lambda s: (s.get("attack_events") or 0) > events0, 1.5)
-        swung = bool(event) or any(type(v) is int and v > 0 for v in samples)
+        samples, after, events0, event, swung = [], reply, 0, False, False
+        for attempt in range(3):
+            if attempt:
+                sleep(0.35)
+                ensure_drawn()
+            events0 = settle_for_input().get("attack_events") or 0
+            cur = swing()
+            samples.extend(cur)
+            after, event = until(lambda s: (s.get("attack_events") or 0) > events0, 1.5)
+            swung = bool(event) or any(type(v) is int and v > 0 for v in cur)
+            if swung: break
         return verdict(swung, reason_ok, reason_bad, weapon_type=reply.get("right_weapon_type"), attack_states=samples, right_empty=after.get("right_empty"), weapon_drawn=after.get("weapon_drawn"),
                        attack_event_seen=bool(event), attack_events=(events0, after.get("attack_events") or 0))
     def kill():

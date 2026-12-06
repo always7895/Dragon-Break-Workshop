@@ -116,6 +116,11 @@ class World:
         aimed, self.aimed = self.aimed, False
         if "stuck" in self.fail and s["dummy_health"] <= 1.0 and not getattr(self, "fresh", False): aimed = False
         self.swing_distances.append(s["dummy_distance"])
+        if s["right_empty"] and ("drop_unarmed_once" in self.fail or "drop_unarmed_all" in self.fail):
+            self.fail.discard("drop_unarmed_once")
+            s["attack_state"] = 0
+            if during: during()
+            return
         s["attack_state"] = 2 if "no_attack_state" not in self.fail and "events_only" not in self.fail else 0
         if "no_attack_state" not in self.fail: s["attack_events"] = s.get("attack_events", 0) + 1
         if during: during()
@@ -425,6 +430,23 @@ class M2PerfPauseMidswingTposeTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "start_err"):
             with pause_start_err(): pass
         self.assertTrue(now_start())
+    def test_hold_dummy_spawn_paused_and_unarmed_retry(self):
+        for flag in ({}, {"drift": True}):
+            res, log, _ = self.combat(**flag)
+            cmds = [c for c, _ in log]
+            engage_idx = cmds.index("combat_engage")
+            self.assertEqual("PASS", res["status"])
+            self.assertTrue(any(c == "combat_spawn" for c, _ in log[engage_idx:]))
+            self.assertTrue(all(p for c, p in log if c == "combat_spawn"))
+            self.assertFalse(any(p for c, p in log if c == "combat_engage"))
+        res_once, _, _ = run(drop_unarmed_once=True)
+        u_once = rows(res_once)["unarmed"]
+        self.assertEqual(("PASS", "PASS", [0, 2], True), (res_once["status"], u_once["status"], u_once["attack_states"], u_once["attack_event_seen"]))
+        self.assertGreater(u_once["attack_events"][1], u_once["attack_events"][0])
+        res_all, _, _ = run(drop_unarmed_all=True)
+        u_all = rows(res_all)["unarmed"]
+        self.assertEqual(("UNVERIFIED", "FAIL", "UNARMED_NO_ATTACK_STATE", [0, 0, 0], False),
+                         (res_all["status"], u_all["status"], u_all["reason"], u_all["attack_states"], u_all["attack_event_seen"]))
 
 if __name__ == "__main__":
     unittest.main()
