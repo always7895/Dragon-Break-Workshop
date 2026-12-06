@@ -138,6 +138,15 @@ def subs(record):
     return list(mcm._subs(record[24:]))
 
 
+class ReadPluginU2Tests(unittest.TestCase):
+    def test_compressed_glob_and_missing_fltv(self):
+        body = mcm._sub(b"EDID", b"Zip\0") + mcm._sub(b"FNAM", b"l") + mcm._sub(b"FLTV", struct.pack("<f", 3.0))
+        packed = mcm._rec(b"GLOB", 0x801, struct.pack("<I", len(body)) + zlib.compress(body), 0x40000)
+        bare = mcm._rec(b"GLOB", 0x802, mcm._sub(b"EDID", b"Bare\0") + mcm._sub(b"FNAM", b"s"))
+        data = mcm._plugin([], b"GLOB", [packed, bare], 0)
+        self.assertEqual({0x801: ("Zip", "l", 3.0), 0x802: ("Bare", "s", 0.0)}, mcm.read_plugin(data)[2])
+
+
 class Q3HostEslTests(unittest.TestCase):
     def test_host_is_one_static_esl_quest_bound_to_the_init_script(self):
         data = mcm.build_q3_host_esl()
@@ -154,9 +163,11 @@ class Q3HostEslTests(unittest.TestCase):
         self.assertEqual(12, len(rows[b"DNAM"]))
         self.assertEqual((0x14, b"Player\0", b""), (struct.unpack("<I", rows[b"ALFR"])[0], rows[b"ALID"], rows[b"ALED"]))
         vmad = rows[b"VMAD"]
-        self.assertEqual((5, 2, 1), struct.unpack_from("<hhH", vmad))
-        name_len = struct.unpack_from("<H", vmad, 6)[0]
-        self.assertEqual(mcm.INIT_SCRIPT.encode(), vmad[8:8 + name_len])
+        self.assertEqual((5, 2, 0, 2, 0, 0, 1), struct.unpack_from("<hhHbHHH", vmad))  # no quest script, 1 alias
+        self.assertEqual((0, 0, 0x01000800, 5, 2, 1), struct.unpack_from("<HhIhhH", vmad, 13))  # alias 0 of this quest
+        name_len = struct.unpack_from("<H", vmad, 27)[0]
+        self.assertEqual(mcm.INIT_SCRIPT.encode(), vmad[29:29 + name_len])
+        self.assertEqual(b"\0\0\0", vmad[29 + name_len:])
         self.assertEqual(data, mcm.build_q3_host_esl())
         self.assertEqual("ModOps_Q3_Host.esl", mcm.Q3_HOST_ESL)
 
@@ -212,8 +223,31 @@ class PapyrusPatchTests(Fixture):
         self.assertEqual((mcm.build_q3_host_esl(), hashlib.sha256(host).hexdigest()), (host, receipt["host_esl_sha256"]))
         self.assertEqual(mcm.compile_classic_glob_espfe(self.ctx, self.specs, dry_run=True)["bytes"], (mod / mcm.CLASSIC_ESP_NAME).read_bytes())
         self.assertIn(f"If iModOpsAppliedRev != {receipt['rev']}", self.init_source)
-        self.assertIn('((Game.GetFormFromFile(0x800, "Toggle Compass.esp") as Quest) as TCH_MCM).bEnabled = True', self.init_source)
+        self.assertIn('TCH_MCM t0 = (Game.GetFormFromFile(0x800, "Toggle Compass.esp") as Quest) as TCH_MCM', self.init_source)
+        self.assertIn("            t0.bEnabled = True", self.init_source)
         self.assertEqual([], list(self.temp_root.iterdir()))
+
+    def test_u2_reload_hook_none_guard_and_local_formids(self):
+        src = mcm._init_source({"targets": [{"script": "A", "plugin": "Big.esp", "formid": 0x05012345, "properties": {"x": 1}},
+                                            {"script": "B", "plugin": "Light.esl", "formid": 0xFE012ABC, "properties": {"y": 2.5}},
+                                            {"script": "C", "plugin": "Flagged.esp", "esl": True, "formid": 0xFE001801, "properties": {"z": False}}]}, 7)
+        self.assertTrue(src.startswith("Scriptname ModOpsClassicMcmInit extends ReferenceAlias\n"))
+        for line in ("Event OnPlayerLoadGame()", "Event OnInit()", "    RegisterForSingleUpdate(5.0)", "Event OnUpdate()",
+                     'Game.GetFormFromFile(0x12345, "Big.esp")', 'Game.GetFormFromFile(0xabc, "Light.esl")', 'Game.GetFormFromFile(0x801, "Flagged.esp")'):
+            self.assertIn(line, src)
+        # the rev latches only when every form resolved; a None form leaves it unset for the next load
+        self.assertEqual(3, src.count("            ok = False"))
+        self.assertTrue(src.rstrip().endswith("        If ok\n            iModOpsAppliedRev = 7\n        EndIf\n    EndIf\nEndEvent"))
+
+    def test_loose_pex_wins_over_bsa(self):
+        low, high = Path(self.tmp.name) / "low", Path(self.tmp.name) / "high"
+        for mod, body in ((low, b"low"), (high, self.target)):
+            (mod / "Scripts").mkdir(parents=True)
+            (mod / "Scripts" / "TCH_MCM.pex").write_bytes(body)
+        self.archive.write_bytes(b"not a bsa")
+        self.ctx.vfs_providers = [low, high]
+        mcm.build_classic_papyrus_patch(self.ctx, self.specs, runner=self.runner, tools_dir=self.cfg)
+        self.assertEqual("champ", self.calls[0][1])
 
     def test_caprica_warning_or_failure_rolls_back_both_files(self):
         mod = self.seed_existing()
@@ -423,7 +457,19 @@ class RegistryV2Tests(unittest.TestCase):
         self.assertEqual(hk.HOTKEY_SCHEMA_V2, hk.load_hotkey_registry(ROOT / "config" / "hotkey-defaults-v2.json")["schema"])
         self.assertEqual([65, 66, 82, 64, 75, 77, 72, 79, 81], [r["dik"] for r in self.reg["assignments"]])
         self.assertTrue(all(0 < r["dik"] < 0xDE for r in self.reg["assignments"]))
-        self.assertEqual(([], []), (self.reg["assignments_mouse"], self.reg["assignments_gamepad"]))
+        self.assertEqual(([258], []), ([r["code"] for r in self.reg["assignments_mouse"]], self.reg["assignments_gamepad"]))
+        self.assertNotIn("True Directional Movement: lock-on", [r["feature"] for r in self.reg["not_assigned"]])
+
+    def test_u4_mouse_pad_collisions_and_mod_key_duplicates(self):
+        bad = json.loads(json.dumps(self.reg))
+        bad["assignments_gamepad"] = [{"feature": "pad", "code": 258}]
+        bad["mod_keys"] += [dict(bad["mod_keys"][0])]
+        errs = hk.validate_registry_v2(bad)
+        self.assertEqual(2, len(errs), errs)
+        self.assertTrue(any("258 outside 266..281" in e for e in errs) and any("listed twice" in e for e in errs))
+        bad = json.loads(json.dumps(self.reg))
+        bad["assignments_gamepad"] = [{"feature": "pad", "code": 270}, {"feature": "pad2", "code": 270}]
+        self.assertEqual(["assignments_gamepad: pad2: 270 already used by pad"], hk.validate_registry_v2(bad))
 
     def test_c4_violations_are_reported(self):
         bad = json.loads(json.dumps(self.reg))

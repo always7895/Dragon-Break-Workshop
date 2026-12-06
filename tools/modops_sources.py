@@ -1,6 +1,36 @@
-"""Requirement source adapter boundary (Nexus and GitHub only)."""
+"""Requirement source adapter boundary (Nexus and GitHub only) and the M3 4-tier community gate."""
 from __future__ import annotations
+import json, re
+from pathlib import Path
+from urllib.parse import urlsplit
 import modops_add as add
+COMMUNITY_SOURCES = Path(__file__).resolve().parents[1] / "config" / "community-sources.json"
+class SourceRefused(RuntimeError):
+    code = property(lambda self: self.args[0])
+def community_policy(path=COMMUNITY_SOURCES):
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    if data.get("schema") != "modops.community-sources.v1": raise ValueError("community-sources.json: wrong schema")
+    return data
+def check_community_source(url, files=(), *, name=None, sha256=None, advisory=False, policy=None, scanner=None):
+    """Tier (0-3) a community source may be used at, or SourceRefused(code). Fail-closed: Class B
+    files need a sha256 pin, Class C binaries need Tier 0/2 plus a CLEAN D-9 scan of local paths."""
+    pol = policy or community_policy()
+    if advisory and not pol["advisory_registries"]["keys"]: raise SourceRefused("NO_TRUSTED_KEYS_REFUSE_ALL")
+    if name and any(s["name"].casefold() == str(name).casefold() and s["status"] == "UNRESOLVED_REFUSED" for s in pol["site_classification"]): raise SourceRefused("UNRESOLVED_REFUSED", name)
+    try: port = (u := urlsplit(str(url))).port
+    except ValueError: raise SourceRefused("URL_MALFORMED") from None
+    host = (u.hostname or "").casefold()
+    if u.scheme != "https" or "@" in u.netloc or port not in (None, pol["https_port"]): raise SourceRefused("HTTPS_REQUIRED", host)
+    if pol["allow_nsfw"] is not True and any(host in t.get("nsfw_hosts", ()) for t in pol["tiers"]): raise SourceRefused("NSFW_SOURCE_REFUSED", host)
+    pinned = isinstance(sha256, str) and re.fullmatch(pol["sha256_pattern"], sha256) is not None
+    tier = min((t["tier"] for t in pol["tiers"] if host in t["hosts"] and (pinned or not t["sha256_required"])), default=None)
+    if tier is None: raise SourceRefused("SOURCE_NOT_IN_TIERS", host)
+    classes = [next((c for c, exts in pol["risk_classes"].items() if Path(str(f)).suffix.casefold() in exts), None) for f in files]
+    if "B" in classes and not pinned: raise SourceRefused(pol["refusal_codes"]["B"], host)
+    if (binaries := [f for f, c in zip(files, classes) if c == "C"]):
+        import modops_elevate  # D-9 hook: without a scanner every binary is NOT_CLEAN
+        if tier not in (0, 2) or modops_elevate.scan_files(binaries, scanner=scanner)["status"] != "CLEAN": raise SourceRefused(pol["refusal_codes"]["C"], host)
+    return tier
 class RequirementsSchemaError(RuntimeError):
     """GraphQL schema/validation failure: halt the whole batch, never cache."""
 def requirement_modid(requirement):

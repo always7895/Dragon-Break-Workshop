@@ -33,7 +33,7 @@ def _wasapi(*, ole=None, user32=None):
         rate, name = ctypes.cast(mix, ctypes.POINTER(w.DWORD))[1], ""
         ole.CoTaskMemFree(mix)
         if _vt(dev, 4, w.DWORD, pp)(dev, 0, ctypes.byref(store)) >= 0 and _vt(store, 5, vp, vp)(store, PKEY_FRIENDLY_NAME, pv) >= 0:
-            name = ctypes.wstring_at(vp.from_buffer(pv, 8).value) if pv[0] == VT_LPWSTR else ""
+            name = ctypes.wstring_at(vp.from_buffer(pv, 8).value) if int.from_bytes(bytes(pv[:2]), "little") == VT_LPWSTR else ""
             ole.PropVariantClear(pv)
         return {"hr": 0, "rate": rate, "name": name, "remote": remote}
     finally:

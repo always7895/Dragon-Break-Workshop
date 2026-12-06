@@ -443,14 +443,17 @@ class HostDiscoveryPinAndAuditCounterexamples(unittest.TestCase):
             with mock.patch.object(wq, "QA_COC_SOURCE", tampered_src), self.assertRaises(wq.QaToolError):
                 wq.ensure_qa_mod(ctx)
 
-    def test_ce10_repo_layout_budgets_line_endings_tokens_and_no_nexus_api(self):
+    def test_ce10_repo_layout_budgets_line_endings_tokens_and_nexus_api_allowlist(self):
         tools_dir, tests_dir = ROOT / "tools", ROOT / "tests"
         tools_py, tests_py = sorted(tools_dir.glob("*.py")), sorted(tests_dir.glob("*.py"))
-        self.assertLessEqual(len(tools_py), 85)
+        self.assertLessEqual(len(tools_py), 86)
+        # M3: modops_nexus_api.py is the only tool module allowed beyond the 85 of M2.
+        self.assertLessEqual(len([p for p in tools_py if p.name not in {"modops_nexus_api.py"}]), 85)
         self.assertEqual([], [p for p in tools_dir.rglob("*.py") if p.parent != tools_dir])
-        self.assertFalse((tools_dir / "modops_nexus_api.py").exists())
+        self.assertEqual([], [p for ext in ("*.psc", "*.pex") for p in ROOT.rglob(ext) if ".git" not in p.parts])
 
         tool_lines = sum(len(p.read_bytes().splitlines()) for p in tools_py)
+        self.assertLessEqual(sum(p.stat().st_size for p in tools_py) / tool_lines, 83.3)
         test_lines = sum(len(p.read_bytes().splitlines()) for p in tests_py)
         all_py = tools_py + tests_py
         combined_lines = tool_lines + test_lines

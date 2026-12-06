@@ -68,11 +68,13 @@ class McmRecorderTests(unittest.TestCase):
         self.assertEqual(sorted(out), [f"{folder}.json", f"{folder}/SkyUI.json"])
         info = json.loads(out[f"{folder}.json"])
         self.assertEqual((info["autorun"], info["name"]), ("true", "ModOps - SkyUI"))
+        self.assertEqual((info["verbose"], info["promptOnFailures"]), (False, False))
         acts = json.loads(out[f"{folder}/SkyUI.json"])
         self.assertEqual([a.get("toggle") for a in acts], ["on", None, None, None, "off"])
         self.assertEqual(acts[1]["slider"], 2.0)
         self.assertEqual((acts[2]["choose"], acts[2]["index"]), ("Dark", 2))
-        self.assertEqual(acts[3]["keymap"], 48)
+        self.assertEqual((acts[3]["shortcut"], "keymap" in acts[3]), (48, False))  # U-1: Player checks "shortcut"
+        self.assertEqual(cfg.recorder_dispatch("SkyUI"), {"mod_event": "McmRecorder_PlayRecording", "recording": "ModOps - SkyUI"})
         self.assertTrue(all(a["mod"] == "SkyUI" for a in acts))
 
     def test_recording_bytes_are_deterministic_lf_json(self):
@@ -83,7 +85,8 @@ class McmRecorderTests(unittest.TestCase):
     def test_recording_validation_fails_closed(self):
         bad = [dict(STEPS[0], value=1), dict(STEPS[1], value=True),
                dict(STEPS[1], value=float("nan")), dict(STEPS[2], value=" "),
-               dict(STEPS[3], value=0), dict(STEPS[3], value=256), dict(STEPS[3], value=True),
+               dict(STEPS[3], value=0), dict(STEPS[3], value=222), dict(STEPS[3], value=255),
+               dict(STEPS[3], value=282), dict(STEPS[3], value=True),
                dict(STEPS[0], type="color"), dict(STEPS[0], option=""),
                dict(STEPS[0], page="")]
         for step in bad:
@@ -94,6 +97,9 @@ class McmRecorderTests(unittest.TestCase):
                 cfg.synthesize_mcm_recorder(name, STEPS)
         with self.assertRaises(ValueError):
             cfg.synthesize_mcm_recorder("SkyUI", [])
+        for code in (221, 256, 258, 265, 266, 281):  # U-4: keyboard 1..221, mouse 256..265, gamepad 266..281
+            acts = json.loads(cfg.synthesize_mcm_recorder("SkyUI", [dict(STEPS[3], value=code)])["McmRecorder/ModOps - SkyUI/SkyUI.json"])
+            self.assertEqual(acts[0]["shortcut"], code)
 
 
 DESIRED = {"ini": {"Skyrim.ini": {"[General]uGridsToLoad": "5", "[Display]bTAA": True}},
@@ -146,6 +152,8 @@ class ConfigHardeningTests(unittest.TestCase):
                          ["MCM_RECORDER_NO_METADATA:x"])
         both = {"McmRecorder/x.json": info, "McmRecorder/x/SkyUI.json": b"[]"}
         self.assertEqual(cfg.validate_recorder_layout(both), [])
+        extra = json.dumps({"name": "x", "author": "a", "version": "1", "autorun": "true", "loop": 1}).encode()
+        self.assertEqual(cfg.validate_recorder_layout(dict(both, **{"McmRecorder/x.json": extra})), ["MCM_RECORDER_BAD_METADATA:x"])
         self.assertEqual(cfg.validate_recorder_layout(dict(both, **{"McmRecorder/x.json": b"{}"})),
                          ["MCM_RECORDER_BAD_METADATA:x"])
         self.assertEqual(cfg.validate_recorder_layout({}), ["MCM_RECORDER_EMPTY"])
@@ -154,7 +162,7 @@ class ConfigHardeningTests(unittest.TestCase):
         self.assertEqual(cfg.validate_recorder_layout(cfg.synthesize_mcm_recorder("SkyUI", STEPS)), [])
 
     def evidence(self, **kw):
-        texts = [t for st in STEPS for t in (st["page"], st["option"])]
+        texts = [t for st in STEPS for t in (st["page"], st["option"])] + ["Dark"]
         base = {"registered_mods": ["SkyUI"], "localized_strings": {"SkyUI": texts},
                 "papyrus_log": "[01/01] SKI_ConfigManager: Registered SkyUI\n[01/01] Other mod "
                                "warning: unrelated\n",
@@ -177,6 +185,11 @@ class ConfigHardeningTests(unittest.TestCase):
         for line in ("SkyUI: property not found", "McmRecorder: step failed"):
             got = cfg.autorun_gates("SkyUI", STEPS, self.evidence(papyrus_log=line))
             self.assertEqual(got["verdict"], "FAIL", line)
+        unpinned = cfg.autorun_gates("SkyUI", STEPS, self.evidence(localized_strings={"SkyUI": [t for st in STEPS for t in (st["page"], st["option"])]}))
+        self.assertEqual(unpinned["failures"], ["MCM_STRING_UNPINNED:Dark"])  # menu value must be the pinned CHT string
+        noise = "warning: Property X on script SKI_ConfigManager attached to (1A) cannot be initialized because the script no longer contains that property\n"
+        self.assertEqual(cfg.autorun_gates("SkyUI", STEPS, self.evidence(papyrus_log=noise))["verdict"], "PASS")
+        self.assertEqual(cfg.autorun_gates("SkyUI", STEPS, self.evidence(papyrus_log=noise + "VM is frozen\n"))["verdict"], "FAIL")
         warn = cfg.autorun_gates("SkyUI", STEPS, self.evidence(recorder_log="Warning: option"))
         self.assertIn("AUTORUN_LOG_WARNING:recorder_log:warning: option", warn["failures"])
 

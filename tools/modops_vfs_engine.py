@@ -13,14 +13,6 @@ def long_path(path):
     s = os.path.abspath(path)
     if os.name != "nt" or len(s) <= 240 or s.startswith("\\\\?\\"): return s
     return "\\\\?\\UNC\\" + s[2:] if s.startswith("\\\\") else "\\\\?\\" + s
-def read_retry(path, tries=3, delay=0.025):
-    """Read bytes; a PermissionError (AV/indexer lock) is retried twice after 25 ms."""
-    for left in range(tries - 1, -1, -1):
-        try:
-            with open(long_path(path), "rb") as f: return f.read()
-        except PermissionError:
-            if not left: raise
-            time.sleep(delay)
 def _reparse_unsafe(entry):
     """True for symlinks, junctions and mount points found by os.scandir (blocks junction loops)."""
     try: return entry.is_symlink() or getattr(entry.stat(follow_symlinks=False), "st_reparse_tag", 0) in (0xA0000003, 0xA000000C)
@@ -2209,16 +2201,6 @@ def pex_strings(data):
     if pos + 2 > len(data): raise ValueError("truncated PEX string table")
     count, pos = struct.unpack_from(">H", data, pos)[0], pos + 2
     return [wstring() for _ in range(count)]
-def pe_exports(data):
-    """Exported names of a PE32/PE32+ image, e.g. SKSEPlugin_Version / SKSEPlugin_Load of an SKSE DLL."""
-    from modops_stability import _rva_location
-    if data[:2] != b"MZ" or data[(pe := struct.unpack_from("<I", data, 0x3c)[0]):pe + 4] != b"PE\0\0": raise ValueError("not a PE image")
-    count, opt_size, opt = struct.unpack_from("<H", data, pe + 6)[0], struct.unpack_from("<H", data, pe + 20)[0], pe + 24
-    if not (rva := struct.unpack_from("<I", data, opt + {0x20b: 112, 0x10b: 96}[struct.unpack_from("<H", data, opt)[0]])[0]): return []
-    sections = [(v, e, r, rs) for e, v, rs, r in (struct.unpack_from("<IIII", data, opt + opt_size + i * 40 + 8) for i in range(count))]
-    loc = lambda a: _rva_location(data, a, sections, struct.unpack_from("<I", data, opt + 60)[0])
-    n, names = struct.unpack_from("<I", data, (at := loc(rva)) + 24)[0], loc(struct.unpack_from("<I", data, at + 32)[0])
-    return [data[(o := loc(struct.unpack_from("<I", data, names + 4 * i)[0])):data.index(b"\0", o)].decode("ascii", "replace") for i in range(n)]
 # EasyNPC Missing Asset Repair helpers: provider files, active BSA owners and receipt fingerprints.
 _SKIP = re.compile(r"(?:^\.modops|^meta\.ini\Z|\.mohidden\Z)", re.I)
 def _files(root: Path):

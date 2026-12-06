@@ -199,6 +199,137 @@ class RunFlow(ScratchCase):
             el.install_single(r"C:\x\vc_redist.x64.exe")
         self.assertEqual(22, cm.exception.code)
 
+    def test_unpinned_installers_are_skipped_not_fatal(self):
+        seen = []
+        host = FakeHost(dotnet_desktop="MISSING", long_paths="MISSING")
+        def launcher(ps1, task_path, sha):
+            task = json.loads(Path(task_path).read_text(encoding="utf-8"))
+            seen.append((task["actions"], task["installers"]))
+            res = {"schema": el.RESULT_SCHEMA, "run_id": task["run_id"], "steps": {"long_paths": {"status": "APPLIED"}}}
+            Path(task_path).with_name("result.json").write_text(json.dumps(res), encoding="utf-8")
+            host.states["long_paths"] = "COMPLIANT"
+            return 0
+        rec = el.run(self.b, host=host, launcher=launcher)
+        self.assertEqual([(["long_paths"], [])], seen)
+        self.assertEqual(("PARTIAL", 1, "OWNER_PIN_REQUIRED", "APPLIED"),
+                         (rec["status"], rec["uac_prompts"], rec["actions"]["dotnet_desktop"]["status"], rec["actions"]["long_paths"]["status"]))
+        self.assertEqual("COMPLIANT", rec["state"]["long_paths"])
+        calls = []
+        rec = el.run(self.b, host=FakeHost(vcredist="MISSING", dotnet_desktop="MISSING"), launcher=lambda *a: calls.append(a))
+        self.assertEqual(("OWNER_PIN_REQUIRED", 21, 0, []), (rec["status"], rec["exit_code"], rec["uac_prompts"], calls))
+        self.assertEqual({"vcredist": {"status": "OWNER_PIN_REQUIRED"}, "dotnet_desktop": {"status": "OWNER_PIN_REQUIRED"}}, rec["actions"])
+        with self.assertRaises(KeyError): el.build_task(self.b, ["vcredist"], FakeHost())  # direct callers stay strict
+
+    def test_unreadable_defender_trusts_this_runs_result(self):
+        class Win11Host(el.NativeHost):
+            def __init__(self, bootstrap, extra=None):
+                super().__init__(bootstrap)
+                self.extra = extra or {}
+            def __getattribute__(self, name):
+                if name in el.ELEVATED_CHECKS and name != "defender_exclusions":
+                    extra = object.__getattribute__(self, "extra")
+                    return lambda: extra.get(name, "COMPLIANT")
+                return object.__getattribute__(self, name)
+            def interactive(self): return True
+        def defender(stdout):
+            return mock.patch.object(el.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, stdout, ""))
+        def launcher(ps1, task_path, sha):
+            task = json.loads(Path(task_path).read_text(encoding="utf-8"))
+            res = {"schema": el.RESULT_SCHEMA, "run_id": task["run_id"], "steps": {c: {"status": "APPLIED"} for c in task["actions"]}}
+            Path(task_path).with_name("result.json").write_text(json.dumps(res), encoding="utf-8")
+            host.extra.update({c: "COMPLIANT" for c in task["actions"] if c != "defender_exclusions"})
+            return 0
+        host = Win11Host(self.b)
+        with defender("MODE=Normal|True\nN/A: Must be an administrator to view exclusions\n"):
+            rec1 = el.run(self.b, host=host, launcher=launcher)
+            self.assertEqual(("PROVISIONED", "APPLIED", "COMPLIANT", None), (rec1["status"], rec1["actions"]["defender_exclusions"]["status"],
+                                                                               rec1["state"]["defender_exclusions"], host._pending_receipt))
+            rec2 = el.run(self.b, host=host, launcher=launcher)
+            rec3 = el.run(self.b, host=host, launcher=launcher)
+            self.assertEqual(("ALREADY_COMPLIANT", 0, rec1["rollback_file"], "APPLIED"),
+                             (rec2["status"], rec2["uac_prompts"], rec2["rollback_file"], rec2["actions"]["defender_exclusions"]["status"]))
+            self.assertEqual(("ALREADY_COMPLIANT", 0, rec1["rollback_file"], rec1["exclusion_roots"], "APPLIED"),
+                             (rec3["status"], rec3["uac_prompts"], rec3["rollback_file"], rec3["exclusion_roots"], rec3["actions"]["defender_exclusions"]["status"]))
+        (self.root / "proj/.bootstrap/elevation-receipt.json").unlink()
+        with defender("MODE=Normal|True\nC:\\Elsewhere\n"):
+            rec = el.run(self.b, host=Win11Host(self.b), launcher=launcher)
+        self.assertEqual(("PARTIAL", "FAILED_POSTCONDITION", "MISSING"), (rec["status"], rec["actions"]["defender_exclusions"]["status"], rec["state"]["defender_exclusions"]))
+
+    def test_win11_defender_and_rollback_survive_early_returns_and_partial_followup(self):
+        class Win11Host(el.NativeHost):
+            def __init__(self, bootstrap, extra):
+                super().__init__(bootstrap)
+                self.extra, self.tty = extra, True
+            def __getattribute__(self, name):
+                if name in el.ELEVATED_CHECKS and name != "defender_exclusions":
+                    extra = object.__getattribute__(self, "extra")
+                    return lambda: extra.get(name, "COMPLIANT")
+                return object.__getattribute__(self, name)
+            def interactive(self): return self.tty
+        extra, prompts, outcome = {"dotnet_desktop": "MISSING"}, [], [0]
+        host = Win11Host(self.b, extra)
+        def launcher(ps1, task_path, sha):
+            task = json.loads(Path(task_path).read_text(encoding="utf-8"))
+            prompts.append(task["actions"])
+            code = outcome[0]
+            if code in (0, 10, 21, 23, 24):  # Step 0 writes non-empty rollback.json before Step 1 (Install-Runtimes) runs
+                Path(task_path).with_name("rollback.json").write_text('{"schema":"dragonbreak.elevation-rollback.v1"}', encoding="utf-8")
+            steps = {c: {"status": "APPLIED"} for c in task["actions"]} if code in (0, 10) else {}
+            Path(task_path).with_name("result.json").write_text(json.dumps({"schema": el.RESULT_SCHEMA, "run_id": task["run_id"], "steps": steps}), encoding="utf-8")
+            if code in (0, 10):
+                extra.update({c: "COMPLIANT" for c in task["actions"] if c != "defender_exclusions"})
+            return code
+        with mock.patch.object(el.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, "MODE=Normal|True\nN/A\n", "")):
+            r1 = el.run(self.b, host=host, launcher=launcher)
+            self.assertEqual(("PARTIAL", "APPLIED", "OWNER_PIN_REQUIRED"), (r1["status"], r1["actions"]["defender_exclusions"]["status"], r1["actions"]["dotnet_desktop"]["status"]))
+            # Unpinned-only and non-interactive early returns keep prior defender proof and rollback_file intact.
+            r_unpinned = el.run(self.b, host=host, launcher=launcher)
+            self.assertEqual(("OWNER_PIN_REQUIRED", r1["rollback_file"], "APPLIED"),
+                             (r_unpinned["status"], r_unpinned["rollback_file"], r_unpinned["actions"]["defender_exclusions"]["status"]))
+            host.tty = False
+            r_nonint = el.run(self.b, host=host, launcher=launcher)
+            self.assertEqual(("ELEVATION_REQUIRED_NONINTERACTIVE", r1["rollback_file"], "APPLIED"),
+                             (r_nonint["status"], r_nonint["rollback_file"], r_nonint["actions"]["defender_exclusions"]["status"]))
+            host.tty = True
+            exe = self.root / "proj/.bootstrap/downloads/dotnet-desktop.exe"
+            exe.write_bytes(b"MZ")
+            self.b.installers = {"dotnet_desktop": {"path": str(exe), "sha256": hashlib.sha256(b"MZ").hexdigest(), "filename": exe.name}}
+            for fail_code in (22, 21, 23, 24):
+                outcome[0] = fail_code
+                rf = el.run(self.b, host=host, launcher=launcher)
+                self.assertEqual((r1["rollback_file"], "APPLIED"), (rf["rollback_file"], rf["actions"]["defender_exclusions"]["status"]), fail_code)
+            outcome[0] = 0
+            r2 = el.run(self.b, host=host, launcher=launcher)
+            self.assertEqual(("PROVISIONED", "COMPLIANT", "APPLIED", r1["rollback_file"]),
+                             (r2["status"], r2["state"]["defender_exclusions"], r2["actions"]["defender_exclusions"]["status"], r2["rollback_file"]))
+            self.assertEqual(["defender_exclusions"], prompts[0])
+            self.assertEqual(["dotnet_desktop"], prompts[-1])
+            r3 = el.run(self.b, host=host, launcher=launcher)
+            self.assertEqual(("ALREADY_COMPLIANT", 0, r1["rollback_file"]), (r3["status"], r3["uac_prompts"], r3["rollback_file"]))
+
+    def test_corrupt_receipt_never_crashes_or_carries_rootless_defender(self):
+        na = ["MODE=Normal|True", "N/A: Must be an administrator to view exclusions"]
+        for bad in ([], "corrupt", {"exclusion_roots": 123, "actions": {"defender_exclusions": {"status": "APPLIED"}}},
+                    {"exclusion_roots": [123], "actions": {"defender_exclusions": {"status": "APPLIED"}}},
+                    {"exclusion_roots": None, "actions": {"defender_exclusions": {"status": "APPLIED"}}},
+                    {"exclusion_roots": [], "actions": {"defender_exclusions": {"status": "APPLIED"}}}):
+            self.assertEqual("MISSING", el.exclusion_state(na, [self.b.game_root, self.b.mo2_root], bad), bad)
+            carried = el._carry_prior({"status": "ALREADY_COMPLIANT", "actions": {}}, bad)
+            self.assertNotIn("defender_exclusions", carried["actions"], bad)
+        rp = self.root / "proj/.bootstrap/elevation-receipt.json"
+        for raw_bad in (b"[]", b'{"exclusion_roots": 123, "actions": {"defender_exclusions": {"status": "APPLIED"}}, "rollback_file": ""}'):
+            rp.write_bytes(raw_bad)
+            with mock.patch.object(el.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, "MODE=Normal|True\nN/A\n", "")):
+                host = FakeHost(long_paths="COMPLIANT")
+                host.tty = False
+                host.defender_exclusions = el.NativeHost(self.b).defender_exclusions
+                st = el.probe(self.b, host=host)
+                self.assertEqual("MISSING", st["defender_exclusions"])
+                rec = el.run(self.b, host=host, launcher=lambda *a: 22)
+                self.assertNotIn("rollback_file", rec)
+                self.assertNotIn("exclusion_roots", rec)
+                self.assertNotIn("defender_exclusions", rec["actions"])
+
 
 class DefenderAndScan(unittest.TestCase):
     def test_exclusion_state(self):
@@ -226,7 +357,8 @@ class StaticScope(unittest.TestCase):
     """Local mirror of the addendum section 2.6 test_t4_credibility rules."""
     BANS = re.compile(r"Invoke-Expression|\biex\b|ScriptBlock\]::Create|Add-Type|-EncodedCommand|Restart-Computer|Stop-Computer|\bshutdown(\.exe)?\b|-Exclusion(Process|Extension|IpAddress)|Disable(RealtimeMonitoring|BehaviorMonitoring|IOAVProtection|ScriptScanning|IntrusionPreventionSystem|ArchiveScanning)", re.I)
     KEYS = {r"HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management", r"HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem",
-            r"HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting", r"HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\SkyrimSE.exe"}
+            r"HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting", r"HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\SkyrimSE.exe",
+            r"HKLM:\SOFTWARE\WOW6432Node\Bethesda Softworks\Skyrim Special Edition"}  # B-1 Installed Path
     GLOBAL = re.compile(r"winreg\.(SetValue|SetValueEx|CreateKey|CreateKeyEx|DeleteKey|DeleteKeyEx|DeleteValue)\b|Set-MpPreference|Add-MpPreference|MpCmdRun|New-LocalUser|\bnet\s+(user|localgroup)\b|\breg(\.exe)?\s+(add|delete|import)\b|CreateSubKey|DeleteSubKey|Registry\.SetValue|(Set|New|Remove)-ItemProperty|LongPathsEnabled", re.I)
     EXEMPT = {"bootstrap-elevated.ps1": re.compile(r"\b(Set|New|Remove)-ItemProperty\b|\bAdd-MpPreference\b|MpCmdRun|LongPathsEnabled", re.I), "modops_elevate.py": re.compile(r"LongPathsEnabled"), "modops_bootstrap.py": re.compile(r"LongPathsEnabled|winreg\.(CreateKeyEx|SetValueEx)\b")}
 
@@ -239,7 +371,7 @@ class StaticScope(unittest.TestCase):
         self.assertLessEqual(set(re.findall(r"HK[A-Z]{2,4}:\\[^'\"\n]+", text)), self.KEYS)
         for l in lines:
             if re.search(r"(?i)\b(Set|New|Remove)-ItemProperty\b", l):
-                self.assertRegex(l, r"-LiteralPath \$Key(Memory|FileSystem|Wer|WerDumps)\b")
+                self.assertRegex(l, r"-LiteralPath \$Key(Memory|FileSystem|Wer|WerDumps|Bethesda)\b")
             if re.search(r"(?i)\b(Add|Remove)-MpPreference\b", l):
                 self.assertRegex(l, r"(?i)-ExclusionPath \$")
         first = min(n for n, l in enumerate(lines) if re.search(r"(?i)\b(Set|New)-ItemProperty\b|\bAdd-MpPreference\b|\bStart-Process\b", l))
@@ -287,6 +419,24 @@ class Ps1ValidateOnly(ScratchCase):
         self.assertEqual((20, "TASK_ACTIONS"), self.ps1({**task, "actions": ["wer", "long_paths"]}))
         self.assertEqual((20, "UNSAFE_ROOT"), self.ps1({**task, "game_root": os.environ["ProgramFiles"] + r"\Skyrim"}))
         self.assertEqual((20, "TASK_KEYS"), self.ps1({**task, "stage_dir": str(self.root)}))
+
+    def test_cache_check_survives_strict_mode_without_download_cache_dir(self):
+        lines = [l for l in PS1.read_text(encoding="utf-8-sig").splitlines() if l.lstrip().startswith(("$CfgCache =", "$CacheOk ="))]
+        self.assertEqual(2, len(lines))
+        for name in ("DBW-Cache", "other"):
+            (self.root / name).mkdir()
+            (self.root / name / "dbw-cache-index.json").write_text("{}", encoding="utf-8")
+        script = self.root / "cache.ps1"
+        body = ["Set-StrictMode -Version 2.0", "$ErrorActionPreference = 'Stop'", "$Settings = $env:S | ConvertFrom-Json",
+                "$Task = [pscustomobject]@{ cache_root = $env:C }"] + lines + ["[string][bool]$CacheOk"]
+        script.write_text("\n".join(body) + "\n", encoding="utf-8-sig")
+        def ok(settings, cache):
+            out = subprocess.run(["powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(script)],
+                                 capture_output=True, text=True, timeout=120, env={**os.environ, "S": json.dumps(settings), "C": str(self.root / cache)}, creationflags=NO_WINDOW)
+            self.assertEqual(0, out.returncode, out.stderr)
+            return out.stdout.strip()
+        self.assertEqual(("True", "False", "True"), (ok({"game_root": "g"}, "DBW-Cache"), ok({"game_root": "g"}, "other"),
+                                                     ok({"download_cache_dir": str(self.root / "other")}, "other")))
 
 
 PS_HELPER = r"""$ErrorActionPreference = 'Stop'
@@ -351,7 +501,10 @@ class Probes(ScratchCase):
     def test_injected_probes_and_unverified_dotnet(self):
         h = el.NativeHost(self.b, vcredist_ok=lambda: True, dotnet_desktop_ok=lambda: False, interactive_hook=lambda: True)
         self.assertEqual(("COMPLIANT", "MISSING", True), (h.vcredist(), h.dotnet_desktop(), h.interactive()))
-        self.assertEqual("UNVERIFIED", el.NativeHost(self.b, vcredist_ok=lambda: True).dotnet_desktop())
+        for which, run, want in ((None, None, "UNVERIFIED"), ("dotnet.exe", (1, ""), "UNVERIFIED"), ("dotnet.exe", (0, "Microsoft.NETCore.App 8.0.1 [x]\n"), "MISSING"),
+                                 ("dotnet.exe", (0, "Microsoft.WindowsDesktop.App 8.0.1 [C:/dotnet]\n"), "COMPLIANT")):  # B-2 real probe, absent dotnet stays UNVERIFIED
+            with mock.patch.object(el.shutil, "which", return_value=which), mock.patch.object(el.subprocess, "run", return_value=SimpleNamespace(returncode=(run or (0, ""))[0], stdout=(run or (0, ""))[1])):
+                self.assertEqual(want, el.NativeHost(self.b, vcredist_ok=lambda: True).dotnet_desktop())
         self.assertIs(el.vcredist_registry_ok, el.NativeHost(self.b).vc)
         self.assertIsInstance(el.vcredist_registry_ok(), bool)
 
@@ -369,6 +522,28 @@ class Probes(ScratchCase):
             self.assertFalse(el.under_test_runner())
             os.environ["PYTEST_CURRENT_TEST"] = "x"
             self.assertTrue(el.under_test_runner())
+
+    @unittest.skipUnless(os.name == "nt", "Windows window stations only")
+    def test_console_interactive_needs_visible_station_and_no_unattended_flags(self):
+        def station(visible):
+            def info(handle, index, buf, size, need):
+                buf[2] = visible
+                return 1
+            return SimpleNamespace(GetProcessWindowStation=lambda: 7, GetUserObjectInformationW=info)
+        tty = SimpleNamespace(isatty=lambda: True)
+        clean = {k: v for k, v in os.environ.items() if k.upper() not in ("CI", "GITHUB_ACTIONS", "DBW_UNATTENDED")}
+        with mock.patch.object(el, "under_test_runner", return_value=False), mock.patch.object(el.sys, "stdin", tty), mock.patch.dict(os.environ, clean, clear=True):
+            with mock.patch.object(el.ctypes, "WinDLL", return_value=station(1)):
+                self.assertTrue(el.console_interactive())
+                for env in ({"DBW_UNATTENDED": "1"}, {"DBW_UNATTENDED": "Yes"}, {"CI": "true"}, {"GITHUB_ACTIONS": "true"}):
+                    with mock.patch.dict(os.environ, env):
+                        self.assertFalse(el.console_interactive(), env)
+                with mock.patch.dict(os.environ, {"CI": "0", "DBW_UNATTENDED": "0"}):
+                    self.assertTrue(el.console_interactive())
+            with mock.patch.object(el.ctypes, "WinDLL", return_value=station(0)):
+                self.assertFalse(el.console_interactive())
+            with mock.patch.object(el.ctypes, "WinDLL", side_effect=OSError):
+                self.assertFalse(el.console_interactive())
 
     def test_hardlinked_or_reparse_installer_source_refused(self):
         exe = self.root / "proj/.bootstrap/downloads/vc_redist.x64.exe"

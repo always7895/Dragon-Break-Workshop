@@ -5,6 +5,7 @@ from functools import lru_cache
 from pathlib import Path
 import modops_archive_refs as _archives
 from modops_conflicts import PluginError, effective_load_order, iter_records, iter_subrecords, read_tes4
+from modops_contracts_leaf import KANA as _KANA, TAG as _TAG
 from modops_decision_engine import tes4_bytes as _tes4_bytes
 from modops_lstring import (_body as _record_body, _child, _sub_bytes as _encode_sub, build_table as _build_strings_table,
                             encode_entry as _encode_strings_entry, string_spans as _lstring_spans, table_kind as strings_kind)
@@ -28,8 +29,6 @@ def _known_traditional_characters():
     return frozenset(c for v in ent.values() if isinstance(v, str) for c in v) if isinstance(ent, dict) else frozenset()
 SIMPLIFIED_ONLY = frozenset(s2twp.simplified_only_characters() - _known_traditional_characters())
 _SOURCE_SIMPLIFIED_HINTS = frozenset("万筑")
-_TAG = re.compile(r"<[^>]*>|%[-+#0-9.]*[a-zA-Z%]|\$[A-Za-z_][A-Za-z0-9_]*|\{[0-9]+\}")
-_KANA = re.compile(r"[ぁ-ゖゝ-ゟァ-ヺー-ヿ]")
 JA_PLUGIN_MIN_KANA, JA_PLUGIN_SHARE = 5, 0.2
 _IDENT_CHARS = re.compile(r"[A-Za-z0-9_.:\-]+")
 _CAMEL_OR_DIGIT = re.compile(r"[a-z][A-Z]|[A-Za-z][0-9]|[0-9][A-Za-z]")

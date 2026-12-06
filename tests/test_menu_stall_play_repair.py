@@ -36,9 +36,10 @@ class MenuStallFlow(unittest.TestCase):
         for f in (self.ctx.mo2, self.ctx.game, self.ctx.ini, self.ctx.profile_dir, self.ctx.backup):
             f.mkdir(parents=True)
         import modops_hostlock
-        p = mock.patch.object(modops_hostlock, "guard_game_launch", lambda: None)
-        p.start()
-        self.addCleanup(p.stop)
+        for name in ("guard_game_launch", "handoff_gpu_to_skyrim"):
+            p = mock.patch.object(modops_hostlock, name, lambda *_a, **_kw: None)
+            p.start()
+            self.addCleanup(p.stop)
 
     def simulate(self, screen="menu", *, signal=False, native_arrival=None):
         clock = SimpleNamespace(now=0.0)

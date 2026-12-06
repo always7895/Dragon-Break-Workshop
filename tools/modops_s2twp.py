@@ -75,11 +75,6 @@ def has_simplified_phrase_difference(text):
             return True
         pos = pos + 1 if rep is None else end
     return False
-def has_taiwan_phrase_difference(text):
-    if not _str(text):
-        return False
-    trad = simplified_conversion(text)
-    return _replace_phrases(trad, _tables()["tw_phrase_trie"]) != trad
 def simplified_only_characters():
     return _tables()["simplified_only"]
 def one_to_many_characters():

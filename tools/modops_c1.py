@@ -1,4 +1,5 @@
 """C1 quality ladder: presets (Community Shaders + INI keys) tried highest first, each on a fresh launch."""
+import math
 from pathlib import Path
 import modops_l3
 from modops_shared import read_json
@@ -28,15 +29,25 @@ def gate(c1, count=3):
     rows = (c1 or {}).get("vistas") or []
     bad = next((r for r in rows if r["status"] != "PASS"), None)
     return (bad["status"], bad["reason"]) if bad else (("PASS", "C1_GATES_MET") if len(rows) >= count else ("UNVERIFIED", "C1_VISTAS_MISSING"))
-def fg_ab(on, off, ratio_max):
-    if on.get("fg") is not True or off.get("fg") is not False: return {"status": "UNVERIFIED", "reason": "FG_STATE_NOT_PROVEN", "ratio_max": ratio_max}
-    a = {r["key"]: (r.get("frame_time") or {}).get("median_fps", 0) for r in on["vistas"]}
-    b = {r["key"]: (r.get("frame_time") or {}).get("median_fps", 0) for r in off["vistas"]}
-    rows = {k: round(b[k] / a[k], 3) for k in a.keys() & b.keys() if a[k] > 0 and b[k] > 0}
-    if len(rows) < 3: return {"ratios": rows, "ratio_max": ratio_max, "status": "UNVERIFIED", "reason": "FG_AB_SAMPLES_MISSING"}
-    worst = max(rows.values())
+def _fps(v): return type(v) in (int, float) and math.isfinite(v) and v > 0
+def fg_eval(on_fps, off_fps, *, ratio_max=1.25, interop_ms=1.0, fps_ceiling=120.0, refresh_hz=None, min_samples=3):
+    """{vista: median fps} FG on/off. Ratio = off/on FPS after crediting a fixed D3D11->DX12 interop cost;
+    FG is off when native FPS already reaches min(fps_ceiling, refresh_hz)."""
+    caps = [c for c in (fps_ceiling, refresh_hz) if _fps(c)]
+    keys = sorted(k for k in on_fps.keys() & off_fps.keys() if _fps(on_fps[k]) and _fps(off_fps[k]))
+    out = {"ratio_max": ratio_max, "interop_ms": interop_ms, "ceiling_fps": min(caps) if caps else None}
+    if len(keys) < min_samples: return dict(out, status="UNVERIFIED", reason="FG_AB_SAMPLES_MISSING", recommend="fg-off")
+    ratios = {k: round(max(1000 / on_fps[k] - interop_ms, 0.0) * off_fps[k] / 1000, 3) for k in keys}
+    base, worst = min(off_fps[k] for k in keys), max(ratios.values())
+    out.update(ratios=ratios, worst=worst, base_fps=base)
+    if caps and base >= out["ceiling_fps"]: return dict(out, status="PASS", reason="FG_OFF_HIGH_BASE_FPS", recommend="fg-off")
     ok = worst <= ratio_max
-    return {"ratios": rows, "ratio_max": ratio_max, "worst": worst, "status": "PASS" if ok else "FAIL", "reason": "FG_AB_WITHIN_RATIO" if ok else "FG_FRAME_TIME_ABOVE_RATIO"}
+    return dict(out, status="PASS" if ok else "FAIL", recommend="fg-on" if ok else "fg-off", reason="FG_AB_WITHIN_RATIO" if ok else "FG_FRAME_TIME_ABOVE_RATIO")
+def fg_ab(on, off, ratio_max, *, interop_ms=0.0, fps_ceiling=None, refresh_hz=None, min_samples=3):
+    """C1 trials {fg, vistas}: fg_eval with no interop credit or ceiling unless asked."""
+    if on.get("fg") is not True or off.get("fg") is not False: return {"status": "UNVERIFIED", "reason": "FG_STATE_NOT_PROVEN", "ratio_max": ratio_max}
+    fps = lambda t: {r["key"]: (r.get("frame_time") or {}).get("median_fps", 0) for r in t["vistas"]}  # noqa: E731
+    return fg_eval(fps(on), fps(off), ratio_max=ratio_max, interop_ms=interop_ms, fps_ceiling=fps_ceiling, refresh_hz=refresh_hz, min_samples=min_samples)
 def _trial(name, variant, preset, run, apply, fg_mode=None):
     if fg_mode is not None:
         cs = dict(preset.get("cs") or {})

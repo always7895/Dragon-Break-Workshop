@@ -118,9 +118,8 @@ class VigilantSourceSelection(FakeMO2, unittest.TestCase):
     def test_fomod_language_pin_and_catalogue(self):
         rules = json.loads((ROOT / "config/modops-rules.json").read_text(encoding="utf-8"))
         self.assertEqual(["Please select a language. / English"], rules["fomod_choices"]["11849:764410"])
-        self.assertEqual(b"TES4 japanese", self.install_with({}))
-        import shutil
-        shutil.rmtree(self.mo2 / "mods/VIGILANT SE 1.8.2")
+        with self.assertRaisesRegex(modops.FomodEscalation, "Please select a language"):  # M3: two equal options escalate, never the first
+            self.install_with({})
         self.assertEqual(b"TES4 english", self.install_with({"fomod_choices": {"11849:764410": rules["fomod_choices"]["11849:764410"]}}))
         notes = " ".join(next(e for e in json.loads((ROOT / "config/modlist-catalog.json").read_text(encoding="utf-8"))["entries"] if e["name"] == "VIGILANT SE 1.8.2")["selection_notes"])
         self.assertTrue("English" in notes and "Japanese" in notes)

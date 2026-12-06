@@ -153,6 +153,16 @@
     "34292:198100": [
       "Step1 / Raven Rock / 4K",
       "Step1 / LODs / 512x512"
+    ],
+    "22854:800720": [
+      "DLL / SSE/AE v1.7.104+ (\"Anniversary/Special Edition\")"
+    ],
+    "129909:816547": [
+      "COIN - Requiem / None"
+    ],
+    "56520:817459": [
+      "Texture Resolution / 4K defaultwater.dds",
+      "Water Tweaks / Include Water Tweaks - No Flow Map"
     ]
   },
   "variant_subdir": {
@@ -360,5 +370,1359 @@
     "Environs - Western Watchtower - Lux Orbis Patch 1.00": [
       "Environs - Western Watchtower - Lux Orbis Patch.esp"
     ]
+  },
+  "fomod_locks": {
+    "325:97149": {
+      "Installation Options/Meshes Type": {
+        "candidates_sha256": "1bace2a376d485ac1ec513e80da282b1de3ceeea1eb9a5a219c6603ea9ed08fd",
+        "choice": [
+          "Meshes - Thin"
+        ]
+      },
+      "Installation Options/Sheath/Scabbard Type": {
+        "candidates_sha256": "d45d9fe320773055127a3b69b75e9e0d5663a0a76f0e3a4bc950d06e53973b8d",
+        "choice": [
+          "Small - Default Textures"
+        ]
+      }
+    },
+    "493:13540": {
+      "Choose install files/Select Face Type": {
+        "candidates_sha256": "80c08cea71b4d2bb1fcea886050746391a5fa7182648ac0d215ca8fc02305e32",
+        "choice": [
+          "Default"
+        ]
+      },
+      "Install the dool body files/Select a doll body": {
+        "candidates_sha256": "38197067551196d3042a74343ea2594d703257e650b62c1a88e30a2b3a7ba159",
+        "choice": [
+          "0 (human)"
+        ]
+      },
+      "Install the one piece files/Select color of the doll's dress": {
+        "candidates_sha256": "3c9c4b8e6821ce11ebb3b969699dd8ab062714d4829138a8e27656e8877da043",
+        "choice": [
+          "Red"
+        ]
+      }
+    },
+    "1306:746382": {
+      "Brightness/Type": {
+        "candidates_sha256": "ed672855c305788c78468a7a6dc340af7cffb5cc503a74bc2053e4990bc4954b",
+        "choice": [
+          "Normal"
+        ]
+      },
+      "Mined Ores/New Mined Ore Texture?": {
+        "candidates_sha256": "8bcf7cc8ecbdbf637cf74de1fd35a8e9ff2e77ed2b03929ef605042fb8aa2e1d",
+        "choice": [
+          "Install New Textures"
+        ]
+      },
+      "Ingots/New Ingots Texture": {
+        "candidates_sha256": "7c9e07c1d53ceaa7d58546d3d51994950323142005bdeed8eed414641b7ea4af",
+        "choice": [
+          "Install New Textures"
+        ]
+      }
+    },
+    "2017:131901": {
+      "Step 1/All or Custom": {
+        "candidates_sha256": "96dbd3b8b015bcfc04f9dd72fb09347332eba6605c8066b5f401da36654a5b5f",
+        "choice": [
+          "Install everything (default)"
+        ]
+      },
+      "Step 8 Dual Sheath/Left-hand Meshes": {
+        "candidates_sha256": "6060c87b6acc7f0999add0eafd6176a4c4d97ef0f7a331be13cd94fb7a780872",
+        "choice": [
+          "No Dual Sheath"
+        ]
+      }
+    },
+    "2928:5325": {
+      "Luminescent Luna Moths/Luna Moth Colors": {
+        "candidates_sha256": "3d2340355747b7a676d442b3169cc3f839bf4c5965a74377a6d7b30bf88e3fc9",
+        "choice": [
+          "Cyan"
+        ]
+      },
+      "Luminescent Luna Moth Wings/Luna Moth Wing Ingredient Colors": {
+        "candidates_sha256": "2e34f535367271d1e4fc6eee868dabab5e91012fd508db92aed3823a297ebb8a",
+        "choice": [
+          "Cyan"
+        ]
+      }
+    },
+    "4294:9441": {
+      "Main Modules/Main Modules": {
+        "candidates_sha256": "be8a770c3218ffa191ad690fbb5527e6b0e8e59475891369266f6556433ecf46",
+        "choice": [
+          "Amulets"
+        ]
+      },
+      "Amulet Textures/Amulet Texture Options": {
+        "candidates_sha256": "93756b4c0779406116b733ec9f19949509bfbf0172b6bb6b5708eb0cdab35fa7",
+        "choice": [
+          "Vanilla / Other Texture Replacer"
+        ]
+      }
+    },
+    "6343:14773": {
+      "Optional Textures/Gem Texture Options": {
+        "candidates_sha256": "6a500ab7a4a03ff2407390ca2f9f544d842900f0dd230efcd41dccaaf7799571",
+        "choice": [
+          "Original"
+        ]
+      }
+    },
+    "9138:307456": {
+      "Choose installation method/Which artifacts would you like to install?": {
+        "candidates_sha256": "32882e54f5b6974cda40442ab69d5ce888600c1a33c2aa20c39de3cece775e76",
+        "choice": [
+          "All artifacts"
+        ]
+      }
+    },
+    "10399:27639": {
+      "Female Style/Female Style Option": {
+        "candidates_sha256": "3cc592b6210d7d45d8c0740669f34ee2bb5ac7a1e2a3bc6c4cfae196acffc820",
+        "choice": [
+          "Sit Style 01"
+        ]
+      },
+      "Sp chairidle for female/Sp chairidle": {
+        "candidates_sha256": "c169869b7ae148869022ca1517799bdf571e917144b71486b0d8f453d109bdfa",
+        "choice": [
+          "Female Sp chairidle"
+        ]
+      },
+      "Male Style/Male Style Option": {
+        "candidates_sha256": "f775bb5abab091aae1c32998293b6ee2a7382e8f1ad270c418d450b0c50f76e7",
+        "choice": [
+          "Sit Style 01"
+        ]
+      },
+      "Sp chairidle for male/Sp chairidle": {
+        "candidates_sha256": "7737d655a6b733de8918fcc7105a6d659b64ac0c895f9ab8ba4719cb9ec8dc83",
+        "choice": [
+          "Male Sp chairidle"
+        ]
+      }
+    },
+    "16705:65107": {
+      "Skystone Castle SE patch/Plugin Type": {
+        "candidates_sha256": "89a0fefc05a7b7fbd7b31dc91ec6b9562563b540b39431c653b1b34bb79ea45a",
+        "choice": [
+          "Skystone Castle SE ESPLite"
+        ]
+      }
+    },
+    "18044:122591": {
+      "Sizes/Texture Sizes": {
+        "candidates_sha256": "746fcc48e9edc547d187dc5b00e940950ba26171aab52206af2619d007c61045",
+        "choice": [
+          "4K"
+        ]
+      }
+    },
+    "18370:59078": {
+      "Options/Texture": {
+        "candidates_sha256": "f3ba17822944f4f40db710bb04d4ff9d356d8e913d8919bcdc5bb7afb2378c85",
+        "choice": [
+          "Smooth"
+        ]
+      }
+    },
+    "19831:705009": {
+      "Installation/Grindstones": {
+        "candidates_sha256": "b78d821ccac2760914db6449c78fc3f87f08056cec91cdd4620e7db948a1e20f",
+        "choice": [
+          "Vanilla Sparks"
+        ]
+      },
+      "Installation/Impact Effects": {
+        "candidates_sha256": "f897d3d3b46d5ff263cbfce816af5c0aea53efa85a4e37bc06aea0effa19c573",
+        "choice": [
+          "Vanilla Sparks"
+        ]
+      }
+    },
+    "20243:217670": {
+      "Serana's Hood Fix/Chose version": {
+        "candidates_sha256": "61c7889de53169061adf651c0b1e8d310d9ab3d03d31332ff77133b207530320",
+        "choice": [
+          "Realistic"
+        ]
+      }
+    },
+    "20617:69462": {
+      "Step1/1": {
+        "candidates_sha256": "1362ab0c15de3749bef171804f213999d36e9d4118a3d30f9365a700d061add0",
+        "choice": [
+          "Right"
+        ]
+      }
+    },
+    "21224:814665": {
+      "Select Game/Select Game": {
+        "candidates_sha256": "38e009dcb63691b78732df2ba7f235e07206be64665fcffed7cd28efb0cc7523",
+        "choice": [
+          "Skyrim Special Edition"
+        ]
+      },
+      "FPS Selection (For Bounce Config)/Select Your FPS": {
+        "candidates_sha256": "c6452d28ed2ac6992c77dc3160f5c37b392f2a6533977110f85a388350e5176b",
+        "choice": [
+          "60 fps"
+        ]
+      },
+      "Bounce Config/Bounce Config for 1 Breast Bone Body": {
+        "candidates_sha256": "528ec20b9ffe57fdf3656b5ddb5a4ff8d38a0929c045a7172feab14fbfe24f2b",
+        "choice": [
+          "10 - Jiggliest"
+        ]
+      },
+      "Bounce Amplitude/Breast Amplitude": {
+        "candidates_sha256": "da7f1a3cbcef04796c0d43302c44d68a5066ada193c028e7f3521d37820281dc",
+        "choice": [
+          "Normal"
+        ]
+      },
+      "Bounce Amplitude/Butt Amplitude": {
+        "candidates_sha256": "da7f1a3cbcef04796c0d43302c44d68a5066ada193c028e7f3521d37820281dc",
+        "choice": [
+          "Normal"
+        ]
+      },
+      "Bounce Amplitude/Belly Amplitude": {
+        "candidates_sha256": "da7f1a3cbcef04796c0d43302c44d68a5066ada193c028e7f3521d37820281dc",
+        "choice": [
+          "Normal"
+        ]
+      }
+    },
+    "21917:75326": {
+      "Step1/1": {
+        "candidates_sha256": "e022a55d0e7b5e319e0e80110f3c9b83db928017b975b211eb78a3b082c77e00",
+        "choice": [
+          "White Gold"
+        ]
+      }
+    },
+    "22120:76126": {
+      "Step1/1": {
+        "candidates_sha256": "75d14c64c34ca675807d5f812141303b2d68866b11261cc9f0d2f3f1b12d2260",
+        "choice": [
+          "2K Iron"
+        ]
+      }
+    },
+    "22780:361021": {
+      "Page 2/Options": {
+        "candidates_sha256": "908dd483e1b32c6adb2075cf05b1bb2ab0027dd5ee460e6e473aab937e079b3f",
+        "choice": [
+          "ESL"
+        ]
+      }
+    },
+    "27050:97835": {
+      "Step1/Smoke Effect and Wield ": {
+        "candidates_sha256": "9a8d4bea271da06ed755df1f3e59e0b97935ae0e288b3f2b377a550674df4594",
+        "choice": [
+          "No Smoke"
+        ]
+      },
+      "Step2/Style": {
+        "candidates_sha256": "8b9fc465dc12cb54ff4450525484bf7a913c86a67b9af1f8c04c5c4c52593353",
+        "choice": [
+          "Version 1"
+        ]
+      }
+    },
+    "32376:320976": {
+      "Glorious Solitude Door/Select texture size": {
+        "candidates_sha256": "1db8155f546097f37733994bdc74158fee001d7fe557cb0b9c1965f0d0c3c3d9",
+        "choice": [
+          "4k"
+        ]
+      },
+      "Glorious Solitude Door Replacer/Select texture size": {
+        "candidates_sha256": "1db8155f546097f37733994bdc74158fee001d7fe557cb0b9c1965f0d0c3c3d9",
+        "choice": [
+          "4k"
+        ]
+      },
+      "Magnificent Riften Mistveil Keep Door/Select texture size": {
+        "candidates_sha256": "1db8155f546097f37733994bdc74158fee001d7fe557cb0b9c1965f0d0c3c3d9",
+        "choice": [
+          "4k"
+        ]
+      },
+      "Magnificent Riften Door Replacer/Select texture size": {
+        "candidates_sha256": "1db8155f546097f37733994bdc74158fee001d7fe557cb0b9c1965f0d0c3c3d9",
+        "choice": [
+          "4k"
+        ]
+      },
+      "Marvelous Windhelm Gate/Select texture size": {
+        "candidates_sha256": "1db8155f546097f37733994bdc74158fee001d7fe557cb0b9c1965f0d0c3c3d9",
+        "choice": [
+          "4k"
+        ]
+      },
+      "Marvelous Windhelm Door Replacer/Select texture size": {
+        "candidates_sha256": "1db8155f546097f37733994bdc74158fee001d7fe557cb0b9c1965f0d0c3c3d9",
+        "choice": [
+          "4k"
+        ]
+      },
+      "Epic Gate of Whiterun/Select texture size": {
+        "candidates_sha256": "5426ed7702cb860da30d9054b2cc20ed3d364c1730bf96002df34871b76bc0de",
+        "choice": [
+          "4k"
+        ]
+      },
+      "Epic Doors of Whiterun/Select texture size": {
+        "candidates_sha256": "1db8155f546097f37733994bdc74158fee001d7fe557cb0b9c1965f0d0c3c3d9",
+        "choice": [
+          "4k"
+        ]
+      },
+      "Pompous Dragonsreach Door/Select texture size": {
+        "candidates_sha256": "5426ed7702cb860da30d9054b2cc20ed3d364c1730bf96002df34871b76bc0de",
+        "choice": [
+          "4k"
+        ]
+      },
+      "Gorgeous Ruin Door/Select texture size": {
+        "candidates_sha256": "1db8155f546097f37733994bdc74158fee001d7fe557cb0b9c1965f0d0c3c3d9",
+        "choice": [
+          "4k"
+        ]
+      },
+      "Fortified and Animated Fort Doors/Select texture size": {
+        "candidates_sha256": "1db8155f546097f37733994bdc74158fee001d7fe557cb0b9c1965f0d0c3c3d9",
+        "choice": [
+          "4k"
+        ]
+      },
+      "Splendid Mechanized Dwemer Door/Select texture size": {
+        "candidates_sha256": "1db8155f546097f37733994bdc74158fee001d7fe557cb0b9c1965f0d0c3c3d9",
+        "choice": [
+          "4k"
+        ]
+      },
+      "Farmhouse Door/Select texture size": {
+        "candidates_sha256": "b3ca67b2b141605d92a186a64ae3d7c6c975e1143f5f7a2a38a2c8a3f873312d",
+        "choice": [
+          "4k"
+        ]
+      }
+    },
+    "32652:126704": {
+      "Step1/Rally's Hooks and Saws": {
+        "candidates_sha256": "0cea254ae81ccd892d3ca3eb61213e6a6d47e757607df012315cf8a670c81c03",
+        "choice": [
+          "Default"
+        ]
+      }
+    },
+    "35708:139097": {
+      "Normal Maps/NormalMaps": {
+        "candidates_sha256": "06d03db42c9dfb831c0acfed35e1d8d1073b26d6923c55f6f93933fdd65585a8",
+        "choice": [
+          "2K Normal Maps"
+        ]
+      }
+    },
+    "36656:142895": {
+      "Install/Options": {
+        "candidates_sha256": "9bf4d00541dfb6c40b8f10d357530c108421bfa58d98c121f6fbabf17f335387",
+        "choice": [
+          "Thick Fogs Fix"
+        ]
+      }
+    },
+    "36893:465364": {
+      "Raven Rock/Rally's Raven Rock": {
+        "candidates_sha256": "746fcc48e9edc547d187dc5b00e940950ba26171aab52206af2619d007c61045",
+        "choice": [
+          "4K"
+        ]
+      },
+      "Tel Mithryn/Rally's Tel Mithryn": {
+        "candidates_sha256": "746fcc48e9edc547d187dc5b00e940950ba26171aab52206af2619d007c61045",
+        "choice": [
+          "4K"
+        ]
+      },
+      "Landscapes/Rally's Solstheim Landscapes": {
+        "candidates_sha256": "746fcc48e9edc547d187dc5b00e940950ba26171aab52206af2619d007c61045",
+        "choice": [
+          "4K"
+        ]
+      },
+      "Plants/Rally's Solstheim Plants": {
+        "candidates_sha256": "746fcc48e9edc547d187dc5b00e940950ba26171aab52206af2619d007c61045",
+        "choice": [
+          "4K"
+        ]
+      },
+      "Furniture/Rally's Dark Elf Furniture": {
+        "candidates_sha256": "746fcc48e9edc547d187dc5b00e940950ba26171aab52206af2619d007c61045",
+        "choice": [
+          "4K"
+        ]
+      },
+      "Scathecraw/Color": {
+        "candidates_sha256": "237f8d8b6f70512d050f197e94be03205a2554075aa604049bd1703c721a33b6",
+        "choice": [
+          "Rally's Default"
+        ]
+      },
+      "Shrines/Daedric Shrines": {
+        "candidates_sha256": "e2143abbc274668fa6c28417b41223efff9f61f90d2f15c288a930d9720e9e18",
+        "choice": [
+          "Default 4k"
+        ]
+      }
+    },
+    "37306:214078": {
+      "Textures/Purse Textures": {
+        "candidates_sha256": "8c92131a4b1465434147af6d3faf3bb187e091f68e848e98fc341c2f13faaccd",
+        "choice": [
+          "4k Textures"
+        ]
+      },
+      "Textures/Coin Textures": {
+        "candidates_sha256": "0dce3c24bc281158603ce6fc3bde6ef67b5756e6b3012ad2a9d3fee82ab1a74e",
+        "choice": [
+          "Clean - 4k Textures"
+        ]
+      },
+      "Textures/Coin Pile Textures": {
+        "candidates_sha256": "0dce3c24bc281158603ce6fc3bde6ef67b5756e6b3012ad2a9d3fee82ab1a74e",
+        "choice": [
+          "Clean - 4k Textures"
+        ]
+      },
+      "Meshes/Replacer Options": {
+        "candidates_sha256": "9353ed2312cd17977064c1119769b8137c70b3c2899af0823eb0c637267f8f7c",
+        "choice": [
+          "Vanilla Overwrite"
+        ]
+      }
+    },
+    "38534:269316": {
+      "Install Type/Options": {
+        "candidates_sha256": "3fdac3d66311d936c206dcb1b27b583c3edc48a69ae67bbe8b22f8be53549aa0",
+        "choice": [
+          "Recommended"
+        ]
+      }
+    },
+    "39003:407333": {
+      "Step1/Brightness": {
+        "candidates_sha256": "ed672855c305788c78468a7a6dc340af7cffb5cc503a74bc2053e4990bc4954b",
+        "choice": [
+          "Normal"
+        ]
+      }
+    },
+    "41079:291446": {
+      "Select Primary Color- Apprentice/Apprentice Base": {
+        "candidates_sha256": "8a6286d3a90a90b4e414419506eb21e43fe15b3d7f429d3fb0537df125cf26fc",
+        "choice": [
+          "Blue"
+        ]
+      },
+      "Select Variant 1 - Apprentice/Variant 1 Color": {
+        "candidates_sha256": "8a6286d3a90a90b4e414419506eb21e43fe15b3d7f429d3fb0537df125cf26fc",
+        "choice": [
+          "Green"
+        ]
+      },
+      "Select Variant 2 - Apprentice/Variant 2 Color": {
+        "candidates_sha256": "8a6286d3a90a90b4e414419506eb21e43fe15b3d7f429d3fb0537df125cf26fc",
+        "choice": [
+          "Red"
+        ]
+      },
+      "Select Primary Color - Journeyman/Journeyman Base": {
+        "candidates_sha256": "8a6286d3a90a90b4e414419506eb21e43fe15b3d7f429d3fb0537df125cf26fc",
+        "choice": [
+          "Purple"
+        ]
+      },
+      "Select Variant - Journeyman/Variant 1": {
+        "candidates_sha256": "8a6286d3a90a90b4e414419506eb21e43fe15b3d7f429d3fb0537df125cf26fc",
+        "choice": [
+          "Gray"
+        ]
+      },
+      "Select Archmage/Archmage robes": {
+        "candidates_sha256": "1f97b489c4cb53ef44b1cc313fbb900b71ce1f40c82fbc222efb678e0a2262da",
+        "choice": [
+          "Brown"
+        ]
+      }
+    },
+    "44017:177844": {
+      "Resolution/Resolution": {
+        "candidates_sha256": "9800121d261c4ba229f5390c584ca0b4bb8ea5fbbd245e6fac439ca1331a47c3",
+        "choice": [
+          "4k"
+        ]
+      }
+    },
+    "45734:186286": {
+      "Size/Texture Sizes": {
+        "candidates_sha256": "746fcc48e9edc547d187dc5b00e940950ba26171aab52206af2619d007c61045",
+        "choice": [
+          "2K"
+        ]
+      },
+      "Metal Options/Choose Metal Color": {
+        "candidates_sha256": "d312c589dd451bc301cad1bd88b3be1d13d1de0033821db02e4bff3f4a95b4e1",
+        "choice": [
+          "Gold"
+        ]
+      }
+    },
+    "46872:352851": {
+      "Rally's Nord War Horn/Color Variations": {
+        "candidates_sha256": "c1dd0f5b74afd34d1b2abe559437e9b3032414cc3e3df41bb9e6e90a2e3ae41a",
+        "choice": [
+          "Black Purple"
+        ]
+      },
+      "Meshes/Mehses": {
+        "candidates_sha256": "cb6419c111f147dca31f8bb1a6e3b63e334cc87e058efaf918e87999ae6ef348",
+        "choice": [
+          "High Poly Meshes"
+        ]
+      }
+    },
+    "47202:213912": {
+      "Bard Songs/BA Bard Songs": {
+        "candidates_sha256": "bbad7613a49f18e239416f0b36d0af28cd776b5f639be3af44131aa2fe0afd33",
+        "choice": [
+          "AIO"
+        ]
+      }
+    },
+    "47637:195147": {
+      "Step1/Color Option": {
+        "candidates_sha256": "2288cb8c950ad95f9eec3d9944b6d7c60a1991d9a541b5662b3ed3a34baad4c0",
+        "choice": [
+          "Black"
+        ]
+      }
+    },
+    "49277:545082": {
+      "Main/Main Installation": {
+        "candidates_sha256": "85d26fbeab3c97439616591106241586bb129d6ea4412e7458c0d0bafda0a186",
+        "choice": [
+          "2k"
+        ]
+      }
+    },
+    "51439:765231": {
+      "Options/Asset Selection": {
+        "candidates_sha256": "46847398834dca08d7d67035d2843ae98aaf98d31173d867dfd1b35ea2d7fbc9",
+        "choice": [
+          "Author's Choice"
+        ]
+      }
+    },
+    "53957:514331": {
+      "Main Cities/Riften": {
+        "candidates_sha256": "0e0291e8dfee89dd40c1fa00d8dbb375c97950044b0a368a43b1c98c3dcd411b",
+        "choice": [
+          "None"
+        ]
+      },
+      "Main Cities/Solitude": {
+        "candidates_sha256": "0e0291e8dfee89dd40c1fa00d8dbb375c97950044b0a368a43b1c98c3dcd411b",
+        "choice": [
+          "None"
+        ]
+      },
+      "Main Cities/Whiterun": {
+        "candidates_sha256": "0e0291e8dfee89dd40c1fa00d8dbb375c97950044b0a368a43b1c98c3dcd411b",
+        "choice": [
+          "None"
+        ]
+      },
+      "Main Cities/Markarth": {
+        "candidates_sha256": "0e0291e8dfee89dd40c1fa00d8dbb375c97950044b0a368a43b1c98c3dcd411b",
+        "choice": [
+          "None"
+        ]
+      },
+      "Main Cities/Windhelm": {
+        "candidates_sha256": "0e0291e8dfee89dd40c1fa00d8dbb375c97950044b0a368a43b1c98c3dcd411b",
+        "choice": [
+          "None"
+        ]
+      },
+      "Towns and Villages/Whiterun and Windhelm Holds's farmhouses": {
+        "candidates_sha256": "91eddee503e64cf1a9d5902bf38ba9d57c1beb451c13d72f88e8ffe6be859db8",
+        "choice": [
+          "None"
+        ]
+      },
+      "Towns and Villages/Solitude Holds's farmhouses": {
+        "candidates_sha256": "91eddee503e64cf1a9d5902bf38ba9d57c1beb451c13d72f88e8ffe6be859db8",
+        "choice": [
+          "None"
+        ]
+      },
+      "Towns and Villages/Markarth Holds's farmhouses": {
+        "candidates_sha256": "91eddee503e64cf1a9d5902bf38ba9d57c1beb451c13d72f88e8ffe6be859db8",
+        "choice": [
+          "None"
+        ]
+      }
+    },
+    "55543:760406": {
+      "Real Rabbits HD/Shell": {
+        "candidates_sha256": "199d1ed97192a6e2bad39b765e1444224190eb05e348c57d050fd078a100ca8c",
+        "choice": [
+          "Shell"
+        ]
+      }
+    },
+    "55670:539090": {
+      "Version select/Versions": {
+        "candidates_sha256": "859babca579856c227f1b35dadaeb07862cea3c5f36b234befd608729ae4670d",
+        "choice": [
+          "Followers and Companions"
+        ]
+      },
+      "Followers and Companions options/Thieves Guild and Dark Brotherhood": {
+        "candidates_sha256": "fb023b2087870473563496ab2fcbe35507a5e82cb1fa5db30ca07d2422f79f0e",
+        "choice": [
+          "Everyone"
+        ]
+      }
+    },
+    "61978:256925": {
+      "TrapSwingingWall Script Fix/TrapSwingingWall Script Fix": {
+        "candidates_sha256": "1160d66ccf5ebb4dee097c15fafe19f7bac71759f80dd5cc481ab62bcc1d00e5",
+        "choice": [
+          "Vanilla"
+        ]
+      }
+    },
+    "62491:259464": {
+      "select/Select": {
+        "candidates_sha256": "fa09556bfad7c94fc5f2b6b9a6ea33c8e37f66daeafedfc597e102cd18bb5231",
+        "choice": [
+          "Player Only"
+        ]
+      }
+    },
+    "63625:754890": {
+      "Installation/Followers": {
+        "candidates_sha256": "09f241df2b2493dcb40972ab05019cea82ff78aaed83bcba87953a4b590c0e71",
+        "choice": [
+          "Do not distribute SPID outfits to followers (Recommended)"
+        ]
+      },
+      "Installation/Vanilla Jailers": {
+        "candidates_sha256": "f83c1be51cb2c9c7fa2fabdb2f5a39bf32812f0755bc97d5b8ed2e58b37054e7",
+        "choice": [
+          "No"
+        ]
+      },
+      "Installation/Exclude Unique Mod Outifts": {
+        "candidates_sha256": "8924985d31b8a610534b38548bd77625cfbace365ac19f7cbefd545ccc12c871",
+        "choice": [
+          "Yes (Author's Choice)"
+        ]
+      }
+    },
+    "65346:352426": {
+      "Windhelm Fences 3D/Options": {
+        "candidates_sha256": "5662273158560085e42990065fa5d0262bf3d046ecb390f49caa2bda0f2743fd",
+        "choice": [
+          "Custom textures 4K"
+        ]
+      }
+    },
+    "66339:696155": {
+      "Animations/Install Light Plugin for Animations?": {
+        "candidates_sha256": "ad72fd343a06ddfcd59f60cb3cb1daf8e3982555608f3ac06c273fe6f2714e0f",
+        "choice": [
+          "Install"
+        ]
+      }
+    },
+    "68115:284933": {
+      "Step1/Rope Texture Options": {
+        "candidates_sha256": "c9050cd5333804e786306f7b085a4ef19bfaa9110d931934a833627fe2b803f1",
+        "choice": [
+          "Farmhouse Ropes"
+        ]
+      }
+    },
+    "68896:287830": {
+      "Step1/Options": {
+        "candidates_sha256": "f4393c0513e82ca5e53a19bb19a0065715d450bfa46bb997c2ce7f235aebc073",
+        "choice": [
+          "Water in Wells"
+        ]
+      }
+    },
+    "69609:547984": {
+      "Select Your Skeleton/Female Skeleton": {
+        "candidates_sha256": "aeb4f8d5a91b3011da7b1907e4a368e6202ba70e09164891dfd41d9843c683bf",
+        "choice": [
+          "XP32/XMPSSE"
+        ]
+      },
+      "Select Your Skeleton/Male Skeleton": {
+        "candidates_sha256": "9bfa52abaf5626e59e420a31a2ad5a1d3d7ae89b86f61a9631544d06ec68150b",
+        "choice": [
+          "FK Diverse Racial Skeletons"
+        ]
+      }
+    },
+    "69933:292614": {
+      "Step1/Hearthfires Planter": {
+        "candidates_sha256": "dff0d87bd4e31c163a4091ffae9672c0b10f596a1ee7695234439606132067d0",
+        "choice": [
+          "Green Leaves"
+        ]
+      },
+      "Step1/Inventory Item": {
+        "candidates_sha256": "dff0d87bd4e31c163a4091ffae9672c0b10f596a1ee7695234439606132067d0",
+        "choice": [
+          "Green Leaves"
+        ]
+      },
+      "Step1/Wreath": {
+        "candidates_sha256": "dff0d87bd4e31c163a4091ffae9672c0b10f596a1ee7695234439606132067d0",
+        "choice": [
+          "Green Leaves"
+        ]
+      }
+    },
+    "70917:747488": {
+      "Sirenroot Patches/The Cause (LEGACY)": {
+        "candidates_sha256": "9dd97615d6c29d07d59bceec9d9fd496875ae5e99babdbb7db5c926ad42444bd",
+        "choice": [
+          "No Patch"
+        ]
+      },
+      "Sirenroot Patches/Animated Traversal": {
+        "candidates_sha256": "0601339096ba313c80837c327ca22d52f00c8a0264032eb52973c8d81f2a0436",
+        "choice": [
+          "No Patch"
+        ]
+      }
+    },
+    "72981:529079": {
+      "Main Files/Choose a main file": {
+        "candidates_sha256": "caaf12e4c47d160bbe5e7d77b2239a88d3ee5c98624c68299cab157812b9b0ec",
+        "choice": [
+          "Default Version"
+        ]
+      }
+    },
+    "74887:692174": {
+      "Optionals/VampireClaws": {
+        "candidates_sha256": "4aabf8f1592d37512559554e62230eadcdc4e84dbf04e771797a6c16fa4b3c4b",
+        "choice": [
+          "Extended"
+        ]
+      },
+      "Optionals/Draugr Forward Get Up Fix": {
+        "candidates_sha256": "0d6724ffa57cf690d419f73ef7ba468d8b37e20a17e435a561bd84a25083840a",
+        "choice": [
+          "Get Up Fix"
+        ]
+      }
+    },
+    "75891:371454": {
+      "Installation/Install everything (recommended)": {
+        "candidates_sha256": "ef265f3d6e119d1c25db488864bdf0aa12d573fb0dc0cab89c31ecf8e5adf6db",
+        "choice": [
+          "Install everything (recommended)"
+        ]
+      },
+      "Boiled Chitin/Classic or new": {
+        "candidates_sha256": "687234a6e79364724ca04bc04fc94842e1d7f11a7e038739e314b076b38a38cb",
+        "choice": [
+          "Classic"
+        ]
+      },
+      "DragonHide Robes/Dragonhide Robes": {
+        "candidates_sha256": "2a852be469fd2d522da787342cf8270eafe83604385ada80ac4d634a5c6441cd",
+        "choice": [
+          "Custom Version"
+        ]
+      },
+      "Falkreath/Falkreath": {
+        "candidates_sha256": "642ebd9f0cf8bc50dcf60dbc754776898b924f0d9448c0796b4dd9ff7405441f",
+        "choice": [
+          "Custom Helmet"
+        ]
+      },
+      "Imperial Knight/Imperial Knight": {
+        "candidates_sha256": "c4547e73d2fcf96ec48940b2a192325c7de083478b1e364b1386d42fe919502a",
+        "choice": [
+          "Steel"
+        ]
+      },
+      "Paladin/Cape": {
+        "candidates_sha256": "43e8af8085d82e970bf2af616f97351ee4b004a48aaf0c56c979628f48e0f5ad",
+        "choice": [
+          "With Cape"
+        ]
+      },
+      "Seadog/Seadog": {
+        "candidates_sha256": "2a852be469fd2d522da787342cf8270eafe83604385ada80ac4d634a5c6441cd",
+        "choice": [
+          "Custom Version"
+        ]
+      },
+      "Witchplate Colors/Witchplate colors": {
+        "candidates_sha256": "b521f9b91cc7620f6c0b70da94a07015d2969dd26c7536718fe6ce7717e0d024",
+        "choice": [
+          "Blue"
+        ]
+      }
+    },
+    "78399:527826": {
+      "Step1/Options": {
+        "candidates_sha256": "46402de9c24686aad436ac763c58418fa62217442e2d5040a2717460d1d3115e",
+        "choice": [
+          "Lux Orbis mesh"
+        ]
+      }
+    },
+    "78495:330504": {
+      "Step1/Choose what you need": {
+        "candidates_sha256": "3e61b49b17340c22a0e93d1778583cffdd30560e2c696f7086eb234801abe3aa",
+        "choice": [
+          "Smoke particles"
+        ]
+      }
+    },
+    "78848:332392": {
+      "Step1/Texture Size": {
+        "candidates_sha256": "7bcd40927c34818890ce54dbd5c1f89a693aae7c06ca765feaccc0af7f804003",
+        "choice": [
+          "1K Textures"
+        ]
+      }
+    },
+    "81284:347159": {
+      "Step1/Textures": {
+        "candidates_sha256": "2005dddd3b608bae612fd627e422dc15f9d492db2090c9e1b29e0732bed60708",
+        "choice": [
+          "Default"
+        ]
+      }
+    },
+    "81469:583103": {
+      "Object Categorization Framework/Install Type": {
+        "candidates_sha256": "fafa51924d89b60635c95e6a7d79a0a3ce887b71cccf33d48f390e3d135e6249",
+        "choice": [
+          "Full (Recommended)"
+        ]
+      },
+      "Categorization Choices/Fruits or Vegetables": {
+        "candidates_sha256": "458fb5d97bb582074d45af705d0910488654bb146f3dfe95b228d705b70244e5",
+        "choice": [
+          "Vegetables"
+        ]
+      },
+      "Conditional Categorization/Coin Visuals": {
+        "candidates_sha256": "e04095c5a0007b8183e6255e0391acfcdad361d9603823c7385858aa26f20dfd",
+        "choice": [
+          "Gold"
+        ]
+      }
+    },
+    "81749:345543": {
+      "Select One/Patch": {
+        "candidates_sha256": "959f7acb20c94decd601035c903a377839e7f2f38ed382800296d28833649743",
+        "choice": [
+          "NORDIC UI"
+        ]
+      }
+    },
+    "82728:466330": {
+      "Markarth Fixed AF Main Files/Main mod versions": {
+        "candidates_sha256": "f30376070f1c34cc897a9652f34a133f460816434b8bc5529409c47d973333eb",
+        "choice": [
+          "Markarth Fixed AF (no parallax)"
+        ]
+      }
+    },
+    "85447:541317": {
+      "Installation/JS Knapsacks SE": {
+        "candidates_sha256": "db828b4cc07aa00860307427af057a5efb326c3e997d50784650ebdd83c67df0",
+        "choice": [
+          "JS Knapsacks SE"
+        ]
+      }
+    },
+    "87940:662570": {
+      "Choose your version/Options": {
+        "candidates_sha256": "e979aa232432dc25101bf437d728c59fce4f96e23ee750bde9c8a513c10e4191",
+        "choice": [
+          "Main - fail silently"
+        ]
+      }
+    },
+    "89103:393165": {
+      "Step1/Red Mountain Plume": {
+        "candidates_sha256": "13d3c0097a8e2b4de80d76104372521d6ee572a5308144237099a14c02088f72",
+        "choice": [
+          "Plume Glow"
+        ]
+      },
+      "Step2/Plume Textures": {
+        "candidates_sha256": "bd8c2f54314c2178d91216d588ff7cc8335478a5a7d29528a686f06a6efad2ce",
+        "choice": [
+          "2K"
+        ]
+      }
+    },
+    "89538:589534": {
+      "Options/Armor": {
+        "candidates_sha256": "7d8984c85355ecbbd39610c0f78edd1f1fad41d0a06cc2b1ce63b8b671452e5d",
+        "choice": [
+          "Nordic Armor"
+        ]
+      },
+      "Options/New Hair Types": {
+        "candidates_sha256": "e51fae5988fa8ed71ed69a560cf3e8b29fd35caf5433170296104ddc24ea0112",
+        "choice": [
+          "New Hair"
+        ]
+      },
+      "Options/Skin Retexture": {
+        "candidates_sha256": "56f55fe7deacc132a6a54ec47de22bddee69bd35f0ebd9b7a9beb5b7fb3c4421",
+        "choice": [
+          "8K Skin Retexture"
+        ]
+      },
+      "Options/Wing Size": {
+        "candidates_sha256": "791dc55cd51831dcc7ea95360b94e1207cc9a3edabcc19ee99f42a8ec224a6a7",
+        "choice": [
+          "Vanilla size"
+        ]
+      },
+      "Armor Recolor/Base Armor Color": {
+        "candidates_sha256": "c66650a54f06f82287b2dc8e4adf5080e8393ff19c1c63ba847f4674db379089",
+        "choice": [
+          "Vanilla color"
+        ]
+      },
+      "Daedric Runes/Options": {
+        "candidates_sha256": "f83c1be51cb2c9c7fa2fabdb2f5a39bf32812f0755bc97d5b8ed2e58b37054e7",
+        "choice": [
+          "Yes"
+        ]
+      },
+      "Options/Glow color": {
+        "candidates_sha256": "f8ac2b5636310a9a3461297879629573cc29a3af5f6e21ee6603c3cc346748d8",
+        "choice": [
+          "Red"
+        ]
+      }
+    },
+    "91465:608635": {
+      "Which type of buff/debuff icons would you prefer?": {
+        "candidates_sha256": "2386164e8003ca44fe1ed5e56c4e042832bf385571e17dc1c2ba51f181d1bde1",
+        "choice": [
+          "Colored Vanilla Buffs/Debuffs"
+        ]
+      },
+      "Time Meter/Which Time Meter would you prefer?": {
+        "candidates_sha256": "7672a3b92d60b03a319a78e43dff1dfc4bfad45e42fb9eefbbe90cc5afe6a5b5",
+        "choice": [
+          "Vanilla Time Meter"
+        ]
+      }
+    },
+    "92780:395357": {
+      "Choose one/Choose one": {
+        "candidates_sha256": "ab857e713bb06e7753c626bcfab2acb7d685098944e240997e9ba0b4479b040f",
+        "choice": [
+          "Vanilla"
+        ]
+      }
+    },
+    "93219:399981": {
+      "Choose your overhaul/Choose your overhaul": {
+        "candidates_sha256": "140aa9b2b66c6ff235a0de60b018557cc781675da5cf9d3192ea6dba75cc329d",
+        "choice": [
+          "Vanilla"
+        ]
+      },
+      "Survival Mode/Survival Mode": {
+        "candidates_sha256": "4bf693b0f208c07c8aa14b99b3102a427c8f0a450d2adb79f309be97762d28f2",
+        "choice": [
+          "Yes, Survival Mode / Conner's Survival Mode"
+        ]
+      }
+    },
+    "103057:436216": {
+      "Step1/Meshes": {
+        "candidates_sha256": "c29179daf845d8c48ce592f8497607106717269424f9fffff2d205fd7d3b411e",
+        "choice": [
+          "Meshes Glow"
+        ]
+      }
+    },
+    "107334:467301": {
+      "Step 1/Shout Overhaul": {
+        "candidates_sha256": "71040c0ead9f6527827246943efac9cb1780d907a36dfd56f209e4568b3c4573",
+        "choice": [
+          "Vanilla (Standalone)"
+        ]
+      }
+    },
+    "107609:470744": {
+      "Colors/Colors": {
+        "candidates_sha256": "5069f9ecbc869d115280f83740beb812f79a9ae6a209679d33f03a0046de0a97",
+        "choice": [
+          "Blue Carved"
+        ]
+      }
+    },
+    "111681:506003": {
+      "Select Frequency/Select Frequency": {
+        "candidates_sha256": "d15776d135fcde85ae399154bec2e183f828718cb3844d269b6ba97071804b22",
+        "choice": [
+          "Original"
+        ]
+      }
+    },
+    "111766:488886": {
+      "Sounds/Sounds": {
+        "candidates_sha256": "d6945249e8416905700f9449f7f9a2ba478824fc67f9def9161ec3316855ff98",
+        "choice": [
+          "High Quality wav"
+        ]
+      },
+      "Climates/Climate": {
+        "candidates_sha256": "b4f35ba14066d83fb2d35837b6f7e172928b47e3a0e96e81a3e4377a1e5b244f",
+        "choice": [
+          "All Climates"
+        ]
+      }
+    },
+    "112008:741901": {
+      "Plugin Options/Wildwood Echoes": {
+        "candidates_sha256": "269f1bf007a97b10876d64264c2050aaf3ddc98f0c9a421255650f99ab396367",
+        "choice": [
+          "Wildwood Echoes"
+        ]
+      }
+    },
+    "112114:531506": {
+      "Sound Selection/Sound Selection": {
+        "candidates_sha256": "4e7c450064faee78ce93787c6a5f5feaf8534963b433adca54529179c957fb17",
+        "choice": [
+          "With Birds"
+        ]
+      }
+    },
+    "112185:500268": {
+      "Distant Dragon Roars/Pick Your Version": {
+        "candidates_sha256": "168d709541d020b984d830f81c3d6a864b39c77dc757c2eb7e2ad71d457fedea",
+        "choice": [
+          "Always Dragons"
+        ]
+      }
+    },
+    "113118:477592": {
+      "Ambient Warfare/Choose Your Plugin": {
+        "candidates_sha256": "ef0f6910675a2c9ced5fffa025b40b7879223d1c3009002e84cf64d7b71a5fbf",
+        "choice": [
+          "Ambient Warfare Constant"
+        ]
+      },
+      "Sounds/Sound Volume": {
+        "candidates_sha256": "b7f4c2060fcd89f0f1ef2a689d16710c55fd38a06b65f06bab3ed62e4e6afdc4",
+        "choice": [
+          "Subtle"
+        ]
+      },
+      "Frequency/Sound Frequency": {
+        "candidates_sha256": "5756e6884e6a56ed2cbc2c2309c80c280870007891321275495b714c47fa696e",
+        "choice": [
+          "Default .01"
+        ]
+      }
+    },
+    "113578:606234": {
+      "Installation/Textures": {
+        "candidates_sha256": "c52757f3fd5bdecd1fc9e6d0f5050b014751b39c58371af8b50d8104dc1318bb",
+        "choice": [
+          "Variant 1 4k"
+        ]
+      },
+      "Installation/Ivy Animations": {
+        "candidates_sha256": "78dcc976fac24c5157efcfbca279e5dc8f7fec285070c1d71a19317b49b85fb5",
+        "choice": [
+          "Animated"
+        ]
+      },
+      "Installation/Stonewalls": {
+        "candidates_sha256": "4f300fd57d8c3ed5e553b80bb65aca1454385434dbde7dc482eb372d1b9e4608",
+        "choice": [
+          "Vanilla"
+        ]
+      }
+    },
+    "114698:482961": {
+      "Step 1/Textures": {
+        "candidates_sha256": "affec20832fe25a8c3c1583ed5ddee0d0415de0fcb710c2cbedecd4d65e19621",
+        "choice": [
+          "Kanjs"
+        ]
+      },
+      "Step 1/Meshes": {
+        "candidates_sha256": "5e2099cebb88c55376c6796de19cb5e138e80365586538feb5213f8f5ae36c35",
+        "choice": [
+          "Animated"
+        ]
+      }
+    },
+    "116324:509046": {
+      "Select Your Install/Default or Dense?": {
+        "candidates_sha256": "7f576c7d411468da126a1feed65a71dc25d96b5d5dd0afc19fd839a9b340f656",
+        "choice": [
+          "Default"
+        ]
+      }
+    },
+    "117052:808124": {
+      "Base 主要/MCM language 语言": {
+        "candidates_sha256": "e6ce2fc80b964ff596bc4bebc4ea012103127e563fded4965b411e8375596870",
+        "choice": [
+          "English"
+        ]
+      },
+      "Custom 自定义/PreInput Style 预输入风格": {
+        "candidates_sha256": "e78c765faeceab253bb8c34bdbe14263beb8a90a30d5ae4b9909dd13c7b0d434",
+        "choice": [
+          "A-From HitFrame (Vanila like)"
+        ]
+      }
+    },
+    "117459:494522": {
+      "Choose Your Installation/Base": {
+        "candidates_sha256": "aca1d701ed5252ab73f3e93b81ab3fe1d57c3e2f4e1207e8bb317c16471fc234",
+        "choice": [
+          "Default Scale"
+        ]
+      }
+    },
+    "117560:494276": {
+      "Parallax?/Parallax": {
+        "candidates_sha256": "2b0a82a540816f958cf3c2dcd4a1d72c4a4dd83ae7e003d5435f56b85d7f107f",
+        "choice": [
+          "Yes parallax"
+        ]
+      },
+      "Textures/Texture size": {
+        "candidates_sha256": "fdc419d81e4a7d81e04ede9e69da565e4865f940c7b4c91554888566f8b78519",
+        "choice": [
+          "8k Screenarcher"
+        ]
+      }
+    },
+    "118691:499311": {
+      "Choose Your Install/Which Version?": {
+        "candidates_sha256": "1d34957abc3b71db823fe4bb5df1ba5ce3cab502d811ab7be85e308b21a9531a",
+        "choice": [
+          "With Navcuts"
+        ]
+      }
+    },
+    "118795:498506": {
+      "Options/Alt Textures": {
+        "candidates_sha256": "226b4dc5e655f526dd023a4b6815ba55771787e84a88ecc79beeb0734884aa76",
+        "choice": [
+          "Vanilla Bark"
+        ]
+      },
+      "Texture Size/Texture Size": {
+        "candidates_sha256": "85d26fbeab3c97439616591106241586bb129d6ea4412e7458c0d0bafda0a186",
+        "choice": [
+          "4k"
+        ]
+      }
+    },
+    "118806:498549": {
+      "Textures/Textures": {
+        "candidates_sha256": "85d26fbeab3c97439616591106241586bb129d6ea4412e7458c0d0bafda0a186",
+        "choice": [
+          "4k"
+        ]
+      }
+    },
+    "118901:499312": {
+      "Choose Your Install/Which Version?": {
+        "candidates_sha256": "1d34957abc3b71db823fe4bb5df1ba5ce3cab502d811ab7be85e308b21a9531a",
+        "choice": [
+          "With Navcuts"
+        ]
+      }
+    },
+    "118951:499147": {
+      "Texture size/Texture size": {
+        "candidates_sha256": "85d26fbeab3c97439616591106241586bb129d6ea4412e7458c0d0bafda0a186",
+        "choice": [
+          "4k"
+        ]
+      }
+    },
+    "126119:533416": {
+      "Step 1/Texture Resolution": {
+        "candidates_sha256": "d28f4832734bba10abb760483f780d61efce9c1e15f62cea8b4df4f7560819e7",
+        "choice": [
+          "4K"
+        ]
+      }
+    },
+    "127188:825107": {
+      "Step1/Nordic Farmfield Stonewalls": {
+        "candidates_sha256": "f83c1be51cb2c9c7fa2fabdb2f5a39bf32812f0755bc97d5b8ed2e58b37054e7",
+        "choice": [
+          "Yes"
+        ]
+      },
+      "Step1/Nordic Farmhouse": {
+        "candidates_sha256": "f83c1be51cb2c9c7fa2fabdb2f5a39bf32812f0755bc97d5b8ed2e58b37054e7",
+        "choice": [
+          "Yes"
+        ]
+      },
+      "Step1/Nordic Stonewall Terraces": {
+        "candidates_sha256": "f83c1be51cb2c9c7fa2fabdb2f5a39bf32812f0755bc97d5b8ed2e58b37054e7",
+        "choice": [
+          "Yes"
+        ]
+      },
+      "Step1/Nordic Stonewall": {
+        "candidates_sha256": "f83c1be51cb2c9c7fa2fabdb2f5a39bf32812f0755bc97d5b8ed2e58b37054e7",
+        "choice": [
+          "Yes"
+        ]
+      },
+      "Step2/Nordic Stonewall Terraces": {
+        "candidates_sha256": "187fa9017df48d66202765e1483f8243df225e98738fdc795b24412ca1c65792",
+        "choice": [
+          "Dark Grey"
+        ]
+      },
+      "Step3/Nordic Stonewall": {
+        "candidates_sha256": "b481f4079e8284a3cbf5e702388f22436909b01ec6ffad5f220abfda2ad1b404",
+        "choice": [
+          "Style 1"
+        ]
+      }
+    },
+    "127561:537391": {
+      "The Sounds of Towns and Cities/Select Your Plugin": {
+        "candidates_sha256": "4f8f0877921a89606b84bc915dab87e527b3da5c77cd3ec8eb41b66537631c32",
+        "choice": [
+          "Standard Version"
+        ]
+      },
+      "Sound Selection/Sound Quality": {
+        "candidates_sha256": "4851c4e5c84f080fd9bb95e22aaf64b27539abea81c121940af8998ba885f2ed",
+        "choice": [
+          "wav"
+        ]
+      }
+    },
+    "128505:545526": {
+      "Step2/Mushroom caps and gills": {
+        "candidates_sha256": "5b9b24722be8033c1767a104b23321b6605c20e2ae0b495c37ef649c9d250e63",
+        "choice": [
+          "Red"
+        ]
+      }
+    },
+    "129934:680996": {
+      "Installation/Textures": {
+        "candidates_sha256": "c52757f3fd5bdecd1fc9e6d0f5050b014751b39c58371af8b50d8104dc1318bb",
+        "choice": [
+          "Variant 1 4k"
+        ]
+      }
+    },
+    "139858:625656": {
+      "Installation/AW II or III": {
+        "candidates_sha256": "537996513b868abb6393432656350e547cbf4da2eb27636827e861a5cd085fad",
+        "choice": [
+          "Azurite Weathers III"
+        ]
+      }
+    },
+    "143476:799324": {
+      "Tween Menu Overhaul - Nordic UI/Version Selection": {
+        "candidates_sha256": "61cb6699b462cb4ef5201301963b887f2ec8315ea002b55f8286c873ec74f65c",
+        "choice": [
+          "Keep Arrows"
+        ]
+      },
+      "Classic Version - Keep Arrows/Layout Options": {
+        "candidates_sha256": "158c24e6b6410a60fdcadc7adff9f3a0464638bb1dbd908896085e0ed4c8c08f",
+        "choice": [
+          "Option 1: Original"
+        ]
+      }
+    },
+    "153919:785223": {
+      "Lux.CS/Main": {
+        "candidates_sha256": "72d3725d5f1f19bdcf49221af7aa1b9b6f016552db26b74831c3410465ef7c72",
+        "choice": [
+          "No Effect 11"
+        ]
+      },
+      "Lighting Templates/Templates": {
+        "candidates_sha256": "933400f373cf81263af9f1d4fd2f016a1b95be4025104c7dc87f1778e51e1478",
+        "choice": [
+          "Default"
+        ]
+      }
+    },
+    "159249:668148": {
+      "Babbling Brooks/Babbling Brooks": {
+        "candidates_sha256": "7601b3eb0d3a8761eefcbd328dc07d24e4737bd750cdef0d62a6426c041c8bc4",
+        "choice": [
+          "All Sounds"
+        ]
+      }
+    },
+    "164942:824083": {
+      "Install Skyking Imperial Forts and Dungeons/Select Wood Color": {
+        "candidates_sha256": "99374d995b482ac030c28c2075c3a2207ec33a2dc99556053de9349d8f7119a5",
+        "choice": [
+          "Grey"
+        ]
+      }
+    },
+    "175401:805583": {
+      "Install Skyking Farmhouses/Select Color": {
+        "candidates_sha256": "99374d995b482ac030c28c2075c3a2207ec33a2dc99556053de9349d8f7119a5",
+        "choice": [
+          "Brown"
+        ]
+      }
+    }
   }
 }

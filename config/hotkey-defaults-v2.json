@@ -75,13 +75,15 @@
    "dik": 81
   }
  ],
- "assignments_mouse": [],
- "assignments_gamepad": [],
- "not_assigned": [
+ "assignments_mouse": [
   {
    "feature": "True Directional Movement: lock-on",
-   "reason": "already bound by default (middle mouse, 258)"
-  },
+   "label": "Middle mouse (TDM default)",
+   "code": 258
+  }
+ ],
+ "assignments_gamepad": [],
+ "not_assigned": [
   {
    "feature": "It Just Works: hotkey",
    "reason": "unbound on purpose in mcm-presets.json; the watchdog runs without a key"

@@ -135,3 +135,11 @@ def restore_compact_cli(ctx, plugin, *, provider=None):
     cands = [p for f in (root.iterdir() if root.is_dir() else ()) if f.is_dir() and (provider is None or f.name.casefold() == provider.casefold()) for p in f.iterdir() if p.is_file() and p.name.casefold() == plugin.casefold()]
     if len(cands) != 1: raise ModopsError(f"restore-compact: expected one installed {plugin}, found {len(cands)}")
     return restore_compacted(cands[0])
+FORMID_OPS = frozenset(("compact", "merge", "esl_flag"))  # each re-homes refs a save holds
+def formid_change_save_lock(plugins, op, save_plugins, *, uncertain=(), allow_save_loss=False, has_saves=True):
+    """C-5: block FormID-changing ESL compaction, merging or ESL flagging of a plugin an active save uses."""
+    if op not in FORMID_OPS: raise ValueError(f"FORMID_OP_UNKNOWN: {op}")
+    if allow_save_loss or not has_saves: return None
+    if (hit := sorted({p.casefold() for p in plugins} & {p.casefold() for p in save_plugins})):
+        return f"QUARANTINED_SAVE_LOCK: FORMID_{op.upper()} " + ", ".join(hit)
+    return "SAVE_PLUGIN_LIST_UNVERIFIED" if uncertain else None

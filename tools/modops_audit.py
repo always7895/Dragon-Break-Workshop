@@ -1,7 +1,9 @@
 """Offline static audit: can a modlist size install unattended on a fresh machine?"""
 from __future__ import annotations
-import argparse, base64, contextlib, fnmatch, os, re, shutil, subprocess, tempfile, zipfile
+import argparse, ast, base64, contextlib, fnmatch, json, os, re, shutil, subprocess, tempfile, zipfile
+from collections import Counter
 from pathlib import Path
+from urllib.parse import urlsplit
 import modops
 import modops_toolpins as toolpins
 from modops_shared import hash_file, read_json_or, run_hidden, sha256_bytes
@@ -91,7 +93,7 @@ def _pin_matches(pin, answers):
     expected = " / ".join(parts[-2:]) if len(parts) >= 2 else parts[0]
     return any(str(a).strip().casefold() == expected for a in answers)
 def _receipt_identity(receipt, row, inputs):
-    return (isinstance(receipt, dict) and all(receipt.get(k) == row.get(k) for k in ("name", "kind", "modid", "fileid", "version")) and isinstance(receipt.get("sha256"), str) and _SHA256_RE.fullmatch(receipt["sha256"]) is not None and receipt.get("install_rule_inputs") == inputs)
+    return (isinstance(receipt, dict) and all(receipt.get(k) == row.get(k) for k in ("name", "kind", "modid", "fileid", "version")) and isinstance(receipt.get("sha256"), str) and _SHA256_RE.fullmatch(receipt["sha256"]) is not None and modops.install_rule_inputs_current(receipt, inputs))
 def _preference_matches(pref, answers):
     grp, needle = str(pref.get("group") or "").casefold().strip(), str(pref.get("option_substring") or "").casefold().strip()
     return bool(needle and any(needle in a.casefold() and (not grp or a.casefold().startswith(grp + " / ")) for a in answers))
@@ -111,7 +113,7 @@ def _archive_sha_proof(archive, row, receipt, receipt_current):
     except (OSError, ValueError) as exc: return False, f"cannot hash pinned archive: {exc}", None
     bad = [o for o, pin in expected if digest.casefold() != pin.casefold()]
     return (False, "archive SHA-256 mismatch with " + ", ".join(bad), digest) if bad else (True, "exact pinned archive SHA-256 verified", digest)
-def _replay_archive(ctx, row, rules, archive, seven_zip, *, expected_fomod, expected_answers=None):
+def _replay_archive(ctx, row, rules, archive, seven_zip, *, expected_fomod, expected_answers=None, archive_sha256=None):
     if archive.stat().st_size > 512 * 1024 * 1024: raise ValueError("archive exceeds bounded offline replay limit (512 MiB)")
     if archive.suffix.casefold() == ".zip":
         with zipfile.ZipFile(archive) as z:
@@ -140,7 +142,7 @@ def _replay_archive(ctx, row, rules, archive, seven_zip, *, expected_fomod, expe
             if configs: raise ValueError("non-FOMOD archive contains ModuleConfig.xml")
             dynamic, core = [], set()
         output.mkdir()
-        answers = modops.assemble_fomod(extracted, output, rules, row, active_file=lambda rel: modops._fomod_path(rel).casefold() in core)
+        answers = modops.assemble_fomod(extracted, output, rules, row, active_file=lambda rel: modops._fomod_path(rel).casefold() in core, archive_sha256=archive_sha256 or hash_file(archive))
         if expected_fomod and (not answers or answers != expected_answers): raise ValueError(f"replayed FOMOD options differ from identified receipt: {answers!r}")
         if not expected_fomod and answers: raise ValueError("non-FOMOD archive produced FOMOD options")
         if dynamic: raise ValueError("fileDependency state not proven on fresh machine: " + ", ".join(dynamic[:8]))
@@ -179,7 +181,7 @@ def fomod_audit(ctx, rows, rules, *, seven_zip=None, inspect_archives=True):
     for row in rows:
         if row.get("kind") not in ARCHIVE_KINDS: continue
         inputs = modops.install_rule_inputs(rules, row)
-        rule = "pin" if "fomod_choices" in inputs else "preference" if "fomod_preferences" in inputs else "resolver"
+        rule = "pin" if "fomod_choices" in inputs or "fomod_locks" in inputs else "preference" if "fomod_preferences" in inputs else "resolver"
         receipt = _read_json(Path(ctx.mo2) / "mods" / row["name"] / ".modops-install.json")
         receipt_cur = _receipt_identity(receipt, row, inputs)
         answers = ([str(a) for a in receipt["fomod"]] if isinstance(receipt, dict) and isinstance(receipt.get("fomod"), list) and all(isinstance(a, str) and a.strip() for a in receipt["fomod"]) else [])
@@ -199,7 +201,7 @@ def fomod_audit(ctx, rows, rules, *, seven_zip=None, inspect_archives=True):
                 mark_unk(src_reason if not src_ok else "non-FOMOD receipt stale or conflicts with archive")
             else:
                 try:
-                    replay = _replay_archive(ctx, row, rules, archive, seven_zip, expected_fomod=False)
+                    replay = _replay_archive(ctx, row, rules, archive, seven_zip, expected_fomod=False, archive_sha256=digest)
                     known_non_fomod += 1
                     detail.update(classification="NON_FOMOD_VERIFIED", evidence="SHA256-and-offline-assembler", replay_verified=True, replay=replay)
                 except Exception as exc: mark_unk(f"non-FOMOD offline assembly failed: {type(exc).__name__}: {exc}")
@@ -213,7 +215,7 @@ def fomod_audit(ctx, rows, rules, *, seven_zip=None, inspect_archives=True):
             elif bad_pins or bad_prefs: reason = "requested FOMOD options do not match receipt"
             else:
                 try:
-                    replay = _replay_archive(ctx, row, rules, archive, seven_zip, expected_fomod=True, expected_answers=answers)
+                    replay = _replay_archive(ctx, row, rules, archive, seven_zip, expected_fomod=True, expected_answers=answers, archive_sha256=digest)
                     covered, reason = True, "SHA256-pinned FOMOD XML/options/output replay verified"
                 except Exception as exc: reason = f"FOMOD offline assembly failed: {type(exc).__name__}: {exc}"
             items.append({**detail, "evidence": evidence, "covered": covered, "receipt_rules_current": receipt_cur, "answers": answers, "unmatched_pins": bad_pins, "unmatched_preferences": bad_prefs, "replay_verified": covered, "replay": replay, "reason": reason})
@@ -600,3 +602,185 @@ def print_summary(report):
     for line in ([f"[audit] DLL {x['status']}: {x['mod']} {x['dll']}: {x['reason']}" for x in dll["failures"]] + [f"[audit] DLL uninspected: {x['mod']}: {x['reason']}" for x in dll["uninspected"]] + [f"[audit] runtime unsupported selected: {x['name']}" for x in dll["runtime_unsupported_selected"]]): print(line)
     print(f"[audit] tiers above {report['verified_max']}: UNVERIFIED")
     print(f"[audit] result {report['result']}")
+
+
+# Stage 26 network-domain and pin closure verifier (static, read-only): parses tools/*.py with ast
+# only, never imports or runs it. Every urlopen / Request / HTTP(S)Connection site and literal
+# http(s) URL is checked against config/network-closure.json; each *sha256 in config/*.json must be
+# 64 hex digits. Outside the modops_net gateway no module may import a raw network module or shell
+# out to a downloader. Each open row needs a documented remediation; the verdict stays OPEN.
+CLOSURE_SCHEMA = "modops.network-closure-report.v1"
+NET_CALLS = {"urlopen", "Request", "HTTPConnection", "HTTPSConnection"}
+URL_RE = re.compile(r"https?://[^\s\"'<>{}]+")
+HEX64 = re.compile(r"[0-9a-fA-F]{64}")
+OPEN = {"STATIC_UNLISTED", "STATIC_OWNER_PAGE", "DYNAMIC_UNGUARDED", "MISSING_PIN",
+        "INVALID_PIN", "PENDING_OWNER_PIN", "NET_IMPORT_OUTSIDE_GATEWAY",
+        "NET_SHELL_OUTSIDE_GATEWAY"}
+NET_MODULES = ("urllib.request", "http.client", "socket")
+GATEWAY = "modops_net"
+# Joined at import time so no string constant in this file matches its own downloader pattern.
+SHELL_RE = re.compile("(?i)" + "|".join((r"\bcu" + r"rl(\.exe)?\b", "invoke-" + "webrequest",
+                                         "invoke-" + "restmethod", r"\bi" + r"wr\b")))
+def load_closure(path):
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    if data.get("schema") != "modops.network-closure.v1":
+        raise ValueError("network-closure.json: wrong schema")
+    return data
+def host_status(host, closure):
+    host = (host or "").casefold().strip("[]")
+    if host in closure["hosts"] or any(map(host.endswith, closure["nexus_cdn_suffixes"])):
+        return "STATIC_ALLOWED"
+    return "STATIC_OWNER_PAGE" if host in closure["owner_page_hosts"] else "STATIC_UNLISTED"
+def url_host(text):
+    try:
+        return urlsplit(text).hostname if URL_RE.match(text) else None
+    except ValueError:
+        return None
+def literal(node, consts):
+    """Static string prefix of a node: constant, module constant, f-string head, a + b."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    if isinstance(node, ast.Name):
+        return consts.get(node.id)
+    if isinstance(node, ast.JoinedStr) and node.values:
+        return literal(node.values[0], consts)
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        return literal(node.left, consts)
+    return None
+def module_consts(tree):
+    out = {}
+    for node in (n for n in tree.body if isinstance(n, ast.Assign)):
+        t, v = node.targets[0], node.value
+        tup = isinstance(t, ast.Tuple) and isinstance(v, ast.Tuple)
+        out.update({a.id: b.value for a, b in (zip(t.elts, v.elts) if tup else [(t, v)])
+                    if isinstance(a, ast.Name) and isinstance(b, ast.Constant)
+                    and isinstance(b.value, str)})
+    return out
+def call_name(node):
+    f = node.func
+    return f.attr if isinstance(f, ast.Attribute) else getattr(f, "id", None)
+def _reads(node, mods):
+    return {n.id for n in ast.walk(node) if isinstance(n, ast.Name)} - mods
+def guarded(scope, consts, closure, arg, mods=frozenset()):
+    """A host-bearing startswith(...) or a compare against a listed host guards the URL, but
+    only when its subject reads a variable (not an imported module) the URL argument reads."""
+    names = _reads(arg, mods)
+    for node in ast.walk(scope):
+        if (isinstance(node, ast.Call) and call_name(node) == "startswith" and node.args
+                and isinstance(node.func, ast.Attribute) and _reads(node.func.value, mods) & names):
+            if host_status(url_host(literal(node.args[0], consts) or ""),
+                           closure) == "STATIC_ALLOWED":
+                return True
+        if isinstance(node, ast.Compare):
+            sides = [node.left, *node.comparators]
+            vals = [v for s in sides for v in getattr(s, "elts", [s])]
+            if any(_reads(s, mods) & names for s in sides) and any(
+                    isinstance(v, ast.Constant) and v.value in closure["hosts"] for v in vals):
+                return True
+    return False
+def net_imports(rel, tree):
+    """Raw network modules and shell downloaders (scan_source skips the gateway module)."""
+    rows = []
+    for node in ast.walk(tree):
+        names = [a.name for a in node.names] if isinstance(node, ast.Import) else []
+        if isinstance(node, ast.ImportFrom) and not node.level:
+            names = [f"{node.module}.{a.name}" for a in node.names] + [node.module or ""]
+        hit = sorted(set(names) & set(NET_MODULES))
+        status = "NET_IMPORT_OUTSIDE_GATEWAY"
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            hit = ["shell"] if SHELL_RE.search(node.value) else []
+            status = "NET_SHELL_OUTSIDE_GATEWAY"
+        rows += [{"file": rel, "line": node.lineno, "module": m, "status": status} for m in hit]
+    return rows
+def scan_source(rel, text, closure):
+    tree = ast.parse(text, filename=rel)
+    gateway = Path(rel).stem in (GATEWAY, GATEWAY + "_slice")
+    consts, parents = module_consts(tree), {}
+    mods = {(a.asname or a.name).split(".")[0] for n in ast.walk(tree)
+            if isinstance(n, (ast.Import, ast.ImportFrom)) for a in n.names}
+    for node in ast.walk(tree):
+        for child in ast.iter_child_nodes(node):
+            parents[child] = node
+    req_names = {t.id for n in ast.walk(tree) if isinstance(n, ast.Assign) and isinstance(
+        n.value, ast.Call) and call_name(n.value) == "Request" for t in n.targets
+        if isinstance(t, ast.Name)}
+    sites, literals = [], []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            for url in URL_RE.findall(node.value):
+                if host := url_host(url):
+                    status = host_status(host, closure)  # a page link is fine, a fetch not
+                    status = "OWNER_PAGE_LINK" if status == "STATIC_OWNER_PAGE" else status
+                    literals.append({"file": rel, "line": node.lineno, "host": host,
+                                     "status": status})
+        if gateway or not (isinstance(node, ast.Call) and call_name(node) in NET_CALLS
+                           and node.args):
+            continue
+        arg, name = node.args[0], call_name(node)
+        if name == "urlopen" and (isinstance(arg, ast.Call) and call_name(arg) == "Request"
+                                  or isinstance(arg, ast.Name) and arg.id in req_names):
+            continue  # reported at its Request(...) call
+        text_arg = literal(arg, consts)
+        host = text_arg if name.endswith("Connection") else url_host(text_arg or "")
+        scope = node
+        while scope in parents and not isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            scope = parents[scope]
+        status = host_status(host, closure) if host else (
+            "GUARDED" if guarded(scope, consts, closure, arg, mods) else "DYNAMIC_UNGUARDED")
+        sites.append({"file": rel, "line": node.lineno, "call": name, "host": host,
+                      "status": status})
+    return sites, literals, [] if gateway else net_imports(rel, tree)
+def audit_pins(rel, data):
+    rows = []
+    def walk(obj, path, key, pending=False):
+        if isinstance(obj, dict):
+            for k, v in obj.items():
+                walk(v, f"{path}/{k}", k, obj.get("pin_status") == "OWNER_PIN_REQUIRED")
+        elif isinstance(obj, list):
+            for i, v in enumerate(obj):
+                walk(v, f"{path}/{i}", key, pending)
+        elif str(key).casefold().replace("-", "_").endswith("sha256"):
+            value = str(obj or "")
+            status = ("VALID" if HEX64.fullmatch(value) else "PENDING_OWNER_PIN"
+                      if "OWNER_PIN_REQUIRED" in value or (pending and not value) else
+                      "MISSING_PIN" if obj is None else "INVALID_PIN")
+            rows.append({"file": rel, "pointer": path, "status": status})
+    walk(data, "", "")
+    return rows
+def verify(tools_dir, config_dir, closure=None):
+    """Closure report for tools/ and config/; closure defaults to config/network-closure.json."""
+    tools_dir, config_dir = Path(tools_dir), Path(config_dir)
+    closure = closure or load_closure(config_dir / "network-closure.json")
+    sites, literals, pins, imports = [], [], [], []
+    if not any(tools_dir.rglob("*.py")) or not any(config_dir.rglob("*.json")):
+        raise FileNotFoundError(f"nothing to scan in {tools_dir} / {config_dir}")
+    for py in sorted(tools_dir.rglob("*.py")):
+        found = scan_source(py.relative_to(tools_dir.parent).as_posix(),
+                            py.read_text(encoding="utf-8-sig"), closure)
+        sites, literals, imports = sites + found[0], literals + found[1], imports + found[2]
+    for js in sorted(config_dir.rglob("*.json")):
+        if js == config_dir / "network-closure.json":
+            continue  # the manifest itself: its remediation keys name pins, they are not pins
+        data = json.loads(js.read_text(encoding="utf-8-sig"))
+        pins += audit_pins(js.relative_to(config_dir.parent).as_posix(), data)
+    counts = Counter(row["status"] for row in sites + literals + pins + imports)
+    hosts = sorted({r["host"] for r in sites + literals if r["host"]})
+    open_rows = [r for r in sites + literals + imports if r["status"] in OPEN]
+    open_rows += [r for r in pins if r["status"] != "VALID"]
+    undocumented = sum(not remediate(r, closure) for r in open_rows)
+    return {"schema": CLOSURE_SCHEMA, "verdict": "OPEN" if OPEN & set(counts) else "CLOSED",
+            "counts": dict(sorted(counts.items())), "hosts_seen": hosts,
+            "call_sites": sites, "open_literals": [r for r in literals if r["status"] in OPEN],
+            "open_pins": [r for r in pins if r["status"] != "VALID"],
+            "net_imports": imports, "undocumented_open": undocumented,
+            "unresolved_hosts": closure["unresolved_hosts"]}
+def remediate(row, closure):
+    """Attach the manifest's remediation to one open row; False when none is documented."""
+    plan = closure.get("remediation") or {}
+    what = row.get("pointer") or row.get("call") or row.get("module") or row.get("host")
+    note = plan.get(f"{row['file']}#{what}")
+    if not note and row["status"] != "DYNAMIC_UNGUARDED":  # each dynamic site needs its own
+        note = plan.get(row["status"])
+    if note:
+        row["remediation"] = note
+    return bool(note)

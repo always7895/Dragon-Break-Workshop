@@ -67,9 +67,16 @@ class FakeMO2:
         self.addCleanup(rules_gate.stop)
         # The launch headroom guard reads real RAM/VRAM and may stop LLM servers: tests never do.
         import modops_hostlock
-        headroom = mock.patch.object(modops_hostlock, "guard_game_launch", lambda: None)
-        headroom.start()
-        self.addCleanup(headroom.stop)
+        for name in ("guard_game_launch", "handoff_gpu_to_skyrim"):
+            headroom = mock.patch.object(modops_hostlock, name, lambda *_a, **_kw: None)
+            headroom.start()
+            self.addCleanup(headroom.stop)
+        # F-07: keyless and isolated from the host's MO2 nxm handler and Credential Manager.
+        import modops_nexus_api
+        for name, value in (("read_credential", lambda **_kw: None), ("mo2_handler_matches", lambda *_a, **_kw: False)):
+            patch = mock.patch.object(modops_nexus_api, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
         trust_synthetic_tools(self)
         # F2: a fake tree carries none of the critical reports (LOOT, SKSE scan, masters, ...), so
         # go-level smoke tests hold the F2 gates open-neutral; test_f2_critical_gates covers them.

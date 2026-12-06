@@ -12,7 +12,8 @@ $KeyMemory = 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Mana
 $KeyFileSystem = 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem'
 $KeyWer = 'HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting'
 $KeyWerDumps = 'HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\SkyrimSE.exe'
-$Allowed = @('vcredist', 'dotnet_desktop', 'defender_exclusions', 'pagefile', 'long_paths', 'wer')
+$KeyBethesda = 'HKLM:\SOFTWARE\WOW6432Node\Bethesda Softworks\Skyrim Special Edition'
+$Allowed = @('vcredist', 'dotnet_desktop', 'defender_exclusions', 'pagefile', 'long_paths', 'wer', 'bethesda_registry')
 $TaskKeys = 'actions,backup_dir,cache_root,dump_folder,exclusion_roots,game_root,installers,mo2_root,pagefile,project_root,run_id,schema,settings_sha256'
 $env:PSModulePath = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\Modules'
 $MsSigners = @('Microsoft Corporation', 'Microsoft Windows', 'Microsoft Windows Publisher')
@@ -64,7 +65,7 @@ function Get-DefenderScanner([string]$PlatformRoot, [string]$Fallback) {
     # a.b.c.d[-rev] names only (newest version, then revision): CurrentVersion and other names ignored, reparse points refused.
     $plat = @(Get-ChildItem -LiteralPath $PlatformRoot -Directory -Force -ErrorAction SilentlyContinue | Where-Object {
             $_.Name -match '^([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)(?:-([0-9]+))?$' -and -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) } |
-        Sort-Object { [version]$_.Name.Split('-')[0] }, { [int]@($_.Name.Split('-'))[1] } | Select-Object -Last 1)
+        Sort-Object { [version]$_.Name.Split('-')[0] }, { if (($p = $_.Name.Split('-')).Length -gt 1) { [int]$p[1] } else { 0 } } | Select-Object -Last 1)
     $exe = if ($plat.Count) { Join-Path $plat[0].FullName 'MpCmdRun.exe' } else { $Fallback }
     if (-not (Test-Path -LiteralPath $exe -PathType Leaf) -or (Test-Reparse $exe)) { return $null }
     return $exe
@@ -105,7 +106,8 @@ if (-not $Rollback) {
     if ($Mo2.Count -and -not ($Mo2 | Where-Object { $_.Name -in 'ModOrganizer.exe', 'portable.txt' })) { Fail 'MO2_ROOT' }
     $ExclRoots = @($Task.exclusion_roots)
     if ($ExclRoots.Count -gt 3 -or @($ExclRoots | Where-Object { @($Task.game_root, $Task.mo2_root, $Task.cache_root) -notcontains $_ }).Count) { Fail 'EXCLUSION_ROOTS' }
-    $CacheOk = $Task.cache_root -and ((Split-Path -Leaf $Task.cache_root) -ceq 'DBW-Cache' -or $Task.cache_root -ieq [string]$Settings.download_cache_dir) -and (Test-Path -LiteralPath (Join-Path $Task.cache_root 'dbw-cache-index.json'))
+    $CfgCache = if ($Settings.PSObject.Properties['download_cache_dir']) { [string]$Settings.download_cache_dir } else { '' }
+    $CacheOk = $Task.cache_root -and ((Split-Path -Leaf $Task.cache_root) -ceq 'DBW-Cache' -or ($CfgCache -and $Task.cache_root -ieq $CfgCache)) -and (Test-Path -LiteralPath (Join-Path $Task.cache_root 'dbw-cache-index.json'))
     if ($Task.cache_root -and -not $CacheOk) { $ExclRoots = @($ExclRoots | Where-Object { $_ -ne $Task.cache_root }) }
     foreach ($i in @($Task.installers)) { if ($Acts -cnotcontains $i.check -or @('vcredist', 'dotnet_desktop') -cnotcontains $i.check -or (Split-Path -Parent $i.path) -cne (Join-Path $Task.project_root '.bootstrap\downloads') -or (Split-Path -Leaf $i.path) -cne $i.filename -or $i.sha256 -cnotmatch '^[0-9a-f]{64}$') { Fail 'INSTALLER_SPEC' } }
     if ($Acts -ccontains 'pagefile') {
@@ -129,6 +131,7 @@ function Get-Prior([string]$Key, [string]$Name) {
 }
 function Restore-Values($S, [string[]]$Which) {
     if ($Which -contains 'pagefile') { Set-ItemProperty -LiteralPath $KeyMemory -Name PagingFiles -Type $S.paging.kind -Value ([string[]]$S.paging.value) }
+    if ($Which -contains 'bethesda_registry') { if ($null -eq $S.bethesda) { Remove-ItemProperty -LiteralPath $KeyBethesda -Name 'Installed Path' -ErrorAction SilentlyContinue } else { Set-ItemProperty -LiteralPath $KeyBethesda -Name 'Installed Path' -Type $S.bethesda.kind -Value $S.bethesda.value } }
     if ($Which -contains 'long_paths') { if ($null -eq $S.long_paths) { Remove-ItemProperty -LiteralPath $KeyFileSystem -Name LongPathsEnabled -ErrorAction SilentlyContinue } else { Set-ItemProperty -LiteralPath $KeyFileSystem -Name LongPathsEnabled -Type $S.long_paths.kind -Value $S.long_paths.value } }
     if ($Which -contains 'wer') {
         if ($null -eq $S.dont_show_ui) { Remove-ItemProperty -LiteralPath $KeyWer -Name DontShowUI -ErrorAction SilentlyContinue } else { Set-ItemProperty -LiteralPath $KeyWer -Name DontShowUI -Type $S.dont_show_ui.kind -Value $S.dont_show_ui.value }
@@ -190,7 +193,7 @@ $RollbackFile = Join-Path $RunDir 'rollback.json'
 try {
     $Snap = @{ schema = 'dragonbreak.elevation-rollback.v1' } + @{ run_id = $RunId } + @{ actions = $Acts } + @{ dbw_added = @() } + @{ dumps = @{} } +
         @{ paging = Get-Prior $KeyMemory 'PagingFiles' } + @{ long_paths = Get-Prior $KeyFileSystem 'LongPathsEnabled' } +
-        @{ dont_show_ui = Get-Prior $KeyWer 'DontShowUI' } + @{ dumps_existed = Test-Path -LiteralPath $KeyWerDumps }
+        @{ dont_show_ui = Get-Prior $KeyWer 'DontShowUI' } + @{ dumps_existed = Test-Path -LiteralPath $KeyWerDumps } + @{ bethesda = Get-Prior $KeyBethesda 'Installed Path' }
     foreach ($n in 'DumpFolder', 'DumpCount', 'DumpType') { $Snap.dumps[$n] = Get-Prior $KeyWerDumps $n }
     [IO.File]::WriteAllText($RollbackFile, ($Snap | ConvertTo-Json -Depth 6))
 } catch { exit (Save-Result 20 'ROLLBACK_SNAPSHOT') }
@@ -231,5 +234,11 @@ Invoke-Step 'wer' {
     New-ItemProperty -LiteralPath $KeyWerDumps -Name DumpType -PropertyType DWord -Value 1 -Force | Out-Null
     $w = Get-ItemProperty -LiteralPath $KeyWerDumps
     if ($w.DumpFolder -cne $Task.dump_folder -or $w.DumpCount -ne 5 -or $w.DumpType -ne 1 -or (Get-ItemProperty -LiteralPath $KeyWer).DontShowUI -ne 1) { throw 'READBACK' }
+}
+Invoke-Step 'bethesda_registry' {
+    # B-1: a never-launched game has no Installed Path, and SKSE and the tools resolve the game through it.
+    if (-not (Test-Path -LiteralPath $KeyBethesda)) { New-Item -Path $KeyBethesda -Force | Out-Null }
+    Set-ItemProperty -LiteralPath $KeyBethesda -Name 'Installed Path' -Type String -Value ($Task.game_root.TrimEnd('\') + '\')
+    if ((Get-ItemProperty -LiteralPath $KeyBethesda).'Installed Path' -cne ($Task.game_root.TrimEnd('\') + '\')) { throw 'READBACK' }
 }
 exit (Save-Result $Code 'DONE')

@@ -90,7 +90,8 @@ class DisplayAndTiers(unittest.TestCase):
 
     def test_size_tiers(self):
         size = lambda ram, vram, disk: hw.recommend_tiers({"vram_bytes": vram * GIB}, {"height": 1440}, ram * GIB, disk * GIB, scale_cfg=SCALE)["size_tier"]
-        self.assertEqual((1500, 1000, 1000, "smoke"), (size(32, 12, 300), size(32, 12, 100), size(16, 6, 0), size(8, 6, 500)))
+        self.assertEqual((1500, 1000, 1000, "smoke", "smoke", "smoke"), (size(32, 12, 300), size(32, 12, 160), size(16, 6, 150), size(16, 6, 149), size(16, 6, 0), size(8, 6, 500)))
+        self.assertTrue(all(disk > 0 for *_, disk in hw.SIZE_RULES))
 
     def test_repo_catalogue_shape_when_available(self):
         cat = Path(r"D:\t\dbw-plan\wt-P8-R22\config\modlist-catalog.json")
@@ -276,6 +277,50 @@ class UltrawideCapsAndHdr(unittest.TestCase):
         self.assertIn(b.storage_is_hdd(os.environ.get("SystemDrive", "C:") + "\\"), (True, False, None))
         self.assertIn(b.autohdr_enabled(), (True, False, None))
         self.assertTrue(all(isinstance(k, tuple) and len(k) == 2 and len(k[0]) == 2 for k in hw._ccd()))
+
+
+class M3HardwareFixes(unittest.TestCase):
+    def test_dlss_g_only_on_ada_and_blackwell(self):
+        for dev, desc, fg in ((0x2204, "NVIDIA GeForce RTX 3090", "fsr_fg"), (0x1E07, "NVIDIA GeForce RTX 2080 Ti", "fsr_fg"),
+                              (0x24B0, "NVIDIA RTX A4000", "fsr_fg"), (0x2684, "NVIDIA GeForce RTX 4090", "dlss_g"),
+                              (0x2B85, "NVIDIA GeForce RTX 5090", "dlss_g")):
+            got = hw.select_primary_gpu([BASIC, adapter(0x10DE, dev, 24, desc)])
+            self.assertEqual(("nvidia", 3, fg, True), (got["vendor"], got["upscale_method"], got["fg_family"], got["fg_supported"]), desc)
+
+    def test_disk_and_storage_probe_the_mo2_drive_first(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cat = Path(tmp, "catalog.json")
+            cat.write_text(json.dumps({"scale": SCALE}), encoding="utf-8")
+            b, seen = FakeBackend([adapter(0x10DE, 0x2684, 24, "NVIDIA GeForce RTX 4090")], {"width": 2560, "height": 1440}), []
+            b.storage_is_hdd = lambda p: seen.append(("hdd", p)) or False
+            usage = lambda p: seen.append(("free", p)) or SimpleNamespace(free=500 * GIB)  # noqa: E731
+            with mock.patch.object(hw.shutil, "disk_usage", side_effect=usage):
+                hw.build_hardware_report(SimpleNamespace(catalogue=str(cat), profile_dir="P:/prof", game="G:/game", mo2="M:/mo2"), backend=b, write=False)
+                self.assertEqual([("free", "M:/mo2"), ("hdd", "M:/mo2")], seen)
+                seen.clear()
+                hw.build_hardware_report(SimpleNamespace(catalogue=str(cat), profile_dir="P:/prof", game="G:/game"), backend=b, write=False)
+                self.assertEqual([("free", "P:/prof"), ("hdd", "P:/prof")], seen)
+
+    def test_ultrawide_pixel_area_sets_balanced_quality(self):
+        plan = lambda wdt, hgt: hw.resolve_upscaler_plan({"gpu": {"upscale_method": 3, "fg_family": "dlss_g"}, "display": {"width": wdt, "height": hgt, "refresh_hz": 60}})["quality_mode"]  # noqa: E731
+        self.assertEqual(("balanced", "balanced", "balanced", "quality", "quality"), (plan(3840, 2160), plan(3440, 1440), plan(5120, 1440), plan(2560, 1440), plan(3440, 1438)))
+        self.assertEqual(4_950_000, hw.UW_4K_PIXELS)
+
+    def test_dxgi_vram_probe_and_safe_fallback(self):
+        desc = {0: hw.ADAPTER_DESC3(vendor=0x1414, vram=0, flags=0x2), 1: hw.ADAPTER_DESC3(vendor=0x10DE, vram=24 * GIB), 2: hw.ADAPTER_DESC3(vendor=0x8086, vram=GIB)}
+        info = {i: (ctypes.c_uint64 * 4)(20 * GIB, 5 * GIB, 0, 0) for i in (0, 1)} | {2: (ctypes.c_uint64 * 4)(2 * GIB, GIB, 0, 0)}
+        fill = lambda src: lambda ad, *a: (ctypes.memmove(a[-1], ctypes.byref(src[ad]), ctypes.sizeof(src[ad])), 0)[1]  # noqa: E731
+        backend = SimpleNamespace(_adapters=lambda: [(i, i) for i in (2, 0, 1)])
+        with mock.patch.object(hw, "_com", side_effect=lambda _p, slot, *a: fill(desc if slot == 18 else info)):
+            self.assertEqual((15 * GIB, 24 * GIB), hw.query_dxgi_vram_usage(backend=backend))  # Budget < dedicated: total is the card
+            info[1][0] = 30 * GIB  # Budget > dedicated (shared memory counted): total follows the budget
+            self.assertEqual((25 * GIB, 30 * GIB), hw.query_dxgi_vram_usage(backend=backend))
+        def broken():
+            raise hw.HardwareError("DXGI_FACTORY6_UNAVAILABLE")
+        self.assertIsNone(hw.query_dxgi_vram_usage(backend=SimpleNamespace(_adapters=broken)))
+        self.assertIsNone(hw.query_dxgi_vram_usage(backend=SimpleNamespace(_adapters=lambda: [])))
+        live = hw.query_dxgi_vram_usage()
+        self.assertTrue(live is None or (len(live) == 2 and 0 <= live[0] <= live[1]), live)
 
 
 if __name__ == "__main__":

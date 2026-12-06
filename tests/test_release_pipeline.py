@@ -80,6 +80,8 @@ class ReleasePipelineContract(unittest.TestCase):
         self.assertRegex(self.release, r"(?m)^\s+tags: \['v\*'\]$")
         for tok in ("workflow_dispatch:", "inputs.tag", "contents: write", "runs-on: [self-hosted, Windows, X64, skyrim-modops-dev]", "Skyrim-ModOps-Dev-Windows", "secrets.GITHUB_TOKEN", "gh release create", "--verify-tag", "persist-credentials: false", "python -B -m unittest discover -s tests -p 'test_*.py'", "PowerShell 5.1 parse and BOM", "Forbidden release content:", "Not on release allowlist:", "Duplicate archive entry:", "Symlink in release source:"):
             self.assertIn(tok, self.release)
+        for wf in (self.release, self.ci):  # F-12: compile every tool module; no paid-API or proxy env reaches the suite
+            self.assertTrue(all(t in wf for t in ("Get-ChildItem .\\tools, .\\tests -Filter '*.py'", "OPENAI_|GEMINI_|OPENROUTER_", "'MODOPS_ALLOW_PAID_API', 'HTTP_PROXY', 'HTTPS_PROXY'")))
         uses = re.findall(r"(?m)^\s*uses:\s*(\S+)", self.release)
         self.assertTrue(uses)
         for action in uses:

@@ -4,6 +4,7 @@ from modops_stability import _try
 import ctypes, hashlib, json, ntpath, os, re, tempfile, time, uuid
 from datetime import datetime
 from pathlib import Path
+from modops_autodebug import section_header
 from modops_shared import read_json_or
 ALLOWLIST_FILE, MAX_LOG_BYTES, MAX_LISTED = Path(__file__).resolve().parent.parent / "config" / "log-gate-allowlists.json", 16_000_000, 40
 _LEVEL, _BDI_FAIL, _BDI_OTHER, _OAR_BLOCK = re.compile(r"\[(trace|debug|info|warn(?:ing)?|error|critical|fatal|[TDIWECF])\]", re.I), re.compile(r'Fail to Inject a (event|variable) "([^"]+)" to graph "([^"]+)"'), re.compile(r"\[(?:E|C|F|error|critical|fatal)\]|failed!", re.I), re.compile(r"\] Creating replacement animations for ")
@@ -491,20 +492,18 @@ CORE_HOOK_DLLS = frozenset((
 ))
 _EXC = re.compile(r'Unhandled exception "([^"]+)" at 0x[0-9A-Fa-f]+ ([\w.-]+\.(?:dll|exe))\+([0-9A-Fa-f]+)', re.I)
 _FRAME = re.compile(r"([\w.-]+\.(?:dll|exe))\+([0-9A-Fa-f]+)", re.I)
-_SECTION = re.compile(r"^([A-Z][A-Z ]+):\s*$")
 def parse_crashlogger_log(src):
-    """Exception, faulting module+RVA, PROBABLE CALL STACK frames and REGISTERS FormIDs/plugins/assets."""
+    """Exception, faulting module+RVA, PROBABLE CALL STACK frames, REGISTERS/RELEVANT OBJECTS FormIDs/plugins/assets."""
     text, sections, cur = src.read_text(encoding="utf-8", errors="replace") if isinstance(src, Path) else src, {}, "HEAD"
     for line in text.splitlines():
-        m = _SECTION.match(line)
-        cur = m.group(1) if m else cur
+        cur = section_header(line) or cur
         sections.setdefault(cur, []).append(line)
-    regs, exc = "\n".join(sections.get("REGISTERS", ())), _EXC.search(text)
-    stack = "\n".join(sections.get("PROBABLE CALL STACK", ()))
+    regs = "\n".join((*sections.get("REGISTERS", ()), *sections.get("POSSIBLE RELEVANT OBJECTS", ())))
+    stack, exc = "\n".join(sections.get("PROBABLE CALL STACK", ())), _EXC.search(text)
     return {"exception": exc and exc.group(1), "module": exc and exc.group(2), "rva": exc and int(exc.group(3), 16),
             "frames": [(m.group(1), int(m.group(2), 16)) for m in _FRAME.finditer(stack)],
-            "formids": re.findall(r"FormID:\s*0x([0-9A-Fa-f]{8})", regs), "files": re.findall(r'File:\s*"([^"]+)"', regs),
-            "assets": re.findall(r'"([^"\r\n]+\.(?:nif|dds))"', regs, re.I), "device_removed": "DXGI_ERROR_DEVICE_REMOVED" in text}
+            "formids": re.findall(r"FormID:\s*0x([0-9A-Fa-f]{8})", regs), "files": ["".join(q) for q in re.findall(r"File:\s*(?:`([^`]+)`|\"([^\"]+)\"|'([^']+)')", regs)],
+            "assets": re.findall(r"[`\"']([^`\"'\r\n]+\.(?:nif|dds))[`\"']", regs, re.I), "device_removed": "DXGI_ERROR_DEVICE_REMOVED" in text}
 TOP_N_FRAMES = 5
 def _base(module): return ntpath.basename(str(module or "")).lower()
 def _top_frames(frames):

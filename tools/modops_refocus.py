@@ -81,16 +81,13 @@ class RefocusSender:
             if type(exc).__name__ != "ForegroundLost" or self._refocus is None or not self._refocus():
                 raise
             return self._sender.guard()
-
     def regain_focus(self):
         """Bounded refocus after the raw sender lost the foreground mid-hold."""
         return bool(self._refocus is not None and self._refocus())
-
     def __getattr__(self, name):
         attr = getattr(self._sender, name)
         if name == "guard" or name.startswith("_") or not callable(attr):
             return attr
-
         def guarded(*args, **kwargs):
             self.guard()
             return attr(*args, **kwargs)

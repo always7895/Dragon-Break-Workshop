@@ -1,6 +1,6 @@
 """Pinned first-run provisioning before the launcher's normal go command."""
 from __future__ import annotations
-import configparser, ctypes, html, json, ntpath, os, re, shutil, subprocess, sys, tempfile, time, urllib.parse, urllib.request, uuid, webbrowser
+import configparser, ctypes, html, json, ntpath, os, re, shutil, subprocess, sys, tempfile, time, urllib.parse, uuid, webbrowser
 from pathlib import Path
 from types import SimpleNamespace
 from modops_shared import atomic_replace_bytes, hash_file, read_json_or, wapi, write_json
@@ -9,6 +9,7 @@ SUPPORTED_RUNTIME, STEAM_APP_ID = (1, 7, 104), "489830"
 PIN_FILE = Path(__file__).resolve().parents[1] / "config" / "bootstrap-lock.json"
 WINDOWS_MAX_PATH, DEEPEST_INSTALLED_MOD_PATH, DEEPEST_MOD_RELATIVE_PATH = 260, 194, 159
 INSTALL_STAGING_PREFIX = len(".modops-stage-") + 32 + len("\\unpacked\\")
+DOWNLOAD_HOSTS = ("github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com", "www.python.org", "download.visualstudio.microsoft.com")
 VC_RUNTIME_PAGE = "https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist"
 REQUIRED_MASTERS = ("Skyrim.esm", "Update.esm", "Dawnguard.esm", "HearthFires.esm", "Dragonborn.esm")
 PAGEFILE_MIN_MB, OWNER_WAIT_SECONDS, STATE_SCHEMA = 20480, 3600, "dragonbreak.bootstrap-state.v1"
@@ -119,8 +120,25 @@ class NativeOps:
     def extract(self, archive, destination, seven_zip): __import__("modops").extract(archive, destination, seven_zip)
     def snapshot(self, context, game_files): return __import__("modops").snapshot(context, game_files=game_files)
     def program_files(self): return [v for v in dict.fromkeys(os.environ.get(n) for n in ("ProgramFiles", "ProgramFiles(x86)", "ProgramW6432")) if v]
-    def download(self, url, target):
-        with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "DragonBreak-Workshop"}), timeout=120) as src, target.open("wb") as dst: shutil.copyfileobj(src, dst, 1 << 20)
+    def download(self, url, target, sha256=None):
+        import modops_net  # S-1: pinned, proxy-free, redirect-revalidated gateway
+        try: modops_net.fetch_to_file(url, str(target), sha256=sha256, hosts=DOWNLOAD_HOSTS, headers={"User-Agent": "DragonBreak-Workshop"}, timeout=120)
+        except modops_net.NetRefused as exc: raise BootstrapError(f"download refused: {exc}") from None
+    def seed_first_launch(self, **kw): return seed_first_launch(registry=BethesdaRegistry(), **kw)
+    def provision_host(self, b):
+        """M2 seams on a real host: one UAC prompt (modops_elevate), the host preflight verdict and the audio probe; recorded, never fatal."""
+        import modops_audio, modops_elevate
+        s, out = b.settings, {}
+        try:
+            el = modops_elevate.run(SimpleNamespace(project_root=str(b.project), game_root=s["game_root"], mo2_root=s["mo2_root"], cache_root=s.get("download_cache_dir"), backup_dir=s["backup_dir"], installers={}))
+            out["elevation"] = el.get("status")
+            read = lambda f: Path(f).read_text(encoding="utf-8-sig", errors="replace") if os.path.isfile(f) else None
+            free = lambda d: shutil.disk_usage(d + "\\").free / 2 ** 30 if os.path.isdir(d + "\\") else None
+            host = preflight(steam_roots=[str(r) for r in self.steam_roots()], mo2_root=s["mo2_root"], tier=s.get("size") if s.get("size") in TIER_GB else 1000, flags=flags_from_elevate(el.get("state") or {}),
+                             read_text=read, is_file=os.path.isfile, file_version=lambda f: self.runtime_version(Path(f)), free_gb=free)
+            out.update(preflight=host["status"], checks=host["checks"], audio=modops_audio.probe_default_audio_format())
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, RuntimeError) as exc: out["error"] = f"{type(exc).__name__}: {exc}"
+        return out
     def vcredist_installed(self, minimum):
         import winreg
         k = r"SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64"
@@ -202,7 +220,7 @@ class Bootstrap:
         self.cache.mkdir(parents=True, exist_ok=True)
         target, tmp = self.cache / pin["filename"], (self.cache / pin["filename"]).with_name(pin["filename"] + "." + uuid.uuid4().hex + ".download")
         try:
-            self.ops.download(pin["url"], tmp)
+            self.ops.download(pin["url"], tmp, sha256=pin["sha256"])
             _need(self._verified(tmp, pin), f"SHA-256 mismatch for {pin['filename']}")
             os.replace(tmp, target)
         finally: tmp.unlink(missing_ok=True)
@@ -410,10 +428,15 @@ class Bootstrap:
         print(f"[bootstrap] Resuming the run that stopped while waiting for owner downloads ({', '.join(state.get('missing', []))}); completed steps: {', '.join(state.get('completed', [])) or 'none'}", flush=True)
     def prepare(self):
         self.discover()
+        launched = any((self.context.ini / n).exists() for n in ("Skyrim.ini", "SkyrimPrefs.ini")) or self.ops.game_registry_path()
+        if not launched and (seed := getattr(self.ops, "seed_first_launch", None)):  # B-1: a bare PC gets INIs + Installed Path seeded
+            read = lambda f: Path(f).read_text(encoding="utf-8-sig", errors="replace") if os.path.isfile(f) else None
+            self.receipt["first_launch"] = seed(library=str(self.game.parents[min(2, len(self.game.parents) - 1)]), ini_dir=str(self.context.ini), read_text=read, is_file=os.path.isfile)
         self.refuse_unlaunched_game()
         self.refuse_missing_masters()
         print("[bootstrap] Skyrim 1.7.104 detected; provisioning verified prerequisites")
         if "preflight" not in self.receipt: self.preflight()
+        if "host" not in self.receipt and (host := getattr(self.ops, "provision_host", None)): self.receipt["host"] = host(self)
         needed = (["skse"] if not all(_regular(self.game / n) for n in ("skse64_loader.exe", "skse64_1_7_104.dll")) else []) + [pkg["artifact"] for pkg in self.pins.get("root_packages", []) if not all(_regular(self.game / n) for n in pkg["files"])]
         if (missing := [n for n in needed if self.find_archive(n) is None]):
             page = self.owner_page(missing)
@@ -623,7 +646,7 @@ def preflight(*, steam_roots, mo2_root, tier, flags, read_text, is_file, file_ve
         ("FAIL", "CFA blocks unlisted writers") if cfa == 1 and not flags.get("cfa_apps_allowed")
         else ("PASS", f"CFA mode {cfa}"))
     docs = flags.get("documents_path")
-    synced = [p for p in (docs, mo2_root) if p and "onedrive" in str(p).casefold()]
+    synced = [p for p in (docs, mo2_root) if is_onedrive_path(p)]  # B-6: a path component, never a substring (C:\Games\NotOneDrive)
     rows["onedrive_kfm"] = ("UNVERIFIED", "not probed") if docs is None else (
         ("FAIL", "OneDrive: " + ", ".join(synced)) if synced else ("PASS", "ok"))
     checks = [{"check": k, "status": rows[k][0], "detail": rows[k][1]} for k in ORDER if k in rows]

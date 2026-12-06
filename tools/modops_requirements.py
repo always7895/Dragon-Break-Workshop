@@ -1,8 +1,6 @@
 """Fail-closed pre-acquire requirement closure for Dragon Break Workshop."""
 from __future__ import annotations
-import copy
-import datetime as dt
-import fnmatch, http.client, json, os, re, shutil, time, urllib.error
+import copy, datetime as dt, fnmatch, http.client, json, os, re, shutil, time, urllib.error
 from pathlib import Path
 import modops
 import modops_add as add

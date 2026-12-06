@@ -25,7 +25,7 @@ class FakeOps:
     def documents(self): return self.case.base / "Redirected Documents"
     def downloads(self): return self.case.owner_downloads
     def runtime_version(self, exe): return (self.events.append(("version", str(exe))), self.runtime)[1]
-    def download(self, url, target): (self.events.append(("download", url)), target.write_bytes(self.case.payloads[url]))
+    def download(self, url, target, sha256=None): (self.events.append(("download", url)), target.write_bytes(self.case.payloads[url]))
     def extract(self, archive, dest, seven_zip):
         self.events.append(("extract", str(archive)))
         if archive.suffix == ".zip":

@@ -1,5 +1,5 @@
 """Offline cache-first Nexus acquisition: cache hits, one grouped click page, quarantine."""
-import os, re, time, unittest, zipfile
+import ast, os, re, time, unittest, zipfile
 from pathlib import Path
 from unittest import mock
 from fixture import FakeMO2, ROOT, modops
@@ -102,9 +102,10 @@ class ArchiveCacheSmoke(FakeMO2, unittest.TestCase):
 
         good = self.archive(self.base / "good.zip", b"good")
         payload, bad = good.read_bytes(), self.archive(self.ctx.downloads / "direct.zip", b"bad")
-        d_row = self.entry("Direct", kind="direct", archive="direct.zip", url="https://example.test/direct.zip", sha256=modops.sha256(good))
+        d_row = self.entry("Direct", kind="direct", archive="direct.zip", url="https://github.com/o/r/releases/download/1/direct.zip", sha256=modops.sha256(good))
         chunks = [payload, b""]
-        with mock.patch.object(modops.urllib.request, "urlopen", return_value=mock.MagicMock(__enter__=lambda s: s, __exit__=lambda *a: False, read=lambda _n: chunks.pop(0))):
+        import modops_net
+        with mock.patch.object(modops_net, "build_opener", return_value=mock.Mock(open=lambda req, timeout: mock.MagicMock(__enter__=lambda s: s, __exit__=lambda *a: False, read=lambda _n: chunks.pop(0)))):
             found = modops.acquire(self.ctx, [d_row], wait_seconds=0)
         self.assertEqual((bad, payload), (found["Direct"], bad.read_bytes()))
         self.assertNotEqual(payload, (self.ctx.downloads / ".dbw-quarantine" / "direct.zip").read_bytes())
@@ -168,10 +169,19 @@ class DefaultCacheAndPolicySmoke(FakeMO2, unittest.TestCase):
             self.assertIsNone(modops.default_download_cache(Path("E:/Games/MO2")))
         with mock.patch.object(modops.os, "name", "nt"), mock.patch.dict(os.environ, {"SystemDrive": "Q:" if drive.upper() != "Q:" else "R:"}):
             self.assertEqual(Path(drive + "\\") / "DBW-Cache", modops.default_download_cache(self.mo2))
-        for path in sorted((ROOT / "tools").glob("*.py")):
+        tools = sorted((ROOT / "tools").glob("*.py"))
+        for path in tools:
             txt = path.read_text(encoding="utf-8")
-            self.assertNotIn("download_link", txt)
             self.assertNotRegex(txt, r"nxm://|files/\d+/download")
+            if path.name != "modops_nexus_api.py": self.assertNotIn("download_link", txt)
+        # F-03: in modops_nexus_api.py, "download_link" lives only in premium_download_url, behind is_premium and fresh.
+        tree = ast.parse((ROOT / "tools" / "modops_nexus_api.py").read_text(encoding="utf-8"))
+        hits = [f for f in ast.walk(tree) if isinstance(f, (ast.FunctionDef, ast.AsyncFunctionDef)) and "download_link" in ast.unparse(f)]
+        self.assertEqual(["premium_download_url"], [f.name for f in hits if not any(g is not f and g in hits for g in ast.walk(f))])
+        self.assertEqual(1, (ROOT / "tools" / "modops_nexus_api.py").read_text(encoding="utf-8").count("download_link"))
+        guard = ast.unparse(hits[0].body[0])
+        self.assertTrue(guard.startswith("if ") and "is_premium" in guard and "fresh" in guard and "is not True" in guard and "raise" in guard, guard)
+        self.assertEqual(86, len(tools))
 
 if __name__ == "__main__":
     unittest.main()

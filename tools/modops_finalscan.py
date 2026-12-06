@@ -1,9 +1,26 @@
-"""Final-winner localisation gate (E7): English left in the final load order, translation files, raw `$` keys."""
+"""Final-winner localisation gate (E7): English, Hangul, Kana and Simplified Chinese left in the final load order,
+CHT font glyphs, translation files and raw `$` keys (M3 X-12, WH-11, WH-12)."""
 import json, re
 from collections import Counter
 from pathlib import Path
+import modops_contracts_leaf as cc
+from modops_size import load_order_master_digest
 import modops_translate as tr
 SCHEMA = "modops.finalscan.v1"
+LEAK_CODES = (("korean_left", "KOREAN_LEFT"), ("japanese_left", "KANA_LEFT"), ("simplified_left", "SIMPLIFIED_LEFT"))
+def script_leak_gate(counts):
+    """Hangul, Kana and Simplified Chinese leaks each fail closed, in that order."""
+    for key, code in LEAK_CODES:
+        if counts.get(key, 0): raise RuntimeError(f"{code}: {counts[key]} winning strings leak")
+def font_glyph_gate(strings, glyphs):
+    """Every visible non-ASCII character must exist in the shipped CHT font (no tofu); no table fails closed."""
+    if (missing := sorted({ch for s in strings for ch in cc.missing_glyphs(s, glyphs)})):
+        raise RuntimeError(f"CHT_GLYPH_MISSING: {len(missing)} glyphs: {''.join(missing[:32])}")
+def ess_master_lock(ess_masters, active_order):
+    """The save's master list must survive, in its order, inside the new active order."""
+    wanted = {m.casefold() for m in ess_masters}
+    kept = [p for p in active_order if p.casefold() in wanted]
+    return None if load_order_master_digest(kept) == load_order_master_digest(ess_masters) else "ESS_MASTER_DIGEST_MISMATCH"
 ALLOWLIST = Path(__file__).resolve().parents[1] / "config" / "final-english-allowlist.json"
 _FILE = re.compile(r"^interface/(?:translations/)?([^/]+)_(english|traditional_chinese|chinese)\.txt$")
 _KEY = re.compile(r"^\$([A-Za-z_][^\r\n]*)$")
@@ -76,7 +93,14 @@ def _translation_files(sc, language):
             try: runtime_keys.update(tr.parse_translation_txt(path))
             except (OSError, ValueError): pass
     return rows, problems, runtime_keys
-def _raw_keys(sc, runtime_keys):
+def _winning_strings(sc):
+    out = []
+    for plugin, texts in _winning_text(sc).values():
+        for origin, oid, rtype, sub, _, value in texts:
+            raw = sc.strings.lookup(plugin["name"], value, tr.strings_kind(rtype, sub))[0] if isinstance(value, int) else value
+            if raw is not None: out.append((f"{plugin['name']} {origin}:{oid:06X} {rtype}.{sub}", tr.decode_text(raw)))
+    return out
+def _raw_keys(sc, runtime_keys, strings):
     found = {}
     def check(text, where):
         if isinstance(text, str) and (m := _KEY.match(text.strip())):
@@ -87,12 +111,10 @@ def _raw_keys(sc, runtime_keys):
             try:
                 for text in tr.mcm_display_strings(json.loads(tr._decode_data(path.read_bytes()))): check(text, f"{rel} ({mod})")
             except (OSError, ValueError): pass
-    for plugin, texts in _winning_text(sc).values():
-        for origin, oid, rtype, sub, _, value in texts:
-            raw = sc.strings.lookup(plugin["name"], value, tr.strings_kind(rtype, sub))[0] if isinstance(value, int) else value
-            if raw is not None: check(tr.decode_text(raw), f"{plugin['name']} {origin}:{oid:06X} {rtype}.{sub}")
+    for where, text in strings: check(text, where)
     return found
-def verify_final_winners(ctx, *, allowlist_path=None, scan=None, language="english", sample_limit=40):
+def verify_final_winners(ctx, *, allowlist_path=None, scan=None, language="english", sample_limit=40, simplified_only=None, glyphs=None):
+    """simplified_only defaults to the OpenCC STCharacters simplified set minus TW-valid characters (tr.SIMPLIFIED_ONLY)."""
     sc = scan if scan is not None else tr.scan_profile(ctx)
     entries, allow_problems = load_allowlist(allowlist_path)
     left, kept, allowed, japanese = [], 0, 0, []
@@ -105,10 +127,17 @@ def verify_final_winners(ctx, *, allowlist_path=None, scan=None, language="engli
         if not (gap["surface"] == "translation_txt" and gap["text"].startswith("$")) and not tr.keep_source_reason(gap["text"]) and _allowed(gap, entries) is None:
             japanese.append(gap)
     patch, (files, file_problems, runtime_keys) = _patch_checks(sc), _translation_files(sc, language)
-    raw = _raw_keys(sc, runtime_keys)
-    counts = {"english_left": len(left), "japanese_left": len(japanese), "english_kept_source": kept, "english_allowlisted": allowed, "translation_files": len(files), "translation_file_problems": len(file_problems), "raw_keys": len(raw), "raw_key_uses": sum(len(v) for v in raw.values()), "conflict_patch_records": patch["records"], "conflict_patch_english": len(patch["english"]), "allowlist_problems": len(allow_problems)}
+    strings = _winning_strings(sc)
+    raw, texts = _raw_keys(sc, runtime_keys, strings), [t for _, t in strings]
+    leak, gate_problems = cc.leak_counts(texts, tr.SIMPLIFIED_ONLY if simplified_only is None else frozenset(simplified_only)), []
+    counts = {"english_left": len(left), "japanese_left": len(japanese), "korean_left": leak["korean_left"], "simplified_left": leak["simplified_left"], "english_kept_source": kept, "english_allowlisted": allowed, "translation_files": len(files), "translation_file_problems": len(file_problems), "raw_keys": len(raw), "raw_key_uses": sum(len(v) for v in raw.values()), "conflict_patch_records": patch["records"], "conflict_patch_english": len(patch["english"]), "allowlist_problems": len(allow_problems)}
+    try: script_leak_gate(counts)
+    except RuntimeError as exc: gate_problems.append(str(exc))
+    try:
+        if glyphs is not None: font_glyph_gate(texts, glyphs)  # glyph table comes from the shipped CHT font
+    except RuntimeError as exc: gate_problems.append(str(exc))
     sample_fields = ("mod", "surface", "plugin", "formid", "record", "subrecord", "text", "class")
-    return {"schema": SCHEMA, "profile": ctx.profile, "plugins_scanned": len(sc.parsed), "ok": not (left or japanese or file_problems or raw or patch["english"] or allow_problems), "counts": counts, "by_surface": dict(Counter(g["surface"] for g in left)), "top_mods": Counter(g["mod"] for g in left).most_common(15), "top_plugins": Counter(g["plugin"] for g in left).most_common(15), "samples": [{k: g[k] for k in sample_fields} for g in left[:sample_limit]], "japanese_samples": [{k: g[k] for k in sample_fields} for g in japanese[:sample_limit]], "conflict_patch": patch, "translation_problems": file_problems, "raw_key_samples": {k: v[:3] for k, v in sorted(raw.items())[:sample_limit]}, "allowlist_problems": allow_problems}
+    return {"schema": SCHEMA, "profile": ctx.profile, "plugins_scanned": len(sc.parsed), "ok": not (left or japanese or file_problems or raw or patch["english"] or allow_problems or gate_problems), "counts": counts, "gate_problems": gate_problems, "by_surface": dict(Counter(g["surface"] for g in left)), "top_mods": Counter(g["mod"] for g in left).most_common(15), "top_plugins": Counter(g["plugin"] for g in left).most_common(15), "samples": [{k: g[k] for k in sample_fields} for g in left[:sample_limit]], "japanese_samples": [{k: g[k] for k in sample_fields} for g in japanese[:sample_limit]], "conflict_patch": patch, "translation_problems": file_problems, "raw_key_samples": {k: v[:3] for k, v in sorted(raw.items())[:sample_limit]}, "allowlist_problems": allow_problems}
 def main(argv=None):
     import argparse
     import modops

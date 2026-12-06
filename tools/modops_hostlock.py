@@ -1,10 +1,11 @@
 """Host lock: one heavy job at a time on this PC (suites, CI, go, game launches)."""
 from __future__ import annotations
-import argparse, ctypes, csv, io, json, os, secrets, shutil, subprocess, sys, tempfile, time
+import argparse, ctypes, csv, io, json, os, secrets, shutil, subprocess, sys, tempfile, time, urllib.error, urllib.parse, urllib.request
 from contextlib import contextmanager
 from ctypes import wintypes
 from pathlib import Path
-from modops_shared import owner_gone, owner_record, read_json_or, run_hidden, terminate_tree
+from modops_hardware import query_dxgi_vram_usage
+from modops_shared import owner_gone, owner_record, read_json_or, run_hidden, terminate_tree, wapi
 TOKEN_ENV, LOCK_ENV = "DBW_HOST_LOCK_TOKEN", "MODOPS_HOST_LOCK"
 LLM_NAMES = frozenset({"abyss", "llama-server", "delta-inference"})
 RAM_MIN_BYTES, VRAM_MIN_MIB = 64 * 1024 ** 3, 24 * 1024
@@ -87,6 +88,95 @@ def guard_game_launch() -> None:
             time.sleep(2)
             vram = free_vram_mib()
     if ram < RAM_MIN_BYTES or vram < VRAM_MIN_MIB: raise HostLockError(f"game launch refused: free RAM {ram / 1024 ** 3:.1f} GB (need 64), free VRAM {vram / 1024:.1f} GB (need 24); stopped LLM pids {stopped}" + (f"; {comfy}" if comfy else ""))
+GPU_MUTEX, GIB, PROBE_TIMEOUT_S, WAIT_ABANDONED = "Local\\DBW_GPU_MUTEX_v1", 1 << 30, 0.8, 0x00000080
+HANDOFF_TIMEOUT_S, HANDOFF_POLL_S = 6.0, 0.25  # bounded 5-8 s wait for Ollama to free VRAM
+class ModelGuardError(Exception):
+    def __init__(self, status, reason):
+        self.status, self.reason = status, reason
+        super().__init__(reason)
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl): raise urllib.error.HTTPError(req.full_url, code, "REDIRECT_REFUSED", headers, fp)
+def _loopback_json(url, payload=None):  # literal 127.0.0.1 only (names can rebind), no env proxy, no redirect
+    if urllib.parse.urlsplit(url).hostname != "127.0.0.1": raise ModelGuardError("UNAVAILABLE", "LOCAL_URL_NOT_LOOPBACK")
+    data = None if payload is None else json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json", "Accept": "application/json", "Connection": "close"})
+    with urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect).open(req, timeout=PROBE_TIMEOUT_S) as resp: return json.loads(resp.read(1 << 20))
+def evict_ollama(port, resident, *, http_post=None):  # keep_alive 0 frees VRAM before a GPU stage
+    for name in resident: (http_post or _loopback_json)(f"http://127.0.0.1:{int(port)}/api/generate", {"model": name, "keep_alive": 0})
+def vram_floor_ok(free, total, stage_min): return free >= stage_min + max(2 * GIB, int(0.15 * total))
+def handoff_gpu_to_skyrim(port, *, vram_usage=None, stage_min=0, http_get=None, http_post=None, timeout_s=HANDOFF_TIMEOUT_S, clock=time.monotonic, sleep=time.sleep):
+    """Evict every resident Ollama model, then wait for /api/ps == [] and, if any was resident, the VRAM floor.
+    A port nobody listens on means Ollama is not running: nothing is resident. Unrelated desktop VRAM churn is never compared."""
+    if not 5.0 <= timeout_s <= 8.0: raise ValueError("HANDOFF_TIMEOUT_OUT_OF_RANGE")
+    get, probe, ps_url = http_get or _loopback_json, vram_usage or query_dxgi_vram_usage, f"http://127.0.0.1:{int(port)}/api/ps"
+    def listed():
+        try: return [m["name"] for m in get(ps_url).get("models", [])]
+        except OSError as exc:  # urllib wraps only connect-phase errors in URLError; Windows loopback refusal outlasts 0.8 s
+            if isinstance(getattr(exc, "reason", exc), ConnectionRefusedError) or isinstance(exc, urllib.error.URLError) and isinstance(exc.reason, TimeoutError): return []
+            raise
+        except (KeyError, AttributeError, TypeError, ValueError) as exc: raise ModelGuardError("GPU_LEASE_REFUSED", "OLLAMA_PS_MALFORMED") from exc
+    if not (resident := listed()): return {"ok": True, "status": "GPU_HANDED_OFF", "evicted": []}
+    evict_ollama(port, resident, http_post=http_post)
+    deadline = clock() + timeout_s
+    while True:
+        # shortcut: no DXGI reading (None) leaves /api/ps as the only evidence; grant_gpu_stage still refuses unverified VRAM
+        if not listed() and (not resident or (vram := probe()) is None or vram_floor_ok(*vram, stage_min)):
+            return {"ok": True, "status": "GPU_HANDED_OFF", "evicted": resident}
+        if clock() >= deadline: raise ModelGuardError("GPU_LEASE_REFUSED", "OLLAMA_EVICT_TIMEOUT")
+        sleep(HANDOFF_POLL_S)
+_HELD = set()  # a Windows mutex is re-entrant for its owner thread, so in-process holders are tracked here
+class GpuLease:
+    """<mo2_root>/modops/gpu_lease.lock behind a named mutex: one GPU holder (LLM or graphics stage) at a time.
+    WAIT_ABANDONED means a holder died mid-stage, so the GPU is dirty: on_abandoned (Ollama eviction) reruns and the
+    stale file goes. Local mutexes are per session, so a file whose owner still lives (runner vs desktop) is kept."""
+    def __init__(self, mo2_root, holder, *, mutex_name=GPU_MUTEX, on_abandoned=None):
+        self.path, self.holder, self.mutex_name, self._h = Path(mo2_root) / "modops" / "gpu_lease.lock", holder, mutex_name, None
+        self.on_abandoned, self.abandoned = on_abandoned, False
+    def __enter__(self):
+        if self.mutex_name in _HELD: raise ModelGuardError("GPU_LEASE_BUSY", self.mutex_name)
+        if os.name == "nt":
+            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            self._h = wapi(k32, "CreateMutexW", wintypes.HANDLE, wintypes.LPVOID, wintypes.BOOL, wintypes.LPCWSTR)(None, False, self.mutex_name)
+            rc = wapi(k32, "WaitForSingleObject", wintypes.DWORD, wintypes.HANDLE, wintypes.DWORD)(self._h, 0) if self._h else None
+            if rc not in (0, WAIT_ABANDONED):
+                self._close(False)
+                raise ModelGuardError("GPU_LEASE_BUSY", self.mutex_name)
+            self.abandoned = rc == WAIT_ABANDONED
+        try:  # from here on we own the mutex (an abandoned one too), so every failure must release it
+            if self.abandoned or (self.path.exists() and owner_gone(read_json_or(self.path))):  # a dead holder left the GPU dirty too
+                self.abandoned = True
+                self.path.unlink(missing_ok=True)
+                if self.on_abandoned: self.on_abandoned()
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            try: fd = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            except FileExistsError: raise ModelGuardError("GPU_LEASE_BUSY", str(self.path)) from None
+            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f: json.dump({"holder": self.holder, **owner_record()}, f)
+        except BaseException:
+            self._close(True)
+            raise
+        _HELD.add(self.mutex_name)
+        return self
+    def __exit__(self, *exc):
+        try: self.path.unlink(missing_ok=True)
+        finally:
+            _HELD.discard(self.mutex_name)
+            self._close(True)
+    def _close(self, owned):
+        if self._h:
+            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            if owned: wapi(k32, "ReleaseMutex", wintypes.BOOL, wintypes.HANDLE)(self._h)
+            wapi(k32, "CloseHandle", wintypes.BOOL, wintypes.HANDLE)(self._h)
+        self._h = None
+def grant_gpu_stage(mo2_root, stage, stage_min, *, vram_query=None, evict=None, mutex_name=GPU_MUTEX):  # lease, evict, floor
+    lease = GpuLease(mo2_root, stage, mutex_name=mutex_name, on_abandoned=evict).__enter__()
+    try:
+        if evict and not lease.abandoned: evict()
+        vram = (vram_query or query_dxgi_vram_usage)()
+        if vram is None or not vram_floor_ok(*vram, stage_min): raise ModelGuardError("GPU_LEASE_REFUSED", "VRAM_UNVERIFIED" if vram is None else "VRAM_FLOOR")
+    except BaseException:
+        lease.__exit__(None, None, None)
+        raise
+    return lease
 def _main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description="Run a command while holding the host lock.")
     run = parser.add_subparsers(dest="cmd", required=True).add_parser("run")

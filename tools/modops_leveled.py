@@ -4,14 +4,12 @@ from pathlib import Path
 from modops_conflicts import (COMPRESSED, PluginError, decompress_record, iter_records, iter_subrecords,
                               pack_grup, pack_record, pack_subrecord, read_tes4, resolve_formid, stat_sha256)
 from modops_decision_engine import compact_masters, read_record, tes4_bytes as _tes4_bytes
-from modops_shared import hash_file
 TYPES = (b"LVLI", b"LVLN", b"LVSP")
 MOD_NAME, OUTPUT_NAME, RECEIPT_NAME, RECEIPT_SCHEMA = "ModOps - Leveled List Merge", "ModOps - Leveled List Merge.esp", ".modops-generate.json", "modops.leveled-merge-receipt.v1"
 VERSION, MAX_ENTRIES, MAX_MASTERS, DELETED = 2, 255, 254, 0x20
 KNOWN = {b"EDID", b"OBND", b"LVLD", b"LVLF", b"LVLG", b"LLCT", b"LVLO", b"COED", b"MODL", b"MODT", b"MODC"}
 def _resolve(form_id, masters, own): return resolve_formid(form_id, masters, own)
 def _sub(tag, payload): return pack_subrecord(tag, payload)
-def _plugin_sha(path): return stat_sha256(path)
 def read_lists(path):
     path = Path(path)
     lists, errors = {}, []
@@ -141,7 +139,6 @@ def fingerprint(order, visible, exclude=(OUTPUT_NAME,), cache=None):
     if cache is not None:
         for stale in [k for k in cache if k not in used]: del cache[stale]
     return hashlib.sha256(json.dumps({"version": VERSION, "plugins": rows}, ensure_ascii=False).encode("utf-8")).hexdigest()
-def sha256_file(path): return hash_file(Path(path))
 def summarize(result):
     by_type, by_mod = {}, {}
     for row in result["plan"]:

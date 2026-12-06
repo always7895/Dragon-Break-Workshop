@@ -1,32 +1,11 @@
 #!/usr/bin/env python3
 """Skyrim SE 1.7.104 / MO2 installer (Python standard library only)."""
 from __future__ import annotations
-import argparse
+import argparse, contextlib, ctypes, datetime as dt, fnmatch, hashlib, json, ntpath, os, re, shutil, stat, struct, subprocess, sys, tempfile, time, unicodedata, zipfile
+import urllib.error, urllib.parse, urllib.request, xml.etree.ElementTree as ET
 from collections import Counter
-import contextlib
 from contextlib import contextmanager
-import ctypes
-import datetime as dt
-import fnmatch
-import hashlib
-import json
-import ntpath
-import os
 from pathlib import Path
-import re
-import shutil
-import stat
-import struct
-import subprocess
-import sys
-import tempfile
-import time
-import unicodedata
-import urllib.error
-import urllib.parse
-import urllib.request
-import xml.etree.ElementTree as ET
-import zipfile
 from modops_shared import (
     OWNER_SUFFIX, DesktopLeaseError, active_plugins_list, aside_owner, atomic_replace_bytes,
     backup_completion_identity, backup_directory_identity, checked_win32, direct_backup_manifests,
@@ -44,6 +23,7 @@ RUNTIME = "1.7.104"
 NEXUS_GAME = 1704
 NEXUS_API = "https://api.nexusmods.com/v2/graphql"
 GITHUB_API = "https://api.github.com"
+DOWNLOAD_HOSTS = ("github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com", "raw.githubusercontent.com", "codeload.github.com")
 SEVEN_ZIP = {"version": "26.06", "url": "https://github.com/ip7z/7zip/releases/download/26.06/7z2606-extra.7z", "sha256": "396c180f12d2247c24b0b1fcd482c6fc2a2700f61211ffede1061dd971f5e104",}
 PANDORA_REPO = "Monitor221hz/Pandora-Behaviour-Engine-Plus"
 PANDORA_TAG = "v5.0.0-beta"
@@ -67,6 +47,7 @@ SKSE_VERSION = (2, 3, 1)
 LOOSE_DATA_SUFFIXES = {".dll", ".pex", ".nif", ".dds", ".swf", ".hkx", ".xwm", ".fuz"}
 _ARCHIVE_RESERVED_NAMES = frozenset({"CON", "PRN", "AUX", "NUL"} | {p + str(n) for p in ("COM", "LPT") for n in (*range(1, 10), "¹", "²", "³")})
 _XML_DECL = re.compile(r"^\s*<\?xml[^>]*?\?>", re.I)
+_FOMOD_RANK = {"Required": 0, "Recommended": 1, "Optional": 2, "CouldBeUsable": 3}  # lower dominates
 _XML_DECL_ENC = re.compile(r"""\s+encoding\s*=\s*(?:"([^"]*)"|'([^']*)')""", re.I)
 _PLUGIN_EXTS = (".esp", ".esm", ".esl")
 class ModopsError(Exception):
@@ -249,11 +230,9 @@ def read_catalogue(ctx: Context):
 def request_json(url, *, payload=None, headers=None):
     _req(url.startswith("https://"), "only HTTPS metadata requests allowed")
     h = {"User-Agent": "dragon-break-workshop/1", "Accept": "application/vnd.github+json", **({"Content-Type": "application/json"} if (raw := json.dumps(payload).encode() if payload is not None else None) is not None else {}), **(headers or {})}
-    try:
-        with urllib.request.urlopen(urllib.request.Request(url, data=raw, headers=h), timeout=30) as resp:
-            _req(len((data := resp.read(MAX_JSON + 1))) <= MAX_JSON, "metadata response too large")
-            return json.loads(data)
-    except (OSError, ValueError) as exc: raise ModopsError(f"metadata unavailable for {urllib.parse.urlsplit(url).hostname}: {type(exc).__name__}") from exc
+    import modops_net  # S-1: exact host, no proxy, redirects refused
+    try: return modops_net.fetch_json(url, hosts=("api.github.com",), headers=h, data=raw, timeout=30, max_bytes=MAX_JSON)
+    except (OSError, ValueError, modops_net.NetRefused) as exc: raise ModopsError(f"metadata unavailable for {urllib.parse.urlsplit(url).hostname}: {type(exc).__name__}") from exc
 def github_asset(repo, tag, asset_name=None, previous=None):
     _req(re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", str(repo)), "invalid GitHub repository")
     _req(re.fullmatch(r"[A-Za-z0-9._+-]+", str(tag)), "invalid pinned release tag")
@@ -274,15 +253,9 @@ def download_verified(url: str, path: Path, expected: str):
         check_hash(path, expected)
         return path
     path.parent.mkdir(parents=True, exist_ok=True)
-    partial, h = path.with_name(path.name + ".part"), hashlib.sha256()
-    try:
-        with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "dragon-break-workshop/1"}), timeout=90) as resp, partial.open("wb") as dst:
-            while chunk := resp.read(1 << 20):
-                dst.write(chunk)
-                h.update(chunk)
-        _req(h.hexdigest() == expected.lower(), f"downloaded {path.name}: SHA256 mismatch")
-        os.replace(partial, path)
-    finally: partial.unlink(missing_ok=True)
+    import modops_net  # S-1: streamed to a .part file, pinned, redirect hops revalidated against DOWNLOAD_HOSTS
+    try: modops_net.fetch_to_file(url, str(path), sha256=expected.lower(), hosts=DOWNLOAD_HOSTS, headers={"User-Agent": "dragon-break-workshop/1"}, timeout=90)
+    except modops_net.NetRefused as exc: raise ModopsError(f"downloaded {path.name}: {'SHA256 mismatch' if exc.code == 'HASH_MISMATCH' else exc}") from None
     return path
 _nexus_next_call = 0.0
 def nexus_query(query, variables):
@@ -545,7 +518,7 @@ def _fomod_deps(node, flags, active_file, installed_file=None):
         elif tag == "gameDependency": results.append(GAME_VERSION >= runtime_tuple(child.get("version") or ""))
         elif tag in ("foseDependency", "skseDependency", "scriptExtenderDependency"): results.append(SKSE_VERSION >= runtime_tuple(child.get("version") or ""))
         elif tag == "fommDependency": results.append(True)
-        elif tag == "dependencies": results.append(_fomod_deps(child, flags, active_file, installed_file))
+        elif tag in ("dependencies", "compositeDependency"): results.append(_fomod_deps(child, flags, active_file, installed_file))
     return True if not results else (any(results) if node.get("operator", "And") == "Or" else all(results))
 def fomod_file_active(ctx: Context, rel: str):
     if not (rel := _fomod_path(rel)): return False
@@ -564,9 +537,48 @@ def install_rule_inputs(rules: dict, entry: dict):
     if (prefs := [{"group": p.get("group"), "option_substring": p["option_substring"]} for p in rules.get("fomod_preferences", []) if fnmatch.fnmatch(entry["name"].lower(), p.get("mod_glob", "").lower()) and p.get("option_substring")]): result["fomod_preferences"] = prefs
     for rule in (rule for rule in ("variant_subdir", "clear_esl_flags") if key in rules.get(rule, {})): result[rule] = rules[rule][key]
     if wanted_plugins := rules.get("fomod_plugins", {}).get(entry["name"]): result["fomod_plugins"] = list(wanted_plugins)
+    locks_map = rules.get("fomod_locks", {})
+    if (locks := locks_map.get(key)) is None and type(fb := entry.get("fomod_choice_fileid")) is int: locks = locks_map.get(f"{entry.get('modid')}:{fb}")
+    if locks is None: locks = locks_map.get(entry["name"])
+    if isinstance(locks, dict): result["fomod_locks"] = locks  # Phase R decision locks
     return result
+def install_rule_inputs_current(meta: dict, expected: dict) -> bool:
+    """A pre-lock receipt whose recorded answers match every locked group (by multiset) needs no reinstall."""
+    if (actual := meta.get("install_rule_inputs", {})) == expected:
+        return True
+    if not isinstance(actual, dict) or "fomod_locks" in actual or "fomod_locks" not in expected:
+        return False
+    if {k: v for k, v in expected.items() if k != "fomod_locks"} != actual:
+        return False
+    if not isinstance(locks := expected["fomod_locks"], dict) or not isinstance(answers := meta.get("fomod"), list):
+        return False
+    if not all(isinstance(a, str) for a in answers):
+        return False
+    groups, seen_choices = {}, {}
+    for lk, lock in locks.items():
+        if not isinstance(lk, str) or not isinstance(lock, dict):
+            return False
+        if not isinstance(sha := lock.get("candidates_sha256"), str) or not re.fullmatch(r"[0-9a-f]{64}", sha):
+            return False
+        if not isinstance(raw := lock.get("choice"), list) or not all(isinstance(c, str) for c in raw) or len(set(raw)) != len(raw):
+            return False
+        if not raw and lk.count("/") > 1:
+            return False  # empty choice with a slash in step_name cannot prove group name unambiguously without ModuleConfig
+        grp = lk if any(a.startswith(lk + " / ") for a in answers) else lk.split("/", 1)[-1]
+        sig = tuple(sorted(raw))
+        if grp in seen_choices and seen_choices[grp] != sig:
+            return False  # repeated group name with distinct choices could swap across steps
+        seen_choices[grp] = sig
+        groups.setdefault(grp, Counter()).update(f"{grp} / {c}" for c in raw)
+    return all(want == Counter(a for a in answers if a.startswith(grp + " / ")) for grp, want in groups.items())
+def fomod_candidates_sha256(names): return hashlib.sha256("\n".join(sorted(names)).encode("utf-8")).hexdigest()
+class FomodEscalation(ModopsError):
+    """Two or more equal FOMOD options and no preference or lock: a keyed Phase S fomod_choice, never a guess."""
+    def __init__(self, payload):
+        super().__init__(f"FOMOD_CHOICE_ESCALATE {payload['step']}/{payload['group_name']}: {[c['name'] for c in payload['candidates']]}")
+        self.payload = payload
 def read_fomod_xml(path: Path):
-    raw = Path(path).read_bytes()
+    _req(len(raw := Path(path).read_bytes()) <= 4 << 20, f"{Path(path).name}: FOMOD XML_TOO_LARGE")
     if raw.startswith(b"\xef\xbb\xbf"): text = raw[3:].decode("utf-8", "replace")
     elif raw.startswith((b"\xff\xfe", b"\xfe\xff")): text = raw.decode("utf-16", "replace")
     elif b"\x00" in raw[:256]: text = raw.decode("utf-16-le" if raw[1:2] == b"\x00" else "utf-16-be", "replace")
@@ -579,10 +591,11 @@ def read_fomod_xml(path: Path):
             try: text = raw.decode(enc or "cp1252")
             except (LookupError, UnicodeDecodeError): text = raw.decode("cp1252", "replace")
     text = text.lstrip("\ufeff")
+    _req(not any(t in text.upper() for t in ("<!DOCTYPE", "<!ENTITY", "<!ELEMENT", "<!ATTLIST")), f"{Path(path).name}: FOMOD DTD_FORBIDDEN")
     if head := _XML_DECL.match(text): text = _XML_DECL_ENC.sub("", head.group(0)) + text[head.end():]
     try: return ET.fromstring(text)
     except ET.ParseError as exc: raise ModopsError(f"{Path(path).name}: invalid FOMOD XML: {exc}") from exc
-def assemble_fomod(extracted: Path, target: Path, rules: dict, entry: dict, active_file=None, installed_file=None):
+def assemble_fomod(extracted: Path, target: Path, rules: dict, entry: dict, active_file=None, installed_file=None, archive_sha256=None):
     root = normalize_root(extracted)
     configs, mappings, inputs = [p for p in root.rglob("ModuleConfig.xml") if p.parent.name.lower() == "fomod"], [], install_rule_inputs(rules, entry)
     variant, plugin_wanted = inputs.get("variant_subdir"), {str(n).casefold() for n in inputs.get("fomod_plugins", [])}
@@ -648,9 +661,19 @@ def assemble_fomod(extracted: Path, target: Path, rules: dict, entry: dict, acti
     for src in (src for src in root.iterdir() if src.name.lower() not in all_sources and src.name.lower() != "fomod"):
         if src.name.lower() == "data": mappings.extend((c, target / c.name) for c in src.iterdir())
         elif not skip_plugin(src): mappings.append((src, target / src.name))
+    def forced(step_idx, step_name, group_name, kind, choices, usable, types):
+        """The answer the author forced (one top-ranked option), else a keyed escalation; never usable[:1]."""
+        rank = {id(c): _FOMOD_RANK.get(types[id(c)], 2) for c in usable}
+        top = [c for c in usable if rank[id(c)] == min(rank.values())]
+        if kind == "SelectAtLeastOne" and top and rank[id(top[0])] <= 1: return [c for c in usable if rank[id(c)] <= 1]
+        if len(top) == 1 and (kind != "SelectAtMostOne" or rank[id(top[0])] <= 1): return top
+        if kind == "SelectAtMostOne" and (not top or rank[id(top[0])] > 1): return []  # no author default: install nothing
+        _req(len(top) >= 2, f"{entry['name']}: FOMOD_CHOICE_UNMAPPED NO_USABLE_OPTION {step_name}/{group_name}")
+        raise FomodEscalation({"phase": "S", "kind": "fomod_choice", "archive_sha256": archive_sha256 or entry.get("sha256") or hash_file(configs[0], "sha256"), "step_idx": step_idx, "step": step_name,
+                               "group_name": group_name, "group_type": kind, "candidates_sha256": fomod_candidates_sha256(c.get("name", "") for c in choices), "candidates": [{"name": c.get("name", ""), "type": types[id(c)]} for c in top]})
     queue_files(doc.find("requiredInstallFiles"))
-    option_types = {}
-    for step in ordered(doc.find("installSteps"), "installStep"):
+    option_types, locks, visible_choices = {}, inputs.get("fomod_locks", {}), []
+    for step_idx, step in enumerate(ordered(doc.find("installSteps"), "installStep")):
         if (vis := step.find("visible")) is not None and not _fomod_deps(vis, flags, active_file, installed_file): continue
         step_name = step.get("name", "")
         for group in ordered(step.find("optionalFileGroups"), "group"):
@@ -660,15 +683,32 @@ def assemble_fomod(extracted: Path, target: Path, rules: dict, entry: dict, acti
             required, recommended = [c for c in usable if types[id(c)] == "Required"], [c for c in usable if types[id(c)] == "Recommended"]
             preferred = [c for c in usable if any((g is None or g.casefold() == group_name.casefold()) and p.lower() in f"{step_name} / {group_name} / {c.get('name', '')}".lower() for g, p in prefs)]
             if plugin_wanted: preferred += [c for c in usable if c not in preferred and provides_wanted(c)]
-            selected = (usable if kind == "SelectAll" else preferred if preferred else (runtime_compatible(usable)[:1] or recommended[:1] or (usable[:1] if kind == "SelectExactlyOne" else [])) if kind in ("SelectExactlyOne", "SelectAtMostOne") else (recommended or usable[:1]) if kind == "SelectAtLeastOne" else recommended)
-            for choice in (selected := (required or selected)[:1] if kind in ("SelectExactlyOne", "SelectAtMostOne") else list(dict.fromkeys(required + selected))):
+            locked_pick = None  # an empty lock is a real answer for SelectAtMostOne/SelectAny, never a falsy fall-through
+            if (lock := locks.get(f"{step_name}/{group_name}", locks.get(group_name))) is not None:  # bound to the full candidate set it saw
+                _req(isinstance(lock, dict) and lock.get("candidates_sha256") == fomod_candidates_sha256(c.get("name", "") for c in choices), f"{entry['name']}: FOMOD_CHOICE_UNMAPPED PRESET_STALE {step_name}/{group_name}")
+                raw = lock.get("choice")
+                _req(isinstance(raw, list) and all(isinstance(x, str) for x in raw) and len(set(raw)) == len(raw), f"{entry['name']}: FOMOD_CHOICE_UNMAPPED PRESET_INVALID {step_name}/{group_name}")
+                matched = [c for c in usable if c.get("name") in (pick := set(raw))]
+                size_ok = {"SelectExactlyOne": len(pick) == 1, "SelectAtMostOne": len(pick) <= 1, "SelectAtLeastOne": len(pick) >= 1, "SelectAll": len(pick) == len(usable)}.get(kind, True)
+                _req(len(matched) == len(pick) and all(c in matched for c in required) and size_ok, f"{entry['name']}: FOMOD_CHOICE_UNMAPPED PRESET_INVALID {step_name}/{group_name}")
+                locked_pick = matched
+            _req(len(required) <= 1 or kind not in ("SelectExactlyOne", "SelectAtMostOne"), f"{entry['name']}: FOMOD_CHOICE_UNMAPPED CONTRADICTORY_REQUIRED {step_name}/{group_name}")
+            one_of = kind in ("SelectExactlyOne", "SelectAtMostOne")
+            if locked_pick is not None: selected = locked_pick
+            elif kind == "SelectAll": selected = usable
+            elif preferred: selected = preferred
+            elif not one_of and kind != "SelectAtLeastOne": selected = recommended
+            elif required and one_of: selected = required
+            else: selected = forced(step_idx, step_name, group_name, kind, choices, rc if one_of and (rc := runtime_compatible(usable)) else usable, types)
+            visible_choices += choices
+            for choice in (selected := (required or selected)[:1] if one_of else list(dict.fromkeys(required + selected))):
                 answers.append(group_name + " / " + choice.get("name", ""))
                 for flag in choice.findall("conditionFlags/flag"): flags[flag.get("name", "")] = flag.text or ""
                 queue_files(choice.find("files"))
     if (conditional := doc.find("conditionalFileInstalls")) is not None:
         for pat in (pat for pat in conditional.findall("patterns/pattern") if _fomod_deps(pat.find("dependencies"), flags, active_file, installed_file)): queue_files(pat.find("files"))
-    for choice in doc.findall(".//optionalFileGroups/group/plugins/plugin"):
-        ctype = option_types.get(id(choice)) or option_type(choice)
+    for choice in visible_choices:  # an invisible step's alwaysInstall/installIfUsable files never install
+        ctype = option_types[id(choice)]
         for node in (node for node in choice.findall("files/*") if node.get("alwaysInstall", "false").casefold() == "true" or (ctype != "NotUsable" and node.get("installIfUsable", "false").casefold() == "true")): queue_files([node])
     for _, _, node in sorted(pending.values(), key=lambda item: (item[0], item[1])): mappings.extend(_source_mappings([node], root, target))
     _copy_payloads(mappings, target)
@@ -779,7 +819,7 @@ def _notify_once(ctx, attr: str, name: str, msg: str) -> bool:
 def requires_install(ctx: Context, entry: dict, *, update=False):
     if not (folder := ctx.mo2 / "mods" / entry["name"]).is_dir() or update: return True
     meta = installed_meta(ctx, entry)
-    if (folder / ".modops-install.json").is_file() and meta.get("install_rule_inputs", {}) != install_rule_inputs(ctx.rules, entry):
+    if (folder / ".modops-install.json").is_file() and not install_rule_inputs_current(meta, install_rule_inputs(ctx.rules, entry)):
         rule_changed = True
         if entry.get("kind") == "nexus":
             names = {n.casefold() for n in (meta.get("archive"), entry.get("archive")) if isinstance(n, str) and n}
@@ -895,7 +935,7 @@ def install_one(ctx: Context, entry: dict, archive: Path, *, expected_sha256=Non
         unpacked, staged = temp / "unpacked", temp / "staged"
         extract(archive, unpacked, ctx.seven_zip)
         staged.mkdir()
-        choices, excluded, transformed = assemble_fomod(unpacked, staged, ctx.rules, entry, active_file=lambda rel: fomod_file_active(ctx, rel), installed_file=lambda rel: fomod_file_installed(ctx, rel)), _remove_excluded_files(staged, entry), []
+        choices, excluded, transformed = assemble_fomod(unpacked, staged, ctx.rules, entry, active_file=lambda rel: fomod_file_active(ctx, rel), installed_file=lambda rel: fomod_file_installed(ctx, rel), archive_sha256=digest), _remove_excluded_files(staged, entry), []
         if pairs := install_transform_plan(entry):
             files, vacated = _staged_file_map(staged, "INSTALL_TRANSFORM_UNVERIFIED"), set()
             for src_rel, dest_rel in pairs:
@@ -955,15 +995,19 @@ def exact_nexus_file(entry, lookup=None):
     resolved = dict(entry, fileid=int(choices[0]["fileId"]))
     print(f"[acquire] {entry['name']}: resolved exact Nexus file #{resolved['fileid']}")
     return resolved
-def nexus_link(e): return f"https://www.nexusmods.com/skyrimspecialedition/mods/{int(e['modid'])}?tab=files&file_id={int(e['fileid'])}"
+_NMM = False  # set per click page: owner_click calls nexus_link without ctx; &nmm=1 hands the click to MO2
+def nexus_link(e): return f"https://www.nexusmods.com/skyrimspecialedition/mods/{int(e['modid'])}?tab=files&file_id={int(e['fileid'])}" + ("&nmm=1" if _NMM else "")
 def nexus_click_page(entries, output: Path, *, arrived=(), optional=(), compat_candidates=(), needs_fomod_pin=(), cache_roots=(), cache_groups=("required", "compat", "4k")):
     import modops_owner_click as owner_click
     try: owner_click.write_owner_page(output, required=list(entries), optional_4k=list(optional), compat_candidates=list(compat_candidates), needs_fomod_pin=list(needs_fomod_pin), cache_roots=list(cache_roots), arrived=set(arrived), cache_groups=cache_groups)
     except ValueError as exc: raise ModopsError(str(exc)) from exc
     return output
 def write_owner_click_page(ctx, entries, arrived=()):
-    import modops_owner_click as owner_click
-    return owner_click.write_page_with_state(ctx, entries, arrived=arrived, optional=getattr(ctx, "_texture_optional", None))
+    global _NMM
+    import modops_owner_click as owner_click, modops_nexus_api
+    _NMM = modops_nexus_api.mo2_handler_matches(ctx) is True
+    try: return owner_click.write_page_with_state(ctx, entries, arrived=arrived, optional=getattr(ctx, "_texture_optional", None))
+    finally: _NMM = False
 def identify_nexus_downloads(entries, folder: Path, hash_lookup=None):
     hash_lookup, pending, resolved = hash_lookup or nexus_file_hash, {(int(e["modid"]), int(e["fileid"])): e for e in entries}, {}
     if folder.exists():
@@ -1365,6 +1409,8 @@ def game_save_backup(ctx):
     return budget.backup
 def game_launch_claim(ctx):
     import modops_hostlock
+    try: modops_hostlock.handoff_gpu_to_skyrim(11434)  # Ollama (not a guarded LLM server) unloads its models before the game takes the GPU
+    except (modops_hostlock.ModelGuardError, OSError, ValueError) as exc: print(f"[hostlock] Ollama handoff: {exc}", flush=True)
     try: modops_hostlock.guard_game_launch()
     except modops_hostlock.HostLockError as exc: raise ModopsError(str(exc)) from None
     if (budget := getattr(ctx, "_go_launch_budget", None)) is not None: budget.claim()

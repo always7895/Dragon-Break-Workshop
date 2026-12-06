@@ -1,6 +1,7 @@
 """Modlist sizes: 1,000 baseline, 500-mod increments, at most 10,000."""
 from __future__ import annotations
 import datetime as dt
+import hashlib
 import json
 from functools import lru_cache
 from pathlib import Path
@@ -87,15 +88,22 @@ def describe_go_resize(ctx, catalogue, selected_rows, *, allow_save_loss=False):
         if prev_high is not None: ctx._size_higher_count = prev_high
     older, current = {r["name"].casefold(): r for r in old_rows}, {r["name"].casefold(): r for r in selected_rows}
     enabled, disabled = [r["name"] for k, r in current.items() if k not in older], [r["name"] for k, r in older.items() if k not in current]
-    print(f"[size] explicit resize: {before} -> {after}" + (" (UNVERIFIED: above the audited 1000 tier)" if size_label(after) == "UNVERIFIED" else ""))
+    print(f"[size] explicit resize: {before} -> {after}" + (f" (UNVERIFIED: above the audited {VERIFIED_MAX} tier)" if size_label(after) == "UNVERIFIED" else ""))
     for n in sorted(enabled, key=str.casefold): print("[size] enable " + n)
     for n in sorted(disabled, key=str.casefold): print("[size] disable " + n)
-    if after < before and disabled and not allow_save_loss:
-        lost, (used, uncertain) = {p.casefold() for n in disabled for p in older[n.casefold()].get("plugins", [])}, newest_save_plugin_sets(ctx)
-        affected = sorted(lost & used)
-        if affected or uncertain:
-            _error(f"size {after} would disable save plugins: {', '.join(affected) if affected else 'unverified save headers'}; use go --size {after} --allow-save-loss to proceed")
+    if disabled and not allow_save_loss and (lock := resize_save_lock(old_rows, selected_rows, *newest_save_plugin_sets(ctx))):
+        _error(f"size {after} would disable save plugins: {lock.partition(': ')[2] or 'unverified save headers'}; use go --size {after} --allow-save-loss to proceed")
     return {"previous": before, "new": after, "enabled": enabled, "disabled": disabled}
+def resize_save_lock(old_rows, new_rows, save_plugins, uncertain=(), *, allow_save_loss=False, has_saves=True):
+    """C-5: any resize direction (upward, same-tier renewal, downward) that drops a save's plugin is locked."""
+    current = {r["name"].casefold() for r in new_rows}
+    gone = [r for r in old_rows if r["name"].casefold() not in current]
+    if not gone or allow_save_loss or not has_saves: return None
+    lost = {p.casefold() for r in gone for p in r.get("plugins", [])}
+    if (affected := sorted(lost & {p.casefold() for p in save_plugins})): return "QUARANTINED_SAVE_LOCK: " + ", ".join(affected)
+    return "SAVE_PLUGIN_LIST_UNVERIFIED" if uncertain else None
+def load_order_master_digest(masters):
+    return hashlib.sha256("\n".join(m.casefold() for m in masters).encode("utf-8")).hexdigest()
 def tier_of(row, policy): return validate_tier(row.get("tier", policy["size_base"]), policy, label=f"{row.get('name', 'entry')}.tier")
 def counts(catalogue):
     policy, res = size_policy(catalogue), {}

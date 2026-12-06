@@ -42,7 +42,7 @@ class UniversalModelsTests(unittest.TestCase):
 
     def test_protocol_adapters_vision_and_redaction(self):
         secret, calls, ans = "sk-test-secret-never-log-987654321", [], json.dumps({"choice": "ok", "confidence": 0.98, "reason": "menu sharp"})
-        cfg = self._write_cfg({"providers": [{"id": "oai", "protocol": "openai", "base_url": "https://api.openai.com/v1", "models": ["gpt-5"], "allow_paid": True, "api_key_env": "DBW_TEST_KEY"},
+        cfg = self._write_cfg({"allow_paid": True, "providers": [{"id": "oai", "protocol": "openai", "base_url": "https://api.openai.com/v1", "models": ["gpt-5"], "allow_paid": True, "api_key_env": "DBW_TEST_KEY"},
                                              {"id": "ant", "protocol": "anthropic", "base_url": "https://api.anthropic.com", "models": ["claude-sonnet-5"], "allow_paid": True, "api_key_env": "DBW_TEST_KEY"},
                                              {"id": "gem", "protocol": "gemini", "base_url": "https://generativelanguage.googleapis.com", "models": ["gemini-4-neon"], "allow_paid": True, "api_key_env": "DBW_TEST_KEY"},
                                              {"id": "oll", "protocol": "ollama", "base_url": "http://127.0.0.1:11434", "models": ["qwen3-vl"], "supports_vision": True}],
@@ -54,7 +54,7 @@ class UniversalModelsTests(unittest.TestCase):
             if ":generateContent" in url: return {"candidates": [{"content": {"parts": [{"text": ans}]}}]}
             if url.endswith("/api/chat"): return {"message": {"content": ans}}
             raise AssertionError(f"unexpected URL {url}")
-        with mock.patch.dict(os.environ, {"DBW_TEST_KEY": secret}):
+        with mock.patch.dict(os.environ, {"DBW_TEST_KEY": secret, "MODOPS_ALLOW_PAID_API": "1"}):  # both paid gates on
             listing, profile = models.detect(settings=cfg, include_models=False), self.root / "profile"
             for pid, tail, hdr in (("provider:oai", "/v1/chat/completions", "Authorization"), ("provider:ant", "/v1/messages", "x-api-key"),
                                    ("provider:gem", "/v1beta/models/gemini-4-neon:generateContent", "x-goog-api-key"), ("provider:oll", "/api/chat", None)):

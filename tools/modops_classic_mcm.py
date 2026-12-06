@@ -15,17 +15,19 @@ def _subs(buf):  # shortcut: no XXXX (>64 KiB) subrecords; GLOB rows and TES4 MA
         tag, size = struct.unpack_from("<4sH", buf, pos)
         yield tag, buf[pos + 6:pos + 6 + size]
         pos += 6 + size
-def read_plugin(data):  # -> (tes4_flags, masters, {formid: (edid, fnam, value)}) for uncompressed GLOBs
+def read_plugin(data):  # -> (tes4_flags, masters, {formid: (edid, fnam, value)}); a GLOB without FLTV reads 0.0
     tag, size, flags = struct.unpack_from("<4sII", data, 0)
     if tag != b"TES4": raise ValueError("not a TES4 plugin")
     masters = [v.rstrip(b"\0").decode("cp1252") for t, v in _subs(data[24:24 + size]) if t == b"MAST"]
     globs, pos = {}, 24 + size
     while pos + 24 <= len(data):
         tag, size, rflags, fid = struct.unpack_from("<4sIII", data, pos)
-        if tag == b"GLOB" and not rflags & 0x40000:
-            s = dict(_subs(data[pos + 24:pos + 24 + size]))
+        if tag == b"GLOB":
+            body = data[pos + 24:pos + 24 + size]
+            s = dict(_subs(zlib.decompress(body[4:]) if rflags & 0x40000 else body))  # compressed: u32 size + zlib
+            fltv = s.get(b"FLTV", b"")
             globs[fid] = (s.get(b"EDID", b"").rstrip(b"\0").decode("cp1252"), s.get(b"FNAM", b"?").decode("latin-1"),
-                          struct.unpack("<f", s[b"FLTV"])[0])
+                          struct.unpack("<f", fltv)[0] if len(fltv) == 4 else 0.0)
         pos += 24 + (0 if tag == b"GRUP" else size)
     return flags, masters, globs
 def _plugin(masters, tag, records, flags, next_id=0x800):  # HEDR counts every record plus its one GRUP
@@ -39,9 +41,11 @@ def build_espfe(masters, globs):  # no timestamps, so compile(parse(compile(x)))
                                            + _sub(b"FLTV", struct.pack("<f", v))) for fid, e, f, v in globs], ESL_FLAG)
 def _wstr(text): return struct.pack("<H", len(text.encode("cp1252"))) + text.encode("cp1252")
 def build_q3_host_esl(script=INIT_SCRIPT):  # Q3 .pex binding lives here, never in the pure Q2 GLOB .esp
-    """One QUST (runtime FE<slot>800): Start Game Enabled | Run Once, VMAD -> script, alias 0 forced to PlayerRef."""
-    # shortcut: VMAD v5 quest layout (script, empty fragment block, 0 aliases) follows xEdit; re-check by round-trip at fold-in
-    vmad = struct.pack("<hhH", 5, 2, 1) + _wstr(script) + b"\0" + struct.pack("<HbH", 0, 2, 0) + _wstr("") + struct.pack("<H", 0)
+    """One QUST (runtime FE<slot>800): Start Game Enabled | Run Once, alias 0 forced to PlayerRef carries the script,
+    so OnPlayerLoadGame reaches it (a Quest script never gets that event)."""
+    # shortcut: VMAD v5 layout (no quest script, empty fragment block, alias 0 object = this quest) follows xEdit; re-check by round-trip at fold-in
+    alias = struct.pack("<Hhi", 0, 0, 1 << 24 | 0x800) + struct.pack("<hhH", 5, 2, 1) + _wstr(script) + b"\0" + struct.pack("<H", 0)
+    vmad = struct.pack("<hhH", 5, 2, 0) + struct.pack("<bH", 2, 0) + _wstr("") + struct.pack("<H", 1) + alias
     quest = (_sub(b"EDID", b"ModOpsQ3Host\0") + _sub(b"VMAD", vmad) + _sub(b"DNAM", struct.pack("<HBBII", Q3_QUEST_FLAGS, 0, 0, 0, 0))
              + _sub(b"ANAM", struct.pack("<I", 1)) + _sub(b"ALST", struct.pack("<I", 0)) + _sub(b"ALID", b"Player\0")
              + _sub(b"FNAM", bytes(4)) + _sub(b"ALFR", struct.pack("<I", PLAYER_REF)) + _sub(b"ALED", b""))
@@ -115,15 +119,23 @@ def _normalize_pex(b):  # zero compile time and fix source/user/machine names: e
     for _ in range(3): pos += 2 + struct.unpack_from(">H", b, pos)[0]
     keep = (INIT_SCRIPT + ".psc").encode(), b"ModOps", b"ModOps"
     return b[:8] + bytes(8) + b"".join(struct.pack(">H", len(s)) + s for s in keep) + b[pos:]
-def _init_source(specs, rev):  # guard: runs once per (mod_sha256, spec_rev) on each save
-    lines = [f"Scriptname {INIT_SCRIPT} extends Quest", "Int Property iModOpsAppliedRev = 0 Auto", "Event OnInit()", f"    If iModOpsAppliedRev != {rev}"]
-    for t in specs["targets"]:
+def _init_source(specs, rev):  # guard: applies once per (mod_sha256, spec_rev) per save, retried each load until every form resolves
+    lines = [f"Scriptname {INIT_SCRIPT} extends ReferenceAlias", "Int Property iModOpsAppliedRev = 0 Auto",
+             "Event OnInit()", "    RegisterForSingleUpdate(5.0)", "EndEvent", "Event OnPlayerLoadGame()", "    RegisterForSingleUpdate(5.0)", "EndEvent",
+             "Event OnUpdate()", f"    If iModOpsAppliedRev != {rev}", "        Bool ok = True"]
+    for i, t in enumerate(specs["targets"]):
         if not (_IDENT.match(t["script"]) and all(map(_IDENT.match, t["properties"])) and '"' not in t["plugin"]): raise ValueError("Q3_SPEC_UNSAFE_NAME")
+        light = t["plugin"].casefold().endswith(".esl") or t.get("esl") is True
+        local = t["formid"] & (0xFFF if light else 0xFFFFFF)  # GetFormFromFile takes the plugin-local id
+        lines += [f'        {t["script"]} t{i} = (Game.GetFormFromFile({local:#x}, "{t["plugin"]}") as Quest) as {t["script"]}', f"        If t{i}"]
         for prop, v in sorted(t["properties"].items()):
             if not isinstance(v, (bool, int, float)): raise ValueError("Q3_SPEC_UNSAFE_VALUE")
-            val = ("True" if v else "False") if isinstance(v, bool) else repr(v)
-            lines.append(f'        ((Game.GetFormFromFile({t["formid"]:#x}, "{t["plugin"]}") as Quest) as {t["script"]}).{prop} = {val}')
-    return "\n".join(lines + [f"        iModOpsAppliedRev = {rev}", "    EndIf", "EndEvent", ""])
+            lines.append(f"            t{i}.{prop} = " + (("True" if v else "False") if isinstance(v, bool) else repr(v)))
+        lines += ["        Else", "            ok = False", "        EndIf"]
+    return "\n".join(lines + ["        If ok", f"            iModOpsAppliedRev = {rev}", "        EndIf", "    EndIf", "EndEvent", ""])
+def _target_pex(ctx, t):  # a loose Scripts/<name>.pex wins over any BSA, highest MO2 priority last
+    loose = [f for f in (Path(m) / "Scripts" / (t["script"] + ".pex") for m in ctx.vfs_providers) if f.is_file()]
+    return loose[-1].read_bytes() if loose else extract_bsa_pex(t["bsa"], f'scripts/{t["script"]}.pex')
 _run = functools.partial(subprocess.run, capture_output=True, text=True, timeout=300, creationflags=NO_WINDOW)
 def build_classic_papyrus_patch(ctx, specs, *, runner=None, tools_dir=TOOLS_DIR, read_master=None):  # all-or-nothing
     runner, esp = runner or _run, compile_classic_glob_espfe(ctx, specs, read_master=read_master, dry_run=True)
@@ -133,7 +145,7 @@ def build_classic_papyrus_patch(ctx, specs, *, runner=None, tools_dir=TOOLS_DIR,
         src, dec, out = stage / "src", stage / "dec", stage / "out"
         stage_vfs_psc(src, ctx.vfs_providers)
         for t in specs["targets"]:
-            (pex := stage / (t["script"] + ".pex")).write_bytes(extract_bsa_pex(t["bsa"], f'scripts/{t["script"]}.pex'))
+            (pex := stage / (t["script"] + ".pex")).write_bytes(_target_pex(ctx, t))
             ok = runner(_tool(ctx, "champollion", tools_dir, pex=pex, out=dec)).returncode == 0
             text = (dec / (t["script"] + ".psc")).read_text(encoding="utf-8", errors="replace") if ok else ""
             if any(not re.search(rf"\bproperty\s+{p}\b", text, re.I) for p in t["properties"]): raise ValueError("Q3_CHAMPOLLION_DRIFT")

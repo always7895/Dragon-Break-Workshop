@@ -128,7 +128,7 @@ def plugin_light_inventory(ctx, entries):
                 try:
                     if (receipt := ctx.mo2 / "mods" / name / ".modops-install.json").is_file():
                         if not isinstance(meta := _modops().load_json(receipt), dict): raise ValueError("invalid install receipt")
-                        pending = meta.get("install_rule_inputs", {}) != _modops().install_rule_inputs(ctx.rules, row)
+                        pending = not _modops().install_rule_inputs_current(meta, _modops().install_rule_inputs(ctx.rules, row))
                     pending = pending or _modops().requires_install(ctx, row)
                 except (OSError, ValueError): pending = True
             pending_owners[ident] = pending

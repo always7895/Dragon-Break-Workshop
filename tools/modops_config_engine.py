@@ -68,8 +68,9 @@ def find_hotkey_collisions(rows, *, shared_ok=None):
 def validate_registry_v2(reg, presets=None):
     """Problems in a hotkey-defaults.v2 registry; [] means valid. C-4: assignments stay keyboard DIK only."""
     errs = [] if reg.get("schema") == HOTKEY_SCHEMA_V2 else ["schema"]
-    taken = {int(k) for k in reg.get("vanilla_controls", {})} | {r["dik"] for r in reg.get("mod_keys", [])}
-    seen = {}
+    mod_keys = [r["dik"] for r in reg.get("mod_keys", [])]
+    errs += [f"mod_keys: {d} listed twice" for d in sorted({d for d in mod_keys if mod_keys.count(d) > 1})]
+    taken, seen = {int(k) for k in reg.get("vanilla_controls", {})} | set(mod_keys), {}
     for field, value_key, allowed in _FIELDS:
         rows = reg.get(field, [])
         if not isinstance(rows, list):
@@ -85,7 +86,7 @@ def validate_registry_v2(reg, presets=None):
                 errs.append(f"{field}: {name}: {val!r} outside {allowed.start}..{allowed.stop - 1}")
             elif val in seen:
                 errs.append(f"{field}: {name}: {val} already used by {seen[val]}")
-            elif field == "assignments" and val in taken:
+            elif val in taken:
                 errs.append(f"{field}: {name}: {val} collides with a vanilla control or mod key")
             else:
                 seen[val] = name
@@ -100,28 +101,23 @@ SURFACES = ("ini", "mo2", "skse_config", "modern_mcm", "classic_mcm_q2_q3",
             "classic_mcm_recorder", "hotkey_bijection")
 NO_DISK = {"classic_mcm_recorder"}  # values exist only in the running game
 NO_READBACK = {"mo2"}  # MO2 profile state has no in-game mirror
-STEP_KIND = {"checkbox": "toggle", "slider": "slider", "menu": "choose", "keymap": "keymap"}
+# U-1: McmRecorder_Player.psc 1.0.7 plays a keymap step only when it carries "shortcut"
+STEP_KIND = {"checkbox": "toggle", "slider": "slider", "menu": "choose", "keymap": "shortcut"}
 UNSAFE_NAME = re.compile(r'[<>:"/\\|?*\x00-\x1f]|^\.+$')
 RECORDER_ROOT, INFO_KEYS = "McmRecorder", ("author", "autorun", "name", "version")  # Data/ = mod root
+INFO_FLAGS, PLAY_EVENT = {"verbose": False, "promptOnFailures": False}, "McmRecorder_PlayRecording"  # silent unattended play
 LOG_FATAL = ("vm is frozen",)  # anywhere in Papyrus.0.log
 LOG_BAD = ("warning", "error", "not found", "failed")  # on lines naming the recorder or the mod
-
-
+LOG_BENIGN = ("no longer contains that property", "assigning none to a non-object property", "unable to bind script")  # stock Papyrus noise
 def _norm(path):
     return str(path).replace("\\", "/").strip("/").casefold()
-
-
 def _surface(name):
     if name not in SURFACES:
         raise ValueError(f"unknown config surface: {name}")
     return name
-
-
 def _file(meta):
     """(hash, partial): a dict marks a partial layered patch the SKSE plugin merges."""
     return (meta.get("hash"), meta.get("partial") is True) if isinstance(meta, dict) else (meta, False)
-
-
 def plan_shadow_cleanup(surfaces, mod_files, overwrite_files):
     """surfaces {surface: {path: {owner, hash}}}; mod_files [(mod, {path: hash or
     {hash, partial}})] in ascending MO2 priority; overwrite_files {path: hash}. Returns
@@ -150,18 +146,12 @@ def plan_shadow_cleanup(surfaces, mod_files, overwrite_files):
     journal = [{"op": a["action"], "mod": a["source"], "path": a["path"], "hash": a["hash"]}
                for a in actions if a["action"] in REMOVES]
     return {"status": "ACTIONS" if actions else "CLEAN", "actions": actions, "journal": journal}
-
-
 REMOVES = ("hide_in_mod", "quarantine_overwrite", "merge_into_owner")
-
-
 def _safe_name(value, what):
     text = str(value).strip()
     if not text or UNSAFE_NAME.search(text) or ".." in text:
         raise ValueError(f"unsafe {what}: {value!r}")
     return text
-
-
 def _action(mod_name, step):
     kind, value = step.get("type"), step.get("value")
     if kind not in STEP_KIND:
@@ -176,23 +166,21 @@ def _action(mod_name, step):
     if kind == "menu" and not (isinstance(value, str) and value.strip()):
         raise ValueError("menu value must be a non-empty string")
     if kind == "keymap" and (isinstance(value, bool) or not isinstance(value, int)
-                             or not 1 <= value <= 255):
-        raise ValueError("keymap value must be a DIK code 1..255")
+                             or not any(value in r for r in _RANGES.values())):
+        raise ValueError("keymap value must be DIK 1..221, mouse 256..265 or gamepad 266..281")
     out = {"mod": mod_name, "page": step["page"], "option": step["option"]}
     if step.get("index"):
         out["index"] = int(step["index"])
     out[STEP_KIND[kind]] = ("on" if value else "off") if kind == "checkbox" else \
         float(value) if kind == "slider" else value
     return out
-
-
 def synthesize_mcm_recorder(mod_name, steps):
     """{Data-relative path: bytes}: <recording>.json metadata plus <recording>/<mod>.json."""
     mod = _safe_name(mod_name, "mod name")
     if not steps:
         raise ValueError("MCM recording needs at least one step")
-    rec = f"ModOps - {mod}"
-    info = {"name": rec, "author": "Dragon Break Workshop", "version": "1", "autorun": "true"}
+    rec = recording_name(mod)
+    info = {"name": rec, "author": "Dragon Break Workshop", "version": "1", "autorun": "true", **INFO_FLAGS}
     actions = [_action(mod, step) for step in steps]
     out = {f"{RECORDER_ROOT}/{rec}.json": _dump(info),
            f"{RECORDER_ROOT}/{rec}/{mod}.json": _dump(actions)}
@@ -200,8 +188,10 @@ def synthesize_mcm_recorder(mod_name, steps):
     if problems:
         raise ValueError(f"MCM recording layout: {problems}")
     return out
-
-
+def recording_name(mod_name): return f"ModOps - {_safe_name(mod_name, 'mod name')}"
+def recorder_dispatch(mod_name):
+    """SKSE ModEvent that plays the recording on demand when autorun has already fired on this save."""
+    return {"mod_event": PLAY_EVENT, "recording": recording_name(mod_name)}
 def validate_recorder_layout(files):
     """Every recording needs its metadata JSON and a non-empty step folder (1.0.7 layout)."""
     meta, steps = {}, {}
@@ -222,19 +212,17 @@ def validate_recorder_layout(files):
             info = json.loads(data)
         except ValueError:
             info = None
-        if not isinstance(info, dict) or tuple(sorted(info)) != INFO_KEYS:
+        if not isinstance(info, dict) or not set(INFO_KEYS) <= set(info) <= {*INFO_KEYS, *INFO_FLAGS}:
             problems.append(f"MCM_RECORDER_BAD_METADATA:{rec}")
     return problems or ([] if meta else ["MCM_RECORDER_EMPTY"])
-
-
-def autorun_gates(mod_name, steps, evidence):
-    """The four fail-closed autorun gates: registration, CHT pinning, clean logs, readback."""
+def autorun_gates(mod_name, steps, evidence, *, benign=LOG_BENIGN):
+    """The four fail-closed autorun gates: registration, CHT pinning (menu values too), clean logs, readback."""
     fails = []
     if mod_name not in (evidence.get("registered_mods") or ()):  # SKI_ConfigManager barrier
         fails.append("MCM_NOT_REGISTERED")
     pinned = set((evidence.get("localized_strings") or {}).get(mod_name) or ())
-    fails += [f"MCM_STRING_UNPINNED:{t}" for st in steps for t in (st["page"], st["option"])
-              if t not in pinned]
+    fails += [f"MCM_STRING_UNPINNED:{t}" for st in steps for t in (st["page"], st["option"],
+              *([st["value"]] if st.get("type") == "menu" else [])) if t not in pinned]
     scope = (RECORDER_ROOT.casefold(), mod_name.casefold(), "ski_configmanager")
     for name in ("papyrus_log", "recorder_log"):
         text = evidence.get(name)
@@ -242,7 +230,7 @@ def autorun_gates(mod_name, steps, evidence):
             fails.append(f"AUTORUN_LOG_MISSING:{name}")
             continue
         for line in text.casefold().splitlines():
-            mine = name == "recorder_log" or any(s in line for s in scope)
+            mine = (name == "recorder_log" or any(s in line for s in scope)) and not any(b in line for b in benign)
             if any(b in line for b in LOG_FATAL) or (mine and any(b in line for b in LOG_BAD)):
                 fails.append(f"AUTORUN_LOG_WARNING:{name}:{line.strip()[:80]}")
     readback = evidence.get("readback") or {}
@@ -251,12 +239,8 @@ def autorun_gates(mod_name, steps, evidence):
         if _canon(readback.get(key)) != _canon(st["value"]):
             fails.append(f"MCM_READBACK_MISMATCH:{key}")
     return {"verdict": "FAIL" if fails else "PASS", "failures": fails}
-
-
 def _dump(value):
     return (json.dumps(value, indent=2, sort_keys=True, ensure_ascii=False) + "\n").encode()
-
-
 def _canon(value):
     if isinstance(value, str) and value.strip().casefold() in ("true", "on", "false", "off"):
         value = value.strip().casefold() in ("true", "on")
@@ -264,8 +248,6 @@ def _canon(value):
         return repr(round(float(value), 4))
     except (TypeError, ValueError):
         return str(value).strip().casefold()
-
-
 def verify_config_closure(desired_surface, live_files, ingame_readback):
     """desired {surface: {file: {key: value}}}; live_files and ingame_readback
     {file: {key: value}}. PASS only when disk and game both match every key."""
