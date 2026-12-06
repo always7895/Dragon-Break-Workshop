@@ -60,8 +60,14 @@ jobs:
         run: |
           $env:PYTHONPYCACHEPREFIX = Join-Path $env:RUNNER_TEMP 'pyc'
           $files = @(Get-ChildItem .\tools, .\tests -Filter '*.py' -File | ForEach-Object { $_.FullName })
-          $files | python -B -m py_compile -
-          if ($LASTEXITCODE -ne 0) { throw 'py_compile failed' }
+          $i = 0
+          while ($i -lt $files.Count) {
+            $end = [Math]::Min($i + 79, $files.Count - 1)
+            $batch = @($files[$i..$end])
+            python -B -m py_compile @batch
+            if ($LASTEXITCODE -ne 0) { throw 'py_compile failed' }
+            $i += 80
+          }
       - name: PowerShell 5.1 parse and BOM
         shell: powershell
         run: |
