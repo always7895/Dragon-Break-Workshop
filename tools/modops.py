@@ -2218,13 +2218,26 @@ def _esl_lookup(ctx):
             cache[key] = light
         return cache[key]
     return is_light, where
+def _wait_mo2_teardown(mo2_pid=None, mo2_start=None, *, timeout=30.0, processes=None, start_fn=None, sleep=time.sleep, monotonic=time.monotonic):
+    if os.name != "nt" and processes is None: return []
+    from modops_stability import c1_blockers, running_process_names
+    proc_fn, probe_start, deadline = processes or running_process_names, start_fn or process_start, monotonic() + timeout
+    def probe():
+        try: return c1_blockers(proc_fn)
+        except OSError: return ["process_probe_error"]
+    while (blockers := probe()) and monotonic() < deadline: sleep(0.5)
+    if "modorganizer.exe" in blockers and type(mo2_pid) is int and mo2_pid > 0 and type(mo2_start) is int and probe_start(mo2_pid) == mo2_start:
+        with contextlib.suppress(OSError, subprocess.SubprocessError): terminate_tree(mo2_pid, timeout=15)
+        force_end = monotonic() + 10.0
+        while (blockers := probe()) and monotonic() < force_end: sleep(0.5)
+    return blockers
 def go_ap_cycle(ctx, *, cycle=None, spec=None):
     if (getattr(ctx, "_go_report", None) or {}).get("mode") != "VERIFY" or ctx.dry: return None
     if spec is None: spec = load_json(ctx.catalogue).get("new_game") if ctx.catalogue.is_file() else None
     if not (isinstance(spec, dict) and spec.get("enabled") and spec.get("ap_cycle", True) is not False): return None
     import modops_newgame, modops_worldqa
     from modops_conflicts import read_plugin_list
-    from modops_stability import MENU_SETTLE, _data_loaded, _skyrim_hwnd, display_awake, skyrim_pids, stop_owned_skyrim
+    from modops_stability import MENU_SETTLE, _data_loaded, _skyrim_hwnd, display_awake, latest_crash, skyrim_pids, stop_owned_skyrim
     evidence_path = ctx.profile_dir / "modops-newgame-e3.json"
     try:
         is_light, where = _esl_lookup(ctx)
@@ -2234,11 +2247,47 @@ def go_ap_cycle(ctx, *, cycle=None, spec=None):
         refs = modops_newgame.resolve_ap_refs(hit[0], active, is_light=is_light)
     except (OSError, ValueError, modops_newgame.NewGameError) as exc:
         return (write_json(evidence_path, (evidence := {"status": "UNVERIFIED", "reason": f"{type(exc).__name__}: {exc}"})), _log_ret("[newgame] E3 UNVERIFIED: " + evidence["reason"], evidence))[1]
+    active_mo2, live_pid, launched, launch_rec = [None, None], [None], [False], {"launch_attempts": 0, "game_pids": [], "retries": 0}
+    def finish_attempt():
+        info = getattr(ctx, "_last_game_launch", None) or {}
+        if info.get("mo2_pid") is not None: launched[0] = True
+        active_mo2[:], rec = [info.get("mo2_pid"), info.get("mo2_start")], ctx._go_launch_budget.record()
+        launch_rec["launch_attempts"] += rec["launch_attempts"]
+        launch_rec["game_pids"].extend(p for p in rec["game_pids"] if p not in launch_rec["game_pids"])
+        if rec["wer_clones"]: launch_rec.setdefault("wer_clones", []).extend(rec["wer_clones"])
+        return info
+    def drain_mo2():
+        pid, mo2_st = active_mo2
+        if blockers := _wait_mo2_teardown(pid, mo2_st, timeout=30.0): print(f"[newgame] warning: MO2/USVFS still running after teardown wait: {', '.join(blockers)}")
+        active_mo2[:], launched[0] = [None, None], False
+        return blockers
+    def do_close(_pid):
+        stop_owned_skyrim(set())
+        live_pid[0] = None
+        drain_mo2()
+    def cleanup_stack():
+        need = live_pid[0] is not None or launched[0] or active_mo2[0] is not None
+        if live_pid[0] is not None:
+            live_pid[0] = None
+            with contextlib.suppress(Exception): stop_owned_skyrim(set())
+        if need: drain_mo2()
     def do_launch():
-        ctx._go_launch_budget, t0 = GameLaunchBudget(), time.time()
-        launch(ctx, timeout=int(spec.get("launch_timeout", 180)), keep_open=True, keep_profile_overrides=True)
-        _req((info := ctx._last_game_launch).get("booted") and info.get("game_pids"), "[newgame] game did not boot")
-        pid, dl = info["game_pids"][0], time.monotonic() + max(180, int(spec.get("launch_timeout", 180)))
+        do_close(live_pid[0]) if live_pid[0] is not None else drain_mo2()
+        for attempt in range(2):
+            ctx._go_launch_budget, ctx._last_game_launch, t0 = GameLaunchBudget(), None, time.time()
+            try:
+                launch(ctx, timeout=int(spec.get("launch_timeout", 180)), keep_open=True, keep_profile_overrides=True)
+                info = finish_attempt()
+                break
+            except BaseException as exc:
+                finish_attempt()
+                if not (attempt == 0 and isinstance(exc, ModopsError) and str(exc).startswith("[launch] SkyrimSE.exe not observed") and latest_crash(ctx, after=t0) is None): raise
+                print("[newgame] MO2 did not spawn SkyrimSE.exe; draining MO2/USVFS and retrying once")
+                if drain_mo2(): raise
+                launch_rec["retries"] += 1
+                time.sleep(3.0)
+        _req(info.get("booted") and info.get("game_pids"), "[newgame] game did not boot")
+        live_pid[0], dl = (pid := info["game_pids"][0]), time.monotonic() + max(180, int(spec.get("launch_timeout", 180)))
         while time.monotonic() < dl and pid in skyrim_pids() and not _data_loaded(ctx, t0): time.sleep(2)
         time.sleep(MENU_SETTLE + 18)
         ime = lambda: modops_worldqa._try_or(lambda: __import__("modops_ime").GameImeGuard(pid).ensure(), None, Exception)
@@ -2257,13 +2306,14 @@ def go_ap_cycle(ctx, *, cycle=None, spec=None):
     try:
         with contextlib.ExitStack() as stack:
             for item in (display_awake(), *(modops_worldqa.ProfileIni(ctx.profile_dir / n, s) for n, s in modops_newgame.ini_overrides().items())): stack.enter_context(item)
+            stack.callback(cleanup_stack)
             extra = {"on_hook": _e3_hook} if cycle is None else {}
             evidence = (cycle or modops_newgame.run_ap_cycle)(
                 spec, saves_dir=saves_dir, active=active, refs=refs, launch=do_launch,
-                close=lambda _pid: stop_owned_skyrim(set()), sender=modops_newgame.KeySender(_skyrim_hwnd, closes=lambda: modops_worldqa._try_or(lambda: (Path(ctx.ini) / "SKSE" / "po3_ConsolePlusPlus.log").read_text(encoding="utf-8", errors="replace").count("Saving console history"), 0, OSError)),
+                close=do_close, sender=modops_newgame.KeySender(_skyrim_hwnd, closes=lambda: modops_worldqa._try_or(lambda: (Path(ctx.ini) / "SKSE" / "po3_ConsolePlusPlus.log").read_text(encoding="utf-8", errors="replace").count("Saving console history"), 0, OSError)),
                 read_skse_log=lambda: (Path(ctx.ini) / "SKSE" / "skse64.log").read_text(encoding="utf-8", errors="replace"), **extra)
     finally:
-        ctx._go_report["new_game_e3_launch"] = ctx._go_launch_budget.record()
+        ctx._go_report["new_game_e3_launch"] = launch_rec
         ctx._go_launch_budget = verify_budget
     write_json(evidence_path, evidence)
     return _log_ret(f"[newgame] E3 {evidence.get('status')}: see modops-newgame-e3.json", evidence)
@@ -2440,7 +2490,7 @@ def launch(ctx: Context, timeout=180, keep_open=False, *, play_session=False, ke
     managed = require_desktop_lease("modops_launch") is not None
     game_launch_claim(ctx)
     mo2 = subprocess.Popen(cmd, cwd=ctx.mo2, env=game_launch_env())
-    info["mo2_pid"], guardian, ime_guard, owned_game = mo2.pid, None, None, None
+    info["mo2_pid"], info["mo2_start"], guardian, ime_guard, owned_game = mo2.pid, process_start(mo2.pid), None, None, None
     def check_boot_lease(boundary):
         require_desktop_lease(boundary)
         if guardian is not None and guardian.lease_lost is True: raise DesktopLeaseError("PLAY focus guardian lost its desktop lease before handoff")
@@ -2534,8 +2584,11 @@ def launch(ctx: Context, timeout=180, keep_open=False, *, play_session=False, ke
             record_play_lease_loss(exc)
             return False
         if getattr(ctx, "_go_launch_budget", None) is not None and not (play_session and info["booted"]):
-            if owned_game is not None: owned_game.stop()
-            elif not managed: stop_owned_skyrim(set())
+            with contextlib.suppress(Exception): owned_game.stop() if owned_game is not None else ((not managed) and stop_owned_skyrim(set()))
+            if mo2.poll() is None:
+                for fn in ((lambda: terminate_tree(mo2.pid, timeout=15)) if type(mo2.pid) is int and mo2.pid > 0 else (lambda: None), lambda: mo2.poll() is None and mo2.kill(), lambda: mo2.wait(timeout=10)):
+                    with contextlib.suppress(OSError, subprocess.SubprocessError): fn()
+            if mo2.poll() is not None: info["mo2_start"] = None
         raise
     finally:
         if guardian is not None:
