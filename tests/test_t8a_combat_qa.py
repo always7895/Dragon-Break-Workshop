@@ -23,12 +23,14 @@ class World:
                       last_graph_event="", shout_recovery=0.0, right_weapon_type=1, right_is_sword=True, right_empty=False,
                       face_loaded=False, face_distance=0.0, face_camera=False, perf_frames=0)
         if "rehold_cancels" in self.fail: self.fail.add("dies_on_release")
-        self.last_input, self.swing_distances, self.dead_at, self.aimed, self.mouses = None, [], None, False, []
+        self.last_input, self.swing_distances, self.dead_at, self.aimed, self.mouses, self.keys, self.events = None, [], None, False, [], [], []
         if "combat" in self.fail or "combat_sticky" in self.fail: self.s["in_combat"] = True
         if "lock_unknown" in self.fail: self.s["tdm_lock_known"] = False
+        if "sheathed" in self.fail: self.s["weapon_drawn"] = False
     def request(self, command, guard=None, timeout=6.0):
         s, ok = self.s, True
         self.calls.append(command)
+        self.events.append(("cmd", command))
         self.clock.t += 0.05
         if command == "state" and getattr(self, "_dodge_ticks", 0) > 0:
             self._dodge_ticks -= 1
@@ -91,8 +93,10 @@ class World:
                 self.slips = getattr(self, "slips", 0) + 1
                 ok = self.slips != 3
             s.update(face_loaded=ok, face_camera=ok, first_person=ok, third_person=not ok, face_distance=90.0)
-            if command == "face_dummy": s["pos_x"] += 300
-        elif command == "face_end": s.update(face_camera=False, first_person=False, third_person=True)
+            if command == "face_dummy": s["pos_x"] = wq.QA_SPOT["x"] + 90.0 if "face_dummy_small_drift" in self.fail else s["pos_x"] + 300
+        elif command == "face_end":
+            s.update(face_camera=False, first_person=False, third_person=True)
+            if not hasattr(self, "face_dummy_end_x"): self.face_dummy_end_x = s["pos_x"]
         elif command == "combat_remove":
             s.update(dummy_present=False, horse_present=False, dummy_ref=0)
             self.fresh = True
@@ -108,14 +112,19 @@ class World:
     def mouse(self, dx, dy, steps=10): self.mouses.append((dx, dy))
     def key(self, name, ms=80, during=None):
         s = self.s
+        self.keys.append((name, ms))
+        self.events.append(("key", name, ms))
         if during: during()
         if name == "Z":
             aimed, self.aimed = self.aimed, False
             if "shout_cd" not in self.fail: s["shout_recovery"] = 15.0
             if "shout_stagger" not in self.fail and aimed: s["dummy_stagger_latched"] = True
         elif name == "E" and s["mounted"] and "dismount" not in self.fail: s["mounted"] = False
+        elif name == "R": s["weapon_drawn"] = True
+        elif name == "W": s["pos_x"] += ms * 0.25
     def button(self, name, ms, during=None, first_ms=600):
         s = self.s
+        self.events.append(("button", name, ms))
         if name == "middle":
             self.presses = getattr(self, "presses", 0) + 1
             if "lock" not in self.fail and not ("lock_second" in self.fail and self.presses == 1): s["tdm_target_lock"] = not s["tdm_target_lock"]
@@ -138,6 +147,8 @@ class World:
                 else:
                     s["dummy_health"] -= 12.0
                     if "lingering_kill" in self.fail: s.update(dummy_health=-5.0, dummy_dead=True)
+        elif "light_once" in self.fail:
+            self.fail.discard("light_once")
         elif "light" not in self.fail and aimed:
             s["dummy_health"] = max(0.0, s["dummy_health"] - 8.0)
             if s["dummy_health"] <= 1.0 + (0.0 if "kill" not in self.fail else -1) and s["dummy_health"] < 1.5 and "kill" not in self.fail and "dies_on_release" not in self.fail: s["dummy_dead"] = True
@@ -181,7 +192,7 @@ class CombatGroupTests(unittest.TestCase):
         res, world, _ = run(hp1_once=True)
         rk = rows(res)["kill"]
         self.assertTrue((res["status"], world.calls.count("combat_hp1"), wq.qa_at_spot(world.s), world.calls.count("spot"), (rows(res)["light_attack"]["status"], rows(res)["light_attack"]["dummy_distance"]),
-                         (rk["status"], rk["reason"], rk["dummy_ref"], rk["fresh_dummy"])) == ("PASS", 2, True, 5, ("PASS", 140.0), ("PASS", "DUMMY_KILLED_SAME_ACTOR", 0x0010AB12, False))
+                         (rk["status"], rk["reason"], rk["dummy_ref"], rk["fresh_dummy"])) == ("PASS", 2, True, 6, ("PASS", 140.0), ("PASS", "DUMMY_KILLED_SAME_ACTOR", 0x0010AB12, False))
                         and "combat_spawn" in world.calls[world.calls.index("combat_engage"):])
         res_hold, _, _ = run(hold=True)
         self.assertTrue(all(rows(res_hold)[n]["status"] == "UNVERIFIED" and "DUMMY_HOLD_UNVERIFIED" in rows(res_hold)[n]["reason"] for n in ("light_attack", "power_attack", "kill")))
@@ -342,7 +353,7 @@ class M2PerfPauseMidswingTposeTests(unittest.TestCase):
         self.assertEqual([(c, True) for c in cleanup_cmds], log[cleanup:])
         self.assertTrue(all(p for c, p in log if c in ("spot", "combat_horse", "combat_remove", "face_end")))
         recenter = cmds.index("spot", cmds.index("face_dummy"))
-        self.assertTrue(recenter < cmds.index("camera_frame", recenter) < cmds.index("yaw_step") and cmds.count("spot") == 5)
+        self.assertTrue(recenter < cmds.index("camera_frame", recenter) < cmds.index("yaw_step") and cmds.count("spot") == 6)
         self.assertEqual([("combat-midswing", True), ("combat-midswing-2", True)], [(l, at) for l, _, at in shots if l.startswith("combat-midswing")])
         self.assertEqual(["combat-midswing.png", "combat-midswing-2.png"], [f["path"] for f in res["frames"] if f["label"] == "midswing"])
         res_p, log_p, _ = self.combat(power=True)
@@ -493,6 +504,44 @@ class M2PerfPauseMidswingTposeTests(unittest.TestCase):
         res2 = cq.run_combat(w2, w2, capture=lambda l: {} if l == "combat-shout" else {"path": l + ".png"}, health_check=lambda: None, window_state=lambda: {"hung": False}, clock=clock2.monotonic, sleep=clock2.sleep)
         self.assertNotIn("shout", cq.tpose_frames(res2["frames"]))
         self.assertNotIn("yaw_step", log2[log2.index("combat_dodge"):])
+
+    def test_light_attack_recenters_equips_before_engage_and_steps_on_retry(self):
+        res, world, _ = run(face_dummy_small_drift=True, sheathed=True)
+        self.assertEqual("PASS", rows(res)["light_attack"]["status"])
+        self.assertEqual(wq.QA_SPOT["x"] + 90.0, world.face_dummy_end_x)
+        self.assertLess(abs(world.face_dummy_end_x - wq.QA_SPOT["x"]), wq.QA_SPOT_XY_TOLERANCE)
+        after_face = world.events.index(("cmd", "face_end"))
+        spot_i = world.events.index(("cmd", "spot"), after_face)
+        eq_i = world.events.index(("cmd", "combat_weapon_1h"), after_face)
+        draw_i = world.events.index(("key", "R", 80), after_face)
+        eng_i = world.events.index(("cmd", "combat_engage"), after_face)
+        self.assertTrue(after_face < spot_i < eq_i < draw_i < eng_i)
+        self.assertFalse(any(k == "W" for k, _ in world.keys))
+
+        res_once, w_once, _ = run(light_once=True)
+        r_once = rows(res_once)["light_attack"]
+        self.assertEqual(("PASS", "PASS", 2), (res_once["status"], r_once["status"], len(r_once["attack_states"])))
+        self.assertEqual([("W", 100)], [k for k in w_once.keys if k[0] == "W"])
+        sw1 = w_once.events.index(("button", "left", 300))
+        w1 = w_once.events.index(("key", "W", 100), sw1)
+        sw2 = w_once.events.index(("button", "left", 300), w1)
+        post_spot = w_once.events.index(("cmd", "spot"), sw2)
+        post_cam = w_once.events.index(("cmd", "camera_frame"), post_spot)
+        pa = w_once.events.index(("button", "left", 1400), post_cam)
+        self.assertTrue(sw1 < w1 < sw2 < post_spot < post_cam < pa)
+
+        res_fail, w_fail, _ = run(light=True)
+        r_fail = rows(res_fail)["light_attack"]
+        self.assertEqual(("UNVERIFIED", "FAIL", "LIGHT_ATTACK_NO_HEALTH_DROP", 4),
+                         (res_fail["status"], r_fail["status"], r_fail["reason"], len(r_fail["attack_states"])))
+        self.assertEqual([("W", 100), ("W", 140), ("W", 180)], [k for k in w_fail.keys if k[0] == "W"])
+        self.assertEqual("PASS", rows(res_fail)["power_attack"]["status"])
+        w3 = w_fail.events.index(("key", "W", 180))
+        last_sw = w_fail.events.index(("button", "left", 300), w3)
+        fail_spot = w_fail.events.index(("cmd", "spot"), last_sw)
+        fail_cam = w_fail.events.index(("cmd", "camera_frame"), fail_spot)
+        fail_pa = w_fail.events.index(("button", "left", 1400), fail_cam)
+        self.assertTrue(w3 < last_sw < fail_spot < fail_cam < fail_pa)
 
 if __name__ == "__main__":
     unittest.main()

@@ -163,17 +163,16 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
         return before, health0, reply, hit
     def light_attack():
         need_dummy()
-        ask("combat_engage")
+        recenter_spot()
         equip("combat_weapon_1h", lambda s: s.get("right_is_sword") is True)
         ensure_drawn()
-        samples = []
-        _, health0, reply, _ = damage_probe(3, lambda: samples.extend(swing()), 1.4)
+        samples, steps = [], []
+        _, health0, reply, _ = damage_probe(4, lambda: (steps and sender.key("W", min(180, 60 + 40 * len(steps))), steps.append(1), samples.extend(swing())), 1.8)
         return verdict(bool(_num(reply.get("dummy_health")) and reply["dummy_health"] < health0 - 0.01), "LIGHT_ATTACK_TARGET_HEALTH_DROPPED", "LIGHT_ATTACK_NO_HEALTH_DROP",
                        health_before=health0, health_after=reply.get("dummy_health"), attack_states=samples, dummy_distance=reply.get("dummy_distance"))
-    def recenter_spot(*, force=False):
-        if force or not qa_at_spot(state()):  # face_dummy/tk_dodge move off QA_SPOT into roadside foliage
-            if at_spot()["status"] != "PASS": at_spot()
-            ask("camera_frame", must_ok=False)
+    def recenter_spot():  # always reset QA_SPOT so sub-150u face_dummy/W/tk_dodge drift never leaks
+        if at_spot()["status"] != "PASS": at_spot()
+        ask("camera_frame", must_ok=False)
     def shot_angle(label, *, extra=False):
         n = 1 + sum(f["label"] == label for f in result["frames"])
         if extra and n == 2: ask("yaw_step", must_ok=False)
@@ -225,7 +224,7 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
         need_dummy()
         _must_rt(state().get("shout_equipped") is True, "NATIVE_SHOUT_NOT_EQUIPPED")
         until(lambda s: s.get("tk_dodging") is not True, 2.5)
-        recenter_spot(force=True)
+        recenter_spot()
         heal()
         before = state()
         events0, cooldown0 = before.get("dummy_stagger_events") or 0, before.get("shout_recovery")
