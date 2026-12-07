@@ -22,14 +22,13 @@ PERF_FG_MEDIAN_FPS_MIN, PERF_FG_P1_LOW_FPS_MIN = 60.0, 45.0
 PERF_HITCH_MAX_MS, PERF_VISTA_SETTLE_S, PERF_VISTA_SECONDS, PERF_VISTA_MIN_SECONDS = 50.0, 2.0, 12.0, 9.0
 PERF_VRAM_DELTA_MAX_MIB, FACE_FIX_DLL = 27 * 1024, "facegenfixes.dll"
 FATAL_REASONS = ("GAME_HEALTH_FAILED", "GAME_WINDOW_HUNG", "QA_PROTECTION_LOST")
-class _CombatStop(Exception):
-    pass
-class CombatBudgetError(RuntimeError):
-    pass
+class _CombatStop(Exception): pass
+class CombatBudgetError(RuntimeError): pass
 def _num(value): return type(value) in (int, float) and math.isfinite(value)
 def _must_rt(ok, code):
     if not ok: raise RuntimeError(code)
 def run_combat(sender, native, capture, *, health_check, window_state, clock=time.monotonic, sleep=time.sleep, budget_s=COMBAT_BUDGET_S, perf_pause=None):
+    from modops_worldqa import qa_at_spot
     started = clock()
     result = {"status": "UNVERIFIED", "reason": "NOT_STARTED", "groups": [], "budget_s": budget_s, "keys": COMBAT_KEYS, "frames": [], "faces": []}
     checked = lambda: _qa_step_guard(sender, started, budget_s, FOCUS_WAIT_S, health_check, window_state, clock, sleep, lambda: CombatBudgetError("COMBAT_ACTION_BUDGET"))
@@ -102,7 +101,6 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
     need_dummy = lambda: _must_rt(ctx["dummy"], "SKIPPED_NO_DUMMY")
     def at_spot():
         with pause():
-            from modops_worldqa import qa_at_spot
             reply = ask("spot", must_ok=False)
             if reply.get("ok") is not True:
                 keys = ("pos_x", "pos_y", "pos_z", "yaw", "attack_state", "staggered", "in_combat", "menu_blocked", "third_person", "first_person", "protected")
@@ -172,19 +170,19 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
         _, health0, reply, _ = damage_probe(3, lambda: samples.extend(swing()), 1.4)
         return verdict(bool(_num(reply.get("dummy_health")) and reply["dummy_health"] < health0 - 0.01), "LIGHT_ATTACK_TARGET_HEALTH_DROPPED", "LIGHT_ATTACK_NO_HEALTH_DROP",
                        health_before=health0, health_after=reply.get("dummy_health"), attack_states=samples, dummy_distance=reply.get("dummy_distance"))
-    def power_attack():
-        need_dummy()
-        from modops_worldqa import qa_at_spot
-        if not qa_at_spot(state()):  # face_dummy leaves the player off QA_SPOT, framing midswing through roadside foliage
+    def recenter_spot(*, force=False):
+        if force or not qa_at_spot(state()):  # face_dummy/tk_dodge move off QA_SPOT into roadside foliage
             if at_spot()["status"] != "PASS": at_spot()
             ask("camera_frame", must_ok=False)
-        def mid():  # unique file per shot so a retry never overwrites an earlier midswing frame
-            n = 1 + sum(f["label"] == "midswing" for f in result["frames"])
-            return frame("midswing", "midswing" if n == 1 else f"midswing-{n}")
-        before, health0, reply, landed = damage_probe(3, lambda: sender.button("left", 1400, during=lambda: (state(), mid()), first_ms=500), 3.0)
-        if landed and sum(f["label"] == "midswing" for f in result["frames"]) == 1:
-            ask("yaw_step", must_ok=False)
-            mid()
+    def shot_angle(label, *, extra=False):
+        n = 1 + sum(f["label"] == label for f in result["frames"])
+        if extra and n == 2: ask("yaw_step", must_ok=False)
+        return None if extra and n != 2 else frame(label, label if n == 1 else f"{label}-{n}")
+    def power_attack():
+        need_dummy()
+        recenter_spot()
+        before, health0, reply, landed = damage_probe(3, lambda: sender.button("left", 1400, during=lambda: (state(), shot_angle("midswing")), first_ms=500), 3.0)
+        if landed: shot_angle("midswing", extra=True)
         return verdict(landed, "POWER_ATTACK_TARGET_STAGGERED_OR_HIT", "POWER_ATTACK_NO_STAGGER", dummy_staggered=reply.get("dummy_staggered"), health_before=health0,
                        health_after=reply.get("dummy_health"), stagger_events=(reply.get("dummy_stagger_events") or 0) - (before.get("dummy_stagger_events") or 0))
     def tdm_lock_on():
@@ -226,12 +224,15 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
     def shout_cast():
         need_dummy()
         _must_rt(state().get("shout_equipped") is True, "NATIVE_SHOUT_NOT_EQUIPPED")
+        until(lambda s: s.get("tk_dodging") is not True, 2.5)
+        recenter_spot(force=True)
         heal()
         before = state()
         events0, cooldown0 = before.get("dummy_stagger_events") or 0, before.get("shout_recovery")
         cast_of = lambda s: _num(s.get("shout_recovery")) and s["shout_recovery"] > 0.0
         stagger_of = lambda s: bool(s.get("dummy_staggered") is True or s.get("dummy_ragdoll") is True or s.get("dummy_stagger_latched") is True or (s.get("dummy_stagger_events") or 0) > events0)
-        reply, evidence = engage(1, lambda: sender.key(COMBAT_KEYS["shout"]["key"], 1200, during=lambda: (state(), frame("shout"))), lambda s: cast_of(s) or stagger_of(s), 1.5)
+        reply, evidence = engage(1, lambda: sender.key(COMBAT_KEYS["shout"]["key"], 1200, during=lambda: (state(), shot_angle("shout"))), lambda s: cast_of(s) or stagger_of(s), 1.5)
+        shot_angle("shout", extra=True)
         out = verdict(evidence, "SHOUT_CAST_EVIDENCE_COOLDOWN_OR_STAGGER", "SHOUT_NOT_CAST_NO_EVIDENCE", cooldown_before=cooldown0, cooldown_after=reply.get("shout_recovery"), cooldown_set=bool(cast_of(reply)), target_staggered=bool(stagger_of(reply)), report_only=True)
         return out if evidence else dict(out, status="UNVERIFIED")
     def weapon_row(command, predicate, reason_ok, reason_bad):

@@ -30,6 +30,9 @@ class World:
         s, ok = self.s, True
         self.calls.append(command)
         self.clock.t += 0.05
+        if command == "state" and getattr(self, "_dodge_ticks", 0) > 0:
+            self._dodge_ticks -= 1
+            if self._dodge_ticks == 0: s["tk_dodging"] = False
         if getattr(self, "armed", False):
             if command == "combat_spawn": self.armed = False
             elif command == "state":
@@ -78,6 +81,10 @@ class World:
             ok = s["dodge_notify"] == 1
             if "dodge_noanim" not in self.fail: s["tk_dodge_events"] += 1
             if "dodge_stamina" not in self.fail: s["stamina_current"] = 85.0
+            if ok and "dodge_drift" in self.fail:
+                s["pos_x"] -= 117.7
+                s["tk_dodging"] = True
+                self._dodge_ticks = 3
         elif command.startswith("face_") and command != "face_end":
             ok = "face" not in self.fail
             if "face_slip" in self.fail and command == "face_sigrid":
@@ -174,7 +181,7 @@ class CombatGroupTests(unittest.TestCase):
         res, world, _ = run(hp1_once=True)
         rk = rows(res)["kill"]
         self.assertTrue((res["status"], world.calls.count("combat_hp1"), wq.qa_at_spot(world.s), world.calls.count("spot"), (rows(res)["light_attack"]["status"], rows(res)["light_attack"]["dummy_distance"]),
-                         (rk["status"], rk["reason"], rk["dummy_ref"], rk["fresh_dummy"])) == ("PASS", 2, True, 4, ("PASS", 140.0), ("PASS", "DUMMY_KILLED_SAME_ACTOR", 0x0010AB12, False))
+                         (rk["status"], rk["reason"], rk["dummy_ref"], rk["fresh_dummy"])) == ("PASS", 2, True, 5, ("PASS", 140.0), ("PASS", "DUMMY_KILLED_SAME_ACTOR", 0x0010AB12, False))
                         and "combat_spawn" in world.calls[world.calls.index("combat_engage"):])
         res_hold, _, _ = run(hold=True)
         self.assertTrue(all(rows(res_hold)[n]["status"] == "UNVERIFIED" and "DUMMY_HOLD_UNVERIFIED" in rows(res_hold)[n]["reason"] for n in ("light_attack", "power_attack", "kill")))
@@ -335,11 +342,12 @@ class M2PerfPauseMidswingTposeTests(unittest.TestCase):
         self.assertEqual([(c, True) for c in cleanup_cmds], log[cleanup:])
         self.assertTrue(all(p for c, p in log if c in ("spot", "combat_horse", "combat_remove", "face_end")))
         recenter = cmds.index("spot", cmds.index("face_dummy"))
-        self.assertTrue(recenter < cmds.index("camera_frame", recenter) < cmds.index("yaw_step") and cmds.count("spot") == 4)
+        self.assertTrue(recenter < cmds.index("camera_frame", recenter) < cmds.index("yaw_step") and cmds.count("spot") == 5)
         self.assertEqual([("combat-midswing", True), ("combat-midswing-2", True)], [(l, at) for l, _, at in shots if l.startswith("combat-midswing")])
         self.assertEqual(["combat-midswing.png", "combat-midswing-2.png"], [f["path"] for f in res["frames"] if f["label"] == "midswing"])
         res_p, log_p, _ = self.combat(power=True)
-        self.assertEqual((["combat-midswing.png", "combat-midswing-2.png", "combat-midswing-3.png"], False), ([f["path"] for f in res_p["frames"] if f["label"] == "midswing"], any(c == "yaw_step" for c, _ in log_p)))
+        cmds_p = [c for c, _ in log_p]
+        self.assertEqual((["combat-midswing.png", "combat-midswing-2.png", "combat-midswing-3.png"], False), ([f["path"] for f in res_p["frames"] if f["label"] == "midswing"], any(c == "yaw_step" for c, _ in log_p[:cmds_p.index("combat_dodge")])))
         self.assertEqual({"midswing": ["a", "b"], "shout": "s", "mounted": "m"}, cq.tpose_frames([{"label": "midswing", "path": "a"}, {"label": "face-x", "path": "f"}, {"label": "shout", "path": "s"}, {"label": "midswing", "path": "b"}, {"label": "mounted", "path": "m"}, {"label": "killmove", "path": "k"}]))
         self.assertEqual({}, cq.tpose_frames(None))
         mounted_paths = ["combat-mounted.png", "combat-mounted-2.png", "combat-mounted-3.png"]
@@ -447,6 +455,44 @@ class M2PerfPauseMidswingTposeTests(unittest.TestCase):
         u_all = rows(res_all)["unarmed"]
         self.assertEqual(("UNVERIFIED", "FAIL", "UNARMED_NO_ATTACK_STATE", [0, 0, 0], False),
                          (res_all["status"], u_all["status"], u_all["reason"], u_all["attack_states"], u_all["attack_event_seen"]))
+    def test_shout_waits_dodge_recenters_forced_and_captures_two_angles(self):
+        clock, paused, trace = Clock(), [False], []
+        world = World(clock, dodge_drift=True)
+        orig = world.request
+        def req(cmd, **kw):
+            reply = orig(cmd, **kw)
+            trace.append((cmd, paused[0], reply.get("pos_x"), reply.get("tk_dodging")))
+            return reply
+        world.request = req
+        @contextlib.contextmanager
+        def pause():
+            paused[0] = True
+            try: yield
+            finally: paused[0] = False
+        cap = lambda l: (trace.append((l, paused[0], world.s["pos_x"], world.s["tk_dodging"])), {"path": l + ".png"})[1]
+        res = cq.run_combat(world, world, capture=cap, health_check=lambda: None, window_state=lambda: {"hung": False}, clock=clock.monotonic, sleep=clock.sleep, perf_pause=pause)
+        self.assertEqual("PASS", res["status"])
+        dodge_idx = next(i for i, e in enumerate(trace) if e[0] == "combat_dodge")
+        tail = trace[dodge_idx:]
+        clear_idx = next(i for i, e in enumerate(tail) if e[0] == "state" and e[3] is False)
+        spot_idx = next(i for i, e in enumerate(tail) if e[0] == "spot")
+        cam_idx = next(i for i, e in enumerate(tail) if e[0] == "camera_frame")
+        s1_idx = next(i for i, e in enumerate(tail) if e[0] == "combat-shout")
+        yaw_idx = next(i for i, e in enumerate(tail) if e[0] == "yaw_step")
+        s2_idx = next(i for i, e in enumerate(tail) if e[0] == "combat-shout-2")
+        self.assertLess(tail[0][2], wq.QA_SPOT["x"])
+        self.assertTrue(tail[0][3] is True and clear_idx < spot_idx < cam_idx < s1_idx < yaw_idx < s2_idx)
+        self.assertTrue(tail[spot_idx][1] is True and tail[cam_idx][1] is False and tail[yaw_idx][1] is False)
+        self.assertTrue(tail[s1_idx][1:] == (False, wq.QA_SPOT["x"], False) and tail[s2_idx][1:] == (False, wq.QA_SPOT["x"], False))
+        self.assertEqual(["combat-shout.png", "combat-shout-2.png"], cq.tpose_frames(res["frames"])["shout"])
+
+        clock2, log2 = Clock(), []
+        w2 = World(clock2)
+        orig2 = w2.request
+        w2.request = lambda cmd, **kw: (log2.append(cmd), orig2(cmd, **kw))[1]
+        res2 = cq.run_combat(w2, w2, capture=lambda l: {} if l == "combat-shout" else {"path": l + ".png"}, health_check=lambda: None, window_state=lambda: {"hung": False}, clock=clock2.monotonic, sleep=clock2.sleep)
+        self.assertNotIn("shout", cq.tpose_frames(res2["frames"]))
+        self.assertNotIn("yaw_step", log2[log2.index("combat_dodge"):])
 
 if __name__ == "__main__":
     unittest.main()
