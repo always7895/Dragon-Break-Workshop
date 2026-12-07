@@ -129,5 +129,24 @@ class ConflictPatchFinalWinnerTests(FakeMO2, unittest.TestCase):
         self.write("X", "X.esp", plugin(weap(0x900, "Marker")))
         self.assertEqual(["X.esp"], [r["source"] for r in self.fills(dictionary={"Marker": "標記"})["files"]])
 
+    def test_conflict_patch_rows_preserves_modlist_position_and_state(self):
+        mods = lambda: (self.ctx.profile_dir / "modlist.txt").read_text(encoding="utf-8").splitlines()
+        plugs = lambda fn: (self.ctx.profile_dir / fn).read_text(encoding="utf-8").splitlines()
+        for initial, expected, plugins in (
+            (["# header", "+A", f"+{PATCH_MOD}", "+B"], ["# header", "+A", f"+{PATCH_MOD}", "+B"], [PATCH_PLUGIN]),
+            (["# header", "+A", f"-{PATCH_MOD}", "+B"], ["# header", "+A", f"-{PATCH_MOD}", "+B"], [PATCH_PLUGIN]),
+            (["# header", "+A", f"+{PATCH_MOD}", "+B", f"-{PATCH_MOD}"], ["# header", "+A", f"+{PATCH_MOD}", "+B"], [PATCH_PLUGIN]),
+            (["# comment", "+A", "+B"], ["# comment", f"+{PATCH_MOD}", "+A", "+B"], [PATCH_PLUGIN]),
+            (["# header", "+A", f"+{PATCH_MOD}", "+B"], ["# header", "+A", "+B"], []),
+        ):
+            self.profile("\n".join(initial) + "\n", f"*A.esp\n*{PATCH_PLUGIN}\n")
+            modops._conflict_patch_rows(self.ctx, plugins)
+            self.assertEqual(expected, mods())
+            if plugins and f"+{PATCH_MOD}" in expected:
+                self.assertIn(f"*{PATCH_PLUGIN}", plugs("plugins.txt"))
+                self.assertIn(PATCH_PLUGIN, plugs("loadorder.txt"))
+            else:
+                self.assertFalse(any(PATCH_PLUGIN in r for r in plugs("plugins.txt") + plugs("loadorder.txt")))
+
 if __name__ == "__main__":
     unittest.main()

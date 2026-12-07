@@ -2923,10 +2923,10 @@ def _conflict_patch_rows(ctx, plugins):
     name, profile = cp.MOD_NAME.casefold(), ctx.profile_dir
     rows = modlist.read_text(encoding="utf-8-sig").splitlines() if (modlist := profile / "modlist.txt").is_file() else []
     is_mine = lambda l: l[:1] in "+-" and l[1:].strip().casefold() == name
-    mine, mod_rows = [l for l in rows if is_mine(l)], [l for l in rows if not is_mine(l)]
-    enabled = bool(plugins) and (not mine or mine[0].startswith("+"))
-    if plugins:
-        mod_rows.insert(next((i for i, l in enumerate(mod_rows) if not l.startswith("#")), len(mod_rows)), mine[0] if mine else "+" + cp.MOD_NAME)
+    mine = [(i, l) for i, l in enumerate(rows) if is_mine(l)]
+    enabled, mod_rows = bool(plugins) and (not mine or mine[0][1].startswith("+")), [l for i, l in enumerate(rows) if not is_mine(l) or (plugins and i == mine[0][0])]
+    if plugins and not mine:
+        mod_rows.insert(next((i for i, l in enumerate(mod_rows) if not l.startswith("#")), len(mod_rows)), "+" + cp.MOD_NAME)
     updates, ours = {"modlist.txt": mod_rows}, {p.casefold() for p in plugins} | {cp.part_name(n).casefold() for n in range(1, 33)}
     for filename, star in (("plugins.txt", "*"), ("loadorder.txt", "")):
         path = profile / filename
