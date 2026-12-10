@@ -43,7 +43,7 @@ class FingerprintAndOfficialCache(_smoke.FakeMO2, unittest.TestCase):
         tr._T6A.clear()
         self.addCleanup(tr._T6A.clear)
         (self.base / "view").mkdir()
-        cache, gap, cht = self.base / "official.json", {"text": "Stop casting Greater Ward.", "class": "EN", "record": "INFO", "subrecord": "NAM1", "plugin": "A.esp"}, "別再施放高級結界術了。"
+        cache, gap, cht = self.base / "official.json", {"text": "Stop casting Greater Fear.", "class": "EN", "record": "INFO", "subrecord": "NAM1", "plugin": "A.esp"}, "別再施放高級威懼術了。"
         cache.write_text(json.dumps({"entries": {"Greater Ward": "高級結界術", "Greater Healing": "高級治癒術", "Greater Fear": "高級威懼術"}, "ambiguous": {}, "lowercase_words": [], "case_counts": {}}), encoding="utf-8")
         self.assertIn("mainland vocabulary", tr._t6a_problem(types.SimpleNamespace(profile_dir=self.base / "view"), gap, cht))
         tr._T6A.clear()

@@ -77,12 +77,12 @@ class McmCombatAndAtlasTests(unittest.TestCase):
             res = wq.protect_qa_player(Sender(), {"path": "arrival.png"}, None, native=Native())
         self.assertEqual(("SENT", "NATIVE_PROTECTION_VERIFIED_COMBAT_PENDING", False), (res["status"], res["reason"], wq.qa_native_ready(res["state"])))
         dictionary, _ = tr.usable_dictionary(tr.load_dictionary(ROOT / "config/cht-dictionary.json"))
-        self.assertEqual(("阿特拉斯 地圖示記", "自動載入設定"), (dictionary["Atlas Map Markers"], dictionary["Autoload Settings"]))
+        self.assertEqual(("阿特拉斯 地圖標記", "自動載入設定"), (dictionary["Atlas Map Markers"], dictionary["Autoload Settings"]))
         tab, nl = "\t", "\r\n"
         src = f"$ATLAS_AtlasMapMarkers{tab}Atlas Map Markers{nl}$AutoloadSettings_Header{tab}Autoload Settings{nl}"
         data, changed = tr.fill_translation_txt(bytes.fromhex("fffe") + src.encode("utf-16-le"), dictionary)
         rendered = data[2:].decode("utf-16-le")
-        self.assertTrue(len(changed) == 2 and f"$ATLAS_AtlasMapMarkers{tab}阿特拉斯 地圖示記{nl}" in rendered and f"$AutoloadSettings_Header{tab}自動載入設定{nl}" in rendered)
+        self.assertTrue(len(changed) == 2 and f"$ATLAS_AtlasMapMarkers{tab}阿特拉斯 地圖標記{nl}" in rendered and f"$AutoloadSettings_Header{tab}自動載入設定{nl}" in rendered)
 
 
 if __name__ == "__main__":

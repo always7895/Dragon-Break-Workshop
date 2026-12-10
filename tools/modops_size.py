@@ -3,6 +3,7 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import json
+import math
 from functools import lru_cache
 from pathlib import Path
 SMOKE = 0
@@ -206,3 +207,32 @@ def enforce_tier_budgets(catalogue, *, ctx=None, reporter=None):
         f = bad[0]
         _error(f"size {f['size']} plugin budget exceeded: full {f['full']}/{f['full_limit']}, light {f['light']}/{f['light_limit']}")
     return table
+TIER_EXPANSION_FILE = Path(__file__).resolve().parents[1] / "config" / "tier-expansion.json"
+def tier_expansion_readiness(catalogue, target_tier, *, policy_path=None, evidence=None, ctx=None):
+    """M4 Phase D: BLOCKED on static failures, UNVERIFIED while live gates are open, READY only when all pass."""
+    policy = size_policy(catalogue)
+    validate_tier(target_tier, policy, label="target_tier")
+    path = Path(policy_path or TIER_EXPANSION_FILE)
+    try:
+        if not isinstance(cfg := json.loads(path.read_text(encoding="utf-8-sig")), dict): raise ValueError("policy must be an object")
+        step, raw_ver, raw_st, raw_gates = cfg["max_tier_step"], cfg["verified_tiers"], cfg["staged_targets"], cfg["required_live_gates"]
+        full_cap, light_cap, ref_cap, raw_esl = cfg["max_full_plugins"], cfg["max_light_plugins"], cfg["max_ref_handles"], cfg["esl_bias_min_pct"]
+        if (cfg["schema"] != "modops.tier-expansion.v1" or any(type(v) is not int or v < 1 for v in (step, full_cap, light_cap, ref_cap))
+                or any(type(ls) is not list or any(type(v) is not int or v < 1 for v in ls) for ls in (raw_ver, raw_st)) or not raw_st
+                or type(raw_gates) is not list or not raw_gates or any(type(g) is not str or not g.strip() for g in raw_gates)
+                or type(raw_esl) not in (int, float) or not math.isfinite(esl_min := float(raw_esl)) or not (0.0 <= esl_min <= 100.0)):
+            raise ValueError("schema, types or limits")
+        verified, gates = set(raw_ver), list(raw_gates)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc: _error(f"invalid tier expansion policy {path}: {exc}")
+    if not isinstance(ev := {} if evidence is None else evidence, dict): _error("tier expansion evidence must be an object")
+    rows = cumulative_rows(catalogue, target_tier)
+    delta, names = [r for r in rows if tier_of(r, policy) == target_tier], {str(r.get("name", "")).casefold() for r in rows}
+    missing = sorted({f"{r.get('name')} -> {t}" for r in rows for k in ("requires", "patch_for") for t in (r.get(k) or ()) if str(t).casefold() not in names}, key=str.casefold)
+    esl = round(100.0 * sum(1 for r in delta if not (ps := r.get("plugins") or ()) or r.get("light") is True or (r.get("light") is not False and all(str(p).casefold().endswith(".esl") for p in ps))) / len(delta), 2) if delta else None
+    budget, st_map, refs = tier_budget_table(catalogue, ctx=ctx, max_size=target_tier)[-1], tier_status(catalogue), ev.get("ref_handles")
+    checks = (("plugin_budget", budget["over"] or budget["full"] > full_cap or budget["light"] > light_cap), ("missing_dependencies", bool(missing)),
+              ("esl_bias", esl is not None and esl < esl_min), ("ref_handles", refs is not None and (type(refs) is not int or refs < 0 or refs >= ref_cap)),
+              ("staging", target_tier > VERIFIED_MAX and (step != policy["size_unit"] or target_tier not in raw_st or any(t not in verified and st_map.get(str(t)) != "VERIFIED" for t in range(VERIFIED_MAX, target_tier, step)))))
+    blockers, open_gates = [n for n, bad in checks if bad], [g for g in gates if ev.get(g) != "PASS"]
+    return {"schema": "modops.tier-readiness.v1", "target_tier": target_tier, "status": "BLOCKED" if blockers else "UNVERIFIED" if open_gates else "READY",
+            "esl_bias_pct": esl, "missing_dependencies": missing, "open_gates": open_gates, "blockers": blockers, "budget": budget, "caps": {"full": full_cap, "light": light_cap}}

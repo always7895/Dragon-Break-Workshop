@@ -29,10 +29,10 @@ EXEMPT_KEYS = frozenset((
     ("Feather", "da51757be4ce"), ("Feather", "a73ee0a24b41"), ("Feather", "e98b0317e2cb"), ("Feather", "3b7b20ec2ef5"),
     ("Feather", "ad8a9948f331"), ("Feather", "2c76f3299162"), ("Harmony", "a64c51d5242c"), ("Rout", "edc99cb676da"),
     ("Blades", "6a488e32cb96"), ("Blades", "06de63f3f9ac"), ("Blades", "bc095c6d5a19"), ("Blades", "263a3b4fff35"),
-    ("Blades", "0186603ad4d9"), ("Blades", "f9c153a21d06"), ("Blades", "94e8a8e6e6bc"), ("Blades", "0dfa60ed5868"),
+    ("Blades", "0186603ad4d9"), ("Blades", "f9c153a21d06"), ("Blades", "94e8a8e6e6bc"), ("Blades", "0dfa60ed5868"), ("Blades", "d7c3c1c6315b"), ("Blades", "6293b493bab7"),
     ("Rally", "7fd8e51951d2"), ("Cabbage", "8199c74b4158"), ("Conjure Seeker", "3c4e2ded85c0"), ("Flaming Familiar", "a579f066e3bd"),
     ("Health", "eb01e2eb9843"), ("Fast Healing", "f13661097e77"), ("Feather", "b510ef97c868"), ("Flaming Familiar", "bb1fadd3780e"),
-    ("Flaming Familiar", "95e59f59b03e"), ("Frost Rune", "04f9d04a8d9c"), ("Grelod", "bb6e45716003"), ("Healing Hands", "8334219770f7"),
+    ("Flaming Familiar", "95e59f59b03e"), ("Frost Rune", "04f9d04a8d9c"), ("Frostbite", "ae8b9c575ad6"), ("Frostbite", "89fd3a066702"), ("Grelod", "bb6e45716003"), ("Healing Hands", "8334219770f7"),
     ("Ironflesh", "b510ef97c868"), ("Khalbad's Rest", "a9ad98d32d9b"), ("Soul Trap", "62f680e17e85"), ("Soul Trap", "ceccaa674fb4"),
     ("Stendarr's Aura", "a4eb59fcc6d4"), ("The Companions", "1e6c87533f8e"), ("The Companions", "73705e4fff4e"),
     ("The Companions", "677b0057a55c"), ("The Companions", "5db51f4ef89b"), ("Turn Undead", "f13661097e77")))

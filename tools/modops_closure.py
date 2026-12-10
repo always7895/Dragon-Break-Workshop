@@ -21,7 +21,7 @@ _TABLE_ROW = re.compile(r"^\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|\s*$")
 _CJK = re.compile("[一-鿿]")
 LABEL_FIELDS = ("FULL", "ITXT")
 VERB_STARTS = frozenset(("Explore Retrieve Return Talk Find Speak Defeat Kill Collect Deliver Bring Visit Go Enter Travel Meet Ask Read Obtain Complete Investigate Escort Clear Destroy Steal Learn Take Use Open Get Search Follow Report Protect Rescue Help Check Fight Join Seek Convince Persuade Examine Discover Reach Stop Choose Wait Start Give Cast Accept Activate Pick Optional").split())
-ALT_FORMS = {"Tamriel": ("泰姆瑞爾",), "Dwemer": ("鍛莫", "矮人"), "The Rift": ("裂痕", "裂谷"), "Bosmer": ("木精靈", "波茲莫"), "Dunmer": ("丹莫", "暗精靈"), "Altmer": ("傲爾特莫", "高等精靈"), "Orsimer": ("歐瑞斯莫", "獸人"), "Daedra": ("魔神",), "Shrine of Mehrunes Dagon": ("神殿", "祭壇"), "Whiterun": ("白漫",), "Solitude": ("獨孤城",), "Dragonborn": ("龍裔",), "Skyrim": ("天際",)}
+ALT_FORMS = {"Tamriel": ("泰姆瑞爾",), "Dwemer": ("鍛莫", "矮人"), "The Rift": ("裂谷",), "Bosmer": ("木精靈", "波茲莫"), "Dunmer": ("丹莫", "暗精靈"), "Altmer": ("傲爾特莫", "高等精靈"), "Orsimer": ("歐瑞斯莫", "獸人"), "Daedra": ("魔神",), "Shrine of Mehrunes Dagon": ("神殿", "祭壇"), "Whiterun": ("白漫",), "Solitude": ("獨孤城",), "Dragonborn": ("龍裔",), "Skyrim": ("天際",)}
 _QUOTED = re.compile(r"[（(「『\"“][^）)」』\"”]*[）)」』\"”]")
 _ZH_NAME = re.compile(r"chinese|traditional|\bcht\b|cht[ _-]|[ _-]cht|taiwan|\bzh\b|\btw\b|\btc\b|繁|中文|漢化|汉化|正體|正体|國語", re.I)
 SEARCH_ALIASES = {"Alternate Start": ("Live Another Life",), "OBIS SE": ("Organized Bandits",), "The Notice Board SE": ("Notice Board",), "Lore Weapon Expansion SE": ("Lore Weapon Expansion",), "VIGILANT SE": ("Vigilant",), "Wet and Cold SE": ("Wet and Cold",), "Zim's Immersive Artifacts": ("Immersive Artifacts",), "Even Better Quest Objectives SE": ("Better Quest Objectives",), "New Beginnings": ("Live Another Life Extension",)}
@@ -82,7 +82,7 @@ def collect_items(sc, *, english_words=(), known=None):
         first = next(g for g in gaps if g["mod"] == mod)
         item = {"id": text_id(text), "mod": mod, "surface": first["surface"], "plugin": first["plugin"], "record": first["record"], "formid": first["formid"], "field": first["subrecord"], "en": text, "class": first["class"], "count": len(gaps)}
         if text in known: item["has_entry"], item["known_cht"] = True, known[text]
-        if first["surface"] == "plugin_text":
+        if first["surface"] in ("plugin_text", "vmad"):
             key = (first.get("origin"), first.get("object_id"))
             if edids.get(key): item["editor_id"] = edids[key]
             if first["record"] == "INFO" and first.get("parsed") is not None:
@@ -103,7 +103,7 @@ def export_batches(sc, out_dir, *, chunk=DEFAULT_CHUNK, english_words=(), known=
     if skip_known: items = [i for i in items if not i.get("has_entry")]
     by_mod = defaultdict(list)
     for item in items: by_mod[item["mod"]].append(item)
-    rank, mods, written = {"plugin_text": 0, "translation_txt": 1, "mcm_config": 2}, [], set()
+    rank, mods, written = {"plugin_text": 0, "vmad": 0, "translation_txt": 1, "mcm_config": 2}, [], set()
     for mod in sorted(by_mod, key=lambda m: (-len(by_mod[m]), m.casefold())):
         rows = sorted(by_mod[mod], key=lambda i: (rank.get(i["surface"], 9), i["plugin"].casefold(), i["record"], i["formid"], i["field"], i["en"]))
         files = []
@@ -132,29 +132,37 @@ class Rules:
         import modops_model_translate as mt
         taiwan = tuple(dict.fromkeys((*mt._taiwan_terms(), *MAINLAND_EXTRA)))
         self.ambiguous, self.owner = mt._ambiguous_examples(), owner_terms.load_rules()
-        overrides = owner_terms.apply_table(mt._overrides(overrides_path), self.owner)
+        unify = lambda d: {k: tr.taiwan_unify(v, include_owner=False) for k, v in d.items()}
+        def unify_amb(en, vs):
+            if not isinstance(vs, dict): return vs
+            out = {}
+            for v, n in vs.items():
+                u = tr.taiwan_unify(owner_terms.apply(en, v, self.owner), include_owner=False)
+                out[u] = out.get(u, 0) + n
+            return out
+        overrides = unify(owner_terms.apply_table(mt._overrides(overrides_path), self.owner))
         official, ambig_off, case_counts, lowercase = {}, {}, None, ()
         if official_cache:
             data = mt._json(official_cache, {})
             if isinstance(data, dict) and isinstance(data.get("entries"), dict):
-                official = owner_terms.apply_table({k: v for k, v in data["entries"].items() if isinstance(k, str) and isinstance(v, str)}, self.owner)
-                ambig_off = {en: ({owner_terms.apply(en, v, self.owner): n for v, n in vs.items()} if isinstance(vs, dict) else vs) for en, vs in (data.get("ambiguous", {}) or {}).items()}
+                official = unify(owner_terms.apply_table({k: v for k, v in data["entries"].items() if isinstance(k, str) and isinstance(v, str)}, self.owner))
+                ambig_off = {en: unify_amb(en, vs) for en, vs in (data.get("ambiguous", {}) or {}).items()}
                 case_counts, lowercase = data.get("case_counts"), frozenset(data.get("lowercase_words", ()) or ())
         for en, vs in ambig_off.items():
             if isinstance(vs, dict) and len(vs) == 1: official.setdefault(en, next(iter(vs)))
         blob = "\n".join(official.values())
         self.taiwan = tuple(t for t in taiwan if blob.count(t) < 3)
+        blocked = {k.casefold() for k, vs in ambig_off.items() if not (isinstance(vs, dict) and len(vs) == 1)}
         fixed = {**official, **overrides}
-        keys = tr.glossary_ambiguous_keys(fixed, ambig_off, chosen_keys=overrides)
+        keys = tr.glossary_ambiguous_keys(fixed, blocked, chosen_keys=overrides)
         index = tr.glossary_index(fixed, lowercase_words=lowercase, ambiguous_keys=keys, mainland_terms=self.taiwan)
         supported, ev = tr.glossary_supported_keys(index, fixed, authoritative_keys=overrides, official_keys=official, case_counts=case_counts)
         self.index, self.lowercase, self.ambiguous_keys, self.mt = tr.glossary_filter_supported(index, supported, ev["enforced_values"]), lowercase, keys, mt
-        blocked = {k.casefold() for k, vs in ambig_off.items() if not (isinstance(vs, dict) and len(vs) == 1)}
         self.exact = {**{k: v for k, v in official.items() if k.casefold() not in blocked}, **overrides}
         self._ordinary = tr._keep_source_dictionary_words() | tr._GLOSSARY_STOPWORDS | _INTERJECTIONS
         self.proper = self._proper_nouns(official)
         terms = {en: zh for en, zh in official.items() if en.casefold() not in blocked and self._official_term(en, zh)}
-        if glossary_md: terms.update(owner_terms.apply_table(glossary_table_terms(glossary_md)))
+        if glossary_md: terms.update(unify(owner_terms.apply_table(glossary_table_terms(glossary_md), self.owner)))
         terms.update(overrides)
         self.terms, self.whole_text_only = {}, set()
         for en, zh in terms.items():
@@ -193,24 +201,25 @@ class Rules:
         if len(words) == 1: return len(en) >= 5 and en in self.proper and en.casefold() not in self._ordinary
         if any(w == "the" and (i == 0 or words[i - 1] != "of") for i, w in enumerate(words)): return False
         return all(w[0].isupper() or w in ("of", "the") for w in words) and any(w in self.proper for w in words if w not in ("of", "the"))
-    def _term_problem(self, en, cht):
+    def _term_problem(self, en, cht, surf="plugin"):
         visible = tr._GLOSSARY_HIDDEN.sub(lambda m: " " * len(m.group()), en)
         for word in {w.casefold() for w in _WORDS.findall(visible)}:
             for phrase, zh in self._phrases.get(word, ()):
-                if zh in cht and phrase in visible: visible = visible.replace(phrase, " " * len(phrase))
+                if phrase in visible and (zh in cht or (surf == "vmad" and tr.taiwan_unify(zh, surface=surf, include_owner=False) in cht)):
+                    visible = visible.replace(phrase, " " * len(phrase))
         folded = {w.casefold() for w in _WORDS.findall(visible)}
         folded |= {w[:-2] for w in folded if w.endswith("'s") and len(w) > 3}
         found = [(m.start(), m.end(), term) for word in folded for term in self._by_word.get(word, ()) for m in re.finditer(r"(?<![A-Za-z0-9-])" + re.escape(term) + r"(?![A-Za-z0-9-])", visible, re.I if " " in term else 0) if all(w[0].isupper() or w in ("of", "the", "and", "in") for w in m.group().split()) or not term[0].isupper()]
         for start, end, term in sorted(set(found)):
             if any(o != (start, end, term) and o[0] <= start and end <= o[1] and o[1] - o[0] > end - start for o in found): continue
-            forms = self.terms[term]
+            forms = {tr.taiwan_unify(f, surface=surf, include_owner=False) for f in self.terms[term]} if surf == "vmad" else self.terms[term]
             if any(f in cht or (len(f) >= 3 and f[:-1] in cht) for f in forms): continue
             if " " not in term and any(f.endswith("人") for f in forms) and re.match(r" [A-Z]", visible[end:]): continue
             lead = visible[:start].rstrip(" \"'(")
             if " " not in term and (not lead or lead[-1] in ".!?:\n") and term.casefold() in self._ordinary: continue
             return f"glossary term not preserved: {term} ({' or '.join(sorted(forms))})"
         return None
-    def _name_problem(self, en, cht):
+    def _name_problem(self, en, cht, surf="plugin"):
         visible, hits = tr._GLOSSARY_HIDDEN.sub(lambda m: " " * len(m.group()), en), []
         for name, zh in self.names.items():
             if name not in visible: continue
@@ -221,7 +230,8 @@ class Rules:
                 hits.append((m.start(), m.end(), name, zh))
         for start, end, name, zh in sorted(hits):
             if any(o[:3] != (start, end, name) and o[0] <= start and end <= o[1] and o[1] - o[0] > end - start for o in hits): continue
-            if zh not in cht and (len(zh) < 3 or zh[:-1] not in cht): return f"official name not preserved: {name} ({zh})"
+            zh_s = tr.taiwan_unify(zh, surface=surf, include_owner=False) if surf == "vmad" else zh
+            if zh_s not in cht and (len(zh_s) < 3 or zh_s[:-1] not in cht): return f"official name not preserved: {name} ({zh_s})"
         return None
     def _english_left(self, en, cht):
         if en == cht: return None
@@ -233,21 +243,24 @@ class Rules:
         left = [w for w in _WORDS.findall(visible) if len(w) > 1 and not (w.isupper() and w.casefold() in folded) and not (w in allowed and w[0].isupper() and w.casefold() not in self._ordinary)]
         return ("English words left: " + ", ".join(list(dict.fromkeys(left))[:5])) if left else None
     def problem(self, row, cht):
-        en = row["en"]
+        en, surf = row["en"], ("vmad" if row.get("surface") in ("translation_txt", "mcm_config", "vmad", "skse_ui", "tween_json") else "plugin")
         if not isinstance(cht, str) or not cht.strip(): return "empty translation"
         if _EDGE.match(cht).groups() != _EDGE.match(en).groups(): return "leading or trailing whitespace differs"
         if tr._KANA.search(en) or tr._KANA.search(cht): return "kana (Japanese) text"
         if (stale := owner_terms.old_forms(en, cht, self.owner)): return "owner term: " + ", ".join(f"use {new} not {old}" for _r, old, new in stale)
-        if self.exact.get(en) != cht and (absent := owner_terms.missing_forms(en, cht, self.owner)):
+        exact = tr.taiwan_unify(ex, surface=surf, include_owner=False) if (ex := self.exact.get(en)) is not None and surf == "vmad" else ex
+        if exact != cht and (absent := owner_terms.missing_forms(en, cht, self.owner)):
             return "owner term: " + ", ".join(f"{rid} needs {' or '.join(forms)}" for rid, forms in absent)
         if len(_BRACKET.findall(en)) != len(_BRACKET.findall(cht)) or en.count("[") != cht.count("[") or en.count("]") != cht.count("]"): return "square brackets differ"
         if ({row.get("field", "")} | {x.rsplit(".", 1)[-1] for x in row.get("also", ()) or ()}) & set(LABEL_FIELDS) and len(cht) > max(16, len(en)):
             return "short player-visible label too long"
-        exact = self.exact.get(en)
-        terms = [] if exact == cht or row.get("class") != "EN" else [h for h in tr.glossary_hits(en, self.index) if h[0] not in self.whole_text_only and not self._owner_form_present(h[0], cht)]
-        reason = self.mt.check_answer({"en": en, "terms": terms, "where": f"{row.get('record', '')}.{row.get('field', '')} {row.get('plugin', '')}"}, cht, taiwan=self.taiwan, ambiguous=self.ambiguous, exact=exact, lowercase_words=self.lowercase, ambiguous_keys=self.ambiguous_keys)
+        if tr.is_mojibake_text(cht): return "mojibake or corrupted characters"
+        terms = [] if exact == cht or row.get("class") != "EN" else [[h[0], tr.taiwan_unify(h[1], surface=surf, include_owner=False) if surf == "vmad" else h[1]] for h in tr.glossary_hits(en, self.index) if h[0] not in self.whole_text_only and not self._owner_form_present(h[0], cht)]
+        reason = self.mt.check_answer({"en": en, "terms": terms, "where": f"{row.get('record', '')}.{row.get('field', '')} {row.get('plugin', '')}"}, cht, taiwan=self.taiwan, ambiguous=self.ambiguous, exact=exact, lowercase_words=self.lowercase, ambiguous_keys=self.ambiguous_keys, surface=surf)
         if reason and exact is not None and reason.startswith("authoritative"): return f"{reason}: use {exact}"
-        return reason if exact == cht else (reason or self._term_problem(en, cht) or self._name_problem(en, cht) or self._english_left(en, cht))
+        if exact == cht: return reason
+        prob = reason or self._term_problem(en, cht, surf) or self._name_problem(en, cht, surf) or self._english_left(en, cht)
+        return prob or ("non-unified Taiwan terminology or glyph" if tr.taiwan_unify(cht, surface=surf, include_owner=False) != cht else None)
 def _read_jsonl(path):
     rows = []
     for num, raw in enumerate(Path(path).read_text(encoding="utf-8-sig").splitlines(), 1):

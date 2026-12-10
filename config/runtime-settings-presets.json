@@ -10,6 +10,9 @@
     "ensure": {
       "Menu": {
         "FirstTimeSetupCompleted": true
+      },
+      "General": {
+        "Language": "zh_TW"
       }
     },
     "tune_owned_sections": [
@@ -97,7 +100,7 @@
     {"path": "SKSE/Plugins/EngineFixes.toml", "managed_by": "modops_stability.tune + modops_mcm.apply_runtime_settings (Fixes gate check)"},
     {"path": "SKSE/Plugins/SSEDisplayTweaks.ini", "managed_by": "modops_stability.tune"},
     {"path": "SKSE/Plugins/SSEDisplayTweaks_Custom.ini", "managed_by": "modops_stability.tune"},
-    {"path": "SKSE/Plugins/CommunityShaders/SettingsUser.json", "managed_by": "modops_stability.tune + modops_mcm.apply_runtime_settings (Advanced.Compiler Threads, Menu.FirstTimeSetupCompleted)"},
+    {"path": "SKSE/Plugins/CommunityShaders/SettingsUser.json", "managed_by": "modops_stability.tune + modops_mcm.apply_runtime_settings (Advanced.Compiler Threads, Menu.FirstTimeSetupCompleted, General.Language)"},
     {"path": "SKSE/Plugins/OpenAnimationReplacer.ini", "managed_by": "modops_stability.tune (UI.bShowWelcomeBanner) + modops_mcm.apply_runtime_settings (General.uAnimationLimit)"},
     {"path": "SKSE/Plugins/CrashLogger.ini", "managed_by": "audit_only"},
     {"path": "SKSE/Plugins/po3_Tweaks.ini", "managed_by": "audit_only"},

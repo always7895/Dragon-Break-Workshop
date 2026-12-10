@@ -55,6 +55,116 @@
       "formid": "3dnpc.esp:245ABF",
       "text": "我完全不在意，我的愛人。呐，這是用滿滿的愛還有蔬菜做的。或者說，又健康，又暖心。",
       "reason": "Already Traditional Chinese from the CHT overlay; one variant character (呐 or 肴) is read as Simplified, and the localized parent record means the fill cannot rewrite it."
+    },
+    {
+      "formid": "vigilant.esm:3F2EB4",
+      "record": "ACTI",
+      "subrecord": "FULL",
+      "text": "???",
+      "reason": "Intentional mystery placeholder name authored as question marks."
+    },
+    {
+      "formid": "vigilant.esm:3F423B",
+      "record": "ACTI",
+      "subrecord": "FULL",
+      "text": "???",
+      "reason": "Intentional mystery placeholder name authored as question marks."
+    },
+    {
+      "formid": "vigilant.esm:3F55C4",
+      "record": "ACTI",
+      "subrecord": "FULL",
+      "text": "???",
+      "reason": "Intentional mystery placeholder name authored as question marks."
+    },
+    {
+      "formid": "vigilant.esm:3F55C6",
+      "record": "ACTI",
+      "subrecord": "FULL",
+      "text": "???",
+      "reason": "Intentional mystery placeholder name authored as question marks."
+    },
+    {
+      "formid": "vigilant.esm:2BC376",
+      "record": "NPC_",
+      "subrecord": "FULL",
+      "text": "???????",
+      "reason": "Intentional mystery placeholder name authored as question marks."
+    },
+    {
+      "formid": "vigilant.esm:51D5D5",
+      "record": "CELL",
+      "subrecord": "FULL",
+      "text": "???",
+      "reason": "Intentional mystery placeholder name authored as question marks."
+    },
+    {
+      "formid": "vigilant.esm:51D5D4",
+      "record": "LCTN",
+      "subrecord": "FULL",
+      "text": "???",
+      "reason": "Intentional mystery placeholder name authored as question marks."
+    },
+    {
+      "formid": "vigilant.esm:51C040",
+      "record": "MESG",
+      "subrecord": "ITXT",
+      "text": "????",
+      "reason": "Intentional mystery placeholder name authored as question marks."
+    },
+    {
+      "formid": "katana.esp:925987",
+      "record": "MESG",
+      "subrecord": "FULL",
+      "text": "???",
+      "reason": "Intentional mystery placeholder name authored as question marks."
+    },
+    {
+      "formid": "lost heritage - bloodborne inspired quest.esp:0009C9",
+      "record": "CELL",
+      "subrecord": "FULL",
+      "text": "???",
+      "reason": "Intentional mystery placeholder name authored as question marks."
+    },
+    {
+      "surface": "skse_ui",
+      "text": "EditorID: %s",
+      "reason": "Technical Community Shaders inspector label mixing identifier with format placeholder."
+    },
+    {
+      "surface": "skse_ui",
+      "text": "EditorID：%s",
+      "reason": "Technical Community Shaders inspector label keeping ASCII EditorID term."
+    },
+    {
+      "surface": "skse_ui",
+      "text": "FormID: %08X",
+      "reason": "Technical Community Shaders hex FormID format label."
+    },
+    {
+      "surface": "skse_ui",
+      "text": "json",
+      "reason": "Technical file format keyword."
+    },
+    {
+      "surface": "skse_ui",
+      "text": "DALC",
+      "reason": "Technical lighting shader acronym (Directional Ambient Lighting Color)."
+    },
+    {
+      "surface": "skse_ui",
+      "text": "X: %.2f, Y: %.2f, Z: %.2f",
+      "reason": "Technical 3D coordinate format string."
+    },
+    {
+      "surface": "skse_ui",
+      "text": "{} ({:.1f}%)",
+      "reason": "Technical percentage bar format string."
+    },
+    {
+      "surface": "skse_ui",
+      "text": "{}（{:.1f}%）",
+      "reason": "Technical percentage bar format string."
     }
   ]
 }

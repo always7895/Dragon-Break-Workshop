@@ -1,0 +1,206 @@
+{
+ "schema": "modops.cht-pex-notifications.v1",
+ "scripts": {
+  "pdgaxp_playerscript": [
+   "PDGAXP Initialised!"
+  ],
+  "sheson_dyndolod_quest": [
+   "DynDOLOD successfully initialized"
+  ],
+  "sheson_dyndolod_master": [
+   "DynDOLOD successfully initialized"
+  ],
+  "completionist_mcmscript": [
+   "Completionist: Entry Complete - ",
+   "Completionist: Entry Complete - Stone of Barenziah!",
+   " Collectable Items!",
+   " Has Collectable Items!",
+   " Has ",
+   "Loose Items",
+   "Collectables",
+   "Items On NPC's",
+   "Items In Containers",
+   "Completionist: Updated To Version: ",
+   "Completionist: Update Failed",
+   "Completionist: Start Up Tasks Complete",
+   "Completionist: Running Updates...",
+   "Completionist: Version: ",
+   " - Ready To Use",
+   " - Word 1 (",
+   " - Word 2 (",
+   ") - Learnt!",
+   "Completionist: "
+  ],
+  "completionist_updatescript": [
+   "=== Completionist ===\nVersion 5.0.0.0 has undergone extensive changes to the patch framework\nPlease start a new game or alternatively make a manual save, exit the game and clean your save file with 'Resaver' to ensure the mod still works correctly."
+  ],
+  "ak69_tif__": [
+   "Shale pulls you into a bear hug.",
+   "This may need a unique key.",
+   "Katana hugs you briefly but firmly.",
+   "Megara gives you a tight, cheerful hug."
+  ],
+  "ak69katanacheckrelationshipscript": [
+   "Cautious: -5 | Civil: 0 | Friendly: 2 | Warm: 5 | Current: "
+  ],
+  "arniel_meetthere": [
+   "Arniel will try to travel alone to the destination"
+  ],
+  "cow_arnielmeetthere1": [
+   "Arniel is waiting for you at the location"
+  ],
+  "cow_arniel_meetthere2": [
+   "Arniel is waiting for you at the location"
+  ],
+  "cow_arnielstuckforreal": [
+   "Arniel is waiting for you at the location"
+  ],
+  "azuritepresets": [
+   "No Seasons.",
+   "Seasonal.",
+   "The air humidifies.",
+   "The climate normalizes.",
+   "Your world views have been cleared."
+  ],
+  "azuriteseasons": [
+   "Evening Star: Beginning of Winter"
+  ],
+  "convertspellstotomes": [
+   "Spell not found in list",
+   "Spell not found in right hand"
+  ],
+  "ilqe_wine": [
+   "The wine hasn't been poisoned",
+   "There's no point in poisoning the wine anymore",
+   "You can't do this while being observed",
+   "The wine has already been poisoned",
+   "The wine has been poisoned"
+  ],
+  "ktn_weaponattunementscript": [
+   "Weapon Attunement - Active",
+   "Weapon Attunement - Inactive"
+  ],
+  "leap_script": [
+   "Nice jump!"
+  ],
+  "mag_bloodclawsarmor_script": [
+   "Spell cast!"
+  ],
+  "quicklootiemaintenance": [
+   "QuickLoot IE: Running updates...",
+   "QuickLoot IE: Updated to version ",
+   "Migrating control presets"
+  ],
+  "refreshquestlogscript": [
+   "Quest journal refresh finished",
+   "Starting quest journal refresh"
+  ],
+  "evgsr05leverpulldoor - orig": [
+   "The lever cannot be pulled while submerged."
+  ],
+  "evgsr05luckyasfeasteregg": [
+   "Failsafe: Player might be stuck between doors. Teleporting.."
+  ],
+  "evgsr05watertimer": [
+   "The button cannot be used right now."
+  ],
+  "evgsr06pelresurfacetrigsc1": [
+   "Peletius has resurfaced..",
+   "Peletius has been underwater for 20 seconds.."
+  ],
+  "evgsr08cubeleverss": [
+   "The lever handle broke!",
+   "You replace the lever handle.",
+   "The lever cannot be used without a new handle."
+  ],
+  "evgsr08foundcrilnote": [
+   "Tilael may want to see this.."
+  ],
+  "evgsr09raisewater2": [
+   "The button does nothing now."
+  ],
+  "fec_mcm": [
+   "[FEC] MCM settings saved!",
+   "[FEC] MCM settings reset!",
+   "[FEC] Loaded NPC reset started",
+   "[FEC] : ",
+   " loaded NPCs reset; ",
+   " had effects",
+   " was successfully reset!",
+   " has no effects applied",
+   "No NPC reference selected!"
+  ],
+  "fskr_teachshoutsscript": [
+   "Falskaar's shout learned.",
+   "Falskaar's shout Unlocked.",
+   "Shout cooldown reset."
+  ],
+  "fskr_tif__": [
+   "Player is being confronted!",
+   "Player is resisting arrest!",
+   "Bounty paid!",
+   "Sent to jail."
+  ],
+  "hidequestitemsquestscript": [
+   "Hide quest items cancelled: busy"
+  ],
+  "j3xcrossbowautoschematicsscript": [
+   "You have learned how to craft a new item!"
+  ],
+  "randomquestmcmscript": [
+   "You have disabled all location-independent quests. This may cause unimmersive dialog in certain locations if no enabled quests are available for that location."
+  ],
+  "tsr_ashantiunconscious": [
+   "Ashanti is unconscious."
+  ],
+  "tsr_geldiscoastunconscious": [
+   "Geldis is unconscious."
+  ],
+  "tsr_doormeltmessagescript": [
+   "The hinges and lock have melted due to the heat. Find another way out!"
+  ],
+  "vv02_tif__": [
+   "Taliesin gave you Berwhale",
+   "You gave back Berwhale",
+   "Taliesin took back Berwhale",
+   "Summon Taliesin added",
+   "You and Taliesin are official.",
+   "You and Taliesin agreed to remain friends",
+   "Taliesin feels safe with you.",
+   "Taliesin feels closer with you.",
+   "Taliesin looks a little uncomfortable.",
+   "Taliesin picked up Skjor's Dagger",
+   "Taliesin is annoyed",
+   "Taliesin gives you a flute"
+  ],
+  "vv_tallysummonspellscript": [
+   "Summon Taliesin added"
+  ],
+  "ahzmainquest": [
+   "Uninstalling moreHUD"
+  ],
+  "ssgwanebarramaintancescript": [
+   "Nebarra: Added To AFT Blacklist Faction",
+   "Nebarra: Added To AI Overhaul Blacklist Faction"
+  ],
+  "mus3bphysicsmanager": [
+   "Apply Actor SMP Physics List done",
+   "CBBE 3BA Physics Manager : Json load failed",
+   "CBBE 3BA Physics Manager : Json Save failed"
+  ],
+  "apheadchoppingscriptextension": [
+   "dependence broken."
+  ],
+  "mus3baddonmcm": [
+   " 3BA CBPC Mode",
+   " 3BA SMP Mode",
+   " is female",
+   "Cannot use unless ",
+   "Cannot use unless the Player's female",
+   "Cleaning SMP Actor List done",
+   "Cleaning SMP Actor List...",
+   "Player 3BA CBPC Mode",
+   "Player 3BA SMP Mode"
+  ]
+ }
+}

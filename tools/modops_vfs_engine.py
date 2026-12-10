@@ -67,9 +67,7 @@ def _lz4_decode(data, expected):
 MAX_MEMBER, MAX_INDEX = 128 << 20, 1_000_000
 class ArchiveUnverified(ValueError): pass
 class BSAInventory(list):
-    def __init__(self, rows, remainder):
-        super().__init__(rows)
-        self.remainder = remainder
+    def __init__(self, rows, remainder): return (super().__init__(rows), setattr(self, "remainder", remainder))[1]
 def _read(file, at, size, total):
     if size < 0 or at < 0 or at + size > total or size > MAX_MEMBER: raise ArchiveUnverified("archive range invalid or oversized")
     file.seek(at)
@@ -98,17 +96,14 @@ def _member(file, at, size, total, compressed, bsa=False, embedded=False, versio
     except (ValueError, zlib.error) as exc: raise ArchiveUnverified("script/DLL compressed payload unverified") from exc
     if len(unpacked) > MAX_MEMBER or (expected is not None and len(unpacked) != expected): raise ArchiveUnverified("compressed member length mismatch")
     return unpacked
-def bsa_member_data(file, entry, total):
-    packed = entry["length"]
-    return _member(file, entry["offset"], packed & 0x3fffffff, total, bool(entry["flags"] & 4) ^ bool(packed & 0x40000000), bsa=True, embedded=bool(entry["flags"] & 0x100), version=entry["version"])
+def bsa_member_data(file, entry, total): return _member(file, entry["offset"], (packed := entry["length"]) & 0x3fffffff, total, bool(entry["flags"] & 4) ^ bool(packed & 0x40000000), bsa=True, embedded=bool(entry["flags"] & 0x100), version=entry["version"])
 def bsa_inventory(path):
     total = (path := Path(path)).stat().st_size
     with path.open("rb") as file:
         magic, version, offset, flags, folders, count, _, name_bytes, _ = struct.unpack("<4s8I", _read(file, 0, 36, total))
         if magic != b"BSA\x00" or version not in (104, 105) or flags & 3 != 3 or folders > MAX_INDEX or count > MAX_INDEX: raise ArchiveUnverified("unsupported BSA header/name flags")
         if name_bytes > MAX_MEMBER: raise ArchiveUnverified("BSA file-name table too large")
-        rec_sz = 24 if version == 105 else 16
-        ftable = _read(file, offset, folders * rec_sz, total)
+        ftable = _read(file, offset, folders * (rec_sz := 24 if version == 105 else 16), total)
         counts = [struct.unpack_from("<I", ftable, i * rec_sz + 8)[0] for i in range(folders)]
         if sum(counts) != count: raise ArchiveUnverified("BSA folder/file counts disagree")
         pos, entries = offset + folders * rec_sz, []
@@ -118,8 +113,7 @@ def bsa_inventory(path):
             except UnicodeDecodeError as exc: raise ArchiveUnverified("invalid folder encoding") from exc
             pos += 1 + length
             for _ in range(number):
-                _h, plen, loc = struct.unpack("<QII", _read(file, pos, 16, total))
-                pos += 16
+                (_h, plen, loc), pos = struct.unpack("<QII", _read(file, pos, 16, total)), pos + 16
                 if loc + (plen & 0x3fffffff) > total: raise ArchiveUnverified("BSA member out of bounds")
                 entries.append((directory, plen, loc))
         raw_names, names, cursor = _read(file, pos, name_bytes, total), [], 0
@@ -127,11 +121,7 @@ def bsa_inventory(path):
             if (term := raw_names.find(b"\0", cursor)) <= cursor: raise ArchiveUnverified(f"BSA filename table truncated or empty at member {index}")
             names.append(raw_names[cursor:term])
             cursor = term + 1
-        rows = []
-        for name, (folder, length, loc) in zip(names, entries):
-            if not name: raise ArchiveUnverified("empty BSA member name")
-            rows.append({"name": ((folder + "/" if folder else "") + name.decode("utf-8", "replace")).replace("\\", "/"), "length": length, "offset": loc, "flags": flags, "version": version})
-        return BSAInventory(rows, raw_names[cursor:])
+        return BSAInventory([{"name": ((folder + "/" if folder else "") + name.decode("utf-8", "replace")).replace("\\", "/"), "length": length, "offset": loc, "flags": flags, "version": version} for name, (folder, length, loc) in zip(names, entries)], raw_names[cursor:])
 def _bsa(file, total, target):
     if _matches((inv := bsa_inventory(file.name)).remainder, target): return "ARCHIVE_FILENAME_REFERENCE"
     for entry in inv:
@@ -150,8 +140,7 @@ def _ba2(file, total, target):
         raw, at = _read(file, at + 2, length, total), at + 2 + length
         if _matches(raw, target): return "ARCHIVE_FILENAME_REFERENCE"
         if raw.decode("utf-8", "replace").lower().endswith((".pex", ".dll")):
-            offset, = struct.unpack_from("<Q", recs, i * 36 + 16)
-            packed, unpacked = struct.unpack_from("<II", recs, i * 36 + 24)
+            offset, (packed, unpacked) = struct.unpack_from("<Q", recs, i * 36 + 16)[0], struct.unpack_from("<II", recs, i * 36 + 24)
             if unpacked > MAX_MEMBER: raise ArchiveUnverified("BA2 script/DLL too large")
             if len(data := _member(file, offset, packed or unpacked, total, compressed=bool(packed))) != unpacked: raise ArchiveUnverified("BA2 unpacked size mismatch")
             if _matches(data, target): return "ARCHIVE_SCRIPT_DLL_REFERENCE"
@@ -379,8 +368,7 @@ def _plugin_masters(item):
 def hoisted_plugins(names, visible, cache=None):
     visible, listed = visible or {}, {str(n).casefold(): n for n in names}
     flags = {k: is_master_plugin(n, visible[k]["path"] if k in visible else None, cache) for k, n in listed.items()}
-    stack = [k for k, v in flags.items() if v]
-    seen, hoisted = set(stack), set()
+    seen, hoisted = set(stack := [k for k, v in flags.items() if v]), set()
     while stack:
         for ref in _plugin_masters(visible.get(stack.pop())):
             if (rk := ref.casefold()) in listed and rk not in seen:
@@ -410,8 +398,7 @@ def generator_owners(mods_dir, mods=None, generated=()):
         receipt = next((read_json_or(folder / rn, {}) for rn in GENERATOR_RECEIPTS if (folder / rn).is_file()), None)
         trusted = receipt is None and (mod.casefold() in gen_keys or mod.casefold() == "dyndolod output" or mod.casefold().startswith("dyndolod output - "))
         if receipt is None and not trusted: continue
-        files = (receipt or {}).get("files") if isinstance(receipt, dict) else None
-        hashes = {str(k).casefold(): v for k, v in files.items()} if isinstance(files, dict) else {}
+        hashes = {str(k).casefold(): v for k, v in files.items()} if isinstance(files := ((receipt or {}).get("files") if isinstance(receipt, dict) else None), dict) else {}
         try: children = list(folder.iterdir())
         except OSError: continue
         for item in children:
@@ -469,13 +456,13 @@ def count_refs(mo2, profile_dir, game_data=None, implicit=()):
             "rule": {"types": sorted(t.decode("ascii") for t in COUNTED_TYPES), "spec": "temporary (0x400 off) in plugins without ESM flag 0x1 and not .esl", "top_ranks": "spec_count contribution per plugin"}}
 # Localized-string (.strings/.dlstrings/.ilstrings) integrity of plugins.
 LOCALIZED_FLAG, KINDS = 0x80, ("strings", "dlstrings", "ilstrings")
-_COMMON, _ONLY = ("FULL", "DESC"), {"REFR": ("FULL",), "GMST": ()}
+_COMMON, _ONLY = ("FULL", "DESC"), {"REFR": ("FULL",), "GMST": (), "BPTD": ("BPTN",)}
 _EXTRA = {"NPC_": ("SHRT",), "BOOK": ("CNAM",), "QUST": ("NNAM", "CNAM"), "INFO": ("NAM1", "RNAM"), "MESG": ("ITXT",), "MGEF": ("DNAM",), "ACTI": ("RNAM",), "FLOR": ("RNAM",), "WOOP": ("TNAM",),
           "NOTE": ("TNAM",), "REGN": ("RDMP",), "PERK": ("EPF2",), "FACT": ("MNAM", "FNAM"), "LSCR": (), "RACE": (), "LCTN": (), "DIAL": ()}
 _NO_COMMON = frozenset(("TES4", "GRUP", "REFR", "ACHR", "NAVM", "LAND", "PGRE", "PHZD", "PARW", "PBAR", "PBEA", "PCON", "PFLA", "PMIS", "NAVI", "DLBR", "DLVW", "LAYR"))
 class Unrepairable(Exception): pass
 def lstring_subrecords(rtype): return frozenset(_ONLY[rtype]) if rtype in _ONLY else frozenset() if rtype in _NO_COMMON else frozenset(_COMMON + _EXTRA.get(rtype, ()))
-def table_kind(rtype, sub): return "dlstrings" if sub == "DESC" or (sub == "CNAM" and rtype in ("BOOK", "QUST")) else "ilstrings" if rtype == "INFO" and sub == "NAM1" else "strings"
+def table_kind(rtype, sub): return "dlstrings" if (sub == "DESC" and rtype != "LSCR") or (sub == "CNAM" and rtype in ("BOOK", "QUST")) else "ilstrings" if rtype == "INFO" and sub == "NAM1" else "strings"
 def _looks_inline4(payload):
     if len(payload) != 4 or payload[3] != 0 or payload[0] == 0: return False
     try: return all(ch.isprintable() for ch in payload[:3].decode("utf-8"))
@@ -561,9 +548,7 @@ def _rewrite_range(data, pos, end, decide):
         out += data[pos:stop] if new_body is None else kind + struct.pack("<I", len(new_body)) + data[pos + 8:pos + 24] + new_body
         pos = stop
     return bytes(out)
-def clear_localized_flag(data):
-    _tes4_end(data)
-    return data[:8] + struct.pack("<I", struct.unpack_from("<I", data, 8)[0] & ~LOCALIZED_FLAG) + data[12:]
+def clear_localized_flag(data): return (_tes4_end(data), data[:8] + struct.pack("<I", struct.unpack_from("<I", data, 8)[0] & ~LOCALIZED_FLAG) + data[12:])[1]
 def move_inline_to_tables(data, tables):
     tables = {k: list(tables.get(k, ())) for k in KINDS}
     used = {k: {sid for sid, _ in rows} for k, rows in tables.items()}
@@ -586,9 +571,7 @@ def _iter_ids(data):
     found = []
     _rewrite_range(data, _tes4_end(data), len(data), lambda rt, sub, p: found.append((table_kind(rt, sub), struct.unpack("<I", p)[0])) if len(p) == 4 and any(p) and not _looks_inline4(p) else None)
     return found
-def unresolved_ids(data, tables):
-    index = {k: {sid for sid, _ in rows} for k, rows in tables.items()}
-    return {(k, sid) for k, sid in _iter_ids(data) if sid not in index.get(k, ())}
+def unresolved_ids(data, tables): return (lambda index: {(k, sid) for k, sid in _iter_ids(data) if sid not in index.get(k, ())})({k: {sid for sid, _ in rows} for k, rows in tables.items()})
 def verify_plugin(data, tables=None, tolerated=frozenset()):
     try:
         if len(data) < 24: raise PluginError("plugin smaller than TES4 record header")
@@ -599,8 +582,7 @@ def verify_plugin(data, tables=None, tolerated=frozenset()):
     if tables is not None and scan["localized"]: problems += [f"unresolved {kind} ID {sid}" for kind, sid in sorted(unresolved_ids(data, tables) - set(tolerated))][:1]
     return problems
 # EasyNPC output completeness: NPC face records, FaceGen providers and head-part tables.
-ESP_NAME = "NPC Appearances Merged.esp"
-FAILED_RE = re.compile(r"(?m)^[^\r\n]*\[ERR\] Analysis failed for (.+?)[ \t]*\r?$")
+ESP_NAME, FAILED_RE = "NPC Appearances Merged.esp", re.compile(r"(?m)^[^\r\n]*\[ERR\] Analysis failed for (.+?)[ \t]*\r?$")
 FACEGEOM_RE = re.compile(r"^meshes/actors/character/facegendata/facegeom/([^/]+)/([0-9a-f]{8})\.nif$")
 FACETINT_RE = re.compile(r"^textures/actors/character/facegendata/facetint/([^/]+)/([0-9a-f]{8})\.dds$")
 FACE_SUBS = (b"PNAM", b"FTST", b"NAM9", b"QNAM", b"NAMA", b"TINI", b"TINC", b"TINV", b"TIAS", b"HCLF", b"TIND")
@@ -617,13 +599,9 @@ def read_plugin(path):
             if tag == b"NPC_": npcs.append(fid)
     return tes4["masters"], npcs, count
 def localized_inline_npc_names(path):
-    size = (path := Path(path)).stat().st_size
-    with path.open("rb") as f:
-        if not (tes4 := read_tes4(f, size))["flags"] & 0x80: return 0
-        bad = 0
-        for pos, tag, flags, _fid, end, _d in iter_records(f, size, tes4["start"], top=(b"NPC_",)):
-            if tag == b"NPC_" and (body := _record_body(f, pos, end, flags)) is not None: bad += sum(1 for _s, p in iter_subrecords(body, wanted={b"FULL"}) if len(p) != 4)
-    return bad
+    with (path := Path(path)).open("rb") as f:
+        if not (tes4 := read_tes4(f, size := path.stat().st_size))["flags"] & 0x80: return 0
+        return sum(1 for pos, tag, flags, _fid, end, _d in iter_records(f, size, tes4["start"], top=(b"NPC_",)) if tag == b"NPC_" and (body := _record_body(f, pos, end, flags)) is not None for _s, p in iter_subrecords(body, wanted={b"FULL"}) if len(p) != 4)
 def malformed_sources(mods_dir, failed_names):
     wanted, found = {str(n).casefold() for n in failed_names}, {}
     try: folders = sorted(p for p in Path(mods_dir).iterdir() if p.is_dir())
@@ -641,12 +619,9 @@ def bsa_paths(path):
     try: return {r["name"].lower() for r in bsa_inventory(path)}
     except (OSError, ValueError, struct.error): return set()
 def facegen_keys(root):
-    root, keys = Path(root), set()
-    for p in root.rglob("*"):
-        if p.is_file() and (sfx := p.suffix.lower()) in (".bsa", ".nif"):
-            for rel in (bsa_paths(p) if sfx == ".bsa" else (p.relative_to(root).as_posix(),)):
-                if (m := FACEGEOM_RE.match(rel.replace("\\", "/").lower())): keys.add((m.group(1), m.group(2)))
-    return keys
+    root = Path(root)
+    return {(m.group(1), m.group(2)) for p in root.rglob("*") if p.is_file() and (sfx := p.suffix.lower()) in (".bsa", ".nif")
+            for rel in (bsa_paths(p) if sfx == ".bsa" else (p.relative_to(root).as_posix(),)) if (m := FACEGEOM_RE.match(rel.replace("\\", "/").lower()))}
 def _npc_header(path):
     with (p := Path(path)).open("rb") as f: tes4 = read_tes4(f, p.stat().st_size)
     return [m.casefold() for m in tes4["masters"]] + [p.name.casefold()], tes4["start"]
@@ -663,9 +638,8 @@ def _records(blob):
         yield tag, form, list(iter_subrecords(body))
 def _masters(path): return _npc_header(path)[0]
 def _read_top(path, labels):
-    size = (p := Path(path)).stat().st_size
-    with p.open("rb") as f:
-        tes4 = read_tes4(f, size)
+    with (p := Path(path)).open("rb") as f:
+        tes4 = read_tes4(f, size := p.stat().st_size)
         names = [m.casefold() for m in tes4["masters"]] + [p.name.casefold()]
         for pos, tag, flags, form, end, _d in iter_records(f, size, tes4["start"], top=labels):
             if tag in labels and (body := _record_body(f, pos, end, flags)) is not None: yield names, tag, form, list(iter_subrecords(body))
@@ -707,16 +681,9 @@ class HeadTables:
                         elif inhead and sex is not None and sub == b"HEAD" and len(payload) == 4: heads[sex].append(_ref(names, struct.unpack("<I", payload)[0]))
                     if rank >= self.race_rank.get(key, -1): self.races[key], self.race_rank[key] = heads, rank
         except (OSError, ValueError, struct.error): return
-    def exists(self, ref):
-        self._load(ref.split(":", 1)[0])
-        return ref in self.defined
-    def head_type(self, ref):
-        self._load(ref.split(":", 1)[0])
-        return self.types.get(ref)
-    def race_defaults(self, race, female):
-        if not race: return []
-        self._load(race.split(":", 1)[0])
-        return self.races.get(race, {}).get(1 if female else 0, [])
+    def exists(self, ref): return (self._load(ref.split(":", 1)[0]), ref in self.defined)[1]
+    def head_type(self, ref): return (self._load(ref.split(":", 1)[0]), self.types.get(ref))[1]
+    def race_defaults(self, race, female): return (self._load(race.split(":", 1)[0]), self.races.get(race, {}).get(1 if female else 0, []))[1] if race else []
     def effective_parts(self, row):
         parts = {p.decode("latin-1") for t, p in row["face"] if t == b"PNAM"}
         have = {self.head_type(p) for p in parts} - {None}
@@ -753,9 +720,7 @@ def _scan_bsa(path):
         if (m := FACEGEOM_RE.match(rel)): geom.add((m.group(1), m.group(2)))
         elif (m := FACETINT_RE.match(rel)): tint.add((m.group(1), m.group(2)))
     return geom, tint
-def output_facegen(root):
-    g_loose, t_loose, g_bsa, t_bsa = output_facegen_split(root)
-    return g_loose | g_bsa, t_loose | t_bsa
+def output_facegen(root): return (lambda g, t, gb, tb: (g | gb, t | tb))(*output_facegen_split(root))
 def _owns(archive_name, stem): return (n := archive_name.lower()) == stem + ".bsa" or n.startswith(stem + " - ")
 def _plugin_names(folder): return [e.name for e in os.scandir(folder) if e.is_file() and e.name.lower().endswith(PLUGIN_EXTS)]
 def plugin_files(mods_dir, mods_lowest_first, game_data):
@@ -777,9 +742,7 @@ def facegen_sources(mods_dir, mods_lowest_first, game_data, order):
         try: return sorted(e.path for e in os.scandir(folder) if e.is_file() and e.name.lower().endswith(".bsa"))
         except OSError: return []
     def add_bsa(bsa, prio, src):
-        g, t = _scan_bsa(bsa)
-        put("geom", g, prio, src)
-        put("tint", t, prio, src)
+        for kind, vals in zip(("geom", "tint"), _scan_bsa(bsa)): put(kind, vals, prio, src)
     if game_data and Path(game_data).is_dir():
         for bsa in archives(game_data): add_bsa(bsa, (0, -1), ("game",))
         for kind, sub, ext in GAME_FACEGEN_DIRS: put(kind, _scan_loose(game_data, sub, ext), (0, 0), ("game",))
@@ -787,17 +750,13 @@ def facegen_sources(mods_dir, mods_lowest_first, game_data, order):
         try: names = _plugin_names(folder := Path(mods_dir) / mod)
         except OSError: continue
         for bsa in archives(folder):
-            base = os.path.basename(bsa)
-            if (name := next((n for n in names if not is_foreign_generator_output(n, mod, owners) and _owns(base, os.path.splitext(n)[0].lower()) and n.casefold() in position), None)): add_bsa(bsa, (1, position[name.casefold()]), ("bsa", mod, name.casefold()))
+            if (name := next((n for n in names if not is_foreign_generator_output(n, mod, owners) and _owns(os.path.basename(bsa), os.path.splitext(n)[0].lower()) and n.casefold() in position), None)): add_bsa(bsa, (1, position[name.casefold()]), ("bsa", mod, name.casefold()))
         for kind, sub, ext in GAME_FACEGEN_DIRS: put(kind, _scan_loose(folder, sub, ext), (2, rank), ("loose", mod))
     return index
 def output_facegen_split(root):
-    root, geom, tint = Path(root), set(), set()
-    loose = {k: _scan_loose(root, sub, ext) for k, sub, ext in GAME_FACEGEN_DIRS}
-    for p in root.rglob("*.bsa"):
-        g, t = _scan_bsa(p)
-        geom, tint = geom | g, tint | t
-    return loose["geom"], loose["tint"], geom, tint
+    root, loose = Path(root), {k: _scan_loose(Path(root), sub, ext) for k, sub, ext in GAME_FACEGEN_DIRS}
+    bsa = [_scan_bsa(p) for p in root.rglob("*.bsa")]
+    return loose["geom"], loose["tint"], set().union(*(g for g, _ in bsa)), set().union(*(t for _, t in bsa))
 class FaceModel:
     def __init__(self, mods_dir, mods_lowest_first, game_data, plugin_names=None, esp=None, esp_name=ESP_NAME, produced=None, output_mod=None, wanted=None, implicit=None):
         implicit, self.own = (BASE_PLUGINS if implicit is None else implicit), esp_name.casefold()
@@ -822,8 +781,7 @@ class FaceModel:
             except (OSError, ValueError, struct.error): continue
         if esp is not None: self.masters[self.own] = _masters(esp)[:-1]
         self.out_loose_geom, self.out_loose_tint, self.out_bsa_geom, self.out_bsa_tint = output_facegen_split(produced) if produced is not None else (set(), set(), set(), set())
-        lowered = [m.casefold() for m in mods_lowest_first]
-        self.out_rank = (lowered.index((output_mod or "").casefold()) if (output_mod or "").casefold() in lowered else len(lowered)) - 0.5
+        self.out_rank = next((i for i, m in enumerate(mods_lowest_first) if m.casefold() == (output_mod or "").casefold()), len(mods_lowest_first)) - 0.5
         self.tables, self._dropped = HeadTables(dict(self.plugins, **({self.own: esp} if esp is not None else {})), self.order), None
     def dropped_without_output(self):
         if self._dropped is None:
@@ -857,8 +815,7 @@ def _modops(): return __import__("modops")
 def _runtime(ctx, unreadable):
     try: observed = _modops().file_version(ctx.game / "SkyrimSE.exe") if ctx.game else "unknown"
     except OSError as exc: observed, _ = "unknown", _unreadable(unreadable, "<profile evidence>", ctx.game or ctx.profile_dir, exc)
-    parts = tuple(int(x) for x in observed.split(".")) if re.fullmatch(r"\d+(?:\.\d+){2,3}", observed) else ()
-    return observed, (parts + (0,) * (4 - len(parts))) if parts else None
+    return observed, ((parts + (0,) * (4 - len(parts))) if (parts := tuple(int(x) for x in observed.split(".")) if re.fullmatch(r"\d+(?:\.\d+){2,3}", observed) else ()) else None)
 def _packed(runtime): return (runtime[0] << 24) | (runtime[1] << 16) | (runtime[2] << 4) | runtime[3]
 def _unreadable(errors, mod, path, exc, scope="file"):
     art = {"kind": "filesystem", "mod": mod, "name": Path(path).name, "path": str(path), "status": "UNREADABLE", "effective": True, "scope": scope, "error": f"{type(exc).__name__}: {exc}", "reason": f"{path}: {type(exc).__name__}: {exc}"}
@@ -877,9 +834,7 @@ def _directory_files(folder, mod, scope, inventory, suffixes):
         inventory["folders"].add(folder)
         with os.scandir(folder) as scan: paths = sorted(Path(e.path) for e in scan if Path(e.name).suffix.casefold() in suffixes)
     except FileNotFoundError: return []
-    except OSError as exc:
-        _unreadable(inventory["unreadable"], mod, folder, exc, scope)
-        return None
+    except OSError as exc: return (None, _unreadable(inventory["unreadable"], mod, folder, exc, scope))[0]
     files = []
     for path in paths:
         try:
@@ -983,9 +938,7 @@ def inspect_dlls(ctx, *, parser=None, inventory=None):
                         evidence = decisive[-1] if header.get("skse_exports_absent") and decisive else matching[-1]
                         status, reason = evidence["status"], evidence["line"]
                 if status != "UNREADABLE" and uncertain: status, reason = "UNKNOWN", "higher-priority provider unreadable; winning DLL unverified"
-            except PermissionError as exc:
-                err = _unreadable(unreadable, mod, dll, exc, "skse_file")
-                status, reason, header = "UNREADABLE", err["reason"], {"status": "UNREADABLE", "compatible": None, "reason": err["reason"]}
+            except PermissionError as exc: status, reason, header = "UNREADABLE", (err := _unreadable(unreadable, mod, dll, exc, "skse_file"))["reason"], {"status": "UNREADABLE", "compatible": None, "reason": err["reason"]}
             except (OSError, ValueError, struct.error) as exc: status, reason, header = "UNKNOWN", str(exc), {"status": "UNKNOWN", "compatible": None, "reason": str(exc)}
             records.append({"kind": "skse_dll", "dll": dll.name, "mod": mod, "path": str(dll), "source": str(dll), "name": header.get("name", dll.stem), "status": status, "effective": effective, "winner": None if uncertain else providers[0][0], "reason": reason, "header": header, "log_evidence": evidence, "compatible": status in ("LOADED", "HEADER_OK"), "file_version": file_version})
     return {"runtime": observed, "dlls": records, "duplicates": duplicates, "log": log, "unreadable": unreadable, "unreadable_mods": sorted({e["mod"] for e in unreadable if not e["mod"].startswith("<")})}
@@ -1012,8 +965,7 @@ def _plugin_artifact(path, active, order, visible, runtime, unresolved_providers
             sc, lower = scan_formids(path), (0 if runtime and runtime >= (1, 6, 1130, 0) and ver is not None and ver >= 1.71 else 0x800)
             row["esl_new_records"], row["esl_min_formid"] = sc["new_records"], lower
             if sc["new_records"] > 0x1000 - lower or any(not lower <= n <= 0xfff for n in sc["new_ids"]): problems.append("ESL new FormIDs exceed runtime/header light-plugin limits")
-        row["status"] = "PLUGIN_BAD" if problems else "PLUGIN_OK" if known_ver else "UNKNOWN"
-        row["reason"] = "; ".join(problems) if problems else "masters/order and TES4/ESL checked" if known_ver else "TES4 HEDR/runtime unavailable"
+        row["status"], row["reason"] = ("PLUGIN_BAD" if problems else "PLUGIN_OK" if known_ver else "UNKNOWN"), ("; ".join(problems) if problems else "masters/order and TES4/ESL checked" if known_ver else "TES4 HEDR/runtime unavailable")
         if unverified and not problems: row.update(status="UNKNOWN", reason="master provider unreadable: " + ", ".join(unverified))
     except PermissionError as exc: row.update(status="UNREADABLE", error=f"{type(exc).__name__}: {exc}", reason=str(exc))
     except (OSError, ValueError, struct.error) as exc: row.update(status="PLUGIN_BAD", reason="missing active masters: " + ", ".join(row["missing_masters"]) + "; " + str(exc)) if row["missing_masters"] else row.update(reason=str(exc))
@@ -1132,10 +1084,8 @@ def compat(ctx, entries=None, *, fix=False, snapshot_fn=None, write_reports=True
     return result
 # Missing-texture QA of winning meshes: NIF BSShaderTextureSet slots, BSA members and allowlist.
 MAX_NIF_SIZE, PARSER_VERSION, TEXTURE_CACHE_SCHEMA, DEFAULT_BUDGET_SECONDS = 32 << 20, 4, "modops.textures-cache.v1", 300
-SEVERITY_ORDER = {"PURPLE": 0, "DEGRADED": 1, "UNREACHABLE": 2, "UNVERIFIED": 3, "ALLOWED": 4}
-PGPATCHER_RERUN_TOKEN = "2026-11-25-texture-triage"
-DEGRADED_SUFFIXES = ("_n", "_msn", "_e", "_em", "_m", "_p", "_g", "_s", "_b", "_sk", "_h", "_r", "_parallax", "_env", "_spec", "_glow")
-FACEGEOM_FOLDER_RE = re.compile(r"^meshes/actors/character/facegendata/facegeom/([^/]+)/([0-9a-f]{8})\.nif$")
+SEVERITY_ORDER, PGPATCHER_RERUN_TOKEN = {"PURPLE": 0, "DEGRADED": 1, "UNREACHABLE": 2, "UNVERIFIED": 3, "ALLOWED": 4}, "2026-11-25-texture-triage"
+DEGRADED_SUFFIXES, FACEGEOM_FOLDER_RE = ("_n", "_msn", "_e", "_em", "_m", "_p", "_g", "_s", "_b", "_sk", "_h", "_r", "_parallax", "_env", "_spec", "_glow"), re.compile(r"^meshes/actors/character/facegendata/facegeom/([^/]+)/([0-9a-f]{8})\.nif$")
 def _allowed_texture_references():
     data = json.loads((Path(__file__).resolve().parents[1] / "config" / "texture-qa-allowlist.json").read_text(encoding="utf-8"))
     if not isinstance(data, dict) or data.get("schema") != "modops.texture-allowlist.v1" or not isinstance(data.get("entries"), list): raise ValueError("invalid texture QA allowlist schema")
@@ -1150,8 +1100,7 @@ def _texture_info(value):
     raw = (value.decode("cp1252", "replace") if isinstance(value, bytes) else str(value)).strip().strip("\x00").replace("\\", "/").casefold()
     if not raw.endswith(".dds") or "\x00" in raw or len(raw) > 1024: return None
     parts = raw.split("/")
-    tails = [i + 1 for i, p in enumerate(parts[:-1]) if p == "data" and parts[i + 1] == "textures"]
-    textures = [i for i, p in enumerate(parts) if p == "textures"]
+    tails, textures = [i + 1 for i, p in enumerate(parts[:-1]) if p == "data" and parts[i + 1] == "textures"], [i for i, p in enumerate(parts) if p == "textures"]
     absolute = bool(re.match(r"^[a-z]:/", raw) or any(re.fullmatch(r"[a-z]:", p) for p in parts) or tails or (textures and textures[-1] != 0))
     if tails: path = "/".join(parts[tails[-1]:])
     elif textures: path = "/".join(parts[textures[-1]:])
@@ -1187,32 +1136,19 @@ def texture_slots(raw):
     if b"BSShaderTextureSet" in raw:
         table_no = 0
         for match in re.finditer(rb"[\x01-\x10]\x00\x00\x00", raw):
-            count, offset, slots, valid = raw[match.start()], match.end(), [], True
+            count, offset, slots = raw[match.start()], match.end(), []
             for idx in range(count):
-                if offset + 4 > len(raw):
-                    valid = False
-                    break
-                length = struct.unpack_from("<I", raw, offset)[0]
-                offset += 4
-                if length > 512 or offset + length > len(raw):
-                    valid = False
-                    break
-                val = raw[offset:offset + length]
-                offset += length
+                if offset + 4 > len(raw) or (length := struct.unpack_from("<I", raw, offset)[0]) > 512 or offset + 4 + length > len(raw): break
+                val, offset = raw[offset + 4:offset + 4 + length], offset + 4 + length
                 if length:
-                    info = _texture_info(val.rstrip(b"\x00"))
-                    if info is None:
-                        valid = False
-                        break
+                    if (info := _texture_info(val.rstrip(b"\x00"))) is None: break
                     slots.append({"path": info[0], "slot": idx, "method": "NISTRING", "texture_set": table_no, "absolute": info[1]})
-            if valid and slots:
+            else:
                 for item in slots:
-                    prev = found.get(item["path"])
-                    if prev is None or (item["slot"] == 0 and prev["slot"] != 0): found[item["path"]] = item
-                table_no += 1
+                    if (prev := found.get(item["path"])) is None or (item["slot"] == 0 and prev["slot"] != 0): found[item["path"]] = item
+                if slots: table_no += 1
     for item in _length_prefixed_dds(raw):
-        p = item["path"]
-        if p not in found: found[p] = item
+        if (p := item["path"]) not in found: found[p] = item
         elif item["absolute"]: found[p]["absolute"] = True
     return [found[k] for k in sorted(found)]
 def _unreachable(mesh, enabled_plugins):
@@ -1223,25 +1159,18 @@ def _unreachable(mesh, enabled_plugins):
     if rel.startswith("meshes/shadertests/"): return "SHADER_TEST"
     if rel.startswith(("meshes/dyndolod/", "meshes/lod/")) or "/lod/" in rel: return "LOD_RESOURCE"
     if (m := re.search(r"(?:^|/)creationclub/([^/]+)/", rel)):
-        cc = m.group(1)
-        prefix = cc if cc.startswith("cc") else "cc" + cc
-        if not any(p.casefold().startswith(prefix) for p in enabled_plugins): return "CREATION_CLUB_NOT_ACTIVE"
+        if not any(p.casefold().startswith(m.group(1) if m.group(1).startswith("cc") else "cc" + m.group(1)) for p in enabled_plugins): return "CREATION_CLUB_NOT_ACTIVE"
     return None
 def _facegen_not_loaded(mesh, owner_dir, memo):
-    m = FACEGEOM_FOLDER_RE.match(mesh.casefold().replace("\\", "/"))
-    if not m: return None
-    plugin, mkey = m.group(1), (str(owner_dir), m.group(1))
-    if mkey not in memo:
+    if not (m := FACEGEOM_FOLDER_RE.match(mesh.casefold().replace("\\", "/"))): return None
+    if (mkey := (str(owner_dir), plugin := m.group(1))) not in memo:
         memo[mkey] = None
         try:
-            found = next((e for e in owner_dir.iterdir() if e.is_file() and e.name.casefold() == plugin), None)
-            if found is not None: memo[mkey] = {ident for origin, ident in npc_records(found) if origin == plugin}
+            if (found := next((e for e in owner_dir.iterdir() if e.is_file() and e.name.casefold() == plugin), None)) is not None: memo[mkey] = {ident for origin, ident in npc_records(found) if origin == plugin}
         except (OSError, ValueError, struct.error): memo[mkey] = None
-    ids = memo[mkey]
-    return None if ids is None or m.group(2) in ids else "FACEGEN_NOT_LOADED"
+    return None if memo[mkey] is None or m.group(2) in memo[mkey] else "FACEGEN_NOT_LOADED"
 def _budget(ctx, explicit):
-    val = explicit if explicit is not None else getattr(ctx, "textures_budget_seconds", None)
-    if val is None:
+    if (val := explicit if explicit is not None else getattr(ctx, "textures_budget_seconds", None)) is None:
         import modops
         settings = read_json_or(Path(os.environ.get("MODOPS_LOCAL_SETTINGS", modops.ROOT / "config" / "local-settings.json")), {})
         val = settings.get("textures_budget_seconds", DEFAULT_BUDGET_SECONDS) if isinstance(settings, dict) else DEFAULT_BUDGET_SECONDS
@@ -1256,14 +1185,12 @@ def _walk_files(folder, *, clock, deadline):
         dirs.sort(key=str.casefold)
         files.sort(key=str.casefold)
         for name in list(dirs):
-            p = Path(where) / name
-            if p.is_symlink() or (hasattr(p, "is_junction") and p.is_junction()):
+            if (p := Path(where) / name).is_symlink() or (hasattr(p, "is_junction") and p.is_junction()):
                 dirs.remove(name)
                 uncertain.append({"path": str(p), "reason": "LINK_UNVERIFIED"})
         for name in files:
             if clock() >= deadline: return paths, uncertain, True
-            f = Path(where) / name
-            if f.is_symlink(): uncertain.append({"path": str(f), "reason": "LINK_UNVERIFIED"})
+            if (f := Path(where) / name).is_symlink(): uncertain.append({"path": str(f), "reason": "LINK_UNVERIFIED"})
             else: paths.append((f.relative_to(folder).as_posix().casefold(), f))
     return paths, uncertain, False
 def texture_qa(ctx, entries, *, budget_seconds=None, changed_mods=(), progress_every=5000, clock=None, cache_path=None):
@@ -1286,8 +1213,7 @@ def texture_qa(ctx, entries, *, budget_seconds=None, changed_mods=(), progress_e
     else: enabled_plugins = {str(p).casefold() for e in entries if isinstance(e, dict) and e.get("enabled", True) for p in e.get("plugins", ())}
     if cache_path is None and isinstance(ctx, modops.Context) and not getattr(ctx, "dry", False): cache_path = profile / "modops-textures-cache.json"
     cache_file = Path(cache_path) if cache_path is not None else profile / "modops-textures-cache.json"
-    payload = read_json_or(cache_file, {})
-    cached = payload["items"] if isinstance(payload, dict) and payload.get("schema") == TEXTURE_CACHE_SCHEMA and payload.get("parser_version") == PARSER_VERSION and isinstance(payload.get("items"), dict) else {}
+    cached = payload["items"] if isinstance(payload := read_json_or(cache_file, {}), dict) and payload.get("schema") == TEXTURE_CACHE_SCHEMA and payload.get("parser_version") == PARSER_VERSION and isinstance(payload.get("items"), dict) else {}
     updated_cache, used_cache_keys, cache_dirty, face_ids = dict(cached), set(), False, {}
     result = {"schema": "modops.textures.v2", "status": "COMPLETE", "limit_seconds": budget, "scanned_meshes": 0, "winner_count": 0, "loser_count": 0, "cache_hits": 0, "cache_misses": 0, "missing_count": 0, "unverified_count": 0, "allowed_count": 0, "purple_count": 0, "degraded_count": 0, "unreachable_count": 0, "mods_not_reached": [], "rows": [], "archive_unverified": [], "detection_limit": "BSShaderTextureSet NiString slots when validated; otherwise validated uint32-length-prefixed DDS strings; no runtime reachability proof"}
     def timeout_result(extra_probs=None):
@@ -1428,18 +1354,11 @@ def texture_qa(ctx, entries, *, budget_seconds=None, changed_mods=(), progress_e
 # Reversible ESL FormID compaction core (supported TES4 layouts only).
 FORMS_IN_GROUP_LABEL, MAX_RECORD = frozenset((1, 6, 7, 8, 9, 10)), 128 << 20
 TEXT_SUFFIXES = frozenset((".ini", ".json", ".toml", ".txt", ".yaml", ".yml", ".xml", ".psc"))
-LAYOUTS = {
-    b"FLST": {b"EDID": "O", b"FULL": "O", b"LNAM": "P"}, b"KYWD": {b"EDID": "O", b"CNAM": "O", b"TNAM": "O"},
-    b"STAT": {b"EDID": "O", b"OBND": "O", b"MODL": "O", b"MODT": "O", b"MODS": "U", b"WNAM": "P"},
-    b"MISC": {b"EDID": "O", b"FULL": "O", b"OBND": "O", b"MODL": "O", b"DATA": "O", b"KSIZ": "O", b"KWDA": "A", b"CNAM": "P"},
-    b"REFR": {b"EDID": "O", b"NAME": "P", b"DATA": "O", b"XSCL": "O", b"XOWN": "P", b"XESP": "E", b"XLCM": "O", b"XMRK": "O"},
-    b"CELL": {b"EDID": "O", b"FULL": "O", b"DATA": "O", b"XCLW": "O", b"XOWN": "P", b"XCCM": "P", b"LTMP": "P", b"XCLR": "A"},
-}
+LAYOUTS = {b"FLST": {b"EDID": "O", b"FULL": "O", b"LNAM": "P"}, b"KYWD": {b"EDID": "O", b"CNAM": "O", b"TNAM": "O"}, b"STAT": {b"EDID": "O", b"OBND": "O", b"MODL": "O", b"MODT": "O", b"MODS": "U", b"WNAM": "P"},
+    b"MISC": {b"EDID": "O", b"FULL": "O", b"OBND": "O", b"MODL": "O", b"DATA": "O", b"KSIZ": "O", b"KWDA": "A", b"CNAM": "P"}, b"REFR": {b"EDID": "O", b"NAME": "P", b"DATA": "O", b"XSCL": "O", b"XOWN": "P", b"XESP": "E", b"XLCM": "O", b"XMRK": "O"}, b"CELL": {b"EDID": "O", b"FULL": "O", b"DATA": "O", b"XCLW": "O", b"XOWN": "P", b"XCCM": "P", b"LTMP": "P", b"XCLR": "A"}}
 SUPPORTED_RECORDS = tuple(k.decode("ascii") for k in LAYOUTS)
 class CompactSkip(ValueError):
-    def __init__(self, reason, detail=""):
-        self.reason, self.detail = reason, detail
-        super().__init__(reason + (": " + detail if detail else ""))
+    def __init__(self, reason, detail=""): return (setattr(self, "reason", reason), setattr(self, "detail", detail), super().__init__(reason + (": " + detail if detail else "")))[2]
 def hedr_version(path):
     with (p := Path(path)).open("rb") as f: return read_tes4(f, p.stat().st_size)["version"] or 0
 def allocation(info):
@@ -1480,16 +1399,14 @@ def _subrecords(body, kind, mapping):
         else: raise CompactSkip("UNSUPPORTED_REFERENCE_LAYOUT" if method == "U" else "UNSUPPORTED_LAYOUT", f"{kind.decode()}/{sub.decode()}" if method == "U" else str(method))
         for off in offsets:
             if (old := struct.unpack_from("<I", body, addr := pos + 6 + off)[0]) in mapping: struct.pack_into("<I", output, addr, mapping[old])
-        count += 1
-        pos = end
+        count, pos = count + 1, end
     if big is not None: raise CompactSkip("BAD_SUBRECORD", "dangling XXXX extension")
     return bytes(output), count
 def transform(data, mapping, *, light):
     if len(data) < 24 or data[:4] != b"TES4": raise CompactSkip("INVALID_TES4")
     try: meta = read_tes4(io.BytesIO(data), len(data))
     except (ValueError, struct.error) as exc: raise CompactSkip("INVALID_TES4", str(exc)) from exc
-    start, tes4 = meta["start"], bytearray(data[:meta["start"]])
-    flags = struct.unpack_from("<I", tes4, 8)[0]
+    flags = struct.unpack_from("<I", tes4 := bytearray(data[:(start := meta["start"])]), 8)[0]
     struct.pack_into("<I", tes4, 8, (flags | ESL_FLAG) if light else flags & ~ESL_FLAG)
     counts = {"records": 0, "subrecords": 0, "compressed": 0, "groups": 0}
     def tree(at, end, depth=0):
@@ -1516,28 +1433,23 @@ def transform(data, mapping, *, light):
                 try: body = decompress_record(body, MAX_RECORD)
                 except (ValueError, zlib.error) as exc: raise CompactSkip("BAD_COMPRESSED_RECORD", str(exc)) from exc
             new_body, n = _subrecords(body, kind, mapping)
-            counts["subrecords"] += n
             if flags & COMPRESSED: new_body, counts["compressed"] = struct.pack("<I", len(new_body)) + zlib.compress(new_body), counts["compressed"] + 1
             if formid in mapping: struct.pack_into("<I", hdr, 12, mapping[formid])
             struct.pack_into("<I", hdr, 4, len(new_body))
             built.append(bytes(hdr) + new_body)
-            counts["records"], at = counts["records"] + 1, last
+            counts["records"], counts["subrecords"], at = counts["records"] + 1, counts["subrecords"] + n, last
         if at != end: raise CompactSkip("BAD_RECORD", "group not consumed")
         return b"".join(built)
     return bytes(tes4) + tree(start, len(data)), counts
 def logical_structure(data):
     if len(data) < 24: raise CompactSkip("BAD_RECORD")
-    meta = read_tes4(io.BytesIO(data), len(data))
-    header = bytearray(data[:meta["start"]])
-    struct.pack_into("<I", header, 8, struct.unpack_from("<I", header, 8)[0] & ~ESL_FLAG)
+    struct.pack_into("<I", header := bytearray(data[:(meta := read_tes4(io.BytesIO(data), len(data)))["start"]]), 8, struct.unpack_from("<I", header, 8)[0] & ~ESL_FLAG)
     out = [bytes(header)]
     def each(at, end):
         while at < end:
             typ, n = struct.unpack_from("<4sI", hdr := data[at:at + 24])
-            if typ == b"GRUP":
-                out.append((b"GRUP", hdr[8:24]))
-                each(at + 24, at + n)
-            else: out.append((typ, hdr[8:24], zlib.decompress(data[at + 28:at + 24 + n]) if struct.unpack_from("<I", hdr, 8)[0] & COMPRESSED else data[at + 24:at + 24 + n]))
+            out.append((b"GRUP", hdr[8:24]) if typ == b"GRUP" else (typ, hdr[8:24], zlib.decompress(data[at + 28:at + 24 + n]) if struct.unpack_from("<I", hdr, 8)[0] & COMPRESSED else data[at + 24:at + 24 + n]))
+            if typ == b"GRUP": each(at + 24, at + n)
             at += n if typ == b"GRUP" else 24 + n
     each(meta["start"], len(data))
     return out
@@ -1554,8 +1466,7 @@ def verify_no_high_own_formids(candidate):
             if (layout := LAYOUTS.get(kind, {}).get(tag)) not in ("P", "E", "A"): continue
             if len(payload) < (8 if layout == "E" else 4) or (layout == "P" and len(payload) != 4) or (layout == "A" and len(payload) % 4): raise CompactSkip("VERIFY_REFERENCE_LAYOUT", repr(tag))
             for off in (range(0, len(payload), 4) if layout == "A" else (0,)):
-                ref = struct.unpack_from("<I", payload, off)[0]
-                if ref >> 24 == own and ref & 0xffffff > 0xfff: raise CompactSkip("VERIFY_OWN_FORMID_HIGH", f"{kind.decode('ascii')}/{tag.decode('ascii')}")
+                if (ref := struct.unpack_from("<I", payload, off)[0]) >> 24 == own and ref & 0xffffff > 0xfff: raise CompactSkip("VERIFY_OWN_FORMID_HIGH", f"{kind.decode('ascii')}/{tag.decode('ascii')}")
     return True
 def validate_rewrite(original, rewritten, mapping, stats):
     from modops_stability import eligibility, scan_formids
@@ -1589,10 +1500,8 @@ def parse_vmad(data):
     if not 1 <= version <= 6 or fmt not in (1, 2): raise VmadError(f"invalid VMAD version={version} object_format={fmt}")
     if count > MAX_SCRIPT_COUNT: raise VmadError(f"unreasonable script count {count}")
     def val(kind):
-        if kind == 1: reader.read(8)
+        if (sz := {1: 8, 3: 4, 4: 4, 5: 1}.get(kind)) is not None: reader.read(sz)
         elif kind == 2: reader.read(reader.u16())
-        elif kind in (3, 4): reader.read(4)
-        elif kind == 5: reader.read(1)
         elif kind != 0: raise VmadError(f"unsupported VMAD value type {kind}")
     for _ in range(count):
         reader.name()
@@ -1637,13 +1546,11 @@ def vmad_scan_plugin(path):
                             report["vmad"] += 1
                             parse_vmad(payload)
                     except (PluginError, struct.error, ValueError, zlib.error) as exc:
-                        detail = f"{kind.decode('ascii', 'replace')} 0x{formid:08X} at {pos}: {type(exc).__name__}: {exc}"
-                        report["errors"].append(detail)
+                        report["errors"].append(detail := f"{kind.decode('ascii', 'replace')} 0x{formid:08X} at {pos}: {type(exc).__name__}: {exc}")
                         if isinstance(exc, VmadError): report["vmad_errors"].append(detail)
                         if len(report["errors"]) >= 20: break
     except (OSError, ValueError, PluginError, struct.error) as exc: report["errors"].append(f"SCAN_UNREADABLE: {type(exc).__name__}: {exc}")
-    report["status"] = "MALFORMED" if report["errors"] else "REVIEW" if report["review"] else "WATCH" if report["watch"] else "PASS"
-    return report
+    return {**report, "status": "MALFORMED" if report["errors"] else "REVIEW" if report["review"] else "WATCH" if report["watch"] else "PASS"}
 def _proven_vmad(result): return result.get("status") == "MALFORMED" and bool(result.get("vmad_errors") or any("VmadError:" in str(m) for m in result.get("errors", ())))
 def _deactivatable(result): return result.get("status") == "MISSING" or _proven_vmad(result)
 def gate(ctx, *, fix=False, scan_one=vmad_scan_plugin, output=True, sleeper=None):
@@ -1664,8 +1571,7 @@ def gate(ctx, *, fix=False, scan_one=vmad_scan_plugin, output=True, sleeper=None
                     row["status"] = "REVIEW"
                     row.setdefault("review", []).append("SCAN_UNREADABLE_OR_NON_VMAD_STRUCTURE_NOT_DEACTIVATED")
         scanned.append(row)
-        finding = (name.casefold(), row.get("status"), tuple(str(r) for f in ("errors", "review", "watch") for r in (row.get(f) or ())))
-        if row.get("status") != "PASS" and finding not in reported:
+        if row.get("status") != "PASS" and (finding := (name.casefold(), row.get("status"), tuple(str(r) for f in ("errors", "review", "watch") for r in (row.get(f) or ())))) not in reported:
             print(f"[plugincheck] {name}: {row['status']} " + "; ".join(row.get("errors") or row.get("review") or row.get("watch") or []))
             reported.add(finding)
     to_disable = [r for r in scanned if _deactivatable(r)]
@@ -1684,8 +1590,7 @@ def gate(ctx, *, fix=False, scan_one=vmad_scan_plugin, output=True, sleeper=None
         if report["disabled"]:
             modops.write_text(pfile, "".join(lines))
             report["disabled_plugins"], dis_keys = list(report["disabled"]), {p.casefold() for p in report["disabled"]}
-            report["disabled_providers"] = [{"plugin": r["plugin"], "provider": r.get("provider")} for r in to_disable if r["plugin"].casefold() in dis_keys]
-            report["status"] = "DEACTIVATED"
+            report["disabled_providers"], report["status"] = [{"plugin": r["plugin"], "provider": r.get("provider")} for r in to_disable if r["plugin"].casefold() in dis_keys], "DEACTIVATED"
     if report["status"] == "PASS": report["status"] = "REVIEW" if report["review"] or to_disable else "WATCH" if report["watch"] else "PASS"
     if output: modops.write_json(Path(ctx.profile_dir) / "modops-plugincheck.json", report)
     return report
@@ -1694,8 +1599,7 @@ DR_SCHEMA, DR_REPORT, DR_CACHE, DR_CACHE_SCHEMA = "modops.deleted-records.v1", "
 DELETED_FLAG, NAVMESH, REFERENCES = 0x20, b"NAVM", frozenset((b"REFR", b"ACHR", b"PGRE"))
 WATCHED, LIST_LIMIT, LOAD_ORDERS_KEPT, GATE_OK = REFERENCES | {NAVMESH}, 200, 4, ("PASS", "WARN")
 XEDIT_NOT_RUN = {"status": "NOT_RUN", "reason": "the pinned SSEEdit runs only as a GUI through MO2 run; no headless Check for Errors is available to this gate"}
-OFFICIAL_CLEAN_MASTERS = ("Update.esm", "Dawnguard.esm", "HearthFires.esm", "Dragonborn.esm")
-QAC_ALLOWLIST = Path(__file__).resolve().parent.parent / "config" / "quick-auto-clean.json"
+OFFICIAL_CLEAN_MASTERS, QAC_ALLOWLIST = ("Update.esm", "Dawnguard.esm", "HearthFires.esm", "Dragonborn.esm"), Path(__file__).resolve().parent.parent / "config" / "quick-auto-clean.json"
 def qac_allowlist(path=QAC_ALLOWLIST):
     names = {n.casefold() for n in OFFICIAL_CLEAN_MASTERS}
     if not (path := Path(path)).is_file(): return names
@@ -1711,15 +1615,12 @@ def dr_scan_plugin(path):
     path = Path(path)
     size, deleted, overrides, unresolved = path.stat().st_size, [], [], 0
     with path.open("rb") as handle:
-        tes4 = read_tes4(handle, size)
-        masters = tes4["masters"]
+        masters = (tes4 := read_tes4(handle, size))["masters"]
         with mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ) as view:
             for _pos, tag, flags, form_id, _end, _dial in iter_records(view, size, tes4["start"]):
                 if tag not in WATCHED: continue
                 index, object_id = form_id >> 24, form_id & 0xFFFFFF
-                if index < len(masters):
-                    origin = masters[index]
-                    overrides.append(_dr_key(origin, object_id))
+                if index < len(masters): overrides.append(_dr_key(origin := masters[index], object_id))
                 elif index == len(masters): origin = path.name
                 else:
                     unresolved += 1
@@ -1727,26 +1628,21 @@ def dr_scan_plugin(path):
                 if flags & DELETED_FLAG: deleted.append([tag.decode("ascii"), origin, f"{object_id:06X}", f"{form_id:08X}"])
     return {"masters": masters, "deleted": deleted, "overrides": overrides, "unresolved": unresolved}
 def evaluate(scans, official=()):
-    wanted = {_dr_key(row[1], int(row[2], 16)) for _n, _p, scan in scans for row in scan["deleted"]}
-    last = {}
+    wanted, last = {_dr_key(row[1], int(row[2], 16)) for _n, _p, scan in scans for row in scan["deleted"]}, {}
     for index, (_n, _p, scan) in enumerate(scans):
-        for key in scan["overrides"]:
-            if key in wanted: last[key] = index
+        last.update((key, index) for key in scan["overrides"] if key in wanted)
         for row in scan["deleted"]: last[_dr_key(row[1], int(row[2], 16))] = index
-    navmesh = {"winning_deleted": [], "overridden_deleted": [], "official_winning_deleted": []}
-    official = {n.casefold() for n in official}
+    navmesh, official = {"winning_deleted": [], "overridden_deleted": [], "official_winning_deleted": []}, {n.casefold() for n in official}
     udr, unresolved = {"winning": 0, "overridden": 0, "by_plugin": {}, "winning_sample": []}, {}
     for index, (name, provider, scan) in enumerate(scans):
         if scan.get("unresolved"): unresolved[name] = scan["unresolved"]
         for kind, origin, object_id, form_id in scan["deleted"]:
             winner = last[_dr_key(origin, int(object_id, 16))]
-            row = {"plugin": name, "provider": provider, "type": kind, "form_id": form_id, "origin": origin, "object_id": object_id}
-            if winner != index: row["overridden_by"] = scans[winner][0]
+            row = {"plugin": name, "provider": provider, "type": kind, "form_id": form_id, "origin": origin, "object_id": object_id, **({"overridden_by": scans[winner][0]} if winner != index else {})}
             if kind == "NAVM": navmesh["overridden_deleted" if winner != index else "official_winning_deleted" if name.casefold() in official else "winning_deleted"].append(row)
             elif winner != index: udr["overridden"] += 1
             else:
-                udr["winning"] += 1
-                udr["by_plugin"][name] = udr["by_plugin"].get(name, 0) + 1
+                udr["winning"], udr["by_plugin"][name] = udr["winning"] + 1, udr["by_plugin"].get(name, 0) + 1
                 if len(udr["winning_sample"]) < LIST_LIMIT: udr["winning_sample"].append(row)
     return {"navmesh": navmesh, "udr": udr, "unresolved_form_ids": unresolved}
 def _implicit(ctx):
@@ -1755,9 +1651,7 @@ def _implicit(ctx):
 def load_order(ctx):
     profile = Path(ctx.profile_dir)
     if (names := active_plugins(profile)) is None: raise FileNotFoundError(f"plugins.txt missing in {profile}")
-    game = Path(ctx.game) if getattr(ctx, "game", None) else None
-    where = _index_locations(Path(ctx.mo2), profile, game / "Data" if game else None)
-    implicit = _implicit(ctx)
+    where, implicit = _index_locations(Path(ctx.mo2), profile, (game / "Data") if (game := Path(ctx.game) if getattr(ctx, "game", None) else None) else None), _implicit(ctx)
     order = effective_load_order(list(dict.fromkeys([*implicit, *names])), {k: {"path": p, "provider": v} for k, (p, v) in where.items()}, implicit=implicit)
     return [(where[n.casefold()][0].name, where[n.casefold()][0], where[n.casefold()][1]) for n in order if n.casefold() in where], [n for n in names if n.casefold() not in where]
 def _sha(path, stats):
@@ -1775,10 +1669,8 @@ def _xedit_status(ctx):
     return dict(XEDIT_NOT_RUN, catalogue_xedit_enabled=data.get("xedit", {}).get("enabled") if isinstance(data, dict) else None)
 # Start-of-run lean: bounded retention of toolkit-owned leftovers.
 KEEP_QA_RUNS, KEEP_SNAPSHOTS, KEEP_SAVES, KEEP_RUNNER, TEMP_MAX_AGE = 3, 3, 5, 20, 86400
-RUN_NAME = re.compile(r"\d{8}-\d{6}")
-RUNNER_FILE = re.compile(r"(run-[0-9A-Za-z-]+)\.(log|exit)\Z")
-BACKUP_REF = re.compile(r"(?:snapshot|saves)-\d{8}T\d{6}Z-[0-9a-f]{6}", re.IGNORECASE)
-TEMP_PREFIXES = ("fresh-bootstrap-", "modops-")
+RUN_NAME, RUNNER_FILE = re.compile(r"\d{8}-\d{6}"), re.compile(r"(run-[0-9A-Za-z-]+)\.(log|exit)\Z")
+BACKUP_REF, TEMP_PREFIXES = re.compile(r"(?:snapshot|saves)-\d{8}T\d{6}Z-[0-9a-f]{6}", re.IGNORECASE), ("fresh-bootstrap-", "modops-")
 def _inside(path, root):
     try: return Path(os.path.realpath(path)).is_relative_to(Path(os.path.realpath(root)))
     except (OSError, ValueError): return False
@@ -1811,27 +1703,19 @@ class _Run:
                 self.failed.append({"path": str(path), "rule": rule, "error": type(exc).__name__})
                 return False
         self.removed.append({"path": str(path), "rule": rule, "files": files, "bytes": size})
-        self.files += files
-        self.bytes += size
+        self.files, self.bytes = self.files + files, self.bytes + size
         return True
-def _unlock(func, target, _exc):
-    os.chmod(target, 0o700)
-    func(target)
+def _unlock(func, target, _exc): return (os.chmod(target, 0o700), func(target))[1]
 def _newest(paths, key): return sorted(paths, key=key, reverse=True)
-def qa_pass(run_dir):
-    data = read_json_or(run_dir / "modops-world.json", None)
-    return isinstance(data, dict) and data.get("status") == "PASS"
+def qa_pass(run_dir): return isinstance(data := read_json_or(run_dir / "modops-world.json", None), dict) and data.get("status") == "PASS"
 def qa_run_victims(root, keep=KEEP_QA_RUNS):
     try: runs = _newest((p for p in root.iterdir() if p.is_dir() and not is_link(p) and RUN_NAME.fullmatch(p.name)), lambda p: p.name)
     except OSError: return [], []
-    protected = set(runs[:keep])
-    for run in runs:
-        if qa_pass(run):
-            protected.add(run)
-            break
+    protected = set(runs[:keep]) | set(next(([r] for r in runs if qa_pass(r)), ()))
     return [p for p in runs if p not in protected], sorted(protected, key=lambda p: p.name)
 def referenced_backup_names(ctx):
-    names = set()
+    names = {Path(e).name.casefold() for e in getattr(ctx, "_extra_snapshots", ()) or ()} | {str(k).casefold() for k in getattr(ctx, "_backup_completions", {}) or {}}
+    if (b := getattr(ctx, "_go_launch_budget", None)) is not None and getattr(b, "backup", None): names.add(Path(b.backup).name.casefold())
     for folder in (ctx.profile_dir, ctx.backup, ctx.mo2 / "modops"):
         try: files = [p for p in folder.glob("*.json") if p.is_file() and not is_link(p)]
         except OSError: continue
@@ -1839,26 +1723,19 @@ def referenced_backup_names(ctx):
             try:
                 if path.stat().st_size <= 4_000_000: names.update(m.group(0).casefold() for m in BACKUP_REF.finditer(path.read_text(encoding="utf-8", errors="ignore")))
             except OSError: continue
-    names.update(Path(e).name.casefold() for e in getattr(ctx, "_extra_snapshots", ()) or ())
-    if (b := getattr(ctx, "_go_launch_budget", None)) is not None and getattr(b, "backup", None): names.add(Path(b.backup).name.casefold())
-    names.update(str(k).casefold() for k in getattr(ctx, "_backup_completions", {}) or {})
     return names
 def _mtime_ns(path):
     try: return path.stat().st_mtime_ns
     except OSError: return 0
-def _backup_key(path):
-    stem = path.name.rsplit("-", 1)[0] if "-" in path.name else path.name
-    return (stem, max(_mtime_ns(path), _mtime_ns(path / "manifest.json")), path.name)
+def _backup_key(path): return (path.name.rsplit("-", 1)[0] if "-" in path.name else path.name, max(_mtime_ns(path), _mtime_ns(path / "manifest.json")), path.name)
 def backup_victims(ctx):
     victims, kept = [], {}
     if not ctx.backup.is_dir(): return victims, kept
     referenced = referenced_backup_names(ctx)
     for prefix, keep in (("snapshot-", KEEP_SNAPSHOTS), ("saves-", KEEP_SAVES)):
         folders, kname = _newest((p for p in ctx.backup.iterdir() if p.is_dir() and not is_link(p) and p.name.startswith(prefix)), _backup_key), prefix.rstrip("-")
-        kept[kname] = 0
-        for idx, folder in enumerate(folders):
-            if idx < keep or folder.name.casefold() in referenced: kept[kname] += 1
-            else: victims.append(folder)
+        kept[kname] = sum(1 for i, f in enumerate(folders) if i < keep or f.name.casefold() in referenced)
+        victims.extend(f for i, f in enumerate(folders) if i >= keep and f.name.casefold() not in referenced)
     return victims, kept
 def runner_victims(runner, keep=KEEP_RUNNER):
     groups = {}
@@ -1879,9 +1756,7 @@ def _listed_mods(ctx):
     try: lists = list((ctx.mo2 / "profiles").glob("*/modlist.txt"))
     except OSError: return names
     for path in lists:
-        try:
-            for line in path.read_text(encoding="utf-8-sig", errors="ignore").splitlines():
-                if line[:1] in "+-": names.add(line[1:].strip().casefold())
+        try: names.update(line[1:].strip().casefold() for line in path.read_text(encoding="utf-8-sig", errors="ignore").splitlines() if line[:1] in "+-")
         except OSError: pass
     return names
 def empty_mod_victims(ctx, keep_names):
@@ -1906,16 +1781,12 @@ def orphan_report(ctx, entries):
         try: report["archives"].append({"name": Path(path).name, "bytes": Path(path).stat().st_size})
         except OSError: pass
     return report
-def default_service_queue():
-    local = os.environ.get("LOCALAPPDATA")
-    return Path(local) / "DragonBreak" / "runner" if local else None
+def default_service_queue(): return Path(local) / "DragonBreak" / "runner" if (local := os.environ.get("LOCALAPPDATA")) else None
 def default_runner(ctx):
     import modops
     settings = ctx.local_settings if isinstance(ctx.local_settings, dict) else {}
-    configured = os.environ.get("MODOPS_RUNNER_DIR") or settings.get("runner_dir")
-    if configured: return Path(configured) if str(configured).casefold() not in ("off", "none") else None
-    queue = (settings.get("service") or {}).get("queue") if isinstance(settings.get("service"), dict) else None
-    if isinstance(queue, str) and queue.strip(): return Path(queue)
+    if (configured := os.environ.get("MODOPS_RUNNER_DIR") or settings.get("runner_dir")): return Path(configured) if str(configured).casefold() not in ("off", "none") else None
+    if isinstance(queue := (settings.get("service") or {}).get("queue") if isinstance(settings.get("service"), dict) else None, str) and queue.strip(): return Path(queue)
     return default_service_queue() if os.path.normcase(os.path.abspath(ctx.mo2)) == os.path.normcase(os.path.abspath(modops.default_mo2_root())) else None
 # Stale MO2 overwrite files that shadow generator outputs.
 OW_QUARANTINE_MOD, OW_RECEIPT, OW_SCHEMA, OW_RETENTION_DAYS = "ModOps - Stale Overwrite (Disabled)", ".modops-overwrite-quarantine.json", "modops.overwrite-quarantine.v1", 30
@@ -1924,40 +1795,25 @@ def _is_behavior(low): return low.startswith("meshes/actors/") and "/behaviors/"
 def scan(ctx, entries):
     overwrite = ctx.mo2 / "overwrite"
     if not overwrite.is_dir() or is_link(overwrite): return []
-    mods = ctx.mo2 / "mods"
-    gens = [mods / e["name"] for e in entries if e.get("kind") == "generated" and (mods / e["name"]).is_dir()]
-    pandora = {g for g in gens if "pandora" in g.name.casefold()}
-    rows = []
+    gens = [d for e in entries if e.get("kind") == "generated" and (d := ctx.mo2 / "mods" / e["name"]).is_dir()]
+    pandora, rows = {g for g in gens if "pandora" in g.name.casefold()}, []
     for path in sorted(overwrite.rglob("*")):
         if is_link(path) or not path.is_file(): continue
-        rel = path.relative_to(overwrite).as_posix()
-        low = rel.casefold()
+        low = (rel := path.relative_to(overwrite).as_posix()).casefold()
         if low.startswith("data/"): reason, regen = "NESTED_DATA", False
         elif _is_behavior(low): reason, regen = "STALE_BEHAVIOR", True
-        else:
-            hit = next((g for g in gens if (g / rel).is_file()), None)
-            reason, regen = (f"SHADOWS_GENERATOR_OUTPUT:{hit.name}", hit in pandora) if hit else (None, False)
+        else: reason, regen = (f"SHADOWS_GENERATOR_OUTPUT:{hit.name}", hit in pandora) if (hit := next((g for g in gens if (g / rel).is_file()), None)) else (None, False)
         if reason: rows.append({"path": rel, "reason": reason, "regenerate": regen})
     return rows
-def _is_user_config(low):
-    stripped = low[5:] if low.startswith("data/") else low
-    return stripped.startswith("skse/plugins/") and stripped.endswith(OW_USER_CONFIG_EXT)
+def _is_user_config(low): return (stripped := low[5:] if low.startswith("data/") else low).startswith("skse/plugins/") and stripped.endswith(OW_USER_CONFIG_EXT)
 def pending(ctx, entries): return bool(scan(ctx, entries))
-def _load_receipt(path):
-    receipt = read_json_or(path, encoding="utf-8")
-    if isinstance(receipt, dict) and receipt.get("schema") == OW_SCHEMA and isinstance(receipt.get("files"), list): return receipt
-    return {"schema": OW_SCHEMA, "files": []}
+def _load_receipt(path): return receipt if isinstance(receipt := read_json_or(path, encoding="utf-8"), dict) and receipt.get("schema") == OW_SCHEMA and isinstance(receipt.get("files"), list) else {"schema": OW_SCHEMA, "files": []}
 def _write_receipt(path, receipt): write_json(path, receipt, indent=2, sort_keys=True)
 def _owning_mod(ctx, entries, rel):
-    stripped = rel[5:] if rel.casefold().startswith("data/") else rel
-    parent = stripped.rpartition("/")[0]
-    generated = {e["name"].casefold() for e in entries if e.get("kind") == "generated"} | {OW_QUARANTINE_MOD.casefold()}
-    mods = ctx.mo2 / "mods"
-    owners = [
-        folder for folder in (sorted(mods.iterdir()) if parent and mods.is_dir() else ())
-        if folder.is_dir() and not is_link(folder) and folder.name.casefold() not in generated
-        and folder.joinpath(*parent.split("/")).is_dir()
-    ]
+    stripped, parent = (s := rel[5:] if rel.casefold().startswith("data/") else rel), s.rpartition("/")[0]
+    generated, mods = {e["name"].casefold() for e in entries if e.get("kind") == "generated"} | {OW_QUARANTINE_MOD.casefold()}, ctx.mo2 / "mods"
+    owners = [folder for folder in (sorted(mods.iterdir()) if parent and mods.is_dir() else ()) if folder.is_dir()
+              and not is_link(folder) and folder.name.casefold() not in generated and folder.joinpath(*parent.split("/")).is_dir()]
     if len(owners) != 1 or owners[0].joinpath(*stripped.split("/")).exists(): return None, stripped
     return owners[0], stripped
 def _prune_empty_dirs(root):
@@ -1965,36 +1821,30 @@ def _prune_empty_dirs(root):
         try: d.rmdir()
         except OSError: pass
 def cleanup(ctx, *, dry_run=False, now=None, retention_days=OW_RETENTION_DAYS):
-    folder = ctx.mo2 / "mods" / OW_QUARANTINE_MOD
-    out = {"files": 0, "bytes": 0, "mod_removed": False}
+    folder, out = ctx.mo2 / "mods" / OW_QUARANTINE_MOD, {"files": 0, "bytes": 0, "mod_removed": False}
     if not folder.is_dir() or is_link(folder): return out
-    stamp = time.time() if now is None else now
-    receipt_path = folder / OW_RECEIPT
-    receipt, kept = _load_receipt(receipt_path), []
+    stamp, receipt_path, receipt, kept = time.time() if now is None else now, (rp := folder / OW_RECEIPT), _load_receipt(rp), []
     for item in receipt["files"]:
-        at = item.get("at")
-        if at is None: item, at = dict(item, at=stamp), stamp
+        if (at := item.get("at")) is None: item, at = dict(item, at=stamp), stamp
         stored = folder.joinpath(*str(item.get("stored_as", "")).split("/"))
         if not stored.is_file() or is_link(stored): continue
-        if stamp - at < retention_days * 86400:
-            kept.append(item)
-            continue
-        try:
-            size = stored.stat().st_size
-            if not dry_run: stored.unlink()
-            out["files"] += 1
-            out["bytes"] += size
-        except OSError: kept.append(item)
+        if stamp - at < retention_days * 86400: kept.append(item)
+        else:
+            try:
+                size = stored.stat().st_size
+                if not dry_run: stored.unlink()
+                out["files"], out["bytes"] = out["files"] + 1, out["bytes"] + size
+            except OSError: kept.append(item)
     if dry_run: return out
     receipt["files"] = kept
     if kept or any(p.is_file() and p.name not in ("meta.ini", OW_RECEIPT, OW_RECEIPT + ".new") for p in folder.rglob("*")):
         _write_receipt(receipt_path, receipt)
         if kept: _prune_empty_dirs(folder)
-        return out
-    try:
-        shutil.rmtree(folder)
-        out["mod_removed"] = True
-    except OSError: pass
+    else:
+        try:
+            shutil.rmtree(folder)
+            out["mod_removed"] = True
+        except OSError: pass
     return out
 # Fresh Scaleform CHT fonts from the owner's official Interface BSA only.
 FONT_MOD, FONT_RECEIPT, FONT_SCHEMA = "ModOps - CHT Fonts", ".modops-cht-fonts.json", "modops.cht-fonts.v1"
@@ -2004,8 +1854,7 @@ def owned_fonts(folder):
     try:
         if not folder.is_dir() or not _plain(folder): return False
         rec = read_json(folder / FONT_RECEIPT)
-        exp = rec.get("outputs", {})
-        if rec.get("schema") != FONT_SCHEMA or rec.get("mod") != FONT_MOD or set(exp) != set(_WANTED.values()): return False
+        if rec.get("schema") != FONT_SCHEMA or rec.get("mod") != FONT_MOD or set(exp := rec.get("outputs", {})) != set(_WANTED.values()): return False
         paths = list(folder.rglob("*"))
         return all(_plain(p) for p in paths) and exp == {p.relative_to(folder).as_posix(): hash_file(p) for p in paths if p.is_file() and p.name != FONT_RECEIPT}
     except (OSError, ValueError, TypeError, AttributeError): return False
@@ -2015,35 +1864,25 @@ def ensure_fonts(ctx, snapshot, write_json):
         if not owned_fonts(output): raise ValueError("refusing to replace unowned/modified CHT fonts")
         return False
     gdata = ctx.game / "Data" if ctx.game else None
-    roots = ([gdata] if gdata else []) + [ctx.mo2 / "mods" / n for n in ordered_mods(ctx.profile_dir) if n.casefold() != FONT_MOD.casefold()
-    ] + [ctx.mo2 / "overwrite"]
-    if any((r / "Interface/fontconfig.txt").is_file() or (r != gdata and any(x["name"].casefold() == "interface/fontconfig.txt"
-                               for b in r.glob("*.bsa") for x in bsa_inventory(b))) for r in roots):
-        return False
+    roots = ([gdata] if gdata else []) + [ctx.mo2 / "mods" / n for n in ordered_mods(ctx.profile_dir) if n.casefold() != FONT_MOD.casefold()] + [ctx.mo2 / "overwrite"]
+    if any((r / "Interface/fontconfig.txt").is_file() or (r != gdata and any(x["name"].casefold() == "interface/fontconfig.txt" for b in r.glob("*.bsa") for x in bsa_inventory(b))) for r in roots): return False
     if not ctx.game: raise ValueError("required CHT fonts unavailable: official game path unavailable")
     archive = gdata / "Skyrim - Interface.bsa"
     try: before = hash_file(archive)
     except FileNotFoundError: raise ValueError(f"required CHT fonts unavailable: official Interface BSA absent: {archive}") from None
-    payloads = {}
     with archive.open("rb") as h:
         total = archive.stat().st_size
-        for r in bsa_inventory(archive):
-            dest = _WANTED.get(r["name"].casefold())
-            if dest: payloads[dest] = bsa_member_data(h, r, total)
-    missing = sorted(set(_WANTED.values()) - set(payloads))
-    if missing: raise ValueError("required CHT fonts unavailable: official font entries absent: " + ", ".join(missing))
+        payloads = {dest: bsa_member_data(h, r, total) for r in bsa_inventory(archive) if (dest := _WANTED.get(r["name"].casefold()))}
+    if missing := sorted(set(_WANTED.values()) - set(payloads)): raise ValueError("required CHT fonts unavailable: official font entries absent: " + ", ".join(missing))
     cfg = payloads["Interface/fontconfig.txt"]
-    if (hash_file(archive) != before or b"fonts_cn.swf" not in cfg
-            or b"DFMing-B5 Otf W9" not in cfg or payloads["Interface/fonts_cn.swf"][:3] not in (b"FWS", b"CWS")):
-        raise ValueError("official CHT font assets changed or invalid")
+    if hash_file(archive) != before or b"fonts_cn.swf" not in cfg or b"DFMing-B5 Otf W9" not in cfg or payloads["Interface/fonts_cn.swf"][:3] not in (b"FWS", b"CWS"): raise ValueError("official CHT font assets changed or invalid")
     snapshot(ctx, mods=[FONT_MOD])
     with inherited_temp_dir(ctx.mo2 / "mods", ".modops-fonts-") as stage:
         pkg = stage / "package"
         for rel, data in payloads.items():
             (pkg / rel).parent.mkdir(parents=True, exist_ok=True)
             (pkg / rel).write_bytes(data)
-        write_json(pkg / FONT_RECEIPT, {"schema": FONT_SCHEMA, "mod": FONT_MOD, "source": str(archive),
-                                   "source_sha256": before, "outputs": {k: hash_file(pkg / k) for k in payloads}})
+        write_json(pkg / FONT_RECEIPT, {"schema": FONT_SCHEMA, "mod": FONT_MOD, "source": str(archive), "source_sha256": before, "outputs": {k: hash_file(pkg / k) for k in payloads}})
         pkg.rename(output)
     print("[localize] installed official Traditional Chinese Scaleform fonts")
     return True
@@ -2066,80 +1905,61 @@ def build_reference_index(ctx, candidates, *, progress_every=5000):
         low = raw.lower()
         for k, ident in keys.items():
             if hits[k] is None and (ident["ascii"] in low or ident["wide"] in low): hits[k] = reason
-    def block_everything(reason):
-        for k in keys: remember(k, reason)
+    def block_everything(reason): hits.update({k: reason for k in keys if hits[k] is None})
+    def block_sym(p): return (symlinks.append(str(p)), block_everything("EXTERNAL_LINK_UNVERIFIED"))[1]
+    def block_arc(p, reason, code="ARCHIVE_UNVERIFIED"): return (archive_blocks.append({"path": str(p), "reason": reason}), block_everything(code))[1]
     def block_unreadable(path, reason, exc=None):
         unreadable_blocks.append({"path": str(path), "reason": reason if exc is None else f"{reason}: {type(exc).__name__}: {exc}"})
         block_everything("CONFIG_UNREADABLE")
     for folder in folders:
-        if folder.is_symlink():
-            symlinks.append(str(folder))
-            block_everything("EXTERNAL_LINK_UNVERIFIED")
-            continue
-        if not folder.is_dir(): continue
-        try:
-            for file in folder.rglob("*"):
-                if file.is_symlink():
-                    symlinks.append(str(file))
-                    block_everything("EXTERNAL_LINK_UNVERIFIED")
-                    continue
-                if not file.is_file() or (uid := str(file).casefold()) in seen: continue
-                seen.add(uid)
-                count_files += 1
-                if progress_every and count_files % progress_every == 0:
-                    try: print(f"[capacity-index] scanned {count_files} files, {count_archives} archives; candidates={len(keys)}", flush=True)
-                    except (OSError, ValueError): pass
-                rel = file.relative_to(folder).as_posix().casefold()
-                if ".modops-compact" in file.parts or file.name.startswith(".modops-"): continue
-                sfx = file.suffix.casefold()
-                for k in keys:
-                    if hits[k] is not None: continue
-                    if "facegendata" in rel and k in rel: remember(k, "FACEGEN")
-                    elif rel.startswith("sound/voice/") and f"/{k}/" in f"/{rel}/": remember(k, "VOICE_FILES")
-                    elif sfx == ".seq" and file.stem.casefold() == Path(k).stem: remember(k, "SEQ_FILE")
-                    elif sfx not in MEDIA and k in rel:
-                        remember(k, "PATH_FILENAME_REFERENCE")
-                        path_hits.append({"plugin": k, "path": str(file)})
-                if sfx == ".bsa":
-                    count_archives += 1
-                    try:
-                        inv = _shim("modops_reference_index").bsa_inventory(file)
-                        compare_blob(inv.remainder, "ARCHIVE_FILENAME_REFERENCE")
-                        with file.open("rb") as handle:
-                            total = file.stat().st_size
-                            for row in inv:
-                                compare_blob(row["name"].encode("utf-8", "replace"), "ARCHIVE_FILENAME_REFERENCE")
-                                if row["name"].casefold().endswith((".pex", ".dll")):
-                                    try: compare_blob(bsa_member_data(handle, row, total), "ARCHIVE_SCRIPT_DLL_REFERENCE")
-                                    except (ArchiveUnverified, OSError, ValueError) as exc:
-                                        archive_blocks.append({"path": str(file), "reason": f"unverified script/DLL: {type(exc).__name__}: {exc}"})
-                                        block_everything("ARCHIVE_SCRIPT_DLL_REFERENCE")
-                    except (ArchiveUnverified, OSError, ValueError) as exc:
-                        archive_blocks.append({"path": str(file), "reason": f"{type(exc).__name__}: {exc}"})
-                        block_everything("ARCHIVE_UNVERIFIED")
-                    continue
-                if sfx == ".ba2":
-                    archive_blocks.append({"path": str(file), "reason": "BA2 archive unsupported for Skyrim SE"})
-                    block_everything("ARCHIVE_UNVERIFIED")
-                    continue
-                if sfx in MEDIA: continue
-                kind = "PEX_GETFORMFROMFILE" if sfx == ".pex" else "DLL_PLUGIN_REFERENCE" if sfx == ".dll" else "CONFIG_FORMID_REFERENCE"
-                try:
-                    if (before := file.stat()).st_size > HARD_CONTENT_CAP:
-                        block_unreadable(file, "FILE_EXCEEDS_4_GIB_HARD_CAP")
-                        continue
-                    if before.st_size <= MAX_CONTENT: compare_blob(file.read_bytes(), kind)
-                    else:
-                        prev = b""
-                        with file.open("rb") as stream:
-                            while (frag := stream.read(STREAM_CHUNK)):
-                                chunk = prev + frag
-                                compare_blob(chunk, kind)
-                                prev = chunk[-overlap:] if overlap else b""
-                        after = file.stat()
-                        if after.st_size != before.st_size or after.st_mtime_ns != before.st_mtime_ns: block_unreadable(file, "FILE_CHANGED_DURING_SCAN")
-                except (OSError, ValueError) as exc: block_unreadable(file, "FILE_READ_FAILED", exc)
-        except (OSError, ValueError, UnicodeError) as exc: block_unreadable(folder, "FOLDER_WALK_FAILED", exc)
+        if folder.is_symlink(): block_sym(folder)
+        elif folder.is_dir():
+            try:
+                for file in folder.rglob("*"):
+                    if file.is_symlink(): block_sym(file)
+                    elif file.is_file() and (uid := str(file).casefold()) not in seen:
+                        seen.add(uid)
+                        count_files += 1
+                        if progress_every and count_files % progress_every == 0:
+                            try: print(f"[capacity-index] scanned {count_files} files, {count_archives} archives; candidates={len(keys)}", flush=True)
+                            except (OSError, ValueError): pass
+                        rel, sfx = file.relative_to(folder).as_posix().casefold(), file.suffix.casefold()
+                        if ".modops-compact" in file.parts or file.name.startswith(".modops-"): continue
+                        for k in keys:
+                            if hits[k] is not None: continue
+                            if "facegendata" in rel and k in rel: remember(k, "FACEGEN")
+                            elif rel.startswith("sound/voice/") and f"/{k}/" in f"/{rel}/": remember(k, "VOICE_FILES")
+                            elif sfx == ".seq" and file.stem.casefold() == Path(k).stem: remember(k, "SEQ_FILE")
+                            elif sfx not in MEDIA and k in rel:
+                                remember(k, "PATH_FILENAME_REFERENCE")
+                                path_hits.append({"plugin": k, "path": str(file)})
+                        if sfx == ".bsa":
+                            count_archives += 1
+                            try:
+                                compare_blob((inv := _shim("modops_reference_index").bsa_inventory(file)).remainder, "ARCHIVE_FILENAME_REFERENCE")
+                                with file.open("rb") as handle:
+                                    total = file.stat().st_size
+                                    for row in inv:
+                                        compare_blob(row["name"].encode("utf-8", "replace"), "ARCHIVE_FILENAME_REFERENCE")
+                                        if row["name"].casefold().endswith((".pex", ".dll")):
+                                            try: compare_blob(bsa_member_data(handle, row, total), "ARCHIVE_SCRIPT_DLL_REFERENCE")
+                                            except (ArchiveUnverified, OSError, ValueError) as exc: block_arc(file, f"unverified script/DLL: {type(exc).__name__}: {exc}", "ARCHIVE_SCRIPT_DLL_REFERENCE")
+                            except (ArchiveUnverified, OSError, ValueError) as exc: block_arc(file, f"{type(exc).__name__}: {exc}")
+                        elif sfx == ".ba2": block_arc(file, "BA2 archive unsupported for Skyrim SE")
+                        elif sfx not in MEDIA:
+                            kind = "PEX_GETFORMFROMFILE" if sfx == ".pex" else "DLL_PLUGIN_REFERENCE" if sfx == ".dll" else "CONFIG_FORMID_REFERENCE"
+                            try:
+                                if (before := file.stat()).st_size > HARD_CONTENT_CAP: block_unreadable(file, "FILE_EXCEEDS_4_GIB_HARD_CAP")
+                                elif before.st_size <= MAX_CONTENT: compare_blob(file.read_bytes(), kind)
+                                else:
+                                    prev = b""
+                                    with file.open("rb") as stream:
+                                        while (frag := stream.read(STREAM_CHUNK)):
+                                            compare_blob(chunk := prev + frag, kind)
+                                            prev = chunk[-overlap:] if overlap else b""
+                                    if (after := file.stat()).st_size != before.st_size or after.st_mtime_ns != before.st_mtime_ns: block_unreadable(file, "FILE_CHANGED_DURING_SCAN")
+                            except (OSError, ValueError) as exc: block_unreadable(file, "FILE_READ_FAILED", exc)
+            except (OSError, ValueError, UnicodeError) as exc: block_unreadable(folder, "FOLDER_WALK_FAILED", exc)
     return {"hits": hits, "saves": _shim("modops_saverefs").collect_save_plugins(ctx, all_profiles=True), "symlink_blocks": symlinks, "path_name_blocks": path_hits, "archive_blocks": archive_blocks, "unreadable_blocks": unreadable_blocks, "scanned_files": count_files, "scanned_archives": count_archives, "candidate_count": len(keys)}
 # Two-tier Skyrim SE VFS winners, Merkle stage DAG hashes, PEX string tables and PE exports.
 def scan_loose(folder):
@@ -2203,47 +2023,34 @@ def pex_strings(data):
     return [wstring() for _ in range(count)]
 # EasyNPC Missing Asset Repair helpers: provider files, active BSA owners and receipt fingerprints.
 _SKIP = re.compile(r"(?:^\.modops|^meta\.ini\Z|\.mohidden\Z)", re.I)
-def _files(root: Path):
-    if not root.is_dir(): return {}
-    return {
-        (Path(base) / name).relative_to(root).as_posix().lower(): Path(base) / name
-        for base, _dirs, names in os.walk(root) for name in names if not _SKIP.search(name)
-    }
+def _files(root: Path): return {} if not root.is_dir() else {(Path(base) / name).relative_to(root).as_posix().lower(): Path(base) / name for base, _dirs, names in os.walk(root) for name in names if not _SKIP.search(name)}
 def _ini_archives(profile_dir):
     names = set()
     for ini in ("Skyrim.ini", "SkyrimCustom.ini") if profile_dir is not None else ():
         try: text = (Path(profile_dir) / ini).read_text(encoding="utf-8-sig", errors="replace")
         except OSError: continue
-        for line in text.splitlines():
-            key, _, val = line.partition("=")
+        for key, _, val in (line.partition("=") for line in text.splitlines()):
             if key.strip().lower() in ("sresourcearchivelist", "sresourcearchivelist2"): names.update(v.strip().casefold() for v in val.split(",") if v.strip())
     return names
 def _active_plugin_stems(profile_dir):
     if profile_dir is None: return set()
-    try: lines = (Path(profile_dir) / "plugins.txt").read_text(encoding="utf-8-sig", errors="replace").splitlines()
+    try: return {Path(s[1:]).stem.casefold() for raw in (Path(profile_dir) / "plugins.txt").read_text(encoding="utf-8-sig", errors="replace").splitlines() if (s := raw.strip()).startswith("*")}
     except OSError: return set()
-    return {Path(s[1:]).stem.casefold() for raw in lines if (s := raw.strip()).startswith("*")}
-def _loaded(bsa_name, stems, listed):
-    name = bsa_name.casefold()
-    return name in listed or any(name == s + ".bsa" or name.startswith(s + " - ") for s in stems)
+def _loaded(bsa_name, stems, listed): return (name := bsa_name.casefold()) in listed or any(name == s + ".bsa" or name.startswith(s + " - ") for s in stems)
 def fingerprint(found):
     digest = hashlib.sha256()
     for key in sorted(found): digest.update(json.dumps([key, found[key][0]]).encode("utf-8") + b"\n")
     return digest.hexdigest()
 def _same(a: Path, b: Path):
-    if b is None: return False
-    try: return a.stat().st_size == b.stat().st_size and hash_file(a) == hash_file(b)
+    try: return b is not None and a.stat().st_size == b.stat().st_size and hash_file(a) == hash_file(b)
     except OSError: return False
-def _move(src: Path, dst: Path):
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    os.replace(src, dst)
+def _move(src: Path, dst: Path): return (dst.parent.mkdir(parents=True, exist_ok=True), os.replace(src, dst))[1]
 # Former shim bodies kept in the engine; patched names are looked up through the shim at call time.
 def plugin_records(path):
     records, masters, compressed, errors = set(), [], 0, []
     try:
         with path.open("rb") as f:
-            header = read_tes4(f, size := path.stat().st_size)
-            masters = header["masters"]
+            masters = (header := read_tes4(f, size := path.stat().st_size))["masters"]
             for pos, kind, flags, form_id, _end, _dial in iter_records(f, size, header["start"]):
                 compressed += bool(flags & COMPRESSED)
                 if kind != b"TES4" and form_id:
@@ -2279,24 +2086,19 @@ def scan_plugins(mo2, game, profile, enabled_mods):
     return {"issues": issues, "record_conflicts": [{"origin": o, "formid": f"{oid:06X}", "winner": ps[-1], "losers": ps[:-1]} for (o, oid), ps in sorted(owners.items()) if len(ps) >= 2 and (ps.sort(key=lambda x: order.get(x.casefold(), -1)) or True)], "record_counts": counts}
 def all_dependents(ctx, entries=()):
     deps = {}
-    for root in (Path(ctx.mo2) / "mods", Path(ctx.mo2) / "overwrite"):
-        if not root.is_dir(): continue
-        for path in root.rglob("*"):
-            if path.is_file() and path.suffix.casefold() in PLUGIN_EXTS:
-                try:
-                    with path.open("rb") as s: hdr = read_tes4(s, path.stat().st_size)
-                except (OSError, ValueError, struct.error): raise CompactSkip("DEPENDENCY_SCAN_UNVERIFIED", str(path))
-                for m in hdr["masters"]: deps.setdefault(m.casefold(), set()).add(path.name)
+    for path in (p for r in (Path(ctx.mo2) / "mods", Path(ctx.mo2) / "overwrite") if r.is_dir() for p in r.rglob("*") if p.is_file() and p.suffix.casefold() in PLUGIN_EXTS):
+        try:
+            with path.open("rb") as s: hdr = read_tes4(s, path.stat().st_size)
+        except (OSError, ValueError, struct.error): raise CompactSkip("DEPENDENCY_SCAN_UNVERIFIED", str(path))
+        for m in hdr["masters"]: deps.setdefault(m.casefold(), set()).add(path.name)
     rows = [e for e in entries if isinstance(e, dict)]
     for child in rows:
         targets = {str(x).casefold() for f in ("requires", "patch_for") for x in child.get(f, ())}
-        for parent in rows:
-            if child is not parent and str(parent.get("name", "")).casefold() in targets:
-                for p in parent.get("plugins", ()): deps.setdefault(p.casefold(), set()).add(str(child.get("name", "pending entry")))
+        for p in (p for parent in rows if child is not parent and str(parent.get("name", "")).casefold() in targets for p in parent.get("plugins", ())):
+            deps.setdefault(p.casefold(), set()).add(str(child.get("name", "pending entry")))
     return deps
 def archive_receipt(directory, name):
-    dest = directory / ("restored-" + dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%S%fZ"))
-    dest.mkdir(parents=True, exist_ok=False)
+    (dest := directory / ("restored-" + dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%S%fZ"))).mkdir(parents=True, exist_ok=False)
     moved = []
     for sfx in (".orig", ".json"):
         if (src := directory / (name + sfx)).exists():
@@ -2304,8 +2106,7 @@ def archive_receipt(directory, name):
             moved.append(str(dst))
     return {"archive": str(dest), "files": moved}
 def restore_compacted(path):
-    rdir = (path := Path(path)).parent / ".modops-compact"
-    saved, receipt = rdir / (path.name + ".orig"), rdir / (path.name + ".json")
+    saved, receipt = (rdir := (path := Path(path)).parent / ".modops-compact") / (path.name + ".orig"), rdir / (path.name + ".json")
     if not saved.is_file() or not receipt.is_file(): raise CompactSkip("RESTORE_NO_RECEIPT")
     meta, source = read_json(receipt, encoding="utf-8"), saved.read_bytes()
     if sha256_bytes(source) != meta.get("source_sha256"): raise CompactSkip("RESTORE_ORIGINAL_HASH_MISMATCH")
@@ -2324,16 +2125,14 @@ def prefer_pluginless_variant(entry):
     best = max(ranked, key=lambda x: x[0])[1]
     return {**entry, "fileid": best["fileid"], "file_name": best.get("name", entry.get("file_name", "")), "light": best.get("light") if type(best.get("light")) is bool else None, "plugins": best.get("plugins", entry.get("plugins", [])), "pluginless_variant_chosen": True}, True
 def dr_run(ctx, *, cache_path=None, report_path=None, write=True):
-    profile = Path(ctx.profile_dir)
-    cache_path, report_path = Path(cache_path) if cache_path else profile / DR_CACHE, Path(report_path) if report_path else profile / DR_REPORT
+    cache_path, report_path = Path(cache_path) if cache_path else Path(ctx.profile_dir) / DR_CACHE, Path(report_path) if report_path else Path(ctx.profile_dir) / DR_REPORT
     cache, (order, missing), official = _read_cache(cache_path), load_order(ctx), sorted(n.casefold() for n in _implicit(ctx))
     hashed, unreadable = [], []
     for name, path, provider in order:
         try: hashed.append((name, path, provider, _sha(path, cache["stat"])))
         except OSError as exc: unreadable.append({"plugin": name, "error": f"{type(exc).__name__}: {exc}"})
     identity = [DR_SCHEMA, [[n.casefold(), d] for n, _p, _v, d in hashed], [m.casefold() for m in missing], [u["plugin"].casefold() for u in unreadable], official]
-    order_hash = hashlib.sha256(json.dumps(identity).encode("utf-8")).hexdigest()
-    scanned = reused = 0
+    order_hash, scanned, reused = hashlib.sha256(json.dumps(identity).encode("utf-8")).hexdigest(), 0, 0
     if isinstance(found := cache["load_orders"].get(order_hash), dict): result, state = found, "HIT"
     else:
         state, scans = "MISS", []
@@ -2345,100 +2144,61 @@ def dr_run(ctx, *, cache_path=None, report_path=None, write=True):
                 except (OSError, ValueError, PluginError) as exc:
                     unreadable.append({"plugin": name, "error": f"{type(exc).__name__}: {exc}"})
                     continue
-                cache["plugins"][pkey] = scan
-                scanned += 1
+                cache["plugins"][pkey], scanned = scan, scanned + 1
             scans.append((name, provider, scan))
-        result = evaluate(scans, official)
-        result["unreadable"], result["plugins"] = unreadable, len(scans)
+        result = {**evaluate(scans, official), "unreadable": unreadable, "plugins": len(scans)}
         cache["load_orders"] = {**dict(list(cache["load_orders"].items())[-(LOAD_ORDERS_KEPT - 1):]), order_hash: result}
     current, paths = {f"{n.casefold()}:{d}" for n, _p, _v, d in hashed}, {os.path.realpath(p) for _n, p, _v, _d in hashed}
     cache["plugins"], cache["stat"] = {k: v for k, v in cache["plugins"].items() if k in current}, {p: r for p, r in cache["stat"].items() if p in paths}
     navmesh, udr = result["navmesh"], result["udr"]
     status = "FAIL" if navmesh["winning_deleted"] else "UNVERIFIED" if result["unreadable"] or missing else "WARN" if udr["winning"] or navmesh["official_winning_deleted"] else "PASS"
-    report = {"schema": DR_SCHEMA, "status": status, "generated_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"), "load_order_hash": order_hash, "missing": missing,
-              "cache": {"load_order": state, "plugins_scanned": scanned, "plugins_from_cache": reused}, "xedit_check_for_errors": _xedit_status(ctx),
-              "rule": "FAIL: a deleted NAVM wins outside the official game plugins; official ones and winning deleted REFR/ACHR/PGRE are reported (WARN, never a gate); header flag 0x20, no xEdit", **result}
+    report = {"schema": DR_SCHEMA, "status": status, "generated_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"), "load_order_hash": order_hash, "missing": missing, "cache": {"load_order": state, "plugins_scanned": scanned, "plugins_from_cache": reused},
+              "xedit_check_for_errors": _xedit_status(ctx), "rule": "FAIL: a deleted NAVM wins outside the official game plugins; official ones and winning deleted REFR/ACHR/PGRE are reported (WARN, never a gate); header flag 0x20, no xEdit", **result}
     if write:
         _write(cache_path, cache)
         write_json(report_path, report, indent=2, sort_keys=False)
     return report
-OUTPUT_FILES = ("modlist.txt", "plugins.txt", "Skyrim.ini", "SkyrimPrefs.ini", "modops-loot.json", "modops-capacity.json", "modops-baseline.json", "modops-compat.json",
-                "modops-skse-scan.json", "modops-cht-priority.json", "modops-lod-auto.json", "modops-lod-gates.json", "modops-grass-auto.json")
-CONFIG_FILES = ("modlist-catalog.json", "modops-rules.json", "cht-dictionary.json", "mcm-presets.json", "local-settings.json", "cht-owner-terms.json",
-                "cht-japanese-source.json", "cht-glossary-overrides.json", "cht-taiwan-terms.json", "cht-s2t-ambiguous.json")
+OUTPUT_FILES = ("modlist.txt", "plugins.txt", "Skyrim.ini", "SkyrimPrefs.ini", "modops-loot.json", "modops-capacity.json", "modops-baseline.json", "modops-compat.json", "modops-skse-scan.json", "modops-cht-priority.json", "modops-lod-auto.json", "modops-lod-gates.json", "modops-grass-auto.json")
+CONFIG_FILES = ("modlist-catalog.json", "modops-rules.json", "cht-dictionary.json", "mcm-presets.json", "local-settings.json", "cht-owner-terms.json", "cht-japanese-source.json", "cht-glossary-overrides.json", "cht-taiwan-terms.json", "cht-s2t-ambiguous.json")
 def watched(ctx, entries):
-    root = Path(__file__).resolve().parents[1]
-    files, config = {}, root / "config"
+    config, states, mod_dir = (root := Path(__file__).resolve().parents[1]) / "config", ctx.mo2 / "modops" / "states", ctx.mo2 / "mods"
     names = set(CONFIG_FILES) | ({p.name for p in config.glob("*.json")} if config.is_dir() else set())
-    for name in sorted(names):
-        if (p := config / name).is_file(): files["config/" + name] = p
-    for p in sorted((root / "tools").glob("*.py")): files["tools/" + p.name] = p
-    for name in ("ModOpsQACoc.cpp", "dist/ModOpsQACoc.dll"):
-        if (p := root / "tools/qa_coc" / name).exists(): files["qa_coc/" + name] = p
-    for name in OUTPUT_FILES:
-        if (p := ctx.profile_dir / name).exists(): files["profile/" + name] = p
-    mod_dir = ctx.mo2 / "mods"
+    files = {**{f"config/{name}": p for name in sorted(names) if (p := config / name).is_file()}, **{f"tools/{p.name}": p for p in sorted((root / "tools").glob("*.py"))},
+             **{f"qa_coc/{name}": p for name in ("ModOpsQACoc.cpp", "dist/ModOpsQACoc.dll") if (p := root / "tools/qa_coc" / name).exists()},
+             **{f"profile/{name}": p for name in OUTPUT_FILES if (p := ctx.profile_dir / name).exists()},
+             **({f"state/{p.name}": p for p in sorted(states.glob("*.json"))} if states.is_dir() else {}),
+             **({"engine": exe} if (exe := ctx.game / "SkyrimSE.exe").is_file() else {})}
     from modops_done import _grass_cache_status
-    metadata = {
-        "selected": sorted({e["name"].casefold() for e in entries}),
-        "members": sorted(p.name.casefold() for p in mod_dir.iterdir() if p.is_dir()),
-        "game_runtime": str(ctx.game / "SkyrimSE.exe"),
-        "profile": str(ctx.profile_dir),
-        "grass_cache": _grass_cache_status(ctx),
-    }
+    metadata = {"selected": sorted({e["name"].casefold() for e in entries}), "members": sorted(p.name.casefold() for p in mod_dir.iterdir() if p.is_dir()), "game_runtime": str(ctx.game / "SkyrimSE.exe"), "profile": str(ctx.profile_dir), "grass_cache": _grass_cache_status(ctx)}
     for e in entries:
-        folder = mod_dir / e["name"]
-        if not folder.is_dir() or folder.is_symlink(): raise OSError("missing or linked managed mod: " + e["name"])
+        if not (folder := mod_dir / e["name"]).is_dir() or folder.is_symlink(): raise OSError("missing or linked managed mod: " + e["name"])
         if (receipt := folder / ".modops-install.json").is_file(): files["receipt/" + e["name"]] = receipt
-    states = ctx.mo2 / "modops" / "states"
-    if states.is_dir():
-        for p in sorted(states.glob("*.json")): files["state/" + p.name] = p
-    if (exe := ctx.game / "SkyrimSE.exe").is_file(): files["engine"] = exe
-    for mod in ("ModOps - CHT Fill", "ModOps - MCM Presets"):
-        if (folder := mod_dir / mod).is_dir():
-            for p in sorted(folder.rglob("*")):
-                if p.is_file() and p.suffix.lower() not in (".log", ".dmp", ".tmp"):  # = fastpath RUNTIME_EXTS
-                    files[f"overlay/{mod}/{p.relative_to(folder).as_posix()}"] = p
+    files.update({f"overlay/{mod}/{p.relative_to(folder).as_posix()}": p for mod in ("ModOps - CHT Fill", "ModOps - MCM Presets") if (folder := mod_dir / mod).is_dir() for p in sorted(folder.rglob("*")) if p.is_file() and p.suffix.lower() not in (".log", ".dmp", ".tmp")})  # = fastpath RUNTIME_EXTS
     return metadata, files
 OVERLAY_MOD = "ModOps - CHT Lstring Repair"
-def cht_owned(name):
-    f = name.casefold()
-    return "cht" in f or f.startswith(("zz - ", "modops"))
+def cht_owned(name): return "cht" in (f := name.casefold()) or f.startswith(("zz - ", "modops"))
 def _child(folder, name):
-    try:
-        want = name.casefold()
-        return next((p for p in folder.iterdir() if p.name.casefold() == want), None)
+    try: return next((p for p in folder.iterdir() if p.name.casefold() == name.casefold()), None)
     except OSError: return None
 def plugin_winners(mo2, enabled_lowest_first): return {k: (v["provider"], v["path"]) for k, v in plugin_paths(Path(mo2), None, enabled_lowest_first).items()}
 def find_defects(mo2, enabled_lowest_first, *, skip=(OVERLAY_MOD,), owned=cht_owned, cache=None):
-    skipped = {s.casefold() for s in skip}
-    sources = [m for m in enabled_lowest_first if m.casefold() not in skipped]
-    owners, rows = generator_owners(Path(mo2) / "mods"), []
-    for mod, path in plugin_winners(mo2, sources).values():
+    skipped, owners, rows = {s.casefold() for s in skip}, generator_owners(Path(mo2) / "mods"), []
+    for mod, path in plugin_winners(mo2, [m for m in enabled_lowest_first if m.casefold() not in skipped]).values():
         if not owned(mod) or is_foreign_generator_output(path.name, mod, owners): continue
-        try:
-            st = path.stat()
-            ident = (str(path), st.st_size, st.st_mtime_ns)
+        try: st = path.stat()
         except OSError: continue
-        scan = cache.get(ident) if cache is not None else None
-        if scan is None:
+        if (scan := cache.get(ident := (str(path), st.st_size, st.st_mtime_ns)) if cache is not None else None) is None:
             scan = ls_scan_plugin(path)
             if cache is not None: cache[ident] = scan
-        kind = classify(scan)
-        if kind != "ok":
-            rows.append({"plugin": path.name, "mod": mod, "path": path, "class": kind, "inline": len(scan["inline"]),
-                         "ids": scan["ids"], "bad_ids": len(scan["bad_ids"]), "errors": scan["errors"]})
+        if (kind := classify(scan)) != "ok": rows.append({"plugin": path.name, "mod": mod, "path": path, "class": kind, "inline": len(scan["inline"]), "ids": scan["ids"], "bad_ids": len(scan["bad_ids"]), "errors": scan["errors"]})
     return rows
 def quarantine(ctx, entries, *, dry_run=False, now=None):
     rows = scan(ctx, entries)
-    result = {"moved": [], "deleted": [], "adopted": [], "bytes_deleted": 0,
-              "regenerate": any(r["regenerate"] for r in rows), "mod": OW_QUARANTINE_MOD}
-    if not rows: return result
-    if dry_run:
-        print(f"[overwrite] DRY-RUN: {len(rows)} stale overwrite file(s) would be removed")
+    result = {"moved": [], "deleted": [], "adopted": [], "bytes_deleted": 0, "regenerate": any(r["regenerate"] for r in rows), "mod": OW_QUARANTINE_MOD}
+    if dry_run or not rows:
+        if dry_run and rows: print(f"[overwrite] DRY-RUN: {len(rows)} stale overwrite file(s) would be removed")
         return result
-    stamp = time.time() if now is None else now
-    overwrite, folder = ctx.mo2 / "overwrite", ctx.mo2 / "mods" / OW_QUARANTINE_MOD
+    stamp, overwrite, folder = time.time() if now is None else now, ctx.mo2 / "overwrite", ctx.mo2 / "mods" / OW_QUARANTINE_MOD
     receipt_path, receipt = folder / OW_RECEIPT, None
     for row in rows:
         source = overwrite.joinpath(*row["path"].split("/"))
@@ -2466,14 +2226,11 @@ def quarantine(ctx, entries, *, dry_run=False, now=None):
             receipt = _load_receipt(receipt_path)
             if not (folder / "meta.ini").exists(): (folder / "meta.ini").write_text("[General]\ncategory=0\n", encoding="utf-8", newline="\n")
         dst, idx = folder.joinpath(*row["path"].split("/")), 0
-        while dst.exists():
-            idx += 1
-            dst = dst.with_name(f"{dst.name}.dup{idx}")
+        while dst.exists(): dst = dst.with_name(f"{dst.name}.dup{(idx := idx + 1)}")
         dst.parent.mkdir(parents=True, exist_ok=True)
         digest, size = hash_file(source), source.stat().st_size
         shutil.move(str(source), str(dst))
-        receipt["files"].append({"path": row["path"], "stored_as": dst.relative_to(folder).as_posix(),
-                                 "reason": row["reason"], "sha256": digest, "bytes": size, "at": stamp})
+        receipt["files"].append({"path": row["path"], "stored_as": dst.relative_to(folder).as_posix(), "reason": row["reason"], "sha256": digest, "bytes": size, "at": stamp})
         result["moved"].append(row["path"])
         print(f"[overwrite] quarantined {row['path']} ({row['reason']}) -> {OW_QUARANTINE_MOD}")
     if receipt is not None: _write_receipt(receipt_path, receipt)
@@ -2487,22 +2244,15 @@ def prune(mo2, enabled_lowest_first, *, dry=False, profile_dir=None):
     work = _shim("modops_repair").plan(mo2, enabled_lowest_first, profile_dir)
     fp, receipt = fingerprint(work["found"]), repair / REPAIR_RECEIPT
     old = read_json_or(receipt, {}, encoding="utf-8")
-    if (isinstance(old, dict) and old.get("schema") == REPAIR_SCHEMA and old.get("fingerprint") == fp
-            and not work["drop"] and not work["restore"]):
-        return {"status": "CURRENT"}
+    if isinstance(old, dict) and old.get("schema") == REPAIR_SCHEMA and old.get("fingerprint") == fp and not work["drop"] and not work["restore"]: return {"status": "CURRENT"}
     counts = {"dropped": len(work["drop"]), "restored": len(work["restore"]), "kept": len(work["keep"])}
     if dry: return {"status": "DRY", **counts}
-    for row in work["drop"]:
-        src = work["live"][row["path"]]
-        _move(src, work["store"] / src.relative_to(repair))
-    for key in work["restore"]:
-        src = work["stored"][key]
-        _move(src, repair / src.relative_to(work["store"]))
+    for kind, src_map, base, dst in (("drop", work["live"], repair, work["store"]), ("restore", work["stored"], work["store"], repair)):
+        for row in work[kind]: _move(src := src_map[row["path"] if kind == "drop" else row], dst / src.relative_to(base))
     for base, dirs, files in os.walk(repair, topdown=False):
         if base != str(repair) and not dirs and not files: os.rmdir(base)
     kept_total = counts["kept"] + counts["restored"]
-    data = json.dumps({"schema": REPAIR_SCHEMA, "fingerprint": fp, "kept": kept_total, "dropped": counts["dropped"]}, indent=1)
-    atomic_replace_bytes(receipt, data.encode("utf-8"))
+    atomic_replace_bytes(receipt, json.dumps({"schema": REPAIR_SCHEMA, "fingerprint": fp, "kept": kept_total, "dropped": counts["dropped"]}, indent=1).encode("utf-8"))
     return {"status": "PRUNED", "dropped": counts["dropped"], "restored": counts["restored"], "kept": kept_total}
 def collect_save_plugins(ctx, *, all_profiles=False):
     cache_path = Path(ctx.profile_dir) / "modops-save-cache.json"
@@ -2511,40 +2261,35 @@ def collect_save_plugins(ctx, *, all_profiles=False):
     except (OSError, ValueError) as exc: return set(), [f"MO2_PROFILE_INVENTORY_UNVERIFIED: {type(exc).__name__}"], []
     active_roots = [r.resolve() for r in roots]
     latest = {k: v for k, v in previous.items() if (f := Path(k)).is_file() and not any(f.is_relative_to(r) for r in active_roots)}
+    def fail_row(p, err=None): return (unknown.append(str(p) if err is None else err), reports.append({"path": p, "verified": False, "full": 0, "light": 0}))[1]
     for idx, root in enumerate(roots):
-        if _linked(root):
-            unknown.append(f"SAVE_DIRECTORY_UNVERIFIED: {root}")
-            continue
-        if not root.is_dir(): continue
-        try:
-            files, unsafe = _recursive_ini_saves(root) if idx == 0 else (sorted(root.glob("*.ess")), [])
-            unknown.extend(unsafe)
-        except OSError:
-            unknown.append(f"SAVE_DIRECTORY_UNVERIFIED: {root}")
-            continue
-        for file in files:
-            if _linked(file):
-                unknown.append(f"SAVE_PATH_UNVERIFIED: {file}")
-                reports.append({"path": file, "verified": False, "full": 0, "light": 0})
+        if _linked(root): unknown.append(f"SAVE_DIRECTORY_UNVERIFIED: {root}")
+        elif root.is_dir():
+            try:
+                files, unsafe = _recursive_ini_saves(root) if idx == 0 else (sorted(root.glob("*.ess")), [])
+                unknown.extend(unsafe)
+            except OSError:
+                unknown.append(f"SAVE_DIRECTORY_UNVERIFIED: {root}")
                 continue
-            try: stat, identity = file.stat(), str(file.resolve())
-            except (OSError, ValueError):
-                unknown.append(str(file))
-                reports.append({"path": file, "verified": False, "full": 0, "light": 0})
-                continue
-            if (detail := _from_profile_cache(previous.get(identity), stat)) is None:
-                detail = _shim("modops_saverefs").save_details(file)
-                if (parsed_saves := parsed_saves + 1) % 25 == 0:
-                    try: print(f"[saves] scanned {parsed_saves} save headers (cold parse; cache hits omitted)", flush=True)
-                    except OSError: pass
-                try:
-                    if any(getattr(file.stat(), k) != getattr(stat, k) for k in ("st_mtime_ns", "st_ctime_ns", "st_size")): detail = {"verified": False, "full": [], "light": []}
-                except OSError: detail = {"verified": False, "full": [], "light": []}
-            reports.append({"path": file, "verified": detail["verified"], "full": len(detail["full"]), "light": len(detail["light"])})
-            if not detail["verified"]: unknown.append(str(file))
-            else:
-                latest[identity] = {"verified": True, "mtime_ns": stat.st_mtime_ns, "ctime_ns": stat.st_ctime_ns, "size": stat.st_size, "full": detail["full"], "light": detail["light"], "names_sha256": _cache_digest(detail["full"], detail["light"])}
-                plugins.update(n.casefold() for n in detail["full"] + detail["light"])
+            for file in files:
+                if _linked(file): fail_row(file, f"SAVE_PATH_UNVERIFIED: {file}")
+                else:
+                    try: stat, identity = file.stat(), str(file.resolve())
+                    except (OSError, ValueError): fail_row(file)
+                    else:
+                        if (detail := _from_profile_cache(previous.get(identity), stat)) is None:
+                            detail = _shim("modops_saverefs").save_details(file)
+                            if (parsed_saves := parsed_saves + 1) % 25 == 0:
+                                try: print(f"[saves] scanned {parsed_saves} save headers (cold parse; cache hits omitted)", flush=True)
+                                except OSError: pass
+                            try:
+                                if any(getattr(file.stat(), k) != getattr(stat, k) for k in ("st_mtime_ns", "st_ctime_ns", "st_size")): detail = {"verified": False, "full": [], "light": []}
+                            except OSError: detail = {"verified": False, "full": [], "light": []}
+                        if not detail["verified"]: fail_row(file)
+                        else:
+                            reports.append({"path": file, "verified": True, "full": len(detail["full"]), "light": len(detail["light"])})
+                            latest[identity] = {"verified": True, "mtime_ns": stat.st_mtime_ns, "ctime_ns": stat.st_ctime_ns, "size": stat.st_size, "full": detail["full"], "light": detail["light"], "names_sha256": _cache_digest(detail["full"], detail["light"])}
+                            plugins.update(n.casefold() for n in detail["full"] + detail["light"])
     if latest != previous:
         try: write_json(cache_path, {"schema": SAVE_CACHE_SCHEMA, "entries": latest}, indent=2, sort_keys=False)
         except OSError: pass
@@ -2561,29 +2306,24 @@ def lean_run(ctx, *, dry=None, now=None, runner_dir="auto", temp_dir=None, prote
     try: profile_dirs = [p for p in (ctx.mo2 / "profiles").iterdir() if p.is_dir() and not is_link(p)]
     except OSError: profile_dirs = []
     for profile in profile_dirs:
-        root = profile / "modops-worldqa"
-        victims, kept = qa_run_victims(root)
+        victims, kept = qa_run_victims(root := profile / "modops-worldqa")
         kept_qa += len(kept)
         drop(victims, root, "qa_evidence")
     state.kept["qa_runs"] = kept_qa
-    runner = default_runner(ctx) if runner_dir == "auto" else (Path(runner_dir) if runner_dir else None)
-    if runner is not None and runner.is_dir():
-        victims, kept = runner_victims(runner)
-        state.kept["runner_runs"] = kept
+    if (runner := default_runner(ctx) if runner_dir == "auto" else (Path(runner_dir) if runner_dir else None)) is not None and runner.is_dir():
+        victims, state.kept["runner_runs"] = runner_victims(runner)
         drop(victims, runner, "runner_log")
     victims, kept = backup_victims(ctx)
-    state.kept.update({"snapshots": kept.get("snapshot", 0), "save_backups": kept.get("saves", 0)})
+    state.kept.update(snapshots=kept.get("snapshot", 0), save_backups=kept.get("saves", 0))
     drop(victims, ctx.backup, "backup")
-    temp = Path(temp_dir) if temp_dir else Path(tempfile.gettempdir())
-    drop(temp_victims(temp, stamp), temp, "temp")
+    drop(temp_victims(temp := Path(temp_dir) if temp_dir else Path(tempfile.gettempdir()), stamp), temp, "temp")
     try:
         import modops_overwrite
         cleaned = modops_overwrite.cleanup(ctx, dry_run=dry, now=stamp)
     except OSError: cleaned = {"files": 0, "bytes": 0, "mod_removed": False}
     if cleaned["files"]:
         state.removed.append({"path": str(ctx.mo2 / "mods" / modops_overwrite.QUARANTINE_MOD), "rule": "overwrite_quarantine", "files": cleaned["files"], "bytes": cleaned["bytes"]})
-        state.files += cleaned["files"]
-        state.bytes += cleaned["bytes"]
+        state.files, state.bytes = state.files + cleaned["files"], state.bytes + cleaned["bytes"]
     entries, keep_names = _catalogue_keep(ctx, entries)
     if keep_names is not None:
         import modops
@@ -2642,13 +2382,12 @@ def assess_output(produced, log_text, esp_name=ESP_NAME, context=None):
         verdict.update(facegen=len(wanted) - len(missing), facegen_missing=len(missing))
         if missing and not fm: verdict["problems"].append(f"FACEGEN_MISSING: {len(missing)} of {len(wanted)} overridden NPCs while analysis failed for " + ", ".join(sorted(failed)))
     if context:
-        try: cover = face_coverage(produced, esp.name, context["mods_dir"], context["mods_lowest_first"], context.get("game_data"), context.get("plugin_names"), context.get("output_mod"), context.get("implicit_plugins"))
-        except (OSError, ValueError, struct.error, ImportError) as exc: verdict["problems"].append("FACE_COVERAGE_UNREADABLE: " + type(exc).__name__)
-        else:
-            verdict["face_coverage"] = cover
+        try:
+            verdict["face_coverage"] = cover = face_coverage(produced, esp.name, context["mods_dir"], context["mods_lowest_first"], context.get("game_data"), context.get("plugin_names"), context.get("output_mod"), context.get("implicit_plugins"))
             if cover["regression"]:
                 new = cover["new_mismatches"]
                 verdict["problems"].append(f"FACE_COVERAGE_REGRESSION: the output adds face/facegen mismatches on {len(new)} NPC(s): " + ", ".join(f"{m['edid']} {m['form']} ({'/'.join(m['fields'])})" for m in new[:10]) + f"{', ...' if len(new) > 10 else ''} ({cover['on'].get('mismatch', 0)} with it, {cover['off'].get('mismatch', 0)} without)")
+        except (OSError, ValueError, struct.error, ImportError) as exc: verdict["problems"].append("FACE_COVERAGE_UNREADABLE: " + type(exc).__name__)
     verdict["complete"] = not verdict["problems"]
     return verdict
 def compat_summary(report):
@@ -2672,12 +2411,10 @@ def dr_summary(report):
 def texture_summary(report): return "[textures] purple {purple_count}, degraded {degraded_count}, unreachable {unreachable_count} (report modops-textures.json); {status}; scanned {scanned_meshes} winners".format(**report)
 def purple_gate(report):
     rows = report.get("rows") if isinstance(report, dict) else None
-    if (not isinstance(rows, list) or not isinstance(report, dict) or report.get("status") != "COMPLETE" or report.get("archive_unverified") or any(isinstance(r, dict) and r.get("reason") == "ARCHIVE_OR_PATH_UNVERIFIED" for r in rows)): return {"status": "UNVERIFIED", "purple_outside_allowlist": None, "pgpatcher_purple": None, "mods": {}}
-    mods = {}
-    for r in rows:
-        if isinstance(r, dict) and r.get("severity") == "PURPLE": mods[str(r.get("mod", ""))] = mods.get(str(r.get("mod", "")), 0) + 1
-    total = sum(mods.values())
-    return {"status": "PASS" if total == 0 else "FAIL", "purple_outside_allowlist": total, "pgpatcher_purple": sum(n for m, n in mods.items() if "pgpatcher" in m.casefold()), "mods": dict(sorted(mods.items()))}
+    if not isinstance(rows, list) or report.get("status") != "COMPLETE" or report.get("archive_unverified") or any(isinstance(r, dict) and r.get("reason") == "ARCHIVE_OR_PATH_UNVERIFIED" for r in rows):
+        return {"status": "UNVERIFIED", "purple_outside_allowlist": None, "pgpatcher_purple": None, "mods": {}}
+    mods = dict(sorted(Counter(str(r.get("mod", "")) for r in rows if isinstance(r, dict) and r.get("severity") == "PURPLE").items()))
+    return {"status": "FAIL" if (total := sum(mods.values())) else "PASS", "purple_outside_allowlist": total, "pgpatcher_purple": sum(n for m, n in mods.items() if "pgpatcher" in m.casefold()), "mods": mods}
 def gate_line(gate):
     if gate["status"] == "UNVERIFIED": return "[textures] GATE purple outside allowlist UNVERIFIED (scan incomplete)"
     if gate["status"] == "PASS": return "[textures] GATE purple outside allowlist 0 PASS"

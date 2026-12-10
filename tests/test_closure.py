@@ -143,7 +143,7 @@ class ClosureExportImportAndSearchSmoke(unittest.TestCase):
         self.assertTrue("official name not preserved: Merryfair Farm" in whyn("Take the hidden treasure near Merryfair Farm, outside Riften.", "從歡樂集市農場附近取走寶物，就在裂谷城外。")
                         and whyn("Take the hidden treasure near Merryfair Farm, outside Riften.", "從梅瑞菲爾農場附近取走寶物，就在裂谷城外。") is None
                         and "The Ragged Flagon" in whyn("Return to Vekel in The Ragged Flagon", "回到破爛酒瓶找維克爾") and whyn("Return to Vekel in The Ragged Flagon", "回到漏壺找維克爾") is None
-                        and whyn("Cyrod Leather Hood", "西羅帝爾皮兜帽") is None and whyn("Board the Katariah in Solitude's harbor", "登上獨孤城港口的卡塔瑞亞號") is None
+                        and whyn("Cyrod Leather Hood", "賽瑞迪爾皮兜帽") is None and whyn("Board the Katariah in Solitude's harbor", "登上獨孤城港口的卡塔瑞亞號") is None
                         and "Agent Lorcalin" in whyn("Agent Lorcalin,", "特務洛卡林：") and whyn("The Pit of Strife", "紛爭深坑", "BOOK", "FULL") is None
                         and whyn("[pagebreak]\r\nThe Pit of Strife:\r\n", "[pagebreak]\r\n紛爭之坑：\r\n", "BOOK", "FULL") is None
                         and "The Pit" in whyn("Meet me at The Pit tonight", "今晚在坑洞見面", "BOOK", "FULL") and whyn("Meet me at The Pit tonight", "今晚在地窖見面", "BOOK", "FULL") is None
