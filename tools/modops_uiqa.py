@@ -113,7 +113,7 @@ def ui_verdict(frame, kind, *, judge=modops_vision.judge, profile_dir=None, repo
     if not path: return {"status": "UNVERIFIED", "reason": "UI_SCREENSHOT_MISSING", "backend": None, "model": None, "screenshot": None}
     return two_part_verdict(path, question_parts(kind), judge=judge, profile_dir=profile_dir, report_only=report_only)
 MOD_HEALTH_CHOICES = {"mod_healthy": "All HUD/hover/loot text readable Traditional Chinese, widgets intact, scene rendered normally", "unknown_spam": "Repeated 不明, $UNKNOWN or Unknown placeholder rows",
-    "english_or_rawkey": "English text or raw $KEY/<Alias> tokens where Chinese is expected", "tofu_glyph": "Tofu boxes, ? squares or missing CJK glyphs",
+    "english_or_rawkey": "English text or raw $KEY/<Alias> tokens where Chinese is expected", "tofu_glyph": "Tofu boxes or missing CJK glyph squares in text (ignore compass ? icons for undiscovered map markers)",
     "ui_overlap_or_broken": "Overlapping, offset, clipped or broken HUD, loot or compare widgets", "visual_artifact": "Purple/missing textures, dark faces, debug overlays or shader corruption"}
 MOD_HEALTH_DIAGNOSIS = {"unknown_spam": {"culprits": ["moreHUD AHZShowIngredientWidget", "Translate_ENGLISH.txt $UNKNOWN"], "fix": "AHZShowIngredientWidget=0.0; fill the missing $UNKNOWN key"},
     "english_or_rawkey": {"culprits": ["ModOps - CHT Fill", "Description Framework *_DESC.ini"], "fix": "regenerate CHT Fill; translate the *_DESC.ini winner"},
