@@ -221,6 +221,8 @@ class Stage(unittest.TestCase):
         self.assertEqual([("brightening", "CONSOLE_STATE_UNCERTAIN"), ("brightening", "OPEN_PROOF"), ("darkening", "OPEN_PROOF")], [(p["direction"], p["reason"]) for p in proofs])
         shadow, menu = _slc._mod_grid(f("s"), lambda i, v: v - 10.0), {"verified": True, "source": "unobscured_main_menu"}  # a passing shadow darkens the world with no panel drawn
         self.assertEqual([("darkening", "CONSOLE_STATE_UNCERTAIN"), ("darkening", "OPEN_PROOF")], [(p["direction"], p["reason"]) for p in (wq._console_open_proof(f("b"), shadow, shadow, w) for w in (loaded, menu))])
+        mic = {"path": "fake/m.png", "image": {"mean_luma": 36.0, "spread_luma": 18.0, "grid_size": [16, 9], "grid": [55.0] * 64 + [52.0] * 16 + [30.0] * 16 + [10.0] * 16 + [13.7] * 16 + [11.5] * 16}}  # sunlit translucent console with bottom text variance > 2.5
+        self.assertEqual(("darkening", "OPEN_PROOF", False), (lambda q: (q["direction"], q["reason"], wq._postload_console_panel_proof(mic)["panel_detected"]))(wq._console_open_proof(f("b"), mic, mic, loaded)))
 
     def test_mixed_shift_without_panel_is_not_open_proof(self):  # R3 P3: a checkerboard shift nets to "mixed" yet exceeds the threshold
         f, loaded = _slc.sample_frame, {"verified": True, "source": "skylink_loaded_world", "reason": "SKYLINK_LOADED_WORLD"}

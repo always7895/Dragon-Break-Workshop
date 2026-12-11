@@ -514,7 +514,9 @@ def _console_open_proof(before, after, paused, world_closed):
         paused_delta, threshold = grid_luminance_difference(after["image"], paused["image"]), round(max(1.5, min(8.0, 0.12 * before["image"]["mean_luma"])), 3)
     except (KeyError, ValueError, TypeError, AttributeError): return info
     direction = "darkening" if signed_delta < -threshold else ("brightening" if signed_delta > threshold else "mixed")
-    reason = "CONSOLE_STATE_UNCERTAIN" if paused_delta > info["pause_limit"] or (raw_delta > threshold and (direction == "brightening" or world_closed.get("source") != "unobscured_main_menu") and not _postload_console_panel_proof(after).get("panel_detected")) else ("CONSOLE_NOT_OPEN" if raw_delta <= threshold else "OPEN_PROOF")  # in the world a shift with no panel is a console closing or a passing shadow; the static main menu has its typed-panel check
+    pp = _postload_console_panel_proof(after)
+    dark_band = direction == "darkening" and pp.get("separator_step", 0.0) >= 3.0 and pp.get("separator_band_ratio", 1.0) <= 0.78 and pp.get("bottom_to_top_ratio", 1.0) <= 0.78
+    reason = "CONSOLE_STATE_UNCERTAIN" if paused_delta > info["pause_limit"] or (raw_delta > threshold and (direction == "brightening" or world_closed.get("source") != "unobscured_main_menu") and not (pp.get("panel_detected") or dark_band)) else ("CONSOLE_NOT_OPEN" if raw_delta <= threshold else "OPEN_PROOF")  # in the world a shift with no panel is a console closing or a passing shadow; the static main menu has its typed-panel check
     info.update(grid_delta=raw_delta, signed_grid_delta=signed_delta, paused_grid_delta=paused_delta, direction=direction, threshold=threshold, noise_floor=CONSOLE_STILL_GRID_NOISE, reason=reason)
     return info
 def _console_panel_state(before_image, open_image, frame, *, want_open):
