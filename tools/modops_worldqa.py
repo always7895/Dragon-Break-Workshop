@@ -46,7 +46,7 @@ SAVE_CHECK_SAVE_TIMEOUT, SAVE_CHECK_LOAD_TIMEOUT = 90.0, 180.0
 SAVE_CHECK_STABLE_SECONDS, SAVE_CHECK_POST_SECONDS = 2.0, 8.0
 VISION_MAX_W, VISION_MAX_B = 960, 450_000
 UI_VISION_MAX_W, UI_VISION_MAX_B = 1280, 2_500_000
-def vision_capture_size(label): return (UI_VISION_MAX_W, UI_VISION_MAX_B) if str(label).startswith(("ui-", "combat-")) else (VISION_MAX_W, VISION_MAX_B)
+def vision_capture_size(label): return (UI_VISION_MAX_W, UI_VISION_MAX_B) if str(label).startswith(("ui-", "combat-", "action-activate")) else (VISION_MAX_W, VISION_MAX_B)
 SAVE_CHECK_GATE_SAVE_S, SAVE_CHECK_GATE_LOAD_S = 30.0, 60.0
 CONSOLE_STILL_GRID_NOISE, CONSOLE_CLOSED_MATCH_MIN_CORR = 0.48, 0.85
 CONSOLE_REQUIRED_WALK_CHECKS = ("walk_completed", "walk_grid_changed", "walk_shape_changed", "foreground_entire_walk")
@@ -3005,6 +3005,7 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
                 res["main_menu_qa"] = settle_vision_jobs({"main_menu": vision_jobs.pop("menu")}, deadline)["main_menu"]
                 modops_uiqa.log_english_text("main_menu", res["main_menu_qa"])
             for row, fut in vision_jobs.pop("menu_ui", ()): modops_uiqa.apply_ui_verdict(row, settle_vision_jobs({row["name"]: fut}, deadline)[row["name"]])
+            if not gating_only and (hj := vision_jobs.pop("health", None)): res.setdefault("mod_health", {}).update(settle_vision_jobs(hj, deadline))
             if isinstance(res.get("ui_qa"), dict) and res["ui_qa"].get("status") == "DEFERRED": modops_uiqa.finalize_ui_result(res["ui_qa"], mcm_gating=vision_jobs.get("mcm_gating", True))
         finally:
             if not gating_only: (vision_jobs.clear(), pool.shutdown(wait=False, cancel_futures=True))
@@ -3413,6 +3414,8 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
                 combat_jobs.update({"tpose-" + lbl: vision_pool.submit(before_native_deadline, session_deadline, functools.partial(combat_qa.judge_tpose, paths, bg_judge, ctx.profile_dir)) for lbl, paths in combat_qa.tpose_frames(combat_res.get("frames")).items()})
                 camera_jobs.update({lbl: vision_pool.submit(camera_group_verdict, cam_groups.get(lbl) or {}, judge=bg_judge, profile_dir=ctx.profile_dir, gating=(lbl == modops_uiqa.CAMERA_GATING_GROUP), time_left=lambda: session_deadline - time.time()) for lbl in sorted(CAMERA_JUDGED_GROUPS, key=lambda l: l != modops_uiqa.CAMERA_GATING_GROUP)})
                 combat_jobs.update({"face-" + i["subject"]: vision_pool.submit(before_native_deadline, session_deadline, functools.partial(combat_qa.judge_face, i.get("paths") or i["path"], bg_judge, ctx.profile_dir)) for i in (combat_res.get("faces") or [])})
+                vision_jobs.setdefault("health", {}).update({"action-activate": vision_pool.submit(before_native_deadline, session_deadline, functools.partial(modops_uiqa.mod_health_verdict, {"path": g["screenshot"]}, context="container_loot_hover", judge=bg_judge, profile_dir=ctx.profile_dir))
+                    for g in (res.get("extra_actions") or {}).get("groups", ()) if g.get("name") == "activate_door_or_container" and g.get("screenshot")})
                 evidence["vision_jobs_submitted"] = len(camera_jobs) + len(combat_jobs) + len(menu_vision_jobs) + 1
             vision_jobs.update(pool=vision_pool, deadline=session_deadline, camera=camera_jobs, combat=combat_jobs, menu=None, menu_ui=menu_vision_jobs, mcm_gating=mcm_gating_flag, submit=submit_pending_vision)
             res["ui_qa"] = ({"status": "SKIPPED_DIAGNOSTIC"} if skip_ui_menus else modops_uiqa.run_ui_checks(ui_sender, native, capture=ui_cap, profile_dir=ctx.profile_dir, health_check=check, judge=judge_frame, phase="menus", deadline_s=menus_deadline - native_budget.clock(), deferred_checks=menu_vision_queue, **smoke_ui_flags))
@@ -3470,6 +3473,8 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
             res["walk"]["occlusion_recovery"] = recovery
             if recovery.get("foreground_lost"): res["walk"].update(refused=True, status="NOT_FOREGROUND")
             if recovery_failed: return
+        if vision_jobs and (aw := next((s for s in reversed(res["screenshots"]) if s.get("label") == "after-walk" and s.get("path")), None)):  # report-only mod-health diagnosis
+            vision_jobs.setdefault("health", {})["after-walk"] = vision_jobs["pool"].submit(before_native_deadline, vision_jobs["deadline"], functools.partial(modops_uiqa.mod_health_verdict, aw, judge=bg_judge, profile_dir=ctx.profile_dir))
         skylink_sample("after_walk")
         mark("idle_start")
         sample("idle_start")

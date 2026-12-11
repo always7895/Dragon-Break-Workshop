@@ -2848,7 +2848,8 @@
     "TerrainHelper.esp": {
       "light": true,
       "owners": [
-        "86492:810029"
+        "86492:810029",
+        "name:Community Shaders 2.0.6|archive:CommunityShaders_AIO-2026-12-10T23-51Z.7z|sha256:574815ee7ff54a3358a499180517439b86766767c01c3c5974b3c8f2aae9bf51"
       ],
       "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
     },

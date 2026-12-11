@@ -285,6 +285,228 @@
       "plugin": "mcm/config/skyui_se/config.json",
       "text": "$3D Item",
       "reason": "SkyUI translation key ($3D Item = 3D項目 in skyui_se translations); the leading digit only fails the strict key pattern."
+    },
+    {
+      "surface": "skse_ui",
+      "plugin": "skse/plugins/communityshaders/translations/zh_tw.json",
+      "text": "%u x %u x %u",
+      "reason": "Community Shaders 2.0.6 technical/brand/format UI label intentionally kept in English."
+    },
+    {
+      "surface": "skse_ui",
+      "plugin": "skse/plugins/communityshaders/translations/zh_tw.json",
+      "text": "COC",
+      "reason": "Community Shaders 2.0.6 technical/brand/format UI label intentionally kept in English."
+    },
+    {
+      "surface": "skse_ui",
+      "plugin": "skse/plugins/communityshaders/translations/zh_tw.json",
+      "text": "{layer}: {context} ({count})",
+      "reason": "Community Shaders 2.0.6 technical/brand/format UI label intentionally kept in English."
+    },
+    {
+      "surface": "skse_ui",
+      "plugin": "skse/plugins/communityshaders/translations/zh_tw.json",
+      "text": "devbench",
+      "reason": "Community Shaders 2.0.6 technical/brand/format UI label intentionally kept in English."
+    },
+    {
+      "surface": "skse_ui",
+      "plugin": "skse/plugins/communityshaders/translations/zh_tw.json",
+      "text": "Nsight Perf",
+      "reason": "Community Shaders 2.0.6 technical/brand/format UI label intentionally kept in English."
+    },
+    {
+      "surface": "skse_ui",
+      "plugin": "skse/plugins/communityshaders/translations/zh_tw.json",
+      "text": "%d ({} MB)",
+      "reason": "Community Shaders 2.0.6 technical/brand/format UI label intentionally kept in English."
+    },
+    {
+      "surface": "skse_ui",
+      "plugin": "skse/plugins/communityshaders/translations/zh_tw.json",
+      "text": "Base Amount",
+      "reason": "Community Shaders 2.0.6 technical/brand/format UI label intentionally kept in English."
+    },
+    {
+      "surface": "skse_ui",
+      "plugin": "skse/plugins/communityshaders/translations/zh_tw.json",
+      "text": "FOV: %.2f° H / %.2f° V",
+      "reason": "Community Shaders 2.0.6 technical/brand/format UI label intentionally kept in English."
+    },
+    {
+      "surface": "skse_ui",
+      "plugin": "skse/plugins/communityshaders/translations/zh_tw.json",
+      "text": "ISO",
+      "reason": "Community Shaders 2.0.6 technical/brand/format UI label intentionally kept in English."
+    },
+    {
+      "surface": "skse_ui",
+      "plugin": "skse/plugins/communityshaders/translations/zh_tw.json",
+      "text": "APS-C",
+      "reason": "Community Shaders 2.0.6 technical/brand/format UI label intentionally kept in English."
+    },
+    {
+      "surface": "skse_ui",
+      "plugin": "skse/plugins/communityshaders/translations/zh_tw.json",
+      "text": "Super 35",
+      "reason": "Community Shaders 2.0.6 technical/brand/format UI label intentionally kept in English."
+    },
+    {
+      "surface": "skse_ui",
+      "plugin": "skse/plugins/communityshaders/translations/zh_tw.json",
+      "text": "ASC CDL",
+      "reason": "Community Shaders 2.0.6 technical/brand/format UI label intentionally kept in English."
+    },
+    {
+      "surface": "skse_ui",
+      "plugin": "skse/plugins/communityshaders/translations/zh_tw.json",
+      "text": " (HDR)",
+      "reason": "Community Shaders 2.0.6 technical/brand/format UI label intentionally kept in English."
+    },
+    {
+      "surface": "skse_ui",
+      "plugin": "skse/plugins/communityshaders/translations/zh_tw.json",
+      "text": "ACEScct",
+      "reason": "Community Shaders 2.0.6 technical/brand/format UI label intentionally kept in English."
+    },
+    {
+      "surface": "skse_ui",
+      "plugin": "skse/plugins/communityshaders/translations/zh_tw.json",
+      "text": "Focus Plane",
+      "reason": "Community Shaders 2.0.6 technical/brand/format UI label intentionally kept in English."
+    },
+    {
+      "surface": "skse_ui",
+      "plugin": "skse/plugins/communityshaders/translations/zh_tw.json",
+      "text": "EV100: %.2f",
+      "reason": "Community Shaders 2.0.6 technical/brand/format UI label intentionally kept in English."
+    },
+    {
+      "surface": "skse_ui",
+      "plugin": "skse/plugins/communityshaders/translations/zh_tw.json",
+      "text": "Multiplier on global Kernel Scale.\n1x = same as global, <1 = sharper, >1 = softer.\nEach distinct value requires a separate FFT pass.",
+      "reason": "Community Shaders 2.0.6 technical/brand/format UI label intentionally kept in English."
+    },
+    {
+      "surface": "skse_ui",
+      "plugin": "skse/plugins/communityshaders/translations/zh_tw.json",
+      "text": "LUT",
+      "reason": "Community Shaders 2.0.6 technical/brand/format UI label intentionally kept in English."
+    },
+    {
+      "surface": "skse_ui",
+      "plugin": "skse/plugins/communityshaders/translations/zh_tw.json",
+      "text": "Mod Amount",
+      "reason": "Community Shaders 2.0.6 technical/brand/format UI label intentionally kept in English."
+    },
+    {
+      "surface": "skse_ui",
+      "plugin": "skse/plugins/communityshaders/translations/zh_tw.json",
+      "text": "Canon RF 85 mm F1.2 L USM",
+      "reason": "Community Shaders 2.0.6 technical/brand/format UI label intentionally kept in English."
+    },
+    {
+      "surface": "skse_ui",
+      "plugin": "skse/plugins/communityshaders/translations/zh_tw.json",
+      "text": "Canon RF 24-70 mm F2.8",
+      "reason": "Community Shaders 2.0.6 technical/brand/format UI label intentionally kept in English."
+    },
+    {
+      "surface": "skse_ui",
+      "plugin": "skse/plugins/communityshaders/translations/zh_tw.json",
+      "text": "ARRI / Zeiss Master Prime 50 mm T1.3",
+      "reason": "Community Shaders 2.0.6 technical/brand/format UI label intentionally kept in English."
+    },
+    {
+      "surface": "skse_ui",
+      "plugin": "skse/plugins/communityshaders/translations/zh_tw.json",
+      "text": "Sony / Zeiss Planar T* FE 50 mm F1.4 ZA",
+      "reason": "Community Shaders 2.0.6 technical/brand/format UI label intentionally kept in English."
+    },
+    {
+      "surface": "skse_ui",
+      "plugin": "skse/plugins/communityshaders/translations/zh_tw.json",
+      "text": "Sigma 50 mm F1.4 DG HSM Art",
+      "reason": "Community Shaders 2.0.6 technical/brand/format UI label intentionally kept in English."
+    },
+    {
+      "surface": "skse_ui",
+      "plugin": "skse/plugins/communityshaders/translations/zh_tw.json",
+      "text": "Leica Summilux-M 35 mm F1.4 Aspherical",
+      "reason": "Community Shaders 2.0.6 technical/brand/format UI label intentionally kept in English."
+    },
+    {
+      "surface": "skse_ui",
+      "plugin": "skse/plugins/communityshaders/translations/zh_tw.json",
+      "text": "HDR AVIF",
+      "reason": "Community Shaders 2.0.6 technical/brand/format UI label intentionally kept in English."
+    },
+    {
+      "surface": "skse_ui",
+      "plugin": "skse/plugins/communityshaders/translations/zh_tw.json",
+      "text": "HDR PNG",
+      "reason": "Community Shaders 2.0.6 technical/brand/format UI label intentionally kept in English."
+    },
+    {
+      "surface": "skse_ui",
+      "plugin": "skse/plugins/communityshaders/translations/zh_tw.json",
+      "text": "Alpha",
+      "reason": "Community Shaders 2.0.6 technical/brand/format UI label intentionally kept in English."
+    },
+    {
+      "surface": "skse_ui",
+      "plugin": "skse/plugins/communityshaders/translations/zh_tw.json",
+      "text": "Beta",
+      "reason": "Community Shaders 2.0.6 technical/brand/format UI label intentionally kept in English."
+    },
+    {
+      "surface": "skse_ui",
+      "plugin": "skse/plugins/communityshaders/translations/zh_tw.json",
+      "text": "Esc",
+      "reason": "Community Shaders 2.0.6 technical/brand/format UI label intentionally kept in English."
+    },
+    {
+      "surface": "skse_ui",
+      "plugin": "skse/plugins/communityshaders/translations/zh_tw.json",
+      "text": "ENB / Effects 11",
+      "reason": "Community Shaders 2.0.6 technical/brand/format UI label intentionally kept in English."
+    },
+    {
+      "surface": "skse_ui",
+      "plugin": "skse/plugins/communityshaders/translations/zh_tw.json",
+      "text": "Community Shaders {version} {build}",
+      "reason": "Community Shaders 2.0.6 technical/brand/format UI label intentionally kept in English."
+    },
+    {
+      "surface": "skse_ui",
+      "plugin": "skse/plugins/communityshaders/translations/zh_tw.json",
+      "text": "H:%0.3f",
+      "reason": "Community Shaders 2.0.6 technical/brand/format UI label intentionally kept in English."
+    },
+    {
+      "surface": "skse_ui",
+      "plugin": "skse/plugins/communityshaders/translations/zh_tw.json",
+      "text": "S:%0.3f",
+      "reason": "Community Shaders 2.0.6 technical/brand/format UI label intentionally kept in English."
+    },
+    {
+      "surface": "skse_ui",
+      "plugin": "skse/plugins/communityshaders/translations/zh_tw.json",
+      "text": "V:%0.3f",
+      "reason": "Community Shaders 2.0.6 technical/brand/format UI label intentionally kept in English."
+    },
+    {
+      "surface": "skse_ui",
+      "plugin": "skse/plugins/communityshaders/translations/zh_tw.json",
+      "text": "Aperture Blades",
+      "reason": "Community Shaders 2.0.6 technical camera/tonemapper label (not Elder Scrolls Blades/Frostbite spell)."
+    },
+    {
+      "surface": "skse_ui",
+      "plugin": "skse/plugins/communityshaders/translations/zh_tw.json",
+      "text": "Frostbite HDR display mapping implementation from RenoDX, based on EA's Frostbite color grading and display presentation work.",
+      "reason": "Community Shaders 2.0.6 technical camera/tonemapper label (not Elder Scrolls Blades/Frostbite spell)."
     }
   ]
 }

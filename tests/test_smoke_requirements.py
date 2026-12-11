@@ -541,7 +541,7 @@ class RequirementsSmoke(FakeMO2, unittest.TestCase):
             self.assertEqual(0, modops.main(["requirements", "--dry-run", "--profile", self.ctx.profile, "--mo2", str(self.ctx.mo2), "--catalog", str(self.ctx.catalogue)]))
         runner.assert_called_once()
         names = {e["name"]: e for e in modops.load_json(modops.ROOT / "config" / "modlist-catalog.json")["entries"]}
-        required = ("Community Shaders 1.9.1", "PGPatcher 2.4.0", "Sound Record Distributor 1.5.4", "Base Object Swapper 3.5.0 1.7.99+", "SkyPatcher 8.0.1", "Keyword Item Distributor 4.1.0 1.7.99+", "FormList Manipulator 1.7.0.1", "Description Framework 3.0.0", "XP32 Maximum Skeleton Special Extended - XPMSSE", "SKSE Menu Framework 3.23 1.7.104", "Pandora Behaviour Engine v5.0.0-beta")
+        required = ("Community Shaders 2.0.6", "PGPatcher 2.4.0", "Sound Record Distributor 1.5.4", "Base Object Swapper 3.5.0 1.7.99+", "SkyPatcher 8.0.1", "Keyword Item Distributor 4.1.0 1.7.99+", "FormList Manipulator 1.7.0.1", "Description Framework 3.0.0", "XP32 Maximum Skeleton Special Extended - XPMSSE", "SKSE Menu Framework 3.23 1.7.104", "Pandora Behaviour Engine v5.0.0-beta")
         self.assertTrue(all(names[n].get("protected_framework") is True for n in required))
         self.setUp()
         master = "SharedUSSEP.esp"

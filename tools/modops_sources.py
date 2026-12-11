@@ -28,6 +28,19 @@ def check_community_source(url, files=(), *, name=None, sha256=None, advisory=Fa
         import modops_elevate  # D-9 hook: without a scanner every binary is NOT_CLEAN
         if tier not in (0, 2) or modops_elevate.scan_files(binaries, scanner=scanner)["status"] != "CLEAN": raise SourceRefused(pol["refusal_codes"]["C"], host)
     return tier
+PLATFORM_KEYS = (("nexus", "nexus"), ("github", "github"), ("gitlab", "gitlab"), ("codeberg", "codeberg"), ("sourceforge", "sourceforge"), ("moddb", "moddb"), ("huggingface", "huggingface"), ("hf.co", "huggingface"),
+    ("forgecdn", "curseforge"), ("patreon", "patreon"), ("discord", "discord"), ("google", "google_drive"), ("afkmods", "afkmods"), ("loverslab", "loverslab"), ("reddit", "reddit"), ("9damao", "9dm"), ("9dmods", "9dm"),
+    ("bilibili", "bilibili"), ("gamer.com.tw", "bahamut"), ("arca.live", "arca"), ("mega.nz", "mega"), ("mediafire", "mediafire"))
+def classify_community_url(url, closure=None, *, policy=None):
+    """(auto_direct | nexus_api_or_click | community_click_card | refused, host, platform) from config/network-closure.json; enforces HTTPS/443/no-IP/no-empty-label and community-sources allow_nsfw."""
+    import modops_net
+    c, pol = closure or json.loads(COMMUNITY_SOURCES.with_name("network-closure.json").read_text(encoding="utf-8")), policy or community_policy()
+    try: host = modops_net.check_url(url, (*c["hosts"], *c["owner_page_hosts"]), host_suffixes=c["nexus_cdn_suffixes"]).hostname.casefold()
+    except modops_net.NetRefused as exc: return "refused", str(exc.args[-1]), "unlisted"
+    if not host or host.startswith(".") or ".." in host: return "refused", host, "unlisted"
+    if pol.get("allow_nsfw") is not True and any(host in {h.casefold() for h in t.get("nsfw_hosts", ())} for t in pol.get("tiers", ())): return "refused", host, "nsfw_disabled"
+    plat = next((p for k, p in PLATFORM_KEYS if k in host), "other")
+    return ("nexus_api_or_click" if plat == "nexus" else "auto_direct" if host in {h.casefold() for h in c["hosts"]} else "community_click_card"), host, plat
 class RequirementsSchemaError(RuntimeError): """GraphQL schema/validation failure: halt the whole batch, never cache."""
 def requirement_modid(requirement):
     if not isinstance(requirement, dict): return None

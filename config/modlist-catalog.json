@@ -6433,7 +6433,7 @@
    "light": null,
    "category": "4 Lighting, weather, water, sky",
    "requires": [
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "Moons and Stars 2.1.0 1.7.99+",
     "DynDOLOD Output - E115"
    ],
@@ -6452,7 +6452,7 @@
    "archive": "Sky Sync-153543-1-1-0-1777772776.7z",
    "patch_for": [],
    "dependencies": [
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "Moons and Stars 2.1.0 1.7.99+",
     "DynDOLOD Output - E115"
    ],
@@ -26668,7 +26668,7 @@
    "category": "3 Textures: landscape, architecture, clutter",
    "requires": [
     "Praedy's Apocrypha - SE 1.2",
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "PGPatcher 2.4.0"
    ],
    "cht": null,
@@ -26694,7 +26694,7 @@
    "archive": "Praedy'S Apocrypha PBR 190773 1.0.0 2026-09-05T04-57Z miUDjFtlA.7z",
    "dependencies": [
     "Praedy's Apocrypha - SE 1.2",
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "PGPatcher 2.4.0"
    ],
    "priority": 724,
@@ -27666,7 +27666,7 @@
    "category": "3 Textures: landscape, architecture, clutter",
    "requires": [
     "Glorious Doors of Skyrim (GDOS) SE 1.1",
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "PGPatcher 2.4.0"
    ],
    "cht": null,
@@ -27694,7 +27694,7 @@
    "archive": "Glorious Doors of Skyrim (GDOS) SE PBR 150727 4.0 2026-10-22T13-49Z aChSzYJfW.rar",
    "dependencies": [
     "Glorious Doors of Skyrim (GDOS) SE 1.1",
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "PGPatcher 2.4.0"
    ],
    "priority": 741,
@@ -27879,7 +27879,7 @@
    "plugin_evidence": "Official public modFileContents index contains 5 archive entries; selected branch has no ESP/ESL/ESM.",
    "category": "3 Textures: landscape, architecture, clutter",
    "requires": [
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "PGPatcher 2.4.0",
     "High Poly Sweet Rolls SE 2.0"
    ],
@@ -27909,7 +27909,7 @@
    "archive": "High Poly Sweet Rolls PBR-175551-1-0-1774425612.7z",
    "patch_for": [],
    "dependencies": [
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "PGPatcher 2.4.0",
     "High Poly Sweet Rolls SE 2.0"
    ],
@@ -28864,7 +28864,7 @@
    "plugin_evidence": "Official public modFileContents index contains 10 archive entries; selected branch has no ESP/ESL/ESM.",
    "category": "3 Textures: landscape, architecture, clutter",
    "requires": [
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "PGPatcher 2.4.0",
     "Kanjs - Sigil Stone Animated 1"
    ],
@@ -28894,7 +28894,7 @@
    "archive": "Kanjs Sigial Stone PBR-180068-1-0-1-1778816477.zip",
    "patch_for": [],
    "dependencies": [
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "PGPatcher 2.4.0",
     "Kanjs - Sigil Stone Animated 1"
    ],
@@ -28974,7 +28974,7 @@
    "plugin_evidence": "Official public modFileContents index contains 55 archive entries; selected branch has no ESP/ESL/ESM.",
    "category": "3 Textures: landscape, architecture, clutter",
    "requires": [
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "PGPatcher 2.4.0",
     "Kanjs - Spell Tomes Animated - up to 4k 2"
    ],
@@ -29004,7 +29004,7 @@
    "archive": "Kanjs   Spell Tomes Animated PBR-180232-1-1778990822.zip",
    "patch_for": [],
    "dependencies": [
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "PGPatcher 2.4.0",
     "Kanjs - Spell Tomes Animated - up to 4k 2"
    ],
@@ -29085,7 +29085,7 @@
     "Nordic Stonewalls 3.11",
     "Nordic Stonewall Terraces 2.11",
     "Nordic Farmfield Stonewalls 1.1.7",
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "PGPatcher 2.4.0"
    ],
    "cht": null,
@@ -29117,7 +29117,7 @@
     "Nordic Stonewalls 3.11",
     "Nordic Stonewall Terraces 2.11",
     "Nordic Farmfield Stonewalls 1.1.7",
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "PGPatcher 2.4.0"
    ],
    "priority": 769,
@@ -29251,7 +29251,7 @@
    "category": "3 Textures: landscape, architecture, clutter",
    "requires": [
     "Praedy's Castle Volkihar - SE 3.1",
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "PGPatcher 2.4.0"
    ],
    "cht": null,
@@ -29277,7 +29277,7 @@
    "archive": "Praedy'S Castle Volkihar PBR 190773 1.0.0 2026-09-05T04-58Z 587RqTFsr.7z",
    "dependencies": [
     "Praedy's Castle Volkihar - SE 3.1",
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "PGPatcher 2.4.0"
    ],
    "priority": 773,
@@ -29336,7 +29336,7 @@
    "category": "3 Textures: landscape, architecture, clutter",
    "requires": [
     "Praedy's Chantry of Auriel - SE 3.0",
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "PGPatcher 2.4.0"
    ],
    "cht": null,
@@ -29362,7 +29362,7 @@
    "archive": "Praedy'S Chantry Of Auriel PBR 190773 1.0.0 2026-09-05T04-58Z pQ0AZ3w5y.7z",
    "dependencies": [
     "Praedy's Chantry of Auriel - SE 3.0",
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "PGPatcher 2.4.0"
    ],
    "priority": 775,
@@ -29425,7 +29425,7 @@
    "category": "3 Textures: landscape, architecture, clutter",
    "requires": [
     "Praedy's College of Winterhold - SE 3.2",
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "PGPatcher 2.4.0"
    ],
    "cht": null,
@@ -29451,7 +29451,7 @@
    "archive": "Praedy'S College Of Winterhold PBR 190773 1.0.0 2026-09-05T04-59Z s6Og0dLex.7z",
    "dependencies": [
     "Praedy's College of Winterhold - SE 3.2",
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "PGPatcher 2.4.0"
    ],
    "priority": 777,
@@ -29514,7 +29514,7 @@
    "category": "3 Textures: landscape, architecture, clutter",
    "requires": [
     "Praedy's Fort Dawnguard - SE 3.3",
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "PGPatcher 2.4.0"
    ],
    "cht": null,
@@ -29540,7 +29540,7 @@
    "archive": "Praedy'S Fort Dawnguard PBR 190773 1.0.0 2026-09-05T04-59Z rvwm2BdIA.7z",
    "dependencies": [
     "Praedy's Fort Dawnguard - SE 3.3",
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "PGPatcher 2.4.0"
    ],
    "priority": 779,
@@ -29608,7 +29608,7 @@
    "category": "3 Textures: landscape, architecture, clutter",
    "requires": [
     "Praedy's Tel Mithryn - SE 3.0",
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "PGPatcher 2.4.0"
    ],
    "cht": null,
@@ -29634,7 +29634,7 @@
    "archive": "Praedy'S Tel Mithryn PBR 190773 1.0.0 2026-09-05T05-00Z 8gJHT4p6z.7z",
    "dependencies": [
     "Praedy's Tel Mithryn - SE 3.0",
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "PGPatcher 2.4.0"
    ],
    "priority": 781,
@@ -30191,7 +30191,7 @@
    "plugin_evidence": "Official manifest enumerates 12 archive members; no ESP/ESL/ESM.",
    "category": "3 Textures: landscape, architecture, clutter",
    "requires": [
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "PGPatcher 2.4.0",
     "Vergis Ancient vessels 1.0"
    ],
@@ -30249,7 +30249,7 @@
    "archive": "Vergis Ancient Vessels PBR 2K 182460 1 2026-06-13T23-14Z 587RqTu8m.zip",
    "patch_for": [],
    "dependencies": [
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "PGPatcher 2.4.0",
     "Vergis Ancient vessels 1.0"
    ],
@@ -33497,7 +33497,7 @@
    "category": "5 Flora, trees, grass",
    "requires": [
     "High Quality Ivy Replacer - Base Object Swapper - Seasons of Skyrim 1.35",
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "PGPatcher 2.4.0"
    ],
    "cht": null,
@@ -33522,7 +33522,7 @@
    "archive": "High Quality PBR Ivy-129934-1-5-1761575391.zip",
    "dependencies": [
     "High Quality Ivy Replacer - Base Object Swapper - Seasons of Skyrim 1.35",
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "PGPatcher 2.4.0"
    ],
    "priority": 889,
@@ -33757,7 +33757,7 @@
    "category": "3 Textures: landscape, architecture, clutter",
    "requires": [
     "Ruins Clutter Improved SE 3.2c",
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "PGPatcher 2.4.0"
    ],
    "cht": null,
@@ -33785,7 +33785,7 @@
    "archive": "Ruins Clutter Improved PBR-152196-2-0-1755634010.rar",
    "dependencies": [
     "Ruins Clutter Improved SE 3.2c",
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "PGPatcher 2.4.0"
    ],
    "priority": 897,
@@ -41696,7 +41696,7 @@
    "category": "4 Lighting, weather, water, sky",
    "requires": [
     "Embers XD",
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "PGPatcher 2.4.0"
    ],
    "cht": null,
@@ -41716,7 +41716,7 @@
    "patch_for": [],
    "dependencies": [
     "Embers XD",
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "PGPatcher 2.4.0"
    ],
    "priority": 1156,
@@ -42471,7 +42471,7 @@
    "light": null,
    "category": "3 Textures: landscape, architecture, clutter",
    "requires": [
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "PGPatcher 2.4.0"
    ],
    "cht": null,
@@ -42497,7 +42497,7 @@
    "archive": "Tomato's Whiterun Remake - PBR - 2k 173747 2.3.1 2026-07-27T13-34Z Z3mWyIQ3R.7z",
    "patch_for": [],
    "dependencies": [
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "PGPatcher 2.4.0"
    ],
    "priority": 1179,
@@ -42519,7 +42519,7 @@
    "category": "3 Textures: landscape, architecture, clutter",
    "requires": [
     "Enhanced Rocks and Mountains - Complex Material and PBR 1.2.1",
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "PGPatcher 2.4.0"
    ],
    "cht": null,
@@ -42547,7 +42547,7 @@
    "patch_for": [],
    "dependencies": [
     "Enhanced Rocks and Mountains - Complex Material and PBR 1.2.1",
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "PGPatcher 2.4.0"
    ],
    "priority": 1180,
@@ -42569,7 +42569,7 @@
    "light": null,
    "category": "3 Textures: landscape, architecture, clutter",
    "requires": [
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "PGPatcher 2.4.0"
    ],
    "cht": null,
@@ -42594,7 +42594,7 @@
    "archive": "ERM - Enhanced Rocks and Mountains 121336 1.2.1 2026-09-26T15-37Z OyYrPuTMq.7z",
    "patch_for": [],
    "dependencies": [
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "PGPatcher 2.4.0"
    ],
    "priority": 1181,
@@ -42613,7 +42613,7 @@
    "light": null,
    "category": "3 Textures: landscape, architecture, clutter",
    "requires": [
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "PGPatcher 2.4.0"
    ],
    "cht": null,
@@ -42640,7 +42640,7 @@
    "archive": "Skyking Riften PBR 2k 118714 1.6 2026-11-06T00-57Z UK35Xqpzv.zip",
    "patch_for": [],
    "dependencies": [
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "PGPatcher 2.4.0"
    ],
    "priority": 1182,
@@ -42659,7 +42659,7 @@
    "light": null,
    "category": "3 Textures: landscape, architecture, clutter",
    "requires": [
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "PGPatcher 2.4.0"
    ],
    "cht": null,
@@ -42686,7 +42686,7 @@
    "archive": "Skyking Markarth 2k PBR 191107 1.0 2026-09-15T12-44Z 8gJHT4krK.zip",
    "patch_for": [],
    "dependencies": [
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "PGPatcher 2.4.0"
    ],
    "priority": 1183,
@@ -42706,7 +42706,7 @@
    "category": "3 Textures: landscape, architecture, clutter",
    "requires": [
     "Skyking Solitude - PBR and Complex Parallax 1.0",
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "PGPatcher 2.4.0"
    ],
    "cht": null,
@@ -42732,7 +42732,7 @@
    "patch_for": [],
    "dependencies": [
     "Skyking Solitude - PBR and Complex Parallax 1.0",
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "PGPatcher 2.4.0"
    ],
    "priority": 1184,
@@ -42751,7 +42751,7 @@
    "light": null,
    "category": "3 Textures: landscape, architecture, clutter",
    "requires": [
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "PGPatcher 2.4.0"
    ],
    "cht": null,
@@ -42779,7 +42779,7 @@
    "archive": "Skyking Solitude PBR 2k 194824 1.0 2026-10-10T22-27Z Dc5uGko1N.zip",
    "patch_for": [],
    "dependencies": [
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "PGPatcher 2.4.0"
    ],
    "priority": 1185,
@@ -42799,7 +42799,7 @@
    "category": "3 Textures: landscape, architecture, clutter",
    "requires": [
     "Skyking Farmhouses Complex Parallax and PBR 1.0",
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "PGPatcher 2.4.0"
    ],
    "cht": null,
@@ -42825,7 +42825,7 @@
    "patch_for": [],
    "dependencies": [
     "Skyking Farmhouses Complex Parallax and PBR 1.0",
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "PGPatcher 2.4.0"
    ],
    "priority": 1186,
@@ -42844,7 +42844,7 @@
    "light": null,
    "category": "3 Textures: landscape, architecture, clutter",
    "requires": [
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "PGPatcher 2.4.0"
    ],
    "cht": null,
@@ -42871,7 +42871,7 @@
    "archive": "Skyking Farmhouse PBR 2k 175401 1.0 2026-09-15T07-14Z 2Bej58DH0.zip",
    "patch_for": [],
    "dependencies": [
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "PGPatcher 2.4.0"
    ],
    "priority": 1187,
@@ -42890,7 +42890,7 @@
    "light": null,
    "category": "3 Textures: landscape, architecture, clutter",
    "requires": [
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "PGPatcher 2.4.0"
    ],
    "cht": null,
@@ -42918,7 +42918,7 @@
    "archive": "Skyking Imperial Forts And Dungeons PBR 2k 164942 1.1 2026-10-22T03-14Z QRde3154f.zip",
    "patch_for": [],
    "dependencies": [
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "PGPatcher 2.4.0"
    ],
    "priority": 1188,
@@ -42937,7 +42937,7 @@
    "light": null,
    "category": "3 Textures: landscape, architecture, clutter",
    "requires": [
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "PGPatcher 2.4.0"
    ],
    "cht": null,
@@ -42964,7 +42964,7 @@
    "archive": "Skyking Nordic Ruins PBR 2k 183021 1 2026-10-22T03-02Z rvwm2Byfq.zip",
    "patch_for": [],
    "dependencies": [
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "PGPatcher 2.4.0"
    ],
    "priority": 1189,
@@ -42985,7 +42985,7 @@
    "light": null,
    "category": "3 Textures: landscape, architecture, clutter",
    "requires": [
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "PGPatcher 2.4.0"
    ],
    "cht": null,
@@ -43013,7 +43013,7 @@
    "archive": "Exist's Caves PBR - 2k-131152-1-1-1759437676.7z",
    "patch_for": [],
    "dependencies": [
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "PGPatcher 2.4.0"
    ],
    "priority": 1190,
@@ -43032,7 +43032,7 @@
    "light": null,
    "category": "3 Textures: landscape, architecture, clutter",
    "requires": [
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "PGPatcher 2.4.0"
    ],
    "cht": null,
@@ -43057,7 +43057,7 @@
    "archive": "Jiaye's Sovngarde PBR-135947-1-0-1733713359.7z",
    "patch_for": [],
    "dependencies": [
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "PGPatcher 2.4.0"
    ],
    "priority": 1191,
@@ -43076,7 +43076,7 @@
    "light": null,
    "category": "3 Textures: landscape, architecture, clutter",
    "requires": [
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "PGPatcher 2.4.0"
    ],
    "cht": null,
@@ -43102,7 +43102,7 @@
    "archive": "Main 2k-130394-1-1727546624.7z",
    "patch_for": [],
    "dependencies": [
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "PGPatcher 2.4.0"
    ],
    "priority": 1192,
@@ -43128,7 +43128,7 @@
    "light": true,
    "category": "3 Textures: landscape, architecture, clutter",
    "requires": [
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "PGPatcher 2.4.0"
    ],
    "cht": null,
@@ -43161,7 +43161,7 @@
    "archive": "Solitude Statues AIO - PBR 94526 3.0 2026-09-28T18-29Z 8gJHT45Vz.zip",
    "patch_for": [],
    "dependencies": [
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "PGPatcher 2.4.0"
    ],
    "priority": 1193,
@@ -43182,7 +43182,7 @@
    "light": true,
    "category": "3 Textures: landscape, architecture, clutter",
    "requires": [
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "PGPatcher 2.4.0"
    ],
    "cht": null,
@@ -43209,7 +43209,7 @@
    "archive": "Whiterun Runic Stone - PBR 97397 2.4 2026-09-29T04-08Z aChSzYdx8.zip",
    "patch_for": [],
    "dependencies": [
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "PGPatcher 2.4.0"
    ],
    "priority": 1194,
@@ -43230,7 +43230,7 @@
    "light": true,
    "category": "3 Textures: landscape, architecture, clutter",
    "requires": [
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "PGPatcher 2.4.0"
    ],
    "cht": null,
@@ -43257,7 +43257,7 @@
    "archive": "Winterhold Statue of Xenophon - PBR 96026 2.0 2026-10-03T03-50Z s6Og0dKN6.zip",
    "patch_for": [],
    "dependencies": [
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "PGPatcher 2.4.0"
    ],
    "priority": 1195,
@@ -43276,7 +43276,7 @@
    "light": null,
    "category": "3 Textures: landscape, architecture, clutter",
    "requires": [
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "PGPatcher 2.4.0"
    ],
    "cht": null,
@@ -43301,7 +43301,7 @@
    "archive": "Mighty Talos - PBR 90685 2.4 2026-10-03T02-22Z 2Bej58N7r.zip",
    "patch_for": [],
    "dependencies": [
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "PGPatcher 2.4.0"
    ],
    "priority": 1196,
@@ -43320,7 +43320,7 @@
    "light": null,
    "category": "3 Textures: landscape, architecture, clutter",
    "requires": [
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "PGPatcher 2.4.0"
    ],
    "cht": null,
@@ -43345,7 +43345,7 @@
    "archive": "Mrf's College of Winterhold Gate - PBR 159618 1.1 2026-08-22T15-05Z lNkz9Ly2P.zip",
    "patch_for": [],
    "dependencies": [
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "PGPatcher 2.4.0"
    ],
    "priority": 1197,
@@ -43364,7 +43364,7 @@
    "light": null,
    "category": "3 Textures: landscape, architecture, clutter",
    "requires": [
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "PGPatcher 2.4.0"
    ],
    "cht": null,
@@ -43392,7 +43392,7 @@
    "enabled": true,
    "archive": "Yggdris Dirt Cliffs - 2K - PBR-173759-2-1-1773622646.7z",
    "dependencies": [
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "PGPatcher 2.4.0",
     "Sloppy Vanilla Landscapes - Parallax and PBR"
    ],
@@ -43414,7 +43414,7 @@
    "light": null,
    "category": "3 Textures: landscape, architecture, clutter",
    "requires": [
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "PGPatcher 2.4.0"
    ],
    "cht": null,
@@ -43441,7 +43441,7 @@
    "archive": "Gleaming Glaciers PBR SSS v1.3 156970 1.3 2026-09-29T00-33Z tSBIcE4xb.rar",
    "patch_for": [],
    "dependencies": [
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "PGPatcher 2.4.0"
    ],
    "priority": 1199,
@@ -43461,7 +43461,7 @@
    "category": "3 Textures: landscape, architecture, clutter",
    "requires": [
     "Diverse Farm Fences - Base Object Swapper 1.6",
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "PGPatcher 2.4.0"
    ],
    "cht": null,
@@ -43489,7 +43489,7 @@
    "archive": "Diverse Farm Fences - PBR-166595-1-0-1765220577.7z",
    "dependencies": [
     "Diverse Farm Fences - Base Object Swapper 1.6",
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "PGPatcher 2.4.0"
    ],
    "priority": 1200,
@@ -43509,7 +43509,7 @@
    "category": "3 Textures: landscape, architecture, clutter",
    "requires": [
     "SMIM SE 2-08",
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "PGPatcher 2.4.0"
    ],
    "cht": null,
@@ -43537,7 +43537,7 @@
    "archive": "Static Mesh Improvement Mod PBR-151346-2-1-1770297099.rar",
    "dependencies": [
     "SMIM SE 2-08",
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "PGPatcher 2.4.0"
    ],
    "priority": 1201,
@@ -43558,7 +43558,7 @@
    "plugin_evidence": "Official manifest enumerates 34 archive members; no ESP/ESL/ESM.",
    "category": "3 Textures: landscape, architecture, clutter",
    "requires": [
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "PGPatcher 2.4.0"
    ],
    "cht": null,
@@ -43641,7 +43641,7 @@
    "archive": "Complex Silverware PBR 131693 1.5.0 2026-07-08T06-02Z L5WQbqzlQ.7z",
    "patch_for": [],
    "dependencies": [
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "PGPatcher 2.4.0"
    ],
    "priority": 1202,
@@ -43662,7 +43662,7 @@
    "plugin_evidence": "Official public modFileContents index contains 31 archive entries; selected branch has no ESP/ESL/ESM.",
    "category": "3 Textures: landscape, architecture, clutter",
    "requires": [
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "PGPatcher 2.4.0"
    ],
    "cht": null,
@@ -43691,7 +43691,7 @@
    "archive": "Kanjs - Nests and Eggs PBRed-133184-1-1-1734129140.zip",
    "patch_for": [],
    "dependencies": [
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "PGPatcher 2.4.0"
    ],
    "priority": 1203,
@@ -43712,7 +43712,7 @@
    "plugin_evidence": "Official public modFileContents index contains 13 archive entries; selected branch has no ESP/ESL/ESM.",
    "category": "3 Textures: landscape, architecture, clutter",
    "requires": [
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "PGPatcher 2.4.0"
    ],
    "cht": null,
@@ -43755,7 +43755,7 @@
    "archive": "KGA Eidar Cheese PBR 2K-141031-1-0-1738846800.zip",
    "patch_for": [],
    "dependencies": [
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "PGPatcher 2.4.0"
    ],
    "priority": 1204,
@@ -43776,7 +43776,7 @@
    "plugin_evidence": "Official public modFileContents index contains 13 archive entries; selected branch has no ESP/ESL/ESM.",
    "category": "3 Textures: landscape, architecture, clutter",
    "requires": [
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "PGPatcher 2.4.0"
    ],
    "cht": null,
@@ -43819,7 +43819,7 @@
    "archive": "KGA Goat Cheese PBR 2K-140977-1-01-1738784391.zip",
    "patch_for": [],
    "dependencies": [
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "PGPatcher 2.4.0"
    ],
    "priority": 1205,
@@ -43842,7 +43842,7 @@
    "plugin_evidence": "Official public modFileContents index contains 51 archive entries; selected branch has the listed plugin filename(s). ESP light header not exposed by metadata; conservatively budget one full plugin pending header inspection.",
    "category": "3 Textures: landscape, architecture, clutter",
    "requires": [
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "PGPatcher 2.4.0"
    ],
    "cht": null,
@@ -43889,7 +43889,7 @@
    "archive": "Mead Replacer PBR-145140-1-0-1-1742347653.7z",
    "patch_for": [],
    "dependencies": [
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "PGPatcher 2.4.0"
    ],
    "priority": 1206,
@@ -43910,7 +43910,7 @@
    "plugin_evidence": "Official manifest enumerates 12 archive members; no ESP/ESL/ESM.",
    "category": "3 Textures: landscape, architecture, clutter",
    "requires": [
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "PGPatcher 2.4.0"
    ],
    "cht": null,
@@ -43967,7 +43967,7 @@
    "archive": "Goat Meat PBR 197080 1.2 2026-10-27T21-40Z PuQ2UKPUe.zip",
    "patch_for": [],
    "dependencies": [
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "PGPatcher 2.4.0"
    ],
    "priority": 1207,
@@ -43988,7 +43988,7 @@
    "plugin_evidence": "Official manifest enumerates 16 archive members; no ESP/ESL/ESM.",
    "category": "3 Textures: landscape, architecture, clutter",
    "requires": [
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "PGPatcher 2.4.0"
    ],
    "cht": null,
@@ -44049,7 +44049,7 @@
    "archive": "Venison Meat PBR 197124 1 2026-10-28T03-18Z Ae46W7A10.zip",
    "patch_for": [],
    "dependencies": [
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "PGPatcher 2.4.0"
    ],
    "priority": 1208,
@@ -44070,7 +44070,7 @@
    "plugin_evidence": "Official manifest enumerates 12 archive members; no ESP/ESL/ESM.",
    "category": "3 Textures: landscape, architecture, clutter",
    "requires": [
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "PGPatcher 2.4.0"
    ],
    "cht": null,
@@ -44127,7 +44127,7 @@
    "archive": "Horse Meat PBR 196840 1.1 2026-10-27T02-18Z miUDjFmz5.zip",
    "patch_for": [],
    "dependencies": [
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "PGPatcher 2.4.0"
    ],
    "priority": 1209,
@@ -44148,7 +44148,7 @@
    "plugin_evidence": "Official manifest enumerates 12 archive members; no ESP/ESL/ESM.",
    "category": "3 Textures: landscape, architecture, clutter",
    "requires": [
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "PGPatcher 2.4.0"
    ],
    "cht": null,
@@ -44206,7 +44206,7 @@
    "archive": "HorkerMeat PBR 197255 1 2026-10-29T09-39Z 587RqT5rB.zip",
    "patch_for": [],
    "dependencies": [
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "PGPatcher 2.4.0"
    ],
    "priority": 1210,
@@ -44229,7 +44229,7 @@
    "plugin_evidence": "Official public modFileContents index contains 54 archive entries; selected branch has the listed plugin filename(s). ESP light header not exposed by metadata; conservatively budget one full plugin pending header inspection.",
    "category": "3 Textures: landscape, architecture, clutter",
    "requires": [
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "PGPatcher 2.4.0",
     "Base Object Swapper 3.5.0 1.7.99+"
    ],
@@ -44286,7 +44286,7 @@
    "archive": "Copper Ware PBR-180867-1-0-1-1780974266.zip",
    "patch_for": [],
    "dependencies": [
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "PGPatcher 2.4.0",
     "Base Object Swapper 3.5.0 1.7.99+"
    ],
@@ -44308,7 +44308,7 @@
    "plugin_evidence": "Official manifest enumerates 7 archive members; no ESP/ESL/ESM.",
    "category": "3 Textures: landscape, architecture, clutter",
    "requires": [
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "PGPatcher 2.4.0"
    ],
    "cht": null,
@@ -44360,7 +44360,7 @@
    "archive": "Imperial Chandeliers - PBR 191054 2.0 2026-10-02T15-06Z 6XybdasNr.zip",
    "patch_for": [],
    "dependencies": [
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "PGPatcher 2.4.0"
    ],
    "priority": 1212,
@@ -44386,7 +44386,7 @@
    "requires": [
     "Lux",
     "Lux Orbis 4.5",
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "ISL Helper SKSE 1.0.6",
     "Light Placer 5.1.0"
    ],
@@ -44404,7 +44404,7 @@
    "patch_for": [
     "Lux",
     "Lux Orbis 4.5",
-    "Community Shaders 1.9.1"
+    "Community Shaders 2.0.6"
    ],
    "compatibility_notes": "FOMOD default template only (exclude Bright sibling), existing Lux Orbis option, merged Light Placer addon. No WSU, True Light, ALTM/DIAL or additional lighting replacement. ISL Helper runtime remains unverified; do not enable this dependent until that DLL is confirmed.",
    "enabled": true,
@@ -44412,7 +44412,7 @@
    "dependencies": [
     "Lux",
     "Lux Orbis 4.5",
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "ISL Helper SKSE 1.0.6",
     "Light Placer 5.1.0"
    ],
@@ -44432,7 +44432,7 @@
    "light": null,
    "category": "4 Lighting, weather, water, sky",
    "requires": [
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "SKSE Menu Framework 3.23 1.7.104"
    ],
    "cht": null,
@@ -44450,7 +44450,7 @@
    "archive": "ISL Helper SKSE 179132 1.0.6 2026-09-13T14-38Z N2AYL5xjr.zip",
    "patch_for": [],
    "dependencies": [
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "SKSE Menu Framework 3.23 1.7.104"
    ],
    "priority": 1214,
@@ -44471,7 +44471,7 @@
    "requires": [
     "Address Library for SKSE Plugins",
     "powerofthree's Tweaks 1.17.1 1.7.99+",
-    "Community Shaders 1.9.1"
+    "Community Shaders 2.0.6"
    ],
    "cht": null,
    "runtime_evidence": "Official MAIN833087 explicitly Supports SE/AE1.7.104+; select AE runtime FOMOD option, not AE1170 or SE. Official manifest confirms po3_LightPlacer.dll variants.",
@@ -44490,7 +44490,7 @@
    "dependencies": [
     "Address Library for SKSE Plugins",
     "powerofthree's Tweaks 1.17.1 1.7.99+",
-    "Community Shaders 1.9.1"
+    "Community Shaders 2.0.6"
    ],
    "priority": 1215,
    "archive_size_bytes": 11177045,
@@ -44509,7 +44509,7 @@
    "category": "5 Flora, trees, grass",
    "requires": [
     "Flora Additions - Waterplants 1.4",
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "PGPatcher 2.4.0"
    ],
    "cht": null,
@@ -44538,7 +44538,7 @@
    "archive": "Flora Additions Waterplants PBR-129928-1-0-4-1769719215.zip",
    "dependencies": [
     "Flora Additions - Waterplants 1.4",
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "PGPatcher 2.4.0"
    ],
    "priority": 1216,
@@ -44558,7 +44558,7 @@
    "category": "5 Flora, trees, grass",
    "requires": [
     "Flora Additions - Willows 1.4",
-    "Community Shaders 1.9.1"
+    "Community Shaders 2.0.6"
    ],
    "cht": null,
    "runtime_evidence": "No DLL in selected-file metadata; data/asset-only content is not tied to SKSE ABI. Existing BOS/FLM/CS runtime compatibility is inherited, not revalidated.",
@@ -44581,7 +44581,7 @@
    "archive": "Willows PBRed-129930-1-0-1731484783.zip",
    "dependencies": [
     "Flora Additions - Willows 1.4",
-    "Community Shaders 1.9.1"
+    "Community Shaders 2.0.6"
    ],
    "priority": 1217,
    "archive_size_bytes": 39650872,
@@ -44608,7 +44608,7 @@
     "DrJacopo - 3D Stonecrop 1.2",
     "DrJacopo's - 3D Sword Ferns (Low Poly Nexus Version) 4",
     "DrJacopo's - 3D Tundra Cotton 2.0",
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "PGPatcher 2.4.0"
    ],
    "cht": null,
@@ -44641,7 +44641,7 @@
     "DrJacopo - 3D Stonecrop 1.2",
     "DrJacopo's - 3D Sword Ferns (Low Poly Nexus Version) 4",
     "DrJacopo's - 3D Tundra Cotton 2.0",
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "PGPatcher 2.4.0",
     "PBR Flora Overhaul"
    ],
@@ -44663,7 +44663,7 @@
    "light": null,
    "category": "5 Flora, trees, grass",
    "requires": [
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "Base Object Swapper 3.5.0 1.7.99+"
    ],
    "cht": null,
@@ -44685,7 +44685,7 @@
    "archive": "Diverse HQ PBR shrubs 154489 2.3.1 2026-07-18T13-37Z 6XybdaF6R.zip",
    "patch_for": [],
    "dependencies": [
-    "Community Shaders 1.9.1",
+    "Community Shaders 2.0.6",
     "Base Object Swapper 3.5.0 1.7.99+"
    ],
    "priority": 1219,
@@ -44704,7 +44704,7 @@
    "light": null,
    "category": "6 NPC and creature appearance, AI, behaviour",
    "requires": [
-    "Community Shaders 1.9.1"
+    "Community Shaders 2.0.6"
    ],
    "cht": null,
    "runtime_evidence": "unverified",
@@ -44727,7 +44727,7 @@
    "archive": "Foxes of Skyrim - Parallax Fur-175326-1-2-1774786870.zip",
    "patch_for": [],
    "dependencies": [
-    "Community Shaders 1.9.1"
+    "Community Shaders 2.0.6"
    ],
    "priority": 1220,
    "archive_size_bytes": 20855656,
@@ -44745,7 +44745,7 @@
    "light": null,
    "category": "6 NPC and creature appearance, AI, behaviour",
    "requires": [
-    "Community Shaders 1.9.1"
+    "Community Shaders 2.0.6"
    ],
    "cht": null,
    "runtime_evidence": "unverified",
@@ -44768,31 +44768,34 @@
    "archive": "Main File - CS ENB Parallax Fur-175946-1-1775403770.zip",
    "patch_for": [],
    "dependencies": [
-    "Community Shaders 1.9.1"
+    "Community Shaders 2.0.6"
    ],
    "priority": 1221,
    "archive_size_bytes": 14959505,
    "sha256": "4e2aa63023b6e66f57a863b7f609462319d0a2223240265c088ed11fd444072c"
   },
   {
-   "name": "Community Shaders 1.9.1",
+   "name": "Community Shaders 2.0.6",
    "protected_framework": true,
    "enabled": true,
    "priority": 1222,
-   "kind": "nexus",
+   "kind": "github",
    "modid": 86492,
-   "version": "1.9.1",
-   "archive": "Community Shaders 86492 1.9.1 2026-09-24T12-49Z lNkz9LIZ8.zip",
-   "fileid": 810029,
+   "version": "2.0.6",
+   "archive": "CommunityShaders_AIO-2026-12-10T23-51Z.7z",
+   "fileid": null,
    "resolution": null,
    "plugins": [
     "TerrainHelper.esp"
    ],
-   "file_name": "Community Shaders",
+   "file_name": "CommunityShaders_AIO-2026-12-10T23-51Z.7z",
    "variants": {},
-   "file_version": "1.9.1",
-   "sha256": "21daeba464bcbc6ee90f5bbf6d8bd17a0ad2b024cc406ba8a6ee216fc7679fcb",
-   "archive_size_bytes": 45143091
+   "file_version": "2.0.6",
+   "sha256": "574815ee7ff54a3358a499180517439b86766767c01c3c5974b3c8f2aae9bf51",
+   "archive_size_bytes": 89694746,
+   "repo": "community-shaders/skyrim-community-shaders",
+   "tag": "v2.0.6",
+   "url": "https://github.com/community-shaders/skyrim-community-shaders/releases/download/v2.0.6/CommunityShaders_AIO-2026-12-10T23-51Z.7z"
   },
   {
    "name": "Azurite Weathers - MCM and Settings Loader 2.0.1",

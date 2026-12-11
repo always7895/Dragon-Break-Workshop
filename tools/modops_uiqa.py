@@ -112,6 +112,21 @@ def ui_verdict(frame, kind, *, judge=modops_vision.judge, profile_dir=None, repo
     path = _fpath(frame)
     if not path: return {"status": "UNVERIFIED", "reason": "UI_SCREENSHOT_MISSING", "backend": None, "model": None, "screenshot": None}
     return two_part_verdict(path, question_parts(kind), judge=judge, profile_dir=profile_dir, report_only=report_only)
+MOD_HEALTH_CHOICES = {"mod_healthy": "All HUD/hover/loot text readable Traditional Chinese, widgets intact, scene rendered normally", "unknown_spam": "Repeated 不明, $UNKNOWN or Unknown placeholder rows",
+    "english_or_rawkey": "English text or raw $KEY/<Alias> tokens where Chinese is expected", "tofu_glyph": "Tofu boxes, ? squares or missing CJK glyphs",
+    "ui_overlap_or_broken": "Overlapping, offset, clipped or broken HUD, loot or compare widgets", "visual_artifact": "Purple/missing textures, dark faces, debug overlays or shader corruption"}
+MOD_HEALTH_DIAGNOSIS = {"unknown_spam": {"culprits": ["moreHUD AHZShowIngredientWidget", "Translate_ENGLISH.txt $UNKNOWN"], "fix": "AHZShowIngredientWidget=0.0; fill the missing $UNKNOWN key"},
+    "english_or_rawkey": {"culprits": ["ModOps - CHT Fill", "Description Framework *_DESC.ini"], "fix": "regenerate CHT Fill; translate the *_DESC.ini winner"},
+    "tofu_glyph": {"culprits": ["CHT fontconfig", "CS zh_TW font atlas"], "fix": "restore fontconfig.txt and the zh_TW font SWF winner"},
+    "ui_overlap_or_broken": {"culprits": ["CompareEquipmentNG", "QuickLootIE", "TrueHUD", "BTPS offsets"], "fix": "reset widget offsets in MCM/INI for 16:9"},
+    "visual_artifact": {"culprits": ["purple texture", "dark face", "BTPS debug raytrace", "Community Shaders"], "fix": "find the missing texture/facegen winner; disable debug overlays; clear CS shader cache"}}
+def mod_health_verdict(frame, *, context="world_hud", judge=modops_vision.judge, profile_dir=None):
+    """Report-only mod-health judgement of one screenshot; a non-healthy choice carries culprit hints and a fix recipe."""
+    if not (path := _fpath(frame)): return {"status": "UNVERIFIED", "reason": "MOD_HEALTH_SCREENSHOT_MISSING", "context": context}
+    v = judge(path, f"Skyrim {context.replace('_', ' ')} screenshot: is every mod's on-screen text, widget and rendering healthy?", MOD_HEALTH_CHOICES, "mod_healthy", profile_dir=profile_dir)
+    if not isinstance(v, dict): return {"status": "UNVERIFIED", "reason": "VISION_INVALID_RESULT", "context": context}
+    choice = (v.get("answer") if isinstance(v.get("answer"), dict) else {}).get("choice")
+    return dict(v, context=context, choice=choice, **({"diagnosis": MOD_HEALTH_DIAGNOSIS[choice]} if v.get("status") == "FAIL" and choice in MOD_HEALTH_DIAGNOSIS else {}))
 def camera_verdict(frame, *, judge=modops_vision.judge, profile_dir=None, gating=False):
     path = _fpath(frame)
     return two_part_verdict(path, CAMERA_PRESENCE_PARTS if gating else CAMERA_PARTS, judge=judge, profile_dir=profile_dir) if path else {"status": "UNVERIFIED", "reason": "CAMERA_SCREENSHOT_MISSING"}
