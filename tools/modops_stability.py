@@ -515,7 +515,8 @@ def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=N
     cs_data = json.loads(cs_text) if cs else {}
     upscale = cs_data.get("Upscaling") if isinstance(cs_data, dict) else None
     if upscale is not None and not isinstance(upscale, dict): raise ValueError("Community Shaders Upscaling settings are not an object")
-    fg = bool(refresh >= TUNE_FG_MIN_HZ and upscale and "frameGenerationMode" in upscale and ((preset.get("cs") or {}).get("Upscaling") or {}).get("frameGenerationMode", 1) != 0) if refresh else None  # a C1 FG-off winner turns FG off
+    cs_sparse = isinstance(cs_data, dict) and (v0 := str(cs_data.get("Version") or "").split("-", 1)[0]).isdigit() and int(v0) >= 2
+    fg = bool(refresh >= TUNE_FG_MIN_HZ and (upscale is not None if cs_sparse else (upscale and "frameGenerationMode" in upscale)) and ((preset.get("cs") or {}).get("Upscaling") or {}).get("frameGenerationMode", 1) != 0) if refresh else None  # a C1 FG-off winner turns FG off
     notes = (["Community Shaders SettingsUser.json not found; upscaling and frame generation skipped"] if not cs else ["Community Shaders Upscaling settings missing or empty; skipped"] if not upscale else []) + (["display refresh unknown; frame limit and Community Shaders upscaling skipped"] if not refresh else ["frame generation disabled below 200 Hz"] if 120 <= refresh < 200 else [])
     frame_limit = None if not refresh else int(fps) if fps is not None else vrr_frame_cap(refresh, fg) if vrr_value is True else refresh // 2 if fg else refresh
     render = {("Main", "LogLevel"): "message", ("Render", "Fullscreen"): "false", ("Render", "Borderless"): "true", ("Render", "BorderlessUpscale"): "false", ("Render", "EnableVSync"): "true", ("Render", "VSyncPresentInterval"): "1", ("Render", "EnableTearing"): "false", ("Render", "SwapEffect"): "flip_discard", ("Render", "SwapBufferCount"): "3", ("Render", "MaxFrameLatency"): "1", ("Render", "FramerateLimitMode"): "0", ("Render", "UIFramerateLimitMain"): "60", ("Render", "LoadingScreenFramerateLimit"): "60", **{("Render", k): "120" for k in ("UIFramerateLimit", "UIFramerateLimitMap", "UIFramerateLimitInventory")}, ("HAVOK", "Enabled"): "true", ("HAVOK", "DynamicMaxTimeScaling"): "true", ("HAVOK", "MinimumFramerate"): "40", ("HAVOK", "PhysicsDamagePatch"): "true", ("HAVOK", "PerformanceMode"): "false"}
@@ -562,17 +563,18 @@ def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=N
             files.append({"path": str(target), "settings": rows, "changed": True})
     cs_entries = []
     def cs_set(sec, k, new):
-        block = cs_data.get(sec)
-        if not isinstance(block, dict) or k not in block: raise ValueError(f"Community Shaders {sec}/{k} missing from SettingsUser.json; tune cannot set owned keys")
-        old, new = block[k], bool(new) if isinstance(block[k], bool) else new
+        block = cs_data.setdefault(sec, {}) if cs_sparse and sec not in cs_data else cs_data.get(sec)
+        if not isinstance(block, dict) or (not cs_sparse and k not in block): raise ValueError(f"Community Shaders {sec}/{k} missing from SettingsUser.json; tune cannot set owned keys")
+        old = block.get(k)
+        new = bool(new) if isinstance(old, bool) else new
         cs_entries.append({"section": sec, "key": k, "old": old, "new": new})
         if old != new or type(old) is not type(new): block[k] = new
-    if cs and upscale and refresh:
+    if cs and (upscale is not None if cs_sparse else upscale) and refresh:
         desired = {"frameGenerationForceEnable": 0, "frameGenerationAllowInMenus": False, "frameLimitMode": 0, "presetDLSS": 0, "sharpnessEnabledDLSS": False, "reflexUseFPSLimit": False,
                    **dict.fromkeys(("reflexLowLatencyMode", "reflexLowLatencyBoost"), nvidia),
-                   **({"reflexUseMarkersToOptimize": nvidia} if "reflexUseMarkersToOptimize" in upscale else {}),  # older CS builds lack the markers key
+                   **({"reflexUseMarkersToOptimize": nvidia} if cs_sparse or "reflexUseMarkersToOptimize" in upscale else {}),  # older CS builds lack the markers key
                    **({"upscaleMethod": 3, "qualityMode": 0} if nvidia_rtx else {}), **{k: v for (s, k), v in preset_cs.items() if s == "Upscaling"}, "frameGenerationMode": int(fg)}  # fg already folds the preset in; below 200 Hz it stays off
-        if (missing := [k for k in desired if k not in upscale]): raise ValueError("Community Shaders Upscaling keys missing from SettingsUser.json, tune cannot set owned keys: " + ", ".join(missing))
+        if not cs_sparse and (missing := [k for k in desired if k not in upscale]): raise ValueError("Community Shaders Upscaling keys missing from SettingsUser.json, tune cannot set owned keys: " + ", ".join(missing))
         for k, v in desired.items(): cs_set("Upscaling", k, v)
     if cs and isinstance(cs_data, dict):
         for (sec, k), v in {**CS_FEATURE_SETTINGS, **{k: v for k, v in preset_cs.items() if k[0] != "Upscaling"}}.items(): cs_set(sec, k, v)

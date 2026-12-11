@@ -3,10 +3,12 @@
 Fixture-heavy cases replay the original pinned test through TestCase.debug() (setUp, body, cleanups),
 so each fixture lives in one place; the rest assert the fixed behaviour directly.
 """
-import json, unittest
+import json, tempfile, unittest
+from pathlib import Path
+from types import SimpleNamespace
 import fixture  # noqa: F401
 from fixture import ROOT
-import modops_hardware as hw, modops_sources as src, modops_translate as tr
+import modops_hardware as hw, modops_sources as src, modops_stability as stab, modops_translate as tr
 import modops_uiqa as uiqa, modops_vision as vision, modops_worldqa as wq
 import test_c1_ladder as _c1, test_h1_e2e_hooks as _h1, test_m2_config_mcm as _mcm
 import test_m4_renewal_and_pipeline as _m4, test_p3_conflict_patch as _cp
@@ -148,6 +150,27 @@ class CounterexamplesM4Live(unittest.TestCase):
                     "https://evilgithub.com/a", "https://github.com.evil.com/a", "https://.nexus-cdn.com/a",
                     "https://evilnexus-cdn.com/a", "https://gitlab.com:x/a"):
             self.assertEqual(("refused", "unlisted"), src.classify_community_url(url)[::2], url)
+
+    def test_ce23_cs20_sparse_settings_user_tune(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            mo2, prof, ini, game = root / "mo2", root / "mo2/profiles/ModOps-Main", root / "ini", root / "game"
+            for d in (prof, ini, game, root / "bak"): d.mkdir(parents=True, exist_ok=True)
+            ctx = SimpleNamespace(mo2=mo2, profile_dir=prof, ini=ini, game=game, profile="ModOps-Main", backups=root / "bak", catalogue=root / "cat.json")
+            for rel, txt in (("mods/ef/SKSE/Plugins/EngineFixes.toml", "[Patches]\nbFormCaching = true\n"),
+                             ("mods/dt/SKSE/Plugins/SSEDisplayTweaks.ini", "[Render]\nFullscreen = false\n")):
+                p = ctx.mo2 / rel; p.parent.mkdir(parents=True, exist_ok=True); p.write_text(txt, encoding="utf-8")
+            (ctx.profile_dir / "modlist.txt").write_text("+ef\n+dt\n+cs\n", encoding="utf-8")
+            cs_p = ctx.mo2 / "mods" / "cs" / "SKSE" / "Plugins" / "CommunityShaders" / "SettingsUser.json"
+            cs_p.parent.mkdir(parents=True, exist_ok=True)
+            hw = {"gpu": "NVIDIA GeForce RTX 5090", "refresh_hz": 240, "width": 3840, "height": 2160, "vrr": True}
+            cs_p.write_text(json.dumps({"Version": "2-0-6-0", "Upscaling": {"frameLimitMode": 0}}), encoding="utf-8")
+            res = stab.tune(ctx, dry_run=True, hardware=hw)
+            self.assertTrue(res["frame_generation"])
+            self.assertEqual(117, res["framerate_limit"])
+            cs_p.write_text(json.dumps({"Version": "1-9-1-0", "Upscaling": {"frameLimitMode": 0}}), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                stab.tune(ctx, dry_run=True, hardware=hw)
 
 if __name__ == "__main__":
     unittest.main()
