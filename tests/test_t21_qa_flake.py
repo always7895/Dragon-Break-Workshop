@@ -112,7 +112,7 @@ class TweenAndCompareIni(unittest.TestCase):
             tgt.write_bytes(CE_INI.encode("utf-8"))
             self.assertEqual((3, CE_INI.encode("utf-8"), 0, []), (tr.localize_compare_equipment_ini(mo2, bak), (bak / (tgt.name + ".orig")).read_bytes(), tr.localize_compare_equipment_ini(mo2, bak), list(tgt.parent.glob("*.modops-tmp"))))
             self.assertTrue("比較" in tgt.read_text(encoding="utf-8") and tr.localize_compare_equipment_ini(Path(tmp) / "absent") == 0)
-        self.assertIn("localize_compare_equipment(ctx)", (Path(__file__).resolve().parents[1] / "tools/modops.py").read_text(encoding="utf-8").split("def go_cht_fill(ctx):", 1)[1].split("def ", 1)[0])
+        self.assertIn("localize_compare_equipment(ctx)", (Path(__file__).resolve().parents[1] / "tools/modops.py").read_text(encoding="utf-8").split("def go_cht_fill(ctx, lstring=True):", 1)[1].split("def ", 1)[0])
 
 class TabMenuAndCameraJudge(unittest.TestCase):
     def run_case(self, judge, *, tween_native=True):

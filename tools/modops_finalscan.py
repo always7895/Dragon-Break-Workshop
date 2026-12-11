@@ -155,16 +155,19 @@ def load_allowlist(path=None):
             problems.append(f"allowlist entry {i}: needs a reason and a matcher field")
         else: entries.append(entry)
     return entries, problems
-def _allowed(gap, entries): return next((e["reason"] for e in entries if all(str(e[f]).casefold() == str(gap.get(f, "")).casefold() for f in _MATCH_FIELDS[:-1] if e.get(f) not in (None, "")) and (e.get("text") in (None, "") or e["text"] == gap.get("text"))), None)
+def _allowed(gap, entries):
+    g = {f: str(gap.get(f, "")).casefold() for f in _MATCH_FIELDS[:-1]}
+    return next((e["reason"] for e in entries if (e.get("text") in (None, "") or e["text"] == gap.get("text")) and all(str(e[f]).casefold() == g[f] for f in _MATCH_FIELDS[:-1] if e.get(f) not in (None, ""))), None)
 def _winning_text(sc):
-    final = {}
+    """{record: (last plugin defining it, its text rows)} in first-seen order; a non-fill winner without text rows yields nothing, so it is left out."""
+    owner, rows = {}, {}
+    for plugin in sc.parsed: owner.update(dict.fromkeys(plugin["record"]["records"], plugin))
     for plugin in sc.parsed:
-        by_rec = {}
-        for item in plugin["record"]["texts"]: by_rec.setdefault((item[0], item[1]), []).append(item)
-        for key in plugin["record"]["records"]: final[key] = (plugin, by_rec.get(key, []))
-    return final
-def _patch_checks(sc):
-    final, out, patch_paths = _winning_text(sc), {"records": 0, "texts": Counter(), "by_record": {}, "english": []}, {p["path"] for p in sc.parsed if tr._is_conflict_patch(p)}
+        for item in plugin["record"]["texts"]:
+            if owner.get(k := (item[0], item[1])) is plugin: rows.setdefault(k, []).append(item)
+    return {k: (p, rows.get(k, [])) for k, p in owner.items() if k in rows or p.get("mod") == tr.FILL_MOD}
+def _patch_checks(sc, final=None):
+    final, out, patch_paths = _winning_text(sc) if final is None else final, {"records": 0, "texts": Counter(), "by_record": {}, "english": []}, {p["path"] for p in sc.parsed if tr._is_conflict_patch(p)}
     for key, owner in sc.fill_record_winners.items():
         if owner not in patch_paths or key not in final: continue
         plugin, texts = final[key]
@@ -191,7 +194,7 @@ def _orig_prov(sc, rel, fallback_rel=None):
     for key in ((rel, fallback_rel) if fallback_rel else (rel,)):
         if (hit := next((p for n, p in reversed(sc.providers.get(key, ())) if n != tr.FILL_MOD), None)) is not None: return hit
     return None
-def _od(s, t): return isinstance(s, str) and s != t and (tr.owner_terms.apply(s, t) != t or bool(tr.owner_terms.missing_forms(s, t)))
+def _od(s, t): return isinstance(s, str) and s != t and bool(hit := [r for r in tr.owner_terms.load_rules() if r.matches(s)]) and (tr.owner_terms.apply(s, t, hit) != t or bool(tr.owner_terms.missing_forms(s, t, hit)))  # only matching rules act
 def _unv_pair(vt, surf, key, src, text):
     return vt is not None and (src is None or (src != text and vt.get(surf, {}).get(key) != (src, text) and not (tr.is_mojibake_text(src) and tr.repair_mojibake_text(src) == text)))
 def _raw_bad(raw, txt): return tr._raw_untrusted(raw, txt)
@@ -315,9 +318,9 @@ def _parent_nontext_ok(plugin, src_p, key, pcache):
         fraw, sraw = frows.get((kind, key)), srows.get((kind, key))
         return fraw is not None and sraw is not None and tr._parent_semantic_record(fraw, kind, fm, lambda _p: b"") == tr._parent_semantic_record(sraw, kind, ([*sm, src_p["name"]] if len(sm) < 254 else sm), lambda _p: b"")
     except (OSError, ValueError, struct.error, zlib.error): return False
-def _winning_strings(sc, vt=None):
+def _winning_strings(sc, vt=None, final=None):
     out, fsp, vt, by_pos, seen_sids, pcache, src_vmad = [], getattr(sc, "fill_source_positions", None) or {}, (getattr(sc, "validated_targets", None) if vt is None else vt), {}, set(), {}, {}
-    for key, (plugin, texts) in _winning_text(sc).items():
+    for key, (plugin, texts) in (_winning_text(sc) if final is None else final).items():
         is_fill = plugin.get("mod") == tr.FILL_MOD
         src_p = sc.parsed[spos] if (spos := (fsp.get(key) if is_fill else None)) is not None else plugin
         is_parent_rec = is_fill and any((gt, key[0], key[1]) in (plugin["record"].get("parents") or {}) for gt in (1, 6, 7))
@@ -345,13 +348,13 @@ def _winning_strings(sc, vt=None):
             for o, i, rt, s, n, v in by_rec.get(key, ()):
                 if (s, n) not in have:
                     sk = tr.strings_kind(rt, s)
-                    ow = next((nm for nm, _ in reversed(sc.providers.get(f"strings/{Path(src_p['name']).stem}_english.{sk}".casefold(), ())) if nm != tr.FILL_MOD), None)
+                    ow = next((nm for nm, _ in reversed(sc.providers.get(f"strings/{tr._stem(src_p['name'])}_english.{sk}".casefold(), ())) if nm != tr.FILL_MOD), None)
                     r0 = sc.strings.lookup(src_p["name"], v, sk, ow)[0] if isinstance(v, int) and ow else (v if not isinstance(v, int) else None)
                     if r0 and r0.split(b"\0", 1)[0] and not (rt == "GMST" and tr._ASSET_TEXT.search(r0.split(b"\0", 1)[0])):
                         out.append((f"{plugin['name']} {o}:{i:06X} {rt}.{s}", "", {"mod": src_p.get("mod"), "surface": "plugin_text", "plugin": src_p["name"], "formid": f"{o}:{i:06X}", "record": rt, "subrecord": s, "text": "", "_unv_target": True}))
         rec_changed = loc_any = False
         for origin, oid, rtype, sub, n, value in texts:
-            srel = f"strings/{Path(plugin['name']).stem}_english.{tr.strings_kind(rtype, sub)}".casefold() if isinstance(value, int) else None
+            srel = f"strings/{tr._stem(plugin['name'])}_english.{tr.strings_kind(rtype, sub)}".casefold() if isinstance(value, int) else None
             if srel is not None: seen_sids.add((srel, value))
             raw = sc.strings.lookup(plugin["name"], value, tr.strings_kind(rtype, sub))[0] if isinstance(value, int) else value
             if raw is None:
@@ -574,7 +577,7 @@ def _book_font_parts(text):
 def verify_final_winners(ctx, *, allowlist_path=None, scan=None, language="english", sample_limit=40, simplified_only=None, glyphs=None):
     """simplified_only defaults to the OpenCC STCharacters simplified set minus TW-valid characters (tr.SIMPLIFIED_ONLY)."""
     sc = scan if scan is not None else tr._scan_with_prior_fill(ctx, p if getattr(ctx, "profile_dir", None) and (p := Path(ctx.profile_dir) / "modops-translate-dictionary.json").is_file() else tr.ROOT / "config/cht-dictionary.json")[0]
-    entries, allow_problems = load_allowlist(allowlist_path)
+    (entries, allow_problems), ucfg = load_allowlist(allowlist_path), tr._config(tr.TAIWAN_UNIFY_PATH, tr._unify_rules)
     left, kept, allowed, japanese, vt, vt_auto = [], 0, 0, [], getattr(sc, "validated_targets", None), False
     if vt is None and getattr(ctx, "mo2", None) is not None and (
             any(p.get("mod") == tr.FILL_MOD for p in getattr(sc, "parsed", ()))
@@ -585,7 +588,7 @@ def verify_final_winners(ctx, *, allowlist_path=None, scan=None, language="engli
         merged = tr.merge_dictionary(tr.load_dictionary(hp), tr.harvest_dictionary(sc)["entries"])
         fill_d = {**tr._id_exact_entries(merged), **tr._usable_fill_dictionary(sc, merged)[0]}
         vt, vt_auto = tr._validated_installed_fill_targets(sc, fill_d), True
-    strings, simplified = _winning_strings(sc, vt), tr.SIMPLIFIED_ONLY if simplified_only is None else frozenset(simplified_only)
+    strings, simplified = _winning_strings(sc, vt, (final := _winning_text(sc))), tr.SIMPLIFIED_ONLY if simplified_only is None else frozenset(simplified_only)
     fsp, rw, fp = getattr(sc, "fill_source_positions", None) or {}, getattr(sc, "record_winners", None) or {}, {p["path"] for p in getattr(sc, "parsed", ()) if p.get("mod") == tr.FILL_MOD}
     unv_h, unv_rec = [g for g in getattr(sc, "heal_gaps", ()) if rw.get((g.get("origin"), g.get("object_id"))) in fp and (g.get("origin"), g.get("object_id")) not in fsp], {rk for rk, wp in rw.items() if wp in fp and rk not in fsp}
     unv_fill = [(w, t, m) for w, t, m in strings if m.get("mod") == tr.FILL_MOD and (vt is not None or _allowed(m, entries) is None)]
@@ -599,7 +602,7 @@ def verify_final_winners(ctx, *, allowlist_path=None, scan=None, language="engli
     src_ja = [g for g in getattr(sc, "japanese_gaps", ()) if not (vt_auto and tr._validated_pair(g["text"], _gap_vt(g, vt)))]
     for gap in (*src_ja, *(g for g in unv if g["class"] == "JA")):
         if not tr.keep_source_reason(gap["text"]) and _allowed(gap, entries) is None: japanese.append(gap)
-    patch, (files, file_problems, runtime_keys, tl_values), mcm, pex_vals = _patch_checks(sc), _translation_files(sc, language, vt), _mcm_values(sc, vt), _pex_values(sc, vt)
+    patch, (files, file_problems, runtime_keys, tl_values), mcm, pex_vals = _patch_checks(sc, final), _translation_files(sc, language, vt), _mcm_values(sc, vt), _pex_values(sc, vt)
     for a in (getattr(sc, "runtime", None) or {}).get("loaded_archives", ()):
         if isinstance(a, dict) and a.get("mod") == tr.FILL_MOD:
             pex_vals.append(_unv_sent(Path(str(a.get("path", ""))).name or tr.FILL_MOD, tr.FILL_MOD, "pex_notifications", str(a.get("path", "")), True))
@@ -660,7 +663,7 @@ def verify_final_winners(ctx, *, allowlist_path=None, scan=None, language="engli
     unv_n = len([m for _, _, m in (*strings, *tl_values, *mcm, *skse_vals, *pex_vals) if m.get("_unv_target")]) + max(len(unv_fill), len(unv_rec))
     leak, gate_problems = cc.leak_counts([t for _, t, m in every if _allowed(m, entries) is None], simplified), ([f"UNVERIFIED_FILL_OVERRIDE: {unv_n} winning fill override(s) lack a verified source or target"] if unv_n else [])
     moji = [(w, t) for w, t, m in every if (tr.is_mojibake_text(t) or m.get("_raw_corrupt")) and _allowed(m, entries) is None] + [(f"{g.get('plugin')} {g.get('formid')}", g["text"]) for g in unv_h if g.get("corrupted_source") and _allowed(g, entries) is None]
-    drift = [(w, t) for w, t, m in every if (m.get("_owner_drift") or (tr.taiwan_unify(t, surface="vmad" if m["surface"] in ("translation_txt", "mcm_config", "skse_ui", "tween_json", "pex_notifications") or m.get("subrecord") == "VMAD" else "plugin") != t and not cc.script_class(t, simplified))) and _allowed(m, entries) is None] + [(f"{g.get('plugin')} {g.get('formid')}", g["text"]) for g in unv_h if "unified" in g and _allowed(g, entries) is None]
+    drift = [(w, t) for w, t, m in every if (m.get("_owner_drift") or (tr.taiwan_unify(t, surface="vmad" if m["surface"] in ("translation_txt", "mcm_config", "skse_ui", "tween_json", "pex_notifications") or m.get("subrecord") == "VMAD" else "plugin", cfg=ucfg) != t and not cc.script_class(t, simplified))) and _allowed(m, entries) is None] + [(f"{g.get('plugin')} {g.get('formid')}", g["text"]) for g in unv_h if "unified" in g and _allowed(g, entries) is None]
     fonts, missing, glyph_rows = {"ui": glyphs, "book": glyphs, "handwritten": glyphs, "smf": glyphs, "cs_en": glyphs, "cs": glyphs, "declared": {"ui", "book", "handwritten"}} if glyphs is not None else extract_profile_font_glyphs(sc), set(), []
     if fonts is not None:  # BOOK.DESC uses SkyrimBooks/Handwritten; SKSE UI checks SMF/CS/UI per plugin
         book, declared = fonts["book"], fonts.get("declared") or set()

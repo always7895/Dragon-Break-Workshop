@@ -27,7 +27,7 @@ class GrassWiringSmoke(FakeMO2, unittest.TestCase):
                 mock.patch.object(modops, "ensure_engine_part2"), mock.patch.object(modops, "check_skse_sources", return_value=[]),
                 mock.patch.object(modops, "acquire", return_value={}), mock.patch.object(modops, "go_loot", return_value={"status": "SKIPPED"}),
                 mock.patch.object(modops, "generate", return_value=False), mock.patch.object(modops, "localize"),
-                mock.patch.object(modops, "go_cht_fill", side_effect=cht), mock.patch.object(modops, "repair_active_masters", side_effect=repair),
+                mock.patch.object(modops, "go_cht_fill", side_effect=cht and (lambda c, **_: cht(c))), mock.patch.object(modops, "repair_active_masters", side_effect=repair),
                 mock.patch.object(modops, "run_one_game_stage", return_value=0), mock.patch.object(modops, "prune", side_effect=AssertionError("no prune")),
                 mock.patch.object(modops_mcm, "apply", return_value={"blockers": []}), mock.patch.object(stability, "capacity", return_value={"over_capacity": False}),
                 mock.patch.object(stability, "tune", return_value={}), mock.patch.object(stability, "skse_scan", return_value={}),

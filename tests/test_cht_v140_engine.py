@@ -1,5 +1,5 @@
 """CHT v1.4.0 engine: record types, decoding, healing, VMAD, Taiwan unification and SKSE UI surfaces."""
-import json, shutil, struct, tempfile, time, unittest
+import json, os, shutil, struct, tempfile, time, unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -211,6 +211,17 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         sc, *_ = tr._scan_with_prior_fill(self.ctx, self.base / "absent.json")
         again = tr.build_cht_fill(self.ctx, dictionary, self.base / "again" / tr.FILL_NAME, scan=sc)
         self.assertEqual(want, {fid: t for p in again["files"] for (_r, fid, s, _n), t in texts(Path(p["path"])).items() if s == "FULL"})
+        # Phase 2B: the validated-targets rescan reuses the first pass's parsed plugins and equals a fresh scan
+        src = tr.scan_profile(self.ctx)
+        targets = tr._validated_installed_fill_targets(src, dictionary)
+        with mock.patch.object(tr, "read_plugin_text", side_effect=AssertionError("unchanged plugin parsed twice")):
+            reused = tr.scan_profile(self.ctx, validated_targets=targets, prior=src)
+        fresh = tr.scan_profile(self.ctx, validated_targets=targets)
+        state = lambda s: [s.gaps, s.refill_gaps, s.heal_gaps, s.japanese_gaps, s.fill_source_positions, s.record_winners, s.patch_skip, s.ja_plugins, sorted(s.occurrences.items()), {k: v for k, v in s.report.items() if k != "seconds"}]
+        self.assertTrue(any(targets.values()) and state(reused) == state(fresh) and [p["record"] for p in reused.parsed] == [p["record"] for p in src.parsed])
+        os.utime(easy := self.mo2 / "mods/EasyNPC/Easy.esp", ns=(easy.stat().st_atime_ns, easy.stat().st_mtime_ns + 10**9))  # a plugin rewritten between the passes is parsed again
+        moved = tr.scan_profile(self.ctx, validated_targets=targets, prior=src)
+        self.assertEqual([False, True], [moved.parsed[i]["record"] is src.parsed[i]["record"] for i in (next(i for i, p in enumerate(src.parsed) if p["name"] == "Easy.esp"), 0)])
 
     def test_vmad_mcm_strings_fill_skse_resources_and_pipeline(self):
         qust = record("QUST", 0x800, [sub("EDID", z("MyMCMQuest")), sub("VMAD", vmad()), sub("FULL", z("My Quest"))])

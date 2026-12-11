@@ -15,6 +15,7 @@ _PAPYRUS_STACK_MARK, _PAPYRUS_DUMP_TEXT = re.compile(r"^stack:\s*$", re.I), re.c
 _PAPYRUS_FRAME, _PAPYRUS_OWNER, _PAPYRUS_QUEST = re.compile(r'\.(\w+)\.\w+\(\)\s+-\s+"([^"]*)"'), re.compile(r"^\[(.*?)\]\.\w+\.\w+\(\)\s+-\s+\""), re.compile(r"(?:^|\s)quest\s+(\S+)\s+\(")
 _D3DX9_HOOK, _D3DX9_FAILED = re.compile(r"registering preload hook\s*$", re.I), re.compile(r"\bfail", re.I)
 _CS_LINE, _CS_FRAMEGEN, _CS_UPSCALER = re.compile(r"^\[\d{2}:\d{2}:\d{2}\.\d{3}\] \[ *\d+ *\] \[([IWEDC])\] (.*)$"), re.compile(r"\[Frame Generation\] Frame Generation enabled"), re.compile(r"\[Streamline\] DLSS is available|\[Upscaling\].*\b(enabled|active)\b", re.I)
+_CS_LOCALE, _NGIO_ERROR = re.compile(r"^\[I18n\] (?:Switched to locale '|Initialized\. Locale: )([\w-]+)"), re.compile(r"\[(?:error|critical)\]|appears to have frozen", re.I)
 _SKSE_PLUGIN_LIST, _SKSE_PLUGIN_MAP, _SKSE_MISSING_SLOTS = re.compile(r"^Loading plugin list:\s*$"), re.compile(r"^\s*\((\d+) -> (\d+)\)\s+(.+?)\s*$"), ("255", "65535")
 def load_allowlists(path=None): return data if isinstance(data := json.loads(Path(path or ALLOWLIST_FILE).read_text(encoding="utf-8-sig")), dict) else {}
 def _severity(line): return m.group(1).lower() if (m := _LEVEL.search(line)) else None
@@ -155,6 +156,18 @@ def gate_community_shaders(text):
     ev = [f"errors={len(errors)} frame_generation={len(fg)} upscaler={len(up)}", *errors[:MAX_LISTED]]
     if errors: return {"status": "FAIL", "reason": "CS_INIT_OR_COMPILE_ERROR", "blocking": True, "evidence": ev, "errors": len(errors)}
     return _e4_unverified('CS_ACTIVE_NOT_CONFIRMED', detail=','.join((n for n, found in (('frame_generation', fg), ('upscaler', up)) if not found)), evidence=ev) if not fg or not up else {'status': 'PASS', 'reason': 'CS_CLEAN_ACTIVE', 'blocking': False, 'evidence': ev}
+def gate_cs_cht(text):  # zh_TW is the last locale CS switched to, its CJK font atlas was rebuilt, and no init or zh_TW I18n problem is logged
+    if not (rows := [m.groups() for m in (_CS_LINE.match(l) for l in text.splitlines()) if m]): return _e4_unverified("CS_FORMAT_UNKNOWN")
+    bad, locs, atlas = [f"[{lv}] {msg}"[:300] for lv, msg in rows if _cs_is_error(lv, msg) or (lv != "I" and "[I18n]" in msg and "zh_TW" in msg)], [m.group(1) for _, msg in rows if (m := _CS_LOCALE.search(msg))], any("Rebuilt font atlas with locale glyph support for 'zh_TW'" in msg for _, msg in rows)
+    ev = [f"locale={locs[-1] if locs else None} cjk_atlas={atlas} problems={len(bad)}", *bad[:MAX_LISTED]]
+    if bad: return {"status": "FAIL", "reason": "CS_CHT_INIT_ERROR", "blocking": True, "evidence": ev, "errors": len(bad)}
+    return {"status": "PASS", "reason": "CS_CHT_ACTIVE", "blocking": False, "evidence": ev} if locs[-1:] == ["zh_TW"] and atlas else _e4_unverified("CS_CHT_NOT_CONFIRMED", evidence=ev)
+def gate_grass_cache(text):  # NGIO-NG.log: Grass Cache Helper NG detected, the cache enabled and indexed, and no NGIO error or freeze
+    from modops_ngio import CACHE_ENABLED_LINE, CACHE_INDEX_RE
+    errors, idx, helper = [l.strip()[:300] for l in text.splitlines() if _NGIO_ERROR.search(l)], re.findall(CACHE_INDEX_RE, text), "Grass Cache Helper NG detected" in text
+    ev = [f"helper={helper} enabled={CACHE_ENABLED_LINE in text} indexed_files={idx[-1][0] if idx else 0} worldspaces={idx[-1][1] if idx else 0} errors={len(errors)}", *errors[:MAX_LISTED]]
+    if errors: return {"status": "FAIL", "reason": "GRASS_CACHE_RUNTIME_ERROR", "blocking": True, "evidence": ev, "runtime_evidence": "UNVERIFIED"}
+    return {"status": "PASS", "reason": "GRASS_CACHE_LOADED", "blocking": False, "evidence": ev, "runtime_evidence": "VERIFIED"} if helper and CACHE_ENABLED_LINE in text and idx and int(idx[-1][0]) > 0 else _e4_unverified("GRASS_CACHE_NOT_CONFIRMED", evidence=ev, runtime_evidence="UNVERIFIED")
 def frame_generation_enabled(ctx, launched_at):
     text, _ = read_run_log(Path(ctx.ini) / "SKSE" / "CommunityShaders.log", launched_at)
     return bool(text) and _CS_FRAMEGEN.search(text) is not None
@@ -173,17 +186,17 @@ def gate_skse_cosave(text):
     if (problems := skse_cosave_problems(text)): return {"status": "FAIL", "reason": "SKSE_COSAVE_MISSING_PLUGIN", "blocking": True, "evidence": problems[:MAX_LISTED], "problems": len(problems)}
     return {"status": "PASS", "reason": "SKSE_PLUGIN_LIST_CLEAN", "blocking": False, "evidence": ["plugin list block present; no plugin maps to a missing slot (provisional)"]}
 def evaluate_e4(ctx, launched_at, *, allow=None):
-    names, out = ("papyrus", "engine_fixes_preload", "community_shaders", "skse_cosave"), {}
+    names, out = ("papyrus", "engine_fixes_preload", "community_shaders", "skse_cosave", "cs_cht", "grass_cache"), {}
     try:
         allow, since, ini_skse = (allow if allow is not None else load_allowlists()), (datetime.fromtimestamp(launched_at) if launched_at is not None else None), Path(ctx.ini) / "SKSE"
-        specs = (("papyrus", Path(ctx.ini).joinpath(*PAPYRUS_LOG), "PAPYRUS", lambda t: gate_papyrus(t, allow, since)), ("engine_fixes_preload", Path(ctx.game) / "d3dx9_42.log", "D3DX9_42", gate_d3dx9_preload), ("community_shaders", ini_skse / "CommunityShaders.log", "CS", gate_community_shaders), ("skse_cosave", ini_skse / "skse64.log", "SKSE", gate_skse_cosave))
+        specs = (("papyrus", Path(ctx.ini).joinpath(*PAPYRUS_LOG), "PAPYRUS", lambda t: gate_papyrus(t, allow, since)), ("engine_fixes_preload", Path(ctx.game) / "d3dx9_42.log", "D3DX9_42", gate_d3dx9_preload), ("community_shaders", ini_skse / "CommunityShaders.log", "CS", gate_community_shaders), ("skse_cosave", ini_skse / "skse64.log", "SKSE", gate_skse_cosave), ("cs_cht", ini_skse / "CommunityShaders.log", "CS_CHT", gate_cs_cht), ("grass_cache", ini_skse / "NGIO-NG.log", "GRASS", gate_grass_cache))
     except Exception as exc: return {n: _e4_unverified("E4_GATES_ERROR", error=f"{type(exc).__name__}: {exc}") for n in names}
     for name, path, prefix, fn in specs:
         try:
             text, prob = read_run_log(path, launched_at)
             row = fn(text) if text is not None else _e4_unverified(f"{prefix}_{prob}")
         except Exception as exc: row = _e4_unverified(f"{prefix}_ERROR", error=f"{type(exc).__name__}: {exc}")
-        out[name] = {**row, "path": str(path)}
+        out[name] = {**({"runtime_evidence": "UNVERIFIED"} if name == "grass_cache" else {}), **row, "path": str(path)}  # a missing or stale NGIO log is no runtime evidence
     return out
 def merge_e4(gates, e4):
     gates["e4"] = e4
@@ -206,30 +219,25 @@ SHARING_VIOLATION, OPEN_EXISTING, GENERIC_READ, FILE_SHARE_READ = 32, 3, 0x80000
 MAX_ERRORS = 20
 def prewarm_key(cs_version, gpu_driver, preset_digest):
     parts = [str(cs_version).strip(), str(gpu_driver).strip(), str(preset_digest).strip()]
-    if not all(parts):
-        raise ValueError("prewarm key needs cs_version, gpu_driver and preset_digest")
+    if not all(parts): raise ValueError("prewarm key needs cs_version, gpu_driver and preset_digest")
     return hashlib.sha256(json.dumps(parts).encode("utf-8")).hexdigest()
 def is_error(level, message):
     """Same rule as modops_loggates._cs_is_error: [E]/[C], or a failed shader compile."""
-    if level in ("E", "C"):
-        return True
+    if level in ("E", "C"): return True
     return level != "I" and bool(COMPILE_RE.search(message) and FAIL_RE.search(message))
 def parse_log(text):
     out = {"version": None, "saved": False, "menu": False, "errors": []}
     for line in (text or "").splitlines():
-        if out["version"] is None and (m := VERSION_RE.search(line)):
-            out["version"] = m.group(1)
+        if out["version"] is None and (m := VERSION_RE.search(line)): out["version"] = m.group(1)
         out["saved"] = out["saved"] or SAVED_MARK in line
         out["menu"] = out["menu"] or MENU_MARK in line
-        if (m := LEVEL_RE.search(line)) and is_error(*m.groups()):
-            out["errors"].append(line.strip()[:300])
+        if (m := LEVEL_RE.search(line)) and is_error(*m.groups()): out["errors"].append(line.strip()[:300])
     out["errors"] = out["errors"][:MAX_ERRORS]
     return out
 def cache_writers(cache_dir):
     """Files under cache_dir another process holds open for writing (share-read open fails
     with ERROR_SHARING_VIOLATION). Non-Windows hosts report none."""
-    if os.name != "nt" or not os.path.isdir(cache_dir):
-        return []
+    if os.name != "nt" or not os.path.isdir(cache_dir): return []
     import ctypes
     from ctypes import wintypes as w
     k32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -242,17 +250,13 @@ def cache_writers(cache_dir):
             path = os.path.join(folder, name)
             h = k32.CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, None, OPEN_EXISTING, 0,
                                 None)
-            if h in (None, w.HANDLE(-1).value):
-                busy += [path] if ctypes.get_last_error() == SHARING_VIOLATION else []
-            else:
-                k32.CloseHandle(h)
+            if h in (None, w.HANDLE(-1).value): busy += [path] if ctypes.get_last_error() == SHARING_VIOLATION else []
+            else: k32.CloseHandle(h)
     return busy
 def load_receipt(path):
     try:
-        with open(path, encoding="utf-8") as src:
-            data = json.load(src)
-    except (OSError, ValueError):
-        return {}
+        with open(path, encoding="utf-8") as src: data = json.load(src)
+    except (OSError, ValueError): return {}
     return data if isinstance(data, dict) and data.get("schema") == SCHEMA else {}
 def write_receipt(path, receipt):
     folder = os.path.dirname(os.path.abspath(path))
@@ -264,8 +268,7 @@ def write_receipt(path, receipt):
             out.write("\n")
         os.replace(tmp, path)
     except BaseException:
-        if os.path.exists(tmp):
-            os.remove(tmp)
+        if os.path.exists(tmp): os.remove(tmp)
         raise
 def run_prewarm(key_inputs, *, receipt_path, launch_menu, read_log, close_game,
                 writers, clock=time.monotonic, sleep=time.sleep, poll_s=1.0,
@@ -275,8 +278,7 @@ def run_prewarm(key_inputs, *, receipt_path, launch_menu, read_log, close_game,
     ShaderCache files still open for writing (cache_writers bound to the cache folder)."""
     key = prewarm_key(**key_inputs)
     old = load_receipt(receipt_path)
-    if old.get("key") == key and old.get("status") == "PASS":
-        return {"status": "SKIPPED_CURRENT", "key": key, "errors": []}
+    if old.get("key") == key and old.get("status") == "PASS": return {"status": "SKIPPED_CURRENT", "key": key, "errors": []}
     started, status, info, busy = clock(), "TIMEOUT", parse_log(""), []
     try:
         launch_menu()
@@ -293,11 +295,9 @@ def run_prewarm(key_inputs, *, receipt_path, launch_menu, read_log, close_game,
             if not alive():
                 status = "PROCESS_EXIT"
                 break
-            if clock() - started >= timeout_s:
-                break
+            if clock() - started >= timeout_s: break
             sleep(poll_s)
-    finally:
-        close_game()
+    finally: close_game()
     receipt = {"schema": SCHEMA, "key": key, "status": status,
                "inputs": {k: str(v) for k, v in sorted(key_inputs.items())},
                "cs_log_version": info["version"], "errors": info["errors"],
@@ -329,8 +329,7 @@ def _win_probe(path):
     handle = k32.FindFirstFileW(str(path), ctypes.byref(fd))
     if handle in (None, w.HANDLE(-1).value):
         err = ctypes.get_last_error()
-        if err in (2, 3):
-            return None
+        if err in (2, 3): return None
         raise OSError(err, "FindFirstFileW failed", str(path))
     k32.FindClose(handle)
     return fd.attrs, (fd.tag if fd.attrs & ATTR_REPARSE else 0)
@@ -346,13 +345,10 @@ def final_path(path):
     k32.GetFinalPathNameByHandleW.argtypes = (w.HANDLE, w.LPWSTR, w.DWORD, w.DWORD)
     k32.CloseHandle.argtypes = (w.HANDLE,)
     handle = k32.CreateFileW(str(path), 0, 7, None, 3, FILE_FLAG_BACKUP_SEMANTICS, None)
-    if handle in (None, w.HANDLE(-1).value):
-        return None
+    if handle in (None, w.HANDLE(-1).value): return None
     buf = ctypes.create_unicode_buffer(32768)
-    try:
-        n = k32.GetFinalPathNameByHandleW(handle, buf, 32768, 0)
-    finally:
-        k32.CloseHandle(handle)
+    try: n = k32.GetFinalPathNameByHandleW(handle, buf, 32768, 0)
+    finally: k32.CloseHandle(handle)
     s = buf.value if n else None
     return s and ("\\\\" + s[8:] if s.startswith("\\\\?\\UNC\\") else s[4:] if s.startswith("\\\\?\\") else s)
 def known_documents():
@@ -366,30 +362,23 @@ def known_documents():
     if shell.SHGetKnownFolderPath(ctypes.byref(guid), 0, None, ctypes.byref(out)) != 0:
         ole.CoTaskMemFree(out)
         return None
-    try:
-        return ctypes.wstring_at(out.value)
-    finally:
-        ole.CoTaskMemFree(out)
+    try: return ctypes.wstring_at(out.value)
+    finally: ole.CoTaskMemFree(out)
 def _resolved(path, resolve):
     """Final path of the nearest existing node, with the missing tail re-appended."""
     for node in (path, *path.parents):
-        if real := resolve(node):
-            return Path(real) / path.relative_to(node)
+        if real := resolve(node): return Path(real) / path.relative_to(node)
     return path
 def _under(path, roots):
     norm = os.path.normcase(str(path)).rstrip("\\/")
     return any(norm == r or norm.startswith(r + os.sep) for r in roots)
 def _cloud_hit(path, real, clouds, probe):
     """ONEDRIVE_ENV_ROOT for either spelling, else the first cloud/recall ancestor of the resolved path."""
-    if _under(path, clouds) or _under(real, clouds):
-        return {"path": str(path), "reason": "ONEDRIVE_ENV_ROOT"}
+    if _under(path, clouds) or _under(real, clouds): return {"path": str(path), "reason": "ONEDRIVE_ENV_ROOT"}
     for node in (real, *real.parents):
-        if node.parent == node:
-            return None
-        try:
-            info = probe(node)
-        except OSError as exc:
-            return {"path": str(path), "ancestor": str(node), "reason": f"PROBE_FAILED:{exc.errno}"}
+        if node.parent == node: return None
+        try: info = probe(node)
+        except OSError as exc: return {"path": str(path), "ancestor": str(node), "reason": f"PROBE_FAILED:{exc.errno}"}
         if info and (info[0] & RECALL_ON_DATA_ACCESS or is_cloud_tag(info[1])):
             return {"path": str(path), "ancestor": str(node), "reason": f"CLOUD_REPARSE:{info[1]:#010x}"}
     return None
@@ -411,8 +400,7 @@ def guard_onedrive_runtime_paths(roots, *, probe=None, env=None, resolve=None, d
         path = Path(os.path.abspath(root))
         real = _resolved(path, resolve)
         hit = {"path": str(path), "reason": "ONEDRIVE_KFM_DOCUMENTS"} if _under(real, kfm) else None
-        if hit := hit or _cloud_hit(path, real, clouds, probe):
-            hits.append(hit | ({"resolved": str(real)} if real != path else {}))
+        if hit := hit or _cloud_hit(path, real, clouds, probe): hits.append(hit | ({"resolved": str(real)} if real != path else {}))
     return {"status": "FAIL" if hits else "PASS", "code": "ONEDRIVE_MUTABLE_ROOT" if hits else None, "hits": hits}
 class WinInputApi:
     """Thin user32/kernel32 adapter; tests inject a fake with the same methods."""
@@ -444,13 +432,10 @@ class WinInputApi:
         return pid.value
     def process_start(self, pid):
         handle = self.k.OpenProcess(0x1000, False, pid)
-        if not handle:
-            return None
+        if not handle: return None
         times = [ctypes.c_ulonglong() for _ in range(4)]
-        try:
-            return times[0].value if self.k.GetProcessTimes(handle, *map(ctypes.byref, times)) else None
-        finally:
-            self.k.CloseHandle(handle)
+        try: return times[0].value if self.k.GetProcessTimes(handle, *map(ctypes.byref, times)) else None
+        finally: self.k.CloseHandle(handle)
     def close_ime(self, pid, hwnd):
         from modops_ime import close_window_ime
         return close_window_ime(pid, hwnd)
@@ -468,8 +453,7 @@ class EnglishInputSession:
     def enforce_on_hwnd(self, pid, hwnd, *, expected_start, ready=True):
         """Owned PID + creation time first; WM_IME_CONTROL (close_ime) only after the main-menu ready signal."""
         owned = expected_start is not None and self.api.pid_of(hwnd) == pid
-        if not owned or self.api.process_start(pid) != expected_start:
-            return {"status": "IME_OWNERSHIP_MISMATCH", "pid": pid, "hwnd": hwnd}
+        if not owned or self.api.process_start(pid) != expected_start: return {"status": "IME_OWNERSHIP_MISMATCH", "pid": pid, "hwnd": hwnd}
         self.pid = pid
         sent = self.api.send(hwnd, WM_INPUTLANGCHANGEREQUEST, 0, HKL_EN_US)
         return {"status": "ENGLISH_REQUESTED" if sent else "SEND_TIMEOUT", "ime": self.api.close_ime(pid, hwnd) if ready else None}
@@ -514,42 +498,34 @@ def resolve_culprit(parsed, owner_of):
     or another of the top-N non-system stack frames owned by the same mod."""
     head = [(parsed["module"], parsed["rva"])] if parsed.get("module") else []
     top = _top_frames(head + list(parsed.get("frames") or ()))
-    if not top:
-        return {"mod": "unknown", "reason": "ONLY_CORE_HOOK_FRAMES"}
+    if not top: return {"mod": "unknown", "reason": "ONLY_CORE_HOOK_FRAMES"}
     (module, rva), mod = top[0], owner_of(top[0][0])
     faulting = _base(parsed.get("module")) == module
     regs = [x for x in (*parsed.get("files", ()), *parsed.get("assets", ())) if mod and owner_of(x) == mod]
     stack = sorted({f"STACK_FRAME:{m}" for m, _ in top[1:] if mod and m != module and owner_of(m) == mod})
     evidence = ["EXCEPTION_MODULE"] * faulting + regs + stack
-    if mod and evidence:
-        return {"mod": mod, "module": module, "rva": rva, "evidence": evidence}
+    if mod and evidence: return {"mod": mod, "module": module, "rva": rva, "evidence": evidence}
     return {"mod": "unknown", "reason": "UNCORROBORATED", "module": module, "rva": rva}
 def root_cause_key(parsed):
     """(fault_module_basename, module_relative_offset, exception_code, top_non_system_frame) for repeat-halt."""
     top = _top_frames(parsed.get("frames") or ())
     return (_base(parsed.get("module")), f"{parsed.get('rva') or 0:X}", str(parsed.get("exception") or "").upper(),
             f"{top[0][0]}+{top[0][1]:X}" if top else "")
-def root_cause_hash(parsed):
-    return hashlib.sha256("|".join(root_cause_key(parsed)).encode("utf-8")).hexdigest()
+def root_cause_hash(parsed): return hashlib.sha256("|".join(root_cause_key(parsed)).encode("utf-8")).hexdigest()
 def triage_crash_and_quarantine(parsed, history, *, owner_of, quarantine, max_quarantine_retries=2):
     """VERIFY triage: one quarantine per crash, at most two per run; any repeated root cause halts at once."""
     culprit = resolve_culprit(parsed, owner_of)
     digest = root_cause_hash(parsed)
-    if digest in history:
-        return {"status": "REPEAT_ROOT_CAUSE_HALT", "root_cause": digest, "culprit": culprit}
-    if len(history) >= max_quarantine_retries:
-        return {"status": "QUARANTINE_RETRIES_EXHAUSTED", "root_cause": digest, "culprit": culprit}
+    if digest in history: return {"status": "REPEAT_ROOT_CAUSE_HALT", "root_cause": digest, "culprit": culprit}
+    if len(history) >= max_quarantine_retries: return {"status": "QUARANTINE_RETRIES_EXHAUSTED", "root_cause": digest, "culprit": culprit}
     history.append(digest)
-    if culprit["mod"] == "unknown":
-        return {"status": "NO_CORROBORATED_CULPRIT", "root_cause": digest, "culprit": culprit}
+    if culprit["mod"] == "unknown": return {"status": "NO_CORROBORATED_CULPRIT", "root_cause": digest, "culprit": culprit}
     return {"status": "QUARANTINED", "root_cause": digest, "culprit": culprit, "result": quarantine(culprit["mod"])}
 VISION_ABSENT_REASONS = frozenset(("NOT_INSTALLED", "LOCAL_PORT_CLOSED", "LOCAL_CPU_SERVICE_DOWN"))
 NATIVE_STAGES = ("startup", "actions", "perf", "face_discoloration_fix")
 def _ui_no_backend_ok(ui):
-    try:
-        from modops_worldqa import _ui_no_backend_ok as ok
-    except ImportError:
-        return False
+    try: from modops_worldqa import _ui_no_backend_ok as ok
+    except ImportError: return False
     return ok(ui)
 def _native_ui_pass(ui):
     num = lambda k: ui.get(k) if isinstance(ui.get(k), (int, float)) and not isinstance(ui.get(k), bool) else None
@@ -561,8 +537,7 @@ def deterministic_native_verdict(res, listing, *, smoke=False, native_ui=None):
     if not all(isinstance(x, dict) for x in (res, listing, native_ui)) or listing.get("error") or listing.get("light") is not False:
         return None
     rows = {r.get("name"): r for r in listing.get("backends") or () if isinstance(r, dict)}
-    if any(str(r.get("reason") or "").endswith("NOT_PROBED") for r in rows.values()):
-        return None
+    if any(str(r.get("reason") or "").endswith("NOT_PROBED") for r in rows.values()): return None
     jobs = [e.get("backend") if isinstance(e, dict) else e for e in (listing.get("jobs") or {}).get("vision") or ()]
     vision = {b for b in jobs if b != "none"} | {n for n, r in rows.items() if r.get("vision") is True}
     absent = VISION_ABSENT_REASONS | ({"DISABLED_BY_ENV"} if os.environ.get("MODOPS_NO_MODEL_CONFIG") == "1" else set())
@@ -571,9 +546,7 @@ def deterministic_native_verdict(res, listing, *, smoke=False, native_ui=None):
     st = lambda k: res[k].get("status") if isinstance(res.get(k), dict) else None
     if any(st(k) != "PASS" for k in NATIVE_STAGES) or st("combat_qa") not in (("PASS", "SKIPPED_SMOKE") if smoke else ("PASS",)):
         return None
-    if st("extra_actions") not in ("PASS", "PASS_WITH_NATIVE_EXCEPTIONS") or st("save_check") != "PASS":
-        return None
+    if st("extra_actions") not in ("PASS", "PASS_WITH_NATIVE_EXCEPTIONS") or st("save_check") != "PASS": return None
     checks = res["ui_qa"].get("checks") if isinstance(res.get("ui_qa"), dict) else None
-    if not isinstance(checks, list) or any(not isinstance(c, dict) or c.get("status") == "NATIVE_UNAVAILABLE" for c in checks):
-        return None
+    if not isinstance(checks, list) or any(not isinstance(c, dict) or c.get("status") == "NATIVE_UNAVAILABLE" for c in checks): return None
     return "DETERMINISTIC_NO_BACKEND" if _native_ui_pass(native_ui) and _ui_no_backend_ok(res["ui_qa"]) else None

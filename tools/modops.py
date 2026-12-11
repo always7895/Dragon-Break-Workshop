@@ -3563,8 +3563,9 @@ def _report_face_forward_leftovers(ctx, result):
         except OSError as err: print(f"[face-forward] warning: face regression not recorded: {err}")
     if missing: print(f"[face-forward] FACE_REGRESSION: {len(missing)} NPC(s) the EasyNPC gate left to Face Forward are not repaired: " + ", ".join(missing[:10]) + (", ..." if len(missing) > 10 else ""))
     return missing
-def go_cht_fill(ctx):
-    go_lstring_repair(ctx)
+def go_cht_fill(ctx, lstring=True):
+    if lstring: go_lstring_repair(ctx)
+    else: record_tool(ctx, "lstring", "CURRENT", "no tool ran and no plugin or profile list changed since this go's first pass; not rescanned")
     try: return generate_cht_fill(ctx)
     except Exception as exc:
         print(f"[cht] warning: fill generation failed: {exc}")
@@ -3773,8 +3774,22 @@ def run_texture_qa(ctx, entries, *, changed_mods=()):
         report = {"schema": "modops.textures.v2", "status": "ERROR", "error_type": type(exc).__name__, "reason": str(exc), "rows": [], "purple_count": 0, "purple_gate": "UNVERIFIED", "purple_outside_allowlist": None, "degraded_count": 0, "unreachable_count": 0}
         with contextlib.suppress(Exception): write_json(ctx.profile_dir / "modops-textures.json", report)
         return report
-def go_texture_refresh(ctx, entries):
+def _go_mark(ctx, entries):  # tool decisions, fresh autogen rows, profile lists and mesh/texture/plugin/strings stats of the folders go steps write; shortcut: a new step writing into another mod must add its folder here
+    import modops_faceforward as ff, modops_lstring as ls
+    todo, stats = [r for r in (ctx.mo2 / "overwrite", *(ctx.mo2 / "mods" / n for n in {ff.MOD, ls.OVERLAY_MOD, *(e["name"] for e in entries if isinstance(e, dict) and e.get("kind") in ("generated", "translation"))})) if r.is_dir()], []
+    try:
+        while todo:
+            with os.scandir(todo.pop()) as it:
+                for e in it:
+                    if e.is_dir(follow_symlinks=False): todo.append(e.path)
+                    elif e.name.casefold().endswith((".nif", ".dds", ".bsa", ".ba2", ".esp", ".esm", ".esl", "strings")): stats.append((e.path, (st := e.stat()).st_size, st.st_mtime_ns))
+        return {t: len(v) for t, v in (getattr(ctx, "_go_report", None) or {}).get("tools", {}).items()}, list(getattr(ctx, "_autogen_fresh", None) or []), [sha256(p) if p.is_file() else None for p in (ctx.profile_dir / "modlist.txt", ctx.profile_dir / "plugins.txt")], sorted(stats)
+    except OSError: return None
+def _go_unchanged(ctx, entries, mark):  # only CURRENT tool decisions since the mark and no file a go step writes changed
+    return mark is not None and (now := _go_mark(ctx, entries)) is not None and now[1:] == mark[1:] and all(d.get("decision") == "CURRENT" for t, v in ((getattr(ctx, "_go_report", None) or {}).get("tools") or {}).items() for d in v[mark[0].get(t, 0):])
+def go_texture_refresh(ctx, entries, unchanged=False):
     if ctx.dry: return None
+    if unchanged: return record_tool(ctx, "textures", "CURRENT", "no tool ran and no generated mesh, texture or plugin changed since this go's first pass; not rescanned")
     return _log_ret("[textures] material QA again over this go's generated outputs (purple gate)", run_texture_qa(ctx, entries, changed_mods=([e["name"] for e in entries if isinstance(e, dict) and e.get("kind") == "generated"] + ["ModOps - Conflict Patch", "ModOps - CHT Fill"])))
 def _go_lock_paths(ctx):
     stem = hashlib.sha256(ctx.profile.casefold().encode("utf-8")).hexdigest()[:20]
@@ -4192,7 +4207,7 @@ def run_go(args):
         write_profile(ctx,entries)
         from modops_size import commit_go_size
         commit_go_size(ctx, load_json(ctx.catalogue))
-        run_texture_qa(ctx, entries, changed_mods=touched)
+        tex_mark = _go_mark(ctx, entries) if run_texture_qa(ctx, entries, changed_mods=touched).get("status") == "COMPLETE" else None  # a partial or failed first pass is always redone
         refresh_grass()
         print("[capacity] 254 full / 4096 light; flag only safe ESPs")
         cap=capacity(ctx,fix=True)
@@ -4240,7 +4255,7 @@ def run_go(args):
             print("[conflicts] skipped (no patches, dirty plugins or Synthesis configured)")
             print(f"[clean-masters] {json.dumps(clean_official_masters(ctx))}")
         print("[lstring] repair malformed CHT plugins before the generators (EasyNPC input)")
-        go_lstring_repair(ctx)
+        ls_mark = _go_mark(ctx, entries) if go_lstring_repair(ctx) is not None else None
         refresh_grass()
         print("[generate] Pandora, PGPatcher, prebuilt LOD outputs")
         generated_changed=generate(ctx,entries)
@@ -4267,7 +4282,7 @@ def run_go(args):
         refresh_grass()
         print("[cht] generate Traditional Chinese fill after final LOOT")
         repair_cht_fill_private_acl(ctx)
-        go_cht_fill(ctx)
+        go_cht_fill(ctx, lstring=not _go_unchanged(ctx, entries, ls_mark))
         refresh_grass()
         print("[face-forward] repair winning NPCs whose head parts no longer exist")
         go_face_forward(ctx, entries)
@@ -4319,7 +4334,7 @@ def run_go(args):
     go_refcount_report(ctx)
     go_deleted_records_gate(ctx)
     _req(not (synthesis_order_hash and sha256(ctx.profile_dir / "plugins.txt") != synthesis_order_hash), "plugin activation changed after Synthesis; rerun go to rebuild before QA")
-    go_texture_refresh(ctx, entries)
+    go_texture_refresh(ctx, entries, unchanged=_go_unchanged(ctx, entries, tex_mark))
     require_critical_gates(ctx)
     refresh_grass(generate=True)
     check_cht_fill_receipt((fill_folder := ctx.mo2 / "mods" / "ModOps - CHT Fill"), "before-launch", cht_fill_enabled(ctx.profile_dir))

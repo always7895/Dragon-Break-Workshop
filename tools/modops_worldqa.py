@@ -522,7 +522,7 @@ def _console_open_proof(before, after, paused, world_closed):
         paused_delta, threshold = grid_luminance_difference(after["image"], paused["image"]), round(max(1.5, min(8.0, 0.12 * before["image"]["mean_luma"])), 3)
     except (KeyError, ValueError, TypeError, AttributeError): return info
     direction = "darkening" if signed_delta < -threshold else ("brightening" if signed_delta > threshold else "mixed")
-    reason = "CONSOLE_STATE_UNCERTAIN" if paused_delta > info["pause_limit"] or (direction != "mixed" and (direction == "brightening" or world_closed.get("source") != "unobscured_main_menu") and not _postload_console_panel_proof(after).get("panel_detected")) else ("CONSOLE_NOT_OPEN" if raw_delta <= threshold else "OPEN_PROOF")  # in the world a shift with no panel is a console closing or a passing shadow; the static main menu has its typed-panel check
+    reason = "CONSOLE_STATE_UNCERTAIN" if paused_delta > info["pause_limit"] or (raw_delta > threshold and (direction == "brightening" or world_closed.get("source") != "unobscured_main_menu") and not _postload_console_panel_proof(after).get("panel_detected")) else ("CONSOLE_NOT_OPEN" if raw_delta <= threshold else "OPEN_PROOF")  # in the world a shift with no panel is a console closing or a passing shadow; the static main menu has its typed-panel check
     info.update(grid_delta=raw_delta, signed_grid_delta=signed_delta, paused_grid_delta=paused_delta, direction=direction,
                 threshold=threshold, noise_floor=CONSOLE_STILL_GRID_NOISE, reason=reason)
     return info
@@ -601,8 +601,7 @@ def _read_native_reply(path):
         handle = wapi(k, "CreateFileW", ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32,
                       ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p)(str(path), 0x80000000, 0x7, None, 3, 0x80, None)
         if handle == ctypes.c_void_p(-1).value: raise ctypes.WinError(ctypes.get_last_error())
-        try:
-            fd = msvcrt.open_osfhandle(handle, os.O_RDONLY | os.O_BINARY)
+        try: fd = msvcrt.open_osfhandle(handle, os.O_RDONLY | os.O_BINARY)
         except BaseException:
             wapi(k, "CloseHandle", wintypes.BOOL, ctypes.c_void_p)(ctypes.c_void_p(handle))
             raise
@@ -658,8 +657,7 @@ class NativeQAControl:
                 ws = self.clock()
                 try:
                     if require_desktop_lease("worldqa_native_request") is not None: check_guard(guard)
-                    try:
-                        atomic_replace_bytes(self.request_path, f"{ident} {command}\n".encode("ascii"), make_parents=True)
+                    try: atomic_replace_bytes(self.request_path, f"{ident} {command}\n".encode("ascii"), make_parents=True)
                     finally: timings["write_s"] += max(0.0, self.clock() - ws)
                     written_at = self.clock()
                     break
@@ -706,8 +704,7 @@ class NativeQAControl:
         while not predicate(reply):
             _must(self.clock() < deadline, "NATIVE_STATE_UNVERIFIED", NativeQAError)
             self.sleep(0.1)
-            try:
-                reply = self.request("state", guard=guard, timeout=min(NATIVE_REQUEST_TIMEOUT_S, max(0.05, deadline - self.clock())))
+            try: reply = self.request("state", guard=guard, timeout=min(NATIVE_REQUEST_TIMEOUT_S, max(0.05, deadline - self.clock())))
             except NativeQAError as exc:
                 if not retry_timeouts or str(exc) not in NATIVE_RERUN_ERRORS: raise
         return reply
@@ -1795,8 +1792,7 @@ def _locked_qa_history(path, *, delete):
     with contextlib.ExitStack() as stack:
         for folder in reversed(path.absolute().parents): stack.callback(close, open_verified(folder, 0x81, 0x3, 0x02000000, directory=True))
         handle = open_verified(path, 0x80000000 | (0x10000 if delete else 0x40000000), 0, 0, directory=False)
-        try:
-            fd = msvcrt.open_osfhandle(handle, os.O_BINARY | (os.O_RDONLY if delete else os.O_RDWR))
+        try: fd = msvcrt.open_osfhandle(handle, os.O_BINARY | (os.O_RDONLY if delete else os.O_RDWR))
         except BaseException:
             close(handle)
             raise
@@ -2410,8 +2406,7 @@ _MENU_STALL_BG = {"grid_size": [16, 9], "grid": list(base64.b64decode("iX6HycSte
 _MENU_STALL_NEWS_OVERLAY = {"grid_size": [16, 9], "grid": list(base64.b64decode("b2hznZaJZmR2lpWUmJKKfXRvY0xfXVJLV2hqdoaaf1xSS0VJWFVaUlRUVmBmcXhYETJQXmVaXWZlYGhYTl9AMgUJJ0dgVWBna2JgRzpHLj0HAQsPNz8+PS4hKh0UBAIcAQAAAAADAwQEBQ0QBgECAwIAAAAAAAMEBAQIAwEAAQIEAgAAAAAAAgMEAwAAAAAA"))}
 def _grid_pair_stats(frame, ref):
     if not _save_check_world_frame(frame): return None, None
-    try:
-        return grid_shape_correlation(ref, frame["image"]), grid_luminance_difference(ref, frame["image"])
+    try: return grid_shape_correlation(ref, frame["image"]), grid_luminance_difference(ref, frame["image"])
     except (KeyError, TypeError, ValueError, AttributeError): return None, None
 def menu_stall_news_overlay_proof(frame):
     corr, delta = _grid_pair_stats(frame, _MENU_STALL_NEWS_OVERLAY)
@@ -2810,8 +2805,7 @@ class LiveAdvisor:
             except Exception as exc: error = f"{type(exc).__name__}: {exc}"
             record["latency_s"] = round(self._clock() - started, 2)
             if answers:
-                try:
-                    record["answers"], wants_enter = _parse_answers(answers)
+                try: record["answers"], wants_enter = _parse_answers(answers)
                 except (KeyError, TypeError, ValueError) as exc: error = f"unusable answers: {type(exc).__name__}: {exc}"
             if error: record.update(label="SYSTEMONE_UNVERIFIED", reason=error)
             with self._cv:
@@ -3054,8 +3048,7 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
             current_pids = st.skyrim_pids() if current_pids is None else current_pids
             if getattr(ctx, "_go_launch_budget", None) is not None:
                 import modops
-                try:
-                    modops.game_pid_observed(ctx, current_pids - original_pids)
+                try: modops.game_pid_observed(ctx, current_pids - original_pids)
                 except modops.WerCloneObserved as exc:
                     res["wer_clone"] = exc.records
                     return finish("GAME_CRASH_WER_CLONE", wer_clone=exc.records, crash=latest_crash_now())
@@ -3533,8 +3526,7 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
                 first = read_save_check_state()
                 if not (isinstance(first, dict) and first.get("in_combat") is True): return first
                 quiet = res["save_check_combat_quiet"] = {"before": first}
-                try:
-                    quiet["reply"] = native.request("combat_quiet", guard=_native_poll_guard(ui_sender.guard))
+                try: quiet["reply"] = native.request("combat_quiet", guard=_native_poll_guard(ui_sender.guard))
                 except (NativeQAError, OSError, ValueError) as exc:
                     quiet["error"] = str(exc)
                     return first
@@ -3674,8 +3666,7 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
             if advisor is not None:
                 advisor.join(ADVISOR_JOIN)
                 res["advisor"] = advisor.evidence()
-        with contextlib.suppress(Exception):
-            _awake.close()
+        with contextlib.suppress(Exception): _awake.close()
         _apply_log_gates(ctx, res, state["launched"], finish)
 def live_world_probe(ctx, *, walk_seconds=WALK_SECONDS, idle_seconds=IDLE_SECONDS, screenshots=True, review=False,
                      advisor_client=None, holder=None, save_check=False, visual_checks=False, l3=False, c1=False):
@@ -3709,8 +3700,7 @@ def live_world_probe(ctx, *, walk_seconds=WALK_SECONDS, idle_seconds=IDLE_SECOND
             except QaToolError as exc: res.update(reason="QA_TOOL_REFUSED", stage="setup", error=str(exc))
             except DRIVER_ERRORS as exc: res.update(reason="QA_DRIVER_UNVERIFIED", stage="setup", error=f"{type(exc).__name__}: {exc}")
             else:
-                try:
-                    history = _qa_history_snapshot(ctx) if save_check else None
+                try: history = _qa_history_snapshot(ctx) if save_check else None
                 except OSError as exc:
                     res.update(reason="QA_SAVE_HISTORY_UNVERIFIED", stage="setup", error=str(exc))
                     return res

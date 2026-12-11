@@ -1,4 +1,4 @@
-"""E4: Papyrus stack, d3dx9_42 preload, CommunityShaders and SKSE co-save log gates."""
+"""E4: Papyrus stack, d3dx9_42 preload, CommunityShaders, CS zh_TW, NGIO grass cache and SKSE co-save log gates."""
 import datetime as dt, os, shutil, sys, tempfile, time, unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -102,6 +102,30 @@ class SkseCosave(unittest.TestCase):
                           gates.gate_skse_cosave(bad)["status"], gates.gate_skse_cosave(text.replace("(7 -> 7)", "(65535 -> 65535)", 1))["status"],
                           r["status"], r["reason"], gates.gate_skse_cosave("")["status"], gates.skse_cosave_problems("")))
 
+CS_CHT = ("[10:45:55.793] [26868] [I] [I18n] Initialized. Locale: en  |  11 available locale(s)  |  2282 fallback keys\n"  # live 1.7.104 CommunityShaders 1.9.1 lines
+          "[10:45:55.798] [26868] [I] [I18n] Switched to locale 'zh_TW'.\n"
+          "[10:46:22.192] [26868] [W] [I18n] No supplemental CJK font path candidates for locale display 'es': Espa\u00f1ol\n"
+          "[10:46:22.223] [26868] [I] [I18n] Rebuilt font atlas with locale glyph support for 'zh_TW'\n")
+NGIO = ("[10:45:56:215][info] NGIO-NG v2-0-3-0\n[10:45:56:216][info] Grass Cache Helper NG detected.\n"  # live NGIO-NG 2.0.3 lines
+        "[10:46:22:317][info] Grass Cache is Enabled. PrecacheGrass.txt is not detected, assuming normal usage.\n"
+        "[10:46:43:511][info] Indexed 61732 grass cache files for 64 worldspaces in 2578.9 ms\n")
+
+class ChtAndGrassRuntime(unittest.TestCase):
+    def test_cs_cht_locale_gate(self):
+        rows = [gates.gate_cs_cht(t) for t in (CS_CHT, CS_CHT.replace("Switched to locale 'zh_TW'", "Switched to locale 'en'"), CS_CHT.split("[10:46:22.223]")[0],
+                                               CS_CHT + "[10:46:22.230] [26868] [W] [I18n] No supplemental CJK font path candidates for locale display 'zh_TW'\n",
+                                               CS_CHT + "[10:46:23.000] [26868] [E] Failed to create shader resource view\n", "no timestamps\n")]
+        self.assertEqual([("PASS", "CS_CHT_ACTIVE"), ("UNVERIFIED", "CS_CHT_NOT_CONFIRMED"), ("UNVERIFIED", "CS_CHT_NOT_CONFIRMED"), ("FAIL", "CS_CHT_INIT_ERROR"),
+                          ("FAIL", "CS_CHT_INIT_ERROR"), ("UNVERIFIED", "CS_FORMAT_UNKNOWN")], [(r["status"], r["reason"]) for r in rows])
+        self.assertEqual("locale=zh_TW cjk_atlas=True problems=0", rows[0]["evidence"][0])
+
+    def test_grass_cache_gate(self):
+        rows = [gates.gate_grass_cache(t) for t in (NGIO, NGIO + "[10:47:00:000][error] Failed to load grass cache file\n", NGIO + "[10:48:00:000][info] Game appears to have frozen\n",
+                                                    NGIO.replace("Indexed 61732", "Indexed 0"), NGIO.replace("Grass Cache Helper NG detected.", ""), "")]
+        self.assertEqual([("PASS", "GRASS_CACHE_LOADED", "VERIFIED"), ("FAIL", "GRASS_CACHE_RUNTIME_ERROR", "UNVERIFIED"), ("FAIL", "GRASS_CACHE_RUNTIME_ERROR", "UNVERIFIED")]
+                         + [("UNVERIFIED", "GRASS_CACHE_NOT_CONFIRMED", "UNVERIFIED")] * 3, [(r["status"], r["reason"], r["runtime_evidence"]) for r in rows])
+        self.assertEqual("helper=True enabled=True indexed_files=61732 worldspaces=64 errors=0", rows[0]["evidence"][0])
+
 class EvaluateE4(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="e4-"))
@@ -126,6 +150,17 @@ class EvaluateE4(unittest.TestCase):
         self.ctx.ini = None
         self.assertEqual(("UNVERIFIED", "D3DX9_42_LOG_MISSING", "UNVERIFIED", "CS_STALE_LOG", True),
                          (m["status"], m["reason"], s["status"], s["reason"], all(r["status"] == "UNVERIFIED" for r in gates.evaluate_e4(self.ctx, None, allow=ALLOW).values())))
+
+    def test_evaluate_e4_cht_and_grass_rows(self):
+        rows = gates.evaluate_e4(self.ctx, self.launched, allow=ALLOW)
+        self.assertEqual((("UNVERIFIED", "GRASS_LOG_MISSING", "UNVERIFIED"), "UNVERIFIED"), ((rows["grass_cache"]["status"], rows["grass_cache"]["reason"], rows["grass_cache"]["runtime_evidence"]), rows["cs_cht"]["status"]))
+        (log := self.ini / "SKSE" / "NGIO-NG.log").write_text(NGIO, encoding="utf-8")
+        (self.ini / "SKSE" / "CommunityShaders.log").write_text(CS_CHT, encoding="utf-8")
+        rows = gates.evaluate_e4(self.ctx, self.launched, allow=ALLOW)
+        self.assertEqual(("PASS", "VERIFIED", "PASS"), (rows["grass_cache"]["status"], rows["grass_cache"]["runtime_evidence"], rows["cs_cht"]["status"]))
+        os.utime(log, (old := self.launched - 10 * 86400, old))
+        g = gates.evaluate_e4(self.ctx, self.launched, allow=ALLOW)["grass_cache"]
+        self.assertEqual(("UNVERIFIED", "GRASS_STALE_LOG", "UNVERIFIED", str(log)), (g["status"], g["reason"], g["runtime_evidence"], g["path"]))
 
 if __name__ == "__main__":
     unittest.main()

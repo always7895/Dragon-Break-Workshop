@@ -228,6 +228,13 @@ class Stage(unittest.TestCase):
         shadow, menu = _slc._mod_grid(f("s"), lambda i, v: v - 10.0), {"verified": True, "source": "unobscured_main_menu"}  # a passing shadow darkens the world with no panel drawn
         self.assertEqual([("darkening", "CONSOLE_STATE_UNCERTAIN"), ("darkening", "OPEN_PROOF")], [(p["direction"], p["reason"]) for p in (wq._console_open_proof(f("b"), shadow, shadow, w) for w in (loaded, menu))])
 
+    def test_mixed_shift_without_panel_is_not_open_proof(self):  # R3 P3: a checkerboard shift nets to "mixed" yet exceeds the threshold
+        f, loaded = _slc.sample_frame, {"verified": True, "source": "skylink_loaded_world", "reason": "SKYLINK_LOADED_WORLD"}
+        mixed = _slc._mod_grid(f("m"), lambda i, v: v + 10.0 if i % 2 else v - 10.0)
+        p = wq._console_open_proof(f("b"), mixed, mixed, loaded)
+        self.assertEqual(("mixed", "CONSOLE_STATE_UNCERTAIN", True), (p["direction"], p["reason"], p["grid_delta"] > p["threshold"]))
+        self.assertEqual(("mixed", "CONSOLE_NOT_OPEN"), (lambda q: (q["direction"], q["reason"]))(wq._console_open_proof(f("b"), f("c"), f("c"), loaded)))
+
     def test_retry_refuses_a_drifting_or_shadowed_console(self):  # Neon R2 P1-1: the negated open probe retried into a night console whose text drifted
         mk = lambda v: {"path": "fake/p.png", "image": {"mean_luma": round((1600.0 + 64 * v) / 144, 2), "spread_luma": 10.0, "grid_size": [16, 9], "grid": [20.0] * 80 + [float(v)] * 64}}
         for b, o, p in ((15, 28, 36), (100, 40, 5), (100, 40, 160)):  # night gray panel with text drift, daytime shadow, bright menu

@@ -45,7 +45,7 @@ def patched():
     stack = contextlib.ExitStack()
     stack.enter_context(mock.patch.object(tr, "is_mojibake_text", lambda t: "Ã" in t, create=True))
     calls = []
-    stack.enter_context(mock.patch.object(tr, "taiwan_unify", lambda t, surface="plugin", include_owner=True: calls.append((t, surface, include_owner)) or unify(t), create=True))
+    stack.enter_context(mock.patch.object(tr, "taiwan_unify", lambda t, surface="plugin", include_owner=True, **_: calls.append((t, surface, include_owner)) or unify(t), create=True))
     return stack, calls
 
 
@@ -184,7 +184,7 @@ class FinalScanGateTests(FakeMO2, unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             allow = Path(tmp) / "allow.json"
             allow.write_text(json.dumps({"entries": [{"surface": "vmad", "record": "QUST", "subrecord": "VMAD", "text": "台灣", "reason": "ok"}]}), encoding="utf-8")
-            with mock.patch.object(tr, "taiwan_unify", lambda t, surface="plugin", include_owner=True: unify(t), create=True), \
+            with mock.patch.object(tr, "taiwan_unify", lambda t, surface="plugin", include_owner=True, **_: unify(t), create=True), \
                  mock.patch.object(tr, "is_mojibake_text", lambda t: False, create=True):
                 rep = fs.verify_final_winners(types.SimpleNamespace(profile="P"), scan=sc, allowlist_path=allow, glyphs=None)
         self.mod("Bad", {"B.esp": b_bad})

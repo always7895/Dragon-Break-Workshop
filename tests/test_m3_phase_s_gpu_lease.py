@@ -241,13 +241,13 @@ class GpuLeaseTests(unittest.TestCase):
             self.assertEqual(0, k32.WaitForSingleObject(h, 0))
             k32.CloseHandle(h)  # the name lives on through the test's own handle below
             dead.append(k32.OpenThread(0x00100000, False, k32.GetCurrentThreadId()))  # SYNCHRONIZE handle: 3.12 join() returns before the OS thread ends
+            self.addCleanup(k32.CloseHandle, dead[0])
         keep = k32.CreateMutexW(None, False, self.mutex)
         self.addCleanup(k32.CloseHandle, keep)
         t = threading.Thread(target=grab)
         t.start()
         t.join()
         self.assertEqual(0, k32.WaitForSingleObject(dead[0], 10_000))  # the mutex is abandoned only once the OS thread is gone; under load that lags join()
-        k32.CloseHandle(dead[0])
 
     def test_zero_overlap_and_owner_record(self):
         with hl.GpuLease(self.root, "ollama", mutex_name=self.mutex):
