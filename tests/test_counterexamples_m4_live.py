@@ -172,5 +172,17 @@ class CounterexamplesM4Live(unittest.TestCase):
             with self.assertRaises(ValueError):
                 stab.tune(ctx, dry_run=True, hardware=hw)
 
+    def test_ce24_cs206_whiterun_sunlit_console_open_proof(self):
+        # CS 2.0.6 Physical Sky sunlit cobblestone: row 5 drops -52 onto row 4 luma, rows 6-8 drop -127, rows 0-3 unchanged
+        b_rows = [138, 112, 77, 57, 65, 114, 152, 110, 165]
+        o_rows = [138, 112, 74, 58, 65, 62, 26, 25, 25]
+        mk = lambda rows: {"path": "x.png", "image": {"mean_luma": sum(rows) / 9, "spread_luma": 30.0, "grid_size": [16, 9], "grid": [float(v + (c % 4) * 10) for v in rows for c in range(16)], "sample_count": 2304}, "window": {"foreground": True, "visible": True, "minimized": False, "width": 3840, "height": 2160}}
+        ok = wq._console_open_proof(mk(b_rows), mk(o_rows), mk(o_rows), LOADED)
+        self.assertEqual("OPEN_PROOF", ok["reason"])
+        # Uniform global shadow must still be rejected as CONSOLE_STATE_UNCERTAIN
+        shad = [max(0, v - 25) for v in b_rows]
+        bad = wq._console_open_proof(mk(b_rows), mk(shad), mk(shad), LOADED)
+        self.assertEqual("CONSOLE_STATE_UNCERTAIN", bad["reason"])
+
 if __name__ == "__main__":
     unittest.main()
