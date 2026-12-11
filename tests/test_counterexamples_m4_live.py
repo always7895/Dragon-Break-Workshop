@@ -200,5 +200,16 @@ class CounterexamplesM4Live(unittest.TestCase):
             self.assertEqual("+A\n+TexGen Output - E114\n-DynDOLOD Output - E115\n+B\n", ml.read_text(encoding="utf-8"))
             self.assertFalse(ag._enable_lod_mod(prof, "TexGen Output - E114"))
 
+    def test_ce27_cs206_auto_exposure_paused_console_proof(self):
+        # CS 2.0.6 eye adaptation raises rows 0-4 by +2.2 while rows 6-8 stay <= 0.4 inside the paused console
+        b_rows = [138, 112, 77, 57, 65, 114, 152, 110, 165]
+        o_rows = [138, 112, 74, 58, 65, 62, 26, 25, 25]
+        p_rows = [140.2, 114.2, 76.2, 60.2, 67.2, 63.3, 26.3, 25.3, 25.3]
+        mk = lambda rows: {"path": "x.png", "image": {"mean_luma": sum(rows) / 9, "spread_luma": 30.0, "grid_size": [16, 9], "grid": [float(v + (c % 4) * 10) for v in rows for c in range(16)], "sample_count": 2304}, "window": {"foreground": True, "visible": True, "minimized": False, "width": 3840, "height": 2160}}
+        self.assertEqual("OPEN_PROOF", wq._console_open_proof(mk(b_rows), mk(o_rows), mk(p_rows), LOADED)["reason"])
+        # Unpaused world moving inside rows 6-8 as well must still be rejected
+        mv = [v + 2.0 for v in o_rows]
+        self.assertEqual("CONSOLE_STATE_UNCERTAIN", wq._console_open_proof(mk(b_rows), mk(o_rows), mk(mv), LOADED)["reason"])
+
 if __name__ == "__main__":
     unittest.main()
