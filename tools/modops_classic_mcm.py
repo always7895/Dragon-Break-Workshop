@@ -59,7 +59,7 @@ def compile_classic_glob_espfe(ctx, specs, *, read_master=None, dry_run=False): 
     for g in specs["globals"]:
         key, local, value = g["master"].casefold(), g["formid"] & 0xFFFFFF, float(g["value"])
         own = cache[key][2].get(len(cache[key][1]) << 24 | local)  # the master's own record, so a true override
-        if own is None or own[1] not in ("s", "l", "f"): raise ValueError("Q2_FORMID_NOT_OVERRIDE")
+        if own is None or own[1] not in ("s", "l", "f") or g.get("edid", own[0]) != own[0]: raise ValueError("Q2_FORMID_NOT_OVERRIDE")  # edid pins the form across master updates
         if own[1] != "f" and not value.is_integer(): raise ValueError("Q2_VALUE_TYPE")
         out.append(((index[key] << 24) | local, own[0], own[1], value))
     if len({o[0] for o in out}) != len(out): raise ValueError("Q2_DUPLICATE_GLOBAL")

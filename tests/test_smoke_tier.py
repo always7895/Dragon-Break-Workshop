@@ -67,11 +67,11 @@ class SmokeTierTests(unittest.TestCase):
 
     def test_1000_selection_cli_guards_and_verify_gate(self):
         self.ctx.size = 1000
-        self.assertEqual((1071, 1000, 0, 1500, "smoke"), (len(modops.read_catalogue(self.ctx)), modops_size.selected_size(self.ctx, self.catalogue), modops_size.parse_size("smoke"), modops_size.parse_size("1500"), modops_size.sizes_json(self.catalogue, 0)["size"]))
+        self.assertEqual((1072, 1000, 0, 1500, "smoke"), (len(modops.read_catalogue(self.ctx)), modops_size.selected_size(self.ctx, self.catalogue), modops_size.parse_size("smoke"), modops_size.parse_size("1500"), modops_size.sizes_json(self.catalogue, 0)["size"]))
         with self.assertRaises(ValueError):
             modops_size.parse_size("0")
         with patch.object(modops_size, "SMOKE_FILE", Path(self.tmp.name) / "missing.json"):
-            self.assertEqual(1071, len(modops.read_catalogue(self.ctx)))
+            self.assertEqual(1072, len(modops.read_catalogue(self.ctx)))
         base = [sys.executable, "-B", str(ROOT / "tools" / "modops.py"), "go", "--profile", "Smoke", "--mo2", self.tmp.name, "--size", "smoke", "--dry-run"]
         res = subprocess.run(base, capture_output=True, text=True, timeout=60)
         self.assertTrue(res.returncode == 0 and "DRY-RUN: 14 enabled entries" in res.stdout and "[save-check] enabled by smoke" in res.stdout, res.stderr)

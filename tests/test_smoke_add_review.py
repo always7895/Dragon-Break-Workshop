@@ -221,11 +221,11 @@ class AddReviewSmoke(FakeMO2, unittest.TestCase):
         ptxt = Path(add.apply_selected(self.ctx, cat, [self.screen()])["manual_page"]).read_text(encoding="utf-8")
         self.assertTrue("Earlier pending" in ptxt and "Base Asset" in ptxt)
         orig = modops.load_json(Path(__file__).resolve().parents[1] / "config/modlist-catalog.json")
-        self.assertEqual((1581, 1072), (len(orig["entries"]), sum(e.get("tier", 1000) == 1000 for e in orig["entries"])))
+        self.assertEqual((1582, 1073), (len(orig["entries"]), sum(e.get("tier", 1000) == 1000 for e in orig["entries"])))
         modops.write_catalogue(self.ctx.catalogue, orig)
         self.ctx.size = 1000
         new = add.screen_one("https://www.nexusmods.com/skyrimspecialedition/mods/999997", orig, ctx=self.ctx, nexus=lambda _: self.info(contents=["Textures/option.dds"]))
-        self.assertTrue((new["entry"]["tier"], new["verdict"], len(modops.load_json(self.ctx.catalogue)["entries"])) == (1000, "REJECT", 1581) and "capacity exceeded at selected size 1000" in " ".join(new["reasons"]))
+        self.assertTrue((new["entry"]["tier"], new["verdict"], len(modops.load_json(self.ctx.catalogue)["entries"])) == (1000, "REJECT", 1582) and "capacity exceeded at selected size 1000" in " ".join(new["reasons"]))
         queries = []
         def fake_nq(q, _v):
             queries.append(q)

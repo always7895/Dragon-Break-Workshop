@@ -416,8 +416,8 @@ RECEIPT_GATES = (  # gate(receipt, rd): rd(name) reads a sibling receipt ({} if 
     ("P-2", "modops-verify.json", lambda r, rd: r.get("schema") in ("modops.verify.v1", "modops.verify.v2")
      and _eq(r, result="VERIFY_PASS", launch_attempts=1, game_closed=True, profile_restored=True)),
     ("P-2", "modops-done.json", lambda r, rd: _eq(r, schema="modops.done.v1", status="DONE")
-     and r.get("open_rows", [x for x in r["rows"] if x["status"] != "DONE"]) == [] and rd("modops-finalscan.json").get("ok") is True),
-    ("P-3", "modops-c1.json", lambda r, rd: _eq(r, schema="modops.c1.v1") and (r.get("fg_ab") is None or _eq(r, fg_rollback=True, selected_fg=False) or _le(r["fg_ab"], worst=1.25))
+     and (r["open_rows"] if "open_rows" in r else [x for x in r["rows"] if x["status"] != "DONE"]) == [] and rd("modops-finalscan.json").get("ok") is True),
+    ("P-3", "modops-c1.json", lambda r, rd: _eq(r, schema="modops.c1.v1") and r.get("status", "PASS") == "PASS" and (r.get("fg_ab") is None or _eq(r, fg_rollback=True, selected_fg=False) or _le(r["fg_ab"], worst=1.25))
      and all(_ge(r["vistas"][v], median_fps=60.0, p1_low_fps=45.0) for v in ("whiterun", "riften", "windhelm"))),  # a C1 FG rollback passes on its FG-off winner
     ("P-3", "modops-readback.json", lambda r, rd: _eq(r, status="PASS") and r.get("differences", r.get("unexpected_overwrite")) == []),
     ("P-4", "modops-world.json", lambda r, rd: _l3(r) or (_eq(r, schema="modops.worldqa.v5", status="PASS", crashed=False)

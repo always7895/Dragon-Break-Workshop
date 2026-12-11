@@ -82,7 +82,8 @@ class EspfeTests(Fixture):
     def test_fail_closed_cases(self):
         cases = {"Q2_MASTER_MISSING": {"master": "Missing.esp", "formid": 0x800, "value": 1},
                  "Q2_FORMID_NOT_OVERRIDE": {"master": "Simple Taxes.esp", "formid": 0x999, "value": 1},
-                 "Q2_VALUE_TYPE": {"master": "Simple Taxes.esp", "formid": 0x801, "value": 1.5}}
+                 "Q2_VALUE_TYPE": {"master": "Simple Taxes.esp", "formid": 0x801, "value": 1.5},
+                 "Q2_FORMID_NOT_OVERRIDE$": {"master": "Simple Taxes.esp", "formid": 0x800, "edid": "Moved", "value": 1}}  # edid drift
         for code, row in cases.items():
             with self.subTest(code), self.assertRaisesRegex(ValueError, code):
                 mcm.compile_classic_glob_espfe(self.ctx, {"globals": [row]}, dry_run=True)
@@ -106,6 +107,28 @@ class EspfeTests(Fixture):
         mod = self.mods / mcm.CLASSIC_MOD_NAME
         self.assertTrue((mod / mcm.CLASSIC_ESP_NAME).is_file())
         self.assertEqual([mcm.CLASSIC_MOD_NAME], sorted(p.name for p in self.mods.iterdir()))
+
+class GoClassicMcmTests(unittest.TestCase):
+    def test_go_compiles_morehud_glob_once_and_retires_it_with_its_master(self):
+        import modops
+        with tempfile.TemporaryDirectory(prefix="dbw-q2go-") as tmp:
+            mo2 = Path(tmp)
+            (src := mo2 / "mods" / "moreHUD").mkdir(parents=True)
+            (prof := mo2 / "profiles" / "P").mkdir(parents=True)
+            src.joinpath("AHZmoreHUD.esp").write_bytes(master_plugin([(0x22ED, "AHZShowIngredientWidget", "s", 1.0), (0x10FDA, "AHZIngredientsWidgetStyle", "s", 0.0)], ["Skyrim.esm"]))
+            for fn, text in (("modlist.txt", "# h\n+moreHUD\n"), ("plugins.txt", "*AHZmoreHUD.esp\n"), ("loadorder.txt", "AHZmoreHUD.esp\n")): (prof / fn).write_text(text, encoding="utf-8")
+            ctx, esp = SimpleNamespace(mo2=mo2, profile_dir=prof, game=None, dry=False), mo2 / "mods" / mcm.CLASSIC_MOD_NAME / mcm.CLASSIC_ESP_NAME
+            status = modops.go_classic_mcm(ctx)["status"]
+            self.assertEqual(("GENERATED", (0x200, ["AHZmoreHUD.esp"], {0x22ED: ("AHZShowIngredientWidget", "s", 0.0)})), (status, mcm.read_plugin(esp.read_bytes())))
+            stamp, rows = esp.stat().st_mtime_ns, lambda: [(prof / fn).read_text(encoding="utf-8").splitlines() for fn in ("modlist.txt", "plugins.txt", "loadorder.txt")]
+            self.assertEqual(("CURRENT", stamp), (modops.go_classic_mcm(ctx)["status"], esp.stat().st_mtime_ns))  # unchanged input: no rewrite
+            self.assertEqual([["# h", "+moreHUD", "+" + mcm.CLASSIC_MOD_NAME], ["*AHZmoreHUD.esp", "*" + mcm.CLASSIC_ESP_NAME], ["AHZmoreHUD.esp", mcm.CLASSIC_ESP_NAME]], rows())
+            (prof / "plugins.txt").write_text("AHZmoreHUD.esp\n*" + mcm.CLASSIC_ESP_NAME + "\n", encoding="utf-8")
+            self.assertEqual(({"status": "OFF", "globals": 0}, False, True), (modops.go_classic_mcm(ctx), esp.exists(), esp.parent.is_dir()))
+            self.assertEqual([["# h", "+moreHUD"], ["AHZmoreHUD.esp"], ["AHZmoreHUD.esp"]], rows())
+            (prof / "plugins.txt").write_text("*AHZmoreHUD.esp\n", encoding="utf-8")
+            src.joinpath("AHZmoreHUD.esp").write_bytes(master_plugin([(0x22ED, "WrongEdid", "s", 1.0)], ["Skyrim.esm"]))
+            self.assertEqual(({"status": "OFF", "globals": 0}, False, True), (modops.go_classic_mcm(ctx), esp.exists(), esp.parent.is_dir()))
 
 def tags(data):
     """Top-level record and GRUP tags, then the records inside each GRUP, in file order."""

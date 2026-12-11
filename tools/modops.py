@@ -2110,7 +2110,7 @@ def enable_lod_outputs(ctx, mods, entries):  # Run 1c: LOD was built for this ex
     key = lambda n: next((b.casefold() for b in autogen.hidden_outputs(autogen.LOD_TOOL_ORDER) if autogen.output_row_matches(n.strip(), b)), n.strip().casefold())  # suffix-less first builds rank as their catalogue rows
     rank, keys, changed = {}, {p.name.casefold(): p.name for m in mods for p in autogen._plugins(ctx.mo2 / "mods" / m)}, False
     for i, n in enumerate(sort_mods(entries)): rank.setdefault(key(n), i)
-    pinned = ("modops - conflict patch", *_PATCH_TAIL_PREFIXES, (_configured_synthesis_output(ctx) or "Synthesis Output").casefold())  # override layers kept above every LOD output
+    pinned = ("modops - conflict patch", "modops - classic mcm globals", *_PATCH_TAIL_PREFIXES, (_configured_synthesis_output(ctx) or "Synthesis Output").casefold())  # override layers kept above every LOD output
     for f, star in ((ctx.profile_dir / "modlist.txt", None), (ctx.profile_dir / "plugins.txt", "*"), (ctx.profile_dir / "loadorder.txt", "")):
         if star is not None and not f.is_file(): continue
         new = list(old := f.read_text(encoding="utf-8-sig").splitlines() if f.is_file() else [])
@@ -2336,7 +2336,7 @@ def _start_new_game_driver(ctx, pid):
         from modops_stability import _skyrim_hwnd
         return _log_ret("[newgame] automatic new game started; landing stays UNVERIFIED until a ready signal", modops_newgame.start_in_background(ctx, spec, pid, sender=modops_newgame.KeySender(_skyrim_hwnd), saves_dir=saves_dir, evidence_path=ctx.profile_dir / "modops-newgame.json"))
     except Exception as exc: return _log_ret("[newgame] not started: " + type(exc).__name__, None)
-_POST_GENERATE_MODS = frozenset(("modops - face forward", "modops - cht fill", "modops - conflict patch", "dyndolod output - e115", "texgen output - e114", "xlodgen terrain output - e113", "grass cache", "modops - grass cache",))
+_POST_GENERATE_MODS = frozenset(("modops - face forward", "modops - cht fill", "modops - conflict patch", "modops - classic mcm globals", "dyndolod output - e115", "texgen output - e114", "xlodgen terrain output - e113", "grass cache", "modops - grass cache",))
 def generate(ctx: Context, entries):
     plan_hash, ordered_mods = sha256_bytes(json.dumps([(e["name"], installed_meta(ctx, e).get("sha256") or e.get("version") or "") for e in entries], ensure_ascii=False).encode("utf-8")), read_modlist_lines(ctx.profile_dir)
     fp_mods = [l for l in ordered_mods if not l.endswith("_separator") and l[1:].casefold() not in _POST_GENERATE_MODS]
@@ -2440,7 +2440,7 @@ def generate(ctx: Context, entries):
                     raise
                 if had_output: shutil.rmtree(previous)
             touched = True
-    if missing_prebuilt := [e["name"] for e in entries if e.get("kind") == "generated" and not any(x in e["name"].casefold() for x in ("pandora", "pgpatcher", "leveled list merge", "conflict patch")) and not (ctx.mo2 / "mods" / e["name"]).is_dir()]:
+    if missing_prebuilt := [e["name"] for e in entries if e.get("kind") == "generated" and not any(x in e["name"].casefold() for x in ("pandora", "pgpatcher", "leveled list merge", "conflict patch", "classic mcm")) and not (ctx.mo2 / "mods" / e["name"]).is_dir()]:
         print("[generate] prebuilt external outputs not present: " + ", ".join(missing_prebuilt))
     if run_autogen(ctx, entries, ordered_mods, himbo_report=himbo_report): touched = True
     advise_owner_run(ctx, entries, ordered_mods)
@@ -2915,15 +2915,16 @@ def run_scale_command(args):
             or (command == "tune" and getattr(args, "c1", False) and result["status"] != "PASS"))
     return 1 if fail else 0
 _PATCH_TAIL_PREFIXES = ("modops - cht fill", "modops - face forward")
-def _conflict_patch_rows(ctx, plugins):
+def _conflict_patch_rows(ctx, plugins, mod=None, own=None, *, append_mod=False):  # mod/own: another owned tail plugin (Classic MCM Globals)
     import modops_conflict_patch as cp
-    name, profile = cp.MOD_NAME.casefold(), ctx.profile_dir
+    mod = mod or cp.MOD_NAME
+    name, profile = mod.casefold(), ctx.profile_dir
     rows = modlist.read_text(encoding="utf-8-sig").splitlines() if (modlist := profile / "modlist.txt").is_file() else []
     is_mine = lambda l: l[:1] in "+-" and l[1:].strip().casefold() == name
     mine = [(i, l) for i, l in enumerate(rows) if is_mine(l)]
     enabled, mod_rows = bool(plugins) and (not mine or mine[0][1].startswith("+")), [l for i, l in enumerate(rows) if not is_mine(l) or (plugins and i == mine[0][0])]
-    if plugins and not mine: mod_rows.insert(next((i for i, l in enumerate(mod_rows) if not l.startswith("#")), len(mod_rows)), "+" + cp.MOD_NAME)
-    updates, ours = {"modlist.txt": mod_rows}, {p.casefold() for p in plugins} | {cp.part_name(n).casefold() for n in range(1, 33)}
+    if plugins and not mine: mod_rows.append("+" + mod) if append_mod else mod_rows.insert(next((i for i, l in enumerate(mod_rows) if not l.startswith("#")), len(mod_rows)), "+" + mod)
+    updates, ours = {"modlist.txt": mod_rows}, {p.casefold() for p in plugins} | (own or {cp.part_name(n).casefold() for n in range(1, 33)})
     for filename, star in (("plugins.txt", "*"), ("loadorder.txt", "")):
         path = profile / filename
         kept = [l for l in (path.read_text(encoding="utf-8-sig").splitlines() if path.is_file() else [])
@@ -3039,6 +3040,26 @@ def go_conflict_patch(ctx, entries=None):
         fp = read_json_or(ctx.mo2 / "mods" / cp.MOD_NAME / cp.RECEIPT_NAME, {})
         report["conflict_patch"] = {"status": result.get("status"), "fingerprint": fp.get("fingerprint") if isinstance(fp, dict) else None}
     return result
+def go_classic_mcm(ctx):  # Q2: classic MCM GLOB overrides in one ESL-flagged .esp (0 full slots), rewritten only when its bytes change
+    import modops_classic_mcm as cm, modops_conflicts as conflicts, modops_translate as tr
+    from types import SimpleNamespace
+    if getattr(ctx, "dry", False): return _log_ret("[classic-mcm] dry run; skipped", {"status": "DRY_RUN"})
+    folder, own, data = ctx.mo2 / "mods" / cm.CLASSIC_MOD_NAME, {cm.CLASSIC_ESP_NAME.casefold()}, None
+    active = [p for p in tr.active_plugins(ctx.profile_dir) if p.casefold() not in own]
+    wanted = [{**g, "formid": int(g["formid"], 16)} for row in load_json(ROOT / "config" / "runtime-settings-presets.json")["classic_papyrus_mcms"] for g in row.get("globals", []) if g["master"].casefold() in {p.casefold() for p in active}]
+    try:
+        if wanted:
+            visible = conflicts.plugin_paths(ctx.mo2, ctx.game, conflicts.ordered_mods(ctx.profile_dir))
+            data = cm.compile_classic_glob_espfe(SimpleNamespace(load_order=active), {"globals": wanted}, read_master=lambda n: Path(visible[n.casefold()]["path"]).read_bytes(), dry_run=True)["bytes"]
+    except Exception as exc: print(f"[classic-mcm] warning: {type(exc).__name__}: {exc}; plugin removed")
+    status = "OFF" if not data else "CURRENT" if (esp := folder / cm.CLASSIC_ESP_NAME).is_file() and esp.read_bytes() == data else "GENERATED"
+    if status == "GENERATED": cm._commit(folder, {cm.CLASSIC_ESP_NAME: data})
+    elif status == "OFF":
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / cm.CLASSIC_ESP_NAME).unlink(missing_ok=True)
+    _conflict_patch_rows(ctx, [cm.CLASSIC_ESP_NAME] if data else [], cm.CLASSIC_MOD_NAME, own, append_mod=True)
+    count = len(wanted) if data else 0
+    return _log_ret(f"[classic-mcm] {status}: {count} global override(s)", {"status": status, "globals": count})
 CHT_FILL_RECEIPT = ".modops-cht-fill.json"
 CHT_FILL_REPORTS = ("cht-fit.json", "cht-dictionary-harvested.json", "cht-fill-summary.json", "cht-todo.json")
 CHT_FILL_PARK = "parked-cht-fill"
@@ -4265,6 +4286,7 @@ def run_go(args):
         require_generator_ownership(ctx)
         require_valid_load_order(ctx)
         print("[conflict-patch] forward tagged and carried conflict winners after final LOOT")
+        go_classic_mcm(ctx)
         go_conflict_patch(ctx, entries)
         refresh_grass()
         print("[localize] existing zh-TW and font overlays")
@@ -4445,7 +4467,7 @@ def _prune_plan(ctx, entries, archives):
     from modops_fonts import FONT_MOD
     from modops_lstring import OVERLAY_MOD as _REPAIR_MOD
     from modops_first_run import MOD_NAME as _FIRST_RUN_MOD
-    keep = {e["name"].casefold() for e in entries} | {"skse scripts", FILL_MOD.casefold(), FONT_MOD.casefold(), _REPAIR_MOD.casefold(), CLEAN_MASTERS_MOD.casefold(), _FIRST_RUN_MOD.casefold(), "modops - face forward", "modops - conflict patch"}
+    keep = {e["name"].casefold() for e in entries} | {"skse scripts", FILL_MOD.casefold(), FONT_MOD.casefold(), _REPAIR_MOD.casefold(), CLEAN_MASTERS_MOD.casefold(), _FIRST_RUN_MOD.casefold(), "modops - face forward", "modops - conflict patch", "modops - classic mcm globals"}
     if ctx.catalogue.is_file():
         from modops_size import future_size_entries
         future = future_size_entries(ctx, load_json(ctx.catalogue))

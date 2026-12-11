@@ -5,7 +5,7 @@ from modops_shared import active_plugins_list, read_json_or
 from modops_tool_engine import PLUGIN_SUFFIXES
 LOD_ESM, LOD_ESP, OCCLUSION = "dyndolod.esm", "dyndolod.esp", "occlusion.esp"
 LOD_PLUGIN_KEYS = (LOD_ESM, LOD_ESP, OCCLUSION)
-LOD_TAIL_PREFIXES = ("modops - conflict patch", "modops - cht fill", "modops - face forward")
+LOD_TAIL_PREFIXES = ("modops - conflict patch", "modops - cht fill", "modops - face forward", "modops - classic mcm globals")
 GATES_FILE, GATES_SCHEMA = "modops-lod-gates.json", "modops.lod-gates.v1"
 def _os_list(fn):
     try: return fn()

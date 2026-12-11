@@ -20,7 +20,7 @@ TEXGEN_SUCCESS, DYNDOLOD_SUCCESS, LOD_FAILURE_REGEX, LOD_LOG_ERRORS = DEFAULT_TO
 NATIVE_OUTPUT_DIRS = {"texgen": "TexGen_Output", "dyndolod": "DynDOLOD_Output"}
 STAGED_TOOL_DIR, _KEEP_STAGED, PENDING_LOD_FILE = "dyndolod-standalone", (".ini",), "modops-autogen-fresh.json"
 LOD_STRING_ONLY_RE = re.compile(r"(?i)^modops - cht (fill|lstring repair)")
-LOD_TAIL_SKIP_RE = re.compile(r"(?i)^modops - face forward")
+LOD_TAIL_SKIP_RE = re.compile(r"(?i)^modops - (face forward|classic mcm globals)")
 _LOD_SHA_CACHE, CONFLICT_PATCH_MOD = {}, "ModOps - Conflict Patch"
 LOD_OUTPUT_PLUGIN_NAMES = ("dyndolod.esp", "dyndolod.esm", "occlusion.esp")
 MODULE_SELECTION = {"op": "click", "id": "btnOK", "name": "OK", "window": "Module Selection", "optional": True, "timeout": 300}
@@ -522,7 +522,7 @@ def _safe_sha_bytes(p):
     try: return sha256_bytes(p.read_bytes())
     except OSError: return "unreadable"
 def easynpc_fingerprint(ctx):
-    base = plugin_fingerprint(ctx, skip=lambda n: bool(OUTPUT_RE.match(n)) or n.casefold().startswith(("easynpc", "modops - cht fill", "modops - conflict patch", "modops - face forward")))
+    base = plugin_fingerprint(ctx, skip=lambda n: bool(OUTPUT_RE.match(n)) or n.casefold().startswith(("easynpc", "modops - cht fill", "modops - conflict patch", "modops - face forward", "modops - classic mcm globals")))
     return sha256_text([base, repair]) if (repair := lstring_repair_rows(ctx)) else base
 def _easynpc_app_dir(local_appdata=None):
     if local_appdata is not None:

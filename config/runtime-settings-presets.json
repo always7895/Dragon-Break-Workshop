@@ -92,7 +92,8 @@
     {"mod": "Toggle Compass Hotkey 1.4", "plugin": "toggle compass hotkey.esp", "script": "hcommcmscript.pex", "bucket": "MCM Recorder", "mechanism": "Keybind and quest state"},
     {"mod": "Immersive Armors 8.1", "plugin": "Hothtrooper44_ArmorCompilation.esp", "script": "ecks_iaconfigmenu.pex", "bucket": "MCM Recorder", "mechanism": "Quest properties"},
     {"mod": "Lucien - Immersive Fully Voiced Male Follower 1.7.2", "plugin": "Lucien.esp", "script": "jr_lucienconfigmenu.pex", "bucket": "MCM Recorder", "mechanism": "Quest properties"},
-    {"mod": "moreHUD Light Master - SE and AE 5.4.7.0", "plugin": "AHZmoreHUD.esp", "script": "ahzconfigmenu.pex", "bucket": "MCM Recorder", "mechanism": "Quest properties and widget state"},
+    {"mod": "moreHUD Light Master - SE and AE 5.4.7.0", "plugin": "AHZmoreHUD.esp", "script": "ahzconfigmenu.pex", "bucket": "GLOB", "mechanism": "GlobalVariable (AHZmoreHUD.esp)",
+     "globals": [{"master": "AHZmoreHUD.esp", "formid": "0x0022ED", "edid": "AHZShowIngredientWidget", "value": 0.0, "reason": "Disable 4x '$UNKNOWN' ('不明') ingredient-effect spam next to flowers/herbs and QuickLoot chests while keeping books-read, known-enchantments, weight/value, and enemy stats."}]},
     {"mod": "Viewable Faction Ranks 1.1.11", "plugin": "ViewableFactionRanks.esp", "script": "FactionRanksMCMBothDLC.pex", "bucket": "MCM Recorder", "mechanism": "Quest properties"},
     {"mod": "Quest Journal Search 1.5.0", "plugin": "QuestJournalSearch.esp", "script": "QJS_MCM.pex", "bucket": "MCM Recorder", "mechanism": "Quest properties"}
   ],

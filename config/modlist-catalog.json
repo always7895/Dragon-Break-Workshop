@@ -56978,6 +56978,14 @@
    "priority": 1580,
    "kind": "generated",
    "plugins": []
+  },
+  {
+   "name": "ModOps - Classic MCM Globals",
+   "generated_output": true,
+   "enabled": true,
+   "priority": 1581,
+   "kind": "generated",
+   "plugins": []
   }
  ],
  "stability_baseline": [

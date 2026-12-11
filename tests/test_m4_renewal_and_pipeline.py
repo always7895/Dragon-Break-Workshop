@@ -515,9 +515,12 @@ class PromotionReceiptTests(Temp):
                  ("readback", "modops-readback.json", "differences", [{"key": "x"}]), ("readback", "modops-readback.json", "status", "FAIL"),
                  ("world", "modops-world.json", "save_check.status", "FAIL"), ("world", "modops-world.json", "crashed", True),
                  ("world", "modops-world.json", "status", "UNVERIFIED"), ("world", "modops-world.json", "l3", dict(L3, cell_asserts=7)),
-                 ("second-go", "modops-second-go.json", "outcome", 1), ("second-go", "modops-second-go.json", "rebuilt", ["dyndolod"]))
+                 ("second-go", "modops-second-go.json", "outcome", 1), ("second-go", "modops-second-go.json", "rebuilt", ["dyndolod"]),
+                 ("c1", "modops-c1.json", "status", "FAIL"), ("c1", "modops-c1.json", "status", "UNVERIFIED"))
         for gate, name, path, value in cases: self.assertEqual([f"modops-{gate}.json"], self.failed(put(name, path, value)), (name, path))
         self.assertEqual(["modops-c1.json"], self.failed(put("modops-c1.json", "vistas.riften.p1_low_fps", 44.9)))
+        done = lambda **kw: lambda d: d.update({"modops-done.json": {"schema": "modops.done.v1", "status": "DONE", **kw}})
+        self.assertEqual(([], ["modops-done.json"], ["modops-done.json"]), (self.failed(done(open_rows=[])), self.failed(done(open_rows=[{"id": "lod"}])), self.failed(done())))  # open_rows alone decides; neither key fails closed
         legacy = {"modops-capacity.json": {"schema": "modops.capacity.v1", "full": 244, "light": 3800, "provisional": 0,
                                            "over_capacity": False, "reference_handles": 700_000},
                   "modops-plugincheck.json": {"status": "PASS", "unresolved_formids": 0, "deleted_records": "GATE_OK"},
