@@ -3055,8 +3055,8 @@ def go_classic_mcm(ctx):  # Q2: classic MCM GLOB overrides in one ESL-flagged .e
     status = "OFF" if not data else "CURRENT" if (esp := folder / cm.CLASSIC_ESP_NAME).is_file() and esp.read_bytes() == data else "GENERATED"
     if status == "GENERATED": cm._commit(folder, {cm.CLASSIC_ESP_NAME: data})
     elif status == "OFF":
-        folder.mkdir(parents=True, exist_ok=True)
-        (folder / cm.CLASSIC_ESP_NAME).unlink(missing_ok=True)
+        if folder.is_dir(): (folder / cm.CLASSIC_ESP_NAME).unlink(missing_ok=True)
+        elif getattr(ctx, "catalogue", None) and Path(ctx.catalogue).is_file() and any(isinstance(e, dict) and str(e.get("name", "")).casefold() == cm.CLASSIC_MOD_NAME.casefold() for e in (load_json(ctx.catalogue).get("mods") or ())): folder.mkdir(parents=True, exist_ok=True)
     _conflict_patch_rows(ctx, [cm.CLASSIC_ESP_NAME] if data else [], cm.CLASSIC_MOD_NAME, own, append_mod=True)
     count = len(wanted) if data else 0
     return _log_ret(f"[classic-mcm] {status}: {count} global override(s)", {"status": status, "globals": count})
