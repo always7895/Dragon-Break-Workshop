@@ -115,6 +115,9 @@
     {"path": "SKSE/Plugins/QuickLootIE.json", "managed_by": "modops_stability.tune"},
     {"path": "SKSE/Plugins/AnimationMotionRevolution.ini", "managed_by": "modops_stability.tune"},
     {"path": "SKSE/Plugins/CBPCSystem.ini", "managed_by": "modops_stability.tune"},
-    {"path": "SKSE/Plugins/GrassControl.ini", "managed_by": "modops_stability.tune"}
+    {"path": "SKSE/Plugins/GrassControl.ini", "managed_by": "modops_stability.tune"},
+    {"path": "SKSE/Plugins/GrassCacheHelperNG.ini", "managed_by": "audit_only", "note": "UseCGID=1 matches the FasterNGIO .cgid cache; AutoGrassDistanceSettings is ignored while GrassControl.ini Extend-grass-distance=true"},
+    {"path": "SKSE/Plugins/tk-dodge.toml", "managed_by": "audit_only", "note": "TK_Dodge_RE.dll 3.3.0 reads tk-dodge.toml + tk-dodge_custom.toml only; uDodgeKey=274 is gamepad LB, keyboard dodge unbound; legacy TK Dodge RE.ini DodgeHotkey is ignored"},
+    {"path": "SKSE/Plugins/Fuz Ro D'oh.ini", "managed_by": "audit_only", "note": "WordsPerSecondSilence=2 x WideCharacterPerWord=3: silent CHT lines hold about 6 characters per second"}
   ]
 }

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import builtins
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import json
 import os
@@ -27,38 +28,63 @@ UNSHARDABLE_MODULES = frozenset((
     "test_loot_timeout", "test_property_invariants",
 ))
 SHARD_HEAVY = frozenset((
-    "test_smoke_synthesis", "test_smoke_install", "test_smoke_worldqa",
-    "test_smoke_model_translate", "test_smoke_grass", "test_static_audit",
-    "test_smoke_translate",
+    "test_smoke_install", "test_smoke_worldqa", "test_smoke_model_translate",
+    "test_smoke_translate", "test_cht_v140_engine",
 ))
 CRITICAL_MODULES = frozenset((
     "test_smoke_service", "test_smoke_models_zero_dependency", "test_smoke_models",
     "test_smoke_reference_index", "test_e9_done_report",
     "test_property_invariants", "test_f14_native_session_expiry",
 ))
-STANDALONE_STAGGER = {"test_qa_coc_fork": 35_000_000, "test_rc20_lease_prune_guards": 32_000_000, "test_release_pipeline": 25_000_000}
-BATCH_WEIGHT_OVERRIDES = {
-    "test_action_qa": 5000,
-    "test_f6_kill_resume": 4300,
-    "test_f2_critical_gates": 4100,
-    "test_smoke_compat": 3200,
-    "test_smoke_cht_fill_go": 3000,
-    "test_smoke_synthesis_go": 3000,
-    "test_smoke_launcher": 3000,
-    "test_t21_round6": 2000,
-    "test_counterexamples_invariants": 1400,
-    "test_smoke_xedit": 2800,
-    "test_smoke_requirements": 2500,
-    "test_t20_fastpath": 2300,
-    "test_universal_models": 2200,
-    "test_t43_camera_los_texgen_complete": 2200,
+# Measured >= 40% idle (sleeps, child-process waits): a small separate lane keeps them off the CPU slots.
+WAIT_BOUND = frozenset((
+    "test_smoke_service", "test_f14_native_session_expiry", "test_smoke_models_zero_dependency",
+    "test_smoke_models", "test_action_qa", "test_qa_coc_fork",
+    "test_smoke_grass", "test_smoke_synthesis", "test_rc20_lease_prune_guards",
+))
+STANDALONE_STAGGER = {"test_qa_coc_fork": 35_000_000, "test_m2_bootstrap_uac": 33_000_000, "test_rc20_lease_prune_guards": 32_000_000, "test_release_pipeline": 25_000_000}
+BATCH_WEIGHT_OVERRIDES = {  # measured standalone milliseconds; unlisted modules use max(250, size // 12)
+    "test_f2_critical_gates": 5500,
+    "test_counterexamples_invariants": 5200,
+    "test_smoke_compat": 5000,
+    "test_smoke_translate_reject_fix": 4900,
+    "test_m3_network_closure": 4300,
+    "test_c2_carbon_fixes": 3900,
+    "test_smoke_cht_fill_go": 3800,
+    "test_s1h_idempotence": 3700,
+    "test_smoke_launcher": 3500,
+    "test_cht_dictionary_quality": 3000,
+    "test_s7_wer_clone_diag": 3000,
+    "test_finalscan": 2900,
+    "test_t21_round6": 2800,
+    "test_f6_kill_resume": 2700,
+    "test_smoke_grass_wire": 2700,
+    "test_finalscan_v140": 2600,
+    "test_smoke_xedit": 2600,
+    "test_t20_fastpath": 2600,
+    "test_universal_models": 2600,
+    "test_static_audit": 2500,
+    "test_smoke_sort": 2400,
+    "test_smoke_tune": 2300,
+    "test_smoke_requirements": 2200,
+    "test_bootstrap_launcher": 2100,
     "test_smoke_tier": 2000,
-    "test_smoke_tune": 2000,
-    "test_smoke_grass_wire": 2000,
-    "test_cht_dictionary_quality": 1900,
-    "test_stale_cht_harvest": 1300,
-    "test_smoke_translate_reject_fix": 1200,
-    "test_precision_required_settings": 600,
+    "test_s2t_taiwan_cases": 1900,
+    "test_a4c_generator_consistency": 1800,
+    "test_precision_required_settings": 1800,
+    "test_smoke_single_launch": 1800,
+    "test_smoke_synthesis_go": 1800,
+    "test_m3_phase_s_gpu_lease": 1700,
+    "test_p3_t12_conflict_patch": 1700,
+    "test_p3_t4_faces": 1700,
+    "test_a2_steady_state": 1600,
+    "test_f13_fastpath_final_seal": 1600,
+    "test_s1_gate_lod": 1600,
+    "test_stale_cht_harvest": 1600,
+    "test_p3_t12_final_winner": 1500,
+    "test_p3_t6_textures": 1500,
+    "test_save_load_check": 1500,
+    "test_t43_camera_los_texgen_complete": 600,
 }
 
 
@@ -75,6 +101,60 @@ def _worker_env(tests_dir: Path, temp_dir: str, pycache_dir: str | None = None) 
     return env
 
 
+def _module_index(tests_dir: Path, module_name: str, cache: dict):
+    """(class defs, import aliases, tree) of one tests/ module, parsed once; None when absent or unreadable."""
+    if module_name not in cache:
+        cache[module_name] = None
+        try:
+            tree = ast.parse((tests_dir / f"{module_name}.py").read_text(encoding="utf-8-sig"))
+        except (OSError, SyntaxError, ValueError):
+            return None
+        aliases = {}
+        for node in tree.body:
+            if isinstance(node, ast.Import):
+                aliases.update({a.asname or a.name: (a.name, None) for a in node.names})
+            elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+                aliases.update({a.asname or a.name: (node.module, a.name) for a in node.names})
+        cache[module_name] = ({n.name: n for n in tree.body if isinstance(n, ast.ClassDef)}, aliases, tree)
+    return cache[module_name]
+
+
+def _resolve_base(tests_dir: Path, module_name: str, expr: str, cache: dict):
+    """(module, class) that a base-class expression names inside tests/, else None."""
+    classes, aliases, _ = _module_index(tests_dir, module_name, cache) or ({}, {}, None)
+    head, _, attr = expr.partition(".")
+    if not attr and head in classes:
+        return module_name, head
+    mod, name = aliases.get(head, (None, None))
+    target = (mod, name) if not attr and name else (mod, attr) if attr and "." not in attr and name is None else (None, None)
+    return target if target[0] and _module_index(tests_dir, target[0], cache) else None
+
+
+def _chain(tests_dir: Path, module_name: str, expr: str, cache: dict, seen: frozenset = frozenset()):
+    """(test names, class hook, reaches TestCase, opaque) along a base-class chain, following bases into other tests/ modules.
+
+    A base outside tests/ other than unittest's TestCase or a builtin class, a cycle or a test bound by assignment is opaque: its tests are unknown here."""
+    target = _resolve_base(tests_dir, module_name, expr, cache)
+    node = cache[target[0]][0].get(target[1]) if target and target not in seen else None
+    if node is None:
+        aliases = (_module_index(tests_dir, module_name, cache) or ({}, {}, None))[1]
+        head, _, attr = expr.partition(".")
+        std = (aliases.get(head) == ("unittest", "TestCase") and not attr) or (aliases.get(head) == ("unittest", None) and attr == "TestCase")  # "from ext import TestCase" may carry tests
+        builtin = target is None and not attr and head not in aliases and isinstance(getattr(builtins, head, None), type)
+        return {}, False, std, not (std or builtin)
+    tests, hook, is_tc, opaque = {}, False, False, False  # tests: an ordered set, own methods first
+    for m in node.body:
+        bound = isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef))
+        names = [m.name] if bound else [t.id for t in (getattr(m, "targets", None) or [getattr(m, "target", None)]) if isinstance(t, ast.Name)]
+        tests.update(dict.fromkeys(n for n in names if n.startswith("test")))
+        opaque |= not bound and any(n.startswith("test") for n in names)
+        hook |= any(n in ("setUpClass", "tearDownClass") for n in names)
+    for base in node.bases:
+        b_tests, b_hook, b_tc, b_opaque = _chain(tests_dir, target[0], ast.unparse(base), cache, seen | {target})
+        tests, hook, is_tc, opaque = tests | b_tests, hook or b_hook, is_tc or b_tc, opaque or b_opaque
+    return tests, hook, is_tc, opaque
+
+
 def _discover_module_targets(tests_dir: Path, module_name: str, _temp_dir: str = "") -> list[list[str]]:
     """Return dotted test-ID shards for huge shardable modules, else [[module_name]]."""
     path = tests_dir / f"{module_name}.py"
@@ -83,9 +163,12 @@ def _discover_module_targets(tests_dir: Path, module_name: str, _temp_dir: str =
     try:
         if module_name not in SHARD_HEAVY and path.stat().st_size < SHARD_FILE_BYTES:
             return [[module_name]]
-        tree = ast.parse(path.read_text(encoding="utf-8-sig"))
-    except (OSError, SyntaxError):
+    except OSError:
         return [[module_name]]
+    index: dict = {}
+    if (parsed := _module_index(tests_dir, module_name, index)) is None:
+        return [[module_name]]
+    classes, aliases, tree = parsed
 
     mod_hooks = {"load_tests", "setUpModule", "tearDownModule"}
     for node in tree.body:
@@ -94,39 +177,17 @@ def _discover_module_targets(tests_dir: Path, module_name: str, _temp_dir: str =
         if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id in mod_hooks for t in node.targets):
             return [[module_name]]
 
-    safe_external_bases = {"TestCase", "unittest.TestCase", "FakeMO2"}
-    cls_defs = {n.name: n for n in tree.body if isinstance(n, ast.ClassDef)}
-    tc_cache: dict[str, bool] = {}
-    hook_cache: dict[str, bool] = {}
-
-    def is_tc(name: str) -> bool:
-        if name in tc_cache:
-            return tc_cache[name]
-        node = cls_defs.get(name)
-        if node is None:
-            return name in safe_external_bases
-        tc_cache[name] = any(is_tc(ast.unparse(b)) for b in node.bases)
-        return tc_cache[name]
-
-    def has_hook(name: str) -> bool:
-        if name in hook_cache:
-            return hook_cache[name]
-        node = cls_defs.get(name)
-        if node is None:
-            return name not in safe_external_bases and name != "object"
-        own = any(isinstance(m, ast.FunctionDef) and m.name in ("setUpClass", "tearDownClass") for m in node.body)
-        hook_cache[name] = own or any(has_hook(ast.unparse(b)) for b in node.bases)
-        return hook_cache[name]
-
+    # A TestCase imported into the module also runs under its name; method IDs cannot express that, so unittest takes the module whole.
+    for name, (mod, attr) in aliases.items():
+        if attr and mod != module_name and (info := _chain(tests_dir, module_name, name, index))[2] and (info[0] or info[3]):
+            return [[module_name]]
     shardable, unshardable = [], []
-    for node in tree.body:
-        if not isinstance(node, ast.ClassDef) or not is_tc(node.name):
-            continue
-        methods = [m.name for m in node.body if isinstance(m, ast.FunctionDef) and m.name.startswith("test")]
-        if not methods:
-            continue
-        ids = [f"{module_name}.{node.name}.{m}" for m in methods]
-        (unshardable if has_hook(node.name) else shardable).extend(ids)
+    for name in classes:
+        tests, hook, is_tc, opaque = _chain(tests_dir, module_name, name, index)
+        if opaque:
+            return [[module_name]]  # a base the AST cannot see may bring tests or be the TestCase (even under "class Kid(A): pass"): never drop them by method-sharding
+        if is_tc and tests:
+            (unshardable if hook else shardable).extend(f"{module_name}.{name}.{m}" for m in tests)
     if not shardable:
         return [[module_name]]
     shard_lim = max(2, (len(shardable) + SHARD_MAX_CHUNKS - 1) // SHARD_MAX_CHUNKS) if module_name in SHARD_HEAVY else SHARD_SIZE
@@ -201,56 +262,65 @@ def main(argv=None):
     prewarm_env.pop("PYTHONDONTWRITEBYTECODE", None)
     t0 = time.monotonic()
     results = []
+    wait_w = min(4, max(1, ns.workers // 2)) if ns.workers > 1 else 0  # --workers 1 stays one lane
+    pool = ThreadPoolExecutor(max_workers=max(1, min(ns.workers, (os.cpu_count() or ns.workers) - wait_w)) if wait_w else 1)  # CPU lanes plus the wait lane never exceed the CPU count
+    wait_pool = ThreadPoolExecutor(max_workers=wait_w) if wait_w else pool
     try:
         tasks = []
         batchable = []
         par_mods = [m for m in modules if m not in SERIAL_MODULES]
-        with ThreadPoolExecutor(max_workers=ns.workers) as pool:
-            prewarm = pool.submit(
-                subprocess.run,
-                [sys.executable, "-m", "compileall", "-q", str(tests_dir.parent / "tools")],
-                env=prewarm_env,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                check=False,
-            )
-            for mod, shards in zip(par_mods, pool.map(lambda m: _discover_module_targets(tests_dir, m, run_temp), par_mods)):
-                size = (tests_dir / f"{mod}.py").stat().st_size
-                if len(shards) == 1 and mod not in CRITICAL_MODULES and mod not in SHARD_HEAVY and mod not in UNSHARDABLE_MODULES and mod not in STANDALONE_STAGGER:
-                    batchable.append((BATCH_WEIGHT_OVERRIDES.get(mod, max(250, size // 12)), mod))
-                    continue
-                for idx, targets in enumerate(shards):
-                    label = f"{mod}#{idx}" if len(shards) > 1 else mod
-                    # LPT scheduling: start critical and heavy/sharded modules first.
-                    if mod in CRITICAL_MODULES:
-                        weight = 50_000_000 + size
-                    elif mod in SHARD_HEAVY or len(shards) > 1:
-                        weight = 40_000_000 + size
-                    elif mod in STANDALONE_STAGGER:
-                        weight = STANDALONE_STAGGER[mod] + size
-                    elif mod in UNSHARDABLE_MODULES:
-                        weight = 20_000_000 + size
-                    else:
-                        weight = size
-                    tasks.append((weight, (str(tests_dir), label, targets, run_temp, ns.timeout)))
-            prewarm.result()
-            if batchable:
-                buckets = [[0, []] for _ in range(min(BATCH_GROUPS, len(batchable)))]
-                for b_wt, mod in sorted(batchable, reverse=True):
-                    b = min(buckets, key=lambda item: item[0])
-                    b[0] += b_wt
-                    b[1].append(mod)
-                for idx, (b_wt, mods_grp) in enumerate(buckets):
-                    if mods_grp:
-                        tasks.append((30_000_000 + b_wt, (str(tests_dir), f"batch#{idx}", mods_grp, run_temp, ns.timeout)))
-            tasks.sort(key=lambda item: (-item[0], item[1][1]))
-            futs = [pool.submit(_run_target, task) for _, task in tasks]
-            for fut in as_completed(futs):
-                results.append(fut.result())
+        # -j bounded by --workers: compileall's own process pool never outgrows the run
+        prewarm = pool.submit(
+            subprocess.run,
+            [sys.executable, "-m", "compileall", "-q", "-j", str(ns.workers), str(tests_dir.parent / "tools"), str(tests_dir)],
+            env=prewarm_env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+        for mod, shards in zip(par_mods, pool.map(lambda m: _discover_module_targets(tests_dir, m, run_temp), par_mods)):
+            size = (tests_dir / f"{mod}.py").stat().st_size
+            if len(shards) == 1 and mod not in CRITICAL_MODULES and mod not in SHARD_HEAVY and mod not in UNSHARDABLE_MODULES and mod not in STANDALONE_STAGGER and mod not in WAIT_BOUND:
+                batchable.append((BATCH_WEIGHT_OVERRIDES.get(mod, max(250, size // 12)), mod))
+                continue
+            for idx, targets in enumerate(shards):
+                label = f"{mod}#{idx}" if len(shards) > 1 else mod
+                # LPT scheduling: start critical and heavy/sharded modules first.
+                if mod in CRITICAL_MODULES:
+                    weight = 50_000_000 + size
+                elif mod in SHARD_HEAVY or len(shards) > 1:
+                    weight = 40_000_000 + size
+                elif mod in STANDALONE_STAGGER:
+                    weight = STANDALONE_STAGGER[mod] + size
+                elif mod in UNSHARDABLE_MODULES:
+                    weight = 20_000_000 + size
+                else:
+                    weight = size
+                tasks.append((weight, (str(tests_dir), label, targets, run_temp, ns.timeout)))
+        if (warm := prewarm.result()).returncode:
+            results.append(("compileall", False, None, 0, 0.0, f"compileall exited {warm.returncode}\n{warm.stdout}"))
+        if batchable:
+            buckets = [[0, []] for _ in range(min(BATCH_GROUPS, len(batchable)))]
+            for b_wt, mod in sorted(batchable, reverse=True):
+                b = min(buckets, key=lambda item: item[0])
+                b[0] += b_wt
+                b[1].append(mod)
+            for idx, (b_wt, mods_grp) in enumerate(buckets):
+                if mods_grp:
+                    tasks.append((30_000_000 + b_wt, (str(tests_dir), f"batch#{idx}", mods_grp, run_temp, ns.timeout)))
+        tasks.sort(key=lambda item: (-item[0], item[1][1]))
+        futs = [(wait_pool if task[1].split("#")[0] in WAIT_BOUND else pool).submit(_run_target, task) for _, task in tasks]
+        for fut in as_completed(futs):
+            results.append(fut.result())
         for mod in modules:
             if mod in SERIAL_MODULES:
                 results.append(_run_target((str(tests_dir), mod, [mod], run_temp, ns.timeout)))
     finally:
+        for executor in {pool, wait_pool}:
+            executor.shutdown(wait=False, cancel_futures=True)  # Ctrl-C: queued targets never start
         shutil.rmtree(run_temp, ignore_errors=True)
 
     wall_s = time.monotonic() - t0

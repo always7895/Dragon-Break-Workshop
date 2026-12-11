@@ -234,16 +234,20 @@ class GpuLeaseTests(unittest.TestCase):
         k32 = ctypes.WinDLL("kernel32", use_last_error=True)
         k32.CreateMutexW.restype, k32.CreateMutexW.argtypes = ctypes.c_void_p, (ctypes.c_void_p, ctypes.c_int, ctypes.c_wchar_p)
         k32.WaitForSingleObject.argtypes, k32.CloseHandle.argtypes = (ctypes.c_void_p, ctypes.c_uint32), (ctypes.c_void_p,)
+        k32.OpenThread.restype, k32.OpenThread.argtypes, dead = ctypes.c_void_p, (ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32), []
 
         def grab():
             h = k32.CreateMutexW(None, False, self.mutex)
             self.assertEqual(0, k32.WaitForSingleObject(h, 0))
             k32.CloseHandle(h)  # the name lives on through the test's own handle below
+            dead.append(k32.OpenThread(0x00100000, False, k32.GetCurrentThreadId()))  # SYNCHRONIZE handle: 3.12 join() returns before the OS thread ends
         keep = k32.CreateMutexW(None, False, self.mutex)
         self.addCleanup(k32.CloseHandle, keep)
         t = threading.Thread(target=grab)
         t.start()
         t.join()
+        self.assertEqual(0, k32.WaitForSingleObject(dead[0], 10_000))  # the mutex is abandoned only once the OS thread is gone; under load that lags join()
+        k32.CloseHandle(dead[0])
 
     def test_zero_overlap_and_owner_record(self):
         with hl.GpuLease(self.root, "ollama", mutex_name=self.mutex):

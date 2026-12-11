@@ -41,13 +41,60 @@ class E1FinalVerify(TempCase):
             calls.append("deleted")
             if deleted_error:
                 raise modops.ModopsError(deleted_error)
-        with self._verify_patches( write_profile=mock.patch.object(modops, "write_profile", lambda *a: calls.append("profile")), gates=mock.patch.object(modops, "_post_lod_gates", gates), stage=mock.patch.object(modops, "run_one_game_stage", stage), holders=mock.patch.object(modops, "lod_holders_need_fill", lambda c: holders), patch=mock.patch.object(modops, "go_conflict_patch", lambda c, e: calls.append("patch")), lod_chain=mock.patch.object(modops, "run_lod_chain", side_effect=AssertionError("no second LOD")), post_lod=mock.patch.object(modops, "_post_verify_lod", side_effect=AssertionError("no second LOD")), fill=mock.patch.object(modops, "go_cht_fill", lambda c: calls.append("fill")), face=mock.patch.object(modops, "go_face_forward", lambda c, e: calls.append("face")), pagefile=mock.patch.object(modops, "pagefile_report", lambda: {"status": "REPORTED"}), repair=mock.patch.object(modops, "repair_active_masters", lambda c: calls.append("repair")), owner=mock.patch.object(modops, "require_generator_ownership", lambda c: calls.append("owner")), pgate=mock.patch("modops_plugincheck.gate", lambda c, fix=False, **k: calls.append("plugin_gate")), pend=mock.patch("modops_autogen.load_pending_lod", lambda c: [{"mod": "DynDOLOD Output"}]), clear=mock.patch("modops_autogen.clear_pending_lod", lambda c: calls.append("clear")), deleted=mock.patch.object(modops, "go_deleted_records_gate", deleted), seal=mock.patch("modops_fastpath.seal", lambda *a, **k: calls.append("seal"))):
+        with self._verify_patches( write_profile=mock.patch.object(modops, "write_profile", lambda *a, **k: calls.append("profile")), gates=mock.patch.object(modops, "_post_lod_gates", gates), stage=mock.patch.object(modops, "run_one_game_stage", stage), holders=mock.patch.object(modops, "lod_holders_need_fill", lambda c: holders), patch=mock.patch.object(modops, "go_conflict_patch", lambda c, e: calls.append("patch")), lod_chain=mock.patch.object(modops, "run_lod_chain", side_effect=AssertionError("no second LOD")), post_lod=mock.patch.object(modops, "_post_verify_lod", side_effect=AssertionError("no second LOD")), fill=mock.patch.object(modops, "go_cht_fill", lambda c: calls.append("fill")), face=mock.patch.object(modops, "go_face_forward", lambda c, e: calls.append("face")), pagefile=mock.patch.object(modops, "pagefile_report", lambda: {"status": "REPORTED"}), repair=mock.patch.object(modops, "repair_active_masters", lambda c: calls.append("repair")), owner=mock.patch.object(modops, "require_generator_ownership", lambda c: calls.append("owner")), pgate=mock.patch("modops_plugincheck.gate", lambda c, fix=False, **k: calls.append("plugin_gate")), pend=mock.patch("modops_autogen.load_pending_lod", lambda c: [{"mod": "DynDOLOD Output"}]), clear=mock.patch("modops_autogen.clear_pending_lod", lambda c: calls.append("clear")), deleted=mock.patch.object(modops, "go_deleted_records_gate", deleted), seal=mock.patch("modops_fastpath.seal", lambda *a, **k: calls.append("seal")), readback=mock.patch.object(modops, "go_readback_failed", lambda c, o: False)):
             result = modops.finish_after_lod(ctx, SimpleNamespace(), [], outcome, lod, grass, lambda *a, **k: {})
         return result, calls, budgets, ctx
+    def test_run1c_post_lod_enables_outputs_in_place(self):  # Run 1c: a full re-sort after [lod] CURRENT gave ORDER_DRIFT and english_left=761
+        import modops_autogen as autogen
+        entries = [{"name": n} for n in ("SomeMod", "DynDOLOD Output", "Later")]
+        for name, rows, plugins in (("A: first build, output row missing", "+ModOps - Conflict Patch\n+SomeMod\n+Later\n", "*A.esp\nB.esp\n*ModOps - Conflict Patch.esp\n"),
+                                    ("B: output row disabled", "+ModOps - Conflict Patch\n+SomeMod\n-DynDOLOD Output\n+Later\n", "*A.esp\nB.esp\n*ModOps - Conflict Patch.esp\n"),
+                                    ("C: row enabled, plugins missing or off", "+ModOps - Conflict Patch\n+SomeMod\n+DynDOLOD Output\n+Later\n", "*A.esp\nDynDOLOD.esp\nB.esp\n*ModOps - Conflict Patch.esp\n")):
+            with self.subTest(name):
+                ctx = make_ctx(self.root / name[0])
+                for mod, files in (("SomeMod", ("A.esp", "B.esp")), ("Later", ()), ("ModOps - Conflict Patch", ("ModOps - Conflict Patch.esp",)), ("DynDOLOD Output", ("DynDOLOD.esm", "DynDOLOD.esp", "Occlusion.esp"))):
+                    (ctx.mo2 / "mods" / mod).mkdir(parents=True)
+                    for f in files: (ctx.mo2 / "mods" / mod / f).write_bytes(b"TES4" + mod.encode())
+                (ctx.profile_dir / "modlist.txt").write_text("# header\n" + rows, encoding="utf-8")
+                (ctx.profile_dir / "plugins.txt").write_text(plugins, encoding="utf-8")
+                (ctx.profile_dir / "loadorder.txt").write_text(plugins.replace("*", ""), encoding="utf-8")
+                before = autogen.lod_fingerprint(ctx, {})
+                with self._verify_patches(write_profile=mock.patch.object(modops, "write_profile", side_effect=AssertionError("no full re-sort")), pend=mock.patch("modops_autogen.load_pending_lod", lambda c: [{"mod": "DynDOLOD Output"}]), readback=mock.patch.object(modops, "go_readback_failed", lambda c, o: False)):
+                    self.assertEqual(0, modops.post_lod_final_verify(ctx, SimpleNamespace(), entries, lambda *a, **k: {}))
+                mods, active = (ctx.profile_dir / "modlist.txt").read_text(encoding="utf-8").splitlines(), modops.active_plugins_list(ctx.profile_dir)
+                order = (ctx.profile_dir / "loadorder.txt").read_text(encoding="utf-8").splitlines()
+                self.assertEqual((["# header", "+ModOps - Conflict Patch", "+SomeMod", "+DynDOLOD Output", "+Later"], before, ["DynDOLOD Output"]), (mods, autogen.lod_fingerprint(ctx, {}), ctx._lod_pending_rows))
+                self.assertTrue({"DynDOLOD.esm", "DynDOLOD.esp", "Occlusion.esp"} <= set(active) & set(order) and "B.esp" not in active and "B.esp" in order)
+                self.assertEqual((["A.esp", "B.esp"], "ModOps - Conflict Patch.esp"), ([p for p in order if p in ("A.esp", "B.esp")], active[-1]))
+        self.assertFalse(modops.enable_lod_outputs(ctx, ["DynDOLOD Output"], entries))  # every row and plugin already on: nothing written, no re-lock
+    def test_lod_outputs_rank_by_real_catalogue_below_pinned_layers(self):  # Neon R2 P1-2: suffix-less first builds ranked -1 and went above the Conflict Patch
+        import modops_autogen as autogen
+        entries = json.loads((Path(__file__).resolve().parents[1] / "config" / "modlist-catalog.json").read_text(encoding="utf-8"))["entries"]
+        order = modops.sort_mods(entries)
+        dyn, tex, xlod = (order.index(n) for n in ("DynDOLOD Output - E115", "TexGen Output - E114", "xLODGen Terrain Output - E113"))
+        self.assertTrue(dyn < tex < xlod < order.index("ModOps - CHT Fill") < order.index("ModOps - Conflict Patch"))  # the pinned layers rank last, so a plain rank scan stops on them
+        low, high = order[dyn - 1], order[xlod + 1]
+        for name, pend, rows in (("first build, suffix-less", ["TexGen Output", "xLODGen Terrain Output", "DynDOLOD Output"], ""),
+                                 ("catalogue names, xLODGen row disabled", ["TexGen Output", "xLODGen Terrain Output - E113", "DynDOLOD Output - E115"], "-xLODGen Terrain Output - E113\n")):
+            with self.subTest(name):
+                ctx = make_ctx(self.root / name[:5])
+                for mod, files in ((low, ("A.esp", "B.esp")), (high, ()), ("ModOps - CHT Fill", ("ModOps - CHT Fill.esp",)), ("ModOps - Conflict Patch", ("ModOps - Conflict Patch.esp",)), (pend[2], ("DynDOLOD.esm", "DynDOLOD.esp", "Occlusion.esp")), (pend[0], ()), (pend[1], ())):
+                    (ctx.mo2 / "mods" / mod).mkdir(parents=True)
+                    for f in files: (ctx.mo2 / "mods" / mod / f).write_bytes(b"TES4" + mod.encode())
+                (ctx.profile_dir / "modlist.txt").write_text(f"# header\n+ModOps - Conflict Patch\n+ModOps - CHT Fill\n+{low}\n{rows}+{high}\n", encoding="utf-8")
+                plugins = "*A.esp\nB.esp\n*ModOps - CHT Fill.esp\n*ModOps - Conflict Patch.esp\n"
+                (ctx.profile_dir / "plugins.txt").write_text(plugins, encoding="utf-8")
+                (ctx.profile_dir / "loadorder.txt").write_text(plugins.replace("*", ""), encoding="utf-8")
+                before = autogen.lod_fingerprint(ctx, {})
+                with self._verify_patches(write_profile=mock.patch.object(modops, "write_profile", side_effect=AssertionError("no full re-sort")), pend=mock.patch("modops_autogen.load_pending_lod", lambda c: [{"mod": m} for m in pend]), readback=mock.patch.object(modops, "go_readback_failed", lambda c, o: False)):
+                    self.assertEqual(0, modops.post_lod_final_verify(ctx, SimpleNamespace(), entries, lambda *a, **k: {}))
+                mods, active = (ctx.profile_dir / "modlist.txt").read_text(encoding="utf-8").splitlines(), modops.active_plugins_list(ctx.profile_dir)
+                self.assertEqual((["# header", "+ModOps - Conflict Patch", "+ModOps - CHT Fill", "+" + low, "+" + pend[2], "+" + pend[0], "+" + pend[1], "+" + high], before), (mods, autogen.lod_fingerprint(ctx, {})))
+                self.assertTrue({"DynDOLOD.esm", "DynDOLOD.esp", "Occlusion.esp"} <= set(active) and "B.esp" not in active and "B.esp" in (ctx.profile_dir / "loadorder.txt").read_text(encoding="utf-8").splitlines())
     def test_e1_tail_failures_budget_and_post_lod_gates(self):
         old = make_ctx(self.root)._go_launch_budget
         res, calls, budgets, ctx = self.run_tail({"status": "CURRENT", "pending": ["DynDOLOD Output"]})
-        self.assertTrue(((0, 1, 0, "REPORTED")) == ((res, calls.count("verify"), budgets[0].launch_attempts, ctx._go_report["pagefile"]["status"])) and (["profile", "plugin_gate", "repair", "gates", "gates", "verify"]) == ([c for c in calls if c in ("profile", "plugin_gate", "repair", "owner", "gates", "verify")]) and (old is not budgets[0] and "clear" in calls) and (["gates", "patch", "fill", "face", "gates", "deleted", "verify"]) == ([c for c in calls if c in ("gates", "patch", "fill", "face", "deleted", "verify", "seal")]))
+        self.assertTrue(((0, 1, 0, "REPORTED")) == ((res, calls.count("verify"), budgets[0].launch_attempts, ctx._go_report["pagefile"]["status"])) and (["plugin_gate", "repair", "gates", "gates", "verify"]) == ([c for c in calls if c in ("profile", "plugin_gate", "repair", "owner", "gates", "verify")]) and (old is not budgets[0] and "clear" in calls) and (["gates", "patch", "fill", "face", "gates", "deleted", "verify"]) == ([c for c in calls if c in ("gates", "patch", "fill", "face", "deleted", "verify", "seal")]))
         r_cur, c_cur, _, _ = self.run_tail({"status": "CURRENT"})
         self.assertTrue(r_cur == 0 and "verify" not in c_cur and self.run_tail(None)[:2] == (0, []))
         for kw, exp_fail in (({"lod": {"status": "FAILED", "error": "x"}}, "LOD_FAILED"), ({"lod": {"status": "SKIPPED", "error": "boom"}}, None), ({"lod": {"status": "CURRENT"}, "grass": {"status": "FAILED"}}, "GRASS_FAILED"), ({"lod": {"status": "CURRENT", "pending": ["x"]}, "deleted_error": "winning deleted navmesh: A.esp 00000800"}, "POST_LOD_GATE"), ({"lod": {"status": "CURRENT", "pending": ["x"]}, "gate_error": "capacity"}, "POST_LOD_GATE")):

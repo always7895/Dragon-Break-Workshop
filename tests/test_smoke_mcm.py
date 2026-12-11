@@ -314,8 +314,8 @@ class RuntimeSettingsAuditSmoke(FakeMO2, unittest.TestCase):
 
     def test_mcm_presets_expanded_coverage_and_overwrite_shadow(self):
         presets = json.loads(modops_mcm.PRESETS_FILE.read_text(encoding="utf-8"))
-        self.assertEqual({"CompassNavigationOverhaul"}, set(presets["__policy__"]["defaults_ok"]))
-        for pid in ("AMatterOfTime", "Atlas Map Markers", "Azurite Weathers - MCM", "FloatingSubtitles", "Missives", "PotionDrinkingGrantsAlchemyXP", "SkyUI_SE"):
+        self.assertEqual(set(), set(presets["__policy__"]["defaults_ok"]))
+        for pid in ("AMatterOfTime", "Atlas Map Markers", "Azurite Weathers - MCM", "FloatingSubtitles", "Missives", "PotionDrinkingGrantsAlchemyXP", "SkyUI_SE", "CompassNavigationOverhaul"):
             self.assertIn(pid, presets)
         self.ctx.profile_dir.mkdir(parents=True, exist_ok=True)
         _w(self.ctx.profile_dir / "modlist.txt", f"+{modops_mcm.MOD_NAME}\n+Source\n")

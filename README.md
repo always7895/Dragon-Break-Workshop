@@ -59,7 +59,7 @@ The toolkit assigns these keyboard defaults through `config/mcm-presets.json` (M
 | BFCO: power attack | Numpad 1 | 79 |
 | BFCO: combo power attack | Numpad 3 | 81 |
 
-Already bound by default and left alone: TDM lock-on (middle mouse), TK Dodge (G), Compare Equipment (V), JunkIt (M, N, B), Dialogue History, Open Animation Replacer UI (Shift+O), Immersive Equipment Displays (Backspace). Not assigned: It Just Works (no key needed), Follower Equip Control quick trade (INI-only, no preset channel) and Toggle Compass Hotkey (classic MCM, bind in game).
+Already bound by default and left alone: TDM lock-on (middle mouse), Compare Equipment (V), JunkIt (M, N, B), Dialogue History, Open Animation Replacer UI (Shift+O), Immersive Equipment Displays (Backspace). Not assigned: TK Dodge RE 3.3.0 keyboard dodge (its tk-dodge.toml binds only gamepad LB; G stays free for it), It Just Works (no key needed), Follower Equip Control quick trade (INI-only, no preset channel) and Toggle Compass Hotkey (classic MCM, bind in game).
 
 ## Limits
 

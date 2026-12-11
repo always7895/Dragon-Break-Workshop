@@ -17,7 +17,8 @@
     {"feature": "It Just Works: hotkey", "reason": "unbound on purpose in mcm-presets.json; the watchdog runs without a key"},
     {"feature": "Follower Equip Control: quick trade and SkyUI equip key", "reason": "INI-only keys with no preset channel; optional convenience, default behaviour is playable"},
     {"feature": "Toggle Compass Hotkey 1.4", "reason": "classic Papyrus MCM inside a BSA; cannot be preset, owner binds it in game if wanted"},
-    {"feature": "Precision debug keys", "reason": "debug only, stay unbound"}
+    {"feature": "Precision debug keys", "reason": "debug only, stay unbound"},
+    {"feature": "TK Dodge RE Addon 3.3.0: dodge", "reason": "TK_Dodge_RE.dll 3.3.0 reads only SKSE/Plugins/tk-dodge.toml and tk-dodge_custom.toml; shipped uDodgeKey=274 is gamepad LB, so there is no keyboard dodge key until the owner sets uDodgeKey=34 (G) in tk-dodge_custom.toml; combat QA sends the TKDodgeBack graph event instead"}
   ],
   "vanilla_controls": {
     "1": "Esc", "2": "1 (favorite 1)", "3": "2", "4": "3", "5": "4", "6": "5", "7": "6", "8": "7", "9": "8", "10": "9", "11": "0",
@@ -41,7 +42,7 @@
     {"dik": 29, "use": "Follower Equip Control mod key, Console++, Copy Paste, Dialogue History"},
     {"dik": 32, "use": "Dialogue History global modifier"},
     {"dik": 33, "use": "Photo Mode freeze time, SkyUI group add"},
-    {"dik": 34, "use": "TK Dodge RE dodge (G)"},
+    {"dik": 34, "use": "G kept free for TK Dodge RE: its legacy TK Dodge RE.ini DodgeHotkey=34 is ignored by TK_Dodge_RE.dll 3.3.0 (see not_assigned)"},
     {"dik": 42, "use": "Read Or Take Books, Photo Mode pan, Dialogue History, BTPS cycle modifier, SkyUI equip mode"},
     {"dik": 47, "use": "Compare Equipment NG, Console++ and Copy Paste secondary"},
     {"dik": 48, "use": "JunkIt trash junk"},

@@ -36,7 +36,7 @@ def _known_traditional_characters():
     return frozenset(c for v in ent.values() if isinstance(v, str) for c in v) if isinstance(ent, dict) else frozenset()
 _KNOWN_HAN = _known_traditional_characters()
 SIMPLIFIED_ONLY, _GBK_ST = frozenset(s2twp.simplified_only_characters() - _KNOWN_HAN), frozenset(s2twp._tables()["st_characters"])
-_SOURCE_SIMPLIFIED_HINTS = frozenset("万筑")
+_SOURCE_SIMPLIFIED_HINTS, _ASCII_ALPHA, _CJK_RE = frozenset("万筑"), re.compile("[A-Za-z]"), re.compile("[\u4e00-\u9fff\u3400-\u4dbf\uf900-\ufaff\U00020000-\U0002a6df]")  # _CJK_RE: the _is_cjk ranges
 JA_PLUGIN_MIN_KANA, JA_PLUGIN_SHARE = 5, 0.2
 _IDENT_CHARS = re.compile(r"[A-Za-z0-9_.:\-]+")
 _CAMEL_OR_DIGIT = re.compile(r"[a-z][A-Z]|[A-Za-z][0-9]|[0-9][A-Za-z]")
@@ -45,7 +45,7 @@ _TRANSLATION_KEY = re.compile(r"^\$[A-Za-z_](?:[\x20-\x7a\x7c\x7e]|\{(?:\$[A-Za-
 def is_translation_key(text): return isinstance(text, str) and bool(_TRANSLATION_KEY.match(text.strip()))
 def _is_cjk(ch): return 0x4E00 <= (c := ord(ch)) <= 0x9FFF or 0x3400 <= c <= 0x4DBF or 0xF900 <= c <= 0xFAFF or 0x20000 <= c <= 0x2A6DF
 def _s2twp_output(text):
-    if not any(_is_cjk(ch) for ch in text): return text
+    if not _CJK_RE.search(text): return text
     out, pos = [], 0
     for m in _TAG.finditer(text):
         out.extend((s2twp.convert(text[pos:m.start()]), m.group(0)))
@@ -79,7 +79,7 @@ def _translate_outside_tags(text, glyph):
         pos = m.end()
     return "".join([*out, text[pos:].translate(glyph)])
 def taiwan_unify(text, *, surface="plugin", include_owner=True):
-    if not isinstance(text, str) or not any(_is_cjk(c) for c in text): return text
+    if not isinstance(text, str) or not _CJK_RE.search(text): return text
     glyph, tables, _ = _config(TAIWAN_UNIFY_PATH, _unify_rules)
     (rx, pairs), text = tables[(surface in _UI_SURFACES, bool(include_owner))], _translate_outside_tags(text, glyph)
     if not rx: return text
@@ -88,7 +88,7 @@ def taiwan_unify(text, *, surface="plugin", include_owner=True):
         seen.add(text := nxt)
     return text
 def strip_unify_protected(text):
-    if not isinstance(text, str) or not any(_is_cjk(c) for c in text): return text
+    if not isinstance(text, str) or not _CJK_RE.search(text): return text
     rx = _config(TAIWAN_UNIFY_PATH, _unify_rules)[2]
     return rx.sub("\0", text) if rx else text
 def _translation_for(text, dictionary, surface=None):
@@ -154,12 +154,9 @@ def scan_class(text, pair, *, japanese_plugin=False):
     if (rep := repair_mojibake_text(text)) != text and not is_mojibake_text(rep): return classify_source(rep)
     return classify_source(text)
 def _classify(text, *, source=False):
-    cjk, st = False, (_TAG.sub(" ", text) if source else text)
-    for ch in st:
-        if _is_cjk(ch):
-            cjk = True
-            if ch in SIMPLIFIED_ONLY or (source and ch in _SOURCE_SIMPLIFIED_HINTS): return "CHS"
-    if cjk: return "CHT"
+    st = _TAG.sub(" ", text) if source else text
+    if str.isascii(text): return ("ID" if is_identifier(text) else "EN") if _ASCII_ALPHA.search(st if source else _TAG.sub(" ", text)) else "OTHER"  # same verdict as the loops below, without per-character work
+    if cjk := set(_CJK_RE.findall(st)): return "CHS" if not cjk.isdisjoint(SIMPLIFIED_ONLY) or (source and not cjk.isdisjoint(_SOURCE_SIMPLIFIED_HINTS)) else "CHT"
     latin = accented = 0
     for ch in (st if source else _TAG.sub(" ", text)):
         if ch.isalpha():
@@ -1529,7 +1526,7 @@ def usable_dictionary(entries):
         if rsn: rejected.append({"en": en, "reason": rsn})
         else: usable[en] = taiwan_unify(cht)
     for en, cht in list(usable.items()):
-        if not any(_is_cjk(c) for c in en) and (na := en.translate(_ASCII_PUNCT)) != en and _placeholders(na) == _placeholders(cht): usable.setdefault(na, cht)
+        if not _CJK_RE.search(en) and (na := en.translate(_ASCII_PUNCT)) != en and _placeholders(na) == _placeholders(cht): usable.setdefault(na, cht)
     return usable, rejected
 def _usable_fill_dictionary(sc, dictionary):
     extra = {}

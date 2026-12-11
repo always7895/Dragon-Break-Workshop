@@ -77,6 +77,45 @@ class GrassWiringSmoke(FakeMO2, unittest.TestCase):
                 self.assertEqual(0, modops.main(argv))
             self.assertEqual((True, exp_t), (g.call_args.kwargs["execute"], g.call_args.kwargs["timeout_seconds"]))
 
+    def test_run1c_one_grass_check_per_profile_state(self):  # Run 1c printed [grass] NEEDS_PRECACHE 12 times in one go
+        self.configure(enabled=False)
+        plugins, calls = self.profile / "plugins.txt", []
+        grass = lambda ctx, *, execute=False, timeout_seconds=3600: (calls.append((plugins.read_text(encoding="utf-8"), execute)), {"status": "NEEDS_PRECACHE"})[1]
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(0, self.run_go_mocked(grass))
+        # first check, the rechecks after the grass policy's and the MCM runtime settings' own Skyrim.ini writes, then the generate pass
+        self.assertEqual((4, 4, 0), (len(calls), out.getvalue().count("[grass] NEEDS_PRECACHE: offline cache evidence only"), sum(ex for _, ex in calls)))
+        calls.clear()
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(0, self.run_go_mocked(grass))
+        steady = len(calls)
+        edits = (lambda _: plugins.write_text(plugins.read_text(encoding="utf-8") + "*CHT.esp\n", encoding="utf-8"),  # load order
+                 lambda _: (self.ini / "SkyrimCustom.ini").write_text("[Grass]\niMinGrassSize=60\n", encoding="utf-8"),  # an INI the grass inputs hash
+                 lambda _: (self.mo2 / "overwrite" / "Patch.esp").write_bytes(b"TES4"))  # a plugin rewritten in place
+        for n, edit in enumerate(edits):
+            calls.clear()
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(0, self.run_go_mocked(grass, cht=edit))
+            self.assertEqual(steady + 1, len(calls))
+            if n == 0: self.assertEqual([False, True], ["CHT.esp" in c for c, _ in calls][:2])
+        def flaky(ctx, **kw):  # a check that errored is never memoised
+            if not calls:
+                calls.append(("", False))
+                raise OSError("grass inputs locked")
+            return grass(ctx, **kw)
+        calls.clear()
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(0, self.run_go_mocked(flaky))
+        self.assertEqual(steady + 1, len(calls))
+        self.args.no_world_qa, counts = False, {}  # VERIFY runs the post-verify grass step
+        for status in ("SKIPPED", "SKIPPED", "DONE", "FAILED"):  # a post-verify grass run that generated or failed is checked again (the generate pass cleared the memo)
+            calls.clear()
+            with mock.patch.object(modops, "_post_verify_grass", lambda *a, s=status: {"status": s}), mock.patch.object(modops, "_lod_decision", lambda c, o: (False, "off")), mock.patch.object(modops, "go_readback_failed", lambda c, o: False), contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(int(status == "FAILED"), self.run_go_mocked(grass))  # GRASS_FAILED fails go
+            counts[status] = len(calls)
+        self.assertEqual((counts["SKIPPED"] + 1, counts["SKIPPED"] + 1), (counts["DONE"], counts["FAILED"]))
+
     def test_go_rechecks_consumer_config_advisory_and_safety_errors(self):
         self.configure(timeout=251)
         plugins = self.profile / "plugins.txt"

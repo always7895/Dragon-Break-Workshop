@@ -2000,6 +2000,11 @@ def run_lod_command(ctx):
     with _translate_profile_lock(ctx) as free:
         _req(free, "[lod] another go is running for profile " + ctx.profile)
         return run_lod_chain(ctx, read_catalogue(ctx))
+def _grass_memo_key(ctx):  # shortcut: stat signatures of the profile, INIs and every enabled mod's root and SKSE/Plugins, not hashes; a nested meshes edit in place keeps the old key, so hash those if a generator ever edits them in place
+    def sig(d):
+        try: return os.stat(d).st_mtime_ns, tuple((e.name, e.stat().st_size, e.stat().st_mtime_ns) for e in os.scandir(d) if e.is_file())
+        except OSError: return None
+    return tuple(p.read_bytes() if p.is_file() else None for p in [ctx.profile_dir / "plugins.txt", ctx.profile_dir / "modlist.txt", *(Path(d) / n for d in (ctx.profile_dir, ctx.ini) for n in ("Skyrim.ini", "SkyrimCustom.ini"))]) + tuple((sig(r), sig(r / "SKSE" / "Plugins")) for r in [ctx.mo2 / "overwrite", *(ctx.mo2 / "mods" / m for m in enabled_mods(ctx.profile_dir))])
 def _post_verify_grass(ctx, scale, grass_precache):
     import modops_autogen as autogen
     try:
@@ -2107,6 +2112,22 @@ def _lod_order_inputs(ctx):
             masters_cache[key] = [str(m) for m in plugin_masters(item["path"])] if item else []
         return masters_cache[key]
     return is_master, [p.casefold() for p in (_retained_synthesis(ctx) or {}).get("plugins", [])], masters_of
+def enable_lod_outputs(ctx, mods, entries):  # Run 1c: LOD was built for this exact order, so only the fresh output rows and their plugins change
+    import modops_autogen as autogen
+    key = lambda n: next((b.casefold() for b in autogen.hidden_outputs(autogen.LOD_TOOL_ORDER) if autogen.output_row_matches(n.strip(), b)), n.strip().casefold())  # suffix-less first builds rank as their catalogue rows
+    rank, keys, changed = {}, {p.name.casefold(): p.name for m in mods for p in autogen._plugins(ctx.mo2 / "mods" / m)}, False
+    for i, n in enumerate(sort_mods(entries)): rank.setdefault(key(n), i)
+    pinned = ("modops - conflict patch", *_PATCH_TAIL_PREFIXES, (_configured_synthesis_output(ctx) or "Synthesis Output").casefold())  # override layers kept above every LOD output
+    for f, star in ((ctx.profile_dir / "modlist.txt", None), (ctx.profile_dir / "plugins.txt", "*"), (ctx.profile_dir / "loadorder.txt", "")):
+        if star is not None and not f.is_file(): continue
+        new = list(old := f.read_text(encoding="utf-8-sig").splitlines() if f.is_file() else [])
+        for mod in (mods if star is None else ()):  # a missing output row goes where the catalogue order puts it, a disabled one is switched on
+            if (at := next((i for i, r in enumerate(new) if r[:1] in "+-" and r[1:].strip().casefold() == mod.casefold()), None)) is None: new.insert(next((i for i, r in enumerate(new) if r[:1] in "+-" and not r[1:].strip().casefold().startswith(pinned) and rank.get(key(r[1:]), -1) > rank.get(key(mod), -1)), len(new)), "+" + mod)
+            else: new[at] = "+" + new[at][1:]
+        if star is not None: new = [star + keys[k] if (k := l.strip().lstrip("*").strip().casefold()) in keys else l for l in new] + [star + n for k, n in keys.items() if k not in {l.strip().lstrip("*").strip().casefold() for l in new}]
+        if new != old: write_text(f, "\n".join(new) + "\n")
+        changed = changed or new != old
+    return changed
 def lock_lod_order(ctx):
     import modops_lod
     text = path.read_text(encoding="utf-8-sig").casefold() if (path := ctx.profile_dir / "plugins.txt").is_file() else ""
@@ -2148,8 +2169,9 @@ def post_lod_final_verify(ctx, args, entries, capacity_fn):
     report["pagefile"] = pagefile_report()
     print("[pagefile] " + json.dumps(report["pagefile"], sort_keys=True) + " (read only)")
     try:
-        write_profile(ctx, entries)
         ctx._lod_pending_rows = [r["mod"] for r in autogen.load_pending_lod(ctx)]
+        enable_lod_outputs(ctx, ctx._lod_pending_rows, entries)
+        lock_lod_order(ctx)  # idempotent, so a profile whose rows were already on still gets the DynDOLOD plugin order
         from modops_plugincheck import gate as plugin_gate
         plugin_gate(ctx, fix=True)
         repair_active_masters(ctx)
@@ -2718,8 +2740,7 @@ def clean_official_masters(ctx: Context):
             if not enabled:
                 rows = (modlist := ctx.profile_dir / "modlist.txt").read_text(encoding="utf-8-sig").splitlines()
                 if (idx := next((i for i, r in enumerate(rows) if r[:1] in ("+", "-") and r[1:].strip().casefold() == CLEAN_MASTERS_MOD.casefold()), None)) is not None: rows[idx] = "+" + rows[idx][1:]
-                else:
-                    rows.insert(next((i for i, r in enumerate(rows) if not r.startswith("#")), len(rows)), "+" + CLEAN_MASTERS_MOD)
+                else: rows.insert(next((i for i, r in enumerate(rows) if not r.startswith("#")), len(rows)), "+" + CLEAN_MASTERS_MOD)
                 write_text(modlist, "\n".join(rows) + "\n")
                 enabled = True
             run_mo2_generator(ctx, exe, ["-qac", "-autoexit", "-autoload", "-D:" + str(ctx.game / "Data"), "-I:" + str(ctx.ini / "Skyrim.ini"), plugin], "xEdit Quick Auto Clean (vanilla master)")
@@ -2909,8 +2930,7 @@ def _conflict_patch_rows(ctx, plugins):
     is_mine = lambda l: l[:1] in "+-" and l[1:].strip().casefold() == name
     mine = [(i, l) for i, l in enumerate(rows) if is_mine(l)]
     enabled, mod_rows = bool(plugins) and (not mine or mine[0][1].startswith("+")), [l for i, l in enumerate(rows) if not is_mine(l) or (plugins and i == mine[0][0])]
-    if plugins and not mine:
-        mod_rows.insert(next((i for i, l in enumerate(mod_rows) if not l.startswith("#")), len(mod_rows)), "+" + cp.MOD_NAME)
+    if plugins and not mine: mod_rows.insert(next((i for i, l in enumerate(mod_rows) if not l.startswith("#")), len(mod_rows)), "+" + cp.MOD_NAME)
     updates, ours = {"modlist.txt": mod_rows}, {p.casefold() for p in plugins} | {cp.part_name(n).casefold() for n in range(1, 33)}
     for filename, star in (("plugins.txt", "*"), ("loadorder.txt", "")):
         path = profile / filename
@@ -3104,8 +3124,7 @@ def generate_cht_fill(ctx):
             for p in (p for p in sorted(folder.iterdir()) if p.is_file() and p.suffix.casefold() in _PLUGIN_EXTS): add(label + "/" + p.name, p)
         for chain in tr.resource_providers(ctx.mo2, enabled).values():
             for mod, p in chain: add((f"overwrite/{p.relative_to(ctx.mo2 / 'overwrite').as_posix()}" if mod == "(overwrite)" else f"mods/{mod}/{p.relative_to(ctx.mo2 / 'mods' / mod).as_posix()}"), p)
-        if getattr(ctx, "_model_translation_authorized", False):
-            model_translate.go_model_translation(view, state_dir=ctx.profile_dir)
+        if getattr(ctx, "_model_translation_authorized", False): model_translate.go_model_translation(view, state_dir=ctx.profile_dir)
         else:
             try: model_translate.sync_hand_dictionary(ctx, ctx.profile_dir, ROOT / "config" / "cht-dictionary.json")
             except Exception as exc: print("[cht] hand dictionary sync skipped: " + type(exc).__name__)
@@ -3918,8 +3937,7 @@ def run_one_game_stage(ctx, args, entries):
     if not gate:
         report["result"] = "VERIFY_UNVERIFIED"
         report["prune"]["reason"] = "STARTUP_WORLD_OR_CLEANUP_NOT_PASS"
-        if world.get("status") == "CRASH" or (check_requested and report["save_check"].get("status") == "FAIL"):
-            rollback_fresh_autogen(ctx, report, world)
+        if world.get("status") == "CRASH" or (check_requested and report["save_check"].get("status") == "FAIL"): rollback_fresh_autogen(ctx, report, world)
         if getattr(ctx, "_lod_pending_rows", None) and world.get("status") != "CRASH" and (ctx.profile_dir / "modops-autogen-fresh.json").is_file(): print("[lod] verify did not pass with the pending LOD chain enabled (" + ", ".join(ctx._lod_pending_rows) + "); it stays pending, check it first")
         if world.get("status") == "CRASH": raise ModopsError(modops_worldqa.crash_message(world))
         return 1
@@ -4077,9 +4095,10 @@ def run_go(args):
     retire_stale_owned_mods(ctx, stale_owned)
     if not ctx.dry: _pending_autogen.disable_extra_dyndolod_resources(ctx, entries)
     tuning = None
-    scale, grass_generation_error = load_json(ctx.catalogue).get("scale", {}), None
+    scale, grass_generation_error, grass_seen = load_json(ctx.catalogue).get("scale", {}), None, [None]
     def refresh_grass(*, generate=False):
         nonlocal grass_generation_error
+        if (key := None if generate else _grass_memo_key(ctx)) is not None and key == grass_seen[0]: return None  # nothing grass_precache reads changed: the last check still stands
         write_json(ctx.profile_dir / "modops-grass-status.json", {"status": "SKIPPED", "reason": "grass evidence refresh in progress", "runtime_evidence": "UNVERIFIED"})
         try:
             grass = grass_precache(ctx, execute=False)
@@ -4099,13 +4118,14 @@ def run_go(args):
         except GrassSafetyError: raise
         except (ValueError, OSError, subprocess.TimeoutExpired) as exc:
             if _grass_safety_failure(exc): raise
-            grass = {"status": "SKIPPED", "reason": str(exc)}
+            grass, key = {"status": "SKIPPED", "reason": str(exc)}, None
         if grass_generation_error is not None and grass["status"] in ("NEEDS_PRECACHE", "NEEDS_CONSUMER_CONFIG", "SKIPPED"): grass = {"status": "SKIPPED", "reason": grass_generation_error}
         grass["runtime_evidence"] = "UNVERIFIED"
         if not ctx.dry:
             from modops_stability import grass_apply_policy
             grass["policy"] = grass_apply_policy(ctx, grass)
         write_json(ctx.profile_dir / "modops-grass-status.json", grass)
+        grass_seen[0] = key
         print(f"[grass] {grass['status']}: offline cache evidence only; runtime UNVERIFIED")
         if generate and scale.get("grass_precache", False) and grass["status"] not in ("PASS", "ALREADY_DONE", "PREGENERATED"): print("[grass] WARNING: offline grass cache is not ready to consume; use grass --execute to generate it or enable its consumer configuration")
         return grass
@@ -4313,14 +4333,12 @@ def run_go(args):
     lod_result = grass_result = None
     if ctx._go_report["mode"] == "VERIFY":
         if outcome == 0:
-            if (grass_result := _post_verify_grass(ctx, scale, grass_precache)).get("status") in ("DONE", "FAILED"):
-                refresh_grass()
+            if (grass_result := _post_verify_grass(ctx, scale, grass_precache)).get("status") in ("DONE", "FAILED"): refresh_grass()
             _pending_autogen.clear_pending_lod(ctx)
         due, why = _lod_decision(ctx, outcome)
         if due:
             print("[lod] post-verify LOD starts: " + why)
-            if (outcome != 0) and ((grass_result := _post_verify_grass(ctx, scale, grass_precache)).get("status") in ("DONE", "FAILED")):
-                refresh_grass()
+            if (outcome != 0) and ((grass_result := _post_verify_grass(ctx, scale, grass_precache)).get("status") in ("DONE", "FAILED")): refresh_grass()
             _announce_final_verify(ctx)
             lod_result = _post_verify_lod(ctx, entries)
         else: print("[lod] post-verify LOD not started: " + why)

@@ -193,6 +193,20 @@
       "bHelpEnabled": 1
     }
   },
+  "CompassNavigationOverhaul": {
+    "Display": {
+      "bUseMetricUnits": 1,
+      "bShowUndiscoveredLocationMarkers": 1,
+      "bShowEnemyMarkers": 1,
+      "bShowObjectiveAsTarget": 1,
+      "bShowInteriorMarkers": 1
+    },
+    "QuestList": {
+      "bShowInExteriors": 1,
+      "bShowInInteriors": 1,
+      "bHideInCombat": 0
+    }
+  },
   "__policy__": {
     "required": [
       "BetterThirdPersonSelection",
@@ -208,8 +222,6 @@
         "Nordic UI - TrueHUD Patch Style 2 1.2"
       ]
     },
-    "defaults_ok": {
-      "CompassNavigationOverhaul": "plugin disabled on 1.7.104 (no MCM page); nothing to preset"
-    }
+    "defaults_ok": {}
   }
 }

@@ -123,19 +123,20 @@ class Stage(unittest.TestCase):
         steps, last = list(script), {"k": "riverwood"}
         return lambda: (last.__setitem__("k", steps.pop(0)) if steps else None, Driver.CELLS[last["k"]])[-1]
 
-    def run_stage(self, sample, *, sky_ok=True, crash=None, alive=True, recover=None, sender_status="SENT", visit_fits=None, native_sample=None):
+    def run_stage(self, sample, *, sky_ok=True, crash=None, alive=True, recover=None, sender_status="SENT", visit_fits=None, native_sample=None, probe_open=False, unverify=(), panel=None):
         self.reset_stage()
-        calls = {"n": 0}
+        calls, (before, opened, probe) = {"n": 0}, panel or (_slc.sample_frame("b"), _slc.sample_frame("o", console=True), _slc.sample_frame("retry-probe", console=probe_open))
         def fake_send(sender, command, *, capture, visit_world_closed):
             calls["n"] += 1
             capture("before")
+            if command in unverify: visit_world_closed["verified"] = False
             self.sent_proof = visit_world_closed
             st = sender_status[min(calls["n"] - 1, len(sender_status) - 1)] if isinstance(sender_status, list) else sender_status
-            return {"status": st, "reason": "X", "keys": 0 if st == "REFUSED_FOREGROUND" else 5}
+            return {"status": st, "reason": "X", "keys": 0 if st == "REFUSED_FOREGROUND" else 5, "console_reference": {"before": before["image"], "open": opened["image"]}}
         orig = wq.send_guarded_console_command
         wq.send_guarded_console_command = fake_send
         try:
-            return wq.run_visits_stage(self.res, self.evidence, sky_ok=sky_ok, sender=object(), capture=lambda l: self.labels.append(l),
+            return wq.run_visits_stage(self.res, self.evidence, sky_ok=sky_ok, sender=object(), capture=lambda l: self.labels.append(l) or (probe if l.endswith("retry-probe") else _slc.sample_frame(l)),
                                        wait=lambda s: self.t.update(now=self.t["now"] + s) or False, sample=sample, alive=lambda: alive, crash_probe=lambda: crash,
                                        finish=self.finish, mark=lambda e: None, since_launch=lambda: self.t["now"], latest_crash=lambda: {"log": crash} if crash else None,
                                        recover_focus=recover, clock=lambda: self.t["now"], visit_fits=visit_fits, native_sample=native_sample)
@@ -204,6 +205,44 @@ class Stage(unittest.TestCase):
         self.assertEqual((1, False), (len(self.labels), self.sent_proof["verified"]))
         self.assertTrue(self.run_stage(self.sample_fn(["riverwood"]), recover=lambda: False, sender_status="REFUSED_FOREGROUND"))
         self.assertEqual("VISIT_WHITERUN_CONSOLE_X", self.res["reason"])
+
+    def test_stuck_coc_resends_once_then_arrives(self):  # Run 1c: coc bleakfallsbarrow01 sat in Whiterun for 115 s
+        self.assertFalse(self.run_stage(self.sample_fn(["riverwood", "loading"] + ["whiterun"] * 30 + ["loading"] + ["dungeon"] * 12)))
+        dungeon = self.res["visits"]["dungeon"]
+        self.assertEqual(("PASS", "PASS", ["visit-whiterun-before", "visit-dungeon-before", "visit-dungeon-retry-probe", "visit-dungeon-retry-before"], "SENT", False, False),  # the retry keeps the first try's evidence
+                         (self.res["visits"]["whiterun"]["status"], dungeon["status"], self.labels, dungeon["coc_retry"]["status"], not dungeon["coc_retry"]["console_probe"]["closed"], "coc_retry" in self.res["visits"]["whiterun"]))
+        self.assertGreater(dungeon["arrival_s"], 13.0)
+        self.assertTrue(self.run_stage(self.sample_fn(["riverwood", "loading"] + ["whiterun"] * 200)))
+        self.assertEqual(("VISIT_DUNGEON_WRONG_CELL", 1, 1, "SENT"), (self.res["reason"], self.labels.count("visit-dungeon-before"), self.labels.count("visit-dungeon-retry-before"), self.res["visits"]["dungeon"]["coc_retry"]["status"]))
+        self.assertFalse(self.run_stage(self.sample_fn(self.PASSING)))
+        self.assertEqual((2, False), (len(self.labels), any("coc_retry" in v for v in self.res["visits"].values())))
+
+    def test_retry_never_toggles_a_console_left_open(self):  # Neon P1-1: the retry's Grave closed the open console and the command went into the live world
+        self.assertTrue(self.run_stage(self.sample_fn(["riverwood", "loading"] + ["whiterun"] * 200), probe_open=True))
+        retry = self.res["visits"]["dungeon"]["coc_retry"]
+        self.assertEqual(("REFUSED", "CONSOLE_LEFT_OPEN", 0, True, ["visit-whiterun-before", "visit-dungeon-before", "visit-dungeon-retry-probe"]), (retry["status"], retry["reason"], retry["keys"], not retry["console_probe"]["closed"], self.labels))
+        f, loaded = _slc.sample_frame, {"verified": True, "source": "skylink_loaded_world", "reason": "SKYLINK_LOADED_WORLD"}
+        night = lambda l, c: f(l, console=c, night=True, gray_panel=True)
+        proofs = [wq._console_open_proof(a, b, b, loaded) for a, b in ((f("b", console=True), f("a")), (night("b", False), night("o", True)), (f("b"), f("o", console=True)))]
+        self.assertEqual([("brightening", "CONSOLE_STATE_UNCERTAIN"), ("brightening", "OPEN_PROOF"), ("darkening", "OPEN_PROOF")], [(p["direction"], p["reason"]) for p in proofs])
+        shadow, menu = _slc._mod_grid(f("s"), lambda i, v: v - 10.0), {"verified": True, "source": "unobscured_main_menu"}  # a passing shadow darkens the world with no panel drawn
+        self.assertEqual([("darkening", "CONSOLE_STATE_UNCERTAIN"), ("darkening", "OPEN_PROOF")], [(p["direction"], p["reason"]) for p in (wq._console_open_proof(f("b"), shadow, shadow, w) for w in (loaded, menu))])
+
+    def test_retry_refuses_a_drifting_or_shadowed_console(self):  # Neon R2 P1-1: the negated open probe retried into a night console whose text drifted
+        mk = lambda v: {"path": "fake/p.png", "image": {"mean_luma": round((1600.0 + 64 * v) / 144, 2), "spread_luma": 10.0, "grid_size": [16, 9], "grid": [20.0] * 80 + [float(v)] * 64}}
+        for b, o, p in ((15, 28, 36), (100, 40, 5), (100, 40, 160)):  # night gray panel with text drift, daytime shadow, bright menu
+            self.assertTrue(self.run_stage(self.sample_fn(["riverwood", "loading"] + ["whiterun"] * 200), panel=(mk(b), mk(o), mk(p))))
+            retry = self.res["visits"]["dungeon"]["coc_retry"]
+            self.assertEqual(("REFUSED", "CONSOLE_LEFT_OPEN", 0, False, False), (retry["status"], retry["reason"], retry["keys"], retry["console_probe"]["closed"], "visit-dungeon-retry-before" in self.labels), (b, o, p))
+        self.assertFalse(wq._console_panel_state(mk(15)["image"], mk(28)["image"], mk(36), want_open=True)["open"])  # the old negation read this as closed
+
+    def test_retry_state_is_per_visit_and_follows_the_focus_resend(self):
+        # a stale whiterun row must not fire "coc whiterunorigin" while the dungeon visit runs
+        self.assertTrue(self.run_stage(self.sample_fn(self.PASSING[:12] + ["whiterun"] + ["riverwood"] * 100), unverify=(DUNGEON["command"],)))
+        self.assertEqual((["visit-whiterun-before", "visit-dungeon-before"], False), (self.labels, any("coc_retry" in v for v in self.res["visits"].values())))
+        # the focus resend starts from the fresh cell, so a stuck coc there is retried
+        self.assertFalse(self.run_stage(self.sample_fn(["riverwood", "dungeon"] + ["dungeon"] * 14 + ["loading"] + ["whiterun"] * 8 + ["loading"] + ["dungeon"] * 8), recover=lambda: True, sender_status=["REFUSED_FOREGROUND", "SENT"]))
+        self.assertEqual(("PASS", "SENT", True), (self.res["visits"]["whiterun"]["status"], self.res["visits"]["whiterun"]["coc_retry"]["status"], "visit-whiterun-retry-before" in self.labels))
 
 if __name__ == "__main__":
     unittest.main()

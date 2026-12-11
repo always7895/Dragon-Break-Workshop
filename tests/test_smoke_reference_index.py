@@ -1,5 +1,5 @@
 """F3-F5 reference indexing and save preflight are entirely synthetic."""
-import contextlib, io, unittest
+import contextlib, io, os, unittest
 from pathlib import Path
 from unittest import mock
 from fixture import FakeMO2, modops
@@ -9,6 +9,13 @@ from modops_reference_index import build_reference_index
 from modops_stability import capacity
 from test_smoke_archive_refs import bsa105
 from test_smoke_compact import fixture
+
+def sparse(handle):
+    """Mark a new file sparse (FSCTL_SET_SPARSE) so truncate() to 129 MiB / 4 GiB writes no zeros; best effort."""
+    if os.name == "nt":
+        import ctypes, msvcrt
+        ctypes.windll.kernel32.DeviceIoControl(ctypes.c_void_p(msvcrt.get_osfhandle(handle.fileno())), 0x000900C4, None, 0, None, 0, ctypes.byref(ctypes.c_ulong()), None)
+    return handle
 
 class ReferenceIndexSmoke(FakeMO2, unittest.TestCase):
     def setUp(self):
@@ -111,7 +118,7 @@ class ReferenceIndexSmoke(FakeMO2, unittest.TestCase):
     def test_large_sparse_unreadable_overcap_and_progress(self):
         blob = self.folder / "LargeDebugSymbols.pdb"
         with blob.open("wb") as h:
-            h.truncate((129 << 20) + 111)
+            sparse(h).truncate((129 << 20) + 111)
             h.seek((128 << 20) + 45)
             h.write(b"\x00Pack.esp\x00")
         idx = build_reference_index(self.ctx, self.candidates()[:1])
@@ -131,7 +138,7 @@ class ReferenceIndexSmoke(FakeMO2, unittest.TestCase):
         unr.unlink()
         cap = self.folder / "OverHardCap.pdb"
         with cap.open("wb") as h:
-            h.truncate((4 << 30) + 1)
+            sparse(h).truncate((4 << 30) + 1)
         idx_c = build_reference_index(self.ctx, self.candidates()[:1])
         self.assertEqual(("CONFIG_UNREADABLE", str(cap), True), (idx_c["hits"]["pack.esp"], idx_c["unreadable_blocks"][0]["path"], "4_GIB" in idx_c["unreadable_blocks"][0]["reason"]))
         cap.unlink()

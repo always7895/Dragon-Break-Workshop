@@ -212,7 +212,7 @@ class CombatAndSettingsCounterexamples(FakeMO2, unittest.TestCase):
 
     def test_ce4_runtime_settings_oar_gate_bom_havok_mcm_and_readback(self):
         presets = json.loads(mcm.PRESETS_FILE.read_text(encoding="utf-8"))
-        self.assertEqual((18, {"CompassNavigationOverhaul"}), (len(set(presets) - {"__policy__"}), set(presets["__policy__"]["defaults_ok"])))
+        self.assertEqual((19, set()), (len(set(presets) - {"__policy__"}), set(presets["__policy__"]["defaults_ok"])))
         hk = json.loads((ROOT / "config" / "hotkey-defaults.json").read_text(encoding="utf-8"))
         diks = [presets[row["preset"]][row["section"]][row["key"]] for row in hk["assignments"]]
         reserved = {int(k) for k in hk["vanilla_controls"]} | {item["dik"] for item in hk["mod_keys"]}
@@ -247,7 +247,7 @@ class CombatAndSettingsCounterexamples(FakeMO2, unittest.TestCase):
         cp, cp_p = configparser.ConfigParser(interpolation=None, strict=False), configparser.ConfigParser(interpolation=None, strict=False)
         for parser_obj, ini_txt in ((cp, sky_ini), (cp_p, prefs_ini)): parser_obj.read_string(ini_txt)
         self.assertEqual(("0", "1", "1"), (cp.get("VATS", "bVATSDisable"), cp_p.get("Interface", "bGeneralSubtitles"), cp_p.get("Interface", "bDialogueSubtitles")))
-        self.assertEqual((25, {"GLOB", "JSON", "MCM Recorder"}, 19), (rep["classic_papyrus_mcms"]["total"], set(rep["classic_papyrus_mcms"]["buckets"]), len(rep["tier_a_skse_configs"])))
+        self.assertEqual((25, {"GLOB", "JSON", "MCM Recorder"}, 22), (rep["classic_papyrus_mcms"]["total"], set(rep["classic_papyrus_mcms"]["buckets"]), len(rep["tier_a_skse_configs"])))
         self.assertEqual(("PASS", "PASS"), (mcm.verify_runtime_settings(self.ctx, cpu_cores=20, ram_gb=64)["status"], st.readback(self.ctx, hardware=hw)["status"]))
 
     def test_ce5_translate_cache_isolation_unicode_hangul_and_atomic_write(self):
@@ -416,6 +416,29 @@ class HostDiscoveryPinAndAuditCounterexamples(unittest.TestCase):
             label, ok, _ran, _skipped, _elapsed, out = run_par._run_target((str(tdir), "test_bad_syntax", ["test_bad_syntax"], str(work), 15))
             self.assertEqual(("test_bad_syntax", False, True), (label, ok, "SyntaxError" in out))
             self.assertEqual([], list(tdir.rglob("__pycache__")))
+            # sharding never drops an inherited test: a cross-module base is followed, anything it cannot see keeps the module whole
+            tests = "".join(f"    def test_{i:02d}(self): pass\n" for i in range(12))
+            _write_lf(tdir / "helper_base.py", "import unittest\nclass Base(unittest.TestCase):\n    def test_inherited(self): pass\n")
+            _write_lf(tdir / "helper_reexport.py", "from ext_pkg import Base as A\n")
+            for name, src in (("test_inherit", "import helper_base as hb\nclass Err(Exception): pass\nclass Kid(hb.Base):\n"),
+                              ("test_reexport", "import unittest\nfrom helper_reexport import A\nclass Kid(A): pass\nclass Real(unittest.TestCase):\n"), ("test_ext_tc", "from ext import TestCase\nclass Kid(TestCase):\n"), ("test_shadow", "import unittest\nclass TestCase(unittest.TestCase):\n    @classmethod\n    def setUpClass(cls): pass\nclass Kid(TestCase):\n"),
+                              ("test_opaque", "import json, unittest\nclass Kid(json.JSONDecoder, unittest.TestCase):\n"), ("test_imported", "import unittest\nfrom helper_base import Base\nclass Kid(unittest.TestCase):\n"),
+                              ("test_assigned", "import unittest\nclass Kid(unittest.TestCase):\n    test_alias = lambda self: None\n")):
+                _write_lf(tdir / f"{name}.py", src + tests)
+            with mock.patch.object(run_par, "SHARD_FILE_BYTES", 0):
+                got = {n: run_par._discover_module_targets(tdir, n) for n in ("test_inherit", "test_shadow", "test_opaque", "test_imported", "test_assigned", "test_reexport", "test_ext_tc")}
+            inherit = got.pop("test_inherit")
+            self.assertEqual(({"test_inherit.Kid.test_inherited"} | {f"test_inherit.Kid.test_{i:02d}" for i in range(12)}, 13, 2), ({t for s in inherit for t in s}, sum(map(len, inherit)), len(inherit)))
+            self.assertEqual({n: [[n]] for n in got}, got)
+        pools = []
+        class Pool(run_par.ThreadPoolExecutor):
+            def __init__(self, max_workers): pools.append(max_workers) or super().__init__(max_workers)
+        done = lambda task: (task[1], True, 1, 0, 0.0, "")
+        for workers, lanes in ((1, [1]), (8, [8, 4]), (16, [12, 4])):  # 16 logical CPUs: CPU lanes plus the wait lane never exceed them
+            pools.clear()
+            with mock.patch.object(run_par.os, "cpu_count", return_value=16), mock.patch.object(run_par, "ThreadPoolExecutor", Pool), mock.patch.object(run_par, "_run_target", done), mock.patch.object(run_par.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, "")), contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(0, run_par.main(["--workers", str(workers)]))
+            self.assertEqual(lanes, pools)
         self.assertEqual([], list((ROOT / "tools").rglob("__pycache__")) + list(td.rglob("__pycache__")))
 
     def test_ce9_qa_coc_pin_match_and_1_byte_tamper_fails_closed(self):
