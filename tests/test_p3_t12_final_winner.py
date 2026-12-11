@@ -105,7 +105,7 @@ class ConflictPatchFinalWinnerTests(FakeMO2, unittest.TestCase):
         self.write("Late", "Late.esp", plugin(weap(0x900, "x")))
         self.assertEqual(b_np, ff.fingerprint(like_np, mods)[0])
 
-    def test_parent_reassertion_and_failures(self):
+    def test_patch_won_parent_borrowed_not_reasserted(self):
         u32 = lambda n: struct.pack("<I", n)
         world, cell = record("WRLD", 0x800, [sub("FULL", z("World"))]), record("CELL", 0x801, [sub("FULL", z("Room"))])
         self.write("A", "A.esp", plugin_bytes([group("WRLD", world + group(u32(0x800), cell, 1))]))
@@ -117,15 +117,16 @@ class ConflictPatchFinalWinnerTests(FakeMO2, unittest.TestCase):
             with open(p, "rb") as f:
                 sz = p.stat().st_size
                 return {(k.decode(), fid & 0xffffff) for _p, k, _f, fid, _e, _d in iter_records(f, sz, read_tes4(f, sz)["start"]) if fid}
-        built = self.fills(dictionary={"Marker": "標記"})
-        by_src = {r["source"]: Path(r["path"]) for r in built["files"]}
-        after = tr.scan_profile(self.ctx, extra=[(Path(r["path"]).name, r["path"]) for r in built["files"]])
-        self.assertEqual((["X.esp", PATCH_PLUGIN], True, {("WRLD", 0x800)}, Path(built["files"][-1]["path"]).name),
-                         ([r["source"] for r in built["files"]], ("WRLD", 0x800) in kinds(by_src["X.esp"]), kinds(by_src[PATCH_PLUGIN]), Path(after.record_winners[("a.esp", 0x800)]).name))
-        real = tr._fill_one
-        with mock.patch.object(tr, "_fill_one", lambda p, i, w, **kw: {**real(p, i, w, **kw), **({"keys": set()} if kw.get("force") else {})}), \
-             self.assertRaisesRegex(ValueError, "could not re-assert"):
-            self.fills(dictionary={"Marker": "標記"})
+        def run(dictionary):
+            built = self.fills(dictionary=dictionary)
+            after = tr.scan_profile(self.ctx, extra=[(Path(r["path"]).name, r["path"]) for r in built["files"]])
+            return built, {r["source"]: Path(r["path"]) for r in built["files"]}, Path(after.record_winners[("a.esp", 0x800)]).name
+        # An untranslated patch-won parent is borrowed verbatim by X's fill and never re-emitted unchanged by the patch fill.
+        built, by_src, winner = run({"Marker": "標記"})
+        self.assertEqual((["X.esp"], True, tr.FILL_NAME), ([r["source"] for r in built["files"]], ("WRLD", 0x800) in kinds(by_src["X.esp"]), winner))
+        built, by_src, winner = run({"Marker": "標記", "World": "世界"})
+        self.assertEqual((["X.esp", PATCH_PLUGIN], {("WRLD", 0x800)}, by_src[PATCH_PLUGIN].name, "世界"),
+                         ([r["source"] for r in built["files"]], kinds(by_src[PATCH_PLUGIN]), winner, self.texts(by_src["X.esp"]).get((0x800, "FULL"))))
         self.write("X", "X.esp", plugin(weap(0x900, "Marker")))
         self.assertEqual(["X.esp"], [r["source"] for r in self.fills(dictionary={"Marker": "標記"})["files"]])
 

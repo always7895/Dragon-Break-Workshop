@@ -23,7 +23,8 @@
   "reachlabeltext": "攻擊距離:",
   "staggerlabeltext": "硬直:",
   "keytext": "圖例:",
-  "settingsreloaded": "CompareEquipmentNG：設定已重新載入"
+  "settingsreloaded": "CompareEquipmentNG：設定已重新載入",
+  "keyinfo": "(總計 : T, 平均 : A, 最大 : M)"
  },
  "values": {
   "[npc]'s [ashpile]": "[npc]的[ashpile]"

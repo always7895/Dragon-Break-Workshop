@@ -3962,6 +3962,79 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         for w, enc in (("鷗羅", "cp950"), ("阪酈", "cp950"), ("下坠", "gbk")):
             self.assertEqual((w, False), (tr.decode_text(b := w.encode(enc)), tr._raw_untrusted(b, w)), w)
 
+    def test_m4_live_profile_regressions(self):
+        reset = lambda: (shutil.rmtree(self.mo2 / "mods" / tr.FILL_MOD, ignore_errors=True), (self.ctx.profile_dir / mt.LEARNED_FILE).unlink(missing_ok=True))
+        verify = lambda: fs.verify_final_winners(self.ctx, scan=None, allowlist_path=self.base / "none.json", glyphs=None)
+        fill = lambda d, name: (tr.save_dictionary(self.ctx.profile_dir / mt.LEARNED_FILE, d), self.fill(d, name))[1]
+        # B1: a CHT patch-won WRLD another fill borrows as a parent is not re-emitted alone and unchanged by the patch fill
+        world, cell = (lambda full: record("WRLD", 0x800, [sub("EDID", z("W0")), sub("FULL", z(full))])), record("CELL", 0x801, [sub("EDID", z("C1"))])
+        self.mod("WA", {"WA.esp": plugin_bytes([group("WRLD", world("World") + group(U32(0x800), cell, 1))])})
+        self.mod("WX", {"WX.esp": plugin_bytes([group("WRLD", world("World") + group(U32(0x800), cell + group(U32(0x801), group(U32(0x801), record("REFR", 0x01000803, [sub("FULL", z("Marker"))]), 8), 6), 1))], masters=["WA.esp"])})
+        self.mod(tr.CONFLICT_PATCH_MOD, {f"{tr.CONFLICT_PATCH_MOD}.esp": plugin_bytes([group("WRLD", world("天際"))], masters=["WA.esp"])})
+        mods, plugins = [tr.CONFLICT_PATCH_MOD, "WX", "WA"], ["WA.esp", "WX.esp", f"{tr.CONFLICT_PATCH_MOD}.esp"]
+        reset()
+        self.profile(mods, plugins)
+        res = fill({"Marker": "標記"}, "m4_patch")
+        self.assertEqual(["WX.esp"], [f["source"] for f in res["files"]])
+        self.install(res, mods, plugins)
+        fin = verify()
+        self.assertTrue(fin["ok"], (fin["counts"], fin["gate_problems"]))
+        reset()
+        # B2: Shift-JIS smart quotes inside ASCII English prose are trusted as ASCII quotes; kana, kanji, cp1252 mixes and bare quotes are not
+        for raw, txt in ((b"I always said \x81eRelease me\x81f, friend.", "I always said 'Release me', friend."), (b"He said \x81gHello there\x81h to me.", 'He said "Hello there" to me.'),
+                         (b"near Journeyman\x81fs Nook.", "near Journeyman's Nook.")):
+            self.assertEqual((txt, False), (tr.decode_text(raw), tr._raw_untrusted(raw, txt)), raw)
+        for raw in (b"abc \x81e def ghi", b"Hello world \x81e\x81e\x81e", b"I said \x81eHello\x81f \x82\xa0 there friend", b"Caf\xe9 said \x81eHi\x81f to you",
+                    b"I said \x81eHello\x81f and \x81\x41 bye", b"\x81\x81eRelease me now", b"\x93\xfa\x96\x7b\x8c\xea", b"\x81eHi\x81f"):
+            self.assertTrue(tr._raw_untrusted(raw), raw)
+        self.mod("Sj", {"Sj.esp": plugin_bytes([group("BOOK", record("BOOK", 0x800, [sub("EDID", z("B0")), sub("FULL", z("Journal")), sub("DESC", b"I always said \x81eRelease me\x81f, friend.\0")]))])})
+        self.profile(["Sj"], ["Sj.esp"])
+        res = fill({"Journal": "日誌", "I always said 'Release me', friend.": "我總是說「放我走」，朋友。"}, "m4_sjis")
+        self.assertEqual("我總是說「放我走」，朋友。", texts(Path(res["files"][0]["path"]))[("BOOK", 0x800, "DESC", 0)])
+        self.install(res, ["Sj"], ["Sj.esp"])
+        fin = verify()
+        self.assertTrue(fin["ok"] and fin["counts"]["mojibake_left"] == 0, (fin["counts"], fin["gate_problems"]))
+        # B5: an official master string that left an untranslated English block (Update.esm 0x30D2 shape) falls back to the official Chinese text with owner terms
+        prose = ("The Daedric Scourge of the Archmage Syrabane is one of the most popular relics of myth and fable. In Tamriel's ancient history, Syrabane saved all of the "
+                 "continent by judicious use of his ring and the power it gave him over the forces of magic and the wills of men.")
+        part, en = f"<p>魔族災禍</p>[pagebreak]<p>{prose}</p>", f"<p>Daedric Scourge</p>[pagebreak]<p>{prose}</p>"
+        cn_map, en_map = {7: "<p>魔族災禍</p>[pagebreak]<p>魔族災禍是大法師賽拉班最受歡迎的神話聖物之一。</p>".encode()}, {7: en.encode()}
+        exp = "<p>魔神災禍</p>[pagebreak]<p>魔神災禍是大法師賽拉班最受歡迎的神話聖物之一。</p>"
+        self.assertEqual(exp, tr._repair_string(7, part.encode(), {}, cn_map, en_map))
+        self.assertEqual((None, None, None), (tr._repair_string(7, part.encode(), {}, cn_map, en_map, surface="plugin"), tr._repair_string(7, part.encode(), {}, {7: part.encode()}, en_map),
+                                              tr._repair_string(7, "<p>魔族災禍</p><p>Daedric Scourge of the Deadlands</p>".encode(), {}, cn_map, en_map)))
+        # P1-1: [pagebreak] tags, scattered proper nouns and one quoted English line never make a completed CHT book look untranslated
+        book = "<p>蛆蟲之王 曼尼馬克</p>" + "".join(f"[pagebreak]<p>第{i}頁，死靈法師之王的故事。</p>" for i in range(15))
+        quote = "<p>白河環繞的大城就此動工：</p><p>Thus began the building of the Great City, circled by the running of the White River...</p><p>這是古老的傳說。</p>"
+        for t in (book + "<p>Mannimarco Arkay</p>", book.replace("[pagebreak]", "[PageBreak]") + "<p>Mannimarco</p>", quote):
+            self.assertIsNone(tr._repair_string(9, t.encode(), {}, {9: book.replace("[pagebreak]", "").encode()}, {9: ("<p>King of Worms</p>" + "[pagebreak]<p>Page.</p>" * 15).encode()}), t)
+        # P1-2: the partial-English branch takes the official Chinese text even when the dictionary holds another CHT string for the English source
+        self.assertEqual(exp, tr._repair_string(7, part.encode(), {en: "<p>魔神災禍</p>[pagebreak]<p>另一個翻譯版本的內容。</p>"}, cn_map, en_map))
+        # P2-1: an official Chinese entry that is blank, punctuation, digits, ASCII, kana or hangul never overwrites the string
+        for bad in (b"   ", b"---", b"12345", b"OK", "テスト".encode(), "테스트".encode()):
+            self.assertIsNone(tr._repair_string(7, part.encode(), {}, {7: bad}, en_map), bad)
+        src = ts.strings_file([(7, part), (8, "鐵劍")], "dlstrings")
+        data, changed = tr.repair_corrupted_strings(src, "dlstrings", {}, cn_map, en_map)
+        info = {"surface": "localized_strings", "relative": "Strings/update_english.dlstrings", "source": "unused", "source_sha256": tr.sha256_bytes(src), "sha256": tr.sha256_bytes(data)}
+        with mock.patch.object(tr, "_official_bsa_strings", lambda *a: (cn_map, en_map)):
+            self.assertEqual(({7: exp}, {("strings/update_english.dlstrings", 7): (part, exp)}), (changed, tr._validated_resource_targets("strings/update_english.dlstrings", info, data, changed, {}, src, game=self.base)))
+            # P1-2 end to end: build and final verification agree on the official text although the learned dictionary maps the English source elsewhere
+            reset()
+            self.mod("Upd", {"Update.esm": plugin_bytes([group("BOOK", record("BOOK", 0x800, [sub("EDID", z("B7")), sub("DESC", U32(7))]))], localized=True), "Strings/Update_english.dlstrings": src})
+            self.profile(["Upd"], ["Update.esm"])
+            res = fill({en: "<p>魔神災禍</p>[pagebreak]<p>另一個翻譯版本的內容。</p>"}, "m4_partial")
+            out = next(r["path"] for r in res["resource_files"] if r["relative"].casefold() == "strings/update_english.dlstrings")
+            self.assertEqual(exp, tr.decode_text(tr.parse_strings(Path(out).read_bytes(), "dlstrings")[7]))
+            self.install(res, ["Upd"], ["Update.esm"])
+            fin = verify()
+            self.assertTrue(fin["ok"] and not fin["gate_problems"] and not any("UNVERIFIED_FILL_OVERRIDE" in p for p in fin["gate_problems"]), (fin["counts"], fin["gate_problems"]))
+            reset()
+        # B3/B4: CompareEquipmentNG keyInfo is localised and SkyUI $SKI_INFO1{key} help tokens are allowlisted exactly
+        self.assertEqual("(總計 : T, 平均 : A, 最大 : M)", tr._ce_value_target("keyInfo", "(Total : T, Average : A, Max : M)"))
+        al = fs.load_allowlist()[0]
+        mcm = lambda t: {"surface": "mcm_config", "plugin": "mcm/config/skyui_se/config.json", "text": t}
+        self.assertEqual((True, True, False), (fs._allowed(mcm("$SKI_INFO1{Space}"), al) is not None, fs._allowed(mcm("$3D Item"), al) is not None, fs._allowed(mcm("$SKI_INFO1{Press Space now}"), al) is not None))
+
 
 if __name__ == "__main__":
     unittest.main()

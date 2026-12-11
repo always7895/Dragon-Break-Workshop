@@ -183,7 +183,7 @@ def _is_cyr_punct_only(b): return bool(_CYR_RUN.search(b) and _CP1251_TEXT.fullm
 _EMBEDDED_CJK, _EMBEDDED_CJK_S, _EMBEDDED_CJK_G, _CJK_RUN, _NON_ASC = re.compile(r"\A(?![\s\S]*(?:[\u3400-\u9fff]{2}|(?<![A-Za-z])[\u3400-\u9fff](?![a-z])|(?<![A-Za-z])[\u3400-\u9fff][a-z]{1,12}[\u3400-\u9fff]))[\s\S]*?[A-Za-z][\u3400-\u9fff][a-z]"), re.compile(r"\A(?![\s\S]*(?:[\u3400-\u9fff]{2}|(?<![A-Za-z])[\u3400-\u9fff][a-z]{1,12}[\u3400-\u9fff](?![A-Za-z])))[\s\S]*?[\u3400-\u9fff][A-Za-z]"), re.compile(r"\A(?![\s\S]*[\u3400-\u9fff]{2})[\s\S]*?[\u3400-\u9fff][A-Za-z]"), re.compile(r"[\u4e00-\u9fff]+"), re.compile(r"[^\x00-\x7f\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
 _HI_BYTES, _ASC_PAD, _CYR_VOWEL, _CYR_SYM, _CYR_ABBR, _DBCS_CH = bytes(range(128, 256)), bytes(c for c in range(128) if not chr(c).isalpha()), frozenset(b"\xa8\xb8\xc0\xc5\xc8\xce\xd3\xdb\xdd\xde\xdf\xe0\xe5\xe8\xee\xf3\xfb\xfd\xfe\xff"), re.compile(rb"(?<![\xb0\xb9])[\xb0\xb9]+(?=[\x00-\x7f\x85\x96\x97\xab\xbb]|$)|(?<![\x80-\x84\x86-\x95\x98-\xaa\xac-\xba\xbc-\xff])\xb9[\xb0\xb9]*|(?<=[\d\xbb])[\xb0\xb9]+|(?<![\x80-\x84\x86-\x95\x98-\xaa\xac-\xff])\xb0+(?=[\xca\xd1\xd4\xf1](?=[\x00-\x7f\x85\x96\x97\xab\xbb]|$))"), re.compile(rb"(?<![\xa8\xb8\xc0-\xff])(?:[\xc0-\xdf](?:(?:[\xa8\xc0-\xdf][\xc0-\xdf])+|[\xa8\xc0-\xdf]+(?=[\xb8\xe0\xe5\xe8\xee\xf3\xfb-\xfe]\x00))(?:[\xe0\xe5\xe8\xee\xf3\xfb]|([\xb8\xfc-\xfe]))|[\xc0-\xdf](?:[\xc0-\xdf]+[\xe0-\xff]{2,4}|[\xa8\xc0-\xdf]+([\xb8\xe0-\xff]{2,4}))|(?:(?<=\x00)[\xa8\xc0-\xdf][\xa8\xc0-\xdf]+(?=[\xb8\xe0\xe5\xe8\xee\xf3\xfb-\xfe])|(?:[\xc0-\xdf]{2})+\xa8)([\xb8\xe0-\xff])|\xa8[\xc0-\xdf]+([\xe0-\xff]{2,4}))(?![\xa8\xb8\xc0-\xff])"), re.compile(rb"[\x81-\xfe][\x40-\x7e\x80-\xfe]|[\s\S]")
 _CP1252_PAIR = re.compile(rb"""(?<=[a-z])\xb4[a-z]+(?![A-Za-z])|(?<=[a-z]s)\xb4(?=[ \t\r\n.,!?;:"'()\[\]{}]|$)|(?<=[A-Za-z]n)\xb4t(?![A-Za-z])|(?<![A-Za-z])I\xb4(?:[dmsDMS]|ve|ll|VE|LL)(?![A-Za-z])|(?<![A-Za-z])O\xb4(?=[A-Z]{2,}|[A-Z][a-z])|(?<![A-Za-z])[A-Z]+\xb4(?:[DSR]|RE|VE|LL)(?![A-Za-z])|(?<![A-Za-z])[A-Z]*N\xb4T(?![A-Za-z])|(?<=\d)\xb0(?=[\x00-\x7f]|$)|(?<=[>.!?,;"'(\[\x93])\xb4(?:[dsrDSR]|re|ve|ll|RE|VE|LL)(?![A-Za-z])|(?<=[ \t])\xb4s(?=[ \t]+[A-Za-z])|(?<=[ \t\r\n])\xb4[nN](?=\xb4|[ \t]+[A-Za-z])|(?<=[A-Za-z])\xb4[nN](?=\xb4[A-Za-z])|(?<=[A-Za-z]\xb4[nN])\xb4(?=[A-Za-z])|(?<![A-Za-z])[A-Z][a-z]{0,3}\xb4(?=[a-z]{2,})|(?<![A-Za-z])\xb4(?:cause|Cause|CAUSE|tis|Tis|TIS|twas|Twas|TWAS|til|Til|TIL|em|Em|EM)(?![A-Za-z])|\x99(?=[\x00-\x3f\x5b-\x60\x7b-\x7f\x85\x91-\x97\xa0\xbb]|$)|[\xa9\xae](?=[\x00-\x3f\x7f\x85\x91-\x97\xa0]|$)|(?<=[A-Z])\xdf(?=[A-Z])|(?<=[A-Z])[\x8a\x8c\x8e\x9f\xc0-\xd6\xd8-\xde]{1,2}(?=[\x00-\x7f\x85\x91-\x97\x99\xa0\xa9\xab\xae\xb4\xbb]|$)|(?:(?<=[a-z])|(?<![A-Z])(?<=[A-Z]))[\x9a\x9e\xdf-\xf6\xf8-\xff]{1,2}(?=[\x00-\x3f\x5b-\x5f\x61-\x7a\x85\x91-\x97\x99\xa0\xa9\xab\xae\xb4\xbb]|$)|(?<![A-Za-z\xc0-\xff])(?:[\xd8-\xde][\xe0-\xf6\xf8-\xff](?=[a-z](?![A-Z]))|[\xc0-\xd6][\xf0\xf8\xfe](?=[a-z](?![A-Z]))|[\xd8-\xde][\xc0-\xd6\xd8-\xde](?=[A-Z])|[\x8c\xc6\xd8\xde](?=[a-z]{2,}(?![A-Za-z\xc0-\xff]))|[\xc1\xc2\xc4\xc7-\xd4\xd6\xd8-\xde](?=[a-z]{1,2}[\xdf-\xf6\xf8-\xff])|[\xc0\xe0](?=[ \-]|$))""")
-_CP1252_PUNCT = re.compile(rb"[\x85\x91-\x97\xa0\xab\xbb]")
+_CP1252_PUNCT, _SJIS_Q = re.compile(rb"[\x85\x91-\x97\xa0\xab\xbb]"), re.compile(rb"\x81[eg](?=[A-Za-z0-9])|(?<=[A-Za-z0-9.,!?;:])\x81[fh]")
 _CP1252_CLEAN_SYM = re.compile(rb"(?:[\x00-\x7f]|[\x85\x91-\x97\x99\xa0\xa7\xa9\xab\xae\xbb\xb0]|(?<=\d)\xd7(?=\d)|(?<![\x80-\xff])[\xc0-\xd6\xd8-\xde](?=[A-Z])|(?<=[A-Z])[\xc0-\xd6\xd8-\xde](?=[^A-Za-z\x80-\xff]|$))+")
 _NORDIC_SHORT = re.compile(rb"\A[\xd8-\xde][\xe0-\xf6\xf8-\xff][a-z]{1,3}\Z")
 def _is_2b_big5_alpha(b): return len(s := b.strip(_ASC_PAD)) == 2 and (0xC0 <= s[0] <= 0xF9 or s[0] in b"\x8c\x9c" or (0xA4 <= s[0] <= 0xFD and (len(b.strip(b" \t\r\n.,!?;:\"'()[]{}<>-+*/#%&=~|$@\\^_`")) == 2) == (s[0] < 0xC0))) and (0x41 <= s[1] <= 0x5A or 0x61 <= s[1] <= 0x7A)
@@ -281,7 +281,7 @@ def _raw_untrusted(raw, txt=None):
     if "??" in txt or is_mojibake_text(txt): return True
     if (_is_cyr(b) and b.decode("cp1251") == txt and not _is_4b_cyr_big5_ambig(b, _decode_stats()[5])) or (classify_source(txt) in ("CHT", "CHS") and (_is_known_cp950(b) or _is_trusted_gbk(b, txt))): return False
     if _is_prose_raw(b): return _ambig_cp950(b)
-    return not (not _ambig_cp950(b) and (_cjk_punct_ok(b, txt) or (not _is_2b_big5_alpha(b) and (b"\xab" in b) == (b"\xbb" in b) and _CP1252_CLEAN_SYM.fullmatch(b) and txt in ((c12 := b.decode("cp1252")), c12.translate(_ASCII_PUNCT)))))
+    return not (not _ambig_cp950(b) and (_cjk_punct_ok(b, txt) or (not _is_2b_big5_alpha(b) and (b"\xab" in b) == (b"\xbb" in b) and _CP1252_CLEAN_SYM.fullmatch(b) and txt in ((c12 := b.decode("cp1252")), c12.translate(_ASCII_PUNCT))) or ((q := _SJIS_Q.sub(lambda m: b"'" if m[0][1] < 0x67 else b'"', b)).isascii() and _EN_CONTEXT.search(q) and txt == q.decode())))
 def _raw_q_only(raw, txt):
     b = raw.split(b"\0", 1)[0]
     return ("??" in txt and not is_mojibake_text(txt) and not _is_truncated_utf8(b) and not _is_ambig_accent_only(b) and not _is_1c_b5_gbk_ambig(b, txt)
@@ -442,7 +442,7 @@ def _rewrite_strings(data, kind, fn):
     return (_build_strings_table(rows) if changed else data), changed
 def fill_strings(data, kind, dictionary, *, allow_empty=False, skip=()):
     return _rewrite_strings(data, kind, lambda sid, raw: None if sid in skip or not (dictionary or allow_empty) or (_decode_utf8(raw) is None and (((dec := decode_text(raw)) not in (dictionary or {}) and _is_corrupted_string(raw) and "??" in dec) or (_raw_untrusted(raw, dec) and not (_raw_q_only(raw, dec) and dec in (dictionary or {}))))) else _translation_for(decode_text(raw), dictionary, "localized_strings"))
-_CORRUPT_Q, _WORD_OR_CJK = re.compile(r"\?{2,}|？{2,}"), re.compile(r"[\w\u4e00-\u9fff]")
+_EN_WORDS, _EN_RUN, _CORRUPT_Q, _WORD_OR_CJK = re.compile(r"[A-Za-z]{3,}"), re.compile(r"(?<![A-Za-z])[A-Za-z]+(?:[\x00-\x40\x5b-\x60\x7b-\x7f]+[A-Za-z]+){39,}"), re.compile(r"\?{2,}|？{2,}"), re.compile(r"[\w\u4e00-\u9fff]")
 def _decode_utf8(raw):
     try: return raw.decode("utf-8")
     except UnicodeDecodeError: return None
@@ -466,13 +466,17 @@ def _official_bsa_strings(game_dir, stem, kind, cache=None):
             cache[key] = (out.get("chinese", {}), out.get("english", {}))
         except (OSError, ValueError, struct.error, zlib.error): cache[key] = ({}, {})
     return cache[key]
+def _book_text(t): return _TAG.sub(" ", re.sub(r"(?i)\[pagebreak\]", " ", t))
+def _official_cn(c): return ct if c and not _is_corrupted_string(c) and classify(ct := decode_text(c)) in ("CHT", "CHS") and not has_kana(ct) and not has_hangul(ct) else None
 def _repair_string(sid, raw, dictionary, cn_map, en_map, *, surface="localized_strings"):
-    if not _is_corrupted_string(raw): return None
+    # Official CHT strings that kept an untranslated English block (40+ consecutive words) take the official Chinese text directly, never a dictionary entry.
+    partial = not (corrupt := _is_corrupted_string(raw)) and surface == "localized_strings" and cn_map and (t := _decode_utf8(raw)) and classify(t) == "CHT" and _EN_RUN.search(e := _book_text(t)) and (ct := _official_cn(cn_map.get(sid))) is not None and 4 * len(_EN_WORDS.findall(_book_text(ct))) < len(_EN_WORDS.findall(e))
+    if not (corrupt or partial): return None
     txt, en_txt = _decode_utf8(raw), (decode_text(en_raw) if (en_raw := en_map.get(sid) if en_map else None) is not None else None)
     en_ok = bool(en_txt is not None and "\ufffd" not in en_txt and _WORD_OR_CJK.search(en_txt))
     if txt is not None and "\ufffd" not in txt and not _LATIN1_RUN.search(txt) and repair_mojibake_text(txt) == txt and not en_ok:
         return None
-    src_d = en_txt if en_txt is not None else ((dec if (not _raw_untrusted(raw, dec := decode_text(raw)) or (_raw_q_only(raw, dec) and dec in (dictionary or {}))) else None) if txt is None else (txt if repair_mojibake_text(txt) != txt else None))
+    src_d = None if partial else en_txt if en_txt is not None else ((dec if (not _raw_untrusted(raw, dec := decode_text(raw)) or (_raw_q_only(raw, dec) and dec in (dictionary or {}))) else None) if txt is None else (txt if repair_mojibake_text(txt) != txt else None))
     rep = _translation_for(src_d, dictionary or {}, surface) if src_d is not None else None
     if (rep is None or "\ufffd" in rep or classify(rep) != "CHT") and cn_map and (cn_raw := cn_map.get(sid)) and not _is_corrupted_string(cn_raw):
         cn_txt = decode_text(cn_raw)
@@ -1750,7 +1754,7 @@ def _fill_one(plugin, items, record_winners, *, load_order=(), winning_cache=Non
     wanted = defaultdict(dict)
     for idx, gap, cht in items: wanted[(gap["origin"], gap["object_id"])][(gap["subrecord"], gap["n"])] = (idx, gap, cht)
     for k in force: wanted.setdefault(k, {})
-    out = {"records": 0, "strings": 0, "filled": set(), "skipped": [], "validated_targets": {}, "parent_keys": set(), "keys": set()}
+    out = {"records": 0, "strings": 0, "filled": set(), "skipped": [], "validated_targets": {}, "keys": set()}
     selected, parents, tree, winning_cache, parent_rep = {}, {}, {}, ({} if winning_cache is None else winning_cache), [None]
     loc_fields = defaultdict(dict)
     if plugin["record"]["localized"]:
@@ -1836,7 +1840,6 @@ def _fill_one(plugin, items, record_winners, *, load_order=(), winning_cache=Non
                             next_names.extend(n for n, _ in extra)
                             next_raw.extend(r for _, r in extra)
                             required[p_pos] = (p_path, data)
-                            out["parent_keys"].add(pkey)
                         except (OSError, UnicodeError, ValueError, struct.error, zlib.error, PluginError) as exc:
                             losing = {"formid": fk_str, "record": kind.decode(), "parent": f"{pkey[0]}:{pkey[1]:06X}", "winner": str(winner), "reason": str(exc)}
                             break
@@ -2098,7 +2101,7 @@ def _validated_resource_targets(rel, info, data, changed, dictionary, source_dat
             if changed.get(s) == o and _pex_target_ok(rel, s, o, dictionary): out[(rel, k)] = (s, o)
         elif (o != s or (is_loc and k in corrupt)) and changed.get(s if surface in ("mcm_config", "skse_ui", "tween_json") else k) == o and (
                 (not (is_loc and k in corrupt and (("??" in o and s not in dictionary) or (k in src_map and _raw_untrusted(src_map[k], s) and not (_raw_q_only(src_map[k], s) and s in dictionary)))) and (_verified_target_pair(s, o, dictionary, surface=surface) or _verified_owner_pair(s, o, dictionary, surface=surface) or (ce_keys is not None and _ce_value_target(ce_keys[k], s) == o)))
-                or (is_loc and k in corrupt and _clean_repaired_text(o) and k in src_map and _repair_target_ok(k, src_map[k], o, dictionary, stem, kind, game, bsa_cache, surface))):
+                or (is_loc and _clean_repaired_text(o) and k in src_map and _repair_target_ok(k, src_map[k], o, dictionary, stem, kind, game, bsa_cache, surface))):
             out[(rel, k)] = (s, o)
     return out
 def _plugin_field_text(sc, plugin, identity, *, original=False, with_corrupt=False, with_raw=False):
@@ -2165,7 +2168,7 @@ def _validated_installed_fill_targets(sc, dictionary):
                         if surf == "pex_notifications": ok = _pex_target_ok(rel, src, tgt, dictionary)
                         else:
                             ok = not (is_loc and key in corrupt and (("??" in tgt and src not in dictionary) or (key in src_map and _raw_untrusted(src_map[key], src) and not (_raw_q_only(src_map[key], src) and src in dictionary)))) and (_verified_target_pair(src, tgt, dictionary, surface=surf) or _verified_owner_pair(src, tgt, dictionary, surface=surf) or (ce_keys is not None and _ce_value_target(ce_keys[key], src) == tgt))
-                            if not ok and is_loc and key in corrupt and _clean_repaired_text(tgt) and key in src_map:
+                            if not ok and is_loc and _clean_repaired_text(tgt) and key in src_map:
                                 ok = _repair_target_ok(key, src_map[key], tgt, dictionary, stem, kind, game, bsa_cache, surf)
                         if (tgt != src or (is_loc and key in corrupt)) and ok: targets[surf][(rel, *key) if surf == "translation_txt" else (rel, key)] = (src, tgt)
                 except (OSError, UnicodeError, ValueError, struct.error, zlib.error): pass
@@ -2350,19 +2353,12 @@ def build_cht_fill(ctx, dictionary, out_path, scan=None, japanese_source=None):
         owner = next((nm for nm, _ in reversed(sc.providers.get(f"strings/{Path(name).stem}_english.{kind}".casefold(), ())) if nm != FILL_MOD), None)
         return sc.strings.lookup(name, sid, kind, owner) if owner is not None else (None, None)
     def repair_loc(name, sid, kind, raw): return _repair_string(sid, raw, usable, *_official_bsa_strings(game, Path(name).stem, kind, bsa_cache), surface="plugin")
-    def one(pos, items, force=()):
-        res = _fill_one(sc.parsed[pos], items, winners, load_order=order, winning_cache=win_cache, localized_lookup=orig_strings, repair_lookup=repair_loc, dictionary=usable, force=force)
+    def one(pos, items):
+        res = _fill_one(sc.parsed[pos], items, winners, load_order=order, winning_cache=win_cache, localized_lookup=orig_strings, repair_lookup=repair_loc, dictionary=usable)
         res["items"] = items
         return sc.parsed[pos], res
-    built = [one(pos, it) for pos, it in sorted(by_plugin.items()) if pos not in patch_pos]
-    reasserted = (set().union(*(b["parent_keys"] for _, b in built)) if built else set()) & patch_skip
-    for pos in sorted(patch_pos):
-        force = {k for k in reasserted if k in sc.parsed[pos]["record"]["records"]}
-        if by_plugin.get(pos) or force:
-            built.append(one(pos, by_plugin.get(pos, []), force))
-            if miss := force - built[-1][1]["keys"]: raise ValueError("conflict patch fill could not re-assert " + ", ".join(f"{o}:{i:06X}" for o, i in sorted(miss)))
-    if miss := reasserted - (set().union(*(sc.parsed[p]["record"]["records"] for p in patch_pos)) if patch_pos else set()):
-        raise ValueError("conflict patch fill could not re-assert " + ", ".join(f"{o}:{i:06X}" for o, i in sorted(miss)))
+    # Patch fills load last; a patch-won parent another fill borrows is already a verbatim patch copy, so it is never re-emitted unchanged.
+    built = [one(pos, it) for pos, it in sorted(by_plugin.items(), key=lambda kv: (kv[0] in patch_pos, kv[0]))]
     refusals = defaultdict(list)
     for p, b in built:
         skipped["records"].extend(b["skipped"])
