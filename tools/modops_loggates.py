@@ -149,12 +149,20 @@ def gate_d3dx9_preload(text):
     return _e4_unverified("D3DX9_PRELOAD_LINE_NOT_FOUND")
 def _cs_is_error(level, message): return level in ("E", "C") or (level == "W" and bool(re.search(r"(?i)\b(fail\w*|error)\b", message) and re.search(r"(?i)shader", message) and re.search(r"(?i)compil", message)))
 def _last_session(text, header): return text[text.rfind("\n", 0, i) + 1:] if (i := text.rfind(header)) >= 0 else text  # appended logs: judge only the newest launch
-def gate_community_shaders(text):
+def _cs_expect_fg(ctx):
+    try:
+        import modops_stability as st
+        p = st._find_config(ctx, "SKSE/Plugins/CommunityShaders/SettingsUser.json") if hasattr(ctx, "mo2") and hasattr(ctx, "profile_dir") else None
+        up = (json.loads(p.read_text(encoding="utf-8-sig")).get("Upscaling") or {}) if p else {}
+        return up.get("frameGenerationMode", 1) != 0
+    except Exception: return True
+def gate_community_shaders(text, *, expect_fg=True):
     if not (rows := [m.groups() for m in (_CS_LINE.match(l) for l in _last_session(text, "CommunityShaders v").splitlines()) if m]): return _e4_unverified("CS_FORMAT_UNKNOWN")
     errors, fg, up = [f"[{lv}] {msg}"[:300] for lv, msg in rows if _cs_is_error(lv, msg)], [msg for _, msg in rows if _CS_FRAMEGEN.search(msg)], [msg for _, msg in rows if _CS_UPSCALER.search(msg)]
     ev = [f"errors={len(errors)} frame_generation={len(fg)} upscaler={len(up)}", *errors[:MAX_LISTED]]
     if errors: return {"status": "FAIL", "reason": "CS_INIT_OR_COMPILE_ERROR", "blocking": True, "evidence": ev, "errors": len(errors)}
-    return _e4_unverified('CS_ACTIVE_NOT_CONFIRMED', detail=','.join((n for n, found in (('frame_generation', fg), ('upscaler', up)) if not found)), evidence=ev) if not fg or not up else {'status': 'PASS', 'reason': 'CS_CLEAN_ACTIVE', 'blocking': False, 'evidence': ev}
+    missing = ",".join(n for n, found in ((("frame_generation", fg), ("upscaler", up)) if expect_fg else (("upscaler", up),)) if not found)
+    return _e4_unverified("CS_ACTIVE_NOT_CONFIRMED", detail=missing, evidence=ev) if missing else {"status": "PASS", "reason": "CS_CLEAN_ACTIVE", "blocking": False, "evidence": ev}
 def gate_cs_cht(text):  # zh_TW is the last locale CS switched to, its CJK font atlas was rebuilt, and no init or zh_TW I18n problem is logged
     if not (rows := [m.groups() for m in (_CS_LINE.match(l) for l in _last_session(text, "CommunityShaders v").splitlines()) if m]): return _e4_unverified("CS_FORMAT_UNKNOWN")
     bad, locs, atlas = [f"[{lv}] {msg}"[:300] for lv, msg in rows if _cs_is_error(lv, msg) or (lv in ("W", "E", "C") and "[I18n]" in msg and "zh_TW" in msg)], [m.group(1) for _, msg in rows if (m := _CS_LOCALE.search(msg))], any("Rebuilt font atlas with locale glyph support for 'zh_TW'" in msg for _, msg in rows)
@@ -189,7 +197,7 @@ def evaluate_e4(ctx, launched_at, *, allow=None):
     names, out = ("papyrus", "engine_fixes_preload", "community_shaders", "skse_cosave", "cs_cht", "grass_cache"), {}
     try:
         allow, since, ini_skse = (allow if allow is not None else load_allowlists()), (datetime.fromtimestamp(launched_at) if launched_at is not None else None), Path(ctx.ini) / "SKSE"
-        specs = (("papyrus", Path(ctx.ini).joinpath(*PAPYRUS_LOG), "PAPYRUS", lambda t: gate_papyrus(t, allow, since)), ("engine_fixes_preload", Path(ctx.game) / "d3dx9_42.log", "D3DX9_42", gate_d3dx9_preload), ("community_shaders", ini_skse / "CommunityShaders.log", "CS", gate_community_shaders), ("skse_cosave", ini_skse / "skse64.log", "SKSE", gate_skse_cosave), ("cs_cht", ini_skse / "CommunityShaders.log", "CS_CHT", gate_cs_cht), ("grass_cache", ini_skse / "NGIO-NG.log", "GRASS", gate_grass_cache))
+        specs = (("papyrus", Path(ctx.ini).joinpath(*PAPYRUS_LOG), "PAPYRUS", lambda t: gate_papyrus(t, allow, since)), ("engine_fixes_preload", Path(ctx.game) / "d3dx9_42.log", "D3DX9_42", gate_d3dx9_preload), ("community_shaders", ini_skse / "CommunityShaders.log", "CS", lambda t: gate_community_shaders(t, expect_fg=_cs_expect_fg(ctx))), ("skse_cosave", ini_skse / "skse64.log", "SKSE", gate_skse_cosave), ("cs_cht", ini_skse / "CommunityShaders.log", "CS_CHT", gate_cs_cht), ("grass_cache", ini_skse / "NGIO-NG.log", "GRASS", gate_grass_cache))
     except Exception as exc: return {n: _e4_unverified("E4_GATES_ERROR", error=f"{type(exc).__name__}: {exc}") for n in names}
     for name, path, prefix, fn in specs:
         try:

@@ -184,5 +184,11 @@ class CounterexamplesM4Live(unittest.TestCase):
         bad = wq._console_open_proof(mk(b_rows), mk(shad), mk(shad), LOADED)
         self.assertEqual("CONSOLE_STATE_UNCERTAIN", bad["reason"])
 
+    def test_ce25_cs_gate_allows_intentional_fg_off_rollback(self):
+        import modops_loggates as lg
+        sample = "[00:01:00.000] [1] [I] CommunityShaders v2.0.6\n[00:01:01.000] [1] [I] [Upscaling] Installed hooks\n[00:01:02.000] [1] [I] [Streamline] DLSS is available\n"
+        self.assertEqual("PASS", lg.gate_community_shaders(sample, expect_fg=False)["status"])
+        self.assertEqual("UNVERIFIED", lg.gate_community_shaders(sample, expect_fg=True)["status"])
+
 if __name__ == "__main__":
     unittest.main()
