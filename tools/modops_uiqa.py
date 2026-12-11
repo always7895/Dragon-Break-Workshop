@@ -67,7 +67,7 @@ def question_parts(kind):
     language = ("Check EVERY visible UI label (tabs, headings, page names, column titles, option rows, buttons, direction labels, key hints). Are ALL "
         "of them legible Traditional Chinese (zh-TW), with no squares or missing glyphs? If even ONE label contains an English word, including "
         "a mixed Chinese-English label, choose some_english. Exceptions that are allowed and must NOT count as English: acronyms (e.g. MCM, SKSE, HUD), "
-        "keyboard key or button glyphs and key names (Tab, Esc, Enter, Wheel, L, J, E, F, M1), numbers and dates, and names of items, spells, quests "
+        "keyboard/mouse key or button glyphs and key names (Tab, Esc, Enter, Space, Shift, Ctrl, Alt, Wheel, LMB, RMB, F1-F12, single letters such as L, J, E, F, M1), numbers and dates, and names of items, spells, quests "
         "and mods. A Chinese sentence that contains a mod brand name (for example 'Completionist 版本 5.0.0.4 已可使用') is fine. Every other English "
         f"word, including English sentences in the top-left notification lines, is English; the ONLY exception among notification lines is the exact text "
         f"'{LANGUAGE_EXCEPTION_LINE}' (a plugin message that cannot be localised) and the exact line '{LANGUAGE_EXCEPTION_MCM}' where <N> is digits only "

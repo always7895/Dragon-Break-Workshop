@@ -46,6 +46,8 @@ QA_SAVE_NAME = "modopsqasavecheck"
 SAVE_CHECK_SAVE_TIMEOUT, SAVE_CHECK_LOAD_TIMEOUT = 90.0, 180.0
 SAVE_CHECK_STABLE_SECONDS, SAVE_CHECK_POST_SECONDS = 2.0, 8.0
 VISION_MAX_W, VISION_MAX_B = 960, 450_000
+UI_VISION_MAX_W, UI_VISION_MAX_B = 1280, 2_500_000
+def vision_capture_size(label): return (UI_VISION_MAX_W, UI_VISION_MAX_B) if str(label).startswith(("ui-", "combat-")) else (VISION_MAX_W, VISION_MAX_B)
 SAVE_CHECK_GATE_SAVE_S, SAVE_CHECK_GATE_LOAD_S = 30.0, 60.0
 CONSOLE_STILL_GRID_NOISE, CONSOLE_CLOSED_MATCH_MIN_CORR = 0.48, 0.85
 CONSOLE_REQUIRED_WALK_CHECKS = ("walk_completed", "walk_grid_changed", "walk_shape_changed", "foreground_entire_walk")
@@ -3226,7 +3228,7 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
         state["phase"], loaded, menu_end = "main_menu_wait", False, time.monotonic() + st.MENU_TIMEOUT
         initial_menu_frame = None
         res["main_menu_signal"] = menu_signal = {"status": "NOT_SEEN"}
-        ui_cap = lambda label, *, max_w=VISION_MAX_W, max_b=VISION_MAX_B: capture_window(state["pid"], run_dir / f"{label}.png", timeout=3, max_width=max_w, max_bytes=max_b)
+        ui_cap = lambda label, *, max_w=None, max_b=None: capture_window(state["pid"], run_dir / f"{label}.png", timeout=3, max_width=max_w or vision_capture_size(label)[0], max_bytes=max_b or vision_capture_size(label)[1])
         def capture_menu_if_rendered():
             nonlocal initial_menu_frame
             if not visual_checks or initial_menu_frame is not None: return
