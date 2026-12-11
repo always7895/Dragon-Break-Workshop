@@ -304,5 +304,3 @@ class E13PandoraInPlaceHook(unittest.TestCase):
         with self.assertRaises(modops.ModopsError) as caught:
             self.generate(relocate_error=modops_pandora.PandoraInPlaceError("hash"))
         self.assertTrue("PANDORA_IN_PLACE" in str(caught.exception) and self.calls[-1] == "close")
-if __name__ == "__main__":
-    unittest.main()

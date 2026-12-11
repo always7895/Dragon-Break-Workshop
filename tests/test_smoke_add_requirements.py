@@ -5,7 +5,6 @@ from unittest import mock
 from fixture import FakeMO2, modops
 import modops_add as addon
 
-
 class AddRequirementSchema(FakeMO2, unittest.TestCase):
     url = "https://www.nexusmods.com/skyrimspecialedition/mods/888"
 
@@ -29,7 +28,6 @@ class AddRequirementSchema(FakeMO2, unittest.TestCase):
         row, seen = self.screen([], [{"modId": "889", "modName": "Dependency", "url": "", "externalRequirement": False}], {})
         self.assertEqual(([889], 889), (row["requires_modids"], row["also_needed"][0]["entry"]["modid"]))
         self.assertTrue(889 in seen and row["also_needed"][0]["entry"]["name"] in row["entry"]["requires"])
-
         local = self.entry("Local USSEP", kind="local", modid=0, plugins=[])
         rules = {"provided_requirements": {"host:silverlock.org": "bootstrap", "30379": "bootstrap",
                                            "106441": "runtime", "266": "Local USSEP"}}
@@ -43,7 +41,6 @@ class AddRequirementSchema(FakeMO2, unittest.TestCase):
         self.assertEqual("ACCEPT", row["verdict"], row["reasons"])
         self.assertEqual(([888], ["Local USSEP"], [30379, 266, 106441]),
                          (seen, row["entry"]["requires"], row["requires_modids"]))
-
         rules = {"provided_requirements": {"266": "Missing Entry"}}
         row, _ = self.screen([], [
             {"modId": "0", "modName": "Tool", "url": "https://example.invalid/", "externalRequirement": True},
@@ -82,7 +79,3 @@ class AddRequirementSchema(FakeMO2, unittest.TestCase):
                 self.assertIsNone(addon.nexus_file_contents(888, 990))
         with mock.patch.object(modops, "nexus_query", side_effect=modops.ModopsError("schema")):
             self.assertIsNone(addon.nexus_file_contents(888, 990))
-
-
-if __name__ == "__main__":
-    unittest.main()

@@ -6,7 +6,6 @@ from unittest import mock
 
 from fixture import FakeMO2, modops
 
-
 class UpdateSmoke(FakeMO2, unittest.TestCase):
     def test_mocked_github_nexus_update_and_asset_matching(self):
         rows = [
@@ -26,7 +25,6 @@ class UpdateSmoke(FakeMO2, unittest.TestCase):
                          (changes["Nexus"]["fileid"], changes["Nexus"]["file_name"],
                           changes["Nexus"]["file_version"], changes["Github"]["tag"]))
         self.assertEqual({"7-Zip", "Pandora", "MO2", "SKSE"}, {x["name"] for x in observed if x["source"] == "tool"})
-
         fake = {"tag_name": "v2.0", "assets": [
             {"name": f"{p}-v2.0.7z", "digest": f"sha256:{c * 64}",
              "browser_download_url": f"https://github.com/owner/repo/releases/download/v2.0/{p}-v2.0.7z"}
@@ -62,7 +60,3 @@ class UpdateSmoke(FakeMO2, unittest.TestCase):
                          self.ctx.catalogue.read_text(encoding="utf-8"))
         backups = list(self.ctx.catalogue.parent.glob(self.ctx.catalogue.name + ".backup-*"))
         self.assertEqual((1, original), (len(backups), backups[0].read_bytes()))
-
-
-if __name__ == "__main__":
-    unittest.main()

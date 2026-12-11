@@ -87,6 +87,3 @@ class LodFingerprintTests(unittest.TestCase):
             self.assertNotEqual(full, cp.fingerprint(order, vis, cache={}))
             paths["Base.esp"].write_bytes(b"4444")
             self.assertNotEqual(before, cp.lod_input_fingerprint(order, vis, cache={}))
-
-if __name__ == "__main__":
-    unittest.main()

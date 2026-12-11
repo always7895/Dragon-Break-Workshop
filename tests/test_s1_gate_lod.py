@@ -350,6 +350,3 @@ class BodyslideCameraAndActionGateTests(FakeMO2, unittest.TestCase):
                          ((r_los["status"], rec_l["unavailable"], rec_l["clear"]),
                           (r_ok["status"], br_ok.calls.count("yaw_step"), hasattr(wq, "CAMERA_CLEAR_MAX_STEPS")),
                           (r_sp["status"], r_sp["reason"])))
-
-if __name__ == "__main__":
-    unittest.main()

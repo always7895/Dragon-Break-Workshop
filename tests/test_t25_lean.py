@@ -184,6 +184,3 @@ class WiringTests(LeanBase, unittest.TestCase):
         text = (Path(modops_lean.__file__).parent / "modops.py").read_text(encoding="utf-8")
         go, upd = text[text.index("def run_go("):], text[text.index("def run_update("):]
         self.assertTrue(go.index("modops_lean.run(") < go.index("_go_verify_record(args)\n    ctx._go_report_writable") and upd.index("modops_lean.run(") < upd.index("detect_updates(ctx"))
-
-if __name__ == "__main__":
-    unittest.main()

@@ -117,6 +117,3 @@ class S2TTaiwanCaseAudit(FakeMO2, unittest.TestCase):
             with self.subTest(name=name):
                 reason = model_translate.check_answer({"en": src, "terms": []}, out, taiwan=self.taiwan, ambiguous=self.ambiguous)
                 self.assertTrue(isinstance(reason, str) and reason.startswith(pfx), (name, reason))
-
-if __name__ == "__main__":
-    unittest.main()

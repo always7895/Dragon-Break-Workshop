@@ -270,5 +270,3 @@ class FreshBootstrapOffline(unittest.TestCase):
         inst_od_ini = self.bootstrap()
         inst_od_ini.discover()
         self.assertEqual("WARN", row(inst_od_ini.preflight())["status"])
-if __name__ == "__main__":
-    unittest.main()

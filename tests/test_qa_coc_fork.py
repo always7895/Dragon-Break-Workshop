@@ -17,7 +17,6 @@ class QACocForkOffline(FakeMO2, unittest.TestCase):
                          (wq.COC_TOOL, wq.COC_DLL, self.pin["upstream_commit"], self.pin["commonlib_commit"], wq.qa_tool(self.ctx)["dll_sha256"]))
         for path, digest in ((wq.QA_COC_SOURCE, self.pin["source_sha256"]), (wq.QA_COC_BUILT_DLL, self.pin["dll_sha256"])):
             self.assertTrue(path.is_file() and hashlib.sha256(path.read_bytes()).hexdigest() == digest, path)
-
         src = wq.QA_COC_SOURCE.read_text(encoding="utf-8")
         prepare = src[src.index('command == "prepare"'):]
         self.assertIn("InstallPlayerGraphSink(player)", prepare[:prepare.index("else if")])
@@ -50,7 +49,6 @@ class QACocForkOffline(FakeMO2, unittest.TestCase):
             self.assertIn("courierDisabled = false;", load_blk)
             self.assertNotIn("courierQuietActive =", load_blk)
         for forbidden in ("IronArrow(), 30, RE::ITEM_REMOVE_REASON::kRemove", "CenterOnCell(", "ExecuteCommand(", "script->CompileAndRun(player);"): self.assertNotIn(forbidden, src)
-
         control = src.split("    ControlResult BuildControlReply(", 1)[1].split("    void PostControl()", 1)[0]
         self.assertGreater(control.index("ReadStamina(ready ? player : nullptr)"), control.index("PreparePlayer(player)"))
         for f in ("sprint_scan", "moving_forward", "stamina_current", "stamina_max", "stamina_valid", "movement_controls_enabled", "sneaking", "swimming", "sitting", "staggered"):
@@ -58,7 +56,6 @@ class QACocForkOffline(FakeMO2, unittest.TestCase):
         for tok in ("PlayerState(player)->IsSprinting()", "PlayerState(player)->IsRunning()", 'if (command == "restore" || command == "equipment_restore") StopInputTrace();', "if (!ok) StopInputTrace();"):
             self.assertIn(tok, control)
         self.assertTrue("sleep_for" not in control and "AddTask" not in control)
-
         publish = src.split("    bool PublishControlReply()", 1)[1].split("    ControlResult BuildControlReply(", 1)[0]
         poll = src.split("    void PostControl()", 1)[1].split("    void Stop(", 1)[0]
         for tok in ("QA_CONTROL_REPLY_MOVE_FAILED", "QA_CONTROL_REPLY_WRITE_FAILED", 'replyPath.wstring() + L"."'): self.assertIn(tok, publish)
@@ -74,7 +71,6 @@ class QACocForkOffline(FakeMO2, unittest.TestCase):
             self.assertIn(tok, poll)
         callback = src.split("    class InputTraceSink final", 1)[1].split("    InputTraceSink inputTraceSink;", 1)[0]
         self.assertTrue("std::try_to_lock" in callback and "SKSE::log" not in callback and "Log(" not in callback)
-
         root = ROOT / "tools" / "qa_coc"
         script, cmake = (root / "build.ps1").read_text(encoding="utf-8-sig"), (root / "CMakeLists.txt").read_text(encoding="utf-8")
         self.assertTrue((root / "build.ps1").read_bytes().startswith(b"\xef\xbb\xbf") and "vswhere -latest" not in script)
@@ -109,7 +105,6 @@ class QACocForkOffline(FakeMO2, unittest.TestCase):
         with mock.patch.object(wq, "_coc_log_lines", return_value=[ev] * 521):
             trace2 = wq.qa_input_trace(self.ctx, 0)
         self.assertEqual((520, True), (len(trace2["lines"]), trace2["truncated"]))
-
         src = wq.QA_COC_SOURCE.read_text(encoding="utf-8")
         poll = src.split("    void Poll()\n    {", 1)[1].split("    void OnMessage(", 1)[0]
         poster = src.split("    void StartClockPoster()\n    {", 1)[1].split("    bool PrepareSurvivalPrompt()", 1)[0]
@@ -123,7 +118,6 @@ class QACocForkOffline(FakeMO2, unittest.TestCase):
         for tok in ("std::thread poster(", "StopInputTrace();", "StartInputTraceWriter();", "PostPoll();", "std::this_thread::sleep_for("): self.assertIn(tok, poster)
         self.assertTrue("DrainInputTrace(" not in poster and "RE::" not in poster and "GetSingleton(" not in poster)
         self.assertTrue("SetVariable(kCommandEntry, kCommand)" in submit and "COC_SUBMITTED command[coc riverwood]" in submit)
-
         header = stability.parse_skse_version(wq.QA_COC_BUILT_DLL)
         self.assertTrue(header["status"] == "HEADER_OK" and header["compatible"], header)
         with mock.patch.object(modops, "download_verified", side_effect=AssertionError("not permitted")):
@@ -239,6 +233,3 @@ class QACocForkOffline(FakeMO2, unittest.TestCase):
         rows = {r["name"]: r for r in res["groups"]}
         self.assertEqual(("PASS", "PASS", True), (res["status"], rows["shout_cast"]["status"], killed_once[0]), rows)
         self.assertGreaterEqual(world.calls.count("combat_remove"), 2)
-
-if __name__ == "__main__":
-    unittest.main()

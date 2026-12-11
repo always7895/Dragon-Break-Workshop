@@ -10,7 +10,6 @@ REPO = pathlib.Path(__file__).resolve().parents[1]
 CSC = pathlib.Path(r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe")
 BUILD = REPO / "tools" / "launcher" / "build.ps1"
 
-
 class LauncherSmoke(unittest.TestCase):
     def _build(self, exe):
         built = subprocess.run(
@@ -30,7 +29,6 @@ class LauncherSmoke(unittest.TestCase):
                                     env=dict(os.environ, DRAGONBREAK_SELFTEST="1"),
                                     capture_output=True, text=True, timeout=30)
             self.assertEqual(0, result.returncode, result.stdout + result.stderr)
-
             sample = folder / "safe-offline.log"
             sample.write_text(
                 "\ufeff[plan] 1057 selected catalogue entries\n"
@@ -48,7 +46,6 @@ class LauncherSmoke(unittest.TestCase):
             self.assertEqual((1100, 710), struct.unpack(">II", a[16:24]))
             self.assertNotEqual(a, b)
             self.assertTrue(len(a) > 12000 and len(b) > 12000)
-
             ico = folder / "bin" / "dragonbreak.ico"
             self.assertTrue(ico.is_file(), "build must generate icon in test-only folder")
             raw = ico.read_bytes()
@@ -111,7 +108,3 @@ class LauncherSmoke(unittest.TestCase):
         ico = REPO / "tools" / "launcher" / "bin" / "dragonbreak.ico"
         if ico.is_file():
             self.assertEqual(b"\x00\x00\x01\x00\x06\x00", ico.read_bytes()[:6])
-
-
-if __name__ == "__main__":
-    unittest.main()

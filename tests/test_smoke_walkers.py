@@ -2,7 +2,7 @@ import io, mmap, struct, tempfile, unittest
 from pathlib import Path
 from unittest import mock
 from fixture import FakeMO2
-from test_smoke_translate import group, plugin_bytes, record, sub, z
+from _helpers import group, plugin_bytes, record, sub, z
 from modops_conflicts import MAX_GROUP_DEPTH, PluginError, iter_records, iter_subrecords, ordered_mods, plugin_paths, plugin_records, read_tes4, scan_files
 from modops_stability import _read_header, capacity, scan_formids
 import modops_translate as tr
@@ -106,7 +106,6 @@ class HeaderCapacitySmoke(FakeMO2, unittest.TestCase):
         (self.ctx.profile_dir / "plugins.txt").write_text("*Master.esm\n", encoding="utf-8")
         res0 = capacity(self.ctx)
         self.assertEqual(({"full": 1, "light": 0}, [], []), (res0["counts"], res0["issues"], res0["candidates"]))
-
         (self.ctx.profile_dir / "modlist.txt").write_text("-Disabled\n+High\n-X_separator\n+Low\n", encoding="utf-8")
         (self.ctx.profile_dir / "plugins.txt").write_text("*Base.esm\n*Candidate.esp\n*Light.esl\n", encoding="utf-8")
         (self.game / "Data" / "Base.esm").write_bytes(record("TES4", 0, [sub("HEDR", struct.pack("<fII", 1.7, 0, 0x800))], flags=1))
@@ -134,6 +133,3 @@ class HeaderCapacitySmoke(FakeMO2, unittest.TestCase):
                          (order, set(collisions), plugin_paths(self.mo2, self.game, order)["candidate.esp"], _read_header(cand), _read_header(light),
                           scan_formids(cand), (res["counts"], res["projected_after_fix"], res["issues"], res["flagged"]), res["candidates"], cand.read_bytes()))
         for r in collisions.values(): self.assertEqual(("High", ["Low"]), (r["winner"], r["losers"]))
-
-if __name__ == "__main__":
-    unittest.main()

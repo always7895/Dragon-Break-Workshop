@@ -127,6 +127,3 @@ class LauncherBootstrapOffline(unittest.TestCase):
         self.lock.unlink()
         ri = self.run_bootstrap("installed")
         self.assertEqual((True, 0, 0, "compatible-python.exe", False), (ri["ok"], ri["downloads"], ri["probes"], ri["exe"], (self.project / ".bootstrap").exists()))
-
-if __name__ == "__main__":
-    unittest.main()

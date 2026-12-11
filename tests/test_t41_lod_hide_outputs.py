@@ -42,7 +42,6 @@ class HideTests(unittest.TestCase):
         with ag.LodOutputsHidden(self.profile, [], ["ModOps - CHT Fill - X.esp"]):
             self.assertEqual(b"*DynDOLOD.esp\r\nModOps - CHT Fill - X.esp\r\n*Other.esp\r\n", (self.profile / "plugins.txt").read_bytes())
         self.assertEqual(orig, (self.profile / "plugins.txt").read_bytes())
-
         mod = self.profile / "mods" / "Fill"
         mod.mkdir(parents=True)
         plugin = mod / "ModOps - CHT Fill - X.esp"
@@ -53,7 +52,6 @@ class HideTests(unittest.TestCase):
             raise RuntimeError("tool failed")
         self.assertEqual(b"P", plugin.read_bytes())
         self.assertFalse(plugin.with_name(plugin.name + ".mohidden").exists())
-
         mo2 = self.profile / "mo2"
         (mo2 / "mods" / "Fill").mkdir(parents=True)
         (self.profile / "modlist.txt").write_bytes(b"+Fill\n")
@@ -64,7 +62,6 @@ class HideTests(unittest.TestCase):
         self.assertEqual([a], ag.lod_output_dependents(ctx))
         a.rename(a.with_name("A.esp.mohidden"))
         self.assertEqual(([a], True), (ag.lod_output_dependents(ctx), a.is_file()))
-
         folder = mo2 / "mods" / "Overlay"
         folder.mkdir(parents=True)
         (self.profile / "modlist.txt").write_bytes(b"+Overlay\n")
@@ -190,6 +187,3 @@ class FixTests(unittest.TestCase):
         src = inspect.getsource(modops.run_autogen)
         head = src[:src.index("hooks = autogen.default_hooks")]
         self.assertTrue("except OSError" in head and "restore_stale_overrides" in head)
-
-if __name__ == "__main__":
-    unittest.main()

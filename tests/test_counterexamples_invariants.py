@@ -27,11 +27,9 @@ _CHOICES = {"a": "Choice A", "b": "Choice B"}
 _OK_ANS = {"ok": True, "answer": {"choice": "a", "confidence": 0.95, "reason": "ok"}}
 _QUOTA_ANS = {"ok": False, "status": "QUOTA_EXHAUSTED", "error": "QUOTA_EXHAUSTED"}
 
-
 def _write_lf(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8", newline="\n")
-
 
 class VisionAndCaptureCounterexamples(unittest.TestCase):
     """CE-1 and CE-2: vision budget/clock/semaphore/circuit invariants and perf/capture order."""
@@ -53,7 +51,6 @@ class VisionAndCaptureCounterexamples(unittest.TestCase):
         with mock.patch.object(vision, "_llm_result", side_effect=lambda b, m, *a, **kw: seen.update({b: kw["timeout"]}) or _QUOTA_ANS):
             out = vision.judge(self.img, "Q?", _CHOICES, "a", listing=dead_list)
         self.assertEqual((35.0, "UNVERIFIED"), (seen["claude-cli"], out["status"]))
-
         vision.reset_tripped_backends()
         both = {"backends": [{"name": "claude-cli", "status": "AVAILABLE"}, {"name": "agy", "status": "AVAILABLE"}],
                 "jobs": {"vision": [{"backend": "claude-cli"}, {"backend": "agy", "model": "gemini-4-hydrogen-medium"}, {"backend": "none"}]}}
@@ -66,14 +63,12 @@ class VisionAndCaptureCounterexamples(unittest.TestCase):
         with mock.patch.object(vision, "_llm_result", side_effect=lambda b, m, *a, **kw: timeouts.update({b: kw["timeout"]}) or _QUOTA_ANS):
             res_tripped = vision.judge(self.img, "Q?", _CHOICES, "a", listing=both)
         self.assertEqual((35.0, False, "CIRCUIT_OPEN"), (timeouts["claude-cli"], "agy" in timeouts, res_tripped["attempts"][1]["reason"]))
-
         vision.reset_tripped_backends()
         walls, monos = iter([1_000_000.0, 996_400.0, 996_400.0]), iter([100.0, 100.0, 100.25, 100.25])
         with mock.patch.object(vision.time, "time", side_effect=lambda: next(walls, 996_400.0)), \
              mock.patch.object(vision.time, "monotonic", side_effect=lambda: next(monos, 100.25)):
             jump_res = vision.judge(self.img, "Q?", _CHOICES, "a", listing=both, invoke=lambda *_: _OK_ANS)
         self.assertEqual(("PASS", 0.25), (jump_res["status"], jump_res["elapsed_s"]))
-
         with mock.patch.object(vision, "_stable_native_executable", return_value="agy.exe"), \
              mock.patch.object(models, "_process", side_effect=RuntimeError("proc boom")):
             for _ in range(5):
@@ -85,7 +80,6 @@ class VisionAndCaptureCounterexamples(unittest.TestCase):
         finally:
             for _ in range(acquired):
                 vision._AGY_SEMAPHORE.release()
-
         absent = lambda n, status="UNAVAILABLE", reason="NOT_INSTALLED": {"name": n, "status": status, "reason": reason, "models": []}
         bare = {"backends": [absent("claude-cli"), absent("agy")], "jobs": {"vision": [{"backend": "claude-cli"}, {"backend": "agy"}, {"backend": "none"}]}}
         no_be = {"status": "UNVERIFIED", "reason": "VISION_NO_VERIFIED_BACKEND:claude-cli=UNAVAILABLE,agy=UNAVAILABLE", "answer": None,
@@ -111,7 +105,6 @@ class VisionAndCaptureCounterexamples(unittest.TestCase):
             return {"ok": True, "vista_locked": True, "vista_weather": 1, "vista_hour": 12.0} if cmd == "vista_lock" else perf_ok if cmd == "perf_stop" else {"ok": True}
         self.assertEqual("PASS", wq.run_vista_perf(req, lambda _s: False, None, False)["status"])
         self.assertEqual(["vista_lock", "perf_reset", "perf_start", "perf_stop", "vista_release"], sent)
-
         sent.clear()
         def fail_req(cmd):
             sent.append(cmd)
@@ -121,11 +114,9 @@ class VisionAndCaptureCounterexamples(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             wq.run_vista_perf(fail_req, lambda _s: False, None, False)
         self.assertEqual(["vista_lock", "perf_reset", "perf_start", "perf_stop", "vista_release"], sent)
-
         run_src = inspect.getsource(wq._run)
         stop_idx = run_src.rindex('perf_request("perf_stop")')
         self.assertTrue(stop_idx < run_src.index("run_vista_perf(", stop_idx) < run_src.index('vision_jobs["submit"]()', stop_idx))
-
         self.assertEqual(((960, 450_000), (960, 450_000)), ((wq.VISION_MAX_W, wq.VISION_MAX_B), (vision.CAPTURE_MAX_W, vision.CAPTURE_MAX_B)))
         noisy = random.Random(20261204).randbytes(1920 * 1080 * 3)
         out_png = self.base / "downscaled.png"
@@ -136,7 +127,6 @@ class VisionAndCaptureCounterexamples(unittest.TestCase):
         self.assertLessEqual(capped["size"][0], 960)
         self.assertLessEqual(out_png.stat().st_size, 450_000)
         self.assertTrue(out_png.read_bytes().startswith(b"\x89PNG\r\n\x1a\n"))
-
 
 class CombatAndSettingsCounterexamples(FakeMO2, unittest.TestCase):
     """CE-3..CE-6: combat QA, runtime settings, translation caches, and temp/fsync durability."""
@@ -155,7 +145,6 @@ class CombatAndSettingsCounterexamples(FakeMO2, unittest.TestCase):
         end_blk = cpp[cpp.index("void EndFaceCamera("):cpp.index("std::mutex perfMutex;")]
         self.assertIn("if (which == 0 && !dummyFrozenForFace) {\n            subject->EnableAI(false);", face_blk)
         self.assertIn("dummy->EnableAI(true);", end_blk)
-
         clock = CombatClock()
         world = CombatWorld(clock)
         orig_req = world.request
@@ -173,7 +162,6 @@ class CombatAndSettingsCounterexamples(FakeMO2, unittest.TestCase):
         self.assertTrue("combat-killmove" in caps and 0.3 in sleeps)
         self.assertLess(world.calls.index("combat_killmove_prep"), world.calls.index("combat_hp1"))
         self.assertGreater(world.calls.index("combat_killmove_restore"), world.calls.index("combat_hp1"))
-
         clock2 = CombatClock()
         world2 = CombatWorld(clock2)
         orig_req2 = world2.request
@@ -217,14 +205,12 @@ class CombatAndSettingsCounterexamples(FakeMO2, unittest.TestCase):
         diks = [presets[row["preset"]][row["section"]][row["key"]] for row in hk["assignments"]]
         reserved = {int(k) for k in hk["vanilla_controls"]} | {item["dik"] for item in hk["mod_keys"]}
         self.assertEqual((9, 9, set()), (len(hk["assignments"]), len(set(diks)), set(diks) & reserved))
-
         self._seed_runtime_stack(signed_crash="false", dyn_havok="true")
         with contextlib.redirect_stdout(io.StringIO()):
             blk = mcm.apply_runtime_settings(self.ctx, cpu_cores=2, ram_gb=4)
         self.assertEqual(("APPLIED_WITH_BLOCKS", "BLOCKED", 2), (blk["status"], blk["oar"]["status"], blk["hardware"]["compiler_threads"]))
         self.assertIn("uAnimationLimit = 32767", (self.mo2 / "mods" / "OAR_A" / "SKSE" / "Plugins" / "OpenAnimationReplacer.ini").read_text(encoding="utf-8"))
         self.assertEqual("PASS", mcm.verify_runtime_settings(self.ctx, cpu_cores=2, ram_gb=4)["status"])
-
         self.setUp()
         cs_file = self._seed_runtime_stack(signed_crash="true", dyn_havok="true", cs_bom=b"\xef\xbb\xbf")
         hw = {"width": 1920, "height": 1080, "refresh_hz": 120, "vrr": True, "gpu": "NVIDIA RTX 4090"}
@@ -240,7 +226,6 @@ class CombatAndSettingsCounterexamples(FakeMO2, unittest.TestCase):
         self.assertTrue((cs_raw := cs_file.read_bytes()).startswith(b"\xef\xbb\xbf") and json.loads(cs_raw.decode("utf-8-sig"))["Advanced"]["Compiler Threads"] == 12 and "uAnimationLimit = 65534" in oar_ini and "bIncreaseAnimationLimit = true" in oar_ini)
         (bad_rt := self.base / "bad-rt.json").write_text(mcm.RUNTIME_PRESETS_FILE.read_text(encoding="utf-8").replace("65534", "65536"), encoding="utf-8")
         with mock.patch.object(mcm, "RUNTIME_PRESETS_FILE", bad_rt), self.assertRaises(mcm.MCMPresetError): mcm.verify_runtime_settings(self.ctx, cpu_cores=20, ram_gb=64)
-
         sky_ini = (self.ctx.profile_dir / "Skyrim.ini").read_text(encoding="utf-8")
         prefs_ini = (self.ctx.profile_dir / "SkyrimPrefs.ini").read_text(encoding="utf-8")
         self.assertNotIn("fmaxtime", sky_ini.lower())
@@ -255,28 +240,24 @@ class CombatAndSettingsCounterexamples(FakeMO2, unittest.TestCase):
         dict_path.write_text(json.dumps({"entries": {"Iron Sword": "鐵劍", "Oak Shield": "橡木盾"}}), encoding="utf-8")
         saved_fill, saved_dict = dict(tr._USABLE_FILL_CACHE), dict(tr._DICTIONARY_CACHE)
         self.addCleanup(lambda: (tr._USABLE_FILL_CACHE.clear(), tr._USABLE_FILL_CACHE.update(saved_fill), tr._DICTIONARY_CACHE.clear(), tr._DICTIONARY_CACHE.update(saved_dict)))
-
         d1, d2 = tr.load_dictionary(dict_path), tr.load_dictionary(dict_path)
         self.assertIsNot(d1, d2)
         d1["Injected"] = "污染"
         self.assertTrue(d1._cache_token is None and "Injected" not in d2)
         merged = tr.merge_dictionary(d2, {"Dagger": "匕首"})
         self.assertTrue(not isinstance(merged, tr._CachedDict) and "Dagger" not in d2)
-
         sc_empty = mock.Mock(gaps=[], refill_gaps=[])
         u1, r1 = tr._usable_fill_dictionary(sc_empty, d2)
         u1["Alias"] = "別名"
         r1.append({"en": "Alias", "reason": "mutated"})
         u2, r2 = tr._usable_fill_dictionary(sc_empty, d2)
         self.assertTrue("Alias" not in u2 and not any(row.get("en") == "Alias" for row in r2))
-
         self.assertEqual(("龍\u200b劍", ["$GOLD", "%s", "</font>", "<font>", "{0}"]), (tr._s2twp_output("龙\u200b剑"), tr._placeholders("<font>%s$GOLD{0}</font>")))
         nfd, nfc = "Cafe\u0301", unicodedata.normalize("NFC", "Cafe\u0301")
         self.assertEqual((4, 5, "OTHER", "OTHER"), (len(nfc), len(nfd), tr.classify(nfc), tr.classify("한국어")))
         self.assertEqual("value is not Traditional Chinese", tr.batch_problems("Iron Sword", "철검"))
         usable, rejected = tr.usable_dictionary({"Iron Sword": "철검", "철검": "鐵劍", "Use %s": "使用 %d", "Good %s": "良好 %s"})
         self.assertEqual(({"Good %s": "良好 %s"}, 3), (usable, len(rejected)))
-
         import struct
         def _pack_il(rows):
             head, body = bytearray(), bytearray()
@@ -292,7 +273,6 @@ class CombatAndSettingsCounterexamples(FakeMO2, unittest.TestCase):
         self.assertEqual(("真正的諾德人永不退縮！", "有什麼……可以效勞的？", "標準符號", "???", "這是什麼？！", "鐵劍"),
                          (repaired_tbl[0x00021E].decode("utf-8"), repaired_tbl[0x0001B9].decode("utf-8"), repaired_tbl[0x01050C].decode("utf-8"), repaired_tbl[0x000001].decode("utf-8"), repaired_tbl[0x000002].decode("utf-8"), repaired_tbl[0x000003].decode("cp950")))
         self.assertEqual({0x00021E, 0x0001B9, 0x01050C, 0x000002}, set(repaired))
-
         target = self.base / "atomic.json"
         target.write_bytes(b"PRIOR_BYTES")
         with mock.patch("modops_shared.os.replace", side_effect=OSError("simulated replace fail")), self.assertRaises(OSError):
@@ -307,7 +287,6 @@ class CombatAndSettingsCounterexamples(FakeMO2, unittest.TestCase):
         with mock.patch.dict(os.environ, {"TEMP": str(alt_temp), "TMP": str(alt_temp)}):
             tempfile.tempdir = None
             self.assertEqual(str(alt_temp.resolve()), str(Path(tempfile.gettempdir()).resolve()))
-
         dest = self.base / "sub" / "dest.bin"
         dest.parent.mkdir(parents=True, exist_ok=True)
         staged_parents, real_mkstemp = [], tempfile.mkstemp
@@ -318,7 +297,6 @@ class CombatAndSettingsCounterexamples(FakeMO2, unittest.TestCase):
         with mock.patch("modops_shared.tempfile.mkstemp", side_effect=spy_mkstemp):
             atomic_replace_bytes(dest, b"durable-payload", durable=True)
         self.assertEqual(([dest.parent.resolve()], b"durable-payload"), (staged_parents, dest.read_bytes()))
-
         probe = self.base / "probe.txt"
         probe.write_bytes(b"ok")
         handle = probe.open("rb")
@@ -328,7 +306,6 @@ class CombatAndSettingsCounterexamples(FakeMO2, unittest.TestCase):
             with self.assertRaises(OSError) as ctx:
                 os.fsync(bad_fd)
             self.assertEqual(errno.EBADF, ctx.exception.errno)
-
 
 class HostDiscoveryPinAndAuditCounterexamples(unittest.TestCase):
     """CE-6(real fsync), CE-7, CE-8, CE-9, CE-10: real fsync, desktop/awake, parallel runner, pins, audit."""
@@ -354,7 +331,6 @@ class HostDiscoveryPinAndAuditCounterexamples(unittest.TestCase):
             return type("U32", (), {"closed": closed, "GetThreadDesktop": staticmethod(lambda tid: 101 if tid == 77 else 0),
                                       "OpenInputDesktop": staticmethod(lambda *_a: 202 if input_name is not None else 0),
                                       "GetUserObjectInformationW": staticmethod(query), "CloseDesktop": staticmethod(lambda h: closed.append(h) or True)})()
-
         def fake_k32_stateful():
             state = [st.ES_CONTINUOUS]
             def set_state(flags):
@@ -362,14 +338,12 @@ class HostDiscoveryPinAndAuditCounterexamples(unittest.TestCase):
                 state[0] = flags
                 return prev
             return type("K32", (), {"state": state, "SetThreadExecutionState": staticmethod(set_state), "GetCurrentThreadId": staticmethod(lambda: 77)})()
-
         k_iso = fake_k32_stateful()
         u_same = fake_u32(r"WinSta0\Default", r"WinSta0\Default")
         self.assertEqual(({"thread_desktop": r"WinSta0\Default", "input_desktop": r"WinSta0\Default", "isolated": False}, [202]),
                          (st.desktop_isolation_status(user32=u_same, kernel32=k_iso), u_same.closed))
         self.assertTrue(st.desktop_isolation_status(user32=fake_u32(r"WinSta0\DBWPrivate", r"WinSta0\Default"), kernel32=k_iso)["isolated"])
         self.assertIsNone(st.desktop_isolation_status(user32=fake_u32(None, r"WinSta0\Default"), kernel32=k_iso)["isolated"])
-
         k_nest = fake_k32_stateful()
         with st.display_awake(kernel32=k_nest) as a1:
             self.assertTrue(a1 and k_nest.state[0] == 0x80000003)
@@ -377,7 +351,6 @@ class HostDiscoveryPinAndAuditCounterexamples(unittest.TestCase):
                 self.assertTrue(a2 and k_nest.state[0] == 0x80000003)
             self.assertEqual(0x80000003, k_nest.state[0])
         self.assertEqual(0x80000000, k_nest.state[0])
-
         if os.name == "nt":
             self.assertNotEqual(0, subprocess.CREATE_NO_WINDOW)
             with mock.patch("modops_shared.subprocess.run", return_value=subprocess.CompletedProcess(["x"], 0, b"", b"")) as sp:
@@ -407,7 +380,6 @@ class HostDiscoveryPinAndAuditCounterexamples(unittest.TestCase):
             expected = list(_walk(unittest.defaultTestLoader.loadTestsFromModule(importlib.import_module(mod_name))))
             self.assertEqual((len(expected), set(expected)), (len(flat), set(flat)), mod_name)
         self.assertGreater(checked, 0)
-
         with tempfile.TemporaryDirectory(prefix="ce-par-syn-") as tmp:
             tdir, work = Path(tmp) / "suite", Path(tmp) / "work"
             for d in (tdir, work): d.mkdir()
@@ -447,7 +419,6 @@ class HostDiscoveryPinAndAuditCounterexamples(unittest.TestCase):
         src_path, dll_path = ROOT / qa["source"], ROOT / qa["dll"]
         self.assertEqual((qa["source_sha256"], qa["dll_sha256"]),
                          (hashlib.sha256(src_path.read_bytes()).hexdigest(), hashlib.sha256(dll_path.read_bytes()).hexdigest()))
-
         with tempfile.TemporaryDirectory(prefix="ce-coc-tamper-") as tmp:
             base = Path(tmp)
             cat_file = base / "catalog.json"
@@ -455,12 +426,10 @@ class HostDiscoveryPinAndAuditCounterexamples(unittest.TestCase):
             ctx = type("Ctx", (), {"catalogue": cat_file, "mo2": base / "mo2"})()
             (base / "mo2" / "mods").mkdir(parents=True)
             self.assertEqual(qa["dll_sha256"], wq.ensure_qa_mod(ctx)["sha256"])
-
             tampered_dll, raw_dll = base / "ModOpsQACoc.dll", dll_path.read_bytes()
             tampered_dll.write_bytes(bytes([raw_dll[0] ^ 1]) + raw_dll[1:])
             with mock.patch.object(wq, "QA_COC_BUILT_DLL", tampered_dll), self.assertRaises(wq.QaToolError):
                 wq.ensure_qa_mod(ctx)
-
             tampered_src, raw_src = base / "ModOpsQACoc.cpp", src_path.read_bytes()
             tampered_src.write_bytes(bytes([raw_src[0] ^ 1]) + raw_src[1:])
             with mock.patch.object(wq, "QA_COC_SOURCE", tampered_src), self.assertRaises(wq.QaToolError):
@@ -474,7 +443,6 @@ class HostDiscoveryPinAndAuditCounterexamples(unittest.TestCase):
         self.assertLessEqual(len([p for p in tools_py if p.name not in {"modops_nexus_api.py"}]), 85)
         self.assertEqual([], [p for p in tools_dir.rglob("*.py") if p.parent != tools_dir])
         self.assertEqual([], [p for ext in ("*.psc", "*.pex") for p in ROOT.rglob(ext) if ".git" not in p.parts])
-
         tool_lines = sum(len(p.read_bytes().splitlines()) for p in tools_py)
         self.assertLessEqual(sum(p.stat().st_size for p in tools_py) / tool_lines, 83.3)
         test_lines = sum(len(p.read_bytes().splitlines()) for p in tests_py)
@@ -485,7 +453,6 @@ class HostDiscoveryPinAndAuditCounterexamples(unittest.TestCase):
         self.assertLessEqual(test_lines, 54_000)
         self.assertLessEqual(combined_lines, 90_000)
         self.assertLessEqual(combined_bytes / combined_lines, 85.0)
-
         mods = {p.stem: p for p in tools_py}
         graph = {}
         for name, path in mods.items():
@@ -507,13 +474,8 @@ class HostDiscoveryPinAndAuditCounterexamples(unittest.TestCase):
         for name in sorted(graph):
             if not state.get(name): visit(name, [])
         self.assertEqual([], cycles)
-
         for path in tools_py:
             raw = path.read_bytes()
             self.assertNotIn(b"\r", raw, path.name)
             for tok in tokenize.tokenize(io.BytesIO(raw).readline):
                 self.assertFalse(tok.type == tokenize.OP and tok.string == ";", f"{path.name}:{tok.start}")
-
-
-if __name__ == "__main__":
-    unittest.main()

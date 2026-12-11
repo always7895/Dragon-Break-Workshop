@@ -113,6 +113,3 @@ class PluginBudgetSmoke(FakeMO2, unittest.TestCase):
                 "plugins": [f"New{i:02d}.esp" for i in range(12)], "light": None, "category": "2 UI, HUD, QoL", "requires": [], "cht": None, "runtime_evidence": "unverified", "why": "test"}
         res, adds, _, bud = modops.grow_plan({"entries": [baseline]}, {"entries": [cand]}, ctx=self.ctx)
         self.assertEqual(((17, 185, 185, 17), "New", 2), ((bud["full"], bud["light"], bud["measured"], bud["assumed"]), adds[0]["name"], len(res["entries"])))
-
-if __name__ == "__main__":
-    unittest.main()

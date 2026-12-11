@@ -129,5 +129,3 @@ class E5MergeRebuild(FakeMO2, unittest.TestCase):
         self.gen, self.second = b"v2", True
         r4 = build.run_bodyslide(self.ctx, self.config, execute=True, runner=self.runner)
         self.assertTrue((("UNVERIFIED", ["meshes/actors/character/femalebody_1.nif"], b"owner file", b4["source_fingerprints"]["3BA"])) == ((r4["status"], r4["owner_stale"], owner.read_bytes(), self.receipt()["source_fingerprints"]["3BA"])) and (("UNVERIFIED", 3)) == ((build.run_bodyslide(self.ctx, self.config, execute=True, runner=self.runner)["status"], self.runs)))
-if __name__ == "__main__":
-    unittest.main()

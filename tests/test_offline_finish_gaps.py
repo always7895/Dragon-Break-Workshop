@@ -6,7 +6,6 @@ from unittest import mock
 from fixture import FakeMO2, modops
 import modops_stability as stability
 
-
 class OfflineFinishGates(FakeMO2, unittest.TestCase):
     def test_plugin_capacity_gate_uses_reserved_limit_before_install(self):
         self.catalog([])
@@ -49,7 +48,3 @@ class OfflineFinishGates(FakeMO2, unittest.TestCase):
                 self.assertEqual(pid, killed.call_args.args[0])
                 if not wait_called:
                     proc.wait.assert_not_called()
-
-
-if __name__ == "__main__":
-    unittest.main()

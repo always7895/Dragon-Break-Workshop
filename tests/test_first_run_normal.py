@@ -73,6 +73,3 @@ class NormalFirstRunSmoke(FakeMO2, unittest.TestCase):
                         < stage.rindex("outcome = run_one_game_stage(ctx, args, entries)"))
         self.assertTrue("fastpath_current(ctx, entries, requires_install=requires_install)" in stage
                         and 'touched.append("ModOps - First Run")' in stage and "ModOps - First Run" in msrc.split("def write_profile(", 1)[1])
-
-if __name__ == "__main__":
-    unittest.main()

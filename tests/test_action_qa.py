@@ -866,6 +866,3 @@ class NativeTransportOffline(FakeMO2, unittest.TestCase):
         with mock.patch.object(Sender, "action", act_comp), mock.patch.object(wq, "run_action_qa", lambda *a, **k: orig_run(*a, **{**k, "logs": lambda: wq.action_runtime_logs(self.ctx, launched, bl)})):
             res, _, _ = ActionQAOffline().run_actions()
         self.assertTrue(completed and (res["status"], res["groups"][0]["reason"]) == ("FAIL", "ACTION_RUNTIME_LOGS_FAIL"))
-
-if __name__ == "__main__":
-    unittest.main()

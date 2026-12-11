@@ -173,7 +173,7 @@ class CleanFailureKeepsOutputs(unittest.TestCase):
 class ParkedFillReuse(FakeMO2, unittest.TestCase):
     def setUp(self):
         super().setUp()
-        from test_smoke_translate import group, plugin_bytes, record, sub, z
+        from _helpers import group, plugin_bytes, record, sub, z
         root = self.base / "root"
         (root / "config").mkdir(parents=True)
         (root / "config" / "cht-dictionary.json").write_text(json.dumps({"entries": {"Iron Sword": "鐵劍", "Steel Sword": "鋼劍"}}, ensure_ascii=False), encoding="utf-8")
@@ -206,4 +206,3 @@ class ParkedFillReuse(FakeMO2, unittest.TestCase):
         with mock.patch.object(tr, "cht_pipeline", wraps=tr.cht_pipeline) as pipe:
             quiet(modops.generate_cht_fill, self.ctx)
             self.assertEqual((1, False), (pipe.call_count, self.park.exists()))
-if __name__ == "__main__": unittest.main()

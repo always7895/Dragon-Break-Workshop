@@ -48,14 +48,12 @@ class LodDetectionAndResourcesTests(FakeMO2, unittest.TestCase):
             with mock.patch("sys.stdout", buf):
                 modops.advise_owner_run(self.ctx, [], [])
             self.assertTrue(present in buf.getvalue() and absent not in buf.getvalue())
-
         legacy = self.mo2 / "mods" / "DynDOLOD 3 Standalone Alpha-220" / "DynDOLOD"
         for exe in ("TexGenx64.exe", "DynDOLODx64.exe"):
             _w(legacy / exe, b"x")
         self._write_catalog([{"name": "DynDOLOD 3 Standalone Alpha-220", "kind": "nexus", "modid": 68518, "version": "Alpha-220", "enabled": True, "profile_disabled": True},
                              {"name": "DynDOLOD 3 Standalone Alpha-221.1", "kind": "nexus", "modid": 68518, "version": "Alpha-221.1", "enabled": True}])
         self.assertEqual("WAITING_FOR_NEXUS_CLICK", self._run_lod()["status"])
-
         sa = self.mo2 / "mods" / "DynDOLOD 3 Standalone Alpha-221.1"
         for exe in ("TexGenx64.exe", "DynDOLODx64.exe"):
             _w(sa / "DynDOLOD" / exe, b"x")
@@ -63,13 +61,11 @@ class LodDetectionAndResourcesTests(FakeMO2, unittest.TestCase):
                              {"name": "DynDOLOD Resources SE Alpha-60", "kind": "nexus", "modid": 52897, "version": "Alpha-60", "enabled": True}])
         res = self._run_lod()
         self.assertEqual(("WAITING_FOR_NEXUS_CLICK", True), (res["status"], "DynDOLOD Resources SE Alpha-60" in res["missing"]))
-
         _w(sa / ".modops-install.json", json.dumps({"modid": 68518, "name": "DynDOLOD 3 Standalone Alpha-221.1"}))
         _w(self.mo2 / "mods" / "DynDOLOD Resources SE Alpha-60" / ".modops-install.json", json.dumps({"modid": 52897, "name": "DynDOLOD Resources SE Alpha-60"}))
         _w(self.profile / "modlist.txt", "+Lux\n-DynDOLOD Resources SE Alpha-60\n")
         waiting = self._run_lod()
         self.assertEqual(("WAITING_FOR_NEXUS_CLICK", True), (waiting["status"], "DynDOLOD Resources SE Alpha-60" in waiting["missing"]))
-
         _w(self.profile / "modlist.txt", "+Lux\n+DynDOLOD Resources SE Alpha-60\n")
         logs, started = {}, []
         hooks = make_hooks(self.clock, logs=logs)
@@ -95,7 +91,6 @@ class LodDetectionAndResourcesTests(FakeMO2, unittest.TestCase):
         lines = (self.profile / "modlist.txt").read_text(encoding="utf-8").splitlines()
         self.assertTrue((out["retired"], out["disabled"], a59.is_dir()) == ([a58.name], [a59.name], True) and f"-{a59.name}" in lines and f"+{a60.name}" in lines)
         modops.shutil.rmtree(a58)
-
         addon = self.mo2 / "mods" / "DynDOLOD Resources - CHT Patch"
         _w(addon / ".modops-install.json", json.dumps({"modid": 99999, "name": addon.name}))
         _w(self.profile / "modlist.txt", f"+{a59.name}\n+{addon.name}\n+{a60.name}\n")
@@ -123,7 +118,6 @@ class EasyNpcAutomationTests(FakeMO2, unittest.TestCase):
         self.assertIsNone(re.search(r"(?i)\$matches\b", text))
         uia.validate_spec({"process": "EasyNPC", "steps": [{"op": "wait_window"}, {"op": "click", "id": "IgnoreButton", "optional": True, "timeout": 10}, {"op": "click", "id": "BuildButton", "fallbacks": ["Build Anyway"]}]})
         self.assertEqual(([{"op": "close"}], 10), (ag.EASYNPC_DEFAULTS["finish_steps"], ag.EASYNPC_DEFAULTS["setup_steps"][0]["timeout"]))
-
         log_file, logs, driver, snaps = self.appdata / "Log_20261124_093000_0000001.txt", {}, FakeUia(), []
         hooks = make_hooks(self.clock, logs=logs, uia_driver=driver)
         def launch(exe, args):
@@ -141,7 +135,6 @@ class EasyNpcAutomationTests(FakeMO2, unittest.TestCase):
         ids = [s.get("id") for s in driver.specs[0]["steps"] if s.get("id")]
         self.assertEqual(("CURRENT", True, False), (res["status"], (self.mo2 / "mods" / "EasyNPC Output" / "NPC Appearances Merged.esp").is_file(), (self.mo2 / "mods" / "NPC Merge 2026-11-24").exists()))
         self.assertTrue(["NPC Merge 2026-11-24"] in snaps and "ConfirmLoad" in ids and "BuildButton" in ids)
-
         for idx, bad_log in enumerate(["2026-11-24 [INF] Cleanup succeeded, build has ended.\n",
                                          '2026-11-24 [ERR] Task \'Pack BSA Archive\' ended with status "Faulted"\n2026-11-24 [INF] Cleanup succeeded, build has ended.\n',
                                          "2026-11-24 [INF] All tasks completed\n2026-11-24 [ERR] Some tasks failed to complete or cancel\n",
@@ -166,7 +159,6 @@ class EasyNpcAutomationTests(FakeMO2, unittest.TestCase):
         hooks.launch = lambda exe, args: (_w(lf, "ok"), logs.__setitem__(str(lf), "2026-11-24 [INF] All tasks completed\n"), FakeProc(clock=self.clock))[-1]
         fail_res = ag.autogen_easynpc(self.ctx, {"enabled": True, "idle_wait_seconds": 0, "local_appdata": str(self.appdata)}, hooks, snapshot=lambda c, mods=(): self.base / "snap", restore=lambda s: None)
         self.assertTrue((fail_res["status"], (stale / "NPC Appearances Merged.esp").is_file()) == ("FAILED", True) and "no fresh output" in fail_res["error"])
-
         def launch_custom(exe, args):
             _w(lf, "ok")
             logs[str(lf)] = "2026-11-24 [INF] All tasks completed\n"
@@ -178,7 +170,6 @@ class EasyNpcAutomationTests(FakeMO2, unittest.TestCase):
         hooks.launch = launch_custom
         ok_res = ag.autogen_easynpc(self.ctx, {"enabled": True, "idle_wait_seconds": 0, "local_appdata": str(self.appdata)}, hooks, snapshot=lambda c, mods=(): self.base / "snap", restore=lambda s: None)
         self.assertEqual(("CURRENT", make_plugin(self.base / "expected.esp", ["Skyrim.esm"], [0x341FE]).read_bytes()), (ok_res["status"], (self.mo2 / "mods" / "EasyNPC Output" / "NPC Appearances Merged.esp").read_bytes()))
-
         waits = []
         class WaitProc:
             def __init__(self, *, hang=False):
@@ -233,7 +224,6 @@ class GrassFingerprintTests(FakeMO2, unittest.TestCase):
         self.assertEqual(b_imp, st._grass_inputs(self.ctx, cfg)[0])
         (self.profile / "plugins.txt").write_bytes(b"ModA.esp\r\n")
         self.assertNotEqual(b_imp, st._grass_inputs(self.ctx, cfg)[0])
-
         _w(self.profile / "modlist.txt", "+moda\n-ModB\n")
         _w(self.profile / "plugins.txt", "*skyrim.esm\n*moda.esp\nGhost.esp\n")
         _w(self.profile / "loadorder.txt", "Other.esp\n")
@@ -242,7 +232,6 @@ class GrassFingerprintTests(FakeMO2, unittest.TestCase):
         self.assertEqual(before, st._grass_inputs(self.ctx, cfg)[0])
         _w(self.ini / "Skyrim.ini", "[General]\nuGridsToLoad=7\n")
         self.assertNotEqual(before, st._grass_inputs(self.ctx, cfg)[0])
-
         ini = self.ini / "Skyrim.ini"
         ini.write_bytes(b"[General]\nsLanguage = ENGLISH\n;c\n\n[Grass]\nbAllowLoadGrass=0\n")
         h_ini = st._grass_text_sha256(ini, ini=True)
@@ -257,7 +246,6 @@ class GrassFingerprintTests(FakeMO2, unittest.TestCase):
         ini.write_bytes(b"[General]\nsName=caf\xe8\n")
         self.assertNotEqual(h_e9, st._grass_text_sha256(ini))
         self.assertIn("[added +DynDOLOD Output - E115]", st._grass_modlist_diff([b"+ModA"], [b"+ModA", b"+DynDOLOD Output - E115"]))
-
         orig = (self.profile / "modlist.txt").read_bytes()
         with mock.patch.object(st, "_grass_run_mo2", side_effect=lambda *a: ((self.profile / "modlist.txt").write_bytes(b"+moda\n"), (self.profile / "SkyrimCustom.ini").write_bytes(b"x"))):
             st._grass_run(self.ctx, None, [], 1, self.profile)
@@ -311,6 +299,3 @@ class HimboDetectionTests(FakeMO2, unittest.TestCase):
         cfg = seen["config"]
         self.assertEqual(("GENERATED", "HIMBO Default", ["HIMBO KSA - Welkynar Hussar"]), (res["status"], cfg["preset"], cfg["groups"]))
         self.assertLess(cfg["source_mods"].index("HIMBO"), cfg["source_mods"].index("HIMBO Physics Addon"))
-
-if __name__ == "__main__":
-    unittest.main()

@@ -168,5 +168,3 @@ class NgioRuntime(FakeMO2, unittest.TestCase):
             self.assertTrue(r["state"] == "FALLBACK_UNSAFE" and "Load-from-BSA" in r["unverified_flags"])
             if mode == "deny":
                 self.assertTrue((r["status"], r["blocker"], r["retry_ready"], self.trigger.exists()) == ("BLOCKED", "FALLBACK_NOT_APPLIED", False, False) and "PermissionError" in r["write_error"])
-if __name__ == "__main__":
-    unittest.main()

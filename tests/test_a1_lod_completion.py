@@ -77,6 +77,3 @@ class RealDialogTests(unittest.TestCase):
             with mock.patch.object(Path, "unlink", side_effect=PermissionError("locked")): aside = gr.set_aside_old_log(log)
             self.assertEqual((str(Path(folder) / "TexGen_SSE_log.prev.txt"), False, "current\n", True), (aside, log.exists(), Path(aside).read_text(encoding="utf-8"), old.exists()))
         self.assertEqual(("", "", ""), (gr.set_aside_old_log("no-such-dir/none.txt"), gr.set_aside_old_log(lambda: "x"), gr.set_aside_old_log(None)))
-
-if __name__ == "__main__":
-    unittest.main()

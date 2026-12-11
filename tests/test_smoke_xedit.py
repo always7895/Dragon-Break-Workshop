@@ -288,6 +288,3 @@ class XeditConsumerSmoke(FakeMO2, unittest.TestCase):
             lp.rename(out), lp.symlink_to(out)
             return comp
         self.assertEqual("INCOMPLETE", xedit.check_generated_plugin(self.ctx, "Generated Patch.esp", runner=sym_linked)["check"]["status"])
-
-if __name__ == "__main__":
-    unittest.main()

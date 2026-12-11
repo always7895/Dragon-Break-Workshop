@@ -18,7 +18,6 @@ class ACLSmoke(FakeMO2, unittest.TestCase):
                 mkdir.assert_called_once_with(stage)
                 raise RuntimeError("failure")
         self.assertFalse(stage.exists())
-
         with self.assertRaisesRegex(RuntimeError, "original failure"):
             with modops.staging_dir(self.mo2 / "mods", ".stage-") as stage2:
                 payload = stage2 / "readonly.dat"
@@ -26,7 +25,6 @@ class ACLSmoke(FakeMO2, unittest.TestCase):
                 os.chmod(payload, stat.S_IREAD)
                 raise RuntimeError("original failure")
         self.assertFalse(stage2.exists())
-
         outside = self.base / "Outside"
         outside.mkdir()
         with self.assertRaisesRegex(modops.ModopsError, "outside MO2"):
@@ -41,7 +39,6 @@ class ACLSmoke(FakeMO2, unittest.TestCase):
         run.assert_called_once_with(["icacls", str(self.mo2 / "mods"), "/reset", "/T", "/C", "/Q"], **kw)
         self.assertEqual({"mods": 0}, modops.load_json(receipt)["exit_codes"])
         receipt.unlink()
-
         overwrite = self.mo2 / "overwrite"
         overwrite.mkdir()
         with mock.patch.object(modops.subprocess, "run", return_value=mock.Mock(returncode=0)) as run, mock.patch("builtins.print") as printed:
@@ -54,21 +51,18 @@ class ACLSmoke(FakeMO2, unittest.TestCase):
         self.assertRegex(data["date"], r"^\d{8}T\d{6}Z$")
         printed.assert_called_once_with("[acl] reset inheritance under mods (one time)")
         receipt.unlink()
-
         with mock.patch.object(modops.subprocess, "run", side_effect=[mock.Mock(returncode=0), mock.Mock(returncode=5), mock.Mock(returncode=0), mock.Mock(returncode=0)]) as run, mock.patch("builtins.print") as printed:
             modops.repair_mod_acls(self.ctx)
             self.assertTrue(not receipt.exists() and "warning" in printed.call_args.args[0])
             modops.repair_mod_acls(self.ctx)
         self.assertEqual((4, {"mods": 0, "overwrite": 0}), (run.call_count, modops.load_json(receipt)["exit_codes"]))
         receipt.unlink()
-
         marker = self.mo2 / "mods" / "Candidate" / "link"
         marker.mkdir(parents=True)
         orig_rep = modops._acl_reparse_point
         with mock.patch.object(modops, "_acl_reparse_point", side_effect=lambda p: p == marker or orig_rep(p)), mock.patch.object(modops.subprocess, "run") as run, mock.patch("builtins.print") as printed:
             modops.repair_mod_acls(self.ctx)
         self.assertTrue(run.call_count == 0 and not receipt.exists() and "reparse point" in printed.call_args.args[0])
-
         self.windows_admin(False)
         blocked = self.mo2 / "mods" / "Blocked"
         blocked.mkdir()
@@ -78,6 +72,3 @@ class ACLSmoke(FakeMO2, unittest.TestCase):
             modops.repair_mod_acls(self.ctx)
         self.assertTrue(run.call_count == 0 and not receipt.exists())
         printed.assert_called_once_with("[acl] 1 folders unreadable; rerun go elevated to repair")
-
-if __name__ == "__main__":
-    unittest.main()

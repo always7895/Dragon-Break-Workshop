@@ -121,6 +121,3 @@ class ProvisioningTests(unittest.TestCase):
              mock.patch.object(installer, "_pinned_json", return_value={"schema": 1, "packages": []}), mock.patch.object(installer.subprocess, "run") as r_empty, self.assertRaises(ValueError):
             installer._build(empty, empty / "bundle", {"dependency_locks": {}})
         r_empty.assert_not_called()
-
-if __name__ == "__main__":
-    unittest.main()

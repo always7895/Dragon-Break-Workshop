@@ -87,6 +87,3 @@ class DictionaryQualityTests(unittest.TestCase):
         for k in ("BLABLA", "Animal Strength", "Completionist: Tracker (Misc Handler)", "Fortify Magic Resist",
                   "Grahl Eyeballs", "Hirstaang Forest", "Rotfiend Abilities", "SprigganFX Ability"):
             self.assertTrue(k in entries and not re.search(r"AudioTemplate|[A-Za-z]{4,}[一-鿿]", entries[k]) and "奶牛" not in entries[k], k)
-
-if __name__ == "__main__":
-    unittest.main()

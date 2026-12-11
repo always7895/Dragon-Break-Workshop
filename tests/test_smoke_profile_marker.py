@@ -95,6 +95,3 @@ class GoProfileMarkerSmoke(FakeMO2, unittest.TestCase):
             modops.initialize_go_profile_marker(self.ctx)
             modops.require_owned_profile(self.ctx)
         self.assertEqual(("", owned, b"+already-managed\n"), (stdout.getvalue(), self.marker().read_bytes(), (self.ctx.profile_dir / "modlist.txt").read_bytes()))
-
-if __name__ == "__main__":
-    unittest.main()

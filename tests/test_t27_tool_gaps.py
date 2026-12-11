@@ -115,6 +115,3 @@ class RegistryCatalogueAndLodTests(FakeMO2, unittest.TestCase):
         self.assertEqual(("STALE", ["Mod A"]), (st["status"], st["newer"]))
         os.utime(plug, (500, 500))
         self.assertEqual("CURRENT", modops_lod.lod_status(mods, ["Mod A"], spec)["status"])
-
-if __name__ == "__main__":
-    unittest.main()

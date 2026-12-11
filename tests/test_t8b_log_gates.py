@@ -153,6 +153,3 @@ class LogGatesAndVisionTests(unittest.TestCase):
             self.assertEqual((([], []), ([], []), 1), ((patches["abeef"]["graphs"], patches["tpbgfx"]["graphs"]),
                              pandora.check_spec({"active": sorted(layouts), "patches": patches}, spec),
                              len(pandora.check_spec({"active": ["abeef"], "patches": patches}, {"verify": {"abeef": {"graphs": ["0_master"]}}})[0])))
-
-if __name__ == "__main__":
-    unittest.main()

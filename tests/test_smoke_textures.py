@@ -301,6 +301,3 @@ class TextureSmoke(FakeMO2, unittest.TestCase):
         flagged = {row["name"] for row in modops.load_json(modops.ROOT / "config" / "modlist-catalog.json")["entries"] if row.get("generated_output") is True}
         expected = {"BodySlide Output", "HIMBO Creation Club Refits", "HIMBO BG-DG-DB Refits", "PGPatcher Output", "DynDOLOD Output - E115", "EasyNPC Output", "TexGen Output - E114", "xLODGen Terrain Output - E113", "Pandora Output", "ModOps - MCM Presets", "ModOps - CHT Fill"}
         self.assertTrue(expected <= flagged, sorted(expected - flagged))
-
-if __name__ == "__main__":
-    unittest.main()

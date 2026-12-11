@@ -60,6 +60,3 @@ class BodySlideBeforePGPatcher(FakeMO2, unittest.TestCase):
         self.assertNotIn("pgpatcher", self.log)
         order = modops_sort.pgpatcher_priority(["BodySlide Output", "PGPatcher Output", "Mod"])
         self.assertLess(order.index("PGPatcher Output"), order.index("BodySlide Output"))
-
-if __name__ == "__main__":
-    unittest.main()

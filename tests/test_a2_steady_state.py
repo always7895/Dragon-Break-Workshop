@@ -84,5 +84,3 @@ class EnvironsStrayRootPlugin(FakeMO2, unittest.TestCase):
         rec["reinstall"] = self.row["reinstall"]
         modops.write_json(folder / ".modops-install.json", rec)
         self.assertFalse(modops.requires_install(self.ctx, self.row))
-if __name__ == "__main__":
-    unittest.main()

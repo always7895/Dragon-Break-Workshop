@@ -6,7 +6,7 @@ from unittest import mock
 from fixture import FakeMO2
 from modops_conflicts import iter_subrecords
 import modops_model_translate as mt, modops_translate as tr
-from test_smoke_translate import group, plugin_bytes, record, strings_file, sub, z
+from _helpers import group, plugin_bytes, record, strings_file, sub, z
 
 u32 = lambda v: struct.pack("<I", v)
 class WinningParentFillSmoke(FakeMO2, unittest.TestCase):
@@ -179,6 +179,3 @@ class WinningParentFillSmoke(FakeMO2, unittest.TestCase):
             self.profile(["A", "W"], ["A.esp", "W.esp"])
             _, r_cap = self.fill({"One word": "一個詞"})
             self.assertTrue((r_cap["files"], r_cap["strings"], r_cap["filled"], len(r_cap["skipped"]["records"])) == ([], 0, set(), 1) and ("not in load order" if case == "not-loaded" else "exceeds 254") in r_cap["skipped"]["records"][0]["reason"])
-
-if __name__ == "__main__":
-    unittest.main()

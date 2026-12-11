@@ -37,6 +37,3 @@ class SingleEntryDocs(unittest.TestCase):
         service = (ROOT / "tools" / "launcher" / "Service.cs").read_text(encoding="utf-8")
         for name in ('"request"', '"stop"', '"service.lock"', '"runner.log"'):
             self.assertIn(name, service)
-
-if __name__ == "__main__":
-    unittest.main()

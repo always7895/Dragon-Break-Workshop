@@ -120,7 +120,7 @@ class FakeMO2:
 
     def official_font_assets(self, missing=()):
         """Opt-in official BSA layout for go tests unrelated to font availability."""
-        from test_smoke_translate import bsa_file
+        from _helpers import bsa_file
         resources = {
             "interface/fontconfig_cn.txt": (
                 b'fontlib "Interface\\fonts_cn.swf"\n'

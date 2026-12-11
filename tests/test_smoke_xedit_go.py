@@ -146,5 +146,3 @@ class GeneratorTimeoutSmoke(FakeMO2, unittest.TestCase):
         with mock.patch.object(modops.subprocess, "Popen", side_effect=popen), self.assertRaises(modops.ModopsError):
             modops.run_mo2_generator(self.ctx, self.base / "unused.exe", [], "authored fixture")
         self.assertEqual(0, kernel.WaitForSingleObject(ctypes.c_void_p(child_handle), 5000), "generator grandchild survived the owned-tree timeout cleanup")
-if __name__ == "__main__":
-    unittest.main()

@@ -51,5 +51,3 @@ class PrivateChtAclSmoke(FakeMO2, unittest.TestCase):
         detector.assert_not_called()
         runner.assert_not_called()
         self.assertIn('repair_cht_fill_private_acl(ctx)\n        go_cht_fill(ctx, lstring=not _go_unchanged(ctx, entries, ls_mark))', inspect.getsource(modops.run_go))
-if __name__ == "__main__":
-    unittest.main()

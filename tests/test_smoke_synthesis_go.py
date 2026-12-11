@@ -149,6 +149,3 @@ class SynthesisControllerSmoke(FakeMO2, unittest.TestCase):
         later_cap = ev2.index("capacity", ev2.index("runner") + 1)
         self.assertTrue(len(calls) >= 2 and all("Synthesis.esp" not in fl for fl in calls) and "runner" in ev2[later_cap + 1:]
                         and before == self.output.read_bytes() and modops._retained_synthesis(self.ctx) is not None)
-
-if __name__ == "__main__":
-    unittest.main()

@@ -149,7 +149,6 @@ class GeneratorAndOtherSmartToolsTests(FakeMO2, unittest.TestCase):
         self.generate(p_ent)
         self.generate(p_ent)
         self.assertEqual(3, len(self.runs))
-
         self.ctx._go_report, self.runs = {}, []
         self.generate(pg_ent, body={"b": "1"})
         self.generate(pg_ent, body={"b": "1"})
@@ -167,7 +166,6 @@ class GeneratorAndOtherSmartToolsTests(FakeMO2, unittest.TestCase):
             mut()
             self.generate(pg_ent, body={"b": "2"})
         self.assertEqual((5, ["RAN", "CURRENT", "RAN", "RAN", "RAN", "RAN"]), (len(self.runs), decisions(self.ctx, "PGPatcher")))
-
         self.ctx._go_report, self.runs, both = {}, [], p_ent + pg_ent
         self.generate(both, body={"b": "1"})
         self.runs.clear()
@@ -205,6 +203,3 @@ class GeneratorAndOtherSmartToolsTests(FakeMO2, unittest.TestCase):
         shown = modops_done._shown(self.ctx, self.ctx._go_report)
         self.assertEqual("CURRENT", shown["tool_decisions"]["LOOT"][0]["decision"])
         self.assertIn("LOOT CURRENT", modops_done._summary_zh([], modops_done.DONE, {**shown, "pagefile": {}, "tier_status": {"1500": "x"}}))
-
-if __name__ == "__main__":
-    unittest.main()

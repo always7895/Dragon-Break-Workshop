@@ -136,6 +136,3 @@ class SizeUnitsSmoke(FakeMO2, unittest.TestCase):
         src = inspect.getsource(modops.run_go)
         self.assertIn("write_profile(ctx,entries)\n        from modops_size import commit_go_size", src)
         self.assertLess(src.index("commit_go_size(ctx,"), src.index("cap=capacity(ctx,fix=True)"))
-
-if __name__ == "__main__":
-    unittest.main()

@@ -782,5 +782,3 @@ class RequirementsSmoke(FakeMO2, unittest.TestCase):
         rows, report = self.audit({888: self.info(888, deps=[self.node(m, lbl) for m, lbl in aliases])}, [self.entry(f"Existing {mid}", kind="local", modid=0, nexus_alias_modids=[mid]) for mid, _ in aliases] + [self.parent()])
         parent = next(r for r in report["parents"] if r["name"] == "Parent")
         self.assertTrue((len(rows), report["summary"]["blocked"], report["summary"]["auto_added"], report["summary"]["warned"]) == (5, 0, 0, 0) and ([r["action"] for r in parent["requirements"]], {r["modid"] for r in parent["requirements"]}) == (["CATALOGUE_ALIAS"] * len(aliases), {m for m, _ in aliases}) and "requires" not in next(r for r in rows if r["name"] == "Parent"))
-if __name__ == "__main__":
-    unittest.main()

@@ -164,6 +164,3 @@ class L3PassAndStageTests(unittest.TestCase):
         self.assertEqual((n_probes, 2, 2, 1), fly(lambda n: {"x": 1000.0 * n - (900.0 if n >= 3 else 0.0), "y": 0.0}))
         self.assertEqual((n_probes, 0, 1, 0), fly(lambda n: None))
         self.assertEqual((n_probes, 0, 1, 0), fly(lambda n: {"x": float("nan"), "y": 0.0}))
-
-if __name__ == "__main__":
-    unittest.main()

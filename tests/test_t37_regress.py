@@ -120,6 +120,3 @@ class EasyNpcLogVerdictTests(FakeMO2, unittest.TestCase):
                 self.assertTrue(re.search(ag.EASYNPC_DEFAULTS["failure_regex"], "2026-11-24 [10] " + line, re.M))
         self.setUp()
         self.assertEqual("FAILED", self.run_with_log(REAL_ANALYSIS_ERRORS + "2026-11-24 [09] [ERR] Exception was not handled\n")["status"])
-
-if __name__ == "__main__":
-    unittest.main()

@@ -1495,4 +1495,3 @@ class LaneT2LiveQaContractsSmoke(unittest.TestCase):
         self.assertEqual("RuntimeError:hp1_boom", next(g["reason"] for g in res2["groups"] if g["name"] == "kill"))
         self.assertIn("combat_killmove_prep", world2.calls)
         self.assertIn("combat_killmove_restore", world2.calls)
-if __name__ == "__main__": unittest.main()

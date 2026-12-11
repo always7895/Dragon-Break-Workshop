@@ -120,5 +120,3 @@ class ResumeAfterTimeout(_Case):
         sp.write_text(json.dumps(st2), encoding="utf-8")
         self.assertRaises(boot.BootstrapError, lambda: self.provision())
         self.assertEqual(2, self.actions().count("open_page"))
-if __name__ == "__main__":
-    unittest.main()

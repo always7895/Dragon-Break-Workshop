@@ -1,32 +1,19 @@
-"""M2-W3 offline suite: Q2 ESPFE GLOB overrides, Q3 Caprica patch rollback, and hotkey bijection v2."""
-import hashlib
-import json
-import os
-import random
-import struct
-import subprocess
-import sys
-import tempfile
-import types
-import unittest
-import zlib
+"""M2 classic MCM globals, ESPFE, Papyrus patches, BSA/PEX, hotkeys, registry and universal config closure."""
+import hashlib, json, os, random, struct, subprocess, sys, tempfile, types, unittest, zlib
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
-
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tools"))
+import modops_classic_mcm as mcm, modops_config_engine as cfg
+import modops_fastpath as fp
+
+# M2-W3 offline suite: Q2 ESPFE GLOB overrides, Q3 Caprica patch rollback, and hotkey bijection v2.
 TOOLS = ROOT / "tools"
-if str(TOOLS) not in sys.path:
-    sys.path.insert(0, str(TOOLS))
-
-import modops_classic_mcm as mcm  # noqa: E402
-import modops_config_engine as hk  # noqa: E402
-
 
 def master_plugin(own, masters=()):
     """A master whose own GLOB records use the top byte len(masters)."""
     return mcm.build_espfe(list(masters), sorted((len(masters) << 24 | fid, e, f, v) for fid, e, f, v in own))
-
 
 def bsa(files, *, compress=False, embed=False):
     """Minimal BSA v105 with one folder: files = {name: bytes}."""
@@ -45,11 +32,9 @@ def bsa(files, *, compress=False, embed=False):
     head = struct.pack("<4sIIIIIIIHH", b"BSA\0", 0x69, 36, flags, 1, len(files), len(folder) + 1, len(names), 0, 0)
     return head + struct.pack("<QIIQ", 0, len(files), 0, 0) + block + recs + names + blobs
 
-
 def pex_bytes(stamp, user, machine, body=b"\x00\x01payload"):
     strs = b"".join(struct.pack(">H", len(s)) + s for s in (b"C:\\tmp\\x\\ModOpsClassicMcmInit.psc", user, machine))
     return mcm.PEX_MAGIC + b"\x03\x02\x00\x01" + struct.pack(">Q", stamp) + strs + body
-
 
 class Fixture(unittest.TestCase):
     def setUp(self):
@@ -66,7 +51,6 @@ class Fixture(unittest.TestCase):
         self.specs = {"globals": [{"master": "Simple Taxes.esp", "formid": 0x800, "value": 0.25},
                                   {"master": "OBIS SE.esp", "formid": 0x01000900, "value": 10},
                                   {"master": "Simple Taxes.esp", "formid": 0x801, "value": 0}]}
-
 
 class EspfeTests(Fixture):
     def test_tes4_flag_is_esl_only_and_name_is_esp(self):
@@ -123,7 +107,6 @@ class EspfeTests(Fixture):
         self.assertTrue((mod / mcm.CLASSIC_ESP_NAME).is_file())
         self.assertEqual([mcm.CLASSIC_MOD_NAME], sorted(p.name for p in self.mods.iterdir()))
 
-
 def tags(data):
     """Top-level record and GRUP tags, then the records inside each GRUP, in file order."""
     out, pos = [], 0
@@ -133,10 +116,8 @@ def tags(data):
         pos += 24 if tag == b"GRUP" else 24 + size
     return out
 
-
 def subs(record):
     return list(mcm._subs(record[24:]))
-
 
 class ReadPluginU2Tests(unittest.TestCase):
     def test_compressed_glob_and_missing_fltv(self):
@@ -145,7 +126,6 @@ class ReadPluginU2Tests(unittest.TestCase):
         bare = mcm._rec(b"GLOB", 0x802, mcm._sub(b"EDID", b"Bare\0") + mcm._sub(b"FNAM", b"s"))
         data = mcm._plugin([], b"GLOB", [packed, bare], 0)
         self.assertEqual({0x801: ("Zip", "l", 3.0), 0x802: ("Bare", "s", 0.0)}, mcm.read_plugin(data)[2])
-
 
 class Q3HostEslTests(unittest.TestCase):
     def test_host_is_one_static_esl_quest_bound_to_the_init_script(self):
@@ -170,7 +150,6 @@ class Q3HostEslTests(unittest.TestCase):
         self.assertEqual(b"\0\0\0", vmad[29 + name_len:])
         self.assertEqual(data, mcm.build_q3_host_esl())
         self.assertEqual("ModOps_Q3_Host.esl", mcm.Q3_HOST_ESL)
-
 
 class PapyrusPatchTests(Fixture):
     def setUp(self):
@@ -258,7 +237,6 @@ class PapyrusPatchTests(Fixture):
         self.assertEqual(before, self.snapshot(mod))
         self.assertEqual([], list(self.temp_root.iterdir()))
         self.caprica_rc = 0
-
         def warn(argv):
             done = self.runner(argv)
             return subprocess.CompletedProcess(argv, 0, "Warning: implicit cast", "") if argv[1] == "capr" else done
@@ -280,7 +258,6 @@ class PapyrusPatchTests(Fixture):
 
     def flaky_replace(self):
         real = os.replace
-
         def flaky(a, b):
             if str(a).endswith(".staging"):
                 raise OSError("disk full")
@@ -316,7 +293,6 @@ class PapyrusPatchTests(Fixture):
         self.assertEqual(getattr(subprocess, "CREATE_NO_WINDOW", 0), mcm._run.keywords["creationflags"])
         if os.name == "nt":
             self.assertEqual(0x08000000, mcm.NO_WINDOW)
-
 
 class BsaAndPexTests(unittest.TestCase):
     def setUp(self):
@@ -378,7 +354,6 @@ class BsaAndPexTests(unittest.TestCase):
         self.assertEqual(("high", "base"), ((dest / "SKI_ConfigBase.psc").read_text(encoding="utf-8"),
                                             (dest / "Actor.psc").read_text(encoding="utf-8")))
 
-
 class ToolManifestTests(unittest.TestCase):
     def test_manifests_are_unpinned_until_owner_pins(self):
         for name in ("champollion", "caprica"):
@@ -387,74 +362,72 @@ class ToolManifestTests(unittest.TestCase):
             self.assertTrue(all(isinstance(a, str) for a in spec["argv"]) and spec["argv"][0] == "{exe}")
         self.assertIn("--all-warnings-as-errors", json.loads((ROOT / "config" / "tools" / "caprica.json").read_text(encoding="utf-8"))["argv"])
 
-
 class HotkeyTests(unittest.TestCase):
     def test_static_table_is_injective_inside_keyboard_space(self):
-        values = list(hk.VK_TO_DIK.values())
+        values = list(cfg.VK_TO_DIK.values())
         self.assertEqual(len(values), len(set(values)))
         self.assertTrue(all(0 < v < 0xDE for v in values))
-        self.assertFalse({0x10, 0x11, 0x12} & set(hk.VK_TO_DIK))
+        self.assertFalse({0x10, 0x11, 0x12} & set(cfg.VK_TO_DIK))
 
     def test_wn06_special_keys_and_extended_navigation(self):
         expect = {0x23: 0xCF, 0x13: 0xC5, 0x90: 0x45, 0x2C: 0xB7, 0x24: 0xC7, 0x21: 0xC9, 0x22: 0xD1, 0x2D: 0xD2, 0x2E: 0xD3,
                   0x25: 0xCB, 0x26: 0xC8, 0x27: 0xCD, 0x28: 0xD0, 0xA3: 0x9D, 0xA5: 0xB8, 0x6F: 0xB5, 0x5B: 0xDB}
         for vk, dik in expect.items():
             with self.subTest(vk=hex(vk)):
-                self.assertEqual(dik, hk.normalize_code("vk", vk))
-        self.assertNotEqual(hk.normalize_code("vk", 0x13), hk.normalize_code("vk", 0x90))
-        self.assertEqual((0x41, 0x58, 0x52), (hk.normalize_code("vk", 0x76), hk.normalize_code("vk", 0x7B), hk.normalize_code("vk", 0x60)))
+                self.assertEqual(dik, cfg.normalize_code("vk", vk))
+        self.assertNotEqual(cfg.normalize_code("vk", 0x13), cfg.normalize_code("vk", 0x90))
+        self.assertEqual((0x41, 0x58, 0x52), (cfg.normalize_code("vk", 0x76), cfg.normalize_code("vk", 0x7B), cfg.normalize_code("vk", 0x60)))
 
     def test_parsing_unbound_and_ranges(self):
-        self.assertEqual((0x23, 35, 0x23, 258, 270), (hk.normalize_code("dik", "0x23"), hk.normalize_code("dik", "35"),
-                                                      hk.normalize_code("dik", " 0X23 "), hk.normalize_code("mouse", 258),
-                                                      hk.normalize_code("gamepad", "270")))
+        self.assertEqual((0x23, 35, 0x23, 258, 270), (cfg.normalize_code("dik", "0x23"), cfg.normalize_code("dik", "35"),
+                                                      cfg.normalize_code("dik", " 0X23 "), cfg.normalize_code("mouse", 258),
+                                                      cfg.normalize_code("gamepad", "270")))
         for raw in (0, -1, 255, "0", "-1", "0xFF", "-0x1"):
-            self.assertEqual(0, hk.normalize_code("dik", raw))
+            self.assertEqual(0, cfg.normalize_code("dik", raw))
         for enc, raw in (("dik", 0xDE), ("mouse", 266), ("gamepad", 265), ("vk", 0x10), ("vk", 0xFE), ("joy", 3), ("dik", True), ("dik", 3.0)):
             with self.subTest(enc=enc, raw=raw), self.assertRaises(ValueError):
-                hk.normalize_code(enc, raw)
+                cfg.normalize_code(enc, raw)
 
     def test_normalization_is_idempotent(self):
-        for raw in list(hk.VK_TO_DIK) + [256, 281]:
-            enc = "vk" if raw < 256 else hk.encoding_of(raw)
-            code = hk.normalize_code(enc, raw)
-            self.assertEqual(code, hk.normalize_code(hk.encoding_of(code), code))
+        for raw in list(cfg.VK_TO_DIK) + [256, 281]:
+            enc = "vk" if raw < 256 else cfg.encoding_of(raw)
+            code = cfg.normalize_code(enc, raw)
+            self.assertEqual(code, cfg.normalize_code(cfg.encoding_of(code), code))
 
     def test_vk_end_vs_dik_h_counterexample(self):
         rows = [("tdm", "lock", "vk", 0x23), ("photo", "open", "dik", 0x23)]
-        self.assertEqual([], hk.find_hotkey_collisions(rows))
+        self.assertEqual([], cfg.find_hotkey_collisions(rows))
         rows.append(("ied", "toggle", "dik", 0xCF))
-        self.assertEqual([(("ied", "toggle"), ("tdm", "lock"), 0xCF)], hk.find_hotkey_collisions(rows))
+        self.assertEqual([(("ied", "toggle"), ("tdm", "lock"), 0xCF)], cfg.find_hotkey_collisions(rows))
 
     def test_modifier_combo_collisions_and_shared_ok(self):
         rows = [("oar", "open", "dik", "0x2A+0x18"), ("bfco", "combo", "dik", [0x2A, 0x19]), ("x", "solo", "vk", "0x41")]
-        self.assertEqual([(("bfco", "combo"), ("oar", "open"), 0x2A)], hk.find_hotkey_collisions(rows))
-        self.assertEqual([], hk.find_hotkey_collisions(rows, shared_ok={frozenset((("oar", "open"), ("bfco", "combo")))}))
-        self.assertEqual([0x2A, 0x2E], hk.binding_codes("vk", "0xA0+0x43"))
-        self.assertEqual([], hk.binding_codes("dik", "0+-1"))
+        self.assertEqual([(("bfco", "combo"), ("oar", "open"), 0x2A)], cfg.find_hotkey_collisions(rows))
+        self.assertEqual([], cfg.find_hotkey_collisions(rows, shared_ok={frozenset((("oar", "open"), ("bfco", "combo")))}))
+        self.assertEqual([0x2A, 0x2E], cfg.binding_codes("vk", "0xA0+0x43"))
+        self.assertEqual([], cfg.binding_codes("dik", "0+-1"))
 
     def test_property_250_random_assignments(self):
-        rng, pool = random.Random(20261205), sorted(hk.VK_TO_DIK)
+        rng, pool = random.Random(20261205), sorted(cfg.VK_TO_DIK)
         for trial in range(250):
             picks = rng.sample(pool, 12)
             rows = [(f"s{i % 3}", f"k{i}", "vk", vk if rng.random() < 0.5 else hex(vk)) for i, vk in enumerate(picks)]
             rows += [("pad", "a", "gamepad", 266 + trial % 16), ("mouse", "m", "mouse", 256 + trial % 10), ("off", "u", "dik", 255)]
-            self.assertEqual([], hk.find_hotkey_collisions(rows))
+            self.assertEqual([], cfg.find_hotkey_collisions(rows))
             a, b = rng.sample(range(12), 2)
-            dik = hk.normalize_code("vk", picks[a])
+            dik = cfg.normalize_code("vk", picks[a])
             rows[b] = (rows[b][0], rows[b][1], "dik", str(dik))
-            got = hk.find_hotkey_collisions(rows)
-            self.assertEqual(got, hk.find_hotkey_collisions(rng.sample(rows, len(rows))))
+            got = cfg.find_hotkey_collisions(rows)
+            self.assertEqual(got, cfg.find_hotkey_collisions(rng.sample(rows, len(rows))))
             self.assertEqual([(min(rows[a][:2], rows[b][:2]), max(rows[a][:2], rows[b][:2]), dik)], got)
-
 
 class RegistryV2Tests(unittest.TestCase):
     def setUp(self):
         self.reg = json.loads((ROOT / "config" / "hotkey-defaults-v2.json").read_text(encoding="utf-8"))
 
     def test_shipped_registry_is_valid_and_c4_keyboard_only(self):
-        self.assertEqual([], hk.validate_registry_v2(self.reg))
-        self.assertEqual(hk.HOTKEY_SCHEMA_V2, hk.load_hotkey_registry(ROOT / "config" / "hotkey-defaults-v2.json")["schema"])
+        self.assertEqual([], cfg.validate_registry_v2(self.reg))
+        self.assertEqual(cfg.HOTKEY_SCHEMA_V2, cfg.load_hotkey_registry(ROOT / "config" / "hotkey-defaults-v2.json")["schema"])
         self.assertEqual([65, 66, 82, 64, 75, 77, 72, 79, 81], [r["dik"] for r in self.reg["assignments"]])
         self.assertTrue(all(0 < r["dik"] < 0xDE for r in self.reg["assignments"]))
         self.assertEqual(([258], []), ([r["code"] for r in self.reg["assignments_mouse"]], self.reg["assignments_gamepad"]))
@@ -464,12 +437,12 @@ class RegistryV2Tests(unittest.TestCase):
         bad = json.loads(json.dumps(self.reg))
         bad["assignments_gamepad"] = [{"feature": "pad", "code": 258}]
         bad["mod_keys"] += [dict(bad["mod_keys"][0])]
-        errs = hk.validate_registry_v2(bad)
+        errs = cfg.validate_registry_v2(bad)
         self.assertEqual(2, len(errs), errs)
         self.assertTrue(any("258 outside 266..281" in e for e in errs) and any("listed twice" in e for e in errs))
         bad = json.loads(json.dumps(self.reg))
         bad["assignments_gamepad"] = [{"feature": "pad", "code": 270}, {"feature": "pad2", "code": 270}]
-        self.assertEqual(["assignments_gamepad: pad2: 270 already used by pad"], hk.validate_registry_v2(bad))
+        self.assertEqual(["assignments_gamepad: pad2: 270 already used by pad"], cfg.validate_registry_v2(bad))
 
     def test_c4_violations_are_reported(self):
         bad = json.loads(json.dumps(self.reg))
@@ -478,29 +451,228 @@ class RegistryV2Tests(unittest.TestCase):
         bad["assignments"][2]["dik"] = 64
         bad["assignments_mouse"] = [{"feature": "m", "code": 300}, {"feature": "ok", "code": 258}]
         bad["assignments_gamepad"] = [{"feature": "g", "code": 258}, {"feature": "pad", "code": 270}]
-        errs = hk.validate_registry_v2(bad)
+        errs = cfg.validate_registry_v2(bad)
         self.assertEqual(5, len(errs), errs)
         self.assertTrue(any("258 outside 1..221" in e for e in errs) and any("vanilla" in e for e in errs))
         self.assertTrue(any("already used" in e for e in errs))
 
     def test_schema_and_presets_source(self):
-        self.assertEqual(["schema"], hk.validate_registry_v2(dict(self.reg, schema="modops.hotkey-defaults.v1")))
+        self.assertEqual(["schema"], cfg.validate_registry_v2(dict(self.reg, schema="modops.hotkey-defaults.v1")))
         presets = {r["preset"]: {r["section"]: {}} for r in self.reg["assignments"]}
         for r in self.reg["assignments"]:
             presets[r["preset"]].setdefault(r["section"], {})[r["key"]] = r["dik"]
-        self.assertEqual([], hk.validate_registry_v2(self.reg, presets))
+        self.assertEqual([], cfg.validate_registry_v2(self.reg, presets))
         presets["PhotoMode"]["Controls"]["iOpenPhotoModeKey"] = 0x101
-        self.assertEqual(1, len(hk.validate_registry_v2(self.reg, presets)))
+        self.assertEqual(1, len(cfg.validate_registry_v2(self.reg, presets)))
         with tempfile.TemporaryDirectory(prefix="dbw-m2w3-") as tmp:
             path = Path(tmp) / "h.json"
             path.write_text(json.dumps(dict(self.reg, assignments_mouse=[{"feature": "x", "code": 1}])), encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "HOTKEY_CONFLICT_UNRESOLVED"):
-                hk.load_hotkey_registry(path)
+                cfg.load_hotkey_registry(path)
 
     def test_shipped_v2_matches_mcm_presets(self):
         presets = json.loads((ROOT / "config" / "mcm-presets.json").read_text(encoding="utf-8"))
-        self.assertEqual([], hk.validate_registry_v2(self.reg, presets))
+        self.assertEqual([], cfg.validate_registry_v2(self.reg, presets))
 
+# M2-W3 offline suite: universal 7-surface shadow cleanup, MCM Recorder 1.0.7 dual layout, autorun gates, and config closure.
+SURF = {"skse_config": {"SKSE/Plugins/po3_Tweaks.ini": {"owner": "ModOps Settings",
+                                                         "hash": "good"}}}
 
-if __name__ == "__main__":
-    unittest.main()
+def mods(*rows):
+    return [(m, files) for m, files in rows]
+
+class ShadowCleanupTests(unittest.TestCase):
+    def test_overwrite_shadow_is_quarantined_or_merged(self):
+        base = mods(("ModOps Settings", {"SKSE/Plugins/po3_Tweaks.ini": "good"}))
+        r = cfg.plan_shadow_cleanup(SURF, base, {"skse/plugins/PO3_TWEAKS.ini": "bad"})
+        self.assertEqual([a["action"] for a in r["actions"]], ["quarantine_overwrite"])
+        r = cfg.plan_shadow_cleanup(SURF, base, {"SKSE\\Plugins\\po3_Tweaks.ini": "good"})
+        self.assertEqual([a["action"] for a in r["actions"]], ["merge_into_owner"])
+
+    def test_higher_priority_mod_is_hidden_lower_is_ignored(self):
+        rows = mods(("Low", {"SKSE/Plugins/po3_Tweaks.ini": "old"}),
+                    ("ModOps Settings", {"SKSE/Plugins/po3_Tweaks.ini": "good"}),
+                    ("Same", {"SKSE/Plugins/po3_Tweaks.ini": "good"}),
+                    ("High", {"SKSE/Plugins/po3_Tweaks.ini": "bad"}))
+        r = cfg.plan_shadow_cleanup(SURF, rows, {})
+        self.assertEqual([(a["action"], a["source"]) for a in r["actions"]],
+                         [("hide_in_mod", "High")])
+        self.assertEqual(r["status"], "ACTIONS")
+
+    def test_missing_winner_is_restored_and_everyone_above_hidden(self):
+        rows = mods(("Other", {"SKSE/Plugins/po3_Tweaks.ini": "bad"}))
+        r = cfg.plan_shadow_cleanup(SURF, rows, {})
+        self.assertEqual(sorted(a["action"] for a in r["actions"]),
+                         ["hide_in_mod", "restore_winner"])
+
+    def test_clean_and_unknown_surface(self):
+        rows = mods(("ModOps Settings", {"SKSE/Plugins/po3_Tweaks.ini": "good"}))
+        self.assertEqual(cfg.plan_shadow_cleanup(SURF, rows, {}),
+                         {"status": "CLEAN", "actions": [], "journal": []})
+        with self.assertRaisesRegex(ValueError, "unknown config surface"):
+            cfg.plan_shadow_cleanup({"registry": {}}, rows, {})
+
+STEPS = [{"page": "General", "option": "Enable", "type": "checkbox", "value": True},
+         {"page": "General", "option": "Scale", "type": "slider", "value": 2},
+         {"page": "Look", "option": "Theme", "type": "menu", "value": "Dark", "index": 2},
+         {"page": "Keys", "option": "Toggle", "type": "keymap", "value": 48},
+         {"page": "General", "option": "Debug", "type": "checkbox", "value": False}]
+
+class McmRecorderTests(unittest.TestCase):
+    def test_recording_folder_info_and_actions(self):
+        out = cfg.synthesize_mcm_recorder("SkyUI", STEPS)
+        folder = "McmRecorder/ModOps - SkyUI"
+        self.assertEqual(sorted(out), [f"{folder}.json", f"{folder}/SkyUI.json"])
+        info = json.loads(out[f"{folder}.json"])
+        self.assertEqual((info["autorun"], info["name"]), ("true", "ModOps - SkyUI"))
+        self.assertEqual((info["verbose"], info["promptOnFailures"]), (False, False))
+        acts = json.loads(out[f"{folder}/SkyUI.json"])
+        self.assertEqual([a.get("toggle") for a in acts], ["on", None, None, None, "off"])
+        self.assertEqual(acts[1]["slider"], 2.0)
+        self.assertEqual((acts[2]["choose"], acts[2]["index"]), ("Dark", 2))
+        self.assertEqual((acts[3]["shortcut"], "keymap" in acts[3]), (48, False))  # U-1: Player checks "shortcut"
+        self.assertEqual(cfg.recorder_dispatch("SkyUI"), {"mod_event": "McmRecorder_PlayRecording", "recording": "ModOps - SkyUI"})
+        self.assertTrue(all(a["mod"] == "SkyUI" for a in acts))
+
+    def test_recording_bytes_are_deterministic_lf_json(self):
+        one, two = (cfg.synthesize_mcm_recorder("SkyUI", STEPS) for _ in range(2))
+        self.assertEqual(one, two)
+        self.assertTrue(all(b.endswith(b"\n") and b"\r" not in b for b in one.values()))
+
+    def test_recording_validation_fails_closed(self):
+        bad = [dict(STEPS[0], value=1), dict(STEPS[1], value=True),
+               dict(STEPS[1], value=float("nan")), dict(STEPS[2], value=" "),
+               dict(STEPS[3], value=0), dict(STEPS[3], value=222), dict(STEPS[3], value=255),
+               dict(STEPS[3], value=282), dict(STEPS[3], value=True),
+               dict(STEPS[0], type="color"), dict(STEPS[0], option=""),
+               dict(STEPS[0], page="")]
+        for step in bad:
+            with self.assertRaises(ValueError, msg=str(step)):
+                cfg.synthesize_mcm_recorder("SkyUI", [step])
+        for name in ("../x", "a/b", "", "..", "c:x"):
+            with self.assertRaises(ValueError):
+                cfg.synthesize_mcm_recorder(name, STEPS)
+        with self.assertRaises(ValueError):
+            cfg.synthesize_mcm_recorder("SkyUI", [])
+        for code in (221, 256, 258, 265, 266, 281):  # U-4: keyboard 1..221, mouse 256..265, gamepad 266..281
+            acts = json.loads(cfg.synthesize_mcm_recorder("SkyUI", [dict(STEPS[3], value=code)])["McmRecorder/ModOps - SkyUI/SkyUI.json"])
+            self.assertEqual(acts[0]["shortcut"], code)
+
+DESIRED = {"ini": {"Skyrim.ini": {"[General]uGridsToLoad": "5", "[Display]bTAA": True}},
+           "mo2": {"modorganizer.ini": {"[General]profile": "ModOps-Main"}},
+           "classic_mcm_recorder": {"SkyUI": {"General/Scale": 2.0}}}
+LIVE = {"Skyrim.ini": {"[General]uGridsToLoad": "5", "[Display]bTAA": "1"},
+        "modorganizer.ini": {"[General]profile": "modops-main"}}
+GAME = {"Skyrim.ini": {"[General]uGridsToLoad": 5, "[Display]bTAA": "on"},
+        "SkyUI": {"General/Scale": "2.00001"}}
+
+class ConfigClosureTests(unittest.TestCase):
+    def test_pass_with_canonical_equivalence(self):
+        r = cfg.verify_config_closure(DESIRED, LIVE, GAME)
+        self.assertEqual((r["verdict"], r["checked"], r["drifts"]), ("PASS", 4, []))
+
+    def test_drift_reports_key_surface_and_side(self):
+        live = {**LIVE, "Skyrim.ini": dict(LIVE["Skyrim.ini"], **{"[Display]bTAA": "0"})}
+        game = {**GAME, "Skyrim.ini": dict(GAME["Skyrim.ini"], **{"[General]uGridsToLoad": 7})}
+        r = cfg.verify_config_closure(DESIRED, live, game)
+        self.assertEqual(r["verdict"], "DRIFT_DETECTED")
+        got = {(d["surface"], d["key"], d["where"]) for d in r["drifts"]}
+        self.assertEqual(got, {("ini", "[Display]bTAA", "disk"),
+                               ("ini", "[General]uGridsToLoad", "ingame")})
+        both = cfg.verify_config_closure(DESIRED, live, {**game, "Skyrim.ini": {}})
+        self.assertIn(("ini", "[Display]bTAA", "disk+ingame"),
+                      {(d["surface"], d["key"], d["where"]) for d in both["drifts"]})
+
+    def test_surface_sides(self):
+        r = cfg.verify_config_closure(DESIRED, LIVE, {**GAME, "SkyUI": {}})
+        self.assertEqual([(d["surface"], d["where"]) for d in r["drifts"]],
+                         [("classic_mcm_recorder", "ingame")])
+        r = cfg.verify_config_closure(DESIRED, {**LIVE, "modorganizer.ini": {}}, GAME)
+        self.assertEqual([(d["surface"], d["where"]) for d in r["drifts"]], [("mo2", "disk")])
+        with self.assertRaises(ValueError):
+            cfg.verify_config_closure({"bogus": {}}, {}, {})
+
+    def test_all_seven_surfaces_known(self):
+        self.assertEqual(len(cfg.SURFACES), 7)
+        for s in cfg.SURFACES:
+            self.assertEqual(cfg.verify_config_closure({s: {}}, {}, {})["verdict"], "PASS")
+
+class ConfigHardeningTests(unittest.TestCase):
+    def test_flat_recording_alone_fails_layout(self):
+        info = json.dumps({"name": "x", "author": "a", "version": "1", "autorun": "true"}).encode()
+        self.assertEqual(cfg.validate_recorder_layout({"McmRecorder/x.json": info}),
+                         ["MCM_RECORDER_FLAT_LAYOUT:x"])
+        self.assertEqual(cfg.validate_recorder_layout({"McmRecorder/x/SkyUI.json": b"[]"}),
+                         ["MCM_RECORDER_NO_METADATA:x"])
+        both = {"McmRecorder/x.json": info, "McmRecorder/x/SkyUI.json": b"[]"}
+        self.assertEqual(cfg.validate_recorder_layout(both), [])
+        extra = json.dumps({"name": "x", "author": "a", "version": "1", "autorun": "true", "loop": 1}).encode()
+        self.assertEqual(cfg.validate_recorder_layout(dict(both, **{"McmRecorder/x.json": extra})), ["MCM_RECORDER_BAD_METADATA:x"])
+        self.assertEqual(cfg.validate_recorder_layout(dict(both, **{"McmRecorder/x.json": b"{}"})),
+                         ["MCM_RECORDER_BAD_METADATA:x"])
+        self.assertEqual(cfg.validate_recorder_layout({}), ["MCM_RECORDER_EMPTY"])
+        self.assertEqual(cfg.validate_recorder_layout({"Scripts/x.json": b"[]"}),
+                         ["MCM_RECORDER_FOREIGN_PATH:Scripts/x.json"])
+        self.assertEqual(cfg.validate_recorder_layout(cfg.synthesize_mcm_recorder("SkyUI", STEPS)), [])
+
+    def evidence(self, **kw):
+        texts = [t for st in STEPS for t in (st["page"], st["option"])] + ["Dark"]
+        base = {"registered_mods": ["SkyUI"], "localized_strings": {"SkyUI": texts},
+                "papyrus_log": "[01/01] SKI_ConfigManager: Registered SkyUI\n[01/01] Other mod "
+                               "warning: unrelated\n",
+                "recorder_log": "Playing ModOps - SkyUI\nDone\n",
+                "readback": {f"{st['page']}/{st['option']}": st["value"] for st in STEPS}}
+        return dict(base, **kw)
+
+    def test_all_four_autorun_gates(self):
+        self.assertEqual(cfg.autorun_gates("SkyUI", STEPS, self.evidence()),
+                         {"verdict": "PASS", "failures": []})
+        cases = {"MCM_NOT_REGISTERED": dict(registered_mods=[]),
+                 "MCM_STRING_UNPINNED:Theme": dict(localized_strings={"SkyUI": ["General"]}),
+                 "AUTORUN_LOG_WARNING:papyrus_log": dict(papyrus_log="VM is frozen\n"),
+                 "AUTORUN_LOG_MISSING:recorder_log": dict(recorder_log=None),
+                 "MCM_READBACK_MISMATCH:Keys/Toggle": dict(readback={"Keys/Toggle": 47})}
+        for code, change in cases.items():
+            got = cfg.autorun_gates("SkyUI", STEPS, self.evidence(**change))
+            self.assertEqual(got["verdict"], "FAIL", code)
+            self.assertTrue(any(f.startswith(code) for f in got["failures"]), (code, got))
+        for line in ("SkyUI: property not found", "McmRecorder: step failed"):
+            got = cfg.autorun_gates("SkyUI", STEPS, self.evidence(papyrus_log=line))
+            self.assertEqual(got["verdict"], "FAIL", line)
+        unpinned = cfg.autorun_gates("SkyUI", STEPS, self.evidence(localized_strings={"SkyUI": [t for st in STEPS for t in (st["page"], st["option"])]}))
+        self.assertEqual(unpinned["failures"], ["MCM_STRING_UNPINNED:Dark"])  # menu value must be the pinned CHT string
+        noise = "warning: Property X on script SKI_ConfigManager attached to (1A) cannot be initialized because the script no longer contains that property\n"
+        self.assertEqual(cfg.autorun_gates("SkyUI", STEPS, self.evidence(papyrus_log=noise))["verdict"], "PASS")
+        self.assertEqual(cfg.autorun_gates("SkyUI", STEPS, self.evidence(papyrus_log=noise + "VM is frozen\n"))["verdict"], "FAIL")
+        warn = cfg.autorun_gates("SkyUI", STEPS, self.evidence(recorder_log="Warning: option"))
+        self.assertIn("AUTORUN_LOG_WARNING:recorder_log:warning: option", warn["failures"])
+
+    def test_partial_layered_patch_is_never_pruned_and_removals_are_journaled(self):
+        rows = mods(("ModOps Settings", {"SKSE/Plugins/po3_Tweaks.ini": "good"}),
+                    ("Layer", {"SKSE/Plugins/po3_Tweaks.ini": {"hash": "lay", "partial": True}}),
+                    ("Full", {"SKSE/Plugins/po3_Tweaks.ini": {"hash": "bad", "partial": False}}))
+        r = cfg.plan_shadow_cleanup(SURF, rows, {"SKSE/Plugins/po3_Tweaks.ini": "ow"})
+        self.assertEqual([(a["action"], a["source"]) for a in r["actions"]],
+                         [("hide_in_mod", "Full"), ("keep_partial_layer", "Layer"),
+                          ("quarantine_overwrite", "overwrite")])
+        self.assertEqual(r["journal"], [
+            {"op": "hide_in_mod", "mod": "Full", "path": "skse/plugins/po3_tweaks.ini", "hash": "bad"},
+            {"op": "quarantine_overwrite", "mod": "overwrite", "path": "skse/plugins/po3_tweaks.ini",
+             "hash": "ow"}])
+
+    def test_recorder_dual_layout_watched_by_fastpath(self):
+        with tempfile.TemporaryDirectory(prefix="dbw-m2w3-") as tmp:
+            root = Path(tmp)
+            profile_dir, game_dir, mo2_dir = root / "profile", root / "game", root / "mo2"
+            data_dir = game_dir / "Data"
+            profile_dir.mkdir(parents=True)
+            data_dir.mkdir(parents=True)
+            (mo2_dir / "overwrite").mkdir(parents=True)
+            for rel, payload in cfg.synthesize_mcm_recorder("SkyUI", STEPS).items():
+                dest = data_dir / rel
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(payload)
+            ctx = SimpleNamespace(profile_dir=profile_dir, game=game_dir, mo2=mo2_dir)
+            watched = fp.config_watch(ctx)
+            self.assertIn("watch/data/McmRecorder/ModOps - SkyUI.json", watched)
+            self.assertIn("watch/data/McmRecorder/ModOps - SkyUI/SkyUI.json", watched)

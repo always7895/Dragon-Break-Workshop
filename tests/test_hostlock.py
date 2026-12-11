@@ -7,7 +7,6 @@ from fixture import modops  # noqa: F401
 import modops_hostlock as hl
 from modops_shared import owner_record
 
-
 class HostLockTests(unittest.TestCase):
     def setUp(self):
         self.dir = Path(tempfile.mkdtemp(prefix="hostlock-"))
@@ -98,7 +97,3 @@ class HostLockTests(unittest.TestCase):
                     hl.guard_game_launch()
                 run2.assert_not_called()
                 self.assertNotIn("comfy", str(ctx.exception))
-
-
-if __name__ == "__main__":
-    unittest.main()

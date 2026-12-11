@@ -93,6 +93,3 @@ class HimboHangTests(FakeMO2, unittest.TestCase):
                          (len(seen), seen[0]["timeout"], res["status"], (self.mo2 / "mods/BodySlide Output").exists(),
                           [ev["status"], ev["reason"]], ev["timeout_seconds"]))
         self.assertTrue(res["reason"].startswith("SUBPROCESS_TIMEOUT"))
-
-if __name__ == "__main__":
-    unittest.main()

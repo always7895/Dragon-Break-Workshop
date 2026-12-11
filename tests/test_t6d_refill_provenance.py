@@ -137,5 +137,3 @@ class RefillProvenanceSmoke(_smoke.FakeMO2, unittest.TestCase):
         self.setUp()
         self.build_installed({"Own Sword": "自有劍"}, self.axe_key(text="Bound Axe", cht="召喚の斧"))
         self.assertTrue(((self.LOSER, "召喚の斧")) not in (self.texts(self.rebuild({"Own Sword": "自有劍"}))) and ("kana (Japanese) text") == (tr._t6a_problem(self.ctx, {"text": "Bound Axe", "class": "EN"}, "召喚の斧")) and ("owner term") in (tr._t6a_problem(self.ctx, {"text": "Banish Daedra", "class": "EN"}, "驅逐魔族")))
-if __name__ == "__main__":
-    unittest.main()

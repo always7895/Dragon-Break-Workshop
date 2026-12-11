@@ -156,36 +156,30 @@ class MenuStallFlow(unittest.TestCase):
         self.assertGreaterEqual(resend["t"] - next(r["t"] for r in out["evidence"]["timeline"] if r["event"] == "menu_settled"), 120)
         self.assertTrue(all(not r["window"]["hung"] and r["cpu_delta_s"] is not None and r["coc_last_line"] is None and r["screen_state"] == "MAIN_MENU" and r["menu_visual"]["unobscured"] and Path(r["screenshot"]["path"]).is_file() for r in rows[:4]))
         self.assertTrue(all(r.get("resend_deferred") == "QA_COC_STILL_ARMED" for r in rows[3:5]) and "QA_MENU_NOT_READY" in rows[-1]["coc_last_line"] and shots and clock.now >= 150)
-
         out, sent, shots, _ = self.simulate("menu_coc_logged", signal=True)
         rows, r_res = out["evidence"]["menu_stall_samples"], out["evidence"]["coc_resend"]["result"]
         self.assertEqual(("PASS", "WORLD_PASS", "SENT", "COC_SUBMITTED", len("coc riverwood") + 2, 1, 1, "OPEN_PROOF", True),
                          (out["status"], out["reason"], r_res["status"], r_res["reason"], r_res["keys"], sent.count("Grave"), sent.count("Enter"), r_res["console_open_proof"]["reason"], r_res["typed_console_proof"]["open"]))
         self.assertTrue(all(r["screen_state"] == "MAIN_MENU" and "COC_SUBMITTED" not in (r["coc_last_line"] or "") for r in rows))
         self.assertTrue(any("QA_MENU_NOT_READY" in (r["coc_last_line"] or "") for r in rows) and any(p.name == "menu-resend-typed.png" for p in shots))
-
         out, sent, _, _ = self.simulate("slow_capture", signal=True)
         resend = out["evidence"]["coc_resend"]
         self.assertEqual(("PASS", "WORLD_PASS", out["evidence"]["menu_stall_samples"][5]["t"], "SENT", 1), (out["status"], out["reason"], resend["t"], resend["result"]["status"], sent.count("Enter")))
         self.assertGreater(resend["finished_at"] - resend["t"], 4)
-
         out, sent, _, _ = self.simulate("late_command", signal=True)
         resend = out["evidence"]["coc_resend"]
         log = resend["coc_log_at_idle_end"]
         self.assertTrue(log["checked"] and len(log["commands"]) == 1 and "command[coc riverwood]" in resend["late_command_line"] and log["commands"][0]["line"] == log["late_line"] and log["commands"][0]["at"] > resend["command_at"] + 1.5 and "Enter" in sent)
-
         out, sent, _, clock = self.simulate("news")
         rows, r_res = out["evidence"]["menu_stall_samples"], out["evidence"]["coc_resend"]["result"]
         self.assertEqual(("UNVERIFIED", "MAIN_MENU_NEWS_BLOCKING", [], "REFUSED", "MAIN_MENU_NEWS_BLOCKING", 0, 0, "MAIN_MENU"),
                          (out["status"], out["reason"], sent, r_res["status"], r_res["reason"], r_res["keys"], r_res["partial"], out["evidence"]["menu_stall_final"]["screen_state"]))
         self.assertTrue(rows and all(r["screen_state"] == "MAIN_MENU" and r["menu_visual"]["overlay_blocking"] for r in rows) and clock.now < 200)
-
         for screen, exp_reason in (("hung", "MENU_HUNG"), ("command_loading", "LOADING_STALL"), ("papyrus_loading", "LOADING_STALL")):
             out, sent, _, _ = self.simulate(screen)
             self.assertEqual(("UNVERIFIED", exp_reason, [], False), (out["status"], out["reason"], sent, "coc_resend" in out["evidence"]))
             if screen == "command_loading":
                 self.assertTrue(any(r["coc_last_line"] for r in out["evidence"]["menu_stall_samples"]))
-
         for ready in (False, True):
             out, sent, _, _ = self.simulate("command_loading", native_arrival=ready)
             self.assertEqual(([], False), (sent, "coc_resend" in out["evidence"]))
@@ -210,24 +204,20 @@ class MenuStallFlow(unittest.TestCase):
         for kind in ("news151", "news"):
             p = wq.menu_stall_news_overlay_proof(live_menu_frame(kind))
             self.assertTrue(p["matched"] and p["correlation"] >= 0.98 and p["grid_delta"] <= 3.0 and p["source"] == "pinned_20261116_menu_news_300")
-
         res, keys, _ = self.staged_resend(news_stage=None)
         expected_keys = ["Grave"] + ["Space" if c == " " else c.upper() for c in "coc riverwood"] + ["Enter"]
         self.assertEqual(("SENT", "COC_SUBMITTED", expected_keys, "OPEN_PROOF", True, {"open", "open-paused", "typed"}),
                          (res["status"], res["reason"], keys, res["console_open_proof"]["reason"], res["typed_console_proof"]["open"], set(res["news_overlay_checks"])))
         self.assertTrue(all(not r["matched"] and r["correlation"] is not None and r["grid_delta"] is not None for r in res["news_overlay_checks"].values()))
-
         for stage, exp_caps in (("open", ["menu-resend-before", "menu-resend-open"]), ("open-paused", ["menu-resend-before", "menu-resend-open", "menu-resend-open-paused"])):
             res, keys, caps = self.staged_resend(news_stage=stage)
             p = res["news_overlay_checks"][stage]
             self.assertEqual(("REFUSED", "MAIN_MENU_NEWS_BLOCKING", ["Grave"], exp_caps, 1, None), (res["status"], res["reason"], keys, caps, res["keys"], res["command_at"]))
             self.assertTrue(p["matched"] and p["correlation"] >= 0.98 and p["grid_delta"] <= 3.0)
-
         res, keys, caps = self.staged_resend(news_stage="typed")
         self.assertEqual(("REFUSED", "MAIN_MENU_NEWS_BLOCKING", expected_keys[:-1], ["menu-resend-before", "menu-resend-open", "menu-resend-open-paused", "menu-resend-typed"], None, len("coc riverwood") + 1),
                          (res["status"], res["reason"], keys, caps, res["command_at"], res["keys"]))
         self.assertTrue(res["news_overlay_checks"]["typed"]["matched"] and not res["news_overlay_checks"]["open"]["matched"] and not res["news_overlay_checks"]["open-paused"]["matched"])
-
         seen, sender = [], SimpleNamespace(sent=0, guard=lambda: None, key=lambda _: None)
         out = wq.resend_coc_from_menu(sender, menu_frame=plain, capture=lambda l: seen.append(l) or news)
         self.assertEqual(("REFUSED", "MAIN_MENU_NEWS_BLOCKING", ["menu-resend-before"], 0), (out["status"], out["reason"], seen, sender.sent))
@@ -246,7 +236,6 @@ class MenuStallFlow(unittest.TestCase):
         world["walk"]["actions"] = 32
         world["evidence"]["menu_stall_samples"][0]["window"]["hung"] = True
         self.assertFalse(wq.evaluate_world_calibration(world)["checks"]["coc_current_launch"]["passed"])
-
         world = self.manual_world_fixture()
         delayed = dt.datetime.fromisoformat(world["evidence"]["launched_at"]).timestamp() + 210
         line = f"[{dt.datetime.fromtimestamp(delayed):%Y-%m-%d %H:%M:%S}] command[coc riverwood] execute[true]"
@@ -280,7 +269,6 @@ class PlayCrashSafety(unittest.TestCase):
                 t_sys = {"faulting_module": fault, "stack_hits": ["Bad.dll+0x15"]}
                 self.assertEqual(("unknown", (False, "NO_EVIDENCE")), (ad.select_evidence_culprit(self.ctx, t_sys), ad.can_quarantine(self.ctx, t_sys["probable_mod"], [])))
             self.assertEqual("unknown", ad.select_evidence_culprit(self.ctx, {"faulting_module": "ucrtbase.dll+0x42", "stack_hits": []}, crash_mapping={"mapping": {"probable_mod": "BadMod", "stack_source": None, "via": "plugin:Bad.esp"}}))
-
         output, snap = io.StringIO(), self.ctx.backup / "snapshot-before-quarantine"
         with mock.patch.object(ad, "_active_plugin_masters", return_value=(False, "NO_ACTIVE_PLUGIN_DEPENDENT")), \
              mock.patch.object(stability, "_enabled_mod_names", return_value=["BadMod", "Other"]), \
@@ -292,7 +280,6 @@ class PlayCrashSafety(unittest.TestCase):
         mark_dis.assert_called_once_with(self.ctx, ["BadMod"])
         set_mods.assert_called_once_with(self.ctx, ["Other"])
         self.assertTrue(all(s in output.getvalue() for s in (str(snap), "restore --snapshot", "BadMod")))
-
         self.ctx._go_report, self.ctx._go_rollback_snapshot = {"mode": "PLAY"}, self.ctx.backup / "snapshot-play"
         marker = self.ctx.profile_dir / ".modops-minimal-profile.json"
         marker.write_text("{}", encoding="utf-8")
@@ -320,7 +307,6 @@ class PlayCrashSafety(unittest.TestCase):
         text = modlist.read_text(encoding="utf-8-sig")
         self.assertTrue(modlist.read_bytes().startswith(b"\xef\xbb\xbf") and str(snapshot) in res["restore_command"] and all(s in text for s in ("+NormalMod", "-" + wq.COC_MOD, "-" + wq.SKYLINK_MOD)))
         self.assertCountEqual([wq.COC_MOD, wq.SKYLINK_MOD], res["disabled"])
-
         modlist.write_text("+NormalMod\n+" + wq.COC_MOD + "\n", encoding="utf-8")
         payload = self.ctx.mo2 / "overwrite" / wq.COC_DLL
         payload.parent.mkdir(parents=True)
@@ -329,13 +315,11 @@ class PlayCrashSafety(unittest.TestCase):
         with mock.patch.object(modops, "snapshot", side_effect=AssertionError("no snapshot")), self.assertRaisesRegex(modops.ModopsError, "outside owned QA mods"):
             wq.prepare_plain_launch_qa(self.ctx)
         self.assertEqual(before, modlist.read_bytes())
-
         with mock.patch.object(wq, "restore_stale_overrides"), mock.patch.object(wq, "prepare_plain_launch_qa", side_effect=modops.ModopsError("QA file found")) as gate, \
              mock.patch.object(modops, "game_save_backup", side_effect=AssertionError("no backup")), mock.patch.object(modops.subprocess, "Popen", side_effect=AssertionError("no launch")), \
              self.assertRaisesRegex(modops.ModopsError, "QA file found"):
             modops.launch(self.ctx, keep_open=True, play_session=True)
         gate.assert_called_once_with(self.ctx)
-
         result = {"status": "PASS", "reason": "WORLD_PASS", "startup": {"status": "PASS"}, "profile_restored": True, "game_closed": True, "ime": {"status": "IME_CLOSED"},
                   "evidence": {"coc_resend": {"result": {"status": "SENT"}, "t": 133}}, "attempts": []}
         self.ctx._go_report = {"mode": "VERIFY", "result": "PRELAUNCH", "prune": {"ran": False}}
@@ -345,6 +329,3 @@ class PlayCrashSafety(unittest.TestCase):
             code = modops.run_one_game_stage(self.ctx, SimpleNamespace(), [])
         self.assertEqual((0, "VERIFY_PASS", 133), (code, self.ctx._go_report["result"], self.ctx._go_report["coc_resend"]["t"]))
         self.assertIn("[world] PASS WORLD_PASS (coc resend: menu stall classified as QA trigger artifact)", output.getvalue())
-
-if __name__ == "__main__":
-    unittest.main()

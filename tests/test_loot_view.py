@@ -116,6 +116,3 @@ class LootViewTests(FakeMO2, unittest.TestCase):
         with mock.patch.object(stability, "ensure_loot_data", side_effect=ValueError("SHA256 mismatch")):
             out_s = modops.go_loot(self.ctx, lambda ctx: stability.loot_sort(ctx, exe=self.base / "LOOT.exe", runner=mock.Mock()))
         self.assertEqual(("FALLBACK", False), (out_s["status"], self.root.exists()))
-
-if __name__ == "__main__":
-    unittest.main()

@@ -612,6 +612,3 @@ class GoSaveCheckSettingOffline(FakeMO2, unittest.TestCase):
             with self.subTest(bad_value=bad):
                 code, seen, out, err = self.dry_go(bad)
                 self.assertTrue(code == 1 and seen == [] and "local-settings save_check must be boolean" in err and "DRY-RUN" not in out)
-
-if __name__ == "__main__":
-    unittest.main()

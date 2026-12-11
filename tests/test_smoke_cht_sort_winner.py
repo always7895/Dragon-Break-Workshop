@@ -2,7 +2,7 @@ import struct, unittest
 from fixture import FakeMO2, modops
 from test_smoke_cht_order import plugin
 from test_smoke_sort import tes4
-from test_smoke_translate import group, plugin_bytes, record, sub, z
+from _helpers import group, plugin_bytes, record, sub, z
 class WinningPluginMasterSmoke(FakeMO2, unittest.TestCase):
     def test_profile_sorts_masters_from_highest_priority_plugin_copy(self):
         rows = [self.entry("Translation", priority=0), self.entry("Base", priority=1), self.entry("Master", priority=2)]
@@ -33,5 +33,3 @@ class WinningPluginMasterSmoke(FakeMO2, unittest.TestCase):
                 report = modops.load_json(self.ctx.profile_dir / "modops-cht-stale.json")
                 self.assertEqual("below Base", report["mods"]["Translation"]["action"])
                 self.assertEqual("Shared.esp", report["mods"]["Translation"]["plugins"][0]["plugin"])
-if __name__ == "__main__":
-    unittest.main()

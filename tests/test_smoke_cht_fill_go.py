@@ -2,7 +2,7 @@ import json, struct, unittest
 from pathlib import Path
 from unittest import mock
 from fixture import FakeMO2, modops
-from test_smoke_translate import bsa_file, group, plugin_bytes, record, strings_file, sub, z
+from _helpers import bsa_file, group, plugin_bytes, record, strings_file, sub, z
 import modops_translate as tr
 
 class ChtFillGoSmoke(FakeMO2, unittest.TestCase):
@@ -87,7 +87,6 @@ class ChtFillGoSmoke(FakeMO2, unittest.TestCase):
         self.ctx._model_translation_authorized = False
         with mock.patch.object(mt, "sync_hand_dictionary", side_effect=OSError("locked")):
             self.assertEqual(2, len(modops.generate_cht_fill(self.ctx)["plugins"]))
-
         sep = self.mo2 / "mods" / "ModOps Generated 003_separator"
         sep.mkdir()
         (sep / ".modops-separator").write_text("Skyrim-ModOps separator\n", encoding="utf-8")
@@ -95,7 +94,6 @@ class ChtFillGoSmoke(FakeMO2, unittest.TestCase):
         self.profile("+B\n-ModOps Generated 003_separator\n+A\n", "*A.esp\n*B.esp\n")
         modops.generate_cht_fill(self.ctx)
         self.assertEqual(["+" + tr.FILL_MOD, "+B", "-ModOps Generated 003_separator", "+A"], (self.ctx.profile_dir / "modlist.txt").read_text(encoding="utf-8").splitlines())
-
         other_sep = self.mo2 / "mods" / "Other_separator"
         for s in (self.mo2 / "mods").glob("ModOps Generated *_separator"):
             modops.shutil.rmtree(s)
@@ -157,7 +155,6 @@ class ChtFillGoSmoke(FakeMO2, unittest.TestCase):
         fit = self.ctx.profile_dir / "modops-translate" / "cht-fit.json"
         fit.unlink()
         self.assertTrue(not modops.generate_cht_fill(self.ctx)["cached"] and fit.is_file())
-
         old, before_files = set(first["plugins"]), {p.relative_to(self.output): p.read_bytes() for p in self.output.rglob("*") if p.is_file()}
         snap = modops.snapshot(self.ctx, mods=[tr.FILL_MOD])
         self.set_dictionary({"Iron Sword": "鐵劍"})
@@ -181,7 +178,6 @@ class ChtFillGoSmoke(FakeMO2, unittest.TestCase):
         with mock.patch("modops_stability.LIGHT_LIMIT", 0):
             self.assertIsNone(modops.go_cht_fill(self.ctx))
         self.assertEqual((False, before), (self.output.exists(), self.read_profile()))
-
         path_b = self.mo2 / "mods" / "B" / "B.esp"
         orig_b = path_b.read_bytes()
         path_b.write_bytes(plugin_bytes([group("WEAP", record("WEAP", 0x01000800, [sub("FULL", z("Steel Sword"))]))], masters=["A.esp"]))
@@ -194,7 +190,6 @@ class ChtFillGoSmoke(FakeMO2, unittest.TestCase):
         self.assertEqual((None, False, b2), (modops.go_cht_fill(self.ctx), self.output.exists(), self.read_profile()))
         path_b.write_bytes(orig_b)
         self.profile("+B\n+A\n", "*A.esp\n*B.esp\n")
-
         gen = modops.generate_cht_fill(self.ctx)
         before, rdir = self.read_profile(), self.ctx.profile_dir / "modops-translate"
         out_snap = {p.relative_to(self.output): p.read_bytes() for p in self.output.rglob("*") if p.is_file()}
@@ -204,14 +199,12 @@ class ChtFillGoSmoke(FakeMO2, unittest.TestCase):
             self.assertIsNone(modops.go_cht_fill(self.ctx))
         self.assert_disabled(before, gen["plugins"])
         self.assertEqual((out_snap, rep_snap), ({p.relative_to(self.output): p.read_bytes() for p in self.output.rglob("*") if p.is_file()}, {p.name: p.read_bytes() for p in rdir.iterdir()}))
-
         for fn, data in before.items():
             (self.ctx.profile_dir / fn).write_bytes(data)
         wt = modops.write_text
         with mock.patch.object(modops, "write_text", side_effect=lambda p, t: (_ for _ in ()).throw(OSError("fail")) if p == self.ctx.profile_dir / "plugins.txt" else wt(p, t)), mock.patch("builtins.print") as pr:
             self.assertIsNone(modops.go_cht_fill(self.ctx))
         self.assertTrue(any("deactivation failed" in str(c) for c in pr.call_args_list) and self.read_profile() == before)
-
         other = self.mo2 / "mods" / "Other" / gen["plugins"][0]
         other.parent.mkdir()
         other.write_bytes(plugin_bytes([]))
@@ -227,7 +220,6 @@ class ChtFillGoSmoke(FakeMO2, unittest.TestCase):
         res = modops.generate_cht_fill(self.ctx)
         active = tr.active_plugins(self.ctx.profile_dir)
         self.assertTrue(modops.repair_active_masters(self.ctx) == [] and "A.esp" in active and all(p in active for p in res["plugins"]))
-
         (data / "_ResourcePack.esl").write_bytes(plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("FULL", z("Iron Sword"))]))]))
         (data / "ccFish.esm").write_bytes(plugin_bytes([], masters=["_ResourcePack.esl"]))
         ccc = self.game / "Skyrim.ccc"
@@ -266,7 +258,6 @@ class ChtFillGoSmoke(FakeMO2, unittest.TestCase):
             with mock.patch.object(tr, "cht_pipeline", side_effect=bad_pipe), self.assertRaises(modops.ModopsError):
                 modops.generate_cht_fill(self.ctx)
             self.assertEqual((before_init, False), (self.read_profile(), self.output.exists()))
-
         with mock.patch.object(tr, "cht_pipeline", wraps=tr.cht_pipeline) as p_spy:
             modops.generate_cht_fill(self.ctx)
             summary = modops.load_json(self.ctx.profile_dir / "modops-translate" / "cht-fill-summary.json")
@@ -287,7 +278,6 @@ class ChtFillGoSmoke(FakeMO2, unittest.TestCase):
             self.assertTrue(modops.generate_cht_fill(self.ctx)["cached"] and p_spy.call_count == 1 and (self.ctx.profile_dir / "modlist.txt").read_text().splitlines()[0] == "+" + tr.FILL_MOD)
             Path(resources[0]["path"]).unlink()
             self.assertTrue(not modops.generate_cht_fill(self.ctx)["cached"] and Path(resources[0]["path"]).is_file())
-
         folder, ini = self.mo2 / "mods" / "B", self.ctx.profile_dir / "SkyrimCustom.ini"
         (folder / "Alternate.bsa").write_bytes(bsa_file({rel: strings_file([(1, "Steel Sword")])}))
         ini.write_text("[Archive]\nsResourceArchiveList=B.bsa, Alternate.bsa\n")
@@ -298,7 +288,6 @@ class ChtFillGoSmoke(FakeMO2, unittest.TestCase):
         self.assertTrue(str(ini) in rt["ini_inputs"] and [Path(r["path"]).name for r in rt["loaded_archives"]] == ["Alternate.bsa", "B.bsa"])
         (folder / "B.bsa").write_bytes(bsa_file({rel: strings_file([(1, "Steel Sword")])}))
         self.assertTrue(not modops.generate_cht_fill(self.ctx)["cached"] and modops.generate_cht_fill(self.ctx)["cached"])
-
         self.set_dictionary({"Iron Sword": "鐵劍"})
         self.profile("+B\n-Other_separator\n+" + tr.FILL_MOD + "\n+A\n", "*A.esp\n*B.esp\n")
         before, files = self.read_profile(), {p.relative_to(self.output): p.read_bytes() for p in self.output.rglob("*") if p.is_file()}
@@ -311,6 +300,3 @@ class ChtFillGoSmoke(FakeMO2, unittest.TestCase):
         self.assertEqual((before, files, rfiles, seps),
                          (self.read_profile(), {p.relative_to(self.output): p.read_bytes() for p in self.output.rglob("*") if p.is_file()},
                           {p.name: p.read_bytes() for p in rdir.iterdir()}, {p.name for p in (self.mo2 / "mods").iterdir() if p.name.endswith("_separator")}))
-
-if __name__ == "__main__":
-    unittest.main()

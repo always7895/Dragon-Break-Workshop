@@ -123,6 +123,3 @@ class VigilantSourceSelection(FakeMO2, unittest.TestCase):
         self.assertEqual(b"TES4 english", self.install_with({"fomod_choices": {"11849:764410": rules["fomod_choices"]["11849:764410"]}}))
         notes = " ".join(next(e for e in json.loads((ROOT / "config/modlist-catalog.json").read_text(encoding="utf-8"))["entries"] if e["name"] == "VIGILANT SE 1.8.2")["selection_notes"])
         self.assertTrue("English" in notes and "Japanese" in notes)
-
-if __name__ == "__main__":
-    unittest.main()

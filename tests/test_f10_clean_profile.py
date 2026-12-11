@@ -10,14 +10,12 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 
-
 def listing(folder):
     """Names and mtimes directly under folder; None when it does not exist."""
     try:
         return sorted((entry.name, entry.stat().st_mtime_ns) for entry in os.scandir(folder))
     except FileNotFoundError:
         return None
-
 
 class CleanProfilePlan(unittest.TestCase):
     def test_example_settings_plan_writes_only_inside_the_tree(self):
@@ -71,7 +69,3 @@ class CleanProfilePlan(unittest.TestCase):
             for path in watched:
                 with self.subTest(outside=str(path)):
                     self.assertEqual(before[str(path)], listing(path))
-
-
-if __name__ == "__main__":
-    unittest.main()

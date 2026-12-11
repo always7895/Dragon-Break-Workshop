@@ -186,5 +186,3 @@ class BodySlideMergeTests(FakeMO2, unittest.TestCase):
         self.assertEqual(("UNVERIFIED", [self.target / "meshes"], ["existing.nif"]), (res_bad["status"], sorted(self.target.iterdir()), [p.name for p in (self.target / "meshes").iterdir()]))
         self.config["preset"] = "Nope"
         self.assertEqual(("UNVERIFIED", []), (build.run_bodyslide(self.ctx, self.config, execute=True, runner=self.runner)["status"], self.calls))
-if __name__ == "__main__":
-    unittest.main()

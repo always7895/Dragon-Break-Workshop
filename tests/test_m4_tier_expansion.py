@@ -15,19 +15,15 @@ from modops_size import TIER_EXPANSION_FILE, VERIFIED_MAX, tier_expansion_readin
 GATES = ["ref_handles_lt_800k", "xedit_masters_dll_audit", "papyrus_zero_dumps", "vram_ram_leak_check", "crowded_city_ui_stress", "cht_zero_gaps_and_mojibake"]
 PASS = {g: "PASS" for g in GATES}
 
-
 def entry(name, tier=1000, plugins=(), light=None, **kw):
     return {"name": name, "tier": tier, "plugins": list(plugins), "light": light, **kw}
-
 
 def cat(rows, **scale):
     return {"entries": rows, "scale": {"size": 1000, "size_unit": 500, "size_base": 1000, "size_max": 10000, **scale}}
 
-
 def ready_rows(extra=()):
     return [entry("A", plugins=["A.esp"], light=False), entry("B", 1500, ["B.esp"], light=True),
             entry("C", 2000, ["C.esp"], light=True, requires=["A"], patch_for=["B"]), entry("D", 2000), *extra]
-
 
 class TierExpansionReadiness(unittest.TestCase):
     def setUp(self):
@@ -161,7 +157,3 @@ class TierExpansionReadiness(unittest.TestCase):
         finally:
             fake.tearDown()
             fake.doCleanups()
-
-
-if __name__ == "__main__":
-    unittest.main()

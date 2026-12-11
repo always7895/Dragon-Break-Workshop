@@ -153,6 +153,3 @@ class SaveRefsSmoke(unittest.TestCase):
                     if subprocess.run(["cmd", "/c", "mklink", "/J", str(j_mo2 / "profiles"), str(ext)], capture_output=True, text=True).returncode == 0:
                         c_j.mo2 = j_mo2
                         self.assertIn("MO2_PROFILE_INVENTORY_UNVERIFIED", sr.collect_save_plugins(c_j, all_profiles=True)[1][0])
-
-if __name__ == "__main__":
-    unittest.main()

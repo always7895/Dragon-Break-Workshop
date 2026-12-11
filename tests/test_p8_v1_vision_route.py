@@ -20,7 +20,6 @@ LISTING = {"jobs": {"vision": [{"backend": "claude-cli"},
 GOOD = {"ok": True, "answer": {"choice": "a", "confidence": .95, "reason": "ok"}}
 QUOTA = {"ok": False, "status": "QUOTA_EXHAUSTED", "error": "QUOTA_EXHAUSTED"}
 
-
 class VisionRouteTests(unittest.TestCase):
     def setUp(self):
         vision.reset_tripped_backends()
@@ -52,7 +51,6 @@ class VisionRouteTests(unittest.TestCase):
                                             clock.__setitem__(0, clock[0] + vision.VERDICT_BUDGET - 2), QUOTA)[2])
         self.assertEqual((["claude-cli"], "UNVERIFIED"), (list(seen), out["status"]))
         self.assertIn("agy=VERDICT_BUDGET_SPENT", out["reason"])
-
         def probe(listing=LISTING, clock_val=None):
             vision.reset_tripped_backends()
             got = {}
@@ -71,7 +69,6 @@ class VisionRouteTests(unittest.TestCase):
                 else:
                     vision.judge(self.img, "q", CHOICES, "a", listing=listing)
             return got
-
         got = probe()
         self.assertAlmostEqual(min(vision.MODEL_TIMEOUT, vision.VERDICT_BUDGET - vision.LATER_RESERVE_S), got["claude-cli"], delta=0.5)
         self.assertLessEqual(vision.MODEL_TIMEOUT, vision.VERDICT_BUDGET)
@@ -100,12 +97,10 @@ class VisionRouteTests(unittest.TestCase):
         self.assertNotIn("--json-schema", seen["argv"])
         self.assertAlmostEqual(22, seen["kw"]["timeout"], delta=0.5)
         self.assertEqual("22s", seen["argv"][seen["argv"].index("--print-timeout") + 1])
-
         seen_m = []
         self.judge(lambda b, m, *a: seen_m.append(m) or GOOD,
                    listing={"jobs": {"vision": [{"backend": "agy"}]}, "backends": [{"name": "agy", "status": "AVAILABLE"}]})
         self.assertEqual(["gemini-4-hydrogen-medium"], seen_m)
-
         held = [vision._AGY_SEMAPHORE.acquire() for _ in range(6)]
         self.addCleanup(lambda: [vision._AGY_SEMAPHORE.release() for _ in held])
         with mock.patch.object(vision, "_stable_native_executable", return_value="agy.exe"), \
@@ -114,7 +109,3 @@ class VisionRouteTests(unittest.TestCase):
                                       vision._prompt("q", CHOICES), timeout=0.2)
         self.assertEqual("AGY_BUSY", out2["error"])
         proc.assert_not_called()
-
-
-if __name__ == "__main__":
-    unittest.main()

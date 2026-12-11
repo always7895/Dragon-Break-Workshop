@@ -174,6 +174,3 @@ class GrowSmoke(FakeMO2, unittest.TestCase):
             with self.assertRaises(StopAfterSort): modops.run_go(self.args)
         self.assertTrue((old_s / "meta.ini").read_text(encoding="utf-8") == "old metadata" and (owner / "notes.txt").read_text(encoding="utf-8") == "keep"
                         and (self.ctx.profile_dir / "modlist.txt").read_text(encoding="utf-8") == before_m and all(not p.exists() for p in created))
-
-if __name__ == "__main__":
-    unittest.main()

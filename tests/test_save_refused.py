@@ -159,5 +159,3 @@ class SaveRefusedOffline(unittest.TestCase):
             self.assertEqual(("SAVE_REFUSED_BY_GAME", []), (r["reason"], c.sender.commands))
             if bad_mode == "empty_modal":
                 self.assertEqual(["Enter"], c.sender.keys)
-if __name__ == "__main__":
-    unittest.main()

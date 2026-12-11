@@ -2,10 +2,8 @@ import struct, unittest
 from fixture import FakeMO2, modops
 from modops_stability import capacity
 
-
 def plugin(fid=0x800):
     return struct.pack("<4sIIIII", b"TES4", 0, 0, 0, 0, 0) + struct.pack("<4sIIIII", b"NPC_", 0, 0, fid, 0, 0)
-
 
 class CapacityOwnershipSmoke(FakeMO2, unittest.TestCase):
     def test_generated_provider_trees_are_not_flagged(self):

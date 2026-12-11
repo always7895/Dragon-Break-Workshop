@@ -37,7 +37,6 @@ class BSA105Smoke(unittest.TestCase):
             self.assertIsNone(archive_reference(a, "NotThere.esp"))
             a.write_bytes(bsa105([("Pack.esp", b"no binary ref")]))
             self.assertEqual("ARCHIVE_FILENAME_REFERENCE", archive_reference(a, "Pack.esp"))
-
             c = td_p / "compressed.bsa"
             for zipped, flip in ((True, False), (False, True)):
                 with self.subTest(zipped=zipped, flip=flip):
@@ -47,10 +46,8 @@ class BSA105Smoke(unittest.TestCase):
             bad[bsa_inventory(c)[0]["offset"] + 4] = 0xF0
             c.write_bytes(bad)
             self.assertIn(archive_reference(c, "Pack.esp"), ("ARCHIVE_SCRIPT_DLL_REFERENCE", "ARCHIVE_UNVERIFIED"))
-
             (td_p / "bad.bsa").write_bytes(bsa105([("a.pex", b"hello")])[:48])
             self.assertEqual("ARCHIVE_UNVERIFIED", archive_reference(td_p / "bad.bsa", "Pack.esp"))
-
             pad = td_p / "padded.bsa"
             pad.write_bytes(bsa105([("harmless.ini", b"unrelated")], trailing=b"\0" * 9))
             members = bsa_inventory(pad)
@@ -58,7 +55,6 @@ class BSA105Smoke(unittest.TestCase):
             pad.write_bytes(bsa105([("harmless.ini", b"unrelated")], trailing=b"Pack.esp\0stale data"))
             self.assertEqual(b"Pack.esp\0stale data", bsa_inventory(pad).remainder)
             self.assertEqual("ARCHIVE_FILENAME_REFERENCE", archive_reference(pad, "Pack.esp"))
-
             raw = bytearray(bsa105([("first.ini", b"1"), ("second.ini", b"2")]))
             struct.pack_into("<I", raw, 28, len(b"first.ini\0"))
             (td_p / "truncated-names.bsa").write_bytes(raw)
@@ -79,6 +75,3 @@ class BSA105Smoke(unittest.TestCase):
 
     def test_marketplace_textures_bsa_readonly_when_present(self):
         self._check_real_bsa("MarketplaceTextures.bsa", check_non_ref=True)
-
-if __name__ == "__main__":
-    unittest.main()

@@ -6,7 +6,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import modops_loggates as gates, modops_uiqa as uiqa, modops_worldqa as wq
-import test_t20_ui_flow as _flow
+import test_t20_qa as _flow
 
 QA_LOG = ("[2026-11-27 03:38:05.162] [tid=50916] [info] event=QA_PREPARE_VERIFIED tid=50916\n"
           "[2026-11-27 03:42:57.266] [tid=38424] [info] event=QA_CONTROL_REQUEST_SEEN request=c1b8a611c3934359a21537fa97a2f949 command=state tid=38424\n"
@@ -267,6 +267,3 @@ class NativeStepCostAndSessionBudgetTests(unittest.TestCase):
             self.assertIn("dodgeframework.dll", gates.enabled_plugin_dlls(SimpleNamespace(profile_dir=prof, mo2=root, game=root / "game")))
         cs = gates.gate_skse_cosave(SKSE_AUTOSAVE)
         self.assertEqual(("UNVERIFIED", "SKSE_PLUGIN_LIST_NOT_FOUND", "no co-save was loaded in this run (1 co-save(s) written)"), (cs["status"], cs["reason"], cs["detail"]))
-
-if __name__ == "__main__":
-    unittest.main()

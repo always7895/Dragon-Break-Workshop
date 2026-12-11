@@ -100,5 +100,3 @@ class KeptSourceQueueSmoke(unittest.TestCase):
             res = mt.import_translation_answers(self.ctx, queue, scan=sc3, official_loader=lambda *_: self.official, report=lambda _m: None)
         saved = json.loads(sp.read_text(encoding="utf-8"))
         self.assertEqual(((1, 1, 0), "BFCO", False, ["BFCO"]), ((res["accepted"], res["kept_source"], res["rejected"]), tr.load_dictionary(self.profile / mt.LEARNED_FILE)["BFCO"], mt._digest("BFCO") in saved["rejected_runs"], saved["imported_batches"][rec["batch_id"]]["kept_source_keys"]))
-if __name__ == "__main__":
-    unittest.main()

@@ -135,6 +135,3 @@ class LootTimeoutRegression(FakeMO2, unittest.TestCase):
         with mock.patch.object(stability, "ensure_loot_data", return_value=d2), mock.patch.object(stability, "_loot_windows", return_value=[]), \
              mock.patch.object(stability, "terminate_tree", return_value=SimpleNamespace(returncode=1)), self.assertRaisesRegex(stability.LootCleanupError, "tree kill failed"):
             modops.go_loot(self.ctx, lambda ctx: stability.loot_sort(ctx, exe=self.base / "LOOT.exe", runner=lambda *a, **k: pk, clock=iter((0, 0, 1801)).__next__))
-
-if __name__ == "__main__":
-    unittest.main()

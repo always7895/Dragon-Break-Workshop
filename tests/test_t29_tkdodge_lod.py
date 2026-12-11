@@ -80,5 +80,3 @@ class LodAdvisoryTests(FakeMO2, unittest.TestCase):
         self.setUp()
         (self.mo2 / "mods" / "Mod A").mkdir()
         self.assertEqual("MISSING", modops_lod.lod_status(self.mo2 / "mods", ["Mod A"], self.SPEC)["status"])
-if __name__ == "__main__":
-    unittest.main()

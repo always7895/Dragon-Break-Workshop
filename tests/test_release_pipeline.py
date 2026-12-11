@@ -166,5 +166,3 @@ class ReleasePipelineContract(unittest.TestCase):
             with ThreadPoolExecutor(max_workers=2) as pool:
                 ver, ver2 = list(pool.map(lambda target: subprocess.run([str(target), "--version"], cwd=REPO, env=limited, capture_output=True, text=True, timeout=30), (exe, exe_explicit)))
             self.assertEqual(((0, "unknown"), (0, explicit)), ((ver.returncode, ver.stdout.strip()), (ver2.returncode, ver2.stdout.strip())))
-if __name__ == "__main__":
-    unittest.main()

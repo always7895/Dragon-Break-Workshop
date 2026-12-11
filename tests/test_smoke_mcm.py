@@ -140,7 +140,6 @@ class McmPresetSmoke(unittest.TestCase):
             modops.require_mcm_presets(rep_f)
         quiet(modops.restore_go_failure, ctx2, None, snap2)
         self.assertEqual(orig_fail, source.read_bytes())
-
         original = b"[General]\nbOn=9\nsCap=owner choice\n\n[Current]\nsScene=active scene\n[Diagnostics]\nsLoopStatus=running\n"
         source.write_bytes(original)
         untouched, unrelated, overlay_before = _w(self.mo2 / "overwrite" / "FilterStates.json", b'{"state":"keep"}'), _w(source.with_name("Other.ini"), b"[General]\nbOn=9\n"), b"[Overlay]\nsOverlay=existing\n"
@@ -323,6 +322,3 @@ class RuntimeSettingsAuditSmoke(FakeMO2, unittest.TestCase):
         _w(self.mo2 / "overwrite" / "MCM" / "Settings" / "FloatingSubtitles.ini", "[Settings]\nbDialogueSubtitles=0\n")
         rep = quiet(modops_mcm.apply, self.mo2, self.ctx.profile_dir, presets)
         self.assertEqual([{"preset": "FloatingSubtitles", "path": str(self.mo2 / "overwrite" / "MCM" / "Settings" / "FloatingSubtitles.ini"), "required": False}], rep["overwrite_shadows"])
-
-if __name__ == "__main__":
-    unittest.main()

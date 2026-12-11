@@ -393,6 +393,3 @@ class CatalogueAndSubsetTests(FakeMO2, unittest.TestCase):
         (psrc / "Data/readme.txt").write_text("r")
         modops.assemble_fomod(psrc, pout, {"fomod_plugins": {"Env": ["Env - Lux Patch.esp"]}}, ent("Env"))
         self.assertEqual({"Env - Lux Patch.esp", "readme.txt"}, {p.name for p in pout.iterdir()})
-
-if __name__ == "__main__":
-    unittest.main()

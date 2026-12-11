@@ -5,7 +5,7 @@ from types import SimpleNamespace
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from easynpc_fixture import facegeom, make_bsa, make_plugin  # noqa: E402
 from fixture import FakeMO2  # noqa: E402
-from test_p3_t4_faces import HEAD_DEFAULT, HEAD_HAIR, NPC, OUT, RACE, Base, npc, race_record, tint, u32, write_plugin  # noqa: E402
+from test_p3_order_faces_textures import HEAD_DEFAULT, HEAD_HAIR, NPC, OUT, RACE, Base, npc, race_record, tint, u32, write_plugin  # noqa: E402
 from test_t35_no_manual import FakeClock, FakeProc, make_hooks  # noqa: E402
 from test_t38_easynpc_rollback import FAIL_LOG, MASTERS  # noqa: E402
 import modops, modops_autogen as ag, modops_conflicts as conflicts, modops_easynpc_check as chk  # noqa: E402
@@ -172,5 +172,3 @@ class FaceForwardLeftoverTests(unittest.TestCase):
             self.assertEqual((["dawnguard.esm:00003ba7"], ["dawnguard.esm:00003ba7"], ["dawnguard.esm:00003360", "dawnguard.esm:00003ba7"]), (missing, json.loads(state.read_text(encoding="utf-8"))["easynpc_face_regression"], _quiet(modops._report_face_forward_leftovers, ctx, None)))
             state.write_text(json.dumps({"easynpc_face_regression": ["dawnguard.esm:00003ba7"]}), encoding="utf-8")
             self.assertEqual(([], []), (_quiet(modops._report_face_forward_leftovers, ctx, {"npcs": ["dawnguard.esm:00003360", "dawnguard.esm:00003ba7"]}), json.loads(state.read_text(encoding="utf-8"))["easynpc_face_regression"]))
-if __name__ == "__main__":
-    unittest.main()

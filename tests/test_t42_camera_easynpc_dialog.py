@@ -7,7 +7,6 @@ import modops_autogen as ag, modops_uia as uia, modops_worldqa as wq
 
 FIXTURE = Path(__file__).resolve().parent / "fixtures" / "t41-texgen-ui-tree.json"
 
-
 class CameraAndEasyNpcT42Tests(unittest.TestCase):
     def _ctx(self, tmp, repair_bytes=None):
         mo2, profile = Path(tmp) / "MO2", Path(tmp) / "MO2/profiles/P"
@@ -34,7 +33,6 @@ class CameraAndEasyNpcT42Tests(unittest.TestCase):
             if g["name"] in wq.CAMERA_JUDGED_GROUPS:
                 self.assertTrue("-recheck" in g["camera_extra_screenshot"]["path"] and "camera_extra_error" not in g, g["name"])
         self.assertEqual(len(res["groups"]) + sum(g["name"] in wq.CAMERA_RECHECK_GROUPS for g in res["groups"]), bridge.calls.count("spot"))
-
         with tempfile.TemporaryDirectory() as tmp:
             ctx = self._ctx(tmp + "/0")
             self.assertEqual((ag.plugin_fingerprint(ctx, skip=lambda n: False), []), (ag.easynpc_fingerprint(ctx), ag.lstring_repair_rows(ctx)))
@@ -46,7 +44,6 @@ class CameraAndEasyNpcT42Tests(unittest.TestCase):
         self.assertTrue("go_lstring_repair(ctx)" in before.rsplit("def ", 1)[1] and "generated_changed=generate(ctx,entries)" in after[:80])
         ag_txt = (ROOT / "tools/modops_autogen.py").read_text(encoding="utf-8")
         self.assertTrue("REJECTED_STATES" in ag_txt and '"status": "REJECTED", "fingerprint": fingerprint' in ag_txt)
-
         rows = json.loads(FIXTURE.read_text(encoding="utf-8"))
         txt = uia.task_dialog_text(rows)
         self.assertTrue(txt.startswith("TexGen: Found stitched object LOD textures")
@@ -61,7 +58,3 @@ class CameraAndEasyNpcT42Tests(unittest.TestCase):
         script = uia.SCRIPT.read_text(encoding="utf-8-sig")
         self.assertTrue("Get-TaskDialogRows" in script and '"#32770"' in script
                         and "Invoke" not in script.split("function Get-TaskDialogRows")[1].split("function Use-Pattern")[0])
-
-
-if __name__ == "__main__":
-    unittest.main()

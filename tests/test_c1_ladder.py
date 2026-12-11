@@ -7,7 +7,6 @@ KEYS = ("whiterun", "riften", "windhelm")
 vistas = lambda median, status="PASS": [{"key": k, "status": status, "reason": "R", "frame_time": {"median_fps": median}} for k in KEYS]
 world = lambda median, fg=True, status="PASS", wstatus="PASS": {"status": wstatus, "reason": "X", "c1": {"fg": fg, "vistas": vistas(median, status)}}
 
-
 class Ladder:
     """Fake launcher: the median fps of a launch depends on the applied preset (and its FG mode)."""
     def __init__(self, fps, off_fps=None):
@@ -25,7 +24,6 @@ class Ladder:
     def go(self, readback="PASS", ratio=1.25):
         cfg = {"presets": [{"name": n, "cs": {}} for n in ("ultra", "high", "medium")], "fg_ratio_max": ratio}
         return c1.run_ladder(cfg, run=self.run, apply=self.apply, save=lambda r: self.saved.append(dict(r)), readback=lambda: {"status": readback, "differences": []})
-
 
 class LadderTests(unittest.TestCase):
     def test_ladder_pass_fail_ab_and_restore(self):
@@ -66,7 +64,3 @@ class LadderTests(unittest.TestCase):
         self.assertIsNone(c1.run_stage(specs, hop=lambda s: ({}, True), warmup_s=1, wait=None, vista=None, fg=True))
         cfg = c1.load_config()
         self.assertTrue(len(cfg["specs"]) == 3 and all(s["kind"] == "exterior" for s in cfg["specs"]))
-
-
-if __name__ == "__main__":
-    unittest.main()

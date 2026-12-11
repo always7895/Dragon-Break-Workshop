@@ -18,7 +18,6 @@ class PureOrder(unittest.TestCase):
                          (pgpatcher_priority(["A", "EasyNPC Output", "B", "BodySlide Output", "C"]), pgpatcher_priority(["A", "B"])))
         got = pgpatcher_priority(["A", "Pandora Output Backup", "BodySlide Output", "PGPatcher Output", "Z"])
         self.assertEqual((["PGPatcher Output", "BodySlide Output", "A", "Pandora Output Backup", "Z"], got), (got, pgpatcher_priority(got)))
-
         ordinary = [f"Mod {i:04d}" for i in range(1400)]
         live = pgpatcher_priority(ordinary[:928] + ["Pandora Output"] + ordinary[928:1282] + ["PGPatcher Output"] + ordinary[1282:1299] + ["EasyNPC Output"] + ordinary[1299:1303] + ["BodySlide Output"] + ordinary[1303:])
         self.assertEqual((["EasyNPC Output", "PGPatcher Output", "Pandora Output", "BodySlide Output"], ordinary), (live[:4], live[4:]))
@@ -45,7 +44,6 @@ class WriteProfileOrder(FakeMO2, unittest.TestCase):
         entries = self.build()
         modops.write_profile(self.ctx, entries)
         self.assert_intended(rows_of(self.ctx.profile_dir / "modlist.txt"))
-
         stale = [e["name"] for e in entries if e["name"] not in OUTPUTS]
         for out in OUTPUTS:
             stale.insert(len(stale) - 5, out)
@@ -56,10 +54,6 @@ class WriteProfileOrder(FakeMO2, unittest.TestCase):
         self.assert_intended(again)
         modops.write_profile(self.ctx, entries)
         self.assertEqual(again, rows_of(self.ctx.profile_dir / "modlist.txt"))
-
         cat = [e for e in json.loads((Path(__file__).resolve().parents[1] / "config" / "modlist-catalog.json").read_text(encoding="utf-8"))["entries"] if e.get("enabled", True)]
         highest_first = pgpatcher_priority(modops.sort_mods(cat))
         self.assertEqual(highest_first, list(reversed(priority_order(list(reversed(highest_first)), cat)[0])))
-
-if __name__ == "__main__":
-    unittest.main()

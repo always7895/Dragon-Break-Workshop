@@ -5,7 +5,6 @@ from pathlib import Path
 from fixture import modops  # noqa: F401
 import modops_worldqa as wq, test_smoke_worldqa as fixtures
 
-
 class WorldOcclusionSmoke(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory(prefix="world-occlusion-")
@@ -56,7 +55,6 @@ class WorldOcclusionSmoke(unittest.TestCase):
         self.assertEqual((2, 20, False),
                          (sum(e[:3] == ("scan", wq.SCAN["S"], False) for e in self.events),
                           sum(e[0] == "mouse" for e in self.events), any(e[-1] != 4242 for e in self.events)))
-
         self.reset_state()
         r4, f4 = self.recover([self.dark] * 5)
         self.assertEqual((False, True, 4, False, 5, "after-walk", 5),
@@ -65,7 +63,6 @@ class WorldOcclusionSmoke(unittest.TestCase):
         self.assertEqual(("UNVERIFIED", "WORLD_CHECK_FINAL_VISIBLE", True, False, 4),
                          (d4["status"], d4["reason"], d4["checks"]["after_walk_visible"]["passed"],
                           d4["checks"]["final_visible"]["passed"], sum(e[:3] == ("scan", wq.SCAN["S"], False) for e in self.events)))
-
         self.reset_state()
         init = self.shot("after-walk", self.bright)
         cap = []
@@ -81,32 +78,24 @@ class WorldOcclusionSmoke(unittest.TestCase):
                           wq.after_walk_occluded({"path": "bright.png", "image": self.bright})))
         ri, fi = self.recover([inv, self.bright])
         self.assertEqual((False, True, 1, True, self.bright), (fi, ri["triggered"], ri["attempts"], ri["recovered"], self.screens[-1]["image"]))
-
         self.reset_state()
         self.front["pid"] = 999
         rf, ff = self.recover([self.dark])
         self.assertEqual((False, True, 0, True, ["after-walk"], [], 1),
                          (ff, rf["triggered"], rf["attempts"], rf["foreground_lost"], [f["label"] for f in self.screens], self.events, len(rf["frames"])))
-
         self.reset_state()
         self.sender._send_scan = lambda code, up: (self.events.append(("scan", code, up, self.front["pid"])), self.front.__setitem__("pid", 999) if not up else None)
         rm, fm = self.recover([self.dark])
         self.assertEqual((False, True, 0, [("scan", wq.SCAN["S"], False, 4242), ("scan", wq.SCAN["S"], True, 999)]),
                          (fm, rm["foreground_lost"], rm["attempts"], self.events))
-
         self.reset_state()
         ch = {"n": 0}
         rh, fh = self.recover([self.dark], health=lambda: (ch.__setitem__("n", ch["n"] + 1) or ch["n"] == 2))
         self.assertEqual((True, 0, ["after-walk"], 1, False),
                          (fh, rh["attempts"], [f["label"] for f in self.screens],
                           sum(e[:3] == ("scan", wq.SCAN["S"], False) for e in self.events), any(e[0] == "mouse" for e in self.events)))
-
         self.reset_state()
         ev = []
         rs, fs = self.recover([self.dark, self.bright], health=lambda: ev.append("health") and False, settle=lambda s: ev.append(("settle", s)) and False)
         self.assertEqual((False, 1, True, [("settle", 0.5)]), (fs, rs["attempts"], rs["recovered"], [r for r in ev if isinstance(r, tuple)]))
         self.assertGreaterEqual(ev.count("health"), 3)
-
-
-if __name__ == "__main__":
-    unittest.main()

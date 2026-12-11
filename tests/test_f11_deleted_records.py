@@ -141,7 +141,6 @@ class QuickAutoCleanAndXeditTests(FakeMO2, unittest.TestCase):
         with mock.patch.object(modops.subprocess, "Popen") as ex_skip:
             rows = modops.run_quick_auto_clean(self.ctx, ["Owner.esp"], ["Owner"], allowlist=["Owner.esp"])
         self.assertEqual(("NO_INSTALL_RECEIPT", 0), (rows[0]["reason"], ex_skip.call_count))
-
         folder = self.mo2 / "mods" / "Dirty"
         folder.mkdir()
         (folder / "Dirty.esp").write_bytes(b"TES4" + bytes(24))
@@ -163,7 +162,6 @@ class QuickAutoCleanAndXeditTests(FakeMO2, unittest.TestCase):
             ex.return_value.wait.return_value = 0
             third = modops.run_quick_auto_clean(self.ctx, ["Dirty.esp"], ["Dirty"], allowlist=["Dirty.esp"])
         self.assertEqual(("RAN", 1), (third[0]["status"], ex.call_count))
-
         rec_p.write_text(json.dumps({"name": "Dirty"}), encoding="utf-8")
         ov = self.mo2 / "overwrite" / "Dirty.esp"
         into_ov = lambda *a, **k: (ov.parent.mkdir(parents=True, exist_ok=True), ov.write_bytes(b"TES4" + bytes(20)), mock.MagicMock(wait=mock.Mock(return_value=0)))[-1]
@@ -174,7 +172,6 @@ class QuickAutoCleanAndXeditTests(FakeMO2, unittest.TestCase):
         self.assertEqual((1, ("UNVERIFIED", "OUTPUT_IN_OVERWRITE"), ("SKIP", "OUTPUT_IN_OVERWRITE"), (modops.sha256(folder / "Dirty.esp"), modops.sha256(ov), "OUTPUT_IN_OVERWRITE")),
                          (ex.call_count, (f_ov[0]["status"], f_ov[0]["reason"]), (s_ov[0]["status"], s_ov[0]["reason"]), (st_ov["before_sha256"], st_ov["overwrite_sha256"], st_ov["output"])))
         ov.unlink()
-
         data, calls = self.game / "Data", []
         for n in ("Update.esm", "Dawnguard.esm", "Skyrim.esm"):
             (data / n).write_bytes(b"TES4" + n.encode())
@@ -197,7 +194,6 @@ class QuickAutoCleanAndXeditTests(FakeMO2, unittest.TestCase):
         with mock.patch.dict(os.environ, {"MODOPS_XEDIT_EXE": str(exe)}), mock.patch.object(modops.subprocess, "Popen", side_effect=xedit_clean):
             c3 = modops.clean_official_masters(self.ctx)
         self.assertEqual(("RAN", 3), (c3[0]["status"], len(calls)))
-
         from modops_shared import xedit_skip_developer_message
         view, day = self.base / "Plugins.sseviewsettings", datetime.date(2026, 11, 30)
         xedit_skip_developer_message(view, day)
@@ -205,6 +201,3 @@ class QuickAutoCleanAndXeditTests(FakeMO2, unittest.TestCase):
         view.write_text("[frmMain]\nLeft=1\n\n[DeveloperMessage]\nLastShownOn=46261\nVersion=4010506\n\n[Init]\nFirstStart=1\n")
         xedit_skip_developer_message(view, day)
         self.assertEqual("[frmMain]\nLeft=1\n\n[DeveloperMessage]\nLastShownOn=46356\nVersion=4010506\n\n[Init]\nFirstStart=1\n", view.read_text())
-
-if __name__ == "__main__":
-    unittest.main()

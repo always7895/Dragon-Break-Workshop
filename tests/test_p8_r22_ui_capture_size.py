@@ -16,11 +16,9 @@ import modops_worldqa as wq  # noqa: E402
 
 W4K, H4K = 3840, 2160
 
-
 def gradient_4k():
     base = bytes(range(256)) * (W4K * 3 // 256 + 2)
     return b"".join(base[y % 256:y % 256 + W4K * 3] for y in range(H4K))
-
 
 class UiCaptureSizeTests(unittest.TestCase):
     def capture(self, rgb, label):
@@ -74,7 +72,6 @@ class UiCaptureSizeTests(unittest.TestCase):
         self.assertGreater(len(encoded), 1)
         self.assertLessEqual(size, min(wq.UI_VISION_MAX_B, vision.MAX_IMAGE))
 
-
 class LanguagePromptTests(unittest.TestCase):
     def test_keycaps_exempt_but_english_and_tofu_still_fail(self):
         name, prompt, choices, expected = uiqa.question_parts("inventory")[1]
@@ -86,7 +83,3 @@ class LanguagePromptTests(unittest.TestCase):
             self.assertIn(rule, prompt)
         self.assertEqual({"all_zh", "some_english", "english", "missing"}, set(choices))
         self.assertIn("squares", choices["missing"])
-
-
-if __name__ == "__main__":
-    unittest.main()

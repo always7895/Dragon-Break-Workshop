@@ -30,6 +30,3 @@ class FinalEnglishHookTests(unittest.TestCase):
         src = Path(modops.__file__).read_text(encoding="utf-8")
         e3 = src.index("outcome = e3_last_step(ctx, outcome)")
         self.assertLess(e3, src.index("final_english_report(ctx)", e3))
-
-if __name__ == "__main__":
-    unittest.main()

@@ -201,5 +201,3 @@ class RemoteEndpointSmoke(unittest.TestCase):
             yml.write_text('providers:\n  remote-local:\n    baseUrl: "http://evil.example:80/v1"\n  ok-local:\n    baseUrl: "http://127.0.0.1:8095/v1"\n', encoding="utf-8")
             urls = models._omp_provider_urls(yml)
         self.assertTrue(urls == {"ok-local": "http://127.0.0.1:8095/v1"} and not models._allowed_provider("remote-local", {}, urls) and not models.run("screen", "x", backend="openai-compatible:evil.example", model="m", listing=listing_for("openai-compatible:evil.example"), http_post=lambda *a, **k: self.fail("remote call"))["ok"])
-if __name__ == "__main__":
-    unittest.main()

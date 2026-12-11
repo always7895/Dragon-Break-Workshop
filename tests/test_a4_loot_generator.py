@@ -162,6 +162,3 @@ class CapacityKeepsReceiptBoundOutputTests(FakeMO2, unittest.TestCase):
         esp.write_bytes(plugin() + b"x")
         problems = conflicts.generator_ownership_problems(self.mo2, ["EasyNPC Output"])
         self.assertTrue(len(problems) == 1 and "differs from its receipt hash" in problems[0])
-
-if __name__ == "__main__":
-    unittest.main()

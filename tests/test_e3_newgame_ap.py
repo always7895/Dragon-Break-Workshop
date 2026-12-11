@@ -114,7 +114,6 @@ class E3(unittest.TestCase):
         ng.console_load(s2, 1, sleep=lambda _s: None)
         self.assertEqual(["save modopsng", "load modopsng"], s2.typed())
         with self.assertRaises(ng.NewGameError): ng.console_save(s2, 1, "../x")
-
         s3, clock, locs, seen = Sender(), [0], ["AP Start Cell", "AP Start Cell", "Whiterun"], [0]
         def sleep(sec):
             clock[0] += sec
@@ -172,7 +171,6 @@ class E3(unittest.TestCase):
         self.assertEqual(["Save1_X.ess", "Save1_X.skse"], ng.new_cycle_saves(before, ng.snapshot_saves(self.saves)))
         self.owner("Autosave1.ess", 9)
         self.assertFalse(ng.owner_saves_untouched(before, ng.snapshot_saves(self.saves)))
-
         for p in self.saves.glob("modopsng.*"): p.unlink()
         self.ess(skse=None)
         self.assertEqual("COSAVE_MISSING", ng.cosave_status(self.saves)["reason"])
@@ -180,16 +178,13 @@ class E3(unittest.TestCase):
         self.assertEqual("COSAVE_ZERO_BYTES", ng.cosave_status(self.saves)["reason"])
         self.ess(skse=5)
         self.assertEqual("PASS", ng.cosave_status(self.saves)["status"])
-
         stub = types.ModuleType("modops_loggates")
         with mock.patch.dict(sys.modules, {"modops_loggates": stub}): self.assertEqual("UNVERIFIED", ng.cosave_log_gate("")["status"])
         stub.skse_cosave_problems = lambda text: [l for l in text.splitlines() if "cosave" in l]
         with mock.patch.dict(sys.modules, {"modops_loggates": stub}):
             self.assertEqual(("PASS", "FAIL"), (ng.cosave_log_gate("ok")["status"], ng.cosave_log_gate("bad cosave")["status"]))
-
         ini = ng.ini_overrides()["SkyrimPrefs.ini"]
         self.assertEqual(("0", "9999"), (ini[("MAIN", "bSaveOnTravel")], ini[("SaveGame", "fAutosaveEveryXMins")]))
-
         closed, closed2 = [], []
         r1 = ng.run_ap_cycle({"timeout_seconds": 60}, saves_dir=self.saves, active=ACTIVE, refs={"menu": ["1"], "trigger": ["2"]},
                              launch=lambda: 7, close=closed.append, sender=Sender(), read_skse_log=lambda: "", judge=lambda _s: False, sleep=lambda _s: None)
@@ -249,7 +244,6 @@ class TeardownAndRetryTests(unittest.TestCase):
         case = self._fx
         case.catalog([])
         case.ctx.profile_dir.mkdir(parents=True, exist_ok=True)
-
         t = [0.0]
         def advance(dt):
             t[0] += dt
@@ -260,14 +254,12 @@ class TeardownAndRetryTests(unittest.TestCase):
         self.assertEqual([], res1)
         self.assertEqual([0.5, 0.5], sleeps1)
         kill_fn.assert_not_called()
-
         t[0] = 0.0
         killed = [False]
         with mock.patch.object(modops, "terminate_tree", side_effect=lambda *_a, **_kw: killed.__setitem__(0, True)) as kill_fn:
             res2 = modops._wait_mo2_teardown(888, 1234, timeout=1.0, processes=lambda: [] if killed[0] else ["ModOrganizer.exe"], start_fn=lambda _p: 1234, sleep=advance, monotonic=lambda: t[0])
         self.assertEqual([], res2)
         kill_fn.assert_called_once_with(888, timeout=15)
-
         for label, st_val, fn_val, procs in (
             ("pid_reuse", 1234, 9999, lambda: ["ModOrganizer.exe"]),
             ("none_start", None, 1234, lambda: ["ModOrganizer.exe"]),
@@ -279,19 +271,16 @@ class TeardownAndRetryTests(unittest.TestCase):
                 res = modops._wait_mo2_teardown(888, st_val, timeout=0.5, processes=procs, start_fn=lambda _p, v=fn_val: v, sleep=advance, monotonic=lambda: t[0])
                 self.assertTrue(res)
                 kill_fn.assert_not_called()
-
         t[0] = 0.0
         with mock.patch.object(modops, "terminate_tree") as kill_fn:
             self.assertEqual(["process_probe_error"], modops._wait_mo2_teardown(888, 1234, timeout=0.5, processes=lambda: (_ for _ in ()).throw(OSError("busy")), start_fn=lambda _p: 1234, sleep=advance, monotonic=lambda: t[0]))
         kill_fn.assert_not_called()
-
         for exc in (OSError("denied"), subprocess.TimeoutExpired("taskkill", 15)):
             t[0] = 0.0
             with self.subTest(exc=type(exc).__name__), mock.patch.object(modops, "terminate_tree", side_effect=exc) as kill_fn:
                 res = modops._wait_mo2_teardown(888, 1234, timeout=0.5, processes=lambda: ["ModOrganizer.exe"], start_fn=lambda _p: 1234, sleep=advance, monotonic=lambda: t[0])
                 self.assertEqual(["modorganizer.exe"], res)
                 kill_fn.assert_called_once_with(888, timeout=15)
-
         ctx = case.ctx
         b_e3 = ctx.backup / "saves-e3"
         b_e3.mkdir(parents=True, exist_ok=True)
@@ -304,7 +293,6 @@ class TeardownAndRetryTests(unittest.TestCase):
         prefs_path.write_text("[MAIN]\nbSaveOnPause=1\n", encoding="utf-8")
         ap = case.base / "AlternatePerspective.esp"
         ap.write_bytes(b"")
-
         wait_calls = []
         close_order = []
         wait_seq = [[]]
@@ -315,7 +303,6 @@ class TeardownAndRetryTests(unittest.TestCase):
         def fake_stop(orig):
             close_order.append(("stop", orig))
             return []
-
         cycle_calls = [0]
         def launch_two_stage(c, **_kw):
             cycle_calls[0] += 1
@@ -332,7 +319,6 @@ class TeardownAndRetryTests(unittest.TestCase):
             c._last_game_launch = {"mo2_pid": 703, "mo2_start": 103, "booted": True, "game_pids": [902]}
             c._go_launch_budget.observe({902})
             return True
-
         def two_stage_cycle(spec, *, launch, close, **_kw):
             try:
                 p1 = launch()
@@ -342,7 +328,6 @@ class TeardownAndRetryTests(unittest.TestCase):
                 return {"status": "PASS"}
             except Exception as exc:
                 return {"status": "FAIL", "error": f"{type(exc).__name__}: {exc}"}
-
         with mock.patch.object(modops, "_esl_lookup", lambda _c: (lambda _n: False, {"alternateperspective.esp": (ap, "AP")})), \
              mock.patch("modops_newgame.resolve_ap_refs", return_value={"menu": ["1"], "trigger": ["2"], "start_cells": []}), \
              mock.patch.object(modops, "_wait_mo2_teardown", side_effect=fake_wait), \
@@ -361,7 +346,6 @@ class TeardownAndRetryTests(unittest.TestCase):
         self.assertEqual({"launch_attempts": 3, "game_pids": [901, 902], "retries": 1}, ctx._go_report["new_game_e3_launch"])
         self.assertEqual([("wait", None, None), ("stop", set()), ("wait", 701, 101), ("wait", None, None), ("wait", 702, None), ("stop", set()), ("wait", 703, 103)], close_order)
         self.assertIn(mock.call(3.0), sleep_fn.call_args_list)
-
         def fail_once_assert(fn, *, crash_val=None, blocked=False):
             wait_calls.clear()
             wait_seq[:] = [[], ["usvfs_proxy_x64.exe"]] if blocked else []
@@ -376,11 +360,9 @@ class TeardownAndRetryTests(unittest.TestCase):
             self.assertEqual(1, lm.call_count)
             self.assertIs(ctx._go_launch_budget, verify_budget)
             return res
-
         fail_once_assert(lambda c, **_kw: (setattr(c, "_last_game_launch", {"mo2_pid": 703, "mo2_start": None, "booted": False, "game_pids": [903]}), (_ for _ in ()).throw(modops.ModopsError("[launch] SkyrimSE.exe exited during 60 s boot check: crash"))))
         fail_once_assert(lambda c, **_kw: (setattr(c, "_last_game_launch", {"mo2_pid": 704, "mo2_start": None, "booted": False, "game_pids": []}), (_ for _ in ()).throw(modops.ModopsError("[launch] SkyrimSE.exe not observed; crash: recent.log"))), crash_val={"log": "recent.log"})
         fail_once_assert(lambda c, **_kw: (setattr(c, "_last_game_launch", {"mo2_pid": 705, "mo2_start": 105, "booted": False, "game_pids": []}), (_ for _ in ()).throw(modops.ModopsError("[launch] SkyrimSE.exe not observed; crash: none"))), blocked=True)
-
         wait_calls.clear()
         wait_seq.clear()
         def launch_always_missed(c, **_kw):
@@ -398,7 +380,6 @@ class TeardownAndRetryTests(unittest.TestCase):
         self.assertEqual(("FAIL", 2, {"launch_attempts": 2, "game_pids": [], "retries": 1}), (ev_miss["status"], launch_miss.call_count, ctx._go_report["new_game_e3_launch"]))
         self.assertIn((711, None, 30.0), wait_calls)
         self.assertIn((712, None, 30.0), wait_calls)
-
         def launch_claim_then_preclaim_fail(c, **_kw):
             if launch_pre.call_count == 1:
                 c._go_launch_budget.backup = b_e3
@@ -414,7 +395,6 @@ class TeardownAndRetryTests(unittest.TestCase):
              mock.patch.object(modops.time, "sleep"):
             modops.go_ap_cycle(ctx, cycle=two_stage_cycle, spec=cat_spec)
         self.assertEqual({"launch_attempts": 1, "game_pids": [], "retries": 1}, ctx._go_report["new_game_e3_launch"])
-
         events = []
         orig_restore = wq.restore_stale
         def watch_restore(path):
@@ -438,7 +418,6 @@ class TeardownAndRetryTests(unittest.TestCase):
         self.assertIs(ctx._go_launch_budget, verify_budget)
         self.assertIn(("drain", 730, 600), events)
         self.assertLess(events.index(("drain", 730, 600)), next(i for i, e in enumerate(events) if e[0] == "restore"))
-
         events.clear()
         def stop_record(orig):
             events.append(("stop", orig))
@@ -455,7 +434,6 @@ class TeardownAndRetryTests(unittest.TestCase):
         self.assertIs(ctx._go_launch_budget, verify_budget)
         restore_idx = next(i for i, e in enumerate(events) if e[0] == "restore")
         self.assertTrue(events.index(("stop", set())) < events.index(("drain", 740, 700)) < restore_idx)
-
         events.clear()
         def post_launch_raise(_s, *, launch, **_kw):
             launch()
@@ -476,7 +454,6 @@ class TeardownAndRetryTests(unittest.TestCase):
         self.assertIs(ctx._go_launch_budget, verify_budget)
         restore_idx = next(i for i, e in enumerate(events) if e[0] == "restore")
         self.assertTrue(events.index(("stop", set())) < events.index(("drain", 741, 701)) < restore_idx)
-
         events.clear()
         stop_attempts = [0]
         def flaky_stop(orig):
@@ -502,7 +479,6 @@ class TeardownAndRetryTests(unittest.TestCase):
         self.assertIs(ctx._go_launch_budget, verify_budget)
         restore_idx = next(i for i, e in enumerate(events) if e[0] == "restore")
         self.assertTrue(events.index(("stop", set(), 2)) < events.index(("drain", 742, 702)) < restore_idx)
-
         events.clear()
         reenter_n = [0]
         def launch_reenter(c, **_kw):
@@ -530,7 +506,6 @@ class TeardownAndRetryTests(unittest.TestCase):
             ev_reenter = modops.go_ap_cycle(ctx, cycle=reenter_cycle, spec=cat_spec)
         self.assertEqual("PASS", ev_reenter["status"])
         self.assertTrue(events.index(("launch_call", 1)) < events.index(("stop", set())) < events.index(("drain", 743, 703)) < events.index(("launch_call", 2)) < events.index(("drain", 745, 705)))
-
         events.clear()
         wait_n = [0]
         def interrupt_wait(mo2_pid=None, mo2_start=None, *, timeout=30.0, **_kw):
@@ -555,7 +530,6 @@ class TeardownAndRetryTests(unittest.TestCase):
         self.assertIs(ctx._go_launch_budget, verify_budget)
         restore_idx = next(i for i, e in enumerate(events) if e[0] == "restore")
         self.assertTrue(events.index(("drain", 744, 704, 2)) < events.index(("drain", 744, 704, 3)) < restore_idx)
-
         ctx._go_launch_budget = modops.GameLaunchBudget()
         ctx._go_launch_budget.backup = b_e3
         fake_mo2 = mock.Mock(pid=4321)
@@ -581,7 +555,6 @@ class TeardownAndRetryTests(unittest.TestCase):
         fake_mo2.kill.assert_called_once_with()
         fake_mo2.wait.assert_called_once_with(timeout=10)
         self.assertIsNone(ctx._last_game_launch["mo2_start"])
-
         ctx._go_launch_budget = modops.GameLaunchBudget()
         ctx._go_launch_budget.backup = b_e3
         still_mo2 = mock.Mock(pid=4324)
@@ -605,7 +578,6 @@ class TeardownAndRetryTests(unittest.TestCase):
         still_mo2.kill.assert_called_once_with()
         still_mo2.wait.assert_called_once_with(timeout=10)
         self.assertEqual(9991, ctx._last_game_launch["mo2_start"])
-
         ctx._go_launch_budget = modops.GameLaunchBudget()
         ctx._go_launch_budget.backup = b_e3
         exited_mo2 = mock.Mock(pid=4322)
@@ -626,7 +598,6 @@ class TeardownAndRetryTests(unittest.TestCase):
                 modops.launch(ctx, timeout=5, keep_open=True, keep_profile_overrides=True)
         kill_neg.assert_not_called()
         exited_mo2.kill.assert_not_called()
-
         ctx._go_launch_budget = modops.GameLaunchBudget()
         ctx._go_launch_budget.backup = b_e3
         play_mo2 = mock.Mock(pid=4323)
@@ -665,6 +636,3 @@ class TeardownAndRetryTests(unittest.TestCase):
         kill_play.assert_not_called()
         play_mo2.kill.assert_not_called()
         owned_mock.stop.assert_not_called()
-
-if __name__ == "__main__":
-    unittest.main()

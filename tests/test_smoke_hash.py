@@ -20,6 +20,3 @@ class HashSmoke(FakeMO2, unittest.TestCase):
         with self.assertRaises(modops.ModopsError):
             modops.extract(archive, self.base / "extract")
         self.assertFalse((self.base / "outside.txt").exists())
-
-if __name__ == "__main__":
-    unittest.main()

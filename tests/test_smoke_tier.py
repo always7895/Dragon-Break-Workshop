@@ -8,7 +8,6 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 import modops, modops_requirements, modops_size
 
-
 class SmokeTierTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -102,7 +101,3 @@ class SmokeTierTests(unittest.TestCase):
                     code = modops.run_one_game_stage(ctx, args, [])
                 self.assertEqual((True, 0 if st == "PASS" else 1, "VERIFY_PASS" if st == "PASS" else "VERIFY_UNVERIFIED", st == "PASS"),
                                  (qa.call_args.kwargs["save_check"], code, rep["result"], prune.called))
-
-
-if __name__ == "__main__":
-    unittest.main()

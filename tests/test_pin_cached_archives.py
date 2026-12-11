@@ -121,6 +121,3 @@ class PinCachedArchivesTests(unittest.TestCase):
                         hash_scanner=lambda _: ([{**pin.file_hashes(self.cache / "expected.zip"), "sha256": "0" * 64}], []),
                         nexus_lookup=lambda b: {x: [{"modId": 100, "fileId": 200}] for x in b})
         self.assertFalse(self.cat_entries()[0].get("sha256"))
-
-if __name__ == "__main__":
-    unittest.main()

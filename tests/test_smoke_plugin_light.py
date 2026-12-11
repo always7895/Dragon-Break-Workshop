@@ -196,6 +196,3 @@ class PluginLightInventorySmoke(FakeMO2, unittest.TestCase):
             with mock.patch.object(modops, "requires_install", side_effect=exc("unavailable")):
                 tbl4, c4 = stability.plugin_light_inventory(self.ctx, [inacc])
             self.assertTrue("Inaccessible.esp" not in tbl4["plugins"] and c4["left_out"] == 1)
-
-if __name__ == "__main__":
-    unittest.main()

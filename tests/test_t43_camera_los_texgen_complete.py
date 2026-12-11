@@ -151,6 +151,3 @@ class CompletionDialogTests(unittest.TestCase):
             self.assertEqual(rt / "TexGen_Output", ag.produced_output_dir(t_out))
             (t_out["output_dir"] / "b.dds").write_bytes(b"y")
             self.assertEqual(t_out["output_dir"], ag.produced_output_dir(t_out))
-
-if __name__ == "__main__":
-    unittest.main()

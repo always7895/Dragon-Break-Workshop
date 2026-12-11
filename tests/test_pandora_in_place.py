@@ -122,6 +122,3 @@ class ArchiveOriginalsTests(unittest.TestCase):
         snap = pandora.snapshot_meshes(self.root / "m2", ["A"])
         os.utime(f, ns=(1, 1))
         self.assertEqual([], pandora.changed_in_place(snap, self.root / "m2"))
-
-if __name__ == "__main__":
-    unittest.main()

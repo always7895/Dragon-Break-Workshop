@@ -4,7 +4,6 @@ from unittest import mock
 
 from fixture import FakeMO2, modops
 
-
 class GrowReplacementSmoke(FakeMO2, unittest.TestCase):
     def candidate(self, name, ident, **fields):
         return {"name": name, "kind": "nexus", "modid": ident, "fileid": ident, "version": "1",
@@ -20,7 +19,6 @@ class GrowReplacementSmoke(FakeMO2, unittest.TestCase):
         pos = {r["name"]: r["priority"] for r in res["entries"]}
         self.assertLess(pos["Patch"], pos["Base"])
         self.assertEqual(self.plan([self.candidate("Other", 11, plugins=[])], [base])[3]["full"], bud["full"])
-
         b2 = self.entry("Base", plugins=["Shared.esp"], priority=0)
         mid, top = self.candidate("Middle", 10, patch_for=["base"]), self.candidate("Top", 11, patch_for=["BASE", "middle"])
         for batch in ([mid, top], [top, mid]):
@@ -30,7 +28,6 @@ class GrowReplacementSmoke(FakeMO2, unittest.TestCase):
                           [self.candidate("Other", 12)]):
             with self.assertRaisesRegex(modops.ModopsError, "duplicate plugin"):
                 self.plan(bad_batch, [b2])
-
         cat, batch = {"entries": []}, {"entries": [
             self.candidate("One", 1, requires=["Missing"], patch_for=["Two"]),
             self.candidate("Two", 2, patch_for=["One"], plugins=[]),
@@ -43,7 +40,6 @@ class GrowReplacementSmoke(FakeMO2, unittest.TestCase):
                   "light must", "version must", "plugins must", "GitHub repo required", "entry must be an object"):
             self.assertIn(t, str(c1.exception))
         self.assertEqual(snap, (cat, batch))
-
         with self.assertRaises(modops.ModopsError) as c2:
             self.plan([self.candidate("Large", 10, plugins=[f"Plugin{i}.esp" for i in range(245)], requires=["Missing"], light=False), None])
         for t in ("plugin budget exceeded", "partial invalid input", "missing requires target", "entry must be an object"):
@@ -61,7 +57,6 @@ class GrowReplacementSmoke(FakeMO2, unittest.TestCase):
         self.assertEqual((7, 6, 0, 2), tuple(map(int, re.search(r"\bfull\s+(\d+)/(\d+),\s+light\s+(\d+)/(\d+)", rep).groups())))
         self.assertEqual({"UnknownA.esp", "UnknownB.esp"}, {l.partition("PROVISIONAL:")[2].strip() for l in rep.splitlines() if "PROVISIONAL:" in l})
         self.assertEqual(before, catalog.read_bytes())
-
         catalog.write_text(json.dumps({"entries": []}), encoding="utf-8")
         batch.write_text(json.dumps({"entries": [self.candidate("Bad", 1, requires=["Missing"])]}), encoding="utf-8")
         b_raw = catalog.read_bytes()
@@ -71,7 +66,3 @@ class GrowReplacementSmoke(FakeMO2, unittest.TestCase):
                 with self.assertRaises(modops.ModopsError):
                     modops.run_grow(SimpleNamespace(catalog=str(catalog), add=str(batch), dry_run=dry))
                 self.assertEqual((0, 0, b_raw), (bk.call_count, wr.call_count, catalog.read_bytes()))
-
-
-if __name__ == "__main__":
-    unittest.main()

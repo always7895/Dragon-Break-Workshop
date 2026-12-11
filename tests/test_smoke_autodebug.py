@@ -265,6 +265,3 @@ class TriageAndWorldActivitySmoke(FakeMO2, unittest.TestCase):
             self.assertEqual(expected, r_w["status"], r_w)
             if expected == "PASS_UNATTENDED":
                 self.assertEqual((False, True), (r_w["verified"], r_w["process_alive"]))
-
-if __name__ == "__main__":
-    unittest.main()

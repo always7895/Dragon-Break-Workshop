@@ -3,7 +3,7 @@ import inspect, json, unittest
 from unittest import mock
 from fixture import FakeMO2, modops
 import modops_add as addon, modops_bashtags as bt, modops_compat_patches as cpp
-import test_p3_t12c1_compat_patches as _base
+import test_p3_compat_alt_start as _base
 
 YAML = "plugins:\n  - name: 'Target.esp'\n    msg:\n      - type: say\n        content: 'Patch for {0}: {1}'\n" \
        "        subs: [ 'Target', '[Target - Other Patch](https://www.nexusmods.com/skyrimspecialedition/mods/777/)' ]\n" \
@@ -151,6 +151,3 @@ class LucienShape(_Fixtures, unittest.TestCase):
         self.assertTrue("requires 'Lucien 1.7.2' is tier 1500" in txt and "Moon and Star" not in txt.split("(", 1)[1])
         self.assertIn("no requires/patch_for entry is above size 1000", cpp.explain_refusal(modops.ModopsError("selected mods require size 1500; current size 1000"), {"name": "Q", "requires": ["Moon and Star 3.2"]}, cat, 1000))
         self.assertEqual("plain gate text", cpp.explain_refusal(modops.ModopsError("plain gate text"), e_p, cat, 1000))
-
-if __name__ == "__main__":
-    unittest.main()

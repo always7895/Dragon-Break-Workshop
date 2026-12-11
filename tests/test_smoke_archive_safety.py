@@ -280,6 +280,3 @@ class ArchiveSafetySmoke(unittest.TestCase):
         with mock.patch.object(modops.subprocess, "run", side_effect=launch), self.assertRaises(modops.ModopsError):
             modops.extract(self.root / "test.7z", self.out, seven)
         self.assertFalse(self.out.exists())
-
-if __name__ == "__main__":
-    unittest.main()

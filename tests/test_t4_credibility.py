@@ -161,6 +161,3 @@ class NoSystemSettingCode(unittest.TestCase):
         self.assertGreater(len(files), 30)
         strip = lambda p, l: self.EXEMPT[p.name].sub("", l) if p.name in self.EXEMPT else l
         self.assertEqual([], [f"{p.name}:{n}" for p in files for n, l in enumerate(p.read_text(encoding="utf-8-sig", errors="replace").splitlines(), 1) if self.PATTERN.search(strip(p, l))])
-
-if __name__ == "__main__":
-    unittest.main()

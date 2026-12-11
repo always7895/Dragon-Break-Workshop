@@ -230,6 +230,3 @@ class CompactSmoke(FakeMO2, unittest.TestCase):
                             for n in ("Kidnapping Overhaul", "Boss Fights", "Diesel Paint")))
         out_v, chg_v = compact.prefer_pluginless_variant({"fileid": 12, "plugins": ["Pack.esp"], "light": False, "variants": [{"fileid": 13, "name": "SPID pluginless", "plugins": []}]})
         self.assertEqual((True, None), (chg_v, out_v["light"]))
-
-if __name__ == "__main__":
-    unittest.main()

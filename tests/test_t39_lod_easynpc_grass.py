@@ -38,7 +38,6 @@ class T39Tests(unittest.TestCase):
             with wq.ProfileIni(p, prefs):
                 self.assertIn("bAllowCreateGrass = 0", p.read_text(encoding="utf-8"))
             self.assertEqual(orig, p.read_bytes())
-
             src = Path(tmp) / "mods" / "DynDOLOD Standalone" / "DynDOLOD"
             (src / "Edit Scripts").mkdir(parents=True)
             (src / "TexGenx64.exe").write_bytes(b"exe")
@@ -52,7 +51,6 @@ class T39Tests(unittest.TestCase):
             (src / "TexGen.ini").write_text("shipped!")
             ag.stage_standalone_tool(ctx, src / "TexGenx64.exe")
             self.assertEqual("mine", (staged.parent / "TexGen.ini").read_text())
-
         case = _lod_case()
         try:
             case.tools_installed()
@@ -76,7 +74,6 @@ class T39Tests(unittest.TestCase):
             self.assertEqual(tree, json.loads((case.profile / "modops-lod-auto.json").read_text(encoding="utf-8"))["ui_tree"])
         finally:
             case.doCleanups()
-
         clock, driver = _t35.FakeClock(), _t35.FakeUia()
         hooks = _t35.make_hooks(clock, logs={"log": "Done"}, uia_driver=driver, proc=_t35.FakeProc(pid=777, clock=clock))
         with tempfile.TemporaryDirectory() as tmp:
@@ -96,6 +93,3 @@ class T39Tests(unittest.TestCase):
         ps = (ROOT / "tools" / "uia" / "Drive-Window.ps1").read_text(encoding="utf-8-sig")
         for needle in ("Win32_Process", "root_pid", "MainInstruction", "tool dialog:", '$have.StartsWith($w + " (")'):
             self.assertIn(needle, ps)
-
-if __name__ == "__main__":
-    unittest.main()

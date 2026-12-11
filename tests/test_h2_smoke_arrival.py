@@ -36,16 +36,11 @@ class SmokeArrivalTests(FakeMO2, unittest.TestCase):
         res, read = self.run_followup(reply, now_offset=20)
         read.assert_called_once_with()
         self.assertEqual(("native_state", 25, self.command_at, reply, 20.5), (res["followup_source"], res["burst_lines"], res["burst_at"], res["native_followup_state"], res["followup_delay"]))
-
         res2, read2 = self.run_followup(self.native_state(pid=1111), now_offset=20)
         read2.assert_called_once_with()
         self.assertIsNone(res2)
-
         self.write_papyrus({0: 10, 1: 14})
         read3 = mock.Mock()
         with mock.patch.object(wq, "coc_command_rows", return_value=[self.coc_row()]), mock.patch.object(wq, "require_desktop_lease", return_value=None):
             self.assertIsNone(wq._smoke_papyrus_followup(self.ctx, self.since, read3, mock.Mock(), 4321))
         read3.assert_not_called()
-
-if __name__ == "__main__":
-    unittest.main()

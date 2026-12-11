@@ -384,6 +384,3 @@ class ModelsSmoke(unittest.TestCase):
             rr = models.run("translate", "tiny", backend="claude-cli", model="claude-sonnet-5-5", listing=fake_listing(omp=False), runner=lambda *a, **kw: {"status": "ERROR", "reason": "NONZERO_EXIT", "stdout": b"", "stderr": b"Too many requests"})
             self.assertEqual(("RATE_LIMITED", "RATE_LIMITED"), (rr["status"], rr["error"]))
         self.assertTrue(all(models._claude_stdout_failure(x) is None for x in (json.dumps({"is_error": False, "result": "Usage limit"}).encode("utf-8"), b'{"result":"Rate limit reached"}', b"not JSON")))
-
-if __name__ == "__main__":
-    unittest.main()

@@ -30,5 +30,3 @@ class CrashCapturePreflight(unittest.TestCase):
         self.assertEqual("WARN", bad["status"])
         self.assertIn("init error", bad["problems"][0])
         self.assertIn(type(st._wer_localdumps()), (dict, type(None)))
-if __name__ == "__main__":
-    unittest.main()

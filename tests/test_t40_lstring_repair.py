@@ -98,6 +98,3 @@ class ModLevel(FakeMO2, unittest.TestCase):
         (self.mod / "Fake.esp").write_bytes(plugin(True, [group(b"NPC_", [record(b"NPC_", 0x800, [sub(b"FULL", sid(1))])])]))
         modops.repair_lstring_defects(self.ctx)
         self.assertTrue(not overlay.exists() and ls.OVERLAY_MOD not in "\n".join(self.lines()))
-
-if __name__ == "__main__":
-    unittest.main()

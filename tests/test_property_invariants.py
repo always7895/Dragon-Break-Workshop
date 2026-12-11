@@ -24,11 +24,10 @@ import modops_stability as st
 import modops_translate as tr
 import modops_uiqa as uiqa
 import modops_worldqa as wq
-from test_smoke_translate import group, plugin_bytes, sub, z
+from _helpers import group, plugin_bytes, sub, z
 
 U32 = lambda v: struct.pack("<I", v)
 raw_rec = lambda kind, fid, body, flags=0: kind + struct.pack("<IIIIHH", len(body), flags, fid, 0, 44, 0) + body
-
 
 class PropertyInvariantsTest(FakeMO2, unittest.TestCase):
     def setUp(self):
@@ -417,7 +416,3 @@ class PropertyInvariantsTest(FakeMO2, unittest.TestCase):
         self.assertEqual(["DynDOLOD Output"], disabled)
         self.assertEqual(["*Base.esp"], (prof / "plugins.txt").read_text(encoding="utf-8").splitlines())
         self.assertEqual(["Base.esp"], (prof / "loadorder.txt").read_text(encoding="utf-8").splitlines())
-
-
-if __name__ == "__main__":
-    unittest.main()

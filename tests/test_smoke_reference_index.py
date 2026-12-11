@@ -37,27 +37,23 @@ class ReferenceIndexSmoke(FakeMO2, unittest.TestCase):
         self.assertEqual((1, 1, "ARCHIVE_SCRIPT_DLL_REFERENCE", "CONFIG_FORMID_REFERENCE", 2, []), (inv.call_count, idx["scanned_archives"], idx["hits"]["pack.esp"], idx["hits"]["other.esp"], idx["candidate_count"], idx["symlink_blocks"]))
         (self.folder / "Config.ini").unlink()
         (self.folder / "Indexed.bsa").unlink()
-
         f = self.folder / "SKSE" / "Plugins" / "Pack.esp.notes.txt"
         f.parent.mkdir(parents=True)
         f.write_text("file contents contain no target identifier", encoding="utf-8")
         idx = build_reference_index(self.ctx, self.candidates())
         self.assertEqual(("PATH_FILENAME_REFERENCE", True, "PATH_FILENAME_REFERENCE"), (idx["hits"]["pack.esp"], bool(idx["path_name_blocks"]), compact.external_blocker(self.ctx, self.folder / "Pack.esp", "Provider")))
         f.unlink()
-
         arc = self.folder / "Padded.bsa"
         arc.write_bytes(bsa105([("harmless.pex", b"irrelevant")], trailing=b"Pack.esp\0stale filename"))
         idx = build_reference_index(self.ctx, self.candidates())
         self.assertEqual(("ARCHIVE_FILENAME_REFERENCE", 1, []), (idx["hits"]["pack.esp"], idx["scanned_archives"], idx["archive_blocks"]))
         arc.unlink()
-
         for name, raw, frag in (("Broken.bsa", b"BSA\0truncated", "ArchiveUnverified"), ("Alien.ba2", b"BTDX" + bytes(30), "BA2")):
             bad = self.folder / name
             bad.write_bytes(raw)
             r = build_reference_index(self.ctx, self.candidates())
             self.assertEqual(("ARCHIVE_UNVERIFIED", [str(bad)], True), (r["hits"]["pack.esp"], [b["path"] for b in r["archive_blocks"]], frag in r["archive_blocks"][0]["reason"]))
             bad.unlink()
-
         path, target = self.folder / "linked.ini", self.folder / "actual.ini"
         target.write_text("no content", encoding="utf-8")
         try: path.symlink_to(target)
@@ -146,6 +142,3 @@ class ReferenceIndexSmoke(FakeMO2, unittest.TestCase):
         with contextlib.redirect_stdout(out):
             idx_p = build_reference_index(self.ctx, self.candidates()[:1], progress_every=1)
         self.assertTrue("[capacity-index] scanned 1 files" in out.getvalue() and "candidates=1" in out.getvalue() and idx_p["scanned_files"] >= 2)
-
-if __name__ == "__main__":
-    unittest.main()

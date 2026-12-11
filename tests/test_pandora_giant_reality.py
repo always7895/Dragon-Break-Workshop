@@ -32,5 +32,3 @@ class PandoraGiantReality(unittest.TestCase):
         errors, _ = pandora.check_spec(plan, {"verify": {"giant": {"graphs": ["wrongbehavior"]}}})
         self.assertTrue(errors and "wrongbehavior" in errors[0])
         self.assertEqual(["giant", "patckf"], pandora.check_spec(plan, {"verify": {}})[1])
-if __name__ == "__main__":
-    unittest.main()

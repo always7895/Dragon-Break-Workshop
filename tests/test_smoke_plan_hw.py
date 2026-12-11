@@ -89,5 +89,3 @@ class PlanHardwareSmoke(FakeMO2, unittest.TestCase):
                         scanned.assert_called_once()
                         self.assertIn("bIsEnabledInFirstPerson=0", observed["written"])
                 self.assertFalse((self.mo2 / "mods" / "ModOps - MCM Presets").exists())
-if __name__ == "__main__":
-    unittest.main()

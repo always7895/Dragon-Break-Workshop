@@ -4,7 +4,7 @@ from pathlib import Path
 from unittest import mock
 from fixture import FakeMO2, modops
 import modops_translate as tr
-from test_smoke_translate import group, plugin_bytes, record, sub, z
+from _helpers import group, plugin_bytes, record, sub, z
 FOMOD = ("<config><installSteps><installStep name='Language'><optionalFileGroups>" "<group name='Pick' type='SelectExactlyOne'><plugins>" "<plugin name='English'><files><folder source='EN' destination=''/></files></plugin>" "<plugin name='Japanese'><files><folder source='JA' destination=''/></files></plugin>" "</plugins></group></optionalFileGroups></installStep></installSteps></config>")
 class SecondGoStaging(FakeMO2, unittest.TestCase):
     def fill_profile(self, plugins):
@@ -86,5 +86,3 @@ class SecondGoStaging(FakeMO2, unittest.TestCase):
             self.assertTrue(modops.requires_install(self.ctx, other))
         lines = [x for x in log.getvalue().splitlines() if "rules changed; reinstalling" in x]
         self.assertEqual(["[install] Rule Mod: install selection rules changed; reinstalling", "[install] Other Mod: install selection rules changed; reinstalling"], lines)
-if __name__ == "__main__":
-    unittest.main()

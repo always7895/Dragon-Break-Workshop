@@ -142,4 +142,3 @@ class LiveToolSet(unittest.TestCase):
             with self.subTest(tool=name):
                 toolpins.require(name, exe)
                 toolpins.check_dotnet(name, exe)
-if __name__ == "__main__": unittest.main()

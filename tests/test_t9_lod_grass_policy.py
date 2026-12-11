@@ -124,6 +124,3 @@ class NgioLog(FakeMO2, unittest.TestCase):
         self.assertEqual(("PASS", 9144, 5), (got["status"], got["indexed_files"], got["worldspaces"]))
         log.write_text("Grass Cache is Disabled\n", encoding="utf-8")
         self.assertEqual(("UNVERIFIED", "UNVERIFIED"), (ngio.cache_consumption_evidence(self.ctx)["status"], ngio.cache_consumption_evidence(self.ctx, since=1e12)["status"]))
-
-if __name__ == "__main__":
-    unittest.main()

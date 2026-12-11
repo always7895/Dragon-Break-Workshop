@@ -80,5 +80,3 @@ class MissingArchiveTests(FakeMO2, unittest.TestCase):
         self.assertTrue((self.ctx.downloads / "modops-nexus-click.html").is_file())
         self.assertEqual([], list((self.mo2 / "mods").iterdir()))
         self.assertEqual(b"PK corrupted download", archive.read_bytes())
-if __name__ == "__main__":
-    unittest.main()

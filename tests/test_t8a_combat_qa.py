@@ -496,7 +496,6 @@ class M2PerfPauseMidswingTposeTests(unittest.TestCase):
         self.assertTrue(tail[spot_idx][1] is True and tail[cam_idx][1] is False and tail[yaw_idx][1] is False)
         self.assertTrue(tail[s1_idx][1:] == (False, wq.QA_SPOT["x"], False) and tail[s2_idx][1:] == (False, wq.QA_SPOT["x"], False))
         self.assertEqual(["combat-shout.png", "combat-shout-2.png"], cq.tpose_frames(res["frames"])["shout"])
-
         clock2, log2 = Clock(), []
         w2 = World(clock2)
         orig2 = w2.request
@@ -517,7 +516,6 @@ class M2PerfPauseMidswingTposeTests(unittest.TestCase):
         eng_i = world.events.index(("cmd", "combat_engage"), after_face)
         self.assertTrue(after_face < spot_i < eq_i < draw_i < eng_i)
         self.assertFalse(any(k == "W" for k, _ in world.keys))
-
         res_once, w_once, _ = run(light_once=True)
         r_once = rows(res_once)["light_attack"]
         self.assertEqual(("PASS", "PASS", 2), (res_once["status"], r_once["status"], len(r_once["attack_states"])))
@@ -529,7 +527,6 @@ class M2PerfPauseMidswingTposeTests(unittest.TestCase):
         post_cam = w_once.events.index(("cmd", "camera_frame"), post_spot)
         pa = w_once.events.index(("button", "left", 1400), post_cam)
         self.assertTrue(sw1 < w1 < sw2 < post_spot < post_cam < pa)
-
         res_fail, w_fail, _ = run(light=True)
         r_fail = rows(res_fail)["light_attack"]
         self.assertEqual(("UNVERIFIED", "FAIL", "LIGHT_ATTACK_NO_HEALTH_DROP", 4),
@@ -542,6 +539,3 @@ class M2PerfPauseMidswingTposeTests(unittest.TestCase):
         fail_cam = w_fail.events.index(("cmd", "camera_frame"), fail_spot)
         fail_pa = w_fail.events.index(("button", "left", 1400), fail_cam)
         self.assertTrue(w3 < last_sw < fail_spot < fail_cam < fail_pa)
-
-if __name__ == "__main__":
-    unittest.main()

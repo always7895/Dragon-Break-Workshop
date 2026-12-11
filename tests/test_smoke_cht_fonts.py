@@ -2,7 +2,7 @@ import unittest
 from unittest import mock
 from fixture import FakeMO2, modops
 from modops_fonts import FONT_MOD, RECEIPT, owned_fonts
-from test_smoke_translate import bsa_file
+from _helpers import bsa_file
 class FreshChtFonts(FakeMO2, unittest.TestCase):
     def setUp(self):
         super().setUp()

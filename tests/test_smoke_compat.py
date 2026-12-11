@@ -572,5 +572,3 @@ class GoCompatReportSmoke(FakeMO2, unittest.TestCase):
                 restore.assert_called()
                 stage.assert_not_called()
                 self.assertTrue("compat check unavailable" in errors.getvalue() and str(failure) in errors.getvalue())
-if __name__ == "__main__":
-    unittest.main()

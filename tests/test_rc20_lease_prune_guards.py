@@ -585,6 +585,3 @@ class LauncherBuildSmokeTests(unittest.TestCase):
             self.assertTrue(svc.returncode == 0 and req.is_file(), msg=svc.stderr + "\n" + svc.stdout)
             log_text = (queue / "runner.log").read_text(encoding="utf-8-sig")
             self.assertTrue("[runner] stopped" in log_text and "[runner] run " not in log_text)
-
-if __name__ == "__main__":
-    unittest.main()

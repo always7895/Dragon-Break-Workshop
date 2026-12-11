@@ -4,7 +4,7 @@ from pathlib import Path
 from types import SimpleNamespace
 import fixture  # noqa: F401
 import modops_closure as cl
-from test_smoke_translate import group, plugin_bytes, record, sub, z
+from _helpers import group, plugin_bytes, record, sub, z
 
 def gap(mod, text, *, plugin="A.esp", formid="a.esp:000800", record="WEAP", field="FULL",
         surface="plugin_text", cls="EN", parsed=0, origin="a.esp", oid=0x800):
@@ -154,6 +154,3 @@ class ClosureExportImportAndSearchSmoke(unittest.TestCase):
         whyo = lambda en, cht: ru_ow.problem({"en": en, "class": "EN", "record": "INFO", "field": "NAM1", "plugin": "A.esp"}, cht)
         self.assertTrue(whyo("Aedra and Daedra.", "聖靈與魔神。") is None and whyo("The Daedra rule here.", "魔神在此統治。") is None
                         and all("owner term" in whyo(e, b) for e, b in (("Aedra and Daedra.", "創世神與外來神。"), ("The Daedra rule here.", "外來神在此統治。"), ("The Daedra rule here.", "魔族在此統治。"))))
-
-if __name__ == "__main__":
-    unittest.main()

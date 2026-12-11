@@ -284,6 +284,3 @@ class FinalLaunchSmoke(FakeMO2, unittest.TestCase):
             run_launch(False, [set(), {99}], dialog="Bad.dll", mono=(0, 0, 0, 1))
         with self.assertRaisesRegex(modops.ModopsError, "exited during 60 s"):
             run_launch(False, [set(), {99}, set()], mono=(0, 0, 0, 1), crash="synthetic crash")
-
-if __name__ == "__main__":
-    unittest.main()

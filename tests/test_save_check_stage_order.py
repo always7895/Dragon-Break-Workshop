@@ -8,7 +8,6 @@ ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "tools" / "modops_worldqa.py"
 _name = lambda n: isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id
 
-
 def _assert_stage_order(test, source):
     run = next(n for n in ast.parse(source).body if isinstance(n, ast.FunctionDef) and n.name == "_run")
     action = [n for n in ast.walk(run) if _name(n) == "run_action_qa"]
@@ -27,7 +26,6 @@ def _assert_stage_order(test, source):
     test.assertEqual(1, len(early), "Failure must return before save-check")
     test.assertTrue(action[0].lineno < early[0].lineno < guards[0].lineno)
 
-
 class SaveCheckStageOrder(unittest.TestCase):
     def test_current_and_historical_stage_order(self):
         _assert_stage_order(self, SOURCE.read_text(encoding="utf-8-sig"))
@@ -40,7 +38,3 @@ class SaveCheckStageOrder(unittest.TestCase):
                 except (OSError, subprocess.CalledProcessError):
                     self.skipTest(f"historical {label} commit unavailable")
                 _assert_stage_order(self, source)
-
-
-if __name__ == "__main__":
-    unittest.main()

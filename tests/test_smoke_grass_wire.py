@@ -169,6 +169,3 @@ class GrassWiringSmoke(FakeMO2, unittest.TestCase):
         with self.assertRaisesRegex(OSError, "cleanup failed") as caught:
             self.run_go_mocked(g_ctx)
         self.assertIsInstance(caught.exception.__context__, stability.GrassSafetyError)
-
-if __name__ == "__main__":
-    unittest.main()

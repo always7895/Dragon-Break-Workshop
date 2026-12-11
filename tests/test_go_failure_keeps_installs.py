@@ -81,6 +81,3 @@ class NextGoAfterKeep(FakeMO2, unittest.TestCase):
         self.assertEqual((True, False, True, True),
                          ((self.mo2 / "mods" / row["name"] / ".modops-install.json").is_file(), quiet_call(modops.requires_install, self.ctx, row),
                           quiet_call(modops.requires_install, self.ctx, {**row, "fileid": 55}), quiet_call(modops.requires_install, self.ctx, {**row, "reinstall": "v2"})))
-
-if __name__ == "__main__":
-    unittest.main()

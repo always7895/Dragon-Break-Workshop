@@ -119,6 +119,3 @@ class KanaCopies(_smoke.FakeMO2, unittest.TestCase):
                         and {tr._decoded_copy(scan, c)["cht"] for chain in tr.plugin_copies(scan).values() for c in chain} == {0})
         self.mod("Kana", {"Same.esp": self.plugin(self.weap(0x01000800, FULL="召喚斧"), masters=["M.esm"])})
         self.assertEqual("召喚斧", tr.harvest_dictionary(tr.scan_profile(self.ctx))["entries"].get("Bound Axe"))
-
-if __name__ == "__main__":
-    unittest.main()

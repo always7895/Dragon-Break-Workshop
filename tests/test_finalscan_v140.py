@@ -6,17 +6,14 @@ from unittest import mock
 from fixture import FakeMO2, ROOT, modops  # noqa: F401
 import modops_closure as closure, modops_finalscan as fs, modops_model_translate as mt, modops_translate as tr, test_smoke_translate as _t
 
-
 def tag(code, body, long=False):
     return struct.pack("<HI", code << 6 | 0x3F, len(body)) + body if long or len(body) >= 0x3F else struct.pack("<H", code << 6 | len(body)) + body
-
 
 def define_font(codes, code=75, wide_offsets=False):
     n, w = len(codes), 4 if wide_offsets else 2
     flags = (0x04 if code == 75 else 0) | (0x08 if wide_offsets else 0)
     table = struct.pack(f"<{n + 1}{'I' if wide_offsets else 'H'}", *([0] * n + [w * (n + 1)]))
     return tag(code, struct.pack("<HBBB", 1, flags, 0, 1) + b"F" + struct.pack("<H", n) + table + struct.pack(f"<{n}{'H' if code == 75 else 'B'}", *map(ord, codes)), long=True)
-
 
 def swf(sig, *tags):
     rest = bytes([15 << 3]) + bytes(8) + struct.pack("<HH", 0x1800, 1) + b"".join(tags) + tag(0, b"")
@@ -27,7 +24,6 @@ def swf(sig, *tags):
         return head + struct.pack("<I", len(alone) - 13) + alone[:5] + alone[13:]
     return head + rest
 
-
 def ttf(pid=3, eid=1, include_f12=True, starts=(0x41, 0xFFFF), ends=(0x43, 0xFFFF), base=0):
     f4 = struct.pack(">7H", 4, 32, 0, 4, 4, 1, 0) + struct.pack(">2H", *ends) + b"\0\0" + struct.pack(">2H", *starts) + struct.pack(">2h", -0x40, 1) + struct.pack(">2H", 0, 0)
     if not include_f12:
@@ -37,9 +33,7 @@ def ttf(pid=3, eid=1, include_f12=True, starts=(0x41, 0xFFFF), ends=(0x43, 0xFFF
     cmap = struct.pack(">HH", 0, 2) + struct.pack(">HHI", pid, eid, 20) + struct.pack(">HHI", 3, 10, 20 + len(f4)) + f4 + f12
     return struct.pack(">IHHHH", 0x10000, 1, 16, 0, 0) + b"cmap" + struct.pack(">III", 0, base + 28, len(cmap)) + cmap
 
-
 def unify(t, surface="plugin", include_owner=True): return t.replace("台", "臺").replace("点", "點")
-
 
 def patched():
     stack = contextlib.ExitStack()
@@ -47,7 +41,6 @@ def patched():
     calls = []
     stack.enter_context(mock.patch.object(tr, "taiwan_unify", lambda t, surface="plugin", include_owner=True, **_: calls.append((t, surface, include_owner)) or unify(t), create=True))
     return stack, calls
-
 
 class FontExtractTests(unittest.TestCase):
     def test_swf_fws_cws_zws_and_ttf_cmap(self):
@@ -73,7 +66,6 @@ class FontExtractTests(unittest.TestCase):
         self.assertEqual(set(), fs._ttf_glyphs(ttf(pid=3, eid=4, include_f12=False, starts=(0xA440, 0xFFFF), ends=(0xA441, 0xFFFF))))
         ttc_blob = b"ttcf" + struct.pack(">HHI", 1, 0, 1) + struct.pack(">I", 16) + ttf(include_f12=False, starts=(0x9F8D, 0xFFFF), ends=(0x9F8D, 0xFFFF), base=16)
         self.assertEqual({"龍"}, fs._ttf_glyphs(ttc_blob))
-
 
 class FinalScanGateTests(FakeMO2, unittest.TestCase):
     mod, profile = _t.GapSmoke.mod, _t.GapSmoke.profile
@@ -229,7 +221,6 @@ class FinalScanGateTests(FakeMO2, unittest.TestCase):
         self.assertEqual(((False, 3), (True, 0, 0, 0)),
                          ((fail_rep["ok"], fail_rep["counts"]["mojibake_left"]),
                           (ok_rep["ok"], ok_rep["counts"]["mojibake_left"], ok_rep["counts"]["english_left"], ok_rep["counts"]["allowlist_problems"])))
-
 
 class ClosureAndReportTests(unittest.TestCase):
     def test_closure_rejects_mojibake_and_unification_drift(self):
@@ -496,7 +487,3 @@ class ClosureAndReportTests(unittest.TestCase):
             with mock.patch("modops_finalscan.verify_final_winners", return_value={"ok": False, "counts": counts}), contextlib.redirect_stdout(out):
                 modops.final_english_report(ctx)
             self.assertIn("FAIL; english_left=0 japanese_left=0 raw_keys=0 translation_file_problems=0 mojibake_left=1 taiwan_unify_left=2 missing_glyphs=3", out.getvalue())
-
-
-if __name__ == "__main__":
-    unittest.main()

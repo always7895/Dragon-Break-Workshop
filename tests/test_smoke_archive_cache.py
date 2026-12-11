@@ -33,7 +33,6 @@ class ArchiveCacheSmoke(FakeMO2, unittest.TestCase):
         with mock.patch.object(modops, "nexus_hash_batch", side_effect=AssertionError("no API")):
             found = modops.resolve_nexus(self.ctx, rows, wait_seconds=0)
         self.assertTrue((set(found), self.click_items()) == ({r["name"] for r in rows}, []) and "href=" not in self.page() and "Overall: 3/3 done; 0 needed" in self.page() and "Nothing to click" in self.page())
-
         for p in self.store.glob("cached-*.zip"):
             p.unlink()
         nexus = self.row("Cached Nexus", 42, 43, "nexus-cache.zip")
@@ -49,7 +48,6 @@ class ArchiveCacheSmoke(FakeMO2, unittest.TestCase):
         direct.unlink()
         unknown.unlink()
         self.index([nexus])
-
         missing = self.row("Missing Nexus", 54, 55, "not-cached.zip")
         with mock.patch.object(modops, "nexus_hash_batch", side_effect=AssertionError("no API")), self.assertRaisesRegex(modops.ModopsError, "waiting for 1 manually clicked"):
             modops.resolve_nexus(self.ctx, [nexus, missing], wait_seconds=0)
@@ -57,7 +55,6 @@ class ArchiveCacheSmoke(FakeMO2, unittest.TestCase):
         with mock.patch.object(modops, "nexus_hash_batch", side_effect=AssertionError("excluded")), self.assertRaisesRegex(modops.ModopsError, "waiting for 1 manually clicked"):
             modops.resolve_nexus(self.ctx, [nexus], wait_seconds=0, excluded=[wanted])
         self.assertTrue(len(self.click_items()) == 1 and wanted.is_file())
-
         for p in self.store.iterdir():
             if p.is_file(): p.unlink()
         owner_row, owner_p = self.row("Owner Cached", 300, 400, "owner.zip"), self.archive(self.store / "owner.zip")
@@ -65,7 +62,6 @@ class ArchiveCacheSmoke(FakeMO2, unittest.TestCase):
         with mock.patch.object(modops, "nexus_hash_batch", side_effect=lambda ds: {d: ([{"modId": 300, "fileId": 400}] if d == d_own else []) for d in ds}):
             self.assertEqual((owner_p, []), (modops.resolve_nexus(self.ctx, [owner_row], wait_seconds=0)["Owner Cached"], self.click_items()))
         owner_p.unlink()
-
         present = [self.row(f"Present {i}", 10 + i, 20 + i, f"present-{i}.zip") for i in range(30)]
         miss = [self.row(f"Missing {i}", 50 + i, 60 + i, f"missing-{i}.zip") for i in range(27)]
         alias = self.row("Missing alias", 50, 60, "missing-0.zip")
@@ -89,7 +85,6 @@ class ArchiveCacheSmoke(FakeMO2, unittest.TestCase):
         self.assertEqual((False, True, True, "stale partial download", True, True),
                          (stale.exists(), (self.ctx.downloads / ".dbw-quarantine" / stale.name).is_file(), (self.store / ".dbw-quarantine" / stale_c.name).is_file(),
                           modops.load_json(self.ctx.downloads / ".dbw-quarantine" / "quarantine.json")[0]["reason"], fresh.is_file(), foreign.is_file()))
-
         corrupt, other, owner = self.archive(self.ctx.downloads / "corrupt.zip", b"truncated"), self.archive(self.ctx.downloads / "unrelated.zip", b"other"), self.archive(self.store / "owner-file.zip", b"owner")
         kept, kept_p = self.row("Kept", 9, 10, "kept.zip"), self.archive(self.store / "kept.zip", b"good")
         self.index([kept])
@@ -99,7 +94,6 @@ class ArchiveCacheSmoke(FakeMO2, unittest.TestCase):
         self.assertEqual((False, True, True, True, False, True, False, 2),
                          (corrupt.exists(), (self.ctx.downloads / ".dbw-quarantine" / "corrupt.zip").is_file(), other.is_file(), owner.is_file(),
                           kept_p.exists(), (self.store / ".dbw-quarantine" / "kept.zip").is_file(), "kept.zip" in modops.cache_index(self.store), len(self.click_items())))
-
         good = self.archive(self.base / "good.zip", b"good")
         payload, bad = good.read_bytes(), self.archive(self.ctx.downloads / "direct.zip", b"bad")
         d_row = self.entry("Direct", kind="direct", archive="direct.zip", url="https://github.com/o/r/releases/download/1/direct.zip", sha256=modops.sha256(good))
@@ -124,7 +118,6 @@ class ArchiveCacheSmoke(FakeMO2, unittest.TestCase):
             self.assertEqual((cached, []), (modops.resolve_nexus(self.ctx, [row], wait_seconds=0)["Kept Mod"], self.click_items()))
         cached.unlink()
         modops._write_cache_index(self.store, {})
-
         o_row = self.row("Owner Provided", 122, 133, "owner-supplied.zip")
         o_arc = self.archive(self.store / o_row["archive"], b"owner bytes")
         orig_b, orig_t, o_dg = o_arc.read_bytes(), o_arc.stat().st_mtime_ns, modops.md5(o_arc)
@@ -139,7 +132,6 @@ class ArchiveCacheSmoke(FakeMO2, unittest.TestCase):
             self.assertEqual((o_arc, []), (modops.resolve_nexus(self.ctx, [o_row], wait_seconds=0)["Owner Provided"], self.click_items()))
         o_arc.unlink()
         modops._write_cache_index(self.store, {})
-
         m_row = self.row("Owner", 12, 13, "manual.zip")
         m_arc = self.archive(self.store / m_row["archive"])
         self.assertEqual((None, m_arc.read_bytes(), {}, [m_arc]), (modops.retain_in_cache(self.ctx, m_row, m_arc, "0" * 64), m_arc.read_bytes(), modops.cache_index(self.store), list(self.store.glob("*.zip"))))
@@ -151,7 +143,6 @@ class ArchiveCacheSmoke(FakeMO2, unittest.TestCase):
         with mock.patch.object(modops.os, "link", side_effect=OSError("cross")):
             self.assertEqual(self.store / "big.zip", modops.retain_in_cache(self.ctx, big, b_path, big["sha256"]))
         self.assertEqual((b_path.read_bytes(), False), ((self.store / "big.zip").read_bytes(), (self.store / "big.zip.dbw-tmp").exists()))
-
         self.ctx.acquire_only, insp, bad = True, self.row("Inspect", 5, 6, "inspect.zip"), self.archive(self.ctx.downloads / "inspect.zip", b"bad")
         with mock.patch.object(modops, "nexus_hash_batch", side_effect=lambda ds: {d: [] for d in ds}):
             modops.resolve_nexus(self.ctx, [insp], wait_seconds=0, inventory_only=True)
@@ -182,6 +173,3 @@ class DefaultCacheAndPolicySmoke(FakeMO2, unittest.TestCase):
         guard = ast.unparse(hits[0].body[0])
         self.assertTrue(guard.startswith("if ") and "is_premium" in guard and "fresh" in guard and "is not True" in guard and "raise" in guard, guard)
         self.assertEqual(86, len(tools))
-
-if __name__ == "__main__":
-    unittest.main()

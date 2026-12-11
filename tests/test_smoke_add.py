@@ -97,6 +97,3 @@ class AddURLSmoke(FakeMO2, unittest.TestCase):
         cat3 = self.catalogue()
         denied = self.screen(info=self.info(contents=["SKSE/Plugins/Bad.dll"], description="VR only"))
         self.assertEqual(([], []), (addon.apply_selected(self.ctx, cat3, [denied])["applied"], modops.load_json(self.ctx.catalogue)["entries"]))
-
-if __name__ == "__main__":
-    unittest.main()

@@ -161,6 +161,3 @@ class EvaluateE4(unittest.TestCase):
         os.utime(log, (old := self.launched - 10 * 86400, old))
         g = gates.evaluate_e4(self.ctx, self.launched, allow=ALLOW)["grass_cache"]
         self.assertEqual(("UNVERIFIED", "GRASS_STALE_LOG", "UNVERIFIED", str(log)), (g["status"], g["reason"], g["runtime_evidence"], g["path"]))
-
-if __name__ == "__main__":
-    unittest.main()

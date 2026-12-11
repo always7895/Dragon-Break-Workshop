@@ -4,7 +4,7 @@ import unittest
 
 from fixture import FakeMO2
 from modops_sort import cht_new_unsafe_winners, cht_safe_priority
-from test_smoke_translate import group, plugin_bytes, record, sub, z
+from _helpers import group, plugin_bytes, record, sub, z
 
 def plugin(text, extra=False):
     records = record("WEAP", 0x800, [sub("FULL", z(text))]) + (record("WEAP", 0x801, [sub("FULL", z(text))]) if extra else b"")
@@ -153,6 +153,3 @@ class CHTPrioritySmoke(FakeMO2, unittest.TestCase):
         self.mod("GTr", {"GameShared.esp": plugin("鐵劍")})
         ro_g2, rws_g2 = cht_safe_priority(self.ctx, ["GTr"], [])
         self.assertEqual((["GTr"], "(game Data)", "MATCH", "already_wins"), (ro_g2, rws_g2[0]["base_mod"], rws_g2[0]["fit"], rws_g2[0]["status"]))
-
-if __name__ == "__main__":
-    unittest.main()

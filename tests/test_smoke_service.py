@@ -87,25 +87,19 @@ class GoProfileLockSmoke(FakeMO2, unittest.TestCase):
         dry.dry_run = True
         lock, info = self.modops._go_lock_paths(self.ctx)
         self.assertEqual(("DRY", False, False, False), (self.modops._exclusive_go_profile(lambda args: "DRY")(dry), lock.exists(), info.exists(), (self.ctx.profile_dir / ".modops-go.lock").exists()))
-
         guarded_own = self.modops._exclusive_go_profile(lambda args: self.modops.require_owned_profile(self.modops.Context(args)))
         with self.assertRaisesRegex(self.modops.ModopsError, "not a minimal-owned profile"):
             guarded_own(self.args)
         self.assertEqual((True, []), (lock.exists(), list(self.ctx.profile_dir.iterdir())))
-
         foreign = self.ctx.profile_dir / "foreign-owner.txt"
         foreign.write_text("not owned by modops", encoding="utf-8")
         orig = foreign.read_bytes()
         with self.assertRaisesRegex(self.modops.ModopsError, "not a minimal-owned profile"):
             guarded_own(self.args)
         self.assertEqual((orig, False, True), (foreign.read_bytes(), (self.ctx.profile_dir / ".modops-go.lock").exists(), lock.exists()))
-
         lock.write_bytes(b"")
         info.write_text("{malformed", encoding="utf-8")
         guarded = self.modops._exclusive_go_profile(lambda args: 11)
         self.assertEqual((11, True), (guarded(self.args), lock.exists()))
         info.write_text(json.dumps({"pid": 99999999, "process_start": "unknown"}), encoding="utf-8")
         self.assertEqual((11, True, False), (guarded(self.args), lock.exists(), (self.ctx.profile_dir / ".modops-go.lock").exists()))
-
-if __name__ == "__main__":
-    unittest.main()

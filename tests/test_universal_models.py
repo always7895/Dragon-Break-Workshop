@@ -93,6 +93,3 @@ class UniversalModelsTests(unittest.TestCase):
             self.assertEqual({"Iron Sword": "鐵劍"}, tr.load_dictionary(dic))
         dic.write_text(json.dumps({"entries": {"Iron Sword": "鐵劍", "Steel Sword": "鋼劍"}}), encoding="utf-8")
         self.assertEqual({"Iron Sword": "鐵劍", "Steel Sword": "鋼劍"}, tr.load_dictionary(dic))
-
-if __name__ == "__main__":
-    unittest.main()

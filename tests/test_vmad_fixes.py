@@ -125,6 +125,3 @@ class Apply(unittest.TestCase):
         b2 = report.build_report(base_res | {"vmad_fixes": [{"id": "a", "record": "MGEF mod.esp:000D71", "status": cp.FIX_APPLIED}, {"id": "b", "record": "QUST mod.esp:000001", "status": cp.FIX_INACTIVE}]})
         f2 = b2["totals"][R.VMAD_FIX]
         self.assertEqual((f2["configured"], f2["statuses"], f2["invariant"], f2["applied_records"], b2["classification"]["ok"]), (2, {cp.FIX_APPLIED: 1, cp.FIX_INACTIVE: 1}, True, ["MGEF mod.esp:000D71"], True))
-
-if __name__ == "__main__":
-    unittest.main()

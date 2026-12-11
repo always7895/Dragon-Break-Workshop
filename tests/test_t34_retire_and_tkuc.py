@@ -72,6 +72,3 @@ class TkucOnce(unittest.TestCase):
                 pandora.verify_output(vout, {"active": ["tkuc"]}, spec)
             put(vout / "meshes/actors/character/behaviors/1hm_behavior.hkx", b"... TKDodgeBack ... TKDR_DodgeStart ...")
             self.assertEqual(["tkuc"], pandora.verify_output(vout, {"active": ["tkuc"]}, spec))
-
-if __name__ == "__main__":
-    unittest.main()

@@ -89,6 +89,3 @@ class OwnerLocalMetadataSmoke(unittest.TestCase):
                           probe.search_term("RUSTIC Daedra SSE 2K 2.0"), probe.shorter_term("RUSTIC Daedra SSE"), probe.shorter_term("RUSTIC Daedra"),
                           probe._candidate("RUSTIC Daedra SSE 2K", "RUSTIC Daedra", queried, exact=False)["modid"],
                           probe._candidate("Local UI Skin", "Local UI Skin", [{"modId": 321, "name": "Local UI"}], exact=False)))
-
-if __name__ == "__main__":
-    unittest.main()

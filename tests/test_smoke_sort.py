@@ -126,6 +126,3 @@ class SortAndConflictSmoke(FakeMO2, unittest.TestCase):
         rows = [self.entry(f"Mod-{i:04d}", priority=i, dependencies=[f"Mod-{i-1:04d}"] if i else []) for i in range(3000)]
         actual = modops.sort_mods(rows)
         self.assertEqual((3000, "Mod-2999", "Mod-0000", actual), (len(actual), actual[0], actual[-1], modops.sort_mods(rows)))
-
-if __name__ == "__main__":
-    unittest.main()

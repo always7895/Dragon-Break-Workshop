@@ -64,6 +64,3 @@ class RealInstallOneIsolation(FakeMO2, unittest.TestCase):
         listing(output, [REL])
         self.assertEqual({"leaked": [], "unknown": []}, pandora.find_leaked(
             self.mo2 / "mods", ["Pandora Src"], output, lambda m, r: (_ for _ in ()).throw(AssertionError("must not reinstall"))))
-
-if __name__ == "__main__":
-    unittest.main()

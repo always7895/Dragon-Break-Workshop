@@ -9,14 +9,12 @@ from test_smoke_compact import group, plugin, record, sr
 refs = lambda kind, start, n: b"".join(record(kind, start + i, sr(b"NAME", struct.pack("<I", 1))) for i in range(n))
 build = lambda records, *, esm=False: plugin(group(0x31, records), esm=esm)
 
-
 def flagged(kind, formid, flags):
     body = sr(b"NAME", struct.pack("<I", 1))
     hdr = bytearray(24)
     struct.pack_into("<4sIII", hdr, 0, kind, len(body), flags, formid)
     struct.pack_into("<H", hdr, 20, 44)
     return bytes(hdr) + body
-
 
 class RefCountSmoke(unittest.TestCase):
     def setUp(self):
@@ -44,11 +42,9 @@ class RefCountSmoke(unittest.TestCase):
                          (res["status"], res["total"], res["spec_count"], [r["plugin"] for r in res["top"]],
                           row["count"], row["total"], row["esm"], row["provider"], res["missing"], [r["plugin"] for r in res["unreadable"]]))
         self.assertIn("Neither is the runtime handle count", res["label"])
-
         (self.mo2 / "mods/ModB/Pack.esp").write_bytes(build(flagged(b"REFR", 0x700, rc.PERSISTENT_FLAG) + refs(b"REFR", 0x710, 4)))
         rp = rc.count_refs(self.mo2, self.profile)
         self.assertEqual((4, 5), (rp["spec_count"], rp["top"][0]["total"]))
-
         mod = self.mo2 / "mods/ModB"
         for i in range(25):
             (mod / f"Many{i:02d}.esp").write_bytes(build(refs(b"REFR", 0x1000 + i * 0x10, i + 1)))
@@ -75,12 +71,7 @@ class RefCountSmoke(unittest.TestCase):
         self.assertEqual(({"REFR": 2, "PARW": 1}, 3, 5, 4, 10),
                          (rows["Nested.esp"]["by_type"], rows["Nested.esp"]["count"], rows["Nested.esp"]["total"], res["spec_count"], res["total"]))
         self.assertNotIn("Light.esl", rows)
-
         empty = self.mo2 / "profiles/Empty"
         empty.mkdir(parents=True)
         re_emp = rc.count_refs(self.mo2, empty)
         self.assertEqual(("NO_PLUGINS_TXT", "REPORT"), (re_emp["error"], re_emp["status"]))
-
-
-if __name__ == "__main__":
-    unittest.main()

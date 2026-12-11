@@ -202,5 +202,3 @@ class BuildPipelineSmoke(FakeMO2, unittest.TestCase):
         rec_warm = modops.load_json(self.target / build.BODY_ADDITIONS)
         self.assertEqual(("GENERATED", [["CBBE Bodies"]], None, b"owner prebuilt"),
                          (r_warm["status"], seen_groups, rec_warm.get("cold_install"), (self.target / "meshes" / "owner.nif").read_bytes()))
-if __name__ == "__main__":
-    unittest.main()

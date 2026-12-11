@@ -209,6 +209,3 @@ class LootThenLockGo(FakeMO2, unittest.TestCase):
                 at += len(call)
         # three after LOOT, one after post-LOD enables fresh LOD outputs in place
         self.assertEqual((4, 1), (text.count("lock_lod_order(ctx)") - text.count("def lock_lod_order(ctx)"), text.count("enable_lod_outputs(ctx, ctx._lod_pending_rows, entries)\n        lock_lod_order(ctx)")))
-
-if __name__ == "__main__":
-    unittest.main()

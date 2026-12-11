@@ -123,6 +123,3 @@ class ImeSmoke(unittest.TestCase):
             c4 = len(b4.calls)
             g4.ensure(hwnd=100, retry=True, phase="idle")
             self.assertEqual((c4, 3), (len(b4.calls), g4.last["attempt_count"]))
-
-if __name__ == "__main__":
-    unittest.main()

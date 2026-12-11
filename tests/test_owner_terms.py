@@ -15,7 +15,6 @@ import modops_translate as tr
 
 REAL = Path(fixture.ROOT) / "config" / "cht-owner-terms.json"
 
-
 def strings_table(kind, entries):
     """A STRINGS (kind "strings") or DLSTRINGS/ILSTRINGS table from {id: text}."""
     directory, body = bytearray(), bytearray()
@@ -27,10 +26,8 @@ def strings_table(kind, entries):
         body += raw
     return struct.pack("<II", len(entries), len(body)) + bytes(directory) + bytes(body)
 
-
 def txt(lines):
     return b"\xff\xfe" + "".join(f"{k}\t{v}\r\n" for k, v in lines).encode("utf-16-le")
-
 
 class RuleLoading(unittest.TestCase):
     def setUp(self):
@@ -95,7 +92,6 @@ class RuleLoading(unittest.TestCase):
         self.assertEqual([("daedra", "魔族", "魔神")], ot.old_forms("Daedra", "魔族", rules))
         self.assertEqual([], ot.old_forms("Daedra", "魔神", rules))
 
-
 class ApplicationOrder(unittest.TestCase):
     def test_owner_beats_official_hand_override_and_model(self):
         official = {"Daedra": "魔族", "Aedra and Daedra": "創世神與外來神", "Daedric Prince": "魔族王子"}
@@ -131,7 +127,6 @@ class ApplicationOrder(unittest.TestCase):
         with mock.patch.object(ot, "DEFAULT_PATH", copy):
             self.assertNotEqual(base, mt._rules_digest({}, {}, {}, {}, (), ()))
 
-
 class Validator(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory(prefix="owner-terms-")
@@ -162,7 +157,6 @@ class Validator(unittest.TestCase):
 
     def test_alt_form_is_owner_term(self):
         self.assertEqual(("魔神",), cl.ALT_FORMS["Daedra"])
-
 
 class VanillaTables(unittest.TestCase):
     """The fill never writes official CHT strings (they are not gaps); the overlay does."""
@@ -240,7 +234,6 @@ class VanillaTables(unittest.TestCase):
         # a corrupt baseline or a non-UTF-8 table is skipped with a reason, never raised
         class Corrupt:
             name = "x.strings"
-
             def read_bytes(self):
                 raise zlib.error("bad data")
         sc.providers = {rel: [("(game Data)", Corrupt()), ("CHT Base", cht_file)]}
@@ -278,7 +271,3 @@ class VanillaTables(unittest.TestCase):
         none = []
         tr._owner_term_fills(sc, none)
         self.assertEqual([], none)
-
-
-if __name__ == "__main__":
-    unittest.main()

@@ -7,7 +7,7 @@ from fixture import modops
 import modops_model_translate as trans
 import modops_models as models
 import modops_translate as tr
-from test_smoke_translate import bsa_file, strings_file
+from _helpers import bsa_file, strings_file
 
 def sha256_hex(raw):
     return hashlib.sha256(raw).hexdigest()
@@ -1663,6 +1663,3 @@ class ModelTranslationSmoke(unittest.TestCase):
             row = next(r for r in models.detect(settings=cfg_path, profile_dir=prof, port_probe=lambda _: False)["backends"] if r["name"] == "agy")
             models.run("translate", "synthetic", backend="agy", model="gemini-4-argon-high", settings=cfg_path, profile_dir=prof, listing=tbl, runner=lambda argv, **kw: seen.append(argv[0]) or good)
         self.assertEqual((("AVAILABLE", "ISOLATION_CANARY_VERIFIED", ["gemini-4-hydrogen-low"]), {str(exe)}), ((row["status"], row["reason"], row["models"]), set(seen)))
-
-if __name__ == "__main__":
-    unittest.main()

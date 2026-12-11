@@ -117,6 +117,3 @@ class OwnerDownloadPageTests(unittest.TestCase):
         p = self.downloads / "probe-page.html"
         p.write_text(text, encoding="utf-8")
         return p
-
-if __name__ == "__main__":
-    unittest.main()

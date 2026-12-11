@@ -8,7 +8,6 @@ BY = {e["name"]: e for e in CATALOG["entries"]}
 AVG, PEPE = "Actor Value Generator 2.3.6.0", "Perk Entry Point Extender 2.3.7.0"
 ADDON, BASE = "TK Dodge RE Addon v3.3.0", "TK Dodge RE - Script Free v0.55-rc3"
 
-
 class LexiconAndDialogTests(unittest.TestCase):
     def test_catalogue_exclusions_and_dialog_body_capture(self):
         self.assertTrue(AVG not in BY and PEPE not in BY and BY[ADDON].get("enabled", True))
@@ -22,7 +21,3 @@ class LexiconAndDialogTests(unittest.TestCase):
         kids = [("Static", ""), ("Static", "LexiconSKSE.dll is missing.\n  Please load with it."), ("Button", "OK"), ("Edit", "detail line")]
         self.assertEqual(("LexiconSKSE.dll is missing. Please load with it.\ndetail line", ""),
                          (modops_stability.dialog_text_from_children(kids), modops_stability.dialog_text_from_children([("Button", "OK")])))
-
-
-if __name__ == "__main__":
-    unittest.main()

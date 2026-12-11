@@ -5,7 +5,7 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import test_action_qa as _aq, test_t20_ui_flow as _flow, test_t35_no_manual as _t35, test_t37_regress as _t37  # noqa: E402
+import test_action_qa as _aq, test_t20_qa as _flow, test_t35_no_manual as _t35, test_t37_regress as _t37  # noqa: E402
 import modops_autogen as ag, modops_gui_run as gr, modops_models as models, modops_uiqa as ui, modops_vision as vision, modops_worldqa as wq  # noqa: E402
 
 class VisionResilienceTests(unittest.TestCase):
@@ -229,6 +229,3 @@ class LodAutogenT44Tests(unittest.TestCase):
             (tp / "src" / ini_rel).write_text("[DynDOLOD]\nWizard=0\nExpert=1\n", encoding="utf-8")
             s_ini = (ag.stage_standalone_tool(type("C", (), {"tools": tp / "tools"})(), tp / "src/DynDOLODx64.exe").parent / ini_rel).read_text(encoding="utf-8")
             self.assertTrue("Wizard=1" in s_ini and "Expert=0" in s_ini)
-
-if __name__ == "__main__":
-    unittest.main()

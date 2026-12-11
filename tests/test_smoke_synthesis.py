@@ -285,6 +285,3 @@ class LockedSynthesisSmoke(FakeMO2, unittest.TestCase):
             kernel.CloseHandle.assert_called_once_with(child_handle)
             taskkill.assert_called_once()
             parent.kill.assert_called_once()
-
-if __name__ == "__main__":
-    unittest.main()

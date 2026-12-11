@@ -26,6 +26,3 @@ class FomodXmlEncoding(unittest.TestCase):
                 with self.assertRaises(modops.ModopsError):
                     path.write_bytes(bad)
                     modops.read_fomod_xml(path)
-
-if __name__ == "__main__":
-    unittest.main()

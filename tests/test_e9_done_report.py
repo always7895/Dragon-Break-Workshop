@@ -411,6 +411,3 @@ class GoHookAndContractTests(unittest.TestCase):
         if fs_path.is_file():
             fs_txt = fs_path.read_text(encoding="utf-8")
             self.assertTrue(all(n in fs_txt for n in ("modops.finalscan.v1", "english_left", "raw_keys", "translation_file_problems", "allowlist_problems", '"ok"')))
-
-if __name__ == "__main__":
-    unittest.main()

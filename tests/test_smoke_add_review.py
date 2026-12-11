@@ -236,6 +236,3 @@ class AddReviewSmoke(FakeMO2, unittest.TestCase):
         with mock.patch.object(modops, "nexus_files", return_value=[]), mock.patch.object(modops, "nexus_query", side_effect=fake_nq):
             meta = add.nexus_metadata(888)
         self.assertTrue([r["name"] for r in meta["requirements"]] == ["Dawnguard", "Dragonborn"] and all(r["externalRequirement"] for r in meta["requirements"]) and not meta.get("requirements_unverified") and len(queries) == 3)
-
-if __name__ == "__main__":
-    unittest.main()

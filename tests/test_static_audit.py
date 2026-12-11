@@ -402,5 +402,3 @@ class SmootherSkiesTierTests(FakeMO2, unittest.TestCase):
         self.assertTrue(entry.get("keep_installed") is True and entry.get("disabled_reason"))
         self.ctx.size = 1000
         self.assertIn("Smoother Skies 1.0", [e["name"] for e in modops._kept_disabled_entries(self.ctx)])
-if __name__ == "__main__":
-    unittest.main()

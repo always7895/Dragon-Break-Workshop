@@ -49,19 +49,16 @@ class StaleCHTHarvestTests(FakeMO2, unittest.TestCase):
             self.assertEqual(exp, found[key(oid, "FULL")])
         self.assertTrue(all(k not in found for k in (key(0x804, "DESC"), key(0x805, "FULL"), key(0x806, "FULL"))))
         self.assertEqual({"Door": {"門": 1, "大門": 1}}, tr.harvest_dictionary(sc)["conflicts"])
-
         fill = tr.build_cht_fill(self.ctx, {"Iron Sword": "鋼劍"}, self.base / "out" / tr.FILL_NAME, scan=sc)
         written = {(t[1], t[3]): tr.decode_text(t[5]) for t in tr.read_plugin_text(Path(fill["files"][0]["path"]))["texts"]}
         self.assertEqual({"鋼劍": (0x800, "FULL"), "門": (0x801, "FULL"), "大門": (0x802, "FULL"), "高階封印": (0x803, "FULL"), "舊版文字": (0x804, "FULL")},
                          {v: k for k, v in written.items() if k[0] in range(0x800, 0x805) and k[1] == "FULL"})
         self.assertNotIn((0x805, "FULL"), written)
-
         self.assertEqual({"total": 7, "CHT": 0, "kept": 0, "left": 7, "left_chs": 0, "identifiers": 0, "other": 0, "english_after": 7}, tr.stale_english_counts(sc, [PLUGIN])["totals"])
         res = tr.cht_pipeline(self.ctx, self.base / "pipe", self.dictionary({"Iron Sword": "鋼劍"}))
         after = tr.stale_english_counts(res["scan_after"], [PLUGIN])
         self.assertEqual((2, 5, {"Heals <mag> points", "New record only in the original"}, 0, 2),
                          (after["totals"]["left"], after["totals"]["CHT"], {r["text"] for r in after["left"]}, after["totals"]["kept"], after["totals"]["english_after"]))
-
         rec = lambda k, fid, edid, full: _t.record(k, fid, [_t.sub("EDID", _t.z(edid)), _t.sub("FULL", _t.z(full))])
         self.mod("Base", {PLUGIN: _t.plugin_bytes([_t.group("WEAP", b"".join([rec("WEAP", 0x800, "IdA", "Iron Sword"), rec("WEAP", 0x801, "IdB", "Steel Sword"), rec("WEAP", 0x802, "IdC", "Sword 5"), rec("WEAP", 0x803, "IdD", "Sword 7")])), _t.group("ARMO", rec("ARMO", 0x804, "IdE", "Iron Helmet"))])})
         self.mod("Base (CHT)", {PLUGIN: _t.plugin_bytes([_t.group("WEAP", b"".join([rec("WEAP", 0x800, "IdA", "鐵劍"), rec("WEAP", 0x801, "Reused", "鋼劍"), rec("WEAP", 0x802, "IdC", "劍 6"), rec("WEAP", 0x803, "IdD", "劍 7")])), _t.group("MISC", rec("MISC", 0x804, "IdE", "鐵盔"))])})
@@ -81,25 +78,21 @@ class StaleCHTHarvestTests(FakeMO2, unittest.TestCase):
         hand = self.dictionary()
         before = {str(p): p.read_bytes() for p in self.base.rglob("*") if p.is_file()}
         self.assertEqual((7, before), (tr.stale_report(self.ctx, hand)["totals"]["left"], {str(p): p.read_bytes() for p in self.base.rglob("*") if p.is_file()}))
-
         self.mod("Base", {PLUGIN: self.plugin(self.weap(0x800, FULL="VI"), self.weap(0x801, FULL="Plain words"))})
         self.profile(["Base"], [PLUGIN])
         c1 = tr.stale_english_counts(tr.scan_profile(self.ctx), [PLUGIN])
         self.assertEqual(((1, 1, 2), "format token (single letter or roman numeral)", "Plain words"),
                          ((c1["totals"]["kept"], c1["totals"]["left"], c1["totals"]["english_after"]), c1["kept"][0]["reason"], c1["left"][0]["text"]))
-
         self.mod("Base", {PLUGIN: self.plugin(self.weap(0x800, FULL="aaaMB_StorageCell"), self.weap(0x801, FULL="123"), self.weap(0x802, FULL="Axe"))})
         c2 = tr.stale_english_counts(tr.scan_profile(self.ctx), [PLUGIN])
         self.assertEqual(((1, 1, 1, 2), ["aaaMB_StorageCell"], True, ["123"]),
                          ((c2["totals"]["identifiers"], c2["totals"]["other"], c2["totals"]["left"], c2["totals"]["english_after"]), [r["text"] for r in c2["kept"]], "identifier" in c2["kept"][0]["reason"], [r["text"] for r in c2["other"]]))
-
         self.mod("Base", {PLUGIN: self.plugin(self.weap(0x800, FULL="[/bp/]"), self.weap(0x801, FULL="VII"))})
         todo = tr.cht_todo(tr.scan_profile(self.ctx))
         self.assertEqual(({"strings": 2, "unique": 2}, {("[/bp/]", "technical id (animation or keyword tag)"), ("VII", "format token (single letter or roman numeral)")}),
                          (todo["kept_source"], {(r["text"], r["reason"]) for r in todo["kept_source_entries"]}))
         for text in ("[/bp/]", "VI", "NOTUSED", "A lengthy message", "Iron Sword", "…"):
             self.assertEqual(tr.keep_source_text(text), tr.keep_source_reason(text) is not None, text)
-
         shipped_p = Path(tr.__file__).resolve().parents[1] / "config" / "cht-dictionary.json"
         shipped = tr.load_dictionary(shipped_p)
         for en in ("Dodge Key", "Stamina Cost", "Set dodge stamina cost. Default:10.0",
@@ -110,6 +103,3 @@ class StaleCHTHarvestTests(FakeMO2, unittest.TestCase):
         self.profile(["TK"], [])
         tk_res = tr.cht_pipeline(self.ctx, self.base / "tk", shipped_p)
         self.assertEqual((3, 0), (tk_res["fill"]["surface_strings"]["translation_txt"], tk_res["todo"]["strings"]))
-
-if __name__ == "__main__":
-    unittest.main()

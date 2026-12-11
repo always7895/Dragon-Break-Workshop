@@ -129,6 +129,3 @@ class SpotActionTests(unittest.TestCase):
         rc = wq.run_action_qa(aq.Sender(cb, clock), cb, capture=helpers.sample_frame, health_check=lambda: crashed[0], process_alive=lambda: not crashed[0],
                               window_state=lambda: {"window_found": True, "hung": False}, logs=lambda: {"status": "PASS"}, clock=clock.monotonic, sleep=clock.sleep, place_spot=True)
         self.assertEqual(("FAIL", "GAME_HEALTH_FAILED", 1), (rc["status"], rc["reason"], cb.waits))
-
-if __name__ == "__main__":
-    unittest.main()

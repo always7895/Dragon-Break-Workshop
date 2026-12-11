@@ -5,7 +5,7 @@ from pathlib import Path
 
 sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parents[1] / "tools")]
 import modops_uiqa as ui  # noqa: E402
-from test_t20_ui_flow import FakeNative, FakeSender  # noqa: E402
+from test_t20_qa import FakeNative, FakeSender  # noqa: E402
 
 PASS = {"status": "PASS", "answer": {"choice": "x", "confidence": .97}}
 FAIL = {"status": "FAIL", "reason": "VISION_WRONG_CHOICE", "answer": {"choice": "some_english", "confidence": .97}}
@@ -59,6 +59,3 @@ class SmokeUiReportOnlyTests(unittest.TestCase):
         src = (Path(__file__).resolve().parents[1] / "tools/modops_worldqa.py").read_text(encoding="utf-8")
         self.assertTrue('smoke_ui_flags = {"language_gating": not smoke, "mcm_gating": not smoke}' in src
                         and 'smoke_menu_report_only = ("language",) if smoke else ()' in src and src.count("**smoke_ui_flags") == 2)
-
-if __name__ == "__main__":
-    unittest.main()

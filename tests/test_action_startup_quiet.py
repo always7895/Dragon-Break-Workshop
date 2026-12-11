@@ -47,5 +47,3 @@ class StartupQuietGateTests(unittest.TestCase):
         action = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "run_action_qa")
         seen = any( isinstance(n, ast.Compare) and len(n.ops) == 1 and isinstance(n.ops[0], ast.Is) and isinstance(n.comparators[0], ast.Constant) and n.comparators[0].value is True and isinstance(n.left, ast.Call) and isinstance(n.left.func, ast.Attribute) and n.left.func.attr == "get" and n.left.args and isinstance(n.left.args[0], ast.Constant) and n.left.args[0].value == "sprinting" for n in ast.walk(action))
         self.assertTrue(seen, "native sprinting_true must still be required")
-if __name__ == "__main__":
-    unittest.main()

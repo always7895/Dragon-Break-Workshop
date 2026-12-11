@@ -13,13 +13,11 @@ class NexusManualAndFileIdSmoke(FakeMO2, unittest.TestCase):
         calls = []
         resolved = modops.identify_nexus_downloads([row], self.mo2 / "downloads", lambda m: calls.append(m) or [{"modId": 12345, "fileId": 67890}])
         self.assertEqual((archive, [modops.md5(archive)]), (resolved[(12345, 67890)], calls))
-
         unk = self.entry("Unknown", kind="nexus", modid=456, fileid=None, file_name="Foo Release", file_version="1.2")
         files = [{"fileId": 890, "name": "Foo Release", "version": "1.2"}, {"fileId": 891, "name": "Other", "version": "1.2"}]
         self.assertEqual((890, None), (modops.exact_nexus_file(unk, lambda mid: files)["fileid"], unk["fileid"]))
         with self.assertRaisesRegex(modops.ModopsError, "exact Nexus file ID unresolved"):
             modops.exact_nexus_file(unk, lambda mid: files + [{"fileId": 892, "name": "Foo Release", "version": "1.2"}])
-
         patch = self.entry("Manual Patch", kind="nexus", modid=200, fileid=300, archive="old-place-holder.bin")
         with self.assertRaisesRegex(modops.ModopsError, "waiting for 1 manually clicked Nexus downloads"):
             modops.resolve_nexus(self.ctx, [patch], wait_seconds=0)
@@ -41,7 +39,6 @@ class CataloguePatchSmoke(FakeMO2, unittest.TestCase):
         chosen, skipped = modops.patch_entries(self.ctx, ["Mod A", "Mod B"])
         self.assertEqual((["A+B Patch"], ["Mod A", "Mod B"], []), ([p["name"] for p in chosen], chosen[0]["after"], skipped))
         self.assertIn("mods/34567?tab=files&amp;file_id=89012", modops.nexus_click_page(chosen, self.base / "click.html").read_text(encoding="utf-8"))
-
         a, b = self.entry("Mod A", priority=0), self.entry("Mod B", priority=1)
         patch = self.entry("A+B Patch", priority=2, kind="direct", archive="patch.zip", url="https://example.org/patch.zip", sha256="f" * 64)
         self.catalog([a, b])
@@ -74,7 +71,6 @@ class NexusScaleSmoke(FakeMO2, unittest.TestCase):
         self.assertEqual((25, 3, 25, True), (len(resolved), len(calls), len(self.ctx.verified_nexus_md5), (self.ctx.downloads / ".modops-nexus-cache.json").is_file()))
         with mock.patch.object(modops, "nexus_hash_batch", side_effect=AssertionError("should use unchanged cache")):
             self.assertEqual(set(resolved), set(modops.resolve_nexus(self.ctx, entries, wait_seconds=0)))
-
         row, arc = self.entry("Manual", kind="nexus", modid=99, fileid=111), self.base / "Manual.zip"
         with zipfile.ZipFile(arc, "w") as z:
             z.writestr("Data/file.txt", b"valid")
@@ -82,12 +78,8 @@ class NexusScaleSmoke(FakeMO2, unittest.TestCase):
         arc.write_bytes(arc.read_bytes() + b"swapped")
         with self.assertRaisesRegex(modops.ModopsError, "MD5 mismatch"):
             modops.install_one(self.ctx, row, arc)
-
         resp = mock.MagicMock(headers={"X-RL-Daily-Remaining": "10", "X-RL-Hourly-Remaining": "4"}, __enter__=lambda s: s, __exit__=lambda *_: False, read=lambda n: b'{"data":{"ok":true}}')
         modops._nexus_next_call = 0.0
         with mock.patch.object(modops.urllib.request, "urlopen", side_effect=[urllib.error.HTTPError(modops.NEXUS_API, 429, "limited", {"Retry-After": "0"}, None), resp]) as uo, \
              mock.patch.object(modops.time, "sleep", return_value=None) as sl:
             self.assertTrue(modops.nexus_query("query { ok }", {})["ok"] and uo.call_count == 2 and sl.called)
-
-if __name__ == "__main__":
-    unittest.main()

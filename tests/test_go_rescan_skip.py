@@ -50,6 +50,3 @@ class GoRescanSkip(unittest.TestCase):
             modops.go_cht_fill(self.ctx)
             self.assertEqual(1, ls.call_count)
         self.assertEqual({"textures": ["CURRENT"], "lstring": ["CURRENT"]}, {t: [d["decision"] for d in v] for t, v in self.ctx._go_report["tools"].items()})
-
-if __name__ == "__main__":
-    unittest.main()

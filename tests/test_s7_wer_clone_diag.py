@@ -70,7 +70,6 @@ class WerCloneAndKnobsTests(unittest.TestCase):
                 bx.observe({100, 200})
         with self.assertRaises(modops.ModopsError):
             budget(lambda pids: [row(p, 100) for p in pids]).observe({100, 200})
-
         knobs = lambda **st: wq.diagnostic_knobs(SimpleNamespace(local_settings=st))
         self.assertEqual(((1, False), (1, False), (32, True)), (knobs(), wq.diagnostic_knobs(SimpleNamespace()), knobs(save_check_cycles=32, skip_ui_menus=True)))
         for bad in (0, 33, "3", True, 2.0, None, -1):
@@ -106,6 +105,3 @@ class WerCloneAndKnobsTests(unittest.TestCase):
         with mock.patch.object(modops_stability.os, "name", "posix"):
             self.assertEqual(set(), modops_stability.skyrim_pids(runner=fake))
             self.assertEqual({4242}, modops_stability.skyrim_pids(runner=fake, windows=True))
-
-if __name__ == "__main__":
-    unittest.main()

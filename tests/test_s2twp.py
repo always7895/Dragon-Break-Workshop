@@ -16,7 +16,6 @@ import modops_model_translate as model_translate  # noqa: E402
 import modops_s2twp as s2twp  # noqa: E402
 import modops_translate as translate  # noqa: E402
 
-
 class S2TwpTests(unittest.TestCase):
     def test_vendored_assets_and_conversions(self):
         root = REPO / "config" / "opencc"
@@ -24,7 +23,6 @@ class S2TwpTests(unittest.TestCase):
         self.assertEqual(("ver.1.2.0", "907bfcbbd3aae86ff04bc8eaca67c8af03108ddf"), (lock["tag"], lock["commit"]))
         for entry in lock["files"]:
             self.assertEqual(entry["sha256"], hashlib.sha256((root / entry["path"]).read_bytes()).hexdigest(), entry["path"])
-
         cases = (
             ("头发", "頭髮"), ("发生", "發生"), ("干部", "幹部"), ("干净", "乾淨"), ("干涉", "干涉"),
             ("后面", "後面"), ("皇后", "皇后"), ("里面", "裡面"), ("姓范", "姓范"), ("姓余", "姓余"),
@@ -33,7 +31,6 @@ class S2TwpTests(unittest.TestCase):
         for source, expected in cases:
             with self.subTest(source=source):
                 self.assertEqual(expected, s2twp.convert(source))
-
         simp = s2twp.simplified_only_characters()
         self.assertTrue({"发", "头"}.issubset(simp) and "干" not in simp)
         self.assertIn("发", translate.SIMPLIFIED_ONLY)
@@ -69,7 +66,6 @@ class S2TwpTests(unittest.TestCase):
         filled_mcm, changed_mcm = translate.fill_mcm_config(
             json.dumps({"text": "头发"}, ensure_ascii=False).encode("utf-8"), {"unrelated": "詞"})
         self.assertEqual(({"头发": "頭髮"}, "頭髮"), (changed_mcm, json.loads(filled_mcm)["text"]))
-
         txt = lambda v: b"\xff\xfe" + f"$Phrase\t{v}\r\n".encode("utf-16-le")
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -86,7 +82,3 @@ class S2TwpTests(unittest.TestCase):
         with self.assertRaises(TypeError):
             s2twp.convert(None)
         self.assertIs(s2twp._tables(), s2twp._tables())
-
-
-if __name__ == "__main__":
-    unittest.main()

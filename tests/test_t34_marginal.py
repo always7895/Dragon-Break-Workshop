@@ -6,7 +6,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "tools"), str(ROOT / "tests")]
 import modops_uiqa as uiqa  # noqa: E402
-from test_t20_ui_flow import FakeNative, FakeSender  # noqa: E402
+from test_t20_qa import FakeNative, FakeSender  # noqa: E402
 
 def judge_by_path(table):
     def judge(path, prompt, choices, expected, **kw):
@@ -45,6 +45,3 @@ class MarginalAndSlowCloseTests(unittest.TestCase):
                                  health_check=lambda: False, sleep=lambda s: None, phase="menus")
         self.assertEqual("PASS", res["status"], res)
         self.assertTrue(all(c["attempt"] == 1 for c in res["checks"] if c["name"].endswith("_closed")))
-
-if __name__ == "__main__":
-    unittest.main()

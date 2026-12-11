@@ -21,6 +21,3 @@ class SnapshotSmoke(FakeMO2, unittest.TestCase):
         self.assertEqual(("*Old.esp\n", "before\n", b"old", False, False, "original"),
                          ((profile / "plugins.txt").read_text(encoding="utf-8"), (self.ini / "Skyrim.ini").read_text(encoding="utf-8"),
                           (self.game / "skse64_loader.exe").read_bytes(), (self.game / "new_skse.dll").exists(), (self.mo2 / "mods" / "Added").exists(), (mod / "old.txt").read_text(encoding="utf-8")))
-
-if __name__ == "__main__":
-    unittest.main()

@@ -10,7 +10,6 @@ sys.path.insert(0, str(ROOT / "tools"))
 
 import modops_stability as st
 
-
 def _fake_k32(*, first=0x80000000, fail=False):
     calls = []
     def set_state(flags):
@@ -21,7 +20,6 @@ def _fake_k32(*, first=0x80000000, fail=False):
     ns = type("FakeK32", (), {})()
     ns.calls, ns.SetThreadExecutionState, ns.GetCurrentThreadId = calls, set_state, lambda: 77
     return ns
-
 
 def _fake_u32(thread_name, input_name):
     closed, names = [], {101: thread_name, 202: input_name}
@@ -37,7 +35,6 @@ def _fake_u32(thread_name, input_name):
     ns.GetUserObjectInformationW = query
     ns.CloseDesktop = lambda h: closed.append(h) or True
     return ns
-
 
 class DisplayAwakeTests(unittest.TestCase):
     def test_display_awake_sets_and_restores_on_normal_and_exception(self):
@@ -69,7 +66,3 @@ class DisplayAwakeTests(unittest.TestCase):
         u_same = _fake_u32("Default", "Default")
         self.assertEqual({"thread_desktop": "Default", "input_desktop": "Default", "isolated": False}, st.desktop_isolation_status(user32=u_same, kernel32=_fake_k32()))
         self.assertEqual([202], u_same.closed)
-
-
-if __name__ == "__main__":
-    unittest.main()

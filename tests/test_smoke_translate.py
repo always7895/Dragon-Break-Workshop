@@ -1,63 +1,13 @@
-import hashlib, json, shutil, struct, tempfile, unittest, zlib
+import hashlib, json, shutil, struct, tempfile, unittest
 from pathlib import Path
 from unittest import mock
 from fixture import FakeMO2, modops
 import modops_translate as tr
 from modops_conflicts import iter_subrecords
+from _helpers import U32, bsa_file, group, plugin_bytes, record, strings_file, sub, z
 
 EN, CHT_TEXT, CHS_TEXT = "Iron Sword", "鐵劍", "铁剑"
-U32 = lambda n: struct.pack("<I", n)
-sub = lambda kind, data: kind.encode() + struct.pack("<H", len(data)) + data
-z = lambda text: text.encode("utf-8") + b"\0"
 _tes4_len = lambda data: data[:24 + struct.unpack_from("<I", data, 4)[0]]
-
-def record(kind, form_id, subs, flags=0, compress=False):
-    body = b"".join(subs)
-    if compress:
-        body, flags = U32(len(body)) + zlib.compress(body), flags | 0x00040000
-    return kind.encode() + struct.pack("<IIIIHH", len(body), flags, form_id, 0, 44, 0) + body
-
-def group(label, content, group_type=0):
-    label = label if isinstance(label, bytes) else label.encode()
-    return b"GRUP" + U32(24 + len(content)) + label + struct.pack("<IHHHH", group_type, 0, 0, 0, 0) + content
-
-def plugin_bytes(groups, masters=(), localized=False):
-    hdr = sub("HEDR", struct.pack("<fII", 1.7, 0, 0x800)) + b"".join(sub("MAST", m.encode() + b"\0") + sub("DATA", b"\0" * 8) for m in masters)
-    return b"TES4" + struct.pack("<IIIIHH", len(hdr), 0x80 if localized else 0, 0, 0, 44, 0) + hdr + b"".join(groups)
-
-def strings_file(entries, kind="strings"):
-    directory, data = b"", b""
-    for sid, text in entries:
-        directory, raw = directory + struct.pack("<II", sid, len(data)), z(text)
-        data += raw if kind == "strings" else U32(len(raw)) + raw
-    return struct.pack("<II", len(entries), len(data)) + directory + data
-
-def bsa_file(resources, version=105, compressed=False, embedded=False):
-    folders = {}
-    for rel, raw in resources.items():
-        f, n = rel.rsplit("/", 1)
-        folders.setdefault(f, []).append((n, raw))
-    names = b"".join(n.encode() + b"\0" for rows in folders.values() for n, _ in rows)
-    rec_sz, dir_sz = (24 if version == 105 else 16), sum(2 + len(f.encode()) + 16 * len(r) for f, r in folders.items())
-    offset, directory, payload, records = 36 + len(folders) * rec_sz + dir_sz + len(names), bytearray(), bytearray(), bytearray()
-    for folder, rows in folders.items():
-        foff = 36 + len(folders) * rec_sz + len(directory) + len(names)
-        records.extend(struct.pack("<QIIQ", 0, len(rows), 0, foff) if version == 105 else struct.pack("<QII", 0, len(rows), foff))
-        ef = folder.encode() + b"\0"
-        directory.extend(bytes([len(ef)]) + ef)
-        for name, raw in rows:
-            data = raw
-            if compressed:
-                n = len(raw)
-                packed = (bytes([min(n, 15) << 4]) + (b"\xff" * ((n - 15) // 255) + bytes([(n - 15) % 255]) if n >= 15 else b"") + raw) if version == 105 else zlib.compress(raw)
-                data = U32(n) + packed
-            if embedded:
-                fn = (folder + "/" + name).encode()
-                data = bytes([len(fn)]) + fn + data
-            directory.extend(struct.pack("<QII", 0, len(data), offset + len(payload)))
-            payload.extend(data)
-    flags = 3 | (4 if compressed else 0) | (0x100 if embedded else 0)
-    return struct.pack("<4s8I", b"BSA\0", version, 36, flags, len(folders), len(resources), sum(len(f.encode()) + 1 for f in folders), len(names), 0) + records + directory + names + payload
 
 def npc_nontext_payloads(path):
     return tr._open_plugin(path, lambda mm, sz: {
@@ -1076,7 +1026,6 @@ class GapSmoke(_ProfileBase, unittest.TestCase):
         self.assertEqual((b"???", b"???", b"What?? Really?"), (parsed[0x000999], parsed[0x000998], parsed[0x000997]))
         for v in parsed.values():
             self.assertNotIn("\ufffd", v.decode("utf-8"))
-
         sky_il_cn = raw_table([(0x00021E, cn_map[0x00021E]), (0x0001B9, cn_map[0x0001B9]), (0x000999, cn_map[0x000999])], "ilstrings")
         sky_il_en = raw_table([(0x00021E, en_map[0x00021E]), (0x0001B9, en_map[0x0001B9]), (0x000999, en_map[0x000999])], "ilstrings")
         sky_st_cn = raw_table([(0x01050C, cn_map[0x01050C])], "strings")
@@ -1091,7 +1040,6 @@ class GapSmoke(_ProfileBase, unittest.TestCase):
             "strings/dawnguard_chinese.strings": dg_st_cn,
             "strings/dawnguard_english.strings": dg_st_en,
         }, version=105, compressed=True))
-
         sky_esp = plugin_bytes([group("DIAL", group(U32(0x800), record("INFO", 0x801, [sub("NAM1", U32(0x00021E))]), 7)),
                                 group("WEAP", record("WEAP", 0x802, [sub("FULL", U32(0x01050C))]))], localized=True)
         dg_esp = plugin_bytes([group("WEAP", record("WEAP", 0x810, [sub("FULL", U32(0x000401))]))], localized=True)
@@ -1131,6 +1079,3 @@ class GapSmoke(_ProfileBase, unittest.TestCase):
         self._install_fill(p1["fill"], ["Base Game", "CHT - Base", "Alternate Perspective"], ["Skyrim.esm", "Dawnguard.esm", "AlternatePerspective.esp"])
         p2 = tr.cht_pipeline(self.ctx, self.base / "repair-pipe-2", empty_hand)
         self.assertEqual(emitted, {r["relative"]: Path(r["path"]).read_bytes() for r in p2["fill"]["resource_files"]})
-
-if __name__ == "__main__":
-    unittest.main()

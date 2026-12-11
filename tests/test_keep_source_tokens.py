@@ -10,7 +10,6 @@ KEPT = ("[/AttackCombE/]", "[/bp/]", "[BFCO-BaseTweaks-STYLE1]", "[isDWequipFX-p
 DIRECTIONS = ("[Cough]", "[Sigh]", "[Invisible]", "[Clear throat]", "[Blue Thistle]", "[Kissing]", "[Brief laughter]", "[Cut bonds]",
               "[Hidden]", "[Nod]", "[Wink]", "[Yawn]", "[Selects gift item]", "[Light snoring]", "[Heavy Cough]", "[Placeholder]")
 
-
 class KeptSourceTokenTests(unittest.TestCase):
     def test_kept_tokens_directions_identifiers_book_markup_and_todo_accounting(self):
         words = {"attack", "power", "perk", "bp", "style"}
@@ -35,7 +34,3 @@ class KeptSourceTokenTests(unittest.TestCase):
         self.assertEqual(({"strings": 6, "unique": 6}, 2, 2), (todo["kept_source"], todo["strings"], todo["unique"]))
         self.assertEqual(set(real_texts), {i["en"] for b in tr.todo_batches(scan) for i in b})
         self.assertEqual(set(KEPT) | set(real_texts), {i["en"] for b in tr.todo_batches(scan, include_kept_source=True) for i in b})
-
-
-if __name__ == "__main__":
-    unittest.main()

@@ -76,7 +76,6 @@ class AcquireOnlySmoke(FakeMO2, unittest.TestCase):
         with mock.patch.object(modops.time, "sleep", side_effect=AssertionError("default inventory must not wait")):
             code, output, _ = self.execute([row], {modops.md5(archive): [{"modId": 501, "fileId": 502}]})
         self.assertEqual((3, True, before, False), (code, "MISSING 501:502" in output, self.file_snapshot(browser), (self.ctx.downloads / "browser.zip").exists()))
-
         renamed = self.archive(self.ctx.downloads / "Browser Name 555 1.0 xyz.zip", b"renamed bytes")
         code2, out2, _ = self.execute([self.row("Renamed Nexus", 555, 666, "catalogue-name.zip"), self.row("Wrong Id Nexus", 555, 667, "wrong-id.zip")],
                                       {modops.md5(renamed): [{"modId": 555, "fileId": 666}]})
@@ -114,7 +113,6 @@ class AcquireOnlySmoke(FakeMO2, unittest.TestCase):
             code, output, _ = self.execute([github, direct, wrong], {})
         self.assertEqual((3, payload, []), (code, (self.ctx.downloads / "fetch.zip").read_bytes(), list((self.mo2 / "mods").iterdir())))
         self.assertTrue(all(s in output for s in ("FETCH-FAILED entry=Direct Wrong", "FOUND entry=GitHub Fetch archive=fetch.zip source=downloads", "FOUND entry=Direct Fetch archive=direct-fetch.zip source=downloads")))
-
         self.download_effect = None
         no_dig = self.entry("GitHub No Digest", kind="github", archive="nodigest.zip", repo="owner/repo", tag="v1")
         with mock.patch.object(modops, "github_asset", side_effect=modops.ModopsError("missing publisher SHA256")):
@@ -130,14 +128,12 @@ class AcquireOnlySmoke(FakeMO2, unittest.TestCase):
         code, output, _ = self.execute([row], {})
         self.assertEqual((0, before, False), (code, self.file_snapshot(folder), (self.ctx.downloads / "modops-nexus-click.html").exists()))
         self.assertTrue("inspecting 0 required archive(s)" in output and "found 0, missing 0; exit 0" in output)
-
         with mock.patch.object(modops, "run_go", side_effect=AssertionError("go must not run")) as run:
             for option in ("--dry-run", "--play", "--compact"):
                 with self.subTest(option=option), contextlib.redirect_stderr(io.StringIO()) as errors, self.assertRaises(SystemExit) as raised:
                     modops.main(self.cli(option))
                 self.assertEqual((2, True), (raised.exception.code, "--acquire-only cannot be combined" in errors.getvalue()))
             run.assert_not_called()
-
         timed = self.row("Timed Missing", 1011, 1012, "timed.zip")
         self.catalog([timed])
         out = io.StringIO()
@@ -145,19 +141,16 @@ class AcquireOnlySmoke(FakeMO2, unittest.TestCase):
             c_wait = modops.run_acquire_only_inventory(self.ctx, [timed], wait_seconds=7)
         kw = scanned.call_args.kwargs
         self.assertEqual((3, 7, True, None, True, True), (c_wait, kw["wait_seconds"], kw["inventory_only"], kw["on_ready"], kw["force"], "wait up to 7s" in out.getvalue()))
-
         clock, sleeps = [0.0], []
         with mock.patch.object(modops.time, "monotonic", side_effect=lambda: clock[0]), \
              mock.patch.object(modops.time, "sleep", side_effect=lambda s: (sleeps.append(s), clock.__setitem__(0, clock[0] + s))), \
              mock.patch.object(modops, "nexus_hash_batch", side_effect=AssertionError("empty folder must not query")):
             found = modops.resolve_nexus(self.ctx, [self.row("Timed Nexus", 2011, 2012, "timed.zip")], wait_seconds=3, inventory_only=True)
         self.assertEqual(({}, [3], 3, True), (found, sleeps, clock[0], (self.ctx.downloads / "modops-nexus-click.html").exists()))
-
         ni = self.row("No Install", 7001, 7002, "no-install.zip")
         for fn in (modops.acquire, modops.resolve_nexus):
             with self.assertRaisesRegex(modops.ModopsError, "install callback"):
                 fn(self.ctx, [ni], inventory_only=True, on_ready=mock.Mock())
-
         loose = self.entry("Loose DLL", kind="nexus", modid=110, fileid=111, archive="dll.zip", plugins=[])
         l_dir = self.mo2 / "mods" / loose["name"]
         l_dir.mkdir()
@@ -166,6 +159,3 @@ class AcquireOnlySmoke(FakeMO2, unittest.TestCase):
         self.ctx.acquire_only = True
         modops.requires_install(self.ctx, loose)
         self.assertEqual((b_loose, False), (self.file_snapshot(l_dir), (l_dir / "SKSE").exists()))
-
-if __name__ == "__main__":
-    unittest.main()

@@ -67,7 +67,6 @@ class Driver(unittest.TestCase):
             on_disk = json.loads(path.read_text(encoding="utf-8"))
             self.assertEqual((world, "PASS", False), (on_disk, on_disk["status"], Path(str(path) + ".tmp").exists()))
             self.assertTrue(all(on_disk["visits"][k]["status"] == "PASS" and on_disk["visits"][k]["crash_log"] is None and on_disk["visits"][k]["time"] and on_disk["visits"][k]["cell"]["cell_form_id"] for k in ("whiterun", "dungeon")))
-
         clock, sample, tick = self.make(["riverwood"] + ["loading"] * 200)
         visits, failure, _ = mv.run_visits(send_for=lambda c, b: dict(SENT), sample=sample, tick=tick, alive=lambda: True, crash_probe=lambda: None, clock=lambda: clock["t"], arrival_timeout=5.0)
         self.assertEqual((("whiterun", "LOADING_NOT_FINISHED"), "NOT_RUN", "VISIT_WHITERUN_LOADING_NOT_FINISHED"), (failure, visits["dungeon"]["status"], mv.failure_reason(failure)))
@@ -163,16 +162,13 @@ class Stage(unittest.TestCase):
         self.assertEqual("NATIVE_NOT_READY", wq.native_world_sample(nat)["reason"])
         nat.reply = wq.NativeQAError("NATIVE_REPLY_TIMEOUT")
         self.assertFalse(wq.native_world_sample(nat)["loaded"])
-
         self.assertFalse(self.run_stage(lambda: self.fail("SkyLink"), sky_ok=False, native_sample=self.sample_fn(self.PASSING)))
         self.assertEqual((["PASS", "PASS"], "native_loaded_world", "native_loaded_world"), ([self.res["visits"][k]["status"] for k in ("whiterun", "dungeon")], self.sent_proof["source"], self.evidence["visits_world_source"]))
         self.assertFalse(self.run_stage(self.sample_fn(self.PASSING)))
         self.assertEqual((["PASS", "PASS"], "PASS", ["visit-whiterun-before", "visit-dungeon-before"], True), ([self.res["visits"][k]["status"] for k in ("whiterun", "dungeon")], self.res["status"], self.labels, self.sent_proof["verified"]))
-
         b1 = wq.NativeSessionBudget(wq.native_step_cost_s("visit") + wq.NATIVE_TAIL_S - 1, clock=lambda: self.t["now"])
         self.assertTrue(self.run_stage(self.sample_fn(self.PASSING), visit_fits=lambda s: b1.fits("visit")))
         self.assertEqual(("UNVERIFIED", "NATIVE_SESSION_BUDGET", [], ["NOT_RUN", "NOT_RUN"]), (self.res["status"], self.res["reason"], self.labels, [self.res["visits"][k]["status"] for k in ("whiterun", "dungeon")]))
-
         spent, b2 = {"n": 0}, wq.NativeSessionBudget(wq.native_step_cost_s("visit") + wq.NATIVE_TAIL_S + 5, clock=lambda: self.t["now"])
         def fits_resend(spec):
             spent["n"] += 1
@@ -180,14 +176,12 @@ class Stage(unittest.TestCase):
             return b2.fits("visit")
         self.assertTrue(self.run_stage(self.sample_fn(self.PASSING), recover=lambda: True, sender_status=["REFUSED_FOREGROUND", "SENT"], visit_fits=fits_resend))
         self.assertEqual(("UNVERIFIED", "NATIVE_SESSION_BUDGET", ["NOT_RUN", "NOT_RUN"], ["visit-whiterun-before"]), (self.res["status"], self.res["reason"], [self.res["visits"][k]["status"] for k in ("whiterun", "dungeon")], self.labels))
-
         b3 = wq.NativeSessionBudget(wq.native_step_cost_s("visit") + wq.NATIVE_TAIL_S + 5, clock=lambda: self.t["now"])
         self.assertTrue(self.run_stage(self.sample_fn(self.PASSING), visit_fits=lambda s: b3.fits("visit")))
         self.assertEqual(("PASS", ("NOT_RUN", "NATIVE_SESSION_BUDGET"), "NATIVE_SESSION_BUDGET", ["visit-whiterun-before"]), (self.res["visits"]["whiterun"]["status"], (self.res["visits"]["dungeon"]["status"], self.res["visits"]["dungeon"]["reason"]), self.res["reason"], self.labels))
         b_ok = wq.NativeSessionBudget(900.0, clock=lambda: self.t["now"])
         self.assertFalse(self.run_stage(self.sample_fn(self.PASSING), visit_fits=lambda s: b_ok.fits("visit")))
         self.assertEqual(("PASS", []), (self.res["status"], b_ok.skipped))
-
         self.assertTrue(self.run_stage(self.sample_fn(["riverwood"] * 121)))
         self.assertEqual(("UNVERIFIED", "VISIT_WHITERUN_WRONG_CELL", "NOT_RUN"), (self.res["status"], self.res["reason"], self.res["visits"]["dungeon"]["status"]))
         self.assertTrue(self.run_stage(self.sample_fn(["riverwood", "loading"]), crash="C:/c/crash-1.log"))
@@ -250,6 +244,3 @@ class Stage(unittest.TestCase):
         # the focus resend starts from the fresh cell, so a stuck coc there is retried
         self.assertFalse(self.run_stage(self.sample_fn(["riverwood", "dungeon"] + ["dungeon"] * 14 + ["loading"] + ["whiterun"] * 8 + ["loading"] + ["dungeon"] * 8), recover=lambda: True, sender_status=["REFUSED_FOREGROUND", "SENT"]))
         self.assertEqual(("PASS", "SENT", True), (self.res["visits"]["whiterun"]["status"], self.res["visits"]["whiterun"]["coc_retry"]["status"], "visit-whiterun-retry-before" in self.labels))
-
-if __name__ == "__main__":
-    unittest.main()

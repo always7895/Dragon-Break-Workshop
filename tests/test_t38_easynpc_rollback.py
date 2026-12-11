@@ -150,5 +150,3 @@ class UiTreeEvidenceTests(unittest.TestCase):
         self.assertTrue(raw.startswith(b"\xef\xbb\xbf") and b"\r" not in raw and all(n in text for n in ("function Get-UiTree", "function Find-StepScope", "function Invoke-ClickWithRetry", "function Normalize-UiName", "ControlType.ProgrammaticName", "ControlType.ListItem", "PostMessageW", "0x00F5", "AutomationId", "$report.tree = @(Get-UiTree", '-replace "&", ""')) and text.index("function Normalize-UiName") < text.index("$spec = Get-Content"))
         start = ag.ui_steps("texgen", "High", ["Tamriel"])["start_steps"][0]
         self.assertTrue(start["window"] == "TexGen Options" and "&Start" in start["fallbacks"])
-if __name__ == "__main__":
-    unittest.main()

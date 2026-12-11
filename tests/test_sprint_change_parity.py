@@ -51,6 +51,3 @@ class HistoricalSprintParity(unittest.TestCase):
         names = lambda s: {getattr(x, "name", "") for x in ast.parse(s).body if isinstance(x, (ast.FunctionDef, ast.ClassDef))}
         old_n, new_n = names(old_s), names(new_s)
         self.assertTrue("_smoke_papyrus_followup" in new_n and "_smoke_papyrus_followup" not in old_n and "run_action_qa" in new_n)
-
-if __name__ == "__main__":
-    unittest.main()

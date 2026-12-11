@@ -3,7 +3,6 @@ from fixture import FakeMO2, modops
 from test_smoke_sort import real_tes4, tes4
 import modops_translate as tr
 
-
 class ChtProfileRetentionSmoke(FakeMO2, unittest.TestCase):
     def setUp(self):
         super().setUp()
@@ -29,19 +28,13 @@ class ChtProfileRetentionSmoke(FakeMO2, unittest.TestCase):
         enabled = [r for r in (self.ctx.profile_dir / "modlist.txt").read_text(encoding="utf-8").splitlines() if r.startswith("+")]
         active = [r[1:] for r in (self.ctx.profile_dir / "plugins.txt").read_text(encoding="utf-8").splitlines() if r.startswith("*")]
         self.assertTrue(enabled[0] == "+" + tr.FILL_MOD and active.index("ZZ-Base.esp") < active.index("AA-Fill.esp"))
-
         self._prof("-")
         modops.write_profile(self.ctx, self.entries)
         self.assertTrue("-" + tr.FILL_MOD in (self.ctx.profile_dir / "modlist.txt").read_text(encoding="utf-8").splitlines()
                         and "*AA-Fill.esp" not in (self.ctx.profile_dir / "plugins.txt").read_text(encoding="utf-8").splitlines())
-
         self._prof("+")
         (self.mo2 / "mods/Provider/ZZ-Base.esp").write_bytes(tes4(["AA-Fill.esp"]))
         before = {n: (self.ctx.profile_dir / n).read_bytes() for n in ("modlist.txt", "plugins.txt", "loadorder.txt")}
         with self.assertRaises(modops.ModopsError):
             modops.write_profile(self.ctx, self.entries)
         self.assertEqual(before, {n: (self.ctx.profile_dir / n).read_bytes() for n in before})
-
-
-if __name__ == "__main__":
-    unittest.main()

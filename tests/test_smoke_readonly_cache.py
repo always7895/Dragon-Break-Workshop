@@ -158,6 +158,3 @@ class ProfileIsolationAndFomodSmoke(FakeMO2, unittest.TestCase):
         modops.install_sources(ET.fromstring('<files><file source="nested/keep.txt"/><file source="other/flatten.txt" destination=""/><file source="third/dir.txt" destination="dest/"/></files>'), root, target)
         self.assertEqual((b"keep", b"flat", b"directory", False),
                          ((target / "nested/keep.txt").read_bytes(), (target / "flatten.txt").read_bytes(), (target / "dest/dir.txt").read_bytes(), (target / "keep.txt").exists() or (target / "other").exists()))
-
-if __name__ == "__main__":
-    unittest.main()

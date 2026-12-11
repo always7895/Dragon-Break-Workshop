@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from fixture import FakeMO2
 import modops_translate as tr
-from test_smoke_translate import group, plugin_bytes, record, strings_file, sub, z
+from _helpers import group, plugin_bytes, record, strings_file, sub, z
 
 class Last305Smoke(FakeMO2, unittest.TestCase):
     def mod(self, mod, files):
@@ -75,6 +75,3 @@ class Last305Smoke(FakeMO2, unittest.TestCase):
         reasons = [x["reason"] for x in r4["skipped"]["gaps"] if x["text"] == "Coastal greeting"]
         self.assertTrue(len(b4.gaps) >= 1 and r4["files"] == [] and len(reasons) == 1 and msg in reasons[0]
                         and any(msg in x["reason"] for x in r4["skipped"]["records"]) and any(x["text"] == "Coastal greeting" for x in a4.gaps))
-
-if __name__ == "__main__":
-    unittest.main()

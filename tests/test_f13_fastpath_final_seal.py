@@ -57,5 +57,3 @@ class FinalSealTests(unittest.TestCase):
         self.assertFalse(miss())
         with mock.patch.object(modops_done, "_grass_cache_status", return_value="GENERATED"):
             self.assertTrue(miss())
-if __name__ == "__main__":
-    unittest.main()
