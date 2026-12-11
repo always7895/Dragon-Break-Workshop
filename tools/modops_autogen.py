@@ -61,6 +61,18 @@ def output_row_matches(name, base):
     low, key = str(name).casefold(), base.casefold()
     return low == key or low.startswith(key + " - ")
 def hidden_outputs(tools): return [t["output_mod"] if isinstance(t, dict) else DEFAULT_TOOLS[t]["output_mod"] for t in tools]
+def _enable_lod_mod(profile_dir: Path, mod_name: str):
+    path = Path(profile_dir) / "modlist.txt"
+    if not mod_name or not path.is_file(): return False
+    raw, key, changed = path.read_bytes(), mod_name.casefold(), False
+    text, bom = (raw[3:].decode("utf-8"), b"\xef\xbb\xbf") if raw.startswith(b"\xef\xbb\xbf") else (raw.decode("utf-8"), b"")
+    out = []
+    for line in text.splitlines(keepends=True):
+        if line.rstrip(CRLF).startswith("-") and line.rstrip(CRLF)[1:].casefold() == key:
+            line, changed = "+" + line[1:], True
+        out.append(line)
+    if changed: atomic_replace_bytes(path, bom + "".join(out).encode("utf-8"))
+    return changed
 def _worldqa_sidecars(path):
     import modops_worldqa as wq
     return wq._sidecars(Path(path))
@@ -443,6 +455,7 @@ def autogen_lod(ctx, spec, hooks: Hooks, *, snapshot, restore, ensure_xedit, fre
                 else:
                     register_fresh_output(ctx, mod_name, "lod", state_path, fingerprint)
                     result["tools"][key] = {"evidence": "REUSED_CURRENT", "mod": mod_name, "reused": True}
+                if mod_name: _enable_lod_mod(ctx.profile_dir, mod_name)
                 continue
             tool["output_dir"].mkdir(parents=True, exist_ok=True)
             if tool.get("native_output_dir"): shutil.rmtree(tool["native_output_dir"], ignore_errors=True)
@@ -452,6 +465,7 @@ def autogen_lod(ctx, spec, hooks: Hooks, *, snapshot, restore, ensure_xedit, fre
                 ev = run_gui_tool(hooks, tool, evidence_path=work / f"{key}-evidence.json")
             ev["hidden_outputs"] = tool["hidden_outputs"]
             inst = install_output(ctx, snapshot, restore, produced_output_dir(tool), resolve_output_mod(mods, tool["output_mod"]), schema="modops.lod-auto.v1", fingerprint=fingerprint, extra={"tool": key, "preset": preset})
+            _enable_lod_mod(ctx.profile_dir, inst["mod"])
             installed_snaps.append((inst["mod"], inst.get("snapshot")))
             result["tools"][key] = {"evidence": ev["status"], **inst}
             register_fresh_output(ctx, inst["mod"], "lod", state_path, fingerprint)

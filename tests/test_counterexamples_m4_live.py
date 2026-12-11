@@ -190,5 +190,15 @@ class CounterexamplesM4Live(unittest.TestCase):
         self.assertEqual("PASS", lg.gate_community_shaders(sample, expect_fg=False)["status"])
         self.assertEqual("UNVERIFIED", lg.gate_community_shaders(sample, expect_fg=True)["status"])
 
+    def test_ce26_autogen_lod_enables_disabled_texgen_for_dyndolod(self):
+        import modops_autogen as ag
+        with tempfile.TemporaryDirectory() as td:
+            prof = Path(td)
+            ml = prof / "modlist.txt"
+            ml.write_text("+A\n-TexGen Output - E114\n-DynDOLOD Output - E115\n+B\n", encoding="utf-8")
+            self.assertTrue(ag._enable_lod_mod(prof, "TexGen Output - E114"))
+            self.assertEqual("+A\n+TexGen Output - E114\n-DynDOLOD Output - E115\n+B\n", ml.read_text(encoding="utf-8"))
+            self.assertFalse(ag._enable_lod_mod(prof, "TexGen Output - E114"))
+
 if __name__ == "__main__":
     unittest.main()
