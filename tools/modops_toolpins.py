@@ -1,11 +1,9 @@
 """One SHA-256 pin table for every executable tool go runs, plus the .NET each one needs."""
-from __future__ import annotations
 import json, os, re
 from pathlib import Path
 from modops_shared import hash_file
 from modops_tool_engine import manifest
-class ToolPinError(ValueError):
-    """A tool executable or its runtime does not match the pin table."""
+class ToolPinError(ValueError): """A tool executable or its runtime does not match the pin table."""
 def _m(name): return manifest(name)["pin"]
 TOOL_PINS = {"7zip": {"label": "7-Zip", "version": "26.02 x64 (installer) / 26.06 extra 7za.exe", "source": "https://www.7-zip.org/a/7z2602-x64.exe; https://github.com/ip7z/7zip/releases/download/26.06/7z2606-extra.7z", "env": "MODOPS_7Z", "sha256": {"83967f1b02b43c4efeda302795722c809e0e81b8307de73558d10484d5676a7d": "7z.exe 26.02 x64", "dd3757f31c97e33776f2590317d4fb12f2da075db3dbb1e3f94d0f2a01d84ffa": "x64/7za.exe 26.06", "5f891b035cc23fa7923c135cf22b6d97464c61858a96a374b9ce365ed2ffb566": "7za.exe 26.06 (x86)"}, "dotnet": None}, "pandora": _m("pandora"),
     "loot": {"label": "LOOT", "version": "0.29.2", "source": "https://github.com/loot/loot/releases/download/0.29.2/loot_0.29.2-win64.7z", "env": "MODOPS_LOOT_EXE", "sha256": {"4487f04ab02fc438efadeb3595979b198272356e9d9f064c52d1b39d9bdcec98": "LOOT.exe 0.29.2"}, "dotnet": None}, "xedit": _m("xedit_check"), "xlodgen": _m("xlodgen"), "texgen": _m("texgen"), "dyndolod": _m("dyndolod"),
@@ -52,8 +50,7 @@ def registered_install_location():
     except ImportError: return None
     for view in (winreg.KEY_WOW64_32KEY, winreg.KEY_WOW64_64KEY):
         try:
-            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\dotnet\Setup\InstalledVersions\x64", 0, winreg.KEY_READ | view) as key:
-                val, kind = winreg.QueryValueEx(key, "InstallLocation")
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\dotnet\Setup\InstalledVersions\x64", 0, winreg.KEY_READ | view) as key: val, kind = winreg.QueryValueEx(key, "InstallLocation")
             if kind in (winreg.REG_SZ, winreg.REG_EXPAND_SZ) and isinstance(val, str) and val.strip(): return os.path.expandvars(val.strip())
         except OSError: continue
     return None
@@ -84,8 +81,7 @@ def required_frameworks(runtimeconfig):
     rows = list(opts.get("frameworks") or []) + ([opts["framework"]] if isinstance(opts.get("framework"), dict) else [])
     default, valid_rf, out = opts.get("rollForward", "Minor"), {p.casefold() for p in ROLL_FORWARD}, []
     for row in rows:
-        if not (isinstance(row, dict) and isinstance(row.get("name"), str) and isinstance(row.get("version"), str)):
-            raise ToolPinError(f"{runtimeconfig}: malformed framework entry")
+        if not (isinstance(row, dict) and isinstance(row.get("name"), str) and isinstance(row.get("version"), str)): raise ToolPinError(f"{runtimeconfig}: malformed framework entry")
         policy = row.get("rollForward", default)
         if not isinstance(policy, str) or policy.casefold() not in valid_rf: raise ToolPinError(f"{runtimeconfig}: unknown rollForward {policy!r}")
         out.append((row["name"], row["version"], policy))

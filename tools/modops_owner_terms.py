@@ -11,13 +11,10 @@ class Rule:
     def __init__(self, id, trigger, pairs, scope, reason, accept=()):
         self.id, self.trigger, self.pairs = id, trigger, pairs
         self.scope, self.reason, self.accept = scope, reason, tuple(accept)
-    def forms(self):
-        return tuple(dict.fromkeys((*(new for _old, new in self.pairs), *self.accept)))
-    def matches(self, english):
-        return isinstance(english, str) and self.trigger.search(english) is not None
+    def forms(self): return tuple(dict.fromkeys((*(new for _old, new in self.pairs), *self.accept)))
+    def matches(self, english): return isinstance(english, str) and self.trigger.search(english) is not None
 def _req(ok, msg):
-    if not ok:
-        raise ValueError(msg)
+    if not ok: raise ValueError(msg)
 def _parse(data):
     _req(isinstance(data, dict) and data.get("schema") == SCHEMA and isinstance(data.get("rules"), list), "owner terms: bad schema")
     rules, seen = [], set()
@@ -27,55 +24,43 @@ def _parse(data):
         _req(isinstance(rid, str) and rid and rid not in seen and isinstance(trig, str), "owner terms: rule needs a unique id and a trigger")
         _req(flags in ("", "i"), f"owner terms {rid}: flags must be '' or 'i'")
         seen.add(rid)
-        try:
-            regex = re.compile(trig, re.I if flags == "i" else 0)
-        except re.error as exc:
-            raise ValueError(f"owner terms {rid}: bad trigger ({exc})") from None
+        try: regex = re.compile(trig, re.I if flags == "i" else 0)
+        except re.error as exc: raise ValueError(f"owner terms {rid}: bad trigger ({exc})") from None
         pairs = []
         for p in row.get("replace", ()):
-            _req(isinstance(p, list) and len(p) == 2 and all(isinstance(x, str) and x for x in p) and p[0] != p[1],
-                 f"owner terms {rid}: replace needs [old, new] strings")
+            _req(isinstance(p, list) and len(p) == 2 and all(isinstance(x, str) and x for x in p) and p[0] != p[1], f"owner terms {rid}: replace needs [old, new] strings")
             pairs.append((p[0], p[1]))
         _req(bool(pairs), f"owner terms {rid}: no replacements")
         _req(not any(old in new for old, _ in pairs for _, new in pairs), f"owner terms {rid}: a new form contains an old form")
-        for field in ("scope", "reason"):
-            _req(isinstance(row.get(field), str) and row[field].strip(), f"owner terms {rid}: {field} is required")
+        for field in ("scope", "reason"): _req(isinstance(row.get(field), str) and row[field].strip(), f"owner terms {rid}: {field} is required")
         accept = row.get("accept", [])
         _req(isinstance(accept, list) and all(isinstance(x, str) and x for x in accept), f"owner terms {rid}: accept must be a list of strings")
         rules.append(Rule(rid, regex, tuple(pairs), row["scope"], row["reason"], accept))
     return tuple(rules)
 def load_rules(path=None):
     path = Path(path or DEFAULT_PATH)
-    try:
-        st = path.stat()
-    except OSError:
-        return ()
+    try: st = path.stat()
+    except OSError: return ()
     key = (str(path), st.st_size, st.st_mtime_ns)
     if key not in _CACHE:
         _CACHE.clear()
         _CACHE[key] = _parse(read_json(path))
     return _CACHE[key]
 def digest(path=None):
-    try:
-        return hash_file(Path(path or DEFAULT_PATH))
-    except OSError:
-        return None
+    try: return hash_file(Path(path or DEFAULT_PATH))
+    except OSError: return None
 def apply(english, cht, rules=None):
-    if not (isinstance(english, str) and isinstance(cht, str)):
-        return cht
+    if not (isinstance(english, str) and isinstance(cht, str)): return cht
     for rule in (load_rules() if rules is None else rules):
         if rule.matches(english):
-            for old, new in rule.pairs:
-                cht = cht.replace(old, new)
+            for old, new in rule.pairs: cht = cht.replace(old, new)
     return cht
 def apply_table(entries, rules=None):
     rules = load_rules() if rules is None else rules
     return {en: apply(en, cht, rules) for en, cht in entries.items()} if rules else dict(entries)
 def old_forms(english, cht, rules=None):
-    if not (isinstance(english, str) and isinstance(cht, str)):
-        return []
+    if not (isinstance(english, str) and isinstance(cht, str)): return []
     return [(r.id, o, n) for r in (load_rules() if rules is None else rules) if r.matches(english) for o, n in r.pairs if o in cht]
 def missing_forms(english, cht, rules=None):
-    if not (isinstance(english, str) and isinstance(cht, str)):
-        return []
+    if not (isinstance(english, str) and isinstance(cht, str)): return []
     return [(r.id, r.forms()) for r in (load_rules() if rules is None else rules) if r.matches(english) and not any(f in cht for f in r.forms())]

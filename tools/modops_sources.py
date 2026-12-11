@@ -1,19 +1,16 @@
 """Requirement source adapter boundary (Nexus and GitHub only) and the M3 4-tier community gate."""
-from __future__ import annotations
 import json, re
 from pathlib import Path
 from urllib.parse import urlsplit
 import modops_add as add
 COMMUNITY_SOURCES = Path(__file__).resolve().parents[1] / "config" / "community-sources.json"
-class SourceRefused(RuntimeError):
-    code = property(lambda self: self.args[0])
+class SourceRefused(RuntimeError): code = property(lambda self: self.args[0])
 def community_policy(path=COMMUNITY_SOURCES):
     data = json.loads(Path(path).read_text(encoding="utf-8"))
     if data.get("schema") != "modops.community-sources.v1": raise ValueError("community-sources.json: wrong schema")
     return data
 def check_community_source(url, files=(), *, name=None, sha256=None, advisory=False, policy=None, scanner=None):
-    """Tier (0-3) a community source may be used at, or SourceRefused(code). Fail-closed: Class B
-    files need a sha256 pin, Class C binaries need Tier 0/2 plus a CLEAN D-9 scan of local paths."""
+    """Tier (0-3) a community source may be used at, or SourceRefused(code). Fail-closed: Class B files need a sha256 pin, Class C binaries need Tier 0/2 plus a CLEAN D-9 scan of local paths."""
     pol = policy or community_policy()
     if advisory and not pol["advisory_registries"]["keys"]: raise SourceRefused("NO_TRUSTED_KEYS_REFUSE_ALL")
     if name and any(s["name"].casefold() == str(name).casefold() and s["status"] == "UNRESOLVED_REFUSED" for s in pol["site_classification"]): raise SourceRefused("UNRESOLVED_REFUSED", name)
@@ -31,8 +28,7 @@ def check_community_source(url, files=(), *, name=None, sha256=None, advisory=Fa
         import modops_elevate  # D-9 hook: without a scanner every binary is NOT_CLEAN
         if tier not in (0, 2) or modops_elevate.scan_files(binaries, scanner=scanner)["status"] != "CLEAN": raise SourceRefused(pol["refusal_codes"]["C"], host)
     return tier
-class RequirementsSchemaError(RuntimeError):
-    """GraphQL schema/validation failure: halt the whole batch, never cache."""
+class RequirementsSchemaError(RuntimeError): """GraphQL schema/validation failure: halt the whole batch, never cache."""
 def requirement_modid(requirement):
     if not isinstance(requirement, dict): return None
     val = requirement.get("modId", requirement.get("modid"))

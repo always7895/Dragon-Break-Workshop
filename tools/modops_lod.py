@@ -8,8 +8,7 @@ LOD_PLUGIN_KEYS = (LOD_ESM, LOD_ESP, OCCLUSION)
 LOD_TAIL_PREFIXES = ("modops - conflict patch", "modops - cht fill", "modops - face forward")
 GATES_FILE, GATES_SCHEMA = "modops-lod-gates.json", "modops.lod-gates.v1"
 def _os_list(fn):
-    try:
-        return fn()
+    try: return fn()
     except OSError: return []
 def _plugins(folder: Path): return _os_list(lambda: [p for p in folder.iterdir() if p.is_file() and p.suffix.casefold() in PLUGIN_SUFFIXES])
 def _matches(name: str, base: str) -> bool:
@@ -107,8 +106,7 @@ def lock_lod_order(profile_dir, is_master, write_text, tail=(), masters_of=None)
                     if k in lo_rows: last_key, seen_existing = k, True
                     elif seen_existing: after.setdefault(last_key, []).append(n)
                     else: before_first.append(n)
-                if not existing_placed:
-                    lo_kept = lo_kept + list(placed)
+                if not existing_placed: lo_kept = lo_kept + list(placed)
                 else:
                     first_key, slot_set, rebuilt = existing_placed[0].casefold(), set(existing_slots), []
                     for idx, ln in enumerate(lo_kept):
@@ -142,8 +140,7 @@ def post_lod_report(ctx, capacity_result, *, implicit, is_master, is_light, fing
     if full > FULL_LIMIT or light > LIGHT_LIMIT: problems.append(f"PLUGIN_BUDGET: full {full}/{FULL_LIMIT}, light {light}/{LIGHT_LIMIT}")
     game = getattr(ctx, "game", None)
     refs = count_refs(ctx.mo2, profile, (Path(game) / "Data") if game else None, implicit=extra)
-    if refs.get("error") or refs.get("missing") or refs.get("unreadable"):
-        problems.append("REFS_UNVERIFIED: " + str(refs.get("error") or (refs.get("missing") or refs.get("unreadable"))[:5]))
+    if refs.get("error") or refs.get("missing") or refs.get("unreadable"): problems.append("REFS_UNVERIFIED: " + str(refs.get("error") or (refs.get("missing") or refs.get("unreadable"))[:5]))
     elif int(refs.get("spec_count", 0)) >= FAIL_THRESHOLD: problems.append(f"REFS_OVER_LIMIT: {refs['spec_count']} >= {FAIL_THRESHOLD}")
     return {"schema": GATES_SCHEMA, "status": "FAIL" if problems else "PASS", "problems": problems, "fingerprint": built, "lod_plugins": {n: i + 1 for i, n in enumerate(active) if n.casefold() in LOD_PLUGIN_KEYS},
             "plugins": {"full": full, "light": light, "limit_full": FULL_LIMIT, "limit_light": LIGHT_LIMIT, "implicit_added": extra}, "refs": {"spec_count": refs.get("spec_count"), "total": refs.get("total"), "plugins": refs.get("plugins"), "limit": FAIL_THRESHOLD}}

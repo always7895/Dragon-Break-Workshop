@@ -41,8 +41,7 @@ def build_espfe(masters, globs):  # no timestamps, so compile(parse(compile(x)))
                                            + _sub(b"FLTV", struct.pack("<f", v))) for fid, e, f, v in globs], ESL_FLAG)
 def _wstr(text): return struct.pack("<H", len(text.encode("cp1252"))) + text.encode("cp1252")
 def build_q3_host_esl(script=INIT_SCRIPT):  # Q3 .pex binding lives here, never in the pure Q2 GLOB .esp
-    """One QUST (runtime FE<slot>800): Start Game Enabled | Run Once, alias 0 forced to PlayerRef carries the script,
-    so OnPlayerLoadGame reaches it (a Quest script never gets that event)."""
+    """One QUST (runtime FE<slot>800): Start Game Enabled | Run Once, alias 0 forced to PlayerRef carries the script, so OnPlayerLoadGame reaches it (a Quest script never gets that event)."""
     # shortcut: VMAD v5 layout (no quest script, empty fragment block, alias 0 object = this quest) follows xEdit; re-check by round-trip at fold-in
     alias = struct.pack("<Hhi", 0, 0, 1 << 24 | 0x800) + struct.pack("<hhH", 5, 2, 1) + _wstr(script) + b"\0" + struct.pack("<H", 0)
     vmad = struct.pack("<hhH", 5, 2, 0) + struct.pack("<bH", 2, 0) + _wstr("") + struct.pack("<H", 1) + alias
@@ -105,13 +104,11 @@ def extract_bsa_pex(bsa_path, rel_pex_path):  # BSA v105 with folder and file na
 def stage_vfs_psc(dest, providers):  # ascending MO2 priority, so the VFS winner is the copy left standing
     dest.mkdir(parents=True, exist_ok=True)
     for mod in map(Path, providers):
-        for f in sorted([*(mod / "Scripts" / "Source").glob("*.psc"), *(mod / "Source" / "Scripts").glob("*.psc")]):
-            shutil.copyfile(f, dest / f.name)
+        for f in sorted([*(mod / "Scripts" / "Source").glob("*.psc"), *(mod / "Source" / "Scripts").glob("*.psc")]): shutil.copyfile(f, dest / f.name)
 def _tool(ctx, name, tools_dir, **kw):  # Rule 02: tool binaries run only with an owner SHA-256 pin, never TOFU
     spec = json.loads((Path(tools_dir) / f"{name}.json").read_text(encoding="utf-8"))
     exe = Path(ctx.tool_root) / spec["exe"]
-    if not _HEX64.match(spec.get("sha256", "")) or hashlib.sha256(exe.read_bytes()).hexdigest() != spec["sha256"]:
-        raise ValueError(f"Q3_TOOL_UNPINNED: {name}")
+    if not _HEX64.match(spec.get("sha256", "")) or hashlib.sha256(exe.read_bytes()).hexdigest() != spec["sha256"]: raise ValueError(f"Q3_TOOL_UNPINNED: {name}")
     return [a.format(exe=exe, **kw) for a in spec["argv"]]
 def _normalize_pex(b):  # zero compile time and fix source/user/machine names: equal input, equal bytes (WN-07)
     if b[:4] != PEX_MAGIC or b[4] != 3 or b[6:8] != b"\0\1": raise ValueError("Q3_PEX_HASH_MISMATCH")
@@ -153,8 +150,7 @@ def build_classic_papyrus_patch(ctx, specs, *, runner=None, tools_dir=TOOLS_DIR,
         p = runner(_tool(ctx, "caprica", tools_dir, imports=src, out=out, src=src / (INIT_SCRIPT + ".psc")))
         if p.returncode or "warning" in (p.stdout + p.stderr).casefold(): raise ValueError("Q3_CAPRICA_COMPILE_FAILED")
         pex = _normalize_pex((out / (INIT_SCRIPT + ".pex")).read_bytes())
-    finally:
-        shutil.rmtree(stage, ignore_errors=True)
+    finally: shutil.rmtree(stage, ignore_errors=True)
     host = build_q3_host_esl()
     receipt = {"schema": "modops.classic-mcm.v1", "rev": rev, "esp_sha256": esp["sha256"], "pex_sha256": hashlib.sha256(pex).hexdigest(),
                "host_esl_sha256": hashlib.sha256(host).hexdigest(), "psc_providers_low_to_high": [Path(m).name for m in ctx.vfs_providers]}

@@ -1,5 +1,4 @@
 """Face Forward: a small generated override that repairs NPC faces whose head parts no longer exist."""
-from __future__ import annotations
 import hashlib, json, os, shutil, struct
 from pathlib import Path
 import modops_easynpc_check as chk
@@ -108,8 +107,7 @@ def validate(path, model, kept, flagged_rows):
     return problems
 def fingerprint(ctx_like, mods_dir, inputs=(), cache=None):
     cache, names = ({} if cache is None else cache), list(ctx_like.get("plugin_names") or ())
-    if (fills := [i for i, n in enumerate(names) if n.casefold().startswith(FILL_PREFIX)]):
-        names = names[:fills[-1] + 1] + [n for n in names[fills[-1] + 1:] if n.casefold().startswith(PATCH_PREFIX)]
+    if (fills := [i for i, n in enumerate(names) if n.casefold().startswith(FILL_PREFIX)]): names = names[:fills[-1] + 1] + [n for n in names[fills[-1] + 1:] if n.casefold().startswith(PATCH_PREFIX)]
     names = [n for n in names if n.casefold() != PLUGIN.casefold()]
     kept, rows, paths = {n.casefold() for n in names}, [names], {}
     for mod in ctx_like["mods_lowest_first"]:

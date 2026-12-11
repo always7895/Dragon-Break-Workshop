@@ -120,8 +120,7 @@ def handoff_gpu_to_skyrim(port, *, vram_usage=None, stage_min=0, http_get=None, 
     deadline = clock() + timeout_s
     while True:
         # shortcut: no DXGI reading (None) leaves /api/ps as the only evidence; grant_gpu_stage still refuses unverified VRAM
-        if not listed() and (not resident or (vram := probe()) is None or vram_floor_ok(*vram, stage_min)):
-            return {"ok": True, "status": "GPU_HANDED_OFF", "evicted": resident}
+        if not listed() and (not resident or (vram := probe()) is None or vram_floor_ok(*vram, stage_min)): return {"ok": True, "status": "GPU_HANDED_OFF", "evicted": resident}
         if clock() >= deadline: raise ModelGuardError("GPU_LEASE_REFUSED", "OLLAMA_EVICT_TIMEOUT")
         sleep(HANDOFF_POLL_S)
 _HELD = set()  # a Windows mutex is re-entrant for its owner thread, so in-process holders are tracked here

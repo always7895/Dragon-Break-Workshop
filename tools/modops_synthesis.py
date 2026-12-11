@@ -1,5 +1,4 @@
 """Pinned Synthesis 0.36.6 orchestration; standard library, no runtime builds."""
-from __future__ import annotations
 import contextlib, copy, hashlib, json, os, re, shutil, signal, subprocess, sys, tempfile, time, uuid
 from pathlib import Path, PurePosixPath
 from modops_conflicts import iter_records, ordered_mods, read_tes4

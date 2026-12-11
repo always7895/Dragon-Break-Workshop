@@ -5,26 +5,22 @@ _DATA = Path(__file__).resolve().parents[1] / "config" / "opencc"
 _VALUE = object()
 _CONTEXT_ST_PHRASES = {"姓范": ("姓范",), "姓余": ("姓余",)}
 def _str(text):
-    if not isinstance(text, str):
-        raise TypeError("s2twp input must be a string")
+    if not isinstance(text, str): raise TypeError("s2twp input must be a string")
     return text
 def _read_dictionary(name):
     entries, path = {}, _DATA / name
     for num, raw in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-        if not raw or raw.startswith("#"):
-            continue
+        if not raw or raw.startswith("#"): continue
         source, sep, rest = raw.partition("\t")
         values = tuple(rest.split()) if sep else ()
-        if not source or not values or source in entries:
-            raise ValueError(f"{path}:{num}: invalid or duplicate OpenCC row")
+        if not source or not values or source in entries: raise ValueError(f"{path}:{num}: invalid or duplicate OpenCC row")
         entries[source] = values
     return entries
 def _trie(entries):
     root = {}
     for source, values in entries.items():
         node = root
-        for ch in source:
-            node = node.setdefault(ch, {})
+        for ch in source: node = node.setdefault(ch, {})
         node[_VALUE] = values[0]
     return root
 def _longest_match(text, start, trie):
@@ -32,8 +28,7 @@ def _longest_match(text, start, trie):
     while end < len(text) and text[end] in node:
         node = node[text[end]]
         end += 1
-        if _VALUE in node:
-            best_end, best_val = end, node[_VALUE]
+        if _VALUE in node: best_end, best_val = end, node[_VALUE]
     return best_end, best_val
 def _replace_phrases(text, trie):
     out, pos = [], 0
@@ -59,31 +54,23 @@ def _tables():
             "tw_phrases": tw_p, "tw_phrase_trie": _trie(tw_p), "tw_variants": tw_v, "tw_variant_trie": _trie(tw_v),
             "simplified_only": frozenset(k for k, vals in st_c.items() if k not in trad and any(v != k for v in vals)),
             "one_to_many": frozenset(k for k, vals in st_c.items() if len(set(vals)) > 1)}
-def _convert_taiwan(text, tables):
-    return _replace_phrases(_replace_phrases(text, tables["tw_phrase_trie"]), tables["tw_variant_trie"])
-def simplified_conversion(text):
-    return "".join(v for _, v in _st_segments(text, _tables())) if _str(text) else ""
-def convert(text):
-    return _convert_taiwan(simplified_conversion(text), _tables()) if _str(text) else ""
+def _convert_taiwan(text, tables): return _replace_phrases(_replace_phrases(text, tables["tw_phrase_trie"]), tables["tw_variant_trie"])
+def simplified_conversion(text): return "".join(v for _, v in _st_segments(text, _tables())) if _str(text) else ""
+def convert(text): return _convert_taiwan(simplified_conversion(text), _tables()) if _str(text) else ""
 def has_simplified_phrase_difference(text):
     trie, pos = _tables()["st_phrase_trie"], 0
-    if not _str(text):
-        return False
+    if not _str(text): return False
     while pos < len(text):
         end, rep = _longest_match(text, pos, trie)
-        if rep is not None and text[pos:end] != rep:
-            return True
+        if rep is not None and text[pos:end] != rep: return True
         pos = pos + 1 if rep is None else end
     return False
-def simplified_only_characters():
-    return _tables()["simplified_only"]
-def one_to_many_characters():
-    return _tables()["one_to_many"]
+def simplified_only_characters(): return _tables()["simplified_only"]
+def one_to_many_characters(): return _tables()["one_to_many"]
 def one_to_many_expectations(text):
     tables, out = _tables(), []
     for src, trad in _st_segments(_str(text), tables):
         if any(ch in tables["one_to_many"] for ch in src):
             exp = _convert_taiwan(trad, tables)
-            if exp and (src, exp) not in out:
-                out.append((src, exp))
+            if exp and (src, exp) not in out: out.append((src, exp))
     return tuple(out)

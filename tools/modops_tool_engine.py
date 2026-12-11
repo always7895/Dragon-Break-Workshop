@@ -1,5 +1,4 @@
 """Shared Pillar-2 tool helpers: config/tools manifests, the lazy modops import, guards and the offline idle check."""
-from __future__ import annotations
 import functools, json, subprocess
 from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent

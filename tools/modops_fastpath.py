@@ -55,8 +55,7 @@ def compared_summary(ctx):
         proof = json.loads(_receipt(ctx).read_text(encoding="utf-8"))
         data = proof.get("manifest") or {}
         canonical = json.dumps(data, separators=(",", ":"), sort_keys=True).encode("utf-8")
-        return {"receipt_sha256": receipt_digest(ctx), "manifest_sha256": sha256_bytes(canonical),
-                "watched_files": len(data.get("files") or {}), "source": proof.get("source")}
+        return {"receipt_sha256": receipt_digest(ctx), "manifest_sha256": sha256_bytes(canonical), "watched_files": len(data.get("files") or {}), "source": proof.get("source")}
     except (OSError, ValueError, TypeError, AttributeError): return None
 def seal(ctx, entries, *, source="go-prelaunch", evidence_hashes=None, pipeline_started=None):
     path = _receipt(ctx)
@@ -64,9 +63,7 @@ def seal(ctx, entries, *, source="go-prelaunch", evidence_hashes=None, pipeline_
     started = pipeline_started if pipeline_started is not None else stored_pipeline_started(ctx)
     if started is not None: proof["pipeline_started"] = float(started)
     if evidence_hashes is not None:
-        if not isinstance(evidence_hashes, dict) or any(
-                not isinstance(k, str) or not isinstance(v, str) for k, v in evidence_hashes.items()):
-            raise ValueError("PRELAUNCH_EVIDENCE_INVALID")
+        if not isinstance(evidence_hashes, dict) or any(not isinstance(k, str) or not isinstance(v, str) for k, v in evidence_hashes.items()): raise ValueError("PRELAUNCH_EVIDENCE_INVALID")
         proof["evidence_hashes"] = evidence_hashes
     raw = json.dumps(proof, separators=(",", ":"), sort_keys=True).encode("utf-8")
     atomic_replace_bytes(path, raw, suffix=".new")

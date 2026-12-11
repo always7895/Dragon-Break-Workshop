@@ -13,8 +13,7 @@ TASK_SCHEMA, RESULT_SCHEMA, ROLLBACK_SCHEMA, RECEIPT_SCHEMA = (f"dragonbreak.ele
 PAGEFILE_MIN_MB, FLOOR_MB, DISK_RESERVE_MB, MAX_ROOTS, WAIT_S, RESULT_CAP, EXIT_TIMEOUT = 20480, 49152, 16384, 3, 1800, 65536, 1460
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 PS1 = Path(__file__).with_name("bootstrap-elevated.ps1")
-EXIT_STATUS = {0: "PROVISIONED", 10: "REBOOT_REQUIRED", 22: "DECLINED", EXIT_TIMEOUT: "FAILED_TIMEOUT",
-               25: "FAILED_SCRIPT_HASH", 26: "STAGE_COLLISION_REFUSED", 27: "STAGE_ACL_REFUSED"}
+EXIT_STATUS = {0: "PROVISIONED", 10: "REBOOT_REQUIRED", 22: "DECLINED", EXIT_TIMEOUT: "FAILED_TIMEOUT", 25: "FAILED_SCRIPT_HASH", 26: "STAGE_COLLISION_REFUSED", 27: "STAGE_ACL_REFUSED"}
 VC_KEY = r"SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64"
 BETHESDA_KEY = r"SOFTWARE\WOW6432Node\Bethesda Softworks\Skyrim Special Edition"
 PS_FLAGS = "-NoProfile -NoLogo -NonInteractive -ExecutionPolicy Bypass"
@@ -87,32 +86,25 @@ def pagefile_plan(entries, ram_mb, free_mb, drive="C:"):
     cur = next((z for r, z in zip(rows, sizes) if r[:2].casefold() == drive.casefold()), [0, 0])
     if free_mb + cur[1] - top < DISK_RESERVE_MB: return "SETTLED", None
     return "MISSING", [r for r in rows if r[:2].casefold() != drive.casefold()] + [f"{drive}\\pagefile.sys {max(init, cur[0])} {max(top, cur[1])}"]
-def under_test_runner():
-    return "unittest" in sys.modules or "pytest" in sys.modules or bool(os.environ.get("PYTEST_CURRENT_TEST"))
+def under_test_runner(): return "unittest" in sys.modules or "pytest" in sys.modules or bool(os.environ.get("PYTEST_CURRENT_TEST"))
 def _env_on(name, off=("", "0", "false", "no")): return str(os.environ.get(name, "")).casefold() not in off
 def console_interactive():
     """A real console user on a visible window station who can answer UAC.
 
     Never under a test runner, CI, GitHub Actions or DBW_UNATTENDED."""
-    if under_test_runner() or os.name != "nt" or _env_on("CI") or _env_on("GITHUB_ACTIONS"):
-        return False
-    if str(os.environ.get("DBW_UNATTENDED", "")).casefold() in ("1", "yes", "true", "on"):
-        return False
-    if not (sys.stdin and sys.stdin.isatty()):
-        return False
+    if under_test_runner() or os.name != "nt" or _env_on("CI") or _env_on("GITHUB_ACTIONS"): return False
+    if str(os.environ.get("DBW_UNATTENDED", "")).casefold() in ("1", "yes", "true", "on"): return False
+    if not (sys.stdin and sys.stdin.isatty()): return False
     try:  # a service or scheduled task runs on an invisible station where a UAC prompt never shows
         u32 = ctypes.WinDLL("user32")
         u32.GetProcessWindowStation.argtypes, u32.GetProcessWindowStation.restype = [], ctypes.c_void_p
-        u32.GetUserObjectInformationW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p,
-                                                 ctypes.c_ulong, ctypes.POINTER(ctypes.c_ulong)]
+        u32.GetUserObjectInformationW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_ulong, ctypes.POINTER(ctypes.c_ulong)]
         u32.GetUserObjectInformationW.restype = ctypes.c_int
         flags, need = (ctypes.c_ulong * 3)(), ctypes.c_ulong()  # USEROBJECTFLAGS: fInherit, fReserved, dwFlags
-        if not (station := u32.GetProcessWindowStation()):
-            return False
+        if not (station := u32.GetProcessWindowStation()): return False
         ok = u32.GetUserObjectInformationW(station, 1, flags, ctypes.sizeof(flags), ctypes.byref(need))
         return bool(ok and flags[2] & 0x1)  # WSF_VISIBLE
-    except (AttributeError, OSError, TypeError, ValueError):
-        return False
+    except (AttributeError, OSError, TypeError, ValueError): return False
 def vcredist_registry_ok(): return _reg("LOCAL_MACHINE", VC_KEY, "Installed") == 1
 def dotnet_desktop_listed():
     """B-2: `dotnet --list-runtimes` names Microsoft.WindowsDesktop.App; None (UNVERIFIED) when dotnet is absent or fails."""
@@ -136,8 +128,7 @@ class NativeHost:
         out = subprocess.run([str(powershell_exe()), "-NoProfile", "-NonInteractive", "-Command", cmd], capture_output=True, text=True, timeout=90, env=env, creationflags=NO_WINDOW)
         roots = [r for r in (self.b.game_root, self.b.mo2_root, _cache_excluded(getattr(self.b, "cache_root", None))) if r]
         last = self._pending_receipt  # run()'s post-probe sees this run's result before the receipt is written
-        if last is None:
-            last = _read_json(Path(self.b.project_root) / ".bootstrap" / "elevation-receipt.json")
+        if last is None: last = _read_json(Path(self.b.project_root) / ".bootstrap" / "elevation-receipt.json")
         return exclusion_state([] if out.returncode else out.stdout.split("\n"), roots, last)
     def pagefile_plan(self):
         class MS(ctypes.Structure): _fields_ = [("n", ctypes.c_ulong), ("load", ctypes.c_ulong)] + [(f"q{i}", ctypes.c_ulonglong) for i in range(7)]
@@ -163,8 +154,7 @@ def exclusion_state(lines, roots, last_receipt):
     if not any(l.startswith("N/A") for l in rest): return _ok(all(any(_under(r, e) for e in rest) for r in roots))
     last = last_receipt if isinstance(last_receipt, dict) else {}
     prev_roots = last.get("exclusion_roots")
-    same = (isinstance(prev_roots, list) and all(isinstance(x, str) for x in prev_roots)
-            and sorted(map(_fold, roots)) == sorted(map(_fold, prev_roots)))
+    same = (isinstance(prev_roots, list) and all(isinstance(x, str) for x in prev_roots) and sorted(map(_fold, roots)) == sorted(map(_fold, prev_roots)))
     acts = last.get("actions") if isinstance(last.get("actions"), dict) else {}
     def_step = acts.get("defender_exclusions") if isinstance(acts.get("defender_exclusions"), dict) else {}
     step = same and def_step.get("status")
@@ -216,8 +206,7 @@ def elevated_args(ps1, ps1_sha, task_path, task_sha, *, rollback=False):
     """powershell.exe arguments: fixed flags plus the sealing stub as UTF-16LE base64 (no -File TOCTOU)."""
     if not all(re.fullmatch(r"[0-9a-f]{64}", h) for h in (ps1_sha, task_sha)): raise ElevationError("HASH_SPEC")
     stub = STUB
-    for key, value in (("@SRC@", ps_quote(ps1)), ("@SHA@", f"'{ps1_sha}'"), ("@TASK@", ps_quote(task_path)),
-                       ("@TASKSHA@", task_sha), ("@ROLLBACK@", "-Rollback" if rollback else "")):
+    for key, value in (("@SRC@", ps_quote(ps1)), ("@SHA@", f"'{ps1_sha}'"), ("@TASK@", ps_quote(task_path)), ("@TASKSHA@", task_sha), ("@ROLLBACK@", "-Rollback" if rollback else "")):
         stub = stub.replace(key, value)
     return f"{PS_FLAGS} -EncodedCommand {base64.b64encode(stub.encode('utf-16-le')).decode('ascii')}"
 def powershell_exe():
@@ -225,8 +214,7 @@ def powershell_exe():
     buf = ctypes.create_unicode_buffer(260)
     if not ctypes.WinDLL("kernel32").GetSystemDirectoryW(buf, 260): raise ElevationError("SYSTEM_DIRECTORY_UNAVAILABLE")
     return Path(buf.value, "WindowsPowerShell", "v1.0", "powershell.exe")
-def launch_elevated(ps1, task_path, task_sha, *, rollback=False):
-    return _shell_execute(powershell_exe(), elevated_args(ps1, _sha256(ps1), task_path, task_sha, rollback=rollback))
+def launch_elevated(ps1, task_path, task_sha, *, rollback=False): return _shell_execute(powershell_exe(), elevated_args(ps1, _sha256(ps1), task_path, task_sha, rollback=rollback))
 def install_single(exe): return _shell_execute(Path(exe), "/install /quiet /norestart")
 def scan_files(paths, *, scanner=None):
     """D-9 hook: M2 has no scanner outside the ps1, so every binary fails closed."""
@@ -246,19 +234,16 @@ def _finish(bootstrap, receipt):
     return os.replace(tmp, path) or receipt
 def _carry_prior(rec, prev, *, carry_defender=True, carry_rollback=True):
     """Preserve prior Win11 defender proof and rollback_file across non-UAC or partial follow-up runs."""
-    if not isinstance(prev, dict):
-        return rec
+    if not isinstance(prev, dict): return rec
     out = dict(rec)
     prev_rb = prev.get("rollback_file")
-    if carry_rollback and not out.get("rollback_file") and isinstance(prev_rb, str) and bool(prev_rb):
-        out["rollback_file"] = prev_rb
+    if carry_rollback and not out.get("rollback_file") and isinstance(prev_rb, str) and bool(prev_rb): out["rollback_file"] = prev_rb
     if carry_defender:
         prev_roots = prev.get("exclusion_roots")
         prev_acts = prev.get("actions")
         prev_def = prev_acts.get("defender_exclusions") if isinstance(prev_acts, dict) else None
         valid_prev = isinstance(prev_roots, list) and bool(prev_roots) and all(isinstance(x, str) for x in prev_roots)
-        if "exclusion_roots" not in out and valid_prev:
-            out["exclusion_roots"] = list(prev_roots)
+        if "exclusion_roots" not in out and valid_prev: out["exclusion_roots"] = list(prev_roots)
         out_roots = out.get("exclusion_roots")
         valid_out = isinstance(out_roots, list) and bool(out_roots) and all(isinstance(x, str) for x in out_roots)
         cur_acts = out.get("actions") if isinstance(out.get("actions"), dict) else {}
@@ -281,11 +266,9 @@ def run(bootstrap, *, host=None, launcher=None):
     unpinned = [c for c in plan if c in INSTALLERS and c not in pins]
     runnable = [c for c in plan if c not in unpinned]
     skipped = {c: {"status": "OWNER_PIN_REQUIRED"} for c in unpinned}
-    if not runnable:
-        return _finish(bootstrap, _carry_prior({**rec, "status": "OWNER_PIN_REQUIRED", "exit_code": 21, "actions": skipped}, prev))
+    if not runnable: return _finish(bootstrap, _carry_prior({**rec, "status": "OWNER_PIN_REQUIRED", "exit_code": 21, "actions": skipped}, prev))
     try: task = build_task(bootstrap, runnable, host)
-    except (ElevationError, OSError, KeyError) as e:
-        return _finish(bootstrap, _carry_prior({**rec, "status": "FAILED", "exit_code": getattr(e, "code", 20), "detail": str(e)}, prev))
+    except (ElevationError, OSError, KeyError) as e: return _finish(bootstrap, _carry_prior({**rec, "status": "FAILED", "exit_code": getattr(e, "code", 20), "detail": str(e)}, prev))
     run_dir, data = Path(task["project_root"], ".bootstrap", "elevate", task["run_id"]), json.dumps(task, indent=2, sort_keys=True).encode()
     run_dir.mkdir(parents=True, exist_ok=True)
     for name, body in (("task.json", data), ("result.json", b""), ("rollback.json", b"")): (run_dir / name).write_bytes(body)
@@ -297,15 +280,12 @@ def run(bootstrap, *, host=None, launcher=None):
     actions = {**skipped, **{c: dict(steps.get(c) or {"status": "NOT_RUN"}) for c in runnable}}
     pend = "defender_exclusions" in runnable and bool(res) and code in (0, 10) and hasattr(host, "_pending_receipt")
     try:
-        if pend:
-            host._pending_receipt = {"exclusion_roots": task["exclusion_roots"], "actions": actions}
+        if pend: host._pending_receipt = {"exclusion_roots": task["exclusion_roots"], "actions": actions}
         post = probe(bootstrap, host)
     finally:
-        if pend:
-            host._pending_receipt = None
+        if pend: host._pending_receipt = None
     for c in runnable:
-        if str(actions[c].get("status")).startswith("APPLIED") and post[c] not in ("COMPLIANT", "SETTLED", "NOT_APPLICABLE"):
-            actions[c]["status"] = "FAILED_POSTCONDITION"
+        if str(actions[c].get("status")).startswith("APPLIED") and post[c] not in ("COMPLIANT", "SETTLED", "NOT_APPLICABLE"): actions[c]["status"] = "FAILED_POSTCONDITION"
     status = "FAILED_HOST_POLICY" if code == 20 and res.get("reason") == "CONSTRAINED_LANGUAGE" else EXIT_STATUS.get(code, "FAILED")
     if status == "PROVISIONED":
         failed = unpinned or any(str(s.get("status")).startswith("FAILED") for s in actions.values())
@@ -317,8 +297,7 @@ def run(bootstrap, *, host=None, launcher=None):
     keep_prev_rb = has_prev_rb and (no_rb_mutation or (code not in (0, 10) and (not rb_path.is_file() or rb_path.stat().st_size == 0)))
     rb = prev_rb if keep_prev_rb else str(rb_path)
     for name in ("task.json", "result.json"): (run_dir / name).unlink(missing_ok=True)
-    rec.update(run_id=task["run_id"], uac_prompts=1, status=status, exit_code=code, actions=actions, reboot_reasons=reasons,
-               exclusion_roots=task["exclusion_roots"], state=post)
+    rec.update(run_id=task["run_id"], uac_prompts=1, status=status, exit_code=code, actions=actions, reboot_reasons=reasons, exclusion_roots=task["exclusion_roots"], state=post)
     final = _carry_prior({**rec, "task_sha256": sha, "rollback_file": rb, "ps1_sha256": _sha256(PS1) if PS1.is_file() else None},
                          prev, carry_defender=("defender_exclusions" not in runnable), carry_rollback=False)
     return _finish(bootstrap, final)
@@ -333,5 +312,4 @@ def main(argv=None):
         return launch_elevated(PS1, rb.with_name("task.json"), _sha256(rb), rollback=True) if rb.is_file() else 20
     print(json.dumps({"state": (state := probe(b)), "plan": (plan := plan_actions(state)), "uac_prompts": prompt_count(plan)}, indent=2))
     return run(b)["exit_code"] if a[0] == "--apply" else 0
-if __name__ == "__main__":
-    sys.exit(main())
+if __name__ == "__main__": sys.exit(main())

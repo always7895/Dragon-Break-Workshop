@@ -31,8 +31,13 @@ class LadderTests(unittest.TestCase):
         r1 = g1.go()
         self.assertEqual((["ultra", "high", "high"], "high", "PASS", "C1_PASS", None, "high", "PASS"),
                          ([t["name"] for t in r1["presets"]], r1["winner"]["name"], r1["status"], r1["reason"], g1.applied[-1], g1.saved[0]["winner"]["name"], r1["readback"]["status"]))
-        r_fg = Ladder({"ultra": 60}, {"ultra": 90}).go()
-        self.assertEqual(("FAIL", "FG_AB_FAIL", "ultra"), (r_fg["status"], r_fg["reason"], r_fg["winner"]["name"]))
+        g_fg = Ladder({"ultra": 60}, {"ultra": 90})
+        r_fg = g_fg.go()  # FG frame time above the ratio: roll back to the verified FG-off trial, keep the A/B evidence
+        self.assertEqual(("PASS", "C1_PASS_FG_OFF", "ultra", True, False, "FAIL", 0, 90), (r_fg["status"], r_fg["reason"], r_fg["winner"]["name"], r_fg["fg_rollback"], r_fg["selected_fg"],
+                         r_fg["fg_ab"]["status"], g_fg.saved[0]["winner"]["preset"]["cs"]["Upscaling"]["frameGenerationMode"], r_fg["vistas"]["riften"]["median_fps"]))
+        g_off, run0 = (g := Ladder({"ultra": 60}, {"ultra": 90})), g.run
+        g_off.run = lambda: dict(r, status="CRASH", reason="NEW_CRASH_LOG") if (r := run0())["c1"]["fg"] is False else r
+        self.assertEqual(("FAIL", "FG_AB_FAIL", False, True), (lambda r: (r["status"], r["reason"], r["fg_rollback"], r["selected_fg"]))(g_off.go()))  # the FG-off trial crashed: no rollback
         on, off = {"fg": True, "vistas": vistas(80)}, {"fg": False, "vistas": vistas(100)}
         self.assertEqual(("PASS", "FAIL", "UNVERIFIED", "UNVERIFIED", "UNVERIFIED"),
                          (c1.fg_ab(on, off, 1.25)["status"], c1.fg_ab(on, {"fg": False, "vistas": vistas(101)}, 1.25)["status"],

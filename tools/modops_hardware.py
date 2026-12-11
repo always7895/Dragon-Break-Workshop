@@ -10,6 +10,9 @@ VENDORS = {0x10DE: "nvidia", 0x1002: "amd", 0x8086: "intel"}
 UPSCALE = {"nvidia": (3, "dlss_g"), "amd": (2, "fsr_fg"), "intel": (1, "xess_fg"), "generic": (0, "none")}
 METHOD_NAMES = {3: "DLSS", 2: "FSR", 1: "XeSS", 0: "TAA"}
 FG_MIN_HZ, LOW_VRAM_GIB, INTEL_FG_MIN_GIB, RTX_MIN_DEVICE = 120, 8, 6, 0x1E00
+TUNE_FG_MIN_HZ = 200  # modops_stability.tune() writes CS frame generation on only from here
+# VRR frame cap: FG caps output frames at half refresh with headroom; FG off keeps 3 fps under refresh (5 at 200 Hz and up).
+def vrr_frame_cap(refresh, fg): return max(1, refresh // 2 - 3 if fg else refresh - (5 if refresh >= 200 else 3))
 # DLSS Frame Generation needs Ada (AD10x from 0x2680) or Blackwell; Turing/Ampere RTX use FSR FG instead.
 ADA_MIN_DEVICE = 0x2680
 # Turing-era NVIDIA dies without RT cores (GTX 16xx and MX/T-series): TU117 and TU116 device-id blocks.
@@ -44,10 +47,8 @@ class PATH_INFO(ctypes.Structure):
     _fields_ = [("src_luid", LUID), ("src_id", w.UINT), ("src_mode", w.UINT), ("src_flags", w.UINT), ("tgt_luid", LUID),
                 ("tgt_id", w.UINT), ("tgt_mode", w.UINT), ("tech", w.UINT), ("rotation", w.UINT), ("scaling", w.UINT),
                 ("hz_num", w.UINT), ("hz_den", w.UINT), ("scan", w.UINT), ("available", w.BOOL), ("tgt_flags", w.UINT), ("flags", w.UINT)]
-class DEVICE_INFO(ctypes.Structure):
-    _fields_ = [("type", w.UINT), ("size", w.UINT), ("luid", LUID), ("id", w.UINT), ("payload", ctypes.c_ubyte * 64)]
-class MEMORY_STATUS(ctypes.Structure):
-    _fields_ = [("length", w.DWORD), ("load", w.DWORD), ("total_phys", ctypes.c_ulonglong), *((f"q{i}", ctypes.c_ulonglong) for i in range(6))]
+class DEVICE_INFO(ctypes.Structure): _fields_ = [("type", w.UINT), ("size", w.UINT), ("luid", LUID), ("id", w.UINT), ("payload", ctypes.c_ubyte * 64)]
+class MEMORY_STATUS(ctypes.Structure): _fields_ = [("length", w.DWORD), ("load", w.DWORD), ("total_phys", ctypes.c_ulonglong), *((f"q{i}", ctypes.c_ulonglong) for i in range(6))]
 def _guid(text): return GUID((ctypes.c_ubyte * 16).from_buffer_copy(uuid.UUID(text).bytes_le))
 def _com(ptr, slot, *argtypes):
     """Bind vtable slot `slot` of a COM pointer with explicit argtypes and an HRESULT (c_long) restype."""
@@ -114,18 +115,14 @@ class DxgiDisplayBackend:
         create = _api("kernel32", "CreateFileW", w.HANDLE, w.LPCWSTR, w.DWORD, w.DWORD, ctypes.c_void_p, w.DWORD, w.DWORD, w.HANDLE)
         handle = create("\\\\.\\" + drive, 0, 3, None, 3, 0, None) if drive else None
         if handle in (None, w.HANDLE(-1).value): return None
-        ioctl = _api("kernel32", "DeviceIoControl", w.BOOL, w.HANDLE, w.DWORD, ctypes.c_void_p, w.DWORD,
-                     ctypes.c_void_p, w.DWORD, ctypes.POINTER(w.DWORD), ctypes.c_void_p)
+        ioctl = _api("kernel32", "DeviceIoControl", w.BOOL, w.HANDLE, w.DWORD, ctypes.c_void_p, w.DWORD, ctypes.c_void_p, w.DWORD, ctypes.POINTER(w.DWORD), ctypes.c_void_p)
         query, out, n = (w.DWORD * 3)(7, 0, 0), (w.DWORD * 3)(), w.DWORD()  # StorageDeviceSeekPenaltyProperty
-        try:
-            ok = ioctl(handle, 0x2D1400, query, 12, out, 12, ctypes.byref(n), None)
-        finally:
-            _api("kernel32", "CloseHandle", w.BOOL, w.HANDLE)(handle)
+        try: ok = ioctl(handle, 0x2D1400, query, 12, out, 12, ctypes.byref(n), None)
+        finally: _api("kernel32", "CloseHandle", w.BOOL, w.HANDLE)(handle)
         return bool(out[2] & 0xFF) if ok and n.value >= 9 else None
     def autohdr_enabled(self, game_exe=None): return read_autohdr(game_exe)
 def read_autohdr(game_exe=None, *, values=None):
-    """Windows Auto HDR: the SkyrimSE.exe entry overrides DirectXUserGlobalSettings; any non-zero
-    AutoHDREnable counts as on (observed 1 globally, 2097 per app). None when nothing is readable."""
+    """Windows Auto HDR: the SkyrimSE.exe entry overrides DirectXUserGlobalSettings; any non-zero AutoHDREnable counts as on (observed 1 globally, 2097 per app). None when nothing is readable."""
     if values is None:
         import winreg
         values = {}
@@ -134,8 +131,7 @@ def read_autohdr(game_exe=None, *, values=None):
                 for i in itertools.count():
                     name, value, _ = winreg.EnumValue(key, i)
                     values[name.casefold()] = str(value)
-        except OSError:
-            pass
+        except OSError: pass
     text = values.get(str(game_exe or "").casefold()) or values.get(AUTOHDR_GLOBAL.casefold())
     m = re.search(r"AutoHDREnable=(\d+)", text or "")
     return None if text is None else bool(m and int(m.group(1)))
@@ -146,8 +142,7 @@ def auto_hdr_policy(display, *, cs_hdr, autohdr):
     if cs_hdr and autohdr: return {"status": "CONFLICT", "action": "DISABLE_AUTOHDR_FOR_SKYRIMSE"}
     return {"status": "CS_HDR" if cs_hdr else "AUTOHDR" if autohdr else "HDR_PASSTHROUGH", "action": None}
 def pick_output(outs, adapter_luid):
-    """[(adapter LUID, OUTPUT_DESC1)]: the chosen adapter's outputs first (iGPU + dGPU and multi-monitor
-    safe), primary (0, 0) origin first; any output when that adapter drives none (laptop dGPU)."""
+    """[(adapter LUID, OUTPUT_DESC1)]: the chosen adapter's outputs first (iGPU + dGPU and multi-monitor safe), primary (0, 0) origin first; any output when that adapter drives none (laptop dGPU)."""
     mine = [o for o in outs if adapter_luid is not None and o[0] == tuple(adapter_luid)]
     return min(mine or outs, key=lambda o: (o[1].rect.left, o[1].rect.top) != (0, 0))
 def ccd_row(ccd, luid, name):
@@ -235,8 +230,7 @@ def recommend_tiers(gpu_info, display_info, ram_bytes, nvme_free_bytes, *, scale
     fits = lambda t: vram >= tiers[t]["min_vram_gib"] * GIB and tall(t)
     texture = "4K" if fits("4K") else "2K" if fits("2K") else "1K"
     size = next((s for s, ram, v, disk in SIZE_RULES if ram_bytes >= ram * GIB and vram >= v * GIB and nvme_free_bytes >= disk * GIB), "smoke")
-    caps = [r for r, hit in (("RAM_16GIB_OR_LESS", ram_bytes <= 16 * GIB), ("HDD_STORAGE", storage_hdd is True),
-                             ("VRAM_BELOW_8GIB", vram < LOW_VRAM_GIB * GIB)) if hit]
+    caps = [r for r, hit in (("RAM_16GIB_OR_LESS", ram_bytes <= 16 * GIB), ("HDD_STORAGE", storage_hdd is True), ("VRAM_BELOW_8GIB", vram < LOW_VRAM_GIB * GIB)) if hit]
     return {"size_tier": size, "texture_tier": texture, "needs_low_vram_pass": texture == "1K" and vram <= scale_cfg.get("low_vram_gib", LOW_VRAM_GIB) * GIB,
             "recommended_max_tier": min((TIER_CAPS[r] for r in caps), default=None), "tier_caps": caps}
 def resolve_upscaler_plan(hw_report, *, vrr=True, fps_override=None):
@@ -244,7 +238,7 @@ def resolve_upscaler_plan(hw_report, *, vrr=True, fps_override=None):
     gpu, disp = hw_report["gpu"], hw_report["display"]
     r = int(disp.get("refresh_hz") or 0) or None
     fg = bool(r and r >= FG_MIN_HZ and gpu.get("fg_family", "none") != "none" and not gpu.get("proxy_conflict"))
-    limit = None if not r else int(fps_override) if fps_override is not None else max(1, r // 2 - 3) if fg and vrr is True else r // 2 if fg else max(1, r - 3) if vrr is True else r
+    limit = None if not r else int(fps_override) if fps_override is not None else vrr_frame_cap(r, fg) if vrr is True else r // 2 if fg else r
     method = int(gpu.get("upscale_method") or 0)
     return {"vendor": gpu.get("vendor"), "vendor_id": gpu.get("vendor_id"), "method": method, "method_name": METHOD_NAMES[method],
             "quality_mode": "balanced" if (disp.get("height") or 0) >= 2160 or (disp.get("width") or 0) * (disp.get("height") or 0) >= UW_4K_PIXELS else "quality", "fg": fg,
@@ -280,5 +274,4 @@ def main(argv=None):
     except (HardwareError, OSError, KeyError, ValueError) as e: return print(f"hardware probe failed: {e}", file=sys.stderr) or 1
     print(json.dumps(report, indent=2, sort_keys=True) if "--json" in a else f"{report['gpu']['description']} {report['display']['width']}x{report['display']['height']}@{report['display']['refresh_hz']} {report['recommendations']}")
     return 0
-if __name__ == "__main__":
-    sys.exit(main())
+if __name__ == "__main__": sys.exit(main())

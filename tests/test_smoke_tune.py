@@ -19,7 +19,7 @@ class TuneSmoke(FakeMO2, unittest.TestCase):
         self.base_display.write_text("[Render]\nFramerateLimit=60\n", encoding="utf-8")
         self.custom.write_text("[Render]\nFramerateLimit=237\nEnableVSync=false\n", encoding="utf-8")
         self.lower_custom.write_text("[Render]\nFramerateLimit=55\n", encoding="utf-8")
-        self.cs.write_text(json.dumps({"Upscaling": { "upscaleMethod": 2, "qualityMode": 1, "frameGenerationMode": 0, "frameLimitMode": 1, "reflexLowLatencyMode": True, "frameGenerationAllowInMenus": True, "frameGenerationForceEnable": 0, "reflexLowLatencyBoost": False, "reflexUseFPSLimit": False, "presetDLSS": 0, "sharpnessEnabledDLSS": False}, "Image Based Lighting": {"EnableIBL": 1}, "Extended Materials": {"EnableTerrain": 1}, "Screen Space Shadows": {"SampleCount": 3}, "other": {"untouched": True}}, indent=2), encoding="utf-8")
+        self.cs.write_text(json.dumps({"Upscaling": { "upscaleMethod": 2, "qualityMode": 1, "frameGenerationMode": 0, "frameLimitMode": 1, "reflexLowLatencyMode": True, "frameGenerationAllowInMenus": True, "frameGenerationForceEnable": 0, "reflexLowLatencyBoost": False, "reflexUseMarkersToOptimize": False, "reflexUseFPSLimit": False, "presetDLSS": 0, "sharpnessEnabledDLSS": False}, "Image Based Lighting": {"EnableIBL": 1}, "Extended Materials": {"EnableTerrain": 1}, "Screen Space Shadows": {"SampleCount": 3}, "other": {"untouched": True}}, indent=2), encoding="utf-8")
         modops.write_text(self.ctx.profile_dir / "modlist.txt", "+High\n+Low\n+Engine\n+Display\n+Shaders\n")
         self.hardware = {"width": 3840, "height": 2160, "refresh_hz": 240, "vrr": None, "gpu": "NVIDIA GeForce RTX 5090", "vram_mib": 32607, "cpu_cores": 8, "ram_bytes": 192 * 2**30}
     def add_mod(self, name, files=None, *, skse=True):
@@ -34,6 +34,22 @@ class TuneSmoke(FakeMO2, unittest.TestCase):
         return base
     def add_ngio(self):
         return self.add_mod("NGIO", {"NGIO-NG.dll": b"fixture NGIO"}) / "GrassControl.ini"
+    def test_c1_fg_off_winner_caps_vrr_at_refresh_minus_5_with_nvidia_reflex(self):
+        up = lambda r: {e["key"]: e["new"] for f in r["files"] if f["path"] == str(self.cs) for e in f["settings"] if e["section"] == "Upscaling"}
+        off = tune(self.ctx, dry_run=True, hardware=dict(self.hardware, vrr=True), preset={"cs": {"Upscaling": {"frameGenerationMode": 0}}})  # C1 rolled FG back
+        on, amd = tune(self.ctx, dry_run=True, hardware=dict(self.hardware, vrr=True)), tune(self.ctx, dry_run=True, hardware=dict(self.hardware, vrr=True, gpu="AMD Radeon RX 7900 XTX"))
+        self.assertEqual(((False, 235, 0), (True, 117, 1)), tuple((r["frame_generation"], r["framerate_limit"], up(r)["frameGenerationMode"]) for r in (off, on)))
+        self.assertEqual([(True, True, True, False)] * 2 + [(False, False, False, False)], [tuple(up(r)[k] for k in ("reflexLowLatencyMode", "reflexLowLatencyBoost", "reflexUseMarkersToOptimize", "reflexUseFPSLimit")) for r in (off, on, amd)])
+    def test_older_cs_without_markers_and_144hz_preset_fg(self):
+        up = lambda r: {e["key"]: e["new"] for f in r["files"] if f["path"] == str(self.cs) for e in f["settings"] if e["section"] == "Upscaling"}
+        data = json.loads(self.cs.read_text(encoding="utf-8"))
+        del data["Upscaling"]["reflexUseMarkersToOptimize"]
+        self.cs.write_text(json.dumps(data), encoding="utf-8")
+        for gpu in ("NVIDIA GeForce RTX 5090", "AMD Radeon RX 7900 XTX"):  # an older CS build without the markers key still tunes
+            r = up(tune(self.ctx, dry_run=True, hardware=dict(self.hardware, gpu=gpu)))
+            self.assertEqual((False, "NVIDIA" in gpu), ("reflexUseMarkersToOptimize" in r, r["reflexLowLatencyMode"]), gpu)
+        r = tune(self.ctx, dry_run=True, hardware=dict(self.hardware, refresh_hz=144, vrr=True), preset={"cs": {"Upscaling": {"frameGenerationMode": 1}}})
+        self.assertEqual((False, 141, 0), (r["frame_generation"], r["framerate_limit"], up(r)["frameGenerationMode"]))  # preset FG never beats the FG-off cap
     def test_ngio_ied_oar_and_quickloot_files(self):
         tune(self.ctx, hardware=self.hardware)
         self.assertFalse((self.mo2 / "overwrite" / "SKSE" / "Plugins" / "GrassControl.ini").exists())
@@ -202,7 +218,7 @@ class TuneSmoke(FakeMO2, unittest.TestCase):
         r60 = tune(self.ctx, hardware=dict(self.hardware, refresh_hz=60))
         self.assertEqual((60, 0), (r60["framerate_limit"], json.loads(self.cs.read_text())["Upscaling"]["frameGenerationMode"]))
         self.cs.unlink()
-        for refresh, vrr, exp in ((60, False, 60), (240, True, 237), (240, False, 240), (240, None, 240)):
+        for refresh, vrr, exp in ((60, False, 60), (144, True, 141), (240, True, 235), (240, False, 240), (240, None, 240)):  # FG off on 200 Hz+ VRR keeps 5 fps of headroom
             with self.subTest(refresh=refresh, vrr=vrr):
                 r = tune(self.ctx, dry_run=True, hardware=dict(self.hardware, refresh_hz=refresh, vrr=vrr))
                 self.assertTrue(not r["frame_generation"] and r["framerate_limit"] == exp and any("not found" in n for n in r["notes"]))
@@ -218,7 +234,7 @@ class TuneSmoke(FakeMO2, unittest.TestCase):
         again = tune(self.ctx, hardware=self.hardware)
         self.assertEqual(([], None, before), (again["changes"], again["snapshot"], {p: p.read_bytes() for p in tracked}))
         s = json.loads(self.cs.read_text())["Upscaling"]
-        self.assertEqual((3, 0, 1, 0, False), (s["upscaleMethod"], s["qualityMode"], s["frameGenerationMode"], s["frameLimitMode"], s["reflexLowLatencyMode"]))
+        self.assertEqual((3, 0, 1, 0, True, True, True, False), (s["upscaleMethod"], s["qualityMode"], s["frameGenerationMode"], s["frameLimitMode"], s["reflexLowLatencyMode"], s["reflexLowLatencyBoost"], s["reflexUseMarkersToOptimize"], s["reflexUseFPSLimit"]))
         receipt = self.ctx.profile_dir / "modops-tune.json"
         receipt.unlink()
         r_rec = tune(self.ctx, hardware=self.hardware)

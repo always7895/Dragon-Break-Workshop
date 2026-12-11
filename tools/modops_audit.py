@@ -1,11 +1,9 @@
 """Offline static audit: can a modlist size install unattended on a fresh machine?"""
-from __future__ import annotations
 import argparse, ast, base64, contextlib, fnmatch, json, os, re, shutil, subprocess, tempfile, zipfile
 from collections import Counter
 from pathlib import Path
 from urllib.parse import urlsplit
-import modops
-import modops_toolpins as toolpins
+import modops, modops_toolpins as toolpins
 from modops_shared import hash_file, read_json_or, run_hidden, sha256_bytes
 from modops_size import SMOKE, VERIFIED_MAX, cumulative_rows, selected_size, size_label, size_policy, tier_budget_table
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -623,29 +621,21 @@ SHELL_RE = re.compile("(?i)" + "|".join((r"\bcu" + r"rl(\.exe)?\b", "invoke-" + 
                                          "invoke-" + "restmethod", r"\bi" + r"wr\b")))
 def load_closure(path):
     data = json.loads(Path(path).read_text(encoding="utf-8"))
-    if data.get("schema") != "modops.network-closure.v1":
-        raise ValueError("network-closure.json: wrong schema")
+    if data.get("schema") != "modops.network-closure.v1": raise ValueError("network-closure.json: wrong schema")
     return data
 def host_status(host, closure):
     host = (host or "").casefold().strip("[]")
-    if host in closure["hosts"] or any(map(host.endswith, closure["nexus_cdn_suffixes"])):
-        return "STATIC_ALLOWED"
+    if host in closure["hosts"] or any(map(host.endswith, closure["nexus_cdn_suffixes"])): return "STATIC_ALLOWED"
     return "STATIC_OWNER_PAGE" if host in closure["owner_page_hosts"] else "STATIC_UNLISTED"
 def url_host(text):
-    try:
-        return urlsplit(text).hostname if URL_RE.match(text) else None
-    except ValueError:
-        return None
+    try: return urlsplit(text).hostname if URL_RE.match(text) else None
+    except ValueError: return None
 def literal(node, consts):
     """Static string prefix of a node: constant, module constant, f-string head, a + b."""
-    if isinstance(node, ast.Constant) and isinstance(node.value, str):
-        return node.value
-    if isinstance(node, ast.Name):
-        return consts.get(node.id)
-    if isinstance(node, ast.JoinedStr) and node.values:
-        return literal(node.values[0], consts)
-    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
-        return literal(node.left, consts)
+    if isinstance(node, ast.Constant) and isinstance(node.value, str): return node.value
+    if isinstance(node, ast.Name): return consts.get(node.id)
+    if isinstance(node, ast.JoinedStr) and node.values: return literal(node.values[0], consts)
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add): return literal(node.left, consts)
     return None
 def module_consts(tree):
     out = {}
@@ -659,8 +649,7 @@ def module_consts(tree):
 def call_name(node):
     f = node.func
     return f.attr if isinstance(f, ast.Attribute) else getattr(f, "id", None)
-def _reads(node, mods):
-    return {n.id for n in ast.walk(node) if isinstance(n, ast.Name)} - mods
+def _reads(node, mods): return {n.id for n in ast.walk(node) if isinstance(n, ast.Name)} - mods
 def guarded(scope, consts, closure, arg, mods=frozenset()):
     """A host-bearing startswith(...) or a compare against a listed host guards the URL, but
     only when its subject reads a variable (not an imported module) the URL argument reads."""
@@ -683,8 +672,7 @@ def net_imports(rel, tree):
     rows = []
     for node in ast.walk(tree):
         names = [a.name for a in node.names] if isinstance(node, ast.Import) else []
-        if isinstance(node, ast.ImportFrom) and not node.level:
-            names = [f"{node.module}.{a.name}" for a in node.names] + [node.module or ""]
+        if isinstance(node, ast.ImportFrom) and not node.level: names = [f"{node.module}.{a.name}" for a in node.names] + [node.module or ""]
         hit = sorted(set(names) & set(NET_MODULES))
         status = "NET_IMPORT_OUTSIDE_GATEWAY"
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
@@ -699,8 +687,7 @@ def scan_source(rel, text, closure):
     mods = {(a.asname or a.name).split(".")[0] for n in ast.walk(tree)
             if isinstance(n, (ast.Import, ast.ImportFrom)) for a in n.names}
     for node in ast.walk(tree):
-        for child in ast.iter_child_nodes(node):
-            parents[child] = node
+        for child in ast.iter_child_nodes(node): parents[child] = node
     req_names = {t.id for n in ast.walk(tree) if isinstance(n, ast.Assign) and isinstance(
         n.value, ast.Call) and call_name(n.value) == "Request" for t in n.targets
         if isinstance(t, ast.Name)}
@@ -723,8 +710,7 @@ def scan_source(rel, text, closure):
         text_arg = literal(arg, consts)
         host = text_arg if name.endswith("Connection") else url_host(text_arg or "")
         scope = node
-        while scope in parents and not isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            scope = parents[scope]
+        while scope in parents and not isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef)): scope = parents[scope]
         status = host_status(host, closure) if host else (
             "GUARDED" if guarded(scope, consts, closure, arg, mods) else "DYNAMIC_UNGUARDED")
         sites.append({"file": rel, "line": node.lineno, "call": name, "host": host,
@@ -734,11 +720,9 @@ def audit_pins(rel, data):
     rows = []
     def walk(obj, path, key, pending=False):
         if isinstance(obj, dict):
-            for k, v in obj.items():
-                walk(v, f"{path}/{k}", k, obj.get("pin_status") == "OWNER_PIN_REQUIRED")
+            for k, v in obj.items(): walk(v, f"{path}/{k}", k, obj.get("pin_status") == "OWNER_PIN_REQUIRED")
         elif isinstance(obj, list):
-            for i, v in enumerate(obj):
-                walk(v, f"{path}/{i}", key, pending)
+            for i, v in enumerate(obj): walk(v, f"{path}/{i}", key, pending)
         elif str(key).casefold().replace("-", "_").endswith("sha256"):
             value = str(obj or "")
             status = ("VALID" if HEX64.fullmatch(value) else "PENDING_OWNER_PIN"
@@ -759,8 +743,7 @@ def verify(tools_dir, config_dir, closure=None):
                             py.read_text(encoding="utf-8-sig"), closure)
         sites, literals, imports = sites + found[0], literals + found[1], imports + found[2]
     for js in sorted(config_dir.rglob("*.json")):
-        if js == config_dir / "network-closure.json":
-            continue  # the manifest itself: its remediation keys name pins, they are not pins
+        if js == config_dir / "network-closure.json": continue  # the manifest itself: its remediation keys name pins, they are not pins
         data = json.loads(js.read_text(encoding="utf-8-sig"))
         pins += audit_pins(js.relative_to(config_dir.parent).as_posix(), data)
     counts = Counter(row["status"] for row in sites + literals + pins + imports)
@@ -781,6 +764,5 @@ def remediate(row, closure):
     note = plan.get(f"{row['file']}#{what}")
     if not note and row["status"] != "DYNAMIC_UNGUARDED":  # each dynamic site needs its own
         note = plan.get(row["status"])
-    if note:
-        row["remediation"] = note
+    if note: row["remediation"] = note
     return bool(note)

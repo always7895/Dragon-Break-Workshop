@@ -1,7 +1,6 @@
 """Unattended LOD (TexGen, xLODGen, DynDOLOD), EasyNPC, HIMBO BodySlide and grass steps."""
 from __future__ import annotations
-import os, re, shutil, subprocess, time
-import xml.etree.ElementTree as ET
+import os, re, shutil, subprocess, time, xml.etree.ElementTree as ET
 from pathlib import Path
 from modops_gui_run import COMPLETION_DIALOGS, AutogenError, Hooks, guard, install_output, read_state, run_gui_tool, sha256_text, write_state
 from modops_shared import atomic_replace_bytes, hash_file, read_json_or, sha256_bytes
@@ -54,8 +53,7 @@ def stage_standalone_tool(ctx, exe):
         shutil.copy2(src, dst)
     _ensure_dyndolod_wizard_ini(target)
     return target / exe.name
-def mo2_launcher(ctx):
-    return lambda exe, args: subprocess.Popen([str(ctx.mo2 / "ModOrganizer.exe"), "-p", ctx.profile, "run", "--arguments", subprocess.list2cmdline(args), str(exe)], cwd=ctx.mo2)
+def mo2_launcher(ctx): return lambda exe, args: subprocess.Popen([str(ctx.mo2 / "ModOrganizer.exe"), "-p", ctx.profile, "run", "--arguments", subprocess.list2cmdline(args), str(exe)], cwd=ctx.mo2)
 def default_hooks(ctx):
     from modops_uia import UiaPowerShell
     return Hooks(launch=mo2_launcher(ctx), uia=UiaPowerShell())
@@ -300,8 +298,7 @@ def find_tool(mods_dir: Path, exe_name, *, max_depth=3, preferred_mods=(), stric
         for w in cands:
             if w in found: return found[w]
     return None
-def _active_entry_names(entries):
-    return {str(e.get("name", "")).casefold() for e in entries if e.get("enabled", True) is not False and not e.get("profile_disabled")}
+def _active_entry_names(entries): return {str(e.get("name", "")).casefold() for e in entries if e.get("enabled", True) is not False and not e.get("profile_disabled")}
 def _dyndolod_resources_folders(mods_dir: Path, entries=()):
     if not mods_dir.is_dir(): return []
     active, folders = _active_entry_names(entries), []
@@ -404,8 +401,7 @@ def autogen_lod(ctx, spec, hooks: Hooks, *, snapshot, restore, ensure_xedit, fre
     if xlod_pres: present = present and bool(xlod_st.get("mod")) and (mods / xlod_st["mod"]).is_dir()
     if state.get("input_fingerprint") == fingerprint and present and state.get("status") == "CURRENT" and lod_chain_state(ctx, prebuilt_xlodgen=xlod_pres)["complete"]:
         return {"status": "CURRENT", "fingerprint": fingerprint}
-    if state.get("input_fingerprint") == fingerprint and state.get("status") in REJECTED_STATES:
-        return {"status": "REJECTED", "fingerprint": fingerprint, "reason": state.get("reason")}
+    if state.get("input_fingerprint") == fingerprint and state.get("status") in REJECTED_STATES: return {"status": "REJECTED", "fingerprint": fingerprint, "reason": state.get("reason")}
     all_entries = _catalogue_entries(ctx)
     entries = [e for e in all_entries if e.get("enabled", True) is not False and not e.get("profile_disabled")]
     pref_standalone = _match_mod_folders(mods, entries, modid=DYNDOLOD_STANDALONE_MODID, name_pred=_is_dyndolod_standalone_entry)
@@ -490,8 +486,7 @@ def rollback_lod_chain(ctx, restore, installed_snapshots):
     return {"rolled_back": list(reversed(done)), **({"rollback_error": error} if error else {})}
 def lod_chain_state(ctx, prebuilt_xlodgen=None):
     mods = Path(ctx.mo2) / "mods"
-    if prebuilt_xlodgen is None:
-        prebuilt_xlodgen = ((read_state(Path(ctx.profile_dir) / "modops-lod-auto.json").get("tools") or {}).get("xlodgen") or {}).get("status") == "PRESERVED_PREBUILT"
+    if prebuilt_xlodgen is None: prebuilt_xlodgen = ((read_state(Path(ctx.profile_dir) / "modops-lod-auto.json").get("tools") or {}).get("xlodgen") or {}).get("status") == "PRESERVED_PREBUILT"
     present, missing, prints = [], [], []
     for key in LOD_TOOL_ORDER:
         name = resolve_output_mod(mods, DEFAULT_TOOLS[key]["output_mod"])

@@ -1,8 +1,5 @@
 """Offline Windows crash triage from minidumps, event logs, SKSE/Papyrus evidence; crash bisect (M3) and isolated L3 receipt."""
-from __future__ import annotations
-import bisect, collections
-import datetime as dt
-import fnmatch, hashlib, json, math, os, re, struct, subprocess, time
+import bisect, collections, datetime as dt, fnmatch, hashlib, json, math, os, re, struct, subprocess, time
 from pathlib import Path
 import modops_contracts_leaf as contracts
 from modops_shared import active_plugins_list, atomic_replace_bytes, owner_gone, owner_record
@@ -171,8 +168,7 @@ def can_quarantine(ctx, culprit, entries):
     match = next((r for r in entries if r.get("name", "").casefold() == culprit.casefold()), None)
     if match is None: return False, "NOT_A_CATALOGUE_MOD"
     if match.get("framework") is True: return False, "PROTECTED_FRAMEWORK"
-    if any(culprit.casefold() in {str(x).casefold() for x in e.get("requires", [])} for e in entries if e is not match and e.get("enabled", True)):
-        return False, "REQUIRED_BY_ENABLED_MOD"
+    if any(culprit.casefold() in {str(x).casefold() for x in e.get("requires", [])} for e in entries if e is not match and e.get("enabled", True)): return False, "REQUIRED_BY_ENABLED_MOD"
     depends, detail = _active_plugin_masters(ctx, culprit, match)
     return (False, detail) if depends else (True, "EVIDENCE_SINGLE_MOD")
 def played_save_evidence(ctx):
@@ -345,13 +341,11 @@ def vfs_merkle_root(files):
 def l2_precondition(world, current):
     """Abort before L3 starts unless the L2 world receipt passed on the current VFS state."""
     bad = [k for k in L2_BOUND if not HEX64.match(str(current.get(k))) or not isinstance(world, dict) or world.get(k) != current[k]]
-    if not isinstance(world, dict) or world.get("status") != "PASS" or bad:
-        raise BisectError("PRECONDITION_L2_NOT_FRESH" + (f": {','.join(bad)}" if bad else ""))
+    if not isinstance(world, dict) or world.get("status") != "PASS" or bad: raise BisectError("PRECONDITION_L2_NOT_FRESH" + (f": {','.join(bad)}" if bad else ""))
 def build_l3_receipt(l3, *, commit, profile, run_id, bindings):
     if not isinstance(l3, dict) or l3.get("schema") != L3_SOURCE: raise ValueError("not a modops_l3.run_l3 result")
     if any(not HEX64.match(str(bindings.get(k))) for k in BINDINGS): raise ValueError("L3_BINDINGS_INCOMPLETE")
-    body = {"schema": L3_SCHEMA, "commit": commit, "profile": profile, "run_id": run_id, "hops": sorted(l3.get("hops") or {}),
-            **{k: l3.get(k) for k in L3_KEYS}, **{k: bindings[k] for k in BINDINGS}}
+    body = {"schema": L3_SCHEMA, "commit": commit, "profile": profile, "run_id": run_id, "hops": sorted(l3.get("hops") or {}), **{k: l3.get(k) for k in L3_KEYS}, **{k: bindings[k] for k in BINDINGS}}
     return dict(body, sha256=_digest(body))
 def validate_l3_receipt(rec, current=None):
     """Problems; with `current` digests, any drift in a binding makes the receipt stale."""
@@ -365,8 +359,7 @@ def validate_l3_receipt(rec, current=None):
     problems += [f"STALE:{k}" for k in BINDINGS if current and rec.get(k) != current.get(k)]
     if (rec.get("crash") is True) != (rec.get("status") == "CRASH"): problems.append("CRASH_STATUS_MISMATCH")
     ints = all(type(rec.get(k)) is int for k in ("cell_asserts", "grid_changes", "reloads"))
-    if rec.get("status") == "PASS" and not (ints and rec["cell_asserts"] == rec["reloads"] == L3_CELLS == len(rec.get("hops") or ())
-                                            and rec["grid_changes"] >= L3_MIN_GRID):
+    if rec.get("status") == "PASS" and not (ints and rec["cell_asserts"] == rec["reloads"] == L3_CELLS == len(rec.get("hops") or ()) and rec["grid_changes"] >= L3_MIN_GRID):
         problems.append("PASS_WITHOUT_EVIDENCE")
     return problems
 def _take_lock(lock):

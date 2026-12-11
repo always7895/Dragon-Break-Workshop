@@ -184,7 +184,7 @@ class CombatAndSettingsCounterexamples(FakeMO2, unittest.TestCase):
             "Image Based Lighting": {"EnableIBL": 0}, "Extended Materials": {"EnableTerrain": 0},
             "Screen Space Shadows": {"SampleCount": 1}, "Disable at Boot": {"Effects11": False},
             "Upscaling": {"frameGenerationMode": 0, "frameGenerationForceEnable": 0, "frameGenerationAllowInMenus": False, "frameLimitMode": 0,
-                          "reflexLowLatencyBoost": False, "reflexUseFPSLimit": False, "presetDLSS": 0, "sharpnessEnabledDLSS": False,
+                          "reflexLowLatencyBoost": False, "reflexUseMarkersToOptimize": False, "reflexUseFPSLimit": False, "presetDLSS": 0, "sharpnessEnabledDLSS": False,
                           "reflexLowLatencyMode": False, "upscaleMethod": 3, "qualityMode": 0},
         }, indent=1).encode("utf-8") + b"\n"
         cs_file = self.mo2 / "mods" / "Shaders" / "SKSE" / "Plugins" / "CommunityShaders" / "SettingsUser.json"

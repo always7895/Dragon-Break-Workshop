@@ -1,9 +1,7 @@
 """Read-only placed-reference count across the active load order (E12)."""
 import argparse, json, sys
 from pathlib import Path
-from modops_vfs_engine import (COUNTED_TYPES, ESL_FLAG, ESM_FLAG, FAIL_THRESHOLD,
-    PERSISTENT_FLAG, SOURCE, TOP_N, _index_locations, active_plugins, count_plugin,
-    count_refs, verdict)
+from modops_vfs_engine import (COUNTED_TYPES, ESL_FLAG, ESM_FLAG, FAIL_THRESHOLD, PERSISTENT_FLAG, SOURCE, TOP_N, _index_locations, active_plugins, count_plugin, count_refs, verdict)
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--mo2", type=Path, required=True)

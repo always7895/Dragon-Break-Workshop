@@ -1,5 +1,4 @@
 """VERIFY combat group, face close-ups, frame-time gate and the Face Discoloration Fix check."""
-from __future__ import annotations
 import contextlib, math, subprocess, threading, time
 from pathlib import Path
 from modops_shared import read_json_or
@@ -193,8 +192,7 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
         for attempt in range(2):
             if attempt: hold_dummy()
             first = settle_for_input()
-            if first.get("tdm_lock_known") is not True:
-                return {"status": "UNVERIFIED", "reason": "TDM_GRAPH_VARIABLE_UNREADABLE", "signal": "graph variable TDM_TargetLock on the player"}
+            if first.get("tdm_lock_known") is not True: return {"status": "UNVERIFIED", "reason": "TDM_GRAPH_VARIABLE_UNREADABLE", "signal": "graph variable TDM_TargetLock on the player"}
             if first.get("tdm_target_lock") is True:
                 sender.button(btn, 80)
                 until(lambda s: s.get("tdm_target_lock") is False, 2.0)
@@ -323,8 +321,7 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
             return verdict(dead and same, "DUMMY_KILLED_SAME_ACTOR", "DUMMY_ACTOR_CHANGED" if dead else "DUMMY_NOT_DEAD", dummy_ref=ref, health_start=low.get("dummy_health") if low else None, health_after=(reply or {}).get("dummy_health"),
                            dummy_dead=(reply or {}).get("dummy_dead"), dummy_distance=(reply or {}).get("dummy_distance"), swings=swings, attack_states=samples, attack_events=(reply or {}).get("attack_events"),
                            fresh_dummy=stuck, killmove_observed=km_seen[0], killmove_screenshot=km_shot[0])
-        finally:
-            _try_or(lambda: native.request("combat_killmove_restore", guard=sender.guard), None, Exception)
+        finally: _try_or(lambda: native.request("combat_killmove_restore", guard=sender.guard), None, Exception)
     def remove_dummy():
         with pause():
             ask("combat_remove")
@@ -375,8 +372,7 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
             row = {"name": name, "status": "UNVERIFIED", "reason": "NOT_RUN"}
             result["groups"].append(row)
             t0, fatal = clock(), False
-            try:
-                row.update(fn())
+            try: row.update(fn())
             except CombatBudgetError as exc:
                 row.update(status="UNVERIFIED", reason=str(exc))
                 fatal = True
@@ -393,8 +389,7 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
         def do_cleanup():
             for c in cmds:
                 if c not in cleanup:
-                    cleanup[c] = _try_or(lambda cmd=c: bool(isinstance(r := native.request(cmd, guard=sender.guard), dict) and r.get("ok") is True),
-                                         None, Exception, lambda exc: type(exc).__name__)
+                    cleanup[c] = _try_or(lambda cmd=c: bool(isinstance(r := native.request(cmd, guard=sender.guard), dict) and r.get("ok") is True), None, Exception, lambda exc: type(exc).__name__)
         try:
             with pause(): do_cleanup()
         except Exception: do_cleanup()

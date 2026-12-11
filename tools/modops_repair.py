@@ -1,7 +1,5 @@
 """EasyNPC Missing Asset Repair: keep only files no other enabled mod or BSA provides."""
-from modops_vfs_engine import (REPAIR_MOD, REPAIR_RECEIPT as RECEIPT,
-    REPAIR_SCHEMA as SCHEMA, _SKIP, _active_plugin_stems, _files, _ini_archives,
-    _loaded, _move, _same, fingerprint, prune)
+from modops_vfs_engine import (REPAIR_MOD, REPAIR_RECEIPT as RECEIPT, REPAIR_SCHEMA as SCHEMA, _SKIP, _active_plugin_stems, _files, _ini_archives, _loaded, _move, _same, fingerprint, prune)
 def _bsa_paths(path):
     from modops_easynpc_check import bsa_paths
     try: return bsa_paths(path)
@@ -24,9 +22,7 @@ def plan(mo2, enabled_lowest_first, profile_dir=None):
     repair, store = mods_dir / REPAIR_MOD, mo2 / "modops" / "repair-store"
     live, stored = _files(repair), _files(store)
     found = providers(mods_dir, enabled_lowest_first, set(live) | set(stored), profile_dir)
-    drop = [{"path": k, "provider": found[k][0], "same_hash": _same(live[k], found[k][1])}
-            for k in sorted(live) if k in found]
+    drop = [{"path": k, "provider": found[k][0], "same_hash": _same(live[k], found[k][1])} for k in sorted(live) if k in found]
     keep = sorted(k for k in live if k not in found)
     restore = sorted(k for k in stored if k not in found and k not in live)
-    return {"drop": drop, "keep": keep, "restore": restore, "live": live, "stored": stored,
-            "store": store, "repair": repair, "found": found}
+    return {"drop": drop, "keep": keep, "restore": restore, "live": live, "stored": stored, "store": store, "repair": repair, "found": found}

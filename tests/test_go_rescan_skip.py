@@ -36,6 +36,8 @@ class GoRescanSkip(unittest.TestCase):
                                                        touch("profiles/P/modlist.txt"), fresh)]
         self.assertEqual(([True] * 4, [False] * 7), (same, moved))  # an ini in overwrite and a non-generated mod are outside what a go step writes
         self.assertFalse(modops._go_unchanged(self.ctx, ENTRIES, None))
+        self.assertFalse(modops._go_unchanged(self.ctx, ENTRIES + [{"name": "New Patch", "kind": "patch"}], modops._go_mark(self.ctx, ENTRIES)))  # a new catalogue patch reruns pass 2
+        self.assertFalse(modops._go_unchanged(self.ctx, ENTRIES + [{"name": "X", "kind": "mod"}], modops._go_mark(self.ctx, ENTRIES + [{"name": "X", "kind": "patch"}])))  # same name, new kind
         with mock.patch.object(os, "scandir", side_effect=PermissionError("denied")):
             self.assertIsNone(modops._go_mark(self.ctx, ENTRIES))
 

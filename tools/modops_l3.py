@@ -20,8 +20,7 @@ class Turner:
                 self.total += (yaw - self.prev) % math.tau
                 self.prev, self.steps = yaw, self.steps + 1
 def grid_of(position):
-    try:
-        x, y = float(position["x"]), float(position["y"])
+    try: x, y = float(position["x"]), float(position["y"])
     except (KeyError, TypeError, ValueError): return None
     return (math.floor(x / GRID_SPAN), math.floor(y / GRID_SPAN)) if math.isfinite(x + y) else None
 def grid_changes(grids):
@@ -41,8 +40,7 @@ def straight_run(*, request, jump, toggle_run, hold_forward, probe, seconds=RUN_
             ev["missing"] += grid is None
         hold_forward(seconds, sample)
     finally:
-        try:
-            off = request("l3_fly_off")
+        try: off = request("l3_fly_off")
         except (RuntimeError, OSError, ValueError): off = {}
         ev["off"] = {k: off.get(k) for k in ("ok", "l3_fly", "speed_mult")}
         ev["restored"] = (off.get("ok") is True and off.get("l3_fly") is False and type(off.get("speed_mult")) in (int, float) and off.get("speed_mult") == before.get("speed_mult"))

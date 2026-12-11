@@ -4,11 +4,7 @@ import json, os, re, struct, time
 from collections import Counter, defaultdict
 from pathlib import Path
 from types import SimpleNamespace
-import modops_archive_refs as archives
-import modops_models as models
-import modops_owner_terms as owner_terms
-import modops_s2twp as s2twp
-import modops_translate as tr
+import modops_archive_refs as archives, modops_models as models, modops_owner_terms as owner_terms, modops_s2twp as s2twp, modops_translate as tr
 from modops_shared import hash_file, read_json_or, sha256_bytes
 SCHEMA = "modops.translate-model.v1"
 DEFAULT_BATCH_LIMIT, DEFAULT_BATCH_SIZE = 20, 40
@@ -53,8 +49,7 @@ def _corpus_lowercase_words(official, rules_id):
     key = (rules_id, _digest(["counts", raw] if raw is not None else ["legacy", fallback]))
     if key not in _OFFICIAL_CORPUS_CACHE:
         if raw is not None:
-            words = frozenset(w.casefold() for w, c in raw.items() if isinstance(w, str) and isinstance(c, list)
-                              and len(c) == 2 and all(type(n) is int and n >= 0 for n in c) and c[0] > c[1])
+            words = frozenset(w.casefold() for w, c in raw.items() if isinstance(w, str) and isinstance(c, list) and len(c) == 2 and all(type(n) is int and n >= 0 for n in c) and c[0] > c[1])
         else: words = frozenset(w.casefold() for w in (fallback if isinstance(fallback, (tuple, list)) else ()) if isinstance(w, str) and w.islower())
         _OFFICIAL_CORPUS_CACHE.clear()
         _OFFICIAL_CORPUS_CACHE[key] = words
@@ -86,11 +81,9 @@ def _obsolete_quality_rejection(reason, enforced_terms=(), source=None, surface_
 def _bsa_member(path, row):
     sz, fl = row["length"], row["flags"]
     with Path(path).open("rb") as s:
-        return archives._member(s, row["offset"], sz & 0x3fffffff, Path(path).stat().st_size,
-                                bool(fl & 4) ^ bool(sz & 0x40000000), bsa=True, embedded=bool(fl & 0x100), version=row["version"])
+        return archives._member(s, row["offset"], sz & 0x3fffffff, Path(path).stat().st_size, bool(fl & 4) ^ bool(sz & 0x40000000), bsa=True, embedded=bool(fl & 0x100), version=row["version"])
 def _read_strings(data, suffix):
-    return {k: txt for k, raw in tr.parse_strings(data, suffix).items()
-            if type(k) is int and isinstance(raw, bytes) and (txt := raw.rstrip(b"\x00").decode("utf-8", "replace").strip())}
+    return {k: txt for k, raw in tr.parse_strings(data, suffix).items() if type(k) is int and isinstance(raw, bytes) and (txt := raw.rstrip(b"\x00").decode("utf-8", "replace").strip())}
 def _read_interface(data):
     out = {}
     for row in data.decode("utf-16").splitlines():
@@ -448,8 +441,7 @@ def _translate_batch(batch, *, choices, deadline, runner, settings, listing, pro
                 failures.update({r["en"]: "PROMPT_TOO_LARGE" for r in pending})
                 return accepted, failures, calls, None
             calls += 1
-            try:
-                res = runner("translate", prompt, backend=backend, model=model, thinking=thinking, settings=settings, listing=listing, profile_dir=profile, timeout=min(BATCH_TIMEOUT, rem))
+            try: res = runner("translate", prompt, backend=backend, model=model, thinking=thinking, settings=settings, listing=listing, profile_dir=profile, timeout=min(BATCH_TIMEOUT, rem))
             except Exception as exc: res = {"ok": False, "status": "ERROR", "error": type(exc).__name__}
             res = res if isinstance(res, dict) else {"ok": False, "status": "ERROR", "error": "INVALID_RESULT"}
             if not res.get("ok"):
@@ -487,8 +479,7 @@ def _record_strike(rejection_runs, key, reason, rules_id, index):
 def _load_rule_inputs(ctx, profile, official_loader=None, live=False):
     official = (official_loader or official_glossary)(ctx.game, profile)
     off_ent, amb = official.get("entries", {}) if isinstance(official, dict) else None, official.get("ambiguous", {}) if isinstance(official, dict) else {}
-    if not isinstance(off_ent, dict) or not isinstance(amb, dict):
-        raise ValueError("official glossary malformed" + ("; no model translation applied" if live else ""))
+    if not isinstance(off_ent, dict) or not isinstance(amb, dict): raise ValueError("official glossary malformed" + ("; no model translation applied" if live else ""))
     hand, overrides, taiwan, s2t = tr.load_dictionary(ROOT / "config/cht-dictionary.json"), _overrides(), _taiwan_terms(), _ambiguous_examples()
     return official, off_ent, amb, hand, overrides, taiwan, s2t, _rules_digest(official, off_ent, hand, overrides, taiwan, s2t)
 def _queue_current_rules(ctx, profile, *, official_loader=None): return _load_rule_inputs(ctx, profile, official_loader)[7]
@@ -581,8 +572,7 @@ def export_translation_queue(ctx, directory, *, scan=None, official_loader=None,
     mpath = root / "manifest.json"
     if mpath.exists() or mpath.is_symlink():
         old = _strict_json(_checked_queue_file(mpath, size=MAX_MANIFEST_FILE))
-        if old != manifest and old != [{"file": r["file"], "mod": r["mod"], "count": r["count"]} for r in entries]:
-            raise ValueError("queue manifest differs; export to a new directory")
+        if old != manifest and old != [{"file": r["file"], "mod": r["mod"], "count": r["count"]} for r in entries]: raise ValueError("queue manifest differs; export to a new directory")
     for d in (root, in_dir, out_dir): d.mkdir(parents=True, exist_ok=True)
     created = sum(1 for fn, rp in prompts.items() if not (in_dir / fn).exists() and ((in_dir / fn).write_bytes(rp) or True))
     if not mpath.is_file() or _strict_json(_checked_queue_file(mpath, size=MAX_MANIFEST_FILE)) != manifest: _save(mpath, manifest)
@@ -624,8 +614,7 @@ def _current_scan_rows(plan):
 def _verified_fill_identity_rows(scan, source_rows):
     parsed, fill_pos, winners = getattr(scan, "parsed", ()), getattr(scan, "fill_source_positions", {}), getattr(scan, "record_winners", {})
     if not (isinstance(fill_pos, dict) and isinstance(winners, dict)): return {}, set()
-    fills = {p["path"]: p for p in parsed if isinstance(p, dict) and isinstance(p.get("name"), str)
-             and isinstance(p.get("mod"), str) and "path" in p and tr._is_generated_fill(p)}
+    fills = {p["path"]: p for p in parsed if isinstance(p, dict) and isinstance(p.get("name"), str) and isinstance(p.get("mod"), str) and "path" in p and tr._is_generated_fill(p)}
     matches = defaultdict(set)
     for g in getattr(scan, "gaps", ()):
         if isinstance(g, dict) and g.get("surface") in ("plugin_text", "vmad"):
@@ -637,8 +626,7 @@ def _verified_fill_identity_rows(scan, source_rows):
                     matches[(g.get("text"), g.get("class"), f"{g.get('record')}.{g.get('subrecord')} {win['name']}")].add(((g.get("text"), orig["mod"], g.get("class")), rk, g.get("n")))
     for rel, owner, values in _original_fill_txt_sources(scan):
         for val in set(values):
-            if (kind := tr.classify_source(val)) in ("EN", "CHS") and (ident := (val, owner, kind)) in source_rows:
-                matches[(val, kind, "txt.value " + rel)].add((ident, rel, 0))
+            if (kind := tr.classify_source(val)) in ("EN", "CHS") and (ident := (val, owner, kind)) in source_rows: matches[(val, kind, "txt.value " + rel)].add((ident, rel, 0))
     verified, amb = {}, set()
     for k, recs in matches.items():
         ids = {r[0] for r in recs}
@@ -853,8 +841,7 @@ def import_translation_answers(ctx, directory, *, scan=None, official_loader=Non
             if mode == "BOUND":
                 batch, cov_k, gone_k = _queue_items(_checked_queue_file(in_dir / fn), {**rec, "rules_id": cur_rules}, source_rows=src_rows,
                     dictionary=plan["dictionary"], learned=plan["learned"], stale=plan["stale"], fill_bridge=fill_bridge, fill_ambiguous=fill_amb, gone_reasons=f_gone)
-            else:
-                batch = [src_rows[(k, rec["mod"], kd)] for k in ans for kd in ("EN", "CHS") if (k, rec["mod"]) in todo_keys and (k, rec["mod"], kd) in src_rows]
+            else: batch = [src_rows[(k, rec["mod"], kd)] for k in ans for kd in ("EN", "CHS") if (k, rec["mod"]) in todo_keys and (k, rec["mod"], kd) in src_rows]
         except (OSError, UnicodeError, ValueError, TypeError):
             summary["malformed"] += 1
             continue

@@ -83,6 +83,7 @@ BATCH_WEIGHT_OVERRIDES = {  # measured standalone milliseconds; unlisted modules
     "test_stale_cht_harvest": 1600,
     "test_save_load_check": 1500,
     "test_m3_bisect_gates": 1300,
+    "test_m4_renewal_and_pipeline": 1300,
     "test_p3_compat_alt_start": 1300,
     "test_t43_camera_los_texgen_complete": 600,
 }

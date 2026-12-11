@@ -1,7 +1,5 @@
 """Guarded, fail-closed startup settle gate before native Skyrim action QA."""
-from __future__ import annotations
-import math
-import time
+import math, time
 def await_action_startup_quiet(*, read_log_stamp, probe_state, valid_state, guard, health_check, clock=None, sleep=None,
     min_settle_s=25.0, quiet_s=10.0, max_wait_s=155.0, max_reply_s=0.9, fast_samples=4, sample_interval_s=1.0, background_log_rate_bps=2048.0, passive_focus_return_s=0.0,
     recover_combat=None, combat_recovery_after_s=12.0, combat_recovery_cooldown_s=25.0, max_combat_recoveries=3,):
@@ -20,8 +18,7 @@ def await_action_startup_quiet(*, read_log_stamp, probe_state, valid_state, guar
             if health_check():
                 reason = "GAME_HEALTH_FAILED"
                 return False
-            try:
-                guard()
+            try: guard()
             except Exception as again:
                 if type(again).__name__ != "ForegroundLost":
                     last_error, reason = type(again).__name__, "HEALTH_OR_FOREGROUND_UNVERIFIED"
@@ -45,8 +42,7 @@ def await_action_startup_quiet(*, read_log_stamp, probe_state, valid_state, guar
             if recover_focus(exc): continue
             if reason not in ("FOREGROUND_NOT_RESTORED", "GAME_HEALTH_FAILED"): reason = focus_loss_reason(exc, "HEALTH_OR_FOREGROUND_UNVERIFIED")
             break
-        try:
-            stamp = read_log_stamp()
+        try: stamp = read_log_stamp()
         except (OSError, ValueError) as exc:
             reason, last_error = "PAPYRUS_LOG_UNAVAILABLE", type(exc).__name__
             break

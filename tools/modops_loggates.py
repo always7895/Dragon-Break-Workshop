@@ -1,5 +1,4 @@
 """Log gates read after the game has closed (world QA)."""
-from __future__ import annotations
 from modops_stability import _try
 import ctypes, hashlib, json, ntpath, os, re, tempfile, time, uuid
 from datetime import datetime
@@ -112,8 +111,7 @@ def _papyrus_entries(text):
     for e in entries:
         if _PAPYRUS_DUMP_TEXT.search(e["message"]): e["stack"] = True
     return entries
-def _papyrus_in_window(stamp, since):
-    return _try(lambda: since is None or datetime.strptime(stamp, PAPYRUS_STAMP) >= since, True, ValueError)
+def _papyrus_in_window(stamp, since): return _try(lambda: since is None or datetime.strptime(stamp, PAPYRUS_STAMP) >= since, True, ValueError)
 def _papyrus_scripts(frames): return [m.group(1) for m in map(_PAPYRUS_FRAME.search, frames) if m and m.group(2) != "<native>"]
 def _papyrus_script(frames): return next(iter(_papyrus_scripts(frames)), "")
 def _papyrus_qa_or_unattributed(frames): return not (scripts := _papyrus_scripts(frames)) or any(s.lower().startswith("modopsqa") for s in scripts)
@@ -149,28 +147,30 @@ def gate_d3dx9_preload(text):
             if nxt.casefold() == "success": return {"status": "PASS", "reason": "D3DX9_PRELOAD_OK", "blocking": False, "evidence": ev}
             return {'status': 'FAIL', 'reason': 'D3DX9_PRELOAD_FAILED', 'blocking': True, 'evidence': ev} if _D3DX9_FAILED.search(nxt) else _e4_unverified('D3DX9_PRELOAD_NOT_CONFIRMED', evidence=ev)
     return _e4_unverified("D3DX9_PRELOAD_LINE_NOT_FOUND")
-def _cs_is_error(level, message): return level in ("E", "C") or (level != "I" and bool(re.search(r"(?i)\b(fail\w*|error)\b", message) and re.search(r"(?i)shader", message) and re.search(r"(?i)compil", message)))
+def _cs_is_error(level, message): return level in ("E", "C") or (level == "W" and bool(re.search(r"(?i)\b(fail\w*|error)\b", message) and re.search(r"(?i)shader", message) and re.search(r"(?i)compil", message)))
+def _last_session(text, header): return text[text.rfind("\n", 0, i) + 1:] if (i := text.rfind(header)) >= 0 else text  # appended logs: judge only the newest launch
 def gate_community_shaders(text):
-    if not (rows := [m.groups() for m in (_CS_LINE.match(l) for l in text.splitlines()) if m]): return _e4_unverified("CS_FORMAT_UNKNOWN")
+    if not (rows := [m.groups() for m in (_CS_LINE.match(l) for l in _last_session(text, "CommunityShaders v").splitlines()) if m]): return _e4_unverified("CS_FORMAT_UNKNOWN")
     errors, fg, up = [f"[{lv}] {msg}"[:300] for lv, msg in rows if _cs_is_error(lv, msg)], [msg for _, msg in rows if _CS_FRAMEGEN.search(msg)], [msg for _, msg in rows if _CS_UPSCALER.search(msg)]
     ev = [f"errors={len(errors)} frame_generation={len(fg)} upscaler={len(up)}", *errors[:MAX_LISTED]]
     if errors: return {"status": "FAIL", "reason": "CS_INIT_OR_COMPILE_ERROR", "blocking": True, "evidence": ev, "errors": len(errors)}
     return _e4_unverified('CS_ACTIVE_NOT_CONFIRMED', detail=','.join((n for n, found in (('frame_generation', fg), ('upscaler', up)) if not found)), evidence=ev) if not fg or not up else {'status': 'PASS', 'reason': 'CS_CLEAN_ACTIVE', 'blocking': False, 'evidence': ev}
 def gate_cs_cht(text):  # zh_TW is the last locale CS switched to, its CJK font atlas was rebuilt, and no init or zh_TW I18n problem is logged
-    if not (rows := [m.groups() for m in (_CS_LINE.match(l) for l in text.splitlines()) if m]): return _e4_unverified("CS_FORMAT_UNKNOWN")
-    bad, locs, atlas = [f"[{lv}] {msg}"[:300] for lv, msg in rows if _cs_is_error(lv, msg) or (lv != "I" and "[I18n]" in msg and "zh_TW" in msg)], [m.group(1) for _, msg in rows if (m := _CS_LOCALE.search(msg))], any("Rebuilt font atlas with locale glyph support for 'zh_TW'" in msg for _, msg in rows)
+    if not (rows := [m.groups() for m in (_CS_LINE.match(l) for l in _last_session(text, "CommunityShaders v").splitlines()) if m]): return _e4_unverified("CS_FORMAT_UNKNOWN")
+    bad, locs, atlas = [f"[{lv}] {msg}"[:300] for lv, msg in rows if _cs_is_error(lv, msg) or (lv in ("W", "E", "C") and "[I18n]" in msg and "zh_TW" in msg)], [m.group(1) for _, msg in rows if (m := _CS_LOCALE.search(msg))], any("Rebuilt font atlas with locale glyph support for 'zh_TW'" in msg for _, msg in rows)
     ev = [f"locale={locs[-1] if locs else None} cjk_atlas={atlas} problems={len(bad)}", *bad[:MAX_LISTED]]
     if bad: return {"status": "FAIL", "reason": "CS_CHT_INIT_ERROR", "blocking": True, "evidence": ev, "errors": len(bad)}
     return {"status": "PASS", "reason": "CS_CHT_ACTIVE", "blocking": False, "evidence": ev} if locs[-1:] == ["zh_TW"] and atlas else _e4_unverified("CS_CHT_NOT_CONFIRMED", evidence=ev)
 def gate_grass_cache(text):  # NGIO-NG.log: Grass Cache Helper NG detected, the cache enabled and indexed, and no NGIO error or freeze
     from modops_ngio import CACHE_ENABLED_LINE, CACHE_INDEX_RE
+    text = _last_session(text, "NGIO-NG v")
     errors, idx, helper = [l.strip()[:300] for l in text.splitlines() if _NGIO_ERROR.search(l)], re.findall(CACHE_INDEX_RE, text), "Grass Cache Helper NG detected" in text
     ev = [f"helper={helper} enabled={CACHE_ENABLED_LINE in text} indexed_files={idx[-1][0] if idx else 0} worldspaces={idx[-1][1] if idx else 0} errors={len(errors)}", *errors[:MAX_LISTED]]
     if errors: return {"status": "FAIL", "reason": "GRASS_CACHE_RUNTIME_ERROR", "blocking": True, "evidence": ev, "runtime_evidence": "UNVERIFIED"}
     return {"status": "PASS", "reason": "GRASS_CACHE_LOADED", "blocking": False, "evidence": ev, "runtime_evidence": "VERIFIED"} if helper and CACHE_ENABLED_LINE in text and idx and int(idx[-1][0]) > 0 else _e4_unverified("GRASS_CACHE_NOT_CONFIRMED", evidence=ev, runtime_evidence="UNVERIFIED")
 def frame_generation_enabled(ctx, launched_at):
     text, _ = read_run_log(Path(ctx.ini) / "SKSE" / "CommunityShaders.log", launched_at)
-    return bool(text) and _CS_FRAMEGEN.search(text) is not None
+    return bool(text) and _CS_FRAMEGEN.search(_last_session(text, "CommunityShaders v")) is not None
 def _skse_plugin_map(log_text):
     lines = log_text.splitlines()
     if not (starts := [i for i, l in enumerate(lines) if _SKSE_PLUGIN_LIST.match(l.strip())]): return None
@@ -224,10 +224,10 @@ def prewarm_key(cs_version, gpu_driver, preset_digest):
 def is_error(level, message):
     """Same rule as modops_loggates._cs_is_error: [E]/[C], or a failed shader compile."""
     if level in ("E", "C"): return True
-    return level != "I" and bool(COMPILE_RE.search(message) and FAIL_RE.search(message))
+    return level == "W" and bool(COMPILE_RE.search(message) and FAIL_RE.search(message))
 def parse_log(text):
     out = {"version": None, "saved": False, "menu": False, "errors": []}
-    for line in (text or "").splitlines():
+    for line in _last_session(text or "", "CommunityShaders v").splitlines():
         if out["version"] is None and (m := VERSION_RE.search(line)): out["version"] = m.group(1)
         out["saved"] = out["saved"] or SAVED_MARK in line
         out["menu"] = out["menu"] or MENU_MARK in line
@@ -235,21 +235,18 @@ def parse_log(text):
     out["errors"] = out["errors"][:MAX_ERRORS]
     return out
 def cache_writers(cache_dir):
-    """Files under cache_dir another process holds open for writing (share-read open fails
-    with ERROR_SHARING_VIOLATION). Non-Windows hosts report none."""
+    """Files under cache_dir another process holds open for writing (share-read open fails with ERROR_SHARING_VIOLATION). Non-Windows hosts report none."""
     if os.name != "nt" or not os.path.isdir(cache_dir): return []
     import ctypes
     from ctypes import wintypes as w
     k32 = ctypes.WinDLL("kernel32", use_last_error=True)
     k32.CreateFileW.restype = w.HANDLE
-    k32.CreateFileW.argtypes = (w.LPCWSTR, w.DWORD, w.DWORD, ctypes.c_void_p, w.DWORD,
-                                w.DWORD, w.HANDLE)
+    k32.CreateFileW.argtypes = (w.LPCWSTR, w.DWORD, w.DWORD, ctypes.c_void_p, w.DWORD, w.DWORD, w.HANDLE)
     busy = []
     for folder, _, names in os.walk(cache_dir):
         for name in names:
             path = os.path.join(folder, name)
-            h = k32.CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, None, OPEN_EXISTING, 0,
-                                None)
+            h = k32.CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, None, OPEN_EXISTING, 0, None)
             if h in (None, w.HANDLE(-1).value): busy += [path] if ctypes.get_last_error() == SHARING_VIOLATION else []
             else: k32.CloseHandle(h)
     return busy
@@ -270,9 +267,7 @@ def write_receipt(path, receipt):
     except BaseException:
         if os.path.exists(tmp): os.remove(tmp)
         raise
-def run_prewarm(key_inputs, *, receipt_path, launch_menu, read_log, close_game,
-                writers, clock=time.monotonic, sleep=time.sleep, poll_s=1.0,
-                timeout_s=300.0, alive=lambda: True):
+def run_prewarm(key_inputs, *, receipt_path, launch_menu, read_log, close_game, writers, clock=time.monotonic, sleep=time.sleep, poll_s=1.0, timeout_s=300.0, alive=lambda: True):
     """read_log must return only this run's log (modops_loggates.read_run_log), or a
     stale PASS log from the last launch would end the wait at once. writers() lists the
     ShaderCache files still open for writing (cache_writers bound to the cache folder)."""
@@ -304,8 +299,7 @@ def run_prewarm(key_inputs, *, receipt_path, launch_menu, read_log, close_game,
                "open_cache_writers": busy[:MAX_ERRORS],
                "elapsed_s": round(clock() - started, 3)}
     write_receipt(receipt_path, receipt)
-    return {"status": status, "key": key, "errors": info["errors"],
-            "cs_log_version": info["version"]}
+    return {"status": status, "key": key, "errors": info["errors"], "cs_log_version": info["version"]}
 CLOUD_TAG, CLOUD_TAG_MASK = 0x9000001A, 0xFFFF0FFF
 RECALL_ON_DATA_ACCESS, ATTR_REPARSE = 0x00400000, 0x00000400
 ONEDRIVE_ENV = ("OneDrive", "OneDriveConsumer", "OneDriveCommercial")
@@ -320,8 +314,7 @@ def _win_probe(path):
     """(attributes, reparse tag) of path itself via FindFirstFileW; None when it does not exist."""
     from ctypes import wintypes as w
     class FindData(ctypes.Structure):
-        _fields_ = [("attrs", w.DWORD), ("times", w.DWORD * 6), ("size", w.DWORD * 2), ("tag", w.DWORD),
-                    ("res1", w.DWORD), ("name", w.WCHAR * 260), ("alt", w.WCHAR * 14)]
+        _fields_ = [("attrs", w.DWORD), ("times", w.DWORD * 6), ("size", w.DWORD * 2), ("tag", w.DWORD), ("res1", w.DWORD), ("name", w.WCHAR * 260), ("alt", w.WCHAR * 14)]
     k32 = ctypes.WinDLL("kernel32", use_last_error=True)
     k32.FindFirstFileW.restype, k32.FindFirstFileW.argtypes = w.HANDLE, (w.LPCWSTR, ctypes.c_void_p)
     k32.FindClose.argtypes = (w.HANDLE,)
@@ -379,8 +372,7 @@ def _cloud_hit(path, real, clouds, probe):
         if node.parent == node: return None
         try: info = probe(node)
         except OSError as exc: return {"path": str(path), "ancestor": str(node), "reason": f"PROBE_FAILED:{exc.errno}"}
-        if info and (info[0] & RECALL_ON_DATA_ACCESS or is_cloud_tag(info[1])):
-            return {"path": str(path), "ancestor": str(node), "reason": f"CLOUD_REPARSE:{info[1]:#010x}"}
+        if info and (info[0] & RECALL_ON_DATA_ACCESS or is_cloud_tag(info[1])): return {"path": str(path), "ancestor": str(node), "reason": f"CLOUD_REPARSE:{info[1]:#010x}"}
     return None
 def guard_onedrive_runtime_paths(roots, *, probe=None, env=None, resolve=None, documents=None):
     """ONEDRIVE_MUTABLE_ROOT when a root (after junction resolution) or an ancestor is OneDrive, cloud-reparse
@@ -412,8 +404,7 @@ class WinInputApi:
         self.u.LoadKeyboardLayoutW.argtypes, self.u.UnloadKeyboardLayout.argtypes = (w.LPCWSTR, w.UINT), (w.HKL,)
         self.u.GetWindowThreadProcessId.argtypes = (w.HWND, ctypes.POINTER(w.DWORD))
         self.u.SendMessageTimeoutW.restype = w.LPARAM
-        self.u.SendMessageTimeoutW.argtypes = (w.HWND, w.UINT, w.WPARAM, w.LPARAM, w.UINT, w.UINT,
-                                               ctypes.POINTER(ctypes.c_size_t))
+        self.u.SendMessageTimeoutW.argtypes = (w.HWND, w.UINT, w.WPARAM, w.LPARAM, w.UINT, w.UINT, ctypes.POINTER(ctypes.c_size_t))
         self.k.OpenProcess.restype = w.HANDLE
     def layout_list(self):
         buf = (ctypes.c_void_p * 64)()
@@ -462,10 +453,8 @@ class EnglishInputSession:
         while not fg and self.clock() < end:
             self.sleep(0.05)
             fg = self.api.foreground()
-        if fg and self.h0 and (self.pid is None or self.api.pid_of(fg) != self.pid):
-            self.api.send(fg, WM_INPUTLANGCHANGEREQUEST, 0, self.h0)
-        if self.loaded and self.loaded not in self.l0 and not self.api.unload(self.loaded):
-            self.warnings.append("UNLOAD_KEYBOARD_LAYOUT_FAILED")  # non-fatal: the layout stays loaded
+        if fg and self.h0 and (self.pid is None or self.api.pid_of(fg) != self.pid): self.api.send(fg, WM_INPUTLANGCHANGEREQUEST, 0, self.h0)
+        if self.loaded and self.loaded not in self.l0 and not self.api.unload(self.loaded): self.warnings.append("UNLOAD_KEYBOARD_LAYOUT_FAILED")  # non-fatal: the layout stays loaded
         self.loaded = 0
         self.restored = tuple(self.api.layout_list()) == self.l0
         return False
@@ -494,8 +483,7 @@ def _top_frames(frames):
     """First TOP_N_FRAMES non-system (non core hook) frames, module names folded to lower-case basenames."""
     return [(_base(m), r) for m, r in frames if _base(m) not in CORE_HOOK_DLLS][:TOP_N_FRAMES]
 def resolve_culprit(parsed, owner_of):
-    """Core hook frames are transparent (exact names). A mod needs the exception module, a REGISTERS owner match
-    or another of the top-N non-system stack frames owned by the same mod."""
+    """Core hook frames are transparent (exact names). A mod needs the exception module, a REGISTERS owner match or another of the top-N non-system stack frames owned by the same mod."""
     head = [(parsed["module"], parsed["rva"])] if parsed.get("module") else []
     top = _top_frames(head + list(parsed.get("frames") or ()))
     if not top: return {"mod": "unknown", "reason": "ONLY_CORE_HOOK_FRAMES"}
@@ -509,8 +497,7 @@ def resolve_culprit(parsed, owner_of):
 def root_cause_key(parsed):
     """(fault_module_basename, module_relative_offset, exception_code, top_non_system_frame) for repeat-halt."""
     top = _top_frames(parsed.get("frames") or ())
-    return (_base(parsed.get("module")), f"{parsed.get('rva') or 0:X}", str(parsed.get("exception") or "").upper(),
-            f"{top[0][0]}+{top[0][1]:X}" if top else "")
+    return (_base(parsed.get("module")), f"{parsed.get('rva') or 0:X}", str(parsed.get("exception") or "").upper(), f"{top[0][0]}+{top[0][1]:X}" if top else "")
 def root_cause_hash(parsed): return hashlib.sha256("|".join(root_cause_key(parsed)).encode("utf-8")).hexdigest()
 def triage_crash_and_quarantine(parsed, history, *, owner_of, quarantine, max_quarantine_retries=2):
     """VERIFY triage: one quarantine per crash, at most two per run; any repeated root cause halts at once."""
@@ -534,18 +521,15 @@ def _native_ui_pass(ui):
             and 4.0 < (num("luma_mean") or 0) < 251.0 and (num("grid_variance") or 0) >= 12.0 and (m := num("magenta_ratio")) is not None and 0 <= m < 0.005)
 def deterministic_native_verdict(res, listing, *, smoke=False, native_ui=None):
     """C-3/U-9 bare-PC verdict: "DETERMINISTIC_NO_BACKEND" only when every gate holds, else None (fail closed)."""
-    if not all(isinstance(x, dict) for x in (res, listing, native_ui)) or listing.get("error") or listing.get("light") is not False:
-        return None
+    if not all(isinstance(x, dict) for x in (res, listing, native_ui)) or listing.get("error") or listing.get("light") is not False: return None
     rows = {r.get("name"): r for r in listing.get("backends") or () if isinstance(r, dict)}
     if any(str(r.get("reason") or "").endswith("NOT_PROBED") for r in rows.values()): return None
     jobs = [e.get("backend") if isinstance(e, dict) else e for e in (listing.get("jobs") or {}).get("vision") or ()]
     vision = {b for b in jobs if b != "none"} | {n for n, r in rows.items() if r.get("vision") is True}
     absent = VISION_ABSENT_REASONS | ({"DISABLED_BY_ENV"} if os.environ.get("MODOPS_NO_MODEL_CONFIG") == "1" else set())
-    if not vision or any((rows.get(b) or {}).get("status") != "UNAVAILABLE" or rows[b].get("reason") not in absent for b in vision):
-        return None
+    if not vision or any((rows.get(b) or {}).get("status") != "UNAVAILABLE" or rows[b].get("reason") not in absent for b in vision): return None
     st = lambda k: res[k].get("status") if isinstance(res.get(k), dict) else None
-    if any(st(k) != "PASS" for k in NATIVE_STAGES) or st("combat_qa") not in (("PASS", "SKIPPED_SMOKE") if smoke else ("PASS",)):
-        return None
+    if any(st(k) != "PASS" for k in NATIVE_STAGES) or st("combat_qa") not in (("PASS", "SKIPPED_SMOKE") if smoke else ("PASS",)): return None
     if st("extra_actions") not in ("PASS", "PASS_WITH_NATIVE_EXCEPTIONS") or st("save_check") != "PASS": return None
     checks = res["ui_qa"].get("checks") if isinstance(res.get("ui_qa"), dict) else None
     if not isinstance(checks, list) or any(not isinstance(c, dict) or c.get("status") == "NATIVE_UNAVAILABLE" for c in checks): return None

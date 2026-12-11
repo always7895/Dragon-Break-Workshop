@@ -1,5 +1,4 @@
 """P3-T12b-0: pure rules that decide how one conflict group is resolved."""
-from __future__ import annotations
 import collections, operator
 import modops_bashtags as bashtags
 NEEDS_PATCH, FORWARD_TAGGED, FORWARD_A, KEPT, RESOLVED, VMAD_FIX = "NEEDS_PATCH", "FORWARD_TAGGED", "FORWARD_A", "KEPT", "RESOLVED", "VMAD_FIX"

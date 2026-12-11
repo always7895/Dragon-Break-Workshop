@@ -1,5 +1,4 @@
 """Metadata-only Nexus public-source probe for T15 owner-local catalogue rows."""
-from __future__ import annotations
 import argparse, json, re
 from pathlib import Path
 import modops

@@ -276,7 +276,7 @@ class RuntimeSettingsAuditSmoke(FakeMO2, unittest.TestCase):
             "Extended Materials": {"EnableTerrain": 0},
             "Screen Space Shadows": {"SampleCount": 1},
             "Disable at Boot": {"Effects11": False},
-            "Upscaling": {"frameGenerationMode": 0, "frameGenerationForceEnable": 0, "frameGenerationAllowInMenus": False, "frameLimitMode": 0, "reflexLowLatencyBoost": False, "reflexUseFPSLimit": False, "presetDLSS": 0, "sharpnessEnabledDLSS": False, "reflexLowLatencyMode": False, "upscaleMethod": 3, "qualityMode": 0},
+            "Upscaling": {"frameGenerationMode": 0, "frameGenerationForceEnable": 0, "frameGenerationAllowInMenus": False, "frameLimitMode": 0, "reflexLowLatencyBoost": False, "reflexUseMarkersToOptimize": False, "reflexUseFPSLimit": False, "presetDLSS": 0, "sharpnessEnabledDLSS": False, "reflexLowLatencyMode": False, "upscaleMethod": 3, "qualityMode": 0},
         }, indent=1) + "\n")
         _w(self.mo2 / "mods" / "OAR_A" / "SKSE" / "Plugins" / "OpenAnimationReplacer.ini", "[General]\nuAnimationLimit = 32767\n[UI]\nbShowWelcomeBanner = true\n")
         _w(self.mo2 / "mods" / "OAR_B" / "SKSE" / "Plugins" / "OpenAnimationReplacer.ini", "[General]\nuAnimationLimit = 32767\n")

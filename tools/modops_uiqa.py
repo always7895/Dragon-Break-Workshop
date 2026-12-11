@@ -1,5 +1,4 @@
 """Skyrim VERIFY UI/camera proof with no screenshots promoted without model judgment."""
-from __future__ import annotations
 import concurrent.futures, time
 from pathlib import Path
 import modops_vision
@@ -183,8 +182,7 @@ def merge_ui_results(first, second):
     if all(v in ok for v in statuses):
         merged["status"] = "PASS_WITH_NATIVE_EXCEPTIONS" if "PASS_WITH_NATIVE_EXCEPTIONS" in statuses else "PASS"
         merged["reason"] = first.get("reason") if merged["status"] != "PASS" else "ALL_UI_AND_CLOSURES_JUDGED"
-    elif first.get("status") == "DEFERRED" and second.get("status") in ok:
-        merged.update(status="DEFERRED", reason="UI_VISION_DEFERRED")
+    elif first.get("status") == "DEFERRED" and second.get("status") in ok: merged.update(status="DEFERRED", reason="UI_VISION_DEFERRED")
     else:
         bad = second if first.get("status") == "DEFERRED" else (first if first.get("status") not in ok else second)
         merged.update(status="UNVERIFIED", reason=bad.get("reason", "UI_SCREEN_OR_NATIVE_UNVERIFIED"))
@@ -276,8 +274,7 @@ def run_ui_checks(sender, native, capture, *, judge=modops_vision.judge, profile
         return future.result()
     def settle(row, future):
         remaining = budget_left()
-        try:
-            verdict = future.result(timeout=max(0.0, min(JUDGE_RESULT_TIMEOUT_S, remaining)))
+        try: verdict = future.result(timeout=max(0.0, min(JUDGE_RESULT_TIMEOUT_S, remaining)))
         except concurrent.futures.TimeoutError:
             future.cancel()
             verdict = timeout_verdict(remaining, screenshot=row.get("screenshot"))
@@ -501,14 +498,12 @@ def run_ui_checks(sender, native, capture, *, judge=modops_vision.judge, profile
         if phase in ("all", "mcm"): route_mcm()
         settle_all()
         close_checks = [r for r in result["checks"] if r["name"].endswith("_closed")]
-        if deferred_checks is not None and deferred_checks and (not close_checks or all(r["status"] == "PASS" for r in close_checks)):
-            result.update(status="DEFERRED", reason="UI_VISION_DEFERRED")
+        if deferred_checks is not None and deferred_checks and (not close_checks or all(r["status"] == "PASS" for r in close_checks)): result.update(status="DEFERRED", reason="UI_VISION_DEFERRED")
         else: finalize_ui_result(result, mcm_gating=mcm_gating)
     except Exception as exc:
         result.update(status="UNVERIFIED", reason=f"{type(exc).__name__}:{str(exc)[:100]}")
         if "CLOSE_UNVERIFIED" not in result["reason"] and "GAME_HEALTH_FAILED" not in result["reason"]:
-            cleaned = _try_or(lambda: True if close_confirmed(_native_state(sender, native, timeout=CLOSE_READ_TIMEOUT_S)) else close_menu("cleanup"),
-                              not isinstance(exc, TimeoutError), Exception)
+            cleaned = _try_or(lambda: True if close_confirmed(_native_state(sender, native, timeout=CLOSE_READ_TIMEOUT_S)) else close_menu("cleanup"), not isinstance(exc, TimeoutError), Exception)
             if not cleaned: result["reason"] += "|UI_CLOSE_UNVERIFIED"
     finally:
         _try_or(settle_all, None, Exception)

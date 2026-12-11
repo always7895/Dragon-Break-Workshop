@@ -4,8 +4,7 @@ Every contract is a tuple, so no caller can widen it at runtime. It imports only
 or process module), so any engine and the model-blocked Phase R replay can depend on it without a cycle.
 """
 import re
-PHASE_SR_KINDS = ("sort_order", "conflict_tiebreak", "compat_patch_select", "crash_hypothesis",
-                  "cht_term_disambig", "fomod_choice")
+PHASE_SR_KINDS = ("sort_order", "conflict_tiebreak", "compat_patch_select", "crash_hypothesis", "cht_term_disambig", "fomod_choice")
 # A fomod_choice escalation is keyed by exactly these fields; candidates_sha256 is the
 # sha256 of the sorted candidate names joined by "\n" (UTF-8).
 FOMOD_KEY_FIELDS = ("archive_sha256", "step_idx", "group_name", "candidates_sha256")
@@ -26,23 +25,18 @@ COUNT_KEYS = {"KR": "korean_left", "JA": "japanese_left", "CHS": "simplified_lef
 def body(text):
     """Visible text only: tags, format codes and [pagebreak] markers become spaces."""
     return PAGEBREAK.sub(" ", TAG.sub(" ", text))
-def placeholder_tokens(text):
-    return sorted(TAG.findall(text) + [m.casefold() for m in PAGEBREAK.findall(text)])
-def has_hangul(text):
-    return isinstance(text, str) and HANGUL.search(TAG.sub(" ", text)) is not None
+def placeholder_tokens(text): return sorted(TAG.findall(text) + [m.casefold() for m in PAGEBREAK.findall(text)])
+def has_hangul(text): return isinstance(text, str) and HANGUL.search(TAG.sub(" ", text)) is not None
 def script_class(text, simplified_only=frozenset()):
     """'KR', 'JA' or 'CHS' for a leaked script, else None. Hangul is never filed as OTHER."""
     visible = TAG.sub(" ", text)
-    if HANGUL.search(visible):
-        return "KR"
-    if KANA.search(visible):
-        return "JA"
+    if HANGUL.search(visible): return "KR"
+    if KANA.search(visible): return "JA"
     return "CHS" if any(ch in simplified_only for ch in visible) else None
 def leak_counts(strings, simplified_only=frozenset()):
     counts = dict.fromkeys(COUNT_KEYS.values(), 0)
     for s in strings:
-        if (kind := script_class(s, simplified_only)):
-            counts[COUNT_KEYS[kind]] += 1
+        if (kind := script_class(s, simplified_only)): counts[COUNT_KEYS[kind]] += 1
     return counts
 def missing_glyphs(text, glyphs):
     """Visible non-ASCII characters the font lacks; no glyph table means none is covered."""

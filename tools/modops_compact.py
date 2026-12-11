@@ -140,6 +140,5 @@ def formid_change_save_lock(plugins, op, save_plugins, *, uncertain=(), allow_sa
     """C-5: block FormID-changing ESL compaction, merging or ESL flagging of a plugin an active save uses."""
     if op not in FORMID_OPS: raise ValueError(f"FORMID_OP_UNKNOWN: {op}")
     if allow_save_loss or not has_saves: return None
-    if (hit := sorted({p.casefold() for p in plugins} & {p.casefold() for p in save_plugins})):
-        return f"QUARANTINED_SAVE_LOCK: FORMID_{op.upper()} " + ", ".join(hit)
+    if (hit := sorted({p.casefold() for p in plugins} & {p.casefold() for p in save_plugins})): return f"QUARANTINED_SAVE_LOCK: FORMID_{op.upper()} " + ", ".join(hit)
     return "SAVE_PLUGIN_LIST_UNVERIFIED" if uncertain else None

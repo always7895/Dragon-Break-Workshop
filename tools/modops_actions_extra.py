@@ -1,5 +1,4 @@
 """Native-backed samples beyond sword/Flames, without unsafe invented PASS claims."""
-from __future__ import annotations
 import time
 from modops_worldqa import _adjust_camera_pitch, _qa_step_guard
 EXTRA_BUDGET_S, FOCUS_WAIT_S, HEALING_ATTEMPTS, HEALING_SAMPLES = 95, 20, 3, 12

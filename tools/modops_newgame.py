@@ -14,8 +14,7 @@ AP_AUTOSAVE_OFF = {("MAIN", "bSaveOnPause"): "0", ("MAIN", "bSaveOnTravel"): "0"
 MENU_STEPS = [{"wait": 3}, {"key": "up", "repeat": 10}, {"key": "down", "repeat": "saves_exist"}, {"key": "enter"}, {"wait": 2}, {"key": "enter"}, {"wait": 65}, {"hook": "before_chargen"}, {"key": "r"}, {"wait": 2}, {"key": "left"}, {"wait": 0.5}, {"key": "enter"}, {"wait": 2}, {"key": "p"}, {"wait": 0.5}, {"key": "enter"}, {"wait": 2}, {"key": "left"}, {"wait": 0.5}, {"key": "enter"}, {"wait": 2}, {"hook": "after_chargen"}]
 DEFAULT_STEPS = [dict(s) for s in MENU_STEPS]
 _sha = sha256_bytes
-class NewGameError(RuntimeError):
-    pass
+class NewGameError(RuntimeError): pass
 def _must_ng(ok, msg):
     if not ok: raise NewGameError(msg)
 def _safe_relative(value):
@@ -74,8 +73,7 @@ def resolve_saves_dir(ctx):
 def saves_exist(saves_dir):
     from modops_worldqa import _try_or
     return bool(_try_or(lambda: any(Path(saves_dir).glob("*.ess")), False))
-def resolve_steps(spec, *, saves_dir):
-    return [dict(s, repeat=(1 if saves_exist(saves_dir) else 0)) if s.get("repeat") == "saves_exist" else dict(s) for s in (spec.get("steps") or DEFAULT_STEPS)]
+def resolve_steps(spec, *, saves_dir): return [dict(s, repeat=(1 if saves_exist(saves_dir) else 0)) if s.get("repeat") == "saves_exist" else dict(s) for s in (spec.get("steps") or DEFAULT_STEPS)]
 class KeySender:
     def __init__(self, hwnd_for_pid, closes=lambda: 0): self.hwnd_for_pid, self.closes = hwnd_for_pid, closes
     def send(self, pid, key):
@@ -170,8 +168,7 @@ def cosave_status(saves_dir, slot=SAVE_SLOT):
     if skse_size is None or skse_size == 0: return {"status": "FAIL", "reason": "COSAVE_MISSING" if skse_size is None else "COSAVE_ZERO_BYTES"}
     return {"status": "PASS", "reason": "COSAVE_OK", "ess_bytes": ess_size, "skse_bytes": skse_size}
 def cosave_log_gate(log_text):
-    try:
-        from modops_loggates import skse_cosave_problems
+    try: from modops_loggates import skse_cosave_problems
     except ImportError: return {"status": "UNVERIFIED", "reason": "SKSE_COSAVE_GATE_UNAVAILABLE", "problems": []}
     problems = [str(p) for p in skse_cosave_problems(log_text)]
     return {"status": "FAIL" if problems else "PASS", "reason": "COSAVE_LOG", "problems": problems}
@@ -235,8 +232,7 @@ def save_header(path):
     return {"player": cursor.wstring(header=True), "level": cursor.number("<I"), "location": cursor.wstring(header=True), "date": cursor.wstring(header=True)}
 def landing_from_ess(path, active, *, markers=START_MARKERS, plugin=AP_PLUGIN, exact=()):
     from modops_saverefs import save_details
-    try:
-        header = save_header(path)
+    try: header = save_header(path)
     except (OSError, ValueError, ImportError, struct.error): return {"status": "UNVERIFIED", "reason": "ESS_UNREADABLE"}
     detail = save_details(path)
     if not detail.get("verified"): return {"status": "UNVERIFIED", "reason": "ESS_PLUGIN_TABLE_UNREADABLE", **header}
@@ -299,8 +295,7 @@ def run_ap_cycle(spec, *, saves_dir, active, refs, launch, close, sender, read_s
         first = prove_landing(sender, pid, saves_dir=saves, active=active, deadline=now() + budget, sleep=sleep, now=now, slot=slot, markers=markers, exact=exact)
         evidence["landing"], evidence["cosave"] = first, cosave_status(saves, slot)
         shut(pid)
-        if first["status"] != "PASS" or evidence["cosave"]["status"] != "PASS":
-            evidence["status"] = "FAIL" if "FAIL" in (first["status"], evidence["cosave"]["status"]) else "UNVERIFIED"
+        if first["status"] != "PASS" or evidence["cosave"]["status"] != "PASS": evidence["status"] = "FAIL" if "FAIL" in (first["status"], evidence["cosave"]["status"]) else "UNVERIFIED"
         else:
             stamp = (saves / (slot + ".ess")).stat().st_mtime_ns
             pid = start()
@@ -309,8 +304,7 @@ def run_ap_cycle(spec, *, saves_dir, active, refs, launch, close, sender, read_s
             console_load(sender, pid, slot, sleep=sleep)
             sleep(float(spec.get("load_wait", 45)))
             if callable(on_hook): on_hook("after_load", pid)
-            second = prove_landing(sender, pid, saves_dir=saves, active=active, deadline=now() + budget,
-                                   sleep=sleep, now=now, slot=slot, newer_than_ns=stamp, markers=markers, exact=exact)
+            second = prove_landing(sender, pid, saves_dir=saves, active=active, deadline=now() + budget, sleep=sleep, now=now, slot=slot, newer_than_ns=stamp, markers=markers, exact=exact)
             evidence.update(reload=second, reload_cosave=cosave_status(saves, slot), cosave_log=cosave_log_gate(read_skse_log()))
             shut(pid)
             statuses = (second["status"], evidence["reload_cosave"]["status"], evidence["cosave_log"]["status"])

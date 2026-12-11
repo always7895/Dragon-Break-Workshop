@@ -1,5 +1,4 @@
-"""Final-winner localisation gate (E7): English, Hangul, Kana and Simplified Chinese left in the final load order,
-CHT font glyphs, translation files and raw `$` keys (M3 X-12, WH-11, WH-12)."""
+"""Final-winner localisation gate (E7): English, Hangul, Kana and Simplified Chinese left in the final load order, CHT font glyphs, translation files and raw `$` keys (M3 X-12, WH-11, WH-12)."""
 import configparser, json, lzma, os, re, struct, zlib
 from collections import Counter
 from pathlib import Path
@@ -14,8 +13,7 @@ def script_leak_gate(counts):
         if counts.get(key, 0): raise RuntimeError(f"{code}: {counts[key]} winning strings leak")
 def font_glyph_gate(strings, glyphs):
     """Every visible non-ASCII character must exist in the shipped CHT font (no tofu); no table fails closed."""
-    if (missing := sorted({ch for s in strings for ch in cc.missing_glyphs(s, glyphs)})):
-        raise RuntimeError(f"CHT_GLYPH_MISSING: {len(missing)} glyphs: {''.join(missing[:32])}")
+    if (missing := sorted({ch for s in strings for ch in cc.missing_glyphs(s, glyphs)})): raise RuntimeError(f"CHT_GLYPH_MISSING: {len(missing)} glyphs: {''.join(missing[:32])}")
 def _swf_glyphs(data):
     """Code points of every DefineFont2/3 code table in an FWS, CWS (zlib) or ZWS (LZMA) SWF."""
     if len(data) < 8: raise ValueError("truncated SWF")
@@ -569,8 +567,7 @@ def _book_font_parts(text):
         (hw if stack and stack[-1] else norm).append(text[pos:m.start()])
         if (tok := m.group(0)).startswith("</"):
             if stack: stack.pop()
-        else:
-            stack.append("handwritten" in tok.casefold() if re.search(r"\bface\s*=", tok, re.I) else bool(stack and stack[-1]))
+        else: stack.append("handwritten" in tok.casefold() if re.search(r"\bface\s*=", tok, re.I) else bool(stack and stack[-1]))
         pos = m.end()
     (hw if stack and stack[-1] else norm).append(text[pos:])
     return "".join(hw), "".join(norm)

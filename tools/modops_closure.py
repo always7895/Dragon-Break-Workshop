@@ -205,8 +205,7 @@ class Rules:
         visible = tr._GLOSSARY_HIDDEN.sub(lambda m: " " * len(m.group()), en)
         for word in {w.casefold() for w in _WORDS.findall(visible)}:
             for phrase, zh in self._phrases.get(word, ()):
-                if phrase in visible and (zh in cht or (surf == "vmad" and tr.taiwan_unify(zh, surface=surf, include_owner=False) in cht)):
-                    visible = visible.replace(phrase, " " * len(phrase))
+                if phrase in visible and (zh in cht or (surf == "vmad" and tr.taiwan_unify(zh, surface=surf, include_owner=False) in cht)): visible = visible.replace(phrase, " " * len(phrase))
         folded = {w.casefold() for w in _WORDS.findall(visible)}
         folded |= {w[:-2] for w in folded if w.endswith("'s") and len(w) > 3}
         found = [(m.start(), m.end(), term) for word in folded for term in self._by_word.get(word, ()) for m in re.finditer(r"(?<![A-Za-z0-9-])" + re.escape(term) + r"(?![A-Za-z0-9-])", visible, re.I if " " in term else 0) if all(w[0].isupper() or w in ("of", "the", "and", "in") for w in m.group().split()) or not term[0].isupper()]
@@ -225,8 +224,7 @@ class Rules:
             if name not in visible: continue
             for m in re.finditer(r"(?<![A-Za-z0-9-])" + re.escape(name) + r"(?![A-Za-z0-9-])", visible):
                 before, after = re.search(r"([A-Za-z'-]+)[ ]$", visible[:m.start()]), re.match(r" ([A-Za-z'-]+)", visible[m.end():])
-                if (before and before.group(1)[0].isupper() and not before.group(1).endswith("'s")) or (after and after.group(1)[0].isupper()) or re.match(r" of [A-Z]", visible[m.end():]):
-                    continue
+                if (before and before.group(1)[0].isupper() and not before.group(1).endswith("'s")) or (after and after.group(1)[0].isupper()) or re.match(r" of [A-Z]", visible[m.end():]): continue
                 hits.append((m.start(), m.end(), name, zh))
         for start, end, name, zh in sorted(hits):
             if any(o[:3] != (start, end, name) and o[0] <= start and end <= o[1] and o[1] - o[0] > end - start for o in hits): continue
@@ -249,11 +247,9 @@ class Rules:
         if tr._KANA.search(en) or tr._KANA.search(cht): return "kana (Japanese) text"
         if (stale := owner_terms.old_forms(en, cht, self.owner)): return "owner term: " + ", ".join(f"use {new} not {old}" for _r, old, new in stale)
         exact = tr.taiwan_unify(ex, surface=surf, include_owner=False) if (ex := self.exact.get(en)) is not None and surf == "vmad" else ex
-        if exact != cht and (absent := owner_terms.missing_forms(en, cht, self.owner)):
-            return "owner term: " + ", ".join(f"{rid} needs {' or '.join(forms)}" for rid, forms in absent)
+        if exact != cht and (absent := owner_terms.missing_forms(en, cht, self.owner)): return "owner term: " + ", ".join(f"{rid} needs {' or '.join(forms)}" for rid, forms in absent)
         if len(_BRACKET.findall(en)) != len(_BRACKET.findall(cht)) or en.count("[") != cht.count("[") or en.count("]") != cht.count("]"): return "square brackets differ"
-        if ({row.get("field", "")} | {x.rsplit(".", 1)[-1] for x in row.get("also", ()) or ()}) & set(LABEL_FIELDS) and len(cht) > max(16, len(en)):
-            return "short player-visible label too long"
+        if ({row.get("field", "")} | {x.rsplit(".", 1)[-1] for x in row.get("also", ()) or ()}) & set(LABEL_FIELDS) and len(cht) > max(16, len(en)): return "short player-visible label too long"
         if tr.is_mojibake_text(cht): return "mojibake or corrupted characters"
         terms = [] if exact == cht or row.get("class") != "EN" else [[h[0], tr.taiwan_unify(h[1], surface=surf, include_owner=False) if surf == "vmad" else h[1]] for h in tr.glossary_hits(en, self.index) if h[0] not in self.whole_text_only and not self._owner_form_present(h[0], cht)]
         reason = self.mt.check_answer({"en": en, "terms": terms, "where": f"{row.get('record', '')}.{row.get('field', '')} {row.get('plugin', '')}"}, cht, taiwan=self.taiwan, ambiguous=self.ambiguous, exact=exact, lowercase_words=self.lowercase, ambiguous_keys=self.ambiguous_keys, surface=surf)

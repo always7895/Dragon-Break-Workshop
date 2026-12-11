@@ -92,6 +92,18 @@ class CommunityShaders(unittest.TestCase):
             log.write_text(clean, encoding="utf-8")
             self.assertTrue(gates.frame_generation_enabled(ctx, None) and not gates.frame_generation_enabled(ctx, time.time() + 60))
 
+    def test_appended_log_readers_judge_only_the_newest_session(self):
+        head = "[10:45:55.780] [26868] [I] CommunityShaders v1-9-1-0\n"
+        old = head + "[10:45:56.000] [26868] [E] Failed to create shader resource view\n[10:45:57.000] [26868] [I] [Frame Generation] Frame Generation enabled\n"
+        log = old + head + "[11:00:00.000] [26868] [I] [Streamline] DLSS is available\n" + CS_CHT  # session 1: error + FG on; session 2: clean, FG off
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "SKSE").mkdir()
+            (Path(tmp) / "SKSE" / "CommunityShaders.log").write_text(log, encoding="utf-8")
+            fg = gates.frame_generation_enabled(SimpleNamespace(ini=Path(tmp)), None)
+        cs, cht, pl = gates.gate_community_shaders(log), gates.gate_cs_cht(log), gates.parse_log(log)
+        self.assertEqual(("UNVERIFIED", "frame_generation", "PASS", False, [], "1-9-1-0"), (cs["status"], cs["detail"], cht["status"], fg, pl["errors"], pl["version"]))
+        self.assertEqual(("FAIL", 1), (gates.gate_community_shaders(old)["status"], len(gates.parse_log(old)["errors"])))
+
 class SkseCosave(unittest.TestCase):
     def test_cosave_cases(self):
         text = fixture("skse64_cosave_trim.log")
@@ -118,6 +130,9 @@ class ChtAndGrassRuntime(unittest.TestCase):
         self.assertEqual([("PASS", "CS_CHT_ACTIVE"), ("UNVERIFIED", "CS_CHT_NOT_CONFIRMED"), ("UNVERIFIED", "CS_CHT_NOT_CONFIRMED"), ("FAIL", "CS_CHT_INIT_ERROR"),
                           ("FAIL", "CS_CHT_INIT_ERROR"), ("UNVERIFIED", "CS_FORMAT_UNKNOWN")], [(r["status"], r["reason"]) for r in rows])
         self.assertEqual("locale=zh_TW cjk_atlas=True problems=0", rows[0]["evidence"][0])
+        head, dbg = "[10:45:55.780] [26868] [I] CommunityShaders v1-9-1-0\n", "[10:46:23.000] [26868] [D] [I18n] zh_TW shader compile failed, retrying\n"
+        bad = CS_CHT + "[10:46:23.000] [26868] [E] Failed to create shader resource view\n"
+        self.assertEqual(["PASS", "PASS", "FAIL"], [gates.gate_cs_cht(t)["status"] for t in (CS_CHT + dbg, head + bad + head + CS_CHT, head + CS_CHT + head + bad)])  # [D] lines never fail; only the newest session counts
 
     def test_grass_cache_gate(self):
         rows = [gates.gate_grass_cache(t) for t in (NGIO, NGIO + "[10:47:00:000][error] Failed to load grass cache file\n", NGIO + "[10:48:00:000][info] Game appears to have frozen\n",
@@ -125,6 +140,8 @@ class ChtAndGrassRuntime(unittest.TestCase):
         self.assertEqual([("PASS", "GRASS_CACHE_LOADED", "VERIFIED"), ("FAIL", "GRASS_CACHE_RUNTIME_ERROR", "UNVERIFIED"), ("FAIL", "GRASS_CACHE_RUNTIME_ERROR", "UNVERIFIED")]
                          + [("UNVERIFIED", "GRASS_CACHE_NOT_CONFIRMED", "UNVERIFIED")] * 3, [(r["status"], r["reason"], r["runtime_evidence"]) for r in rows])
         self.assertEqual("helper=True enabled=True indexed_files=61732 worldspaces=64 errors=0", rows[0]["evidence"][0])
+        failed = NGIO + "[10:47:00:000][error] Failed to load grass cache file\n"
+        self.assertEqual(["PASS", "FAIL"], [gates.gate_grass_cache(t)["status"] for t in (failed + NGIO, NGIO + failed)])  # appended NGIO-NG.log: the newest session only
 
 class EvaluateE4(unittest.TestCase):
     def setUp(self):

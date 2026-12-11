@@ -24,13 +24,11 @@ def read_record(f, pos, end, flags):
 PHASE_SR_KINDS = contracts.PHASE_SR_KINDS
 PROPOSAL_SCHEMA, LOCK_SCHEMA = "modops.phase-sr-proposal.v1", "modops.decision-lock.v1"
 MAX_CANDIDATES, MAX_CONTEXT_BYTES, MAX_FULL, MAX_LIGHT, MAX_CHT_BYTES = 32, 16000, 244, 3800, 4096
-_ENVELOPE_KEYS = frozenset(("schema", "kind", "input_state_sha256", "context_sha256", "proposals", "backend", "model",
-                            "raw_sha256", "elapsed_s"))
+_ENVELOPE_KEYS = frozenset(("schema", "kind", "input_state_sha256", "context_sha256", "proposals", "backend", "model", "raw_sha256", "elapsed_s"))
 _REQUIRED = ("schema", "kind", "input_state_sha256", "context_sha256", "proposals")
 _PROPOSAL_KEYS = frozenset(("candidate_id", "rank", "directives"))
 # Only keys whose every value the domain check re-verifies may be overridden by an untrusted proposal.
-_DIRECTIVES = {"sort_order": {"order"}, "conflict_tiebreak": set(), "compat_patch_select": set(),
-               "crash_hypothesis": set(), "cht_term_disambig": {"target"}, "fomod_choice": set()}
+_DIRECTIVES = {"sort_order": {"order"}, "conflict_tiebreak": set(), "compat_patch_select": set(), "crash_hypothesis": set(), "cht_term_disambig": {"target"}, "fomod_choice": set()}
 _ANCHOR_KINDS = frozenset(a[0] for a in contracts.CRASH_PARSE_ANCHORS)
 _HEX64, _MD5 = re.compile(r"[0-9a-f]{64}\Z"), re.compile(r"[0-9a-f]{32}\Z")
 _FOMOD_SIZE = {"SelectExactlyOne": (1, 1), "SelectAtMostOne": (0, 1), "SelectAtLeastOne": (1, 99)}
@@ -46,8 +44,7 @@ def freeze_decision_context(kind, candidates, *, input_state_sha256, rules_diges
     if not 0 < len(candidates) <= min(max_items, MAX_CANDIDATES): raise ValueError("PHASE_SR_CONTEXT_TOO_MANY")
     ids = [c.get("id") for c in candidates]
     if not all(isinstance(i, str) and i for i in ids) or len(set(ids)) != len(ids): raise ValueError("PHASE_SR_CANDIDATE_IDS")
-    body = {"kind": kind, "input_state_sha256": input_state_sha256, "rules_digest": rules_digest,
-            "candidates": sorted(json.loads(_canon(candidates)), key=lambda c: c["id"])}
+    body = {"kind": kind, "input_state_sha256": input_state_sha256, "rules_digest": rules_digest, "candidates": sorted(json.loads(_canon(candidates)), key=lambda c: c["id"])}
     if len(_canon(body)) > MAX_CONTEXT_BYTES: raise ValueError("PHASE_SR_CONTEXT_TOO_LARGE")
     return {**body, "allowed_ids": sorted(ids), "context_sha256": _sha(body)}
 def _envelope_problems(fc, env):
@@ -61,9 +58,7 @@ def _envelope_problems(fc, env):
     props = env["proposals"]
     if not isinstance(props, list) or not 1 <= len(props) <= 3: return out + ["PROPOSAL_COUNT"]
     for p in props:
-        if (not isinstance(p, dict) or set(p) - _PROPOSAL_KEYS or type(p.get("rank")) is not int
-                or not isinstance(p.get("directives", {}), dict)):
-            out.append("PROPOSAL_SHAPE")
+        if (not isinstance(p, dict) or set(p) - _PROPOSAL_KEYS or type(p.get("rank")) is not int or not isinstance(p.get("directives", {}), dict)): out.append("PROPOSAL_SHAPE")
         elif p.get("candidate_id") not in fc["allowed_ids"]: out.append("CANDIDATE_NOT_ALLOWED")
     return out
 def _sort_order(c, r):
@@ -116,8 +111,7 @@ def _cht_term_disambig(c, r):
 def _fomod_choice(c, r):  # r["fomod_escalation"] is the deterministic solver's own payload, never the model's
     esc, pick = r["fomod_escalation"], c["choice"]
     bad = [] if all(c["key"][k] == esc[k] for k in contracts.FOMOD_KEY_FIELDS) else ["FOMOD_KEY_MISMATCH"]
-    if not isinstance(pick, list) or len(set(pick)) != len(pick) or set(pick) - {x["name"] for x in esc["candidates"]}:
-        return bad + ["FOMOD_CHOICE_UNKNOWN"]
+    if not isinstance(pick, list) or len(set(pick)) != len(pick) or set(pick) - {x["name"] for x in esc["candidates"]}: return bad + ["FOMOD_CHOICE_UNKNOWN"]
     low, high = _FOMOD_SIZE.get(esc["group_type"], (1, 1))
     return bad + ([] if low <= len(pick) <= high else ["FOMOD_GROUP_SIZE"])
 _CHECKS = {"sort_order": _sort_order, "conflict_tiebreak": _conflict_tiebreak, "compat_patch_select": _compat_patch_select,
@@ -129,19 +123,15 @@ def verify_proposal(frozen_ctx, envelope, *, rules_ctx):
     by_id, kind = {c["id"]: c for c in frozen_ctx["candidates"]}, frozen_ctx["kind"]
     for p in sorted(envelope["proposals"], key=lambda p: p["rank"]):
         directives = p.get("directives", {})
-        try:
-            bad = (["UNKNOWN_DIRECTIVE_KEY"] if set(directives) - _DIRECTIVES[kind] else
-                   _CHECKS[kind]({**by_id[p["candidate_id"]], **directives}, rules_ctx))
-        except (AttributeError, KeyError, TypeError, ValueError) as exc:
-            bad = [f"MALFORMED:{type(exc).__name__}"]
+        try: bad = (["UNKNOWN_DIRECTIVE_KEY"] if set(directives) - _DIRECTIVES[kind] else _CHECKS[kind]({**by_id[p["candidate_id"]], **directives}, rules_ctx))
+        except (AttributeError, KeyError, TypeError, ValueError) as exc: bad = [f"MALFORMED:{type(exc).__name__}"]
         if not bad: return {"status": "PHASE_R_ACCEPTED", "reasons": [], "selected_id": p["candidate_id"], "directives": directives}
         reasons += [f"{p['candidate_id']}:{b}" for b in bad]
     return {"status": "PHASE_R_REJECTED", "reasons": reasons, "selected_id": None}
 def compile_decision_lock(frozen_ctx, verdict):
     """Deterministic lock bytes: sorted keys, no timestamps, LF."""
     if verdict["status"] != "PHASE_R_ACCEPTED": raise ValueError("PHASE_R_NOT_ACCEPTED")
-    lock = {"schema": LOCK_SCHEMA, "selected_id": verdict["selected_id"], "directives": verdict["directives"],
-            **{k: frozen_ctx[k] for k in ("kind", "input_state_sha256", "context_sha256")}}
+    lock = {"schema": LOCK_SCHEMA, "selected_id": verdict["selected_id"], "directives": verdict["directives"], **{k: frozen_ctx[k] for k in ("kind", "input_state_sha256", "context_sha256")}}
     return json.dumps(lock, sort_keys=True, indent=1, ensure_ascii=False).encode("utf-8") + b"\n"
 def verify_replay_determinism(compile_fn, frozen_ctx, verdict):
     one, two = compile_fn(frozen_ctx, verdict), compile_fn(frozen_ctx, verdict)
@@ -152,11 +142,9 @@ def replay_decision_lock(frozen_ctx, lock_bytes, *, rules_ctx):
         lock = json.loads(lock_bytes)
         env = {"schema": PROPOSAL_SCHEMA, **{k: lock[k] for k in ("kind", "input_state_sha256", "context_sha256")},
                "proposals": [{"candidate_id": lock["selected_id"], "rank": 1, "directives": lock["directives"]}]}
-    except (ValueError, KeyError, TypeError):
-        return {"status": "PHASE_R_REJECTED", "reasons": ["LOCK_UNREADABLE"], "selected_id": None}
+    except (ValueError, KeyError, TypeError): return {"status": "PHASE_R_REJECTED", "reasons": ["LOCK_UNREADABLE"], "selected_id": None}
     verdict = verify_proposal(frozen_ctx, env, rules_ctx=rules_ctx)
-    if verdict["status"] == "PHASE_R_ACCEPTED" and (lock.get("schema") != LOCK_SCHEMA
-                                                    or compile_decision_lock(frozen_ctx, verdict) != lock_bytes):
+    if verdict["status"] == "PHASE_R_ACCEPTED" and (lock.get("schema") != LOCK_SCHEMA or compile_decision_lock(frozen_ctx, verdict) != lock_bytes):
         verdict = {"status": "PHASE_R_REJECTED", "reasons": ["LOCK_BYTES_DRIFT"], "selected_id": None}
     return verdict
 def run_phase_sr(frozen_ctx, *, baseline_fn, rules_ctx, propose_fn=None, lock_path=None, compile_fn=compile_decision_lock):
@@ -166,8 +154,7 @@ def run_phase_sr(frozen_ctx, *, baseline_fn, rules_ctx, propose_fn=None, lock_pa
         verdict = replay_decision_lock(frozen_ctx, lock.read_bytes(), rules_ctx=rules_ctx)
         if verdict["status"] == "PHASE_R_ACCEPTED": return {**verdict, "outcome": "REPLAYED_LOCK", "phase_s_calls": 0}
     if propose_fn is None: return _fallback(frozen_ctx, baseline_fn, ["PHASE_S_DISABLED"], 0)
-    try:
-        envelope = propose_fn(frozen_ctx)
+    try: envelope = propose_fn(frozen_ctx)
     except Exception as exc:  # Phase S is untrusted and optional: any failure means the baseline
         return _fallback(frozen_ctx, baseline_fn, [f"PHASE_S_FAILED:{type(exc).__name__}"], 1)
     verdict = verify_proposal(frozen_ctx, envelope, rules_ctx=rules_ctx)
@@ -178,5 +165,4 @@ def run_phase_sr(frozen_ctx, *, baseline_fn, rules_ctx, propose_fn=None, lock_pa
     if lock: atomic_replace_bytes(lock, compile_decision_lock(frozen_ctx, verdict), suffix=f".{os.getpid()}.tmp")
     return {**verdict, "outcome": "PHASE_R_ACCEPTED", "phase_s_calls": 1, "replay_sha256": replay["sha256"]}
 def _fallback(frozen_ctx, baseline_fn, reasons, calls):
-    return {"status": "PHASE_R_REJECTED", "outcome": "FALLBACK_DETERMINISTIC", "reasons": reasons, "selected_id": None,
-            "phase_s_calls": calls, "result": baseline_fn(frozen_ctx)}
+    return {"status": "PHASE_R_REJECTED", "outcome": "FALLBACK_DETERMINISTIC", "reasons": reasons, "selected_id": None, "phase_s_calls": calls, "result": baseline_fn(frozen_ctx)}

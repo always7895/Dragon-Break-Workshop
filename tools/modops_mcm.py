@@ -11,8 +11,7 @@ from modops_config_engine import surface
 MOD_NAME, RECEIPT, SCHEMA, OVERWRITE_ADOPTION_CAP, OVERWRITE_SNAPSHOT_SCHEMA, AUDIT_FILE, AUDIT_SCHEMA = (surface("mcm_helper_settings")[k] for k in ("mod_name", "receipt", "receipt_schema", "overwrite_adoption_cap", "overwrite_snapshot_schema", "audit_file", "audit_schema"))
 BUNDLED_SCHEMAS = Path(__file__).resolve().parent.parent / "config" / "mcm-bundled-schemas.json"
 PRESET_ID = re.compile(r"[A-Za-z0-9_ .-]+")
-class MCMPresetError(Exception):
-    pass
+class MCMPresetError(Exception): pass
 _sha256 = sha256_bytes
 def _need(cond, msg): need(cond, msg, MCMPresetError)
 def _no_links(nodes, fmt):
@@ -256,8 +255,7 @@ def apply(mo2_dir, profile_dir, presets, dry_run=False, *, snapshot_dir=None):
         if pid == "__policy__": continue
         entry, applied = _plan_preset(mo2, mods_dir, enabled, pid, sections, previous, intentional_owners.get(pid, ()))
         report["presets"][pid] = entry
-        if entry.get("provider", "").casefold() == "overwrite":
-            report["overwrite_shadows"].append({"preset": pid, "path": entry["provider_path"], "required": pid in required})
+        if entry.get("provider", "").casefold() == "overwrite": report["overwrite_shadows"].append({"preset": pid, "path": entry["provider_path"], "required": pid in required})
         if applied is None: continue
         rel = f"MCM/Settings/{pid}.ini"
         if entry["outcome"] == "OVERWRITE_DRIFT":
@@ -328,8 +326,7 @@ def _load_presets(presets=None):
 def _expected_pairs(mods_dir: Path, enabled, pid, sections):
     source, _raw, applied, skipped = _resolve_defaults(mods_dir, enabled, pid, sections, raise_on_bad_ini=True)
     return (None, None, None) if source is None else (source, applied, [f"{k} ({r})" for k, r in skipped])
-def _same_value(expected: str, actual: str) -> bool:
-    return True if actual == expected else _try(lambda: float(expected) == float(actual), False, (TypeError, ValueError))
+def _same_value(expected: str, actual: str) -> bool: return True if actual == expected else _try(lambda: float(expected) == float(actual), False, (TypeError, ValueError))
 def verify_applied(ctx, presets=None):
     presets = _load_presets(presets)
     mo2, everything = Path(ctx.mo2), enabled_mods(Path(ctx.profile_dir))

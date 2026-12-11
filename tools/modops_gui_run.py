@@ -5,15 +5,13 @@ from modops_tool_engine import manifest
 import json, os, re, shutil, subprocess, time
 from pathlib import Path
 from modops_shared import aside_owner, hash_file, read_json_or, require_desktop_lease, sha256_json, terminate_tree, write_json
-class AutogenError(RuntimeError):
-    ui_tree = None
+class AutogenError(RuntimeError): ui_tree = None
 COMFY_QUEUE_URL, DIALOG_POLL_SECONDS = "http://127.0.0.1:8188/queue", 15
 def sha256_text(value): return sha256_json(value)
 def default_fetch_json(url, timeout=3):
     import modops_net  # S-1: loopback only, no proxy, no redirect
     return json.loads(modops_net.loopback_get(url, timeout=timeout).decode("utf-8"))
-def _default_read_text(path):
-    return _try(lambda: Path(path).read_text(encoding='utf-8', errors='replace'), '', OSError)
+def _default_read_text(path): return _try(lambda: Path(path).read_text(encoding='utf-8', errors='replace'), '', OSError)
 class Hooks:
     def __init__(self, *, now=time.monotonic, sleep=time.sleep, fetch_json=default_fetch_json, lease=None, launch=None, uia=None, terminate=None, read_text=None):
         self.now, self.sleep, self.fetch_json = now, sleep, fetch_json

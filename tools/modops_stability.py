@@ -29,6 +29,7 @@ from modops_shared import DesktopLeaseError, active_plugins_list, atomic_replace
 import modops_toolpins as toolpins
 from modops_tool_engine import NO_WINDOW, PLUGIN_SUFFIXES as PLUGIN_LIGHT_SUFFIXES, modops as _modops, require_idle
 from modops_config_engine import surface, surface_rows
+from modops_hardware import TUNE_FG_MIN_HZ, vrr_frame_cap
 FULL_LIMIT, LIGHT_LIMIT, LIGHT_FLAG, RUNTIME = 254, 4096, 0x200, (1, 7, 104, 0)
 LOOT_PIN = {"repo": "loot/loot", "tag": "0.29.2", "asset": "loot_0.29.2-win64.7z", "sha256": "10685b03a43a77a7644b5c417eb757f6b405425f3c4d9abeaab4faaa967fb6e0", "url": "https://github.com/loot/loot/releases/download/0.29.2/loot_0.29.2-win64.7z",}
 LOOT_MASTERLIST_PIN = {"commit": "86055b8651fe6b17ef10e641172f6a75434a4d60", "pinned": "2026-11-12", "sha256": "143506305430371d0ae8ed9694884a772dc7a7056bf78b0aec8b653f084bae94", "url": "https://raw.githubusercontent.com/loot/skyrimse/86055b8651fe6b17ef10e641172f6a75434a4d60/masterlist.yaml",}
@@ -79,8 +80,7 @@ def plugin_light_rules_hash(rules, entries):
     payload = json.dumps(canonical, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(payload).hexdigest()
 def plugin_light_path(): return Path(os.environ.get("MODOPS_PLUGIN_LIGHT") or _modops().ROOT / "config" / "plugin-light.json")
-def _plugin_light_name(name):
-    return (isinstance(name, str) and bool(name) and "/" not in name and chr(92) not in name and Path(name).suffix.casefold() in PLUGIN_LIGHT_SUFFIXES)
+def _plugin_light_name(name): return (isinstance(name, str) and bool(name) and "/" not in name and chr(92) not in name and Path(name).suffix.casefold() in PLUGIN_LIGHT_SUFFIXES)
 def load_plugin_light_table(path=None):
     """An absent, malformed, or ambiguous optional class table is never trusted."""
     data = read_json_or(Path(path or plugin_light_path()))
@@ -507,7 +507,7 @@ def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=N
         if vrr_value is not None and type(vrr_value) is not bool: raise ValueError("catalogue scale.vrr must be true, false, or null")
     else: vrr_value, vrr_source = hardware.get("vrr"), "probe"
     refresh = int(r) if (r := hardware.get("refresh_hz")) and int(r) > 1 else None
-    nvidia_rtx = bool(re.search(r"\bRTX\b", str(hardware.get("gpu") or ""), re.I) and "nvidia" in str(hardware.get("gpu") or "").casefold())
+    nvidia_rtx = (nvidia := "nvidia" in str(hardware.get("gpu") or "").casefold()) and bool(re.search(r"\bRTX\b", str(hardware.get("gpu") or ""), re.I))
     engine, base, custom, cs = (_find_config(ctx, f"SKSE/Plugins/{p}") for p in ("EngineFixes.toml", "SSEDisplayTweaks.ini", "SSEDisplayTweaks_Custom.ini", "CommunityShaders/SettingsUser.json"))
     if not engine or not base: raise ValueError("tune requires installed EngineFixes.toml and SSEDisplayTweaks.ini")
     if (proxies := dxgi_proxy_report(ctx))["unknown"]: raise ValueError("; ".join(f"game-root DXGI/D3D proxy {r['path']} (sha256 {r['sha256'][:12]}, not owned by an allowlisted mod) would fight Community Shaders frame generation. Fix: delete that file from the game root, or if a mod owns it, add the mod's folder name to PROXY_ALLOWLIST in tools/modops_stability.py with a reason" for r in proxies["unknown"]))
@@ -515,9 +515,9 @@ def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=N
     cs_data = json.loads(cs_text) if cs else {}
     upscale = cs_data.get("Upscaling") if isinstance(cs_data, dict) else None
     if upscale is not None and not isinstance(upscale, dict): raise ValueError("Community Shaders Upscaling settings are not an object")
-    fg = bool(refresh >= 200 and upscale and "frameGenerationMode" in upscale) if refresh else None
+    fg = bool(refresh >= TUNE_FG_MIN_HZ and upscale and "frameGenerationMode" in upscale and ((preset.get("cs") or {}).get("Upscaling") or {}).get("frameGenerationMode", 1) != 0) if refresh else None  # a C1 FG-off winner turns FG off
     notes = (["Community Shaders SettingsUser.json not found; upscaling and frame generation skipped"] if not cs else ["Community Shaders Upscaling settings missing or empty; skipped"] if not upscale else []) + (["display refresh unknown; frame limit and Community Shaders upscaling skipped"] if not refresh else ["frame generation disabled below 200 Hz"] if 120 <= refresh < 200 else [])
-    frame_limit = None if not refresh else int(fps) if fps is not None else max(1, refresh // 2 - 3) if fg and vrr_value is True else refresh // 2 if fg else max(1, refresh - 3) if vrr_value is True else refresh
+    frame_limit = None if not refresh else int(fps) if fps is not None else vrr_frame_cap(refresh, fg) if vrr_value is True else refresh // 2 if fg else refresh
     render = {("Main", "LogLevel"): "message", ("Render", "Fullscreen"): "false", ("Render", "Borderless"): "true", ("Render", "BorderlessUpscale"): "false", ("Render", "EnableVSync"): "true", ("Render", "VSyncPresentInterval"): "1", ("Render", "EnableTearing"): "false", ("Render", "SwapEffect"): "flip_discard", ("Render", "SwapBufferCount"): "3", ("Render", "MaxFrameLatency"): "1", ("Render", "FramerateLimitMode"): "0", ("Render", "UIFramerateLimitMain"): "60", ("Render", "LoadingScreenFramerateLimit"): "60", **{("Render", k): "120" for k in ("UIFramerateLimit", "UIFramerateLimitMap", "UIFramerateLimitInventory")}, ("HAVOK", "Enabled"): "true", ("HAVOK", "DynamicMaxTimeScaling"): "true", ("HAVOK", "MinimumFramerate"): "40", ("HAVOK", "PhysicsDamagePatch"): "true", ("HAVOK", "PerformanceMode"): "false"}
     if frame_limit: render[("Render", "FramerateLimit")] = str(frame_limit)
     if refresh: render[("Render", "MaximumRefreshRate")] = render[("HAVOK", "MaximumFramerate")] = str(refresh)
@@ -568,7 +568,10 @@ def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=N
         cs_entries.append({"section": sec, "key": k, "old": old, "new": new})
         if old != new or type(old) is not type(new): block[k] = new
     if cs and upscale and refresh:
-        desired = {"frameGenerationMode": int(fg), "frameGenerationForceEnable": 0, "frameGenerationAllowInMenus": False, "frameLimitMode": 0, "reflexLowLatencyBoost": False, "reflexUseFPSLimit": False, "presetDLSS": 0, "sharpnessEnabledDLSS": False, "reflexLowLatencyMode": False if fg else nvidia_rtx, **({"upscaleMethod": 3, "qualityMode": 0} if nvidia_rtx else {}), **{k: v for (s, k), v in preset_cs.items() if s == "Upscaling"}}
+        desired = {"frameGenerationForceEnable": 0, "frameGenerationAllowInMenus": False, "frameLimitMode": 0, "presetDLSS": 0, "sharpnessEnabledDLSS": False, "reflexUseFPSLimit": False,
+                   **dict.fromkeys(("reflexLowLatencyMode", "reflexLowLatencyBoost"), nvidia),
+                   **({"reflexUseMarkersToOptimize": nvidia} if "reflexUseMarkersToOptimize" in upscale else {}),  # older CS builds lack the markers key
+                   **({"upscaleMethod": 3, "qualityMode": 0} if nvidia_rtx else {}), **{k: v for (s, k), v in preset_cs.items() if s == "Upscaling"}, "frameGenerationMode": int(fg)}  # fg already folds the preset in; below 200 Hz it stays off
         if (missing := [k for k in desired if k not in upscale]): raise ValueError("Community Shaders Upscaling keys missing from SettingsUser.json, tune cannot set owned keys: " + ", ".join(missing))
         for k, v in desired.items(): cs_set("Upscaling", k, v)
     if cs and isinstance(cs_data, dict):
@@ -1043,8 +1046,7 @@ def _loot_sort_in_view(ctx, exe, runner, order_digest, clock, root, real_file, r
     elif markers: result["completion_evidence"] = "verified_loot_debug_marker"
     else: return {**result, "status": "FALLBACK", "reason_code": "UNCHANGED_UNVERIFIED", "reason": "LOOT exited 0: load order unchanged (or missing); LOOT completion unverified without a confirmed sort marker"}
     return {**result, "status": "PASS"}
-class GrassSafetyError(OSError):
-    """A grass backup or publication rollback failed; manual recovery may be needed."""
+class GrassSafetyError(OSError): """A grass backup or publication rollback failed; manual recovery may be needed."""
 def _grass_config(ctx):
     config = _modops().load_json(ctx.catalogue).get("grass_generator", {})
     if config.get("backend") != "fasterngio" or config.get("version") != "1.6": raise ValueError("grass_generator requires the pinned FasterNGIO 1.6 contract")
@@ -1412,8 +1414,7 @@ def _grass_run_mo2(ctx, exe, arguments, timeout_seconds, run):
     if proc.returncode: raise ValueError(f"MO2 run failed {proc.returncode}: {stdout[-500:]}")
     output = log.read_text(encoding="utf-8", errors="replace") if log.is_file() else ""
     try: code = int(status.read_text(encoding="ascii").strip())
-    except (OSError, ValueError) as exc:
-        raise ValueError("FasterNGIO via MO2 left no exit receipt; " f"MO2 said: {stdout[-300:]!r}; log tail: {output[-300:]!r}") from exc
+    except (OSError, ValueError) as exc: raise ValueError("FasterNGIO via MO2 left no exit receipt; " f"MO2 said: {stdout[-300:]!r}; log tail: {output[-300:]!r}") from exc
     if code: raise ValueError(f"FasterNGIO exited {code}: {output[-500:]}")
     return output
 def grass_precache(ctx, *, execute=False, timeout_seconds=3600):
@@ -1507,10 +1508,7 @@ def _set_mods(ctx, enabled):
     from modops_conflicts import profile_mods
     keep = {name.casefold() for name in enabled}
     items = profile_mods(ctx.profile_dir)
-    _modops().write_text(ctx.profile_dir / "modlist.txt",
-                         "# Dragon Break Workshop QA isolation\n" + "".join(
-                             ("+" if name.casefold() in keep else "-") + name + "\n"
-                             for name, _ in items))
+    _modops().write_text(ctx.profile_dir / "modlist.txt", "# Dragon Break Workshop QA isolation\n" + "".join(("+" if name.casefold() in keep else "-") + name + "\n" for name, _ in items))
 def _sync_active_plugins_after_isolation(ctx):
     from modops_compat import _inventory, _text
     inventory, path = _inventory(ctx), ctx.profile_dir / "plugins.txt"
@@ -1692,15 +1690,12 @@ def display_awake(*, kernel32=None):
         return
     fn = _try(lambda: wapi(kernel32 if kernel32 is not None else _k32(), "SetThreadExecutionState", ctypes.c_uint32, ctypes.c_uint32), None, (OSError, AttributeError, TypeError, ValueError))
     prev = _try(lambda: fn(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED), 0, (OSError, AttributeError, TypeError, ValueError)) if fn is not None else 0
-    try:
-        yield bool(prev)
+    try: yield bool(prev)
     finally:
-        if prev and fn is not None:
-            _try(lambda: fn(prev | ES_CONTINUOUS), 0, (OSError, AttributeError, TypeError, ValueError))
+        if prev and fn is not None: _try(lambda: fn(prev | ES_CONTINUOUS), 0, (OSError, AttributeError, TypeError, ValueError))
 def desktop_isolation_status(*, user32=None, kernel32=None):
     """Return thread/input desktop names and whether this thread runs off the input desktop."""
-    if os.name != "nt" and user32 is None and kernel32 is None:
-        return {"thread_desktop": None, "input_desktop": None, "isolated": None}
+    if os.name != "nt" and user32 is None and kernel32 is None: return {"thread_desktop": None, "input_desktop": None, "isolated": None}
     from ctypes import wintypes
     td, inp, inp_h = None, None, None
     try:
@@ -1710,19 +1705,15 @@ def desktop_isolation_status(*, user32=None, kernel32=None):
         open_in, close_d = wapi(u, "OpenInputDesktop", h_t, dw, wintypes.BOOL, dw), wapi(u, "CloseDesktop", wintypes.BOOL, h_t)
         query = wapi(u, "GetUserObjectInformationW", wintypes.BOOL, h_t, ctypes.c_int, ctypes.c_void_p, dw, ctypes.POINTER(dw))
         def _name(handle):
-            if not handle:
-                return None
+            if not handle: return None
             buf, needed = ctypes.create_unicode_buffer(128), dw()
             return buf.value.strip("\x00") if query(handle, 2, buf, ctypes.sizeof(buf), ctypes.byref(needed)) else None
         td = _name(td_fn(tid_fn()))
         inp_h = open_in(0, False, 0x0001)
-        try:
-            inp = _name(inp_h)
+        try: inp = _name(inp_h)
         finally:
-            if inp_h:
-                _try(lambda: close_d(inp_h), False, (OSError, AttributeError, TypeError, ValueError))
-    except (OSError, AttributeError, TypeError, ValueError):
-        pass
+            if inp_h: _try(lambda: close_d(inp_h), False, (OSError, AttributeError, TypeError, ValueError))
+    except (OSError, AttributeError, TypeError, ValueError): pass
     return {"thread_desktop": td, "input_desktop": inp, "isolated": (td.casefold() != inp.casefold()) if (td and inp) else None}
 def _foreground_skyrim(pid, *, trace=None, user32=None, allow_alt=False):
     if trace is not None: trace["activation_input"] = "none"
@@ -1968,8 +1959,7 @@ def _stall_evidence(ctx, since, *, owned=None):
 def _data_loaded(ctx, since):
     log = Path(ctx.ini) / "SKSE" / "skse64.log"
     return _try(lambda: log.stat().st_mtime >= since and 'dispatch message (8) to plugin listeners' in log.read_text(encoding='utf-8', errors='replace'), False, OSError)
-class SkyrimOwnershipError(RuntimeError):
-    """A new game process could not be attributed to this launch."""
+class SkyrimOwnershipError(RuntimeError): """A new game process could not be attributed to this launch."""
 def live_soak_probe(ctx, *, minutes=6, qa_save=None):
     """Launch, wait for the main menu and observe without keyboard input."""
     from modops import skyrim_running
@@ -2125,15 +2115,13 @@ SWAP_JOURNAL_SCHEMA, SWAP_SUFFIX = "modops.swap-journal.v1", ".modops-swap-journ
 C1_SCHEMA, C1_SIDECAR = "modops.c1-sidecar.v1", ".modops-c1-sidecar.json"
 SWAP_MUTEX = "Local\\DragonBreak.ModOps.Swap"
 TRANSIENT_WINERRORS = frozenset((5, 32, 33))  # access denied, sharing and lock violations
-C1_GUARD_PROCESSES = ("skyrimse.exe", "modorganizer.exe", "usvfs_proxy_x64.exe",
-                      "usvfs_proxy_x86.exe")
+C1_GUARD_PROCESSES = ("skyrimse.exe", "modorganizer.exe", "usvfs_proxy_x64.exe", "usvfs_proxy_x86.exe")
 NIF_MAGIC, NIF_SSE = b"Gamebryo File Format", (0x14020007, 1, 12, 100)
 def _transient(exc): return (getattr(exc, "winerror", None) or exc.errno) in TRANSIENT_WINERRORS
 def _retry(fn, *, sleep=time.sleep, attempts=6, delay=0.3):
     """Bounded backoff for transient USVFS/Defender locks only (WinError 5/32/33): 6 tries over 1.5 s."""
     for n in range(attempts):
-        try:
-            return fn()
+        try: return fn()
         except OSError as exc:
             if n == attempts - 1 or not _transient(exc): raise
             sleep(delay)
@@ -2155,12 +2143,9 @@ def named_mutex(name=SWAP_MUTEX, timeout_ms=30_000):
     if not handle: raise OSError(ctypes.get_last_error(), "CreateMutexW failed", name)
     try:
         if k.WaitForSingleObject(handle, timeout_ms) not in (0, 0x80): raise TimeoutError(f"SWAP_MUTEX_TIMEOUT: {name}")
-        try:
-            yield
-        finally:
-            k.ReleaseMutex(handle)
-    finally:
-        k.CloseHandle(handle)
+        try: yield
+        finally: k.ReleaseMutex(handle)
+    finally: k.CloseHandle(handle)
 def _atomic_write(path, data, *, sleep=time.sleep):
     """write-temp -> flush -> os.fsync -> os.replace; the reader sees old or new bytes, never a torn file."""
     path = Path(path)
@@ -2172,8 +2157,7 @@ def _atomic_write(path, data, *, sleep=time.sleep):
             fh.flush()
             os.fsync(fh.fileno())
         _retry(lambda: os.replace(tmp, path), sleep=sleep)
-    finally:
-        Path(tmp).unlink(missing_ok=True)
+    finally: Path(tmp).unlink(missing_ok=True)
 def _atomic_json(path, obj): _atomic_write(path, json.dumps(obj, sort_keys=True, indent=1).encode("utf-8"))
 def _sha(data): return hashlib.sha256(data).hexdigest()
 def _state_dir(ctx): return Path(ctx.mo2) / "modops"
@@ -2216,8 +2200,7 @@ def reconcile_swap_journals(ctx, *, sleep=time.sleep, lock=named_mutex):
     out = []
     with lock():
         for journal in sorted(_state_dir(ctx).glob("*" + SWAP_SUFFIX)):
-            try:
-                out.append(_recover_one(journal, sleep))
+            try: out.append(_recover_one(journal, sleep))
             except (OSError, ValueError, KeyError, TypeError) as exc:
                 out.append(f"SWAP_JOURNAL_RECOVERY_FAILED:{journal.name}:{exc}")
                 continue
@@ -2242,8 +2225,7 @@ def running_process_names():
         while ok:
             names.append(entry.exe)
             ok = k.Process32NextW(snap, ctypes.byref(entry))
-    finally:
-        k.CloseHandle(snap)
+    finally: k.CloseHandle(snap)
     return names
 def c1_blockers(processes):
     """Guarded processes still alive; a C1 restore needs all four gone (USVFS proxies keep INI handles)."""
@@ -2270,12 +2252,9 @@ def ini_get(text, section, key):
 def ini_put(text, section, key, value):
     """Set, or delete when value is None, one key; every other line keeps its bytes."""
     lines, nl, at, end = _ini_lines(text, section, key)
-    if value is None:
-        lines = lines[:at] + lines[at + 1:] if at is not None else lines
-    elif at is not None:
-        lines[at] = f"{key}={value}"
-    elif end is not None:
-        lines.insert(end, f"{key}={value}")
+    if value is None: lines = lines[:at] + lines[at + 1:] if at is not None else lines
+    elif at is not None: lines[at] = f"{key}={value}"
+    elif end is not None: lines.insert(end, f"{key}={value}")
     else:
         tail = [""] if lines and lines[-1] == "" else []
         lines = lines[:len(lines) - len(tail)] + [f"[{section}]", f"{key}={value}"] + tail
@@ -2315,8 +2294,7 @@ def reconcile_c1_sidecars(ctx, *, processes=running_process_names, sleep=time.sl
     if side.get("schema") != C1_SCHEMA or not isinstance(side.get("files"), list): raise RuntimeError(f"C1_SIDECAR_CORRUPT: {sidecar}")
     for e in side["files"]:
         p = Path(e["path"])
-        if "keys" in e:
-            want = _sha(_restore_scoped(p, e["keys"], sleep))
+        if "keys" in e: want = _sha(_restore_scoped(p, e["keys"], sleep))
         elif e["sha256"] is None:
             _retry(lambda: p.unlink(missing_ok=True), sleep=sleep)
             continue
@@ -2328,13 +2306,11 @@ def reconcile_c1_sidecars(ctx, *, processes=running_process_names, sleep=time.sl
     for e in side["files"]: e.get("bak") and Path(e["bak"]).unlink(missing_ok=True)
     sidecar.unlink()
     return [e["path"] for e in side["files"]]
-def run_c1_trial(ctx, paths, trial, *, processes=running_process_names, scoped=None, sleep=time.sleep,
-                 clock=time.monotonic, exit_timeout=60.0):
+def run_c1_trial(ctx, paths, trial, *, processes=running_process_names, scoped=None, sleep=time.sleep, clock=time.monotonic, exit_timeout=60.0):
     """One crash-safe C1 trial; a still-running guarded process leaves the sidecar for the next launch."""
     reconcile_c1_sidecars(ctx, processes=processes, sleep=sleep)  # a deferred restore makes begin_c1_trial raise
     begin_c1_trial(ctx, paths, scoped=scoped)
-    try:
-        return trial()
+    try: return trial()
     finally:
         end = clock() + exit_timeout
         while c1_blockers(processes) and clock() < end: sleep(0.5)
@@ -2364,8 +2340,7 @@ def nif_ok(d):
         for _ in range(min(strings, len(d))): pos += 4 + _u("<I", d, pos)[0]
         pos += 4 + 4 * _u("<I", d, pos)[0]  # groups
         roots = _u("<I", d, pos + sum(sizes))[0]
-    except (struct.error, IndexError):
-        return False
+    except (struct.error, IndexError): return False
     return max(index) < types and pos + sum(sizes) + 4 + 4 * roots == len(d)
 def _pirt_section(d, pos, vertex):
     """BodySlide TRI section: shapes, morphs (name, multiplier, vertex records); returns (end, morph count)."""
@@ -2395,8 +2370,7 @@ def tri_ok(d):
         for _ in range(ms):
             pos += 4 + _u("<i", d, pos)[0]
             pos += 4 + 4 * _u("<i", d, pos)[0]
-    except (struct.error, IndexError):
-        return False
+    except (struct.error, IndexError): return False
     return pos == len(d)
 def _read(path, sleep):
     def read():
@@ -2407,8 +2381,6 @@ def validate_body_output(out_dir, *, trimorphs, sleep=time.sleep):
     nifs, tris = _files(out_dir, ".nif"), _files(out_dir, ".tri")
     bad = [str(p) for p in nifs if not nif_ok(_read(p, sleep))]
     bad += [str(p) for p in tris if not tri_ok(_read(p, sleep))]
-    checks = (("BODYSLIDE_ZERO_NIFS", not nifs), ("BODYSLIDE_MISSING_TRIMORPHS", trimorphs and not tris),
-              ("BODYSLIDE_BAD_HEADER", bool(bad)))
+    checks = (("BODYSLIDE_ZERO_NIFS", not nifs), ("BODYSLIDE_MISSING_TRIMORPHS", trimorphs and not tris), ("BODYSLIDE_BAD_HEADER", bool(bad)))
     errors = [code for code, hit in checks if hit]
-    return {"status": "FAIL" if errors else "PASS", "errors": errors, "nif_count": len(nifs),
-            "tri_count": len(tris), "bad_headers": bad}
+    return {"status": "FAIL" if errors else "PASS", "errors": errors, "nif_count": len(nifs), "tri_count": len(tris), "bad_headers": bad}

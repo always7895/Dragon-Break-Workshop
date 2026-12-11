@@ -6,8 +6,7 @@ MAX_KEYED_CALLS, DAILY_FLOOR, HOURLY_FLOOR, FAULT_LIMIT, FAULT_COOLDOWN, TIMEOUT
 CDN_SUFFIXES = (".nexus-cdn.com",)  # shortcut: from a fixture; recheck on a real Premium reply
 HEADERS = {"Accept": "application/json", "Application-Name": "DragonBreakWorkshop", "Application-Version": APP_VERSION, "User-Agent": f"DragonBreakWorkshop/{APP_VERSION}"}
 REDACTED = f"<REDACTED:{TARGET}>"
-class NexusApiError(RuntimeError):
-    code, __str__ = property(lambda self: self.args[0]), lambda self: " ".join(filter(None, self.args))
+class NexusApiError(RuntimeError): code, __str__ = property(lambda self: self.args[0]), lambda self: " ".join(filter(None, self.args))
 class NexusPolicyError(NexusApiError): pass
 class SecretBuffer:
     """Redacted, unpicklable, zeroed on exit; tests prove sink absence (U-2)."""
@@ -43,8 +42,7 @@ def _transport(req, *, opener):
         body = r.read(MAX_BODY + 1)
         return r.status, dict(r.headers), body if len(body) <= MAX_BODY else b""
 def gateway_transport(net):
-    """T7 G-2 seam: modops_net checks the exact host and sends through its ProxyHandler({}) opener
-    with redirects=0, so the apikey never follows a hop. Refusals become NexusApiError NET_<code>."""
+    """T7 G-2 seam: modops_net checks the exact host and sends through its ProxyHandler({}) opener with redirects=0, so the apikey never follows a hop. Refusals become NexusApiError NET_<code>."""
     hosts = frozenset((API_HOST,))
     opener = net.build_opener(hosts, redirects=0)
     def send(req):
@@ -201,5 +199,4 @@ def leak_audit(rounds=20, seed=20261204):
 def main(argv=None):
     if "--leak-audit" not in (sys.argv[1:] if argv is None else argv): return print("usage: --leak-audit") or 2
     return print(f"matches={(m := leak_audit())}") or int(m != 0)
-if __name__ == "__main__":
-    sys.exit(main())
+if __name__ == "__main__": sys.exit(main())

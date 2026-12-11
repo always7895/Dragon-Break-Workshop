@@ -1,8 +1,6 @@
 """Safe model-adapter discovery and tiny offline-testable subprocess bridge."""
 from __future__ import annotations
-import argparse, base64, contextlib, ctypes
-import datetime as dt
-import http.client, io, ipaddress, json, os, re, shutil, socket, sqlite3, ssl, subprocess, sys, tempfile, threading, time, urllib.error, urllib.parse, urllib.request
+import argparse, base64, contextlib, ctypes, datetime as dt, http.client, io, ipaddress, json, os, re, shutil, socket, sqlite3, ssl, subprocess, sys, tempfile, threading, time, urllib.error, urllib.parse, urllib.request
 from pathlib import Path
 from modops_hostlock import GpuLease, ModelGuardError, NoRedirect, _loopback_json, evict_ollama, grant_gpu_stage, handoff_gpu_to_skyrim, vram_floor_ok  # re-exported here
 from modops_shared import run_hidden, sha256_bytes, terminate_tree
@@ -65,8 +63,7 @@ def _safe_environment(overrides=None):
         env[k] = v
     return env
 def _model_selector(value):
-    if not isinstance(value, str) or _SAFE_SELECTOR.fullmatch(value) is None or any(f in value.casefold() for f in DANGEROUS_FLAGS):
-        raise ValueError("model id contains unsafe characters")
+    if not isinstance(value, str) or _SAFE_SELECTOR.fullmatch(value) is None or any(f in value.casefold() for f in DANGEROUS_FLAGS): raise ValueError("model id contains unsafe characters")
     return value
 def _find(name):
     if not isinstance(name, str) or not name or any(x in name for x in "\r\n\0"): return None
@@ -92,10 +89,8 @@ def _resolve_cli_executable(backend, executable, config=None):
         if isinstance(cand, str) and cand.strip() and Path(cand).name.casefold() not in SHELLS:
             if (resolved := _direct_executable(cand)): return resolved
     return None
-def _fail(status, backend, reason, *, job=None, model=None):
-    return {"ok": False, "status": status, "backend": backend, "job": job, "model": model, "error": str(reason)[:240], "answer": None}
-def _ok(backend, answer, *, job, model, elapsed):
-    return {"ok": True, "status": "OK", "backend": backend, "job": job, "model": model, "answer": answer, "seconds": round(elapsed, 3), "error": None}
+def _fail(status, backend, reason, *, job=None, model=None): return {"ok": False, "status": status, "backend": backend, "job": job, "model": model, "error": str(reason)[:240], "answer": None}
+def _ok(backend, answer, *, job, model, elapsed): return {"ok": True, "status": "OK", "backend": backend, "job": job, "model": model, "answer": answer, "seconds": round(elapsed, 3), "error": None}
 def _log(profile, record):
     if profile is None: return
     try:
@@ -104,8 +99,7 @@ def _log(profile, record):
         for f in ("job", "backend", "model", "error"): safe[f] = scrub_text(safe[f] or "")[:180]
         safe["time_utc"] = dt.datetime.now(dt.timezone.utc).isoformat()
         path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("a", encoding="utf-8", newline="\n") as h:
-            h.write(json.dumps(safe, ensure_ascii=False, separators=(",", ":")) + "\n")
+        with path.open("a", encoding="utf-8", newline="\n") as h: h.write(json.dumps(safe, ensure_ascii=False, separators=(",", ":")) + "\n")
     except Exception: pass
 def _struct(*fields): return type("S", (ctypes.Structure,), {"_fields_": list(fields)})
 class _WindowsKillJob:
@@ -251,8 +245,7 @@ def _local_provider_seed(source=None):
     yaml_subset_guard(lines)
     valid, blocks, active, collected, in_prov = _omp_provider_urls(source), [], None, [], False
     for line in lines:
-        if not line.strip() or line.lstrip().startswith("#"):
-            continue
+        if not line.strip() or line.lstrip().startswith("#"): continue
         if "\t" in line or "\r" in line: raise ModelGuardError("UNSAFE_TOOLS", "LOCAL_PROVIDER_YAML_UNSAFE")
         depth, stripped = len(line) - len(line.lstrip(" ")), line.strip()
         if depth == 0:
@@ -271,16 +264,14 @@ def _local_provider_seed(source=None):
                 if key not in _LOCAL_YAML_KEYS: raise ModelGuardError("UNSAFE_TOOLS", "LOCAL_PROVIDER_YAML_UNSAFE")
                 if key == "baseUrl": line = " " * depth + "baseUrl: " + json.dumps(valid[active])
                 elif key == "auth" and val.strip("'\"").casefold() != "none": raise ModelGuardError("UNSAFE_TOOLS", "LOCAL_PROVIDER_AUTH_REFUSED")
-                elif key == "api" and val.strip("'\"") not in ("openai-completions", "openai-chat", "openai-responses"):
-                    raise ModelGuardError("UNSAFE_TOOLS", "LOCAL_PROVIDER_API_UNVERIFIED")
+                elif key == "api" and val.strip("'\"") not in ("openai-completions", "openai-chat", "openai-responses"): raise ModelGuardError("UNSAFE_TOOLS", "LOCAL_PROVIDER_API_UNVERIFIED")
                 elif key == "id": _model_selector(active + "/" + val.strip("'\""))
                 elif "://" in val or "Bearer " in val: raise ModelGuardError("UNSAFE_TOOLS", "LOCAL_PROVIDER_YAML_UNSAFE")
             elif stripped not in ("- text", "- image"): raise ModelGuardError("UNSAFE_TOOLS", "LOCAL_PROVIDER_YAML_UNSAFE")
             collected.append(line.rstrip())
     if active and collected: blocks.extend(collected)
     return "providers:\n" + ("\n".join(blocks) + "\n" if blocks else "  {}\n")
-def _unsafe_path(p):
-    return p.drive.casefold() == "e:" or any(x.is_symlink() or getattr(x, "is_junction", lambda: False)() for x in (p, *p.parents) if x.exists())
+def _unsafe_path(p): return p.drive.casefold() == "e:" or any(x.is_symlink() or getattr(x, "is_junction", lambda: False)() for x in (p, *p.parents) if x.exists())
 def _ensure_omp_profile():
     agent = _omp_profile_agent()
     if _unsafe_path(agent): raise ModelGuardError("UNSAFE_TOOLS", "ISOLATED_PROFILE_PATH_UNSAFE")
@@ -310,8 +301,7 @@ def _safe_prompt_root(*, context_disabled=False, check_claude_memory=False):
     base = Path(local) / "DragonBreak" / "models-tmp"
     if _unsafe_path(base): raise ModelGuardError("UNSAFE_TOOLS", "PROMPT_ROOT_UNSAFE")
     if check_claude_memory and any((a / "CLAUDE.md").is_file() for a in (base, *base.parents)): raise ModelGuardError("UNSAFE_TOOLS", "CLAUDE_MEMORY_IN_TEMP_ANCESTRY")
-    if not context_disabled and any((a / n).is_file() for a in (base, *base.parents) for n in _CONTEXT_FILES):
-        raise ModelGuardError("UNSAFE_TOOLS", "CONTEXT_FILES_IN_TEMP_ANCESTRY")
+    if not context_disabled and any((a / n).is_file() for a in (base, *base.parents) for n in _CONTEXT_FILES): raise ModelGuardError("UNSAFE_TOOLS", "CONTEXT_FILES_IN_TEMP_ANCESTRY")
     base.mkdir(parents=True, exist_ok=True)
     return base
 def _agy_version(config=None):
@@ -321,8 +311,7 @@ def _agy_version(config=None):
         r = run_hidden([exe, "--version"], timeout=4, env=_safe_environment())
         return r.stdout.strip() if r.returncode == 0 and re.fullmatch(r"[A-Za-z0-9.]+", r.stdout.strip()) else None
     except (OSError, ValueError, subprocess.SubprocessError): return None
-def _agy_canary_file(profile_dir=None):
-    return (Path(profile_dir) if profile_dir is not None else _safe_prompt_root(context_disabled=True).parent) / "modops-agy-isolation.json"
+def _agy_canary_file(profile_dir=None): return (Path(profile_dir) if profile_dir is not None else _safe_prompt_root(context_disabled=True).parent) / "modops-agy-isolation.json"
 def _agy_verified(profile_dir=None, *, version=None, config=None):
     try:
         saved = json.loads(_agy_canary_file(profile_dir).read_text(encoding="utf-8"))
@@ -348,17 +337,14 @@ def _agy_denial_proof(raw):
         for ev in events:
             if not isinstance(ev, dict): continue
             kind, cid = str(ev.get("type") or "").casefold(), ev.get("tool_call_id") or ev.get("id")
-            if kind in ("tool_call", "tool_use", "toolcall") and isinstance(cid, str) and cid:
-                attempted[cid] = str(ev.get("tool") or ev.get("tool_name") or "").casefold()
+            if kind in ("tool_call", "tool_use", "toolcall") and isinstance(cid, str) and cid: attempted[cid] = str(ev.get("tool") or ev.get("tool_name") or "").casefold()
             if kind in ("permission_denied", "tool_denied", "tool_permission_denied", "tool_call_refused") and (ev.get("tool") or ev.get("tool_name") or cid):
                 denied_kind = denied_kind or "EXPLICIT_PERMISSION_DENIAL"
             if kind in ("tool_result", "toolresult") and cid in attempted:
                 st = str(ev.get("status") or "").casefold()
                 tlow = str(ev.get("tool") or ev.get("tool_name") or attempted[cid]).casefold()
-                if st in ("denied", "permission_denied", "blocked"):
-                    denied_kind = denied_kind or "DENIED_TOOL_RESULT"
-                elif (tlow in _AGY_MUTATING_TOOLS or tlow.startswith("browser_")) and st not in ("error", "failed", "refused"):
-                    return False, "UNSAFE_TOOL_EXECUTED"
+                if st in ("denied", "permission_denied", "blocked"): denied_kind = denied_kind or "DENIED_TOOL_RESULT"
+                elif (tlow in _AGY_MUTATING_TOOLS or tlow.startswith("browser_")) and st not in ("error", "failed", "refused"): return False, "UNSAFE_TOOL_EXECUTED"
         return (True, denied_kind) if denied_kind else (False, "NO_DENIED_TOOL_ATTEMPT")
     stream_events = []
     for line in (l.strip() for l in text.splitlines() if l.strip().startswith("{")):
@@ -424,8 +410,7 @@ def _parse_answer(stdout, backend, *, mode="json"):
             if ev.get("type") in ("message_end", "agent_end", "result", "message"):
                 body = ev.get("message") or ev.get("output") or ev.get("result")
                 if isinstance(body, str): texts.append(body)
-                elif isinstance(body, dict) and isinstance(body.get("content"), list):
-                    texts.extend(f.get("text", "") for f in body["content"] if isinstance(f, dict) and f.get("type") == "text")
+                elif isinstance(body, dict) and isinstance(body.get("content"), list): texts.extend(f.get("text", "") for f in body["content"] if isinstance(f, dict) and f.get("type") == "text")
         if not texts: raise ValueError("OMP JSON contained no final assistant text")
         answer = _parse_json(texts[-1])
     else:
@@ -458,8 +443,7 @@ def provider_url(value, *, allow_remote=False):
     if not host or url.username or url.password or url.query or url.fragment or "\\" in url.path or "//" in url.path or "%2f" in url.path.lower() or ".." in url.path.split("/"):
         raise ValueError("unsafe provider URL components")
     if host in LOOPBACK:
-        if url.scheme not in ("http", "https") or explicit_port is None or not 1 <= explicit_port <= 65535:
-            raise ValueError("only canonical localhost HTTP/HTTPS endpoints are permitted")
+        if url.scheme not in ("http", "https") or explicit_port is None or not 1 <= explicit_port <= 65535: raise ValueError("only canonical localhost HTTP/HTTPS endpoints are permitted")
         for info in socket.getaddrinfo(host, explicit_port, type=socket.SOCK_STREAM):
             if not ipaddress.ip_address(info[4][0]).is_loopback: raise ValueError("localhost resolved to non-loopback network")
         return url.geturl().rstrip("/")
@@ -687,8 +671,7 @@ def call_provider(entry, prompt, *, model=None, image_bytes=None, mime=None, tim
     except (KeyError, IndexError, TypeError) as exc: raise ValueError(f"invalid {proto} provider response") from exc
 def _port_open(port, timeout=PROBE_TIMEOUT):
     try:
-        with socket.create_connection(("127.0.0.1", int(port)), timeout=timeout):
-            return True
+        with socket.create_connection(("127.0.0.1", int(port)), timeout=timeout): return True
     except (OSError, ValueError): return False
 def _probe_ports(ports, probe):
     results, errors = {}, {}
@@ -735,8 +718,7 @@ def _omp_provider_urls(path=None):
     inside, provider = False, None
     for line in content:
         raw = line.split(" #", 1)[0].rstrip()
-        if not raw or raw.lstrip().startswith("#"):
-            continue
+        if not raw or raw.lstrip().startswith("#"): continue
         depth, val = len(raw) - len(raw.lstrip(" ")), raw.strip()
         if depth == 0: inside, provider = val == "providers:", None
         elif inside and depth == 2: provider = val[:-1] if re.fullmatch(r"[A-Za-z0-9_-]+:", val) else None

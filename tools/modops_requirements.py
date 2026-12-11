@@ -1,9 +1,7 @@
 """Fail-closed pre-acquire requirement closure for Dragon Break Workshop."""
-from __future__ import annotations
 import copy, datetime as dt, fnmatch, http.client, json, os, re, shutil, time, urllib.error
 from pathlib import Path
-import modops
-import modops_add as add
+import modops, modops_add as add
 from modops_shared import hash_file, read_json_or
 from modops_size import SMOKE, selected_entry, selected_size
 from modops_sources import NexusGithubAdapter, RequirementsSchemaError, requirement_modid
@@ -387,8 +385,7 @@ def audit(ctx, *, adapter=None, now=None, offline=False, persist=True, cache_onl
                 return fail_req("METADATA_FAILURE" if existing["name"].casefold() in deferred_names else "UNRESOLVABLE", source, "SKIP_THIS_RUN", description, req_id, blocked)
             if provider is None: return fail_req("UNRESOLVABLE", source, "BLOCK", description, req_id, "no approved source adapter or catalogue provider")
             resolved, failure = candidate(provider, name, depth + 1)
-            if resolved is None:
-                return fail_req("METADATA_FAILURE" if str(failure).startswith("METADATA_FAILURE") else "UNRESOLVABLE", source, "SKIP_THIS_RUN", description, req_id, failure)
+            if resolved is None: return fail_req("METADATA_FAILURE" if str(failure).startswith("METADATA_FAILURE") else "UNRESOLVABLE", source, "SKIP_THIS_RUN", description, req_id, failure)
             if resolved["name"] not in entry.setdefault("requires", []): entry["requires"].append(resolved["name"])
             _reason(detail["requirements"], "RESOLVABLE", evidence=source, action="AUTO_ADDED", name=resolved["name"], modid=req_id)
             return True
@@ -545,8 +542,7 @@ def audit_installed_masters(ctx, entries, report):
         active = {e["name"].casefold() for e in entries} - disabled
         cascade = {e["name"].casefold() for e in entries if any(str(d).casefold() not in active for f in ("requires", "patch_for") for d in e.get(f, ())) or any(not (o & active) for o in master_groups.get(e["name"].casefold(), ()))} - disabled
         if not cascade: break
-        for nm in cascade:
-            _reason(rows[nm]["requirements"], "UNRESOLVABLE", evidence="CATALOGUE", action="BLOCK", name=rows[nm]["name"], reason="dependency was blocked after archive inspection")
+        for nm in cascade: _reason(rows[nm]["requirements"], "UNRESOLVABLE", evidence="CATALOGUE", action="BLOCK", name=rows[nm]["name"], reason="dependency was blocked after archive inspection")
         disabled.update(cascade)
     for nm in disabled: rows[nm]["state"], rows[nm]["action"] = "BLOCKED", "SKIP_THIS_RUN"
     report["summary"]["blocked"] = sum(r["state"] == "BLOCKED" for r in rows.values())
@@ -563,8 +559,7 @@ def _installed_requirement_evidence(ctx, entries, pending=frozenset()):
             name = folder.name.casefold()
             folders[name] = folder
             if (rec := folder / ".modops-install.json").is_file() and not rec.is_symlink():
-                if isinstance((ev := read_json_or(rec, None)), dict) and type(ev.get("modid")) is int and ev["modid"] > 0:
-                    receipt_by_modid.setdefault(ev["modid"], []).append((name, ev.get("fileid")))
+                if isinstance((ev := read_json_or(rec, None)), dict) and type(ev.get("modid")) is int and ev["modid"] > 0: receipt_by_modid.setdefault(ev["modid"], []).append((name, ev.get("fileid")))
     modlist = Path(ctx.profile_dir) / "modlist.txt"
     active = {l[1:].strip().casefold() for l in modlist.read_text(encoding="utf-8-sig").splitlines() if l.startswith("+") and l[1:].strip()} if modlist.is_file() else set()
     by_name = {e["name"].casefold(): e for e in entries}
@@ -638,5 +633,4 @@ def deactivate_waiting_parents(ctx, entries, *, dry_run=False, pending_providers
         raise
     if changed: print("[requirements] deactivated absent-provider chain: " + ", ".join(by_name[k]["name"] for k in sorted(affected)))
     return [by_name[k]["name"] for k in sorted(affected)]
-def print_summary(report):
-    return "[requirements] satisfied {satisfied}, auto-added {auto_added} (waiting for download {waiting_for_download}), blocked {blocked}".format(**report["summary"])
+def print_summary(report): return "[requirements] satisfied {satisfied}, auto-added {auto_added} (waiting for download {waiting_for_download}), blocked {blocked}".format(**report["summary"])

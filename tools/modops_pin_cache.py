@@ -71,8 +71,7 @@ def nexus_identities(rows, *, lookup=None, progress=None):
         except (modops.ModopsError, OSError, ValueError) as exc:
             errors.append({"batch_start": start, "count": len(batch), "reason": f"{type(exc).__name__}: {str(exc)[:140]}"})
             for dig in batch: seen[dig] = []
-        if progress:
-            modops.write_json(progress, {"stage": "nexus-metadata", "metadata_checked": len(seen), "metadata_total": len(digests), "metadata_errors": errors, "identities_by_md5": seen})
+        if progress: modops.write_json(progress, {"stage": "nexus-metadata", "metadata_checked": len(seen), "metadata_total": len(digests), "metadata_errors": errors, "identities_by_md5": seen})
     return seen, errors
 def github_release(repo, tag, *, request=None):
     if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", str(repo)): raise ValueError("invalid GitHub repository")
