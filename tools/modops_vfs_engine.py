@@ -1263,7 +1263,7 @@ def texture_qa(ctx, entries, *, budget_seconds=None, changed_mods=(), progress_e
     def generated_owner(name):
         e = selected.get(name.casefold())
         return e["generated_output"] is True if e is not None and "generated_output" in e else any(p in name.casefold() for p in ("bodyslide output", "outfit studio output", "generated refit", "bodyslide - output", "himbo refit", "refits"))
-    ext_tex_folders = {r.rsplit("/", 1)[0] for r, nm in loose.items() if r.endswith(".dds") and not generated_owner(nm)} | {r.rsplit("/", 1)[0] for r in archive_resources if r.endswith(".dds")}
+    ext_tex_folders = {r.rsplit("/", 1)[0] for r, nm in loose.items() if r.endswith(".dds") and not generated_owner(nm)} | {r.rsplit("/", 1)[0] for r in archive_resources if r.endswith(".dds") and not generated_owner(archive_owner.get(r, ""))}
     ordered = sorted(winners.items(), key=lambda it: (0 if it[1][0].casefold() in changed else 1, -1 if it[1][0] == "OVERWRITE" else priority.get(it[1][0].casefold(), 1 << 30), it[0]))
     def _scan_nif(item):
         mesh, (owner, file) = item
@@ -1327,7 +1327,7 @@ def texture_qa(ctx, entries, *, budget_seconds=None, changed_mods=(), progress_e
             continue
         unreach = _unreachable(mesh, enabled_plugins) or _facegen_not_loaded(mesh, mod_root / owner, face_ids)
         if not unreach and generated_owner(owner):
-            if not (is_van or mesh in archive_resources or any(s.casefold() != owner.casefold() and not generated_owner(s) for s in ochain)) and not any(i["path"].rsplit("/", 1)[0] in ext_tex_folders for i in missing): unreach = "GENERATED_REFIT_ORPHAN"
+            if not (is_van or (mesh in archive_resources and not generated_owner(archive_owner.get(mesh, ""))) or any(s.casefold() != owner.casefold() and not generated_owner(s) for s in ochain)) and not any(i["path"].rsplit("/", 1)[0] in ext_tex_folders for i in missing): unreach = "GENERATED_REFIT_ORPHAN"
         diffuse = any(i["slot"] == 0 if i["slot"] is not None else _is_diffuse(i["path"]) for i in missing)
         sev = "UNREACHABLE" if unreach else "PURPLE" if diffuse else "DEGRADED"
         extra = {"texture_details": missing, "method": "NISTRING" if any(i["method"] == "NISTRING" for i in missing) else "LENGTH_PREFIXED"}
