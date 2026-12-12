@@ -190,7 +190,7 @@ def _cache_row_ok(r):  # a resumed cache row must carry every field the batch re
     num = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)
     return (isinstance(r, dict) and num(r.get("rank"))
             and all(isinstance(r.get(k), str) for k in ("name", "summary", "category", "nexus_category"))
-            and (r.get("fileid") is None or type(r["fileid"]) is int and isinstance(r.get("file_name"), str))
+            and (r.get("fileid") is None or type(r["fileid"]) is int and r["fileid"] > 0 and isinstance(r.get("file_name"), str))
             and (not r.get("has_contents") or isinstance(r.get("plugins"), list)
                  and all(isinstance(x, str) for x in r["plugins"])))
 def _pin_ok(p):  # a cached pin is re-checked: only an HTTPS auto_direct release asset of its own repo installs unattended

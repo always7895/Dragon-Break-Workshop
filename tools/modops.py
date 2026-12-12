@@ -5263,7 +5263,7 @@ def run_renew_command(args):
         on = {m.casefold() for m in ordered_mods(ctx.profile_dir)}
         old = [e["name"] for e in load_json(ctx.catalogue).get("entries", ()) if isinstance(e, dict) and e.get("name") and isinstance(e.get("superseded_by"), list) and any(str(s).casefold() in on for s in e["superseded_by"])]
         rep["reclaim"] = size.reclaim_retired_mods(ctx, old, dry_run=not args.execute or bad)
-        if rep["executed"]: write_json(ctx.profile_dir / "modops-renew-receipt.json", rep)  # the receipt keeps the reclaim snapshot
+        if rep["executed"] or not rep["reclaim"].get("dry_run", True): write_json(ctx.profile_dir / "modops-renew-receipt.json", rep)  # the receipt keeps the reclaim snapshot
     if args.output: write_json(Path(args.output), rep)
     return _log_ret(json.dumps(rep, ensure_ascii=False, indent=2), 1 if bad else 0)
 def run_tier_expand_command(args):

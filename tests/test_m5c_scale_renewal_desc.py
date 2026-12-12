@@ -127,13 +127,13 @@ class RenewPrune(FakeMO2, unittest.TestCase):
         self.catalog([self.entry("Keep"), self.entry("Old", enabled=False, superseded_by=["Keep"]), self.entry("Gone", enabled=False, superseded_by=["NotInstalled"])])
         (spec := self.base / "spec.json").write_text("{}", encoding="utf-8")
         argv = ["renew", "--spec", str(spec), "--execute", "--prune-retired", "--mo2", str(self.mo2), "--profile", "Smoke", "--catalog", str(self.base / "catalog.json")]
-        for results, dry in (([], False), ([{"status": "QUARANTINED"}], True)):
-            reclaim = mock.Mock(return_value={"snapshot": "SNAP"})
-            with self.subTest(results), mock.patch.object(size, "execute_renewal", return_value={"executed": True, "results": results}), \
+        for executed, results, dry in ((False, [], False), (True, [{"status": "QUARANTINED"}], True)):
+            reclaim = mock.Mock(return_value={"dry_run": dry, "snapshot": "SNAP"})
+            with self.subTest(results), mock.patch.object(size, "execute_renewal", return_value={"executed": executed, "results": results}), \
                     mock.patch.object(size, "reclaim_retired_mods", reclaim), contextlib.redirect_stdout(io.StringIO()):
                 rc = modops.main(argv)
             self.assertEqual((int(dry), ["Old"], dry), (rc, reclaim.call_args.args[1], reclaim.call_args.kwargs["dry_run"]))  # nothing to promote is not a failure
-            self.assertEqual({"snapshot": "SNAP"}, json.loads((prof / "modops-renew-receipt.json").read_text(encoding="utf-8"))["reclaim"])
+            self.assertEqual({"dry_run": dry, "snapshot": "SNAP"}, json.loads((prof / "modops-renew-receipt.json").read_text(encoding="utf-8"))["reclaim"])
 
 
 class CurateScale(FakeMO2, unittest.TestCase):
@@ -334,7 +334,7 @@ class DescIniDictionary(unittest.TestCase):
         self.assertEqual(len(rows), len(changed))
         self.assertEqual([], [r["text"] for r in tr.parse_desc_ini(out) if r.get("text") and tr.classify_source(r["text"]) == "EN"])
 
-    @unittest.skipUnless((LIVE_DESC / "profiles" / "ModOps-Main" / "modlist.txt").is_file(), "live ModOps-Main")
+    @unittest.skipUnless(os.environ.get("MODOPS_LIVE_TESTS") == "1" and (LIVE_DESC / "profiles" / "ModOps-Main" / "modlist.txt").is_file(), "live ModOps-Main (MODOPS_LIVE_TESTS=1)")
     def test_live_desc_files_leave_no_english(self):  # read-only: the winning files translate in memory
         from modops_vfs_engine import ordered_mods
         usable, _ = tr.usable_dictionary(json.loads((ROOT / "config" / "cht-dictionary.json").read_text(encoding="utf-8"))["entries"])
