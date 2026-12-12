@@ -243,8 +243,17 @@ def curate_tier_batch(ctx, target_tier=2000, *, target_count=500, discover=True,
         txt = r["name"] + " " + r["summary"]
         return (mid not in used_ids and not r.get("rejected_reason") and not any(p.search(txt) for p in excl_pats) and not _bad_rt(txt)
                 and not add._exclusive(catalogue, rules, mid, name=r["name"], category=r["nexus_category"])[1])
+    def _ready_count():
+        ok, ne = 0, 0
+        for k, r in pool.items():
+            if not (eligible(int(k), r) and r.get("fileid") and r.get("has_contents")): continue
+            pl, fl = r.get("plugins") or [], r.get("file_name", "").casefold()
+            esl = not pl or all(p.casefold().endswith(".esl") for p in pl) or ("esl" in fl and "esp" in fl)
+            if esl: ok += 1
+            elif ne + len(pl) <= max_non_esl: ok, ne = ok + 1, ne + len(pl)
+        return ok
     reserve = -(-(target_count + 120) // 35) - (-(target_count + 40) // 35)  # calls kept for files and contents
-    if discover:
+    if discover and _ready_count() < target_count:
         key_of = lambda r: r.get("nexus_category") or f"term:{r.get('term')}"
         quota_of = lambda r: max(1, int(r.get("quota", 1)))
         cats = [r for r in cfg.get("tier_expansion_categories", ()) if key_of(r) not in cache["exhausted"]]
@@ -252,7 +261,7 @@ def curate_tier_batch(ctx, target_tier=2000, *, target_count=500, discover=True,
         qsum = sum(map(quota_of, cats)) or 1
         explore = cap - reserve if cap > reserve else max(1, cap // 2)  # a short budget splits; call_budget reports it
         for row in cats:
-            if calls[0] >= explore or sum(eligible(int(k), r) for k, r in pool.items()) >= target_count * 2: break
+            if calls[0] >= explore or sum(eligible(int(k), r) and "has_contents" not in r for k, r in pool.items()) >= target_count * 2: break
             key, quota, made = key_of(row), quota_of(row), calls[0]
             n, off = max(1, min(100, round(2 * target_count * quota / qsum))), cache["offsets"].get(key, 0)
             raw = _gql_category_mods(qfn, row.get("nexus_category"), term=row.get("term"), count=n,
@@ -267,16 +276,17 @@ def curate_tier_batch(ctx, target_tier=2000, *, target_count=500, discover=True,
                         "rank": (off + i + 0.5) / quota,
                     }
     order = sorted((m for k, r in pool.items() if eligible(m := int(k), r)),
-                   key=lambda m: (pool[str(m)]["rank"], m))[:target_count + 120]
-    need = [m for m in order if "fileid" not in pool[str(m)]]
-    fm = _batch_mod_files(need, query_fn=qfn, files_fn=files_fn, calls=calls, cap=cap)
-    for m in (m for m in need if m in fm):
-        if (ch := _pick_main(fm[m])):
-            pool[str(m)].update(fileid=ch["fileId"], file_name=str(ch.get("name") or ""), file_version=ch.get("version"))
-        else:
-            pool[str(m)].update(fileid=None, rejected_reason="NO_MAIN_FILE")
-    picked = [m for m in order if pool[str(m)].get("fileid")][:target_count + 40]
-    need = [(m, pool[str(m)]["fileid"]) for m in picked if "has_contents" not in pool[str(m)]]
+                   key=lambda m: (pool[str(m)]["rank"], m))
+    if _ready_count() < target_count:
+        need = [m for m in order if "fileid" not in pool[str(m)]]
+        fm = _batch_mod_files(need, query_fn=qfn, files_fn=files_fn, calls=calls, cap=cap)
+        for m in (m for m in need if m in fm):
+            if (ch := _pick_main(fm[m])):
+                pool[str(m)].update(fileid=ch["fileId"], file_name=str(ch.get("name") or ""), file_version=ch.get("version"))
+            else:
+                pool[str(m)].update(fileid=None, rejected_reason="NO_MAIN_FILE")
+    picked = [m for m in order if pool[str(m)].get("fileid")]
+    need = [] if _ready_count() >= target_count else [(m, pool[str(m)]["fileid"]) for m in picked if "has_contents" not in pool[str(m)]]
     cm = _batch_mod_contents(need, query_fn=qfn, contents_fn=contents_fn, calls=calls, cap=cap)
     for m, fid in (p for p in need if p[1] in cm):
         r, paths = pool[str(m)], cm[fid]
