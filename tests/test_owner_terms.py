@@ -184,8 +184,10 @@ class Validator(unittest.TestCase):
         self.assertIsNone(self.why("Beware the demons!", "小心魔族！"))
 
     def test_alt_form_is_owner_term(self):
-        self.assertEqual(("迪德拉", "魔神", "魔族", "魔侯"), cl.ALT_FORMS["Daedra"])
-        self.assertEqual(("伊德拉", "聖靈", "創世神"), cl.ALT_FORMS["Aedra"])
+        self.assertEqual(("迪德拉", "魔神", "魔族", "魔侯", "外來神", "魔裔", "達德拉"), cl.ALT_FORMS["Daedra"])
+        self.assertEqual(("伊德拉", "聖靈", "創世神", "阿埃德拉", "眾神", "諸神"), cl.ALT_FORMS["Aedra"])
+        self.assertEqual(cl.ALT_FORMS["Daedra"], cl.ALT_FORMS["Daedric"])
+        self.assertEqual(cl.ALT_FORMS["Aedra"], cl.ALT_FORMS["Aedric"])
 class VanillaTables(unittest.TestCase):
     """The fill never writes official CHT strings (they are not gaps); the overlay does."""
 

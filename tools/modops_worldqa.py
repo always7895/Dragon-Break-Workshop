@@ -2960,7 +2960,7 @@ def await_go_skyrim_close(ctx, st, original_pids, launched_pid=None, *, clock=No
 def mo2_running():
     if os.name != "nt": return False
     from modops_stability import _toolhelp_processes
-    return any(exe.casefold() == "modorganizer.exe" for _, exe in _toolhelp_processes().values())
+    return any(exe.casefold() == "modorganizer.exe" for _, exe in _toolhelp_processes(strict=True).values())
 def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advisor=None, save_check=False,
          history_checkpoint=None, visual_checks=False, save_check_cycles=1, skip_ui_menus=False, l3=False, c1=False):
     from modops import skyrim_running

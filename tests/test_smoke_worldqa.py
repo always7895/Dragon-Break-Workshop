@@ -738,11 +738,14 @@ class ProbeFlowSmoke(WorldQaSmoke):
         self.assertEqual(("UNVERIFIED", "MO2_ALREADY_RUNNING", "setup", False, [], {"scan": [], "mouse": []}, True, ["modlist.txt.modops-worldqa", "plugins.txt.modops-worldqa"]), (res["status"], res["reason"], res["stage"], bool(res["verified"] or res["crashed"]), self.launches, calls, f"+{wq.COC_MOD}\n".encode() in (self.ctx.profile_dir / "modlist.txt").read_bytes(), sorted(p.name for p in self.ctx.profile_dir.glob("*.modops-worldqa*"))))
         wq.restore_stale_overrides(self.ctx.profile_dir)
         import modops_stability as _st
-        with mock.patch.object(_st, "_toolhelp_processes", side_effect=OSError("toolhelp")), mock.patch.object(wq.os, "name", "nt"), self.assertRaises(OSError): wq.mo2_running()
-        with mock.patch.object(wq, "mo2_running", side_effect=subprocess.TimeoutExpired("tasklist", 15)): res = wq.live_world_probe(self.ctx, screenshots=False)
+        with mock.patch.object(_st, "_toolhelp_processes", side_effect=OSError("toolhelp")) as th, mock.patch.object(wq.os, "name", "nt"), self.assertRaises(OSError): wq.mo2_running()
+        th.assert_called_once_with(strict=True)
+        with mock.patch.object(wq, "mo2_running", side_effect=OSError("toolhelp")): res = wq.live_world_probe(self.ctx, screenshots=False)
         self.assertEqual(("UNVERIFIED", "QA_DRIVER_UNVERIFIED", "setup", []), (res["status"], res["reason"], res["stage"], list(self.ctx.profile_dir.glob("*.modops-worldqa*"))))
         for tbl, exp in (({4242: (1, "ModOrganizer.exe")}, True), ({100: (1, "explorer.exe")}, False)):
-            with mock.patch.object(_st, "_toolhelp_processes", return_value=tbl), mock.patch.object(wq.os, "name", "nt"): self.assertEqual(exp, wq.mo2_running())
+            with mock.patch.object(_st, "_toolhelp_processes", return_value=tbl) as th2, mock.patch.object(wq.os, "name", "nt"):
+                self.assertEqual(exp, wq.mo2_running())
+                th2.assert_called_once_with(strict=True)
         line = "[2026-11-09 10:00:00] [error] console menu not found"
         res, calls = self.check_probe(("UNVERIFIED", "COC_COMMAND_NOT_DELIVERED"), pids=lambda: {4242}, signal=False, coc_failure=line)
         self.assertEqual(("world", True, line, ["tail line"], {"scan": [], "mouse": []}, False), (res["stage"], res["process_alive"], res["evidence"]["coc_on_load"]["failure_line"], res["evidence"]["coc_on_load"]["log_tail"], calls, "world_signal" in res["evidence"]))

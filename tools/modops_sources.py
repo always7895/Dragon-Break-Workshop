@@ -245,9 +245,10 @@ def curate_tier_batch(ctx, target_tier=2000, *, target_count=500, discover=True,
                 and not add._exclusive(catalogue, rules, mid, name=r["name"], category=r["nexus_category"])[1])
     def _ready_count():
         ok, ne = 0, 0
-        for k, r in pool.items():
-            if not (eligible(int(k), r) and r.get("fileid") and r.get("has_contents")): continue
-            pl, fl = r.get("plugins") or [], r.get("file_name", "").casefold()
+        for m in sorted((int(k) for k, r in pool.items() if eligible(int(k), r)), key=lambda x: (pool[str(x)]["rank"], x)):
+            r = pool[str(m)]
+            if not (r.get("fileid") and r.get("has_contents")): continue
+            pl, fl = r.get("plugins") or [], (r.get("file_name") or "").casefold()
             esl = not pl or all(p.casefold().endswith(".esl") for p in pl) or ("esl" in fl and "esp" in fl)
             if esl: ok += 1
             elif ne + len(pl) <= max_non_esl: ok, ne = ok + 1, ne + len(pl)
@@ -277,16 +278,18 @@ def curate_tier_batch(ctx, target_tier=2000, *, target_count=500, discover=True,
                     }
     order = sorted((m for k, r in pool.items() if eligible(m := int(k), r)),
                    key=lambda m: (pool[str(m)]["rank"], m))
-    if _ready_count() < target_count:
-        need = [m for m in order if "fileid" not in pool[str(m)]]
-        fm = _batch_mod_files(need, query_fn=qfn, files_fn=files_fn, calls=calls, cap=cap)
-        for m in (m for m in need if m in fm):
+    if (rem := target_count - _ready_count()) > 0:
+        f_need = [m for m in order if "fileid" not in pool[str(m)]][:max(rem * 2, rem + 120)]
+        c_res = max(1, -(-min(rem + 40, len(order)) // 35))
+        f_cap = max(calls[0], cap - c_res) if cap - calls[0] > c_res else calls[0] + max(1, (cap - calls[0]) // 2)
+        fm = _batch_mod_files(f_need, query_fn=qfn, files_fn=files_fn, calls=calls, cap=f_cap)
+        for m in (m for m in f_need if m in fm):
             if (ch := _pick_main(fm[m])):
                 pool[str(m)].update(fileid=ch["fileId"], file_name=str(ch.get("name") or ""), file_version=ch.get("version"))
             else:
                 pool[str(m)].update(fileid=None, rejected_reason="NO_MAIN_FILE")
     picked = [m for m in order if pool[str(m)].get("fileid")]
-    need = [] if _ready_count() >= target_count else [(m, pool[str(m)]["fileid"]) for m in picked if "has_contents" not in pool[str(m)]]
+    need = [] if (rem2 := target_count - _ready_count()) <= 0 else [(m, pool[str(m)]["fileid"]) for m in picked if "has_contents" not in pool[str(m)]][:max(rem2 * 2, rem2 + 40)]
     cm = _batch_mod_contents(need, query_fn=qfn, contents_fn=contents_fn, calls=calls, cap=cap)
     for m, fid in (p for p in need if p[1] in cm):
         r, paths = pool[str(m)], cm[fid]

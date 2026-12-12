@@ -60,6 +60,13 @@ class HostLockTests(unittest.TestCase):
         with mock.patch.object(hl, "_tasklist_csv", side_effect=[abyss_row + llama_row, llama_row]), \
              mock.patch.object(hl, "stop_abyss", return_value="stopped abyss") as sa2, mock.patch.object(hl, "terminate_tree") as tm2:
             self.assertEqual(hl.stop_llm_servers(), [101, 202])
+        import modops_stability as _st
+        with mock.patch.object(hl.os, "name", "nt"), mock.patch.object(_st, "_toolhelp_processes", return_value={101: (1, "abyss.exe"), 202: (1, "llama-server.exe")}) as th:
+            self.assertEqual([101, 202], hl.llm_pids_from_tasklist(hl._tasklist_csv()))
+            th.assert_called_once_with(strict=True)
+        with mock.patch.object(hl.os, "name", "nt"), mock.patch.object(_st, "_toolhelp_processes", side_effect=OSError("fail")), mock.patch.object(hl, "run_hidden", return_value=mock.Mock(stdout=abyss_row)) as rh:
+            self.assertEqual([101], hl.llm_pids_from_tasklist(hl._tasklist_csv()))
+            rh.assert_called_once()
         sa2.assert_called_once()
         tm2.assert_called_once_with(202, timeout=30)
 

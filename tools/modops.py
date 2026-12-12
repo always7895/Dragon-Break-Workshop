@@ -2515,7 +2515,7 @@ def newest_crash(ctx: Context):
 def skyrim_running():
     if os.name != "nt": return False
     from modops_stability import _toolhelp_processes
-    return any(exe.casefold() == "skyrimse.exe" for _, exe in _toolhelp_processes().values())
+    return any(exe.casefold() == "skyrimse.exe" for _, exe in _toolhelp_processes(strict=True).values())
 def launch(ctx: Context, timeout=180, keep_open=False, *, play_session=False, keep_profile_overrides=False):
     from modops_stability import ManagedSkyrimProcess, _skyrim_hwnd, skyrim_dll_dialog, skyrim_pids, stop_owned_skyrim
     import modops_worldqa
