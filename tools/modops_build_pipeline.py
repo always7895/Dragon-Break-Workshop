@@ -623,23 +623,28 @@ def bsa_inventory_pack(path):
     return [{**r, "compressed": bool(r["flags"] & 4) ^ bool(r["length"] & 0x40000000)} for r in bsa_inventory(path)]
 def run_bsarch_pack(packer, mod_dir, archive_name, members, *, compress, runner=subprocess.run, timeout=1800):
     """Stage selected members only, pack via BSArch64.exe -sse -mt [-z], and move into mod_dir."""
-    root, dest = Path(mod_dir), Path(mod_dir) / archive_name
+    root = Path(mod_dir)
     _need(root.is_dir() and not root.is_symlink() and not getattr(root, "is_junction", lambda: False)(), f"mod folder must be plain: {root}")
-    with tempfile.TemporaryDirectory(prefix="bsarch-stage-", dir=root.parent) as tmp:
+    _need(bool(re.fullmatch(r'[^\\/:*?"<>|\x00-\x1f]+', str(archive_name))) and archive_name.strip(" .") == archive_name, f"unsafe BSA name: {archive_name!r}")
+    dest = (root := root.resolve()) / archive_name
+    with tempfile.TemporaryDirectory(prefix="bsarch-stage-", dir=root.parent, ignore_cleanup_errors=True) as tmp:
         stage, out_dir = Path(tmp) / "stage", Path(tmp) / "out"
         stage.mkdir(), out_dir.mkdir()
         out_bsa = out_dir / archive_name
         for rel in members:
             src = root.joinpath(*rel.split("/"))
-            _need(_plain(src) and src.resolve().is_relative_to(root.resolve()), f"unsafe BSA source: {rel}")
+            _need(_plain(src) and src.resolve().is_relative_to(root), f"unsafe BSA source: {rel}")
             (dst := stage.joinpath(*rel.split("/"))).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(src, dst)
         cmd = [str(packer), "pack", str(stage), str(out_bsa), "-sse", "-mt"] + (["-z"] if compress else [])
-        opts = {"stdin": subprocess.DEVNULL, "stdout": subprocess.PIPE, "stderr": subprocess.STDOUT, "text": True, "timeout": timeout, "check": False}
+        opts = {"stdin": subprocess.DEVNULL, "stdout": subprocess.PIPE, "stderr": subprocess.STDOUT, "text": True, "encoding": "utf-8", "errors": "replace", "timeout": timeout, "check": False}
         if os.name == "nt": opts["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         res = runner(cmd, **opts)
         _need(res.returncode == 0 and out_bsa.is_file() and out_bsa.stat().st_size > 0, f"BSArch64 pack {archive_name} failed (rc={res.returncode}): {(res.stdout or '')[:200]}")
-        os.replace(out_bsa, dest)
+        def put():
+            if dest.exists(): os.chmod(dest, 0o666)  # clears read-only; _retry_locked rides out AV scan locks
+            os.replace(out_bsa, dest)
+        _modops()._retry_locked(put)
     return dest
 def _delete_and_prune(mod_dir, rel):
     root, target = Path(mod_dir).resolve(), Path(mod_dir).joinpath(*rel.split("/"))
@@ -689,7 +694,7 @@ def execute_pack_bsa(ctx, mod_name=None, *, auto=False, min_loose=500, execute=F
     if execute: _idle()
     results = []
     for name in targets:
-        mdir, lower, files = Path(ctx.mo2) / "mods" / name, [k for m in order[:order.index(name)] for k in scan_loose(Path(ctx.mo2) / "mods" / m)], mod_files(name)
+        mdir, lower, files = Path(ctx.mo2) / "mods" / name, [rel for m in order[:order.index(name)] for rel, _ in mod_files(m)], mod_files(name)
         if not execute: rep = plan_mod(files, mod_name=name, current_light_count=light, lower_loose=lower)
         else:
             rep = plan_and_pack(mdir, mod_name=name, current_light_count=light, lower_loose=lower, list_files=lambda _d, fl=files: fl,
@@ -697,8 +702,11 @@ def execute_pack_bsa(ctx, mod_name=None, *, auto=False, min_loose=500, execute=F
                 run_packer=lambda p, d, n, m, *, compress: run_bsarch_pack(p, d, n, m, compress=compress, runner=runner), bsa_inventory=bsa_inventory_pack,
                 write_bytes=lambda d, n, b: atomic_replace_bytes(Path(d) / n, b), delete_file=_delete_and_prune, restore=lambda tok: _modops().restore(Path(tok)))
             if rep.get("status") == "PACKED":
-                rep["dummies_activated"] = _activate_dummies(ctx.profile_dir, rep.get("dummies", []))
-                light += len(rep.get("dummies", []))
+                try: rep["dummies_activated"] = _activate_dummies(ctx.profile_dir, rep.get("dummies", []))
+                except OSError as exc:  # loose files are gone; without the dummy plugin the BSA never loads
+                    _modops().restore(Path(rep["snapshot"]))
+                    rep = {**rep, "status": "ACTIVATE_FAILED", "reason": f"{type(exc).__name__}: {exc}"}
+                light += len(rep.get("dummies_activated") or [])
         results.append({"mod": name, **rep})
     return {"schema": "modops.pack-bsa.v1", "executed": execute, **pinfo, "light_count": light, "results": results}
 def m4_report(ctx, *, renew=None, impact=None, pack_bsa=None):

@@ -4700,9 +4700,9 @@ def print_plugin_budget(prefix, budget, policy=None):
 def enforce_install_budget(ctx, entries):
     policy = plugin_budget_policy((catalogue := load_json(ctx.catalogue)))
     budget, full_limit, light_limit = plugin_budget(entries, ctx), policy["hard_full"] - policy["reserve_full"], policy["light"]
-    from modops_size import VERIFIED_MAX, collect_tier_live_evidence, selected_size, tier_budget_table, tier_expansion_readiness
+    from modops_size import collect_tier_live_evidence, effective_verified_max, selected_size, tier_budget_table, tier_expansion_readiness
     table = tier_budget_table(catalogue, ctx=ctx, reporter=print, max_size=(chosen_size := selected_size(ctx, catalogue)))
-    if chosen_size > VERIFIED_MAX:
+    if chosen_size > effective_verified_max():
         te = tier_expansion_readiness(catalogue, chosen_size, ctx=ctx, evidence=collect_tier_live_evidence(ctx, chosen_size))
         print(f"[tier-expansion] {chosen_size}: {te['status']}; blockers={te['blockers'] or 'none'}; open_gates={len(te['open_gates'])}")
         _req(not (nb := [b for b in te["blockers"] if b != "plugin_budget"]), f"size {chosen_size} tier expansion blocked: {', '.join(nb)}")
@@ -5025,7 +5025,7 @@ def go_texture_tier(ctx, entries):
         return _log_ret(f"[plan] texture tier unavailable ({type(exc).__name__}); no automatic changes", None)
 def run_plan(args):
     from modops_stability import disk_preflight, planning_hardware
-    from modops_size import VERIFIED_MAX, collect_tier_live_evidence, selected_size, sizes_json, tier_budget_table, tier_expansion_readiness
+    from modops_size import collect_tier_live_evidence, effective_verified_max, selected_size, sizes_json, tier_budget_table, tier_expansion_readiness
     if getattr(args, "sizes_json", False): return _log_ret(json.dumps(sizes_json(load_json(Path(args.catalog)), getattr(args, "size", None)), ensure_ascii=False, separators=(",", ":")), 0)
     if getattr(args, "static_audit", False):
         from modops_audit import static_audit, print_summary
@@ -5055,7 +5055,7 @@ def run_plan(args):
     for name in unavailable: print(f"[plan] {name}: no variant at or below {tier}; unchanged")
     print_plugin_budget("plan", budget, policy)
     tier_budget_table(catalogue, ctx=ctx, reporter=print)
-    if (plan_sz := selected_size(ctx, catalogue)) > VERIFIED_MAX:
+    if (plan_sz := selected_size(ctx, catalogue)) > effective_verified_max():
         report["tier_expansion"] = te = tier_expansion_readiness(catalogue, plan_sz, ctx=ctx, evidence=collect_tier_live_evidence(ctx, plan_sz))
         print(f"[plan] Tier expansion {plan_sz}: {te['status']} (blockers={te['blockers'] or 'none'}, open_gates={len(te['open_gates'])})")
     print(f"[plan] Disk known minimum: {disk['required_free_bytes_at_2_5x']} bytes; free: {shown(disk['free_bytes'])} bytes; unknown archives: {disk['unknown_archives']}; unknown installed variant replacements: {installed_replacements}")
@@ -5188,17 +5188,21 @@ def run_pack_bsa_command(args):
     return _log_ret(json.dumps(rep, ensure_ascii=False, indent=2), 1 if bad else 0)
 def run_renew_command(args):
     import modops_size as size, modops_sources as src
+    _req(not (args.spec and args.discover), "--spec and --discover are exclusive")
     ctx = Context(args)
-    spec = load_json(Path(args.spec)) if args.spec else src.discover_renewal_spec(
-        ctx, discover=bool(args.discover), save_mode=args.save_mode, slots_path=args.slots, max_calls=args.max_calls, click_output=args.click_output)
+    spec = load_json(Path(args.spec)) if args.spec else src.discover_renewal_spec(ctx, discover=bool(args.discover), save_mode=args.save_mode,
+        slots_path=args.slots, max_calls=args.max_calls, click_output=args.click_output, write=bool(args.execute))
     rep = size.execute_renewal(ctx, spec, save_mode=args.save_mode, execute=bool(args.execute))
     if args.output: write_json(Path(args.output), rep)
-    bad = args.execute and any(r.get("status") != "PROMOTED" for r in rep.get("results", ()))
+    bad = args.execute and (not rep["executed"] or any(r.get("status") != "PROMOTED" for r in rep.get("results", ())))
     return _log_ret(json.dumps(rep, ensure_ascii=False, indent=2), 1 if bad else 0)
 def run_tier_expand_command(args):
     import modops_size as size, modops_sources as src
     ctx, target = Context(args), (args.size if args.size is not None else 2000)
     _req(not (args.curate and args.promote), "choose either --curate or --promote")
+    _req(not (args.curate and args.execute or args.promote and args.apply), "--curate writes with --apply, --promote with --execute")
+    _req(args.curate or args.promote or not (args.apply or args.execute), "--apply/--execute need --curate or --promote")
+    _req(not (args.promote and args.execute and args.evidence), "--promote --execute collects live evidence; --evidence is for dry runs")
     if args.curate:
         rep = src.curate_tier_batch(ctx, target, target_count=args.target_count, max_calls=args.max_calls,
                                     output_path=args.output, click_output=args.click_output, apply=bool(args.apply))
@@ -5209,7 +5213,8 @@ def run_tier_expand_command(args):
         ev = load_json(Path(args.evidence)) if args.evidence else size.collect_tier_live_evidence(ctx, target)
         rep = size.tier_expansion_readiness(load_json(ctx.catalogue), target, evidence=ev, ctx=ctx)
     if args.output and not args.curate: write_json(Path(args.output), rep)
-    return _log_ret(json.dumps(rep, ensure_ascii=False, indent=2), 1 if args.promote and args.execute and not rep.get("promoted") else 0)
+    failed = args.promote and args.execute and not rep.get("promoted") or args.curate and args.apply and not rep.get("applied")
+    return _log_ret(json.dumps(rep, ensure_ascii=False, indent=2), 1 if failed else 0)
 def main(argv=None):
     from modops_size import parse_size
     parser = argparse.ArgumentParser(description=__doc__)

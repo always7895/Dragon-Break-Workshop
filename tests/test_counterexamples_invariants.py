@@ -449,10 +449,14 @@ class HostDiscoveryPinAndAuditCounterexamples(unittest.TestCase):
         all_py = tools_py + tests_py
         combined_lines = tool_lines + test_lines
         combined_bytes = sum(p.stat().st_size for p in all_py)
-        self.assertLessEqual(tool_lines, 36_800)  # v1.4.1 M4 gaps (BSArch pack, cross-mod renewal, tier-2000 pipeline); 86 files unchanged
-        self.assertLessEqual(test_lines, 54_000)
-        self.assertLessEqual(combined_lines, 90_000)
-        self.assertLessEqual(combined_bytes / combined_lines, 85.0)
+        contract = json.loads((ROOT / "config" / "m2a-budget.json").read_text(encoding="utf-8"))["consolidation_contract"]["post_v1_1_0"]
+        self.assertLessEqual(tool_lines, contract["ci_hard_cap_loc"])  # 36,800 since v1.4.1 M4 (BSArch pack, renewal, tier 2000); 86 files
+        self.assertLessEqual(test_lines, contract["tests_hard_ceiling_loc"])
+        self.assertLessEqual(combined_lines, contract["combined_tools_tests_ceiling_loc"])
+        self.assertLessEqual(combined_bytes / combined_lines, contract["max_file_bpl"])
+        for name in ("modops.py", "modops_size.py", "modops_sources.py", "modops_build_pipeline.py", "modops_toolpins.py"):  # M4 files, judged alone
+            raw = (tools_dir / name).read_bytes()
+            self.assertLess(len(raw) / len(raw.splitlines()), contract["max_file_bpl"], name)
         mods = {p.stem: p for p in tools_py}
         graph = {}
         for name, path in mods.items():
