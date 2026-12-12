@@ -766,3 +766,52 @@ def remediate(row, closure):
         note = plan.get(row["status"])
     if note: row["remediation"] = note
     return bool(note)
+def _safe(fn):
+    try: return fn()
+    except Exception as exc: return {"status": "ERROR", "error": f"{type(exc).__name__}: {exc}"}
+def _bsarch(ctx):
+    from modops_build_pipeline import find_bsarch
+    try: return {"status": "PINNED", "path": str(find_bsarch(ctx))}
+    except (toolpins.ToolPinError, OSError) as exc: return {"status": "UNPINNED", "error": str(exc)[:300]}
+def _mirrors(ctx):
+    import modops_sources as src
+    cat = _read_json(Path(ctx.catalogue)) or {}
+    github = sum(1 for e in cat.get("entries") or () if e.get("kind") == "github")
+    return {"direct_mirrors": len(src.load_direct_mirrors()), "native_github": github}
+def _latest_crash(ctx):
+    import modops_loggates as lg
+    from modops_stability import latest_crash
+    return lg.diagnose_crash_log((latest_crash(ctx) or {}).get("log"))
+def run_doctor(ctx, *, os_audit=None):
+    """One read-only health view: OS/GPU, capacity, RefHandles, tiers, BSArch, mirrors, CHT, rule logs, saves, crash."""
+    import modops_hardware as hw, modops_loggates as lg, modops_translate as tr
+    from modops_size import effective_verified_max
+    rd = lambda name: _read_json(Path(ctx.profile_dir) / name) or {}
+    cap, ref, done, fs = (rd(f"modops-{n}.json") for n in ("capacity", "refcount", "done", "finalscan"))
+    counts, fsc = cap.get("counts") or {}, fs.get("counts") or {}
+    rows = lambda res: {n: {k: r.get(k) for k in ("status", "errors", "warnings")} for n, r in res.items()}
+    return {"schema": "modops.doctor.v1", "profile": ctx.profile,
+            "os": _safe(lambda: hw.audit_os_optimization(ctx)) if os_audit is None else os_audit,
+            "capacity": {"full": counts.get("full"), "light": counts.get("light"), "limit_full": cap.get("limit_full"),
+                         "limit_light": cap.get("limit_light"), "over_capacity": cap.get("over_capacity")},
+            "ref_handles": {k: ref.get(k) for k in ("spec_count", "spec_threshold", "status")},
+            "tiers": {"effective_verified_max": _safe(effective_verified_max)},
+            "bsarch": _bsarch(ctx), "mirrors": _safe(lambda: _mirrors(ctx)),
+            "cht": {"done": done.get("status"), "done_at": done.get("generated_at"), "finalscan_ok": fs.get("ok"),
+                    "english_left": fsc.get("english_left"), "desc_ini": _safe(lambda: tr.desc_ini_status(ctx))},
+            "e4_extended": _safe(lambda: rows(lg.evaluate_e4_extended(ctx))),
+            "save_health": _safe(lambda: lg.inspect_save_health(ctx)), "crash": _safe(lambda: _latest_crash(ctx))}
+def doctor_lines(rep):
+    os_rep, cht, cap, ref = rep["os"], rep["cht"], rep["capacity"], rep["ref_handles"]
+    desc, saves, crash = cht["desc_ini"], rep["save_health"], rep["crash"]
+    e4 = rep["e4_extended"]
+    e4_text = ", ".join(f"{n} {r.get('status')}" for n, r in e4.items() if isinstance(r, dict)) if "error" not in e4 else e4["error"]
+    return [f"[doctor] OS/GPU: {os_rep.get('summary') or os_rep.get('error')}",
+            f"[doctor] plugins: {cap['full']} full / {cap['light']} light (limits {cap['limit_full']}/{cap['limit_light']}), over {cap['over_capacity']}",
+            f"[doctor] RefHandles: {ref['spec_count']} < {ref['spec_threshold']}; verified tier {rep['tiers']['effective_verified_max']}",
+            f"[doctor] BSArch: {rep['bsarch']['status']}; mirrors: {rep['mirrors']}",
+            f"[doctor] CHT: done {cht['done']}, finalscan ok {cht['finalscan_ok']}, english_left {cht['english_left']}",
+            f"[doctor] DESC.ini: {desc.get('files')} files, {desc.get('english_left')} English rows ({desc.get('unique_english')} unique)",
+            f"[doctor] rule logs: {e4_text}",
+            f"[doctor] saves: {saves.get('status')} ({len(saves.get('saves') or ())} checked)",
+            f"[doctor] crash: {crash.get('status')} {crash.get('module') or ''} {[h['code'] for h in crash.get('hints') or ()]}"]

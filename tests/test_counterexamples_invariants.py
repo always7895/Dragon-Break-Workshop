@@ -450,11 +450,12 @@ class HostDiscoveryPinAndAuditCounterexamples(unittest.TestCase):
         combined_lines = tool_lines + test_lines
         combined_bytes = sum(p.stat().st_size for p in all_py)
         contract = json.loads((ROOT / "config" / "m2a-budget.json").read_text(encoding="utf-8"))["consolidation_contract"]["post_v1_1_0"]
-        self.assertLessEqual(tool_lines, contract["ci_hard_cap_loc"])  # 36,800 since v1.4.1 M4 (BSArch pack, renewal, tier 2000); 86 files
+        self.assertLessEqual(tool_lines, contract["ci_hard_cap_loc"])  # 38,200 since v1.5.0 M5-B (optimize, crash/save/doctor views); 86 files
         self.assertLessEqual(test_lines, contract["tests_hard_ceiling_loc"])
         self.assertLessEqual(combined_lines, contract["combined_tools_tests_ceiling_loc"])
         self.assertLessEqual(combined_bytes / combined_lines, contract["max_file_bpl"])
-        for name in ("modops.py", "modops_size.py", "modops_sources.py", "modops_build_pipeline.py", "modops_toolpins.py"):  # M4 files, judged alone
+        for name in ("modops.py", "modops_size.py", "modops_sources.py", "modops_build_pipeline.py", "modops_toolpins.py", "modops_hardware.py",  # M4 and M5-B files, judged alone
+                     "modops_stability.py", "modops_loggates.py", "modops_translate.py", "modops_finalscan.py", "modops_audit.py", "modops_worldqa.py"):
             raw = (tools_dir / name).read_bytes()
             self.assertLess(len(raw) / len(raw.splitlines()), contract["max_file_bpl"], name)
         mods = {p.stem: p for p in tools_py}

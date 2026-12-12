@@ -2043,6 +2043,31 @@ def _tune_with_runtime(ctx, **kw):
     res = modops_stability.tune(ctx, **kw)
     res["runtime_settings"] = modops_mcm.apply_runtime_settings(ctx, dry_run=bool(kw.get("dry_run")))
     return res
+def _optimize_lines(res):
+    if "steps" in res and "os" not in res: return [f"[optimize] restore {r['name']}: {r['status']}" for r in res["steps"]]
+    osr, game = res["os"], res["game"]
+    checks = (osr.get("audit") or osr)["checks"]
+    lines = [f"[optimize] OS/GPU {(osr.get('audit') or osr)['summary']}"] + [f"[optimize] change {n}: {c['current']} -> {c['recommended']}" for n, c in checks.items() if c.get("status") == "CHANGE"]
+    lines += ([f"[optimize] backup {osr['backup']}"] if osr.get("backup") else []) + [f"[optimize] {st['name']}: {st['result']['status']}" for st in osr.get("steps") or () if "result" in st]
+    return lines + [f"[optimize] in-game: {game.get('status') or 'APPLIED'}, {len(game.get('pending') or game.get('changes') or ())} setting(s) {'pending' if 'pending' in game else 'changed'}"]
+def run_health_command(args):
+    """optimize (read-only unless --apply or --restore-os), diagnose-crash, save-health and doctor."""
+    import modops_audit, modops_hardware as hw, modops_loggates as lg, modops_stability as st
+    ctx, cmd = Context(args), args.command
+    if cmd == "doctor":
+        rep = modops_audit.run_doctor(ctx)
+        return _log_ret(json.dumps(rep, ensure_ascii=False, indent=1, default=str) if args.json else "\n".join(modops_audit.doctor_lines(rep)), 0)
+    if cmd == "optimize" and args.restore_os: res = hw.restore_os_optimization(args.restore_os)
+    elif cmd == "optimize" and args.apply:
+        _req(ctx.profile_dir.is_dir(), "MO2 profile does not exist")
+        require_owned_profile(ctx)
+        res = {"os": hw.apply_os_optimization(ctx, dry_run=False, include_mpo=args.include_mpo, backup_dir=ctx.profile_dir), "game": _tune_with_runtime(ctx)}
+    elif cmd == "optimize": res = {"os": hw.audit_os_optimization(ctx), "game": st.optimize_game_audit(ctx)}
+    elif cmd == "diagnose-crash": res = lg.diagnose_crash_log(args.log or (st.latest_crash(ctx) or {}).get("log"))
+    else: res = lg.inspect_save_health(ctx)
+    print(json.dumps(res, ensure_ascii=False, indent=1, default=str))
+    lines = _optimize_lines(res) if cmd == "optimize" else [f"[{cmd}] {res['status']} {res.get('module') or res.get('reason') or ''} {[h['code'] for h in res.get('hints') or ()]}"] if cmd == "diagnose-crash" else [f"[save-health] {res['status']}: {len(res['saves'])} save(s)"] + [f"[save-health] {r['status']} {Path(r['file']).name}: {r['reasons']}" for r in res["saves"] if r["status"] != "PASS"]
+    return _log_ret("\n".join(lines), 0)
 def go_c1(ctx):
     import modops_c1, modops_worldqa
     report = modops_c1.run_ladder(modops_c1.load_config(), run=lambda: modops_worldqa.world_qa(ctx, review=False, save_check=False, visual_checks=False, c1=True), apply=lambda preset: _tune_with_runtime(ctx, preset=preset), save=lambda data: write_json(ctx.profile_dir / "modops-c1.json", data), readback=lambda: go_readback(ctx))
@@ -5326,6 +5351,8 @@ def main(argv=None):
         ("restore-compact", False, lambda s: (s.add_argument("plugin"), s.add_argument("--mod", dest="provider", default=None))),
         ("pack-bsa", False, lambda s: (s.add_argument("--mod"), flags(s, "--auto", "--execute"), s.add_argument("--min-loose", type=int, default=500), s.add_argument("--output"))),
         ("renew", True, lambda s: (opts(s, "--spec", "--slots", "--click-output", "--output"), s.add_argument("--save-mode", choices=("active_save", "clean_save", "new_game"), default="active_save"), s.add_argument("--max-calls", type=int, default=40), flags(s, "--discover", "--execute"))),
+        ("optimize", False, lambda s: (flags(s, "--audit", "--apply", "--include-mpo"), s.add_argument("--restore-os", type=Path))),
+        ("diagnose-crash", False, lambda s: s.add_argument("--log", type=Path)), ("save-health", False, lambda _s: None), ("doctor", False, lambda s: flags(s, "--json")),
         ("tier-expand", True, lambda s: (flags(s, "--curate", "--apply", "--promote", "--execute"), opts(s, "--evidence", "--click-output", "--output"), s.add_argument("--target-count", type=int, default=500), s.add_argument("--max-calls", type=int, default=50))),
     ):
         setup((sp := subs.add_parser(cname, parents=[size_parent] if has_parent else [])))
@@ -5334,7 +5361,7 @@ def main(argv=None):
     if (args := parser.parse_args(argv)).command == "go" and args.acquire_only and (args.dry_run or args.play or args.compact): parser.error("go --acquire-only cannot be combined with --dry-run, --play or --compact")
     try:
         cmd = args.command
-        dispatch = {"build-pipeline": run_build_pipeline_command, "models": run_models_command, "translate": run_translate_model_command, "plan": run_plan, "grow": run_grow, "requirements": run_requirements_dry_run, "plugin-light": run_plugin_light_command, "update": run_update, "conflicts": run_conflicts_command, "pack-bsa": run_pack_bsa_command, "renew": run_renew_command, "tier-expand": run_tier_expand_command}
+        dispatch = {"build-pipeline": run_build_pipeline_command, "models": run_models_command, "translate": run_translate_model_command, "plan": run_plan, "grow": run_grow, "requirements": run_requirements_dry_run, "plugin-light": run_plugin_light_command, "update": run_update, "conflicts": run_conflicts_command, "pack-bsa": run_pack_bsa_command, "renew": run_renew_command, "tier-expand": run_tier_expand_command, **dict.fromkeys(("optimize", "diagnose-crash", "save-health", "doctor"), run_health_command)}
         if cmd in dispatch: return dispatch[cmd](args)
         if cmd == "owner-click-list":
             from modops_owner_click import generate as gen_click

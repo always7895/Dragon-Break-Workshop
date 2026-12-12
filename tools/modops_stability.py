@@ -491,7 +491,12 @@ def readback(ctx, presets=None, *, hardware=None):
     except Exception as exc: return {"status": "UNVERIFIED", "differences": diffs, "error": f"{type(exc).__name__}: {exc}"}
     return {"status": "FAIL" if diffs else "PASS", "differences": diffs}
 def c1_winner_preset(ctx):
-    return _try(lambda: (json.loads((ctx.profile_dir / 'modops-c1.json').read_text(encoding='utf-8')).get('winner') or {}).get('preset') or {}, {}, (OSError, ValueError, AttributeError))
+    """The C1 winner; a winner saved before CS 2.x tuning takes the cs2 block of its config preset of the same name."""
+    won = _try(lambda: (json.loads((ctx.profile_dir / 'modops-c1.json').read_text(encoding='utf-8')).get('winner') or {}).get('preset') or {}, {}, (OSError, ValueError, AttributeError))
+    if isinstance(won, dict) and won.get("name") and "cs2" not in won:
+        presets = _try(lambda: json.loads((Path(__file__).resolve().parents[1] / "config" / "c1-presets.json").read_text(encoding="utf-8"))["presets"], [], (OSError, ValueError, KeyError))
+        won = dict(won, cs2=next((p.get("cs2") or {} for p in presets if p.get("name") == won["name"]), {}))
+    return won
 def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=None, preset=None):
     """Plan or apply game-local settings to the effective MO2 files."""
     preset = c1_winner_preset(ctx) if preset is None else preset
@@ -525,11 +530,15 @@ def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=N
     width, height = hardware.get("width"), hardware.get("height")
     if width and height: render[("Render", "Resolution")] = f"{int(width)}x{int(height)}"
     else: notes.append("display resolution unknown; existing resolution retained")
-    engine_values = {("Patches", "bFormCaching"): "true", ("Patches", "bTreeLodReferenceCaching"): "true", ("Patches", "bINISettingCollection"): "true", ("Patches", "bMaxStdIO"): "true", ("Patches", "iSaveGameMaxSize"): "128", ("Patches", "bRegularQuicksaves"): "true", ("Debug", "bDisableTBB"): "false", **{("MemoryManager", k): "true" for k in ("bOverrideMemoryManager", "bOverrideScrapHeap", "bOverrideScaleformAllocator", "bOverrideRenderPassCache", "bOverrideHavokMemorySystem", "bReplaceImports")}}
+    engine_values = {("Patches", "bFormCaching"): "true", ("Patches", "bTreeLodReferenceCaching"): "true", ("Patches", "bINISettingCollection"): "true", ("Patches", "bMaxStdIO"): "true", ("Patches", "iMaxStdIO"): "8192", ("Patches", "iSaveGameMaxSize"): "128", ("Patches", "bRegularQuicksaves"): "true", ("Debug", "bDisableTBB"): "false", **{("MemoryManager", k): "true" for k in ("bOverrideMemoryManager", "bOverrideScrapHeap", "bOverrideScaleformAllocator", "bOverrideRenderPassCache", "bOverrideHavokMemorySystem", "bReplaceImports")}}
     ini_settings = {"settings.ini": {("General", "LocalSettings"): "true", ("General", "LocalSaves"): "true"}, "Skyrim.ini": {("General", "bUseCombinedObjects"): "1", ("General", "bAlwaysActive"): "1", ("General", "uGridsToLoad"): "5", ("General", "uExterior Cell Buffer"): "36", ("Display", "iShadowMapResolutionPrimary"): "4096", ("Decals", "uMaxSkinDecalPerActor"): "100", ("Papyrus", "fUpdateBudgetMS"): "1.2", ("Papyrus", "fExtraTaskletBudgetMS"): "1.2", ("Papyrus", "fPostLoadUpdateTimeMS"): "500", ("Papyrus", "bEnableLogging"): "0", ("Papyrus", "bEnableTrace"): "0"}, "SkyrimPrefs.ini": {("Display", "bFull Screen"): "0", ("Display", "bBorderless"): "1", ("Display", "iVSyncPresentInterval"): "0", ("Display", "iShadowMapResolution"): "4096", ("Display", "fShadowDistance"): "10000", ("Display", "bDrawLandShadows"): "1", ("Display", "iReflectionResolutionDivider"): "1", ("Particles", "iMaxDesired"): "2000", ("Decals", "uMaxDecals"): "2000", ("Display", "fInteriorShadowDistance"): "3000", ("Display", "bFXAAEnabled"): "0", ("Display", "bUsePrecipitationOcclusion"): "1", ("Display", "bEnableImprovedSnow"): "1", ("Display", "bEnableProjecteUVDiffuseNormals"): "1", ("Display", "bToggleSparkles"): "1", ("Display", "bUseTAA"): "0", ("Display", "bSAOEnable"): "0", ("Display", "bScreenSpaceReflectionEnabled"): "0", ("LOD", "fLODFadeOutMultObjects"): "15", ("LOD", "fLODFadeOutMultItems"): "10", ("LOD", "fLODFadeOutMultActors"): "10"}}
     if width and height: ini_settings["SkyrimPrefs.ini"].update({("Display", "iSize W"): str(int(width)), ("Display", "iSize H"): str(int(height))})
     for fn, secs in (preset.get("ini") or {}).items(): ini_settings.setdefault(fn, {}).update({(sec, k): str(v) for sec, keys in secs.items() for k, v in keys.items()})
-    preset_cs, updates = {(s, k): v for s, keys in (preset.get("cs") or {}).items() for k, v in keys.items()}, defaultdict(dict)
+    # cs2: Community Shaders 2.x sparse feature keys; a 1.x SettingsUser.json lacks them, so they apply only to a sparse file
+    preset_cs, updates = {(s, k): v for blk in ("cs", "cs2") if blk == "cs" or cs_sparse for s, keys in (preset.get(blk) or {}).items() for k, v in keys.items()}, defaultdict(dict)
+    if (papyrus := _find_config(ctx, "SKSE/Plugins/PapyrusTweaks.ini")):  # high script load: only keys the installed file carries
+        have = _tune_values(_tune_text(papyrus)[0])
+        if (keys := [k for k in (("Experimental", "bSpeedUpNativeCalls"), ("Experimental", "bIgnoreMemoryLimit")) if (k[0].casefold(), k[1].casefold()) in have]): updates[papyrus].update(dict.fromkeys(keys, "true"))
     if _find_config(ctx, "SKSE/Plugins/NGIO-NG.dll"): updates[_find_config(ctx, "SKSE/Plugins/GrassControl.ini") or ctx.mo2 / "overwrite" / "SKSE" / "Plugins" / "GrassControl.ini"][("Debug", "Asked-Enable-Raycast-Warning")] = "true"
     for dll, rel, sec, k, v in (("ImmersiveEquipmentDisplays.dll", "ImmersiveEquipmentDisplays.ini", "GUI", "DisableIntroBanner", "true"), ("OpenAnimationReplacer.dll", "OpenAnimationReplacer.ini", "UI", "bShowWelcomeBanner", "false"), ("ImmersiveEquipmentDisplays.dll", "ImmersiveEquipmentDisplays.ini", "General", "LogLevel", "message"), ("AnimationMotionRevolution.dll", "AnimationMotionRevolution.ini", "Debug", "uLogLevel", "2"), ("CBPCSystem.ini", "CBPCSystem.ini", "", "SkipFramesPelvis", "0"), ("CBPCSystem.ini", "CBPCSystem.ini", "", "ActorBounceDistance", "4096")):
         if _find_config(ctx, "SKSE/Plugins/" + dll) or _find_config(ctx, "SKSE/Plugins/" + rel):
@@ -600,6 +609,14 @@ def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=N
         if snapshot_fn is None: _modops().restore(snap)
         raise
     return result
+def optimize_game_audit(ctx):
+    """Read-only: the settings tune() would still change, plus a ScrambledBugs.json parse check (report only)."""
+    try: plan = tune(ctx, dry_run=True)
+    except ValueError as exc: return {"status": "UNVERIFIED", "error": str(exc)}
+    sb = _find_config(ctx, "SKSE/Plugins/ScrambledBugs.json")
+    scrambled = sb and {"path": str(sb), "valid_json": _try(lambda: isinstance(json.loads(sb.read_text(encoding="utf-8-sig")), dict), False, (OSError, ValueError))}
+    pending = [{k: c[k] for k in ("file", "section", "key", "old", "new")} for c in plan["changes"]]
+    return {"status": "CHANGE" if pending else "OPTIMAL", "pending": pending, "notes": plan["notes"], "scrambled_bugs": scrambled or None}
 def hardware_report(ctx, *, execute=None, nvidia=None):
     """Report only: no registry write, pagefile change or OS tune."""
     execute, mem = execute or subprocess.run, {"free_ram_gb": None, "free_vram_gb": None}

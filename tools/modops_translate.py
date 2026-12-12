@@ -779,6 +779,7 @@ def resource_providers(mo2, enabled_lowest_first, game=None):
         if (scripts := _child(folder, "scripts")) and scripts.is_dir():
             for p in (scripts.rglob("*.pex") if name == FILL_MOD else scripts.glob("*.pex")):
                 if p.is_file() and (name == FILL_MOD or pex_notification_literals_for(p.stem)): found[("scripts/" + p.relative_to(scripts).as_posix()).casefold()].append((name, p))
+        for p in folder.glob("*_DESC.ini"): found[p.name.casefold()].append((name, p))  # Description Framework, Data root only
         if (mcm := _child(folder, "mcm")) and mcm.is_dir() and (cfg := _child(mcm, "config")) and cfg.is_dir():
             for sub in cfg.iterdir():
                 if sub.is_dir() and (target := _child(sub, "config.json")) and target.is_file(): found[f"mcm/config/{sub.name}/config.json".casefold()].append((name, target))
@@ -997,6 +998,42 @@ def _rewrite_json_values(text, swap):
                 parts.extend((text[last:toks[i].start()], json.dumps(new, ensure_ascii=False)))
                 last = toks[i].end()
     return text if not parts else (lambda o: (json.loads(o), o)[1])("".join([*parts, text[last:]]))
+_DESC_ROW = re.compile(r"(?P<key>[^|\r\n]+)\|(?P<text>[^\r\n]*?)(?:\|(?P<prio>-?\d+))?(?P<eol>\r\n|\r|\n|)")
+def parse_desc_ini(text):
+    """Description Framework rows `<FormID>~<Plugin>|<Text>[|<Priority>]` or `<EditorID>|<Text>`; comments and blanks keep only raw."""
+    rows = []
+    for line in _txt_lines(text, keepends=True):
+        m = None if line.lstrip().startswith(("#", ";")) else _DESC_ROW.fullmatch(line)
+        rows.append({"raw": line, **({"key": m["key"], "text": m["text"], "priority": m["prio"], "eol": m["eol"]} if m else {})})
+    return rows
+def translate_desc_ini(text, dictionary):
+    """(text, {source: target}): rows with a checked dictionary translation change; every other byte stays."""
+    out, changed = [], {}
+    for row in parse_desc_ini(text):
+        src = row.get("text")
+        if src and (tgt := _translation_for(src, dictionary, "plugin")) and tgt != src and batch_problems(src, tgt) is None:
+            changed[src] = tgt
+            row["raw"] = f"{row['key']}|{tgt}" + (f"|{row['priority']}" if row["priority"] is not None else "") + row["eol"]
+        out.append(row["raw"])
+    return "".join(out), changed
+def fill_desc_ini(data, dictionary):
+    text, changed = translate_desc_ini(_decode_data(data), dictionary)
+    return (data[:3] if data.startswith(b"\xef\xbb\xbf") else b"") + text.encode("utf-8"), changed
+def desc_ini_report(winners, limit=10):
+    """Report only: winning *_DESC.ini rows ({rel: (mod, path)}) whose text is still English."""
+    files, total, left = 0, 0, []
+    for rel, (mod, path) in sorted(winners.items()):
+        if not rel.endswith("_desc.ini"): continue
+        try: rows = [r for r in parse_desc_ini(_decode_data(Path(path).read_bytes())) if r.get("text")]
+        except (OSError, UnicodeError, ValueError): continue
+        files, total = files + 1, total + len(rows)
+        left += [{"mod": mod, "file": Path(path).name, "key": r["key"], "text": r["text"]} for r in rows if classify_source(r["text"]) == "EN" and not keep_source_text(r["text"])]
+    return {"files": files, "total_entries": total, "english_left": len(left), "unique_english": len({r["text"] for r in left}), "samples": left[:limit]}
+def desc_ini_status(ctx):
+    """desc_ini_report from the profile's winning Data-root *_DESC.ini files alone, without a plugin scan."""
+    from modops_vfs_engine import ordered_mods
+    folders = ([(GAME_LABEL, Path(ctx.game) / "Data")] if ctx.game else []) + [(m, Path(ctx.mo2) / "mods" / m) for m in ordered_mods(ctx.profile_dir)] + [("(overwrite)", Path(ctx.mo2) / "overwrite")]
+    return desc_ini_report({p.name.casefold(): (m, p) for m, f in folders if f.is_dir() for p in f.glob("*_DESC.ini")})
 def fill_tween_json(data, dictionary):
     text, bom, changed = data.decode("utf-8-sig"), (b"\xef\xbb\xbf" if data.startswith(b"\xef\xbb\xbf") else b""), {}
     swap = lambda k, s: changed.setdefault(s, t) if k in ("menuName", "top", "left", "right", "bottom") and (t := _translation_for(s, dictionary, "tween_json")) is not None and t != s else s
@@ -1950,6 +1987,7 @@ def _resource_fills(sc, dictionary):
             surface = "tween_json"
             relative, fn, exc = "Interface/tweenoptions/" + ("categories/" if "/categories/" in rel else "") + source.name, (lambda r: fill_tween_json(r, dictionary)), (UnicodeError, ValueError)
         elif re.fullmatch(r"scripts/[^/]+\.pex", rel): surface, relative, fn, exc = "pex_notifications", "Scripts/" + source.name, (lambda r: fill_pex_notifications(r, source.stem, dictionary)), (ValueError, struct.error)
+        elif rel.endswith("_desc.ini") and "/" not in rel: surface, relative, fn, exc = "desc_ini", source.name, (lambda r: fill_desc_ini(r, dictionary)), (UnicodeError, ValueError)
         elif re.fullmatch(r"mcm/config/[^/]+/config\.json", rel): surface, relative, fn, exc = "mcm_config", f"MCM/Config/{source.parent.name}/{source.name}", (lambda r: fill_mcm_config(r, dictionary, allow_empty=True)), (UnicodeError, ValueError)
         elif rel.startswith("skse/plugins/") and not (owner == "(overwrite)" and rel in (CE_TRANSLATION_INI.casefold(), MCM_UNLOCKED_JSON.casefold())) and skse_ui_pattern(rel):
             if rel == _CS_EN and any(m != FILL_MOD for m, _ in sc.providers.get(_CS_ZHTW, ())): continue

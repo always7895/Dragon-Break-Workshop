@@ -3715,6 +3715,7 @@ def live_world_probe(ctx, *, walk_seconds=WALK_SECONDS, idle_seconds=IDLE_SECOND
             res["profile_restored"] = False
             res["evidence"]["restore_verification_error"] = str(exc)
         res["crash"] = crash_mod_report(ctx, res.get("crash"))
+        if (res.get("crash") or {}).get("log"): res["crash_diagnosis"] = __import__("modops_loggates").diagnose_crash_log(res["crash"]["log"])
     return res
 def attempt_chain(result): return ", ".join(f"{a['mode']}: {a['reason']}" for a in result.get("attempts", []))
 def crash_message(world):

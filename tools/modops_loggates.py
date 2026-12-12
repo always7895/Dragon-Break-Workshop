@@ -542,3 +542,88 @@ def deterministic_native_verdict(res, listing, *, smoke=False, native_ui=None):
     checks = res["ui_qa"].get("checks") if isinstance(res.get("ui_qa"), dict) else None
     if not isinstance(checks, list) or any(not isinstance(c, dict) or c.get("status") == "NATIVE_UNAVAILABLE" for c in checks): return None
     return "DETERMINISTIC_NO_BACKEND" if _native_ui_pass(native_ui) and _ui_no_backend_ok(res["ui_qa"]) else None
+# CrashLogger auto-diagnosis, E4+ SKSE rule-parser logs and save health: all read-only and report-only.
+CRASH_HINTS = (  # (code, signature over the whole log, remediation)
+    ("MISSING_MASTER", r"(?i)missing masters?\b|masters? (?:file )?not (?:found|loaded)", "a plugin's master is missing or out of order: rerun modops.py go (masters gate) or reinstall the master's mod"),
+    ("SKELETON_PHYSICS", r"(?i)hdtSMP64\.dll|\bFSMP\b|skeleton(?:_female)?\.nif|\bXPMSE", "skeleton or HDT-SMP/FSMP physics: let XPMSSE win and use the FSMP build for 1.7.104"),
+    ("GPU_VRAM_D3D11", r"(?i)DXGI_ERROR_DEVICE_REMOVED|E_OUTOFMEMORY|\bd3d11\.dll\+|nvwgf2umx\.dll|nvldumdx\.dll|amdxx64\.dll", "GPU, VRAM or D3D11 fault: lower the texture tier or C1 preset, update the driver, close VRAM-heavy apps"),
+    ("MESH_NIF", r"(?i)\.nif\b", "a mesh (.nif) is near the crash: reinstall or disable the mod that supplies it, then check it in NifSkope"),
+    ("ANIMATION_HKX", r"(?i)\.hkx\b", "an animation (.hkx) is near the crash: rerun Pandora and check the animation mod"),
+    ("TEXTURE_DDS", r"(?i)\.dds\b", "a texture (.dds) is near the crash: check the file is a valid BC-compressed DDS"))
+_CRASH_PLUGIN = re.compile(r"[\"'`]([^\"'`\r\n]+\.es[mpl])[\"'`]", re.I)
+_CRASH_ASSET = re.compile(r"[\"'`]([^\"'`\r\n]+\.(?:nif|dds|hkx))[\"'`]", re.I)
+_CRASH_FORMID = re.compile(r"\[0x([0-9A-Fa-f]{8})\]|FormID:\s*0x([0-9A-Fa-f]{8})")
+_BASE_ESMS = {"skyrim.esm", "update.esm", "dawnguard.esm", "hearthfires.esm", "dragonborn.esm"}
+def _uniq(items, limit): return list(dict.fromkeys(items))[:limit]
+_CRASH_SKIP = {"MODULES", "SKSE PLUGINS", "PLUGINS", "SYSTEM SPECS", "PROCESS INFO", "GAME STATE"}  # inventories name every DLL and plugin: no evidence
+def _crash_focus(text):
+    keep, cur = [], "HEAD"
+    for line in text.splitlines():
+        if (cur := section_header(line) or cur).upper() not in _CRASH_SKIP: keep.append(line)
+    return "\n".join(keep)
+def diagnose_crash_log(path_or_dir):
+    """Newest crash-*.log under a folder (or one log): exception, faulting module, top frames, plugins, assets, FormIDs and remediation hints."""
+    src = Path(path_or_dir) if path_or_dir else None
+    if src is not None and src.is_dir(): src = max(src.glob("crash-*.log"), key=lambda p: p.stat().st_mtime, default=None)
+    text, prob = read_run_log(src) if src is not None else (None, "LOG_MISSING")
+    if text is None: return {"schema": "modops.crash-diagnosis.v1", "status": "ABSENT", "reason": prob, "log": str(src) if src else None}
+    module = _base((parsed := parse_crashlogger_log(text))["module"])
+    text = _crash_focus(text)
+    plugins, assets = _uniq(_CRASH_PLUGIN.findall(text), 20), _uniq(_CRASH_ASSET.findall(text), 20)
+    system = module in CORE_HOOK_DLLS or re.match(r"(?:vcruntime|msvcp|ucrtbase|kernel|ntdll|user32|gdi32|combase|d3d|dxgi|nvwgf|nvldum|amdxx|atidx)", module or "")
+    where = "none" if not module else "game" if module == "skyrimse.exe" else "system" if system else "skse_plugin"
+    hints = [{"code": c, "hint": h} for c, rx, h in CRASH_HINTS if re.search(rx, text)]
+    if where == "skse_plugin": hints.insert(0, {"code": "SKSE_PLUGIN_DLL", "hint": f"crash inside {module}: run modops.py skse-scan to check it targets 1.7.104, then update or disable its mod"})
+    if where == "game" and (mods := [p for p in plugins if p.casefold() not in _BASE_ESMS]): hints.append({"code": "PLUGIN_RECORD", "hint": f"records from {', '.join(mods[:3])} are involved: check their masters, load order and conflict patch"})
+    return {"schema": "modops.crash-diagnosis.v1", "status": "DIAGNOSED", "log": str(src), "exception": parsed["exception"], "module": parsed["module"],
+            "rva": f"{parsed['rva']:X}" if parsed["rva"] is not None else None, "faulting": where, "top_frames": [f"{m}+{r:X}" for m, r in _top_frames(parsed["frames"])],
+            "plugins": plugins, "assets": assets, "formids": _uniq(((a or b).upper() for a, b in _CRASH_FORMID.findall(text)), 40), "hints": hints}
+E4X_LOGS = {"kid": "po3_KeywordItemDistributor.log", "spid": "po3_SpellPerkItemDistributor.log", "bos": "po3_BaseObjectSwapper.log", "srd": "SoundRecordDistributor.log",
+            "skypatcher": "SkyPatcher.log", "oar": "OpenAnimationReplacer.log", "payload": "PayloadFramework.log"}
+_E4X_ERR = re.compile(r"\[(?:E|C|error|critical)\]|\bFAIL\b|\bError\b|(?i:syntax error)")
+_E4X_WARN = re.compile(r"\[(?:W|warn(?:ing)?)\]|\bSKIP\b|(?i:not found|doesn't exist|does not exist|invalid)")
+def gate_rule_log(text):
+    errs, warns = [], []
+    for line in text.splitlines():
+        if _E4X_ERR.search(line): errs.append(line.strip()[:300])
+        elif _E4X_WARN.search(line): warns.append(line.strip()[:300])
+    return {"status": "WARN" if errs or warns else "PASS", "errors": len(errs), "warnings": len(warns), "samples": (errs + warns)[:5], "blocking": False}
+def evaluate_e4_extended(ctx, launched_at=None):
+    """Report only (never a blocker): KID, SPID, BOS, SRD, SkyPatcher, OAR and Payload logs as PASS, WARN or ABSENT."""
+    out, skse = {}, Path(ctx.ini) / "SKSE"
+    for name, fnm in E4X_LOGS.items():
+        text, prob = read_run_log(p := skse / fnm, launched_at)
+        out[name] = {**(gate_rule_log(text) if text is not None else {"status": "ABSENT", "detail": prob, "blocking": False}), "path": str(p)}
+    return out
+ESS_WARN_MB, SKSE_WARN_MB = 35, 5
+def _ess_header(path):
+    from modops_vfs_engine import MAX_HEADER, SAVE_MAGIC, Cursor, SaveFormatError
+    with Path(path).open("rb") as f:
+        if f.read(len(SAVE_MAGIC)) != SAVE_MAGIC: raise SaveFormatError("invalid TESV_SAVEGAME magic")
+        if not 36 <= (hsz := int.from_bytes(f.read(4), "little")) <= MAX_HEADER or len(hdr := f.read(hsz)) != hsz: raise SaveFormatError("invalid or truncated save header")
+    h = Cursor(hdr)
+    ws = lambda: h.take(h.number("<H")).decode("utf-8", "replace")
+    version, number, player, level, location = h.number("<I"), h.number("<I"), ws(), h.number("<I"), ws()
+    return {"header_size": hsz, "version": version, "save_number": number, "player": player, "level": level, "location": location}
+def inspect_save_health(ctx, *, max_saves=10):
+    """Newest .ess saves with their .skse co-saves: header, plugin counts and bloat (.ess > 35 MB or .skse > 5 MB WARN, bad header FAIL)."""
+    from modops_vfs_engine import save_details, save_roots
+    try: roots = save_roots(ctx)
+    except OSError as exc: return {"schema": "modops.save-health.v1", "status": "UNVERIFIED", "error": str(exc), "saves": []}
+    saves = sorted((p for r in roots if r.is_dir() for p in r.glob("*.ess")), key=lambda p: p.stat().st_mtime, reverse=True)[:max_saves]
+    rows = []
+    for ess in saves:
+        co = ess.with_suffix(".skse")
+        row = {"file": str(ess), "ess_mb": round(ess.stat().st_size / 2**20, 2), "skse_mb": round(co.stat().st_size / 2**20, 2) if co.is_file() else None, "reasons": []}
+        try: row.update(_ess_header(ess))
+        except (OSError, ValueError) as exc: row["reasons"].append(f"HEADER_CORRUPT: {exc}")
+        if not row["reasons"]:
+            det = save_details(ess)
+            row.update(plugins_full=len(det["full"]), plugins_light=len(det["light"]))
+            if not det["verified"]: row["reasons"].append("BODY_UNVERIFIED")
+        if row["ess_mb"] > ESS_WARN_MB: row["reasons"].append(f"ESS_OVER_{ESS_WARN_MB}MB")
+        if (row["skse_mb"] or 0) > SKSE_WARN_MB: row["reasons"].append(f"COSAVE_OVER_{SKSE_WARN_MB}MB")
+        row["status"] = "FAIL" if any(r.startswith("HEADER_CORRUPT") for r in row["reasons"]) else "WARN" if row["reasons"] else "PASS"
+        rows.append(row)
+    status = next((s for s in ("FAIL", "WARN", "PASS") if any(r["status"] == s for r in rows)), "ABSENT")
+    return {"schema": "modops.save-health.v1", "status": status, "thresholds_mb": {"ess": ESS_WARN_MB, "skse": SKSE_WARN_MB}, "saves": rows}
