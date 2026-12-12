@@ -299,9 +299,10 @@ class DescIni(unittest.TestCase):
         text = "0x20~A.esp|A plain gold ring.\r\n0x21~A.esp|Rank 7 ring.|5\r\n0x22~A.esp|Rank 7 ring.\r\n"
         bad = {"A plain gold ring.": "一枚普通\r金戒指。", "Rank 7 ring.": "七級戒指。|7"}  # both pass batch_problems
         out, changed = tr.translate_desc_ini(text, bad)
-        self.assertEqual(["Rank 7 ring."], list(changed))  # its own |5 priority keeps the reparse exact
-        self.assertEqual([("0x20~A.esp", "A plain gold ring.", None), ("0x21~A.esp", tr.taiwan_unify("七級戒指。|7", surface="plugin"), "5"), ("0x22~A.esp", "Rank 7 ring.", None)],
-                         [(r["key"], r["text"], r["priority"]) for r in tr.parse_desc_ini(out) if "text" in r])
+        self.assertEqual(({}, text), (changed, out))  # a | in the text would add a field, so even a row with its own |5 keeps English
+        odd = "0x1~A.esp|<font>Gem.|1 \n0x2~A.esp|Gem.|<font>|1\n"  # live ScrollDescriptions2_DESC.ini rows 91 and 123
+        self.assertEqual([("<font>Gem.", "1", "|1 "), ("Gem.", None, "|<font>|1")], [(r["text"], r["priority"], r["tail"]) for r in tr.parse_desc_ini(odd) if "text" in r])
+        self.assertEqual("0x1~A.esp|<font>寶石。|1 \n0x2~A.esp|寶石。|<font>|1\n", tr.translate_desc_ini(odd, {"<font>Gem.": "<font>寶石。", "Gem.": "寶石。"})[0])
 
     def test_report_and_providers_take_root_files_only(self):
         mo2 = Path(self.enterContext(__import__("tempfile").TemporaryDirectory()))

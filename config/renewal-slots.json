@@ -198,7 +198,7 @@
       "save_safe_default": true,
       "known_candidates": [
         {"id": "cno-74484", "modid": 74484, "name": "Compass Navigation Overhaul", "quality_tier": 2, "dll": true, "runtimes": ["1.5.97", "1.6.1170"], "plugins": ["CompassNavigationOverhaul.esp"], "save_safe": true},
-        {"id": "cno-ae-191684", "modid": 191684, "name": "Compass Navigation Overhaul-v2.2.0-MCM-AE-1.7.104.0", "quality_tier": 3, "supersedes": ["cno-74484"], "dll": true, "runtimes": ["1.7.104"], "plugins": ["CompassNavigationOverhaul.esp"], "save_safe": true}
+        {"id": "cno-ae-191684", "modid": 191684, "name": "Compass Navigation Overhaul-v2.2.0-MCM-AE-1.7.104.0", "quality_tier": 3, "dll": true, "runtimes": ["1.7.104"], "plugins": ["CompassNavigationOverhaul.esp"], "save_safe": true}
       ]
     },
     {
@@ -243,7 +243,7 @@
     },
     {
       "slot_id": "base-object-swapper",
-      "category": "4 Lighting, weather, water, sky",
+      "category": "1 Fixes, engine and SKSE frameworks",
       "nexus_category": "Utilities",
       "search_terms": ["Base Object Swapper"],
       "save_safe_default": true,

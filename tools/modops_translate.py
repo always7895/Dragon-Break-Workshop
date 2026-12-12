@@ -998,23 +998,24 @@ def _rewrite_json_values(text, swap):
                 parts.extend((text[last:toks[i].start()], json.dumps(new, ensure_ascii=False)))
                 last = toks[i].end()
     return text if not parts else (lambda o: (json.loads(o), o)[1])("".join([*parts, text[last:]]))
-_DESC_ROW = re.compile(r"(?P<key>[^|\r\n]+)\|(?P<text>[^\r\n]*?)(?:\|(?P<prio>-?\d+))?(?P<eol>\r\n|\r|\n|)")
+_DESC_ROW = re.compile(r"(?P<key>[^|\r\n]+)\|(?P<text>[^|\r\n]*)(?P<tail>\|[^\r\n]*)?(?P<eol>\r\n|\r|\n|)")  # text ends at the next |
 def parse_desc_ini(text):
     """Description Framework rows `<FormID>~<Plugin>|<Text>[|<Priority>]` or `<EditorID>|<Text>`; comments and blanks keep only raw."""
     rows = []
     for line in _txt_lines(text, keepends=True):
         m = None if line.lstrip().startswith(("#", ";")) else _DESC_ROW.fullmatch(line)
-        rows.append({"raw": line, **({"key": m["key"], "text": m["text"], "priority": m["prio"], "eol": m["eol"]} if m else {})})
+        prio = (p := re.fullmatch(r"\|(-?\d+)\s*", m["tail"] or "")) and p[1] if m else None
+        rows.append({"raw": line, **({"key": m["key"], "text": m["text"], "priority": prio, "tail": m["tail"] or "", "eol": m["eol"]} if m else {})})
     return rows
 def translate_desc_ini(text, dictionary):
     """(text, {source: target}): rows with a checked dictionary translation change; every other byte stays."""
     out, changed = [], {}
     for row in parse_desc_ini(text):
         src = row.get("text")
-        # a line break splits the row and a trailing |<int> without a priority would reparse as one
-        if src and (tgt := _translation_for(src, dictionary, "plugin")) and tgt != src and batch_problems(src, tgt) is None and not re.search(r"[\r\n]", tgt) and not (row["priority"] is None and re.search(r"\|-?\d+$", tgt)):
+        # a line break or a | would split the row: the trailing fields stay byte for byte
+        if src and (tgt := _translation_for(src, dictionary, "plugin")) and tgt != src and batch_problems(src, tgt) is None and not re.search(r"[\r\n|]", tgt):
             changed[src] = tgt
-            row["raw"] = f"{row['key']}|{tgt}" + (f"|{row['priority']}" if row["priority"] is not None else "") + row["eol"]
+            row["raw"] = f"{row['key']}|{tgt}{row['tail']}{row['eol']}"
         out.append(row["raw"])
     return "".join(out), changed
 def fill_desc_ini(data, dictionary):

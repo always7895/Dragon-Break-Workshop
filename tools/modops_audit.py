@@ -1,5 +1,5 @@
 """Offline static audit: can a modlist size install unattended on a fresh machine?"""
-import argparse, ast, base64, contextlib, fnmatch, json, os, re, shutil, subprocess, tempfile, zipfile
+import argparse, ast, base64, contextlib, fnmatch, json, os, re, shutil, struct, subprocess, tempfile, zipfile, zlib
 from collections import Counter
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -815,38 +815,83 @@ def doctor_lines(rep):
             f"[doctor] rule logs: {e4_text}",
             f"[doctor] saves: {saves.get('status')} ({len(saves.get('saves') or ())} checked)",
             f"[doctor] crash: {crash.get('status')} {crash.get('module') or ''} {[h['code'] for h in crash.get('hints') or ()]}"]
-ESL_DIRECT, ESL_MAX_NEW = range(0x800, 0x1000), 2048
+ESL_LIMITS = {True: (range(1, 0x1000), 4095), False: (range(0x800, 0x1000), 2048)}  # HEDR >= 1.71 (SE 1.6.1130+) also opens 0x001-0x7FF
+_FACEGEN = ("meshes/actors/character/facegendata/facegeom", "textures/actors/character/facegendata/facetint")
+def _coupled_path(rel):
+    """(plugin, reason) when a casefolded Data path is keyed to a plugin's own FormIDs: voice/SEQ or FaceGen."""
+    p = rel.split("/")
+    if len(p) > 3 and p[:2] == ["sound", "voice"]: return p[2], "HAS_VOICE_OR_SEQ"
+    if len(p) == 2 and p[0] == "seq" and p[1].endswith(".seq"): return p[1][:-4] + ".esp", "HAS_VOICE_OR_SEQ"
+    if len(p) > 6 and "/".join(p[:5]) in _FACEGEN: return p[5], "HAS_FACEGEN"
+    return None
+def _formid_coupled(roots):
+    """{plugin: reason} for FormID-keyed assets across the VFS roots, loose or in a BSA: voice/SEQ, FaceGen, .pex GetFormFromFile
+    and SKSE/Plugins configs, *_DISTR/_KID/_SWAP/_DESC.ini rows. An unreadable BSA blocks the plugin it is named after."""
+    from modops_size import soft_dependencies
+    from modops_vfs_engine import bsa_inventory, is_link
+    hit, cfg = {}, re.compile(r"_(?:distr|kid|swap|desc)\.ini$")
+    add = lambda name, why: hit.setdefault(name.casefold(), why)
+    for root in roots:
+        for sub in ("sound/voice", *_FACEGEN):
+            if (d := root / sub).is_dir() and not is_link(d):
+                for q in d.iterdir(): add(q.name, "HAS_FACEGEN" if sub in _FACEGEN else "HAS_VOICE_OR_SEQ")
+        files = {}
+        for sub in ("seq", "scripts", "skse/plugins"):
+            if (d := root / sub).is_dir() and not is_link(d):
+                for q in (d.rglob("*") if sub == "skse/plugins" else d.iterdir()):
+                    if q.is_file() and not q.is_symlink() and q.stat().st_size <= 16 << 20: files[q.relative_to(root).as_posix().casefold()] = q
+        for q in (q for q in root.iterdir() if q.is_file() and not q.is_symlink()):
+            low = q.name.casefold()
+            if cfg.search(low):
+                for m in re.finditer(r"~\s*([^|~\r\n,]+?\.es[pml])\b", q.read_text(encoding="utf-8-sig", errors="replace"), re.I): add(m[1].strip(), "FORMID_CONFIG_REFERENCE")
+            elif low.endswith(".bsa"):
+                try: names = [e["name"].casefold() for e in bsa_inventory(q)]
+                except (OSError, ValueError, struct.error): add(q.stem.split(" - ")[0] + ".esp", "BSA_UNREADABLE")  # Foo - Textures.bsa serves Foo.esp
+                else:
+                    for k in filter(None, map(_coupled_path, names)): add(*k)
+        for rel, q in files.items():
+            if (k := _coupled_path(rel)): add(*k)
+            elif rel.endswith(".pex") or rel.startswith("skse/plugins/"):
+                with contextlib.suppress(OSError, ValueError, struct.error):  # a script the game cannot load references nothing
+                    for name in soft_dependencies({rel: q.read_bytes()}): add(name, "SCRIPT_OR_SKSE_REFERENCE")
+    return hit
 def audit_esl_compact_candidates(ctx, *, limit=50):
-    """Read-only: active full-slot .esp plugins (full_active) that could take the ESL flag as they are (new FormIDs 0x800-0xFFF) or after
-    FormID compaction (<= 2048 new records). Voice/SEQ files and dependents block only compaction, which renumbers FormIDs."""
+    """Read-only: active full-slot .esp plugins (full_active) that could take the ESL flag as they are (new FormIDs in the HEDR range, no 12-bit
+    collision) or after FormID compaction. FormID-keyed assets anywhere in the VFS, dependents and an unreadable active plugin block compaction."""
     from modops_shared import active_plugins_list
     from modops_vfs_engine import BASE_PLUGINS, ESL_FLAG, iter_records, ordered_mods, read_tes4
-    skip, heads, rows, errors, where = {p.casefold() for p in BASE_PLUGINS}, {}, [], [], {}
-    for mod, root in [(m, Path(ctx.mo2) / "mods" / m) for m in ordered_mods(ctx.profile_dir)] + [("<overwrite>", Path(ctx.mo2) / "overwrite")]:  # one listing per mod; the last provider wins
-        if root.is_dir() and not root.is_symlink(): where.update({p.name.casefold(): (mod, p) for p in root.iterdir() if p.suffix.casefold() in (".esp", ".esm", ".esl") and p.is_file() and not p.is_symlink()})
-    for name in active_plugins_list(ctx.profile_dir):
-        if (hit := where.get(name.casefold())) is None: continue
+    skip, heads, rows, errors, where, bad_read = {p.casefold() for p in BASE_PLUGINS}, {}, [], [], {}, (OSError, ValueError, struct.error, zlib.error)
+    roots = ([("<game Data>", Path(ctx.game) / "Data")] if getattr(ctx, "game", None) else []) + [(m, Path(ctx.mo2) / "mods" / m) for m in ordered_mods(ctx.profile_dir)]
+    roots = [(m, r) for m, r in roots + [("<overwrite>", Path(ctx.mo2) / "overwrite")] if r.is_dir() and not r.is_symlink()]
+    for mod, root in roots:  # one listing per root; the last provider wins
+        where.update({p.name.casefold(): (mod, p) for p in root.iterdir() if p.suffix.casefold() in (".esp", ".esm", ".esl") and p.is_file() and not p.is_symlink()})
+    active = {n.casefold(): n for n in active_plugins_list(ctx.profile_dir)}
+    for low, (mod, path) in where.items():
         try:
-            with hit[1].open("rb") as f: heads[name] = (hit, read_tes4(f, hit[1].stat().st_size))
-        except (OSError, ValueError) as exc: errors.append({"plugin": name, "error": str(exc)[:160]})
-    deps = {m.casefold() for _, h in heads.values() for m in h["masters"]}
-    for name, ((mod, path), h) in heads.items():
-        if not (low := name.casefold()).endswith(".esp") or low in skip or low.startswith("cc") or h["flags"] & ESL_FLAG: continue
-        new, cellw, own = [], False, len(h["masters"])
+            with path.open("rb") as f: heads[low] = ((mod, path), read_tes4(f, os.fstat(f.fileno()).st_size))
+        except bad_read as exc:
+            if low in active: errors.append({"plugin": active[low], "error": str(exc)[:160]})
+    deps, coupled, blind = {m.casefold() for _, h in heads.values() for m in h["masters"]}, _formid_coupled([r for _, r in roots]), bool(errors)
+    for low, name in ((k, n) for k, n in active.items() if k in heads):  # blind: an unreadable active plugin may depend on any candidate
+        (mod, path), h = heads[low]
+        if not low.endswith(".esp") or low in skip or h["flags"] & ESL_FLAG: continue
+        new, cellw, own, cc = [], False, len(h["masters"]), re.match(r"cc[a-z]{3}sse\d{3}-", low)
+        ids, max_new = ESL_LIMITS[(h.get("version") or 0) >= 1.705]
         try:
             with path.open("rb") as f:
-                for _pos, kind, _fl, fid, _end, _dial in iter_records(f, path.stat().st_size, h["start"]):
-                    if fid and fid >> 24 >= own:
+                for _pos, kind, _fl, fid, _end, _dial in () if cc else iter_records(f, os.fstat(f.fileno()).st_size, h["start"]):
+                    if (fid >> 24) >= own:  # a master-less plugin owns FormID 0x00000000 too
                         new.append(fid & 0xFFFFFF)
                         cellw |= kind in (b"CELL", b"WRLD")
-                        if len(new) > ESL_MAX_NEW: break  # bounded: already over the ESL limit
-        except (OSError, ValueError) as exc:
+                        if len(new) > max_new: break  # bounded: already over the ESL limit
+        except bad_read as exc:
             errors.append({"plugin": name, "error": str(exc)[:160]})
             continue
-        direct = all(i in ESL_DIRECT for i in new)
-        voice = (path.parent / "seq" / (path.stem + ".seq")).is_file() or (path.parent / "sound" / "voice" / name).is_dir()
-        why = ("RECORD_COUNT_OVER_2048" if len(new) > ESL_MAX_NEW else "NEW_CELL_OR_WRLD" if cellw else None if direct else "HAS_VOICE_OR_SEQ" if voice else "IS_MASTER_FOR_OTHERS" if low in deps else None)
-        rows.append({"plugin": name, "mod": mod, "new_records": len(new), "verdict": "ineligible" if why else "direct_esl_safe" if direct else "compactable_esl", **({"ineligible_reason": why} if why else {})})
+        direct = all(i in ids for i in new) and len(set(new)) == len(new)  # two masters' 0x800 would collide as FE xxx 800
+        why = ("CREATION_CLUB" if cc else f"RECORD_COUNT_OVER_{max_new}" if len(new) > max_new else "NEW_CELL_OR_WRLD" if cellw else None if direct
+               else coupled.get(low) or ("IS_MASTER_FOR_OTHERS" if low in deps else "DEPENDENCY_SCAN_INCOMPLETE" if blind else None))
+        rows.append({"plugin": name, "mod": mod, "new_records": len(new), "verdict": "ineligible" if why else "direct_esl_safe" if direct else "compactable_esl",
+                     **({"ineligible_reason": why} if why else {}), **({"new_records_capped": True} if len(new) > max_new else {})})
     pick = lambda v: [r["plugin"] for r in rows if r["verdict"] == v]
     direct, comp, bad = pick("direct_esl_safe"), pick("compactable_esl"), [r for r in rows if "ineligible_reason" in r]
     return {"schema": "modops.esl-audit.v1", "read_only": True, "full_active": len(rows), "direct_esl_safe": len(direct), "compactable_esl": len(comp),

@@ -5257,9 +5257,13 @@ def run_renew_command(args):
     spec = load_json(Path(args.spec)) if args.spec else src.discover_renewal_spec(ctx, discover=bool(args.discover), save_mode=args.save_mode,
         slots_path=args.slots, max_calls=args.max_calls, click_output=args.click_output, write=bool(args.execute))
     rep = size.execute_renewal(ctx, spec, save_mode=args.save_mode, execute=bool(args.execute))
-    bad = args.execute and (not rep["executed"] or any(r.get("status") != "PROMOTED" for r in rep.get("results", ())))
-    if args.prune_retired:  # retired: catalogue rows a promoted renewal marked superseded_by; deletes only after a clean --execute
-        rep["reclaim"] = size.reclaim_retired_mods(ctx, [e["name"] for e in load_json(ctx.catalogue).get("entries", ()) if isinstance(e, dict) and e.get("superseded_by") and e.get("name")], dry_run=not args.execute or bool(bad))
+    bad = args.execute and bool(rep.get("blocked") or any(r.get("status") != "PROMOTED" for r in rep.get("results", ())))  # nothing to promote is clean
+    if args.prune_retired:  # retired: rows a promoted renewal marked superseded_by, once a replacement is enabled; deletes only after a clean --execute
+        from modops_vfs_engine import ordered_mods
+        on = {m.casefold() for m in ordered_mods(ctx.profile_dir)}
+        old = [e["name"] for e in load_json(ctx.catalogue).get("entries", ()) if isinstance(e, dict) and e.get("name") and isinstance(e.get("superseded_by"), list) and any(str(s).casefold() in on for s in e["superseded_by"])]
+        rep["reclaim"] = size.reclaim_retired_mods(ctx, old, dry_run=not args.execute or bad)
+        if rep["executed"]: write_json(ctx.profile_dir / "modops-renew-receipt.json", rep)  # the receipt keeps the reclaim snapshot
     if args.output: write_json(Path(args.output), rep)
     return _log_ret(json.dumps(rep, ensure_ascii=False, indent=2), 1 if bad else 0)
 def run_tier_expand_command(args):

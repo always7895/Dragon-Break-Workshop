@@ -841,31 +841,50 @@ def execute_renewal(ctx, spec, *, save_mode="active_save", execute=False, state_
     rep["executed"] = True
     atomic_replace_bytes(prof / "modops-renew-receipt.json", (json.dumps(rep, ensure_ascii=False, indent=2) + "\n").encode("utf-8"), make_parents=True)
     return rep
+def _reparse(p): return p.is_symlink() or bool(getattr(os.lstat(p), "st_file_attributes", 0) & 0x400)  # 0x400: junction or other reparse point
+def _nested_reparse(root):
+    stack = [root]
+    while stack:
+        with os.scandir(stack.pop()) as it:
+            for e in it:
+                if e.is_symlink() or getattr(e.stat(follow_symlinks=False), "st_file_attributes", 0) & 0x400: return True
+                if e.is_dir(follow_symlinks=False): stack.append(e.path)
+    return False
+def _meta_archive(d):  # MO2 meta.ini installationFile basename; Qt quotes values holding spaces or commas
+    if not (q := d / "meta.ini").is_file() or _reparse(q): return ""
+    m = re.search(r"^installationFile=(.+)$", q.read_text(encoding="utf-8-sig", errors="replace"), re.M)
+    return Path(m.group(1).strip().strip('"').replace("\\", "/")).name if m else ""
 def reclaim_retired_mods(ctx, retired_names, *, dry_run=True, snapshot_fn=None):
-    """Free disk held by retired mods: a plain MO2/mods folder that modlist.txt does not enable and no enabled catalogue entry names,
-    plus its download archive when no enabled entry pins it. dry_run (the default) only reports; a real run snapshots the profile first."""
+    """Free disk held by retired mods: a plain MO2/mods folder no profile enables and no live catalogue entry names, plus its
+    download archive when no live entry or other installed mod uses it. dry_run (the default) only reports; a real run snapshots first."""
     mods = (Path(ctx.mo2) / "mods").resolve()
-    on = {ln[1:].strip().casefold() for ln in (Path(ctx.profile_dir) / "modlist.txt").read_text(encoding="utf-8-sig").splitlines() if ln.startswith("+")}
-    cat = [e for e in json.loads(Path(ctx.catalogue).read_bytes().decode("utf-8-sig")).get("entries", ()) if isinstance(e, dict) and e.get("enabled", True)]
-    ref_names, ref_arcs = {str(e.get("name", "")).casefold() for e in cat}, {str(e.get("archive") or "").casefold() for e in cat} - {""}
+    lists = [q for q in (Path(ctx.profile_dir) / "modlist.txt", *(Path(ctx.mo2) / "profiles").glob("*/modlist.txt")) if q.is_file()]
+    on = {ln[1:].strip().casefold() for q in lists for ln in q.read_text(encoding="utf-8-sig").splitlines() if ln.startswith("+")}
+    cat = [e for e in json.loads(Path(ctx.catalogue).read_bytes().decode("utf-8-sig")).get("entries", ())
+           if isinstance(e, dict) and (e.get("enabled", True) or not e.get("superseded_by"))]  # retired rows alone are fair game
+    ref_names, ref_arcs = {str(e.get("name", "")).casefold() for e in cat}, {str(e.get(k) or "").casefold() for e in cat for k in ("archive", "file_name")}
     dl, rows, refused, arcs = Path(getattr(ctx, "downloads", None) or Path(ctx.mo2) / "downloads"), [], [], set()
     for name in dict.fromkeys(map(str, retired_names)):
         d = mods / name
         why = ("UNSAFE_NAME" if not _bare(name) else "ENABLED_IN_MODLIST" if name.casefold() in on else "REFERENCED_BY_CATALOGUE" if name.casefold() in ref_names
-               else "NOT_A_PLAIN_DIR" if not d.is_dir() or d.is_symlink() or getattr(os.lstat(d), "st_file_attributes", 0) & 0x400 or not d.resolve().is_relative_to(mods) or d.resolve().parent != mods else None)
-        if why:
-            refused.append({"mod": name, "reason": why})
-            continue
-        meta = (d / "meta.ini").read_text(encoding="utf-8-sig", errors="replace") if (d / "meta.ini").is_file() else ""
-        an = Path(m.group(1).strip().replace("\\", "/")).name if (m := re.search(r"^installationFile=(.+)$", meta, re.M)) else ""
-        arc = dl / an if _bare(an) and an.casefold() not in ref_arcs and an.casefold() not in arcs and (dl / an).is_file() and not (dl / an).is_symlink() else None
-        if arc: arcs.add(an.casefold())
-        rows.append({"mod": name, "path": str(d), "bytes": sum(os.lstat(os.path.join(r, f)).st_size for r, _, fs in os.walk(d) for f in fs),
-                     "archive": str(arc) if arc else None, "archive_bytes": arc.stat().st_size if arc else 0})
+               else "NOT_A_PLAIN_DIR" if not d.is_dir() or _reparse(d) or d.resolve().parent != mods else "CONTAINS_REPARSE_POINT" if _nested_reparse(d) else None)
+        if why: refused.append({"mod": name, "reason": why})
+        else: rows.append({"mod": name, "path": str(d), "bytes": sum(os.lstat(os.path.join(r, f)).st_size for r, _, fs in os.walk(d) for f in fs)})
+    cands = {r["mod"].casefold() for r in rows}  # a FOMOD archive shared with a mod that stays keeps its download
+    ref_arcs |= {_meta_archive(q).casefold() for q in mods.iterdir() if q.name.casefold() not in cands and q.is_dir()}
+    for r in rows:
+        an = _meta_archive(Path(r["path"]))
+        ok = _bare(an) and an.casefold() not in ref_arcs | arcs and (q := dl / an).is_file() and not _reparse(q) and q.resolve().parent == dl.resolve()
+        if ok: arcs.add(an.casefold())
+        r.update(archive=str(dl / an) if ok else None, archive_bytes=(dl / an).stat().st_size if ok else 0)
     rep = {"dry_run": bool(dry_run), "candidates": rows, "refused": refused, "reclaimable_mb": round(sum(r["bytes"] + r["archive_bytes"] for r in rows) / 2**20, 1),
            "reclaimed_mods": [], "reclaimed_archives": [], "freed_bytes": 0, "snapshot": None}
     if dry_run or not rows: return rep
-    rep["snapshot"] = str((snapshot_fn or (lambda: __import__("modops").snapshot(ctx)))())
+    import modops
+    from modops_tool_engine import require_idle
+    modops.require_owned_profile(ctx)
+    require_idle("retired-mod reclaim")  # a USVFS or game lock mid-loop would leave a half-deleted set
+    rep["snapshot"] = str((snapshot_fn or (lambda: modops.snapshot(ctx)))())
     for r in rows:
         _rmtree(r["path"])
         rep["reclaimed_mods"].append(r["mod"])
