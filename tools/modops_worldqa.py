@@ -2957,7 +2957,10 @@ def await_go_skyrim_close(ctx, st, original_pids, launched_pid=None, *, clock=No
         if not remaining or now >= deadline: break
         sleep(min(poll_s, max(0.0, deadline - now)))
     return {"game_closed": not remaining, "remaining_pids": sorted(remaining), "late_game_pids": sorted(late_seen), "polls": polls, "wait_seconds": round(max(0.0, clock() - started), 2), "errors": errors}
-def mo2_running(): return os.name == "nt" and "modorganizer.exe" in run_hidden(["tasklist", "/FI", "IMAGENAME eq ModOrganizer.exe", "/NH"], timeout=15).stdout.lower()
+def mo2_running():
+    if os.name != "nt": return False
+    from modops_stability import _toolhelp_processes
+    return any(exe.casefold() == "modorganizer.exe" for _, exe in _toolhelp_processes().values())
 def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advisor=None, save_check=False,
          history_checkpoint=None, visual_checks=False, save_check_cycles=1, skip_ui_menus=False, l3=False, c1=False):
     from modops import skyrim_running

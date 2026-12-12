@@ -38,7 +38,16 @@ def held(purpose: str, timeout: float = 600, poll: float = 2.0):
     finally:
         if (_read_record(path) or {}).get("token") == token: path.unlink(missing_ok=True)
 def llm_pids_from_tasklist(text: str) -> list[int]: return [int(r[1]) for r in csv.reader(io.StringIO(text)) if len(r) >= 2 and r[0].rsplit(".", 1)[0].casefold() in LLM_NAMES and r[1].isdigit()]
-def _tasklist_csv() -> str: return run_hidden(["tasklist", "/FO", "CSV", "/NH"], timeout=30).stdout
+def _tasklist_csv() -> str:
+    if os.name == "nt":
+        try:
+            from modops_stability import _toolhelp_processes
+            buf = io.StringIO()
+            w = csv.writer(buf)
+            for pid, (_, exe) in _toolhelp_processes(strict=True).items(): w.writerow([exe, str(pid)])
+            return buf.getvalue()
+        except Exception: pass
+    return run_hidden(["tasklist", "/FO", "CSV", "/NH"], timeout=30).stdout
 def stop_llm_servers() -> list[int]:
     listing = _tasklist_csv()
     pids = llm_pids_from_tasklist(listing)

@@ -2512,7 +2512,10 @@ def newest_crash(ctx: Context):
     lines = (latest := max(matches, key=lambda p: p.stat().st_mtime)).read_text(encoding="utf-8", errors="replace").splitlines()
     suspect = next((l.strip()[:220] for l in lines[:220] if re.search(r"(?i)\.dll|\.exe", l) and not re.search(r"(?i)ntdll\.dll|kernel32\.dll|skyrimse\.exe", l)), None)
     return f"{latest}: {suspect or (lines[0][:150] if lines else 'empty')}"
-def skyrim_running(): return os.name == "nt" and "skyrimse.exe" in subprocess.run(["tasklist", "/FI", "IMAGENAME eq SkyrimSE.exe", "/NH"], capture_output=True, text=True, errors="replace", timeout=15, check=False, creationflags=NO_WINDOW).stdout.lower()
+def skyrim_running():
+    if os.name != "nt": return False
+    from modops_stability import _toolhelp_processes
+    return any(exe.casefold() == "skyrimse.exe" for _, exe in _toolhelp_processes().values())
 def launch(ctx: Context, timeout=180, keep_open=False, *, play_session=False, keep_profile_overrides=False):
     from modops_stability import ManagedSkyrimProcess, _skyrim_hwnd, skyrim_dll_dialog, skyrim_pids, stop_owned_skyrim
     import modops_worldqa

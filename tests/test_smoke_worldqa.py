@@ -737,12 +737,12 @@ class ProbeFlowSmoke(WorldQaSmoke):
         res, calls = self.run_probe(pids=lambda: {4242}, stale=True, mo2_busy=True)
         self.assertEqual(("UNVERIFIED", "MO2_ALREADY_RUNNING", "setup", False, [], {"scan": [], "mouse": []}, True, ["modlist.txt.modops-worldqa", "plugins.txt.modops-worldqa"]), (res["status"], res["reason"], res["stage"], bool(res["verified"] or res["crashed"]), self.launches, calls, f"+{wq.COC_MOD}\n".encode() in (self.ctx.profile_dir / "modlist.txt").read_bytes(), sorted(p.name for p in self.ctx.profile_dir.glob("*.modops-worldqa*"))))
         wq.restore_stale_overrides(self.ctx.profile_dir)
-        with mock.patch.object(wq.subprocess, "run", side_effect=subprocess.TimeoutExpired("tasklist", 15)), mock.patch.object(wq.os, "name", "nt"), self.assertRaises(subprocess.TimeoutExpired): wq.mo2_running()
+        import modops_stability as _st
+        with mock.patch.object(_st, "_toolhelp_processes", side_effect=OSError("toolhelp")), mock.patch.object(wq.os, "name", "nt"), self.assertRaises(OSError): wq.mo2_running()
         with mock.patch.object(wq, "mo2_running", side_effect=subprocess.TimeoutExpired("tasklist", 15)): res = wq.live_world_probe(self.ctx, screenshots=False)
         self.assertEqual(("UNVERIFIED", "QA_DRIVER_UNVERIFIED", "setup", []), (res["status"], res["reason"], res["stage"], list(self.ctx.profile_dir.glob("*.modops-worldqa*"))))
-        for out, exp in (("ModOrganizer.exe   4242 Console   1   50,000 K\n", True), ("INFO: No tasks are running which match the specified criteria.\n", False)):
-            with mock.patch.object(wq.subprocess, "run", return_value=mock.Mock(stdout=out)) as run, mock.patch.object(wq.os, "name", "nt"): self.assertEqual(exp, wq.mo2_running())
-            self.assertEqual((["tasklist", "/FI", "IMAGENAME eq ModOrganizer.exe", "/NH"], getattr(subprocess, "CREATE_NO_WINDOW", 0)), (run.call_args.args[0], run.call_args.kwargs["creationflags"]))
+        for tbl, exp in (({4242: (1, "ModOrganizer.exe")}, True), ({100: (1, "explorer.exe")}, False)):
+            with mock.patch.object(_st, "_toolhelp_processes", return_value=tbl), mock.patch.object(wq.os, "name", "nt"): self.assertEqual(exp, wq.mo2_running())
         line = "[2026-11-09 10:00:00] [error] console menu not found"
         res, calls = self.check_probe(("UNVERIFIED", "COC_COMMAND_NOT_DELIVERED"), pids=lambda: {4242}, signal=False, coc_failure=line)
         self.assertEqual(("world", True, line, ["tail line"], {"scan": [], "mouse": []}, False), (res["stage"], res["process_alive"], res["evidence"]["coc_on_load"]["failure_line"], res["evidence"]["coc_on_load"]["log_tail"], calls, "world_signal" in res["evidence"]))

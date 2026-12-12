@@ -52,12 +52,12 @@ class HostLockTests(unittest.TestCase):
         self.assertEqual(ram.call_count, 2)
         sleep.assert_called_once_with(2)
         abyss_row, llama_row = '"abyss.exe","101","Console","1","131,000 K"\n', '"llama-server.exe","202","Console","1","9 K"\n'
-        with mock.patch.object(hl.subprocess, "run", side_effect=[mock.Mock(stdout=abyss_row), mock.Mock(stdout="")]), \
+        with mock.patch.object(hl, "_tasklist_csv", side_effect=[abyss_row, ""]), \
              mock.patch.object(hl, "stop_abyss", return_value="stopped abyss") as sa, mock.patch.object(hl, "terminate_tree") as tm:
             self.assertEqual(hl.stop_llm_servers(), [101])
         sa.assert_called_once()
         tm.assert_not_called()
-        with mock.patch.object(hl.subprocess, "run", side_effect=[mock.Mock(stdout=abyss_row + llama_row), mock.Mock(stdout=llama_row)]), \
+        with mock.patch.object(hl, "_tasklist_csv", side_effect=[abyss_row + llama_row, llama_row]), \
              mock.patch.object(hl, "stop_abyss", return_value="stopped abyss") as sa2, mock.patch.object(hl, "terminate_tree") as tm2:
             self.assertEqual(hl.stop_llm_servers(), [101, 202])
         sa2.assert_called_once()
