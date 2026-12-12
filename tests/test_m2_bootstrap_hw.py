@@ -353,9 +353,9 @@ class StaticScope(unittest.TestCase):
     KEYS = {r"HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management", r"HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem",
             r"HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting", r"HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\SkyrimSE.exe",
             r"HKLM:\SOFTWARE\WOW6432Node\Bethesda Softworks\Skyrim Special Edition"}  # B-1 Installed Path
-    GLOBAL = re.compile(r"winreg\.(SetValue|SetValueEx|CreateKey|CreateKeyEx|DeleteKey|DeleteKeyEx|DeleteValue)\b|Set-MpPreference|Add-MpPreference|MpCmdRun|New-LocalUser|\bnet\s+(user|localgroup)\b|\breg(\.exe)?\s+(add|delete|import)\b|CreateSubKey|DeleteSubKey|Registry\.SetValue|(Set|New|Remove)-ItemProperty|LongPathsEnabled", re.I)
+    GLOBAL = re.compile(r"winreg\.(SetValue|SetValueEx|CreateKey|CreateKeyEx|DeleteKey|DeleteKeyEx|DeleteValue)\b|Set-MpPreference|Add-MpPreference|MpCmdRun|New-LocalUser|\bnet\s+(user|localgroup)\b|\breg(\.exe)?\s+(add|delete|import)\b|CreateSubKey|DeleteSubKey|Registry\.SetValue|(Set|New|Remove)-ItemProperty|LongPathsEnabled|\bfsutil(\.exe)?[\"',\s]+(behavior[\"',\s]+set|8dot3name[\"',\s]+(set|strip))\b|\bpowercfg(\.exe)?[\"',\s]+[/-](setactive|duplicatescheme|delete)\b", re.I)
     EXEMPT = {"bootstrap-elevated.ps1": re.compile(r"\b(Set|New|Remove)-ItemProperty\b|\bAdd-MpPreference\b|MpCmdRun|LongPathsEnabled", re.I), "modops_elevate.py": re.compile(r"LongPathsEnabled"), "modops_bootstrap.py": re.compile(r"LongPathsEnabled|winreg\.(CreateKeyEx|SetValueEx)\b"),
-              "modops_hardware.py": re.compile(r"winreg\.(CreateKeyEx|SetValueEx|DeleteValue)\b")}  # M5-B optimize --apply: OS_REGISTRY values only, snapshot first
+              "modops_hardware.py": re.compile(r"winreg\.(CreateKeyEx|SetValueEx|DeleteValue)\b|\bfsutil(\.exe)?[\"',\s]+(behavior[\"',\s]+set|8dot3name[\"',\s]+(set|strip))\b|\bpowercfg(\.exe)?[\"',\s]+[/-](setactive|duplicatescheme|delete)\b", re.I)}  # M5-B optimize --apply: OS_REG_WRITABLE values in _reg_write only, snapshot first
 
     def test_helper_scope(self):
         raw = PS1.read_bytes()
@@ -387,6 +387,11 @@ class StaticScope(unittest.TestCase):
             and node.func.attr in ("CreateKeyEx", "SetValueEx") and id(node) not in allowed_calls
         ]
         self.assertEqual([], bad_reg_calls)
+        hw_tree = ast.parse((TOOLS / "modops_hardware.py").read_text(encoding="utf-8"))
+        writers = {f.name for f in hw_tree.body if isinstance(f, ast.FunctionDef) for c in ast.walk(f) if isinstance(c, ast.Call) and isinstance(c.func, ast.Attribute)
+                   and isinstance(c.func.value, ast.Name) and c.func.value.id == "winreg" and c.func.attr in ("CreateKeyEx", "SetValueEx", "DeleteValue")}
+        self.assertEqual({"_reg_write"}, writers)  # every registry write passes the OS_REG_WRITABLE check
+        self.assertEqual({hw.OS_REGISTRY[k][:3] for k in ("game_mode", "game_dvr", "mpo")}, hw.OS_REG_WRITABLE)
         boot_mod = __import__("modops_bootstrap")
         self.assertEqual(r"SOFTWARE\Bethesda Softworks\Skyrim Special Edition", boot_mod.BethesdaRegistry.KEY)
         self.assertEqual("Installed Path", boot_mod.BethesdaRegistry.NAME)

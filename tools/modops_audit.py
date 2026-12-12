@@ -796,7 +796,7 @@ def run_doctor(ctx, *, os_audit=None):
                          "limit_light": cap.get("limit_light"), "over_capacity": cap.get("over_capacity")},
             "ref_handles": {k: ref.get(k) for k in ("spec_count", "spec_threshold", "status")},
             "tiers": {"effective_verified_max": _safe(effective_verified_max)},
-            "bsarch": _bsarch(ctx), "mirrors": _safe(lambda: _mirrors(ctx)),
+            "bsarch": _safe(lambda: _bsarch(ctx)), "mirrors": _safe(lambda: _mirrors(ctx)),
             "cht": {"done": done.get("status"), "done_at": done.get("generated_at"), "finalscan_ok": fs.get("ok"),
                     "english_left": fsc.get("english_left"), "desc_ini": _safe(lambda: tr.desc_ini_status(ctx))},
             "e4_extended": _safe(lambda: rows(lg.evaluate_e4_extended(ctx))),

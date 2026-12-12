@@ -131,6 +131,94 @@ class OsOptimizer(unittest.TestCase):
             (bad := self.tmp / "bad.json").write_text("{}", encoding="utf-8")
             hw.restore_os_optimization(bad, runner=fake.run, reg_writer=fake.write)
 
+    def test_crafted_backup_is_refused_before_any_change(self):
+        gm = hw.OS_REGISTRY["game_mode"]
+        good = {"name": "game_mode", "kind": "reg", "hive": gm[0], "key": gm[1], "value": gm[2], "previous": 0}
+        for steps in ([], {"steps": []}, [{"name": "evil", "kind": "cmd", "revert": [["cmd", "/c", "calc"]]}], [{**good, "key": r"SYSTEM\CurrentControlSet\Services\X"}],
+                      [{**good, "hive": "HKCR"}], [{**good, "previous": 2**32}], [{**good, "previous": "1"}], [{**good, "previous": True}],
+                      [{"name": "ntfs_last_access", "previous": "1 & calc"}], [{"name": "ntfs_last_access", "previous": 7}], [{"name": "ntfs_8dot3", "previous": 0, "drive": "C: & x"}],
+                      [{"name": "power_plan", "previous": "not-a-guid", "made": True}], [{"name": "power_plan", "previous": BAL, "made": "yes"}], [good, {"name": "mpo", "previous": 1}]):
+            with self.subTest(steps=steps):
+                fake = FakeOS()
+                before = fake.state()
+                (bad := self.tmp / "crafted.json").write_text(json.dumps(steps if isinstance(steps, dict) else {"schema": "modops.os-optimize-backup.v1", "steps": steps} if steps else []), encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    hw.restore_os_optimization(bad, runner=fake.run, reg_writer=fake.write)
+                self.assertEqual((before, []), (fake.state(), [c for c in fake.calls if c[1] != "/getactivescheme"]))
+        for args in (("HKLM", r"SOFTWARE\Evil", "X", 1), ("HKCR", gm[1], gm[2], 1), (*gm[:3], -1), (*gm[:3], "1")):
+            with self.subTest(write=args), self.assertRaises(ValueError):
+                hw._reg_write(*args)  # refused before winreg opens anything
+        self.assertEqual({v[:3] for k, v in hw.OS_REGISTRY.items() if k != "hags"}, hw.OS_REG_WRITABLE)
+
+    def test_snapshot_commands_never_run_and_owner_power_plan_stays(self):
+        fake = FakeOS()
+        res = hw.apply_os_optimization(self.ctx, dry_run=False, backup_dir=self.tmp, **self.kw(fake), reg_writer=fake.write)
+        snap = json.loads(Path(res["backup"]).read_text(encoding="utf-8"))
+        for s in snap["steps"]: s["revert"] = [["cmd", "/c", "calc"]]
+        Path(res["backup"]).write_text(json.dumps(snap), encoding="utf-8")
+        fake.active, fake.calls = hw.HIGH_PLAN, []  # the owner picked another plan after apply
+        out = hw.restore_os_optimization(res["backup"], runner=fake.run, reg_writer=fake.write)
+        self.assertEqual({"RESTORED"}, {s["status"] for s in out["steps"]})
+        self.assertFalse([c for c in fake.calls if c[0] == "cmd" or c[1] == "/setactive"])
+        self.assertEqual((hw.HIGH_PLAN, {BAL, hw.HIGH_PLAN}, 2, 0), (fake.active, fake.schemes, fake.la, fake.d83))
+        fake.active = hw.HIGH_PLAN  # HIGH is OPTIMAL in the audit, so apply leaves it alone
+        self.assertNotIn("power_plan", [s["name"] for s in hw.apply_os_optimization(self.ctx, dry_run=True, **self.kw(fake))["steps"]])
+        second = hw.apply_os_optimization(self.ctx, dry_run=False, backup_dir=self.tmp, **self.kw(fake), reg_writer=fake.write)
+        self.assertNotEqual(res["backup"], second["backup"])
+        self.assertEqual(2, len(list(self.tmp.glob("os-optimize-backup-*.json"))))
+
+    def test_failed_is_not_needs_elevation(self):
+        fake = FakeOS()
+        res = hw.apply_os_optimization(self.ctx, dry_run=False, backup_dir=self.tmp, **self.kw(fake), reg_writer=fake.write)
+        snap = json.loads(Path(res["backup"]).read_text(encoding="utf-8"))
+        snap["steps"] = [dict(s, previous="00000000-0000-0000-0000-000000000000") for s in snap["steps"] if s["name"] == "power_plan"]  # owner deleted the old plan
+        Path(res["backup"]).write_text(json.dumps(snap), encoding="utf-8")
+        self.assertEqual("FAILED", hw.restore_os_optimization(res["backup"], runner=fake.run, reg_writer=fake.write)["steps"][0]["status"])
+        def missing(cmd):
+            if cmd[1] == "/setactive": raise FileNotFoundError(2, "The system cannot find the file specified")
+            return fake.run(cmd)
+        self.assertEqual("FAILED", hw._os_step({"kind": "cmd", "apply": [["powercfg", "/setactive", BAL]]}, missing, fake.write)["status"])
+
+    def test_8dot3_reads_line_one_in_any_language(self):
+        def run_with(text, rc=0):
+            fake = FakeOS()
+            return lambda cmd: SimpleNamespace(returncode=rc, stdout=text, stderr="") if cmd[:3] == ["fsutil", "8dot3name", "query"] else fake.run(cmd)
+        for text, rc, want in (("The volume state for Disable8dot3 is 0 (8dot3 name creation is enabled).\nThe registry state is: 1 (Disable 8dot3 name creation on all volumes).", 0, (0, "CHANGE")),
+                               ("磁碟區狀態為：1 （已停用 8dot3 名稱建立）。\n登錄狀態為：2 （每個磁碟區設定 - 預設值）。", 0, (1, "OPTIMAL")),
+                               ("Volume state unknown\nThe registry state is: 1 (x)", 0, (None, "UNKNOWN")), ("Error:  Access is denied.", 5, (None, "UNKNOWN"))):
+            row = hw.audit_os_optimization(self.ctx, runner=run_with(text, rc), reg_reader=FakeOS().read, cache_dirs=self.cache)["checks"]["ntfs_8dot3"]
+            self.assertEqual(want, (row["current"], row["status"]))
+            self.assertEqual(rc != 0 and row["status"] == "UNKNOWN", row.get("detail", "").startswith("NEEDS_ELEVATION"))
+
+    def test_unreadable_or_non_dword_registry_is_unknown_and_never_planned(self):
+        fake = FakeOS()
+        def read(hive, key, name):
+            if name == "AutoGameModeEnabled": raise PermissionError(5, "Access is denied")
+            return b"\x01\0\0\0" if name == "AppCaptureEnabled" else "5" if name == "OverlayTestMode" else fake.read(hive, key, name)
+        res = hw.apply_os_optimization(self.ctx, dry_run=True, include_mpo=True, runner=fake.run, reg_reader=read, cache_dirs=self.cache)
+        self.assertEqual(["UNKNOWN"] * 3, [res["audit"]["checks"][n]["status"] for n in ("game_mode", "game_dvr", "mpo")])
+        self.assertFalse({"game_mode", "game_dvr", "mpo"} & {s["name"] for s in res["steps"]})
+        json.dumps(res)  # REG_BINARY bytes never reach the snapshot
+        winreg = __import__("winreg")
+        key = mock.MagicMock()
+        with mock.patch.object(winreg, "OpenKey", return_value=key) as ok, mock.patch.object(winreg, "QueryValueEx") as q:
+            for got, want in (((5, winreg.REG_DWORD), 5), (("5", winreg.REG_SZ), "5"), ((5, winreg.REG_QWORD), {"regtype": winreg.REG_QWORD})):
+                q.return_value = got
+                self.assertEqual(want, hw._reg_read("HKCU", "k", "v"))
+            self.assertTrue(ok.call_args.args[3] & winreg.KEY_WOW64_64KEY)
+            ok.side_effect = FileNotFoundError(2, "absent")
+            self.assertIsNone(hw._reg_read("HKCU", "k", "v"))
+            ok.side_effect = PermissionError(5, "denied")
+            with self.assertRaises(PermissionError):
+                hw._reg_read("HKCU", "k", "v")
+
+    def test_audio_over_48k_and_mpo_preview_in_summary(self):
+        audit = hw.audit_os_optimization(self.ctx, **self.kw(FakeOS()), include_mpo=True)
+        lines = modops._optimize_lines({"os": audit, "game": {"status": "OPTIMAL", "pending": []}})
+        self.assertIn("[optimize] change audio: 96000 Hz -> <= 48000 Hz", lines)
+        self.assertIn(f"[optimize] change mpo: None -> {hw.MPO_OFF}", lines)
+        self.assertEqual("ADVISORY", hw.audit_os_optimization(self.ctx, **self.kw(FakeOS()))["checks"]["mpo"]["status"])
+
 
 class InGameTune(FakeMO2, unittest.TestCase):
     HW = {"width": 3840, "height": 2160, "refresh_hz": 240, "vrr": None, "gpu": "NVIDIA GeForce RTX 5090"}
@@ -142,7 +230,7 @@ class InGameTune(FakeMO2, unittest.TestCase):
         (plug / "CommunityShaders").mkdir(parents=True)
         (plug / "EngineFixes.toml").write_text("[Patches]\nbMaxStdIO = false\niMaxStdIO = 2048\n", encoding="utf-8")
         (plug / "SSEDisplayTweaks.ini").write_text("[Render]\nFramerateLimit=60\n", encoding="utf-8")
-        (plug / "PapyrusTweaks.ini").write_text("[Experimental]\nbSpeedUpNativeCalls = false\n", encoding="utf-8")
+        (plug / "PapyrusTweaks.ini").write_text("[Experimental]\nbSpeedUpNativeCalls = false\nbIgnoreMemoryLimit = false\n", encoding="utf-8")
         (plug / "ScrambledBugs.json").write_text("{broken", encoding="utf-8")
         self.cs = plug / "CommunityShaders" / "SettingsUser.json"
         self.cs.write_text(json.dumps({"Version": "2-0-6-0", "Upscaling": {}, "Disable at Boot": {"Effects11": True}}), encoding="utf-8")
@@ -152,20 +240,22 @@ class InGameTune(FakeMO2, unittest.TestCase):
     def changes(self, **kw):
         return {(c["section"], c["key"]): c["new"] for c in st.tune(self.ctx, dry_run=True, hardware=self.HW, **kw)["changes"]}
 
-    def test_cs2_engine_and_papyrus_keys_only_where_present(self):
+    def test_cs2_and_engine_keys_but_papyrus_experimental_untouched(self):
         got = self.changes(preset=self.preset)
-        self.assertEqual(("8192", "true", "true"), (got[("Patches", "iMaxStdIO")], got[("Patches", "bMaxStdIO")], got[("Experimental", "bSpeedUpNativeCalls")]))
-        self.assertNotIn(("Experimental", "bIgnoreMemoryLimit"), got)  # absent from the installed file: never added
+        self.assertEqual(("8192", "true"), (got[("Patches", "iMaxStdIO")], got[("Patches", "bMaxStdIO")]))
+        self.assertFalse([k for k in got if k[0] == "Experimental"])  # upstream-off experimental Papyrus flags stay as the owner set them
         self.assertEqual((0, 2, 0.5, True, 32.0), (got[("Volumetric Lighting", "ExteriorQuality")], got[("Screen Space GI", "NumSlices")], got[("Cloud Shadows", "Opacity")],
                                                     got[("Disable at Boot", "VolumetricLighting")], got[("Grass Optimizations", "FullDetailPixelSize")]))
 
     def test_cs1_settings_ignore_cs2_block(self):
-        self.cs.write_text(json.dumps({"Upscaling": {}, "Disable at Boot": {"Effects11": True}, **{s: dict.fromkeys(ks, 0) for s, ks in
-                           {"Screen Space GI": ["ResolutionMode"], "Screen Space Shadows": ["SampleCount"], "Extended Materials": ["EnableTerrain"]}.items()}}), encoding="utf-8")
-        with mock.patch.object(st, "CS_FEATURE_SETTINGS", {}):
-            got = self.changes(preset=self.preset)
-        self.assertFalse([k for k in got if k[0] in ("Volumetric Lighting", "Cloud Shadows", "Grass Optimizations")])
-        self.assertEqual(1, got[("Screen Space GI", "ResolutionMode")])
+        have = {**st.CS_FEATURE_SETTINGS, **{(s, k): v for s, keys in self.preset["cs"].items() if s != "Upscaling" for k, v in keys.items()}}
+        doc = {"Upscaling": {}, "Disable at Boot": {"Effects11": True}}
+        for s, k in have: doc.setdefault(s, {})[k] = 0
+        self.cs.write_text(json.dumps(doc), encoding="utf-8")  # a full CS 1.x file: no Version, every owned key present
+        got = {(c["section"], c["key"]) for c in st.tune(self.ctx, dry_run=True, hardware=self.HW, preset=self.preset)["changes"] if c["file"] == str(self.cs)}
+        cs2 = {(s, k) for s, keys in self.preset["cs2"].items() for k in keys} - set(have)
+        self.assertTrue(cs2 and got and got <= set(have))
+        self.assertIn(("Screen Space GI", "ResolutionMode"), got)
 
     def test_old_c1_winner_gains_cs2_and_audit_reports_without_writing(self):
         winner = {k: v for k, v in self.preset.items() if k != "cs2"}
@@ -203,7 +293,24 @@ class DescIni(unittest.TestCase):
         self.assertEqual(2, len(changed))  # the tag-dropping entry fails batch_problems; kana never translates
         self.assertEqual((DESC, {}), tr.translate_desc_ini(DESC, {}))
         data, _ = tr.fill_desc_ini(b"\xef\xbb\xbf" + DESC.encode("utf-8"), DICT)
-        self.assertTrue(data.startswith(b"\xef\xbb\xbf") and "稀有" in data.decode("utf-8-sig"))
+        self.assertTrue(data.startswith(b"\xef\xbb\xbf") and not data.startswith(b"\xef\xbb\xbf" * 2) and "稀有" in data.decode("utf-8-sig"))
+
+    def test_multiline_or_priority_shaped_translation_is_refused(self):
+        text = "0x20~A.esp|A plain gold ring.\r\n0x21~A.esp|Rank 7 ring.|5\r\n0x22~A.esp|Rank 7 ring.\r\n"
+        bad = {"A plain gold ring.": "一枚普通\r金戒指。", "Rank 7 ring.": "七級戒指。|7"}  # both pass batch_problems
+        out, changed = tr.translate_desc_ini(text, bad)
+        self.assertEqual(["Rank 7 ring."], list(changed))  # its own |5 priority keeps the reparse exact
+        self.assertEqual([("0x20~A.esp", "A plain gold ring.", None), ("0x21~A.esp", tr.taiwan_unify("七級戒指。|7", surface="plugin"), "5"), ("0x22~A.esp", "Rank 7 ring.", None)],
+                         [(r["key"], r["text"], r["priority"]) for r in tr.parse_desc_ini(out) if "text" in r])
+
+    def test_report_and_providers_take_root_files_only(self):
+        mo2 = Path(self.enterContext(__import__("tempfile").TemporaryDirectory()))
+        (sub := (mod := mo2 / "mods" / "M") / "sub").mkdir(parents=True)
+        (mod / "Dir_DESC.ini").mkdir()
+        for p in (sub / "Deep_DESC.ini", mod / "Root_DESC.ini"): p.write_text("0x1~A.esp|English text here.\n", encoding="utf-8")
+        self.assertEqual(["root_desc.ini"], [k for k in tr.resource_providers(mo2, ["M"]) if k.endswith("_desc.ini")])
+        rep = tr.desc_ini_report({"root_desc.ini": ("M", mod / "Root_DESC.ini"), "sub/deep_desc.ini": ("M", sub / "Deep_DESC.ini"), "dir_desc.ini": ("M", mod / "Dir_DESC.ini")})
+        self.assertEqual((1, 1), (rep["files"], rep["english_left"]))
 
 
 class DescIniProfile(FakeMO2, unittest.TestCase):
@@ -224,6 +331,10 @@ class DescIniProfile(FakeMO2, unittest.TestCase):
         (self.ctx.profile_dir / "modlist.txt").write_text(f"+{tr.FILL_MOD}\n+Coins\n", encoding="utf-8")
         after = tr.desc_ini_status(self.ctx)
         self.assertEqual((1, 2, tr.FILL_MOD), (after["files"], after["english_left"], after["samples"][0]["mod"]))
+        (coins / "Folder_DESC.ini").mkdir()  # a folder never counts or crashes
+        self.assertEqual(1, tr.desc_ini_status(self.ctx)["files"])
+        fin = __import__("modops_finalscan").verify_final_winners(self.ctx, scan=None, allowlist_path=self.base / "none.json", glyphs=None)
+        self.assertEqual((True, 2), (fin["ok"], fin["desc_ini"]["english_left"]))  # report only: English *_DESC.ini rows never fail the final gate
 
 
 CRASH_DLL = """Unhandled exception "EXCEPTION_ACCESS_VIOLATION" at 0x7FF8AB12 hdtSMP64.dll+0012A40
@@ -274,6 +385,16 @@ class CrashDiagnosis(unittest.TestCase):
         self.assertEqual("ABSENT", lg.diagnose_crash_log(self.dir)["status"])
         self.assertEqual("ABSENT", lg.diagnose_crash_log(None)["status"])
 
+    def test_apostrophes_non_utf8_and_non_files(self):
+        text = CRASH_NIF.replace('"meshes\\armor\\broken\\cuirass.nif"', '"meshes\\lydia\'s\\body.nif"').replace('("BrokenArmor.esp")', '("Lydia\'s Armor.esp")')
+        (log := self.dir / "crash-1.log").write_bytes(text.encode("utf-8") + b"\tRSP+90: (TESNPC*) \"Caf\xe9\" [0x00000014] (\"Skyrim.esm\")\n")
+        (self.dir / "crash-9.log").mkdir()  # newest by name, but a folder
+        try: __import__("os").symlink(self.dir / "gone.log", self.dir / "crash-8.log")
+        except OSError: pass  # symlinks need privilege on Windows; the folder covers the is_file filter
+        rep = lg.diagnose_crash_log(self.dir)
+        self.assertEqual((str(log), ["meshes\\lydia's\\body.nif"], ["Lydia's Armor.esp", "Skyrim.esm"]), (rep["log"], rep["assets"], rep["plugins"]))
+        self.assertIn("PLUGIN_RECORD", [h["code"] for h in rep["hints"]])
+
 
 class RuleLogsAndSaves(FakeMO2, unittest.TestCase):
     def setUp(self):
@@ -293,8 +414,35 @@ class RuleLogsAndSaves(FakeMO2, unittest.TestCase):
         self.assertEqual(("PASS", "ABSENT"), (out["oar"]["status"], out["bos"]["status"]))
         self.assertFalse(any(r["blocking"] for r in out.values()))
 
+    def test_e4_extended_case_counts_stale_and_no_ini(self):
+        (self.skse / "SkyPatcher.log").write_text("[12:00:01] [ERROR] bad filter\n", encoding="utf-8")
+        (self.skse / "SoundRecordDistributor.log").write_text("[12:00:01] [WARNING] odd entry\n", encoding="utf-8")
+        (self.skse / "po3_BaseObjectSwapper.log").write_text("[12:00:01] [I] 0 invalid entries\n[12:00:01] [I] 12 swaps\n", encoding="utf-8")
+        (self.skse / "PayloadFramework.log").write_text("[12:00:01] [I] 3 invalid entries\n", encoding="utf-8")
+        out = lg.evaluate_e4_extended(self.ctx)
+        self.assertEqual([("WARN", 1, 0), ("WARN", 0, 1), ("PASS", 0, 0), ("WARN", 0, 1)], [(out[n]["status"], out[n]["errors"], out[n]["warnings"]) for n in ("skypatcher", "srd", "bos", "payload")])
+        stale = lg.evaluate_e4_extended(self.ctx, launched_at=(self.skse / "SkyPatcher.log").stat().st_mtime + 60)
+        self.assertEqual(("STALE", "ABSENT"), (stale["skypatcher"]["status"], stale["kid"]["status"]))
+        self.ctx.ini = None
+        self.assertEqual({"ABSENT"}, {r["status"] for r in lg.evaluate_e4_extended(self.ctx).values()})
+
+    def test_save_health_truncated_non_utf8_oversize_and_unreadable(self):
+        self.ess("big.ess", player=b"Caf\xe9", size=36 * 2**20)
+        (trunc := self.ess("trunc.ess")).write_bytes(trunc.read_bytes()[:20])
+        (self.ctx.profile_dir / "saves" / "folder.ess").mkdir()
+        rows = {Path(r["file"]).name: r for r in lg.inspect_save_health(self.ctx)["saves"]}
+        self.assertEqual({"big.ess", "trunc.ess"}, set(rows))
+        self.assertEqual(("WARN", ["ESS_OVER_35MB"], "Caf\ufffd"), (rows["big.ess"]["status"], rows["big.ess"]["reasons"], rows["big.ess"]["player"]))
+        self.assertEqual("FAIL", rows["trunc.ess"]["status"])
+        self.assertTrue(rows["trunc.ess"]["reasons"][0].startswith("HEADER_CORRUPT"))
+        with mock.patch("modops_vfs_engine.save_details", side_effect=PermissionError(13, "locked")):
+            rep = lg.inspect_save_health(self.ctx)
+        big = next(r for r in rep["saves"] if r["file"].endswith("big.ess"))
+        self.assertEqual(("FAIL", "WARN"), (rep["status"], big["status"]))
+        self.assertTrue(big["reasons"][0].startswith("UNREADABLE: PermissionError"))
+
     def ess(self, name, *, player="Prisoner", size=0, magic=b"TESV_SAVEGAME", plugins=("Skyrim.esm",)):
-        ws = lambda s: struct.pack("<H", len(b := s.encode("utf-8"))) + b
+        ws = lambda s: struct.pack("<H", len(b := s if isinstance(s, bytes) else s.encode("utf-8"))) + b
         hdr = struct.pack("<II", 12, 7) + ws(player) + struct.pack("<I", 3) + ws("Whiterun") + ws("Day 1") + ws("NordRace") + struct.pack("<HffQIIH", 0, 0.0, 1.0, 0, 1, 1, 1)
         info = bytes([len(plugins)]) + b"".join(ws(p) for p in plugins) + struct.pack("<H", 0)
         body = bytes([78]) + struct.pack("<I", len(info)) + info
@@ -364,6 +512,32 @@ class DoctorAndCli(FakeMO2, unittest.TestCase):
             rc, out = self.cli("optimize", "--restore-os", str(self.base / "b.json"))
         self.assertTrue(rc == 0 and ro.called and "[optimize] restore power_plan: RESTORED" in out)
 
+    def test_cli_flag_conflicts_json_only_and_failure_exit_codes(self):
+        for argv in (("--audit", "--apply"), ("--apply", "--restore-os", "b.json"), ("--audit", "--restore-os", "b.json"), ("--restore-os", "b.json", "--include-mpo")):
+            with self.subTest(argv=argv), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                self.cli("optimize", *argv)
+        game = {"status": "OPTIMAL", "pending": []}
+        with mock.patch.object(hw, "audit_os_optimization", return_value={"checks": {}, "summary": {}}) as au, mock.patch.object(st, "optimize_game_audit", return_value=game):
+            rc, out = self.cli("optimize", "--include-mpo", "--json")
+        self.assertEqual((0, {}, True), (rc, json.loads(out)["os"]["checks"], au.call_args.kwargs["include_mpo"]))
+        for status, want in (("RESTORED", 0), ("NEEDS_ELEVATION", 1), ("FAILED", 1)):
+            with mock.patch.object(hw, "restore_os_optimization", return_value={"steps": [{"name": "mpo", "status": status}]}):
+                self.assertEqual(want, self.cli("optimize", "--restore-os", str(self.base / "b.json"))[0])
+        applied = {"os": {"steps": [{"name": "mpo", "result": {"status": "NEEDS_ELEVATION"}}], "audit": {"checks": {}, "summary": {}}}, "game": {"changes": []}}
+        with mock.patch.object(hw, "apply_os_optimization", return_value=applied["os"]), mock.patch.object(modops, "_tune_with_runtime", return_value=applied["game"]), mock.patch.object(modops, "require_owned_profile"):
+            rc, out = self.cli("optimize", "--apply")
+        self.assertEqual((1, True), (rc, "[optimize] mpo: NEEDS_ELEVATION" in out))
+        with mock.patch.object(lg, "inspect_save_health", return_value={"status": "FAIL", "saves": [{"status": "FAIL", "file": "x.ess", "reasons": ["HEADER_CORRUPT: x"]}]}):
+            self.assertEqual(1, self.cli("save-health")[0])
+            rc, out = self.cli("save-health", "--json")
+        self.assertEqual((1, "FAIL"), (rc, json.loads(out)["status"]))
+        (log := self.base / "crash-9.log").write_text(CRASH_NIF, encoding="utf-8")
+        self.assertEqual("DIAGNOSED", json.loads(self.cli("diagnose-crash", "--log", str(log), "--json")[1])["status"])
+
+    def test_doctor_survives_a_bsarch_crash(self):
+        with mock.patch("modops_build_pipeline.find_bsarch", side_effect=RuntimeError("boom")):
+            self.assertEqual("ERROR", modops_audit.run_doctor(self.ctx, os_audit={})["bsarch"]["status"])
+
 
 class NeonP3PinnedDirect(FakeMO2, unittest.TestCase):
     def test_pre_pinned_direct_candidate_without_repo_or_tag(self):
@@ -371,7 +545,7 @@ class NeonP3PinnedDirect(FakeMO2, unittest.TestCase):
         (prof / "saves").mkdir(parents=True, exist_ok=True)
         (prof / "modlist.txt").write_text("+Crash Logger\n", encoding="utf-8")
         self.catalog([self.entry("Crash Logger", kind="nexus", category="Core", modid=59596, fileid=1, plugins=[], priority=1)])
-        pref = {"source_policy": src.PREFERRED, "kind": "direct", "url": "https://example.invalid/CrashLogger.7z", "archive": "CrashLogger.7z", "sha256": "ab" * 32}
+        pref = {"source_policy": src.PREFERRED, "kind": "direct", "url": "https://example.invalid/CrashLogger.7z", "archive": "CrashLogger.7z", "sha256": "ab" * 32, "repo": None}
         with mock.patch.object(src, "resolve_preferred_source", return_value=pref):
             spec = src.discover_renewal_spec(self.ctx, discover=True, save_mode="clean_save", slots_path=ROOT / "config" / "renewal-slots.json",
                                              query_fn=lambda *_a, **_k: {"mods": {"nodes": []}}, files_fn=lambda *_a, **_k: [], contents_fn=lambda *_a: [])

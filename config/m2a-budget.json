@@ -10,7 +10,7 @@
   "consolidation_contract": {
     "m1": {"tools_max_loc": 32500, "import_cycles": 0},
     "post_v1_1_0": {"status": "UNANIMOUS", "engines": 6, "target_loc_min": 35250,
-      "target_loc_max": 37800, "ci_hard_cap_loc": 38200, "tests_hard_ceiling_loc": 56000,
+      "target_loc_max": 37400, "ci_hard_cap_loc": 37600, "tests_hard_ceiling_loc": 56000,
       "combined_tools_tests_ceiling_loc": 94000, "max_file_bpl": 85.0,
       "import_cycles": 0, "retired_modules": ["modops_mo2.py"]},
     "superseded_m2a_keys": ["tools_target_loc", "tools_target_loc_m2", "tools_hard_ceiling_loc",

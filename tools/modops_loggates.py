@@ -550,11 +550,15 @@ CRASH_HINTS = (  # (code, signature over the whole log, remediation)
     ("MESH_NIF", r"(?i)\.nif\b", "a mesh (.nif) is near the crash: reinstall or disable the mod that supplies it, then check it in NifSkope"),
     ("ANIMATION_HKX", r"(?i)\.hkx\b", "an animation (.hkx) is near the crash: rerun Pandora and check the animation mod"),
     ("TEXTURE_DDS", r"(?i)\.dds\b", "a texture (.dds) is near the crash: check the file is a valid BC-compressed DDS"))
-_CRASH_PLUGIN = re.compile(r"[\"'`]([^\"'`\r\n]+\.es[mpl])[\"'`]", re.I)
-_CRASH_ASSET = re.compile(r"[\"'`]([^\"'`\r\n]+\.(?:nif|dds|hkx))[\"'`]", re.I)
+# paired quotes: "Lydia's Armor.esp" keeps its apostrophe; findall yields (quote, name)
+_CRASH_PLUGIN = re.compile(r"([\"'`])((?:(?!\1)[^\r\n])+?\.es[mpl])\1", re.I)
+_CRASH_ASSET = re.compile(r"([\"'`])((?:(?!\1)[^\r\n])+?\.(?:nif|dds|hkx))\1", re.I)
 _CRASH_FORMID = re.compile(r"\[0x([0-9A-Fa-f]{8})\]|FormID:\s*0x([0-9A-Fa-f]{8})")
 _BASE_ESMS = {"skyrim.esm", "update.esm", "dawnguard.esm", "hearthfires.esm", "dragonborn.esm"}
 def _uniq(items, limit): return list(dict.fromkeys(items))[:limit]
+def _mtime(p):
+    try: return p.stat().st_mtime
+    except OSError: return -1
 _CRASH_SKIP = {"MODULES", "SKSE PLUGINS", "PLUGINS", "SYSTEM SPECS", "PROCESS INFO", "GAME STATE"}  # inventories name every DLL and plugin: no evidence
 def _crash_focus(text):
     keep, cur = [], "HEAD"
@@ -564,12 +568,12 @@ def _crash_focus(text):
 def diagnose_crash_log(path_or_dir):
     """Newest crash-*.log under a folder (or one log): exception, faulting module, top frames, plugins, assets, FormIDs and remediation hints."""
     src = Path(path_or_dir) if path_or_dir else None
-    if src is not None and src.is_dir(): src = max(src.glob("crash-*.log"), key=lambda p: p.stat().st_mtime, default=None)
+    if src is not None and src.is_dir(): src = max(filter(Path.is_file, src.glob("crash-*.log")), key=_mtime, default=None)
     text, prob = read_run_log(src) if src is not None else (None, "LOG_MISSING")
     if text is None: return {"schema": "modops.crash-diagnosis.v1", "status": "ABSENT", "reason": prob, "log": str(src) if src else None}
     module = _base((parsed := parse_crashlogger_log(text))["module"])
     text = _crash_focus(text)
-    plugins, assets = _uniq(_CRASH_PLUGIN.findall(text), 20), _uniq(_CRASH_ASSET.findall(text), 20)
+    plugins, assets = _uniq((m[1] for m in _CRASH_PLUGIN.findall(text)), 20), _uniq((m[1] for m in _CRASH_ASSET.findall(text)), 20)
     system = module in CORE_HOOK_DLLS or re.match(r"(?:vcruntime|msvcp|ucrtbase|kernel|ntdll|user32|gdi32|combase|d3d|dxgi|nvwgf|nvldum|amdxx|atidx)", module or "")
     where = "none" if not module else "game" if module == "skyrimse.exe" else "system" if system else "skse_plugin"
     hints = [{"code": c, "hint": h} for c, rx, h in CRASH_HINTS if re.search(rx, text)]
@@ -580,8 +584,8 @@ def diagnose_crash_log(path_or_dir):
             "plugins": plugins, "assets": assets, "formids": _uniq(((a or b).upper() for a, b in _CRASH_FORMID.findall(text)), 40), "hints": hints}
 E4X_LOGS = {"kid": "po3_KeywordItemDistributor.log", "spid": "po3_SpellPerkItemDistributor.log", "bos": "po3_BaseObjectSwapper.log", "srd": "SoundRecordDistributor.log",
             "skypatcher": "SkyPatcher.log", "oar": "OpenAnimationReplacer.log", "payload": "PayloadFramework.log"}
-_E4X_ERR = re.compile(r"\[(?:E|C|error|critical)\]|\bFAIL\b|\bError\b|(?i:syntax error)")
-_E4X_WARN = re.compile(r"\[(?:W|warn(?:ing)?)\]|\bSKIP\b|(?i:not found|doesn't exist|does not exist|invalid)")
+_E4X_ERR = re.compile(r"\[(?:E|C|(?i:error|critical))\]|\bFAIL\b|\b(?:Error|ERROR)\b|(?i:syntax error)")
+_E4X_WARN = re.compile(r"\[(?:W|(?i:warn(?:ing)?))\]|\bSKIP\b|(?i:not found|doesn't exist|does not exist|(?<!\b0 )\binvalid\b)")  # "0 invalid entries" is a clean count
 def gate_rule_log(text):
     errs, warns = [], []
     for line in text.splitlines():
@@ -589,11 +593,12 @@ def gate_rule_log(text):
         elif _E4X_WARN.search(line): warns.append(line.strip()[:300])
     return {"status": "WARN" if errs or warns else "PASS", "errors": len(errs), "warnings": len(warns), "samples": (errs + warns)[:5], "blocking": False}
 def evaluate_e4_extended(ctx, launched_at=None):
-    """Report only (never a blocker): KID, SPID, BOS, SRD, SkyPatcher, OAR and Payload logs as PASS, WARN or ABSENT."""
+    """Report only (never a blocker): KID, SPID, BOS, SRD, SkyPatcher, OAR and Payload logs as PASS, WARN, STALE (older than launched_at) or ABSENT."""
+    if not getattr(ctx, "ini", None): return {name: {"status": "ABSENT", "detail": "NO_INI_DIR", "blocking": False, "path": None} for name in E4X_LOGS}
     out, skse = {}, Path(ctx.ini) / "SKSE"
     for name, fnm in E4X_LOGS.items():
         text, prob = read_run_log(p := skse / fnm, launched_at)
-        out[name] = {**(gate_rule_log(text) if text is not None else {"status": "ABSENT", "detail": prob, "blocking": False}), "path": str(p)}
+        out[name] = {**(gate_rule_log(text) if text is not None else {"status": "STALE" if prob == "STALE_LOG" else "ABSENT", "detail": prob, "blocking": False}), "path": str(p)}
     return out
 ESS_WARN_MB, SKSE_WARN_MB = 35, 5
 def _ess_header(path):
@@ -610,17 +615,19 @@ def inspect_save_health(ctx, *, max_saves=10):
     from modops_vfs_engine import save_details, save_roots
     try: roots = save_roots(ctx)
     except OSError as exc: return {"schema": "modops.save-health.v1", "status": "UNVERIFIED", "error": str(exc), "saves": []}
-    saves = sorted((p for r in roots if r.is_dir() for p in r.glob("*.ess")), key=lambda p: p.stat().st_mtime, reverse=True)[:max_saves]
+    saves = sorted((p for r in roots if r.is_dir() for p in r.glob("*.ess") if p.is_file()), key=_mtime, reverse=True)[:max_saves]
     rows = []
     for ess in saves:
-        co = ess.with_suffix(".skse")
-        row = {"file": str(ess), "ess_mb": round(ess.stat().st_size / 2**20, 2), "skse_mb": round(co.stat().st_size / 2**20, 2) if co.is_file() else None, "reasons": []}
-        try: row.update(_ess_header(ess))
-        except (OSError, ValueError) as exc: row["reasons"].append(f"HEADER_CORRUPT: {exc}")
-        if not row["reasons"]:
-            det = save_details(ess)
-            row.update(plugins_full=len(det["full"]), plugins_light=len(det["light"]))
-            if not det["verified"]: row["reasons"].append("BODY_UNVERIFIED")
+        co, row = ess.with_suffix(".skse"), {"file": str(ess), "ess_mb": 0, "skse_mb": None, "reasons": []}
+        try:  # a save rotated away or locked mid-scan is UNREADABLE (WARN), not a crash
+            row.update(ess_mb=round(ess.stat().st_size / 2**20, 2), skse_mb=round(co.stat().st_size / 2**20, 2) if co.is_file() else None)
+            try: row.update(_ess_header(ess))
+            except ValueError as exc: row["reasons"].append(f"HEADER_CORRUPT: {exc}")
+            if not row["reasons"]:
+                det = save_details(ess)
+                row.update(plugins_full=len(det["full"]), plugins_light=len(det["light"]))
+                if not det["verified"]: row["reasons"].append("BODY_UNVERIFIED")
+        except OSError as exc: row["reasons"].append(f"UNREADABLE: {type(exc).__name__}: {exc}"[:300])
         if row["ess_mb"] > ESS_WARN_MB: row["reasons"].append(f"ESS_OVER_{ESS_WARN_MB}MB")
         if (row["skse_mb"] or 0) > SKSE_WARN_MB: row["reasons"].append(f"COSAVE_OVER_{SKSE_WARN_MB}MB")
         row["status"] = "FAIL" if any(r.startswith("HEADER_CORRUPT") for r in row["reasons"]) else "WARN" if row["reasons"] else "PASS"

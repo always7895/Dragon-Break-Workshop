@@ -272,7 +272,9 @@ OS_REGISTRY = {  # name: (hive, key, value, recommended for Borderless + HDR + 2
     "game_mode": ("HKCU", r"Software\Microsoft\GameBar", "AutoGameModeEnabled", 1),
     "game_dvr": ("HKCU", r"Software\Microsoft\Windows\CurrentVersion\GameDVR", "AppCaptureEnabled", 0),
     "mpo": ("HKLM", r"SOFTWARE\Microsoft\Windows\Dwm", "OverlayTestMode", None)}
+OS_REG_WRITABLE = frozenset(OS_REGISTRY[k][:3] for k in ("game_mode", "game_dvr", "mpo"))  # the only values _reg_write may touch
 MPO_OFF, AUDIO_MAX_HZ, SHADER_CACHE_GIB = 5, 48000, 10
+_GUID, _DENIED = r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}", re.compile(r"(?i)access is denied|error 5\b|elevat|administrator|拒絕存取|系統管理員")
 MMDEV = r"SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Render"
 PKEY_FORMAT, PKEY_NAME = "{f19f064d-082c-4e27-bc73-6882a1bb8e4c},0", "{a45c254e-df1c-4efd-8020-67d146a850e0},2"
 NV_QUERY = ["nvidia-smi", "--query-gpu=name,driver_version,pstate,power.limit,memory.total,memory.used", "--format=csv,noheader,nounits"]
@@ -281,22 +283,27 @@ def _run(cmd):
     return run_hidden(cmd, timeout=60, text=False)
 def _hive(name):
     import winreg
+    if name not in ("HKLM", "HKCU"): raise ValueError(f"unsupported registry hive {name!r}")
     return winreg.HKEY_LOCAL_MACHINE if name == "HKLM" else winreg.HKEY_CURRENT_USER
+def _dword(v): return type(v) is int and 0 <= v <= 0xFFFFFFFF
 def _reg_read(hive, key, name):
-    """The value, or with name None the subkey names; None when absent or unreadable."""
+    """The value (another type than DWORD, BINARY or SZ as {"regtype": n}), or with name None the subkey names; None only when absent, other OSErrors propagate."""
     import winreg
     try:
-        with winreg.OpenKey(_hive(hive), key) as h:
-            if name is not None: return winreg.QueryValueEx(h, name)[0]
-            return [winreg.EnumKey(h, i) for i in range(winreg.QueryInfoKey(h)[0])]
-    except OSError: return None
+        with winreg.OpenKey(_hive(hive), key, 0, winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as h:
+            if name is None: return [winreg.EnumKey(h, i) for i in range(winreg.QueryInfoKey(h)[0])]
+            v, t = winreg.QueryValueEx(h, name)
+            return v if t in (winreg.REG_DWORD, winreg.REG_BINARY, winreg.REG_SZ) else {"regtype": t}
+    except FileNotFoundError: return None
 def _reg_write(hive, key, name, value):
-    """REG_DWORD; None deletes the value (it was absent before apply)."""
+    """REG_DWORD on an OS_REG_WRITABLE value only; None deletes the value (it was absent before apply)."""
     import winreg
+    if (hive, key, name) not in OS_REG_WRITABLE or not (value is None or _dword(value)): raise ValueError(f"refused registry write {hive}\\{key}\\{name}={value!r}")
+    flags = winreg.KEY_SET_VALUE | winreg.KEY_WOW64_64KEY
     if value is not None:
-        with winreg.CreateKeyEx(_hive(hive), key, 0, winreg.KEY_SET_VALUE) as h: return winreg.SetValueEx(h, name, 0, winreg.REG_DWORD, int(value))
+        with winreg.CreateKeyEx(_hive(hive), key, 0, flags) as h: return winreg.SetValueEx(h, name, 0, winreg.REG_DWORD, value)
     try:
-        with winreg.OpenKey(_hive(hive), key, 0, winreg.KEY_SET_VALUE) as h: winreg.DeleteValue(h, name)
+        with winreg.OpenKey(_hive(hive), key, 0, flags) as h: winreg.DeleteValue(h, name)
     except FileNotFoundError: pass
 def _out(run, cmd):
     try: r = run(cmd)
@@ -338,69 +345,85 @@ def _audio_row(reg):
         rate = int.from_bytes(blob[12:16], "little") if isinstance(blob, bytes) and len(blob) >= 16 else None  # VT_BLOB header, then WAVEFORMATEX
         devices.append({"name": reg("HKLM", f"{MMDEV}\\{sub}\\Properties", PKEY_NAME), "sample_rate_hz": rate})
     rates = [d["sample_rate_hz"] for d in devices if d["sample_rate_hz"]]
-    return {"status": "UNKNOWN" if not rates else "OPTIMAL" if max(rates) <= AUDIO_MAX_HZ else "CHANGE", "recommended": f"<= {AUDIO_MAX_HZ} Hz", "devices": devices}
-def audit_os_optimization(ctx=None, *, runner=None, reg_reader=None, cache_dirs=None):
-    """Read-only: NTFS, power plan, HAGS, Game Mode, GameDVR, MPO, NVIDIA and audio format against the recommended values."""
+    return {"status": "UNKNOWN" if not rates else "OPTIMAL" if max(rates) <= AUDIO_MAX_HZ else "CHANGE", "current": f"{max(rates)} Hz" if rates else None, "recommended": f"<= {AUDIO_MAX_HZ} Hz", "devices": devices}
+def audit_os_optimization(ctx=None, *, runner=None, reg_reader=None, cache_dirs=None, include_mpo=False):
+    """Read-only: NTFS, power plan, HAGS, Game Mode, GameDVR, MPO (recommended off only with include_mpo), NVIDIA and audio format."""
     run, reg, checks = runner or _run, reg_reader or _reg_read, {}
     rc, text = _out(run, ["fsutil", "behavior", "query", "disablelastaccess"])
     cur = _num(r"DisableLastAccess\s*=\s*(\d)", text) if rc == 0 else None
     checks["ntfs_last_access"] = _row(cur, 1, cur in (1, 3), **({} if cur is not None else {"detail": text.strip()[:200]}))
     if (drive := _mo2_drive(ctx)):
         rc, text = _out(run, ["fsutil", "8dot3name", "query", drive])
-        cur = _num(r":\s*([01])\s*\(", text) if rc == 0 else None  # "The volume state is: 1 (...)" in any UI language
-        checks["ntfs_8dot3"] = _row(cur, 1, cur == 1, drive=drive, **({} if cur is not None else {"detail": "NEEDS_ELEVATION: " + text.strip()[:160]}))
+        cur = _num(r"([01])\s*[（(]", (text.splitlines() or [""])[0]) if rc == 0 else None  # line 1 is the volume state, "...: 1 (" or "... is 1 （" in any UI language
+        checks["ntfs_8dot3"] = _row(cur, 1, cur == 1, drive=drive, **({} if cur is not None else {"detail": ("NEEDS_ELEVATION: " if rc != 0 else "") + text.strip()[:160]}))
     rc, text = _out(run, ["powercfg", "/getactivescheme"])
     m = re.search(r"([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})", text.lower()) if rc == 0 else None
     cur, schemes = m and m.group(1), (_out(run, ["powercfg", "/list"])[1] or "").lower()
     checks["power_plan"] = {**_row(cur, ULTIMATE_PLAN, cur in (ULTIMATE_PLAN, MODOPS_ULTIMATE, HIGH_PLAN)), "ultimate_upgrade_available": cur not in (ULTIMATE_PLAN, MODOPS_ULTIMATE), "modops_scheme_present": MODOPS_ULTIMATE in schemes}
     for name, (hive, key, value, rec) in OS_REGISTRY.items():
-        cur = reg(hive, key, value)
-        checks[name] = {"current": cur, "recommended": rec, "status": "ADVISORY" if rec is None else "OPTIMAL" if cur == rec else "CHANGE"}
+        rec = MPO_OFF if name == "mpo" and include_mpo else rec
+        try: cur = reg(hive, key, value)
+        except OSError as exc: cur = exc
+        bad = cur is not None and not _dword(cur)  # unreadable or not REG_DWORD: never planned, so restore never deletes or retypes it
+        checks[name] = {"current": None if bad else cur, "recommended": rec, "status": "UNKNOWN" if bad else "ADVISORY" if rec is None else "OPTIMAL" if cur == rec else "CHANGE", **({"detail": f"unreadable or not REG_DWORD: {cur}"[:200]} if bad else {})}
     checks["mpo"]["note"] = f"OverlayTestMode={MPO_OFF} disables MPO; opt-in (--include-mpo) only when HDR/VRR flicker appears"
     checks["hags"]["note"] = "needed by CS frame generation; set in Settings > Display > Graphics, then reboot"
     checks["nvidia"] = _nvidia_row(run, _shader_cache_dirs() if cache_dirs is None else cache_dirs)
-    checks["audio"] = _audio_row(reg)
+    try: checks["audio"] = _audio_row(reg)
+    except OSError as exc: checks["audio"] = {"status": "UNKNOWN", "current": None, "recommended": f"<= {AUDIO_MAX_HZ} Hz", "detail": str(exc)[:200]}
     summary = dict(Counter(c.get("status") for c in checks.values()))
     return {"schema": "modops.os-optimize.v1", "checks": checks, "summary": summary, "changes_os": False}
 def _os_steps(audit, ctx, include_mpo):
     c, steps = audit["checks"], []
     if (la := c.get("ntfs_last_access", {})).get("status") == "CHANGE":
-        steps.append({"name": "ntfs_last_access", "kind": "cmd", "previous": la["current"], "apply": [["fsutil", "behavior", "set", "disablelastaccess", "1"]], "revert": [["fsutil", "behavior", "set", "disablelastaccess", str(la["current"])]]})
+        steps.append({"name": "ntfs_last_access", "kind": "cmd", "previous": la["current"], "apply": [["fsutil", "behavior", "set", "disablelastaccess", "1"]]})
     if (d := c.get("ntfs_8dot3", {})).get("status") == "CHANGE":
-        steps.append({"name": "ntfs_8dot3", "kind": "cmd", "previous": d["current"], "apply": [["fsutil", "8dot3name", "set", d["drive"], "1"]], "revert": [["fsutil", "8dot3name", "set", d["drive"], str(d["current"])]]})
-    if (pw := c["power_plan"])["current"] and pw["ultimate_upgrade_available"]:
+        steps.append({"name": "ntfs_8dot3", "kind": "cmd", "previous": d["current"], "drive": d["drive"], "apply": [["fsutil", "8dot3name", "set", d["drive"], "1"]]})
+    if (pw := c["power_plan"]).get("status") == "CHANGE":
         made = not pw["modops_scheme_present"]
-        steps.append({"name": "power_plan", "kind": "cmd", "previous": pw["current"], "apply": [["powercfg", "/duplicatescheme", ULTIMATE_PLAN, MODOPS_ULTIMATE]] * made + [["powercfg", "/setactive", MODOPS_ULTIMATE]],
-                      "revert": [["powercfg", "/setactive", pw["current"]]] + [["powercfg", "/delete", MODOPS_ULTIMATE]] * made})
+        steps.append({"name": "power_plan", "kind": "cmd", "previous": pw["current"], "made": made, "apply": [["powercfg", "/duplicatescheme", ULTIMATE_PLAN, MODOPS_ULTIMATE]] * made + [["powercfg", "/setactive", MODOPS_ULTIMATE]]})
     for name, want in (("game_mode", 1), ("game_dvr", 0), *((("mpo", MPO_OFF),) if include_mpo else ())):
         hive, key, value, _ = OS_REGISTRY[name]
-        if c[name]["current"] != want: steps.append({"name": name, "kind": "reg", "hive": hive, "key": key, "value": value, "set": want, "previous": c[name]["current"]})
+        if c[name]["status"] != "UNKNOWN" and c[name]["current"] != want: steps.append({"name": name, "kind": "reg", "hive": hive, "key": key, "value": value, "set": want, "previous": c[name]["current"]})
     return steps
 def _os_step(step, run, write, *, revert=False):
     try:
         if step["kind"] == "reg": write(step["hive"], step["key"], step["value"], step["previous" if revert else "set"])
         for cmd in step.get("revert" if revert else "apply", ()):
-            if (rc := _out(run, cmd))[0] != 0: return {"status": "NEEDS_ELEVATION", "detail": rc[1].strip()[:200]}
+            if (rc := _out(run, cmd))[0] != 0: return {"status": "NEEDS_ELEVATION" if _DENIED.search(rc[1]) else "FAILED", "detail": rc[1].strip()[:200]}
     except PermissionError as exc: return {"status": "NEEDS_ELEVATION", "detail": str(exc)[:200]}
     except OSError as exc: return {"status": "FAILED", "detail": str(exc)[:200]}
     return {"status": "RESTORED" if revert else "APPLIED"}
 def apply_os_optimization(ctx, *, dry_run=True, include_mpo=False, backup_dir=None, runner=None, reg_writer=None, reg_reader=None, cache_dirs=None):
     """Plan, or with dry_run False write the rollback snapshot first and then apply; a step refused without admin rights is NEEDS_ELEVATION."""
     from modops_shared import write_json
-    audit = audit_os_optimization(ctx, runner=runner, reg_reader=reg_reader, cache_dirs=cache_dirs)
+    audit = audit_os_optimization(ctx, runner=runner, reg_reader=reg_reader, cache_dirs=cache_dirs, include_mpo=include_mpo)
     steps, run, write = _os_steps(audit, ctx, include_mpo), runner or _run, reg_writer or _reg_write
     if dry_run: return {"schema": "modops.os-optimize-apply.v1", "dry_run": True, "steps": steps, "audit": audit}
-    path = Path(backup_dir or getattr(ctx, "profile_dir", None) or ".") / f"os-optimize-backup-{time.strftime('%Y%m%d-%H%M%S')}.json"
+    path = Path(backup_dir or getattr(ctx, "profile_dir", None) or ".") / f"os-optimize-backup-{time.strftime('%Y%m%d-%H%M%S')}-{time.time_ns() // 1000 % 10**6:06d}-{os.getpid()}.json"
     snap = {"schema": "modops.os-optimize-backup.v1", "steps": steps}
     write_json(path, snap)
     for step in steps: step["result"] = _os_step(step, run, write)
     write_json(path, snap)
     return {"schema": "modops.os-optimize-apply.v1", "dry_run": False, "backup": str(path), "steps": steps, "audit": audit}
+def _revert_step(s, run):
+    """One revert rebuilt in code from a validated snapshot step: the snapshot's own commands or registry paths never run."""
+    name, prev = s.get("name"), s.get("previous")
+    if name == "ntfs_last_access" and type(prev) is int and prev in (0, 1, 2, 3): cmds = [["fsutil", "behavior", "set", "disablelastaccess", str(prev)]]
+    elif name == "ntfs_8dot3" and type(prev) is int and prev in (0, 1) and isinstance(d := s.get("drive"), str) and re.fullmatch(r"[A-Za-z]:", d): cmds = [["fsutil", "8dot3name", "set", d, str(prev)]]
+    elif name == "power_plan" and isinstance(prev, str) and re.fullmatch(_GUID, prev) and type(made := s.get("made")) is bool:
+        active = (_out(run, ["powercfg", "/getactivescheme"])[1] or "").lower()  # a plan the owner chose after apply stays active
+        cmds = [["powercfg", "/setactive", prev]] * (MODOPS_ULTIMATE in active) + [["powercfg", "/delete", MODOPS_ULTIMATE]] * made
+    elif name in ("game_mode", "game_dvr", "mpo") and (s.get("hive"), s.get("key"), s.get("value")) == OS_REGISTRY[name][:3] and (prev is None or _dword(prev)):
+        return {"name": name, "kind": "reg", "hive": s["hive"], "key": s["key"], "value": s["value"], "previous": prev}
+    else: raise ValueError(f"invalid OS optimize backup step: {str(s)[:200]}")
+    return {"name": name, "kind": "cmd", "revert": cmds}
 def restore_os_optimization(backup_path, *, runner=None, reg_writer=None):
-    """Revert every step of an apply snapshot, newest first (a NEEDS_ELEVATION step is reverted too: it may have half-applied)."""
-    snap = json.loads(Path(backup_path).read_text(encoding="utf-8"))
-    if snap.get("schema") != "modops.os-optimize-backup.v1": raise ValueError(f"not an OS optimize backup: {backup_path}")
-    steps = [{"name": s["name"], **_os_step(s, runner or _run, reg_writer or _reg_write, revert=True)} for s in reversed(snap["steps"])]
+    """Revert every step of an apply snapshot, newest first (a NEEDS_ELEVATION step is reverted too: it may have half-applied); any invalid step refuses the whole restore."""
+    snap, run = json.loads(Path(backup_path).read_text(encoding="utf-8")), runner or _run
+    if not isinstance(snap, dict) or snap.get("schema") != "modops.os-optimize-backup.v1" or not isinstance(raw := snap.get("steps"), list) or not all(isinstance(s, dict) for s in raw): raise ValueError(f"not an OS optimize backup: {backup_path}")
+    plan = [_revert_step(s, run) for s in reversed(raw)]
+    steps = [{"name": s["name"], **_os_step(s, run, reg_writer or _reg_write, revert=True)} for s in plan]
     return {"schema": "modops.os-optimize-restore.v1", "backup": str(backup_path), "steps": steps}
 def main(argv=None):
     """--probe [--json] [--profile-dir DIR] [--catalogue FILE]: print the hardware report; write it only with --profile-dir."""

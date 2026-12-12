@@ -779,7 +779,7 @@ def resource_providers(mo2, enabled_lowest_first, game=None):
         if (scripts := _child(folder, "scripts")) and scripts.is_dir():
             for p in (scripts.rglob("*.pex") if name == FILL_MOD else scripts.glob("*.pex")):
                 if p.is_file() and (name == FILL_MOD or pex_notification_literals_for(p.stem)): found[("scripts/" + p.relative_to(scripts).as_posix()).casefold()].append((name, p))
-        for p in folder.glob("*_DESC.ini"): found[p.name.casefold()].append((name, p))  # Description Framework, Data root only
+        for p in filter(Path.is_file, folder.glob("*_DESC.ini")): found[p.name.casefold()].append((name, p))  # Description Framework, Data root only
         if (mcm := _child(folder, "mcm")) and mcm.is_dir() and (cfg := _child(mcm, "config")) and cfg.is_dir():
             for sub in cfg.iterdir():
                 if sub.is_dir() and (target := _child(sub, "config.json")) and target.is_file(): found[f"mcm/config/{sub.name}/config.json".casefold()].append((name, target))
@@ -1011,7 +1011,8 @@ def translate_desc_ini(text, dictionary):
     out, changed = [], {}
     for row in parse_desc_ini(text):
         src = row.get("text")
-        if src and (tgt := _translation_for(src, dictionary, "plugin")) and tgt != src and batch_problems(src, tgt) is None:
+        # a line break splits the row and a trailing |<int> without a priority would reparse as one
+        if src and (tgt := _translation_for(src, dictionary, "plugin")) and tgt != src and batch_problems(src, tgt) is None and not re.search(r"[\r\n]", tgt) and not (row["priority"] is None and re.search(r"\|-?\d+$", tgt)):
             changed[src] = tgt
             row["raw"] = f"{row['key']}|{tgt}" + (f"|{row['priority']}" if row["priority"] is not None else "") + row["eol"]
         out.append(row["raw"])
@@ -1023,7 +1024,7 @@ def desc_ini_report(winners, limit=10):
     """Report only: winning *_DESC.ini rows ({rel: (mod, path)}) whose text is still English."""
     files, total, left = 0, 0, []
     for rel, (mod, path) in sorted(winners.items()):
-        if not rel.endswith("_desc.ini"): continue
+        if not rel.endswith("_desc.ini") or "/" in rel: continue
         try: rows = [r for r in parse_desc_ini(_decode_data(Path(path).read_bytes())) if r.get("text")]
         except (OSError, UnicodeError, ValueError): continue
         files, total = files + 1, total + len(rows)
@@ -1033,7 +1034,7 @@ def desc_ini_status(ctx):
     """desc_ini_report from the profile's winning Data-root *_DESC.ini files alone, without a plugin scan."""
     from modops_vfs_engine import ordered_mods
     folders = ([(GAME_LABEL, Path(ctx.game) / "Data")] if ctx.game else []) + [(m, Path(ctx.mo2) / "mods" / m) for m in ordered_mods(ctx.profile_dir)] + [("(overwrite)", Path(ctx.mo2) / "overwrite")]
-    return desc_ini_report({p.name.casefold(): (m, p) for m, f in folders if f.is_dir() for p in f.glob("*_DESC.ini")})
+    return desc_ini_report({p.name.casefold(): (m, p) for m, f in folders if f.is_dir() for p in f.glob("*_DESC.ini") if p.is_file()})
 def fill_tween_json(data, dictionary):
     text, bom, changed = data.decode("utf-8-sig"), (b"\xef\xbb\xbf" if data.startswith(b"\xef\xbb\xbf") else b""), {}
     swap = lambda k, s: changed.setdefault(s, t) if k in ("menuName", "top", "left", "right", "bottom") and (t := _translation_for(s, dictionary, "tween_json")) is not None and t != s else s

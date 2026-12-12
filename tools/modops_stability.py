@@ -520,8 +520,8 @@ def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=N
     cs_data = json.loads(cs_text) if cs else {}
     upscale = cs_data.get("Upscaling") if isinstance(cs_data, dict) else None
     if upscale is not None and not isinstance(upscale, dict): raise ValueError("Community Shaders Upscaling settings are not an object")
-    cs_sparse = isinstance(cs_data, dict) and (v0 := str(cs_data.get("Version") or "").split("-", 1)[0]).isdigit() and int(v0) >= 2
-    fg = bool(refresh >= TUNE_FG_MIN_HZ and (upscale is not None if cs_sparse else (upscale and "frameGenerationMode" in upscale)) and ((preset.get("cs") or {}).get("Upscaling") or {}).get("frameGenerationMode", 1) != 0) if refresh else None  # a C1 FG-off winner turns FG off
+    cs_v2 = isinstance(cs_data, dict) and (v0 := str(cs_data.get("Version") or "").split("-", 1)[0]).isdigit() and int(v0) >= 2
+    fg = bool(refresh >= TUNE_FG_MIN_HZ and (upscale is not None if cs_v2 else (upscale and "frameGenerationMode" in upscale)) and ((preset.get("cs") or {}).get("Upscaling") or {}).get("frameGenerationMode", 1) != 0) if refresh else None  # a C1 FG-off winner turns FG off
     notes = (["Community Shaders SettingsUser.json not found; upscaling and frame generation skipped"] if not cs else ["Community Shaders Upscaling settings missing or empty; skipped"] if not upscale else []) + (["display refresh unknown; frame limit and Community Shaders upscaling skipped"] if not refresh else ["frame generation disabled below 200 Hz"] if 120 <= refresh < 200 else [])
     frame_limit = None if not refresh else int(fps) if fps is not None else vrr_frame_cap(refresh, fg) if vrr_value is True else refresh // 2 if fg else refresh
     render = {("Main", "LogLevel"): "message", ("Render", "Fullscreen"): "false", ("Render", "Borderless"): "true", ("Render", "BorderlessUpscale"): "false", ("Render", "EnableVSync"): "true", ("Render", "VSyncPresentInterval"): "1", ("Render", "EnableTearing"): "false", ("Render", "SwapEffect"): "flip_discard", ("Render", "SwapBufferCount"): "3", ("Render", "MaxFrameLatency"): "1", ("Render", "FramerateLimitMode"): "0", ("Render", "UIFramerateLimitMain"): "60", ("Render", "LoadingScreenFramerateLimit"): "60", **{("Render", k): "120" for k in ("UIFramerateLimit", "UIFramerateLimitMap", "UIFramerateLimitInventory")}, ("HAVOK", "Enabled"): "true", ("HAVOK", "DynamicMaxTimeScaling"): "true", ("HAVOK", "MinimumFramerate"): "40", ("HAVOK", "PhysicsDamagePatch"): "true", ("HAVOK", "PerformanceMode"): "false"}
@@ -534,11 +534,8 @@ def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=N
     ini_settings = {"settings.ini": {("General", "LocalSettings"): "true", ("General", "LocalSaves"): "true"}, "Skyrim.ini": {("General", "bUseCombinedObjects"): "1", ("General", "bAlwaysActive"): "1", ("General", "uGridsToLoad"): "5", ("General", "uExterior Cell Buffer"): "36", ("Display", "iShadowMapResolutionPrimary"): "4096", ("Decals", "uMaxSkinDecalPerActor"): "100", ("Papyrus", "fUpdateBudgetMS"): "1.2", ("Papyrus", "fExtraTaskletBudgetMS"): "1.2", ("Papyrus", "fPostLoadUpdateTimeMS"): "500", ("Papyrus", "bEnableLogging"): "0", ("Papyrus", "bEnableTrace"): "0"}, "SkyrimPrefs.ini": {("Display", "bFull Screen"): "0", ("Display", "bBorderless"): "1", ("Display", "iVSyncPresentInterval"): "0", ("Display", "iShadowMapResolution"): "4096", ("Display", "fShadowDistance"): "10000", ("Display", "bDrawLandShadows"): "1", ("Display", "iReflectionResolutionDivider"): "1", ("Particles", "iMaxDesired"): "2000", ("Decals", "uMaxDecals"): "2000", ("Display", "fInteriorShadowDistance"): "3000", ("Display", "bFXAAEnabled"): "0", ("Display", "bUsePrecipitationOcclusion"): "1", ("Display", "bEnableImprovedSnow"): "1", ("Display", "bEnableProjecteUVDiffuseNormals"): "1", ("Display", "bToggleSparkles"): "1", ("Display", "bUseTAA"): "0", ("Display", "bSAOEnable"): "0", ("Display", "bScreenSpaceReflectionEnabled"): "0", ("LOD", "fLODFadeOutMultObjects"): "15", ("LOD", "fLODFadeOutMultItems"): "10", ("LOD", "fLODFadeOutMultActors"): "10"}}
     if width and height: ini_settings["SkyrimPrefs.ini"].update({("Display", "iSize W"): str(int(width)), ("Display", "iSize H"): str(int(height))})
     for fn, secs in (preset.get("ini") or {}).items(): ini_settings.setdefault(fn, {}).update({(sec, k): str(v) for sec, keys in secs.items() for k, v in keys.items()})
-    # cs2: Community Shaders 2.x sparse feature keys; a 1.x SettingsUser.json lacks them, so they apply only to a sparse file
-    preset_cs, updates = {(s, k): v for blk in ("cs", "cs2") if blk == "cs" or cs_sparse for s, keys in (preset.get(blk) or {}).items() for k, v in keys.items()}, defaultdict(dict)
-    if (papyrus := _find_config(ctx, "SKSE/Plugins/PapyrusTweaks.ini")):  # high script load: only keys the installed file carries
-        have = _tune_values(_tune_text(papyrus)[0])
-        if (keys := [k for k in (("Experimental", "bSpeedUpNativeCalls"), ("Experimental", "bIgnoreMemoryLimit")) if (k[0].casefold(), k[1].casefold()) in have]): updates[papyrus].update(dict.fromkeys(keys, "true"))
+    # cs2: Community Shaders 2.x feature keys, merged only when SettingsUser.json says Version 2 or later (cs_v2); a 1.x file never gains them
+    preset_cs, updates = {(s, k): v for blk in ("cs", "cs2") if blk == "cs" or cs_v2 for s, keys in (preset.get(blk) or {}).items() for k, v in keys.items()}, defaultdict(dict)
     if _find_config(ctx, "SKSE/Plugins/NGIO-NG.dll"): updates[_find_config(ctx, "SKSE/Plugins/GrassControl.ini") or ctx.mo2 / "overwrite" / "SKSE" / "Plugins" / "GrassControl.ini"][("Debug", "Asked-Enable-Raycast-Warning")] = "true"
     for dll, rel, sec, k, v in (("ImmersiveEquipmentDisplays.dll", "ImmersiveEquipmentDisplays.ini", "GUI", "DisableIntroBanner", "true"), ("OpenAnimationReplacer.dll", "OpenAnimationReplacer.ini", "UI", "bShowWelcomeBanner", "false"), ("ImmersiveEquipmentDisplays.dll", "ImmersiveEquipmentDisplays.ini", "General", "LogLevel", "message"), ("AnimationMotionRevolution.dll", "AnimationMotionRevolution.ini", "Debug", "uLogLevel", "2"), ("CBPCSystem.ini", "CBPCSystem.ini", "", "SkipFramesPelvis", "0"), ("CBPCSystem.ini", "CBPCSystem.ini", "", "ActorBounceDistance", "4096")):
         if _find_config(ctx, "SKSE/Plugins/" + dll) or _find_config(ctx, "SKSE/Plugins/" + rel):
@@ -572,18 +569,18 @@ def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=N
             files.append({"path": str(target), "settings": rows, "changed": True})
     cs_entries = []
     def cs_set(sec, k, new):
-        block = cs_data.setdefault(sec, {}) if cs_sparse and sec not in cs_data else cs_data.get(sec)
-        if not isinstance(block, dict) or (not cs_sparse and k not in block): raise ValueError(f"Community Shaders {sec}/{k} missing from SettingsUser.json; tune cannot set owned keys")
+        block = cs_data.setdefault(sec, {}) if cs_v2 and sec not in cs_data else cs_data.get(sec)
+        if not isinstance(block, dict) or (not cs_v2 and k not in block): raise ValueError(f"Community Shaders {sec}/{k} missing from SettingsUser.json; tune cannot set owned keys")
         old = block.get(k)
         new = bool(new) if isinstance(old, bool) else new
         cs_entries.append({"section": sec, "key": k, "old": old, "new": new})
         if old != new or type(old) is not type(new): block[k] = new
-    if cs and (upscale is not None if cs_sparse else upscale) and refresh:
+    if cs and (upscale is not None if cs_v2 else upscale) and refresh:
         desired = {"frameGenerationForceEnable": 0, "frameGenerationAllowInMenus": False, "frameLimitMode": 0, "presetDLSS": 0, "sharpnessEnabledDLSS": False, "reflexUseFPSLimit": False,
                    **dict.fromkeys(("reflexLowLatencyMode", "reflexLowLatencyBoost"), nvidia),
-                   **({"reflexUseMarkersToOptimize": nvidia} if cs_sparse or "reflexUseMarkersToOptimize" in upscale else {}),  # older CS builds lack the markers key
+                   **({"reflexUseMarkersToOptimize": nvidia} if cs_v2 or "reflexUseMarkersToOptimize" in upscale else {}),  # older CS builds lack the markers key
                    **({"upscaleMethod": 3, "qualityMode": 0} if nvidia_rtx else {}), **{k: v for (s, k), v in preset_cs.items() if s == "Upscaling"}, "frameGenerationMode": int(fg)}  # fg already folds the preset in; below 200 Hz it stays off
-        if not cs_sparse and (missing := [k for k in desired if k not in upscale]): raise ValueError("Community Shaders Upscaling keys missing from SettingsUser.json, tune cannot set owned keys: " + ", ".join(missing))
+        if not cs_v2 and (missing := [k for k in desired if k not in upscale]): raise ValueError("Community Shaders Upscaling keys missing from SettingsUser.json, tune cannot set owned keys: " + ", ".join(missing))
         for k, v in desired.items(): cs_set("Upscaling", k, v)
     if cs and isinstance(cs_data, dict):
         for (sec, k), v in {**CS_FEATURE_SETTINGS, **{k: v for k, v in preset_cs.items() if k[0] != "Upscaling"}}.items(): cs_set(sec, k, v)

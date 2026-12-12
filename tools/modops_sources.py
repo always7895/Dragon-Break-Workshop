@@ -379,9 +379,9 @@ def discover_renewal_spec(ctx, *, discover=False, save_mode="active_save", slots
                 item = {**info.get(kc.get("modid"), {}), **kc, "category": sl.get("category", "Core")}
                 if hit := cached(item.get("modid"), item.get("fileid")): item.setdefault("archive", hit.name)
                 if discover and (pref := resolve_preferred_source(item, mirrors=mirrors, github_fn=github_fn)).get("sha256"):  # pinned only: auto
-                    item.update({k: pref[k] for k in ("repo", "tag", "archive", "url", "sha256") if k in pref}, preferred_source=PREFERRED)
+                    item.update({k: pref[k] for k in ("repo", "tag", "archive", "url", "sha256") if pref.get(k) is not None}, preferred_source=PREFERRED)
                 elif discover and pref.get("archive") and not item.get("modid"):  # GitHub-only: the owner-clicked asset reaches _locate_archive
-                    item.update(tag=pref["tag"], archive=pref["archive"])
+                    item.update({k: pref[k] for k in ("tag", "archive") if pref.get(k) is not None})
                 cands.append(_cand_from_entry(item, cid, quality_tier=kc.get("quality_tier", 2),
                              supersedes=kc.get("supersedes", ()), save_safe=ssafe, pin_verified=is_pinned(item)))
         if cur_id:
