@@ -388,9 +388,10 @@ class StaticScope(unittest.TestCase):
         ]
         self.assertEqual([], bad_reg_calls)
         hw_tree = ast.parse((TOOLS / "modops_hardware.py").read_text(encoding="utf-8"))
-        writers = {f.name for f in hw_tree.body if isinstance(f, ast.FunctionDef) for c in ast.walk(f) if isinstance(c, ast.Call) and isinstance(c.func, ast.Attribute)
-                   and isinstance(c.func.value, ast.Name) and c.func.value.id == "winreg" and c.func.attr in ("CreateKeyEx", "SetValueEx", "DeleteValue")}
-        self.assertEqual({"_reg_write"}, writers)  # every registry write passes the OS_REG_WRITABLE check
+        is_w = lambda c: isinstance(c, ast.Call) and isinstance(c.func, ast.Attribute) and isinstance(c.func.value, ast.Name) and c.func.value.id == "winreg" and c.func.attr in ("CreateKeyEx", "SetValueEx", "DeleteValue")
+        inside = {id(c) for f in ast.walk(hw_tree) if isinstance(f, ast.FunctionDef) and f.name == "_reg_write" for c in ast.walk(f)}
+        self.assertTrue(inside)
+        self.assertEqual([], [c.lineno for c in ast.walk(hw_tree) if is_w(c) and id(c) not in inside])  # every registry write, at any depth, passes the OS_REG_WRITABLE check
         self.assertEqual({hw.OS_REGISTRY[k][:3] for k in ("game_mode", "game_dvr", "mpo")}, hw.OS_REG_WRITABLE)
         boot_mod = __import__("modops_bootstrap")
         self.assertEqual(r"SOFTWARE\Bethesda Softworks\Skyrim Special Edition", boot_mod.BethesdaRegistry.KEY)

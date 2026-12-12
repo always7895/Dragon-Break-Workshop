@@ -815,3 +815,40 @@ def doctor_lines(rep):
             f"[doctor] rule logs: {e4_text}",
             f"[doctor] saves: {saves.get('status')} ({len(saves.get('saves') or ())} checked)",
             f"[doctor] crash: {crash.get('status')} {crash.get('module') or ''} {[h['code'] for h in crash.get('hints') or ()]}"]
+ESL_DIRECT, ESL_MAX_NEW = range(0x800, 0x1000), 2048
+def audit_esl_compact_candidates(ctx, *, limit=50):
+    """Read-only: active full-slot .esp plugins (full_active) that could take the ESL flag as they are (new FormIDs 0x800-0xFFF) or after
+    FormID compaction (<= 2048 new records). Voice/SEQ files and dependents block only compaction, which renumbers FormIDs."""
+    from modops_shared import active_plugins_list
+    from modops_vfs_engine import BASE_PLUGINS, ESL_FLAG, iter_records, ordered_mods, read_tes4
+    skip, heads, rows, errors, where = {p.casefold() for p in BASE_PLUGINS}, {}, [], [], {}
+    for mod, root in [(m, Path(ctx.mo2) / "mods" / m) for m in ordered_mods(ctx.profile_dir)] + [("<overwrite>", Path(ctx.mo2) / "overwrite")]:  # one listing per mod; the last provider wins
+        if root.is_dir() and not root.is_symlink(): where.update({p.name.casefold(): (mod, p) for p in root.iterdir() if p.suffix.casefold() in (".esp", ".esm", ".esl") and p.is_file() and not p.is_symlink()})
+    for name in active_plugins_list(ctx.profile_dir):
+        if (hit := where.get(name.casefold())) is None: continue
+        try:
+            with hit[1].open("rb") as f: heads[name] = (hit, read_tes4(f, hit[1].stat().st_size))
+        except (OSError, ValueError) as exc: errors.append({"plugin": name, "error": str(exc)[:160]})
+    deps = {m.casefold() for _, h in heads.values() for m in h["masters"]}
+    for name, ((mod, path), h) in heads.items():
+        if not (low := name.casefold()).endswith(".esp") or low in skip or low.startswith("cc") or h["flags"] & ESL_FLAG: continue
+        new, cellw, own = [], False, len(h["masters"])
+        try:
+            with path.open("rb") as f:
+                for _pos, kind, _fl, fid, _end, _dial in iter_records(f, path.stat().st_size, h["start"]):
+                    if fid and fid >> 24 >= own:
+                        new.append(fid & 0xFFFFFF)
+                        cellw |= kind in (b"CELL", b"WRLD")
+                        if len(new) > ESL_MAX_NEW: break  # bounded: already over the ESL limit
+        except (OSError, ValueError) as exc:
+            errors.append({"plugin": name, "error": str(exc)[:160]})
+            continue
+        direct = all(i in ESL_DIRECT for i in new)
+        voice = (path.parent / "seq" / (path.stem + ".seq")).is_file() or (path.parent / "sound" / "voice" / name).is_dir()
+        why = ("RECORD_COUNT_OVER_2048" if len(new) > ESL_MAX_NEW else "NEW_CELL_OR_WRLD" if cellw else None if direct else "HAS_VOICE_OR_SEQ" if voice else "IS_MASTER_FOR_OTHERS" if low in deps else None)
+        rows.append({"plugin": name, "mod": mod, "new_records": len(new), "verdict": "ineligible" if why else "direct_esl_safe" if direct else "compactable_esl", **({"ineligible_reason": why} if why else {})})
+    pick = lambda v: [r["plugin"] for r in rows if r["verdict"] == v]
+    direct, comp, bad = pick("direct_esl_safe"), pick("compactable_esl"), [r for r in rows if "ineligible_reason" in r]
+    return {"schema": "modops.esl-audit.v1", "read_only": True, "full_active": len(rows), "direct_esl_safe": len(direct), "compactable_esl": len(comp),
+            "potential_slots_freed": len(direct) + len(comp), "ineligible": len(bad), "reasons": dict(Counter(r["ineligible_reason"] for r in bad)),
+            "direct": direct[:limit], "compactable": comp[:limit], "ineligible_rows": bad[:limit], "errors": errors[:limit]}

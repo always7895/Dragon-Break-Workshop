@@ -841,3 +841,37 @@ def execute_renewal(ctx, spec, *, save_mode="active_save", execute=False, state_
     rep["executed"] = True
     atomic_replace_bytes(prof / "modops-renew-receipt.json", (json.dumps(rep, ensure_ascii=False, indent=2) + "\n").encode("utf-8"), make_parents=True)
     return rep
+def reclaim_retired_mods(ctx, retired_names, *, dry_run=True, snapshot_fn=None):
+    """Free disk held by retired mods: a plain MO2/mods folder that modlist.txt does not enable and no enabled catalogue entry names,
+    plus its download archive when no enabled entry pins it. dry_run (the default) only reports; a real run snapshots the profile first."""
+    mods = (Path(ctx.mo2) / "mods").resolve()
+    on = {ln[1:].strip().casefold() for ln in (Path(ctx.profile_dir) / "modlist.txt").read_text(encoding="utf-8-sig").splitlines() if ln.startswith("+")}
+    cat = [e for e in json.loads(Path(ctx.catalogue).read_bytes().decode("utf-8-sig")).get("entries", ()) if isinstance(e, dict) and e.get("enabled", True)]
+    ref_names, ref_arcs = {str(e.get("name", "")).casefold() for e in cat}, {str(e.get("archive") or "").casefold() for e in cat} - {""}
+    dl, rows, refused, arcs = Path(getattr(ctx, "downloads", None) or Path(ctx.mo2) / "downloads"), [], [], set()
+    for name in dict.fromkeys(map(str, retired_names)):
+        d = mods / name
+        why = ("UNSAFE_NAME" if not _bare(name) else "ENABLED_IN_MODLIST" if name.casefold() in on else "REFERENCED_BY_CATALOGUE" if name.casefold() in ref_names
+               else "NOT_A_PLAIN_DIR" if not d.is_dir() or d.is_symlink() or getattr(os.lstat(d), "st_file_attributes", 0) & 0x400 or not d.resolve().is_relative_to(mods) or d.resolve().parent != mods else None)
+        if why:
+            refused.append({"mod": name, "reason": why})
+            continue
+        meta = (d / "meta.ini").read_text(encoding="utf-8-sig", errors="replace") if (d / "meta.ini").is_file() else ""
+        an = Path(m.group(1).strip().replace("\\", "/")).name if (m := re.search(r"^installationFile=(.+)$", meta, re.M)) else ""
+        arc = dl / an if _bare(an) and an.casefold() not in ref_arcs and an.casefold() not in arcs and (dl / an).is_file() and not (dl / an).is_symlink() else None
+        if arc: arcs.add(an.casefold())
+        rows.append({"mod": name, "path": str(d), "bytes": sum(os.lstat(os.path.join(r, f)).st_size for r, _, fs in os.walk(d) for f in fs),
+                     "archive": str(arc) if arc else None, "archive_bytes": arc.stat().st_size if arc else 0})
+    rep = {"dry_run": bool(dry_run), "candidates": rows, "refused": refused, "reclaimable_mb": round(sum(r["bytes"] + r["archive_bytes"] for r in rows) / 2**20, 1),
+           "reclaimed_mods": [], "reclaimed_archives": [], "freed_bytes": 0, "snapshot": None}
+    if dry_run or not rows: return rep
+    rep["snapshot"] = str((snapshot_fn or (lambda: __import__("modops").snapshot(ctx)))())
+    for r in rows:
+        _rmtree(r["path"])
+        rep["reclaimed_mods"].append(r["mod"])
+        rep["freed_bytes"] += r["bytes"]
+        if r["archive"]:
+            for q in (Path(r["archive"]), Path(r["archive"] + ".meta")): q.unlink(missing_ok=True)
+            rep["reclaimed_archives"].append(Path(r["archive"]).name)
+            rep["freed_bytes"] += r["archive_bytes"]
+    return rep

@@ -293,7 +293,7 @@ def _reg_read(hive, key, name):
         with winreg.OpenKey(_hive(hive), key, 0, winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as h:
             if name is None: return [winreg.EnumKey(h, i) for i in range(winreg.QueryInfoKey(h)[0])]
             v, t = winreg.QueryValueEx(h, name)
-            return v if t in (winreg.REG_DWORD, winreg.REG_BINARY, winreg.REG_SZ) else {"regtype": t}
+            return (b"" if v is None else v) if t == winreg.REG_BINARY else v if t in (winreg.REG_DWORD, winreg.REG_SZ) else {"regtype": t}  # CPython reads a zero-length REG_BINARY as None
     except FileNotFoundError: return None
 def _reg_write(hive, key, name, value):
     """REG_DWORD on an OS_REG_WRITABLE value only; None deletes the value (it was absent before apply)."""

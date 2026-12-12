@@ -148,11 +148,11 @@ def write_click_list_html(path, title, rows):
     side = out.with_name(out.stem + ".sidecar.json") if out.suffix.casefold() == ".json" else out.with_suffix(".json")
     atomic_replace_bytes(side, (json.dumps({"title": title, "count": len(rows), "rows": rows}, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
     return str(out)
-def _gql_category_mods(query_fn, category, *, term=None, count=40, calls=None, cap=TIER_1_CALL_CAP):
+def _gql_category_mods(query_fn, category, *, term=None, count=40, calls=None, cap=TIER_1_CALL_CAP, offset=0):
     if calls is not None and calls[0] >= cap: return []
     flt = ['gameId: [{ value: "1704", op: EQUALS }]', 'adultContent: [{ value: false, op: EQUALS }]'] + (
         [f'categoryName: [{{ value: {json.dumps(category)}, op: EQUALS }}]'] if category else []) + ([f'name: [{{ value: {json.dumps(term)}, op: WILDCARD }}]'] if term else [])
-    q = "query { mods(filter: { " + ", ".join(flt) + f" }}, count: {int(count)}, sort: [{{ endorsements: {{ direction: DESC }} }}]) {{ nodes {{ modId name version updatedAt endorsements downloads status adultContent modCategory {{ name }} summary }} }} }}"
+    q = "query { mods(filter: { " + ", ".join(flt) + f" }}, count: {int(count)}" + (f", offset: {int(offset)}" if offset else "") + ", sort: [{ endorsements: { direction: DESC } }]) { nodes { modId name version updatedAt endorsements downloads status adultContent modCategory { name } summary } } }"
     if calls is not None: calls[0] += 1
     return [n for n in (((query_fn(q, {}) or {}).get("mods") or {}).get("nodes") or []) if isinstance(n, dict) and n.get("adultContent") is not True and str(n.get("status", "published")).casefold() == "published"]
 def _batched(keys, single, frag, pick, *, key, query_fn, calls, cap):
@@ -179,12 +179,16 @@ def _pick_main(files):
     mains = [f for f in norm if str(f.get("category", f.get("categoryId", ""))).upper() in add.MAIN and type(f.get("fileId")) is int and f["fileId"] > 0]
     ok = [f for f in mains if not _bad_rt(" ".join(str(f.get(k) or "") for k in ("name", "version")), str(f.get("name") or ""))]
     return max(ok or mains, key=lambda f: f["fileId"]) if (ok or mains) else None
+CURATE_TIERS, CURATE_CALL_MAX, CURATE_CACHE = (2000, 2500, 3000), 600, "modops.curation-cache.v1"
 def curate_tier_batch(ctx, target_tier=2000, *, target_count=500, discover=True, max_calls=50,
                       output_path=None, click_output=None, apply=False, query_fn=None,
-                      files_fn=None, contents_fn=None, slots_path=None, github_fn=None):
-    """Curate an ESL-biased (>90%) Tier-2000+ candidate batch via Tier-1 Nexus GraphQL v2."""
+                      files_fn=None, contents_fn=None, slots_path=None, github_fn=None, cache_path=None):
+    """Curate an ESL-biased (>90%) Tier 2000/2500/3000 batch via Tier-1 Nexus GraphQL v2, rotating categories by quota.
+    A modid cache (cache_path, else beside the --output/--apply batch file) resumes paging
+    and skips inspected mods; a bare dry run writes nothing."""
     import modops, modops_size as size
-    from modops_shared import atomic_replace_bytes
+    from modops_shared import atomic_replace_bytes, read_json_or, write_json
+    if target_tier not in CURATE_TIERS: raise ValueError(f"target_tier must be one of {CURATE_TIERS}")
     if community_policy().get("allow_nsfw") is True: raise SourceRefused("NSFW_POLICY_NOT_ALLOWED")
     cfg, cat_path = _slots_cfg(slots_path), Path(ctx.catalogue)
     catalogue = json.loads(cat_path.read_bytes().decode("utf-8-sig"))
@@ -193,74 +197,103 @@ def curate_tier_batch(ctx, target_tier=2000, *, target_count=500, discover=True,
     used_ids = {e["modid"] for e in existing if type(e.get("modid")) is int}
     used_names = {str(e.get("name", "")).casefold() for e in existing}
     used_plugs = {str(p).casefold() for e in existing for p in e.get("plugins", ()) if isinstance(p, str)}
-    qfn, cap, calls, mirrors = (query_fn or modops.nexus_query), min(int(max_calls), TIER_1_CALL_CAP), [0], load_direct_mirrors()
+    qfn, calls, mirrors = (query_fn or modops.nexus_query), [0], load_direct_mirrors()
+    cap = max(0, min(int(max_calls), CURATE_CALL_MAX))
     excl_pats = [re.compile(p, re.I) for p in cfg.get("exclude_patterns", ())]
     base_bud = modops.plugin_budget(
         [e for e in existing if e.get("enabled", True) and e.get("tier", 1000) <= target_tier], ctx
     )
     max_non_esl = min(max(0, 244 - base_bud["full"]), target_count // 10)
-    light_left, raw_pool = max(0, 3800 - base_bud["light"]), []
+    light_left = max(0, 3800 - base_bud["light"])
+    mo2 = getattr(ctx, "mo2", None)
+    out_file = Path(output_path) if output_path else (Path(mo2) / "modops" / f"tier-{target_tier}-batch.json" if mo2 and apply else None)
+    cache_file = Path(cache_path) if cache_path else out_file and out_file.with_name(out_file.stem + ".cache.json")
+    cache = read_json_or(cache_file) if cache_file else None
+    if not isinstance(cache, dict) or cache.get("schema") != CURATE_CACHE:
+        cache = {"schema": CURATE_CACHE, "mods": {}, "offsets": {}}
+    # str(modid) -> node fields, then fileid/plugins/has_contents/rejected_reason/preferred_source once inspected
+    pool = cache["mods"]
+    def eligible(mid, r):
+        txt = r["name"] + " " + r["summary"]
+        return (mid not in used_ids and not r.get("rejected_reason") and not any(p.search(txt) for p in excl_pats) and not _bad_rt(txt)
+                and not add._exclusive(catalogue, rules, mid, name=r["name"], category=r["nexus_category"])[1])
     if discover:
         cats = cfg.get("tier_expansion_categories", ())
-        per_cat = max(12, min(60, (target_count * 2) // max(1, len(cats))))
+        qsum = sum(r.get("quota", 1) for r in cats) or 1
+        reserve = -(-(target_count + 120) // 35) - (-(target_count + 40) // 35)  # calls kept for files and contents
         for row in cats:
-            if calls[0] >= cap or len(raw_pool) >= target_count * 2: break
-            for nd in _gql_category_mods(qfn, row["nexus_category"], count=per_cat, calls=calls, cap=cap):
-                mid, nm = nd.get("modId"), str(nd.get("name") or "")
-                txt, excl = nm + " " + str(nd.get("summary") or ""), add._exclusive(catalogue, rules, mid, name=nm, category=row["nexus_category"])[1]
-                if type(mid) is not int or mid <= 0 or mid in used_ids or any(p.search(txt) for p in excl_pats) or _bad_rt(txt) or excl:
-                    continue
-                used_ids.add(mid)
-                raw_pool.append((nd, row["category"], row["nexus_category"]))
-    files_map = _batch_mod_files(
-        [nd["modId"] for nd, _, _ in raw_pool[:target_count + 120]],
-        query_fn=qfn, files_fn=files_fn, calls=calls, cap=cap,
-    )
-    picked = [
-        (nd, cat_str, nx_cat, ch) for nd, cat_str, nx_cat in raw_pool
-        if (ch := _pick_main(files_map.get(nd["modId"]))) is not None
-    ][:target_count + 40]
-    cont_map = _batch_mod_contents(
-        [(nd["modId"], ch["fileId"]) for nd, _, _, ch in picked],
-        query_fn=qfn, contents_fn=contents_fn, calls=calls, cap=cap,
-    )
-    dl_idx = _dl_index(ctx)
-    batch_entries, click_rows, non_esl_used, light_used = [], [], 0, 0
-    for nd, cat_str, nx_cat, ch in picked:
-        if len(batch_entries) >= target_count: break
-        mid, fid = nd["modId"], ch["fileId"]
-        if (paths := cont_map.get(fid)) is None: continue  # unknown contents could hide full plugins (live: USSEP counted as ESL)
-        man = add.manifest_paths(paths) if paths else {"known": True, "plugins": [], "dlls": []}
-        ftxt = " ".join(str(ch.get(k) or "") for k in ("name", "version")) + " " + str(nd.get("summary") or "")
-        if man["dlls"] and _bad_rt(ftxt, str(ch.get("name") or "")):
+            if calls[0] >= cap - reserve or sum(eligible(int(k), r) for k, r in pool.items()) >= target_count * 2: break
+            key, quota, made = row.get("nexus_category") or f"term:{row.get('term')}", row.get("quota", 1), calls[0]
+            n, off = max(1, min(100, round(2 * target_count * quota / qsum))), cache["offsets"].get(key, 0)
+            nodes = _gql_category_mods(qfn, row.get("nexus_category"), term=row.get("term"), count=n,
+                                       calls=calls, cap=cap, offset=off)
+            if calls[0] > made: cache["offsets"][key] = off + n  # the next run pages on
+            for i, nd in enumerate(nodes):
+                if type(mid := nd.get("modId")) is int and mid > 0 and str(mid) not in pool:
+                    pool[str(mid)] = {
+                        "name": str(nd.get("name") or ""), "summary": str(nd.get("summary") or ""), "version": nd.get("version"),
+                        "category": row["category"], "nexus_category": row.get("nexus_category") or row.get("term"),
+                        "rank": (off + i + 0.5) / quota,
+                    }
+    order = sorted((m for k, r in pool.items() if eligible(m := int(k), r)),
+                   key=lambda m: (pool[str(m)]["rank"], m))[:target_count + 120]
+    need = [m for m in order if "fileid" not in pool[str(m)]]
+    fm = _batch_mod_files(need, query_fn=qfn, files_fn=files_fn, calls=calls, cap=cap)
+    for m in (m for m in need if m in fm):
+        if (ch := _pick_main(fm[m])):
+            pool[str(m)].update(fileid=ch["fileId"], file_name=str(ch.get("name") or ""), file_version=ch.get("version"))
+        else:
+            pool[str(m)].update(fileid=None, rejected_reason="NO_MAIN_FILE")
+    picked = [m for m in order if pool[str(m)].get("fileid")][:target_count + 40]
+    need = [(m, pool[str(m)]["fileid"]) for m in picked if "has_contents" not in pool[str(m)]]
+    cm = _batch_mod_contents(need, query_fn=qfn, contents_fn=contents_fn, calls=calls, cap=cap)
+    for m, fid in (p for p in need if p[1] in cm):
+        r, paths = pool[str(m)], cm[fid]
+        if paths is None:  # unknown contents could hide full plugins (live: USSEP counted as ESL)
+            r.update(has_contents=False, rejected_reason="UNKNOWN_CONTENTS")
             continue
-        plugs = [p for p in man["plugins"] if p.casefold() not in used_plugs]
-        if len(plugs) != len(man["plugins"]): continue
-        fn_low = str(ch.get("name") or "").casefold()
+        man = add.manifest_paths(paths) if paths else {"plugins": [], "dlls": []}
+        r.update(has_contents=True, plugins=man["plugins"], dlls=bool(man["dlls"]))
+        if r["dlls"] and _bad_rt(f"{r['file_name']} {r.get('file_version') or ''} {r['summary']}", r["file_name"]):
+            r["rejected_reason"] = "BAD_RUNTIME"
+    dl_idx = _dl_index(ctx)
+    batch_entries, click_rows, non_esl_used, light_used, by_cat = [], [], 0, 0, {}
+    for mid in picked:
+        if len(batch_entries) >= target_count: break
+        if (r := pool[str(mid)]).get("rejected_reason") or not r.get("has_contents"): continue
+        fid, plugs = r["fileid"], [p for p in r["plugins"] if p.casefold() not in used_plugs]
+        if len(plugs) != len(r["plugins"]): continue
+        fn_low = r["file_name"].casefold()
         is_esl = not plugs or all(p.casefold().endswith(".esl") for p in plugs) or ("esl" in fn_low and "esp" in fn_low)
         if (not is_esl and non_esl_used + len(plugs) > max_non_esl) or (is_esl and plugs and light_used + len(plugs) > light_left):
             continue
         used_plugs.update(p.casefold() for p in plugs)
         if not is_esl: non_esl_used += len(plugs)
         elif plugs: light_used += len(plugs)
-        name = _safe_name(nd.get("name"), mid, used_names)
-        ver = str(ch.get("version") or nd.get("version") or "1.0")
+        name = _safe_name(r["name"], mid, used_names)
+        ver = str(r.get("file_version") or r.get("version") or "1.0")
         cached = dl_idx["by_id"].get((mid, fid)) if isinstance(fid, int) and fid > 0 else dl_idx["by_mod"].get(mid)
         url = _nx_files(mid, fid)
         entry = {
             "name": name, "kind": "nexus", "modid": mid, "fileid": fid, "version": ver,
-            "file_name": str(ch.get("name") or ""), "file_version": ver, "plugins": plugs,
+            "file_name": r["file_name"], "file_version": ver, "plugins": plugs,
             "light": True if (plugs and is_esl) else (False if plugs else None),
-            "category": cat_str, "tier": target_tier, "requires": [], "cht": None,
+            "category": r["category"], "tier": target_tier, "requires": [], "cht": None,
             "archive": cached.name if cached else "", "runtime_evidence": "Tier-1 GraphQL v2 metadata curated",
-            "why": f"tier-{target_tier} curation ({nx_cat})", "sources": [url],
+            "why": f"tier-{target_tier} curation ({r['nexus_category']})", "sources": [url],
         }
-        pref = resolve_preferred_source(entry, mirrors=mirrors, github_fn=github_fn)
+        if "preferred_source" not in r:
+            pref = resolve_preferred_source(entry, mirrors=mirrors, github_fn=github_fn)
+            r["preferred_source"] = pref if pref.get("sha256") else None
+        pref = r["preferred_source"] or {}
         if pref.get("sha256") and not modops.version_newer(ver, pref["tag"]):  # a pinned mirror no older than Nexus installs unattended
-            entry.update(kind="github", preferred_source=PREFERRED, version=pref["tag"], **{k: pref[k] for k in ("repo", "tag", "archive", "url", "sha256")})
+            entry.update(kind="github", preferred_source=PREFERRED, auto_download=True, version=pref["tag"],
+                         **{k: pref[k] for k in ("repo", "tag", "archive", "url", "sha256")})
         batch_entries.append(entry)
+        by_cat[r["nexus_category"]] = by_cat.get(r["nexus_category"], 0) + 1
         if not cached and entry["kind"] == "nexus":
-            click_rows.append({"modid": mid, "fileid": fid, "name": name, "category": nx_cat, "url": url, "reason": "CLICK_REQUIRED"})
+            click_rows.append({"modid": mid, "fileid": fid, "name": name, "category": r["nexus_category"],
+                               "url": url, "reason": "CLICK_REQUIRED"})
     grown, grow_ok, grow_err = None, False, None
     if batch_entries:
         try:
@@ -272,17 +305,17 @@ def curate_tier_batch(ctx, target_tier=2000, *, target_count=500, discover=True,
     batch_doc = {
         "schema": "modops.tier-batch.v1", "target_tier": target_tier, "count": len(batch_entries),
         "api_calls": calls[0], "esl_bias_pct": te.get("esl_bias_pct"), "auto_direct": sum(e["kind"] == "github" for e in batch_entries),
-        "grow_ok": grow_ok, "grow_error": grow_err, "readiness": te, "entries": batch_entries,
+        "by_category": by_cat, "grow_ok": grow_ok, "grow_error": grow_err, "readiness": te, "entries": batch_entries,
     }
-    mo2 = getattr(ctx, "mo2", None)
-    out_file = Path(output_path) if output_path else (Path(mo2) / "modops" / f"tier-{target_tier}-batch.json" if mo2 and apply else None)
     if out_file:
         atomic_replace_bytes(out_file, (json.dumps(batch_doc, ensure_ascii=False, indent=2) + "\n").encode("utf-8"), make_parents=True)
+    if cache_file: write_json(cache_file, cache)
     click_file = Path(click_output) if click_output else (Path(mo2) / "modops" / f"modops-nexus-click-tier{target_tier}.html" if mo2 and apply else None)
     click_written = write_click_list_html(click_file, f"Dragon Break Workshop — Tier {target_tier} Nexus downloads", click_rows) if click_file else None
     applied = bool(apply and grow_ok and batch_entries)
     if applied: modops._backup_write_catalogue(cat_path, grown)
     return {**batch_doc, "applied": applied, "batch_file": str(out_file) if out_file else None,
+            "cache_file": str(cache_file) if cache_file else None, "cached_mods": len(pool),
             "click_page": click_written, "click_count": len(click_rows)}
 def _cand_from_entry(e, cid, *, quality_tier=1, supersedes=(), save_safe=True, pin_verified=True):
     plugs = [p for p in e.get("plugins", ()) if isinstance(p, str)]
@@ -387,6 +420,8 @@ def discover_renewal_spec(ctx, *, discover=False, save_mode="active_save", slots
         if cur_id:
             slots[sid] = mk_slot(cur_id, sl.get("nexus_category"), sl.get("search_terms", ()), sl.get("category"), cands)
     cat_to_nx = {c["category"]: c["nexus_category"] for c in cfg.get("tier_expansion_categories", ()) if c.get("category") and c.get("nexus_category")}
+    kq = {kc["modid"]: kc.get("quality_tier", 1) for sl in cfg.get("slots", ()) for kc in sl.get("known_candidates", ()) if type(kc.get("modid")) is int}
+    qt = lambda e: kq.get(e.get("modid"), e.get("quality_tier", 1))
     for eg in rules.get("exclusive_groups", ()):
         if (gid := f"exclusive-{eg.get('group', 'group')}") in slots: continue
         mids, mnames = set(eg.get("modids", ())), {str(n).casefold() for n in eg.get("mod_names", ())}
@@ -397,7 +432,11 @@ def discover_renewal_spec(ctx, *, discover=False, save_mode="active_save", slots
             if not seen:
                 c_cat = cur.get("category") or "Core"
                 cid = f"inst-{cmid or _norm_title(cur['name']).replace(' ', '-')}"
-                slots[gid] = mk_slot(cid, cat_to_nx.get(c_cat), [], c_cat, [_cand_from_entry(cur, cid, quality_tier=1, pin_verified=True)])
+                grp = [e for e in catalogue.get("entries", ()) if isinstance(e, dict) and e is not cur and e.get("name")
+                         and (e.get("modid") in mids or str(e["name"]).casefold() in mnames)]
+                ups = [_cand_from_entry(e, "cat-" + _norm_title(e["name"]).replace(" ", "-"), quality_tier=qt(e), pin_verified=is_pinned(e))
+                       for e in grp if qt(e) > qt(cur)]  # curated group peers that rank above the installed one
+                slots[gid] = mk_slot(cid, cat_to_nx.get(c_cat), [], c_cat, [_cand_from_entry(cur, cid, quality_tier=qt(cur), pin_verified=True), *ups])
     if discover:
         from modops_sort import entry_category
         seen_names, stale = {str(m.get("name", "")).casefold() for sl in slots.values() for m in sl["candidates"]}, []

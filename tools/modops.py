@@ -2061,12 +2061,13 @@ def run_health_command(args):
         require_owned_profile(ctx)
         res = {"os": hw.apply_os_optimization(ctx, dry_run=False, include_mpo=args.include_mpo, backup_dir=ctx.profile_dir), "game": _tune_with_runtime(ctx)}
     elif cmd == "optimize": res = {"os": hw.audit_os_optimization(ctx, include_mpo=args.include_mpo), "game": st.optimize_game_audit(ctx)}
+    elif cmd == "compact-esl": res = modops_audit.audit_esl_compact_candidates(ctx)
     elif cmd == "diagnose-crash": res = lg.diagnose_crash_log(args.log or (st.latest_crash(ctx) or {}).get("log"))
     else: res = lg.inspect_save_health(ctx)
     steps = [s.get("result") or s for s in (res.get("os") or res).get("steps") or ()] if cmd == "optimize" else ()
     rc = int(any(s.get("status") in ("FAILED", "NEEDS_ELEVATION") for s in steps) or (cmd == "save-health" and res.get("status") == "FAIL"))
     if args.json: return _log_ret(json.dumps(res, ensure_ascii=False, indent=1, default=str), rc)
-    lines = modops_audit.doctor_lines(res) if cmd == "doctor" else _optimize_lines(res) if cmd == "optimize" else [f"[{cmd}] {res['status']} {res.get('module') or res.get('reason') or ''} {[h['code'] for h in res.get('hints') or ()]}"] if cmd == "diagnose-crash" else [f"[save-health] {res['status']}: {len(res['saves'])} save(s)"] + [f"[save-health] {r['status']} {Path(r['file']).name}: {r['reasons']}" for r in res["saves"] if r["status"] != "PASS"]
+    lines = [f"[compact-esl] full {res['full_active']}: direct {res['direct_esl_safe']}, compactable {res['compactable_esl']}, slots freed {res['potential_slots_freed']}; ineligible {res['reasons']}"] if cmd == "compact-esl" else modops_audit.doctor_lines(res) if cmd == "doctor" else _optimize_lines(res) if cmd == "optimize" else [f"[{cmd}] {res['status']} {res.get('module') or res.get('reason') or ''} {[h['code'] for h in res.get('hints') or ()]}"] if cmd == "diagnose-crash" else [f"[save-health] {res['status']}: {len(res['saves'])} save(s)"] + [f"[save-health] {r['status']} {Path(r['file']).name}: {r['reasons']}" for r in res["saves"] if r["status"] != "PASS"]
     return _log_ret("\n".join(lines), rc)
 def go_c1(ctx):
     import modops_c1, modops_worldqa
@@ -5256,8 +5257,10 @@ def run_renew_command(args):
     spec = load_json(Path(args.spec)) if args.spec else src.discover_renewal_spec(ctx, discover=bool(args.discover), save_mode=args.save_mode,
         slots_path=args.slots, max_calls=args.max_calls, click_output=args.click_output, write=bool(args.execute))
     rep = size.execute_renewal(ctx, spec, save_mode=args.save_mode, execute=bool(args.execute))
-    if args.output: write_json(Path(args.output), rep)
     bad = args.execute and (not rep["executed"] or any(r.get("status") != "PROMOTED" for r in rep.get("results", ())))
+    if args.prune_retired:  # retired: catalogue rows a promoted renewal marked superseded_by; deletes only after a clean --execute
+        rep["reclaim"] = size.reclaim_retired_mods(ctx, [e["name"] for e in load_json(ctx.catalogue).get("entries", ()) if isinstance(e, dict) and e.get("superseded_by") and e.get("name")], dry_run=not args.execute or bool(bad))
+    if args.output: write_json(Path(args.output), rep)
     return _log_ret(json.dumps(rep, ensure_ascii=False, indent=2), 1 if bad else 0)
 def run_tier_expand_command(args):
     import modops_size as size, modops_sources as src
@@ -5268,7 +5271,7 @@ def run_tier_expand_command(args):
     _req(not (args.promote and args.execute and args.evidence), "--promote --execute collects live evidence; --evidence is for dry runs")
     if args.curate:
         rep = src.curate_tier_batch(ctx, target, target_count=args.target_count, max_calls=args.max_calls,
-                                    output_path=args.output, click_output=args.click_output, apply=bool(args.apply))
+                                    output_path=args.output, click_output=args.click_output, apply=bool(args.apply), cache_path=args.cache)
     elif args.promote:
         ev = load_json(Path(args.evidence)) if args.evidence else None
         rep = size.promote_tier(ctx, target, execute=bool(args.execute), evidence=ev)
@@ -5350,10 +5353,10 @@ def main(argv=None):
                                  s.add_argument("--allow-missing-requirement", type=int, action="append", default=[]), s.add_argument("--lang", choices=("en", "zh"), default="en"))),
         ("restore-compact", False, lambda s: (s.add_argument("plugin"), s.add_argument("--mod", dest="provider", default=None))),
         ("pack-bsa", False, lambda s: (s.add_argument("--mod"), flags(s, "--auto", "--execute"), s.add_argument("--min-loose", type=int, default=500), s.add_argument("--output"))),
-        ("renew", True, lambda s: (opts(s, "--spec", "--slots", "--click-output", "--output"), s.add_argument("--save-mode", choices=("active_save", "clean_save", "new_game"), default="active_save"), s.add_argument("--max-calls", type=int, default=40), flags(s, "--discover", "--execute"))),
+        ("renew", True, lambda s: (opts(s, "--spec", "--slots", "--click-output", "--output"), s.add_argument("--save-mode", choices=("active_save", "clean_save", "new_game"), default="active_save"), s.add_argument("--max-calls", type=int, default=40), flags(s, "--discover", "--execute", "--prune-retired"))),
         ("optimize", False, lambda s: (flags(g := s.add_mutually_exclusive_group(), "--audit", "--apply"), g.add_argument("--restore-os", type=Path), flags(s, "--include-mpo", "--json"))),
-        ("diagnose-crash", False, lambda s: (s.add_argument("--log", type=Path), flags(s, "--json"))), *((c, False, lambda s: flags(s, "--json")) for c in ("save-health", "doctor")),
-        ("tier-expand", True, lambda s: (flags(s, "--curate", "--apply", "--promote", "--execute"), opts(s, "--evidence", "--click-output", "--output"), s.add_argument("--target-count", type=int, default=500), s.add_argument("--max-calls", type=int, default=50))),
+        ("diagnose-crash", False, lambda s: (s.add_argument("--log", type=Path), flags(s, "--json"))), *((c, False, lambda s: flags(s, "--json")) for c in ("save-health", "doctor", "compact-esl")),
+        ("tier-expand", True, lambda s: (flags(s, "--curate", "--apply", "--promote", "--execute"), opts(s, "--evidence", "--click-output", "--output", "--cache"), s.add_argument("--target-count", type=int, default=500), s.add_argument("--max-calls", type=int, default=50))),
     ):
         setup((sp := subs.add_parser(cname, parents=[size_parent] if has_parent else [])))
         add_ctx(sp)
@@ -5362,7 +5365,7 @@ def main(argv=None):
     if args.command == "optimize" and args.restore_os and args.include_mpo: parser.error("optimize --restore-os cannot be combined with --include-mpo")
     try:
         cmd = args.command
-        dispatch = {"build-pipeline": run_build_pipeline_command, "models": run_models_command, "translate": run_translate_model_command, "plan": run_plan, "grow": run_grow, "requirements": run_requirements_dry_run, "plugin-light": run_plugin_light_command, "update": run_update, "conflicts": run_conflicts_command, "pack-bsa": run_pack_bsa_command, "renew": run_renew_command, "tier-expand": run_tier_expand_command, **dict.fromkeys(("optimize", "diagnose-crash", "save-health", "doctor"), run_health_command)}
+        dispatch = {"build-pipeline": run_build_pipeline_command, "models": run_models_command, "translate": run_translate_model_command, "plan": run_plan, "grow": run_grow, "requirements": run_requirements_dry_run, "plugin-light": run_plugin_light_command, "update": run_update, "conflicts": run_conflicts_command, "pack-bsa": run_pack_bsa_command, "renew": run_renew_command, "tier-expand": run_tier_expand_command, **dict.fromkeys(("optimize", "diagnose-crash", "save-health", "doctor", "compact-esl"), run_health_command)}
         if cmd in dispatch: return dispatch[cmd](args)
         if cmd == "owner-click-list":
             from modops_owner_click import generate as gen_click

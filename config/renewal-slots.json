@@ -116,9 +116,151 @@
       "known_candidates": [
         {"id": "precision-72347", "modid": 72347, "name": "Precision", "quality_tier": 3, "dll": true, "runtimes": ["1.6.1170", "1.7.104"], "esl": true, "plugins": ["Precision.esp"], "save_safe": true}
       ]
+    },
+    {
+      "slot_id": "loot-menu",
+      "category": "2 UI, HUD, QoL",
+      "nexus_category": "User Interface",
+      "search_terms": ["QuickLoot"],
+      "save_safe_default": true,
+      "known_candidates": [
+        {"id": "quickloot-re-21085", "modid": 21085, "name": "Quick Loot RE", "quality_tier": 1, "dll": true, "runtimes": ["1.5.97"], "save_safe": true},
+        {"id": "quickloot-ee-69980", "modid": 69980, "name": "QuickLoot EE", "quality_tier": 2, "supersedes": ["quickloot-re-21085"], "dll": true, "runtimes": ["1.5.97", "1.6.640"], "save_safe": true},
+        {"id": "quickloot-ie-120075", "modid": 120075, "name": "QuickLoot IE - A QuickLoot EE Fork", "quality_tier": 3, "supersedes": ["quickloot-re-21085", "quickloot-ee-69980"], "dll": true, "runtimes": ["1.5.97", "1.6.1170", "1.7.104"], "plugins": ["QuickLootIE.esp"], "save_safe": true}
+      ]
+    },
+    {
+      "slot_id": "console-util",
+      "category": "1 Fixes, engine and SKSE frameworks",
+      "nexus_category": "Utilities",
+      "search_terms": ["ConsoleUtilSSE"],
+      "save_safe_default": true,
+      "known_candidates": [
+        {"id": "consoleutil-24858", "modid": 24858, "name": "ConsoleUtilSSE", "quality_tier": 1, "dll": true, "runtimes": ["1.5.97", "1.6.353"], "save_safe": true},
+        {"id": "consoleutil-ng-76649", "modid": 76649, "name": "ConsoleUtilSSE NG", "quality_tier": 3, "supersedes": ["consoleutil-24858"], "dll": true, "runtimes": ["1.5.97", "1.6.1170", "1.7.104"], "save_safe": true}
+      ]
+    },
+    {
+      "slot_id": "engine-fixes",
+      "category": "1 Fixes, engine and SKSE frameworks",
+      "nexus_category": "Bug Fixes",
+      "search_terms": ["SSE Engine Fixes"],
+      "save_safe_default": true,
+      "known_candidates": [
+        {"id": "enginefixes-17230", "modid": 17230, "name": "SSE Engine Fixes (skse64 plugin)", "quality_tier": 3, "dll": true, "runtimes": ["1.5.97", "1.6.1170", "1.7.104"], "save_safe": true}
+      ]
+    },
+    {
+      "slot_id": "display-tweaks",
+      "category": "1 Fixes, engine and SKSE frameworks",
+      "nexus_category": "Utilities",
+      "search_terms": ["SSE Display Tweaks"],
+      "save_safe_default": true,
+      "known_candidates": [
+        {"id": "displaytweaks-34705", "modid": 34705, "name": "SSE Display Tweaks", "quality_tier": 3, "dll": true, "runtimes": ["1.5.97", "1.6.1170", "1.7.104"], "save_safe": true}
+      ]
+    },
+    {
+      "slot_id": "papyrus-tweaks",
+      "category": "1 Fixes, engine and SKSE frameworks",
+      "nexus_category": "Utilities",
+      "search_terms": ["Papyrus Tweaks NG"],
+      "save_safe_default": true,
+      "known_candidates": [
+        {"id": "papyrustweaks-77779", "modid": 77779, "name": "Papyrus Tweaks NG", "quality_tier": 3, "dll": true, "runtimes": ["1.5.97", "1.6.1170", "1.7.104"], "save_safe": true}
+      ]
+    },
+    {
+      "slot_id": "description-framework",
+      "category": "1 Fixes, engine and SKSE frameworks",
+      "nexus_category": "Utilities",
+      "search_terms": ["Description Framework"],
+      "save_safe_default": true,
+      "known_candidates": [
+        {"id": "descframework-105799", "modid": 105799, "name": "Description Framework", "quality_tier": 3, "dll": true, "runtimes": ["1.5.97", "1.6.1170", "1.7.104"], "save_safe": true}
+      ]
+    },
+    {
+      "slot_id": "hud-framework",
+      "category": "2 UI, HUD, QoL",
+      "nexus_category": "User Interface",
+      "search_terms": ["TrueHUD"],
+      "save_safe_default": true,
+      "known_candidates": [
+        {"id": "truehud-62775", "modid": 62775, "name": "TrueHUD - HUD Additions", "quality_tier": 3, "dll": true, "runtimes": ["1.6.1170", "1.7.104"], "esl": true, "plugins": ["TrueHUD.esl"], "save_safe": true}
+      ]
+    },
+    {
+      "slot_id": "compass",
+      "category": "2 UI, HUD, QoL",
+      "nexus_category": "User Interface",
+      "search_terms": ["Compass Navigation Overhaul"],
+      "save_safe_default": true,
+      "known_candidates": [
+        {"id": "cno-74484", "modid": 74484, "name": "Compass Navigation Overhaul", "quality_tier": 2, "dll": true, "runtimes": ["1.5.97", "1.6.1170"], "plugins": ["CompassNavigationOverhaul.esp"], "save_safe": true},
+        {"id": "cno-ae-191684", "modid": 191684, "name": "Compass Navigation Overhaul-v2.2.0-MCM-AE-1.7.104.0", "quality_tier": 3, "supersedes": ["cno-74484"], "dll": true, "runtimes": ["1.7.104"], "plugins": ["CompassNavigationOverhaul.esp"], "save_safe": true}
+      ]
+    },
+    {
+      "slot_id": "attack-framework",
+      "category": "7 Animation, combat, movement (OAR/BFCO-compatible)",
+      "nexus_category": "Combat",
+      "search_terms": ["BFCO"],
+      "save_safe_default": true,
+      "known_candidates": [
+        {"id": "bfco-117052", "modid": 117052, "name": "BFCO - Attack Behavior Framework (SSE AE VR)", "quality_tier": 3, "plugins": ["SCSI-ACTbfco-Main.esp"], "save_safe": true}
+      ]
+    },
+    {
+      "slot_id": "dodge-framework",
+      "category": "7 Animation, combat, movement (OAR/BFCO-compatible)",
+      "nexus_category": "Combat",
+      "search_terms": ["TK Dodge RE"],
+      "save_safe_default": true,
+      "known_candidates": [
+        {"id": "tkdodge-56956", "modid": 56956, "name": "TK Dodge RE - Script Free", "quality_tier": 3, "dll": true, "runtimes": ["1.5.97", "1.6.1170", "1.7.104"], "save_safe": true}
+      ]
+    },
+    {
+      "slot_id": "spell-perk-distributor",
+      "category": "11 Armour, weapons, items (distributed by SPID/KID)",
+      "nexus_category": "Utilities",
+      "search_terms": ["Spell Perk Item Distributor"],
+      "save_safe_default": true,
+      "known_candidates": [
+        {"id": "spid-36869", "modid": 36869, "name": "Spell Perk Item Distributor (SPID)", "quality_tier": 3, "dll": true, "runtimes": ["1.5.97", "1.6.1170", "1.7.104"], "save_safe": true}
+      ]
+    },
+    {
+      "slot_id": "keyword-distributor",
+      "category": "11 Armour, weapons, items (distributed by SPID/KID)",
+      "nexus_category": "Utilities",
+      "search_terms": ["Keyword Item Distributor"],
+      "save_safe_default": true,
+      "known_candidates": [
+        {"id": "kid-55728", "modid": 55728, "name": "Keyword Item Distributor (KID)", "quality_tier": 3, "dll": true, "runtimes": ["1.5.97", "1.6.1170", "1.7.104"], "save_safe": true}
+      ]
+    },
+    {
+      "slot_id": "base-object-swapper",
+      "category": "4 Lighting, weather, water, sky",
+      "nexus_category": "Utilities",
+      "search_terms": ["Base Object Swapper"],
+      "save_safe_default": true,
+      "known_candidates": [
+        {"id": "bos-60805", "modid": 60805, "name": "Base Object Swapper", "quality_tier": 3, "dll": true, "runtimes": ["1.5.97", "1.6.1170", "1.7.104"], "save_safe": true}
+      ]
     }
   ],
   "tier_expansion_categories": [
+    {"nexus_category": "Creatures and Mounts", "category": "6 NPC and creature appearance, AI, behaviour", "quota": 25},
+    {"nexus_category": "Buildings", "category": "3 Textures: landscape, architecture, clutter", "quota": 20},
+    {"nexus_category": "Items and Objects - World", "category": "3 Textures: landscape, architecture, clutter", "quota": 20},
+    {"nexus_category": "Weapons and Armour", "category": "11 Armour, weapons, items (distributed by SPID/KID)", "quota": 15},
+    {"term": "SPID", "category": "11 Armour, weapons, items (distributed by SPID/KID)", "quota": 15},
+    {"term": "Keyword Item Distributor", "category": "11 Armour, weapons, items (distributed by SPID/KID)", "quota": 10},
+    {"term": "Base Object Swapper", "category": "3 Textures: landscape, architecture, clutter", "quota": 10},
+    {"term": "Open Animation Replacer", "category": "7 Animation, combat, movement (OAR/BFCO-compatible)", "quota": 15},
     {"nexus_category": "Bug Fixes", "category": "1 Fixes, engine and SKSE frameworks", "quota": 50},
     {"nexus_category": "Utilities", "category": "1 Fixes, engine and SKSE frameworks", "quota": 25},
     {"nexus_category": "User Interface", "category": "2 UI, HUD, QoL", "quota": 40},
