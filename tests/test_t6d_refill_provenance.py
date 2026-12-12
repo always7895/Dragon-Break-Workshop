@@ -127,7 +127,10 @@ class RefillProvenanceSmoke(_smoke.FakeMO2, unittest.TestCase):
         ot_p = Path(tempfile.mkdtemp(prefix="ot-t6d-")) / "terms.json"
         self.addCleanup(shutil.rmtree, ot_p.parent, True)
         ot_p.write_text(_j.dumps({"schema": tr.owner_terms.SCHEMA, "rules": [{"id": "daedra", "trigger": r"\bDaedra\b", "flags": "i", "replace": [["魔族", "魔神"]], "scope": "s", "reason": "r"}]}, ensure_ascii=False), encoding="utf-8")
+        tr._T6A.clear()
+        self.addCleanup(tr._T6A.clear)
         with _m.patch.object(tr.owner_terms, "DEFAULT_PATH", ot_p):
+            tr._T6A.clear()
             self.setUp()
             self.build_installed({"Own Sword": "自有劍"}, self.axe_key(text="Banish Daedra", cht="驅逐魔族"), loser=self.loser(axe="Banish Daedra"))
             self.assertIn((self.LOSER, "驅逐魔神"), self.texts(self.rebuild({"Own Sword": "自有劍"})))
