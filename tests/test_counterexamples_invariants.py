@@ -449,7 +449,7 @@ class HostDiscoveryPinAndAuditCounterexamples(unittest.TestCase):
         all_py = tools_py + tests_py
         combined_lines = tool_lines + test_lines
         combined_bytes = sum(p.stat().st_size for p in all_py)
-        self.assertLessEqual(tool_lines, 36_000)
+        self.assertLessEqual(tool_lines, 36_800)  # v1.4.1 M4 gaps (BSArch pack, cross-mod renewal, tier-2000 pipeline); 86 files unchanged
         self.assertLessEqual(test_lines, 54_000)
         self.assertLessEqual(combined_lines, 90_000)
         self.assertLessEqual(combined_bytes / combined_lines, 85.0)

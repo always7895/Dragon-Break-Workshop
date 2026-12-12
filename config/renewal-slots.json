@@ -1,0 +1,146 @@
+{
+  "schema": "modops.renewal-slots.v1",
+  "slots": [
+    {
+      "slot_id": "animation-replacer",
+      "category": "7 Animation, combat, movement (OAR/BFCO-compatible)",
+      "nexus_category": "Animation",
+      "search_terms": ["Open Animation Replacer"],
+      "save_safe_default": true,
+      "known_candidates": [
+        {"id": "dar-33746", "modid": 33746, "name": "Dynamic Animation Replacer", "quality_tier": 1, "dll": true, "runtimes": ["1.5.97", "1.6.640"], "save_safe": true},
+        {"id": "oar-92109", "modid": 92109, "name": "Open Animation Replacer", "quality_tier": 3, "supersedes": ["dar-33746"], "dll": true, "runtimes": ["1.5.97", "1.6.1170", "1.7.104"], "save_safe": true}
+      ]
+    },
+    {
+      "slot_id": "behavior-engine",
+      "category": "7 Animation, combat, movement (OAR/BFCO-compatible)",
+      "nexus_category": "Utilities",
+      "search_terms": ["Pandora Behaviour Engine"],
+      "save_safe_default": true,
+      "known_candidates": [
+        {"id": "fnis-3038", "modid": 3038, "name": "Fores New Idles in Skyrim SE - FNIS SE", "quality_tier": 0, "dll": false, "plugins": ["FNIS.esp"], "save_safe": false},
+        {"id": "nemesis-60033", "modid": 60033, "name": "Nemesis Unlimited Behavior Engine", "quality_tier": 1, "supersedes": ["fnis-3038"], "dll": false, "plugins": ["FNIS.esp"], "save_safe": true},
+        {"id": "pandora", "repo": "Monitor221hz/Pandora-Behaviour-Engine-Plus", "name": "Pandora Behaviour Engine", "quality_tier": 3, "supersedes": ["fnis-3038", "nemesis-60033"], "dll": false, "plugins": ["FNIS.esp"], "save_safe": true}
+      ]
+    },
+    {
+      "slot_id": "crash-logger",
+      "category": "1 Fixes, engine and SKSE frameworks",
+      "nexus_category": "Bug Fixes",
+      "search_terms": ["Crash Logger SSE"],
+      "save_safe_default": true,
+      "known_candidates": [
+        {"id": "nsf-21294", "modid": 21294, "name": ".NET Script Framework", "quality_tier": 0, "dll": true, "runtimes": ["1.5.97"], "save_safe": true},
+        {"id": "crashlogger-59596", "modid": 59596, "name": "Crash Logger", "quality_tier": 1, "supersedes": ["nsf-21294"], "dll": true, "runtimes": ["1.6.353"], "save_safe": true},
+        {"id": "crashlogger-59818", "modid": 59818, "name": "Crash Logger SSE AE VR - PDB support", "quality_tier": 3, "supersedes": ["nsf-21294", "crashlogger-59596"], "dll": true, "runtimes": ["1.5.97", "1.6.1170", "1.7.104"], "save_safe": true}
+      ]
+    },
+    {
+      "slot_id": "cloth-physics",
+      "category": "7 Animation, combat, movement (OAR/BFCO-compatible)",
+      "nexus_category": "Bug Fixes",
+      "search_terms": ["Faster HDT-SMP"],
+      "save_safe_default": true,
+      "known_candidates": [
+        {"id": "hdtsmp-30872", "modid": 30872, "name": "HDT-SMP (Skinned Mesh Physics)", "quality_tier": 1, "dll": true, "runtimes": ["1.5.97"], "save_safe": true},
+        {"id": "fsmp-57339", "modid": 57339, "name": "FSMP - Faster HDT-SMP", "quality_tier": 3, "supersedes": ["hdtsmp-30872"], "dll": true, "runtimes": ["1.5.97", "1.6.1170", "1.7.104"], "save_safe": true}
+      ]
+    },
+    {
+      "slot_id": "shader-framework",
+      "category": "4 Lighting, weather, water, sky",
+      "nexus_category": "Visuals and Graphics",
+      "search_terms": ["Community Shaders"],
+      "save_safe_default": true,
+      "known_candidates": [
+        {"id": "cs-86492", "modid": 86492, "name": "Community Shaders", "quality_tier": 3, "dll": true, "runtimes": ["1.6.1170", "1.7.104"], "esl": true, "save_safe": true}
+      ]
+    },
+    {
+      "slot_id": "skeleton-rig",
+      "category": "6 NPC and creature appearance, AI, behaviour",
+      "nexus_category": "Animation",
+      "search_terms": ["XP32 Maximum Skeleton"],
+      "save_safe_default": true,
+      "known_candidates": [
+        {"id": "xpmsse-1988", "modid": 1988, "name": "XP32 Maximum Skeleton Special Extended - XPMSSE", "quality_tier": 3, "plugins": ["XPMSE.esp"], "save_safe": true}
+      ]
+    },
+    {
+      "slot_id": "ui-base",
+      "category": "2 UI, HUD, QoL",
+      "nexus_category": "User Interface",
+      "search_terms": ["SkyUI"],
+      "save_safe_default": false,
+      "known_candidates": [
+        {"id": "skyui-12604", "modid": 12604, "name": "SkyUI", "quality_tier": 3, "plugins": ["SkyUI_SE.esp"], "save_safe": false}
+      ]
+    },
+    {
+      "slot_id": "lod-engine",
+      "category": "4 Lighting, weather, water, sky",
+      "nexus_category": "Utilities",
+      "search_terms": ["DynDOLOD"],
+      "save_safe_default": false,
+      "known_candidates": [
+        {"id": "dyndolod-68518", "modid": 68518, "name": "DynDOLOD 3", "quality_tier": 3, "save_safe": false}
+      ]
+    },
+    {
+      "slot_id": "grass-cache-framework",
+      "category": "5 Flora, trees, grass",
+      "nexus_category": "Bug Fixes",
+      "search_terms": ["No Grass In Objects"],
+      "save_safe_default": true,
+      "known_candidates": [
+        {"id": "ngio-42161", "modid": 42161, "name": "No Grass In Objects NG", "quality_tier": 3, "dll": true, "runtimes": ["1.6.1170", "1.7.104"], "save_safe": true}
+      ]
+    },
+    {
+      "slot_id": "movement-overhaul",
+      "category": "7 Animation, combat, movement (OAR/BFCO-compatible)",
+      "nexus_category": "Gameplay",
+      "search_terms": ["True Directional Movement"],
+      "save_safe_default": true,
+      "known_candidates": [
+        {"id": "tdm-51614", "modid": 51614, "name": "True Directional Movement", "quality_tier": 3, "dll": true, "runtimes": ["1.6.1170", "1.7.104"], "esl": true, "plugins": ["TrueDirectionalMovement.esp"], "save_safe": true}
+      ]
+    },
+    {
+      "slot_id": "combat-hitboxes",
+      "category": "7 Animation, combat, movement (OAR/BFCO-compatible)",
+      "nexus_category": "Combat",
+      "search_terms": ["Precision"],
+      "save_safe_default": true,
+      "known_candidates": [
+        {"id": "precision-72347", "modid": 72347, "name": "Precision", "quality_tier": 3, "dll": true, "runtimes": ["1.6.1170", "1.7.104"], "esl": true, "plugins": ["Precision.esp"], "save_safe": true}
+      ]
+    }
+  ],
+  "tier_expansion_categories": [
+    {"nexus_category": "Bug Fixes", "category": "1 Fixes, engine and SKSE frameworks", "quota": 50},
+    {"nexus_category": "Utilities", "category": "1 Fixes, engine and SKSE frameworks", "quota": 25},
+    {"nexus_category": "User Interface", "category": "2 UI, HUD, QoL", "quota": 40},
+    {"nexus_category": "Models and Textures", "category": "3 Textures: landscape, architecture, clutter", "quota": 90},
+    {"nexus_category": "Visuals and Graphics", "category": "4 Lighting, weather, water, sky", "quota": 25},
+    {"nexus_category": "Environmental", "category": "5 Flora, trees, grass", "quota": 30},
+    {"nexus_category": "NPC", "category": "6 NPC and creature appearance, AI, behaviour", "quota": 35},
+    {"nexus_category": "Animation", "category": "7 Animation, combat, movement (OAR/BFCO-compatible)", "quota": 40},
+    {"nexus_category": "Combat", "category": "7 Animation, combat, movement (OAR/BFCO-compatible)", "quota": 20},
+    {"nexus_category": "Gameplay", "category": "8 Gameplay: perks, magic, economy, survival, alchemy, smithing", "quota": 35},
+    {"nexus_category": "Magic - Spells & Enchantments", "category": "8 Gameplay: perks, magic, economy, survival, alchemy, smithing", "quota": 20},
+    {"nexus_category": "Cities, Towns, Villages, and Hamlets", "category": "9 Quests, new lands, dungeons, followers", "quota": 25},
+    {"nexus_category": "Audio", "category": "10 Audio, music, immersion", "quota": 20},
+    {"nexus_category": "Immersion", "category": "10 Audio, music, immersion", "quota": 25},
+    {"nexus_category": "Armour", "category": "11 Armour, weapons, items (distributed by SPID/KID)", "quota": 15},
+    {"nexus_category": "Weapons", "category": "11 Armour, weapons, items (distributed by SPID/KID)", "quota": 15}
+  ],
+  "exclude_patterns": [
+    "\\bVR\\s+only\\b",
+    "\\bLE\\s+only\\b",
+    "\\b1\\.5\\.97\\s+only\\b",
+    "\\bENB\\s+only\\b",
+    "\\b(?:CHS|Simplified Chinese|Trad(?:itional)?\\s+Chinese\\s+translation)\\b"
+  ]
+}

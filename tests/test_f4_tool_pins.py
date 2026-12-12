@@ -64,7 +64,7 @@ class WrongHashAndOverrides(Base):
         pr.assert_called_once()
         self.assertTrue(f"{self.base / 'tools/7zip/7za.exe'} (SHA-256 {digest(b'old 7za')}) is unpinned" in pr.call_args.args[0] and f"using the pinned 7-Zip {pinned}" in pr.call_args.args[0])
         exe = self.tool("elsewhere/tool.exe", b"not a pinned tool")
-        for var, name in (("MODOPS_7Z", "7zip"), ("MODOPS_PANDORA_EXE", "pandora"), ("MODOPS_PGPATCHER_EXE", "pgpatcher"), ("MODOPS_LOOT_EXE", "loot"), ("MODOPS_XEDIT_EXE", "xedit")):
+        for var, name in (("MODOPS_7Z", "7zip"), ("MODOPS_PANDORA_EXE", "pandora"), ("MODOPS_PGPATCHER_EXE", "pgpatcher"), ("MODOPS_LOOT_EXE", "loot"), ("MODOPS_XEDIT_EXE", "xedit"), ("MODOPS_BSARCH_EXE", "bsarch")):
             with mock.patch.dict(os.environ, {var: str(exe)}), self.assertRaises(toolpins.ToolPinError) as caught: toolpins.env_override(name)
             self.assertTrue(var + " override" in str(caught.exception) and toolpins.TOOL_PINS[name]["version"] in str(caught.exception))
         self.tool("MO2/mods/PGPatcher 2.4.0/PGPatcher/PGPatcher.exe", b"pinned build")
@@ -136,7 +136,7 @@ class MissingDotnetAndTable(Base):
         for key, sha in (("xedit", modops_xedit.PIN["exe_sha256"]), ("xlodgen", modops_xedit.PIN["exe_sha256"]), ("fasterngio", cat["grass_generator"]["exe_sha256"]), ("bodyslide", cat["build_pipeline"]["bodyslide"]["tool_sha256"])): self.assertIn(sha, toolpins.TOOL_PINS[key]["sha256"])
 @unittest.skipUnless(LIVE_TOOLS.is_dir() and LIVE_MO2.is_dir(), "live ModOps-Tools not present")
 class LiveToolSet(unittest.TestCase):
-    LIVE = {"pandora": LIVE_TOOLS / "pandora/v5.0.0-beta/Pandora Behaviour Engine+.exe", "loot": LIVE_TOOLS / "loot/loot_0.29.2-0-g0402143_0.29.2/LOOT.exe", "xedit": LIVE_TOOLS / "xEdit-4.1.5f/SSEEdit64.exe", "xlodgen": LIVE_TOOLS / "xlodgen/xLODGen.exe", "texgen": LIVE_MO2 / "mods/DynDOLOD 3 Standalone Alpha-221.1/DynDOLOD/TexGenx64.exe", "dyndolod": LIVE_MO2 / "mods/DynDOLOD 3 Standalone Alpha-221.1/DynDOLOD/DynDOLODx64.exe", "pgpatcher": LIVE_MO2 / "mods/PGPatcher 2.4.0/PGPatcher/PGPatcher.exe", "easynpc": LIVE_MO2 / "tools/EasyNPC-0.9.6/EasyNPC.exe", "bodyslide": LIVE_MO2 / "mods/BodySlide and Outfit Studio 6.1.0/CalienteTools/BodySlide/BodySlide.exe", "7zip": Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "7-Zip/7z.exe"}
+    LIVE = {"pandora": LIVE_TOOLS / "pandora/v5.0.0-beta/Pandora Behaviour Engine+.exe", "loot": LIVE_TOOLS / "loot/loot_0.29.2-0-g0402143_0.29.2/LOOT.exe", "xedit": LIVE_TOOLS / "xEdit-4.1.5f/SSEEdit64.exe", "xlodgen": LIVE_TOOLS / "xlodgen/xLODGen.exe", "bsarch": LIVE_TOOLS / "xEdit-4.1.5f/BSArch64.exe", "texgen": LIVE_MO2 / "mods/DynDOLOD 3 Standalone Alpha-221.1/DynDOLOD/TexGenx64.exe", "dyndolod": LIVE_MO2 / "mods/DynDOLOD 3 Standalone Alpha-221.1/DynDOLOD/DynDOLODx64.exe", "pgpatcher": LIVE_MO2 / "mods/PGPatcher 2.4.0/PGPatcher/PGPatcher.exe", "easynpc": LIVE_MO2 / "tools/EasyNPC-0.9.6/EasyNPC.exe", "bodyslide": LIVE_MO2 / "mods/BodySlide and Outfit Studio 6.1.0/CalienteTools/BodySlide/BodySlide.exe", "7zip": Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "7-Zip/7z.exe"}
     def test_live_tools_pass(self):
         for name, exe in self.LIVE.items():
             with self.subTest(tool=name):

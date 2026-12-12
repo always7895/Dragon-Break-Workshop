@@ -4700,10 +4700,10 @@ def print_plugin_budget(prefix, budget, policy=None):
 def enforce_install_budget(ctx, entries):
     policy = plugin_budget_policy((catalogue := load_json(ctx.catalogue)))
     budget, full_limit, light_limit = plugin_budget(entries, ctx), policy["hard_full"] - policy["reserve_full"], policy["light"]
-    from modops_size import VERIFIED_MAX, selected_size, tier_budget_table, tier_expansion_readiness
+    from modops_size import VERIFIED_MAX, collect_tier_live_evidence, selected_size, tier_budget_table, tier_expansion_readiness
     table = tier_budget_table(catalogue, ctx=ctx, reporter=print, max_size=(chosen_size := selected_size(ctx, catalogue)))
     if chosen_size > VERIFIED_MAX:
-        te = tier_expansion_readiness(catalogue, chosen_size, ctx=ctx)
+        te = tier_expansion_readiness(catalogue, chosen_size, ctx=ctx, evidence=collect_tier_live_evidence(ctx, chosen_size))
         print(f"[tier-expansion] {chosen_size}: {te['status']}; blockers={te['blockers'] or 'none'}; open_gates={len(te['open_gates'])}")
         _req(not (nb := [b for b in te["blockers"] if b != "plugin_budget"]), f"size {chosen_size} tier expansion blocked: {', '.join(nb)}")
         full_limit, light_limit = min(full_limit, te["caps"]["full"]), min(light_limit, te["caps"]["light"])
@@ -5025,7 +5025,7 @@ def go_texture_tier(ctx, entries):
         return _log_ret(f"[plan] texture tier unavailable ({type(exc).__name__}); no automatic changes", None)
 def run_plan(args):
     from modops_stability import disk_preflight, planning_hardware
-    from modops_size import VERIFIED_MAX, selected_size, sizes_json, tier_budget_table, tier_expansion_readiness
+    from modops_size import VERIFIED_MAX, collect_tier_live_evidence, selected_size, sizes_json, tier_budget_table, tier_expansion_readiness
     if getattr(args, "sizes_json", False): return _log_ret(json.dumps(sizes_json(load_json(Path(args.catalog)), getattr(args, "size", None)), ensure_ascii=False, separators=(",", ":")), 0)
     if getattr(args, "static_audit", False):
         from modops_audit import static_audit, print_summary
@@ -5056,7 +5056,7 @@ def run_plan(args):
     print_plugin_budget("plan", budget, policy)
     tier_budget_table(catalogue, ctx=ctx, reporter=print)
     if (plan_sz := selected_size(ctx, catalogue)) > VERIFIED_MAX:
-        report["tier_expansion"] = te = tier_expansion_readiness(catalogue, plan_sz, ctx=ctx)
+        report["tier_expansion"] = te = tier_expansion_readiness(catalogue, plan_sz, ctx=ctx, evidence=collect_tier_live_evidence(ctx, plan_sz))
         print(f"[plan] Tier expansion {plan_sz}: {te['status']} (blockers={te['blockers'] or 'none'}, open_gates={len(te['open_gates'])})")
     print(f"[plan] Disk known minimum: {disk['required_free_bytes_at_2_5x']} bytes; free: {shown(disk['free_bytes'])} bytes; unknown archives: {disk['unknown_archives']}; unknown installed variant replacements: {installed_replacements}")
     if disk["warnings"]: print("[plan] Disk warnings: " + "; ".join(disk["warnings"]))
@@ -5179,6 +5179,37 @@ def run_build_pipeline_command(args):
                 print(json.dumps(report, ensure_ascii=False, indent=2))
                 raise ModopsError("build-pipeline strict gates incomplete; see stage statuses")
     return _log_ret(json.dumps(report, ensure_ascii=False, indent=2), 0)
+def run_pack_bsa_command(args):
+    from modops_build_pipeline import execute_pack_bsa
+    _req(bool(args.mod) != bool(args.auto), "pack-bsa requires either --mod NAME or --auto")
+    rep = execute_pack_bsa(Context(args), args.mod, auto=bool(args.auto), min_loose=args.min_loose, execute=bool(args.execute))
+    if args.output: write_json(Path(args.output), rep)
+    bad = args.execute and any(r.get("status") not in ("PACKED", "NOTHING_TO_PACK") for r in rep["results"])
+    return _log_ret(json.dumps(rep, ensure_ascii=False, indent=2), 1 if bad else 0)
+def run_renew_command(args):
+    import modops_size as size, modops_sources as src
+    ctx = Context(args)
+    spec = load_json(Path(args.spec)) if args.spec else src.discover_renewal_spec(
+        ctx, discover=bool(args.discover), save_mode=args.save_mode, slots_path=args.slots, max_calls=args.max_calls, click_output=args.click_output)
+    rep = size.execute_renewal(ctx, spec, save_mode=args.save_mode, execute=bool(args.execute))
+    if args.output: write_json(Path(args.output), rep)
+    bad = args.execute and any(r.get("status") != "PROMOTED" for r in rep.get("results", ()))
+    return _log_ret(json.dumps(rep, ensure_ascii=False, indent=2), 1 if bad else 0)
+def run_tier_expand_command(args):
+    import modops_size as size, modops_sources as src
+    ctx, target = Context(args), (args.size if args.size is not None else 2000)
+    _req(not (args.curate and args.promote), "choose either --curate or --promote")
+    if args.curate:
+        rep = src.curate_tier_batch(ctx, target, target_count=args.target_count, max_calls=args.max_calls,
+                                    output_path=args.output, click_output=args.click_output, apply=bool(args.apply))
+    elif args.promote:
+        ev = load_json(Path(args.evidence)) if args.evidence else None
+        rep = size.promote_tier(ctx, target, execute=bool(args.execute), evidence=ev)
+    else:
+        ev = load_json(Path(args.evidence)) if args.evidence else size.collect_tier_live_evidence(ctx, target)
+        rep = size.tier_expansion_readiness(load_json(ctx.catalogue), target, evidence=ev, ctx=ctx)
+    if args.output and not args.curate: write_json(Path(args.output), rep)
+    return _log_ret(json.dumps(rep, ensure_ascii=False, indent=2), 1 if args.promote and args.execute and not rep.get("promoted") else 0)
 def main(argv=None):
     from modops_size import parse_size
     parser = argparse.ArgumentParser(description=__doc__)
@@ -5250,6 +5281,9 @@ def main(argv=None):
                                  s.add_argument("--from-report", type=Path), s.add_argument("--select", action="append", default=[]), s.add_argument("--report-sha256"),
                                  s.add_argument("--allow-missing-requirement", type=int, action="append", default=[]), s.add_argument("--lang", choices=("en", "zh"), default="en"))),
         ("restore-compact", False, lambda s: (s.add_argument("plugin"), s.add_argument("--mod", dest="provider", default=None))),
+        ("pack-bsa", False, lambda s: (s.add_argument("--mod"), flags(s, "--auto", "--execute"), s.add_argument("--min-loose", type=int, default=500), s.add_argument("--output"))),
+        ("renew", True, lambda s: (opts(s, "--spec", "--slots", "--click-output", "--output"), s.add_argument("--save-mode", choices=("active_save", "clean_save", "new_game"), default="active_save"), s.add_argument("--max-calls", type=int, default=40), flags(s, "--discover", "--execute"))),
+        ("tier-expand", True, lambda s: (flags(s, "--curate", "--apply", "--promote", "--execute"), opts(s, "--evidence", "--click-output", "--output"), s.add_argument("--target-count", type=int, default=500), s.add_argument("--max-calls", type=int, default=50))),
     ):
         setup((sp := subs.add_parser(cname, parents=[size_parent] if has_parent else [])))
         add_ctx(sp)
@@ -5257,7 +5291,7 @@ def main(argv=None):
     if (args := parser.parse_args(argv)).command == "go" and args.acquire_only and (args.dry_run or args.play or args.compact): parser.error("go --acquire-only cannot be combined with --dry-run, --play or --compact")
     try:
         cmd = args.command
-        dispatch = {"build-pipeline": run_build_pipeline_command, "models": run_models_command, "translate": run_translate_model_command, "plan": run_plan, "grow": run_grow, "requirements": run_requirements_dry_run, "plugin-light": run_plugin_light_command, "update": run_update, "conflicts": run_conflicts_command}
+        dispatch = {"build-pipeline": run_build_pipeline_command, "models": run_models_command, "translate": run_translate_model_command, "plan": run_plan, "grow": run_grow, "requirements": run_requirements_dry_run, "plugin-light": run_plugin_light_command, "update": run_update, "conflicts": run_conflicts_command, "pack-bsa": run_pack_bsa_command, "renew": run_renew_command, "tier-expand": run_tier_expand_command}
         if cmd in dispatch: return dispatch[cmd](args)
         if cmd == "owner-click-list":
             from modops_owner_click import generate as gen_click

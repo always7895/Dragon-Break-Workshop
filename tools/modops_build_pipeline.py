@@ -610,6 +610,97 @@ def plan_and_pack(mod_dir, *, mod_name, current_light_count, lower_loose, list_f
         restore(token)
         return {**plan, "status": "PACK_FAILED", "reason": f"{type(exc).__name__}: {exc}"}
     return {**plan, "status": "PACKED", "snapshot": token}
+def find_bsarch(ctx, *, environ=None):
+    """Return pinned BSArch64.exe from MODOPS_BSARCH_EXE, ctx.tools, or ctx.mo2/tools."""
+    import modops_toolpins as tp
+    if (ov := tp.env_override("bsarch", environ)) is not None: return ov
+    cands = ([Path(ctx.tools) / "xEdit-4.1.5f" / "BSArch64.exe"] if getattr(ctx, "tools", None) else []) + [
+        Path(ctx.mo2) / "tools" / "xEdit-4.1.5f" / "BSArch64.exe"]
+    return tp.require("bsarch", next((p for p in cands if p.exists()), cands[0]))
+def bsa_inventory_pack(path):
+    """bsa_inventory plus derived 'compressed' boolean matching TES4/TES5 BSA flags."""
+    from modops_vfs_engine import bsa_inventory
+    return [{**r, "compressed": bool(r["flags"] & 4) ^ bool(r["length"] & 0x40000000)} for r in bsa_inventory(path)]
+def run_bsarch_pack(packer, mod_dir, archive_name, members, *, compress, runner=subprocess.run, timeout=1800):
+    """Stage selected members only, pack via BSArch64.exe -sse -mt [-z], and move into mod_dir."""
+    root, dest = Path(mod_dir), Path(mod_dir) / archive_name
+    _need(root.is_dir() and not root.is_symlink() and not getattr(root, "is_junction", lambda: False)(), f"mod folder must be plain: {root}")
+    with tempfile.TemporaryDirectory(prefix="bsarch-stage-", dir=root.parent) as tmp:
+        stage, out_dir = Path(tmp) / "stage", Path(tmp) / "out"
+        stage.mkdir(), out_dir.mkdir()
+        out_bsa = out_dir / archive_name
+        for rel in members:
+            src = root.joinpath(*rel.split("/"))
+            _need(_plain(src) and src.resolve().is_relative_to(root.resolve()), f"unsafe BSA source: {rel}")
+            (dst := stage.joinpath(*rel.split("/"))).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dst)
+        cmd = [str(packer), "pack", str(stage), str(out_bsa), "-sse", "-mt"] + (["-z"] if compress else [])
+        opts = {"stdin": subprocess.DEVNULL, "stdout": subprocess.PIPE, "stderr": subprocess.STDOUT, "text": True, "timeout": timeout, "check": False}
+        if os.name == "nt": opts["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        res = runner(cmd, **opts)
+        _need(res.returncode == 0 and out_bsa.is_file() and out_bsa.stat().st_size > 0, f"BSArch64 pack {archive_name} failed (rc={res.returncode}): {(res.stdout or '')[:200]}")
+        os.replace(out_bsa, dest)
+    return dest
+def _delete_and_prune(mod_dir, rel):
+    root, target = Path(mod_dir).resolve(), Path(mod_dir).joinpath(*rel.split("/"))
+    _need(_plain(target) and target.resolve().is_relative_to(root), f"unsafe loose file removal: {rel}")
+    target.unlink()
+    cur = target.parent
+    while cur.resolve() != root:
+        try: cur.rmdir()
+        except OSError: break
+        cur = cur.parent
+def _activate_dummies(profile_dir, dummies):
+    if not dummies: return []
+    prof, added = Path(profile_dir), []
+    for fname, pfx in (("plugins.txt", "*"), ("loadorder.txt", "")):
+        path = prof / fname
+        lines = path.read_text(encoding="utf-8-sig").splitlines() if path.is_file() else []
+        seen = {ln.lstrip("*").strip().casefold() for ln in lines if ln.strip() and not ln.lstrip().startswith("#")}
+        if add := [d for d in dummies if d.casefold() not in seen]:
+            atomic_replace_bytes(path, ("\n".join(lines + [pfx + d for d in add]) + "\n").encode("utf-8"), make_parents=True)
+            if fname == "plugins.txt": added = add
+    return added
+def execute_pack_bsa(ctx, mod_name=None, *, auto=False, min_loose=500, execute=False, runner=subprocess.run, packer_finder=None):
+    """Plan or execute Stage 25 BSA packing via pinned BSArch64 with roundtrip check and rollback."""
+    from modops_vfs_engine import ordered_mods, scan_loose
+    _need(bool(mod_name) != bool(auto), "specify either mod_name or auto=True")
+    order, cap = ordered_mods(ctx.profile_dir), read_json_or(Path(ctx.profile_dir) / "modops-capacity.json") or {}
+    light_val = (cap.get("counts") or {}).get("light")
+    light = int(light_val) if light_val is not None else sum(1 for p in active_plugins_list(ctx.profile_dir) if p.casefold().endswith(".esl"))
+    finder = packer_finder or (lambda c: find_bsarch(c))
+    try: pinfo = {"packer_status": "PINNED", "packer": str(finder(ctx))}
+    except Exception as exc: pinfo = {"packer_status": "UNVERIFIED", "packer_error": str(exc)}
+    skip = {"bodyslide output", "pandora output", "pgpatcher output", "easynpc output", "dyndolod output", "texgen output", "xlodgen terrain output", "grass cache"}
+    is_plain_dir = lambda p: p.is_dir() and not p.is_symlink() and not getattr(p, "is_junction", lambda: False)()
+    scanned = {}
+    def mod_files(name):
+        if name not in scanned:
+            md = Path(ctx.mo2) / "mods" / name
+            scanned[name] = [(p.relative_to(md).as_posix(), p.stat().st_size) for p in scan_loose(md).values()] if is_plain_dir(md) else []
+        return scanned[name]
+    if mod_name:
+        _need(mod_name in order and is_plain_dir(Path(ctx.mo2) / "mods" / mod_name), f"not an enabled mod folder in the profile: {mod_name}")
+        targets = [mod_name]
+    else:
+        targets = [r[2] for r in sorted((-sum(1 for rel, _ in mod_files(m) if classify(rel) != "loose"), m.casefold(), m)
+                   for m in order if not m.casefold().endswith("_separator") and not m.casefold().startswith("modops - ") and m.casefold() not in skip
+                   if sum(1 for rel, _ in mod_files(m) if classify(rel) != "loose") >= min_loose)]
+    if execute: _idle()
+    results = []
+    for name in targets:
+        mdir, lower, files = Path(ctx.mo2) / "mods" / name, [k for m in order[:order.index(name)] for k in scan_loose(Path(ctx.mo2) / "mods" / m)], mod_files(name)
+        if not execute: rep = plan_mod(files, mod_name=name, current_light_count=light, lower_loose=lower)
+        else:
+            rep = plan_and_pack(mdir, mod_name=name, current_light_count=light, lower_loose=lower, list_files=lambda _d, fl=files: fl,
+                require_packer=lambda: finder(ctx), snapshot=lambda _d, nm=name: str(_modops().snapshot(ctx, mods=[nm])),
+                run_packer=lambda p, d, n, m, *, compress: run_bsarch_pack(p, d, n, m, compress=compress, runner=runner), bsa_inventory=bsa_inventory_pack,
+                write_bytes=lambda d, n, b: atomic_replace_bytes(Path(d) / n, b), delete_file=_delete_and_prune, restore=lambda tok: _modops().restore(Path(tok)))
+            if rep.get("status") == "PACKED":
+                rep["dummies_activated"] = _activate_dummies(ctx.profile_dir, rep.get("dummies", []))
+                light += len(rep.get("dummies", []))
+        results.append({"mod": name, **rep})
+    return {"schema": "modops.pack-bsa.v1", "executed": execute, **pinfo, "light_count": light, "results": results}
 def m4_report(ctx, *, renew=None, impact=None, pack_bsa=None):
     """build-pipeline --renew/--impact/--pack-bsa: best-in-slot renewal plan with its save lock, incremental tool plan, BSA pack plan for one mod."""
     import modops_size as size
@@ -634,7 +725,7 @@ def m4_report(ctx, *, renew=None, impact=None, pack_bsa=None):
         s = load(impact)
         out["impact"] = plan_incremental_tools(s.get("prev_digests"), s.get("mod_deltas"),
             s.get("force_stages", ()), tools=s.get("tools"), prev_tools=s.get("prev_tools"))
-    if pack_bsa:  # plan only: no BSA packer is pinned in config/tools, so plan_and_pack would stop at PACKER_UNVERIFIED
+    if pack_bsa:  # read-only plan report; live execution uses modops.py pack-bsa --execute
         order, mod = ordered_mods(ctx.profile_dir), ctx.mo2 / "mods" / pack_bsa
         _need(pack_bsa in order and mod.is_dir(), f"not an enabled mod folder in the profile: {pack_bsa}")
         light = ((read_json_or(ctx.profile_dir / "modops-capacity.json") or {}).get("counts") or {}).get("light") or 0  # shortcut: last capacity receipt; run capacity first
