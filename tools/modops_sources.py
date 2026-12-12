@@ -121,14 +121,14 @@ def _dl_index(ctx):
     idx = {"by_id": {}, "by_mod": {}, "by_name": {}}
     for root in (getattr(ctx, "downloads", None), getattr(ctx, "download_cache", None)):
         if not root or not Path(root).is_dir(): continue
-        for p in Path(root).iterdir():
+        for p in sorted(Path(root).iterdir(), key=lambda q: (q.stat().st_mtime_ns, q.name), reverse=True):  # newest archive wins
             if not p.is_file() or p.suffix.lower() not in (".7z", ".zip", ".rar"): continue
             idx["by_name"].setdefault(p.name.casefold(), p)
             if not (meta := p.with_name(p.name + ".meta")).is_file(): continue
             mt = meta.read_text(encoding="utf-8-sig", errors="replace")
             if (m1 := re.search(r"^modID=(\d+)", mt, re.M)) and int(m1.group(1)) > 0:
                 idx["by_mod"].setdefault(mid := int(m1.group(1)), p)
-                if (m2 := re.search(r"^fileID=(\d+)", mt, re.M)) and int(m2.group(1)) > 0: idx["by_id"][(mid, int(m2.group(1)))] = p
+                if (m2 := re.search(r"^fileID=(\d+)", mt, re.M)) and int(m2.group(1)) > 0: idx["by_id"].setdefault((mid, int(m2.group(1))), p)
     return idx
 def write_click_list_html(path, title, rows):
     """Write an owner-click HTML page + sidecar JSON; performs zero downloads (Nexus ToS 11)."""
@@ -260,7 +260,7 @@ def curate_tier_batch(ctx, target_tier=2000, *, target_count=500, discover=True,
         elif plugs: light_used += len(plugs)
         name = _safe_name(nd.get("name"), mid, used_names)
         ver = str(ch.get("version") or nd.get("version") or "1.0")
-        cached = dl_idx["by_id"].get((mid, fid)) or dl_idx["by_mod"].get(mid)
+        cached = dl_idx["by_id"].get((mid, fid)) if isinstance(fid, int) and fid > 0 else dl_idx["by_mod"].get(mid)
         url = f"https://www.nexusmods.com/skyrimspecialedition/mods/{mid}?tab=files&file_id={fid}"
         entry = {
             "name": name, "kind": "nexus", "modid": mid, "fileid": fid, "version": ver,
@@ -298,7 +298,7 @@ def curate_tier_batch(ctx, target_tier=2000, *, target_count=500, discover=True,
             "click_page": click_written, "click_count": len(click_rows)}
 def _cand_from_entry(e, cid, *, quality_tier=1, supersedes=(), save_safe=True, pin_verified=True):
     plugs = [p for p in e.get("plugins", ()) if isinstance(p, str)]
-    esl = not plugs or e.get("light") is True or all(p.casefold().endswith(".esl") for p in plugs)
+    esl = not plugs or e.get("light") is True or e.get("esl") is True or all(p.casefold().endswith(".esl") for p in plugs)
     dll = bool(e.get("dlls") or e.get("dll"))
     rts = list(e.get("supported_runtimes") or e.get("runtimes") or (["1.7.104"] if dll else []))
     extras = {k: e[k] for k in ("modid", "fileid", "repo", "tag", "archive", "sha256", "url", "category") if e.get(k) is not None}
@@ -306,10 +306,13 @@ def _cand_from_entry(e, cid, *, quality_tier=1, supersedes=(), save_safe=True, p
             "cht_coverage": 1.0 if e.get("cht") else 0.0, "esl": esl, "supersedes": list(supersedes),
             "known_defects": int(e.get("known_defects", 0)), "full_slots": 0 if esl else len(plugs),
             "plugins": plugs, "dll": dll, "runtimes": rts, "save_safe": bool(save_safe), "pin_verified": pin_verified}
+def _valid_gh_repo(repo):
+    """owner/name only: no '.'/'..' segment, owner without leading, trailing or doubled dots."""
+    return bool(re.fullmatch(r"[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*/[A-Za-z0-9_.-]+", str(repo))) and str(repo).split("/")[1] not in (".", "..")
 def _gh_latest(repo):
     """GitHub latest release through modops.request_json (exact host, no proxy); {} when offline or refused."""
     import modops
-    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", str(repo)): return {}
+    if not _valid_gh_repo(repo): return {}
     try: return modops.request_json(f"{modops.GITHUB_API}/repos/{repo}/releases/latest")
     except modops.ModopsError: return {}
 def discover_renewal_spec(ctx, *, discover=False, save_mode="active_save", slots_path=None,
@@ -358,9 +361,10 @@ def discover_renewal_spec(ctx, *, discover=False, save_mode="active_save", slots
                 if discover and kc.get("repo"):
                     rel = (github_fn or _gh_latest)(kc["repo"]) or {}
                     assets = [a for a in rel.get("assets") or () if str(a.get("name", "")).endswith((".7z", ".zip", ".rar"))]
+                    if len(assets) == 1:  # the name alone lets an owner-clicked download reach _locate_archive
+                        item.update(tag=rel.get("tag_name") or "", archive=assets[0]["name"])
                     if len(assets) == 1 and str(assets[0].get("digest", "")).startswith("sha256:"):
-                        item.update(tag=rel.get("tag_name") or "", archive=assets[0]["name"],
-                                    url=assets[0].get("browser_download_url", ""), sha256=assets[0]["digest"].split(":", 1)[1].lower())
+                        item.update(url=assets[0].get("browser_download_url", ""), sha256=assets[0]["digest"].split(":", 1)[1].lower())
                 cands.append(_cand_from_entry(item, cid, quality_tier=kc.get("quality_tier", 2),
                              supersedes=kc.get("supersedes", ()), save_safe=ssafe, pin_verified=is_pinned(item)))
         if cur_id:
@@ -435,7 +439,7 @@ def discover_renewal_spec(ctx, *, discover=False, save_mode="active_save", slots
     for sid, rw in plan.items():
         if rw["decision"] == "BLOCKED_UNVERIFIED_SOURCE" and rw.get("id"):
             c = next((x for x in clean_slots[sid]["candidates"] if x["id"] == rw["id"]), {})
-            if (mid := c.get("modid")) or c.get("repo"):
+            if (mid := c.get("modid")) or _valid_gh_repo(c.get("repo")):
                 fid, page = c.get("fileid"), f"https://github.com/{c.get('repo')}/releases/latest"
                 clicks.append({
                     "slot": sid, "modid": mid, "fileid": fid, "name": c.get("name") or rw["id"],

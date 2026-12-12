@@ -5,7 +5,7 @@ from urllib.parse import urlsplit
 from collections import Counter
 from functools import lru_cache
 from pathlib import Path
-from modops_shared import atomic_replace_bytes, hash_file, read_json_or
+from modops_shared import atomic_replace_bytes, enable_plugin_lines, hash_file, read_json_or
 SMOKE = 0
 VERIFIED_MAX = 1500
 SMOKE_FILE = Path(__file__).resolve().parents[1] / "config" / "smoke-tier.json"
@@ -554,7 +554,8 @@ def collect_tier_live_evidence(ctx, target_tier, *, policy_path=None):
     def rd(n):
         if not isinstance(r := read_json_or(p := Path(prof) / n), dict): return {}
         # C1 is a per-host tune receipt that a same-size go does not redo; this run's world perf gate covers it
-        if (n != "modops-c1.json" and p.stat().st_mtime_ns < since) or r.get("catalogue_sha256", cat_sha) != cat_sha: return stale.append(n) or {}
+        if ((n != "modops-c1.json" and p.stat().st_mtime_ns < since) or r.get("catalogue_sha256", cat_sha) != cat_sha
+                or (n != "modops-size.json" and r.get("size", target_tier) != target_tier)): return stale.append(n) or {}
         return r
     sz, enabled = rd("modops-size.json").get("size"), len(ordered_mods(prof))
     if sz != target_tier or enabled < target_tier:
@@ -583,7 +584,7 @@ def collect_tier_live_evidence(ctx, target_tier, *, policy_path=None):
           "vram_ram_leak_check": c1_ok and _eq(wq, status="PASS", crashed=False) and _eq(wq.get("perf") or {}, status="PASS"),
           "crowded_city_ui_stress": c1_ok and rb_ok and _eq(wq.get("ui_qa") or {}, status="PASS"),
           "cht_zero_gaps_and_mojibake": cht_ok and dn.get("status") == "DONE" and dn_open == []}
-    return {"ref_handles": refs, **{g: "PASS" if ok[g] else "OPEN" for g in gates}, "_sources": {"size": sz, "ref_handles": refs, "enabled_mods": enabled, "stale": stale}}
+    return {"ref_handles": refs, **{g: "PASS" if ok[g] and dn.get("status") == "DONE" else "OPEN" for g in gates}, "_sources": {"size": sz, "ref_handles": refs, "enabled_mods": enabled, "stale": stale}}
 def promote_tier(ctx, target_tier, *, execute=False, policy_path=None, evidence=None):
     """Promote VERIFIED_MAX by +500 only after both readiness and P-1..P-5 receipts pass; execute always collects live evidence."""
     from modops import _backup_write_catalogue
@@ -634,16 +635,19 @@ def _renew_rollback(state_dir, prof, ow_dir, cat_path, rec):
     if (bak := meta.get("cat_backup")) and cat_path and Path(bak).is_file():
         atomic_replace_bytes(Path(cat_path), Path(bak).read_bytes())
         Path(bak).unlink(missing_ok=True)
-    dirs = list(meta.get("staged_dirs", ())) + [str(p) for p in Path(state_dir).glob(f"renew-{rec['unit_id']}-*")]
-    for d in dirs:
-        if (p := Path(d)).is_dir(): shutil.rmtree(p, ignore_errors=True)
+    for d in list(meta.get("staged_dirs", ())) + [str(p) for p in Path(state_dir).glob(f"renew-{rec['unit_id']}-*")]: _rmtree(d)
     meta_path.unlink(missing_ok=True)
+def _rmtree(path):  # clears read-only attributes and rides out AV scan locks
+    from modops import _retry_locked
+    if Path(path).is_dir(): _retry_locked(lambda: shutil.rmtree(path, onerror=lambda fn, q, _e: (os.chmod(q, 0o700), fn(q))))
 def _esl_header(path):
     try:
         with open(path, "rb") as fh: h = fh.read(12)
     except OSError: return False  # an unlocated plugin counts as full
     return len(h) == 12 and h[:4] == b"TES4" and bool(struct.unpack_from("<I", h, 8)[0] & ESL_FLAG)
-def _bare(name): return bool(re.fullmatch(r'[^\\/:*?"<>|\x00-\x1f]+', s := str(name or ""))) and s.strip(" .") == s
+def _bare(name):
+    s = str(name or "")
+    return bool(re.fullmatch(r'[^\\/:*?"<>|\x00-\x1f]+', s)) and s.strip(" .") == s and not re.fullmatch(r"(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\..*)?", s, re.I)
 def _locate_archive(cand, ctx):
     """Named archive in downloads/cache, else the MO2 .meta modID/fileID index; sha256 checked when the candidate pins one."""
     from modops_sources import _dl_index
@@ -659,7 +663,7 @@ def _unpack_candidate(cand, dest, ctx):
     if (sd := cand.get("staged_dir")) and Path(sd).is_dir(): return shutil.copytree(sd, dest)
     src = _locate_archive(cand, ctx)
     if src is None and (url := cand.get("url")) and cand.get("sha256"):
-        if ("." + (urlsplit(url).hostname or "")).endswith(".nexusmods.com"): raise ValueError("NEXUS_DOWNLOAD_REFUSED: Nexus ToS 11, owner clicks only")
+        if ("." + (urlsplit(url).hostname or "").rstrip(".")).endswith(".nexusmods.com"): raise ValueError("NEXUS_DOWNLOAD_REFUSED: Nexus ToS 11, owner clicks only")
         if not _bare(fn := cand.get("archive") or Path(urlsplit(url).path).name): raise ValueError(f"UNSAFE_ARCHIVE_NAME: {fn!r}")
         src = download_verified(url, Path(getattr(ctx, "downloads", None) or Path(ctx.mo2) / "downloads") / fn, cand["sha256"])
     if src is None: raise FileNotFoundError(f"missing verified archive for {cand.get('id')}")
@@ -689,14 +693,7 @@ def _promote_profile_files(prof, old_mods, new_mods, old_plugs, new_plugs):
     pos = next((i for i, ln in enumerate(out) if ln[1:].strip().casefold() in old_k), 0)
     out[pos:pos] = [f"+{m}" for m in new_mods if m.casefold() not in seen]
     atomic_replace_bytes(ml, ("\n".join(out) + "\n").encode("utf-8"), make_parents=True)
-    go = {p.casefold() for p in old_plugs}
-    for fn, pfx in (("plugins.txt", "*"), ("loadorder.txt", "")):
-        p = Path(prof) / fn
-        raw_p = p.read_text(encoding="utf-8-sig").splitlines() if p.is_file() else []
-        rows = [ln for ln in raw_p if ln.lstrip("*").strip().casefold() not in go]
-        has = {ln.lstrip("*").strip().casefold() for ln in rows if ln.strip()}
-        new_rows = rows + [pfx + x for x in new_plugs if x.casefold() not in has]
-        atomic_replace_bytes(p, ("\n".join(new_rows) + "\n").encode("utf-8"), make_parents=True)
+    enable_plugin_lines(prof, new_plugs, drop=old_plugs)
 def execute_renewal(ctx, spec, *, save_mode="active_save", execute=False, state_dir=None,
                     snap_root=None, store_root=None, stage_hooks=None):
     """Plan or execute cross-mod same-category renewal waves with R0..R8 quarantine and rollback."""
@@ -757,7 +754,7 @@ def execute_renewal(ctx, spec, *, save_mode="active_save", execute=False, state_
         gone_k, cur_set = {p.casefold() for p in old_plugs}, {x.casefold() for x in cur_plugs}
         wave_plugs = [p for p in cur_plugs if p.casefold() not in gone_k] + [p for p in new_plugs if not (p.casefold() in cur_set and p.casefold() not in gone_k)]
         meta_file = sdir / f".rollback-{uid}.json"
-        pre_dirs = [mo2 / "mods" / m for m in reversed(ordered_mods(prof)) if (mo2 / "mods" / m).is_dir()]
+        pre_dirs = [mo2 / "overwrite"] + [mo2 / "mods" / m for m in reversed(ordered_mods(prof)) if (mo2 / "mods" / m).is_dir()]
         def read_plugs(names, dirs): return {pn: fp.read_bytes() for pn in names if (fp := next((q for d in dirs if (q := Path(d) / pn).is_file()), None))}
         ctx_run = {"staged": {}, "deltas": {}, "before": read_plugs(cur_plugs, pre_dirs), "after": {}, "impact": None}
         def r0():
@@ -770,10 +767,14 @@ def execute_renewal(ctx, spec, *, save_mode="active_save", execute=False, state_
             ctx_run["work"] = tmp = Path(tempfile.mkdtemp(prefix=f"renew-{uid}-", dir=sdir))
             for e in new_ents:
                 if not (ex := mo2 / "mods" / (nm := e.get("name") or e["id"])).is_dir():
-                    _unpack_candidate(e, ex := tmp / re.sub(r"[^A-Za-z0-9_.-]+", "-", e["id"]), ctx)
+                    _unpack_candidate(e, ex := tmp / re.sub(r"[^A-Za-z0-9_-]+", "-", e["id"]), ctx)  # no dots: never . or ..
                     store_put(store, ex)
                 ctx_run["staged"][nm] = (ex, ex.parent == tmp)  # a reused mod dir still feeds R2 its deltas
                 ctx_run["deltas"][nm] = [{"path": p.relative_to(ex).as_posix(), "hash": hash_file(p)} for p in sorted(ex.rglob("*")) if p.is_file()]
+                have = {x.casefold() for x in wave_plugs}  # undeclared unpacked plugins still face R5 caps and R7 activation
+                extra = [q.name for q in sorted(ex.iterdir()) if q.is_file() and q.suffix.casefold() in (".esp", ".esm", ".esl") and q.name.casefold() not in have]
+                e["plugins"] = [*e.get("plugins", ()), *extra]
+                for lst in (new_plugs, wave_plugs): lst.extend(extra)
             return True
         def r2():
             ctx_run["impact"] = plan_incremental_tools(None, ctx_run["deltas"], tools=tools, prev_tools=tools)
@@ -782,12 +783,15 @@ def execute_renewal(ctx, spec, *, save_mode="active_save", execute=False, state_
             for nm, (src_d, is_new) in ctx_run["staged"].items():
                 dest, meta = mo2 / "mods" / nm, read_json_or(meta_file) or {}
                 if not is_new or (dest.exists() and str(dest) not in meta.get("staged_dirs", ())): continue
-                shutil.rmtree(dest, ignore_errors=True)  # our partial copy from a failed attempt
+                _rmtree(dest)  # our partial copy from a failed attempt
                 _journal(meta_file, {**meta, "staged_dirs": sorted({*meta.get("staged_dirs", ()), str(dest)})})  # write-ahead: a crash mid-copy still rolls back
                 shutil.copytree(src_d, dest)
             return True
         def r5():
-            ctx_run["after"] = after = read_plugs(wave_plugs, [d for d, _ in ctx_run["staged"].values()] + pre_dirs)
+            old_k = {m.casefold() for m in old_mods}  # R7 disables these: their plugins must not stand in for the new ones
+            ctx_run["after"] = after = read_plugs(wave_plugs, [d for d, _ in ctx_run["staged"].values()] + [d for d in pre_dirs if d.name.casefold() not in old_k])
+            need = {*new_plugs, *ctx_run["before"]}  # this wave's plugins and those it could orphan, not older ghosts
+            if miss := [p for p in wave_plugs if p in need and p not in after and not (gdata and (gdata / p).is_file())]: raise ValueError(f"RENEWAL_PLUGIN_MISSING: {miss[:5]}")
             cset, soft = {p.casefold() for p in wave_plugs}, spec.get("soft_refs") or {}
             light = {k for p in wave_plugs if (k := p.casefold()).endswith(".esl") or (plugin_facts(after[p])[0] if p in after else gdata and _esl_header(gdata / p))}
             gone = {p.casefold() for p in old_plugs} - {p.casefold() for p in new_plugs}

@@ -126,6 +126,18 @@ def enabled_mods(profile_dir) -> list[str]:
 def active_plugins_list(profile_dir) -> list[str]:
     """Return enabled plugin names from MO2 plugins.txt."""
     return [line[1:].strip() for line in _profile_lines(profile_dir, "plugins.txt", ("*",))]
+def enable_plugin_lines(profile_dir, names, drop=()) -> list[str]:
+    """Drop `drop` rows, then activate `names` in plugins.txt (a bare row turns *) and loadorder.txt; return names newly active."""
+    key, gone, fresh = lambda ln: ln.lstrip("*").strip().casefold(), {d.casefold() for d in drop}, []
+    for fn, pfx in (("plugins.txt", "*"), ("loadorder.txt", "")):
+        path = Path(profile_dir) / fn
+        rows = [ln for ln in (path.read_text(encoding="utf-8-sig").splitlines() if path.is_file() else []) if key(ln) not in gone]
+        on, have = {key(ln) for ln in rows if ln.startswith(pfx) and ln.strip()}, {key(ln) for ln in rows}
+        new = [n for n in names if n.casefold() not in on]
+        rows = [pfx + ln.lstrip("*") if key(ln) in {n.casefold() for n in new} else ln for ln in rows] + [pfx + n for n in new if n.casefold() not in have]
+        atomic_replace_bytes(path, ("\n".join(rows) + "\n").encode("utf-8"), make_parents=True)
+        fresh = new if pfx else fresh
+    return fresh
 def _checked_win32(value):
     if not value: raise ctypes.WinError(ctypes.get_last_error())
     return value

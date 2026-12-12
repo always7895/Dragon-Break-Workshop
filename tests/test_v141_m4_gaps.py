@@ -343,6 +343,16 @@ class TestCurateTierBatch(FakeMO2, unittest.TestCase):
         cat_after = json.loads((self.base / "catalog.json").read_text(encoding="utf-8"))
         self.assertEqual(len(cat_after["entries"]), 6)
 
+    def test_known_fileid_never_falls_back_to_another_download_of_the_mod(self):
+        (arc := self.mo2 / "downloads" / "Other.7z").write_bytes(b"x")
+        arc.with_name("Other.7z.meta").write_text("[General]\nmodID=7001\nfileID=1\n", encoding="utf-8")
+        files = [{"fileId": 70010, "name": "Clean.7z", "category": "MAIN", "version": "1", "date": 1700000000}]
+        q = lambda qs, variables=None, **_k: {"files": {"files": files}} if "files:" in qs else {"mods": {"nodes": [{"modId": 7001, "name": "Clean", "summary": "SE", "endorsements": 3000}]}}
+        rep = sources.curate_tier_batch(self.ctx, target_tier=2000, target_count=1, discover=True, max_calls=40, query_fn=q,
+                                        files_fn=lambda *_a, **_k: files, contents_fn=lambda *_a, **_k: ["Clean.esl"],
+                                        slots_path=ROOT / "config" / "renewal-slots.json")
+        self.assertEqual((rep["entries"][0]["fileid"], rep["entries"][0]["archive"], rep["click_count"]), (70010, "", 1))
+
     def test_curate_graphql_contents_use_or_filter_and_skip_unknown_manifests(self):
         # Live 2026-12-12: an ANDed extension list returned 0 nodes, so all 500 picks (USSEP too) counted as ESL.
         import re
@@ -742,7 +752,11 @@ class TestV141ReviewFixes(FakeMO2, unittest.TestCase):
         self.assertIn("https://github.com/Monitor221hz/Pandora-Behaviour-Engine-Plus/releases/latest", [c["url"] for c in spec["owner_click_needed"]])
         with mock.patch.object(modops, "request_json", side_effect=modops.ModopsError("offline")):
             self.assertEqual(sources._gh_latest("Monitor221hz/Pandora-Behaviour-Engine-Plus"), {})
-        self.assertEqual(sources._gh_latest("../evil"), {})
+        with mock.patch.object(modops, "request_json") as m:
+            for bad in ("../evil", "org/..", "org/.", "./x", ".org/x", "org./x", "a..b/x", "a/b/c"):
+                self.assertEqual(sources._gh_latest(bad), {}, bad)
+            m.assert_not_called()
+        self.assertTrue(sources._valid_gh_repo("o-1/.github"))
 
     def test_unpack_candidate_refuses_nexus_unsafe_names_and_fomod_only(self):
         dest = self.base / "u"
@@ -774,6 +788,73 @@ class TestV141ReviewFixes(FakeMO2, unittest.TestCase):
         (self.prof / "modlist.txt").write_text("+Linker\n+OldMod\n", encoding="utf-8")
         self.assertNotIn("oldmod.esp", size.scan_profile_soft_refs(self.ctx)[0])
 
+
+
+    def test_r5_never_reads_replaced_mod_plugin_and_scans_undeclared_plugins(self):
+        (self.mo2 / "mods" / "OldMod" / "FNIS.esp").write_bytes(plugin_bytes([group("DIAL", b"")]))
+        (self.prof / "plugins.txt").write_text("*Skyrim.esm\n*OldMod.esp\n*FNIS.esp\n", encoding="utf-8")
+        spec = _renew_spec(archive="NewMod-1.0.zip", sha256=self.sha, plugins=["NewMod.esp", "FNIS.esp"])
+        spec["slots"]["combat-slot"]["candidates"][0]["plugins"] = ["OldMod.esp", "FNIS.esp"]
+        rep = self._run(spec)
+        self.assertIn("RENEWAL_PLUGIN_MISSING: ['FNIS.esp']", rep["results"][0]["reason"])
+        self.assertIn("*FNIS.esp", (self.prof / "plugins.txt").read_text(encoding="utf-8"))  # rolled back, no ghost
+        sha = _write_archive(self.mo2 / "downloads" / "NewMod-2.0.zip", {"NewMod.esp": plugin_bytes([]), "Extra.esp": plugin_bytes([])})
+        shutil.rmtree(self.base / "snaps")
+        (self.prof / "plugins.txt").write_text("*Skyrim.esm\n*OldMod.esp\n", encoding="utf-8")
+        rep = self._run(_renew_spec(archive="NewMod-2.0.zip", sha256=sha))
+        self.assertEqual(rep["results"][0]["status"], "PROMOTED")
+        self.assertEqual((self.prof / "plugins.txt").read_text(encoding="utf-8").split(), ["*Skyrim.esm", "*NewMod.esp", "*Extra.esp"])
+        by = {e["name"]: e for e in json.loads((self.base / "catalog.json").read_text(encoding="utf-8"))["entries"]}
+        self.assertEqual(by["NewMod"]["plugins"], ["NewMod.esp", "Extra.esp"])
+
+    def test_inactive_plugin_rows_are_reenabled(self):
+        (self.prof / "plugins.txt").write_text("*Skyrim.esm\n*OldMod.esp\nFoo.esp\n", encoding="utf-8")
+        size._promote_profile_files(self.prof, ["OldMod"], ["Foo"], ["OldMod.esp"], ["Foo.esp"])
+        self.assertEqual((self.prof / "plugins.txt").read_text(encoding="utf-8").split(), ["*Skyrim.esm", "*Foo.esp"])
+        (self.prof / "plugins.txt").write_text("*Skyrim.esm\nPack - Main.esp\n", encoding="utf-8")
+        self.assertEqual(bp._activate_dummies(self.prof, ["Pack - Main.esp"]), ["Pack - Main.esp"])
+        self.assertEqual((self.prof / "plugins.txt").read_text(encoding="utf-8").split("\n")[1], "*Pack - Main.esp")
+        self.assertEqual(bp._activate_dummies(self.prof, ["Pack - Main.esp"]), [])
+
+    def test_github_single_asset_without_digest_hands_archive_to_r0(self):
+        self.catalog([self.entry("Nemesis Unlimited Behavior Engine", kind="nexus", modid=60033, fileid=1, plugins=["FNIS.esp"], priority=1)])
+        (self.prof / "modlist.txt").write_text("+Nemesis Unlimited Behavior Engine\n", encoding="utf-8")
+        rel = {"tag_name": "v1", "assets": [{"name": "Pandora.zip", "browser_download_url": "https://github.com/x/y/Pandora.zip"}]}
+        disc = lambda: sources.discover_renewal_spec(self.ctx, discover=True, save_mode="clean_save", slots_path=ROOT / "config" / "renewal-slots.json",
+                                                     query_fn=lambda *_a, **_k: {"mods": {"nodes": []}}, files_fn=lambda *_a, **_k: [], github_fn=lambda _r: rel)
+        pick = lambda sp: next(c for sl in sp["slots"].values() for c in sl["candidates"] if c.get("repo"))
+        c = pick(disc())
+        self.assertEqual((c["archive"], c["pin_verified"], c.get("url"), c.get("sha256")), ("Pandora.zip", False, None, None))
+        (self.mo2 / "downloads" / "Pandora.zip").write_bytes(b"PK")
+        self.assertTrue(pick(disc())["pin_verified"])
+        self.assertEqual(size._locate_archive(c, self.ctx), self.mo2 / "downloads" / "Pandora.zip")
+
+    def test_download_index_newest_wins_and_cand_esl_flag(self):
+        for i, name in enumerate(("old.7z", "new.7z")):
+            (p := self.mo2 / "downloads" / name).write_bytes(b"x")
+            p.with_name(name + ".meta").write_text(f"[General]\nmodID=5\nfileID={i + 1}\n", encoding="utf-8")
+            os.utime(p, (1_700_000_000 + i, 1_700_000_000 + i))
+        idx = sources._dl_index(self.ctx)
+        self.assertEqual((idx["by_mod"][5].name, idx["by_id"][(5, 1)].name), ("new.7z", "old.7z"))
+        c = sources._cand_from_entry({"plugins": ["Fe.esp"], "esl": True}, "c")
+        self.assertEqual((c["esl"], c["full_slots"]), (True, 0))
+
+    def test_reserved_names_and_read_only_cleanup(self):
+        for bad in ("CON", "nul.esp", "COM1.7z", "lpt9"):
+            self.assertFalse(size._bare(bad), bad)
+        self.assertTrue(size._bare("CONSOLE.esp"))
+        with self.assertRaisesRegex(Exception, "unsafe BSA name"):
+            bp.run_bsarch_pack(self.base / "BSArch64.exe", self.mo2 / "mods" / "OldMod", "AUX.bsa", [], compress=False)
+        (ro := self.base / "ro" / "sub" / "f.txt").parent.mkdir(parents=True)
+        ro.write_bytes(b"x")
+        os.chmod(ro, 0o444)
+        size._rmtree(self.base / "ro")
+        self.assertFalse((self.base / "ro").exists())
+        (ro2 := self.mo2 / "mods" / "OldMod" / "a" / "b.txt").parent.mkdir(parents=True)
+        ro2.write_bytes(b"x")
+        os.chmod(ro2, 0o444)
+        bp._delete_and_prune(self.mo2 / "mods" / "OldMod", "a/b.txt")
+        self.assertFalse((self.mo2 / "mods" / "OldMod" / "a").exists())
 
 class TestV141EvidenceAndCliFixes(FakeMO2, unittest.TestCase):
     def setUp(self):
@@ -856,6 +937,16 @@ class TestV141EvidenceAndCliFixes(FakeMO2, unittest.TestCase):
         self.assertFalse((self.mo2 / "modops").exists())
 
 
+    def test_receipt_for_another_tier_or_unsealed_go_never_passes(self):
+        _write_clean_receipts(self.prof, 2000)
+        self.assertEqual(set(self._gates(size.collect_tier_live_evidence(self.ctx, 2000, policy_path=self.policy)).values()), {"PASS"})
+        modops.write_json(self.prof / "modops-c1.json", {**json.loads((self.prof / "modops-c1.json").read_text(encoding="utf-8")), "size": 1500})
+        ev = size.collect_tier_live_evidence(self.ctx, 2000, policy_path=self.policy)
+        self.assertIn("modops-c1.json", ev["_sources"]["stale"])
+        _write_clean_receipts(self.prof, 2000)
+        modops.write_json(self.prof / "modops-done.json", {"schema": "modops.done.v1", "status": "RUNNING", "rows": []})
+        self.assertEqual(set(self._gates(size.collect_tier_live_evidence(self.ctx, 2000, policy_path=self.policy)).values()), {"OPEN"})
+
 class TestV141PackFixes(TestExecutePackBsaWorkflow):
     def _runner(self, cmd, **kw):
         self.kw = kw
@@ -874,3 +965,16 @@ class TestV141PackFixes(TestExecutePackBsaWorkflow):
         for bad in ("..\\x.bsa", "a/b.bsa", "x.bsa.", "c:x.bsa"):
             with self.subTest(bad=bad), self.assertRaises(Exception):
                 bp.run_bsarch_pack(self.fake_bsarch, self.mod_dir, bad, ["sound/fx/hit.wav"], compress=False, runner=self._runner)
+
+    def test_packing_invalidates_pre_pack_receipts_and_counts_espfe(self):
+        (self.prof / "modops-capacity.json").unlink()
+        (fe := self.mo2 / "mods" / "PackMe" / "Fe.esp").write_bytes(_esl(plugin_bytes([])))
+        (self.prof / "plugins.txt").write_text("*Skyrim.esm\n*Fe.esp\n", encoding="utf-8")
+        modops.write_json(sp := self.prof / "modops-size.json", {"schema": "modops.size.v1", "size": 1500})
+        os.utime(sp, (old := sp.stat().st_mtime - 3600, old))
+        with mock.patch.object(bp, "_idle", lambda: None):
+            rep = bp.execute_pack_bsa(self.ctx, "PackMe", execute=True, runner=self._runner, packer_finder=lambda _c: self.fake_bsarch)
+        self.assertEqual(rep["results"][0]["status"], "PACKED")
+        self.assertEqual(rep["light_count"], 1 + len(rep["results"][0]["dummies_activated"]))
+        self.assertGreater(sp.stat().st_mtime, old + 1800)
+        self.assertTrue(fe.is_file())

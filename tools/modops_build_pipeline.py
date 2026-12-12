@@ -3,7 +3,8 @@ from __future__ import annotations
 from modops_stability import _swap_dir, _try
 import fnmatch, json, os, re, shutil, struct, subprocess, tempfile, xml.etree.ElementTree as ET
 from pathlib import Path
-from modops_shared import active_plugins_list, atomic_replace_bytes, hash_file, read_json_or, sha256_json
+from modops_shared import active_plugins_list, atomic_replace_bytes, enable_plugin_lines, hash_file, read_json_or, sha256_json
+from modops_size import _bare, _esl_header
 ROOT_NAMES = ("skse64_loader.exe", "skse64_1_7_104.dll", "d3dx9_42.dll")
 BODY_RECEIPT, BODY_LOG, BODY_ADDITIONS = ".modops-bodyslide.json", ".modops-bodyslide.log", ".modops-bodyslide-additions.json"
 from modops_tool_engine import manifest, modops as _modops, need as _need, require_idle
@@ -625,7 +626,7 @@ def run_bsarch_pack(packer, mod_dir, archive_name, members, *, compress, runner=
     """Stage selected members only, pack via BSArch64.exe -sse -mt [-z], and move into mod_dir."""
     root = Path(mod_dir)
     _need(root.is_dir() and not root.is_symlink() and not getattr(root, "is_junction", lambda: False)(), f"mod folder must be plain: {root}")
-    _need(bool(re.fullmatch(r'[^\\/:*?"<>|\x00-\x1f]+', str(archive_name))) and archive_name.strip(" .") == archive_name, f"unsafe BSA name: {archive_name!r}")
+    _need(_bare(archive_name), f"unsafe BSA name: {archive_name!r}")
     dest = (root := root.resolve()) / archive_name
     with tempfile.TemporaryDirectory(prefix="bsarch-stage-", dir=root.parent, ignore_cleanup_errors=True) as tmp:
         stage, out_dir = Path(tmp) / "stage", Path(tmp) / "out"
@@ -649,30 +650,20 @@ def run_bsarch_pack(packer, mod_dir, archive_name, members, *, compress, runner=
 def _delete_and_prune(mod_dir, rel):
     root, target = Path(mod_dir).resolve(), Path(mod_dir).joinpath(*rel.split("/"))
     _need(_plain(target) and target.resolve().is_relative_to(root), f"unsafe loose file removal: {rel}")
-    target.unlink()
+    _modops()._retry_locked(lambda: (os.chmod(target, 0o666), target.unlink()))  # read-only flag, AV scan lock
     cur = target.parent
     while cur.resolve() != root:
         try: cur.rmdir()
         except OSError: break
         cur = cur.parent
-def _activate_dummies(profile_dir, dummies):
-    if not dummies: return []
-    prof, added = Path(profile_dir), []
-    for fname, pfx in (("plugins.txt", "*"), ("loadorder.txt", "")):
-        path = prof / fname
-        lines = path.read_text(encoding="utf-8-sig").splitlines() if path.is_file() else []
-        seen = {ln.lstrip("*").strip().casefold() for ln in lines if ln.strip() and not ln.lstrip().startswith("#")}
-        if add := [d for d in dummies if d.casefold() not in seen]:
-            atomic_replace_bytes(path, ("\n".join(lines + [pfx + d for d in add]) + "\n").encode("utf-8"), make_parents=True)
-            if fname == "plugins.txt": added = add
-    return added
+def _activate_dummies(profile_dir, dummies): return enable_plugin_lines(profile_dir, dummies) if dummies else []
 def execute_pack_bsa(ctx, mod_name=None, *, auto=False, min_loose=500, execute=False, runner=subprocess.run, packer_finder=None):
     """Plan or execute Stage 25 BSA packing via pinned BSArch64 with roundtrip check and rollback."""
-    from modops_vfs_engine import ordered_mods, scan_loose
+    from modops_vfs_engine import ordered_mods, plugin_paths, scan_loose
     _need(bool(mod_name) != bool(auto), "specify either mod_name or auto=True")
     order, cap = ordered_mods(ctx.profile_dir), read_json_or(Path(ctx.profile_dir) / "modops-capacity.json") or {}
-    light_val = (cap.get("counts") or {}).get("light")
-    light = int(light_val) if light_val is not None else sum(1 for p in active_plugins_list(ctx.profile_dir) if p.casefold().endswith(".esl"))
+    vis = {} if (light_val := (cap.get("counts") or {}).get("light")) is not None else plugin_paths(Path(ctx.mo2), Path(ctx.game) if getattr(ctx, "game", None) else None, order)
+    light = int(light_val) if light_val is not None else sum(1 for p in active_plugins_list(ctx.profile_dir) if p.casefold().endswith(".esl") or _esl_header((vis.get(p.casefold()) or {}).get("path", "")))
     finder = packer_finder or (lambda c: find_bsarch(c))
     try: pinfo = {"packer_status": "PINNED", "packer": str(finder(ctx))}
     except Exception as exc: pinfo = {"packer_status": "UNVERIFIED", "packer_error": str(exc)}
@@ -708,6 +699,8 @@ def execute_pack_bsa(ctx, mod_name=None, *, auto=False, min_loose=500, execute=F
                     rep = {**rep, "status": "ACTIVATE_FAILED", "reason": f"{type(exc).__name__}: {exc}"}
                 light += len(rep.get("dummies_activated") or [])
         results.append({"mod": name, **rep})
+    if any(r.get("status") == "PACKED" for r in results) and (sp := Path(ctx.profile_dir) / "modops-size.json").is_file():
+        os.utime(sp)  # new BSAs and dummy plugins: QA receipts from before the pack no longer back a tier promotion
     return {"schema": "modops.pack-bsa.v1", "executed": execute, **pinfo, "light_count": light, "results": results}
 def m4_report(ctx, *, renew=None, impact=None, pack_bsa=None):
     """build-pipeline --renew/--impact/--pack-bsa: best-in-slot renewal plan with its save lock, incremental tool plan, BSA pack plan for one mod."""
