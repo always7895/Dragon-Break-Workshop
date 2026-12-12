@@ -159,6 +159,19 @@ class PureEngine(unittest.TestCase):
             self.assertEqual(0, tr.localize_overwrite_ui_files(mo2 / "absent"))
 
 class ProfileEngine(ts._ProfileBase, unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        import modops_owner_terms as _ot
+        p = self.base / "synth-owner-terms.json"
+        p.write_text(json.dumps({"schema": _ot.SCHEMA, "rules": [
+            {"id": "aedra", "trigger": r"(?<![>A-Za-z])Aedra\b", "flags": "i", "replace": [["創世神", "聖靈"]], "accept": ["伊德拉"], "scope": "s", "reason": "r"},
+            {"id": "aedric", "trigger": r"(?<![>A-Za-z])Aedric\b", "flags": "i", "replace": [["創世神", "聖靈"]], "accept": ["伊德拉"], "scope": "s", "reason": "r"},
+            {"id": "daedra", "trigger": r"\bDaedra\b", "flags": "i", "replace": [["魔族", "魔神"], ["外來神", "魔神"]], "accept": ["魔侯", "迪德拉"], "scope": "s", "reason": "r"},
+            {"id": "daedric", "trigger": r"\bDaedric\b", "flags": "i", "replace": [["魔族", "魔神"]], "accept": ["魔侯", "迪德拉"], "scope": "s", "reason": "r"},
+        ]}, ensure_ascii=False), encoding="utf-8")
+        patcher = mock.patch.object(_ot, "DEFAULT_PATH", p)
+        patcher.start()
+        self.addCleanup(patcher.stop)
     def install(self, res, mods, plugins):
         for item in res["files"]:
             self.mod(tr.FILL_MOD, {Path(item["path"]).name: Path(item["path"]).read_bytes()})

@@ -43,17 +43,17 @@ class RuleLoading(unittest.TestCase):
     def test_shipped_rules(self):
         rules = {r.id: r for r in ot.load_rules(REAL)}
         self.assertEqual({"aedra", "aedric", "daedra", "daedric"}, set(rules))
-        self.assertEqual((("創世神", "聖靈"),), rules["aedra"].pairs)
-        self.assertEqual((("創世神", "聖靈"),), rules["aedric"].pairs)
-        self.assertEqual(("魔侯", "迪德拉"), rules["daedra"].accept)
-        self.assertEqual(("魔侯", "迪德拉"), rules["daedric"].accept)
-        self.assertEqual(("伊德拉",), rules["aedra"].accept)
-        self.assertEqual(("伊德拉",), rules["aedric"].accept)
-        self.assertEqual((("魔族", "魔神"), ("外來神", "魔神")), rules["daedra"].pairs)
-        self.assertEqual((("魔族", "魔神"),), rules["daedric"].pairs)
-        for rule in rules.values():
-            self.assertTrue(rule.scope and rule.reason)
-
+        for rid in ("aedra", "aedric", "daedra", "daedric"):
+            self.assertEqual((), rules[rid].pairs)
+            self.assertTrue(rules[rid].scope and rules[rid].reason)
+        self.assertTrue({"伊德拉", "聖靈", "創世神"} <= set(rules["aedra"].accept))
+        self.assertTrue({"伊德拉", "聖靈", "創世神"} <= set(rules["aedric"].accept))
+        self.assertTrue({"迪德拉", "魔神", "魔族", "魔侯", "外來神"} <= set(rules["daedra"].accept))
+        self.assertTrue({"迪德拉", "魔神", "魔族", "魔侯", "外來神"} <= set(rules["daedric"].accept))
+        # Context-appropriate forms are preserved untouched (no mechanical rewrite)
+        self.assertEqual("伊德拉與迪德拉", ot.apply("Aedra and Daedra", "伊德拉與迪德拉", tuple(rules.values())))
+        self.assertEqual("創世神與魔族", ot.apply("Aedra and Daedra", "創世神與魔族", tuple(rules.values())))
+        self.assertEqual("聖靈與魔神", ot.apply("Aedra and Daedra", "聖靈與魔神", tuple(rules.values())))
     def test_trigger_is_a_word_boundary(self):
         rules = ot.load_rules(REAL)
         by_id = {r.id: r for r in rules}
@@ -81,7 +81,11 @@ class RuleLoading(unittest.TestCase):
         self.assertEqual((), ot.load_rules(self.root / "missing.json"))
 
     def test_apply(self):
-        rules = ot.load_rules(REAL)
+        rules = ot.load_rules(self.write([
+            {"id": "aedra", "trigger": r"(?<![>A-Za-z])Aedra\b", "flags": "i", "replace": [["創世神", "聖靈"]], "scope": "s", "reason": "r"},
+            {"id": "daedra", "trigger": r"\bDaedra\b", "flags": "i", "replace": [["魔族", "魔神"], ["外來神", "魔神"]], "scope": "s", "reason": "r"},
+            {"id": "daedric", "trigger": r"\bDaedric\b", "flags": "i", "replace": [["魔族", "魔神"]], "scope": "s", "reason": "r"},
+        ]))
         self.assertEqual("聖靈與魔神", ot.apply("Aedra and Daedra", "創世神與外來神", rules))
         self.assertEqual("魔神王子", ot.apply("Daedric Prince", "魔族王子", rules))
         self.assertEqual("魔神神器", ot.apply("A daedric artifact", "魔族神器", rules))
@@ -92,13 +96,28 @@ class RuleLoading(unittest.TestCase):
         self.assertEqual([("daedra", "魔族", "魔神")], ot.old_forms("Daedra", "魔族", rules))
         self.assertEqual([], ot.old_forms("Daedra", "魔神", rules))
 
+SYNTH_RULES = [
+    {"id": "aedra", "trigger": r"(?<![>A-Za-z])Aedra\b", "flags": "i", "replace": [["創世神", "聖靈"]], "scope": "s", "reason": "r"},
+    {"id": "daedra", "trigger": r"\bDaedra\b", "flags": "i", "replace": [["魔族", "魔神"], ["外來神", "魔神"]], "scope": "s", "reason": "r"},
+    {"id": "daedric", "trigger": r"\bDaedric\b", "flags": "i", "replace": [["魔族", "魔神"]], "scope": "s", "reason": "r"},
+]
+
+
 class ApplicationOrder(unittest.TestCase):
+    def _with_synth(self):
+        td = tempfile.TemporaryDirectory(prefix="owner-terms-")
+        self.addCleanup(td.cleanup)
+        p = Path(td.name) / "terms.json"
+        p.write_text(json.dumps({"schema": ot.SCHEMA, "rules": SYNTH_RULES}, ensure_ascii=False), encoding="utf-8")
+        return mock.patch.object(ot, "DEFAULT_PATH", p)
+
     def test_owner_beats_official_hand_override_and_model(self):
         official = {"Daedra": "魔族", "Aedra and Daedra": "創世神與外來神", "Daedric Prince": "魔族王子"}
         hand = {"The Daedra": "魔族們"}
         overrides = {"Daedric Forge": "魔族熔爐"}
         learned = {"Daedra Cult": "魔族教團", "Plain": "魔族"}
-        table = mt._authority_tables(official, hand, overrides, learned)
+        with self._with_synth():
+            table = mt._authority_tables(official, hand, overrides, learned)
         self.assertEqual("魔神", table["Daedra"])
         self.assertEqual("聖靈與魔神", table["Aedra and Daedra"])
         self.assertEqual("魔神王子", table["Daedric Prince"])
@@ -109,7 +128,8 @@ class ApplicationOrder(unittest.TestCase):
 
     def test_fill_dictionary_applies_layer_last(self):
         sc = type("S", (), {"gaps": [], "refill_gaps": []})()
-        usable, _rejected = tr._usable_fill_dictionary(sc, {"Daedra": "魔族", "Aedra": "創世神"})
+        with self._with_synth():
+            usable, _rejected = tr._usable_fill_dictionary(sc, {"Daedra": "魔族", "Aedra": "創世神"})
         self.assertEqual({"Daedra": "魔神", "Aedra": "聖靈"}, usable)
 
     def test_rules_digest_changes_with_rule_file(self):
@@ -143,23 +163,40 @@ class Validator(unittest.TestCase):
                                    "plugin": "A.esp"}, cht)
 
     def test_owner_forms_accepted_replaced_forms_rejected(self):
-        self.assertIsNone(self.why("Aedra and Daedra", "聖靈與魔神"))
-        self.assertIn("owner term", self.why("Aedra and Daedra", "創世神與外來神"))
-        self.assertIsNone(self.why("Daedric Prince", "魔神王子"))
-        self.assertIn("owner term: use 魔神 not 魔族", self.why("Daedric Prince", "魔族王子"))
-        self.assertIsNone(self.why("Beware the Daedra!", "小心魔神！"))
-        self.assertIn("owner term", self.why("Beware the Daedra!", "小心魔族！"))
-        self.assertIn("owner term", self.why("A daedra lord.", "一位外來神領主。"))
+        # Shipped rules (2026-12-13): all recognized community & official forms accepted contextually
+        for en, cht in (("The Aedra watch over us.", "伊德拉庇佑我們。"), ("The Aedra watch over us.", "聖靈庇佑我們。"),
+                        ("The Aedra watch over us.", "創世神庇佑我們。"), ("A Daedric shrine.", "一座迪德拉神殿。"),
+                        ("A Daedric shrine.", "一座魔神神殿。"), ("A Daedric shrine.", "一座魔族神殿。"),
+                        ("Beware the Daedra!", "小心魔族！"), ("Beware the Daedra!", "小心迪德拉！"),
+                        ("A daedra lord.", "一位外來神領主。"), ("A daedra lord.", "一位魔侯領主。")):
+            self.assertIsNone(self.why(en, cht), (en, cht))
+        # Synthetic rewrite rule still rejects old forms when configured
+        p = self.root / "synth.json"
+        p.write_text(json.dumps({"schema": ot.SCHEMA, "rules": SYNTH_RULES}, ensure_ascii=False), encoding="utf-8")
+        with mock.patch.object(ot, "DEFAULT_PATH", p):
+            sr = cl.Rules(official_cache=self.root / "official.json")
+            swhy = lambda en, cht: sr.problem({"en": en, "class": "EN", "record": "INFO", "field": "NAM1", "plugin": "A.esp"}, cht)
+            self.assertIn("owner term", swhy("Aedra and Daedra", "創世神與外來神"))
+            self.assertIn("owner term: use 魔神 not 魔族", swhy("Daedric Prince", "魔族王子"))
 
     def test_trigger_absent_leaves_old_form_alone(self):
         # 魔族 for an English text without Daedra/Daedric is not this layer's business.
         self.assertIsNone(self.why("Beware the demons!", "小心魔族！"))
 
     def test_alt_form_is_owner_term(self):
-        self.assertEqual(("魔神",), cl.ALT_FORMS["Daedra"])
-
+        self.assertEqual(("迪德拉", "魔神", "魔族", "魔侯"), cl.ALT_FORMS["Daedra"])
+        self.assertEqual(("伊德拉", "聖靈", "創世神"), cl.ALT_FORMS["Aedra"])
 class VanillaTables(unittest.TestCase):
     """The fill never writes official CHT strings (they are not gaps); the overlay does."""
+
+    def setUp(self):
+        td = tempfile.TemporaryDirectory(prefix="owner-terms-vt-")
+        self.addCleanup(td.cleanup)
+        p = Path(td.name) / "terms.json"
+        p.write_text(json.dumps({"schema": ot.SCHEMA, "rules": SYNTH_RULES}, ensure_ascii=False), encoding="utf-8")
+        patcher = mock.patch.object(ot, "DEFAULT_PATH", p)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def test_strings_overlay_by_id(self):
         english = {1: "Daedric Armor", 2: "The Aedra and Daedra", 3: "Plain Sword", 4: "Daedra"}

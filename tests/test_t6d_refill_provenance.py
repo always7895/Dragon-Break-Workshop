@@ -122,18 +122,24 @@ class RefillProvenanceSmoke(_smoke.FakeMO2, unittest.TestCase):
         wrong = "未裝備護甲時，防禦法術效果變為2.5倍。"
         self.build_installed({"Own Sword": "自有劍"}, self.axe_key(cht=wrong))
         self.assertNotIn((self.LOSER, wrong), self.texts(self.rebuild({"Own Sword": "自有劍"})))
-        self.setUp()
-        self.build_installed({"Own Sword": "自有劍"}, self.axe_key(text="Banish Daedra", cht="驅逐魔族"), loser=self.loser(axe="Banish Daedra"))
-        self.assertIn((self.LOSER, "驅逐魔神"), self.texts(self.rebuild({"Own Sword": "自有劍"})))
-        self.setUp()
-        orig_app, orig_chk = tr.owner_terms.apply, tr._t6a_problem
-        tr.owner_terms.apply, tr._t6a_problem = (lambda e, c, rules=None: c), (lambda *a: None)
-        try:
+        import json as _j, shutil, tempfile
+        from unittest import mock as _m
+        ot_p = Path(tempfile.mkdtemp(prefix="ot-t6d-")) / "terms.json"
+        self.addCleanup(shutil.rmtree, ot_p.parent, True)
+        ot_p.write_text(_j.dumps({"schema": tr.owner_terms.SCHEMA, "rules": [{"id": "daedra", "trigger": r"\bDaedra\b", "flags": "i", "replace": [["魔族", "魔神"]], "scope": "s", "reason": "r"}]}, ensure_ascii=False), encoding="utf-8")
+        with _m.patch.object(tr.owner_terms, "DEFAULT_PATH", ot_p):
+            self.setUp()
             self.build_installed({"Own Sword": "自有劍"}, self.axe_key(text="Banish Daedra", cht="驅逐魔族"), loser=self.loser(axe="Banish Daedra"))
-        finally:
-            tr.owner_terms.apply, tr._t6a_problem = orig_app, orig_chk
-        reb_ot = self.rebuild({"Own Sword": "自有劍"})
-        self.assertTrue(reb_ot["skipped"]["receipt_reuse"]["used"] == 1 and (self.LOSER, "驅逐魔神") in self.texts(reb_ot) and (self.LOSER, "驅逐魔族") not in self.texts(reb_ot))
-        self.setUp()
-        self.build_installed({"Own Sword": "自有劍"}, self.axe_key(text="Bound Axe", cht="召喚の斧"))
-        self.assertTrue(((self.LOSER, "召喚の斧")) not in (self.texts(self.rebuild({"Own Sword": "自有劍"}))) and ("kana (Japanese) text") == (tr._t6a_problem(self.ctx, {"text": "Bound Axe", "class": "EN"}, "召喚の斧")) and ("owner term") in (tr._t6a_problem(self.ctx, {"text": "Banish Daedra", "class": "EN"}, "驅逐魔族")))
+            self.assertIn((self.LOSER, "驅逐魔神"), self.texts(self.rebuild({"Own Sword": "自有劍"})))
+            self.setUp()
+            orig_app, orig_chk = tr.owner_terms.apply, tr._t6a_problem
+            tr.owner_terms.apply, tr._t6a_problem = (lambda e, c, rules=None: c), (lambda *a: None)
+            try:
+                self.build_installed({"Own Sword": "自有劍"}, self.axe_key(text="Banish Daedra", cht="驅逐魔族"), loser=self.loser(axe="Banish Daedra"))
+            finally:
+                tr.owner_terms.apply, tr._t6a_problem = orig_app, orig_chk
+            reb_ot = self.rebuild({"Own Sword": "自有劍"})
+            self.assertTrue(reb_ot["skipped"]["receipt_reuse"]["used"] == 1 and (self.LOSER, "驅逐魔神") in self.texts(reb_ot) and (self.LOSER, "驅逐魔族") not in self.texts(reb_ot))
+            self.setUp()
+            self.build_installed({"Own Sword": "自有劍"}, self.axe_key(text="Bound Axe", cht="召喚の斧"))
+            self.assertTrue(((self.LOSER, "召喚の斧")) not in (self.texts(self.rebuild({"Own Sword": "自有劍"}))) and ("kana (Japanese) text") == (tr._t6a_problem(self.ctx, {"text": "Bound Axe", "class": "EN"}, "召喚の斧")) and ("owner term") in (tr._t6a_problem(self.ctx, {"text": "Banish Daedra", "class": "EN"}, "驅逐魔族")))

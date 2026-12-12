@@ -30,11 +30,11 @@ def _parse(data):
         for p in row.get("replace", ()):
             _req(isinstance(p, list) and len(p) == 2 and all(isinstance(x, str) and x for x in p) and p[0] != p[1], f"owner terms {rid}: replace needs [old, new] strings")
             pairs.append((p[0], p[1]))
-        _req(bool(pairs), f"owner terms {rid}: no replacements")
-        _req(not any(old in new for old, _ in pairs for _, new in pairs), f"owner terms {rid}: a new form contains an old form")
-        for field in ("scope", "reason"): _req(isinstance(row.get(field), str) and row[field].strip(), f"owner terms {rid}: {field} is required")
         accept = row.get("accept", [])
         _req(isinstance(accept, list) and all(isinstance(x, str) and x for x in accept), f"owner terms {rid}: accept must be a list of strings")
+        _req(bool(pairs) or bool(accept), f"owner terms {rid}: no replacements")
+        _req(not any(old in new for old, _ in pairs for _, new in pairs), f"owner terms {rid}: a new form contains an old form")
+        for field in ("scope", "reason"): _req(isinstance(row.get(field), str) and row[field].strip(), f"owner terms {rid}: {field} is required")
         rules.append(Rule(rid, regex, tuple(pairs), row["scope"], row["reason"], accept))
     return tuple(rules)
 def load_rules(path=None):

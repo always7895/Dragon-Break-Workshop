@@ -150,7 +150,15 @@ class ClosureExportImportAndSearchSmoke(unittest.TestCase):
                         and "Ogmund" in whyn("Find evidence of Ogmund's worship.", "找出奧格蒙德崇拜的證據。") and whyn("Find evidence of Ogmund's worship.", "找出歐格蒙崇拜的證據。") is None)
         g4 = self.root / "g4.md"
         g4.write_text("| English | CHT |\n|---|---|\n| Daedra | 魔族 |\n", encoding="utf-8")
-        ru_ow = cl.Rules(official_cache=mk_c("o2.json", {"Aedra and Daedra": "創世神與外來神"}), glossary_md=g4)
-        whyo = lambda en, cht: ru_ow.problem({"en": en, "class": "EN", "record": "INFO", "field": "NAM1", "plugin": "A.esp"}, cht)
-        self.assertTrue(whyo("Aedra and Daedra.", "聖靈與魔神。") is None and whyo("The Daedra rule here.", "魔神在此統治。") is None
-                        and all("owner term" in whyo(e, b) for e, b in (("Aedra and Daedra.", "創世神與外來神。"), ("The Daedra rule here.", "外來神在此統治。"), ("The Daedra rule here.", "魔族在此統治。"))))
+        ot_synth = self.root / "synth-owner-terms.json"
+        ot_synth.write_text(json.dumps({"schema": "modops.owner-terms.v1", "rules": [
+            {"id": "aedra", "trigger": r"(?<![>A-Za-z])Aedra\b", "flags": "i", "replace": [["創世神", "聖靈"]], "scope": "s", "reason": "r"},
+            {"id": "daedra", "trigger": r"\bDaedra\b", "flags": "i", "replace": [["魔族", "魔神"], ["外來神", "魔神"]], "scope": "s", "reason": "r"},
+        ]}, ensure_ascii=False), encoding="utf-8")
+        import modops_owner_terms as _ot
+        from unittest import mock as _mock
+        with _mock.patch.object(_ot, "DEFAULT_PATH", ot_synth):
+            ru_ow = cl.Rules(official_cache=mk_c("o2.json", {"Aedra and Daedra": "創世神與外來神"}), glossary_md=g4)
+            whyo = lambda en, cht: ru_ow.problem({"en": en, "class": "EN", "record": "INFO", "field": "NAM1", "plugin": "A.esp"}, cht)
+            self.assertTrue(whyo("Aedra and Daedra.", "聖靈與魔神。") is None and whyo("The Daedra rule here.", "魔神在此統治。") is None
+                            and all("owner term" in whyo(e, b) for e, b in (("Aedra and Daedra.", "創世神與外來神。"), ("The Daedra rule here.", "外來神在此統治。"), ("The Daedra rule here.", "魔族在此統治。"))))

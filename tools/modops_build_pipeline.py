@@ -680,7 +680,7 @@ def execute_pack_bsa(ctx, mod_name=None, *, auto=False, min_loose=500, execute=F
         targets = [mod_name]
     else:
         targets = [r[2] for r in sorted((-sum(1 for rel, _ in mod_files(m) if classify(rel) != "loose"), m.casefold(), m)
-                   for m in order if not m.casefold().endswith("_separator") and not m.casefold().startswith("modops - ") and m.casefold() not in skip
+                   for m in order if not m.casefold().endswith("_separator") and not m.casefold().startswith("modops - ") and not any(m.casefold() == s or m.casefold().startswith(s + " - ") for s in skip)
                    if sum(1 for rel, _ in mod_files(m) if classify(rel) != "loose") >= min_loose)]
     if execute: _idle()
     results = []

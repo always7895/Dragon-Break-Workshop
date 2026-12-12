@@ -63,39 +63,44 @@ class OwnerTermsAndKanaRules(unittest.TestCase):
 
     def test_owner_terms_required_forms_dictionary_filled_rewrites_and_kana(self):
         for en, ok_list, bad_list in (
-            ("Aedra, what a day...", ("聖靈啊，真是一天……", "伊德拉啊，真是一天……"), ("艾迪拉啊，真是一天……", "艾德拉啊，真是一天……", "艾德拉，真是一天。")),
-            ("The Daedra rule here.", ("魔神在此統治。", "迪德拉在此統治。"), ("戴德拉在此統治。", "惡魔在此統治。", "迪德拉與魔族在此。")),
-            ("A Daedric artifact.", ("迪德拉神器。",), ()), ("The Aedric weakness.", ("伊德拉的弱點。",), ()),
+            ("Aedra, what a day...", ("聖靈啊，真是一天……", "伊德拉啊，真是一天……", "創世神啊，真是一天……"), ("艾迪拉啊，真是一天……", "艾德拉啊，真是一天……", "艾德拉，真是一天。")),
+            ("The Daedra rule here.", ("魔神在此統治。", "迪德拉在此統治。", "魔族在此統治。", "迪德拉與魔族在此。"), ("戴德拉在此統治。", "惡魔在此統治。")),
+            ("A Daedric artifact.", ("迪德拉神器。", "魔族神器。", "魔神神器。"), ()), ("The Aedric weakness.", ("伊德拉的弱點。", "聖靈的弱點。", "創世神的弱點。"), ()),
             ("He is the Daedric Prince of Debauchery.", ("他是放蕩的魔侯。",), ()), ("He is the Daedric Prince.", (), ("他是惡魔王子。",)),
         ):
             self.assertTrue(all(self.why(en, c) is None for c in ok_list) and all("owner term" in self.why(en, c) for c in bad_list))
         r_by_id = {r.id: r for r in ot.load_rules()}
         self.assertTrue((ot.apply("The Daedra rule here.", "迪德拉在此統治。"), ot.missing_forms("The Daedra rule here.", "迪德拉在此統治。")) == ("迪德拉在此統治。", [])
                         and r_by_id["aedric"].matches("the Aedric weakness") and not r_by_id["aedric"].matches("<img src='D_letter.png'>aedric Scourge")
-                        and ot.apply("Lorkhan had found the Aedric weakness.", "洛克汗發現了創世神的弱點。") == "洛克汗發現了聖靈的弱點。"
-                        and "owner term" in self.why("Lorkhan had found the Aedric weakness.", "洛克汗發現了創世神的弱點。"))
+                        and ot.apply("Lorkhan had found the Aedric weakness.", "洛克汗發現了創世神的弱點。") == "洛克汗發現了創世神的弱點。"
+                        and self.why("Lorkhan had found the Aedric weakness.", "洛克汗發現了創世神的弱點。") is None)
         with tempfile.TemporaryDirectory(prefix="c2-") as tmp:
             cache, gl = Path(tmp) / "official.json", Path(tmp) / "glossary.md"
             cache.write_text(json.dumps({"entries": {"Aedra and Daedra": "創世神與外來神", "Skyrim": "天際"}, "ambiguous": {"Daedra": {"魔族": 5, "外來神": 3}, "Aedra": {"創世神": 4}}, "lowercase_words": [], "case_counts": {}}), encoding="utf-8")
             gl.write_text("| English | CHT |\n|---|---|\n| Aedra | 創世神 |\n| Daedra | 魔族 |\n", encoding="utf-8")
             rl = cl.Rules(official_cache=cache, glossary_md=gl)
-            self.assertTrue((rl.exact.get("Daedra"), rl.exact.get("Aedra")) == ("魔神", "聖靈") and {"魔神", "迪德拉", "魔侯"} <= set(rl.terms["Daedra"]))
-            for en, cht in (("Aedra, what a day...", "伊德拉啊，真是一天……"), ("Aedra, what a day...", "聖靈啊，真是一天……"),
-                            ("The Daedra rule here.", "迪德拉在此統治。"), ("The Daedra rule here.", "魔神在此統治。"), ("The Daedric Prince of Debauchery rules.", "放蕩的魔侯統治。")):
+            self.assertTrue({"魔神", "迪德拉", "魔族", "魔侯"} <= set(rl.terms["Daedra"]) and {"聖靈", "伊德拉", "創世神"} <= set(rl.terms["Aedra"]))
+            for en, cht in (("Aedra, what a day...", "伊德拉啊，真是一天……"), ("Aedra, what a day...", "聖靈啊，真是一天……"), ("Aedra, what a day...", "創世神啊，真是一天……"),
+                            ("The Daedra rule here.", "迪德拉在此統治。"), ("The Daedra rule here.", "魔神在此統治。"), ("The Daedra rule here.", "魔族在此統治。"), ("The Daedra rule here.", "外來神在此統治。"), ("The Daedric Prince of Debauchery rules.", "放蕩的魔侯統治。")):
                 self.assertIsNone(self.why(en, cht, rl))
-            for en, cht in (*(("The Daedra rule here.", x) for x in ("戴德拉在此統治。", "魔族在此統治。", "外來神在此統治。", "惡魔在此統治。")), ("Aedra, what a day...", "艾迪拉啊，真是一天……")):
+            for en, cht in (*(("The Daedra rule here.", x) for x in ("戴德拉在此統治。", "惡魔在此統治。")), ("Aedra, what a day...", "艾迪拉啊，真是一天……")):
                 self.assertIn("owner term", self.why(en, cht, rl))
-        self.assertEqual(([("aedra", ("聖靈", "伊德拉"))], [], []), (ot.missing_forms("Aedra rise", "艾迪拉升起"), ot.missing_forms("Aedra rise", "聖靈升起"), ot.missing_forms("Nothing here", "沒有")))
+        self.assertTrue(bool(ot.missing_forms("Aedra rise", "艾迪拉升起")) and ot.missing_forms("Aedra rise", "聖靈升起") == [] and ot.missing_forms("Aedra rise", "伊德拉升起") == [] and ot.missing_forms("Nothing here", "沒有") == [])
         val, rules, src_ot = self.entries[next(k for k in self.entries if "The Light and the Dark" in k)], ot.load_rules(), Path(_o.__file__).read_text(encoding="utf-8")
         self.assertTrue(all(s in val for s in ("魔神敵人", "惡魔和巨魔是從黑暗中來的嗎", "居住在湮滅領域的惡魔"))
-                        and all(not [k for k, v in self.entries.items() if form in v] for form in ("艾迪拉", "艾德拉", "戴德拉", "創世神", "外來神", "魔族"))
+                        and all(not [k for k, v in self.entries.items() if form in v] for form in ("艾迪拉", "艾德拉", "戴德拉"))
                         and not [k for k, v in self.entries.items() for r in rules if r.matches(k) and not any(f in v for f in r.forms())]
-                        and 'self.assertEqual({1: "魔神護甲"}, slot[0][3])' in src_ot and 'self.assertEqual({1: "魔族護甲"}, slot[0][3])' not in src_ot
-                        and tr._owner_fold("驅逐魔族") == tr._owner_fold("驅逐魔神")
-                        and (tr._verified_owner_pair("驱逐魔族", "驅逐魔神", {}), tr._verified_owner_pair("驱逐魔族", "驅逐惡魔", {}), tr._verified_target_pair("驱逐魔族", "驅逐魔神", {})) == (True, False, False))
-        base_b, cur_b = b"\xff\xfe" + "$a\tBanish Daedra\r\n".encode("utf-16-le"), b"\xff\xfe" + "$a\t驅逐魔族\r\n".encode("utf-16-le")
-        d_txt, chg_txt = tr.owner_term_txt(base_b, cur_b)
-        self.assertEqual(({"$a": "驅逐魔神"}, (d_txt, {})), (chg_txt, tr.owner_term_txt(base_b, d_txt)))
+                        and 'self.assertEqual({1: "魔神護甲"}, slot[0][3])' in src_ot and 'self.assertEqual({1: "魔族護甲"}, slot[0][3])' not in src_ot)
+        from unittest import mock as _m
+        with tempfile.TemporaryDirectory(prefix="c2-ot-") as tmp2:
+            p2 = Path(tmp2) / "terms.json"
+            p2.write_text(json.dumps({"schema": ot.SCHEMA, "rules": [{"id": "daedra", "trigger": r"\bDaedra\b", "flags": "i", "replace": [["魔族", "魔神"]], "scope": "s", "reason": "r"}]}, ensure_ascii=False), encoding="utf-8")
+            with _m.patch.object(ot, "DEFAULT_PATH", p2):
+                self.assertTrue(tr._owner_fold("驅逐魔族") == tr._owner_fold("驅逐魔神")
+                                and (tr._verified_owner_pair("驱逐魔族", "驅逐魔神", {}), tr._verified_owner_pair("驱逐魔族", "驅逐惡魔", {}), tr._verified_target_pair("驱逐魔族", "驅逐魔神", {})) == (True, False, False))
+                base_b, cur_b = b"\xff\xfe" + "$a\tBanish Daedra\r\n".encode("utf-16-le"), b"\xff\xfe" + "$a\t驅逐魔族\r\n".encode("utf-16-le")
+                d_txt, chg_txt = tr.owner_term_txt(base_b, cur_b)
+                self.assertEqual(({"$a": "驅逐魔神"}, (d_txt, {})), (chg_txt, tr.owner_term_txt(base_b, d_txt)))
         ja_txt, txt = "帝国軍の船", b"\xff\xfe" + "$a\t帝国軍の船\r\n".encode("utf-16-le")
         self.assertEqual(("帝國軍船", None, None, {}, (txt, {}), {}, ("JA", "CHT", "CHT", "EN"), None),
                          (tr._translation_for("帝国军船", {}), tr._translation_for(ja_txt, {}), tr._translation_for(ja_txt, {ja_txt: "帝國軍之船"}),
