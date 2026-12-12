@@ -2233,6 +2233,23 @@ def _wait_mo2_teardown(mo2_pid=None, mo2_start=None, *, timeout=30.0, processes=
         force_end = monotonic() + 10.0
         while (blockers := probe()) and monotonic() < force_end: sleep(0.5)
     return blockers
+RUNTIME_WRITTEN = (".log", ".ini", ".json", ".cgid", ".bak", ".tmp", ".pso", ".vso", ".cso", ".bin")  # logs, settings, grass and Community Shaders caches
+def run_input_fingerprint(ctx):  # fail-closed cache key: tool and config sources, profile lists and INIs, the game exe, and every file stat in game Data, enabled mods and overwrite (minus runtime-written logs and settings); None when unreadable
+    h, root, files = hashlib.sha256(), Path(__file__).resolve().parents[1], []
+    try:
+        prof = Path(ctx.profile_dir)
+        for p in sorted([*root.glob("tools/*.py"), *(q for q in (root / "config").rglob("*") if q.is_file()), *prof.glob("*.txt"), *prof.glob("*.ini")]): h.update(f"{p.name}\0{sha256(p)}\n".encode("utf-8"))
+        h.update(str(((st := (Path(ctx.game) / "SkyrimSE.exe").stat()).st_size, st.st_mtime_ns)).encode())
+        mods = [ln[1:].strip() for ln in (prof / "modlist.txt").read_text(encoding="utf-8-sig").splitlines() if ln.startswith("+")]
+        todo, ow = [Path(ctx.game) / "Data", Path(ctx.mo2) / "overwrite", *(Path(ctx.mo2) / "mods" / m for m in mods)], str(Path(ctx.mo2) / "overwrite")
+        while todo:
+            with contextlib.suppress(FileNotFoundError), os.scandir(d := todo.pop()) as it:
+                for e in sorted(it, key=lambda x: x.name, reverse=True):
+                    if e.is_dir(follow_symlinks=False): todo.append(Path(e.path))
+                    elif not (str(d).startswith(ow) and e.name.casefold().endswith(RUNTIME_WRITTEN)): files.append(f"{e.path}\0{(st := e.stat()).st_size}\0{st.st_mtime_ns}")
+    except (OSError, ValueError, TypeError, AttributeError): return None
+    h.update("\n".join(files).encode("utf-8", "surrogatepass"))
+    return h.hexdigest()
 def go_ap_cycle(ctx, *, cycle=None, spec=None):
     if (getattr(ctx, "_go_report", None) or {}).get("mode") != "VERIFY" or ctx.dry: return None
     if spec is None: spec = load_json(ctx.catalogue).get("new_game") if ctx.catalogue.is_file() else None
@@ -2240,7 +2257,10 @@ def go_ap_cycle(ctx, *, cycle=None, spec=None):
     import modops_newgame, modops_worldqa
     from modops_conflicts import read_plugin_list
     from modops_stability import MENU_SETTLE, _data_loaded, _skyrim_hwnd, display_awake, latest_crash, skyrim_pids, stop_owned_skyrim
-    evidence_path = ctx.profile_dir / "modops-newgame-e3.json"
+    evidence_path, fp = ctx.profile_dir / "modops-newgame-e3.json", run_input_fingerprint(ctx)
+    if fp and not (getattr(ctx, "force_e3", False) or os.environ.get("MODOPS_FORCE_E3") == "1") and isinstance(old := read_json_or(evidence_path), dict) and old.get("status") == "PASS" and old.get("input_fingerprint") == fp:
+        write_json(evidence_path, {**old, "cached": True})  # fresh stamp: the PASS evidence still binds these exact inputs
+        return _log_ret("[newgame] E3 CURRENT (input fingerprint unchanged)", old)
     try:
         is_light, where = _esl_lookup(ctx)
         implicit = implicit_game_plugins(ctx)
@@ -2317,7 +2337,7 @@ def go_ap_cycle(ctx, *, cycle=None, spec=None):
     finally:
         ctx._go_report["new_game_e3_launch"] = launch_rec
         ctx._go_launch_budget = verify_budget
-    write_json(evidence_path, evidence)
+    write_json(evidence_path, evidence | ({"input_fingerprint": fp} if fp else {}))
     return _log_ret(f"[newgame] E3 {evidence.get('status')}: see modops-newgame-e3.json", evidence)
 def e3_last_step(ctx, outcome, *, cycle=None):
     if outcome != 0 or (getattr(ctx, "_go_report", None) or {}).get("mode") != "VERIFY": return outcome
@@ -3794,9 +3814,13 @@ def _go_mark(ctx, entries):  # tool decisions, fresh autogen rows, profile lists
                 for e in it:
                     if e.is_dir(follow_symlinks=False): todo.append(e.path)
                     elif e.name.casefold().endswith((".nif", ".dds", ".bsa", ".ba2", ".esp", ".esm", ".esl", "strings")): stats.append((e.path, (st := e.stat()).st_size, st.st_mtime_ns))
-        return {t: len(v) for t, v in (getattr(ctx, "_go_report", None) or {}).get("tools", {}).items()}, list(getattr(ctx, "_autogen_fresh", None) or []), [sha256(p) if p.is_file() else None for p in (ctx.profile_dir / "modlist.txt", ctx.profile_dir / "plugins.txt")], sorted(stats), tuple((e["name"], e.get("kind")) for e in entries if isinstance(e, dict))
+        from modops_conflicts import read_plugin_list
+        return {t: len(v) for t, v in (getattr(ctx, "_go_report", None) or {}).get("tools", {}).items()}, list(getattr(ctx, "_autogen_fresh", None) or []), [sha256(p) if p.is_file() else None for p in (ctx.profile_dir / "modlist.txt", ctx.profile_dir / "plugins.txt")], sorted(stats), tuple((e["name"], e.get("kind")) for e in entries if isinstance(e, dict)), sorted(p.casefold() for p in read_plugin_list(ctx.profile_dir / "plugins.txt", active_only=True))
     except OSError: return None
-def _go_unchanged(ctx, entries, mark):  # only CURRENT tool decisions since the mark and no file a go step writes changed
+def _go_unchanged(ctx, entries, mark, tex=False):  # only CURRENT tool decisions since the mark and no file a go step writes changed
+    if tex:  # the purple gate reads mod order, the active plugin set and mesh/texture/archive files: LOOT order, ESP and strings rewrites cannot move a winner
+        key = lambda m: (m[2][0], [r for r in m[3] if r[0].casefold().endswith((".nif", ".dds", ".bsa", ".ba2"))], m[4], m[5])
+        return mark is not None and (now := _go_mark(ctx, entries)) is not None and key(now) == key(mark)
     return mark is not None and (now := _go_mark(ctx, entries)) is not None and now[1:] == mark[1:] and all(d.get("decision") == "CURRENT" for t, v in ((getattr(ctx, "_go_report", None) or {}).get("tools") or {}).items() for d in v[mark[0].get(t, 0):])
 def go_texture_refresh(ctx, entries, unchanged=False):
     if ctx.dry: return None
@@ -4346,7 +4370,7 @@ def run_go(args):
     go_refcount_report(ctx)
     go_deleted_records_gate(ctx)
     _req(not (synthesis_order_hash and sha256(ctx.profile_dir / "plugins.txt") != synthesis_order_hash), "plugin activation changed after Synthesis; rerun go to rebuild before QA")
-    go_texture_refresh(ctx, entries, unchanged=_go_unchanged(ctx, entries, tex_mark))
+    go_texture_refresh(ctx, entries, unchanged=_go_unchanged(ctx, entries, tex_mark, tex=True))
     require_critical_gates(ctx)
     refresh_grass(generate=True)
     check_cht_fill_receipt((fill_folder := ctx.mo2 / "mods" / "ModOps - CHT Fill"), "before-launch", cht_fill_enabled(ctx.profile_dir))
@@ -4415,13 +4439,18 @@ def go_done_report(ctx, *, pipeline_started=None):
         report = modops_done.done_report(ctx, getattr(ctx, "_go_report", None), go_started=getattr(ctx, "_go_started", None), pipeline_started=pipeline_started, from_go=True)
     except Exception as exc: return safe_go_failure_notice(f"[done] report unavailable: {type(exc).__name__}: {str(exc)[:200]}", None)
     return safe_go_failure_notice("[done] " + report["status"] + (": " + ", ".join(open_rows) if (open_rows := [r["id"] for r in report["rows"] if r["status"] != "DONE"]) else ""), report)
+FINALSCAN_ZERO = ("english_left", "japanese_left", "raw_keys", "translation_file_problems", "mojibake_left", "taiwan_unify_left", "missing_glyphs")
 def final_english_report(ctx):
     if ctx.dry: return None
-    try:
-        import modops_finalscan
-        report = modops_finalscan.verify_final_winners(ctx)
-    except (OSError, ValueError, KeyError, TypeError, ModopsError) as exc: report = {"schema": "modops.finalscan.v1", "ok": False, "error": f"{type(exc).__name__}: {str(exc)[:300]}"}
-    write_json(ctx.profile_dir / "modops-finalscan.json", report)
+    path, fp = ctx.profile_dir / "modops-finalscan.json", run_input_fingerprint(ctx)
+    if fp and isinstance(old := read_json_or(path), dict) and old.get("ok") is True and old.get("input_fingerprint") == fp and not any((old.get("counts") or {}).get(k, 1) for k in FINALSCAN_ZERO):
+        print("[english] final winners CURRENT (input fingerprint unchanged)")
+        report = {**old, "cached": True}
+    else:
+        try: report = __import__("modops_finalscan").verify_final_winners(ctx)
+        except (OSError, ValueError, KeyError, TypeError, ModopsError) as exc: report = {"schema": "modops.finalscan.v1", "ok": False, "error": f"{type(exc).__name__}: {str(exc)[:300]}"}
+        report.update({"input_fingerprint": fp} if fp else {})
+    write_json(path, report)
     c = report.get("counts") or {}
     print(f"[english] final winners: {'PASS' if report.get('ok') else 'FAIL'}; english_left={c.get('english_left')} japanese_left={c.get('japanese_left')} raw_keys={c.get('raw_keys')} translation_file_problems={c.get('translation_file_problems')} mojibake_left={c.get('mojibake_left')} taiwan_unify_left={c.get('taiwan_unify_left')} missing_glyphs={c.get('missing_glyphs')}")
     if isinstance(getattr(ctx, "_go_report", None), dict): ctx._go_report["final_english"] = "PASS" if report.get("ok") else "FAIL"
@@ -4641,6 +4670,11 @@ def run_update(args):
     observations = detect_updates(ctx, entries)
     for item in observations: print(f"{item['name']}: {item['installed']} -> {item['available']}{' (new)' if item.get('update', item['source'] != 'tool') else ''}")
     changes = [x for x in observations if x["source"] in ("github", "nexus")]
+    import modops_sources
+    for ch in (c for c in changes if c["source"] == "nexus"):  # a pinned newer non-Nexus mirror wins; Nexus stays the click-card fallback
+        if (pref := modops_sources.resolve_preferred_source(ch["entry"])).get("sha256") and version_newer(pref["tag"], ch["installed"]):
+            print(f"[update] {ch['name']}: verified non-Nexus mirror {pref['repo']} {pref['tag']} preferred over Nexus {ch['available']}")
+            ch.update(source="github", available=pref["tag"], tag=pref["tag"], mirror=pref)
     if not args.apply: return _log_ret(f"{len(changes)} mod updates; use --apply to install verified updates", 0)
     if not changes: return _log_ret("Nothing to apply", 0)
     require_owned_profile(ctx)
@@ -4651,7 +4685,8 @@ def run_update(args):
     updated = []
     for ch in changes:
         e = dict(ch["entry"], version=ch["available"])
-        e.update(fileid=ch["fileid"], archive="", file_name=ch.get("file_name", ""), file_version=ch.get("file_version", ch["available"])) if ch["source"] == "nexus" else e.update(tag=ch["tag"], archive=github_asset(e["repo"], ch["tag"], previous=ch["entry"]["archive"])["name"])
+        if mir := ch.get("mirror"): e.update({k: mir[k] for k in ("repo", "tag", "archive", "url", "sha256")}, kind="github")
+        else: e.update(fileid=ch["fileid"], archive="", file_name=ch.get("file_name", ""), file_version=ch.get("file_version", ch["available"])) if ch["source"] == "nexus" else e.update(tag=ch["tag"], archive=github_asset(e["repo"], ch["tag"], previous=ch["entry"]["archive"])["name"])
         updated.append(e)
     synthesis = load_json(ctx.catalogue).get("synthesis", {})
     snap = snapshot(ctx, mods=([e["name"] for e in updated] + ([simple_name(synthesis.get("output_mod", "Synthesis Output")), "ModOps - CHT Fill"] if _synthesis_configured(synthesis) else [])))

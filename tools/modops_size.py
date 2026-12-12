@@ -790,8 +790,8 @@ def execute_renewal(ctx, spec, *, save_mode="active_save", execute=False, state_
         def r5():
             old_k = {m.casefold() for m in old_mods}  # R7 disables these: their plugins must not stand in for the new ones
             ctx_run["after"] = after = read_plugs(wave_plugs, [d for d, _ in ctx_run["staged"].values()] + [d for d in pre_dirs if d.name.casefold() not in old_k])
-            need = {*new_plugs, *ctx_run["before"]}  # this wave's plugins and those it could orphan, not older ghosts
-            if miss := [p for p in wave_plugs if p in need and p not in after and not (gdata and (gdata / p).is_file())]: raise ValueError(f"RENEWAL_PLUGIN_MISSING: {miss[:5]}")
+            need = {p.casefold() for p in (*new_plugs, *ctx_run["before"])}  # this wave's plugins and those it could orphan, not older ghosts
+            if miss := [p for p in wave_plugs if p.casefold() in need and p not in after and not (gdata and (gdata / p).is_file())]: raise ValueError(f"RENEWAL_PLUGIN_MISSING: {miss[:5]}")
             cset, soft = {p.casefold() for p in wave_plugs}, spec.get("soft_refs") or {}
             light = {k for p in wave_plugs if (k := p.casefold()).endswith(".esl") or (plugin_facts(after[p])[0] if p in after else gdata and _esl_header(gdata / p))}
             gone = {p.casefold() for p in old_plugs} - {p.casefold() for p in new_plugs}
@@ -817,7 +817,7 @@ def execute_renewal(ctx, spec, *, save_mode="active_save", execute=False, state_
                 _backup_write_catalogue(Path(cat_path), cat_obj)
             return True
         def r8():
-            if (wk := ctx_run.get("work")) and Path(wk).is_dir(): shutil.rmtree(wk, ignore_errors=True)
+            if (wk := ctx_run.get("work")) and Path(wk).is_dir(): _rmtree(wk)
             (sdir / f".catalog-{uid}.json").unlink(missing_ok=True)
             meta_file.unlink(missing_ok=True)
             return True

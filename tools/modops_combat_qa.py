@@ -166,8 +166,11 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
         equip("combat_weapon_1h", lambda s: s.get("right_is_sword") is True)
         ensure_drawn()
         samples, steps = [], []
-        _, health0, reply, _ = damage_probe(4, lambda: (steps and sender.key("W", min(180, 60 + 40 * len(steps))), steps.append(1), samples.extend(swing())), 1.8)
-        return verdict(bool(_num(reply.get("dummy_health")) and reply["dummy_health"] < health0 - 0.01), "LIGHT_ATTACK_TARGET_HEALTH_DROPPED", "LIGHT_ATTACK_NO_HEALTH_DROP",
+        for retry in (0, 1):  # one recentred retry before failing; the health-drop verdict stays strict
+            if retry: (recenter_spot(), hold_dummy(DUMMY_MELEE_REACH), steps.clear())
+            _, health0, reply, _ = damage_probe(4, lambda: (steps and sender.key("W", min(180, 60 + 40 * len(steps))), steps.append(1), samples.extend(swing())), 1.8)
+            if (dropped := bool(_num(reply.get("dummy_health")) and reply["dummy_health"] < health0 - 0.01)): break
+        return verdict(dropped, "LIGHT_ATTACK_TARGET_HEALTH_DROPPED", "LIGHT_ATTACK_NO_HEALTH_DROP",
                        health_before=health0, health_after=reply.get("dummy_health"), attack_states=samples, dummy_distance=reply.get("dummy_distance"))
     def recenter_spot():  # always reset QA_SPOT so sub-150u face_dummy/W/tk_dodge drift never leaks
         if at_spot()["status"] != "PASS": at_spot()
@@ -179,7 +182,10 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
     def power_attack():
         need_dummy()
         recenter_spot()
-        before, health0, reply, landed = damage_probe(3, lambda: sender.button("left", 1400, during=lambda: (state(), shot_angle("midswing")), first_ms=500), 3.0)
+        for retry in (0, 1):  # one recentred retry before failing; the stagger-or-hit verdict stays strict
+            if retry: (recenter_spot(), hold_dummy(DUMMY_MELEE_REACH))
+            before, health0, reply, landed = damage_probe(3, lambda: sender.button("left", 1400, during=lambda: (state(), shot_angle("midswing")), first_ms=500), 3.0)
+            if landed: break
         if landed: shot_angle("midswing", extra=True)
         return verdict(landed, "POWER_ATTACK_TARGET_STAGGERED_OR_HIT", "POWER_ATTACK_NO_STAGGER", dummy_staggered=reply.get("dummy_staggered"), health_before=health0,
                        health_after=reply.get("dummy_health"), stagger_events=(reply.get("dummy_stagger_events") or 0) - (before.get("dummy_stagger_events") or 0))

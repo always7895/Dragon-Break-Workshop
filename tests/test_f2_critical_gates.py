@@ -114,7 +114,7 @@ class CriticalGateExit(unittest.TestCase):
             row = next(r for r in modops_done.critical_rows(self.ctx, go_started=None) if r["id"] == "refcount")
         self.assertEqual(("NOT_DONE", True), (row["status"], "bad plugin header" in row["reason"]))
         src, post, post_fv = inspect.getsource(modops.run_go), inspect.getsource(modops._post_lod_gates), inspect.getsource(modops.post_lod_final_verify)
-        gate, refresh = src.index("    require_critical_gates(ctx)\n    refresh_grass"), src.index("    go_texture_refresh(ctx, entries, unchanged=_go_unchanged(ctx, entries, tex_mark))")
+        gate, refresh = src.index("    require_critical_gates(ctx)\n    refresh_grass"), src.index("    go_texture_refresh(ctx, entries, unchanged=_go_unchanged(ctx, entries, tex_mark, tex=True))")
         self.assertTrue("run_one_game_stage(ctx, args, entries)" in src[gate:] and "not open_gates" in src)
         self.assertTrue(post.index("require_valid_load_order") < post.index("require_generator_ownership") < post.index("go_refcount_report") < post.index("require_critical_gates"))
         self.assertTrue(max(src.index("generated_changed=generate(ctx,entries)"), src.index("entries, synthesis_result = apply_synthesis")) < refresh < gate)

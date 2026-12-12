@@ -358,7 +358,7 @@ class M2PerfPauseMidswingTposeTests(unittest.TestCase):
         self.assertEqual(["combat-midswing.png", "combat-midswing-2.png"], [f["path"] for f in res["frames"] if f["label"] == "midswing"])
         res_p, log_p, _ = self.combat(power=True)
         cmds_p = [c for c, _ in log_p]
-        self.assertEqual((["combat-midswing.png", "combat-midswing-2.png", "combat-midswing-3.png"], False), ([f["path"] for f in res_p["frames"] if f["label"] == "midswing"], any(c == "yaw_step" for c, _ in log_p[:cmds_p.index("combat_dodge")])))
+        self.assertEqual(([f"combat-midswing{'' if i == 1 else f'-{i}'}.png" for i in range(1, 7)], False), ([f["path"] for f in res_p["frames"] if f["label"] == "midswing"], any(c == "yaw_step" for c, _ in log_p[:cmds_p.index("combat_dodge")])))
         self.assertEqual({"midswing": ["a", "b"], "shout": "s", "mounted": "m"}, cq.tpose_frames([{"label": "midswing", "path": "a"}, {"label": "face-x", "path": "f"}, {"label": "shout", "path": "s"}, {"label": "midswing", "path": "b"}, {"label": "mounted", "path": "m"}, {"label": "killmove", "path": "k"}]))
         self.assertEqual({}, cq.tpose_frames(None))
         mounted_paths = ["combat-mounted.png", "combat-mounted-2.png", "combat-mounted-3.png"]
@@ -529,9 +529,9 @@ class M2PerfPauseMidswingTposeTests(unittest.TestCase):
         self.assertTrue(sw1 < w1 < sw2 < post_spot < post_cam < pa)
         res_fail, w_fail, _ = run(light=True)
         r_fail = rows(res_fail)["light_attack"]
-        self.assertEqual(("UNVERIFIED", "FAIL", "LIGHT_ATTACK_NO_HEALTH_DROP", 4),
+        self.assertEqual(("UNVERIFIED", "FAIL", "LIGHT_ATTACK_NO_HEALTH_DROP", 8),  # 4 swings, then one recentred retry of 4
                          (res_fail["status"], r_fail["status"], r_fail["reason"], len(r_fail["attack_states"])))
-        self.assertEqual([("W", 100), ("W", 140), ("W", 180)], [k for k in w_fail.keys if k[0] == "W"])
+        self.assertEqual([("W", 100), ("W", 140), ("W", 180)] * 2, [k for k in w_fail.keys if k[0] == "W"])
         self.assertEqual("PASS", rows(res_fail)["power_attack"]["status"])
         w3 = w_fail.events.index(("key", "W", 180))
         last_sw = w_fail.events.index(("button", "left", 300), w3)

@@ -200,6 +200,51 @@ def _discover_module_targets(tests_dir: Path, module_name: str, _temp_dir: str =
     return targets
 
 
+FULL_SUITE_FILES = frozenset(("tests/fixture.py", "tests/_helpers.py", "tools/modops.py", "tools/modops_shared.py"))
+
+
+def _local_refs(path: Path, local: set, top_only: bool) -> set:
+    """Local module names a file imports (tools: module-level imports only, as Python runs them; tests: any import or dotted string, so mock.patch targets count)."""
+    tree = ast.parse(path.read_text(encoding="utf-8-sig"))
+    nodes = [n for top in tree.body if not isinstance(top, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) for n in ast.walk(top)] if top_only else list(ast.walk(tree))
+    refs = set()
+    for n in nodes:
+        if isinstance(n, ast.Import):
+            refs |= {a.name.split(".")[0] for a in n.names}
+        elif isinstance(n, ast.ImportFrom) and n.module and not n.level:
+            refs.add(n.module.split(".")[0])
+        elif not top_only and isinstance(n, ast.Constant) and isinstance(n.value, str):
+            refs.add(n.value.split(".")[0])
+    return refs & local
+
+
+def changed_modules(tests_dir: Path, base: str = "HEAD"):
+    """(test modules impacted by files changed against base, reason); (None, reason) selects the full suite.
+
+    shortcut: a tools module imported only inside a function does not pull in its importers' tests; CI still runs the full suite on every push."""
+    root = tests_dir.parent
+    git = lambda *a: subprocess.run(["git", *a], cwd=root, capture_output=True, text=True, check=True, timeout=60).stdout.splitlines()
+    try:
+        files = set(git("diff", "--name-only", base, "--") + git("ls-files", "--others", "--exclude-standard"))
+    except (OSError, subprocess.SubprocessError) as exc:
+        return None, f"git diff against {base} failed ({type(exc).__name__}): full suite"
+    files = {f for f in files if re.fullmatch(r"(?:tools|tests)/[^/]+\.py|config/.+\.json", f)}
+    if hit := sorted(files & FULL_SUITE_FILES):
+        return None, f"{hit[0]} changed: full suite"
+    srcs = {**{p.stem: (p, True) for p in (root / "tools").glob("*.py")}, **{p.stem: (p, False) for p in tests_dir.glob("*.py")}}
+    deps = {name: _local_refs(p, set(srcs), top) for name, (p, top) in srcs.items()}
+    dirty = {Path(f).stem for f in files if f.endswith(".py")}
+    for cfg in (Path(f).name for f in files if f.endswith(".json")):
+        users = {name for name, (p, _) in srcs.items() if cfg in p.read_text(encoding="utf-8-sig")}
+        if not users:
+            return None, f"config/{cfg} has no direct reader: full suite"
+        dirty |= users
+    while grown := {name for name, d in deps.items() if name not in dirty and d & dirty}:
+        dirty |= grown
+    mods = sorted(m for m in dirty if m.startswith("test_") and m in srcs and not srcs[m][1])
+    return mods, f"{len(files)} changed file(s) against {base}: {len(mods)} impacted test module(s)"
+
+
 def _run_target(args):
     tests_dir_str, label, targets, temp_root, timeout_s = args
     tests_dir = Path(tests_dir_str)
@@ -244,6 +289,8 @@ def main(argv=None):
     default_workers = min(16, os.cpu_count() or 8)
     parser.add_argument("--workers", type=int, default=default_workers)
     parser.add_argument("--timeout", type=int, default=DEFAULT_MODULE_TIMEOUT)
+    parser.add_argument("--changed", nargs="?", const="HEAD", default=None, metavar="BASE_REF", help="run only test modules impacted by files changed against BASE_REF (default HEAD)")
+    parser.add_argument("--timing", action="store_true", help="print the 10 slowest tasks")
     ns = parser.parse_args(argv)
     if ns.workers < 1:
         parser.error("--workers must be >= 1")
@@ -253,6 +300,13 @@ def main(argv=None):
     if not modules:
         print("NO_TEST_MODULES_FOUND", file=sys.stderr)
         return 1
+    if ns.changed is not None:
+        picked, why = changed_modules(tests_dir, ns.changed)
+        print(f"[changed] {why}")
+        if picked is not None and not picked:
+            print("OK (no impacted tests)")
+            return 0
+        modules = picked or modules
 
     base_temp = Path(os.environ.get("TEMP") or tempfile.gettempdir())
     base_temp.mkdir(parents=True, exist_ok=True)
@@ -340,6 +394,10 @@ def main(argv=None):
         print(f"=== FAILED TASK: {label} ===")
         print(out.rstrip())
 
+    if ns.timing:
+        print("slowest tasks:")
+        for label, _ok, ran, _skipped, elapsed, _out in sorted(results, key=lambda row: -row[4])[:10]:
+            print(f"  {elapsed:7.2f}s  {label} ({ran} tests)")
     print("-" * 70)
     print(f"Ran {total_ran} tests in {wall_s:.3f}s")
     print()
