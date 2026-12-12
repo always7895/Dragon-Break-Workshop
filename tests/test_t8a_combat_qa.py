@@ -23,6 +23,7 @@ class World:
                       last_graph_event="", shout_recovery=0.0, right_weapon_type=1, right_is_sword=True, right_empty=False,
                       face_loaded=False, face_distance=0.0, face_camera=False, perf_frames=0)
         if "rehold_cancels" in self.fail: self.fail.add("dies_on_release")
+        self.misses = {"light_retry": 4, "power_retry": 3}  # swings that miss before a retried attack lands
         self.last_input, self.swing_distances, self.dead_at, self.aimed, self.mouses, self.keys, self.events = None, [], None, False, [], [], []
         if "combat" in self.fail or "combat_sticky" in self.fail: self.s["in_combat"] = True
         if "lock_unknown" in self.fail: self.s["tdm_lock_known"] = False
@@ -130,6 +131,7 @@ class World:
             if "lock" not in self.fail and not ("lock_second" in self.fail and self.presses == 1): s["tdm_target_lock"] = not s["tdm_target_lock"]
             return
         aimed, self.aimed = self.aimed, False
+        if (miss := "power_retry" if ms >= 1000 else "light_retry") in self.fail and self.misses[miss] > 0: self.misses[miss], aimed = self.misses[miss] - 1, False
         if "stuck" in self.fail and s["dummy_health"] <= 1.0 and not getattr(self, "fresh", False): aimed = False
         self.swing_distances.append(s["dummy_distance"])
         if s["right_empty"] and ("drop_unarmed_once" in self.fail or "drop_unarmed_all" in self.fail):
@@ -539,3 +541,14 @@ class M2PerfPauseMidswingTposeTests(unittest.TestCase):
         fail_cam = w_fail.events.index(("cmd", "camera_frame"), fail_spot)
         fail_pa = w_fail.events.index(("button", "left", 1400), fail_cam)
         self.assertTrue(w3 < last_sw < fail_spot < fail_cam < fail_pa)
+
+    def test_light_and_power_attack_pass_after_recentred_retry(self):
+        for flag, name, swing, misses in (("light_retry", "light_attack", ("button", "left", 300), 4), ("power_retry", "power_attack", ("button", "left", 1400), 3)):
+            res, w, _ = run(**{flag: True})
+            self.assertEqual(("PASS", "PASS"), (res["status"], rows(res)[name]["status"]), flag)
+            start = w.events.index(("cmd", "combat_weapon_1h"))
+            hits = [i for i, e in enumerate(w.events) if e == swing and i > start]
+            between = w.events[hits[misses - 1]:hits[misses]]  # attempt 0 missed every swing; attempt 1 lands on its first
+            self.assertTrue(all(c in between for c in (("cmd", "spot"), ("cmd", "combat_engage"), ("cmd", "combat_spawn"))), flag)
+        self.assertEqual([f"combat-midswing{'' if i == 1 else f'-{i}'}.png" for i in range(1, 6)], [f["path"] for f in res["frames"] if f["label"] == "midswing"])  # 3 misses, the hit, the extra angle
+        self.assertIn(("cmd", "yaw_step"), w.events[hits[misses]:])

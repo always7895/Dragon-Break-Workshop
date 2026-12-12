@@ -177,8 +177,8 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
         ask("camera_frame", must_ok=False)
     def shot_angle(label, *, extra=False):
         n = 1 + sum(f["label"] == label for f in result["frames"])
-        if extra and n == 2: ask("yaw_step", must_ok=False)
-        return None if extra and n != 2 else frame(label, label if n == 1 else f"{label}-{n}")
+        if extra and n >= 2: ask("yaw_step", must_ok=False)  # a second angle after one or more (retried) frames
+        return None if extra and n < 2 else frame(label, label if n == 1 else f"{label}-{n}")
     def power_attack():
         need_dummy()
         recenter_spot()

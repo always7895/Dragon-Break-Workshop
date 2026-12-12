@@ -1,31 +1,7 @@
 {
  "schema": "modops.direct-mirrors.v1",
- "note": "Official public GitHub upstreams of catalogue mods, each checked with gh api repos/<owner>/<repo> on 2026-12-12. AE 1.7.104 third-party ports are excluded. Fetched only through modops_net; Nexus stays the click-card fallback (ToS section 11).",
+ "note": "Official public GitHub upstreams of catalogue mods with an exact SE Nexus modid and a single SE release archive (asset_regex picks it from multi-asset releases), each checked with gh api repos/<owner>/<repo>/releases/latest on 2026-12-12. Repos without releases, LE or AE third-party ports and name-only rows are excluded. Fetched only through modops_net; Nexus stays the click-card fallback (ToS section 11).",
  "mirrors": [
-  {
-   "name": "Open Animation Replacer",
-   "modid": 92109,
-   "kind": "github",
-   "repo": "ersh1/OpenAnimationReplacer"
-  },
-  {
-   "name": "True Directional Movement",
-   "modid": 51614,
-   "kind": "github",
-   "repo": "ersh1/TrueDirectionalMovement"
-  },
-  {
-   "name": "Precision",
-   "modid": 72347,
-   "kind": "github",
-   "repo": "ersh1/Precision"
-  },
-  {
-   "name": "SSE Display Tweaks",
-   "modid": 34705,
-   "kind": "github",
-   "repo": "SlavicPotato/SSEDisplayTweaks"
-  },
   {
    "name": "MCM Helper",
    "modid": 53000,
@@ -36,13 +12,8 @@
    "name": "QuickLoot IE",
    "modid": 120075,
    "kind": "github",
-   "repo": "MissCorruption/QuickLootIE"
-  },
-  {
-   "name": "ConsoleUtilSSE NG",
-   "modid": 76649,
-   "kind": "github",
-   "repo": "VersuchDrei/ConsoleUtilSSE"
+   "repo": "MissCorruption/QuickLootIE",
+   "asset_regex": "QuickLootIE-\\d+(?:\\.\\d+)*\\.zip"
   },
   {
    "name": "Spell Perk Item Distributor",
@@ -72,61 +43,14 @@
    "name": "JContainers SE",
    "modid": 16495,
    "kind": "github",
-   "repo": "ryobg/JContainers"
-  },
-  {
-   "name": "Animation Queue Fix",
-   "modid": 82395,
-   "kind": "github",
-   "repo": "ersh1/AnimationQueueFix"
+   "repo": "ryobg/JContainers",
+   "asset_regex": "JContainers64-v\\d+(?:\\.\\d+)*\\.7z"
   },
   {
    "name": "Camera Persistence Fixes",
    "modid": 94490,
    "kind": "github",
    "repo": "powerof3/CameraPersistenceFixes"
-  },
-  {
-   "name": "Papyrus Tweaks NG",
-   "modid": 77779,
-   "kind": "github",
-   "repo": "Nightfallstorm/PapyrusTweaks"
-  },
-  {
-   "name": "Description Framework",
-   "modid": 105799,
-   "kind": "github",
-   "repo": "Nightfallstorm/DescriptionFramework"
-  },
-  {
-   "name": "SkyUI",
-   "modid": 12604,
-   "kind": "github",
-   "repo": "schlangster/skyui"
-  },
-  {
-   "name": "No Grass In Objects NG",
-   "modid": 42161,
-   "kind": "github",
-   "repo": "DwemerEngineer/No-Grass-In-Objects-NG"
-  },
-  {
-   "name": "SkyPatcher",
-   "modid": 106659,
-   "kind": "github",
-   "repo": "Zzyxz/SkyPatcher"
-  },
-  {
-   "name": "Scrambled Updates",
-   "modid": 189511,
-   "kind": "github",
-   "repo": "doodlum/ScrambledUpdates"
-  },
-  {
-   "name": "Community Shaders",
-   "modid": 86492,
-   "kind": "github",
-   "repo": "community-shaders/skyrim-community-shaders"
   },
   {
    "name": "SSE Engine Fixes",
@@ -139,66 +63,6 @@
    "modid": 59818,
    "kind": "github",
    "repo": "alandtse/CrashLoggerSSE"
-  },
-  {
-   "name": "Pandora Behaviour Engine",
-   "modid": null,
-   "kind": "github",
-   "repo": "Monitor221hz/Pandora-Behaviour-Engine-Plus"
-  },
-  {
-   "name": "PGPatcher",
-   "modid": null,
-   "kind": "github",
-   "repo": "hakasapl/PGPatcher"
-  },
-  {
-   "name": "Keyword Item Distributor",
-   "modid": null,
-   "kind": "github",
-   "repo": "powerof3/Keyword-Item-Distributor"
-  },
-  {
-   "name": "Frozen Electrocuted Combustion",
-   "modid": null,
-   "kind": "github",
-   "repo": "powerof3/FEC"
-  },
-  {
-   "name": "Dialogue History",
-   "modid": null,
-   "kind": "github",
-   "repo": "powerof3/DialogueHistory"
-  },
-  {
-   "name": "Console Plus Plus",
-   "modid": null,
-   "kind": "github",
-   "repo": "powerof3/ConsolePlusPlus"
-  },
-  {
-   "name": "Photo Mode",
-   "modid": null,
-   "kind": "github",
-   "repo": "powerof3/PhotoMode"
-  },
-  {
-   "name": "Simple Activate SKSE",
-   "modid": null,
-   "kind": "github",
-   "repo": "powerof3/SimpleActivateSKSE"
-  },
-  {
-   "name": "Enhanced Death Camera",
-   "modid": null,
-   "kind": "github",
-   "repo": "powerof3/EnhancedDeathCamera"
-  },
-  {
-   "name": "Security Overhaul SKSE - Lock Variations",
-   "modid": null,
-   "kind": "github",
-   "repo": "powerof3/LockVariations"
   }
  ]
 }

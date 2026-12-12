@@ -7,6 +7,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -32,13 +33,14 @@ class DirectMirrors(unittest.TestCase):
         doc = json.loads((ROOT / "config" / "direct-mirrors.json").read_text(encoding="utf-8"))
         mirrors, closure = src.load_direct_mirrors(), json.loads((ROOT / "config" / "network-closure.json").read_text(encoding="utf-8"))
         self.assertEqual(("modops.direct-mirrors.v1", len(doc["mirrors"])), (doc["schema"], len(mirrors)))  # no row is dropped as invalid
-        self.assertGreaterEqual(len(mirrors), 30)
+        self.assertGreaterEqual(len(mirrors), 10)
         self.assertEqual(len({m["repo"].casefold() for m in mirrors}), len(mirrors))
         cat = [e for e in json.loads((ROOT / "config" / "modlist-catalog.json").read_text(encoding="utf-8-sig"))["entries"] if isinstance(e, dict)]
         for m in mirrors:
             self.assertTrue(src._valid_gh_repo(m["repo"]), m)
             self.assertEqual("auto_direct", src.classify_community_url(f"https://github.com/{m['repo']}", closure)[0], m)
             self.assertNotIn("nexusmods", json.dumps(m).casefold())
+            self.assertTrue(type(m["modid"]) is int and m["modid"] > 0 and re.compile(m.get("asset_regex", "")), m)  # exact SE modid only: no name-only row
             self.assertTrue(any(src._mirror_for(e, [m]) for e in cat), m)  # every mirror names a catalogue mod
 
     def test_prefers_pinned_mirror_over_nexus_modid(self):
@@ -67,14 +69,30 @@ class DirectMirrors(unittest.TestCase):
         self.assertEqual(["ersh1/Precision", None, None, "ersh1/OpenAnimationReplacer", None],
                          [hit({"name": "Precision 2.0.6", "modid": 72347}), hit({"name": "Precision Creatures 2.42", "modid": 74887}), hit({"name": "Precision 2.0.6", "modid": 1}),
                           hit({"name": "Open Animation Replacer v3.2.1"}), hit({"name": "Open Animation Replacer - Dialogue Plugin 1.1.0"})])
+        photo = [{"name": "Photo Mode", "modid": None, "kind": "github", "repo": "powerof3/PhotoMode"}]
+        self.assertEqual([None, None, "powerof3/PhotoMode"], [(src._mirror_for(e, photo) or {}).get("repo") for e in  # a Nexus modid never falls back to a name row
+                         ({"name": "Photo Mode 1.0", "modid": 150000}, {"name": "Photo Mode 1.0-CHT"}, {"name": "Photo Mode 3.0.4 1.7.99+", "modid": 0})])
+
+    def test_unpinned_case_and_asset_rules(self):
+        nexus, asset = {"name": "Spell Perk Item Distributor", "kind": "nexus", "modid": 36869, "fileid": 9}, REL["assets"][0]
+        go = lambda *assets, mirrors=None: src.resolve_preferred_source(nexus, mirrors=mirrors, github_fn=lambda r: {**REL, "assets": list(assets)})
+        un = go({**asset, "digest": ""})
+        self.assertEqual(("nexus_fallback", "UNPINNED_RELEASE_ASSET", 9, None, None), (un["source_policy"], un["reason"], un["fileid"], un.get("url"), un.get("sha256")))
+        upper = {**asset, "name": "PO3_SPID.ZIP", "browser_download_url": asset["browser_download_url"].replace("powerof3/Spell-Perk", "PowerOf3/spell-perk")}
+        self.assertEqual(SHA, go(upper)["sha256"])  # .ZIP and GitHub's case-insensitive owner/repo still pin
+        self.assertEqual("NO_SINGLE_RELEASE_ARCHIVE", go(asset, {**asset, "name": "SDK.ZIP"})["reason"])  # an upper-case second archive still counts
+        for bad in ({**asset, "name": "sub/x.7z"}, {**asset, "name": "SPID VR only.7z"}):
+            self.assertEqual("UNSAFE_RELEASE_ASSET", go(bad)["reason"])
+        rx = [{"name": "SPID", "modid": 36869, "kind": "github", "repo": "powerof3/Spell-Perk-Item-Distributor", "asset_regex": r"po3_SPID-[\d.]+\.7z"}]
+        self.assertEqual("po3_SPID-7.4.0.7z", go(asset, {**asset, "name": "po3_SPID-DevSDK-7.4.0.7z"}, mirrors=rx)["archive"])  # asset_regex skips the SDK
 
 
 class UpdatePrefersMirror(FakeMO2, unittest.TestCase):
-    def _apply(self, release):
-        old = self.entry("Spell Perk Item Distributor 7.3.3", kind="nexus", modid=36869, fileid=4, version="7.3.3", archive="old.7z")
+    def _apply(self, release, nexus="7.3.4", old=None, change=None):
+        old = old or self.entry("Spell Perk Item Distributor 7.3.3", kind="nexus", modid=36869, fileid=4, version="7.3.3", archive="old.7z")
         self.catalog([old])
         self.args.apply, got = True, {}
-        change = {"name": old["name"], "source": "nexus", "installed": "7.3.3", "available": "7.3.4", "modid": 36869, "fileid": 5, "file_name": "SPID", "file_version": "7.3.4", "entry": old}
+        change = change or {"name": old["name"], "source": "nexus", "installed": "7.3.3", "available": nexus, "modid": 36869, "fileid": 5, "file_name": "SPID", "file_version": nexus, "entry": old}
         patches = (("detect_updates", {"return_value": [change]}), ("require_owned_profile", {}), ("file_version", {"return_value": modops.RUNTIME}),
                    ("ensure_7zip", {"return_value": self.base / "7z.exe"}), ("needs_pandora", {"return_value": False}), ("snapshot", {"return_value": self.base / "snap"}),
                    ("acquire", {"side_effect": lambda c, ents, **k: got.update(e=ents[0]) or {ents[0]["name"]: self.base / "in.7z"}}), ("install_one", {}),
@@ -93,6 +111,30 @@ class UpdatePrefersMirror(FakeMO2, unittest.TestCase):
         for rel in ({}, {**REL, "tag_name": "7.3.0"}):  # offline, or a mirror older than the installed version
             sent, saved, _ = self._apply(rel)
             self.assertEqual(("nexus", 5, "nexus", 5), (sent["kind"], sent["fileid"], saved["kind"], saved["fileid"]))
+
+    def test_lagging_mirror_never_downgrades_and_nexus_fallback_stays(self):
+        sent, _, log = self._apply(REL, nexus="7.5.0")  # Nexus 7.5.0 is newer than the v7.4.0 mirror
+        self.assertEqual(("nexus", 5, "7.5.0"), (sent["kind"], sent["fileid"], sent["version"]))
+        self.assertNotIn("verified non-Nexus mirror", log)
+        _, saved, _ = self._apply(REL)
+        self.assertEqual((36869, 5, "SPID", "7.3.4", "non_nexus_preferred"), tuple(saved[k] for k in ("modid", "fileid", "file_name", "file_version", "preferred_source")))
+        nx = lambda m: [{"fileId": 6, "name": "SPID", "version": "7.6.0", "category": "MAIN"}]
+        both = lambda gh, look=nx: [r for r in modops.detect_updates(self.ctx, [saved], nexus_lookup=look, github_lookup=lambda r: gh) if r["source"] != "tool"]
+        self.assertEqual([("nexus", 6)], [(r["source"], r.get("fileid")) for r in both("v7.5.0")])  # the mirror install still sees a newer Nexus file
+        self.assertEqual([("github", "v7.7.0")], [(r["source"], r["available"]) for r in both("v7.7.0")])
+        self.assertEqual(["github"], [r["source"] for r in both("v7.7.0", look=lambda m: (_ for _ in ()).throw(modops.ModopsError("offline")))])
+        back, _, _ = self._apply({}, change={"name": saved["name"], "source": "nexus", "installed": "v7.4.0", "available": "7.6.0", "fileid": 6, "file_name": "SPID", "file_version": "7.6.0", "entry": saved}, old=saved)
+        self.assertEqual(("nexus", "", 6, 36869), (back["kind"], back["archive"], back["fileid"], back["modid"]))
+        self.assertFalse({"repo", "tag", "url", "sha256", "preferred_source"} & set(back))
+
+    def test_next_github_release_refreshes_url_and_sha256(self):
+        _, saved, _ = self._apply(REL)
+        new_sha, new_url = "cd" * 32, "https://github.com/powerof3/Spell-Perk-Item-Distributor/releases/download/v7.5.0/po3_SPID-7.5.0.7z"
+        ch = {"name": saved["name"], "source": "github", "installed": "v7.4.0", "available": "v7.5.0", "tag": "v7.5.0", "entry": saved}
+        with mock.patch.object(modops, "github_asset", return_value={"url": new_url, "sha256": new_sha, "name": "po3_SPID-7.5.0.7z", "version": "v7.5.0"}):
+            sent, saved2, _ = self._apply({}, old=saved, change=ch)
+        self.assertEqual(("v7.5.0", "po3_SPID-7.5.0.7z", new_url, new_sha), (saved2["tag"], saved2["archive"], saved2["url"], saved2["sha256"]))
+        self.assertEqual(new_sha, sent["sha256"])
 
 
 class LiveFingerprintCaches(FakeMO2, unittest.TestCase):
@@ -119,6 +161,8 @@ class LiveFingerprintCaches(FakeMO2, unittest.TestCase):
         return {"plugin": lambda: write(mod / "ModA.esp", b"TES4-changed"), "modlist": lambda: write(prof / "modlist.txt", b"+ModA\n+ModB\n"),
                 "plugins": lambda: write(prof / "plugins.txt", b"*ModA.esp\n*B.esp\n"), "ini": lambda: write(prof / "Skyrim.ini", b"[General]\nsLanguage=CHINESE\n"),
                 "skse_ui": lambda: write(mod / "SKSE" / "Plugins" / "ui.json", b"{}"), "overwrite_plugin": lambda: write(self.mo2 / "overwrite" / "New.esp", b"TES4"),
+                **{rel: (lambda r: lambda: write(self.mo2 / "overwrite" / r, b"{}"))(rel) for rel in ("SKSE/Plugins/ui.json", "MCM/Config/mod/config.json", "SSEDisplayTweaks_Custom.ini")},
+                "mo2_ini": lambda: write(self.mo2 / "ModOrganizer.ini", b"[General]\nprofile_local_inis=false\n"), "game_dll": lambda: write(self.ctx.game / "dxgi.dll", b"MZ"),
                 **{cfg: (lambda n: lambda: self.edit_config(n))(cfg) for cfg in ("cht-dictionary.json", "final-english-allowlist.json", "modlist-catalog.json")}}
 
     def test_fingerprint_stable_and_ignores_runtime_writes(self):
@@ -188,7 +232,7 @@ class ChangedSelection(unittest.TestCase):
         for rel, text in files.items():
             (p := self.root / rel).parent.mkdir(parents=True, exist_ok=True)
             p.write_text(text, encoding="utf-8")
-        git = lambda *a: subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t.invalid", "-c", "core.autocrlf=false", *a], cwd=self.root, check=True, capture_output=True)
+        self.git = git = lambda *a: subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t.invalid", "-c", "core.autocrlf=false", *a], cwd=self.root, check=True, capture_output=True)
         git("init", "-q")
         git("add", "-A")
         git("commit", "-q", "-m", "base")
@@ -212,6 +256,42 @@ class ChangedSelection(unittest.TestCase):
     def test_config_change_selects_readers(self):
         self.assertEqual(["test_a", "test_b"], self.pick("config/mirror-x.json")[0])
 
+    def test_deleted_renamed_odd_and_broken_files_select_full_suite(self):
+        (self.root / "tests" / "test_\u00fcn\u00ef.py").write_text("import modops_a\n", encoding="utf-8")  # a non-ASCII path decodes as UTF-8
+        self.assertEqual(["test_a", "test_b", "test_\u00fcn\u00ef"], self.pick("tools/modops_a.py")[0])
+        acts = ((lambda: (self.root / "tools" / "modops_c.py").unlink(), "deleted"), (lambda: self.git("mv", "tools/modops_c.py", "tools/modops_z.py"), "modops_c.py deleted"),
+                (lambda: (self.root / "config" / "notes.txt").write_text("x", encoding="utf-8"), "not selectable"),
+                (lambda: (self.root / "tools" / "sub").mkdir() or (self.root / "tools" / "sub" / "x.py").write_text("", encoding="utf-8"), "not selectable"),
+                (lambda: (self.root / "tools" / "modops_a.py").write_text("def (:\n", encoding="utf-8"), "SyntaxError"))
+        for act, why in acts:
+            act()
+            self.assertEqual((None, True), (lambda r: (r[0], why in r[1]))(run_parallel.changed_modules(self.root / "tests")), why)
+            self.git("reset", "-q", "--hard")
+            self.git("clean", "-qfd")
+
+
+class TexturePassGate(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="m5a-tex-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.ctx, self.entries = SimpleNamespace(mo2=self.tmp, profile_dir=self.tmp / "profiles" / "P", dry=False, _go_report={"tools": {}}), [{"name": "Gen", "kind": "generated"}]
+        for rel, data in (("profiles/P/modlist.txt", "+Gen\n"), ("profiles/P/plugins.txt", "*A.esp\n*B.esp\n"), ("mods/Gen/meshes/a.nif", "nif"), ("mods/Gen/Gen.esp", "TES4")):
+            (p := self.tmp / rel).parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(data, encoding="utf-8")
+
+    def unchanged(self, change):
+        mark = modops._go_mark(self.ctx, self.entries)
+        change()
+        return modops._go_unchanged(self.ctx, self.entries, mark, tex=True)
+
+    def test_bsa_order_and_generator_runs_rerun_the_purple_gate(self):
+        plugins = lambda text: lambda: (self.ctx.profile_dir / "plugins.txt").write_text(text, encoding="utf-8")
+        with mock.patch("builtins.print"):
+            same = [self.unchanged(c) for c in (lambda: (self.tmp / "mods" / "Gen" / "Gen.esp").write_text("TES4-rewritten", encoding="utf-8"), plugins("*A.esp\n*B.esp\nC.esp\n"))]
+            moved = [self.unchanged(c) for c in (plugins("*B.esp\n*A.esp\nC.esp\n"), lambda: modops.record_tool(self.ctx, "PGPatcher", "RAN"),
+                                                 lambda: setattr(self.ctx, "_autogen_fresh", [{"mod": "Gen", "kind": "pgpatcher"}]))]
+        self.assertEqual(([True, True], [False, False, False]), (same, moved))  # an ESP rewrite or an inactive row cannot move a texture winner; BSA order and generator runs can
+
 
 class R3P3RenewalFixes(FakeMO2, unittest.TestCase):
     _run = m4.TestV141ReviewFixes._run
@@ -228,13 +308,29 @@ class R3P3RenewalFixes(FakeMO2, unittest.TestCase):
         self.sha = m4._write_archive(self.mo2 / "downloads" / "NewMod-1.0.zip", {"NewMod.esp": plugin_bytes([group("DIAL", b"")])})
 
     def test_r8_removes_read_only_work_files(self):
+        locked = []
         def lock_work():
             for p in self.state.glob("renew-*/**/*"):
-                if p.is_file(): os.chmod(p, stat.S_IREAD)
+                if p.is_file(): (os.chmod(p, stat.S_IREAD), locked.append(p))
             return True
         rep = self._run(m4._renew_spec(archive="NewMod-1.0.zip", sha256=self.sha), stage_hooks={"R2": lock_work})
+        self.assertGreater(len(locked), 0)  # the hook really locked work files before R8
         self.assertEqual("PROMOTED", rep["results"][0]["status"])
         self.assertEqual([], [p.name for p in self.state.glob("renew-*")])
+
+    def test_unpinned_mirror_keeps_cached_nexus_archive(self):
+        self.catalog([self.entry("Crash Logger", kind="nexus", category="Core", modid=59596, fileid=1, plugins=[], priority=1)])
+        (self.prof / "modlist.txt").write_text("+Crash Logger\n", encoding="utf-8")
+        (arc := self.mo2 / "downloads" / "CrashLogger-Nexus.7z").write_bytes(b"x")
+        arc.with_name(arc.name + ".meta").write_text("[General]\nmodID=59818\nfileID=77\n", encoding="utf-8")
+        asset = {"name": "CrashLogger_1.29.2.7z", "browser_download_url": "https://github.com/alandtse/CrashLoggerSSE/releases/download/v1.29.2/CrashLogger_1.29.2.7z"}
+        def cand(digest):
+            spec = src.discover_renewal_spec(self.ctx, discover=True, save_mode="clean_save", slots_path=ROOT / "config" / "renewal-slots.json", query_fn=lambda *_a, **_k: {"mods": {"nodes": []}},
+                                             files_fn=lambda *_a, **_k: [{"fileId": 77, "name": "Crash Logger", "category": "MAIN", "version": "1.29.2"}], contents_fn=lambda *_a: [],
+                                             github_fn=lambda _r: {"tag_name": "v1.29.2", "assets": [{**asset, "digest": digest}]})
+            return next(c for c in spec["slots"]["crash-logger"]["candidates"] if c["id"] == "crashlogger-59818")
+        self.assertEqual(("CrashLogger-Nexus.7z", None, None), (lambda c: (c["archive"], c.get("url"), c.get("sha256")))(cand("")))  # unpinned: the Nexus cache stays
+        self.assertEqual(("CrashLogger_1.29.2.7z", SHA, "non_nexus_preferred"), (lambda c: (c["archive"], c["sha256"], c.get("preferred_source")))(cand("sha256:" + SHA)))
 
     def test_r5_need_is_case_insensitive(self):
         (self.mo2 / "mods" / "OldMod" / "FNIS.esp").write_bytes(plugin_bytes([group("DIAL", b"")]))

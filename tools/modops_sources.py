@@ -255,8 +255,9 @@ def curate_tier_batch(ctx, target_tier=2000, *, target_count=500, discover=True,
             "archive": cached.name if cached else "", "runtime_evidence": "Tier-1 GraphQL v2 metadata curated",
             "why": f"tier-{target_tier} curation ({nx_cat})", "sources": [url],
         }
-        if (pref := resolve_preferred_source(entry, mirrors=mirrors, github_fn=github_fn)).get("sha256"):  # a pinned non-Nexus mirror installs unattended
-            entry.update(kind="github", preferred_source=PREFERRED, **{k: pref[k] for k in ("repo", "tag", "archive", "url", "sha256")})
+        pref = resolve_preferred_source(entry, mirrors=mirrors, github_fn=github_fn)
+        if pref.get("sha256") and not modops.version_newer(ver, pref["tag"]):  # a pinned mirror no older than Nexus installs unattended
+            entry.update(kind="github", preferred_source=PREFERRED, version=pref["tag"], **{k: pref[k] for k in ("repo", "tag", "archive", "url", "sha256")})
         batch_entries.append(entry)
         if not cached and entry["kind"] == "nexus":
             click_rows.append({"modid": mid, "fileid": fid, "name": name, "category": nx_cat, "url": url, "reason": "CLICK_REQUIRED"})
@@ -307,26 +308,33 @@ def load_direct_mirrors(path=None):
     data = json.loads(Path(path or DIRECT_MIRRORS).read_text(encoding="utf-8"))
     if data.get("schema") != "modops.direct-mirrors.v1": raise ValueError("direct-mirrors.json: wrong schema")
     return [m for m in data.get("mirrors", ()) if m.get("kind") == "github" and _valid_gh_repo(m.get("repo"))]
-def _mirror_for(entry, mirrors):  # an exact modid decides; a name (plus version tokens) only when either side lacks a modid
+def _mirror_for(entry, mirrors):  # a Nexus modid matches only that modid; without one, the name plus plain version tokens
     mid, nm = entry.get("modid"), str(entry.get("name") or "").strip()
-    has = lambda m: type(mid) is int and mid > 0 and type(m.get("modid")) is int
-    return next((m for m in mirrors if has(m) and m["modid"] == mid), None) or next((m for m in mirrors if not has(m) and re.fullmatch(re.escape(m["name"]) + r"(?:\s+v?\d\S*)*", nm, re.I)), None)
+    if type(mid) is int and mid > 0: return next((m for m in mirrors if m.get("modid") == mid), None)
+    tail = r"(?:\s+v?\d+(?:\.\d+)*\+?)*"
+    return next((m for m in mirrors if re.fullmatch(re.escape(m["name"]) + tail, nm, re.I)), None)
 def resolve_preferred_source(entry, *, mirrors=None, github_fn=None, prefer_non_nexus=True):
     """A verified auto_direct non-Nexus source (the entry's own pin or repo, then config/direct-mirrors.json), else the Nexus click card; never a nexusmods.com download."""
     keep = {k: entry[k] for k in ("modid", "fileid") if entry.get(k) is not None}
     fb, url, sha = {"source_policy": "nexus_fallback", "kind": "nexus", **keep}, entry.get("url"), str(entry.get("sha256") or "").lower()
     if not prefer_non_nexus: return fb
     repo = entry.get("repo") if entry.get("kind") != "nexus" and _valid_gh_repo(entry.get("repo")) else None
-    gh_ok = lambda u, r: urlsplit(u).hostname != "github.com" or bool(r and u.startswith(f"https://github.com/{r}/"))
+    gh_ok = lambda u, r: urlsplit(u).hostname != "github.com" or bool(r and u.casefold().startswith(f"https://github.com/{r}/".casefold()))
     if isinstance(url, str) and re.fullmatch(r"[0-9a-f]{64}", sha) and classify_community_url(url)[0] == "auto_direct" and gh_ok(url, repo):
         return {**keep, "source_policy": PREFERRED, "kind": "github" if repo else "direct", **{k: entry[k] for k in ("repo", "tag", "archive", "url") if entry.get(k)}, "sha256": sha}
-    if not (repo := repo or (_mirror_for(entry, load_direct_mirrors() if mirrors is None else mirrors) or {}).get("repo")): return fb
-    rel = (github_fn or _gh_latest)(repo) or {}
-    assets = [a for a in rel.get("assets") or () if str(a.get("name", "")).endswith((".7z", ".zip", ".rar"))]
+    mir = {} if repo else _mirror_for(entry, load_direct_mirrors() if mirrors is None else mirrors) or {}
+    if not (repo := repo or mir.get("repo")): return fb
+    rel, rx = (github_fn or _gh_latest)(repo) or {}, re.compile(mir.get("asset_regex") or ".*", re.I)
+    arc = lambda n: n.casefold().endswith((".7z", ".zip", ".rar")) and rx.fullmatch(n)
+    assets = [a for a in rel.get("assets") or () if arc(str(a.get("name", "")))]
     if len(assets) != 1: return {**fb, "repo": repo, "reason": "NO_SINGLE_RELEASE_ARCHIVE"}
+    name, tag = str(assets[0]["name"]), str(rel.get("tag_name") or "")
     dl, dig = str(assets[0].get("browser_download_url") or ""), str(assets[0].get("digest") or "")
-    pin = re.fullmatch(r"sha256:[0-9a-fA-F]{64}", dig) and dl.startswith(f"https://github.com/{repo}/releases/download/") and classify_community_url(dl)[0] == "auto_direct"
-    return {**keep, "source_policy": PREFERRED, "kind": "github", "repo": repo, "tag": str(rel.get("tag_name") or ""), "archive": assets[0]["name"], **({"url": dl, "sha256": dig[7:].lower()} if pin else {})}
+    if Path(name).name != name or _bad_rt(f"{tag} {name}"): return {**fb, "repo": repo, "reason": "UNSAFE_RELEASE_ASSET"}
+    rel_dl = f"https://github.com/{repo}/releases/download/".casefold()
+    if not (re.fullmatch(r"sha256:[0-9a-fA-F]{64}", dig) and dl.casefold().startswith(rel_dl) and classify_community_url(dl)[0] == "auto_direct"):
+        return {**fb, "repo": repo, "tag": tag, "archive": name, "reason": "UNPINNED_RELEASE_ASSET"}  # a hint only: never auto, never over a Nexus card
+    return {**keep, "source_policy": PREFERRED, "kind": "github", "repo": repo, "tag": tag, "archive": name, "url": dl, "sha256": dig[7:].lower()}
 def discover_renewal_spec(ctx, *, discover=False, save_mode="active_save", slots_path=None,
                           max_calls=40, click_output=None, query_fn=None, files_fn=None,
                           contents_fn=None, github_fn=None, write=False):
@@ -370,9 +378,10 @@ def discover_renewal_spec(ctx, *, discover=False, save_mode="active_save", slots
             else:
                 item = {**info.get(kc.get("modid"), {}), **kc, "category": sl.get("category", "Core")}
                 if hit := cached(item.get("modid"), item.get("fileid")): item.setdefault("archive", hit.name)
-                if discover and (pref := resolve_preferred_source(item, mirrors=mirrors, github_fn=github_fn))["source_policy"] == PREFERRED:
-                    # repo, tag and archive alone let an owner-clicked download reach _locate_archive; url + sha256 make it auto
-                    item.update({k: pref[k] for k in ("repo", "tag", "archive", "url", "sha256") if k in pref}, preferred_source=PREFERRED)
+                if discover and (pref := resolve_preferred_source(item, mirrors=mirrors, github_fn=github_fn)).get("sha256"):  # pinned only: auto
+                    item.update({k: pref[k] for k in ("repo", "tag", "archive", "url", "sha256")}, preferred_source=PREFERRED)
+                elif discover and pref.get("archive") and not item.get("modid"):  # GitHub-only: the owner-clicked asset reaches _locate_archive
+                    item.update(tag=pref["tag"], archive=pref["archive"])
                 cands.append(_cand_from_entry(item, cid, quality_tier=kc.get("quality_tier", 2),
                              supersedes=kc.get("supersedes", ()), save_safe=ssafe, pin_verified=is_pinned(item)))
         if cur_id:

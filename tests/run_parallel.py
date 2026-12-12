@@ -201,6 +201,7 @@ def _discover_module_targets(tests_dir: Path, module_name: str, _temp_dir: str =
 
 
 FULL_SUITE_FILES = frozenset(("tests/fixture.py", "tests/_helpers.py", "tools/modops.py", "tools/modops_shared.py"))
+SELECTABLE = r"(?:tools|tests)/[^/]+\.py|config/[^/]+\.json"
 
 
 def _local_refs(path: Path, local: set, top_only: bool) -> set:
@@ -223,22 +224,25 @@ def changed_modules(tests_dir: Path, base: str = "HEAD"):
 
     shortcut: a tools module imported only inside a function does not pull in its importers' tests; CI still runs the full suite on every push."""
     root = tests_dir.parent
-    git = lambda *a: subprocess.run(["git", *a], cwd=root, capture_output=True, text=True, check=True, timeout=60).stdout.splitlines()
+    git = lambda *a: subprocess.run(["git", "-c", "core.quotePath=false", *a], cwd=root, capture_output=True, encoding="utf-8", errors="replace", check=True, timeout=60).stdout.splitlines()
     try:
-        files = set(git("diff", "--name-only", base, "--") + git("ls-files", "--others", "--exclude-standard"))
-    except (OSError, subprocess.SubprocessError) as exc:
-        return None, f"git diff against {base} failed ({type(exc).__name__}): full suite"
-    files = {f for f in files if re.fullmatch(r"(?:tools|tests)/[^/]+\.py|config/.+\.json", f)}
-    if hit := sorted(files & FULL_SUITE_FILES):
-        return None, f"{hit[0]} changed: full suite"
-    srcs = {**{p.stem: (p, True) for p in (root / "tools").glob("*.py")}, **{p.stem: (p, False) for p in tests_dir.glob("*.py")}}
-    deps = {name: _local_refs(p, set(srcs), top) for name, (p, top) in srcs.items()}
-    dirty = {Path(f).stem for f in files if f.endswith(".py")}
-    for cfg in (Path(f).name for f in files if f.endswith(".json")):
-        users = {name for name, (p, _) in srcs.items() if cfg in p.read_text(encoding="utf-8-sig")}
-        if not users:
-            return None, f"config/{cfg} has no direct reader: full suite"
-        dirty |= users
+        files = set(git("diff", "--name-only", "--no-renames", base, "--") + git("ls-files", "--others", "--exclude-standard"))
+        # a deleted or renamed module, or a file outside the selectable layout, can hide its dependents: full suite
+        if odd := sorted(f for f in files if re.match(r"(?:tools|tests|config)/", f) and not re.fullmatch(SELECTABLE, f) or f.endswith(".py") and not (root / f).is_file()):
+            return None, f"{odd[0]} deleted, renamed or not selectable: full suite"
+        files = {f for f in files if re.fullmatch(SELECTABLE, f)}
+        if hit := sorted(files & FULL_SUITE_FILES):
+            return None, f"{hit[0]} changed: full suite"
+        srcs = {**{p.stem: (p, True) for p in (root / "tools").glob("*.py")}, **{p.stem: (p, False) for p in tests_dir.glob("*.py")}}
+        deps = {name: _local_refs(p, set(srcs), top) for name, (p, top) in srcs.items()}
+        dirty = {Path(f).stem for f in files if f.endswith(".py")}
+        for cfg in (Path(f).name for f in files if f.endswith(".json")):
+            users = {name for name, (p, _) in srcs.items() if cfg in p.read_text(encoding="utf-8-sig")}
+            if not users:
+                return None, f"config/{cfg} has no direct reader: full suite"
+            dirty |= users
+    except (OSError, subprocess.SubprocessError, UnicodeDecodeError, SyntaxError) as exc:
+        return None, f"impact scan against {base} failed ({type(exc).__name__}): full suite"
     while grown := {name for name, d in deps.items() if name not in dirty and d & dirty}:
         dirty |= grown
     mods = sorted(m for m in dirty if m.startswith("test_") and m in srcs and not srcs[m][1])

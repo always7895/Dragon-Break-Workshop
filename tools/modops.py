@@ -2233,20 +2233,20 @@ def _wait_mo2_teardown(mo2_pid=None, mo2_start=None, *, timeout=30.0, processes=
         force_end = monotonic() + 10.0
         while (blockers := probe()) and monotonic() < force_end: sleep(0.5)
     return blockers
-RUNTIME_WRITTEN = (".log", ".ini", ".json", ".cgid", ".bak", ".tmp", ".pso", ".vso", ".cso", ".bin")  # logs, settings, grass and Community Shaders caches
-def run_input_fingerprint(ctx):  # fail-closed cache key: tool and config sources, profile lists and INIs, the game exe, and every file stat in game Data, enabled mods and overwrite (minus runtime-written logs and settings); None when unreadable
+RUNTIME_WRITTEN = re.compile(r"shadercache/.*|grass/[^/]+\.cgid|mcm/settings/[^/]+\.ini|storageutildata/[^/]+\.json|.*\.(?:log|tmp|bak|pso|vso|cso)")  # overwrite paths the game writes at runtime
+def run_input_fingerprint(ctx):  # fail-closed cache key: tool and config sources, profile lists and INIs, ModOrganizer.ini, game-root exe/dll stats and every file stat in game Data, enabled mods and overwrite (minus RUNTIME_WRITTEN); None when unreadable
     h, root, files = hashlib.sha256(), Path(__file__).resolve().parents[1], []
     try:
-        prof = Path(ctx.profile_dir)
-        for p in sorted([*root.glob("tools/*.py"), *(q for q in (root / "config").rglob("*") if q.is_file()), *prof.glob("*.txt"), *prof.glob("*.ini")]): h.update(f"{p.name}\0{sha256(p)}\n".encode("utf-8"))
-        h.update(str(((st := (Path(ctx.game) / "SkyrimSE.exe").stat()).st_size, st.st_mtime_ns)).encode())
+        prof, ow, mo2_ini = Path(ctx.profile_dir), Path(ctx.mo2) / "overwrite", [q for q in [Path(ctx.mo2) / "ModOrganizer.ini"] if q.is_file()]
+        for p in sorted([*root.glob("tools/*.py"), *(q for q in (root / "config").rglob("*") if q.is_file()), *prof.glob("*.txt"), *prof.glob("*.ini"), *mo2_ini]): h.update(f"{p}\0{sha256(p)}\n".encode("utf-8", "surrogatepass"))
+        files += [f"{q}\0{(st := q.stat()).st_size}\0{st.st_mtime_ns}" for q in sorted(Path(ctx.game).iterdir()) if q.suffix.casefold() in (".exe", ".dll")]
         mods = [ln[1:].strip() for ln in (prof / "modlist.txt").read_text(encoding="utf-8-sig").splitlines() if ln.startswith("+")]
-        todo, ow = [Path(ctx.game) / "Data", Path(ctx.mo2) / "overwrite", *(Path(ctx.mo2) / "mods" / m for m in mods)], str(Path(ctx.mo2) / "overwrite")
+        todo = [Path(ctx.game) / "Data", ow, *(Path(ctx.mo2) / "mods" / m for m in mods)]
         while todo:
             with contextlib.suppress(FileNotFoundError), os.scandir(d := todo.pop()) as it:
                 for e in sorted(it, key=lambda x: x.name, reverse=True):
                     if e.is_dir(follow_symlinks=False): todo.append(Path(e.path))
-                    elif not (str(d).startswith(ow) and e.name.casefold().endswith(RUNTIME_WRITTEN)): files.append(f"{e.path}\0{(st := e.stat()).st_size}\0{st.st_mtime_ns}")
+                    elif not (d.is_relative_to(ow) and RUNTIME_WRITTEN.fullmatch((d / e.name).relative_to(ow).as_posix().casefold())): files.append(f"{e.path}\0{(st := e.stat()).st_size}\0{st.st_mtime_ns}")
     except (OSError, ValueError, TypeError, AttributeError): return None
     h.update("\n".join(files).encode("utf-8", "surrogatepass"))
     return h.hexdigest()
@@ -2634,19 +2634,20 @@ def installed_versions(ctx: Context, entries): return {e["name"]: (installed_met
 def detect_updates(ctx: Context, entries, *, nexus_lookup=None, github_lookup=None):
     nexus_lookup, github_lookup, rows, versions = nexus_lookup or nexus_files, github_lookup or github_latest, [], installed_versions(ctx, entries)
     for e in entries:
-        kind = e.get("kind")
-        try:
-            if kind == "nexus" and e.get("modid"):
-                candidates, title, current = nexus_lookup(int(e["modid"])), e.get("file_name"), versions[e["name"]]
-                options = [f for f in candidates if f.get("category") in ("MAIN", "UPDATE", 1, 4) or str(f.get("category", "")).lower() in ("main", "update")]
-                if title and e.get("patch_for"): options = [f for f in candidates if str(f.get("category", "")).upper() not in ("ARCHIVED", "OLD_VERSION", "REMOVED", "DELETED") and str(f.get("name", "")).casefold().startswith(title.casefold())]
-                elif title and (matching := [f for f in options if str(f.get("name", "")).casefold().startswith(title.casefold())]): options = matching
-                if options := [f for f in options if version_newer(f.get("version", ""), current)]:
-                    best = max(options, key=lambda x: runtime_tuple(x.get("version")))
-                    rows.append({"name": e["name"], "source": "nexus", "installed": current, "available": best["version"], "modid": e["modid"], "fileid": int(best["fileId"]), "entry": e, "file_name": str(best.get("name") or ""), "file_version": str(best.get("version") or "")})
-            elif kind == "github" and e.get("repo"):
-                if version_newer((latest := github_lookup(e["repo"])), versions[e["name"]]): rows.append({"name": e["name"], "source": "github", "installed": versions[e["name"]], "available": latest, "tag": latest, "entry": e})
-        except (ModopsError, KeyError, TypeError, ValueError) as exc: print(f"[update] {e['name']}: metadata unavailable ({type(exc).__name__})")
+        kind, found = e.get("kind"), []  # a mirror-installed Nexus mod is checked on both sides, so a lagging mirror never shadows a newer Nexus file
+        for side in ("github",) * (kind == "github" and bool(e.get("repo"))) + ("nexus",) * bool(e.get("modid") and (kind == "nexus" or kind == "github" and e.get("preferred_source") == "non_nexus_preferred")):
+            try:
+                if side == "nexus":
+                    candidates, title, current = nexus_lookup(int(e["modid"])), e.get("file_name"), versions[e["name"]]
+                    options = [f for f in candidates if f.get("category") in ("MAIN", "UPDATE", 1, 4) or str(f.get("category", "")).lower() in ("main", "update")]
+                    if title and e.get("patch_for"): options = [f for f in candidates if str(f.get("category", "")).upper() not in ("ARCHIVED", "OLD_VERSION", "REMOVED", "DELETED") and str(f.get("name", "")).casefold().startswith(title.casefold())]
+                    elif title and (matching := [f for f in options if str(f.get("name", "")).casefold().startswith(title.casefold())]): options = matching
+                    if options := [f for f in options if version_newer(f.get("version", ""), current)]:
+                        best = max(options, key=lambda x: runtime_tuple(x.get("version")))
+                        found.append({"name": e["name"], "source": "nexus", "installed": current, "available": best["version"], "modid": e["modid"], "fileid": int(best["fileId"]), "entry": e, "file_name": str(best.get("name") or ""), "file_version": str(best.get("version") or "")})
+                elif version_newer((latest := github_lookup(e["repo"])), versions[e["name"]]): found.append({"name": e["name"], "source": "github", "installed": versions[e["name"]], "available": latest, "tag": latest, "entry": e})
+            except (ModopsError, KeyError, TypeError, ValueError) as exc: print(f"[update] {e['name']}: metadata unavailable ({type(exc).__name__})")
+        if found: rows.append(found[-1] if len(found) == 2 and version_newer(found[1]["available"], found[0]["available"]) else found[0])
     for label, repo, installed in [("7-Zip", "ip7z/7zip", SEVEN_ZIP["version"]), ("Pandora", PANDORA_REPO, PANDORA_TAG), ("MO2", "ModOrganizer2/modorganizer", "installed"), ("SKSE", "ianpatt/skse64", "2.3.1")]:
         try: rows.append({"name": label, "source": "tool", "installed": installed, "available": (latest := github_lookup(repo)), "update": version_newer(latest, installed)})
         except (ModopsError, TypeError): rows.append({"name": label, "source": "tool", "installed": installed, "available": "unknown"})
@@ -3815,13 +3816,13 @@ def _go_mark(ctx, entries):  # tool decisions, fresh autogen rows, profile lists
                     if e.is_dir(follow_symlinks=False): todo.append(e.path)
                     elif e.name.casefold().endswith((".nif", ".dds", ".bsa", ".ba2", ".esp", ".esm", ".esl", "strings")): stats.append((e.path, (st := e.stat()).st_size, st.st_mtime_ns))
         from modops_conflicts import read_plugin_list
-        return {t: len(v) for t, v in (getattr(ctx, "_go_report", None) or {}).get("tools", {}).items()}, list(getattr(ctx, "_autogen_fresh", None) or []), [sha256(p) if p.is_file() else None for p in (ctx.profile_dir / "modlist.txt", ctx.profile_dir / "plugins.txt")], sorted(stats), tuple((e["name"], e.get("kind")) for e in entries if isinstance(e, dict)), sorted(p.casefold() for p in read_plugin_list(ctx.profile_dir / "plugins.txt", active_only=True))
+        return {t: len(v) for t, v in (getattr(ctx, "_go_report", None) or {}).get("tools", {}).items()}, list(getattr(ctx, "_autogen_fresh", None) or []), [sha256(p) if p.is_file() else None for p in (ctx.profile_dir / "modlist.txt", ctx.profile_dir / "plugins.txt")], sorted(stats), tuple((e["name"], e.get("kind")) for e in entries if isinstance(e, dict)), tuple(p.casefold() for p in read_plugin_list(ctx.profile_dir / "plugins.txt", active_only=True))
     except OSError: return None
 def _go_unchanged(ctx, entries, mark, tex=False):  # only CURRENT tool decisions since the mark and no file a go step writes changed
-    if tex:  # the purple gate reads mod order, the active plugin set and mesh/texture/archive files: LOOT order, ESP and strings rewrites cannot move a winner
-        key = lambda m: (m[2][0], [r for r in m[3] if r[0].casefold().endswith((".nif", ".dds", ".bsa", ".ba2"))], m[4], m[5])
-        return mark is not None and (now := _go_mark(ctx, entries)) is not None and key(now) == key(mark)
-    return mark is not None and (now := _go_mark(ctx, entries)) is not None and now[1:] == mark[1:] and all(d.get("decision") == "CURRENT" for t, v in ((getattr(ctx, "_go_report", None) or {}).get("tools") or {}).items() for d in v[mark[0].get(t, 0):])
+    if mark is None or (now := _go_mark(ctx, entries)) is None or not all(d.get("decision") == "CURRENT" for t, v in ((getattr(ctx, "_go_report", None) or {}).get("tools") or {}).items() for d in v[mark[0].get(t, 0):]): return False
+    # the purple gate reads generator runs, mod order, the ordered active plugins (BSA order) and mesh/texture/archive files: ESP and strings rewrites cannot move a winner
+    key = (lambda m: (m[1], m[2][0], [r for r in m[3] if r[0].casefold().endswith((".nif", ".dds", ".bsa", ".ba2"))], m[4], m[5])) if tex else (lambda m: m[1:])
+    return key(now) == key(mark)
 def go_texture_refresh(ctx, entries, unchanged=False):
     if ctx.dry: return None
     if unchanged: return record_tool(ctx, "textures", "CURRENT", "no tool ran and no generated mesh, texture or plugin changed since this go's first pass; not rescanned")
@@ -4672,7 +4673,7 @@ def run_update(args):
     changes = [x for x in observations if x["source"] in ("github", "nexus")]
     import modops_sources
     for ch in (c for c in changes if c["source"] == "nexus"):  # a pinned newer non-Nexus mirror wins; Nexus stays the click-card fallback
-        if (pref := modops_sources.resolve_preferred_source(ch["entry"])).get("sha256") and version_newer(pref["tag"], ch["installed"]):
+        if (pref := modops_sources.resolve_preferred_source(ch["entry"])).get("sha256") and version_newer(pref.get("tag"), ch["installed"]) and not version_newer(ch["available"], pref.get("tag")):
             print(f"[update] {ch['name']}: verified non-Nexus mirror {pref['repo']} {pref['tag']} preferred over Nexus {ch['available']}")
             ch.update(source="github", available=pref["tag"], tag=pref["tag"], mirror=pref)
     if not args.apply: return _log_ret(f"{len(changes)} mod updates; use --apply to install verified updates", 0)
@@ -4685,8 +4686,10 @@ def run_update(args):
     updated = []
     for ch in changes:
         e = dict(ch["entry"], version=ch["available"])
-        if mir := ch.get("mirror"): e.update({k: mir[k] for k in ("repo", "tag", "archive", "url", "sha256")}, kind="github")
-        else: e.update(fileid=ch["fileid"], archive="", file_name=ch.get("file_name", ""), file_version=ch.get("file_version", ch["available"])) if ch["source"] == "nexus" else e.update(tag=ch["tag"], archive=github_asset(e["repo"], ch["tag"], previous=ch["entry"]["archive"])["name"])
+        if "fileid" in ch: e.update(fileid=ch["fileid"], file_name=ch.get("file_name", ""), file_version=ch.get("file_version") or ch["available"])  # the current Nexus file keeps the click-card fallback exact
+        if mir := ch.get("mirror"): e.update({k: mir[k] for k in ("repo", "tag", "archive", "url", "sha256")}, kind="github", preferred_source=mir["source_policy"])
+        elif ch["source"] == "nexus": e = {k: v for k, v in e.items() if not (e.get("preferred_source") and k in ("repo", "tag", "url", "sha256", "preferred_source"))} | {"kind": "nexus", "archive": ""}  # a newer Nexus file turns a mirror install back into a click card
+        else: e.update(tag=ch["tag"], archive=(a := github_asset(e["repo"], ch["tag"], previous=ch["entry"]["archive"]))["name"], sha256=a["sha256"], url=a["url"])  # never a stale pin for the new release
         updated.append(e)
     synthesis = load_json(ctx.catalogue).get("synthesis", {})
     snap = snapshot(ctx, mods=([e["name"] for e in updated] + ([simple_name(synthesis.get("output_mod", "Synthesis Output")), "ModOps - CHT Fill"] if _synthesis_configured(synthesis) else [])))
