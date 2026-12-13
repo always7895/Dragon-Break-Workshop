@@ -31,7 +31,9 @@ def check_community_source(url, files=(), *, name=None, sha256=None, advisory=Fa
     return tier
 PLATFORM_KEYS = (("nexus", "nexus"), ("github", "github"), ("gitlab", "gitlab"), ("codeberg", "codeberg"), ("sourceforge", "sourceforge"), ("moddb", "moddb"), ("huggingface", "huggingface"), ("hf.co", "huggingface"),
     ("forgecdn", "curseforge"), ("patreon", "patreon"), ("discord", "discord"), ("google", "google_drive"), ("afkmods", "afkmods"), ("loverslab", "loverslab"), ("reddit", "reddit"), ("9damao", "9dm"), ("9dmods", "9dm"),
-    ("bilibili", "bilibili"), ("gamer.com.tw", "bahamut"), ("arca.live", "arca"), ("mega.nz", "mega"), ("mediafire", "mediafire"))
+    ("bilibili", "bilibili"), ("gamer.com.tw", "bahamut"), ("arca.live", "arca"), ("mega.nz", "mega"), ("mediafire", "mediafire"),
+    ("confrerie-des-traducteurs.fr", "confrerie"), ("elderscrollsportal.de", "elderscrollsportal"), ("scharesoft.de", "scharesoft"), ("tesall.ru", "tesall"),
+    ("gamer-mods.ru", "gamermods"), ("2game.info", "skyrim2game"), ("3dmgame.com", "3dm"))
 def classify_community_url(url, closure=None, *, policy=None):
     """(auto_direct | nexus_api_or_click | community_click_card | refused, host, platform) from config/network-closure.json; enforces HTTPS/443/no-IP/no-empty-label and community-sources allow_nsfw."""
     import modops_net
@@ -333,6 +335,7 @@ def _curate_global_first(ctx, catalogue, rules, existing, target_tier, target_co
         if esl and plugs and light_left is not None and used[1] + len(plugs) > light_left: continue
         used[0 if not esl else 1] += len(plugs)
         name = _safe_name(raw_nm, row.get("modid") or (repo or raw_nm), used_names)
+        if type(row.get("modid")) is int and row["modid"] > 0: used_ids.add(row["modid"])  # Nexus discovery never re-adds this mod
         norms.add(_nk(name))
         used_plugs.update(p.casefold() for p in plugs)
         plat = pref.get("platform") or row.get("platform") or pref["kind"]
@@ -671,15 +674,22 @@ def _hf_latest(repo, *, repo_type="models", http_json=None):
     get = http_json or (lambda u: modops.request_json(u, hosts=("huggingface.co",), headers={"Accept": "application/json"}))
     try: return get(url) or {}
     except modops.ModopsError: return {}
+def _mirror_ok(m):
+    k = m.get("kind")
+    if k in ("github", "huggingface"): return _valid_gh_repo(m.get("repo"))
+    url = m.get("url") or ""
+    return k in ("direct", *_FORGES) and classify_community_url(url)[0] == "auto_direct" and _forge_ok(k, url)
 def load_direct_mirrors(path=None):
     data = json.loads(Path(path or DIRECT_MIRRORS).read_text(encoding="utf-8"))
     if data.get("schema") != "modops.direct-mirrors.v1": raise ValueError("direct-mirrors.json: wrong schema")
-    def ok(m):
-        k = m.get("kind")
-        if k in ("github", "huggingface"): return _valid_gh_repo(m.get("repo"))
-        url = m.get("url") or ""
-        return k in ("direct", *_FORGES) and classify_community_url(url)[0] == "auto_direct" and _forge_ok(k, url)
-    return [m for m in data.get("mirrors", ()) if isinstance(m, dict) and ok(m)]
+    return [m for m in data.get("mirrors", ()) if isinstance(m, dict) and _mirror_ok(m)]
+def global_direct_mirrors(path=None):  # global-sources rows that name an exact SE Nexus modid mirror that mod
+    keep = ("name", "modid", "kind", "repo", "asset_regex", "url", "sha256", "tag")
+    return [{k: e[k] for k in keep if e.get(k) is not None} for e in load_global_sources(path).get("curated_entries", ())
+            if isinstance(e, dict) and type(e.get("modid")) is int and e["modid"] > 0 and _mirror_ok(e)]
+def all_direct_mirrors(direct_path=None, global_path=None):
+    base = load_direct_mirrors(direct_path)
+    return base + [m for m in global_direct_mirrors(global_path) if m["modid"] not in {b.get("modid") for b in base}]
 def _mirror_for(entry, mirrors):  # a Nexus modid matches only that modid; without one, the name plus plain version tokens
     mid, nm = entry.get("modid"), str(entry.get("name") or "").strip()
     if type(mid) is int and mid > 0: return next((m for m in mirrors if m.get("modid") == mid), None)
@@ -702,7 +712,7 @@ def resolve_preferred_source(entry, *, mirrors=None, github_fn=None, prefer_non_
                     "platform": entry.get("platform") or classify_community_url(url)[2],
                     **({"repo": repo} if repo else {}), "tag": tag, "archive": arc, "url": url, "sha256": sha}
     if ek in _FORGES: return {**fb, "reason": "UNPINNED_DIRECT_MIRROR"}
-    mir = _mirror_for(entry, load_direct_mirrors() if mirrors is None else mirrors) or {}
+    mir = _mirror_for(entry, all_direct_mirrors() if mirrors is None else mirrors) or {}
     hf = "huggingface" if entry.get("platform") == "huggingface" else None  # an installed HF pin is kind direct
     mk = mir.get("kind") or hf or (ek if ek in ("github", "huggingface", "direct") else None)
     if mk in ("direct", *_FORGES) and isinstance(murl := mir.get("url"), str):

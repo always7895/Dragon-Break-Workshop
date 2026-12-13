@@ -1179,7 +1179,7 @@ def resolve_nexus(ctx: Context, entries, wait_seconds=None, excluded=(), *, on_r
     store_rows, known_md5 = cache_index(store) if store is not None else {}, {}
     for row in (row for row in store_rows.values() if isinstance(row, dict) and row.get("kind") == "nexus" and isinstance(row.get("md5"), str) and re.fullmatch(r"[0-9a-f]{32}", row["md5"])):
         with contextlib.suppress(KeyError, TypeError, ValueError): known_md5.setdefault(row["md5"], []).append({"modId": int(row["modid"]), "fileId": int(row["fileid"])})
-    pending_names, deadline, last_missing, last_page_missing, opened = {str(e.get("archive") or "").casefold() for rows in pending.values() for e in rows} - {""}, (time.monotonic() + wait_seconds) if wait_seconds is not None else None, None, None, False
+    pending_names, deadline, last_missing, last_page_missing, opened, api_tried = {str(e.get("archive") or "").casefold() for rows in pending.values() for e in rows} - {""}, (time.monotonic() + wait_seconds) if wait_seconds is not None else None, None, None, False, inventory_only
     while len(resolved) < len(pending):
         archive_by_digest, changed = {}, False
         for path in (_nexus_watch_files(ctx, include_browser=False) if inventory_only else _nexus_watch_files(ctx)):
@@ -1222,7 +1222,11 @@ def resolve_nexus(ctx: Context, entries, wait_seconds=None, excluded=(), *, on_r
         if changed:
             active = {ident for paths in archive_by_digest.values() for _, ident in paths}
             write_json(cache_path, {k: v for k, v in cache.items() if k in active})
-        if (missing := set(pending) - set(resolved)) != last_missing:
+        if (missing := set(pending) - set(resolved)) and not api_tried:  # once per run, after the local MD5 scan
+            import modops_nexus_api
+            api_tried = modops_nexus_api.auto_download_pending(ctx, pending, resolved, record_ready, excluded=excluded)
+            missing = set(pending) - set(resolved)
+        if missing != last_missing:
             print(f"[acquire] identified {len(resolved)}/{len(pending)} Nexus archives by MD5")
             last_missing = missing
         page = ctx.downloads / "modops-nexus-click.html"
@@ -1240,10 +1244,26 @@ def acquire(ctx: Context, entries, *, wait_seconds=None, force=False, on_ready=N
     _req(not (inventory_only and on_ready is not None), "acquire-only cannot accept an install callback")
     check_download_cache_paths(ctx)
     ctx.downloads.mkdir(parents=True, exist_ok=True)
-    acquired, nexus = {}, []
+    acquired, nexus, mirrors = {}, [], None
     for e in entries:
         if not force and not requires_install(ctx, e): continue
         kind = e.get("kind")
+        if kind == "nexus" and not inventory_only:
+            import modops_sources as src
+            mirrors = src.all_direct_mirrors() if mirrors is None else mirrors
+            pref = src.resolve_preferred_source(e, mirrors=mirrors) if src._mirror_for(e, mirrors) else {}
+            if pref.get("source_policy") == src.PREFERRED and pref.get("sha256") and pref.get("url") and not (e.get("version") and version_newer(e["version"], pref["tag"])):
+                try:
+                    if (path := _verified_cache_archive(ctx, pref["archive"], pref["sha256"])) is None:
+                        if (path := ctx.downloads / archive_name(pref["archive"])).is_file():
+                            try: check_hash(path, pref["sha256"])
+                            except ModopsError: quarantine_file(path, path.parent, "SHA256 mismatch")
+                        path = download_verified(pref["url"], path, pref["sha256"])
+                    e.update(kind=pref["kind"], **{k: pref[k] for k in ("repo", "tag", "archive", "url", "sha256") if pref.get(k)})  # installs as the verified mirror, not by Nexus MD5
+                    acquired[e["name"]] = path
+                    print(f"[acquire] {e['name']}: promoted to verified global mirror ({pref['platform']}: {pref.get('repo') or pref['url']})")
+                    continue
+                except (ModopsError, OSError, KeyError) as exc: print(f"[acquire] {e['name']}: global mirror unavailable ({type(exc).__name__}); using Nexus")
         if kind == "nexus": nexus.append(exact_nexus_file(e))
         elif kind in ("github", "https", "direct"):
             try:

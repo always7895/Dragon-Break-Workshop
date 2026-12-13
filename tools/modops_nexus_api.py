@@ -153,6 +153,57 @@ def download_premium_archive(account, mod_id, file_id, dest, *, secret, md5=None
     url = premium_download_url(account, mod_id, file_id, secret=secret, breaker=breaker, transport=transport)
     try: return modops_net.fetch_to_file(url, dest, hosts=(), host_suffixes=CDN_SUFFIXES, redirects=0, md5=md5, sha256=sha256)
     except modops_net.NetRefused as e: raise NexusApiError(f"NET_{e.code}") from None
+_OPEN, _ARC = ("OPEN_AUTH", "OPEN_QUOTA", "OPEN_FAULT"), re.compile(r'[^\x00-\x1f/\\:*?"<>|]+\.(?:7z|zip|rar)', re.I)
+def _arc_name(raw, modid, fileid):  # basename only; reserved device names and non-archives get a synthetic name
+    n = Path(str(raw or "")).name
+    return n if _ARC.fullmatch(n) and not re.fullmatch(r"(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\..*)?", n, re.I) else f"nexus-{modid}-{fileid}.7z"
+def auto_download_pending(ctx, pending, resolved, record_ready, *, max_pause=90, transport=None, excluded=()):
+    """Premium MO2 key: fetch unresolved Nexus files through the API, MD5-pinned; anything else stays on the click page."""
+    from modops_shared import hash_file
+    if (secret := read_credential()) is None: return {"tier": "NONE", "route": "CLICK_PAGE", "downloaded": 0, "skipped": 0}
+    modops, breaker, excl = Path(ctx.mo2) / "modops", Breaker(max_pause=max_pause), {str(Path(x).resolve()).casefold() for x in excluded}
+    try:
+        cache = MetaCache(modops / "nexus-meta.json")
+        try: acct = validate(secret, breaker=breaker, cache=cache, transport=transport)
+        except NexusApiError as exc: return {"tier": "NONE", "route": "CLICK_PAGE", "downloaded": 0, "skipped": 0, "error": exc.code}
+        if acct.get("is_premium") is not True or acct.get("fresh") is not True:
+            print("[acquire] MO2 Nexus API key detected (tier=FREE): official API auto-download requires Nexus Premium; using click page")
+            return {"tier": "FREE", "route": "CLICK_PAGE", "downloaded": 0, "skipped": 0}
+        todo, done, skipped, capped, stop = [(k, rows) for k, rows in pending.items() if k not in resolved], 0, 0, False, None
+        if todo: print(f"[acquire] MO2 Nexus Premium API key verified: auto-downloading {len(todo)} Nexus archive(s)")
+        for (modid, fileid), rows in todo:
+            want = next((d for r in rows if re.fullmatch(r"[0-9a-f]{32}", d := str(r.get("md5") or "").lower())), "")
+            fname = next((r.get("archive") for r in rows if r.get("archive")), None)
+            if not want and not capped:
+                try: fmeta = (mod_files(modid, secret=secret, breaker=breaker, cache=cache, transport=transport) or {}).get(str(fileid)) or {}
+                except NexusApiError as exc:
+                    if (stop := exc.code if exc.code in _OPEN else None):
+                        print(f"[acquire] Nexus API stopped ({stop}); the rest stays on the click page")
+                        break
+                    capped, fmeta = exc.code == "CALL_CAP", {}  # link calls skip the metadata cap: pinned rows still download
+                want, fname = str(fmeta.get("md5") or "").lower(), fmeta.get("file_name") or fname
+            if not re.fullmatch(r"[0-9a-f]{32}", want):
+                skipped += 1
+                print(f"[acquire] Nexus {modid}/{fileid}: no MD5 pin; left on the click page")
+                continue
+            base = dest = Path(ctx.downloads) / _arc_name(fname, modid, fileid)
+            n = 0
+            while (dest.exists() or dest.is_symlink()) and not (dest.is_file() and not dest.is_symlink() and str(dest.resolve()).casefold() not in excl and hash_file(dest, "md5") == want):
+                dest, n = base.with_name(f"{base.stem}-{fileid}{f'-{n}' if n else ''}{base.suffix}"), n + 1
+            if not dest.exists():
+                try: download_premium_archive(acct, modid, fileid, dest, secret=secret, md5=want, breaker=breaker, transport=transport)
+                except (NexusApiError, OSError) as exc:
+                    code = exc.code if isinstance(exc, NexusApiError) else type(exc).__name__
+                    if (stop := code if code in _OPEN else None):
+                        print(f"[acquire] Nexus API stopped ({code}); the rest stays on the click page")
+                        break
+                    skipped += 1
+                    print(f"[acquire] Nexus {modid}/{fileid}: API download failed ({code}); left on the click page")
+                    continue
+            record_ready((modid, fileid), dest, want)
+            done += 1
+        return {"tier": "PREMIUM", "route": "PREMIUM_API", "downloaded": done, "skipped": skipped, "stopped_reason": stop}
+    finally: secret.zero(), breaker.limits and _write_json(modops / "nexus-ratelimit.json", breaker.limits)
 def account_mode_for(secret, *, handoff=False, breaker=None, cache=None, transport=None):
     if secret is None: return {"route": "CLICK_PAGE", "handoff": handoff, "tier": "NONE"}
     try: acct = validate(secret, breaker=breaker or Breaker(), cache=cache or MetaCache(None), transport=transport)

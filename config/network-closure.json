@@ -47,7 +47,15 @@
     "forum.gamer.com.tw",
     "arca.live",
     "mega.nz",
-    "www.mediafire.com"
+    "www.mediafire.com",
+    "www.confrerie-des-traducteurs.fr",
+    "www.elderscrollsportal.de",
+    "www.scharesoft.de",
+    "tesall.ru",
+    "gamer-mods.ru",
+    "skyrimspecialedition.2game.info",
+    "skyrim.2game.info",
+    "bbs.3dmgame.com"
   ],
   "owner_page_note": "Tier-3 community platforms after dotnet.microsoft.com are login/CAPTCHA/forum-gated click cards (modops_sources.classify_community_url). Links written into owner click pages, pin sources or owner-step messages; the toolkit never fetches them (Nexus ToS section 11 for nexusmods.com).",
   "gateway": "tools/modops_net.py: fetch() and streaming fetch_to_file() (SHA-256 or Nexus MD5 pin, .part file replaced only on a match) for HTTPS artifacts, fetch_json() for unpinned API JSON (redirects=0), loopback_get()/loopback_post() for 127.0.0.1/::1; all with ProxyHandler({}), casefolded exact hosts or dotted host_suffixes, and revalidated, auth-stripping redirects.",

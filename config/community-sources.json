@@ -71,8 +71,8 @@
       "sha256_required": false,
       "tofu_classes": ["A"],
       "gates": ["owner_click_only", "ctx_downloads_ingest", "class_a_catalogue_or_tofu_sha256", "cht_kr_jp_sc_leak_gate"],
-      "sources": ["Nexus Free (modops-nexus-click.html)", "Patreon free public posts", "ModDB and AFK Mods mirrors", "SkyrimGuild", "9DM", "Bilibili", "Bahamut", "Reddit", "Discord and cloud drive CACHE_DROP", "LoversLab, VectorPlexus and Arca.live", "Ed25519-signed advisory registries"],
-      "hosts": ["www.nexusmods.com", "nexusmods.com", "www.patreon.com", "c10.patreonusercontent.com", "www.moddb.com", "www.afkmods.com", "www.9dmods.com", "www.bilibili.com", "forum.gamer.com.tw", "www.reddit.com", "cdn.discordapp.com", "www.loverslab.com", "vectorplexus.com", "www.vectorplexus.com", "arca.live"],
+      "sources": ["Nexus Free (modops-nexus-click.html)", "Patreon free public posts", "ModDB and AFK Mods mirrors", "SkyrimGuild", "9DM", "Bilibili", "Bahamut", "Reddit", "Discord and cloud drive CACHE_DROP", "LoversLab, VectorPlexus and Arca.live", "Europe: Confrerie des Traducteurs, Elder Scrolls Portal, Scharesoft, TESALL, Gamer-Mods", "Asia: 2game.info, 3DMGame", "Ed25519-signed advisory registries"],
+      "hosts": ["www.nexusmods.com", "nexusmods.com", "www.patreon.com", "c10.patreonusercontent.com", "www.moddb.com", "www.afkmods.com", "www.9dmods.com", "www.bilibili.com", "forum.gamer.com.tw", "www.reddit.com", "cdn.discordapp.com", "www.loverslab.com", "vectorplexus.com", "www.vectorplexus.com", "arca.live", "www.confrerie-des-traducteurs.fr", "www.elderscrollsportal.de", "www.scharesoft.de", "tesall.ru", "gamer-mods.ru", "skyrimspecialedition.2game.info", "skyrim.2game.info", "bbs.3dmgame.com"],
       "cache_drop_only_hosts": ["cdn.discordapp.com", "c10.patreonusercontent.com"],
       "nsfw_hosts": ["www.loverslab.com", "vectorplexus.com", "www.vectorplexus.com", "arca.live"],
       "unresolved_sources": []
