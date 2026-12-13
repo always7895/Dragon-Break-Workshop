@@ -6,9 +6,9 @@ from pathlib import Path
 from modops_shared import atomic_replace_bytes, hash_file, read_json_or, write_json
 PANDORA_BASE_PREFIX, ACTIVE_FILE = "pandora behaviour engine", Path("Pandora_Engine") / "ActiveMods.json"
 NON_GRAPH_DIRS, ENGINE_DIRS = {"animationdatasinglefile", "defaultfemale", "defaultmale", "_1stperson"}, ("Nemesis_Engine", "Pandora_Engine")
+ENGINE_CODES = {"pandora", "nemesis", "snusnu", "tkds"}  # shipped by Pandora 5.0.0-beta, never stale
 WATCH_ROOT, WATCH_SUFFIXES, OUTPUT_MOD = Path("meshes") / "actors", (".hkx", ".hkt"), "pandora output"
-RECEIPT_KEYS = ("sha256", "fomod", "excluded", "transformed", "install_transform", "install_rule_inputs", "esl_flag_clears")
-_sha = hash_file
+RECEIPT_KEYS, _sha = ("sha256", "fomod", "excluded", "transformed", "install_transform", "install_rule_inputs", "esl_flag_clears"), hash_file
 class PandoraPatchMissing(RuntimeError): pass
 class PandoraInPlaceError(RuntimeError): pass
 def _read_info(path: Path) -> dict:
@@ -41,7 +41,7 @@ def desired_active(patches, spec, plugins, file_exists):
         if not p["builtin"]: chosen[code] = "shipped by " + p["mod"]
         elif code in activate: chosen[code] = "catalogue pandora_patches.activate"
         elif _auto_satisfied(p["auto"], plugins, file_exists): chosen[code] = "auto condition present: " + p["auto"]
-    return chosen, sorted(deactivate & set(patches))
+    return chosen, sorted(deactivate)
 def check_spec(plan, spec):
     rules, errors, unchecked = {str(c).casefold(): v for c, v in ((spec or {}).get("verify") or {}).items()}, [], []
     for code in plan["active"]:
@@ -63,8 +63,8 @@ def adopt_overwrite_outputs(overwrite: Path, output: Path):
     for d in sorted([p for p in root.rglob("*") if p.is_dir()] + [root], key=lambda p: len(p.parts), reverse=True): _try(lambda: d.rmdir(), None, OSError)
     return moved
 def merge_active_mods(existing, codes, off=()):
-    rows = [dict(r) for r in existing if isinstance(r, dict) and "code" in r]
-    seen, top = {r["code"].casefold(): r for r in rows}, max([int(r.get("priority", 0)) for r in rows] + [0])
+    rows = [dict(r) for r in existing if isinstance(r, dict) and r.get("code")]
+    seen, top = {str(r["code"]).casefold(): r for r in rows}, max([int(r.get("priority", 0)) for r in rows] + [0])
     for code in sorted(codes):
         if (row := seen.get(code)) is None:
             top += 1
@@ -73,12 +73,12 @@ def merge_active_mods(existing, codes, off=()):
         row["active"] = True
     for code in set(off) & seen.keys(): seen[code]["active"] = False
     return rows
-def active_set(rows): return sorted(r["code"].casefold() for r in rows if r.get("active"))
+def active_set(rows): return sorted(str(r["code"]).casefold() for r in rows if isinstance(r, dict) and r.get("code") and r.get("active"))
 def prepare_active_mods(output: Path, mods_dir: Path, enabled_mods, plugins, spec, dry=False):
     patches = discover_patches(mods_dir, enabled_mods)
     chosen, off = desired_active(patches, spec, plugins, lambda rel: any((mods_dir / m / rel).is_file() for m in enabled_mods))
     path, existing = output / ACTIVE_FILE, (raw if isinstance(raw := read_json_or(output / ACTIVE_FILE, []), list) else [])
-    changed = (rows := merge_active_mods(existing, chosen, off)) != existing
+    changed = (rows := merge_active_mods(existing, chosen, set(off) | {str(r["code"]).casefold() for r in existing if isinstance(r, dict) and r.get("code")} - set(patches) - ENGINE_CODES)) != existing
     if changed and not dry: write_json(path, rows, indent=2, sort_keys=False)
     return {"active": (act := active_set(rows)), "chosen": chosen, "changed": changed, "patches": {c: patches[c] for c in act if c in patches}}
 def verify_output(output: Path, plan, spec):

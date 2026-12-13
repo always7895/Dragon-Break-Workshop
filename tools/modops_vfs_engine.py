@@ -870,7 +870,7 @@ def _read_log(ctx, runtime, unreadable):
         if (chk := re.search(r"(?i)\bchecking plugin\s+(.+?\.dll)\b", line)): current = chk.group(1).strip('" ')
         plug = re.search(r"(?i)\bplugin\s+[\"']?(.+?\.dll)\b", line)
         named, loaded = (plug.group(1).strip('" ') if plug else None), ("loaded correctly" in line.casefold())
-        rejected = bool(re.search(r"(?i)disabled|incompatible|could(?:n't| not) load|failed to load|not a valid plugin|must be recompiled for new address library|no version data|LE plugin cannot be used with SE|does not appear to be an SKSE plugin|crashed during (?:post)?load", line))
+        rejected = bool(re.search(r"(?i)disabled|incompatible|could(?:n't| not) load|failed to load|not a valid plugin|must be recompiled for new address library|no version data|LE plugin cannot be used with SE|does not appear to be an SKSE plugin|crashed during (?:post)?load", (line.replace(named, "", 1) if named else line)))
         if (loaded or rejected) and (named or current): res["events"].append({"plugin_path": named or current, "status": "LOADED" if loaded else "REJECTED", "line": line.strip()})
         if not chk: current = None
     return res
