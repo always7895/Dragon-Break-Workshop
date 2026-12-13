@@ -124,7 +124,7 @@ class MetaCache:
     """Rows [stored_at, ttl, value]; 5,000 max, oldest evicted."""
     def __init__(self, path, clock=time.time):
         self.path, self.clock, self.rows = Path(path) if path else None, clock, {}
-        with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
+        with contextlib.suppress(OSError, ValueError, KeyError, TypeError, AttributeError):
             if self.path and self.path.is_file() and isinstance(raw := json.loads(self.path.read_text(encoding="utf-8")).get("rows"), dict):
                 self.rows = {k: v for k, v in raw.items() if isinstance(v, list) and len(v) == 3 and all(isinstance(v[i], (int, float)) and not isinstance(v[i], bool) for i in (0, 1))}
     def save(self):
@@ -156,7 +156,7 @@ def md5_search(md5, **kw):
 def updated(period, *, cache, **kw):
     if period not in ("1d", "1w", "1m"): raise ValueError("period must be 1d, 1w or 1m")
     ids = _cached(f"updated:{period}", 86400, f"games/{GAME}/mods/updated.json?period={period}", lambda b: [r["mod_id"] for r in b or []], cache=cache, **kw)
-    if any((cache.rows.pop(f"mod:{m}", None), cache.rows.pop(f"files:{m}", None)) != (None, None) for m in ids): cache.save()
+    if any([(cache.rows.pop(f"mod:{m}", None), cache.rows.pop(f"files:{m}", None)) != (None, None) for m in ids]): cache.save()
     return ids
 def premium_download_url(account, mod_id, file_id, *, secret, breaker=None, transport=None):
     if account.get("is_premium") is not True or account.get("fresh") is not True: raise NexusPolicyError("NEXUS_PREMIUM_REQUIRED")

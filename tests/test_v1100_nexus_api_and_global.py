@@ -98,14 +98,18 @@ class AutoDownload(unittest.TestCase):
     def test_locked_file_bad_json_and_cache_invalidation(self):
         (other := self.ctx.downloads / "Two.7z").write_bytes(b"locked")
         (self.root / "modops").mkdir(exist_ok=True)
-        (self.root / "modops" / "nexus-meta.json").write_text('{"rows": null}', encoding="utf-8")
+        for raw_meta in ('{"rows": null}', "null", "[]", "123"):
+            (self.root / "modops" / "nexus-meta.json").write_text(raw_meta, encoding="utf-8")
+            self.assertEqual({}, nx.MetaCache(self.root / "modops" / "nexus-meta.json", clock=lambda: 100.0).rows)
         with mock.patch("modops_shared.hash_file", side_effect=PermissionError("locked")):
             res, _ = self.run_api(Api(), {(1, 2): [{"md5": MD5[2], "archive": "Two.7z"}]})
         self.assertEqual((1, [((1, 2), "Two-2.7z", MD5[2])]), (res["downloaded"], self.ready))
         c = nx.MetaCache(self.root / "modops" / "m2.json", clock=lambda: 100.0)
         c.put("mod:5", 3600, {"name": "X"})
-        nx.updated("1d", secret=nx.SecretBuffer(bytearray(KEY)), breaker=nx.Breaker(), cache=c, transport=lambda r: reply(200, [{"mod_id": 5}]))
-        self.assertNotIn("mod:5", nx.MetaCache(self.root / "modops" / "m2.json", clock=lambda: 100.0).rows)
+        c.put("mod:6", 3600, {"name": "Y"})
+        nx.updated("1d", secret=nx.SecretBuffer(bytearray(KEY)), breaker=nx.Breaker(), cache=c, transport=lambda r: reply(200, [{"mod_id": 5}, {"mod_id": 6}]))
+        reloaded = nx.MetaCache(self.root / "modops" / "m2.json", clock=lambda: 100.0).rows
+        self.assertFalse({"mod:5", "mod:6"} & set(reloaded))
         with self.assertRaises(nx.NexusApiError):
             nx.mod_files(9, secret=nx.SecretBuffer(bytearray(KEY)), breaker=nx.Breaker(), cache=nx.MetaCache(None), transport=lambda r: reply(200, {"files": None}))
 
