@@ -1501,12 +1501,12 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         for s in ("的mod", "此mod", "已ok", "壞bug*", "壞bug", "用mod", "壞bug惡", "壞bug悶", "壞bug憋", "壞bug悲",
                   "歡mod惡", "讚mod憋", "試劑", "乾渴", "都懂", "佳績", "例證", "享騎", "佩館", "依斷NPC私點"):
             self.assertEqual(s, tr.decode_text(s.encode("cp950")), s)
-        t0 = time.monotonic()
+        t0 = time.process_time()
         for blob in (b"A\xc9" * 250000, b"a\xe9" * 250000):
             self.assertIsNotNone(tr._CP1252_PROSE.fullmatch(blob))
         for blob in (b"A" + b"\xc9" * 500000, b"a" + b"\xe9" * 500000, b"\xd6\xd0" * 500000):
             self.assertIsInstance(tr.decode_text(blob), str)
-        self.assertLess(time.monotonic() - t0, 5.0)
+        self.assertLess(time.process_time() - t0, 5.0)
         # 1a: Unverified fill fail-closed on sc.heal_gaps (Neon P1-1), standalone CELL merge, stripped/mismatched rtypes
         self.mod("ModA27", {"ModA27.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("EDID", z("A0")), sub("FULL", b"Dovahkiin\x92s Sword")])
                                                                        + record("WEAP", 0x801, [sub("EDID", z("A1")), sub("FULL", "铁剑".encode("gbk"))])
@@ -2618,13 +2618,13 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
     def test_round33_r32_adversarial_regressions(self):
         import struct, time
         # 1: ReDoS linear time (<0.2s) & disjoint CP1252 contractions / CP950 protection
-        t0 = time.perf_counter()
+        t0 = time.process_time()
         _ = tr.decode_text(b"a\xb4n\xb4a" * 5000 + b"\x80")
-        self.assertLess(time.perf_counter() - t0, 0.2)
+        self.assertLess(time.process_time() - t0, 0.2)
         for blob in (b"a\xb4n\xb4a" * 5000 + b"\x81", b"ROCK\xb4N\xb4ROLL " * 5000 + b"\x81", b"Rock \xb4n\xb4 Roll " * 5000 + b"\x81"):
-            t0 = time.perf_counter()
+            t0 = time.process_time()
             out = tr.decode_text(blob)
-            self.assertLess(time.perf_counter() - t0, 0.2)
+            self.assertLess(time.process_time() - t0, 0.2)
             self.assertIn("\ufffd", out)
         for raw, exp in (
             (b'"\xb4Tis fine', '"\'Tis fine'), (b"the guards\xb4 shields", "the guards' shields"),
@@ -3276,11 +3276,11 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         # 1: Opus P1-1 ReDoS on \x9a/\x9e in _CP1252_PROSE / _CP1252_PROSE_EXT
         tr._decode_stats()
         cz22 = ("Straže Božena Blažej Miloš Kráš " * 5 + "Šárka.").encode("cp1252")
-        t0 = time.perf_counter()
+        t0 = time.process_time()
         self.assertTrue(tr._raw_untrusted(b_9a := b"a\x9a" * 24 + b"\x81", tr.decode_text(b_9a)))
         self.assertTrue(tr._raw_untrusted(b_9e := b"a\x9e" * 24 + b"\x81", tr.decode_text(b_9e)))
         self.assertEqual((cz22.decode("cp1252"), False), (tr.decode_text(cz22), tr._raw_untrusted(cz22, cz22.decode("cp1252"))))
-        self.assertLess(time.perf_counter() - t0, 0.2)
+        self.assertLess(time.process_time() - t0, 0.2)
         # 2: Opus P1-2 Big5 2-char dictionary/OpenCC/reduplicated overlaps refused instead of laundered into Fill
         p12_words = ("嫌隙", "扞衛", "團團", "做做")
         for w in p12_words:
@@ -3548,9 +3548,9 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         # P3-1 per-match support is a char-boundary set lookup, so long supported or symbol-heavy inputs stay linear
         for unit, enc, size in (("藥典 ", "cp950", 100000), ("观念 ", "gbk", 100000), ("°№", "cp1251", 40000), ("10°№", "cp1251", 40000), ("«№", "cp1251", 40000)):
             s = (unit.encode(enc) * size)[:size]
-            t0 = time.perf_counter()
+            t0 = time.process_time()
             tr._cyr_untrusted(s, tr.decode_text(s))
-            self.assertLess(time.perf_counter() - t0, 0.5, unit)
+            self.assertLess(time.process_time() - t0, 0.5, unit)
 
     def test_round46_r45_adversarial_regressions(self):
         self.reset()
@@ -3567,10 +3567,10 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         # the widened °/№ strip stays linear on »/°С/№ heavy inputs
         for unit, size in (("»№°", 40000), ("°С", 40000), (" °С", 100000), ("«»№°", 100000), ("»°", 100000), ("10°№", 100000)):
             s = (unit.encode("cp1251") * size)[:size]
-            t0 = time.perf_counter()
+            t0 = time.process_time()
             tr._CYR_SYM.sub(lambda m: b"\0" * len(m[0]), s)
             tr._cyr_untrusted(s, tr.decode_text(s))
-            self.assertLess(time.perf_counter() - t0, 0.5, unit)
+            self.assertLess(time.process_time() - t0, 0.5, unit)
 
     def test_round47_r46_adversarial_regressions(self):
         self.reset()
