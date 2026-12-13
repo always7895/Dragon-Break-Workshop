@@ -13,7 +13,6 @@ REASONING = ("off", "minimal", "low", "medium", "high", "xhigh", "max", "auto")
 SYSTEMONE_URL = "http://127.0.0.1:30003"
 SYSTEMONE_MODEL = "LemonDecider-v3"
 LOCAL_OPENAI_PORTS = ((11434, "ollama"), (1234, "lm-studio"), (8080, "llamacpp"))
-EXTRA_LOCAL_PORTS = ((8000, "vllm"), (8095, "abyss"), (5000, "tabbyapi"))
 PROTOCOL_ADAPTERS = ("openai", "anthropic", "gemini", "ollama")
 HARNESS_SPECS = {"claude-cli": {"executable": "claude", "output": "json", "supports_vision": True, "built_in": True}, "codex-cli": {"executable": "codex", "output": "json", "supports_vision": True, "built_in": True}, "omp": {"executable": "omp", "output": "json", "supports_vision": True, "built_in": True}, "agy": {"executable": "agy", "output": "json", "supports_vision": True, "built_in": True}, "pi": {"executable": "pi", "output": "pi-json", "supports_vision": True, "built_in": True}, "dsh": {"executable": "dsh", "output": "json", "supports_vision": False, "built_in": True}, "opencode": {"executable": "opencode", "output": "json", "supports_vision": False, "built_in": False}, "gemini-cli": {"executable": "gemini", "output": "json", "supports_vision": False, "built_in": False},
     "aider": {"executable": "aider", "output": "json", "supports_vision": False, "built_in": False},}
@@ -992,35 +991,23 @@ def _claude_stdout_failure(stdout):
             if ev.get("is_error") is True:
                 if (c := _classify_limit_text(" ".join(str(v) for v in (ev.get("result"), ev.get("error"), ev.get("message")) if isinstance(v, (str, dict))))) is not None: return c
     return None
-# Owner setup: presets, local discovery and safe edits of the "models" settings section.
-def _local(protocol, port, vision, model=""): return {"protocol": protocol, "base_url": f"http://127.0.0.1:{port}", "default_model": model, "local": True, "supports_vision": vision}
-def _cloud(protocol, url, env, model, vision=True): return {"protocol": protocol, "base_url": url, "api_key_env": env, "default_model": model, "allow_paid": True, "local": False, "supports_vision": vision}
-PROVIDER_PRESETS = {
-    "ollama": _local("ollama", "11434", True, "qwen2.5:14b"), "lm-studio": _local("openai", "1234/v1", True),
-    "llamacpp": _local("openai", "8080/v1", False), "vllm": _local("openai", "8000/v1", False),
-    "openai": _cloud("openai", "https://api.openai.com/v1", "OPENAI_API_KEY", "gpt-5"),
-    "anthropic": _cloud("anthropic", "https://api.anthropic.com", "ANTHROPIC_API_KEY", "claude-sonnet-5-5"),
-    "gemini": _cloud("gemini", "https://generativelanguage.googleapis.com", "GEMINI_API_KEY", "gemini-4-neon"),
-    "openrouter": _cloud("openai", "https://openrouter.ai/api/v1", "OPENROUTER_API_KEY", "openai/gpt-5"),
-    "deepseek": _cloud("openai", "https://api.deepseek.com/v1", "DEEPSEEK_API_KEY", "deepseek-chat", False),
-    # custom local engines: any loopback port, --protocol anthropic for Strata's Anthropic API
-    "strata": _local("openai", "8080/v1", True), "abyss": _local("openai", "8095/v1", True),
-    "tabbyapi": _local("openai", "5000/v1", False), "custom-local": _local("openai", "8080/v1", True)}
+# Owner setup: presets (config/model-presets.json), local discovery and safe edits of the "models" settings section.
 _HARNESS_BASE = {"tool_isolation": "documented_no_tools", "context_disabled": True, "stdin": "prompt", "output": "json", "supports_vision": False}
-# shortcut: preset flags are templates, not checked per CLI release, confirm the CLI documents them.
-HARNESS_PRESETS = {
-    "opencode": {**_HARNESS_BASE, "executable": "opencode", "argv": ["run", "--no-tools"]},
-    "gemini-cli": {**_HARNESS_BASE, "executable": "gemini", "argv": ["--no-tools"]},
-    "aider": {**_HARNESS_BASE, "executable": "aider", "argv": ["--no-tools"]},
-    "custom": {**_HARNESS_BASE, "executable": "", "argv": ["--no-tools"]},
-    "pi": {**_HARNESS_BASE, "executable": "pi", "stdin": "none", "output": "pi-json", "supports_vision": True,
-           "argv": ["-p", "--mode", "json", "--no-session", "--no-tools", "--no-extensions", "--no-mcp", "--no-skills",
-                    "--no-prompt-templates", "--no-themes", "--no-context-files", "--no-approve",
-                    "--model", "{model}", "@{prompt_file}"]},  # flags checked against pi --help
-}
+_PRESET_FALLBACK = {"local_providers": {"custom-local": {"protocol": "openai", "base_url": "http://127.0.0.1:8080/v1", "supports_vision": True}}, "harnesses": {"custom": {"executable": "", "argv": ["--no-tools"]}}}
+def _load_presets(path=ROOT / "config" / "model-presets.json"):
+    """-> (provider presets, harness presets, extra local ports); a missing or broken file keeps a minimal custom-only set."""
+    try: data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError): data = _PRESET_FALLBACK
+    local = {k: {"default_model": "", **v, "local": True} for k, v in data.get("local_providers", {}).items()}
+    cloud = {k: {**v, "allow_paid": True, "local": False} for k, v in data.get("cloud_providers", {}).items()}
+    return {**local, **cloud}, {k: {**_HARNESS_BASE, **v} for k, v in data.get("harnesses", {}).items()}, tuple((int(p), str(k)) for p, k in data.get("extra_local_ports", ()))
+# shortcut: preset flags are templates, not checked per CLI release, confirm the CLI documents them (pi's are checked against pi --help).
+PROVIDER_PRESETS, HARNESS_PRESETS, EXTRA_LOCAL_PORTS = _load_presets()
 BUILT_IN_HARNESS_HINTS = {
     "claude-cli": "claude-cli is built in: install Claude Code and sign in, "
                   "or record its path with --set-executable claude-cli.",
+    "codex-cli": "codex-cli is built in: install the Codex CLI and sign in, "
+                 "or record its path with --set-executable codex-cli.",
     "agy": "agy is built in: run python tools/modops.py models --agy-canary once.",
     "omp": "omp is built in: run " + _OMP_LOGIN_HINT + " once.",
 }
@@ -1077,9 +1064,72 @@ def discover_local_services(*, port_probe=None, http_get=None, extra_ports=True)
         found = probe_local_models(base, protocol, http_get=http_get) if reachable[port] else []
         out.append({"kind": kind, "port": port, "base_url": base, "protocol": protocol, "reachable": reachable[port], "models": found})
     return out
+_CLI_DIRS = (("LOCALAPPDATA", "{exe}", "bin"), ("LOCALAPPDATA", "Programs", "{exe}"), ("APPDATA", "npm"), ("USERPROFILE", ".local", "bin"),
+             ("USERPROFILE", ".pi", "agent", "bin"), ("USERPROFILE", ".omp", "bin"), ("USERPROFILE", ".cargo", "bin"), ("USERPROFILE", ".bun", "bin"))
+_BUILT_IN_EXES = {"claude-cli": "claude", "codex-cli": "codex", "agy": "agy", "omp": "omp"}
+def _find_cli_anywhere(executable, *, which_fn=None, extra_dirs=None):
+    """PATH first, then the usual per-user install folders: a real file only, never a link, and a .cmd only for claude or pi once unwrapped."""
+    if (hit := (which_fn or _find)(executable)): return str(hit)
+    if not isinstance(executable, str) or _SAFE_SELECTOR.fullmatch(executable) is None or "/" in executable or ":" in executable: return None
+    homes = (Path(os.environ[r[0]], *(x.format(exe=executable) for x in r[1:])) for r in _CLI_DIRS if os.environ.get(r[0]))
+    for folder in map(Path, [*(extra_dirs or ()), *homes]):
+        for cand in (folder / f"{executable}.exe", folder / f"{executable}.cmd"):
+            if not cand.is_file() or any(x.is_symlink() or _is_reparse(x) for x in (cand, folder)): continue
+            if cand.suffix == ".exe": return str(cand)
+            if executable in ("claude", "pi") and (direct := _direct_executable(str(cand))): return direct if isinstance(direct, str) else str(cand)
+    return None
+def discover_all(*, settings=None, port_probe=None, http_get=None, env=None, which_fn=None, extra_ports=True):
+    """One read-only sweep: loopback engines and their models, cloud key presence (never the value) and installed CLI harnesses."""
+    config, env = _settings(settings), os.environ if env is None else env
+    provs = _entry_list(config, "providers", "id") or _entry_list(config, "endpoints", "id")
+    ids, urls = {p.get("id") or p.get("name") for p in provs}, {str(p.get("base_url") or p.get("url") or "").rstrip("/") for p in provs}
+    names = {h.get("name") or h.get("id") for h in _entry_list(config, "harnesses", "name")}
+    overrides = config.get("executables") if isinstance(config.get("executables"), dict) else {}
+    local = [{**s, "configured": s["kind"] in ids or s["base_url"] in urls, "preset": s["kind"] if s["kind"] in PROVIDER_PRESETS else ""}
+             for s in discover_local_services(port_probe=port_probe, http_get=http_get, extra_ports=extra_ports)]
+    gate, cloud, harness = env.get("MODOPS_ALLOW_PAID_API") == "1", [], []
+    for pid, p in PROVIDER_PRESETS.items():
+        if p["local"]: continue
+        key_set = bool(str(env.get(p["api_key_env"]) or "").strip())  # presence only: the value never leaves the environment
+        cloud.append({"id": pid, **{k: p[k] for k in ("protocol", "base_url", "default_model", "api_key_env", "supports_vision")}, "env_set": key_set,
+                      "paid_gate_set": gate, "ready": key_set and gate, "configured": pid in ids or p["base_url"] in urls})
+    for hid, exe, built_in in [*((b, e, True) for b, e in _BUILT_IN_EXES.items()), *((h, p["executable"], False) for h, p in HARNESS_PRESETS.items() if h != "custom")]:
+        path = _find_cli_anywhere(exe, which_fn=which_fn) or ""
+        harness.append({"id": hid, "built_in": built_in, "executable": exe, "detected_path": path, "installed": bool(path),
+                        "direct_safe": bool(path) and _direct_executable(path) is not None,
+                        "configured": hid in overrides if built_in else hid in names or f"harness:{hid}" in overrides,
+                        "supports_vision": bool((HARNESS_SPECS[hid] if built_in else HARNESS_PRESETS[hid])["supports_vision"])})
+    summary = {"local_reachable": sum(s["reachable"] for s in local), "local_models": sum(len(s["models"]) for s in local),
+               "cloud_env_set": sum(c["env_set"] for c in cloud), "cloud_ready": sum(c["ready"] for c in cloud),
+               "harnesses_installed": sum(h["installed"] for h in harness), "presets_total": len(PROVIDER_PRESETS) + len(HARNESS_PRESETS)}
+    return {"schema": "modops.models-autodiscover.v1", "local_services": local, "cloud_providers": cloud, "harnesses": harness, "summary": summary}
+def auto_connect_detected(settings_path=None, *, port_probe=None, http_get=None, env=None, which_fn=None, allow_paid=False):
+    """Register what discover_all found and is safe: running local engines, a direct-safe pi, built-in CLIs outside PATH; paid clouds only behind both gates."""
+    env = os.environ if env is None else env
+    found, connected, skipped = discover_all(settings=settings_path, port_probe=port_probe, http_get=http_get, env=env, which_fn=which_fn), [], []
+    def attempt(item, fn, **kw):
+        try: connected.append({"item": item, **fn(settings_path, **kw)})
+        except ValueError as exc: skipped.append({"item": item, "reason": str(exc)[:200]})
+    for s in found["local_services"]:
+        if not s["reachable"]: continue
+        if s["configured"]: skipped.append({"item": "local:" + s["kind"], "reason": "ALREADY_CONFIGURED"})
+        else: attempt("local:" + s["kind"], configure_provider, pid=s["kind"], preset=s["preset"] or None, protocol=s["protocol"], base_url=s["base_url"], models=s["models"] or None)
+    for h in found["harnesses"]:
+        if not h["installed"] or h["configured"] or not (h["built_in"] or h["id"] == "pi"): continue
+        if not h["direct_safe"]: skipped.append({"item": h["id"], "reason": "NOT_DIRECT_SAFE"})
+        elif h["id"] == "pi": attempt("harness:pi", configure_harness, name="pi", preset="pi", executable=h["detected_path"])
+        elif not (which_fn or _find)(h["executable"]) and h["detected_path"].casefold().endswith(".exe"):
+            attempt(h["id"], set_cli_executable, backend=h["id"], executable=h["detected_path"])
+    paid_ok = allow_paid is True and env.get("MODOPS_ALLOW_PAID_API") == "1"
+    for c in found["cloud_providers"]:
+        if c["configured"] or not c["env_set"]: continue
+        if paid_ok: attempt("cloud:" + c["id"], configure_provider, pid=c["id"], preset=c["id"])
+        else: skipped.append({"item": "cloud:" + c["id"], "reason": "PAID_API_DUAL_GATE_BLOCKED"})
+    return {"schema": "modops.models-autoconnect.v1", "connected": connected, "skipped": skipped, "discovered": found}
 def _validate_secret_free_env_name(api_key_env):
     name = api_key_env if isinstance(api_key_env, str) else ""
-    if (name.casefold().startswith(_RAW_KEY_PREFIXES) or not _API_KEY_ENV_RE.match(name) or name in _ENV_ALLOWED):
+    preset_env = name in {p.get("api_key_env") for p in PROVIDER_PRESETS.values()}  # HF_TOKEN is a real name, not a pasted hf_ key
+    if ((name.casefold().startswith(_RAW_KEY_PREFIXES) and not preset_env) or not _API_KEY_ENV_RE.match(name) or name in _ENV_ALLOWED):
         raise ValueError("api_key_env must be an environment variable name such as " "OPENAI_API_KEY, never a raw API key")
     return name
 def _safe_id(value, what):
@@ -1283,6 +1333,8 @@ def add_cli_arguments(p):
     """Flags shared by this CLI, modops.py models and DragonBreak.exe; setup writes only the models section of --config."""
     for a, kw in (("--backend", {}), ("--model", {}), ("--thinking", {"choices": REASONING}), ("--config", {"type": Path}),
                   ("--discover", {"action": "store_true", "help": "list local model servers and their models"}),
+                  ("--auto-detect", {"action": "store_true", "help": "list local engines, cloud key presence and installed CLI harnesses"}),
+                  ("--auto-connect", {"action": "store_true", "help": "register detected engines and CLIs (paid clouds need --allow-paid)"}),
                   ("--diagnose", {"action": "store_true", "help": "print one next step per unavailable backend"}),
                   ("--probe-url", {"help": "list the models one loopback server reports (with --protocol)"}),
                   ("--add-provider", {"choices": [*PROVIDER_PRESETS, "custom"]}),
@@ -1297,8 +1349,8 @@ def add_cli_arguments(p):
     return p
 def setup_command(args):
     """Run the setup action args name and print its JSON: 0 done, 2 refused, None when args name none."""
-    if args.discover:
-        print(json.dumps(discover_local_services(), ensure_ascii=False, indent=2))
+    if args.discover or args.auto_detect:
+        print(json.dumps(discover_all(settings=args.config) if args.auto_detect else discover_local_services(), ensure_ascii=False, indent=2))
         return 0
     try:
         model, proto = [args.model] if args.model else None, args.protocol or "openai"
@@ -1317,6 +1369,7 @@ def setup_command(args):
         elif args.set_executable: res = set_cli_executable(args.config, backend=args.set_executable, executable=args.executable)
         elif args.set_job: res = set_job_order(args.config, job=args.set_job, entries=[b for raw in args.backends for b in raw.split(",") if b])
         elif args.remove: res = remove_backend(args.config, target=args.remove)
+        elif args.auto_connect: res = auto_connect_detected(args.config, allow_paid=args.allow_paid is True)
         else: return None
     except ValueError as exc:  # also a malformed --argv-json
         print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))

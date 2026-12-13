@@ -514,7 +514,8 @@ namespace DragonBreak { internal static class Look {
         internal static string ToolArgs(string key, string profile, int size) { string p = " --profile " + Q(profile);
             if (key == "doctor") return "doctor" + p; if (key == "optimize") return "optimize" + p + " --apply";
             if (key == "update") return "update" + p + " --apply";
-            if (key == "tierExpand") return "tier-expand" + p + " --size " + NextTier(size) + " --curate";
+            if (key == "tierExpand") { int target = size >= 2000 ? Math.Min(10000, size) : NextTier(size);  // 2000+ refills its own tier
+                return "tier-expand" + p + " --curate-to " + target + " --include-tier-upgrades --zero-full-slots --apply"; }
             throw new ArgumentException("unknown tool " + key); }
         // tool: a maintenance subcommand from ToolKeys; null runs go.
         private void StartRun(string tool = null) { if (child != null || searchingPython) return; toolCommand = tool;

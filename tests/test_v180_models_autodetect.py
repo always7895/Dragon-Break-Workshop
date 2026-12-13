@@ -1,0 +1,326 @@
+"""v1.8.0 offline tests: data-driven model presets, auto-detection, auto-connect and the launcher wiring."""
+from __future__ import annotations
+import contextlib, io, json, os, re, tempfile, unittest
+from pathlib import Path
+from unittest import mock
+from fixture import modops
+import modops_models as models
+
+ROOT = Path(__file__).resolve().parents[1]
+PRESETS = ROOT / "config" / "model-presets.json"
+LAUNCHER = ROOT / "tools" / "launcher"
+SECRET = re.compile(r"\b(?:sk-[A-Za-z0-9_-]{16,}|AIza[0-9A-Za-z_-]{30,}|gh[pousr]_[A-Za-z0-9]{20,}|xai-[A-Za-z0-9]{20,}|gsk_[A-Za-z0-9]{10,}|hf_[A-Za-z0-9]{10,})")
+LOCAL = ("strata", "abyss", "ollama", "lm-studio", "llamacpp", "vllm", "tabbyapi", "sglang", "koboldcpp", "jan", "localai",
+         "foundry-local", "oobabooga", "gpt4all", "docker-model", "litellm-local", "custom-local")
+CLOUD = ("openai", "anthropic", "gemini", "openrouter", "deepseek", "xai", "groq", "mistral", "together", "fireworks", "perplexity",
+         "cohere", "cerebras", "sambanova", "nvidia-nim", "github-models", "huggingface", "qwen", "moonshot", "zhipu", "minimax", "siliconflow")
+NEW_CLIS = {"goose": "goose", "cline": "cline", "qwen-code": "qwen", "kimi-cli": "kimi", "copilot-cli": "copilot",
+            "cursor-agent": "cursor-agent", "amp": "amp", "kilo": "kilo", "droid": "droid"}
+BUILT_IN = ("claude-cli", "codex-cli", "agy", "omp")
+SECRET_VALUE = "gsk_THISisAfakeSECRETvalue0123456789"
+
+
+def run_main(argv):
+    with contextlib.redirect_stdout(buf := io.StringIO()):
+        code = modops.main(argv)
+    return code, buf.getvalue()
+
+
+class PresetCatalogTests(unittest.TestCase):
+    def test_file_format_and_no_secrets(self):
+        raw = PRESETS.read_bytes()
+        self.assertFalse(raw.startswith(b"\xef\xbb\xbf"))
+        self.assertNotIn(b"\r", raw)
+        self.assertIsNone(SECRET.search(raw.decode("utf-8")))
+        doc = json.loads(raw)
+        self.assertEqual("modops.model-presets.v1", doc["schema"])
+        self.assertEqual(LOCAL, tuple(doc["local_providers"]))
+        self.assertEqual(CLOUD, tuple(doc["cloud_providers"]))
+        self.assertFalse(any("key" in k and k != "api_key_env" for p in doc["cloud_providers"].values() for k in p))
+
+    def test_loaded_presets(self):
+        self.assertEqual(set(LOCAL) | set(CLOUD), set(models.PROVIDER_PRESETS))
+        for pid in LOCAL:
+            p = models.PROVIDER_PRESETS[pid]
+            self.assertTrue(p["local"] and re.fullmatch(r"http://127\.0\.0\.1:\d+(/v1)?", p["base_url"]), pid)
+            self.assertNotIn("api_key_env", p)
+        for pid in CLOUD:
+            p = models.PROVIDER_PRESETS[pid]
+            self.assertEqual((True, False), (p["allow_paid"], p["local"]), pid)
+            self.assertTrue(p["base_url"].startswith("https://") and p["default_model"], pid)
+            self.assertEqual(p["api_key_env"], models._validate_secret_free_env_name(p["api_key_env"]))
+        expect = {"strata": ("openai", "8080/v1", True), "abyss": ("openai", "8095/v1", True), "ollama": ("ollama", "11434", True),
+                  "llamacpp": ("openai", "8080/v1", False), "sglang": ("openai", "30000/v1", True), "docker-model": ("openai", "12434/v1", True),
+                  "gpt4all": ("openai", "4891/v1", False), "foundry-local": ("openai", "5272/v1", False)}
+        for pid, (proto, port, vision) in expect.items():
+            p = models.PROVIDER_PRESETS[pid]
+            self.assertEqual((proto, "http://127.0.0.1:" + port, vision), (p["protocol"], p["base_url"], p["supports_vision"]), pid)
+        self.assertEqual("qwen2.5:14b", models.PROVIDER_PRESETS["ollama"]["default_model"])
+        self.assertEqual(("HF_TOKEN", "GITHUB_TOKEN", "XAI_API_KEY"), tuple(models.PROVIDER_PRESETS[k]["api_key_env"] for k in ("huggingface", "github-models", "xai")))
+
+    def test_raw_key_prefix_guard_still_refuses_pasted_keys(self):
+        for bad in ("hf_abcdefghijkl", "HF_ABCDEFGH", "sk-proj-1", "PATH"):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                models._validate_secret_free_env_name(bad)
+
+    def test_ports_and_built_ins(self):
+        self.assertEqual(((11434, "ollama"), (1234, "lm-studio"), (8080, "llamacpp")), models.LOCAL_OPENAI_PORTS)
+        self.assertEqual(((8000, "vllm"), (8095, "abyss"), (5000, "tabbyapi"), (5001, "koboldcpp"), (30000, "sglang"), (1337, "jan"),
+                          (8081, "localai"), (5272, "foundry-local"), (4891, "gpt4all"), (12434, "docker-model"), (4000, "litellm-local")),
+                         models.EXTRA_LOCAL_PORTS)
+        self.assertTrue(all(kind in models.PROVIDER_PRESETS for _, kind in models.LOCAL_OPENAI_PORTS + models.EXTRA_LOCAL_PORTS))
+        self.assertEqual(set(BUILT_IN), set(models.BUILT_IN_HARNESS_HINTS))
+        self.assertNotIn("pi", models.BUILT_IN_HARNESS_HINTS)
+        with self.assertRaisesRegex(ValueError, "codex-cli is built in"):
+            models.configure_harness(None, name="codex-cli", preset="codex-cli")
+
+    def test_harness_presets_are_read_only(self):
+        self.assertEqual({"pi", "opencode", "gemini-cli", "aider", "custom", *NEW_CLIS}, set(models.HARNESS_PRESETS))
+        for hid, exe in NEW_CLIS.items():
+            self.assertEqual(exe, models.HARNESS_PRESETS[hid]["executable"])
+        self.assertEqual(["run", "--no-tools"], models.HARNESS_PRESETS["goose"]["argv"])
+        for hid, h in models.HARNESS_PRESETS.items():
+            with self.subTest(harness=hid):
+                argv = [h["executable"] or "custom", *h["argv"]]
+                self.assertEqual(("documented_no_tools", True), (h["tool_isolation"], h["context_disabled"]))
+                self.assertIsNone(models.harness_tools_disabled(h, argv))
+                self.assertFalse(any(f in a for a in argv for f in models.DANGEROUS_FLAGS))
+                self.assertEqual(hid == "pi", h["supports_vision"])
+        self.assertEqual(("none", "pi-json"), (models.HARNESS_PRESETS["pi"]["stdin"], models.HARNESS_PRESETS["pi"]["output"]))
+
+    def test_missing_file_keeps_minimal_fallback(self):
+        prov, harn, extra = models._load_presets(Path(tempfile.gettempdir()) / "dbw-no-such-presets.json")
+        self.assertEqual((["custom-local"], ["custom"], ()), (list(prov), list(harn), extra))
+        self.assertTrue(prov["custom-local"]["local"] and harn["custom"]["context_disabled"])
+
+
+class CliTemp(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix="dbw-v180-cli-")
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        env = mock.patch.dict(os.environ, {k: str(self.root / k) for k in ("LOCALAPPDATA", "APPDATA", "USERPROFILE")})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def put(self, *parts):
+        path = self.root.joinpath(*parts)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("@echo off\n", encoding="utf-8")
+        return path
+
+
+class FindCliTests(CliTemp):
+    def test_path_first_then_user_folders(self):
+        self.assertEqual("X:/on-path/agy.exe", models._find_cli_anywhere("agy", which_fn=lambda n: "X:/on-path/agy.exe"))
+        none = lambda n: None
+        self.assertIsNone(models._find_cli_anywhere("agy", which_fn=none))
+        agy = self.put("LOCALAPPDATA", "agy", "bin", "agy.exe")
+        omp = self.put("USERPROFILE", ".omp", "bin", "omp.exe")
+        goose = self.put("USERPROFILE", ".local", "bin", "goose.exe")
+        self.assertEqual((str(agy), str(omp), str(goose)), tuple(models._find_cli_anywhere(n, which_fn=none) for n in ("agy", "omp", "goose")))
+        extra = self.put("extra", "kimi.exe")
+        self.assertEqual(str(extra), models._find_cli_anywhere("kimi", which_fn=none, extra_dirs=[extra.parent]))
+
+    def test_wrappers_and_unsafe_names(self):
+        none = lambda n: None
+        self.put("APPDATA", "npm", "gemini.cmd")
+        self.assertIsNone(models._find_cli_anywhere("gemini", which_fn=none))  # a .cmd runs through a shell
+        for bad in ("..\\x", "a/b", "c:x", "", None):
+            self.assertIsNone(models._find_cli_anywhere(bad, which_fn=none))
+        npm = self.root / "APPDATA" / "npm"
+        native = npm / "node_modules" / "@anthropic-ai" / "claude-code" / "bin" / "claude.exe"
+        native.parent.mkdir(parents=True)
+        native.write_bytes(b"MZ")
+        (npm / "claude.cmd").write_text('"%dp0%\\node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe" %*\n', encoding="utf-8")
+        if os.name == "nt":
+            self.assertEqual(str(native), models._find_cli_anywhere("claude", which_fn=none))
+
+    @unittest.skipUnless(os.name == "nt", "pi.cmd wrappers exist on Windows only")
+    def test_pi_wrapper_found_only_when_unwrappable(self):
+        pi = self.put("USERPROFILE", ".pi", "agent", "bin", "pi.cmd")
+        node = self.put("node", "node.exe")
+        with mock.patch.object(models, "_find", side_effect=lambda n: str(node) if n == "node" else (n if Path(n).is_file() else None)):
+            self.assertIsNone(models._find_cli_anywhere("pi", which_fn=lambda n: None))
+            self.put("USERPROFILE", ".pi", "agent", "bin", "pi-launcher.js")
+            self.assertEqual(str(pi), models._find_cli_anywhere("pi", which_fn=lambda n: None))
+
+    def test_links_are_refused(self):
+        target = self.put("real", "droid.exe")
+        link = self.root / "USERPROFILE" / ".bun" / "bin" / "droid.exe"
+        link.parent.mkdir(parents=True)
+        try: link.symlink_to(target)
+        except OSError: self.skipTest("symlinks need developer mode")
+        self.assertIsNone(models._find_cli_anywhere("droid", which_fn=lambda n: None))
+
+
+class DiscoverAllTests(CliTemp):
+    def settings(self, block):
+        cfg = self.root / "local-settings.json"
+        cfg.write_text(json.dumps({"mo2_root": "D:/MO2", "models": block}), encoding="utf-8")
+        return cfg
+
+    @staticmethod
+    def get(url):
+        return {"models": [{"name": "qwen3:8b"}]} if "11434" in url else {"data": [{"id": "abyss-r1"}, {"id": "bad id"}]}
+
+    def sweep(self, cfg, env, **kw):
+        return models.discover_all(settings=cfg, port_probe=lambda p: p in (11434, 8095), http_get=self.get, env=env,
+                                   which_fn=kw.pop("which_fn", lambda n: None), **kw)
+
+    def test_sweep_reports_presence_never_values(self):
+        cfg = self.settings({"providers": [{"id": "abyss", "protocol": "openai", "base_url": "http://127.0.0.1:8095/v1"}],
+                             "harnesses": [{"name": "goose", "executable": "goose", "argv": ["goose", "--no-tools"]}],
+                             "executables": {"agy": "D:/x/agy.exe"}})
+        self.put("LOCALAPPDATA", "agy", "bin", "agy.exe")
+        self.put("USERPROFILE", ".cargo", "bin", "goose.exe")
+        env = {"GROQ_API_KEY": SECRET_VALUE, "XAI_API_KEY": "  ", "OPENAI_API_KEY": "sk-proj-fakeFAKEfake0123456789"}
+        res = self.sweep(cfg, env)
+        dumped = json.dumps(res)
+        self.assertEqual("modops.models-autodiscover.v1", res["schema"])
+        self.assertNotIn(SECRET_VALUE, dumped)
+        self.assertNotIn("sk-proj-fakeFAKE", dumped)
+        local = {s["port"]: s for s in res["local_services"]}
+        self.assertEqual(14, len(local))
+        self.assertEqual((True, ["qwen3:8b"], False, "ollama"), tuple(local[11434][k] for k in ("reachable", "models", "configured", "preset")))
+        self.assertEqual((True, ["abyss-r1"], True), tuple(local[8095][k] for k in ("reachable", "models", "configured")))
+        self.assertFalse(local[30000]["reachable"])
+        cloud = {c["id"]: c for c in res["cloud_providers"]}
+        self.assertEqual(set(CLOUD), set(cloud))
+        self.assertEqual((True, False, False), (cloud["groq"]["env_set"], cloud["groq"]["paid_gate_set"], cloud["groq"]["ready"]))
+        self.assertFalse(cloud["xai"]["env_set"])
+        fields = {"id", "protocol", "base_url", "default_model", "api_key_env", "supports_vision", "env_set", "paid_gate_set", "ready", "configured"}
+        self.assertTrue(all(set(c) == fields and type(c["env_set"]) is bool for c in cloud.values()))
+        harn = {h["id"]: h for h in res["harnesses"]}
+        self.assertEqual({*BUILT_IN, "pi", "opencode", "gemini-cli", "aider", *NEW_CLIS}, set(harn))
+        self.assertEqual((True, True, True, True), tuple(harn["agy"][k] for k in ("built_in", "installed", "direct_safe", "configured")))
+        self.assertEqual((False, True, True), (harn["goose"]["built_in"], harn["goose"]["installed"], harn["goose"]["configured"]))
+        self.assertEqual(("", False), (harn["amp"]["detected_path"], harn["amp"]["installed"]))
+        self.assertTrue(harn["claude-cli"]["supports_vision"] and harn["pi"]["supports_vision"] and not harn["goose"]["supports_vision"])
+        self.assertEqual({"local_reachable": 2, "local_models": 2, "cloud_env_set": 2, "cloud_ready": 0, "harnesses_installed": 2,
+                          "presets_total": len(models.PROVIDER_PRESETS) + len(models.HARNESS_PRESETS)}, res["summary"])
+        gated = self.sweep(cfg, {**env, "MODOPS_ALLOW_PAID_API": "1"}, extra_ports=False)
+        self.assertEqual(3, len(gated["local_services"]))
+        self.assertEqual(2, gated["summary"]["cloud_ready"])
+
+    def test_os_environ_is_the_default_env(self):
+        with mock.patch.dict(os.environ, {"MISTRAL_API_KEY": SECRET_VALUE}):
+            res = models.discover_all(settings=self.settings({}), port_probe=lambda p: False, which_fn=lambda n: None)
+        self.assertTrue(next(c for c in res["cloud_providers"] if c["id"] == "mistral")["env_set"])
+        self.assertNotIn(SECRET_VALUE, json.dumps(res))
+
+    def test_auto_connect_registers_only_safe_items(self):
+        cfg = self.settings({"providers": [{"id": "abyss", "protocol": "openai", "base_url": "http://127.0.0.1:8095/v1"}]})
+        agy = self.put("LOCALAPPDATA", "agy", "bin", "agy.exe")
+        self.put("APPDATA", "npm", "codex.cmd")
+        env = {"GROQ_API_KEY": SECRET_VALUE, "MODOPS_ALLOW_PAID_API": "1"}
+        res = models.auto_connect_detected(cfg, port_probe=lambda p: p in (11434, 8095), http_get=self.get, env=env, which_fn=lambda n: None)
+        self.assertEqual("modops.models-autoconnect.v1", res["schema"])
+        items = {c["item"]: c for c in res["connected"]}
+        self.assertEqual({"local:ollama", "agy"}, set(items))
+        skipped = {s["item"]: s["reason"] for s in res["skipped"]}
+        self.assertEqual({"local:abyss": "ALREADY_CONFIGURED", "cloud:groq": "PAID_API_DUAL_GATE_BLOCKED"}, skipped)
+        doc = json.loads(cfg.read_text(encoding="utf-8"))
+        block = doc["models"]
+        self.assertEqual("D:/MO2", doc["mo2_root"])
+        ollama = next(p for p in block["providers"] if p["id"] == "ollama")
+        self.assertEqual(("http://127.0.0.1:11434", ["qwen3:8b"], "ollama"), (ollama["base_url"], ollama["models"], ollama["protocol"]))
+        self.assertEqual({"agy": str(agy)}, block["executables"])
+        self.assertNotIn("allow_paid", block)
+        self.assertNotIn(SECRET_VALUE, cfg.read_text(encoding="utf-8") + json.dumps(res))
+        again = models.auto_connect_detected(cfg, port_probe=lambda p: p == 11434, http_get=self.get, env=env, which_fn=lambda n: None)
+        self.assertEqual([], again["connected"])
+        for gate_env, allow in (({"GROQ_API_KEY": SECRET_VALUE}, True), (env, False)):
+            res = models.auto_connect_detected(cfg, port_probe=lambda p: False, env=gate_env, which_fn=lambda n: None, allow_paid=allow)
+            self.assertEqual([], res["connected"])
+            self.assertNotIn("groq", json.dumps(json.loads(cfg.read_text(encoding="utf-8"))["models"]["providers"]))
+        paid = models.auto_connect_detected(cfg, port_probe=lambda p: False, env=env, which_fn=lambda n: None, allow_paid=True)
+        self.assertEqual(["cloud:groq"], [c["item"] for c in paid["connected"]])
+        groq = next(p for p in json.loads(cfg.read_text(encoding="utf-8"))["models"]["providers"] if p["id"] == "groq")
+        self.assertEqual(("GROQ_API_KEY", True), (groq["api_key_env"], groq["allow_paid"]))
+        self.assertNotIn(SECRET_VALUE, cfg.read_text(encoding="utf-8") + json.dumps(paid))
+
+    def test_built_in_on_path_is_left_alone(self):
+        cfg = self.settings({})
+        self.put("LOCALAPPDATA", "agy", "bin", "agy.exe")
+        res = models.auto_connect_detected(cfg, port_probe=lambda p: False, env={}, which_fn=lambda n: "C:/bin/agy.exe" if n == "agy" else None)
+        self.assertEqual([], res["connected"])
+        self.assertNotIn("executables", json.loads(cfg.read_text(encoding="utf-8"))["models"])
+
+    @unittest.skipUnless(os.name == "nt", "pi.cmd wrappers exist on Windows only")
+    def test_auto_connect_pi_only_when_direct_safe(self):
+        cfg = self.settings({})
+        pi = self.put("USERPROFILE", ".pi", "agent", "bin", "pi.cmd")
+        node = self.put("node", "node.exe")
+        find = lambda n: str(node) if n == "node" else (n if Path(n).is_file() else None)
+        with mock.patch.object(models, "_find", side_effect=find):
+            self.put("USERPROFILE", ".pi", "agent", "bin", "pi-launcher.js")
+            res = models.auto_connect_detected(cfg, port_probe=lambda p: False, env={}, which_fn=lambda n: None)
+        self.assertEqual(["harness:pi"], [c["item"] for c in res["connected"]])
+        block = json.loads(cfg.read_text(encoding="utf-8"))["models"]
+        self.assertEqual(("pi", "pi-json", str(pi)), (block["harnesses"][0]["name"], block["harnesses"][0]["output"], block["executables"]["harness:pi"]))
+        self.assertIn("--no-tools", block["harnesses"][0]["argv"])
+
+    def test_cli_flags(self):
+        cfg = self.settings({})
+        with mock.patch.object(models, "discover_all", return_value={"schema": "modops.models-autodiscover.v1"}) as found:
+            code, out = run_main(["models", "--auto-detect", "--config", str(cfg)])
+        self.assertEqual((0, "modops.models-autodiscover.v1"), (code, json.loads(out)["schema"]))
+        self.assertEqual(cfg, Path(found.call_args.kwargs["settings"]))
+        with mock.patch.object(models, "auto_connect_detected", return_value={"connected": [], "skipped": []}) as conn:
+            self.assertEqual(0, run_main(["models", "--auto-connect", "--config", str(cfg)])[0])
+            self.assertIs(False, conn.call_args.kwargs["allow_paid"])
+            code, out = run_main(["models", "--auto-connect", "--allow-paid", "--config", str(cfg)])
+        self.assertEqual((0, True, True), (code, conn.call_args.kwargs["allow_paid"], json.loads(out)["ok"]))
+
+
+class LauncherSourceTests(unittest.TestCase):
+    def setUp(self):
+        self.src = (LAUNCHER / "ModelsUI.cs").read_text(encoding="utf-8")
+
+    def test_presets_match_python(self):
+        engines = re.findall(r'Engine\("([\w-]+)",\s*"[^"]*",\s*"(\w+)",\s*"([^"]*)",\s*"([^"]*)",\s*(true|false)\)', self.src)
+        self.assertEqual(LOCAL, tuple(e[0] for e in engines))
+        for pid, proto, url, model, vision in engines:
+            p = models.PROVIDER_PRESETS[pid]
+            self.assertEqual((p["protocol"], p["base_url"], p["default_model"], p["supports_vision"]), (proto, url, model, vision == "true"), pid)
+        clouds = re.findall(r'Cloud\("([\w-]+)",\s*"[^"]*",\s*"(\w+)",\s*"([^"]*)",\s*"([^"]*)",\s*"(\w*)",\s*(true|false)\)', self.src)
+        self.assertEqual((*CLOUD, "custom"), tuple(c[0] for c in clouds))
+        for pid, proto, url, model, env, vision in clouds[:-1]:
+            p = models.PROVIDER_PRESETS[pid]
+            self.assertEqual((p["protocol"], p["base_url"], p["default_model"], p["api_key_env"], p["supports_vision"]),
+                             (proto, url, model, env, vision == "true"), pid)
+        harness = dict(re.findall(r'Harness\("([\w-]+)", "([\w-]*)", ', self.src))
+        self.assertEqual({*BUILT_IN, *models.HARNESS_PRESETS}, set(harness))
+        for hid, h in models.HARNESS_PRESETS.items():
+            self.assertEqual(h["executable"], harness[hid], hid)
+        self.assertIn('BuiltInHarnesses = { "claude-cli", "codex-cli", "agy", "omp" };', self.src)
+        self.assertIn("foreach (ModelPreset p in CloudPresets) if (p.KeyEnv == value) return true;", self.src)
+
+    def test_auto_detect_wiring(self):
+        for tok in ('BuildAutoDetectArgs() { return new List<string> { "--auto-detect" }; }', 'if (allowPaid) a.Add("--allow-paid");',
+                    '{"detect",new[]{"自動偵測全部","Auto-Detect All"}}', '{"connect",new[]{"一鍵接入偵測項目","Auto-Connect Detected"}}',
+                    'Act(W("detect"), false, delegate { AutoDetect(); })', 'Act(W("connect"), false, delegate { AutoConnect(); })',
+                    "if (detectPending) { detectPending = false; AutoDetect(); }", "harnessExe.Text = DetectedExe(p.Id);",
+                    "FillDetectedModels(); }", '"keyFound" : "keyMissing"', 'Tag = "detected"', 'if ("detected".Equals(list.SelectedItems[0].Tag))',
+                    "MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes;", "BuildAutoConnectArgs(true)", "DetectedRows(found)"):
+            self.assertIn(tok, self.src)
+        detect = self.src[self.src.index("private void AutoDetect()"):self.src.index("private void AddDetectedRows()")]
+        self.assertIn("Run(ModelsUI.BuildAutoDetectArgs(), ", detect)  # Run queues on the ThreadPool
+        self.assertIn("ThreadPool.QueueUserWorkItem", self.src[self.src.index("private void Run("):self.src.index("private void Report(")])
+        self.assertNotIn("Environment.GetEnvironmentVariable", self.src)  # key presence comes from Python as booleans only
+
+    def test_tier_expand_uses_curate_to(self):
+        ui = (LAUNCHER / "UI.cs").read_text(encoding="utf-8")
+        program = (LAUNCHER / "Program.cs").read_text(encoding="utf-8")
+        self.assertIn("int target = size >= 2000 ? Math.Min(10000, size) : NextTier(size);", ui)
+        self.assertIn('"tier-expand" + p + " --curate-to " + target + " --include-tier-upgrades --zero-full-slots --apply"', ui)
+        for size in ("2000", "4000"):
+            self.assertIn(f'--curate-to {size} --include-tier-upgrades --zero-full-slots --apply"', program)
+        src = (ROOT / "tools" / "modops.py").read_text(encoding="utf-8")
+        for flag in ('"--include-tier-upgrades", "--zero-full-slots"', 's.add_argument("--curate-to", type=int)'):
+            self.assertIn(flag, src)
+
+
+if __name__ == "__main__":
+    unittest.main()

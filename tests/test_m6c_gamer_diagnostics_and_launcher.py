@@ -167,11 +167,11 @@ class LauncherMaintenanceTools(unittest.TestCase):
                             ("update", "更新模組", "Update Mods"), ("tierExpand", "擴充模組規模", "Expand Tier")):
             self.assertIn(f'{{"{key}",new[]{{"{zh}","{en}"}}}}', self.ui)
         for tok in ('ToolKeys = { "doctor", "optimize", "update", "tierExpand" }', 'return "doctor" + p', '"optimize" + p + " --apply"',
-                    '"update" + p + " --apply"', '"tier-expand" + p + " --size " + NextTier(size) + " --curate"', '"-B -u tools/modops.py " +',
+                    '"update" + p + " --apply"', '"tier-expand" + p + " --curate-to " + target + " --include-tier-upgrades --zero-full-slots --apply"', '"-B -u tools/modops.py " +',
                     "StartRun(key)", "toolCommand = tool", "(toolCommand != null || stages.Booted)", "tools.Enabled = false", "tools.Enabled = true",
                     "Math.Min(10000, Math.Max(2000, size + 500))", "addMods.Enabled = false;"):
             self.assertIn(tok, self.ui)
-        self.assertIn('LauncherForm.ToolArgs("tierExpand", "Main", 1500) == "tier-expand --profile \\"Main\\" --size 2000 --curate"', self.program)
+        self.assertIn('LauncherForm.ToolArgs("tierExpand", "Main", 1500) == "tier-expand --profile \\"Main\\" --curate-to 2000 --include-tier-upgrades --zero-full-slots --apply"', self.program)
         # curate_tier_batch accepts 2000..10000 only, so Smoke (0) and tier 1000 must expand to 2000.
         self.assertIn("LauncherForm.NextTier(0) == 2000 && LauncherForm.NextTier(1000) == 2000", self.program)
         self.assertNotIn("Math.Max(1000, size + 500)", self.ui)
@@ -179,7 +179,7 @@ class LauncherMaintenanceTools(unittest.TestCase):
         self.assertLess(sum(len(t.splitlines()) for t in src), 2000)
         import modops
         for argv in (["doctor", "--profile", "P"], ["optimize", "--profile", "P", "--apply"], ["update", "--profile", "P", "--apply"],
-                     ["tier-expand", "--profile", "P", "--size", "2000", "--curate"]):
+                     ["tier-expand", "--profile", "P", "--curate-to", "4000", "--include-tier-upgrades", "--zero-full-slots", "--apply"]):
             with mock.patch.object(modops, "run_health_command", return_value=0) as h, mock.patch.object(modops, "run_update", return_value=0) as u, \
                     mock.patch.object(modops, "run_tier_expand_command", return_value=0) as t:
                 self.assertEqual(0, modops.main(argv), argv)

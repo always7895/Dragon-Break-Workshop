@@ -16,7 +16,7 @@ namespace DragonBreak {
         internal const string PaidGate = "MODOPS_ALLOW_PAID_API";
         internal static readonly string[] Jobs = { "translate", "vision", "screen", "triage", "choice" };
         internal static readonly string[] Protocols = { "openai", "anthropic", "ollama", "gemini" };
-        internal static readonly string[] BuiltInHarnesses = { "claude-cli", "agy", "omp" };
+        internal static readonly string[] BuiltInHarnesses = { "claude-cli", "codex-cli", "agy", "omp" };
         private static readonly Regex EnvName = new Regex("^[A-Z][A-Z0-9_]{2,63}$");
         // A key must never overwrite a system or toolkit variable, and a raw key pasted as a name is refused.
         private static readonly string[] ReservedEnv = { "PATH", "PATHEXT", "TEMP", "TMP", "APPDATA", "LOCALAPPDATA",
@@ -31,6 +31,15 @@ namespace DragonBreak {
             Engine("llamacpp", "llama.cpp (8080)", "openai", "http://127.0.0.1:8080/v1", "", false),
             Engine("vllm", "vLLM (8000)", "openai", "http://127.0.0.1:8000/v1", "", false),
             Engine("tabbyapi", "TabbyAPI (5000)", "openai", "http://127.0.0.1:5000/v1", "", false),
+            Engine("sglang", "SGLang (30000)", "openai", "http://127.0.0.1:30000/v1", "", true),
+            Engine("koboldcpp", "KoboldCpp (5001)", "openai", "http://127.0.0.1:5001/v1", "", false),
+            Engine("jan", "Jan (1337)", "openai", "http://127.0.0.1:1337/v1", "", true),
+            Engine("localai", "LocalAI (8081)", "openai", "http://127.0.0.1:8081/v1", "", true),
+            Engine("foundry-local", "Foundry Local (5272)", "openai", "http://127.0.0.1:5272/v1", "", false),
+            Engine("oobabooga", "text-generation-webui (5000)", "openai", "http://127.0.0.1:5000/v1", "", false),
+            Engine("gpt4all", "GPT4All (4891)", "openai", "http://127.0.0.1:4891/v1", "", false),
+            Engine("docker-model", "Docker Model Runner (12434)", "openai", "http://127.0.0.1:12434/v1", "", true),
+            Engine("litellm-local", "LiteLLM Proxy (4000)", "openai", "http://127.0.0.1:4000/v1", "", true),
             Engine("custom-local", "Custom Local", "openai", "http://127.0.0.1:8080/v1", "", true) };
         internal static readonly ModelPreset[] CloudPresets = {
             Cloud("openai", "OpenAI", "openai", "https://api.openai.com/v1", "gpt-5", "OPENAI_API_KEY", true),
@@ -42,15 +51,49 @@ namespace DragonBreak {
                   "OPENROUTER_API_KEY", true),
             Cloud("deepseek", "DeepSeek", "openai", "https://api.deepseek.com/v1", "deepseek-chat",
                   "DEEPSEEK_API_KEY", false),
+            Cloud("xai", "xAI Grok", "openai", "https://api.x.ai/v1", "grok-4", "XAI_API_KEY", true),
+            Cloud("groq", "Groq", "openai", "https://api.groq.com/openai/v1", "llama-3.3-70b-versatile", "GROQ_API_KEY", false),
+            Cloud("mistral", "Mistral", "openai", "https://api.mistral.ai/v1", "mistral-large-latest", "MISTRAL_API_KEY", true),
+            Cloud("together", "Together AI", "openai", "https://api.together.xyz/v1", "meta-llama/Llama-3.3-70B-Instruct-Turbo",
+                  "TOGETHER_API_KEY", true),
+            Cloud("fireworks", "Fireworks AI", "openai", "https://api.fireworks.ai/inference/v1",
+                  "accounts/fireworks/models/deepseek-v3", "FIREWORKS_API_KEY", true),
+            Cloud("perplexity", "Perplexity", "openai", "https://api.perplexity.ai", "sonar-pro", "PERPLEXITY_API_KEY", false),
+            Cloud("cohere", "Cohere", "openai", "https://api.cohere.ai/compatibility/v1", "command-a-03-2025", "COHERE_API_KEY", false),
+            Cloud("cerebras", "Cerebras", "openai", "https://api.cerebras.ai/v1", "llama-3.3-70b", "CEREBRAS_API_KEY", false),
+            Cloud("sambanova", "SambaNova", "openai", "https://api.sambanova.ai/v1", "Meta-Llama-3.3-70B-Instruct",
+                  "SAMBANOVA_API_KEY", false),
+            Cloud("nvidia-nim", "NVIDIA NIM", "openai", "https://integrate.api.nvidia.com/v1", "meta/llama-3.3-70b-instruct",
+                  "NVIDIA_API_KEY", true),
+            Cloud("github-models", "GitHub Models", "openai", "https://models.inference.ai.azure.com", "gpt-4o", "GITHUB_TOKEN", true),
+            Cloud("huggingface", "Hugging Face", "openai", "https://router.huggingface.co/v1", "Qwen/Qwen2.5-72B-Instruct",
+                  "HF_TOKEN", true),
+            Cloud("qwen", "Qwen (DashScope)", "openai", "https://dashscope-intl.aliyuncs.com/compatible-mode/v1", "qwen-max",
+                  "DASHSCOPE_API_KEY", true),
+            Cloud("moonshot", "Moonshot Kimi", "openai", "https://api.moonshot.ai/v1", "kimi-k2", "MOONSHOT_API_KEY", true),
+            Cloud("zhipu", "Zhipu GLM", "openai", "https://open.bigmodel.cn/api/paas/v4", "glm-4-plus", "ZHIPU_API_KEY", true),
+            Cloud("minimax", "MiniMax", "openai", "https://api.minimax.io/v1", "MiniMax-M1", "MINIMAX_API_KEY", false),
+            Cloud("siliconflow", "SiliconFlow", "openai", "https://api.siliconflow.cn/v1", "deepseek-ai/DeepSeek-V3",
+                  "SILICONFLOW_API_KEY", true),
             Cloud("custom", "Custom HTTPS", "openai", "https://", "", "", false) };
         internal static readonly ModelPreset[] HarnessPresets = {
             Harness("pi", "pi", "", "Python selects pi's verified no-tools flags."),
             Harness("claude-cli", "claude", "", "Built in: install Claude Code and sign in, or Browse to claude.exe."),
+            Harness("codex-cli", "codex", "", "Built in: install the Codex CLI and sign in, or Browse to codex.exe."),
             Harness("agy", "agy", "", "Built in: press Run AGY Canary once to verify no-tools mode."),
             Harness("omp", "omp", "", "Built in: run once in a terminal: omp --profile=modops login openai-codex"),
             Harness("opencode", "opencode", "[\"run\",\"--no-tools\"]", ""),
             Harness("gemini-cli", "gemini", "[\"--no-tools\"]", ""),
             Harness("aider", "aider", "[\"--no-tools\"]", ""),
+            Harness("goose", "goose", "[\"run\",\"--no-tools\"]", ""),
+            Harness("cline", "cline", "[\"--no-tools\"]", ""),
+            Harness("qwen-code", "qwen", "[\"--no-tools\"]", ""),
+            Harness("kimi-cli", "kimi", "[\"--no-tools\"]", ""),
+            Harness("copilot-cli", "copilot", "[\"--no-tools\"]", ""),
+            Harness("cursor-agent", "cursor-agent", "[\"--no-tools\"]", ""),
+            Harness("amp", "amp", "[\"--no-tools\"]", ""),
+            Harness("kilo", "kilo", "[\"--no-tools\"]", ""),
+            Harness("droid", "droid", "[\"--no-tools\"]", ""),
             Harness("custom", "", "[\"--no-tools\"]", "Custom CLI: keep a no-tools flag in the argv.") };
         private static ModelPreset Engine(string id, string label, string protocol, string url, string model,
                                           bool vision) {
@@ -66,6 +109,8 @@ namespace DragonBreak {
             if (value == null || !EnvName.IsMatch(value)) return false;
             string upper = value.ToUpperInvariant();
             if (Array.IndexOf(ReservedEnv, upper) >= 0) return false;
+            // Shipped preset names such as HF_TOKEN and XAI_API_KEY are env names, not pasted keys.
+            foreach (ModelPreset p in CloudPresets) if (p.KeyEnv == value) return true;
             foreach (string prefix in KeyPrefixes) if (upper.StartsWith(prefix, StringComparison.Ordinal)) return false;
             return true; }
         internal static bool IsBuiltIn(string harness) { return Array.IndexOf(BuiltInHarnesses, harness) >= 0; }
@@ -114,6 +159,10 @@ namespace DragonBreak {
             if (s == null || string.IsNullOrEmpty(s.Mo2Root) || string.IsNullOrEmpty(s.Profile)) return null;
             string dir = Path.Combine(s.Mo2Root, "profiles", s.Profile);
             return Directory.Exists(dir) ? dir : null; }
+        internal static List<string> BuildAutoDetectArgs() { return new List<string> { "--auto-detect" }; }
+        // Paid clouds also need MODOPS_ALLOW_PAID_API=1 and their key env var; Python checks both.
+        internal static List<string> BuildAutoConnectArgs(bool allowPaid) {
+            var a = new List<string> { "--auto-connect" }; if (allowPaid) a.Add("--allow-paid"); return a; }
         internal static List<string> BuildRemoveArgs(string target) {
             return new List<string> { "--remove", Need(target, "backend") }; }
         internal static List<string> BuildSetExecutableArgs(string backend, string executable) {
@@ -182,6 +231,25 @@ namespace DragonBreak {
             if (items == null) return list;
             foreach (object m in items) { string id = m is string ? (string)m : Field(m, "id"); if (id.Length > 0) list.Add(id); }
             return list; }
+        private static object[] Items(object row, string key) { return Get(row, key) as object[] ?? new object[0]; }
+        internal static object Find(object found, string list, string key, string value) {
+            foreach (object row in Items(found, list)) if (Field(row, key) == value) return row;
+            return null; }
+        internal static int Count(object found, string key) {
+            int n; return int.TryParse(Field(Get(found, "summary"), key), out n) ? n : 0; }
+        // List rows from "models --auto-detect": running engines, cloud keys set in env (presence only), installed CLIs.
+        internal static List<string[]> DetectedRows(object found) {
+            var rows = new List<string[]>();
+            foreach (object s in Items(found, "local_services")) if (Field(s, "reachable") == "True")
+                rows.Add(new[] { "local:" + Field(s, "kind"), Field(s, "configured") == "True" ? "CONFIGURED" : "DETECTED",
+                    Field(s, "base_url"), string.Join(", ", ModelIds(Get(s, "models")).ToArray()) });
+            foreach (object c in Items(found, "cloud_providers")) if (Field(c, "env_set") == "True")
+                rows.Add(new[] { "cloud:" + Field(c, "id"), Field(c, "configured") == "True" ? "CONFIGURED" :
+                    Field(c, "ready") == "True" ? "KEY_SET_READY" : "KEY_SET", Field(c, "api_key_env"), Field(c, "default_model") });
+            foreach (object h in Items(found, "harnesses")) if (Field(h, "installed") == "True")
+                rows.Add(new[] { "cli:" + Field(h, "id"), Field(h, "configured") == "True" ? "CONFIGURED" : "INSTALLED",
+                    Field(h, "detected_path"), "" });
+            return rows; }
         // One banner line from "models --test --json"; null when the output has no tests row.
         internal static string TestLine(string output) {
             var tests = Get(Parse(output), "tests") as object[];
@@ -193,10 +261,34 @@ namespace DragonBreak {
             return Field(t, "backend") + ": " + Field(t, "status") + (detail.Length > 0 ? " (" + detail + ")" : ""); }
 
         internal static void SelfTest() {
-            foreach (string id in new[] { "strata", "abyss", "ollama", "custom-local" }) Check(Has(LocalPresets, id).Vision, "vision " + id);
-            foreach (string id in new[] { "openai", "anthropic", "gemini", "openrouter", "deepseek", "custom" }) Has(CloudPresets, id);
-            foreach (string id in new[] { "pi", "claude-cli", "agy", "omp", "opencode", "gemini-cli", "aider", "custom" })
+            foreach (string id in new[] { "strata", "abyss", "ollama", "custom-local", "sglang", "jan", "localai", "docker-model",
+                    "litellm-local", "lm-studio" }) Check(Has(LocalPresets, id).Vision, "vision " + id);
+            foreach (string id in new[] { "llamacpp", "vllm", "tabbyapi", "koboldcpp", "foundry-local", "oobabooga", "gpt4all" })
+                Check(!Has(LocalPresets, id).Vision, "no vision " + id);
+            Check(LocalPresets.Length == 17 && CloudPresets.Length == 23 && HarnessPresets.Length == 18, "preset counts");
+            foreach (ModelPreset mp in LocalPresets) Check(mp.BaseUrl.StartsWith("http://127.0.0.1:", StringComparison.Ordinal), "local url " + mp.Id);
+            foreach (ModelPreset mp in CloudPresets)
+                Check(mp.Id == "custom" || mp.BaseUrl.StartsWith("https://", StringComparison.Ordinal) && IsEnvName(mp.KeyEnv) && IsCloudPreset(mp.Id),
+                      "cloud preset " + mp.Id);
+            foreach (string id in new[] { "pi", "claude-cli", "codex-cli", "agy", "omp", "opencode", "gemini-cli", "aider", "goose", "cline",
+                    "qwen-code", "kimi-cli", "copilot-cli", "cursor-agent", "amp", "kilo", "droid", "custom" })
                 Check(Has(HarnessPresets, id).Vision == (id == "pi"), "harness vision " + id);
+            foreach (ModelPreset mp in HarnessPresets) Check(IsBuiltIn(mp.Id) || mp.Id == "pi" || NormalizeArgv(mp.Argv).Contains("--no-tools"), "no-tools " + mp.Id);
+            Check(IsBuiltIn("codex-cli") && !IsBuiltIn("pi"), "built-in harnesses");
+            Check(IsEnvName("HF_TOKEN") && IsEnvName("XAI_API_KEY") && IsEnvName("GITHUB_TOKEN") && !IsEnvName("HF_ABC"), "preset key env names");
+            Check(string.Join(" ", BuildAutoDetectArgs()) == "--auto-detect" && string.Join(" ", BuildAutoConnectArgs(false)) == "--auto-connect" &&
+                  string.Join(" ", BuildAutoConnectArgs(true)) == "--auto-connect --allow-paid", "auto-detect/connect args");
+            object found = Parse("{\"local_services\":[{\"kind\":\"ollama\",\"base_url\":\"http://127.0.0.1:11434\",\"reachable\":true," +
+                "\"configured\":false,\"models\":[\"qwen3\",\"llava\"]},{\"kind\":\"vllm\",\"reachable\":false,\"models\":[]}]," +
+                "\"cloud_providers\":[{\"id\":\"groq\",\"api_key_env\":\"GROQ_API_KEY\",\"env_set\":true,\"ready\":false,\"configured\":false}," +
+                "{\"id\":\"xai\",\"env_set\":false}],\"harnesses\":[{\"id\":\"pi\",\"installed\":true,\"configured\":true," +
+                "\"detected_path\":\"C:\\\\u\\\\pi.cmd\"},{\"id\":\"amp\",\"installed\":false}],\"summary\":{\"local_reachable\":1,\"cloud_ready\":0}}");
+            var rows = DetectedRows(found);
+            Check(rows.Count == 3 && string.Join("|", rows[0]) == "local:ollama|DETECTED|http://127.0.0.1:11434|qwen3, llava" &&
+                  string.Join("|", rows[1]) == "cloud:groq|KEY_SET|GROQ_API_KEY|" && string.Join("|", rows[2]) == "cli:pi|CONFIGURED|C:\\u\\pi.cmd|",
+                  "DetectedRows: " + (rows.Count > 0 ? string.Join("|", rows[0]) : ""));
+            Check(Field(Find(found, "harnesses", "id", "pi"), "detected_path") == "C:\\u\\pi.cmd" && Find(null, "harnesses", "id", "pi") == null &&
+                  Count(found, "local_reachable") == 1 && Count(null, "cloud_ready") == 0, "Find/Count");
             string p = string.Join(" ", BuildAddProviderArgs("custom-local", "abyss2", "openai", "http://127.0.0.1:8095/v1",
                 "deepseek", "", false, true, new[] { "translate", "vision" }));
             Check(p == "--add-provider custom --name abyss2 --protocol openai --base-url http://127.0.0.1:8095/v1 " +
@@ -290,8 +382,19 @@ namespace DragonBreak {
                             "Env var name must match ^[A-Z][A-Z0-9_]{2,63}$ and must not be a reserved name or the key itself."}},
             {"noKey",new[]{"請輸入 API Key。","Enter the API key."}},
             {"needExe",new[]{"內建 Harness：請瀏覽選擇執行檔，或依說明操作。","Built-in harness: browse to its executable, or follow the hint."}},
-            {"scanned",new[]{"找到 {0} 個模型","Found {0} models"}}, {"noModels",new[]{"未偵測到本機模型","No local models found"}} };
-        private readonly string root, lang, profileDir; private bool busy;
+            {"scanned",new[]{"找到 {0} 個模型","Found {0} models"}}, {"noModels",new[]{"未偵測到本機模型","No local models found"}},
+            {"detect",new[]{"自動偵測全部","Auto-Detect All"}}, {"connect",new[]{"一鍵接入偵測項目","Auto-Connect Detected"}},
+            {"detected",new[]{"自動偵測：本機引擎 {0} 個（{1} 個模型）、已設金鑰的雲端 {2} 個、已安裝 CLI {3} 個",
+                              "Auto-detect: {0} local engines ({1} models), {2} cloud keys set, {3} CLIs installed"}},
+            {"detectedRow",new[]{"這是偵測項目：按「一鍵接入偵測項目」或用下方表單接入。",
+                                 "Detected item: press Auto-Connect Detected or use the form below."}},
+            {"connected",new[]{"已接入 {0} 項，略過 {1} 項","Connected {0}, skipped {1}"}},
+            {"confirmPaid",new[]{"偵測到已設金鑰且已開付費門檻的雲端 API，也一併接入（可能產生費用）？",
+                                 "Cloud APIs with keys and the paid gate set were found. Connect them too (may cost money)?"}},
+            {"keyFound",new[]{"已偵測到 Windows 環境變數 {0}（不顯示金鑰）","Detected Windows env var {0} (key not shown)"}},
+            {"keyMissing",new[]{"未偵測到環境變數 {0}","Env var {0} not detected"}} };
+        private readonly string root, lang, profileDir; private bool busy, detectPending = true;
+        private object detected;  // last "models --auto-detect" result
         private readonly ListView list = new ListView();
         private readonly Label banner = new Label(); private readonly TextBox hint = Box();
         private readonly List<FlatButton> actions = new List<FlatButton>();
@@ -307,7 +410,7 @@ namespace DragonBreak {
         internal ModelsDialog(LauncherSettings settings, string repoRoot, string language) {
             root = repoRoot; lang = language == "en" ? "en" : "zh"; profileDir = ModelsUI.ProfileDir(settings);
             Text = BuildInfo.DisplayName + " · " + W("title"); BackColor = Look.Background; ForeColor = Look.Text;
-            Font = Look.Body(lang, 9.5f); AutoScaleMode = AutoScaleMode.Dpi; Size = new Size(980, 860);
+            Font = Look.Body(lang, 9.5f); AutoScaleMode = AutoScaleMode.Dpi; Size = new Size(1060, 860);
             MinimumSize = new Size(820, 720); StartPosition = FormStartPosition.CenterParent;
             ShowInTaskbar = false; MinimizeBox = false;
             localVision = Tick(W("vision")); cloudVision = Tick(W("vision"));
@@ -325,12 +428,14 @@ namespace DragonBreak {
                     TextFormatFlags.VerticalCenter | TextFormatFlags.Left); };
             list.DrawItem += (s, e) => { e.DrawDefault = true; };
             list.DrawSubItem += (s, e) => { e.DrawDefault = true; };
-            var bar = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 44, BackColor = Look.Background,
-                                            Padding = new Padding(0, 6, 0, 0) };
+            var bar = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 44, BackColor = Look.Background, AutoSize = true,
+                                            AutoSizeMode = AutoSizeMode.GrowAndShrink, Padding = new Padding(0, 6, 0, 0) };  // six buttons wrap when narrow
             bar.Controls.Add(Act(W("refresh"), true, delegate { RefreshList(); }));
             bar.Controls.Add(Act(W("test"), false, delegate { TestSelected(); }));
             bar.Controls.Add(Act(W("remove"), false, delegate { RemoveSelected(); }));
             bar.Controls.Add(Act(W("canary"), false, delegate { Canary(); }));
+            bar.Controls.Add(Act(W("detect"), false, delegate { AutoDetect(); }));
+            bar.Controls.Add(Act(W("connect"), false, delegate { AutoConnect(); }));
             banner.Dock = DockStyle.Bottom; banner.Height = 44; banner.ForeColor = Look.Brass;
             banner.BackColor = Look.Surface; banner.Padding = new Padding(10, 4, 10, 4);
             banner.TextAlign = ContentAlignment.MiddleLeft; banner.AutoEllipsis = true;
@@ -427,19 +532,31 @@ namespace DragonBreak {
 
         private void ApplyLocal() {
             var p = (ModelPreset)localPreset.SelectedItem; localName.Text = p.Id; localProtocol.SelectedItem = p.Protocol;
-            localUrl.Text = p.BaseUrl; localModel.Items.Clear(); localModel.Text = p.Model; localVision.Checked = p.Vision; }
+            localUrl.Text = p.BaseUrl; localModel.Items.Clear(); localModel.Text = p.Model; localVision.Checked = p.Vision;
+            FillDetectedModels(); }
+        // A running engine at the preset URL fills the model list with what it serves.
+        private void FillDetectedModels() {
+            object s = ModelsUI.Find(detected, "local_services", "base_url", localUrl.Text.TrimEnd('/'));
+            var ids = ModelsUI.ModelIds(ModelsUI.Get(s, "models"));
+            if (ids.Count == 0) return;
+            localModel.Items.Clear(); localModel.Items.AddRange(ids.ToArray());
+            if (!ids.Contains(localModel.Text)) localModel.Text = ids[0]; }
         private void ApplyCloud() {
             var p = (ModelPreset)cloudPreset.SelectedItem; cloudName.Text = p.Id == "custom" ? "custom-cloud" : p.Id;
             cloudProtocol.SelectedItem = p.Protocol; cloudUrl.Text = p.BaseUrl; cloudModel.Text = p.Model;
-            cloudEnv.Text = p.KeyEnv; cloudVision.Checked = p.Vision; cloudPaid.Checked = true; }
+            cloudEnv.Text = p.KeyEnv; cloudVision.Checked = p.Vision; cloudPaid.Checked = true;
+            object c = ModelsUI.Find(detected, "cloud_providers", "id", p.Id);
+            if (c != null) SetBanner(string.Format(W(ModelsUI.Field(c, "env_set") == "True" ? "keyFound" : "keyMissing"), p.KeyEnv),
+                                     ModelsUI.Field(c, "env_set") == "True" ? Look.Success : Look.Muted); }
         private void ApplyHarness() {
             var p = (ModelPreset)harnessPreset.SelectedItem; bool builtIn = ModelsUI.IsBuiltIn(p.Id);
-            harnessName.Text = p.Id; harnessExe.Text = ""; harnessArgs.Text = p.Argv;
+            harnessName.Text = p.Id; harnessExe.Text = DetectedExe(p.Id); harnessArgs.Text = p.Argv;
             // pi keeps the verified no-tools flags Python selects; preset argv stays as shipped.
             harnessArgs.ReadOnly = builtIn || p.Id == "pi" || p.Id != "custom" && p.Argv.Length > 0;
             harnessName.ReadOnly = builtIn; harnessModel.Enabled = !builtIn; harnessVision.Checked = p.Vision;
             hint.Text = p.Hint; }
 
+        private string DetectedExe(string id) { return ModelsUI.Field(ModelsUI.Find(detected, "harnesses", "id", id), "detected_path"); }
         private void SetBanner(string text, Color color) { banner.Text = text; banner.ForeColor = color; }
         private void Post(Action action) {
             try { if (IsHandleCreated && !IsDisposed) BeginInvoke(action); }
@@ -477,16 +594,42 @@ namespace DragonBreak {
                     var item = new ListViewItem(new[] { ModelsUI.Field(row, "name"), status, ModelsUI.Field(row, "reason"),
                         string.Join(", ", models.GetRange(0, Math.Min(6, models.Count))) + (models.Count > 6 ? " …" : "") });
                     item.ForeColor = status == "AVAILABLE" ? Look.Success : Look.Muted; list.Items.Add(item); }
-                list.EndUpdate();
+                AddDetectedRows(); list.EndUpdate();
                 SetBanner(string.Format(W("available"), available, rows.Length), Look.Brass);
                 Run(ModelsUI.WithProfile(new List<string> { "--diagnose", "--json" }, profileDir), 120000, (dcode, doutput) => {
                     var steps = ModelsUI.Parse(doutput) as object[]; var lines = new List<string>();
                     lines.Add(string.Format(W("available"), available, rows.Length));
                     if (steps != null) foreach (object s in steps)
                         lines.Add(ModelsUI.Field(s, "backend") + ": " + ModelsUI.Field(s, "action"));
-                    SetBanner(string.Join("  ·  ", lines.ToArray()), Look.Brass); }); }); }
+                    SetBanner(string.Join("  ·  ", lines.ToArray()), Look.Brass);
+                    if (detectPending) { detectPending = false; AutoDetect(); } }); }); }
+        // Detection only reads: ports on 127.0.0.1, env var presence and install folders. Rows are tagged so Test/Remove skip them.
+        private void AutoDetect() {
+            Run(ModelsUI.BuildAutoDetectArgs(), 120000, (code, output) => {
+                object found = ModelsUI.Parse(output);
+                if (code != 0 || ModelsUI.Get(found, "summary") == null) { Report(code == 0 ? 1 : code, output, false); return; }
+                detected = found; list.BeginUpdate();
+                for (int i = list.Items.Count - 1; i >= 0; i--) if ("detected".Equals(list.Items[i].Tag)) list.Items.RemoveAt(i);
+                AddDetectedRows(); list.EndUpdate();
+                FillDetectedModels();
+                if (harnessExe.Text.Length == 0) harnessExe.Text = DetectedExe(((ModelPreset)harnessPreset.SelectedItem).Id);
+                SetBanner(string.Format(W("detected"), ModelsUI.Count(found, "local_reachable"), ModelsUI.Count(found, "local_models"),
+                    ModelsUI.Count(found, "cloud_env_set"), ModelsUI.Count(found, "harnesses_installed")), Look.Brass); }); }
+        private void AddDetectedRows() {
+            foreach (string[] row in ModelsUI.DetectedRows(detected))
+                list.Items.Add(new ListViewItem(row) { Tag = "detected", ForeColor = row[1] == "CONFIGURED" ? Look.Muted : Look.Brass }); }
+        private void AutoConnect() {
+            bool paid = ModelsUI.Count(detected, "cloud_ready") > 0 && MessageBox.Show(this, W("confirmPaid"), W("title"),
+                MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes;
+            Run(ModelsUI.BuildAutoConnectArgs(paid), 180000, (code, output) => {
+                object parsed = ModelsUI.Parse(output); var done = ModelsUI.Get(parsed, "connected") as object[];
+                if (code != 0 || done == null) { Report(code, output, false); return; }
+                var skipped = ModelsUI.Get(parsed, "skipped") as object[];
+                SetBanner(string.Format(W("connected"), done.Length, skipped == null ? 0 : skipped.Length), Look.Success);
+                detectPending = true; RefreshList(); }); }
         private string Selected() {
             if (list.SelectedItems.Count == 0) { SetBanner(W("pick"), Look.Failure); return null; }
+            if ("detected".Equals(list.SelectedItems[0].Tag)) { SetBanner(W("detectedRow"), Look.Muted); return null; }
             return list.SelectedItems[0].Text; }
         private void TestSelected() {
             string name = Selected(); if (name == null) return;
