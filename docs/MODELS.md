@@ -87,7 +87,9 @@ as `sk-...` or `AIza...`, is refused.
 Cloud calls cost money, so they pass a dual gate:
 
 1. In the settings: `models.allow_paid` and the provider's `allow_paid` are
-   `true`. Cloud presets and `--allow-paid` set both.
+   `true`. Cloud presets and `--allow-paid` set both. `--no-allow-paid`
+   records the provider without paid approval, and `models.allow_paid` stays
+   `true` only while at least one provider is approved.
 2. In the environment, for the session that runs the toolkit: the key
    variable is set and `MODOPS_ALLOW_PAID_API=1`.
 
@@ -105,8 +107,9 @@ on public addresses are accepted.
 Built-in harnesses need no settings when the program is on PATH:
 
 - `claude-cli`: install Claude Code and sign in.
-- `agy`: run `python -B tools/modops.py models --agy-canary` once. It proves
-  agy runs read-only before the toolkit uses it.
+- `agy`: run `python -B tools/modops.py models --agy-canary --profile-dir <MO2 profile path>`
+  once. It proves agy runs read-only before the toolkit uses it. `go` reads
+  the record from that MO2 profile folder, so pass the profile you play.
 - `omp`: run `omp --profile=modops login openai-codex` once. The toolkit uses
   its own isolated `modops` profile.
 
@@ -186,7 +189,7 @@ A job you leave out uses the built-in order.
 | `--discover` | Scan the known local ports |
 | `--probe-url URL [--protocol P]` | List the models one loopback server reports |
 | `--diagnose` | One next step per unavailable backend |
-| `--add-provider PRESET` | Add a provider: `--name`, `--protocol`, `--base-url`, `--model`, `--api-key-env`, `--allow-paid`, `--vision` or `--no-vision`, `--jobs` |
+| `--add-provider PRESET` | Add a provider: `--name`, `--protocol`, `--base-url`, `--model`, `--api-key-env`, `--allow-paid` or `--no-allow-paid`, `--vision` or `--no-vision`, `--jobs` |
 | `--add-harness PRESET` | Add a read-only CLI: `--name`, `--executable`, `--argv-json '["--no-tools"]'`, `--model`, `--vision` or `--no-vision`, `--jobs` |
 | `--set-executable BACKEND --executable PATH` | Record a CLI's absolute path |
 | `--set-job JOB --backends B1,B2` | Replace one job's order |

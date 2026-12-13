@@ -420,7 +420,7 @@ internal static class SelfTest { internal static int Run() {
                       LauncherForm.MustStopUnreadPipes(false, true) &&
                       !LauncherForm.MustStopUnreadPipes(true, true),
                       "missing async reader requires rollback stop");
-                Check(LauncherForm.ToolArgs("doctor", "Main", 0) == "doctor --profile \"Main\"" && LauncherForm.NextTier(0) == 1000 &&
+                Check(LauncherForm.ToolArgs("doctor", "Main", 0) == "doctor --profile \"Main\"" && LauncherForm.NextTier(0) == 2000 && LauncherForm.NextTier(1000) == 2000 &&
                       LauncherForm.ToolArgs("tierExpand", "Main", 1500) == "tier-expand --profile \"Main\" --size 2000 --curate" &&
                       LauncherForm.NextTier(10000) == 10000 && LauncherForm.ToolKeys.Length == 4, "maintenance tool commands");
                 foreach (string key in LauncherForm.ToolKeys) Check(L.Get(key, "zh") != L.Get(key, "en") && L.Get(key, "en") != key, "tool label " + key);

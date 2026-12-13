@@ -938,6 +938,7 @@ def audit_esl_compact_candidates(ctx, *, limit=50):
                      **({"ineligible_reason": why} if why else {}), **({"new_records_capped": True} if len(new) > max_new else {})})
     pick = lambda v: [r["plugin"] for r in rows if r["verdict"] == v]
     direct, comp, bad = pick("direct_esl_safe"), pick("compactable_esl"), [r for r in rows if "ineligible_reason" in r]
-    return {"schema": "modops.esl-audit.v1", "read_only": True, "full_active": len(rows), "direct_esl_safe": len(direct), "compactable_esl": len(comp),
+    light = sum(k.endswith(".esl") or k in heads and bool(heads[k][1]["flags"] & ESL_FLAG) for k in active)
+    return {"schema": "modops.esl-audit.v1", "read_only": True, "full_active": len(rows), "light_active": light, "direct_esl_safe": len(direct), "compactable_esl": len(comp),
             "potential_slots_freed": len(direct) + len(comp), "ineligible": len(bad), "reasons": dict(Counter(r["ineligible_reason"] for r in bad)),
             "direct": direct[:limit], "compactable": comp[:limit], "ineligible_rows": bad[:limit], "errors": errors[:limit]}

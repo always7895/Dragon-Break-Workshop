@@ -19,7 +19,8 @@ class NexusManualAndFileIdSmoke(FakeMO2, unittest.TestCase):
         with self.assertRaisesRegex(modops.ModopsError, "exact Nexus file ID unresolved"):
             modops.exact_nexus_file(unk, lambda mid: files + [{"fileId": 892, "name": "Foo Release", "version": "1.2"}])
         patch = self.entry("Manual Patch", kind="nexus", modid=200, fileid=300, archive="old-place-holder.bin")
-        with self.assertRaisesRegex(modops.ModopsError, "waiting for 1 manually clicked Nexus downloads"):
+        with mock.patch.object(modops, "nexus_hash_batch", return_value={}), \
+             self.assertRaisesRegex(modops.ModopsError, "waiting for 1 manually clicked Nexus downloads"):
             modops.resolve_nexus(self.ctx, [patch], wait_seconds=0)
         page = self.ctx.downloads / "modops-nexus-click.html"
         self.assertTrue(page.is_file() and "mods/200?tab=files&amp;file_id=300" in page.read_text(encoding="utf-8"))

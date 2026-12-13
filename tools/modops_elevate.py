@@ -217,8 +217,21 @@ def powershell_exe():
     if not ctypes.WinDLL("kernel32").GetSystemDirectoryW(buf, 260): raise ElevationError("SYSTEM_DIRECTORY_UNAVAILABLE")
     return Path(buf.value, "WindowsPowerShell", "v1.0", "powershell.exe")
 def launch_elevated(ps1, task_path, task_sha, *, rollback=False): return _shell_execute(powershell_exe(), elevated_args(ps1, _sha256(ps1), task_path, task_sha, rollback=rollback))
+def _clean(val):
+    if not SAFE_RE.match(s := str(Path(val).resolve())): raise ElevationError(f"UNSAFE_PATH: {s!r}")
+    return s
+def _no_reparse_chain(path, host=None):
+    """True when path and every parent is neither a junction nor a symlink (checked on the literal path, not resolve())."""
+    host, p = host or NativeHost(None), Path(path).absolute()
+    return not any(host.is_reparse(x) or x.is_symlink() for x in (p, *p.parents))
+def verify_safe_result_path(path, host=None):
+    """The elevated child's result file: SAFE_RE path, plain folder chain, the file itself no link."""
+    host, p = host or NativeHost(None), Path(path).absolute()
+    try: _clean(p)
+    except (ElevationError, OSError): return False
+    return _no_reparse_chain(p.parent, host) and not host.is_reparse(p) and not p.is_symlink()
 _OS_OPT_SCHEMAS = {"apply": "modops.os-optimize-apply.v1", "restore": "modops.os-optimize-restore.v1", "audit": "modops.os-optimize.v1"}
-def elevate_os_optimize(action, *, profile, mo2=None, catalog=None, include_mpo=False, restore_path=None, launcher=None):
+def elevate_os_optimize(action, *, profile, mo2=None, game_root=None, catalog=None, include_mpo=False, restore_path=None, launcher=None):
     """Run one elevated OS-only optimize step through the sole UAC helper (_shell_execute)."""
     if action not in _OS_OPT_SCHEMAS: raise ElevationError(f"UNSUPPORTED_ACTION: {action}")
     bad_name = not isinstance(profile, str) or profile.strip(" .") != profile or profile.startswith("-")  # Windows drops trailing dots/spaces: "..", "x." alias other folders
@@ -228,21 +241,24 @@ def elevate_os_optimize(action, *, profile, mo2=None, catalog=None, include_mpo=
     host, py_exe, modops_py = NativeHost(None), Path(sys.executable).resolve(), Path(__file__).with_name("modops.py").resolve()
     for p in (py_exe, modops_py):
         if not p.is_file() or host.is_reparse(p) or not SAFE_RE.match(str(p)): raise ElevationError(f"UNSAFE_EXECUTABLE: {p}")
-    def clean(val):
-        if not SAFE_RE.match(s := str(Path(val).resolve())): raise ElevationError(f"UNSAFE_PATH: {s!r}")
-        return s
-    with tempfile.TemporaryDirectory(prefix="dbw-osopt-") as td:
+    unverified = lambda c: (c, {"status": "RESULT_UNVERIFIED", "exit_code": c})
+    _clean(base := tempfile.gettempdir())
+    if not _no_reparse_chain(base, host): return unverified(29)
+    with tempfile.TemporaryDirectory(prefix="dbw-osopt-", dir=base) as td:
         res_path = Path(td) / "os-optimize-result.json"
         argv = ["-B", str(modops_py), "optimize", "--os-only", "--no-elevate", "--json", "--result-file", str(res_path), "--profile", profile]
-        if mo2: argv += ["--mo2", clean(mo2)]
-        if catalog: argv += ["--catalog", clean(catalog)]
+        if mo2: argv += ["--mo2", _clean(mo2)]
+        if game_root: argv += ["--game-root", _clean(game_root)]
+        if catalog: argv += ["--catalog", _clean(catalog)]
         if action == "restore":
             if not restore_path: raise ElevationError("MISSING_RESTORE_PATH")
-            argv += ["--restore-os", clean(restore_path)]
+            argv += ["--restore-os", _clean(restore_path)]
         else: argv += [f"--{action}"] + (["--include-mpo"] if include_mpo else [])
+        if not verify_safe_result_path(res_path, host): return unverified(29)
         code = (launcher or _shell_execute)(py_exe, subprocess.list2cmdline(argv))
         if code == 22: return 22, {"status": "ELEVATION_DECLINED", "exit_code": 22}
-        if res_path.is_file() and not host.is_reparse(res_path):
+        if not verify_safe_result_path(res_path, host): return unverified(code or 29)  # a junction swapped in while elevated
+        if res_path.is_file():
             if isinstance(data := _read_json(res_path), dict) and data.get("schema") == _OS_OPT_SCHEMAS[action]: return code, {**data, "elevated": True}
         return code or 29, {"status": "ELEVATION_FAILED", "exit_code": code or 29}
 def install_single(exe): return _shell_execute(Path(exe), "/install /quiet /norestart")

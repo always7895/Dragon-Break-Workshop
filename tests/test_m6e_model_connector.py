@@ -242,7 +242,9 @@ class ModelConnectorTests(unittest.TestCase):
         self.assertEqual({"provider:openai", "provider:gemini", "agy", "omp", "openai-compatible:1234", "openai-compatible:8080"}, set(actions))
         self.assertTrue("OPENAI_API_KEY" in actions["provider:openai"] and "MODOPS_ALLOW_PAID_API=1" in actions["provider:openai"])
         self.assertIn("GEMINI_API_KEY", actions["provider:gemini"])
-        self.assertIn("--agy-canary", actions["agy"])
+        self.assertIn("--agy-canary --profile-dir <MO2 profile path>", actions["agy"])
+        doc = (Path(__file__).resolve().parents[1] / "docs" / "MODELS.md").read_text(encoding="utf-8")
+        self.assertTrue("--agy-canary --profile-dir <MO2 profile path>" in doc and "`--no-allow-paid`" in doc)
         self.assertIn("omp --profile=modops login openai-codex", actions["omp"])
         self.assertIn("local model server", actions["openai-compatible:1234"])
         self.assertTrue("provider:<id>" in actions["openai-compatible:8080"] and "cpu_only_models" in actions["openai-compatible:8080"])
@@ -263,6 +265,69 @@ class ModelConnectorTests(unittest.TestCase):
         self.assertEqual((0, "harness:ro"), (code, json.loads(out)["backend"]))
         self.assertEqual(0, cli("--remove", "harness:ro")[0])
         self.assertEqual(2, cli("--add-harness", "omp")[0])
+
+
+    def test_paid_approval_is_never_implied(self):
+        cloud = {"protocol": "openai", "base_url": "https://llm.example.com/v1", "api_key_env": "CORP_KEY"}
+        models.configure_provider(self.cfg, pid="corp", allow_paid=False, **cloud)
+        block = self.doc()["models"]
+        self.assertEqual((False, "CORP_KEY"), (block["providers"][0]["allow_paid"], block["providers"][0]["api_key_env"]))
+        self.assertNotIn("allow_paid", block)
+        os.environ.update(CORP_KEY="k", MODOPS_ALLOW_PAID_API="1")
+        row = next(r for r in models.detect(settings=self.cfg, **_NO_PROBE)["backends"] if r["name"] == "provider:corp")
+        self.assertNotEqual("AVAILABLE", row["status"])
+        models.configure_provider(self.cfg, pid="corp2", allow_paid=True, **cloud)
+        self.assertTrue(self.doc()["models"]["allow_paid"])
+        models.configure_provider(self.cfg, pid="corp2", allow_paid=False, **cloud)
+        self.assertNotIn("allow_paid", self.doc()["models"], "re-adding without approval clears gate 1")
+        models.configure_provider(self.cfg, pid="openai", preset="openai")
+        models.configure_provider(self.cfg, pid="ollama", preset="ollama")
+        self.assertTrue(self.doc()["models"]["allow_paid"])
+        models.remove_backend(self.cfg, target="provider:openai")
+        self.assertNotIn("allow_paid", self.doc()["models"], "no stale top-level approval after the last paid provider goes")
+
+    def test_cli_allow_paid_and_no_allow_paid(self):
+        def add(*flags):
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(0, models.main(["--config", str(self.cfg), "--add-provider", "openai", *flags]))
+            return self.doc()["models"]
+        block = add("--no-allow-paid")
+        self.assertEqual((False, False), (block["providers"][0]["allow_paid"], "allow_paid" in block))
+        self.assertTrue(add("--allow-paid")["allow_paid"])
+        self.assertTrue(add()["providers"][0]["allow_paid"], "the cloud preset default still applies")
+        self.assertNotIn("allow_paid", add("--no-allow-paid"))
+
+    def test_lenient_json_prefilled_think_and_fence_case(self):
+        for raw in ('reasoning about it\n</think>\n{"ok":true}', '<THINK>x</THINK>{"ok":true}', '  <think>a\nb</think>\n```JSON\n{"ok":true}\n```',
+                    b'step one</think>```json\n{"ok":true}```', '{"ok":true}'):
+            with self.subTest(raw=raw):
+                self.assertEqual({"ok": True}, models._lenient_json(raw))
+        with self.assertRaises(ValueError):
+            models._lenient_json("no json here")
+
+    @unittest.skipUnless(os.name == "nt", "the pi.cmd wrapper and .ps1 refusal are Windows only")
+    def test_pi_wrapper_and_ps1_hardening(self):
+        npm, nodejs = self.root / "npm", self.root / "nodejs"
+        for d in (npm, nodejs): d.mkdir()
+        (npm / "pi.cmd").write_text("@node pi-launcher.js %*", encoding="utf-8")
+        (npm / "pi-launcher.js").write_text("", encoding="utf-8")
+        (npm / "tool.ps1").write_text("", encoding="utf-8")
+        node_exe, node_cmd = str(nodejs / "node.exe"), str(nodejs / "node.cmd")
+        pi = str(npm / "pi.cmd")
+        def unwrap(node, linked=()):
+            real = Path.is_symlink
+            with mock.patch.object(models, "_find", lambda n: node if n == "node" else None), \
+                    mock.patch.object(Path, "is_symlink", lambda p: str(p) in linked or real(p)):
+                return models._unwrap_pi_wrapper(pi)
+        self.assertEqual((node_exe, str(npm / "pi-launcher.js")), unwrap(node_exe))
+        self.assertIsNone(unwrap(node_cmd))
+        self.assertIsNone(unwrap(str(nodejs / "node")))
+        for linked in (pi, str(npm), str(npm / "pi-launcher.js"), node_exe, str(nodejs)):
+            with self.subTest(linked=linked):
+                self.assertIsNone(unwrap(node_exe, (linked,)))
+        with mock.patch.object(models, "_is_reparse", lambda p: Path(p) == nodejs):
+            self.assertIsNone(unwrap(node_exe))
+        self.assertIsNone(models._direct_executable(str(npm / "tool.ps1")))
 
 
 if __name__ == "__main__":

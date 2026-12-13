@@ -1,5 +1,5 @@
-using System; using System.Collections.Generic; using System.Diagnostics; using System.Drawing;
-using System.Text; using System.Text.RegularExpressions; using System.Threading;
+using System; using System.Collections.Generic; using System.Diagnostics; using System.Drawing; using System.Globalization;
+using System.IO; using System.Text; using System.Text.RegularExpressions; using System.Threading;
 using System.Web.Script.Serialization; using System.Windows.Forms;
 namespace DragonBreak {
     internal sealed class ModelPreset {
@@ -18,15 +18,20 @@ namespace DragonBreak {
         internal static readonly string[] Protocols = { "openai", "anthropic", "ollama", "gemini" };
         internal static readonly string[] BuiltInHarnesses = { "claude-cli", "agy", "omp" };
         private static readonly Regex EnvName = new Regex("^[A-Z][A-Z0-9_]{2,63}$");
+        // A key must never overwrite a system or toolkit variable, and a raw key pasted as a name is refused.
+        private static readonly string[] ReservedEnv = { "PATH", "PATHEXT", "TEMP", "TMP", "APPDATA", "LOCALAPPDATA",
+            "USERPROFILE", "SYSTEMROOT", "WINDIR", "COMSPEC", "PYTHONPATH", "PYTHONHOME", "HOME", "HOMEDRIVE", "HOMEPATH",
+            "OS", "USERNAME", "PROCESSOR_ARCHITECTURE", PaidGate };
+        private static readonly string[] KeyPrefixes = { "SK_", "AIZA", "GSK_", "XAI_", "HF_", "GHP_" };
         internal static readonly ModelPreset[] LocalPresets = {
-            Engine("strata", "Strata (8080)", "openai", "http://127.0.0.1:8080/v1", "", false),
+            Engine("strata", "Strata (8080)", "openai", "http://127.0.0.1:8080/v1", "", true),
             Engine("abyss", "Abyss (8095)", "openai", "http://127.0.0.1:8095/v1", "", true),
             Engine("ollama", "Ollama (11434)", "ollama", "http://127.0.0.1:11434", "qwen2.5:14b", true),
             Engine("lm-studio", "LM Studio (1234)", "openai", "http://127.0.0.1:1234/v1", "", true),
             Engine("llamacpp", "llama.cpp (8080)", "openai", "http://127.0.0.1:8080/v1", "", false),
             Engine("vllm", "vLLM (8000)", "openai", "http://127.0.0.1:8000/v1", "", false),
             Engine("tabbyapi", "TabbyAPI (5000)", "openai", "http://127.0.0.1:5000/v1", "", false),
-            Engine("custom-local", "Custom Local", "openai", "http://127.0.0.1:8080/v1", "", false) };
+            Engine("custom-local", "Custom Local", "openai", "http://127.0.0.1:8080/v1", "", true) };
         internal static readonly ModelPreset[] CloudPresets = {
             Cloud("openai", "OpenAI", "openai", "https://api.openai.com/v1", "gpt-5", "OPENAI_API_KEY", true),
             Cloud("anthropic", "Anthropic", "anthropic", "https://api.anthropic.com", "claude-sonnet-5-5",
@@ -54,9 +59,15 @@ namespace DragonBreak {
                                          string keyEnv, bool vision) {
             return new ModelPreset(id, label, protocol, url, model, keyEnv, vision, "", "", ""); }
         private static ModelPreset Harness(string id, string exe, string argv, string hint) {
-            return new ModelPreset(id, id, "", "", "", "", false, exe, argv, hint); }
+            // pi is the only harness preset modops_models.py marks supports_vision.
+            return new ModelPreset(id, id, "", "", "", "", id == "pi", exe, argv, hint); }
 
-        internal static bool IsEnvName(string value) { return value != null && EnvName.IsMatch(value); }
+        internal static bool IsEnvName(string value) {
+            if (value == null || !EnvName.IsMatch(value)) return false;
+            string upper = value.ToUpperInvariant();
+            if (Array.IndexOf(ReservedEnv, upper) >= 0) return false;
+            foreach (string prefix in KeyPrefixes) if (upper.StartsWith(prefix, StringComparison.Ordinal)) return false;
+            return true; }
         internal static bool IsBuiltIn(string harness) { return Array.IndexOf(BuiltInHarnesses, harness) >= 0; }
         // Presets the CLI knows only as "custom".
         internal static string CliPreset(string id) { return id == "custom-local" ? "custom" : id; }
@@ -64,12 +75,13 @@ namespace DragonBreak {
         internal static List<string> BuildAddProviderArgs(string preset, string name, string protocol,
                 string baseUrl, string model, string keyEnv, bool allowPaid, bool vision, IList<string> jobs) {
             if (!string.IsNullOrEmpty(keyEnv) && !IsEnvName(keyEnv))
-                throw new ArgumentException("API key env var name must match ^[A-Z][A-Z0-9_]{2,63}$");
+                throw new ArgumentException("API key env var name must match ^[A-Z][A-Z0-9_]{2,63}$ and not be reserved");
             var a = new List<string> { "--add-provider", CliPreset(preset), "--name", Need(name, "name"),
                 "--protocol", Need(protocol, "protocol"), "--base-url", Need(baseUrl, "base URL") };
             if (!string.IsNullOrEmpty(model)) { a.Add("--model"); a.Add(model); }
             if (!string.IsNullOrEmpty(keyEnv)) { a.Add("--api-key-env"); a.Add(keyEnv); }
-            if (allowPaid) a.Add("--allow-paid");
+            // Explicit both ways, so unticking "Allow paid API" clears allow_paid in the saved provider.
+            if (!string.IsNullOrEmpty(keyEnv) || allowPaid) a.Add(allowPaid ? "--allow-paid" : "--no-allow-paid");
             return Tail(a, vision, jobs); }
         internal static List<string> BuildAddHarnessArgs(string preset, string name, string executable,
                 string argvJson, string model, bool vision, IList<string> jobs) {
@@ -82,10 +94,21 @@ namespace DragonBreak {
             return Tail(a, vision, jobs); }
         internal static List<string> BuildProbeUrlArgs(string url, string protocol) {
             return new List<string> { "--probe-url", Need(url, "base URL"), "--protocol", Need(protocol, "protocol") }; }
-        internal static List<string> BuildTestArgs(string backend, string model) {
+        internal static List<string> BuildTestArgs(string backend, string model, string profileDir) {
             var a = new List<string> { "--test", "--backend", Need(backend, "backend") };
             if (!string.IsNullOrEmpty(model)) { a.Add("--model"); a.Add(model); }
-            a.Add("--json"); return a; }
+            a.Add("--json"); return WithProfile(a, profileDir); }
+        internal static List<string> BuildListArgs(string profileDir) { return WithProfile(new List<string> { "--json" }, profileDir); }
+        internal static List<string> BuildCanaryArgs(string profileDir) {
+            return WithProfile(new List<string> { "--agy-canary" }, profileDir); }
+        // The AGY canary record and the backend status live in the MO2 profile go uses.
+        internal static List<string> WithProfile(List<string> a, string profileDir) {
+            if (!string.IsNullOrEmpty(profileDir)) { a.Add("--profile-dir"); a.Add(profileDir); }
+            return a; }
+        internal static string ProfileDir(LauncherSettings s) {
+            if (s == null || string.IsNullOrEmpty(s.Mo2Root) || string.IsNullOrEmpty(s.Profile)) return null;
+            string dir = Path.Combine(s.Mo2Root, "profiles", s.Profile);
+            return Directory.Exists(dir) ? dir : null; }
         internal static List<string> BuildRemoveArgs(string target) {
             return new List<string> { "--remove", Need(target, "backend") }; }
         internal static List<string> BuildSetExecutableArgs(string backend, string executable) {
@@ -118,12 +141,13 @@ namespace DragonBreak {
             return b.ToString(); }
 
         // The key goes only to the Windows user environment and this process, never to JSON or argv.
-        internal static void StoreSecret(string env, string secret) {
-            if (!IsEnvName(env) || env == PaidGate) throw new ArgumentException("invalid env var name");
+        // Process first, so a slow User write (WM_SETTINGCHANGE broadcast) never leaves this process behind.
+        internal static void StoreSecret(string env, string secret, bool allowPaid) {
+            if (!IsEnvName(env)) throw new ArgumentException("invalid env var name");
             if (string.IsNullOrEmpty(secret)) throw new ArgumentException("empty key");
-            foreach (var target in new[] { EnvironmentVariableTarget.User, EnvironmentVariableTarget.Process }) {
+            foreach (var target in new[] { EnvironmentVariableTarget.Process, EnvironmentVariableTarget.User }) {
                 Environment.SetEnvironmentVariable(env, secret, target);
-                Environment.SetEnvironmentVariable(PaidGate, "1", target); } }
+                Environment.SetEnvironmentVariable(PaidGate, allowPaid ? "1" : null, target); } }
 
         internal static string Exec(string root, IList<string> args, int timeoutMs, out int code) {
             code = -1; string[] python = PythonFinder.Find(root);
@@ -153,11 +177,21 @@ namespace DragonBreak {
             if (items == null) return list;
             foreach (object m in items) { string id = m is string ? (string)m : Field(m, "id"); if (id.Length > 0) list.Add(id); }
             return list; }
+        // One banner line from "models --test --json"; null when the output has no tests row.
+        internal static string TestLine(string output) {
+            var tests = Get(Parse(output), "tests") as object[];
+            if (tests == null || tests.Length == 0) return null;
+            object t = tests[0], seconds = Get(t, "seconds");
+            string reason = Field(t, "reason").Split('\n')[0].Trim();
+            string detail = reason.Length > 0 ? reason : seconds == null ? "" :
+                Convert.ToDouble(seconds, CultureInfo.InvariantCulture).ToString("0.##", CultureInfo.InvariantCulture) + "s";
+            return Field(t, "backend") + ": " + Field(t, "status") + (detail.Length > 0 ? " (" + detail + ")" : ""); }
 
         internal static void SelfTest() {
-            foreach (string id in new[] { "strata", "abyss", "ollama", "custom-local" }) Has(LocalPresets, id);
+            foreach (string id in new[] { "strata", "abyss", "ollama", "custom-local" }) Check(Has(LocalPresets, id).Vision, "vision " + id);
             foreach (string id in new[] { "openai", "anthropic", "gemini", "openrouter", "deepseek", "custom" }) Has(CloudPresets, id);
-            foreach (string id in new[] { "pi", "claude-cli", "agy", "omp", "opencode", "gemini-cli", "aider", "custom" }) Has(HarnessPresets, id);
+            foreach (string id in new[] { "pi", "claude-cli", "agy", "omp", "opencode", "gemini-cli", "aider", "custom" })
+                Check(Has(HarnessPresets, id).Vision == (id == "pi"), "harness vision " + id);
             string p = string.Join(" ", BuildAddProviderArgs("custom-local", "abyss2", "openai", "http://127.0.0.1:8095/v1",
                 "deepseek", "", false, true, new[] { "translate", "vision" }));
             Check(p == "--add-provider custom --name abyss2 --protocol openai --base-url http://127.0.0.1:8095/v1 " +
@@ -166,17 +200,42 @@ namespace DragonBreak {
                 "OPENAI_API_KEY", true, false, new string[0]));
             Check(p.Contains("--api-key-env OPENAI_API_KEY --allow-paid --no-vision") && !p.Contains("--jobs"),
                   "BuildAddProviderArgs cloud: " + p);
+            p = string.Join(" ", BuildAddProviderArgs("openai", "openai", "openai", "https://api.openai.com/v1", "gpt-5",
+                "OPENAI_API_KEY", false, false, null));
+            Check(p.Contains("--api-key-env OPENAI_API_KEY --no-allow-paid --no-vision"), "unticked paid gate: " + p);
             Throws(delegate { BuildAddProviderArgs("openai", "o", "openai", "https://x", "", "sk-proj-abc123", true, false, null); },
                    "raw key refused as env name");
             Check(!IsEnvName("sk-abc") && !IsEnvName("AIzaSyX-1") && IsEnvName("OPENAI_API_KEY"), "env name regex");
+            foreach (string bad in new[] { "PATH", "PATHEXT", "TEMP", "TMP", "APPDATA", "LOCALAPPDATA", "USERPROFILE", "SYSTEMROOT",
+                    "WINDIR", "COMSPEC", "PYTHONPATH", "PYTHONHOME", "HOME", "HOMEDRIVE", "HOMEPATH", "OS", "USERNAME",
+                    "PROCESSOR_ARCHITECTURE", PaidGate, "SK_PROJ_ABC", "AIZASYABC", "GSK_ABC", "XAI_ABC", "HF_ABC", "GHP_ABC" }) {
+                string name = bad;
+                Check(!IsEnvName(name), "reserved env name " + name);
+                Throws(delegate { StoreSecret(name, "x", false); }, "StoreSecret refuses " + name); }
+            Throws(delegate { StoreSecret("OPENAI_API_KEY", "", true); }, "StoreSecret refuses an empty key");
             p = string.Join(" ", BuildAddHarnessArgs("opencode", "oc", "C:\\x\\opencode.cmd", "[ \"run\", \"--no-tools\" ]",
                 "", false, new[] { "translate" }));
             Check(p == "--add-harness opencode --name oc --executable C:\\x\\opencode.cmd --argv-json [\"run\",\"--no-tools\"] " +
                        "--no-vision --jobs translate", "BuildAddHarnessArgs: " + p);
             Throws(delegate { BuildAddHarnessArgs("custom", "c", "", "{\"a\":1}", "", false, null); }, "argv must be array");
             Throws(delegate { BuildAddHarnessArgs("agy", "agy", "", "", "", false, null); }, "built-in harness uses set-executable");
-            Check(string.Join(" ", BuildTestArgs("provider:abyss", "m")) == "--test --backend provider:abyss --model m --json" &&
-                  string.Join(" ", BuildTestArgs("agy", null)) == "--test --backend agy --json", "BuildTestArgs");
+            Check(string.Join(" ", BuildTestArgs("provider:abyss", "m", null)) == "--test --backend provider:abyss --model m --json" &&
+                  string.Join(" ", BuildTestArgs("agy", null, "D:\\MO2\\profiles\\Main")) ==
+                  "--test --backend agy --json --profile-dir D:\\MO2\\profiles\\Main", "BuildTestArgs");
+            Check(string.Join(" ", BuildListArgs("P")) == "--json --profile-dir P" && string.Join(" ", BuildListArgs(null)) == "--json" &&
+                  string.Join(" ", BuildCanaryArgs("P")) == "--agy-canary --profile-dir P" &&
+                  string.Join(" ", BuildCanaryArgs("")) == "--agy-canary", "list/canary profile args");
+            string mo2 = Path.Combine(Path.GetTempPath(), "dbw-models-" + Guid.NewGuid().ToString("N"));
+            var profiled = new LauncherSettings { Mo2Root = mo2, Profile = "Main" };
+            Check(ProfileDir(profiled) == null && ProfileDir(null) == null, "missing profile dir is not passed");
+            Directory.CreateDirectory(Path.Combine(mo2, "profiles", "Main"));
+            try { Check(ProfileDir(profiled) == Path.Combine(mo2, "profiles", "Main"), "profile dir"); }
+            finally { Directory.Delete(mo2, true); }
+            Check(TestLine("{\"tests\":[{\"backend\":\"provider:strata\",\"status\":\"OK\",\"seconds\":0.312,\"reason\":null}]}") ==
+                  "provider:strata: OK (0.31s)" &&
+                  TestLine("{\"tests\":[{\"backend\":\"provider:strata\",\"status\":\"UNAVAILABLE\",\"seconds\":null," +
+                           "\"reason\":\"LOCAL_PORT_CLOSED\\nmore\"}]}") == "provider:strata: UNAVAILABLE (LOCAL_PORT_CLOSED)" &&
+                  TestLine("{\"tests\":[]}") == null && TestLine("not json") == null, "TestLine");
             Check(string.Join(" ", BuildProbeUrlArgs("http://127.0.0.1:1234/v1", "openai")) ==
                   "--probe-url http://127.0.0.1:1234/v1 --protocol openai", "BuildProbeUrlArgs");
             Check(string.Join(" ", BuildRemoveArgs("pi")) == "--remove pi" &&
@@ -187,8 +246,8 @@ namespace DragonBreak {
             Check(ModelIds(Parse("[\"a\",{\"id\":\"b\"}]")).Count == 2, "model id parsing");
             using (var dialog = new ModelsDialog(new LauncherSettings(), Environment.CurrentDirectory, "en"))
                 Check(dialog.Controls.Count > 0, "ModelsDialog constructor"); }
-        private static void Has(ModelPreset[] table, string id) {
-            foreach (var p in table) if (p.Id == id) return;
+        private static ModelPreset Has(ModelPreset[] table, string id) {
+            foreach (var p in table) if (p.Id == id) return p;
             throw new InvalidOperationException("missing preset " + id); }
         private static void Throws(Action action, string label) {
             try { action(); } catch (ArgumentException) { return; }
@@ -208,21 +267,22 @@ namespace DragonBreak {
             {"jobs",new[]{"工作分派","Job routing"}}, {"saveConnect",new[]{"儲存並接入","Save & Connect"}},
             {"save",new[]{"儲存","Save"}}, {"keyEnv",new[]{"API Key 環境變數名","API key env var"}},
             {"keyValue",new[]{"API Key（不寫入檔案）","API key (never saved to files)"}},
-            {"saveEnv",new[]{"寫入 Windows 使用者環境變數（含啟用付費門檻）","Save to Windows user env (enables paid gate)"}},
+            {"saveEnv",new[]{"寫入 Windows 使用者環境變數（付費門檻依勾選）","Save to Windows user env (paid gate follows the box)"}},
             {"allowPaid",new[]{"允許付費 API","Allow paid API"}}, {"exe",new[]{"執行檔","Executable"}},
             {"browse",new[]{"瀏覽…","Browse…"}}, {"argv",new[]{"自訂參數 JSON","Custom args JSON"}},
             {"hint",new[]{"說明","Hint"}}, {"busy",new[]{"執行中，請稍候…","Working, please wait…"}},
             {"pick",new[]{"請先在清單中選取一列。","Select a row in the list first."}},
             {"confirmRemove",new[]{"確定移除 {0}？","Remove {0}?"}}, {"ok",new[]{"完成","Done"}},
             {"available",new[]{"可用後端：{0}／{1}","Available backends: {0} of {1}"}},
-            {"envSaved",new[]{"已寫入使用者環境變數 {0} 與 MODOPS_ALLOW_PAID_API=1；金鑰欄已清空。",
-                              "Saved user env var {0} and MODOPS_ALLOW_PAID_API=1; the key box was cleared."}},
-            {"badEnv",new[]{"環境變數名稱須符合 ^[A-Z][A-Z0-9_]{2,63}$，且不能是金鑰本身。",
-                            "Env var name must match ^[A-Z][A-Z0-9_]{2,63}$ and must not be the key itself."}},
+            {"envSaved",new[]{"已寫入使用者環境變數 {0}；MODOPS_ALLOW_PAID_API：{1}；金鑰欄已清空。",
+                              "Saved user env var {0}; MODOPS_ALLOW_PAID_API: {1}; the key box was cleared."}},
+            {"paidOn",new[]{"1","1"}}, {"paidOff",new[]{"已清除","cleared"}},
+            {"badEnv",new[]{"環境變數名稱須符合 ^[A-Z][A-Z0-9_]{2,63}$，不能是系統保留名稱或金鑰本身。",
+                            "Env var name must match ^[A-Z][A-Z0-9_]{2,63}$ and must not be a reserved name or the key itself."}},
             {"noKey",new[]{"請輸入 API Key。","Enter the API key."}},
             {"needExe",new[]{"內建 Harness：請瀏覽選擇執行檔，或依說明操作。","Built-in harness: browse to its executable, or follow the hint."}},
-            {"scanned",new[]{"找到 {0} 個模型","Found {0} models"}} };
-        private readonly string root, lang; private bool busy;
+            {"scanned",new[]{"找到 {0} 個模型","Found {0} models"}}, {"noModels",new[]{"未偵測到本機模型","No local models found"}} };
+        private readonly string root, lang, profileDir; private bool busy;
         private readonly ListView list = new ListView();
         private readonly Label banner = new Label(); private readonly TextBox hint = Box();
         private readonly List<FlatButton> actions = new List<FlatButton>();
@@ -236,7 +296,7 @@ namespace DragonBreak {
         private readonly FlowLayoutPanel localJobs = JobBoxes(), cloudJobs = JobBoxes(), harnessJobs = JobBoxes();
 
         internal ModelsDialog(LauncherSettings settings, string repoRoot, string language) {
-            root = repoRoot; lang = language == "en" ? "en" : "zh";
+            root = repoRoot; lang = language == "en" ? "en" : "zh"; profileDir = ModelsUI.ProfileDir(settings);
             Text = BuildInfo.DisplayName + " · " + W("title"); BackColor = Look.Background; ForeColor = Look.Text;
             Font = Look.Body(lang, 9.5f); AutoScaleMode = AutoScaleMode.Dpi; Size = new Size(980, 860);
             MinimumSize = new Size(820, 720); StartPosition = FormStartPosition.CenterParent;
@@ -366,24 +426,28 @@ namespace DragonBreak {
         private void ApplyHarness() {
             var p = (ModelPreset)harnessPreset.SelectedItem; bool builtIn = ModelsUI.IsBuiltIn(p.Id);
             harnessName.Text = p.Id; harnessExe.Text = ""; harnessArgs.Text = p.Argv;
-            harnessArgs.ReadOnly = builtIn || p.Id != "custom" && p.Argv.Length > 0;
-            harnessName.ReadOnly = builtIn; harnessModel.Enabled = !builtIn;
+            // pi keeps the verified no-tools flags Python selects; preset argv stays as shipped.
+            harnessArgs.ReadOnly = builtIn || p.Id == "pi" || p.Id != "custom" && p.Argv.Length > 0;
+            harnessName.ReadOnly = builtIn; harnessModel.Enabled = !builtIn; harnessVision.Checked = p.Vision;
             hint.Text = p.Hint; }
 
         private void SetBanner(string text, Color color) { banner.Text = text; banner.ForeColor = color; }
         private void Post(Action action) {
             try { if (IsHandleCreated && !IsDisposed) BeginInvoke(action); }
             catch (ObjectDisposedException) { } catch (InvalidOperationException) { } }
+        // One background job at a time; false when one is already running.
+        private bool SetBusy(bool on) {
+            if (on && busy) return false;
+            busy = on; UseWaitCursor = on; foreach (var b in actions) b.Enabled = !on;
+            if (on) SetBanner(W("busy"), Look.Muted);
+            return true; }
         // Runs modops.py models on a pool thread; the UI thread only formats the result.
         private void Run(List<string> args, int timeoutMs, Action<int, string> done) {
-            if (busy) return; busy = true; SetBanner(W("busy"), Look.Muted);
-            foreach (var b in actions) b.Enabled = false; UseWaitCursor = true;
+            if (!SetBusy(true)) return;
             ThreadPool.QueueUserWorkItem(delegate {
                 int code = -1; string output;
                 try { output = ModelsUI.Exec(root, args, timeoutMs, out code); } catch (Exception ex) { output = ex.Message; }
-                Post(delegate {
-                    busy = false; UseWaitCursor = false; foreach (var b in actions) b.Enabled = true;
-                    done(code, output); }); }); }
+                Post(delegate { SetBusy(false); done(code, output); }); }); }
         private void Report(int code, string output, bool refresh) {
             object parsed = ModelsUI.Parse(output); string error = ModelsUI.Field(parsed, "error");
             bool ok = code == 0 && ModelsUI.Field(parsed, "ok") != "False";
@@ -394,7 +458,7 @@ namespace DragonBreak {
             try { action(); } catch (ArgumentException ex) { SetBanner(ex.Message, Look.Failure); } }
 
         private void RefreshList() {
-            Run(new List<string> { "--json" }, 120000, (code, output) => {
+            Run(ModelsUI.BuildListArgs(profileDir), 120000, (code, output) => {
                 var rows = ModelsUI.Get(ModelsUI.Parse(output), "backends") as object[];
                 if (code != 0 || rows == null) { SetBanner(output, Look.Failure); return; }
                 list.BeginUpdate(); list.Items.Clear(); int available = 0;
@@ -406,7 +470,7 @@ namespace DragonBreak {
                     item.ForeColor = status == "AVAILABLE" ? Look.Success : Look.Muted; list.Items.Add(item); }
                 list.EndUpdate();
                 SetBanner(string.Format(W("available"), available, rows.Length), Look.Brass);
-                Run(new List<string> { "--diagnose", "--json" }, 120000, (dcode, doutput) => {
+                Run(ModelsUI.WithProfile(new List<string> { "--diagnose", "--json" }, profileDir), 120000, (dcode, doutput) => {
                     var steps = ModelsUI.Parse(doutput) as object[]; var lines = new List<string>();
                     lines.Add(string.Format(W("available"), available, rows.Length));
                     if (steps != null) foreach (object s in steps)
@@ -417,18 +481,21 @@ namespace DragonBreak {
             return list.SelectedItems[0].Text; }
         private void TestSelected() {
             string name = Selected(); if (name == null) return;
-            Run(ModelsUI.BuildTestArgs(name, null), 180000, (code, output) => Report(code, output, false)); }
+            Run(ModelsUI.BuildTestArgs(name, null, profileDir), 180000, (code, output) => {
+                string line = ModelsUI.TestLine(output);
+                if (line == null) Report(code, output, false); else SetBanner(line, code == 0 ? Look.Success : Look.Failure); }); }
         private void RemoveSelected() {
             string name = Selected(); if (name == null) return;
             if (MessageBox.Show(this, string.Format(W("confirmRemove"), name), W("title"), MessageBoxButtons.YesNo,
                                 MessageBoxIcon.Question) != DialogResult.Yes) return;
             Run(ModelsUI.BuildRemoveArgs(name), 60000, (code, output) => Report(code, output, true)); }
         private void Canary() {
-            Run(new List<string> { "--agy-canary" }, 300000, (code, output) => Report(code, output, true)); }
+            Run(ModelsUI.BuildCanaryArgs(profileDir), 300000, (code, output) => Report(code, output, true)); }
         private void ScanModels() {
             Guarded(delegate {
                 Run(ModelsUI.BuildProbeUrlArgs(localUrl.Text, (string)localProtocol.SelectedItem), 60000, (code, output) => {
-                    var models = ModelsUI.ModelIds(ModelsUI.Get(ModelsUI.Parse(output), "models"));
+                    object found = ModelsUI.Get(ModelsUI.Parse(output), "models"); var models = ModelsUI.ModelIds(found);
+                    if (models.Count == 0 && code == 0 && found is object[]) { SetBanner(W("noModels"), Look.Muted); return; }
                     if (models.Count == 0) { Report(code == 0 ? 1 : code, output, false); return; }
                     localModel.Items.Clear(); localModel.Items.AddRange(models.ToArray());
                     if (localModel.Text.Length == 0) localModel.Text = models[0];
@@ -443,16 +510,18 @@ namespace DragonBreak {
                 cloudPaid.Checked, cloudVision.Checked, Checked(cloudJobs)), 60000, (code, output) => Report(code, output, true)); }); }
         private void SaveSecret() {
             string env = cloudEnv.Text.Trim(), secret = cloudKey.Text.Trim(); cloudKey.Text = "";
-            if (!ModelsUI.IsEnvName(env) || env == ModelsUI.PaidGate) { SetBanner(W("badEnv"), Look.Failure); return; }
+            bool paid = cloudPaid.Checked;
+            if (!ModelsUI.IsEnvName(env)) { SetBanner(W("badEnv"), Look.Failure); return; }
             if (secret.Length == 0) { SetBanner(W("noKey"), Look.Failure); return; }
-            SetBanner(W("busy"), Look.Muted);
+            if (!SetBusy(true)) return;
             // SetEnvironmentVariable(User) broadcasts WM_SETTINGCHANGE and can block for seconds.
             ThreadPool.QueueUserWorkItem(delegate {
                 string error = null;
-                try { ModelsUI.StoreSecret(env, secret); } catch (Exception ex) { error = ex.GetType().Name; }
+                try { ModelsUI.StoreSecret(env, secret, paid); } catch (Exception ex) { error = ex.GetType().Name; }
                 Post(delegate {
+                    SetBusy(false);
                     if (error != null) { SetBanner(error, Look.Failure); return; }
-                    cloudPaid.Checked = true; SetBanner(string.Format(W("envSaved"), env), Look.Success); }); }); }
+                    SetBanner(string.Format(W("envSaved"), env, W(paid ? "paidOn" : "paidOff")), Look.Success); }); }); }
         private void SaveHarness() {
             string id = ((ModelPreset)harnessPreset.SelectedItem).Id, exe = harnessExe.Text.Trim();
             if (ModelsUI.IsBuiltIn(id)) {

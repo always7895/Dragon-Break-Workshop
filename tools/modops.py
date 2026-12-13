@@ -2052,7 +2052,7 @@ def _optimize_lines(res):
     if "steps" in res and "os" not in res and "audit" not in res: return [f"[optimize] restore {r['name']}: {r['status']}" for r in res["steps"]]
     osr, game = (res["os"], res["game"]) if "os" in res else (res, None)
     checks = (osr.get("audit") or osr)["checks"]
-    lines = [f"[optimize] OS/GPU {(osr.get('audit') or osr)['summary']}"] + [f"[optimize] change {n}: {c.get('current')} -> {c.get('recommended')}" for n, c in checks.items() if c.get("status") == "CHANGE"]
+    lines = [f"[optimize] OS/GPU {(osr.get('audit') or osr)['summary']}"] + ([f"[optimize] elevation {osr['elevation']}"] if osr.get("elevation") else []) + [f"[optimize] change {n}: {c.get('current')} -> {c.get('recommended')}" for n, c in checks.items() if c.get("status") == "CHANGE"]
     lines += ([f"[optimize] backup {osr['backup']}"] if osr.get("backup") else []) + [f"[optimize] {st['name']}: {st['result']['status']}" for st in osr.get("steps") or () if "result" in st]
     return lines + ([f"[optimize] in-game: {game.get('status') or 'APPLIED'}, {len(game.get('pending') or game.get('changes') or ())} setting(s) {'pending' if 'pending' in game else 'changed'}"] if game is not None else [])
 def _run_optimize(args, ctx):
@@ -2065,15 +2065,17 @@ def _run_optimize(args, ctx):
         return {**(audit or {"schema": "modops.os-optimize.v1", "checks": {}, "summary": {}}), "elevation": det}
     def _save_res(obj):
         if args.result_file:
-            _req(not _is_link(args.result_file), "refusing symlink result file")
-            write_json(args.result_file, obj)
+            rf = Path(args.result_file).absolute()
+            _req(not any(_is_link(x) for x in (rf, *rf.parents)), "refusing symlink result file")
+            _req(el.verify_safe_result_path(rf) if callable(getattr(el, "verify_safe_result_path", None)) else True, "refusing unsafe result file")
+            write_json(rf, obj)
         return obj
     want_el = not args.no_elevate and not el.is_admin()
     if args.restore_os:
         if want_el and el.can_elevate():
             need_el = hw.restore_needs_elevation(args.restore_os)
             if args.elevate or need_el:
-                code, res = el.elevate_os_optimize("restore", profile=ctx.profile, mo2=ctx.mo2, catalog=ctx.catalogue, restore_path=args.restore_os)
+                code, res = el.elevate_os_optimize("restore", profile=ctx.profile, mo2=ctx.mo2, game_root=ctx.game, catalog=ctx.catalogue, restore_path=args.restore_os)
                 os_res = res if res.get("schema") == "modops.os-optimize-restore.v1" else _elev_err(code, res)
             else: os_res = hw.restore_os_optimization(args.restore_os)
         else: os_res = hw.restore_os_optimization(args.restore_os)
@@ -2084,18 +2086,19 @@ def _run_optimize(args, ctx):
         if want_el and el.can_elevate():
             pre = hw.audit_os_optimization(ctx, include_mpo=args.include_mpo)
             if args.elevate or hw.os_needs_elevation(pre, include_mpo=args.include_mpo):
-                code, res = el.elevate_os_optimize("apply", profile=ctx.profile, mo2=ctx.mo2, catalog=ctx.catalogue, include_mpo=args.include_mpo)
+                code, res = el.elevate_os_optimize("apply", profile=ctx.profile, mo2=ctx.mo2, game_root=ctx.game, catalog=ctx.catalogue, include_mpo=args.include_mpo)
                 os_res = res if res.get("schema") == "modops.os-optimize-apply.v1" else _elev_err(code, res, pre)
             else: os_res = hw.apply_os_optimization(ctx, dry_run=False, include_mpo=args.include_mpo, backup_dir=ctx.profile_dir)
         else: os_res = hw.apply_os_optimization(ctx, dry_run=False, include_mpo=args.include_mpo, backup_dir=ctx.profile_dir)
         _save_res(os_res)
         return os_res if args.os_only else {"os": os_res, "game": _tune_with_runtime(ctx)}
     if want_el and args.elevate and el.can_elevate():
-        code, res = el.elevate_os_optimize("audit", profile=ctx.profile, mo2=ctx.mo2, catalog=ctx.catalogue, include_mpo=args.include_mpo)
+        code, res = el.elevate_os_optimize("audit", profile=ctx.profile, mo2=ctx.mo2, game_root=ctx.game, catalog=ctx.catalogue, include_mpo=args.include_mpo)
         os_res = res if res.get("schema") == "modops.os-optimize.v1" else _elev_err(code, res, hw.audit_os_optimization(ctx, include_mpo=args.include_mpo))
     else: os_res = hw.audit_os_optimization(ctx, include_mpo=args.include_mpo)
     _save_res(os_res)
     return os_res if args.os_only else {"os": os_res, "game": st.optimize_game_audit(ctx)}
+PLUGINS_LIGHT_MAX = 3800
 def compact_esl_apply(ctx, audit, *, allow_save_loss=False):
     """Reversible ESL compaction of the audit's compactable plugins: owned profile, MO2/Skyrim closed, no save using them, snapshot first."""
     from modops_compact import compact_one
@@ -2105,9 +2108,11 @@ def compact_esl_apply(ctx, audit, *, allow_save_loss=False):
     require_owned_profile(ctx)
     require_idle("compact-esl --apply")
     mods, rows, blocked = list(reversed(ordered_mods(ctx.profile_dir))), [], []
+    room = max(0, PLUGINS_LIGHT_MAX - int(audit.get("light_active") or 0))  # every compacted plugin takes a light slot
     for name in audit.get("compactable", ()):  # the winning (last) provider is the file the game loads
         if (mod := next((m for m in mods if (ctx.mo2 / "mods" / m / name).is_file()), None)) is None: blocked.append({"plugin": name, "status": "SKIPPED", "reason": "PROVIDER_NOT_FOUND"})
         elif why := save_blocker(ctx, name, owner_override=allow_save_loss, all_profiles=True): blocked.append({"plugin": name, "mod": mod, "status": "SKIPPED", "reason": why})
+        elif len(rows) >= room: blocked.append({"plugin": name, "mod": mod, "status": "SKIPPED", "reason": "LIGHT_PLUGIN_CAP_REACHED"})
         else: rows.append((name, mod))
     ctx.compact_plugins = tuple(n for n, _ in rows) if allow_save_loss else ()  # compact_one re-checks saves with the same override
     snap = snapshot(ctx, mod_files=[ctx.mo2 / "mods" / m / n for n, m in rows]) if rows else None
@@ -2127,7 +2132,7 @@ def run_health_command(args):
     elif cmd == "diagnose-crash": res = lg.diagnose_crash_log(args.log or (st.latest_crash(ctx) or {}).get("log"))
     else: res = lg.inspect_save_health(ctx)
     steps = [s.get("result") or s for s in (res.get("os") or res).get("steps") or ()] if cmd == "optimize" else ()
-    el_bad = cmd == "optimize" and (res.get("os") or res).get("elevation") in ("ELEVATION_DECLINED", "ELEVATION_FAILED", "ELEVATION_REQUIRED_NONINTERACTIVE")
+    el_bad = cmd == "optimize" and (res.get("os") or res).get("elevation") in ("ELEVATION_DECLINED", "ELEVATION_FAILED", "ELEVATION_REQUIRED_NONINTERACTIVE", "ELEVATION_ALREADY_USED")
     rc = int(el_bad or any(s.get("status") in ("FAILED", "NEEDS_ELEVATION") for s in steps) or (cmd == "save-health" and res.get("status") == "FAIL"))
     if args.json: return _log_ret(json.dumps(res, ensure_ascii=False, indent=1, default=str), rc)
     lines = [f"[compact-esl] full {res['full_active']}: direct {res['direct_esl_safe']}, compactable {res['compactable_esl']}, slots freed {res['potential_slots_freed']}; ineligible {res['reasons']}"] + ([f"[compact-esl] applied: {res['compacted']} compacted, {len(res['skipped']) + len(res['applied']) - res['compacted']} skipped; snapshot {res['snapshot']}"] if "applied" in res else []) if cmd == "compact-esl" else modops_audit.doctor_lines(res) if cmd == "doctor" else _optimize_lines(res) if cmd == "optimize" else [f"[{cmd}] {res['status']} {res.get('module') or res.get('reason') or ''} {[h['code'] for h in res.get('hints') or ()]}"] if cmd == "diagnose-crash" else [f"[save-health] {res['status']}: {len(res['saves'])} save(s)"] + [f"[save-health] {r['status']} {Path(r['file']).name}: {r['reasons']}" for r in res["saves"] if r["status"] != "PASS"]
@@ -4019,14 +4024,14 @@ def rollback_fresh_autogen(ctx, report, world):
     report["autogen_rollback"] = (rows := modops_autogen.rollback_fresh_outputs(ctx, (f"VERIFY_{world.get('status')}:{world.get('reason') or ''}" + (f"; save-check {save.get('reason')}" if save.get("status") == "FAIL" else ""))))
     for row in rows: print(f"[autogen] rolled back {row['mod']} ({row['kind']}): {row['reason']}; quarantined until its inputs change")
     return rows
-def verify_crash_diagnosis(ctx, report):
-    """VERIFY crashed: diagnose the newest crash log into one root-cause line and the go report."""
-    import modops_loggates as lg, modops_stability as st
-    try: dx = lg.diagnose_crash_log((st.latest_crash(ctx) or {}).get("log"))
+def verify_crash_diagnosis(ctx, report, since=None):
+    """VERIFY crashed: diagnose the newest crash log into one root-cause line and the go report; one older than since is [stale]."""
+    import modops_audit, modops_loggates as lg, modops_stability as st
+    try: dx = lg.diagnose_crash_log((st.latest_crash(ctx) or {}).get("log"), since=since if since is not None else modops_audit._last_clean_run(ctx))
     except Exception as exc: dx = {"status": "ERROR", "reason": type(exc).__name__}  # never masks the crash failure itself
     report["crash_diagnosis"] = dx
     cause = "; ".join(f"{k} {', '.join(dx[k][:3])}" for k in ("plugins", "assets", "formids") if dx.get(k))
-    print(f"[crash-diagnosis] {dx.get('status')}: {dx.get('faulting') or dx.get('reason')} {dx.get('module') or ''}{'; ' + cause if cause else ''}; hints {[h['code'] for h in dx.get('hints') or ()]}")
+    print(f"[crash-diagnosis]{' [stale]' if dx.get('stale') else ''} {dx.get('status')}: {dx.get('faulting') or dx.get('reason')} {dx.get('module') or ''}{'; ' + cause if cause else ''}; hints {[h['code'] for h in dx.get('hints') or ()]}")
     return dx
 def run_one_game_stage(ctx, args, entries):
     import modops_worldqa
@@ -4060,7 +4065,7 @@ def run_one_game_stage(ctx, args, entries):
         return 0
     report["advisor_enabled"] = (review := modops_worldqa.advisor_wanted(ctx, args))
     print(f"[verify] one game: kDataLoaded -> COC Riverwood -> walk {modops_worldqa.WALK_SECONDS} s -> stability {modops_worldqa.IDLE_SECONDS} s, full UI+camera QA, then Whiterun and dungeon visits")
-    l3 = bool(getattr(args, "l3", False))
+    l3, launch_ts = bool(getattr(args, "l3", False)), time.time()
     world = modops_worldqa.world_qa(ctx, review=review, save_check=(check_requested := bool(getattr(args, "save_check", False) or getattr(args, "_smoke", False) or l3)), visual_checks=not l3, l3=l3)
     if l3:
         report["l3"] = world.get("l3") or {"status": "UNVERIFIED", "reason": "NO_L3_EVIDENCE"}
@@ -4092,7 +4097,7 @@ def run_one_game_stage(ctx, args, entries):
         if world.get("status") == "CRASH" or (check_requested and report["save_check"].get("status") == "FAIL"): rollback_fresh_autogen(ctx, report, world)
         if getattr(ctx, "_lod_pending_rows", None) and world.get("status") != "CRASH" and (ctx.profile_dir / "modops-autogen-fresh.json").is_file(): print("[lod] verify did not pass with the pending LOD chain enabled (" + ", ".join(ctx._lod_pending_rows) + "); it stays pending, check it first")
         if world.get("status") == "CRASH":
-            verify_crash_diagnosis(ctx, report)
+            verify_crash_diagnosis(ctx, report, since=launch_ts)
             raise ModopsError(modops_worldqa.crash_message(world))
         return 1
     report["result"] = "VERIFY_UNVERIFIED"
@@ -4778,8 +4783,8 @@ def run_update(args):
     for m in [m for m in modops_sources.check_mirror_updates(entries) if m["name"] not in {c["name"] for c in changes}]:  # zero Nexus calls; Nexus ids stay the fallback
         print(f"[update] {m['name']}: {m['installed']} -> {m['available']} via verified non-Nexus mirror {m['mirror'].get('platform') or m['mirror']['url']}")
         changes.append(m)
-    for ch in (c for c in changes if c["source"] == "nexus"):  # a pinned newer non-Nexus mirror wins; Nexus stays the click-card fallback
-        if (pref := modops_sources.resolve_preferred_source(ch["entry"])).get("sha256") and version_newer(pref.get("tag"), ch["installed"]) and not version_newer(ch["available"], pref.get("tag")):
+    for ch in (c for c in changes if c["source"] == "nexus" and not c.get("mirror")):  # a pinned newer non-Nexus mirror wins; Nexus stays the click-card fallback
+        if (pref := modops_sources.resolve_preferred_source(ch["entry"], prefer_fresh=True)).get("sha256") and version_newer(pref.get("tag"), ch["installed"]) and not version_newer(ch["available"], pref.get("tag")):
             print(f"[update] {ch['name']}: verified non-Nexus mirror {pref.get('repo') or pref.get('platform') or pref['url']} {pref['tag']} preferred over Nexus {ch['available']}")
             ch.update(source=pref["kind"], available=pref["tag"], tag=pref["tag"], mirror=pref)
     if not args.apply: return _log_ret(f"{len(changes)} mod updates; use --apply to install verified updates", 0)
@@ -5254,7 +5259,11 @@ def run_models_command(args):
     p = models.add_cli_arguments(argparse.ArgumentParser(prog="modops.py models", description=run_models_command.__doc__))
     for flag in ("--json", "--test", "--agy-canary"): p.add_argument(flag, action="store_true")
     p.add_argument("--profile-dir")
+    p.add_argument("--profile")
     args = p.parse_args(getattr(args, "models_argv", None) or [])
+    if args.profile and not args.profile_dir:
+        ns = argparse.Namespace(profile=args.profile, catalog=str(ROOT / "config" / "modlist-catalog.json"), **dict.fromkeys(("mo2", "game_root", "ini_dir", "downloads", "download_cache", "backup_dir", "tools_dir")))
+        args.profile_dir = str(Context(ns).profile_dir)
     profile = Path(args.profile_dir) if args.profile_dir else None
     if args.agy_canary:
         res = models.agy_isolation_canary(profile)
@@ -5275,6 +5284,13 @@ def run_models_command(args):
         elif name == "systemone": model = models.SYSTEMONE_MODEL
         elif name == "claude-cli": model = next((i.get("model") for i in listing.get("jobs", {}).get("translate", ()) if i.get("backend") == "claude-cli" and i.get("model")), "claude-sonnet-5-5")
         else: model = rows[0] if rows else ""  # provider:/harness: without a model use their configured default
+        model = model.get("id") if isinstance(model, dict) else model
+        if name.startswith("provider:") and not (model := args.model or model):
+            pcfg = entry.get("provider_config") or entry
+            with contextlib.suppress(ValueError): model = next(iter(models.probe_local_models(pcfg.get("base_url"), pcfg.get("protocol") or "openai")), None)  # loopback only
+            if not model:
+                statuses.append({"backend": name, "model": None, "status": "UNAVAILABLE", "seconds": None, "reason": "NO_MODEL_CONFIGURED"})
+                continue
         if (model := args.model or model) is None and not args.backend: continue
         statuses.append({"backend": name, "model": model, "status": (res := models.run("choice" if name == "systemone" else "translate", '{"ok":true}', backend=name, model=model or None, settings=args.config, listing=listing, profile_dir=profile, timeout=15))["status"], "seconds": res.get("seconds"), "reason": res.get("error")})
     if args.json: print(json.dumps({"tests": statuses}, ensure_ascii=False, indent=2))

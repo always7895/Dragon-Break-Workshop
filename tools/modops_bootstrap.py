@@ -741,8 +741,10 @@ def seed_first_launch(*, library, ini_dir, hardware=None, read_text, is_file,
     return {"verdict": "SEEDED", "seeded": missing, "game_root": game, "resolution": f"{w}x{h}", "reason": None, "local_settings": local, **env}
 def main(argv=None):
     args = list(sys.argv[1:] if argv is None else argv)
-    if not args or args[0] != "go" or args[-1] == "--profile": return print("Use modops_bootstrap.py go --profile <profile> [go options]", file=sys.stderr) or 2
-    profile = args[args.index("--profile") + 1] if "--profile" in args else "ModOps-Main"
+    i = args.index("--profile") if "--profile" in args else None
+    dangling = i is not None and (i + 1 >= len(args) or args[i + 1].startswith("-"))  # go --profile --size 1000
+    if not args or args[0] != "go" or dangling: return print("Use modops_bootstrap.py go --profile <profile> [go options]", file=sys.stderr) or 2
+    profile = args[i + 1] if i is not None else "ModOps-Main"
     try:
         provision(Bootstrap(Path(__file__).resolve().parents[1], profile=profile))
         return __import__("modops").main(args)

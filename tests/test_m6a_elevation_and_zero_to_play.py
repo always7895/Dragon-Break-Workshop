@@ -67,10 +67,51 @@ class ElevateOsOptimize(unittest.TestCase):
         self.assertEqual("ELEVATION_FAILED", el.elevate_os_optimize("apply", profile="Main", launcher=Launcher(0, {"schema": "x" * 70000}))[1]["status"])
 
     def test_reparse_result_file_is_refused(self):
-        real = el.NativeHost.is_reparse
+        real, run = el.NativeHost.is_reparse, Launcher(0, {"schema": "modops.os-optimize-apply.v1"})
         with mock.patch.object(el.NativeHost, "is_reparse", lambda self, p: Path(p).name == RESULT or real(self, p)):
-            res = el.elevate_os_optimize("apply", profile="Main", launcher=Launcher(0, {"schema": "modops.os-optimize-apply.v1"}))
-        self.assertEqual((29, "ELEVATION_FAILED"), (res[0], res[1]["status"]))
+            res = el.elevate_os_optimize("apply", profile="Main", launcher=run)
+        self.assertEqual((29, "RESULT_UNVERIFIED", []), (res[0], res[1]["status"], run.calls))
+
+    def test_result_folder_swapped_for_a_junction_while_elevated_is_not_read(self):
+        real, swapped = el.NativeHost.is_reparse, []
+        class Swap(Launcher):
+            def __call__(self, exe, params):
+                code = super().__call__(exe, params)
+                swapped.append(1)
+                return code
+        fake = lambda self, p: bool(swapped) and Path(p).name.startswith("dbw-osopt-") or real(self, p)
+        run = Swap(0, {"schema": "modops.os-optimize-apply.v1", "steps": ["planted"]})
+        with mock.patch.object(el.NativeHost, "is_reparse", fake), mock.patch.object(el, "_read_json", side_effect=AssertionError("read")):
+            res = el.elevate_os_optimize("apply", profile="Main", launcher=run)
+        self.assertEqual((29, {"status": "RESULT_UNVERIFIED", "exit_code": 29}, 1), (res[0], res[1], len(run.calls)))
+
+    def test_symlinked_result_or_reparse_temp_base_never_prompts(self):
+        real_link, run = Path.is_symlink, Launcher(0, {"schema": "modops.os-optimize.v1"})
+        with mock.patch.object(Path, "is_symlink", lambda p: p.name == RESULT or real_link(p)):
+            self.assertEqual("RESULT_UNVERIFIED", el.elevate_os_optimize("audit", profile="Main", launcher=run)[1]["status"])
+        real, base = el.NativeHost.is_reparse, Path(tempfile.gettempdir()).absolute()
+        with mock.patch.object(el.NativeHost, "is_reparse", lambda self, p: Path(p) == base or real(self, p)):
+            self.assertEqual((29, "RESULT_UNVERIFIED"), (lambda r: (r[0], r[1]["status"]))(el.elevate_os_optimize("audit", profile="Main", launcher=run)))
+        self.assertEqual([], run.calls)
+
+    def test_game_root_is_validated_and_forwarded(self):
+        run = Launcher(0, {"schema": "modops.os-optimize.v1"})
+        el.elevate_os_optimize("audit", profile="Main", game_root=self.tmp, launcher=run)
+        self.assertEqual(["--profile", "Main", "--game-root", str(self.tmp.resolve()), "--audit"], run.calls[0][1][8:])
+        with self.assertRaisesRegex(el.ElevationError, "UNSAFE_PATH"): el.elevate_os_optimize("audit", profile="Main", game_root="C:\\Games%TEMP%", launcher=run)
+        self.assertEqual(1, len(run.calls))
+
+    def test_verify_safe_result_path(self):
+        (ok := self.tmp / RESULT).write_text("{}", encoding="utf-8")
+        self.assertTrue(el.verify_safe_result_path(ok))
+        self.assertTrue(el.verify_safe_result_path(self.tmp / "missing.json"))
+        self.assertFalse(el.verify_safe_result_path("\\\\server\\share\\r.json"))
+        real = el.NativeHost.is_reparse
+        for name in (self.tmp.name, RESULT):
+            with self.subTest(reparse=name), mock.patch.object(el.NativeHost, "is_reparse", lambda self, p, n=name: Path(p).name == n or real(self, p)):
+                self.assertFalse(el.verify_safe_result_path(ok))
+        with mock.patch.object(Path, "is_symlink", lambda p: p.name == RESULT):
+            self.assertFalse(el.verify_safe_result_path(ok))
 
     def test_invalid_action_profile_and_paths_never_prompt(self):
         run = Launcher(0, {"schema": "modops.os-optimize.v1"})
@@ -158,7 +199,7 @@ class NeedsElevation(unittest.TestCase):
         import modops
         crafted = backup(self.tmp, [{"name": "ntfs_8dot3", "previous": 0, "drive": "C:\" & calc"}])
         args = SimpleNamespace(no_elevate=False, elevate=True, restore_os=crafted, apply=False, include_mpo=False, result_file=None, os_only=True)
-        ctx = SimpleNamespace(profile="Main", mo2=Path(self.tmp), catalogue=Path(self.tmp, "cat.json"), profile_dir=Path(self.tmp))
+        ctx = SimpleNamespace(profile="Main", mo2=Path(self.tmp), game=Path(self.tmp), catalogue=Path(self.tmp, "cat.json"), profile_dir=Path(self.tmp))
         uac = Launcher(0, {"schema": "modops.os-optimize-restore.v1", "steps": [{"name": "ntfs_8dot3", "status": "RESTORED"}]})
         with mock.patch.object(el, "is_admin", return_value=False), mock.patch.object(el, "can_elevate", return_value=True), mock.patch.object(el, "_LATCH", []), mock.patch.object(el, "_shell_execute", uac):
             with self.assertRaises(ValueError): modops._run_optimize(args, ctx)
@@ -167,6 +208,7 @@ class NeedsElevation(unittest.TestCase):
             res = modops._run_optimize(args, ctx)
         self.assertEqual((1, True, "RESTORED"), (len(uac.calls), res["elevated"], res["steps"][0]["status"]))
         self.assertEqual(["--restore-os", str(args.restore_os.resolve())], uac.calls[0][1][-2:])
+        self.assertIn(["--game-root", str(Path(self.tmp).resolve())], [uac.calls[0][1][i:i + 2] for i in range(len(uac.calls[0][1]))])
 
 
 def runner(_cmd):
@@ -224,8 +266,12 @@ class BootstrapCli(unittest.TestCase):
     def test_dangling_profile_flag_stops_before_provisioning(self):
         with mock.patch.object(bs, "provision", side_effect=AssertionError("provisioned")), mock.patch("sys.stderr"):
             self.assertEqual(2, bs.main(["go", "--profile"]))
+            self.assertEqual(2, bs.main(["go", "--profile", "--size", "1000"]))
             self.assertEqual(2, bs.main(["update"]))
             self.assertEqual(2, bs.main([]))
+        with mock.patch.object(bs, "provision"), mock.patch.object(bs, "Bootstrap") as boot, mock.patch.dict(sys.modules, {"modops": SimpleNamespace(main=lambda a: 0)}):
+            self.assertEqual(0, bs.main(["go", "--profile", "Main", "--size", "1000"]))
+        self.assertEqual("Main", boot.call_args.kwargs["profile"])
 
 
 if __name__ == "__main__":

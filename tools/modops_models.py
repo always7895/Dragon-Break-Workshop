@@ -73,14 +73,18 @@ def _is_pi_wrapper(path): return path.stem.casefold() == "pi" and path.suffix.ca
 def _unwrap_pi_wrapper(found):
     """pi.cmd/.bat/.ps1 only run node on the sibling pi-launcher.js: return (node, launcher), never the wrapper."""
     launcher, node = Path(found).parent / "pi-launcher.js", _find("node")
-    if not node or Path(node).suffix.casefold() in (".cmd", ".bat", ".ps1") or not launcher.is_file() or launcher.is_symlink(): return None
-    return node, str(launcher)
+    if not node or not launcher.is_file() or (os.name == "nt" and Path(node).suffix.casefold() != ".exe"): return None
+    links = (Path(found), Path(found).parent, launcher, Path(node), Path(node).parent)
+    return None if any(x.is_symlink() or _is_reparse(x) for x in links) else (node, str(launcher))
+def _is_reparse(p):  # junctions are not is_symlink() on Windows
+    try: return bool(getattr(os.lstat(p), "st_file_attributes", 0) & 0x400)
+    except OSError: return False
 def _direct_executable(name):
     found = _find(name)
     if not found: return None
     path = Path(found)
     if os.name == "nt" and _is_pi_wrapper(path): return _unwrap_pi_wrapper(found)
-    if os.name != "nt" or path.suffix.casefold() not in (".cmd", ".bat"): return found
+    if os.name != "nt" or path.suffix.casefold() not in (".cmd", ".bat", ".ps1"): return found
     if Path(name).stem.casefold() != "claude": return None
     native = path.parent / "node_modules" / "@anthropic-ai" / "claude-code" / "bin" / "claude.exe"
     try:
@@ -406,11 +410,11 @@ def _cleanup_empty_claude_project(cwd, home=None):
         if target.is_dir() and not target.is_symlink(): target.rmdir()
     except OSError: pass
 def _lenient_json(text):
-    """Strict JSON first; else drop one leading <think>...</think> block and one ```json fence (reasoning engines)."""
+    """Strict JSON first; else drop one leading <think>...</think> block (or a prefilled one: text up to </think>) and one ```json fence."""
     try: return _parse_json(text)
     except ValueError:
-        body = re.sub(r"\A\s*<think>.*?</think>", "", text.decode("utf-8-sig") if isinstance(text, bytes) else text, count=1, flags=re.S).strip()
-        fence = re.fullmatch(r"```(?:json)?\s*(.*?)\s*```", body, re.S)
+        body = re.sub(r"\A\s*(?:<think>)?.*?</think>\s*", "", text.decode("utf-8-sig") if isinstance(text, bytes) else text, count=1, flags=re.S | re.I).strip()
+        fence = re.fullmatch(r"```(?:json)?\s*(.*?)\s*```", body, re.S | re.I)
         return _parse_json(fence.group(1) if fence else body)
 def _parse_answer(stdout, backend, *, mode="json"):
     raw = stdout.decode("utf-8-sig", errors="strict").strip()
@@ -1055,7 +1059,7 @@ _SETUP_ACTIONS = {
                            "Never paste the key into local-settings.json.",
     "LOOPBACK_API_KEY_EGRESS_BLOCKED": "A local endpoint must not receive an API key: "
                                        "remove api_key_env or open both paid gates.",
-    "AGY_CANARY_NOT_VERIFIED": "Run once: python tools/modops.py models --agy-canary",
+    "AGY_CANARY_NOT_VERIFIED": "Run once: python tools/modops.py models --agy-canary --profile-dir <MO2 profile path>",
     "ISOLATED_NO_AUTH": "Run once: " + _OMP_LOGIN_HINT,
     "NO_MODELS_IN_ISOLATED_PROFILE": "Run once: " + _OMP_LOGIN_HINT,
     "LOCAL_PORT_CLOSED": "Start your local model server (Ollama, LM Studio, llama.cpp "
@@ -1151,6 +1155,10 @@ def _prepend_jobs(block, jobs, entry):
 def _set_executable(block, key, exe):
     table = block.get("executables") if isinstance(block.get("executables"), dict) else {}
     block["executables"] = {**table, key: str(Path(exe))}
+def _sync_allow_paid(block):
+    """Gate 1 mirrors the providers: true only while one provider is approved (MODOPS_ALLOW_PAID_API=1 stays a runtime choice)."""
+    if any(isinstance(p, dict) and p.get("allow_paid") is True for p in block.get("providers") or ()): block["allow_paid"] = True
+    else: block.pop("allow_paid", None)
 def configure_provider(settings_path=None, *, pid, protocol=None, base_url=None, models=None,
                        preset=None, api_key_env=None, allow_paid=None, supports_vision=None,
                        set_jobs=None):
@@ -1178,14 +1186,13 @@ def configure_provider(settings_path=None, *, pid, protocol=None, base_url=None,
     entry = {"id": pid, "protocol": protocol, "base_url": url, "models": models,
              "supports_vision": bool(vision)}
     if key_env:
-        entry.update(api_key_env=key_env, allow_paid=True)
+        entry.update(api_key_env=key_env, allow_paid=paid is True)
     path, data, block = _load_models_block(settings_path)
     if not block.get("providers") and "endpoints" in block:
         block["providers"] = block.pop("endpoints")
     kept = [p for p in _entry_list(block, "providers", "id") if pid not in (p.get("id"), p.get("name"))]
     block["providers"] = kept + [entry]
-    if key_env and paid is True:
-        block["allow_paid"] = True  # gate 1 only: MODOPS_ALLOW_PAID_API=1 stays a runtime choice
+    _sync_allow_paid(block)
     backend = f"provider:{pid}"
     _prepend_jobs(block, set_jobs, {"backend": backend, **({"model": models[0]} if models else {})})
     write_json(path, data, sort_keys=False)
@@ -1287,6 +1294,7 @@ def remove_backend(settings_path=None, *, target):
         kept = [x for x in items if ident not in (x.get("id"), x.get("name"))]
         removed = len(kept) != len(items)
         block[key] = kept
+        if key == "providers": _sync_allow_paid(block)
     table = block.get("executables")
     if isinstance(table, dict) and target in table:
         del table[target]
@@ -1345,7 +1353,7 @@ def add_cli_arguments(p):
                   ("--set-job", {"choices": MODEL_JOBS, "help": "replace one job's backend order with --backends"}),
                   ("--backends", {"nargs": "+", "default": ()}), ("--argv-json", {"help": "harness argv after the executable"}),
                   ("--name", {}), ("--protocol", {}), ("--base-url", {}), ("--api-key-env", {}), ("--executable", {}),
-                  ("--allow-paid", {"action": "store_true"}), ("--vision", {"action": argparse.BooleanOptionalAction}),
+                  ("--allow-paid", {"action": argparse.BooleanOptionalAction}), ("--vision", {"action": argparse.BooleanOptionalAction}),
                   ("--jobs", {"nargs": "+", "choices": MODEL_JOBS, "default": ()})):
         p.add_argument(a, **kw)
     return p
@@ -1363,7 +1371,7 @@ def setup_command(args):
                 args.config, pid=args.name or args.add_provider,
                 preset=None if args.add_provider == "custom" else args.add_provider,
                 protocol=args.protocol, base_url=args.base_url, models=model, supports_vision=args.vision,
-                api_key_env=args.api_key_env, allow_paid=True if args.allow_paid else None, set_jobs=args.jobs)
+                api_key_env=args.api_key_env, allow_paid=args.allow_paid, set_jobs=args.jobs)
         elif args.add_harness:
             res = configure_harness(
                 args.config, name=args.name or args.add_harness, preset=args.add_harness, executable=args.executable,

@@ -2,11 +2,14 @@
 import os
 import re
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tools"))
 LAUNCHER = ROOT / "tools" / "launcher"
 MODELS_UI = LAUNCHER / "ModelsUI.cs"
 BUILD = LAUNCHER / "build.ps1"
@@ -46,6 +49,78 @@ class ModelsDialogSource(unittest.TestCase):
         self.assertNotIn("--api-key\"", self.src)
         store = self.src[self.src.index("internal static void StoreSecret"):self.src.index("internal static string Exec")]
         self.assertNotIn("Exec(", store)
+
+    def _body(self, start, end):
+        return self.src[self.src.index(start):self.src.index(end)]
+
+    def test_paid_gate_follows_checkbox(self):
+        # R1 Carbon P0-2 / Neon P1-1: unticking "Allow paid API" must reach Python and the env gate.
+        add = self._body("internal static List<string> BuildAddProviderArgs", "internal static List<string> BuildAddHarnessArgs")
+        self.assertIn('allowPaid ? "--allow-paid" : "--no-allow-paid"', add)
+        import argparse
+        import modops_models
+        self.assertIs(False, modops_models.add_cli_arguments(argparse.ArgumentParser()).parse_args(["--no-allow-paid"]).allow_paid)
+        store = self._body("internal static void StoreSecret", "internal static string Exec")
+        self.assertLess(store.index("EnvironmentVariableTarget.Process"), store.index("EnvironmentVariableTarget.User"))
+        self.assertIn('Environment.SetEnvironmentVariable(PaidGate, allowPaid ? "1" : null, target)', store)
+        save = self._body("private void SaveSecret", "private void SaveHarness")
+        self.assertIn("ModelsUI.StoreSecret(env, secret, paid)", save)
+        self.assertNotIn("cloudPaid.Checked = true", save)
+        self.assertLess(save.index("if (!SetBusy(true)) return;"), save.index("ThreadPool.QueueUserWorkItem"))
+        self.assertIn("SetBusy(false);", save)
+
+    def test_reserved_env_names_refused(self):
+        # R1 Carbon P1-1 / Neon P2-4: a key never overwrites PATH, TEMP, the paid gate, or uses a raw key as its name.
+        names = self._body("ReservedEnv = {", "internal static readonly ModelPreset[] LocalPresets")
+        for tok in ("PATH", "PATHEXT", "TEMP", "TMP", "APPDATA", "LOCALAPPDATA", "USERPROFILE", "SYSTEMROOT", "WINDIR",
+                    "COMSPEC", "PYTHONPATH", "PYTHONHOME", "HOME", "HOMEDRIVE", "HOMEPATH", "OS", "USERNAME",
+                    "PROCESSOR_ARCHITECTURE"):
+            self.assertIn(f'"{tok}"', names)
+        self.assertIn("PaidGate };", names)
+        for prefix in ("SK_", "AIZA", "GSK_", "XAI_", "HF_", "GHP_"):
+            self.assertIn(f'"{prefix}"', names)
+        check = self._body("internal static bool IsEnvName", "internal static bool IsBuiltIn")
+        self.assertIn("ToUpperInvariant()", check)
+        self.assertIn("Array.IndexOf(ReservedEnv, upper) >= 0", check)
+        # The self-test exercises every reserved name and prefix against IsEnvName and StoreSecret.
+        self.assertIn('Throws(delegate { StoreSecret(name, "x", false); }, "StoreSecret refuses " + name);', self.src)
+
+    def test_profile_dir_reaches_list_test_and_canary(self):
+        # R1 Carbon P1-3: the dialog reads and records AGY canary state in the MO2 profile that go uses.
+        self.assertIn("profileDir = ModelsUI.ProfileDir(settings);", self.src)
+        self.assertIn('Path.Combine(s.Mo2Root, "profiles", s.Profile)', self.src)
+        for tok in ("Run(ModelsUI.BuildListArgs(profileDir)", 'ModelsUI.WithProfile(new List<string> { "--diagnose", "--json" }, profileDir)',
+                    "Run(ModelsUI.BuildTestArgs(name, null, profileDir)", "Run(ModelsUI.BuildCanaryArgs(profileDir)"):
+            self.assertIn(tok, self.src)
+        self.assertNotIn('new List<string> { "--agy-canary" }, 300000', self.src)
+        self.assertIn('string.Join(" ", BuildCanaryArgs("P")) == "--agy-canary --profile-dir P"', self.src)
+        import modops
+        with mock.patch("modops_models.agy_isolation_canary", return_value={"status": "PASS"}) as canary:
+            self.assertEqual(0, modops.main(["models", "--agy-canary", "--profile-dir", "D:/MO2/profiles/Main"]))
+        self.assertEqual(Path("D:/MO2/profiles/Main"), canary.call_args.args[0])
+
+    def test_vision_defaults_match_python(self):
+        # R1 Carbon P2-3 / Neon P2-7: C# preset vision defaults equal modops_models.py.
+        import modops_models
+        engines = dict(re.findall(r'Engine\("([\w-]+)",[^;]*?, (true|false)\)', self.src))
+        self.assertEqual("true", engines["strata"])
+        for pid, flag in engines.items():
+            self.assertEqual(modops_models.PROVIDER_PRESETS[pid]["supports_vision"], flag == "true", pid)
+        self.assertTrue(modops_models.HARNESS_PRESETS["pi"]["supports_vision"])
+        self.assertIn('id == "pi", exe, argv, hint', self.src)
+        apply = self._body("private void ApplyHarness", "private void SetBanner")
+        self.assertIn("harnessVision.Checked = p.Vision;", apply)
+        self.assertIn('harnessArgs.ReadOnly = builtIn || p.Id == "pi"', apply)
+
+    def test_single_line_test_and_scan_banners(self):
+        # R1 Neon P3-9: test results and an empty scan show one clean line, not raw JSON.
+        test = self._body("private void TestSelected", "private void RemoveSelected")
+        self.assertIn("ModelsUI.TestLine(output)", test)
+        self.assertIn('"provider:strata: OK (0.31s)"', self.src)
+        self.assertIn('"provider:strata: UNAVAILABLE (LOCAL_PORT_CLOSED)"', self.src)
+        self.assertIn('{"noModels",new[]{"未偵測到本機模型","No local models found"}}', self.src)
+        scan = self._body("private void ScanModels", "private void SaveLocal")
+        self.assertIn('models.Count == 0 && code == 0 && found is object[]) { SetBanner(W("noModels"), Look.Muted); return; }', scan)
 
     def test_launcher_wiring(self):
         ui = (LAUNCHER / "UI.cs").read_text(encoding="utf-8")

@@ -510,7 +510,7 @@ namespace DragonBreak { internal static class Look {
         private void PostUi(Action action) { try { if (IsHandleCreated && !IsDisposed) BeginInvoke(action); }
             catch (ObjectDisposedException) { } catch (InvalidOperationException) { } }
         internal static readonly string[] ToolKeys = { "doctor", "optimize", "update", "tierExpand" };
-        internal static int NextTier(int size) { return Math.Min(10000, Math.Max(1000, size + 500)); }
+        internal static int NextTier(int size) { return Math.Min(10000, Math.Max(2000, size + 500)); }
         internal static string ToolArgs(string key, string profile, int size) { string p = " --profile " + Q(profile);
             if (key == "doctor") return "doctor" + p; if (key == "optimize") return "optimize" + p + " --apply";
             if (key == "update") return "update" + p + " --apply";

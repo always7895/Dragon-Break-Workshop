@@ -1,6 +1,6 @@
 """M6-D1 offline tests: pi harness, custom local engines, the shared models CLI and the modops.py wiring."""
 from __future__ import annotations
-import contextlib, inspect, io, json, os, tempfile, unittest
+import argparse, contextlib, inspect, io, json, os, tempfile, unittest
 from pathlib import Path
 from unittest import mock
 from fixture import FakeMO2, modops
@@ -194,6 +194,29 @@ class ModelsCliTests(TempSettings):
             self.assertEqual([("harness:off", "m1", None)], ran)
             self.assertEqual("harness:off", json.loads(out)["tests"][0]["backend"])
 
+    def test_models_profile_name_resolves_profile_dir(self):
+        with mock.patch.object(models, "detect", return_value={"backends": []}) as det, contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(0, modops.main(["models", "--profile", "Alt", "--json"]))
+        prof = det.call_args.kwargs["profile_dir"]
+        self.assertEqual(("Alt", "profiles"), (prof.name, prof.parent.name))
+
+    def test_models_test_never_sends_an_empty_provider_model(self):
+        cfg = lambda url: {"base_url": url, "protocol": "openai"}
+        listing = {"jobs": {}, "backends": [
+            {"name": "provider:local", "status": "AVAILABLE", "models": [], "provider_config": cfg("http://127.0.0.1:8095/v1")},
+            {"name": "provider:cloud", "status": "AVAILABLE", "models": [], "provider_config": cfg("https://api.example.com/v1")},
+            {"name": "provider:dict", "status": "AVAILABLE", "models": [{"id": "m-d"}]}]}
+        def probe(url, proto):
+            if "127.0.0.1" not in url: raise ValueError("only canonical localhost HTTP endpoints are permitted")
+            return ["live-1"]
+        ran = []
+        with mock.patch.object(models, "detect", return_value=listing), mock.patch.object(models, "probe_local_models", side_effect=probe), \
+                mock.patch.object(models, "run", side_effect=lambda job, prompt, **kw: ran.append((kw["backend"], kw["model"])) or {"status": "OK"}):
+            code, out = run_main(["models", "--test", "--json"])
+        self.assertEqual((1, [("provider:local", "live-1"), ("provider:dict", "m-d")]), (code, ran))
+        cloud = next(t for t in json.loads(out)["tests"] if t["backend"] == "provider:cloud")
+        self.assertEqual((None, "UNAVAILABLE", "NO_MODEL_CONFIGURED"), (cloud["model"], cloud["status"], cloud["reason"]))
+
     def test_other_commands_still_reject_unknown_flags(self):
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             modops.main(["doctor", "--bogus"])
@@ -257,6 +280,17 @@ class ModopsWiringTests(FakeMO2, unittest.TestCase):
                 modops.compact_esl_apply(self.ctx, audit)
             restore.assert_called_once_with(self.base / "snap")
 
+    def test_compact_esl_apply_stops_at_the_light_plugin_cap(self):
+        import modops_saverefs, modops_tool_engine, modops_compact
+        audit = {**self.compact_setup(), "light_active": modops.PLUGINS_LIGHT_MAX - 1}
+        with mock.patch.object(modops_tool_engine, "require_idle"), mock.patch.object(modops_saverefs, "save_blocker", return_value=None), \
+                mock.patch.object(modops_compact, "compact_one", side_effect=lambda ctx, n, provider: {"plugin": n, "status": "COMPACTED"}) as one, \
+                mock.patch.object(modops, "snapshot", return_value=self.base / "snap"):
+            res = modops.compact_esl_apply(self.ctx, audit)
+            self.assertEqual((1, {"C.esp": "LIGHT_PLUGIN_CAP_REACHED", "Gone.esp": "PROVIDER_NOT_FOUND"}),
+                             (one.call_count, {r["plugin"]: r["reason"] for r in res["skipped"]}))
+            self.assertEqual(0, modops.compact_esl_apply(self.ctx, {**audit, "light_active": 5000})["compacted"])
+
     def test_compact_esl_cli_apply_flag(self):
         import modops_audit
         with mock.patch.object(modops_audit, "audit_esl_compact_candidates", return_value={"compactable": []}), \
@@ -278,6 +312,58 @@ class ModopsWiringTests(FakeMO2, unittest.TestCase):
         self.assertIn("1 mod updates", buf.getvalue())
         self.assertEqual(1, nexus.call_count)
 
+    def test_update_resolves_only_nexus_changes_fresh(self):
+        import modops_lean, modops_sources
+        row, nx = {"name": "Mod", "kind": "nexus", "modid": 7, "version": "1.0"}, {"name": "Nx", "kind": "nexus", "modid": 8, "version": "1.0"}
+        mirror = {"name": "Mod", "source": "github", "installed": "1.0", "available": "1.2", "tag": "1.2", "entry": row,
+                  "mirror": {"kind": "github", "platform": "github", "url": "https://github.com/a/b/releases/download/1.2/x.7z", "tag": "1.2"}}
+        change = {"name": "Nx", "source": "nexus", "installed": "1.0", "available": "1.1", "entry": nx}
+        with mock.patch.object(modops, "read_catalogue", return_value=[row, nx]), mock.patch.object(modops_lean, "run"), \
+                mock.patch.object(modops, "detect_updates", return_value=[change]), \
+                mock.patch.object(modops_sources, "check_mirror_updates", return_value=[mirror]), \
+                mock.patch.object(modops_sources, "resolve_preferred_source", return_value={"kind": "nexus"}) as rps:
+            with contextlib.redirect_stdout(buf := io.StringIO()):
+                self.assertEqual(0, modops.run_update(self.args))
+        rps.assert_called_once_with(nx, prefer_fresh=True)
+        self.assertNotIn("preferred over Nexus", buf.getvalue())
+        self.assertIn("2 mod updates", buf.getvalue())
+
+    def test_optimize_latch_exhausted_fails_and_forwards_game_root(self):
+        import modops_elevate as el, modops_hardware as hw
+        audit = {"schema": "modops.os-optimize.v1", "checks": {}, "summary": {}}
+        with mock.patch.object(el, "is_admin", return_value=False), mock.patch.object(el, "can_elevate", return_value=True), \
+                mock.patch.object(el, "elevate_os_optimize", return_value=(22, {"status": "ELEVATION_ALREADY_USED", "exit_code": 22})) as eo, \
+                mock.patch.object(hw, "audit_os_optimization", return_value=audit):
+            code, out = run_main(["optimize", "--elevate", "--os-only", *self.cli])
+        self.assertEqual((1, self.ctx.game), (code, eo.call_args.kwargs["game_root"]))
+        self.assertIn("[optimize] elevation ELEVATION_ALREADY_USED", out)
+
+    def test_optimize_result_file_checks_every_ancestor(self):
+        import modops_elevate as el, modops_hardware as hw
+        (d := self.base / "res" / "deep").mkdir(parents=True)
+        args = argparse.Namespace(no_elevate=True, elevate=False, restore_os=None, apply=False, include_mpo=False, os_only=True, result_file=d / "r.json")
+        with mock.patch.object(hw, "audit_os_optimization", return_value={"checks": {}, "summary": {}}):
+            with mock.patch.object(modops, "_is_link", side_effect=lambda p: Path(p) == self.base / "res"):
+                with self.assertRaisesRegex(modops.ModopsError, "symlink"): modops._run_optimize(args, self.ctx)
+            with mock.patch.object(el, "verify_safe_result_path", return_value=False) as safe:
+                with self.assertRaisesRegex(modops.ModopsError, "unsafe"): modops._run_optimize(args, self.ctx)
+            safe.assert_called_once_with((d / "r.json").absolute())
+            modops._run_optimize(args, self.ctx)
+        self.assertTrue((d / "r.json").is_file())
+
+    def test_verify_crash_diagnosis_marks_stale_logs(self):
+        import modops_audit, modops_loggates, modops_stability
+        with mock.patch.object(modops_stability, "latest_crash", return_value={"log": "crash-0.log"}), \
+                mock.patch.object(modops_loggates, "diagnose_crash_log", return_value={"status": "DIAGNOSED", "stale": True}) as diag, \
+                mock.patch.object(modops_audit, "_last_clean_run", return_value=77.0):
+            with contextlib.redirect_stdout(buf := io.StringIO()):
+                modops.verify_crash_diagnosis(self.ctx, {}, since=123.0)
+                modops.verify_crash_diagnosis(self.ctx, {})
+        self.assertEqual([mock.call("crash-0.log", since=123.0), mock.call("crash-0.log", since=77.0)], diag.call_args_list)
+        self.assertTrue(all(line.startswith("[crash-diagnosis] [stale] DIAGNOSED") for line in buf.getvalue().splitlines()))
+        src = inspect.getsource(modops.run_one_game_stage)
+        self.assertLess(src.index("launch_ts = "), src.index("modops_worldqa.world_qa("))
+
     def test_verify_crash_diagnosis_hook(self):
         import modops_loggates, modops_stability
         dx = {"status": "DIAGNOSED", "faulting": "skse_plugin", "module": "bad.dll", "plugins": ["X.esp"], "assets": [], "formids": ["0001ABCD"], "hints": [{"code": "SKSE_PLUGIN_DLL"}]}
@@ -286,13 +372,27 @@ class ModopsWiringTests(FakeMO2, unittest.TestCase):
                 mock.patch.object(modops_loggates, "diagnose_crash_log", return_value=dx) as diag:
             with contextlib.redirect_stdout(buf := io.StringIO()):
                 modops.verify_crash_diagnosis(self.ctx, report)
-        diag.assert_called_once_with("crash-1.log")
+        diag.assert_called_once_with("crash-1.log", since=None)
         self.assertIs(dx, report["crash_diagnosis"])
         self.assertIn("skse_plugin bad.dll; plugins X.esp; formids 0001ABCD", buf.getvalue())
         with mock.patch.object(modops_stability, "latest_crash", side_effect=RuntimeError("x")), contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual("ERROR", modops.verify_crash_diagnosis(self.ctx, report)["status"])
         src = inspect.getsource(modops.run_one_game_stage)
-        self.assertLess(src.index("verify_crash_diagnosis(ctx, report)"), src.index("raise ModopsError(modops_worldqa.crash_message(world))"))
+        self.assertLess(src.index("verify_crash_diagnosis(ctx, report, since=launch_ts)"), src.index("raise ModopsError(modops_worldqa.crash_message(world))"))
+
+
+
+class EslAuditLightCount(FakeMO2, unittest.TestCase):
+    def test_light_active_counts_flagged_and_esl_plugins(self):
+        import modops_audit, test_m5c_scale_renewal_desc as m5c
+        (prof := self.ctx.profile_dir).mkdir(parents=True)
+        plugins = {"Flag.esp": m5c.esp([0x01000800], flags=0x200), "Real.esl": m5c.esp([0x01000801]), "Full.esp": m5c.esp([0x01000802]),
+                   "Off.esl": m5c.esp([0x01000803])}
+        (mod := self.mo2 / "mods" / "Pack").mkdir()
+        for name, data in plugins.items(): (mod / name).write_bytes(data)
+        (prof / "modlist.txt").write_text("+Pack\n", encoding="utf-8")
+        (prof / "plugins.txt").write_text("*Flag.esp\n*Real.esl\n*Full.esp\n", encoding="utf-8")
+        self.assertEqual((2, 1), (lambda r: (r["light_active"], r["full_active"]))(modops_audit.audit_esl_compact_candidates(self.ctx)))
 
 
 if __name__ == "__main__":

@@ -169,9 +169,12 @@ class LauncherMaintenanceTools(unittest.TestCase):
         for tok in ('ToolKeys = { "doctor", "optimize", "update", "tierExpand" }', 'return "doctor" + p', '"optimize" + p + " --apply"',
                     '"update" + p + " --apply"', '"tier-expand" + p + " --size " + NextTier(size) + " --curate"', '"-B -u tools/modops.py " +',
                     "StartRun(key)", "toolCommand = tool", "(toolCommand != null || stages.Booted)", "tools.Enabled = false", "tools.Enabled = true",
-                    "Math.Min(10000, Math.Max(1000, size + 500))", "addMods.Enabled = false;"):
+                    "Math.Min(10000, Math.Max(2000, size + 500))", "addMods.Enabled = false;"):
             self.assertIn(tok, self.ui)
         self.assertIn('LauncherForm.ToolArgs("tierExpand", "Main", 1500) == "tier-expand --profile \\"Main\\" --size 2000 --curate"', self.program)
+        # curate_tier_batch accepts 2000..10000 only, so Smoke (0) and tier 1000 must expand to 2000.
+        self.assertIn("LauncherForm.NextTier(0) == 2000 && LauncherForm.NextTier(1000) == 2000", self.program)
+        self.assertNotIn("Math.Max(1000, size + 500)", self.ui)
         src = [(LAUNCHER / n).read_text(encoding="utf-8") for n in ("Program.cs", "UI.cs", "Runtime.cs", "Icon.cs", "AddMods.cs")]
         self.assertLess(sum(len(t.splitlines()) for t in src), 2000)
         import modops
