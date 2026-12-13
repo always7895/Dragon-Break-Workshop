@@ -276,13 +276,30 @@
     {"nexus_category": "Audio", "category": "10 Audio, music, immersion", "quota": 20},
     {"nexus_category": "Immersion", "category": "10 Audio, music, immersion", "quota": 25},
     {"nexus_category": "Armour", "category": "11 Armour, weapons, items (distributed by SPID/KID)", "quota": 15},
-    {"nexus_category": "Weapons", "category": "11 Armour, weapons, items (distributed by SPID/KID)", "quota": 15}
+    {"nexus_category": "Weapons", "category": "11 Armour, weapons, items (distributed by SPID/KID)", "quota": 15},
+    {"nexus_category": "Quests and Adventures", "category": "9 Quests, new lands, dungeons, followers", "quota": 30},
+    {"nexus_category": "Dungeons", "category": "9 Quests, new lands, dungeons, followers", "quota": 20},
+    {"nexus_category": "Followers & Companions", "category": "9 Quests, new lands, dungeons, followers", "quota": 20},
+    {"nexus_category": "Locations - New", "category": "9 Quests, new lands, dungeons, followers", "quota": 20},
+    {"nexus_category": "Locations - Enhanced", "category": "3 Textures: landscape, architecture, clutter", "quota": 15},
+    {"nexus_category": "Player Homes", "category": "9 Quests, new lands, dungeons, followers", "quota": 10},
+    {"nexus_category": "Hair and Face", "category": "6 NPC and creature appearance, AI, behaviour", "quota": 15},
+    {"nexus_category": "Clothing and Accessories", "category": "11 Armour, weapons, items (distributed by SPID/KID)", "quota": 15},
+    {"nexus_category": "Items and Objects - Player", "category": "11 Armour, weapons, items (distributed by SPID/KID)", "quota": 15},
+    {"nexus_category": "Magic - Gameplay", "category": "8 Gameplay: perks, magic, economy, survival, alchemy, smithing", "quota": 20},
+    {"nexus_category": "Crafting", "category": "8 Gameplay: perks, magic, economy, survival, alchemy, smithing", "quota": 15},
+    {"nexus_category": "Books and Scrolls", "category": "10 Audio, music, immersion", "quota": 10},
+    {"term": "SkyPatcher", "category": "1 Fixes, engine and SKSE frameworks", "quota": 10},
+    {"term": "PBR", "category": "3 Textures: landscape, architecture, clutter", "quota": 15}
   ],
   "exclude_patterns": [
     "\\bVR\\s+only\\b",
     "\\bLE\\s+only\\b",
     "\\b1\\.5\\.97\\s+only\\b",
     "\\bENB\\s+only\\b",
-    "\\b(?:CHS|Simplified Chinese|Trad(?:itional)?\\s+Chinese\\s+translation)\\b"
+    "\\b(?:CHS|Simplified Chinese|Trad(?:itional)?\\s+Chinese\\s+translation)\\b",
+    "\\b(?:racemenu|cbbe|bodyslide|char(?:acter)?|face)\\s+preset\\b",
+    "\\b(?:save\\s*game|savegame|reshade|enb\\s+preset)\\b",
+    "\\b(?:wabbajack|modlist)\\b"
   ]
 }

@@ -285,6 +285,8 @@ def nexus_query(query, variables):
             retry = exc.headers.get("Retry-After", "") if exc.headers else ""
             try: delay = float(retry)
             except (TypeError, ValueError): delay = 2**attempt
+            if not (delay == delay and abs(delay) < 1e9): delay = 2**attempt
+            if delay > 120: raise ModopsError(f"Nexus metadata API rate limited (Retry-After {int(delay)}s); resume later with --cache") from None
             _nexus_next_call = time.monotonic() + min(120, max(2, delay))
         except (urllib.error.URLError, OSError, ValueError) as exc:
             if attempt == 4: raise ModopsError("Nexus metadata unavailable: " + type(exc).__name__) from None
@@ -5376,13 +5378,16 @@ def run_tier_expand_command(args):
     if args.plan_ceiling:
         rep = size.scale_ceiling_report(ctx)
         return _log_ret(json.dumps(rep, ensure_ascii=False, indent=2) if args.json else f"[tier-expand] scale ceiling: tier {rep['current_tier']} -> safe auto max {rep['safe_auto_max_tier']} (binding {rep['binding_limit']}); full {rep['full']}/{rep['full_cap']}, light {rep['light']}/{rep['light_cap']}, RefHandles {rep['ref_handles'] or '?'}/{rep['ref_handles_cap']}, hardware max {rep['hardware_recommended_max_tier'] or '?'}", 0)
+    up, tex, zero = (getattr(args, k, None) for k in ("include_tier_upgrades", "texture_tier", "zero_full_slots"))
     if args.curate_to is not None:
         _req(not (args.curate or args.promote or args.execute or args.size or args.output or args.evidence), "--curate-to cannot combine with --curate/--promote/--execute/--size/--output/--evidence")
-        rep = src.curate_to_tier(ctx, args.curate_to, max_calls_per_wave=args.max_calls_per_wave, discover=not args.no_discover, click_output=args.click_output, apply=bool(args.apply), include_4k_upgrades=args.include_4k, cache_dir=args.cache, global_first=not args.no_global, global_sources_path=args.global_sources)
+        rep = src.curate_to_tier(ctx, args.curate_to, max_calls_per_wave=args.max_calls_per_wave, discover=not args.no_discover, click_output=args.click_output, apply=bool(args.apply), include_4k_upgrades=args.include_4k, cache_dir=args.cache, global_first=not args.no_global, global_sources_path=args.global_sources,
+                                include_tier_upgrades=bool(up), texture_tier=tex, zero_full_slots=bool(zero))
         click = rep.get("click_page") or {}
         rc = 0 if rep.get("all_grow_ok") else 1
-        return _log_ret(json.dumps(rep, ensure_ascii=False, indent=2) if args.json else f"[tier-expand] curate-to {args.curate_to}: {len(rep.get('waves') or ())} wave(s), curated {rep.get('total_curated', 0)}, global auto-direct {rep.get('global_auto_direct', 0)}, click page {click.get('path') or '-'} ({click.get('count', 0)})", rc)
-    _req(not (args.include_4k or args.no_discover), "--include-4k/--no-discover require --curate-to")
+        return _log_ret(json.dumps(rep, ensure_ascii=False, indent=2) if args.json else f"[tier-expand] curate-to {args.curate_to}: {len(rep.get('waves') or ())} wave(s), curated {rep.get('total_curated', 0)}, global auto-direct {rep.get('global_auto_direct', 0)}, click page {click.get('path') or '-'} ({click.get('count', 0)})" + (f"; {rep['hardware_advisory']}" if rep.get("hardware_advisory") else ""), rc)
+    _req(not (args.include_4k or args.no_discover or up or tex or zero),
+         "--include-4k/--include-tier-upgrades/--no-discover/--texture-tier/--zero-full-slots require --curate-to")
     _req(not (args.curate and args.promote), "choose either --curate or --promote")
     _req(not (args.curate and args.execute or args.promote and args.apply), "--curate writes with --apply, --promote with --execute")
     _req(args.curate or args.promote or not (args.apply or args.execute), "--apply/--execute need --curate or --promote")
@@ -5476,7 +5481,8 @@ def main(argv=None):
         ("diagnose-crash", False, lambda s: (s.add_argument("--log", type=Path), flags(s, "--json"))), *((c, False, lambda s: flags(s, "--json")) for c in ("save-health", "doctor")),
         ("compact-esl", False, lambda s: flags(s, "--json", "--apply", "--allow-save-loss")),
         ("tier-expand", True, lambda s: (flags(s, "--curate", "--apply", "--promote", "--execute", "--no-global", "--plan-ceiling", "--json"), opts(s, "--evidence", "--click-output", "--output", "--cache", "--global-sources"), s.add_argument("--target-count", type=int, default=500), s.add_argument("--max-calls", type=int, default=50),
-                                         flags(s, "--include-4k", "--no-discover"), s.add_argument("--curate-to", type=int), s.add_argument("--max-calls-per-wave", type=int, default=120))),
+                                         flags(s, "--include-4k", "--no-discover", "--include-tier-upgrades", "--zero-full-slots"), s.add_argument("--curate-to", type=int),
+                                         s.add_argument("--texture-tier", choices=TEXTURE_TIERS), s.add_argument("--max-calls-per-wave", type=int, default=120))),
     ):
         setup((sp := subs.add_parser(cname, parents=[size_parent] if has_parent else [])))
         add_ctx(sp)

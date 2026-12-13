@@ -133,6 +133,30 @@ def _dl_index(ctx):
                 idx["by_mod"].setdefault(mid := int(m1.group(1)), p)
                 if (m2 := re.search(r"^fileID=(\d+)", mt, re.M)) and int(m2.group(1)) > 0: idx["by_id"].setdefault((mid, int(m2.group(1))), p)
     return idx
+# Offline UI for the click page: search, category filter, clicked marks kept in localStorage. Opens nothing by itself.
+_CLICK_UI = """<style>body{font:15px system-ui,sans-serif;margin:1.5em;max-width:62em}
+#bar>*{margin:0 .6em .6em 0}li.done>a{color:#777;text-decoration:line-through}</style>
+<div id="bar"><input id="q" type="search" placeholder="Search" aria-label="Search">
+<select id="cat" aria-label="Category"><option value="">All categories</option></select>
+<label><input id="hide" type="checkbox"> Hide clicked</label> <span id="prog" role="status"></span></div>"""
+_CLICK_JS = """<script>
+(function () {
+  var C = %s, K = "dbw-click:" + location.pathname, d = {}, $ = document.getElementById.bind(document)
+  var L = [].slice.call(document.querySelectorAll("ol>li")), q = $("q"), s = $("cat"), h = $("hide")
+  try { d = JSON.parse(localStorage.getItem(K) || "{}") } catch (e) {}
+  Array.from(new Set(C)).filter(Boolean).sort().forEach(function (c) {
+    var o = document.createElement("option"); o.value = o.textContent = c; s.appendChild(o) })
+  function draw() {
+    var n = 0, t = q.value.toLowerCase()
+    L.forEach(function (li, i) {
+      var on = !!d[li.firstChild.href]; n += on; li.classList.toggle("done", on)
+      li.hidden = (t && li.textContent.toLowerCase().indexOf(t) < 0) || (s.value && C[i] !== s.value) || (h.checked && on) })
+    $("prog").textContent = n + "/" + L.length + " clicked" }
+  L.forEach(function (li) { li.firstChild.addEventListener("click", function () {
+    d[this.href] = 1; try { localStorage.setItem(K, JSON.stringify(d)) } catch (e) {} draw() }) })
+  ;[q, s, h].forEach(function (e) { e.addEventListener("input", draw); e.addEventListener("change", draw) }); draw()
+})()
+</script>"""
 def write_click_list_html(path, title, rows):
     """Write an owner-click HTML page + sidecar JSON; performs zero downloads (Nexus ToS 11)."""
     from modops_shared import atomic_replace_bytes
@@ -142,9 +166,11 @@ def write_click_list_html(path, title, rows):
         url = r.get("url") or _nx_files(mid, fid)
         note = html.escape(str(r.get("reason") or r.get("category") or ""), quote=False)
         items.append(f'<li><a href="{html.escape(url, quote=True)}" target="_blank" rel="noopener noreferrer">{html.escape(str(r.get("name") or url), quote=False)}</a>' + (f" ({note})" if note else "") + "</li>")
+    cats = json.dumps([str(r.get("category") or "") for r in rows], ensure_ascii=False).replace("<", "\\u003c")
     body = ["<!doctype html>", '<html lang="en"><meta charset="utf-8">', f"<title>{html.escape(title, quote=False)}</title>",
             f"<h1>{html.escape(title, quote=False)}</h1>", "<p>Owner clicks only: open each file link on Nexus Mods to download into MO2.</p>",
-            f"<p>Total items: {len(items)}</p>", ("<ol>\n" + "\n".join(items) + "\n</ol>") if items else "<p>No pending owner clicks.</p>", "</html>"]
+            f"<p>Total items: {len(items)}</p>", *((_CLICK_UI, "<ol>\n" + "\n".join(items) + "\n</ol>", _CLICK_JS % cats)
+                                                   if items else ("<p>No pending owner clicks.</p>",)), "</html>"]
     atomic_replace_bytes(out, ("\n".join(body) + "\n").encode("utf-8"), make_parents=True)
     side = out.with_name(out.stem + ".sidecar.json") if out.suffix.casefold() == ".json" else out.with_suffix(".json")
     atomic_replace_bytes(side, (json.dumps({"title": title, "count": len(rows), "rows": rows}, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
@@ -180,12 +206,28 @@ def _batch_mod_contents(pairs, *, query_fn, contents_fn, calls, cap):  # None: N
     frag = lambda j, p: f'a{j}:modFileContents(filter:{{fileId:[{{value:{p[1]}}}],gameId:[{{value:1704}}]}},count:1){{totalCount}} c{j}:modFileContents(filter:{{op:AND,fileId:[{{value:{p[1]}}}],gameId:[{{value:1704}}],filter:{_ORS}}},count:60){{nodes{{modId filePath}}}}'
     return _batched(pairs, contents_fn and (lambda p: contents_fn(*p)), frag, lambda res, j: ((res.get(f"c{j}") or {}).get("nodes") or []) if (res.get(f"a{j}") or {}).get("totalCount") else None,
                     key=lambda p: p[1], query_fn=query_fn, calls=calls, cap=cap)
-def _pick_main(files):
+TEX_TIERS = ("1K", "2K", "4K")
+_TEX_SCORE = {"4K": (("pbr", 60), ("4k", 50), ("2k", 20), ("1k|performance|lite", -20)),
+              "2K": (("2k", 50), ("pbr", 30), ("4k", -15), ("1k", -10)),
+              "1K": (("1k|performance|lite", 50), ("2k", 10), ("4k|8k", -40))}
+_PLUGIN_SCORE = (("esl|espfe", 35), ("no[ _-]?esps?|pluginless", 40))
+def _tex_score(f, tier):
+    lbl = " ".join(str(f.get(k) or "") for k in ("name", "description", "version")).casefold()
+    return sum(w for rx, w in _TEX_SCORE[tier] + _PLUGIN_SCORE if re.search(rf"(?<![a-z0-9])(?:{rx})(?![a-z0-9])", lbl))
+def _pick_main(files, texture_tier=None):
+    """The main file; a texture_tier (1K/2K/4K) prefers the variant matching the hardware, then ESL or pluginless builds."""
     norm = [{**f, "fileId": f.get("fileId", f.get("file_id"))} for f in (files or ()) if isinstance(f, dict)]
-    if (ch := add.choose_file(norm)[0]): return ch
     mains = [f for f in norm if str(f.get("category", f.get("categoryId", ""))).upper() in add.MAIN and type(f.get("fileId")) is int and f["fileId"] > 0]
     ok = [f for f in mains if not _bad_rt(" ".join(str(f.get(k) or "") for k in ("name", "version")), str(f.get("name") or ""))]
+    if texture_tier in _TEX_SCORE and ok: return max(ok, key=lambda f: (_tex_score(f, texture_tier), f["fileId"]))
+    if (ch := add.choose_file(norm)[0]): return ch
     return max(ok or mains, key=lambda f: f["fileId"]) if (ok or mains) else None
+def _hw_recs(ctx):  # recommendations of modops-hardware-report.json; {} when absent or unreadable
+    try: rec = json.loads((Path(ctx.profile_dir) / "modops-hardware-report.json").read_text(encoding="utf-8-sig")).get("recommendations")
+    except (OSError, ValueError, TypeError, AttributeError): return {}
+    return rec if isinstance(rec, dict) else {}
+def _resolve_texture_tier(ctx, override=None):
+    return override if override in TEX_TIERS else (t if (t := _hw_recs(ctx).get("texture_tier")) in TEX_TIERS else None)
 CURATE_CALL_MAX, CURATE_CACHE = 600, "modops.curation-cache.v1"
 def _cache_row_ok(r):  # a resumed cache row must carry every field the batch reads, in its type
     num = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)
@@ -270,7 +312,7 @@ def _curate_global_first(ctx, catalogue, rules, existing, target_tier, target_co
         got = inspect_plugins_fn(row, pref) if inspect_plugins_fn else None
         scanned = isinstance(got, list) or row.get("plugins_verified") is True
         plugs = [p for p in (got if isinstance(got, list) else row.get("plugins") or ()) if isinstance(p, str)]
-        esl = all(p.casefold().endswith(".esl") for p in plugs)
+        esl = row.get("esl") is True or all(p.casefold().endswith(".esl") for p in plugs)  # verified ESL-flagged .esp
         if any(p.casefold() in used_plugs for p in plugs): continue
         if not esl and max_non_esl is not None and used[0] + len(plugs) > max_non_esl: continue
         if esl and plugs and light_left is not None and used[1] + len(plugs) > light_left: continue
@@ -301,9 +343,9 @@ def curate_tier_batch(ctx, target_tier=2000, *, target_count=500, discover=True,
                       output_path=None, click_output=None, apply=False, query_fn=None,
                       files_fn=None, contents_fn=None, slots_path=None, github_fn=None,
                       cache_path=None, global_first=True, global_sources_path=None, http_json=None,
-                      author_repos_fn=None, inspect_plugins_fn=None):
+                      author_repos_fn=None, inspect_plugins_fn=None, texture_tier=None, zero_full_slots=False):
     """Curate an ESL-biased (>90%) +500 tier batch (2000..size_max): global auto-download communities first,
-    Nexus GraphQL fallback."""
+    Nexus GraphQL fallback. texture_tier picks hardware-matched main files; zero_full_slots admits no Full plugin."""
     import modops, modops_size as size
     from modops_shared import atomic_replace_bytes, read_json_or, write_json
     cat_path = Path(ctx.catalogue)
@@ -324,6 +366,7 @@ def curate_tier_batch(ctx, target_tier=2000, *, target_count=500, discover=True,
         [e for e in existing if e.get("enabled", True) and e.get("tier", 1000) <= target_tier], ctx
     )
     max_non_esl = min(max(0, 244 - base_bud["full"]), target_count // 10)
+    if zero_full_slots or target_tier >= 2500 and 244 - base_bud["full"] <= 40: max_non_esl = 0  # Full headroom stays for patches
     light_left = max(0, 3800 - base_bud["light"])
     mo2 = getattr(ctx, "mo2", None)
     out_file = Path(output_path) if output_path else (Path(mo2) / "modops" / f"tier-{target_tier}-batch.json" if mo2 and apply else None)
@@ -379,7 +422,7 @@ def curate_tier_batch(ctx, target_tier=2000, *, target_count=500, discover=True,
         for row in cats:
             if calls[0] >= explore or sum(eligible(int(k), r) and "has_contents" not in r for k, r in pool.items()) >= nx_target * 2: break
             key, quota, made = key_of(row), quota_of(row), calls[0]
-            n, off = max(1, min(100, round(2 * nx_target * quota / qsum))), cache["offsets"].get(key, 0)
+            n, off = max(1, min(50, round(2 * nx_target * quota / qsum))), cache["offsets"].get(key, 0)  # GraphQL v2 pages 50
             raw = _gql_category_mods(qfn, row.get("nexus_category"), term=row.get("term"), count=n,
                                      calls=calls, cap=cap, offset=off, raw=True)
             if calls[0] > made and not raw: cache["exhausted"].append(key)  # past the last page: never paged again
@@ -399,7 +442,7 @@ def curate_tier_batch(ctx, target_tier=2000, *, target_count=500, discover=True,
         f_cap = max(calls[0], cap - c_res) if cap - calls[0] > c_res else calls[0] + max(1, (cap - calls[0]) // 2)
         fm = _batch_mod_files(f_need, query_fn=qfn, files_fn=files_fn, calls=calls, cap=f_cap)
         for m in (m for m in f_need if m in fm):
-            if (ch := _pick_main(fm[m])):
+            if (ch := _pick_main(fm[m], texture_tier)):
                 pool[str(m)].update(fileid=ch["fileId"], file_name=str(ch.get("name") or ""), file_version=ch.get("version"))
             else:
                 pool[str(m)].update(fileid=None, rejected_reason="NO_MAIN_FILE")
@@ -479,13 +522,20 @@ def curate_tier_batch(ctx, target_tier=2000, *, target_count=500, discover=True,
             "cache_file": str(cache_file) if cache_file else None, "cached_mods": len(pool),
             "click_page": click_written, "click_count": len(click_rows)}
 def curate_to_tier(ctx, target_tier=4000, *, step_budget=None, max_calls_per_wave=120, discover=True,
-                   click_output=None, apply=False, include_4k_upgrades=False, cache_dir=None, **batch_kw):
+                   click_output=None, apply=False, include_4k_upgrades=False, cache_dir=None, include_tier_upgrades=False,
+                   texture_tier=None, zero_full_slots=False, **batch_kw):
     """curate_tier_batch wave by wave (2000, 2500 .. target_tier) on a scratch catalogue copy, one owner click page
-    for all waves; apply writes the grown catalogue once. batch_kw goes to every wave (query_fn, github_fn, ...)."""
+    for all waves; apply writes the grown catalogue once. batch_kw goes to every wave (query_fn, github_fn, ...).
+    The texture tier is texture_tier, else 4K with include_4k_upgrades, else the hardware report's."""
     import copy, shutil, tempfile, modops, modops_size as size
     from modops_shared import atomic_replace_bytes
     cat_path = Path(ctx.catalogue)
     unit = _tier_policy(json.loads(cat_path.read_bytes().decode("utf-8-sig")), target_tier)["size_unit"]
+    if texture_tier not in (None, *TEX_TIERS): raise ValueError(f"texture_tier must be one of {TEX_TIERS}")
+    eff_tier = "4K" if include_4k_upgrades and texture_tier is None else _resolve_texture_tier(ctx, texture_tier)
+    rec_max = _hw_recs(ctx).get("recommended_max_tier")
+    advisory = (f"tier {target_tier} exceeds the hardware recommended max tier {rec_max}"
+                if type(rec_max) is int and target_tier > rec_max else None)
     mo2, waves, clicks, keys, staged = getattr(ctx, "mo2", None), [], [], set(), []
     def add_click(r):
         if (k := (r.get("modid"), r.get("fileid")) if r.get("modid") else r.get("url")) not in keys:
@@ -503,19 +553,21 @@ def curate_to_tier(ctx, target_tier=4000, *, step_budget=None, max_calls_per_wav
             out = Path(tmp) / f"tier-{t}.json"
             rep = curate_tier_batch(wctx, t, target_count=min(step_budget or unit, t - have), discover=discover, max_calls=max_calls_per_wave,
                                     output_path=out, click_output=Path(tmp) / f"click-{t}.html", apply=True,  # scratch copy only
-                                    cache_path=Path(cache_dir) / f"tier-{t}-batch.cache.json" if cache_dir else None, **batch_kw)
+                                    cache_path=Path(cache_dir) / f"tier-{t}-batch.cache.json" if cache_dir else None,
+                                    texture_tier=eff_tier, zero_full_slots=zero_full_slots, **batch_kw)
             waves.append({"tier": t, "global_auto_direct": rep["source_breakdown"]["global_auto_direct"],
                           **{k: rep[k] for k in ("count", "auto_direct", "click_count", "grow_ok", "grow_error", "api_calls", "call_budget")}})
             if not rep["grow_ok"]: break  # failed wave never leaks into click page or totals
             for r in json.loads((Path(tmp) / f"click-{t}.json").read_text(encoding="utf-8"))["rows"]: add_click(r)
             staged.append((t, out))
-        if include_4k_upgrades:
+        if include_4k_upgrades or include_tier_upgrades:
+            up = eff_tier or "2K"
             rows = {e["name"]: e for e in load()["entries"] if isinstance(e, dict) and e.get("enabled", True)
                     and e.get("variants") and type(e.get("modid")) is int}
             got = _dl_index(ctx)["by_id"]
-            for ch in modops.texture_variants(list(rows.values()), "4K")[0]:
+            for ch in modops.texture_variants(list(rows.values()), up)[0]:
                 if (mid := rows[ch["name"]]["modid"], fid := ch["planned_fileid"]) not in got:
-                    add_click({"modid": mid, "fileid": fid, "name": ch["name"], "url": _nx_files(mid, fid), "reason": "4K_TEXTURE_UPGRADE"})
+                    add_click({"modid": mid, "fileid": fid, "name": ch["name"], "url": _nx_files(mid, fid), "reason": f"{up}_TEXTURE_UPGRADE"})
         ran = [w for w in waves if "skipped" not in w]
         grown = [w for w in ran if w["grow_ok"]]
         applied = bool(apply and grown)  # commit only waves that passed grow_plan
@@ -531,7 +583,7 @@ def curate_to_tier(ctx, target_tier=4000, *, step_budget=None, max_calls_per_wav
     return {"schema": "modops.multiwave-curation.v1", "target_tier": target_tier, "waves": waves,
             "total_curated": total("count"), "total_auto_direct": total("auto_direct"), "global_auto_direct": total("global_auto_direct"),
             "click_count": len(clicks), "click_page": {"path": str(page) if page else None, "count": len(clicks)},
-            "applied": applied, "all_grow_ok": all_ok}
+            "applied": applied, "all_grow_ok": all_ok, "texture_tier": eff_tier, "hardware_advisory": advisory}
 def _cand_from_entry(e, cid, *, quality_tier=1, supersedes=(), save_safe=True, pin_verified=True):
     plugs = [p for p in e.get("plugins", ()) if isinstance(p, str)]
     esl = not plugs or e.get("light") is True or e.get("esl") is True or all(p.casefold().endswith(".esl") for p in plugs)
