@@ -218,7 +218,10 @@ def powershell_exe():
     return Path(buf.value, "WindowsPowerShell", "v1.0", "powershell.exe")
 def launch_elevated(ps1, task_path, task_sha, *, rollback=False): return _shell_execute(powershell_exe(), elevated_args(ps1, _sha256(ps1), task_path, task_sha, rollback=rollback))
 def _clean(val):
-    if not SAFE_RE.match(s := str(Path(val).resolve())): raise ElevationError(f"UNSAFE_PATH: {s!r}")
+    if str(val).startswith(("\\\\", "//")): raise ElevationError(f"UNSAFE_PATH: {val!r}")
+    try: s = str(Path(val).resolve())
+    except OSError: raise ElevationError(f"UNSAFE_PATH: {val!r}") from None
+    if not SAFE_RE.match(s): raise ElevationError(f"UNSAFE_PATH: {s!r}")
     return s
 def _no_reparse_chain(path, host=None):
     """True when path and every parent is neither a junction nor a symlink (checked on the literal path, not resolve())."""
