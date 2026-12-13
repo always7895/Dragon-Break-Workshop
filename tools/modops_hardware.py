@@ -122,6 +122,8 @@ class DxgiDisplayBackend:
         finally: _api("kernel32", "CloseHandle", w.BOOL, w.HANDLE)(handle)
         return bool(out[2] & 0xFF) if ok and n.value >= 9 else None
     def autohdr_enabled(self, game_exe=None): return read_autohdr(game_exe)
+_AUTOHDR_TOKEN_RE = re.compile(r"(?:^|;)\s*AutoHDREnable=(\d+)\s*(?=;|\Z)", re.I)
+_AUTOHDR_EXE_RE = re.compile(r"^[A-Za-z]:\\(?:[^<>:\"/\\|?*\x00-\x1f]+\\)*skyrimse\.exe\Z", re.I)
 def read_autohdr(game_exe=None, *, values=None):
     """Auto HDR: the SkyrimSE.exe entry overrides the global one; bit 0 of AutoHDREnable switches it (2097 on, 2096 off)."""
     if values is None:
@@ -134,7 +136,7 @@ def read_autohdr(game_exe=None, *, values=None):
                     values[name.casefold()] = str(value)
         except OSError: pass
     app_val, glob_val = values.get(str(game_exe or "").casefold()), values.get(AUTOHDR_GLOBAL.casefold())
-    m = re.search(r"AutoHDREnable=(\d+)", app_val or "") or re.search(r"AutoHDREnable=(\d+)", glob_val or "")
+    m = _AUTOHDR_TOKEN_RE.search(app_val or "") or _AUTOHDR_TOKEN_RE.search(glob_val or "")
     return None if (app_val is None and glob_val is None) else bool(m and int(m.group(1)) & 1)
 def auto_hdr_policy(display, *, cs_hdr, autohdr):
     """Windows Auto HDR and Community Shaders HDR would tone-map the same frame twice: never both."""
@@ -296,11 +298,13 @@ def _reg_read(hive, key, name):
             return (b"" if v is None else v) if t == winreg.REG_BINARY else v if t in (winreg.REG_DWORD, winreg.REG_SZ) else {"regtype": t}
     except FileNotFoundError: return None
 def _autohdr_writable(hive, key, name):
-    return hive == "HKCU" and key == AUTOHDR_KEY and isinstance(name, str) and name.casefold().endswith("\\skyrimse.exe") and not any(c in name for c in "\r\n\x00")
+    return (hive == "HKCU" and key == AUTOHDR_KEY and isinstance(name, str) and len(name) <= 512
+            and _AUTOHDR_EXE_RE.fullmatch(name) is not None
+            and not any(seg in (".", "..") for seg in name.split("\\")))
 def _sz_ok(v): return v is None or isinstance(v, str) and len(v) <= 512 and "\x00" not in v
 def _autohdr_off_value(prev):
     """prev's other ;-separated settings kept, AutoHDREnable set to 0."""
-    return ";".join([t for t in (prev or "").split(";") if t and not t.startswith("AutoHDREnable=")] + ["AutoHDREnable=0", ""])
+    return ";".join([t for t in (prev or "").split(";") if t.strip() and not t.strip().casefold().startswith("autohdrenable=")] + ["AutoHDREnable=0", ""])
 def _reg_write(hive, key, name, value):
     """OS_REG_WRITABLE REG_DWORD or SkyrimSE.exe Auto HDR REG_SZ only; None deletes the value."""
     import winreg

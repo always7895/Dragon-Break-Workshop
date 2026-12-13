@@ -2088,7 +2088,7 @@ def _run_optimize(args, ctx):
             if args.elevate or hw.os_needs_elevation(pre, include_mpo=args.include_mpo):
                 code, res = el.elevate_os_optimize("apply", profile=ctx.profile, mo2=ctx.mo2, game_root=ctx.game, catalog=ctx.catalogue, include_mpo=args.include_mpo)
                 os_res = res if res.get("schema") == "modops.os-optimize-apply.v1" else _elev_err(code, res, pre)
-                if args.fix_autohdr: os_res.setdefault("steps", []).append({"name": "auto_hdr", "result": {"status": "SKIPPED_ELEVATED", "detail": "HKCU; rerun with --no-elevate --fix-autohdr"}})
+                if args.fix_autohdr and pre.get("checks", {}).get("auto_hdr", {}).get("status") != "OPTIMAL": os_res.setdefault("steps", []).append({"name": "auto_hdr", "result": {"status": "SKIPPED_ELEVATED", "detail": "HKCU; rerun with --no-elevate --fix-autohdr"}})
             else: os_res = hw.apply_os_optimization(ctx, dry_run=False, include_mpo=args.include_mpo, backup_dir=ctx.profile_dir, fix_autohdr=args.fix_autohdr)
         else: os_res = hw.apply_os_optimization(ctx, dry_run=False, include_mpo=args.include_mpo, backup_dir=ctx.profile_dir, fix_autohdr=args.fix_autohdr)
         _save_res(os_res)
@@ -5377,11 +5377,12 @@ def run_tier_expand_command(args):
         rep = size.scale_ceiling_report(ctx)
         return _log_ret(json.dumps(rep, ensure_ascii=False, indent=2) if args.json else f"[tier-expand] scale ceiling: tier {rep['current_tier']} -> safe auto max {rep['safe_auto_max_tier']} (binding {rep['binding_limit']}); full {rep['full']}/{rep['full_cap']}, light {rep['light']}/{rep['light_cap']}, RefHandles {rep['ref_handles'] or '?'}/{rep['ref_handles_cap']}, hardware max {rep['hardware_recommended_max_tier'] or '?'}", 0)
     if args.curate_to is not None:
-        _req(not (args.curate or args.promote or args.execute), "--curate-to cannot combine with --curate/--promote/--execute")
+        _req(not (args.curate or args.promote or args.execute or args.size or args.output or args.evidence), "--curate-to cannot combine with --curate/--promote/--execute/--size/--output/--evidence")
         rep = src.curate_to_tier(ctx, args.curate_to, max_calls_per_wave=args.max_calls_per_wave, discover=not args.no_discover, click_output=args.click_output, apply=bool(args.apply), include_4k_upgrades=args.include_4k, cache_dir=args.cache, global_first=not args.no_global, global_sources_path=args.global_sources)
         click = rep.get("click_page") or {}
         rc = 0 if rep.get("all_grow_ok") else 1
         return _log_ret(json.dumps(rep, ensure_ascii=False, indent=2) if args.json else f"[tier-expand] curate-to {args.curate_to}: {len(rep.get('waves') or ())} wave(s), curated {rep.get('total_curated', 0)}, global auto-direct {rep.get('global_auto_direct', 0)}, click page {click.get('path') or '-'} ({click.get('count', 0)})", rc)
+    _req(not (args.include_4k or args.no_discover), "--include-4k/--no-discover require --curate-to")
     _req(not (args.curate and args.promote), "choose either --curate or --promote")
     _req(not (args.curate and args.execute or args.promote and args.apply), "--curate writes with --apply, --promote with --execute")
     _req(args.curate or args.promote or not (args.apply or args.execute), "--apply/--execute need --curate or --promote")

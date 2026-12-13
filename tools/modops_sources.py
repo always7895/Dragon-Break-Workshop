@@ -524,13 +524,14 @@ def curate_to_tier(ctx, target_tier=4000, *, step_budget=None, max_calls_per_wav
             if mo2:
                 for t, out in staged:
                     atomic_replace_bytes(Path(mo2) / "modops" / f"tier-{t}-batch.json", out.read_bytes(), make_parents=True)
-    page = Path(click_output) if click_output else (Path(mo2) / "downloads" / f"modops-nexus-click-{target_tier}.html" if apply and mo2 else None)
+    all_ok = all(w["grow_ok"] for w in ran)
+    page = Path(click_output) if click_output else (Path(mo2) / "downloads" / f"modops-nexus-click-{target_tier}.html" if (applied or (apply and all_ok and clicks)) and mo2 else None)
     if page: write_click_list_html(page, f"Dragon Break Workshop — Tier {target_tier} Nexus downloads (all waves)", clicks)
     total = lambda k: sum(w.get(k, 0) for w in grown)
     return {"schema": "modops.multiwave-curation.v1", "target_tier": target_tier, "waves": waves,
             "total_curated": total("count"), "total_auto_direct": total("auto_direct"), "global_auto_direct": total("global_auto_direct"),
             "click_count": len(clicks), "click_page": {"path": str(page) if page else None, "count": len(clicks)},
-            "applied": applied, "all_grow_ok": all(w["grow_ok"] for w in ran)}
+            "applied": applied, "all_grow_ok": all_ok}
 def _cand_from_entry(e, cid, *, quality_tier=1, supersedes=(), save_safe=True, pin_verified=True):
     plugs = [p for p in e.get("plugins", ()) if isinstance(p, str)]
     esl = not plugs or e.get("light") is True or e.get("esl") is True or all(p.casefold().endswith(".esl") for p in plugs)

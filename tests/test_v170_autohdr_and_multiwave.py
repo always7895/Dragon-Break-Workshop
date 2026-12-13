@@ -64,6 +64,21 @@ class AutoHdr(unittest.TestCase):
             out = modops._run_optimize(args, ctx)
         self.assertEqual("auto_hdr", out["steps"][-1]["name"])
         self.assertEqual("SKIPPED_ELEVATED", out["steps"][-1]["result"]["status"])
+        with mock.patch("modops_elevate.can_elevate", return_value=True), \
+             mock.patch("modops_elevate.elevate_os_optimize", return_value=(0, {"schema": "modops.os-optimize-apply.v1", "steps": []})), \
+             mock.patch("modops_hardware.audit_os_optimization", return_value={"checks": {"auto_hdr": {"status": "OPTIMAL"}}, "summary": {}}):
+            out_opt = modops._run_optimize(args, ctx)
+        self.assertEqual([], out_opt["steps"])
+
+    def test_token_boundary_whitespace_case_and_unc_refusal(self):
+        self.assertTrue(hw.read_autohdr(EXE, values={EXE.casefold(): "GpuPreference=2; autohdrenable=2097;"}))
+        self.assertFalse(hw.read_autohdr(EXE, values={EXE.casefold(): "FakeAutoHDREnable=2097;"}))
+        cleaned = hw._autohdr_off_value("GpuPreference=2; autohdrenable=2097;")
+        self.assertEqual("GpuPreference=2;AutoHDREnable=0;", cleaned)
+        self.assertFalse(hw.read_autohdr(EXE, values={EXE.casefold(): cleaned}))
+        for bad_path in (r"\\attacker.example\share\SkyrimSE.exe", r"..\SkyrimSE.exe", r"C:\Games\..\SkyrimSE.exe", "SkyrimSE.exe"):
+            with self.subTest(path=bad_path), self.assertRaises(ValueError):
+                hw._reg_write("HKCU", hw.AUTOHDR_KEY, bad_path, "AutoHDREnable=0;")
 
     def test_fix_keeps_other_settings_and_restores_exactly(self):
         fake = m5b.FakeOS()
@@ -203,6 +218,17 @@ class MultiWave(FakeMO2, unittest.TestCase):
         self.assertFalse((self.ctx.mo2 / "modops" / "tier-2500-batch.json").exists())
         rows = json.loads(page.with_suffix(".json").read_text(encoding="utf-8"))["rows"]
         self.assertEqual([2000], [r["modid"] for r in rows])
+        existing_page = self.ctx.mo2 / "downloads" / "modops-nexus-click-2500.html"
+        existing_page.parent.mkdir(parents=True, exist_ok=True)
+        existing_page.write_text("KEEP_ME", encoding="utf-8")
+        def fail_first(ctx, tier, *, output_path, click_output, **_kw):
+            src.write_click_list_html(click_output, "w", [])
+            return {"count": 0, "auto_direct": 0, "click_count": 0, "grow_ok": False, "grow_error": "ERR",
+                    "api_calls": 1, "call_budget": "OK", "source_breakdown": {"global_auto_direct": 0}}
+        with mock.patch.object(src, "curate_tier_batch", fail_first):
+            rep0 = src.curate_to_tier(self.ctx, 2500, apply=True)
+        self.assertEqual((False, False, None), (rep0["applied"], rep0["all_grow_ok"], rep0["click_page"]["path"]))
+        self.assertEqual("KEEP_ME", existing_page.read_text(encoding="utf-8"))
 
     def test_partial_tier_subtracts_existing_count_and_cli_gates(self):
         self.catalog([self.entry(f"M{i}", modid=100 + i, fileid=1, tier=2000 if i >= 1500 else 1000) for i in range(1800)])
@@ -217,9 +243,14 @@ class MultiWave(FakeMO2, unittest.TestCase):
         self.assertEqual([(2000, 200)], seen)
         bad_args = SimpleNamespace(size=None, plan_ceiling=False, curate_to=2500, curate=True, promote=False, execute=False,
                                    apply=False, include_4k=False, no_discover=False, max_calls_per_wave=120,
-                                   click_output=None, cache=None, no_global=False, global_sources=None, json=False)
+                                   click_output=None, cache=None, no_global=False, global_sources=None, json=False,
+                                   output=None, evidence=None)
         with mock.patch.object(modops, "Context", return_value=self.ctx), self.assertRaises(modops.ModopsError):
             modops.run_tier_expand_command(bad_args)
+        for bad_kw in ({"curate": False, "size": 2000}, {"curate": False, "output": "x.json"}, {"curate": False, "evidence": "e.json"},
+                       {"curate_to": None, "curate": True, "no_discover": True}, {"curate_to": None, "curate": True, "include_4k": True}):
+            with mock.patch.object(modops, "Context", return_value=self.ctx), self.assertRaises(modops.ModopsError):
+                modops.run_tier_expand_command(SimpleNamespace(**{**vars(bad_args), **bad_kw}))
         ok_args = SimpleNamespace(**{**vars(bad_args), "curate": False, "cache": str(self.base / "cdir")})
         captured = {}
         def stub_to(ctx, target, **kw):
