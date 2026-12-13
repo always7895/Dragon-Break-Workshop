@@ -237,6 +237,14 @@ namespace DragonBreak {
             return null; }
         internal static int Count(object found, string key) {
             int n; return int.TryParse(Field(Get(found, "summary"), key), out n) ? n : 0; }
+        internal static int UnconfiguredCloudReadyCount(object found) {
+            int n = 0;
+            foreach (object c in Items(found, "cloud_providers"))
+                if (Field(c, "ready") == "True" && Field(c, "configured") != "True") n++;
+            return n; }
+        internal static string SafeDetectedExe(object found, string id) {
+            object h = Find(found, "harnesses", "id", id);
+            return Field(h, "direct_safe") == "True" ? Field(h, "detected_path") : ""; }
         // List rows from "models --auto-detect": running engines, cloud keys set in env (presence only), installed CLIs.
         internal static List<string[]> DetectedRows(object found) {
             var rows = new List<string[]>();
@@ -281,14 +289,19 @@ namespace DragonBreak {
             object found = Parse("{\"local_services\":[{\"kind\":\"ollama\",\"base_url\":\"http://127.0.0.1:11434\",\"reachable\":true," +
                 "\"configured\":false,\"models\":[\"qwen3\",\"llava\"]},{\"kind\":\"vllm\",\"reachable\":false,\"models\":[]}]," +
                 "\"cloud_providers\":[{\"id\":\"groq\",\"api_key_env\":\"GROQ_API_KEY\",\"env_set\":true,\"ready\":false,\"configured\":false}," +
-                "{\"id\":\"xai\",\"env_set\":false}],\"harnesses\":[{\"id\":\"pi\",\"installed\":true,\"configured\":true," +
-                "\"detected_path\":\"C:\\\\u\\\\pi.cmd\"},{\"id\":\"amp\",\"installed\":false}],\"summary\":{\"local_reachable\":1,\"cloud_ready\":0}}");
+                "{\"id\":\"openai\",\"api_key_env\":\"OPENAI_API_KEY\",\"env_set\":true,\"ready\":true,\"configured\":true}," +
+                "{\"id\":\"xai\",\"env_set\":false}],\"harnesses\":[{\"id\":\"pi\",\"installed\":true,\"direct_safe\":true,\"configured\":true," +
+                "\"detected_path\":\"C:\\\\u\\\\pi.cmd\"},{\"id\":\"gemini-cli\",\"installed\":true,\"direct_safe\":false,\"configured\":false," +
+                "\"detected_path\":\"C:\\\\u\\\\gemini.cmd\"},{\"id\":\"amp\",\"installed\":false}],\"summary\":{\"local_reachable\":1,\"cloud_ready\":1}}");
             var rows = DetectedRows(found);
-            Check(rows.Count == 3 && string.Join("|", rows[0]) == "local:ollama|DETECTED|http://127.0.0.1:11434|qwen3, llava" &&
-                  string.Join("|", rows[1]) == "cloud:groq|KEY_SET|GROQ_API_KEY|" && string.Join("|", rows[2]) == "cli:pi|CONFIGURED|C:\\u\\pi.cmd|",
+            Check(rows.Count == 5 && string.Join("|", rows[0]) == "local:ollama|DETECTED|http://127.0.0.1:11434|qwen3, llava" &&
+                  string.Join("|", rows[1]) == "cloud:groq|KEY_SET|GROQ_API_KEY|" && string.Join("|", rows[3]) == "cli:pi|CONFIGURED|C:\\u\\pi.cmd|",
                   "DetectedRows: " + (rows.Count > 0 ? string.Join("|", rows[0]) : ""));
-            Check(Field(Find(found, "harnesses", "id", "pi"), "detected_path") == "C:\\u\\pi.cmd" && Find(null, "harnesses", "id", "pi") == null &&
-                  Count(found, "local_reachable") == 1 && Count(null, "cloud_ready") == 0, "Find/Count");
+            Check(SafeDetectedExe(found, "pi") == "C:\\u\\pi.cmd" && SafeDetectedExe(found, "gemini-cli") == "" &&
+                  UnconfiguredCloudReadyCount(found) == 0 && Find(null, "harnesses", "id", "pi") == null &&
+                  Count(found, "local_reachable") == 1 && Count(null, "cloud_ready") == 0, "Find/Count/SafeDetectedExe");
+            Check(UnconfiguredCloudReadyCount(Parse("{\"cloud_providers\":[{\"id\":\"groq\",\"ready\":true,\"configured\":false}]}")) == 1,
+                  "UnconfiguredCloudReadyCount");
             string p = string.Join(" ", BuildAddProviderArgs("custom-local", "abyss2", "openai", "http://127.0.0.1:8095/v1",
                 "deepseek", "", false, true, new[] { "translate", "vision" }));
             Check(p == "--add-provider custom --name abyss2 --protocol openai --base-url http://127.0.0.1:8095/v1 " +
@@ -556,7 +569,8 @@ namespace DragonBreak {
             harnessName.ReadOnly = builtIn; harnessModel.Enabled = !builtIn; harnessVision.Checked = p.Vision;
             hint.Text = p.Hint; }
 
-        private string DetectedExe(string id) { return ModelsUI.Field(ModelsUI.Find(detected, "harnesses", "id", id), "detected_path"); }
+        private string DetectedExe(string id) { return ModelsUI.SafeDetectedExe(detected, id); }
+        private string pendingBanner;
         private void SetBanner(string text, Color color) { banner.Text = text; banner.ForeColor = color; }
         private void Post(Action action) {
             try { if (IsHandleCreated && !IsDisposed) BeginInvoke(action); }
@@ -601,10 +615,13 @@ namespace DragonBreak {
                     lines.Add(string.Format(W("available"), available, rows.Length));
                     if (steps != null) foreach (object s in steps)
                         lines.Add(ModelsUI.Field(s, "backend") + ": " + ModelsUI.Field(s, "action"));
-                    SetBanner(string.Join("  ·  ", lines.ToArray()), Look.Brass);
-                    if (detectPending) { detectPending = false; AutoDetect(); } }); }); }
+                    string diag = string.Join("  ·  ", lines.ToArray());
+                    SetBanner(diag, Look.Brass);
+                    if (detectPending) {
+                        string prefix = pendingBanner ?? diag; pendingBanner = null; detectPending = false;
+                        AutoDetect(prefix); } }); }); }
         // Detection only reads: ports on 127.0.0.1, env var presence and install folders. Rows are tagged so Test/Remove skip them.
-        private void AutoDetect() {
+        private void AutoDetect(string prefix = null) {
             Run(ModelsUI.BuildAutoDetectArgs(), 120000, (code, output) => {
                 object found = ModelsUI.Parse(output);
                 if (code != 0 || ModelsUI.Get(found, "summary") == null) { Report(code == 0 ? 1 : code, output, false); return; }
@@ -613,19 +630,21 @@ namespace DragonBreak {
                 AddDetectedRows(); list.EndUpdate();
                 FillDetectedModels();
                 if (harnessExe.Text.Length == 0) harnessExe.Text = DetectedExe(((ModelPreset)harnessPreset.SelectedItem).Id);
-                SetBanner(string.Format(W("detected"), ModelsUI.Count(found, "local_reachable"), ModelsUI.Count(found, "local_models"),
-                    ModelsUI.Count(found, "cloud_env_set"), ModelsUI.Count(found, "harnesses_installed")), Look.Brass); }); }
+                string summary = string.Format(W("detected"), ModelsUI.Count(found, "local_reachable"), ModelsUI.Count(found, "local_models"),
+                    ModelsUI.Count(found, "cloud_env_set"), ModelsUI.Count(found, "harnesses_installed"));
+                SetBanner(string.IsNullOrEmpty(prefix) ? summary : prefix + "  ·  " + summary, Look.Brass); }); }
         private void AddDetectedRows() {
             foreach (string[] row in ModelsUI.DetectedRows(detected))
                 list.Items.Add(new ListViewItem(row) { Tag = "detected", ForeColor = row[1] == "CONFIGURED" ? Look.Muted : Look.Brass }); }
         private void AutoConnect() {
-            bool paid = ModelsUI.Count(detected, "cloud_ready") > 0 && MessageBox.Show(this, W("confirmPaid"), W("title"),
+            bool paid = ModelsUI.UnconfiguredCloudReadyCount(detected) > 0 && MessageBox.Show(this, W("confirmPaid"), W("title"),
                 MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes;
             Run(ModelsUI.BuildAutoConnectArgs(paid), 180000, (code, output) => {
                 object parsed = ModelsUI.Parse(output); var done = ModelsUI.Get(parsed, "connected") as object[];
                 if (code != 0 || done == null) { Report(code, output, false); return; }
                 var skipped = ModelsUI.Get(parsed, "skipped") as object[];
-                SetBanner(string.Format(W("connected"), done.Length, skipped == null ? 0 : skipped.Length), Look.Success);
+                pendingBanner = string.Format(W("connected"), done.Length, skipped == null ? 0 : skipped.Length);
+                SetBanner(pendingBanner, Look.Success);
                 detectPending = true; RefreshList(); }); }
         private string Selected() {
             if (list.SelectedItems.Count == 0) { SetBanner(W("pick"), Look.Failure); return null; }

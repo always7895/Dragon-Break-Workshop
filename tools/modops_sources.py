@@ -190,24 +190,24 @@ def _gql_category_mods(query_fn, category, *, term=None, count=40, calls=None, c
     if calls is not None: calls[0] += 1
     nodes = ((query_fn(q, {}) or {}).get("mods") or {}).get("nodes") or []
     return (lambda ns: ns if raw else _published(ns))(nodes if isinstance(nodes, list) else [])  # raw: [] marks the end of paging
-def _batched(keys, single, frag, pick, *, key, query_fn, calls, cap):
+def _batched(keys, single, frag, pick, *, key, query_fn, calls, cap, sink=None):
     """One Tier-1 call per key through single, else 35 aliased GraphQL fragments per call; both stop at the call cap."""
-    out, step = {}, 1 if single is not None else 35
+    out, step = (sink if sink is not None else {}), 1 if single is not None else 35
     for i in range(0, len(keys), step):
         if calls[0] >= cap: break
         calls[0], chunk = calls[0] + 1, keys[i:i + step]
         res = None if single is not None else query_fn("query { " + " ".join(frag(j, k) for j, k in enumerate(chunk)) + " }", {}) or {}
         out.update({key(k): single(k) if res is None else pick(res, j) for j, k in enumerate(chunk)})
     return out
-def _batch_mod_files(mids, *, query_fn, files_fn, calls, cap):
+def _batch_mod_files(mids, *, query_fn, files_fn, calls, cap, sink=None):
     return _batched(mids, files_fn and (lambda m: files_fn(m) or []), lambda j, m: f'm{j}:modFiles(modId:"{m}",gameId:1704){{fileId name version category categoryId date}}',
-                    lambda res, j: res.get(f"m{j}") or [], key=lambda m: m, query_fn=query_fn, calls=calls, cap=cap)
+                    lambda res, j: res.get(f"m{j}") or [], key=lambda m: m, query_fn=query_fn, calls=calls, cap=cap, sink=sink)
 # A top-level value list is ANDed (live: 0 hits), so the extensions go in an OR group as in modops_add.nexus_file_contents.
 _ORS = '[{op:OR,fileExtensionExact:[{value:".esp"},{value:".esm"},{value:".esl"},{value:".dll"}]}]'
-def _batch_mod_contents(pairs, *, query_fn, contents_fn, calls, cap):  # None: Nexus lists no files, so the plugin set is unknown
+def _batch_mod_contents(pairs, *, query_fn, contents_fn, calls, cap, sink=None):  # None: Nexus lists no files, so the plugin set is unknown
     frag = lambda j, p: f'a{j}:modFileContents(filter:{{fileId:[{{value:{p[1]}}}],gameId:[{{value:1704}}]}},count:1){{totalCount}} c{j}:modFileContents(filter:{{op:AND,fileId:[{{value:{p[1]}}}],gameId:[{{value:1704}}],filter:{_ORS}}},count:60){{nodes{{modId filePath}}}}'
     return _batched(pairs, contents_fn and (lambda p: contents_fn(*p)), frag, lambda res, j: ((res.get(f"c{j}") or {}).get("nodes") or []) if (res.get(f"a{j}") or {}).get("totalCount") else None,
-                    key=lambda p: p[1], query_fn=query_fn, calls=calls, cap=cap)
+                    key=lambda p: p[1], query_fn=query_fn, calls=calls, cap=cap, sink=sink)
 TEX_TIERS = ("1K", "2K", "4K")
 def _tex_key(f, tier):
     nm = str(f.get("name") or "").casefold()
@@ -430,52 +430,70 @@ def curate_tier_batch(ctx, target_tier=2000, *, target_count=500, discover=True,
         cache=cache, author_repos_fn=author_repos_fn, max_non_esl=max_non_esl, light_left=light_left,
         slots_used=(g_used := [0, 0]), inspect_plugins_fn=inspect_plugins_fn,
     )
-    nx_target = max(0, target_count - len(g_entries))
+    nx_target, rate_limited = max(0, target_count - len(g_entries)), None
     reserve = 0 if nx_target == 0 else (-(-(nx_target + 120) // 35) - (-(nx_target + 40) // 35))
-    if discover and nx_target > 0 and _ready_count() < nx_target:
-        key_of = lambda r: r.get("nexus_category") or f"term:{r.get('term')}"
-        quota_of = lambda r: max(1, int(r.get("quota", 1)))
-        cats = [r for r in cfg.get("tier_expansion_categories", ()) if key_of(r) not in cache["exhausted"]]
-        cats.sort(key=lambda r: cache["offsets"].get(key_of(r), 0) / quota_of(r))  # least-paged first: no category starves
-        qsum = sum(map(quota_of, cats)) or 1
-        explore = cap - reserve if cap > reserve else max(1, cap // 2)  # a short budget splits; call_budget reports it
-        for row in cats:
-            if calls[0] >= explore or sum(eligible(int(k), r) and "has_contents" not in r for k, r in pool.items()) >= nx_target * 2: break
-            key, quota, made = key_of(row), quota_of(row), calls[0]
-            n, off = max(1, min(50, round(2 * nx_target * quota / qsum))), cache["offsets"].get(key, 0)  # GraphQL v2 pages 50
-            raw = _gql_category_mods(qfn, row.get("nexus_category"), term=row.get("term"), count=n,
-                                     calls=calls, cap=cap, offset=off, raw=True)
-            if calls[0] > made and not raw: cache["exhausted"].append(key)  # past the last page: never paged again
-            elif calls[0] > made: cache["offsets"][key] = off + n  # the next run pages on
-            for i, nd in enumerate(_published(raw)):
-                if type(mid := nd.get("modId")) is int and mid > 0 and str(mid) not in pool:
-                    pool[str(mid)] = {
-                        "name": str(nd.get("name") or ""), "summary": str(nd.get("summary") or ""), "version": nd.get("version"),
-                        "category": row["category"], "nexus_category": row.get("nexus_category") or row.get("term"),
-                        "rank": (off + i + 0.5) / quota,
-                    }
-    order = sorted((m for k, r in pool.items() if eligible(m := int(k), r)),
-                   key=lambda m: (pool[str(m)]["rank"], m)) if nx_target > 0 else []
-    if (rem := nx_target - _ready_count()) > 0:
-        f_need = [m for m in order if "fileid" not in pool[str(m)]][:max(rem * 2, rem + 120)]
-        c_res = max(1, -(-min(rem + 40, len(order)) // 35))
-        f_cap = max(calls[0], cap - c_res) if cap - calls[0] > c_res else calls[0] + max(1, (cap - calls[0]) // 2)
-        fm = _batch_mod_files(f_need, query_fn=qfn, files_fn=files_fn, calls=calls, cap=f_cap)
-        for m in (m for m in f_need if m in fm):
-            if (ch := _pick_main(fm[m], texture_tier)):
-                pool[str(m)].update(fileid=ch["fileId"], file_name=str(ch.get("name") or ""), file_version=ch.get("version"))
-            else:
-                pool[str(m)].update(fileid=None, rejected_reason="NO_MAIN_FILE")
-    picked = [m for m in order if pool[str(m)].get("fileid")] if nx_target > 0 else []
-    need = [] if (rem2 := nx_target - _ready_count()) <= 0 else [(m, pool[str(m)]["fileid"]) for m in picked if "has_contents" not in pool[str(m)]][:max(rem2 * 2, rem2 + 40)]
-    cm = _batch_mod_contents(need, query_fn=qfn, contents_fn=contents_fn, calls=calls, cap=cap)
-    for m, fid in (p for p in need if p[1] in cm):
-        r, paths = pool[str(m)], cm[fid]
-        if paths is None: continue  # unknown contents could hide full plugins (live: USSEP counted as ESL); retried next run
-        man = add.manifest_paths(paths) if paths else {"plugins": [], "dlls": []}
-        r.update(has_contents=True, plugins=man["plugins"], dlls=bool(man["dlls"]))
-        if r["dlls"] and _bad_rt(f"{r['file_name']} {r.get('file_version') or ''} {r['summary']}", r["file_name"]):
-            r["rejected_reason"] = "BAD_RUNTIME"
+    try:
+        if discover and nx_target > 0 and _ready_count() < nx_target:
+            key_of = lambda r: r.get("nexus_category") or f"term:{r.get('term')}"
+            quota_of = lambda r: max(1, int(r.get("quota", 1)))
+            cats = [r for r in cfg.get("tier_expansion_categories", ()) if key_of(r) not in cache["exhausted"]]
+            cats.sort(key=lambda r: cache["offsets"].get(key_of(r), 0) / quota_of(r))  # least-paged first: no category starves
+            qsum = sum(map(quota_of, cats)) or 1
+            explore = cap - reserve if cap > reserve else max(1, cap // 2)  # a short budget splits; call_budget reports it
+            for row in cats:
+                if calls[0] >= explore or sum(eligible(int(k), r) and "has_contents" not in r for k, r in pool.items()) >= nx_target * 2: break
+                key, quota, made = key_of(row), quota_of(row), calls[0]
+                n, off = max(1, min(50, round(2 * nx_target * quota / qsum))), cache["offsets"].get(key, 0)  # GraphQL v2 pages 50
+                raw = _gql_category_mods(qfn, row.get("nexus_category"), term=row.get("term"), count=n,
+                                         calls=calls, cap=cap, offset=off, raw=True)
+                if calls[0] > made and not raw: cache["exhausted"].append(key)  # past the last page: never paged again
+                elif calls[0] > made: cache["offsets"][key] = off + n  # the next run pages on
+                for i, nd in enumerate(_published(raw)):
+                    if type(mid := nd.get("modId")) is int and mid > 0 and str(mid) not in pool:
+                        pool[str(mid)] = {
+                            "name": str(nd.get("name") or ""), "summary": str(nd.get("summary") or ""), "version": nd.get("version"),
+                            "category": row["category"], "nexus_category": row.get("nexus_category") or row.get("term"),
+                            "rank": (off + i + 0.5) / quota,
+                        }
+        order = sorted((m for k, r in pool.items() if eligible(m := int(k), r)),
+                       key=lambda m: (pool[str(m)]["rank"], m)) if nx_target > 0 else []
+        if (rem := nx_target - _ready_count()) > 0:
+            f_need = [m for m in order if "fileid" not in pool[str(m)]][:max(rem * 2, rem + 120)]
+            c_res = max(1, -(-min(rem + 40, len(order)) // 35))
+            f_cap = max(calls[0], cap - c_res) if cap - calls[0] > c_res else calls[0] + max(1, (cap - calls[0]) // 2)
+            fm = {}
+            try: _batch_mod_files(f_need, query_fn=qfn, files_fn=files_fn, calls=calls, cap=f_cap, sink=fm)
+            except modops.ModopsError as exc:
+                if "rate limited" not in str(exc).casefold(): raise
+                rate_limited = str(exc)
+            for m in (m for m in f_need if m in fm):
+                if (ch := _pick_main(fm[m], texture_tier)):
+                    pool[str(m)].update(fileid=ch["fileId"], file_name=str(ch.get("name") or ""), file_version=ch.get("version"))
+                else:
+                    pool[str(m)].update(fileid=None, rejected_reason="NO_MAIN_FILE")
+        picked = [m for m in order if pool[str(m)].get("fileid")] if nx_target > 0 else []
+        if not rate_limited:
+            need = [] if (rem2 := nx_target - _ready_count()) <= 0 else [(m, pool[str(m)]["fileid"]) for m in picked if "has_contents" not in pool[str(m)]][:max(rem2 * 2, rem2 + 40)]
+            cm = {}
+            try: _batch_mod_contents(need, query_fn=qfn, contents_fn=contents_fn, calls=calls, cap=cap, sink=cm)
+            except modops.ModopsError as exc:
+                if "rate limited" not in str(exc).casefold(): raise
+                rate_limited = str(exc)
+            for m, fid in (p for p in need if p[1] in cm):
+                r, paths = pool[str(m)], cm[fid]
+                if paths is None: continue  # unknown contents could hide full plugins (live: USSEP counted as ESL); retried next run
+                man = add.manifest_paths(paths) if paths else {"plugins": [], "dlls": []}
+                r.update(has_contents=True, plugins=man["plugins"], dlls=bool(man["dlls"]))
+                if r["dlls"] and _bad_rt(f"{r['file_name']} {r.get('file_version') or ''} {r['summary']}", r["file_name"]):
+                    r["rejected_reason"] = "BAD_RUNTIME"
+    except modops.ModopsError as exc:
+        if "rate limited" not in str(exc).casefold(): raise
+        rate_limited = str(exc)
+        order = sorted((m for k, r in pool.items() if eligible(m := int(k), r)),
+                       key=lambda m: (pool[str(m)]["rank"], m)) if nx_target > 0 else []
+        picked = [m for m in order if pool[str(m)].get("fileid")] if nx_target > 0 else []
+    finally:
+        if cache_file: write_json(cache_file, cache)
     dl_idx = _dl_index(ctx)
     batch_entries, click_rows, mir_auto = list(g_entries), [], 0
     non_esl_used, light_used = g_used  # global-first plugins already spent part of both budgets
@@ -529,7 +547,8 @@ def curate_tier_batch(ctx, target_tier=2000, *, target_count=500, discover=True,
         "call_budget": "OK" if nx_target == 0 or cap > reserve or not discover else "INSUFFICIENT_CALL_BUDGET",
         "esl_bias_pct": te.get("esl_bias_pct"), "auto_direct": len(g_entries) + mir_auto,
         "source_breakdown": {"global_auto_direct": len(g_entries), "nexus_mirror_auto_direct": mir_auto, "nexus_fallback_click": len(click_rows)},
-        "by_category": by_cat, "grow_ok": grow_ok, "grow_error": grow_err, "readiness": te, "entries": batch_entries,
+        "by_category": by_cat, "grow_ok": grow_ok, "grow_error": grow_err, "rate_limited": rate_limited,
+        "readiness": te, "entries": batch_entries,
     }
     if out_file:
         atomic_replace_bytes(out_file, (json.dumps(batch_doc, ensure_ascii=False, indent=2) + "\n").encode("utf-8"), make_parents=True)
@@ -556,7 +575,8 @@ def curate_to_tier(ctx, target_tier=4000, *, step_budget=None, max_calls_per_wav
     rec_max = _hw_recs(ctx).get("recommended_max_tier")
     advisory = (f"tier {target_tier} exceeds the hardware recommended max tier {rec_max}"
                 if type(rec_max) is int and target_tier > rec_max else None)
-    mo2, waves, clicks, keys, staged = getattr(ctx, "mo2", None), [], [], set(), []
+    mo2, waves, clicks, keys, staged, rate_limited = getattr(ctx, "mo2", None), [], [], set(), [], None
+    shared_cache = Path(cache_dir) / f"curate-{eff_tier or 'auto'}-shared.cache.json" if cache_dir else None
     def add_click(r):
         if (k := (r.get("modid"), r.get("fileid")) if r.get("modid") else r.get("url")) not in keys:
             keys.add(k)
@@ -573,13 +593,16 @@ def curate_to_tier(ctx, target_tier=4000, *, step_budget=None, max_calls_per_wav
             out = Path(tmp) / f"tier-{t}.json"
             rep = curate_tier_batch(wctx, t, target_count=min(step_budget or unit, t - have), discover=discover, max_calls=max_calls_per_wave,
                                     output_path=out, click_output=Path(tmp) / f"click-{t}.html", apply=True,  # scratch copy only
-                                    cache_path=Path(cache_dir) / f"tier-{t}-{eff_tier or 'auto'}-batch.cache.json" if cache_dir else None,
-                                    texture_tier=eff_tier, zero_full_slots=zero_full_slots, **batch_kw)
+                                    cache_path=shared_cache, texture_tier=eff_tier, zero_full_slots=zero_full_slots, **batch_kw)
             waves.append({"tier": t, "global_auto_direct": rep["source_breakdown"]["global_auto_direct"],
-                          **{k: rep[k] for k in ("count", "auto_direct", "click_count", "grow_ok", "grow_error", "api_calls", "call_budget")}})
+                          **{k: rep.get(k) for k in ("count", "auto_direct", "click_count", "grow_ok", "grow_error", "api_calls", "call_budget", "rate_limited")}})
+            if rep["grow_ok"]:
+                for r in json.loads((Path(tmp) / f"click-{t}.json").read_text(encoding="utf-8"))["rows"]: add_click(r)
+                staged.append((t, out))
+            if rep.get("rate_limited"):
+                rate_limited = rep["rate_limited"]
+                break
             if not rep["grow_ok"]: break  # failed wave never leaks into click page or totals
-            for r in json.loads((Path(tmp) / f"click-{t}.json").read_text(encoding="utf-8"))["rows"]: add_click(r)
-            staged.append((t, out))
         if include_4k_upgrades or include_tier_upgrades:
             up = eff_tier or "2K"
             rows = {e["name"]: e for e in load()["entries"] if isinstance(e, dict) and e.get("enabled", True)
@@ -597,14 +620,14 @@ def curate_to_tier(ctx, target_tier=4000, *, step_budget=None, max_calls_per_wav
             if mo2:
                 for t, out in staged:
                     atomic_replace_bytes(Path(mo2) / "modops" / f"tier-{t}-batch.json", out.read_bytes(), make_parents=True)
-    all_ok = all(w["grow_ok"] for w in ran)
+    all_ok = all(w["grow_ok"] for w in ran) and not rate_limited
     page = Path(click_output) if click_output else (Path(mo2) / "downloads" / f"modops-nexus-click-{target_tier}.html" if (applied or (apply and all_ok and clicks)) and mo2 else None)
     if page: write_click_list_html(page, f"Dragon Break Workshop — Tier {target_tier} Nexus downloads (all waves)", clicks)
     total = lambda k: sum(w.get(k, 0) for w in grown)
     return {"schema": "modops.multiwave-curation.v1", "target_tier": target_tier, "waves": waves,
             "total_curated": total("count"), "total_auto_direct": total("auto_direct"), "global_auto_direct": total("global_auto_direct"),
             "click_count": len(clicks), "click_page": {"path": str(page) if page else None, "count": len(clicks)},
-            "applied": applied, "all_grow_ok": all_ok, "texture_tier": eff_tier, "hardware_advisory": advisory}
+            "applied": applied, "all_grow_ok": all_ok, "rate_limited": rate_limited, "texture_tier": eff_tier, "hardware_advisory": advisory}
 def _cand_from_entry(e, cid, *, quality_tier=1, supersedes=(), save_safe=True, pin_verified=True):
     plugs = [p for p in e.get("plugins", ()) if isinstance(p, str)]
     esl = not plugs or e.get("light") is True or e.get("esl") is True or all(p.casefold().endswith(".esl") for p in plugs)

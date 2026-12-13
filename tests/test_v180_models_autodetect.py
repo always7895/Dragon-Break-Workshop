@@ -301,11 +301,12 @@ class LauncherSourceTests(unittest.TestCase):
         for tok in ('BuildAutoDetectArgs() { return new List<string> { "--auto-detect" }; }', 'if (allowPaid) a.Add("--allow-paid");',
                     '{"detect",new[]{"自動偵測全部","Auto-Detect All"}}', '{"connect",new[]{"一鍵接入偵測項目","Auto-Connect Detected"}}',
                     'Act(W("detect"), false, delegate { AutoDetect(); })', 'Act(W("connect"), false, delegate { AutoConnect(); })',
-                    "if (detectPending) { detectPending = false; AutoDetect(); }", "harnessExe.Text = DetectedExe(p.Id);",
+                    "if (detectPending) {", "AutoDetect(prefix);", "harnessExe.Text = DetectedExe(p.Id);",
                     "FillDetectedModels(); }", '"keyFound" : "keyMissing"', 'Tag = "detected"', 'if ("detected".Equals(list.SelectedItems[0].Tag))',
+                    "ModelsUI.UnconfiguredCloudReadyCount(detected) > 0", "ModelsUI.SafeDetectedExe(detected, id)",
                     "MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes;", "BuildAutoConnectArgs(true)", "DetectedRows(found)"):
             self.assertIn(tok, self.src)
-        detect = self.src[self.src.index("private void AutoDetect()"):self.src.index("private void AddDetectedRows()")]
+        detect = self.src[self.src.index("private void AutoDetect("):self.src.index("private void AddDetectedRows()")]
         self.assertIn("Run(ModelsUI.BuildAutoDetectArgs(), ", detect)  # Run queues on the ThreadPool
         self.assertIn("ThreadPool.QueueUserWorkItem", self.src[self.src.index("private void Run("):self.src.index("private void Report(")])
         self.assertNotIn("Environment.GetEnvironmentVariable", self.src)  # key presence comes from Python as booleans only
@@ -320,6 +321,63 @@ class LauncherSourceTests(unittest.TestCase):
         src = (ROOT / "tools" / "modops.py").read_text(encoding="utf-8")
         for flag in ('"--include-tier-upgrades", "--zero-full-slots"', 's.add_argument("--curate-to", type=int)'):
             self.assertIn(flag, src)
+
+
+    def test_r1_security_and_resilience_regressions(self):
+        # P1-1: unsafe names rejected before which_fn; PATH .cmd rejected and falls through to user .exe
+        called = []
+        for bad in (None, "", "../x", "a/b", "C:\\Windows\\System32\\cmd.exe", "c:x"):
+            self.assertIsNone(models._find_cli_anywhere(bad, which_fn=lambda n: called.append(n) or "X:/bad.exe"))
+        self.assertEqual([], called)
+        with tempfile.TemporaryDirectory(prefix="dbw-r1-sec-") as d:
+            root = Path(d)
+            bad_cmd = root / "npm" / "codex.cmd"
+            bad_cmd.parent.mkdir(parents=True)
+            bad_cmd.write_text("@echo off\n", encoding="utf-8")
+            good_exe = root / "LOCALAPPDATA" / "codex" / "bin" / "codex.exe"
+            good_exe.parent.mkdir(parents=True)
+            good_exe.write_bytes(b"MZ")
+            with mock.patch.dict(os.environ, {"LOCALAPPDATA": str(root / "LOCALAPPDATA"), "APPDATA": str(root / "APPDATA"), "USERPROFILE": str(root / "USERPROFILE")}):
+                if os.name == "nt":
+                    self.assertEqual(str(good_exe), models._find_cli_anywhere("codex", which_fn=lambda n: str(bad_cmd) if n == "codex" else None))
+                    # P1-2: intermediate ancestor reparse point blocks nested executable
+                    mid = root / "LOCALAPPDATA" / "codex"
+                    with mock.patch.object(models, "_is_reparse", side_effect=lambda p: Path(p) == mid):
+                        self.assertIsNone(models._find_cli_anywhere("codex", which_fn=lambda n: None))
+            # P2-3: structurally corrupt presets JSON falls back cleanly without crashing
+            for raw in ("[]", '{"local_providers": null}', '{"extra_local_ports": [["bad", "vllm"]]}', '{"harnesses": 123}'):
+                bad_json = root / "bad-presets.json"
+                bad_json.write_text(raw, encoding="utf-8")
+                prov, harn, extra = models._load_presets(bad_json)
+                self.assertEqual((["custom-local"], ["custom"], ()), (list(prov), list(harn), extra), raw)
+            # Non-LLM open port (reachable, 0 models) is skipped instead of blindly registered
+            cfg = root / "local-settings.json"
+            cfg.write_text(json.dumps({"models": {}}), encoding="utf-8")
+            with mock.patch.dict(os.environ, {"LOCALAPPDATA": str(root / "emptyL"), "APPDATA": str(root / "emptyA"), "USERPROFILE": str(root / "emptyU")}):
+                res = models.auto_connect_detected(cfg, port_probe=lambda p: p == 5000, http_get=lambda _u: {}, env={}, which_fn=lambda n: None)
+            self.assertEqual([], res["connected"])
+            self.assertIn({"item": "local:tabbyapi", "reason": "NO_MODELS_REPORTED"}, res["skipped"])
+        # Shared multi-wave cache & 429 rate-limit cache persistence + graceful click-page flush
+        import modops_sources as src
+        with tempfile.TemporaryDirectory(prefix="dbw-r1-429-") as d:
+            base = Path(d)
+            cat_p, slots_p, cdir, page = base / "cat.json", base / "slots.json", base / "cache", base / "click.html"
+            cat_p.write_text(json.dumps({"schema": "modops.catalog.v1", "entries": [{"name": f"Base{i}", "kind": "nexus", "modid": i + 1, "fileid": i + 10, "tier": 1000, "plugins": [], "enabled": True} for i in range(1500)]}), encoding="utf-8")
+            slots_p.write_text(json.dumps({"schema": "modops.renewal-slots.v1", "slots": [], "exclude_patterns": [], "tier_expansion_categories": [{"category": "Core", "nexus_category": "Bug Fixes", "quota": 1}]}), encoding="utf-8")
+            from types import SimpleNamespace
+            ctx = SimpleNamespace(catalogue=cat_p, mo2=base / "mo2", profile_dir=base / "prof", downloads=base / "dl", download_cache=base / "dlc", game=None, rules={})
+            calls_seen = [0]
+            def q_429(q, _v=None):
+                calls_seen[0] += 1
+                if calls_seen[0] == 1:
+                    return {"mods": {"nodes": [{"modId": 5001, "name": "CachedMod", "summary": "SE", "version": "1.0"}]}}
+                raise modops.ModopsError("Nexus metadata API rate limited (Retry-After 3600s); resume later with --cache")
+            rep = src.curate_to_tier(ctx, 2500, step_budget=2, max_calls_per_wave=10, click_output=page, apply=True, cache_dir=cdir, global_first=False, slots_path=slots_p, query_fn=q_429)
+            self.assertIn("rate limited", (rep.get("rate_limited") or "").lower())
+            self.assertFalse(rep["all_grow_ok"])
+            shared = cdir / "curate-auto-shared.cache.json"
+            self.assertTrue(shared.is_file())
+            self.assertIn("5001", json.loads(shared.read_text(encoding="utf-8"))["mods"])
 
 
 if __name__ == "__main__":

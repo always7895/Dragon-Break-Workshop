@@ -996,11 +996,17 @@ _HARNESS_BASE = {"tool_isolation": "documented_no_tools", "context_disabled": Tr
 _PRESET_FALLBACK = {"local_providers": {"custom-local": {"protocol": "openai", "base_url": "http://127.0.0.1:8080/v1", "supports_vision": True}}, "harnesses": {"custom": {"executable": "", "argv": ["--no-tools"]}}}
 def _load_presets(path=ROOT / "config" / "model-presets.json"):
     """-> (provider presets, harness presets, extra local ports); a missing or broken file keeps a minimal custom-only set."""
-    try: data = json.loads(Path(path).read_text(encoding="utf-8"))
-    except (OSError, ValueError): data = _PRESET_FALLBACK
-    local = {k: {"default_model": "", **v, "local": True} for k, v in data.get("local_providers", {}).items()}
-    cloud = {k: {**v, "allow_paid": True, "local": False} for k, v in data.get("cloud_providers", {}).items()}
-    return {**local, **cloud}, {k: {**_HARNESS_BASE, **v} for k, v in data.get("harnesses", {}).items()}, tuple((int(p), str(k)) for p, k in data.get("extra_local_ports", ()))
+    def build(data):
+        if not isinstance(data, dict): raise TypeError("presets root must be an object")
+        for k, tp in (("local_providers", dict), ("cloud_providers", dict), ("harnesses", dict), ("extra_local_ports", list)):
+            if k in data and not isinstance(data[k], tp): raise TypeError(f"malformed preset section {k}")
+        local = {k: {"default_model": "", **v, "local": True} for k, v in data.get("local_providers", {}).items()}
+        cloud = {k: {**v, "allow_paid": True, "local": False} for k, v in data.get("cloud_providers", {}).items()}
+        harn = {k: {**_HARNESS_BASE, **v} for k, v in data.get("harnesses", {}).items()}
+        if not local or not harn: raise ValueError("presets missing local_providers or harnesses")
+        return {**local, **cloud}, harn, tuple((int(p), str(k)) for p, k in data.get("extra_local_ports", ()))
+    try: return build(json.loads(Path(path).read_text(encoding="utf-8")))
+    except (OSError, ValueError, TypeError, AttributeError): return build(_PRESET_FALLBACK)
 # shortcut: preset flags are templates, not checked per CLI release, confirm the CLI documents them (pi's are checked against pi --help).
 PROVIDER_PRESETS, HARNESS_PRESETS, EXTRA_LOCAL_PORTS = _load_presets()
 BUILT_IN_HARNESS_HINTS = {
@@ -1067,16 +1073,31 @@ def discover_local_services(*, port_probe=None, http_get=None, extra_ports=True)
 _CLI_DIRS = (("LOCALAPPDATA", "{exe}", "bin"), ("LOCALAPPDATA", "Programs", "{exe}"), ("APPDATA", "npm"), ("USERPROFILE", ".local", "bin"),
              ("USERPROFILE", ".pi", "agent", "bin"), ("USERPROFILE", ".omp", "bin"), ("USERPROFILE", ".cargo", "bin"), ("USERPROFILE", ".bun", "bin"))
 _BUILT_IN_EXES = {"claude-cli": "claude", "codex-cli": "codex", "agy": "agy", "omp": "omp"}
+def _no_link_chain(path, stop=None):
+    """True when path and every ancestor up to stop (inclusive, or drive root) are neither symlinks nor Windows reparse points."""
+    cur, lim = Path(path), Path(stop) if stop is not None else None
+    while True:
+        if cur.is_symlink() or _is_reparse(cur): return False
+        if (lim is not None and cur == lim) or cur.parent == cur: return True
+        cur = cur.parent
+def _check_cli_cand(cand, executable, *, root=None, must_exist=True):
+    if cand.is_symlink() or _is_reparse(cand) or (must_exist and not cand.is_file()): return None
+    if cand.exists() and not _no_link_chain(cand, root): return None
+    if os.name == "nt" and cand.suffix.casefold() in (".cmd", ".bat", ".ps1"):
+        if executable.casefold() not in ("claude", "pi") or not cand.is_file(): return None
+        direct = _direct_executable(str(cand))
+        return (direct if isinstance(direct, str) else str(cand)) if direct else None
+    return str(cand)
 def _find_cli_anywhere(executable, *, which_fn=None, extra_dirs=None):
-    """PATH first, then the usual per-user install folders: a real file only, never a link, and a .cmd only for claude or pi once unwrapped."""
-    if (hit := (which_fn or _find)(executable)): return str(hit)
-    if not isinstance(executable, str) or _SAFE_SELECTOR.fullmatch(executable) is None or "/" in executable or ":" in executable: return None
-    homes = (Path(os.environ[r[0]], *(x.format(exe=executable) for x in r[1:])) for r in _CLI_DIRS if os.environ.get(r[0]))
-    for folder in map(Path, [*(extra_dirs or ()), *homes]):
+    """PATH first, then per-user install folders: safe bare name only, no link/junction chain, and .cmd only for claude/pi once unwrapped."""
+    if not isinstance(executable, str) or _SAFE_SELECTOR.fullmatch(executable) is None or any(c in executable for c in "/\\:"): return None
+    if (hit := (which_fn or _find)(executable)):
+        if (ok := _check_cli_cand(Path(hit), executable, must_exist=which_fn is None)):
+            return str(hit) if ok == str(Path(hit)) else ok
+    homes = [(Path(os.environ[r[0]]), Path(os.environ[r[0]], *(x.format(exe=executable) for x in r[1:]))) for r in _CLI_DIRS if os.environ.get(r[0])]
+    for root, folder in [*((None, Path(d)) for d in (extra_dirs or ())), *homes]:
         for cand in (folder / f"{executable}.exe", folder / f"{executable}.cmd"):
-            if not cand.is_file() or any(x.is_symlink() or _is_reparse(x) for x in (cand, folder)): continue
-            if cand.suffix == ".exe": return str(cand)
-            if executable in ("claude", "pi") and (direct := _direct_executable(str(cand))): return direct if isinstance(direct, str) else str(cand)
+            if (ok := _check_cli_cand(cand, executable, root=root, must_exist=True)): return ok
     return None
 def discover_all(*, settings=None, port_probe=None, http_get=None, env=None, which_fn=None, extra_ports=True):
     """One read-only sweep: loopback engines and their models, cloud key presence (never the value) and installed CLI harnesses."""
@@ -1113,12 +1134,13 @@ def auto_connect_detected(settings_path=None, *, port_probe=None, http_get=None,
     for s in found["local_services"]:
         if not s["reachable"]: continue
         if s["configured"]: skipped.append({"item": "local:" + s["kind"], "reason": "ALREADY_CONFIGURED"})
-        else: attempt("local:" + s["kind"], configure_provider, pid=s["kind"], preset=s["preset"] or None, protocol=s["protocol"], base_url=s["base_url"], models=s["models"] or None)
+        elif not s["models"]: skipped.append({"item": "local:" + s["kind"], "reason": "NO_MODELS_REPORTED"})
+        else: attempt("local:" + s["kind"], configure_provider, pid=s["kind"], preset=s["preset"] or None, protocol=s["protocol"], base_url=s["base_url"], models=s["models"])
     for h in found["harnesses"]:
         if not h["installed"] or h["configured"] or not (h["built_in"] or h["id"] == "pi"): continue
         if not h["direct_safe"]: skipped.append({"item": h["id"], "reason": "NOT_DIRECT_SAFE"})
         elif h["id"] == "pi": attempt("harness:pi", configure_harness, name="pi", preset="pi", executable=h["detected_path"])
-        elif not (which_fn or _find)(h["executable"]) and h["detected_path"].casefold().endswith(".exe"):
+        elif (not (ph := (which_fn or _find)(h["executable"])) or not _check_cli_cand(Path(ph), h["executable"], must_exist=which_fn is None)) and h["detected_path"].casefold().endswith(".exe"):
             attempt(h["id"], set_cli_executable, backend=h["id"], executable=h["detected_path"])
     paid_ok = allow_paid is True and env.get("MODOPS_ALLOW_PAID_API") == "1"
     for c in found["cloud_providers"]:
