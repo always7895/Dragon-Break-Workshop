@@ -10,6 +10,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixture import FakeMO2
 
+import modops
 import modops_hardware as hw
 import modops_sources as src
 import test_m5b_optimize_and_doctor as m5b
@@ -35,6 +36,34 @@ class AutoHdr(unittest.TestCase):
         self.assertTrue(hw.read_autohdr(EXE, values=glob))
         self.assertFalse(hw.read_autohdr(EXE, values={**glob, EXE.casefold(): "AutoHDREnable=2096;"}))
         self.assertIsNone(hw.read_autohdr(EXE, values={}))
+        self.assertTrue(hw.read_autohdr(EXE, values={**glob, EXE.casefold(): "GpuPreference=2;"}))
+
+    def test_per_app_without_token_falls_back_to_global_and_restores(self):
+        fake = m5b.FakeOS()
+        fake.reg[("HKCU", hw.AUTOHDR_KEY, hw.AUTOHDR_GLOBAL)] = "AutoHDREnable=1;"
+        fake.reg[KEY] = "GpuPreference=2;"
+        res = self.apply(fake, fix_autohdr=True)
+        step = next(s for s in res["steps"] if s["name"] == "auto_hdr")
+        self.assertEqual(("GpuPreference=2;AutoHDREnable=0;", "GpuPreference=2;"), (step["set"], step["previous"]))
+        hw.restore_os_optimization(res["backup"], runner=fake.run, reg_writer=fake.write)
+        self.assertEqual("GpuPreference=2;", fake.reg[KEY])
+
+    def test_non_string_prev_and_elevated_step_name(self):
+        fake = m5b.FakeOS()
+        fake.reg[("HKCU", hw.AUTOHDR_KEY, hw.AUTOHDR_GLOBAL)] = "AutoHDREnable=1;"
+        fake.reg[KEY] = {"regtype": 4}
+        res = self.apply(fake, fix_autohdr=True)
+        self.assertNotIn("auto_hdr", [s["name"] for s in res["steps"]])
+        (self.tmp / ".modops-minimal-profile.json").write_text(json.dumps({"schema": "modops.minimal-profile.v1", "profile": "Main"}), encoding="utf-8")
+        args = SimpleNamespace(audit=False, apply=True, restore_os=None, elevate=True, no_elevate=False,
+                               include_mpo=False, os_only=True, fix_autohdr=True, json=False, result_file=None)
+        ctx = SimpleNamespace(profile="Main", mo2=self.tmp, game=self.tmp, catalogue=self.tmp / "c.json", profile_dir=self.tmp, dry=True)
+        with mock.patch("modops_elevate.can_elevate", return_value=True), \
+             mock.patch("modops_elevate.elevate_os_optimize", return_value=(0, {"schema": "modops.os-optimize-apply.v1", "steps": []})), \
+             mock.patch("modops_hardware.audit_os_optimization", return_value={"checks": {}, "summary": {}}):
+            out = modops._run_optimize(args, ctx)
+        self.assertEqual("auto_hdr", out["steps"][-1]["name"])
+        self.assertEqual("SKIPPED_ELEVATED", out["steps"][-1]["result"]["status"])
 
     def test_fix_keeps_other_settings_and_restores_exactly(self):
         fake = m5b.FakeOS()
@@ -156,6 +185,50 @@ class MultiWave(FakeMO2, unittest.TestCase):
                                  step_budget=1, max_calls_per_wave=5, github_fn=rel, query_fn=self.query, slots_path=self.slots)
         rows = json.loads(page.with_suffix(".json").read_text(encoding="utf-8"))["rows"]
         self.assertEqual([("4K_TEXTURE_UPGRADE", 77, 99)], [(r["reason"], r["modid"], r["fileid"]) for r in rows])
+
+    def test_failed_wave_does_not_leak_clicks_totals_or_batch_files(self):
+        page = self.base / "fail_wave.html"
+        def fake_batch(ctx, tier, *, output_path, click_output, **_kw):
+            Path(output_path).write_text(json.dumps({"tier": tier}), encoding="utf-8")
+            ok = tier == 2000
+            src.write_click_list_html(click_output, "w", [{"modid": tier, "fileid": 1, "name": f"M{tier}"}])
+            return {"count": 500 if ok else 120, "auto_direct": 20 if ok else 10, "click_count": 1,
+                    "grow_ok": ok, "grow_error": None if ok else "CAP", "api_calls": 1, "call_budget": "OK",
+                    "source_breakdown": {"global_auto_direct": 15 if ok else 5}}
+        with mock.patch.object(src, "curate_tier_batch", fake_batch):
+            rep = src.curate_to_tier(self.ctx, 2500, click_output=page, apply=True)
+        self.assertEqual((500, 20, 15, 1, True, False), (rep["total_curated"], rep["total_auto_direct"],
+                                                         rep["global_auto_direct"], rep["click_count"], rep["applied"], rep["all_grow_ok"]))
+        self.assertTrue((self.ctx.mo2 / "modops" / "tier-2000-batch.json").is_file())
+        self.assertFalse((self.ctx.mo2 / "modops" / "tier-2500-batch.json").exists())
+        rows = json.loads(page.with_suffix(".json").read_text(encoding="utf-8"))["rows"]
+        self.assertEqual([2000], [r["modid"] for r in rows])
+
+    def test_partial_tier_subtracts_existing_count_and_cli_gates(self):
+        self.catalog([self.entry(f"M{i}", modid=100 + i, fileid=1, tier=2000 if i >= 1500 else 1000) for i in range(1800)])
+        seen = []
+        def fake_batch(ctx, tier, *, target_count, output_path, click_output, **_kw):
+            seen.append((tier, target_count))
+            src.write_click_list_html(click_output, "w", [])
+            return {"count": 0, "auto_direct": 0, "click_count": 0, "grow_ok": False, "grow_error": "STOP",
+                    "api_calls": 0, "call_budget": "OK", "source_breakdown": {"global_auto_direct": 0}}
+        with mock.patch.object(src, "curate_tier_batch", fake_batch):
+            src.curate_to_tier(self.ctx, 2500)
+        self.assertEqual([(2000, 200)], seen)
+        bad_args = SimpleNamespace(size=None, plan_ceiling=False, curate_to=2500, curate=True, promote=False, execute=False,
+                                   apply=False, include_4k=False, no_discover=False, max_calls_per_wave=120,
+                                   click_output=None, cache=None, no_global=False, global_sources=None, json=False)
+        with mock.patch.object(modops, "Context", return_value=self.ctx), self.assertRaises(modops.ModopsError):
+            modops.run_tier_expand_command(bad_args)
+        ok_args = SimpleNamespace(**{**vars(bad_args), "curate": False, "cache": str(self.base / "cdir")})
+        captured = {}
+        def stub_to(ctx, target, **kw):
+            captured.update(kw)
+            return {"waves": [{"tier": 2500}], "total_curated": 1, "global_auto_direct": 7, "total_auto_direct": 9,
+                    "click_page": {"path": None, "count": 0}, "all_grow_ok": False}
+        with mock.patch.object(modops, "Context", return_value=self.ctx), mock.patch.object(src, "curate_to_tier", stub_to):
+            rc = modops.run_tier_expand_command(ok_args)
+        self.assertEqual((1, str(self.base / "cdir")), (rc, captured["cache_dir"]))
 
 
 if __name__ == "__main__":

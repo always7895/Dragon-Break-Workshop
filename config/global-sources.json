@@ -43,7 +43,6 @@
     {"name": "Skyrim Character Sheet", "kind": "github", "platform": "github", "repo": "mlthelama/SkyrimCharacterSheet", "category": "2 UI, HUD, QoL", "plugins": []},
     {"name": "Dialogue More NPC Info", "kind": "github", "platform": "github", "repo": "mlthelama/DialogueMoreNPCInfo", "category": "2 UI, HUD, QoL", "plugins": []},
     {"name": "Floating Damage NG", "kind": "github", "platform": "github", "repo": "alandtse/FloatingDamageNG", "category": "2 UI, HUD, QoL", "plugins": []},
-    {"name": "Helmet Overlays NG", "kind": "github", "platform": "github", "repo": "alandtse/HelmetOverlaysNG", "category": "10 Audio, music, immersion", "plugins": []},
     {"name": "Quest Tracker NG", "kind": "github", "platform": "github", "repo": "wtarking-cell/QuestTrackerNG", "category": "2 UI, HUD, QoL", "plugins": []},
     {"name": "Whereabouts NPC Tracker", "kind": "github", "platform": "github", "repo": "Soulslyly/Whereabouts", "asset_regex": "Whereabouts-[\\d.]+-Main\\.zip", "category": "2 UI, HUD, QoL", "plugins": []},
     {"name": "Inventory Renamer SKSE", "kind": "github", "platform": "github", "repo": "Raimundo30/Skyrim-InventoryRenamer", "category": "2 UI, HUD, QoL", "plugins": []},

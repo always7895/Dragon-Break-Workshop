@@ -133,9 +133,9 @@ def read_autohdr(game_exe=None, *, values=None):
                     name, value, _ = winreg.EnumValue(key, i)
                     values[name.casefold()] = str(value)
         except OSError: pass
-    text = values.get(str(game_exe or "").casefold()) or values.get(AUTOHDR_GLOBAL.casefold())
-    m = re.search(r"AutoHDREnable=(\d+)", text or "")
-    return None if text is None else bool(m and int(m.group(1)) & 1)
+    app_val, glob_val = values.get(str(game_exe or "").casefold()), values.get(AUTOHDR_GLOBAL.casefold())
+    m = re.search(r"AutoHDREnable=(\d+)", app_val or "") or re.search(r"AutoHDREnable=(\d+)", glob_val or "")
+    return None if (app_val is None and glob_val is None) else bool(m and int(m.group(1)) & 1)
 def auto_hdr_policy(display, *, cs_hdr, autohdr):
     """Windows Auto HDR and Community Shaders HDR would tone-map the same frame twice: never both."""
     if not display.get("hdr_active"): return {"status": "SDR_DESKTOP", "action": None}

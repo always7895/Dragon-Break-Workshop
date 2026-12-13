@@ -483,9 +483,10 @@ def curate_to_tier(ctx, target_tier=4000, *, step_budget=None, max_calls_per_wav
     """curate_tier_batch wave by wave (2000, 2500 .. target_tier) on a scratch catalogue copy, one owner click page
     for all waves; apply writes the grown catalogue once. batch_kw goes to every wave (query_fn, github_fn, ...)."""
     import copy, shutil, tempfile, modops, modops_size as size
+    from modops_shared import atomic_replace_bytes
     cat_path = Path(ctx.catalogue)
     unit = _tier_policy(json.loads(cat_path.read_bytes().decode("utf-8-sig")), target_tier)["size_unit"]
-    mo2, waves, clicks, keys = getattr(ctx, "mo2", None), [], [], set()
+    mo2, waves, clicks, keys, staged = getattr(ctx, "mo2", None), [], [], set(), []
     def add_click(r):
         if (k := (r.get("modid"), r.get("fileid")) if r.get("modid") else r.get("url")) not in keys:
             keys.add(k)
@@ -499,14 +500,15 @@ def curate_to_tier(ctx, target_tier=4000, *, step_budget=None, max_calls_per_wav
             if (have := sum(n for k, n in size.counts(load()).items() if int(k) <= t)) >= t:
                 waves.append({"tier": t, "skipped": "ALREADY_FILLED", "have": have})
                 continue
-            out = Path(mo2) / "modops" / f"tier-{t}-batch.json" if apply and mo2 else Path(tmp) / f"tier-{t}.json"
-            rep = curate_tier_batch(wctx, t, target_count=step_budget or unit, discover=discover, max_calls=max_calls_per_wave,
+            out = Path(tmp) / f"tier-{t}.json"
+            rep = curate_tier_batch(wctx, t, target_count=min(step_budget or unit, t - have), discover=discover, max_calls=max_calls_per_wave,
                                     output_path=out, click_output=Path(tmp) / f"click-{t}.html", apply=True,  # scratch copy only
                                     cache_path=Path(cache_dir) / f"tier-{t}-batch.cache.json" if cache_dir else None, **batch_kw)
-            for r in json.loads((Path(tmp) / f"click-{t}.json").read_text(encoding="utf-8"))["rows"]: add_click(r)
             waves.append({"tier": t, "global_auto_direct": rep["source_breakdown"]["global_auto_direct"],
                           **{k: rep[k] for k in ("count", "auto_direct", "click_count", "grow_ok", "grow_error", "api_calls", "call_budget")}})
-            if not rep["grow_ok"]: break  # nothing grew: a later wave would curate the same pool
+            if not rep["grow_ok"]: break  # failed wave never leaks into click page or totals
+            for r in json.loads((Path(tmp) / f"click-{t}.json").read_text(encoding="utf-8"))["rows"]: add_click(r)
+            staged.append((t, out))
         if include_4k_upgrades:
             rows = {e["name"]: e for e in load()["entries"] if isinstance(e, dict) and e.get("enabled", True)
                     and e.get("variants") and type(e.get("modid")) is int}
@@ -515,11 +517,16 @@ def curate_to_tier(ctx, target_tier=4000, *, step_budget=None, max_calls_per_wav
                 if (mid := rows[ch["name"]]["modid"], fid := ch["planned_fileid"]) not in got:
                     add_click({"modid": mid, "fileid": fid, "name": ch["name"], "url": _nx_files(mid, fid), "reason": "4K_TEXTURE_UPGRADE"})
         ran = [w for w in waves if "skipped" not in w]
-        applied = bool(apply and any(w["grow_ok"] for w in ran))  # every grown wave passed grow_plan: keep that progress
-        if applied: modops._backup_write_catalogue(cat_path, load())
+        grown = [w for w in ran if w["grow_ok"]]
+        applied = bool(apply and grown)  # commit only waves that passed grow_plan
+        if applied:
+            modops._backup_write_catalogue(cat_path, load())
+            if mo2:
+                for t, out in staged:
+                    atomic_replace_bytes(Path(mo2) / "modops" / f"tier-{t}-batch.json", out.read_bytes(), make_parents=True)
     page = Path(click_output) if click_output else (Path(mo2) / "downloads" / f"modops-nexus-click-{target_tier}.html" if apply and mo2 else None)
     if page: write_click_list_html(page, f"Dragon Break Workshop — Tier {target_tier} Nexus downloads (all waves)", clicks)
-    total = lambda k: sum(w.get(k, 0) for w in ran)
+    total = lambda k: sum(w.get(k, 0) for w in grown)
     return {"schema": "modops.multiwave-curation.v1", "target_tier": target_tier, "waves": waves,
             "total_curated": total("count"), "total_auto_direct": total("auto_direct"), "global_auto_direct": total("global_auto_direct"),
             "click_count": len(clicks), "click_page": {"path": str(page) if page else None, "count": len(clicks)},
