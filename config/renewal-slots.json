@@ -299,6 +299,15 @@
     "\\bENB\\s+only\\b",
     "\\b(?:CHS|Simplified Chinese|Trad(?:itional)?\\s+Chinese\\s+translation)\\b",
     "\\b(?:racemenu|cbbe|bodyslide|char(?:acter)?|face|enb|reshade)\\s+presets?\\b",
-    "\\b(?:savegames?|wabbajack\\s+modlists?)\\b"
+    "\\b(?:savegames?|wabbajack\\s+modlists?)\\b",
+    "(?s:^(?!.*\\b(?:SE|AE|SSE|SKSE64|1\\.[567]\\.\\d+)\\b)(?=.*\\b(?:VR|VRIK)\\b).*(?:^|[!?\\n]|\\.(?!\\S))(?:(?!\\b(?:compatible with|works (?:in|with)|also for|supports)\\b)(?:[^.!?\\n]|\\.(?=\\S)))*\\b(?:VR|VRIK)\\b)",
+    "(?s:^(?=.*\\b(?:DMCO|SkySA)\\b).*(?:^|[!?\\n]|\\.(?!\\S))(?:(?!\\b(?:compatible with|works (?:great )?with|conflicts with|combos from|replaces?)\\b)(?:[^.!?\\n]|\\.(?=\\S)))*\\b(?:DMCO|SkySA)\\b(?!\\s+(?:version|patch|compat)))",
+    "(?s:^(?!.*\\bBFCO\\b)(?=.*\\bMCO\\b).*(?:^|[!?\\n]|\\.(?!\\S))(?:(?!\\b(?:compatible with|works (?:great )?with|conflicts with|combos from)\\b)(?:[^.!?\\n]|\\.(?=\\S)))*\\bMCO\\b)",
+    "(?s:^(?=.*\\b(?:Dynamic Animation Replacer|Nemesis Unlimited Behaviou?r|DLL Plugin Loader|SSE Fixes|BethINI|SSEEdit|xTranslator|SSE NIF Optimizer|Creation ?Kit Fixes|Backported Extended ESL Support)\\b).*(?:^|[!?\\n]|\\.(?!\\S))(?:(?!\\b(?:replacements? for|replaces?|supersedes?|instead of|cleaned\\b[^.!?\\n]{0,30}\\bwith|translated with|for 1\\.5\\.97\\b[^!?\\n]{0,30}\\binstall)\\b)(?:[^.!?\\n]|\\.(?=\\S)))*\\b(?:Dynamic Animation Replacer|Nemesis Unlimited Behaviou?r|DLL Plugin Loader|SSE Fixes|BethINI|SSEEdit|xTranslator|SSE NIF Optimizer|Creation ?Kit Fixes|Backported Extended ESL Support)\\b)",
+    "(?s:^(?=.*\\.NET Script Framework\\b).*(?:^|[!?\\n]|\\.(?!\\S))(?:(?!\\b(?:replacements? for|replaces?|port of|not require)\\b)(?:[^.!?\\n]|\\.(?=\\S)))*\\.NET Script Framework\\b)",
+    "(?s:^(?=.*\\b(?:Spanish|German|French|Russian|Polish|Portuguese|PT-?BR|Dutch|Japanese|Korean|Italian|Simplified Chinese)\\s*(?:\\(S\\)|translation|tradu[cç]|traduzione|vertaal)).*(?:^|[!?\\n]|\\.(?!\\S))(?:(?!\\b(?:(?:includes?|supports?|bundled with)\\b[^.!?\\n]{0,80}\\btranslations)\\b)(?:[^.!?\\n]|\\.(?=\\S)))*\\b(?:Spanish|German|French|Russian|Polish|Portuguese|PT-?BR|Dutch|Japanese|Korean|Italian|Simplified Chinese)\\s*(?:\\(S\\)|translation|tradu[cç]|traduzione|vertaal))",
+    "\\b(?:Tradu[cç][aã]o|Traducci[oó]n|Traduction|Traduzione|[ÜU]bersetzung|Unofficial Chinese Translation)\\b",
+    "(?s:^(?!.*\\b16:9\\b).*(?:\\bultra-?wide\\b|\\b(?:21|32):9\\b))|\\bWidescreen Fix\\b",
+    "(?s:^(?!.*\\b(?:CHT|Traditional Chinese)\\b)(?:(?=.*\\bSovngarde\\b).*(?:^|[!?\\n]|\\.(?!\\S))(?:(?!\\b(?:replaces?|replacements? for)\\b)(?:[^.!?\\n]|\\.(?=\\S)))*\\bFont\\b(?!\\s+of\\b)|.*\\bFont Overhaul\\b))"
   ]
 }

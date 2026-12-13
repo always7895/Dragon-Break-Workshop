@@ -23,8 +23,7 @@ BASELINED = ("fomod", "masters", "first_run")
 def _read_json(path): return read_json_or(path, None)
 def _ini_value_text(text, section, key):
     cur, found, sec_cf, key_cf = None, None, section.casefold(), key.casefold()
-    for raw in text.splitlines():
-        line = raw.strip()
+    for line in map(str.strip, text.splitlines()):
         if line.startswith("[") and line.endswith("]"): cur = line[1:-1].strip().casefold()
         elif "=" in line and not line.startswith((";", "#")) and cur == sec_cf:
             name, val = line.split("=", 1)
@@ -57,12 +56,10 @@ def winning_file(ctx, order, relative, *, include_overwrite=True):
     ow = _child(Path(ctx.mo2) / "overwrite", relative) if include_overwrite else None
     return ("<overwrite>", ow) if ow is not None else found
 def find_7zip(ctx):
-    spec = toolpins.env_override("7zip")
-    if spec: return spec
+    if spec := toolpins.env_override("7zip"): return spec
     cands = [Path(ctx.tools) / "7zip" / s for s in ("7za.exe", "x64/7za.exe", "7z.exe")]
     cands.append(Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "7-Zip" / "7z.exe")
-    cmd = shutil.which("7z") or shutil.which("7za")
-    if cmd: cands.append(Path(cmd))
+    if cmd := shutil.which("7z") or shutil.which("7za"): cands.append(Path(cmd))
     return next((c for c in cands if toolpins.matches("7zip", c)), None)
 def archive_members(path, seven_zip):
     path = Path(path)
@@ -72,7 +69,7 @@ def archive_members(path, seven_zip):
         except (OSError, zipfile.BadZipFile): return None
     if seven_zip is None: return None
     try: res = run_hidden([str(seven_zip), "l", "-ba", "-slt", "-p", "--", str(path)], timeout=180)
-    except (OSError, Exception): return None
+    except Exception: return None
     return None if res.returncode else [ln[7:].strip().replace("\\", "/").casefold() for ln in res.stdout.splitlines() if ln.startswith("Path = ")]
 def _archive_for(ctx, row, receipt=None):
     names = [row.get("archive"), row.get("file_name")] + ([receipt.get("archive")] if isinstance(receipt, dict) else [])
@@ -257,16 +254,13 @@ def go_texture_variants(ctx, rows):
     return rows
 def _args_like(ctx, **overrides):
     vals = {"profile": ctx.profile, "catalog": str(ctx.catalogue), "mo2": str(ctx.mo2), "game_root": str(ctx.game) if ctx.game else None, "ini_dir": str(ctx.ini), "downloads": str(ctx.downloads), "download_cache": None, "backup_dir": str(ctx.backup), "tools_dir": str(ctx.tools), "size": ctx.size, "command": "plan", "acquire_only": True}
-    vals.update(overrides)
-    return argparse.Namespace(**vals)
+    return argparse.Namespace(**(vals | overrides))
 def _verified_replays(rows, fomod):
     classified = {x["name"].casefold(): x for x in (fomod or {}).get("classifications", [])}
     good, missing = {}, {}
     for row in rows:
         if row.get("kind") not in ARCHIVE_KINDS: continue
-        name = row["name"].casefold()
-        item = classified.get(name, {})
-        r = item.get("replay")
+        r = (item := classified.get(name := row["name"].casefold(), {})).get("replay")
         ok = (item.get("classification") in ("FOMOD_COVERED", "NON_FOMOD_VERIFIED") and item.get("archive_sha256_verified") is True and item.get("replay_verified") is True and isinstance(r, dict) and all(isinstance(r.get(k), dict) for k in ("output_plugins", "output_skse_dlls", "output_skse_inis")) and isinstance(r.get("output_mcm_presets"), list) and isinstance(r.get("output_files"), int) and r["output_files"] > 0 and isinstance(r.get("output_path_size_sha256"), str))
         if ok:
             plugins = r["output_plugins"]
@@ -600,25 +594,20 @@ def print_summary(report):
     for line in ([f"[audit] DLL {x['status']}: {x['mod']} {x['dll']}: {x['reason']}" for x in dll["failures"]] + [f"[audit] DLL uninspected: {x['mod']}: {x['reason']}" for x in dll["uninspected"]] + [f"[audit] runtime unsupported selected: {x['name']}" for x in dll["runtime_unsupported_selected"]]): print(line)
     print(f"[audit] tiers above {report['verified_max']}: UNVERIFIED")
     print(f"[audit] result {report['result']}")
-
-
-# Stage 26 network-domain and pin closure verifier (static, read-only): parses tools/*.py with ast
-# only, never imports or runs it. Every urlopen / Request / HTTP(S)Connection site and literal
-# http(s) URL is checked against config/network-closure.json; each *sha256 in config/*.json must be
-# 64 hex digits. Outside the modops_net gateway no module may import a raw network module or shell
-# out to a downloader. Each open row needs a documented remediation; the verdict stays OPEN.
+# Stage 26 network-domain and pin closure verifier (static, read-only): parses tools/*.py with ast only, never imports
+# or runs it. Every urlopen / Request / HTTP(S)Connection site and literal http(s) URL is checked against
+# config/network-closure.json; each *sha256 in config/*.json must be 64 hex digits. Outside modops_net no module may
+# import a raw network module or shell out to a downloader. Open rows need a documented remediation; verdict stays OPEN.
 CLOSURE_SCHEMA = "modops.network-closure-report.v1"
 NET_CALLS = {"urlopen", "Request", "HTTPConnection", "HTTPSConnection"}
 URL_RE = re.compile(r"https?://[^\s\"'<>{}]+")
 HEX64 = re.compile(r"[0-9a-fA-F]{64}")
 OPEN = {"STATIC_UNLISTED", "STATIC_OWNER_PAGE", "DYNAMIC_UNGUARDED", "MISSING_PIN",
-        "INVALID_PIN", "PENDING_OWNER_PIN", "NET_IMPORT_OUTSIDE_GATEWAY",
-        "NET_SHELL_OUTSIDE_GATEWAY"}
+        "INVALID_PIN", "PENDING_OWNER_PIN", "NET_IMPORT_OUTSIDE_GATEWAY", "NET_SHELL_OUTSIDE_GATEWAY"}
 NET_MODULES = ("urllib.request", "http.client", "socket")
 GATEWAY = "modops_net"
 # Joined at import time so no string constant in this file matches its own downloader pattern.
-SHELL_RE = re.compile("(?i)" + "|".join((r"\bcu" + r"rl(\.exe)?\b", "invoke-" + "webrequest",
-                                         "invoke-" + "restmethod", r"\bi" + r"wr\b")))
+SHELL_RE = re.compile("(?i)" + "|".join((r"\bcu" + r"rl(\.exe)?\b", "invoke-" + "webrequest", "invoke-" + "restmethod", r"\bi" + r"wr\b")))
 def load_closure(path):
     data = json.loads(Path(path).read_text(encoding="utf-8"))
     if data.get("schema") != "modops.network-closure.v1": raise ValueError("network-closure.json: wrong schema")
@@ -766,9 +755,9 @@ def remediate(row, closure):
         note = plan.get(row["status"])
     if note: row["remediation"] = note
     return bool(note)
-def _safe(fn):
+def _safe(fn, err=None):
     try: return fn()
-    except Exception as exc: return {"status": "ERROR", "error": f"{type(exc).__name__}: {exc}"}
+    except Exception as exc: return {"status": "ERROR", "error": f"{type(exc).__name__}: {exc}"} if err is None else err
 def _bsarch(ctx):
     from modops_build_pipeline import find_bsarch
     try: return {"status": "PINNED", "path": str(find_bsarch(ctx))}
@@ -795,8 +784,7 @@ def _latest_crash(ctx):
 REF_HANDLE_MAX = 800_000
 def _ready_to_play(rep):
     """Play verdict: every blocker a player must clear first; unknown optional data is no blocker."""
-    cap, ref, cht = rep["capacity"], rep["ref_handles"], rep["cht"]
-    crash, saves = rep["crash"], rep["save_health"]
+    cap, ref, cht, crash, saves = rep["capacity"], rep["ref_handles"], rep["cht"], rep["crash"], rep["save_health"]
     spec = ref.get("spec_count")
     blockers = [code for code, bad in (
         ("OVER_CAPACITY", cap.get("over_capacity") is True),
@@ -805,8 +793,22 @@ def _ready_to_play(rep):
         ("CHT_ENGLISH_LEFT", (cht.get("english_left") or 0) > 0),
         ("SAVES_FAIL", saves.get("status") == "FAIL"),
         ("FRESH_CRASH", crash.get("status") == "DIAGNOSED" and not crash.get("stale")),
+        ("CHT_NOT_DONE", cht.get("done") not in (None, "DONE")), ("STALE_EVIDENCE", bool(rep.get("stale_evidence"))),
     ) if bad]
     return {"ready": not blockers, "blockers": blockers}
+EVIDENCE = {"capacity": "over_capacity", "refcount": "spec_count", "done": "status", "finalscan": "ok"}
+def _stale_evidence(prof):
+    """Receipts older than plugins/modlist, or bad with a plugin active; list I/O fails closed."""
+    try:
+        plug, act = (pt := prof / "plugins.txt").stat().st_mtime_ns, "\n*" in "\n" + pt.read_text(encoding="utf-8-sig", errors="replace")
+        with contextlib.suppress(FileNotFoundError): plug = max(plug, (prof / "modlist.txt").stat().st_mtime_ns)
+    except FileNotFoundError: return []
+    except OSError: return list(EVIDENCE)
+    def stale(n, k):
+        try: st, d = (p := prof / f"modops-{n}.json").stat(), _read_json(p)
+        except OSError: return act
+        return st.st_mtime_ns < plug if st.st_mode & 0o170000 == 0o100000 and isinstance(d, dict) and k in d else act
+    return [n for n, k in EVIDENCE.items() if stale(n, k)]
 def _scale_ceiling(ctx, cap, ref, verified):
     """modops_size.scale_ceiling_report when present, else the free plugin and RefHandle headroom."""
     import modops_size
@@ -821,11 +823,10 @@ def run_doctor(ctx, *, os_audit=None):
     import modops_hardware as hw, modops_loggates as lg, modops_translate as tr
     from modops_size import effective_verified_max
     rd = lambda name: _read_json(Path(ctx.profile_dir) / name) or {}
-    cap, ref, done, fs = (rd(f"modops-{n}.json") for n in ("capacity", "refcount", "done", "finalscan"))
+    cap, ref, done, fs = (rd(f"modops-{n}.json") for n in EVIDENCE)
     counts, fsc = cap.get("counts") or {}, fs.get("counts") or {}
-    keys = ("status", "errors", "warnings", "benign_warnings")
     top = lambda r: {"top_error": r["samples"][0]} if r.get("errors") else {}
-    rows = lambda res: {n: {**{k: r.get(k) for k in keys}, **top(r)} for n, r in res.items()}
+    rows = lambda res: {n: {**{k: r.get(k) for k in ("status", "errors", "warnings", "benign_warnings")}, **top(r)} for n, r in res.items()}
     rep = {"schema": "modops.doctor.v1", "profile": ctx.profile,
             "os": _safe(lambda: hw.audit_os_optimization(ctx)) if os_audit is None else os_audit,
             "capacity": {"full": counts.get("full"), "light": counts.get("light"), "limit_full": cap.get("limit_full"),
@@ -836,19 +837,18 @@ def run_doctor(ctx, *, os_audit=None):
             "cht": {"done": done.get("status"), "done_at": done.get("generated_at"), "finalscan_ok": fs.get("ok"),
                     "english_left": fsc.get("english_left"), "desc_ini": _safe(lambda: tr.desc_ini_status(ctx))},
             "e4_extended": _safe(lambda: rows(lg.evaluate_e4_extended(ctx))),
-            "save_health": _safe(lambda: lg.inspect_save_health(ctx)), "crash": _safe(lambda: _latest_crash(ctx))}
+            "save_health": _safe(lambda: lg.inspect_save_health(ctx)), "crash": _safe(lambda: _latest_crash(ctx)),
+            "stale_evidence": _safe(lambda: _stale_evidence(Path(ctx.profile_dir)), list(EVIDENCE))}
     rep["ready_to_play"] = _ready_to_play(rep)
     tier = rep["tiers"]["effective_verified_max"]
     rep["scale_ceiling"] = _scale_ceiling(ctx, rep["capacity"], rep["ref_handles"], tier)
     return rep
 def doctor_lines(rep):
     os_rep, cht, cap, ref = rep["os"], rep["cht"], rep["capacity"], rep["ref_handles"]
-    desc, saves, crash = cht["desc_ini"], rep["save_health"], rep["crash"]
-    e4 = rep["e4_extended"]
+    desc, saves, crash, e4 = cht["desc_ini"], rep["save_health"], rep["crash"], rep["e4_extended"]
     e4_text = ", ".join(f"{n} {r.get('status')}" for n, r in e4.items() if isinstance(r, dict)) if "error" not in e4 else e4["error"]
     first = next((f"; {n} error: {r['top_error']}" for n, r in e4.items() if isinstance(r, dict) and r.get("top_error")), "")
-    play = rep.get("ready_to_play") or {}
-    verdict = "YES" if play.get("ready") else f"NO {play.get('blockers')}"
+    verdict = "YES" if (play := rep.get("ready_to_play") or {}).get("ready") else f"NO {play.get('blockers')}" + (f" stale {s}" if (s := rep.get("stale_evidence")) else "")
     stale = " [stale]" if crash.get("stale") else ""
     return [f"[doctor] ready to play: {verdict}; OS/GPU: {os_rep.get('summary') or os_rep.get('error')}",
             f"[doctor] plugins: {cap['full']} full / {cap['light']} light (limits {cap['limit_full']}/{cap['limit_light']}), over {cap['over_capacity']}",

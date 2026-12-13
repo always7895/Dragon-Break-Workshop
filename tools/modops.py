@@ -149,6 +149,7 @@ def check_download_cache_paths(ctx):
         _req(not (cache_root == (w := writable.resolve()) or cache_root.is_relative_to(w) or w.is_relative_to(cache_root)), "download_cache_dir overlaps writable " + label)
 def default_mo2_root(): return ROOT / "MO2"
 def read_local_settings(): return load_json(path) if (path := Path(os.environ.get("MODOPS_LOCAL_SETTINGS", ROOT / "config" / "local-settings.json"))).is_file() else {}
+def settings_catalog(s): return str(p if (p := Path(c)).is_absolute() else ROOT / p) if isinstance(s, dict) and isinstance(c := s.get("catalog"), str) and (c := c.strip()) else str(ROOT / "config" / "modlist-catalog.json")
 def default_download_cache(mo2):
     if os.name != "nt": return None
     drive, system = Path(os.path.abspath(mo2)).drive, (os.environ.get("SystemDrive") or "C:").rstrip("\\/")
@@ -173,7 +174,7 @@ class Context:
         check_download_cache_paths(self)
         self.profile = simple_name(getattr(args, "profile", "") or "")
         self.profile_dir = self.mo2 / "profiles" / self.profile
-        self.catalogue = Path(getattr(args, "catalog", "") or ROOT / "config" / "modlist-catalog.json")
+        self.catalogue = Path(getattr(args, "catalog", "") or settings_catalog(s))
         self.rules_file = Path(os.environ.get("MODOPS_RULES", ROOT / "config" / "modops-rules.json"))
         self.rules = load_json(self.rules_file) if self.rules_file.is_file() else {}
         self.dry = bool(getattr(args, "dry_run", False))
@@ -1271,8 +1272,7 @@ def acquire(ctx: Context, entries, *, wait_seconds=None, force=False, on_ready=N
                     if (path := _verified_cache_archive(ctx, pref["archive"], pref["sha256"])) is None:
                         _req(not (path := ctx.downloads / archive_name(pref["archive"])).is_symlink(), f"{path.name}: refusing symlink at download path")
                         if path.is_file():
-                            try:
-                                check_hash(path, pref["sha256"])
+                            try: check_hash(path, pref["sha256"])
                             except ModopsError:
                                 quarantine_file(path, path.parent, "SHA256 mismatch")
                                 path = download_verified(pref["url"], path, pref["sha256"])
@@ -2167,14 +2167,14 @@ def compact_esl_apply(ctx, audit, *, allow_save_loss=False):
 def run_health_command(args):
     """optimize (read-only unless --apply or --restore-os), diagnose-crash, save-health and doctor: JSON alone with --json, else summary lines; 1 on a failed OS step or a corrupt save."""
     import modops_audit, modops_loggates as lg, modops_stability as st
-    ctx, cmd = Context(args), args.command
-    if cmd == "doctor": res = modops_audit.run_doctor(ctx)
-    elif cmd == "optimize": res = _run_optimize(args, ctx)
-    elif cmd == "compact-esl": res = compact_esl_apply(ctx, modops_audit.audit_esl_compact_candidates(ctx, limit=4096), allow_save_loss=args.allow_save_loss) if args.apply else modops_audit.audit_esl_compact_candidates(ctx)
-    elif cmd == "diagnose-crash": res = lg.diagnose_crash_log(args.log or (st.latest_crash(ctx) or {}).get("log"))
-    else: res = lg.inspect_save_health(ctx)
-    steps = [s.get("result") or s for s in (res.get("os") or res).get("steps") or ()] if cmd == "optimize" else ()
-    el_bad = cmd == "optimize" and bool((res.get("os") or res).get("elevation"))
+    with contextlib.redirect_stdout(sys.stderr) if args.json else contextlib.nullcontext():  # keep --json stdout parseable
+        ctx, cmd = Context(args), args.command
+        if cmd == "doctor": res = modops_audit.run_doctor(ctx)
+        elif cmd == "optimize": res = _run_optimize(args, ctx)
+        elif cmd == "compact-esl": res = compact_esl_apply(ctx, modops_audit.audit_esl_compact_candidates(ctx, limit=4096), allow_save_loss=args.allow_save_loss) if args.apply else modops_audit.audit_esl_compact_candidates(ctx)
+        elif cmd == "diagnose-crash": res = lg.diagnose_crash_log(args.log or (st.latest_crash(ctx) or {}).get("log"))
+        else: res = lg.inspect_save_health(ctx)
+    steps, el_bad = ([s.get("result") or s for s in (res.get("os") or res).get("steps") or ()] if cmd == "optimize" else ()), cmd == "optimize" and bool((res.get("os") or res).get("elevation"))
     rc = int(el_bad or any(s.get("status") in ("FAILED", "NEEDS_ELEVATION") for s in steps) or (cmd == "save-health" and res.get("status") == "FAIL"))
     if args.json: return _log_ret(json.dumps(res, ensure_ascii=False, indent=1, default=str), rc)
     lines = [f"[compact-esl] full {res['full_active']}: direct {res['direct_esl_safe']}, compactable {res['compactable_esl']}, slots freed {res['potential_slots_freed']}; ineligible {res['reasons']}"] + ([f"[compact-esl] applied: {res['compacted']} compacted, {len(res['skipped']) + len(res['applied']) - res['compacted']} skipped; snapshot {res['snapshot']}"] if "applied" in res else []) if cmd == "compact-esl" else modops_audit.doctor_lines(res) if cmd == "doctor" else _optimize_lines(res) if cmd == "optimize" else [f"[{cmd}] {res['status']} {res.get('module') or res.get('reason') or ''} {[h['code'] for h in res.get('hints') or ()]}"] if cmd == "diagnose-crash" else [f"[save-health] {res['status']}: {len(res['saves'])} save(s)"] + [f"[save-health] {r['status']} {Path(r['file']).name}: {r['reasons']}" for r in res["saves"] if r["status"] != "PASS"]
@@ -5450,13 +5450,13 @@ def main(argv=None):
     from modops_size import parse_size
     parser = argparse.ArgumentParser(description=__doc__)
     (size_parent := argparse.ArgumentParser(add_help=False)).add_argument("--size", type=parse_size, default=None)
-    subs, default_cat = parser.add_subparsers(dest="command", required=True), str(ROOT / "config" / "modlist-catalog.json")
+    subs, default_cat = parser.add_subparsers(dest="command", required=True), settings_catalog(None)
+    with contextlib.suppress(Exception): default_cat = settings_catalog(read_local_settings())  # malformed local settings must not break --help or --catalog
     def add_ctx(sub, req=False):
         sub.add_argument("--profile", **({"required": True} if req else {"default": "ModOps-Main"}))
         sub.add_argument("--catalog", default=default_cat)
         for opt in ("mo2", "game-root", "ini-dir", "downloads", "download-cache", "backup-dir", "tools-dir"): sub.add_argument("--" + opt)
-    def flags(sub, *names):
-        for n in names: sub.add_argument(n, action="store_true")
+    def flags(sub, *names): opts(sub, *names, action="store_true")
     def opts(sub, *names, **kw):
         for n in names: sub.add_argument(n, **kw)
     add_ctx((bp := subs.add_parser("build-pipeline")))
