@@ -374,6 +374,29 @@ class ScaleCeiling(unittest.TestCase):
         self.assertEqual(("direct", rev[:12], "Pack-AE.7z"),
                          (ups[0]["source"], ups[0]["available"], ups[0]["mirror"]["archive"]))
 
+    def test_global_first_entries_include_grow_plan_file_fields(self):
+        import modops, modops_sources as src
+        sha = "c" * 64
+        gcfg = self.prof / "global.json"
+        gcfg.write_text(json.dumps({"schema": "modops.global-sources.v1", "curated_entries": [
+            {"name": "Global Tool", "kind": "github", "platform": "github", "repo": "author/tool",
+             "category": "1 Fixes, engine and SKSE frameworks", "plugins": [], "plugins_verified": True}
+        ]}), encoding="utf-8")
+        rel = {"tag_name": "v2.0.0", "assets": [{"name": "Tool-2.0.7z",
+               "browser_download_url": "https://github.com/author/tool/releases/download/v2.0.0/Tool-2.0.7z",
+               "digest": f"sha256:{sha}"}]}
+        cat = {"scale": {"size": 1000, "size_unit": 500, "size_min": 1000, "size_max": 10000}, "entries": []}
+        (self.prof / "cat.json").write_text(json.dumps(cat), encoding="utf-8")
+        (self.prof / "rules.json").write_text("{}", encoding="utf-8")
+        ctx = SimpleNamespace(catalogue=self.prof / "cat.json", profile_dir=self.prof, mo2=self.prof,
+                              game=None, rules={}, downloads=self.prof)
+        rep = src.curate_tier_batch(ctx, 2000, target_count=1, max_calls=5, global_first=True,
+                                    global_sources_path=gcfg, github_fn=lambda _r: rel,
+                                    query_fn=lambda *a, **kw: {})
+        self.assertTrue(rep["grow_ok"], rep.get("grow_error"))
+        row = rep["entries"][0]
+        self.assertEqual(("Tool-2.0.7z", "v2.0.0"), (row["file_name"], row["file_version"]))
+
 
 if __name__ == "__main__":
     unittest.main()

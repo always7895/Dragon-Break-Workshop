@@ -280,7 +280,8 @@ def _curate_global_first(ctx, catalogue, rules, existing, target_tier, target_co
         used_plugs.update(p.casefold() for p in plugs)
         plat = pref.get("platform") or row.get("platform") or pref["kind"]
         out.append({"name": name, "kind": pref["kind"], "preferred_source": PREFERRED, "auto_download": True,
-                    "platform": plat, "version": pref["tag"], "plugins": plugs, "light": esl if plugs else None,
+                    "platform": plat, "version": pref["tag"], "file_name": pref["archive"], "file_version": pref["tag"],
+                    "plugins": plugs, "light": esl if plugs else None,
                     **({} if scanned else {"plugins_unscanned": True}),
                     "category": row.get("category") or "1 Fixes, engine and SKSE frameworks", "tier": target_tier,
                     "requires": [], "cht": None, "runtime_evidence": f"Global auto-direct community ({plat}, SHA-256)",
