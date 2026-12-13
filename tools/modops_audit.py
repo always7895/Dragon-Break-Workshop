@@ -594,10 +594,10 @@ def print_summary(report):
     for line in ([f"[audit] DLL {x['status']}: {x['mod']} {x['dll']}: {x['reason']}" for x in dll["failures"]] + [f"[audit] DLL uninspected: {x['mod']}: {x['reason']}" for x in dll["uninspected"]] + [f"[audit] runtime unsupported selected: {x['name']}" for x in dll["runtime_unsupported_selected"]]): print(line)
     print(f"[audit] tiers above {report['verified_max']}: UNVERIFIED")
     print(f"[audit] result {report['result']}")
-# Stage 26 network-domain and pin closure verifier (static, read-only): parses tools/*.py with ast only, never imports
-# or runs it. Every urlopen / Request / HTTP(S)Connection site and literal http(s) URL is checked against
+# Stage 26 network and pin closure check (static): parses tools/*.py with ast, never imports or runs it.
+# Every urlopen / Request / HTTP(S)Connection site and literal http(s) URL is checked against
 # config/network-closure.json; each *sha256 in config/*.json must be 64 hex digits. Outside modops_net no module may
-# import a raw network module or shell out to a downloader. Open rows need a documented remediation; verdict stays OPEN.
+# import a raw network module or shell out to a downloader. Open rows need a remediation; verdict stays OPEN.
 CLOSURE_SCHEMA = "modops.network-closure-report.v1"
 NET_CALLS = {"urlopen", "Request", "HTTPConnection", "HTTPSConnection"}
 URL_RE = re.compile(r"https?://[^\s\"'<>{}]+")
@@ -819,7 +819,7 @@ def _scale_ceiling(ctx, cap, ref, verified):
             "light_free": free(cap["limit_light"], cap["light"]),
             "ref_handles_free": free(ref.get("spec_threshold") or REF_HANDLE_MAX, ref.get("spec_count"))}
 def run_doctor(ctx, *, os_audit=None):
-    """One read-only health view: OS/GPU, capacity, RefHandles, tiers, BSArch, mirrors, CHT, rule logs, saves, crash."""
+    """Read-only health view: OS/GPU, capacity, evidence, CHT, saves, crash."""
     import modops_hardware as hw, modops_loggates as lg, modops_translate as tr
     from modops_size import effective_verified_max
     rd = lambda name: _read_json(Path(ctx.profile_dir) / name) or {}
@@ -827,7 +827,7 @@ def run_doctor(ctx, *, os_audit=None):
     counts, fsc = cap.get("counts") or {}, fs.get("counts") or {}
     top = lambda r: {"top_error": r["samples"][0]} if r.get("errors") else {}
     rows = lambda res: {n: {**{k: r.get(k) for k in ("status", "errors", "warnings", "benign_warnings")}, **top(r)} for n, r in res.items()}
-    rep = {"schema": "modops.doctor.v1", "profile": ctx.profile,
+    rep = {"schema": "modops.doctor.v1", "profile": ctx.profile, "catalog": str(c) if (c := getattr(ctx, "catalogue", None)) else None,
             "os": _safe(lambda: hw.audit_os_optimization(ctx)) if os_audit is None else os_audit,
             "capacity": {"full": counts.get("full"), "light": counts.get("light"), "limit_full": cap.get("limit_full"),
                          "limit_light": cap.get("limit_light"), "over_capacity": cap.get("over_capacity")},

@@ -310,7 +310,7 @@ def load_state(downloads):
 def save_state(downloads, **changes):
     state = load_state(downloads)
     for k, v in changes.items():
-        if v is not None: state[k] = [{ck: i.get(ck) for ck in _COMPAT_KEYS} for i in v] if k == "compat_candidates" else v
+        if v is not None: state[k] = [{ck: i.get(ck) for ck in _COMPAT_KEYS} for i in v if isinstance(i, dict) and i.get("enabled") is not False and i.get("profile_disabled") is not True] if k == "compat_candidates" else v
     try: atomic_replace_bytes(Path(downloads) / OWNER_CLICK_STATE, (json.dumps(state, indent=1, sort_keys=True) + "\n").encode("utf-8"), make_parents=True)
     except OSError: pass
     return state

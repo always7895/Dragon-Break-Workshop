@@ -40,6 +40,13 @@ class DoctorFreshness(FakeMO2, unittest.TestCase):
         rep = self.doctor_rep()
         return rep["ready_to_play"], rep["stale_evidence"]
 
+    def test_doctor_names_evaluated_catalog(self):
+        self.assertEqual(str(self.ctx.catalogue), self.doctor_rep()["catalog"])
+        self.ctx.catalogue = None
+        self.assertIsNone(self.doctor_rep()["catalog"])
+        del self.ctx.catalogue
+        self.assertIsNone(self.doctor_rep()["catalog"])
+
     def test_fresh_receipts_and_done_cht_are_ready(self):
         self.assertEqual(({"ready": True, "blockers": []}, []), self.play())
         os.utime(self.plugins, (3_000_000, 3_000_000))  # same second counts as fresh

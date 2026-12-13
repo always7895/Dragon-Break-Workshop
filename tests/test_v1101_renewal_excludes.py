@@ -27,7 +27,8 @@ class RenewalExcludes(unittest.TestCase):
                   # name + "\n" summary: modops_sources matches without re.S
                   "Combat Pathing Revolution\nVR edition only", "Elden Rim Moveset\nRequires Attack - MCO-DXP",
                   "Sovngarde\nA Nordic Font", "SkyUI - Traduzione Italiana", "SkyUI - Traduction Française",
-                  "USSEP - Traducción al Español", "SkyUI - Deutsche Übersetzung", "SkyUI - Dutch vertaal"):
+                  "USSEP - Traducción al Español", "SkyUI - Deutsche Übersetzung", "SkyUI - Dutch vertaal",
+                  "SkyUI - Dutch vertaling"):
             self.assertTrue(self.hit(s), s)
 
     def test_negative_counterexamples(self):

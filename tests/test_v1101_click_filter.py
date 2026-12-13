@@ -42,6 +42,14 @@ class ClickFilterTests(unittest.TestCase):
         plan = oc.owner_click_plan(required=None, optional_4k=None, compat_candidates=None, cache_roots=[])
         self.assertEqual(plan["overall"]["total"], 0)
 
+    def test_state_round_trip_drops_disabled_compat(self):
+        compat = [{"status": "PENDING_OWNER_CLICK", "nexus_modid": m, **kw} for m, kw in ((800, {}), (801, {"enabled": False}), (802, {"profile_disabled": True}))]
+        with tempfile.TemporaryDirectory() as tmp:
+            oc.save_state(tmp, compat_candidates=[None, "x", 3, *compat])
+            self.assertEqual([c["nexus_modid"] for c in oc.load_state(tmp)["compat_candidates"]], [800])
+            oc.save_state(tmp, optional_4k=[])  # a later save without compat keeps the filtered list
+            self.assertEqual([c["nexus_modid"] for c in oc.load_state(tmp)["compat_candidates"]], [800])
+
 
 if __name__ == "__main__":
     unittest.main()
