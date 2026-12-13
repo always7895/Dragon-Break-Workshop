@@ -815,6 +815,7 @@ def _detect_impl(*, settings=None, include_models=True, model_catalog=None, port
         backends.append({"name": "command:" + item["name"], "status": "UNAVAILABLE" if not found else "AVAILABLE" if safe else "UNSAFE_TOOLS", "reason": "NOT_INSTALLED" if not found else "DOCUMENTED_NO_TOOLS" if safe else "TOOLS_NOT_DISABLED", "models": list(item.get("models", [])), "reasoning": list(item.get("thinking", []))})
     backends.extend(_provider_entries(config))
     backends.extend(_harness_entries(config))
+    for row in backends: row.update(_billing(row["name"], urllib.parse.urlsplit(row["provider_config"]["base_url"]).hostname in LOOPBACK if "provider_config" in row else None))
     return {"schema": "modops.models.v1", "backends": backends, "jobs": _job_order(config), "billing_guard": "FREE_SUBSCRIPTION_OR_CPU_ONLY", "model_count": sum(len(r["models"]) for r in backends)}
 def detect(*, settings=None, include_models=True, model_catalog=None, port_probe=None, profile_dir=None, light=False):
     try: return _detect_impl(settings=settings, include_models=include_models, model_catalog=model_catalog, port_probe=port_probe, profile_dir=profile_dir, light=light)
@@ -1106,7 +1107,7 @@ def discover_all(*, settings=None, port_probe=None, http_get=None, env=None, whi
     ids, urls = {p.get("id") or p.get("name") for p in provs}, {str(p.get("base_url") or p.get("url") or "").rstrip("/") for p in provs}
     names = {h.get("name") or h.get("id") for h in _entry_list(config, "harnesses", "name")}
     overrides = config.get("executables") if isinstance(config.get("executables"), dict) else {}
-    local = [{**s, "configured": s["kind"] in ids or s["base_url"] in urls, "preset": s["kind"] if s["kind"] in PROVIDER_PRESETS else ""}
+    local = [{**s, "configured": s["kind"] in ids or s["base_url"] in urls, "preset": s["kind"] if s["kind"] in PROVIDER_PRESETS else "", **_billing("local:" + s["kind"], True)}
              for s in discover_local_services(port_probe=port_probe, http_get=http_get, extra_ports=extra_ports)]
     gate, cloud, harness = env.get("MODOPS_ALLOW_PAID_API") == "1", [], []
     for pid, p in PROVIDER_PRESETS.items():
@@ -1119,7 +1120,7 @@ def discover_all(*, settings=None, port_probe=None, http_get=None, env=None, whi
         harness.append({"id": hid, "built_in": built_in, "executable": exe, "detected_path": path, "installed": bool(path),
                         "direct_safe": bool(path) and _direct_executable(path) is not None,
                         "configured": hid in overrides if built_in else hid in names or f"harness:{hid}" in overrides,
-                        "supports_vision": bool((HARNESS_SPECS[hid] if built_in else HARNESS_PRESETS[hid])["supports_vision"])})
+                        "supports_vision": bool((HARNESS_SPECS[hid] if built_in else HARNESS_PRESETS[hid])["supports_vision"]), **_billing(hid)})
     summary = {"local_reachable": sum(s["reachable"] for s in local), "local_models": sum(len(s["models"]) for s in local),
                "cloud_env_set": sum(c["env_set"] for c in cloud), "cloud_ready": sum(c["ready"] for c in cloud),
                "harnesses_installed": sum(h["installed"] for h in harness), "presets_total": len(PROVIDER_PRESETS) + len(HARNESS_PRESETS)}
@@ -1148,6 +1149,40 @@ def auto_connect_detected(settings_path=None, *, port_probe=None, http_get=None,
         if paid_ok: attempt("cloud:" + c["id"], configure_provider, pid=c["id"], preset=c["id"])
         else: skipped.append({"item": "cloud:" + c["id"], "reason": "PAID_API_DUAL_GATE_BLOCKED"})
     return {"schema": "modops.models-autoconnect.v1", "connected": connected, "skipped": skipped, "discovered": found}
+def _billing_mode(name, *, is_local=None):
+    """OAuth CLIs spend the owner's subscription quota (_safe_environment passes no *_API_KEY); loopback engines cost nothing."""
+    if name in _CLI_BACKENDS: return "OAUTH_SUBSCRIPTION"
+    if is_local is True or name == "systemone" or name.startswith("openai-compatible:"): return "LOCAL_FREE"
+    return "PAID_API" if name.startswith("provider:") and is_local is False else "LOCAL_OR_SUBSCRIPTION"
+def _billing(name, is_local=None):
+    mode = _billing_mode(name, is_local=is_local)
+    return {"billing_mode": mode, "oauth_subscription": mode == "OAUTH_SUBSCRIPTION"}
+def set_primary_backend(settings_path=None, *, backend, model=None, which_fn=None, port_probe=None, http_get=None):
+    """Owner picks one backend: it goes first in every job it can serve and the previous order stays behind it as fallback."""
+    if not isinstance(backend, str) or _SAFE_SELECTOR.fullmatch(backend) is None: raise ValueError("backend name contains unsafe characters")
+    target = "harness:pi" if backend == "pi" else backend
+    if not (target in (*_CLI_BACKENDS, "systemone", "dsh") or target.startswith(("provider:", "harness:", "command:", "openai-compatible:"))): raise ValueError(f"unknown backend: {backend}")
+    if model is not None: _model_selector(model)
+    block = _load_models_block(settings_path)[2]
+    if target == "harness:pi" and not any(h["name"] == target for h in _harness_entries(block)):
+        found = _find_cli_anywhere("pi", which_fn=which_fn)
+        if not found or _direct_executable(found) is None: raise ValueError("pi is not installed or not direct-safe")
+        configure_harness(settings_path, name="pi", preset="pi", executable=found)
+    elif target.startswith("provider:") and not any(p["name"] == target for p in _provider_entries(block)):  # a running local engine connects on the spot
+        svc = next((s for s in discover_local_services(port_probe=port_probe, http_get=http_get) if s["kind"] == target[9:] and s["reachable"] and s["models"]), None)
+        if svc is None: raise ValueError(f"{target} is not configured: press Auto-Connect Detected or add it under Advanced")
+        configure_provider(settings_path, pid=svc["kind"], preset=svc["kind"] if svc["kind"] in PROVIDER_PRESETS else None, protocol=svc["protocol"], base_url=svc["base_url"], models=svc["models"])
+    path, data, block = _load_models_block(settings_path)
+    row = next((r for r in (*_provider_entries(block), *_harness_entries(block)) if r["name"] == target), None)
+    if target.startswith(("provider:", "harness:")) and row is None: raise ValueError(f"no configured backend named {target}")
+    cfg = (row or {}).get("provider_config") or {}
+    is_local = urllib.parse.urlsplit(cfg["base_url"]).hostname in LOOPBACK if cfg else None
+    if is_local is False and not (cfg["allow_paid"] and os.environ.get("MODOPS_ALLOW_PAID_API") == "1" and os.environ.get(cfg["api_key_env"] or "")): raise ValueError("PAID_API_DUAL_GATE_BLOCKED")
+    vision = target in (*_CLI_BACKENDS, "harness:pi") or bool((row or {}).get("supports_vision"))
+    jobs = ("choice",) if target == "systemone" else ("translate", "screen", "triage", "choice") + (("vision",) if vision else ())  # System One only scores choices
+    _prepend_jobs(block, jobs, {"backend": target, **({"model": model} if model else {})})
+    write_json(path, data, sort_keys=False)
+    return {"backend": target, **_billing(target, is_local), "supports_vision": vision, "jobs_updated": list(jobs)}
 def _validate_secret_free_env_name(api_key_env):
     name = api_key_env if isinstance(api_key_env, str) else ""
     preset_env = name in {p.get("api_key_env") for p in PROVIDER_PRESETS.values()}  # HF_TOKEN is a real name, not a pasted hf_ key
@@ -1362,6 +1397,7 @@ def add_cli_arguments(p):
                   ("--add-provider", {"choices": [*PROVIDER_PRESETS, "custom"]}),
                   ("--add-harness", {"choices": [*HARNESS_PRESETS, *BUILT_IN_HARNESS_HINTS]}),
                   ("--set-executable", {"metavar": "BACKEND"}), ("--remove", {"metavar": "BACKEND"}),
+                  ("--use-backend", {"metavar": "BACKEND", "help": "make one backend first for every job it serves (optional --model)"}),
                   ("--set-job", {"choices": MODEL_JOBS, "help": "replace one job's backend order with --backends"}),
                   ("--backends", {"nargs": "+", "default": ()}), ("--argv-json", {"help": "harness argv after the executable"}),
                   ("--name", {}), ("--protocol", {}), ("--base-url", {}), ("--api-key-env", {}), ("--executable", {}),
@@ -1391,6 +1427,7 @@ def setup_command(args):
         elif args.set_executable: res = set_cli_executable(args.config, backend=args.set_executable, executable=args.executable)
         elif args.set_job: res = set_job_order(args.config, job=args.set_job, entries=[b for raw in args.backends for b in raw.split(",") if b])
         elif args.remove: res = remove_backend(args.config, target=args.remove)
+        elif args.use_backend: res = set_primary_backend(args.config, backend=args.use_backend, model=args.model)
         elif args.auto_connect: res = auto_connect_detected(args.config, allow_paid=args.allow_paid is True)
         else: return None
     except ValueError as exc:  # also a malformed --argv-json

@@ -163,6 +163,25 @@ namespace DragonBreak {
         // Paid clouds also need MODOPS_ALLOW_PAID_API=1 and their key env var; Python checks both.
         internal static List<string> BuildAutoConnectArgs(bool allowPaid) {
             var a = new List<string> { "--auto-connect" }; if (allowPaid) a.Add("--allow-paid"); return a; }
+        // Detected rows name what Python connects for them: cli:pi -> pi, local:ollama / cloud:groq -> provider:<id>.
+        internal static List<string> BuildUseBackendArgs(string backend) {
+            string b = Need(backend, "backend");
+            if (b.StartsWith("cli:", StringComparison.Ordinal)) b = b.Substring(4);
+            else if (b.StartsWith("local:", StringComparison.Ordinal) || b.StartsWith("cloud:", StringComparison.Ordinal)) b = "provider:" + b.Substring(6);
+            return new List<string> { "--use-backend", b }; }
+        private static readonly Dictionary<string, string[]> Billing = new Dictionary<string, string[]> {
+            {"OAUTH_SUBSCRIPTION",new[]{"OAuth 訂閱額度","OAuth Subscription"}}, {"LOCAL_FREE",new[]{"本機免費","Local Free"}},
+            {"LOCAL_OR_SUBSCRIPTION",new[]{"本機／訂閱","Local / Subscription"}}, {"PAID_API",new[]{"付費 API","Paid API"}} };
+        internal static string BillingLabel(string mode, string lang) {
+            string[] pair; return mode != null && Billing.TryGetValue(mode, out pair) ? pair[lang == "en" ? 1 : 0] : ""; }
+        // The default view keeps rows the owner can pick now: ready or installed CLIs, running engines, configured backends.
+        internal static bool IsEssentialRow(string name, string status, string reason) {
+            if (status == "CONFIGURED" || name.StartsWith("cli:", StringComparison.Ordinal)) return false;  // the backend row already shows it
+            if (name.StartsWith("cloud:", StringComparison.Ordinal)) return status == "KEY_SET_READY";
+            if (status == "AVAILABLE" || name.StartsWith("provider:", StringComparison.Ordinal) || name.StartsWith("harness:", StringComparison.Ordinal) ||
+                name.StartsWith("command:", StringComparison.Ordinal) || name.StartsWith("local:", StringComparison.Ordinal)) return true;
+            if (reason == "NOT_INSTALLED" || reason == "LOCAL_PORT_CLOSED" || reason == "LOCAL_CPU_SERVICE_DOWN") return false;
+            return IsBuiltIn(name) || name == "pi" || name == "systemone" || name.StartsWith("openai-compatible:", StringComparison.Ordinal); }
         internal static List<string> BuildRemoveArgs(string target) {
             return new List<string> { "--remove", Need(target, "backend") }; }
         internal static List<string> BuildSetExecutableArgs(string backend, string executable) {
@@ -250,13 +269,13 @@ namespace DragonBreak {
             var rows = new List<string[]>();
             foreach (object s in Items(found, "local_services")) if (Field(s, "reachable") == "True")
                 rows.Add(new[] { "local:" + Field(s, "kind"), Field(s, "configured") == "True" ? "CONFIGURED" : "DETECTED",
-                    Field(s, "base_url"), string.Join(", ", ModelIds(Get(s, "models")).ToArray()) });
+                    Field(s, "base_url"), string.Join(", ", ModelIds(Get(s, "models")).ToArray()), Field(s, "billing_mode") });
             foreach (object c in Items(found, "cloud_providers")) if (Field(c, "env_set") == "True")
                 rows.Add(new[] { "cloud:" + Field(c, "id"), Field(c, "configured") == "True" ? "CONFIGURED" :
-                    Field(c, "ready") == "True" ? "KEY_SET_READY" : "KEY_SET", Field(c, "api_key_env"), Field(c, "default_model") });
+                    Field(c, "ready") == "True" ? "KEY_SET_READY" : "KEY_SET", Field(c, "api_key_env"), Field(c, "default_model"), "PAID_API" });  // cloud rows keep a presence-only field set
             foreach (object h in Items(found, "harnesses")) if (Field(h, "installed") == "True")
                 rows.Add(new[] { "cli:" + Field(h, "id"), Field(h, "configured") == "True" ? "CONFIGURED" : "INSTALLED",
-                    Field(h, "detected_path"), "" });
+                    Field(h, "detected_path"), "", Field(h, "billing_mode") });
             return rows; }
         // One banner line from "models --test --json"; null when the output has no tests row.
         internal static string TestLine(string output) {
@@ -287,16 +306,31 @@ namespace DragonBreak {
             Check(string.Join(" ", BuildAutoDetectArgs()) == "--auto-detect" && string.Join(" ", BuildAutoConnectArgs(false)) == "--auto-connect" &&
                   string.Join(" ", BuildAutoConnectArgs(true)) == "--auto-connect --allow-paid", "auto-detect/connect args");
             object found = Parse("{\"local_services\":[{\"kind\":\"ollama\",\"base_url\":\"http://127.0.0.1:11434\",\"reachable\":true," +
-                "\"configured\":false,\"models\":[\"qwen3\",\"llava\"]},{\"kind\":\"vllm\",\"reachable\":false,\"models\":[]}]," +
+                "\"configured\":false,\"models\":[\"qwen3\",\"llava\"],\"billing_mode\":\"LOCAL_FREE\"},{\"kind\":\"vllm\",\"reachable\":false,\"models\":[]}]," +
                 "\"cloud_providers\":[{\"id\":\"groq\",\"api_key_env\":\"GROQ_API_KEY\",\"env_set\":true,\"ready\":false,\"configured\":false}," +
                 "{\"id\":\"openai\",\"api_key_env\":\"OPENAI_API_KEY\",\"env_set\":true,\"ready\":true,\"configured\":true}," +
                 "{\"id\":\"xai\",\"env_set\":false}],\"harnesses\":[{\"id\":\"pi\",\"installed\":true,\"direct_safe\":true,\"configured\":true," +
                 "\"detected_path\":\"C:\\\\u\\\\pi.cmd\"},{\"id\":\"gemini-cli\",\"installed\":true,\"direct_safe\":false,\"configured\":false," +
                 "\"detected_path\":\"C:\\\\u\\\\gemini.cmd\"},{\"id\":\"amp\",\"installed\":false}],\"summary\":{\"local_reachable\":1,\"cloud_ready\":1}}");
             var rows = DetectedRows(found);
-            Check(rows.Count == 5 && string.Join("|", rows[0]) == "local:ollama|DETECTED|http://127.0.0.1:11434|qwen3, llava" &&
-                  string.Join("|", rows[1]) == "cloud:groq|KEY_SET|GROQ_API_KEY|" && string.Join("|", rows[3]) == "cli:pi|CONFIGURED|C:\\u\\pi.cmd|",
+            Check(rows.Count == 5 && string.Join("|", rows[0]) == "local:ollama|DETECTED|http://127.0.0.1:11434|qwen3, llava|LOCAL_FREE" &&
+                  string.Join("|", rows[1]) == "cloud:groq|KEY_SET|GROQ_API_KEY||PAID_API" && string.Join("|", rows[3]) == "cli:pi|CONFIGURED|C:\\u\\pi.cmd||",
                   "DetectedRows: " + (rows.Count > 0 ? string.Join("|", rows[0]) : ""));
+            Check(string.Join(" ", BuildUseBackendArgs(" agy ")) == "--use-backend agy" && string.Join(" ", BuildUseBackendArgs("cli:pi")) == "--use-backend pi" &&
+                  string.Join(" ", BuildUseBackendArgs("local:ollama")) == "--use-backend provider:ollama" &&
+                  string.Join(" ", BuildUseBackendArgs("cloud:groq")) == "--use-backend provider:groq", "BuildUseBackendArgs");
+            Throws(delegate { BuildUseBackendArgs(" "); }, "use-backend needs a name");
+            Check(BillingLabel("OAUTH_SUBSCRIPTION", "zh") == "OAuth 訂閱額度" && BillingLabel("OAUTH_SUBSCRIPTION", "en") == "OAuth Subscription" &&
+                  BillingLabel("LOCAL_FREE", "en") == "Local Free" && BillingLabel("LOCAL_OR_SUBSCRIPTION", "zh") == "本機／訂閱" &&
+                  BillingLabel("PAID_API", "en") == "Paid API" && BillingLabel(null, "en") == "" && BillingLabel("X", "zh") == "", "BillingLabel");
+            Check(IsEssentialRow("agy", "UNSAFE_TOOLS", "AGY_CANARY_NOT_VERIFIED") && IsEssentialRow("claude-cli", "AVAILABLE", "FOUND_ON_PATH") &&
+                  IsEssentialRow("pi", "UNSAFE_TOOLS", "NO_VERIFIED_NO_TOOLS_MODE") && IsEssentialRow("provider:x", "UNAVAILABLE", "UNSAFE_PROVIDER_URL") &&
+                  IsEssentialRow("local:ollama", "DETECTED", "u") && IsEssentialRow("cloud:openai", "KEY_SET_READY", "OPENAI_API_KEY") &&
+                  IsEssentialRow("openai-compatible:1234", "UNAVAILABLE", "GPU_RESERVED_CPU_ONLY_UNVERIFIED") &&
+                  !IsEssentialRow("codex-cli", "UNAVAILABLE", "NOT_INSTALLED") && !IsEssentialRow("openai-compatible:1234", "UNAVAILABLE", "LOCAL_PORT_CLOSED") &&
+                  !IsEssentialRow("systemone", "UNAVAILABLE", "LOCAL_CPU_SERVICE_DOWN") && !IsEssentialRow("dsh", "UNSAFE_TOOLS", "NO_VERIFIED_NO_TOOLS_MODE") &&
+                  !IsEssentialRow("cli:agy", "INSTALLED", "p") && !IsEssentialRow("local:x", "CONFIGURED", "u") &&
+                  !IsEssentialRow("cloud:groq", "KEY_SET", "GROQ_API_KEY"), "IsEssentialRow");
             Check(SafeDetectedExe(found, "pi") == "C:\\u\\pi.cmd" && SafeDetectedExe(found, "gemini-cli") == "" &&
                   UnconfiguredCloudReadyCount(found) == 0 && Find(null, "harnesses", "id", "pi") == null &&
                   Count(found, "local_reachable") == 1 && Count(null, "cloud_ready") == 0, "Find/Count/SafeDetectedExe");
@@ -405,10 +439,16 @@ namespace DragonBreak {
             {"confirmPaid",new[]{"偵測到已設金鑰且已開付費門檻的雲端 API，也一併接入（可能產生費用）？",
                                  "Cloud APIs with keys and the paid gate set were found. Connect them too (may cost money)?"}},
             {"keyFound",new[]{"已偵測到 Windows 環境變數 {0}（不顯示金鑰）","Detected Windows env var {0} (key not shown)"}},
-            {"keyMissing",new[]{"未偵測到環境變數 {0}","Env var {0} not detected"}} };
-        private readonly string root, lang, profileDir; private bool busy, detectPending = true;
+            {"keyMissing",new[]{"未偵測到環境變數 {0}","Env var {0} not detected"}},
+            {"use",new[]{"設為預設 Agent","Use Selected"}}, {"showAll",new[]{"顯示全部","Show All"}},
+            {"advanced",new[]{"進階自訂 ▸","Advanced ▸"}}, {"billing",new[]{"額度","Billing"}},
+            {"useDone",new[]{"預設 Agent：{0}（{1}），工作：{2}","Default agent: {0} ({1}), jobs: {2}"}} };
+        private readonly string root, lang, profileDir; private bool busy, detectPending = true, showAll = false, advancedOpen = false;
         private object detected;  // last "models --auto-detect" result
+        private object[] lastRows = new object[0];  // last "models --json" backends
         private readonly ListView list = new ListView();
+        private readonly Panel top = new Panel(), host = new Panel(); private readonly FlowLayoutPanel modeBar = new FlowLayoutPanel();
+        private FlatButton showAllButton, advancedButton;
         private readonly Label banner = new Label(); private readonly TextBox hint = Box();
         private readonly List<FlatButton> actions = new List<FlatButton>();
         private readonly FlatButton[] modes = new FlatButton[3]; private readonly Panel[] pages = new Panel[3];
@@ -423,8 +463,7 @@ namespace DragonBreak {
         internal ModelsDialog(LauncherSettings settings, string repoRoot, string language) {
             root = repoRoot; lang = language == "en" ? "en" : "zh"; profileDir = ModelsUI.ProfileDir(settings);
             Text = BuildInfo.DisplayName + " · " + W("title"); BackColor = Look.Background; ForeColor = Look.Text;
-            Font = Look.Body(lang, 9.5f); AutoScaleMode = AutoScaleMode.Dpi; Size = new Size(1060, 860);
-            MinimumSize = new Size(820, 720); StartPosition = FormStartPosition.CenterParent;
+            Font = Look.Body(lang, 9.5f); AutoScaleMode = AutoScaleMode.Dpi; StartPosition = FormStartPosition.CenterParent;
             ShowInTaskbar = false; MinimizeBox = false;
             localVision = Tick(W("vision")); cloudVision = Tick(W("vision"));
             cloudPaid = Tick(W("allowPaid")); harnessVision = Tick(W("vision"));
@@ -433,36 +472,39 @@ namespace DragonBreak {
             list.View = View.Details; list.FullRowSelect = true; list.MultiSelect = false; list.HideSelection = false;
             list.BackColor = Look.Surface; list.ForeColor = Look.Text; list.BorderStyle = BorderStyle.None;
             list.Dock = DockStyle.Fill; list.OwnerDraw = true; list.AccessibleName = W("title");
-            list.Columns.Add("Backend", 220); list.Columns.Add("Status", 130); list.Columns.Add("Reason", 260);
-            list.Columns.Add("Models", 300);
+            list.Columns.Add("Backend", 210); list.Columns.Add("Status", 130); list.Columns.Add("Reason", 220);
+            list.Columns.Add("Models", 230); list.Columns.Add(W("billing"), 150);
             list.DrawColumnHeader += (s, e) => {
                 using (var fill = new SolidBrush(Look.Line)) e.Graphics.FillRectangle(fill, e.Bounds);
                 TextRenderer.DrawText(e.Graphics, e.Header.Text, list.Font, e.Bounds, Look.Brass,
                     TextFormatFlags.VerticalCenter | TextFormatFlags.Left); };
             list.DrawItem += (s, e) => { e.DrawDefault = true; };
             list.DrawSubItem += (s, e) => { e.DrawDefault = true; };
-            var bar = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 44, BackColor = Look.Background, AutoSize = true,
-                                            AutoSizeMode = AutoSizeMode.GrowAndShrink, Padding = new Padding(0, 6, 0, 0) };  // six buttons wrap when narrow
-            bar.Controls.Add(Act(W("refresh"), true, delegate { RefreshList(); }));
+            // Pick one row, press Use Selected: the minimal path. Manual tabs live behind Advanced.
+            var bar = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 44, BackColor = Look.Background, AutoSize = true,
+                                            AutoSizeMode = AutoSizeMode.GrowAndShrink, Padding = new Padding(0, 0, 0, 6) };  // buttons wrap when narrow
+            bar.Controls.Add(Act(W("use"), true, delegate { UseSelected(); }));
             bar.Controls.Add(Act(W("test"), false, delegate { TestSelected(); }));
-            bar.Controls.Add(Act(W("remove"), false, delegate { RemoveSelected(); }));
-            bar.Controls.Add(Act(W("canary"), false, delegate { Canary(); }));
             bar.Controls.Add(Act(W("detect"), false, delegate { AutoDetect(); }));
             bar.Controls.Add(Act(W("connect"), false, delegate { AutoConnect(); }));
+            bar.Controls.Add(Act(W("canary"), false, delegate { Canary(); }));
+            bar.Controls.Add(showAllButton = Act(W("showAll"), false, delegate {
+                showAll = !showAll; showAllButton.Primary = showAll; showAllButton.Invalidate(); Render(); }));
+            bar.Controls.Add(advancedButton = Act(W("advanced"), false, delegate { SetAdvanced(!advancedOpen); }));
             banner.Dock = DockStyle.Bottom; banner.Height = 44; banner.ForeColor = Look.Brass;
             banner.BackColor = Look.Surface; banner.Padding = new Padding(10, 4, 10, 4);
             banner.TextAlign = ContentAlignment.MiddleLeft; banner.AutoEllipsis = true;
-            var top = new Panel { Dock = DockStyle.Top, Height = 290, Padding = new Padding(14, 12, 14, 6),
-                                  BackColor = Look.Background };
+            top.Height = 290; top.Padding = new Padding(14, 12, 14, 6); top.BackColor = Look.Background;
             top.Controls.Add(list); top.Controls.Add(banner); top.Controls.Add(bar); list.BringToFront();
 
-            var modeBar = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 46, BackColor = Look.Background,
-                                                Padding = new Padding(12, 6, 0, 0) };
+            modeBar.Dock = DockStyle.Top; modeBar.Height = 46; modeBar.BackColor = Look.Background; modeBar.Padding = new Padding(12, 6, 0, 0);
             string[] modeKeys = { "local", "cloud", "cli" };
             for (int i = 0; i < 3; i++) { int index = i;
                 modes[i] = new FlatButton { Text = W(modeKeys[i]), Size = new Size(190, 32) };
                 modes[i].Click += delegate { ShowPage(index); }; modeBar.Controls.Add(modes[i]); }
-            var host = new Panel { Dock = DockStyle.Fill, BackColor = Look.Background };
+            modeBar.Controls.Add(Act(W("refresh"), false, delegate { RefreshList(); }));
+            modeBar.Controls.Add(Act(W("remove"), false, delegate { RemoveSelected(); }));
+            host.Dock = DockStyle.Fill; host.BackColor = Look.Background;
             pages[0] = LocalPage(); pages[1] = CloudPage(); pages[2] = HarnessPage();
             foreach (var page in pages) host.Controls.Add(page);
             var foot = new Panel { Dock = DockStyle.Bottom, Height = 52, BackColor = Look.Background };
@@ -478,7 +520,14 @@ namespace DragonBreak {
             cloudPreset.SelectedIndexChanged += delegate { ApplyCloud(); };
             harnessPreset.SelectedIndexChanged += delegate { ApplyHarness(); };
             localPreset.SelectedIndex = 0; cloudPreset.SelectedIndex = 0; harnessPreset.SelectedIndex = 0;
-            ShowPage(0); Shown += delegate { RefreshList(); }; }
+            ShowPage(0); SetAdvanced(false); Shown += delegate { RefreshList(); }; }
+        // Collapsed: the list fills a compact dialog. Open: list on top, the Local / Cloud / CLI tabs below.
+        private void SetAdvanced(bool open) {
+            advancedOpen = open; modeBar.Visible = open; host.Visible = open;
+            top.Dock = open ? DockStyle.Top : DockStyle.Fill;
+            if (open) top.SendToBack(); else top.BringToFront();  // docking runs back to front: Fill must come last
+            advancedButton.Text = W("advanced").Replace("▸", open ? "▾" : "▸");
+            MinimumSize = open ? new Size(820, 720) : new Size(820, 420); Size = open ? new Size(980, 860) : new Size(980, 470); }
 
         private string W(string key) { return Words[key][lang == "en" ? 1 : 0]; }
         private static ComboBox Combo(bool editable) {
@@ -601,14 +650,8 @@ namespace DragonBreak {
             Run(ModelsUI.BuildListArgs(profileDir), 120000, (code, output) => {
                 var rows = ModelsUI.Get(ModelsUI.Parse(output), "backends") as object[];
                 if (code != 0 || rows == null) { SetBanner(output, Look.Failure); return; }
-                list.BeginUpdate(); list.Items.Clear(); int available = 0;
-                foreach (object row in rows) {
-                    string status = ModelsUI.Field(row, "status"); if (status == "AVAILABLE") available++;
-                    var models = ModelsUI.ModelIds(ModelsUI.Get(row, "models"));
-                    var item = new ListViewItem(new[] { ModelsUI.Field(row, "name"), status, ModelsUI.Field(row, "reason"),
-                        string.Join(", ", models.GetRange(0, Math.Min(6, models.Count))) + (models.Count > 6 ? " …" : "") });
-                    item.ForeColor = status == "AVAILABLE" ? Look.Success : Look.Muted; list.Items.Add(item); }
-                AddDetectedRows(); list.EndUpdate();
+                int available = 0; foreach (object row in rows) if (ModelsUI.Field(row, "status") == "AVAILABLE") available++;
+                lastRows = rows; Render();
                 SetBanner(string.Format(W("available"), available, rows.Length), Look.Brass);
                 Run(ModelsUI.WithProfile(new List<string> { "--diagnose", "--json" }, profileDir), 120000, (dcode, doutput) => {
                     var steps = ModelsUI.Parse(doutput) as object[]; var lines = new List<string>();
@@ -625,17 +668,40 @@ namespace DragonBreak {
             Run(ModelsUI.BuildAutoDetectArgs(), 120000, (code, output) => {
                 object found = ModelsUI.Parse(output);
                 if (code != 0 || ModelsUI.Get(found, "summary") == null) { Report(code == 0 ? 1 : code, output, false); return; }
-                detected = found; list.BeginUpdate();
-                for (int i = list.Items.Count - 1; i >= 0; i--) if ("detected".Equals(list.Items[i].Tag)) list.Items.RemoveAt(i);
-                AddDetectedRows(); list.EndUpdate();
+                detected = found; Render();
                 FillDetectedModels();
                 if (harnessExe.Text.Length == 0) harnessExe.Text = DetectedExe(((ModelPreset)harnessPreset.SelectedItem).Id);
                 string summary = string.Format(W("detected"), ModelsUI.Count(found, "local_reachable"), ModelsUI.Count(found, "local_models"),
                     ModelsUI.Count(found, "cloud_env_set"), ModelsUI.Count(found, "harnesses_installed"));
                 SetBanner(string.IsNullOrEmpty(prefix) ? summary : prefix + "  ·  " + summary, Look.Brass); }); }
+        // Show All lists every backend; the default view hides rows the owner cannot pick yet.
+        private void Render() {
+            list.BeginUpdate(); list.Items.Clear();
+            foreach (object row in lastRows) {
+                string name = ModelsUI.Field(row, "name"), status = ModelsUI.Field(row, "status"), reason = ModelsUI.Field(row, "reason");
+                if (!showAll && !ModelsUI.IsEssentialRow(name, status, reason)) continue;
+                var models = ModelsUI.ModelIds(ModelsUI.Get(row, "models"));
+                var item = new ListViewItem(new[] { name, status, reason,
+                    string.Join(", ", models.GetRange(0, Math.Min(6, models.Count))) + (models.Count > 6 ? " …" : ""),
+                    ModelsUI.BillingLabel(ModelsUI.Field(row, "billing_mode"), lang) });
+                item.ForeColor = status == "AVAILABLE" ? Look.Success : Look.Muted; list.Items.Add(item); }
+            AddDetectedRows(); list.EndUpdate(); }
         private void AddDetectedRows() {
-            foreach (string[] row in ModelsUI.DetectedRows(detected))
-                list.Items.Add(new ListViewItem(row) { Tag = "detected", ForeColor = row[1] == "CONFIGURED" ? Look.Muted : Look.Brass }); }
+            foreach (string[] row in ModelsUI.DetectedRows(detected)) {
+                if (!showAll && !ModelsUI.IsEssentialRow(row[0], row[1], row[2])) continue;
+                row[4] = ModelsUI.BillingLabel(row[4], lang);
+                list.Items.Add(new ListViewItem(row) { Tag = "detected", ForeColor = row[1] == "CONFIGURED" ? Look.Muted : Look.Brass }); } }
+        // One click: the selected backend goes first in every job it serves; earlier choices stay as fallbacks.
+        private void UseSelected() {
+            if (list.SelectedItems.Count == 0) { SetBanner(W("pick"), Look.Failure); return; }
+            string name = list.SelectedItems[0].Text;
+            Guarded(delegate { Run(ModelsUI.BuildUseBackendArgs(name), 120000, (code, output) => {
+                object parsed = ModelsUI.Parse(output); var jobs = ModelsUI.Get(parsed, "jobs_updated") as object[];
+                if (code != 0 || jobs == null) { Report(code, output, false); return; }
+                pendingBanner = string.Format(W("useDone"), ModelsUI.Field(parsed, "backend"),
+                    ModelsUI.BillingLabel(ModelsUI.Field(parsed, "billing_mode"), lang), string.Join(", ", Array.ConvertAll<object, string>(jobs, Convert.ToString)));
+                SetBanner(pendingBanner, Look.Success);
+                detectPending = true; RefreshList(); }); }); }
         private void AutoConnect() {
             bool paid = ModelsUI.UnconfiguredCloudReadyCount(detected) > 0 && MessageBox.Show(this, W("confirmPaid"), W("title"),
                 MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes;

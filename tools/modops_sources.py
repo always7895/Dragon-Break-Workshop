@@ -481,7 +481,9 @@ def curate_tier_batch(ctx, target_tier=2000, *, target_count=500, discover=True,
                 rate_limited = str(exc)
             for m, fid in (p for p in need if p[1] in cm):
                 r, paths = pool[str(m)], cm[fid]
-                if paths is None: continue  # unknown contents could hide full plugins (live: USSEP counted as ESL); retried next run
+                if paths is None:
+                    r["rejected_reason"] = "CONTENTS_UNAVAILABLE"  # unindexed archive: never assume ESL, never clog next wave
+                    continue
                 man = add.manifest_paths(paths) if paths else {"plugins": [], "dlls": []}
                 r.update(has_contents=True, plugins=man["plugins"], dlls=bool(man["dlls"]))
                 if r["dlls"] and _bad_rt(f"{r['file_name']} {r.get('file_version') or ''} {r['summary']}", r["file_name"]):
