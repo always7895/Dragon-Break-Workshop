@@ -1,7 +1,7 @@
 """Nexus REST v1 (M3 OD-2): MO2 key in memory, read-only metadata, Premium-gated links."""
-import configparser, ctypes, ctypes.wintypes as w, datetime, json, os, re, sys, time, urllib.error, urllib.parse, urllib.request
-from pathlib import Path
-API_HOST, GAME, TARGET, APP_VERSION = "api.nexusmods.com", "skyrimspecialedition", "ModOrganizer2_APIKEY", "1.3.0"
+import configparser, contextlib, ctypes, ctypes.wintypes as w, datetime, email.utils, json, os, re, sys, time, urllib.error, urllib.parse, urllib.request
+from pathlib import Path, PureWindowsPath
+API_HOST, GAME, TARGET, APP_VERSION = "api.nexusmods.com", "skyrimspecialedition", "ModOrganizer2_APIKEY", "1.10.0"
 MAX_KEYED_CALLS, DAILY_FLOOR, HOURLY_FLOOR, FAULT_LIMIT, FAULT_COOLDOWN, TIMEOUT, MAX_BODY = 60, 1000, 100, 3, 300, 15, 4 << 20
 CDN_SUFFIXES = (".nexus-cdn.com",)  # shortcut: from a fixture; recheck on a real Premium reply
 HEADERS = {"Accept": "application/json", "Application-Name": "DragonBreakWorkshop", "Application-Version": APP_VERSION, "User-Agent": f"DragonBreakWorkshop/{APP_VERSION}"}
@@ -58,6 +58,10 @@ def _num(v): return int(v) if re.fullmatch(r"\s*\d+\s*", str(v)) else None
 def _epoch(v):
     try: return datetime.datetime.fromisoformat(str(v).strip()).timestamp()
     except ValueError: return None
+def _retry_after(v, now):
+    if (n := _num(v)) is not None: return now + n
+    try: return email.utils.parsedate_to_datetime(str(v).strip()).timestamp() if v else None
+    except (TypeError, ValueError, IndexError): return None
 class Breaker:
     """CLOSED/OPEN_QUOTA/OPEN_AUTH/OPEN_FAULT plus 60 keyed metadata calls per run (D-10).
     Premium link calls (links) skip that cap: only the X-RL-Hourly/Daily-Remaining floors stop them.
@@ -68,7 +72,7 @@ class Breaker:
         self.max_pause, self.delays, self.links = max_pause, [], 0
     def wait_quota(self):
         wait = self.until - self.clock()
-        if self.state == "OPEN_QUOTA" and 0 < wait <= self.max_pause:  # allow() reopens once the clock passes until
+        if self.state == "OPEN_QUOTA" and 0 < wait <= self.max_pause and not self.delays:  # at most one short quota pause per run
             self.sleep(wait)
             self.delays.append(wait)
     def allow(self, link=False): return self.state != "OPEN_AUTH" and (link or self.calls < MAX_KEYED_CALLS) and (self.state == "CLOSED" or self.clock() >= self.until)
@@ -80,7 +84,9 @@ class Breaker:
         if status in (401, 403): self.state, _ = "OPEN_AUTH", print("Nexus rejected the MO2 key: re-link it in MO2 Settings > Nexus.", file=sys.stderr)
         elif status == 429 or low:
             future = [t for p in low if (t := self.limits.get(f"{p}-reset")) and t > now]
-            self.state, self.until = "OPEN_QUOTA", min(future) if future else now + max(60, _num(h.get("retry-after")) or 0)
+            ra = _retry_after(h.get("retry-after"), now)
+            until = float("inf") if (low and len(future) < len(low)) else max(future) if future else (ra if ra and ra > now else float("inf"))
+            self.state, self.until = "OPEN_QUOTA", until
         elif status == 0 or status >= 500:
             self.faults += 1
             if self.faults >= FAULT_LIMIT: self.state, self.until = "OPEN_FAULT", now + FAULT_COOLDOWN
@@ -89,9 +95,9 @@ def _get(path, secret, *, breaker, transport=None, link=False):
     u = urllib.parse.urlsplit(f"https://{API_HOST}/v1/{path}")
     if u.hostname != API_HOST or u.port or not u.path.startswith("/v1/"): raise NexusApiError("URL_REFUSED")
     endpoint, req = u.path.rsplit("/", 1)[-1].split(".")[0], urllib.request.Request(u.geturl(), headers=HEADERS, method="GET")
-    req.add_unredirected_header("apikey", bytes(secret))
     send = transport or default_transport()
     try:
+        req.add_unredirected_header("apikey", bytes(secret))
         for attempt in (0, 1):
             breaker.wait_quota()
             if not breaker.allow(link): raise NexusApiError(breaker.state if breaker.state != "CLOSED" else "CALL_CAP", endpoint)
@@ -101,7 +107,7 @@ def _get(path, secret, *, breaker, transport=None, link=False):
             except urllib.error.HTTPError as e: status, headers, body = e.code, dict(e.headers or {}), b""
             except OSError: status, headers, body = 0, {}, b""  # URLError and SSLError are OSErrors
             breaker.record(status, headers)
-            if not (status >= 500 and attempt == 0): break
+            if not (status >= 500 and attempt == 0 and breaker.state == "CLOSED"): break
             breaker.sleep(1.5)
     finally: req.unredirected_hdrs.clear()  # drop the immutable bytes copy of the key with the request
     if status != 200 and status != 404: raise NexusApiError(f"HTTP_{status}", endpoint)
@@ -109,43 +115,58 @@ def _get(path, secret, *, breaker, transport=None, link=False):
     except ValueError: raise NexusApiError("BAD_JSON", endpoint) from None
 def _write_json(path, obj):
     path.parent.mkdir(parents=True, exist_ok=True)
-    (tmp := path.with_name(f"{path.name}.{os.getpid()}.tmp")).write_text(json.dumps(obj, sort_keys=True), encoding="utf-8")
-    os.replace(tmp, path)
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    try: tmp.write_text(json.dumps(obj, sort_keys=True), encoding="utf-8"), os.replace(tmp, path)
+    except OSError:
+        with contextlib.suppress(OSError): tmp.unlink(missing_ok=True)
+        raise
 class MetaCache:
     """Rows [stored_at, ttl, value]; 5,000 max, oldest evicted."""
     def __init__(self, path, clock=time.time):
-        self.path, self.clock = Path(path) if path else None, clock
-        try: self.rows = json.loads(self.path.read_text(encoding="utf-8"))["rows"] if self.path and self.path.is_file() else {}
-        except (ValueError, KeyError): self.rows = {}
+        self.path, self.clock, self.rows = Path(path) if path else None, clock, {}
+        with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
+            if self.path and self.path.is_file() and isinstance(raw := json.loads(self.path.read_text(encoding="utf-8")).get("rows"), dict):
+                self.rows = {k: v for k, v in raw.items() if isinstance(v, list) and len(v) == 3 and all(isinstance(v[i], (int, float)) and not isinstance(v[i], bool) for i in (0, 1))}
+    def save(self):
+        with contextlib.suppress(OSError): self.path and _write_json(self.path, {"schema": "dragonbreak.nexus-meta.v1", "rows": self.rows})
     def get(self, key): return row[2] if (row := self.rows.get(key)) and self.clock() - row[0] < row[1] else None
     def put(self, key, ttl, value):
         self.rows[key] = [self.clock(), ttl, value]
         for k in sorted(self.rows, key=lambda k: self.rows[k][0])[: max(0, len(self.rows) - 5000)]: del self.rows[k]
-        if self.path: _write_json(self.path, {"schema": "dragonbreak.nexus-meta.v1", "rows": self.rows})
+        self.save()
 def _cached(key, ttl, path, shape, *, secret, breaker, cache, transport=None):
     if (hit := cache.get(key)) is not None: return hit
     value = shape(_get(path, secret, breaker=breaker, transport=transport))
     return cache.put(key, ttl(value) if callable(ttl) else ttl, value) or value
 def validate(secret, *, breaker, cache, transport=None):
     body = _get("users/validate.json", secret, breaker=breaker, transport=transport) or {}  # echoes the key: keep 2 flags
+    if not isinstance(body, dict): raise NexusApiError("BAD_JSON", "validate")
     account = {"is_premium": body.get("is_premium") is True, "is_supporter": body.get("is_supporter") is True, "validated_at": int(breaker.clock())}
     return cache.put(f"validate:{secret.last_written}", 3600, account) or {**account, "fresh": True}
+def _shape_files(b):
+    if b is None: return {}
+    if not isinstance(b, dict) or not isinstance(files := b.get("files", []), list): raise NexusApiError("BAD_JSON", "files")
+    if any(not isinstance(f, dict) or f.get("file_id") is None for f in files): raise NexusApiError("BAD_JSON", "files")
+    return {str(f["file_id"]): {k: f.get(k) for k in ("file_name", "version", "category_id", "size_kb", "md5")} for f in files}
 def mod_info(mod_id, **kw): return _cached(f"mod:{int(mod_id)}", 21600, f"games/{GAME}/mods/{int(mod_id)}.json", lambda b: {k: (b or {}).get(k) for k in ("name", "version", "available", "status")}, **kw)
-def mod_files(mod_id, **kw):
-    return _cached(f"files:{int(mod_id)}", 21600, f"games/{GAME}/mods/{int(mod_id)}/files.json", lambda b: {str(f["file_id"]): {k: f.get(k) for k in ("file_name", "version", "category_id", "size_kb", "md5")} for f in (b or {}).get("files", [])}, **kw)
+def mod_files(mod_id, **kw): return _cached(f"files:{int(mod_id)}", 21600, f"games/{GAME}/mods/{int(mod_id)}/files.json", _shape_files, **kw)
 def md5_search(md5, **kw):
     if not re.fullmatch(r"[0-9a-f]{32}", md5): raise ValueError("md5 must be 32 lowercase hex characters")
     return _cached(f"md5:{md5}", lambda v: 604800 if v else 3600, f"games/{GAME}/mods/md5_search/{md5}.json", lambda b: [{"modId": r["mod"]["mod_id"], "fileId": r["file_details"]["file_id"]} for r in b or []], **kw)
 def updated(period, *, cache, **kw):
     if period not in ("1d", "1w", "1m"): raise ValueError("period must be 1d, 1w or 1m")
     ids = _cached(f"updated:{period}", 86400, f"games/{GAME}/mods/updated.json?period={period}", lambda b: [r["mod_id"] for r in b or []], cache=cache, **kw)
-    for m in ids: cache.rows.pop(f"mod:{m}", None), cache.rows.pop(f"files:{m}", None)
+    if any((cache.rows.pop(f"mod:{m}", None), cache.rows.pop(f"files:{m}", None)) != (None, None) for m in ids): cache.save()
     return ids
 def premium_download_url(account, mod_id, file_id, *, secret, breaker=None, transport=None):
     if account.get("is_premium") is not True or account.get("fresh") is not True: raise NexusPolicyError("NEXUS_PREMIUM_REQUIRED")
     links = _get(f"games/{GAME}/mods/{int(mod_id)}/files/{int(file_id)}/download_link.json", secret, breaker=breaker or Breaker(), transport=transport, link=True)
-    for u in (urllib.parse.urlsplit(str(link.get("URI", ""))) for link in links or []):
-        if u.scheme == "https" and (u.hostname or "").endswith(CDN_SUFFIXES): return u.geturl()
+    if links is not None and not isinstance(links, list): raise NexusApiError("BAD_JSON", "links")
+    for link in links or ():
+        if not isinstance(link, dict): continue
+        try: u = urllib.parse.urlsplit(str(link.get("URI", "")))
+        except ValueError: continue
+        if u.scheme == "https" and u.port in (None, 443) and not u.username and not u.password and (u.hostname or "").endswith(CDN_SUFFIXES): return u.geturl()
     raise NexusApiError("CDN_HOST_REFUSED")
 def download_premium_archive(account, mod_id, file_id, dest, *, secret, md5=None, sha256=None, breaker=None, transport=None):
     """Premium only: stream the CDN archive to dest through modops_net, pinned by the files.json md5 (or a sha256)."""
@@ -154,9 +175,18 @@ def download_premium_archive(account, mod_id, file_id, dest, *, secret, md5=None
     try: return modops_net.fetch_to_file(url, dest, hosts=(), host_suffixes=CDN_SUFFIXES, redirects=0, md5=md5, sha256=sha256)
     except modops_net.NetRefused as e: raise NexusApiError(f"NET_{e.code}") from None
 _OPEN, _ARC = ("OPEN_AUTH", "OPEN_QUOTA", "OPEN_FAULT"), re.compile(r'[^\x00-\x1f/\\:*?"<>|]+\.(?:7z|zip|rar)', re.I)
-def _arc_name(raw, modid, fileid):  # basename only; reserved device names and non-archives get a synthetic name
-    n = Path(str(raw or "")).name
-    return n if _ARC.fullmatch(n) and not re.fullmatch(r"(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\..*)?", n, re.I) else f"nexus-{modid}-{fileid}.7z"
+_DEV = re.compile(r"(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[1-9\xb9\xb2\xb3]|LPT[1-9\xb9\xb2\xb3])", re.I)
+def _arc_name(raw, modid, fileid):  # cross-platform basename; reject reserved device names, dot-stems, >128 chars
+    n = PureWindowsPath(str(raw or "")).name.strip()
+    stem = n.rsplit(".", 1)[0].strip(" .") if "." in n else ""
+    return n if 0 < len(n) <= 128 and stem and _ARC.fullmatch(n) and not _DEV.fullmatch(stem.split(".", 1)[0].strip(" ")) else f"nexus-{modid}-{fileid}.7z"
+def _same_md5(path, want, excl, hash_file):
+    try: return path.is_file() and not path.is_symlink() and str(path.resolve()).casefold() not in excl and hash_file(path, "md5") == want
+    except OSError: return False
+def _save_limits(modops, breaker):
+    with contextlib.suppress(OSError): breaker.limits and _write_json(modops / "nexus-ratelimit.json", breaker.limits)
+def _breaker_stop(code, breaker):
+    return code if code in _OPEN else breaker.state if breaker.state in ("OPEN_AUTH", "OPEN_FAULT") else "OPEN_QUOTA" if breaker.state == "OPEN_QUOTA" and (breaker.delays or breaker.until - breaker.clock() > breaker.max_pause) else None
 def auto_download_pending(ctx, pending, resolved, record_ready, *, max_pause=90, transport=None, excluded=()):
     """Premium MO2 key: fetch unresolved Nexus files through the API, MD5-pinned; anything else stays on the click page."""
     from modops_shared import hash_file
@@ -177,33 +207,34 @@ def auto_download_pending(ctx, pending, resolved, record_ready, *, max_pause=90,
             if not want and not capped:
                 try: fmeta = (mod_files(modid, secret=secret, breaker=breaker, cache=cache, transport=transport) or {}).get(str(fileid)) or {}
                 except NexusApiError as exc:
-                    if (stop := exc.code if exc.code in _OPEN else None):
-                        print(f"[acquire] Nexus API stopped ({stop}); the rest stays on the click page")
-                        break
-                    capped, fmeta = exc.code == "CALL_CAP", {}  # link calls skip the metadata cap: pinned rows still download
+                    if (stop := _breaker_stop(exc.code, breaker)): break
+                    capped, fmeta = capped or exc.code == "CALL_CAP", {}
                 want, fname = str(fmeta.get("md5") or "").lower(), fmeta.get("file_name") or fname
             if not re.fullmatch(r"[0-9a-f]{32}", want):
                 skipped += 1
                 print(f"[acquire] Nexus {modid}/{fileid}: no MD5 pin; left on the click page")
                 continue
-            base = dest = Path(ctx.downloads) / _arc_name(fname, modid, fileid)
-            n = 0
-            while (dest.exists() or dest.is_symlink()) and not (dest.is_file() and not dest.is_symlink() and str(dest.resolve()).casefold() not in excl and hash_file(dest, "md5") == want):
+            base, n = (dest := Path(ctx.downloads) / _arc_name(fname, modid, fileid)), 0
+            while (dest.exists() or dest.is_symlink()) and not _same_md5(dest, want, excl, hash_file):
                 dest, n = base.with_name(f"{base.stem}-{fileid}{f'-{n}' if n else ''}{base.suffix}"), n + 1
             if not dest.exists():
-                try: download_premium_archive(acct, modid, fileid, dest, secret=secret, md5=want, breaker=breaker, transport=transport)
-                except (NexusApiError, OSError) as exc:
-                    code = exc.code if isinstance(exc, NexusApiError) else type(exc).__name__
-                    if (stop := code if code in _OPEN else None):
-                        print(f"[acquire] Nexus API stopped ({code}); the rest stays on the click page")
+                for retry in (0, 1):
+                    try:
+                        download_premium_archive(acct, modid, fileid, dest, secret=secret, md5=want, breaker=breaker, transport=transport)
                         break
-                    skipped += 1
-                    print(f"[acquire] Nexus {modid}/{fileid}: API download failed ({code}); left on the click page")
-                    continue
+                    except (NexusApiError, OSError) as exc:
+                        code = exc.code if isinstance(exc, NexusApiError) else type(exc).__name__
+                        if retry == 0 and breaker.state == "OPEN_QUOTA" and not breaker.delays and 0 < breaker.until - breaker.clock() <= breaker.max_pause: continue
+                        if (stop := _breaker_stop(code, breaker)): break
+                        skipped, _ = skipped + 1, print(f"[acquire] Nexus {modid}/{fileid}: API download failed ({code}); left on the click page")
+                        break
+                if stop: break
+                if not dest.is_file(): continue
             record_ready((modid, fileid), dest, want)
             done += 1
+        if stop: print(f"[acquire] Nexus API stopped ({stop}); the rest stays on the click page")
         return {"tier": "PREMIUM", "route": "PREMIUM_API", "downloaded": done, "skipped": skipped, "stopped_reason": stop}
-    finally: secret.zero(), breaker.limits and _write_json(modops / "nexus-ratelimit.json", breaker.limits)
+    finally: secret.zero(), _save_limits(modops, breaker)
 def account_mode_for(secret, *, handoff=False, breaker=None, cache=None, transport=None):
     if secret is None: return {"route": "CLICK_PAGE", "handoff": handoff, "tier": "NONE"}
     try: acct = validate(secret, breaker=breaker or Breaker(), cache=cache or MetaCache(None), transport=transport)
@@ -213,7 +244,7 @@ def account_mode_for(secret, *, handoff=False, breaker=None, cache=None, transpo
 def account_mode(ctx, *, transport=None):
     secret, breaker, modops = read_credential(), Breaker(), Path(ctx.mo2) / "modops"
     try: return account_mode_for(secret, handoff=mo2_handler_matches(ctx), breaker=breaker, cache=MetaCache(modops / "nexus-meta.json"), transport=transport)
-    finally: secret and secret.zero(), breaker.limits and _write_json(modops / "nexus-ratelimit.json", breaker.limits)
+    finally: secret and secret.zero(), _save_limits(modops, breaker)
 def _assoc_exe():
     fn, buf, n = ctypes.WinDLL("shlwapi").AssocQueryStringW, ctypes.create_unicode_buffer(1024), w.DWORD(1024)
     fn.argtypes, fn.restype = [w.DWORD, w.DWORD, w.LPCWSTR, w.LPCWSTR, w.LPWSTR, ctypes.POINTER(w.DWORD)], ctypes.c_long
@@ -244,7 +275,12 @@ def leak_audit(rounds=20, seed=20261204):
             for call in [lambda c=c: _get("users/validate.json", secret, breaker=quiet(), transport=lambda r: (c, {}, body)) for c in (401, 403, 429, 503)] + [lambda: premium_download_url({}, 1, 2, secret=secret)]:
                 try: call()
                 except NexusApiError: out.write(traceback.format_exc())
-            text = out.getvalue() + f"{secret!r}{secret}{secret:>9}" + str(os.environ) + "".join(f.read_text(encoding="utf-8") for f in Path(tmp).iterdir())
+            orig_rc = globals()["read_credential"]
+            try:
+                globals()["read_credential"] = lambda **_k: SecretBuffer(bytearray(raw.encode()))
+                out.write(repr(auto_download_pending(type("C", (), {"mo2": Path(tmp), "downloads": Path(tmp)})(), {(1, 2): [{}]}, {}, lambda *a: None, transport=lambda r: (200, {}, body))))
+            finally: globals()["read_credential"] = orig_rc
+            text = out.getvalue() + f"{secret!r}{secret}{secret:>9}" + str(os.environ) + "".join(f.read_text(encoding="utf-8") for f in Path(tmp).rglob("*") if f.is_file())
         found += sum(f in text for f in forms)
     return found
 def main(argv=None):

@@ -50,7 +50,7 @@ class AutoDownload(unittest.TestCase):
 
     def run_api(self, api, pending, **kw):
         out = io.StringIO()
-        with mock.patch.object(nx, "read_credential", lambda **_k: self.secret), mock.patch.object(modops_net, "fetch_to_file", api.fetch_to_file), contextlib.redirect_stdout(out):
+        with mock.patch.object(nx, "read_credential", lambda **_k: self.secret), mock.patch.object(modops_net, "fetch_to_file", api.fetch_to_file), contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
             res = nx.auto_download_pending(self.ctx, pending, {}, lambda k, p, d: self.ready.append((k, p.name, d)), transport=api, **kw)
         return res, out.getvalue()
 
@@ -78,14 +78,36 @@ class AutoDownload(unittest.TestCase):
 
     def test_breaker_stops_keep_finished_downloads(self):
         pend = {(1, 2): [{"md5": MD5[2]}], (3, 4): [{"md5": MD5[4]}], (5, 6): [{"md5": MD5[6]}]}
-        res, _ = self.run_api(Api(link_status={4: 429}), pend, max_pause=0)
-        self.assertEqual((1, 1, "OPEN_QUOTA"), (res["downloaded"], res["skipped"], res["stopped_reason"]))
+        res, out = self.run_api(Api(link_status={4: 429}), pend)  # default max_pause=90 must NOT sleep-hammer 429 without Retry-After
+        self.assertEqual((1, 0, "OPEN_QUOTA"), (res["downloaded"], res["skipped"], res["stopped_reason"]))
+        self.assertIn("stopped (OPEN_QUOTA)", out)
         self.assertTrue((self.ctx.downloads / "nexus-1-2.7z").is_file())
-        for code in ("OPEN_AUTH", "OPEN_FAULT"):
+        for status, want in ((401, "OPEN_AUTH"), (403, "OPEN_AUTH")):
             self.ready.clear()
-            res, out = self.run_api(Api(raise_on_link={4: code}), pend)
-            self.assertEqual((code, 1, [(1, 2)]), (res["stopped_reason"], res["downloaded"], [r[0] for r in self.ready]), code)
-            self.assertIn(f"stopped ({code})", out)
+            self.secret = nx.SecretBuffer(bytearray(KEY))
+            res, out = self.run_api(Api(link_status={4: status}), pend)
+            self.assertEqual((want, 1, [(1, 2)]), (res["stopped_reason"], res["downloaded"], [r[0] for r in self.ready]), status)
+            self.assertIn(f"stopped ({want})", out)
+        self.ready.clear()
+        self.secret = nx.SecretBuffer(bytearray(KEY))
+        br = nx.Breaker(clock=lambda: 1000.0, sleep=lambda s: None, max_pause=90)
+        br.record(200, {"X-RL-Daily-Remaining": "0", "X-RL-Daily-Reset": "1970-01-01T06:00:00+00:00",
+                        "X-RL-Hourly-Remaining": "0", "X-RL-Hourly-Reset": "1970-01-01T00:17:00+00:00"})
+        self.assertEqual(("OPEN_QUOTA", 21600.0), (br.state, br.until))  # max(future): daily floor never bypassed by short hourly reset
+
+    def test_locked_file_bad_json_and_cache_invalidation(self):
+        (other := self.ctx.downloads / "Two.7z").write_bytes(b"locked")
+        (self.root / "modops").mkdir(exist_ok=True)
+        (self.root / "modops" / "nexus-meta.json").write_text('{"rows": null}', encoding="utf-8")
+        with mock.patch("modops_shared.hash_file", side_effect=PermissionError("locked")):
+            res, _ = self.run_api(Api(), {(1, 2): [{"md5": MD5[2], "archive": "Two.7z"}]})
+        self.assertEqual((1, [((1, 2), "Two-2.7z", MD5[2])]), (res["downloaded"], self.ready))
+        c = nx.MetaCache(self.root / "modops" / "m2.json", clock=lambda: 100.0)
+        c.put("mod:5", 3600, {"name": "X"})
+        nx.updated("1d", secret=nx.SecretBuffer(bytearray(KEY)), breaker=nx.Breaker(), cache=c, transport=lambda r: reply(200, [{"mod_id": 5}]))
+        self.assertNotIn("mod:5", nx.MetaCache(self.root / "modops" / "m2.json", clock=lambda: 100.0).rows)
+        with self.assertRaises(nx.NexusApiError):
+            nx.mod_files(9, secret=nx.SecretBuffer(bytearray(KEY)), breaker=nx.Breaker(), cache=nx.MetaCache(None), transport=lambda r: reply(200, {"files": None}))
 
     def test_call_cap_on_metadata_still_downloads_pinned_rows(self):
         with mock.patch.object(nx, "MAX_KEYED_CALLS", 1):  # validate takes the only metadata call
@@ -102,8 +124,9 @@ class AutoDownload(unittest.TestCase):
         self.assertEqual(3, res["downloaded"])
         self.assertEqual(["Four-4.7z", "nexus-5-6.7z"], api.fetched)  # Two.7z reused, Four.7z never overwritten
         self.assertEqual((DATA[2], b"unrelated"), (same.read_bytes(), other.read_bytes()))
-        for raw, want in (("../evil.7z", "evil.7z"), ("..\\evil.zip", "evil.zip"), ("CON.7z", "nexus-1-2.7z"), ("lpt1.zip", "nexus-1-2.7z"),
-                          ("run.exe", "nexus-1-2.7z"), ("", "nexus-1-2.7z"), ("..", "nexus-1-2.7z"), ("a\x01b.7z", "nexus-1-2.7z"), ("ok.RAR", "ok.RAR")):
+        for raw, want in (("../evil.7z", "evil.7z"), ("..\\evil.zip", "evil.zip"), ("CON.7z", "nexus-1-2.7z"), ("CON .7z", "nexus-1-2.7z"),
+                          ("CONIN$.zip", "nexus-1-2.7z"), ("COM\xb9.7z", "nexus-1-2.7z"), ("..7z", "nexus-1-2.7z"), ("a" * 130 + ".7z", "nexus-1-2.7z"),
+                          ("lpt1.zip", "nexus-1-2.7z"), ("run.exe", "nexus-1-2.7z"), ("", "nexus-1-2.7z"), ("..", "nexus-1-2.7z"), ("a\x01b.7z", "nexus-1-2.7z"), ("ok.RAR", "ok.RAR")):
             self.assertEqual(want, nx._arc_name(raw, 1, 2), raw)
 
     def test_static_rules_and_leak_audit(self):
@@ -151,16 +174,39 @@ class AcquirePromotion(FakeMO2, unittest.TestCase):
         return got, seen, out.getvalue()
 
     def test_base_and_global_mirrors_promote_and_skip_nexus(self):
-        rows = [self.entry("SPID", kind="nexus", modid=36869, fileid=9), self.entry("NND", kind="nexus", modid=73081, fileid=7),
+        rows = [self.entry("SPID", kind="nexus", modid=36869, fileid=9), self.entry("NND", kind="nexus", modid=73081, fileid=7, md5=MD5[2]),
                 self.entry("Plain", kind="nexus", modid=999999, fileid=1)]
+        ready = []
         def dl(url, path, sha):
             self.assertEqual(SHA, sha)
             path.write_bytes(b"x")
             return path
-        got, seen, out = self.run_acquire(rows, dl)
+        gh = {"powerof3/Spell-Perk-Item-Distributor": "po3_SPID-9.0.7z", "adya/NPCs-Names-Distributor": "NND-9.0.7z"}
+        seen = []
+        with mock.patch.object(src, "_gh_latest", lambda repo: rel(repo, gh[repo])), mock.patch.object(modops, "download_verified", dl), \
+             mock.patch.object(modops, "resolve_nexus", lambda c, nx_rows, **_k: seen.extend(e["name"] for e in nx_rows) or {}), contextlib.redirect_stdout(io.StringIO()) as out:
+            got = modops.acquire(self.ctx, rows, on_ready=lambda e, p: ready.append((e["name"], p.name)))
         self.assertEqual((["Plain"], {"SPID": "po3_SPID-9.0.7z", "NND": "NND-9.0.7z"}), (seen, {k: v.name for k, v in got.items()}))
-        self.assertEqual(("github", "adya/NPCs-Names-Distributor", SHA, 7), tuple(rows[1][k] for k in ("kind", "repo", "sha256", "fileid")))
-        self.assertIn("NND: promoted to verified global mirror (github: adya/NPCs-Names-Distributor)", out)
+        self.assertEqual([("SPID", "po3_SPID-9.0.7z"), ("NND", "NND-9.0.7z")], ready)
+        self.assertEqual(("github", "adya/NPCs-Names-Distributor", SHA, "v9.0", None, None), tuple(rows[1].get(k) for k in ("kind", "repo", "sha256", "version", "fileid", "md5")))
+        self.assertIn("NND: promoted to verified global mirror (github: adya/NPCs-Names-Distributor)", out.getvalue())
+
+    def test_existing_verified_reuse_multifile_and_static_pin_fallback(self):
+        pre = self.ctx.downloads / "NND-9.0.7z"
+        pre.write_bytes(b"verified-body")
+        sha = hashlib.sha256(b"verified-body").hexdigest()
+        r_pre = self.entry("NND", kind="nexus", modid=73081, fileid=7)
+        with mock.patch.object(src, "_gh_latest", lambda r: {"tag_name": "v9.0", "assets": [{"name": "NND-9.0.7z", "digest": "sha256:" + sha, "browser_download_url": f"https://github.com/{r}/releases/download/v9.0/NND-9.0.7z"}]}), \
+             mock.patch.object(modops, "download_verified", self.fail), mock.patch.object(modops, "resolve_nexus", return_value={}), contextlib.redirect_stdout(io.StringIO()):
+            got = modops.acquire(self.ctx, [r_pre])
+        self.assertEqual(pre, got["NND"])
+        # Multi-file same-modid must NOT collapse main + optional patch into one GitHub release
+        dup = [self.entry("NND Main", kind="nexus", modid=73081, fileid=7), self.entry("NND Patch", kind="nexus", modid=73081, fileid=8)]
+        got, seen, _ = self.run_acquire(dup, self.fail)
+        self.assertEqual(({}, ["NND Main", "NND Patch"]), (got, seen))
+        # Static pin in global-sources.json works even when GitHub API is offline
+        pref = src.resolve_preferred_source({"name": "NND", "kind": "nexus", "modid": 73081, "fileid": 7}, github_fn=lambda r: {})
+        self.assertEqual(("non_nexus_preferred", "github", "2.6.4"), (pref["source_policy"], pref["kind"], pref["tag"]))
 
     def test_failed_mirror_falls_back_to_nexus(self):
         row = self.entry("NND", kind="nexus", modid=73081, fileid=7)
@@ -183,9 +229,10 @@ class AcquirePromotion(FakeMO2, unittest.TestCase):
 
 
 class GlobalConfig(unittest.TestCase):
-    HUBS = {"https://www.confrerie-des-traducteurs.fr/x": "confrerie", "https://www.elderscrollsportal.de/x": "elderscrollsportal",
-            "https://www.scharesoft.de/x": "scharesoft", "https://tesall.ru/x": "tesall", "https://gamer-mods.ru/x": "gamermods",
-            "https://skyrimspecialedition.2game.info/x": "skyrim2game", "https://skyrim.2game.info/x": "skyrim2game", "https://bbs.3dmgame.com/x": "3dm"}
+    HUBS = {"https://www.confrerie-des-traducteurs.fr/x": "confrerie", "https://confrerie-des-traducteurs.fr/x": "confrerie",
+            "https://www.elderscrollsportal.de/x": "elderscrollsportal", "https://www.scharesoft.de/x": "scharesoft",
+            "https://tesall.club/x": "tesall", "https://tesall.ru/x": "tesall", "https://gamer-mods.ru/load/skyrim_se/1": "gamermods",
+            "https://skyrimspecialedition.2game.info/x": "skyrim2game", "https://mod.3dmgame.com/x": "3dm", "https://bbs.3dmgame.com/x": "3dm"}
 
     def test_europe_asia_hubs_are_https_click_cards(self):
         tier3 = next(t for t in src.community_policy()["tiers"] if t["tier"] == 3)
@@ -195,6 +242,8 @@ class GlobalConfig(unittest.TestCase):
             self.assertIn(host, tier3["hosts"])
             self.assertEqual("refused", src.classify_community_url(url.replace("https", "http"))[0])
             self.assertEqual("refused", src.classify_community_url(url.replace(host, host + ":8443"))[0])
+        self.assertEqual("refused", src.classify_community_url("https://skyrim.2game.info/x")[0])  # 32-bit LE refused
+        self.assertEqual(("refused", "nsfw_disabled"), (lambda r: (r[0], r[2]))(src.classify_community_url("https://gamer-mods.ru/load/skyrim_se/ljubov_18/1")))
         self.assertEqual(("refused", "nsfw_disabled"), (lambda r: (r[0], r[2]))(src.classify_community_url("https://www.loverslab.com/x")))
         for name in ("community-sources.json", "network-closure.json", "global-sources.json"):
             self.assertNotIn(b"\r", (ROOT / "config" / name).read_bytes())
@@ -203,12 +252,13 @@ class GlobalConfig(unittest.TestCase):
         base, every = src.load_direct_mirrors(), src.all_direct_mirrors()
         self.assertEqual(base, every[:len(base)])
         self.assertEqual(len(every), len({m["modid"] for m in every}))
-        self.assertGreaterEqual(len(every), 20)
-        self.assertIn(73081, {m["modid"] for m in every})
+        self.assertGreaterEqual(len(every), 27)
+        self.assertTrue({73081, 41252, 74689, 148718, 175062, 195573, 190890, 200921} <= {m["modid"] for m in every})
         rows = src.load_global_sources()["curated_entries"]
-        self.assertGreaterEqual(len(rows), 77)
+        self.assertGreaterEqual(len(rows), 74)
         repos = {r["repo"] for r in rows}
-        self.assertFalse({"DeadOnKeyboard1/Behavior-Data-Injector---SE-AE", "Blackshield-Company/agentbench", "powerof3/AlchemyXPFix"} & repos)
+        self.assertFalse({"DeadOnKeyboard1/Behavior-Data-Injector---SE-AE", "DeadOnKeyboard1/AnimatedInteractionsNG-Universal-SE-AE", "Alaxouche/Dynamic-Region-Pop-Up", "HeavyMoon-nexus/CostumeExpansionFW", "Blackshield-Company/agentbench", "powerof3/AlchemyXPFix"} & repos)
+        self.assertTrue(all(r.get("plugins_verified") is True for r in rows[57:]))
         self.assertTrue(all(src._pin_ok(src.resolve_preferred_source(r, mirrors=[], github_fn=self.fail)) for r in rows if r.get("url")))
 
     def test_curate_global_first_claims_the_modid(self):

@@ -340,7 +340,7 @@ class Requests(unittest.TestCase):
         self.assertEqual(("api.nexusmods.com", "GET"), (urllib.parse.urlsplit(req.full_url).hostname, req.get_method()))
         self.assertEqual((KEY.encode(), {}), (req.seen["Apikey"], req.unredirected_hdrs))
         self.assertNotIn("Apikey", req.headers)
-        self.assertEqual(("DragonBreakWorkshop", "1.3.0"), (req.headers["Application-name"], req.headers["Application-version"]))
+        self.assertEqual(("DragonBreakWorkshop", nx.APP_VERSION), (req.headers["Application-name"], req.headers["Application-version"]))
         with self.assertRaises(net.NetRefused) as cm:
             net.Redirects({nx.API_HOST}, 0).redirect_request(req, None, 302, "Found", {}, "https://evil.example/x")
         self.assertEqual("REDIRECT_REFUSED", cm.exception.code)

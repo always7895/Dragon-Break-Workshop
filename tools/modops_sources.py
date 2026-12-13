@@ -32,16 +32,18 @@ def check_community_source(url, files=(), *, name=None, sha256=None, advisory=Fa
 PLATFORM_KEYS = (("nexus", "nexus"), ("github", "github"), ("gitlab", "gitlab"), ("codeberg", "codeberg"), ("sourceforge", "sourceforge"), ("moddb", "moddb"), ("huggingface", "huggingface"), ("hf.co", "huggingface"),
     ("forgecdn", "curseforge"), ("patreon", "patreon"), ("discord", "discord"), ("google", "google_drive"), ("afkmods", "afkmods"), ("loverslab", "loverslab"), ("reddit", "reddit"), ("9damao", "9dm"), ("9dmods", "9dm"),
     ("bilibili", "bilibili"), ("gamer.com.tw", "bahamut"), ("arca.live", "arca"), ("mega.nz", "mega"), ("mediafire", "mediafire"),
-    ("confrerie-des-traducteurs.fr", "confrerie"), ("elderscrollsportal.de", "elderscrollsportal"), ("scharesoft.de", "scharesoft"), ("tesall.ru", "tesall"),
+    ("confrerie-des-traducteurs.fr", "confrerie"), ("elderscrollsportal.de", "elderscrollsportal"), ("scharesoft.de", "scharesoft"), ("tesall.", "tesall"),
     ("gamer-mods.ru", "gamermods"), ("2game.info", "skyrim2game"), ("3dmgame.com", "3dm"))
+_NSFW_PATH = re.compile(r"/(?:18\+|nsfw|adult|ljubov_18|sexlab|ostim)(?:/|$)", re.I)
 def classify_community_url(url, closure=None, *, policy=None):
     """(auto_direct | nexus_api_or_click | community_click_card | refused, host, platform) from config/network-closure.json; enforces HTTPS/443/no-IP/no-empty-label and community-sources allow_nsfw."""
     import modops_net
     c, pol = closure or json.loads(COMMUNITY_SOURCES.with_name("network-closure.json").read_text(encoding="utf-8")), policy or community_policy()
-    try: host = modops_net.check_url(url, (*c["hosts"], *c["owner_page_hosts"]), host_suffixes=c["nexus_cdn_suffixes"]).hostname.casefold()
+    try: u = modops_net.check_url(url, (*c["hosts"], *c["owner_page_hosts"]), host_suffixes=c["nexus_cdn_suffixes"])
     except modops_net.NetRefused as exc: return "refused", str(exc.args[-1]), "unlisted"
+    host = u.hostname.casefold()
     if not host or host.startswith(".") or ".." in host: return "refused", host, "unlisted"
-    if pol.get("allow_nsfw") is not True and any(host in {h.casefold() for h in t.get("nsfw_hosts", ())} for t in pol.get("tiers", ())): return "refused", host, "nsfw_disabled"
+    if pol.get("allow_nsfw") is not True and (any(host in {h.casefold() for h in t.get("nsfw_hosts", ())} for t in pol.get("tiers", ())) or _NSFW_PATH.search(u.path or "")): return "refused", host, "nsfw_disabled"
     plat = next((p for k, p in PLATFORM_KEYS if k in host), "other")
     return ("nexus_api_or_click" if plat == "nexus" else "auto_direct" if host in {h.casefold() for h in c["hosts"]} else "community_click_card"), host, plat
 class RequirementsSchemaError(RuntimeError): """GraphQL schema/validation failure: halt the whole batch, never cache."""
@@ -688,8 +690,10 @@ def global_direct_mirrors(path=None):  # global-sources rows that name an exact 
     return [{k: e[k] for k in keep if e.get(k) is not None} for e in load_global_sources(path).get("curated_entries", ())
             if isinstance(e, dict) and type(e.get("modid")) is int and e["modid"] > 0 and _mirror_ok(e)]
 def all_direct_mirrors(direct_path=None, global_path=None):
-    base = load_direct_mirrors(direct_path)
-    return base + [m for m in global_direct_mirrors(global_path) if m["modid"] not in {b.get("modid") for b in base}]
+    seen, out = set(), []
+    for m in (*load_direct_mirrors(direct_path), *global_direct_mirrors(global_path)):
+        if (mid := m.get("modid")) is None or (mid not in seen and not seen.add(mid)): out.append(m)
+    return out
 def _mirror_for(entry, mirrors):  # a Nexus modid matches only that modid; without one, the name plus plain version tokens
     mid, nm = entry.get("modid"), str(entry.get("name") or "").strip()
     if type(mid) is int and mid > 0: return next((m for m in mirrors if m.get("modid") == mid), None)
@@ -742,17 +746,22 @@ def resolve_preferred_source(entry, *, mirrors=None, github_fn=None, prefer_non_
         return {**keep, "source_policy": PREFERRED, "kind": "direct", "platform": "huggingface", "repo": hrepo, "tag": tag, "archive": name, "url": dl, "sha256": oid}
     if not (repo := mir.get("repo") or repo): return fb
     if (rx := _rx(mir.get("asset_regex") or entry.get("asset_regex"))) is None: return {**fb, "repo": repo, "reason": "BAD_ASSET_REGEX"}
+    rel_dl = f"https://github.com/{repo}/releases/download/".casefold()
+    pin_fb = None
+    if not prefer_fresh and isinstance(murl := mir.get("url"), str) and re.fullmatch(r"[0-9a-f]{64}", msha := str(mir.get("sha256") or "").lower()):
+        marc, mtag = str(mir.get("archive") or Path(urlsplit(murl).path).name), str(mir.get("tag") or "1.0")
+        if _safe_arc(marc) and not _bad_rt(f"{mtag} {marc}") and murl.casefold().startswith(rel_dl) and classify_community_url(murl)[0] == "auto_direct":
+            pin_fb = {**keep, "source_policy": PREFERRED, "kind": "github", "platform": "github", "repo": repo, "tag": mtag, "archive": marc, "url": murl, "sha256": msha}
     rel = (github_fn or _gh_latest)(repo)
     rel = rel if isinstance(rel, dict) else {}
     arc = lambda n: n.casefold().endswith((".7z", ".zip", ".rar")) and rx.fullmatch(n)
     assets = [a for a in rel.get("assets") or () if arc(str(a.get("name", "")))]
-    if len(assets) != 1: return {**fb, "repo": repo, "reason": "NO_SINGLE_RELEASE_ARCHIVE"}
+    if len(assets) != 1: return pin_fb or {**fb, "repo": repo, "reason": "NO_SINGLE_RELEASE_ARCHIVE"}
     name, tag = str(assets[0]["name"]), str(rel.get("tag_name") or "")
     dl, dig = str(assets[0].get("browser_download_url") or ""), str(assets[0].get("digest") or "")
     if not _safe_arc(name) or _bad_rt(f"{tag} {name}"): return {**fb, "repo": repo, "reason": "UNSAFE_RELEASE_ASSET"}
-    rel_dl = f"https://github.com/{repo}/releases/download/".casefold()
     if not (re.fullmatch(r"sha256:[0-9a-fA-F]{64}", dig) and dl.casefold().startswith(rel_dl) and classify_community_url(dl)[0] == "auto_direct"):
-        return {**fb, "repo": repo, "tag": tag, "archive": name, "reason": "UNPINNED_RELEASE_ASSET"}  # a hint only: never auto, never over a Nexus card
+        return pin_fb if pin_fb and (not tag or tag == pin_fb["tag"]) else {**fb, "repo": repo, "tag": tag, "archive": name, "reason": "UNPINNED_RELEASE_ASSET"}
     return {**keep, "source_policy": PREFERRED, "kind": "github", "platform": "github", "repo": repo, "tag": tag, "archive": name, "url": dl, "sha256": dig[7:].lower()}
 def check_mirror_updates(entries, *, mirrors=None, github_fn=None, http_json=None):
     """modops.run_update observations for Nexus entries whose direct mirror has a newer SHA-256-pinned release.
