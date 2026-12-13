@@ -163,10 +163,12 @@ namespace DragonBreak {
         // Paid clouds also need MODOPS_ALLOW_PAID_API=1 and their key env var; Python checks both.
         internal static List<string> BuildAutoConnectArgs(bool allowPaid) {
             var a = new List<string> { "--auto-connect" }; if (allowPaid) a.Add("--allow-paid"); return a; }
-        // Detected rows name what Python connects for them: cli:pi -> pi, local:ollama / cloud:groq -> provider:<id>.
+        // Detected rows name what Python connects for them: built-in/pi -> bare name, other cli:<id> -> harness:<id>, local/cloud -> provider:<id>.
         internal static List<string> BuildUseBackendArgs(string backend) {
             string b = Need(backend, "backend");
-            if (b.StartsWith("cli:", StringComparison.Ordinal)) b = b.Substring(4);
+            if (b.StartsWith("cli:", StringComparison.Ordinal)) {
+                string sub = b.Substring(4);
+                b = (IsBuiltIn(sub) || sub == "pi") ? sub : "harness:" + sub; }
             else if (b.StartsWith("local:", StringComparison.Ordinal) || b.StartsWith("cloud:", StringComparison.Ordinal)) b = "provider:" + b.Substring(6);
             return new List<string> { "--use-backend", b }; }
         private static readonly Dictionary<string, string[]> Billing = new Dictionary<string, string[]> {
@@ -174,10 +176,9 @@ namespace DragonBreak {
             {"LOCAL_OR_SUBSCRIPTION",new[]{"本機／訂閱","Local / Subscription"}}, {"PAID_API",new[]{"付費 API","Paid API"}} };
         internal static string BillingLabel(string mode, string lang) {
             string[] pair; return mode != null && Billing.TryGetValue(mode, out pair) ? pair[lang == "en" ? 1 : 0] : ""; }
-        // The default view keeps rows the owner can pick now: ready or installed CLIs, running engines, configured backends.
+        // The default view keeps rows the owner can pick now: OAuth/local CLIs, running engines, configured backends (unconfigured paid clouds stay in Show All / Advanced).
         internal static bool IsEssentialRow(string name, string status, string reason) {
-            if (status == "CONFIGURED" || name.StartsWith("cli:", StringComparison.Ordinal)) return false;  // the backend row already shows it
-            if (name.StartsWith("cloud:", StringComparison.Ordinal)) return status == "KEY_SET_READY";
+            if (status == "CONFIGURED" || name.StartsWith("cli:", StringComparison.Ordinal) || name.StartsWith("cloud:", StringComparison.Ordinal)) return false;
             if (status == "AVAILABLE" || name.StartsWith("provider:", StringComparison.Ordinal) || name.StartsWith("harness:", StringComparison.Ordinal) ||
                 name.StartsWith("command:", StringComparison.Ordinal) || name.StartsWith("local:", StringComparison.Ordinal)) return true;
             if (reason == "NOT_INSTALLED" || reason == "LOCAL_PORT_CLOSED" || reason == "LOCAL_CPU_SERVICE_DOWN") return false;
@@ -317,6 +318,7 @@ namespace DragonBreak {
                   string.Join("|", rows[1]) == "cloud:groq|KEY_SET|GROQ_API_KEY||PAID_API" && string.Join("|", rows[3]) == "cli:pi|CONFIGURED|C:\\u\\pi.cmd||",
                   "DetectedRows: " + (rows.Count > 0 ? string.Join("|", rows[0]) : ""));
             Check(string.Join(" ", BuildUseBackendArgs(" agy ")) == "--use-backend agy" && string.Join(" ", BuildUseBackendArgs("cli:pi")) == "--use-backend pi" &&
+                  string.Join(" ", BuildUseBackendArgs("cli:agy")) == "--use-backend agy" && string.Join(" ", BuildUseBackendArgs("cli:opencode")) == "--use-backend harness:opencode" &&
                   string.Join(" ", BuildUseBackendArgs("local:ollama")) == "--use-backend provider:ollama" &&
                   string.Join(" ", BuildUseBackendArgs("cloud:groq")) == "--use-backend provider:groq", "BuildUseBackendArgs");
             Throws(delegate { BuildUseBackendArgs(" "); }, "use-backend needs a name");
@@ -325,7 +327,7 @@ namespace DragonBreak {
                   BillingLabel("PAID_API", "en") == "Paid API" && BillingLabel(null, "en") == "" && BillingLabel("X", "zh") == "", "BillingLabel");
             Check(IsEssentialRow("agy", "UNSAFE_TOOLS", "AGY_CANARY_NOT_VERIFIED") && IsEssentialRow("claude-cli", "AVAILABLE", "FOUND_ON_PATH") &&
                   IsEssentialRow("pi", "UNSAFE_TOOLS", "NO_VERIFIED_NO_TOOLS_MODE") && IsEssentialRow("provider:x", "UNAVAILABLE", "UNSAFE_PROVIDER_URL") &&
-                  IsEssentialRow("local:ollama", "DETECTED", "u") && IsEssentialRow("cloud:openai", "KEY_SET_READY", "OPENAI_API_KEY") &&
+                  IsEssentialRow("local:ollama", "DETECTED", "u") && !IsEssentialRow("cloud:openai", "KEY_SET_READY", "OPENAI_API_KEY") &&
                   IsEssentialRow("openai-compatible:1234", "UNAVAILABLE", "GPU_RESERVED_CPU_ONLY_UNVERIFIED") &&
                   !IsEssentialRow("codex-cli", "UNAVAILABLE", "NOT_INSTALLED") && !IsEssentialRow("openai-compatible:1234", "UNAVAILABLE", "LOCAL_PORT_CLOSED") &&
                   !IsEssentialRow("systemone", "UNAVAILABLE", "LOCAL_CPU_SERVICE_DOWN") && !IsEssentialRow("dsh", "UNSAFE_TOOLS", "NO_VERIFIED_NO_TOOLS_MODE") &&
@@ -494,10 +496,11 @@ namespace DragonBreak {
             banner.Dock = DockStyle.Bottom; banner.Height = 44; banner.ForeColor = Look.Brass;
             banner.BackColor = Look.Surface; banner.Padding = new Padding(10, 4, 10, 4);
             banner.TextAlign = ContentAlignment.MiddleLeft; banner.AutoEllipsis = true;
-            top.Height = 290; top.Padding = new Padding(14, 12, 14, 6); top.BackColor = Look.Background;
+            top.Height = 290; expandedTopHeight = top.Height; top.Padding = new Padding(14, 12, 14, 6); top.BackColor = Look.Background;
             top.Controls.Add(list); top.Controls.Add(banner); top.Controls.Add(bar); list.BringToFront();
 
-            modeBar.Dock = DockStyle.Top; modeBar.Height = 46; modeBar.BackColor = Look.Background; modeBar.Padding = new Padding(12, 6, 0, 0);
+            modeBar.Dock = DockStyle.Top; modeBar.AutoSize = true; modeBar.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+            modeBar.MinimumSize = new Size(0, 46); modeBar.BackColor = Look.Background; modeBar.Padding = new Padding(12, 6, 0, 0);
             string[] modeKeys = { "local", "cloud", "cli" };
             for (int i = 0; i < 3; i++) { int index = i;
                 modes[i] = new FlatButton { Text = W(modeKeys[i]), Size = new Size(190, 32) };
@@ -522,10 +525,11 @@ namespace DragonBreak {
             localPreset.SelectedIndex = 0; cloudPreset.SelectedIndex = 0; harnessPreset.SelectedIndex = 0;
             ShowPage(0); SetAdvanced(false); Shown += delegate { RefreshList(); }; }
         // Collapsed: the list fills a compact dialog. Open: list on top, the Local / Cloud / CLI tabs below.
+        private readonly int expandedTopHeight;
         private void SetAdvanced(bool open) {
             advancedOpen = open; modeBar.Visible = open; host.Visible = open;
             top.Dock = open ? DockStyle.Top : DockStyle.Fill;
-            if (open) top.SendToBack(); else top.BringToFront();  // docking runs back to front: Fill must come last
+            if (open) { top.Height = expandedTopHeight; top.SendToBack(); } else top.BringToFront();  // docking runs back to front: Fill must come last
             advancedButton.Text = W("advanced").Replace("▸", open ? "▾" : "▸");
             MinimumSize = open ? new Size(820, 720) : new Size(820, 420); Size = open ? new Size(980, 860) : new Size(980, 470); }
 

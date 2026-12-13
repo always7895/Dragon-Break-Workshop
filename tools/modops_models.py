@@ -1175,6 +1175,11 @@ def set_primary_backend(settings_path=None, *, backend, model=None, which_fn=Non
     path, data, block = _load_models_block(settings_path)
     row = next((r for r in (*_provider_entries(block), *_harness_entries(block)) if r["name"] == target), None)
     if target.startswith(("provider:", "harness:")) and row is None: raise ValueError(f"no configured backend named {target}")
+    if target.startswith("command:") and not any(isinstance(c, dict) and c.get("name") == target[8:] for c in (block.get("commands") or ())):
+        raise ValueError(f"no configured backend named {target}")
+    if target.startswith("openai-compatible:"):
+        pstr = target.split(":", 1)[1]
+        if not pstr.isdigit() or not 1 <= int(pstr) <= 65535: raise ValueError(f"unknown backend: {backend}")
     cfg = (row or {}).get("provider_config") or {}
     is_local = urllib.parse.urlsplit(cfg["base_url"]).hostname in LOOPBACK if cfg else None
     if is_local is False and not (cfg["allow_paid"] and os.environ.get("MODOPS_ALLOW_PAID_API") == "1" and os.environ.get(cfg["api_key_env"] or "")): raise ValueError("PAID_API_DUAL_GATE_BLOCKED")

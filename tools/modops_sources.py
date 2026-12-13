@@ -1,5 +1,5 @@
 """Requirement source adapter boundary (Nexus and GitHub only) and the M3 4-tier community gate."""
-import html, json, re
+import html, json, re, time
 from itertools import chain
 from pathlib import Path
 from urllib.parse import quote, urlsplit
@@ -401,9 +401,15 @@ def curate_tier_batch(ctx, target_tier=2000, *, target_count=500, discover=True,
              "global_mods": {k: v for k, v in gmo.items() if isinstance(k, str) and _gm_ok(k, v)}
              if isinstance(gmo := old.get("global_mods"), dict) else {}}
     pool = cache["mods"]
+    now_ts = int(time.time())
+    for r in pool.values():
+        if r.get("rejected_reason") == "CONTENTS_UNAVAILABLE" and (
+            r.get("contents_unavailable_fid") != r.get("fileid") or now_ts - int(r.get("contents_unavailable_at") or 0) > 7 * 86400
+        ):
+            for k in ("rejected_reason", "contents_unavailable_fid", "contents_unavailable_at"): r.pop(k, None)
     if cache.get("texture_tier") != texture_tier:  # tier changed: re-pick fileid & contents for the new hardware
         for r in pool.values():
-            for k in ("fileid", "file_name", "file_version", "has_contents", "plugins", "dlls", "rejected_reason"): r.pop(k, None)
+            for k in ("fileid", "file_name", "file_version", "has_contents", "plugins", "dlls", "rejected_reason", "contents_unavailable_fid", "contents_unavailable_at"): r.pop(k, None)
         cache["texture_tier"] = texture_tier
     def eligible(mid, r):
         txt = r["name"] + " " + r["summary"]
@@ -482,7 +488,7 @@ def curate_tier_batch(ctx, target_tier=2000, *, target_count=500, discover=True,
             for m, fid in (p for p in need if p[1] in cm):
                 r, paths = pool[str(m)], cm[fid]
                 if paths is None:
-                    r["rejected_reason"] = "CONTENTS_UNAVAILABLE"  # unindexed archive: never assume ESL, never clog next wave
+                    r.update(rejected_reason="CONTENTS_UNAVAILABLE", contents_unavailable_fid=fid, contents_unavailable_at=int(time.time()))
                     continue
                 man = add.manifest_paths(paths) if paths else {"plugins": [], "dlls": []}
                 r.update(has_contents=True, plugins=man["plugins"], dlls=bool(man["dlls"]))

@@ -200,13 +200,15 @@ class LauncherSourceTests(unittest.TestCase):
         return self.src[self.src.index(start):self.src.index(end)]
 
     def test_use_selected_and_billing_labels(self):
-        for tok in ('new List<string> { "--use-backend", b }', 'b = "provider:" + b.Substring(6)', "b = b.Substring(4)",
+        for tok in ('new List<string> { "--use-backend", b }', 'b = "provider:" + b.Substring(6)', 'b = (IsBuiltIn(sub) || sub == "pi") ? sub : "harness:" + sub;',
                     '{"OAUTH_SUBSCRIPTION",new[]{"OAuth 訂閱額度","OAuth Subscription"}}', '{"LOCAL_FREE",new[]{"本機免費","Local Free"}}',
                     '{"LOCAL_OR_SUBSCRIPTION",new[]{"本機／訂閱","Local / Subscription"}}', '{"PAID_API",new[]{"付費 API","Paid API"}}',
                     '{"use",new[]{"設為預設 Agent","Use Selected"}}', '{"showAll",new[]{"顯示全部","Show All"}}',
                     '{"advanced",new[]{"進階自訂 ▸","Advanced ▸"}}', 'list.Columns.Add(W("billing"), 150);',
                     "Run(ModelsUI.BuildUseBackendArgs(name), ", "ModelsUI.BillingLabel(ModelsUI.Field(row, \"billing_mode\"), lang)",
-                    "row[4] = ModelsUI.BillingLabel(row[4], lang);", 'Field(h, "billing_mode")'):
+                    "row[4] = ModelsUI.BillingLabel(row[4], lang);", 'Field(h, "billing_mode")',
+                    "expandedTopHeight = top.Height;", "top.Height = expandedTopHeight;",
+                    "modeBar.AutoSize = true; modeBar.AutoSizeMode = AutoSizeMode.GrowAndShrink;"):
             self.assertIn(tok, self.src)
         modes = set(re.findall(r'\{"([A-Z_]+)",new\[\]\{"[^"]+","[^"]+"\}\}', self.body("Dictionary<string, string[]> Billing", "internal static string BillingLabel")))
         self.assertEqual(MODES, modes)
@@ -251,6 +253,44 @@ class GuideTests(unittest.TestCase):
                     "CHT Fill", "FinalScan", "optimize --profile ModOps-Main --apply --fix-autohdr", "doctor", "tier-expand --profile ModOps-Main --promote --execute"):
             self.assertIn(tok, text)
         self.assertIsNone(re.search(r"(?i)[a-z]:[\\/]users[\\/]|\bsk-[A-Za-z0-9]{8,}", text))
+
+
+    def test_r1_regressions_backend_validation_and_contents_ttl(self):
+        # P2-5: command:* and openai-compatible:* must be validated
+        with tempfile.TemporaryDirectory(prefix="dbw-v190-r1-") as d:
+            cfg = Path(d) / "local-settings.json"
+            cfg.write_text(json.dumps({"models": {"commands": [{"name": "okcmd", "argv": ["okcmd", "--no-tools"], "tool_isolation": "documented_no_tools"}]}}), encoding="utf-8")
+            for bad in ("command:", "command:nope", "openai-compatible:", "openai-compatible:bogus", "openai-compatible:0", "openai-compatible:70000"):
+                with self.subTest(bad=bad), self.assertRaises(ValueError):
+                    models.set_primary_backend(cfg, backend=bad)
+            self.assertEqual("command:okcmd", models.set_primary_backend(cfg, backend="command:okcmd")["backend"])
+            self.assertEqual("openai-compatible:11434", models.set_primary_backend(cfg, backend="openai-compatible:11434")["backend"])
+            # P2-6: CONTENTS_UNAVAILABLE skips retry within TTL and expires after 7d or fileid change
+            import modops_sources as src, time as _t
+            from types import SimpleNamespace
+            base = Path(d) / "cur"
+            base.mkdir()
+            cat_p, slots_p, cfile = base / "cat.json", base / "slots.json", base / "shared.cache.json"
+            cat_p.write_text(json.dumps({"schema": "modops.catalog.v1", "entries": [{"name": f"B{i}", "kind": "nexus", "modid": i + 1, "fileid": i + 10, "tier": 1000, "plugins": [], "enabled": True} for i in range(1500)]}), encoding="utf-8")
+            slots_p.write_text(json.dumps({"schema": "modops.renewal-slots.v1", "slots": [], "exclude_patterns": [], "tier_expansion_categories": [{"category": "Core", "nexus_category": "Bug Fixes", "quota": 1}]}), encoding="utf-8")
+            ctx = SimpleNamespace(catalogue=cat_p, mo2=base / "mo2", profile_dir=base / "prof", downloads=base / "dl", download_cache=base / "dlc", game=None, rules={})
+            c_calls = [0]
+            def c_fn(m, f):
+                c_calls[0] += 1
+                return None if c_calls[0] == 1 else []
+            q1 = lambda q, _v=None: {"mods": {"nodes": [{"modId": 9901, "name": "Unindexed", "summary": "SE", "version": "1.0"}]}}
+            f1 = lambda m: [{"fileId": 99010, "name": "U.7z", "category": "MAIN", "version": "1.0"}]
+            src.curate_tier_batch(ctx, 2000, target_count=1, max_calls=10, global_first=False, slots_path=slots_p, cache_path=cfile, query_fn=q1, files_fn=f1, contents_fn=c_fn)
+            cdoc = json.loads(cfile.read_text(encoding="utf-8"))
+            self.assertEqual(("CONTENTS_UNAVAILABLE", 99010), (cdoc["mods"]["9901"]["rejected_reason"], cdoc["mods"]["9901"]["contents_unavailable_fid"]))
+            # Within TTL: does NOT retry contents_fn
+            src.curate_tier_batch(ctx, 2000, target_count=1, max_calls=10, global_first=False, slots_path=slots_p, cache_path=cfile, query_fn=q1, files_fn=f1, contents_fn=c_fn)
+            self.assertEqual(1, c_calls[0])
+            # Expired TTL (>7 days): clears rejection and retries contents_fn successfully
+            cdoc["mods"]["9901"]["contents_unavailable_at"] = int(_t.time()) - 8 * 86400
+            cfile.write_text(json.dumps(cdoc), encoding="utf-8")
+            rep = src.curate_tier_batch(ctx, 2000, target_count=1, max_calls=10, global_first=False, slots_path=slots_p, cache_path=cfile, query_fn=q1, files_fn=f1, contents_fn=c_fn)
+            self.assertEqual((2, 1), (c_calls[0], rep["count"]))
 
 
 if __name__ == "__main__":
