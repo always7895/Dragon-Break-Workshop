@@ -290,6 +290,13 @@ def _curate_global_first(ctx, catalogue, rules, existing, target_tier, target_co
         by_cat[f"global:{plat}"] = by_cat.get(f"global:{plat}", 0) + 1
         if len(out) >= target_count: break  # before chain pulls the next row: a full batch lists no author
     return out, by_cat
+def _tier_policy(catalogue, target_tier):
+    import modops_size as size
+    pol = size.size_policy(catalogue)
+    lo, unit, top = size.VERIFIED_MAX + pol["size_unit"], pol["size_unit"], pol["size_max"]
+    if type(target_tier) is not int or not lo <= target_tier <= top or (target_tier - pol["size_base"]) % unit:
+        raise ValueError(f"target_tier must be a multiple of {unit} from {lo} to {top}")
+    return pol
 def curate_tier_batch(ctx, target_tier=2000, *, target_count=500, discover=True, max_calls=50,
                       output_path=None, click_output=None, apply=False, query_fn=None,
                       files_fn=None, contents_fn=None, slots_path=None, github_fn=None,
@@ -301,10 +308,7 @@ def curate_tier_batch(ctx, target_tier=2000, *, target_count=500, discover=True,
     from modops_shared import atomic_replace_bytes, read_json_or, write_json
     cat_path = Path(ctx.catalogue)
     catalogue = json.loads(cat_path.read_bytes().decode("utf-8-sig"))
-    pol = size.size_policy(catalogue)
-    lo, unit, top = size.VERIFIED_MAX + pol["size_unit"], pol["size_unit"], pol["size_max"]
-    if type(target_tier) is not int or not lo <= target_tier <= top or (target_tier - pol["size_base"]) % unit:
-        raise ValueError(f"target_tier must be a multiple of {unit} from {lo} to {top}")
+    _tier_policy(catalogue, target_tier)
     if community_policy().get("allow_nsfw") is True: raise SourceRefused("NSFW_POLICY_NOT_ALLOWED")
     cfg = _slots_cfg(slots_path)
     rules = getattr(ctx, "rules", None) or {}
@@ -474,6 +478,52 @@ def curate_tier_batch(ctx, target_tier=2000, *, target_count=500, discover=True,
     return {**batch_doc, "applied": applied, "batch_file": str(out_file) if out_file else None,
             "cache_file": str(cache_file) if cache_file else None, "cached_mods": len(pool),
             "click_page": click_written, "click_count": len(click_rows)}
+def curate_to_tier(ctx, target_tier=4000, *, step_budget=None, max_calls_per_wave=120, discover=True,
+                   click_output=None, apply=False, include_4k_upgrades=False, cache_dir=None, **batch_kw):
+    """curate_tier_batch wave by wave (2000, 2500 .. target_tier) on a scratch catalogue copy, one owner click page
+    for all waves; apply writes the grown catalogue once. batch_kw goes to every wave (query_fn, github_fn, ...)."""
+    import copy, shutil, tempfile, modops, modops_size as size
+    cat_path = Path(ctx.catalogue)
+    unit = _tier_policy(json.loads(cat_path.read_bytes().decode("utf-8-sig")), target_tier)["size_unit"]
+    mo2, waves, clicks, keys = getattr(ctx, "mo2", None), [], [], set()
+    def add_click(r):
+        if (k := (r.get("modid"), r.get("fileid")) if r.get("modid") else r.get("url")) not in keys:
+            keys.add(k)
+            clicks.append(r)
+    with tempfile.TemporaryDirectory(prefix="modops-waves-") as tmp:
+        scratch, wctx = Path(tmp) / cat_path.name, copy.copy(ctx)
+        shutil.copyfile(cat_path, scratch)
+        wctx.catalogue = scratch
+        load = lambda: json.loads(scratch.read_bytes().decode("utf-8-sig"))
+        for t in range(size.VERIFIED_MAX + unit, target_tier + 1, unit):
+            if (have := sum(n for k, n in size.counts(load()).items() if int(k) <= t)) >= t:
+                waves.append({"tier": t, "skipped": "ALREADY_FILLED", "have": have})
+                continue
+            out = Path(mo2) / "modops" / f"tier-{t}-batch.json" if apply and mo2 else Path(tmp) / f"tier-{t}.json"
+            rep = curate_tier_batch(wctx, t, target_count=step_budget or unit, discover=discover, max_calls=max_calls_per_wave,
+                                    output_path=out, click_output=Path(tmp) / f"click-{t}.html", apply=True,  # scratch copy only
+                                    cache_path=Path(cache_dir) / f"tier-{t}-batch.cache.json" if cache_dir else None, **batch_kw)
+            for r in json.loads((Path(tmp) / f"click-{t}.json").read_text(encoding="utf-8"))["rows"]: add_click(r)
+            waves.append({"tier": t, "global_auto_direct": rep["source_breakdown"]["global_auto_direct"],
+                          **{k: rep[k] for k in ("count", "auto_direct", "click_count", "grow_ok", "grow_error", "api_calls", "call_budget")}})
+            if not rep["grow_ok"]: break  # nothing grew: a later wave would curate the same pool
+        if include_4k_upgrades:
+            rows = {e["name"]: e for e in load()["entries"] if isinstance(e, dict) and e.get("enabled", True)
+                    and e.get("variants") and type(e.get("modid")) is int}
+            got = _dl_index(ctx)["by_id"]
+            for ch in modops.texture_variants(list(rows.values()), "4K")[0]:
+                if (mid := rows[ch["name"]]["modid"], fid := ch["planned_fileid"]) not in got:
+                    add_click({"modid": mid, "fileid": fid, "name": ch["name"], "url": _nx_files(mid, fid), "reason": "4K_TEXTURE_UPGRADE"})
+        ran = [w for w in waves if "skipped" not in w]
+        applied = bool(apply and any(w["grow_ok"] for w in ran))  # every grown wave passed grow_plan: keep that progress
+        if applied: modops._backup_write_catalogue(cat_path, load())
+    page = Path(click_output) if click_output else (Path(mo2) / "downloads" / f"modops-nexus-click-{target_tier}.html" if apply and mo2 else None)
+    if page: write_click_list_html(page, f"Dragon Break Workshop — Tier {target_tier} Nexus downloads (all waves)", clicks)
+    total = lambda k: sum(w.get(k, 0) for w in ran)
+    return {"schema": "modops.multiwave-curation.v1", "target_tier": target_tier, "waves": waves,
+            "total_curated": total("count"), "total_auto_direct": total("auto_direct"), "global_auto_direct": total("global_auto_direct"),
+            "click_count": len(clicks), "click_page": {"path": str(page) if page else None, "count": len(clicks)},
+            "applied": applied, "all_grow_ok": all(w["grow_ok"] for w in ran)}
 def _cand_from_entry(e, cid, *, quality_tier=1, supersedes=(), save_safe=True, pin_verified=True):
     plugs = [p for p in e.get("plugins", ()) if isinstance(p, str)]
     esl = not plugs or e.get("light") is True or e.get("esl") is True or all(p.casefold().endswith(".esl") for p in plugs)

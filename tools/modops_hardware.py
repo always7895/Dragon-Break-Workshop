@@ -123,7 +123,7 @@ class DxgiDisplayBackend:
         return bool(out[2] & 0xFF) if ok and n.value >= 9 else None
     def autohdr_enabled(self, game_exe=None): return read_autohdr(game_exe)
 def read_autohdr(game_exe=None, *, values=None):
-    """Windows Auto HDR: the SkyrimSE.exe entry overrides DirectXUserGlobalSettings; any non-zero AutoHDREnable counts as on (observed 1 globally, 2097 per app). None when nothing is readable."""
+    """Auto HDR: the SkyrimSE.exe entry overrides the global one; bit 0 of AutoHDREnable switches it (2097 on, 2096 off)."""
     if values is None:
         import winreg
         values = {}
@@ -135,7 +135,7 @@ def read_autohdr(game_exe=None, *, values=None):
         except OSError: pass
     text = values.get(str(game_exe or "").casefold()) or values.get(AUTOHDR_GLOBAL.casefold())
     m = re.search(r"AutoHDREnable=(\d+)", text or "")
-    return None if text is None else bool(m and int(m.group(1)))
+    return None if text is None else bool(m and int(m.group(1)) & 1)
 def auto_hdr_policy(display, *, cs_hdr, autohdr):
     """Windows Auto HDR and Community Shaders HDR would tone-map the same frame twice: never both."""
     if not display.get("hdr_active"): return {"status": "SDR_DESKTOP", "action": None}
@@ -143,7 +143,7 @@ def auto_hdr_policy(display, *, cs_hdr, autohdr):
     if cs_hdr and autohdr: return {"status": "CONFLICT", "action": "DISABLE_AUTOHDR_FOR_SKYRIMSE"}
     return {"status": "CS_HDR" if cs_hdr else "AUTOHDR" if autohdr else "HDR_PASSTHROUGH", "action": None}
 def pick_output(outs, adapter_luid):
-    """[(adapter LUID, OUTPUT_DESC1)]: the chosen adapter's outputs first (iGPU + dGPU and multi-monitor safe), primary (0, 0) origin first; any output when that adapter drives none (laptop dGPU)."""
+    """[(adapter LUID, OUTPUT_DESC1)]: the chosen adapter's outputs first, primary (0, 0) first; any output when it drives none."""
     mine = [o for o in outs if adapter_luid is not None and o[0] == tuple(adapter_luid)]
     return min(mine or outs, key=lambda o: (o[1].rect.left, o[1].rect.top) != (0, 0))
 def ccd_row(ccd, luid, name):
@@ -179,12 +179,12 @@ def _ccd(*, sizes=None, query=None, info=None):
 def probe_dxgi_adapters(*, backend=None): return list((backend or DxgiDisplayBackend()).enum_high_perf_adapters())
 def query_dxgi_vram_usage(*, backend=None):
     """(free, total) bytes of local video memory on the largest hardware adapter, live from
-    IDXGIAdapter3::QueryVideoMemoryInfo (Budget - CurrentUsage; total = max(dedicated, Budget)); None off Windows or on any probe failure."""
+    IDXGIAdapter3::QueryVideoMemoryInfo (Budget - CurrentUsage; total = max(dedicated, Budget)); None on failure."""
     if os.name != "nt" and backend is None: return None
     best = None
     try:
         for _, ad in (backend or DxgiDisplayBackend())._adapters():
-            d, info = ADAPTER_DESC3(), (ctypes.c_uint64 * 4)()  # Budget, CurrentUsage, AvailableForReservation, CurrentReservation
+            d, info = ADAPTER_DESC3(), (ctypes.c_uint64 * 4)()  # Budget, CurrentUsage, 2 reservation fields
             if _com(ad, 18, ctypes.POINTER(ADAPTER_DESC3))(ad, ctypes.byref(d)) < 0 or d.vendor == SOFTWARE_VENDOR or d.flags & FLAG3_SOFTWARE: continue
             if _com(ad, 14, w.UINT, ctypes.c_int, ctypes.POINTER(ctypes.c_uint64 * 4))(ad, 0, 0, ctypes.byref(info)) >= 0 and (best is None or d.vram > best[0]):
                 best = (d.vram, max(0, info[0] - info[1]), max(d.vram, info[0]))
@@ -216,7 +216,7 @@ def probe_hdr_display(adapter_luid=None, *, backend=None):
     raw = (backend or DxgiDisplayBackend()).query_target_display(adapter_luid) or {}
     width, height, hdr = raw.get("width", 0), raw.get("height", 0), raw.get("color_space") == HDR10_COLOR_SPACE
     white = raw.get("sdr_white_raw") or 0
-    # shortcut: HDR capability is inferred from EDID peak >= 400 nits while HDR is off; upgrade with IDXGIOutput6 colour-space support checks.
+    # shortcut: HDR capability is inferred from EDID peak >= 400 nits while HDR is off; upgrade with IDXGIOutput6 checks.
     return {"width": width, "height": height, "refresh_hz": int(raw.get("refresh_hz") or 0), **classify_aspect_ratio(width, height),
             "hdr_supported": hdr or (raw.get("max_luminance") or 0) >= 400, "hdr_active": hdr,
             "sdr_white_nits": round(white / 1000.0 * 80.0, 1) if white else (203.0 if hdr else 80.0),
@@ -264,15 +264,15 @@ def build_hardware_report(ctx, *, backend=None, write=True):
         (tmp := path.with_name(f"{path.name}.{os.getpid()}.tmp")).write_text(json.dumps(report, indent=2, sort_keys=True), encoding="utf-8")
         os.replace(tmp, path)
     return report
-# Out-of-game optimizer: read-only audit, snapshot-first apply, restore from that snapshot. Tests inject runner/reg_reader/reg_writer.
+# Out-of-game optimizer: read-only audit, snapshot-first apply, restore from that snapshot.
 ULTIMATE_PLAN, HIGH_PLAN = "e9a42b02-d5df-448d-aa00-03f14749eb61", "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c"
-MODOPS_ULTIMATE = "e9a42b02-d5df-448d-aa00-0d0bd0b0e1a5"  # fixed copy GUID: apply and restore are idempotent
-OS_REGISTRY = {  # name: (hive, key, value, recommended for Borderless + HDR + 240 Hz VRR; None leaves the Windows default)
+MODOPS_ULTIMATE = "e9a42b02-d5df-448d-aa00-0d0bd0b0e1a5"  # fixed: idempotent apply/restore
+OS_REGISTRY = {  # name: (hive, key, value, recommended; None keeps the default)
     "hags": ("HKLM", r"SYSTEM\CurrentControlSet\Control\GraphicsDrivers", "HwSchMode", 2),
     "game_mode": ("HKCU", r"Software\Microsoft\GameBar", "AutoGameModeEnabled", 1),
     "game_dvr": ("HKCU", r"Software\Microsoft\Windows\CurrentVersion\GameDVR", "AppCaptureEnabled", 0),
     "mpo": ("HKLM", r"SOFTWARE\Microsoft\Windows\Dwm", "OverlayTestMode", None)}
-OS_REG_WRITABLE = frozenset(OS_REGISTRY[k][:3] for k in ("game_mode", "game_dvr", "mpo"))  # the only values _reg_write may touch
+OS_REG_WRITABLE = frozenset(OS_REGISTRY[k][:3] for k in ("game_mode", "game_dvr", "mpo"))
 MPO_OFF, AUDIO_MAX_HZ, SHADER_CACHE_GIB = 5, 48000, 10
 _GUID, _DENIED = r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}", re.compile(r"(?i)access is denied|error 5\b|elevat|administrator|拒絕存取|系統管理員")
 MMDEV = r"SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Render"
@@ -287,21 +287,28 @@ def _hive(name):
     return winreg.HKEY_LOCAL_MACHINE if name == "HKLM" else winreg.HKEY_CURRENT_USER
 def _dword(v): return type(v) is int and 0 <= v <= 0xFFFFFFFF
 def _reg_read(hive, key, name):
-    """The value (another type than DWORD, BINARY or SZ as {"regtype": n}), or with name None the subkey names; None only when absent, other OSErrors propagate."""
+    """The value (other types as {"regtype": n}), or with name None the subkey names; None when absent."""
     import winreg
     try:
         with winreg.OpenKey(_hive(hive), key, 0, winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as h:
             if name is None: return [winreg.EnumKey(h, i) for i in range(winreg.QueryInfoKey(h)[0])]
             v, t = winreg.QueryValueEx(h, name)
-            return (b"" if v is None else v) if t == winreg.REG_BINARY else v if t in (winreg.REG_DWORD, winreg.REG_SZ) else {"regtype": t}  # CPython reads a zero-length REG_BINARY as None
+            return (b"" if v is None else v) if t == winreg.REG_BINARY else v if t in (winreg.REG_DWORD, winreg.REG_SZ) else {"regtype": t}
     except FileNotFoundError: return None
+def _autohdr_writable(hive, key, name):
+    return hive == "HKCU" and key == AUTOHDR_KEY and isinstance(name, str) and name.casefold().endswith("\\skyrimse.exe") and not any(c in name for c in "\r\n\x00")
+def _sz_ok(v): return v is None or isinstance(v, str) and len(v) <= 512 and "\x00" not in v
+def _autohdr_off_value(prev):
+    """prev's other ;-separated settings kept, AutoHDREnable set to 0."""
+    return ";".join([t for t in (prev or "").split(";") if t and not t.startswith("AutoHDREnable=")] + ["AutoHDREnable=0", ""])
 def _reg_write(hive, key, name, value):
-    """REG_DWORD on an OS_REG_WRITABLE value only; None deletes the value (it was absent before apply)."""
+    """OS_REG_WRITABLE REG_DWORD or SkyrimSE.exe Auto HDR REG_SZ only; None deletes the value."""
     import winreg
-    if (hive, key, name) not in OS_REG_WRITABLE or not (value is None or _dword(value)): raise ValueError(f"refused registry write {hive}\\{key}\\{name}={value!r}")
+    sz = _autohdr_writable(hive, key, name) and _sz_ok(value)  # any prior string: restore writes it back
+    if not sz and ((hive, key, name) not in OS_REG_WRITABLE or not (value is None or _dword(value))): raise ValueError(f"refused registry write {hive}\\{key}\\{name}={value!r}")
     flags = winreg.KEY_SET_VALUE | winreg.KEY_WOW64_64KEY
     if value is not None:
-        with winreg.CreateKeyEx(_hive(hive), key, 0, flags) as h: return winreg.SetValueEx(h, name, 0, winreg.REG_DWORD, value)
+        with winreg.CreateKeyEx(_hive(hive), key, 0, flags) as h: return winreg.SetValueEx(h, name, 0, winreg.REG_SZ if sz else winreg.REG_DWORD, value)
     try:
         with winreg.OpenKey(_hive(hive), key, 0, flags) as h: winreg.DeleteValue(h, name)
     except FileNotFoundError: pass
@@ -337,7 +344,7 @@ def _nvidia_row(run, cache_dirs):
             "vram_used_mib": num(cells[5]), "shader_cache_bytes": cache, "advice": [f"NVIDIA app: Shader Cache Size {SHADER_CACHE_GIB} GB or Unlimited (2000+ mods, CS 2.0.6)",
             "Low Latency Mode Off: Community Shaders Reflex handles latency", "Power management: Prefer maximum performance for SkyrimSE.exe"]}
 def _audio_row(reg):
-    """Shortcut: lists every active render device, not only the default one; upgrade with IMMDeviceEnumerator when that matters."""
+    """Shortcut: lists every active render device, not only the default; upgrade with IMMDeviceEnumerator."""
     devices = []
     for sub in reg("HKLM", MMDEV, None) or ():
         if reg("HKLM", f"{MMDEV}\\{sub}", "DeviceState") != 1: continue
@@ -347,14 +354,14 @@ def _audio_row(reg):
     rates = [d["sample_rate_hz"] for d in devices if d["sample_rate_hz"]]
     return {"status": "UNKNOWN" if not rates else "OPTIMAL" if max(rates) <= AUDIO_MAX_HZ else "CHANGE", "current": f"{max(rates)} Hz" if rates else None, "recommended": f"<= {AUDIO_MAX_HZ} Hz", "devices": devices}
 def audit_os_optimization(ctx=None, *, runner=None, reg_reader=None, cache_dirs=None, include_mpo=False):
-    """Read-only: NTFS, power plan, HAGS, Game Mode, GameDVR, MPO (recommended off only with include_mpo), NVIDIA and audio format."""
+    """Read-only: NTFS, power plan, HAGS, Game Mode, GameDVR, MPO, NVIDIA, audio, Auto HDR."""
     run, reg, checks = runner or _run, reg_reader or _reg_read, {}
     rc, text = _out(run, ["fsutil", "behavior", "query", "disablelastaccess"])
     cur = _num(r"DisableLastAccess\s*=\s*(\d)", text) if rc == 0 else None
     checks["ntfs_last_access"] = _row(cur, 1, cur in (1, 3), **({} if cur is not None else {"detail": text.strip()[:200]}))
     if (drive := _mo2_drive(ctx)):
         rc, text = _out(run, ["fsutil", "8dot3name", "query", drive])
-        cur = _num(r"([01])\s*[（(]", (text.splitlines() or [""])[0]) if rc == 0 else None  # line 1 is the volume state, "...: 1 (" or "... is 1 （" in any UI language
+        cur = _num(r"([01])\s*[（(]", (text.splitlines() or [""])[0]) if rc == 0 else None  # line 1: volume state, any UI language
         checks["ntfs_8dot3"] = _row(cur, 1, cur == 1, drive=drive, **({} if cur is not None else {"detail": ("NEEDS_ELEVATION: " if rc != 0 else "") + text.strip()[:160]}))
     rc, text = _out(run, ["powercfg", "/getactivescheme"])
     m = re.search(r"([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})", text.lower()) if rc == 0 else None
@@ -364,7 +371,7 @@ def audit_os_optimization(ctx=None, *, runner=None, reg_reader=None, cache_dirs=
         rec = MPO_OFF if name == "mpo" and include_mpo else rec
         try: cur = reg(hive, key, value)
         except OSError as exc: cur = exc
-        bad = cur is not None and not _dword(cur)  # unreadable or not REG_DWORD: never planned, so restore never deletes or retypes it
+        bad = cur is not None and not _dword(cur)  # never planned, so restore never retypes it
         checks[name] = {"current": None if bad else cur, "recommended": rec, "status": "UNKNOWN" if bad else "ADVISORY" if rec is None else "OPTIMAL" if cur == rec else "CHANGE", **({"detail": f"unreadable or not REG_DWORD: {cur}"[:200]} if bad else {})}
     checks["mpo"]["note"] = f"OverlayTestMode={MPO_OFF} disables MPO; opt-in (--include-mpo) only when HDR/VRR flicker appears"
     checks["hags"]["note"] = "needed by CS frame generation; set in Settings > Display > Graphics, then reboot"
@@ -376,16 +383,16 @@ def audit_os_optimization(ctx=None, *, runner=None, reg_reader=None, cache_dirs=
     summary = dict(Counter(c.get("status") for c in checks.values()))
     return {"schema": "modops.os-optimize.v1", "checks": checks, "summary": summary, "changes_os": False}
 def _auto_hdr_row(ctx, exe, reg):
-    """Read-only: Windows Auto HDR for SkyrimSE.exe beside Community Shaders HDR tone-maps twice; the owner turns it off in Settings > Display > Graphics."""
+    """Read-only: Windows Auto HDR beside Community Shaders HDR tone-maps twice."""
     try: values = {n.casefold(): v for n in (str(exe), AUTOHDR_GLOBAL) if isinstance(v := reg("HKCU", AUTOHDR_KEY, n), str)}
     except OSError: values = {}
     try: display = json.loads((Path(ctx.profile_dir) / "modops-hardware-report.json").read_text(encoding="utf-8"))["display"]
     except (OSError, ValueError, KeyError, TypeError, AttributeError): display = None
-    # shortcut: no hardware report or ctx.cs_hdr assumes the HDR + CS HDR target, so an SDR owner with Auto HDR on sees CHANGE; run hardware --probe for the real display
+    # shortcut: no hardware report assumes HDR + CS HDR (SDR + Auto HDR sees CHANGE); run hardware --probe
     pol = auto_hdr_policy(display if isinstance(display, dict) else {"hdr_active": True}, cs_hdr=bool(getattr(ctx, "cs_hdr", True)), autohdr=(on := read_autohdr(exe, values=values)))
     status = {"CONFLICT": "CHANGE", "AUTOHDR_UNVERIFIED": "UNKNOWN"}.get(pol["status"], "OPTIMAL")
-    return {"current": on, "recommended": False, "status": status, "policy": pol["status"], "action": pol["action"], "note": "Settings > Display > Graphics > SkyrimSE.exe > Auto HDR off"}
-def _os_steps(audit, ctx, include_mpo):
+    return {"current": on, "recommended": False, "status": status, "policy": pol["status"], "action": pol["action"], "exe": str(exe), "note": "Settings > Display > Graphics > SkyrimSE.exe > Auto HDR off"}
+def _os_steps(audit, ctx, include_mpo, fix_autohdr=False, reg=None):
     c, steps = audit["checks"], []
     if (la := c.get("ntfs_last_access", {})).get("status") == "CHANGE":
         steps.append({"name": "ntfs_last_access", "kind": "cmd", "previous": la["current"], "apply": [["fsutil", "behavior", "set", "disablelastaccess", "1"]]})
@@ -397,6 +404,10 @@ def _os_steps(audit, ctx, include_mpo):
     for name, want in (("game_mode", 1), ("game_dvr", 0), *((("mpo", MPO_OFF),) if include_mpo else ())):
         hive, key, value, _ = OS_REGISTRY[name]
         if c[name]["status"] != "UNKNOWN" and c[name]["current"] != want: steps.append({"name": name, "kind": "reg", "hive": hive, "key": key, "value": value, "set": want, "previous": c[name]["current"]})
+    ah = c.get("auto_hdr", {}) if fix_autohdr else {}  # a non-string prior value is never planned
+    if ah.get("status") == "CHANGE" and _autohdr_writable("HKCU", AUTOHDR_KEY, exe := ah.get("exe")):
+        if _sz_ok(prev := (reg or _reg_read)("HKCU", AUTOHDR_KEY, exe)) and _sz_ok(new := _autohdr_off_value(prev)):
+            steps.append({"name": "auto_hdr", "kind": "reg", "hive": "HKCU", "key": AUTOHDR_KEY, "value": exe, "set": new, "previous": prev})
     return steps
 def _os_step(step, run, write, *, revert=False):
     try:
@@ -406,11 +417,11 @@ def _os_step(step, run, write, *, revert=False):
     except PermissionError as exc: return {"status": "NEEDS_ELEVATION", "detail": str(exc)[:200]}
     except OSError as exc: return {"status": "FAILED", "detail": str(exc)[:200]}
     return {"status": "RESTORED" if revert else "APPLIED"}
-def apply_os_optimization(ctx, *, dry_run=True, include_mpo=False, backup_dir=None, runner=None, reg_writer=None, reg_reader=None, cache_dirs=None):
-    """Plan, or with dry_run False write the rollback snapshot first and then apply; a step refused without admin rights is NEEDS_ELEVATION."""
+def apply_os_optimization(ctx, *, dry_run=True, include_mpo=False, fix_autohdr=False, backup_dir=None, runner=None, reg_writer=None, reg_reader=None, cache_dirs=None):
+    """Plan, or snapshot then apply; fix_autohdr turns SkyrimSE.exe Auto HDR off. No admin: NEEDS_ELEVATION."""
     from modops_shared import write_json
     audit = audit_os_optimization(ctx, runner=runner, reg_reader=reg_reader, cache_dirs=cache_dirs, include_mpo=include_mpo)
-    steps, run, write = _os_steps(audit, ctx, include_mpo), runner or _run, reg_writer or _reg_write
+    steps, run, write = _os_steps(audit, ctx, include_mpo, fix_autohdr, reg_reader), runner or _run, reg_writer or _reg_write
     if dry_run: return {"schema": "modops.os-optimize-apply.v1", "dry_run": True, "steps": steps, "audit": audit}
     path = Path(backup_dir or getattr(ctx, "profile_dir", None) or ".") / f"os-optimize-backup-{time.strftime('%Y%m%d-%H%M%S')}-{time.time_ns() // 1000 % 10**6:06d}-{os.getpid()}.json"
     snap = {"schema": "modops.os-optimize-backup.v1", "steps": steps}
@@ -419,15 +430,17 @@ def apply_os_optimization(ctx, *, dry_run=True, include_mpo=False, backup_dir=No
     write_json(path, snap)
     return {"schema": "modops.os-optimize-apply.v1", "dry_run": False, "backup": str(path), "steps": steps, "audit": audit}
 def _revert_step(s, run):
-    """One revert rebuilt in code from a validated snapshot step: the snapshot's own commands or registry paths never run."""
+    """One revert rebuilt in code from a validated step: snapshot commands or paths never run."""
     name, prev = s.get("name"), s.get("previous")
     if name == "ntfs_last_access" and type(prev) is int and prev in (0, 1, 2, 3): cmds = [["fsutil", "behavior", "set", "disablelastaccess", str(prev)]]
     elif name == "ntfs_8dot3" and type(prev) is int and prev in (0, 1) and isinstance(d := s.get("drive"), str) and re.fullmatch(r"[A-Za-z]:", d): cmds = [["fsutil", "8dot3name", "set", d, str(prev)]]
     elif name == "power_plan" and isinstance(prev, str) and re.fullmatch(_GUID, prev) and type(made := s.get("made")) is bool:
-        active = (_out(run, ["powercfg", "/getactivescheme"])[1] or "").lower()  # a plan the owner chose after apply stays active
+        active = (_out(run, ["powercfg", "/getactivescheme"])[1] or "").lower()  # an owner-chosen plan stays
         cmds = [["powercfg", "/setactive", prev]] * (MODOPS_ULTIMATE in active) + [["powercfg", "/delete", MODOPS_ULTIMATE]] * made
     elif name in ("game_mode", "game_dvr", "mpo") and (s.get("hive"), s.get("key"), s.get("value")) == OS_REGISTRY[name][:3] and (prev is None or _dword(prev)):
         return {"name": name, "kind": "reg", "hive": s["hive"], "key": s["key"], "value": s["value"], "previous": prev}
+    elif name == "auto_hdr" and _autohdr_writable(s.get("hive"), s.get("key"), s.get("value")) and _sz_ok(prev):
+        return {"name": name, "kind": "reg", "hive": "HKCU", "key": AUTOHDR_KEY, "value": s["value"], "previous": prev}
     else: raise ValueError(f"invalid OS optimize backup step: {str(s)[:200]}")
     return {"name": name, "kind": "cmd", "revert": cmds}
 def os_needs_elevation(audit, *, include_mpo=False):
@@ -439,16 +452,16 @@ def os_needs_elevation(audit, *, include_mpo=False):
         return True
     return bool(include_mpo and checks.get("mpo", {}).get("status") == "CHANGE")
 def _revert_plan(backup_path, run):
-    """Every step of an apply snapshot rebuilt by _revert_step, newest first; any invalid step raises ValueError for the whole snapshot."""
+    """Every snapshot step rebuilt by _revert_step, newest first; any invalid step raises ValueError."""
     snap = json.loads(Path(backup_path).read_text(encoding="utf-8"))
     if not isinstance(snap, dict) or snap.get("schema") != "modops.os-optimize-backup.v1" or not isinstance(raw := snap.get("steps"), list) or not all(isinstance(s, dict) for s in raw): raise ValueError(f"not an OS optimize backup: {backup_path}")
     return [_revert_step(s, run) for s in reversed(raw)]
 def restore_needs_elevation(backup_path):
-    """Validate an OS optimize snapshot before any UAC prompt; True when a step needs Administrator rights (NTFS, 8dot3 or HKLM MPO)."""
+    """Validate a snapshot before any UAC prompt; True when a step needs admin (NTFS, 8dot3, MPO)."""
     plan = _revert_plan(backup_path, lambda _cmd: SimpleNamespace(returncode=0, stdout=b"", stderr=b""))
     return any(s["name"] in ("ntfs_last_access", "ntfs_8dot3", "mpo") for s in plan)
 def restore_os_optimization(backup_path, *, runner=None, reg_writer=None):
-    """Revert every step of an apply snapshot, newest first (a NEEDS_ELEVATION step is reverted too: it may have half-applied); any invalid step refuses the whole restore."""
+    """Revert every snapshot step, newest first (NEEDS_ELEVATION ones too); any invalid step refuses all."""
     run = runner or _run
     plan = _revert_plan(backup_path, run)
     steps = [{"name": s["name"], **_os_step(s, run, reg_writer or _reg_write, revert=True)} for s in plan]

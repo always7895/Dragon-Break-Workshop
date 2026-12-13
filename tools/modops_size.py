@@ -441,7 +441,6 @@ def verify_tier_promotion_receipts(profile_dir, target_tier, *, verified_max, ca
         failed += [] if good else [f"{pid}:{name}"]
     return {"status": "FAIL" if failed else "PASS", "failed": failed, "verified_max": verified_max if failed else target_tier}
 RUNTIME, TIERS, PRE_WAVE_INVALIDATE = "1.7.104", ("ultra", "high", "medium", "low"), ("pandora_output", "oar_cache", "community_shaders_cache")
-DECISIONS = ("UPGRADE_REPLACE", "KEEP_CURRENT", "BLOCKED_SAVE_LOCK", "BLOCKED_RUNTIME_INCOMPAT", "BLOCKED_UNVERIFIED_SOURCE", "RENEWAL_REQUIRES_NEW_GAME", "SUPERSESSION_ORPHANED_PATCHES")
 PLUGIN_NAME, FLOOR_FPS, CEIL_MS, MAX_FG_DELTA_MS, FAST_SKIP = re.compile(rb"[\w .'()+&!-]{1,120}\.es[mpl]\b", re.I), 60.0, 25.0, 4.0, 0.65
 # points: quality tier 0..3, CHT coverage 0..1, ESL, supersedes current, per defect, per full (non-ESL) plugin slot
 W_QUALITY, W_CHT, W_ESL, W_SUPERSEDE, W_DEFECT, W_SLOT = 20, 20, 10, 25, -15, -3

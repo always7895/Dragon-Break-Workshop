@@ -2088,8 +2088,9 @@ def _run_optimize(args, ctx):
             if args.elevate or hw.os_needs_elevation(pre, include_mpo=args.include_mpo):
                 code, res = el.elevate_os_optimize("apply", profile=ctx.profile, mo2=ctx.mo2, game_root=ctx.game, catalog=ctx.catalogue, include_mpo=args.include_mpo)
                 os_res = res if res.get("schema") == "modops.os-optimize-apply.v1" else _elev_err(code, res, pre)
-            else: os_res = hw.apply_os_optimization(ctx, dry_run=False, include_mpo=args.include_mpo, backup_dir=ctx.profile_dir)
-        else: os_res = hw.apply_os_optimization(ctx, dry_run=False, include_mpo=args.include_mpo, backup_dir=ctx.profile_dir)
+                if args.fix_autohdr: os_res.setdefault("steps", []).append({"name": "autohdr", "result": {"status": "SKIPPED_ELEVATED", "detail": "HKCU; rerun with --no-elevate --fix-autohdr"}})
+            else: os_res = hw.apply_os_optimization(ctx, dry_run=False, include_mpo=args.include_mpo, backup_dir=ctx.profile_dir, fix_autohdr=args.fix_autohdr)
+        else: os_res = hw.apply_os_optimization(ctx, dry_run=False, include_mpo=args.include_mpo, backup_dir=ctx.profile_dir, fix_autohdr=args.fix_autohdr)
         _save_res(os_res)
         return os_res if args.os_only else {"os": os_res, "game": _tune_with_runtime(ctx)}
     if want_el and args.elevate and el.can_elevate():
@@ -2981,7 +2982,7 @@ def _grass_safety_failure(error):
             pending.extend(c for c in (cur.__cause__, cur.__context__) if c)
     return False
 def run_scale_command(args):
-    from modops_stability import GrassSafetyError, baseline_status, capacity, crash_capture_preflight, disk_preflight, grass_precache, hardware_report, loot_sort, skse_scan, soak, tune
+    from modops_stability import baseline_status, capacity, crash_capture_preflight, disk_preflight, grass_precache, hardware_report, loot_sort, skse_scan, soak, tune
     ctx, command = Context(args), args.command
     _req(command not in ("capacity", "tune", "skse-scan", "compat", "loot", "soak", "grass", "baseline") or ctx.profile_dir.is_dir(), "MO2 profile does not exist")
     if command in ("tune", "soak") or (command in ("capacity", "skse-scan", "compat") and args.fix): require_owned_profile(ctx)
@@ -3014,7 +3015,6 @@ def run_scale_command(args):
     elif command == "grass":
         write_json(ctx.profile_dir / "modops-grass-status.json", {"status": "SKIPPED", "reason": "grass evidence refresh in progress", "runtime_evidence": "UNVERIFIED"})
         try: result = grass_precache(ctx, execute=args.execute, timeout_seconds=int((scale := load_json(ctx.catalogue).get("scale", {})).get("grass_timeout_seconds", 10800)))
-        except GrassSafetyError: raise
         except (ValueError, OSError, subprocess.TimeoutExpired) as exc:
             if _grass_safety_failure(exc): raise
             result = {"status": "SKIPPED", "reason": str(exc)}
@@ -4144,7 +4144,7 @@ def go_compat_patches(ctx, entries):
 @_exclusive_go_profile
 @_record_go_verification
 def run_go(args):
-    from modops_stability import baseline_status, capacity, tune, skse_scan, loot_sort, LOOT_PIN, grass_precache, GrassSafetyError, hardware_report, disk_preflight, _sync_active_plugins_after_isolation
+    from modops_stability import baseline_status, capacity, tune, skse_scan, loot_sort, LOOT_PIN, grass_precache, hardware_report, disk_preflight, _sync_active_plugins_after_isolation
     _req(getattr(args, "qa_save", None) is None, "go --qa-save is obsolete; use standalone soak")
     ctx = Context(args)
     require_pinned_rules(ctx)
@@ -4268,13 +4268,11 @@ def run_go(args):
             elif generate and scale.get("grass_precache", False) and grass["status"] in ("NEEDS_PRECACHE", "NEEDS_CONSUMER_CONFIG") and grass_generation_error is None:
                 print("[grass] enabling FasterNGIO cache consumption" if grass["status"] == "NEEDS_CONSUMER_CONFIG" else "[grass] running pinned FasterNGIO 1.6 offline via MO2")
                 try: grass = grass_precache(ctx, execute=True, timeout_seconds=int(scale.get("grass_timeout_seconds", 10800)))
-                except GrassSafetyError: raise
                 except (ValueError, OSError, subprocess.TimeoutExpired) as exc:
                     if _grass_safety_failure(exc): raise
                     grass_generation_error = str(exc)
                     grass = {"status": "SKIPPED", "reason": grass_generation_error}
                 if grass.get("status") == "SKIPPED": grass_generation_error = grass.get("reason", "offline grass generation failed")
-        except GrassSafetyError: raise
         except (ValueError, OSError, subprocess.TimeoutExpired) as exc:
             if _grass_safety_failure(exc): raise
             grass, key = {"status": "SKIPPED", "reason": str(exc)}, None
@@ -5378,6 +5376,10 @@ def run_tier_expand_command(args):
     if args.plan_ceiling:
         rep = size.scale_ceiling_report(ctx)
         return _log_ret(json.dumps(rep, ensure_ascii=False, indent=2) if args.json else f"[tier-expand] scale ceiling: tier {rep['current_tier']} -> safe auto max {rep['safe_auto_max_tier']} (binding {rep['binding_limit']}); full {rep['full']}/{rep['full_cap']}, light {rep['light']}/{rep['light_cap']}, RefHandles {rep['ref_handles'] or '?'}/{rep['ref_handles_cap']}, hardware max {rep['hardware_recommended_max_tier'] or '?'}", 0)
+    if args.curate_to is not None:
+        rep = src.curate_to_tier(ctx, args.curate_to, max_calls_per_wave=args.max_calls_per_wave, discover=not args.no_discover, click_output=args.click_output, apply=bool(args.apply), include_4k_upgrades=args.include_4k, global_first=not args.no_global, global_sources_path=args.global_sources)
+        click = rep.get("click_page") or {}
+        return _log_ret(json.dumps(rep, ensure_ascii=False, indent=2) if args.json else f"[tier-expand] curate-to {args.curate_to}: {len(rep.get('waves') or ())} wave(s), curated {rep.get('total_curated', 0)}, global auto-direct {rep.get('total_auto_direct', 0)}, click page {click.get('path') or '-'} ({click.get('count', 0)})", 0)
     _req(not (args.curate and args.promote), "choose either --curate or --promote")
     _req(not (args.curate and args.execute or args.promote and args.apply), "--curate writes with --apply, --promote with --execute")
     _req(args.curate or args.promote or not (args.apply or args.execute), "--apply/--execute need --curate or --promote")
@@ -5467,10 +5469,11 @@ def main(argv=None):
         ("restore-compact", False, lambda s: (s.add_argument("plugin"), s.add_argument("--mod", dest="provider", default=None))),
         ("pack-bsa", False, lambda s: (s.add_argument("--mod"), flags(s, "--auto", "--execute"), s.add_argument("--min-loose", type=int, default=500), s.add_argument("--output"))),
         ("renew", True, lambda s: (opts(s, "--spec", "--slots", "--click-output", "--output"), s.add_argument("--save-mode", choices=("active_save", "clean_save", "new_game"), default="active_save"), s.add_argument("--max-calls", type=int, default=40), flags(s, "--discover", "--execute", "--prune-retired"))),
-        ("optimize", False, lambda s: (flags(g := s.add_mutually_exclusive_group(), "--audit", "--apply"), g.add_argument("--restore-os", type=Path), flags(eg := s.add_mutually_exclusive_group(), "--elevate", "--no-elevate"), flags(s, "--include-mpo", "--json", "--os-only"), s.add_argument("--result-file", type=Path))),
+        ("optimize", False, lambda s: (flags(g := s.add_mutually_exclusive_group(), "--audit", "--apply"), g.add_argument("--restore-os", type=Path), flags(eg := s.add_mutually_exclusive_group(), "--elevate", "--no-elevate"), flags(s, "--include-mpo", "--json", "--os-only", "--fix-autohdr"), s.add_argument("--result-file", type=Path))),
         ("diagnose-crash", False, lambda s: (s.add_argument("--log", type=Path), flags(s, "--json"))), *((c, False, lambda s: flags(s, "--json")) for c in ("save-health", "doctor")),
         ("compact-esl", False, lambda s: flags(s, "--json", "--apply", "--allow-save-loss")),
-        ("tier-expand", True, lambda s: (flags(s, "--curate", "--apply", "--promote", "--execute", "--no-global", "--plan-ceiling", "--json"), opts(s, "--evidence", "--click-output", "--output", "--cache", "--global-sources"), s.add_argument("--target-count", type=int, default=500), s.add_argument("--max-calls", type=int, default=50))),
+        ("tier-expand", True, lambda s: (flags(s, "--curate", "--apply", "--promote", "--execute", "--no-global", "--plan-ceiling", "--json"), opts(s, "--evidence", "--click-output", "--output", "--cache", "--global-sources"), s.add_argument("--target-count", type=int, default=500), s.add_argument("--max-calls", type=int, default=50),
+                                         flags(s, "--include-4k", "--no-discover"), s.add_argument("--curate-to", type=int), s.add_argument("--max-calls-per-wave", type=int, default=120))),
     ):
         setup((sp := subs.add_parser(cname, parents=[size_parent] if has_parent else [])))
         add_ctx(sp)

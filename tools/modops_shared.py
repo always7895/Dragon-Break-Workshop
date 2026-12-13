@@ -72,8 +72,8 @@ def read_json_or(path: Path, default=None, *, encoding="utf-8-sig"):
     """Read JSON from path, returning default on missing/unreadable/invalid JSON."""
     try: return read_json(path, encoding=encoding)
     except (OSError, ValueError): return default
-def atomic_replace_bytes(path: Path, data: bytes, *, make_parents=False, durable=False, suffix=".modops-tmp") -> None:
-    """Atomically replace path via an adjacent temp file."""
+def atomic_replace_bytes(path: Path, data: bytes, *, make_parents=False, durable=False, suffix=".modops-tmp", replace=None) -> None:
+    """Atomically replace path via an adjacent temp file; durable mode fsyncs and calls replace (default os.replace)."""
     path = Path(path)
     if make_parents: path.parent.mkdir(parents=True, exist_ok=True)
     if durable:
@@ -84,7 +84,7 @@ def atomic_replace_bytes(path: Path, data: bytes, *, make_parents=False, durable
                 handle.write(data)
                 handle.flush()
                 os.fsync(handle.fileno())
-            os.replace(temp, path)
+            (replace or os.replace)(temp, path)
         except BaseException:
             temp.unlink(missing_ok=True)
             raise

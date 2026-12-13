@@ -9,7 +9,7 @@
     "\\b(?:starfield|sfse|f4se|fo4|oblivion|morrowind|fallout4|skyrimle|oldrim)\\b"
   ],
   "plugins_note": "plugins lists the .esp/.esl/.esm files a row enables. plugins_verified true means the release archive was listed (SmoothCam: FOMOD picks SmoothCam.esl or .esp, ESL listed; Wash That Blood Off 2: SKSE DLL only). Any other row is curated plugins_unscanned until its archive is inspected.",
-  "trusted_github_authors": ["powerof3", "Exit-9B", "hakasapl", "alandtse", "mwilsnd", "SeaSparrowOG"],
+  "trusted_github_authors": ["powerof3", "Exit-9B", "hakasapl", "alandtse", "mwilsnd", "SeaSparrowOG", "mlthelama"],
   "curated_entries": [
     {"name": "SmoothCam", "kind": "github", "platform": "github", "repo": "mwilsnd/SkyrimSE-SmoothCam", "category": "2 UI, HUD, QoL", "plugins": ["SmoothCam.esl"], "plugins_verified": true},
     {"name": "Skyrim Search SE", "kind": "github", "platform": "github", "repo": "qbx2/sse-mod-skyrim-search-se", "category": "2 UI, HUD, QoL", "plugins": []},
@@ -39,6 +39,23 @@
     {"name": "BOS Priority", "kind": "github", "platform": "github", "repo": "Cl3mus33/BOSPriority", "category": "1 Fixes, engine and SKSE frameworks", "plugins": []},
     {"name": "Clean Dialogue HUD", "kind": "github", "platform": "github", "repo": "hankinsrim/CleanDialogueHUD", "category": "2 UI, HUD, QoL", "plugins": []},
     {"name": "Configurable Main Menu", "kind": "github", "platform": "github", "repo": "hankinsrim/ConfigurableMainMenu", "category": "2 UI, HUD, QoL", "plugins": []},
-    {"name": "Inventory Injector Improved", "kind": "github", "platform": "github", "repo": "codepuncher/InventoryInjectorImproved", "category": "2 UI, HUD, QoL", "plugins": []}
+    {"name": "Inventory Injector Improved", "kind": "github", "platform": "github", "repo": "codepuncher/InventoryInjectorImproved", "category": "2 UI, HUD, QoL", "plugins": []},
+    {"name": "Skyrim Character Sheet", "kind": "github", "platform": "github", "repo": "mlthelama/SkyrimCharacterSheet", "category": "2 UI, HUD, QoL", "plugins": []},
+    {"name": "Dialogue More NPC Info", "kind": "github", "platform": "github", "repo": "mlthelama/DialogueMoreNPCInfo", "category": "2 UI, HUD, QoL", "plugins": []},
+    {"name": "Floating Damage NG", "kind": "github", "platform": "github", "repo": "alandtse/FloatingDamageNG", "category": "2 UI, HUD, QoL", "plugins": []},
+    {"name": "Helmet Overlays NG", "kind": "github", "platform": "github", "repo": "alandtse/HelmetOverlaysNG", "category": "10 Audio, music, immersion", "plugins": []},
+    {"name": "Quest Tracker NG", "kind": "github", "platform": "github", "repo": "wtarking-cell/QuestTrackerNG", "category": "2 UI, HUD, QoL", "plugins": []},
+    {"name": "Whereabouts NPC Tracker", "kind": "github", "platform": "github", "repo": "Soulslyly/Whereabouts", "asset_regex": "Whereabouts-[\\d.]+-Main\\.zip", "category": "2 UI, HUD, QoL", "plugins": []},
+    {"name": "Inventory Renamer SKSE", "kind": "github", "platform": "github", "repo": "Raimundo30/Skyrim-InventoryRenamer", "category": "2 UI, HUD, QoL", "plugins": []},
+    {"name": "Loading Flow", "kind": "github", "platform": "github", "repo": "RandyLuaW/LoadingFlow", "category": "2 UI, HUD, QoL", "plugins": []},
+    {"name": "Menus Lag Fix", "kind": "github", "platform": "github", "repo": "Saigofu/Menus-Lag-Fix", "category": "1 Fixes, engine and SKSE frameworks", "plugins": []},
+    {"name": "Weather Sound Crash Fix", "kind": "github", "platform": "github", "repo": "KonstantinLebedkov/Fix-crash-on-weather-sound", "category": "1 Fixes, engine and SKSE frameworks", "plugins": []},
+    {"name": "Keyboard Input Offset Crash Fix", "kind": "github", "platform": "github", "repo": "Ormcloakstay/KeyboardInputOffsetCrashFix", "category": "1 Fixes, engine and SKSE frameworks", "plugins": []},
+    {"name": "Easy Outfit Transmog", "kind": "github", "platform": "github", "repo": "PerfLite/EasyOutfit", "category": "11 Armour, weapons, items (distributed by SPID/KID)", "plugins": []},
+    {"name": "Script Latency Fix NG", "kind": "github", "platform": "github", "repo": "ProxyNew/ScriptLatencyFixNG", "category": "1 Fixes, engine and SKSE frameworks", "plugins": []},
+    {"name": "Party Frames Light", "kind": "github", "platform": "github", "repo": "Nosimo-SN/PartyFrames-Light", "category": "2 UI, HUD, QoL", "plugins": []},
+    {"name": "Modern Wait Menu", "kind": "github", "platform": "github", "repo": "Fallen01135/mod.Skyrim.Modern-Wait-Menu", "category": "2 UI, HUD, QoL", "plugins": []},
+    {"name": "Modern Haptics SKSE", "kind": "github", "platform": "github", "repo": "ZarifS/skyrim-modern-haptics-skse", "category": "10 Audio, music, immersion", "plugins": []},
+    {"name": "Papyrus Task Scheduler", "kind": "github", "platform": "github", "repo": "LazyPalm/PapyrusTaskScheduler", "category": "1 Fixes, engine and SKSE frameworks", "plugins": []}
   ]
 }

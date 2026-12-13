@@ -993,42 +993,20 @@ def _claude_stdout_failure(stdout):
                 if (c := _classify_limit_text(" ".join(str(v) for v in (ev.get("result"), ev.get("error"), ev.get("message")) if isinstance(v, (str, dict))))) is not None: return c
     return None
 # Owner setup: presets, local discovery and safe edits of the "models" settings section.
+def _local(protocol, port, vision, model=""): return {"protocol": protocol, "base_url": f"http://127.0.0.1:{port}", "default_model": model, "local": True, "supports_vision": vision}
+def _cloud(protocol, url, env, model, vision=True): return {"protocol": protocol, "base_url": url, "api_key_env": env, "default_model": model, "allow_paid": True, "local": False, "supports_vision": vision}
 PROVIDER_PRESETS = {
-    "ollama": {"protocol": "ollama", "base_url": "http://127.0.0.1:11434",
-               "default_model": "qwen2.5:14b", "local": True, "supports_vision": True},
-    "lm-studio": {"protocol": "openai", "base_url": "http://127.0.0.1:1234/v1",
-                  "default_model": "", "local": True, "supports_vision": True},
-    "llamacpp": {"protocol": "openai", "base_url": "http://127.0.0.1:8080/v1",
-                 "default_model": "", "local": True, "supports_vision": False},
-    "vllm": {"protocol": "openai", "base_url": "http://127.0.0.1:8000/v1",
-             "default_model": "", "local": True, "supports_vision": False},
-    "openai": {"protocol": "openai", "base_url": "https://api.openai.com/v1",
-               "api_key_env": "OPENAI_API_KEY", "default_model": "gpt-5",
-               "allow_paid": True, "local": False, "supports_vision": True},
-    "anthropic": {"protocol": "anthropic", "base_url": "https://api.anthropic.com",
-                  "api_key_env": "ANTHROPIC_API_KEY", "default_model": "claude-sonnet-5-5",
-                  "allow_paid": True, "local": False, "supports_vision": True},
-    "gemini": {"protocol": "gemini", "base_url": "https://generativelanguage.googleapis.com",
-               "api_key_env": "GEMINI_API_KEY", "default_model": "gemini-4-neon",
-               "allow_paid": True, "local": False, "supports_vision": True},
-    "openrouter": {"protocol": "openai", "base_url": "https://openrouter.ai/api/v1",
-                   "api_key_env": "OPENROUTER_API_KEY", "default_model": "openai/gpt-5",
-                   "allow_paid": True, "local": False, "supports_vision": True},
-    "deepseek": {"protocol": "openai", "base_url": "https://api.deepseek.com/v1",
-                 "api_key_env": "DEEPSEEK_API_KEY", "default_model": "deepseek-chat",
-                 "allow_paid": True, "local": False, "supports_vision": False},
+    "ollama": _local("ollama", "11434", True, "qwen2.5:14b"), "lm-studio": _local("openai", "1234/v1", True),
+    "llamacpp": _local("openai", "8080/v1", False), "vllm": _local("openai", "8000/v1", False),
+    "openai": _cloud("openai", "https://api.openai.com/v1", "OPENAI_API_KEY", "gpt-5"),
+    "anthropic": _cloud("anthropic", "https://api.anthropic.com", "ANTHROPIC_API_KEY", "claude-sonnet-5-5"),
+    "gemini": _cloud("gemini", "https://generativelanguage.googleapis.com", "GEMINI_API_KEY", "gemini-4-neon"),
+    "openrouter": _cloud("openai", "https://openrouter.ai/api/v1", "OPENROUTER_API_KEY", "openai/gpt-5"),
+    "deepseek": _cloud("openai", "https://api.deepseek.com/v1", "DEEPSEEK_API_KEY", "deepseek-chat", False),
     # custom local engines: any loopback port, --protocol anthropic for Strata's Anthropic API
-    "strata": {"protocol": "openai", "base_url": "http://127.0.0.1:8080/v1",
-               "default_model": "", "local": True, "supports_vision": True},
-    "abyss": {"protocol": "openai", "base_url": "http://127.0.0.1:8095/v1",
-              "default_model": "", "local": True, "supports_vision": True},
-    "tabbyapi": {"protocol": "openai", "base_url": "http://127.0.0.1:5000/v1",
-                 "default_model": "", "local": True, "supports_vision": False},
-    "custom-local": {"protocol": "openai", "base_url": "http://127.0.0.1:8080/v1",
-                     "default_model": "", "local": True, "supports_vision": True},
-}
-_HARNESS_BASE = {"tool_isolation": "documented_no_tools", "context_disabled": True,
-                 "stdin": "prompt", "output": "json", "supports_vision": False}
+    "strata": _local("openai", "8080/v1", True), "abyss": _local("openai", "8095/v1", True),
+    "tabbyapi": _local("openai", "5000/v1", False), "custom-local": _local("openai", "8080/v1", True)}
+_HARNESS_BASE = {"tool_isolation": "documented_no_tools", "context_disabled": True, "stdin": "prompt", "output": "json", "supports_vision": False}
 # shortcut: preset flags are templates, not checked per CLI release, confirm the CLI documents them.
 HARNESS_PRESETS = {
     "opencode": {**_HARNESS_BASE, "executable": "opencode", "argv": ["run", "--no-tools"]},
@@ -1080,12 +1058,10 @@ def probe_local_models(base_url, protocol="openai", *, timeout=1.5, http_get=Non
     """List model ids a loopback server reports; [] when it does not answer."""
     base = local_url(base_url)  # a non-loopback URL is refused, never probed
     get = http_get or (lambda url: _http_json(url, timeout=timeout))
-    if protocol == "ollama":
-        url, list_key, id_key = base + "/api/tags", "models", "name"
+    if protocol == "ollama": url, list_key, id_key = base + "/api/tags", "models", "name"
     else:  # openai and anthropic engines (Strata, Abyss, vLLM, llama.cpp) both list /v1/models
         url, list_key, id_key = base + ("/models" if base.endswith("/v1") else "/v1/models"), "data", "id"
-    try:
-        rows = get(url).get(list_key)
+    try: rows = get(url).get(list_key)
     except Exception:  # a probe never breaks setup
         return []
     names = {r.get(id_key) for r in rows if isinstance(r, dict)} if isinstance(rows, list) else set()
@@ -1099,15 +1075,12 @@ def discover_local_services(*, port_probe=None, http_get=None, extra_ports=True)
         protocol = "ollama" if kind == "ollama" else "openai"
         base = f"http://127.0.0.1:{port}" + ("" if protocol == "ollama" else "/v1")
         found = probe_local_models(base, protocol, http_get=http_get) if reachable[port] else []
-        out.append({"kind": kind, "port": port, "base_url": base, "protocol": protocol,
-                    "reachable": reachable[port], "models": found})
+        out.append({"kind": kind, "port": port, "base_url": base, "protocol": protocol, "reachable": reachable[port], "models": found})
     return out
 def _validate_secret_free_env_name(api_key_env):
     name = api_key_env if isinstance(api_key_env, str) else ""
-    if (name.casefold().startswith(_RAW_KEY_PREFIXES) or not _API_KEY_ENV_RE.match(name)
-            or name in _ENV_ALLOWED):
-        raise ValueError("api_key_env must be an environment variable name such as "
-                         "OPENAI_API_KEY, never a raw API key")
+    if (name.casefold().startswith(_RAW_KEY_PREFIXES) or not _API_KEY_ENV_RE.match(name) or name in _ENV_ALLOWED):
+        raise ValueError("api_key_env must be an environment variable name such as " "OPENAI_API_KEY, never a raw API key")
     return name
 def _safe_id(value, what):
     if not isinstance(value, str) or _SAFE_SELECTOR.fullmatch(value) is None or ":" in value or "/" in value:
@@ -1118,29 +1091,23 @@ def _checked_executable(executable, verify_exists=True):
     path = Path(exe)
     if not exe.strip() or any(c in exe for c in "\r\n\0") or path.name.casefold() in SHELLS:
         raise ValueError("executable must name a CLI program, never a shell")
-    if not path.is_absolute() and ("/" in exe or "\\" in exe):
-        raise ValueError("executable must be a bare program name or an absolute path")
+    if not path.is_absolute() and ("/" in exe or "\\" in exe): raise ValueError("executable must be a bare program name or an absolute path")
     pi_ok = _is_pi_wrapper(path) and (found := _find(exe)) is not None and _unwrap_pi_wrapper(found) is not None
     if path.suffix.casefold() in (".cmd", ".bat", ".ps1") and path.stem.casefold() != "claude" and not pi_ok:
         raise ValueError(".cmd/.bat/.ps1 wrappers run through a shell: point to the program's .exe")
-    if path.is_absolute() and verify_exists and not path.is_file():
-        raise ValueError("executable path does not exist")
+    if path.is_absolute() and verify_exists and not path.is_file(): raise ValueError("executable path does not exist")
     return exe
 def _load_models_block(settings_path):
     path = Path(settings_path) if settings_path else LOCAL_SETTINGS
-    if path.is_symlink():
-        raise ValueError("settings path must not be a symlink")
-    try:
-        data = json.loads(path.read_text(encoding="utf-8-sig"))
-    except FileNotFoundError:
-        data = {}
+    if path.is_symlink(): raise ValueError("settings path must not be a symlink")
+    try: data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except FileNotFoundError: data = {}
     if not isinstance(data, dict) or not isinstance(data.setdefault("models", {}), dict):
         raise ValueError("settings file must hold a JSON object with an object 'models' section")
     return path, data, data["models"]
 def _entry_list(block, key, id_key):
     raw = block.get(key)
-    if isinstance(raw, dict):
-        return [{id_key: k, **v} for k, v in raw.items() if isinstance(v, dict)]
+    if isinstance(raw, dict): return [{id_key: k, **v} for k, v in raw.items() if isinstance(v, dict)]
     return [x for x in raw if isinstance(x, dict)] if isinstance(raw, list) else []
 def _jobs_table(block):
     table = block.get("jobs") or block.pop("preference", None)  # same precedence as _job_order
@@ -1148,8 +1115,7 @@ def _jobs_table(block):
     return block["jobs"]
 def _prepend_jobs(block, jobs, entry):
     for job in [jobs] if isinstance(jobs, str) else jobs or ():
-        if job not in MODEL_JOBS:
-            raise ValueError(f"unknown model job: {job}")
+        if job not in MODEL_JOBS: raise ValueError(f"unknown model job: {job}")
         rest = [i for i in _job_order(block)[job] if i["backend"] != entry["backend"]]
         _jobs_table(block)[job] = [dict(entry)] + rest
 def _set_executable(block, key, exe):
@@ -1163,33 +1129,25 @@ def configure_provider(settings_path=None, *, pid, protocol=None, base_url=None,
                        preset=None, api_key_env=None, allow_paid=None, supports_vision=None,
                        set_jobs=None):
     """Add or replace one models.providers entry. API keys stay in environment variables."""
-    if preset is not None and preset not in PROVIDER_PRESETS:
-        raise ValueError(f"unknown provider preset: {preset}")
+    if preset is not None and preset not in PROVIDER_PRESETS: raise ValueError(f"unknown provider preset: {preset}")
     base = PROVIDER_PRESETS.get(preset, {})
     pid = _safe_id(pid, "provider id")
     protocol = str(protocol or base.get("protocol") or "openai").casefold()
-    if protocol not in PROTOCOL_ADAPTERS:
-        raise ValueError("protocol must be one of " + ", ".join(PROTOCOL_ADAPTERS))
+    if protocol not in PROTOCOL_ADAPTERS: raise ValueError("protocol must be one of " + ", ".join(PROTOCOL_ADAPTERS))
     url = provider_url(base_url or base.get("base_url"), allow_remote=True)
     is_local = urllib.parse.urlsplit(url).hostname in LOOPBACK
-    if models is None:
-        models = [base["default_model"]] if base.get("default_model") else []
+    if models is None: models = [base["default_model"]] if base.get("default_model") else []
     models = [_model_selector(m) for m in dict.fromkeys([models] if isinstance(models, str) else models)]
     key_env = base.get("api_key_env") if api_key_env is None else api_key_env
     key_env = _validate_secret_free_env_name(key_env) if key_env else ""
     paid = base.get("allow_paid") if allow_paid is None else allow_paid
-    if is_local and paid is not True:
-        key_env = ""  # a loopback proxy must not receive a key (WN-18)
-    if not is_local and not key_env:
-        raise ValueError("cloud providers need api_key_env: the name of the variable holding the key")
+    if is_local and paid is not True: key_env = ""  # a loopback proxy must not receive a key (WN-18)
+    if not is_local and not key_env: raise ValueError("cloud providers need api_key_env: the name of the variable holding the key")
     vision = base.get("supports_vision", False) if supports_vision is None else supports_vision
-    entry = {"id": pid, "protocol": protocol, "base_url": url, "models": models,
-             "supports_vision": bool(vision)}
-    if key_env:
-        entry.update(api_key_env=key_env, allow_paid=paid is True)
+    entry = {"id": pid, "protocol": protocol, "base_url": url, "models": models, "supports_vision": bool(vision)}
+    if key_env: entry.update(api_key_env=key_env, allow_paid=paid is True)
     path, data, block = _load_models_block(settings_path)
-    if not block.get("providers") and "endpoints" in block:
-        block["providers"] = block.pop("endpoints")
+    if not block.get("providers") and "endpoints" in block: block["providers"] = block.pop("endpoints")
     kept = [p for p in _entry_list(block, "providers", "id") if pid not in (p.get("id"), p.get("name"))]
     block["providers"] = kept + [entry]
     _sync_allow_paid(block)
@@ -1206,10 +1164,8 @@ def configure_harness(settings_path=None, *, name, executable=None, argv=None, m
                       preset=None, supports_vision=None, context_disabled=None, stdin=None,
                       output=None, set_jobs=None, verify_exists=True):
     """Add or replace one read-only models.harnesses entry. argv is what follows the executable; None takes the preset."""
-    if preset in BUILT_IN_HARNESS_HINTS:
-        raise ValueError(BUILT_IN_HARNESS_HINTS[preset])
-    if preset is not None and preset not in HARNESS_PRESETS:
-        raise ValueError(f"unknown harness preset: {preset}")
+    if preset in BUILT_IN_HARNESS_HINTS: raise ValueError(BUILT_IN_HARNESS_HINTS[preset])
+    if preset is not None and preset not in HARNESS_PRESETS: raise ValueError(f"unknown harness preset: {preset}")
     base = {**_HARNESS_BASE, **HARNESS_PRESETS.get(preset, {})}
     supports_vision, context_disabled, stdin, output = (base[k] if v is None else v for k, v in (
         ("supports_vision", supports_vision), ("context_disabled", context_disabled), ("stdin", stdin), ("output", output)))
@@ -1217,15 +1173,12 @@ def configure_harness(settings_path=None, *, name, executable=None, argv=None, m
     exe = _checked_executable(executable or base.get("executable"), verify_exists)
     exe_name = Path(exe).name if Path(exe).is_absolute() else exe
     args = list(base.get("argv", ())) if argv is None else argv
-    if not isinstance(args, (list, tuple)) or any(
-            not isinstance(a, str) or any(c in a for c in "\r\n\0") for a in args):
+    if not isinstance(args, (list, tuple)) or any(not isinstance(a, str) or any(c in a for c in "\r\n\0") for a in args):
         raise ValueError("argv must be a list of strings")
-    if any(flag in a.casefold() for a in args for flag in DANGEROUS_FLAGS):
-        raise ValueError("argv holds a flag that skips permission checks")
+    if any(flag in a.casefold() for a in args for flag in DANGEROUS_FLAGS): raise ValueError("argv holds a flag that skips permission checks")
     full = [exe_name, *args]
     if harness_tools_disabled({"tool_isolation": "documented_no_tools"}, full):
-        raise ValueError("argv needs a documented no-tools flag: --no-tools, --tools= "
-                         "or --sandbox read-only")
+        raise ValueError("argv needs a documented no-tools flag: --no-tools, --tools= " "or --sandbox read-only")
     if stdin not in ("prompt", "none") or not isinstance(output, str) or not _OUTPUT_MODE.fullmatch(output):
         raise ValueError("stdin must be prompt or none, output json, json:<path>, pi-json or text")
     models = [_model_selector(m) for m in dict.fromkeys([models] if isinstance(models, str) else models or ())]
@@ -1237,32 +1190,26 @@ def configure_harness(settings_path=None, *, name, executable=None, argv=None, m
     kept = [h for h in _entry_list(block, "harnesses", "name") if name not in (h.get("id"), h.get("name"))]
     block["harnesses"] = kept + [entry]
     backend = f"harness:{name}"
-    if Path(exe).is_absolute():
-        _set_executable(block, backend, exe)
+    if Path(exe).is_absolute(): _set_executable(block, backend, exe)
     _prepend_jobs(block, set_jobs, {"backend": backend, **({"model": models[0]} if models else {})})
     write_json(path, data, sort_keys=False)
     row = next(r for r in _harness_entries(block) if r["name"] == backend)
     return {"backend": backend, "status": row["status"], "reason": row["reason"]}
 def set_cli_executable(settings_path=None, *, backend, executable, verify_exists=True):
     """Record the absolute path of a built-in CLI or a custom harness (bare names map to harness:<name>)."""
-    if not isinstance(backend, str):
-        raise ValueError("backend must be a string")
+    if not isinstance(backend, str): raise ValueError("backend must be a string")
     key = backend if backend in _CLI_BACKENDS or backend.startswith("harness:") else "harness:" + backend
-    if key not in _CLI_BACKENDS:
-        _safe_id(key[8:], "harness name")
+    if key not in _CLI_BACKENDS: _safe_id(key[8:], "harness name")
     exe = _checked_executable(executable, verify_exists)
-    if not Path(exe).is_absolute():
-        raise ValueError("executable must be an absolute path")
+    if not Path(exe).is_absolute(): raise ValueError("executable must be an absolute path")
     path, data, block = _load_models_block(settings_path)
     _set_executable(block, key, exe)
     write_json(path, data, sort_keys=False)
     return {"backend": key, "executable": str(Path(exe))}
 def set_job_order(settings_path=None, *, job, entries):
     """Replace the backend order of one job; each entry is a name or {backend, model, thinking}."""
-    if job not in MODEL_JOBS:
-        raise ValueError(f"unknown model job: {job}")
-    if not isinstance(entries, (list, tuple)):
-        raise ValueError("entries must be a list")
+    if job not in MODEL_JOBS: raise ValueError(f"unknown model job: {job}")
+    if not isinstance(entries, (list, tuple)): raise ValueError("entries must be a list")
     order = []
     for item in entries:
         item = {"backend": item} if isinstance(item, str) else item
@@ -1270,10 +1217,8 @@ def set_job_order(settings_path=None, *, job, entries):
             raise ValueError("each entry is a backend name or {backend, model, thinking}")
         if not isinstance(item.get("backend"), str) or _SAFE_SELECTOR.fullmatch(item["backend"]) is None:
             raise ValueError("backend name contains unsafe characters")
-        if "model" in item:
-            _model_selector(item["model"])
-        if "thinking" in item and item["thinking"] not in REASONING:
-            raise ValueError("unknown thinking level")
+        if "model" in item: _model_selector(item["model"])
+        if "thinking" in item and item["thinking"] not in REASONING: raise ValueError("unknown thinking level")
         order.append(dict(item))
     path, data, block = _load_models_block(settings_path)
     _jobs_table(block)[job] = order
@@ -1281,15 +1226,13 @@ def set_job_order(settings_path=None, *, job, entries):
     return {"job": job, "order": _job_order(block)[job]}
 def remove_backend(settings_path=None, *, target):
     """Remove provider:<id>, harness:<name> or a CLI path override, and its job references."""
-    if not isinstance(target, str) or _SAFE_SELECTOR.fullmatch(target) is None:
-        raise ValueError("backend name contains unsafe characters")
+    if not isinstance(target, str) or _SAFE_SELECTOR.fullmatch(target) is None: raise ValueError("backend name contains unsafe characters")
     path, data, block = _load_models_block(settings_path)
     kind, _, ident = target.partition(":")
     key = {"provider": "providers", "harness": "harnesses"}.get(kind)
     removed = False
     if key:
-        if key == "providers" and not block.get("providers") and "endpoints" in block:
-            block["providers"] = block.pop("endpoints")
+        if key == "providers" and not block.get("providers") and "endpoints" in block: block["providers"] = block.pop("endpoints")
         items = _entry_list(block, key, "id" if key == "providers" else "name")
         kept = [x for x in items if ident not in (x.get("id"), x.get("name"))]
         removed = len(kept) != len(items)
@@ -1299,26 +1242,21 @@ def remove_backend(settings_path=None, *, target):
     if isinstance(table, dict) and target in table:
         del table[target]
         removed = True
-    if not removed:
-        raise ValueError(f"no configured backend named {target}")
+    if not removed: raise ValueError(f"no configured backend named {target}")
     if key and isinstance(block.get("jobs") or block.get("preference"), dict):
         jobs = _jobs_table(block)
         for job, order in list(jobs.items()):
-            if not isinstance(order, list):
-                continue
+            if not isinstance(order, list): continue
             rest = [i for i in order if not (i == target or isinstance(i, dict) and i.get("backend") == target)]
-            if rest:
-                jobs[job] = rest
-            else:
-                del jobs[job]  # an emptied job falls back to the default order
+            if rest: jobs[job] = rest
+            else: del jobs[job]  # an emptied job falls back to the default order
     write_json(path, data, sort_keys=False)
     return {"removed": target, "jobs": _job_order(block)}
 def diagnose_setup(listing):
     """Turn detect() rows that are not AVAILABLE into one concrete next step each."""
     out = []
     for row in (listing or {}).get("backends", ()):
-        if not isinstance(row, dict) or row.get("status") == "AVAILABLE":
-            continue
+        if not isinstance(row, dict) or row.get("status") == "AVAILABLE": continue
         action = _SETUP_ACTIONS.get(row.get("reason"))
         if action:
             env = (row.get("provider_config") or {}).get("api_key_env") or "<api_key_env>"
@@ -1364,8 +1302,7 @@ def setup_command(args):
         return 0
     try:
         model, proto = [args.model] if args.model else None, args.protocol or "openai"
-        if args.probe_url:
-            res = {"base_url": args.probe_url, "protocol": proto, "models": probe_local_models(args.probe_url, proto)}
+        if args.probe_url: res = {"base_url": args.probe_url, "protocol": proto, "models": probe_local_models(args.probe_url, proto)}
         elif args.add_provider:
             res = configure_provider(
                 args.config, pid=args.name or args.add_provider,
@@ -1377,14 +1314,10 @@ def setup_command(args):
                 args.config, name=args.name or args.add_harness, preset=args.add_harness, executable=args.executable,
                 argv=None if args.argv_json is None else json.loads(args.argv_json), models=model,
                 supports_vision=args.vision, set_jobs=args.jobs)
-        elif args.set_executable:
-            res = set_cli_executable(args.config, backend=args.set_executable, executable=args.executable)
-        elif args.set_job:
-            res = set_job_order(args.config, job=args.set_job, entries=[b for raw in args.backends for b in raw.split(",") if b])
-        elif args.remove:
-            res = remove_backend(args.config, target=args.remove)
-        else:
-            return None
+        elif args.set_executable: res = set_cli_executable(args.config, backend=args.set_executable, executable=args.executable)
+        elif args.set_job: res = set_job_order(args.config, job=args.set_job, entries=[b for raw in args.backends for b in raw.split(",") if b])
+        elif args.remove: res = remove_backend(args.config, target=args.remove)
+        else: return None
     except ValueError as exc:  # also a malformed --argv-json
         print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
         return 2
