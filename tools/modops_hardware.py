@@ -371,8 +371,20 @@ def audit_os_optimization(ctx=None, *, runner=None, reg_reader=None, cache_dirs=
     checks["nvidia"] = _nvidia_row(run, _shader_cache_dirs() if cache_dirs is None else cache_dirs)
     try: checks["audio"] = _audio_row(reg)
     except OSError as exc: checks["audio"] = {"status": "UNKNOWN", "current": None, "recommended": f"<= {AUDIO_MAX_HZ} Hz", "detail": str(exc)[:200]}
+    if (exe := getattr(ctx, "game_exe", None) or (getattr(ctx, "game", None) and Path(ctx.game, "SkyrimSE.exe"))):
+        checks["auto_hdr"] = _auto_hdr_row(ctx, exe, reg)
     summary = dict(Counter(c.get("status") for c in checks.values()))
     return {"schema": "modops.os-optimize.v1", "checks": checks, "summary": summary, "changes_os": False}
+def _auto_hdr_row(ctx, exe, reg):
+    """Read-only: Windows Auto HDR for SkyrimSE.exe beside Community Shaders HDR tone-maps twice; the owner turns it off in Settings > Display > Graphics."""
+    try: values = {n.casefold(): v for n in (str(exe), AUTOHDR_GLOBAL) if isinstance(v := reg("HKCU", AUTOHDR_KEY, n), str)}
+    except OSError: values = {}
+    try: display = json.loads((Path(ctx.profile_dir) / "modops-hardware-report.json").read_text(encoding="utf-8"))["display"]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError): display = None
+    # shortcut: no hardware report or ctx.cs_hdr assumes the HDR + CS HDR target, so an SDR owner with Auto HDR on sees CHANGE; run hardware --probe for the real display
+    pol = auto_hdr_policy(display if isinstance(display, dict) else {"hdr_active": True}, cs_hdr=bool(getattr(ctx, "cs_hdr", True)), autohdr=(on := read_autohdr(exe, values=values)))
+    status = {"CONFLICT": "CHANGE", "AUTOHDR_UNVERIFIED": "UNKNOWN"}.get(pol["status"], "OPTIMAL")
+    return {"current": on, "recommended": False, "status": status, "policy": pol["status"], "action": pol["action"], "note": "Settings > Display > Graphics > SkyrimSE.exe > Auto HDR off"}
 def _os_steps(audit, ctx, include_mpo):
     c, steps = audit["checks"], []
     if (la := c.get("ntfs_last_access", {})).get("status") == "CHANGE":
@@ -418,11 +430,27 @@ def _revert_step(s, run):
         return {"name": name, "kind": "reg", "hive": s["hive"], "key": s["key"], "value": s["value"], "previous": prev}
     else: raise ValueError(f"invalid OS optimize backup step: {str(s)[:200]}")
     return {"name": name, "kind": "cmd", "revert": cmds}
+def os_needs_elevation(audit, *, include_mpo=False):
+    """True when an OS optimize apply needs Administrator rights (NTFS, 8dot3 or HKLM MPO)."""
+    checks = audit.get("checks") or {}
+    if checks.get("ntfs_last_access", {}).get("status") == "CHANGE": return True
+    d83 = checks.get("ntfs_8dot3") or {}
+    if d83.get("status") == "CHANGE" or str(d83.get("detail") or "").startswith("NEEDS_ELEVATION"):
+        return True
+    return bool(include_mpo and checks.get("mpo", {}).get("status") == "CHANGE")
+def _revert_plan(backup_path, run):
+    """Every step of an apply snapshot rebuilt by _revert_step, newest first; any invalid step raises ValueError for the whole snapshot."""
+    snap = json.loads(Path(backup_path).read_text(encoding="utf-8"))
+    if not isinstance(snap, dict) or snap.get("schema") != "modops.os-optimize-backup.v1" or not isinstance(raw := snap.get("steps"), list) or not all(isinstance(s, dict) for s in raw): raise ValueError(f"not an OS optimize backup: {backup_path}")
+    return [_revert_step(s, run) for s in reversed(raw)]
+def restore_needs_elevation(backup_path):
+    """Validate an OS optimize snapshot before any UAC prompt; True when a step needs Administrator rights (NTFS, 8dot3 or HKLM MPO)."""
+    plan = _revert_plan(backup_path, lambda _cmd: SimpleNamespace(returncode=0, stdout=b"", stderr=b""))
+    return any(s["name"] in ("ntfs_last_access", "ntfs_8dot3", "mpo") for s in plan)
 def restore_os_optimization(backup_path, *, runner=None, reg_writer=None):
     """Revert every step of an apply snapshot, newest first (a NEEDS_ELEVATION step is reverted too: it may have half-applied); any invalid step refuses the whole restore."""
-    snap, run = json.loads(Path(backup_path).read_text(encoding="utf-8")), runner or _run
-    if not isinstance(snap, dict) or snap.get("schema") != "modops.os-optimize-backup.v1" or not isinstance(raw := snap.get("steps"), list) or not all(isinstance(s, dict) for s in raw): raise ValueError(f"not an OS optimize backup: {backup_path}")
-    plan = [_revert_step(s, run) for s in reversed(raw)]
+    run = runner or _run
+    plan = _revert_plan(backup_path, run)
     steps = [{"name": s["name"], **_os_step(s, run, reg_writer or _reg_write, revert=True)} for s in plan]
     return {"schema": "modops.os-optimize-restore.v1", "backup": str(backup_path), "steps": steps}
 def main(argv=None):

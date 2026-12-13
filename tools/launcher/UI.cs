@@ -21,7 +21,8 @@ namespace DragonBreak { internal static class Look {
             {"done",new[]{"完成","Done"}}, {"failed",new[]{"失敗","Failed"}},
             {"start",new[]{"開始","Start"}}, {"stop",new[]{"停止","Stop"}},
             {"settings",new[]{"設定","Settings"}}, {"openLogs",new[]{"開啟日誌資料夾","Open log folder"}},
-            {"addMods",new[]{"加入模組","Add mods"}},
+            {"addMods",new[]{"加入模組","Add mods"}}, {"toolsMenu",new[]{"維護工具","Tools"}}, {"doctor",new[]{"全系統健檢","Health Check"}},
+            {"optimize",new[]{"系統與遊戲最佳化","Optimize"}}, {"update",new[]{"更新模組","Update Mods"}}, {"tierExpand",new[]{"擴充模組規模","Expand Tier"}}, {"models",new[]{"AI 模型與 Harness","AI Models & Harnesses"}},
             {"autoVerify",new[]{"自動驗證","Auto verification"}},
             {"stopVerify",new[]{"停止自動驗證","Stop auto verification"}},
             {"signInService",new[]{"登入 Windows 時自動啟動驗證服務","Start verification service when signing in to Windows"}},
@@ -335,7 +336,8 @@ namespace DragonBreak { internal static class Look {
         private readonly FlatButton start = new FlatButton(), options = new FlatButton(),
                                     logs = new FlatButton(), page = new FlatButton(),
                                     toggle = new FlatButton(), addMods = new FlatButton(),
-                                    serviceToggle = new FlatButton();
+                                    serviceToggle = new FlatButton(), tools = new FlatButton();
+        private readonly ContextMenuStrip toolMenu = new ContextMenuStrip(); private string toolCommand;
         private readonly Panel banner = new Panel(), logTop = new Panel(), logFrame = new Panel(),
                                logInner = new Panel();
         private readonly Label bannerText = new Label(), logLabel = new Label(),
@@ -396,7 +398,9 @@ namespace DragonBreak { internal static class Look {
             actions.Controls.Add(addMods); ConfigureVerificationToggle(actions);
             start.Click += (s, e) => { if (child == null) StartRun(); else StopRun(true); };
             options.Click += (s, e) => OpenSettings(); logs.Click += (s, e) => OpenFolder();
-            addMods.Click += (s, e) => OpenAddMods();
+            addMods.Click += (s, e) => OpenAddMods(); tools.Location = new Point(968, 16); tools.Size = new Size(100, 36);
+            tools.TabIndex = 5; actions.Controls.Add(tools); tools.Click += (s, e) => toolMenu.Show(tools, 0, tools.Height);
+            toolMenu.ShowImageMargin = false; toolMenu.BackColor = Look.Surface; toolMenu.ForeColor = Look.Text;
             banner.Dock = DockStyle.Top; banner.Height = 51; banner.BackColor = Look.Surface;
             bannerText.Location = new Point(26, 7); bannerText.AutoSize = false;
             bannerText.Size = new Size(510, 39); bannerText.ForeColor = Look.Brass;
@@ -435,36 +439,22 @@ namespace DragonBreak { internal static class Look {
             logSummary.AutoEllipsis = true; logSummary.TextAlign = ContentAlignment.TopLeft;
             split.Panel2.Controls.Add(logSummary); split.Panel2.Controls.Add(logFrame);
             split.Panel2.Controls.Add(logTop);
-            logWarningNotice.Dock = DockStyle.Top;
-            logWarningNotice.Height = 29;
-            logWarningNotice.BackColor = Look.Surface;
-            logWarningNotice.ForeColor = Look.Failure;
-            logWarningNotice.TextAlign = ContentAlignment.MiddleLeft;
-            logWarningNotice.Padding = new Padding(24, 0, 8, 0);
-            logWarningNotice.AutoEllipsis = true;
-            Controls.Add(split);
-            Controls.Add(meter);
-            Controls.Add(logWarningNotice);
-            Controls.Add(banner);
-            Controls.Add(actions);
-            Controls.Add(statusPanel);
-            Controls.Add(heading);
-            banner.Visible = false;
-            meter.Visible = false;
-            logWarningNotice.Visible = false;
+            logWarningNotice.Dock = DockStyle.Top; logWarningNotice.Height = 29; logWarningNotice.BackColor = Look.Surface;
+            logWarningNotice.ForeColor = Look.Failure; logWarningNotice.TextAlign = ContentAlignment.MiddleLeft;
+            logWarningNotice.Padding = new Padding(24, 0, 8, 0); logWarningNotice.AutoEllipsis = true;
+            Controls.Add(split); Controls.Add(meter); Controls.Add(logWarningNotice); Controls.Add(banner);
+            Controls.Add(actions); Controls.Add(statusPanel); Controls.Add(heading);
+            banner.Visible = false; meter.Visible = false; logWarningNotice.Visible = false;
             refresh.Interval = 100; refresh.Tick += (s, e) => FlushPending(); refresh.Start();
             log.Text = L.Get("empty", settings.Language); log.ForeColor = Look.Muted;
             UpdateLabels(); SetStatus(L.Get("ready", settings.Language));
             ServiceChanged(); if (sizeStateError != null) { start.Enabled = false;
-                addMods.Enabled = false;
+                addMods.Enabled = false; tools.Enabled = false;
                 SetStatus("INVALID modops-size.json — Start/Add disabled"); }
             FormClosing += OnClosingRun;
-            FormClosed += (s, e) => {
-                refresh.Stop();
-                refresh.Dispose();
+            FormClosed += (s, e) => { refresh.Stop(); refresh.Dispose(); toolMenu.Dispose();
                 foreach (Font font in languageFonts.Values) font.Dispose();
-                languageFonts.Clear();
-            };
+                languageFonts.Clear(); };
             Shown += (s, e) => {
                 try { int dark = 1; DwmSetWindowAttribute(Handle, 20, ref dark, 4); }
                 catch (DllNotFoundException) { } catch (EntryPointNotFoundException) { }
@@ -485,6 +475,8 @@ namespace DragonBreak { internal static class Look {
             RefreshToggleLabel();
             options.Text = L.Get("settings", lang); logs.Text = L.Get("openLogs", lang);
             addMods.Text = L.Get("addMods", lang); addMods.AccessibleName = addMods.Text;
+            tools.Text = L.Get("toolsMenu", lang); tools.AccessibleName = tools.Text; toolMenu.Items.Clear(); toolMenu.Font = Font;
+            foreach (string key in ToolKeys) toolMenu.Items.Add(L.Get(key, lang), null, (s, e) => StartRun(key)); toolMenu.Items.Add(L.Get("models", lang).Replace("&", "&&"), null, (s, e) => { using (var d = new ModelsDialog(settings, root, lang)) d.ShowDialog(this); });
             page.Text = L.Get("openPage", lang); bannerText.Text = L.Get("nexus", lang);
             logLabel.Text = L.Get("log", lang); toggle.Text = L.Get(logHidden ? "show" : "hide", lang);
             start.AccessibleName = start.Text; options.AccessibleName = options.Text;
@@ -517,7 +509,15 @@ namespace DragonBreak { internal static class Look {
             return "\"" + value.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\""; }
         private void PostUi(Action action) { try { if (IsHandleCreated && !IsDisposed) BeginInvoke(action); }
             catch (ObjectDisposedException) { } catch (InvalidOperationException) { } }
-        private void StartRun() { if (child != null || searchingPython) return;
+        internal static readonly string[] ToolKeys = { "doctor", "optimize", "update", "tierExpand" };
+        internal static int NextTier(int size) { return Math.Min(10000, Math.Max(1000, size + 500)); }
+        internal static string ToolArgs(string key, string profile, int size) { string p = " --profile " + Q(profile);
+            if (key == "doctor") return "doctor" + p; if (key == "optimize") return "optimize" + p + " --apply";
+            if (key == "update") return "update" + p + " --apply";
+            if (key == "tierExpand") return "tier-expand" + p + " --size " + NextTier(size) + " --curate";
+            throw new ArgumentException("unknown tool " + key); }
+        // tool: a maintenance subcommand from ToolKeys; null runs go.
+        private void StartRun(string tool = null) { if (child != null || searchingPython) return; toolCommand = tool;
             if (!gate.TryClaim("manual")) {
                 SetStatus("手動執行等待自動驗證結束"); return;
             }
@@ -540,21 +540,12 @@ namespace DragonBreak { internal static class Look {
             bool stdoutReaderStarted = false, stderrReaderStarted = false;
             stages = new StageTracker(); rail.Tracker = stages; rail.Invalidate();
             banner.Visible = false; meter.Visible = false; meter.Current = 0; meter.Total = 0;
-            finished = false;
-            stopping = false;
-            closeAfterStop = false;
-            forcedKill = false;
-            logUnavailableSeen = 0;
-            exitCallbackFailed = 0;
-            logWarningNotice.Visible = false;
-            logLines = 0;
-            log.Clear();
-            lastMessage = "";
-            lastSnapshot = "";
-            elapsed.Reset();
+            finished = false; stopping = false; closeAfterStop = false; forcedKill = false;
+            logUnavailableSeen = 0; exitCallbackFailed = 0; logWarningNotice.Visible = false;
+            logLines = 0; log.Clear(); lastMessage = ""; lastSnapshot = ""; elapsed.Reset();
             try {
                 string folder = Path.Combine(root, "logs");
-                logPath = Path.Combine(folder, "go-" +
+                logPath = Path.Combine(folder, (toolCommand ?? "go") + "-" +
                     DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".log");
                 try {
                     Directory.CreateDirectory(folder);
@@ -564,7 +555,8 @@ namespace DragonBreak { internal static class Look {
                 }
                 catch (IOException ex) { LogFileUnavailable(ex); }
                 catch (UnauthorizedAccessException ex) { LogFileUnavailable(ex); }
-                var psi = new ProcessStartInfo(python[0],
+                var psi = new ProcessStartInfo(python[0], toolCommand != null ? python[1] + "-B -u tools/modops.py " +
+                    ToolArgs(toolCommand, settings.Profile, settings.Size) :
                     python[1] + "-B -u tools/modops_bootstrap.py go --profile " + Q(settings.Profile) +
                     " --size " + (settings.Size == 0 ? "smoke" : settings.Size.ToString()) + (settings.Play && settings.Size != 0 ? " --play" : ""));
                 psi.WorkingDirectory = root; psi.UseShellExecute = false;
@@ -603,7 +595,7 @@ namespace DragonBreak { internal static class Look {
                 mine.BeginErrorReadLine();
                 stderrReaderStarted = true;
                 elapsed.Start(); UpdateLabels(); RunningStatus(); options.Enabled = false;
-                addMods.Enabled = false; rail.Invalidate();
+                addMods.Enabled = false; tools.Enabled = false; rail.Invalidate();
             }
             catch (Exception ex) {
                 bool alive = false;
@@ -785,7 +777,7 @@ namespace DragonBreak { internal static class Look {
             // Exit status and completion must not fail due to logfile I/O.
             CloseLogWriter(exitCode);
             bool stoppedByUser = stopping;
-            bool success = exitCode == 0 && stages.Booted &&
+            bool success = exitCode == 0 && (toolCommand != null || stages.Booted) &&
                            !stages.Failed && !stoppedByUser;
             if (!stoppedByUser) stages.Complete(success);
             rail.Invalidate();
@@ -799,7 +791,7 @@ namespace DragonBreak { internal static class Look {
             stopping = false;
             start.Enabled = true;
             options.Enabled = true;
-            addMods.Enabled = true;
+            addMods.Enabled = true; tools.Enabled = true;
             UpdateLabels();
             ServiceChanged();
             if (stoppedByUser && forcedKill)

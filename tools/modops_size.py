@@ -540,6 +540,46 @@ def effective_verified_max(policy_path=None):
     """Return max verified tier from config/tier-expansion.json, else VERIFIED_MAX."""
     vt = _tier_policy(policy_path).get("verified_tiers")
     return max((v for v in (vt if isinstance(vt, list) else ()) if type(v) is int), default=VERIFIED_MAX)
+def scale_ceiling_report(ctx, catalogue=None, *, policy_path=None, compact_audit=None):
+    """Engine-ceiling auto-scale: the largest +500 tier that full/light slots, RefHandles and hardware still allow.
+    A +500 step costs the list's current plugins per mod; full plugins at most (100 - esl_bias)% of the step."""
+    cat = catalogue if catalogue is not None else json.loads(Path(ctx.catalogue).read_bytes().decode("utf-8-sig"))
+    pol, tp, prof = size_policy(cat), _tier_policy(policy_path), getattr(ctx, "profile_dir", None)
+    unit, base, top = pol["size_unit"], pol["size_base"], pol["size_max"]
+    cur = profile_size(ctx, pol) or pol["size"]
+    b = tier_budget_table(cat, ctx=ctx, max_size=cur)[-1]
+    lim = lambda k, d: v if type(v := tp.get(k)) is int and v > 0 else d
+    full_cap, light_cap = lim("max_full_plugins", 244), lim("max_light_plugins", 3800)
+    ref_cap, mods = lim("max_ref_handles", 800_000), max(1, b["entries"])
+    esl = float(tp.get("esl_bias_min_pct", 90.0)) if type(tp.get("esl_bias_min_pct")) in (int, float) else 90.0
+    raw = (compact_audit or {}).get("potential_slots_freed")
+    freed = raw if type(raw) is int and raw > 0 else 0  # compacting moves a full plugin into a light slot
+    full_free, light_free = full_cap - b["full"] + freed, light_cap - b["light"] - freed
+    rc = read_json_or(Path(prof) / "modops-refcount.json") if prof else None
+    refs = rc.get("spec_count") if isinstance(rc, dict) else None
+    refs = refs if type(refs) is int and refs > 0 else None
+    rpm = refs / mods if refs else None
+    ref_max = int((ref_cap - 1) / rpm) if rpm else None  # strictly below the RefHandle cap
+    hw = read_json_or(Path(prof) / "modops-hardware-report.json") if prof else None
+    hcap = ((hw or {}).get("recommendations") or {}).get("recommended_max_tier") if isinstance(hw, dict) else None
+    hcap = hcap if type(hcap) is int and hcap >= base else None
+    full_step = min(math.ceil(unit * b["full"] / mods), math.ceil(unit * max(0.0, 100.0 - esl) / 100.0))
+    light_step = math.ceil(unit * b["light"] / mods)
+    steps = {"size_max": (top - cur) // unit, "full_plugins": full_free // full_step if full_step else None,
+             "light_plugins": light_free // light_step if light_step else None,
+             "ref_handles": (ref_max - mods) // unit if ref_max is not None else None,
+             "hardware": (hcap - cur) // unit if hcap is not None else None}
+    binding = min((k for k, v in steps.items() if v is not None), key=lambda k: steps[k])
+    safe = min(top, max(base, cur + unit * steps[binding]))  # negative steps: the list is already past that ceiling
+    return {"schema": "modops.scale-ceiling.v1", "current_tier": cur, "effective_verified_max": effective_verified_max(policy_path),
+            "next_tier": cur + unit if cur < top else None, "size_max": top, "entries": b["entries"],
+            "full": b["full"], "full_cap": full_cap, "full_headroom": full_cap - b["full"],
+            "light": b["light"], "light_cap": light_cap, "light_headroom": light_cap - b["light"],
+            "compactable_full_slots_freed": freed, "ref_handles": refs, "ref_handles_cap": ref_cap,
+            "ref_handles_headroom": ref_cap - refs if refs else None,
+            "refs_per_mod": round(rpm, 2) if rpm else None, "ref_handle_max_mods": ref_max,
+            "hardware_recommended_max_tier": hcap, "steps_left": steps, "binding_limit": binding,
+            "safe_auto_max_tier": safe}
 def collect_tier_live_evidence(ctx, target_tier, *, policy_path=None):
     """Auto-collect M4 live gate evidence from profile receipts; fail closed on a stale size, a profile below the
     tier's enabled-mod floor, a receipt older than modops-size.json or one recording another catalogue hash."""

@@ -1,0 +1,43 @@
+{
+  "schema": "modops.global-sources.v1",
+  "note": "Global auto-downloadable Skyrim SE community sources evaluated BEFORE Nexus GraphQL fallback during tier curation (tier-expand --curate). Every entry resolves through modops_net with cryptographic SHA-256 verification and allowlisted auto_direct hosts (GitHub, GitLab, Codeberg, HuggingFace, SourceForge, ModDB, CurseForge CDN). Zero NSFW, zero VR/LE-only, zero unpinned downloads.",
+  "platforms": ["github", "gitlab", "codeberg", "huggingface", "sourceforge", "moddb", "curseforge"],
+  "non_mod_exclude_patterns": [
+    "\\b(?:sexlab|slavetat|slsf|slacs|ostim|loverslab|nsfw|flower\\s*girls)\\b",
+    "\\b(?:macos|darwin|arm64|linux|fallout|alexa|tesla|vortex-mcp|mabbajack|mbae|skyrimmt|devbench|mo2modernthemes)\\b",
+    "\\b(?:vr_address|skyrimvr|skyrim\\s*vr)\\b",
+    "\\b(?:starfield|sfse|f4se|fo4|oblivion|morrowind|fallout4|skyrimle|oldrim)\\b"
+  ],
+  "trusted_github_authors": ["powerof3", "Exit-9B", "hakasapl", "alandtse", "mwilsnd", "SeaSparrowOG"],
+  "curated_entries": [
+    {"name": "SmoothCam", "kind": "github", "platform": "github", "repo": "mwilsnd/SkyrimSE-SmoothCam", "category": "2 UI, HUD, QoL", "plugins": []},
+    {"name": "Skyrim Search SE", "kind": "github", "platform": "github", "repo": "qbx2/sse-mod-skyrim-search-se", "category": "2 UI, HUD, QoL", "plugins": []},
+    {"name": "Terrain Helper", "kind": "github", "platform": "github", "repo": "hakasapl/TerrainHelper", "category": "3 Textures: landscape, architecture, clutter", "plugins": []},
+    {"name": "Horizon Fix", "kind": "github", "platform": "github", "repo": "hakasapl/HorizonFix", "asset_regex": "HorizonFix-AE-[\\d.]+\\.zip", "category": "4 Lighting, weather, water, sky", "plugins": []},
+    {"name": "Smooth Terrain", "kind": "github", "platform": "github", "repo": "hakasapl/SmoothTerrain", "category": "3 Textures: landscape, architecture, clutter", "plugins": []},
+    {"name": "Map Marker Framework", "kind": "github", "platform": "github", "repo": "Exit-9B/MapMarkerFramework", "category": "1 Fixes, engine and SKSE frameworks", "plugins": []},
+    {"name": "AnimObject Swapper", "kind": "github", "platform": "github", "repo": "powerof3/AnimObjectSwapper", "category": "7 Animation, combat, movement (OAR/BFCO-compatible)", "plugins": []},
+    {"name": "Wash That Blood Off 2", "kind": "github", "platform": "github", "repo": "powerof3/WashThatBloodOff", "category": "10 Audio, music, immersion", "plugins": []},
+    {"name": "Crafting Recipe Distributor", "kind": "github", "platform": "github", "repo": "powerof3/CraftingRecipeDistributor", "category": "1 Fixes, engine and SKSE frameworks", "plugins": []},
+    {"name": "ENB Lights For Effect Shaders", "kind": "github", "platform": "github", "repo": "powerof3/ENBLightsForEffectShaders", "category": "4 Lighting, weather, water, sky", "plugins": []},
+    {"name": "Slayable Offspring SKSE", "kind": "github", "platform": "github", "repo": "powerof3/SlayableOffspringSKSE", "category": "8 Gameplay: perks, magic, economy, survival, alchemy, smithing", "plugins": []},
+    {"name": "Essentials Be Gone II", "kind": "github", "platform": "github", "repo": "powerof3/EssentialsBeGone", "category": "8 Gameplay: perks, magic, economy, survival, alchemy, smithing", "plugins": []},
+    {"name": "Use Or Take SKSE", "kind": "github", "platform": "github", "repo": "powerof3/UseOrTake", "category": "2 UI, HUD, QoL", "plugins": []},
+    {"name": "Spinning Load Screens", "kind": "github", "platform": "github", "repo": "powerof3/SpinningLoadScreens", "category": "2 UI, HUD, QoL", "plugins": []},
+    {"name": "Classic Paralysis", "kind": "github", "platform": "github", "repo": "powerof3/ClassicParalysis", "category": "8 Gameplay: perks, magic, economy, survival, alchemy, smithing", "plugins": []},
+    {"name": "MergeMapper", "kind": "github", "platform": "github", "repo": "alandtse/MergeMapper", "category": "1 Fixes, engine and SKSE frameworks", "plugins": []},
+    {"name": "Headpart Whitelist", "kind": "github", "platform": "github", "repo": "powerof3/HeadpartWhitelist", "category": "6 NPC and creature appearance, AI, behaviour", "plugins": []},
+    {"name": "Savage Offspring SKSE", "kind": "github", "platform": "github", "repo": "powerof3/SavageOffspringSKSE", "category": "6 NPC and creature appearance, AI, behaviour", "plugins": []},
+    {"name": "Start On Save", "kind": "github", "platform": "github", "repo": "powerof3/Start-On-Save", "category": "2 UI, HUD, QoL", "plugins": []},
+    {"name": "Alchemy Effect Randomizer", "kind": "github", "platform": "github", "repo": "powerof3/AlchemyEffectRandomizer", "category": "8 Gameplay: perks, magic, economy, survival, alchemy, smithing", "plugins": []},
+    {"name": "Item Equip Restrictor", "kind": "github", "platform": "github", "repo": "powerof3/ItemEquipRestrictor", "category": "11 Armour, weapons, items (distributed by SPID/KID)", "plugins": []},
+    {"name": "Language Fixes SKSE", "kind": "github", "platform": "github", "repo": "powerof3/LanguageFixes", "category": "1 Fixes, engine and SKSE frameworks", "plugins": []},
+    {"name": "Currency Swapper", "kind": "github", "platform": "github", "repo": "SeaSparrowOG/CurrencySwapper", "category": "8 Gameplay: perks, magic, economy, survival, alchemy, smithing", "plugins": []},
+    {"name": "Kill Feed", "kind": "github", "platform": "github", "repo": "powerof3/KillFeed", "category": "2 UI, HUD, QoL", "plugins": []},
+    {"name": "Main Menu Video", "kind": "github", "platform": "github", "repo": "powerof3/MainMenuVideo", "category": "2 UI, HUD, QoL", "plugins": []},
+    {"name": "BOS Priority", "kind": "github", "platform": "github", "repo": "Cl3mus33/BOSPriority", "category": "1 Fixes, engine and SKSE frameworks", "plugins": []},
+    {"name": "Clean Dialogue HUD", "kind": "github", "platform": "github", "repo": "hankinsrim/CleanDialogueHUD", "category": "2 UI, HUD, QoL", "plugins": []},
+    {"name": "Configurable Main Menu", "kind": "github", "platform": "github", "repo": "hankinsrim/ConfigurableMainMenu", "category": "2 UI, HUD, QoL", "plugins": []},
+    {"name": "Inventory Injector Improved", "kind": "github", "platform": "github", "repo": "codepuncher/InventoryInjectorImproved", "category": "2 UI, HUD, QoL", "plugins": []}
+  ]
+}

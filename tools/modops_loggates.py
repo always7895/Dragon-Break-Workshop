@@ -565,8 +565,9 @@ def _crash_focus(text):
     for line in text.splitlines():
         if (cur := section_header(line) or cur).upper() not in _CRASH_SKIP: keep.append(line)
     return "\n".join(keep)
-def diagnose_crash_log(path_or_dir):
-    """Newest crash-*.log under a folder (or one log): exception, faulting module, top frames, plugins, assets, FormIDs and remediation hints."""
+def diagnose_crash_log(path_or_dir, *, since=None):
+    """Newest crash-*.log under a folder (or one log): exception, faulting module, top frames, plugins, assets, FormIDs and remediation hints.
+    stale is True when the log predates since (a later clean run): the evidence stays, marked historical."""
     src = Path(path_or_dir) if path_or_dir else None
     if src is not None and src.is_dir(): src = max(filter(Path.is_file, src.glob("crash-*.log")), key=_mtime, default=None)
     text, prob = read_run_log(src) if src is not None else (None, "LOG_MISSING")
@@ -579,19 +580,26 @@ def diagnose_crash_log(path_or_dir):
     hints = [{"code": c, "hint": h} for c, rx, h in CRASH_HINTS if re.search(rx, text)]
     if where == "skse_plugin": hints.insert(0, {"code": "SKSE_PLUGIN_DLL", "hint": f"crash inside {module}: run modops.py skse-scan to check it targets 1.7.104, then update or disable its mod"})
     if where == "game" and (mods := [p for p in plugins if p.casefold() not in _BASE_ESMS]): hints.append({"code": "PLUGIN_RECORD", "hint": f"records from {', '.join(mods[:3])} are involved: check their masters, load order and conflict patch"})
-    return {"schema": "modops.crash-diagnosis.v1", "status": "DIAGNOSED", "log": str(src), "exception": parsed["exception"], "module": parsed["module"],
+    mtime = _mtime(src)
+    return {"schema": "modops.crash-diagnosis.v1", "status": "DIAGNOSED", "log": str(src), "mtime": mtime,
+            "stale": since is not None and mtime < since, "exception": parsed["exception"], "module": parsed["module"],
             "rva": f"{parsed['rva']:X}" if parsed["rva"] is not None else None, "faulting": where, "top_frames": [f"{m}+{r:X}" for m, r in _top_frames(parsed["frames"])],
             "plugins": plugins, "assets": assets, "formids": _uniq(((a or b).upper() for a, b in _CRASH_FORMID.findall(text)), 40), "hints": hints}
 E4X_LOGS = {"kid": "po3_KeywordItemDistributor.log", "spid": "po3_SpellPerkItemDistributor.log", "bos": "po3_BaseObjectSwapper.log", "srd": "SoundRecordDistributor.log",
             "skypatcher": "SkyPatcher.log", "oar": "OpenAnimationReplacer.log", "payload": "PayloadFramework.log"}
 _E4X_ERR = re.compile(r"\[(?:E|C|(?i:error|critical))\]|\bFAIL\b|\b(?:Error|ERROR)\b|(?i:syntax error)")
 _E4X_WARN = re.compile(r"\[(?:W|(?i:warn(?:ing)?))\]|\bSKIP\b|(?i:not found|doesn't exist|does not exist|(?<!\b0 )\binvalid\b)")  # "0 invalid entries" is a clean count
+# an optional companion mod is simply not installed: a notice, not a rule problem
+_E4X_BENIGN = re.compile(r"(?i)Failed to dispatch message to MergeMapper|\bPlugin\b.*\bis not loaded, skipping configs")
 def gate_rule_log(text):
-    errs, warns = [], []
+    errs, warns, benign = [], [], []
     for line in text.splitlines():
-        if _E4X_ERR.search(line): errs.append(line.strip()[:300])
+        if _E4X_BENIGN.search(line): benign.append(line.strip()[:300])
+        elif _E4X_ERR.search(line): errs.append(line.strip()[:300])
         elif _E4X_WARN.search(line): warns.append(line.strip()[:300])
-    return {"status": "WARN" if errs or warns else "PASS", "errors": len(errs), "warnings": len(warns), "samples": (errs + warns)[:5], "blocking": False}
+    status = "WARN" if errs or warns else "INFO" if benign else "PASS"
+    return {"status": status, "errors": len(errs), "warnings": len(warns), "benign_warnings": len(benign),
+            "samples": (errs + warns + benign)[:5], "blocking": False}
 def evaluate_e4_extended(ctx, launched_at=None):
     """Report only (never a blocker): KID, SPID, BOS, SRD, SkyPatcher, OAR and Payload logs as PASS, WARN, STALE (older than launched_at) or ABSENT."""
     if not getattr(ctx, "ini", None): return {name: {"status": "ABSENT", "detail": "NO_INI_DIR", "blocking": False, "path": None} for name in E4X_LOGS}
@@ -601,6 +609,7 @@ def evaluate_e4_extended(ctx, launched_at=None):
         out[name] = {**(gate_rule_log(text) if text is not None else {"status": "STALE" if prob == "STALE_LOG" else "ABSENT", "detail": prob, "blocking": False}), "path": str(p)}
     return out
 ESS_WARN_MB, SKSE_WARN_MB = 35, 5
+PLUGINS_FULL_MAX, PLUGINS_LIGHT_MAX = 244, 3800  # headroom under the 254 full / 4096 light engine limits
 def _ess_header(path):
     from modops_vfs_engine import MAX_HEADER, SAVE_MAGIC, Cursor, SaveFormatError
     with Path(path).open("rb") as f:
@@ -627,6 +636,8 @@ def inspect_save_health(ctx, *, max_saves=10):
                 det = save_details(ess)
                 row.update(plugins_full=len(det["full"]), plugins_light=len(det["light"]))
                 if not det["verified"]: row["reasons"].append("BODY_UNVERIFIED")
+                if row["plugins_full"] > PLUGINS_FULL_MAX: row["reasons"].append(f"PLUGINS_FULL_OVER_{PLUGINS_FULL_MAX}")
+                if row["plugins_light"] > PLUGINS_LIGHT_MAX: row["reasons"].append(f"PLUGINS_LIGHT_OVER_{PLUGINS_LIGHT_MAX}")
         except OSError as exc: row["reasons"].append(f"UNREADABLE: {type(exc).__name__}: {exc}"[:300])
         if row["ess_mb"] > ESS_WARN_MB: row["reasons"].append(f"ESS_OVER_{ESS_WARN_MB}MB")
         if (row["skse_mb"] or 0) > SKSE_WARN_MB: row["reasons"].append(f"COSAVE_OVER_{SKSE_WARN_MB}MB")

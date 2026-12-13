@@ -3,7 +3,7 @@ from __future__ import annotations
 import argparse, base64, contextlib, ctypes, datetime as dt, http.client, io, ipaddress, json, os, re, shutil, socket, sqlite3, ssl, subprocess, sys, tempfile, threading, time, urllib.error, urllib.parse, urllib.request
 from pathlib import Path
 from modops_hostlock import GpuLease, ModelGuardError, NoRedirect, _loopback_json, evict_ollama, grant_gpu_stage, handoff_gpu_to_skyrim, vram_floor_ok  # re-exported here
-from modops_shared import run_hidden, sha256_bytes, terminate_tree
+from modops_shared import run_hidden, sha256_bytes, terminate_tree, write_json
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 ROOT = Path(__file__).resolve().parents[1]
 LOCAL_SETTINGS = ROOT / "config" / "local-settings.json"
@@ -15,7 +15,7 @@ SYSTEMONE_MODEL = "LemonDecider-v3"
 LOCAL_OPENAI_PORTS = ((11434, "ollama"), (1234, "lm-studio"), (8080, "llamacpp"))
 EXTRA_LOCAL_PORTS = ((8000, "vllm"), (8095, "abyss"), (5000, "tabbyapi"))
 PROTOCOL_ADAPTERS = ("openai", "anthropic", "gemini", "ollama")
-HARNESS_SPECS = {"claude-cli": {"executable": "claude", "output": "json", "supports_vision": True, "built_in": True}, "codex-cli": {"executable": "codex", "output": "json", "supports_vision": True, "built_in": True}, "omp": {"executable": "omp", "output": "json", "supports_vision": True, "built_in": True}, "agy": {"executable": "agy", "output": "json", "supports_vision": True, "built_in": True}, "pi": {"executable": "pi", "output": "json", "supports_vision": False, "built_in": True}, "dsh": {"executable": "dsh", "output": "json", "supports_vision": False, "built_in": True}, "opencode": {"executable": "opencode", "output": "json", "supports_vision": False, "built_in": False}, "gemini-cli": {"executable": "gemini", "output": "json", "supports_vision": False, "built_in": False},
+HARNESS_SPECS = {"claude-cli": {"executable": "claude", "output": "json", "supports_vision": True, "built_in": True}, "codex-cli": {"executable": "codex", "output": "json", "supports_vision": True, "built_in": True}, "omp": {"executable": "omp", "output": "json", "supports_vision": True, "built_in": True}, "agy": {"executable": "agy", "output": "json", "supports_vision": True, "built_in": True}, "pi": {"executable": "pi", "output": "pi-json", "supports_vision": True, "built_in": True}, "dsh": {"executable": "dsh", "output": "json", "supports_vision": False, "built_in": True}, "opencode": {"executable": "opencode", "output": "json", "supports_vision": False, "built_in": False}, "gemini-cli": {"executable": "gemini", "output": "json", "supports_vision": False, "built_in": False},
     "aider": {"executable": "aider", "output": "json", "supports_vision": False, "built_in": False},}
 PROBE_TIMEOUT, HEALTH_TIMEOUT = 0.3, 1
 DEFAULT_MODELS = {"claude-cli": "claude-opus-5-5", "omp": "openai-codex/gpt-6-astra", "agy": "gemini-4-hydrogen-low", "systemone": SYSTEMONE_MODEL}
@@ -69,10 +69,17 @@ def _find(name):
     if not isinstance(name, str) or not name or any(x in name for x in "\r\n\0"): return None
     if Path(name).is_absolute(): return str(Path(name)) if Path(name).is_file() else None
     return None if ("/" in name or "\\" in name) else shutil.which(name)
+def _is_pi_wrapper(path): return path.stem.casefold() == "pi" and path.suffix.casefold() in (".cmd", ".bat", ".ps1", "")
+def _unwrap_pi_wrapper(found):
+    """pi.cmd/.bat/.ps1 only run node on the sibling pi-launcher.js: return (node, launcher), never the wrapper."""
+    launcher, node = Path(found).parent / "pi-launcher.js", _find("node")
+    if not node or Path(node).suffix.casefold() in (".cmd", ".bat", ".ps1") or not launcher.is_file() or launcher.is_symlink(): return None
+    return node, str(launcher)
 def _direct_executable(name):
     found = _find(name)
     if not found: return None
     path = Path(found)
+    if os.name == "nt" and _is_pi_wrapper(path): return _unwrap_pi_wrapper(found)
     if os.name != "nt" or path.suffix.casefold() not in (".cmd", ".bat"): return found
     if Path(name).stem.casefold() != "claude": return None
     native = path.parent / "node_modules" / "@anthropic-ai" / "claude-code" / "bin" / "claude.exe"
@@ -398,21 +405,28 @@ def _cleanup_empty_claude_project(cwd, home=None):
     try:
         if target.is_dir() and not target.is_symlink(): target.rmdir()
     except OSError: pass
+def _lenient_json(text):
+    """Strict JSON first; else drop one leading <think>...</think> block and one ```json fence (reasoning engines)."""
+    try: return _parse_json(text)
+    except ValueError:
+        body = re.sub(r"\A\s*<think>.*?</think>", "", text.decode("utf-8-sig") if isinstance(text, bytes) else text, count=1, flags=re.S).strip()
+        fence = re.fullmatch(r"```(?:json)?\s*(.*?)\s*```", body, re.S)
+        return _parse_json(fence.group(1) if fence else body)
 def _parse_answer(stdout, backend, *, mode="json"):
     raw = stdout.decode("utf-8-sig", errors="strict").strip()
     if mode == "text":
         if not raw: raise ValueError("empty text response")
         return {"text": raw}
-    if backend == "omp":
+    if backend == "omp" or mode == "pi-json":  # pi --mode json emits the same JSONL event stream as omp
         texts = []
         for ev in _omp_events(stdout):
             if isinstance(ev.get("answer"), dict): return ev["answer"]
             if ev.get("type") in ("message_end", "agent_end", "result", "message"):
                 body = ev.get("message") or ev.get("output") or ev.get("result")
                 if isinstance(body, str): texts.append(body)
-                elif isinstance(body, dict) and isinstance(body.get("content"), list): texts.extend(f.get("text", "") for f in body["content"] if isinstance(f, dict) and f.get("type") == "text")
+                elif isinstance(body, dict) and body.get("role", "assistant") == "assistant" and isinstance(body.get("content"), list): texts.extend(f.get("text", "") for f in body["content"] if isinstance(f, dict) and f.get("type") == "text")
         if not texts: raise ValueError("OMP JSON contained no final assistant text")
-        answer = _parse_json(texts[-1])
+        answer = (_lenient_json if mode == "pi-json" else _parse_json)(texts[-1])
     else:
         if backend == "agy":
             try: wrapper = _parse_json(raw)
@@ -627,7 +641,7 @@ def _extract_provider_json(proto, resp):
     elif proto == "anthropic": text = "\n".join(b.get("text", "") for b in (resp.get("content") or []) if isinstance(b, dict) and b.get("type") == "text")
     elif proto == "gemini": text = "\n".join(p.get("text", "") for p in resp["candidates"][0]["content"]["parts"] if isinstance(p, dict) and isinstance(p.get("text"), str))
     else: text = resp["message"]["content"]
-    ans = _parse_json(text)
+    ans = _lenient_json(text)
     if not isinstance(ans, dict) or not ans: raise ValueError("provider returned empty JSON object")
     return ans
 def call_provider(entry, prompt, *, model=None, image_bytes=None, mime=None, timeout=40, http_post=_http_json):
@@ -908,7 +922,8 @@ def run(job, prompt, *, backend=None, model=None, thinking=None, settings=None, 
                 elif target.startswith(("command:", "harness:")):
                     spec = hcfg if target.startswith("harness:") else next((r for r in config.get("commands", ()) if isinstance(r, dict) and r.get("name") == target[8:]), None)
                     if target.startswith("command:") and not _command_definition(spec): raise ValueError("unknown generic command")
-                    args = [a.replace("{prompt_file}", str(ppath)).replace("{prompt}", ptext).replace("{model}", model or "") for a in spec.get("argv", [spec.get("executable", "")])]
+                    raw = list(spec.get("argv", [spec.get("executable", "")]))
+                    args = [a.replace("{prompt_file}", str(ppath)).replace("{prompt}", ptext).replace("{model}", model or "") for a in (raw if model else _drop_empty_model(raw))]
                     input_text, timeout = (ptext if spec.get("stdin") == "prompt" else ""), min(timeout, float(spec.get("timeout", timeout)))
                 elif target == "agy":
                     args = ["agy", "--output-format", "json", "--settings", _AGY_READONLY_SETTINGS, "--sandbox", "--disable-slash-commands", "--print-timeout", f"{int(timeout)}s"] + (["--model", model] if model else []) + ["--print=" + ptext]
@@ -918,7 +933,7 @@ def run(job, prompt, *, backend=None, model=None, thinking=None, settings=None, 
                 exe = _resolve_cli_executable(target, args[0], config)
                 if exe is None: out = {"status": "UNAVAILABLE", "reason": "NO_DIRECT_SAFE_EXECUTABLE"}
                 else:
-                    args[0] = exe
+                    args[0:1] = list(exe) if isinstance(exe, tuple) else [exe]  # a pi wrapper runs as node + pi-launcher.js
                     out = runner(args, prompt=input_text, timeout=timeout, directory=workdir, environment=None)
                 sf = _claude_stdout_failure(out.get("stdout")) if target == "claude-cli" else None
                 if out["status"] != "OK" or sf:
@@ -943,6 +958,16 @@ def run(job, prompt, *, backend=None, model=None, thinking=None, settings=None, 
         result["seconds"] = result.get("seconds", round(time.perf_counter() - start, 3))
         _log(profile_dir, {"job": job, "backend": target, "model": model, "prompt_sha256": digest, "prompt_size": len(clean.encode("utf-8")), "seconds": result["seconds"], "ok": result["ok"], "status": result["status"], "error": result.get("error")})
     return result
+def _drop_empty_model(argv):
+    """Without a model, drop "--model {model}" (or --model={model}) so the CLI keeps its configured default."""
+    out, i = [], 0
+    while i < len(argv):
+        if argv[i] in ("--model={model}", "--model="): i += 1
+        elif argv[i] == "--model" and i + 1 < len(argv) and argv[i + 1] in ("{model}", ""): i += 2
+        else:
+            out.append(argv[i])
+            i += 1
+    return out
 def _classify_limit_text(text):
     low = text.casefold()
     return "QUOTA_EXHAUSTED" if any(t in low for t in _QUOTA_TOKENS) else "RATE_LIMITED" if any(t in low for t in _RATE_TOKENS) else None
@@ -963,6 +988,335 @@ def _claude_stdout_failure(stdout):
             if ev.get("is_error") is True:
                 if (c := _classify_limit_text(" ".join(str(v) for v in (ev.get("result"), ev.get("error"), ev.get("message")) if isinstance(v, (str, dict))))) is not None: return c
     return None
+# Owner setup: presets, local discovery and safe edits of the "models" settings section.
+PROVIDER_PRESETS = {
+    "ollama": {"protocol": "ollama", "base_url": "http://127.0.0.1:11434",
+               "default_model": "qwen2.5:14b", "local": True, "supports_vision": True},
+    "lm-studio": {"protocol": "openai", "base_url": "http://127.0.0.1:1234/v1",
+                  "default_model": "", "local": True, "supports_vision": True},
+    "llamacpp": {"protocol": "openai", "base_url": "http://127.0.0.1:8080/v1",
+                 "default_model": "", "local": True, "supports_vision": False},
+    "vllm": {"protocol": "openai", "base_url": "http://127.0.0.1:8000/v1",
+             "default_model": "", "local": True, "supports_vision": False},
+    "openai": {"protocol": "openai", "base_url": "https://api.openai.com/v1",
+               "api_key_env": "OPENAI_API_KEY", "default_model": "gpt-5",
+               "allow_paid": True, "local": False, "supports_vision": True},
+    "anthropic": {"protocol": "anthropic", "base_url": "https://api.anthropic.com",
+                  "api_key_env": "ANTHROPIC_API_KEY", "default_model": "claude-sonnet-5-5",
+                  "allow_paid": True, "local": False, "supports_vision": True},
+    "gemini": {"protocol": "gemini", "base_url": "https://generativelanguage.googleapis.com",
+               "api_key_env": "GEMINI_API_KEY", "default_model": "gemini-4-neon",
+               "allow_paid": True, "local": False, "supports_vision": True},
+    "openrouter": {"protocol": "openai", "base_url": "https://openrouter.ai/api/v1",
+                   "api_key_env": "OPENROUTER_API_KEY", "default_model": "openai/gpt-5",
+                   "allow_paid": True, "local": False, "supports_vision": True},
+    "deepseek": {"protocol": "openai", "base_url": "https://api.deepseek.com/v1",
+                 "api_key_env": "DEEPSEEK_API_KEY", "default_model": "deepseek-chat",
+                 "allow_paid": True, "local": False, "supports_vision": False},
+    # custom local engines: any loopback port, --protocol anthropic for Strata's Anthropic API
+    "strata": {"protocol": "openai", "base_url": "http://127.0.0.1:8080/v1",
+               "default_model": "", "local": True, "supports_vision": True},
+    "abyss": {"protocol": "openai", "base_url": "http://127.0.0.1:8095/v1",
+              "default_model": "", "local": True, "supports_vision": True},
+    "tabbyapi": {"protocol": "openai", "base_url": "http://127.0.0.1:5000/v1",
+                 "default_model": "", "local": True, "supports_vision": False},
+    "custom-local": {"protocol": "openai", "base_url": "http://127.0.0.1:8080/v1",
+                     "default_model": "", "local": True, "supports_vision": True},
+}
+_HARNESS_BASE = {"tool_isolation": "documented_no_tools", "context_disabled": True,
+                 "stdin": "prompt", "output": "json", "supports_vision": False}
+# shortcut: preset flags are templates, not checked per CLI release, confirm the CLI documents them.
+HARNESS_PRESETS = {
+    "opencode": {**_HARNESS_BASE, "executable": "opencode", "argv": ["run", "--no-tools"]},
+    "gemini-cli": {**_HARNESS_BASE, "executable": "gemini", "argv": ["--no-tools"]},
+    "aider": {**_HARNESS_BASE, "executable": "aider", "argv": ["--no-tools"]},
+    "custom": {**_HARNESS_BASE, "executable": "", "argv": ["--no-tools"]},
+    "pi": {**_HARNESS_BASE, "executable": "pi", "stdin": "none", "output": "pi-json", "supports_vision": True,
+           "argv": ["-p", "--mode", "json", "--no-session", "--no-tools", "--no-extensions", "--no-mcp", "--no-skills",
+                    "--no-prompt-templates", "--no-themes", "--no-context-files", "--no-approve",
+                    "--model", "{model}", "@{prompt_file}"]},  # flags checked against pi --help
+}
+BUILT_IN_HARNESS_HINTS = {
+    "claude-cli": "claude-cli is built in: install Claude Code and sign in, "
+                  "or record its path with --set-executable claude-cli.",
+    "agy": "agy is built in: run python tools/modops.py models --agy-canary once.",
+    "omp": "omp is built in: run " + _OMP_LOGIN_HINT + " once.",
+}
+_CLI_BACKENDS = ("claude-cli", "agy", "omp", "codex-cli")
+_RAW_KEY_PREFIXES = ("sk-", "sk_", "aiza", "gsk_", "xai-", "hf_", "ghp_")
+_OUTPUT_MODE = re.compile(r"json(?::[A-Za-z0-9_.]+)?|text|pi-json")
+_SETUP_ACTIONS = {
+    "PAID_API_DUAL_GATE_BLOCKED": "Cloud calls need both gates: set {env} to your key and "
+                                  "MODOPS_ALLOW_PAID_API=1 in the environment, "
+                                  "and keep models.allow_paid true.",
+    "PAID_API_PROVIDER_NO_OWNER_APPROVAL": "Re-add this cloud provider with --add-provider "
+                                           "so it records allow_paid and api_key_env.",
+    "API_KEY_ENV_MISSING": "Set the environment variable {env} to your API key. "
+                           "Never paste the key into local-settings.json.",
+    "LOOPBACK_API_KEY_EGRESS_BLOCKED": "A local endpoint must not receive an API key: "
+                                       "remove api_key_env or open both paid gates.",
+    "AGY_CANARY_NOT_VERIFIED": "Run once: python tools/modops.py models --agy-canary",
+    "ISOLATED_NO_AUTH": "Run once: " + _OMP_LOGIN_HINT,
+    "NO_MODELS_IN_ISOLATED_PROFILE": "Run once: " + _OMP_LOGIN_HINT,
+    "LOCAL_PORT_CLOSED": "Start your local model server (Ollama, LM Studio, llama.cpp "
+                         "or vLLM), or ignore this port.",
+    "GPU_RESERVED_CPU_ONLY_UNVERIFIED": "Add the server as provider:<id> with --add-provider, "
+                                        "or list {backend} in models.cpu_only_models "
+                                        "if it runs on the CPU only.",
+    "NOT_INSTALLED": "Install the CLI, or record its absolute path with "
+                     "--set-executable {backend}.",
+    "TOOLS_NOT_DISABLED": "Add the CLI's documented no-tools flag (--no-tools, --tools= "
+                          "or --sandbox read-only) to its argv.",
+    "UNSAFE_PROVIDER_URL": "Use https:// for a cloud endpoint or "
+                           "http://127.0.0.1:<port> for a local one.",
+    "NO_VERIFIED_NO_TOOLS_MODE": "Add it as a read-only harness: --add-harness pi, "
+                                 "or --add-harness custom with its no-tools flag.",
+}
+def probe_local_models(base_url, protocol="openai", *, timeout=1.5, http_get=None):
+    """List model ids a loopback server reports; [] when it does not answer."""
+    base = local_url(base_url)  # a non-loopback URL is refused, never probed
+    get = http_get or (lambda url: _http_json(url, timeout=timeout))
+    if protocol == "ollama":
+        url, list_key, id_key = base + "/api/tags", "models", "name"
+    else:  # openai and anthropic engines (Strata, Abyss, vLLM, llama.cpp) both list /v1/models
+        url, list_key, id_key = base + ("/models" if base.endswith("/v1") else "/v1/models"), "data", "id"
+    try:
+        rows = get(url).get(list_key)
+    except Exception:  # a probe never breaks setup
+        return []
+    names = {r.get(id_key) for r in rows if isinstance(r, dict)} if isinstance(rows, list) else set()
+    return sorted(n for n in names if isinstance(n, str) and _SAFE_SELECTOR.fullmatch(n))
+def discover_local_services(*, port_probe=None, http_get=None, extra_ports=True):
+    """Scan the known local model ports and list the models each open one serves."""
+    specs = list(LOCAL_OPENAI_PORTS) + (list(EXTRA_LOCAL_PORTS) if extra_ports else [])
+    reachable = _probe_ports([port for port, _ in specs], port_probe or _port_open)
+    out = []
+    for port, kind in specs:
+        protocol = "ollama" if kind == "ollama" else "openai"
+        base = f"http://127.0.0.1:{port}" + ("" if protocol == "ollama" else "/v1")
+        found = probe_local_models(base, protocol, http_get=http_get) if reachable[port] else []
+        out.append({"kind": kind, "port": port, "base_url": base, "protocol": protocol,
+                    "reachable": reachable[port], "models": found})
+    return out
+def _validate_secret_free_env_name(api_key_env):
+    name = api_key_env if isinstance(api_key_env, str) else ""
+    if (name.casefold().startswith(_RAW_KEY_PREFIXES) or not _API_KEY_ENV_RE.match(name)
+            or name in _ENV_ALLOWED):
+        raise ValueError("api_key_env must be an environment variable name such as "
+                         "OPENAI_API_KEY, never a raw API key")
+    return name
+def _safe_id(value, what):
+    if not isinstance(value, str) or _SAFE_SELECTOR.fullmatch(value) is None or ":" in value or "/" in value:
+        raise ValueError(f"{what} may hold only letters, digits, '.', '_', '+' and '-'")
+    return value
+def _checked_executable(executable, verify_exists=True):
+    exe = executable if isinstance(executable, str) else ""
+    path = Path(exe)
+    if not exe.strip() or any(c in exe for c in "\r\n\0") or path.name.casefold() in SHELLS:
+        raise ValueError("executable must name a CLI program, never a shell")
+    if not path.is_absolute() and ("/" in exe or "\\" in exe):
+        raise ValueError("executable must be a bare program name or an absolute path")
+    pi_ok = _is_pi_wrapper(path) and (found := _find(exe)) is not None and _unwrap_pi_wrapper(found) is not None
+    if path.suffix.casefold() in (".cmd", ".bat", ".ps1") and path.stem.casefold() != "claude" and not pi_ok:
+        raise ValueError(".cmd/.bat/.ps1 wrappers run through a shell: point to the program's .exe")
+    if path.is_absolute() and verify_exists and not path.is_file():
+        raise ValueError("executable path does not exist")
+    return exe
+def _load_models_block(settings_path):
+    path = Path(settings_path) if settings_path else LOCAL_SETTINGS
+    if path.is_symlink():
+        raise ValueError("settings path must not be a symlink")
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except FileNotFoundError:
+        data = {}
+    if not isinstance(data, dict) or not isinstance(data.setdefault("models", {}), dict):
+        raise ValueError("settings file must hold a JSON object with an object 'models' section")
+    return path, data, data["models"]
+def _entry_list(block, key, id_key):
+    raw = block.get(key)
+    if isinstance(raw, dict):
+        return [{id_key: k, **v} for k, v in raw.items() if isinstance(v, dict)]
+    return [x for x in raw if isinstance(x, dict)] if isinstance(raw, list) else []
+def _jobs_table(block):
+    table = block.get("jobs") or block.pop("preference", None)  # same precedence as _job_order
+    block["jobs"] = dict(table) if isinstance(table, dict) else {}
+    return block["jobs"]
+def _prepend_jobs(block, jobs, entry):
+    for job in [jobs] if isinstance(jobs, str) else jobs or ():
+        if job not in MODEL_JOBS:
+            raise ValueError(f"unknown model job: {job}")
+        rest = [i for i in _job_order(block)[job] if i["backend"] != entry["backend"]]
+        _jobs_table(block)[job] = [dict(entry)] + rest
+def _set_executable(block, key, exe):
+    table = block.get("executables") if isinstance(block.get("executables"), dict) else {}
+    block["executables"] = {**table, key: str(Path(exe))}
+def configure_provider(settings_path=None, *, pid, protocol=None, base_url=None, models=None,
+                       preset=None, api_key_env=None, allow_paid=None, supports_vision=None,
+                       set_jobs=None):
+    """Add or replace one models.providers entry. API keys stay in environment variables."""
+    if preset is not None and preset not in PROVIDER_PRESETS:
+        raise ValueError(f"unknown provider preset: {preset}")
+    base = PROVIDER_PRESETS.get(preset, {})
+    pid = _safe_id(pid, "provider id")
+    protocol = str(protocol or base.get("protocol") or "openai").casefold()
+    if protocol not in PROTOCOL_ADAPTERS:
+        raise ValueError("protocol must be one of " + ", ".join(PROTOCOL_ADAPTERS))
+    url = provider_url(base_url or base.get("base_url"), allow_remote=True)
+    is_local = urllib.parse.urlsplit(url).hostname in LOOPBACK
+    if models is None:
+        models = [base["default_model"]] if base.get("default_model") else []
+    models = [_model_selector(m) for m in dict.fromkeys([models] if isinstance(models, str) else models)]
+    key_env = base.get("api_key_env") if api_key_env is None else api_key_env
+    key_env = _validate_secret_free_env_name(key_env) if key_env else ""
+    paid = base.get("allow_paid") if allow_paid is None else allow_paid
+    if is_local and paid is not True:
+        key_env = ""  # a loopback proxy must not receive a key (WN-18)
+    if not is_local and not key_env:
+        raise ValueError("cloud providers need api_key_env: the name of the variable holding the key")
+    vision = base.get("supports_vision", False) if supports_vision is None else supports_vision
+    entry = {"id": pid, "protocol": protocol, "base_url": url, "models": models,
+             "supports_vision": bool(vision)}
+    if key_env:
+        entry.update(api_key_env=key_env, allow_paid=True)
+    path, data, block = _load_models_block(settings_path)
+    if not block.get("providers") and "endpoints" in block:
+        block["providers"] = block.pop("endpoints")
+    kept = [p for p in _entry_list(block, "providers", "id") if pid not in (p.get("id"), p.get("name"))]
+    block["providers"] = kept + [entry]
+    if key_env and paid is True:
+        block["allow_paid"] = True  # gate 1 only: MODOPS_ALLOW_PAID_API=1 stays a runtime choice
+    backend = f"provider:{pid}"
+    _prepend_jobs(block, set_jobs, {"backend": backend, **({"model": models[0]} if models else {})})
+    write_json(path, data, sort_keys=False)
+    row = next(r for r in _provider_entries(block) if r["name"] == backend)
+    out = {"backend": backend, "is_local": is_local, "status": row["status"], "reason": row["reason"]}
+    if not is_local:
+        out["paid_dual_gate_hint"] = (f"Set {key_env} to your key and MODOPS_ALLOW_PAID_API=1 "
+                                      "in the environment. Calls stay blocked until both are set.")
+    return out
+def configure_harness(settings_path=None, *, name, executable=None, argv=None, models=None,
+                      preset=None, supports_vision=None, context_disabled=None, stdin=None,
+                      output=None, set_jobs=None, verify_exists=True):
+    """Add or replace one read-only models.harnesses entry. argv is what follows the executable; None takes the preset."""
+    if preset in BUILT_IN_HARNESS_HINTS:
+        raise ValueError(BUILT_IN_HARNESS_HINTS[preset])
+    if preset is not None and preset not in HARNESS_PRESETS:
+        raise ValueError(f"unknown harness preset: {preset}")
+    base = {**_HARNESS_BASE, **HARNESS_PRESETS.get(preset, {})}
+    supports_vision, context_disabled, stdin, output = (base[k] if v is None else v for k, v in (
+        ("supports_vision", supports_vision), ("context_disabled", context_disabled), ("stdin", stdin), ("output", output)))
+    name = _safe_id(name, "harness name")
+    exe = _checked_executable(executable or base.get("executable"), verify_exists)
+    exe_name = Path(exe).name if Path(exe).is_absolute() else exe
+    args = list(base.get("argv", ())) if argv is None else argv
+    if not isinstance(args, (list, tuple)) or any(
+            not isinstance(a, str) or any(c in a for c in "\r\n\0") for a in args):
+        raise ValueError("argv must be a list of strings")
+    if any(flag in a.casefold() for a in args for flag in DANGEROUS_FLAGS):
+        raise ValueError("argv holds a flag that skips permission checks")
+    full = [exe_name, *args]
+    if harness_tools_disabled({"tool_isolation": "documented_no_tools"}, full):
+        raise ValueError("argv needs a documented no-tools flag: --no-tools, --tools= "
+                         "or --sandbox read-only")
+    if stdin not in ("prompt", "none") or not isinstance(output, str) or not _OUTPUT_MODE.fullmatch(output):
+        raise ValueError("stdin must be prompt or none, output json, json:<path>, pi-json or text")
+    models = [_model_selector(m) for m in dict.fromkeys([models] if isinstance(models, str) else models or ())]
+    entry = {"name": name, "executable": exe_name, "argv": full,
+             "tool_isolation": "documented_no_tools", "context_disabled": bool(context_disabled),
+             "stdin": stdin, "output": output, "supports_vision": bool(supports_vision),
+             "models": models}
+    path, data, block = _load_models_block(settings_path)
+    kept = [h for h in _entry_list(block, "harnesses", "name") if name not in (h.get("id"), h.get("name"))]
+    block["harnesses"] = kept + [entry]
+    backend = f"harness:{name}"
+    if Path(exe).is_absolute():
+        _set_executable(block, backend, exe)
+    _prepend_jobs(block, set_jobs, {"backend": backend, **({"model": models[0]} if models else {})})
+    write_json(path, data, sort_keys=False)
+    row = next(r for r in _harness_entries(block) if r["name"] == backend)
+    return {"backend": backend, "status": row["status"], "reason": row["reason"]}
+def set_cli_executable(settings_path=None, *, backend, executable, verify_exists=True):
+    """Record the absolute path of a built-in CLI or a custom harness (bare names map to harness:<name>)."""
+    if not isinstance(backend, str):
+        raise ValueError("backend must be a string")
+    key = backend if backend in _CLI_BACKENDS or backend.startswith("harness:") else "harness:" + backend
+    if key not in _CLI_BACKENDS:
+        _safe_id(key[8:], "harness name")
+    exe = _checked_executable(executable, verify_exists)
+    if not Path(exe).is_absolute():
+        raise ValueError("executable must be an absolute path")
+    path, data, block = _load_models_block(settings_path)
+    _set_executable(block, key, exe)
+    write_json(path, data, sort_keys=False)
+    return {"backend": key, "executable": str(Path(exe))}
+def set_job_order(settings_path=None, *, job, entries):
+    """Replace the backend order of one job; each entry is a name or {backend, model, thinking}."""
+    if job not in MODEL_JOBS:
+        raise ValueError(f"unknown model job: {job}")
+    if not isinstance(entries, (list, tuple)):
+        raise ValueError("entries must be a list")
+    order = []
+    for item in entries:
+        item = {"backend": item} if isinstance(item, str) else item
+        if not isinstance(item, dict) or set(item) - {"backend", "model", "thinking"}:
+            raise ValueError("each entry is a backend name or {backend, model, thinking}")
+        if not isinstance(item.get("backend"), str) or _SAFE_SELECTOR.fullmatch(item["backend"]) is None:
+            raise ValueError("backend name contains unsafe characters")
+        if "model" in item:
+            _model_selector(item["model"])
+        if "thinking" in item and item["thinking"] not in REASONING:
+            raise ValueError("unknown thinking level")
+        order.append(dict(item))
+    path, data, block = _load_models_block(settings_path)
+    _jobs_table(block)[job] = order
+    write_json(path, data, sort_keys=False)
+    return {"job": job, "order": _job_order(block)[job]}
+def remove_backend(settings_path=None, *, target):
+    """Remove provider:<id>, harness:<name> or a CLI path override, and its job references."""
+    if not isinstance(target, str) or _SAFE_SELECTOR.fullmatch(target) is None:
+        raise ValueError("backend name contains unsafe characters")
+    path, data, block = _load_models_block(settings_path)
+    kind, _, ident = target.partition(":")
+    key = {"provider": "providers", "harness": "harnesses"}.get(kind)
+    removed = False
+    if key:
+        if key == "providers" and not block.get("providers") and "endpoints" in block:
+            block["providers"] = block.pop("endpoints")
+        items = _entry_list(block, key, "id" if key == "providers" else "name")
+        kept = [x for x in items if ident not in (x.get("id"), x.get("name"))]
+        removed = len(kept) != len(items)
+        block[key] = kept
+    table = block.get("executables")
+    if isinstance(table, dict) and target in table:
+        del table[target]
+        removed = True
+    if not removed:
+        raise ValueError(f"no configured backend named {target}")
+    if key and isinstance(block.get("jobs") or block.get("preference"), dict):
+        jobs = _jobs_table(block)
+        for job, order in list(jobs.items()):
+            if not isinstance(order, list):
+                continue
+            rest = [i for i in order if not (i == target or isinstance(i, dict) and i.get("backend") == target)]
+            if rest:
+                jobs[job] = rest
+            else:
+                del jobs[job]  # an emptied job falls back to the default order
+    write_json(path, data, sort_keys=False)
+    return {"removed": target, "jobs": _job_order(block)}
+def diagnose_setup(listing):
+    """Turn detect() rows that are not AVAILABLE into one concrete next step each."""
+    out = []
+    for row in (listing or {}).get("backends", ()):
+        if not isinstance(row, dict) or row.get("status") == "AVAILABLE":
+            continue
+        action = _SETUP_ACTIONS.get(row.get("reason"))
+        if action:
+            env = (row.get("provider_config") or {}).get("api_key_env") or "<api_key_env>"
+            out.append({"backend": row.get("name"), "status": row.get("status"),
+                        "reason": row["reason"], "action": action.format(env=env, backend=row.get("name"))})
+    return out
 def _table(data, *, limit=20):
     print("Harness                  Provider           Model                                    Status")
     print("-" * 104)
@@ -979,12 +1333,65 @@ def _table(data, *, limit=20):
             print("Other paid API providers are blocked (no owner override)")
         else: print(f"{row['name'][:24]:24} {'':18} {str(row['models'][0] if row['models'] else '')[:40]:40} {row['status']} ({row['reason']})")
     print(status_line(data))
+def add_cli_arguments(p):
+    """Flags shared by this CLI, modops.py models and DragonBreak.exe; setup writes only the models section of --config."""
+    for a, kw in (("--backend", {}), ("--model", {}), ("--thinking", {"choices": REASONING}), ("--config", {"type": Path}),
+                  ("--discover", {"action": "store_true", "help": "list local model servers and their models"}),
+                  ("--diagnose", {"action": "store_true", "help": "print one next step per unavailable backend"}),
+                  ("--probe-url", {"help": "list the models one loopback server reports (with --protocol)"}),
+                  ("--add-provider", {"choices": [*PROVIDER_PRESETS, "custom"]}),
+                  ("--add-harness", {"choices": [*HARNESS_PRESETS, *BUILT_IN_HARNESS_HINTS]}),
+                  ("--set-executable", {"metavar": "BACKEND"}), ("--remove", {"metavar": "BACKEND"}),
+                  ("--set-job", {"choices": MODEL_JOBS, "help": "replace one job's backend order with --backends"}),
+                  ("--backends", {"nargs": "+", "default": ()}), ("--argv-json", {"help": "harness argv after the executable"}),
+                  ("--name", {}), ("--protocol", {}), ("--base-url", {}), ("--api-key-env", {}), ("--executable", {}),
+                  ("--allow-paid", {"action": "store_true"}), ("--vision", {"action": argparse.BooleanOptionalAction}),
+                  ("--jobs", {"nargs": "+", "choices": MODEL_JOBS, "default": ()})):
+        p.add_argument(a, **kw)
+    return p
+def setup_command(args):
+    """Run the setup action args name and print its JSON: 0 done, 2 refused, None when args name none."""
+    if args.discover:
+        print(json.dumps(discover_local_services(), ensure_ascii=False, indent=2))
+        return 0
+    try:
+        model, proto = [args.model] if args.model else None, args.protocol or "openai"
+        if args.probe_url:
+            res = {"base_url": args.probe_url, "protocol": proto, "models": probe_local_models(args.probe_url, proto)}
+        elif args.add_provider:
+            res = configure_provider(
+                args.config, pid=args.name or args.add_provider,
+                preset=None if args.add_provider == "custom" else args.add_provider,
+                protocol=args.protocol, base_url=args.base_url, models=model, supports_vision=args.vision,
+                api_key_env=args.api_key_env, allow_paid=True if args.allow_paid else None, set_jobs=args.jobs)
+        elif args.add_harness:
+            res = configure_harness(
+                args.config, name=args.name or args.add_harness, preset=args.add_harness, executable=args.executable,
+                argv=None if args.argv_json is None else json.loads(args.argv_json), models=model,
+                supports_vision=args.vision, set_jobs=args.jobs)
+        elif args.set_executable:
+            res = set_cli_executable(args.config, backend=args.set_executable, executable=args.executable)
+        elif args.set_job:
+            res = set_job_order(args.config, job=args.set_job, entries=[b for raw in args.backends for b in raw.split(",") if b])
+        elif args.remove:
+            res = remove_backend(args.config, target=args.remove)
+        else:
+            return None
+    except ValueError as exc:  # also a malformed --argv-json
+        print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
+        return 2
+    print(json.dumps({"ok": True, **res}, ensure_ascii=False, indent=2))
+    return 0
 def main(argv=None):
-    p = argparse.ArgumentParser(description="Phase 1: safe models discovery, model catalogue and tiny tests")
-    for a, kw in (("--list", {"action": "store_true"}), ("--json", {"action": "store_true"}), ("--test", {"choices": MODEL_JOBS}), ("--backend", {}), ("--model", {}), ("--thinking", {"choices": REASONING}), ("--config", {"type": Path}), ("--profile-dir", {"type": Path}), ("--timeout", {"type": int, "default": 40})):
+    p = add_cli_arguments(argparse.ArgumentParser(description="Phase 1: safe models discovery, model catalogue and tiny tests"))
+    for a, kw in (("--list", {"action": "store_true"}), ("--json", {"action": "store_true"}), ("--test", {"choices": MODEL_JOBS}), ("--profile-dir", {"type": Path}), ("--timeout", {"type": int, "default": 40})):
         p.add_argument(a, **kw)
     args = p.parse_args(argv)
+    if (code := setup_command(args)) is not None: return code
     data = detect(settings=args.config, profile_dir=args.profile_dir)
+    if args.diagnose:
+        print(json.dumps(diagnose_setup(data), ensure_ascii=False, indent=2))
+        return 0
     if args.test:
         prompt = "Choose yes if 1 + 1 = 2. Do not use tools." if args.test == "choice" else 'Return exactly the JSON object {"ok":true}'
         res = run(args.test, prompt, backend=args.backend, model=args.model, thinking=args.thinking, settings=args.config, profile_dir=args.profile_dir, timeout=args.timeout, listing=data)

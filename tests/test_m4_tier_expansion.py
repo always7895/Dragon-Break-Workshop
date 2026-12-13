@@ -36,7 +36,7 @@ class TierExpansionReadiness(unittest.TestCase):
         return path
 
     def test_shipped_policy_matches_m4_phase_d(self):
-        self.assertEqual({"schema": "modops.tier-expansion.v1", "verified_tiers": [1000, 1500], "staged_targets": [2000, 2500, 3000], "max_tier_step": 500,
+        self.assertEqual({"schema": "modops.tier-expansion.v1", "verified_tiers": [1000, 1500], "staged_targets": list(range(2000, 10001, 500)), "max_tier_step": 500,
                           "max_ref_handles": 800000, "max_full_plugins": 244, "max_light_plugins": 3800, "esl_bias_min_pct": 90.0, "required_live_gates": GATES},
                          json.loads(TIER_EXPANSION_FILE.read_text(encoding="utf-8")))
         self.assertEqual(1500, VERIFIED_MAX)
@@ -91,7 +91,7 @@ class TierExpansionReadiness(unittest.TestCase):
                 self.assertEqual((status, ["ref_handles"] if status == "BLOCKED" else []), (rep["status"], rep["blockers"]))
         rows_3k = ready_rows([entry("G", 2500, ["G.esl"], light=True), entry("H", 3000, ["H.esl"], light=True), entry("I", 3500, ["I.esl"], light=True)])
         self.assertEqual(["staging"], tier_expansion_readiness(cat(rows_3k, tier_status={"2000": "UNVERIFIED", "2500": "VERIFIED"}), 3000, evidence=PASS)["blockers"])
-        self.assertEqual(["staging"], tier_expansion_readiness(cat(rows_3k, tier_status={"2000": "VERIFIED", "2500": "VERIFIED", "3000": "VERIFIED"}), 3500, evidence=PASS)["blockers"])
+        self.assertEqual(["staging"], tier_expansion_readiness(cat(rows_3k, tier_status={"2000": "VERIFIED", "2500": "VERIFIED", "3000": "VERIFIED"}), 3500, evidence=PASS, policy_path=self.policy(staged_targets=[2000, 2500, 3000]))["blockers"])
         from fixture import FakeMO2
         fake = type("F", (FakeMO2, unittest.TestCase), {})("runTest")
         fake.setUp()

@@ -420,6 +420,10 @@ internal static class SelfTest { internal static int Run() {
                       LauncherForm.MustStopUnreadPipes(false, true) &&
                       !LauncherForm.MustStopUnreadPipes(true, true),
                       "missing async reader requires rollback stop");
+                Check(LauncherForm.ToolArgs("doctor", "Main", 0) == "doctor --profile \"Main\"" && LauncherForm.NextTier(0) == 1000 &&
+                      LauncherForm.ToolArgs("tierExpand", "Main", 1500) == "tier-expand --profile \"Main\" --size 2000 --curate" &&
+                      LauncherForm.NextTier(10000) == 10000 && LauncherForm.ToolKeys.Length == 4, "maintenance tool commands");
+                foreach (string key in LauncherForm.ToolKeys) Check(L.Get(key, "zh") != L.Get(key, "en") && L.Get(key, "en") != key, "tool label " + key);
                 Directory.CreateDirectory(Path.Combine(tmp, "config"));
                 string config = Path.Combine(tmp, "config", "local-settings.json");
                 string ui = Path.Combine(tmp, "ui", "launcher.json");
@@ -502,7 +506,7 @@ internal static class SelfTest { internal static int Run() {
                           "repeated UI errors update a nonmodal notice");
                     Check(window.RollbackWarningText().Contains("[snapshot]"),
                           "fatal/forced rollback has a snapshot hint");
-                }
+                } ModelsUI.SelfTest();
                 Console.WriteLine("SELF-TEST PASS: stage parsing, progress, failure, UI and settings");
                 return 0; }
             catch (Exception ex) { Console.Error.WriteLine("SELF-TEST FAIL: " + ex); return 1; } finally {

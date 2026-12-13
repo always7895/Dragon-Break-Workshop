@@ -12,7 +12,14 @@
     "runner_dir": "Run-log folder that lean trims. Default: service.queue when set; otherwise the launcher default queue for the default mo2_root only.",
     "studio_root": "Folder holding the System One `studio` package for the optional live advisor. Default: none (the package must be importable).",
     "service.queue": "Absolute path of the verification service request folder. Default: %LOCALAPPDATA%\\DragonBreak\\runner.",
-    "service.worktree": "Absolute path of the toolkit the service runs go from. Default: the folder DragonBreak.exe runs from."
+    "service.worktree": "Absolute path of the toolkit the service runs go from. Default: the folder DragonBreak.exe runs from.",
+    "models": "Optional AI helpers for translation, screen checks and triage. Install and launch work with no models. Edit with `python tools/modops_models.py --add-provider/--add-harness/--remove` instead of by hand; see docs/MODELS.md.",
+    "models.providers": "List of HTTP endpoints. Local: Ollama http://127.0.0.1:11434 (protocol ollama), LM Studio :1234/v1, llama.cpp :8080/v1, vLLM :8000/v1 (protocol openai). Cloud: OpenAI, Anthropic, Gemini, OpenRouter, DeepSeek or any https endpoint.",
+    "models.providers[].api_key_env": "Cloud only: the NAME of an environment variable that holds the key, such as OPENAI_API_KEY. Never put a key in this file.",
+    "models.allow_paid": "Default false. Cloud calls need models.allow_paid and the provider allow_paid set to true here AND MODOPS_ALLOW_PAID_API=1 plus the key variable in the environment (dual gate).",
+    "models.harnesses": "Custom read-only CLI harnesses. Each argv must carry a documented no-tools flag (--no-tools, --tools= or --sandbox read-only); shells and permission-skipping flags are refused.",
+    "models.executables": "Absolute paths for CLIs not on PATH, keyed by backend: claude-cli, agy, omp, codex-cli or harness:<name>.",
+    "models.jobs": "Per-job backend order for translate, screen, triage, choice and vision, such as [{\"backend\": \"provider:ollama\", \"model\": \"qwen2.5:14b\"}]. A missing job uses the built-in order."
   },
   "service": {
     "profile": "ModOps-Main",

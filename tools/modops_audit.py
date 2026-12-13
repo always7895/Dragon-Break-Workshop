@@ -777,11 +777,45 @@ def _mirrors(ctx):
     import modops_sources as src
     cat = _read_json(Path(ctx.catalogue)) or {}
     github = sum(1 for e in cat.get("entries") or () if e.get("kind") == "github")
-    return {"direct_mirrors": len(src.load_direct_mirrors()), "native_github": github}
+    return {"direct_mirrors": len(src.load_direct_mirrors()), "native_github": github,
+            "global_curated": len(src.load_global_sources().get("curated_entries", ()))}
+CLEAN_RESULTS = ("VERIFY_PASS", "BOOT_ONLY_PASS", "PLAY_COMPLETE")
+def _last_clean_run(ctx):
+    """mtime of the newest passing verify or DONE report: a crash log older than it is history."""
+    prof, out = Path(ctx.profile_dir), []
+    for name, key, ok in (("verify", "result", CLEAN_RESULTS), ("done", "status", ("DONE",))):
+        if (_read_json(f := prof / f"modops-{name}.json") or {}).get(key) in ok:
+            with contextlib.suppress(OSError): out.append(f.stat().st_mtime)
+    return max(out, default=None)
 def _latest_crash(ctx):
     import modops_loggates as lg
     from modops_stability import latest_crash
-    return lg.diagnose_crash_log((latest_crash(ctx) or {}).get("log"))
+    log = (latest_crash(ctx) or {}).get("log")
+    return lg.diagnose_crash_log(log, since=_last_clean_run(ctx))
+REF_HANDLE_MAX = 800_000
+def _ready_to_play(rep):
+    """Play verdict: every blocker a player must clear first; unknown optional data is no blocker."""
+    cap, ref, cht = rep["capacity"], rep["ref_handles"], rep["cht"]
+    crash, saves = rep["crash"], rep["save_health"]
+    spec = ref.get("spec_count")
+    blockers = [code for code, bad in (
+        ("OVER_CAPACITY", cap.get("over_capacity") is True),
+        ("REF_HANDLES_OVER_800K", isinstance(spec, int) and spec >= REF_HANDLE_MAX),
+        ("CHT_FINALSCAN_FAIL", cht.get("finalscan_ok") is False),
+        ("CHT_ENGLISH_LEFT", (cht.get("english_left") or 0) > 0),
+        ("SAVES_FAIL", saves.get("status") == "FAIL"),
+        ("FRESH_CRASH", crash.get("status") == "DIAGNOSED" and not crash.get("stale")),
+    ) if bad]
+    return {"ready": not blockers, "blockers": blockers}
+def _scale_ceiling(ctx, cap, ref, verified):
+    """modops_size.scale_ceiling_report when present, else the free plugin and RefHandle headroom."""
+    import modops_size
+    if callable(fn := getattr(modops_size, "scale_ceiling_report", None)): return _safe(lambda: fn(ctx))
+    free = lambda lim, used: lim - used if isinstance(lim, int) and isinstance(used, int) else None
+    return {"source": "headroom", "verified_max": verified,
+            "full_free": free(cap["limit_full"], cap["full"]),
+            "light_free": free(cap["limit_light"], cap["light"]),
+            "ref_handles_free": free(ref.get("spec_threshold") or REF_HANDLE_MAX, ref.get("spec_count"))}
 def run_doctor(ctx, *, os_audit=None):
     """One read-only health view: OS/GPU, capacity, RefHandles, tiers, BSArch, mirrors, CHT, rule logs, saves, crash."""
     import modops_hardware as hw, modops_loggates as lg, modops_translate as tr
@@ -789,8 +823,10 @@ def run_doctor(ctx, *, os_audit=None):
     rd = lambda name: _read_json(Path(ctx.profile_dir) / name) or {}
     cap, ref, done, fs = (rd(f"modops-{n}.json") for n in ("capacity", "refcount", "done", "finalscan"))
     counts, fsc = cap.get("counts") or {}, fs.get("counts") or {}
-    rows = lambda res: {n: {k: r.get(k) for k in ("status", "errors", "warnings")} for n, r in res.items()}
-    return {"schema": "modops.doctor.v1", "profile": ctx.profile,
+    keys = ("status", "errors", "warnings", "benign_warnings")
+    top = lambda r: {"top_error": r["samples"][0]} if r.get("errors") else {}
+    rows = lambda res: {n: {**{k: r.get(k) for k in keys}, **top(r)} for n, r in res.items()}
+    rep = {"schema": "modops.doctor.v1", "profile": ctx.profile,
             "os": _safe(lambda: hw.audit_os_optimization(ctx)) if os_audit is None else os_audit,
             "capacity": {"full": counts.get("full"), "light": counts.get("light"), "limit_full": cap.get("limit_full"),
                          "limit_light": cap.get("limit_light"), "over_capacity": cap.get("over_capacity")},
@@ -801,20 +837,28 @@ def run_doctor(ctx, *, os_audit=None):
                     "english_left": fsc.get("english_left"), "desc_ini": _safe(lambda: tr.desc_ini_status(ctx))},
             "e4_extended": _safe(lambda: rows(lg.evaluate_e4_extended(ctx))),
             "save_health": _safe(lambda: lg.inspect_save_health(ctx)), "crash": _safe(lambda: _latest_crash(ctx))}
+    rep["ready_to_play"] = _ready_to_play(rep)
+    tier = rep["tiers"]["effective_verified_max"]
+    rep["scale_ceiling"] = _scale_ceiling(ctx, rep["capacity"], rep["ref_handles"], tier)
+    return rep
 def doctor_lines(rep):
     os_rep, cht, cap, ref = rep["os"], rep["cht"], rep["capacity"], rep["ref_handles"]
     desc, saves, crash = cht["desc_ini"], rep["save_health"], rep["crash"]
     e4 = rep["e4_extended"]
     e4_text = ", ".join(f"{n} {r.get('status')}" for n, r in e4.items() if isinstance(r, dict)) if "error" not in e4 else e4["error"]
-    return [f"[doctor] OS/GPU: {os_rep.get('summary') or os_rep.get('error')}",
+    first = next((f"; {n} error: {r['top_error']}" for n, r in e4.items() if isinstance(r, dict) and r.get("top_error")), "")
+    play = rep.get("ready_to_play") or {}
+    verdict = "YES" if play.get("ready") else f"NO {play.get('blockers')}"
+    stale = " [stale]" if crash.get("stale") else ""
+    return [f"[doctor] ready to play: {verdict}; OS/GPU: {os_rep.get('summary') or os_rep.get('error')}",
             f"[doctor] plugins: {cap['full']} full / {cap['light']} light (limits {cap['limit_full']}/{cap['limit_light']}), over {cap['over_capacity']}",
             f"[doctor] RefHandles: {ref['spec_count']} < {ref['spec_threshold']}; verified tier {rep['tiers']['effective_verified_max']}",
             f"[doctor] BSArch: {rep['bsarch']['status']}; mirrors: {rep['mirrors']}",
             f"[doctor] CHT: done {cht['done']}, finalscan ok {cht['finalscan_ok']}, english_left {cht['english_left']}",
             f"[doctor] DESC.ini: {desc.get('files')} files, {desc.get('english_left')} English rows ({desc.get('unique_english')} unique)",
-            f"[doctor] rule logs: {e4_text}",
+            f"[doctor] rule logs: {e4_text}{first}",
             f"[doctor] saves: {saves.get('status')} ({len(saves.get('saves') or ())} checked)",
-            f"[doctor] crash: {crash.get('status')} {crash.get('module') or ''} {[h['code'] for h in crash.get('hints') or ()]}"]
+            f"[doctor] crash: {crash.get('status')}{stale} {crash.get('module') or ''} {[h['code'] for h in crash.get('hints') or ()]}"]
 ESL_LIMITS = {True: (range(1, 0x1000), 4095), False: (range(0x800, 0x1000), 2048)}  # HEDR >= 1.71 (SE 1.6.1130+) also opens 0x001-0x7FF
 _FACEGEN = ("meshes/actors/character/facegendata/facegeom", "textures/actors/character/facegendata/facetint")
 def _coupled_path(rel):

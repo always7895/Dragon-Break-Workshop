@@ -3,7 +3,7 @@
 Nothing is staged before UAC: the prompt carries only source paths and their SHA-256 pins.
 The elevated -EncodedCommand stub seals %SystemRoot%\\Temp\\dbw-<128-bit random> (SYSTEM +
 Administrators only), copies and re-hashes the ps1 there and runs only that copy."""
-import base64, ctypes, hashlib, json, os, re, shutil, subprocess, sys, time, uuid
+import base64, ctypes, hashlib, json, os, re, shutil, subprocess, sys, tempfile, time, uuid
 from pathlib import Path
 from types import SimpleNamespace
 ELEVATED_CHECKS = ("vcredist", "dotnet_desktop", "defender_exclusions", "pagefile", "long_paths", "wer", "bethesda_registry")
@@ -88,23 +88,25 @@ def pagefile_plan(entries, ram_mb, free_mb, drive="C:"):
     return "MISSING", [r for r in rows if r[:2].casefold() != drive.casefold()] + [f"{drive}\\pagefile.sys {max(init, cur[0])} {max(top, cur[1])}"]
 def under_test_runner(): return "unittest" in sys.modules or "pytest" in sys.modules or bool(os.environ.get("PYTEST_CURRENT_TEST"))
 def _env_on(name, off=("", "0", "false", "no")): return str(os.environ.get(name, "")).casefold() not in off
-def console_interactive():
-    """A real console user on a visible window station who can answer UAC.
-
-    Never under a test runner, CI, GitHub Actions or DBW_UNATTENDED."""
-    if under_test_runner() or os.name != "nt" or _env_on("CI") or _env_on("GITHUB_ACTIONS"): return False
-    if str(os.environ.get("DBW_UNATTENDED", "")).casefold() in ("1", "yes", "true", "on"): return False
-    if not (sys.stdin and sys.stdin.isatty()): return False
+def is_admin():
+    if os.name != "nt": return False
+    try: return bool(ctypes.WinDLL("shell32").IsUserAnAdmin())
+    except (AttributeError, OSError): return False
+def visible_window_station():
+    if os.name != "nt": return False
     try:  # a service or scheduled task runs on an invisible station where a UAC prompt never shows
         u32 = ctypes.WinDLL("user32")
         u32.GetProcessWindowStation.argtypes, u32.GetProcessWindowStation.restype = [], ctypes.c_void_p
         u32.GetUserObjectInformationW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_ulong, ctypes.POINTER(ctypes.c_ulong)]
-        u32.GetUserObjectInformationW.restype = ctypes.c_int
-        flags, need = (ctypes.c_ulong * 3)(), ctypes.c_ulong()  # USEROBJECTFLAGS: fInherit, fReserved, dwFlags
+        u32.GetUserObjectInformationW.restype, flags, need = ctypes.c_int, (ctypes.c_ulong * 3)(), ctypes.c_ulong()
         if not (station := u32.GetProcessWindowStation()): return False
-        ok = u32.GetUserObjectInformationW(station, 1, flags, ctypes.sizeof(flags), ctypes.byref(need))
-        return bool(ok and flags[2] & 0x1)  # WSF_VISIBLE
+        return bool(u32.GetUserObjectInformationW(station, 1, flags, ctypes.sizeof(flags), ctypes.byref(need)) and flags[2] & 0x1)  # WSF_VISIBLE
     except (AttributeError, OSError, TypeError, ValueError): return False
+def can_elevate():
+    """True on a visible Windows desktop outside tests, CI, GitHub Actions and DBW_UNATTENDED."""
+    if under_test_runner() or os.name != "nt" or _env_on("CI") or _env_on("GITHUB_ACTIONS"): return False
+    return str(os.environ.get("DBW_UNATTENDED", "")).casefold() not in ("1", "yes", "true", "on") and visible_window_station()
+def console_interactive(): return bool(sys.stdin and sys.stdin.isatty()) and can_elevate()
 def vcredist_registry_ok(): return _reg("LOCAL_MACHINE", VC_KEY, "Installed") == 1
 def dotnet_desktop_listed():
     """B-2: `dotnet --list-runtimes` names Microsoft.WindowsDesktop.App; None (UNVERIFIED) when dotnet is absent or fails."""
@@ -215,6 +217,34 @@ def powershell_exe():
     if not ctypes.WinDLL("kernel32").GetSystemDirectoryW(buf, 260): raise ElevationError("SYSTEM_DIRECTORY_UNAVAILABLE")
     return Path(buf.value, "WindowsPowerShell", "v1.0", "powershell.exe")
 def launch_elevated(ps1, task_path, task_sha, *, rollback=False): return _shell_execute(powershell_exe(), elevated_args(ps1, _sha256(ps1), task_path, task_sha, rollback=rollback))
+_OS_OPT_SCHEMAS = {"apply": "modops.os-optimize-apply.v1", "restore": "modops.os-optimize-restore.v1", "audit": "modops.os-optimize.v1"}
+def elevate_os_optimize(action, *, profile, mo2=None, catalog=None, include_mpo=False, restore_path=None, launcher=None):
+    """Run one elevated OS-only optimize step through the sole UAC helper (_shell_execute)."""
+    if action not in _OS_OPT_SCHEMAS: raise ElevationError(f"UNSUPPORTED_ACTION: {action}")
+    bad_name = not isinstance(profile, str) or profile.strip(" .") != profile or profile.startswith("-")  # Windows drops trailing dots/spaces: "..", "x." alias other folders
+    if bad_name or not profile or re.search(r'[\\/:*?"<>|\x00-\x1f]', profile): raise ElevationError("INVALID_PROFILE")
+    if launcher is None and _LATCH: return 22, {"status": "ELEVATION_ALREADY_USED", "exit_code": 22}
+    if launcher is None and not can_elevate(): return 22, {"status": "ELEVATION_REQUIRED_NONINTERACTIVE", "exit_code": 22}
+    host, py_exe, modops_py = NativeHost(None), Path(sys.executable).resolve(), Path(__file__).with_name("modops.py").resolve()
+    for p in (py_exe, modops_py):
+        if not p.is_file() or host.is_reparse(p) or not SAFE_RE.match(str(p)): raise ElevationError(f"UNSAFE_EXECUTABLE: {p}")
+    def clean(val):
+        if not SAFE_RE.match(s := str(Path(val).resolve())): raise ElevationError(f"UNSAFE_PATH: {s!r}")
+        return s
+    with tempfile.TemporaryDirectory(prefix="dbw-osopt-") as td:
+        res_path = Path(td) / "os-optimize-result.json"
+        argv = ["-B", str(modops_py), "optimize", "--os-only", "--no-elevate", "--json", "--result-file", str(res_path), "--profile", profile]
+        if mo2: argv += ["--mo2", clean(mo2)]
+        if catalog: argv += ["--catalog", clean(catalog)]
+        if action == "restore":
+            if not restore_path: raise ElevationError("MISSING_RESTORE_PATH")
+            argv += ["--restore-os", clean(restore_path)]
+        else: argv += [f"--{action}"] + (["--include-mpo"] if include_mpo else [])
+        code = (launcher or _shell_execute)(py_exe, subprocess.list2cmdline(argv))
+        if code == 22: return 22, {"status": "ELEVATION_DECLINED", "exit_code": 22}
+        if res_path.is_file() and not host.is_reparse(res_path):
+            if isinstance(data := _read_json(res_path), dict) and data.get("schema") == _OS_OPT_SCHEMAS[action]: return code, {**data, "elevated": True}
+        return code or 29, {"status": "ELEVATION_FAILED", "exit_code": code or 29}
 def install_single(exe): return _shell_execute(Path(exe), "/install /quiet /norestart")
 def scan_files(paths, *, scanner=None):
     """D-9 hook: M2 has no scanner outside the ps1, so every binary fails closed."""

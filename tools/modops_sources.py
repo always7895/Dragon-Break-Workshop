@@ -1,7 +1,8 @@
 """Requirement source adapter boundary (Nexus and GitHub only) and the M3 4-tier community gate."""
 import html, json, re
+from itertools import chain
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 import modops_add as add
 COMMUNITY_SOURCES = Path(__file__).resolve().parents[1] / "config" / "community-sources.json"
 class SourceRefused(RuntimeError): code = property(lambda self: self.args[0])
@@ -185,7 +186,7 @@ def _pick_main(files):
     mains = [f for f in norm if str(f.get("category", f.get("categoryId", ""))).upper() in add.MAIN and type(f.get("fileId")) is int and f["fileId"] > 0]
     ok = [f for f in mains if not _bad_rt(" ".join(str(f.get(k) or "") for k in ("name", "version")), str(f.get("name") or ""))]
     return max(ok or mains, key=lambda f: f["fileId"]) if (ok or mains) else None
-CURATE_TIERS, CURATE_CALL_MAX, CURATE_CACHE = (2000, 2500, 3000), 600, "modops.curation-cache.v1"
+CURATE_CALL_MAX, CURATE_CACHE = 600, "modops.curation-cache.v1"
 def _cache_row_ok(r):  # a resumed cache row must carry every field the batch reads, in its type
     num = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)
     return (isinstance(r, dict) and num(r.get("rank"))
@@ -193,23 +194,107 @@ def _cache_row_ok(r):  # a resumed cache row must carry every field the batch re
             and (r.get("fileid") is None or type(r["fileid"]) is int and r["fileid"] > 0 and isinstance(r.get("file_name"), str))
             and (not r.get("has_contents") or isinstance(r.get("plugins"), list)
                  and all(isinstance(x, str) for x in r["plugins"])))
-def _pin_ok(p):  # a cached pin is re-checked: only an HTTPS auto_direct release asset of its own repo installs unattended
-    return (isinstance(p, dict) and all(isinstance(p.get(k), str) for k in ("repo", "tag", "archive", "url", "sha256"))
-            and bool(re.fullmatch(r"[0-9a-f]{64}", p["sha256"])) and _valid_gh_repo(p["repo"])
-            and p["url"].casefold().startswith(f"https://github.com/{p['repo']}/releases/download/".casefold())
-            and classify_community_url(p["url"])[0] == "auto_direct")
+def _pin_ok(p):  # a cached pin is re-checked: only an HTTPS auto_direct release asset installs unattended
+    if not (isinstance(p, dict) and all(isinstance(p.get(k), str) and p[k] for k in ("tag", "archive", "url", "sha256"))): return False
+    if not (re.fullmatch(r"[0-9a-f]{64}", p["sha256"]) and classify_community_url(p["url"])[0] == "auto_direct"): return False
+    if not _safe_arc(p["archive"]): return False
+    if p.get("kind", "github") == "github":
+        return _valid_gh_repo(p.get("repo")) and p["url"].casefold().startswith(f"https://github.com/{p['repo']}/releases/download/".casefold())
+    return True
+GLOBAL_SOURCES = COMMUNITY_SOURCES.with_name("global-sources.json")
+def load_global_sources(path=None):
+    data = json.loads(Path(path or GLOBAL_SOURCES).read_text(encoding="utf-8-sig"))
+    if data.get("schema") != "modops.global-sources.v1": raise ValueError("global-sources.json: wrong schema")
+    return data
+def _gm_ok(k, v):  # a resumed global_mods row: a verified pin, a cached miss or an author's repo list
+    if k.startswith("author:"): return isinstance(v, list) and all(_valid_gh_repo(x) for x in v)
+    return v is False or _pin_ok(v)
+def _gh_author_repos(author):
+    import modops
+    try: return modops.request_json(f"{modops.GITHUB_API}/users/{author}/repos?per_page=50&sort=updated")
+    except modops.ModopsError: return []
+_nk = lambda v: _norm_title(v).replace(" ", "")
+def _author_rows(gcfg, gm, g_excl, calls, cap, author_repos_fn):
+    """Repos of trusted_github_authors, one listing call per author, then cached in global_mods."""
+    for author in gcfg.get("trusted_github_authors", ()):
+        if not re.fullmatch(r"[A-Za-z0-9](?:-?[A-Za-z0-9]){0,38}", str(author)): continue
+        if not isinstance(names := gm.get(key := f"author:{author.casefold()}"), list):
+            if calls[0] >= cap: return
+            calls[0] += 1
+            raw = (author_repos_fn or _gh_author_repos)(author)
+            names = gm[key] = [
+                fn for r in (raw if isinstance(raw, list) else ())
+                if isinstance(r, dict) and not r.get("fork") and not r.get("archived")
+                and _valid_gh_repo(fn := str(r.get("full_name") or ""))
+                and fn.split("/")[0].casefold() == author.casefold()
+                and not any(p.search(t := f"{fn} {r.get('description') or ''}") for p in g_excl)
+                and not _bad_rt(t)]
+        for fn in names:
+            yield {"name": fn.split("/")[1], "kind": "github", "platform": "github", "repo": fn,
+                   "category": "1 Fixes, engine and SKSE frameworks", "plugins": [], "discovered": author}
+def _curate_global_first(ctx, catalogue, rules, existing, target_tier, target_count, *,
+                         global_sources_path, excl_pats, used_ids, used_names, used_plugs, calls, cap,
+                         github_fn=None, http_json=None, cache=None, author_repos_fn=None):
+    if not global_sources_path or not Path(global_sources_path).is_file(): return [], {}
+    gcfg = load_global_sources(global_sources_path)
+    gm = cache.setdefault("global_mods", {}) if cache is not None else {}
+    g_excl = excl_pats + [re.compile(p, re.I) for p in gcfg.get("non_mod_exclude_patterns", ())]
+    seen = {str(e["repo"]).casefold() for e in existing if e.get("repo")}
+    mirrors = load_direct_mirrors()  # mirrors are catalogue mods: their repos and names are taken
+    seen |= {m["repo"].casefold() for m in mirrors if m.get("repo")}
+    norms, out, by_cat = {_nk(n) for n in (*used_names, *(m.get("name") for m in mirrors))}, [], {}
+    rows = [r for r in gcfg.get("curated_entries", ()) if isinstance(r, dict)]
+    for row in chain(rows, _author_rows(gcfg, gm, g_excl, calls, cap, author_repos_fn)):  # lazy: listed only when short
+        if len(out) >= target_count: break
+        repo, raw_nm = str(row.get("repo") or ""), str(row.get("name") or "")
+        if not raw_nm or (repo and repo.casefold() in seen) or raw_nm.casefold() in used_names: continue
+        if repo: seen.add(repo.casefold())
+        if _nk(raw_nm) in norms or any(p.search(raw_nm) for p in g_excl) or _bad_rt(raw_nm): continue
+        if row.get("modid") in used_ids or add._exclusive(
+                catalogue, rules, row.get("modid"), name=raw_nm, category=row.get("category"))[1]: continue
+        plugs = [p for p in row.get("plugins") or () if isinstance(p, str)]
+        if any(p.casefold() in used_plugs for p in plugs): continue
+        needs_api = not (row.get("url") and re.fullmatch(r"[0-9a-f]{64}", str(row.get("sha256") or "").lower()))
+        key = f"repo:{repo.casefold()}"
+        pref = gm.get(key) if needs_api and repo else None
+        if pref is False: continue  # shortcut: a miss stays cached, delete the --cache file to retry it
+        if not (_pin_ok(pref) and str(pref.get("repo") or "").casefold() == repo.casefold()):
+            if needs_api:
+                if calls[0] >= cap: break
+                calls[0] += 1
+            pref = resolve_preferred_source(row, mirrors=[], github_fn=github_fn, http_json=http_json)
+            if needs_api and repo: gm[key] = pref if _pin_ok(pref) else False
+        if not _pin_ok(pref) or _bad_rt(f"{pref['tag']} {pref['archive']}"): continue
+        name = _safe_name(raw_nm, row.get("modid") or (repo or raw_nm), used_names)
+        norms.add(_nk(name))
+        used_plugs.update(p.casefold() for p in plugs)
+        plat = pref.get("platform") or row.get("platform") or pref["kind"]
+        out.append({"name": name, "kind": pref["kind"], "preferred_source": PREFERRED, "auto_download": True,
+                    "platform": plat, "version": pref["tag"], "plugins": plugs, "light": True if plugs else None,
+                    "category": row.get("category") or "1 Fixes, engine and SKSE frameworks", "tier": target_tier,
+                    "requires": [], "cht": None, "runtime_evidence": f"Global auto-direct community ({plat}, SHA-256)",
+                    "why": f"tier-{target_tier} global-first ({plat})", "sources": [pref["url"]],
+                    **{k: pref[k] for k in ("repo", "tag", "archive", "url", "sha256") if pref.get(k) is not None}})
+        by_cat[f"global:{plat}"] = by_cat.get(f"global:{plat}", 0) + 1
+        if len(out) >= target_count: break  # before chain pulls the next row: a full batch lists no author
+    return out, by_cat
 def curate_tier_batch(ctx, target_tier=2000, *, target_count=500, discover=True, max_calls=50,
                       output_path=None, click_output=None, apply=False, query_fn=None,
-                      files_fn=None, contents_fn=None, slots_path=None, github_fn=None, cache_path=None):
-    """Curate an ESL-biased (>90%) Tier 2000/2500/3000 batch via Tier-1 Nexus GraphQL v2, rotating categories by quota.
-    A modid cache (cache_path, else beside the --output/--apply batch file) resumes paging
-    and skips inspected mods; a bare dry run writes nothing."""
+                      files_fn=None, contents_fn=None, slots_path=None, github_fn=None,
+                      cache_path=None, global_first=True, global_sources_path=None, http_json=None,
+                      author_repos_fn=None):
+    """Curate an ESL-biased (>90%) +500 tier batch (2000..size_max): global auto-download communities first,
+    Nexus GraphQL fallback."""
     import modops, modops_size as size
     from modops_shared import atomic_replace_bytes, read_json_or, write_json
-    if target_tier not in CURATE_TIERS: raise ValueError(f"target_tier must be one of {CURATE_TIERS}")
-    if community_policy().get("allow_nsfw") is True: raise SourceRefused("NSFW_POLICY_NOT_ALLOWED")
-    cfg, cat_path = _slots_cfg(slots_path), Path(ctx.catalogue)
+    cat_path = Path(ctx.catalogue)
     catalogue = json.loads(cat_path.read_bytes().decode("utf-8-sig"))
+    pol = size.size_policy(catalogue)
+    lo, unit, top = size.VERIFIED_MAX + pol["size_unit"], pol["size_unit"], pol["size_max"]
+    if type(target_tier) is not int or not lo <= target_tier <= top or (target_tier - pol["size_base"]) % unit:
+        raise ValueError(f"target_tier must be a multiple of {unit} from {lo} to {top}")
+    if community_policy().get("allow_nsfw") is True: raise SourceRefused("NSFW_POLICY_NOT_ALLOWED")
+    cfg = _slots_cfg(slots_path)
     rules = getattr(ctx, "rules", None) or {}
     existing = [e for e in catalogue.get("entries", ()) if isinstance(e, dict)]
     used_ids = {e["modid"] for e in existing if type(e.get("modid")) is int}
@@ -236,7 +321,9 @@ def curate_tier_batch(ctx, target_tier=2000, *, target_count=500, discover=True,
                       if re.fullmatch(r"[1-9][0-9]{0,9}", k) and _cache_row_ok(r)},
              "offsets": {k: v for k, v in (old.get("offsets") or {}).items() if type(v) is int and v >= 0},
              "exhausted": [k for k in old["exhausted"] if isinstance(k, str)]
-             if isinstance(old.get("exhausted"), list) else []}
+             if isinstance(old.get("exhausted"), list) else [],
+             "global_mods": {k: v for k, v in gmo.items() if isinstance(k, str) and _gm_ok(k, v)}
+             if isinstance(gmo := old.get("global_mods"), dict) else {}}
     # str(modid) -> node fields, then fileid/plugins/has_contents/rejected_reason/preferred_source once inspected
     pool = cache["mods"]
     def eligible(mid, r):
@@ -253,8 +340,19 @@ def curate_tier_batch(ctx, target_tier=2000, *, target_count=500, discover=True,
             if esl: ok += 1
             elif ne + len(pl) <= max_non_esl: ok, ne = ok + 1, ne + len(pl)
         return ok
-    reserve = -(-(target_count + 120) // 35) - (-(target_count + 40) // 35)  # calls kept for files and contents
-    if discover and _ready_count() < target_count:
+    g_path = global_sources_path if global_sources_path is not None else (
+        GLOBAL_SOURCES if global_first and slots_path is None and query_fn is None else None
+    )
+    g_entries, by_cat = _curate_global_first(
+        ctx, catalogue, rules, existing, target_tier, target_count,
+        global_sources_path=g_path if global_first else None, excl_pats=excl_pats,
+        used_ids=used_ids, used_names=used_names, used_plugs=used_plugs,
+        calls=calls, cap=cap, github_fn=github_fn, http_json=http_json,
+        cache=cache, author_repos_fn=author_repos_fn,
+    )
+    nx_target = max(0, target_count - len(g_entries))
+    reserve = 0 if nx_target == 0 else (-(-(nx_target + 120) // 35) - (-(nx_target + 40) // 35))
+    if discover and nx_target > 0 and _ready_count() < nx_target:
         key_of = lambda r: r.get("nexus_category") or f"term:{r.get('term')}"
         quota_of = lambda r: max(1, int(r.get("quota", 1)))
         cats = [r for r in cfg.get("tier_expansion_categories", ()) if key_of(r) not in cache["exhausted"]]
@@ -262,9 +360,9 @@ def curate_tier_batch(ctx, target_tier=2000, *, target_count=500, discover=True,
         qsum = sum(map(quota_of, cats)) or 1
         explore = cap - reserve if cap > reserve else max(1, cap // 2)  # a short budget splits; call_budget reports it
         for row in cats:
-            if calls[0] >= explore or sum(eligible(int(k), r) and "has_contents" not in r for k, r in pool.items()) >= target_count * 2: break
+            if calls[0] >= explore or sum(eligible(int(k), r) and "has_contents" not in r for k, r in pool.items()) >= nx_target * 2: break
             key, quota, made = key_of(row), quota_of(row), calls[0]
-            n, off = max(1, min(100, round(2 * target_count * quota / qsum))), cache["offsets"].get(key, 0)
+            n, off = max(1, min(100, round(2 * nx_target * quota / qsum))), cache["offsets"].get(key, 0)
             raw = _gql_category_mods(qfn, row.get("nexus_category"), term=row.get("term"), count=n,
                                      calls=calls, cap=cap, offset=off, raw=True)
             if calls[0] > made and not raw: cache["exhausted"].append(key)  # past the last page: never paged again
@@ -277,8 +375,8 @@ def curate_tier_batch(ctx, target_tier=2000, *, target_count=500, discover=True,
                         "rank": (off + i + 0.5) / quota,
                     }
     order = sorted((m for k, r in pool.items() if eligible(m := int(k), r)),
-                   key=lambda m: (pool[str(m)]["rank"], m))
-    if (rem := target_count - _ready_count()) > 0:
+                   key=lambda m: (pool[str(m)]["rank"], m)) if nx_target > 0 else []
+    if (rem := nx_target - _ready_count()) > 0:
         f_need = [m for m in order if "fileid" not in pool[str(m)]][:max(rem * 2, rem + 120)]
         c_res = max(1, -(-min(rem + 40, len(order)) // 35))
         f_cap = max(calls[0], cap - c_res) if cap - calls[0] > c_res else calls[0] + max(1, (cap - calls[0]) // 2)
@@ -288,8 +386,8 @@ def curate_tier_batch(ctx, target_tier=2000, *, target_count=500, discover=True,
                 pool[str(m)].update(fileid=ch["fileId"], file_name=str(ch.get("name") or ""), file_version=ch.get("version"))
             else:
                 pool[str(m)].update(fileid=None, rejected_reason="NO_MAIN_FILE")
-    picked = [m for m in order if pool[str(m)].get("fileid")]
-    need = [] if (rem2 := target_count - _ready_count()) <= 0 else [(m, pool[str(m)]["fileid"]) for m in picked if "has_contents" not in pool[str(m)]][:max(rem2 * 2, rem2 + 40)]
+    picked = [m for m in order if pool[str(m)].get("fileid")] if nx_target > 0 else []
+    need = [] if (rem2 := nx_target - _ready_count()) <= 0 else [(m, pool[str(m)]["fileid"]) for m in picked if "has_contents" not in pool[str(m)]][:max(rem2 * 2, rem2 + 40)]
     cm = _batch_mod_contents(need, query_fn=qfn, contents_fn=contents_fn, calls=calls, cap=cap)
     for m, fid in (p for p in need if p[1] in cm):
         r, paths = pool[str(m)], cm[fid]
@@ -299,7 +397,7 @@ def curate_tier_batch(ctx, target_tier=2000, *, target_count=500, discover=True,
         if r["dlls"] and _bad_rt(f"{r['file_name']} {r.get('file_version') or ''} {r['summary']}", r["file_name"]):
             r["rejected_reason"] = "BAD_RUNTIME"
     dl_idx = _dl_index(ctx)
-    batch_entries, click_rows, non_esl_used, light_used, by_cat = [], [], 0, 0, {}
+    batch_entries, click_rows, non_esl_used, light_used, mir_auto = list(g_entries), [], 0, 0, 0
     for mid in picked:
         if len(batch_entries) >= target_count: break
         if (r := pool[str(mid)]).get("rejected_reason") or not r.get("has_contents"): continue
@@ -326,10 +424,11 @@ def curate_tier_batch(ctx, target_tier=2000, *, target_count=500, discover=True,
         }
         if not _pin_ok(pref := r.get("preferred_source")):  # only a verified pin is cached; a miss is retried next run
             r.pop("preferred_source", None)
-            if _pin_ok(pref := resolve_preferred_source(entry, mirrors=mirrors, github_fn=github_fn)): r["preferred_source"] = pref
+            if _pin_ok(pref := resolve_preferred_source(entry, mirrors=mirrors, github_fn=github_fn, http_json=http_json)): r["preferred_source"] = pref
         if _pin_ok(pref) and not modops.version_newer(ver, pref["tag"]):  # a pinned mirror no older than Nexus installs unattended
-            entry.update(kind="github", preferred_source=PREFERRED, auto_download=True, version=pref["tag"],
-                         **{k: pref[k] for k in ("repo", "tag", "archive", "url", "sha256")})
+            mir_auto += 1
+            entry.update(kind=pref["kind"], preferred_source=PREFERRED, auto_download=True, version=pref["tag"],
+                         **{k: pref[k] for k in ("repo", "tag", "archive", "url", "sha256", "platform") if pref.get(k) is not None})
         batch_entries.append(entry)
         by_cat[r["nexus_category"]] = by_cat.get(r["nexus_category"], 0) + 1
         if not cached and entry["kind"] == "nexus":
@@ -346,8 +445,9 @@ def curate_tier_batch(ctx, target_tier=2000, *, target_count=500, discover=True,
     batch_doc = {
         "schema": "modops.tier-batch.v1", "target_tier": target_tier, "count": len(batch_entries),
         "api_calls": calls[0], "effective_max_calls": cap,
-        "call_budget": "OK" if cap > reserve or not discover else "INSUFFICIENT_CALL_BUDGET",
-        "esl_bias_pct": te.get("esl_bias_pct"), "auto_direct": sum(e["kind"] == "github" for e in batch_entries),
+        "call_budget": "OK" if nx_target == 0 or cap > reserve or not discover else "INSUFFICIENT_CALL_BUDGET",
+        "esl_bias_pct": te.get("esl_bias_pct"), "auto_direct": len(g_entries) + mir_auto,
+        "source_breakdown": {"global_auto_direct": len(g_entries), "nexus_mirror_auto_direct": mir_auto, "nexus_fallback_click": len(click_rows)},
         "by_category": by_cat, "grow_ok": grow_ok, "grow_error": grow_err, "readiness": te, "entries": batch_entries,
     }
     if out_file:
@@ -380,37 +480,102 @@ def _gh_latest(repo):
     try: return modops.request_json(f"{modops.GITHUB_API}/repos/{repo}/releases/latest")
     except modops.ModopsError: return {}
 DIRECT_MIRRORS, PREFERRED = COMMUNITY_SOURCES.with_name("direct-mirrors.json"), "non_nexus_preferred"
+_FORGES = {"gitlab": "gitlab.com", "codeberg": "codeberg.org"}  # pin-only kinds: never a latest-release lookup
+def _forge_ok(kind, url):
+    return kind not in _FORGES or classify_community_url(url)[:2] == ("auto_direct", _FORGES[kind])
+def _safe_arc(a): return bool(a) and Path(a).name == a and a not in (".", "..") and not any(c in a for c in "\\:")
+def _rx(pat):  # a bad asset_regex refuses the source instead of crashing the batch
+    try: return re.compile(pat or ".*", re.I)
+    except (re.error, TypeError): return None
+def _hf_latest(repo, *, repo_type="models", http_json=None):
+    import modops
+    if not _valid_gh_repo(repo) or repo_type not in ("models", "datasets"): return {}
+    url = f"https://huggingface.co/api/{repo_type}/{repo}?blobs=true"
+    try: return (http_json or (lambda u: modops.request_json(u, hosts=("huggingface.co",))))(url) or {}
+    except modops.ModopsError: return {}
 def load_direct_mirrors(path=None):
     data = json.loads(Path(path or DIRECT_MIRRORS).read_text(encoding="utf-8"))
     if data.get("schema") != "modops.direct-mirrors.v1": raise ValueError("direct-mirrors.json: wrong schema")
-    return [m for m in data.get("mirrors", ()) if m.get("kind") == "github" and _valid_gh_repo(m.get("repo"))]
+    def ok(m):
+        k = m.get("kind")
+        if k in ("github", "huggingface"): return _valid_gh_repo(m.get("repo"))
+        url = m.get("url") or ""
+        return k in ("direct", *_FORGES) and classify_community_url(url)[0] == "auto_direct" and _forge_ok(k, url)
+    return [m for m in data.get("mirrors", ()) if isinstance(m, dict) and ok(m)]
 def _mirror_for(entry, mirrors):  # a Nexus modid matches only that modid; without one, the name plus plain version tokens
     mid, nm = entry.get("modid"), str(entry.get("name") or "").strip()
     if type(mid) is int and mid > 0: return next((m for m in mirrors if m.get("modid") == mid), None)
     tail = r"(?:\s+v?\d+(?:\.\d+)*\+?)*"
     return next((m for m in mirrors if re.fullmatch(re.escape(m["name"]) + tail, nm, re.I)), None)
-def resolve_preferred_source(entry, *, mirrors=None, github_fn=None, prefer_non_nexus=True):
-    """A verified auto_direct non-Nexus source (the entry's own pin or repo, then config/direct-mirrors.json), else the Nexus click card; never a nexusmods.com download."""
+def resolve_preferred_source(entry, *, mirrors=None, github_fn=None, prefer_non_nexus=True, http_json=None):
+    """A verified auto_direct non-Nexus source (GitHub/HuggingFace/pinned direct on allowlisted global hosts), else Nexus click card."""
     keep = {k: entry[k] for k in ("modid", "fileid") if entry.get(k) is not None}
     fb, url, sha = {"source_policy": "nexus_fallback", "kind": "nexus", **keep}, entry.get("url"), str(entry.get("sha256") or "").lower()
     if not prefer_non_nexus: return fb
-    repo = entry.get("repo") if entry.get("kind") != "nexus" and _valid_gh_repo(entry.get("repo")) else None
+    ek = entry.get("kind")
+    repo = entry.get("repo") if ek != "nexus" and _valid_gh_repo(entry.get("repo")) else None
     gh_ok = lambda u, r: urlsplit(u).hostname != "github.com" or bool(r and u.casefold().startswith(f"https://github.com/{r}/".casefold()))
     if isinstance(url, str) and re.fullmatch(r"[0-9a-f]{64}", sha) and classify_community_url(url)[0] == "auto_direct" and gh_ok(url, repo):
-        return {**keep, "source_policy": PREFERRED, "kind": "github" if repo else "direct", **{k: entry[k] for k in ("repo", "tag", "archive", "url") if entry.get(k)}, "sha256": sha}
-    mir = {} if repo else _mirror_for(entry, load_direct_mirrors() if mirrors is None else mirrors) or {}
+        arc, tag = str(entry.get("archive") or Path(urlsplit(url).path).name), str(entry.get("tag") or entry.get("version") or "1.0")
+        if _forge_ok(ek, url) and _safe_arc(arc) and not _bad_rt(f"{tag} {arc}"):
+            return {**keep, "source_policy": PREFERRED, "kind": "github" if repo and ek == "github" else "direct",
+                    "platform": entry.get("platform") or classify_community_url(url)[2],
+                    **({"repo": repo} if repo else {}), "tag": tag, "archive": arc, "url": url, "sha256": sha}
+    if ek in _FORGES: return {**fb, "reason": "UNPINNED_DIRECT_MIRROR"}
+    mir = {} if (repo or ek == "huggingface") else _mirror_for(entry, load_direct_mirrors() if mirrors is None else mirrors) or {}
+    mk = mir.get("kind") or (ek if ek in ("github", "huggingface", "direct") else None)
+    if mk in ("direct", *_FORGES) and isinstance(murl := mir.get("url"), str):
+        msha, marc = str(mir.get("sha256") or "").lower(), str(mir.get("archive") or Path(urlsplit(murl).path).name)
+        mtag = str(mir.get("tag") or mir.get("version") or "1.0")
+        if (re.fullmatch(r"[0-9a-f]{64}", msha) and _safe_arc(marc) and not _bad_rt(f"{mtag} {marc}")
+                and classify_community_url(murl)[0] == "auto_direct" and _forge_ok(mk, murl)):
+            return {**keep, "source_policy": PREFERRED, "kind": "direct", "platform": mir.get("platform") or classify_community_url(murl)[2],
+                    "tag": mtag, "archive": marc, "url": murl, "sha256": msha}
+        return {**fb, "reason": "UNPINNED_DIRECT_MIRROR"}
+    if mk == "huggingface" and (hrepo := repo or mir.get("repo")):
+        rtype = mir.get("repo_type") or entry.get("repo_type") or "models"
+        info, rx = _hf_latest(hrepo, repo_type=rtype, http_json=http_json), _rx(mir.get("asset_regex") or entry.get("asset_regex"))
+        if rx is None: return {**fb, "repo": hrepo, "reason": "BAD_ASSET_REGEX"}
+        info = info if isinstance(info, dict) else {}
+        sibs = [s for s in info.get("siblings") or () if isinstance(s, dict) and str(s.get("rfilename", "")).casefold().endswith((".7z", ".zip", ".rar")) and rx.fullmatch(Path(str(s["rfilename"])).name)]
+        if len(sibs) != 1: return {**fb, "repo": hrepo, "reason": "NO_SINGLE_RELEASE_ARCHIVE"}
+        rf, oid = str(sibs[0]["rfilename"]), str(((sibs[0].get("lfs") or {}).get("oid")) or "").lower()
+        name, rev = Path(rf).name, str(info.get("sha") or "")
+        tag = rev[:12] or "main"
+        if rf.startswith("/") or ".." in Path(rf).parts or not re.fullmatch(r"[0-9a-f]{40}", rev):
+            return {**fb, "repo": hrepo, "reason": "UNPINNED_RELEASE_ASSET"}
+        pfx = "datasets/" if rtype == "datasets" else ""
+        dl = f"https://huggingface.co/{pfx}{hrepo}/resolve/{rev}/{quote(rf, safe='/')}"
+        if not (re.fullmatch(r"[0-9a-f]{64}", oid) and not _bad_rt(f"{tag} {name}") and classify_community_url(dl)[0] == "auto_direct"):
+            return {**fb, "repo": hrepo, "reason": "UNPINNED_RELEASE_ASSET"}
+        return {**keep, "source_policy": PREFERRED, "kind": "direct", "platform": "huggingface", "repo": hrepo, "tag": tag, "archive": name, "url": dl, "sha256": oid}
     if not (repo := repo or mir.get("repo")): return fb
-    rel, rx = (github_fn or _gh_latest)(repo) or {}, re.compile(mir.get("asset_regex") or ".*", re.I)
+    if (rx := _rx(mir.get("asset_regex") or entry.get("asset_regex"))) is None: return {**fb, "repo": repo, "reason": "BAD_ASSET_REGEX"}
+    rel = (github_fn or _gh_latest)(repo)
+    rel = rel if isinstance(rel, dict) else {}
     arc = lambda n: n.casefold().endswith((".7z", ".zip", ".rar")) and rx.fullmatch(n)
     assets = [a for a in rel.get("assets") or () if arc(str(a.get("name", "")))]
     if len(assets) != 1: return {**fb, "repo": repo, "reason": "NO_SINGLE_RELEASE_ARCHIVE"}
     name, tag = str(assets[0]["name"]), str(rel.get("tag_name") or "")
     dl, dig = str(assets[0].get("browser_download_url") or ""), str(assets[0].get("digest") or "")
-    if Path(name).name != name or _bad_rt(f"{tag} {name}"): return {**fb, "repo": repo, "reason": "UNSAFE_RELEASE_ASSET"}
+    if not _safe_arc(name) or _bad_rt(f"{tag} {name}"): return {**fb, "repo": repo, "reason": "UNSAFE_RELEASE_ASSET"}
     rel_dl = f"https://github.com/{repo}/releases/download/".casefold()
     if not (re.fullmatch(r"sha256:[0-9a-fA-F]{64}", dig) and dl.casefold().startswith(rel_dl) and classify_community_url(dl)[0] == "auto_direct"):
         return {**fb, "repo": repo, "tag": tag, "archive": name, "reason": "UNPINNED_RELEASE_ASSET"}  # a hint only: never auto, never over a Nexus card
-    return {**keep, "source_policy": PREFERRED, "kind": "github", "repo": repo, "tag": tag, "archive": name, "url": dl, "sha256": dig[7:].lower()}
+    return {**keep, "source_policy": PREFERRED, "kind": "github", "platform": "github", "repo": repo, "tag": tag, "archive": name, "url": dl, "sha256": dig[7:].lower()}
+def check_mirror_updates(entries, *, mirrors=None, github_fn=None, http_json=None):
+    """modops.run_update observations for Nexus entries whose direct mirror has a newer SHA-256-pinned release.
+    Zero Nexus calls, so a mirror release is seen before Nexus updates or while Nexus is offline."""
+    import modops
+    mirrors, out = load_direct_mirrors() if mirrors is None else mirrors, []
+    for e in entries:
+        if not isinstance(e, dict) or e.get("kind") != "nexus" or not _mirror_for(e, mirrors): continue
+        inst = str(e.get("version") or e.get("file_version") or "")
+        pref = resolve_preferred_source(e, mirrors=mirrors, github_fn=github_fn, http_json=http_json)
+        if _pin_ok(pref) and modops.version_newer(pref["tag"], inst):  # pinned and strictly newer: never a downgrade
+            out.append({"name": e.get("name"), "source": "nexus", "installed": inst, "available": pref["tag"],
+                        "tag": pref["tag"], "mirror": pref, "entry": e})
+    return out
 def discover_renewal_spec(ctx, *, discover=False, save_mode="active_save", slots_path=None,
                           max_calls=40, click_output=None, query_fn=None, files_fn=None,
                           contents_fn=None, github_fn=None, write=False):
