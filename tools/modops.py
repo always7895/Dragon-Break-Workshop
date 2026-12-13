@@ -2068,7 +2068,7 @@ def _run_optimize(args, ctx):
             rf = Path(args.result_file).absolute()
             _req(not any(_is_link(x) for x in (rf, *rf.parents)), "refusing symlink result file")
             _req(el.verify_safe_result_path(rf) if callable(getattr(el, "verify_safe_result_path", None)) else True, "refusing unsafe result file")
-            write_json(rf, obj)
+            rf.write_text(json.dumps(obj, ensure_ascii=False, indent=1) + "\n", encoding="utf-8", newline="\n")
         return obj
     want_el = not args.no_elevate and not el.is_admin()
     if args.restore_os:
@@ -5518,10 +5518,14 @@ def main(argv=None):
     except (ModopsError, DesktopLeaseError, OSError, ValueError, subprocess.SubprocessError, ET.ParseError, zipfile.BadZipFile) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
+def _skip_hostlock(argv):
+    return len(argv) >= 2 and argv[1] == "optimize" and {"--os-only", "--no-elevate", "--result-file"} <= set(argv)
 if __name__ == "__main__":
     import modops_hostlock
     try:
-        with modops_hostlock.held("modops " + " ".join(sys.argv[1:2])): code = main()
+        if _skip_hostlock(sys.argv): code = main()
+        else:
+            with modops_hostlock.held("modops " + " ".join(sys.argv[1:2])): code = main()
     except modops_hostlock.HostLockError as exc:
         print(f"[hostlock] {exc}", file=sys.stderr)
         code = 3

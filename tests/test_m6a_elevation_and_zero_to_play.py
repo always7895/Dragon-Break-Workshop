@@ -265,6 +265,8 @@ class AutoHdrAudit(unittest.TestCase):
 class BootstrapCli(unittest.TestCase):
     def test_result_unverified_returns_nonzero_exit_code(self):
         import modops
+        self.assertTrue(modops._skip_hostlock(["modops.py", "optimize", "--os-only", "--no-elevate", "--result-file", "r.json"]))
+        self.assertFalse(modops._skip_hostlock(["modops.py", "optimize", "--apply"]))
         with tempfile.TemporaryDirectory(prefix="dbw-resunv-") as td:
             p = Path(td)
             (p / "profiles" / "Main").mkdir(parents=True)

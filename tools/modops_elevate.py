@@ -254,6 +254,7 @@ def elevate_os_optimize(action, *, profile, mo2=None, game_root=None, catalog=No
             if not restore_path: raise ElevationError("MISSING_RESTORE_PATH")
             argv += ["--restore-os", _clean(restore_path)]
         else: argv += [f"--{action}"] + (["--include-mpo"] if include_mpo else [])
+        res_path.write_text("", encoding="utf-8")  # keep caller-readable ACL when High-IL child writes in place
         if not verify_safe_result_path(res_path, host): return unverified(29)
         code = (launcher or _shell_execute)(py_exe, subprocess.list2cmdline(argv))
         if code == 22: return 22, {"status": "ELEVATION_DECLINED", "exit_code": 22}
