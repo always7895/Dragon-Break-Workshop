@@ -285,7 +285,7 @@ def nexus_query(query, variables):
             retry = exc.headers.get("Retry-After", "") if exc.headers else ""
             try: delay = float(retry)
             except (TypeError, ValueError): delay = 2**attempt
-            if not (delay == delay and abs(delay) < 1e9): delay = 2**attempt
+            if not (delay == delay and 0 < delay < 1e9): delay = 2**attempt
             if delay > 120: raise ModopsError(f"Nexus metadata API rate limited (Retry-After {int(delay)}s); resume later with --cache") from None
             _nexus_next_call = time.monotonic() + min(120, max(2, delay))
         except (urllib.error.URLError, OSError, ValueError) as exc:
@@ -5375,12 +5375,14 @@ def run_renew_command(args):
 def run_tier_expand_command(args):
     import modops_size as size, modops_sources as src
     ctx, target = Context(args), (args.size if args.size is not None else 2000)
+    up, tex, zero = (getattr(args, k, None) for k in ("include_tier_upgrades", "texture_tier", "zero_full_slots"))
     if args.plan_ceiling:
+        _req(not (args.curate_to is not None or args.curate or args.promote or args.execute or args.apply or args.include_4k or args.no_discover or up or tex or zero), "--plan-ceiling cannot combine with curation/promotion flags")
         rep = size.scale_ceiling_report(ctx)
         return _log_ret(json.dumps(rep, ensure_ascii=False, indent=2) if args.json else f"[tier-expand] scale ceiling: tier {rep['current_tier']} -> safe auto max {rep['safe_auto_max_tier']} (binding {rep['binding_limit']}); full {rep['full']}/{rep['full_cap']}, light {rep['light']}/{rep['light_cap']}, RefHandles {rep['ref_handles'] or '?'}/{rep['ref_handles_cap']}, hardware max {rep['hardware_recommended_max_tier'] or '?'}", 0)
-    up, tex, zero = (getattr(args, k, None) for k in ("include_tier_upgrades", "texture_tier", "zero_full_slots"))
     if args.curate_to is not None:
         _req(not (args.curate or args.promote or args.execute or args.size or args.output or args.evidence), "--curate-to cannot combine with --curate/--promote/--execute/--size/--output/--evidence")
+        _req(not (args.include_4k and tex and tex != "4K"), "--include-4k conflicts with --texture-tier")
         rep = src.curate_to_tier(ctx, args.curate_to, max_calls_per_wave=args.max_calls_per_wave, discover=not args.no_discover, click_output=args.click_output, apply=bool(args.apply), include_4k_upgrades=args.include_4k, cache_dir=args.cache, global_first=not args.no_global, global_sources_path=args.global_sources,
                                 include_tier_upgrades=bool(up), texture_tier=tex, zero_full_slots=bool(zero))
         click = rep.get("click_page") or {}

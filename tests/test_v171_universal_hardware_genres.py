@@ -53,9 +53,9 @@ class Config(unittest.TestCase):
         self.assertTrue({"SkyPatcher", "PBR", "SPID"} <= {r.get("term") for r in cats})
         pats = [re.compile(p, re.I) for p in cfg["exclude_patterns"]]
         hit = lambda s: any(p.search(s) for p in pats)
-        self.assertTrue(all(map(hit, ("CBBE Preset Lydia", "RaceMenu preset", "Character Preset", "ReShade", "Wabbajack modlist", "Savegame"))))
+        self.assertTrue(all(map(hit, ("CBBE Preset Lydia", "RaceMenu presets", "Character Preset", "ReShade preset", "Wabbajack modlist", "Savegame"))))
         names = [r["name"] for r in src.load_global_sources()["curated_entries"]]
-        self.assertEqual([], [n for n in names + ["SkyUI", "Interactive Plants SKSE"] if hit(n)])
+        self.assertEqual([], [n for n in names + ["SkyUI", "Interactive Plants SKSE", "ReShade Helper", "Safe on any modlist"] if hit(n)])
 
 
 class PickMain(unittest.TestCase):
@@ -204,6 +204,82 @@ class Curation(FakeMO2, unittest.TestCase):
                 modops.nexus_query("query { mods { nodes { modId } } }", {})
         self.assertIn("Retry-After 2800s", str(ctx.exception))
         slp.assert_not_called()
+        for bad_hdr in ("-5", "nan", "inf"):
+            modops._nexus_next_call = 0.0
+            err2 = urllib.error.HTTPError(modops.NEXUS_API, 429, "Too Many Requests", {"Retry-After": bad_hdr}, None)
+            with mock.patch("modops.urllib.request.urlopen", side_effect=err2), mock.patch("modops.time.sleep") as slp2:
+                with self.assertRaises(modops.ModopsError):
+                    modops.nexus_query("query { mods { nodes { modId } } }", {})
+            self.assertEqual(4, slp2.call_count)
+        modops._nexus_next_call = 0.0
+
+    def test_r2_hardening_8k_desc_cliff_cache_xss_and_cli_conflicts(self):
+        # P1-1: description pollution, 8K penalty, lexicographic tier > plugin, non-texture choose_file delegation
+        self.assertEqual(1, src._pick_main([
+            {"fileId": 1, "name": "Trees 1K", "description": "Downscaled from 4K", "category": "MAIN"},
+            {"fileId": 2, "name": "Trees 2K", "description": "Standard", "category": "MAIN"},
+        ], "1K")["fileId"])
+        self.assertEqual(1, src._pick_main([
+            {"fileId": 1, "name": "Tex 2K", "category": "MAIN"},
+            {"fileId": 2, "name": "Tex 4K", "category": "MAIN"},
+            {"fileId": 3, "name": "Tex 8K", "category": "MAIN"},
+        ], "2K")["fileId"])
+        self.assertEqual(1, src._pick_main([
+            {"fileId": 1, "name": "Tex 4K", "category": "MAIN"},
+            {"fileId": 2, "name": "Tex 8K PBR", "category": "MAIN"},
+        ], "4K")["fileId"])
+        self.assertEqual(1, src._pick_main([
+            {"fileId": 1, "name": "Tex 1K", "category": "MAIN"},
+            {"fileId": 2, "name": "Tex 2K (No ESP)", "category": "MAIN"},
+        ], "1K")["fileId"])
+        with mock.patch("modops_add.choose_file", return_value=({"fileId": 77, "name": "Mod AE"}, None)) as chf:
+            self.assertEqual(77, src._pick_main([{"fileId": 77, "name": "Mod AE", "category": "MAIN"}, {"fileId": 88, "name": "Mod SE", "category": "MAIN"}], "4K")["fileId"])
+            chf.assert_called_once()
+        # P1-2: monotonic 40-slot reserve cliff at full=203 on tier>=2500
+        self.ctx.profile_dir.mkdir(parents=True, exist_ok=True)
+        (self.ctx.profile_dir / "modops-hardware-report.json").write_text(json.dumps({"recommendations": {"texture_tier": "1K"}}), encoding="utf-8")
+        self.assertIsNone(src._resolve_texture_tier(self.ctx, "8K"))
+        with mock.patch("modops.plugin_budget", return_value={"full": 203, "light": 0}):
+            rep = src.curate_tier_batch(
+                self.ctx, 2500, target_count=50, max_calls=20, global_first=False, slots_path=self.slots,
+                query_fn=lambda q, _v=None: {"mods": {"nodes": [{"modId": 9100 + i, "name": f"Full{i}", "summary": "SE", "version": "1.0"} for i in range(4)]}},
+                files_fn=lambda m: [{"fileId": m * 10, "name": f"Full{m}.7z", "category": "MAIN", "version": "1.0"}],
+                contents_fn=lambda m, f: [{"modId": m, "filePath": f"Full{m}.esp"}],
+            )
+        self.assertEqual(1, rep["count"])  # 204 - 203 == 1 full slot max, never breaches 204!
+        # P1-3: cache invalidates fileid when texture_tier changes
+        cfile = self.base / "tier-2000.cache.json"
+        seen_files = []
+        fmap = lambda m: [{"fileId": 10, "name": "Rock 1K", "category": "MAIN"}, {"fileId": 40, "name": "Rock 4K", "category": "MAIN"}]
+        q1 = lambda q, _v=None: {"mods": {"nodes": [{"modId": 9201, "name": "Rock", "summary": "SE", "version": "1.0"}]}}
+        r4 = src.curate_tier_batch(self.ctx, 2000, target_count=1, max_calls=10, global_first=False, slots_path=self.slots, cache_path=cfile, texture_tier="4K", query_fn=q1, files_fn=fmap, contents_fn=lambda m, f: seen_files.append(f) or [])
+        r1 = src.curate_tier_batch(self.ctx, 2000, target_count=1, max_calls=10, global_first=False, slots_path=self.slots, cache_path=cfile, texture_tier="1K", query_fn=q1, files_fn=fmap, contents_fn=lambda m, f: seen_files.append(f) or [])
+        self.assertEqual((40, 10), (r4["entries"][0]["fileid"], r1["entries"][0]["fileid"]))
+        # P1-4: unverified extra .esp in global source cannot bypass zero_full_slots
+        gpath = self.base / "g_esl.json"
+        gpath.write_text(json.dumps({"schema": "modops.global-sources.v1", "curated_entries": [
+            {"name": "QuestA", "kind": "github", "platform": "github", "repo": "auth/QuestA", "category": "Core", "plugins": ["A.esp"], "esl": True, "plugins_verified": True}
+        ]}), encoding="utf-8")
+        rel = lambda repo: {"tag_name": "v1", "assets": [{"name": "a.zip", "digest": "sha256:" + "ab" * 32, "browser_download_url": f"https://github.com/{repo}/releases/download/v1/a.zip"}]}
+        rg = src.curate_tier_batch(self.ctx, 2000, target_count=1, discover=False, zero_full_slots=True, global_sources_path=gpath, slots_path=self.slots, github_fn=rel, inspect_plugins_fn=lambda _r, _p: ["A.esp", "UnexpectedFull.esp"])
+        self.assertEqual(0, rg["count"])
+        # P2-1: javascript: URI stripped to safe Nexus https:// URL; safe Object.create(null) + auxclick
+        xss_page = self.base / "xss.html"
+        src.write_click_list_html(xss_page, "XSS", [{"modid": 42, "fileid": 99, "name": "Bad", "url": "javascript:alert(1)"}])
+        htxt = xss_page.read_text(encoding="utf-8")
+        self.assertNotIn("javascript:", htxt)
+        self.assertIn("https://www.nexusmods.com/skyrimspecialedition/mods/42?tab=files&amp;file_id=99", htxt)
+        self.assertIn("Object.create(null)", htxt)
+        self.assertIn("auxclick", htxt)
+        # P2-2 & P2-3: --plan-ceiling + --include-4k/--texture-tier conflicts
+        base = SimpleNamespace(size=None, plan_ceiling=True, curate_to=None, curate=False, promote=False, execute=False, apply=False,
+                               include_4k=False, no_discover=False, max_calls_per_wave=120, click_output=None, cache=None, no_global=False,
+                               global_sources=None, json=False, output=None, evidence=None, include_tier_upgrades=False, texture_tier="1K",
+                               zero_full_slots=False)
+        with mock.patch.object(modops, "Context", return_value=self.ctx), self.assertRaises(modops.ModopsError):
+            modops.run_tier_expand_command(base)
+        with mock.patch.object(modops, "Context", return_value=self.ctx), self.assertRaises(modops.ModopsError):
+            modops.run_tier_expand_command(SimpleNamespace(**{**vars(base), "plan_ceiling": False, "curate_to": 2500, "include_4k": True, "texture_tier": "1K"}))
 
 
 if __name__ == "__main__":

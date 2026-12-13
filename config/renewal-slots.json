@@ -281,7 +281,7 @@
     {"nexus_category": "Dungeons", "category": "9 Quests, new lands, dungeons, followers", "quota": 20},
     {"nexus_category": "Followers & Companions", "category": "9 Quests, new lands, dungeons, followers", "quota": 20},
     {"nexus_category": "Locations - New", "category": "9 Quests, new lands, dungeons, followers", "quota": 20},
-    {"nexus_category": "Locations - Enhanced", "category": "3 Textures: landscape, architecture, clutter", "quota": 15},
+    {"nexus_category": "Locations - Enhanced", "category": "9 Quests, new lands, dungeons, followers", "quota": 15},
     {"nexus_category": "Player Homes", "category": "9 Quests, new lands, dungeons, followers", "quota": 10},
     {"nexus_category": "Hair and Face", "category": "6 NPC and creature appearance, AI, behaviour", "quota": 15},
     {"nexus_category": "Clothing and Accessories", "category": "11 Armour, weapons, items (distributed by SPID/KID)", "quota": 15},
@@ -298,8 +298,7 @@
     "\\b1\\.5\\.97\\s+only\\b",
     "\\bENB\\s+only\\b",
     "\\b(?:CHS|Simplified Chinese|Trad(?:itional)?\\s+Chinese\\s+translation)\\b",
-    "\\b(?:racemenu|cbbe|bodyslide|char(?:acter)?|face)\\s+preset\\b",
-    "\\b(?:save\\s*game|savegame|reshade|enb\\s+preset)\\b",
-    "\\b(?:wabbajack|modlist)\\b"
+    "\\b(?:racemenu|cbbe|bodyslide|char(?:acter)?|face|enb|reshade)\\s+presets?\\b",
+    "\\b(?:savegames?|wabbajack\\s+modlists?)\\b"
   ]
 }
