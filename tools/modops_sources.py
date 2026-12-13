@@ -539,7 +539,7 @@ def resolve_preferred_source(entry, *, mirrors=None, github_fn=None, prefer_non_
                     "platform": entry.get("platform") or classify_community_url(url)[2],
                     **({"repo": repo} if repo else {}), "tag": tag, "archive": arc, "url": url, "sha256": sha}
     if ek in _FORGES: return {**fb, "reason": "UNPINNED_DIRECT_MIRROR"}
-    mir = {} if (repo or ek == "huggingface" or entry.get("platform") == "huggingface") else _mirror_for(entry, load_direct_mirrors() if mirrors is None else mirrors) or {}
+    mir = _mirror_for(entry, load_direct_mirrors() if mirrors is None else mirrors) or {}
     hf = "huggingface" if entry.get("platform") == "huggingface" else None  # an installed HF pin is kind direct
     mk = mir.get("kind") or hf or (ek if ek in ("github", "huggingface", "direct") else None)
     if mk in ("direct", *_FORGES) and isinstance(murl := mir.get("url"), str):
@@ -550,7 +550,7 @@ def resolve_preferred_source(entry, *, mirrors=None, github_fn=None, prefer_non_
             return {**keep, "source_policy": PREFERRED, "kind": "direct", "platform": mir.get("platform") or classify_community_url(murl)[2],
                     "tag": mtag, "archive": marc, "url": murl, "sha256": msha}
         return {**fb, "reason": "UNPINNED_DIRECT_MIRROR"}
-    if mk == "huggingface" and (hrepo := repo or mir.get("repo")):
+    if mk == "huggingface" and (hrepo := mir.get("repo") or repo):
         rtype = mir.get("repo_type") or entry.get("repo_type") or "models"
         if (rx := _rx(mir.get("asset_regex") or entry.get("asset_regex"))) is None: return {**fb, "repo": hrepo, "reason": "BAD_ASSET_REGEX"}
         info = _hf_latest(hrepo, repo_type=rtype, http_json=http_json)
@@ -567,7 +567,7 @@ def resolve_preferred_source(entry, *, mirrors=None, github_fn=None, prefer_non_
         if not (re.fullmatch(r"[0-9a-f]{64}", oid) and not _bad_rt(f"{tag} {name}") and classify_community_url(dl)[0] == "auto_direct"):
             return {**fb, "repo": hrepo, "reason": "UNPINNED_RELEASE_ASSET"}
         return {**keep, "source_policy": PREFERRED, "kind": "direct", "platform": "huggingface", "repo": hrepo, "tag": tag, "archive": name, "url": dl, "sha256": oid}
-    if not (repo := repo or mir.get("repo")): return fb
+    if not (repo := mir.get("repo") or repo): return fb
     if (rx := _rx(mir.get("asset_regex") or entry.get("asset_regex"))) is None: return {**fb, "repo": repo, "reason": "BAD_ASSET_REGEX"}
     rel = (github_fn or _gh_latest)(repo)
     rel = rel if isinstance(rel, dict) else {}

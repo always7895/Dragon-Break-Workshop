@@ -2132,7 +2132,7 @@ def run_health_command(args):
     elif cmd == "diagnose-crash": res = lg.diagnose_crash_log(args.log or (st.latest_crash(ctx) or {}).get("log"))
     else: res = lg.inspect_save_health(ctx)
     steps = [s.get("result") or s for s in (res.get("os") or res).get("steps") or ()] if cmd == "optimize" else ()
-    el_bad = cmd == "optimize" and (res.get("os") or res).get("elevation") in ("ELEVATION_DECLINED", "ELEVATION_FAILED", "ELEVATION_REQUIRED_NONINTERACTIVE", "ELEVATION_ALREADY_USED")
+    el_bad = cmd == "optimize" and bool((res.get("os") or res).get("elevation"))
     rc = int(el_bad or any(s.get("status") in ("FAILED", "NEEDS_ELEVATION") for s in steps) or (cmd == "save-health" and res.get("status") == "FAIL"))
     if args.json: return _log_ret(json.dumps(res, ensure_ascii=False, indent=1, default=str), rc)
     lines = [f"[compact-esl] full {res['full_active']}: direct {res['direct_esl_safe']}, compactable {res['compactable_esl']}, slots freed {res['potential_slots_freed']}; ineligible {res['reasons']}"] + ([f"[compact-esl] applied: {res['compacted']} compacted, {len(res['skipped']) + len(res['applied']) - res['compacted']} skipped; snapshot {res['snapshot']}"] if "applied" in res else []) if cmd == "compact-esl" else modops_audit.doctor_lines(res) if cmd == "doctor" else _optimize_lines(res) if cmd == "optimize" else [f"[{cmd}] {res['status']} {res.get('module') or res.get('reason') or ''} {[h['code'] for h in res.get('hints') or ()]}"] if cmd == "diagnose-crash" else [f"[save-health] {res['status']}: {len(res['saves'])} save(s)"] + [f"[save-health] {r['status']} {Path(r['file']).name}: {r['reasons']}" for r in res["saves"] if r["status"] != "PASS"]

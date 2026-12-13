@@ -263,6 +263,15 @@ class AutoHdrAudit(unittest.TestCase):
 
 
 class BootstrapCli(unittest.TestCase):
+    def test_result_unverified_returns_nonzero_exit_code(self):
+        import modops
+        with tempfile.TemporaryDirectory(prefix="dbw-resunv-") as td:
+            p = Path(td)
+            (p / "profiles" / "Main").mkdir(parents=True)
+            with mock.patch.object(modops, "_run_optimize", return_value={"elevation": "RESULT_UNVERIFIED", "exit_code": 29}), \
+                 mock.patch("builtins.print"):
+                self.assertEqual(1, modops.main(["optimize", "--profile", "Main", "--mo2", str(p), "--elevate", "--os-only", "--json"]))
+
     def test_dangling_profile_flag_stops_before_provisioning(self):
         with mock.patch.object(bs, "provision", side_effect=AssertionError("provisioned")), mock.patch("sys.stderr"):
             self.assertEqual(2, bs.main(["go", "--profile"]))

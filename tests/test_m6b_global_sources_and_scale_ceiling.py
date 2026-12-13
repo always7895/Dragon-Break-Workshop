@@ -352,6 +352,28 @@ class ScaleCeiling(unittest.TestCase):
         self.assertEqual((1500, 2000, 2000, "hardware"),
                          tuple(rep[k] for k in ("current_tier", "next_tier", "safe_auto_max_tier", "binding_limit")))
 
+    def test_direct_mirror_keeps_asset_regex_and_repo_type_on_prefer_fresh(self):
+        import modops_sources as src
+        sha = "a" * 64
+        rev = "b" * 40
+        entry = {"name": "HF Pack", "kind": "direct", "platform": "huggingface", "modid": 77777,
+                 "repo": "old/repo", "version": "oldtag123456",
+                 "url": f"https://huggingface.co/datasets/old/repo/resolve/{'0'*40}/Pack-AE.7z", "sha256": "1" * 64}
+        mirrors = [{"modid": 77777, "kind": "huggingface", "repo": "new/repo", "repo_type": "datasets",
+                    "asset_regex": r"Pack-AE\.7z"}]
+        seen = []
+        def fake_hf(url, **_kw):
+            seen.append(url)
+            return {"sha": rev, "siblings": [
+                {"rfilename": "Pack-SE.7z", "lfs": {"oid": sha}},
+                {"rfilename": "Pack-AE.7z", "lfs": {"oid": sha}},
+            ]}
+        ups = src.check_mirror_updates([entry], mirrors=mirrors, http_json=fake_hf)
+        self.assertEqual(1, len(ups))
+        self.assertIn("/api/datasets/new/repo", seen[0])
+        self.assertEqual(("direct", rev[:12], "Pack-AE.7z"),
+                         (ups[0]["source"], ups[0]["available"], ups[0]["mirror"]["archive"]))
+
 
 if __name__ == "__main__":
     unittest.main()

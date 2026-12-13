@@ -69,6 +69,9 @@ namespace DragonBreak {
             foreach (string prefix in KeyPrefixes) if (upper.StartsWith(prefix, StringComparison.Ordinal)) return false;
             return true; }
         internal static bool IsBuiltIn(string harness) { return Array.IndexOf(BuiltInHarnesses, harness) >= 0; }
+        internal static bool IsCloudPreset(string id) {
+            foreach (ModelPreset p in CloudPresets) if (p.Id == id && p.Id != "custom") return true;
+            return false; }
         // Presets the CLI knows only as "custom".
         internal static string CliPreset(string id) { return id == "custom-local" ? "custom" : id; }
 
@@ -76,12 +79,14 @@ namespace DragonBreak {
                 string baseUrl, string model, string keyEnv, bool allowPaid, bool vision, IList<string> jobs) {
             if (!string.IsNullOrEmpty(keyEnv) && !IsEnvName(keyEnv))
                 throw new ArgumentException("API key env var name must match ^[A-Z][A-Z0-9_]{2,63}$ and not be reserved");
-            var a = new List<string> { "--add-provider", CliPreset(preset), "--name", Need(name, "name"),
+            bool cloud = IsCloudPreset(preset);
+            string cliPreset = (cloud && string.IsNullOrEmpty(keyEnv)) ? "custom" : CliPreset(preset);
+            var a = new List<string> { "--add-provider", cliPreset, "--name", Need(name, "name"),
                 "--protocol", Need(protocol, "protocol"), "--base-url", Need(baseUrl, "base URL") };
             if (!string.IsNullOrEmpty(model)) { a.Add("--model"); a.Add(model); }
             if (!string.IsNullOrEmpty(keyEnv)) { a.Add("--api-key-env"); a.Add(keyEnv); }
             // Explicit both ways, so unticking "Allow paid API" clears allow_paid in the saved provider.
-            if (!string.IsNullOrEmpty(keyEnv) || allowPaid) a.Add(allowPaid ? "--allow-paid" : "--no-allow-paid");
+            if (cloud || !string.IsNullOrEmpty(keyEnv) || allowPaid) a.Add(allowPaid ? "--allow-paid" : "--no-allow-paid");
             return Tail(a, vision, jobs); }
         internal static List<string> BuildAddHarnessArgs(string preset, string name, string executable,
                 string argvJson, string model, bool vision, IList<string> jobs) {
@@ -203,6 +208,10 @@ namespace DragonBreak {
             p = string.Join(" ", BuildAddProviderArgs("openai", "openai", "openai", "https://api.openai.com/v1", "gpt-5",
                 "OPENAI_API_KEY", false, false, null));
             Check(p.Contains("--api-key-env OPENAI_API_KEY --no-allow-paid --no-vision"), "unticked paid gate: " + p);
+            p = string.Join(" ", BuildAddProviderArgs("openai", "proxy", "openai", "https://proxy.example/v1", "gpt-5",
+                "", false, false, null));
+            Check(p.StartsWith("--add-provider custom ", StringComparison.Ordinal) && p.Contains("--no-allow-paid") &&
+                  !p.Contains("--api-key-env"), "cloud preset cleared keyEnv downgrades to custom: " + p);
             Throws(delegate { BuildAddProviderArgs("openai", "o", "openai", "https://x", "", "sk-proj-abc123", true, false, null); },
                    "raw key refused as env name");
             Check(!IsEnvName("sk-abc") && !IsEnvName("AIzaSyX-1") && IsEnvName("OPENAI_API_KEY"), "env name regex");
