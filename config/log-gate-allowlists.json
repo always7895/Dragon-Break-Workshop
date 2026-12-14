@@ -232,15 +232,23 @@
    "reason": "Assorted Behavior Fixes edits a first person variable value that a later patch already changed; the other 91 nodes of the patch apply and the ABF_EEM verify rule passes"
   },
   {
+   "pattern": "^WARN : Dispatcher > Mod \\\"USSEP Behaviour Patch\\\" > PackFile \\\"defaultmale~0_master\\\" > Apply > FAILED > Remove Element at #(0755/triggers/Element[03]|0768/triggers/Element[02])$",
+   "reason": "T7 Run 11: the USSEP patch's #0755 and #0768 trigger removals are identical (after the mod code) to the built-in Pandora Nemesis Base patch, which applies first, so the elements are already gone; the patch's other nodes (#0748, 1hm_behavior, _1stperson) still apply"
+  },
+  {
    "pattern": "^WARN : Validator > defaultfemale~1hm_behavior > Duplicate Event > (Voice_SpellFire_Event|PIE|Collision_Cancel|Collision_AttackEnd) > Index > [0-9]+ > SKIPPED",
    "reason": "Two patches declare the same event in the shared 1hm_behavior graph; Pandora keeps the first and skips the duplicate"
+  },
+  {
+   "pattern": "^WARN : Validator > (defaultmale|defaultfemale)~magicbehavior > Duplicate Variable > bAllowRotation > Index > [0-9]+ > SKIPPED",
+   "reason": "T7 Run 11: TK Dodge RE (tkuc) and Enemy Magelock (altmag) both declare bAllowRotation in magicbehavior #0077; Pandora keeps the first and skips the duplicate"
   },
   {
    "pattern": "^WARN : FNIS Parser > Scan FNIS Animations > (male|female|horse_rider|dlc01|TKDodge|Precision|OpenAnimationReplacer|NickNak|DynamicAnimationReplacer) in (defaultmale|defaultfemale) > FAILED",
    "reason": "FNIS style folder scan (horse_rider, male, female, dlc01 and the OAR, DAR, Precision, NickNak and TKDodge folders) finds no FNIS list file; these animations load through OAR instead"
   },
   {
-   "pattern": "^WARN : FNIS Parser > ProcessFNISAnimationsCreature > (_1stperson/DynamicAnimationReplacer in firstperson|_1stperson/OpenAnimationReplacer in firstperson|atronachfrost/DynamicAnimationReplacer in atronachfrostproject|benthiclurker/openAnimationReplacer in benthiclurkerproject|canine/DynamicAnimationReplacer in dogproject|canine/DynamicAnimationReplacer in wolfproject|canine/OpenAnimationReplacer in dogproject|canine/OpenAnimationReplacer in wolfproject|dragon/OpenAnimationReplacer in dragonproject|draugr/dlc01 in draugrproject|draugr/dlc01 in draugrskeletonproject|falmer/openAnimationReplacer in falmerproject|giant/openAnimationReplacer in giantproject|goat/DynamicAnimationReplacer in goatproject|riekling/openAnimationReplacer in rieklingproject|vampirelord/DynamicAnimationReplacer in vampirelord) > FAILED",
+   "pattern": "^WARN : FNIS Parser > ProcessFNISAnimationsCreature > (_1stperson/DynamicAnimationReplacer in firstperson|_1stperson/OpenAnimationReplacer in firstperson|atronachfrost/DynamicAnimationReplacer in atronachfrostproject|benthiclurker/openAnimationReplacer in benthiclurkerproject|canine/DynamicAnimationReplacer in dogproject|canine/DynamicAnimationReplacer in wolfproject|canine/OpenAnimationReplacer in dogproject|canine/OpenAnimationReplacer in wolfproject|dragon/OpenAnimationReplacer in dragonproject|draugr/dlc01 in draugrproject|draugr/dlc01 in draugrskeletonproject|falmer/openAnimationReplacer in falmerproject|giant/openAnimationReplacer in giantproject|goat/DynamicAnimationReplacer in goatproject|riekling/openAnimationReplacer in rieklingproject|vampirelord/DynamicAnimationReplacer in vampirelord|_1stperson/dlc01 in firstperson|_1stperson/NickNak in firstperson|draugr/DynamicAnimationReplacer in draugrproject|draugr/OpenAnimationReplacer in draugrproject|draugr/DynamicAnimationReplacer in draugrskeletonproject|draugr/OpenAnimationReplacer in draugrskeletonproject|frostbitespider/OpenAnimationReplacer in frostbitespiderproject|troll/OpenAnimationReplacer in trollproject|werewolfbeast/OpenAnimationReplacer in werewolfbeastproject) > FAILED",
    "reason": "Creature OAR and DAR folders hold no FNIS list file; they are read by OAR, not by FNIS"
   },
   {
@@ -859,6 +867,41 @@
     {
      "event": "Collision_Cancel",
      "graph": "DragonBehavior.hkb",
+     "kind": "event"
+    }
+   ]
+  },
+  {
+   "reason": "T7 Run 11: the events are already in the graph, so BDI 0.1.3 refuses the duplicate. attackStart is a vanilla event of 0_Master, HorseBehavior, 1HM_Behavior and BashBehavior (Directional Movement Keys BDI asks only for notify); DisableShieldAdjustment and EnableShieldAdjustment are added to 0_Master by the Dual Wielding Unlocker Pandora patch (dwulkr #0106), which ships the same events as BDI json; both strings are present in the Pandora Output 0_Master.hkx",
+   "pairs": [
+    {
+     "event": "attackStart",
+     "graph": "0_Master.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "attackStart",
+     "graph": "HorseBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "attackStart",
+     "graph": "1HM_Behavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "attackStart",
+     "graph": "BashBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "DisableShieldAdjustment",
+     "graph": "0_Master.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "EnableShieldAdjustment",
+     "graph": "0_Master.hkb",
      "kind": "event"
     }
    ]

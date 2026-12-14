@@ -126,7 +126,7 @@ class LogGatesAndVisionTests(unittest.TestCase):
                 "WARN : FNIS Parser > ProcessFNISAnimationsCreature > draugr/dlc01 in draugrproject > FAILED",
                 "WARN : FNISAA to OAR Builder > Missing animation file > meshes/actors/character/animations/XPMSE/xpe0_mt_sprintforward.hkx> SKIPPED"]) + "\n", ALLOW)
             pairs = gates.bdi_baseline_pairs(ALLOW)
-            self.assertTrue((live["allowlisted"], live["unlisted_count"], len(pairs)) == (6, 0, 119) and all(pairs.values()) and all(i.get("reason") for i in ALLOW["pandora_warn_allowlist"]))
+            self.assertTrue((live["allowlisted"], live["unlisted_count"], len(pairs)) == (6, 0, 125) and all(pairs.values()) and all(i.get("reason") for i in ALLOW["pandora_warn_allowlist"]))
             spec = json.loads((ROOT / "config/modlist-catalog.json").read_text(encoding="utf-8"))["pandora_patches"]
             codes = ["abeef", "bseaf", "colisc", "gpma", "slwspr", "tpbgfx"]
             self.assertTrue(all(spec["verify"][c].get("graphs") or spec["verify"][c].get("key_strings") or spec["verify"][c].get("no_check") for c in codes))
