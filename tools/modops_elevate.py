@@ -3,7 +3,7 @@
 Nothing is staged before UAC: the prompt carries only source paths and their SHA-256 pins.
 The elevated -EncodedCommand stub seals %SystemRoot%\\Temp\\dbw-<128-bit random> (SYSTEM +
 Administrators only), copies and re-hashes the ps1 there and runs only that copy."""
-import base64, ctypes, hashlib, json, os, re, shutil, subprocess, sys, tempfile, time, uuid
+import base64, ctypes, hashlib, json, ntpath, os, re, shutil, subprocess, sys, tempfile, time, uuid
 from pathlib import Path
 from types import SimpleNamespace
 ELEVATED_CHECKS = ("vcredist", "dotnet_desktop", "defender_exclusions", "pagefile", "long_paths", "wer", "bethesda_registry")
@@ -218,7 +218,8 @@ def powershell_exe():
     return Path(buf.value, "WindowsPowerShell", "v1.0", "powershell.exe")
 def launch_elevated(ps1, task_path, task_sha, *, rollback=False): return _shell_execute(powershell_exe(), elevated_args(ps1, _sha256(ps1), task_path, task_sha, rollback=rollback))
 def _clean(val):
-    if str(val).startswith(("\\\\", "//")): raise ElevationError(f"UNSAFE_PATH: {val!r}")
+    raw = str(val).replace("/", "\\")  # mixed-slash prefixes are UNC too: refuse before resolve() can probe SMB
+    if raw.startswith("\\\\") or ntpath.splitdrive(raw)[0].startswith("\\\\"): raise ElevationError(f"UNSAFE_PATH: {val!r}")
     try: s = str(Path(val).resolve())
     except OSError: raise ElevationError(f"UNSAFE_PATH: {val!r}") from None
     if not SAFE_RE.match(s): raise ElevationError(f"UNSAFE_PATH: {s!r}")

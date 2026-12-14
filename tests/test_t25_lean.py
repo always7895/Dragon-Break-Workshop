@@ -53,11 +53,11 @@ class QaEvidenceTests(LeanBase, unittest.TestCase):
 class BackupTests(LeanBase, unittest.TestCase):
     make = lambda self, prefix, count: [touch(self.ctx.backup / f"{prefix}-20261101T0000{i:02d}Z-aaaa{i:02d}" / "manifest.json").parent for i in range(count)]
     def test_backup_retention_protection_and_prune_plan(self):
-        snaps, saves = self.make("snapshot", 6), self.make("saves", 8)
+        snaps, saves = self.make("snapshot", 8), self.make("saves", 8)
         rep = self.lean()
-        self.assertEqual(([False] * 3 + [True] * 3, [False] * 3 + [True] * 5, 3, 5), ([p.exists() for p in snaps], [p.exists() for p in saves], rep["kept"]["snapshots"], rep["kept"]["save_backups"]))
+        self.assertEqual(([False] * 3 + [True] * 5, [False] * 3 + [True] * 5, 5, 5), ([p.exists() for p in snaps], [p.exists() for p in saves], rep["kept"]["snapshots"], rep["kept"]["save_backups"]))
         self.setUp()
-        snaps = self.make("snapshot", 6)
+        snaps = self.make("snapshot", 8)
         (self.ctx.profile_dir / "modops-tune.json").write_text(json.dumps({"snapshot": str(snaps[0])}), encoding="utf-8")
         self.lean()
         self.assertTrue(snaps[0].exists() and not snaps[1].exists())
@@ -67,7 +67,7 @@ class BackupTests(LeanBase, unittest.TestCase):
         self.lean()
         self.assertTrue(saves[0].exists() and not saves[1].exists())
         self.setUp()
-        snaps = self.make("snapshot", 6)
+        snaps = self.make("snapshot", 8)
         self.ctx._extra_snapshots = [snaps[1]]
         self.lean(protect=[snaps[0]])
         self.assertTrue(snaps[0].exists() and snaps[1].exists() and not snaps[2].exists())
@@ -113,7 +113,7 @@ class OwnershipAndFailureTests(LeanBase, unittest.TestCase):
         self.assertEqual((False, True, "OUTSIDE_OWNED_ROOT", False), (state.remove(victim, self.ctx.backup, "x"), victim.exists(), state.failed[0]["error"], state.remove(self.ctx.backup, self.ctx.backup, "x")))
         folder = self.ctx.backup / "snapshot-20261101T000001Z-aaaaaa"
         touch(folder / "manifest.json")
-        for i in range(2, 6): touch(self.ctx.backup / f"snapshot-20261101T00000{i}Z-aaaaaa" / "m.json")
+        for i in range(2, 7): touch(self.ctx.backup / f"snapshot-20261101T00000{i}Z-aaaaaa" / "m.json")
         with mock.patch("modops_lean.shutil.rmtree", side_effect=PermissionError("locked")): r_err = self.lean()
         self.assertEqual((True, "PermissionError", 0), (folder.exists(), r_err["failed"][0]["error"], r_err["removed_files"]))
         self.setUp()

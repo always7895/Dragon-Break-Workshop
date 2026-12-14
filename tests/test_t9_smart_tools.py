@@ -177,6 +177,7 @@ class GeneratorAndOtherSmartToolsTests(FakeMO2, unittest.TestCase):
         (self.ctx.profile_dir / "modlist.txt").write_text("+ModOps - Face Forward\n+ModOps - CHT Fill\n+ModOps - Conflict Patch\n-ModOps Generated 001_separator\n+DynDOLOD Output - E115\n+TexGen Output - E114\n+xLODGen Terrain Output - E113\n+Grass Cache\n+First\n+Second\n", encoding="utf-8")
         self.generate(both, body={"b": "1"})
         self.assertEqual((["Pandora", "PGPatcher"], ["RAN", "CURRENT"], ["RAN", "CURRENT"]), (self.runs, decisions(self.ctx, "Pandora"), decisions(self.ctx, "PGPatcher")))
+        (self.mo2 / "mods" / "RealThird" / "meshes").mkdir(parents=True)  # a mod that ships generator inputs
         (self.ctx.profile_dir / "modlist.txt").write_text("+First\n+Second\n+RealThird\n", encoding="utf-8")
         self.generate(both, body={"b": "1"})
         self.assertEqual(4, len(self.runs))

@@ -1,5 +1,20 @@
 {
   "schema": "modops.renewal-slots.v1",
+  "policy": {"quality_first": true, "min_fps_floor": 60, "prefer_resolution_order": ["8K", "4K", "PBR", "2K", "1K"], "require_runtime_compat": "1.7.104",
+    "staleness_months": 18, "hardware_ceiling_maximize": true, "auto_replace_stale_same_category": true},
+  "upgrade_chains": [
+    {"id": "dar-to-oar", "legacy": "^Dynamic Animation Replacer\\b", "successor": "\\bOpen Animation Replacer\\b"},
+    {"id": "fnis-nemesis-to-pandora", "legacy": "^(?:Fores New Idles in Skyrim|FNIS (?:SE|Behavior|Creature Pack|PCEA2)|Nemesis Unlimited Behaviou?r Engine)\\b", "successor": "\\bPandora Behaviou?r Engine\\b"},
+    {"id": "mco-skysa-to-bfco", "legacy": "^(?:Attack - MCO|Modern Combat Overhaul|Dodge - MCO|DMCO|SkySA|Skyrim Souls Attack)\\b", "successor": "\\bBFCO\\b"},
+    {"id": "power-attack-to-bfco", "legacy": "^(?:For Honor Power Attacks?|Simple Power Attacks?|Power Attack Key NG)\\b", "successor": "\\bBFCO\\b"},
+    {"id": "enb-evlas-to-community-shaders", "legacy": "^(?:Enhanced Volumetric Lighting and Shadows|EVLaS|ENB Light|ENB Helper SE|Particle Patch for ENB)\\b", "successor": "\\bCommunity Shaders\\b"},
+    {"id": "controlmap-to-kontrol", "legacy": "^[^\\n]{0,40}?\\bcontrol ?map(?:\\.txt)?\\b(?![^\\n]{0,40}?\\b(?:AE|Kontrol)\\b)", "successor": "\\bKontrol\\b"},
+    {"id": "legacy-textures-to-pbr-parallax", "legacy": "^(?:Skyrim HD(?: SE| - 2K Textures)?|Skyrim 2019|Skyrim 202X Downscale|Tamriel Retextured|MystiriousDawn's HD Skyrim Overhaul|Optimized SSE Textures|Septentrional Landscapes|Tamrielic Textures)\\b", "successor": "\\b(?:Complex Parallax|Complex Material|PBR)\\b"},
+    {"id": "legacy-face-skin-to-high-poly", "legacy": "^(?:EBD SSE|EveryBody'?s Different)\\b", "successor": "\\b(?:High[- ]Poly Head|EasyNPC)\\b"},
+    {"id": "legacy-lighting-to-lux", "legacy": "^(?:Enhanced Lights and FX|ELFX|Relighting Skyrim|Luminosity Lighting Overhaul|Ultimate Lighting Overhaul|Window Shadows)\\b", "successor": "\\bLux\\b"},
+    {"id": "nsf-to-crash-logger", "legacy": "^\\.NET Script Framework\\b", "successor": "\\bCrash Logger\\b"},
+    {"id": "hdt-smp-to-fsmp", "legacy": "^HDT-SMP \\(Skinned Mesh Physics\\)", "successor": "\\b(?:FSMP|Faster HDT-SMP)\\b"}
+  ],
   "slots": [
     {
       "slot_id": "animation-replacer",
@@ -308,6 +323,15 @@
     "(?s:^(?=.*\\b(?:Spanish|German|French|Russian|Polish|Portuguese|PT-?BR|Dutch|Japanese|Korean|Italian|Simplified Chinese)\\s*(?:\\(S\\)|translation|tradu[cç]|traduzione|vertaa?l)).*(?:^|[!?\\n]|\\.(?!\\S))(?:(?!\\b(?:(?:includes?|supports?|bundled with)\\b[^.!?\\n]{0,80}\\btranslations)\\b)(?:[^.!?\\n]|\\.(?=\\S)))*\\b(?:Spanish|German|French|Russian|Polish|Portuguese|PT-?BR|Dutch|Japanese|Korean|Italian|Simplified Chinese)\\s*(?:\\(S\\)|translation|tradu[cç]|traduzione|vertaa?l))",
     "\\b(?:Tradu[cç][aã]o|Traducci[oó]n|Traduction|Traduzione|[ÜU]bersetzung|Unofficial Chinese Translation)\\b",
     "(?s:^(?!.*\\b16:9\\b).*(?:\\bultra-?wide\\b|\\b(?:21|32):9\\b))|\\bWidescreen Fix\\b",
-    "(?s:^(?!.*\\b(?:CHT|Traditional Chinese)\\b)(?:(?=.*\\bSovngarde\\b).*(?:^|[!?\\n]|\\.(?!\\S))(?:(?!\\b(?:replaces?|replacements? for)\\b)(?:[^.!?\\n]|\\.(?=\\S)))*\\bFont\\b(?!\\s+of\\b)|.*\\bFont Overhaul\\b))"
+    "(?s:^(?!.*\\b(?:CHT|Traditional Chinese)\\b)(?:(?=.*\\bSovngarde\\b).*(?:^|[!?\\n]|\\.(?!\\S))(?:(?!\\b(?:replaces?|replacements? for)\\b)(?:[^.!?\\n]|\\.(?=\\S)))*\\bFont\\b(?!\\s+of\\b)|.*\\bFont Overhaul\\b))",
+    "(?-i:\\b(?:OUTDATED|DEPRECATED|OBSOLETE|DISCONTINUED|ABANDONED)\\b)|[\\[(](?:outdated|deprecated|obsolete|discontinued|legacy|old(?: version)?|redundant)[\\])]|\\bno longer (?:supported|maintained|updated)\\b",
+    "(?s:^(?!.*\\bSteam\\b)(?=.*\\bGOG\\b).*?(?:\\bGOG\\s+(?:only|version|edition|exclusive|build|release)\\b|\\bfor\\s+(?:the\\s+)?GOG\\b|[\\[(]GOG(?:\\s+only)?[\\])]))",
+    "\\b1\\.6\\.(?:353|640|659|1130|1170)\\s+only\\b",
+    "^(?:For Honor Power Attacks?|Simple Power Attacks?|Power Attack Key NG)\\b",
+    "(?s:^(?!.*\\b(?:CHT|Traditional Chinese)\\b)(?:(?:Improvement Names(?: Customized)?|Unique Region Names|Book Names(?: SkyPatcher)?|Better Names|Soul Gem Universal Sorting)\\b|.*?\\b(?:requires?|needs|for)\\s+(?:the\\s+)?(?:NPCs Names Distributor|NND)\\b))",
+    "^(?:Enhanced Volumetric Lighting and Shadows|EVLaS)\\b|\\b(?:requires?|needs)\\s+(?:EVLaS|Enhanced Volumetric Lighting and Shadows)\\b",
+    "^Paraglider\\b[^\\n]{0,60}?\\b(?:no[- ]?esps?|esp[- ]?less|without (?:an?\\s+|the\\s+)?esp)\\b",
+    "(?s:^(?!.*\\b(?:Kontrol|AE|1\\.6\\.\\d+|1\\.7\\.\\d+)\\b).*?\\bcontrol ?map(?:\\.txt)?\\b)",
+    "^hank's gamepad and controller fixes\\b"
   ]
 }

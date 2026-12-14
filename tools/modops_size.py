@@ -185,16 +185,30 @@ def future_size_entries(ctx, catalogue):
 def cumulative_rows(catalogue, size):
     size_policy(catalogue)
     return [r for r in catalogue.get("entries", []) if isinstance(r, dict) and r.get("enabled", True) and selected_entry(r, catalogue, size)]
+def _tier_memo(saved=None):
+    """S4: cumulative tiers re-read the same headers, mod scan and install state; memoise them for one table, then restore."""
+    import modops, modops_stability as st
+    if saved is not None:
+        for mod, name, fn in saved: setattr(mod, name, fn)
+        return None
+    saved = [(st, "_read_header", st._read_header), (st, "plugin_paths", st.plugin_paths), (modops, "requires_install", modops.requires_install)]
+    keys = (lambda p: str(p), lambda m, g, mods: (str(m), str(g), tuple(mods)), lambda c, r: (id(c), str(r.get("name"))))
+    for (mod, name, fn), key in zip(saved, keys):
+        def once(*a, _fn=fn, _key=key, _memo={}, **kw):
+            if (k := (_key(*a), tuple(sorted(kw.items())))) not in _memo: _memo[k] = _fn(*a, **kw)
+            return dict(_memo[k]) if isinstance(_memo[k], dict) else _memo[k]  # plugin_paths callers mutate the dict they get
+        setattr(mod, name, once)
+    return saved
 def tier_budget_table(catalogue, *, ctx=None, reporter=None, max_size=None, prepare=None):
     from modops import plugin_budget, plugin_budget_policy
     size_policy(catalogue)
     bp = plugin_budget_policy(catalogue)
     full_lim, light_lim = bp["hard_full"] - bp["reserve_full"], bp["light"]
     tiers = [SMOKE] if max_size == SMOKE else sorted({int(t) for t in counts(catalogue) if max_size is None or int(t) <= max_size} | ({max_size} if max_size not in (None, SMOKE) else set()))
-    result = []
-    for sz in tiers:
-        rows = prepare(cumulative_rows(catalogue, sz)) if prepare is not None else cumulative_rows(catalogue, sz)
-        b = plugin_budget(rows, ctx)
+    result, saved = [], _tier_memo()
+    try: budgets = [(sz, rows := prepare(cumulative_rows(catalogue, sz)) if prepare is not None else cumulative_rows(catalogue, sz), plugin_budget(rows, ctx)) for sz in tiers]
+    finally: _tier_memo(saved)
+    for sz, rows, b in budgets:
         row = {"size": sz, "entries": len(rows), "full": b["full"], "light": b["light"], "full_limit": full_lim, "light_limit": light_lim, "provisional": len(b.get("provisional_plugins", [])),
                "plugins_unscanned": sum(bool(r.get("plugins_unscanned")) for r in rows)}
         row["over"] = row["full"] > full_lim or row["light"] > light_lim
@@ -708,15 +722,15 @@ def _locate_archive(cand, ctx):
     return next((p for p in hits if p and p.is_file() and (not cand.get("sha256") or hash_file(p) == str(cand["sha256"]).lower())), None)
 def _unpack_candidate(cand, dest, ctx):
     from modops import DATA_FOLDERS, download_verified, ensure_7zip
-    if (sd := cand.get("staged_dir")) and Path(sd).is_dir(): return shutil.copytree(sd, dest)
     src = _locate_archive(cand, ctx)
     if src is None and (url := cand.get("url")) and cand.get("sha256"):
         if ("." + (urlsplit(url).hostname or "").rstrip(".")).endswith(".nexusmods.com"): raise ValueError("NEXUS_DOWNLOAD_REFUSED: Nexus ToS 11, owner clicks only")
         if not _bare(fn := cand.get("archive") or Path(urlsplit(url).path).name): raise ValueError(f"UNSAFE_ARCHIVE_NAME: {fn!r}")
         src = download_verified(url, Path(getattr(ctx, "downloads", None) or Path(ctx.mo2) / "downloads") / fn, cand["sha256"])
     if src is None: raise FileNotFoundError(f"missing verified archive for {cand.get('id')}")
-    if cand.get("sha256") and hash_file(src) != str(cand["sha256"]).lower():
-        raise ValueError(f"SHA256 mismatch: {src}")
+    sha, md5 = (str(cand.get(k) or "").lower() for k in ("sha256", "md5"))
+    if not (sha or md5) or (sha and hash_file(src) != sha) or (md5 and hash_file(src, "md5") != md5):  # INV3: every present pin must match
+        raise ValueError(f"UNVERIFIED_ARCHIVE_REFUSED: {src} fails its sha256 or Nexus md5 pin")
     if src.suffix.casefold() == ".zip": safe_extract(src, dest)
     else:
         from modops_shared import run_hidden
@@ -808,7 +822,7 @@ def execute_renewal(ctx, spec, *, save_mode="active_save", execute=False, state_
         def r0():
             for e in new_ents:
                 nm = e.get("name") or e["id"]
-                if not _bare(nm) or not ((mo2 / "mods" / nm).is_dir() or e.get("staged_dir") or _locate_archive(e, ctx) or (e.get("url") and e.get("sha256"))):
+                if not _bare(nm) or not ((mo2 / "mods" / nm).is_dir() or _locate_archive(e, ctx) or (e.get("url") and e.get("sha256"))):
                     return False
             return True
         def r1():

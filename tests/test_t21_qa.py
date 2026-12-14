@@ -587,8 +587,11 @@ class PexNotifications(unittest.TestCase):
         self.assertEqual(({"PDGAXP Initialised!": "PDGAXP 已初始化！"}, [b"Notification", "PDGAXP 已初始化！".encode(), b"OnInit"], True),
                          (changed, tr._pex_string_table(out)[1], out.endswith(b"TAILBYTES")))
         self.assertEqual((out, {}), tr.fill_pex_notifications(out, "PDGAXP_playerscript", self.dic))
-        self.assertEqual({}, tr.fill_pex_notifications(make_pex([b"MCM: Registered ", b" new menu(s)."]), "SKI_ConfigManager", self.dic)[1])
-        self.assertNotIn("ski_configmanager", tr.PEX_NOTIFICATIONS)
+        self.assertEqual({}, tr.fill_pex_notifications(make_pex([b"MCM: Registered ", b" new menu(s)."]), "UnlistedModScript", self.dic)[1])
+        self.assertNotIn("unlistedmodscript", tr.PEX_NOTIFICATIONS)
+        _, ski = tr.fill_pex_notifications(make_pex([b"MCM: Registered ", b" new menu(s)."]), "SKI_ConfigManager", self.dic)
+        self.assertEqual({"MCM: Registered ", " new menu(s)."}, set(ski))
+        self.assertTrue(all(v.strip() and not any(c.isascii() and c.isalpha() for c in v.replace("MCM", "")) for v in ski.values()), ski)
         self.assertEqual({}, tr.fill_pex_notifications(make_pex([b"PDGAXP Initialised!"]), "OtherScript", self.dic)[1])
         with self.assertRaises(ValueError):
             tr.fill_pex_notifications(b"not a pex at all", "PDGAXP_playerscript", self.dic)

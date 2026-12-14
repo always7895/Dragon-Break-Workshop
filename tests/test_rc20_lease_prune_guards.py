@@ -141,6 +141,9 @@ class LeaseGuardTests(unittest.TestCase):
                         with self.assertRaisesRegex(modops_shared.DesktopLeaseError, refusal): modops_shared.require_desktop_lease("isolated")
 
 class PrePruneBarrierTests(unittest.TestCase):
+    def setUp(self):  # these trees prove barrier mechanics on two snapshot victims, not the retention count (INV11 covers that)
+        import modops_vfs_engine
+        self.enterContext(mock.patch.object(modops_vfs_engine, "KEEP_SNAPSHOTS", 3))
     def _build_prune_tree(self, root: Path):
         mo2 = root / "mo2"
         profile_dir, mods, states, downloads, backup = mo2 / "profiles" / "ModOps-Main", mo2 / "mods", mo2 / "modops" / "states", mo2 / "downloads", root / "backups"

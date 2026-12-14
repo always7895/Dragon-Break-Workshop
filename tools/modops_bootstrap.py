@@ -751,4 +751,12 @@ def main(argv=None):
     except (BootstrapError, OSError, ValueError, KeyError) as exc:
         print(f"[bootstrap] {exc}", file=sys.stderr)
         return 2
-if __name__ == "__main__": raise SystemExit(main())
+if __name__ == "__main__":
+    import modops_hostlock  # GUI go: provision + modops.main() must not overlap a runner or CLI go/restore/update
+    if sys.argv[1:2] != ["go"] or {"-h", "--help"} & set(sys.argv): raise SystemExit(main())
+    try:
+        with modops_hostlock.held("bootstrap go"): code = main()
+    except modops_hostlock.HostLockError as exc:
+        print(f"[hostlock] {exc}", file=sys.stderr)
+        code = 3
+    raise SystemExit(code)

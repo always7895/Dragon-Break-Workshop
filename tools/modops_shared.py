@@ -43,11 +43,19 @@ def sha256_bytes(data: bytes) -> str:
 def sha256_json(obj) -> str:
     """Return deterministic SHA-256 hex digest of a JSON-serializable value."""
     return sha256_bytes(json.dumps(obj, ensure_ascii=False, sort_keys=True).encode("utf-8"))
+_HASH_MEMO: dict = {}
 def hash_file(path: Path, algorithm: str = "sha256") -> str:
-    """Hash file contents in bounded 1 MiB chunks."""
+    """Hash file contents in bounded 1 MiB chunks; memoised in-process by (path, size, mtime_ns, inode)."""
+    try: key = (os.path.abspath(path), (st := os.stat(path)).st_size, st.st_mtime_ns, st.st_ino, algorithm)
+    except OSError: key = None
+    if key is not None and (hit := _HASH_MEMO.get(key)): return hit
     h = hashlib.new(algorithm)
     with Path(path).open("rb") as handle:
         for chunk in iter(lambda: handle.read(1 << 20), b""): h.update(chunk)
+    # racy-mtime guard: a same-size rewrite within the filesystem timestamp tick keeps its mtime, so only memo settled files
+    if key is not None and time.time_ns() - key[2] > 2_000_000_000:
+        if len(_HASH_MEMO) >= 65536: _HASH_MEMO.clear()
+        _HASH_MEMO[key] = h.hexdigest()
     return h.hexdigest()
 def folder_digest(folder: Path, hash_suffixes=None) -> str:
     """SHA-256 over sorted (relative posix path, content hash or size) rows in folder."""

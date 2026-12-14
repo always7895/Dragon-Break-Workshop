@@ -558,15 +558,18 @@ def _postload_console_panel_proof(frame):
     except (ValueError, KeyError, TypeError, AttributeError, ZeroDivisionError): return dict(verdict, detail="INVALID_PANEL_GRID")
     return {"closed": not panel, "reason": "CONSOLE_LEFT_OPEN" if panel else "CLOSED_VERIFIED", "method": "current_frame_panel_region", "separator_step": round(separator, 3), "separator_band_ratio": round(band_ratio, 3), "bottom_to_top_ratio": round(lower_ratio, 3),
             "bottom_row_range": round(lower_range, 3), "bottom_flat_limit": round(flat_limit, 3), "panel_detected": bool(panel)}
-def _postload_console_proof(frame, pid, read_state, guard):
+def _postload_console_proof(frame, pid, read_state, guard, sleep=time.sleep):
     panel = _postload_console_panel_proof(frame)
     if read_state is None: return panel
     proof = {"closed": False, "reason": "POSTLOAD_NATIVE_STATE_UNVERIFIED", "method": "native_world_state", "panel_diagnostic": panel}
     def poll():
-        st_p = read_state()
-        require_desktop_lease("worldqa_postload_state")
-        guard()
-        return dict(proof, native_state=st_p, **({"closed": True, "reason": "CLOSED_VERIFIED"} if qa_native_world_observed(st_p, pid) else {}))
+        for attempt in range(16):  # the load fade keeps menu_blocked True briefly after the world frame: retry for up to 3 s
+            st_p = read_state()
+            require_desktop_lease("worldqa_postload_state")
+            guard()
+            if qa_native_world_observed(st_p, pid): return dict(proof, native_state=st_p, closed=True, reason="CLOSED_VERIFIED")
+            if attempt == 15 or not (isinstance(st_p, dict) and st_p.get("menu_blocked") is True): return dict(proof, native_state=st_p)
+            sleep(0.2)
     return _try_or(poll, None, (NativeQAError, ForegroundLost, OSError, ValueError), lambda exc: dict(proof, error=str(exc)))
 _QA_MODAL_ANCHOR = base64.b64decode(
     "CQcEAwIDAwMEBwYEBAMEBAUFBgYEAwQEHgYFAwECAgMFCAo8Ojk6BAQEBQUEBAQFBgUGBAICBAMDBgRENGcDAwMDBAQEAwQGKk9PTk5OTk5OTk5OT05OT05OTk9OTk8qBgUEAztBBD5CLgQFBIEGQkJ4gQUEAwYGBoIEYgIDwEJCgHqBVL2BBQSB/wpDGgYFBAUEAwICAgICAgQEAwIEBAMCAgQGBAQFAgPAgQK5wEJ4gUQj/4IDBAMDBQYFBAQGAQExAQEBAgIDBAQEFwUEBAMCAwQDBAQFAgIBAQECAgICAgMEBAQEBAQDBAYEBAQEAwICAgICAgICAgICAgIDAgIDAwUEAwQGAgICAgICAgICAgICAgICAgICAwQEBAMCAgICAgECAgICAgICAgIDAwICAwQDAgMEISk3OzIiHiI5PCgYLT86MBsfIz89IBgaAAAAAAAAAAAAAAAAAAAAAAAAAhIHAQMGAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAM")
@@ -2010,7 +2013,7 @@ def run_save_load_check(ctx, sender, pid, *, health_check, process_alive, window
         def verify_postload(cap_name, res_key, scr_key, proof_key):
             shot = result[res_key] = capture(cap_name)
             if not _save_check_world_frame(shot): return None, "POSTLOAD_WORLD_FRAME_UNVERIFIED"
-            proof = _postload_console_proof(shot, pid, post_load_state, sender.guard)
+            proof = _postload_console_proof(shot, pid, post_load_state, sender.guard, sleep)
             command["screenshots"][scr_key] = shot.get("path")
             command.setdefault("console_close_proof", {})[proof_key] = proof
             return (shot, None) if proof["closed"] else (None, proof["reason"])

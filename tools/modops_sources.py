@@ -244,6 +244,31 @@ def _hw_recs(ctx):  # recommendations of modops-hardware-report.json; {} when ab
 def _resolve_texture_tier(ctx, override=None):
     if override is not None: return override if override in TEX_TIERS else None
     return t if (t := _hw_recs(ctx).get("texture_tier")) in TEX_TIERS else None
+def _c1_fps(ctx):  # worst-vista median fps of the C1 winning preset (modops-c1.json); None when unmeasured
+    try:
+        c = json.loads((Path(ctx.profile_dir) / "modops-c1.json").read_text(encoding="utf-8-sig"))
+        if not (w := (c.get("winner") or {}).get("name")): return None  # an unnamed winner must not match an unnamed preset
+        f = [m for p in c.get("presets", ()) if p.get("name") == w and p.get("status") == "PASS"
+             for v in p.get("vistas", ()) if (m := (v.get("frame_time") or {}).get("median_fps")) is not None]
+    except (OSError, ValueError, TypeError, KeyError, AttributeError): return None
+    return min(f) if f and all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in f) else None
+QF_RX = re.compile(r"(?<![a-z0-9])(?:8k|4k|pbr|truepbr|complex (?:material|parallax)|parallax|community shaders|202[5-9])(?![a-z0-9])", re.I)
+def _qf_bump(txt, pol, fps=None):
+    """quality_first: a hi-res/PBR/parallax/CS/2025+ candidate ranks one tier up; below min_fps_floor one tier down instead."""
+    if not (pol.get("quality_first") and QF_RX.search(txt)): return 0
+    return -1 if fps is not None and fps < float(pol.get("min_fps_floor", 60)) else 1
+def _peer_tier(endorsements, txt, pol, fps=None):
+    e = int(endorsements or 0)
+    return max(1, (3 if e >= 10_000 else 2 if e >= 2_000 else 1) + _qf_bump(txt, pol, fps))
+def is_stale_mod(entry, now=None, months=18):  # DLL frameworks are runtime-pinned: never auto-replaced by age
+    ts = int(entry.get("file_date_epoch") or 0)
+    core = entry.get("dlls") or entry.get("dll") or entry.get("core")
+    return ts > 0 and not core and (time.time() if now is None else now) - ts > months * 30.44 * 86400
+def _excl(cfg, existing):
+    """exclude_patterns plus each upgrade_chains legacy pattern whose successor an enabled catalogue entry already provides."""
+    names = "\n".join(str(e.get("name", "")) for e in existing if e.get("enabled", True))
+    return [re.compile(p, re.I) for p in cfg.get("exclude_patterns", ())] + [
+        re.compile(c["legacy"], re.I) for c in cfg.get("upgrade_chains", ()) if re.search(c["successor"], names, re.I)]
 CURATE_CALL_MAX, CURATE_CACHE = 600, "modops.curation-cache.v1"
 def _cache_row_ok(r):  # a resumed cache row must carry every field the batch reads, in its type
     num = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)
@@ -383,7 +408,7 @@ def curate_tier_batch(ctx, target_tier=2000, *, target_count=500, discover=True,
     qfn, calls, mirrors = (query_fn or modops.nexus_query), [0], load_direct_mirrors()
     if not 1 <= (cap := int(max_calls)) <= CURATE_CALL_MAX:
         raise ValueError(f"max_calls must be 1..{CURATE_CALL_MAX}")
-    excl_pats = [re.compile(p, re.I) for p in cfg.get("exclude_patterns", ())]
+    excl_pats = _excl(cfg, existing)
     base_bud = modops.plugin_budget(
         [e for e in existing if e.get("enabled", True) and e.get("tier", 1000) <= target_tier], ctx
     )
@@ -647,6 +672,7 @@ def _cand_from_entry(e, cid, *, quality_tier=1, supersedes=(), save_safe=True, p
     dll = bool(e.get("dlls") or e.get("dll"))
     rts = list(e.get("supported_runtimes") or e.get("runtimes") or (["1.7.104"] if dll else []))
     extras = {k: e[k] for k in ("modid", "fileid", "repo", "tag", "archive", "sha256", "url", "category", "preferred_source") if e.get(k) is not None}
+    if isinstance(e.get("md5"), str) and e["md5"]: extras["md5"] = e["md5"]
     return {"id": cid, "name": e.get("name", cid), **extras, "quality_tier": quality_tier,
             "cht_coverage": 1.0 if e.get("cht") else 0.0, "esl": esl, "supersedes": list(supersedes),
             "known_defects": int(e.get("known_defects", 0)), "full_slots": 0 if esl else len(plugs),
@@ -858,10 +884,13 @@ def discover_renewal_spec(ctx, *, discover=False, save_mode="active_save", slots
             try:
                 if (ec := entry_category(e)) in cat_to_nx: stale.append((int(e.get("file_date_epoch") or 0), e, ec))
             except ValueError: continue
-        for _, e, ec in sorted(stale, key=lambda t: t[0])[:6]:
+        pol = cfg.get("policy") or {}
+        months = pol.get("staleness_months", 18) if pol.get("auto_replace_stale_same_category") else None
+        aged = {f"stale-{e['modid']}" for _, e, _ in stale if months and is_stale_mod(e, months=months)}
+        for _, e, ec in sorted(stale, key=lambda t: (f"stale-{t[1]['modid']}" not in aged, t[0]))[:6]:
             cid = f"inst-{e['modid']}"
             slots[f"stale-{e['modid']}"] = mk_slot(cid, cat_to_nx[ec], [], ec, [_cand_from_entry(e, cid, quality_tier=1, pin_verified=True)])
-        excl_pats, extra_nodes = [re.compile(p, re.I) for p in cfg.get("exclude_patterns", ())], []
+        excl_pats, extra_nodes, fps = _excl(cfg, existing), [], _c1_fps(ctx)
         for sid, sl in slots.items():
             if calls[0] >= cap: break
             term = (sl.get("search_terms") or (None,))[0]
@@ -881,7 +910,7 @@ def discover_renewal_spec(ctx, *, discover=False, save_mode="active_save", slots
             man = add.manifest_paths(cmap.get(fid)) if fid in cmap else {"known": False, "plugins": [], "dlls": []}
             plugs = man["plugins"]
             esl = not plugs or all(p.casefold().endswith(".esl") for p in plugs)
-            qt = 3 if int(nd.get("endorsements") or 0) >= 10_000 else 2 if int(nd.get("endorsements") or 0) >= 2_000 else 1
+            qt = _peer_tier(nd.get("endorsements"), str(nd.get("name") or "") + " " + str(nd.get("summary") or ""), pol, fps) + (sid in aged)
             pin = is_pinned({"modid": mid, "fileid": fid, "name": nd.get("name"), "archive": ch.get("name")})
             # Same-category peers carry no supersession proof (live: addons and unrelated mods won), so they stay advisory.
             peers.setdefault(sid, []).append({

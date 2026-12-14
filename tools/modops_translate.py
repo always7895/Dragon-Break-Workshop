@@ -421,7 +421,7 @@ _MOJI_MEMO = {}
 def is_mojibake_text(text):
     if not isinstance(text, str): return False
     if (hit := _MOJI_MEMO.get(text)) is None:
-        hit = "\ufffd" in text or (bool(_CORRUPT_Q.search(text)) and not _WORD_OR_CJK.search(text)) or bool(_LATIN1_RUN.search(text)) or repair_mojibake_text(text) != text
+        hit = "\ufffd" in text or "嚙踝蕭" in text or (bool(_CORRUPT_Q.search(text)) and not _WORD_OR_CJK.search(text)) or bool(_LATIN1_RUN.search(text)) or repair_mojibake_text(text) != text  # 嚙踝蕭: U+FFFD bytes read back as Big5
         if len(_MOJI_MEMO) < 1 << 20: _MOJI_MEMO[text] = hit  # pure function of the text; bounded like the unify memo
     return hit
 def parse_strings(data, kind): return {sid: data[ts:end - 1].split(b"\0", 1)[0] for sid, _s, ts, end in _lstring_spans(data, kind, unique_ids=True)}
@@ -2446,14 +2446,15 @@ def build_cht_fill(ctx, dictionary, out_path, scan=None, japanese_source=None):
     return {"files": files, "resource_files": resource_files, "surface_strings": counts, "strings": sum(counts.values()),
             "records": sum(f["records"] for f in files), "skipped": skipped, "rejected_entries": rejected,
             "filled": filled, "validated_targets": validated_targets, "scan": sc}
-_PROTECTED = re.compile(r"<[^>]*>|%[-+#0-9.]*[a-zA-Z%]|\$[A-Za-z_][A-Za-z0-9_]*|\{[0-9]+\}|[0-9]+(?:\.[0-9]+)?")
+_PROTECTED, _FORMAT_SPEC = re.compile(r"(?i:\[pagebreak\])|<[^>]*>|%[-+#0-9.]*[a-zA-Z%]|\$[A-Za-z_][A-Za-z0-9_]*|\{[0-9]+\}|[0-9]+(?:\.[0-9]+)?"), re.compile(r"%[-+#0-9.]*[a-zA-Z%]")
 _WORD, _MAX_TERM_WORDS = re.compile(r"[A-Za-z0-9']+"), 8
 _GLOSSARY_STOPWORDS = frozenset(("a an the i me my mine myself we us our ours ourselves you your yours yourself yourselves he him his himself she her hers herself it its itself they them their theirs themselves this these that those who whom whose whoever what which whatever whichever someone anyone everyone nobody somebody anybody everybody something anything everything nothing each every either neither both all any some none few many much more most another other others such several enough less little of in on at to for from with by as into onto upon out off up down over under above below across through between among around about along against beside besides behind beyond before after during since until till within without toward towards throughout underneath and or but nor yet if than then because although though unless while whereas whether so lest am is are was were be been being do does did doing done have has had having can could may might must shall should will would not no yes oh ah uh um hmm hey hi okay ok oops alas aye").split())
 def is_glossary_stopword(term): return isinstance(term, str) and term.strip().rstrip(".,!?;:…'\"’”)]}").casefold() in _GLOSSARY_STOPWORDS
-def protected_tokens(text): return sorted(_PROTECTED.findall(text)), text.count("\n")
+def protected_tokens(text): return sorted(_PROTECTED.findall(text)), _FORMAT_SPEC.findall(text), text.count("\n")  # format specifiers are positional
 def source_class(text): return "JA" if isinstance(text, str) and _KANA.search(text) else classify_source(text)
 def batch_problems(source, translation, *, english_words=()):
     if isinstance(translation, str) and _KANA.search(translation): return "value contains kana (Japanese text is not Chinese)"
+    if has_hangul(translation): return "value contains Hangul (Korean text is not Chinese)"
     if isinstance(translation, str) and is_mojibake_text(translation): return "value contains mojibake or corrupted characters"
     if classify(translation) != "CHT" and not (source == translation and protected_only_source(source, english_words=english_words)): return "value is not Traditional Chinese"
     return "tags, placeholders, numbers or line breaks differ" if protected_tokens(source) != protected_tokens(translation) else None
@@ -2886,6 +2887,26 @@ def main(argv=None):
         c = (s := cht_pipeline(modops.Context(args), args.fill_dir, args.dictionary))["coverage"]
         print(f"[translate] fill: {s['fill']['strings']} strings in {s['fill']['records']} records, {len(s['fill']['files'])} plugin(s); CHT {c['before']['percent_cht']}% -> {c['after']['percent_cht']}%; {s['todo']['unique']} unique texts left for a translator")
     return code
+def strip_skypatcher_english_names(mods_dir, enabled_mods, out_dir):
+    """T16: overlay each winning SkyPatcher ini minus its English fullName tokens; other directives stay."""
+    from modops_vfs_engine import SP_FULLNAME, _ce_won, sp_english
+    out_dir, rows, written = Path(out_dir), [], set()
+    sub = lambda m: "" if sp_english(m.group(1)) else m.group(0)
+    mods = [m for m in enabled_mods if m.casefold() != out_dir.name.casefold()]
+    for rel, src in _ce_won(mods_dir, mods, "SKSE/Plugins/SkyPatcher/**/*.ini").items():
+        dst, kept, n = out_dir.joinpath(*src.parts[-len(Path(rel).parts):]), [], 0
+        for ln in src.read_bytes().decode("utf-8", "replace").split("\n"):
+            if (new := ln if ln.lstrip().startswith((";", "#")) else SP_FULLNAME.sub(sub, ln)) != ln:
+                n += 1
+                if not new.strip() or ":" not in new.partition("=")[2]: continue  # no directive left
+            kept.append(new)
+        if n:
+            atomic_replace_bytes(dst, "\n".join(kept).encode("utf-8"), make_parents=True)
+            written.add(dst.relative_to(out_dir).as_posix().casefold())
+            rows.append({"rel": rel, "lines": n})
+    for old in sorted((out_dir / "SKSE/Plugins/SkyPatcher").rglob("*.ini")):  # source gone, disabled or clean: drop the stale overlay copy
+        if old.relative_to(out_dir).as_posix().casefold() not in written: old.unlink()
+    return rows
 if __name__ == "__main__":
     import sys
     sys.path.insert(0, str(Path(__file__).resolve().parent))

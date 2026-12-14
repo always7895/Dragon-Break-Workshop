@@ -490,15 +490,15 @@ class HotPathAndFomodSmoke(FakeMO2, unittest.TestCase):
         (mods / "Nexus Mod").mkdir()
         modops.write_json(mods / "Nexus Mod" / ".modops-install.json", {"archive": "nx.7z"})
         (self.mo2 / "downloads" / "nx.7z").write_bytes(b"n")
-        for i in range(5):
+        for i in range(7):  # KEEP_SNAPSHOTS = KEEP_SAVES = 5: two old snapshots go, every save backup stays
             (self.base / "backups" / f"snapshot-2026110{i}T000000Z-aaa").mkdir(parents=True)
-            (self.base / "backups" / f"saves-2026110{i}T000000Z-aaa").mkdir(parents=True)
+            if i < 5: (self.base / "backups" / f"saves-2026110{i}T000000Z-aaa").mkdir(parents=True)
         rep = modops.prune(self.ctx, [self.entry("Keep"), self.entry("Nexus Mod", kind="nexus")])
         left = sorted(p.name for p in (self.base / "backups").iterdir())
         self.assertTrue((rep["mods"], rep["states"], rep["archives"]) == (["Old 1.0"], ["b.json"], ["x.7z"])
                         and (self.mo2 / "downloads" / "nx.7z").is_file() and (mods / "Keep").is_dir() and (mods / "SKSE Scripts").is_dir()
                         and (self.mo2 / "downloads" / "modops-nexus-click.html").exists() and not (self.mo2 / "downloads" / "x.7z.meta").exists()
-                        and len(left) == 8 and "snapshot-20261104T000000Z-aaa" in left and "snapshot-20261101T000000Z-aaa" not in left and "saves-20261100T000000Z-aaa" in left)
+                        and len(left) == 10 and "snapshot-20261104T000000Z-aaa" in left and "snapshot-20261101T000000Z-aaa" not in left and "saves-20261100T000000Z-aaa" in left)
         def run_fomod(xml, folders, rules, entry, **kw):
             src, tgt = self.base / "src", self.base / "out"
             (src / "fomod").mkdir(parents=True, exist_ok=True)

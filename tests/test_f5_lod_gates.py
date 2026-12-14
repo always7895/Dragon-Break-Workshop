@@ -80,6 +80,8 @@ class LodToolsPlacementAndReportTests(unittest.TestCase):
             m_fn = lambda n: {"needs.esp": ["Occlusion.esp"], "after.esp": ["Needs.esp"]}.get(n.casefold(), [])
             p_dep = lod.place_lod_plugins(["Skyrim.esm", "Needs.esp", "DynDOLOD.esp", "Occlusion.esp", "After.esp"], is_master, masters_of=m_fn)
             self.assertEqual((["Skyrim.esm", "DynDOLOD.esp", "Occlusion.esp", "Needs.esp", "After.esp"], []), (p_dep, lod.placement_problems(p_dep, is_master, masters_of=m_fn)))
+            m6 = lod.place_lod_plugins(["Skyrim.esm", "M6.esp", "DynDOLOD.esm", "DynDOLOD.esp"], is_master, masters_of=lambda n: ["DynDOLOD.esm"] if n == "M6.esp" else [])
+            self.assertLess(m6.index("DynDOLOD.esm"), m6.index("M6.esp"))
             self.assertTrue("masters_of" in inspect.getsource(modops.lock_lod_order) and "masters_of" in inspect.getsource(modops._post_lod_gates) and "place_lod_plugins" in inspect.getsource(modops.write_profile))
             prof = root / "prof"
             prof.mkdir()

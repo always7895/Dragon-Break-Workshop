@@ -1,7 +1,7 @@
 """Host lock: one heavy job at a time on this PC (suites, CI, go, game launches)."""
 from __future__ import annotations
-import argparse, ctypes, csv, io, json, os, secrets, shutil, subprocess, sys, tempfile, time, urllib.error, urllib.parse, urllib.request
-from contextlib import contextmanager
+import argparse, ctypes, csv, hashlib, io, json, os, secrets, shutil, subprocess, sys, tempfile, time, urllib.error, urllib.parse, urllib.request
+from contextlib import contextmanager, suppress
 from ctypes import wintypes
 from pathlib import Path
 from modops_hardware import query_dxgi_vram_usage
@@ -21,6 +21,25 @@ def _try_create(path: Path, purpose: str, token: str) -> bool:
     except FileExistsError: return False
     with os.fdopen(fd, "w", encoding="utf-8") as h: json.dump({**owner_record(), "purpose": purpose, "token": token}, h)
     return True
+def _dead_record(path: Path):
+    """The dead owner's record, None for a lock left empty or truncated for 5 s, or False while it may be live."""
+    try: age = time.time() - path.stat().st_mtime
+    except OSError: return False
+    record = _read_record(path)
+    return record if (record is None and age > 5) or owner_gone(record) else False
+@contextmanager
+def _guard(path: Path):
+    """A named mutex serialises create and stale takeover, so no third creator lands in the takeover rename gap."""
+    if os.name != "nt":  # shortcut: POSIX keeps the rename gap; add fcntl.flock on the lock dir if hosts ever run there
+        yield
+        return
+    k32, name = ctypes.WinDLL("kernel32", use_last_error=True), "Local\\DBW-HostLock-" + hashlib.sha256(str(path.absolute()).casefold().encode()).hexdigest()[:32]
+    if not (h := wapi(k32, "CreateMutexW", wintypes.HANDLE, wintypes.LPVOID, wintypes.BOOL, wintypes.LPCWSTR)(None, False, name)): raise HostLockError("host lock guard: CreateMutexW failed")
+    try:
+        if wapi(k32, "WaitForSingleObject", wintypes.DWORD, wintypes.HANDLE, wintypes.DWORD)(h, 30_000) not in (0, 0x80): raise HostLockError("host lock guard busy")
+        try: yield
+        finally: wapi(k32, "ReleaseMutex", wintypes.BOOL, wintypes.HANDLE)(h)
+    finally: wapi(k32, "CloseHandle", wintypes.BOOL, wintypes.HANDLE)(h)
 @contextmanager
 def held(purpose: str, timeout: float = 600, poll: float = 2.0):
     path, inherited = lock_path(), os.environ.get(TOKEN_ENV)
@@ -28,10 +47,18 @@ def held(purpose: str, timeout: float = 600, poll: float = 2.0):
         yield inherited
         return
     token, deadline = secrets.token_hex(16), time.monotonic() + timeout
-    while not _try_create(path, purpose, token):
-        if owner_gone(record := _read_record(path)):
-            path.unlink(missing_ok=True)
-            continue
+    while True:
+        with _guard(path):  # every creator and taker holds the guard, so path cannot be recreated in the rename gap
+            if _try_create(path, purpose, token): break
+            if (dead := _dead_record(path)) is not False:
+                grave = path.with_name(f"{path.name}.{token}.stale")
+                try: os.replace(path, grave)  # rename, then re-judge the moved file: never delete a lock another waiter just took
+                except OSError: continue
+                if _dead_record(grave) == dead: grave.unlink(missing_ok=True)
+                else:
+                    with suppress(OSError): os.rename(grave, path)  # only a pre-guard process can still race here
+                continue
+        record = _read_record(path)
         if time.monotonic() >= deadline: raise HostLockError(f"host lock busy: held by {record} ; {purpose!r} refused")
         time.sleep(poll)
     try: yield token

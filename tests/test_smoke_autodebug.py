@@ -184,11 +184,6 @@ class TriageAndWorldActivitySmoke(FakeMO2, unittest.TestCase):
         quar.assert_called_once_with(self.ctx, ["Culprit"])
         smods.assert_called_once_with(self.ctx, ["Other"])
         self.assertTrue((qres["status"], qres["dropped_plugins"]) == ("QUARANTINED", ["Orphan.esp"]) and "[triage] active plugins removed by master safety net: Orphan.esp" in out.getvalue())
-        self.ctx._autodebug_retries, attempts = 0, []
-        with mock.patch.object(ad, "quarantine", return_value={"status": "QUARANTINED"}) as qmock, self.assertRaisesRegex(modops.ModopsError, "in-world QA crashed"):
-            ad.retry_world_after_crash(self.ctx, {"status": "CRASH", "reason": "PROCESS_EXIT", "triage": {"probable_mod": "Culprit1"}}, [],
-                                       lambda: attempts.append(1) or {"status": "CRASH", "reason": "PROCESS_EXIT", "triage": {"probable_mod": f"Culprit{len(attempts)+1}"}})
-        self.assertEqual((3, 3, 3), (qmock.call_count, len(attempts), self.ctx._autodebug_retries))
         mods, self.ctx._autodebug_retries = ["Culprit1", "Culprit2", "Culprit3", "Culprit4"], 0
         launcher, ev = mock.Mock(return_value={"crashed": True, "reason": "PROCESS_EXIT", "crash": None}), iter({"probable_mod": n} for n in mods)
         with mock.patch.object(st, "MAX_LAUNCHES", 5), mock.patch.object(st, "_qa_save_preflight"), mock.patch.object(st, "_enabled_mod_names", return_value=mods), \

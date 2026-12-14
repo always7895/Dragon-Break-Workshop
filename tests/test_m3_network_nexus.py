@@ -437,7 +437,7 @@ class PremiumGate(unittest.TestCase):
 
     def test_premium_link_host_allowlist(self):
         calls, acct = [], {"is_premium": True, "fresh": True}
-        links = json.dumps([{"URI": "http://cf-files.nexus-cdn.com/a.7z"}, {"URI": "https://cf-files.nexus-cdn.com/a.7z?md5=x"}]).encode()
+        links = json.dumps([{"URI": "http://cf-files.nexus-cdn.com/a.7z"}, {"URI": "https://x.nexus-cdn.com:99999/"}, {"URI": "https://cf-files.nexus-cdn.com/a.7z?md5=x"}]).encode()
         url = nx.premium_download_url(acct, 266, 99, secret=self.secret, transport=transport(calls, body=links))
         self.assertEqual("https://cf-files.nexus-cdn.com/a.7z?md5=x", url)
         self.assertEqual(1, len(calls))

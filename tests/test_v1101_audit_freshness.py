@@ -2,6 +2,7 @@
 import json
 import os
 import sys
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -62,8 +63,22 @@ class DoctorFreshness(FakeMO2, unittest.TestCase):
         self.plugins.write_text("Skyrim.esm\n", encoding="utf-8")  # nothing active: absence proves nothing
         os.utime(self.plugins, (2_000_000, 2_000_000))
         self.assertEqual(({"ready": True, "blockers": []}, []), self.play())
+        self.plugins.unlink()  # no plugins.txt proves nothing either: a missing receipt is stale again
+        self.assertEqual(({"ready": False, "blockers": ["STALE_EVIDENCE"]}, ["finalscan"]), self.play())
+
+    def test_no_profile_files_is_not_ready(self):
         self.plugins.unlink()
-        self.assertEqual(({"ready": True, "blockers": []}, []), self.play())
+        for name in RECEIPTS: (self.ctx.profile_dir / f"modops-{name}.json").unlink()
+        self.assertEqual(({"ready": False, "blockers": ["STALE_EVIDENCE"]}, list(modops_audit.EVIDENCE)), self.play())
+
+    def test_null_values_and_future_mtime_are_stale(self):
+        for name, key in (("capacity", "over_capacity"), ("refcount", "spec_count"), ("done", "status"), ("finalscan", "ok")):
+            self.write(name, {**RECEIPTS[name], key: None}, 3_000_000)
+            self.assertEqual([name], self.play()[1], name)
+            self.write(name, RECEIPTS[name], 3_000_000)
+        future = (time.time_ns() + 3_600_000_000_000) // 1_000_000_000
+        self.write("done", RECEIPTS["done"], future)
+        self.assertEqual(({"ready": False, "blockers": ["STALE_EVIDENCE"]}, ["done"]), self.play())
 
     def test_cht_not_done_blocks(self):
         self.write("done", {"status": "NOT_DONE"}, 3_000_000)
@@ -72,7 +87,7 @@ class DoctorFreshness(FakeMO2, unittest.TestCase):
             {"capacity": {}, "ref_handles": {}, "cht": {"done": "PARTIAL"}, "crash": {}, "save_health": {}, "stale_evidence": ["done"]})["blockers"])
 
     def test_fresh_but_empty_or_corrupt_receipt_is_stale(self):
-        for body in ("{}", "{corrupt"):
+        for body in ("{}", "{corrupt", '{"spec_count": true}'):  # bool is an int subclass, never a count
             (p := self.ctx.profile_dir / "modops-refcount.json").write_text(body, encoding="utf-8")
             os.utime(p, (3_000_000, 3_000_000))
             self.assertEqual(({"ready": False, "blockers": ["STALE_EVIDENCE"]}, ["refcount"]), self.play())

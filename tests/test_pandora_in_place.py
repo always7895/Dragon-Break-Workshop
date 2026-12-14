@@ -122,3 +122,10 @@ class ArchiveOriginalsTests(unittest.TestCase):
         snap = pandora.snapshot_meshes(self.root / "m2", ["A"])
         os.utime(f, ns=(1, 1))
         self.assertEqual([], pandora.changed_in_place(snap, self.root / "m2"))
+
+
+class MergeActiveMods(unittest.TestCase):
+    def test_case_variants_follow_their_code_and_bad_priority_is_skipped(self):
+        rows = pandora.merge_active_mods([{"code": "Foo", "active": True, "priority": "x"}, {"code": "foo", "active": True, "priority": None}], {"bar"}, off={"FOO"})
+        self.assertEqual([False, False, True, 1], [r["active"] for r in rows] + [rows[2]["priority"]])
+        self.assertTrue(all(r["active"] for r in pandora.merge_active_mods(rows, {"FOO"})[:2]))

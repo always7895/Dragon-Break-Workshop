@@ -334,7 +334,7 @@ class SaveLoadOffline(unittest.TestCase):
         r1 = self._fresh(lambda l, o: river if l == "save-check-after-load" else o(l), post_load_state=p1)
         c1 = r1["commands"]["load"]["console_close_proof"]
         self.assertEqual(("PASS", "SAVE_RELOAD_VERIFIED", 2, True, True, True, 3), (r1["status"], r1["reason"], p1.call_count, c1["after_load"]["panel_diagnostic"]["panel_detected"], c1["after_load"]["closed"], c1["post_20s"]["closed"], self.sender.keys.count("Grave")))
-        p2 = mock.Mock(side_effect=[self.postload_native_state(), self.postload_native_state(request_id="2" * 32, menu_blocked=True)])
+        p2 = mock.Mock(side_effect=[self.postload_native_state()] + [self.postload_native_state(request_id="2" * 32, menu_blocked=True)] * 16)  # blocked for every 3 s retry
         r2 = self._fresh(post_load_state=p2)
         c2 = r2["commands"]["load"]["console_close_proof"]
         self.assertEqual(("FAIL", "POSTLOAD_NATIVE_STATE_UNVERIFIED", True, False, False, 3), (r2["status"], r2["reason"], c2["after_load"]["closed"], c2["post_20s"]["closed"], c2["post_20s"]["panel_diagnostic"]["panel_detected"], self.sender.keys.count("Grave")))

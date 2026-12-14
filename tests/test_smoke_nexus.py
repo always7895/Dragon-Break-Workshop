@@ -7,12 +7,6 @@ class NexusManualAndFileIdSmoke(FakeMO2, unittest.TestCase):
         row = self.entry("Target", kind="nexus", modid=12345, fileid=67890, archive="old-placeholder.bin")
         text = modops.nexus_click_page([row], self.base / "click.html").read_text(encoding="utf-8")
         self.assertTrue("mods/12345?tab=files&amp;file_id=67890" in text and "Slow Download" in text and "<script" not in text.lower())
-        archive = self.mo2 / "downloads" / "manual-download.zip"
-        with zipfile.ZipFile(archive, "w") as z:
-            z.writestr("Data/sample.esp", b"TES4")
-        calls = []
-        resolved = modops.identify_nexus_downloads([row], self.mo2 / "downloads", lambda m: calls.append(m) or [{"modId": 12345, "fileId": 67890}])
-        self.assertEqual((archive, [modops.md5(archive)]), (resolved[(12345, 67890)], calls))
         unk = self.entry("Unknown", kind="nexus", modid=456, fileid=None, file_name="Foo Release", file_version="1.2")
         files = [{"fileId": 890, "name": "Foo Release", "version": "1.2"}, {"fileId": 891, "name": "Other", "version": "1.2"}]
         self.assertEqual((890, None), (modops.exact_nexus_file(unk, lambda mid: files)["fileid"], unk["fileid"]))

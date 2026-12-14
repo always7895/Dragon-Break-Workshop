@@ -2,7 +2,7 @@
 import json, struct, tempfile, unittest
 from pathlib import Path
 from fixture import modops  # noqa: F401
-import modops_conflict_patch as cp, modops_conflict_report as report, modops_conflict_rules as R
+import modops_conflict_patch as cp, modops_conflict_rules as R
 
 MASTERS, OWN, TARGET, SKY_KEY = ["Skyrim.esm"], "Mod.esp", ("extra.esp", 0x801), ("skyrim.esm", 0x14)
 pstr = lambda t: struct.pack("<H", len(d := t.encode("latin-1"))) + d
@@ -109,7 +109,7 @@ class Apply(unittest.TestCase):
         self.assertEqual((ri["status"], ri["reason"], ii, si), (cp.FIX_INACTIVE, "PLUGIN_NOT_ACTIVE", [], []))
         rq, _, iq, _ = self.run_fix(fix_row(type="QUST"), rtype=b"QUST", extra_subs=[(b"DNAM", b"\0" * 12), (b"QTGL", struct.pack("<I", 0x01000801))])
         self.assertTrue((rq["status"], iq[0][1]["type"]) == (cp.FIX_APPLIED, "QUST") and callable(cp.target_edids))
-    def test_fail_closed_and_report_counts(self):
+    def test_fail_closed(self):
         for kw, pfx in (({"fix": fix_row(object_id=0x999)}, "VMAD_FIX_RECORD_ABSENT"), ({"fix": fix_row(), "owner": lambda k: None}, "VMAD_FIX_TARGET_NOT_FOUND"),
                         ({"fix": fix_row(), "owner": lambda k: "NPC_"}, "VMAD_FIX_TARGET_NOT_FOUND"),
                         ({"fix": fix_row(properties=[{"name": "Mark", "type": "Object", "target": {"plugin": "Nowhere.esp", "object_id": 1, "type": "REFR", "edid": "M"}}])}, "VMAD_FIX_TARGET_PLUGIN_NOT_ACTIVE"),
@@ -119,9 +119,3 @@ class Apply(unittest.TestCase):
                         ({"fix": fix_row(), "payload": self.payload + b"\x01\x00"}, "LAYOUT_SIZE"), ({"fix": fix_row(type="QUST"), "rtype": b"QUST", "extra_subs": [(b"INDX", b"\0\0\0\0")]}, "UNKNOWN_LAYOUT QUST.INDX")):
             row, skipped, items, _ = self.run_fix(**kw)
             self.assertTrue((row["status"], items) == (cp.FIX_SKIPPED, []) and len(skipped) == 1 and row["reason"].startswith(pfx), (pfx, row["reason"]))
-        base_res = {"analysis": {"records": [], "errors": [], "classes": {}, "conflict_records": 0}, "parts": [], "skipped": [], "no_change": [], "skip_reasons": {}, "group_notes": []}
-        b1 = report.build_report(base_res | {"vmad_fixes": [{"id": "a", "record": "MGEF mod.esp:000D71", "status": cp.FIX_SKIPPED, "reason": "VMAD_FIX_TARGET_PLUGIN_NOT_ACTIVE Dragonborn.esm"}]})
-        self.assertTrue(not b1["totals"][R.VMAD_FIX]["invariant"] and "Dragonborn.esm" in b1["totals"][R.VMAD_FIX]["reason"] and not b1["classification"]["ok"])
-        b2 = report.build_report(base_res | {"vmad_fixes": [{"id": "a", "record": "MGEF mod.esp:000D71", "status": cp.FIX_APPLIED}, {"id": "b", "record": "QUST mod.esp:000001", "status": cp.FIX_INACTIVE}]})
-        f2 = b2["totals"][R.VMAD_FIX]
-        self.assertEqual((f2["configured"], f2["statuses"], f2["invariant"], f2["applied_records"], b2["classification"]["ok"]), (2, {cp.FIX_APPLIED: 1, cp.FIX_INACTIVE: 1}, True, ["MGEF mod.esp:000D71"], True))

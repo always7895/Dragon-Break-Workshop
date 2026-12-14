@@ -37,6 +37,44 @@ class HostLockTests(unittest.TestCase):
                 os.environ.pop(hl.TOKEN_ENV, None)
         self.assertFalse(self.path.exists())
 
+    def test_empty_lock_is_dead_after_grace_and_live_lock_survives_takeover(self):
+        self.path.write_bytes(b"")  # owner died between O_EXCL create and the JSON dump
+        with self.assertRaisesRegex(hl.HostLockError, "busy"), hl.held("young", timeout=0.1, poll=0.02):
+            self.fail("an empty lock younger than the grace stays")
+        os.utime(self.path, (1, 1))
+        with hl.held("after-empty", timeout=2, poll=0.02) as token:
+            self.assertEqual(token, json.loads(self.path.read_text())["token"])
+        live = {**owner_record(), "purpose": "live", "token": "t2"}
+        self.path.write_text(json.dumps(live))
+        with mock.patch.object(hl, "_dead_record", side_effect=[{"pid": 1}, False, False]), \
+                self.assertRaisesRegex(hl.HostLockError, "busy"), hl.held("racer", timeout=0, poll=0.01):
+            self.fail("a waiter that judged an older record dead must not take a live lock")
+        self.assertEqual(live, json.loads(self.path.read_text()))
+        self.assertEqual([self.path], list(self.dir.iterdir()))
+
+    @unittest.skipUnless(os.name == "nt", "named mutex guard is Windows-only")
+    def test_third_creator_waits_out_the_takeover_rename_gap(self):
+        import threading
+        self.path.write_text(json.dumps({"pid": 2**31 - 7, "start": "gone", "token": "dead"}))
+        os.utime(self.path, (1, 1))
+        real_replace, seen = os.replace, []
+        def third():
+            with hl._guard(self.path): seen.append(hl._try_create(self.path, "third", "t3"))
+        def replace(src, dst):
+            real_replace(src, dst)
+            (t := threading.Thread(target=third)).start()
+            t.join(0.3)
+            seen.append((t.is_alive(), self.path.exists()))  # blocked on the guard while path is missing
+            self.thread = t
+        try:
+            with mock.patch.object(hl.os, "replace", side_effect=replace), hl.held("taker", timeout=0, poll=0.01) as token:
+                self.thread.join(5)
+                won = token == json.loads(self.path.read_text())["token"]
+        except hl.HostLockError: won = False  # the third creator got the guard first: it holds, the taker is refused
+        self.thread.join(5)
+        self.assertEqual([(True, False), not won], seen)  # exactly one holder, and nobody saw the gap
+        self.assertEqual([], list(self.dir.glob("*.stale")))
+
     def test_llm_servers_and_ram_headroom_guards(self):
         listing = '"abyss.exe","101","Console","1","131,000 K"\n"llama-server.exe","202","Console","1","9 K"\n"Delta-Inference.exe","303","Console","1","4 K"\n"explorer.exe","404","Console","1","1 K"\n'
         self.assertEqual(hl.llm_pids_from_tasklist(listing), [101, 202, 303])

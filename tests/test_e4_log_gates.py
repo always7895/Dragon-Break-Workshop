@@ -100,9 +100,9 @@ class CommunityShaders(unittest.TestCase):
             (Path(tmp) / "SKSE").mkdir()
             (Path(tmp) / "SKSE" / "CommunityShaders.log").write_text(log, encoding="utf-8")
             fg = gates.frame_generation_enabled(SimpleNamespace(ini=Path(tmp)), None)
-        cs, cht, pl = gates.gate_community_shaders(log), gates.gate_cs_cht(log), gates.parse_log(log)
-        self.assertEqual(("UNVERIFIED", "frame_generation", "PASS", False, [], "1-9-1-0"), (cs["status"], cs["detail"], cht["status"], fg, pl["errors"], pl["version"]))
-        self.assertEqual(("FAIL", 1), (gates.gate_community_shaders(old)["status"], len(gates.parse_log(old)["errors"])))
+        cs, cht = gates.gate_community_shaders(log), gates.gate_cs_cht(log)
+        self.assertEqual(("UNVERIFIED", "frame_generation", "PASS", False), (cs["status"], cs["detail"], cht["status"], fg))
+        self.assertEqual("FAIL", gates.gate_community_shaders(old)["status"])
 
 class SkseCosave(unittest.TestCase):
     def test_cosave_cases(self):

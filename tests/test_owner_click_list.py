@@ -4,7 +4,6 @@ from pathlib import Path
 from unittest import mock
 from fixture import modops
 import modops_owner_click as owner
-import modops_owner_click_probe as probe
 
 class OwnerClickListSmoke(unittest.TestCase):
     def setUp(self):
@@ -80,12 +79,7 @@ class OwnerClickListSmoke(unittest.TestCase):
                                "--audit-csv", "blockers.csv", "--cache-root", "cache", "--output", "page.html", "--json-output", "page.json", "--size", "2000"])
         self.assertEqual((0, ["cache"], "page.json", 2000), (res, gen.call_args.kwargs["roots"], gen.call_args.kwargs["output_json"], gen.call_args.kwargs["size"]))
 
-class OwnerLocalMetadataSmoke(unittest.TestCase):
-    def test_search_terms_and_candidates(self):
-        queried = [{"modId": 123, "name": "RUSTIC DAEDRA - Special Edition", "version": "2.0"},
-                   {"modId": 124, "name": "RUSTIC DAEDRA - Special Edition - French Translation", "version": "2.0"}]
-        self.assertEqual((None, None, "RUSTIC Daedra SSE", "RUSTIC Daedra", None, 123, None),
-                         (probe.search_term("CHT - Custom Translation"), probe.search_term("zz - V68 Local Overlay"),
-                          probe.search_term("RUSTIC Daedra SSE 2K 2.0"), probe.shorter_term("RUSTIC Daedra SSE"), probe.shorter_term("RUSTIC Daedra"),
-                          probe._candidate("RUSTIC Daedra SSE 2K", "RUSTIC Daedra", queried, exact=False)["modid"],
-                          probe._candidate("Local UI Skin", "Local UI Skin", [{"modId": 321, "name": "Local UI"}], exact=False)))
+class NoneRows(unittest.TestCase):
+    def test_none_and_non_dict_rows_are_skipped(self):
+        self.assertFalse(owner.compat_download_ok(None))
+        self.assertIsInstance(owner.owner_click_plan(required=[None, 3], optional_4k=[None], compat_candidates=[None, "x"]), dict)

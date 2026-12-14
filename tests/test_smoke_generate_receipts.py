@@ -7,6 +7,7 @@ class GeneratorReceiptsSmoke(FakeMO2, unittest.TestCase):
         self.ctx.profile_dir.mkdir(exist_ok=True)
         modlist = self.ctx.profile_dir / "modlist.txt"
         modlist.write_text("+First\n+Second\n-Disabled\n", encoding="utf-8")
+        for name in ("First", "Second", "Disabled"): (self.mo2 / "mods" / name / "meshes").mkdir(parents=True, exist_ok=True)  # generators only key on mods that ship their inputs
         exe = self.base / (tool + ".exe")
         exe.write_bytes(b"tool version one")
         if tool == "Pandora":
@@ -51,6 +52,7 @@ class GeneratorReceiptsSmoke(FakeMO2, unittest.TestCase):
         self.ctx.profile_dir.mkdir()
         modlist = self.ctx.profile_dir / "modlist.txt"
         modlist.write_text("+First\n+Second\n", encoding="utf-8")
+        for name in ("First", "Second"): (self.mo2 / "mods" / name / "textures").mkdir(parents=True, exist_ok=True)
         exe = self.base / "PGPatcher.exe"
         exe.write_bytes(b"generator")
         entries = [self.entry("PGPatcher Output", kind="generated"), self.entry("PGPatcher 2.4.0", kind="github", tag="2.4.0")]

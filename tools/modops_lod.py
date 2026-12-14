@@ -47,7 +47,7 @@ def place_lod_plugins(names, is_master, tail=(), masters_of=None):
             grew = False
             for n in rest:
                 key = n.casefold()
-                if key not in in_tail and ({str(m).casefold() for m in masters_of(n) or ()} & ({LOD_ESP, OCCLUSION} | in_tail)):
+                if key not in in_tail and ({str(m).casefold() for m in masters_of(n) or ()} & ({LOD_ESM, LOD_ESP, OCCLUSION} | in_tail)):
                     in_tail.add(key)
                     grew = True
     head = [n for n in rest if n.casefold() not in in_tail]

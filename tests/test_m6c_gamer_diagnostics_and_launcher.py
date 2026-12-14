@@ -147,9 +147,11 @@ class DoctorVerdict(FakeMO2, unittest.TestCase):
         self.assertNotIn("[stale]", modops_audit.doctor_lines(rep)[8])
 
     def test_verdict_ignores_unknown_optional_data(self):
-        base = {"capacity": {}, "ref_handles": {}, "cht": {}, "crash": {"status": "ERROR"}, "save_health": {"status": "ABSENT"}}
+        base = {"capacity": {}, "ref_handles": {}, "cht": {}, "crash": {"status": "NONE"}, "save_health": {"status": "ABSENT"}}
         self.assertEqual({"ready": True, "blockers": []}, modops_audit._ready_to_play(base))
         self.assertEqual(["SAVES_FAIL"], modops_audit._ready_to_play({**base, "save_health": {"status": "FAIL"}})["blockers"])
+        for bad in ({"crash": {"status": "ERROR"}}, {"save_health": {"status": "ERROR"}}):  # a check that raised proves nothing
+            self.assertEqual(["CHECK_ERROR"], modops_audit._ready_to_play({**base, **bad})["blockers"])
 
 
 class LauncherMaintenanceTools(unittest.TestCase):

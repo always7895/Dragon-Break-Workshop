@@ -740,9 +740,12 @@ class TestV141ReviewFixes(FakeMO2, unittest.TestCase):
         self.assertEqual(spec["plan"]["animation-replacer"]["decision"], "UPGRADE_REPLACE")
         self.assertFalse((self.mo2 / "modops").exists())  # dry discovery writes no default click page
         oar.pop("archive")  # the .meta modID/fileID index alone must hand R0 the archive
-        rep = size.execute_renewal(self.ctx, spec, save_mode="clean_save", execute=True, state_dir=self.state,
-                                   snap_root=self.base / "snaps", store_root=self.base / "store")
-        self.assertEqual([r["status"] for r in rep["results"]], ["PROMOTED"])
+        run = lambda n: size.execute_renewal(self.ctx, spec, save_mode="clean_save", execute=True, state_dir=self.state / n,
+                                             snap_root=self.base / f"snaps{n}", store_root=self.base / "store")
+        self.assertEqual([r["status"] for r in run("a")["results"]], ["QUARANTINED"])  # INV3: no sha256/md5 pin, no install
+        self.assertFalse((self.mo2 / "mods" / "Open Animation Replacer").exists())
+        oar["md5"] = hashlib.md5(arc.read_bytes()).hexdigest()  # the Nexus files.json md5 pin
+        self.assertEqual([r["status"] for r in run("b")["results"]], ["PROMOTED"])
         self.assertTrue((self.mo2 / "mods" / "Open Animation Replacer" / "SKSE" / "Plugins" / "OpenAnimationReplacer.dll").is_file())
 
     def test_github_candidate_reaches_click_list(self):
@@ -978,3 +981,15 @@ class TestV141PackFixes(TestExecutePackBsaWorkflow):
         self.assertEqual(rep["light_count"], 1 + len(rep["results"][0]["dummies_activated"]))
         self.assertGreater(sp.stat().st_mtime, old + 1800)
         self.assertTrue(fe.is_file())
+
+
+class TierMemo(unittest.TestCase):
+    def test_tier_memo_scans_once_per_table_and_restores(self):
+        import modops_stability as st
+        calls = []
+        with mock.patch.object(st, "plugin_paths", lambda m, g, mods: calls.append(1) or {"a": 1}):
+            fake, saved = st.plugin_paths, size._tier_memo()
+            st.plugin_paths("m", "g", ["x"])["b"] = 2  # a caller mutating its copy never poisons the memo
+            self.assertEqual(({"a": 1}, 1), (st.plugin_paths("m", "g", ["x"]), len(calls)))
+            size._tier_memo(saved)
+            self.assertIs(fake, st.plugin_paths)

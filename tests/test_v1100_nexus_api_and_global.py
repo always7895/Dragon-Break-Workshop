@@ -1,4 +1,4 @@
-"""v1.10.0: MO2 Premium key auto-download, global-first same-mod mirrors and Europe/Asia community hosts. Offline."""
+"""v1.10.0: Nexus API download refused (ToS 11), global-first same-mod mirrors and Europe/Asia community hosts. Offline."""
 import contextlib, hashlib, io, json, re, tempfile, types, unittest
 from pathlib import Path
 from unittest import mock
@@ -54,56 +54,21 @@ class AutoDownload(unittest.TestCase):
             res = nx.auto_download_pending(self.ctx, pending, {}, lambda k, p, d: self.ready.append((k, p.name, d)), transport=api, **kw)
         return res, out.getvalue()
 
-    def test_premium_downloads_md5_pinned_records_and_zeroes_key(self):
-        api = Api(files={3: {4: "Four Main-3-4.7z"}})
-        res, out = self.run_api(api, {(1, 2): [{"md5": MD5[2], "archive": "Two.7z"}], (3, 4): [{"archive": ""}]})
-        self.assertEqual(("PREMIUM", "PREMIUM_API", 2, 0, None), tuple(res[k] for k in ("tier", "route", "downloaded", "skipped", "stopped_reason")))
-        self.assertEqual([((1, 2), "Two.7z", MD5[2]), ((3, 4), "Four Main-3-4.7z", MD5[4])], self.ready)
-        self.assertEqual(DATA[4], (self.ctx.downloads / "Four Main-3-4.7z").read_bytes())
-        self.assertEqual(1, sum(u.endswith("files.json") for u in api.urls))  # a row MD5 needs no metadata call
-        self.assertEqual(bytes(len(KEY)), bytes(self.secret))
-        self.assertEqual(19000, json.loads((self.root / "modops" / "nexus-ratelimit.json").read_text(encoding="utf-8"))["daily-remaining"])
-        self.assertIn("Premium API key verified: auto-downloading 2", out)
-        self.assertNotIn(KEY.decode(), out)
+    def test_premium_key_is_refused_by_tos(self):
+        api = Api(files={3: {4: "Four.7z"}})
+        res, out = self.run_api(api, {(1, 2): [{"md5": MD5[2], "archive": "Two.7z"}], (3, 4): [{}]})
+        self.assertEqual((True, "NEXUS_TOS_OWNER_ONLY", "CLICK_PAGE", 0), (res["disabled"], res["reason"], res["route"], res["downloaded"]))
+        self.assertEqual(([], [], [], ""), (api.urls, api.fetched, self.ready, out))  # no key read, no API call, no file
 
-    def test_free_and_missing_keys_use_click_page(self):
-        api = Api(premium=False)
-        res, out = self.run_api(api, {(1, 2): [{"md5": MD5[2]}]})
-        self.assertEqual(("FREE", "CLICK_PAGE", 0), (res["tier"], res["route"], res["downloaded"]))
-        self.assertIn("tier=FREE", out)
-        self.assertEqual(([], 1), (api.fetched, len(api.urls)))
-        self.assertEqual(bytes(len(KEY)), bytes(self.secret))
-        with mock.patch.object(nx, "read_credential", lambda **_k: None):
-            self.assertEqual({"tier": "NONE", "route": "CLICK_PAGE", "downloaded": 0, "skipped": 0}, nx.auto_download_pending(self.ctx, {(1, 2): [{}]}, {}, self.fail, transport=self.fail))
-
-    def test_breaker_stops_keep_finished_downloads(self):
-        pend = {(1, 2): [{"md5": MD5[2]}], (3, 4): [{"md5": MD5[4]}], (5, 6): [{"md5": MD5[6]}]}
-        res, out = self.run_api(Api(link_status={4: 429}), pend)  # default max_pause=90 must NOT sleep-hammer 429 without Retry-After
-        self.assertEqual((1, 0, "OPEN_QUOTA"), (res["downloaded"], res["skipped"], res["stopped_reason"]))
-        self.assertIn("stopped (OPEN_QUOTA)", out)
-        self.assertTrue((self.ctx.downloads / "nexus-1-2.7z").is_file())
-        for status, want in ((401, "OPEN_AUTH"), (403, "OPEN_AUTH")):
-            self.ready.clear()
-            self.secret = nx.SecretBuffer(bytearray(KEY))
-            res, out = self.run_api(Api(link_status={4: status}), pend)
-            self.assertEqual((want, 1, [(1, 2)]), (res["stopped_reason"], res["downloaded"], [r[0] for r in self.ready]), status)
-            self.assertIn(f"stopped ({want})", out)
-        self.ready.clear()
-        self.secret = nx.SecretBuffer(bytearray(KEY))
+    def test_breaker_daily_floor_and_meta_cache(self):
         br = nx.Breaker(clock=lambda: 1000.0, sleep=lambda s: None, max_pause=90)
         br.record(200, {"X-RL-Daily-Remaining": "0", "X-RL-Daily-Reset": "1970-01-01T06:00:00+00:00",
                         "X-RL-Hourly-Remaining": "0", "X-RL-Hourly-Reset": "1970-01-01T00:17:00+00:00"})
         self.assertEqual(("OPEN_QUOTA", 21600.0), (br.state, br.until))  # max(future): daily floor never bypassed by short hourly reset
-
-    def test_locked_file_bad_json_and_cache_invalidation(self):
-        (other := self.ctx.downloads / "Two.7z").write_bytes(b"locked")
         (self.root / "modops").mkdir(exist_ok=True)
         for raw_meta in ('{"rows": null}', "null", "[]", "123"):
             (self.root / "modops" / "nexus-meta.json").write_text(raw_meta, encoding="utf-8")
             self.assertEqual({}, nx.MetaCache(self.root / "modops" / "nexus-meta.json", clock=lambda: 100.0).rows)
-        with mock.patch("modops_shared.hash_file", side_effect=PermissionError("locked")):
-            res, _ = self.run_api(Api(), {(1, 2): [{"md5": MD5[2], "archive": "Two.7z"}]})
-        self.assertEqual((1, [((1, 2), "Two-2.7z", MD5[2])]), (res["downloaded"], self.ready))
         c = nx.MetaCache(self.root / "modops" / "m2.json", clock=lambda: 100.0)
         c.put("mod:5", 3600, {"name": "X"})
         c.put("mod:6", 3600, {"name": "Y"})
@@ -112,26 +77,6 @@ class AutoDownload(unittest.TestCase):
         self.assertFalse({"mod:5", "mod:6"} & set(reloaded))
         with self.assertRaises(nx.NexusApiError):
             nx.mod_files(9, secret=nx.SecretBuffer(bytearray(KEY)), breaker=nx.Breaker(), cache=nx.MetaCache(None), transport=lambda r: reply(200, {"files": None}))
-
-    def test_call_cap_on_metadata_still_downloads_pinned_rows(self):
-        with mock.patch.object(nx, "MAX_KEYED_CALLS", 1):  # validate takes the only metadata call
-            res, out = self.run_api(Api(files={1: {2: "x.7z"}}), {(1, 2): [{}], (3, 4): [{"md5": MD5[4]}]})
-        self.assertEqual((1, 1, None), (res["downloaded"], res["skipped"], res["stopped_reason"]))
-        self.assertEqual([(3, 4)], [r[0] for r in self.ready])
-        self.assertIn("no MD5 pin", out)
-
-    def test_reuse_collision_and_unsafe_names(self):
-        (same := self.ctx.downloads / "Two.7z").write_bytes(DATA[2])
-        (other := self.ctx.downloads / "Four.7z").write_bytes(b"unrelated")
-        api = Api(files={5: {6: "CON.7z"}})
-        res, _ = self.run_api(api, {(1, 2): [{"md5": MD5[2], "archive": "Two.7z"}], (3, 4): [{"md5": MD5[4], "archive": "Four.7z"}], (5, 6): [{}]})
-        self.assertEqual(3, res["downloaded"])
-        self.assertEqual(["Four-4.7z", "nexus-5-6.7z"], api.fetched)  # Two.7z reused, Four.7z never overwritten
-        self.assertEqual((DATA[2], b"unrelated"), (same.read_bytes(), other.read_bytes()))
-        for raw, want in (("../evil.7z", "evil.7z"), ("..\\evil.zip", "evil.zip"), ("CON.7z", "nexus-1-2.7z"), ("CON .7z", "nexus-1-2.7z"),
-                          ("CONIN$.zip", "nexus-1-2.7z"), ("COM\xb9.7z", "nexus-1-2.7z"), ("..7z", "nexus-1-2.7z"), ("a" * 130 + ".7z", "nexus-1-2.7z"),
-                          ("lpt1.zip", "nexus-1-2.7z"), ("run.exe", "nexus-1-2.7z"), ("", "nexus-1-2.7z"), ("..", "nexus-1-2.7z"), ("a\x01b.7z", "nexus-1-2.7z"), ("ok.RAR", "ok.RAR")):
-            self.assertEqual(want, nx._arc_name(raw, 1, 2), raw)
 
     def test_static_rules_and_leak_audit(self):
         txt = (ROOT / "tools" / "modops_nexus_api.py").read_text(encoding="utf-8")
@@ -146,16 +91,12 @@ class ResolveNexus(FakeMO2, unittest.TestCase):
              mock.patch.object(modops, "open_click_page", kw.pop("opener", self.fail)), contextlib.redirect_stdout(io.StringIO()):
             return modops.resolve_nexus(self.ctx, entries, wait_seconds=0)
 
-    def test_premium_finishes_without_click_page(self):
-        row = self.entry("Target", kind="nexus", modid=1, fileid=2, archive="Target-1-2.7z", md5=MD5[2])
-        got = self.go(Api(), [row])
-        self.assertEqual((self.ctx.downloads / "Target-1-2.7z", MD5[2]), (got["Target"], self.ctx.verified_nexus_md5["Target"]))
-
-    def test_free_key_falls_back_to_click_page(self):
-        opened = []
-        with self.assertRaisesRegex(modops.ModopsError, "waiting for 1 manually clicked"):
-            self.go(Api(premium=False), [self.entry("Target", kind="nexus", modid=1, fileid=2, md5=MD5[2])], opener=lambda *a: opened.append(a) or True)
-        self.assertEqual(1, len(opened))
+    def test_premium_and_free_keys_both_use_click_page(self):
+        for api in (Api(), Api(premium=False)):  # Nexus ToS section 11: the owner clicks every download
+            opened = []
+            with self.assertRaisesRegex(modops.ModopsError, "waiting for 1 manually clicked"):
+                self.go(api, [self.entry("Target", kind="nexus", modid=1, fileid=2, md5=MD5[2])], opener=lambda *a: opened.append(a) or True)
+            self.assertEqual((1, []), (len(opened), api.fetched))
 
 
 SHA = "cd" * 32
@@ -222,14 +163,6 @@ class AcquirePromotion(FakeMO2, unittest.TestCase):
         row = self.entry("NND", kind="nexus", modid=73081, fileid=7, version="9.5.0")
         got, seen, _ = self.run_acquire([row], self.fail)
         self.assertEqual(({}, ["NND"], "nexus"), (got, seen, row["kind"]))
-
-    def test_excluded_archive_is_not_reused_by_premium_api(self):
-        (same := self.ctx.downloads / "Two.7z").write_bytes(DATA[2])
-        api = Api()
-        with mock.patch.object(nx, "read_credential", lambda **_k: nx.SecretBuffer(bytearray(KEY))), mock.patch.object(modops_net, "fetch_to_file", api.fetch_to_file), contextlib.redirect_stdout(io.StringIO()):
-            ready = []
-            res = nx.auto_download_pending(self.ctx, {(1, 2): [{"md5": MD5[2], "archive": "Two.7z"}]}, {}, lambda k, p, d: ready.append(p.name), transport=api, excluded=[same])
-        self.assertEqual((1, ["Two-2.7z"], ["Two-2.7z"]), (res["downloaded"], api.fetched, ready))
 
 
 class GlobalConfig(unittest.TestCase):

@@ -140,7 +140,7 @@ class PureEngine(unittest.TestCase):
             self.assertEqual((["scripts/fec_mcm.pex", "strings/a_english.strings"], "fec_mcm", b"pex"), (sorted(found), found["scripts/fec_mcm.pex"].stem, found["scripts/fec_mcm.pex"].read_bytes()))
         self.assertTrue(("Photo Mode ", "Interface/PhotoMode/fonts.ini", frozenset({"fonts"})) in tr._CHT_FONT_TARGETS)
         self.assertEqual({"fonts": tr._CHT_SKSE_FONT}, tr._patch_cht_font_ini(b"[Fonts]\nsFont = Arial.ttf\n", frozenset({"fonts"}))[1])
-        self.assertTrue(isinstance(tr.PEX_NOTIFICATIONS["fec_mcm"], tuple) and len(tr.PEX_NOTIFICATIONS) == 43 and tr.CE_TRANSLATIONS["heavyarmor"] == "重甲")
+        self.assertTrue(isinstance(tr.PEX_NOTIFICATIONS["fec_mcm"], tuple) and len(tr.PEX_NOTIFICATIONS) == 51 and tr.CE_TRANSLATIONS["heavyarmor"] == "重甲")
         mcm = json.dumps({"pages": [{"content": [{"text": "TrueHUD"}, {"text": "FEC"}, {"text": "Unknown_Id"}]}]}).encode()
         self.assertEqual({"TrueHUD": "真實HUD", "FEC": "冰凍"}, tr.fill_mcm_config(mcm, {"TrueHUD": "真實HUD", "FEC": "冰凍", "Unknown_Id": "x"})[1])
 
@@ -3683,3 +3683,12 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         al = fs.load_allowlist()[0]
         mcm = lambda t: {"surface": "mcm_config", "plugin": "mcm/config/skyui_se/config.json", "text": t}
         self.assertEqual((True, True, False), (fs._allowed(mcm("$SKI_INFO1{Space}"), al) is not None, fs._allowed(mcm("$3D Item"), al) is not None, fs._allowed(mcm("$SKI_INFO1{Press Space now}"), al) is not None))
+
+
+class ZeroLeakCounterexamples(unittest.TestCase):
+    def test_inv10_gate_rejects_kana_hangul_big5_moji_order_and_pagebreak(self):
+        for zh in ("鐵劍ｱｲｱﾝ", "鐵劍ㇰ", "鐵劍 검", "嚙踝蕭鐵劍"):
+            self.assertIsNotNone(tr.batch_problems("Iron Sword", zh), zh)
+        self.assertIsNotNone(tr.batch_problems("%d of %s", "%s 的 %d"))
+        self.assertIsNotNone(tr.batch_problems("A[pagebreak]B", "甲乙"))
+        self.assertIsNone(tr.batch_problems("%d of %s", "%d 之 %s"))

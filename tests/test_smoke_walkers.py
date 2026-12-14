@@ -84,7 +84,7 @@ class WalkerSmoke(unittest.TestCase):
                 return super().read(size)
         with mock.patch.object(Path, "open", side_effect=lambda *a, **k: HeadersOnly(data)):
             info, conflicts, header = scan_formids(self.path), plugin_records(self.path), _read_header(self.path)
-        self.assertEqual(((len(head) - 24, 0), {"flags": 0, "masters": ["Base.esm"], "new_records": 1, "new_ids": [0x800], "all_records": 1},
+        self.assertEqual(((len(head) - 24, 0), {"flags": 0, "masters": ["Base.esm"], "new_records": 1, "new_ids": [0x800], "all_records": 1, "hedr_version": None},
                           ({("candidate.esp", 0x800)}, 1, [])), (header, info, (conflicts["records"], conflicts["compressed_records_skipped"], conflicts["errors"])))
         first = record("DIAL", 0x800, []) + group(struct.pack("<I", 0x800), record("INFO", 0x801, [sub("NAM1", z("First"))], compress=True), 7)
         second = record("DIAL", 0x802, []) + group(struct.pack("<I", 0x802), record("INFO", 0x803, [sub("NAM1", z("Second"))]), 7)
@@ -128,7 +128,7 @@ class HeaderCapacitySmoke(FakeMO2, unittest.TestCase):
         cand = self.mo2 / "mods" / "High" / "Candidate.esp"
         res = capacity(self.ctx)
         self.assertEqual((["Low", "High"], {"Candidate.esp", "textures/shared.dds"}, {"name": "Candidate.esp", "path": cand, "provider": "High"},
-                          (struct.unpack_from("<I", high, 4)[0], 0), (0, 0x200), {"flags": 0, "masters": ["Base.esm"], "new_records": 1, "new_ids": [0x802], "all_records": 2},
+                          (struct.unpack_from("<I", high, 4)[0], 0), (0, 0x200), {"flags": 0, "masters": ["Base.esm"], "new_records": 1, "new_ids": [0x802], "all_records": 2, "hedr_version": mock.ANY},
                           ({"full": 2, "light": 1}, {"full": 1, "light": 2}, [], []), [{"plugin": "Candidate.esp", "mod": "High", "eligible": True, "reason": "ELIGIBLE", "dependents": [], "new_records": 1}], high),
                          (order, set(collisions), plugin_paths(self.mo2, self.game, order)["candidate.esp"], _read_header(cand), _read_header(light),
                           scan_formids(cand), (res["counts"], res["projected_after_fix"], res["issues"], res["flagged"]), res["candidates"], cand.read_bytes()))

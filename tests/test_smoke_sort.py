@@ -98,7 +98,8 @@ class SortAndConflictSmoke(FakeMO2, unittest.TestCase):
         info = scan_formids(self.make_mod("Good", "Good.esp", real_tes4(records=[(0x800, 0), (0xfff, 0)], grouped=True)))
         esm_b = bytearray(real_tes4(records=[(0x800, 0)]))
         struct.pack_into("<I", esm_b, 8, 1)
-        mk_i = lambda cnt, ids: {"flags": 0, "new_records": cnt, "new_ids": ids}
+        mk_i = lambda cnt, ids, hedr=1.71: {"flags": 0, "new_records": cnt, "new_ids": ids, "hedr_version": hedr}
+        self.assertEqual(["NEW_FORMID_OUT_OF_RANGE"] * 3 + ["ELIGIBLE"], [eligibility(mk_i(1, [i], 1.7))[1] for i in (0x000, 0x100, 0x7FF, 0x800)])
         self.assertEqual(((2, (True, "ELIGIBLE")), "NEW_FORMID_OUT_OF_RANGE", "TOO_MANY_NEW_RECORDS", "ESM_MASTER",
                           (True, "ELIGIBLE"), (True, "ELIGIBLE"), "TOO_MANY_NEW_RECORDS", "NEW_FORMID_OUT_OF_RANGE"),
                          ((info["new_records"], eligibility(info)), eligibility(scan_formids(self.make_mod("Bad", "Bad.esp", real_tes4(records=[(0x1000, 0)]))))[1],

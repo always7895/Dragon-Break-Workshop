@@ -201,6 +201,41 @@
    "Cleaning SMP Actor List...",
    "Player 3BA CBPC Mode",
    "Player 3BA SMP Mode"
+  ],
+  "ecks_iadistributionscript": [
+   "Configuring Immersive Armors Now",
+   "Immersive Armors Configuration Has Finished"
+  ],
+  "_starquestscript": [
+   "Shooting Stars: Updated to v1.041"
+  ],
+  "activationkeyscript": [
+   "New Activation Key Registered"
+  ],
+  "rbquest": [
+   "Rainbows Remade Updated to 1.2",
+   "Rainbows Remade initialized",
+   "The sky clears and the rainbow appears",
+   "The sky clears and the moonbow appears"
+  ],
+  "hliomodcheckerscript": [
+   "Remiel Follower: Checking for installed mods!",
+   "Remiel Follower: I'm Glad You're Here Compatibility Enabled!"
+  ],
+  "rdo_mcmconfig": [
+   "RDO: Updating for Settings Loader...",
+   "RDO: Settings loaded."
+  ],
+  "ski_configmanager": [
+   "MCM: Registered ",
+   " new menu(s)."
+  ],
+  "xpmselib": [
+   "Groovtama: XPMSE2 successfully detected on Actor: ",
+   ". Have a nice day!",
+   "Groovtama: Incorrect XPMSE2 skeleton on Actor: ",
+   "(XPMSE Version: ",
+   "). XPMSE2 features on actor disabled."
   ]
  }
 }

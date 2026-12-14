@@ -4,7 +4,7 @@ from pathlib import Path
 from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
-import fixture, modops, modops_bashtags as bt, modops_conflict_patch as cp, modops_conflict_report as RP
+import fixture, modops, modops_bashtags as bt, modops_conflict_patch as cp
 import modops_conflict_rules as R, modops_conflicts as conflicts, modops_faceforward as ff
 import modops_leveled as lv, modops_translate as tr
 from fixture import FakeMO2
@@ -234,16 +234,15 @@ class T12ConflictPatchEnv(Env):
 ag, ng = lambda *r: [group_of("ARMO", list(r))], lambda *r: [group_of("NPC_", list(r))]
 class Forwarding(T12ConflictPatchEnv, unittest.TestCase):
     def test_forwarding_generated_remapping_validation_and_localized(self):
-        import modops_conflict_report as RP
         res, order, vis = self.three(ag(armo(0x800, "Base", [0x900])), ag(armo(0x800, "Base", [0x900, 0x901])), ag(armo(0x800, "Winner", [0x900])), {"a.esp": {"Keywords"}})
         path, info, _ = self.written(res, order, vis)
         subs = self.read_back(path)[("skyrim.esm", 0x800, b"ARMO")]
         self.assertEqual(({"FORWARD_TAGGED": 1}, [self.sky_key(0x900), self.sky_key(0x901)], [u32(2)], [z("Winner")], [SKY]), (res["analysis"]["classes"], self.keys(subs, "KWDA"), self.raw(subs, "KSIZ"), self.raw(subs, "EDID"), info["masters"]))
         res2, o2, v2 = self.three(ag(armo(0x800, "Base", [0x900])), ag(armo(0x800, "Base", [0x900, 0x901])), ag(armo(0x800, "Base", [0x900])), {})
         an, recs, label = res2["analysis"], res2["analysis"]["records"], "ARMO skyrim.esm:000800"
-        self.assertTrue((an["classes"], [r for r in an["row_reasons"] if "FORWARD_A" in r][0].split("|")[1], len(recs), dict(collections.Counter(r["class"] for r in recs)), [r["label"] for r in recs], recs[0]["forwards"], RP.label_of("ARMO", "skyrim.esm", 0x800))
-                        == ({"FORWARD_A": 1}, "SINGLE_LOSER", an["conflict_records"] - len(an["errors"]), an["classes"], [label], len(an["plans"][0]["forwards"]), label)
-                        and RP.written_labels(res2["parts"]) <= {r["label"] for r in recs} and label in RP.written_labels(res2["parts"]) and (res2["no_change"] == [] or all(l in {r["label"] for r in recs} for l in res2["no_change"]))
+        self.assertTrue((an["classes"], [r for r in an["row_reasons"] if "FORWARD_A" in r][0].split("|")[1], len(recs), dict(collections.Counter(r["class"] for r in recs)), [r["label"] for r in recs], recs[0]["forwards"])
+                        == ({"FORWARD_A": 1}, "SINGLE_LOSER", an["conflict_records"] - len(an["errors"]), an["classes"], [label], len(an["plans"][0]["forwards"]))
+                        and (res2["no_change"] == [] or all(l in {r["label"] for r in recs} for l in res2["no_change"]))
                         and self.keys(self.back(res2, o2, v2, ("skyrim.esm", 0x800, b"ARMO")), "KWDA") == [self.sky_key(0x900), self.sky_key(0x901)])
         res_p, o_p, v_p = self.three(ng(npc(0x810, "N", spells=[0x900])), ng(npc(0x810, "N", spells=[0x900, 0x901])), ng(npc(0x810, "N", spells=[0x900, 0x902])), {})
         subs_p = self.back(res_p, o_p, v_p, ("skyrim.esm", 0x810, b"NPC_"))
@@ -617,8 +616,7 @@ class Layouts(T12ConflictPatchEnv, unittest.TestCase):
         self.setUp()
         ammo_c = lambda n, c: record("AMMO", 0x800, [edid(n), sub("KSIZ", u32(c)), sub("KWDA", u32(0x900))])
         r_c, _, _ = self.three([group_of("AMMO", [ammo_c("B", 1)])], [group_of("AMMO", [ammo_c("B", 2)])], [group_of("AMMO", [ammo_c("B", 1)])], {})
-        rep = RP.build_report(r_c)
-        self.assertEqual(("NO_WHITELISTED_GROUP:AMMO", "KEPT", 0, 1, {"NO_WHITELISTED_GROUP:AMMO": 1}, 0), (r_c["skipped"][0]["reason"], r_c["skipped"][0]["class"], rep["classification"]["unclassified"], rep["classification"]["skipped"], rep["skips"]["by_reason"], rep["skips"]["unsupported_type_total"]))
+        self.assertEqual(("NO_WHITELISTED_GROUP:AMMO", "KEPT"), (r_c["skipped"][0]["reason"], r_c["skipped"][0]["class"]))
         self.setUp()
         base, loser = [x for x in plain if x[0] != "DATA"] + [("DATA", struct.pack("<IfH", 10, 1.0, 5), 0)], [x for x in plain if x[0] != "DATA"] + [("DATA", struct.pack("<IfH", 99, 1.0, 5), 0)]
         r_d, _, _ = self.three([group_of("WEAP", [make("WEAP", 0x800, "B", base, ("obnd", (0,) * 6))])], [group_of("WEAP", [make("WEAP", 0x800, "B", loser, ("obnd", (0,) * 6))])], [group_of("WEAP", [make("WEAP", 0x800, "B", base, ("obnd", (0,) * 6))])], {"a.esp": {"Stats"}})
@@ -722,14 +720,13 @@ class LeveledRuleA(T12ConflictPatchEnv, unittest.TestCase):
     def test_leveled_rule_a_and_unsupported_group(self):
         sky1, sky2 = [(1, 0x900, 1)], [(1, 0x900, 1), (5, 0x901, 1)]
         r1, rec1 = self.run_case(self.lvl(0x800, sky1, lvlf=0), self.lvl(0x800, sky1, lvlf=3), self.lvl(0x800, sky1, lvlf=0, edid_text="Winner"))
-        rep1 = RP.build_report(r1)["classification"]
-        self.assertEqual((b"\3", b"Winner\0", 0, 0, True, 1), (next(p for t, p in rec1["subs"] if t == b"LVLF"), next(p for t, p in rec1["subs"] if t == b"EDID"), rep1["dropped_by_build"], rep1["unclassified"], rep1["ok"], r1["leveled"]["records"]))
+        self.assertEqual((b"\3", b"Winner\0", 1), (next(p for t, p in rec1["subs"] if t == b"LVLF"), next(p for t, p in rec1["subs"] if t == b"EDID"), r1["leveled"]["records"]))
         self.setUp()
         r2, rec2 = self.run_case(self.lvl(0x800, sky2), self.lvl(0x800, [(3, 0x900, 1), (5, 0x901, 1)]), self.lvl(0x800, sky2))
         self.assertEqual(([3, 5], 2, 1), ([e[1] for e in rec2["entries"]], len(rec2["entries"]), r2["leveled"]["tag_driven_records"]))
         self.setUp()
         r3, rec3 = self.run_case(self.lvl(0x800, sky2), self.lvl(0x800, sky2, llct=9), self.lvl(0x800, sky2))
-        self.assertEqual((sky2, 0, 0), ([(e[1], e[0][1], e[2]) for e in rec3["entries"]], RP.build_report(r3)["classification"]["dropped_by_build"], r3["leveled"]["tag_driven_records"]))
+        self.assertEqual((sky2, 0), ([(e[1], e[0][1], e[2]) for e in rec3["entries"]], r3["leveled"]["tag_driven_records"]))
         self.setUp()
         _, rec4 = self.run_case(self.lvl(0x800, sky1), record("LVLI", 0x800, [edid("L"), sub("LVLD", bytes(1)), sub("LLCT", bytes([1])), lvlo(1, 0x900, 1)]), self.lvl(0x800, sky1))
         self.assertNotIn(b"LVLF", [t for t, _ in rec4["subs"]])
@@ -975,116 +972,13 @@ class GroupClassification(unittest.TestCase):
         self.assertTrue(R.pure_addition({1, 2}, {1}, {1}) and not R.pure_addition({1, 2}, {1}, {1, 2}) and not R.pure_addition({2}, {1}, {1}) and not R.pure_addition({1}, {1}, {1}))
 
 class CleaningReaders(unittest.TestCase):
-    YAML = ("prelude:\n  common:\n    - &quickClean\n      util: '[SSEEdit](https://example.invalid/164)'\n"
-            "plugins:\n  - name: 'Dirty.esp'\n    dirty:\n      - <<: *quickClean\n        crc: 0x0000ABCD\n        itm: 5\n        udr: 2\n        nav: 1\n"
-            "      - {crc: 0xDEADBEEF, util: 'other'}\n    clean:\n      - {crc: 0x00001234, util: 'SSEEdit v4.1'}\n"
-            "  - name: 'cc[a-z]{3}sse\\d{3}-.+\\.esl'\n    clean:\n      - crc: 0x0000ABCD\n")
-    def test_cleaning_entries_status_and_crc(self):
-        ml = bt.Masterlist(bt.parse_yaml(self.YAML))
-        info = bt.cleaning_entries(ml, "dirty.esp")
-        self.assertEqual(([0xABCD, 0xDEADBEEF], (5, 2, 1, 0), [0x1234], [0xABCD], 255, 0xABCD1234, None),
-                         ([r["crc"] for r in info["dirty"]], (info["dirty"][0]["itm"], info["dirty"][0]["udr"], info["dirty"][0]["nav"], info["dirty"][1]["itm"]),
-                          [r["crc"] for r in info["clean"]], [r["crc"] for r in bt.cleaning_entries(ml, "ccabcsse001-thing.esl")["clean"]],
-                          bt._crc_value("0x00FF"), bt._crc_value("ABCD1234"), bt._crc_value("zz")))
-        self.assertIn("SSEEdit", info["dirty"][0]["util"])
-        for plug, crc, exp in (("Dirty.esp", 0xABCD, "dirty"), ("Dirty.esp", 0x1234, "clean"), ("Dirty.esp", 0x1, "unknown"), ("Other.esp", 0xABCD, "unknown")):
-            self.assertEqual(exp, bt.cleaning_status(ml, plug, crc)[0])
+    def test_file_crc32(self):
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp) / "x.bin"
             p.write_bytes(b"hello world" * 1000)
             self.assertEqual(zlib.crc32(b"hello world" * 1000) & 0xFFFFFFFF, bt.file_crc32(p))
 
-# P3-T12e: the residual conflict report (modops_conflict_report) on synthetic analysis results.
-rec = lambda label, rtype, cls, reasons=(), forwards=0, winner="Winner.esp": {"label": label, "type": rtype, "class": cls, "forwards": forwards, "winner": winner, "reasons": [list(r) for r in reasons]}
-written_rec = lambda label, rtype: ("rec", {"type": rtype, "rk": (label.split(" ", 1)[1].split(":")[0], int(label.split(":", 1)[1], 16), rtype.encode())})
 
-def result(records, *, classes=None, errors=(), conflict_records=None, parts=(), items=None, skipped=(), skip_reasons=None, group_notes=(), no_change=()):
-    if classes is None:
-        classes = {}
-        for r in records: classes[r["class"]] = classes.get(r["class"], 0) + 1
-    total = sum(classes.values()) + len(errors)
-    return {"analysis": {"records": list(records), "classes": dict(classes), "errors": list(errors), "conflict_records": total if conflict_records is None else conflict_records},
-            "items": list(items or []), "parts": [list(p) for p in parts], "skipped": list(skipped), "skip_reasons": dict(skip_reasons or {}), "group_notes": list(group_notes), "no_change": list(no_change)}
-
-class Invariant(unittest.TestCase):
-    def test_invariants_errors_and_uncategorised(self):
-        rep = RP.build_report(result([rec("ARMO a.esp:000100", "ARMO", R.RESOLVED, [(R.RESOLVED, "WINNER_OR_LATER_PLUGIN_MASTERS_ALL", "")]),
-                                      rec("ARMO a.esp:000101", "ARMO", R.KEPT, [(R.KEPT, "WINNER_EQUAL_ONLY", "")]), rec("ARMO a.esp:000102", "ARMO", R.NEEDS_PATCH, [(R.NEEDS_PATCH, "B_BOTH_CHANGED", "DATA")])]))
-        self.assertEqual(({"RESOLVED": 1, "FORWARD_TAGGED": 0, "FORWARD_A": 0, "KEPT": 1, "NEEDS_PATCH": 1}, 3, True, 0, True),
-                         (rep["totals"]["classes"], rep["totals"]["classes_sum"], rep["totals"]["invariant"], rep["classification"]["unclassified"], rep["classification"]["ok"]))
-        rep_err = RP.build_report(result([rec("ARMO a.esp:000100", "ARMO", R.KEPT, [(R.KEPT, "WINNER_EQUAL_ONLY", "")])], conflict_records=2, errors=["(x): ValueError: bad"]))
-        self.assertEqual((False, 1, 1, False), (rep_err["totals"]["invariant"], rep_err["classification"]["unclassified"], rep_err["classification"]["errors"], rep_err["classification"]["ok"]))
-        rep_unc = RP.build_report(result([rec("ARMO a.esp:000100", "ARMO", R.KEPT, reasons=())]))
-        self.assertEqual((1, ["ARMO a.esp:000100"], False), (rep_unc["classification"]["unclassified"], rep_unc["classification"]["uncategorised_labels"], rep_unc["classification"]["ok"]))
-
-class Classification(unittest.TestCase):
-    def test_partitioning_drops_leveled_and_residual(self):
-        records = [rec("ARMO a.esp:000100", "ARMO", R.FORWARD_A, forwards=1), rec("WEAP a.esp:000200", "WEAP", R.FORWARD_TAGGED, forwards=1), rec("ARMO a.esp:000300", "ARMO", R.FORWARD_TAGGED, forwards=1),
-                   rec("NPC_ a.esp:000400", "NPC_", R.NEEDS_PATCH, forwards=1, reasons=[(R.FORWARD_TAGGED, "TAG", "SPLO"), (R.NEEDS_PATCH, "B_BOTH_CHANGED", "DATA")]),
-                   rec("MGEF a.esp:000500", "MGEF", R.NEEDS_PATCH, reasons=[(R.NEEDS_PATCH, "VMAD_REPORT_ONLY", "VMAD")])]
-        items = [written_rec("ARMO a.esp:000100", "ARMO")]
-        c = RP.build_report(result(records, items=items, parts=[items], skipped=[{"record": "WEAP a.esp:000200", "winner": "W.esp", "reason": "UNSUPPORTED_TYPE WEAP"}],
-                                   skip_reasons={"NO_CHANGE": 2, "UNSUPPORTED_TYPE": 1}, no_change=["ARMO a.esp:000300", "NPC_ a.esp:000400"]))["classification"]
-        self.assertEqual((1, 1, 2, 1, 0, True, 2, True), (c["patched"], c["skipped"], c["no_change"], c["reason_class"], c["unclassified"], c["no_change_matches_build"], c["no_change_build"], c["ok"]))
-        c_drop = RP.build_report(result([rec("ARMO a.esp:000300", "ARMO", R.FORWARD_TAGGED, forwards=1)], skip_reasons={}))["classification"]
-        self.assertEqual((1, ["ARMO a.esp:000300"], 1, 0, False), (c_drop["dropped_by_build"], c_drop["dropped_by_build_labels"], c_drop["unclassified"], c_drop["no_change"], c_drop["ok"]))
-        c_lvl = RP.build_report(result([rec("LVLN skyrim.esm:039D71", "LVLN", R.NEEDS_PATCH, forwards=1, reasons=[(R.FORWARD_A, "SINGLE_LOSER", "LLCT")]),
-                                        rec("LVLI skyrim.esm:101069", "LVLI", R.FORWARD_A, forwards=1, reasons=[(R.FORWARD_A, "SINGLE_LOSER", "LVLF")])], skip_reasons={"NO_CHANGE": 0}))["classification"]
-        self.assertEqual((0, 2, True, False), (c_lvl["no_change"], c_lvl["dropped_by_build"], c_lvl["no_change_matches_build"], c_lvl["ok"]))
-        c_bad = RP.build_report(result([rec("LVLI skyrim.esm:101069", "LVLI", R.FORWARD_A, forwards=1)], skip_reasons={"NO_CHANGE": 1}, no_change=["LVLI skyrim.esm:101069"]))["classification"]
-        self.assertEqual((False, False), (c_bad["no_change_matches_build"], c_bad["ok"]))
-        items2 = [written_rec("ARMO a.esp:000100", "ARMO"), written_rec("ARMO a.esp:000101", "ARMO")]
-        c_res = RP.build_report(result([rec("ARMO a.esp:000100", "ARMO", R.NEEDS_PATCH, forwards=1, reasons=[(R.FORWARD_A, "SINGLE_LOSER", "KWDA"), (R.NEEDS_PATCH, "B_BOTH_CHANGED", "DATA")]),
-                                        rec("ARMO a.esp:000101", "ARMO", R.FORWARD_A, forwards=1)], items=items2, parts=[items2]))["classification"]
-        self.assertEqual((2, 1), (c_res["patched"], c_res["patched_with_residual_needs_patch"]))
-        rep_part = RP.build_report(result([rec("ARMO a.esp:000100", "ARMO", R.FORWARD_A, forwards=1)], items=[written_rec("ARMO a.esp:000100", "ARMO")], parts=[], skipped=[{"record": "ARMO a.esp:000100", "winner": "W.esp", "reason": "UNKNOWN_MASTER Gone.esp"}]))
-        self.assertEqual((0, 1, 1), (rep_part["classification"]["patched"], rep_part["classification"]["skipped"], rep_part["written"]["dropped_by_partition"]))
-
-class NeedsPatchAndSkips(unittest.TestCase):
-    def test_needs_patch_and_skips_grouping(self):
-        records = [rec("MGEF a.esp:000001", "MGEF", R.NEEDS_PATCH, reasons=[(R.NEEDS_PATCH, "VMAD_REPORT_ONLY", "VMAD")]), rec("MGEF a.esp:000002", "MGEF", R.NEEDS_PATCH, reasons=[(R.NEEDS_PATCH, "VMAD_REPORT_ONLY", "VMAD")]),
-                   rec("ARMO a.esp:000003", "ARMO", R.NEEDS_PATCH, reasons=[(R.NEEDS_PATCH, "TAG_GROUP_DEFERRED", "FULL"), (R.KEPT, "WINNER_MASTERS_LOSER", "")]),
-                   rec("ARMO a.esp:000004", "ARMO", R.NEEDS_PATCH, reasons=[(R.NEEDS_PATCH, "B_BOTH_CHANGED", "DATA")]), rec("ARMO a.esp:000005", "ARMO", R.NEEDS_PATCH, reasons=[(R.NEEDS_PATCH, "A_GROUP_NOT_WHITELISTED", "XCLL")]),
-                   rec("NAVM a.esp:000006", "NAVM", R.NEEDS_PATCH, reasons=[(R.NEEDS_PATCH, "B_BOTH_CHANGED", "DATA")]), rec("REFR a.esp:000007", "REFR", R.NEEDS_PATCH, reasons=[(R.NEEDS_PATCH, "B_BOTH_CHANGED", "DATA")]),
-                   rec("KEPT a.esp:000008", "ARMO", R.KEPT, reasons=[(R.KEPT, "WINNER_MASTERS_LOSER", "")])]
-        n = RP.build_report(result(records, group_notes=[{"record": "NPC_ x", "group": "Templated", "reason": "TEMPLATED_NPC_TRAIT"}]))["needs_patch"]
-        cats = n["by_reason_class"]
-        self.assertEqual((7, {"ARMO": 3, "MGEF": 2, "NAVM": 1, "REFR": 1}, (2, 1, 3, 1, 1, 1), False, {"WINNER_MASTERS_LOSER": 1}, 1, 2, {"TEMPLATED_NPC_TRAIT": 1}),
-                         (n["records"], n["by_type"], (cats["vmad_scripts"], cats["deferred_tags"], cats["untagged_both_changed"], cats["untagged_not_whitelisted"], cats["navm"], cats["placed_references"]),
-                          "winner_masters_loser" in cats, n["co_occurring_kept_reasons"], n["by_subrecord"]["TAG_GROUP_DEFERRED|FULL"], n["by_subrecord"]["VMAD_REPORT_ONLY|VMAD"], n["group_notes"]))
-        skipped = [{"record": r, "winner": "W", "reason": rs} for r, rs in (("ALCH a.esp:000001", "UNSUPPORTED_TYPE ALCH"), ("ALCH a.esp:000002", "UNSUPPORTED_TYPE ALCH"), ("WEAP a.esp:000003", "UNSUPPORTED_TYPE WEAP"),
-                                                                            ("NPC_ a.esp:000004", "UNKNOWN_LAYOUT NPC_.VMAD"), ("CELL a.esp:000005", "LOCALIZED_WINNER"),
-                                                                            ("LVLI a.esp:000006", "merged list has 300 entries (limit 255)"), ("ACTI a.esp:000007", "UNSUPPORTED_TYPE ACTI"))]
-        s = RP.build_report(result([], skipped=skipped))["skips"]
-        self.assertEqual((7, 4, {"ACTI": 1, "ALCH": 2, "WEAP": 1}, 4, 1, 1, 1, 3, {"UNSUPPORTED_TYPE": 2}, (True, True, True, False)),
-                         (s["total"], s["unsupported_type_total"], s["unsupported_type_by_type"], s["by_reason"]["UNSUPPORTED_TYPE"], s["by_reason"]["UNKNOWN_LAYOUT"],
-                          s["by_reason"]["merged list has 300 entries (limit 255)"], s["by_reason_detail"]["UNKNOWN_LAYOUT NPC_.VMAD"], s["gameplay_critical_total"], s["by_type"]["ALCH"]["by_reason"],
-                          tuple(s["by_type"][k]["gameplay_critical"] for k in ("NPC_", "CELL", "LVLI", "ALCH"))))
-        s_mix = RP.build_report(result([], skipped=[{"record": "WEAP a.esp:000001", "winner": "W", "reason": "UNSUPPORTED_TYPE WEAP"},
-                                                    {"record": "WEAP a.esp:000002", "winner": "W", "reason": "UNKNOWN_LAYOUT WEAP.EITM"}, {"record": "WEAP a.esp:000003", "winner": "W", "reason": "UNKNOWN_LAYOUT WEAP.EITM"}]))["skips"]
-        self.assertEqual(({"WEAP": 1}, s_mix["by_reason"]["UNSUPPORTED_TYPE"], "UNSUPPORTED_TYPE", "UNKNOWN_MASTER", "merged list has 3 entries"),
-                         (s_mix["unsupported_type_by_type"], s_mix["unsupported_type_total"], RP.reason_class("UNSUPPORTED_TYPE ALCH"), RP.reason_class("UNKNOWN_MASTER Gone.esp"), RP.reason_class("merged list has 3 entries")))
-
-class EvidenceAndOutput(unittest.TestCase):
-    def test_evidence_and_output_round_trip(self):
-        with tempfile.TemporaryDirectory(prefix="t12e-") as raw:
-            d = Path(raw)
-            write = lambda n, obj: (p := d / n, p.write_text(json.dumps(obj), encoding="utf-8"))[0]
-            rep0 = RP.build_report(result([]), paths={"skse": d / "absent.json"})
-            self.assertTrue(all(rep0["evidence"][k] == {"status": "NOT_PRESENT"} for k in ("skse", "priority_inversions", "black_face")))
-            ev_skse = RP.build_report(result([]), paths={"skse": write("skse.json", {"schema": "modops.skse-scan.v1", "incompatible": [{"mod": "M", "dll": "a.dll", "status": "X", "reason": "R", "extra": 1}], "duplicates": [{"dll": "b.dll"}, {"dll": "c.dll"}], "would_disable": []})})["evidence"]["skse"]
-            self.assertEqual(("PRESENT", 1, [{"mod": "M", "dll": "a.dll", "status": "X", "reason": "R"}], 2), (ev_skse["status"], ev_skse["dll_conflicts"], ev_skse["dll_conflict_rows"], ev_skse["duplicates"]))
-            self.assertEqual({"status": "MALFORMED", "field": "incompatible"}, RP.build_report(result([]), paths={"skse": write("bad_skse.json", {"incompatible": 5, "duplicates": [], "would_disable": []})})["evidence"]["skse"])
-            ev_pi = RP.build_report(result([]), paths={"conflicts": write("conflicts.json", {"unexpected_file_wins": 1, "file_overrides": [{"file": "meshes/a.nif", "winner": "X", "expected_winner": "Y", "unexpected": True}, {"file": "meshes/b.nif", "winner": "X", "expected_winner": None, "unexpected": False}]})})["evidence"]["priority_inversions"]
-            self.assertEqual((1, [{"file": "meshes/a.nif", "winner": "X", "expected_winner": "Y"}]), (ev_pi["priority_inversions"], ev_pi["rows"]))
-            self.assertEqual({"status": "MALFORMED", "field": "file_overrides"}, RP.build_report(result([]), paths={"conflicts": write("bad_c.json", {"file_overrides": "none"})})["evidence"]["priority_inversions"])
-            ev_bf = RP.build_report(result([]), paths={"black_face": write("t4.json", [{"edid": "A", "form": "x.esm:00000001", "winner": "W"}, {"edid": "B", "form": "x.esm:00000002", "winner": "W"}])})["evidence"]["black_face"]
-            self.assertEqual({"status": "PRESENT", "black_face_candidates": 2, "rows": ev_bf["rows"]}, ev_bf)
-            (d / "broken.json").write_text("{not json", encoding="utf-8")
-            self.assertEqual({"status": "NOT_PRESENT"}, RP.build_report(result([]), paths={"skse": d / "broken.json"})["evidence"]["skse"])
-            rep = RP.build_report(result([rec("ARMO a.esp:000100", "ARMO", R.KEPT, [(R.KEPT, "WINNER_EQUAL_ONLY", "")])]))
-            text = RP.write_report(d / "nested" / RP.REPORT_NAME, rep).read_text(encoding="utf-8")
-            self.assertEqual((json.loads(json.dumps(rep)), True, RP.SCHEMA, "ARMO skyrim.esm:0012AB"), (json.loads(text), text.endswith("\n"), json.loads(text)["schema"], RP.label_of("ARMO", "skyrim.esm", 0x12AB)))
 
 # P3-T12a: LOOT masterlist reader, condition evaluation and {{BASH:...}} description tags.
 FIXTURE = """\
@@ -1141,7 +1035,7 @@ class YamlSubset(unittest.TestCase):
                           1, 777, "skyrimspecialedition", "Base.esm", "Base.esm", "Mod B.esp", "a long message that continues on the next line"),
                          (first.kind, second.kind, second.text, first.text, len(urls), urls[0]["nexus_mod_id"], urls[0]["nexus_game"], a.req[0]["name"], a.after[0]["name"], a.inc[0]["name"], self.ml.plugins[2].messages[0].content))
         self.assertIn("nexusmods.com", a.inc[0]["display"])
-    def test_matching_tags_for_and_active_messages(self):
+    def test_matching_tags_for(self):
         names = lambda n: [e.name for e in self.ml.entries_for(n)]
         self.assertEqual((["Mod C(Fix)?\\.esp", "Mod C.esp"], ["Mod C(Fix)?\\.esp"], [], ["Base.esm"]), (names("mod c.esp"), names("Mod CFix.esp"), names("Mod CFix.esp.bak"), names("BASE.ESM")))
         got, on, off = bt.tags_for(self.ml, "Mod C.esp", bt.ConditionContext(active=["Extra.esp"], files=lambda _p: False)), bt.tags_for(self.ml, "Base.esm", bt.ConditionContext(active=["Extra.esp"])), bt.tags_for(self.ml, "Base.esm", bt.ConditionContext(active=[]))
@@ -1149,8 +1043,6 @@ class YamlSubset(unittest.TestCase):
         self.assertNotIn("Stats", off["unknown"])
         got2 = bt.tags_for(bt.Masterlist(bt.parse_yaml("plugins:\n  - name: 'O.esp'\n    tag:\n      - Names\n      - Text\n      - name: -Names\n        condition: 'version(\"X.esp\", >=, \"9\")'\n")), "O.esp", bt.ConditionContext(active=[]))
         self.assertEqual(({"Text"}, {"Names"}, set()), (got2["add"], got2["unknown"], got2["remove"]))
-        self.assertEqual((["say", "error"], ["error"]), ([m.kind for m, _ in bt.active_messages(self.ml, "Mod A.esp", bt.ConditionContext(active=["Mod B.esp"]))], [m.kind for m, _ in bt.active_messages(self.ml, "Mod A.esp", bt.ConditionContext(active=["Mod B.esp", "Mod A - Mod B Patch.esp"]))]))
-        self.assertIs(bt.active_messages(self.ml, "Mod CFix.esp", bt.ConditionContext(active=[]))[0][1], UNKNOWN)
     def test_flow_mapping_and_errors(self):
         self.assertEqual({"a": {"x": 1, "y": "two", "z": ["p", "q"]}, "b": True, "c": [1, None]}, bt.parse_yaml("a: { x: 1, y: 'two', z: [ 'p', q ] }\nb: true\nc:\n  - 1\n  - ~\n"))
         for bad in ("a: |\n  text\n", "a: 'open\n"):
@@ -1195,31 +1087,27 @@ class Coverage(unittest.TestCase):
         cases = ((b"NPC_", b"SPLO", ["Actors.Spells", "Names", "Relev"], ["Actors.Spells"]), ("LVLI", "LVLO", ["Relev", "Delev", "Keywords"], ["Relev", "Delev"]), ("WEAP", "FULL", ["Names"], ["Names"]), ("WEAP", "KWDA", ["Names", "NoMerge", "Unknown.Tag"], []), ("CELL", "XCLL", ["C.Light", "C.Water"], ["C.Light"]), ("NPC_", "SNAM", ["Actors.Factions"], three), ("NPC_", "SNAM", ["Factions"], three), ("CONT", "CNTO", ["Invent"], ["Invent.Add", "Invent.Remove"]), ("NPC_", "PRKR", ["Actors.Perks.Add"], ["NPC.Perks.Add"]), ("CELL", "XCLC", ["C.GridFlags"], ["C.ForceHideLand"]), ("FACT", "XNAM", ["Relations"], ["Relations.Add", "Relations.Change"]), ("CELL", "XCLL", ["C.SkyLighting"], []), ("CELL", "DATA", ["C.SkyLighting"], ["C.SkyLighting"]), ("CELL", "DATA", ["C.RecordFlags"], []), ("CELL", bt.HEADER_FLAGS, ["C.RecordFlags"], ["C.RecordFlags"]), ("CELL", "DATA", ["C.Owner", "C.Climate", "C.Water", "C.MiscFlags"], ["C.Owner", "C.Climate", "C.Water", "C.MiscFlags"]), ("CELL", "LNAM", ["C.Light"], []), ("CELL", "LTMP", ["C.Light"], ["C.Light"]), ("SNDR", "GNAM", ["Sound"], ["Sound"]), ("MUSC", "SNAM", ["Sound"], []), ("COBJ", "DATA", ["Stats"], []), ("WEAP", "DATA", ["Stats"], ["Stats"]), ("NPC_", "VMAD", list(bt.TAG_COVERAGE), []), ("COBJ", "CNTO", ["Invent.Add"], ["Invent.Add"]), ("OTFT", "INAM", ["Invent.Add", "Outfits.Add"], ["Outfits.Add"]), ("NPC_", "SOFT", ["NPC.DefaultOutfit"], []))
         for rt, sub, tags, exp in cases: self.assertEqual(exp, cover(rt, sub, tags), (rt, sub, tags))
         for sub in ("CTDA", "CNAM", "SNAM", "FNAM"): self.assertEqual([], cover("SNDR", sub, ["Sound"]), sub)
-        self.assertTrue("Scripts" not in bt.TAG_COVERAGE and "Scripts" in bt.INACTIVE_FOR_SSE)
+        self.assertNotIn("Scripts", bt.TAG_COVERAGE)
         for tag in ("NPC.Eyes", "NPC.Hair", "R.Eyes", "R.Head", "NpcFacesForceFullImport"): self.assertNotIn(tag, bt.TAG_COVERAGE)
-        for tag in bt.UNKNOWN_TO_WB: self.assertEqual([], cover("CELL", "XCLR", [tag]))
-    def test_partial_facts_citations_phase1_and_layout(self):
+    def test_partial_facts_phase1_and_layout(self):
         partial = {t for t, f in bt.TAG_FACTS.items() if f["partial_subrecord"]}
         for tag in ("Stats", "Sound", "Graphics", "EffectStats", "EnchantmentStats", "Actors.ACBS", "Actors.AIData", "Actors.Stats", "C.Owner", "C.Climate", "C.Water", "C.SkyLighting", "C.MiscFlags", "C.ForceHideLand", "R.Stats", "R.Skills", "R.Body-Size-F", "R.Body-Size-M", "R.Voice-F", "R.Voice-M"): self.assertIn(tag, partial, tag)
         for tag in ("C.RecordFlags", "Actors.RecordFlags", "Keywords", "ObjectBounds", "C.Light", "C.Regions", "C.ImageSpace", "Outfits.Add"): self.assertNotIn(tag, partial, tag)
         self.assertEqual(set(bt.TAG_COVERAGE), set(bt.TAG_FACTS))
         for tag, facts in bt.TAG_FACTS.items():
-            self.assertTrue(facts["merge"] in ("attr", "entries", "cell") and facts["phase1"] in (None, "SAFE", "SAFE_IF", "UNSAFE") and isinstance(facts["partial_subrecord"], bool) and facts["note"] and facts["src"] and all(bt.check_citation(c) for c in facts["src"]), tag)
+            self.assertTrue(facts["merge"] in ("attr", "entries", "cell") and facts["phase1"] in (None, "SAFE", "SAFE_IF", "UNSAFE") and isinstance(facts["partial_subrecord"], bool) and facts["note"] and facts["src"], tag)
             if facts["phase1"] == "SAFE":
                 self.assertFalse(facts["partial_subrecord"], tag)
                 for types, subs in bt.TAG_COVERAGE[tag]:
                     for sub in subs: self.assertTrue(any(k in bt.FORMID_LAYOUT for k in [(t, sub) for t in sorted(types or [])] + [("*", sub)]), (tag, sub))
         for alias, targets in bt.TAG_ALIASES.items(): self.assertTrue(all(t in bt.TAG_COVERAGE for t in targets), alias)
-        self.assertEqual((40, 0), (len(bt.WB_COMMIT), int(bt.WB_COMMIT, 16) & 0))
-        for bad in ("XX:1-2", "SK:5-2", "SK:0"): self.assertFalse(bt.check_citation(bad))
         wanted = {"Keywords", "C.ImageSpace", "C.Acoustic", "C.Encounter", "C.Location", "C.Music", "C.LockList", "C.Regions", "C.Water", "C.Climate", "C.Light", "Invent.Add", "Invent.Remove", "Actors.Spells", "Actors.AIPackages", "Factions", "Outfits", "Relev", "Delev", "ObjectBounds"}
         self.assertEqual((wanted, {t for tags in bt.PHASE1_TAGS.values() for t in tags}, "UNSAFE", "SAFE"), (set(bt.PHASE1_TAGS), {t for t, f in bt.TAG_FACTS.items() if f["phase1"]}, bt.TAG_FACTS["C.Water"]["phase1"], bt.TAG_FACTS["Keywords"]["phase1"]))
         lay = bt.FORMID_LAYOUT
         self.assertEqual(((4,), 12, (0,), (4,), (), ()), (lay[("LVLI", "LVLO")]["fids"], lay[("LVLI", "LVLO")]["size"], lay[("NPC_", "SNAM")]["fids"], lay[("*", "COED")]["conditional_fids"], lay[("*", "OBND")]["fids"], lay[("CELL", "XCLL")]["fids"]))
         for key, item in lay.items():
-            self.assertTrue(item["src"] and all(bt.check_citation(c) for c in item["src"]) and all(off % 4 == 0 for off in item["fids"]), key)
+            self.assertTrue(item["src"] and all(off % 4 == 0 for off in item["fids"]), key)
             if "element" in item: self.assertEqual(4, item["element"], key)
-        self.assertEqual((3, []), (len(bt.tag_facts("Factions")), bt.tag_facts("Unknown.Tag")))
 class LoadAndResolver(unittest.TestCase):
     def test_pin_and_data_file_resolver(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -63,15 +63,17 @@ def adopt_overwrite_outputs(overwrite: Path, output: Path):
     for d in sorted([p for p in root.rglob("*") if p.is_dir()] + [root], key=lambda p: len(p.parts), reverse=True): _try(lambda: d.rmdir(), None, OSError)
     return moved
 def merge_active_mods(existing, codes, off=()):
-    rows = [dict(r) for r in existing if isinstance(r, dict) and r.get("code")]
-    seen, top = {str(r["code"]).casefold(): r for r in rows}, max([int(r.get("priority", 0)) for r in rows] + [0])
-    for code in sorted(codes):
-        if (row := seen.get(code)) is None:
+    rows, seen = [dict(r) for r in existing if isinstance(r, dict) and r.get("code")], {}
+    for r in rows: seen.setdefault(str(r["code"]).casefold(), []).append(r)  # every case variant follows its code
+    top = max([p for r in rows if isinstance(p := r.get("priority"), int) and not isinstance(p, bool)] + [0])  # a malformed priority is skipped, not fatal
+    for code in sorted({str(c).casefold() for c in codes}):
+        if code not in seen:
             top += 1
-            row = seen[code] = {"code": code, "active": True, "priority": top}
-            rows.append(row)
-        row["active"] = True
-    for code in set(off) & seen.keys(): seen[code]["active"] = False
+            rows.append(row := {"code": code, "active": True, "priority": top})
+            seen[code] = [row]
+        for row in seen[code]: row["active"] = True
+    for code in {str(c).casefold() for c in off} & seen.keys():
+        for row in seen[code]: row["active"] = False
     return rows
 def active_set(rows): return sorted(str(r["code"]).casefold() for r in rows if isinstance(r, dict) and r.get("code") and r.get("active"))
 def prepare_active_mods(output: Path, mods_dir: Path, enabled_mods, plugins, spec, dry=False):

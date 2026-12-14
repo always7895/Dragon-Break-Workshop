@@ -22,7 +22,7 @@ def _swap_dir(staged, target, previous):
     except BaseException:
         if moved: previous.rename(target)
         raise
-import codecs, configparser, contextlib, ctypes, datetime as dt, hashlib, json, os, re, shutil, signal, stat, struct, subprocess, tempfile, threading, time
+import configparser, contextlib, ctypes, datetime as dt, hashlib, json, os, re, shutil, signal, stat, struct, subprocess, threading, time
 from collections import defaultdict
 from ctypes import wintypes
 from pathlib import Path
@@ -54,13 +54,14 @@ def scan_formids(path: Path):
             if index > len(masters): raise ValueError(f"cannot safely flag {path.name}: unresolved FormID master index {index} at offset {pos}")
             total_records += 1
             if index == len(masters): formids.append(formid & 0x00ffffff)
-    return {"flags": header["flags"], "masters": masters, "new_records": len(formids), "new_ids": formids, "all_records": total_records}
+    return {"flags": header["flags"], "masters": masters, "new_records": len(formids), "new_ids": formids, "all_records": total_records, "hedr_version": header["version"]}
 def eligibility(info: dict):
     flags = info.get("flags", 0)
     if flags & 1: return False, "ESM_MASTER"
     if flags & LIGHT_FLAG: return False, "ALREADY_LIGHT"
     if info["new_records"] >= 4096: return False, "TOO_MANY_NEW_RECORDS"
-    return (False, 'NEW_FORMID_OUT_OF_RANGE') if any((not 0 <= fid <= 4095 for fid in info['new_ids'])) else (True, 'ELIGIBLE')
+    low = 0 if (info.get("hedr_version") or 0) >= 1.705 else 0x800  # HEDR < 1.71 allows only 0x800-0xFFF, as modops_audit.ESL_LIMITS
+    return (False, 'NEW_FORMID_OUT_OF_RANGE') if any((not low <= fid <= 4095 for fid in info['new_ids'])) else (True, 'ELIGIBLE')
 PLUGIN_LIGHT_RULE_FIELDS = ("clear_esl_flags", "variant_subdir", "fomod_choices", "fomod_preferences")
 def plugin_owner_id(entry):
     """Bind a catalogue entry to its exact archive, even without Nexus IDs."""
@@ -2093,248 +2094,13 @@ def soak(ctx, *, minutes=6, qa_save=None, launcher=None, max_launches=MAX_LAUNCH
     report = {"schema": "modops.soak.v1", "status": result["status"] if result else "ERROR", "result": result, "launches": launches, "max_launches": max_launches, "trace": trace, "qa_save": str(qa_save), "snapshot": str(snap), "restore_command": __import__("modops_autodebug").restore_command(snap), "dll_dialog_disabled": dialog_culprits, "triage_disabled": triage_culprits, "start_command": START_COMMAND, "formal_saves_loaded": False, "triage": first.get("triage") if "first" in locals() else None, "automatic_retries": getattr(ctx, "_autodebug_retries", 0)}
     write_json(ctx.profile_dir / "modops-soak.json", report)
     return report
-SWAP_JOURNAL_SCHEMA, SWAP_SUFFIX = "modops.swap-journal.v1", ".modops-swap-journal.json"
-C1_SCHEMA, C1_SIDECAR = "modops.c1-sidecar.v1", ".modops-c1-sidecar.json"
-SWAP_MUTEX = "Local\\DragonBreak.ModOps.Swap"
-TRANSIENT_WINERRORS = frozenset((5, 32, 33))  # access denied, sharing and lock violations
 C1_GUARD_PROCESSES = ("skyrimse.exe", "modorganizer.exe", "usvfs_proxy_x64.exe", "usvfs_proxy_x86.exe")
-NIF_MAGIC, NIF_SSE = b"Gamebryo File Format", (0x14020007, 1, 12, 100)
-def _transient(exc): return (getattr(exc, "winerror", None) or exc.errno) in TRANSIENT_WINERRORS
-def _retry(fn, *, sleep=time.sleep, attempts=6, delay=0.3):
-    """Bounded backoff for transient USVFS/Defender locks only (WinError 5/32/33): 6 tries over 1.5 s."""
-    for n in range(attempts):
-        try: return fn()
-        except OSError as exc:
-            if n == attempts - 1 or not _transient(exc): raise
-            sleep(delay)
-def _kernel32():
-    k, w = _k32(), wintypes
-    k.CreateMutexW.restype, k.CreateMutexW.argtypes = w.HANDLE, (ctypes.c_void_p, w.BOOL, w.LPCWSTR)
-    k.WaitForSingleObject.restype, k.WaitForSingleObject.argtypes = w.DWORD, (w.HANDLE, w.DWORD)
-    k.ReleaseMutex.argtypes = k.CloseHandle.argtypes = (w.HANDLE,)
-    return k
-@contextlib.contextmanager
-def named_mutex(name=SWAP_MUTEX, timeout_ms=30_000):
-    """Cross-process lock for swap and journal recovery; WAIT_ABANDONED (holder died) still grants it."""
-    if os.name != "nt":  # shortcut: POSIX hosts get no lock; add fcntl.flock if the toolkit leaves Windows
-        yield
-        return
-    k = _kernel32()
-    handle = k.CreateMutexW(None, False, name)
-    if not handle: raise OSError(ctypes.get_last_error(), "CreateMutexW failed", name)
-    try:
-        if k.WaitForSingleObject(handle, timeout_ms) not in (0, 0x80): raise TimeoutError(f"SWAP_MUTEX_TIMEOUT: {name}")
-        try: yield
-        finally: k.ReleaseMutex(handle)
-    finally: k.CloseHandle(handle)
-def _atomic_write(path, data, *, sleep=time.sleep):
-    """write-temp -> flush -> os.fsync -> os.replace; the reader sees old or new bytes, never a torn file."""
-    atomic_replace_bytes(path, data, make_parents=True, durable=True, replace=lambda tmp, dst: _retry(lambda: os.replace(tmp, dst), sleep=sleep))
-def _atomic_json(path, obj): _atomic_write(path, json.dumps(obj, sort_keys=True, indent=1).encode("utf-8"))
-def _sha(data): return hashlib.sha256(data).hexdigest()
-def _state_dir(ctx): return Path(ctx.mo2) / "modops"
-def swap_dir(staged, target, previous, *, journal_dir, sleep=time.sleep, lock=named_mutex):
-    """target -> previous, staged -> target; the journal is durable before the first rename."""
-    staged, target, previous = Path(staged), Path(target), Path(previous)
-    journal = Path(journal_dir) / (target.name + SWAP_SUFFIX)
-    with lock():
-        if journal.exists(): raise RuntimeError(f"SWAP_JOURNAL_PENDING: {journal}")
-        if not staged.is_dir() or previous.exists(): raise FileExistsError(f"SWAP_PRECONDITION: staged={staged.is_dir()} previous_exists={previous.exists()}")
-        had = target.exists()
-        keys = {"staged": str(staged), "target": str(target), "previous": str(previous), "had_target": had}
-        _atomic_json(journal, {"schema": SWAP_JOURNAL_SCHEMA, **keys})
-        moved = False
-        try:
-            if had:
-                _retry(lambda: target.rename(previous), sleep=sleep)
-                moved = True
-            _retry(lambda: staged.rename(target), sleep=sleep)
-        except BaseException:
-            if moved and not target.exists():
-                _retry(lambda: previous.rename(target), sleep=sleep)
-                moved = False
-            if not moved: journal.unlink(missing_ok=True)
-            raise
-        if not target.is_dir(): raise OSError(f"SWAP_TARGET_NOT_VERIFIED: {target}")
-        journal.unlink()
-def _recover_one(journal, sleep):
-    j = json.loads(journal.read_text(encoding="utf-8"))
-    if j.get("schema") != SWAP_JOURNAL_SCHEMA: raise ValueError("schema")
-    staged, target, previous = (Path(j[k]) for k in ("staged", "target", "previous"))
-    if not target.exists() and previous.exists():
-        _retry(lambda: previous.rename(target), sleep=sleep)
-        return f"ROLLED_BACK:{target}"
-    if target.exists() and not staged.exists(): return f"COMPLETED:{target}"
-    if staged.exists() and (target.exists() or not j.get("had_target")): return f"NOT_STARTED:{target}"
-    raise ValueError("no recoverable state")
-def reconcile_swap_journals(ctx, *, sleep=time.sleep, lock=named_mutex):
-    """Startup recovery under the swap mutex: finish or roll back each interrupted swap; a journal stays when recovery fails."""
-    out = []
-    with lock():
-        for journal in sorted(_state_dir(ctx).glob("*" + SWAP_SUFFIX)):
-            try: out.append(_recover_one(journal, sleep))
-            except (OSError, ValueError, KeyError, TypeError) as exc:
-                out.append(f"SWAP_JOURNAL_RECOVERY_FAILED:{journal.name}:{exc}")
-                continue
-            journal.unlink()
-    return out
 def running_process_names():
     """Image names of every running process (Toolhelp32 snapshot)."""
     return [exe for _, exe in _toolhelp_processes(strict=True).values()]
 def c1_blockers(processes):
     """Guarded processes still alive; a C1 restore needs all four gone (USVFS proxies keep INI handles)."""
     return sorted({str(n).casefold() for n in processes()} & set(C1_GUARD_PROCESSES))
-def _ini_split(data):
-    bom = data.startswith(codecs.BOM_UTF8)
-    return bom, data[3 * bom:].decode("utf-8", "surrogateescape")
-def _ini_lines(text, section, key):
-    """(lines, newline, index of key or None, insert index or None) for one section/key; case-insensitive."""
-    nl = "\r\n" if "\r\n" in text else "\n"
-    lines, sec, at, end = text.split(nl), None, None, None
-    for i, line in enumerate(lines):
-        s = line.strip()
-        if s.startswith("[") and s.endswith("]"):
-            sec = s[1:-1].strip().casefold()
-            end = i + 1 if sec == section.casefold() else end
-        elif sec == section.casefold() and s:
-            end = i + 1
-            at = i if s.partition("=")[0].strip().casefold() == key.casefold() else at
-    return lines, nl, at, end
-def ini_get(text, section, key):
-    lines, _, at, _ = _ini_lines(text, section, key)
-    return None if at is None else lines[at].partition("=")[2].strip()
-def ini_put(text, section, key, value):
-    """Set, or delete when value is None, one key; every other line keeps its bytes."""
-    lines, nl, at, end = _ini_lines(text, section, key)
-    if value is None: lines = lines[:at] + lines[at + 1:] if at is not None else lines
-    elif at is not None: lines[at] = f"{key}={value}"
-    elif end is not None: lines.insert(end, f"{key}={value}")
-    else:
-        tail = [""] if lines and lines[-1] == "" else []
-        lines = lines[:len(lines) - len(tail)] + [f"[{section}]", f"{key}={value}"] + tail
-    return nl.join(lines)
-def _forbidden(section, key):
-    """The CHT pipeline owns sLanguage=ENGLISH and the [Fonts] section; C1 may never edit them."""
-    return section.casefold() == "fonts" or (section.casefold(), key.casefold()) == ("general", "slanguage")
-def begin_c1_trial(ctx, paths, *, scoped=None):
-    """Persist pre-trial state, then the sidecar, before any C1 INI/JSON mutation.
-
-    scoped {path: [(section, key), ...]} restores only those INI keys; other paths restore byte-exact."""
-    d, scoped = _state_dir(ctx), {str(Path(k)): list(v) for k, v in (scoped or {}).items()}
-    if (d / C1_SIDECAR).exists(): raise RuntimeError("C1_SIDECAR_PENDING: run reconcile_c1_sidecars first")
-    if any(_forbidden(s, k) for keys in scoped.values() for s, k in keys): raise ValueError("C1_SCOPE_FORBIDDEN")
-    files = []
-    for i, p in enumerate(map(Path, paths)):
-        data, bak = (_retry(p.read_bytes) if p.exists() else None), d / f".modops-c1-{i}.bak"
-        if str(p) in scoped:
-            text = _ini_split(data or b"")[1]
-            files.append({"path": str(p), "keys": [[s, k, ini_get(text, s, k)] for s, k in scoped[str(p)]]})
-            continue
-        if data is not None: _atomic_write(bak, data)
-        files.append({"path": str(p), "bak": str(bak), "sha256": None if data is None else _sha(data)})
-    _atomic_json(d / C1_SIDECAR, {"schema": C1_SCHEMA, "files": files})
-def _restore_scoped(p, keys, sleep):
-    bom, text = _ini_split(_retry(p.read_bytes, sleep=sleep) if p.exists() else b"")
-    for section, key, value in keys: text = ini_put(text, section, key, value)
-    data = codecs.BOM_UTF8 * bom + text.encode("utf-8", "surrogateescape")
-    _atomic_write(p, data, sleep=sleep)
-    return data
-def reconcile_c1_sidecars(ctx, *, processes=running_process_names, sleep=time.sleep):
-    """Restore pre-trial state only when game, MO2 and both USVFS proxies are gone; called before every launch."""
-    sidecar = _state_dir(ctx) / C1_SIDECAR
-    if not sidecar.exists(): return []
-    if blockers := c1_blockers(processes): return ["C1_RESTORE_DEFERRED_RUNNING:" + ",".join(blockers)]
-    side = json.loads(sidecar.read_text(encoding="utf-8"))
-    if side.get("schema") != C1_SCHEMA or not isinstance(side.get("files"), list): raise RuntimeError(f"C1_SIDECAR_CORRUPT: {sidecar}")
-    for e in side["files"]:
-        p = Path(e["path"])
-        if "keys" in e: want = _sha(_restore_scoped(p, e["keys"], sleep))
-        elif e["sha256"] is None:
-            _retry(lambda: p.unlink(missing_ok=True), sleep=sleep)
-            continue
-        else:
-            data, want = Path(e["bak"]).read_bytes(), e["sha256"]
-            if _sha(data) != want: raise RuntimeError(f"C1_SIDECAR_BAK_CORRUPT: {e['bak']}")
-            _atomic_write(p, data, sleep=sleep)
-        if _sha(p.read_bytes()) != want: raise RuntimeError(f"C1_READBACK_DRIFT: {p}")
-    for e in side["files"]: e.get("bak") and Path(e["bak"]).unlink(missing_ok=True)
-    sidecar.unlink()
-    return [e["path"] for e in side["files"]]
-def run_c1_trial(ctx, paths, trial, *, processes=running_process_names, scoped=None, sleep=time.sleep, clock=time.monotonic, exit_timeout=60.0):
-    """One crash-safe C1 trial; a still-running guarded process leaves the sidecar for the next launch."""
-    reconcile_c1_sidecars(ctx, processes=processes, sleep=sleep)  # a deferred restore makes begin_c1_trial raise
-    begin_c1_trial(ctx, paths, scoped=scoped)
-    try: return trial()
-    finally:
-        end = clock() + exit_timeout
-        while c1_blockers(processes) and clock() < end: sleep(0.5)
-        reconcile_c1_sidecars(ctx, processes=processes, sleep=sleep)
 def _files(root, ext):
     root = Path(root)
     return sorted(p for p in root.rglob("*") if p.is_file() and p.suffix.lower() == ext) if root.is_dir() else []
-def discover_cold_bodyslide_plan(ctx, body_cfg, himbo_cfg=None):
-    """C-5: the catalogue keeps himbo.ksa_only truthy on disk; only a cold install clears it, in memory."""
-    nifs = len(_files(Path(ctx.mo2) / "mods" / "BodySlide Output", ".nif"))
-    himbo = dict(himbo_cfg) if himbo_cfg is not None else None
-    if nifs == 0 and himbo is not None: himbo["ksa_only"] = False
-    return {"cold_install": nifs == 0, "nif_count": nifs, "body": dict(body_cfg), "himbo": himbo}
-def _u(fmt, d, pos): return struct.unpack_from(fmt, d, pos)
-def nif_ok(d):
-    """SSE NIF 20.2.0.7 / user 12 / BS 100: header tables in bounds, >= 1 block, blocks + footer fit the file."""
-    line = d.find(b"\n")
-    try:
-        if not d.startswith(NIF_MAGIC) or line < 0 or _u("<IBI", d, line + 1) + _u("<I", d, line + 14) != NIF_SSE: return False
-        blocks, pos = _u("<I", d, line + 10)[0], line + 18
-        if not blocks: return False  # an oversized count fails in struct before anything is allocated
-        for _ in range(3): pos += 1 + d[pos]  # author, process and export short strings
-        types, pos = _u("<H", d, pos)[0], pos + 2
-        for _ in range(types): pos += 4 + _u("<I", d, pos)[0]
-        index, sizes = _u(f"<{blocks}H", d, pos), _u(f"<{blocks}I", d, pos + 2 * blocks)
-        strings, pos = _u("<I", d, pos + 6 * blocks)[0], pos + 6 * blocks + 8
-        for _ in range(min(strings, len(d))): pos += 4 + _u("<I", d, pos)[0]
-        pos += 4 + 4 * _u("<I", d, pos)[0]  # groups
-        roots = _u("<I", d, pos + sum(sizes))[0]
-    except (struct.error, IndexError): return False
-    return max(index) < types and pos + sum(sizes) + 4 + 4 * roots == len(d)
-def _pirt_section(d, pos, vertex):
-    """BodySlide TRI section: shapes, morphs (name, multiplier, vertex records); returns (end, morph count)."""
-    morphs, (shapes,) = 0, _u("<H", d, pos)
-    pos += 2
-    for _ in range(shapes):
-        pos += 1 + d[pos]
-        count, pos = _u("<H", d, pos)[0], pos + 2
-        for _ in range(count):
-            pos += 1 + d[pos] + 4
-            pos += 2 + vertex * _u("<H", d, pos)[0]
-            morphs += 1
-    return pos, morphs
-def tri_ok(d):
-    """PIRT: position morphs (8-byte vertex) then an optional UV section (6-byte), ending exactly at EOF.
-    FRTRI003 (FaceGen): 64-byte header, geometry, texture, diff and stat morph tables ending exactly at EOF."""
-    try:
-        if d[:4] == b"PIRT":
-            end, morphs = _pirt_section(d, 4, 8)
-            return morphs > 0 and (end == len(d) or _pirt_section(d, end, 6)[0] == len(d))
-        if d[:8] != b"FRTRI003": return False
-        v, t, q, lv, ls, x, ext, md, ms, k = _u("<10i", d, 8)
-        # shortcut: labelled vertices/surface points are not walked; accept them if FaceGen output needs them
-        if min(v, t, q, x, md, ms, k) < 0 or v == 0 or lv or ls or md + ms == 0: return False
-        pos = 64 + (v + k) * 12 + t * 12 + q * 16 + ((x * 8 + t * 12 + q * 16) if ext & 1 else 0)
-        for _ in range(md): pos += 4 + _u("<i", d, pos)[0] + 4 + v * 6
-        for _ in range(ms):
-            pos += 4 + _u("<i", d, pos)[0]
-            pos += 4 + 4 * _u("<i", d, pos)[0]
-    except (struct.error, IndexError): return False
-    return pos == len(d)
-def _read(path, sleep):
-    def read():
-        with open(path, "rb") as fh: return fh.read()
-    return _retry(read, sleep=sleep)
-def validate_body_output(out_dir, *, trimorphs, sleep=time.sleep):
-    """Reject a silent partial build: >0 structurally valid NIFs, and >0 valid PIRT/FRTRI morphs when trimorphs=True."""
-    nifs, tris = _files(out_dir, ".nif"), _files(out_dir, ".tri")
-    bad = [str(p) for p in nifs if not nif_ok(_read(p, sleep))]
-    bad += [str(p) for p in tris if not tri_ok(_read(p, sleep))]
-    checks = (("BODYSLIDE_ZERO_NIFS", not nifs), ("BODYSLIDE_MISSING_TRIMORPHS", trimorphs and not tris), ("BODYSLIDE_BAD_HEADER", bool(bad)))
-    errors = [code for code, hit in checks if hit]
-    return {"status": "FAIL" if errors else "PASS", "errors": errors, "nif_count": len(nifs), "tri_count": len(tris), "bad_headers": bad}

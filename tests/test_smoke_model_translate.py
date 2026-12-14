@@ -190,11 +190,11 @@ class ModelTranslationSmoke(unittest.TestCase):
         self.assertTrue(trans._book_import_atoms_match(csrc, cval))
         for sub_s in (page, ctrl, "[PAGEBREAK]", "[SURV=Unknown value]", "[UnknownToken]"):
             ans = cval.replace("[著重號為筆者所加]", sub_s)
-            self.assertTrue((csrc.count("["), csrc.count("]")) == (ans.count("["), ans.count("]"))
-                            and trans.check_answer({"en": csrc, "terms": []}, ans) is None and not trans._book_import_atoms_match(csrc, ans))
+            self.assertTrue((csrc.count("["), csrc.count("]")) == (ans.count("["), ans.count("]")) and not trans._book_import_atoms_match(csrc, ans))
+            self.assertEqual(sub_s.casefold() == page, trans.check_answer({"en": csrc, "terms": []}, ans) is not None, sub_s)  # [pagebreak] is protected
         for new in ("[pagebreak]", "[PAGEBREAK]", "[SURV=Additional setting]", "[UnknownToken]"):
             ans = "譯者註記" + new + "。"
-            self.assertTrue(trans.check_answer({"en": prose, "terms": []}, ans) is None and not trans._book_import_atoms_match(prose, ans))
+            self.assertTrue((trans.check_answer({"en": prose, "terms": []}, ans) is None) != (new.casefold() == page) and not trans._book_import_atoms_match(prose, ans))
         self.assertTrue(trans._book_import_atoms_match(prose, "譯者註記[著重號為筆者所加]。"))
         book = self._long_book_fixture()
         split = trans._split_long_book(book)

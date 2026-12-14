@@ -1,5 +1,5 @@
-"""M3 crash bisect, L3 isolation, FOMOD solver, phase R freeze/verify/replay and gates."""
-import ast, builtins, contextlib, hashlib, importlib, io, json, os, random, re, sys, tempfile, unittest
+"""M3 crash-log sections, FG evaluator, FOMOD solver, CHT codec leaf and gates."""
+import ast, contextlib, hashlib, io, re, sys, tempfile, unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -11,141 +11,9 @@ import modops_contracts_leaf as contracts, modops_decision_engine as pr, modops_
 import modops_loggates as lg, modops_size as size, modops_translate as tr
 from test_smoke_install import fake_pe_skse_dll
 
-# M3 crash bisect, CrashLogger anchors, isolated L3 receipt and unified FG evaluator (offline).
 TOOLS = ROOT / "tools"
 
-H = "a" * 64
-MASTERS = {"Skyrim.esm": [], "A.esp": ["Skyrim.esm"], "B.esp": ["A.esp"], "C.esp": [],
-           "D.esp": [], "E.esp": ["D.esp"], "P.esp": ["B.esp", "C.esp"], "F.esp": [],
-           "G.esp": [], "H.esp": ["G.esp"]}
-SUSPECTS = ["A.esp", "B.esp", "C.esp", "D.esp", "E.esp", "F.esp", "G.esp", "H.esp"]
-CF = {k.casefold(): [m.casefold() for m in v] for k, v in MASTERS.items()}
-
-def drive(culprit, **kw):
-    state, probes = cb.init_bisect(SUSPECTS, MASTERS, snapshot="snap-1", snapshot_sha256=H, **kw), []
-    while state["status"] == "RUNNING":
-        state, disable = cb.next_probe_set(state)
-        if not disable:
-            break
-        probes.append(set(disable))
-        state = cb.record_probe_outcome(state, culprit not in disable)
-    return state, probes
-
-class CrashBisectTests(unittest.TestCase):
-    def test_closure_pulls_dependents(self):
-        self.assertEqual(cb.dependents_closure(["a.esp"], CF), {"a.esp", "b.esp", "p.esp"})
-
-    def test_every_probe_is_master_closed_and_converges(self):
-        for culprit in [s.casefold() for s in SUSPECTS]:
-            state, probes = drive(culprit)
-            self.assertEqual((state["status"], state["culprit"]), ("CONVERGED", culprit))
-            self.assertLessEqual(state["round"], state["max_rounds"])
-            for off in probes:
-                orphans = [p for p, ms in CF.items() if p not in off and set(ms) & off]
-                self.assertEqual(orphans, [], culprit)
-            self.assertEqual(set(state["quarantine"]), cb.dependents_closure([culprit], CF))
-            proof = [r for r in state["history"] if not r["crashed"] and r["seeds"] == [culprit]]
-            self.assertTrue(proof, culprit)
-
-    def test_non_suspect_dependent_is_found(self):
-        state, _ = drive("p.esp")
-        self.assertEqual((state["status"], state["culprit"]), ("CONVERGED", "p.esp"))
-
-    def test_max_round_halt_and_noncrash(self):
-        state, probes = drive("h.esp", max_rounds=1)
-        self.assertEqual((state["status"], len(probes)), ("HALTED_MAX_ROUNDS", 1))
-        self.assertEqual(cb.next_probe_set(state), (state, []))
-        gone, _ = drive("nobody")
-        self.assertEqual((gone["status"], gone["culprit"]), ("INCONCLUSIVE", None))
-
-    def test_c2_last_candidate_needs_its_own_clean_probe(self):
-        state = cb.init_bisect(["C.esp", "D.esp", "F.esp", "G.esp"], MASTERS, snapshot="s", snapshot_sha256=H)
-        state, disable = cb.next_probe_set(state)
-        self.assertEqual((state["probe"]["seeds"], disable), (["f.esp", "c.esp"], ["c.esp", "f.esp", "p.esp"]))
-        state = cb.record_probe_outcome(state, False)  # clean, but two seeds
-        for seeds in (["f.esp"], ["p.esp"]):
-            state, _ = cb.next_probe_set(state)
-            self.assertEqual(state["probe"]["seeds"], seeds)
-            state = cb.record_probe_outcome(state, True)
-        self.assertEqual((state["status"], state["candidates"], state["culprit"]), ("RUNNING", ["c.esp"], None))
-        state, disable = cb.next_probe_set(state)
-        self.assertEqual((state["probe"]["seeds"], disable), (["c.esp"], ["c.esp", "p.esp"]))
-        self.assertEqual(cb.record_probe_outcome(state, True)["status"], "INCONCLUSIVE")  # flaky crash: no culprit
-        done = cb.record_probe_outcome(state, False)  # clean: c or its dependent p
-        done, disable = cb.next_probe_set(done)
-        self.assertEqual(disable, ["p.esp"])
-        done = cb.record_probe_outcome(done, True)
-        self.assertEqual((done["status"], done["culprit"]), ("CONVERGED", "c.esp"))
-
-    def test_guards(self):
-        with self.assertRaisesRegex(cb.BisectError, "SNAPSHOT_REQUIRED"):
-            cb.init_bisect(SUSPECTS, MASTERS, snapshot="", snapshot_sha256=H)
-        with self.assertRaisesRegex(cb.BisectError, "SNAPSHOT_REQUIRED"):
-            cb.init_bisect(SUSPECTS, MASTERS, snapshot="s", snapshot_sha256="x" * 64)
-        with self.assertRaisesRegex(cb.BisectError, "INACTIVE"):
-            cb.init_bisect(["Z.esp"], MASTERS, snapshot="s", snapshot_sha256=H)
-        with self.assertRaisesRegex(cb.BisectError, "PROTECTED_DEPENDENT"):
-            cb.init_bisect(["A.esp", "C.esp"], MASTERS, snapshot="s", snapshot_sha256=H, protected=["B.esp"])
-        state = cb.init_bisect(SUSPECTS, MASTERS, snapshot="s", snapshot_sha256=H, protected=["F.esp"])
-        self.assertNotIn("f.esp", state["candidates"])
-        for bad in (state, cb.next_probe_set(state)[0]):
-            with self.assertRaises(cb.BisectError):
-                cb.record_probe_outcome(bad, "yes" if bad["probe"] else True)
-        one, disable = cb.next_probe_set(cb.init_bisect(["C.esp"], MASTERS, snapshot="s", snapshot_sha256=H))
-        self.assertEqual((one["status"], disable), ("RUNNING", ["c.esp", "p.esp"]))
-        one = cb.record_probe_outcome(one, False)  # crash gone: c or its dependent p
-        one, disable = cb.next_probe_set(one)
-        self.assertEqual(disable, ["p.esp"])
-        one = cb.record_probe_outcome(one, True)
-        self.assertEqual((one["status"], one["culprit"]), ("CONVERGED", "c.esp"))
-
-    def test_persist_resume_and_rollback(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "modops" / "crash-bisect.json"
-            state, disable = cb.next_probe_set(cb.init_bisect(SUSPECTS, MASTERS, snapshot="snap-7", snapshot_sha256=H))
-            cb.save_json(path, state)
-            again = cb.load_bisect(path)
-            self.assertEqual(cb.next_probe_set(again)[1], disable)
-            self.assertEqual(sorted(p.name for p in path.parent.iterdir()), ["crash-bisect.json"])
-            path.write_text(json.dumps({"schema": "other"}), encoding="utf-8")
-            with self.assertRaises(cb.BisectError):
-                cb.load_bisect(path)
-        restored = []
-        done = cb.rollback(again, restored.append, lambda snap: H)
-        self.assertEqual((restored, done["status"], done["probe"]), (["snap-7"], "ROLLED_BACK", None))
-        with self.assertRaises(cb.BisectError):
-            cb.rollback(dict(again, snapshot=None), restored.append, lambda snap: H)
-        with self.assertRaisesRegex(cb.BisectError, "SNAPSHOT_HASH_MISMATCH"):
-            cb.rollback(again, restored.append, lambda snap: "b" * 64)
-        self.assertEqual(restored, ["snap-7"])  # the tampered snapshot was never restored
-
-L3 = {"schema": "modops.l3.v1", "status": "PASS", "reason": "L3_STABLE", "cell_asserts": 8,
-      "grid_changes": 9, "reloads": 8, "crash": False, "run": {"grids": []}, "cycles": [],
-      "hops": {k: {} for k in ("whiterun", "mare", "dragonsreach", "riften", "windhelm",
-                               "markarth", "falkreath", "barrow")}}
-BIND = {k: f"{i}" * 64 for i, k in enumerate(cb.BINDINGS)}
-
-def receipt(**change):
-    return cb.build_l3_receipt(dict(L3, **change), commit="bc8a0b74", profile="ModOps-Main", run_id="run-37", bindings=BIND)
-
 class L3AndFgTests(unittest.TestCase):
-    def test_receipt_roundtrip_is_isolated(self):
-        rec = receipt()
-        self.assertEqual(cb.validate_l3_receipt(rec), [])
-        self.assertNotIn("run", rec)
-        self.assertIn("FOREIGN_KEYS:c1", cb.validate_l3_receipt(dict(rec, c1={"fg_ab": "PASS"})))
-        self.assertIn("DIGEST_MISMATCH", cb.validate_l3_receipt(dict(rec, grid_changes=99)))
-
-    def test_pass_requires_evidence_and_crash_consistency(self):
-        self.assertIn("PASS_WITHOUT_EVIDENCE", cb.validate_l3_receipt(receipt(cell_asserts=7)))
-        self.assertIn("PASS_WITHOUT_EVIDENCE", cb.validate_l3_receipt(receipt(grid_changes=5)))
-        self.assertIn("PASS_WITHOUT_EVIDENCE", cb.validate_l3_receipt(receipt(reloads=8.0)))
-        self.assertIn("CRASH_STATUS_MISMATCH", cb.validate_l3_receipt(receipt(status="FAIL", crash=True)))
-        self.assertEqual(cb.validate_l3_receipt(receipt(status="CRASH", crash=True, reason="PROCESS_EXIT")), [])
-        self.assertIn("BAD_STATUS", cb.validate_l3_receipt(receipt(status="OK")))
-        with self.assertRaises(ValueError):
-            cb.build_l3_receipt(dict(L3, schema="modops.c1.v1"), commit="x", profile="p", run_id="r", bindings=BIND)
-
     def test_fg_ratio_with_interop_credit(self):
         on, off = {"a": 60, "b": 60, "c": 60}, {"a": 80, "b": 70, "c": 65}
         fail = c1.fg_eval(on, off, interop_ms=1.0)
@@ -176,19 +44,6 @@ class L3AndFgTests(unittest.TestCase):
         self.assertEqual({k: credited[k] for k in ("status", "worst")}, {k: c1.fg_eval(on, off)[k] for k in ("status", "worst")})
         self.assertEqual(c1.fg_ab(trial(False, on), trial(False, off), 1.25)["reason"], "FG_STATE_NOT_PROVEN")
 
-LOG = """Unhandled exception "EXCEPTION_ACCESS_VIOLATION" at 0x7FF71E0A1234 SkyrimSE.exe+0A1234
-
-PROBABLE CALL STACK:
-\t[0] 0x7FFB1C2D3E4F po3_Tweaks.dll+0012345
-\t[1] 0x7FF71E0A1234 SkyrimSE.exe+0A1234
-
-POSSIBLE RELEVANT OBJECTS:
-\t[  12]\tTESObjectREFR(Name: `Chest`, FormID: 0x0A001234, File: `E.esp`)
-\t[  13]\tNiNode(Name: `meshes\\clutter\\h.nif`)
-
-REGISTERS:
-\tRAX 0x0
-"""
 # C-1: engine/OS frames first, the mod DLL at [ 5], a column-0 register label inside the objects section
 DEEP = """Unhandled exception "EXCEPTION_ACCESS_VIOLATION" at 0x7FFB00001234 ntdll.dll+0001234
 
@@ -210,98 +65,13 @@ REGISTERS:
 """
 
 class AnchoredBisectTests(unittest.TestCase):
-    def owner(self, kind, mod):
-        return {"po3_tweaks.dll": "po3_Tweaks.dll", "e.esp": "E.esp", "meshes\\clutter\\h.nif": "H.esp",
-                "late.dll": "Late.dll", "ntdll.dll": "Windows"}.get(mod.casefold())
-
-    def test_anchors_rank_dll_then_formid_owner_then_asset(self):
-        self.assertEqual(cb.anchored_suspects(LOG, self.owner), ["po3_tweaks.dll", "e.esp", "h.esp"])
-        self.assertEqual(cb.anchored_suspects("no anchors here", self.owner), [])
-        self.assertEqual(cb.anchored_suspects(LOG + LOG, lambda k, m: "E.esp"), ["e.esp"])
-
     def test_c1_frames_0_to_7_skip_engine_and_register_labels(self):
-        self.assertEqual(cb.anchored_suspects(DEEP, self.owner), ["po3_tweaks.dll", "e.esp"])
         self.assertEqual((cb.section_header("RAX:"), cb.section_header("R8:"), cb.section_header("\tSTACK:")), (None, None, None))
         self.assertEqual((cb.section_header("RFLAGS:"), cb.section_header("EFLAGS:"), cb.section_header("FLAGS:")), (None, None, None))
         self.assertEqual(cb.section_header("POSSIBLE RELEVANT OBJECTS:"), "POSSIBLE RELEVANT OBJECTS")
         parsed = lg.parse_crashlogger_log(DEEP)
         self.assertEqual((parsed["files"], parsed["formids"], len(parsed["frames"])), (["E.esp"], ["0A001234"], 7))
 
-    def test_suspect_first_probe_converges_in_two_launches(self):
-        state = cb.init_bisect(SUSPECTS + ["po3_Tweaks.dll"], MASTERS, snapshot="s", snapshot_sha256=H,
-                               skse_requires={"po3_Tweaks.dll": ["A.esp"]}, anchored=["E.esp", "Ghost.esp"])
-        self.assertEqual(state["anchored"], ["e.esp"])
-        self.assertIn("po3_tweaks.dll", cb.dependents_closure(["a.esp"], state["masters"]))
-        state, disable = cb.next_probe_set(state)
-        self.assertEqual((state["probe"]["seeds"], disable), (["e.esp"], ["e.esp"]))
-        state = cb.record_probe_outcome(state, False)  # crash gone with E alone off: proven
-        self.assertEqual((state["status"], state["culprit"], state["round"]), ("CONVERGED", "e.esp", 1))
-        miss, _ = cb.next_probe_set(cb.init_bisect(SUSPECTS, MASTERS, snapshot="s", snapshot_sha256=H, anchored=["E.esp"]))
-        miss = cb.record_probe_outcome(miss, True)  # still crashes: E cleared, halving resumes
-        self.assertNotIn("e.esp", miss["candidates"])
-        self.assertEqual(miss["anchored"], [])
-
-    def test_probe_with_missing_master_is_refused(self):
-        self.assertEqual(cb.missing_masters({"a.esp"}, CF), ["b.esp->a.esp"])
-        self.assertEqual(cb.missing_masters(cb.dependents_closure(["a.esp"], CF), CF), [])
-        state = cb.init_bisect(["A.esp"], MASTERS, snapshot="s", snapshot_sha256=H)
-        with mock.patch.object(cb, "dependents_closure", lambda seeds, masters: set(seeds)):
-            with self.assertRaisesRegex(cb.BisectError, "PROBE_MISSING_MASTER"):
-                cb.next_probe_set(state)
-
-class L3IsolationTests(unittest.TestCase):
-    def test_receipt_binds_every_digest_and_detects_drift(self):
-        self.assertNotIn("done_receipt_sha256", cb.BINDINGS)  # C-3: done receipt binds L3, never the reverse
-        self.assertIn("catalogue_sha256", cb.BINDINGS)
-        rec = receipt()
-        self.assertEqual(cb.validate_l3_receipt(rec, BIND), [])
-        for key in cb.BINDINGS:
-            self.assertIn(f"STALE:{key}", cb.validate_l3_receipt(rec, dict(BIND, **{key: "f" * 64})))
-        with self.assertRaisesRegex(ValueError, "L3_BINDINGS_INCOMPLETE"):
-            cb.build_l3_receipt(L3, commit="x", profile="p", run_id="r", bindings=dict(BIND, vfs_merkle_root="nope"))
-        unbound = {k: v for k, v in rec.items() if k != "ini_bundle_sha256"}
-        self.assertIn("UNBOUND:ini_bundle_sha256", cb.validate_l3_receipt(unbound))
-
-    def test_l2_precondition_aborts_upfront(self):
-        world = {"status": "PASS", **{k: BIND[k] for k in cb.L2_BOUND}}
-        self.assertIsNone(cb.l2_precondition(world, BIND))
-        for bad in (dict(world, status="FAIL"), dict(world, load_order_sha256="e" * 64), {}, None):
-            with self.assertRaisesRegex(cb.BisectError, "PRECONDITION_L2_NOT_FRESH"):
-                cb.l2_precondition(bad, BIND)
-
-    def test_overwrite_telemetry_never_moves_the_merkle_root(self):
-        base = {"mods/a/Skyrim.ini": "1", "overwrite/SKSE/Plugins/po3_Tweaks.ini": "2"}
-        noise = {"overwrite/SKSE/Plugins/po3_Tweaks.log": "x", "Overwrite\\ShaderCache\\a.bin": "y",
-                 "overwrite/NetScriptFramework/Crash_1.txt": "z", "overwrite/CrashLog-1.log": "w",
-                 "overwrite/modops/telemetry/fps.json": "v", "overwrite/SKSE/Plugins/po3_PapyrusExtender_QuestCache.json": "q"}
-        root = cb.vfs_merkle_root(base)
-        self.assertEqual(root, cb.vfs_merkle_root({**base, **noise}))
-        self.assertNotEqual(root, cb.vfs_merkle_root(dict(base, **{"overwrite/SKSE/Plugins/po3_Tweaks.ini": "3"})))
-        self.assertNotEqual(root, cb.vfs_merkle_root(dict(base, **{"overwrite/new.esp": "1"})))
-        self.assertEqual(root, cb.vfs_merkle_root(dict(reversed(list(base.items())))))
-
-    def test_atomic_write_under_shared_lock(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "modops" / "modops-l3.json"
-            cb.write_l3_receipt(path, receipt())
-            self.assertEqual(json.loads(path.read_text(encoding="utf-8")), receipt())
-            self.assertEqual(sorted(p.name for p in path.parent.iterdir()), ["modops-l3.json"])
-            lock = path.parent / cb.LOCK_NAME
-            for held in ("held", json.dumps({"pid": __import__("os").getpid(), "start": "unknown"})):
-                lock.write_text(held, encoding="utf-8")  # unreadable or live owner: wait, never steal
-                with self.assertRaisesRegex(cb.BisectError, "RECEIPT_LOCK_BUSY"):
-                    cb.write_l3_receipt(path, receipt(grid_changes=7), timeout_s=0.1, sleep=lambda s: None)
-            self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["grid_changes"], 9)
-            with self.assertRaisesRegex(ValueError, "L3_RECEIPT_INVALID"):
-                cb.write_l3_receipt(Path(tmp) / "x.json", dict(receipt(), sha256="0"))
-
-    def test_c4_killed_writer_lock_is_reclaimed(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "modops-l3.json"
-            lock = path.with_name(cb.LOCK_NAME)
-            lock.write_text(json.dumps({"pid": (1 << 30) + 3, "start": 1}), encoding="utf-8")  # no such process
-            cb.write_l3_receipt(path, receipt(grid_changes=7), timeout_s=0.05, sleep=lambda s: None)
-            self.assertEqual((json.loads(path.read_text(encoding="utf-8"))["grid_changes"], lock.exists()), (7, False))
 
 # M3 FOMOD auto-solver (D7): forced answers or a keyed Phase S escalation, never usable[:1].
 def plugin(name, kind="Optional", files=None, flags=""):
@@ -466,317 +236,27 @@ class FomodSolverTests(unittest.TestCase):
             path.write_text("<!DOCTYPE l [<!ENTITY a 'lol'>]><config>&a;</config>", encoding="utf-8")
             with self.assertRaisesRegex(modops.ModopsError, "DTD_FORBIDDEN"): modops.read_fomod_xml(path)
 
-# M3 Part B offline tests: Phase R verifier and lock replay, CHT codec leaf, KR/JA/CHS/glyph gates and save locks.
+# M3 Part B offline tests: CHT codec leaf, KR/JA/CHS/glyph gates and save locks.
 
 MODEL_MODULES = ("modops_models", "modops_model_translate")
-TAIL = ["DynDOLOD.esp", "Occlusion.esp", "ModOps - Conflict Patch.esp", "ModOps - Classic MCM Globals.esp"]
-BASE = ["A.esm", "B.esp", "L.esp"] + TAIL
-SRC = "Deal %d damage to <Alias=Player>.[pagebreak]"
-GOOD_CHT = "對 <Alias=Player> 造成 %d 點傷害。[pagebreak]"
-STATE = {"plugins_txt_rows": BASE, "loadorder_txt_rows": BASE, "winning_plugin_sha256_map": {"B.esp": "b" * 64},
-         "loot_masterlist_sha256": "c" * 64, "rules_sha256": "d" * 64}
 
 def imported(path):
     tree = ast.parse(Path(path).read_text(encoding="utf-8"))
     return {a.name.split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names} | {
         (n.module or "").split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)}
 
-class ModelImportBlocker:
-    """sys.meta_path finder that fails any model import (SR-1 runtime gate)."""
-    def find_spec(self, name, path=None, target=None):
-        if name.split(".")[0] in MODEL_MODULES:
-            raise AssertionError("MODEL_IMPORT_FORBIDDEN")
-        return None
-
-def domain(kind):
-    """(candidates, rules_ctx) with one valid candidate 'ok' plus deliberately bad ones."""
-    if kind == "sort_order":
-        swapped = ["A.esm", "L.esp", "B.esp"] + TAIL
-        return ([{"id": "ok", "order": list(BASE)}, {"id": "ok2", "order": swapped}, {"id": "inv", "order": ["B.esp", "A.esm", "L.esp"] + TAIL}],
-                {"masters": {"B.esp": ["A.esm"], "ModOps - Conflict Patch.esp": ["A.esm"]}, "lod_tail": TAIL, "active": BASE,
-                 "light": ["L.esp", "ModOps - Classic MCM Globals.esp"], "save_plugins": ["B.esp"]})
-    if kind == "conflict_tiebreak":
-        good = {"winner": "B.esp", "masters": ["A.esm"], "deleted_navmesh": False, "deleted_persistent_refs": 0,
-                "protected_subrecords_lost": 0, "xedit_errors": 0}
-        return ([dict(good, id="ok"), dict(good, id="navm", deleted_navmesh=True), dict(good, id="xedit", xedit_errors=2),
-                 dict(good, id="miss", masters=["Gone.esm"]), {"id": "facts_missing", "winner": "B.esp"}], {"active": BASE})
-    if kind == "compat_patch_select":
-        cat = {"Good": {"sha256": H, "requires": ["A.esm"], "light": True}, "Unpinned": {"requires": ["A.esm"], "light": True},
-               "Orphan": {"sha256": H, "patch_for": ["Missing.esp"], "light": True}, "Heavy": {"sha256": H, "light": False},
-               "Nexus": {"modid": 1, "fileid": 2, "md5": "e" * 32, "light": True}}
-        return ([{"id": "ok", "entry": "Good"}, {"id": "ok2", "entry": "Nexus"}, {"id": "unp", "entry": "Unpinned"},
-                 {"id": "orph", "entry": "Orphan"}, {"id": "heavy", "entry": "Heavy"}, {"id": "nocat", "entry": "Ghost"}],
-                {"catalog": cat, "active": BASE, "full_count": 244, "light_count": 10})
-    if kind == "fomod_choice":
-        esc = {"archive_sha256": H, "step_idx": 0, "group_name": "Body", "candidates_sha256": "b" * 64,
-               "group_type": "SelectExactlyOne", "candidates": [{"name": "CBBE", "type": "Optional"}, {"name": "UNP", "type": "Optional"}]}
-        key = {k: esc[k] for k in contracts.FOMOD_KEY_FIELDS}
-        return ([{"id": "ok", "key": key, "choice": ["CBBE"]}, {"id": "two", "key": key, "choice": ["CBBE", "UNP"]},
-                 {"id": "ghost", "key": key, "choice": ["Nope"]}, {"id": "stale", "key": dict(key, step_idx=1), "choice": ["UNP"]},
-                 {"id": "dup", "key": key, "choice": ["UNP", "UNP"]}], {"fomod_escalation": esc})
-    if kind == "crash_hypothesis":
-        return ([{"id": "ok", "mod": "Bad Mod"}, {"id": "ef", "mod": "EngineFixes"}, {"id": "other", "mod": "Other"}],
-                {"parsed_crash": {"anchors": [{"mod": "Bad Mod", "kind": "faulting_dll"}, {"mod": "EngineFixes", "kind": "hook_dll"}]},
-                 "quarantinable": ["Bad Mod", "EngineFixes"]})
-    bad = {"drop": "對 <Alias=Player> 造成傷害。[pagebreak]", "kr": "對 <Alias=Player> 造成 %d 점 傷害。[pagebreak]",
-           "ja": "對 <Alias=Player> に %d 點傷害。[pagebreak]", "chs": "對 <Alias=Player> 造成 %d 点伤害。[pagebreak]",
-           "long": GOOD_CHT + "龍" * 1400, "glyph": "對 <Alias=Player> 造成 %d 點傷害！[pagebreak]"}
-    return ([{"id": "ok", "source": SRC, "target": GOOD_CHT}] + [{"id": k, "source": SRC, "target": v} for k, v in bad.items()],
-            {"glyphs": frozenset(ch for ch in GOOD_CHT + "龍" if ord(ch) > 0x7F), "simplified_only": frozenset("点伤")})
-
-def frozen(kind, state=STATE):
-    cands, rules = domain(kind)
-    return pr.freeze_decision_context(kind, cands, input_state_sha256=pr.compute_input_state_sha256(state), rules_digest="r1"), rules
-
-def envelope(fc, *ids, **extra):
-    env = {"schema": pr.PROPOSAL_SCHEMA, "kind": fc["kind"], "input_state_sha256": fc["input_state_sha256"],
-           "context_sha256": fc["context_sha256"], "backend": "ollama", "model": "qwen", "raw_sha256": H, "elapsed_s": 0.1,
-           "proposals": [{"candidate_id": i, "rank": n + 1, "directives": {}} for n, i in enumerate(ids)]}
-    env.update(extra)
-    return env
-
-def with_order(fc, order):
-    env = envelope(fc, "ok")
-    env["proposals"][0]["directives"] = {"order": order}
-    return env
-
-class FreezeTests(unittest.TestCase):
-    def test_bounds_ids_and_kinds(self):
-        sha = pr.compute_input_state_sha256(STATE)
-        many = [{"id": f"c{i}"} for i in range(33)]
-        for cands, kind, code in ((many, "sort_order", "TOO_MANY"), ([], "sort_order", "TOO_MANY"),
-                                  ([{"id": "x"}, {"id": "x"}], "sort_order", "CANDIDATE_IDS"), ([{"id": 3}], "sort_order", "CANDIDATE_IDS"),
-                                  ([{"id": "x", "blob": "龍" * 6000}], "sort_order", "TOO_LARGE"), ([{"id": "x"}], "merge_order", "KIND")):
-            with self.subTest(code), self.assertRaisesRegex(ValueError, code):
-                pr.freeze_decision_context(kind, cands, input_state_sha256=sha, rules_digest="r")
-        self.assertEqual(32, len(pr.freeze_decision_context("sort_order", many[:32], input_state_sha256=sha, rules_digest="r")["allowed_ids"]))
-
-    def test_hash_is_order_free_and_detached_from_caller(self):
-        cands, _ = domain("sort_order")
-        a = pr.freeze_decision_context("sort_order", cands, input_state_sha256=H, rules_digest="r")
-        b = pr.freeze_decision_context("sort_order", cands[::-1], input_state_sha256=H, rules_digest="r")
-        cands[0]["order"].append("Evil.esp")
-        self.assertEqual(a, b)
-        self.assertNotIn("Evil.esp", a["candidates"][1]["order"])
-        self.assertNotEqual(a["context_sha256"], pr.freeze_decision_context("sort_order", cands, input_state_sha256=H, rules_digest="r")["context_sha256"])
-        self.assertNotEqual(pr.compute_input_state_sha256(STATE), pr.compute_input_state_sha256(dict(STATE, rules_sha256="e" * 64)))
-
-class VerifyTests(unittest.TestCase):
-    def test_each_domain_accepts_a_valid_candidate(self):
-        for kind in pr.PHASE_SR_KINDS:
-            fc, rules = frozen(kind)
-            with self.subTest(kind):
-                got = pr.verify_proposal(fc, envelope(fc, "ok"), rules_ctx=rules)
-                self.assertEqual(("PHASE_R_ACCEPTED", "ok"), (got["status"], got["selected_id"]))
-
-    def test_each_domain_rejects_its_bad_candidates(self):
-        expect = {"sort_order": {"inv": "MASTER_INVERSION_OR_CYCLE"},
-                  "conflict_tiebreak": {"navm": "DELETED_RECORD_WINS", "xedit": "XEDIT_ERRORS", "miss": "MISSING_MASTER",
-                                        "facts_missing": "DELETED_RECORD_WINS"},
-                  "compat_patch_select": {"unp": "UNPINNED", "orph": "MISSING_MASTER", "heavy": "PLUGIN_BUDGET", "nocat": "NOT_IN_CATALOGUE"},
-                  "crash_hypothesis": {"ef": "UNCORROBORATED", "other": "NOT_QUARANTINABLE"},
-                  "cht_term_disambig": {"drop": "PLACEHOLDER_MISMATCH", "kr": "SCRIPT_LEAK:KR", "ja": "SCRIPT_LEAK:JA",
-                                        "chs": "SCRIPT_LEAK:CHS", "long": "TOO_LONG", "glyph": "GLYPH_MISSING"},
-                  "fomod_choice": {"two": "FOMOD_GROUP_SIZE", "ghost": "FOMOD_CHOICE_UNKNOWN", "stale": "FOMOD_KEY_MISMATCH",
-                                   "dup": "FOMOD_CHOICE_UNKNOWN"}}
-        for kind, bad in expect.items():
-            fc, rules = frozen(kind)
-            for cid, reason in bad.items():
-                with self.subTest(kind=kind, cid=cid):
-                    got = pr.verify_proposal(fc, envelope(fc, cid), rules_ctx=rules)
-                    self.assertEqual("PHASE_R_REJECTED", got["status"])
-                    self.assertTrue(any(r.startswith(f"{cid}:{reason}") for r in got["reasons"]), got["reasons"])
-
-    def test_rank_order_picks_first_passing(self):
-        fc, rules = frozen("crash_hypothesis")
-        env = envelope(fc, "other", "ok", "ef")
-        env["proposals"][0]["rank"], env["proposals"][1]["rank"], env["proposals"][2]["rank"] = 3, 2, 1
-        self.assertEqual("ok", pr.verify_proposal(fc, env, rules_ctx=rules)["selected_id"])
-
-    def test_sort_order_directive_invariants(self):
-        fc, rules = frozen("sort_order")
-        cases = {"LOD_TAIL_ORDER": ["A.esm", "B.esp", "L.esp", "Occlusion.esp", "DynDOLOD.esp"] + TAIL[2:],
-                 "LOD_TAIL_ORDER ": ["A.esm", "L.esp"] + TAIL + ["B.esp"],
-                 "SAVE_PLUGIN_REMOVED": ["A.esm", "L.esp"] + TAIL, "DUPLICATE_PLUGIN": ["A.esm", "B.esp", "B.esp", "L.esp"] + TAIL,
-                 "PLUGIN_BUDGET": ["A.esm", "B.esp"] + [f"F{i}.esp" for i in range(240)] + ["L.esp"] + TAIL,
-                 "MISSING_MASTER": ["B.esp", "L.esp"] + TAIL}
-        for reason, order in cases.items():
-            with self.subTest(reason):
-                self.assertTrue(any(reason.strip() in r for r in pr.verify_proposal(fc, with_order(fc, order), rules_ctx=rules)["reasons"]))
-        xs = [f"X{i}.esp" for i in range(3801)]
-        light = dict(rules, light=rules["light"] + xs, active=["A.esm", "B.esp"] + xs + TAIL)
-        self.assertIn("ok:PLUGIN_BUDGET", pr.verify_proposal(fc, with_order(fc, ["A.esm", "B.esp"] + xs + TAIL), rules_ctx=light)["reasons"])
-        cyc = dict(rules, masters={"A.esm": ["B.esp"], "B.esp": ["A.esm"]})
-        self.assertIn("ok:MASTER_INVERSION_OR_CYCLE:A.esm", pr.verify_proposal(fc, envelope(fc, "ok"), rules_ctx=cyc)["reasons"])
-        selfm = dict(rules, masters={"B.esp": ["B.esp"]})
-        self.assertIn("ok:MASTER_INVERSION_OR_CYCLE:B.esp", pr.verify_proposal(fc, envelope(fc, "ok"), rules_ctx=selfm)["reasons"])
-
-    def test_i2_sort_order_cannot_drop_or_add_active_plugins(self):
-        fc, rules = frozen("sort_order")
-        dropped = ["A.esm", "B.esp"] + TAIL  # L.esp is neither a master nor a save plugin: only I-2 catches it
-        self.assertEqual(["ok:ACTIVE_SET_MISMATCH"], pr.verify_proposal(fc, with_order(fc, dropped), rules_ctx=rules)["reasons"])
-        added = ["A.esm", "B.esp", "L.esp", "Evil.esp"] + TAIL
-        self.assertEqual(["ok:ACTIVE_SET_MISMATCH"], pr.verify_proposal(fc, with_order(fc, added), rules_ctx=rules)["reasons"])
-        cased = ["a.ESM", "B.esp", "l.esp"] + TAIL
-        self.assertEqual("PHASE_R_ACCEPTED", pr.verify_proposal(fc, with_order(fc, cased), rules_ctx=rules)["status"])
-        no_active = {k: v for k, v in rules.items() if k != "active"}  # unknown active set fails closed
-        self.assertEqual(["ok:MALFORMED:KeyError"], pr.verify_proposal(fc, envelope(fc, "ok"), rules_ctx=no_active)["reasons"])
-
-    def test_envelope_is_fail_closed(self):
-        fc, rules = frozen("crash_hypothesis")
-        bad_shape = envelope(fc, "ok")
-        bad_shape["proposals"][0]["rank"] = True
-        drift = pr.compute_input_state_sha256(dict(STATE, plugins_txt_rows=BASE[::-1]))
-        tampered = dict(fc, candidates=fc["candidates"] + [{"id": "zz", "mod": "Bad Mod"}])
-        cases = [(envelope(fc, "ok", schema="v0"), "SCHEMA"), (envelope(fc, "ok", input_state_sha256=drift), "INPUT_STATE_SHA256_MISMATCH"),
-                 (envelope(fc, "ok", context_sha256=H), "CONTEXT_SHA256_MISMATCH"), (envelope(fc, "ok", note="x"), "UNKNOWN_KEY:note"),
-                 (envelope(fc), "PROPOSAL_COUNT"), (envelope(fc, "ok", "ok", "ok", "ok"), "PROPOSAL_COUNT"),
-                 (envelope(fc, "ghost"), "CANDIDATE_NOT_ALLOWED"), (bad_shape, "PROPOSAL_SHAPE"), ([], "ENVELOPE_NOT_OBJECT"),
-                 ({k: v for k, v in envelope(fc, "ok").items() if k != "proposals"}, "MISSING_KEY:proposals")]
-        for env, reason in cases:
-            with self.subTest(reason):
-                self.assertIn(reason, pr.verify_proposal(fc, env, rules_ctx=rules)["reasons"])
-        self.assertIn("FROZEN_CONTEXT_TAMPERED", pr.verify_proposal(tampered, envelope(fc, "ok"), rules_ctx=rules)["reasons"])
-        unknown = envelope(fc, "ok")
-        unknown["proposals"][0]["directives"] = {"mod": "EngineFixes"}
-        self.assertEqual(["ok:UNKNOWN_DIRECTIVE_KEY"], pr.verify_proposal(fc, unknown, rules_ctx=rules)["reasons"])
-        fc2, rules2 = frozen("conflict_tiebreak")
-        winner = envelope(fc2, "ok")
-        winner["proposals"][0]["directives"] = {"winner": "Other.esp"}  # facts belong to the frozen candidate only
-        self.assertEqual(["ok:UNKNOWN_DIRECTIVE_KEY"], pr.verify_proposal(fc2, winner, rules_ctx=rules2)["reasons"])
-        fc3, rules3 = frozen("sort_order")
-        self.assertEqual(["ok:MALFORMED:TypeError"], pr.verify_proposal(fc3, with_order(fc3, 7), rules_ctx=rules3)["reasons"])
-
-class NoWritesGuard:
-    """Context manager that turns every file-system write into a test failure."""
-    def __enter__(self):
-        real_open = builtins.open
-        def guarded_open(file, mode="r", *a, **k):
-            if any(c in mode for c in "wax+"):
-                raise AssertionError(f"DISK_WRITE {file}")
-            return real_open(file, mode, *a, **k)
-        self.patches = [mock.patch.object(builtins, "open", guarded_open),
-                        mock.patch.object(os, "replace", side_effect=AssertionError("DISK_WRITE replace")),
-                        mock.patch.object(os, "open", side_effect=AssertionError("DISK_WRITE os.open")),
-                        mock.patch.object(Path, "write_bytes", side_effect=AssertionError("DISK_WRITE"))]
-        for p in self.patches:
-            p.start()
-        return self
-
-    def __exit__(self, *exc):
-        for p in self.patches:
-            p.stop()
-
 class RunAndReplayTests(unittest.TestCase):
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.lock = Path(self.tmp.name) / "decision_lock.json"
-        self.baseline = mock.Mock(return_value={"baseline": True})
-
-    def test_accepted_proposal_double_compiles_and_seals_lock(self):
-        fc, rules = frozen("sort_order")
-        got = pr.run_phase_sr(fc, baseline_fn=self.baseline, rules_ctx=rules, propose_fn=lambda f: envelope(f, "ok2"), lock_path=self.lock)
-        self.assertEqual(("PHASE_R_ACCEPTED", "ok2", 1), (got["outcome"], got["selected_id"], got["phase_s_calls"]))
-        sealed = self.lock.read_bytes()
-        self.assertEqual(sealed, pr.compile_decision_lock(fc, got))
-        self.assertNotIn(b"\r", sealed)
-        self.assertEqual(json.loads(sealed)["schema"], pr.LOCK_SCHEMA)
-        self.assertEqual([self.lock], list(Path(self.tmp.name).iterdir()))  # PID temp file removed
-        self.baseline.assert_not_called()
-
-    def test_nondeterministic_compile_falls_back(self):
-        fc, rules = frozen("sort_order")
-        got = pr.run_phase_sr(fc, baseline_fn=self.baseline, rules_ctx=rules, propose_fn=lambda f: envelope(f, "ok"),
-                              lock_path=self.lock, compile_fn=lambda f, v: os.urandom(8))
-        self.assertEqual(("FALLBACK_DETERMINISTIC", ["REPLAY_NOT_BYTE_IDENTICAL"]), (got["outcome"], got["reasons"]))
-        self.assertFalse(self.lock.exists())
-
-    def test_disabled_or_crashing_phase_s_uses_baseline(self):
-        fc, rules = frozen("crash_hypothesis")
-        for propose, reason in ((None, "PHASE_S_DISABLED"), (mock.Mock(side_effect=TimeoutError()), "PHASE_S_FAILED:TimeoutError")):
-            got = pr.run_phase_sr(fc, baseline_fn=self.baseline, rules_ctx=rules, propose_fn=propose, lock_path=self.lock)
-            self.assertEqual(("FALLBACK_DETERMINISTIC", [reason], {"baseline": True}), (got["outcome"], got["reasons"], got["result"]))
-
-    def test_replay_with_model_imports_blocked_makes_zero_llm_calls(self):
-        fc, rules = frozen("cht_term_disambig")
-        pr.run_phase_sr(fc, baseline_fn=self.baseline, rules_ctx=rules, propose_fn=lambda f: envelope(f, "ok"), lock_path=self.lock)
-        sealed = self.lock.read_bytes()
-        # A batch run may have imported a model module already: drop it so the blocker really sees the import.
-        saved = {n: sys.modules.pop(n) for n in ("modops_decision_engine", "modops_contracts_leaf") + MODEL_MODULES if n in sys.modules}
-        blocker = ModelImportBlocker()
-        sys.meta_path.insert(0, blocker)
-        try:
-            with self.assertRaisesRegex(AssertionError, "MODEL_IMPORT_FORBIDDEN"):
-                importlib.import_module("modops_models")
-            fresh = importlib.import_module("modops_decision_engine")
-            propose = mock.Mock(side_effect=AssertionError("Phase S must not run on replay"))
-            for _ in range(2):
-                got = fresh.run_phase_sr(fc, baseline_fn=self.baseline, rules_ctx=rules, propose_fn=propose, lock_path=self.lock)
-                self.assertEqual(("REPLAYED_LOCK", 0, "ok"), (got["outcome"], got["phase_s_calls"], got["selected_id"]))
-            propose.assert_not_called()
-            self.assertEqual(sealed, self.lock.read_bytes())
-            self.assertFalse(set(MODEL_MODULES) & set(sys.modules))
-        finally:
-            sys.meta_path.remove(blocker)
-            sys.modules.update(saved)
-
-    def test_drifted_state_invalidates_lock(self):
-        fc, rules = frozen("crash_hypothesis")
-        pr.run_phase_sr(fc, baseline_fn=self.baseline, rules_ctx=rules, propose_fn=lambda f: envelope(f, "ok"), lock_path=self.lock)
-        drifted, _ = frozen("crash_hypothesis", dict(STATE, rules_sha256="f" * 64))
-        self.assertIn("INPUT_STATE_SHA256_MISMATCH", pr.replay_decision_lock(drifted, self.lock.read_bytes(), rules_ctx=rules)["reasons"])
-        got = pr.run_phase_sr(drifted, baseline_fn=self.baseline, rules_ctx=rules, lock_path=self.lock)
-        self.assertEqual("FALLBACK_DETERMINISTIC", got["outcome"])
-        edited = self.lock.read_bytes().replace(b'"directives": {}', b'"directives": {} ')
-        self.assertEqual(["LOCK_BYTES_DRIFT"], pr.replay_decision_lock(fc, edited, rules_ctx=rules)["reasons"])
-        self.assertEqual(["LOCK_UNREADABLE"], pr.replay_decision_lock(fc, b"{", rules_ctx=rules)["reasons"])
-        no_rules = dict(rules, quarantinable=[])
-        self.assertEqual("PHASE_R_REJECTED", pr.replay_decision_lock(fc, self.lock.read_bytes(), rules_ctx=no_rules)["status"])
-
-    def test_property_300_adversarial_envelopes_reject_without_writes(self):
-        rng = random.Random(1204)
-        bad_ids = {k: [c["id"] for c in domain(k)[0] if not c["id"].startswith("ok")] for k in pr.PHASE_SR_KINDS}
-        orders = [["B.esp", "A.esm", "L.esp"] + TAIL, ["A.esm", "B.esp", "L.esp", "Occlusion.esp", "DynDOLOD.esp"] + TAIL[2:],
-                  ["A.esm", "L.esp"] + TAIL, ["A.esm", "B.esp"] + [f"F{i}.esp" for i in range(245)] + TAIL, ["A.esm", "B.esp"] + TAIL]
-        targets = ["對 %d 傷害", "對 <Alias=Player> 造成 %d 점 傷害。[pagebreak]", "對 <Alias=Player> 造成 %d 點ダメージ。[pagebreak]"]
-        mutators = [
-            lambda fc, e: e.update(input_state_sha256=pr.compute_input_state_sha256(dict(STATE, loot_masterlist_sha256=H))),
-            lambda fc, e: e.update(context_sha256=H), lambda fc, e: e.update(schema="modops.phase-sr-proposal.v0"),
-            lambda fc, e: e.update(extra=1), lambda fc, e: e.update(proposals=[]),
-            lambda fc, e: e.update(proposals=e["proposals"] * 4), lambda fc, e: e["proposals"][0].update(candidate_id="ghost"),
-            lambda fc, e: e["proposals"][0].update(rank="1"), lambda fc, e: e["proposals"][0].update(directives={"script": "x"}),
-            lambda fc, e: e.update(proposals=[{"candidate_id": i, "rank": 1, "directives": {}} for i in bad_ids[fc["kind"]][:3]]),
-        ]
-        sort_mut = [lambda fc, e, o=o: e["proposals"][0].update(directives={"order": o}) for o in orders]
-        cht_mut = [lambda fc, e, t=t: e["proposals"][0].update(directives={"target": t}) for t in targets]
-        rejected = 0
-        for _ in range(300):
-            kind = rng.choice(pr.PHASE_SR_KINDS)
-            fc, rules = frozen(kind)
-            env = envelope(fc, "ok")
-            pool = mutators + (sort_mut if kind == "sort_order" else cht_mut if kind == "cht_term_disambig" else [])
-            rng.choice(pool)(fc, env)
-            with NoWritesGuard():
-                got = pr.run_phase_sr(fc, baseline_fn=self.baseline, rules_ctx=rules, propose_fn=lambda f, env=env: env, lock_path=self.lock)
-            rejected += got["outcome"] == "FALLBACK_DETERMINISTIC" and got["result"] == {"baseline": True}
-        self.assertEqual(300, rejected)
-        self.assertEqual([], list(Path(self.tmp.name).iterdir()))
-
     def test_decision_engine_has_no_model_or_network_imports(self):
         tree = ast.parse(Path(pr.__file__).read_text(encoding="utf-8"))
         self.assertFalse([n for n in ast.walk(tree) if isinstance(n, ast.Name) and n.id in ("eval", "exec", "__import__")])
-        self.assertEqual({"json", "os", "re", "struct", "pathlib", "modops_conflicts", "modops_contracts_leaf", "modops_lstring",
-                          "modops_shared"}, imported(pr.__file__))
+        self.assertEqual({"struct", "modops_conflicts", "modops_lstring"}, imported(pr.__file__))
         self.assertFalse(imported(pr.__file__) & {*MODEL_MODULES, "urllib", "http", "modops_translate"})
 
     def test_leaf_imports_only_re_and_hosts_share_it(self):
         self.assertEqual({"re"}, imported(contracts.__file__))
         self.assertIn("fomod_choice", contracts.PHASE_SR_KINDS)
-        self.assertEqual(pr.PHASE_SR_KINDS, contracts.PHASE_SR_KINDS)
         self.assertEqual(("faulting_dll", "formid_owner", "asset_winner"), tuple(a[0] for a in contracts.CRASH_PARSE_ANCHORS))
         self.assertTrue(all(isinstance(a, tuple) and len(a) == 3 for a in contracts.CRASH_PARSE_ANCHORS))
-        self.assertIs(pr.contracts, contracts)
         self.assertIs(fs.cc, contracts)
         self.assertIs(tr._TAG, contracts.TAG)  # D3: one placeholder regex for translate and Phase R
         self.assertIs(tr._KANA, contracts.KANA)

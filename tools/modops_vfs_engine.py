@@ -1669,7 +1669,7 @@ def _xedit_status(ctx):
     data = read_json_or(Path(cat), {}, encoding="utf-8") if (cat := getattr(ctx, "catalogue", None)) else {}
     return dict(XEDIT_NOT_RUN, catalogue_xedit_enabled=data.get("xedit", {}).get("enabled") if isinstance(data, dict) else None)
 # Start-of-run lean: bounded retention of toolkit-owned leftovers.
-KEEP_QA_RUNS, KEEP_SNAPSHOTS, KEEP_SAVES, KEEP_RUNNER, TEMP_MAX_AGE = 3, 3, 5, 20, 86400
+KEEP_QA_RUNS, KEEP_SNAPSHOTS, KEEP_SAVES, KEEP_RUNNER, TEMP_MAX_AGE = 3, 5, 5, 20, 86400
 RUN_NAME, RUNNER_FILE = re.compile(r"\d{8}-\d{6}"), re.compile(r"(run-[0-9A-Za-z-]+)\.(log|exit)\Z")
 BACKUP_REF, TEMP_PREFIXES = re.compile(r"(?:snapshot|saves)-\d{8}T\d{6}Z-[0-9a-f]{6}", re.IGNORECASE), ("fresh-bootstrap-", "modops-")
 def _inside(path, root):
@@ -1752,6 +1752,60 @@ def _mtime(path):
 def temp_victims(temp, now, max_age=TEMP_MAX_AGE):
     try: return [p for p in temp.iterdir() if p.name.startswith(TEMP_PREFIXES) and p.is_dir() and not is_link(p) and now - _mtime(p) > max_age]
     except OSError: return []
+SP_FULLNAME = re.compile(r":?fullName\s*=\s*~([^~]*)~", re.I)
+def sp_english(name): return name.isascii() and any(c.isalpha() for c in name)
+def _ce_won(mods_dir, enabled_mods, pattern):  # rel.casefold() -> winning path; later (higher-priority) mods win
+    won = {}
+    for mod in enabled_mods:
+        root = Path(mods_dir) / mod
+        won.update({p.relative_to(root).as_posix().casefold(): p for p in root.glob(pattern) if p.is_file()})
+    return won
+def _ce_text(path):
+    try: return path.read_text(encoding="utf-8", errors="replace")
+    except OSError: return ""
+def _oar_presets(node):
+    if isinstance(node, dict):
+        if str(node.get("condition", "")).upper() == "PRESET":
+            yield p.get("name") if isinstance(p := node.get("Preset"), dict) else p
+        node = list(node.values())
+    for child in node if isinstance(node, list) else ():
+        yield from _oar_presets(child)
+def _ini_true(text, keys):
+    cp = configparser.ConfigParser(strict=False, interpolation=None, inline_comment_prefixes=(";", "#"))
+    try: cp.read_string(text)
+    except configparser.Error: return False
+    return any(cp.get(s, k, fallback="").strip().lower() in ("true", "1") for s, k in keys if cp.has_section(s))
+def audit_live_counterexamples(mods_dir, enabled_mods):
+    """CE-L1..CE-L7: static pre-launch gates for each failure Runs 1-18 caught live; enabled_mods lowest priority first."""
+    won = lambda pat: _ce_won(mods_dir, enabled_mods, pat)
+    skse, out = {Path(k).name: p for k, p in won("SKSE/Plugins/*").items()}, []
+    has, add = lambda n: n.casefold() in skse, lambda ce, msg: out.append({"id": ce, "problem": msg})
+    if has("SmoothCam.dll") and not has("SmoothCam_FollowBones_Default.txt"): add("CE-L1", "SmoothCam.dll without SmoothCam_FollowBones_Default.txt")
+    if has("PrismaUI.dll") and not (won("PrismaUI/libs/*") or won("SKSE/Plugins/PrismaUI/libs/*")): add("CE-L1", "PrismaUI.dll without PrismaUI/libs")
+    if has("EVLaS.dll") and has("CommunityShaders.dll"): add("CE-L2", "EVLaS.dll active with CommunityShaders.dll")
+    for rel, p in won("SKSE/Plugins/SkyPatcher/**/*.ini").items():
+        if n := sum(sp_english(m) for ln in _ce_text(p).split("\n") if not ln.lstrip().startswith((";", "#")) for m in SP_FULLNAME.findall(ln)): add("CE-L3", f"{rel}: {n} English fullName= token(s)")
+    base = "meshes/actors/*/animations/OpenAnimationReplacer/*/"
+    parents = {k.rsplit("/", 1)[0]: read_json_or(p, {}) for k, p in won(base + "config.json").items()}
+    for rel, p in won(base + "*/config.json").items():
+        par = parents.get(rel.rsplit("/", 2)[0], {})
+        known = {c.get("name") for c in (par.get("conditionPresets") or ()) if isinstance(c, dict)} if isinstance(par, dict) else set()
+        if miss := sorted({str(n) for n in _oar_presets(read_json_or(p, {})) if n not in known}): add("CE-L4", f"{rel}: PRESET {miss} missing from parent config.json")
+    if cm := won("Interface/Controls/PC/controlmap.txt"):
+        text = _ce_text(next(iter(cm.values())))
+        esc = any(re.search(r"\b0x0?1\b|\bPause\b", (re.split(r"\t+", ln.strip()) + [""])[1], re.I) for ln in text.splitlines() if ln.strip().startswith("Cancel"))
+        if "creations" not in text.casefold() or not esc: add("CE-L5", "winning controlmap.txt lacks the Creations context or Esc on Cancel")
+    for dll in ("ForHonorPowerAttack.dll", "SimplePowerAttack.dll"):
+        if has(dll): add("CE-L5", f"{dll} hijacks right mouse button")
+    packs = won("SKSE/Plugins/NPCsNamesDistributor/*.json") or won("SKSE/Plugins/**/*_NND.ini")
+    if has("NPCsNamesDistributor.dll") and not packs and not re.search(r"^\s*bObscurity\s*=\s*false\b", _ce_text(skse["npcsnamesdistributor.ini"]) if has("NPCsNamesDistributor.ini") else "", re.I | re.M):
+        add("CE-L6", "NPCsNamesDistributor.dll obscures names with no name packs")
+    if has("Paraglider.dll") and not won("Paragliding.esp"): add("CE-L7", "Paraglider.dll without Paragliding.esp")
+    if has("Accuracy.dll") and not has("CoreImpactFramework.dll"): add("CE-L7", "Accuracy.dll without CoreImpactFramework.dll")
+    if has("NavmeshInfoCrashFix.ini") and _ini_true(_ce_text(skse["navmeshinfocrashfix.ini"]), (("VisualDebugger", "bEnabled"), ("VisualDebugger", "bShowStatusBanner"), ("StartupScan", "bNotifyHud"))):
+        add("CE-L7", "NavmeshInfoCrashFix.ini enables the visual debugger or HUD banner")
+    return out
+def live_counterexamples(ctx): return audit_live_counterexamples(Path(ctx.mo2) / "mods", ordered_mods(ctx.profile_dir))
 def _listed_mods(ctx):
     names = set()
     try: lists = list((ctx.mo2 / "profiles").glob("*/modlist.txt"))

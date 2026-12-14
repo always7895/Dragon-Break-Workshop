@@ -175,9 +175,9 @@ def _verified_in_cache(index, key):
         except OSError: continue
     return None
 def compat_download_ok(item):
-    return (item.get("enabled") is not False and item.get("profile_disabled") is not True and item.get("status") == "PENDING_OWNER_CLICK" and item.get("file_check") == "MATCH" and item.get("patch_check") != "MISMATCH" and not item.get("needs_pin") and _exact_id(item.get("file_id")) and _exact_id(item.get("nexus_modid")))
+    return isinstance(item, dict) and (item.get("enabled") is not False and item.get("profile_disabled") is not True and item.get("status") == "PENDING_OWNER_CLICK" and item.get("file_check") == "MATCH" and item.get("patch_check") != "MISMATCH" and not item.get("needs_pin") and _exact_id(item.get("file_id")) and _exact_id(item.get("nexus_modid")))
 def owner_click_plan(*, required=(), optional_4k=(), compat_candidates=(), needs_fomod_pin=(), cache_roots=(), arrived=(), cache_groups=("required", "compat", "4k")):
-    rows, url_only, counts, (required, optional_4k, compat_candidates) = {}, {}, collections.Counter(), ([e for e in (s or ()) if e.get("enabled") is not False and e.get("profile_disabled") is not True] for s in (required, optional_4k, compat_candidates))
+    rows, url_only, counts, (required, optional_4k, compat_candidates) = {}, {}, collections.Counter(), ([e for e in (s or ()) if isinstance(e, dict) and e.get("enabled") is not False and e.get("profile_disabled") is not True] for s in (required, optional_4k, compat_candidates))
     pin_keys = {(p["modid"], p["fileid"]) for p in needs_fomod_pin if _exact_id(p.get("modid")) and _exact_id(p.get("fileid"))}
     def add(group, key, mod_name, file_name, reason, patch_for=(), entry=None):
         counts["sources_" + group] += 1

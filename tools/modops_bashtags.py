@@ -29,7 +29,6 @@ def _scan(text, flow=False):
         elif not flow and c == "#" and (i == 0 or text[i - 1] in " \t"): return text[:i], None
         i += 1
     return (depth <= 0 and quote is None) if flow else (text, quote)
-def _strip_comment(text): return _scan(text)[0]
 def _flow_complete(text): return _scan(text, flow=True)
 def _plain(text):
     t = text.strip()
@@ -351,8 +350,6 @@ def tags_for(masterlist, plugin_name, ctx):
                 if tag.remove: urem.add(tag.name)
             elif st: (remove if tag.remove else add).add(tag.name)
     return {"add": (add := add - remove - urem), "remove": remove, "unknown": unknown - add - remove}
-def active_messages(masterlist, plugin_name, ctx):
-    return [(m, st) for e in masterlist.entries_for(plugin_name) for m in e.messages if (st := evaluate(m.condition, ctx)) is not False]
 _BASH = re.compile(r"\{\{\s*BASH\s*:([^}]*)\}\}", re.I)
 def parse_bash_tags(text): return list(dict.fromkeys(p.strip() for g in _BASH.findall(text or "") for p in g.split(",") if p.strip()))
 def read_description(path):
@@ -388,9 +385,7 @@ class DataFileResolver:
     def checksums(self, path):
         if not (found := self._resolve(path)): return None
         return self._crc.setdefault(str(found), file_crc32(found))
-WB_REPO, WB_COMMIT = "wrye-bash/wrye-bash", "722ff16d071d7b4bfdde2813b9df46bac765c69d"
-WB_SOURCES = {"SK": "Mopy/bash/game/skyrim/__init__.py", "SKR": "Mopy/bash/game/skyrim/records.py", "PG": "Mopy/bash/game/patch_game.py", "GI": "Mopy/bash/game/__init__.py", "COM": "Mopy/bash/brec/common_subrecords.py", "CR": "Mopy/bash/brec/common_records.py", "PRE": "Mopy/bash/patcher/patchers/preservers.py", "MRG": "Mopy/bash/patcher/patchers/mergers.py", "BOSH": "Mopy/bash/bosh/__init__.py"}
-_CITATION, HEADER_FLAGS, _ANY = re.compile(r"^([A-Z]+):(\d+)(?:-(\d+))?$"), "~FLAGS", None
+HEADER_FLAGS = "~FLAGS"
 _NAMES = {"ACTI", "ALCH", "AMMO", "APPA", "ARMO", "AVIF", "BOOK", "CLAS", "CLFM", "CONT", "DOOR", "ENCH", "EXPL", "EYES", "FACT", "FLOR", "FURN", "HAZD", "HDPT", "INGR", "KEYM", "LCTN", "LIGH", "MESG", "MGEF", "MISC", "MSTT", "NPC_", "PERK", "PROJ", "QUST", "RACE", "SCRL", "SHOU", "SLGM", "SNCT", "SPEL", "TACT", "TREE", "WATR", "WEAP", "WOOP"}
 _KEYWORDS = {"ACTI", "ALCH", "AMMO", "ARMO", "BOOK", "FLOR", "FURN", "INGR", "KEYM", "LCTN", "MGEF", "MISC", "NPC_", "RACE", "SCRL", "SLGM", "SPEL", "TACT", "WEAP"}
 _BOUNDS = {"ACTI", "ADDN", "ALCH", "AMMO", "APPA", "ARMO", "ARTO", "ASPC", "BOOK", "CONT", "DOOR", "DUAL", "ENCH", "EXPL", "FLOR", "FURN", "GRAS", "HAZD", "IDLM", "INGR", "KEYM", "LIGH", "LVLI", "LVLN", "LVSP", "MISC", "MSTT", "NPC_", "PROJ", "SCRL", "SLGM", "SOUN", "SPEL", "STAT", "TACT", "TREE", "TXST", "WEAP"}
@@ -428,34 +423,11 @@ FORMID_LAYOUT = {
 }
 PHASE1_TAGS = {**{k: (k,) for k in ("Keywords", "C.ImageSpace", "C.Acoustic", "C.Encounter", "C.Location", "C.Music", "C.LockList", "C.Regions", "C.Water", "C.Climate", "C.Light", "Invent.Add", "Invent.Remove", "Actors.Spells", "Actors.AIPackages", "Relev", "Delev", "ObjectBounds")}, "Factions": ("Actors.Factions.Add", "Actors.Factions.Change", "Actors.Factions.Remove"), "Outfits": ("Outfits.Add", "Outfits.Remove")}
 TAG_ALIASES = {"Actors.Factions": ["Actors.Factions.Add", "Actors.Factions.Change", "Actors.Factions.Remove"], "Actors.Perks.Add": ["NPC.Perks.Add"], "Actors.Perks.Change": ["NPC.Perks.Change"], "Actors.Perks.Remove": ["NPC.Perks.Remove"], "Body-Size-F": ["R.Body-Size-F"], "Body-Size-M": ["R.Body-Size-M"], "C.GridFlags": ["C.ForceHideLand"], "Derel": ["Relations.Remove"], "Factions": ["Actors.Factions.Add", "Actors.Factions.Change", "Actors.Factions.Remove"], "Invent": ["Invent.Add", "Invent.Remove"], "InventOnly": ["Invent.Add", "Invent.Remove"], "R.Relations": ["R.Relations.Add", "R.Relations.Change", "R.Relations.Remove"], "Relations": ["Relations.Add", "Relations.Change"], "Voice-F": ["R.Voice-F"], "Voice-M": ["R.Voice-M"]}
-INACTIVE_FOR_SSE = {"Scripts", "NPC.Eyes", "NPC.Hair", "NPC.FaceGen", "NpcFaces", "NpcFacesForceFullImport", "R.Body-F", "R.Body-M", "R.Eyes", "R.Hair", "R.Head", "R.Mouth", "R.Teeth", "R.Ears", "R.Attributes-F", "R.Attributes-M"}
-UNKNOWN_TO_WB = {"C.Region", "C.Imagespace", "C.Locklist", "NPC.HairOnly", "Actors.Perks"}
-NON_FIELD_TAGS = {"NoMerge", "Deactivate", "Filter", "IIM", "MustBeActiveIfImported", "IgnoreDirty"}
-def tag_facts(tag): return [TAG_FACTS[t] for t in TAG_ALIASES.get(tag, [tag]) if t in TAG_FACTS]
-def check_citation(text): return bool((f := _CITATION.match(text)) and f.group(1) in WB_SOURCES and 0 < int(f.group(2)) <= int(f.group(3) or f.group(2)))
 def tags_covering(record_type, subrecord, tag_names):
     rt, sub = (record_type.decode() if isinstance(record_type, bytes) else str(record_type)), (subrecord.decode() if isinstance(subrecord, bytes) else str(subrecord))
     return [name for name in (t for n in tag_names for t in TAG_ALIASES.get(n, [n])) if any((ts is None or rt in ts) and (ss is None or sub in ss) for ts, ss in TAG_COVERAGE.get(name, ()))]
-def _crc_value(value):
-    if isinstance(value, int): return value & 0xffffffff
-    try: return int(str(value).strip(), 16) & 0xffffffff
-    except ValueError: return None
-def _count(value):
-    try: return int(value)
-    except (TypeError, ValueError): return 0
-def cleaning_entries(masterlist, plugin_name):
-    out = {"dirty": [], "clean": []}
-    for entry in masterlist.entries_for(plugin_name):
-        for key in ("dirty", "clean"):
-            for item in _list(entry.raw.get(key)):
-                if isinstance(item, dict) and (crc := _crc_value(item.get("crc"))) is not None:
-                    out[key].append({"crc": crc, "util": str(item.get("util", "")), **({"itm": _count(item.get("itm")), "udr": _count(item.get("udr")), "nav": _count(item.get("nav"))} if key == "dirty" else {})})
-    return out
 def file_crc32(path):
     crc = 0
     with open(path, "rb") as h:
         for blk in iter(lambda: h.read(1 << 20), b""): crc = zlib.crc32(blk, crc)
     return crc & 0xffffffff
-def cleaning_status(masterlist, plugin_name, crc):
-    info = cleaning_entries(masterlist, plugin_name)
-    return next(((key, row) for key in ("dirty", "clean") for row in info[key] if row["crc"] == crc), ("unknown", None))

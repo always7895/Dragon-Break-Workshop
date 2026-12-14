@@ -1,6 +1,6 @@
 """Nexus REST v1 (M3 OD-2): MO2 key in memory, read-only metadata, Premium-gated links."""
 import configparser, contextlib, ctypes, ctypes.wintypes as w, datetime, email.utils, json, os, re, sys, time, urllib.error, urllib.parse, urllib.request
-from pathlib import Path, PureWindowsPath
+from pathlib import Path
 API_HOST, GAME, TARGET, APP_VERSION = "api.nexusmods.com", "skyrimspecialedition", "ModOrganizer2_APIKEY", "1.10.0"
 MAX_KEYED_CALLS, DAILY_FLOOR, HOURLY_FLOOR, FAULT_LIMIT, FAULT_COOLDOWN, TIMEOUT, MAX_BODY = 60, 1000, 100, 3, 300, 15, 4 << 20
 CDN_SUFFIXES = (".nexus-cdn.com",)  # shortcut: from a fixture; recheck on a real Premium reply
@@ -164,9 +164,9 @@ def premium_download_url(account, mod_id, file_id, *, secret, breaker=None, tran
     if links is not None and not isinstance(links, list): raise NexusApiError("BAD_JSON", "links")
     for link in links or ():
         if not isinstance(link, dict): continue
-        try: u = urllib.parse.urlsplit(str(link.get("URI", "")))
-        except ValueError: continue
-        if u.scheme == "https" and u.port in (None, 443) and not u.username and not u.password and (u.hostname or "").endswith(CDN_SUFFIXES): return u.geturl()
+        try: u, port = (u := urllib.parse.urlsplit(str(link.get("URI", "")))), u.port
+        except ValueError: continue  # a bad port raises here too: try the next link
+        if u.scheme == "https" and port in (None, 443) and not u.username and not u.password and (u.hostname or "").endswith(CDN_SUFFIXES): return u.geturl()
     raise NexusApiError("CDN_HOST_REFUSED")
 def download_premium_archive(account, mod_id, file_id, dest, *, secret, md5=None, sha256=None, breaker=None, transport=None):
     """Premium only: stream the CDN archive to dest through modops_net, pinned by the files.json md5 (or a sha256)."""
@@ -174,67 +174,11 @@ def download_premium_archive(account, mod_id, file_id, dest, *, secret, md5=None
     url = premium_download_url(account, mod_id, file_id, secret=secret, breaker=breaker, transport=transport)
     try: return modops_net.fetch_to_file(url, dest, hosts=(), host_suffixes=CDN_SUFFIXES, redirects=0, md5=md5, sha256=sha256)
     except modops_net.NetRefused as e: raise NexusApiError(f"NET_{e.code}") from None
-_OPEN, _ARC = ("OPEN_AUTH", "OPEN_QUOTA", "OPEN_FAULT"), re.compile(r'[^\x00-\x1f/\\:*?"<>|]+\.(?:7z|zip|rar)', re.I)
-_DEV = re.compile(r"(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[1-9\xb9\xb2\xb3]|LPT[1-9\xb9\xb2\xb3])", re.I)
-def _arc_name(raw, modid, fileid):  # cross-platform basename; reject reserved device names, dot-stems, >128 chars
-    n = PureWindowsPath(str(raw or "")).name.strip()
-    stem = n.rsplit(".", 1)[0].strip(" .") if "." in n else ""
-    return n if 0 < len(n) <= 128 and stem and _ARC.fullmatch(n) and not _DEV.fullmatch(stem.split(".", 1)[0].strip(" ")) else f"nexus-{modid}-{fileid}.7z"
-def _same_md5(path, want, excl, hash_file):
-    try: return path.is_file() and not path.is_symlink() and str(path.resolve()).casefold() not in excl and hash_file(path, "md5") == want
-    except OSError: return False
 def _save_limits(modops, breaker):
     with contextlib.suppress(OSError): breaker.limits and _write_json(modops / "nexus-ratelimit.json", breaker.limits)
-def _breaker_stop(code, breaker):
-    return code if code in _OPEN else breaker.state if breaker.state in ("OPEN_AUTH", "OPEN_FAULT") else "OPEN_QUOTA" if breaker.state == "OPEN_QUOTA" and (breaker.delays or breaker.until - breaker.clock() > breaker.max_pause) else None
-def auto_download_pending(ctx, pending, resolved, record_ready, *, max_pause=90, transport=None, excluded=()):
-    """Premium MO2 key: fetch unresolved Nexus files through the API, MD5-pinned; anything else stays on the click page."""
-    from modops_shared import hash_file
-    if (secret := read_credential()) is None: return {"tier": "NONE", "route": "CLICK_PAGE", "downloaded": 0, "skipped": 0}
-    modops, breaker, excl = Path(ctx.mo2) / "modops", Breaker(max_pause=max_pause), {str(Path(x).resolve()).casefold() for x in excluded}
-    try:
-        cache = MetaCache(modops / "nexus-meta.json")
-        try: acct = validate(secret, breaker=breaker, cache=cache, transport=transport)
-        except NexusApiError as exc: return {"tier": "NONE", "route": "CLICK_PAGE", "downloaded": 0, "skipped": 0, "error": exc.code}
-        if acct.get("is_premium") is not True or acct.get("fresh") is not True:
-            print("[acquire] MO2 Nexus API key detected (tier=FREE): official API auto-download requires Nexus Premium; using click page")
-            return {"tier": "FREE", "route": "CLICK_PAGE", "downloaded": 0, "skipped": 0}
-        todo, done, skipped, capped, stop = [(k, rows) for k, rows in pending.items() if k not in resolved], 0, 0, False, None
-        if todo: print(f"[acquire] MO2 Nexus Premium API key verified: auto-downloading {len(todo)} Nexus archive(s)")
-        for (modid, fileid), rows in todo:
-            want = next((d for r in rows if re.fullmatch(r"[0-9a-f]{32}", d := str(r.get("md5") or "").lower())), "")
-            fname = next((r.get("archive") for r in rows if r.get("archive")), None)
-            if not want and not capped:
-                try: fmeta = (mod_files(modid, secret=secret, breaker=breaker, cache=cache, transport=transport) or {}).get(str(fileid)) or {}
-                except NexusApiError as exc:
-                    if (stop := _breaker_stop(exc.code, breaker)): break
-                    capped, fmeta = capped or exc.code == "CALL_CAP", {}
-                want, fname = str(fmeta.get("md5") or "").lower(), fmeta.get("file_name") or fname
-            if not re.fullmatch(r"[0-9a-f]{32}", want):
-                skipped += 1
-                print(f"[acquire] Nexus {modid}/{fileid}: no MD5 pin; left on the click page")
-                continue
-            base, n = (dest := Path(ctx.downloads) / _arc_name(fname, modid, fileid)), 0
-            while (dest.exists() or dest.is_symlink()) and not _same_md5(dest, want, excl, hash_file):
-                dest, n = base.with_name(f"{base.stem}-{fileid}{f'-{n}' if n else ''}{base.suffix}"), n + 1
-            if not dest.exists():
-                for retry in (0, 1):
-                    try:
-                        download_premium_archive(acct, modid, fileid, dest, secret=secret, md5=want, breaker=breaker, transport=transport)
-                        break
-                    except (NexusApiError, OSError) as exc:
-                        code = exc.code if isinstance(exc, NexusApiError) else type(exc).__name__
-                        if retry == 0 and breaker.state == "OPEN_QUOTA" and not breaker.delays and 0 < breaker.until - breaker.clock() <= breaker.max_pause: continue
-                        if (stop := _breaker_stop(code, breaker)): break
-                        skipped, _ = skipped + 1, print(f"[acquire] Nexus {modid}/{fileid}: API download failed ({code}); left on the click page")
-                        break
-                if stop: break
-                if not dest.is_file(): continue
-            record_ready((modid, fileid), dest, want)
-            done += 1
-        if stop: print(f"[acquire] Nexus API stopped ({stop}); the rest stays on the click page")
-        return {"tier": "PREMIUM", "route": "PREMIUM_API", "downloaded": done, "skipped": skipped, "stopped_reason": stop}
-    finally: secret.zero(), _save_limits(modops, breaker)
+def auto_download_pending(ctx, pending, resolved, record_ready, **_kw):
+    """Refused: Nexus ToS section 11 and AGENTS.md keep every Nexus download an owner click."""
+    return {"disabled": True, "reason": "NEXUS_TOS_OWNER_ONLY", "route": "CLICK_PAGE", "downloaded": 0}
 def account_mode_for(secret, *, handoff=False, breaker=None, cache=None, transport=None):
     if secret is None: return {"route": "CLICK_PAGE", "handoff": handoff, "tier": "NONE"}
     try: acct = validate(secret, breaker=breaker or Breaker(), cache=cache or MetaCache(None), transport=transport)
@@ -275,11 +219,6 @@ def leak_audit(rounds=20, seed=20261204):
             for call in [lambda c=c: _get("users/validate.json", secret, breaker=quiet(), transport=lambda r: (c, {}, body)) for c in (401, 403, 429, 503)] + [lambda: premium_download_url({}, 1, 2, secret=secret)]:
                 try: call()
                 except NexusApiError: out.write(traceback.format_exc())
-            orig_rc = globals()["read_credential"]
-            try:
-                globals()["read_credential"] = lambda **_k: SecretBuffer(bytearray(raw.encode()))
-                out.write(repr(auto_download_pending(type("C", (), {"mo2": Path(tmp), "downloads": Path(tmp)})(), {(1, 2): [{}]}, {}, lambda *a: None, transport=lambda r: (200, {}, body))))
-            finally: globals()["read_credential"] = orig_rc
             text = out.getvalue() + f"{secret!r}{secret}{secret:>9}" + str(os.environ) + "".join(f.read_text(encoding="utf-8") for f in Path(tmp).rglob("*") if f.is_file())
         found += sum(f in text for f in forms)
     return found

@@ -118,7 +118,7 @@ class ElevateOsOptimize(unittest.TestCase):
         with self.assertRaisesRegex(el.ElevationError, "UNSUPPORTED_ACTION"): el.elevate_os_optimize("delete", profile="Main", launcher=run)
         for bad in ("", ".", "..", "Main.", " Main", "Main ", "-x", "a/b", "a\\b", "C:x", 'a"b', "a\tb", "a\nb", "a\x00b", None, 3):
             with self.subTest(profile=bad), self.assertRaisesRegex(el.ElevationError, "INVALID_PROFILE"): el.elevate_os_optimize("audit", profile=bad, launcher=run)
-        for kw in ({"mo2": "C:\\Mods%TEMP%"}, {"catalog": "\\\\server\\share\\cat.json"}, {"mo2": 'C:\\a"b'}):
+        for kw in ({"mo2": "C:\\Mods%TEMP%"}, {"catalog": "\\\\server\\share\\cat.json"}, {"mo2": 'C:\\a"b'}, {"mo2": "\\/srv/sh"}, {"mo2": "/\\srv\\sh"}):
             with self.subTest(**kw), self.assertRaisesRegex(el.ElevationError, "UNSAFE_PATH"): el.elevate_os_optimize("audit", profile="Main", launcher=run, **kw)
         self.assertEqual([], run.calls)
 

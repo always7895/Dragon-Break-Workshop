@@ -1,5 +1,5 @@
 """Offline static audit: can a modlist size install unattended on a fresh machine?"""
-import argparse, ast, base64, contextlib, fnmatch, json, os, re, shutil, struct, subprocess, tempfile, zipfile, zlib
+import argparse, ast, base64, contextlib, fnmatch, json, os, re, shutil, struct, subprocess, tempfile, time, zipfile, zlib
 from collections import Counter
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -222,8 +222,13 @@ def fomod_audit(ctx, rows, rules, *, seven_zip=None, inspect_archives=True):
     orphan_prefs = sorted({p.get("mod_glob", "") for p in rules.get("fomod_preferences", []) if not any(fnmatch.fnmatch(r["name"].casefold(), str(p.get("mod_glob", "")).casefold()) for r in rows)})
     covered, potential = sum(i["covered"] for i in items), len(items) + len(unknown)
     uncovered = sorted([i["name"] for i in items if not i["covered"]] + [i["name"] for i in unknown], key=str.casefold)
-    return {"archive_entries": len(classifications), "non_fomod_verified": known_non_fomod, "known_fomod_archives": len(items), "fomod_archives": potential, "covered": covered, "coverage_percent": round(100.0 * covered / potential, 2) if potential else 100.0, "by_rule": {r: sum(i["rule"] == r for i in items) for r in ("pin", "preference", "resolver")}, "uncovered": uncovered, "unmatched_pins": {i["name"]: i["unmatched_pins"] for i in items if i["unmatched_pins"]},
-            "unmatched_preferences": {i["name"]: i["unmatched_preferences"] for i in items if i["unmatched_preferences"]}, "orphan_pins": orphan_pins, "orphan_preferences": orphan_prefs, "no_evidence": sorted((i["name"] for i in unknown), key=str.casefold), "unknown": unknown, "classifications": classifications, "items": items, "ok": covered == len(items) and not unknown and not orphan_pins and not orphan_prefs}
+    return {"archive_entries": len(classifications), "non_fomod_verified": known_non_fomod, "known_fomod_archives": len(items), "fomod_archives": potential, "covered": covered,
+            "coverage_percent": round(100.0 * covered / potential, 2) if potential else 100.0, "by_rule": {r: sum(i["rule"] == r for i in items) for r in ("pin", "preference", "resolver")},
+            "uncovered": uncovered, "unmatched_pins": {i["name"]: i["unmatched_pins"] for i in items if i["unmatched_pins"]},
+            "unmatched_preferences": {i["name"]: i["unmatched_preferences"] for i in items if i["unmatched_preferences"]},
+            "orphan_pins": orphan_pins, "orphan_preferences": orphan_prefs,
+            "no_evidence": sorted((i["name"] for i in unknown), key=str.casefold), "unknown": unknown, "classifications": classifications,
+            "items": items, "ok": covered == len(items) and not unknown and not orphan_pins and not orphan_prefs}
 def slot_audit(catalogue, ctx, size):
     with tempfile.TemporaryDirectory(prefix="modops-audit-fresh-") as empty:
         fresh = tier_budget_table(catalogue, ctx=modops.Context(_args_like(ctx, mo2=empty)), max_size=size)
@@ -792,22 +797,28 @@ def _ready_to_play(rep):
         ("CHT_FINALSCAN_FAIL", cht.get("finalscan_ok") is False),
         ("CHT_ENGLISH_LEFT", (cht.get("english_left") or 0) > 0),
         ("SAVES_FAIL", saves.get("status") == "FAIL"),
+        ("CHECK_ERROR", "ERROR" in (crash.get("status"), saves.get("status"))),
         ("FRESH_CRASH", crash.get("status") == "DIAGNOSED" and not crash.get("stale")),
         ("CHT_NOT_DONE", cht.get("done") not in (None, "DONE")), ("STALE_EVIDENCE", bool(rep.get("stale_evidence"))),
     ) if bad]
     return {"ready": not blockers, "blockers": blockers}
-EVIDENCE = {"capacity": "over_capacity", "refcount": "spec_count", "done": "status", "finalscan": "ok"}
+EVIDENCE = {"capacity": ("over_capacity", bool), "refcount": ("spec_count", int),
+            "done": ("status", str), "finalscan": ("ok", bool)}
 def _stale_evidence(prof):
-    """Receipts older than plugins/modlist, or bad with a plugin active; list I/O fails closed."""
+    """Receipts older than plugins/modlist, future, malformed, or missing with plugins active."""
     try:
         plug, act = (pt := prof / "plugins.txt").stat().st_mtime_ns, "\n*" in "\n" + pt.read_text(encoding="utf-8-sig", errors="replace")
         with contextlib.suppress(FileNotFoundError): plug = max(plug, (prof / "modlist.txt").stat().st_mtime_ns)
-    except FileNotFoundError: return []
+    except FileNotFoundError: plug, act = 0, True  # no plugins.txt proves nothing: demand receipts
     except OSError: return list(EVIDENCE)
-    def stale(n, k):
+    def stale(n, kt):
         try: st, d = (p := prof / f"modops-{n}.json").stat(), _read_json(p)
         except OSError: return act
-        return st.st_mtime_ns < plug if st.st_mode & 0o170000 == 0o100000 and isinstance(d, dict) and k in d else act
+        val = d.get(kt[0]) if isinstance(d, dict) else None
+        ok = st.st_mode & 0o170000 == 0o100000 and isinstance(val, kt[1])
+        ok = ok and not (kt[1] is int and isinstance(val, bool))  # bool is an int subclass
+        # over 60 s in the future is clock skew: stale
+        return not ok or not plug <= st.st_mtime_ns <= time.time_ns() + 60_000_000_000
     return [n for n, k in EVIDENCE.items() if stale(n, k)]
 def _scale_ceiling(ctx, cap, ref, verified):
     """modops_size.scale_ceiling_report when present, else the free plugin and RefHandle headroom."""
@@ -820,7 +831,7 @@ def _scale_ceiling(ctx, cap, ref, verified):
             "ref_handles_free": free(ref.get("spec_threshold") or REF_HANDLE_MAX, ref.get("spec_count"))}
 def run_doctor(ctx, *, os_audit=None):
     """Read-only health view: OS/GPU, capacity, evidence, CHT, saves, crash."""
-    import modops_hardware as hw, modops_loggates as lg, modops_translate as tr
+    import modops_hardware as hw, modops_loggates as lg, modops_translate as tr, modops_vfs_engine as vfs
     from modops_size import effective_verified_max
     rd = lambda name: _read_json(Path(ctx.profile_dir) / name) or {}
     cap, ref, done, fs = (rd(f"modops-{n}.json") for n in EVIDENCE)
@@ -838,6 +849,7 @@ def run_doctor(ctx, *, os_audit=None):
                     "english_left": fsc.get("english_left"), "desc_ini": _safe(lambda: tr.desc_ini_status(ctx))},
             "e4_extended": _safe(lambda: rows(lg.evaluate_e4_extended(ctx))),
             "save_health": _safe(lambda: lg.inspect_save_health(ctx)), "crash": _safe(lambda: _latest_crash(ctx)),
+            "live_counterexamples": _safe(lambda: vfs.live_counterexamples(ctx)),
             "stale_evidence": _safe(lambda: _stale_evidence(Path(ctx.profile_dir)), list(EVIDENCE))}
     rep["ready_to_play"] = _ready_to_play(rep)
     tier = rep["tiers"]["effective_verified_max"]
