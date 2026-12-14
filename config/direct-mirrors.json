@@ -117,6 +117,33 @@
    "modid": 50483,
    "kind": "github",
    "repo": "powerof3/Enemy-Friendly-Fire"
+  },
+  {
+   "name": "Time Format Changer",
+   "modid": 28921,
+   "kind": "github",
+   "repo": "Vermunds/TimeFormatChanger-SE",
+   "asset_regex": "TimeFormatChanger-\\d+(?:\\.\\d+)*-1\\.7\\.104\\.zip"
+  },
+  {
+   "name": "Dialogue Movement Enabler",
+   "modid": 43708,
+   "kind": "github",
+   "repo": "Vermunds/DialogueMovementEnabler-SE",
+   "asset_regex": "DialogueMovementEnabler-\\d+(?:\\.\\d+)*-1\\.7\\.104\\.zip"
+  },
+  {
+   "name": "Remember Lockpick Angle",
+   "modid": 26838,
+   "kind": "github",
+   "repo": "Umgak/RememberLockpickAngle"
+  },
+  {
+   "name": "Animation Motion Revolution",
+   "modid": 191697,
+   "kind": "github",
+   "repo": "DeadOnKeyboard1/AnimationMotionRevolution-V1.5.3-AE-1.7.104.0-",
+   "asset_regex": "AnimationMotionRevolution-v?\\d+(?:\\.\\d+)*(?:-[A-Za-z]+)?\\.zip"
   }
  ]
 }

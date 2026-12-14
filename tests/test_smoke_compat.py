@@ -382,7 +382,7 @@ class CompatReportSmoke(CompatFixture, unittest.TestCase):
         rows = self.rows(report)
         self.assertTrue(({e["name"] for e in entries} | {"Extra Provider"}) == (set(rows)) and ((False, True, "nexus", 2, "2.0", "modops.compat.v1")) == ((rows["Profile Disabled"]["enabled"], rows["Extra Provider"]["enabled"], rows["Textures"]["source_kind"], rows["Textures"]["priority"], rows["Textures"]["catalogue_version"], report["schema"])))
         self.setUp()
-        for meta_v, rec_v, drift in (("2.0", "2.0", False), ("1.0", "2.0", True), ("2.0", "1.0", True)):
+        for meta_v, rec_v, drift in (("2.0", "2.0", False), ("1.0", "2.0", False), ("2.0", "1.0", True)):  # U1b D8: meta.ini labels are noise; the receipt is what was installed
             with self.subTest(meta=meta_v, receipt=rec_v):
                 root = self.mo2 / "mods" / "Versioned"
                 self.put(root / "textures" / "asset.dds", b"DDS fixture")
@@ -402,7 +402,7 @@ class CompatReportSmoke(CompatFixture, unittest.TestCase):
         row = self.rows(self.report([matching]))["Versioned DLL"]
         self.assertTrue((self.artifact(row, "skse_dll")["file_version"], row["catalogue_file_version"]) == ("4.3.2.1", "4.3.2.1") and not row["version_drift"])
         stale = self.rows(self.report([dict(matching, file_version="4.3.2.0")]))["Versioned DLL"]
-        self.assertTrue(stale["version_drift"] and stale["verdict"] == "FITS" and any(i["version"] == "4.3.2.1" and "VS_FIXEDFILEINFO" in i["source"] for i in stale["version_drift"]))
+        self.assertTrue(not stale["version_drift"] and stale["verdict"] == "FITS")  # U1b D8: a DLL VS_FIXEDFILEINFO or file_version label alone is no drift
         diff = self.rows(self.report([dict(matching, version="2.0")]))["Versioned DLL"]
         self.assertTrue(diff["version_drift"] and diff["verdict"] == "FITS")
         self.setUp()

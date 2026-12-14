@@ -406,6 +406,7 @@ def _plan_runtime_settings(ctx, *, cpu_cores=None, ram_gb=None):
             cs_changes.append(f"{adv_sec}.{adv_key}: {adv.get(adv_key)!r} -> {hw['compiler_threads']!r}")
             adv[adv_key] = hw["compiler_threads"]
         for sec, pairs in cs_cfg.get("ensure", {}).items():
+            pairs = {**pairs, "Language": "en"} if sec == "General" and "Language" in pairs and getattr(ctx, "lang", "zh") == "en" else pairs  # CS ships Translations/en.json
             blk = cs_data.setdefault(sec, {})
             for k, v in pairs.items():
                 if blk.get(k) != v or type(blk.get(k)) is not type(v):

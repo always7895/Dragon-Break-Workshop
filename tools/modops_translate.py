@@ -208,7 +208,7 @@ def _is_known_gbk(b, gbk_han, punct):
     return (t, cjk) if (cjk := [c for c in t if _is_cjk(c)]) and all(c in gbk_han for c in cjk) else None
 def _is_ambig_accent_only(b): return bool(not _is_prose_raw(b) and _CP1252_PROSE_EXT.fullmatch(b) and _CP1252_ACCENT_WORD.search(b) and _CP1252_ACCENT_WORD.sub(b" ", b).isascii())
 def _is_euckr_hangul(b, tg, cjkg, gbk_log, gbk_bi2):
-    if len(cjkg) < 2 or _bi_hits(tg, gbk_bi2) > 0 or _avg_log(cjkg, gbk_log) >= 3.5: return False
+    if len(cjkg) < 2 or _bi_hits(tg, gbk_bi2) > 0 or min(gbk_log.get(c, 0.0) for c in cjkg) >= 3.5: return False
     try: na = [c for c in b.decode("euc-kr") if ord(c) >= 128]
     except UnicodeDecodeError: return False
     return len(na) >= 2 and all(0xAC00 <= ord(c) <= 0xD7A3 for c in na)

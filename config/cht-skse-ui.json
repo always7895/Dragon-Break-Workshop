@@ -1,5 +1,27 @@
 {
  "schema": "modops.cht-skse-ui.v1",
+ "mcm_unlocked": {
+  "RenameMenu_English": "重新命名：%s",
+  "AutoSort_English": "+ 自動排序",
+  "DisableMenu_English": "+ 停用選單",
+  "EnableMenu_English": "+ 啟用選單",
+  "PlaceFirst_English": "> 移至最前",
+  "PlaceAfter_English": "> 移至其後：%s",
+  "ResetWarning_English": "請選擇要完全重設所有 MCM 設定，或僅重建選單索引並保留個人設定。",
+  "ResetWarningAll_English": "完全重設",
+  "ResetWarningMarkers_English": "重建索引"
+ },
+ "mcm_unlocked_en": {
+  "RenameMenu_English": "Rename: %s",
+  "AutoSort_English": "+ Auto sort",
+  "DisableMenu_English": "+ Disable menu",
+  "EnableMenu_English": "+ Enable menu",
+  "PlaceFirst_English": "> Place first",
+  "PlaceAfter_English": "> Place after: %s",
+  "ResetWarning_English": "Choose whether to fully reset all MCM settings or simply rebuild menu instance indexing while preserving your personal settings.",
+  "ResetWarningAll_English": "Full reset",
+  "ResetWarningMarkers_English": "Rebuild indexing"
+ },
  "compare_equipment": {
   "quickloot ie hint text": "比較",
   "buttoncomparetext": "比較",

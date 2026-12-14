@@ -8,7 +8,7 @@ VERDICTS = ("ACCEPT", "REVIEW", "REJECT", "NEEDS_CHOICE", "ALREADY_INSTALLED", "
 MAIN = {"MAIN", "MAIN FILE", "MAIN FILES", "1"}
 EXCLUSIVE = ("weather", "enb-cs", "skeleton", "body", "ui-skin")
 OK_RUNTIME = re.compile(r"(?i)(?:\b1\.7\.104\b|\b1\.6\.1170\+?\b|\bNG\b|\bAE\b|anniversary edition)")
-BAD_RUNTIME = re.compile(r"(?i)(?:\b1\.5\.97\s+only\b|\bVR\s+only\b|\bSE\s+only\b)")
+BAD_RUNTIME = re.compile(r"(?im)(?:\b1\.5\.97\s+only\b|\bVR\s+only\b|\bSE\s+only\b|^(?!.*\b(?:steam|also|not|no|without|except)\b)(?!.*\b(?:SE|AE|NG|1\.6\.1170|1\.7\.104)\b\s*(?:[,/&+]|\band\b|\bor\b).*\bGOG\b).*\bGOG\b(?!.{0,25}\b(?:SE|AE|steam)\b))")  # a GOG-only build line
 CHINESE = re.compile(r"(?i)(?:traditional chinese|chinese traditional|\bzh[-_]tw\b|繁體|繁中)")
 NEXUS_PATH = re.compile(r"/([a-z0-9_-]+)/mods/([1-9][0-9]*)/?", re.I)
 GITHUB_PATH = re.compile(r"/([a-zA-Z0-9_.-]+)/([a-zA-Z0-9_.-]+)(?:/releases/tag/([a-zA-Z0-9._+%-]+))?/?")
@@ -19,13 +19,11 @@ BASE_DLC = frozenset(("dawnguard", "dragonborn", "hearthfire", "hearthfires"))
 ENTRY_FIELDS = frozenset(("name", "kind", "modid", "fileid", "version", "file_name", "file_version", "plugins", "light", "category", "requires", "patch_for", "cht", "runtime_evidence", "why", "sources", "archive", "tier", "repo", "tag", "sha256", "url"))
 def parse_url(value):
     orig = str(value).strip()
-    if not orig.startswith("https://") or any(c.isspace() or c in ('"', "'", "\\") or ord(c) < 32 for c in orig) or orig.startswith("-"):
-        return {"verdict": "UNSUPPORTED_SOURCE", "reason": "invalid URL argument"}
+    if not orig.startswith("https://") or any(c.isspace() or c in ('"', "'", "\\") or ord(c) < 32 for c in orig) or orig.startswith("-"): return {"verdict": "UNSUPPORTED_SOURCE", "reason": "invalid URL argument"}
     try:
         url = urllib.parse.urlsplit(orig)
         host = (url.hostname or "").lower()
-        if url.scheme != "https" or url.username or url.password or url.port not in (None, 443) or url.fragment:
-            return {"verdict": "UNSUPPORTED_SOURCE", "reason": "HTTPS canonical URL required"}
+        if url.scheme != "https" or url.username or url.password or url.port not in (None, 443) or url.fragment: return {"verdict": "UNSUPPORTED_SOURCE", "reason": "HTTPS canonical URL required"}
     except ValueError: return {"verdict": "UNSUPPORTED_SOURCE", "reason": "invalid URL"}
     if host in ("nexusmods.com", "www.nexusmods.com"):
         m = NEXUS_PATH.fullmatch(url.path)
@@ -192,8 +190,7 @@ def exclusive_conflicts(rules, rows):
     return found
 def _reason(row, message, verdict=None):
     blocking = row.setdefault("blocking", [])
-    if message.startswith(("required Nexus mod", "requirement recursion", "off-site or DLC requirement", "requirements metadata unavailable", "plugin count unknown")) and message not in blocking:
-        blocking.append(message)
+    if message.startswith(("required Nexus mod", "requirement recursion", "off-site or DLC requirement", "requirements metadata unavailable", "plugin count unknown")) and message not in blocking: blocking.append(message)
     if message not in row["reasons"]:
         if len(row["reasons"]) < 5: row["reasons"].append(message)
         elif verdict in ("REJECT", "UNSUPPORTED_SOURCE", "NEEDS_CHOICE"): row["reasons"][-1] = message
@@ -249,8 +246,7 @@ def screen_one(url, catalogue, *, nexus=nexus_metadata, github=github_metadata, 
         if info.get("requirements_unverified"): _reason(result, "requirements metadata unavailable; cannot prove masters", "REVIEW")
         if not manifest["known"]: _reason(result, "archive contents unverified; inspect after owner download", "REVIEW")
         if info.get("adult") is True: _reason(result, "adult content requires review", "REVIEW")
-        if manifest["fomod"] and not (rules.get("fomod_choices", {}) if isinstance(rules, dict) else {}).get(f"{modid}:{chosen['fileId']}"):
-            _reason(result, "FOMOD choices need pinned options before install", "REVIEW")
+        if manifest["fomod"] and not (rules.get("fomod_choices", {}) if isinstance(rules, dict) else {}).get(f"{modid}:{chosen['fileId']}"): _reason(result, "FOMOD choices need pinned options before install", "REVIEW")
         if manifest["dlls"]: _check_dll_runtime(result, " ".join(str(chosen.get(k) or "") for k in ("name", "description", "version")))
         already = ids.get(modid)
         if additional_file and already is not None:
@@ -420,8 +416,7 @@ def _verify_offline_selection(row):
     if not isinstance(manifest, dict): raise modops.ModopsError("selected report has no archive evidence")
     plugins = manifest.get("plugins")
     if not isinstance(plugins, list) or any(not isinstance(n, str) for n in plugins): raise modops.ModopsError("selected archive plugin evidence invalid")
-    if manifest.get("known") and sorted(p.casefold() for p in plugins) != sorted(p.casefold() for p in entry.get("plugins", ())):
-        raise modops.ModopsError("selected plugin list differs from archive evidence")
+    if manifest.get("known") and sorted(p.casefold() for p in plugins) != sorted(p.casefold() for p in entry.get("plugins", ())): raise modops.ModopsError("selected plugin list differs from archive evidence")
     if not manifest.get("known") and entry.get("plugins"): raise modops.ModopsError("unverified archive has invented plugin list")
     if manifest.get("dlls"):
         if entry.get("kind") == "nexus":
@@ -466,8 +461,7 @@ def apply_selected(ctx, catalogue, results, *, include_review=False, selected_ke
         missing = [m for m in row.get("requires_modids", ()) if m not in sel_ids | inst_ids | waivers]
         if missing: raise modops.ModopsError(f"required Nexus dependency modid {missing} not ticked or enabled at the selected size for {row['entry']['name']}; --include-review does not waive requirements")
         unk_meta = any("requirements metadata unavailable" in str(r) for r in (row.get("blocking") or []) + (row.get("reasons") or []))
-        if unk_meta and row["entry"].get("modid") not in waivers:
-            raise modops.ModopsError(f"requirements metadata unavailable for {row['entry']['name']}; --allow-missing-requirement MODID must name this parent")
+        if unk_meta and row["entry"].get("modid") not in waivers: raise modops.ModopsError(f"requirements metadata unavailable for {row['entry']['name']}; --allow-missing-requirement MODID must name this parent")
         waived = sorted({m for m in row.get("requires_modids", ()) if type(m) is int and m in waivers and m not in sel_ids | inst_ids})
         notes = [f"owner waived requirement {m}" for m in waived] + (["owner waived unknown requirements"] if unk_meta and row["entry"].get("modid") in waivers else [])
         if notes: entry["why"] = "; ".join(([str(entry.get("why") or "").strip()] if str(entry.get("why") or "").strip() else []) + notes)
@@ -519,8 +513,7 @@ def apply_from_report(ctx, catalogue, report_path, selected, *, include_review=F
     if path != (Path(ctx.profile_dir) / "modops-add-report.json").resolve() or not path.is_file(): raise modops.ModopsError("--from-report must be this profile's review report")
     if not isinstance(report_sha256, str) or not re.fullmatch(r"[a-f0-9]{64}", report_sha256): raise modops.ModopsError("--apply requires the reviewed --report-sha256")
     data = modops.load_json(path)
-    if data.get("schema") != "modops.add-report.v1" or data.get("catalogue_sha256") != hash_file(ctx.catalogue):
-        raise modops.ModopsError("catalogue changed since screening; recheck URLs")
+    if data.get("schema") != "modops.add-report.v1" or data.get("catalogue_sha256") != hash_file(ctx.catalogue): raise modops.ModopsError("catalogue changed since screening; recheck URLs")
     if data.get("size") != selected_size(ctx, catalogue): raise modops.ModopsError("selected profile size changed since screening")
     screened = data.get("screened", ())
     if not isinstance(screened, list): raise modops.ModopsError("invalid screened report rows")
@@ -565,8 +558,7 @@ def run_add(args):
     if args.file_id is not None and len(urls) != 1: raise modops.ModopsError("--file-id requires exactly one URL")
     if args.apply:
         if not getattr(args, "report_sha256", None): raise modops.ModopsError("add --apply requires --report-sha256 from Check")
-        if urls or not args.from_report or not args.select:
-            raise modops.ModopsError("add --apply requires --from-report PATH and explicit --select URL#file_id; URL arguments are not accepted while applying")
+        if urls or not args.from_report or not args.select: raise modops.ModopsError("add --apply requires --from-report PATH and explicit --select URL#file_id; URL arguments are not accepted while applying")
         out = apply_from_report(ctx, catalogue, args.from_report, args.select, include_review=args.include_review, allow_missing_requirements=getattr(args, "allow_missing_requirement", ()), report_sha256=getattr(args, "report_sha256", None))
         modops.write_json(ctx.profile_dir / "modops-add-apply-result.json", {"schema": "modops.add-applied.v1", "applied": out["applied"], "size": out["size"], "manual_page": out["manual_page"], "source_report": str(args.from_report)})
         print(f"[add] applied {len(out['applied'])} explicit rows at size {out['size']}; run go to install")

@@ -3,6 +3,7 @@ import json
 import re
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -189,7 +190,7 @@ class GlobalFirstCurate(FakeMO2, unittest.TestCase):
         self.assertEqual((["auth"], [], ["auth/CuratedOne", "auth/CuratedTwo", "auth/FoundA"]), (self.listed, self.nexus, self.gh))
         gm = json.loads(cache.read_text(encoding="utf-8"))["global_mods"]
         self.assertEqual(["auth/CuratedOne", "auth/ExistingThing", "auth/Spell-Perk-Item-Distributor", "auth/FoundA",
-                          "auth/NoRelease", "auth/FoundB"], gm["author:auth"])  # catalogue and mirror repos are skipped later
+                          "auth/NoRelease", "auth/FoundB"], gm["author:auth" + time.strftime(":%G-%V")])  # catalogue and mirror repos are skipped later
         self.gh.clear()
         again = self.run_curate(target_count=3, cache_path=cache)
         self.assertEqual((0, [], ["auth"]), (again["api_calls"], self.gh, self.listed))
@@ -231,10 +232,10 @@ class GlobalFirstCurate(FakeMO2, unittest.TestCase):
         with mock.patch.object(modops, "request_json", side_effect=modops.ModopsError("403")):
             self.assertIsNone(src._gh_author_repos("auth"))
             self.run_curate(target_count=3, cache_path=cache, author_repos_fn=None)
-        self.assertNotIn("author:auth", json.loads(cache.read_text(encoding="utf-8"))["global_mods"])
+        self.assertNotIn("author:auth" + time.strftime(":%G-%V"), json.loads(cache.read_text(encoding="utf-8"))["global_mods"])
         self.run_curate(target_count=3, cache_path=cache)
         self.assertEqual(["auth"], self.listed)
-        self.assertIn("author:auth", json.loads(cache.read_text(encoding="utf-8"))["global_mods"])
+        self.assertIn("author:auth" + time.strftime(":%G-%V"), json.loads(cache.read_text(encoding="utf-8"))["global_mods"])
 
     def test_any_500_tier_up_to_size_max(self):
         for tier in (2000, 3500, 10000):

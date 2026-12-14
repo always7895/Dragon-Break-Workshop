@@ -31,7 +31,7 @@ import modops_toolpins as toolpins
 from modops_conflicts import iter_records, ordered_mods, plugin_paths, profile_mods, read_tes4
 from modops_tool_engine import NO_WINDOW, PLUGIN_SUFFIXES as PLUGIN_LIGHT_SUFFIXES, modops as _modops, require_idle
 from modops_config_engine import surface, surface_rows
-from modops_hardware import TUNE_FG_MIN_HZ, vrr_frame_cap
+from modops_hardware import GIB, TUNE_FG_MIN_HZ, build_hardware_report, vrr_frame_cap
 FULL_LIMIT, LIGHT_LIMIT, LIGHT_FLAG, RUNTIME = 254, 4096, 0x200, (1, 7, 104, 0)
 LOOT_PIN = {"repo": "loot/loot", "tag": "0.29.2", "asset": "loot_0.29.2-win64.7z", "sha256": "10685b03a43a77a7644b5c417eb757f6b405425f3c4d9abeaab4faaa967fb6e0", "url": "https://github.com/loot/loot/releases/download/0.29.2/loot_0.29.2-win64.7z",}
 LOOT_MASTERLIST_PIN = {"commit": "86055b8651fe6b17ef10e641172f6a75434a4d60", "pinned": "2026-11-12", "sha256": "143506305430371d0ae8ed9694884a772dc7a7056bf78b0aec8b653f084bae94", "url": "https://raw.githubusercontent.com/loot/skyrimse/86055b8651fe6b17ef10e641172f6a75434a4d60/masterlist.yaml",}
@@ -489,9 +489,13 @@ def c1_winner_preset(ctx):
         presets = _try(lambda: json.loads((Path(__file__).resolve().parents[1] / "config" / "c1-presets.json").read_text(encoding="utf-8"))["presets"], [], (OSError, ValueError, KeyError))
         won = dict(won, cs2=next((p.get("cs2") or {} for p in presets if p.get("name") == won["name"]), {}))
     return won
+def _hw_preset(ctx):  # shortcut: DXGI proxy until a measured C1 winner exists
+    hw = read_json_or(ctx.profile_dir / "modops-hardware-report.json", {}) or {}
+    want = {"4K": "ultra", "2K": "high"}.get(tex := (hw.get("recommendations") or {}).get("texture_tier"), "medium" if ((hw.get("gpu") or {}).get("vram_bytes") or 0) >= 6 * GIB else "low")
+    return next((p for p in read_json_or(_modops().ROOT / "config" / "c1-presets.json", {}).get("presets", ()) if tex and p.get("name") == want), {})
 def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=None, preset=None):
     """Plan or apply game-local settings to the effective MO2 files."""
-    preset = c1_winner_preset(ctx) if preset is None else preset
+    preset = (c1_winner_preset(ctx) or _hw_preset(ctx)) if preset is None else preset
     hardware = dict(_tune_hardware() if hardware is None else hardware)
     scale = _modops().load_json(ctx.catalogue).get("scale", {}) if ctx.catalogue.is_file() else {}
     fps = None if (fps := scale.get("frame_limit", "auto") if fps is None else fps) == "auto" else fps
@@ -529,7 +533,9 @@ def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=N
     # cs2: Community Shaders 2.x feature keys, merged only when SettingsUser.json says Version 2 or later (cs_v2); a 1.x file never gains them
     preset_cs, updates = {(s, k): v for blk in ("cs", "cs2") if blk == "cs" or cs_v2 for s, keys in (preset.get(blk) or {}).items() for k, v in keys.items()}, defaultdict(dict)
     if _find_config(ctx, "SKSE/Plugins/NGIO-NG.dll"): updates[_find_config(ctx, "SKSE/Plugins/GrassControl.ini") or ctx.mo2 / "overwrite" / "SKSE" / "Plugins" / "GrassControl.ini"][("Debug", "Asked-Enable-Raycast-Warning")] = "true"
-    for dll, rel, sec, k, v in (("ImmersiveEquipmentDisplays.dll", "ImmersiveEquipmentDisplays.ini", "GUI", "DisableIntroBanner", "true"), ("OpenAnimationReplacer.dll", "OpenAnimationReplacer.ini", "UI", "bShowWelcomeBanner", "false"), ("ImmersiveEquipmentDisplays.dll", "ImmersiveEquipmentDisplays.ini", "General", "LogLevel", "message"), ("AnimationMotionRevolution.dll", "AnimationMotionRevolution.ini", "Debug", "uLogLevel", "2"), ("CBPCSystem.ini", "CBPCSystem.ini", "", "SkipFramesPelvis", "0"), ("CBPCSystem.ini", "CBPCSystem.ini", "", "ActorBounceDistance", "4096")):
+    for dll, rel, sec, k, v in (("ImmersiveEquipmentDisplays.dll", "ImmersiveEquipmentDisplays.ini", "GUI", "DisableIntroBanner", "true"), ("OpenAnimationReplacer.dll", "OpenAnimationReplacer.ini", "UI", "bShowWelcomeBanner", "false"), ("ImmersiveEquipmentDisplays.dll", "ImmersiveEquipmentDisplays.ini", "General", "LogLevel", "message"), ("AnimationMotionRevolution.dll", "AnimationMotionRevolution.ini", "Debug", "uLogLevel", "2"), ("CBPCSystem.ini", "CBPCSystem.ini", "", "SkipFramesPelvis", "0"), ("CBPCSystem.ini", "CBPCSystem.ini", "", "ActorBounceDistance", "4096"), ("MCM-Unlocked.dll", "MCM-Unlocked.ini", "General", "bOverwriteInvalidScripts", "0"),
+                             *(("MCM-Unlocked.dll", "MCM-Unlocked.ini", "Language", k, v) for k, v in
+                               (read_json_or(_modops().ROOT / "config" / "cht-skse-ui.json", {}).get("mcm_unlocked_en" if getattr(ctx, "lang", "zh") == "en" else "mcm_unlocked") or {}).items())):  # sLanguage=ENGLISH reads *_English
         if _find_config(ctx, "SKSE/Plugins/" + dll) or _find_config(ctx, "SKSE/Plugins/" + rel):
             t = _find_config(ctx, "SKSE/Plugins/" + rel) or ctx.mo2 / "overwrite" / "SKSE" / "Plugins" / rel
             if sec or ("", k.casefold()) in _tune_values(_tune_text(t)[0]): updates[t][(sec, k)] = v
@@ -571,7 +577,8 @@ def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=N
         desired = {"frameGenerationForceEnable": 0, "frameGenerationAllowInMenus": False, "frameLimitMode": 0, "presetDLSS": 0, "sharpnessEnabledDLSS": False, "reflexUseFPSLimit": False,
                    **dict.fromkeys(("reflexLowLatencyMode", "reflexLowLatencyBoost"), nvidia),
                    **({"reflexUseMarkersToOptimize": nvidia} if cs_v2 or "reflexUseMarkersToOptimize" in upscale else {}),  # older CS builds lack the markers key
-                   **({"upscaleMethod": 3, "qualityMode": 0} if nvidia_rtx else {}), **{k: v for (s, k), v in preset_cs.items() if s == "Upscaling"}, "frameGenerationMode": int(fg)}  # fg already folds the preset in; below 200 Hz it stays off
+                   **({"upscaleMethod": 3, "qualityMode": 0} if nvidia_rtx else {"upscaleMethodNoDLSS": 2} if cs_v2 else {}),  # CS 2.0.6: 0 None, 1 TAA, 2 FSR, 3 DLSS
+                   **{k: v for (s, k), v in preset_cs.items() if s == "Upscaling" and k != "upscaleMethod"}, "frameGenerationMode": int(fg)}  # fg already folds the preset in; below 200 Hz it stays off
         if not cs_v2 and (missing := [k for k in desired if k not in upscale]): raise ValueError("Community Shaders Upscaling keys missing from SettingsUser.json, tune cannot set owned keys: " + ", ".join(missing))
         for k, v in desired.items(): cs_set("Upscaling", k, v)
     if cs and isinstance(cs_data, dict):
@@ -606,7 +613,7 @@ def optimize_game_audit(ctx):
     scrambled = sb and {"path": str(sb), "valid_json": _try(lambda: isinstance(json.loads(sb.read_text(encoding="utf-8-sig")), dict), False, (OSError, ValueError))}
     pending = [{k: c[k] for k in ("file", "section", "key", "old", "new")} for c in plan["changes"]]
     return {"status": "CHANGE" if pending else "OPTIMAL", "pending": pending, "notes": plan["notes"], "scrambled_bugs": scrambled or None}
-def hardware_report(ctx, *, execute=None, nvidia=None):
+def hardware_report(ctx, *, execute=None, nvidia=None, dxgi=False):
     """Report only: no registry write, pagefile change or OS tune."""
     execute, mem = execute or subprocess.run, {"free_ram_gb": None, "free_vram_gb": None}
     if os.name == "nt":
@@ -629,6 +636,7 @@ def hardware_report(ctx, *, execute=None, nvidia=None):
             if pagefile["allocated_gb"] is not None: pagefile["warning"] = "BELOW_40GB" if pagefile["allocated_gb"] < 40 else "NONE"
             if pagefile["system_managed"] and any(x.get("free_gb") is not None and x["free_gb"] < 40 for x in disks.values()): pagefile["warning"] = "SYSTEM_MANAGED_ON_LOW_FREE_DISK"
         if (pm := _ps_json("Get-PhysicalDisk | Select-Object FriendlyName,MediaType | ConvertTo-Json -Compress", runner=execute)) is not None: disks["physical_media"] = pm
+    if dxgi: mem["dxgi"] = _try(lambda: build_hardware_report(ctx)["recommendations"])
     return {"schema": "modops.hardware-report.v1", **mem, "disks": disks, "pagefile": pagefile, "windows_settings_changed": False}
 def _wer_localdumps():
     if os.name != "nt": return None
@@ -1066,7 +1074,8 @@ def _grass_roots(ctx, *, replacement=None):
     if replacement is not None: roots.append(("Grass Cache", replacement))
     return roots + [("<overwrite>", ctx.mo2 / "overwrite")]
 GRASS_HASH_MAX = 64 * 1024
-GRASS_ALWAYS_HASH = ("pgpatcher output", "easynpc output", "modops - conflict patch", "modops - cht fill", "modops - face forward")
+GRASS_ALWAYS_HASH, GRASS_TEXT_ONLY = ("pgpatcher output", "easynpc output", "modops - conflict patch"), ("modops - cht", "modops - face forward", "xlodgen", "texgen", "dyndolod")
+def _grass_skip(owner): return owner.casefold().startswith(GRASS_TEXT_ONLY)  # GAP-12: text, face or LOD output never moves GRAS/LAND placement
 _GRASS_HASH_CACHE = {}
 GRASS_CONSUMER, GRASS_POLICY_KEYS, GRASS_CONSUMER_EDIT, _GRASS_CONFIG_REL = tuple(surface("skse_plugin_ini")["grass_consumer"]), surface_rows("skse_plugin_ini", "grass_policy_keys"), surface("skse_plugin_ini")["grass_consumer_edit"], surface("skse_plugin_ini")["grass_config_rel"]
 GRASS_FADE, _GRASS_SKSE_FILES = surface("skyrim_ini")["grass_fade"], set(surface("skse_plugin_ini")["grass_skse_files"])
@@ -1163,9 +1172,10 @@ def _grass_modlist_diff(before, after):
 def _grass_inputs(ctx, config):
     if ctx.game is None or not (ctx.game / "Data").is_dir(): raise ValueError("grass precache requires game Data")
     if missing := next((n for n in ("modlist.txt", "plugins.txt") if not (ctx.profile_dir / n).is_file()), None): raise ValueError(f"grass precache requires profile {missing}")
-    visible = {}
+    visible, skipped = {}, set()
     for owner, root in _grass_roots(ctx):
-        if owner.casefold() == "grass cache": continue
+        if _grass_skip(owner) and root.is_dir(): skipped |= {p.name.casefold() for p in root.glob("*.es[pml]")}
+        if owner.casefold() == "grass cache" or _grass_skip(owner): continue
         if not root.is_dir() and not owner.startswith("<"): raise ValueError(f"enabled grass input mod is missing: {owner}")
         if not root.is_dir(): continue
         for rel, path in _grass_walk(root):
@@ -1187,8 +1197,8 @@ def _grass_inputs(ctx, config):
             files[rel] = row
     sp, implicit = ctx.profile_dir / "settings.ini", {n.casefold() for n in _modops().implicit_game_plugins(ctx)}
     ini_dir = ctx.profile_dir if re.search(r"(?im)^\s*LocalSettings\s*=\s*(true|1)\s*$", sp.read_text(encoding="utf-8-sig") if sp.is_file() else "") else ctx.ini
-    profiles = {f"{lbl}/{n}": _grass_text_sha256(root / n, strip_comments=sc, ini=n.endswith(".ini"), drop=implicit if n == "plugins.txt" else ()) for lbl, root, names, sc in (("profile", ctx.profile_dir, ("plugins.txt",), True), ("ini", ini_dir, ("Skyrim.ini", "SkyrimCustom.ini"), False), ("game", ctx.game, ("Skyrim.ccc", "Skyrim.ini"), False)) for n in names}
-    data = {"schema": "modops.grass-inputs.v2", "profile": ctx.profile, "hash_max": GRASS_HASH_MAX, "game": str(ctx.game.resolve()), "ini_dir": str(ini_dir.resolve()), "mods": [m.casefold() for m in ordered_mods(ctx.profile_dir) if m.casefold() != "grass cache"], "files": files, "profile_files": profiles, "generator": config}
+    profiles = {f"{lbl}/{n}": _grass_text_sha256(root / n, strip_comments=sc, ini=n.endswith(".ini"), drop=implicit | skipped if n == "plugins.txt" else ()) for lbl, root, names, sc in (("profile", ctx.profile_dir, ("plugins.txt",), True), ("ini", ini_dir, ("Skyrim.ini", "SkyrimCustom.ini"), False), ("game", ctx.game, ("Skyrim.ccc", "Skyrim.ini"), False)) for n in names}
+    data = {"schema": "modops.grass-inputs.v2", "profile": ctx.profile, "hash_max": GRASS_HASH_MAX, "game": str(ctx.game.resolve()), "ini_dir": str(ini_dir.resolve()), "mods": [m.casefold() for m in ordered_mods(ctx.profile_dir) if m.casefold() != "grass cache" and not _grass_skip(m)], "files": files, "profile_files": profiles, "generator": config}
     return sha256_json(data), data, ini_dir
 def _grass_files(root):
     files = {}
@@ -1939,9 +1949,24 @@ def _stall_evidence(ctx, since, *, owned=None):
     log = skse_dir / "skse64.log"
     tail = _try(lambda: log.read_text(encoding="utf-8", errors="replace").splitlines()[-4:] if log.stat().st_mtime >= since else [], [], OSError)
     return {"cpu_seconds_in_10s": cpu, "thread_dump_sent": sent, "thread_dumps": [dump] if dump else [], "thread_dump_error": "; ".join(errors) or None, "minidump": minidump, "skse_tail": tail, "recent_logs": _recent_skse_logs(skse_dir, since)}
+def _dispatch8(text):  # (closed, last kDataLoaded handle): (8) logs before handlers; early returns log no send/close; nested 8 is custom
+    stack, done, last = [], False, None
+    for ln in text.splitlines():
+        snd, end = re.match(r"sending message type (-?\d+) to plugin (\d+)", ln), ln.startswith("dispatched message.")
+        if stack and stack[-1][1] and not (end or snd and snd[1] == stack[-1][0]): stack.pop()
+        while snd and any(f[0] == snd[1] for f in stack) and stack[-1][0] != snd[1]: stack.pop()
+        if stack: stack[-1][1] = False
+        if (m := re.match(r"dispatch message \((-?\d+)\)", ln)): stack.append([m[1], True, m[1] == "8" and not stack])
+        elif end and stack: done = stack.pop()[2] or done
+        if snd and stack and stack[-1][2] and snd[1] == "8": last = snd[2]
+    return done, last
 def _data_loaded(ctx, since):
     log = Path(ctx.ini) / "SKSE" / "skse64.log"
-    return _try(lambda: log.stat().st_mtime >= since and 'dispatch message (8) to plugin listeners' in log.read_text(encoding='utf-8', errors='replace'), False, OSError)
+    return _try(lambda: log.stat().st_mtime >= since and _dispatch8(log.read_text(encoding="utf-8", errors="replace"))[0], False, OSError)
+def _data_loaded_stall(log_text):
+    """{"plugin", "handle"} of the last kDataLoaded recipient while the (8) frame is still open, else None."""
+    if (r := _dispatch8(log_text))[0] or r[1] is None: return None
+    return {"plugin": (m := re.search(rf"^plugin (.+?\.dll) .*\(handle {r[1]}\)\s*$", log_text, re.M | re.I)) and m[1], "handle": int(r[1])}
 class SkyrimOwnershipError(RuntimeError): """A new game process could not be attributed to this launch."""
 def live_soak_probe(ctx, *, minutes=6, qa_save=None):
     """Launch, wait for the main menu and observe without keyboard input."""

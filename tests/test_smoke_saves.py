@@ -181,7 +181,7 @@ class SoakIsolationSmoke(FakeMO2, unittest.TestCase):
         self.assertTrue(res["reason"] == "PROCESS_EXIT" and not ini.exists())
         log = Path(self.ctx.ini) / "SKSE/skse64.log"
         log.parent.mkdir(parents=True, exist_ok=True)
-        log.write_text("dispatch message (8) to plugin listeners\n", encoding="utf-8")
+        log.write_text("dispatch message (8) to plugin listeners\nsending message type 8 to plugin 1\ndispatched message.\n", encoding="utf-8")
         self.assertTrue(stability._data_loaded(self.ctx, 0) and not stability._data_loaded(self.ctx, log.stat().st_mtime + 60))
         log.write_text("dispatch message (5) to plugin listeners\n", encoding="utf-8")
         self.assertFalse(stability._data_loaded(self.ctx, 0))

@@ -307,6 +307,38 @@
     {"term": "SkyPatcher", "category": "1 Fixes, engine and SKSE frameworks", "quota": 10},
     {"term": "PBR", "category": "3 Textures: landscape, architecture, clutter", "quota": 15}
   ],
+  "blocked_modids": {
+    "166751": "Run 9 CTD: dmenu.dll font atlas build",
+    "97221": "superseded by dMenu NG (166751), same CTD",
+    "175504": "RaySense core: pre-1.7.104 Address Library DLL",
+    "175506": "RaySense: OAR needs the missing RaySense plugin",
+    "175514": "RaySense: OAR needs the missing RaySense plugin",
+    "71123": "Paraglider.dll needs the original Paragliding.esp (startup MessageBox)",
+    "72650": "Paraglider Fix: inert without Paragliding.esp",
+    "175093": "SimplePowerAttack.dll binds right mouse to power attack",
+    "87228": "ForHonorPowerAttack.dll remaps right mouse to power attack",
+    "100149": "OUTDATED Malignis idle: preset-less OAR config overrides",
+    "44160": "pre-AE controlmap.txt lacks Creations context and Esc",
+    "1237": "controlmap.txt binds Menu Mode Cancel to Tab only",
+    "42492": "pre-AE controlmap.txt overrides the current one",
+    "73081": "NPCs Names Distributor obscures names with no name packs",
+    "59435": "English tempering names over CHT",
+    "27776": "ImprovementNamesCustomizedSSE.dll fails the 1.7.104 header",
+    "190139": "English region names injected over CHT map/HUD",
+    "164388": "SkyPatcher English book names over CHT",
+    "63725": "EVLaS.dll is incompatible with Community Shaders",
+    "129909": "Modding My Business (M.M.B) archive misidentified as the NPC AI Process Position Fix AP patch: images only"
+  },
+  "blocked_names": {
+    "Map Marker Framework": "2.2.2 hook CTD",
+    "Exit-9B/MapMarkerFramework": "2.2.2 hook CTD",
+    "Company Quartermaster": "Run 14 startup modal MessageBox",
+    "Blackshield-Company/company-quartermaster": "Run 14 startup modal MessageBox",
+    "Scarred Steel": "Run 14 startup modal MessageBox",
+    "Blackshield-Company/scarred-steel": "Run 14 startup modal MessageBox",
+    "Steel Oath": "Run 14 startup modal MessageBox",
+    "Blackshield-Company/steel-oath": "Run 14 startup modal MessageBox"
+  },
   "exclude_patterns": [
     "\\bVR\\s+only\\b",
     "\\bLE\\s+only\\b",

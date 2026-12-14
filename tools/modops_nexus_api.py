@@ -174,8 +174,6 @@ def download_premium_archive(account, mod_id, file_id, dest, *, secret, md5=None
     url = premium_download_url(account, mod_id, file_id, secret=secret, breaker=breaker, transport=transport)
     try: return modops_net.fetch_to_file(url, dest, hosts=(), host_suffixes=CDN_SUFFIXES, redirects=0, md5=md5, sha256=sha256)
     except modops_net.NetRefused as e: raise NexusApiError(f"NET_{e.code}") from None
-def _save_limits(modops, breaker):
-    with contextlib.suppress(OSError): breaker.limits and _write_json(modops / "nexus-ratelimit.json", breaker.limits)
 def auto_download_pending(ctx, pending, resolved, record_ready, **_kw):
     """Refused: Nexus ToS section 11 and AGENTS.md keep every Nexus download an owner click."""
     return {"disabled": True, "reason": "NEXUS_TOS_OWNER_ONLY", "route": "CLICK_PAGE", "downloaded": 0}
@@ -185,10 +183,6 @@ def account_mode_for(secret, *, handoff=False, breaker=None, cache=None, transpo
     except NexusApiError as e: return {"route": "CLICK_PAGE", "handoff": handoff, "tier": "NONE", "error": e.code}
     tier = "PREMIUM" if acct["is_premium"] and acct["fresh"] else "FREE"
     return {"route": "PREMIUM_API" if tier == "PREMIUM" else "CLICK_PAGE", "handoff": handoff, "tier": tier, "account": acct}
-def account_mode(ctx, *, transport=None):
-    secret, breaker, modops = read_credential(), Breaker(), Path(ctx.mo2) / "modops"
-    try: return account_mode_for(secret, handoff=mo2_handler_matches(ctx), breaker=breaker, cache=MetaCache(modops / "nexus-meta.json"), transport=transport)
-    finally: secret and secret.zero(), _save_limits(modops, breaker)
 def _assoc_exe():
     fn, buf, n = ctypes.WinDLL("shlwapi").AssocQueryStringW, ctypes.create_unicode_buffer(1024), w.DWORD(1024)
     fn.argtypes, fn.restype = [w.DWORD, w.DWORD, w.LPCWSTR, w.LPCWSTR, w.LPWSTR, ctypes.POINTER(w.DWORD)], ctypes.c_long

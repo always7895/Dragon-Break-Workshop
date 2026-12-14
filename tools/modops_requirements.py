@@ -53,7 +53,7 @@ def _backup_catalogue(ctx, catalogue):
         except OSError: pass
     return str(dest)
 def curated_only(ctx, entries):
-    chosen = list(entries)
+    chosen = [e for e in entries if getattr(ctx, "lang", "zh") != "en" or __import__("modops_sort").entry_category(e) != "Translation"]  # en: no CHT rows
     while True:
         active = {e["name"].casefold() for e in chosen}
         keep = [e for e in chosen if all(str(d).casefold() in active for f in ("requires", "patch_for") for d in e.get(f, ()))]

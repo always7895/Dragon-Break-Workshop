@@ -389,10 +389,10 @@ class GoHookAndContractTests(unittest.TestCase):
     def test_writer_source_contracts(self):
         src = (TOOLS / "modops.py").read_text(encoding="utf-8")
         cht = src[src.index('check_cht_fill_receipt(fill_folder, "after-game"'):]
-        full, fast = src.index("final_english_report(ctx)  # E7: report only"), src.index("go_second_go_marker(ctx, compared, rebuilt=[], outcome=outcome)")
+        full, fast = src.index("final_english_report(ctx)  # GAP-11/E7: report only, before the game"), src.index("go_second_go_marker(ctx, compared, rebuilt=[], outcome=outcome)")
         self.assertTrue("report.update(ctx._go_launch_budget.record())" in src[src.index("def post_lod_final_verify"):src.index("def finish_after_lod")]
                         and 'post_verify_failed(ctx, "CHT_FILL_RECEIPT")' in cht[:500] and cht.index('post_verify_failed(ctx, "CHT_FILL_RECEIPT")') < cht.index("return 1")
-                        and "ctx._go_started = time.time()" in src and "go_done_report(ctx)" in src[full:full + 400]
+                        and "ctx._go_started = time.time()" in src and src.index("run_one_game_stage(ctx, args, entries)", full) - full < 600 and "go_done_report(ctx)" in src[full:]
                         and "final_english_report(ctx)" in src[fast - 300:fast + 200] and "go_done_report(ctx, pipeline_started=pipeline_started)" in src[fast - 300:fast + 200]
                         and "e3_last_step(ctx, outcome)" in src[fast - 400:fast])
         s, world, lg = conflict_summary(), e4_wrap(), (TOOLS / "modops_loggates.py").read_text(encoding="utf-8")

@@ -10,8 +10,8 @@ SOFTWARE_VENDOR, FLAG3_SOFTWARE, HDR10_COLOR_SPACE, HIGH_PERFORMANCE = 0x1414, 0
 VENDORS = {0x10DE: "nvidia", 0x1002: "amd", 0x8086: "intel"}
 UPSCALE = {"nvidia": (3, "dlss_g"), "amd": (2, "fsr_fg"), "intel": (1, "xess_fg"), "generic": (0, "none")}
 METHOD_NAMES = {3: "DLSS", 2: "FSR", 1: "XeSS", 0: "TAA"}
-FG_MIN_HZ, LOW_VRAM_GIB, INTEL_FG_MIN_GIB, RTX_MIN_DEVICE = 120, 8, 6, 0x1E00
-TUNE_FG_MIN_HZ = 200  # modops_stability.tune() writes CS frame generation on only from here
+FG_MIN_HZ, LOW_VRAM_GIB, INTEL_FG_MIN_GIB, RTX_MIN_DEVICE = 200, 8, 6, 0x1E00
+TUNE_FG_MIN_HZ = FG_MIN_HZ  # one FG threshold: the upscaler plan and modops_stability.tune() agree
 # VRR frame cap: FG caps output frames at half refresh with headroom; FG off keeps 3 fps under refresh (5 at 200 Hz and up).
 def vrr_frame_cap(refresh, fg): return max(1, refresh // 2 - 3 if fg else refresh - (5 if refresh >= 200 else 3))
 # DLSS Frame Generation needs Ada (AD10x from 0x2680) or Blackwell; Turing/Ampere RTX use FSR FG instead.
@@ -22,7 +22,7 @@ D3D12_RAYTRACING_TIER_1_0 = 10
 # Ultrawide 4K textures: 3440x1440 (4,953,600 px) and up, with the VRAM a 4K set needs.
 UW_4K_PIXELS, UW_4K_VRAM_GIB = 4_950_000, 20
 # (reason, cap): lowest applicable cap wins; each sits below the size tier that needs the missing resource.
-TIER_CAPS = {"RAM_16GIB_OR_LESS": 2000, "HDD_STORAGE": 2500, "VRAM_BELOW_8GIB": 2000}
+TIER_CAPS = {"RAM_16GIB_OR_LESS": 2000, "HDD_STORAGE": 2500, "VRAM_BELOW_8GIB": 2000, "VRAM_BELOW_6GIB": 1000}
 ERROR_INSUFFICIENT_BUFFER, CCD_ATTEMPTS = 122, 4
 AUTOHDR_KEY, AUTOHDR_GLOBAL = r"Software\Microsoft\DirectX\UserGpuPreferences", "DirectXUserGlobalSettings"
 # (min ratio, aspect, fov_world, fov_1st, safe_zone_x); None keeps the game default FOV.
@@ -233,11 +233,11 @@ def recommend_tiers(gpu_info, display_info, ram_bytes, nvme_free_bytes, *, scale
     fits = lambda t: vram >= tiers[t]["min_vram_gib"] * GIB and tall(t)
     texture = "4K" if fits("4K") else "2K" if fits("2K") else "1K"
     size = next((s for s, ram, v, disk in SIZE_RULES if ram_bytes >= ram * GIB and vram >= v * GIB and nvme_free_bytes >= disk * GIB), "smoke")
-    caps = [r for r, hit in (("RAM_16GIB_OR_LESS", ram_bytes <= 16 * GIB), ("HDD_STORAGE", storage_hdd is True), ("VRAM_BELOW_8GIB", vram < LOW_VRAM_GIB * GIB)) if hit]
+    caps = [r for r, hit in (("RAM_16GIB_OR_LESS", ram_bytes <= 16 * GIB), ("HDD_STORAGE", storage_hdd is True), ("VRAM_BELOW_8GIB", vram < LOW_VRAM_GIB * GIB), ("VRAM_BELOW_6GIB", vram < 6 * GIB)) if hit]
     return {"size_tier": size, "texture_tier": texture, "needs_low_vram_pass": texture == "1K" and vram <= scale_cfg.get("low_vram_gib", LOW_VRAM_GIB) * GIB,
             "recommended_max_tier": min((TIER_CAPS[r] for r in caps), default=None), "tier_caps": caps}
 def resolve_upscaler_plan(hw_report, *, vrr=True, fps_override=None):
-    """FG needs >= 120 Hz, a family and no proxy conflict. Frame-limit branches keep modops_stability.tune parity."""
+    """FG needs >= 200 Hz, a family and no proxy conflict. Frame-limit branches keep modops_stability.tune parity."""
     gpu, disp = hw_report["gpu"], hw_report["display"]
     r = int(disp.get("refresh_hz") or 0) or None
     fg = bool(r and r >= FG_MIN_HZ and gpu.get("fg_family", "none") != "none" and not gpu.get("proxy_conflict"))
@@ -370,7 +370,7 @@ def audit_os_optimization(ctx=None, *, runner=None, reg_reader=None, cache_dirs=
     rc, text = _out(run, ["powercfg", "/getactivescheme"])
     m = re.search(r"([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})", text.lower()) if rc == 0 else None
     cur, schemes = m and m.group(1), (_out(run, ["powercfg", "/list"])[1] or "").lower()
-    checks["power_plan"] = {**_row(cur, ULTIMATE_PLAN, cur in (ULTIMATE_PLAN, MODOPS_ULTIMATE, HIGH_PLAN)), "ultimate_upgrade_available": cur not in (ULTIMATE_PLAN, MODOPS_ULTIMATE), "modops_scheme_present": MODOPS_ULTIMATE in schemes}
+    checks["power_plan"] = {**_row(cur, ULTIMATE_PLAN, cur in (ULTIMATE_PLAN, MODOPS_ULTIMATE) or cur == HIGH_PLAN and ULTIMATE_PLAN not in schemes and MODOPS_ULTIMATE not in schemes), "ultimate_upgrade_available": cur not in (ULTIMATE_PLAN, MODOPS_ULTIMATE), "modops_scheme_present": MODOPS_ULTIMATE in schemes}
     for name, (hive, key, value, rec) in OS_REGISTRY.items():
         rec = MPO_OFF if name == "mpo" and include_mpo else rec
         try: cur = reg(hive, key, value)

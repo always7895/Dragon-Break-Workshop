@@ -25,7 +25,6 @@ COUNT_KEYS = {"KR": "korean_left", "JA": "japanese_left", "CHS": "simplified_lef
 def body(text):
     """Visible text only: tags, format codes and [pagebreak] markers become spaces."""
     return PAGEBREAK.sub(" ", TAG.sub(" ", text))
-def placeholder_tokens(text): return sorted(TAG.findall(text) + [m.casefold() for m in PAGEBREAK.findall(text)])
 def has_hangul(text): return isinstance(text, str) and HANGUL.search(TAG.sub(" ", text)) is not None
 def script_class(text, simplified_only=frozenset()):
     """'KR', 'JA' or 'CHS' for a leaked script, else None. Hangul is never filed as OTHER."""

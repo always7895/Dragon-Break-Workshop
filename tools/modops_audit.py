@@ -92,8 +92,8 @@ def _receipt_identity(receipt, row, inputs):
 def _preference_matches(pref, answers):
     grp, needle = str(pref.get("group") or "").casefold().strip(), str(pref.get("option_substring") or "").casefold().strip()
     return bool(needle and any(needle in a.casefold() and (not grp or a.casefold().startswith(grp + " / ")) for a in answers))
-def _archive_sha_proof(archive, row, receipt, receipt_current):
-    if archive is None: return False, "exact pinned archive missing", None
+def _archive_sha_proof(archive, row, receipt, receipt_current, prov=None):
+    if archive is None: return (True, "pruned; receipt SHA-256 proven by ledger", sha) if receipt_current and isinstance(receipt, dict) and modops.provenance_proves(row, (sha := receipt.get("sha256")), prov) else (False, "exact pinned archive missing", None)
     expected, cat_pin = [], row.get("sha256")
     if cat_pin is not None:
         if not isinstance(cat_pin, str) or not _SHA256_RE.fullmatch(cat_pin): return False, "invalid catalogue SHA-256 pin", None
@@ -172,7 +172,7 @@ def _replay_archive(ctx, row, rules, archive, seven_zip, *, expected_fomod, expe
         witness = "\n".join(f"{p.relative_to(output).as_posix()}:{p.stat().st_size}" for p in files).encode("utf-8")
         return {"answers": answers, "output_files": len(files), "output_plugins": masters, "output_skse_dlls": skse_dlls, "output_skse_inis": skse_inis, "output_mcm_presets": sorted(mcm_files, key=str.casefold), "output_path_size_sha256": sha256_bytes(witness)}
 def fomod_audit(ctx, rows, rules, *, seven_zip=None, inspect_archives=True):
-    items, unknown, classifications, known_non_fomod = [], [], [], 0
+    items, unknown, classifications, known_non_fomod, prov = [], [], [], 0, modops.provenance_index(ctx) if inspect_archives else None
     for row in rows:
         if row.get("kind") not in ARCHIVE_KINDS: continue
         inputs = modops.install_rule_inputs(rules, row)
@@ -184,12 +184,13 @@ def fomod_audit(ctx, rows, rules, *, seven_zip=None, inspect_archives=True):
         archive = _archive_for(ctx, row, receipt if receipt_cur else None) if inspect_archives else None
         members = archive_members(archive, seven_zip) if archive else None
         arch_fomod = None if members is None else any(m == FOMOD_CONFIG or m.endswith("/" + FOMOD_CONFIG) for m in members)
-        src_ok, src_reason, digest = _archive_sha_proof(archive, row, receipt, receipt_cur)
+        src_ok, src_reason, digest = _archive_sha_proof(archive, row, receipt, receipt_cur, prov)
         detail = {"name": row["name"], "key": f"{row.get('modid')}:{row.get('fileid')}", "kind": row.get("kind"), "rule": rule, "archive": str(archive) if archive else None, "receipt_present": isinstance(receipt, dict), "receipt_identity_current": receipt_cur, "archive_fomod": arch_fomod, "archive_sha256_verified": src_ok, "actual_archive_sha256": digest}
         def mark_unk(why, cls="UNKNOWN"):
             detail.update(classification=cls, reason=why)
             unknown.append(detail)
-        if arch_fomod is False and receipt_fomod: mark_unk("archive contradicts identified FOMOD receipt")
+        if archive is None and src_ok: detail.update(classification="PRUNED_LEDGER_PROVEN", reason=src_reason)  # INV13 identity, no replay
+        elif arch_fomod is False and receipt_fomod: mark_unk("archive contradicts identified FOMOD receipt")
         elif arch_fomod is False and rule != "resolver": mark_unk("FOMOD option rule targets non-FOMOD archive", "INVALID_NON_FOMOD_RULE")
         elif arch_fomod is False:
             if not src_ok or (isinstance(receipt, dict) and (not receipt_cur or receipt.get("fomod") != [])):
@@ -846,7 +847,7 @@ def run_doctor(ctx, *, os_audit=None):
             "tiers": {"effective_verified_max": _safe(effective_verified_max)},
             "bsarch": _safe(lambda: _bsarch(ctx)), "mirrors": _safe(lambda: _mirrors(ctx)),
             "cht": {"done": done.get("status"), "done_at": done.get("generated_at"), "finalscan_ok": fs.get("ok"),
-                    "english_left": fsc.get("english_left"), "desc_ini": _safe(lambda: tr.desc_ini_status(ctx))},
+                    "english_left": 0 if fs.get("lang") == "en" else fsc.get("english_left"), "desc_ini": _safe(lambda: tr.desc_ini_status(ctx))},
             "e4_extended": _safe(lambda: rows(lg.evaluate_e4_extended(ctx))),
             "save_health": _safe(lambda: lg.inspect_save_health(ctx)), "crash": _safe(lambda: _latest_crash(ctx)),
             "live_counterexamples": _safe(lambda: vfs.live_counterexamples(ctx)),

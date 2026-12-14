@@ -483,7 +483,7 @@ class PromotionReceiptTests(Temp):
             docs["modops-c1.json"].update(fg_ab=fg_ab, **extra)
             self.assertEqual(status, self.check(docs)["status"], (fg_ab, extra))  # a C1 FG rollback passes on its FG-off winner
         self.assertEqual((["TIER_STEP"], "CATALOGUE_SHA256"),
-                         (self.check(receipts(), current=1000)["failed"], self.check(receipts(), sha="AB" * 32)["failed"][0]))
+                         (self.check(receipts(), current=1250)["failed"], self.check(receipts(), sha="AB" * 32)["failed"][0]))
         stamped = [self.check(receipts(), **kw) for kw in ({"size": 1500}, {"catalogue_sha256": "cd" * 32},
                                                            {"size": 2000, "catalogue_sha256": SHA})]
         self.assertEqual([(1500, 8), (1500, 8), (2000, 0)],

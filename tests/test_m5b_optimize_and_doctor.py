@@ -335,7 +335,7 @@ class DescIniProfile(FakeMO2, unittest.TestCase):
         (coins / "Folder_DESC.ini").mkdir()  # a folder never counts or crashes
         self.assertEqual(1, tr.desc_ini_status(self.ctx)["files"])
         fin = __import__("modops_finalscan").verify_final_winners(self.ctx, scan=None, allowlist_path=self.base / "none.json", glyphs=None)
-        self.assertEqual((True, 2), (fin["ok"], fin["desc_ini"]["english_left"]))  # report only: English *_DESC.ini rows never fail the final gate
+        self.assertEqual((False, 2, 2), (fin["ok"], fin["desc_ini"]["english_left"], fin["counts"]["desc_ini_english_left"]))  # GAP-1: English *_DESC.ini rows fail the final gate
 
 
 CRASH_DLL = """Unhandled exception "EXCEPTION_ACCESS_VIOLATION" at 0x7FF8AB12 hdtSMP64.dll+0012A40

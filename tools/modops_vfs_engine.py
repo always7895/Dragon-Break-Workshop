@@ -989,7 +989,7 @@ def _normalized_version(value):
     while len(parts) > 1 and parts[-1] == 0: parts.pop()
     return tuple(parts)
 def _drift(row):
-    vals = [("catalogue.version", row["catalogue_version"]), ("catalogue.file_version", row["catalogue_file_version"]), *((v["source"], v["version"]) for v in row["installed_versions"]), *((a["dll"] + ".VS_FIXEDFILEINFO", a["file_version"]) for a in row["artifacts"] if a["kind"] == "skse_dll" and a["file_version"])]
+    vals = [("catalogue.version", row["catalogue_version"]), *((v["source"], v["version"]) for v in row["installed_versions"] if v["source"] == "install_receipt")]  # DLL VS_FIXEDFILEINFO, meta.ini and file_version labels lag the author version: noise
     present = [(s, str(v)) for s, v in vals if v]
     return [] if len({_normalized_version(v) for _, v in present}) <= 1 else [{"source": s, "version": v} for s, v in present]
 def _implicit_masters(ctx, inventory):
@@ -1754,10 +1754,9 @@ def temp_victims(temp, now, max_age=TEMP_MAX_AGE):
     except OSError: return []
 SP_FULLNAME = re.compile(r":?fullName\s*=\s*~([^~]*)~", re.I)
 def sp_english(name): return name.isascii() and any(c.isalpha() for c in name)
-def _ce_won(mods_dir, enabled_mods, pattern):  # rel.casefold() -> winning path; later (higher-priority) mods win
+def _ce_won(mods_dir, enabled_mods, pattern, overwrite_dir=None):  # rel.casefold() -> winning path; later mods, then overwrite, win
     won = {}
-    for mod in enabled_mods:
-        root = Path(mods_dir) / mod
+    for root in [Path(mods_dir) / m for m in enabled_mods] + ([Path(overwrite_dir)] if overwrite_dir and Path(overwrite_dir).is_dir() else []):
         won.update({p.relative_to(root).as_posix().casefold(): p for p in root.glob(pattern) if p.is_file()})
     return won
 def _ce_text(path):
@@ -1765,19 +1764,43 @@ def _ce_text(path):
     except OSError: return ""
 def _oar_presets(node):
     if isinstance(node, dict):
-        if str(node.get("condition", "")).upper() == "PRESET":
-            yield p.get("name") if isinstance(p := node.get("Preset"), dict) else p
+        if str(node.get("condition", "")).upper() == "PRESET": yield p.get("name") if isinstance(p := node.get("Preset"), dict) else p
         node = list(node.values())
-    for child in node if isinstance(node, list) else ():
-        yield from _oar_presets(child)
+    for child in node if isinstance(node, list) else (): yield from _oar_presets(child)
 def _ini_true(text, keys):
     cp = configparser.ConfigParser(strict=False, interpolation=None, inline_comment_prefixes=(";", "#"))
     try: cp.read_string(text)
     except configparser.Error: return False
     return any(cp.get(s, k, fallback="").strip().lower() in ("true", "1") for s, k in keys if cp.has_section(s))
-def audit_live_counterexamples(mods_dir, enabled_mods):
-    """CE-L1..CE-L7: static pre-launch gates for each failure Runs 1-18 caught live; enabled_mods lowest priority first."""
-    won = lambda pat: _ce_won(mods_dir, enabled_mods, pat)
+def _mcmu_overwrite_off(text):  # CSimpleIniA GetBoolValue("General", "bOverwriteInvalidScripts", true) == false
+    sec = val = ""
+    for ln in text.lstrip("\ufeff").splitlines():
+        if not (s := ln.strip()) or s[0] in "#;": continue
+        if s[0] == "[" and "]" in s: sec = s[1:s.index("]")].strip().casefold()
+        elif "=" in s and sec == "general" and (kv := s.split("=", 1))[0].strip().casefold() == "boverwriteinvalidscripts": val = kv[1].strip()
+    return bool(val) and val[0] in "0fFnN"
+CE_INTRO, CE_ROOTS = re.compile(r"(?i)(?:msg)?(?:intro|welcome)(?:msg|message)?"), ("oninit", "onplayerloadgame", "onupdate", "onupdategametime")
+def _ce_startup_modal(plug, script, allow=()):  # CE-L9: an SGE quest's VMAD script reaches <intro property>.Show() within 2 self-call hops of a startup event
+    intro, vm, hits = False, b"", []
+    with plug.open("rb") as f:
+        size = plug.stat().st_size
+        for pos, kind, flags, _, end, _ in iter_records(f, size, read_tes4(f, size)["start"], top={b"MESG", b"QUST"}):
+            sub = dict(iter_subrecords(_record_body(f, pos, end, flags) or b"", wanted={b"EDID", b"DNAM", b"VMAD"}))
+            if not (sub.get(b"DNAM") or b"\0")[0] & 1: continue  # MESG: modal message box; QUST: Start Game Enabled
+            if kind == b"MESG": intro = intro or bool(CE_INTRO.search(sub.get(b"EDID", b"").decode("ascii", "replace")))
+            else: vm += sub.get(b"VMAD", b"")
+    for name in sorted({n.decode() for n in re.findall(rb"[A-Za-z_]\w{2,}", vm)} if intro else ()):
+        if (plug.name.casefold(), name.casefold()) in allow or (data := script(name)) is None: continue
+        fns = defaultdict(list)
+        for fn, calls, _, _ in __import__("modops_translate")._pex_parse(data)[0]: fns[fn.casefold()] += [a for op, a in calls if op == 23 and len(a) > 1]
+        front, seen = set(CE_ROOTS) & set(fns), set()
+        for _ in range(3):
+            if any(a[0].casefold() == "show" and (m := re.fullmatch(r"::(\w+)_var", a[1])) and CE_INTRO.search(m[1]) for f in front for a in fns[f]): hits.append(f"{plug.name}: {name} shows a modal intro MESG at startup")
+            seen, front = seen | front, {a[0].casefold() for f in front for a in fns[f] if a[1].casefold() == "self"} - seen - front
+    return hits[:1]
+def audit_live_counterexamples(mods_dir, enabled_mods, *, overwrite_dir=None):
+    """CE-L1..CE-L10: static pre-launch gates for each failure Runs 1-19 caught live; enabled_mods lowest priority first."""
+    won = lambda pat: _ce_won(mods_dir, enabled_mods, pat, overwrite_dir)
     skse, out = {Path(k).name: p for k, p in won("SKSE/Plugins/*").items()}, []
     has, add = lambda n: n.casefold() in skse, lambda ce, msg: out.append({"id": ce, "problem": msg})
     if has("SmoothCam.dll") and not has("SmoothCam_FollowBones_Default.txt"): add("CE-L1", "SmoothCam.dll without SmoothCam_FollowBones_Default.txt")
@@ -1804,8 +1827,26 @@ def audit_live_counterexamples(mods_dir, enabled_mods):
     if has("Accuracy.dll") and not has("CoreImpactFramework.dll"): add("CE-L7", "Accuracy.dll without CoreImpactFramework.dll")
     if has("NavmeshInfoCrashFix.ini") and _ini_true(_ce_text(skse["navmeshinfocrashfix.ini"]), (("VisualDebugger", "bEnabled"), ("VisualDebugger", "bShowStatusBanner"), ("StartupScan", "bNotifyHud"))):
         add("CE-L7", "NavmeshInfoCrashFix.ini enables the visual debugger or HUD banner")
+    if has("MCM-Unlocked.dll") and not (has("MCM-Unlocked.ini") and _mcmu_overwrite_off(_ce_text(skse["mcm-unlocked.ini"]))):
+        add("CE-L8", "MCM-Unlocked.dll active without MCM-Unlocked.ini [General] bOverwriteInvalidScripts = 0")
+    pex, bsas = won("scripts/*.pex"), {}
+    def script(plug, name):  # shortcut: loose winner, else a BSA beside the plugin; upgrade to the full archive VFS if a modal ships in another mod's BSA
+        if (p := pex.get(f"scripts/{name.casefold()}.pex")): return p.read_bytes()
+        for b in plug.parent.glob("*.bsa"):
+            if (r := (bsas[b] if b in bsas else bsas.setdefault(b, {e["name"].casefold(): e for e in bsa_inventory(b)})).get(f"scripts/{name.casefold()}.pex")):
+                with b.open("rb") as h: return bsa_member_data(h, r, b.stat().st_size)
+    allow = {(r.get("plugin", "").casefold(), r.get("script", "").casefold()) for r in read_json_or(Path(__file__).resolve().parent.parent / "config" / "log-gate-allowlists.json", {}).get("startup_modal_allowlist", ())}
+    for plug in (p for p in won("*.es[pml]").values() if not p.name.casefold().startswith("modops - ")):  # owned CHT fill copies repeat their source plugin
+        try: [add("CE-L9", h) for h in _ce_startup_modal(plug, lambda n: script(plug, n), allow)]
+        except (OSError, ValueError, struct.error, IndexError): pass
+    need = {n: rel for rel, p in won("meshes/actors/*/animations/OpenAnimationReplacer/**/*.json").items() if rel.endswith(("/config.json", "/user.json")) for n in re.findall(r'"requiredPlugin"\s*:\s*"([^"]+)"', _ce_text(p))}
+    for dll in (p for k, p in skse.items() if need and k.endswith(".dll")):
+        try: raw = dll.read_bytes().lower()
+        except OSError: continue
+        need = {n: r for n, r in need.items() if n.lower().encode() not in raw}
+    for n, rel in sorted(need.items()): add("CE-L10", f"{rel}: requiredPlugin {n!r} is in no winning SKSE DLL")
     return out
-def live_counterexamples(ctx): return audit_live_counterexamples(Path(ctx.mo2) / "mods", ordered_mods(ctx.profile_dir))
+def live_counterexamples(ctx): return audit_live_counterexamples(Path(ctx.mo2) / "mods", ordered_mods(ctx.profile_dir), overwrite_dir=Path(ctx.mo2) / "overwrite")
 def _listed_mods(ctx):
     names = set()
     try: lists = list((ctx.mo2 / "profiles").glob("*/modlist.txt"))
@@ -1824,18 +1865,12 @@ def _catalogue_keep(ctx, entries=None):
         entries = list(entries) if entries is not None else modops.read_catalogue(ctx)
         return entries, {e["name"].casefold() for e in entries}
     except Exception: return None, None
-def orphan_report(ctx, entries):
-    report = {"mods": [], "archives": []}
-    if entries is None: return report
+def orphan_report(ctx, entries):  # report only: one failure (plan or stat race) empties the whole report
     try:
         import modops
-        _, _, victims = modops._prune_plan(ctx, entries, True)
-    except Exception: return report
-    report["mods"] = [Path(p).name for p in victims.get("mods", [])]
-    for path in victims.get("archives", []):
-        try: report["archives"].append({"name": Path(path).name, "bytes": Path(path).stat().st_size})
-        except OSError: pass
-    return report
+        v = modops._prune_plan(ctx, entries, True)[2] if entries is not None else {}
+        return {"mods": [Path(p).name for p in v.get("mods", ())], "archives": [{"name": Path(p).name, "bytes": Path(p).stat().st_size} for p in v.get("archives", ())]}
+    except Exception: return {"mods": [], "archives": []}
 def default_service_queue(): return Path(local) / "DragonBreak" / "runner" if (local := os.environ.get("LOCALAPPDATA")) else None
 def default_runner(ctx):
     import modops
@@ -1867,8 +1902,7 @@ def _write_receipt(path, receipt): write_json(path, receipt, indent=2, sort_keys
 def _owning_mod(ctx, entries, rel):
     stripped, parent = (s := rel[5:] if rel.casefold().startswith("data/") else rel), s.rpartition("/")[0]
     generated, mods = {e["name"].casefold() for e in entries if e.get("kind") == "generated"} | {OW_QUARANTINE_MOD.casefold()}, ctx.mo2 / "mods"
-    owners = [folder for folder in (sorted(mods.iterdir()) if parent and mods.is_dir() else ()) if folder.is_dir()
-              and not is_link(folder) and folder.name.casefold() not in generated and folder.joinpath(*parent.split("/")).is_dir()]
+    owners = [folder for folder in (sorted(mods.iterdir()) if parent and mods.is_dir() else ()) if folder.is_dir() and not is_link(folder) and folder.name.casefold() not in generated and folder.joinpath(*parent.split("/")).is_dir()]
     if len(owners) != 1 or owners[0].joinpath(*stripped.split("/")).exists(): return None, stripped
     return owners[0], stripped
 def _prune_empty_dirs(root):

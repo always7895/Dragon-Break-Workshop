@@ -57,5 +57,5 @@ class SmokeUiReportOnlyTests(unittest.TestCase):
         merged = ui.merge_ui_results(r_sm, r_mr)
         self.assertEqual(("PASS", len(r_sm["report_only"]) + len(r_mr["report_only"])), (merged["status"], len(merged["report_only"])))
         src = (Path(__file__).resolve().parents[1] / "tools/modops_worldqa.py").read_text(encoding="utf-8")
-        self.assertTrue('smoke_ui_flags = {"language_gating": not smoke, "mcm_gating": not smoke}' in src
-                        and 'smoke_menu_report_only = ("language",) if smoke else ()' in src and src.count("**smoke_ui_flags") == 2)
+        self.assertTrue('smoke_ui_flags = {"language_gating": not smoke_menu_report_only, "mcm_gating": not smoke}' in src
+                        and 'smoke_menu_report_only = ("language",) if smoke or getattr(ctx, "lang", "zh") == "en" else ()' in src and src.count("**smoke_ui_flags") == 2)

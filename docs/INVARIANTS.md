@@ -1,6 +1,6 @@
 # Invariants
 
-Eleven rules the toolkit must never break. Each one has an executable proof in
+Thirteen rules the toolkit must never break. Each one has an executable proof in
 [`tests/test_formal_invariants_proofs.py`](../tests/test_formal_invariants_proofs.py); fixed bug classes are locked in as
 seeded property tests in [`tests/test_property_bug_regressions.py`](../tests/test_property_bug_regressions.py)
 (replay a run with `MODOPS_PROPERTY_SEED=<seed>`).
@@ -18,11 +18,13 @@ seeded property tests in [`tests/test_property_bug_regressions.py`](../tests/tes
 | INV9 | Every regex in `config/*.json` runs in linear time. | Child process (`-I`, 60 s timeout) compiles every regex-valued key (at least 100) and runs each on eight adversarial 5,000-character inputs; worst case under 0.25 s. |
 | INV10 | CHT output never leaks kana, Hangul, Simplified Chinese or mojibake, and keeps format specifiers and page breaks. | `batch_problems` rejects half-width and phonetic-extension katakana, Hangul, Big5 `嚙踝蕭` mojibake, Simplified text, reordered `%d/%s` and a dropped `[pagebreak]`, and accepts the clean controls. |
 | INV11 | A downloaded archive is deleted only when its installed mod is verified; the newest 5 save backups and 5 profile snapshots stay. | `prune_installed_archives` (the last step of `prune`, so only after VERIFY_PASS) deletes an archive only when an enabled entry's non-empty folder records it in `.modops-install.json` or `meta.ini`, its receipt sha256 matches, its install rules are current and `requires_install` is false. It skips `.crdownload`/`.part`/`.tmp`, files under 30 s old, core tools (SKSE, Pandora, BodySlide, DynDOLOD, xEdit, LOOT, MO2) and the pinned SkyLink archive, and records `modops-archive-prune.json`. Runtime: each case keeps the archive. |
+| INV12 | At most two SKSE launches per go (`launch_attempts <= 2`); the second only as one retry after a transient USVFS `kDataLoaded` stall. | `GameLaunchBudget.allow_retry` accepts only `KDATALOADED_STALL` after exactly one launch, with no retry yet and no WER clone; world QA asks for it only when attempt 1 sent 0 keys, left no crash log and closed the game. The stall is read from `skse64.log`: the `dispatch message (8)` frame never closed (`modops_stability._dispatch8`); a stall reports the last type-8 recipient DLL and handle. VERIFY_PASS and the P-2 receipt accept `launch_attempts == 2` only with `retry.reason == KDATALOADED_STALL`; a second stall stays UNVERIFIED and a third launch is refused. Proof: `tests/test_u1_master_pipeline_gates.py`. |
+| INV13 | No archive or mod folder is deleted before its identity is recorded, and lookup never matches by name. | `prune` writes an `evicted` row (sha256, size, modid) for every archive and mod victim, and `prune_installed_archives` an `archive_pruned` row (md5, size) before `unlink`; a failed write keeps the bytes. The runtime ledger is `MO2/modops/modops-provenance.json` (else the profile folder) over the tracked seed `config/modlist-provenance.json`, which `go` never writes (`sync_repo_provenance` refreshes it offline). `resolve_provenance` matches only by uid, sha256, md5, (modid, fileid) or archive name, and refuses ambiguous or contradicting hits. `_prune_plan` keeps every archive a live row without a receipt still needs. `fomod_audit` reports `PRUNED_LEDGER_PROVEN` only with a current receipt whose sha256, modid and fileid the ledger confirms. Proof: `tests/test_u1de_provenance_and_autopurge.py`. |
 
-## Live-run counterexample gates (CE-L1..CE-L7)
+## Live-run counterexample gates (CE-L1..CE-L10)
 
 `modops_vfs_engine.audit_live_counterexamples` checks the winning files of the enabled mods before launch; `doctor` reports
-them as `live_counterexamples`. Each class failed a live run (Runs 1-18) and has a caught-then-fixed test.
+them as `live_counterexamples`. Each class failed a live run (Runs 1-19) and has a caught-then-fixed test.
 
 | # | Failure | Gate |
 |---|---|---|
@@ -33,6 +35,9 @@ them as `live_counterexamples`. Each class failed a live run (Runs 1-18) and has
 | CE-L5 | Esc locked in menus, right mouse button hijacked | The winning `controlmap.txt` lacks the Creations context or Esc (`0x01` or `Pause`) on `Cancel`; `ForHonorPowerAttack.dll` or `SimplePowerAttack.dll` active. |
 | CE-L6 | NND "Male/Female" names | `NPCsNamesDistributor.dll` with no name pack and no `bObscurity = false`. |
 | CE-L7 | Startup popups and debug overlays | `Paraglider.dll` without `Paragliding.esp`; `Accuracy.dll` without `CoreImpactFramework.dll`; `NavmeshInfoCrashFix.ini` with the visual debugger, status banner or HUD notice on. |
+| CE-L8 | MCM Unlocked rewrites CHT `ski_configmanager.pex` at startup | `MCM-Unlocked.dll` active without a winning `MCM-Unlocked.ini` disabling `[General] bOverwriteInvalidScripts` (`0`/`false`); `tune` sets it to `0`. |
+| CE-L9 | Startup modal intro blocks World QA (Company Quartermaster, Scarred Steel, Steel Oath) | A plugin with a modal `MESG` (`DNAM & 1`) whose EDID matches `(msg)intro/welcome(msg/message)`, and a script named in a Start-Game-Enabled `QUST` `VMAD` (quest or alias) that calls `<intro property>.Show()` within 2 self-call hops of `OnInit`, `OnPlayerLoadGame`, `OnUpdate` or `OnUpdateGameTime` (loose or BSA `.pex`). Guarded shows go in `config/log-gate-allowlists.json` `startup_modal_allowlist` with a reason. |
+| CE-L10 | OAR config needs a missing plugin (RaySense) | A `requiredPlugin` in a winning `OpenAnimationReplacer/**/config.json` or `user.json` appears as bytes in no winning `SKSE/Plugins/*.dll`. |
 
 ## Bug classes under property test
 

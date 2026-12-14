@@ -739,7 +739,7 @@ class UpscalerPlan(unittest.TestCase):
                         rep = {"gpu": {"vendor": "nvidia", "vendor_id": 0x10DE, "upscale_method": 3, "fg_family": family, "proxy_conflict": conflict},
                                "display": {"refresh_hz": hz, "height": 1440}}
                         plan = hw.resolve_upscaler_plan(rep, vrr=vrr)
-                        fg = hz >= 120 and family != "none" and not conflict
+                        fg = hz >= 200 and family != "none" and not conflict
                         self.assertEqual(fg, plan["fg"], (hz, vrr, conflict, family))
                         want = (hz // 2 - 3 if vrr else hz // 2) if fg else (hz - (5 if hz >= 200 else 3) if vrr else hz)  # = tune(): 240 Hz VRR FG off 235
                         self.assertEqual(want, plan["fps_limit"], (hz, vrr, conflict, family))

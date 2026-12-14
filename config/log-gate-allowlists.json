@@ -951,6 +951,13 @@
    ]
   }
  ],
+ "startup_modal_allowlist": [
+  {
+   "plugin": "ContractHunter.esp",
+   "script": "CHT_HunterScript",
+   "reason": "CE-L9: OnUpdate courier intro is gated by CHT_CourierEnabled=0 (off) and player level >= CHT_IntroMinLevel=3 (T11 audit kept_conditional)"
+  }
+ ],
  "tdm_ignore": [
   {
    "pattern": "SmoothCam",

@@ -124,5 +124,67 @@ class InvariantTests(FakeMO2, unittest.TestCase):
         self.assertNotIn("auto_download_pending", inspect.getsource(modops))
 
 
+
+MCMU_INI = "; MCM Unlocked - Mod Settings\r\n\r\n[General]\r\n# Levels of verbosity:\r\niVerboseMode = 1\r\n\r\n# If enabled, the mod will overwrite invalid script files.\r\nbOverwriteInvalidScripts = 1\r\n\r\n[Input]\r\niResetKey = 19\r\n\r\n[Language]\r\nRenameMenu_English = Rename: %s\r\nRenameMenu_Chinese = 重命名：%s\r\n"
+
+
+class McmUnlockedScriptOverwriteTests(FakeMO2, unittest.TestCase):
+    """Run 19: MCM Unlocked replaced the CHT ski_configmanager.pex in the CHT Fill mod; tune turns that off and CE-L8 flags it."""
+    def test_tune_disables_overwrite_keeps_comments_and_is_idempotent(self):
+        from pathlib import Path
+        from modops_stability import tune
+        self.ctx.profile_dir.mkdir()
+        files = {"Engine/SKSE/Plugins/EngineFixes.toml": "[Patches]\n", "Display/SKSE/Plugins/SSEDisplayTweaks.ini": "[Render]\n",
+                 "MCMU/SKSE/Plugins/MCM-Unlocked.dll": "x", "MCMU/SKSE/Plugins/MCM-Unlocked.ini": MCMU_INI}
+        for rel, text in files.items():
+            (p := self.mo2 / "mods" / rel).parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(text.encode("utf-8"))
+        modops.write_text(self.ctx.profile_dir / "modlist.txt", "+MCMU\n+Engine\n+Display\n")
+        hw = {"width": 1920, "height": 1080, "refresh_hz": 60, "vrr": None, "gpu": "AMD", "vram_mib": 8192, "cpu_cores": 8, "ram_bytes": 32 * 2**30}
+        ini = self.mo2 / "mods" / "MCMU" / "SKSE" / "Plugins" / "MCM-Unlocked.ini"
+        tune(self.ctx, hardware=hw)
+        first = ini.read_bytes()
+        self.assertTrue(first.startswith(MCMU_INI.replace("bOverwriteInvalidScripts = 1", "bOverwriteInvalidScripts = 0").replace("Rename: %s", "重新命名：%s").encode("utf-8")), first)  # GAP-2 adds the other *_English keys
+        res = tune(self.ctx, hardware=hw)
+        self.assertEqual(first, ini.read_bytes())
+        self.assertFalse(any(f["changed"] for f in res["files"] if f["path"] == str(ini)))
+        self.assertFalse(Path(self.mo2, "overwrite", "SKSE", "Plugins", "MCM-Unlocked.ini").exists())
+
+    def test_ce_l8_requires_winning_ini_with_overwrite_off(self):
+        import modops_vfs_engine as vfs
+        gen = lambda v: MCMU_INI.replace("bOverwriteInvalidScripts = 1", "bOverwriteInvalidScripts = " + v)
+        cases = {"dll only": ([(True, None)], ["CE-L8"]), "no general": ([(True, "[Input]\r\niResetKey = 19\r\n")], ["CE-L8"]),
+                 "no key": ([(True, MCMU_INI.replace("bOverwriteInvalidScripts = 1\r\n", ""))], ["CE-L8"]),
+                 "lower 1 comment": ([(True, gen("1 ; default").replace("[General]", "[general]"))], ["CE-L8"]),
+                 "true": ([(True, gen("true"))], ["CE-L8"]), "yes": ([(True, gen("yes"))], ["CE-L8"]), "on": ([(True, gen("on"))], ["CE-L8"]),
+                 "bom 1": ([(True, "\ufeff" + MCMU_INI)], ["CE-L8"]), "0": ([(True, gen("0"))], []), "false": ([(True, gen("false"))], []),
+                 "0 comment": ([(True, gen("0 ; tuned"))], []), "lower 0": ([(True, gen("0").replace("[General]", "[general]"))], []),
+                 "ini without dll": ([(False, MCMU_INI)], []), "override": ([(True, MCMU_INI), (False, gen("0"))], [])}
+        for name, (mods, want) in cases.items():
+            with self.subTest(name):
+                names = []
+                for i, (dll, ini) in enumerate(mods):
+                    names.append(f"{name} {i}")
+                    root = self.mo2 / "mods" / names[-1] / "SKSE" / "Plugins"
+                    root.mkdir(parents=True)
+                    if dll: (root / "MCM-Unlocked.dll").write_bytes(b"x")
+                    if ini is not None: (root / "MCM-Unlocked.ini").write_bytes(ini.encode("utf-8"))
+                self.assertEqual(want, [r["id"] for r in vfs.audit_live_counterexamples(self.mo2 / "mods", names)])
+
+    def test_ce_l8_closed_loop_tune_writes_overwrite_ini(self):
+        import modops_vfs_engine as vfs
+        from modops_stability import tune
+        self.ctx.profile_dir.mkdir()
+        files = {"Engine/SKSE/Plugins/EngineFixes.toml": "[Patches]\n", "Display/SKSE/Plugins/SSEDisplayTweaks.ini": "[Render]\n", "MCMU/SKSE/Plugins/MCM-Unlocked.dll": "x"}
+        for rel, text in files.items():
+            (p := self.mo2 / "mods" / rel).parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(text.encode("utf-8"))
+        modops.write_text(self.ctx.profile_dir / "modlist.txt", "+MCMU\n+Engine\n+Display\n")
+        self.assertEqual(["CE-L8"], [r["id"] for r in vfs.live_counterexamples(self.ctx)])
+        tune(self.ctx, hardware={"width": 1920, "height": 1080, "refresh_hz": 60, "vrr": None, "gpu": "AMD", "vram_mib": 8192, "cpu_cores": 8, "ram_bytes": 32 * 2**30})
+        ini = self.mo2 / "overwrite" / "SKSE" / "Plugins" / "MCM-Unlocked.ini"
+        self.assertRegex(ini.read_text(encoding="utf-8"), r"bOverwriteInvalidScripts\s*=\s*0")
+        self.assertEqual([], [r["id"] for r in vfs.live_counterexamples(self.ctx)])
+
 if __name__ == "__main__":
     unittest.main()

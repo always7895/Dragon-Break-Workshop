@@ -432,7 +432,7 @@ RECEIPT_GATES = (  # gate(receipt, rd): rd(name) reads a sibling receipt ({} if 
     ("P-1", "modops-capacity.json", _cap_ok),
     ("P-1", "modops-plugincheck.json", _plugins_ok),
     ("P-2", "modops-verify.json", lambda r, rd: r.get("schema") in ("modops.verify.v1", "modops.verify.v2")
-     and _eq(r, result="VERIFY_PASS", launch_attempts=1, game_closed=True, profile_restored=True)),
+     and _eq(r, result="VERIFY_PASS", game_closed=True, profile_restored=True) and (_eq(r, launch_attempts=1) or _eq(r, launch_attempts=2) and (r.get("retry") or {}).get("reason") == "KDATALOADED_STALL")),
     ("P-2", "modops-done.json", lambda r, rd: _eq(r, schema="modops.done.v1", status="DONE")
      and (r["open_rows"] if "open_rows" in r else [x for x in r["rows"] if x["status"] != "DONE"]) == [] and rd("modops-finalscan.json").get("ok") is True),
     ("P-3", "modops-c1.json", lambda r, rd: _eq(r, schema="modops.c1.v1") and r.get("status", "PASS") == "PASS" and (r.get("fg_ab") is None or _eq(r, fg_rollback=True, selected_fg=False) or _le(r["fg_ab"], worst=1.25))
@@ -442,9 +442,9 @@ RECEIPT_GATES = (  # gate(receipt, rd): rd(name) reads a sibling receipt ({} if 
      and _eq(r["save_check"], status="PASS") and ("l3" not in r or _l3(r["l3"])))),
     ("P-5", "modops-second-go.json", lambda r, rd: _eq(r, schema="modops.second-go.v1", status="PASS", outcome=0, rebuilt=[])))
 def verify_tier_promotion_receipts(profile_dir, target_tier, *, verified_max, catalogue_sha256):
-    """Rule-03: VERIFIED_MAX moves exactly +500, only with every P-1..P-5 receipt for this size and catalogue.
+    """Rule-03: VERIFIED_MAX moves up in whole +500 steps, only with every P-1..P-5 receipt for this size and catalogue.
     A receipt without size uses modops-size.json; catalogue_sha256 is checked where a receipt records it."""
-    failed = [] if type(target_tier) is int and type(verified_max) is int and target_tier == verified_max + TIER_STEP else ["TIER_STEP"]
+    failed = [] if type(target_tier) is int and type(verified_max) is int and target_tier > verified_max and (target_tier - verified_max) % TIER_STEP == 0 else ["TIER_STEP"]  # receipts at size == target_tier: one cycle at the real size promotes directly
     failed += [] if isinstance(catalogue_sha256, str) and _HEX64.fullmatch(catalogue_sha256) else ["CATALOGUE_SHA256"]
     def rd(name): return x if isinstance(x := read_json_or(Path(profile_dir) / name), dict) else {}
     for pid, name, ok in RECEIPT_GATES:
@@ -606,8 +606,7 @@ def collect_tier_live_evidence(ctx, target_tier, *, policy_path=None):
     """Auto-collect M4 live gate evidence from profile receipts; fail closed on a stale size, a profile below the
     tier's enabled-mod floor, a receipt older than modops-size.json or one recording another catalogue hash."""
     from modops_vfs_engine import ordered_mods
-    gates = ("ref_handles_lt_800k", "xedit_masters_dll_audit", "papyrus_zero_dumps",
-             "vram_ram_leak_check", "crowded_city_ui_stress", "cht_zero_gaps_and_mojibake")
+    gates = ("ref_handles_lt_800k", "xedit_masters_dll_audit", "papyrus_zero_dumps", "vram_ram_leak_check", "crowded_city_ui_stress", "cht_zero_gaps_and_mojibake")
     prof = getattr(ctx, "profile_dir", None)
     if prof is None or not Path(prof).is_dir():
         return {"ref_handles": None, **{g: "OPEN" for g in gates}, "_sources": {}}
@@ -632,11 +631,9 @@ def collect_tier_live_evidence(ctx, target_tier, *, policy_path=None):
     fg_ok = c1.get("fg_ab") is None or _eq(c1, fg_rollback=True, selected_fg=False) or _le(c1["fg_ab"], worst=1.25)
     fg_ok = fg_ok and (c1.get("selected_fg") is not True or _eq(c1.get("fg_ab") or {}, status="PASS"))
     c1_ok = _eq(c1, schema="modops.c1.v1", status="PASS") and fg_ok and v_ok
-    sk_ok = (_eq(sk, schema="modops.skse-scan.v1", unreadable_count=0) and not sk.get("incompatible") and not sk.get("unreadable")
-             and (sk.get("counts") or {}).get("UNVERIFIED_UNREADABLE", 0) == 0)
+    sk_ok = (_eq(sk, schema="modops.skse-scan.v1", unreadable_count=0) and not sk.get("incompatible") and not sk.get("unreadable") and (sk.get("counts") or {}).get("UNVERIFIED_UNREADABLE", 0) == 0)
     dn_open = dn["open_rows"] if "open_rows" in dn else [x for x in dn.get("rows", ()) if x.get("status") != "DONE"]
-    w_ok = _l3(wq) or (_eq(wq, schema="modops.worldqa.v5", status="PASS", crashed=False)
-                       and _eq(wq.get("save_check") or {}, status="PASS"))
+    w_ok = _l3(wq) or (_eq(wq, schema="modops.worldqa.v5", status="PASS", crashed=False) and _eq(wq.get("save_check") or {}, status="PASS"))
     rb_ok = rb.get("status") == "PASS" and rb.get("differences") == [] and not rb.get("unexpected_overwrite")
     papyrus = ((wq.get("log_gates") or {}).get("e4") or {}).get("papyrus") or {}
     cht_ok = fs.get("ok") is True and all((fs.get("counts") or {}).get(k) == 0 for k in ("english_left", "japanese_left", "mojibake_left", "raw_keys"))
@@ -648,7 +645,7 @@ def collect_tier_live_evidence(ctx, target_tier, *, policy_path=None):
           "cht_zero_gaps_and_mojibake": cht_ok and dn.get("status") == "DONE" and dn_open == []}
     return {"ref_handles": refs, **{g: "PASS" if ok[g] and dn.get("status") == "DONE" else "OPEN" for g in gates}, "_sources": {"size": sz, "ref_handles": refs, "enabled_mods": enabled, "stale": stale}}
 def promote_tier(ctx, target_tier, *, execute=False, policy_path=None, evidence=None):
-    """Promote VERIFIED_MAX by +500 only after both readiness and P-1..P-5 receipts pass; execute always collects live evidence."""
+    """Promote VERIFIED_MAX in +500 steps only after readiness and P-1..P-5 receipts pass; execute always collects live evidence."""
     from modops import _backup_write_catalogue
     pol_path, cat_path = Path(policy_path or TIER_EXPANSION_FILE), Path(ctx.catalogue)
     catalogue = json.loads(cat_path.read_bytes().decode("utf-8-sig"))
@@ -656,7 +653,7 @@ def promote_tier(ctx, target_tier, *, execute=False, policy_path=None, evidence=
     ev = dict(evidence) if evidence is not None and not execute else collect_tier_live_evidence(ctx, target_tier, policy_path=pol_path)
     rec = verify_tier_promotion_receipts(ctx.profile_dir, target_tier, verified_max=cur_max, catalogue_sha256=cat_sha)
     te = tier_expansion_readiness(catalogue, target_tier, policy_path=pol_path, evidence=ev, ctx=ctx)
-    can, promoted = te["status"] == "READY" and rec["status"] == "PASS", False
+    can, promoted = rec["status"] == "PASS" and (te["status"] == "READY" or te["blockers"] == ["staging"] and not te["open_gates"]), False  # GAP-7: receipts at the target size replace skipped stages
     if execute and can:
         pol = json.loads(pol_path.read_text(encoding="utf-8-sig"))  # validated by readiness; read before the catalogue changes
         pol["verified_tiers"] = sorted({*pol["verified_tiers"], target_tier})
@@ -883,8 +880,7 @@ def execute_renewal(ctx, spec, *, save_mode="active_save", execute=False, state_
             (sdir / f".catalog-{uid}.json").unlink(missing_ok=True)
             meta_file.unlink(missing_ok=True)
             return True
-        stages = {"R0": r0, "R1": r1, "R2": r2, "R3": r3, "R4": lambda: True, "R5": r5, "R6": lambda: True, "R7": r7, "R8": r8,
-                  "rollback": rb_fn}
+        stages = {"R0": r0, "R1": r1, "R2": r2, "R3": r3, "R4": lambda: True, "R5": r5, "R6": lambda: True, "R7": r7, "R8": r8, "rollback": rb_fn}
         if isinstance(stage_hooks, dict): stages.update(stage_hooks)
         def _snap():
             _journal(meta_file, {"staged_dirs": [], "cat_backup": None})

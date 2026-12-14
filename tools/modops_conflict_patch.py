@@ -164,8 +164,7 @@ def scan_plugin(path, own):
         tes4 = read_tes4(f, size)
         masters = tes4["masters"]
         for pos, kind, flags, fid, end, _d in iter_records(f, size, tes4["start"]):
-            if kind not in SKIP_TYPES and fid and (idx := (fid >> 24) & 0xff) <= len(masters):
-                recs[((masters[idx].casefold() if idx < len(masters) else own), fid & 0xffffff, kind)] = (pos, end, flags)
+            if kind not in SKIP_TYPES and fid and (idx := (fid >> 24) & 0xff) <= len(masters): recs[((masters[idx].casefold() if idx < len(masters) else own), fid & 0xffffff, kind)] = (pos, end, flags)
     return {"masters": masters, "flags": tes4["flags"], "recs": recs}
 class Reader:
     def __init__(self, meta, cap=48): self.meta, self.cap, self.files, self.tables = meta, cap, collections.OrderedDict(), {}
@@ -219,8 +218,7 @@ def groups_of(rec):
     grp = {}
     for tag, payload in rec["subs"]:
         if tag == b"XCLC": payload = payload[:9]
-        if NORMALIZE_ARRAYS and (tag in (b"KWDA", b"XCLR") or (tag == b"INAM" and rec["type"] == b"OTFT")) and not len(payload) % 4:
-            payload = b"".join(sorted(payload[i:i + 4] for i in range(0, len(payload), 4)))
+        if NORMALIZE_ARRAYS and (tag in (b"KWDA", b"XCLR") or (tag == b"INAM" and rec["type"] == b"OTFT")) and not len(payload) % 4: payload = b"".join(sorted(payload[i:i + 4] for i in range(0, len(payload), 4)))
         grp.setdefault(tag, []).append((payload, _norm_payload(payload, rec["masters"], rec["own"], tag, rec["type"])))
     for tag in SET_TAGS & set(grp): grp[tag].sort(key=lambda pair: pair[0])
     out = {k.decode("latin-1"): tuple(v) for k, v in grp.items()}
@@ -363,13 +361,10 @@ def _template_blocks(subs, bit):
     return bool(tpl and flags is not None and flags & (1 << bit))
 def _decode_all(rec, owner_type, tags=None):
     rt = rec["type"].decode()
-    return [(t.decode("latin-1"), decode_sub(rt, t.decode("latin-1"), p, rec["masters"], rec["own"], owner_type, rec.get("strings")))
-            for t, p in rec["subs"] if tags is None or t.decode("latin-1") in tags]
-def _decode_all_for(rec, tags, owner_type): return _decode_all(rec, owner_type, tags)
+    return [(t.decode("latin-1"), decode_sub(rt, t.decode("latin-1"), p, rec["masters"], rec["own"], owner_type, rec.get("strings"))) for t, p in rec["subs"] if tags is None or t.decode("latin-1") in tags]
 SORTED_ARRAYS = (("*", "KWDA"), ("*", "XCLR"), ("OTFT", "INAM"))
 def _semantic(rtype, dsubs):
-    return [(t, sorted(p, key=lambda f: f.key or ("", 0)) if (("*", t) in SORTED_ARRAYS or (rtype, t) in SORTED_ARRAYS) and all(isinstance(x, F) for x in p) else list(p))
-            for t, p in dsubs]
+    return [(t, sorted(p, key=lambda f: f.key or ("", 0)) if (("*", t) in SORTED_ARRAYS or (rtype, t) in SORTED_ARRAYS) and all(isinstance(x, F) for x in p) else list(p)) for t, p in dsubs]
 def _place(rtype, dsubs, new):
     if not (order := ORDER.get(rtype)) or new[0][0] not in order: raise Skip("POSITION_UNKNOWN")
     idx = order.index(new[0][0])
@@ -384,8 +379,7 @@ def _grup_walk(f, start, end, on_rec, on_grup=None, ctx=None, err_cls=PluginErro
         if len(head := f.read(24)) != 24: raise err_cls(f"truncated header at offset {pos}")
         kind, count = head[:4], struct.unpack_from("<I", head, 4)[0]
         if kind == b"GRUP":
-            if on_grup is None or (sub := on_grup(head, ctx)) is not False:
-                _grup_walk(f, pos + 24, pos + count, on_rec, on_grup, sub if on_grup is not None else ctx, err_cls)
+            if on_grup is None or (sub := on_grup(head, ctx)) is not False: _grup_walk(f, pos + 24, pos + count, on_rec, on_grup, sub if on_grup is not None else ctx, err_cls)
             pos += count
         else:
             on_rec(f, pos, head, count, ctx)
@@ -549,8 +543,7 @@ def leveled_rows(plans, t11, meta, positions):
                             row["entries"].append(e)
                             have.add(e[0])
                             changed = True
-                        elif e[0] in base_by and (e[1], e[2]) != base_by[e[0]]:
-                            row["entries"], changed = [(e if x[0] == e[0] else x) for x in row["entries"]], True
+                        elif e[0] in base_by and (e[1], e[2]) != base_by[e[0]]: row["entries"], changed = [(e if x[0] == e[0] else x) for x in row["entries"]], True
                     for tag in (b"LVLD", b"LVLF", b"LVLG"):
                         if (new := next((p for t, p in lrec["subs"] if t == tag), None)) is not None and new != next((p for t, p in brec["subs"] if t == tag), None) and any(t == tag for t, _ in record["subs"]):
                             if tag == b"LVLG": record["lvlg"] = lrec["lvlg"]
@@ -675,8 +668,7 @@ def _own_records(path):
 def type_lookup(meta):
     cache = {}
     def owner_type(key):
-        if (origin := key[0]) not in cache:
-            cache[origin] = {obj: kind.decode() for _f, _p, kind, _fl, obj, _e in _own_records(item["path"])} if (item := meta.get(origin)) is not None else {}
+        if (origin := key[0]) not in cache: cache[origin] = {obj: kind.decode() for _f, _p, kind, _fl, obj, _e in _own_records(item["path"])} if (item := meta.get(origin)) is not None else {}
         return cache[origin].get(key[1])
     return owner_type
 VMAD_FIXES_FILE = Path(__file__).resolve().parent.parent / "config" / "vmad-fixes.json"

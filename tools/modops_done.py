@@ -135,7 +135,7 @@ def _check_subblocks(run: _Run, rid, crit, filename, ev, keys, ok_msg, *, parent
     if bad: return bad
     if require_top_pass and data.get("status") != "PASS": return _row(rid, crit, NOT_DONE, ev, f"status {data.get('status')}")
     src = data if parent is None else data.get(parent)
-    if not isinstance(src, dict): return _row(rid, crit, MISSING, ev, f"{parent} not written by any module yet")
+    if not isinstance(src, dict): return _row(rid, crit, MISSING, ev, f"{parent} not written: world QA writes it only after an in-world COC session")
     for k in keys:
         blk = src.get(k)
         if not isinstance(blk, dict) or blk.get("status") is None: return _row(rid, crit, MISSING, ev, f"{(parent + '.') if parent else ''}{k} missing")
@@ -192,7 +192,7 @@ def _check_english(run: _Run):
     if bad: return bad
     if data.get("ok") is False and data.get("error"): return _row("english_scan", crit, NOT_DONE, FINALSCAN, "final scan failed: " + str(data.get("error")))
     if data.get("schema") != FINALSCAN_SCHEMA or not isinstance(counts := data.get("counts"), dict): return _row("english_scan", crit, MISSING, FINALSCAN, "schema or counts missing")
-    needed = ("english_left", "japanese_left", "raw_keys", "translation_file_problems")
+    needed = ("raw_keys", "translation_file_problems") if data.get("lang") == "en" else ("english_left", "japanese_left", "raw_keys", "translation_file_problems")
     absent = [k for k in needed if counts.get(k) is None]
     if absent or data.get("ok") is None: return _row("english_scan", crit, MISSING, FINALSCAN, "missing field " + ", ".join(absent or ["ok"]))
     shown = ", ".join(f"{k} {counts.get(k)}" for k in needed)

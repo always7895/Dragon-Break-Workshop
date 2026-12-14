@@ -93,7 +93,8 @@ def build_inventory(entries, audit_report, audit_summary, blockers, roots, *, ca
             if prev and cur and prev != cur: raise ValueError("conflicting SHA256 for " + key)
             distinct[key]["sha256"] = prev or cur
         else: distinct[key] = {"key": key, "entries": [e["name"]], "entry": e, "sha256": e.get("sha256")}
-    verified, missing = [], {"nexus": [], "github": [], "direct": []}
+    verified, missing, src = [], {"nexus": [], "github": [], "direct": []}, __import__("modops_sources")
+    mirrors = src.all_direct_mirrors()
     for row in distinct.values():
         e, dig = row["entry"], row["sha256"]
         if dig and (not isinstance(dig, str) or not SHA256_RE.fullmatch(dig.lower())): raise ValueError("invalid SHA256: " + e["name"])
@@ -102,7 +103,9 @@ def build_inventory(entries, audit_report, audit_summary, blockers, roots, *, ca
         rec = {"key": row["key"], "kind": e["kind"], "entries": row["entries"], "name": e["name"], "archive": e.get("archive") or "", "sha256": dig, "sha256_pin": "PINNED" if dig else "UNPINNED", "verified_path": str(found) if found else None, "cache_status": "SHA256_VERIFIED" if found else ("NO_EXACT_SHA_PIN" if not dig else "PINNED_BYTES_NOT_FOUND"), "category": entry_category(e), "url": _href(e)}
         if e["kind"] == "nexus": rec.update(fileid=e.get("fileid"), file_id_status="EXACT" if _exact_id(e.get("fileid")) else "UNRESOLVED")
         if e["kind"] == "github": rec["release_url"] = _release_link(e)
-        (verified if found else missing["nexus" if e["kind"] == "nexus" else "github" if e["kind"] == "github" else "direct"]).append(rec)
+        bucket = "nexus" if e["kind"] == "nexus" else "github" if e["kind"] == "github" else "direct"
+        if bucket == "nexus" and (mir := src._mirror_for(e, mirrors)): bucket = rec.update(kind="mirror", mirror=mir.get("repo") or mir.get("url")) or ("github" if mir.get("repo") else "direct")  # go fetches it: not an owner click
+        (verified if found else missing[bucket]).append(rec)
     metadata = _nexus_metadata_candidates(roots)
     owner_local = [{"name": e["name"], "kind": e["kind"], "candidate": _local_candidate(e, candidates, metadata)} for e in entries if e.get("kind") in LOCAL_KINDS]
     count = {"audit_blocker_rows": len(blockers), "catalogue_tier_entries": len(entries), "archive_catalogue_entries": sum(len(x["entries"]) for x in [*verified, *missing["nexus"], *missing["github"], *missing["direct"]]), "unique_archive_identities": len(distinct), "duplicate_archive_uses": sum(len(x["entries"]) - 1 for x in distinct.values()), "sha256_verified": len(verified), "manual_nexus_clicks": len(missing["nexus"]), "nexus_unresolved_file_ids": sum(x.get("file_id_status") == "UNRESOLVED" for x in missing["nexus"]), "github_release_assets": len(missing["github"]), "direct_https_links": len(missing["direct"]), "archive_rows_to_obtain": sum(map(len, missing.values())), "missing_without_sha256_pin": sum(not x["sha256"] for g in missing.values() for x in g),

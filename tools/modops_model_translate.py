@@ -48,8 +48,7 @@ def _corpus_lowercase_words(official, rules_id):
     fallback = () if raw is not None else (official.get("lowercase_words", ()) if isinstance(official, dict) else ())
     key = (rules_id, _digest(["counts", raw] if raw is not None else ["legacy", fallback]))
     if key not in _OFFICIAL_CORPUS_CACHE:
-        if raw is not None:
-            words = frozenset(w.casefold() for w, c in raw.items() if isinstance(w, str) and isinstance(c, list) and len(c) == 2 and all(type(n) is int and n >= 0 for n in c) and c[0] > c[1])
+        if raw is not None: words = frozenset(w.casefold() for w, c in raw.items() if isinstance(w, str) and isinstance(c, list) and len(c) == 2 and all(type(n) is int and n >= 0 for n in c) and c[0] > c[1])
         else: words = frozenset(w.casefold() for w in (fallback if isinstance(fallback, (tuple, list)) else ()) if isinstance(w, str) and w.islower())
         _OFFICIAL_CORPUS_CACHE.clear()
         _OFFICIAL_CORPUS_CACHE[key] = words
@@ -171,8 +170,7 @@ def _overrides(path=None):
     return {x["english"]: x["choose"] for x in (data.get("overrides", ()) if isinstance(data, dict) else ()) if isinstance(x, dict) and isinstance(x.get("english"), str) and isinstance(x.get("choose"), str)}
 def _taiwan_terms(path=None):
     data = _json(path or ROOT / "config/cht-taiwan-terms.json", {})
-    terms = [x.strip() for r in (data.get("terms", ()) if isinstance(data, dict) else ()) if isinstance(r, dict)
-             and isinstance(r.get("mainland"), str) and not str(r.get("context") or "").startswith("warn only") for x in r["mainland"].split("/") if x.strip()]
+    terms = [x.strip() for r in (data.get("terms", ()) if isinstance(data, dict) else ()) if isinstance(r, dict) and isinstance(r.get("mainland"), str) and not str(r.get("context") or "").startswith("warn only") for x in r["mainland"].split("/") if x.strip()]
     return tuple(sorted(set(terms), key=lambda x: (-len(x), x)))
 def _ambiguous_examples(path=None):
     data = _json(path or ROOT / "config/cht-s2t-ambiguous.json", {})
@@ -351,8 +349,8 @@ def _bounded_batches(rows):
         chars += len(src)
     return [*out, cur] if cur else out
 def _mod_todo(sc, known, index, *, include_kept_source=False, english_words=()):
-    mods = defaultdict(list)
-    for g in sc.gaps:
+    mods, desc = defaultdict(list), tr.desc_ini_report(getattr(sc, "winners", None) or {}, limit=None)["samples"]  # English *_DESC.ini rows join the model todo
+    for g in [*sc.gaps, *({"class": "EN", "text": r["text"], "mod": r["mod"], "surface": "desc_ini", "record": "DESC", "subrecord": "INI", "plugin": r["file"]} for r in desc)]:
         if isinstance(g, dict) and g.get("class") in ("EN", "CHS") and isinstance(g.get("text"), str): mods[g["mod"]].append(g)
     res, seen = [], set(known)
     for mod, gaps in sorted(mods.items(), key=lambda kv: kv[0].casefold()):
@@ -806,8 +804,7 @@ def import_translation_answers(ctx, directory, *, scan=None, official_loader=Non
     todo_keys, named = {(it["en"], it["mod"]) for it in plan["todo"]}, {r["file"] for r in records}
     summary["malformed"] += sum(1 for it in out_dir.iterdir() if it.name not in named)
     completed, rej_runs = plan["completed"], plan["rejection_runs"]
-    receipts = {k: v for k, v in (plan["state"]["imported_batches"] if isinstance(plan["state"].get("imported_batches"), dict) else {}).items()
-                if isinstance(k, str) and isinstance(v, dict) and v.get("source_sha256") == cur_rules}
+    receipts = {k: v for k, v in (plan["state"]["imported_batches"] if isinstance(plan["state"].get("imported_batches"), dict) else {}).items() if isinstance(k, str) and isinstance(v, dict) and v.get("source_sha256") == cur_rules}
     old_rej = _json(profile / REJECT_FILE, {})
     rej_rows = [r for r in (old_rej.get("rejected", []) if isinstance(old_rej, dict) else []) if isinstance(r, dict)]
     dirty = dict_dirty = changed = False
@@ -836,8 +833,7 @@ def import_translation_answers(ctx, directory, *, scan=None, official_loader=Non
         try:
             raw = _checked_queue_file(op)
             ans = _strict_json(raw)
-            if not isinstance(ans, dict) or not ans or len(ans) > 4 * DEFAULT_BATCH_SIZE or any(not (isinstance(k, str) and isinstance(v, str)) for k, v in ans.items()):
-                raise ValueError("invalid answers")
+            if not isinstance(ans, dict) or not ans or len(ans) > 4 * DEFAULT_BATCH_SIZE or any(not (isinstance(k, str) and isinstance(v, str)) for k, v in ans.items()): raise ValueError("invalid answers")
             if mode == "BOUND":
                 batch, cov_k, gone_k = _queue_items(_checked_queue_file(in_dir / fn), {**rec, "rules_id": cur_rules}, source_rows=src_rows,
                     dictionary=plan["dictionary"], learned=plan["learned"], stale=plan["stale"], fill_bridge=fill_bridge, fill_ambiguous=fill_amb, gone_reasons=f_gone)
@@ -879,8 +875,7 @@ def import_translation_answers(ctx, directory, *, scan=None, official_loader=Non
             summary["bound_accepted" if mode == "BOUND" else "fallback_accepted"] += len(acc)
             dict_dirty = True
         for f in fails:
-            if _is_validation_rejection(f["reason"]) and not (same and (not has_rsn or pr_rsn.get(f["en"]) == f["reason"])):
-                _record_strike(rej_runs, f["en"], f["reason"], cur_rules, plan["enforced_index"])
+            if _is_validation_rejection(f["reason"]) and not (same and (not has_rsn or pr_rsn.get(f["en"]) == f["reason"])): _record_strike(rej_runs, f["en"], f["reason"], cur_rules, plan["enforced_index"])
         summary["rejected"] += len(fails)
         rej_rows = [r for r in rej_rows if r.get("batch_sha256") != bid and r.get("en") not in acc] + [{"batch_sha256": bid, **it} for it in fails]
         prev_kept = prior.get("kept_source_keys", ()) if isinstance(prior.get("kept_source_keys"), list) else ()

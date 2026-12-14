@@ -242,7 +242,7 @@ def evaluate_e4(ctx, launched_at, *, allow=None):
             ("engine_fixes_preload", Path(ctx.game) / "d3dx9_42.log", "D3DX9_42", gate_d3dx9_preload),
             ("community_shaders", ini_skse / "CommunityShaders.log", "CS", lambda t: gate_community_shaders(t, expect_fg=_cs_expect_fg(ctx))),
             ("skse_cosave", ini_skse / "skse64.log", "SKSE", gate_skse_cosave),
-            ("cs_cht", ini_skse / "CommunityShaders.log", "CS_CHT", gate_cs_cht),
+            ("cs_cht", ini_skse / "CommunityShaders.log", "CS_CHT", gate_cs_cht if getattr(ctx, "lang", "zh") != "en" else lambda _t: {"status": "PASS", "reason": "CS_EN_MODE", "blocking": False, "evidence": []}),
             ("grass_cache", ini_skse / "NGIO-NG.log", "GRASS", gate_grass_cache))
     except Exception as exc: return {n: _e4_unverified("E4_GATES_ERROR", error=f"{type(exc).__name__}: {exc}") for n in names}
     for name, path, prefix, fn in specs:

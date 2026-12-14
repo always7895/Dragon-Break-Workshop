@@ -275,7 +275,7 @@ namespace DragonBreak { internal static class Program {
                 String.Equals(Path.GetFileName(GameData.TrimEnd('\\', '/')), "Data",
                               StringComparison.OrdinalIgnoreCase)) {
                 local["game_root"] = Path.GetDirectoryName(GameData.TrimEnd('\\', '/')); changed = true; }
-            local["service_autostart"] = ServiceAutostart; changed = true;
+            local["service_autostart"] = ServiceAutostart; local["language"] = Language; changed = true;
             if (changed) JsonStore.Write(localFile, local); var ui = JsonStore.Read(userFile);
             ui["profile"] = Profile; ui["language"] = Language; ui["play"] = Play;
             ui["size"] = Size; JsonStore.Write(userFile, ui); } } internal static class JsonStore {
@@ -441,6 +441,7 @@ internal static class SelfTest { internal static int Run() {
                 Check(again.Profile == s.Profile && again.Mo2Root == s.Mo2Root &&
                       again.GameData == s.GameData && again.BackupDir == s.BackupDir &&
                       again.Language == "en" && again.Play, "settings roundtrip");
+                Check(Convert.ToString(JsonStore.Read(config)["language"]) == "en", "language in local-settings.json");
                 s.Size = 0; s.Save(tmp, ui);
                 Check(LauncherSettings.Load(tmp, ui).Size == 0, "smoke settings roundtrip");
                 var smokeSettings = new LauncherSettings { Mo2Root = Path.Combine(tmp, "mo2"),
