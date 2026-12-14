@@ -190,14 +190,6 @@ class SteamPreflightTests(unittest.TestCase):
             run_preflight({}, tier=1234)
 
 class SteamHardeningTests(unittest.TestCase):
-    def test_registry_roots_normalised_and_deduplicated(self):
-        reg = {("HKCU", r"Software\Valve\Steam", "SteamPath"): "c:/program files (x86)/steam",
-               ("HKLM", r"SOFTWARE\WOW6432Node\Valve\Steam", "InstallPath"):
-                   r"C:\Program Files (x86)\Steam",
-               ("HKLM", r"SOFTWARE\Valve\Steam", "InstallPath"): r"D:\Steam"}
-        roots = boot.steam_roots_from_registry(lambda *k: reg.get(k))
-        self.assertEqual(roots, [r"c:\program files (x86)\steam", r"D:\Steam"])
-        self.assertEqual(boot.steam_roots_from_registry(lambda *k: None), [])
 
     def test_state_flags_must_be_fully_installed(self):
         files = steam_fs(LEGACY, acf_text=ACF.replace('"StateFlags" "4"', '"StateFlags" "1026"'))[0]

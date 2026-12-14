@@ -161,6 +161,18 @@ class FaceCheckTests(Base):
             self.order.append("Patch")
             cp = chk.face_coverage(self.out, OUT, self.mods, self.order, self.game, ["Skyrim.esm", OUT, "Patch.esp"], "EasyNPC Output")
             self.assertEqual((exp_reg, exp_new, exp_lff), (cp["regression"], [m["form"] for m in cp["new_mismatches"]], [(m["form"], m["winner"]) for m in cp["left_to_face_forward"]]))
+    def test_inherited_tint_only_is_not_a_regression(self):
+        usmp, fake = layer(16, (0x10, 0x20, 0x30, 0), 100, 652), layer(16, (0x40, 0x50, 0x60, 0), 100, 652)
+        for usmp_face, out_face, exp in ((npc() + usmp, npc() + usmp, (False, [], [["TINT"]])), (npc() + usmp, npc() + fake, (True, [["TINT"]], [])), (npc(parts=(0x212,)) + usmp, npc(parts=(0x212,)) + usmp, (True, [["PNAM", "TINT"]], []))):
+            with self.subTest(exp=exp):
+                self.setUp()
+                self.mod("USMP", "Unofficial Skyrim Modders Patch.esp", usmp_face)
+                self.mod("IW", "Immersive Weapons.esp", npc())
+                self.output(out_face)
+                self.names.append(OUT)
+                cov = self.assess()["face_coverage"]
+                self.assertEqual(exp, (cov["regression"], [m["fields"] for m in cov["new_mismatches"]], [m["fields"] for m in cov["inherited_tint"]]), cov)
+                self.assertEqual(["Tester skyrim.esm:00000800"], [f"{m['edid']} {m['form']}" for m in cov["new_mismatches"] + cov["inherited_tint"]])
 class FaceForwardLeftoverTests(unittest.TestCase):
     def test_unrepaired_and_all_repaired(self):
         with tempfile.TemporaryDirectory(prefix="a4e-") as tmp:

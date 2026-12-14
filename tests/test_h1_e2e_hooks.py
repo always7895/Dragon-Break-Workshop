@@ -27,7 +27,7 @@ class E1FinalVerify(TempCase):
         d = {"write_profile": mock.patch.object(modops, "write_profile", lambda *a: None), "gates": mock.patch.object(modops, "_post_lod_gates", lambda *a: None), "repair": mock.patch.object(modops, "repair_active_masters", lambda c: None), "owner": mock.patch.object(modops, "require_generator_ownership", lambda c: None), "patch": mock.patch.object(modops, "go_conflict_patch", lambda c, e: None), "fill": mock.patch.object(modops, "go_cht_fill", lambda c: None), "face": mock.patch.object(modops, "go_face_forward", lambda c, e: None), "tex": mock.patch.object(modops, "go_texture_refresh", lambda c, e: None), "stage": mock.patch.object(modops, "run_one_game_stage", lambda c, a, e: 0), "pgate": mock.patch("modops_plugincheck.gate", lambda *a, **k: None), "pend": mock.patch("modops_autogen.load_pending_lod", lambda c: []), "clear": mock.patch("modops_autogen.clear_pending_lod", lambda c: None), "del": mock.patch.object(modops, "go_deleted_records_gate", lambda c: None), "seal": mock.patch("modops_fastpath.seal", lambda *a, **k: None)}
         d.update(ov)
         return _stack(d.values())
-    def run_tail(self, lod, grass=None, outcome=0, holders=False, gate_error=None, deleted_error=None):
+    def run_tail(self, lod, grass=None, outcome=0, gate_error=None, deleted_error=None):
         ctx, calls, budgets = make_ctx(self.root), [], []
         def stage(c, a, e):
             calls.append("verify")
@@ -41,7 +41,7 @@ class E1FinalVerify(TempCase):
             calls.append("deleted")
             if deleted_error:
                 raise modops.ModopsError(deleted_error)
-        with self._verify_patches( write_profile=mock.patch.object(modops, "write_profile", lambda *a, **k: calls.append("profile")), gates=mock.patch.object(modops, "_post_lod_gates", gates), stage=mock.patch.object(modops, "run_one_game_stage", stage), holders=mock.patch.object(modops, "lod_holders_need_fill", lambda c: holders), patch=mock.patch.object(modops, "go_conflict_patch", lambda c, e: calls.append("patch")), lod_chain=mock.patch.object(modops, "run_lod_chain", side_effect=AssertionError("no second LOD")), post_lod=mock.patch.object(modops, "_post_verify_lod", side_effect=AssertionError("no second LOD")), fill=mock.patch.object(modops, "go_cht_fill", lambda c: calls.append("fill")), face=mock.patch.object(modops, "go_face_forward", lambda c, e: calls.append("face")), pagefile=mock.patch.object(modops, "pagefile_report", lambda: {"status": "REPORTED"}), repair=mock.patch.object(modops, "repair_active_masters", lambda c: calls.append("repair")), owner=mock.patch.object(modops, "require_generator_ownership", lambda c: calls.append("owner")), pgate=mock.patch("modops_plugincheck.gate", lambda c, fix=False, **k: calls.append("plugin_gate")), pend=mock.patch("modops_autogen.load_pending_lod", lambda c: [{"mod": "DynDOLOD Output"}]), clear=mock.patch("modops_autogen.clear_pending_lod", lambda c: calls.append("clear")), deleted=mock.patch.object(modops, "go_deleted_records_gate", deleted), seal=mock.patch("modops_fastpath.seal", lambda *a, **k: calls.append("seal")), readback=mock.patch.object(modops, "go_readback_failed", lambda c, o: False)):
+        with self._verify_patches( write_profile=mock.patch.object(modops, "write_profile", lambda *a, **k: calls.append("profile")), gates=mock.patch.object(modops, "_post_lod_gates", gates), stage=mock.patch.object(modops, "run_one_game_stage", stage), patch=mock.patch.object(modops, "go_conflict_patch", lambda c, e: calls.append("patch")), lod_chain=mock.patch.object(modops, "run_lod_chain", side_effect=AssertionError("no second LOD")), post_lod=mock.patch.object(modops, "_post_verify_lod", side_effect=AssertionError("no second LOD")), fill=mock.patch.object(modops, "go_cht_fill", lambda c: calls.append("fill")), face=mock.patch.object(modops, "go_face_forward", lambda c, e: calls.append("face")), pagefile=mock.patch.object(modops, "pagefile_report", lambda: {"status": "REPORTED"}), repair=mock.patch.object(modops, "repair_active_masters", lambda c: calls.append("repair")), owner=mock.patch.object(modops, "require_generator_ownership", lambda c: calls.append("owner")), pgate=mock.patch("modops_plugincheck.gate", lambda c, fix=False, **k: calls.append("plugin_gate")), pend=mock.patch("modops_autogen.load_pending_lod", lambda c: [{"mod": "DynDOLOD Output"}]), clear=mock.patch("modops_autogen.clear_pending_lod", lambda c: calls.append("clear")), deleted=mock.patch.object(modops, "go_deleted_records_gate", deleted), seal=mock.patch("modops_fastpath.seal", lambda *a, **k: calls.append("seal")), readback=mock.patch.object(modops, "go_readback_failed", lambda c, o: False)):
             result = modops.finish_after_lod(ctx, SimpleNamespace(), [], outcome, lod, grass, lambda *a, **k: {})
         return result, calls, budgets, ctx
     def test_run1c_post_lod_enables_outputs_in_place(self):  # Run 1c: a full re-sort after [lod] CURRENT gave ORDER_DRIFT and english_left=761
@@ -144,14 +144,6 @@ class E1FinalVerify(TempCase):
             w2 = json.loads((ctx2.profile_dir / "modops-lod-gates.json").read_text())
             self.assertEqual(("FAIL", True), (w2["status"], any(p.startswith("PLUGIN_CAPACITY") for p in w2["problems"])))
         self.assertIn(modops.pagefile_report()["status"], ("REPORTED", "UNVERIFIED"))
-        (ctx.profile_dir / "plugins.txt").write_text("*DynDOLOD.esp\n", encoding="utf-8")
-        with mock.patch.object(modops, "cht_fill_enabled", lambda p: True):
-            self.assertTrue(modops.lod_holders_need_fill(ctx))
-        with mock.patch.object(modops, "cht_fill_enabled", lambda p: False):
-            self.assertFalse(modops.lod_holders_need_fill(ctx))
-        (ctx.profile_dir / "plugins.txt").write_text("*Other.esp\n", encoding="utf-8")
-        with mock.patch.object(modops, "cht_fill_enabled", lambda p: True):
-            self.assertFalse(modops.lod_holders_need_fill(ctx))
 class E3LastStep(TempCase):
     SPEC = {"new_game": {"enabled": True}}
     def run_step(self, mode="VERIFY", catalogue=None, outcome=0, status="PASS"):

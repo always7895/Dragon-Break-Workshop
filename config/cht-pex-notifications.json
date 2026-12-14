@@ -236,6 +236,22 @@
    "Groovtama: Incorrect XPMSE2 skeleton on Actor: ",
    "(XPMSE Version: ",
    "). XPMSE2 features on actor disabled."
+  ],
+  "sfo_mcm": [
+   "Finish in 1st Person",
+   "Return to 3rd Person",
+   "No Forced Changes",
+   "Camera Behaviour",
+   "Bait Requirement",
+   "Camera Mode",
+   "Bait is Required",
+   "Rod Height Offset",
+   "Rod Offset Override:",
+   "Recommended Rod Offset",
+   "Bait is required to fish. Activating each fishing baske gives you\na few 'bait ingredients' for free the first time you interact with them. Default: On.",
+   "Use this to increase or decrease the height at which the rod spawns.\n Changes apply at the beginning of fishing. Higher numbers = Rod spawns closer to the ground.",
+   "How to deal with the final fishing screen - aka, when fish spawns.\nFeel free to experiment. Default: Finish In First Person.",
+   "The default recommended value for your race. Use it as a guide."
   ]
  }
 }

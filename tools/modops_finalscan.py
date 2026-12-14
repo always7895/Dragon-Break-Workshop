@@ -11,9 +11,6 @@ def script_leak_gate(counts):
     """Hangul, Kana and Simplified Chinese leaks each fail closed, in that order."""
     for key, code in LEAK_CODES:
         if counts.get(key, 0): raise RuntimeError(f"{code}: {counts[key]} winning strings leak")
-def font_glyph_gate(strings, glyphs):
-    """Every visible non-ASCII character must exist in the shipped CHT font (no tofu); no table fails closed."""
-    if (missing := sorted({ch for s in strings for ch in cc.missing_glyphs(s, glyphs)})): raise RuntimeError(f"CHT_GLYPH_MISSING: {len(missing)} glyphs: {''.join(missing[:32])}")
 def _swf_glyphs(data):
     """Code points of every DefineFont2/3 code table in an FWS, CWS (zlib) or ZWS (LZMA) SWF."""
     if len(data) < 8: raise ValueError("truncated SWF")
@@ -134,11 +131,6 @@ def extract_profile_font_glyphs(sc):
         cs_cjk = next((g for fn in ("msjh.ttc", "mingliu.ttc", "msyh.ttc", "simsun.ttc", "simhei.ttf") if (g := _cached_ttf(wf / fn))), set())
     sets["cs_en"], sets["cs"] = cs_en, ((cs_en | cs_cjk) if cs_cjk else set(cs_en))
     return {**sets, "all": set().union(*sets.values()), "declared": declared}
-def ess_master_lock(ess_masters, active_order):
-    """The save's master list must survive, in its order, inside the new active order."""
-    wanted = {m.casefold() for m in ess_masters}
-    kept = [p for p in active_order if p.casefold() in wanted]
-    return None if load_order_master_digest(kept) == load_order_master_digest(ess_masters) else "ESS_MASTER_DIGEST_MISMATCH"
 ALLOWLIST = Path(__file__).resolve().parents[1] / "config" / "final-english-allowlist.json"
 _FILE = re.compile(r"^interface/(?:translations/)?([^/]+)_(english|traditional_chinese|chinese)\.txt$")
 _KEY = re.compile(r"^\$([A-Za-z_](?:[\x20-\x7a\x7c\x7e]|\{(?:\$[A-Za-z_][A-Za-z0-9_]*|[0-9]+)?\})*)$")

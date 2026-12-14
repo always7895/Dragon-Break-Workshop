@@ -2435,7 +2435,7 @@ def lean_run(ctx, *, dry=None, now=None, runner_dir="auto", temp_dir=None, prote
 def face_coverage(produced, esp_name, mods_dir, mods_lowest_first, game_data=None, plugin_names=None, output_mod=None, implicit=None):
     esp = next((p for p in Path(produced).rglob("*.esp") if p.name.casefold() == esp_name.casefold()), None)
     model = FaceModel(mods_dir, mods_lowest_first, game_data, plugin_names, esp, esp_name, produced, output_mod, implicit=implicit)
-    result, with_output = {"on": {}, "off": {}, "overrides": len(model.out_rows), "head_candidates": [], "tint_only": 0, "overridden_later": 0, "new_mismatches": [], "left_to_face_forward": []}, {}
+    result, with_output = {"on": {}, "off": {}, "overrides": len(model.out_rows), "head_candidates": [], "tint_only": 0, "overridden_later": 0, "new_mismatches": [], "inherited_tint": [], "left_to_face_forward": []}, {}
     for on in (True, False):
         counts = {}
         for key in sorted(model.out_rows):
@@ -2448,7 +2448,8 @@ def face_coverage(produced, esp_name, mods_dir, mods_lowest_first, game_data=Non
                     else: result["tint_only"] += 1
             elif with_output[key][0] == "mismatch" and verdict != "mismatch":
                 _, owin, orow, odiff = with_output[key]
-                result["new_mismatches"].append({"edid": orow["edid"], "form": f"{key[0]}:{key[1]}", "winner": owin, "fields": sorted(odiff), "without": verdict})
+                inherited = odiff == {"TINT"} and owin == model.own and any(r.get(key, {}).get("face") == orow["face"] for n, r in model.records.items() if n != model.own)
+                result["inherited_tint" if inherited else "new_mismatches"].append({"edid": orow["edid"], "form": f"{key[0]}:{key[1]}", "winner": owin, "fields": sorted(odiff), "without": verdict})
             counts[verdict] = counts.get(verdict, 0) + 1
         result["on" if on else "off"] = counts
     if (later := [m for m in result["new_mismatches"] if m["winner"] != model.own]):

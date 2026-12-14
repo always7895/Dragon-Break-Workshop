@@ -1,4 +1,4 @@
-"""A4: LOOT stops fast on logged error messages; capacity never edits receipt-bound outputs."""
+"""A4: LOOT stops fast when its log stalls after install checks; capacity never edits receipt-bound outputs."""
 import hashlib, os, stat, struct, subprocess, unittest
 from types import SimpleNamespace
 from unittest import mock
@@ -7,7 +7,7 @@ import modops_conflicts as conflicts
 import modops_stability as stability
 
 LOG_OK = "[22:48:12.1] [error]: Failed to find the style sheet for the theme\n[22:48:12.2] [debug]: Parsing the prelude and masterlist.\n[22:48:13.0] [trace]: Checking that the current install is valid\n"
-LOG_ERR = LOG_OK + '[22:48:13.1] [error]: "A.esp" requires "SKSE/Plugins/X.dll", but it is missing.\n'
+RUN21_TAIL = "[22:48:13.1] [error]: Failed to read metadata for: A.esp\n[22:48:13.2] [error]: Failed to read metadata for: B.esp\n"
 plugin = lambda: struct.pack("<4sIIIII", b"TES4", 0, 0, 0, 0, 0) + struct.pack("<4sIIIII", b"NPC_", 0, 0, 0x800, 0, 0)
 
 class LootErrorStopTests(FakeMO2, unittest.TestCase):
@@ -17,41 +17,55 @@ class LootErrorStopTests(FakeMO2, unittest.TestCase):
         self.data.mkdir()
         self.log = self.data / "LOOTDebugLog.txt"
 
-    def test_log_stop_signal_rules(self):
+    def _polls(self, n, grow=""):
+        st, out = {}, []
+        for _ in range(n):
+            out.append(stability._loot_stop_signal(self.data, [], st))
+            if grow:
+                with self.log.open("a", encoding="utf-8") as h: h.write(grow)
+        return out
+
+    def test_stalled_install_check_log_stops_on_twelfth_unchanged_poll(self):
+        n = stability.LOOT_STALL_POLLS
+        self.log.write_text(LOG_OK, encoding="utf-8")
+        *early, last = self._polls(n)
+        self.assertEqual(([None] * (n - 1), "log_no_sort", 12), (early, last["source"], n))
+        self.assertIn("without sorting", last["message"])
+        self.assertIsNone(stability._loot_stop_signal(self.data, []))
+        self.log.write_text(LOG_OK.replace("[trace]: Checking", "[trace]: cHeCkInG") + RUN21_TAIL, encoding="utf-8")
+        self.assertEqual("log_no_sort", self._polls(n)[-1]["source"])
+
+    def test_install_check_stays_latched_after_the_tail_rolls_past_it(self):
         self.log.write_text(LOG_OK, encoding="utf-8")
         st = {}
         self.assertIsNone(stability._loot_stop_signal(self.data, [], st))
-        self.assertIsNone(stability._loot_stop_signal(self.data, [], st))
-        self.log.write_text(LOG_ERR, encoding="utf-8")
-        self.assertIsNone(stability._loot_stop_signal(self.data, []))
-        st2 = {}
-        self.assertIsNone(stability._loot_stop_signal(self.data, [], st2))
-        sig = stability._loot_stop_signal(self.data, [], st2)
-        self.assertEqual(("log_error", 1), (sig["source"], sig["error_count"]))
-        self.assertIn("requires", sig["message"])
-        st3 = {}
-        stability._loot_stop_signal(self.data, [], st3)
-        with self.log.open("a", encoding="utf-8") as h: h.write("[22:48:14.0] [trace]: more\n")
-        self.assertIsNone(stability._loot_stop_signal(self.data, [], st3))
+        self.log.write_text("[22:48:14.0] [trace]: metadata\n" * 20000, encoding="utf-8")  # > 512 KB: the check line leaves the tail
+        out = [stability._loot_stop_signal(self.data, [], st) for _ in range(stability.LOOT_STALL_POLLS)]
+        self.assertTrue(st["checked"] and not st["sorted"])
+        self.assertEqual("log_no_sort", out[-1]["source"])
 
-    def test_huge_logs_preserve_marker_and_ignore_startup_error(self):
-        trace = "[22:48:13.5] [trace]: filler line for the sorting stage\n" * 12000
-        self.assertGreater(len(trace), 600 * 1024)
-        self.log.write_text(LOG_OK + trace + '[22:49:00.0] [error]: "B.esp" requires "../skse64_loader.exe", but it is missing.\n', encoding="utf-8")
-        size, errors = stability._loot_log_errors(self.data)
-        self.assertTrue(size > 600 * 1024 and len(errors) == 1 and "skse64_loader" in errors[0])
+    def test_sorted_growing_or_pre_check_logs_never_stall(self):
+        n = stability.LOOT_STALL_POLLS + 2
+        self.log.write_text(LOG_OK + "[22:48:20.0] [info]: Sorting operation complete.\n", encoding="utf-8")
+        self.assertEqual([None] * n, self._polls(n))
         st = {}
         self.assertIsNone(stability._loot_stop_signal(self.data, [], st))
-        self.assertEqual("log_error", stability._loot_stop_signal(self.data, [], st)["source"])
-        self.log.write_text(LOG_OK + "[22:48:13.5] [trace]: x\n" * 40000, encoding="utf-8")
-        self.assertEqual([], stability._loot_log_errors(self.data)[1])
+        self.log.write_text("[22:48:21.0] [trace]: metadata\n" * 20000, encoding="utf-8")  # > 512 KB: the sort line leaves the tail
+        self.assertEqual([None] * n, [stability._loot_stop_signal(self.data, [], st) for _ in range(n)])
+        self.assertTrue(st["checked"] and st["sorted"])
+        self.log.write_text(LOG_OK, encoding="utf-8")
+        self.assertEqual([None] * n, self._polls(n, grow="[22:48:14.0] [trace]: sorting more\n"))
+        self.log.write_text("[22:48:12.2] [debug]: Parsing the prelude and masterlist.\n", encoding="utf-8")
+        self.assertEqual([None] * n, self._polls(n))
+        self.log.unlink()
+        self.assertEqual([None] * n, self._polls(n))
 
-    def test_sort_fails_fast_with_the_logged_error_not_after_1800s(self):
+    def test_sort_fails_fast_on_a_stalled_log_not_after_1800s(self):
         proc, calls = mock.Mock(pid=5, wait=mock.Mock(return_value=0)), []
         proc.poll.side_effect = [None, 0]
         def communicate(timeout):
             calls.append(timeout)
-            self.log.write_text(LOG_ERR, encoding="utf-8")
+            self.log.write_text(LOG_OK + RUN21_TAIL, encoding="utf-8")
             raise subprocess.TimeoutExpired("LOOT", timeout)
         proc.communicate.side_effect = communicate
         prof = self.ctx.profile_dir
@@ -61,10 +75,19 @@ class LootErrorStopTests(FakeMO2, unittest.TestCase):
         (prof / "plugins.txt").write_text("*Skyrim.esm\n", encoding="utf-8")
         ticks = iter(range(0, 100, 2))
         with mock.patch.object(stability, "ensure_loot_data", return_value=self.data), mock.patch.object(stability, "_loot_windows", return_value=[]), \
-             mock.patch.object(stability, "terminate_tree", return_value=SimpleNamespace(returncode=0)):
+             mock.patch.object(stability, "terminate_tree", return_value=SimpleNamespace(returncode=0)) as killed:
             out = stability.loot_sort(self.ctx, exe=self.base / "LOOT.exe", runner=lambda *a, **k: proc, clock=lambda: next(ticks))
-        self.assertEqual(("FALLBACK", 2), (out["status"], len(calls)))
-        self.assertTrue("log_error" in out["reason"] and "requires" in out["reason"] and "TimeoutExpired" not in out["reason"])
+        self.assertEqual(("FALLBACK", stability.LOOT_STALL_POLLS, "log_no_sort", 5), (out["status"], len(calls), out["stop_signal"]["source"], killed.call_args.args[0]))
+        self.assertTrue("log_no_sort" in out["reason"] and "TimeoutExpired" not in out["reason"])
+
+class ScrambledBugsJsoncTests(FakeMO2, unittest.TestCase):
+    def test_comments_stripped_strings_kept_and_broken_json_invalid(self):
+        sb = self.base / "ScrambledBugs.json"
+        with mock.patch.object(stability, "tune", return_value={"changes": [], "notes": []}), mock.patch.object(stability, "_find_config", return_value=sb):
+            sb.write_text('/* header */\n{\n  // patches\n  "url": "https://example.com", /* x */ "a": "q\\"//", "n": 1 // tail\n}\n\n', encoding="utf-8")
+            self.assertTrue(stability.optimize_game_audit(self.ctx)["scrambled_bugs"]["valid_json"])
+            sb.write_text('{"a": }', encoding="utf-8")
+            self.assertFalse(stability.optimize_game_audit(self.ctx)["scrambled_bugs"]["valid_json"])
 
 class LootViewRequirementTests(FakeMO2, unittest.TestCase):
     def _skse_profile(self, modlist=""):

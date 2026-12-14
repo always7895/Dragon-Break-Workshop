@@ -1,4 +1,4 @@
-"""Dragon Break Workshop minimal scale and stability checks (Python standard library only)."""
+"""Scale and stability checks (stdlib only)."""
 from __future__ import annotations
 def _k32(): return ctypes.WinDLL("kernel32", use_last_error=True)
 def _u32(): return ctypes.WinDLL("user32", use_last_error=True)
@@ -25,6 +25,7 @@ def _swap_dir(staged, target, previous):
 import configparser, contextlib, ctypes, datetime as dt, hashlib, json, os, re, shutil, signal, stat, struct, subprocess, threading, time
 from collections import defaultdict
 from ctypes import wintypes
+from ctypes.wintypes import BOOL, DWORD, HANDLE, HWND
 from pathlib import Path
 from modops_shared import DesktopLeaseError, active_plugins_list, atomic_replace_bytes, game_launch_env, hash_file, inherited_temp_dir, read_json_or, require_desktop_lease, run_hidden, sha256_bytes, sha256_json, terminate_tree, wapi, write_json
 import modops_toolpins as toolpins
@@ -36,13 +37,14 @@ FULL_LIMIT, LIGHT_LIMIT, LIGHT_FLAG, RUNTIME = 254, 4096, 0x200, (1, 7, 104, 0)
 LOOT_PIN = {"repo": "loot/loot", "tag": "0.29.2", "asset": "loot_0.29.2-win64.7z", "sha256": "10685b03a43a77a7644b5c417eb757f6b405425f3c4d9abeaab4faaa967fb6e0", "url": "https://github.com/loot/loot/releases/download/0.29.2/loot_0.29.2-win64.7z",}
 LOOT_MASTERLIST_PIN = {"commit": "86055b8651fe6b17ef10e641172f6a75434a4d60", "pinned": "2026-11-12", "sha256": "143506305430371d0ae8ed9694884a772dc7a7056bf78b0aec8b653f084bae94", "url": "https://raw.githubusercontent.com/loot/skyrimse/86055b8651fe6b17ef10e641172f6a75434a4d60/masterlist.yaml",}
 LOOT_PRELUDE_PIN = {"commit": "3ae09f060500468d937f38bf23ffc40b2c950d13", "sha256": "d766b2d98565c2147bfeedf8df8385aae1c32731fc0b14b1bdb1ee54d1729711", "url": "https://raw.githubusercontent.com/loot/prelude/3ae09f060500468d937f38bf23ffc40b2c950d13/prelude.yaml",}
-LOOT_TIMEOUT_SECONDS, LOOT_POLL_SECONDS, LOOT_CANCEL_TEXT, LOOT_LOAD_MARKER, LOOT_LOG_HEAD_BYTES, LOOT_LOG_TAIL_BYTES, LOOT_SORT_COMPLETE_MARKERS = 1800, 2, "auto-sort has been cancelled", "parsing the prelude and masterlist", 256 * 1024, 512 * 1024, ()
+LOOT_TIMEOUT_SECONDS, LOOT_POLL_SECONDS, LOOT_CANCEL_TEXT, LOOT_SORT_COMPLETE_MARKERS = 1800, 2, "auto-sort has been cancelled", ("Sorting operation complete.",)
+LOOT_INSTALL_CHECK, LOOT_STALL_POLLS = "Checking that the current install is valid", 12  # ~22s of an unchanged log; sorting 4000 plugins buffers spdlog
 _plugin_list = active_plugins_list
 def _read_header(path: Path):
     with path.open("rb") as f: header = read_tes4(f, path.stat().st_size)
     return header["start"] - 24, header["flags"]
 def scan_formids(path: Path):
-    """Read only record headers, count new FormIDs, ignore compressed payloads."""
+    """Count new FormIDs from record headers only."""
     formids, total_records = [], 0
     with path.open("rb") as f:
         size = path.stat().st_size
@@ -64,11 +66,11 @@ def eligibility(info: dict):
     return (False, 'NEW_FORMID_OUT_OF_RANGE') if any((not low <= fid <= 4095 for fid in info['new_ids'])) else (True, 'ELIGIBLE')
 PLUGIN_LIGHT_RULE_FIELDS = ("clear_esl_flags", "variant_subdir", "fomod_choices", "fomod_preferences")
 def plugin_owner_id(entry):
-    """Bind a catalogue entry to its exact archive, even without Nexus IDs."""
+    """Bind a catalogue entry to its exact archive."""
     modid, fileid = entry.get("modid"), entry.get("fileid")
     return f'{modid}:{fileid}' if modid is not None and fileid is not None else f"name:{entry.get('name') or ''}|archive:{entry.get('archive') or ''}|sha256:{entry.get('sha256') or ''}"
 def plugin_light_rules_hash(rules, entries):
-    """Hash only install-byte rule inputs applicable to the plugin's owners."""
+    """Hash the install-byte rule inputs of the plugin's owners."""
     keyed = defaultdict(list)
     for entry in entries:
         scoped = _modops().install_rule_inputs(rules, {"name": "", **entry})
@@ -83,7 +85,7 @@ def plugin_light_rules_hash(rules, entries):
 def plugin_light_path(): return Path(os.environ.get("MODOPS_PLUGIN_LIGHT") or _modops().ROOT / "config" / "plugin-light.json")
 def _plugin_light_name(name): return (isinstance(name, str) and bool(name) and "/" not in name and chr(92) not in name and Path(name).suffix.casefold() in PLUGIN_LIGHT_SUFFIXES)
 def load_plugin_light_table(path=None):
-    """An absent, malformed, or ambiguous optional class table is never trusted."""
+    """Never trust a missing or ambiguous class table."""
     data = read_json_or(Path(path or plugin_light_path()))
     rows = data.get("plugins") if isinstance(data, dict) else None
     if not isinstance(rows, dict): return {}
@@ -306,7 +308,7 @@ def _installed_version(folder: Path):
         except (ValueError, configparser.Error): pass
     return ""
 def baseline_status(ctx, entries):
-    """Verify every required baseline component is selected and physically installed."""
+    """Every required baseline component is selected and installed."""
     rows, installed, selected, results = json.loads(ctx.catalogue.read_text(encoding="utf-8-sig")).get("stability_baseline", []), {n.casefold() for n in ordered_mods(ctx.profile_dir)}, {e["name"].casefold(): e for e in entries}, []
     for item in rows:
         name, status, problem = item["name"], "READY", ""
@@ -369,9 +371,9 @@ def _find_config(ctx, relative):
     roots = [ctx.mo2 / "overwrite"] + [ctx.mo2 / "mods" / n for n, on in profile_mods(ctx.profile_dir) if on]
     return next((r / rel for r in roots if (r / rel).is_file()), None)
 def _display_device_struct():
-    return type("DisplayDevice", (ctypes.Structure,), {"_fields_": [("cb", wintypes.DWORD), ("name", wintypes.WCHAR * 32), ("description", wintypes.WCHAR * 128), ("flags", wintypes.DWORD), ("device_id", wintypes.WCHAR * 128), ("device_key", wintypes.WCHAR * 128)]})
+    return type("DisplayDevice", (ctypes.Structure,), {"_fields_": [("cb", DWORD), ("name", wintypes.WCHAR * 32), ("description", wintypes.WCHAR * 128), ("flags", DWORD), ("device_id", wintypes.WCHAR * 128), ("device_key", wintypes.WCHAR * 128)]})
 def _memory_status_struct():
-    return type("MemoryStatus", (ctypes.Structure,), {"_fields_": [("length", wintypes.DWORD), ("load", wintypes.DWORD), ("total_phys", ctypes.c_uint64), ("avail_phys", ctypes.c_uint64), ("total_page", ctypes.c_uint64), ("avail_page", ctypes.c_uint64), ("total_virtual", ctypes.c_uint64), ("avail_virtual", ctypes.c_uint64), ("avail_extended", ctypes.c_uint64)]})
+    return type("MemoryStatus", (ctypes.Structure,), {"_fields_": [("length", DWORD), ("load", DWORD), ("total_phys", ctypes.c_uint64), ("avail_phys", ctypes.c_uint64), ("total_page", ctypes.c_uint64), ("avail_page", ctypes.c_uint64), ("total_virtual", ctypes.c_uint64), ("avail_virtual", ctypes.c_uint64), ("avail_extended", ctypes.c_uint64)]})
 def _primary_display_device():
     DisplayDevice, user32, index = _display_device_struct(), ctypes.windll.user32, 0
     while True:
@@ -383,7 +385,7 @@ def _primary_display_device():
 def _tune_hardware():
     facts = {"width": None, "height": None, "refresh_hz": None, "vrr": None, "gpu": None, "vram_mib": None}
     if os.name != "nt": return facts
-    DevMode = type("DevMode", (ctypes.Structure,), {"_fields_": [("device", wintypes.WCHAR * 32), ("spec", wintypes.WORD), ("driver", wintypes.WORD), ("size", wintypes.WORD), ("extra", wintypes.WORD), ("fields", wintypes.DWORD), ("union", ctypes.c_byte * 16), ("color", wintypes.SHORT), ("duplex", wintypes.SHORT), ("yres", wintypes.SHORT), ("tt", wintypes.SHORT), ("collate", wintypes.SHORT), ("form", wintypes.WCHAR * 32), ("logpixels", wintypes.WORD), ("bpp", wintypes.DWORD), ("width", wintypes.DWORD), ("height", wintypes.DWORD), ("flags", wintypes.DWORD), ("frequency", wintypes.DWORD), ("icm", wintypes.DWORD), ("intent", wintypes.DWORD), ("media", wintypes.DWORD), ("dither", wintypes.DWORD), ("reserved1", wintypes.DWORD), ("reserved2", wintypes.DWORD), ("panwidth", wintypes.DWORD), ("panheight", wintypes.DWORD)]})
+    DevMode = type("DevMode", (ctypes.Structure,), {"_fields_": [("device", wintypes.WCHAR * 32), ("spec", wintypes.WORD), ("driver", wintypes.WORD), ("size", wintypes.WORD), ("extra", wintypes.WORD), ("fields", DWORD), ("union", ctypes.c_byte * 16), ("color", wintypes.SHORT), ("duplex", wintypes.SHORT), ("yres", wintypes.SHORT), ("tt", wintypes.SHORT), ("collate", wintypes.SHORT), ("form", wintypes.WCHAR * 32), ("logpixels", wintypes.WORD), ("bpp", DWORD), ("width", DWORD), ("height", DWORD), ("flags", DWORD), ("frequency", DWORD), ("icm", DWORD), ("intent", DWORD), ("media", DWORD), ("dither", DWORD), ("reserved1", DWORD), ("reserved2", DWORD), ("panwidth", DWORD), ("panheight", DWORD)]})
     try:
         if (dev := _primary_display_device()) is not None:
             mode = DevMode()
@@ -397,7 +399,7 @@ def _tune_hardware():
             break
     return facts
 def planning_hardware(ctx):
-    """Read hardware capacity for planning; unavailable or ambiguous facts stay unknown."""
+    """Hardware capacity; unavailable facts stay unknown."""
     facts = dict.fromkeys(("cpu_name", "cpu_cores", "ram_bytes", "gpu_name", "vram_bytes", "display_width", "display_height", "refresh_hz", "mo2_free_bytes"))
     _try(lambda: facts.update({k: v for k, v in zip(("gpu_name", "display_width", "display_height", "refresh_hz"), (_tune_hardware().get(x) for x in ("gpu", "width", "height", "refresh_hz")))}), None, (AttributeError, OSError, ValueError))
     facts["mo2_free_bytes"] = _try(lambda: shutil.disk_usage(ctx.mo2).free, None, (AttributeError, OSError, TypeError, ValueError))
@@ -411,7 +413,7 @@ def planning_hardware(ctx):
         kernel, status = _k32(), _memory_status_struct()()
         status.length = ctypes.sizeof(status)
         if kernel.GlobalMemoryStatusEx(ctypes.byref(status)) and status.total_phys: facts["ram_bytes"] = int(status.total_phys)
-        size = wintypes.DWORD(0)
+        size = DWORD(0)
         kernel.GetLogicalProcessorInformationEx(0, None, ctypes.byref(size))
         if size.value and kernel.GetLogicalProcessorInformationEx(0, buf := ctypes.create_string_buffer(size.value), ctypes.byref(size)):
             offset = count = 0
@@ -439,7 +441,6 @@ def planning_hardware(ctx):
 CS_FEATURE_SETTINGS, PROXY_DLL_NAMES = {(s, k): v for s, k, v in surface("community_shaders_c1")["feature_settings"]}, tuple(surface("community_shaders_c1")["proxy_dll_names"])
 PROXY_ALLOWLIST = {}
 def dxgi_proxy_report(ctx, allowlist=None, root_receipt=None):
-    """Read-only DXGI/D3D proxy scan. Only game-root copies can FAIL."""
     allowed = {name.casefold() for name in (PROXY_ALLOWLIST if allowlist is None else allowlist)}
     enabled = [name for name, on in profile_mods(ctx.profile_dir) if on]
     rows = []
@@ -475,7 +476,7 @@ def _norm(value):
     text = str(int(value) if isinstance(value, bool) else value).strip().casefold()
     return _try(lambda: float({"true": "1", "false": "0"}.get(text, text)), text, ValueError)
 def readback(ctx, presets=None, *, hardware=None):
-    """After the game exits: FAIL if any value tune() or the MCM presets set was overwritten."""
+    """After exit: FAIL if a tune() or MCM preset value was overwritten."""
     diffs = []
     try:
         diffs.extend(f"{e['path']} [{r['section']}] {r['key']}: expected {r['new']!r}, got {r['old']!r}" for e in tune(ctx, dry_run=True, hardware=hardware)["files"] for r in e["settings"] if not (old := r["old"] if isinstance(r["old"], list) else [r["old"]]) or any(_norm(v) != _norm(r["new"]) for v in old))
@@ -483,7 +484,6 @@ def readback(ctx, presets=None, *, hardware=None):
     except Exception as exc: return {"status": "UNVERIFIED", "differences": diffs, "error": f"{type(exc).__name__}: {exc}"}
     return {"status": "FAIL" if diffs else "PASS", "differences": diffs}
 def c1_winner_preset(ctx):
-    """The C1 winner; a winner saved before CS 2.x tuning takes the cs2 block of its config preset of the same name."""
     won = _try(lambda: (json.loads((ctx.profile_dir / 'modops-c1.json').read_text(encoding='utf-8')).get('winner') or {}).get('preset') or {}, {}, (OSError, ValueError, AttributeError))
     if isinstance(won, dict) and won.get("name") and "cs2" not in won:
         presets = _try(lambda: json.loads((Path(__file__).resolve().parents[1] / "config" / "c1-presets.json").read_text(encoding="utf-8"))["presets"], [], (OSError, ValueError, KeyError))
@@ -511,7 +511,7 @@ def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=N
     nvidia_rtx = (nvidia := "nvidia" in str(hardware.get("gpu") or "").casefold()) and bool(re.search(r"\bRTX\b", str(hardware.get("gpu") or ""), re.I))
     engine, base, custom, cs = (_find_config(ctx, f"SKSE/Plugins/{p}") for p in ("EngineFixes.toml", "SSEDisplayTweaks.ini", "SSEDisplayTweaks_Custom.ini", "CommunityShaders/SettingsUser.json"))
     if not engine or not base: raise ValueError("tune requires installed EngineFixes.toml and SSEDisplayTweaks.ini")
-    if (proxies := dxgi_proxy_report(ctx))["unknown"]: raise ValueError("; ".join(f"game-root DXGI/D3D proxy {r['path']} (sha256 {r['sha256'][:12]}, not owned by an allowlisted mod) would fight Community Shaders frame generation. Fix: delete that file from the game root, or if a mod owns it, add the mod's folder name to PROXY_ALLOWLIST in tools/modops_stability.py with a reason" for r in proxies["unknown"]))
+    if (proxies := dxgi_proxy_report(ctx))["unknown"]: raise ValueError("; ".join(f"game-root DXGI/D3D proxy {r['path']} (sha256 {r['sha256'][:12]}, no allowlisted owner) breaks Community Shaders frame generation; delete it or add its mod to PROXY_ALLOWLIST" for r in proxies["unknown"]))
     cs_text, cs_encoding, cs_bom = _tune_text(cs) if cs else ("", "utf-8", b"")
     cs_data = json.loads(cs_text) if cs else {}
     upscale = cs_data.get("Upscaling") if isinstance(cs_data, dict) else None
@@ -530,7 +530,7 @@ def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=N
     ini_settings = {"settings.ini": {("General", "LocalSettings"): "true", ("General", "LocalSaves"): "true"}, "Skyrim.ini": {("General", "bUseCombinedObjects"): "1", ("General", "bAlwaysActive"): "1", ("General", "uGridsToLoad"): "5", ("General", "uExterior Cell Buffer"): "36", ("Display", "iShadowMapResolutionPrimary"): "4096", ("Decals", "uMaxSkinDecalPerActor"): "100", ("Papyrus", "fUpdateBudgetMS"): "1.2", ("Papyrus", "fExtraTaskletBudgetMS"): "1.2", ("Papyrus", "fPostLoadUpdateTimeMS"): "500", ("Papyrus", "bEnableLogging"): "0", ("Papyrus", "bEnableTrace"): "0"}, "SkyrimPrefs.ini": {("Display", "bFull Screen"): "0", ("Display", "bBorderless"): "1", ("Display", "iVSyncPresentInterval"): "0", ("Display", "iShadowMapResolution"): "4096", ("Display", "fShadowDistance"): "10000", ("Display", "bDrawLandShadows"): "1", ("Display", "iReflectionResolutionDivider"): "1", ("Particles", "iMaxDesired"): "2000", ("Decals", "uMaxDecals"): "2000", ("Display", "fInteriorShadowDistance"): "3000", ("Display", "bFXAAEnabled"): "0", ("Display", "bUsePrecipitationOcclusion"): "1", ("Display", "bEnableImprovedSnow"): "1", ("Display", "bEnableProjecteUVDiffuseNormals"): "1", ("Display", "bToggleSparkles"): "1", ("Display", "bUseTAA"): "0", ("Display", "bSAOEnable"): "0", ("Display", "bScreenSpaceReflectionEnabled"): "0", ("LOD", "fLODFadeOutMultObjects"): "15", ("LOD", "fLODFadeOutMultItems"): "10", ("LOD", "fLODFadeOutMultActors"): "10"}}
     if width and height: ini_settings["SkyrimPrefs.ini"].update({("Display", "iSize W"): str(int(width)), ("Display", "iSize H"): str(int(height))})
     for fn, secs in (preset.get("ini") or {}).items(): ini_settings.setdefault(fn, {}).update({(sec, k): str(v) for sec, keys in secs.items() for k, v in keys.items()})
-    # cs2: Community Shaders 2.x feature keys, merged only when SettingsUser.json says Version 2 or later (cs_v2); a 1.x file never gains them
+    # cs2 keys merge only into a Community Shaders 2.x SettingsUser.json (cs_v2)
     preset_cs, updates = {(s, k): v for blk in ("cs", "cs2") if blk == "cs" or cs_v2 for s, keys in (preset.get(blk) or {}).items() for k, v in keys.items()}, defaultdict(dict)
     if _find_config(ctx, "SKSE/Plugins/NGIO-NG.dll"): updates[_find_config(ctx, "SKSE/Plugins/GrassControl.ini") or ctx.mo2 / "overwrite" / "SKSE" / "Plugins" / "GrassControl.ini"][("Debug", "Asked-Enable-Raycast-Warning")] = "true"
     for dll, rel, sec, k, v in (("ImmersiveEquipmentDisplays.dll", "ImmersiveEquipmentDisplays.ini", "GUI", "DisableIntroBanner", "true"), ("OpenAnimationReplacer.dll", "OpenAnimationReplacer.ini", "UI", "bShowWelcomeBanner", "false"), ("ImmersiveEquipmentDisplays.dll", "ImmersiveEquipmentDisplays.ini", "General", "LogLevel", "message"), ("AnimationMotionRevolution.dll", "AnimationMotionRevolution.ini", "Debug", "uLogLevel", "2"), ("CBPCSystem.ini", "CBPCSystem.ini", "", "SkipFramesPelvis", "0"), ("CBPCSystem.ini", "CBPCSystem.ini", "", "ActorBounceDistance", "4096"), ("MCM-Unlocked.dll", "MCM-Unlocked.ini", "General", "bOverwriteInvalidScripts", "0"),
@@ -606,11 +606,11 @@ def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=N
         raise
     return result
 def optimize_game_audit(ctx):
-    """Read-only: the settings tune() would still change, plus a ScrambledBugs.json parse check (report only)."""
+    """Read-only: pending tune() changes and a ScrambledBugs.json parse check."""
     try: plan = tune(ctx, dry_run=True)
     except ValueError as exc: return {"status": "UNVERIFIED", "error": str(exc)}
     sb = _find_config(ctx, "SKSE/Plugins/ScrambledBugs.json")
-    scrambled = sb and {"path": str(sb), "valid_json": _try(lambda: isinstance(json.loads(sb.read_text(encoding="utf-8-sig")), dict), False, (OSError, ValueError))}
+    scrambled = sb and {"path": str(sb), "valid_json": _try(lambda: isinstance(json.loads(re.sub(r'("(?:\\.|[^"\\])*")|/\*.*?\*/|//[^\r\n]*', lambda m: m[1] or "", sb.read_text(encoding="utf-8-sig"), flags=re.S)), dict), False, (OSError, ValueError))}
     pending = [{k: c[k] for k in ("file", "section", "key", "old", "new")} for c in plan["changes"]]
     return {"status": "CHANGE" if pending else "OPTIMAL", "pending": pending, "notes": plan["notes"], "scrambled_bugs": scrambled or None}
 def hardware_report(ctx, *, execute=None, nvidia=None, dxgi=False):
@@ -648,7 +648,7 @@ def _wer_localdumps():
     return None
 def _reg_val_exists(handle, name): return _try(lambda: __import__("winreg").QueryValueEx(handle, name), None, OSError) is not None
 def crash_capture_preflight(ctx, *, wer_reader=None):
-    """Report only (WARN never blocks): can a SkyrimSE.exe crash be captured for diagnosis?"""
+    """Report only: can a SkyrimSE.exe crash be captured?"""
     problems, wer = [], (wer_reader or _wer_localdumps)() or {}
     if not wer: problems.append(r"WER LocalDumps\SkyrimSE.exe not set: add HKCU\Software\Microsoft\Windows\Windows Error Reporting\LocalDumps\SkyrimSE.exe with DumpFolder, DumpType=1, DumpCount=5")
     else:
@@ -786,44 +786,31 @@ def _loot_tail_bytes(log, nbytes):
         start = max(0, size - nbytes)
         s.seek(start)
         return size, start, s.read()
-def _loot_log_errors(data):
-    log, marker = data / "LOOTDebugLog.txt", LOOT_LOAD_MARKER.encode("ascii")
-    try:
-        if not log.is_file(): return 0, []
-        with log.open("rb") as s:
-            s.seek(0, 2)
-            size, tail_start = s.tell(), max(0, s.tell() - LOOT_LOG_TAIL_BYTES)
-            s.seek(0)
-            if (idx := s.read(LOOT_LOG_HEAD_BYTES).lower().find(marker)) < 0:
-                s.seek(tail_start)
-                if (idx := s.read().lower().find(marker)) < 0: return size, []
-                idx += tail_start
-            start = max(idx, tail_start)
-            s.seek(start)
-            lines = s.read().decode("utf-8-sig", "replace").splitlines()
-    except OSError: return 0, []
-    return size, [l[:500] for l in (lines[1:] if start > idx else lines) if "[error]" in l.casefold()]
 def _loot_stop_signal(data, windows, state=None):
     log = data / "LOOTDebugLog.txt"
-    if log.is_file():
-        for l in reversed(_try(lambda: _loot_tail_bytes(log, 512 * 1024)[2].decode("utf-8-sig", "replace").splitlines(), (), OSError)):
-            if LOOT_CANCEL_TEXT in l.casefold(): return {"source": "log", "message": l[:500]}
+    tail = _try(lambda: _loot_tail_bytes(log, 512 * 1024), None, OSError) if log.is_file() else None
+    lines = tail[2].decode("utf-8-sig", "replace").splitlines() if tail else []
+    for l in reversed(lines):
+        if LOOT_CANCEL_TEXT in l.casefold(): return {"source": "log", "message": l[:500]}
     for win in windows:
         title = str(win.get("title", ""))
         if LOOT_CANCEL_TEXT in title.casefold(): return {"source": "window", "message": title[:500]}
         if win.get("visible") and (win.get("modal") or _loot_qt_dialog(win)): return {"source": "blocking_modal", "message": title[:500], "pid": win.get("pid"), "class": win.get("class")}
-    if state is not None:
-        size, errors = _loot_log_errors(data)
-        key = (size, len(errors)) if errors else None
-        settled, state["log_key"] = key is not None and state.get("log_key") == key, key
-        if settled: return {"source": "log_error", "message": errors[0], "errors": errors[:10], "error_count": len(errors)}
+    if state is not None and tail:
+        # LOOT 0.29 cancels silently after install checks: a quiet log there is a stall
+        checked = bool(state.get("checked")) or any(LOOT_INSTALL_CHECK.casefold() in l.casefold() for l in lines)  # latched: a 512 KB tail can roll past it
+        done = bool(state.get("sorted")) or any(m in l for m in LOOT_SORT_COMPLETE_MARKERS for l in lines)
+        state["checked"], state["sorted"] = checked, done
+        stalled = checked and not done
+        state["idle"], state["size"] = (state.get("idle", 0) + 1 if state.get("size") == tail[0] else 1) if stalled else 0, tail[0]
+        if state["idle"] >= LOOT_STALL_POLLS: return {"source": "log_no_sort", "message": "LOOT stopped after install checks without sorting (auto-sort cancelled; see old_messages.json)"}
     return None
 def _loot_order_digest(path): return hash_file(path) if path.is_file() else None
 def _enum_windows(fn):
-    u, cb_t = _u32(), ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    u, cb_t = _u32(), ctypes.WINFUNCTYPE(BOOL, HWND, wintypes.LPARAM)
     @cb_t
     def visit(hwnd, _): return bool(fn(u, hwnd) is not False)
-    wapi(u, "EnumWindows", wintypes.BOOL, cb_t, wintypes.LPARAM)(visit, 0)
+    wapi(u, "EnumWindows", BOOL, cb_t, wintypes.LPARAM)(visit, 0)
 def _loot_windows(mo2_pid):
     if os.name != "nt": return []
     try:
@@ -833,14 +820,14 @@ def _loot_windows(mo2_pid):
             owned.update(new)
         watched, result = {pid for pid in owned if pid == int(mo2_pid) or processes.get(pid, (0, ""))[1].casefold() == "loot.exe"}, []
         def visit(u, hwnd):
-            pid = wintypes.DWORD()
-            wapi(u, "GetWindowThreadProcessId", wintypes.DWORD, wintypes.HWND, ctypes.POINTER(wintypes.DWORD))(hwnd, ctypes.byref(pid))
+            pid = DWORD()
+            wapi(u, "GetWindowThreadProcessId", DWORD, HWND, ctypes.POINTER(DWORD))(hwnd, ctypes.byref(pid))
             if pid.value in watched:
                 title, klass = ctypes.create_unicode_buffer(512), ctypes.create_unicode_buffer(128)
-                wapi(u, "GetWindowTextW", ctypes.c_int, wintypes.HWND, wintypes.LPWSTR, ctypes.c_int)(hwnd, title, len(title))
-                wapi(u, "GetClassNameW", ctypes.c_int, wintypes.HWND, wintypes.LPWSTR, ctypes.c_int)(hwnd, klass, len(klass))
+                wapi(u, "GetWindowTextW", ctypes.c_int, HWND, wintypes.LPWSTR, ctypes.c_int)(hwnd, title, len(title))
+                wapi(u, "GetClassNameW", ctypes.c_int, HWND, wintypes.LPWSTR, ctypes.c_int)(hwnd, klass, len(klass))
                 if title.value or klass.value == "#32770":
-                    win = {"pid": pid.value, "exe": processes.get(pid.value, (0, ""))[1], "title": title.value[:300], "class": klass.value, "modal": klass.value == "#32770", "visible": bool(wapi(u, "IsWindowVisible", wintypes.BOOL, wintypes.HWND)(hwnd))}
+                    win = {"pid": pid.value, "exe": processes.get(pid.value, (0, ""))[1], "title": title.value[:300], "class": klass.value, "modal": klass.value == "#32770", "visible": bool(wapi(u, "IsWindowVisible", BOOL, HWND)(hwnd))}
                     win["modal"] = win["modal"] or _loot_qt_dialog(win)
                     result.append(win)
         _enum_windows(visit)
@@ -970,7 +957,7 @@ def _loot_receipt_entries(ctx):
     data = read_json_or(ctx.profile_dir / LOOT_RECEIPT, encoding="utf-8")
     return data["entries"] if isinstance(data, dict) and data.get("schema") == LOOT_RECEIPT_SCHEMA and isinstance(data.get("entries"), dict) else {}
 def loot_reuse(ctx):
-    """(result, state): the stored PASS applied again when every LOOT input is unchanged."""
+    """Reuse the stored PASS when every LOOT input is unchanged."""
     parts, implicit, names = _loot_inputs(ctx)
     state = {"fingerprint": _digest(parts), "parts": parts, "names": {n.casefold() for n in names}}
     entries = _loot_receipt_entries(ctx)
@@ -991,7 +978,7 @@ def loot_reuse(ctx):
     _loot_write_order(ctx, plugins_text, order_text)
     return {**entry["result"], "status": "PASS", "reused_receipt": state["fingerprint"]}, state
 def loot_remember(ctx, state, result):
-    """Store a verified PASS (after success only). A receipt that cannot be written is never fatal."""
+    """Store a verified PASS; a failed receipt write is not fatal."""
     profile = ctx.profile_dir
     try:
         order = [n for _on, n in _loot_plugin_lines(profile / "loadorder.txt") if n.casefold() in state["names"]]
@@ -1017,7 +1004,7 @@ def _loot_sort_in_view(ctx, exe, runner, order_digest, clock, root, real_file, r
     view = _loot_build_view(ctx, root)
     data = ensure_loot_data(ctx, game_path=view["game"], local_path=view["appdata"])
     command, digest, order_file = [str(exe), f"--loot-data-path={data}", f"--game-path={view['game']}", "--game", "Skyrim Special Edition", "--auto-sort"], order_digest or _loot_order_digest, ctx.profile_dir / "loadorder.txt"
-    before, hint = digest(order_file), "LOOT cancels auto-sort on any error message (masterlist, missing master, plugin check, missing required file); inspect isolated LOOT log"
+    before, hint = digest(order_file), "LOOT cancels auto-sort on any error message; inspect the isolated LOOT log"
     meta = {"version": LOOT_PIN["tag"], "args": command, "timeout_seconds": LOOT_TIMEOUT_SECONDS, "view": {"plugins": len(view["names"]) + len(view["implicit"]), "copied_instead_of_linked": view["copied_instead_of_linked"]}, "masterlist": {"commit": LOOT_MASTERLIST_PIN["commit"], "sha256": LOOT_MASTERLIST_PIN["sha256"]}, "prelude": {"commit": LOOT_PRELUDE_PIN["commit"], "sha256": LOOT_PRELUDE_PIN["sha256"]}, "loadorder_sha256_before": before, "dirty_plugins": [], "missing_requirements": [], "diagnostics_available": False}
     proc, windows, stdout, stderr, failure, signal, poll_state, monotonic = None, [], "", "", None, None, {}, clock or time.monotonic
     atomic_replace_bytes(data / "LOOTDebugLog.txt", b"", make_parents=True, durable=True)
@@ -1046,18 +1033,20 @@ def _loot_sort_in_view(ctx, exe, runner, order_digest, clock, root, real_file, r
     result = {**meta, **evidence, "windows": windows, "stdout_tail": (stdout or "")[-1000:], "stderr_tail": (stderr or "")[-1000:], **({"stop_signal": signal} if signal else {})}
     if _loot_restore_real(real_file, real_before): result["real_appdata_plugins_restored"], failure = True, failure or "LOOT wrote the real AppData plugins.txt (restored); local_path not honoured"
     if failure or proc.returncode != 0: return {**result, "status": "FALLBACK", "reason": failure or f"LOOT exited {proc.returncode}; {hint}"}
-    out_file = view["appdata"] / "plugins.txt"
-    if not out_file.is_file() or out_file.read_bytes() == view["seed"]: return {**result, "status": "FALLBACK", "reason_code": "UNCHANGED_UNVERIFIED", "reason": "LOOT exited 0: load order unchanged (view plugins.txt unchanged or missing); LOOT completion unverified"}
+    markers, out_file = [m for m in LOOT_SORT_COMPLETE_MARKERS if any(m in l for l in evidence["log_tail"])], view["appdata"] / "plugins.txt"
+    unverified = lambda why: {**result, "status": "FALLBACK", "reason_code": "UNCHANGED_UNVERIFIED", "reason": f"LOOT exited 0: load order unchanged ({why}); LOOT completion unverified"}
+    sorted_ok = {**result, "status": "PASS", "completion_evidence": "verified_loot_debug_marker"}
+    if not out_file.is_file(): return unverified("view plugins.txt missing")
+    if out_file.read_bytes() == view["seed"]: return sorted_ok if markers else unverified("view plugins.txt unchanged")
     try: applied = _loot_apply_order(ctx, view)
     except (ValueError, OSError) as exc: return {**result, "status": "FALLBACK", "reason": str(exc)}
-    if not applied: return {**result, "status": "FALLBACK", "reason_code": "UNCHANGED_UNVERIFIED", "reason": "LOOT exited 0: load order unchanged (profile left as it was); LOOT completion unverified"}
+    if not applied: return sorted_ok if markers else unverified("profile left as it was")
     result["loadorder_sha256_after"] = after = digest(order_file)
-    markers = [m for m in LOOT_SORT_COMPLETE_MARKERS if any(m in l for l in evidence["log_tail"])]
     if before is not None and after is not None and before != after: result["completion_evidence"] = "loadorder_sha256_changed"
     elif markers: result["completion_evidence"] = "verified_loot_debug_marker"
-    else: return {**result, "status": "FALLBACK", "reason_code": "UNCHANGED_UNVERIFIED", "reason": "LOOT exited 0: load order unchanged (or missing); LOOT completion unverified without a confirmed sort marker"}
+    else: return unverified("no confirmed sort marker")
     return {**result, "status": "PASS"}
-class GrassSafetyError(OSError): """A grass backup or publication rollback failed; manual recovery may be needed."""
+class GrassSafetyError(OSError): """Grass backup or rollback failed; recover manually."""
 def _grass_config(ctx):
     config = _modops().load_json(ctx.catalogue).get("grass_generator", {})
     if config.get("backend") != "fasterngio" or config.get("version") != "1.6": raise ValueError("grass_generator requires the pinned FasterNGIO 1.6 contract")
@@ -1259,14 +1248,14 @@ _GRASS_SHIM = 'import subprocess, sys\nlog, status, program = sys.argv[1:4]\ntry
 def _toolhelp_processes(*, strict=False):
     table = {}
     if os.name != "nt": return table
-    class PE(ctypes.Structure): _fields_ = [("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD), ("th32ProcessID", wintypes.DWORD), ("th32DefaultHeapID", ctypes.c_size_t), ("th32ModuleID", wintypes.DWORD), ("cntThreads", wintypes.DWORD), ("th32ParentProcessID", wintypes.DWORD), ("pcPriClassBase", ctypes.c_long), ("dwFlags", wintypes.DWORD), ("szExeFile", wintypes.WCHAR * 260)]
+    class PE(ctypes.Structure): _fields_ = [("dwSize", DWORD), ("cntUsage", DWORD), ("th32ProcessID", DWORD), ("th32DefaultHeapID", ctypes.c_size_t), ("th32ModuleID", DWORD), ("cntThreads", DWORD), ("th32ParentProcessID", DWORD), ("pcPriClassBase", ctypes.c_long), ("dwFlags", DWORD), ("szExeFile", wintypes.WCHAR * 260)]
     try:
         k = _k32()
-        snap = wapi(k, "CreateToolhelp32Snapshot", wintypes.HANDLE, wintypes.DWORD, wintypes.DWORD)(0x2, 0)
+        snap = wapi(k, "CreateToolhelp32Snapshot", HANDLE, DWORD, DWORD)(0x2, 0)
         if not snap or snap == ctypes.c_void_p(-1).value:
             if strict: raise ctypes.WinError(ctypes.get_last_error())
             return table
-        first, nxt = wapi(k, "Process32FirstW", wintypes.BOOL, wintypes.HANDLE, ctypes.POINTER(PE)), wapi(k, "Process32NextW", wintypes.BOOL, wintypes.HANDLE, ctypes.POINTER(PE))
+        first, nxt = wapi(k, "Process32FirstW", BOOL, HANDLE, ctypes.POINTER(PE)), wapi(k, "Process32NextW", BOOL, HANDLE, ctypes.POINTER(PE))
         try:
             entry = PE(dwSize=ctypes.sizeof(PE))
             ctypes.set_last_error(0)
@@ -1275,13 +1264,13 @@ def _toolhelp_processes(*, strict=False):
                 table[int(entry.th32ProcessID)] = (int(entry.th32ParentProcessID), str(entry.szExeFile))
                 ok = nxt(snap, ctypes.byref(entry))
             if strict and ctypes.get_last_error() != 18: raise ctypes.WinError(ctypes.get_last_error())
-        finally: wapi(k, "CloseHandle", wintypes.BOOL, wintypes.HANDLE)(snap)
+        finally: wapi(k, "CloseHandle", BOOL, HANDLE)(snap)
     except (OSError, ValueError, AttributeError, TypeError):
         if strict: raise
     return table
 def _windows_process_parents(): return {pid: ppid for pid, (ppid, _) in _toolhelp_processes(strict=True).items()}
 def _windows_process_api():
-    k, h, dw, b = _k32(), wintypes.HANDLE, wintypes.DWORD, wintypes.BOOL
+    k, h, dw, b = _k32(), HANDLE, DWORD, BOOL
     for name, res, args in (("OpenProcess", h, (dw, b, dw)), ("CloseHandle", b, (h,)), ("WaitForSingleObject", dw, (h, dw)), ("TerminateProcess", b, (h, wintypes.UINT)), ("GetProcessTimes", b, (h,) + (ctypes.POINTER(wintypes.FILETIME),) * 4), ("QueryFullProcessImageNameW", b, (h, dw, wintypes.LPWSTR, ctypes.POINTER(dw)))): wapi(k, name, res, *args)
     return k
 def _process_times(kernel, handle):
@@ -1292,11 +1281,11 @@ def _process_lifetime(kernel, handle): return _process_times(kernel, handle)[:2]
 def _process_start_time(kernel, handle): return _process_lifetime(kernel, handle)[0]
 def _process_image_path(kernel, handle):
     name = ctypes.create_unicode_buffer(32768)
-    size = wintypes.DWORD(len(name))
+    size = DWORD(len(name))
     if not kernel.QueryFullProcessImageNameW(handle, 0, name, ctypes.byref(size)): raise ctypes.WinError(ctypes.get_last_error())
     return Path(name.value).resolve()
 class ManagedSkyrimProcess:
-    """Bind cleanup to a Skyrim process object descended from the actual MO2 Popen."""
+    """Bind cleanup to a Skyrim process descended from the MO2 Popen."""
     def __init__(self, mo2, game_dir):
         self.mo2, self._game = mo2, (Path(game_dir) / "SkyrimSE.exe").resolve()
         self.pid, self._handle, self._kernel, self._descendants = None, None, _windows_process_api(), {}
@@ -1372,7 +1361,7 @@ def _grass_windows_descendant_handles(root_pid):
         raise
     return kernel, handles
 def stop_windows_tree(proc, *, drain=False, descendants_fn=None, terminate_fn=None):
-    """Return only after the owned process and every captured child have exited."""
+    """Return once the owned process and captured children exit."""
     wait_fn = (lambda: proc.communicate(timeout=30)) if drain else (lambda: proc.wait(timeout=30))
     term_fn = terminate_fn or terminate_tree
     try: kernel, children = (descendants_fn or _grass_windows_descendant_handles)(proc.pid)
@@ -1540,7 +1529,7 @@ def _tasklist_pids(names, *, runner=None, windows=None):
             if len(row) >= 2 and row[0].casefold() == name.casefold() and row[1].isdigit(): found.add(int(row[1]))
     return found
 def skyrim_pids(*, runner=None, windows=None):
-    """Read current Skyrim PIDs; never infer ownership from a process name alone."""
+    """Current Skyrim PIDs; never infer ownership from a name."""
     return _tasklist_pids(("SkyrimSE.exe",), runner=runner, windows=windows)
 def skyrim_process_details(pids, *, runner=None, windows=None):
     """Evidence for Skyrim PIDs: parent, start time, path and command line."""
@@ -1550,7 +1539,7 @@ def skyrim_process_details(pids, *, runner=None, windows=None):
     found = {r.get("ProcessId"): r for r in ([rows] if isinstance(rows, dict) else rows) if isinstance(r, dict)}
     return [found.get(p, {"ProcessId": p, "detail": "ALREADY_EXITED"}) for p in wanted]
 def helper_processes_alive(names=("FasterNGIO.exe",), *, runner=None, windows=None):
-    """PIDs of owned offline helper executables (never Skyrim). Read-only."""
+    """PIDs of owned offline helpers (never Skyrim)."""
     return _tasklist_pids(names, runner=runner, windows=windows)
 def await_helpers_exit(names=("FasterNGIO.exe",), *, timeout_s=20.0, runner=None, windows=None, clock=None, sleep=None):
     """Prove the offline helper has exited; raises ValueError when it has not."""
@@ -1569,7 +1558,7 @@ def _skyrim_dialog_match():
     if os.name != "nt": return None, None
     pids, found = set(skyrim_pids()), []
     def visit(u, hwnd):
-        pid = wintypes.DWORD()
+        pid = DWORD()
         u.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
         if not found and pid.value in pids and u.IsWindowVisible(hwnd):
             buf, cls = ctypes.create_unicode_buffer(260), ctypes.create_unicode_buffer(64)
@@ -1585,13 +1574,13 @@ def dialog_text_from_children(children):
     """Join the non-empty body lines of a dialog from (class name, text) pairs."""
     return "\n".join(" ".join(str(t).split()) for c, t in children if str(c).casefold() in ("static", "edit", "richedit20w") and str(t).strip())
 def skyrim_dll_dialog_text():
-    """Body text of the blocking SkyrimSE dialog (its Static and Edit children), or ""."""
+    """Body text of the blocking SkyrimSE dialog, or ""."""
     if os.name != "nt": return ""
     u = ctypes.windll.user32
     try:
         if not (hwnd := _skyrim_dialog_match()[0]): return ""
         out = []
-        @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        @ctypes.WINFUNCTYPE(BOOL, HWND, wintypes.LPARAM)
         def visit_child(child, _):
             cls, buf, res = ctypes.create_unicode_buffer(64), ctypes.create_unicode_buffer(4096), ctypes.c_size_t()
             u.GetClassNameW(child, cls, 64)
@@ -1617,17 +1606,17 @@ def _process_cpu_seconds(pid):
 FOCUS_UNSAFE_EXES = frozenset({"consent.exe", "logonui.exe", "winlogon.exe", "lockapp.exe", "taskmgr.exe", "systemsettings.exe", "shellexperiencehost.exe", "searchhost.exe", "textinputhost.exe", "smartscreen.exe", "explorer.exe", "dwm.exe", "credentialuibroker.exe", "applicationframehost.exe",})
 def _window_pid(hwnd):
     if os.name != "nt" or not hwnd: return None
-    owner = wintypes.DWORD()
-    return int(owner.value) if wapi(_u32(), "GetWindowThreadProcessId", wintypes.DWORD, wintypes.HWND, ctypes.POINTER(wintypes.DWORD))(hwnd, ctypes.byref(owner)) and owner.value else None
+    owner = DWORD()
+    return int(owner.value) if wapi(_u32(), "GetWindowThreadProcessId", DWORD, HWND, ctypes.POINTER(DWORD))(hwnd, ctypes.byref(owner)) and owner.value else None
 def _foreground_hwnd():
-    return (wapi(_u32(), "GetForegroundWindow", wintypes.HWND)() or None) if os.name == "nt" else None
+    return (wapi(_u32(), "GetForegroundWindow", HWND)() or None) if os.name == "nt" else None
 def _skyrim_hwnd(pid):
     if os.name != "nt" or not isinstance(pid, int) or pid <= 0: return None
     found = []
     def visit(u, hwnd):
-        if _window_pid(hwnd) == pid and wapi(u, "IsWindowVisible", wintypes.BOOL, wintypes.HWND)(hwnd):
+        if _window_pid(hwnd) == pid and wapi(u, "IsWindowVisible", BOOL, HWND)(hwnd):
             cls, rect = ctypes.create_unicode_buffer(64), wintypes.RECT()
-            if wapi(u, "GetClassNameW", ctypes.c_int, wintypes.HWND, wintypes.LPWSTR, ctypes.c_int)(hwnd, cls, len(cls)) and cls.value != "#32770" and wapi(u, "GetWindowRect", wintypes.BOOL, wintypes.HWND, ctypes.POINTER(wintypes.RECT))(hwnd, ctypes.byref(rect)) and (area := (rect.right - rect.left) * (rect.bottom - rect.top)) > 0: found.append((area, int(hwnd)))
+            if wapi(u, "GetClassNameW", ctypes.c_int, HWND, wintypes.LPWSTR, ctypes.c_int)(hwnd, cls, len(cls)) and cls.value != "#32770" and wapi(u, "GetWindowRect", BOOL, HWND, ctypes.POINTER(wintypes.RECT))(hwnd, ctypes.byref(rect)) and (area := (rect.right - rect.left) * (rect.bottom - rect.top)) > 0: found.append((area, int(hwnd)))
     _enum_windows(visit)
     return max(found)[1] if found else None
 def _foreground_window_info():
@@ -1636,8 +1625,8 @@ def _foreground_window_info():
     result["pid"] = _window_pid(hwnd)
     try:
         u, cls, title = _u32(), ctypes.create_unicode_buffer(128), ctypes.create_unicode_buffer(260)
-        if wapi(u, "GetClassNameW", ctypes.c_int, wintypes.HWND, wintypes.LPWSTR, ctypes.c_int)(hwnd, cls, len(cls)): result["class"] = cls.value
-        if wapi(u, "GetWindowTextW", ctypes.c_int, wintypes.HWND, wintypes.LPWSTR, ctypes.c_int)(hwnd, title, len(title)): result["title"] = title.value or None
+        if wapi(u, "GetClassNameW", ctypes.c_int, HWND, wintypes.LPWSTR, ctypes.c_int)(hwnd, cls, len(cls)): result["class"] = cls.value
+        if wapi(u, "GetWindowTextW", ctypes.c_int, HWND, wintypes.LPWSTR, ctypes.c_int)(hwnd, title, len(title)): result["title"] = title.value or None
         if result["pid"] and (h := (k32 := _windows_process_api()).OpenProcess(0x1000, False, result["pid"])):
             try: result["exe"] = _process_image_path(k32, h).name.casefold()
             finally: k32.CloseHandle(h)
@@ -1645,7 +1634,7 @@ def _foreground_window_info():
     return result
 def _process_table(): return {pid: (ppid, exe.casefold()) for pid, (ppid, exe) in _toolhelp_processes().items()}
 def process_ancestry(pid, *, table=None, depth=3, limit=12):
-    """Evidence for a window owner: its pid, parent pid and parent exe, and its descendants."""
+    """Window owner pid, parent pid/exe and descendants."""
     live, table = table is None, (_process_table() if table is None else table)
     info = {"pid": pid, "ppid": None, "exe": None, "parent_exe": None, "children": []}
     if not isinstance(pid, int) or pid not in table: return info
@@ -1672,9 +1661,9 @@ def _process_cmdlines(pids, timeout=6.0):
     return {int(pid): text.strip()[:500] for line in (r.stdout or "").splitlines() for pid, _, text in (line.partition("\t"),) if pid.strip().isdigit()} if r else {}
 def _last_input_tick():
     if os.name != "nt": return None
-    class LASTINPUTINFO(ctypes.Structure): _fields_ = [("cbSize", wintypes.UINT), ("dwTime", wintypes.DWORD)]
+    class LASTINPUTINFO(ctypes.Structure): _fields_ = [("cbSize", wintypes.UINT), ("dwTime", DWORD)]
     u = _u32()
-    u.GetLastInputInfo.argtypes, u.GetLastInputInfo.restype = (ctypes.POINTER(LASTINPUTINFO),), wintypes.BOOL
+    u.GetLastInputInfo.argtypes, u.GetLastInputInfo.restype = (ctypes.POINTER(LASTINPUTINFO),), BOOL
     info = LASTINPUTINFO(ctypes.sizeof(LASTINPUTINFO), 0)
     return int(info.dwTime) if u.GetLastInputInfo(ctypes.byref(info)) else None
 def _tick_ms(): return int(wapi(_k32(), "GetTickCount", ctypes.c_uint32)()) if os.name == "nt" else None
@@ -1691,15 +1680,15 @@ def display_awake(*, kernel32=None):
     finally:
         if prev and fn is not None: _try(lambda: fn(prev | ES_CONTINUOUS), 0, (OSError, AttributeError, TypeError, ValueError))
 def desktop_isolation_status(*, user32=None, kernel32=None):
-    """Return thread/input desktop names and whether this thread runs off the input desktop."""
+    """Thread/input desktop names; is this thread off the input desktop?"""
     if os.name != "nt" and user32 is None and kernel32 is None: return {"thread_desktop": None, "input_desktop": None, "isolated": None}
     td, inp, inp_h = None, None, None
     try:
         u, k = user32 if user32 is not None else _u32(), kernel32 if kernel32 is not None else _k32()
-        dw, h_t = wintypes.DWORD, wintypes.HANDLE
+        dw, h_t = DWORD, HANDLE
         tid_fn, td_fn = wapi(k, "GetCurrentThreadId", dw), wapi(u, "GetThreadDesktop", h_t, dw)
-        open_in, close_d = wapi(u, "OpenInputDesktop", h_t, dw, wintypes.BOOL, dw), wapi(u, "CloseDesktop", wintypes.BOOL, h_t)
-        query = wapi(u, "GetUserObjectInformationW", wintypes.BOOL, h_t, ctypes.c_int, ctypes.c_void_p, dw, ctypes.POINTER(dw))
+        open_in, close_d = wapi(u, "OpenInputDesktop", h_t, dw, BOOL, dw), wapi(u, "CloseDesktop", BOOL, h_t)
+        query = wapi(u, "GetUserObjectInformationW", BOOL, h_t, ctypes.c_int, ctypes.c_void_p, dw, ctypes.POINTER(dw))
         def _name(handle):
             if not handle: return None
             buf, needed = ctypes.create_unicode_buffer(128), dw()
@@ -1717,7 +1706,7 @@ def _foreground_skyrim(pid, *, trace=None, user32=None, allow_alt=False):
     try:
         if not (hwnd := _skyrim_hwnd(pid)) or _window_pid(hwnd) != pid: return False, "owned main Skyrim HWND unavailable"
         fg_before, tick_before, u = _foreground_hwnd(), _last_input_tick(), user32 if user32 is not None else _u32()
-        for fn, res, args in (("ShowWindow", wintypes.BOOL, (wintypes.HWND, ctypes.c_int)), ("SetForegroundWindow", wintypes.BOOL, (wintypes.HWND,)), ("keybd_event", None, (wintypes.BYTE, wintypes.BYTE, wintypes.DWORD, ctypes.c_size_t))): wapi(u, fn, res, *args)
+        for fn, res, args in (("ShowWindow", BOOL, (HWND, ctypes.c_int)), ("SetForegroundWindow", BOOL, (HWND,)), ("keybd_event", None, (wintypes.BYTE, wintypes.BYTE, DWORD, ctypes.c_size_t))): wapi(u, fn, res, *args)
         if (managed := _try(lambda: require_desktop_lease("focus_activate") is not None, "LOST", DesktopLeaseError)) == "LOST": return False, "desktop_lease_lost"
         if _skyrim_hwnd(pid) != hwnd or _window_pid(hwnd) != pid: return False, "owned main Skyrim HWND changed; refusing activation"
         if managed and (_foreground_hwnd() != fg_before or _last_input_tick() != tick_before): return False, "foreground/input changed; refusing activation"
@@ -1854,8 +1843,8 @@ def _send_thread_dump_hotkey(pid):
     if os.name != "nt": return False, "thread dump hotkey requires Windows"
     try:
         u = _u32()
-        get_fg, get_pid, keybd = wapi(u, "GetForegroundWindow", wintypes.HWND), wapi(u, "GetWindowThreadProcessId", wintypes.DWORD, wintypes.HWND, ctypes.POINTER(wintypes.DWORD)), wapi(u, "keybd_event", None, wintypes.BYTE, wintypes.BYTE, wintypes.DWORD, ctypes.c_size_t)
-        owner, hwnd = wintypes.DWORD(), get_fg()
+        get_fg, get_pid, keybd = wapi(u, "GetForegroundWindow", HWND), wapi(u, "GetWindowThreadProcessId", DWORD, HWND, ctypes.POINTER(DWORD)), wapi(u, "keybd_event", None, wintypes.BYTE, wintypes.BYTE, DWORD, ctypes.c_size_t)
+        owner, hwnd = DWORD(), get_fg()
         if not hwnd or not get_pid(hwnd, ctypes.byref(owner)) or owner.value != pid: return False, "Skyrim is not foreground"
         pressed = []
         try:
@@ -1875,7 +1864,7 @@ def _write_minidump(ctx, pid, *, expected_start=None, authorize=None):
     try:
         import msvcrt
         k32, dbg = _k32(), ctypes.WinDLL("dbghelp", use_last_error=True)
-        open_p, close_h, dump_fn = wapi(k32, "OpenProcess", wintypes.HANDLE, wintypes.DWORD, wintypes.BOOL, wintypes.DWORD), wapi(k32, "CloseHandle", wintypes.BOOL, wintypes.HANDLE), wapi(dbg, "MiniDumpWriteDump", wintypes.BOOL, wintypes.HANDLE, wintypes.DWORD, wintypes.HANDLE, wintypes.DWORD, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)
+        open_p, close_h, dump_fn = wapi(k32, "OpenProcess", HANDLE, DWORD, BOOL, DWORD), wapi(k32, "CloseHandle", BOOL, HANDLE), wapi(dbg, "MiniDumpWriteDump", BOOL, HANDLE, DWORD, HANDLE, DWORD, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)
         if not (handle := open_p(0x0410, False, pid)): raise ctypes.WinError(ctypes.get_last_error())
         try:
             if expected_start is not None:
@@ -1884,7 +1873,7 @@ def _write_minidump(ctx, pid, *, expected_start=None, authorize=None):
             (folder := Path(ctx.backup) / "dumps").mkdir(parents=True, exist_ok=True)
             path = folder / f"skyrim-{pid}-{time.time_ns()}-{os.urandom(3).hex()}.dmp"
             with path.open("xb") as output:
-                if not dump_fn(handle, pid, wintypes.HANDLE(msvcrt.get_osfhandle(output.fileno())), 0x1000, None, None, None): raise ctypes.WinError(ctypes.get_last_error())
+                if not dump_fn(handle, pid, HANDLE(msvcrt.get_osfhandle(output.fileno())), 0x1000, None, None, None): raise ctypes.WinError(ctypes.get_last_error())
             return {"path": str(path), "size": path.stat().st_size}
         finally: close_h(handle)
     except (DesktopLeaseError, SkyrimOwnershipError): raise
@@ -1964,7 +1953,6 @@ def _data_loaded(ctx, since):
     log = Path(ctx.ini) / "SKSE" / "skse64.log"
     return _try(lambda: log.stat().st_mtime >= since and _dispatch8(log.read_text(encoding="utf-8", errors="replace"))[0], False, OSError)
 def _data_loaded_stall(log_text):
-    """{"plugin", "handle"} of the last kDataLoaded recipient while the (8) frame is still open, else None."""
     if (r := _dispatch8(log_text))[0] or r[1] is None: return None
     return {"plugin": (m := re.search(rf"^plugin (.+?\.dll) .*\(handle {r[1]}\)\s*$", log_text, re.M | re.I)) and m[1], "handle": int(r[1])}
 class SkyrimOwnershipError(RuntimeError): """A new game process could not be attributed to this launch."""
@@ -2124,7 +2112,7 @@ def running_process_names():
     """Image names of every running process (Toolhelp32 snapshot)."""
     return [exe for _, exe in _toolhelp_processes(strict=True).values()]
 def c1_blockers(processes):
-    """Guarded processes still alive; a C1 restore needs all four gone (USVFS proxies keep INI handles)."""
+    """Guarded processes still alive (USVFS proxies keep INI handles)."""
     return sorted({str(n).casefold() for n in processes()} & set(C1_GUARD_PROCESSES))
 def _files(root, ext):
     root = Path(root)

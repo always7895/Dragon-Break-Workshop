@@ -39,7 +39,6 @@ class S2TwpTests(unittest.TestCase):
         self.assertIn("发", s2twp.one_to_many_characters())
         self.assertEqual(("CHS", "CHT", "CHT"),
                          (translate.classify_source("干部门"), translate.classify("干涉"), translate.classify("一群")))
-        self.assertTrue(s2twp.has_simplified_phrase_difference("后面"))
 
     def test_classification_prompt_and_resources(self):
         for source in ("信息", "屏幕", "硬件", "我支持你。", "黑檀岩長劍", "竹筐後背包：鮮花", "遠征", "薩里克", "那卷軸", "家具"):
@@ -49,7 +48,6 @@ class S2TwpTests(unittest.TestCase):
             with self.subTest(chs=source):
                 self.assertEqual("CHS", translate.classify_source(source))
         trad = "我發現，如果人們以為你是個神秘法師，那他們就會對你睜一隻眼閉一隻眼。"
-        self.assertTrue(s2twp.has_simplified_phrase_difference(trad))
         self.assertEqual((trad, "CHT", None),
                          (s2twp.convert(trad), translate.classify_source(trad), translate._translation_for(trad, {})))
         self.assertEqual("頭髮", translate._translation_for("头发", {}))

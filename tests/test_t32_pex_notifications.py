@@ -49,13 +49,6 @@ class CompletionistNotifications(unittest.TestCase):
             for lit in literals:
                 val = self.dic.get(lit) or self.dic.get(lit.strip())
                 self.assertTrue(val and val != lit and (tr.classify(val) == "CHT" or "：" in val), f"{script}:{lit}")
-        p_raw = make_pex([b"Debug", b"Notification", b"Hello there", b"::temp", b"Part A ", b"Part B", b"Trace", b"Fragment_0", b"OnInit"],
-                         functions=[(7, [(27, [(1, 3), (2, 4), (2, 5)]), (25, [(1, 0), (1, 1), (1, 3), (3, 1), (1, 3)]),
-                                         (25, [(1, 0), (1, 1), (1, 3), (3, 1), (2, 2)]), (25, [(1, 0), (1, 6), (1, 3), (3, 1), (2, 2)])])])
-        self.assertEqual([("Fragment_0", "notification", ["Part A ", "Part B"]), ("Fragment_0", "notification", ["Hello there"])],
-                         tr.pex_notification_literals(p_raw))
-        with self.assertRaises(ValueError):
-            tr.pex_notification_literals(p_raw + b"x")
         v_raw = make_pex([b"::notificationText_var", b"Completionist: Entry Complete - "], variables=[(0, 1)])
         self.assertEqual([("::notificationText_var", "Completionist: Entry Complete - ")], tr._pex_parse(v_raw)[1])
         d_raw = (ROOT / "config/cht-dictionary.json").read_bytes()

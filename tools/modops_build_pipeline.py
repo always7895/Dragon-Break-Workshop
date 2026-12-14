@@ -482,26 +482,12 @@ def _leaves(mods, manifest=()):
             sorted(tags := classify_entry(entry))), tags)
     for row in manifest: route(["vfs", *row], classify_entry({"path": row[0]}))
     return {s: sorted(rows, key=json.dumps) for s, rows in out.items()}
-def vfs_winner_manifest(mo2, profile_dir, game=None, **kw):
-    """Sorted (vfs path, winning source, size:mtime of the winning file or archive, is_loose) from modops_vfs_engine.vfs_winners, overwrite/ included."""
-    from modops_vfs_engine import long_path, vfs_winners  # shortcut: a stat key, not a content hash; switch to hashes once a hashed file index exists
-    def key(path):
-        try: return "{0.st_size}:{0.st_mtime_ns}".format(os.stat(long_path(path)))
-        except OSError as exc: return f"UNREADABLE:{type(exc).__name__}"  # a vanished or locked winner still changes the digest
-    return sorted((k, r["source"], key(r["path"]), r["tier"] == "loose") for k, r in vfs_winners(mo2, profile_dir, game, **kw).items())
 def _tool_key(tools, stage):
     spec = tools.get(stage) if isinstance(tools, dict) else None
     ok = isinstance(spec, dict) and all(HEX64.fullmatch(str(spec.get(k))) for k in TOOL_KEYS[:2]) and type(spec.get(TOOL_KEYS[2])) is int and spec[TOOL_KEYS[2]] >= 1
     return [spec[k] for k in TOOL_KEYS] if ok else None
 def _tools_or_fail(tools):
     if (bad := [s for s in STAGES if _tool_key(tools, s) is None]): raise ValueError(f"TOOL_IDENTITY_INVALID: {bad}")
-def compute_stage_digests(mods, tools, manifest=()):
-    """Full-state Merkle digests: leaves, VFS winners, tool key and upstream digests."""
-    _tools_or_fail(tools)
-    leaves, digests = _leaves(mods, manifest), {}
-    for stage in topo_order(): digests[stage] = _digest([stage, leaves[stage],
-        [digests[d] for d in STAGES[stage][0]], _tool_key(tools, stage)])
-    return digests
 def _why(stage, old, rows, ups, force, tool_moved):
     if stage in force: return "forced"
     if old is None: return "no_prior_digest"

@@ -225,53 +225,13 @@ class RepoClosure(unittest.TestCase):
             self.assertTrue(nc.SHELL_RE.search(hit), hit)
 
 POLICY = src_gate.community_policy()
-PIN = "ab" * 32
 
 class CommunitySources(unittest.TestCase):
-    def refused(self, code, *args, **kw):
-        with self.assertRaises(src_gate.SourceRefused) as cm:
-            src_gate.check_community_source(*args, **kw)
-        self.assertEqual(code, cm.exception.code)
-
     def test_policy_shape(self):
         self.assertEqual((False, [], "NO_TRUSTED_KEYS_REFUSE_ALL"), (POLICY["allow_nsfw"], POLICY["advisory_registries"]["keys"],
                                                                      POLICY["advisory_registries"]["status"]))
         self.assertEqual([0, 1, 2, 3], [t["tier"] for t in POLICY["tiers"]])
 
-    def test_nsfw_skyrimguild_and_advisory_refused(self):
-        self.refused("NSFW_SOURCE_REFUSED", "https://www.loverslab.com/files/x")
-        self.assertEqual(3, src_gate.check_community_source("https://www.loverslab.com/f", policy={**POLICY, "allow_nsfw": True}))
-        self.refused("UNRESOLVED_REFUSED", "https://www.nexusmods.com/x", name="skyrimguild")
-        self.refused("NO_TRUSTED_KEYS_REFUSE_ALL", "https://github.com/a/b", advisory=True)
-        for url, code in (("http://github.com/a", "HTTPS_REQUIRED"), ("https://github.com:8443/a", "HTTPS_REQUIRED"),
-                          ("https://u@github.com/a", "HTTPS_REQUIRED"), ("https://evil.example/a", "SOURCE_NOT_IN_TIERS"),
-                          ("https://github.com:x/a", "URL_MALFORMED")):
-            self.refused(code, url, sha256=PIN)
-
-    def test_tiers_follow_the_pin(self):
-        self.assertEqual((1, 2, 3, 2), (src_gate.check_community_source("https://api.github.com/repos/a"),
-                                        src_gate.check_community_source("https://github.com/a/b/x.7z", ["a.nif"], sha256=PIN),
-                                        src_gate.check_community_source("https://www.moddb.com/x", ["a.dds"]),
-                                        src_gate.check_community_source("https://www.moddb.com/x", ["a.dds"], sha256=PIN)))
-        self.refused("SOURCE_NOT_IN_TIERS", "https://github.com/a/b/x.7z")
-
-    def test_class_b_needs_a_pin(self):
-        for f in ("Mod.ESP", "a.esm", "a.esl", "Scripts/a.pex", "Strings/a_english.STRINGS"):
-            self.refused("UNPINNED_PLUGIN_OR_SCRIPT_REFUSED", "https://www.moddb.com/x", ["a.nif", f])
-        self.assertEqual(2, src_gate.check_community_source("https://www.moddb.com/x", ["a.esp"], sha256=PIN))
-        self.refused("UNPINNED_PLUGIN_OR_SCRIPT_REFUSED", "https://www.moddb.com/x", ["a.esp"], sha256="AB" * 32)
-
-    def test_class_c_needs_tier_0_or_2_and_a_clean_d9_scan(self):
-        self.refused("BINARY_SOURCE_REFUSED_D9", "https://www.moddb.com/x", ["SKSE/Plugins/a.dll"])  # Tier 3
-        self.refused("BINARY_SOURCE_REFUSED_D9", "https://www.moddb.com/x", ["a.dll"], sha256=PIN)  # no scanner: fail closed
-        self.refused("BINARY_SOURCE_REFUSED_D9", "https://www.moddb.com/x", ["a.dll", "b.exe"], sha256=PIN,
-                     scanner=lambda p: 0 if p.name == "a.dll" else 2)
-        seen = []
-        self.assertEqual(2, src_gate.check_community_source("https://github.com/a/b/x.7z", ["a.DLL", "run.ps1", "a.nif"], sha256=PIN,
-                                                            scanner=lambda p: seen.append(p.name) or 0))
-        self.assertEqual(["a.DLL", "run.ps1"], seen)
-        with mock.patch.dict(POLICY["tiers"][3], sha256_required=False):
-            self.refused("BINARY_SOURCE_REFUSED_D9", "https://www.nexusmods.com/x", ["a.dll"], scanner=lambda p: 0)
 
 # M3 OD-2 Nexus client and modops_net streaming gateway: keyless, offline. No real credential read, no network.
 TOOLS = ROOT / "tools"
@@ -903,35 +863,7 @@ def serve(case):
     return server
 
 class LocalHealthTests(unittest.TestCase):
-    def fake(self, routes):
-        calls = []
-        def get(url):
-            calls.append(url)
-            if isinstance(routes, Exception):
-                raise routes
-            return routes["/" + url.split("/", 3)[3]]
-        return get, calls
-
-    def test_ollama_gate(self):
-        busy = {"/api/tags": {"models": [{"name": "qwen3:8b"}]}, "/api/ps": {"models": [{"name": "qwen3:8b", "size_vram": 6 << 30}]}}
-        idle = {"/api/tags": busy["/api/tags"], "/api/ps": {"models": [{"name": "qwen3:8b", "size_vram": 0}]}}
-        cfg, probe = {"model": "qwen3:8b", "cpu_only_models": ["qwen3:8b"]}, models.probe_local_llm_health
-        get, calls = self.fake(busy)
-        self.assertEqual("GPU_RESERVED_VRAM_ACTIVE", probe(11434, "ollama", config=cfg, skyrim_active=True, http_get=get)["reason"])
-        self.assertTrue(all(u.startswith("http://127.0.0.1:11434/") for u in calls))
-        self.assertEqual("AVAILABLE", probe(11434, "ollama", config=cfg, skyrim_active=True, http_get=self.fake(idle)[0])["status"])
-        self.assertEqual("GPU_RESERVED_VRAM_ACTIVE", probe(11434, "ollama", config={"model": "qwen3:8b"}, http_get=self.fake(idle)[0])["reason"])
-        offline = dict(cfg, allow_offline_local_gpu=True, cpu_only_models=[])
-        self.assertEqual("LOCAL_OLLAMA_HEALTHY", probe(11434, "ollama", config=offline, http_get=self.fake(busy)[0])["reason"])
-        self.assertEqual("GPU_RESERVED_VRAM_ACTIVE", probe(11434, "ollama", config=offline, skyrim_active=True, http_get=self.fake(busy)[0])["reason"])
-        self.assertEqual("LOCAL_MODEL_MISSING", probe(11434, "ollama", config=offline, model="llama", http_get=self.fake(busy)[0])["reason"])
-
-    def test_vllm_and_failures(self):
-        routes, probe = {"/health": {}, "/v1/models": {"data": [{"id": "qwen"}]}}, models.probe_local_llm_health
-        self.assertEqual("GPU_RESERVED_CPU_ONLY_UNVERIFIED", probe(8000, "vllm", config={"model": "qwen"}, http_get=self.fake(routes)[0])["reason"])
-        self.assertEqual("LOCAL_VLLM_HEALTHY", probe(8000, "vllm", config={"model": "qwen", "allow_offline_local_gpu": True}, http_get=self.fake(routes)[0])["reason"])
-        self.assertEqual("LOCAL_LLM_UNREACHABLE", probe(8000, "vllm", http_get=self.fake(OSError("refused"))[0])["reason"])
-        self.assertEqual("LOCAL_LLM_KIND_UNKNOWN", probe(1, "llamafile")["reason"])
+    def test_loopback_json_refuses_names(self):
         with self.assertRaises(models.ModelGuardError):
             hl._loopback_json("http://localhost:11434/api/tags")  # names can rebind; only the literal loopback IP is used
         self.assertEqual(0.8, hl.PROBE_TIMEOUT_S)
@@ -939,8 +871,6 @@ class LocalHealthTests(unittest.TestCase):
     def test_real_loopback_server_no_redirect_proxy_and_selector_filter(self):
         server = serve(self)
         port = server.server_address[1]
-        got = models.probe_local_llm_health(port, "ollama", config={"allow_offline_local_gpu": True})
-        self.assertEqual(("AVAILABLE", ["qwen3:8b"]), (got["status"], got["models"]))
         with self.assertRaises(OSError):
             hl._loopback_json(f"http://127.0.0.1:{port}/redirect")
         with mock.patch.dict(os.environ, {"HTTP_PROXY": "http://10.255.255.1:9", "http_proxy": "http://10.255.255.1:9", "NO_PROXY": "", "no_proxy": ""}):

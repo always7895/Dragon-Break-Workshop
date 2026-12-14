@@ -476,7 +476,6 @@ APP_ID, TARGET = "489830", (1, 7, 104)
 TIER_GB = {1000: 150, 1500: 220, 2000: 300, 2500: 380, 3000: 460}
 GAME_DRIVE_GB, PAGEFILE_MIN_GB = 5, 20  # SKSE/root files + logs; = PAGEFILE_MIN_MB 20480
 ORDER = ("steam", "runtime", "auto_update", "space", "long_paths", "pagefile", "vcredist", "dotnet", "controlled_folder_access", "onedrive_kfm")
-REG_STEAM = (("HKCU", r"Software\Valve\Steam", "SteamPath"), ("HKLM", r"SOFTWARE\WOW6432Node\Valve\Steam", "InstallPath"), ("HKLM", r"SOFTWARE\Valve\Steam", "InstallPath"))
 AUTO_UPDATE_ON_LAUNCH = "1"  # appmanifest AutoUpdateBehavior: 0 always, 1 only on launch, 2 high
 STEPS = {
     "steam": "Install Steam and Skyrim Special Edition (app 489830), start it once, then rerun.",
@@ -549,17 +548,6 @@ def libraries(kv):
         path = val if isinstance(val, str) else kv_get(val, "path")
         apps = kv_get(val, "apps")
         if key.isdigit() and isinstance(path, str) and path.strip(): out.append((path, frozenset(apps) if isinstance(apps, dict) else None))
-    return out
-def steam_roots_from_registry(read_reg):
-    """Steam roots from HKCU SteamPath, then the 32- and 64-bit HKLM InstallPath, deduplicated."""
-    out, seen = [], set()
-    for hive, key, value in REG_STEAM:
-        raw = read_reg(hive, key, value)
-        if isinstance(raw, str) and raw.strip():
-            root = ntpath.normpath(raw.strip().replace("/", "\\"))
-            if ntpath.normcase(root) not in seen:
-                seen.add(ntpath.normcase(root))
-                out.append(root)
     return out
 def discover_skyrim(steam_roots, *, read_text, is_file, app_id=APP_ID, mounted=None, notes=None):
     """First fully installed (StateFlags 4) copy; `notes` collects why other libraries failed."""

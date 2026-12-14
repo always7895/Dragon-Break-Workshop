@@ -1,4 +1,4 @@
-"""Requirement source adapter boundary (Nexus and GitHub only) and the M3 4-tier community gate."""
+"""Requirement source adapter boundary (Nexus and GitHub only)."""
 import html, json, re, time
 from collections import Counter
 from itertools import chain
@@ -11,25 +11,6 @@ def community_policy(path=COMMUNITY_SOURCES):
     data = json.loads(Path(path).read_text(encoding="utf-8"))
     if data.get("schema") != "modops.community-sources.v1": raise ValueError("community-sources.json: wrong schema")
     return data
-def check_community_source(url, files=(), *, name=None, sha256=None, advisory=False, policy=None, scanner=None):
-    """Tier (0-3) a community source may be used at, or SourceRefused(code). Fail-closed: Class B files need a sha256 pin, Class C binaries need Tier 0/2 plus a CLEAN D-9 scan of local paths."""
-    pol = policy or community_policy()
-    if advisory and not pol["advisory_registries"]["keys"]: raise SourceRefused("NO_TRUSTED_KEYS_REFUSE_ALL")
-    if name and any(s["name"].casefold() == str(name).casefold() and s["status"] == "UNRESOLVED_REFUSED" for s in pol["site_classification"]): raise SourceRefused("UNRESOLVED_REFUSED", name)
-    try: port = (u := urlsplit(str(url))).port
-    except ValueError: raise SourceRefused("URL_MALFORMED") from None
-    host = (u.hostname or "").casefold()
-    if u.scheme != "https" or "@" in u.netloc or port not in (None, pol["https_port"]): raise SourceRefused("HTTPS_REQUIRED", host)
-    if pol["allow_nsfw"] is not True and any(host in t.get("nsfw_hosts", ()) for t in pol["tiers"]): raise SourceRefused("NSFW_SOURCE_REFUSED", host)
-    pinned = isinstance(sha256, str) and re.fullmatch(pol["sha256_pattern"], sha256) is not None
-    tier = min((t["tier"] for t in pol["tiers"] if host in t["hosts"] and (pinned or not t["sha256_required"])), default=None)
-    if tier is None: raise SourceRefused("SOURCE_NOT_IN_TIERS", host)
-    classes = [next((c for c, exts in pol["risk_classes"].items() if Path(str(f)).suffix.casefold() in exts), None) for f in files]
-    if "B" in classes and not pinned: raise SourceRefused(pol["refusal_codes"]["B"], host)
-    if (binaries := [f for f, c in zip(files, classes) if c == "C"]):
-        import modops_elevate  # D-9 hook: without a scanner every binary is NOT_CLEAN
-        if tier not in (0, 2) or modops_elevate.scan_files(binaries, scanner=scanner)["status"] != "CLEAN": raise SourceRefused(pol["refusal_codes"]["C"], host)
-    return tier
 PLATFORM_KEYS = (("nexus", "nexus"), ("github", "github"), ("gitlab", "gitlab"), ("codeberg", "codeberg"), ("sourceforge", "sourceforge"), ("moddb", "moddb"), ("huggingface", "huggingface"), ("hf.co", "huggingface"),
     ("forgecdn", "curseforge"), ("patreon", "patreon"), ("discord", "discord"), ("google", "google_drive"), ("afkmods", "afkmods"), ("loverslab", "loverslab"), ("reddit", "reddit"), ("9damao", "9dm"), ("9dmods", "9dm"),
     ("bilibili", "bilibili"), ("gamer.com.tw", "bahamut"), ("arca.live", "arca"), ("mega.nz", "mega"), ("mediafire", "mediafire"),
@@ -233,15 +214,18 @@ def _tex_key(f, tier):
             1 if hit("2k") else 0))
     p = (2 if hit("no[ _-]?esps?|pluginless", nv) else 0) + (1 if hit("esl|espfe", nv) else 0)
     return t, p
+_ADDON_MAIN = re.compile(  # a newer update/fix/part-2+ supplement loses to the base main file
+    r"(?i)\b(?:update|hotfix|fix(?:es)?|patch(?:es)?|add-?on|part\s*(?:[2-9]|\d{2,}|ii+|two|three|four)|after\s+main|meshes?\s+only|resources?|optional)\b")
 def _pick_main(files, texture_tier=None):
     """The main file; a texture_tier (1K/2K/4K) prefers the variant matching the hardware, then ESL or pluginless builds."""
     norm = [{**f, "fileId": f.get("fileId", f.get("file_id"))} for f in (files or ()) if isinstance(f, dict)]
     mains = [f for f in norm if str(f.get("category", f.get("categoryId", ""))).upper() in add.MAIN and type(f.get("fileId")) is int and f["fileId"] > 0]
     ok = [f for f in mains if not _bad_rt(" ".join(str(f.get(k) or "") for k in ("name", "version")), str(f.get("name") or ""))]
+    prim = lambda f: not _ADDON_MAIN.search(f"{f.get('name') or ''} {f.get('version') or ''}")  # free-text descriptions mention parts/fixes of real mains
     if texture_tier in TEX_TIERS and ok and len({_tex_key(f, texture_tier) for f in ok}) > 1:
-        return max(ok, key=lambda f: (*_tex_key(f, texture_tier), f["fileId"]))
+        return max(ok, key=lambda f: (*_tex_key(f, texture_tier), prim(f), f["fileId"]))
     if (ch := add.choose_file(norm)[0]): return ch
-    return max(ok or mains, key=lambda f: f["fileId"]) if (ok or mains) else None
+    return max(ok or mains, key=lambda f: (prim(f), f["fileId"]), default=None)
 def _hw_recs(ctx):  # recommendations of modops-hardware-report.json; {} when absent or unreadable
     try: rec = json.loads((Path(ctx.profile_dir) / "modops-hardware-report.json").read_text(encoding="utf-8-sig")).get("recommendations")
     except (OSError, ValueError, TypeError, AttributeError): return {}

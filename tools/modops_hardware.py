@@ -9,7 +9,6 @@ HARDWARE_SCHEMA, GIB = "modops.hardware-report.v2", 2**30
 SOFTWARE_VENDOR, FLAG3_SOFTWARE, HDR10_COLOR_SPACE, HIGH_PERFORMANCE = 0x1414, 0x2, 12, 2
 VENDORS = {0x10DE: "nvidia", 0x1002: "amd", 0x8086: "intel"}
 UPSCALE = {"nvidia": (3, "dlss_g"), "amd": (2, "fsr_fg"), "intel": (1, "xess_fg"), "generic": (0, "none")}
-METHOD_NAMES = {3: "DLSS", 2: "FSR", 1: "XeSS", 0: "TAA"}
 FG_MIN_HZ, LOW_VRAM_GIB, INTEL_FG_MIN_GIB, RTX_MIN_DEVICE = 200, 8, 6, 0x1E00
 TUNE_FG_MIN_HZ = FG_MIN_HZ  # one FG threshold: the upscaler plan and modops_stability.tune() agree
 # VRR frame cap: FG caps output frames at half refresh with headroom; FG off keeps 3 fps under refresh (5 at 200 Hz and up).
@@ -236,16 +235,6 @@ def recommend_tiers(gpu_info, display_info, ram_bytes, nvme_free_bytes, *, scale
     caps = [r for r, hit in (("RAM_16GIB_OR_LESS", ram_bytes <= 16 * GIB), ("HDD_STORAGE", storage_hdd is True), ("VRAM_BELOW_8GIB", vram < LOW_VRAM_GIB * GIB), ("VRAM_BELOW_6GIB", vram < 6 * GIB)) if hit]
     return {"size_tier": size, "texture_tier": texture, "needs_low_vram_pass": texture == "1K" and vram <= scale_cfg.get("low_vram_gib", LOW_VRAM_GIB) * GIB,
             "recommended_max_tier": min((TIER_CAPS[r] for r in caps), default=None), "tier_caps": caps}
-def resolve_upscaler_plan(hw_report, *, vrr=True, fps_override=None):
-    """FG needs >= 200 Hz, a family and no proxy conflict. Frame-limit branches keep modops_stability.tune parity."""
-    gpu, disp = hw_report["gpu"], hw_report["display"]
-    r = int(disp.get("refresh_hz") or 0) or None
-    fg = bool(r and r >= FG_MIN_HZ and gpu.get("fg_family", "none") != "none" and not gpu.get("proxy_conflict"))
-    limit = None if not r else int(fps_override) if fps_override is not None else vrr_frame_cap(r, fg) if vrr is True else r // 2 if fg else r
-    method = int(gpu.get("upscale_method") or 0)
-    return {"vendor": gpu.get("vendor"), "vendor_id": gpu.get("vendor_id"), "method": method, "method_name": METHOD_NAMES[method],
-            "quality_mode": "balanced" if (disp.get("height") or 0) >= 2160 or (disp.get("width") or 0) * (disp.get("height") or 0) >= UW_4K_PIXELS else "quality", "fg": fg,
-            "fg_family": gpu.get("fg_family") if fg else "none", "fps_limit": limit, "refresh_hz": r}
 def build_hardware_report(ctx, *, backend=None, write=True):
     backend = backend or DxgiDisplayBackend()
     gpu = select_primary_gpu(probe_dxgi_adapters(backend=backend), proxy_report=getattr(ctx, "proxy_report", None))

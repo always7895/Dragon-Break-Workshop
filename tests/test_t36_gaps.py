@@ -80,16 +80,16 @@ class LodDetectionAndResourcesTests(FakeMO2, unittest.TestCase):
         res = self._run_lod(hooks, ensure_xedit=lambda ctx: _w(Path(ctx.tools) / "xEdit" / "SSEEdit64.exe", b"x"))
         self.assertEqual(("CURRENT", ["TexGenx64.exe", "xLODGen.exe", "DynDOLODx64.exe"]), (res["status"], started))
 
-    def test_reconcile_dyndolod_resources_and_addon_protection(self):
+    def test_dyndolod_resources_retire_disable_and_addon_protection(self):
         a60, a59, a58 = [self.mo2 / "mods" / n for n in ("DynDOLOD Resources SE Alpha-60", "DynDOLOD Resources SE 3 Alpha-59", "DynDOLOD Resources SE Alpha-58")]
         a59.mkdir(parents=True)
         for p in (a60, a58):
             _w(p / ".modops-install.json", json.dumps({"modid": 52897, "name": p.name}))
         _w(self.profile / "modlist.txt", f"+{a59.name}\n+{a58.name}\n+{a60.name}\n")
         entries = [{"name": a60.name, "kind": "nexus", "modid": 52897, "enabled": True}]
-        out = ag.reconcile_dyndolod_resources(self.ctx, entries, retire_fn=lambda ctx, v: [x.name for x in v])
+        stale, disabled = ag.stale_dyndolod_resources(self.ctx, entries), ag.disable_extra_dyndolod_resources(self.ctx, entries)
         lines = (self.profile / "modlist.txt").read_text(encoding="utf-8").splitlines()
-        self.assertTrue((out["retired"], out["disabled"], a59.is_dir()) == ([a58.name], [a59.name], True) and f"-{a59.name}" in lines and f"+{a60.name}" in lines)
+        self.assertTrue(([x.name for x in stale], disabled, a59.is_dir()) == ([a58.name], [a59.name], True) and f"-{a59.name}" in lines and f"+{a60.name}" in lines)
         modops.shutil.rmtree(a58)
         addon = self.mo2 / "mods" / "DynDOLOD Resources - CHT Patch"
         _w(addon / ".modops-install.json", json.dumps({"modid": 99999, "name": addon.name}))
@@ -97,10 +97,10 @@ class LodDetectionAndResourcesTests(FakeMO2, unittest.TestCase):
         entries2 = entries + [{"name": addon.name, "kind": "nexus", "modid": 99999, "enabled": True}]
         self.assertEqual([], ag.stale_dyndolod_resources(self.ctx, entries2))
         self.ctx.dry = True
-        self.assertEqual({"retired": [], "disabled": []}, ag.reconcile_dyndolod_resources(self.ctx, entries2, retire_fn=lambda *a: self.fail("dry")))
+        self.assertEqual([], ag.disable_extra_dyndolod_resources(self.ctx, entries2))
         self.assertIn(f"+{a59.name}", (self.profile / "modlist.txt").read_text(encoding="utf-8"))
         self.ctx.dry = False
-        self.assertEqual([a59.name], ag.reconcile_dyndolod_resources(self.ctx, entries2, retire_fn=lambda *a: [])["disabled"])
+        self.assertEqual([a59.name], ag.disable_extra_dyndolod_resources(self.ctx, entries2))
         self.assertIn(f"+{addon.name}", (self.profile / "modlist.txt").read_text(encoding="utf-8"))
 
 class EasyNpcAutomationTests(FakeMO2, unittest.TestCase):

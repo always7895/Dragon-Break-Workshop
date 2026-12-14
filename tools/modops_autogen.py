@@ -346,10 +346,6 @@ def disable_extra_dyndolod_resources(ctx, entries):
         out.append(line)
     if disabled: atomic_replace_bytes(modlist, "".join(out).encode("utf-8"))
     return disabled
-def reconcile_dyndolod_resources(ctx, entries, *, retire_fn=None):
-    stale = stale_dyndolod_resources(ctx, entries)
-    retired = retire_fn(ctx, stale) if stale and retire_fn is not None and not getattr(ctx, "dry", False) else []
-    return {"retired": retired, "disabled": disable_extra_dyndolod_resources(ctx, entries)}
 def choose_preset(automation, free_ram_gb):
     if automation.get("preset") in ("Medium", "High"): return automation["preset"]
     return "High" if (free_ram_gb or 0) >= float(automation.get("high_min_free_ram_gb", 24)) else "Medium"

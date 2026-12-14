@@ -271,13 +271,6 @@ def scan_files(paths, *, scanner=None):
     """D-9 hook: M2 has no scanner outside the ps1, so every binary fails closed."""
     files = {str(p): "CLEAN" if scanner and scanner(Path(p)) == 0 else "NOT_CLEAN" for p in paths}
     return {"status": "CLEAN" if scanner and files and set(files.values()) == {"CLEAN"} else "BINARY_SOURCE_REFUSED_D9", "files": files}
-PLATFORM_RE = re.compile(r"(\d+\.\d+\.\d+\.\d+)(?:-(\d+))?", re.ASCII)
-def defender_scanner(root, fallback):
-    """Twin of ps1 Get-DefenderScanner: newest a.b.c.d[-rev] folder (same file name as fallback), no reparse points; the ps1 runs Test-Signed first."""
-    rp = lambda p: NativeHost.is_reparse(None, p)  # CurrentVersion is a junction; a planted junction must not win either
-    dirs = [(m, p) for p in (Path(root).iterdir() if Path(root).is_dir() else ()) if (m := PLATFORM_RE.fullmatch(p.name)) and p.is_dir() and not rp(p)]
-    exe = max(dirs, key=lambda d: (tuple(map(int, d[0][1].split("."))), int(d[0][2] or 0)))[1] / Path(fallback).name if dirs else Path(fallback)
-    return exe if exe.is_file() and not rp(exe) else None
 def _finish(bootstrap, receipt):
     path = Path(bootstrap.project_root, ".bootstrap", "elevation-receipt.json")
     path.parent.mkdir(parents=True, exist_ok=True)

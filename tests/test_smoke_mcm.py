@@ -249,16 +249,6 @@ class VerifyAppliedSmoke(unittest.TestCase):
         _w(self.defaults, "not an ini file\n")
         self.assertIn("defaults unreadable", modops_mcm.verify_applied(self.ctx, self.presets)["differences"][0])
         _w(self.defaults, DEFAULTS)
-        for pid in ("Other", "Third"):
-            _w(self.mo2 / "mods" / "Other" / "MCM" / "Config" / pid / "settings.ini", DEFAULTS)
-        self.set_modlist("Other", "Synth")
-        cov = modops_mcm.mcm_coverage(self.ctx, {"Synth": {"General": {"bOn": 1}}, "__policy__": {"defaults_ok": {"Other": "author defaults kept"}}})
-        self.assertEqual((2, [{"mod": "Other", "mcm_id": "Other", "reason": "author defaults kept"}], [{"mod": "Other", "mcm_id": "Third"}]), (cov["mods_with_mcm"], cov["without_preset_ok"], cov["without_preset_unreviewed"]))
-        cov2 = modops_mcm.mcm_coverage(self.ctx, {"Synth": {"General": {"bOn": 1}}, "__policy__": {}})
-        self.assertEqual(([], [{"mod": "Other", "mcm_id": "Other"}, {"mod": "Other", "mcm_id": "Third"}]), (cov2["without_preset_ok"], cov2["without_preset_unreviewed"]))
-        _w(self.mo2 / "mods" / "Bad" / "MCM" / "Config", "not a folder")
-        self.set_modlist("Bad", "Synth")
-        self.assertEqual({"mods_with_mcm": 1, "without_preset_ok": [], "without_preset_unreviewed": []}, modops_mcm.mcm_coverage(self.ctx, self.presets))
 
 class RuntimeSettingsAuditSmoke(FakeMO2, unittest.TestCase):
     def _seed_stack(self, *, signed_crash="true", dyn_havok="true"):

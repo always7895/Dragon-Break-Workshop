@@ -140,7 +140,7 @@ class PureEngine(unittest.TestCase):
             self.assertEqual((["scripts/fec_mcm.pex", "strings/a_english.strings"], "fec_mcm", b"pex"), (sorted(found), found["scripts/fec_mcm.pex"].stem, found["scripts/fec_mcm.pex"].read_bytes()))
         self.assertTrue(("Photo Mode ", "Interface/PhotoMode/fonts.ini", frozenset({"fonts"})) in tr._CHT_FONT_TARGETS)
         self.assertEqual({"fonts": tr._CHT_SKSE_FONT}, tr._patch_cht_font_ini(b"[Fonts]\nsFont = Arial.ttf\n", frozenset({"fonts"}))[1])
-        self.assertTrue(isinstance(tr.PEX_NOTIFICATIONS["fec_mcm"], tuple) and len(tr.PEX_NOTIFICATIONS) == 51 and tr.CE_TRANSLATIONS["heavyarmor"] == "重甲")
+        self.assertTrue(isinstance(tr.PEX_NOTIFICATIONS["fec_mcm"], tuple) and len(tr.PEX_NOTIFICATIONS) == 52 and "sfo_mcm" in tr.PEX_NOTIFICATIONS and tr.CE_TRANSLATIONS["heavyarmor"] == "重甲")
         mcm = json.dumps({"pages": [{"content": [{"text": "TrueHUD"}, {"text": "FEC"}, {"text": "Unknown_Id"}]}]}).encode()
         self.assertEqual({"TrueHUD": "真實HUD", "FEC": "冰凍"}, tr.fill_mcm_config(mcm, {"TrueHUD": "真實HUD", "FEC": "冰凍", "Unknown_Id": "x"})[1])
 

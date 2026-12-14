@@ -57,14 +57,6 @@ def _tables():
 def _convert_taiwan(text, tables): return _replace_phrases(_replace_phrases(text, tables["tw_phrase_trie"]), tables["tw_variant_trie"])
 def simplified_conversion(text): return "".join(v for _, v in _st_segments(text, _tables())) if _str(text) else ""
 def convert(text): return _convert_taiwan(simplified_conversion(text), _tables()) if _str(text) else ""
-def has_simplified_phrase_difference(text):
-    trie, pos = _tables()["st_phrase_trie"], 0
-    if not _str(text): return False
-    while pos < len(text):
-        end, rep = _longest_match(text, pos, trie)
-        if rep is not None and text[pos:end] != rep: return True
-        pos = pos + 1 if rep is None else end
-    return False
 def simplified_only_characters(): return _tables()["simplified_only"]
 def one_to_many_characters(): return _tables()["one_to_many"]
 def one_to_many_expectations(text):

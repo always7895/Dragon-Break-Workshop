@@ -198,9 +198,6 @@ class ModSettingsAndCachePrecisionTests(FakeMO2, unittest.TestCase):
         restored = mcm.restore_overwrite_adoptions(snap, self.mo2)
         self.assertEqual([str(ow_file)], restored)
         self.assertEqual(ow_orig, ow_file.read_bytes())
-        cov = mcm.mcm_coverage(self.ctx, subset)
-        self.assertEqual([{"mod": "SkyUI_SE", "mcm_id": "SkyUI_SE", "reason": "author defaults kept"}], cov["without_preset_ok"])
-        self.assertEqual([{"mod": "UnreviewedMod", "mcm_id": "UnreviewedMod"}], cov["without_preset_unreviewed"])
 
     def test_translate_cached_dict_and_usable_fill_cache_invalidation(self):
         dict_path = self.base / "dict.json"

@@ -580,23 +580,6 @@ def yaml_subset_guard(lines):  # WN-21: no flow (bar a lone {} or []), block sca
             if full in seen: raise ModelGuardError("UNSAFE_TOOLS", "LOCAL_PROVIDER_YAML_UNSAFE")
             seen.add(full)
             path.append((depth, key.strip()))
-def probe_local_llm_health(port, kind, *, config=None, skyrim_active=False, http_get=None, model=None):  # 127.0.0.1 only
-    cfg, get, base = config or {}, http_get or _loopback_json, f"http://127.0.0.1:{int(port)}"
-    target = model or cfg.get("model")
-    try:
-        if kind == "ollama":
-            names = [m["name"] for m in get(base + "/api/tags")["models"]]
-            vram_idle = all(m.get("size_vram", 0) == 0 for m in get(base + "/api/ps").get("models", []))
-        elif kind == "vllm":
-            get(base + "/health")
-            names, vram_idle = [m["id"] for m in get(base + "/v1/models")["data"]], True  # vLLM reports no residency
-        else: return {"status": "UNAVAILABLE", "reason": "LOCAL_LLM_KIND_UNKNOWN"}
-    except (OSError, ValueError, KeyError, TypeError, ModelGuardError): return {"status": "UNAVAILABLE", "reason": "LOCAL_LLM_UNREACHABLE"}
-    names = sorted(n for n in names if isinstance(n, str) and _SAFE_SELECTOR.match(n))
-    if target and target not in names: return {"status": "UNAVAILABLE", "reason": "LOCAL_MODEL_MISSING", "models": names}
-    if (skyrim_active or cfg.get("allow_offline_local_gpu") is not True) and not (vram_idle and target in cfg.get("cpu_only_models", ())):  # the GPU belongs to Skyrim
-        return {"status": "UNAVAILABLE", "reason": "GPU_RESERVED_VRAM_ACTIVE" if kind == "ollama" else "GPU_RESERVED_CPU_ONLY_UNVERIFIED", "models": names}
-    return {"status": "AVAILABLE", "reason": f"LOCAL_{kind.upper()}_HEALTHY", "models": names}
 def _provider_auth(base, allow_paid=False, api_key_env="", *, global_allow_paid=False):
     norm = provider_url(base, allow_remote=True)
     if urllib.parse.urlsplit(norm).hostname not in LOOPBACK and not allow_paid: raise ModelGuardError("PAID_API_BLOCKED", "PAID_API_PROVIDER_NO_OWNER_APPROVAL")

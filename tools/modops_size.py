@@ -216,12 +216,6 @@ def tier_budget_table(catalogue, *, ctx=None, reporter=None, max_size=None, prep
         if reporter is not None:
             reporter(f"[size] {sz}: {row['entries']} entries; full {row['full']}/{full_lim}, light {row['light']}/{light_lim}" + (" OVER_CAPACITY" if row["over"] else "") + (" UNVERIFIED" if size_label(sz) == "UNVERIFIED" else ""))
     return result
-def enforce_tier_budgets(catalogue, *, ctx=None, reporter=None):
-    table = tier_budget_table(catalogue, ctx=ctx, reporter=reporter)
-    if (bad := [r for r in table if r["over"]]):
-        f = bad[0]
-        _error(f"size {f['size']} plugin budget exceeded: full {f['full']}/{f['full_limit']}, light {f['light']}/{f['light_limit']}")
-    return table
 TIER_EXPANSION_FILE = Path(__file__).resolve().parents[1] / "config" / "tier-expansion.json"
 def tier_expansion_readiness(catalogue, target_tier, *, policy_path=None, evidence=None, ctx=None):
     """M4 Phase D: BLOCKED on static failures, UNVERIFIED while live gates are open, READY only when all pass."""
@@ -454,11 +448,10 @@ def verify_tier_promotion_receipts(profile_dir, target_tier, *, verified_max, ca
         except (AttributeError, KeyError, TypeError): good = False
         failed += [] if good else [f"{pid}:{name}"]
     return {"status": "FAIL" if failed else "PASS", "failed": failed, "verified_max": verified_max if failed else target_tier}
-RUNTIME, TIERS, PRE_WAVE_INVALIDATE = "1.7.104", ("ultra", "high", "medium", "low"), ("pandora_output", "oar_cache", "community_shaders_cache")
-PLUGIN_NAME, FLOOR_FPS, CEIL_MS, MAX_FG_DELTA_MS, FAST_SKIP = re.compile(rb"[\w .'()+&!-]{1,120}\.es[mpl]\b", re.I), 60.0, 25.0, 4.0, 0.65
+RUNTIME, PRE_WAVE_INVALIDATE = "1.7.104", ("pandora_output", "oar_cache", "community_shaders_cache")
+PLUGIN_NAME, FLOOR_FPS = re.compile(rb"[\w .'()+&!-]{1,120}\.es[mpl]\b", re.I), 60.0
 # points: quality tier 0..3, CHT coverage 0..1, ESL, supersedes current, per defect, per full (non-ESL) plugin slot
 W_QUALITY, W_CHT, W_ESL, W_SUPERSEDE, W_DEFECT, W_SLOT = 20, 20, 10, 25, -15, -3
-UPSCALER, IO_THREADS = {"nvidia": "DLSS", "amd": "FSR", "intel": "XeSS"}, {"nvme": 16, "ssd": 8, "hdd": 2}
 def gate(cand, runtime=RUNTIME):
     if cand.get("dll") and runtime not in cand.get("runtimes", ()): return "BLOCKED_RUNTIME_INCOMPAT"
     return None if cand.get("pin_verified") is True else "BLOCKED_UNVERIFIED_SOURCE"
@@ -504,20 +497,6 @@ def plan_slot_renewals(slots, runtime=RUNTIME, soft_refs=None):
         plan[name] = {"decision": decision, "id": pick and pick["id"], "score": pick and pick["score"], "current": slot.get("current")}
         if decision == "UPGRADE_REPLACE": plan[name]["invalidate_before_wave"] = list(PRE_WAVE_INVALIDATE)
     return plan
-def maximize_host_plan(host):
-    from modops_hardware import TUNE_FG_MIN_HZ, UW_4K_PIXELS, UW_4K_VRAM_GIB, vrr_frame_cap
-    need = ("vendor", "vram_gib", "ram_gib", "cpu_cores", "phys_w", "phys_h", "refresh_hz")
-    if (missing := [k for k in need if k not in host]): raise ValueError(f"host telemetry missing {missing}")
-    if any(not _num(host[k]) or host[k] <= 0 for k in need[1:]): raise ValueError("host telemetry numbers must be positive")
-    if (storage := host.get("storage_kind", "ssd")) not in IO_THREADS: raise ValueError("storage_kind must be nvme, ssd or hdd")
-    vram, cores, ratio, vendor = host["vram_gib"], int(host["cpu_cores"]), host["phys_w"] / host["phys_h"], str(host["vendor"]).casefold()
-    start = max(0 if vram >= 16 else 1 if vram >= 10 else 2 if vram >= 6 else 3, 2 if host["ram_gib"] < 16 else 0)
-    texture = "4K" if vram >= UW_4K_VRAM_GIB and host["phys_w"] * host["phys_h"] >= UW_4K_PIXELS else "2K" if vram >= 8 else "1K"
-    vfov, fg = 2 * math.atan(math.tan(math.radians(85 / 2)) / (16 / 9)), host["refresh_hz"] >= TUNE_FG_MIN_HZ and vendor in UPSCALER
-    return {"preset_ladder": list(TIERS[start:]), "texture_tier": texture, "vramr_pass": vram < 8, "aspect_patch": "32:9" if ratio >= 3.2 else "21:9" if ratio >= 2.3 else None,
-            "fov_hor": round(math.degrees(2 * math.atan(math.tan(vfov / 2) * ratio)), 1), "compiler_threads": max(1, cores - 2), "io_threads": max(1, min(cores, IO_THREADS[storage])),
-            "bsa_pack": storage == "hdd" or texture == "4K", "upscaler": UPSCALER.get(vendor, "FSR"), "frame_gen": fg, "fps_cap": vrr_frame_cap(int(host["refresh_hz"]), fg) if host.get("vrr") else None,
-            "hdr": bool(host.get("hdr")), "fps_floor": float(host.get("fps_floor", 60.0))}
 def frame_cap_guard(caps, fg, floor_fps=FLOOR_FPS):
     """One limiter only. With FG a DisplayTweaks base cap must stay within tune()'s VRR half-refresh cap (caps["refresh_hz"]; unknown fails)."""
     from modops_hardware import vrr_frame_cap
@@ -525,28 +504,6 @@ def frame_cap_guard(caps, fg, floor_fps=FLOOR_FPS):
     active = [k for k in ("driver_cap", "display_tweaks_cap") if caps.get(k)]
     over = fg and caps.get("display_tweaks_cap") and not (_num(hz) and hz > 1 and caps["display_tweaks_cap"] <= vrr_frame_cap(int(hz), True))
     return ["FRAME_CAP_STACKED"] * (len(active) > 1) + ["FRAME_CAP_ABOVE_FG_HALF_REFRESH"] * bool(over) + ["FRAME_CAP_BELOW_FLOOR"] * any(caps[k] < floor_fps for k in active)
-def _trial_gate(trial, fg, floor_fps, ceil_ms):
-    """Reasons one launch fails: base rate, p99 frame time, FG latency delta, cap stacking."""
-    if trial is None: return ["NOT_LAUNCHED"]
-    base, p99, delta = vals = [trial.get("base_fps_avg"), trial.get("p99_ms"), trial.get("delta_internal_ms", 0.0)]
-    if not all(type(v) in (int, float) and math.isfinite(v) and v >= 0 for v in vals): return ["TELEMETRY_INVALID"]
-    return ["BASE_BELOW_FLOOR"] * (base < floor_fps) + ["P99_ABOVE_CEIL"] * (p99 > ceil_ms) + ["FG_DELTA_ABOVE_LIMIT"] * bool(fg and delta > MAX_FG_DELTA_MS) + frame_cap_guard(trial.get("caps"), fg, floor_fps)
-def evaluate_c1_quality_first(trials, floor_fps=FLOOR_FPS, ceil_ms=CEIL_MS):
-    """First passing launch in [ultra..low] x [fg_on, fg_off]. fg_off is skipped when the FG base rate is below 0.65 x floor;
-    between that and the floor it is the lossless FG_FALLBACK_SAME_PRESET. Ultra with FG on at launch 1 is QUALITY_MAX."""
-    walk = []
-    for tier in TIERS:
-        on, off = (next((t for t in trials if t.get("tier") == tier and bool(t.get("fg")) is fg), None) for fg in (True, False))
-        why = _trial_gate(on, True, floor_fps, ceil_ms)
-        walk.append((tier, "fg_on", ",".join(why) or "PASS"))
-        if not why: return {"verdict": "PASS", "tier": tier, "fg": True, "walk": walk, "reason": "QUALITY_MAX" if tier == TIERS[0] else "FG_ON"}
-        if (base := on.get("base_fps_avg") if on and why != ["TELEMETRY_INVALID"] else None) is not None and base < FAST_SKIP * floor_fps:
-            walk.append((tier, "fg_off", "FAST_SKIP"))
-            continue
-        why = _trial_gate(off, False, floor_fps, ceil_ms)
-        walk.append((tier, "fg_off", ",".join(why) or "PASS"))
-        if not why: return {"verdict": "PASS", "tier": tier, "fg": False, "walk": walk, "reason": "FG_FALLBACK_SAME_PRESET" if base is not None and base < floor_fps else "FG_OFF"}
-    return {"verdict": "FAIL", "tier": None, "fg": None, "reason": "NO_TIER_HOLDS", "walk": walk}
 def _tier_policy(policy_path=None):
     try: return d if isinstance(d := json.loads(Path(policy_path or TIER_EXPANSION_FILE).read_text(encoding="utf-8-sig")), dict) else {}
     except (OSError, ValueError): return {}

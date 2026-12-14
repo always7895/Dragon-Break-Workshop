@@ -9,7 +9,7 @@ import modops, modops_build_pipeline as bp, modops_size as R
 GIB, SHA = 1 << 30, "ab" * 32
 tool = lambda seed="1", version=1: {"tool_binary_sha256": seed * 64, "cli_args_hash": "c" * 64, "engine_schema_version": version}
 TOOLS = {stage: tool() for stage in bp.STAGES}
-csd = lambda mods, tools=None, manifest=(): bp.compute_stage_digests(mods, TOOLS if tools is None else tools, manifest)
+csd = lambda mods, tools=None: bp.plan_incremental_tools(None, mods, tools=TOOLS if tools is None else tools, prev_tools={})["next_digests"]
 pit = lambda prev, deltas, force=(), tools=None, prev_tools=None: bp.plan_incremental_tools(prev, deltas, force, tools=tools or TOOLS,
         prev_tools=TOOLS if prev_tools is None else prev_tools)
 base_digests = lambda: csd({"Base": [{"path": "base.esm", "hash": "0", "records": ["QUST"]}]})
@@ -109,24 +109,6 @@ class ImpactGraphTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "TOOL_IDENTITY_INVALID"): csd({}, bad)
             with self.assertRaisesRegex(ValueError, "TOOL_IDENTITY_INVALID"): pit(base_digests(), {}, tools=bad or {"x": 1})
 
-    def test_vfs_winner_manifest_wraps_vfs_engine(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            mo2, prof = Path(tmp), Path(tmp) / "profiles" / "P"
-            for rel in ("mods/Low/textures/a.dds", "mods/High/High.bsa", "mods/High/High.esp", "overwrite/Meshes/B.nif"):
-                (p := mo2 / rel).parent.mkdir(parents=True, exist_ok=True)
-                p.write_bytes(b"x")
-            prof.mkdir(parents=True)
-            (prof / "modlist.txt").write_text("+High\n+Low\n", encoding="utf-8")
-            (prof / "plugins.txt").write_text("*High.esp\n", encoding="utf-8")
-            rows = bp.vfs_winner_manifest(mo2, prof, inventory=lambda p: [{"name": "Textures\\A.dds"}, {"name": "meshes\\b.nif"}])
-        got = {r[0]: (r[1], r[3]) for r in rows}
-        self.assertEqual((("<overwrite>", True), ("Low", True)),
-                         (got["meshes/b.nif"], got["textures/a.dds"]))  # loose beats archived, overwrite/ is the top loose layer
-        self.assertNotEqual(csd({}, manifest=rows)["pgpatcher"], csd({})["pgpatcher"])
-        gone = {"a.dds": {"source": "M", "path": str(Path(tmp) / "gone.dds"), "tier": "loose"}}
-        with mock.patch("modops_vfs_engine.vfs_winners", return_value=gone):
-            self.assertEqual([("a.dds", "M", "UNREADABLE:FileNotFoundError", True)], bp.vfs_winner_manifest(Path(tmp), Path(tmp)))
-
 cand = lambda cid, **kw: dict({"id": cid, "pin_verified": True, "quality_tier": 1, "save_safe": True}, **kw)
 decide = lambda current, *cands, **slot: R.plan_slot_renewals({"s": dict({"current": current, "candidates": list(cands)}, **slot)})["s"]
 def pex(*strings):
@@ -180,62 +162,7 @@ class RenewalScorerTests(unittest.TestCase):
                           decide("old", cand("old"), cand("new", quality_tier=3, plugins=["N.esl"]))["decision"]])
         self.assertNotIn("invalidate_before_wave", decide("old", old, new))
 
-HOST = {"vendor": "NVIDIA", "vram_gib": 32, "ram_gib": 64, "cpu_cores": 16, "phys_w": 3840, "phys_h": 2160, "refresh_hz": 144, "hdr": True,
-        "vrr": True, "storage_kind": "nvme"}
-host = lambda **kw: R.maximize_host_plan(dict(HOST, **kw))
-trial = lambda tier, fg, base, p99=16.0, delta=2.0, caps=None: {"tier": tier, "fg": fg, "base_fps_avg": base, "p99_ms": p99,
-                                                                "delta_internal_ms": delta if fg else 0.0, "caps": caps}
-c1q = lambda *trials: (lambda r: (r["verdict"], r["tier"], r["fg"], r["reason"]))(R.evaluate_c1_quality_first(list(trials)))
-
 class HostTuningAndC1Tests(unittest.TestCase):
-    def test_host_plan(self):
-        self.assertEqual(["4K", "2K", "2K", ("1K", True), False],
-                         [host()["texture_tier"], host(phys_h=1440, phys_w=2560)["texture_tier"], host(vram_gib=12)["texture_tier"],
-                          (lambda h: (h["texture_tier"], h["vramr_pass"]))(host(vram_gib=6)), host()["vramr_pass"]])
-        for (w, h), tier in {(5120, 1440): "4K", (3440, 1440): "4K", (2475, 2000): "4K", (2474, 2000): "2K"}.items(): self.assertEqual(tier,
-                host(phys_w=w, phys_h=h)["texture_tier"], (w, h))
-        self.assertEqual("2K", host(phys_w=3440, phys_h=1440, vram_gib=19)["texture_tier"])
-        self.assertEqual([4, 3, 2, 1, 2],
-                         [len(host(**kw)["preset_ladder"]) for kw in ({}, {"vram_gib": 12}, {"vram_gib": 8}, {"vram_gib": 4},
-                                                                      {"ram_gib": 8})])
-        uw = host(phys_w=3440, phys_h=1440)
-        self.assertTrue(host()["aspect_patch"] is None and round(host()["fov_hor"],
-                                                                 1) == 85.0 and uw["aspect_patch"] == "21:9" and uw["fov_hor"] > 100 and host(phys_w=5120,
-                phys_h=1440)["aspect_patch"] == "32:9")
-        small, hdd = host(cpu_cores=2, storage_kind="ssd", phys_h=1080, phys_w=1920), host(storage_kind="hdd", phys_h=1080, phys_w=1920)
-        self.assertEqual([(14, 16), (1, 2), (2, True), True, False],
-                         [(host()["compiler_threads"], host()["io_threads"]), (small["compiler_threads"], small["io_threads"]),
-                          (hdd["io_threads"], hdd["bsa_pack"]), host()["bsa_pack"], host(phys_h=1080, phys_w=1920)["bsa_pack"]])
-        self.assertEqual([("DLSS", False, 141), "FSR", "XeSS", ("FSR", False), (False, 57), None], [(host()["upscaler"], host()["frame_gen"], host()["fps_cap"]), host(vendor="AMD")["upscaler"], host(vendor="Intel")["upscaler"],
-                         (lambda h: (h["upscaler"], h["frame_gen"]))(host(vendor="Matrox")), (lambda h: (h["frame_gen"], h["fps_cap"]))(host(refresh_hz=60)), host(vrr=False)["fps_cap"]])
-        self.assertEqual((117, 235),
-                         (host(refresh_hz=240)["fps_cap"],
-                          host(refresh_hz=240, vendor="Matrox")["fps_cap"]))  # RTX 5090 at 240 Hz VRR: FG 117, FG off 235
-        for bad in (dict(HOST, vram_gib=-1), dict(HOST, vram_gib=True), dict(HOST, storage_kind="tape"),
-                    {k: v for k, v in HOST.items() if k != "cpu_cores"}, dict(HOST, phys_h="x")):
-            with self.assertRaises(ValueError): R.maximize_host_plan(bad)
-        out = R.maximize_host_plan({k: v for k, v in HOST.items() if k not in ("storage_kind", "hdr", "vrr")})
-        self.assertEqual((60.0, 8, False), (out["fps_floor"], out["io_threads"], out["hdr"]))
-
-    def test_c1_quality_first_walk(self):
-        r = R.evaluate_c1_quality_first([trial("ultra", True, 80.7), trial("high", True, 120)])
-        self.assertEqual((("PASS", "ultra", True, "QUALITY_MAX"), [("ultra", "fg_on", "PASS")]),
-                         ((r["verdict"], r["tier"], r["fg"], r["reason"]), r["walk"]))
-        r = R.evaluate_c1_quality_first([trial("ultra", True, 50), trial("ultra", False, 59), trial("high", True, 70)])
-        self.assertEqual((("high", True, "FG_ON"), [("ultra", "fg_on"), ("ultra", "fg_off"), ("high", "fg_on")]),
-                         ((r["tier"], r["fg"], r["reason"]), [w[:2] for w in r["walk"]]))
-        r = R.evaluate_c1_quality_first([trial("ultra", True, 38.9), trial("ultra", False, 61), trial("high", False, 75)])
-        self.assertTrue((r["tier"], r["fg"], r["reason"]) == ("high", False, "FG_OFF") and ("ultra", "fg_off", "FAST_SKIP") in r["walk"])
-        for base in (39.0, 59.9): self.assertEqual(("PASS", "ultra", False, "FG_FALLBACK_SAME_PRESET"),
-                                                   c1q(trial("ultra", True, base), trial("ultra", False, 61)), base)
-        r = R.evaluate_c1_quality_first([trial("ultra", True, 90, delta=4.1), trial("ultra", False, 70)])
-        self.assertEqual(("FG_OFF", "FG_DELTA_ABOVE_LIMIT"), (r["reason"], r["walk"][0][2]))
-        self.assertEqual(["QUALITY_MAX", "medium"],
-                         [c1q(trial("ultra", True, 60.0, p99=25.0, delta=4.0))[3],
-                          c1q(trial("ultra", False, 90, p99=40), trial("medium", False, 90))[1]])
-        self.assertEqual(("FAIL", None), c1q(trial("low", False, 40))[:2])
-        self.assertEqual(["FAIL"] * 6, [c1q()[0]] + [c1q(trial("ultra", False, bad))[0] for bad in (float("nan"), "60", None, True, -1)])
-
     def test_frame_cap_guard(self):
         over = "FRAME_CAP_ABOVE_FG_HALF_REFRESH"
         cases = (({"driver_cap": 117, "display_tweaks_cap": 117}, False, ["FRAME_CAP_STACKED"]), ({"display_tweaks_cap": 117}, True, [over]),
@@ -244,9 +171,6 @@ class HostTuningAndC1Tests(unittest.TestCase):
                  ({"display_tweaks_cap": 117, "refresh_hz": 144}, True, [over]), ({"display_tweaks_cap": 235, "refresh_hz": 240}, False, []))
         for caps, fg, want in cases: self.assertEqual(want, R.frame_cap_guard(caps, fg),
                                                       (caps, fg))  # 240 Hz VRR: tune() writes 117 with FG
-        self.assertEqual(("PASS", "ultra", False, "FG_OFF"),
-                         c1q(trial("ultra", True, 80, caps={"display_tweaks_cap": 117}),
-                             trial("ultra", False, 80, caps={"display_tweaks_cap": 117})))
 
 def unit(**over): return dict({"schema": R.RENEWAL_SCHEMA, "unit_id": "visuals-w1", "tier": 2000, "wave_index": 1,
                                "replaces_mods": ["Old Mod"], "adds_entries": [{"name": "New Mod"}], "save_safe": True,

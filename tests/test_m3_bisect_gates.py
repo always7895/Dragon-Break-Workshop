@@ -6,7 +6,7 @@ from unittest import mock
 from xml.etree import ElementTree
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
-import modops, modops_autodebug as cb, modops_c1 as c1, modops_compact as compact
+import modops, modops_autodebug as cb, modops_c1 as c1
 import modops_contracts_leaf as contracts, modops_decision_engine as pr, modops_finalscan as fs
 import modops_loggates as lg, modops_size as size, modops_translate as tr
 from test_smoke_install import fake_pe_skse_dll
@@ -322,25 +322,8 @@ class KoreanAndSaveLockTests(unittest.TestCase):
         out = resize((set(), []), after=2000)[1]
         self.assertIn(f"(UNVERIFIED: above the audited {size.VERIFIED_MAX} tier)", out)
 
-    def test_ess_master_digest_lock(self):
-        ess = ["Skyrim.esm", "Update.esm", "Keep.esp"]
-        self.assertIsNone(fs.ess_master_lock(ess, ["Skyrim.esm", "update.esm", "New.esp", "Keep.esp"]))
-        self.assertEqual("ESS_MASTER_DIGEST_MISMATCH", fs.ess_master_lock(ess, ["Skyrim.esm", "Keep.esp"]))
-        self.assertEqual("ESS_MASTER_DIGEST_MISMATCH", fs.ess_master_lock(ess, ["Skyrim.esm", "Keep.esp", "Update.esm"]))
+    def test_load_order_master_digest_casefold(self):
         self.assertEqual(size.load_order_master_digest(["A.esp"]), size.load_order_master_digest(["a.ESP"]))
-
-    def test_formid_changing_esl_ops_lock_active_saves(self):
-        save = ["Skyrim.esm", "Patch.esp"]
-        for op in ("compact", "merge", "esl_flag"):
-            with self.subTest(op):
-                self.assertEqual(f"QUARANTINED_SAVE_LOCK: FORMID_{op.upper()} patch.esp",
-                                 compact.formid_change_save_lock(["Patch.esp", "Other.esp"], op, save))
-                self.assertIsNone(compact.formid_change_save_lock(["Patch.esp"], op, save, allow_save_loss=True))
-                self.assertIsNone(compact.formid_change_save_lock(["Patch.esp"], op, save, has_saves=False))
-        self.assertIsNone(compact.formid_change_save_lock(["Other.esp"], "compact", save))
-        self.assertEqual("SAVE_PLUGIN_LIST_UNVERIFIED", compact.formid_change_save_lock(["Other.esp"], "merge", save, uncertain=["a.ess"]))
-        with self.assertRaisesRegex(ValueError, "FORMID_OP_UNKNOWN"):
-            compact.formid_change_save_lock(["Patch.esp"], "rename", save)
 
 class GateTests(unittest.TestCase):
     def test_kana_chs_and_glyph_gates(self):
@@ -353,11 +336,6 @@ class GateTests(unittest.TestCase):
             fs.script_leak_gate(dict(counts, korean_left=1))
         self.assertIsNone(fs.script_leak_gate({"korean_left": 0, "japanese_left": 0, "simplified_left": 0}))
         glyphs = frozenset("龍裔造成點傷害的")
-        self.assertIsNone(fs.font_glyph_gate(["龍裔 <font face='$Ｘ'> %d", "造成[pagebreak]傷害"], glyphs))
-        with self.assertRaisesRegex(RuntimeError, "CHT_GLYPH_MISSING: 2 glyphs: 劍盾"):
-            fs.font_glyph_gate(["龍裔的劍", "盾"], glyphs)
-        with self.assertRaisesRegex(RuntimeError, "CHT_GLYPH_MISSING"):
-            fs.font_glyph_gate(["龍"], frozenset())  # no table: fail closed
         self.assertEqual(["劍"], contracts.missing_glyphs("<b>劍</b> %s", glyphs))
 
     def test_default_simplified_set_excludes_tw_valid_characters(self):

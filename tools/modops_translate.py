@@ -878,7 +878,6 @@ _PEX_OP_ARGS = {0: 0, 1: 3, 2: 3, 3: 3, 4: 3, 5: 3, 6: 3, 7: 3, 8: 3, 9: 3, 10: 
                 16: 3, 17: 3, 18: 3, 19: 3, 20: 1, 21: 2, 22: 2, 26: 1, 27: 3, 28: 3, 29: 3, 30: 2, 31: 2, 32: 3,
                 33: 3, 34: 4, 35: 4, 36: 3, 37: 1, 38: 3, 39: 3, 40: 5, 41: 5, 42: 3, 43: 3, 44: 1, 45: 3, 46: 1, 47: 5}
 _PEX_VARIADIC = {23: 3, 24: 2, 25: 3}
-_PEX_NOTIFY_CALLS = frozenset({("debug", "notification"), ("debug", "messagebox")})
 def pex_notification_literals_for(script):
     key = script.casefold()
     return PEX_NOTIFICATIONS.get(key, ()) + tuple(lit for pfx, lits in PEX_NOTIFICATIONS.items() if pfx.endswith("__") and key.startswith(pfx) for lit in lits)
@@ -950,19 +949,6 @@ def _pex_parse(data):
             for _ in range(u(">H")): function(text(u(">H")))
     if pos != len(data): raise ValueError("trailing bytes after .pex objects")
     return found, variables
-def _pex_literal_parts(instrs, index, name, depth=0):
-    if depth <= 8:
-        mut = (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 15, 16, 17, 18, 19, 30, 31, 36)
-        for i in range(index - 1, -1, -1):
-            op, args = instrs[i]
-            if op in (13, 14, 27) and args and args[0] == (1, name):
-                return [x for a in args[1:] for x in ([a[1]] if a[0] == 2 else (_pex_literal_parts(instrs, i, a[1], depth + 1) if a[0] == 1 else []))]
-            if (op in (23, 25, 28, 32, 38) and len(args) > 2 and args[2] == (1, name)) or (op in mut and args and args[0] == (1, name)): return []
-    return []
-def pex_notification_literals(data):
-    return [(name, call[1], [x for a in args[3:4] for x in ([a[1]] if a[0] == 2 else (_pex_literal_parts(instrs, idx, a[1]) if a[0] == 1 else []))])
-            for name, _c, _l, instrs in _pex_parse(data)[0] for idx, (op, args) in enumerate(instrs)
-            if op == 25 and len(args) >= 3 and args[0][0] == 1 and args[1][0] == 1 and (call := (args[0][1].casefold(), args[1][1].casefold())) in _PEX_NOTIFY_CALLS]
 def fill_pex_notifications(data, script, dictionary):
     wanted, (start, strings, end), changed, out = pex_notification_literals_for(script), _pex_string_table(data), {}, []
     for raw in strings:

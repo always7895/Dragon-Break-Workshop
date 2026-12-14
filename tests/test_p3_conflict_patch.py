@@ -961,13 +961,8 @@ class GroupClassification(unittest.TestCase):
                         self.assertEqual((rtype, sub) in allowed, R.whitelisted(rtype, sub), (tag, rtype, sub))
         self.assertGreater(seen, 100)
     def test_deletion_pure_addition_and_record_class(self):
-        pos, m1, m2 = {"base": 0, "a": 1, "b": 2}, masters(b={"base"}, a={"base"}), masters(b={"base", "a"})
-        self.assertEqual(("FINAL", ("MASKED_REORDERABLE", ["a"]), "MASKED_STABLE", "NONE", R.FORWARD_A, R.FORWARD_TAGGED, R.NEEDS_PATCH, R.KEPT),
-                         (R.deletion_status([("base", False), ("a", True), ("b", True)], m1, pos)[0],
-                          R.deletion_status([("base", False), ("a", True), ("b", False)], m1, pos),
-                          R.deletion_status([("base", False), ("a", True), ("b", False)], m2, pos)[0],
-                          R.deletion_status([("base", False), ("b", False)], m2, pos)[0],
-                          R.record_class([R.KEPT, R.FORWARD_A]), R.record_class([R.FORWARD_A, R.FORWARD_TAGGED]),
+        self.assertEqual((R.FORWARD_A, R.FORWARD_TAGGED, R.NEEDS_PATCH, R.KEPT),
+                         (R.record_class([R.KEPT, R.FORWARD_A]), R.record_class([R.FORWARD_A, R.FORWARD_TAGGED]),
                           R.record_class([R.KEPT, R.NEEDS_PATCH, R.FORWARD_TAGGED]), R.record_class([])))
         self.assertTrue(R.pure_addition({1, 2}, {1}, {1}) and not R.pure_addition({1, 2}, {1}, {1, 2}) and not R.pure_addition({2}, {1}, {1}) and not R.pure_addition({1}, {1}, {1}))
 

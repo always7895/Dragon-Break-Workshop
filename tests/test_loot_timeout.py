@@ -92,6 +92,21 @@ class LootTimeoutRegression(FakeMO2, unittest.TestCase):
                          (ok["status"], ok["completion_evidence"], ok["masterlist"]["commit"], ok["prelude"]["sha256"]))
         self.assertTrue(all(x in " ".join(cmds[0]) for x in ("--loot-data-path=", "--game-path=", "--game", "Skyrim Special Edition", "--auto-sort")))
 
+    def test_sort_marker_verifies_only_a_clean_exit_with_view_output(self):
+        data, out_file = self.base / "ld-marker", self.ctx.tools / "loot-view/appdata/plugins.txt"
+        def run(code, marker=True, drop=False):
+            def communicate(timeout=None):
+                (data / "LOOTDebugLog.txt").write_text("[info] Checking that the current install is valid\n" + ("[info] Sorting operation complete.\n" if marker else ""), encoding="utf-8")
+                if drop: out_file.unlink()
+                return "", ""
+            with mock.patch.object(stability, "ensure_loot_data", return_value=data):
+                return stability.loot_sort(self.ctx, exe=self.base / "LOOT.exe", runner=lambda *a, **k: SimpleNamespace(returncode=code, communicate=communicate), order_digest=lambda _: "unchanged")
+        data.mkdir()
+        ok, bare, gone, bad = run(0), run(0, marker=False), run(0, drop=True), run(1)
+        self.assertEqual(("PASS", "verified_loot_debug_marker"), (ok["status"], ok["completion_evidence"]))
+        for res in (bare, gone): self.assertEqual(("FALLBACK", "UNCHANGED_UNVERIFIED"), (res["status"], res["reason_code"]))
+        self.assertTrue(bad["status"] == "FALLBACK" and "exited 1" in bad["reason"] and "completion_evidence" not in bad)
+
     def test_early_stop_signals_modals_stale_logs_and_cleanup_errors(self):
         d2 = self.base / "loot-data"
         d2.mkdir()

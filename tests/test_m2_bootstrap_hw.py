@@ -557,11 +557,6 @@ class Probes(ScratchCase):
         host.reparse.clear()
         self.assertEqual(str(exe), el.build_task(self.b, ["vcredist"], host)["installers"][0]["path"])
 
-@unittest.skipUnless(os.name == "nt", "junctions are Windows only")
-class DefenderPlatformPick(ScratchCase):
-    def test_python_twin_matches_ps1_pick(self):
-        defender_pick_cases(self, lambda: [str(p) for p in [el.defender_scanner(self.plat, self.fallback)] if p])
-
 @unittest.skipUnless(os.name == "nt" and shutil.which("powershell.exe"), "Windows PowerShell 5.1 only")
 class Ps1Functions(ScratchCase):
     """Functions lifted out of the ps1 AST and run unelevated; nothing here needs or asks for UAC."""
@@ -729,25 +724,6 @@ class DisplayAndTiers(unittest.TestCase):
             self.skipTest("wt-P8-R22 catalogue not present")
         scale = json.loads(cat.read_text(encoding="utf-8"))["scale"]
         self.assertEqual("2K", hw.recommend_tiers({"vram_bytes": 16 * GIB}, {"height": 2160}, 0, 0, scale_cfg=scale)["texture_tier"])
-
-class UpscalerPlan(unittest.TestCase):
-    def test_refresh_fg_matrix(self):
-        for hz in (60, 120, 144, 165, 240):
-            for vrr in (True, False):
-                for conflict in (True, False):
-                    for family in ("dlss_g", "none"):
-                        rep = {"gpu": {"vendor": "nvidia", "vendor_id": 0x10DE, "upscale_method": 3, "fg_family": family, "proxy_conflict": conflict},
-                               "display": {"refresh_hz": hz, "height": 1440}}
-                        plan = hw.resolve_upscaler_plan(rep, vrr=vrr)
-                        fg = hz >= 200 and family != "none" and not conflict
-                        self.assertEqual(fg, plan["fg"], (hz, vrr, conflict, family))
-                        want = (hz // 2 - 3 if vrr else hz // 2) if fg else (hz - (5 if hz >= 200 else 3) if vrr else hz)  # = tune(): 240 Hz VRR FG off 235
-                        self.assertEqual(want, plan["fps_limit"], (hz, vrr, conflict, family))
-                        self.assertEqual("DLSS", plan["method_name"])
-        rep = {"gpu": {"upscale_method": 0, "fg_family": "none"}, "display": {"refresh_hz": 0}}
-        self.assertEqual((None, False, "TAA"), tuple(hw.resolve_upscaler_plan(rep)[k] for k in ("fps_limit", "fg", "method_name")))
-        rep["display"]["refresh_hz"] = 144
-        self.assertEqual(90, hw.resolve_upscaler_plan(rep, fps_override=90)["fps_limit"])
 
 class ReportAndLive(unittest.TestCase):
     def test_report_written_atomically(self):
@@ -923,11 +899,6 @@ class M3HardwareFixes(unittest.TestCase):
                 seen.clear()
                 hw.build_hardware_report(SimpleNamespace(catalogue=str(cat), profile_dir="P:/prof", game="G:/game"), backend=b, write=False)
                 self.assertEqual([("free", "P:/prof"), ("hdd", "P:/prof")], seen)
-
-    def test_ultrawide_pixel_area_sets_balanced_quality(self):
-        plan = lambda wdt, hgt: hw.resolve_upscaler_plan({"gpu": {"upscale_method": 3, "fg_family": "dlss_g"}, "display": {"width": wdt, "height": hgt, "refresh_hz": 60}})["quality_mode"]  # noqa: E731
-        self.assertEqual(("balanced", "balanced", "balanced", "quality", "quality"), (plan(3840, 2160), plan(3440, 1440), plan(5120, 1440), plan(2560, 1440), plan(3440, 1438)))
-        self.assertEqual(4_950_000, hw.UW_4K_PIXELS)
 
     def test_dxgi_vram_probe_and_safe_fallback(self):
         desc = {0: hw.ADAPTER_DESC3(vendor=0x1414, vram=0, flags=0x2), 1: hw.ADAPTER_DESC3(vendor=0x10DE, vram=24 * GIB), 2: hw.ADAPTER_DESC3(vendor=0x8086, vram=GIB)}

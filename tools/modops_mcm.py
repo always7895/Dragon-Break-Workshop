@@ -368,17 +368,6 @@ def verify_applied(ctx, presets=None):
     if verified and not result["differences"]: result["status"] = "PASS"
     elif not verified and not result["differences"]: result["differences"].append("no applicable preset to verify")
     return result
-def mcm_coverage(ctx, presets=None):
-    presets = _load_presets(presets)
-    ok = {str(pid).casefold(): why for pid, why in presets.get("__policy__", {}).get("defaults_ok", {}).items()}
-    known, mods_dir, rows, ok_rows, unreviewed = {pid.casefold() for pid in presets if pid != "__policy__"}, Path(ctx.mo2) / "mods", [], [], []
-    for name in enabled_mods(Path(ctx.profile_dir)):
-        if name.casefold() == MOD_NAME.casefold() or (config := _child(mcm, "Config") if (mcm := _child(mods_dir / name, "MCM")) is not None else None) is None or not config.is_dir(): continue
-        if not (ids := sorted(c.name for c in config.iterdir() if c.is_dir() and (c / "settings.ini").is_file())): continue
-        rows.append({"mod": name, "mcm_ids": ids})
-        for pid in ids:
-            if pid.casefold() not in known: (ok_rows if pid.casefold() in ok else unreviewed).append({"mod": name, "mcm_id": pid, **({"reason": ok[pid.casefold()]} if pid.casefold() in ok else {})})
-    return {"mods_with_mcm": len(rows), "without_preset_ok": ok_rows, "without_preset_unreviewed": unreviewed}
 RUNTIME_PRESETS_FILE = Path(__file__).resolve().parent.parent / "config" / "runtime-settings-presets.json"
 def _probe_hw(ctx, cpu_cores, ram_gb, cs_cfg):
     hw_ctx = SimpleNamespace(mo2=ctx.mo2, game=getattr(ctx, "game", None))

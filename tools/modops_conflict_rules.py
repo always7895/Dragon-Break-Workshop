@@ -60,9 +60,3 @@ def classify_group(record_type, subrecord, winner, kind, rows, masters, position
 def record_class(row_classes):
     present = set(row_classes)
     return next((n for n in RECORD_CLASS_ORDER if n in present), KEPT)
-def deletion_status(holders, masters, position):
-    ordered = sorted(holders, key=lambda h: position[h[0]])
-    winner, winner_deleted = ordered[-1]
-    if winner_deleted: return "FINAL", []
-    if not (deleters := [p for p, deleted in ordered if deleted]): return "NONE", []
-    return ("MASKED_REORDERABLE" if [p for p in deleters if p not in masters.get(winner, frozenset())] else "MASKED_STABLE"), deleters

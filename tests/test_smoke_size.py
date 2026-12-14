@@ -6,7 +6,7 @@ from fixture import FakeMO2, modops
 from fixture_ess import make_sse_save
 import modops_compact
 from modops_size import (assign_batch_tiers, assign_tier, commit_go_size, counts, describe_go_resize,
-                         enforce_tier_budgets, future_size_entries, profile_size, selected_size, size_policy, sizes_json, tier_budget_table, validate_tier)
+                         future_size_entries, profile_size, selected_size, size_policy, sizes_json, tier_budget_table, validate_tier)
 
 class SizeUnitsSmoke(FakeMO2, unittest.TestCase):
     def catalogue(self, rows, **scale):
@@ -81,7 +81,6 @@ class SizeUnitsSmoke(FakeMO2, unittest.TestCase):
     def test_budgets_and_compact_projection(self):
         large = self.entry("Large", tier=1500, plugins=[f"Full{i}.esp" for i in range(240)], light=False, priority=1)
         data = self.catalogue([self.entry("Small", plugins=[], priority=0), large])
-        with self.assertRaisesRegex(modops.ModopsError, "size 1500.*full 245/244"): enforce_tier_budgets(data, ctx=None)
         t1, t2 = tier_budget_table(data, ctx=None, max_size=1000), tier_budget_table(data, ctx=None, max_size=2000)
         self.assertEqual(([1000], False, [1000, 1500, 2000], t2[1]["full"]), ([r["size"] for r in t1], t1[0]["over"], [r["size"] for r in t2], t2[2]["full"]))
         self.ctx.command, self.ctx.size = "go", 1000

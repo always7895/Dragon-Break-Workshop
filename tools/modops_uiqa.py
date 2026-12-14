@@ -170,11 +170,6 @@ def camera_gate(camera_qa):
     blockers = [CAMERA_GATING_GROUP] if (rows.get(CAMERA_GATING_GROUP) or {}).get("status") != "PASS" else []
     warnings = [{"group": k, "status": (v or {}).get("status"), "reason": (v or {}).get("reason")} for k, v in rows.items() if k != CAMERA_GATING_GROUP and (v or {}).get("status") != "PASS"]
     return blockers, warnings
-def world_closed_verdict(frame, *, judge=modops_vision.judge, profile_dir=None):
-    path = _fpath(frame)
-    if not path: return {"status": "UNVERIFIED", "reason": "UI_CLOSE_SCREENSHOT_MISSING"}
-    return judge(path, "Is this the playable Skyrim 3D game world with NO pause/menu overlay?", {"world": "In-world playable 3D scene, no UI menu/overlay", "menu": "Any paused Journal, MCM, inventory, magic, skill or book menu",
-                  "loading": "A loading/transition screen", "error": "Error, quit or blocking dialog", "black": "Black, frozen or unreadable frame"}, "world", profile_dir=profile_dir)
 def _native_state(sender, native, *, blocked=None, timeout=None):
     sender.guard()
     value = native.request("state", guard=sender.guard, **({} if timeout is None else {"timeout": timeout}))

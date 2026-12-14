@@ -1,6 +1,6 @@
 from modops_stability import _try
 """Deterministic NGIO runtime grass-cache state machine."""
-import datetime as dt, hashlib, re, shutil, subprocess, time
+import datetime as dt, hashlib, shutil, subprocess, time
 from pathlib import Path
 from modops_shared import atomic_replace_bytes, hash_file, read_json_or, sha256_json, terminate_tree, write_json
 TRIGGER, SCHEMA, STORE_NAME = "PrecacheGrass.txt", "modops.ngio-cache.v1", "ngio-grass"
@@ -90,15 +90,6 @@ def _default_launcher(ctx): return __import__("modops").launch(ctx, timeout=180,
 def _log_frozen(ctx, since):
     log = ctx.ini / "SKSE" / "NGIO-NG.log"
     return _try(lambda: log.stat().st_mtime >= since and 'appears to have frozen' in log.read_text(encoding='utf-8', errors='replace')[-20000:], False, OSError)
-def cache_consumption_evidence(ctx, since=0.0):
-    log = ctx.ini / "SKSE" / "NGIO-NG.log"
-    try:
-        if log.stat().st_mtime < since: return {"status": "UNVERIFIED", "reason": "NGIO log older than this launch"}
-        text = log.read_text(encoding="utf-8", errors="replace")
-    except OSError: return {"status": "UNVERIFIED", "reason": "NGIO log missing"}
-    indexed, enabled = re.findall(CACHE_INDEX_RE, text), CACHE_ENABLED_LINE in text
-    files, worlds = (int(indexed[-1][0]), int(indexed[-1][1])) if indexed else (0, 0)
-    return {"status": "PASS" if enabled and files > 0 else "UNVERIFIED", "consumer_enabled_line": enabled, "indexed_files": files, "worldspaces": worlds}
 def _fallback(ctx, snapshot, reason, trail, only_worlds_prev=None):
     changes = list(FALLBACK_KEYS) + ([(*ONLY_WORLDS, only_worlds_prev)] if only_worlds_prev is not None else [])
     write_error = _try(lambda: _write_ini(ctx, changes, snapshot) and None, exc=Exception, on_err=lambda e: f"{type(e).__name__}: {e}"[:300])

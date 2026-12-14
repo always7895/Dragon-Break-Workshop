@@ -4,7 +4,6 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixture import FakeMO2, modops  # noqa: E402
 import modops_gui_run as gr  # noqa: E402
-import modops_ngio as ngio  # noqa: E402
 import modops_uiqa  # noqa: E402
 import modops_stability as stability  # noqa: E402
 
@@ -114,13 +113,3 @@ class GrassPolicy(FakeMO2, unittest.TestCase):
         stability.grass_apply_policy(self.ctx, {"status": "NEEDS_PRECACHE"})
         self.assertTrue("7000" in prefs.read_text(encoding="utf-8") and "7000" in skyrim.read_text(encoding="utf-8"))
         self.assertEqual({"Use-grass-cache", "Extend-grass-distance", "Only-load-from-cache"}, {k for _, k, _ in stability.GRASS_POLICY_KEYS})
-
-class NgioLog(FakeMO2, unittest.TestCase):
-    def test_cache_hit_lines_are_the_proof(self):
-        log = self.ctx.ini / "SKSE" / "NGIO-NG.log"
-        log.parent.mkdir(parents=True, exist_ok=True)
-        log.write_text("Grass Cache is Enabled. PrecacheGrass.txt is not detected, assuming normal usage.\nIndexed 9144 grass cache files for 5 worldspaces in 12.3 ms\n", encoding="utf-8")
-        got = ngio.cache_consumption_evidence(self.ctx)
-        self.assertEqual(("PASS", 9144, 5), (got["status"], got["indexed_files"], got["worldspaces"]))
-        log.write_text("Grass Cache is Disabled\n", encoding="utf-8")
-        self.assertEqual(("UNVERIFIED", "UNVERIFIED"), (ngio.cache_consumption_evidence(self.ctx)["status"], ngio.cache_consumption_evidence(self.ctx, since=1e12)["status"]))
