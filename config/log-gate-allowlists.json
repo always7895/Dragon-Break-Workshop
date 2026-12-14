@@ -258,6 +258,10 @@
   {
    "pattern": "^WARN : Failed to detect parent process\\.System\\.IO\\.FileNotFoundException: .*Vanara\\.PInvoke\\.Shared",
    "reason": "Pandora cannot load Vanara.PInvoke.Shared to detect the launching mod manager; only the parent detection is lost"
+  },
+  {
+   "pattern": "^WARN : Dispatcher > Mod \\\"Extra Drawing Animations\\\" > PackFile \\\"defaultfemale~weapequip\\\" > Apply > FAILED > Replace Text at #01(09|11)/boneWeights$",
+   "reason": "T9 Run 12: baseline Weapon Styles ships its draws patch under the name Extra Drawing Animations; it edits only weapequip #0109 and #0111 boneWeights, no other active mod touches them, and the defaultmale copy applies (no FAILED line); only the Pandora-generated defaultfemale copy has a different boneWeights list, so female actors keep vanilla draw blend weights"
   }
  ],
  "bdi_baseline": [
