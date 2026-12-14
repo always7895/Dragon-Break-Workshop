@@ -756,7 +756,8 @@ class ReportAndLive(unittest.TestCase):
             cat.write_text(json.dumps({"scale": SCALE}), encoding="utf-8")
             b = FakeBackend([BASIC, IGPU, adapter(0x10DE, 0x2B85, 24, "NVIDIA GeForce RTX 4090")],
                             {"width": 3440, "height": 1440, "refresh_hz": 175, "color_space": 0, "max_luminance": 450.0, "sdr_white_raw": 0})
-            rep = hw.build_hardware_report(SimpleNamespace(catalogue=str(cat), profile_dir=tmp, game=None), backend=b)
+            with mock.patch.object(hw.shutil, "disk_usage", return_value=SimpleNamespace(free=500 * hw.GIB)):
+                rep = hw.build_hardware_report(SimpleNamespace(catalogue=str(cat), profile_dir=tmp, game=None), backend=b)
             self.assertEqual(rep, json.loads(Path(tmp, "modops-hardware-report.json").read_text(encoding="utf-8")))
             # 3440x1440 is 4.95 MP and the 4090 has 24 GiB: the ultrawide rule makes it 4K-class (was 2K by height alone).
             self.assertEqual(("21:9", "4K", 1500), (rep["display"]["aspect"], rep["recommendations"]["texture_tier"], rep["recommendations"]["size_tier"]))
