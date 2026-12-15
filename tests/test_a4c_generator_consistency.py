@@ -173,6 +173,18 @@ class FaceCheckTests(Base):
                 cov = self.assess()["face_coverage"]
                 self.assertEqual(exp, (cov["regression"], [m["fields"] for m in cov["new_mismatches"]], [m["fields"] for m in cov["inherited_tint"]]), cov)
                 self.assertEqual(["Tester skyrim.esm:00000800"], [f"{m['edid']} {m['form']}" for m in cov["new_mismatches"] + cov["inherited_tint"]])
+    def test_hybrid_appearance_pnam_and_usmp_tint_is_inherited(self):
+        # Run 25 DBInitiate1/2: EasyNPC takes PNAMs + FaceGen from the appearance plugin and TINT layers from USMP.
+        usmp, fake, look = layer(16, (0x10, 0x20, 0x30, 0), 100, 652), layer(16, (0x40, 0x50, 0x60, 0), 100, 652), npc(parts=(HEAD_HAIR, 0x212))
+        for out_face, exp in ((look + usmp, (False, [], [["TINT"]])), (look + fake, (True, [["TINT"]], []))):
+            with self.subTest(exp=exp):
+                self.setUp()
+                self.mod("USMP", "Unofficial Skyrim Modders Patch.esp", npc() + usmp)
+                self.mod("Look", "Look.esp", look, loose=("meshes/actors/character/facegendata/facegeom/skyrim.esm/00000800.nif", "textures/actors/character/facegendata/facetint/skyrim.esm/00000800.dds"))
+                self.output(out_face)
+                self.names.append(OUT)
+                cov = self.assess()["face_coverage"]
+                self.assertEqual(exp, (cov["regression"], [m["fields"] for m in cov["new_mismatches"]], [m["fields"] for m in cov["inherited_tint"]]), cov)
 class FaceForwardLeftoverTests(unittest.TestCase):
     def test_unrepaired_and_all_repaired(self):
         with tempfile.TemporaryDirectory(prefix="a4e-") as tmp:

@@ -2448,7 +2448,7 @@ def face_coverage(produced, esp_name, mods_dir, mods_lowest_first, game_data=Non
                     else: result["tint_only"] += 1
             elif with_output[key][0] == "mismatch" and verdict != "mismatch":
                 _, owin, orow, odiff = with_output[key]
-                inherited = odiff == {"TINT"} and owin == model.own and any(r.get(key, {}).get("face") == orow["face"] for n, r in model.records.items() if n != model.own)
+                inherited = odiff == {"TINT"} and owin == model.own and any((rec := r.get(key)) is not None and "TINT" not in face_diff(rec, orow, model.tables) for n, r in model.records.items() if n != model.own)
                 result["inherited_tint" if inherited else "new_mismatches"].append({"edid": orow["edid"], "form": f"{key[0]}:{key[1]}", "winner": owin, "fields": sorted(odiff), "without": verdict})
             counts[verdict] = counts.get(verdict, 0) + 1
         result["on" if on else "off"] = counts
