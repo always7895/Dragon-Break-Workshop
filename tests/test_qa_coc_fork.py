@@ -40,6 +40,12 @@ class QACocForkOffline(FakeMO2, unittest.TestCase):
                        'ui->IsMenuOpen(RE::DialogueMenu::MENU_NAME)', 'handle && topics && topics->IsCurrentSpeaker(handle)',
                        'QA_COURIER_DIALOGUE_CLOSED'):
             self.assertIn(needle, src)
+        # Run 27: kDataLoaded leaves the deadline unarmed; the first main-thread Poll() arms it.
+        data_loaded = src.split("SKSE::MessagingInterface::kDataLoaded", 1)[1].split("PostPoll();  // one initial check", 1)[0]
+        self.assertIn("deadline = Clock::time_point{};", data_loaded)
+        self.assertNotIn("Clock::now() + kTimeout", data_loaded)
+        poll = src.split("    void Poll()\n", 1)[1].split("        auto* ui = RE::UI::GetSingleton();", 1)[0]
+        self.assertLess(poll.index("if (deadline == Clock::time_point{}) {\n            deadline = Clock::now() + kTimeout;"), poll.index("if (Clock::now() >= deadline)"))
         quiet_fn = src.split("    void QuietCourier(bool quiet)", 1)[1].split("    bool RestoreAll()", 1)[0]
         self.assertLess(quiet_fn.index("IsCurrentSpeaker(handle)"), quiet_fn.index("courier->Disable()"))
         self.assertLess(quiet_fn.index("QA_COURIER_DIALOGUE_CLOSED"), quiet_fn.index("courier->Disable()"))
@@ -187,7 +193,7 @@ class QACocForkOffline(FakeMO2, unittest.TestCase):
         survival = "bool PrepareSurvivalPrompt()\n    {" + src.split("    bool PrepareSurvivalPrompt()\n    {", 1)[1].split("    void SubmitOnUI()", 1)[0]
         submit = "void SubmitOnUI()\n    {" + src.split("    void SubmitOnUI()\n    {", 1)[1].split("    void Poll()\n    {", 1)[0]
         poll = "void Poll()\n    {" + src.split("    void Poll()\n    {", 1)[1].split("    void OnMessage(", 1)[0]
-        compile_and_run((ROOT / "tests/fixtures/qa_coc_menu_dispatch.cpp").read_text(encoding="utf-8").replace("// NATIVE_FUNCTIONS", post_poll + survival + submit + poll),
+        compile_and_run((ROOT / "tests/fixtures/qa_coc_menu_dispatch.cpp").read_text(encoding="utf-8").replace("// NATIVE_FUNCTIONS", "constexpr auto kTimeout = std::chrono::seconds(180);\n" + post_poll + survival + submit + poll),
                         "present", "absent", "enabled", "missing_mode", "missing_data")
         accessor = "RE::ActorState* PlayerState" + src.split("    RE::ActorState* PlayerState", 1)[1].split("    bool RestoreEquipment(", 1)[0]
         compile_and_run((ROOT / "tests/fixtures/qa_coc_runtime_accessors.cpp").read_text(encoding="utf-8").replace("// NATIVE_FUNCTIONS", accessor), timeout=10)

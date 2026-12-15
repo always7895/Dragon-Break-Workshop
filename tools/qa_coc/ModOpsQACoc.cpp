@@ -2033,6 +2033,10 @@ namespace
         if (current == Phase::Idle || current == Phase::Done || current == Phase::Failed) {
             return;
         }
+        // Later kDataLoaded handlers can run for minutes; count 180s from the first main-thread poll.
+        if (deadline == Clock::time_point{}) {
+            deadline = Clock::now() + kTimeout;
+        }
         if (Clock::now() >= deadline) {
             auto expected = current;
             if (phase.compare_exchange_strong(expected, Phase::Failed)) {
@@ -2130,7 +2134,7 @@ namespace
             Log("QA_DUPLICATE_DATA_LOADED_IGNORED");
             return;
         }
-        deadline = Clock::now() + kTimeout;
+        deadline = Clock::time_point{};
         if (auto directory = SKSE::log::log_directory()) {
             const auto prefix = "ModOpsQACoc-" + std::to_string(::GetCurrentProcessId());
             inputTracePath = *directory / "ModOpsQACoc.trace.log";

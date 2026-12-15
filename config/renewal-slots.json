@@ -308,6 +308,7 @@
     {"term": "PBR", "category": "3 Textures: landscape, architecture, clutter", "quota": 15}
   ],
   "blocked_modids": {
+    "27859": "Run 27: hardcoded English EngineFixes v7 false-positive startup MessageBoxMenu and unpaused menus break UI pause/movement invariants",
     "166751": "Run 9 CTD: dmenu.dll font atlas build",
     "174136": "Run 26: pre-1.7 CommonLibSSE-NG setne misreads 1.7.104 as SE, REL/Relocation.h address library",
     "175254": "Run 26: pre-1.7 CommonLibSSE-NG setne misreads 1.7.104 as SE, REL/Relocation.h address library",
