@@ -1,6 +1,8 @@
-import contextlib, io, json, os, time, unittest, xml.etree.ElementTree as ET
+import contextlib, io, json, os, struct, time, unittest, xml.etree.ElementTree as ET
 from unittest import mock
 from fixture import FakeMO2, modops
+import test_smoke_install as _smoke, test_t35_no_manual as _t35, easynpc_fixture as _enf
+import modops_autogen as _ag, modops_easynpc_check as _chk
 import modops_compat_patches, modops_deleted_records, modops_fastpath, modops_size, modops_stability
 
 
@@ -268,6 +270,48 @@ class CapstoneGoGates(FakeMO2, unittest.TestCase):
             self.assertEqual([str(path)], list(modops._PROV_BATCH[-1]))
         self.assertEqual(["M0"], [r["name"] for r in modops.provenance_rows(path)])
 
+    def test_pre17_commonlib_setne_runtime_check_is_header_bad_on_1_7(self):
+        def dll(code):
+            data = bytearray(_smoke.fake_pe_skse_dll("Costume", independent=True))
+            struct.pack_into("<I", data, 0x88, 1794285244)
+            struct.pack_into("<II", data, 0x400 + 772, 3, 5)
+            blob = b"Data/SKSE/Plugins/versionlib-{}.bin\0" + code
+            data[0x1600:0x1600 + len(blob)] = blob
+            (path := self.base / f"{code.hex()}.dll").write_bytes(bytes(data))
+            return path
+        se, ae = dll(b"\x66\x83\xf8\x06\x0f\x95\xc0\xfe\xc0"), dll(b"\x66\x83\xf8\x06\x0f\x92\xc0\xfe\xc0")
+        rex, cross = dll(b"\x66\x41\x83\xf8\x06\x41\x0f\x95\xc0\x41\xfe\xc0"), dll(b"\x66\x83\xf8\x06\x0f\x95\xc0\xfe\xc1")  # r8w/r8b; setne al + inc cl
+        for path, runtime, status in ((se, (1, 7, 104, 0), "HEADER_BAD"), (se, (1, 6, 1170, 0), "HEADER_OK"), (ae, (1, 7, 104, 0), "HEADER_OK"), (rex, (1, 7, 104, 0), "HEADER_BAD"), (cross, (1, 7, 104, 0), "HEADER_OK")):
+            info = modops_stability.parse_skse_version(path, runtime=runtime)
+            self.assertEqual((status, status == "HEADER_OK"), (info["status"], info["compatible"]), (path.name, runtime, info["reason"]))
+
+    def test_fresh_easynpc_install_lifts_its_own_quarantine_only(self):
+        mods, prof = self.mo2 / "mods", self.ctx.profile_dir
+        prof.mkdir(parents=True, exist_ok=True)
+        (mods / "Lux").mkdir(parents=True)
+        (mods / "Lux" / "Lux.esp").write_bytes(b"x")
+        (self.mo2 / "tools" / "EasyNPC").mkdir(parents=True)
+        (self.mo2 / "tools" / "EasyNPC" / "EasyNPC.exe").write_bytes(b"x")
+        appdata = self.base / "localappdata" / "EasyNPC"
+        appdata.mkdir(parents=True)
+        clock, logs, lf = _t35.FakeClock(), {}, appdata / "Log_20261215_110000_1.txt"
+        def launch(exe, args):
+            lf.write_text("x", encoding="utf-8")
+            logs[str(lf)] = "2026-12-15 [INF] All tasks completed\n"
+            (merge := mods / "NPC Merge 2026-12-15").mkdir(exist_ok=True)
+            _enf.make_plugin(merge / _chk.ESP_NAME, ["Skyrim.esm"], [0x100])
+            (merge / "build_info.json").write_text("{}", encoding="utf-8")
+            return _t35.FakeProc(clock=clock)
+        for run in range(2):  # the same deterministic bytes regenerate with the digest the crash rollback quarantined
+            (prof / "modlist.txt").write_text(f"+Lux\n{'-' if run else '+'}EasyNPC Output\n", encoding="utf-8")
+            if run:
+                _ag.quarantine_outputs(self.ctx, ["EasyNPC Output"])
+                modops.write_json(prof / "modops-quarantine.json", {**json.loads((prof / "modops-quarantine.json").read_text(encoding="utf-8")), "Other Quarantined Mod": "abc"})
+                (prof / "modops-easynpc-auto.json").unlink()
+            hooks = _t35.make_hooks(clock, logs=logs)
+            hooks.launch = launch
+            self.assertEqual("CURRENT", _ag.autogen_easynpc(self.ctx, {"enabled": True, "idle_wait_seconds": 0, "local_appdata": str(appdata)}, hooks, snapshot=lambda ctx, mods=(): self.base / "snap", restore=lambda s: None)["status"])
+        self.assertEqual({"Other Quarantined Mod": "abc"}, json.loads((prof / "modops-quarantine.json").read_text(encoding="utf-8")))
 
 if __name__ == "__main__":
     unittest.main()

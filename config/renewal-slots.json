@@ -309,6 +309,8 @@
   ],
   "blocked_modids": {
     "166751": "Run 9 CTD: dmenu.dll font atlas build",
+    "174136": "Run 26: pre-1.7 CommonLibSSE-NG setne misreads 1.7.104 as SE, REL/Relocation.h address library",
+    "175254": "Run 26: pre-1.7 CommonLibSSE-NG setne misreads 1.7.104 as SE, REL/Relocation.h address library",
     "97221": "superseded by dMenu NG (166751), same CTD",
     "175504": "RaySense core: pre-1.7.104 Address Library DLL",
     "175506": "RaySense: OAR needs the missing RaySense plugin",

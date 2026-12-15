@@ -731,7 +731,7 @@ def parse_skse_version(path: Path, runtime=RUNTIME):
     skse_required, exact, build_time = struct.unpack_from("<I", data, offset + 844)[0], ((runtime[0] << 24) | (runtime[1] << 16) | (runtime[2] << 4) | (runtime[3] if len(runtime) > 3 else 0)) in versions, struct.unpack_from("<I", data, struct.unpack_from("<I", data, 0x3c)[0] + 8)[0]
     info.update(name=name, plugin_version=plugin_version, runtime_versions=[f"0x{x:08X}" for x in versions], version_independence_ex=independence_ex, version_independence=independence, build_timestamp=build_time, exact_runtime_match=exact, skse_required=skse_required)
     if not name or independence & ~7: return dict(info, reason="SKSEPlugin_Version has no plugin name" if not name else "unknown version independence flags")
-    addr_bad = bool(independence & 1) and tuple(runtime[:3]) >= (1, 7, 99) and not (independence_ex & 2) and 520128000 <= build_time < 1748217600
+    addr_bad = bool(independence & 1) and tuple(runtime[:3]) >= (1, 7, 99) and (not (independence_ex & 2) and 520128000 <= build_time < 1748217600 or b"Data/SKSE/Plugins/versionlib-{}.bin" in data and bool(re.search(rb"\x66[\x40-\x4f]?\x83[\xf8-\xff]\x06([\x40-\x4f]?)\x0f\x95([\xc0-\xc7])\1\xfe\2", data)))  # pre-1.7 CommonLibSSE-NG setne: minor != 6 -> SE
     independent = bool(independence & 3) and not addr_bad
     struct_bad = independent and tuple(runtime[:3]) >= (1, 6, 629) and not (independence & 4 or independence_ex & 1)
     info.update(address_library_independent=bool(independent and independence & 1 and not struct_bad), signature_independent=bool(independent and independence & 2 and not struct_bad))

@@ -613,6 +613,7 @@ def autogen_easynpc(ctx, spec, hooks: Hooks, *, snapshot, restore, execute=True)
             write_state(work / "assessment.json", assessment)
             raise AutogenError("OUTPUT_INCOMPLETE: easynpc: " + "; ".join(assessment["problems"]))
         inst = install_output(ctx, snapshot, restore, produced, output_mod, schema="modops.easynpc-auto.v1", fingerprint=fingerprint, extra={"assessment": assessment})
+        unquarantine_outputs(ctx, [output_mod])
         register_fresh_output(ctx, output_mod, "easynpc", state_path, fingerprint)
         if staged_src is not None and staged_src.is_dir():
             if mods.is_dir() and staged_src.parent.resolve() == mods.resolve():
