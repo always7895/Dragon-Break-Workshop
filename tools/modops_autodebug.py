@@ -4,8 +4,7 @@ from pathlib import Path
 from modops_shared import active_plugins_list
 from modops_tool_engine import NO_WINDOW
 SYSTEM_DLLS = {"skyrimse.exe", "enginefixes.dll", "gameoverlayrenderer64.dll", "gameoverlayrenderer.dll", "steamclient64.dll", "steamclient.dll", "ucrtbase.dll", "kernel32.dll", "kernelbase.dll", "ntdll.dll", "user32.dll", "win32u.dll", "msvcp140.dll", "vcruntime140.dll"}
-MAX_DUMP_BYTES = 1 << 33
-PROTECTED_PREFIXES = ("SKSE64", "Address Library for SKSE Plugins", "SSE Engine Fixes")
+MAX_DUMP_BYTES, PROTECTED_PREFIXES = 1 << 33, ("SKSE64", "Address Library for SKSE Plugins", "SSE Engine Fixes")
 class DumpError(ValueError): pass
 def read_minidump(path, *, max_hits=40):
     blob = Path(path).read_bytes()
@@ -102,7 +101,7 @@ def _providers(ctx):
         if folder.is_dir():
             for path in folder.glob("*.dll"): lookup[path.name.casefold()] = mod
     return lookup
-def select_evidence_culprit(ctx, triage, *, gate_report=None, crash_mapping=None):
+def select_evidence_culprit(ctx, triage, *, gate_report=None, crash_mapping=None, dialog_dlls=()):
     reasons, providers = [], _providers(ctx)
     triage["ignored_modules"] = [m for m in triage.get("stack_hits", []) if (d := m.split("+", 1)[0].casefold()) in SYSTEM_DLLS or d.startswith(("api-ms-", "ext-ms-"))]
     fault = (triage.get("faulting_module") or "").split("+", 1)[0].casefold()
@@ -114,21 +113,21 @@ def select_evidence_culprit(ctx, triage, *, gate_report=None, crash_mapping=None
         if row.get("status") == "MALFORMED" and row.get("provider") and plug in active and plug not in deact: reasons.append(("MALFORMED_PLUGIN", row["provider"]))
     mapping = (crash_mapping or {}).get("mapping") or crash_mapping or {}
     if mapping.get("probable_mod") and mapping.get("stack_source") == "P": reasons.append(("CRASHLOGGER_PROBABLE", mapping["probable_mod"]))
+    for k in dict.fromkeys(n if n.endswith(".dll") else n + ".dll" for d in dialog_dlls or () if (n := str(d).strip().casefold())):
+        if k in providers and k not in SYSTEM_DLLS and ("DLL_DIALOG_MODULE", providers[k]) not in reasons: reasons.append(("DLL_DIALOG_MODULE", providers[k]))
     names = {n for _, n in reasons}
     triage["probable_mod"] = next(iter(names)) if len(names) == 1 else "unknown"
     triage["probable_reasons"] = [{"type": t, "mod": m} for t, m in reasons]
     return triage["probable_mod"]
-def collect(ctx, launched_at, *, dump_root=None, runner=subprocess.run, gate_report=None, crash_mapping=None, event_reader=None, dump_finder=None, dump_reader=None, papyrus_reader=None, skse_reader=None):
+def collect(ctx, launched_at, *, dump_root=None, runner=subprocess.run, gate_report=None, crash_mapping=None, event_reader=None, dump_finder=None, dump_reader=None, papyrus_reader=None, skse_reader=None, dialog_dlls=()):
     out = {"schema": "modops.triage.v1", "after": launched_at, "dump": None, "event": None, "papyrus_tail": [], "skse_logs": [], "probable_mod": "unknown", "stack_hits": [], "ignored_modules": []}
     if (dump := (dump_finder or newest_dump)(launched_at, root=dump_root)):
-        try:
-            out.update((dump_reader or read_minidump)(dump))
-            out["dump"] = str(dump)
+        try: out.update((dump_reader or read_minidump)(dump), dump=str(dump))
         except (DumpError, OSError, struct.error) as exc: out["dump_error"] = f"{type(exc).__name__}: {exc}"
     out["event"] = (event_reader or event_evidence)(launched_at, runner=runner)
     out["papyrus_tail"] = (papyrus_reader or _safe_lines)(Path(ctx.ini) / "Logs" / "Script" / "Papyrus.0.log", 5)
     out["skse_logs"] = (skse_reader or _skse_logs)(ctx, launched_at)
-    select_evidence_culprit(ctx, out, gate_report=gate_report, crash_mapping=crash_mapping)
+    select_evidence_culprit(ctx, out, gate_report=gate_report, crash_mapping=crash_mapping, dialog_dlls=dialog_dlls)
     print(f"[triage] dump: {out.get('exception_code', 'unavailable')} fault {out.get('faulting_module') or 'unknown'}")
     print(f"[triage] stack modules: {len(out['stack_hits'])}; Application event: {'found' if out['event'] else 'unavailable'}")
     print(f"[triage] probable mod: {out['probable_mod']}; SKSE logs: {len(out['skse_logs'])}; Papyrus lines: {len(out['papyrus_tail'])}")
@@ -149,8 +148,7 @@ def _active_plugin_masters(ctx, culprit, match):
         item = visible.get(plugin.casefold())
         if item is None: return True, "DEPENDENCY_UNVERIFIED"
         try:
-            path = Path(item["path"])
-            with path.open("rb") as s: hdr = read_tes4(s, path.stat().st_size)
+            with (path := Path(item["path"])).open("rb") as s: hdr = read_tes4(s, path.stat().st_size)
         except (OSError, ValueError): return True, "DEPENDENCY_UNVERIFIED"
         if any(m.casefold() in own for m in hdr.get("masters", ())): return True, "MASTER_OF_ACTIVE_PLUGIN"
     return False, "NO_ACTIVE_PLUGIN_DEPENDENT"
@@ -174,8 +172,7 @@ def played_save_evidence(ctx):
     profile, marker = Path(ctx.profile_dir), Path(ctx.profile_dir) / ".modops-minimal-profile.json"
     try: installed = marker.stat().st_mtime
     except OSError: installed = None
-    try:
-        newer = sorted((p for p in (profile / "saves").rglob("*") if p.is_file() and p.suffix.casefold() == ".ess" and (installed is None or p.stat().st_mtime > installed)), key=lambda p: p.stat().st_mtime, reverse=True)
+    try: newer = sorted((p for p in (profile / "saves").rglob("*") if p.is_file() and p.suffix.casefold() == ".ess" and (installed is None or p.stat().st_mtime > installed)), key=lambda p: p.stat().st_mtime, reverse=True)
     except OSError: newer = []
     return {"played_save": bool(newer), "latest_save": str(newer[0]) if newer else None, "install_marker": str(marker) if installed is not None else None, "install_epoch": installed}
 def restore_command(snapshot): return f'python -B "{Path(__file__).with_name("modops.py")}" restore --snapshot "{snapshot}"' if snapshot else None
@@ -186,14 +183,12 @@ def play_crash_advice(ctx, culprit, *, snapshot=None, triage=None):
     print(f"[play] crash probable mod: {report['probable_mod']}; NO plugin auto-disabled; restore: {report['restore_command'] or 'no snapshot available'}")
     return report
 def quarantine(ctx, culprit, entries):
-    import modops
-    import modops_stability as st
+    import modops, modops_stability as st
     if (getattr(ctx, "_go_report", None) or {}).get("mode", getattr(ctx, "_launch_mode", "VERIFY")) != "VERIFY":
         return play_crash_advice(ctx, culprit, snapshot=getattr(ctx, "_go_rollback_snapshot", None))
     okay, reason = can_quarantine(ctx, culprit, entries)
     if not okay: return {"status": "REFUSED", "reason": reason, "mod": culprit}
-    enabled = st._enabled_mod_names(ctx.profile_dir)
-    if culprit not in enabled: return {"status": "ALREADY_DISABLED", "mod": culprit}
+    if culprit not in (enabled := st._enabled_mod_names(ctx.profile_dir)): return {"status": "ALREADY_DISABLED", "mod": culprit}
     snap = getattr(ctx, "_autodebug_snapshot", None) or modops.snapshot(ctx)
     st._quarantine(ctx, [culprit])
     st._set_mods(ctx, [x for x in enabled if x != culprit])
@@ -206,9 +201,7 @@ def quarantine(ctx, culprit, entries):
     cmd = restore_command(snap)
     print(f"[triage] auto-disabled {culprit}; snapshot: {snap}; restore: {cmd}")
     return {"status": "QUARANTINED", "mod": culprit, "reason": reason, "dropped_plugins": dropped, "snapshot": str(snap), "restore_command": cmd}
-SECTION_RE = re.compile(r"^([A-Z][A-Z ]+):\s*$")
-REGISTER_LABEL = re.compile(r"R[A-Z]{2}|R\d{1,2}[DWB]?|[ER]?FLAGS|XMM\d{1,2}|[CDEFGS]S")
+SECTION_RE, REGISTER_LABEL = re.compile(r"^([A-Z][A-Z ]+):\s*$"), re.compile(r"R[A-Z]{2}|R\d{1,2}[DWB]?|[ER]?FLAGS|XMM\d{1,2}|[CDEFGS]S")
 def section_header(line):
     """CrashLogger section name at column 0, or None; register labels such as RAX: never open a section."""
-    m = SECTION_RE.match(line)
-    return m.group(1) if m and not REGISTER_LABEL.fullmatch(m.group(1)) else None
+    return m.group(1) if (m := SECTION_RE.match(line)) and not REGISTER_LABEL.fullmatch(m.group(1)) else None

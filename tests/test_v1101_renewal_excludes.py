@@ -63,6 +63,15 @@ class RenewalExcludes(unittest.TestCase):
                 p.search(s)
         self.assertLess(time.process_time() - t, 1.5)
 
+    def test_run29d_scar_ae_support_orphan_dll(self):
+        import sys
+        sys.path.insert(0, str(CFG.parents[1] / "tools"))
+        import modops_sources
+        blocked = modops_sources.blocked_fn()
+        self.assertTrue(blocked({"modid": 77285, "name": "SCAR AE Support"}) and self.hit("SCAR AE Support"))
+        for s in ("BFCO - elden rim moveset collection (SCAR)", "For Honor in Skyrim (MCO I SCAR I BFCO)"):
+            self.assertFalse(self.hit(s) or blocked({"modid": 1, "name": s}), s)
+
 
 if __name__ == "__main__":
     unittest.main()

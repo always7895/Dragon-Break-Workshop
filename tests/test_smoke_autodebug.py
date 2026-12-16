@@ -260,3 +260,17 @@ class TriageAndWorldActivitySmoke(FakeMO2, unittest.TestCase):
             self.assertEqual(expected, r_w["status"], r_w)
             if expected == "PASS_UNATTENDED":
                 self.assertEqual((False, True), (r_w["verified"], r_w["process_alive"]))
+class DialogDllAttributionSmoke(FakeMO2, unittest.TestCase):
+    def test_dialog_dll_names_single_active_provider(self):
+        for mod, dll in (("SCAR AE Support", "SCAR.dll"), ("Other Mod", "Other.dll")):
+            (self.mo2 / "mods" / mod / "SKSE" / "Plugins").mkdir(parents=True)
+            (self.mo2 / "mods" / mod / "SKSE" / "Plugins" / dll).write_bytes(b"x")
+        self.ctx.profile_dir.mkdir(parents=True, exist_ok=True)
+        (self.ctx.profile_dir / "modlist.txt").write_text("+SCAR AE Support\n+Other Mod\n", encoding="utf-8")
+        one = [{"type": "DLL_DIALOG_MODULE", "mod": "SCAR AE Support"}]
+        triage = {"stack_hits": []}
+        self.assertEqual(("SCAR AE Support", one), (ad.select_evidence_culprit(self.ctx, triage, dialog_dlls=["SCAR", "scar.dll"]), triage["probable_reasons"]))
+        col = ad.collect(self.ctx, 0, event_reader=lambda s, *, runner: None, dump_finder=lambda *a, **k: None, papyrus_reader=lambda *a, **k: [], skse_reader=lambda *a, **k: [], dialog_dlls=["SCAR"])
+        self.assertEqual(("SCAR AE Support", one), (col["probable_mod"], col["probable_reasons"]))
+        for dlls in (["SCAR", "Other.dll"], ["ucrtbase.dll"], ["Ghost"], ["", " "]):
+            self.assertEqual("unknown", ad.select_evidence_culprit(self.ctx, {"stack_hits": []}, dialog_dlls=dlls), dlls)

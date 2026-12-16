@@ -387,7 +387,8 @@
     "39412": "Run 29 LEGACY_QUERY: Oblivion Camera SE AlternateConversationCamera.dll lacks SKSEPlugin_Version and collides with Alternate Conversation Camera",
     "34620": "Run 29 SUPERSEDED: author-marked (Outdated) Enigma Series AIO superseded by installed Enigma Remaster chapters",
     "47377": "Run 29 SUPERSEDED: author-marked (Redundant) Book Of The Wild Enigma C3 AIO superseded by installed Enigma Remaster chapters",
-    "135771": "Run 29 SUPERSEDED: author-marked (OLD) Tomato's PBR Whiterun"
+    "135771": "Run 29 SUPERSEDED: author-marked (OLD) Tomato's PBR Whiterun",
+    "77285": "Run 29d ORPHAN_DLL: SCAR AE Support ships SCAR.dll and Nemesis_Engine/mod/scar without base 72014 SCAR.esp, firing SCARActionData.cpp:102 ADXP_NPCNormalAttack modal dialog on NPC combat; BFCO Vanilla Attack NPC active"
   },
   "blocked_names": {
     "Map Marker Framework": "2.2.2 hook CTD",
@@ -424,6 +425,7 @@
     "^(?:Enhanced Volumetric Lighting and Shadows|EVLaS)\\b|\\b(?:requires?|needs)\\s+(?:EVLaS|Enhanced Volumetric Lighting and Shadows)\\b",
     "^Paraglider\\b[^\\n]{0,60}?\\b(?:no[- ]?esps?|esp[- ]?less|without (?:an?\\s+|the\\s+)?esp)\\b",
     "(?s:^(?!.*\\b(?:Kontrol|AE|1\\.6\\.\\d+|1\\.7\\.\\d+)\\b).*?\\bcontrol ?map(?:\\.txt)?\\b)",
-    "^hank's gamepad and controller fixes\\b"
+    "^hank's gamepad and controller fixes\\b",
+    "^SCAR AE Support\\b"
   ]
 }

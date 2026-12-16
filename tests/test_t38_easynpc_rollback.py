@@ -130,6 +130,32 @@ class RollbackTests(FakeMO2, unittest.TestCase):
         src = (ROOT / "tools/modops.py").read_text(encoding="utf-8")
         gate = src[src.index("def run_one_game_stage"):]
         self.assertTrue(gate.index("rollback_fresh_autogen(ctx, report, world)") < gate.index("raise ModopsError(modops_worldqa.crash_message(world))") and 'report["save_check"].get("status") == "FAIL"' in gate)
+    def provider(self, mod, dll, extra=""):
+        (self.mo2 / "mods" / mod / "SKSE" / "Plugins").mkdir(parents=True)
+        (self.mo2 / "mods" / mod / "SKSE" / "Plugins" / dll).write_bytes(b"x")
+        (self.profile / "modlist.txt").write_text(f"+EasyNPC Output\n+DynDOLOD Output - E115\n{extra}+Lux\n+{mod}\n", encoding="utf-8")
+    def test_dll_dialog_keeps_unimplicated_outputs(self):
+        self.provider("SCAR AE Support", "SCAR.dll")
+        ag.write_pending_lod(self.ctx, self.ctx._autogen_fresh)
+        world = {"status": "CRASH", "reason": "DLL_DIALOG", "dlls": ["SCAR"]}
+        self.assertEqual([], modops.rollback_fresh_autogen(self.ctx, {"save_check": {}}, world))
+        self.assertEqual(("+EasyNPC Output\n+DynDOLOD Output - E115\n+Lux\n+SCAR AE Support\n", "CURRENT", "CURRENT", ["EasyNPC Output", "DynDOLOD Output - E115"], False, True),
+                         ((self.profile / "modlist.txt").read_text(encoding="utf-8"), json.loads(self.easy_state.read_text(encoding="utf-8"))["status"], json.loads(self.lod_state.read_text(encoding="utf-8"))["status"],
+                          [r["mod"] for r in self.ctx._autogen_fresh], (self.profile / "modops-quarantine.json").exists(), (self.profile / ag.PENDING_LOD_FILE).exists()))
+        self.setUp()
+        (self.mo2 / "mods" / "TexGen Output").mkdir()
+        (tex := self.profile / "modops-texgen-auto.json").write_text('{"status": "CURRENT"}', encoding="utf-8")
+        ag.register_fresh_output(self.ctx, "TexGen Output", "lod", tex, "f3")
+        self.provider("DynDOLOD DLL NG", "DynDOLOD.dll", extra="+TexGen Output\n")
+        ag.write_pending_lod(self.ctx, self.ctx._autogen_fresh)
+        rows = modops.rollback_fresh_autogen(self.ctx, {"save_check": {}}, {"status": "CRASH", "reason": "DLL_DIALOG", "dlls": ["DynDOLOD"]})
+        self.assertEqual(({"DynDOLOD Output - E115", "TexGen Output"}, ["EasyNPC Output"], False, "CURRENT", "ROLLED_BACK"),
+                         ({r["mod"] for r in rows}, [r["mod"] for r in self.ctx._autogen_fresh], (self.profile / ag.PENDING_LOD_FILE).exists(), json.loads(self.easy_state.read_text(encoding="utf-8"))["status"], json.loads(tex.read_text(encoding="utf-8"))["status"]))
+        for dlls, save, dll in ((["Ghost"], {}, "SCAR.dll"), (["ucrtbase.dll"], {}, "ucrtbase.dll"), ([], {}, "SCAR.dll"), (["SCAR"], {"status": "FAIL", "reason": "X"}, "SCAR.dll")):
+            self.setUp()
+            self.provider("SCAR AE Support", dll)
+            rows = modops.rollback_fresh_autogen(self.ctx, {"save_check": save}, {"status": "CRASH", "reason": "DLL_DIALOG", "dlls": dlls})
+            self.assertEqual(({"EasyNPC Output", "DynDOLOD Output - E115"}, []), ({r["mod"] for r in rows}, self.ctx._autogen_fresh), dlls)
 class UiTreeEvidenceTests(unittest.TestCase):
     TREE = [{"depth": 0, "name": "Module Selection", "id": "", "type": "ControlType.Window", "class": "TfrmModuleSelect"}, {"depth": 1, "name": "OK", "id": "1", "type": "ControlType.Button", "class": "TButton", "enabled": False}]
     def test_ui_tree_evidence_normalize_and_ps1(self):

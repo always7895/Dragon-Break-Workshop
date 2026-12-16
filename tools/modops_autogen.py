@@ -41,8 +41,7 @@ def _ensure_dyndolod_wizard_ini(staged_dir: Path):
         updated.append(line)
     if changed: ini.write_text("".join(updated), encoding="utf-8", newline="")
 def stage_standalone_tool(ctx, exe):
-    exe = Path(exe)
-    source, target = exe.parent, Path(ctx.tools) / STAGED_TOOL_DIR
+    source, target = Path(exe).parent, Path(ctx.tools) / STAGED_TOOL_DIR
     target.mkdir(parents=True, exist_ok=True)
     for src in sorted(p for p in source.rglob("*") if p.is_file()):
         rel = src.relative_to(source)
@@ -52,7 +51,7 @@ def stage_standalone_tool(ctx, exe):
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(src, dst)
     _ensure_dyndolod_wizard_ini(target)
-    return target / exe.name
+    return target / Path(exe).name
 def mo2_launcher(ctx): return lambda exe, args: subprocess.Popen([str(ctx.mo2 / "ModOrganizer.exe"), "-p", ctx.profile, "run", "--arguments", subprocess.list2cmdline(args), str(exe)], cwd=ctx.mo2)
 def default_hooks(ctx):
     from modops_uia import UiaPowerShell
@@ -64,12 +63,10 @@ def hidden_outputs(tools): return [t["output_mod"] if isinstance(t, dict) else D
 def _enable_lod_mod(profile_dir: Path, mod_name: str):
     path = Path(profile_dir) / "modlist.txt"
     if not mod_name or not path.is_file(): return False
-    raw, key, changed = path.read_bytes(), mod_name.casefold(), False
+    raw, key, changed, out = path.read_bytes(), mod_name.casefold(), False, []
     text, bom = (raw[3:].decode("utf-8"), b"\xef\xbb\xbf") if raw.startswith(b"\xef\xbb\xbf") else (raw.decode("utf-8"), b"")
-    out = []
     for line in text.splitlines(keepends=True):
-        if line.rstrip(CRLF).startswith("-") and line.rstrip(CRLF)[1:].casefold() == key:
-            line, changed = "+" + line[1:], True
+        if line.rstrip(CRLF).startswith("-") and line.rstrip(CRLF)[1:].casefold() == key: line, changed = "+" + line[1:], True
         out.append(line)
     if changed: atomic_replace_bytes(path, bom + "".join(out).encode("utf-8"))
     return changed
@@ -155,8 +152,7 @@ def plugin_fingerprint(ctx, *, skip=None):
     skip = skip or (lambda _n: False)
     return sha256_text([[m, p.name, p.stat().st_size] for m in enabled_mods(ctx.profile_dir) if not skip(m) for p in _plugins(ctx.mo2 / "mods" / m)])
 def register_fresh_output(ctx, mod, kind, state_path, fingerprint):
-    rows = getattr(ctx, "_autogen_fresh", None)
-    if rows is None:
+    if (rows := getattr(ctx, "_autogen_fresh", None)) is None:
         rows = []
         try: ctx._autogen_fresh = rows
         except AttributeError: return
@@ -178,13 +174,11 @@ def quarantine_digest(folder):
     return ""
 def hashlib_sha256(path): return hash_file(path)
 def quarantine_outputs(ctx, mods):
-    path = Path(ctx.profile_dir) / "modops-quarantine.json"
-    data = read_state(path)
+    data = read_state(path := Path(ctx.profile_dir) / "modops-quarantine.json")
     for mod in mods: data[mod] = quarantine_digest(Path(ctx.mo2) / "mods" / mod)
     write_state(path, data)
 def unquarantine_outputs(ctx, mods):
-    path = Path(ctx.profile_dir) / "modops-quarantine.json"
-    data, keys = read_state(path), {str(m).casefold() for m in mods}
+    data, keys = read_state(path := Path(ctx.profile_dir) / "modops-quarantine.json"), {str(m).casefold() for m in mods}
     kept = {k: v for k, v in data.items() if str(k).casefold() not in keys}
     if kept != data: write_state(path, kept)
 def write_pending_lod(ctx, rows): write_state(Path(ctx.profile_dir) / PENDING_LOD_FILE, {"schema": "modops.autogen-fresh.v1", "rows": [dict(r) for r in rows]})
@@ -193,25 +187,22 @@ def clear_pending_lod(ctx):
     except OSError: pass
     if (rows := getattr(ctx, "_autogen_fresh", None)) is not None: rows[:] = [r for r in rows if r.get("kind") != "lod"]
 def recover_killed_lod(ctx):
-    path = Path(ctx.profile_dir) / "modops-lod-auto.json"
-    state = read_state(path)
-    if state.get("status") != "RUNNING": return []
+    if (state := read_state(path := Path(ctx.profile_dir) / "modops-lod-auto.json")).get("status") != "RUNNING": return []
     disabled = disable_partial_lod_chain(ctx)
     write_state(path, {**state, "status": "INTERRUPTED"})
     return disabled
 def load_pending_lod(ctx):
-    rows = [r for r in (read_state(Path(ctx.profile_dir) / PENDING_LOD_FILE).get("rows") or []) if isinstance(r, dict) and r.get("mod")]
-    if not rows: return []
+    if not (rows := [r for r in (read_state(Path(ctx.profile_dir) / PENDING_LOD_FILE).get("rows") or []) if isinstance(r, dict) and r.get("mod")]): return []
     if not lod_chain_state(ctx)["complete"]:
         disable_partial_lod_chain(ctx)
         clear_pending_lod(ctx)
         return []
     for r in rows: register_fresh_output(ctx, r["mod"], r.get("kind", "lod"), r.get("state_path", ""), r.get("fingerprint"))
     return rows
-def rollback_fresh_outputs(ctx, reason):
-    rows = list(getattr(ctx, "_autogen_fresh", None) or [])
-    done = []
-    for row in rows:
+def rollback_fresh_outputs(ctx, reason, *, keep=()):
+    rows, done = list(getattr(ctx, "_autogen_fresh", None) or []), []
+    kept = {str(m).casefold() for m in (keep or ()) if str(m).strip()}
+    for row in (r for r in rows if str(r["mod"]).casefold() not in kept):
         mod, sp = row["mod"], Path(row["state_path"])
         quarantine_outputs(ctx, [mod])
         disable_output(ctx, mod)
@@ -219,14 +210,13 @@ def rollback_fresh_outputs(ctx, reason):
         st.update(status="ROLLED_BACK", reason=reason, input_fingerprint=row.get("fingerprint") or st.get("input_fingerprint"))
         write_state(sp, st)
         done.append({"mod": mod, "kind": row.get("kind"), "status": "ROLLED_BACK", "reason": reason})
-    if rows: ctx._autogen_fresh = []
-    if any(r.get("kind") == "lod" for r in rows): clear_pending_lod(ctx)
+    if rows: ctx._autogen_fresh = [r for r in rows if str(r["mod"]).casefold() in kept]
+    if any(r.get("kind") == "lod" for r in done): clear_pending_lod(ctx)
     return done
 def _cached_sha(path, cache):
     st = os.stat(path)
     if (row := cache.get(str(path))) and row[0] == st.st_size and row[1] == st.st_mtime_ns: return row[2]
-    digest = sha256_bytes(Path(path).read_bytes())
-    cache[str(path)] = [st.st_size, st.st_mtime_ns, digest]
+    cache[str(path)] = [st.st_size, st.st_mtime_ns, digest := sha256_bytes(Path(path).read_bytes())]
     return digest
 def lod_skipped(name): return bool(OUTPUT_RE.match(name)) or bool(LOD_STRING_ONLY_RE.match(name)) or bool(LOD_TAIL_SKIP_RE.match(name))
 def _patch_rows(ctx, mod, plugins, cache):
@@ -267,8 +257,7 @@ def _catalogue_entries(ctx):
     data = read_json_or(cat, {}) if (cat := getattr(ctx, "catalogue", None)) else {}
     entries = data.get("entries") if isinstance(data, dict) else None
     return entries if isinstance(entries, list) else []
-def _is_dyndolod_standalone_entry(entry):
-    return entry.get("modid") == DYNDOLOD_STANDALONE_MODID or ("dyndolod" in str(entry.get("name", "")).casefold() and "standalone" in str(entry.get("name", "")).casefold())
+def _is_dyndolod_standalone_entry(entry): return entry.get("modid") == DYNDOLOD_STANDALONE_MODID or ("dyndolod" in str(entry.get("name", "")).casefold() and "standalone" in str(entry.get("name", "")).casefold())
 def _is_dyndolod_resources_entry(entry): return entry.get("modid") == DYNDOLOD_RESOURCES_MODID or "dyndolod resources" in str(entry.get("name", "")).casefold()
 def _version_key(version_str, name_str=""):
     text = str(version_str or "").strip()
@@ -354,9 +343,8 @@ def xlodgen_supports_terrain(exe_path):
     except OSError: return False
     return (b"TfrmLODGen" not in data and b"cbObjectsLOD" not in data) or b"cbTerrain" in data or b"Terrain LOD" in data
 def prepare_xlodgen(ctx, ensure_xedit):
-    target_dir = Path(ctx.tools) / "xlodgen"
-    target = target_dir / "xLODGen.exe"
-    target_dir.mkdir(parents=True, exist_ok=True)
+    target = Path(ctx.tools) / "xlodgen" / "xLODGen.exe"
+    target.parent.mkdir(parents=True, exist_ok=True)
     if not toolpins.matches("xlodgen", target): shutil.copy2(Path(ensure_xedit(ctx)), target)
     return toolpins.require("xlodgen", target)
 def ui_steps(tool, preset, worldspaces):
@@ -391,8 +379,7 @@ def build_lod_tools(ctx, automation, paths, work: Path, preset):
         tools.append(t)
     return tools
 def _reusable_tool_output(mods: Path, tool, fingerprint: str):
-    mod_name = resolve_output_mod(mods, tool["output_mod"])
-    folder = mods / mod_name
+    folder = mods / (mod_name := resolve_output_mod(mods, tool["output_mod"]))
     if not folder.is_dir() or not (rpath := folder / ".modops-autogen.json").is_file(): return None
     rec = read_state(rpath)
     if rec.get("schema") != "modops.lod-auto.v1" or rec.get("input_fingerprint") != fingerprint or rec.get("tool") != tool["key"]: return None

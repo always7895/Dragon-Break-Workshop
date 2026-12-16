@@ -943,6 +943,16 @@ class ProbeFlowSmoke(WorldQaSmoke):
         for exp_proof, exp_reason in ((proof, "QA_NATIVE_SESSION_EXPIRED"), (None, "QA_PLAYER_RESTORE_UNVERIFIED")):
             res = self._visual_run(camera_verdict=lambda g, **kw: {"status": "PASS"}, native_setup=lambda n, ep=exp_proof: (setattr(n.await_state, "side_effect", wq.NativeQAError("NATIVE_REPLY_TIMEOUT")), setattr(n, "session_expiry_restore", mock.Mock(return_value=ep))))
             self.assertEqual(("UNVERIFIED", exp_reason, False, exp_proof), (res["status"], res["reason"], "walk" in res, res["qa_equipment_restore"].get("native_session_expired")))
+    def test_combat_dll_dialog_skips_ui_qa(self):
+        import modops_autodebug, modops_combat_qa
+        dialog = lambda *a, **kw: (setattr(stability.skyrim_dll_dialog, "return_value", {"hwnd": 7}), kw["health_check"](), {"status": "UNVERIFIED", "reason": "GAME_HEALTH", "groups": []})[-1]
+        miss = lambda *a, **kw: {"status": "UNVERIFIED", "reason": "LIGHT_ATTACK_MISS", "groups": []}
+        for combat, crashed in ((dialog, True), (miss, False)):
+            ui, collect = [], mock.Mock(return_value={"probable_mod": "Bad Mod"})
+            with mock.patch.object(modops_combat_qa, "run_combat", side_effect=combat), mock.patch.object(modops_autodebug, "collect", collect):
+                res = self._visual_run(camera_verdict=lambda g, **kw: {"status": "PASS"}, ui_hook=ui.append)
+            if crashed: self.assertEqual(("CRASH", "DLL_DIALOG", [], False, ["Bad.dll"]), (res["status"], res["reason"], ui, "ui_qa" in res, collect.call_args.kwargs["dialog_dlls"]))
+            else: self.assertTrue(ui and "ui_qa" in res and "LIGHT_ATTACK_MISS" in res["reason"] and not collect.called, res.get("reason"))
 class StallEvidenceSmoke(WorldQaSmoke):
     def test_chord_interrupted_vs_refused(self):
         for fg, exp_scans, intr, skip_msg, has_err in (([4242, 4242, 999], [(0x1D, False), (0x1D, True)], True, "thread dump hotkey interrupted", True), ([999], [], False, "thread dump hotkey skipped", False)):

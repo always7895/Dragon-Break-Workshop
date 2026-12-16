@@ -3351,6 +3351,7 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
             import concurrent.futures, functools, modops_actions_extra, modops_models, modops_uiqa, modops_vision
             from modops_uiqa import camera_group_verdict, ui_verdict
             res["extra_actions"] = modops_actions_extra.run_extra(ui_sender, native, capture=ui_cap, health_check=check, window_state=win_hung)
+            if res["reason"] is not None or check(): return
             res["face_discoloration_fix"] = combat_qa.face_fix_check(ctx.profile_dir)
             if smoke: res["combat_qa"] = {"status": "SKIPPED_SMOKE", "reason": "SMOKE_PROFILE"}
             else:
@@ -3379,9 +3380,10 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
                 def combat_cap(label):
                     with pause_perf(): return ui_cap(label)
                 res["combat_qa"] = combat_qa.run_combat(ui_sender, native, capture=combat_cap, health_check=check, window_state=win_hung, perf_pause=pause_perf)
-                perf_request("perf_stop")
                 perf_running = False
                 mark("combat_end")
+                if res["reason"] is not None or check(): return  # a crash or DLL dialog already failed the run
+                perf_request("perf_stop")
                 evidence["world_run_s_at_combat_end"] = round(since_launch(), 1)
                 if since_launch() > AUTOSAVE_TIMER_WARN_S: evidence["autosave_timer_warning"] = "world ran past %d s before the walk" % AUTOSAVE_TIMER_WARN_S
             judge_frame = functools.partial(modops_vision.judge, listing=modops_models.detect(profile_dir=ctx.profile_dir))
@@ -3687,7 +3689,7 @@ def live_world_probe(ctx, *, walk_seconds=WALK_SECONDS, idle_seconds=IDLE_SECOND
                 if res.get("status") == "CRASH":
                     import modops_autodebug
                     start = res.get("evidence", {}).get("launched_at")
-                    res["triage"] = modops_autodebug.collect(ctx, dt.datetime.fromisoformat(start).timestamp() if start else launch_before_run, crash_mapping=res.get("crash"))
+                    res["triage"] = modops_autodebug.collect(ctx, dt.datetime.fromisoformat(start).timestamp() if start else launch_before_run, crash_mapping=res.get("crash"), **({"dialog_dlls": res["dlls"]} if res.get("dlls") else {}))
                     res["probable_mod"] = res["triage"]["probable_mod"]
     finally:
         try:

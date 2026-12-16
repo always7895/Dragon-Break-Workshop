@@ -4114,10 +4114,22 @@ def _announce_final_verify(ctx):
         try: _persist_go_report(ctx)
         except (OSError, ValueError, TypeError) as exc: print("[verify] early report write failed: " + type(exc).__name__)
 def rollback_fresh_autogen(ctx, report, world):
-    import modops_autogen
-    if not list(getattr(ctx, "_autogen_fresh", None) or []): return []
-    save = report.get("save_check") or {}
-    report["autogen_rollback"] = (rows := modops_autogen.rollback_fresh_outputs(ctx, (f"VERIFY_{world.get('status')}:{world.get('reason') or ''}" + (f"; save-check {save.get('reason')}" if save.get("status") == "FAIL" else ""))))
+    import modops_autodebug, modops_autogen
+    if not (fresh := list(getattr(ctx, "_autogen_fresh", None) or [])): return []
+    save, keep = report.get("save_check") or {}, set()
+    keys = {(k if k.endswith(".dll") else k + ".dll") for d in (world.get("dlls") or ()) if (k := str(d).strip().casefold())}
+    dialog = world.get("status") == "CRASH" and world.get("reason") == "DLL_DIALOG" and save.get("status") != "FAIL" and keys
+    providers = modops_autodebug._providers(ctx) if dialog else {}
+    if dialog and all(k in providers and k not in modops_autodebug.SYSTEM_DLLS for k in keys):  # every named DLL maps to an active mod: keep outputs it cannot implicate
+        culprits, stems = {providers[k].casefold() for k in keys}, {k[:-4] for k in keys if len(k) > 4}
+        def implicated(r):
+            rm, sp = str(r.get("mod", "")).casefold(), Path(ctx.mo2) / "mods" / str(r.get("mod", "")) / "SKSE" / "Plugins"
+            return rm in culprits or any(p.name.casefold() in keys for p in sp.glob("*.dll")) or any(s in rm or s in str(r.get("kind", "")).casefold() for s in stems)
+        hits = [r for r in fresh if implicated(r)]
+        lod = any(r.get("kind") == "lod" for r in hits)  # never leave a partial LOD chain behind
+        keep = {str(r["mod"]) for r in fresh if r not in hits and not (lod and r.get("kind") == "lod")}
+        for r in (r for r in fresh if str(r["mod"]) in keep): print(f"[autogen] kept {r['mod']} ({r.get('kind')}): DLL_DIALOG attributed to {', '.join(sorted({providers[k] for k in keys}))}")
+    report["autogen_rollback"] = (rows := modops_autogen.rollback_fresh_outputs(ctx, (f"VERIFY_{world.get('status')}:{world.get('reason') or ''}" + (f"; save-check {save.get('reason')}" if save.get("status") == "FAIL" else "")), keep=keep))
     for row in rows: print(f"[autogen] rolled back {row['mod']} ({row['kind']}): {row['reason']}; quarantined until its inputs change")
     return rows
 def verify_crash_diagnosis(ctx, report, since=None):
