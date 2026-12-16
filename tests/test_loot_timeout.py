@@ -107,6 +107,26 @@ class LootTimeoutRegression(FakeMO2, unittest.TestCase):
         for res in (bare, gone): self.assertEqual(("FALLBACK", "UNCHANGED_UNVERIFIED"), (res["status"], res["reason_code"]))
         self.assertTrue(bad["status"] == "FALLBACK" and "exited 1" in bad["reason"] and "completion_evidence" not in bad)
 
+    def test_ambiguous_load_order_dialog_does_not_kill_a_finishing_sort(self):
+        data, out_file = self.base / "ld-ambig", self.ctx.tools / "loot-view/appdata/plugins.txt"
+        amb = {"pid": 4300, "exe": "LOOT.exe", "title": "Ambiguous load order detected", "class": "Qt6111QWindowIcon", "modal": False, "visible": True}
+        log, polls = data / "LOOTDebugLog.txt", []
+        def communicate(timeout=None):
+            polls.append(timeout)
+            if len(polls) == 1:
+                log.write_text("[info] Checking that the current install is valid\n[info]: Beginning sorting operation.\n", encoding="utf-8")
+                raise subprocess.TimeoutExpired("LOOT", timeout)
+            with log.open("a", encoding="utf-8") as h: h.write("[info] Sorting operation complete.\n")
+            out_file.write_bytes(out_file.read_bytes())  # LOOT applies the sorted order and quits
+            return "", ""
+        data.mkdir()
+        proc = mock.Mock(pid=4300, returncode=0, communicate=mock.Mock(side_effect=communicate))
+        with mock.patch.object(stability, "ensure_loot_data", return_value=data), mock.patch.object(stability, "_loot_windows", return_value=[amb]), \
+             mock.patch.object(stability, "terminate_tree", return_value=SimpleNamespace(returncode=0)) as killed:
+            res = stability.loot_sort(self.ctx, exe=self.base / "LOOT.exe", runner=lambda *a, **k: proc, order_digest=lambda _: "unchanged", clock=iter(range(0, 100, 2)).__next__)
+        self.assertEqual(("PASS", "verified_loot_debug_marker", 2, False, False), (res["status"], res["completion_evidence"], len(polls), killed.called, "stop_signal" in res))
+        self.assertIsNone(stability._loot_stop_signal(data, [amb]))
+
     def test_early_stop_signals_modals_stale_logs_and_cleanup_errors(self):
         d2 = self.base / "loot-data"
         d2.mkdir()

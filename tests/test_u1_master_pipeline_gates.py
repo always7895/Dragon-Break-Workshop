@@ -150,7 +150,7 @@ class RuntimeBlocklistTests(FakeMO2, unittest.TestCase):  # GAP-4a, GAP-10
 
     def test_blocked_modids_and_names_never_curate_or_enable(self):
         cfg = json.loads(src.RENEWAL_SLOTS_FILE.read_text(encoding="utf-8"))
-        self.assertTrue({"166751", "97221", "175514", "71123", "63725", "145164", "152794", "52963", "44010", "86467", "21703", "34148", "39412"} <= set(cfg["blocked_modids"]) and all(cfg["blocked_modids"].values()))
+        self.assertTrue({"166751", "97221", "175514", "71123", "63725", "145164", "152794", "52963", "44010", "86467", "21703", "34148", "39412", "34620", "47377", "135771"} <= set(cfg["blocked_modids"]) and all(cfg["blocked_modids"].values()))
         blocked = src.blocked_fn()
         for e, want in (({"modid": 166751}, True), ({"modid": 12604}, False), ({"name": "steel oath", "modid": None}, True),
                         ({"repo": "Exit-9B/MapMarkerFramework"}, True), ({"name": "Steel Oath Patch"}, False), ({}, False)):

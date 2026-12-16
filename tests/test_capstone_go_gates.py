@@ -102,7 +102,7 @@ class CapstoneGoGates(FakeMO2, unittest.TestCase):
         self.assertIsInstance(exc, Stop)
         self.assertEqual(["deleted", "texture", "capacity"], self.calls)
         mark.assert_not_called()  # tex_mark stays None so go_texture_refresh rescans after generate
-        for name, rows, outside, found in (("mixed", [self.entry("A"), pgo], 51, True), ("no pgpatcher", [self.entry("A"), pgo], 7, False), ("no output", [self.entry("A")], 7, True)):
+        for name, rows, outside, found in (("mixed", [self.entry("A"), pgo], 51, True), ("no pgpatcher", [self.entry("A"), pgo], 7, False), ("no output", [self.entry("A")], 7, True), ("disabled output", [self.entry("A"), dict(pgo, enabled=False)], 7, True)):
             with self.subTest(name):
                 exc, _ = run(rows, outside, 7, found)
                 self.assertIsInstance(exc, modops.ModopsError)

@@ -781,13 +781,11 @@ def _loot_qt_dialog(win):
     return win.get("visible") is True and title and title.casefold() != "loot" and str(win.get("exe", "")).casefold() == "loot.exe" and klass.startswith("qt") and "qwindow" in klass
 def _loot_tail_bytes(log, nbytes):
     with log.open("rb") as s:
-        s.seek(0, 2)
-        size = s.tell()
-        start = max(0, size - nbytes)
-        s.seek(start)
+        size = s.seek(0, 2)
+        s.seek(start := max(0, size - nbytes))
         return size, start, s.read()
 def _loot_stop_signal(data, windows, state=None):
-    log = data / "LOOTDebugLog.txt"
+    log, ambig = data / "LOOTDebugLog.txt", None
     tail = _try(lambda: _loot_tail_bytes(log, 512 * 1024), None, OSError) if log.is_file() else None
     lines = tail[2].decode("utf-8-sig", "replace").splitlines() if tail else []
     for l in reversed(lines):
@@ -795,15 +793,17 @@ def _loot_stop_signal(data, windows, state=None):
     for win in windows:
         title = str(win.get("title", ""))
         if LOOT_CANCEL_TEXT in title.casefold(): return {"source": "window", "message": title[:500]}
-        if win.get("visible") and (win.get("modal") or _loot_qt_dialog(win)): return {"source": "blocking_modal", "message": title[:500], "pid": win.get("pid"), "class": win.get("class")}
-    if state is not None and tail:
-        # LOOT 0.29 cancels silently after install checks: a quiet log there is a stall
+        if win.get("visible") and (win.get("modal") or _loot_qt_dialog(win)):
+            sig = {"source": "blocking_modal", "message": title[:500], "pid": win.get("pid"), "class": win.get("class")}
+            if title.strip().casefold() != "ambiguous load order detected": return sig
+            ambig = ambig or sig  # LOOT 0.29 --auto-sort keeps sorting behind it, then applies and quits
+    if state is not None and (tail or ambig):  # LOOT 0.29 cancels silently after install checks: a quiet log there is a stall
         checked = bool(state.get("checked")) or any(LOOT_INSTALL_CHECK.casefold() in l.casefold() for l in lines)  # latched: a 512 KB tail can roll past it
         done = bool(state.get("sorted")) or any(m in l for m in LOOT_SORT_COMPLETE_MARKERS for l in lines)
         state["checked"], state["sorted"] = checked, done
-        stalled = checked and not done
-        state["idle"], state["size"] = (state.get("idle", 0) + 1 if state.get("size") == tail[0] else 1) if stalled else 0, tail[0]
-        if state["idle"] >= LOOT_STALL_POLLS: return {"source": "log_no_sort", "message": "LOOT stopped after install checks without sorting (auto-sort cancelled; see old_messages.json)"}
+        tag = (sz := tail[0] if tail else -1, checked and not done)
+        state["idle"], state["size"], state["tag"] = (state.get("idle", 0) + 1 if state.get("tag") == tag else 1) if (tag[1] or ambig) else 0, sz, tag
+        if state["idle"] >= LOOT_STALL_POLLS: return ambig or {"source": "log_no_sort", "message": "LOOT stopped after install checks without sorting (auto-sort cancelled; see old_messages.json)"}
     return None
 def _loot_order_digest(path): return hash_file(path) if path.is_file() else None
 def _enum_windows(fn):
@@ -897,7 +897,7 @@ def _loot_build_view(ctx, root):
         if ctx.game and (src := ctx.game / fn).is_file(): _loot_link(src, game / fn)
     copied += _loot_link_requirement_files(ctx, game, data)
     seed = "".join(("*" if n.casefold() in active else "") + n + "\r\n" for n in names).encode("cp1252", "replace")
-    (appdata / "plugins.txt").write_bytes(seed)
+    atomic_replace_bytes(appdata / "plugins.txt", seed, durable=True)
     return {"root": root, "game": game, "appdata": appdata, "names": names, "seed": seed, "implicit": implicit, "copied_instead_of_linked": copied}
 def _loot_apply_order(ctx, view):
     implicit = {n.casefold() for n in view["implicit"]}

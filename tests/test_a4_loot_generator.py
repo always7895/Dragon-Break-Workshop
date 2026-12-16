@@ -60,6 +60,44 @@ class LootErrorStopTests(FakeMO2, unittest.TestCase):
         self.log.unlink()
         self.assertEqual([None] * n, self._polls(n))
 
+    def test_ambiguous_load_order_dialog_waits_for_sort_and_fails_only_on_stall(self):
+        n, amb = stability.LOOT_STALL_POLLS, {"pid": 4300, "exe": "LOOT.exe", "title": "Ambiguous load order detected", "class": "Qt6111QWindowIcon", "modal": False, "visible": True}
+        def polls(k, wins, st=None, grow=""):
+            st, out = {} if st is None else st, []
+            for _ in range(k):
+                out.append(stability._loot_stop_signal(self.data, wins, st))
+                if grow:
+                    with self.log.open("a", encoding="utf-8") as h: h.write(grow)
+            return out
+        self.log.write_text(LOG_OK + "[22:48:14.0] [info]: Beginning sorting operation.\n", encoding="utf-8")  # (a) LOOT keeps sorting behind the dialog
+        self.assertEqual([None] * (n + 2), polls(n + 2, [amb], grow="[22:48:15.0] [trace]: sorting\n"))
+        self.assertIsNone(stability._loot_stop_signal(self.data, [amb]))
+        pre, mid, post = "[22:48:12.2] [debug]: Parsing the prelude and masterlist.\n", LOG_OK, LOG_OK + "[22:48:20.0] [info]: Sorting operation complete.\n"
+        for text in (None, pre, mid, post):  # (b) missing log, pre-check, mid-sort, post-sort error dialog keeping LOOT open
+            self.log.unlink(missing_ok=True)
+            if text: self.log.write_text(text, encoding="utf-8")
+            *early, last = polls(n, [amb])
+            self.assertEqual(([None] * (n - 1), "blocking_modal", "Ambiguous load order detected", 4300), (early, last["source"], last["message"], last["pid"]))
+            self.assertEqual("log_no_sort" if text == mid else None, (polls(n, [])[-1] or {}).get("source"))  # counterexample: without the dialog only mid-sort stalls
+        self.log.write_text(pre, encoding="utf-8")  # (c) dialog closes before the stall limit: idle resets
+        st = {}
+        self.assertEqual([None] * (n - 1), polls(n - 1, [amb], st))
+        self.assertEqual(([None] * (n + 2), 0), (polls(n + 2, [], st), st["idle"]))
+        line = "[22:48:13.0] [trace]: Checking that the current install is valid\n"
+        self.log.write_text(line.replace("Checking", "Xhecking"), encoding="utf-8")  # (d) same-size in-place overwrite flips checked
+        st = {}
+        self.assertEqual([None] * (n - 1), polls(n - 1, [amb], st))
+        size = self.log.stat().st_size
+        self.log.write_text(line, encoding="utf-8")
+        self.assertEqual((size, None, 1, True), (self.log.stat().st_size, stability._loot_stop_signal(self.data, [], st), st["idle"], st["checked"]))
+        *early, last = polls(n - 1, [], st)
+        self.assertEqual(([None] * (n - 2), "log_no_sort"), (early, last["source"]))
+        tips = dict(amb, title="First-Time Tips")
+        err = {"pid": 4301, "exe": "LOOT.exe", "title": "Error", "class": "#32770", "modal": True, "visible": True}
+        for wins, want in (([amb, tips], "First-Time Tips"), ([tips, amb], "First-Time Tips"), ([amb, err], "Error"), ([err, amb], "Error")):  # (e) any other modal fails on poll 1
+            self.assertEqual(("blocking_modal", want), tuple(stability._loot_stop_signal(self.data, wins, {})[k] for k in ("source", "message")))
+            self.assertEqual(want, stability._loot_stop_signal(self.data, wins)["message"])
+
     def test_sort_fails_fast_on_a_stalled_log_not_after_1800s(self):
         proc, calls = mock.Mock(pid=5, wait=mock.Mock(return_value=0)), []
         proc.poll.side_effect = [None, 0]
