@@ -90,6 +90,24 @@ class CapstoneGoGates(FakeMO2, unittest.TestCase):
         self.assertIsInstance(exc, Stop)
         self.assertEqual(["deleted", "texture", "capacity"], self.calls)
 
+    def test_purple_gate_defers_pgpatcher_only_until_generate(self):
+        pgo = self.entry("PGPatcher Output", kind="generated")
+        def run(rows, outside, pg, found):
+            self.calls = []
+            tex = {"status": "COMPLETE", "purple_gate": "FAIL", "purple_outside_allowlist": outside, "purple_pgpatcher": pg}
+            with mock.patch.object(modops, "_go_mark") as mark:
+                exc, _ = self.go(rows, progressive=False, texture=tex, extra=(mock.patch.object(modops, "find_pgpatcher", return_value=self.base / "PGPatcher.exe" if found else None),))
+            return exc, mark
+        exc, mark = run([self.entry("A"), pgo], 7, 7, True)
+        self.assertIsInstance(exc, Stop)
+        self.assertEqual(["deleted", "texture", "capacity"], self.calls)
+        mark.assert_not_called()  # tex_mark stays None so go_texture_refresh rescans after generate
+        for name, rows, outside, found in (("mixed", [self.entry("A"), pgo], 51, True), ("no pgpatcher", [self.entry("A"), pgo], 7, False), ("no output", [self.entry("A")], 7, True)):
+            with self.subTest(name):
+                exc, _ = run(rows, outside, 7, found)
+                self.assertIsInstance(exc, modops.ModopsError)
+                self.assertNotIn("capacity", self.calls)
+
     # 4. compat-patches error rows
     def compat(self, rows):
         self.ctx.profile_dir.mkdir(parents=True, exist_ok=True)

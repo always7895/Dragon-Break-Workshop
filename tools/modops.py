@@ -4480,8 +4480,8 @@ def run_go(args):
         if (dfr := getattr(ctx, "_go_deferred", None)): write_json(szp, {**load_json(szp), "deferred": len(dfr), "deferred_names": dfr})
         go_deleted_records_gate(ctx)  # before texture QA and LOOT
         _timing(ctx, "texture_qa")
-        _req((tex_rep := run_texture_qa(ctx, entries, changed_mods=touched)).get("purple_gate") != "FAIL", f"purple texture gate FAIL ({tex_rep.get('purple_outside_allowlist', 0)} winning meshes outside allowlist); see modops-textures.json")
-        tex_mark = _go_mark(ctx, entries) if tex_rep.get("status") == "COMPLETE" else None  # a partial or failed first pass is always redone
+        _req((tex_rep := run_texture_qa(ctx, entries, changed_mods=touched)).get("purple_gate") != "FAIL" or (bool(pg := tex_rep.get("purple_pgpatcher")) and tex_rep.get("purple_outside_allowlist") == pg and any("pgpatcher output" in e["name"].casefold() for e in entries if e.get("enabled", True)) and find_pgpatcher(ctx) is not None), f"purple texture gate FAIL ({tex_rep.get('purple_outside_allowlist', 0)} winning meshes outside allowlist); see modops-textures.json")
+        tex_mark = _go_mark(ctx, entries) if tex_rep.get("status") == "COMPLETE" and tex_rep.get("purple_gate") == "PASS" else None  # a partial or failed first pass is always redone
         refresh_grass()
         print("[capacity] 254 full / 4096 light; flag only safe ESPs")
         cap=capacity(ctx,fix=True)

@@ -374,7 +374,18 @@
     "28463": "C6 GATE: G5_NO_GAME_PAYLOAD",
     "31989": "C6 INSTALL: FOMOD references missing payload (Aimed Spell); archive cannot install",
     "35068": "C6 INSTALL: FOMOD references missing payload (no folder); archive cannot install",
-    "144810": "C6 ORPHAN_ASSET: textures/upotion base (Mega Dynamic Potions Replacer) missing (112 purple meshes)"
+    "144810": "C6 ORPHAN_ASSET: textures/upotion base (Mega Dynamic Potions Replacer) missing (112 purple meshes)",
+    "145164": "Run 29 ORPHAN_ASSET: base 56098 Redbag's Falkreath missing (27 purple meshes)",
+    "152794": "Run 29 ORPHAN_ASSET: base 31679 Vanilla Armor Replacer missing (9 purple meshes)",
+    "52963": "Run 29 ORPHAN_ASSET: base 42510 Rodryk's Dragon Bridge missing (5 purple meshes)",
+    "44010": "Run 29 ORPHAN_ASSET: base 42602 Eating Animations and Sounds SE missing (3 purple meshes)",
+    "86467": "Run 29 HEADER_BAD: PowerAttackKey.dll declared runtimes exclude 1.7.104; One Click Power Attack NG active",
+    "21703": "Run 29 LEGACY_QUERY: GlowBeGoneSSE.dll lacks SKSEPlugin_Version; superseded by Glow Be Gone - SkyPatcher",
+    "34148": "Run 29 LEGACY_QUERY: GlowBeGoneSSE.dll lacks SKSEPlugin_Version; superseded by Glow Be Gone - SkyPatcher",
+    "39412": "Run 29 LEGACY_QUERY: Oblivion Camera SE AlternateConversationCamera.dll lacks SKSEPlugin_Version and collides with Alternate Conversation Camera",
+    "34620": "Run 29 SUPERSEDED: author-marked (Outdated) Enigma Series AIO superseded by installed Enigma Remaster chapters",
+    "47377": "Run 29 SUPERSEDED: author-marked (Redundant) Book Of The Wild Enigma C3 AIO superseded by installed Enigma Remaster chapters",
+    "135771": "Run 29 SUPERSEDED: author-marked (OLD) Tomato's PBR Whiterun"
   },
   "blocked_names": {
     "Map Marker Framework": "2.2.2 hook CTD",
