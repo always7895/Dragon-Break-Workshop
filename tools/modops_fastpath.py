@@ -8,7 +8,7 @@ SCHEMA, RECEIPT, DELETED_RECORDS_REPORT = "modops.go-fastpath.v2", "modops-go-fa
 KEY_FIELDS = ("vfs_merkle_root", "load_order_sha256", "config_watch_sha256", "ini_bundle_sha256")
 CONFIG_GLOBS, DATA_GLOBS = ("tools/*.json", "settings-surface/*.json"), ("SKSE/Plugins/**/*", "MCM/**/*", "McmRecorder/*.json", "McmRecorder/*/*.json")
 RUNTIME_EXTS = (".log", ".dmp", ".tmp")  # written in-game (SKSE logs, dumps): never part of the L2 key
-RUNTIME_SUFFIXES = RUNTIME_EXTS + ("_questcache.json",)  # SKSE plugin caches (SmartTalk_QuestCache.json) rewritten in-game
+RUNTIME_SUFFIXES = RUNTIME_EXTS + ("_questcache.json", ".decomp", ".decomp.lock", "/fasterfilecopy_cache/warm_priority.txt", "/logwatcher/watch/watchreport.csv", "/recast/state/applied.bin", "/recast/state/patch-cache.bin", "/wearablelanternsdata/startup_test_file.json")  # SKSE plugin caches and state rewritten in-game
 def digest(path): return hash_file(path)
 def _safe_file(path):
     p = Path(path)
@@ -16,7 +16,7 @@ def _safe_file(path):
 def config_watch(ctx):
     out = {f"ini/{p.name}": p for p in sorted(ctx.profile_dir.glob("*.ini")) if p.is_file()}
     for label, base in (("config", Path(__file__).resolve().parents[1] / "config"), ("data", ctx.game / "Data"), ("overwrite", ctx.mo2 / "overwrite")):
-        out.update((f"watch/{label}/{p.relative_to(base).as_posix()}", p) for g in (CONFIG_GLOBS if label == "config" else DATA_GLOBS) for p in sorted(base.glob(g)) if p.is_file() and not p.name.casefold().endswith(RUNTIME_SUFFIXES))
+        out.update((f"watch/{label}/{rel}", p) for g in (CONFIG_GLOBS if label == "config" else DATA_GLOBS) for p in sorted(base.glob(g)) if p.is_file() and not ("/" + (rel := p.relative_to(base).as_posix())).casefold().endswith(RUNTIME_SUFFIXES))
     return out
 def _field(name):
     if name in ("profile/modlist.txt", "profile/plugins.txt"): return "load_order_sha256"

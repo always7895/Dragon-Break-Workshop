@@ -133,6 +133,7 @@ class E1FinalVerify(TempCase):
             verdict.update(status="FAIL", problems=["ORDER_DRIFT: x"])
             self.assertRaisesRegex(modops.ModopsError, "ORDER_DRIFT", lambda: modops._post_lod_gates(ctx, lambda c, fix: {"over_capacity": False}))
         self.assertEqual("FAIL", json.loads((ctx.profile_dir / "modops-lod-gates.json").read_text())["status"])
+        self.assertEqual([{"over_capacity": False}] * 2, [json.loads((ctx.profile_dir / n).read_text()) for n in ("modops-capacity-post-lod.json", "modops-capacity.json")])  # doctor reads the post-LOD result
         ctx2 = make_ctx(self.root)
         (ctx2.profile_dir / "modops-lod-gates.json").write_text("{}", encoding="utf-8")
         with _stack([mock.patch.object(modops, "require_valid_load_order", side_effect=modops.ModopsError("plugin DynDOLOD.esp loads after ModOps - CHT Fill.esp, which masters it")), mock.patch.object(modops, "_lod_order_inputs", lambda c: (lambda n: False, [], lambda n: [])), mock.patch.object(modops, "_esl_lookup", lambda c: (lambda n: False, {})), mock.patch("modops_autogen.lod_fingerprint", lambda c: "fp"), mock.patch("modops_lod.post_lod_report", lambda *a, **k: {"status": "PASS", "problems": [], "fingerprint": "fp"})]):

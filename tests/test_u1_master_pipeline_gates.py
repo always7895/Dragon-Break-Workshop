@@ -160,6 +160,16 @@ class RuntimeBlocklistTests(FakeMO2, unittest.TestCase):  # GAP-4a, GAP-10
         rows = (self.ctx.profile_dir / "modlist.txt").read_text(encoding="utf-8").splitlines()
         self.assertTrue("-dMenu NG" in rows and "+Keep Me" in rows, rows)
 
+    def test_run29c_input_hijack_orphan_and_superseded_mods_are_excluded(self):
+        cfg = json.loads(src.RENEWAL_SLOTS_FILE.read_text(encoding="utf-8"))
+        self.assertTrue({"60878", "168593", "86467"} <= set(cfg["blocked_modids"]))
+        self.assertNotIn("One Click Power Attack NG active", cfg["blocked_modids"]["86467"])
+        pats = src._excl(cfg, [{"name": "BFCO - Attack Behavior Framework 3.100.11", "enabled": True}])
+        for name, bad in (("One Click Power Attack NG", True), ("One Click Power Attack", True), ("(Superseded) Leviathan Animations - Sprint", True),
+                          ("First Person Combat Animations Overhaul (superceded)", True), ("BFCO - Attack Behavior Framework 3.100.11", False),
+                          ("Witcher-Style Power Attack Animation", False), ("Leviathan Animations II - Sprint 2.4", False)):
+            with self.subTest(name): self.assertEqual(bad, any(p.search(name) for p in pats))
+
 
 SP = "SKSE/Plugins/SkyPatcher/weapons/WACCF.ini"
 

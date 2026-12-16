@@ -1114,6 +1114,29 @@ class FastpathRuntimeCacheTests(unittest.TestCase):
             (plugins / "SmartTalk_QuestCache.json").write_text('{"rewritten": true}', encoding="utf-8")  # a crash mid-run leaves it changed
             self.assertEqual(before, {k for k in modops_fastpath.config_watch(ctx) if k.startswith("watch/overwrite/")})
 
+    def test_run29c_skse_runtime_caches_skip_fastpath_and_run_fingerprint(self):
+        runtime = ("FasterFileCopy_cache/Skyrim - Textures0.bsa.decomp", "FasterFileCopy_cache/Skyrim - Textures0.bsa.decomp.lock", "FasterFileCopy_cache/warm_priority.txt",
+                   "LogWatcher/Watch/WatchReport.csv", "Recast/State/applied.bin", "Recast/State/patch-cache.bin", "WearableLanternsData/startup_test_file.json", "SmartTalk_QuestCache.json")
+        kept = ("Kept.json", "LogWatcher/Settings/LogWatcherSettings.json", "warm_priority.txt")
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            ctx = SimpleNamespace(profile_dir=base / "profile", game=base / "game", mo2=base / "mo2")
+            plugins = ctx.mo2 / "overwrite" / "SKSE" / "Plugins"
+            for d in (ctx.profile_dir, ctx.game / "Data", plugins): d.mkdir(parents=True)
+            (ctx.profile_dir / "modlist.txt").write_text("", encoding="utf-8")
+            for rel in runtime + kept: (plugins / rel).parent.mkdir(parents=True, exist_ok=True) or (plugins / rel).write_text("{}", encoding="utf-8")
+            watch = lambda: {k for k in modops_fastpath.config_watch(ctx) if k.startswith("watch/overwrite/")}
+            self.assertEqual({"watch/overwrite/SKSE/Plugins/" + r for r in kept}, before := watch())
+            fp = modops.run_input_fingerprint(ctx)
+            self.assertIsNotNone(fp)
+            for rel in runtime: (plugins / rel).write_text('{"rewritten in game": true}', encoding="utf-8")
+            (plugins / "FasterFileCopy_cache/Skyrim - Meshes0.bsa.decomp").write_bytes(b"new cache")
+            self.assertEqual((before, fp), (watch(), modops.run_input_fingerprint(ctx)))
+            for rel in kept:
+                with self.subTest(rel):
+                    (plugins / rel).write_text('{"changed": ' + str(len(rel)) + "}", encoding="utf-8")
+                    self.assertNotEqual(fp, (fp := modops.run_input_fingerprint(ctx)))
+
 class BarePcAndHostHookTests(unittest.TestCase):
     def setUp(self): fresh.FreshBootstrapOffline.setUp(self)
     seed_skse = fresh.FreshBootstrapOffline.seed_skse

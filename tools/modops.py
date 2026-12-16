@@ -22,12 +22,7 @@ RUNTIME = "1.7.104"
 NEXUS_GAME = 1704
 NEXUS_API = "https://api.nexusmods.com/v2/graphql"
 GITHUB_API = "https://api.github.com"
-DOWNLOAD_HOSTS = (
-    "github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com",
-    "raw.githubusercontent.com", "codeload.github.com", "gitlab.com", "codeberg.org",
-    "sourceforge.net", "downloads.sourceforge.net", "www.moddb.com", "media.moddb.com",
-    "huggingface.co", "cdn-lfs.hf.co", "edge.forgecdn.net", "drive.usercontent.google.com",
-)
+DOWNLOAD_HOSTS = ("github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com", "raw.githubusercontent.com", "codeload.github.com", "gitlab.com", "codeberg.org", "sourceforge.net", "downloads.sourceforge.net", "www.moddb.com", "media.moddb.com", "huggingface.co", "cdn-lfs.hf.co", "edge.forgecdn.net", "drive.usercontent.google.com")
 SEVEN_ZIP = {"version": "26.06", "url": "https://github.com/ip7z/7zip/releases/download/26.06/7z2606-extra.7z", "sha256": "396c180f12d2247c24b0b1fcd482c6fc2a2700f61211ffede1061dd971f5e104",}
 PANDORA_REPO = "Monitor221hz/Pandora-Behaviour-Engine-Plus"
 PANDORA_TAG = "v5.0.0-beta"
@@ -2315,7 +2310,8 @@ def lock_lod_order(ctx):
     return changed
 def _post_lod_gates(ctx, capacity_fn):
     import modops_autogen as autogen, modops_lod, modops_refcount
-    write_json(ctx.profile_dir / "modops-capacity-post-lod.json", (result := capacity_fn(ctx, fix=False)))
+    result = capacity_fn(ctx, fix=False)
+    for name in ("modops-capacity-post-lod.json", "modops-capacity.json"): write_json(ctx.profile_dir / name, result)  # doctor reads modops-capacity.json
     is_master, tail, masters_of = _lod_order_inputs(ctx)
     is_light, where = _esl_lookup(ctx)
     report = modops_lod.post_lod_report(ctx, result, implicit=[n for n in implicit_game_plugins(ctx) if n.casefold() in where], is_master=is_master, is_light=is_light, tail=tail, masters_of=masters_of, fingerprint_now=autogen.lod_fingerprint(ctx), count_refs=modops_refcount.count_refs)
@@ -2417,7 +2413,7 @@ def _wait_mo2_teardown(mo2_pid=None, mo2_start=None, *, timeout=30.0, processes=
         force_end = monotonic() + 10.0
         while (blockers := probe()) and monotonic() < force_end: sleep(0.5)
     return blockers
-RUNTIME_WRITTEN = re.compile(r"shadercache/.*|grass/[^/]+\.cgid|mcm/settings/[^/]+\.ini|storageutildata/[^/]+\.json|.*\.(?:log|tmp|bak|pso|vso|cso)")  # overwrite paths the game writes at runtime
+RUNTIME_WRITTEN = re.compile(r"shadercache/.*|grass/[^/]+\.cgid|mcm/settings/[^/]+\.ini|storageutildata/[^/]+\.json|skse/plugins/(?:fasterfilecopy_cache|logwatcher/watch|recast/state|wearablelanternsdata)/.*|.*(?:_questcache\.json|\.(?:log|dmp|tmp|bak|pso|vso|cso|decomp|decomp\.lock))")  # overwrite paths the game writes at runtime
 def run_input_fingerprint(ctx):  # fail-closed cache key: tool and config sources, profile lists and INIs, ModOrganizer.ini, game-root exe/dll stats and every file stat in game Data, enabled mods and overwrite (minus RUNTIME_WRITTEN); None when unreadable
     h, root, files = hashlib.sha256(), Path(__file__).resolve().parents[1], []
     try:
@@ -2691,11 +2687,7 @@ def launch(ctx: Context, timeout=180, keep_open=False, *, play_session=False, ke
     from modops_stability import ManagedSkyrimProcess, _skyrim_hwnd, skyrim_dll_dialog, skyrim_pids, stop_owned_skyrim
     import modops_worldqa
     _req(not play_session or keep_open, "play guardian requires keep_open=True")
-    info = ctx._last_game_launch = {
-        "booted": False, "game_closed": False, "ime": {"status": "IME_UNVERIFIED", "error": "NOT_RUN"},
-        "focus_incidents": [], "game_pids": [], "extra_game_pids": [], "crash": None,
-        "play_supervision": {"status": "NOT_STARTED", "errors": [], "consecutive_errors": 0},
-    }
+    info = ctx._last_game_launch = {"booted": False, "game_closed": False, "ime": {"status": "IME_UNVERIFIED", "error": "NOT_RUN"}, "focus_incidents": [], "game_pids": [], "extra_game_pids": [], "crash": None, "play_supervision": {"status": "NOT_STARTED", "errors": [], "consecutive_errors": 0}}
     if not keep_profile_overrides: modops_worldqa.restore_stale_overrides(ctx.profile_dir)
     info["qa_safety"] = modops_worldqa.prepare_plain_launch_qa(ctx)
     for _ in range(15):
@@ -4144,9 +4136,7 @@ def run_one_game_stage(ctx, args, entries):
         print("[launch] single plain-profile " + ("PLAY" if (play := report["mode"] == "PLAY") else "BOOT_ONLY"))
         success = launch(ctx, timeout=args.launch_timeout, keep_open=play, play_session=play)
         booted = bool((info := getattr(ctx, "_last_game_launch", {})).get("booted"))
-        report.update(
-            plain_profile_boot="PASS" if booted else "UNVERIFIED",
-            startup={"status": "PASS" if booted else "STARTUP_UNVERIFIED", "reason": "PLAIN_PROFILE_BOOT" if booted else "BOOT_FAILED"},
+        report.update(plain_profile_boot="PASS" if booted else "UNVERIFIED", startup={"status": "PASS" if booted else "STARTUP_UNVERIFIED", "reason": "PLAIN_PROFILE_BOOT" if booted else "BOOT_FAILED"},
             game_closed=info.get("game_closed"), profile_restored=True, qa_safety=info.get("qa_safety"),
             ime=info.get("ime") or report["ime"], focus_incidents=info.get("focus_incidents") or [])
         if play:
@@ -4330,6 +4320,7 @@ def run_go(args):
         open_gates = critical_gate_failures(ctx, pipeline_started=(pipeline_started := stored_pipeline_started(ctx)))
         if (not cap.get("over_capacity") and baseline.get("ready") is True and not plug.get("malformed") and not plug.get("blocked") and not open_gates):
             require_compatible_plugins(dlls)
+            if isinstance(cap, dict) and "over_capacity" in cap: write_json(ctx.profile_dir / "modops-capacity.json", cap)  # fresh receipt for doctor
             print("[fastpath] SHA-256 receipt current: unchanged install, sort, LOOT, generators, translation skipped; safety gates verified")
             compared = compared_summary(ctx)
             final_english_report(ctx)  # GAP-11: offline scan before the game, so a failed launch leaves it fresh
@@ -4658,8 +4649,16 @@ def require_critical_gates(ctx, *, pipeline_started=None):
 def go_final_seal(ctx, entries, outcome, done, **kwargs):
     if ctx.dry: return None
     from modops_fastpath import final_seal
-    try: return final_seal(ctx, entries, outcome, done, **kwargs)
+    try: res = final_seal(ctx, entries, outcome, done, **kwargs)
     except (OSError, ValueError, TypeError) as exc: return _log_ret("[fastpath] final seal refused: " + type(exc).__name__, None)
+    if res is None: return None
+    from modops_audit import EVIDENCE  # INV6: World QA restored identical lists after a sealed pass, so keep valid prelaunch receipts current for doctor
+    now, plug = time.time_ns(), max((q.stat().st_mtime_ns for f in ("plugins.txt", "modlist.txt") if (q := ctx.profile_dir / f).is_file()), default=0)
+    ns = max(now, plug + 100) if plug <= now + 60_000_000_000 else now  # +100: NTFS 100 ns ticks; never mask >60 s clock skew
+    for n, (k, t) in EVIDENCE.items():
+        if (p := ctx.profile_dir / f"modops-{n}.json").is_file() and not p.is_symlink() and isinstance(v := _json_dict(p).get(k), t) and not (t is int and isinstance(v, bool)):
+            with contextlib.suppress(OSError): os.utime(p, ns=(ns, ns))
+    return res
 def critical_outcome(report, outcome):
     import modops_done
     failures = modops_done.critical_open(report)

@@ -1,5 +1,5 @@
 """F13: the fastpath seal is written only after every gate and the final VERIFY passed."""
-import json, sys, tempfile, unittest
+import json, sys, tempfile, time, unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -57,3 +57,33 @@ class FinalSealTests(unittest.TestCase):
         self.assertFalse(miss())
         with mock.patch.object(modops_done, "_grass_cache_status", return_value="GENERATED"):
             self.assertTrue(miss())
+    def test_sealed_pass_keeps_valid_prelaunch_receipts_current_for_doctor(self):
+        import os, modops, modops_audit
+        stale, all4, self.ctx.dry = lambda: modops_audit._stale_evidence(self.profile), ["capacity", "refcount", "finalscan", "done"], False
+        def setup(refcount):
+            for n, body in (("capacity", {"over_capacity": False}), ("refcount", refcount), ("finalscan", {"ok": True}), ("done", {"status": "DONE"})):
+                if body is not None: (self.profile / f"modops-{n}.json").write_text(json.dumps(body), encoding="utf-8")
+            later = os.stat(self.profile / "modops-done.json").st_mtime_ns + 5_000_000_000  # World QA / e3_last_step restore rewrites the lists
+            for f, text in (("plugins.txt", "*Test.esp\n"), ("modlist.txt", "+TestMod\n")):
+                (self.profile / f).write_text(text)
+                os.utime(self.profile / f, ns=(later, later))
+            self.assertEqual(all4, sorted(stale(), key=all4.index))
+        setup({"spec_count": 3})
+        self.assertEqual(self.receipt, modops.go_final_seal(self.ctx, self.entries, 0, DONE_OK))
+        self.assertEqual([], stale())
+        later = time.time_ns() + 5_000_000_000  # INV6: a later list edit makes every receipt stale again
+        os.utime(self.profile / "plugins.txt", ns=(later, later))
+        self.assertEqual(all4, sorted(stale(), key=all4.index))
+        self.setUp()
+        self.ctx.dry = False
+        setup({"spec_count": 3})
+        self.assertIsNone(modops.go_final_seal(self.ctx, self.entries, 1, DONE_OK))
+        self.assertEqual(all4, sorted(stale(), key=all4.index))
+        for bad in ({"spec_count": True}, {"spec_count": None}, None):
+            with self.subTest(bad):
+                self.setUp()
+                self.ctx.dry = False
+                setup(bad)
+                self.assertEqual(self.receipt, modops.go_final_seal(self.ctx, self.entries, 0, DONE_OK))
+                self.assertEqual(["refcount"], stale())
+                self.assertEqual(bad is None, not (self.profile / "modops-refcount.json").exists())
