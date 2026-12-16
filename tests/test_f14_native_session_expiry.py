@@ -243,7 +243,17 @@ class NativeStepCostAndSessionBudgetTests(unittest.TestCase):
         armed = wq.dt.datetime(2026, 11, 27, 3, 37, 0, 227000).timestamp()
         self.assertAlmostEqual(armed + wq.NATIVE_SESSION_S, wq.native_session_end([ARMED], armed - 70))
         self.assertAlmostEqual(armed + wq.NATIVE_SESSION_S - wq.NATIVE_TAIL_S, wq.native_session_deadline([ARMED], armed - 70))
-        for lines, launched in (([], armed - 70), ([ARMED], armed + 5)):
+        poster = armed + 531.0  # Run 28: kDataLoaded took 531 s before the deferred poster started
+        stamp = wq.dt.datetime.fromtimestamp(poster).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
+        started = f"[{stamp}] [tid=73228] [info] event=QA_CLOCK_POSTER_STARTED tid=73228"
+        self.assertAlmostEqual(poster + wq.NATIVE_SESSION_S, wq.native_session_end([ARMED, started], armed - 70))
+        self.assertAlmostEqual(poster + wq.NATIVE_SESSION_S, wq.native_session_end([started, ARMED], armed - 70))
+        self.assertAlmostEqual(poster + wq.NATIVE_SESSION_S, wq.native_session_end([started], armed + 5))
+        old = wq.dt.datetime.fromtimestamp(armed - 100).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
+        stale = f"[{old}] [tid=1] [info] event=QA_CLOCK_POSTER_STARTED tid=1"  # previous session's poster, before launch
+        self.assertAlmostEqual(armed + wq.NATIVE_SESSION_S, wq.native_session_end([stale, ARMED], armed - 70))
+        self.assertAlmostEqual(poster + wq.NATIVE_SESSION_S, wq.native_session_end([stale, ARMED, started], armed - 70))
+        for lines, launched in (([], armed - 70), ([ARMED], armed + 5), ([started], poster + 5)):
             self.assertAlmostEqual(launched + wq.NATIVE_SESSION_S, wq.native_session_end(lines, launched))
             self.assertAlmostEqual(launched + wq.NATIVE_SESSION_S - wq.NATIVE_TAIL_S, wq.native_session_deadline(lines, launched))
         done, pending, failed = concurrent.futures.Future(), concurrent.futures.Future(), concurrent.futures.Future()

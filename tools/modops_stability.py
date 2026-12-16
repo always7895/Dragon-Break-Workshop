@@ -1938,17 +1938,214 @@ def _stall_evidence(ctx, since, *, owned=None):
     log = skse_dir / "skse64.log"
     tail = _try(lambda: log.read_text(encoding="utf-8", errors="replace").splitlines()[-4:] if log.stat().st_mtime >= since else [], [], OSError)
     return {"cpu_seconds_in_10s": cpu, "thread_dump_sent": sent, "thread_dumps": [dump] if dump else [], "thread_dump_error": "; ".join(errors) or None, "minidump": minidump, "skse_tail": tail, "recent_logs": _recent_skse_logs(skse_dir, since)}
-def _dispatch8(text):  # (closed, last kDataLoaded handle): (8) logs before handlers; early returns log no send/close; nested 8 is custom
-    stack, done, last = [], False, None
-    for ln in text.splitlines():
-        snd, end = re.match(r"sending message type (-?\d+) to plugin (\d+)", ln), ln.startswith("dispatched message.")
-        if stack and stack[-1][1] and not (end or snd and snd[1] == stack[-1][0]): stack.pop()
-        while snd and any(f[0] == snd[1] for f in stack) and stack[-1][0] != snd[1]: stack.pop()
-        if stack: stack[-1][1] = False
-        if (m := re.match(r"dispatch message \((-?\d+)\)", ln)): stack.append([m[1], True, m[1] == "8" and not stack])
-        elif end and stack: done = stack.pop()[2] or done
-        if snd and stack and stack[-1][2] and snd[1] == "8": last = snd[2]
-    return done, last
+_SKSE_RESET = ("init complete", "hooked dinput", "Reading translations from ")  # top-level SKSE64 hooks, outside Dispatch_Message
+_SKSE_M, _SKSE_S = re.compile(r"dispatch message \((-?\d+)\)"), re.compile(r"sending message type (-?\d+) to plugin (\d+)")
+def _dispatch8(text):  # (closed, last kDataLoaded handle): SKSE64 stack automaton over factored slot alternatives
+    lines = text.splitlines()
+    if "init complete" in lines: lines = lines[lines.index("init complete") + 1:]  # kDataLoaded never runs inside SKSE64_Initialize
+    elif lines and lines[0].startswith("SKSE64 runtime:"): return False, None
+    E, ops, rem_e, rst, live, lvt, nt, bq = frozenset(), [], 0, False, {}, {}, None, None
+    bp, bo = (lambda q, x: (x, q[1] + 1, q[2], q[3] + 1) if q and q[0] == x else (x, 1, q, (q[3] if q else 0) + 1)), (lambda q: (q[0], q[1] - 1, q[2], q[3] - 1) if q and q[1] > 1 else (q[2] if q else None))
+    for ln in reversed(lines):
+        kind, t, arg = 4, None, None
+        if ln.startswith(_SKSE_RESET): kind, rem_e, rst, live, lvt, bq = 0, 0, True, {}, {}, None
+        elif ln.startswith("dispatch message (") and (m := _SKSE_M.match(ln)): kind, t, bq = 1, m[1], bo(bq) if nt in ("*", m[1]) else bq
+        elif ln.startswith("sending message type ") and (m := _SKSE_S.match(ln)):
+            kind, t, arg, bq = 2, m[1], (m[2], (m[1], m[2]) in live, live, lvt), bq if bq and bq[0] == m[1] else bp(bo(bq) if bq and bq[0] is None else bq, m[1])
+        elif ln.startswith("dispatched message."): kind, bq = 3, bp(bq, None)
+        ops.append((kind, t, arg, rem_e, bq, rst))  # bq: RLE (type, count, parent, total) of frames still needed below
+        if kind == 2: live.setdefault((t, arg[0]), rem_e), lvt.setdefault(t, rem_e)
+        rem_e, nt = rem_e + (kind == 3), nt if kind == 4 else "*" if kind == 3 else t if kind == 2 else None
+    # Slots: P (t, top8) pending; T (handles, seen) kDataLoaded; B (tag, has8, se8) buried; G (t, alts) runs (lo, hi, live, seen)
+    def norm(it):
+        if len(it := tuple(it)) == 1: return it
+        dead, by_p, kd = [], {}, {}
+        for a in it: by_p.setdefault(a[:-1], []).append(a[-1][:2]) if a and not a[-1][2] and not a[-1][3] else dead.append(a)  # dead-handle runs by prefix
+        for p, ivs in by_p.items():
+            (lo, hi), *ivs = sorted(ivs)
+            for a, b in ivs:
+                if a > hi + 1: lo, hi, _ = a, b, dead.append(p + ((lo, hi, E, False),))
+                else: hi = max(hi, b)
+            dead.append(p + ((lo, hi, E, False),))
+        for a in sorted(set(dead), key=lambda a: (len(a), sum(x[3] for x in a), sum(len(x[2]) for x in a), sum(x[0] - x[1] for x in a))):
+            if not (a and any(all(y[2] <= x[2] and y[3] <= x[3] and y[0] <= x[0] and x[1] <= y[1] for x, y in zip(a, b)) for b in kd.get(len(a), ()))): kd.setdefault(len(a), []).append(a)
+        one = kd.get(0, []) + [a for a in kd.get(1, []) if len(a[0][2]) <= 1]
+        if len(mul := [a for k, v in kd.items() for a in v if k > 1 or (k and len(a[0][2]) > 1)]) > 512:  # shortcut: keeps 384 cleanest, 128 widest; widen if fuzz finds a loss
+            mul = (ms := sorted(mul, key=lambda a: (sum(x[3] for x in a), sum(len(x[2]) for x in a), sum(x[0] for x in a), tuple((x[0], x[1], sorted(x[2]), x[3]) for x in a))))[:384] + ms[-128:]
+        return tuple(sorted(one + mul, key=lambda a: (len(a), tuple((x[0], x[1], len(x[2]), sorted(x[2]), x[3]) for x in a))))
+    amf = lambda a, lo, hi, ts, se: a[:-1] + ((a[-1][0] + lo, a[-1][1] + hi, E, False),) if not ts and not se and a and not a[-1][2] and not a[-1][3] else a + ((lo, hi, ts, se),)
+    lc, hc, slo, shi = {}, {}, (lambda s: lc[s] if s in lc else lc.setdefault(s, 1 if s[0] != "G" else 0 if () in s[2] else min(sum(x[0] for x in a) for a in s[2]))), (lambda s: hc[s] if s in hc else hc.setdefault(s, 1 if s[0] != "G" else max(sum(x[1] for x in a) for a in s[2])))
+    dlo, dhi, has8, se8 = (lambda sh: sum(map(slo, sh))), (lambda sh: sum(map(shi, sh))), (lambda sh: any(s[0] == "T" or (s[0] in "PB" and s[2]) for s in sh)), (lambda sh: any((s[0] == "T" and s[2]) or (s[0] == "B" and s[3]) for s in sh))
+    def okq(sh, q):  # greedy top-down match of bq on slot types
+        if not (rc := q and q[1]) or not sh or (sh[0][0] != "B" and ((len(sh) < q[3] and dhi(sh) < q[3]) or (q[0] is None and not q[2]))): return not q or (bool(sh) and (sh[0][0] == "B" or len(sh) >= q[3] or dhi(sh) >= q[3]))
+        for s in reversed(sh[1:] if sh[0][0] == "B" else sh):
+            st, rem = "8" if s[0] == "T" else s[1], shi(s)
+            while rem and (q[0] is None or st in (q[0], ".")):
+                if not (rc := rc - (tk := min(rem, rc))) and not (q := q[2]): return True
+                rem, rc = rem - tk, rc or q[1]
+        return sh[0][0] == "B"
+    def pushg(sh, t, al):
+        if not al or al == ((),): return sh
+        if sh and sh[-1][0] == "G" and sh[-1][1] == t and ((len(p := sh[-1][2]) == 1 == len(al) and p[0] and al[0] and not p[0][-1][2] and not p[0][-1][3] and not al[0][0][2] and not al[0][0][3]) or max(map(len, p)) + max(map(len, al)) <= 2):
+            return sh[:-1] + (("G", t, norm(b if not a else a if not b else amf(a, *b[0]) + b[1:] for a in p for b in al)),)
+        return sh + (("G", t, al),)
+    def rebuild(sh, lt, lv, r_e, full):  # drop handles and types not sent again below their frame
+        if not full and len(sh) > 8:
+            if (tsh := rebuild(sh[-8:], lt, lv, r_e, True)) == sh[-8:]: return sh
+            out = sh[:-8]
+            for s in tsh: out = pushg(out, s[1], s[2]) if s[0] == "G" else out + (s,)
+            return out
+        out, ab = (), dlo(sh)
+        for s in sh:
+            mx = r_e - (ab := ab - slo(s))
+            if s[0] == "T": out += (("T", frozenset(h for h in s[1] if lv.get(("8", h), mx + 1) <= mx), s[2]),)
+            elif s[0] == "G":
+                na, dt = [], s[1] not in ("8", ".") and lt.get(s[1], mx + 1) > mx
+                for a in s[2]:
+                    if a and dt: a = ((sum(x[0] for x in a), sum(x[1] for x in a), E, False),)
+                    elif a:
+                        a, cur = (), a
+                        for lo, hi, ts, se in cur: a = amf(a, lo, hi, nh := frozenset(h for h in ts if lv.get((s[1], h), mx + 1) <= mx), se)
+                    na.append(a)
+                out = pushg(out, "." if dt else s[1], s[2] if (tna := tuple(na)) == s[2] else norm(tna))
+            else: out += (s,)
+        return out
+    def capsh(sh, cap):  # keep the top cap frames, fold the rest into one buried slot
+        if cap is None or dlo(sh) <= cap: return sh
+        rem, ksh, idx = cap, (), len(sh)
+        while idx > 0 and rem > 0:
+            if (sl := slo(s := sh[(idx := idx - 1)])) <= rem: ksh, rem = (s,) + ksh, rem - sl
+            elif s[0] == "G" and len(s[2]) == 1 == len(s[2][0]) and not s[2][0][0][2] and not s[2][0][0][3]:
+                ksh, (lo, hi) = (("G", s[1], (((rem, rem, E, False),),)),) + ksh, s[2][0][0][:2]
+                sh, idx, rem = sh[:idx] + (("G", s[1], (((lo - rem, hi - rem, E, False),),)),) + ksh, idx + 1, 0
+            else: ksh, rem = (s,) + ksh, 0
+        if idx == 0: return sh
+        s0 = (dsh := sh[:idx])[0]
+        return (("B", "*8" if (s0[0] == "B" and s0[1] == "*8") or (s0[0] == "G" and s0[1] == "8" and () not in s0[2]) else "*", has8(dsh[:1]), se8(dsh[:1])),) + ksh
+    def clamp(sh, r_e):  # drop stacks deeper than a later reset can close
+        if r_e is None or not sh or dhi(sh) <= r_e: return sh
+        if (tl := dlo(sh)) > r_e: return None
+        out = ()
+        for s in sh:
+            if s[0] != "G" and (out := out + (s,)): continue
+            mx, na = r_e - tl + slo(s), []
+            for a in s[2]:
+                if sum(x[0] for x in a) > mx: continue
+                ex, ca = sum(x[1] for x in a) - mx, list(a)
+                for k in range(len(ca) - 1, -1, -1):
+                    if ex > 0 and (cut := min(ex, ca[k][1] - ca[k][0])): ca[k], ex = (ca[k][0], ca[k][1] - cut) + ca[k][2:], ex - cut
+                na.append(tuple(ca))
+            if not na: return None
+            if na != [()]: out += (("G", s[1], norm(na)),)
+        return out
+    def put(sh, meta):  # merge stacks differing only in the top G slot; drop dominated top8 slots
+        S, X = bk.setdefault(meta, ({}, {}))
+        if sh in S: return
+        g, o = sh and sh[-1][0] == "G", None
+        if g and (o := X.get(("G", sh[:-1], sh[-1][1]))) in S: sh = o[:-1] + (("G", sh[-1][1], norm(o[-1][2] + sh[-1][2])),)
+        elif g and (o := sh[:-1]) in S: sh = o + (("G", sh[-1][1], norm(sh[-1][2] + ((),))),)
+        elif (o := X.get(("p", sh))) in S: sh = sh + (("G", o[-1][1], norm(o[-1][2] + ((),))),)
+        elif sh and sh[0][0] == "T" and (o := X.get(("T", sh[1:]))) in S and ((le := o[0][1] <= sh[0][1] and o[0][2] <= sh[0][2]) or (sh[0][1] <= o[0][1] and sh[0][2] <= o[0][2])): sh = o if le else sh
+        else: o = None
+        S[sh] = S.pop(o, None)
+        if sh and sh[-1][0] == "G": X[("G", sh[:-1], sh[-1][1])] = X[("p", sh[:-1])] = sh
+        if sh and sh[0][0] == "T": X[("T", sh[1:])] = sh
+    def emit(sh, d8, l8, wt, std, dp): put(sh, (d8, bur.setdefault((sh, d8, wt, std, dp), l8) if sh and sh[0][0] == "B" and sh[0][2] else l8, wt, std, dp))
+    states = {((), False, None, 0, 4, False): None}
+    for step, (kind, t, arg, r_e, bq, has_rst) in enumerate(reversed(ops)):
+        if kind == 0:
+            cand, nx = [(d8, l8, wt, 4 if std > 2 else std, dp) for (sh, d8, l8, wt, std, dp) in states if dlo(sh) == 0 or (sh[-1][0] == "P" and not sh[-1][2] and dlo(sh[:-1]) == 0)], {}
+            for want in (False, True):
+                if (sub := [c for c in cand if c[0] is want]) and (best := max((s > 0, not p, w < 2, s > 2, -w) for (_, _, w, s, p) in sub)):
+                    nx.update({((), d8, l8, w if (d8 and (not l8 or not s)) else 0, s, False): None for (d8, l8, w, s, p) in sub if (s > 0, not p, w < 2, s > 2, -w) == best})
+            states = nx or {((), False, None, 0, 4, False): None}
+            continue
+        if kind == 4 and not any(sh and sh[-1][0] == "P" for (sh, *_) in states): continue
+        (cap, R), bk, bur = ((None, r_e) if has_rst else (max(r_e + 2, 8), None)), {}, {}
+        for (sh, d8, l8, wt, std, dp) in states:
+            for sh2, er in [(sh, False)] + ([(sh[:-1], sh[-1][1])] if sh and sh[-1][0] == "P" and not sh[-1][2] else []):
+                if not okq(sh2, bq) or (kind in (1, 2) and (sh2 := clamp(sh2, R)) is None): continue
+                std2 = std if er is False else 3 if std == 4 else 1 if std == 2 and er == "8" else std
+                if kind == 1 and not (sh2 and sh2[-1][0] == "P"):
+                    if sh2 and dlo(sh2) == 0 and ((t == "8" and not d8) or wt == 1):  # split empty from non-empty stacks
+                        put((("P", t, t == "8" and not d8),), (d8, l8, 2 if t == "8" and not d8 and not std2 else 0 if wt == 1 else wt, std2, dp))
+                        for j, sj in enumerate(sh2):
+                            if ne := tuple(a for a in sj[2] if a): emit(capsh((("G", sj[1], ne),) + sh2[j + 1:] + (("P", t, False),), cap), d8, l8, wt, std2, dp)
+                    else:
+                        top8 = (z := dlo(sh2) == 0) and t == "8" and not d8
+                        emit(capsh(sh2 + (("P", t, top8),), cap), d8, l8, 2 if top8 and not std2 else 0 if z and wt == 1 else wt, std2, dp)
+                elif kind == 2 and sh2:
+                    h, hl, lv, lt = arg
+                    if sh2[-1][0] == "P":
+                        if sh2[-1][1] != t: continue
+                        ns, bsh = frozenset({h}) if hl else E, rebuild(sh2[:-1], lt, lv, r_e - 1, len(sh2) < 16 or (step & 15) == 0)
+                        std3, f1, nl = (((2 if std2 > 1 and not se8(bsh[:1]) else 1) if std2 and (d8 or has8(bsh[:1])) else 0) if t == "8" else std2), (((1, 1, ns, False),),), l8
+                        if sh2[-1][2]: outs, std3, nl = [bsh + (("T", ns, False),)], std2, h
+                        elif bsh and bsh[-1][0] == "G" and bsh[-1][1] == t:  # a non-coalescing send opens a second slot
+                            fit, over = [amf(a, 1, 1, ns, False) if a else f1[0] for a in bsh[-1][2] if len(a) < 2 or (not a[-1][2] and not a[-1][3] and not ns)], tuple(a for a in bsh[-1][2] if len(a) >= 2 and (a[-1][2] or a[-1][3] or ns))
+                            outs = ([bsh[:-1] + (("G", t, norm(fit)),)] if fit else []) + ([bsh[:-1] + (("G", t, over), ("G", t, f1))] if over else [])
+                        else: outs = [bsh + (("G", t, f1),)]
+                        for sh3 in filter(lambda x: x is not None, (clamp(x, R) for x in outs)): emit(sh3, d8, nl, wt, std3, dp)
+                        continue
+                    for idx in range(len(sh2) - 1, -1, -1):
+                        if (sj := sh2[idx])[0] == "T" and t == "8":
+                            rdup = h in (ts := sj[1]) and (er == "8" or sj[2])
+                            if (sh3 := clamp(sh2[:idx] + (("T", ts | {h} if hl else ts, sj[2] or er == "8"),), R)) is not None:
+                                emit(sh3, d8, h, max(wt, 2 if rdup else 0), 1 if std2 == 2 and h in ts else std2, dp or rdup)
+                        elif sj[0] == "G" and sj[1] == t:
+                            grp, h8, s8, dt8 = {}, has8((pre := sh2[:idx])[:1]), se8(pre[:1]), t == "8" and bool(pre and pre[0][0] == "T" and dlo(pre[1:]) == 0)
+                            for a in filter(None, sj[2]):
+                                lo, hi, ts, se = a[-1]
+                                rdup, ns, dp2 = h in ts and (er == t or se), ts | {h} if hl else ts, dp or (h in ts and (er == t or se))
+                                nse, std3 = se or er == t, ((2 if std2 > 1 and er != "8" and h not in ts and not s8 else 1) if std2 and (d8 or h8) else 0) if t == "8" else std2
+                                if t == "8" and er == "8" and h8 and not rdup and dt8 and len(a) == 1 and lo == 1 < hi:  # one frame vs more above top8 differ in wt
+                                    grp.setdefault((dp2, max(wt, 1), std3, True), []).append(((1, 1, ns, nse),))
+                                    grp.setdefault((dp2, 2, std3, False), []).append(amf(amf((), 1, hi - 1, ts, se), 1, 1, ns, nse))
+                                    continue
+                                g = grp.setdefault((dp2, max(wt, 2 if rdup else (1 if t == "8" and dt8 and len(a) == 1 and lo == hi == 1 else 2) if er == t and h8 else 0), std3, False), [])
+                                if not ts and not ns and not se and not nse: g.append(a)
+                                else: g += [amf(a[:-1], 1, 1, ns, nse)] * (lo == 1) + [amf(amf(a[:-1], max(1, lo - 1), hi - 1, ts, se), 1, 1, ns, nse)] * (hi > 1)
+                            for (dp2, nw, std3, only), al in grp.items():
+                                if (sh3 := clamp((pre[:1] if only else pre) + (("G", t, norm(al)),), R)) is not None: emit(sh3, d8, l8, nw, std3, dp2)
+                        if not (sj[0] == "G" and () in sj[2]): break
+                elif kind == 3 and sh2:
+                    if sh2[-1][0] == "P":
+                        emit(sh3 := sh2[:-1], (p8 := sh2[-1][2]) or d8, l8, max(wt, 2 if p8 or (er is not False and not d8) else 0), (1 if std2 and (d8 or has8(sh3[:1])) else 0) if sh2[-1][1] == "8" and not p8 else std2, dp)
+                        continue
+                    for idx in range(len(sh2) - 1, -1, -1):
+                        sj, pre = sh2[idx], sh2[:idx]
+                        if sj[0] == "T": emit(pre, True, l8, max(wt, 2 if er is not False else 1 if sj[2] else 0), std2, dp)
+                        elif sj[0] == "G":
+                            grp, h8 = {}, has8(pre[:1])  # T and B slots only sit at the bottom, P only on top
+                            for a in filter(None, sj[2]):
+                                lo, hi, ts, se = a[-1]
+                                g = grp.setdefault((((1 if se else 2) if std2 > 1 else 1) if std2 and (d8 or h8) else 0) if sj[1] == "8" else std2, [])
+                                if lo == 1: g.append(a[:-1])
+                                if hi > 1: g.append(amf(a[:-1], max(1, lo - 1), hi - 1, ts, se))
+                            for std3, al in grp.items(): emit(pre if (na := norm(al)) == ((),) else pre + (("G", sj[1], na),), d8, l8, max(wt, 2 if er is not False and not d8 else 0), std3, dp)
+                        if not (sj[0] == "G" and () in sj[2]): break
+                elif kind == 4 and not (sh2 and sh2[-1][0] == "P"): put(sh2, (d8, l8, wt, std2, dp))
+        if bk: states = {(sh, *meta): None for meta, (S, _) in bk.items() for sh in S}
+        if len(states) > 192:  # shortcut: stratified beam keeps each class's cleanest and deepest stacks
+            grp, c0 = {}, lambda s: min((sum(x[0] for x in a), sum(x[3] for x in a), sum(len(x[2]) for x in a)) for a in s[2] if a)
+            tc = lambda sh: (dlo(sh), tuple(map(sum, zip(*((0, 0, 0), *(c0(s) for s in sh if s[0] == "G" and () not in s[2]))))), min((c0(s) for s in sh if s[0] == "G"), default=(0, 0, 0)), dhi(sh))
+            for k in states: grp.setdefault((k[1], has8(k[0][:1]), k[2], k[3], se8(k[0][:1]), k[4], k[5], min(dlo(k[0]), 2), min(slo(k[0][-1]), 2) if k[0] else 0, k[0][-1][:2] if k[0] else ()), []).append(k)
+            states = dict.fromkeys(x for g in grp.values() for f in (lambda k: tc(k[0]), lambda k: -dhi(k[0])) for x in sorted(g, key=f)[:max(4, 96 // len(grp))])
+    pool = [k for k in states if not k[5]] or list(states)
+    no_hi, blk = not any((not x[1] or x[3] == 0) and x[4] > 2 for x in pool), any(not x[1] for x in pool)
+    if st0 := sorted(((has8(sh), dhi(sh), l8) for (sh, d8, l8, _, std, _) in pool if not d8 and (std == 4 or (std == 2 and no_hi))), key=lambda x: (x[0], x[1], x[2] is not None), reverse=True): return False, st0[0][2]
+    def cfmin(sh):  # shallowest stack whose bottom is not a non-top8 kDataLoaded frame
+        if not blk or not sh: return dlo(sh)
+        if sh[0][0] == "B": return None if sh[0][1] == "*8" else dlo(sh)
+        best = []
+        for i, sj in enumerate(sh):
+            if sj[0] in "TP": return min(best + [1 + dlo(sh[i + 1:])])
+            if sj[1] != "8" and (ne := [sum(x[0] for x in a) for a in sj[2] if a]): best.append(min(ne) + dlo(sh[i + 1:]))
+            if () not in sj[2]: return min(best, default=None)
+        return 0
+    if cf := sorted(((md, std < 3, l8) for (sh, d8, l8, wt, std, _) in pool if d8 and wt == 0 and (md := cfmin(sh)) is not None), key=lambda x: (x[0], x[1], x[2] is None)): return True, cf[0][2]
+    if op := sorted(((has8(k[0]), k[4] > 2, not se8(k[0]), dhi(k[0]), k[2]) for k in pool if not k[1] and (dhi(k[0]) or k[4] or not any(x[1] and x[2] for x in pool))), key=lambda x: x[:4] + (x[4] is not None,), reverse=True): return False, op[0][4]
+    return (True, ad[0][3]) if (ad := sorted(((wt, dlo(sh), std < 3, l8) for (sh, d8, l8, wt, std, _) in pool if d8), key=lambda x: (x[0], x[1], x[2], x[3] is None))) else (False, None)
 def _data_loaded(ctx, since):
     log = Path(ctx.ini) / "SKSE" / "skse64.log"
     return _try(lambda: log.stat().st_mtime >= since and _dispatch8(log.read_text(encoding="utf-8", errors="replace"))[0], False, OSError)

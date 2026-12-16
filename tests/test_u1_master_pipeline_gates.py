@@ -220,6 +220,149 @@ class G7GateFixTests(FakeMO2, unittest.TestCase):  # Gate G7 review fixes
         self.assertEqual((False, "2"), st._dispatch8(custom))  # a plugin's own type 8 inside kDataLoaded neither closes it nor moves last
         self.assertEqual((True, "2"), st._dispatch8(custom + "dispatched message.\n"))
 
+    def test_dispatch8_same_type_early_return_and_init_complete(self):  # Run 28: SmoothCam early-returned (0) inside kPostLoad (0)
+        d, e = (lambda t: f"dispatch message ({t}) to plugin listeners\n"), "dispatched message.\n"
+        s = lambda t, *hs: "".join(f"sending message type {t} to plugin {h}\n" for h in hs)
+        pre, post = d(0) + s(0, 1, 2) + d(0) + d(0) + s(0, 3) + e, d(8) + s(8, 1, 3) + e
+        self.assertEqual((True, "3"), st._dispatch8(HEAD + pre + post))
+        self.assertEqual((False, "3"), st._dispatch8(HEAD + pre + post[:-len(e)]))
+        real = "SKSE64 runtime: initialize (version = 2.3.1)\n" + HEAD + pre
+        self.assertEqual((False, None), st._dispatch8(real + post))  # still inside SKSE64_Initialize
+        self.assertEqual((True, "3"), st._dispatch8(real + "init complete\nhooked dinput\n" + post))
+        nested = d(0) + s(0, 1, 2) + d(0) + s(0, 99) + e + d(77) + s(77, 1) + d(999) + s(77, 2) + e  # real nested (0) to fresh handle 99
+        self.assertEqual((True, "1"), st._dispatch8(HEAD + nested + e + d(8) + s(8, 1) + e))
+        self.assertEqual((False, None), st._dispatch8(HEAD + nested + d(8) + s(8, 1) + e + s(0, 3)))  # outer (0) sends again: that (8) was custom
+        custom = OPEN8 + d(8) + s(8, 3) + e  # custom (8) to fresh handle 3, or an early return and kDataLoaded's own send
+        self.assertEqual((False, "2"), st._dispatch8(custom))
+        self.assertEqual((True, "2"), st._dispatch8(custom + e))
+        self.assertEqual((True, "3"), st._dispatch8(custom + d(5) + s(5, 1) + e))
+        self.assertEqual((False, "4"), st._dispatch8(custom + d(5) + s(5, 1) + e + s(8, 4)))  # (8) kept sending: it never closed
+        boot = "SKSE64 runtime: initialize\n" + HEAD + d(0) + s(0, 1) + d(8) + s(8, 1) + e + e  # custom (8) in kPostLoad
+        self.assertEqual((False, None), st._dispatch8(boot))
+        self.assertEqual((True, "2"), st._dispatch8(boot + "init complete\nhooked dinput\n" + d(8) + s(8, 1, 2) + e))
+        ic = "init complete\n"  # G12: multi-level early returns, chain refutation, reset settle, cross-type propagation
+        self.assertEqual((True, "2"), st._dispatch8(d(0) + s(0, 1) + d(0) + s(0, 2) + d(0) + s(0, 3) + e + d(8) + s(8, 1, 2) + e))
+        self.assertEqual((True, "3"), st._dispatch8(ic + d(8) + s(8, 1) + d(8) + s(8, 2) + d(8) + s(8, 3) + e + d(5) + s(5, 1) + e))
+        self.assertEqual((False, "2"), st._dispatch8(ic + d(8) + s(8, 1, 2) + d(8) + s(8, 99, 1) + e + d(5) + s(5, 1) + e))
+        self.assertEqual((False, "1"), st._dispatch8(ic + d(8) + s(8, 1) + d(8) + s(8, 2) + d(8) + s(8, 99, 1) + e + d(5) + s(5, 1) + e))
+        self.assertEqual((True, "3"), st._dispatch8(ic + d(8) + s(8, 1, 2) + d(8) + s(8, 3) + e + "Reading translations from Interface\\Translations\\foo.txt\n"))
+        cross = d(99) + s(99, 1) + d(0) + s(0, 1) + d(0) + s(0, 2) + d(0) + s(0, 3) + e + e + d(8) + s(8, 1) + e
+        self.assertEqual((True, "1"), st._dispatch8(cross))
+        self.assertEqual((False, None), st._dispatch8(cross + e))
+        rt = "Reading translations from Interface\\Translations\\foo.txt\n"  # G12 R2: fresh 0-listener closes, handle refutation
+        self.assertEqual((True, "1"), st._dispatch8(ic + d(8) + s(8, 1) + d(99) + e + rt))
+        zero = ic + d(0) + s(0, 1) + d(0) + e + d(8) + s(8, 1) + e
+        self.assertEqual((True, "1"), st._dispatch8(zero + rt))
+        self.assertEqual((False, None), st._dispatch8(zero))  # no reset: zero may be an open outer d(0) holding a 0-listener d(0) and a custom d(8)
+        self.assertEqual((True, "2"), st._dispatch8(ic + d(8) + s(8, 3, 1) + d(8) + s(8, 3) + d(99) + e + s(8, 2) + e + rt))  # Neon R3 / Carbon R3
+        self.assertEqual((True, "2"), st._dispatch8(ic + d(8) + s(8, 3, 1) + d(8) + s(8, 3) + d(8) + s(8, 4) + e + s(8, 2) + e + rt))
+        self.assertEqual((True, "1"), st._dispatch8(ic + d(0) + s(0, 3, 1) + d(0) + s(0, 3) + d(99) + e + s(0, 2) + e + d(8) + s(8, 1) + e + rt))
+        self.assertEqual((False, None), st._dispatch8(ic + d(1) + s(1, 6) + d(99) + e + d(8) + s(8, 1) + e))
+        self.assertEqual((True, "1"), st._dispatch8(ic + d(1) + s(1, 6) + d(99) + e + d(8) + s(8, 1) + e + rt))
+        self.assertEqual((True, "1"), st._dispatch8(ic + d(8) + s(8, 1) + d(99) + s(99, 1, 2) + d(8) + s(8, 1) + d(5) + e + d(99) + s(99, 2) + e + e + rt))
+        self.assertEqual((False, "1"), st._dispatch8(ic + d(8) + s(8, 1) + d(8085) + s(8085, 2) + d(5) + s(5, 5) + d(5) + s(5, 1) + e + d(5) + s(5, 3) + e + e + d(0)))
+        self.assertEqual((True, "3"), st._dispatch8(ic + d(8) + s(8, 4) + d(8) + s(8, 4) + d(5) + e + s(8, 3) + e + rt))
+        self.assertEqual((True, "5"), st._dispatch8(ic + d(8) + s(8, 5) + d(8) + s(8, 4) + d(8) + s(8, 3) + d(8) + e + e + e + d(4)))
+        self.assertEqual((False, "2"), st._dispatch8(OPEN8 + d(100) + s(100, 1) + d(3) + e + e))  # mid-load standard streaming prefixes
+        self.assertEqual((False, "2"), st._dispatch8(OPEN8 + d(1) + s(1, 1) + d(0) + s(0, 6) + d(0) + s(0, 1) + d(99) + e + s(0, 3) + e + e + e))
+        self.assertEqual((True, "1"), st._dispatch8(ic + "".join(d(0) + s(0, k) for k in range(1, 101)) + e + e + d(8) + s(8, 1) + e))  # 100-layer stress
+        self.assertEqual((True, "1"), st._dispatch8(ic + "".join(d(8) + s(8, k) for k in range(1, 101)) + e + e + rt))
+        self.assertEqual((True, "4"), st._dispatch8(ic + d(8) + s(8, 3) + d(8) + s(8, 5, 3) + d(8) + s(8, 1) + e + s(8, 5, 4) + e + d(5) + s(5, 4) + e))
+        self.assertEqual((False, "2"), st._dispatch8(OPEN8 + d(0) + e + d(8085) + s(8085, 58) + e))  # skse64.log L2417-2435: still inside kDataLoaded
+        self.assertEqual((True, "58"), st._dispatch8(ic + d(2) + s(2, 4) + d(100) + e + d(8) + s(8, 1, 58) + d(0) + e + e + rt))  # Carbon R4
+        self.assertEqual((False, "4"), st._dispatch8(ic + d(8) + s(8, 3) + d(99) + s(8, 4) + d(5) + s(5, 5) + d(5) + s(5, 1) + e + e))
+        self.assertEqual((False, "2"), st._dispatch8(HEAD + d(8) + s(8, 1) + d(100) + s(8, 2) + d(1) + s(1, 1) + d(0) + s(0, 6) + d(0) + s(0, 1) + d(99) + e + s(0, 3) + e + e + e))
+        self.assertEqual((False, "1"), st._dispatch8(ic + d(8) + s(8, 1) + d(5) + s(5, 2) + d(5) + s(5, 3) + d(0) + e + s(5, 3) + e + e))
+        self.assertEqual((False, "1"), st._dispatch8(ic + d(8) + s(8, 1) + d(5) + s(5, 2) + d(5) + s(5, 3) + d(5) + s(5, 4) + e + s(5, 3) + e + e))
+        self.assertEqual((True, "1"), st._dispatch8(ic + "".join(d(0) + s(0, k) for k in range(1, 27)) + e + d(8) + s(8, 1) + "".join(d(99) + e for _ in range(30)) + e))  # Neon R4: r_e >= 25 dedup stress
+        hd = "hooked dinput\n"  # Neon R5, Carbon R5, live-handle non-top8 chain refutation
+        self.assertEqual((True, "1"), st._dispatch8(ic + d(0) + s(0, 3) + d(0) + s(0, 3) + d(1) + e + d(8) + s(8, 1) + e + rt))
+        self.assertEqual((False, "1"), st._dispatch8(ic + d(0) + s(0, 1) + d(8) + s(8, 1) + e + e + hd + d(8) + s(8, 1) + d(5) + s(5, 2) + d(5) + s(5, 3) + d(0) + e + s(5, 3) + e + e))
+        self.assertEqual((False, "1"), st._dispatch8(ic + d(8) + s(8, 1) + d(8) + s(8, 1) + e + d(5) + s(5, 2) + d(5) + s(5, 3) + d(0) + e + s(5, 3) + e + e))
+        self.assertEqual((True, "58"), st._dispatch8(ic + d(6) + s(6, 1) + d(6) + s(6, 1) + e + d(8) + s(8, 58) + e + rt))
+        self.assertEqual((True, "6"), st._dispatch8(ic + d(8) + s(8, 4) + d(2) + s(2, 1) + d(2) + s(2, 1) + e + s(8, 6) + e))
+        self.assertEqual((True, "2"), st._dispatch8(ic + d(8) + s(8, 1) + d(8) + s(8, 1) + s(8, 2) + d(99) + s(99, 1) + e + e + rt))
+        self.assertEqual((False, "1"), st._dispatch8(ic + d(8) + s(8, 1) + d(8) + e + d(5) + s(5, 2) + d(5) + s(5, 3) + d(5) + s(5, 4) + e + s(5, 3) + e + e))
+        self.assertEqual((False, None), st._dispatch8(ic + d(77) + s(77, 1) + d(5) + s(5, 2) + d(8) + e + d(5) + s(5, 6) + d(1) + e + e + e + d(8) + e))
+        self.assertEqual((False, None), st._dispatch8(ic + hd + d(1) + s(1, 99) + d(1) + s(1, 3) + d(8) + s(1, 3) + e + d(8) + e))
+        self.assertEqual((False, None), st._dispatch8(ic + d(0) + s(0, 53) + d(0) + s(0, 99, 53) + e + d(8) + s(8, 1) + e))
+        t799 = ic + d(6) + s(6, 1) + d(1) + s(6, 4) + d(8085) + e + d(8) + e + rt  # Carbon R6
+        self.assertEqual((False, None), st._dispatch8(t799))
+        self.assertEqual((False, "58"), st._dispatch8(t799 + d(8) + s(8, 58)))
+        self.assertEqual((False, "1"), st._dispatch8(ic + d(6) + s(6, 2) + d(8) + e + d(8) + s(8, 5) + d(99) + e + e + rt + d(1) + e + d(8) + s(8, 1) + d(-1)))
+        self.assertEqual((True, "1"), st._dispatch8(ic + d(6) + s(6, 58) + d(6) + s(6, 58) + d(8) + e + d(8) + s(8, 1) + d(5) + e + d(99) + e + rt))
+        self.assertEqual((True, "58"), st._dispatch8(ic + d(8) + s(8, 2) + d(1) + e + d(8) + s(8, 58) + d(0) + e + e + rt))
+        self.assertEqual((True, "3"), st._dispatch8(ic + d(8) + s(8, 4) + d(8) + s(8, 3) + e + d(99) + e + rt))  # Neon R6 P2
+        self.assertEqual((False, None), st._dispatch8(ic + "".join(d(0) + s(0, (k % 3) + 1) for k in range(30)) + e + d(8) + s(8, 1) + "".join(d(99) + e for _ in range(30)) + e))  # Neon R6 P1: repeated-handle stress
+        self.assertEqual((False, "2"), st._dispatch8(ic + d(8) + "".join(s(8, (k % 3) + 1) + d(8) for k in range(1, 20)) + s(8, 99) + e + "".join(d(99) + e for _ in range(30))))
+        self.assertEqual((False, "0"), st._dispatch8(ic + "".join(d(8) + s(8, k % 3) for k in range(30)) + e * 15))  # every frame sent, so none early-returned: outermost (8) still open
+        self.assertEqual((False, None), st._dispatch8(ic + d(6) + s(6, 1) + d(1) + s(6, 4) + d(8085) + e + d(8) + e + hd + d(0) + d(1) + e))  # Neon R7 P0-1
+        base_n7 = ic + d(1) + s(1, 4) + d(6) + e + d(8) + s(8, 2) + d(0) + e + e + rt  # Neon R7 P1-1
+        for tail in ("", d(8), d(8) + s(8, 99) + e): self.assertEqual((True, "2"), st._dispatch8(base_n7 + tail))
+        self.assertEqual((False, None), st._dispatch8(ic + d(77) + s(77, 1) + d(5) + s(5, 2) + d(8) + e + d(5) + s(5, 6) + d(1) + e + e + e + d(8) + e + rt))  # Carbon R7 P0-A
+        mid_c7 = ic + d(6) + s(6, 1) + d(8) + s(8, 9) + e + s(6, 4) + d(5) + e + d(8) + s(8, 2) + e + d(1) + e + rt + d(99) + s(99, 1) + d(1) + e + d(8) + s(8, 58)  # Carbon R7 P0-B
+        self.assertEqual((False, "58"), st._dispatch8(mid_c7))
+        self.assertEqual((True, "58"), st._dispatch8(mid_c7 + e + rt))
+        self.assertEqual((True, "99"), st._dispatch8(ic + "".join(d(0) + s(0, k) for k in range(1, 7)) + s(0, 1, 2, 3, 4) + e + s(0, 5, 6) + e + d(8) + s(8, 99) + e))  # Carbon R7 P1
+        self.assertEqual((True, "99"), st._dispatch8(ic + "".join(d(70 + i) + s(70 + i, 1) for i in range(8)) + "".join(d(0) + s(0, k) for k in range(1, 51)) + s(0, *range(1, 41)) + e + s(0, *range(41, 51)) + e + e * 8 + d(8) + s(8, 99) + e))
+        self.assertEqual((False, "1"), st._dispatch8(ic + d(8) + s(8, 1) + "".join(d(i + 10) + s(i + 10, 1) + d(99) + e for i in range(40)) + "".join(d(500) + e for _ in range(50))))  # Neon R7 P0-2: linear-time stress
+        self.assertEqual((False, "37"), st._dispatch8(ic + hd + d(0) + rt + d(8) + s(8, 1) + d(99) + s(99, 9) + d(8) + e + d(8) + s(8, 37) + d(99) + s(99, 6, 11, 16) + e + d(6)))  # op k[4] > 1 tie-breaker
+        n8 = ic + hd + d(8) + s(8, 2) + d(1) + s(1, 15) + d(8) + s(8, 5) + d(8) + s(8, 4) + e + e + e + d(5) + s(5, 1)  # Neon R8 P0-2
+        for tail in ("", e): self.assertEqual((False, "2"), st._dispatch8(n8 + tail))
+        self.assertEqual((False, "2"), st._dispatch8(ic + hd + d(8) + s(8, 1) + d(99) + s(8, 2) + d(8) + s(8, 5) + d(8) + s(8, 4) + e + e + d(5) + s(5, 1) + e))  # clean nested-8 after non-8 early return
+        b2 = base_n7 + d(8) + s(8, 58) + d(1) + s(1, 1) + d(2) + s(2, 1)  # Neon R8 P1: buried second top-level d(8)
+        self.assertEqual((False, "58"), st._dispatch8(b2))
+        self.assertEqual((True, "2"), st._dispatch8(b2 + e * 3))
+        self.assertEqual((True, "250"), st._dispatch8(ic + hd + d(0) + "".join(s(0, (i % 250) + 1) for i in range(2500)) + e + d(8) + "".join(s(8, (i % 250) + 1) for i in range(2500)) + e))  # Neon R8 P0-1: shared live, linear memory
+        brancher = "".join(d(100 + i) + s(100 + i, 1) + d(100 + i) + s(100 + i, 2) for i in range(9)) + e * 18
+        self.assertEqual((False, "99"), st._dispatch8(ic + hd + d(8) + s(8, 1) + d(0) + s(0, 1) + d(0) + s(0, 2) + e + s(8, 2) + brancher + s(8, 99)))  # Carbon R9 P0-1A
+        self.assertEqual((False, "58"), st._dispatch8(ic + d(1) + s(1, 1) + d(999) + brancher + d(8) + s(8, 7) + e + s(1, 99) + e + rt + d(8) + s(8, 58)))  # Carbon R9 P0-1B
+        self.assertEqual((True, "1"), st._dispatch8(ic + "".join(d(0) + s(0, (k % 5) + 1) for k in range(1600)) + e * 1600 + d(8) + s(8, 1) + e))  # Carbon R9 P1-1: m=1600 linear-time RLE
+        self.assertEqual((True, "99"), st._dispatch8(ic + "".join(d(0) + s(0, k) for k in range(1, 121)) + d(55) * 18 + s(0, 999) + e * 18 + d(8) + s(8, 99) + e + (d(99) + e) * 100 + rt))  # Neon R10 P2: forced-ER req kept
+        inner = ""
+        for i in reversed(range(16)): inner = d(100 + i) + s(100 + i, 1) + d(100 + i) + s(100 + i, 2) + inner + (e if i % 2 == 0 else "") + s(100 + i, 99) + e  # Carbon R10 P0-1A
+        self.assertEqual((True, "58"), st._dispatch8(ic + hd + d(8) + s(8, 1) + inner + s(8, 58) + e))
+        self.assertEqual((False, "1"), st._dispatch8(ic + hd + d(8) + s(8, 1) + inner))
+        inner_b = "".join(d(500 + j) for j in range(40)) + "".join(d(100 + j) + s(100 + j, 1) + e for j in range(16))  # Carbon R10 P0-1B: K1 = 15
+        for i in reversed(range(30)): inner_b = d(200 + i) + s(200 + i, 1) + d(200 + i) + s(200 + i, 2) + inner_b + (e + e if i < 15 else e)
+        self.assertEqual((True, "99"), st._dispatch8(ic + d(8) + s(8, 1) + d(999) + inner_b + s(8, 99) + e))
+        pat = [2, 1, 2, 1, 1, 1, 1, 1, 2, 2, 2, 1, 2, 2, 1, 2]  # Carbon R11 P0-1A/B + Neon R11 P2: bst cnet conservation
+        in_a, in_b, sub2 = "".join(d(100 + i) for i in range(16)) + (d(99) + s(99, 1) + d(88) + e) * 24, (d(99) + e) * 32, (d(99) + s(99, 1) + d(88) + e) * 2
+        for i in reversed(range(16)):
+            in_a = d(100 + i) + s(100 + i, 1) + d(100 + i) + s(100 + i, 2) + in_a + (e if pat[i] == 2 else "") + s(100 + i, 99) + e
+            in_b = d(100 + i) + s(100 + i, 1) + d(100 + i) + s(100 + i, 2) + in_b + (e if pat[i] == 2 else "") + sub2 + s(100 + i, 99) + e
+        self.assertEqual((False, "58"), st._dispatch8(ic + hd + d(8) + s(8, 1) + in_a + s(8, 58)))
+        for body in (in_a, in_b): self.assertEqual((True, "58"), st._dispatch8(ic + hd + d(8) + s(8, 1) + body + s(8, 58) + e))
+        mid_n11 = d(400) + s(400, 1) + "".join(d(300) + s(300, k + 1) for k in range(37)) + e + s(400, 2) + e
+        for i in reversed(range(36)): mid_n11 = d(200 + i) + s(200 + i, 1) + d(200 + i) + s(200 + i, 2) + mid_n11 + (e + e if i < 16 else e)
+        self.assertEqual((True, "99"), st._dispatch8(ic + d(8) + s(8, 1) + mid_n11 + "".join(d(200 + i) + s(200 + i, 99) + e for i in range(36)) + s(8, 99) + e))
+        for n, tail in ((12, ""), (20, ""), (18, "".join(d(100 + i) + s(100 + i, 1, 2, 50) + e for i in range(18)))):  # Neon R12 P0-1, live-handle factored attack
+            body, pt = "".join(d(100 + i) + s(100 + i, 50) + d(88) + e for i in range(n)), [1, 1, 2, 1, 1, 1, 2, 1, 1, 1, 1, 1] * 2
+            for i in reversed(range(n)): body = d(100 + i) + s(100 + i, 1) + d(100 + i) + s(100 + i, 2) + body + (e if pt[i] == 2 else "") + s(100 + i, 99) + e
+            self.assertEqual((True, "58"), st._dispatch8(ic + hd + d(8) + s(8, 1) + body + tail + s(8, 58) + e))
+            self.assertEqual((False, "58"), st._dispatch8(ic + hd + d(8) + s(8, 1) + body + tail + s(8, 58)))
+        self.assertEqual((False, None), st._dispatch8(ic + d(2) + s(2, 1) + d(2) + s(2, 2) + s(2, 3, 3) + e + d(8) + s(8, 1) + e))  # Neon R13 CE-1
+        self.assertEqual((False, None), st._dispatch8(ic + d(2) + s(2, 1) + d(2) + s(2, 2) + d(77) + s(77, 1) + d(2) + s(2, 1) + e + e + d(98) + s(98, 1) + e + s(2, 3, 3) + e + d(8) + s(8, 1) + e))  # CE-2
+        for pad, n in (("", 11), ("".join(d(900 + k) + s(900 + k, 1) for k in range(18)), 16)):  # Carbon R13, unpadded and 18-frame padded
+            body = "".join(d(0) + s(0, i) + d(0) + s(0, 500 + i) + e for i in range(1, n + 1))
+            for tgt in (1, 2, 7, 11):
+                rest = s(0, 999) + d(0) + s(0, *(j for j in range(1, n + 1) if j != tgt)) + e + e * (18 if pad else 0)
+                self.assertEqual((True, "58"), st._dispatch8(ic + hd + pad + body + rest + d(8) + s(8, 58) + e))
+        asc = lambda b, n: "".join(d(b + i) + s(b + i, 1) + d(b + i) + s(b + i, 2) for i in range(n)) + e * n  # Carbon R14 CE-A, CE-B
+        unw, keep = (lambda b, m: "".join(s(b + i, 99) + e for i in range(m, -1, -1))), (lambda b, n: "".join(d(b + i) + s(b + i, 77) + e for i in range(n)))
+        self.assertEqual((True, "58"), st._dispatch8(ic + hd + asc(100, 30) + unw(100, 10) + keep(100, 30) + d(8) + s(8, 58) + e + rt))
+        f3 = d(70) + s(70, 1) + d(999) + s(70, 2) + e
+        self.assertEqual((True, "58"), st._dispatch8(ic + hd + f3 + asc(200, 28) + asc(300, 48) + unw(300, 12) + unw(200, 2) + keep(200, 28) + keep(300, 48) + d(8) + s(8, 58) + e + rt))
+        for pad, n in (("", 14), ("", 25), ("".join(d(900 + k) + s(900 + k, 1) for k in range(18)), 16)):  # Neon R14 CE-1 unpadded, CE-2 18-padded, tail_live
+            body, tail_live = "".join(d(0) + s(0, i) + d(0) + s(0, 500 + i) + e for i in range(1, n + 1)), d(0) + s(0, *range(1, n + 1)) + e
+            for tgt in (1, 2, 10):
+                rest = s(0, 999) + d(0) + s(0, *(j for j in range(1, n + 1) if j != tgt)) + e + e * (18 if pad else 0) + tail_live
+                self.assertEqual((True, "58"), st._dispatch8(ic + hd + pad + body + rest + d(8) + s(8, 58) + e))
+        for nz in ("", "plugin Noise.dll (00000001 Noise 01) loaded correctly (handle 7)\n"):  # kind 4 noise keeps nt between dispatch and send
+            fr = "".join(d(100 + i) + nz + s(100 + i, 1) for i in range(15))
+            self.assertEqual([(True, "58"), (False, "2")], [st._dispatch8(ic + hd + d(8) + s(8, 58) + e + fr), st._dispatch8(OPEN8 + fr)])
+            self.assertEqual((True, "58"), st._dispatch8(ic + hd + d(8) + s(8, 58) + e + d(100) + s(100, 1) + (d(999) + nz + e) * 25 + s(100, 2) + e))
+
     def test_vfs_and_blocklist_edges(self):
         self.assertEqual([False, True, False], [vfs._mcmu_overwrite_off(f"[General]\nbOverwriteInvalidScripts={v}\n") for v in ("off", "false", "")])
         rows, extra = _funcs()

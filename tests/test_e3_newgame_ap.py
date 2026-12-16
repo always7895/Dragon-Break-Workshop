@@ -215,6 +215,14 @@ class E3(unittest.TestCase):
                                   on_hook=None if hooks is None else lambda tag, _p: tag in ("reload_menu", "after_load") and hooks.append((tag, sender.typed()[-1:])))
         return res, launches
 
+    def test_newgame_data_loaded_wait_floor_is_menu_timeout(self):  # Run 28: kDataLoaded took 531 s at --size 4000
+        import inspect, modops, modops_stability as st
+        src = inspect.getsource(modops.go_ap_cycle)
+        self.assertIn("max(MENU_TIMEOUT, int(spec.get(\"launch_timeout\", 180)))", src)
+        self.assertNotIn("max(180,", src)
+        self.assertIn("launch(ctx, timeout=int(spec.get(\"launch_timeout\", 180))", src)
+        self.assertEqual(900, st.MENU_TIMEOUT)
+
     def test_cycle_outcomes(self):
         r_ap, _ = self.run_cycle(ap_save=True)
         self.assertEqual(("PASS", ["Save1_X.ess", "Save1_X.skse"], False, True),

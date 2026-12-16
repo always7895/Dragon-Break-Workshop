@@ -44,6 +44,12 @@ class QACocForkOffline(FakeMO2, unittest.TestCase):
         data_loaded = src.split("SKSE::MessagingInterface::kDataLoaded", 1)[1].split("PostPoll();  // one initial check", 1)[0]
         self.assertIn("deadline = Clock::time_point{};", data_loaded)
         self.assertNotIn("Clock::now() + kTimeout", data_loaded)
+        # Run 28: the 900 s poster starts on the first task tick after every kDataLoaded handler, not inside kDataLoaded.
+        after = src.split("PostPoll();  // one initial check, never self-queued from Poll()\n", 1)[1].split("SKSEPluginLoad(", 1)[0]
+        self.assertTrue(after.startswith("        if (taskInterface) {\n"))
+        self.assertLess(after.index("taskInterface->AddTask([] {"), after.index("StartClockPoster();"))
+        self.assertNotIn("StartClockPoster", data_loaded)
+        self.assertEqual(1, src.count("StartClockPoster();"))
         poll = src.split("    void Poll()\n", 1)[1].split("        auto* ui = RE::UI::GetSingleton();", 1)[0]
         self.assertLess(poll.index("if (deadline == Clock::time_point{}) {\n            deadline = Clock::now() + kTimeout;"), poll.index("if (Clock::now() >= deadline)"))
         quiet_fn = src.split("    void QuietCourier(bool quiet)", 1)[1].split("    bool RestoreAll()", 1)[0]

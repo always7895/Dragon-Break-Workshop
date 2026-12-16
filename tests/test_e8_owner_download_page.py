@@ -86,7 +86,7 @@ class OwnerDownloadPageTests(unittest.TestCase):
         t1 = owner.render_owner_download_html(owner.owner_click_plan(required=req, arrived=[(100 + i, 200 + i) for i in range(5)], cache_roots=[]))
         t2 = owner.render_owner_download_html(owner.owner_click_plan(required=req[:3], cache_roots=[]))
         t3 = owner.render_owner_download_html(owner.owner_click_plan(required=req[:3], arrived=[(100 + i, 200 + i) for i in range(3)], cache_roots=[]))
-        self.assertTrue("Overall: 5/30 done; 25 needed. 5 archive(s) arrived (MD5 verified)" in t1 and '<meta http-equiv="refresh" content="5">' in t1
+        self.assertTrue("Overall: 5/30 done; 25 needed. 5 archive(s) arrived (MD5 verified)" in t1 and '<meta http-equiv="refresh" content="30">' in t1 and all(k in t1 for k in ("ol a:visited", "ol a:link", "點擊狀態提示"))
                         and "refresh" not in t2 and "Overall: 0/3 done; 3 needed." in t2 and "Nothing to click" in t3 and "<li" not in t3)
         esc = owner.render_owner_download_html(owner.owner_click_plan(
             required=[{"name": "<script>alert(1)</script>", "kind": "nexus", "modid": 5, "fileid": 6, "archive": '"><img src=x onerror=alert(2)>'}],

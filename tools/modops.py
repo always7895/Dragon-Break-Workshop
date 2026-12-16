@@ -2440,7 +2440,7 @@ def go_ap_cycle(ctx, *, cycle=None, spec=None):
     if not (isinstance(spec, dict) and spec.get("enabled") and spec.get("ap_cycle", True) is not False): return None
     import modops_newgame, modops_worldqa
     from modops_conflicts import read_plugin_list
-    from modops_stability import MENU_SETTLE, _data_loaded, _skyrim_hwnd, display_awake, latest_crash, skyrim_pids, stop_owned_skyrim
+    from modops_stability import MENU_SETTLE, MENU_TIMEOUT, _data_loaded, _skyrim_hwnd, display_awake, latest_crash, skyrim_pids, stop_owned_skyrim
     evidence_path, fp = ctx.profile_dir / "modops-newgame-e3.json", run_input_fingerprint(ctx)
     if fp and not (getattr(ctx, "force_e3", False) or os.environ.get("MODOPS_FORCE_E3") == "1") and isinstance(old := read_json_or(evidence_path), dict) and old.get("status") == "PASS" and old.get("input_fingerprint") == fp:
         write_json(evidence_path, {**old, "cached": True})  # fresh stamp: the PASS evidence still binds these exact inputs
@@ -2493,7 +2493,7 @@ def go_ap_cycle(ctx, *, cycle=None, spec=None):
                 launch_rec["retries"] += 1
                 time.sleep(3.0)
         _req(info.get("booted") and info.get("game_pids"), "[newgame] game did not boot")
-        live_pid[0], dl = (pid := info["game_pids"][0]), time.monotonic() + max(180, int(spec.get("launch_timeout", 180)))
+        live_pid[0], dl = (pid := info["game_pids"][0]), time.monotonic() + max(MENU_TIMEOUT, int(spec.get("launch_timeout", 180)))
         while time.monotonic() < dl and pid in skyrim_pids() and not _data_loaded(ctx, t0): time.sleep(2)
         time.sleep(MENU_SETTLE + 18)
         ime = lambda: modops_worldqa._try_or(lambda: __import__("modops_ime").GameImeGuard(pid).ensure(), None, Exception)

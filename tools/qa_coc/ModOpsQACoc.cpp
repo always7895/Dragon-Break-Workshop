@@ -2147,12 +2147,17 @@ namespace
         phase.store(Phase::AwaitMainMenu);
         Log("QA_DATA_LOADED_ARMED");
         PostPoll();  // one initial check, never self-queued from Poll()
-        try {
-            StartClockPoster();
-        } catch (const std::system_error&) {
-            inputTraceWriterStop.store(true);
-            StopInputTrace();
-            Stop("QA_MENU_NOT_READY clock_poster_start_failed");
+        if (taskInterface) {
+            // first main-thread task tick runs after every kDataLoaded handler, so the 900 s clock excludes load time
+            taskInterface->AddTask([] {
+                try {
+                    StartClockPoster();
+                } catch (const std::system_error&) {
+                    inputTraceWriterStop.store(true);
+                    StopInputTrace();
+                    Stop("QA_MENU_NOT_READY clock_poster_start_failed");
+                }
+            });
         }
     }
 }

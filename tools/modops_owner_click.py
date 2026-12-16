@@ -16,6 +16,7 @@ OWNER_CLICK_STATE = ".modops-owner-click-state.json"
 OWNER_CLICK_GROUPS = (("required", "Required for go"), ("compat", "Compatibility patches"), ("4k", "4K texture upgrades"))
 _GROUP_RANK = {k: i for i, (k, _) in enumerate(OWNER_CLICK_GROUPS)}
 _VERIFIED = {}
+_STYLE = '<style>body{font:15px/1.6 system-ui,"Microsoft JhengHei",sans-serif;max-width:1100px;margin:1.5em auto;padding:0 1.2em;color:#1f2328;background:#fafbfc}ol li{margin:.55em 0;padding:.25em .4em;border-radius:6px}ol a:link,.todo{display:inline-block;background:#0b57d0;color:#fff;border:2px solid #0b57d0;border-radius:6px;padding:2px 10px;text-decoration:none;font-weight:600}ol a:visited,.done{display:inline-block;background:#e6f4ea;color:#5f6368;border:2px solid #81c995;border-radius:6px;padding:2px 10px;text-decoration:none;font-weight:500}ol a:hover{filter:brightness(.93)}</style>'  # :visited marks clicked links without any script
 _COMPAT_KEYS = ("status", "file_check", "patch_check", "needs_pin", "nexus_modid", "file_id", "file_name", "patch_plugins", "patch_for", "trigger_plugin", "url_text")
 def modid_bad(mid): return mid < 1
 def _exact_id(value): return type(value) is int and value > 0
@@ -263,8 +264,9 @@ def _item(row, extra=""):
 def render_owner_download_html(plan):
     counts, overall = plan["counts"], plan["overall"]
     out = ['<!doctype html>', '<html lang="en"><meta charset="utf-8">']
-    if max(overall["total"], counts["download_rows"]) > 25: out.append('<meta http-equiv="refresh" content="5">')
-    out += ['<title>Dragon Break Workshop — manual Nexus downloads</title>', '<h1>Download each Nexus archive yourself</h1>', '<p>These are exact file pages. This tool never initiates a Nexus website download.</p>', f'<p>Overall: {overall["done"]}/{overall["total"]} done; {overall["needed"]} needed. {overall["done"]} archive(s) arrived (MD5 verified) from the cache or downloads; they need no click.</p>']
+    if max(overall["total"], counts["download_rows"]) > 25: out.append('<meta http-equiv="refresh" content="30">')
+    out += ['<title>Dragon Break Workshop — manual Nexus downloads</title>', _STYLE, '<h1>Download each Nexus archive yourself</h1>', '<p>These are exact file pages. This tool never initiates a Nexus website download.</p>', f'<p>Overall: {overall["done"]}/{overall["total"]} done; {overall["needed"]} needed. {overall["done"]} archive(s) arrived (MD5 verified) from the cache or downloads; they need no click.</p>']
+    if counts["download_rows"]: out.append('<p class="legend">點擊狀態提示：<span class="todo">深藍實心按鈕 ＝ 尚未點擊</span> <span class="done">淺綠淡灰框 ＝ 已點擊過（瀏覽器自動記憶，重整或重建頁面皆不消失）</span> — 下載完成的壓縮包經 MD5 驗證後會自動收入並從清單移除。</p>')
     required = plan["groups"]["required"]
     if not required: out.append('<p>Nothing to click.</p>')
     elif len(required) <= 25: out += ['<ol>'] + [_item(r) for r in required] + ['</ol>']

@@ -2256,13 +2256,14 @@ def native_session_end(lines, launched):
     base = launched
     for line in lines:
         found = _COC_EVENT_TID.search(line)
-        if found and found.group(1) == "QA_DATA_LOADED_ARMED":
+        if found and found.group(1) in ("QA_CLOCK_POSTER_STARTED", "QA_DATA_LOADED_ARMED"):  # poster starts after kDataLoaded
             parsed = _coc_datetime(line, ms=True)
             if parsed is not None:
                 try: armed = parsed.timestamp()
                 except OverflowError: break
-                if armed >= launched: base = armed
-            break
+                if armed >= launched:
+                    base = armed
+                    if found.group(1) == "QA_CLOCK_POSTER_STARTED": break
     return base + NATIVE_SESSION_S
 def settle_vision_jobs(jobs, deadline, *, clock=time.time, cap_s=VISION_RESULT_TIMEOUT_S):
     out = {}
