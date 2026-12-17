@@ -397,6 +397,25 @@ class SaveLoadOffline(unittest.TestCase):
         r5 = self._fresh(lambda l, o: {"error": "capture timed out"} if l.endswith("console-after-enter") else o(l), setup=lambda: setattr(self.sender, "make_save", False))
         ev5 = r5["commands"]["save"]
         self.assertTrue((r5["status"], r5["reason"], r5["cleanup"]["prior_reason"], r5["cleanup"]["status"], ev5["status"], ev5["reason"], ev5["screenshots"]["after_enter"], ev5["screenshot_errors"]["after_enter"]) == ("UNVERIFIED", "SAVE_FILE_NOT_CREATED", "SAVE_INPUT_CONSOLE_LEFT_OPEN", "NOT_CREATED", "REFUSED", "CONSOLE_LEFT_OPEN", None, "capture timed out") and ev5["screenshots"]["typed"])
+    def test_lost_load_enter_is_retried(self):
+        lost = []
+        def flaky(name, hold_ms=80):
+            if name == "Enter" and "".join(self.sender.buffer) == "load " + wq.QA_SAVE_NAME and not lost: return lost.append(self.sender.keys.append("Enter") or setattr(self.sender, "sent", self.sender.sent + 1))
+            return FakeConsole.key(self.sender, name, hold_ms)
+        self.sender.key = flaky
+        res = self.run_check()
+        self.assertEqual(("PASS", ["save " + wq.QA_SAVE_NAME, "load " + wq.QA_SAVE_NAME], 1), (res["status"], self.sender.commands, res["commands"]["load"]["enter_retries"]), res)
+    def test_lost_load_enter_retry_frame_reaches_visual_reload(self):
+        ae, dropped, shots = {"path": "fake/after-enter.png", "image": {"mean_luma": 0.001, "spread_luma": 0.08, "grid_size": [16, 9], "grid": [0.0] * 144}}, [], []
+        def key(name, hold_ms=80):
+            if name == "Enter" and not dropped and "".join(self.sender.buffer).startswith("load"): return dropped.append(self.sender.keys.append(name) or setattr(self.sender, "sent", self.sender.sent + 1))
+            return FakeConsole.key(self.sender, name, hold_ms)
+        self.sender.key = key
+        self._patch_capture(lambda l, o: (shots.append(l), ae if l.endswith("load-console-after-enter-retry-1") else o(l))[1])
+        r = self.run_check(signal=False, load_frame=lambda: self.capture("save-check-loading-sample"))
+        self.assertEqual(("PASS", 1, "commands.load.after_enter_loading_frame"), (r["status"], r["commands"]["load"]["enter_retries"], r["loading_samples"][0]["source"]), r)
+        sh = r["commands"]["load"]["screenshots"]
+        self.assertEqual(("fake/save-check-load-console-after-enter.png", "fake/after-enter.png", "after_enter_retry_1"), (sh["after_enter"], sh["after_enter_retry_1"], r["commands"]["load"]["final_enter_step"]))
     def test_delayed_save_timeout_unstable_and_load_gates(self):
         self.sender.close_blocked, self.sender.delayed_save_seconds = True, 3.0
         foreign = _wf(self.ess.parent / "MyRealSave.ess", b"owner data")

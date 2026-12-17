@@ -1644,6 +1644,12 @@ def send_guarded_console_command(sender, command, *, capture=None, epoch=None, c
             if not verification["closed"]: return result("REFUSED", "CONSOLE_LEFT_OPEN")
             outcome["sent_at_verified_close"] = sender.sent
         else:
+            for n in range(1, 3 if kind == "load" else 1):  # run 29k: a lost Enter left "load" typed in the open console for the whole 179 s wait
+                if not _console_panel_state(original["image"], opened["image"], after_enter, want_open=True)["open"] or sum(abs(a - b) for a, b in zip(paused["image"]["grid"][:64], after_enter["image"]["grid"][:64])) / 64 > 3 * CONSOLE_STILL_GRID_NOISE: break  # upper scene must still be the paused one, not a fade
+                outcome["enter_retries"] = outcome.get("enter_retries", 0) + 1
+                sender.guard(), sender.key("Enter"), sleep(1.0), sender.guard()
+                outcome["final_enter_step"] = f"after_enter_retry_{n}"  # run_save_load_check reads the final step
+                after_enter = snapshot(outcome["final_enter_step"])
             outcome.update(close_strategy="load_auto_close_verify_after_world", console_close_proof={"closed": None, "reason": "AWAIT_POSTLOAD"})
             if _is_black_frame(after_enter): outcome["after_enter_loading_frame"] = after_enter
     except ForegroundLost as exc:
@@ -1916,7 +1922,8 @@ def run_save_load_check(ctx, sender, pid, *, health_check, process_alive, window
         command = result["commands"]["load"] = send_guarded_console_command(sender, "load " + QA_SAVE_NAME, capture=capture, epoch=epoch, clock=clock, sleep=sleep, closed_world_reference=load_reference)
         if command["status"] != "SENT": return stop("UNVERIFIED", "LOAD_INPUT_" + (command.get("reason") if command["status"] == "REFUSED" else command["status"]))
         started, deadline, samples = clock(), clock() + load_timeout, []
-        ae_err, ae_path, ae_frame = (command.get("screenshot_errors") or {}).get("after_enter"), command["screenshots"].get("after_enter"), command.get("after_enter_loading_frame")
+        final = command.get("final_enter_step", "after_enter")
+        ae_err, ae_path, ae_frame = (command.get("screenshot_errors") or {}).get(final), command["screenshots"].get(final), command.get("after_enter_loading_frame")
         if command.get("enter_sent") is True:
             if ae_err == "SCREENSHOT_BLANK" and ae_path is None: samples.append({"t": 0.0, "source": "commands.load.screenshot_errors.after_enter", "pid": pid, "visible": False, "path": None, "error": ae_err})
             elif not ae_err and _is_black_frame(ae_frame) and ae_path == ae_frame["path"]: samples.append({"t": 0.0, "source": "commands.load.after_enter_loading_frame", "pid": pid, "visible": False, "path": ae_path, "error": None})
