@@ -16,7 +16,6 @@ SHA = "ab" * 32
 REL = {"tag_name": "v7.4.0", "assets": [{"name": "po3_SPID-7.4.0.7z", "digest": "sha256:" + SHA,
        "browser_download_url": "https://github.com/powerof3/Spell-Perk-Item-Distributor/releases/download/v7.4.0/po3_SPID-7.4.0.7z"}]}
 
-
 class RenewalSlots(unittest.TestCase):
     def test_twenty_plus_real_slots_with_valid_supersession(self):
         cfg = src._slots_cfg()
@@ -48,7 +47,6 @@ class RenewalSlots(unittest.TestCase):
         self.assertEqual("1 Fixes, engine and SKSE frameworks", next(sl["category"] for sl in cfg["slots"] if sl["slot_id"] == "base-object-swapper"))
         self.assertTrue({"term": "SPID"}.items() <= next(r for r in cfg["tier_expansion_categories"] if r.get("term") == "SPID").items())
 
-
 class ExclusiveGroupPeers(FakeMO2, unittest.TestCase):
     def test_higher_tier_curated_group_peer_becomes_a_candidate(self):
         slots = self.base / "slots.json"
@@ -61,7 +59,6 @@ class ExclusiveGroupPeers(FakeMO2, unittest.TestCase):
         spec = src.discover_renewal_spec(self.ctx, slots_path=slots)  # quality_tier null counts as 1, no TypeError
         cands = spec["slots"]["exclusive-behaviour-engine"]["candidates"]
         self.assertEqual([("inst-3038", 1), ("cat-60033", 3), ("cat-twin", 4)], [(c["id"], c["quality_tier"]) for c in cands])  # retired 888 never returns
-
 
 class ReclaimRetired(FakeMO2, unittest.TestCase):
     def setUp(self):
@@ -119,7 +116,6 @@ class ReclaimRetired(FakeMO2, unittest.TestCase):
         self.assertEqual([{"mod": "Junction", "reason": "NOT_A_PLAIN_DIR"}, {"mod": "Nested", "reason": "CONTAINS_REPARSE_POINT"}], rep["refused"])
         self.assertTrue((outside / "keep.txt").is_file() and (deep / "link").exists())
 
-
 class RenewPrune(FakeMO2, unittest.TestCase):
     def test_execute_prune_reclaims_only_rows_whose_replacement_is_enabled_and_keeps_the_receipt(self):
         (prof := self.ctx.profile_dir).mkdir(parents=True)
@@ -134,7 +130,6 @@ class RenewPrune(FakeMO2, unittest.TestCase):
                 rc = modops.main(argv)
             self.assertEqual((int(dry), ["Old"], dry), (rc, reclaim.call_args.args[1], reclaim.call_args.kwargs["dry_run"]))  # nothing to promote is not a failure
             self.assertEqual({"dry_run": dry, "snapshot": "SNAP"}, json.loads((prof / "modops-renew-receipt.json").read_text(encoding="utf-8"))["reclaim"])
-
 
 class CurateScale(FakeMO2, unittest.TestCase):
     def setUp(self):
@@ -234,16 +229,13 @@ class CurateScale(FakeMO2, unittest.TestCase):
         rep = self.run_curate(target_count=1, query_fn=q, github_fn=lambda r: REL)
         self.assertEqual(("github", True, SHA, 0), (rep["entries"][0]["kind"], rep["entries"][0]["auto_download"], rep["entries"][0]["sha256"], rep["click_count"]))
 
-
 def esp(new_ids, masters=("Skyrim.esm",), kind="MISC", flags=0, hedr=1.7):
     data = plugin_bytes([group(kind, b"".join(record(kind, fid, []) for fid in new_ids))], masters=masters).replace(struct.pack("<f", 1.7), struct.pack("<f", hedr), 1)
     return data[:8] + struct.pack("<I", flags) + data[12:]
 
-
 def pex(*strings):
     w = lambda t: struct.pack(">H", len(t)) + t.encode()
     return b"\xfa\x57\xc0\xde" + b"\0" * 12 + w("a.psc") + w("u") + w("m") + struct.pack(">H", len(strings)) + b"".join(map(w, strings))
-
 
 class CompactEslAudit(FakeMO2, unittest.TestCase):
     def setUp(self):
@@ -313,9 +305,7 @@ class CompactEslAudit(FakeMO2, unittest.TestCase):
         self.assertEqual(([], "DEPENDENCY_SCAN_INCOMPLETE"), (rep["compactable"], {r["plugin"]: r.get("ineligible_reason") for r in rep["ineligible_rows"]}["NoMaster.esp"]))
         self.assertIn("V171.esp", rep["direct"])  # flagging without renumbering needs no dependency proof
 
-
 LIVE_DESC = Path(r"E:\Modding\Skyrim\MO2")
-
 
 class DescIniDictionary(unittest.TestCase):
     def test_every_new_desc_entry_is_clean_taiwan_cht(self):
@@ -344,7 +334,6 @@ class DescIniDictionary(unittest.TestCase):
         self.assertGreaterEqual(len(win), 7)
         self.assertEqual({}, {n: t for n, t in left.items() if t})
 
-
 class M5bCarbonP3(unittest.TestCase):
     @unittest.skipUnless(os.name == "nt", "winreg")
     def test_zero_length_reg_binary_reads_as_bytes_and_audits_unknown(self):
@@ -355,7 +344,6 @@ class M5bCarbonP3(unittest.TestCase):
         run = lambda cmd: mock.Mock(returncode=1, stdout=b"", stderr=b"")
         row = hw.audit_os_optimization(None, runner=run, reg_reader=read, cache_dirs=[])["checks"]["game_mode"]
         self.assertEqual(("UNKNOWN", None), (row["status"], row["current"]))
-
 
 if __name__ == "__main__":
     unittest.main()

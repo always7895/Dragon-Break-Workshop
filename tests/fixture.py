@@ -12,25 +12,20 @@ import modops
 _REAL_BUILD_IDENTITY = modops.build_identity
 _BUILD_IDENTITY = None
 
-
 def _cached_build_identity():
     global _BUILD_IDENTITY
     if _BUILD_IDENTITY is None:
         _BUILD_IDENTITY = _REAL_BUILD_IDENTITY()
     return _BUILD_IDENTITY
 
-
 def _offline_models(*_a, **_k):
     return {"schema": "modops.models.v1", "backends": [], "jobs": {"translate": [], "vision": []}, "billing_guard": "FREE_SUBSCRIPTION_OR_CPU_ONLY", "model_count": 0}
-
 
 def _synthetic_hw(*_a, **_k):
     return {"free_ram_gb": 32.0, "total_ram_gb": 64.0, "free_vram_gb": [24.0], "gpu": "Synthetic GPU", "disks": {}, "warnings": []}
 
-
 def _synthetic_plan_hw(*_a, **_k):
     return {"cpu_name": "Synthetic CPU", "cpu_cores": 8, "ram_bytes": 64 * 2**30, "gpu_name": "Synthetic GPU", "vram_bytes": 32 * 2**30, "display_width": 3840, "display_height": 2160, "refresh_hz": 120, "mo2_free_bytes": 99 * 2**30}
-
 
 def trust_synthetic_tools(test):
     """Accept synthetic tool executables (placeholder bytes) for tests of other behaviour.
@@ -42,7 +37,6 @@ def trust_synthetic_tools(test):
         patcher = mock.patch.object(modops_toolpins, name, value)
         patcher.start()
         test.addCleanup(patcher.stop)
-
 
 class FakeMO2:
     def setUp(self):

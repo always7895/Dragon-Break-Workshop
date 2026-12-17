@@ -5,7 +5,6 @@ U32 = lambda n: struct.pack("<I", n)
 sub = lambda kind, data: kind.encode() + struct.pack("<H", len(data)) + data
 z = lambda text: text.encode("utf-8") + b"\0"
 
-
 def record(kind, form_id, subs, flags=0, compress=False):
     body = b"".join(subs)
     if compress:

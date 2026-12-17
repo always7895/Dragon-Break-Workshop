@@ -3,11 +3,9 @@ from __future__ import annotations
 import struct
 import zlib
 
-
 def _wstring(text):
     encoded = text.encode("cp1252")
     return struct.pack("<H", len(encoded)) + encoded
-
 
 def lz4_literal_block(data):
     """Valid LZ4 block containing exactly one literal-only sequence."""
@@ -22,7 +20,6 @@ def lz4_literal_block(data):
         remaining -= 255
     lengths.append(remaining)
     return start + bytes(lengths) + data
-
 
 def make_sse_save(*, full=(), light=(), compression=2, version=12,
                   form_version=78, bad_plugin_size=False, location="Riverwood"):

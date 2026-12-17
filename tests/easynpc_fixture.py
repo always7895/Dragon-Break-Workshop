@@ -2,10 +2,8 @@
 from pathlib import Path
 import struct
 
-
 def _record(tag, form_id, data=b""):
     return tag + struct.pack("<IIIIHH", len(data), 0, form_id, 0, 44, 0) + data
-
 
 def make_plugin(path, masters=(), npc_forms=()):
     """Write a minimal Skyrim SE plugin: TES4 header with masters and one NPC_ group."""
@@ -19,7 +17,6 @@ def make_plugin(path, masters=(), npc_forms=()):
     Path(path).parent.mkdir(parents=True, exist_ok=True)
     Path(path).write_bytes(header + (group if npc_forms else b""))
     return Path(path)
-
 
 def make_bsa(path, files):
     """Write a v105 BSA index (no payload) naming each 'folder\\file' in files."""
@@ -39,7 +36,6 @@ def make_bsa(path, files):
     Path(path).parent.mkdir(parents=True, exist_ok=True)
     Path(path).write_bytes(header + folder_block + file_block + name_block)
     return Path(path)
-
 
 def facegeom(plugin, form_id):
     return "meshes\\actors\\character\\facegendata\\facegeom\\%s\\%08x.nif" % (plugin, form_id)

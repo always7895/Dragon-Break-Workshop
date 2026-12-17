@@ -52,6 +52,22 @@ def stage_standalone_tool(ctx, exe):
         shutil.copy2(src, dst)
     _ensure_dyndolod_wizard_ini(target)
     return target / Path(exe).name
+def name_unresolved_formid(ctx, message):
+    """Append the plugin owning an `Unresolved FormID [FExxxyyy]` light slot (effective load order) so the broken pair is visible. Never raises."""
+    if not (m := re.search(r"Unresolved FormID \[FE([0-9A-F]{3})([0-9A-F]{3})\]", message)): return message
+    try:
+        from modops_translate import _implicit_plugins
+        from modops_vfs_engine import _index_locations, active_plugins, effective_load_order, read_tes4
+        game = getattr(ctx, "game", None)
+        where, implicit, names, seen = _index_locations(ctx.mo2, ctx.profile_dir, Path(game) / "Data" if game else None), _implicit_plugins(ctx), [], set()
+        for name in [*implicit, *(active_plugins(ctx.profile_dir) or [])]:
+            if name.casefold() in where and name.casefold() not in seen: names.append(name) or seen.add(name.casefold())
+        light = []
+        for name in effective_load_order(names, {k: {"path": v[0]} for k, v in where.items()}, implicit=implicit):
+            with where[name.casefold()][0].open("rb") as f: flags = read_tes4(f, where[name.casefold()][0].stat().st_size)["flags"]
+            if flags & 0x200 or name.lower().endswith(".esl"): light.append(name)
+        return f"{message} (slot 0x{int(m[1], 16):X} = {light[int(m[1], 16)]!r}, record 0x{m[2]})"
+    except Exception: return message  # diagnostics must never mask the tool failure
 def mo2_launcher(ctx): return lambda exe, args: subprocess.Popen([str(ctx.mo2 / "ModOrganizer.exe"), "-p", ctx.profile, "run", "--arguments", subprocess.list2cmdline(args), str(exe)], cwd=ctx.mo2)
 def default_hooks(ctx):
     from modops_uia import UiaPowerShell
@@ -445,7 +461,10 @@ def autogen_lod(ctx, spec, hooks: Hooks, *, snapshot, restore, ensure_xedit, fre
             pending = [t for t in built[idx:] if t["key"] not in skip_reasons]
             with LodOutputsHidden(ctx.profile_dir, hidden_outputs(pending), dependents) as hidden:
                 tool["hidden_outputs"] = list(hidden.hidden)
-                ev = run_gui_tool(hooks, tool, evidence_path=work / f"{key}-evidence.json")
+                try: ev = run_gui_tool(hooks, tool, evidence_path=work / f"{key}-evidence.json")
+                except AutogenError as exc:  # keep the exception (and its ui_tree) and only extend the message
+                    exc.args = (name_unresolved_formid(ctx, str(exc)), *exc.args[1:])
+                    raise
             ev["hidden_outputs"] = tool["hidden_outputs"]
             inst = install_output(ctx, snapshot, restore, produced_output_dir(tool), resolve_output_mod(mods, tool["output_mod"]), schema="modops.lod-auto.v1", fingerprint=fingerprint, extra={"tool": key, "preset": preset})
             _enable_lod_mod(ctx.profile_dir, inst["mod"])
@@ -732,8 +751,8 @@ def grass_after_verify(ctx, scale, hooks: Hooks, *, grass_precache, fingerprint)
         return {"status": "SKIPPED", "reason": msg, "error": msg}
     if cur.get("status") in GRASS_READY: return {"status": "CURRENT", "cache": cur.get("status")}
     if cur.get("status") not in ("NEEDS_PRECACHE", "NEEDS_CONSUMER_CONFIG"): return {"status": "SKIPPED", "reason": str(cur.get("status"))}
-    if state.get("fingerprint") == fingerprint and state.get("status") == "FAILED": return {"status": "ALREADY_TRIED", "previous": "FAILED"}
     budget = int(scale.get("grass_timeout_seconds", 10800))
+    if state.get("fingerprint") == fingerprint and state.get("status") == "FAILED" and int(state.get("budget_seconds", 0)) >= budget: return {"status": "ALREADY_TRIED", "previous": "FAILED"}  # a larger budget retries a timeout
     res = {"fingerprint": fingerprint, "budget_seconds": budget}
     if state.get("fingerprint") == fingerprint and state.get("status") == "DONE": res["retry_of_done"] = str(cur.get("status"))
     try:

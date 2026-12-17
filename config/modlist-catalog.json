@@ -57139,7 +57139,7 @@
     "min_vram_gib": 10
    }
   },
-  "grass_timeout_seconds": 10800,
+  "grass_timeout_seconds": 28800,
   "size": 1000,
   "size_unit": 500,
   "size_base": 1000,
