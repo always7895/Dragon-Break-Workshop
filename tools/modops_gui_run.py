@@ -1,6 +1,6 @@
 """Shared engine for unattended GUI generators (DynDOLOD, TexGen, xLODGen, EasyNPC)."""
 from __future__ import annotations
-from modops_stability import _try
+from modops_stability import _try, mo2_dialog_guard
 from modops_tool_engine import manifest
 import json, os, re, shutil, subprocess, time
 from pathlib import Path
@@ -122,38 +122,39 @@ def run_gui_tool(hooks, tool, *, evidence_path):
         if hooks.launch is None: raise AutogenError(f"NO_LAUNCHER: {label}")
         evidence["old_log"] = set_aside_old_log(tool.get("log_path"))
         proc = hooks.launch(tool["exe"], list(tool.get("args", [])))
-        base = {"process": tool.get("process", ""), "title_regex": tool.get("title_regex", ""), "timeout": int(tool.get("ui_timeout_seconds", 120))}
-        if tool.get("error_pane"): base["error_pane"] = tool["error_pane"]
-        if isinstance(getattr(proc, "pid", None), int) and proc.pid > 0: base["root_pid"] = proc.pid
-        run_ui(hooks, dict(base, steps=[{"op": "wait_window"}, *tool.get("setup_steps", []), *tool.get("start_steps", [])]), label + " start")
-        seen, probe = [], getattr(hooks.uia, "dialog", None)
-        dialog = (lambda: (seen.append(t) or t) if (t := _try(lambda: probe(dict(base)), '', Exception)) else '') if callable(probe) else None
-        outcome = wait_for_log(hooks, tool["log_path"], tool.get("success_regex"), tool.get("failure_regex"), deadline, process=proc, poll_seconds=int(tool.get("poll_seconds", 5)), dialog=dialog)
-        evidence["log_outcome"], clicked = outcome, ""
-        def answer_completion(text):
-            button = completion_button(tool, text)
-            if not button or not log_confirms_completion(hooks, tool, prompt=str(text).partition(" [buttons: ")[0].split(" | ")[0]): return ""
-            evidence["completion_dialog"] = {"text": text, "clicked": button}
-            hooks.lease(label + " completion")
-            run_ui(hooks, {**{k: v for k, v in base.items() if k != "error_pane"}, "steps": [{"op": "click", "name": button, "timeout": 30}]}, label + " completion")
-            return button
-        if outcome == "DIALOG":
-            if not (clicked := answer_completion(seen[-1])):
-                evidence["dialog"] = seen[-1]
-                raise AutogenError(f"TOOL_DIALOG: {label}: {seen[-1]}")
-        elif outcome != "SUCCESS": raise AutogenError(f"GENERATION_{outcome}: {label}")
-        elif callable(probe) and (late := _try(lambda: probe(dict(base)) or '', '', Exception)): clicked = answer_completion(late)
-        if not clicked:
-            hooks.lease(label + " finish")
-            run_ui(hooks, dict(base, steps=list(tool.get("finish_steps", []))), label + " finish")
-        if callable(getattr(proc, "wait", None)) and not _wait_process_exit(proc, exit_wait):
-            hooks.terminate(proc.pid)
-            _wait_process_exit(proc, min(15, exit_wait))
-            raise AutogenError(f"EXIT_TIMEOUT: {label}: process did not exit after finish")
-        evidence["exit_code"] = code = proc.poll() if proc is not None else None
-        if isinstance(code, int) and code != 0: raise AutogenError(f"TOOL_EXIT_CODE: {label}: {code}")
-        evidence["final_log"], evidence["status"] = check_final_log(hooks, tool), "SUCCESS"
-        return evidence
+        with mo2_dialog_guard(proc):
+            base = {"process": tool.get("process", ""), "title_regex": tool.get("title_regex", ""), "timeout": int(tool.get("ui_timeout_seconds", 120))}
+            if tool.get("error_pane"): base["error_pane"] = tool["error_pane"]
+            if isinstance(getattr(proc, "pid", None), int) and proc.pid > 0: base["root_pid"] = proc.pid
+            run_ui(hooks, dict(base, steps=[{"op": "wait_window"}, *tool.get("setup_steps", []), *tool.get("start_steps", [])]), label + " start")
+            seen, probe = [], getattr(hooks.uia, "dialog", None)
+            dialog = (lambda: (seen.append(t) or t) if (t := _try(lambda: probe(dict(base)), '', Exception)) else '') if callable(probe) else None
+            outcome = wait_for_log(hooks, tool["log_path"], tool.get("success_regex"), tool.get("failure_regex"), deadline, process=proc, poll_seconds=int(tool.get("poll_seconds", 5)), dialog=dialog)
+            evidence["log_outcome"], clicked = outcome, ""
+            def answer_completion(text):
+                button = completion_button(tool, text)
+                if not button or not log_confirms_completion(hooks, tool, prompt=str(text).partition(" [buttons: ")[0].split(" | ")[0]): return ""
+                evidence["completion_dialog"] = {"text": text, "clicked": button}
+                hooks.lease(label + " completion")
+                run_ui(hooks, {**{k: v for k, v in base.items() if k != "error_pane"}, "steps": [{"op": "click", "name": button, "timeout": 30}]}, label + " completion")
+                return button
+            if outcome == "DIALOG":
+                if not (clicked := answer_completion(seen[-1])):
+                    evidence["dialog"] = seen[-1]
+                    raise AutogenError(f"TOOL_DIALOG: {label}: {seen[-1]}")
+            elif outcome != "SUCCESS": raise AutogenError(f"GENERATION_{outcome}: {label}")
+            elif callable(probe) and (late := _try(lambda: probe(dict(base)) or '', '', Exception)): clicked = answer_completion(late)
+            if not clicked:
+                hooks.lease(label + " finish")
+                run_ui(hooks, dict(base, steps=list(tool.get("finish_steps", []))), label + " finish")
+            if callable(getattr(proc, "wait", None)) and not _wait_process_exit(proc, exit_wait):
+                hooks.terminate(proc.pid)
+                _wait_process_exit(proc, min(15, exit_wait))
+                raise AutogenError(f"EXIT_TIMEOUT: {label}: process did not exit after finish")
+            evidence["exit_code"] = code = proc.poll() if proc is not None else None
+            if isinstance(code, int) and code != 0: raise AutogenError(f"TOOL_EXIT_CODE: {label}: {code}")
+            evidence["final_log"], evidence["status"] = check_final_log(hooks, tool), "SUCCESS"
+            return evidence
     except AutogenError as exc:
         evidence["status"], evidence["error"] = "FAILED", str(exc)
         if getattr(exc, "ui_tree", None): evidence["ui_tree"] = exc.ui_tree

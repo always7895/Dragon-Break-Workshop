@@ -317,7 +317,7 @@ class ActionQAOffline(unittest.TestCase):
         for mask in ({}, {"ready_weapon_input_enabled": False}, {"ready_weapon_input_enabled": None}, {"ready_weapon_input_enabled": 1}, {"ready_weapon_input_enabled": "true"}):
             res, snd, _ = self.run_actions(bridge_factory=lambda c, m=mask: WeaponBridge(c, draw=lambda a, r: m))
             self.assertTrue((res["status"], res["failed_group"]) == ("UNVERIFIED", "draw_sword") and "R" not in snd.events and res["elapsed_s"] - res["groups"][-1]["started_s"] <= 12.15)
-        for phase, group, count in (("draw", "draw_sword", 1), ("sheathe", "sheathe_first_person", 2)):
+        for phase, group, count in (("draw", "draw_sword", 1), ("sheathe", "sheathe_first_person", 3)):  # C15: sheathe retries an ignored R inside the same 12 s deadline
             res, snd, _ = self.run_actions("ignored_" + phase, bridge_factory=lambda c, ph=phase: WeaponBridge(c, **{ph: lambda a, _: {"ready_weapon_input_enabled": a >= 5}}))
             self.assertTrue((res["status"], res["failed_group"], snd.events.count("R"), snd.events[-1]) == ("UNVERIFIED", group, count, "R") and res["elapsed_s"] - res["groups"][-1]["started_s"] <= 12.15)
         with mock.patch.object(wq, "ACTION_QA_BUDGET_S", 8):
@@ -596,6 +596,25 @@ class ActionQAOffline(unittest.TestCase):
                 return orig_key(sender, name, ms, during=during)
             with mock.patch.object(Sender, "key", key_hook):
                 res, _, _ = self.run_actions(bridge_factory=lambda c: SheathedEnd(c))
+            sfp = next(g for g in res["groups"] if g["name"] == "sheathe_first_person")
+            r_cnt = sum(1 for i in sfp["input"] if i.get("key") == "R")
+            self.assertEqual(exp, (res["status"], sfp.get("weapon_state_at_start"), res.get("failed_group"), r_cnt))
+            if exp[0] != "PASS":
+                self.assertEqual("NATIVE_STATE_UNVERIFIED", res["reason"])
+
+    def test_sheathe_first_person_retries_r_after_drawn_flames_end(self):
+        orig_key = Sender.key
+        for drop_sheathe, exp in ((1, ("PASS", None, None, 2)), (9, ("UNVERIFIED", None, "sheathe_first_person", 3))):
+            dropped = [0]
+            def key_hook(sender, name, ms=80, *, during=None, ds=drop_sheathe, dr=dropped):
+                if name == "R" and sender.bridge.state["flames_left"] and sender.bridge.state["weapon_drawn"]:
+                    dr[0] += 1
+                    if dr[0] <= ds:
+                        sender.action(name, ms, during)
+                        return
+                return orig_key(sender, name, ms, during=during)
+            with mock.patch.object(Sender, "key", key_hook):
+                res, _, _ = self.run_actions(bridge_factory=lambda c: PollingBridge(c))
             sfp = next(g for g in res["groups"] if g["name"] == "sheathe_first_person")
             r_cnt = sum(1 for i in sfp["input"] if i.get("key") == "R")
             self.assertEqual(exp, (res["status"], sfp.get("weapon_state_at_start"), res.get("failed_group"), r_cnt))

@@ -1,5 +1,6 @@
 """Offline grass tests execute only a locally authored fake generator in TEMP."""
-import contextlib, hashlib, io, os, shlex, subprocess, sys, unittest, zipfile
+import contextlib, hashlib, io, os, shlex, subprocess, sys, threading, unittest, zipfile
+from types import SimpleNamespace
 from pathlib import Path
 from unittest import mock
 from fixture import FakeMO2, modops
@@ -373,6 +374,60 @@ class GrassPrecacheSmoke(FakeMO2, unittest.TestCase):
             self.assertEqual(first, fp())
             big.write_bytes(b'c' * 100)
             self.assertTrue(first != fp() and sum(k.endswith('big.nif') for k in stability._GRASS_HASH_CACHE) == 1)
+
+    def test_c15_seasons_serialization_is_runtime_state(self):
+        self.generate()
+        ser = self.mo2 / 'overwrite' / 'Seasons' / 'Serialization.ini'
+        ser.parent.mkdir(parents=True, exist_ok=True)
+        ser.write_bytes(b'[Saves]\nuLoadOrderHash=123\n')
+        self.assertEqual('ALREADY_DONE', stability.grass_precache(self.ctx)['status'])
+        self.assertTrue(all(modops.RUNTIME_WRITTEN.fullmatch(r) for r in ('seasons/serialization.ini', 'prismaui/views/dynamicnpcs/report.html')))
+        self.assertIsNone(modops.RUNTIME_WRITTEN.fullmatch('seasons/mainformswap_win.ini'))
+        for path in (self.game / 'Data' / 'Seasons' / 'Rules_WIN.ini', self.mo2 / 'overwrite' / 'Seasons' / 'MainFormSwap_WIN.ini'):
+            with self.subTest(path=path.name):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b'[Forms]\nx=1\n')
+                self.assertEqual('NEEDS_PRECACHE', stability.grass_precache(self.ctx)['status'])
+                path.unlink()
+        self.assertEqual('ALREADY_DONE', stability.grass_precache(self.ctx)['status'])
+
+
+class Mo2ErrorDialogGuard(unittest.TestCase):
+    # hwnd: (pid, visible, title, class)
+    WINDOWS = {1: (77, True, '錯誤', 'Qt671QWindowIcon'), 2: (77, True, 'Error', '#32770'), 3: (77, True, 'ModOrganizer', 'Qt671QWindowIcon'),
+               4: (99, True, 'Error', '#32770'), 5: (77, False, '錯誤', 'Qt671QWindowIcon'), 6: (77, True, '無法接收次要程序的資料', 'Qt671QWindowIcon')}
+
+    def close(self, pid=77, verify=lambda pid, start: True, **kw):
+        posted, w = [], self.WINDOWS
+        def text(buf, value):
+            buf.value = value
+            return len(value)
+        u = SimpleNamespace(IsWindowVisible=lambda h: w[h][1], GetWindowTextW=lambda h, b, n: text(b, w[h][2]), GetClassNameW=lambda h, b, n: text(b, w[h][3]),
+                            PostMessageW=lambda h, m, wp, lp: posted.append((h, m, wp, lp)) or True)
+        n = stability.close_mo2_error_dialogs(pid, user32=u, enum_fn=lambda visit: [visit(None, h) for h in w], pid_fn=lambda h: w[h][0], verify_proc=verify, **kw)
+        return n, posted
+
+    def test_closes_only_owned_visible_error_boxes(self):
+        self.assertEqual((2, [(1, 0x0010, 0, 0), (2, 0x0010, 0, 0)]), self.close())
+        seen = []
+        self.assertEqual((0, []), self.close(verify=lambda pid, start: seen.append((pid, start)) or False, mo2_start=5))  # wrong exe or start time
+        self.assertEqual([(77, 5)], seen)
+        self.assertEqual((0, []), self.close(verify=lambda pid, start: start == 5, mo2_start=6))
+        for pid in (True, False, 0, -1, None, 77.0):
+            with self.subTest(pid=pid):
+                self.assertEqual((0, []), self.close(pid=pid, verify=lambda *a: self.fail('verified a bad pid')))
+
+    def test_guard_polls_only_real_or_injected_processes(self):
+        with mock.patch.object(stability, 'close_mo2_error_dialogs', side_effect=AssertionError('fake proc touched OS windows')) as real:
+            with stability.mo2_dialog_guard(SimpleNamespace(pid=77, poll=lambda: None), interval=0.001): threading.Event().wait(0.05)
+        real.assert_not_called()
+        calls, done, polls = [], threading.Event(), iter([None, None, None])
+        def closer(pid):
+            calls.append(pid)
+            if len(calls) >= 2: done.set()
+        proc = SimpleNamespace(pid=77, poll=lambda: next(polls, 0))
+        with stability.mo2_dialog_guard(proc, interval=0.001, close_fn=closer): self.assertTrue(done.wait(5))
+        self.assertTrue(2 <= len(calls) <= 3 and set(calls) == {77})
 
 if __name__ == '__main__':
     unittest.main()

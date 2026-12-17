@@ -16,7 +16,7 @@ import modops_sources as src
 
 ROOT = Path(__file__).resolve().parents[1]
 SHA = "ab" * 32
-NEW = {"BluishCat/free-menu-cursor": [], "CageTV/Scrolling_Speed_2026": [], "ApocryphaRealm/DynamicSimpleKnockSystemSKSE": [],
+NEW = {"BluishCat/free-menu-cursor": [], "ApocryphaRealm/DynamicSimpleKnockSystemSKSE": [],
        "saruzoru/InteractivePlants": [], "sayngwyn/followers-follow": [], "Alduin-Thuri/UniversalCraftingFramework": [],
        "DeadOnKeyboard1/BehaviorNodeIdLimitFix": [], "xBoraNas/Dynamic-Music-Framework": [],
        "Blackshield-Company/barrow-iron-pact": ["BarrowIronPact.esp"], "Blackshield-Company/oathbreakers-price": ["OathbreakersPrice.esp"],
@@ -35,7 +35,7 @@ class Config(unittest.TestCase):
         raw = (ROOT / "config" / "global-sources.json").read_bytes()
         self.assertNotIn(b"\r", raw)
         rows = {r["repo"]: r for r in json.loads(raw)["curated_entries"]}
-        self.assertFalse({"Ormcloakstay/KeyboardInputOffsetCrashFix", "Cl3mus33/BOSPriority"} & set(rows))
+        self.assertFalse({"Ormcloakstay/KeyboardInputOffsetCrashFix", "Cl3mus33/BOSPriority", "CageTV/Scrolling_Speed_2026"} & set(rows))
         for repo, plugs in NEW.items():
             r = rows[repo]
             self.assertEqual(("github", "github", plugs, True, bool(plugs) or None),
@@ -56,6 +56,8 @@ class Config(unittest.TestCase):
         self.assertTrue(all(map(hit, ("CBBE Preset Lydia", "RaceMenu presets", "Character Preset", "ReShade preset", "Wabbajack modlist", "Savegame"))))
         names = [r["name"] for r in src.load_global_sources()["curated_entries"]]
         self.assertEqual([], [n for n in names + ["SkyUI", "Interactive Plants SKSE", "ReShade Helper", "Safe on any modlist"] if hit(n)])
+        blocked = src.blocked_fn()  # Run 29f: Scrolling Speed 2026 hijacks the zoom wheel and prints English HUD text
+        self.assertEqual((True, True, True, False, False), (blocked({"name": "Scrolling Speed 2026"}), blocked({"repo": "CageTV/Scrolling_Speed_2026"}), hit("Scrolling Speed 2026"), blocked({"name": "SmoothCam"}), blocked({"name": "True Directional Movement"})))
 
 
 class PickMain(unittest.TestCase):

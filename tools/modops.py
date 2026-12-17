@@ -1880,31 +1880,32 @@ def run_mo2_generator(ctx: Context, exe: Path, arguments: list[str], label: str,
     print(f"[generate] {label} via MO2 run")
     require_desktop_lease("mo2_generator_launch")
     proc = subprocess.Popen(cmd, cwd=ctx.mo2)
-    if done_file is None:
-        try: rc = proc.wait(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            terminate_tree(proc.pid)
-            proc.wait(timeout=60)
-            if not check: raise
-            raise ModopsError(f"{label} timed out") from None
-        _req(not (rc and check), f"{label} via MO2 failed: {rc}")
-        return rc if not check else None
-    deadline, last, stable = time.monotonic() + timeout, None, 0
-    while proc.poll() is None:
-        if time.monotonic() > deadline:
-            terminate_tree(proc.pid, runner=subprocess.run)
-            proc.wait(timeout=60)
-            if not check: raise subprocess.TimeoutExpired(cmd, timeout)
-            raise ModopsError(f"{label} timed out")
-        stable = stable + 1 if (size := sum(f.stat().st_size for f in done_file.parent.rglob("*") if f.is_file()) if done_file.is_file() else None) is not None and size == last else 0
-        last = size
-        if stable >= 5:
-            terminate_tree(proc.pid, runner=subprocess.run)
-            proc.wait(timeout=60)
-            return _log_ret(f"[generate] {label} finished; closed its completion dialog", proc.returncode if not check else None)
-        time.sleep(2)
-    _req(not (proc.returncode and check), f"{label} via MO2 failed: {proc.returncode}")
-    return proc.returncode if not check else None
+    with __import__("modops_stability").mo2_dialog_guard(proc):
+        if done_file is None:
+            try: rc = proc.wait(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                terminate_tree(proc.pid)
+                proc.wait(timeout=60)
+                if not check: raise
+                raise ModopsError(f"{label} timed out") from None
+            _req(not (rc and check), f"{label} via MO2 failed: {rc}")
+            return rc if not check else None
+        deadline, last, stable = time.monotonic() + timeout, None, 0
+        while proc.poll() is None:
+            if time.monotonic() > deadline:
+                terminate_tree(proc.pid, runner=subprocess.run)
+                proc.wait(timeout=60)
+                if not check: raise subprocess.TimeoutExpired(cmd, timeout)
+                raise ModopsError(f"{label} timed out")
+            stable = stable + 1 if (size := sum(f.stat().st_size for f in done_file.parent.rglob("*") if f.is_file()) if done_file.is_file() else None) is not None and size == last else 0
+            last = size
+            if stable >= 5:
+                terminate_tree(proc.pid, runner=subprocess.run)
+                proc.wait(timeout=60)
+                return _log_ret(f"[generate] {label} finished; closed its completion dialog", proc.returncode if not check else None)
+            time.sleep(2)
+        _req(not (proc.returncode and check), f"{label} via MO2 failed: {proc.returncode}")
+        return proc.returncode if not check else None
 def find_pgpatcher(ctx: Context):
     if configured := pinned_override("pgpatcher"):
         require_tool_dotnet("pgpatcher", configured)
@@ -2402,18 +2403,20 @@ def _esl_lookup(ctx):
     return is_light, where
 def _wait_mo2_teardown(mo2_pid=None, mo2_start=None, *, timeout=30.0, processes=None, start_fn=None, sleep=time.sleep, monotonic=time.monotonic):
     if os.name != "nt" and processes is None: return []
-    from modops_stability import c1_blockers, running_process_names
+    from modops_stability import c1_blockers, close_mo2_error_dialogs, running_process_names
     proc_fn, probe_start, deadline = processes or running_process_names, start_fn or process_start, monotonic() + timeout
     def probe():
         try: return c1_blockers(proc_fn)
         except OSError: return ["process_probe_error"]
-    while (blockers := probe()) and monotonic() < deadline: sleep(0.5)
+    while (blockers := probe()) and monotonic() < deadline:
+        if processes is None and "modorganizer.exe" in blockers and type(mo2_pid) is int and mo2_pid > 0 and type(mo2_start) is int: close_mo2_error_dialogs(mo2_pid, mo2_start=mo2_start)  # MO2 2.5 secondary-instance error box blocks exit
+        sleep(0.5)
     if "modorganizer.exe" in blockers and type(mo2_pid) is int and mo2_pid > 0 and type(mo2_start) is int and probe_start(mo2_pid) == mo2_start:
         with contextlib.suppress(OSError, subprocess.SubprocessError): terminate_tree(mo2_pid, timeout=15)
         force_end = monotonic() + 10.0
         while (blockers := probe()) and monotonic() < force_end: sleep(0.5)
     return blockers
-RUNTIME_WRITTEN = re.compile(r"shadercache/.*|grass/[^/]+\.cgid|mcm/settings/[^/]+\.ini|storageutildata/[^/]+\.json|skse/plugins/(?:fasterfilecopy_cache|logwatcher/watch|recast/state|wearablelanternsdata)/.*|.*(?:_questcache\.json|\.(?:log|dmp|tmp|bak|pso|vso|cso|decomp|decomp\.lock))")  # overwrite paths the game writes at runtime
+RUNTIME_WRITTEN = re.compile(r"shadercache/.*|seasons/serialization\.ini|prismaui/views/.*/report\.html|kreate/presets/default/presetinfo\.ini|alchemyeffectrandomizer/ingredientknowneffects\.json|grass/[^/]+\.cgid|mcm/settings/[^/]+\.ini|storageutildata/[^/]+\.json|skse/plugins/(?:fasterfilecopy_cache|logwatcher/watch|recast/state|wearablelanternsdata)/.*|.*(?:_questcache\.json|\.(?:log|dmp|tmp|bak|pso|vso|cso|decomp|decomp\.lock))")  # overwrite paths the game writes at runtime
 def run_input_fingerprint(ctx):  # fail-closed cache key: tool and config sources, profile lists and INIs, ModOrganizer.ini, game-root exe/dll stats and every file stat in game Data, enabled mods and overwrite (minus RUNTIME_WRITTEN); None when unreadable
     h, root, files = hashlib.sha256(), Path(__file__).resolve().parents[1], []
     try:

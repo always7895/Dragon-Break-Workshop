@@ -57,7 +57,6 @@
     {"name": "Modern Haptics SKSE", "kind": "github", "platform": "github", "repo": "ZarifS/skyrim-modern-haptics-skse", "category": "10 Audio, music, immersion", "plugins": []},
     {"name": "Papyrus Task Scheduler", "kind": "github", "platform": "github", "repo": "LazyPalm/PapyrusTaskScheduler", "category": "1 Fixes, engine and SKSE frameworks", "plugins": []},
     {"name": "Free Menu Cursor SKSE", "kind": "github", "platform": "github", "repo": "BluishCat/free-menu-cursor", "category": "2 UI, HUD, QoL", "plugins": [], "plugins_verified": true},
-    {"name": "Scrolling Speed 2026", "kind": "github", "platform": "github", "repo": "CageTV/Scrolling_Speed_2026", "category": "2 UI, HUD, QoL", "plugins": [], "plugins_verified": true},
     {"name": "Dynamic Simple Knock System SKSE", "kind": "github", "platform": "github", "repo": "ApocryphaRealm/DynamicSimpleKnockSystemSKSE", "category": "10 Audio, music, immersion", "plugins": [], "plugins_verified": true},
     {"name": "Interactive Plants SKSE", "kind": "github", "platform": "github", "repo": "saruzoru/InteractivePlants", "category": "5 Flora, trees, grass", "plugins": [], "plugins_verified": true},
     {"name": "Followers Follow Stuck Fix", "kind": "github", "platform": "github", "repo": "sayngwyn/followers-follow", "category": "6 NPC and creature appearance, AI, behaviour", "plugins": [], "plugins_verified": true},

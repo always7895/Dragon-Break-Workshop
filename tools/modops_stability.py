@@ -811,6 +811,40 @@ def _enum_windows(fn):
     @cb_t
     def visit(hwnd, _): return bool(fn(u, hwnd) is not False)
     wapi(u, "EnumWindows", BOOL, cb_t, wintypes.LPARAM)(visit, 0)
+MO2_ERR_TITLES = frozenset({"error", "錯誤", "错误", "erreur", "fehler", "errore"})
+def close_mo2_error_dialogs(mo2_pid, *, mo2_start=None, user32=None, enum_fn=None, pid_fn=None, verify_proc=None):
+    """WM_CLOSE the modal Qt/Win32 error box MO2 raises on a broken secondary-instance IPC, so the owned MO2 can exit."""
+    if type(mo2_pid) is not int or mo2_pid <= 0 or (os.name != "nt" and enum_fn is None): return 0
+    closed = []
+    def visit(u, hwnd):
+        if (pid_fn or _window_pid)(hwnd) != mo2_pid or not wapi(u := user32 or u, "IsWindowVisible", BOOL, HWND)(hwnd): return True
+        t, c = ctypes.create_unicode_buffer(256), ctypes.create_unicode_buffer(256)
+        wapi(u, "GetWindowTextW", ctypes.c_int, HWND, wintypes.LPWSTR, ctypes.c_int)(hwnd, t, 256)
+        wapi(u, "GetClassNameW", ctypes.c_int, HWND, wintypes.LPWSTR, ctypes.c_int)(hwnd, c, 256)
+        if ((cl := c.value.casefold()) == "#32770" or ("qt" in cl and "qwindow" in cl)) and t.value.strip().casefold() in MO2_ERR_TITLES and wapi(u, "PostMessageW", BOOL, HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)(hwnd, 0x0010, 0, 0): closed.append(hwnd)
+        return True
+    def scan():
+        _try(lambda: (enum_fn or _enum_windows)(visit), None, Exception)
+        return len(closed)
+    if verify_proc is not None: return scan() if verify_proc(mo2_pid, mo2_start) else 0
+    if not (k32 := _try(_windows_process_api, None, Exception)) or not (h := k32.OpenProcess(0x101000, False, mo2_pid)): return 0
+    try:  # hold the handle across enumeration so the PID cannot be recycled
+        mine = _try(lambda: k32.WaitForSingleObject(h, 0) == 0x102 and _process_image_path(k32, h).name.casefold() == "modorganizer.exe" and (mo2_start is None or _process_start_time(k32, h) == mo2_start), False, Exception)
+        return scan() if mine else 0
+    finally: k32.CloseHandle(h)
+@contextlib.contextmanager
+def mo2_dialog_guard(proc, *, interval=1.5, close_fn=None):
+    if not ((isinstance(subprocess.Popen, type) and isinstance(proc, subprocess.Popen) and os.name == "nt") or close_fn is not None):  # a mocked Popen stays a no-op
+        yield
+        return
+    stop, closer = threading.Event(), close_fn or close_mo2_error_dialogs
+    def loop():
+        while not stop.wait(interval) and proc.poll() is None: _try(lambda: closer(proc.pid), None, Exception)
+    (t := threading.Thread(target=loop, daemon=True)).start()
+    try: yield
+    finally:
+        stop.set()
+        t.join()
 def _loot_windows(mo2_pid):
     if os.name != "nt": return []
     try:
@@ -1134,7 +1168,7 @@ def _grass_walk(root):
         for name in files:
             p, parts = Path(folder) / name, here + (name.casefold(),)
             rel, suf = "/".join(parts), p.suffix.casefold()
-            if (suf in (".esp", ".esm", ".esl", ".bsa", ".ini")) if len(parts) == 1 else (suf == ".nif") if parts[0] == "meshes" else (suf == ".ini") if parts[0] == "seasons" else (rel in _GRASS_SKSE_FILES or rel.endswith("_ngio.ini")): yield rel, p
+            if (suf in (".esp", ".esm", ".esl", ".bsa", ".ini")) if len(parts) == 1 else (suf == ".nif") if parts[0] == "meshes" else (suf == ".ini" and rel != "seasons/serialization.ini") if parts[0] == "seasons" else (rel in _GRASS_SKSE_FILES or rel.endswith("_ngio.ini")): yield rel, p
 def _grass_text_sha256(path: Path, *, strip_comments: bool = False, ini: bool = False, drop=()):
     if not path.is_file(): return None
     raw = path.read_bytes()
@@ -1196,9 +1230,8 @@ def _grass_files(root):
         if path.is_symlink() or path.is_junction(): raise ValueError(f"linked grass cache is not supported: {path}")
         if not path.is_file() or path.suffix.casefold() != ".cgid": continue
         if "/" in (name := path.relative_to(root).as_posix().casefold()) or name in files: raise ValueError("grass cache must have unique flat filenames")
-        with path.open("rb") as s: hdr = s.read(4)
-        if len(hdr) != 4 or ((hdr == b"\0" * 4) != ((sz := path.stat().st_size) == 4)): raise ValueError(f"truncated or invalid empty grass cache: {name}")
-        files[name] = {"sha256": _modops().sha256(path), "size": sz}
+        if len(raw := path.read_bytes()) < 4 or ((raw[:4] == b"\0" * 4) != (len(raw) == 4)): raise ValueError(f"truncated or invalid empty grass cache: {name}")
+        files[name] = {"sha256": hashlib.sha256(raw).hexdigest(), "size": len(raw)}
     return files
 def _grass_completion(folder, log, config):
     worlds, selected, current, final = {}, None, None, None
@@ -1232,9 +1265,9 @@ def _grass_completion(folder, log, config):
         expected += world["cells"] * len(seasons)
     if len(outputs) != expected or final[1] != expected: raise ValueError("grass file count disagrees with world/season coverage")
     return {"worlds": worlds, "files": outputs, "empty_cells": "write", "coverage_source": "pinned generator world/cell and season-pass log"}
-def _grass_visible(ctx, replacement=None):
-    visible = {}
-    for _, root in _grass_roots(ctx, replacement=replacement): visible.update(_grass_files(root / "Grass"))
+def _grass_visible(ctx, replacement=None, known=()):
+    visible, seen = {}, dict(known)  # known: (root, files) already hashed by _grass_completion
+    for _, root in _grass_roots(ctx, replacement=replacement): visible.update(seen[root] if root in seen else _grass_files(root / "Grass"))
     return visible
 def _grass_tool(ctx, config, destination):
     archive = ctx.tools / "downloads" / "FasterNGIO-Windows-1.6.zip"
@@ -1400,7 +1433,8 @@ def _grass_run_mo2(ctx, exe, arguments, timeout_seconds, run):
     options = {} if os.name == "nt" else {"start_new_session": True}
     require_desktop_lease("grass_run_launch")
     proc = subprocess.Popen(command, cwd=ctx.mo2, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace", **options)
-    try: stdout, _ = proc.communicate(timeout=timeout_seconds)
+    try:
+        with mo2_dialog_guard(proc): stdout, _ = proc.communicate(timeout=timeout_seconds)
     except BaseException:
         if os.name == "nt": _grass_stop_windows_tree(proc)
         elif proc.poll() is None:
@@ -1431,7 +1465,7 @@ def grass_precache(ctx, *, execute=False, timeout_seconds=3600):
             old = _modops().load_json(receipt)
             if old.get("schema") != "modops.grass-cache.v1" or old.get("status") != "COMPLETE" or old.get("input_fingerprint") != fingerprint: continue
             actual = _grass_completion(root / "Grass", (root / ".modops-grass.log").read_text(encoding="utf-8"), config)
-            if actual != old.get("completeness") or _grass_visible(ctx) != actual["files"]: continue
+            if actual != old.get("completeness") or _grass_visible(ctx, known=((root, actual["files"]),)) != actual["files"]: continue
             report = {"status": "ALREADY_DONE" if name.casefold() == "grass cache" else "PREGENERATED", "receipt": str(receipt), "cgid_count": len(actual["files"]), "runtime_evidence": "UNVERIFIED"}
         except (OSError, ValueError, TypeError, KeyError): continue
         return _grass_consumer_gate(ctx, execute, report)
@@ -1459,7 +1493,7 @@ def grass_precache(ctx, *, execute=False, timeout_seconds=3600):
                 moved = sorted([k for p in ("files", "profile_files") for k in set(inputs[p]) | set(after_inputs[p]) if inputs[p].get(k) != after_inputs[p].get(k)] + [k for k in set(inputs) | set(after_inputs) if k not in ("files", "profile_files") and inputs.get(k) != after_inputs.get(k)])
                 raise ValueError("grass inputs changed during generation; old cache retained" + (f" (changed: {', '.join(moved[:5])})" if moved else "") + _grass_modlist_diff(rows_before, _grass_modlist_rows(ctx.profile_dir / "modlist.txt")))
             _grass_idle(ctx)
-            if _grass_visible(ctx, replacement=staged) != complete["files"]: raise ValueError("other enabled/Overwrite caches would pollute the generated cache")
+            if _grass_visible(ctx, replacement=staged, known=((staged, complete["files"]),)) != complete["files"]: raise ValueError("other enabled/Overwrite caches would pollute the generated cache")
             _modops().write_text(staged / ".modops-grass.log", log)
             consumer = _grass_consumer(ctx)
             _modops().write_json(staged / ".modops-grass.json", {"schema": "modops.grass-cache.v1", "status": "COMPLETE", "at": dt.datetime.now(dt.timezone.utc).isoformat(), "input_fingerprint": fingerprint, "inputs": inputs, "completeness": complete, "runtime_evidence": "UNVERIFIED", "consumer_config": {"requires": GRASS_CONSUMER_EDIT, "file": consumer["file"], "target": consumer["target"], "previous": consumer["value"], "enabled_by_publication": not consumer["enabled"]}})
