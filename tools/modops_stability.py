@@ -1224,15 +1224,24 @@ def _grass_inputs(ctx, config):
     data = {"schema": "modops.grass-inputs.v2", "profile": ctx.profile, "hash_max": GRASS_HASH_MAX, "game": str(ctx.game.resolve()), "ini_dir": str(ini_dir.resolve()), "mods": [m.casefold() for m in ordered_mods(ctx.profile_dir) if m.casefold() != "grass cache" and not _grass_skip(m)], "files": files, "profile_files": profiles, "generator": config}
     return sha256_json(data), data, ini_dir
 def _grass_files(root):
-    files = {}
-    if not root.is_dir(): return files
-    for path in root.rglob("*"):
-        if path.is_symlink() or path.is_junction(): raise ValueError(f"linked grass cache is not supported: {path}")
-        if not path.is_file() or path.suffix.casefold() != ".cgid": continue
-        if "/" in (name := path.relative_to(root).as_posix().casefold()) or name in files: raise ValueError("grass cache must have unique flat filenames")
-        if len(raw := path.read_bytes()) < 4 or ((raw[:4] == b"\0" * 4) != (len(raw) == 4)): raise ValueError(f"truncated or invalid empty grass cache: {name}")
-        files[name] = {"sha256": hashlib.sha256(raw).hexdigest(), "size": len(raw)}
-    return files
+    cands, todo = {}, [root := Path(root)]
+    if not root.is_dir(): return {}
+    for cur in todo:
+        with os.scandir(cur) as it: entries = sorted(it, key=lambda x: x.name)
+        for e in entries:
+            if e.is_symlink() or (getattr(e.stat(follow_symlinks=False), "st_file_attributes", 0) & 0x400 and Path(e.path).is_junction()): raise ValueError(f"linked grass cache is not supported: {e.path}")
+            if e.is_dir(follow_symlinks=False): todo.append(Path(e.path))
+            elif e.is_file(follow_symlinks=False) and (name := e.name.casefold()).endswith(".cgid") and Path(name).suffix == ".cgid":
+                if cur != root or name in cands: raise ValueError("grass cache must have unique flat filenames")
+                cands[name] = e.path
+    def one(item):
+        raw = Path(item[1]).read_bytes()
+        if len(raw) < 4 or ((raw[:4] == b"\0" * 4) != (len(raw) == 4)): raise ValueError(f"truncated or invalid empty grass cache: {item[0]}")
+        return item[0], {"sha256": hashlib.sha256(raw).hexdigest(), "size": len(raw)}
+    if len(cands) < 256: return dict(map(one, cands.items()))
+    from concurrent.futures import ThreadPoolExecutor
+    items, step = tuple(cands.items()), (len(cands) + 15) // 16
+    with ThreadPoolExecutor(max_workers=16) as pool: return {k: v for b in pool.map(lambda s: [one(x) for x in s], (items[i:i + step] for i in range(0, len(items), step))) for k, v in b}
 def _grass_completion(folder, log, config):
     worlds, selected, current, final = {}, None, None, None
     for line in log.splitlines():

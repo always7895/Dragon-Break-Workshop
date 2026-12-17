@@ -1,5 +1,5 @@
 """Offline grass tests execute only a locally authored fake generator in TEMP."""
-import contextlib, hashlib, io, os, shlex, subprocess, sys, threading, unittest, zipfile
+import concurrent.futures, contextlib, hashlib, io, os, shlex, subprocess, sys, tempfile, threading, unittest, zipfile
 from types import SimpleNamespace
 from pathlib import Path
 from unittest import mock
@@ -392,11 +392,45 @@ class GrassPrecacheSmoke(FakeMO2, unittest.TestCase):
         self.assertEqual('ALREADY_DONE', stability.grass_precache(self.ctx)['status'])
 
 
+class GrassFilesScan(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name) / 'Grass'
+        self.root.mkdir()
+    def put(self, name, raw=b'\0' * 4):
+        (path := self.root / name).parent.mkdir(exist_ok=True)
+        path.write_bytes(raw)
+        return {'sha256': hashlib.sha256(raw).hexdigest(), 'size': len(raw)}
+    def test_dotfiles_are_ignored_and_small_scans_stay_synchronous(self):
+        self.assertEqual({}, stability._grass_files(self.root / 'absent'))
+        for name in ('.cgid', 'note.txt', 'sub/note.txt'): self.put(name, b'x')
+        want = {'..cgid': self.put('..cgid'), '.a.cgid': self.put('.a.cgid'), 'b.cgid': self.put('B.CGID', b'blades')}
+        with mock.patch.object(concurrent.futures, 'ThreadPoolExecutor', side_effect=AssertionError('small scan used threads')):
+            got = stability._grass_files(self.root)
+        self.assertEqual((want, list(want)), (got, list(got)))
+    def test_nested_cache_is_rejected(self):
+        self.put('sub/x.cgid')
+        with self.assertRaisesRegex(ValueError, '^grass cache must have unique flat filenames$'): stability._grass_files(self.root)
+    def test_parallel_scan_reads_every_byte_and_rejects_truncation(self):
+        want = {f'w{i:04}.cgid': self.put(f'W{i:04}.cgid', b'data%d' % i if i % 2 else b'\0' * 4) for i in range(260)}
+        real = concurrent.futures.ThreadPoolExecutor
+        with mock.patch.object(real, 'submit', autospec=True, side_effect=real.submit) as submit, mock.patch.object(concurrent.futures, 'ThreadPoolExecutor', wraps=real) as pool:
+            got = stability._grass_files(self.root)
+        self.assertEqual((want, sorted(want)), (got, list(got)))
+        pool.assert_called_once_with(max_workers=16)
+        self.assertTrue(1 < submit.call_count <= 16, submit.call_count)
+        st = (path := self.root / 'W0001.cgid').stat()
+        want['w0001.cgid'] = self.put(path.name, b'DATA1')
+        os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
+        self.assertEqual(want, stability._grass_files(self.root))  # same size and mtime: no stat cache
+        self.put('W0259.cgid', b'\0')
+        with self.assertRaisesRegex(ValueError, '^truncated or invalid empty grass cache: w0259.cgid$'): stability._grass_files(self.root)
+
 class Mo2ErrorDialogGuard(unittest.TestCase):
     # hwnd: (pid, visible, title, class)
     WINDOWS = {1: (77, True, '錯誤', 'Qt671QWindowIcon'), 2: (77, True, 'Error', '#32770'), 3: (77, True, 'ModOrganizer', 'Qt671QWindowIcon'),
                4: (99, True, 'Error', '#32770'), 5: (77, False, '錯誤', 'Qt671QWindowIcon'), 6: (77, True, '無法接收次要程序的資料', 'Qt671QWindowIcon')}
-
     def close(self, pid=77, verify=lambda pid, start: True, **kw):
         posted, w = [], self.WINDOWS
         def text(buf, value):
@@ -406,7 +440,6 @@ class Mo2ErrorDialogGuard(unittest.TestCase):
                             PostMessageW=lambda h, m, wp, lp: posted.append((h, m, wp, lp)) or True)
         n = stability.close_mo2_error_dialogs(pid, user32=u, enum_fn=lambda visit: [visit(None, h) for h in w], pid_fn=lambda h: w[h][0], verify_proc=verify, **kw)
         return n, posted
-
     def test_closes_only_owned_visible_error_boxes(self):
         self.assertEqual((2, [(1, 0x0010, 0, 0), (2, 0x0010, 0, 0)]), self.close())
         seen = []
@@ -416,7 +449,6 @@ class Mo2ErrorDialogGuard(unittest.TestCase):
         for pid in (True, False, 0, -1, None, 77.0):
             with self.subTest(pid=pid):
                 self.assertEqual((0, []), self.close(pid=pid, verify=lambda *a: self.fail('verified a bad pid')))
-
     def test_guard_polls_only_real_or_injected_processes(self):
         with mock.patch.object(stability, 'close_mo2_error_dialogs', side_effect=AssertionError('fake proc touched OS windows')) as real:
             with stability.mo2_dialog_guard(SimpleNamespace(pid=77, poll=lambda: None), interval=0.001): threading.Event().wait(0.05)

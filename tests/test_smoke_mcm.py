@@ -284,6 +284,8 @@ class RuntimeSettingsAuditSmoke(FakeMO2, unittest.TestCase):
         rep = quiet(modops_mcm.apply_runtime_settings, self.ctx, cpu_cores=10, ram_gb=12)
         self.assertEqual(("APPLIED", 6, True, False), (rep["status"], rep["hardware"]["compiler_threads"], rep["ini"]["havok_dynamic_scaling"], rep["ini"]["static_fmaxtime_written"]))
         self.assertEqual("PASS", modops_mcm.verify_runtime_settings(self.ctx, cpu_cores=10, ram_gb=12)["status"])
+        oar = st._tune_values((self.mo2 / "mods" / "OAR_A" / "SKSE" / "Plugins" / "OpenAnimationReplacer.ini").read_text(encoding="utf-8"))
+        self.assertEqual((["false"], ["1"], ["65534"], ["true"]), tuple(oar.get(k) for k in (("filtering", "bfilteroutduplicateanimations"), ("general", "uparsingworkercount"), ("general", "uanimationlimit"), ("experimental", "bincreaseanimationlimit"))))
         self.assertEqual("PASS", st.readback(self.ctx, hardware=hw)["status"])
         self.assertNotIn("fmaxtime", (self.ctx.profile_dir / "Skyrim.ini").read_text(encoding="utf-8").lower())
         self.assertEqual(25, rep["classic_papyrus_mcms"]["total"])
@@ -294,10 +296,12 @@ class RuntimeSettingsAuditSmoke(FakeMO2, unittest.TestCase):
 
     def test_oar_blocked_when_signed_crash_false_and_thread_bounds(self):
         self._seed_stack(signed_crash="false", dyn_havok="true")
+        oar_ini = self.mo2 / "mods" / "OAR_A" / "SKSE" / "Plugins" / "OpenAnimationReplacer.ini"
+        before = oar_ini.read_bytes()
         rep = quiet(modops_mcm.apply_runtime_settings, self.ctx, cpu_cores=2, ram_gb=4)
         self.assertEqual(("APPLIED_WITH_BLOCKS", "BLOCKED", 2), (rep["status"], rep["oar"]["status"], rep["hardware"]["compiler_threads"]))
         self.assertIn("bAnimationLoadSignedCrash", rep["oar"]["blocked_reason"])
-        self.assertIn("uAnimationLimit = 32767", (self.mo2 / "mods" / "OAR_A" / "SKSE" / "Plugins" / "OpenAnimationReplacer.ini").read_text(encoding="utf-8"))
+        self.assertEqual(before, oar_ini.read_bytes())
         self.assertEqual("PASS", modops_mcm.verify_runtime_settings(self.ctx, cpu_cores=2, ram_gb=4)["status"])
         self.assertEqual(5, modops_mcm._probe_hw(self.ctx, 16, 10, {"min_threads": 2, "max_threads": 12})["compiler_threads"])
 
