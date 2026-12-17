@@ -36,6 +36,19 @@ class PropertyInvariantsTest(FakeMO2, unittest.TestCase):
         self.ctx.profile_dir.mkdir(parents=True, exist_ok=True)
         self.ctx.backup.mkdir(parents=True, exist_ok=True)
 
+    def test_c14_tasklist_pids_toolhelp_fast_path_and_fallbacks(self):
+        ok = SimpleNamespace(returncode=0, stdout='"SkyrimSE.exe","1234","Console","1","100"\n')
+        snap = {77: (4, "explorer.exe"), 1234: (4, "skyrimse.exe")}
+        with mock.patch.object(st.os, "name", "nt"), mock.patch.object(st, "_toolhelp_processes", return_value=snap) as th, mock.patch.object(st.subprocess, "run", side_effect=AssertionError("tasklist spawned")):
+            st.subprocess.run.__module__ = "subprocess"  # stand-in for the unpatched stdlib function
+            self.assertEqual({1234}, st._tasklist_pids(n for n in ("SkyrimSE.exe",)))
+            th.assert_called_once_with(strict=True)
+        for case in ("toolhelp_error", "no_windll", "runner", "patched_run"):
+            with self.subTest(case=case), mock.patch.object(st.os, "name", "nt"), mock.patch.object(st, "_toolhelp_processes", side_effect=AttributeError("no WinDLL") if case == "no_windll" else OSError("snap")) as th, mock.patch.object(st.subprocess, "run", return_value=ok) as run:
+                if case != "patched_run": run.__module__ = "subprocess"
+                runner = mock.Mock(return_value=ok) if case == "runner" else None
+                self.assertEqual({1234}, st._tasklist_pids((n for n in ("SkyrimSE.exe",)), runner=runner))
+                self.assertEqual((case in ("toolhelp_error", "no_windll"), 1), (th.called, (runner or run).call_count))
     def test_prop_windows_process_guard_truth_table(self):
         runner = mock.Mock(return_value=SimpleNamespace(returncode=0, stdout='"SkyrimSE.exe","1234","Console","1","100"\n"skyrimse.exe","5678","Console","1","100"\n'))
         for os_name in ("nt", "posix"):

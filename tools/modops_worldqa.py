@@ -2923,7 +2923,7 @@ def stall_evidence(ctx, st, pid, since, *, sender=None):
 def _base_result():
     return {"schema": "modops.worldqa.v5", "status": "UNVERIFIED", "crashed": False, "verified": False, "process_alive": False, "reason": None, "stage": "loading", "cell": SCENARIO_CELL, "mode": COC_TOOL, "evidence": {}, "screenshots": [], "crash": None,
             "startup": {"status": "STARTUP_UNVERIFIED", "reason": "NOT_REACHED"}, "profile_restored": False, "game_closed": False, "ime": {"hwnd": None, "pid": None, "before": None, "after": None, "method": None, "status": "IME_UNVERIFIED", "error": "NOT_LAUNCHED"}}
-def await_go_skyrim_close(ctx, st, original_pids, launched_pid=None, *, clock=None, sleep=None, timeout_s=30.0, poll_s=0.5, managed=False):
+def await_go_skyrim_close(ctx, st, original_pids, launched_pid=None, *, clock=None, sleep=None, timeout_s=90.0, poll_s=0.5, managed=False):
     import modops
     clock, sleep = clock or time.monotonic, sleep or time.sleep
     original, known, late_seen, errors, polls = set(original_pids), ({launched_pid} if launched_pid is not None else set()), set(), [], 0
@@ -3498,16 +3498,20 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
                 return ui_cap(f"save-check-loading-{load_sample_n:02d}", max_w=640, max_b=1_000_000)
             read_save_check_state = lambda: save_native_state_with_focus_recovery(sender, native, focus, check, since_launch)
             def read_pre_save_state():
-                first = read_save_check_state()
-                if not (isinstance(first, dict) and first.get("in_combat") is True): return first
-                quiet = res["save_check_combat_quiet"] = {"before": first}
-                try: quiet["reply"] = native.request("combat_quiet", guard=_native_poll_guard(ui_sender.guard))
-                except (NativeQAError, OSError, ValueError) as exc:
-                    quiet["error"] = str(exc)
-                    return first
-                time.sleep(1.0)
-                after = read_save_check_state()
-                quiet["after_in_combat"] = (after or {}).get("in_combat") if isinstance(after, dict) else None
+                after = first = read_save_check_state()
+                if isinstance(first, dict) and first.get("in_combat") is True:
+                    quiet = res["save_check_combat_quiet"] = {"before": first}
+                    try: quiet["reply"] = native.request("combat_quiet", guard=_native_poll_guard(ui_sender.guard))
+                    except (NativeQAError, OSError, ValueError) as exc:
+                        quiet["error"] = str(exc)
+                        return first
+                    time.sleep(1.0)
+                    after = read_save_check_state()
+                    quiet["after_in_combat"] = after.get("in_combat") if isinstance(after, dict) else None
+                if isinstance(after, dict) and after.get("equipment_restored") is not True:  # walk-phase wildlife or auto-draw mods redraw the weapon after qa_equipment_restore
+                    eq = res["save_check_equipment_restore"] = {"before_drawn": after.get("weapon_drawn")}
+                    try: after = eq["state"] = native.await_state(native.request("equipment_restore", guard=(fg := _native_poll_guard(ui_sender.guard))), lambda s: s.get("ok") is True and s.get("equipment_restored") is True, guard=fg)
+                    except (NativeQAError, OSError, ValueError) as exc: _, after = eq.setdefault("error", str(exc)), read_save_check_state()
                 return after
             _native_world_now = lambda: bool(_try_or(lambda: qa_native_world_observed(read_save_check_state(), state["pid"]), False, (NativeQAError, ForegroundLost, OSError, ValueError)))
             checks = (evidence.get("calibration") or {}).get("checks") or {}
@@ -3672,10 +3676,8 @@ def live_world_probe(ctx, *, walk_seconds=WALK_SECONDS, idle_seconds=IDLE_SECOND
                     res.update(reason="QA_SAVE_HISTORY_UNVERIFIED", stage="setup", error=str(exc))
                     return res
                 observed_history, launch_before_run = {}, time.time()
-                _run(ctx, st, res, walk_seconds=walk_seconds, idle_seconds=idle_seconds, screenshots=screenshots,
-                     run_dir=run_dir, advisor=LiveAdvisor(advisor_client) if review and screenshots else None,
-                     save_check=save_check, history_checkpoint=observed_history if save_check else None,
-                     visual_checks=visual_checks, save_check_cycles=cycles, skip_ui_menus=skip_menus, l3=l3, c1=c1)
+                _run(ctx, st, res, walk_seconds=walk_seconds, idle_seconds=idle_seconds, screenshots=screenshots, run_dir=run_dir, advisor=LiveAdvisor(advisor_client) if review and screenshots else None,
+                     save_check=save_check, history_checkpoint=observed_history if save_check else None, visual_checks=visual_checks, save_check_cycles=cycles, skip_ui_menus=skip_menus, l3=l3, c1=c1)
                 if history is not None:
                     cmd = res.get("save_check_history_command") or res.get("save_check", {}).get("commands", {}).get("save") or {}
                     try: res["evidence"]["save_history"] = _restore_qa_history(history, observed_history, game_closed=res["game_closed"], save_command=cmd, run_dir=run_dir)

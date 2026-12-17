@@ -72,6 +72,15 @@ class RenewalExcludes(unittest.TestCase):
         for s in ("BFCO - elden rim moveset collection (SCAR)", "For Honor in Skyrim (MCO I SCAR I BFCO)"):
             self.assertFalse(self.hit(s) or blocked({"modid": 1, "name": s}), s)
 
+    def test_run29e_dtry_plugin_updates_orphan_hitstop_dll(self):
+        import sys
+        sys.path.insert(0, str(CFG.parents[1] / "tools"))
+        import modops_sources
+        blocked = modops_sources.blocked_fn()
+        self.assertTrue(blocked({"modid": 85740, "name": "dTry Plugin Updates"}) and self.hit("dTry Plugin Updates"))
+        for s in ("Precision", "BFCO - Attack Behavior Framework", "dTry Key Utils"):
+            self.assertFalse(self.hit(s) or blocked({"modid": 1, "name": s}), s)
+
 
 if __name__ == "__main__":
     unittest.main()

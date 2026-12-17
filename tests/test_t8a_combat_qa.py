@@ -348,7 +348,9 @@ class M2PerfPauseMidswingTposeTests(unittest.TestCase):
         self.assertEqual("PASS", res["status"], [(x["name"], x["reason"]) for x in res["groups"]])
         cleanup = len(cmds) - 1 - cmds[::-1].index("combat_killmove_restore")
         self.assertTrue(all(p for c, p in log[:cleanup] if c.startswith("face_")) and sum(c.startswith("face_") for c, _ in log[:cleanup]) >= 6 and all(p for l, p, _ in shots if l.startswith("combat-face-")))
-        self.assertFalse(any(p for c, p in log if c in ("combat_engage", "combat_hp1", "combat_dodge", "combat_mount", "combat_weapon_2h", "yaw_step")) or any(p for l, p, _ in shots if not l.startswith("combat-face-")))
+        self.assertFalse(any(p for c, p in log if c in ("combat_engage", "combat_hp1", "combat_dodge", "combat_mount", "yaw_step")) or any(p for l, p, _ in shots if not l.startswith("combat-face-")))
+        equips = {c for c, p in log if c.startswith("combat_weapon_") or c == "shout"}  # C14: weapon/shout setup asset loads are QA setup
+        self.assertTrue(cq.COMBAT_BUDGET_S == 420 and equips == {"combat_weapon_1h", "combat_weapon_2h", "combat_weapon_unarmed", "shout"} and all(p for c, p in log if c in equips))
         setup = [p for c, p in log[:cleanup] if c in ("spot", "combat_horse", "combat_remove")] + [p for c, p in log[:cmds.index("combat_engage")] if c == "combat_spawn"]
         self.assertTrue(all(setup) and len(setup) >= 7 and {"combat-midswing", "combat-shout", "combat-mounted"} <= {l for l, p, _ in shots if not p})
         cleanup_cmds = ("combat_killmove_restore", "face_end", "camera_unframe", "combat_remove", "combat_weapon_1h", "spot")
@@ -382,7 +384,7 @@ class M2PerfPauseMidswingTposeTests(unittest.TestCase):
             self.assertTrue(all(p for c, p in log if c in ("combat_remove", "spot", "combat_horse", "face_end")))
             self.assertTrue(all(p for i, (c, p) in enumerate(log) if c == "combat_spawn" and (i < engage_idx or log[i - 1][0] == "combat_remove")))
             self.assertTrue(any(cmds[i] == "combat_remove" and cmds[i + 1] == "combat_spawn" and log[i][1] and log[i + 1][1] for i in range(cleanup - 1)))
-            self.assertTrue(any(c == "combat_heal" and not p for c, p in log) and not any(p for c, p in log if c in ("combat_heal", "combat_engage", "combat_hp1", "combat_dodge", "combat_mount", "combat_weapon_2h", "yaw_step")))
+            self.assertTrue(any(c == "combat_heal" and not p for c, p in log) and not any(p for c, p in log if c in ("combat_heal", "combat_engage", "combat_hp1", "combat_dodge", "combat_mount", "yaw_step")))
             self.assertEqual([(c, True) for c in cleanup_cmds], log[cleanup:])
         res_h, log_h, _ = self.combat(mount_first_refused=True)
         self.assertTrue(res_h["status"] == "PASS" and sum(c == "combat_horse" for c, _ in log_h) >= 2 and all(p for c, p in log_h if c in ("combat_horse", "combat_remove")))

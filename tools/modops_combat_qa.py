@@ -3,7 +3,7 @@ import contextlib, math, subprocess, threading, time
 from pathlib import Path
 from modops_shared import read_json_or
 from modops_worldqa import _qa_step_guard, _try_or
-COMBAT_BUDGET_S, FOCUS_WAIT_S, FACE_LOADED_WAIT_S, FACE_SETTLE_S = 180, 20, 10.0, 0.5
+COMBAT_BUDGET_S, FOCUS_WAIT_S, FACE_LOADED_WAIT_S, FACE_SETTLE_S = 420, 20, 10.0, 0.5
 COMBAT_KEYS = {"tdm_lock_on": {"button": "middle", "mouse_code": 258, "source": "TrueDirectionalMovement settings.ini [Keys] uTargetLockKey=258 (default)"},
     "tk_dodge": {"native_event": "TKDodgeBack", "source": "tk-dodge.toml sDefaultDodgeEvent; uDodgeKey=274 is a gamepad button and stays unbound, so the native plugin sends the graph event"}, "shout": {"key": "Z", "dik": 44, "source": "vanilla Shout control"},
     "activate": {"key": "E", "dik": 18, "source": "vanilla Activate control (dismounts)"}, "ready_weapon": {"key": "R", "dik": 19, "source": "vanilla Ready Weapon control"},}
@@ -62,8 +62,9 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
         _must_rt(ok, "WEAPON_NOT_DRAWN")
         return reply
     def equip(command, predicate):
-        ask(command)
-        reply, ok = until(predicate, 4.0)
+        with pause():  # AddItem/EquipItem weapon NIF and texture loads are QA setup
+            ask(command)
+            reply, ok = until(predicate, 4.0)
         _must_rt(ok, "WEAPON_EQUIP_UNVERIFIED")
         return reply
     def swing(hold_ms=300, first_ms=120):
@@ -123,11 +124,11 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
             ctx["dummy"] = ok
             return verdict(ok, "DUMMY_SPAWNED_AI_HELD", "DUMMY_NOT_READY", dummy_distance=reply.get("dummy_distance"), dummy_health=reply.get("dummy_health"))
     def shout_arm():
-        ok = False
-        for _ in range(3):
-            if state().get("in_combat") is True: ask("combat_quiet", must_ok=False)
-            reply, ok = until(lambda s: s.get("shout_equipped") is True, 4.0, command="shout", must_ok=False)
-            if ok or reply.get("in_combat") is not True: break
+        with pause():  # TeachWord/UnlockWord/EquipShout setup
+            for _ in range(3):
+                if state().get("in_combat") is True: ask("combat_quiet", must_ok=False)
+                reply, ok = until(lambda s: s.get("shout_equipped") is True, 4.0, command="shout", must_ok=False)
+                if ok or reply.get("in_combat") is not True: break
         return verdict(ok, "SHOUT_UNLOCKED_AND_EQUIPPED", "SHOUT_NOT_EQUIPPED")
     face_framed = lambda s: (s.get("ok") is True and s.get("face_loaded") is True and s.get("face_camera") is True and s.get("first_person") is True and _num(s.get("face_distance")) and s["face_distance"] <= 160.0)
     def face(name, command):
@@ -170,8 +171,7 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
             if retry: (recenter_spot(), hold_dummy(DUMMY_MELEE_REACH), steps.clear())
             _, health0, reply, _ = damage_probe(4, lambda: (steps and sender.key("W", min(180, 60 + 40 * len(steps))), steps.append(1), samples.extend(swing())), 1.8)
             if (dropped := bool(_num(reply.get("dummy_health")) and reply["dummy_health"] < health0 - 0.01)): break
-        return verdict(dropped, "LIGHT_ATTACK_TARGET_HEALTH_DROPPED", "LIGHT_ATTACK_NO_HEALTH_DROP",
-                       health_before=health0, health_after=reply.get("dummy_health"), attack_states=samples, dummy_distance=reply.get("dummy_distance"))
+        return verdict(dropped, "LIGHT_ATTACK_TARGET_HEALTH_DROPPED", "LIGHT_ATTACK_NO_HEALTH_DROP", health_before=health0, health_after=reply.get("dummy_health"), attack_states=samples, dummy_distance=reply.get("dummy_distance"))
     def recenter_spot():  # always reset QA_SPOT so sub-150u face_dummy/W/tk_dodge drift never leaks
         if at_spot()["status"] != "PASS": at_spot()
         ask("camera_frame", must_ok=False)

@@ -308,6 +308,7 @@
     {"term": "PBR", "category": "3 Textures: landscape, architecture, clutter", "quota": 15}
   ],
   "blocked_modids": {
+    "85740": "Run 29e ORPHAN_DLL: dTry Plugin Updates ships dTryHitStop.dll without base Stop On Slash AE INI (63 missing-INI errors) and injects hit-stop main-thread frame freezes on melee impact",
     "27859": "Run 27: hardcoded English EngineFixes v7 false-positive startup MessageBoxMenu and unpaused menus break UI pause/movement invariants",
     "166751": "Run 9 CTD: dmenu.dll font atlas build",
     "174136": "Run 26: pre-1.7 CommonLibSSE-NG setne misreads 1.7.104 as SE, REL/Relocation.h address library",
@@ -401,6 +402,7 @@
     "Blackshield-Company/steel-oath": "Run 14 startup modal MessageBox"
   },
   "exclude_patterns": [
+    "^dTry Plugin Updates\\b",
     "\\bVR\\s+only\\b",
     "\\bLE\\s+only\\b",
     "\\b1\\.5\\.97\\s+only\\b",

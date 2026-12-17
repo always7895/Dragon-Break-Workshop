@@ -22,7 +22,7 @@ def _swap_dir(staged, target, previous):
     except BaseException:
         if moved: previous.rename(target)
         raise
-import configparser, contextlib, ctypes, datetime as dt, hashlib, json, os, re, shutil, signal, stat, struct, subprocess, threading, time
+import configparser, contextlib, csv, ctypes, datetime as dt, hashlib, json, os, re, shutil, signal, stat, struct, subprocess, threading, time
 from collections import defaultdict
 from ctypes import wintypes
 from ctypes.wintypes import BOOL, DWORD, HANDLE, HWND
@@ -1518,10 +1518,12 @@ def _qa_save_preflight(ctx, qa_save):
     if not re.search(r"(?im)^\s*LocalSaves\s*=\s*true\s*$", contents): raise ValueError("soak requires MO2 LocalSaves=true (no formal saves)")
     return None
 def _tasklist_pids(names, *, runner=None, windows=None):
-    import csv
     if not ((os.name == "nt") if windows is None else windows): return set()
-    runner = runner or subprocess.run
-    found = set()
+    if (names := tuple(names)) and runner is None and windows is None and getattr(subprocess.run, "__module__", "") == "subprocess":  # in-process snapshot
+        wanted = {str(n).casefold() for n in names if n}
+        try: return {pid for pid, (_, exe) in _toolhelp_processes(strict=True).items() if exe.casefold() in wanted}
+        except (OSError, ValueError, AttributeError, TypeError): pass
+    runner, found = runner or subprocess.run, set()
     for name in names:
         info = runner(["tasklist", "/FI", f"IMAGENAME eq {name}", "/FO", "CSV", "/NH"], capture_output=True, text=True, timeout=15, check=False, creationflags=NO_WINDOW)
         if info.returncode: raise ValueError(f"unable to enumerate {name} process IDs")

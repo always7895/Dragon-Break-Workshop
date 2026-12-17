@@ -159,3 +159,28 @@ class SaveRefusedOffline(unittest.TestCase):
             self.assertEqual(("SAVE_REFUSED_BY_GAME", []), (r["reason"], c.sender.commands))
             if bad_mode == "empty_modal":
                 self.assertEqual(["Enter"], c.sender.keys)
+    def test_c14_pre_save_redraw_restores_equipment_or_fails_closed(self):
+        import inspect, textwrap, time as _time
+        from test_action_qa import ready
+        self.assertEqual(90.0, inspect.signature(wq.await_go_skyrim_close).parameters["timeout_s"].default)
+        lines = inspect.getsource(wq).split("\n")
+        start = next(i for i, l in enumerate(lines) if l.strip() == "def read_pre_save_state():")
+        pad = len(lines[start]) - len(lines[start].lstrip())
+        end = next(i for i in range(start + 1, len(lines)) if lines[i].strip() and len(lines[i]) - len(lines[i].lstrip()) <= pad)
+        for restorable in (True, False):
+            with self.subTest(restorable=restorable):
+                self.setUp()
+                game, sent, res = dict(ready(), equipment_restored=False, weapon_drawn=True), [], {}
+                def await_state(reply, pred, guard=None):
+                    if not restorable: raise wq.NativeQAError("NATIVE_STATE_TIMEOUT")
+                    game.update(equipment_restored=True, weapon_drawn=False)
+                    self.assertTrue(pred(dict(game, ok=True)))
+                    return dict(game, ok=True)
+                native = type("N", (), {"request": lambda self_, cmd, guard=None: sent.append(cmd) or {"ok": True}, "await_state": lambda self_, *a, **k: await_state(*a, **k)})()
+                ns = {"read_save_check_state": lambda: dict(game), "native": native, "res": res, "ui_sender": type("U", (), {"guard": None})(), "_native_poll_guard": lambda g: g, "time": _time, "NativeQAError": wq.NativeQAError}
+                exec(textwrap.dedent("\n".join(lines[start:end])), ns)
+                out = self.case.run_check(pre_save_state=ns["read_pre_save_state"])
+                self.assertEqual("equipment_restore", sent[0])
+                self.assertTrue(res["save_check_equipment_restore"]["before_drawn"] is True)
+                if restorable: self.assertEqual(("PASS", "SAVE_RELOAD_VERIFIED", True), (out["status"], out["reason"], res["save_check_equipment_restore"]["state"]["equipment_restored"]))
+                else: self.assertEqual(("UNVERIFIED", "PRE_SAVE_STATE_UNVERIFIED", "NATIVE_STATE_TIMEOUT", []), (out["status"], out["reason"], res["save_check_equipment_restore"]["error"], self.case.sender.commands))
