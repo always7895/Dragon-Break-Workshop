@@ -2306,8 +2306,7 @@ def lock_lod_order(ctx):
     text = path.read_text(encoding="utf-8-sig").casefold() if (path := ctx.profile_dir / "plugins.txt").is_file() else ""
     if not any(name in text for name in modops_lod.LOD_PLUGIN_KEYS): return []
     is_master, tail, masters_of = _lod_order_inputs(ctx)
-    changed = modops_lod.lock_lod_order(ctx.profile_dir, is_master, write_text, tail, masters_of)
-    if changed: print("[lod] DynDOLOD.esm/DynDOLOD.esp/Occlusion.esp placed per the DynDOLOD load order rules")
+    if changed := modops_lod.lock_lod_order(ctx.profile_dir, is_master, write_text, tail, masters_of): print("[lod] DynDOLOD.esm/DynDOLOD.esp/Occlusion.esp placed per the DynDOLOD load order rules")
     return changed
 def _post_lod_gates(ctx, capacity_fn):
     import modops_autogen as autogen, modops_lod, modops_refcount
@@ -5716,7 +5715,8 @@ def main(argv=None):
         if cmd == "go":
             _req(args.qa_save is None, "go --qa-save is obsolete; use standalone soak")
             _req(args.soak_minutes is None, "go --soak-minutes is obsolete; use standalone soak --minutes")
-            return run_go(args)
+            from modops_stability import display_awake
+            with (contextlib.nullcontext() if args.dry_run else display_awake()): return run_go(args)
         if cmd == "xedit-check":
             from modops_xedit import check_generated_plugin
             return _log_ret(json.dumps((res := check_generated_plugin(Context(args), args.plugin)), ensure_ascii=False, indent=2), 0 if res["status"] == "PASS" else 1)

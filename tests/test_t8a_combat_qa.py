@@ -1,9 +1,10 @@
 """T8a: combat group, face close-ups, perf gate and Face Discoloration Fix check, all with a faked native reply."""
 import ast, contextlib, inspect, json, sys, tempfile, textwrap, unittest
 from pathlib import Path
+from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixture import ROOT
-import modops_combat_qa as cq, modops_worldqa as wq
+import modops, modops_combat_qa as cq, modops_stability as st, modops_worldqa as wq
 
 class Clock:
     def __init__(self): self.t = 0.0
@@ -28,6 +29,7 @@ class World:
         if "combat" in self.fail or "combat_sticky" in self.fail: self.s["in_combat"] = True
         if "lock_unknown" in self.fail: self.s["tdm_lock_known"] = False
         if "sheathed" in self.fail: self.s["weapon_drawn"] = False
+        self.r_drops = 2 if "drop_draw_twice" in self.fail else 10 ** 6 if "drop_draw_all" in self.fail else 0  # lost R edges
     def request(self, command, guard=None, timeout=6.0):
         s, ok = self.s, True
         self.calls.append(command)
@@ -121,6 +123,7 @@ class World:
             if "shout_cd" not in self.fail: s["shout_recovery"] = 15.0
             if "shout_stagger" not in self.fail and aimed: s["dummy_stagger_latched"] = True
         elif name == "E" and s["mounted"] and "dismount" not in self.fail: s["mounted"] = False
+        elif name == "R" and self.r_drops > 0: self.r_drops -= 1
         elif name == "R": s["weapon_drawn"] = True
         elif name == "W": s["pos_x"] += ms * 0.25
     def button(self, name, ms, during=None, first_ms=600):
@@ -554,3 +557,91 @@ class M2PerfPauseMidswingTposeTests(unittest.TestCase):
             self.assertTrue(all(c in between for c in (("cmd", "spot"), ("cmd", "combat_engage"), ("cmd", "combat_spawn"))), flag)
         self.assertEqual([f"combat-midswing{'' if i == 1 else f'-{i}'}.png" for i in range(1, 6)], [f["path"] for f in res["frames"] if f["label"] == "midswing"])  # 3 misses, the hit, the extra angle
         self.assertIn(("cmd", "yaw_step"), w.events[hits[misses]:])
+
+class C16DrawRetryAndDwmThrottleTests(unittest.TestCase):
+    def light_taps(self, world):
+        start = world.events.index(("cmd", "combat_weapon_1h"), world.events.index(("cmd", "face_end")))
+        tail = world.events[start:]
+        end = next((i for i, e in enumerate(tail) if e in (("cmd", "combat_engage"), ("button", "left", 1400))), len(tail))
+        return tail[:end].count(("key", "R", 80))
+    def test_ensure_drawn_retries_dropped_r_and_fails_closed(self):
+        for flags, taps in (({}, 0), ({"sheathed": True}, 1), ({"sheathed": True, "drop_draw_twice": True}, 3)):
+            res, world, _ = run(**flags)
+            self.assertEqual(("PASS", "PASS", taps), (res["status"], rows(res)["light_attack"]["status"], self.light_taps(world)), flags)
+        res, world, _ = run(sheathed=True, drop_draw_all=True)
+        row = rows(res)["light_attack"]
+        self.assertEqual(("UNVERIFIED", "UNVERIFIED", 3), (res["status"], row["status"], self.light_taps(world)))
+        self.assertIn("WEAPON_NOT_DRAWN", row["reason"])
+    def test_dwm_flush_hz_discards_warmup_and_fails_to_none(self):
+        def probe(steps, hresults=(), **kw):
+            clock, left, codes = Clock(), list(steps), list(hresults)
+            def flush():
+                clock.sleep(left.pop(0))
+                return codes.pop(0) if codes else 0
+            return wq.dwm_flush_hz(dwm=mock.Mock(DwmFlush=flush), clock=clock.monotonic, **kw)
+        self.assertEqual(240.0, probe([0.001] + [1 / 240] * 5))
+        self.assertEqual(32.22, probe([0.03] + [1 / 32.22] * 5))
+        self.assertIsNone(probe([0.001] * 6, [-2144980991]))  # composition disabled, at warmup and mid-sample
+        self.assertIsNone(probe([0.001] * 6, [0, 0, -2144980991]))
+        self.assertIsNone(probe([0.0] * 6))
+        self.assertIsNone(wq.dwm_flush_hz(dwm=mock.Mock(DwmFlush=mock.Mock(side_effect=OSError))))
+        self.assertIsNone(wq.dwm_flush_hz(dwm=object()))
+        flush = mock.Mock(return_value=0)
+        for bad in (0, True, 1.5, "5"):
+            self.assertEqual((None, 0), (wq.dwm_flush_hz(samples=bad, dwm=mock.Mock(DwmFlush=flush)), flush.call_count))
+    def prepare(self, *hz, refresh=240, combat=(32.22,), med=32.22, p1=31.5, max_ms=34.0, stop=False, budget_s=10 ** 6, mouse_error=None):
+        self.cmds, self.waits, self.evidence, readings = [], [], {}, list(hz)
+        self.sender, self.budget = mock.Mock(), wq.NativeSessionBudget(budget_s, clock=lambda: 0.0)
+        self.sender.mouse.side_effect = mouse_error
+        self.dwm = mock.Mock(side_effect=lambda: readings.pop(0) if len(readings) > 1 else readings[0])
+        def request(cmd):
+            self.cmds.append(cmd)
+            return dict(ok=True, perf_frames=9000, perf_seconds=280.0, perf_median_fps=med, perf_p1_low_fps=p1, perf_avg_fps=med, perf_max_frame_ms=max_ms)
+        out = wq.prepare_walk_perf(refresh, list(combat), perf_request=request, sender=self.sender, wait=lambda s: (self.waits.append(s), stop)[1], budget=self.budget, evidence=self.evidence, dwm_fn=self.dwm)
+        self.assertEqual([], self.budget.skipped)
+        return out
+    def test_prepare_walk_perf_wakes_dwm_and_resets_capped_frames(self):
+        self.assertIs(False, self.prepare(32.22, 32.22, 240.0))
+        self.sender.mouse.assert_called_once_with(0, 0, steps=1)
+        self.assertEqual(([2.0, 2.0], ["perf_sample", "perf_reset"]), (self.waits, self.cmds))
+        self.assertEqual({"refresh_hz": 240, "combat_hz": [32.22], "before_hz": 32.22, "after_hz": 240.0, "waited_s": 4.0}, self.evidence["dwm_vblank_recovery"])
+        self.assertEqual({"combat_median_fps": 32.22, "combat_p1_low_fps": 31.5, "combat_max_frame_ms": 34.0, "dwm_hz": 240.0}, self.evidence["perf_reset_after_dwm_throttle"])
+        self.assertIs(False, self.prepare(240.0))  # already awake again: no nudge, the capped combat frames still go
+        self.assertEqual(([], 0, ["perf_sample", "perf_reset"]), (self.waits, self.sender.mouse.call_count, self.cmds))
+        self.assertIs(False, self.prepare(32.22, 240.0, mouse_error=wq.ForegroundLost("lost")))
+        self.assertIn("perf_reset", self.cmds)
+    def test_prepare_walk_perf_never_masks_real_slowdowns(self):
+        for refresh in (True, 60, None, float("nan"), "240"):
+            self.assertIs(False, self.prepare(32.22, refresh=refresh))
+            self.assertEqual((0, [], {}), (self.dwm.call_count, self.cmds, self.evidence), refresh)
+        self.assertIs(False, self.prepare(240.0, combat=(240.0,), med=38.0, p1=35.0, max_ms=42.0))
+        self.assertEqual(([], {}), (self.cmds, self.evidence))
+        for flags in ({"max_ms": 65.0}, {"p1": 18.0}, {"med": 95.0, "p1": 90.0}, {"med": 0.0, "p1": 0.0}, {"p1": float("nan")}):
+            self.assertIs(False, self.prepare(240.0, **flags))
+            self.assertEqual((["perf_sample"], {}), (self.cmds, self.evidence), flags)
+        self.assertIs(True, self.prepare(32.22, 240.0, stop=True))
+        self.assertEqual(([2.0], []), (self.waits, self.cmds))
+        self.assertIs(False, self.prepare(32.22, budget_s=60.0))
+        self.assertEqual(([], []), (self.waits, self.cmds))
+        self.assertIs(False, self.prepare(32.22))  # never wakes: bounded wait, frames kept, the FPS floor still fails
+        self.assertEqual((30.0, []), (sum(self.waits), self.cmds))
+        self.assertIs(False, self.prepare(32.22, None))
+        self.assertEqual(([2.0], []), (self.waits, self.cmds))
+    def test_dwm_probe_wiring_order(self):
+        src = inspect.getsource(wq._run)
+        walk = src.index('mark("walk_start")')
+        self.assertTrue(walk < src.index("if prepare_walk_perf(", walk) < src.index('perf_request("perf_start")', walk) < src.index("walk = walk_phase(", walk))
+        combat = src[src.index('mark("combat_start")'):src.index('evidence["world_run_s_at_combat_end"]')]
+        probe = "if dwm_probe: combat_dwm_hz.append(dwm_flush_hz())"
+        self.assertTrue(combat.count(probe) == 2 and combat.index(probe) < combat.index('perf_request("perf_start")') and combat.rindex('perf_request("perf_stop")') < combat.rindex(probe))
+    def test_go_holds_display_awake_only_when_live(self):
+        for flags, held in (([], True), (["--dry-run"], False)):
+            log = []
+            @contextlib.contextmanager
+            def awake(_log=log):
+                _log.append("awake")
+                try: yield True
+                finally: _log.append("released")
+            with mock.patch.object(st, "display_awake", awake), mock.patch.object(modops, "run_go", side_effect=lambda args, _log=log: _log.append("go") or 7):
+                self.assertEqual(7, modops.main(["go", "--profile", "Smoke", *flags]))
+            self.assertEqual(["awake", "go", "released"] if held else ["go"], log)

@@ -53,14 +53,13 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
         _must_rt(ok, "PLAYER_NOT_READY_FOR_INPUT")
         return reply
     def ensure_drawn():
-        reply = state()
-        if reply.get("weapon_drawn") is True: return reply
-        _must_rt(until(lambda s: s.get("ready_weapon_input_enabled") is True, 3.5)[1], "READY_WEAPON_PERMISSION_UNVERIFIED")
-        settle_for_input()
-        sender.key(COMBAT_KEYS["ready_weapon"]["key"])
-        reply, ok = until(lambda s: s.get("weapon_drawn") is True, 4.0)
-        _must_rt(ok, "WEAPON_NOT_DRAWN")
-        return reply
+        if (reply := state()).get("weapon_drawn") is True: return reply
+        for _ in range(3):
+            _must_rt(until(lambda s: s.get("ready_weapon_input_enabled") is True, 3.5)[1], "READY_WEAPON_PERMISSION_UNVERIFIED")
+            settle_for_input()
+            sender.key(COMBAT_KEYS["ready_weapon"]["key"])
+            if (drawn := until(lambda s: s.get("weapon_drawn") is True, 4.0))[1]: return drawn[0]
+        raise RuntimeError("WEAPON_NOT_DRAWN")
     def equip(command, predicate):
         with pause():  # AddItem/EquipItem weapon NIF and texture loads are QA setup
             ask(command)
