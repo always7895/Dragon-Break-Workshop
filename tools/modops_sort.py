@@ -1,5 +1,7 @@
 """Deterministic topological MO2 load ordering with the Python standard library."""
 import re, struct, zlib
+from pathlib import Path
+_PLUGIN_EXTS = (".esp", ".esm", ".esl")
 def _promotion_shape(path):
     from modops_conflicts import COMPRESSED, decompress_record, iter_records, iter_subrecords, read_tes4
     from modops_translate import _open_plugin
@@ -195,6 +197,69 @@ def cht_new_unsafe_winners(ctx, proposed_high_first, disabled, fit_rows):
         if fit == "MATCH" and prev is not None and (reason := _promotion_proof(prev["path"], winner["path"])): fit, reasons = "UNKNOWN", [reason]
         if fit != "MATCH": unsafe.append({"plugin": row["plugin"], "old_provider": GAME_LABEL if prev is not None and old_prov is None else old_prov, "new_provider": GAME_LABEL if provider is None else provider, "translation_mod": None if is_data else row["translation_mod"], "base_mod": row.get("base_mod"), "fit": fit, "reasons": reasons})
     return unsafe
+CORE_SKYUI_SWFS = frozenset(("inventorymenu.swf", "magicmenu.swf", "favoritesmenu.swf", "bartermenu.swf", "containermenu.swf", "craftingmenu.swf", "map.swf", "quest_journal.swf"))
+NORDIC_UI = "nordic ui - interface overhaul"
+_UI_PINNED = re.compile(r"^(?:modops - |easynpc|(?:dyndolod|texgen|xlodgen terrain|pgpatcher|pandora|bodyslide|synthesis) output|grass cache)", re.I)
+_UI_CHT = re.compile(r"\b(?:cht|chinese|translation)\b", re.I)
+_UI_STYLED = re.compile(r"\b(?:nordic|reskin|dear\s*diary|untarnished|edge\s*ui|cht|chinese|translation)\b", re.I)
+_UI_RESKIN = re.compile(r"\b(?:reskin|nordic(?:\s+ui|-ish))\b", re.I)
+_UI_NOISE = frozenset("nordic reskin dragonborn patch patches style styled skin like retexture menu menus overhaul skyui skyrim refined edition special interface the for and with from".split())
+def _ui_subject(name):  # QuickLootIE = QuickLoot IE = Quick Loot
+    return {t[:-2] if t.endswith("ie") and len(t) > 5 else t for t in re.findall(r"[a-z]{3,}", name.casefold().replace("quick loot", "quickloot")) if t not in _UI_NOISE}
+def _swf_skyui_state(path):
+    raw = path.read_bytes()
+    if len(raw) < 16 or raw[:3] not in (b"FWS", b"CWS", b"ZWS", b"GFX", b"CFX"): return "corrupt"  # GFX/CFX: native Scaleform headers
+    if raw[:3] == b"ZWS": return "valid"
+    try: payload = (zlib.decompress(raw[8:]) if raw[:1] == b"C" else raw).lower()
+    except zlib.error: return "corrupt"
+    return "skyui" if b"skyui" in payload or b"ski_" in payload else "plain"
+def _paper_map(root, top):
+    lod, tex = root / "meshes/terrain/tamriel", root / "textures/terrain/tamriel"
+    if any(n.startswith("fwmf") and n.endswith(".ini") for n in top) or any((tex / n).is_file() for n in ("skyrim.dds", "back.dds")): return True
+    return (lod / "tamriel.32.0.0.btr").is_file() and not any(any(lod.glob(f"tamriel.{n}.*.btr")) for n in (4, 8, 16))
+def vfs_ui_map_guard(mo2_dir, available_high_first, disabled=(), *, extra_plugins=()):
+    """Disable orphan or broken UI/map mods and put reskins above their base. Returns (order, {mod: reason}, moves), highest priority first."""
+    order, off, moves, mods_dir, skip = list(available_high_first), {}, [], Path(mo2_dir) / "mods", {str(n).casefold() for n in disabled}
+    enabled, tops, ui = [n for n in order if n.casefold() not in skip], {}, {}
+    for name in enabled:
+        root = mods_dir / name
+        tops[name] = {p.name.casefold() for p in root.iterdir()} if root.is_dir() else set()
+        found = [p for top, rel in (("interface", "interface"), ("skse", "skse/plugins/wheeler")) if top in tops[name] for p in (root / rel).rglob("*") if p.is_file()]
+        ui[name] = {p.relative_to(root).as_posix().casefold(): p for p in found}
+    pinned = lambda n: _UI_PINNED.match(n) is not None
+    guarded = lambda n: pinned(n) or n.casefold() in ("skyui", NORDIC_UI)
+    live = lambda: [n for n in enabled if n not in off]
+    has_plugin = lambda n: any(t.endswith(_PLUGIN_EXTS) for t in tops[n])
+    plugins = {t for n in enabled for t in tops[n] if t.endswith(_PLUGIN_EXTS)} | {str(p).casefold() for p in extra_plugins}
+    if "fwmf.esp" not in plugins: off.update({n: "ORPHAN_PAPER_MAP" for n in enabled if not guarded(n) and _paper_map(mods_dir / n, tops[n])})
+    swf = {n: {rel: _swf_skyui_state(p) for rel, p in ui[n].items() if rel.startswith("interface/") and rel.endswith(".swf")} for n in live()}
+    off.update({n: "CORRUPT_SWF" for n in live() if not guarded(n) and "corrupt" in swf[n].values()})
+    core, names = {f"interface/{n}" for n in CORE_SKYUI_SWFS}, live()
+    has_dll = {n: "skse" in tops[n] and any((mods_dir / n / "skse/plugins").rglob("*.dll")) for n in names if ui[n]}
+    if any(tops[n] & {"skyui_se.esp", "skyui_se.bsa"} or any(swf[n].get(r) == "skyui" for r in core) for n in names):
+        for i, name in enumerate(names):
+            if guarded(name) or not (plain := [r for r in core if swf[name].get(r) == "plain"]): continue
+            if any(o.casefold() == "skyui" or tops[o] & {"skyui_se.esp", "skyui_se.bsa"} or any(swf[o].get(r) == "skyui" for r in plain) for o in names[i + 1:]): off[name] = "VANILLA_SWF_REGRESSION"
+    if not any("interface/deardiary/config.txt" in ui[n] for n in live()):
+        off.update({n: "ORPHAN_UI_SKIN" for n in live()
+                    if not guarded(n) and any(r.startswith("interface/deardiary/") for r in ui[n]) and not has_dll[n] and not has_plugin(n)})
+    names = live()
+    nordic = next((n for n in names if n.casefold() == NORDIC_UI), None)
+    icons = {f"interface/{n}menu.swf" for n in ("inventory", "barter", "container", "crafting")}
+    for name in reversed(names[:names.index(nordic)] if nordic else []):
+        if guarded(name) or len(icons & ui[name].keys()) < 2 or has_dll[name] or _UI_STYLED.search(name): continue
+        order.remove(name)
+        order.insert(order.index(nordic) + 1, name)
+        moves.append({"mod": name, "action": f"below {nordic}"})
+    for skin in [n for n in names if ui[n] and n != nordic and not guarded(n) and not has_dll[n] and _UI_RESKIN.search(n)]:
+        above = [n for n in order[:order.index(skin)] if n in has_dll and n not in off and ui[n].keys() & ui[skin].keys()]
+        stop = max((i for i, n in enumerate(above) if pinned(n) or _UI_CHT.search(n)), default=-1)  # never jump over a generated or Chinese text overlay
+        bases = [n for n in above[stop + 1:] if _ui_subject(skin) & _ui_subject(n) and (has_dll[n] or not _UI_RESKIN.search(n))]
+        if not bases: continue
+        order.remove(skin)
+        order.insert(order.index(bases[0]), skin)
+        moves.append({"mod": skin, "action": f"above {bases[0]}"})
+    return order, off, moves
 REPAIR_MOD = "EasyNPC Missing Asset Repair"
 def repair_lowest_priority(names):
     items = list(names)

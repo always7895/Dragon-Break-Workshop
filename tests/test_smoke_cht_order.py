@@ -1,14 +1,82 @@
-import copy
-import struct
-import unittest
+import contextlib, copy, io, json, struct, unittest, zlib
+from unittest import mock
 
 from fixture import FakeMO2
-from modops_sort import cht_new_unsafe_winners, cht_safe_priority
+import modops
+from modops_sort import _swf_skyui_state, cht_new_unsafe_winners, cht_safe_priority, vfs_ui_map_guard
 from _helpers import group, plugin_bytes, record, sub, z
 
 def plugin(text, extra=False):
     records = record("WEAP", 0x800, [sub("FULL", z(text))]) + (record("WEAP", 0x801, [sub("FULL", z(text))]) if extra else b"")
     return plugin_bytes([group("WEAP", records)])
+
+def swf(body=b"vanilla menu", packed=True): return (b"CWS" if packed else b"FWS") + b"\x0a\0\0\0\0" + (zlib.compress(body * 4) if packed else body * 4)
+SKYUI, NORDIC = swf(b"skyui.components"), "NORDIC UI - Interface Overhaul"
+
+class VfsUiMapGuard(FakeMO2, unittest.TestCase):
+    def guard(self, mods, disabled=(), **kw):
+        for name, files in mods.items():
+            for rel, data in files.items():
+                (path := self.mo2 / "mods" / name / rel).parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(data)
+        return vfs_ui_map_guard(self.mo2, list(mods), disabled, **kw)
+    def test_paper_maps_need_the_fwmf_plugin(self):
+        lod = "meshes/terrain/Tamriel/Tamriel."
+        mods = {"ModOps - Map": {"FWMF_x.ini": b""}, "xLODGen Terrain Output": {lod + "32.0.0.btr": b""}, "Paper": {"Textures/Terrain/Tamriel/Skyrim.DDS": b""}, "Back": {"textures/terrain/tamriel/back.dds": b""},
+                "Ini": {"FWMF_Tamriel.ini": b""}, "Flat": {lod + "32.0.0.btr": b""}, "Lod3D": {lod + "32.0.0.btr": b"", lod + "4.0.0.btr": b""}, "Off": {"fwmf.ini": b""}}
+        order, off, moves = self.guard(mods, ["off"])
+        self.assertEqual((list(mods), dict.fromkeys(("Paper", "Back", "Ini", "Flat"), "ORPHAN_PAPER_MAP"), []), (order, off, moves))
+        self.assertEqual({}, self.guard(mods, extra_plugins=["FWMF.esp"])[1])
+        self.assertEqual({}, self.guard({**mods, "Framework": {"FWMF.esp": b""}})[1])
+        self.assertEqual(4, len(self.guard({**mods, "Framework": {"FWMF.esp": b""}}, ["Framework", "Off"])[1]))  # a disabled framework does not count
+    def test_corrupt_and_vanilla_swfs_never_beat_skyui(self):
+        packs = {"ModOps - CHT Fill": {"interface/map.swf": swf()}, "Extended Hotkey System": {"interface/favoritesmenu.swf": swf(b"SKI_ehks")}, "QD Inventory": {"Interface/MagicMenu.swf": swf(packed=False)},
+                 "Spinner": {"Interface/exported/loadwaitspinner.swf": b""}, "Truncated": {"interface/hudmenu.swf": swf()[:20]}, "Hud": {"interface/hudmenu.swf": swf()}, "Scaleform": {"interface/fonts_cn.swf": b"GFX" + b"\x0a" * 20}}
+        mods = {**packs, NORDIC: {"interface/magicmenu.swf": SKYUI}, "SkyUI": {"SkyUI_SE.esp": b"", "interface/broken.swf": b""}, "Below": {"interface/inventorymenu.swf": swf()}}
+        order, off, moves = self.guard(mods)
+        self.assertEqual((list(mods), {"Spinner": "CORRUPT_SWF", "Truncated": "CORRUPT_SWF", "QD Inventory": "VANILLA_SWF_REGRESSION"}, []), (order, off, moves))
+        self.assertEqual({"Spinner", "Truncated"}, set(vfs_ui_map_guard(self.mo2, list(packs))[1]))  # no SkyUI base: plain menus are fine
+        self.assertEqual(["skyui", "plain", "valid", "corrupt"], [(p.write_bytes(b), _swf_skyui_state(p))[1] for p in (self.base / "x.swf",) for b in (SKYUI, swf(), b"ZWS" + b"x" * 20, b"not a movie file!")])
+    def test_orphan_dear_diary_skin(self):
+        mods = {"Skin": {"interface/deardiary/wood.swf": swf(), "meta.ini": b"", ".modops-install.json": b"{}"}, "Wood and Paper": {"interface/deardiary/inventorymenu.swf": swf(), "interface/exported/moreHUDIE/ahz.swf": swf()},
+                "Plugin": {"interface/deardiary/a.swf": swf(), "A.esp": b""}, "Dll": {"interface/deardiary/a.swf": swf(), "SKSE/Plugins/a.dll": b""}, "moreHUD Inventory Edition": {"interface/exported/moreHUDIE/ahz.swf": swf()}}
+        self.assertEqual(dict.fromkeys(("Skin", "Wood and Paper"), "ORPHAN_UI_SKIN"), self.guard(mods)[1])
+        self.assertEqual({}, self.guard({**mods, "Dear Diary": {"Interface/DearDiary/Config.txt": b""}})[1])
+    def test_reskins_above_base_and_icon_packs_below_nordic(self):
+        wheel, loading = {"SKSE/Plugins/wheeler/wheelBehavior.ini": b""}, {"interface/loadingmenu.swf": swf()}
+        menus = {f"interface/{n}menu.swf": SKYUI for n in ("inventory", "barter", "container")}
+        mods = {"ModOps - CHT Fill": loading, "SkyUI Weapons Pack SE": menus, "Extended Hotkey System": {**menus, "SKSE/Plugins/ExtendedHotkeySystem.dll": b""}, "WHEELER - Refined": {**wheel, "SKSE/Plugins/wheeler.dll": b""},
+                "Dragonborn Reskin - Wheeler": wheel, "Loading Menu Overhaul": loading, "Loading Menu Overhaul - NORDIC UI Reskin 1.2": loading, NORDIC: menus, "SkyUI": {"SkyUI_SE.esp": b""}, "Other Reskin": {"interface/other.swf": swf()}}
+        want = ["ModOps - CHT Fill", "Extended Hotkey System", "Dragonborn Reskin - Wheeler", "WHEELER - Refined", "Loading Menu Overhaul - NORDIC UI Reskin 1.2", "Loading Menu Overhaul", NORDIC, "SkyUI Weapons Pack SE", "SkyUI", "Other Reskin"]
+        order, off, moves = self.guard(mods)
+        self.assertEqual((want, {}), (order, off))
+        self.assertEqual([("SkyUI Weapons Pack SE", f"below {NORDIC}"), ("Dragonborn Reskin - Wheeler", "above WHEELER - Refined"), ("Loading Menu Overhaul - NORDIC UI Reskin 1.2", "above Loading Menu Overhaul")], [(m["mod"], m["action"]) for m in moves])
+        self.assertEqual((want, {}, []), vfs_ui_map_guard(self.mo2, want))  # stable on the second run
+        self.assertEqual([], self.guard({"Loading Menu Overhaul": loading, "Loading Menu Overhaul CHT": loading, "Nordic UI Loading": loading})[2])  # Chinese text stays on top
+    def test_plugin_reskins_sharing_a_subject_stay_stable(self):
+        wheel = {"SKSE/Plugins/wheeler/wheelBehavior.ini": b""}
+        mods = {"Dragonborn Reskin - Wheeler": {**wheel, "A.esp": b""}, "Ice Reskin - Wheeler": {**wheel, "B.esp": b""}, "WHEELER - Refined": {**wheel, "SKSE/Plugins/wheeler.dll": b""}}
+        order = self.guard(mods)[0]
+        self.assertEqual((order, {}, []), vfs_ui_map_guard(self.mo2, order))
+    def test_reskins_only_follow_a_base_with_the_same_subject(self):
+        fav, dll, menu = {"interface/favoritesmenu.swf": SKYUI}, {"SKSE/Plugins/x.dll": b""}, lambda n: {f"interface/{n}.swf": swf()}
+        patch = "Favorites Menu Effects Description - Nordic UI Patch 1.2"
+        self.assertEqual([], self.guard({"Extended Hotkey System": {**fav, **dll}, patch: fav})[2])
+        for base, skin, files in (("Favorites Menu Effects Description 1.2", patch, fav), ("STB Active Effects", "Dragonborn Reskin - STB Active Effects", menu("stb")), ("WHEELER - Refined", "Dragonborn Reskin - Wheeler", menu("wheeler")),
+                                  ("SkyUI-Style Quick Loot Retexture", "NORDIC UI - QuickLootIE Patch 4.1.0", menu("lootmenu")), ("QuickLoot IE 4.1.3", "NORDIC UI - QuickLootIE Patch 4.1.0", menu("lootmenu")),
+                                  ("Loading Menu Overhaul", "Loading Menu Overhaul - NORDIC UI Reskin 1.2", menu("loadingmenu")), ("Modern Wait Menu", "NORDIC UI - Modern Wait Menu 0.1.1", menu("sleepwaitmenu"))):
+            self.assertEqual([skin, base], self.guard({base: {**files, **dll}, skin: files})[0])
+    def test_write_profile_records_the_guard(self):
+        self.guard({"Paper": {"fwmf.ini": b"", "Paper.esp": plugin_bytes([])}, "Keep": {"Keep.esp": plugin_bytes([])}})
+        with contextlib.redirect_stdout(out := io.StringIO()): modops.write_profile(self.ctx, [self.entry("Paper"), self.entry("Keep")])
+        rows, guard = (self.ctx.profile_dir / "modlist.txt").read_text(encoding="utf-8"), json.loads((self.ctx.profile_dir / "modops-vfs-guard.json").read_text(encoding="utf-8"))
+        self.assertEqual({"schema": "modops.vfs-guard.v1", "disabled": {"Paper": "ORPHAN_PAPER_MAP"}, "reordered": []}, guard)
+        self.assertTrue("-Paper\n" in rows and "+Keep\n" in rows and "auto-disabled 1 incompatible" in out.getvalue() and "Paper.esp" not in (self.ctx.profile_dir / "plugins.txt").read_text(encoding="utf-8"))
+    def test_cht_gate_sees_guard_disabled_mods(self):
+        self.guard({"Paper": {"fwmf.ini": b"", "Paper.esp": plugin_bytes([])}, "Keep": {"Keep.esp": plugin_bytes([])}})
+        seen = []
+        with mock.patch("modops_sort.cht_new_unsafe_winners", lambda ctx, avail, disabled, rows: seen.append(set(disabled)) or []), contextlib.redirect_stdout(io.StringIO()): modops.write_profile(self.ctx, [self.entry("Paper"), self.entry("Keep")])
+        self.assertTrue(seen and all("Paper" in d for d in seen))
 
 class CHTPrioritySmoke(FakeMO2, unittest.TestCase):
     def mod(self, name, files):

@@ -294,6 +294,42 @@ class RuntimeSettingsAuditSmoke(FakeMO2, unittest.TestCase):
         self.assertTrue((self.ctx.profile_dir / modops_mcm.AUDIT_FILE).is_file())
         self.assertIsNotNone(rep["snapshot"])
 
+    def test_controlmap_and_hotkey_inis_heal_once(self):
+        self._seed_stack()
+        mods, rel = self.mo2 / "mods", "Interface/Controls/PC/controlmap.txt"
+        _w(self.ctx.profile_dir / "modlist.txt", (self.ctx.profile_dir / "modlist.txt").read_text(encoding="utf-8") + "+Kontrol\n+Hotkeys\n")
+        row = lambda n, kb, pad, remap: f"Hotkey{n}\t{kb}\t\t0xff\t{pad}\t{remap}\t0\t0\t0x908\r\n"
+        head, menu = "// Main Gameplay\r\nForward\t0x11\t0xff\t0xff\t1\t1\t0\t0x801\r\n", "\r\n// Favorites\r\n" + row(1, "0x02,0x4f", "0xff", 0)
+        source = head + row(1, "0x02,0x4f", "0x0001", 0) + row(2, "0x50,0x03", "0x0100+0x0001", 1) + row(3, "0x04", "0xff", 1) + row(4, "0x05,0x1e", "0xff", 1) + menu
+        healed = head + row(1, "0x02", "0x0001", 1) + row(2, "0x03", "0x0100+0x0001", 1) + row(3, "0x04", "0xff", 1) + row(4, "0x05,0x1e", "0xff", 1) + menu
+        (mods / "Kontrol" / rel).parent.mkdir(parents=True)
+        (mods / "Kontrol" / rel).write_bytes(source.encode())
+        _w(mods / "Hotkeys/SKSE/Plugins/ExtendedHotkeySystem.ini", "[WHITELIST]\nsWhitelist=2,3,4,5,6,7,8,9,10,11\n[Other]\nKeep=1\n")
+        _w(mods / "Hotkeys/SKSE/Plugins/wheeler/wheelBehavior.ini", "[Other]\nVerbose = true\n[MainWheel.Debug]\nVerbose = true\nLogInput = True\n")
+        run = lambda **kw: quiet(modops_mcm.apply_runtime_settings, self.ctx, cpu_cores=10, ram_gb=12, **kw)
+        verify = lambda: modops_mcm.verify_runtime_settings(self.ctx, cpu_cores=10, ram_gb=12)
+        target = mods / modops_mcm.MOD_NAME / rel
+        self.assertEqual(("FAIL", "WOULD_WRITE", False), (verify()["status"], run(dry_run=True)["controlmap"]["status"], target.exists()))
+        rep = run()
+        self.assertEqual(("APPLIED", "Kontrol", 2, healed, source), (rep["controlmap"]["status"], rep["controlmap"]["source_owner"], rep["controlmap"]["repaired_hotkeys"], target.read_bytes().decode(), (mods / "Kontrol" / rel).read_bytes().decode()))
+        ehs, wheel = ((mods / "Hotkeys/SKSE/Plugins" / n).read_text(encoding="utf-8") for n in ("ExtendedHotkeySystem.ini", "wheeler/wheelBehavior.ini"))
+        self.assertTrue("sWhitelist = 2,3,4,5,6,7,8,9,10,11,59,60,61,62\n[Other]\nKeep=1" in ehs and wheel == "[Other]\nVerbose = true\n[MainWheel.Debug]\nVerbose = false\nLogInput = false\n")
+        self.assertEqual(("PASS", []), (verify()["status"], verify()["differences"]))
+        self.assertEqual(([], "OK"), ((again := run())["written_files"], again["controlmap"]["status"]))
+        clean = healed.replace("Forward\t0x11", "Forward\t0x12")  # the provider no longer needs a repair: the overlay copy follows it
+        (mods / "Kontrol" / rel).write_bytes(clean.encode())
+        self.assertEqual(([str(target)], "PASS", clean), (run()["written_files"], verify()["status"], target.read_bytes().decode()))
+        target.unlink()
+        self.assertEqual(("PASS", [], {}), (verify()["status"], run()["written_files"], modops_mcm._ehs_pairs({("whitelist", "swhitelist"): [""]})))
+        self.assertEqual("PASS", verify()["status"])
+        (mods / "Kontrol" / rel).write_bytes(source.encode())
+        run()
+        self.assertTrue(target.is_file())
+        (mods / "Kontrol" / rel).unlink()  # provider gone: the stale overlay is drift, removed on apply
+        self.assertEqual(("FAIL", "DRIFT"), (verify()["status"], verify()["controlmap"]["status"]))
+        run()
+        self.assertEqual((False, "PASS"), (target.exists(), verify()["status"]))
+
     def test_oar_blocked_when_signed_crash_false_and_thread_bounds(self):
         self._seed_stack(signed_crash="false", dyn_havok="true")
         oar_ini = self.mo2 / "mods" / "OAR_A" / "SKSE" / "Plugins" / "OpenAnimationReplacer.ini"

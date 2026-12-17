@@ -140,7 +140,7 @@ class TabMenuAndCameraJudge(unittest.TestCase):
         r3 = self.run_case(lambda p, pr, ch, ex, **kw: {"status": "PASS", "backend": "fake", "answer": {"choice": ex, "confidence": .97}}, tween_native=False)
         t3 = next(c for c in r3["checks"] if c["name"] == "tween")
         self.assertTrue((t3["status"], t3["reason"]) == ("UNVERIFIED", "TWEEN_MENU_NOT_OPEN_NATIVE") and r3["status"] != "PASS")
-        for kind in ("inventory", "magic", "map", "skills", "journal", "tween"):
+        for kind in ("inventory", "magic", "favorites", "map", "skills", "journal", "tween"):
             pr, ch, ex = ui.question(kind)
             self.assertTrue("EVERY visible menu label" in pr and "some_english" in ch and "english" in ch and ex == ui.MENU_CHOICES[kind])
         for choice, exp_st, key, needle in (("below", "FAIL", "behind_level", "below"), ("no", "FAIL", "yes", "no"), ("whole_level", "PASS", None, None)):
@@ -157,7 +157,7 @@ class TabMenuAndCameraJudge(unittest.TestCase):
         res = ui.run_ui_checks(sender, native, lambda l: {"path": f"fake/{l}.png"},
             judge=lambda p, pr, ch, ex, **kw: {"status": "PASS", "backend": "fake", "answer": {"choice": ex, "confidence": .97}},
             health_check=lambda: False, sleep=lambda _s: None, phase="menus", deferred_checks=deferred)
-        self.assertEqual(("DEFERRED", "UI_VISION_DEFERRED", 7), (res["status"], res["reason"], len(deferred)))
+        self.assertEqual(("DEFERRED", "UI_VISION_DEFERRED", 8), (res["status"], res["reason"], len(deferred)))
         fail_merge = ui.merge_ui_results({"status": "DEFERRED", "phase": "menus", "checks": [], "navigation": []},
             {"status": "UNVERIFIED", "phase": "mcm", "reason": "MCM_LIST_NOT_REACHED", "checks": [], "navigation": []})
         self.assertEqual(("UNVERIFIED", "MCM_LIST_NOT_REACHED"), (fail_merge["status"], fail_merge["reason"]))

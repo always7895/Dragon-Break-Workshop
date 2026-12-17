@@ -105,8 +105,7 @@ def _adopt_pairs(applied, owner, current):
         for sec, keys in data.items():
             for key, val in keys.items(): put(sec, key, val)
     desired = {(s.casefold(), k.casefold()) for s, k, _ in applied}
-    kept = [f"{lbl}.{k}" for lbl, vals in sections.values() for lo, (k, _) in vals.items() if (lbl.casefold(), lo) not in desired]
-    baseline = {}
+    kept, baseline = [f"{lbl}.{k}" for lbl, vals in sections.values() for lo, (k, _) in vals.items() if (lbl.casefold(), lo) not in desired], {}
     for s, k, v in applied:
         put(s, k, v)
         baseline.setdefault(s, {})[k] = v
@@ -178,13 +177,10 @@ def _written_pairs(text: bytes):
     except configparser.Error as exc: raise MCMPresetError(f"unreadable MCM settings file: {exc}") from exc
     return {s: dict(parser.items(s, raw=True)) for s in parser.sections()}
 def _merge_owner_edits(applied, current, before):
-    before = before if isinstance(before, dict) else None
-    now = _written_pairs(current) if current is not None else {}
-    pairs, baseline, kept = [], {}, []
+    before, now, pairs, baseline, kept = before if isinstance(before, dict) else None, _written_pairs(current) if current is not None else {}, [], {}, []
     for sec, key, val in applied:
         seen, was = now.get(sec, {}).get(key), None if before is None else before.get(sec, {}).get(key)
-        use_seen = was is not None and seen is not None and seen != was
-        if use_seen: kept.append(f"{sec}.{key}")
+        if use_seen := was is not None and seen is not None and seen != was: kept.append(f"{sec}.{key}")
         pairs.append((sec, key, seen if use_seen else val))
         baseline.setdefault(sec, {})[key] = was if use_seen else val
     return pairs, baseline, kept
@@ -247,8 +243,7 @@ def apply(mo2_dir, profile_dir, presets, dry_run=False, *, snapshot_dir=None):
     required, intentional_owners = _policy(presets)
     mo2, everything = Path(mo2_dir), enabled_mods(Path(profile_dir))
     mods_dir, in_profile = mo2 / "mods", MOD_NAME.casefold() in {n.casefold() for n in everything}
-    enabled = [n for n in everything if n.casefold() != MOD_NAME.casefold()]
-    folder, previous = mods_dir / MOD_NAME, _load_receipt(mods_dir / MOD_NAME / RECEIPT)
+    enabled, folder, previous = [n for n in everything if n.casefold() != MOD_NAME.casefold()], mods_dir / MOD_NAME, _load_receipt(mods_dir / MOD_NAME / RECEIPT)
     report = {"dry_run": dry_run, "mod_folder": str(folder), "in_profile": in_profile, "presets": {}, "files": [], "removed": [], "receipt": "unchanged", "blockers": [], "overwrite_shadows": []}
     writes, receipt_presets, expected_pairs = {}, {}, {}
     for pid, sections in presets.items():
@@ -276,8 +271,7 @@ def apply(mo2_dir, profile_dir, presets, dry_run=False, *, snapshot_dir=None):
         expected_pairs[pid], target = applied, folder / rel
         current, prior = target.read_bytes() if target.is_file() else None, _prior(previous, pid)
         if current is not None and prior.get("preset_sha256") == entry["preset_sha256"]:
-            existing_values = _try(lambda: _written_pairs(current), None, MCMPresetError)
-            if existing_values is not None and any(k not in existing_values.get(s, {}) for s, k, _ in applied):
+            if (existing_values := _try(lambda: _written_pairs(current), None, MCMPresetError)) is not None and any(k not in existing_values.get(s, {}) for s, k, _ in applied):
                 merged, baseline, kept = _merge_owner_edits(applied, current, prior.get("written"))
                 pairs, _, extras = _adopt_pairs(merged, existing_values, {})
                 entry["owner_kept"], entry["file"], writes[rel] = list(dict.fromkeys(kept + extras)), "would-write" if dry_run else "written", _ini_text(pairs)
@@ -328,8 +322,7 @@ def _expected_pairs(mods_dir: Path, enabled, pid, sections):
     return (None, None, None) if source is None else (source, applied, [f"{k} ({r})" for k, r in skipped])
 def _same_value(expected: str, actual: str) -> bool: return True if actual == expected else _try(lambda: float(expected) == float(actual), False, (TypeError, ValueError))
 def verify_applied(ctx, presets=None):
-    presets = _load_presets(presets)
-    mo2, everything = Path(ctx.mo2), enabled_mods(Path(ctx.profile_dir))
+    presets, mo2, everything = _load_presets(presets), Path(ctx.mo2), enabled_mods(Path(ctx.profile_dir))
     mods_dir, enabled = mo2 / "mods", [n for n in everything if n.casefold() != MOD_NAME.casefold()]
     _, intentional_owners = _policy(presets)
     result = {"status": "FAIL", "checked": [], "not_applicable": [], "differences": [], "skipped_keys": {}, "intentional_owner": []}
@@ -364,11 +357,11 @@ def verify_applied(ctx, presets=None):
             if (seen := index.get(s.casefold(), {}).get(k.casefold())) is None: result["differences"].append(f"{pid} {s}.{k}: missing key in {provider} {path}")
             elif not _same_value(v, seen): result["differences"].append(f"{pid} {s}.{k}: expected {v!r}, got {seen!r} in {provider} {path}")
         result["checked"].append({"preset": pid, "provider": provider, "path": str(path), "source": source, "keys": len(applied)})
-    verified = result["checked"] or result["intentional_owner"]
-    if verified and not result["differences"]: result["status"] = "PASS"
+    if (verified := result["checked"] or result["intentional_owner"]) and not result["differences"]: result["status"] = "PASS"
     elif not verified and not result["differences"]: result["differences"].append("no applicable preset to verify")
     return result
 RUNTIME_PRESETS_FILE = Path(__file__).resolve().parent.parent / "config" / "runtime-settings-presets.json"
+HOTKEYS_FILE = RUNTIME_PRESETS_FILE.with_name("hotkey-defaults-v2.json")
 def _probe_hw(ctx, cpu_cores, ram_gb, cs_cfg):
     hw_ctx = SimpleNamespace(mo2=ctx.mo2, game=getattr(ctx, "game", None))
     cores = int(cpu_cores) if cpu_cores is not None else int((_try(lambda: _stab.planning_hardware(hw_ctx), {}) or {}).get("cpu_cores") or os.cpu_count() or 4)
@@ -378,18 +371,36 @@ def _probe_hw(ctx, cpu_cores, ram_gb, cs_cfg):
 def _find_all_rel(roots, rel: str):
     parts = Path(rel).parts
     return [(owner, hit) for owner, root in roots if (hit := _find(root, parts)) is not None and hit.is_file()]
+def _repair_controlmap(text, reserved):
+    """Main Gameplay Hotkey1-8: drop numpad/reserved secondary keys and make them keyboard-remappable; other columns stay verbatim."""
+    lines, repaired, begun = text.splitlines(keepends=True), set(), False
+    start = next((i for i, l in enumerate(lines) if re.match(r"//\s*Main Gameplay\b", l, re.I)), 0)
+    for i in range(start, len(lines)):
+        if begun and not lines[i].strip(): break  # a blank line ends the Main Gameplay context
+        begun, cols = begun or bool(lines[i].strip() and not lines[i].startswith("//")), re.split(r"(\t+)", lines[i])
+        if not re.fullmatch(r"Hotkey[1-8]\s*", cols[0]) or len(cols) < 9: continue
+        keys = [(k, _try(lambda k=k: int(k, 16), -1, ValueError)) for k in cols[2].split(",")]
+        clash = lambda code: code in reserved or 0x47 <= code <= 0x53
+        if cols[8].strip() != "0" and not (len(keys) > 1 and any(clash(c) for _, c in keys)): continue
+        cols[2] = next((k for k, c in keys if 2 <= c <= 9), None) or next((k for k, c in keys if not clash(c)), f"0x{int(cols[0][6:]) + 1:02x}")
+        cols[8] = cols[8].replace("0", "1", 1) if cols[8].strip() == "0" else cols[8]
+        lines[i] = "".join(cols)
+        repaired.add(cols[0])
+    return "".join(lines), len(repaired)
+def _ehs_pairs(vals):
+    cur = (vals.get(("whitelist", "swhitelist")) or [""])[0]  # an empty or absent list is left alone
+    missing = [k for k in ("59", "60", "61", "62") if k not in re.findall(r"\d+", cur)]
+    return {("WHITELIST", "sWhitelist"): re.sub(r'("?)$', "," + ",".join(missing) + r"\1", cur, count=1)} if cur.strip('"') and missing else {}
+def _wheel_pairs(vals): return {("MainWheel.Debug", k): "false" for k in ("Verbose", "LogInput") if any(v.casefold() == "true" for v in vals.get(("mainwheel.debug", k.casefold()), ()))}
 def _plan_runtime_settings(ctx, *, cpu_cores=None, ram_gb=None):
-    cfg = json.loads(RUNTIME_PRESETS_FILE.read_text(encoding="utf-8"))
-    mo2, prof = Path(ctx.mo2), Path(ctx.profile_dir)
+    cfg, mo2, prof = json.loads(RUNTIME_PRESETS_FILE.read_text(encoding="utf-8")), Path(ctx.mo2), Path(ctx.profile_dir)
     roots = [("overwrite", mo2 / "overwrite")] + [(n, mo2 / "mods" / n) for n in enabled_mods(prof)]
     cs_cfg, oar_cfg, ini_cfg = cfg["community_shaders"], cfg["oar"], cfg["ini"]
-    hw = _probe_hw(ctx, cpu_cores, ram_gb, cs_cfg)
-    writes, diffs, warnings, blocked = {}, [], [], []
+    hw, writes, diffs, warnings, blocked = _probe_hw(ctx, cpu_cores, ram_gb, cs_cfg), {}, [], [], []
     if (cs_hits := _find_all_rel(roots, cs_cfg["path"])):
         cs_owner, cs_path = cs_hits[0]
         cs_text, cs_enc, cs_bom = _stab._tune_text(cs_path)
-        cs_data = json.loads(cs_text)
-        adv_sec, adv_key = cs_cfg["compiler_threads_section"], cs_cfg["compiler_threads_key"]
+        cs_data, adv_sec, adv_key = json.loads(cs_text), cs_cfg["compiler_threads_section"], cs_cfg["compiler_threads_key"]
         adv, cs_changes = cs_data.setdefault(adv_sec, {}), []
         if adv.get(adv_key) != hw["compiler_threads"] or type(adv.get(adv_key)) is not int:
             cs_changes.append(f"{adv_sec}.{adv_key}: {adv.get(adv_key)!r} -> {hw['compiler_threads']!r}")
@@ -408,8 +419,7 @@ def _plan_runtime_settings(ctx, *, cpu_cores=None, ram_gb=None):
         cs_audit = {"status": "DRIFT" if cs_changes else "OK", "path": str(cs_path), "owner": cs_owner, "compiler_threads": hw["compiler_threads"], "first_time_setup_completed": True, "changes": cs_changes}
     else: cs_audit = {"status": "NOT_APPLICABLE", "reason": "SettingsUser.json not found"}
     ef_hits = _find_all_rel(roots, oar_cfg["engine_fixes_path"])
-    ef_vals = _stab._tune_values(_stab._tune_text(ef_hits[0][1])[0]) if ef_hits else {}
-    gate = oar_cfg["gate"]
+    ef_vals, gate = _stab._tune_values(_stab._tune_text(ef_hits[0][1])[0]) if ef_hits else {}, oar_cfg["gate"]
     signed_ok = any(v.casefold() == gate["value"].casefold() for v in ef_vals.get((gate["section"].casefold(), gate["key"].casefold()), ()))
     if len(oar_hits := _find_all_rel(roots, oar_cfg["path"])) > 1:
         warnings.append(f"duplicate OpenAnimationReplacer.ini: winner={oar_hits[0][0]}, shadowed={[o for o, _ in oar_hits[1:]]}")
@@ -448,23 +458,47 @@ def _plan_runtime_settings(ctx, *, cpu_cores=None, ram_gb=None):
             diffs.extend(f_diffs)
             writes[target] = bom + _stab._section_values(text, pairs).encode(enc)
         ini_audit["files"][fn] = {"path": str(target), "status": "DRIFT" if f_diffs else "OK", "keys": {f"{s}.{k}": v for (s, k), v in pairs.items()}}
+    for rel, plan in (("SKSE/Plugins/ExtendedHotkeySystem.ini", _ehs_pairs), ("SKSE/Plugins/wheeler/wheelBehavior.ini", _wheel_pairs)):
+        for _, path in _find_all_rel(roots, rel)[:1]:
+            text, enc, bom = _stab._tune_text(path)
+            if not (pairs := plan(old := _stab._tune_values(text))): continue
+            diffs.extend(f"{path} [{s}] {k}: expected {v!r}, got {old.get((s.casefold(), k.casefold()), [])!r}" for (s, k), v in pairs.items())
+            writes[path] = bom + _stab._section_values(text, pairs).encode(enc)
+    cm_rel, cm_audit = "Interface/Controls/PC/controlmap.txt", {"status": "NOT_APPLICABLE", "reason": "no controlmap.txt provider"}
+    if (cm_hits := _find_all_rel([r for r in roots if r[0].casefold() not in (MOD_NAME.casefold(), "overwrite")], cm_rel)):
+        cm_owner, cm_src = cm_hits[0]
+        reserved = {a["dik"] for a in json.loads(HOTKEYS_FILE.read_text(encoding="utf-8")).get("assignments", ()) if isinstance(a.get("dik"), int)}
+        text, enc, bom = _stab._tune_text(cm_src)
+        fixed, repaired = _repair_controlmap(text, reserved)
+        target, want = mo2 / "mods" / MOD_NAME / cm_rel, bom + fixed.encode(enc)
+        current = target.read_bytes() if target.is_file() else None
+        if (cm_drift := current != want and (repaired > 0 or current is not None)):  # an older overlay copy follows its provider
+            diffs.append(f"{target}: expected {cm_owner} controlmap.txt with {repaired} repaired hotkey(s)")
+            writes[target] = want
+        names = [o.casefold() for o, _ in roots]
+        if (repaired > 0 or current is not None) and not (MOD_NAME.casefold() in names and names.index(MOD_NAME.casefold()) < names.index(cm_owner.casefold()) and not _find_all_rel(roots[:1], cm_rel)):
+            diffs.append(f"{target}: overlay does not win the VFS (needs {MOD_NAME} enabled above {cm_owner} and no overwrite controlmap.txt)")
+        cm_audit = {"status": "DRIFT" if cm_drift else "OK", "source_owner": cm_owner, "path": str(target), "repaired_hotkeys": repaired}
+    elif (orphan := mo2 / "mods" / MOD_NAME / cm_rel).is_file():  # the provider is gone: drop the stale overlay
+        diffs.append(f"{orphan}: stale controlmap.txt overlay without a provider")
+        writes[orphan], cm_audit = None, {"status": "DRIFT", "path": str(orphan), "reason": "no controlmap.txt provider"}
     buckets = {"GLOB": [], "JSON": [], "MCM Recorder": []}
     for row in cfg["classic_papyrus_mcms"]: buckets[row["bucket"]].append(row["mod"])
     tier_a = [{"path": r["path"], "owner": hits[0][0] if hits else None, "shadows": [o for o, _ in hits[1:]]} for r in cfg["tier_a_skse_configs"] for hits in (_find_all_rel(roots, r["path"]),)]
     ow_mcm = _find(mo2 / "overwrite", ("MCM", "Settings"))
     ow_shadows = sorted(p.stem for p in ow_mcm.iterdir() if p.is_file() and p.suffix.casefold() == ".ini") if ow_mcm and ow_mcm.is_dir() else []
-    return {"schema": AUDIT_SCHEMA, "hardware": hw, "community_shaders": cs_audit, "oar": oar_audit, "ini": ini_audit, "classic_papyrus_mcms": {"total": len(cfg["classic_papyrus_mcms"]), "buckets": buckets}, "tier_a_skse_configs": tier_a, "overwrite_mcm_shadows": ow_shadows, "warnings": warnings, "blocked": blocked}, writes, diffs
+    return {"schema": AUDIT_SCHEMA, "hardware": hw, "community_shaders": cs_audit, "oar": oar_audit, "ini": ini_audit, "controlmap": cm_audit, "classic_papyrus_mcms": {"total": len(cfg["classic_papyrus_mcms"]), "buckets": buckets}, "tier_a_skse_configs": tier_a, "overwrite_mcm_shadows": ow_shadows, "warnings": warnings, "blocked": blocked}, writes, diffs
 def apply_runtime_settings(ctx, *, dry_run=False, cpu_cores=None, ram_gb=None):
     audit, writes, _ = _plan_runtime_settings(ctx, cpu_cores=cpu_cores, ram_gb=ram_gb)
     snap = None
     if writes and not dry_run:
         if all(getattr(ctx, a, None) for a in ("backup", "ini", "profile")): snap = str(_stab._tune_snapshot(ctx, list(writes), None))
         try:
-            for path, content in writes.items(): _write_atomic(path, content)
+            for path, content in writes.items(): path.unlink() if content is None else _write_atomic(path, content)
         except Exception:
             if snap is not None: __import__("modops").restore(Path(snap))
             raise
-    for sec in (audit["community_shaders"], audit["oar"], *audit["ini"]["files"].values()):
+    for sec in (audit["community_shaders"], audit["oar"], audit["controlmap"], *audit["ini"]["files"].values()):
         if sec.get("status") == "DRIFT": sec["status"] = "WOULD_WRITE" if dry_run else "APPLIED"
     audit.update(dry_run=dry_run, snapshot=snap, written_files=[] if dry_run else [str(p) for p in writes], status="DRY_RUN" if dry_run else ("APPLIED_WITH_BLOCKS" if audit["blocked"] else "APPLIED"))
     if not dry_run: write_json(Path(ctx.profile_dir) / AUDIT_FILE, audit)

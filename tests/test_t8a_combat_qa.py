@@ -351,11 +351,12 @@ class M2PerfPauseMidswingTposeTests(unittest.TestCase):
         self.assertEqual("PASS", res["status"], [(x["name"], x["reason"]) for x in res["groups"]])
         cleanup = len(cmds) - 1 - cmds[::-1].index("combat_killmove_restore")
         self.assertTrue(all(p for c, p in log[:cleanup] if c.startswith("face_")) and sum(c.startswith("face_") for c, _ in log[:cleanup]) >= 6 and all(p for l, p, _ in shots if l.startswith("combat-face-")))
-        self.assertFalse(any(p for c, p in log if c in ("combat_engage", "combat_hp1", "combat_dodge", "combat_mount", "yaw_step")) or any(p for l, p, _ in shots if not l.startswith("combat-face-")))
+        self.assertFalse(any(p for c, p in log if c in ("combat_engage", "combat_hp1", "combat_dodge", "combat_mount")) or any(p for l, p, _ in shots if not l.startswith(("combat-face-", "combat-midswing", "combat-shout"))))
+        self.assertTrue(all(p for c, p in log if c == "yaw_step") and all(p for l, p, _ in shots if l.startswith(("combat-midswing", "combat-shout"))))  # C18: camera snap plus PrintWindow stay out of perf
         equips = {c for c, p in log if c.startswith("combat_weapon_") or c == "shout"}  # C14: weapon/shout setup asset loads are QA setup
         self.assertTrue(cq.COMBAT_BUDGET_S == 420 and equips == {"combat_weapon_1h", "combat_weapon_2h", "combat_weapon_unarmed", "shout"} and all(p for c, p in log if c in equips))
         setup = [p for c, p in log[:cleanup] if c in ("spot", "combat_horse", "combat_remove")] + [p for c, p in log[:cmds.index("combat_engage")] if c == "combat_spawn"]
-        self.assertTrue(all(setup) and len(setup) >= 7 and {"combat-midswing", "combat-shout", "combat-mounted"} <= {l for l, p, _ in shots if not p})
+        self.assertTrue(all(setup) and len(setup) >= 7 and {"combat-midswing", "combat-shout"} <= {l for l, p, _ in shots if p} and "combat-mounted" in {l for l, p, _ in shots if not p})
         cleanup_cmds = ("combat_killmove_restore", "face_end", "camera_unframe", "combat_remove", "combat_weapon_1h", "spot")
         self.assertEqual([(c, True) for c in cleanup_cmds], log[cleanup:])
         self.assertTrue(all(p for c, p in log if c in ("spot", "combat_horse", "combat_remove", "face_end")))
@@ -387,7 +388,7 @@ class M2PerfPauseMidswingTposeTests(unittest.TestCase):
             self.assertTrue(all(p for c, p in log if c in ("combat_remove", "spot", "combat_horse", "face_end")))
             self.assertTrue(all(p for i, (c, p) in enumerate(log) if c == "combat_spawn" and (i < engage_idx or log[i - 1][0] == "combat_remove")))
             self.assertTrue(any(cmds[i] == "combat_remove" and cmds[i + 1] == "combat_spawn" and log[i][1] and log[i + 1][1] for i in range(cleanup - 1)))
-            self.assertTrue(any(c == "combat_heal" and not p for c, p in log) and not any(p for c, p in log if c in ("combat_heal", "combat_engage", "combat_hp1", "combat_dodge", "combat_mount", "yaw_step")))
+            self.assertTrue(any(c == "combat_heal" and not p for c, p in log) and not any(p for c, p in log if c in ("combat_heal", "combat_engage", "combat_hp1", "combat_dodge", "combat_mount")))
             self.assertEqual([(c, True) for c in cleanup_cmds], log[cleanup:])
         res_h, log_h, _ = self.combat(mount_first_refused=True)
         self.assertTrue(res_h["status"] == "PASS" and sum(c == "combat_horse" for c, _ in log_h) >= 2 and all(p for c, p in log_h if c in ("combat_horse", "combat_remove")))
@@ -436,7 +437,8 @@ class M2PerfPauseMidswingTposeTests(unittest.TestCase):
         self.assertTrue(all(n in run_src for n in ("capture=combat_cap", "perf_pause=pause_perf", "with pause_perf(): return ui_cap(label)", 'combat_qa.tpose_frames(combat_res.get("frames"))', "DesktopLeaseError, ForegroundLost")))
         node = next(n for n in ast.walk(ast.parse(textwrap.dedent(run_src))) if isinstance(n, ast.FunctionDef) and n.name == "pause_perf")
         body = textwrap.indent(textwrap.dedent("\n".join(textwrap.dedent(run_src).splitlines()[node.decorator_list[0].lineno - 1:node.end_lineno])), "    ")
-        scope = {"contextlib": contextlib}
+        drains = []
+        scope = {"contextlib": contextlib, "PERF_RESUME_SETTLE_S": 0.12, "time": mock.Mock(sleep=drains.append)}
         exec("def make(perf_request, perf_running):\n" + body + "\n    return pause_perf, lambda: perf_running\n", scope)
         for running, exp in ((True, ["perf_stop", "perf_start"]), (False, [])):
             sent = []
@@ -444,6 +446,7 @@ class M2PerfPauseMidswingTposeTests(unittest.TestCase):
             with pause():
                 with pause(): self.assertFalse(now())
             self.assertEqual((exp, running), (sent, now()))
+        self.assertEqual([0.12], drains)  # one DWM drain per real resume, none while perf is off
         pause_stop_err, now_stop = scope["make"](lambda cmd: (_ for _ in ()).throw(RuntimeError("stop_err")), True)
         with self.assertRaisesRegex(RuntimeError, "stop_err"):
             with pause_stop_err(): pass
@@ -500,8 +503,8 @@ class M2PerfPauseMidswingTposeTests(unittest.TestCase):
         s2_idx = next(i for i, e in enumerate(tail) if e[0] == "combat-shout-2")
         self.assertLess(tail[0][2], wq.QA_SPOT["x"])
         self.assertTrue(tail[0][3] is True and clear_idx < spot_idx < cam_idx < s1_idx < yaw_idx < s2_idx)
-        self.assertTrue(tail[spot_idx][1] is True and tail[cam_idx][1] is False and tail[yaw_idx][1] is False)
-        self.assertTrue(tail[s1_idx][1:] == (False, wq.QA_SPOT["x"], False) and tail[s2_idx][1:] == (False, wq.QA_SPOT["x"], False))
+        self.assertTrue(tail[spot_idx][1] is True and tail[cam_idx][1] is False and all(tail[i][1] is True for i in (s1_idx, yaw_idx, s2_idx)))
+        self.assertTrue(tail[s1_idx][1:] == (True, wq.QA_SPOT["x"], False) and tail[s2_idx][1:] == (True, wq.QA_SPOT["x"], False))
         self.assertEqual(["combat-shout.png", "combat-shout-2.png"], cq.tpose_frames(res["frames"])["shout"])
         clock2, log2 = Clock(), []
         w2 = World(clock2)

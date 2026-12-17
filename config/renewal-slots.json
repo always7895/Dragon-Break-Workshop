@@ -308,6 +308,13 @@
     {"term": "PBR", "category": "3 Textures: landscape, architecture, clutter", "quota": 15}
   ],
   "blocked_modids": {
+    "1970": "C18 VANILLA_SWF_REGRESSION: 2016 pre-SkyUI QD Inventory SSE overwrites 18 SkyUI/Nordic UI menus with vanilla SWFs",
+    "21384": "C18 CORRUPT_SWF: Immersive Loading Icon ships 0-byte Interface/loadwaitspinner.swf",
+    "44174": "C18 ORPHAN_UI_SKIN: Wood and Paper - SkyUI - Dear Diary Skin lacks Dear Diary base framework",
+    "84112": "C18 ORPHAN_PAPER_MAP: FWMF paper map addon without FWMF.esp breaks 3D A Quality World Map into solid blue fog",
+    "53788": "C18 ORPHAN_PAPER_MAP: FWMF paper map addon without FWMF.esp breaks 3D A Quality World Map into solid blue fog",
+    "64493": "C18 ORPHAN_PAPER_MAP: FWMF paper map addon without FWMF.esp breaks 3D A Quality World Map into solid blue fog",
+    "54710": "C18 ORPHAN_PAPER_MAP: Immersive Paper Map 2D level-32 flat mesh breaks 3D A Quality World Map into solid blue fog",
     "85740": "Run 29e ORPHAN_DLL: dTry Plugin Updates ships dTryHitStop.dll without base Stop On Slash AE INI (63 missing-INI errors) and injects hit-stop main-thread frame freezes on melee impact",
     "27859": "Run 27: hardcoded English EngineFixes v7 false-positive startup MessageBoxMenu and unpaused menus break UI pause/movement invariants",
     "166751": "Run 9 CTD: dmenu.dll font atlas build",
@@ -432,6 +439,8 @@
     "^Paraglider\\b[^\\n]{0,60}?\\b(?:no[- ]?esps?|esp[- ]?less|without (?:an?\\s+|the\\s+)?esp)\\b",
     "(?s:^(?!.*\\b(?:Kontrol|AE|1\\.6\\.\\d+|1\\.7\\.\\d+)\\b).*?\\bcontrol ?map(?:\\.txt)?\\b)",
     "^hank's gamepad and controller fixes\\b",
-    "^SCAR AE Support\\b"
+    "^SCAR AE Support\\b",
+    "\\b(?:FWMF|Flat World Map Framework|Paper Maps?)\\b",
+    "\\bQD Inventory\\b"
   ]
 }

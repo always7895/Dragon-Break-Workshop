@@ -868,6 +868,13 @@ class ProbeFlowSmoke(WorldQaSmoke):
                    mock.patch.object(wq, "capture_window", side_effect=capture), mock.patch.object(wq, "after_walk_occluded", return_value=occluded)]
         if walk_spends: patches.append(mock.patch.object(wq, "walk_phase", side_effect=lambda s, sec, chk, **kw: (self.fake_clock.__setitem__("now", self.fake_clock["now"] + walk_spends), {"seconds": 6.0, "actions": 3, "refused": False, "failure": None, "status": "DONE", "log": [], "interruptions": []})[-1]))
         return self._visual_run(camera_verdict=lambda g, **kw: {"status": "PASS"}, native_setup=setup, ui_hook=lambda kw: self.fake_clock.__setitem__("now", self.fake_clock["now"] + ((900.0 - left_after_menus) if kw["phase"] == "menus" else mcm_spends)), session_s=900.0, deadline_s=3600.0, save_effect=save, ui_phases=True, extra_patches=patches, probe_kwargs=probe_kwargs, run_kwargs={"screenshots_override": True}), events
+    def test_main_menu_capture_retries_until_a_path_arrives(self):
+        for frames, want in (([{"error": "capture timed out"}, {"error": "capture timed out"}, {"path": "menu.png"}], ("RENDERED_MENU_EVENT_THEN_SETTLE", 2, 1)), ([{"path": "menu.png"}], ("RENDERED_MENU_EVENT_THEN_SETTLE", None, 1))):
+            settles, seq = [], iter(frames)
+            rendered = mock.patch.object(wq, "main_menu_frame_when_rendered", side_effect=lambda lines, cap, *, settle_s: (settles.append(settle_s), next(seq))[1])
+            res = self._visual_run(camera_verdict=lambda g, **kw: {"status": "PASS"}, extra_patches=(rendered,))
+            self.assertEqual(want, (res["main_menu_signal"]["status"], res["main_menu_signal"].get("attempts"), sum(s.get("path") == "menu.png" for s in res["screenshots"])))
+            self.assertEqual([wq.MAIN_MENU_SETTLE_S] + [0.0] * (len(frames) - 1), settles)
     def test_s7_wer_cycles_and_skip_ui(self):
         backup = self.ctx.backup / "s7-budget"
         backup.mkdir(parents=True, exist_ok=True)
