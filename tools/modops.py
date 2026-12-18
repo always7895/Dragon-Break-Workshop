@@ -4927,7 +4927,7 @@ def _installed_archive_owner(ctx, entry, arc):  # INV11: the entry's installed, 
     return bool(sha := meta.get("sha256")) and hash_file(arc) == str(sha).lower()
 def prune_installed_archives(ctx, entries, dry_run=False):
     """Fail closed: delete a downloaded archive only once its mod is installed, verified and current (INV11)."""
-    import modops_worldqa
+    import modops_pandora, modops_worldqa
     from modops_size import _meta_archive
     pinned, by_arc, now = (modops_worldqa.skylink_pinned_archive(ctx) or "").casefold(), {}, time.time()
     report = {"schema": "modops.archive-prune.v1", "count": 0, "freed_bytes": 0, "deleted": []}
@@ -4937,7 +4937,7 @@ def prune_installed_archives(ctx, entries, dry_run=False):
     for arc in sorted(ctx.downloads.iterdir()) if ctx.downloads.is_dir() else ():
         if arc.suffix.lower() not in DOWNLOAD_SUFFIXES or not arc.is_file() or arc.is_symlink() or CORE_ARCHIVE_RX.search(arc.name) or arc.name.casefold() == pinned: continue
         if now - (st := arc.stat()).st_mtime < 30 or not (owners := by_arc.get(arc.name.casefold())): continue
-        try: verified = all(_installed_archive_owner(ctx, e, arc) for e in owners)
+        try: verified = not any(modops_pandora.ships_watched(ctx.mo2 / "mods", e["name"], modops_pandora.previous_output_paths(ctx.mo2 / "mods" / "Pandora Output")) for e in owners) and all(_installed_archive_owner(ctx, e, arc) for e in owners)  # the in-place guard needs originals of watched files
         except (ModopsError, OSError, ValueError): verified = False  # any doubt keeps the archive
         if not verified: continue
         if not dry_run:

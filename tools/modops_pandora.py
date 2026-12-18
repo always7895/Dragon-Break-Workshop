@@ -142,8 +142,8 @@ def _move_out_and_restore(items, mods_dir: Path, output: Path, originals):
 def relocate_in_place(snap, mods_dir: Path, output: Path, originals): return _move_out_and_restore(items, mods_dir, output, originals) if (items := changed_in_place(snap, mods_dir)) else []
 def previous_output_paths(output: Path):
     path = output / "Pandora_Engine" / "PreviousOutput.txt"
-    if not path.is_file(): return []
-    return [s[m + 5:] for line in path.read_text(encoding="utf-8-sig", errors="replace").splitlines() if (m := (s := line.strip().replace("\\", "/")).casefold().rfind("data/meshes/")) >= 0]
+    return [] if not path.is_file() else [s[m + 5:] for line in path.read_text(encoding="utf-8-sig", errors="replace").splitlines() if (m := (s := line.strip().replace("\\", "/")).casefold().rfind("data/meshes/")) >= 0]
+def ships_watched(mods_dir: Path, mod, wanted): return any((mods_dir / mod / r).is_file() for r in wanted) or any(f.suffix.casefold() in WATCH_SUFFIXES for f in (mods_dir / mod / WATCH_ROOT).rglob("*"))
 def find_leaked(mods_dir: Path, enabled_mods, output: Path, originals):
     wanted, leaked, unknown, by_mod = previous_output_paths(output), [], [], {}
     for mod in enabled_mods:

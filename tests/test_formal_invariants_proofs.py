@@ -270,7 +270,7 @@ class INV10ChtZeroLeak(unittest.TestCase):
 
 class Inv11SafeInstalledArchivePruning(unittest.TestCase):
     """INV11: an archive is deleted only when its installed, non-empty, current mod recorded it; every doubt keeps it."""
-    def case(self, *, arc="ModA.7z", age=100, sha=True, receipt=True, files=("a.esp",), rule_inputs=None, needs=False, dry=False, meta_ini=False, has_sha=True, extra=()):
+    def case(self, *, arc="ModA.7z", age=100, sha=True, receipt=True, files=("a.esp",), rule_inputs=None, needs=False, dry=False, meta_ini=False, has_sha=True, extra=(), pandora=False):
         with tempfile.TemporaryDirectory() as d:
             mo2 = Path(d, "mo2")
             (folder := mo2 / "mods" / "ModA").mkdir(parents=True)
@@ -278,9 +278,10 @@ class Inv11SafeInstalledArchivePruning(unittest.TestCase):
             Path(d, "p").mkdir()
             (path := mo2 / "downloads" / arc).write_bytes(b"abc")
             os.utime(path, (time.time() - age,) * 2)
-            for f in files: (folder / f).write_bytes(b"x")
+            for f in files: (folder / f).parent.mkdir(parents=True, exist_ok=True), (folder / f).write_bytes(b"x")
             meta = {**({"sha256": hashlib.sha256(b"abc" if sha else b"other").hexdigest()} if has_sha else {}), **({"archive": arc} if receipt else {})}
             (folder / ".modops-install.json").write_text(json.dumps({**meta, **({"install_rule_inputs": rule_inputs} if rule_inputs else {})}), encoding="utf-8")
+            if pandora: (po := mo2 / "mods" / "Pandora Output" / "Pandora_Engine").mkdir(parents=True), (po / "PreviousOutput.txt").write_text("data/meshes/a.nif\n")
             if meta_ini: (folder / "meta.ini").write_text(f"[General]\ninstallationFile=C:/dl/{arc}\n", encoding="utf-8")
             ctx = SimpleNamespace(mo2=mo2, downloads=mo2 / "downloads", profile_dir=Path(d, "p"), rules={}, catalogue=Path(d, "none.json"))
             with mock.patch.object(modops, "requires_install", return_value=needs), contextlib.redirect_stdout(io.StringIO()):
@@ -291,6 +292,9 @@ class Inv11SafeInstalledArchivePruning(unittest.TestCase):
         kept, rep, logged = self.case()
         self.assertEqual((kept, rep["count"], rep["freed_bytes"], rep["deleted"], logged), (False, 1, 3, ["ModA.7z"], True))
         self.assertFalse(self.case(receipt=False, meta_ini=True)[0])  # meta.ini installationFile also proves the owner
+
+    def test_pandora_in_place_originals_are_kept(self):
+        self.assertEqual((self.case(files=("meshes/a.nif",), pandora=True)[0], self.case(files=("meshes/actors/a.hkx",))[0], self.case(files=("meshes/a.nif",))[0]), (True, True, False))
 
     def test_every_doubt_keeps_the_archive(self):
         for label, kw in (("crdownload", {"arc": "ModA.7z.crdownload"}), ("part", {"arc": "ModA.7z.part"}), ("recent", {"age": 5}),
