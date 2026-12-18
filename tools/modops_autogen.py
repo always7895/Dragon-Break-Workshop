@@ -57,15 +57,11 @@ def name_unresolved_formid(ctx, message):
     if not (m := re.search(r"Unresolved FormID \[FE([0-9A-F]{3})([0-9A-F]{3})\]", message)): return message
     try:
         from modops_translate import _implicit_plugins
-        from modops_vfs_engine import _index_locations, active_plugins, effective_load_order, read_tes4
-        game = getattr(ctx, "game", None)
-        where, implicit, names, seen = _index_locations(ctx.mo2, ctx.profile_dir, Path(game) / "Data" if game else None), _implicit_plugins(ctx), [], set()
+        from modops_vfs_engine import _index_locations, _plugin_header, active_plugins, effective_load_order
+        where, implicit, names, seen = _index_locations(ctx.mo2, ctx.profile_dir, Path(g) / "Data" if (g := getattr(ctx, "game", None)) else None), _implicit_plugins(ctx), [], set()
         for name in [*implicit, *(active_plugins(ctx.profile_dir) or [])]:
             if name.casefold() in where and name.casefold() not in seen: names.append(name) or seen.add(name.casefold())
-        light = []
-        for name in effective_load_order(names, {k: {"path": v[0]} for k, v in where.items()}, implicit=implicit):
-            with where[name.casefold()][0].open("rb") as f: flags = read_tes4(f, where[name.casefold()][0].stat().st_size)["flags"]
-            if flags & 0x200 or name.lower().endswith(".esl"): light.append(name)
+        light = [n for n in effective_load_order(names, {k: {"path": v[0]} for k, v in where.items()}, implicit=implicit) if n.lower().endswith(".esl") or _plugin_header(where[n.casefold()][0])["flags"] & 0x200]
         return f"{message} (slot 0x{int(m[1], 16):X} = {light[int(m[1], 16)]!r}, record 0x{m[2]})"
     except Exception: return message  # diagnostics must never mask the tool failure
 def mo2_launcher(ctx): return lambda exe, args: subprocess.Popen([str(ctx.mo2 / "ModOrganizer.exe"), "-p", ctx.profile, "run", "--arguments", subprocess.list2cmdline(args), str(exe)], cwd=ctx.mo2)
@@ -458,6 +454,10 @@ def autogen_lod(ctx, spec, hooks: Hooks, *, snapshot, restore, ensure_xedit, fre
                 continue
             tool["output_dir"].mkdir(parents=True, exist_ok=True)
             if tool.get("native_output_dir"): shutil.rmtree(tool["native_output_dir"], ignore_errors=True)
+            try:  # stale .refcache files from an older load order raised Unresolved FormID; a locked cache must not fail LOD
+                if key == "dyndolod" and (cache := Path(tool["exe"]).parent / "Edit Scripts" / "DynDOLOD" / "Cache").is_dir():
+                    shutil.rmtree(cache, ignore_errors=print(f"[lod] clearing DynDOLOD cache ({sum(1 for _ in cache.iterdir())} files), it is rebuilt each run") or True)
+            except OSError as exc: print(f"[lod] WARNING: DynDOLOD cache not cleared: {exc}")
             pending = [t for t in built[idx:] if t["key"] not in skip_reasons]
             with LodOutputsHidden(ctx.profile_dir, hidden_outputs(pending), dependents) as hidden:
                 tool["hidden_outputs"] = list(hidden.hidden)

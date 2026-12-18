@@ -33,14 +33,12 @@ class NetworkClosureTests(unittest.TestCase):
         text = json.dumps(CLOSURE["unresolved_hosts"])
         self.assertIn("SkyrimGuild", text)
         self.assertIn("Ed25519", text)
-
     def test_load_closure_rejects_schema(self):
         with tmpdir() as d:
             p = Path(d) / "c.json"
             p.write_text('{"schema": "x"}', encoding="utf-8")
             with self.assertRaises(ValueError):
                 nc.load_closure(p)
-
     def test_host_status(self):
         st = lambda h: nc.host_status(h, CLOSURE)  # noqa: E731
         self.assertEqual("STATIC_ALLOWED", st("cf-files.nexus-cdn.com"))
@@ -49,25 +47,21 @@ class NetworkClosureTests(unittest.TestCase):
         self.assertEqual("STATIC_UNLISTED", st("evil-nexus-cdn.com"))
         self.assertEqual("STATIC_OWNER_PAGE", st("www.nexusmods.com"))
         self.assertEqual("STATIC_UNLISTED", st("example.com"))
-
     def test_static_constant_and_request_once(self):
         sites, _ = scan('import urllib.request as u\nAPI = "https://api.nexusmods.com/v2"\n'
                         'def f():\n    return u.urlopen(u.Request(API, data=b""))\n')
         self.assertEqual([("Request", "api.nexusmods.com", "STATIC_ALLOWED")],
                          [(s["call"], s["host"], s["status"]) for s in sites])
-
     def test_urlopen_of_request_variable_not_double_counted(self):
         sites, _ = scan('def f(u):\n    req = Request("https://github.com/a")\n'
                         '    return urlopen(req)\n')
         self.assertEqual(["Request"], [s["call"] for s in sites])
-
     def test_dynamic_unguarded_and_owner_page_fetch(self):
         sites, _ = scan('def f(url):\n    assert url.startswith("https://")\n'
                         '    return urlopen(url)\n'
                         'def g():\n    return urlopen(f"https://www.nexusmods.com/{1}")\n')
         self.assertEqual(["DYNAMIC_UNGUARDED", "STATIC_OWNER_PAGE"],
                          [s["status"] for s in sites])
-
     def test_guard_by_host_prefix_and_compare(self):
         sites, _ = scan('def f(url, repo):\n'
                         '    if not url.startswith(f"https://github.com/{repo}/"): raise X\n'
@@ -75,7 +69,6 @@ class NetworkClosureTests(unittest.TestCase):
                         'def g(p):\n    if p.hostname not in ("127.0.0.1", "::1"): raise X\n'
                         '    return HTTPConnection(p.hostname, 80)\n')
         self.assertEqual(["GUARDED", "GUARDED"], [s["status"] for s in sites])
-
     def test_guard_must_be_about_the_fetched_url(self):
         sites, _ = scan('def f(url, other, p):\n    if other == "github.com": pass\n'
                         '    if p.startswith("https://github.com/"): pass\n'
@@ -88,7 +81,6 @@ class NetworkClosureTests(unittest.TestCase):
                         '    return Request(url), Request(urllib.parse.urljoin(base, "x"))\n')
         self.assertEqual(["DYNAMIC_UNGUARDED", "GUARDED", "GUARDED", "DYNAMIC_UNGUARDED"],
                          [s["status"] for s in sites])
-
     def test_connection_literal_host_and_tuple_consts(self):
         sites, lits = scan('URL, N = "http://127.0.0.1:8188/q", 15\n'
                            'c = HTTPSConnection("evil.example", 443)\n'
@@ -96,7 +88,6 @@ class NetworkClosureTests(unittest.TestCase):
         self.assertEqual(["STATIC_UNLISTED", "STATIC_ALLOWED"], [s["status"] for s in sites])
         self.assertEqual([("127.0.0.1", "STATIC_ALLOWED")],
                          [(r["host"], r["status"]) for r in lits])
-
     def test_literal_urls(self):
         _, lits = scan('A = "see https://www.nexusmods.com/x and http://bad.example/y"\n'
                        'B = f"https://unlisted.example/{1}"\nC = "https://"\n')
@@ -105,12 +96,10 @@ class NetworkClosureTests(unittest.TestCase):
                           ("unlisted.example", "STATIC_UNLISTED")],
                          sorted([(r["host"], r["status"]) for r in lits],
                                 key=lambda r: r[0] != "www.nexusmods.com"))
-
     def test_scan_parses_without_executing(self):
         sites, _ = scan('import not_a_real_module\nraise SystemExit(3)\n'
                         'urlopen("https://github.com/x")\n')
         self.assertEqual(["STATIC_ALLOWED"], [s["status"] for s in sites])
-
     def test_audit_pins(self):
         data = {"a": {"sha256": "ab" * 32, "dll-sha256": "OWNER_PIN_REQUIRED"},
                 "p": {"sha256": "", "pin_status": "OWNER_PIN_REQUIRED"},
@@ -121,7 +110,6 @@ class NetworkClosureTests(unittest.TestCase):
                           ("/p/sha256", "PENDING_OWNER_PIN"), ("/b/0/exe_sha256", "MISSING_PIN"),
                           ("/b/1/sha256", "INVALID_PIN"), ("/b/2/sha256", "INVALID_PIN")],
                          [(r["pointer"], r["status"]) for r in rows])
-
     def test_verify_tree_verdicts(self):
         with tmpdir() as d:
             tools, config = Path(d, "tools"), Path(d, "config")
@@ -140,7 +128,6 @@ class NetworkClosureTests(unittest.TestCase):
                               rep["open_pins"][0]["file"]))
             with self.assertRaises(FileNotFoundError):
                 nc.verify(Path(d, "nope"), config, CLOSURE)
-
     def test_verifier_source_has_no_exec(self):
         src = (ROOT / "tools" / "modops_audit.py").read_text(encoding="utf-8")
         names = {n.id for n in ast.walk(ast.parse(src)) if isinstance(n, ast.Name)}
@@ -150,7 +137,6 @@ class NetworkClosureTests(unittest.TestCase):
 class NetImportGateTests(unittest.TestCase):
     def rows(self, src, rel="tools/x.py"):
         return [(r["module"], r["status"]) for r in nc.scan_source(rel, src, CLOSURE)[2]]
-
     def test_raw_network_imports_flagged_outside_gateway(self):
         src = ("import urllib.request\nimport urllib.parse, socketserver\n"
                "from urllib import request\nfrom http.client import HTTPConnection\n"
@@ -162,12 +148,10 @@ class NetImportGateTests(unittest.TestCase):
                          self.rows(src))
         for rel in ("tools/modops_net.py", "slices/modops_net_slice.py"):
             self.assertEqual([], self.rows(src, rel))
-
     def test_shell_downloaders_flagged(self):
         src = ('subprocess.run(["curl.exe", "-L", u])\nX = "Invoke-WebRequest -Uri $u"\n'
                'Y = "iwr $u"\nZ = "curly braces and occurl"\n')
         self.assertEqual(3 * [("shell", "NET_SHELL_OUTSIDE_GATEWAY")], self.rows(src))
-
     def test_every_open_row_needs_documented_remediation(self):
         with tmpdir() as d:
             tools, config = Path(d, "tools"), Path(d, "config")
@@ -182,7 +166,6 @@ class NetImportGateTests(unittest.TestCase):
             rep = nc.verify(tools, config, plan)
             self.assertEqual(("OPEN", 0), (rep["verdict"], rep["undocumented_open"]))
             self.assertEqual("route via modops_net", rep["call_sites"][0]["remediation"])
-
     def test_m3_nexus_api_is_a_documented_gateway_client(self):
         src = (ROOT / "tools" / "modops_nexus_api.py").read_text(encoding="utf-8")
         rows = [r for part in nc.scan_source("tools/modops_nexus_api.py", src, CLOSURE) for r in part if r["status"] in nc.OPEN]
@@ -192,7 +175,6 @@ class NetImportGateTests(unittest.TestCase):
             self.assertTrue(nc.remediate(r, CLOSURE))
             self.assertIn("gateway_transport(modops_net)", CLOSURE["remediation"][f"{r['file']}#{r.get('call') or r['module']}"])
         self.assertIn("return gateway_transport(modops_net)", src)
-
     def test_manifest_documents_the_eight_sites_and_skylink_pin(self):
         plan = CLOSURE["remediation"]
         for key in ("tools/modops.py#Request", "tools/modops_bootstrap.py#Request",
@@ -217,7 +199,6 @@ class RepoClosure(unittest.TestCase):
         self.assertFalse([r for r in rep["open_pins"] if r["file"] == "config/network-closure.json"])
         self.assertEqual({"config/tools/caprica.json", "config/tools/champollion.json"},
                          {r["file"] for r in rep["open_pins"] if r["status"] == "PENDING_OWNER_PIN"})
-
     def test_audit_source_never_matches_its_own_shell_pattern(self):
         text = (ROOT / "tools" / "modops_audit.py").read_text(encoding="utf-8")
         self.assertEqual([], nc.net_imports("tools/modops_audit.py", ast.parse(text)))
@@ -280,7 +261,6 @@ class Credential(unittest.TestCase):
         for blob in (b"", b"short", (KEY[:8] + "\r\n\0" + KEY[8:]).encode(), ("x" * 600).encode(), "Kéy".encode("utf-8") * 8):
             self.assertIsNone(nx.read_credential(api=FakeAdvapi(blob)))
         self.assertIsNone(nx.read_credential(api=FakeAdvapi(KEY.encode(), found=False)))
-
     def test_null_or_empty_blob_returns_none_and_frees(self):
         for size in (0, 8):  # CredReadW may hand back BlobSize 0 with a NULL Blob; never cast or memset it
             api = FakeAdvapi(KEY.encode())
@@ -292,7 +272,6 @@ class Requests(unittest.TestCase):
     def setUp(self):
         self.secret = nx.SecretBuffer(bytearray(KEY.encode()))
         self.enterContext(contextlib.redirect_stderr(io.StringIO()))
-
     def test_key_header_is_unredirected_and_host_locked(self):
         calls = []
         nx._get("users/validate.json", self.secret, breaker=quiet(), transport=transport(calls))
@@ -304,12 +283,10 @@ class Requests(unittest.TestCase):
         with self.assertRaises(net.NetRefused) as cm:
             net.Redirects({nx.API_HOST}, 0).redirect_request(req, None, 302, "Found", {}, "https://evil.example/x")
         self.assertEqual("REDIRECT_REFUSED", cm.exception.code)
-
     def test_key_header_cleared_when_the_send_raises(self):
         calls = []
         self.assertRaises(nx.NexusApiError, nx._get, "x.json", self.secret, breaker=quiet(), transport=transport(calls, 401))
         self.assertEqual(({}, KEY.encode()), (calls[0].unredirected_hdrs, calls[0].seen["Apikey"]))
-
     def test_validate_keeps_only_flags(self):
         calls, tmp = [], tempfile.mkdtemp()
         body = json.dumps({"key": KEY, "email": "me@example.com", "name": "me", "user_id": 7, "is_premium": False}).encode()
@@ -319,7 +296,6 @@ class Requests(unittest.TestCase):
         disk = Path(tmp, "nexus-meta.json").read_text(encoding="utf-8")
         for leak in (KEY, "me@example.com"):
             self.assertNotIn(leak, disk + repr(acct))
-
     def test_breaker_fuzz_never_calls_while_open(self):
         rng = random.Random(20261204)
         for _ in range(250):
@@ -340,7 +316,6 @@ class Requests(unittest.TestCase):
                     self.assertLessEqual(made, 1)
                 clock[0] += rng.choice((1, 30, 400, 4000))
             self.assertLessEqual(br.calls, nx.MAX_KEYED_CALLS)
-
     def test_quota_floors_auth_and_call_cap(self):
         clock = [0.0]
         br = nx.Breaker(clock=lambda: clock[0], sleep=lambda s: None)
@@ -359,7 +334,6 @@ class Requests(unittest.TestCase):
         with self.assertRaises(nx.NexusApiError) as cm:
             nx._get("x.json", self.secret, breaker=br, transport=transport(calls))
         self.assertEqual(("CALL_CAP", 60), (cm.exception.code, len(calls)))
-
     def test_premium_links_have_their_own_budget(self):
         br, calls, acct = quiet(), [], {"is_premium": True, "fresh": True}
         links, ok = json.dumps([{"URI": "https://cf-files.nexus-cdn.com/a.7z"}]).encode(), {"X-RL-Hourly-Remaining": "400", "X-RL-Daily-Remaining": "5000"}
@@ -375,7 +349,6 @@ class Requests(unittest.TestCase):
         with self.assertRaises(nx.NexusApiError) as cm:
             nx.premium_download_url(acct, 1, 3, secret=self.secret, breaker=br, transport=transport(calls, body=links, headers=ok))
         self.assertEqual(("OPEN_QUOTA", 151), (cm.exception.code, br.links))
-
     def test_5xx_retried_once_then_fault_breaker(self):
         br, calls = quiet(), []
         self.assertRaises(nx.NexusApiError, nx._get, "x.json", self.secret, breaker=br, transport=transport(calls, 503))
@@ -387,14 +360,12 @@ class Requests(unittest.TestCase):
 class PremiumGate(unittest.TestCase):
     def setUp(self):
         self.secret = nx.SecretBuffer(bytearray(KEY.encode()))
-
     def test_free_cached_or_absent_never_calls(self):
         calls = []
         for acct in ({}, {"is_premium": False, "fresh": True}, {"is_premium": True}, {"is_premium": True, "fresh": False}, {"is_premium": 1, "fresh": True}):
             with self.assertRaises(nx.NexusPolicyError):
                 nx.premium_download_url(acct, 1, 2, secret=self.secret, transport=transport(calls))
         self.assertEqual([], calls)
-
     def test_premium_link_host_allowlist(self):
         calls, acct = [], {"is_premium": True, "fresh": True}
         links = json.dumps([{"URI": "http://cf-files.nexus-cdn.com/a.7z"}, {"URI": "https://x.nexus-cdn.com:99999/"}, {"URI": "https://cf-files.nexus-cdn.com/a.7z?md5=x"}]).encode()
@@ -404,7 +375,6 @@ class PremiumGate(unittest.TestCase):
         self.assertTrue(calls[0].full_url.endswith("/mods/266/files/99/download_link.json"))
         evil = json.dumps([{"URI": "https://evil.example/a.7z"}]).encode()
         self.assertRaises(nx.NexusApiError, nx.premium_download_url, acct, 1, 2, secret=self.secret, transport=transport([], body=evil))
-
     def test_download_premium_archive_streams_through_gateway(self):
         acct, links = {"is_premium": True, "fresh": True}, json.dumps([{"URI": "https://cf-files.nexus-cdn.com/a.7z"}]).encode()
         with mock.patch.object(net, "fetch_to_file", return_value="ab" * 16) as fetch:
@@ -416,7 +386,6 @@ class PremiumGate(unittest.TestCase):
                 nx.download_premium_archive(acct, 1, 2, "x", md5="0" * 32, secret=self.secret, transport=transport([], body=links))
         self.assertEqual("NET_HASH_MISMATCH", cm.exception.code)
         self.assertRaises(nx.NexusPolicyError, nx.download_premium_archive, {}, 1, 2, "x", md5="0" * 32, secret=self.secret)
-
     def test_account_modes(self):
         body = lambda p: json.dumps({"is_premium": p}).encode()
         self.assertEqual("NONE", nx.account_mode_for(None)["tier"])
@@ -442,7 +411,6 @@ class CacheAndHandoff(unittest.TestCase):
         self.assertNotIn("mod:12604", cache.rows)
         self.assertRaises(ValueError, nx.md5_search, "../../x", **kw)
         self.assertRaises(ValueError, nx.updated, "1y", **kw)
-
     def test_mo2_handler_matches(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -480,12 +448,10 @@ class LeakAndStatic(unittest.TestCase):
                 self.assertEqual("CLICK_PAGE", res["route"])
                 text = buf.getvalue() + repr(res) + repr(secret) + str(secret)
                 self.assertFalse(any(f in text for f in forms), code)
-
     def test_leak_audit_cli(self):
         with contextlib.redirect_stdout(io.StringIO()) as out:
             self.assertEqual(0, nx.main(["--leak-audit"]))
         self.assertEqual("matches=0", out.getvalue().strip())
-
     def test_archive_cache_m3_rules(self):
         txt = (TOOLS / "modops_nexus_api.py").read_text(encoding="utf-8")
         gate = [n for n in ast.walk(ast.parse(txt)) if isinstance(n, ast.FunctionDef) and n.name == "premium_download_url"]
@@ -499,13 +465,10 @@ class FakeClock:
     """Virtual monotonic clock: advance(dt) moves time, sleep(dt) records the delay and advances."""
     def __init__(self, now=1_000_000.0):
         self.now, self.delays = now, []
-
     def __call__(self):
         return self.now
-
     def advance(self, dt):
         self.now += dt
-
     def sleep(self, dt):
         self.delays.append(dt)
         self.advance(dt)
@@ -516,7 +479,6 @@ def iso(epoch):
 class FakeResponse:
     def __init__(self, status, headers, body):
         self.status, self.headers, self.body = status, headers, body
-
     def __enter__(self):
         return self
 

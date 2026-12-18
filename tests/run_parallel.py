@@ -88,7 +88,6 @@ BATCH_WEIGHT_OVERRIDES = {  # measured standalone milliseconds; unlisted modules
     "test_t43_camera_los_texgen_complete": 600,
 }
 
-
 def _worker_env(tests_dir: Path, temp_dir: str, pycache_dir: str | None = None) -> dict[str, str]:
     tools_dir = str(tests_dir.parent / "tools")
     existing = os.environ.get("PYTHONPATH", "")
@@ -100,7 +99,6 @@ def _worker_env(tests_dir: Path, temp_dir: str, pycache_dir: str | None = None) 
     else:
         env["PYTHONDONTWRITEBYTECODE"] = "1"
     return env
-
 
 def _module_index(tests_dir: Path, module_name: str, cache: dict):
     """(class defs, import aliases, tree) of one tests/ module, parsed once; None when absent or unreadable."""
@@ -119,7 +117,6 @@ def _module_index(tests_dir: Path, module_name: str, cache: dict):
         cache[module_name] = ({n.name: n for n in tree.body if isinstance(n, ast.ClassDef)}, aliases, tree)
     return cache[module_name]
 
-
 def _resolve_base(tests_dir: Path, module_name: str, expr: str, cache: dict):
     """(module, class) that a base-class expression names inside tests/, else None."""
     classes, aliases, _ = _module_index(tests_dir, module_name, cache) or ({}, {}, None)
@@ -129,7 +126,6 @@ def _resolve_base(tests_dir: Path, module_name: str, expr: str, cache: dict):
     mod, name = aliases.get(head, (None, None))
     target = (mod, name) if not attr and name else (mod, attr) if attr and "." not in attr and name is None else (None, None)
     return target if target[0] and _module_index(tests_dir, target[0], cache) else None
-
 
 def _chain(tests_dir: Path, module_name: str, expr: str, cache: dict, seen: frozenset = frozenset()):
     """(test names, class hook, reaches TestCase, opaque) along a base-class chain, following bases into other tests/ modules.

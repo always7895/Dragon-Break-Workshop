@@ -163,6 +163,14 @@ class LodAutomationTests(FakeMO2, unittest.TestCase):
         return hooks
     def run_lod(self, hooks, **kw):
         return ag.autogen_lod(self.ctx, self.SPEC, hooks, snapshot=self.snapshot, restore=self.restores.append, ensure_xedit=self.ensure_xedit, **kw)
+    def test_lod_clears_dyndolod_cache_before_launch(self):
+        self.tools_installed()
+        (cache := Path(self.ctx.tools) / ag.STAGED_TOOL_DIR / "Edit Scripts/DynDOLOD/Cache").mkdir(parents=True)
+        (cache / "a.refcache").write_bytes(b"x")
+        hooks, seen = self.hooks_for_success(), []
+        real, hooks.launch = hooks.launch, lambda exe, args: seen.append((Path(exe).stem, cache.exists())) or real(exe, args)
+        self.run_lod(hooks)
+        self.assertEqual([("DynDOLOD", False)], [x for x in seen if x[0] == "DynDOLOD"])
     def test_lod_lifecycle_fingerprints_and_ui_flow(self):
         self.assertEqual("DISABLED", ag.autogen_lod(self.ctx, {"mode": "owner-run"}, make_hooks(self.clock), snapshot=self.snapshot, restore=None, ensure_xedit=self.ensure_xedit)["status"])
         w_res = self.run_lod(make_hooks(self.clock))

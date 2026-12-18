@@ -16,23 +16,19 @@ def _w(path, data):
 
 class LodDetectionAndResourcesTests(FakeMO2, unittest.TestCase):
     SPEC = {"automation": {"enabled": True, "idle_wait_seconds": 0, "worldspaces": ["Tamriel"]}}
-
     def setUp(self):
         super().setUp()
         self.profile, self.ctx.catalogue, self.clock = self.ctx.profile_dir, self.base / "catalog.json", FakeClock()
         self.profile.mkdir(parents=True, exist_ok=True)
         _w(self.mo2 / "mods" / "Lux" / "Lux.esp", b"P" * 10)
         _w(self.profile / "modlist.txt", "+Lux\n")
-
     def _write_catalog(self, entries, *, automated=True):
         modops.write_json(self.ctx.catalogue, {"schema": "modops.catalog.v1", "entries": entries,
                                                "lod_generation": {"mode": "automated" if automated else "owner-run", "outputs": ["DynDOLOD Output"],
                                                                   "steps": ["step"], "automation": {"enabled": automated, "idle_wait_seconds": 0, "worldspaces": ["Tamriel"]}}})
-
     def _run_lod(self, hooks=None, ensure_xedit=None):
         return ag.autogen_lod(self.ctx, self.SPEC, hooks or make_hooks(self.clock), snapshot=lambda ctx, mods=(): self.base / "snap",
                               restore=lambda s: None, ensure_xedit=ensure_xedit or (lambda ctx: Path("x")))
-
     def test_x64_detection_missing_resources_and_version_ordering(self):
         cat = json.loads((ROOT / "config" / "modlist-catalog.json").read_text(encoding="utf-8"))
         rules = json.loads((ROOT / "config" / "modops-rules.json").read_text(encoding="utf-8"))
@@ -79,7 +75,6 @@ class LodDetectionAndResourcesTests(FakeMO2, unittest.TestCase):
         hooks.launch = launch
         res = self._run_lod(hooks, ensure_xedit=lambda ctx: _w(Path(ctx.tools) / "xEdit" / "SSEEdit64.exe", b"x"))
         self.assertEqual(("CURRENT", ["TexGenx64.exe", "xLODGen.exe", "DynDOLODx64.exe"]), (res["status"], started))
-
     def test_dyndolod_resources_retire_disable_and_addon_protection(self):
         a60, a59, a58 = [self.mo2 / "mods" / n for n in ("DynDOLOD Resources SE Alpha-60", "DynDOLOD Resources SE 3 Alpha-59", "DynDOLOD Resources SE Alpha-58")]
         a59.mkdir(parents=True)
@@ -111,7 +106,6 @@ class EasyNpcAutomationTests(FakeMO2, unittest.TestCase):
         _w(self.mo2 / "mods" / "Lux" / "Lux.esp", b"x")
         _w(self.mo2 / "tools" / "EasyNPC-0.9.6" / "EasyNPC.exe", b"x")
         self.appdata.mkdir(parents=True)
-
     def test_uia_script_baml_ids_and_fail_closed_logs(self):
         text = uia.SCRIPT.read_text(encoding="utf-8-sig")
         self.assertTrue(all(n in text for n in ("AutomationIdProperty", "NameProperty", "fallbacks", "IsEnabled", "SelectionItemPattern", "Step-TimeoutSeconds", "Find-Windows", "Test-WindowAlive")))
@@ -144,7 +138,6 @@ class EasyNpcAutomationTests(FakeMO2, unittest.TestCase):
             hk = make_hooks(self.clock, logs=b_logs)
             hk.launch = lambda exe, args, f=lf, b=bad_log, d=b_logs: (_w(f, b), d.__setitem__(str(f), b), FakeProc(exits_at=5, clock=self.clock))[-1]
             self.assertEqual("FAILED", ag.autogen_easynpc(self.ctx, {"enabled": True, "idle_wait_seconds": 0, "local_appdata": str(self.appdata)}, hk, snapshot=lambda c, mods=(): self.base / "snap", restore=lambda s: None)["status"], idx)
-
     def test_stale_merge_custom_mod_root_and_process_exit_waits(self):
         stale, old_t = self.mo2 / "mods" / "NPC Merge 2026-08-24", time.time() - 3600
         _w(stale / "NPC Appearances Merged.esp", b"old")
@@ -206,7 +199,6 @@ class GrassFingerprintTests(FakeMO2, unittest.TestCase):
         _w(self.profile / "loadorder.txt", "Skyrim.esm\nModA.esp\n")
         _w(self.mo2 / "mods" / "ModA" / "ModA.esp", b"x")
         _w(self.ini / "Skyrim.ini", "[General]\nsLanguage=ENGLISH\n")
-
     def test_fingerprints_hashing_and_profile_restoration(self):
         cfg = st._grass_config(self.ctx)
         before, _, _ = st._grass_inputs(self.ctx, cfg)
@@ -257,7 +249,6 @@ class GrassFingerprintTests(FakeMO2, unittest.TestCase):
         _w(self.profile / "SkyrimCustom.ini.modops-worldqa-absent", b"")
         _w(self.profile / "SkyrimCustom.ini", b"x")
         self.assertTrue("SkyrimCustom.ini" in wq.restore_stale_overrides(self.profile) and not (self.profile / "SkyrimCustom.ini").exists())
-
     def test_grass_precache_normalization_and_changed_inputs(self):
         _w(self.mo2 / "mods" / "NGIO" / "SKSE" / "Plugins" / "GrassControl.ini", "[GrassConfig]\nUse-grass-cache = true\n")
         fake_tool = lambda ctx, cfg, dest: _w(dest / "FasterNGIO.exe", b"exe")
@@ -277,7 +268,6 @@ class GrassFingerprintTests(FakeMO2, unittest.TestCase):
 class HimboDetectionTests(FakeMO2, unittest.TestCase):
     BODY = {"enabled": True, "merge_missing": True, "trimorphs": True, "tool_mod": "BodySlide Tool", "tool_sha256": "0" * 64,
             "source_mods": ["CBBE", "Winged Hussar"], "preset": "CBBE Curvy", "groups": ["CBBE 3BA - Welkynar Hussar"], "output_mod": "BodySlide Output"}
-
     def test_himbo_ksa_detection_and_not_applicable(self):
         self.ctx.profile_dir.mkdir(parents=True, exist_ok=True)
         for mod in ("CBBE", "Winged Hussar", "HIMBO", "BodySlide Tool"):

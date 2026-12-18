@@ -7,11 +7,9 @@ import subprocess
 import sys
 import time
 
-
 def _arg(args, prefix, default=""):
     return next((part[len(prefix):] for part in args
                  if part.startswith(prefix)), default)
-
 
 def _omp_strict(args):
     """Real omp 18.18.7 option subsets; unknown models flags must exit 2."""
@@ -61,7 +59,6 @@ def _omp_strict(args):
             sys.stderr.write("error: Unknown option " + flag + "\n")
             return 2
     return None
-
 
 def main():
     args = sys.argv[1:]

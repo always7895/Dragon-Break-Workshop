@@ -1390,14 +1390,16 @@ class ManagedSkyrimProcess:
             self._descendants.clear()
             self._handle = None
 def _grass_windows_descendant_handles(root_pid):
-    kernel, parents, owned, handles = _windows_process_api(), _windows_process_parents(), {root_pid}, []
-    for _ in range(len(parents)):
-        if (expanded := owned | {pid for pid, p in parents.items() if p in owned}) == owned: break
-        owned = expanded
+    kernel, parents, handles, times, seen = _windows_process_api(), _windows_process_parents(), [], {}, set()
+    if root := kernel.OpenProcess(0x1000, False, root_pid):
+        if (t := _try(lambda: _process_start_time(kernel, root)), kernel.CloseHandle(root))[0] is not None: times[root_pid] = t
     try:
-        for pid in sorted(owned - {root_pid}):
-            if (h := kernel.OpenProcess(0x00100001, False, pid)): handles.append(h)
-            elif ctypes.get_last_error() != 87: raise ctypes.WinError(ctypes.get_last_error())
+        while todo := [(i, q) for i, q in parents.items() if q in times and i not in seen and not seen.add(i)]:
+            for pid, p in todo:
+                if not (h := kernel.OpenProcess(0x00101001, False, pid)) and ctypes.get_last_error() not in (5, 87): raise ctypes.WinError(ctypes.get_last_error())
+                try:
+                    if h and _windows_process_parents().get(pid) == p and (t := _process_start_time(kernel, h)) >= times[p]: times[pid], _, h = t, handles.append(h), None
+                finally: h and kernel.CloseHandle(h)
     except BaseException:
         for h in handles: kernel.CloseHandle(h)
         raise
@@ -1434,22 +1436,33 @@ def _grass_run(ctx, exe, arguments, timeout_seconds, run):
             for name in ("modlist.txt", "plugins.txt", "loadorder.txt", "Skyrim.ini", "SkyrimPrefs.ini", "SkyrimCustom.ini"): stack.enter_context(ProfileFile(ctx.profile_dir / name))
             return _grass_run_mo2(ctx, exe, arguments, timeout_seconds, run)
     except RestoreFailed as exc: raise GrassSafetyError(str(exc)) from exc
+_GRASS_STALL_S, _GRASS_POLL_S, _GRASS_RESTARTS, _GrassStall = 300.0, 30.0, 5, type("_GrassStall", (ValueError,), {})
+def _grass_wait(proc, out, deadline):
+    last, since = -1, time.monotonic()
+    while True:
+        try: return proc.communicate(timeout=max(0.1, min(_GRASS_POLL_S if out else deadline, deadline - time.monotonic())))[0]
+        except subprocess.TimeoutExpired:
+            if (now := time.monotonic()) >= deadline or out is None: raise
+            if (n := sum(len(f) for _, _, f in os.walk(out))) != last: last, since = n, now
+            elif now - since >= _GRASS_STALL_S: raise _GrassStall(f"FasterNGIO hung {_GRASS_STALL_S:.0f}s at {n} file(s)")
 def _grass_run_mo2(ctx, exe, arguments, timeout_seconds, run):
     import sys
     shim, log, status = run / "grass-shim.py", run / "fasterngio.log", run / "fasterngio.exit"
     shim.write_text(_GRASS_SHIM, encoding="utf-8", newline="\n")
     command = [str(ctx.mo2 / "ModOrganizer.exe"), "-p", ctx.profile, "run", "--arguments", subprocess.list2cmdline([str(shim), str(log), str(status), str(exe), *arguments]), sys.executable]
-    options = {} if os.name == "nt" else {"start_new_session": True}
-    require_desktop_lease("grass_run_launch")
-    proc = subprocess.Popen(command, cwd=ctx.mo2, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace", **options)
-    try:
-        with mo2_dialog_guard(proc): stdout, _ = proc.communicate(timeout=timeout_seconds)
-    except BaseException:
-        if os.name == "nt": _grass_stop_windows_tree(proc)
-        elif proc.poll() is None:
-            os.killpg(proc.pid, signal.SIGKILL)
-            proc.communicate(timeout=30)
-        raise
+    options, deadline, out = ({} if os.name == "nt" else {"start_new_session": True}), time.monotonic() + timeout_seconds, Path(arguments[arguments.index("--out") + 1]) if "--out" in arguments else None
+    for attempt in range(_GRASS_RESTARTS + 1):
+        status.unlink(missing_ok=True), require_desktop_lease("grass_run_launch")
+        proc = subprocess.Popen(command, cwd=ctx.mo2, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace", **options)
+        try:
+            with mo2_dialog_guard(proc): stdout = _grass_wait(proc, out, deadline)
+            break
+        except BaseException as exc:
+            if os.name == "nt": _grass_stop_windows_tree(proc)
+            else: _try(lambda: os.killpg(proc.pid, signal.SIGKILL), None, ProcessLookupError), proc.communicate(timeout=30)
+            if not isinstance(exc, _GrassStall) or attempt == _GRASS_RESTARTS: raise
+            await_helpers_exit(), print(f"[grass] {exc}; retry {attempt + 1}/{_GRASS_RESTARTS}", flush=True), shutil.rmtree(out), out.mkdir()
+            if time.monotonic() >= deadline: raise
     if proc.returncode: raise ValueError(f"MO2 run failed {proc.returncode}: {stdout[-500:]}")
     output = log.read_text(encoding="utf-8", errors="replace") if log.is_file() else ""
     try: code = int(status.read_text(encoding="ascii").strip())
