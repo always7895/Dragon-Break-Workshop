@@ -4051,11 +4051,8 @@ def _exclusive_go_profile(run):
         if (context := Context(args)).dry: return run(args)
         with _hold_profile_lock(context) as (held, exc, info):
             if not held:
-                rec = read_json_or(info, {})
-                pid = rec.get("pid") if isinstance(rec, dict) else None
-                label = str(pid) if type(pid) is int and pid > 0 else "unknown"
-                msg = f"[go] another go is running for profile {context.profile} (pid {label})"
-                safe_go_failure_notice(msg)
+                pid = rec.get("pid") if isinstance(rec := read_json_or(info, {}), dict) else None
+                safe_go_failure_notice(msg := f"[go] another go is running for profile {context.profile} (pid {str(pid) if type(pid) is int and pid > 0 else 'unknown'})")
                 raise ModopsError(msg) from exc
             try: write_json(info, {"pid": os.getpid(), "process_start": process_start(os.getpid()), "started_utc": now()})
             except (OSError, ValueError, TypeError): safe_go_failure_notice("[go] warning: optional lock metadata unavailable")
@@ -4121,8 +4118,7 @@ def verify_crash_diagnosis(ctx, report, since=None):
     try: dx = lg.diagnose_crash_log((st.latest_crash(ctx) or {}).get("log"), since=since if since is not None else modops_audit._last_clean_run(ctx))
     except Exception as exc: dx = {"status": "ERROR", "reason": type(exc).__name__}  # never masks the crash failure itself
     report["crash_diagnosis"] = dx
-    cause = "; ".join(f"{k} {', '.join(dx[k][:3])}" for k in ("plugins", "assets", "formids") if dx.get(k))
-    print(f"[crash-diagnosis]{' [stale]' if dx.get('stale') else ''} {dx.get('status')}: {dx.get('faulting') or dx.get('reason')} {dx.get('module') or ''}{'; ' + cause if cause else ''}; hints {[h['code'] for h in dx.get('hints') or ()]}")
+    print(f"[crash-diagnosis]{' [stale]' if dx.get('stale') else ''} {dx.get('status')}: {dx.get('faulting') or dx.get('reason')} {dx.get('module') or ''}{'; ' + cause if (cause := '; '.join(f'{k} {', '.join(dx[k][:3])}' for k in ('plugins', 'assets', 'formids') if dx.get(k))) else ''}; hints {[h['code'] for h in dx.get('hints') or ()]}")
     return dx
 def run_one_game_stage(ctx, args, entries):
     import modops_worldqa
@@ -4149,8 +4145,7 @@ def run_one_game_stage(ctx, args, entries):
         if not (success and booted and (play or info.get("game_closed")) and budget.launch_attempts == 1 and len(budget.game_pids) == 1 and not budget.wer_clones):
             report["result"] = "BOOT_UNVERIFIED"
             return 1
-        report["result"] = "PLAY_COMPLETE" if play else "BOOT_ONLY_PASS"
-        report["prune"]["reason"] = "PLAY_MODE" if play else "BOOT_ONLY_MODE"
+        report["result"], report["prune"]["reason"] = ("PLAY_COMPLETE", "PLAY_MODE") if play else ("BOOT_ONLY_PASS", "BOOT_ONLY_MODE")
         return 0
     report["advisor_enabled"] = (review := modops_worldqa.advisor_wanted(ctx, args))
     print(f"[verify] one game: kDataLoaded -> COC Riverwood -> walk {modops_worldqa.WALK_SECONDS} s -> stability {modops_worldqa.IDLE_SECONDS} s, full UI+camera QA, then Whiterun and dungeon visits")
@@ -4162,14 +4157,12 @@ def run_one_game_stage(ctx, args, entries):
     if check_requested:
         report["save_check"] = (save := world.get("save_check") or {"status": "UNVERIFIED", "reason": "NO_SAVE_CHECK_EVIDENCE"})
         print(f"[save-check] PASS (save {save.get('size', 0) / (1024 * 1024):.1f} MB, reload {save.get('timings', {}).get('reload_s', 0):g} s)") if save.get("status") == "PASS" else print(f"[save-check] {save.get('status', 'UNVERIFIED')} ({save.get('reason', 'NO_SAVE_CHECK_EVIDENCE')})")
-    report["startup"] = world.get("startup") or report["startup"]
-    report["world_status"] = world.get("status", "UNVERIFIED")
-    report["focus_incidents"] = (world.get("evidence") or {}).get("focus_incidents") or []
-    ime = report["ime"] = world.get("ime") or report["ime"]
+    report["startup"], report["world_status"] = world.get("startup") or report["startup"], world.get("status", "UNVERIFIED")
+    report["focus_incidents"], ime = (world.get("evidence") or {}).get("focus_incidents") or [], world.get("ime") or report["ime"]
+    report["ime"] = ime
     print(f"[ime] {ime.get('status', 'IME_UNVERIFIED')} (method={ime.get('method') or 'none'}, attempts={ime.get('attempt_count', len(ime.get('attempts') or []))}, readback={ime.get('after')}, error={ime.get('error') or 'none'})")
     # IME_UNVERIFIED is visual QA evidence, not a VERIFY_PASS veto:
-    report["profile_restored"] = world.get("profile_restored") is True
-    report["game_closed"], report["plain_profile_boot"] = world.get("game_closed") is True, "NOT_RUN_IN_VERIFY"
+    report["profile_restored"], report["game_closed"], report["plain_profile_boot"] = world.get("profile_restored") is True, world.get("game_closed") is True, "NOT_RUN_IN_VERIFY"
     print(f"[world] {report['world_status']} ({world.get('reason')}; attempts {modops_worldqa.attempt_chain(world)}): in-world stability {'verified' if world.get('status') == 'PASS' else 'not proven'}; see modops-world.json")
     if (resend := (world.get("evidence") or {}).get("coc_resend")) is not None: report["coc_resend"] = resend
     if world.get("status") == "PASS" and isinstance(resend, dict) and (resend.get("result") or {}).get("status") == "SENT": print("[world] PASS WORLD_PASS (coc resend: menu stall classified as QA trigger artifact)")
@@ -4181,9 +4174,11 @@ def run_one_game_stage(ctx, args, entries):
             and not (world.get("evidence") or {}).get("cleanup_error")
             and budget.launch_attempts == 1 + (getattr(budget, "retry", None) is not None) and len(budget.game_pids) == 1 and not budget.wer_clones)
     if not gate:
-        report["result"] = "VERIFY_UNVERIFIED"
-        report["prune"]["reason"] = "STARTUP_WORLD_OR_CLEANUP_NOT_PASS"
+        report["result"], report["prune"]["reason"] = "VERIFY_UNVERIFIED", "STARTUP_WORLD_OR_CLEANUP_NOT_PASS"
         if world.get("status") == "CRASH" or (check_requested and report["save_check"].get("status") == "FAIL"): rollback_fresh_autogen(ctx, report, world)
+        try: fb = __import__("modops_c1").demote(ctx.profile_dir, world, lambda p: _tune_with_runtime(ctx, preset=p))
+        except Exception as exc: fb = print(f"[c1] perf demote failed: {type(exc).__name__}: {exc}")
+        if fb: print(f"[c1] perf floor failed on {fb['from']}: next VERIFY uses {fb['to']} (FG {fb['fg']})"), report.update(c1_perf_fallback=fb)
         if getattr(ctx, "_lod_pending_rows", None) and world.get("status") != "CRASH" and (ctx.profile_dir / "modops-autogen-fresh.json").is_file(): print("[lod] verify did not pass with the pending LOD chain enabled (" + ", ".join(ctx._lod_pending_rows) + "); it stays pending, check it first")
         if world.get("status") == "CRASH":
             verify_crash_diagnosis(ctx, report, since=launch_ts)
@@ -4197,8 +4192,7 @@ def run_one_game_stage(ctx, args, entries):
         report["prune"]["error"] = str(exc)
         if isinstance(exc, RuntimeError) and not isinstance(exc, DesktopLeaseError): raise ModopsError(f"prune refused: {exc}") from exc
         raise
-    report["result"] = "VERIFY_PASS"
-    report["prune"]["reason"] = "VERIFY_PASS"
+    report["result"] = report["prune"]["reason"] = "VERIFY_PASS"
     return _log_ret("[launch] BOOTED: single verify launch (startup PASS, world PASS, game closed)", 0)
 def run_acquire_only_inventory(ctx, entries, *, wait_seconds=None):
     _req((wait := 0 if wait_seconds is None else wait_seconds) >= 0, "--acquire-only --wait-seconds must be nonnegative")

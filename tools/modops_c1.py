@@ -2,7 +2,7 @@
 import math
 from pathlib import Path
 import modops_l3
-from modops_shared import read_json
+from modops_shared import read_json, read_json_or, write_json
 SCHEMA = "modops.c1.v1"
 CONFIG = Path(__file__).resolve().parent.parent / "config" / "c1-presets.json"
 def load_config(path=CONFIG):
@@ -20,8 +20,7 @@ def run_stage(specs, *, hop, vista, warmup_s, wait, fg):
             rows.append({"key": spec["key"], "status": "FAIL", "reason": "HOP_" + str(record["reason"])})
             break
         if wait(warmup_s): return None
-        sample = vista()
-        if sample is None: return None
+        if (sample := vista()) is None: return None
         rows.append(dict(sample, key=spec["key"], frame_generation=fg))
     return rows
 def gate(c1, count=3):
@@ -47,31 +46,26 @@ def fg_ab(on, off, ratio_max, *, interop_ms=0.0, fps_ceiling=None, refresh_hz=No
     fps = lambda t: {r["key"]: (r.get("frame_time") or {}).get("median_fps", 0) for r in t["vistas"]}  # noqa: E731
     return fg_eval(fps(on), fps(off), ratio_max=ratio_max, interop_ms=interop_ms, fps_ceiling=fps_ceiling, refresh_hz=refresh_hz, min_samples=min_samples)
 def _with_fg(preset, mode):
-    cs = dict(preset.get("cs") or {})
-    return dict(preset, cs=dict(cs, Upscaling=dict(cs.get("Upscaling") or {}, frameGenerationMode=mode)))
-def _trial(name, variant, preset, run, apply, fg_mode=None):
-    apply(preset if fg_mode is None else _with_fg(preset, fg_mode))
-    world = run()
-    c1 = world.get("c1") or {}
+    return dict(preset, cs=(lambda cs: dict(cs, Upscaling=dict(cs.get("Upscaling") or {}, frameGenerationMode=mode)))(dict(preset.get("cs") or {})))
+def _trial(name, variant, preset, run, apply, fg_mode):
+    apply(_with_fg(preset, fg_mode))
+    c1 = (world := run()).get("c1") or {}
     status, reason = (gate(c1) if world.get("status") == "PASS" and world.get("c1") else (world.get("status") or "UNVERIFIED", world.get("reason") or "C1_NOT_RUN"))
     return {"name": name, "variant": variant, "status": status, "reason": reason, "fg": c1.get("fg"), "vistas": c1.get("vistas") or []}
+def _gain(on, off, ratio=1.15):  # FG on counts only when the worst vista's 1% low or median fps is at least ratio x the FG-off one (otherwise keep lower latency)
+    worst = lambda t, k: min((r.get("frame_time") or {}).get(k, 0) for r in t["vistas"])  # noqa: E731
+    return any(worst(on, k) > ratio * worst(off, k) for k in ("p1_low_fps", "median_fps"))
 def run_ladder(cfg, *, run, apply, save, readback):
     report, winner = {"schema": SCHEMA, "status": "FAIL", "reason": "NO_PRESET_PASSED", "presets": [], "winner": None, "fg_ab": None, "readback": None, "fg_rollback": False, "selected_fg": None}, None
     try:
-        for preset in cfg["presets"]:
-            report["presets"].append(trial := _trial(preset["name"], "as-is", preset, run, apply))
-            if trial["status"] == "PASS":
-                winner = preset
+        for preset in cfg["presets"]:  # per preset: FG off and FG on; the first preset where either variant passes the floors wins
+            off, on = (_trial(preset["name"], v, preset, run, apply, m) for v, m in (("fg-off", 0), ("fg-on", 1)))
+            report["presets"] += [off, on]
+            report["fg_ab"] = ab = fg_ab(on, off, cfg["fg_ratio_max"])
+            if (use_on := on["status"] == "PASS" and ab["status"] == "PASS" and (off["status"] != "PASS" or _gain(on, off))) or off["status"] == "PASS":
+                winner, trial, report["fg_rollback"] = _with_fg(preset, int(use_on)), (on if use_on else off), not use_on
                 break
-        if winner and ((winner.get("cs") or {}).get("Upscaling") or {}).get("frameGenerationMode") == 0:  # FG-off policy: no FG A/B trials
-            report["selected_fg"], report["vistas"] = trial["fg"], {r["key"]: r.get("frame_time") or {} for r in trial["vistas"]}
-        elif winner:
-            on, off = (trial if trial["fg"] is True else _trial(winner["name"], "fg-on", winner, run, apply, 1)), _trial(winner["name"], "fg-off", winner, run, apply, 0)
-            report["presets"] += [t for t in (on, off) if t is not trial]
-            report["fg_ab"] = fg_ab(on, off, cfg["fg_ratio_max"])
-            if report["fg_ab"]["status"] == "FAIL" and off["status"] == "PASS":  # FG frame time above the ratio: keep the verified FG-off trial
-                winner, trial, report["fg_rollback"] = _with_fg(winner, 0), off, True
-            report["selected_fg"], report["vistas"] = trial["fg"], {r["key"]: r.get("frame_time") or {} for r in trial["vistas"]}
+        if winner: report["selected_fg"], report["vistas"] = trial["fg"], {r["key"]: r.get("frame_time") or {} for r in trial["vistas"]}
     finally:
         report["winner"] = {"name": winner["name"], "preset": winner} if winner else None
         save(report)
@@ -82,3 +76,15 @@ def run_ladder(cfg, *, run, apply, save, readback):
         report.update(status="PASS" if (s0, s1) == ("PASS", "PASS") else ("FAIL" if "FAIL" in (s0, s1) else "UNVERIFIED"), reason=("C1_PASS_FG_OFF" if report["fg_rollback"] else "C1_PASS") if (s0, s1) == ("PASS", "PASS") else (("FG_AB_" + s0) if s0 != "PASS" else ("READBACK_" + s1)))
     save(report)
     return report
+def demote(profile_dir, world, apply, cfg=None):
+    # perf-floor world QA failure: try the verified FG-on variant of the same preset, else step down one preset (never past the last), persist and apply for the next VERIFY
+    path, reason, presets = Path(profile_dir) / "modops-c1.json", str(world.get("reason") or ""), (cfg or load_config())["presets"]
+    names, won = [p["name"] for p in presets], ((rep := read_json_or(path, {}, encoding="utf-8")).get("winner") or {}).get("name")
+    if not reason.startswith(("PERF_P1_LOW_FPS_BELOW", "PERF_MEDIAN_FPS_BELOW")) or won not in names: return None
+    fg_on = any((t["name"], t["variant"], t["status"]) == (won, "fg-on", "PASS") for t in rep.get("presets", ())) and (rep.get("fg_ab") or {}).get("status") == "PASS"
+    if fg_on and not rep.get("selected_fg"): low = _with_fg(presets[names.index(won)], 1)
+    elif won != names[-1]: low = _with_fg(presets[names.index(won) + 1], 0)
+    else: return None
+    rep.update(status="UNVERIFIED", reason="C1_PERF_DEMOTED", vistas={}, fg_rollback=False, winner={"name": low["name"], "preset": low}, selected_fg=low["name"] == won, perf_fallback={"from": won, "to": low["name"], "fg": low["cs"]["Upscaling"]["frameGenerationMode"], "reason": reason, "frame_time": (world.get("perf") or {}).get("frame_time"), "history": [*(rep.get("perf_fallback") or {}).get("history", ()), won]})
+    write_json(path, rep), apply(low)
+    return rep["perf_fallback"]
