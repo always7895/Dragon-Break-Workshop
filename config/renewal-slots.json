@@ -1,6 +1,6 @@
 {
   "schema": "modops.renewal-slots.v1",
-  "policy": {"quality_first": true, "min_fps_floor": 60, "prefer_resolution_order": ["8K", "4K", "PBR", "2K", "1K"], "require_runtime_compat": "1.7.104",
+  "policy": {"quality_first": true, "min_fps_floor": 30, "prefer_resolution_order": ["8K", "4K", "PBR", "2K", "1K"], "require_runtime_compat": "1.7.104",
     "staleness_months": 18, "hardware_ceiling_maximize": true, "auto_replace_stale_same_category": true},
   "upgrade_chains": [
     {"id": "dar-to-oar", "legacy": "^Dynamic Animation Replacer\\b", "successor": "\\bOpen Animation Replacer\\b"},

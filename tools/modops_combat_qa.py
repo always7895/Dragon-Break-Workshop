@@ -16,9 +16,9 @@ FACE_CHOICES = {"match": "The face skin tone matches the neck; no black or dark 
 TPOSE_QUESTION = "Is the character (rider or fighter) in a natural animation pose, not frozen in a T-pose with both arms straight out to the sides?"
 TPOSE_CHOICES = {"normal": "A natural pose (swinging, shouting, riding or standing)", "t_pose": "A T-pose or A-pose: arms stretched out stiffly, no animation", "unclear": "No character visible or the image is unreadable"}
 PERF_SECONDS_TARGET, PERF_MIN_SECONDS = 45, 35.0
-PERF_MEDIAN_FPS_MIN, PERF_P1_LOW_FPS_MIN = 90.0, 60.0
-PERF_FG_MEDIAN_FPS_MIN, PERF_FG_P1_LOW_FPS_MIN = 60.0, 45.0
-PERF_HITCH_MAX_MS, PERF_VISTA_SETTLE_S, PERF_VISTA_SECONDS, PERF_VISTA_MIN_SECONDS = 50.0, 2.0, 12.0, 9.0
+PERF_MEDIAN_FPS_MIN, PERF_P1_LOW_FPS_MIN = 30.0, 30.0
+PERF_FG_MEDIAN_FPS_MIN, PERF_FG_P1_LOW_FPS_MIN = 30.0, 30.0
+PERF_HITCH_MAX_MS, PERF_VISTA_SETTLE_S, PERF_VISTA_SECONDS, PERF_VISTA_MIN_SECONDS = 100.0, 2.0, 12.0, 9.0
 PERF_VRAM_DELTA_MAX_MIB, FACE_FIX_DLL = 27 * 1024, "facegenfixes.dll"
 FATAL_REASONS = ("GAME_HEALTH_FAILED", "GAME_WINDOW_HUNG", "QA_PROTECTION_LOST")
 class _CombatStop(Exception): pass

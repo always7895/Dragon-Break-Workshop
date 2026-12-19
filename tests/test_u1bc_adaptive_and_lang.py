@@ -71,11 +71,11 @@ class HardwareMatrixTests(FakeMO2, unittest.TestCase):  # D1..D5
         c1 = {"name": "ultra", "cs": {"Upscaling": {"upscaleMethod": 3, "qualityMode": 0}}}  # an old C1 winner that still carries DLSS
         self.assertNotIn(("SettingsUser.json", "Upscaling", "upscaleMethod"), self.tune("rx7800xt_16g", preset=c1)[2])
 
-    def test_h4_rtx5090_4k240_ultra_dlss_fg_on_uncapped(self):
+    def test_h4_rtx5090_4k240_ultra_dlss_fg_off(self):
         rep, res, v = self.tune("rtx5090_32g")
         self.assertEqual(("4K", None), (rep["recommendations"]["texture_tier"], rep["recommendations"]["recommended_max_tier"]))
-        self.assertEqual(("4096", "4096", "10000", 3, 1), (v[("SkyrimPrefs.ini", "Display", "iShadowMapResolution")], v[("Skyrim.ini", "Display", "iShadowMapResolutionPrimary")], v[("SkyrimPrefs.ini", "Display", "fShadowDistance")], v[("SettingsUser.json", "Upscaling", "upscaleMethod")], v[("SettingsUser.json", "Upscaling", "frameGenerationMode")]))
-        self.assertTrue(res["frame_generation"])
+        self.assertEqual(("4096", "4096", "10000", 3, 0), (v[("SkyrimPrefs.ini", "Display", "iShadowMapResolution")], v[("Skyrim.ini", "Display", "iShadowMapResolutionPrimary")], v[("SkyrimPrefs.ini", "Display", "fShadowDistance")], v[("SettingsUser.json", "Upscaling", "upscaleMethod")], v[("SettingsUser.json", "Upscaling", "frameGenerationMode")]))
+        self.assertFalse(res["frame_generation"])  # FG off for every preset
 
     def test_h5_go_hardware_report_written_and_c1_winner_beats_it(self):
         b = _m2.FakeBackend([H["rx7800xt_16g"][0]], dict(H["rx7800xt_16g"][1], color_space=0, max_luminance=0, sdr_white_raw=0))

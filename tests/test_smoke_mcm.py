@@ -8,7 +8,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import modops_mcm
 
 DEFAULTS = "[General]\nbOn=0\nsCap=abc\n\n[Debug]\nbDraw=0\n"
-quiet = lambda fn, *a, **kw: (ctx := io.StringIO(), None)[1]
 def quiet(fn, *args, **kwargs):
     with contextlib.redirect_stdout(io.StringIO()):
         return fn(*args, **kwargs)
@@ -20,8 +19,7 @@ def _w(path, data):
 
 class McmPresetSmoke(unittest.TestCase):
     def setUp(self):
-        temp = tempfile.TemporaryDirectory(prefix="mcm-smoke-")
-        self.addCleanup(temp.cleanup)
+        self.addCleanup((temp := tempfile.TemporaryDirectory(prefix="mcm-smoke-")).cleanup)
         self.mo2 = Path(temp.name) / "MO2"
         self.profile = self.mo2 / "profiles" / "Main"
         (self.mo2 / "overwrite").mkdir(parents=True)
@@ -34,8 +32,7 @@ class McmPresetSmoke(unittest.TestCase):
 
     def _mcm_go_snapshot(self):
         ctx = SimpleNamespace(mo2=self.mo2, profile="Main", profile_dir=self.profile, backup=self.mo2 / "backups", ini=self.mo2 / "ini", game=self.mo2 / "game")
-        for d in (ctx.backup, ctx.ini, ctx.game):
-            d.mkdir(parents=True, exist_ok=True)
+        for d in (ctx.backup, ctx.ini, ctx.game): d.mkdir(parents=True, exist_ok=True)
         return ctx, modops.snapshot(ctx, mods=[modops_mcm.MOD_NAME])
 
     def test_core_apply_idempotence_owner_edits_and_dry_run(self):
@@ -45,22 +42,18 @@ class McmPresetSmoke(unittest.TestCase):
         text = self.target.read_text(encoding="utf-8")
         self.assertEqual(("written", [{"key": "General.bMissing", "reason": "unknown key"}]), (rep["presets"]["Synth"]["file"], rep["presets"]["Synth"]["skipped_keys"]))
         self.assertTrue("[General]" in text and "bOn=1" in text and "sCap" not in text and "bMissing" not in text and modops_mcm.SCHEMA in (self.folder / modops_mcm.RECEIPT).read_text(encoding="utf-8"))
-        first = self.target.read_bytes()
-        rep2 = quiet(modops_mcm.apply, self.mo2, self.profile, self.presets({"bOn": 1}))
+        first, rep2 = self.target.read_bytes(), quiet(modops_mcm.apply, self.mo2, self.profile, self.presets({"bOn": 1}))
         self.assertEqual(("kept", "unchanged", first), (rep2["presets"]["Synth"]["file"], rep2["receipt"], self.target.read_bytes()))
         rep3 = quiet(modops_mcm.apply, self.mo2, self.profile, self.presets({"bOn": 3}))
         self.assertEqual(([], True), (rep3["presets"]["Synth"]["owner_kept"], "bOn=3" in self.target.read_text(encoding="utf-8")))
-        rpath = self.folder / modops_mcm.RECEIPT
-        rdata = json.loads(rpath.read_text(encoding="utf-8"))
-        for entry in rdata["presets"].values():
-            entry.pop("written", None)
+        rdata = json.loads((rpath := self.folder / modops_mcm.RECEIPT).read_text(encoding="utf-8"))
+        for entry in rdata["presets"].values(): entry.pop("written", None)
         _w(rpath, json.dumps(rdata))
         quiet(modops_mcm.apply, self.mo2, self.profile, self.presets({"bOn": 2}))
         self.assertIn("bOn=2", self.target.read_text(encoding="utf-8"))
         quiet(modops_mcm.apply, self.mo2, self.profile, self.presets({"bOn": 1, "sCap": "x"}))
         _w(self.target, self.target.read_text(encoding="utf-8").replace("bOn=1", "bOn=9"))
-        rep_keep = quiet(modops_mcm.apply, self.mo2, self.profile, self.presets({"bOn": 2, "sCap": "y"}))
-        t_keep = self.target.read_text(encoding="utf-8")
+        rep_keep, t_keep = quiet(modops_mcm.apply, self.mo2, self.profile, self.presets({"bOn": 2, "sCap": "y"})), self.target.read_text(encoding="utf-8")
         self.assertTrue(rep_keep["presets"]["Synth"]["owner_kept"] == ["General.bOn"] and "bOn=9" in t_keep and "sCap=y" in t_keep)
         rep_rm = quiet(modops_mcm.apply, self.mo2, self.profile, {})
         self.assertEqual((["MCM/Settings/Synth.ini"], False, False), (rep_rm["removed"], self.target.exists(), "Synth.ini" in rpath.read_text(encoding="utf-8")))
@@ -72,8 +65,7 @@ class McmPresetSmoke(unittest.TestCase):
         presets_req = {**self.presets({"bOn": 1}), "__policy__": {"required": ["Synth"]}}
         rep_drift = quiet(modops_mcm.apply, self.mo2, self.profile, presets_req)
         self.assertTrue((rep_drift["presets"]["Synth"]["outcome"], rep_drift["blockers"][0]["file"]) == ("OVERWRITE_DRIFT", str(owned)) and "remove or relocate overwrite file" in rep_drift["blockers"][0]["reason"])
-        with self.assertRaisesRegex(modops.ModopsError, "Synth.*overwrite.*Synth.ini"):
-            modops.require_mcm_presets(rep_drift)
+        self.assertRaisesRegex(modops.ModopsError, "Synth.*overwrite.*Synth.ini", modops.require_mcm_presets, rep_drift)
         orig_match = b"[General]\nbOn=1\nsCap=owner state\n"
         owned.write_bytes(orig_match)
         for _ in range(2):
@@ -86,8 +78,7 @@ class McmPresetSmoke(unittest.TestCase):
         _w(self.profile / "modlist.txt", "+Synth\n+Lower\n")
         rep_low = quiet(modops_mcm.apply, self.mo2, self.profile, self.presets({"bOn": 1}))
         self.assertEqual(("skipped", "Lower", False), (rep_low["presets"]["Synth"]["status"], rep_low["presets"]["Synth"]["provider"], self.target.exists()))
-        ui_owner = "Nordic UI - TrueHUD Patch Style 2 1.2"
-        ui_path = _w(self.mo2 / "mods" / ui_owner / "MCM" / "Settings" / "Synth.ini", "[General]\nbOn=7\n")
+        ui_path = _w(self.mo2 / "mods" / (ui_owner := "Nordic UI - TrueHUD Patch Style 2 1.2") / "MCM" / "Settings" / "Synth.ini", "[General]\nbOn=7\n")
         _w(self.profile / "modlist.txt", f"+{ui_owner}\n+Synth\n")
         rep_ui = quiet(modops_mcm.apply, self.mo2, self.profile, {**self.presets({"bOn": 1}), "__policy__": {"required": ["Synth"], "intentional_owners": {"Synth": [ui_owner]}}})
         e_ui = rep_ui["presets"]["Synth"]
@@ -108,8 +99,7 @@ class McmPresetSmoke(unittest.TestCase):
         mismatch = quiet(modops_mcm.apply, self.mo2, self.profile, presets_req)
         self.assertEqual(("kept", "FAILED"), (mismatch["presets"]["Synth"]["file"], mismatch["presets"]["Synth"]["outcome"]))
         self.assertTrue(all(f in mismatch["presets"]["Synth"]["reason"] for f in ("expected '1'", "changed in game", "remove the edited preset line to re-apply")))
-        with self.assertRaisesRegex(modops.ModopsError, "Synth.*expected"):
-            modops.require_mcm_presets(mismatch)
+        self.assertRaisesRegex(modops.ModopsError, "Synth.*expected", modops.require_mcm_presets, mismatch)
         _w(self.target, self.target.read_text(encoding="utf-8").replace("bOn=9\n", "") + "\n[Owner]\nsMemo=keep me\n")
         fixed = quiet(modops_mcm.apply, self.mo2, self.profile, presets_req)
         t_fix = self.target.read_text(encoding="utf-8")
@@ -127,8 +117,7 @@ class McmPresetSmoke(unittest.TestCase):
         source.write_bytes(b"[General]\nbOn=9\n" + b"x" * (64 * 1024))
         oversized = quiet(modops_mcm.apply, self.mo2, self.profile, presets, snapshot_dir=snap)
         self.assertEqual(("OVERWRITE_DRIFT", True, False), (oversized["presets"]["Synth"]["outcome"], "64 KiB" in oversized["blockers"][0]["reason"], self.target.exists()))
-        with self.assertRaisesRegex(modops.ModopsError, "overwrite.*Synth.ini"):
-            modops.require_mcm_presets(oversized)
+        self.assertRaisesRegex(modops.ModopsError, "overwrite.*Synth.ini", modops.require_mcm_presets, oversized)
         orig_fail = b"[General]\nbOn=9\n[Current]\nsScene=unchanged\n"
         source.write_bytes(orig_fail)
         ctx2, snap2 = self._mcm_go_snapshot()
@@ -321,7 +310,6 @@ class RuntimeSettingsAuditSmoke(FakeMO2, unittest.TestCase):
         self.assertEqual(([str(target)], "PASS", clean), (run()["written_files"], verify()["status"], target.read_bytes().decode()))
         target.unlink()
         self.assertEqual(("PASS", [], {}), (verify()["status"], run()["written_files"], modops_mcm._ehs_pairs({("whitelist", "swhitelist"): [""]})))
-        self.assertEqual("PASS", verify()["status"])
         (mods / "Kontrol" / rel).write_bytes(source.encode())
         run()
         self.assertTrue(target.is_file())
@@ -329,6 +317,17 @@ class RuntimeSettingsAuditSmoke(FakeMO2, unittest.TestCase):
         self.assertEqual(("FAIL", "DRIFT"), (verify()["status"], verify()["controlmap"]["status"]))
         run()
         self.assertEqual((False, "PASS"), (target.exists(), verify()["status"]))
+
+    def test_completionist_profile_seed_heals_once(self):
+        import modops_uiqa
+        self._seed_stack()
+        _w(self.ctx.profile_dir / "modlist.txt", (self.ctx.profile_dir / "modlist.txt").read_text(encoding="utf-8") + "+Comp\n")
+        _w(self.mo2 / "mods/Comp/SKSE/Plugins/Completionist.ini", "[General]\n")
+        target, seeded = self.mo2 / "mods" / modops_mcm.MOD_NAME / "SKSE/Plugins/CompletionistData/Profiles/CompConfig.json", lambda t: any(str(t) in d for d in modops_mcm.verify_runtime_settings(self.ctx, cpu_cores=10, ram_gb=12)["differences"])
+        self.assertTrue(seeded(target))
+        quiet(modops_mcm.apply_runtime_settings, self.ctx, cpu_cores=10, ram_gb=12)
+        self.assertEqual(("#99FFFF", 1, False), ((d := json.loads(target.read_text(encoding="utf-8")))["StateShout_GotColourString"], d["!b_SearchHighlightQuest"], seeded(target)))
+        self.assertIn("error_notification", modops_uiqa.question_parts("inventory")[1][2])
 
     def test_oar_blocked_when_signed_crash_false_and_thread_bounds(self):
         self._seed_stack(signed_crash="false", dyn_havok="true")

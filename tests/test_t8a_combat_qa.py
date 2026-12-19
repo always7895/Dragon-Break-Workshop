@@ -258,31 +258,31 @@ class PerfFaceAndWiringTests(unittest.TestCase):
         self.assertEqual(100.0, cq.native_perf(reply)["median_fps"])
         for bad in (dict(reply, perf_frames=None), dict(reply, ok=False), None): self.assertIsNone(cq.native_perf(bad))
         m = self.monitor(2000, 20000)
-        self.assertEqual(("PASS", "FAIL", "PERF_MEDIAN_FPS_BELOW_90", "PERF_P1_LOW_FPS_BELOW_60", "FAIL", "PERF_VRAM_DELTA_ABOVE_27GB", "PASS", "PASS", "FAIL", "PERF_HITCH_ABOVE_50MS"),
-                         (cq.evaluate_perf(self.frames(), m)["status"], cq.evaluate_perf(self.frames(median_fps=89.9), m)["status"], cq.evaluate_perf(self.frames(median_fps=89.9), m)["reason"],
-                          cq.evaluate_perf(self.frames(p1_low_fps=59.0), m)["reason"], cq.evaluate_perf(self.frames(), self.monitor(2000, 2000 + 27 * 1024))["status"],
+        self.assertEqual(("PASS", "FAIL", "PERF_MEDIAN_FPS_BELOW_30", "PERF_P1_LOW_FPS_BELOW_30", "FAIL", "PERF_VRAM_DELTA_ABOVE_27GB", "PASS", "PASS", "FAIL", "PERF_HITCH_ABOVE_100MS"),
+                         (cq.evaluate_perf(self.frames(), m)["status"], cq.evaluate_perf(self.frames(median_fps=29.9), m)["status"], cq.evaluate_perf(self.frames(median_fps=29.9), m)["reason"],
+                          cq.evaluate_perf(self.frames(p1_low_fps=29.0), m)["reason"], cq.evaluate_perf(self.frames(), self.monitor(2000, 2000 + 27 * 1024))["status"],
                           cq.evaluate_perf(self.frames(), self.monitor(2000, 2000 + 27 * 1024))["reason"], cq.evaluate_perf(self.frames(), self.monitor(2000, 2000 + 27 * 1024 - 1))["status"],
-                          cq.evaluate_perf(self.frames(max_frame_ms=50.0), m)["status"], cq.evaluate_perf(self.frames(max_frame_ms=50.1), m)["status"], cq.evaluate_perf(self.frames(max_frame_ms=50.1), m)["reason"]))
-        slow = self.frames(median_fps=70.0, p1_low_fps=50.0)
-        rfg, ra, rb, rv = cq.evaluate_perf(slow, m, frame_generation=True), cq.evaluate_perf(self.frames(median_fps=130.0), m, active=self.frames(median_fps=85.0, seconds=30.0)), cq.evaluate_perf(self.frames(median_fps=100.0), m, active=self.frames(median_fps=120.0)), cq.evaluate_perf(self.frames(), self.monitor(None, 3000))
-        self.assertEqual(("PASS", (60.0, 45.0), "PERF_MEDIAN_FPS_BELOW_90", "PERF_MEDIAN_FPS_BELOW_90", "PERF_MEDIAN_FPS_BELOW_60", "PERF_P1_LOW_FPS_BELOW_45"),
+                          cq.evaluate_perf(self.frames(max_frame_ms=100.0), m)["status"], cq.evaluate_perf(self.frames(max_frame_ms=100.1), m)["status"], cq.evaluate_perf(self.frames(max_frame_ms=100.1), m)["reason"]))
+        slow = self.frames(median_fps=25.0, p1_low_fps=20.0)
+        rfg, ra, rb, rv = cq.evaluate_perf(slow, m, frame_generation=True), cq.evaluate_perf(self.frames(median_fps=130.0), m, active=self.frames(median_fps=25.0, seconds=30.0)), cq.evaluate_perf(self.frames(median_fps=100.0), m, active=self.frames(median_fps=120.0)), cq.evaluate_perf(self.frames(), self.monitor(None, 3000))
+        self.assertEqual(("FAIL", (30.0, 30.0), "PERF_MEDIAN_FPS_BELOW_30", "PERF_MEDIAN_FPS_BELOW_30", "PERF_MEDIAN_FPS_BELOW_30", "PERF_P1_LOW_FPS_BELOW_30"),
                          (rfg["status"], (rfg["gates"]["median_fps_min"], rfg["gates"]["p1_low_fps_min"]), cq.evaluate_perf(slow, m, frame_generation=False)["reason"],
-                          cq.evaluate_perf(slow, m)["reason"], cq.evaluate_perf(self.frames(median_fps=59.9), m, frame_generation=True)["reason"], cq.evaluate_perf(self.frames(p1_low_fps=44.0), m, frame_generation=True)["reason"]))
-        self.assertEqual(("FAIL", "PERF_MEDIAN_FPS_BELOW_90", 85.0, "PASS", 100.0, "PASS", "PERF_SAMPLE_UNAVAILABLE", "PERF_SAMPLE_UNAVAILABLE", "PERF_SAMPLE_TOO_SHORT", "UNVERIFIED", "PERF_VRAM_UNAVAILABLE"),
+                          cq.evaluate_perf(slow, m)["reason"], cq.evaluate_perf(self.frames(median_fps=29.9), m, frame_generation=True)["reason"], cq.evaluate_perf(self.frames(p1_low_fps=29.0), m, frame_generation=True)["reason"]))
+        self.assertEqual(("FAIL", "PERF_MEDIAN_FPS_BELOW_30", 25.0, "PASS", 100.0, "PASS", "PERF_SAMPLE_UNAVAILABLE", "PERF_SAMPLE_UNAVAILABLE", "PERF_SAMPLE_TOO_SHORT", "UNVERIFIED", "PERF_VRAM_UNAVAILABLE"),
                          (ra["status"], ra["reason"], ra["median_fps_active"], rb["status"], rb["median_fps_gated"], cq.evaluate_perf(self.frames(), m, active=None)["status"],
                           cq.evaluate_perf(None, m)["reason"], cq.evaluate_perf(self.frames(frames=0), m)["reason"], cq.evaluate_perf(self.frames(seconds=20.0), m)["reason"], rv["status"], rv["reason"]))
         locked, frames = {"ok": True, "vista_locked": True, "vista_weather": 1, "vista_hour": 12.0}, self.frames(seconds=24.0)
         r = cq.evaluate_vista_perf(frames, locked, frame_generation=False)
         self.assertEqual(("PASS", "PERF_VISTA_GATES_MET", 12.0, "PASS"), (r["status"], r["reason"], r["game_hour"], cq.evaluate_vista_perf(self.frames(seconds=24.0, median_fps=65.0), locked, True)["status"]))
-        for f, fg, exp in ((self.frames(seconds=24.0, median_fps=80.0), False, "PERF_VISTA_MEDIAN_FPS_BELOW_90"), (self.frames(seconds=24.0, median_fps=55.0), True, "PERF_VISTA_MEDIAN_FPS_BELOW_60"),
-                           (self.frames(seconds=24.0, max_frame_ms=80.0), False, "PERF_VISTA_HITCH_ABOVE_50MS"), (self.frames(seconds=5.0), False, "PERF_VISTA_SAMPLE_TOO_SHORT"), (None, False, "PERF_VISTA_SAMPLE_UNAVAILABLE")):
+        for f, fg, exp in ((self.frames(seconds=24.0, median_fps=25.0), False, "PERF_VISTA_MEDIAN_FPS_BELOW_30"), (self.frames(seconds=24.0, median_fps=25.0), True, "PERF_VISTA_MEDIAN_FPS_BELOW_30"),
+                           (self.frames(seconds=24.0, max_frame_ms=120.0), False, "PERF_VISTA_HITCH_ABOVE_100MS"), (self.frames(seconds=5.0), False, "PERF_VISTA_SAMPLE_TOO_SHORT"), (None, False, "PERF_VISTA_SAMPLE_UNAVAILABLE")):
             self.assertEqual(exp, cq.evaluate_vista_perf(f, locked, fg)["reason"])
         for bad in (None, {"ok": True, "vista_locked": False}, {"ok": False, "vista_locked": True}): self.assertEqual("PERF_VISTA_LOCK_UNCONFIRMED", cq.evaluate_vista_perf(frames, bad)["reason"])
-        p1, p2, p3 = {"status": "PASS", "reason": "PERF_GATES_MET"}, {"status": "FAIL", "reason": "PERF_MEDIAN_FPS_BELOW_90"}, {"status": "PASS", "reason": "PERF_GATES_MET"}
-        cq.merge_vista(p1, {"status": "FAIL", "reason": "PERF_VISTA_HITCH_ABOVE_50MS"})
+        p1, p2, p3 = {"status": "PASS", "reason": "PERF_GATES_MET"}, {"status": "FAIL", "reason": "PERF_MEDIAN_FPS_BELOW_30"}, {"status": "PASS", "reason": "PERF_GATES_MET"}
+        cq.merge_vista(p1, {"status": "FAIL", "reason": "PERF_VISTA_HITCH_ABOVE_100MS"})
         cq.merge_vista(p2, {"status": "UNVERIFIED", "reason": "PERF_VISTA_LOCK_UNCONFIRMED"})
         cq.merge_vista(p3, {"status": "PASS", "reason": "PERF_VISTA_GATES_MET"})
-        self.assertEqual(("FAIL", "PERF_VISTA_HITCH_ABOVE_50MS", "PERF_MEDIAN_FPS_BELOW_90", "PASS"), (p1["status"], p1["reason"], p2["reason"], p3["status"]))
+        self.assertEqual(("FAIL", "PERF_VISTA_HITCH_ABOVE_100MS", "PERF_MEDIAN_FPS_BELOW_30", "PASS"), (p1["status"], p1["reason"], p2["reason"], p3["status"]))
         sent, waits = [], []
         sample = dict(ok=True, perf_frames=2000, perf_seconds=24.0, perf_median_fps=100.0, perf_p1_low_fps=70.0, perf_avg_fps=99.0, perf_max_frame_ms=20.0)
         req = lambda c: (sent.append(c), {"ok": True, "vista_locked": True, "vista_weather": 7, "vista_hour": 12.0} if c == "vista_lock" else sample if c == "perf_stop" else {"ok": True})[1]
@@ -312,9 +312,9 @@ class PerfFaceAndWiringTests(unittest.TestCase):
         r1 = good()
         r1["combat_qa"] = {"status": "UNVERIFIED", "reason": "COMBAT_ROW_KILL_DUMMY_NOT_DEAD"}
         self.assertEqual("COMBAT_QA_COMBAT_ROW_KILL_DUMMY_NOT_DEAD", cq.world_gate(r1))
-        r1["perf"] = {"status": "FAIL", "reason": "PERF_P1_LOW_FPS_BELOW_60"}
-        self.assertEqual("COMBAT_QA_COMBAT_ROW_KILL_DUMMY_NOT_DEAD;PERF_P1_LOW_FPS_BELOW_60", cq.world_gate(r1))
-        for mut, exp in ((lambda r: r["perf"].update(status="FAIL", reason="PERF_MEDIAN_FPS_BELOW_90"), "PERF_MEDIAN_FPS_BELOW_90"), (lambda r: r.pop("perf"), "PERF_MISSING"),
+        r1["perf"] = {"status": "FAIL", "reason": "PERF_P1_LOW_FPS_BELOW_30"}
+        self.assertEqual("COMBAT_QA_COMBAT_ROW_KILL_DUMMY_NOT_DEAD;PERF_P1_LOW_FPS_BELOW_30", cq.world_gate(r1))
+        for mut, exp in ((lambda r: r["perf"].update(status="FAIL", reason="PERF_MEDIAN_FPS_BELOW_30"), "PERF_MEDIAN_FPS_BELOW_30"), (lambda r: r.pop("perf"), "PERF_MISSING"),
                          (lambda r: r["face_discoloration_fix"].update(status="FAIL", reason="FACE_FIX_DLL_MISSING"), "FACE_FIX_FACE_FIX_DLL_MISSING"),
                          (lambda r: (r["combat_vision"].__setitem__("face-alvor", {"status": "FAIL"}), r["combat_vision"].pop("face-sigrid")), None),
                          (lambda r: r["combat_vision"].__setitem__("tpose-mounted", {"status": "FAIL"}), "COMBAT_T_POSE_DETECTED_MOUNTED"),
@@ -619,7 +619,7 @@ class C16DrawRetryAndDwmThrottleTests(unittest.TestCase):
             self.assertEqual((0, [], {}), (self.dwm.call_count, self.cmds, self.evidence), refresh)
         self.assertIs(False, self.prepare(240.0, combat=(240.0,), med=38.0, p1=35.0, max_ms=42.0))
         self.assertEqual(([], {}), (self.cmds, self.evidence))
-        for flags in ({"max_ms": 65.0}, {"p1": 18.0}, {"med": 95.0, "p1": 90.0}, {"med": 0.0, "p1": 0.0}, {"p1": float("nan")}):
+        for flags in ({"max_ms": 120.0}, {"p1": 18.0}, {"med": 95.0, "p1": 90.0}, {"med": 0.0, "p1": 0.0}, {"p1": float("nan")}):
             self.assertIs(False, self.prepare(240.0, **flags))
             self.assertEqual((["perf_sample"], {}), (self.cmds, self.evidence), flags)
         self.assertIs(True, self.prepare(32.22, 240.0, stop=True))

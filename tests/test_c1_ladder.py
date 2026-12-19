@@ -2,7 +2,6 @@
 import unittest
 import fixture  # noqa: F401
 import modops_c1 as c1
-
 KEYS = ("whiterun", "riften", "windhelm")
 vistas = lambda median, status="PASS": [{"key": k, "status": status, "reason": "R", "frame_time": {"median_fps": median}} for k in KEYS]
 world = lambda median, fg=True, status="PASS", wstatus="PASS": {"status": wstatus, "reason": "X", "c1": {"fg": fg, "vistas": vistas(median, status)}}
@@ -44,6 +43,8 @@ class LadderTests(unittest.TestCase):
                           c1.fg_ab({"fg": False, "vistas": vistas(80)}, off, 1.25)["status"],
                           c1.fg_ab(on, {"fg": None, "vistas": vistas(100)}, 1.25)["status"],
                           c1.fg_ab(on, {"fg": False, "vistas": vistas(100)[:2]}, 1.25)["status"]))
+        g_pol = Ladder({"fgoff": 70}); r_pol = c1.run_ladder({"presets": [{"name": "fgoff", "cs": {"Upscaling": {"frameGenerationMode": 0}}}], "fg_ratio_max": 1.25}, run=g_pol.run, apply=g_pol.apply, save=lambda r: None, readback=lambda: {"status": "PASS"})
+        self.assertEqual((1, "C1_PASS", None), (len(r_pol["presets"]), r_pol["reason"], r_pol["fg_ab"]))  # FG-off preset: no FG A/B trials
         g_none = Ladder({"ultra": 20, "high": 30, "medium": 40})
         r_none = g_none.go()
         self.assertEqual((3, "FAIL", "NO_PRESET_PASSED", None, None, None),
@@ -59,8 +60,8 @@ class LadderTests(unittest.TestCase):
         t = c1._trial("p", "as-is", {"name": "p"}, lambda: {"status": "CRASH", "reason": "NEW_CRASH_LOG"}, lambda p: None)
         self.assertEqual(("CRASH", "NEW_CRASH_LOG"), (t["status"], t["reason"]))
         rows_f = vistas(70)
-        rows_f[1] = {"key": "riften", "status": "FAIL", "reason": "PERF_VISTA_MEDIAN_FPS_BELOW_60"}
-        self.assertEqual(("PASS", "UNVERIFIED", ("FAIL", "PERF_VISTA_MEDIAN_FPS_BELOW_60")),
+        rows_f[1] = {"key": "riften", "status": "FAIL", "reason": "PERF_VISTA_MEDIAN_FPS_BELOW_30"}
+        self.assertEqual(("PASS", "UNVERIFIED", ("FAIL", "PERF_VISTA_MEDIAN_FPS_BELOW_30")),
                          (c1.gate({"vistas": vistas(70)})[0], c1.gate({"vistas": vistas(70)[:2]})[0], c1.gate({"vistas": rows_f})))
         specs, log = [{"key": k} for k in KEYS], []
         rows_s = c1.run_stage(specs, hop=lambda s: (log.append("hop " + s["key"]), ({"status": "FAIL" if s["key"] == "riften" else "PASS", "reason": "ARRIVAL_TIMEOUT"}, False))[1],

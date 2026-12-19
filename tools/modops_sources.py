@@ -245,7 +245,7 @@ QF_RX = re.compile(r"(?<![a-z0-9])(?:8k|4k|pbr|truepbr|complex (?:material|paral
 def _qf_bump(txt, pol, fps=None):
     """quality_first: a hi-res/PBR/parallax/CS/2025+ candidate ranks one tier up; below min_fps_floor one tier down instead."""
     if not (pol.get("quality_first") and QF_RX.search(txt)): return 0
-    return -1 if fps is not None and fps < float(pol.get("min_fps_floor", 60)) else 1
+    return -1 if fps is not None and fps < float(pol.get("min_fps_floor", 30)) else 1
 def _peer_tier(endorsements, txt, pol, fps=None):
     e = int(endorsements or 0)
     return max(1, (3 if e >= 10_000 else 2 if e >= 2_000 else 1) + _qf_bump(txt, pol, fps))

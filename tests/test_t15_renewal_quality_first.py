@@ -18,7 +18,7 @@ KNOWN_TRUE = {"Daedric Enigma -Daedric Princes Voice Rework- SSE  (Old Version) 
 class Policy(unittest.TestCase):
     def test_policy_and_chains_are_well_formed(self):
         self.assertNotIn(b"\r\n", (ROOT / "config" / "renewal-slots.json").read_bytes())
-        self.assertEqual({"quality_first": True, "min_fps_floor": 60, "prefer_resolution_order": ["8K", "4K", "PBR", "2K", "1K"],
+        self.assertEqual({"quality_first": True, "min_fps_floor": 30, "prefer_resolution_order": ["8K", "4K", "PBR", "2K", "1K"],
                           "require_runtime_compat": "1.7.104", "staleness_months": 18, "hardware_ceiling_maximize": True,
                           "auto_replace_stale_same_category": True}, CFG["policy"])
         ids = [c["id"] for c in CFG["upgrade_chains"]]
@@ -98,8 +98,8 @@ class QualityFirst(FakeMO2, unittest.TestCase):
         for fps in (None, 60, 83.5):
             self.assertGreater(tier("Rocks 4K PBR", fps), tier("Rocks 1K", fps))
             self.assertGreater(tier("Rocks 8K", fps), tier("Rocks 2K", fps))
-        self.assertLess(tier("Rocks 4K PBR", 59.3), tier("Rocks 1K", 59.3))
-        self.assertEqual(tier("Rocks 1K", 59.3), tier("Rocks 1K", 90))
+        self.assertLess(tier("Rocks 4K PBR", 29.3), tier("Rocks 1K", 29.3))
+        self.assertEqual(tier("Rocks 1K", 29.3), tier("Rocks 1K", 90))
         self.assertEqual(0, src._qf_bump("Rocks 4K PBR", {"quality_first": False}, 90))
         self.assertEqual(1, src._peer_tier(0, "Rocks 4K", self.POL, 10))  # clamped: never below tier 1
 
@@ -108,7 +108,7 @@ class QualityFirst(FakeMO2, unittest.TestCase):
         self.assertIsNone(src._c1_fps(self.ctx))
         vis = lambda *f: [{"frame_time": {"median_fps": x}} for x in f] + [{"key": "no telemetry"}]
         (self.ctx.profile_dir / "modops-c1.json").write_text(json.dumps({"winner": {"name": "high"}, "presets": [
-            {"name": "ultra", "status": "FAIL", "vistas": vis(59.3, 60.8)}, {"name": "high", "status": "PASS", "vistas": vis(83.5, 86.7)},
+            {"name": "ultra", "status": "FAIL", "vistas": vis(29.3, 60.8)}, {"name": "high", "status": "PASS", "vistas": vis(83.5, 86.7)},
             {"name": "high", "status": "PASS", "vistas": vis(95.5)}]}), encoding="utf-8")
         self.assertEqual(83.5, src._c1_fps(self.ctx))
         (self.ctx.profile_dir / "modops-c1.json").write_text("[1]", encoding="utf-8")

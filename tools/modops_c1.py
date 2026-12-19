@@ -59,14 +59,14 @@ def run_ladder(cfg, *, run, apply, save, readback):
     report, winner = {"schema": SCHEMA, "status": "FAIL", "reason": "NO_PRESET_PASSED", "presets": [], "winner": None, "fg_ab": None, "readback": None, "fg_rollback": False, "selected_fg": None}, None
     try:
         for preset in cfg["presets"]:
-            trial = _trial(preset["name"], "as-is", preset, run, apply)
-            report["presets"].append(trial)
+            report["presets"].append(trial := _trial(preset["name"], "as-is", preset, run, apply))
             if trial["status"] == "PASS":
                 winner = preset
                 break
-        if winner:
-            on = trial if trial["fg"] is True else _trial(winner["name"], "fg-on", winner, run, apply, 1)
-            off = _trial(winner["name"], "fg-off", winner, run, apply, 0)
+        if winner and ((winner.get("cs") or {}).get("Upscaling") or {}).get("frameGenerationMode") == 0:  # FG-off policy: no FG A/B trials
+            report["selected_fg"], report["vistas"] = trial["fg"], {r["key"]: r.get("frame_time") or {} for r in trial["vistas"]}
+        elif winner:
+            on, off = (trial if trial["fg"] is True else _trial(winner["name"], "fg-on", winner, run, apply, 1)), _trial(winner["name"], "fg-off", winner, run, apply, 0)
             report["presets"] += [t for t in (on, off) if t is not trial]
             report["fg_ab"] = fg_ab(on, off, cfg["fg_ratio_max"])
             if report["fg_ab"]["status"] == "FAIL" and off["status"] == "PASS":  # FG frame time above the ratio: keep the verified FG-off trial
@@ -78,7 +78,7 @@ def run_ladder(cfg, *, run, apply, save, readback):
         apply(None)
     if winner:
         report["readback"] = readback()
-        s0, s1 = "PASS" if report["fg_rollback"] else report["fg_ab"]["status"], report["readback"]["status"]
+        s0, s1 = "PASS" if report["fg_rollback"] or report["fg_ab"] is None else report["fg_ab"]["status"], report["readback"]["status"]
         report.update(status="PASS" if (s0, s1) == ("PASS", "PASS") else ("FAIL" if "FAIL" in (s0, s1) else "UNVERIFIED"), reason=("C1_PASS_FG_OFF" if report["fg_rollback"] else "C1_PASS") if (s0, s1) == ("PASS", "PASS") else (("FG_AB_" + s0) if s0 != "PASS" else ("READBACK_" + s1)))
     save(report)
     return report

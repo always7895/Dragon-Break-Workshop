@@ -418,8 +418,7 @@ def _plan_runtime_settings(ctx, *, cpu_cores=None, ram_gb=None):
             writes[cs_path] = cs_bom + (json.dumps(cs_data, indent=1, ensure_ascii=False).replace("\n", nl) + (nl if cs_text.endswith(("\n", "\r")) else "")).encode(cs_enc)
         cs_audit = {"status": "DRIFT" if cs_changes else "OK", "path": str(cs_path), "owner": cs_owner, "compiler_threads": hw["compiler_threads"], "first_time_setup_completed": True, "changes": cs_changes}
     else: cs_audit = {"status": "NOT_APPLICABLE", "reason": "SettingsUser.json not found"}
-    ef_hits = _find_all_rel(roots, oar_cfg["engine_fixes_path"])
-    ef_vals, gate = _stab._tune_values(_stab._tune_text(ef_hits[0][1])[0]) if ef_hits else {}, oar_cfg["gate"]
+    ef_vals, gate = _stab._tune_values(_stab._tune_text(ef_hits[0][1])[0]) if (ef_hits := _find_all_rel(roots, oar_cfg["engine_fixes_path"])) else {}, oar_cfg["gate"]
     signed_ok = any(v.casefold() == gate["value"].casefold() for v in ef_vals.get((gate["section"].casefold(), gate["key"].casefold()), ()))
     if len(oar_hits := _find_all_rel(roots, oar_cfg["path"])) > 1:
         warnings.append(f"duplicate OpenAnimationReplacer.ini: winner={oar_hits[0][0]}, shadowed={[o for o, _ in oar_hits[1:]]}")
@@ -482,11 +481,12 @@ def _plan_runtime_settings(ctx, *, cpu_cores=None, ram_gb=None):
     elif (orphan := mo2 / "mods" / MOD_NAME / cm_rel).is_file():  # the provider is gone: drop the stale overlay
         diffs.append(f"{orphan}: stale controlmap.txt overlay without a provider")
         writes[orphan], cm_audit = None, {"status": "DRIFT", "path": str(orphan), "reason": "no controlmap.txt provider"}
+    for rel, seed in cfg.get("seed_files", {}).items():  # a first-run profile the mod's Papyrus loads (a missing one raises a HUD "profile not found")
+        if _find_all_rel(roots, seed["when"]) and not _find_all_rel(roots, rel): diffs.append(f"{(t := mo2 / 'mods' / MOD_NAME / rel)}: missing {seed['when']} profile"), writes.__setitem__(t, seed["content"].encode())
     buckets = {"GLOB": [], "JSON": [], "MCM Recorder": []}
     for row in cfg["classic_papyrus_mcms"]: buckets[row["bucket"]].append(row["mod"])
     tier_a = [{"path": r["path"], "owner": hits[0][0] if hits else None, "shadows": [o for o, _ in hits[1:]]} for r in cfg["tier_a_skse_configs"] for hits in (_find_all_rel(roots, r["path"]),)]
-    ow_mcm = _find(mo2 / "overwrite", ("MCM", "Settings"))
-    ow_shadows = sorted(p.stem for p in ow_mcm.iterdir() if p.is_file() and p.suffix.casefold() == ".ini") if ow_mcm and ow_mcm.is_dir() else []
+    ow_shadows = sorted(p.stem for p in ow_mcm.iterdir() if p.is_file() and p.suffix.casefold() == ".ini") if (ow_mcm := _find(mo2 / "overwrite", ("MCM", "Settings"))) and ow_mcm.is_dir() else []
     return {"schema": AUDIT_SCHEMA, "hardware": hw, "community_shaders": cs_audit, "oar": oar_audit, "ini": ini_audit, "controlmap": cm_audit, "classic_papyrus_mcms": {"total": len(cfg["classic_papyrus_mcms"]), "buckets": buckets}, "tier_a_skse_configs": tier_a, "overwrite_mcm_shadows": ow_shadows, "warnings": warnings, "blocked": blocked}, writes, diffs
 def apply_runtime_settings(ctx, *, dry_run=False, cpu_cores=None, ram_gb=None):
     audit, writes, _ = _plan_runtime_settings(ctx, cpu_cores=cpu_cores, ram_gb=ram_gb)

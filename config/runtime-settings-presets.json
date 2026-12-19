@@ -75,6 +75,7 @@
       ]
     }
   },
+  "seed_files": {"SKSE/Plugins/CompletionistData/Profiles/CompConfig.json": {"when": "SKSE/Plugins/Completionist.ini", "content": "{\"b_SearchHighlightQuest\":1,\"StateShout_GotColourString\":\"#99FFFF\",\"StateShout_NotColourString\":\"#990033\",\"!b_SearchHighlightQuest\":1,\"!StateShout_GotColourString\":\"#99FFFF\",\"!StateShout_NotColourString\":\"#990033\"}\n"}},
   "classic_papyrus_mcms": [
     {"mod": "Simple Fishing Overhaul - Animations and Improved Quest Dialogue 1.2", "plugin": "Simple Fishing Overhaul.esp", "script": "SFO_MCM.pex", "bucket": "GLOB", "mechanism": "GlobalVariable SetValue"},
     {"mod": "OBIS SE - Organized Bandits In Skyrim Special Edition 2.76", "plugin": "OBIS SE.esp", "script": "obis_mcmenu.pex", "bucket": "GLOB", "mechanism": "GlobalVariable SetValue"},

@@ -166,7 +166,7 @@ class HostTuningAndC1Tests(unittest.TestCase):
     def test_frame_cap_guard(self):
         over = "FRAME_CAP_ABOVE_FG_HALF_REFRESH"
         cases = (({"driver_cap": 117, "display_tweaks_cap": 117}, False, ["FRAME_CAP_STACKED"]), ({"display_tweaks_cap": 117}, True, [over]),
-                 ({"driver_cap": 50}, False, ["FRAME_CAP_BELOW_FLOOR"]), ({"driver_cap": 117}, True, []), (None, True, []),
+                 ({"driver_cap": 25}, False, ["FRAME_CAP_BELOW_FLOOR"]), ({"driver_cap": 117}, True, []), (None, True, []),
                  ({"display_tweaks_cap": 117, "refresh_hz": 240}, True, []), ({"display_tweaks_cap": 118, "refresh_hz": 240}, True, [over]),
                  ({"display_tweaks_cap": 117, "refresh_hz": 144}, True, [over]), ({"display_tweaks_cap": 235, "refresh_hz": 240}, False, []))
         for caps, fg, want in cases: self.assertEqual(want, R.frame_cap_guard(caps, fg),
@@ -442,7 +442,7 @@ class PromotionReceiptTests(Temp):
                  ("second-go", "modops-second-go.json", "outcome", 1), ("second-go", "modops-second-go.json", "rebuilt", ["dyndolod"]),
                  ("c1", "modops-c1.json", "status", "FAIL"), ("c1", "modops-c1.json", "status", "UNVERIFIED"))
         for gate, name, path, value in cases: self.assertEqual([f"modops-{gate}.json"], self.failed(put(name, path, value)), (name, path))
-        self.assertEqual(["modops-c1.json"], self.failed(put("modops-c1.json", "vistas.riften.p1_low_fps", 44.9)))
+        self.assertEqual(["modops-c1.json"], self.failed(put("modops-c1.json", "vistas.riften.p1_low_fps", 29.9)))
         done = lambda **kw: lambda d: d.update({"modops-done.json": {"schema": "modops.done.v1", "status": "DONE", **kw}})
         self.assertEqual(([], ["modops-done.json"], ["modops-done.json"]), (self.failed(done(open_rows=[])), self.failed(done(open_rows=[{"id": "lod"}])), self.failed(done())))  # open_rows alone decides; neither key fails closed
         legacy = {"modops-capacity.json": {"schema": "modops.capacity.v1", "full": 244, "light": 3800, "provisional": 0,

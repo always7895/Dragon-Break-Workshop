@@ -97,7 +97,7 @@ class InGameOnlySettingsPrecisionTests(unittest.TestCase):
     def test_c1_presets_and_first_run_survival_contract(self):
         c1 = _read_cfg("c1-presets.json")
         presets = c1["presets"]
-        self.assertEqual(["ultra", "high", "medium", "low"], [p["name"] for p in presets])
+        self.assertEqual((["ultra", "ultra-gi", "shadows", "high", "medium", "low"], {0}), ([p["name"] for p in presets], {p["cs"]["Upscaling"]["frameGenerationMode"] for p in presets}))  # one group per step, FG off
         res_vals = [p["ini"]["SkyrimPrefs.ini"]["Display"]["iShadowMapResolution"] for p in presets]
         dist_vals = [p["ini"]["SkyrimPrefs.ini"]["Display"]["fShadowDistance"] for p in presets]
         lod_vals = [p["ini"]["SkyrimPrefs.ini"]["LOD"]["fLODFadeOutMultObjects"] for p in presets]

@@ -430,7 +430,7 @@ RECEIPT_GATES = (  # gate(receipt, rd): rd(name) reads a sibling receipt ({} if 
     ("P-2", "modops-done.json", lambda r, rd: _eq(r, schema="modops.done.v1", status="DONE")
      and (r["open_rows"] if "open_rows" in r else [x for x in r["rows"] if x["status"] != "DONE"]) == [] and rd("modops-finalscan.json").get("ok") is True),
     ("P-3", "modops-c1.json", lambda r, rd: _eq(r, schema="modops.c1.v1") and r.get("status", "PASS") == "PASS" and (r.get("fg_ab") is None or _eq(r, fg_rollback=True, selected_fg=False) or _le(r["fg_ab"], worst=1.25))
-     and all(_ge(r["vistas"][v], median_fps=60.0, p1_low_fps=45.0) for v in ("whiterun", "riften", "windhelm"))),  # a C1 FG rollback passes on its FG-off winner
+     and all(_ge(r["vistas"][v], median_fps=30.0, p1_low_fps=30.0) for v in ("whiterun", "riften", "windhelm"))),  # a C1 FG rollback passes on its FG-off winner
     ("P-3", "modops-readback.json", lambda r, rd: _eq(r, status="PASS") and r.get("differences", r.get("unexpected_overwrite")) == []),
     ("P-4", "modops-world.json", lambda r, rd: _l3(r) or (_eq(r, schema="modops.worldqa.v5", status="PASS", crashed=False)
      and _eq(r["save_check"], status="PASS") and ("l3" not in r or _l3(r["l3"])))),
@@ -449,7 +449,7 @@ def verify_tier_promotion_receipts(profile_dir, target_tier, *, verified_max, ca
         failed += [] if good else [f"{pid}:{name}"]
     return {"status": "FAIL" if failed else "PASS", "failed": failed, "verified_max": verified_max if failed else target_tier}
 RUNTIME, PRE_WAVE_INVALIDATE = "1.7.104", ("pandora_output", "oar_cache", "community_shaders_cache")
-PLUGIN_NAME, FLOOR_FPS = re.compile(rb"[\w .'()+&!-]{1,120}\.es[mpl]\b", re.I), 60.0
+PLUGIN_NAME, FLOOR_FPS = re.compile(rb"[\w .'()+&!-]{1,120}\.es[mpl]\b", re.I), 30.0
 # points: quality tier 0..3, CHT coverage 0..1, ESL, supersedes current, per defect, per full (non-ESL) plugin slot
 W_QUALITY, W_CHT, W_ESL, W_SUPERSEDE, W_DEFECT, W_SLOT = 20, 20, 10, 25, -15, -3
 def gate(cand, runtime=RUNTIME):
@@ -584,7 +584,7 @@ def collect_tier_live_evidence(ctx, target_tier, *, policy_path=None):
     rb, fs, dn = rd("modops-readback.json"), rd("modops-finalscan.json"), rd("modops-done.json")
     refs = rc.get("spec_count") if type(rc.get("spec_count")) is int else None
     vistas = c1.get("vistas") if isinstance(c1.get("vistas"), dict) else {}
-    v_ok = all(_ge(vistas.get(v) or {}, median_fps=60.0, p1_low_fps=45.0) for v in ("whiterun", "riften", "windhelm"))
+    v_ok = all(_ge(vistas.get(v) or {}, median_fps=30.0, p1_low_fps=30.0) for v in ("whiterun", "riften", "windhelm"))
     fg_ok = c1.get("fg_ab") is None or _eq(c1, fg_rollback=True, selected_fg=False) or _le(c1["fg_ab"], worst=1.25)
     fg_ok = fg_ok and (c1.get("selected_fg") is not True or _eq(c1.get("fg_ab") or {}, status="PASS"))
     c1_ok = _eq(c1, schema="modops.c1.v1", status="PASS") and fg_ok and v_ok

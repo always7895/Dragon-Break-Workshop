@@ -81,5 +81,5 @@ class LanguagePromptTests(unittest.TestCase):
         for rule in ("If even ONE label contains an English word", "a mixed Chinese-English label, choose some_english",
                      "Every other English", "no squares or missing glyphs", "english_text"):
             self.assertIn(rule, prompt)
-        self.assertEqual({"all_zh", "some_english", "english", "missing"}, set(choices))
+        self.assertEqual({"all_zh", "some_english", "english", "missing", "error_notification"}, set(choices))
         self.assertIn("squares", choices["missing"])
