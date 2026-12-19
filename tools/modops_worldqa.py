@@ -1296,7 +1296,13 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive, windo
                             current = row["equipment"] = state(predicate=lambda s: s.get("flames_left") is True and s.get("sword_right") is True)
                             if current.get("weapon_drawn") is False:
                                 stance_stale[0] = False
-                                current = set_weapon_drawn(current, drawn=True, force_retry=True)
+                                for retry in (0, 1):  # equip/sheathe animation must settle before R, else R is ignored
+                                    try: current = set_weapon_drawn(state(predicate=lambda s: s.get("attack_state") == 0 and s.get("ready_weapon_input_enabled") is True, until=started + ACTION_QA_BUDGET_S, criterion="ready_weapon_input_enabled"), drawn=True, force_retry=True)
+                                    except NativeQAError as exc:
+                                        if retry or str(exc) != "NATIVE_STATE_UNVERIFIED": raise
+                                        row.pop("failing_criterion", None)
+                                        state("flames")
+                                    else: break
                                 sleep(0.5)
                         if name == "light_attacks":
                             button("left", 80, during=False)
@@ -1348,8 +1354,7 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive, windo
                             else: row["camera_frame_at_shot"] = {k: ensure[k] for k in ("zoom_target", "zoom_current", "pitch")}
                         elif row.get("during") and not qa_camera_zoom_framed(row["during"]): soft_fail("camera_frame_lost_during_action", "CAMERA_FRAME_LOST_DURING_ACTION")
                     if shot_ok:
-                        frame = get_capture(pending or start_capture(name))
-                        row["screenshot"] = frame
+                        frame = row["screenshot"] = get_capture(pending or start_capture(name))
                         result["frame_sequence"].append(frame["path"])
                         row["frame_delta"], previous = grid_luminance_difference(previous["image"], frame["image"]), frame
                     else:
@@ -1376,9 +1381,7 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive, windo
                             row["camera_extra_screenshot"] = get_capture(start_capture(name + "-recheck"))
                         except (ActionQAError, NativeQAError, OSError, ValueError) as extra_exc: row["camera_extra_error"] = str(extra_exc)
                     row.update(status="PASS", reason="EXERCISED_OBSERVED_STABILITY", ended_s=round(clock() - started, 3))
-                result["equipment_restore"] = ({"status": "DEFERRED_TO_FULL_QA"} if defer_equipment_restore else state("equipment_restore", lambda s: s.get("equipment_restored") is True))
-                result["completion_safety"] = completion_safety()
-                result.update(status="PASS", reason="EXERCISED_OBSERVED_STABILITY")
+                result.update(equipment_restore=({"status": "DEFERRED_TO_FULL_QA"} if defer_equipment_restore else state("equipment_restore", lambda s: s.get("equipment_restored") is True)), completion_safety=completion_safety(), status="PASS", reason="EXERCISED_OBSERVED_STABILITY")
                 break
             except (ActionQAError, NativeQAError, ForegroundLost, OSError, ValueError, TypeError) as exc:
                 if isinstance(exc, ForegroundLost) and row is not None and row["name"] not in focus_reruns and callable(regain_focus):
@@ -2819,9 +2822,7 @@ def stall_evidence(ctx, st, pid, since, *, sender=None):
     after = st._process_cpu_seconds(pid)
     if (cpu := round(after - before, 2) if before is not None and after is not None else None) is None: errors.append(f"CPU sample unavailable for PID {pid}")
     sender = sender or InputSender(pid)
-    sent = interrupted = False
-    dump = skipped = None
-    downs = sender.sent
+    sent, interrupted, dump, skipped, downs = False, False, None, None, sender.sent
     try:
         sender.guard()
         existing, sent_at = st._thread_dump_files(ctx), time.time()
@@ -2884,8 +2885,7 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
     vram = combat_qa.VramMonitor()
     if visual_checks: vram.take_baseline()
     perf_running = managed = native_prepared = native_restored = visits_failed = False
-    baseline = st.latest_crash(ctx)
-    baseline_mtime = baseline["mtime"] + 0.0001 if baseline else time.time()
+    baseline_mtime = baseline["mtime"] + 0.0001 if (baseline := st.latest_crash(ctx)) else time.time()
     command = [str(ctx.mo2 / "ModOrganizer.exe"), "-p", ctx.profile, "moshortcut://:SKSE"]
     mo2 = owned_game = focus = ime_guard = native = native_budget = None
     vision_jobs = {}

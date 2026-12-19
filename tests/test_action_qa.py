@@ -545,16 +545,17 @@ class ActionQAOffline(unittest.TestCase):
         orig_btn, orig_key = Sender.button, Sender.key
         class FlamesDropBridge(PollingBridge):
             def __init__(self, clock, *, outage_in_block=False):
-                super().__init__(clock)
-                self.outage_in_block = outage_in_block
+                super().__init__(clock); self.outage_in_block = outage_in_block
             def request(self, cmd, **kw):
                 rep = super().request(cmd, **kw)
                 if cmd == "state" and self.outage_in_block and self.state["blocking"]:
                     self.outage_in_block = False
                     rep["ready_weapon_input_enabled"] = False
                 elif cmd == "flames":
-                    self.state["weapon_drawn"] = False
+                    self.state.update(weapon_drawn=False, attack_state=1, busy=3)
                     rep["weapon_drawn"] = False
+                elif cmd == "state" and self.state.get("busy"):
+                    self.state.update(busy=self.state["busy"] - 1, attack_state=int(self.state["busy"] > 1))
                 return rep
         def btn_require_drawn(sender, name, ms, *, during=None):
             if name == "right" and sender.bridge.state["flames_left"] and not sender.bridge.state["weapon_drawn"]:
@@ -564,14 +565,12 @@ class ActionQAOffline(unittest.TestCase):
                     sender.bridge.state.update(attack_state=0, blocking=False, casting_flames=False)
                 return
             return orig_btn(sender, name, ms, during=during)
-        for drop_r, outage_in_block, exp in ((1, False, ("PASS", True, ["R", "R", "right"])), (0, True, ("PASS", True, ["R", "right"])), (9, False, ("UNVERIFIED", "flames", ["R", "R", "R"]))):
+        for drop_r, outage_in_block, exp in ((1, False, ("PASS", True, ["R", "R", "right"])), (0, True, ("PASS", True, ["R", "right"])), (3, False, ("PASS", True, ["R", "R", "R", "R", "right"])), (9, False, ("UNVERIFIED", "flames", ["R"] * 6))):
             seen_r = [0]
             def key_hook(sender, name, ms=80, *, during=None, dr=drop_r, sr=seen_r):
                 if name == "R" and sender.bridge.state["flames_left"] and not sender.bridge.state["weapon_drawn"]:
                     sr[0] += 1
-                    if sr[0] <= dr:
-                        sender.action(name, ms, during)
-                        return
+                    if sr[0] <= dr or sender.bridge.state["attack_state"]: return sender.action(name, ms, during)  # R ignored mid equip animation
                 return orig_key(sender, name, ms, during=during)
             with mock.patch.object(Sender, "button", btn_require_drawn), mock.patch.object(Sender, "key", key_hook):
                 res, _, _ = self.run_actions(bridge_factory=lambda c, ob=outage_in_block: FlamesDropBridge(c, outage_in_block=ob))

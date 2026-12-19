@@ -61,7 +61,7 @@ class CameraFramingActionTests(unittest.TestCase):
         self.assertEqual(("UNVERIFIED", "CAMERA_FRAME_UNVERIFIED"), (r_ref["status"], r_ref["reason"]))
         src = (ROOT / "tools/modops_worldqa.py").read_text(encoding="utf-8")
         import modops_vision
-        self.assertTrue("place_spot=True, pin_camera=True)" in src and src.index('criterion="camera_framed_at_shot"') < src.index("frame = get_capture(pending or start_capture(name))") and modops_vision.THRESHOLD == 0.80)
+        self.assertTrue("place_spot=True, pin_camera=True)" in src and src.index('criterion="camera_framed_at_shot"') < src.index("get_capture(pending or start_capture(name))") and modops_vision.THRESHOLD == 0.80)
 
 class TexGenDynDolodControlTests(unittest.TestCase):
     def test_texgen_dyndolod_lod_tools_and_uia_timeouts(self):
