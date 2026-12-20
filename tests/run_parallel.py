@@ -367,12 +367,12 @@ def main(argv=None):
                 if mods_grp:
                     tasks.append((30_000_000 + b_wt, (str(tests_dir), f"batch#{idx}", mods_grp, run_temp, ns.timeout)))
         tasks.sort(key=lambda item: (-item[0], item[1][1]))
-        futs = [(wait_pool if task[1].split("#")[0] in WAIT_BOUND else pool).submit(_run_target, task) for _, task in tasks]
-        for fut in as_completed(futs):
-            results.append(fut.result())
         for mod in modules:
             if mod in SERIAL_MODULES:
                 results.append(_run_target((str(tests_dir), mod, [mod], run_temp, ns.timeout)))
+        futs = [(wait_pool if task[1].split("#")[0] in WAIT_BOUND else pool).submit(_run_target, task) for _, task in tasks]
+        for fut in as_completed(futs):
+            results.append(fut.result())
     finally:
         for executor in {pool, wait_pool}:
             executor.shutdown(wait=False, cancel_futures=True)  # Ctrl-C: queued targets never start
