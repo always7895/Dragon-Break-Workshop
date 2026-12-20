@@ -1065,22 +1065,34 @@ def require_job_breakaway():
     k32.GetCurrentProcess.restype = ctypes.c_void_p
     if (k32.IsProcessInJob(ctypes.c_void_p(k32.GetCurrentProcess()), None, ctypes.byref(in_job)) and in_job.value and k32.QueryInformationJobObject(None, 9, info, 144, None)):
         _req(int.from_bytes(info.raw[16:20], "little") & 0x0800, "this shell runs inside a Windows job that blocks MO2 launches (error 5); run go from a normal terminal or double-click DragonBreak.exe")
+def _browser_download_dirs(ctx):
+    if env := os.environ.get("MODOPS_BROWSER_DOWNLOADS"): return [Path(env)]
+    out, lad = [Path.home() / "Downloads"], Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
+    if Path(ctx.downloads).resolve().is_relative_to(Path(tempfile.gettempdir()).resolve()): return out  # offline tests in TEMP never see the host's folders
+    with contextlib.suppress(OSError, ImportError), (wr := __import__("winreg")).OpenKey(wr.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders") as k: out.append(Path(os.path.expandvars(wr.QueryValueEx(k, "{374DE290-123F-4565-9164-39C4925E467B}")[0])))  # KnownFolder Downloads
+    out += [Path.home() / ".ego-browser" / "state" / "downloads"] + [Path(str((_json_dict(lad / b / "User Data" / "Default" / "Preferences").get("download") or {}).get("default_directory") or "")) for b in ("Google/Chrome", "Microsoft/Edge", "ego-browser")]
+    drives = {Path(ctx.downloads).drive, *([Path(ctx.mo2).drive] if getattr(ctx, "mo2", None) else []), "C:", "D:", "E:"}
+    return [p for p in out + [Path(d + "\\") / n for d in sorted(drives - {""}) for n in ("Downloads", "DBW-Cache")] if p.is_absolute()]
+def _archive_ext(path: Path) -> str:  # ego-browser saves an extensionless <UUID>: its magic bytes give the type
+    if (s := path.suffix.lower()) or path.name.lower().endswith(PARTIAL_SUFFIXES) or path.name.startswith("."): return s if s in DOWNLOAD_SUFFIXES else ""
+    head = b""
+    with contextlib.suppress(OSError), path.open("rb") as fh: head = fh.read(8)
+    return ".7z" if head.startswith(b"7z\xbc\xaf\x27\x1c") else ".zip" if head.startswith(b"PK\x03\x04") else ".rar" if head.startswith(b"Rar!\x1a\x07") else ""
 def _watch_folders(ctx: Context, include_browser=True):
-    folders = [ctx.downloads] + ([ctx.download_cache] if getattr(ctx, "download_cache", None) is not None else [])
-    if include_browser and (b := Path(os.environ.get("MODOPS_BROWSER_DOWNLOADS") or Path.home() / "Downloads")).is_dir(): folders.append(b)
+    folders = [ctx.downloads] + ([ctx.download_cache] if getattr(ctx, "download_cache", None) is not None else []) + (_browser_download_dirs(ctx) if include_browser else [])
     seen, out = set(), []
     for folder in folders:
-        if folder.is_dir() and (r := folder.resolve()) not in seen:
-            seen.add(r)
-            out.append(folder)
+        with contextlib.suppress(OSError):
+            if folder.is_dir() and (r := folder.resolve()) not in seen and (folder.stat(), seen.add(r)): out.append(folder)
     return out
 def _nexus_watch_files(ctx: Context, *, include_browser=True):
-    for folder in _watch_folders(ctx, include_browser): yield from folder.iterdir()
+    for folder in _watch_folders(ctx, include_browser):
+        with contextlib.suppress(OSError): yield from list(folder.iterdir())
 def _watch_archive_names(ctx: Context) -> set:
     """S5: casefolded archive names in the watched folders, cached until a folder's mtime changes (add, delete or rename)."""
     key = tuple((f, f.stat().st_mtime_ns) for f in _watch_folders(ctx))
     if (memo := getattr(ctx, "_watch_names", None)) and memo[0] == key: return memo[1]
-    ctx._watch_names = (key, names := {p.name.casefold() for p in _nexus_watch_files(ctx) if p.suffix.lower() in DOWNLOAD_SUFFIXES and p.is_file()})
+    ctx._watch_names = (key, names := {p.name.casefold() for p in _nexus_watch_files(ctx) if _archive_ext(p) and p.is_file()})
     return names
 def _in_cache(ctx: Context, path: Path) -> bool:
     if (cache := getattr(ctx, "download_cache", None)) is None: return False
@@ -1220,7 +1232,7 @@ def resolve_nexus(ctx: Context, entries, wait_seconds=None, excluded=(), *, on_r
     while len(resolved) < len(pending):
         archive_by_digest, changed = {}, False
         for path in (_nexus_watch_files(ctx, include_browser=False) if inventory_only else _nexus_watch_files(ctx)):
-            if path.suffix.lower() not in DOWNLOAD_SUFFIXES or str(path.resolve()).casefold() in excluded or not path.is_file(): continue
+            if not _archive_ext(path) or str(path.resolve()).casefold() in excluded or not path.is_file(): continue
             if isinstance((cache_row := store_rows.get(path.name) if _in_cache(ctx, path) else None), dict) and cache_row.get("kind") not in (None, "nexus"): continue
             if not (info := path.stat()).st_size: continue
             if (record := cache.get((identity := f"{path}|{info.st_size}|{info.st_mtime_ns}"))) is None:
@@ -1247,10 +1259,10 @@ def resolve_nexus(ctx: Context, entries, wait_seconds=None, excluded=(), *, on_r
                 if not keys: continue
                 _req(md5(archive) == digest, f"{archive.name}: MD5 changed during download monitoring")
                 if not inventory_only and archive.parent.resolve() != ctx.downloads.resolve() and not _in_cache(ctx, archive):
-                    target, idx = ctx.downloads / archive.name, 0
+                    target, idx = ctx.downloads / (archive.stem + (sfx := archive.suffix or _archive_ext(archive))), 0  # an extensionless browser-state archive gains its type
                     while target.exists():
                         idx += 1
-                        target = ctx.downloads / f"{archive.stem}-{digest[:12]}-{idx}{archive.suffix}"
+                        target = ctx.downloads / f"{archive.stem}-{digest[:12]}-{idx}{sfx}"
                     shutil.move(str(archive), str(target))
                     archive = target
                     _req(md5(archive) == digest, f"{archive.name}: MD5 changed during download monitoring")
@@ -2414,9 +2426,8 @@ def _wait_mo2_teardown(mo2_pid=None, mo2_start=None, *, timeout=30.0, processes=
         try: return c1_blockers(proc_fn)
         except OSError: return ["process_probe_error"]
     while (blockers := probe()) and monotonic() < deadline:
-        if processes is None and "modorganizer.exe" in blockers and type(mo2_pid) is int and mo2_pid > 0 and type(mo2_start) is int: close_mo2_error_dialogs(mo2_pid, mo2_start=mo2_start)  # MO2 2.5 secondary-instance error box blocks exit
-        elif processes is None and "modorganizer.exe" in blockers and mo2_pid is None:
-            for p in _tasklist_pids(("ModOrganizer.exe",)): close_mo2_error_dialogs(p)  # only its 錯誤/Error boxes, never its main window or the tree
+        if processes is None and "modorganizer.exe" in blockers:  # MO2 2.5 secondary-instance error box blocks exit; a sibling MO2 holding the lock shows one too
+            for p, st in ([(mo2_pid, mo2_start)] if type(mo2_pid) is int and mo2_pid > 0 and type(mo2_start) is int else []) + [(p, None) for p in _tasklist_pids(("ModOrganizer.exe",))]: close_mo2_error_dialogs(p, mo2_start=st)  # only 錯誤/Error boxes, never the main window
         sleep(0.5)
     if "modorganizer.exe" in blockers and type(mo2_pid) is int and mo2_pid > 0 and type(mo2_start) is int and probe_start(mo2_pid) == mo2_start:
         with contextlib.suppress(OSError, subprocess.SubprocessError): terminate_tree(mo2_pid, timeout=15)
@@ -2692,7 +2703,7 @@ def skyrim_running():
     from modops_stability import _toolhelp_processes
     return any(exe.casefold() == "skyrimse.exe" for _, exe in _toolhelp_processes(strict=True).values())
 def launch(ctx: Context, timeout=180, keep_open=False, *, play_session=False, keep_profile_overrides=False):
-    from modops_stability import ManagedSkyrimProcess, _skyrim_hwnd, skyrim_dll_dialog, skyrim_pids, stop_owned_skyrim
+    from modops_stability import ManagedSkyrimProcess, _skyrim_hwnd, mo2_dialog_guard, skyrim_dll_dialog, skyrim_pids, stop_owned_skyrim
     import modops_worldqa
     _req(not play_session or keep_open, "play guardian requires keep_open=True")
     info = ctx._last_game_launch = {"booted": False, "game_closed": False, "ime": {"status": "IME_UNVERIFIED", "error": "NOT_RUN"}, "focus_incidents": [], "game_pids": [], "extra_game_pids": [], "crash": None, "play_supervision": {"status": "NOT_STARTED", "errors": [], "consecutive_errors": 0}}
@@ -2709,6 +2720,7 @@ def launch(ctx: Context, timeout=180, keep_open=False, *, play_session=False, ke
     managed = require_desktop_lease("modops_launch") is not None
     game_launch_claim(ctx)
     mo2 = subprocess.Popen(cmd, cwd=ctx.mo2, env=game_launch_env())
+    (dialog_guard := contextlib.ExitStack()).enter_context(mo2_dialog_guard(mo2))  # closes a secondary-IPC 錯誤 box within 250 ms
     info["mo2_pid"], info["mo2_start"], guardian, ime_guard, owned_game = mo2.pid, process_start(mo2.pid), None, None, None
     def check_boot_lease(boundary):
         require_desktop_lease(boundary)
@@ -2810,6 +2822,7 @@ def launch(ctx: Context, timeout=180, keep_open=False, *, play_session=False, ke
             if mo2.poll() is not None: info["mo2_start"] = None
         raise
     finally:
+        dialog_guard.close()
         if guardian is not None:
             try: info["focus_incidents"] = guardian.stop()
             except Exception as exc: info["play_supervision"]["guardian_stop_error"] = f"{type(exc).__name__}: {exc}"

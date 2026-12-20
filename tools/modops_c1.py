@@ -52,13 +52,13 @@ def _trial(name, variant, preset, run, apply, fg_mode, idle=dict):
     c1 = (world := run() if world.get("reason") == "SKYRIM_ALREADY_RUNNING" and idle() else world).get("c1") or {}
     status, reason = (gate(c1) if world.get("status") == "PASS" and world.get("c1") else (world.get("status") or "UNVERIFIED", world.get("reason") or "C1_NOT_RUN"))
     return {"name": name, "variant": variant, "status": status, "reason": reason, "fg": c1.get("fg"), "vistas": c1.get("vistas") or []}
-def _gain(on, off, ratio=1.15):  # FG on counts only if the worst vista's p1 low or median fps is >= ratio x FG off (else keep lower latency)
+def _gain(on, off, ratio=1.15):  # FG on needs >= ratio x FG off on worst vista
     worst = lambda t, k: min((r.get("frame_time") or {}).get(k, 0) for r in t["vistas"])  # noqa: E731
     return any(worst(on, k) > ratio * worst(off, k) for k in ("p1_low_fps", "median_fps"))
 def run_ladder(cfg, *, run, apply, save, readback, idle=dict):
     report, winner = {"schema": SCHEMA, "status": "FAIL", "reason": "NO_PRESET_PASSED", "presets": [], "winner": None, "fg_ab": None, "readback": None, "fg_rollback": False, "selected_fg": None}, None
     try:
-        for preset in cfg["presets"]:  # FG off and on per preset; first preset with a passing variant wins
+        for preset in cfg["presets"]:  # FG off/on per preset; first passing variant wins
             off, on = (_trial(preset["name"], v, preset, run, apply, m, idle) for v, m in (("fg-off", 0), ("fg-on", 1)))
             report["presets"] += [off, on]
             report["fg_ab"] = ab = fg_ab(on, off, cfg["fg_ratio_max"])
@@ -77,14 +77,15 @@ def run_ladder(cfg, *, run, apply, save, readback, idle=dict):
     save(report)
     return report
 def demote(profile_dir, world, apply, cfg=None):
-    # perf-floor failure: try the verified FG-on variant, else step down one preset (never past the last); persist and apply
+    ft, fl = (p := world.get("perf") or {}).get("frame_time") or {}, __import__("modops_combat_qa").perf_floors(p.get("frame_generation"))[0]
+    a, m = p.get("avg_fps_gated", ft.get("avg_fps")), p.get("median_fps_gated", ft.get("median_fps"))
     path, reason, presets = Path(profile_dir) / "modops-c1.json", str(world.get("reason") or ""), (cfg or load_config())["presets"]
-    names, won = [p["name"] for p in presets], ((rep := read_json_or(path, {}, encoding="utf-8")).get("winner") or {}).get("name")
-    if not reason.startswith(("PERF_P1_LOW_FPS_BELOW", "PERF_MEDIAN_FPS_BELOW")) or won not in names: return None
+    names, won = [q["name"] for q in presets], ((rep := read_json_or(path, {}, encoding="utf-8")).get("winner") or {}).get("name")
+    if not reason.startswith(("PERF_P1_LOW_FPS_BELOW", "PERF_MEDIAN_FPS_BELOW")) or won not in names or _fps(a) and a > fl and (m is None or _fps(m) and m >= fl): return None
     fg_on = any((t["name"], t["variant"], t["status"]) == (won, "fg-on", "PASS") for t in rep.get("presets", ())) and (rep.get("fg_ab") or {}).get("status") == "PASS"
     if fg_on and not rep.get("selected_fg"): low = _with_fg(presets[names.index(won)], 1)
     elif won != names[-1]: low = _with_fg(presets[names.index(won) + 1], 0)
     else: return None
-    rep.update(status="UNVERIFIED", reason="C1_PERF_DEMOTED", vistas={}, fg_rollback=False, winner={"name": low["name"], "preset": low}, selected_fg=low["name"] == won, perf_fallback={"from": won, "to": low["name"], "fg": low["cs"]["Upscaling"]["frameGenerationMode"], "reason": reason, "frame_time": (world.get("perf") or {}).get("frame_time"), "history": [*(rep.get("perf_fallback") or {}).get("history", ()), won]})
+    rep.update(status="UNVERIFIED", reason="C1_PERF_DEMOTED", vistas={}, fg_rollback=False, winner={"name": low["name"], "preset": low}, selected_fg=low["name"] == won, perf_fallback={"from": won, "to": low["name"], "fg": low["cs"]["Upscaling"]["frameGenerationMode"], "reason": reason, "frame_time": ft or None, "history": [*(rep.get("perf_fallback") or {}).get("history", ()), won]})
     write_json(path, rep), apply(low)
     return rep["perf_fallback"]

@@ -13,6 +13,7 @@ from fixture import ROOT, modops
 import modops_audit as audit, modops_elevate as el, modops_loggates as lg, modops_models as models, modops_nexus_api as nx
 import modops_owner_click as oc, modops_pandora as pd, modops_refocus as rf, modops_shared as shared, modops_sources as src
 import modops_stability as st, modops_vfs_engine as vfs, modops_worldqa as wq, modops_autodebug as ad, modops_c1 as c1, modops_translate as tr
+import modops_combat_qa as cq, modops_sort as sort, modops_add as add, test_smoke_tune as _tune
 
 SEED = int(os.environ.get("MODOPS_PROPERTY_SEED", "20261214"))
 def rng(tag): return random.Random(f"{SEED}:{tag}")
@@ -580,6 +581,126 @@ class C42SkseJsonPlaceholderAndSupersededSourceExclusion(unittest.TestCase):
         ranked = next(n for n in ast.walk(ast.parse(inspect.getsource(src.curate_tier_batch))) if isinstance(n, ast.Assign) and getattr(n.targets[0], "id", "") == "ranked")
         key = next(k.value for k in ranked.value.body.keywords if k.arg == "key")  # sort key leads with "not a direct mirror": mirrors first
         self.assertEqual("(m not in mir_ids, pool[str(m)]['rank'], m)", ast.unparse(key.body))
+
+
+class Wave22GraphicsPerfTrpClickAndVfsGuardProperties(unittest.TestCase):
+    """正反例: perf spike exemption vs C1 demote, TRP DLSS 5 tune, owner click page, archive magic bytes, VFS tool/downscale guard."""
+    def perf(self, avg, median, p1, max_ms, fg=None, delta=500):
+        ft = {"frames": 5000, "seconds": 60, "avg_fps": avg, "median_fps": median, "p1_low_fps": p1, "max_frame_ms": max_ms}
+        mon = SimpleNamespace(baseline_mib=2000, peak_mib=2000 + delta, samples=3)
+        return ft, cq.evaluate_perf(ft, mon, frame_generation=fg), cq.evaluate_vista_perf(ft, {"ok": True, "vista_locked": True}, frame_generation=fg)
+
+    def demote(self, ft, reason, fg=None, perf=None):
+        cfg = c1.load_config()
+        names = [p["name"] for p in cfg["presets"]]
+        with tempfile.TemporaryDirectory() as d:
+            c1.write_json(Path(d) / "modops-c1.json", {"winner": {"name": names[0]}, "presets": []})
+            got = c1.demote(d, {"reason": reason, "perf": perf or {"frame_time": ft, "frame_generation": fg}}, lambda p: None, cfg)
+        return got and (got["from"], got["to"]) == (names[0], names[1])
+
+    def test_perf_spike_exemption_and_c1_demote_positive_and_counterexamples(self):
+        r = random.Random(20261220)
+        cases = [(89.33, 93.12, 20.66, 954.11), (52.30, 53.45, 27.92, 51.07)]
+        cases += [(a := r.uniform(30.5, 150), max(30.0, a * r.uniform(0.95, 1.2)), r.uniform(5, 29.9), r.uniform(101, 1000)) for _ in range(40)]
+        for i, case in enumerate(cases):
+            ft, perf, vista = self.perf(*case)
+            with self.subTest(i=i, case=case):
+                self.assertEqual(("PASS", True, "PASS", True), (perf["status"], perf.get("spike_exempted"), vista["status"], vista.get("spike_exempted")))
+                self.assertIsNone(self.demote(ft, "PERF_P1_LOW_FPS_BELOW_30"))
+        fg_floor = cq.perf_floors(True)[0]  # demote follows the QA gate floor, never a stale hardcoded one
+        for case, fg, reason in (((45.0, 0.0, 25.0, 40.0), None, "PERF_MEDIAN_FPS_BELOW_30"), ((45.0, fg_floor - 5, 25.0, 40.0), True, "PERF_MEDIAN_FPS_BELOW_%d" % fg_floor),
+                                 ((30.0, 35.0, 19.0, 40.0), None, "PERF_P1_LOW_FPS_BELOW_30"), ((28.5, 31.5, 24.0, 45.0), None, "PERF_P1_LOW_FPS_BELOW_30")):
+            ft, perf, vista = self.perf(*case, fg=fg)
+            with self.subTest(case=case, fg=fg):
+                self.assertEqual(("FAIL", reason, "FAIL"), (perf["status"], perf["reason"], vista["status"]))
+                self.assertTrue(self.demote(ft, reason, fg))
+        ft, perf, _ = self.perf(fg_floor + 15, fg_floor + 15, fg_floor + 10, 40.0, fg=True)  # FG above its gate floor: neither gate nor demote fires
+        self.assertEqual(("PASS", None), (perf["status"], self.demote(ft, "PERF_P1_LOW_FPS_BELOW_30", True)))
+        ft = {"frames": 2000, "seconds": 35.0, "avg_fps": 65.0, "median_fps": 70.0, "p1_low_fps": 20.0, "max_frame_ms": 60.0}
+        for act in ({"frames": 300, "avg_fps": 25.0, "median_fps": 25.0}, {"frames": 300, "avg_fps": 27.0, "median_fps": 32.0}):  # slow combat window hidden by a fast whole run
+            perf = cq.evaluate_perf(ft, SimpleNamespace(baseline_mib=2000, peak_mib=2500, samples=3), active=act)
+            with self.subTest(active=act):
+                self.assertEqual(("FAIL", act["avg_fps"], min(70.0, act["median_fps"])), (perf["status"], perf.get("avg_fps_gated"), perf.get("median_fps_gated")))
+                self.assertTrue(self.demote(ft, perf["reason"], perf=perf))
+        self.assertEqual(("FAIL", "PERF_VRAM_DELTA_ABOVE_27GB"), (lambda p: (p["status"], p["reason"]))(self.perf(120, 120, 100, 20, delta=28000)[1]))
+
+    def trp(self, gpu="NVIDIA GeForce RTX 5090", hz=240, lang=True, dry=True):
+        t = _tune.TuneSmoke("test_ngio_ied_oar_and_quickloot_files")
+        t.setUp()
+        self.addCleanup(t.doCleanups)
+        t.add_mod("TRP", {"TheosRenderPipeline.dll": b"fixture", "TheosRenderPipeline.ini": "[FrameGeneration]\nEnabled=false\n", "TheosRenderPipeline.User.ini": "[Overlay]\nLanguage=en\n",
+                          **({"TheosRenderPipeline/Lang/zh-TW.ini": ""} if lang else {})})
+        hw = dict(t.hardware, gpu=gpu, refresh_hz=hz)
+        res = st.tune(t.ctx, dry_run=dry, hardware=hw)
+        got = lambda suffix: {(s["section"], s["key"]): s["new"] for f in res["files"] if f["path"].endswith(suffix) for s in f["settings"]}
+        return t, hw, res, got("TheosRenderPipeline.ini"), got("TheosRenderPipeline.User.ini"), got("SettingsUser.json")
+
+    def test_trp_dlss5_neural_rendering_positive_and_counterexamples(self):
+        t, hw, res, ini, user, _ = self.trp(dry=False)
+        cs = json.loads(t.cs.read_text(encoding="utf-8"))["Upscaling"]
+        self.assertEqual((0, False, False, False, 3, 0), tuple(cs[k] for k in ("frameGenerationMode", "reflexLowLatencyMode", "reflexLowLatencyBoost", "reflexUseMarkersToOptimize", "upscaleMethod", "qualityMode")))
+        want = {("FrameGeneration", "Enabled"): "true", ("SourceDLSSG", "NeuralRenderingEnabled"): "true", ("SourceDLSSG", "ReflexMode"): "2", ("Overlay", "Language"): "zh-TW", ("Hotkeys", "ToggleOverlay"): "0x79"}
+        for got in (ini, user): self.assertEqual(want, {k: got.get(k) for k in want})
+        self.assertEqual(("PASS", []), (lambda b: (b["status"], b["differences"]))(st.readback(t.ctx, hardware=hw)))
+        _, _, res, ini, user, cs = self.trp(hz=144)  # 144 Hz: DLSS-G off, neural rendering and Reflex stay
+        self.assertEqual(("false", "true", "2", False), (ini[("FrameGeneration", "Enabled")], ini[("SourceDLSSG", "NeuralRenderingEnabled")], ini[("SourceDLSSG", "ReflexMode")], res["frame_generation"]))
+        self.assertIn(cs.get(("Upscaling", "frameGenerationMode")), (0, "0", None))
+        self.assertIsNone(self.trp(hz=None)[2]["frame_generation"])
+        for gpu in ("AMD Radeon RX 7900 XTX", "NVIDIA GeForce GTX 1080"):
+            with self.subTest(gpu=gpu): self.assertEqual(({}, {}), self.trp(gpu=gpu)[3:5])
+        self.assertEqual("en", self.trp(lang=False)[3][("Overlay", "Language")])
+        (t := _tune.TuneSmoke("test_ngio_ied_oar_and_quickloot_files")).setUp()  # no TRP: CS keeps Reflex markers on NVIDIA
+        self.addCleanup(t.doCleanups)
+        st.tune(t.ctx, dry_run=False, hardware=dict(t.hardware, gpu="NVIDIA GeForce RTX 5090", refresh_hz=240))
+        self.assertIs(True, json.loads(t.cs.read_text(encoding="utf-8"))["Upscaling"]["reflexUseMarkersToOptimize"])
+
+    def test_owner_click_html_positive_and_counterexamples(self):
+        rows = lambda names: [{"name": n, "kind": "nexus", "modid": 100 + i, "fileid": 200 + i, "archive": n + ".7z"} for i, n in enumerate(names)]
+        with tempfile.TemporaryDirectory() as d:
+            page = Path(d) / oc.OWNER_CLICK_PAGE
+            oc.write_owner_page(page, required=rows(["Alpha", "Beta"]), legacy=False)
+            text = page.read_text(encoding="utf-8")
+            for needle in ("ol a:link,ol a:visited,.todo", "dbw-owner-click-v2", "Array.isArray", "S[a.href]===1", 'S["#hide"]'): self.assertIn(needle, text)
+            self.assertEqual({(100, 200), (101, 201)}, {(e["modid"], e["fileid"]) for e in add.pending_nexus_click_entries(page)})
+            oc.write_owner_page(page, required=(), legacy=False)
+            self.assertTrue("<script" not in (empty := page.read_text(encoding="utf-8")).lower() and 'id="dbw-bar"' not in empty)  # the style names #dbw-bar
+        evil = ['<script>alert(1)</script>', '"><a href="javascript:x">', "</script><script src=//e>", "<img src=x onerror=alert(1)>"]
+        def render(names, caveats):
+            plan = oc.owner_click_plan(required=rows(names))
+            plan["caveats"] = plan["caveats"] + caveats
+            return oc.render_owner_download_html(plan).lower()
+        ok, bad = render(["ok%d" % i for i in range(len(evil))], ["ok"] * len(evil)), render(evil, evil)
+        tags = lambda s: len(re.findall(r'<[^<>]*\bhref="', s))  # real href attributes; escaped text may still spell href="
+        self.assertEqual((1, tags(ok)), (bad.count("<script"), tags(bad)))
+        self.assertEqual(-1, oc._CLICK_JS.find('href="'))
+
+    def test_archive_ext_magic_bytes_positive_and_counterexamples(self):
+        zip_, z7, rar, png = b"PK\x03\x04rest", b"7z\xbc\xaf\x27\x1crest", b"Rar!\x1a\x07rest", b"\x89PNG\r\n\x1a\n"
+        cases = [("a1b2c3", z7, ".7z"), ("d4e5f6", zip_, ".zip"), ("0a9b8c", rar, ".rar"), ("x.crdownload", zip_, ""), (".hidden", z7, ""), ("n.txt", zip_, ""), ("n.png", zip_, ""),
+                 ("img", png, ""), ("page", b"<!doctype html>", ""), ("empty", b"", "")]
+        with tempfile.TemporaryDirectory() as d:
+            for name, data, want in cases:
+                (p := Path(d) / name).write_bytes(data)
+                with self.subTest(name=name): self.assertEqual(want, modops._archive_ext(p))
+
+    def test_vfs_guard_standalone_tools_and_obsolete_downscale_positive_and_counterexamples(self):
+        tex = {"textures/x.dds": b"x"}
+        def guard(mods):
+            with tempfile.TemporaryDirectory() as d:
+                for name, files in mods.items():
+                    for rel, data in files.items(): ((p := Path(d) / "mods" / name / rel).parent.mkdir(parents=True, exist_ok=True), p.write_bytes(data))
+                return sort.vfs_ui_map_guard(d, list(mods))[1]
+        tools = {"BethINI": {"BethINI.exe": b"x"}, "SSEEdit": {"SSEEdit.exe": b"x"}, "SSE NIF Optimizer": {"SSE NIF Optimizer.exe": b"x"}, "SSE CreationKit Fixes": {"FaceFXWrapper.exe": b"x"}}
+        kept = {"Tool Esp": {"BethINI.exe": b"x", "Helper.esp": b"x"}, "Tool Dll": {"BethINI.exe": b"x", "SKSE/Plugins/foo.dll": b"x"}, "Tool Bsa": {"BethINI.exe": b"x", "Pack.bsa": b"x"}, "ModOps - Generated": {"BethINI.exe": b"x"}}
+        old = ["Skyrim 2019", "Skyrim 202X Downscale", "Skyrim HD SE", "Tamriel Retextured - HD Texture Pack", "Iconic's Real Hay (Legacy)", "Optimized SSE Textures -FPS BOOST-"]
+        for modern in ("Skyrim 202X by Pfuscher", "Tomato's Complex Parallax Material Landscapes AIO"):
+            with self.subTest(modern=modern):
+                off = guard({**tools, **kept, modern: tex, **{n: tex for n in old}})
+                self.assertEqual({**dict.fromkeys(tools, "STANDALONE_TOOL_MOD"), **dict.fromkeys(old, "OBSOLETE_DOWNSCALE_PACK")}, off)
+        self.assertEqual({}, guard({"Skyrim 2019": tex, "Skyrim HD SE": tex}))  # no PBR / 202X successor active: old packs stay
+        legacy = {"PBR Landscapes (Legacy)": tex, "Skyrim HD SE": tex}  # a legacy PBR pack is no successor of itself
+        self.assertEqual({}, guard(legacy))
+        self.assertEqual(dict.fromkeys(legacy, "OBSOLETE_DOWNSCALE_PACK"), guard({**legacy, "Tomato's Complex Parallax Material Landscapes AIO": tex}))
 
 
 if __name__ == "__main__":

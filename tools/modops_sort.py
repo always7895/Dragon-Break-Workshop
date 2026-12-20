@@ -209,11 +209,11 @@ _UI_CHT = re.compile(r"\b(?:cht|chinese|translation)\b", re.I)
 _UI_STYLED = re.compile(r"\b(?:nordic|reskin|dear\s*diary|untarnished|edge\s*ui|cht|chinese|translation)\b", re.I)
 _UI_RESKIN = re.compile(r"\b(?:reskin|nordic(?:\s+ui|-ish))\b", re.I)
 _UI_NOISE = frozenset("nordic reskin dragonborn patch patches style styled skin like retexture menu menus overhaul skyui skyrim refined edition special interface the for and with from".split())
-def _ui_subject(name):  # QuickLootIE = QuickLoot IE = Quick Loot
+def _ui_subject(name):
     return {t[:-2] if t.endswith("ie") and len(t) > 5 else t for t in re.findall(r"[a-z]{3,}", name.casefold().replace("quick loot", "quickloot")) if t not in _UI_NOISE}
 def _swf_skyui_state(path):
     raw = path.read_bytes()
-    if len(raw) < 16 or raw[:3] not in (b"FWS", b"CWS", b"ZWS", b"GFX", b"CFX"): return "corrupt"  # GFX/CFX: native Scaleform headers
+    if len(raw) < 16 or raw[:3] not in (b"FWS", b"CWS", b"ZWS", b"GFX", b"CFX"): return "corrupt"
     if raw[:3] == b"ZWS": return "valid"
     try: payload = (zlib.decompress(raw[8:]) if raw[:1] == b"C" else raw).lower()
     except zlib.error: return "corrupt"
@@ -224,12 +224,15 @@ def _paper_map(root, top):
     return (lod / "tamriel.32.0.0.btr").is_file() and not any(any(lod.glob(f"tamriel.{n}.*.btr")) for n in (4, 8, 16))
 _SUPERSEDED, _ADDON = re.compile(r"\(\s*super[sc]eded\s*\)", re.I), re.compile(r"\b(?:patch|patches|addon)\b", re.I)
 _FEM = re.compile(r"\b(?:princess horse riding|sidesaddle|pretty (?:combat|jump) animations|2b dodge|female|feminine|girly)\b", re.I)
-_DUPES = {"animals report no crime - skypatcher": "skypatcher - narc remade - no animals report crimes"}  # dropped: kept
+_DUPES = {"animals report no crime - skypatcher": "skypatcher - narc remade - no animals report crimes"}
+_TOOL_EXES = frozenset(("bethini.exe", "facefxwrapper.exe", "sse nif optimizer.exe", "sseedit.exe", "sseedit64.exe", "sseeditquickautoclean.exe"))
+_OBSOLETE_TEX = re.compile(r"^(?:skyrim 20(?:1[789]|20)|skyrim 202x downscale|skyrim hd(?: se| - 2k)?|tamriel retextured|optimized sse textures)\b|\(\s*legacy\s*\)", re.I)
+_MODERN_TEX = re.compile(r"\b(?:pbr|complex (?:material|parallax)|skyrim 202x(?! downscale))\b", re.I)
 def _subject(name): return set(re.findall(r"[a-z]+", _SUPERSEDED.sub("", name).casefold())) - {"animations", "animation", "and", "ii", "iii", "the"}
 def _read_low(p):
     try: return p.read_bytes().decode("utf-8", "replace").casefold()
     except OSError: return ""
-def _female_leak(anim):  # .hkx reaching males: loose outside female/male/OAR/DAR, or DAR without IsFemale
+def _female_leak(anim):  # loose .hkx outside female/male/OAR/DAR, or DAR without IsFemale
     if not anim.is_dir(): return False
     files = [(p, [s.casefold() for s in p.relative_to(anim).parts]) for p in anim.rglob("*") if p.is_file()]
     hkx, dar = [s for _, s in files if s[-1].endswith(".hkx")], [_read_low(p) for p, s in files if s[0] == "dynamicanimationreplacer" and s[-1] == "_conditions.txt"]
@@ -256,6 +259,9 @@ def vfs_ui_map_guard(mo2_dir, available_high_first, disabled=(), *, extra_plugin
     off.update({n: "FEMALE_ANIM_SHARED_LEAK" for n in live() if not guarded(n) and _FEM.search(n) and not re.search(r"\b(?:male|unisex)\b", n, re.I) and _female_leak(mods_dir / n / "meshes/actors/character/animations")})
     lk = {n.casefold(): n for n in live()}
     off.update({lk[d]: "DUPLICATE_EXCLUSIVE_MOD" for d, k in _DUPES.items() if d in lk and k in lk})
+    bare = lambda n: not guarded(n) and not any(t == "skse" or t.endswith((".bsa", *_PLUGIN_EXTS)) for t in tops[n])
+    off.update({n: "STANDALONE_TOOL_MOD" for n in live() if bare(n) and tops[n] & _TOOL_EXES})
+    if any(_MODERN_TEX.search(o) and not (bare(o) and _OBSOLETE_TEX.search(o)) for o in live()): off.update({n: "OBSOLETE_DOWNSCALE_PACK" for n in live() if bare(n) and _OBSOLETE_TEX.search(n)})
     swf = {n: {rel: _swf_skyui_state(p) for rel, p in ui[n].items() if rel.startswith("interface/") and rel.endswith(".swf")} for n in live()}
     off.update({n: "CORRUPT_SWF" for n in live() if not guarded(n) and "corrupt" in swf[n].values()})
     core, names = {f"interface/{n}" for n in CORE_SKYUI_SWFS}, live()
@@ -277,7 +283,7 @@ def vfs_ui_map_guard(mo2_dir, available_high_first, disabled=(), *, extra_plugin
         moves.append({"mod": name, "action": f"below {nordic}"})
     for skin in [n for n in names if ui[n] and n != nordic and not guarded(n) and not has_dll[n] and _UI_RESKIN.search(n)]:
         above = [n for n in order[:order.index(skin)] if n in has_dll and n not in off and ui[n].keys() & ui[skin].keys()]
-        stop = max((i for i, n in enumerate(above) if pinned(n) or _UI_CHT.search(n)), default=-1)  # never above a generated or CHT overlay
+        stop = max((i for i, n in enumerate(above) if pinned(n) or _UI_CHT.search(n)), default=-1)
         bases = [n for n in above[stop + 1:] if _ui_subject(skin) & _ui_subject(n) and (has_dll[n] or not _UI_RESKIN.search(n))]
         if not bases: continue
         order.remove(skin)
@@ -287,4 +293,4 @@ def vfs_ui_map_guard(mo2_dir, available_high_first, disabled=(), *, extra_plugin
 REPAIR_MOD = "EasyNPC Missing Asset Repair"
 def repair_lowest_priority(names):
     items = list(names)
-    return sorted(items, key=lambda n: n.casefold() == REPAIR_MOD.casefold())  # stable: the repair mod goes last
+    return sorted(items, key=lambda n: n.casefold() == REPAIR_MOD.casefold())

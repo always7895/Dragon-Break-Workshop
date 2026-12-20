@@ -515,6 +515,7 @@ def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=N
     else: vrr_value, vrr_source = hardware.get("vrr"), "probe"
     refresh = int(r) if (r := hardware.get("refresh_hz")) and int(r) > 1 else None
     nvidia_rtx = (nvidia := "nvidia" in str(hardware.get("gpu") or "").casefold()) and bool(re.search(r"\bRTX\b", str(hardware.get("gpu") or ""), re.I))
+    trp = nvidia_rtx and _find_config(ctx, (tp := "SKSE/Plugins/TheosRenderPipeline") + ".dll")
     engine, base, custom, cs = (_find_config(ctx, f"SKSE/Plugins/{p}") for p in ("EngineFixes.toml", "SSEDisplayTweaks.ini", "SSEDisplayTweaks_Custom.ini", "CommunityShaders/SettingsUser.json"))
     if not engine or not base: raise ValueError("tune requires installed EngineFixes.toml and SSEDisplayTweaks.ini")
     if (proxies := dxgi_proxy_report(ctx))["unknown"]: raise ValueError("; ".join(f"game-root DXGI/D3D proxy {r['path']} (sha256 {r['sha256'][:12]}, no allowlisted owner) breaks Community Shaders frame generation; delete it or add its mod to PROXY_ALLOWLIST" for r in proxies["unknown"]))
@@ -523,7 +524,8 @@ def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=N
     upscale = cs_data.get("Upscaling") if isinstance(cs_data, dict) else None
     if upscale is not None and not isinstance(upscale, dict): raise ValueError("Community Shaders Upscaling settings are not an object")
     cs_v2 = isinstance(cs_data, dict) and (v0 := str(cs_data.get("Version") or "").split("-", 1)[0]).isdigit() and int(v0) >= 2
-    fg = bool(refresh >= TUNE_FG_MIN_HZ and (upscale is not None if cs_v2 else (upscale and "frameGenerationMode" in upscale)) and ((preset.get("cs") or {}).get("Upscaling") or {}).get("frameGenerationMode", 1) != 0) if refresh else None  # a C1 FG-off winner turns FG off
+    fg = bool(refresh >= TUNE_FG_MIN_HZ and (upscale is not None if cs_v2 else (upscale and "frameGenerationMode" in upscale)) and ((preset.get("cs") or {}).get("Upscaling") or {}).get("frameGenerationMode", 1) != 0) if refresh else None  # C1 FG-off winner: FG off
+    if trp and refresh: fg = refresh >= TUNE_FG_MIN_HZ  # TRP
     notes = (["Community Shaders SettingsUser.json not found; upscaling and frame generation skipped"] if not cs else ["Community Shaders Upscaling settings missing or empty; skipped"] if not upscale else []) + (["display refresh unknown; frame limit and Community Shaders upscaling skipped"] if not refresh else ["frame generation disabled below 200 Hz"] if 120 <= refresh < 200 else [])
     frame_limit = None if not refresh else int(fps) if fps is not None else vrr_frame_cap(refresh, fg) if vrr_value is True else refresh // 2 if fg else refresh
     render = {("Main", "LogLevel"): "message", ("Render", "Fullscreen"): "false", ("Render", "Borderless"): "true", ("Render", "BorderlessUpscale"): "false", ("Render", "EnableVSync"): "true", ("Render", "VSyncPresentInterval"): "1", ("Render", "EnableTearing"): "false", ("Render", "SwapEffect"): "flip_discard", ("Render", "SwapBufferCount"): "3", ("Render", "MaxFrameLatency"): "1", ("Render", "FramerateLimitMode"): "0", ("Render", "UIFramerateLimitMain"): "60", ("Render", "LoadingScreenFramerateLimit"): "60", **{("Render", k): "120" for k in ("UIFramerateLimit", "UIFramerateLimitMap", "UIFramerateLimitInventory")}, ("HAVOK", "Enabled"): "true", ("HAVOK", "DynamicMaxTimeScaling"): "true", ("HAVOK", "MinimumFramerate"): "40", ("HAVOK", "PhysicsDamagePatch"): "true", ("HAVOK", "PerformanceMode"): "false"}
@@ -542,7 +544,6 @@ def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=N
         ("LOD", "fLODFadeOutMultObjects"): "15", ("LOD", "fLODFadeOutMultItems"): "10", ("LOD", "fLODFadeOutMultActors"): "10"}}
     if width and height: ini_settings["SkyrimPrefs.ini"].update({("Display", "iSize W"): str(int(width)), ("Display", "iSize H"): str(int(height))})
     for fn, secs in (preset.get("ini") or {}).items(): ini_settings.setdefault(fn, {}).update({(sec, k): str(v) for sec, keys in secs.items() for k, v in keys.items()})
-    # cs2 keys merge only into a Community Shaders 2.x SettingsUser.json (cs_v2)
     preset_cs, updates = {(s, k): v for blk in ("cs", "cs2") if blk == "cs" or cs_v2 for s, keys in (preset.get(blk) or {}).items() for k, v in keys.items()}, defaultdict(dict)
     if _find_config(ctx, "SKSE/Plugins/NGIO-NG.dll"): updates[_find_config(ctx, "SKSE/Plugins/GrassControl.ini") or ctx.mo2 / "overwrite" / "SKSE" / "Plugins" / "GrassControl.ini"][("Debug", "Asked-Enable-Raycast-Warning")] = "true"
     for dll, rel, sec, k, v in (("ImmersiveEquipmentDisplays.dll", "ImmersiveEquipmentDisplays.ini", "GUI", "DisableIntroBanner", "true"), ("OpenAnimationReplacer.dll", "OpenAnimationReplacer.ini", "UI", "bShowWelcomeBanner", "false"), ("ImmersiveEquipmentDisplays.dll", "ImmersiveEquipmentDisplays.ini", "General", "LogLevel", "message"), ("AnimationMotionRevolution.dll", "AnimationMotionRevolution.ini", "Debug", "uLogLevel", "2"), ("CBPCSystem.ini", "CBPCSystem.ini", "", "SkipFramesPelvis", "0"), ("CBPCSystem.ini", "CBPCSystem.ini", "", "ActorBounceDistance", "4096"), ("MCM-Unlocked.dll", "MCM-Unlocked.ini", "General", "bOverwriteInvalidScripts", "0"),
@@ -551,6 +552,11 @@ def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=N
         if _find_config(ctx, "SKSE/Plugins/" + dll) or _find_config(ctx, "SKSE/Plugins/" + rel):
             t = _find_config(ctx, "SKSE/Plugins/" + rel) or ctx.mo2 / "overwrite" / "SKSE" / "Plugins" / rel
             if sec or ("", k.casefold()) in _tune_values(_tune_text(t)[0]): updates[t][(sec, k)] = v
+    inis = (_find_config(ctx, tp + ".ini") or trp.with_suffix(".ini"), _find_config(ctx, tp + ".User.ini")) if trp else ()
+    for t in filter(None, inis):
+        updates[t].update({("FrameGeneration", "Enabled"): str(fg is not False).lower(), ("FrameGeneration", "Provider"): "0", ("SourceDLSSG", "ReflexMode"): "2",
+            ("SourceDLSSG", "NeuralRenderingEnabled"): "true", ("Experimental", "NeuralRenderingRuntimePath"): "Automatic",
+            ("Hotkeys", "ToggleOverlay"): "0x79", ("Overlay", "Language"): "zh-TW" if getattr(ctx, "lang", "zh") != "en" and _find_config(ctx, tp + "/Lang/zh-TW.ini") else "en"})  # F10, not CS End
     existing_engine = _tune_values(_tune_text(engine)[0])
     updates[engine].update({k: v for k, v in engine_values.items() if (k[0].casefold(), k[1].casefold()) in existing_engine})
     custom_values = _tune_values(_tune_text(custom)[0]) if custom else {}
@@ -587,10 +593,10 @@ def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=N
         if old != new or type(old) is not type(new): block[k] = new
     if cs and (upscale is not None if cs_v2 else upscale) and refresh:
         desired = {"frameGenerationForceEnable": 0, "frameGenerationAllowInMenus": False, "frameLimitMode": 0, "presetDLSS": 0, "sharpnessEnabledDLSS": False, "reflexUseFPSLimit": False,
-                   **dict.fromkeys(("reflexLowLatencyMode", "reflexLowLatencyBoost"), nvidia),
-                   **({"reflexUseMarkersToOptimize": nvidia} if cs_v2 or "reflexUseMarkersToOptimize" in upscale else {}),  # older CS lacks it
+                   **dict.fromkeys(("reflexLowLatencyMode", "reflexLowLatencyBoost"), rfx := nvidia and not trp),
+                   **({"reflexUseMarkersToOptimize": rfx} if cs_v2 or "reflexUseMarkersToOptimize" in upscale else {}),  # CS 2+
                    **({"upscaleMethod": 3, "qualityMode": 0} if nvidia_rtx else {"upscaleMethodNoDLSS": 2} if cs_v2 else {}),  # CS 2.0.6: 0 None, 1 TAA, 2 FSR, 3 DLSS
-                   **{k: v for (s, k), v in preset_cs.items() if s == "Upscaling" and k != "upscaleMethod"}, "frameGenerationMode": int(fg)}  # fg folds in the preset; off below 200 Hz
+                   **{k: v for (s, k), v in preset_cs.items() if s == "Upscaling" and k != "upscaleMethod"}, "frameGenerationMode": int(fg and not trp)}  # fg folds in the preset; off below 200 Hz
         if not cs_v2 and (missing := [k for k in desired if k not in upscale]): raise ValueError("Community Shaders Upscaling keys missing from SettingsUser.json, tune cannot set owned keys: " + ", ".join(missing))
         for k, v in desired.items(): cs_set("Upscaling", k, v)
     if cs and isinstance(cs_data, dict):
@@ -840,23 +846,25 @@ def close_mo2_error_dialogs(mo2_pid, *, mo2_start=None, user32=None, enum_fn=Non
         return len(closed)
     if verify_proc is not None: return scan() if verify_proc(mo2_pid, mo2_start) else 0
     if not (k32 := _try(_windows_process_api, None, Exception)) or not (h := k32.OpenProcess(0x101000, False, mo2_pid)): return 0
-    try:  # hold the handle across enumeration so the PID cannot be recycled
+    try:  # held handle: PID cannot be recycled
         mine = _try(lambda: k32.WaitForSingleObject(h, 0) == 0x102 and _process_image_path(k32, h).name.casefold() == "modorganizer.exe" and (mo2_start is None or _process_start_time(k32, h) == mo2_start), False, Exception)
         return scan() if mine else 0
     finally: k32.CloseHandle(h)
 @contextlib.contextmanager
 def mo2_dialog_guard(proc, *, interval=0.25, close_fn=None):
-    if not ((isinstance(subprocess.Popen, type) and isinstance(proc, subprocess.Popen) and os.name == "nt") or close_fn is not None):  # a mocked Popen stays a no-op
+    if not ((isinstance(subprocess.Popen, type) and isinstance(proc, subprocess.Popen) and os.name == "nt") or close_fn is not None):  # mock Popen: no-op
         yield
         return
-    stop, closer = threading.Event(), close_fn or close_mo2_error_dialogs
+    stop = threading.Event()
+    closer = close_fn or (lambda pid: [close_mo2_error_dialogs(p) for p in {pid, *_tasklist_pids(("ModOrganizer.exe",))}])
     def loop():
-        while not stop.wait(interval) and proc.poll() is None: _try(lambda: closer(proc.pid), None, Exception)
+        while not stop.wait(interval) and (proc.poll() is None or close_fn is None): _try(lambda: closer(proc.pid), None, Exception)
     (t := threading.Thread(target=loop, daemon=True)).start()
     try: yield
     finally:
         stop.set()
         t.join()
+        if close_fn is None: _try(lambda: closer(proc.pid))
 def _loot_windows(mo2_pid):
     if os.name != "nt": return []
     try:

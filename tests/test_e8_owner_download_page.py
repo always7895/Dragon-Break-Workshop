@@ -1,5 +1,5 @@
 """Offline checks for the single owner download page (E8): merge, dedupe, cache removal,"""
-import hashlib, json, re, tempfile, unittest
+import hashlib, json, os, re, tempfile, unittest
 from pathlib import Path
 from unittest import mock
 from fixture import modops
@@ -92,6 +92,9 @@ class OwnerDownloadPageTests(unittest.TestCase):
             required=[{"name": "<script>alert(1)</script>", "kind": "nexus", "modid": 5, "fileid": 6, "archive": '"><img src=x onerror=alert(2)>'}],
             compat_candidates=[{"status": "MASTERLIST_URL_ONLY", "nexus_modid": 7, "trigger_plugin": "<b>X</b>.esp", "url_text": ["javascript:alert(3)", '"><svg onload=alert(4)>'], "patch_for": ['"><i>'], "patch_plugins": []}],
             needs_fomod_pin=[{"modid": 8, "fileid": 9, "name": "<u onclick=alert(5)>"}], cache_roots=[]))
+        self.assertTrue(re.search(r"ol a:link,ol a:visited,\.todo\{[^}]*background:#0b57d0", t1) and re.search(r"ol li\.done a:link,ol li\.done a:visited,\.done\{[^}]*background:#e6f4ea", t1)
+                        and all(k in t1 for k in ('"dbw-owner-click-v2"', 'id="dbw-reset"', 'id="dbw-hide"', 'id="dbw-q"', '<script id="dbw-click">', 'class="unmark"', "auxclick")) and "dbw-click" not in t3 and 'id="dbw-bar"' not in t3)
+        self.assertEqual([(100 + i, 200 + i) for i in range(5, 30)], [(e["modid"], e["fileid"]) for e in modops_add.pending_nexus_click_entries(self._write(t1))])
         self.assertTrue(all(n not in esc for n in ("<script>", "<img", "<svg", "<b>", "<i>", "<u ", 'href="javascript')) and "&lt;script&gt;" in esc)
         self.assertTrue(all(h.startswith("https://www.nexusmods.com/skyrimspecialedition/mods/") for h in re.findall(r'href="([^"]+)"', esc)))
         opt = [{"name": "Beta 4K", "modid": 53, "fileid": 73, "archive": "beta-4k.7z"}]
@@ -112,6 +115,29 @@ class OwnerDownloadPageTests(unittest.TestCase):
         self.assertEqual({(50, 70), (51, 71)}, {(e["modid"], e["fileid"]) for e in modops_add.pending_nexus_click_entries(page)})
         owner.write_page_with_state(ctx, [], optional=[])
         self.assertNotIn("optional 4K", page.read_text(encoding="utf-8"))
+
+    def test_extensionless_browser_archive_magic_bytes_moved_with_type(self):
+        browser = self.root / "browser"
+        browser.mkdir()
+        z, s, note, part = browser / "3f2a-uuid", browser / "9b1c-uuid", browser / "note", browser / "x.7z.crdownload"
+        for p, data in ((z, b"PK\x03\x04zip body"), (s, b"7z\xbc\xaf\x27\x1c7z body"), (note, b"plain"), (part, b"7z\xbc\xaf\x27\x1c")): p.write_bytes(data)
+        self.assertEqual([".zip", ".7z", "", "", ".rar", ""], [modops._archive_ext(p) for p in (z, s, note, part, browser / "a.RAR", browser / "missing")])
+        hits = {modops.md5(z): [{"modId": 11, "fileId": 21}], modops.md5(s): [{"modId": 12, "fileId": 22}]}
+        class Ctx:
+            downloads, download_cache, mo2 = self.downloads, None, self.root / "mo2"
+        with mock.patch.dict(os.environ, {"MODOPS_BROWSER_DOWNLOADS": str(browser)}), mock.patch.object(modops, "nexus_hash_batch", side_effect=lambda vs: {d: hits.get(d, []) for d in vs}):
+            got = modops.resolve_nexus(Ctx(), [_nexus("Zed", 11, 21, "zed.zip"), _nexus("Sev", 12, 22, "sev.7z")], wait_seconds=0)
+        self.assertEqual(({"Zed": self.downloads / "3f2a-uuid.zip", "Sev": self.downloads / "9b1c-uuid.7z"}, False, False, True),
+                         (got, z.exists(), s.exists(), note.exists()))
+        with mock.patch.dict(os.environ, {"MODOPS_BROWSER_DOWNLOADS": ""}):  # a TEMP downloads dir never scans host drives
+            self.assertEqual([Path.home() / "Downloads"], modops._browser_download_dirs(Ctx()))
+        locked, acl, real_is_dir, real_iterdir = Path("L:/locked"), Path(str(browser)), Path.is_dir, Path.iterdir
+        is_dir = lambda p: (_ for _ in ()).throw(PermissionError("BitLocker locked")) if p == locked else real_is_dir(p)
+        iterdir = lambda p: (_ for _ in ()).throw(PermissionError("ACL denied")) if p == acl else real_iterdir(p)
+        (self.downloads / "ok.7z").write_bytes(b"7z")
+        with mock.patch.object(modops, "_browser_download_dirs", return_value=[locked, acl]), mock.patch.object(Path, "is_dir", is_dir), mock.patch.object(Path, "iterdir", iterdir):
+            self.assertEqual([self.downloads, acl], modops._watch_folders(Ctx()))
+            self.assertIn(self.downloads / "ok.7z", list(modops._nexus_watch_files(Ctx())))
 
     def _write(self, text):
         p = self.downloads / "probe-page.html"

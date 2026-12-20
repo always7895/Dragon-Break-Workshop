@@ -463,11 +463,12 @@ def native_perf(reply):
     keys = ("perf_frames", "perf_seconds", "perf_median_fps", "perf_p1_low_fps", "perf_avg_fps", "perf_max_frame_ms")
     return {k[5:]: reply[k] for k in keys} if isinstance(reply, dict) and reply.get("ok") is True and all(_num(reply.get(k)) for k in keys) else None
 def perf_floors(frame_generation): return (PERF_FG_MEDIAN_FPS_MIN, PERF_FG_P1_LOW_FPS_MIN) if frame_generation is True else (PERF_MEDIAN_FPS_MIN, PERF_P1_LOW_FPS_MIN)
-def _frame_failure(frames, median, frame_generation):
+def _frame_failure(frames, median, frame_generation, *, avg=None):
     median_min, low_min = perf_floors(frame_generation)
     if median < median_min: return "PERF_MEDIAN_FPS_BELOW_%d" % median_min
+    if _num(avg := avg if _num(avg) else frames.get("avg_fps")) and avg > median_min: return None  # sustained average: isolated loading spikes are report-only
     if frames["p1_low_fps"] < low_min: return "PERF_P1_LOW_FPS_BELOW_%d" % low_min
-    return ("PERF_HITCH_ABOVE_%dMS" % PERF_HITCH_MAX_MS) if frames["max_frame_ms"] > PERF_HITCH_MAX_MS else None
+    return ("PERF_HITCH_ABOVE_%dMS" % PERF_HITCH_MAX_MS) if frames["max_frame_ms"] > PERF_HITCH_MAX_MS else ("PERF_MEDIAN_FPS_BELOW_%d" % median_min) if _num(avg) and avg < median_min else None
 def evaluate_perf(frames, monitor, active=None, frame_generation=None):
     median_min, low_min = perf_floors(frame_generation)
     out = {"status": "UNVERIFIED", "reason": "PERF_NOT_RUN", "target_seconds": PERF_SECONDS_TARGET, "frame_generation": frame_generation,
@@ -476,12 +477,14 @@ def evaluate_perf(frames, monitor, active=None, frame_generation=None):
     base, peak = monitor.baseline_mib, monitor.peak_mib
     out.update(frame_time=dict(frames), vram={"baseline_mib": base, "peak_mib": peak, "samples": monitor.samples, "delta_mib": (peak - base) if base is not None and peak is not None else None})
     if frames.get("seconds", 0) < PERF_MIN_SECONDS: return dict(out, reason="PERF_SAMPLE_TOO_SHORT")
-    median = frames["median_fps"]
+    median, avg = frames["median_fps"], frames.get("avg_fps")
+    if isinstance(active, dict) and _num(active.get("avg_fps")) and active.get("frames"): avg = min(avg, active["avg_fps"]) if _num(avg) else active["avg_fps"]
     if isinstance(active, dict) and _num(active.get("median_fps")) and active.get("frames"):
         out["median_fps_active"] = active["median_fps"]
         median = min(median, active["median_fps"])
-    out["median_fps_gated"] = median
-    failure, delta = _frame_failure(frames, median, frame_generation), out["vram"]["delta_mib"]
+    out.update(median_fps_gated=median, **({"avg_fps_gated": avg} if _num(avg) else {}))
+    failure, delta = _frame_failure(frames, median, frame_generation, avg=avg), out["vram"]["delta_mib"]
+    if not failure and (frames["p1_low_fps"] < low_min or frames["max_frame_ms"] > PERF_HITCH_MAX_MS): out["spike_exempted"] = True
     if failure: out.update(status="FAIL", reason=failure)
     elif delta is None: out["reason"] = "PERF_VRAM_UNAVAILABLE"
     elif delta >= PERF_VRAM_DELTA_MAX_MIB: out.update(status="FAIL", reason="PERF_VRAM_DELTA_ABOVE_27GB")
@@ -494,7 +497,7 @@ def evaluate_vista_perf(frames, locked, frame_generation=None):
     if frames is None or not frames.get("frames"): return dict(out, reason="PERF_VISTA_SAMPLE_UNAVAILABLE")
     out["frame_time"] = dict(frames)
     if frames.get("seconds", 0) < PERF_VISTA_MIN_SECONDS: return dict(out, reason="PERF_VISTA_SAMPLE_TOO_SHORT")
-    failure = _frame_failure(frames, frames["median_fps"], frame_generation)
+    if not (failure := _frame_failure(frames, frames["median_fps"], frame_generation)) and (frames["p1_low_fps"] < perf_floors(frame_generation)[1] or frames["max_frame_ms"] > PERF_HITCH_MAX_MS): out["spike_exempted"] = True
     out.update(status="FAIL" if failure else "PASS", reason=failure.replace("PERF_", "PERF_VISTA_", 1) if failure else "PERF_VISTA_GATES_MET")
     return out
 def merge_vista(perf, vista):

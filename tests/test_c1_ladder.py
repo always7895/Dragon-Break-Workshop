@@ -2,6 +2,7 @@
 import unittest, tempfile, pathlib  # noqa: E401
 import fixture  # noqa: F401
 import modops_c1 as c1
+import json, modops_stability as stability, test_smoke_tune as _tune  # noqa: E401
 KEYS = ("whiterun", "riften", "windhelm")
 vistas = lambda median, status="PASS": [{"key": k, "status": status, "reason": "R", "frame_time": {"median_fps": median}} for k in KEYS]
 world = lambda median, fg=True, status="PASS", wstatus="PASS": {"status": wstatus, "reason": "X", "c1": {"fg": fg, "vistas": vistas(median, status)}}
@@ -71,3 +72,15 @@ class LadderTests(unittest.TestCase):
         c1.write_json(d / "modops-c1.json", c1.run_ladder(cfg, run=(ladder := Ladder({"ultra": 75}, {"ultra": 70})).run, apply=ladder.apply, save=lambda r: None, readback=lambda: {"status": "PASS"}))
         got = [(f["to"], f["fg"]) for f in (c1.demote(d, w, applied.append, cfg) for _ in range(2))] + [c1.demote(d, dict(w, reason="PERF_HITCH_ABOVE_100MS"), applied.append, cfg)]
         self.assertEqual(([("ultra", 1), ("ultra-gi", 0)], None, 2, ("UNVERIFIED", {})), (got[:2], got[2], len(applied), (lambda r: (r["status"], r["vistas"]))(c1.read_json(d / "modops-c1.json"))))
+        spiky = lambda **ft: dict(w, perf={"frame_time": {"p1_low_fps": 20.6, **ft}})  # loading spikes under a sustained average > 30 FPS never demote
+        self.assertEqual([None, None, "shadows", "high"], [(c1.demote(d, spiky(**ft), applied.append, cfg) or {}).get("to") for ft in ({"avg_fps": 89.3, "median_fps": 93.1}, {"avg_fps": 31.0}, {"avg_fps": 30.0, "median_fps": 93.1}, {})])
+    def test_theos_render_pipeline_tune(self):
+        t = _tune.TuneSmoke("test_ngio_ied_oar_and_quickloot_files")
+        t.setUp()
+        self.addCleanup(t.doCleanups)
+        ini = t.add_mod("TRP", {"TheosRenderPipeline.dll": b"fixture", "TheosRenderPipeline.ini": "[FrameGeneration]\nEnabled=false\n", "TheosRenderPipeline/Lang/zh-TW.ini": ""}) / "TheosRenderPipeline.ini"
+        stability.tune(t.ctx, hardware=t.hardware)
+        cs, text = json.loads(t.cs.read_text(encoding="utf-8"))["Upscaling"], ini.read_text(encoding="utf-8")
+        self.assertEqual((0, False, False, 3), tuple(cs[k] for k in ("frameGenerationMode", "reflexLowLatencyMode", "reflexLowLatencyBoost", "upscaleMethod")))
+        self.assertTrue(all(f"{k} = {v}" in text for k, v in (("Enabled", "true"), ("NeuralRenderingEnabled", "true"), ("ReflexMode", 2), ("ToggleOverlay", "0x79"), ("Language", "zh-TW"))), text)
+        self.assertEqual("PASS", stability.readback(t.ctx, hardware=t.hardware)["status"])

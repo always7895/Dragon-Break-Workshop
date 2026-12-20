@@ -16,7 +16,8 @@ OWNER_CLICK_STATE = ".modops-owner-click-state.json"
 OWNER_CLICK_GROUPS = (("required", "Required for go"), ("compat", "Compatibility patches"), ("4k", "4K texture upgrades"))
 _GROUP_RANK = {k: i for i, (k, _) in enumerate(OWNER_CLICK_GROUPS)}
 _VERIFIED = {}
-_STYLE = '<style>body{font:15px/1.6 system-ui,"Microsoft JhengHei",sans-serif;max-width:1100px;margin:1.5em auto;padding:0 1.2em;color:#1f2328;background:#fafbfc}ol li{margin:.55em 0;padding:.25em .4em;border-radius:6px}ol a:link,.todo{display:inline-block;background:#0b57d0;color:#fff;border:2px solid #0b57d0;border-radius:6px;padding:2px 10px;text-decoration:none;font-weight:600}ol a:visited,.done{display:inline-block;background:#e6f4ea;color:#5f6368;border:2px solid #81c995;border-radius:6px;padding:2px 10px;text-decoration:none;font-weight:500}ol a:hover{filter:brightness(.93)}</style>'  # :visited marks clicked links without any script
+_STYLE = '<style>body{font:15px/1.6 system-ui,"Microsoft JhengHei",sans-serif;max-width:1100px;margin:1.5em auto;padding:0 1.2em;color:#1f2328;background:#fafbfc}ol li{margin:.55em 0;padding:.25em .4em;border-radius:6px}ol a:link,ol a:visited,.todo{display:inline-block;background:#0b57d0;color:#fff;border:2px solid #0b57d0;border-radius:6px;padding:2px 10px;text-decoration:none;font-weight:600}ol li.done a:link,ol li.done a:visited,.done{display:inline-block;background:#e6f4ea;color:#3c4043;border:2px solid #81c995;border-radius:6px;padding:2px 10px;text-decoration:line-through;font-weight:500}ol a:hover{filter:brightness(.93)}.unmark{display:none;margin-left:6px}ol li.done .unmark{display:inline-block}#dbw-bar{position:sticky;top:0;background:#fafbfc;padding:.4em 0}</style>'  # :visited looks unclicked: browser history from older pages must not fake a click
+_CLICK_JS = '(function(){var K="dbw-owner-click-v2",S={},g=function(x){return document.getElementById(x)},L=[].slice.call(document.querySelectorAll("ol li"));try{var v=JSON.parse(localStorage.getItem(K)||"{}");if(v&&typeof v==="object"&&!Array.isArray(v))S=v}catch(e){}g("dbw-hide").checked=S["#hide"]===1;function upd(){var n=0,h=g("dbw-hide").checked,q=g("dbw-q").value.toLowerCase();L.forEach(function(li){var a=li.querySelector("a"),on=!!(a&&S[a.href]===1);li.classList.toggle("done",on);n+=on?1:0;li.style.display=(h&&on)||(q&&li.textContent.toLowerCase().indexOf(q)<0)?"none":""});g("dbw-prog").textContent="本輪已點選 "+n+" / "+L.length}function mark(a,on){if(on)S[a.href]=1;else delete S[a.href];try{localStorage.setItem(K,JSON.stringify(S))}catch(e){}upd()}L.forEach(function(li){var a=li.querySelector("a"),b=li.querySelector(".unmark");if(!a)return;a.addEventListener("click",function(){mark(a,true)});a.addEventListener("auxclick",function(e){if(e.button===1)mark(a,true)});if(b)b.addEventListener("click",function(){mark(a,false)})});g("dbw-reset").addEventListener("click",function(){S={};try{localStorage.removeItem(K)}catch(e){}upd()});g("dbw-hide").addEventListener("change",function(){if(g("dbw-hide").checked)S["#hide"]=1;else delete S["#hide"];try{localStorage.setItem(K,JSON.stringify(S))}catch(e){}upd()});g("dbw-q").addEventListener("input",upd);upd()})()'
 _COMPAT_KEYS = ("status", "file_check", "patch_check", "needs_pin", "nexus_modid", "file_id", "file_name", "patch_plugins", "patch_for", "trigger_plugin", "url_text")
 def modid_bad(mid): return mid < 1
 def _exact_id(value): return type(value) is int and value > 0
@@ -260,13 +261,13 @@ def owner_click_plan(*, required=(), optional_4k=(), compat_candidates=(), needs
 def _item(row, extra=""):
     attr = f' data-group="{row["group"]}"' if row["group"] != "required" else ""
     name = html.escape(f"{row['mod_name']} ({row['file_name']})", quote=False)
-    return f'<li{attr}><a href="{_esc(row["url"])}" target="_blank" rel="noopener noreferrer">{name}</a> — click Files / Slow Download{extra}</li>'
+    return f'<li{attr}><a href="{_esc(row["url"])}" target="_blank" rel="noopener noreferrer">{name}</a> — click Files / Slow Download{extra} <button class="unmark" type="button">取消標記</button></li>'
 def render_owner_download_html(plan):
     counts, overall = plan["counts"], plan["overall"]
     out = ['<!doctype html>', '<html lang="en"><meta charset="utf-8">']
     if max(overall["total"], counts["download_rows"]) > 25: out.append('<meta http-equiv="refresh" content="30">')
     out += ['<title>Dragon Break Workshop — manual Nexus downloads</title>', _STYLE, '<h1>Download each Nexus archive yourself</h1>', '<p>These are exact file pages. This tool never initiates a Nexus website download.</p>', f'<p>Overall: {overall["done"]}/{overall["total"]} done; {overall["needed"]} needed. {overall["done"]} archive(s) arrived (MD5 verified) from the cache or downloads; they need no click.</p>']
-    if counts["download_rows"]: out.append('<p class="legend">點擊狀態提示：<span class="todo">深藍實心按鈕 ＝ 尚未點擊</span> <span class="done">淺綠淡灰框 ＝ 已點擊過（瀏覽器自動記憶，重整或重建頁面皆不消失）</span> — 下載完成的壓縮包經 MD5 驗證後會自動收入並從清單移除。</p>')
+    if counts["download_rows"]: out.append('<div id="dbw-bar"><span id="dbw-prog" role="status"></span> <input id="dbw-q" type="search" placeholder="搜尋模組..." aria-label="搜尋模組"> <label><input id="dbw-hide" type="checkbox"> 隱藏本輪已點選</label> <button id="dbw-reset" type="button">重設全部為未點選</button></div><p class="legend">點擊狀態提示：<span class="todo">深藍實心按鈕 ＝ 尚未點擊</span> <span class="done">淺綠刪除線 ＝ 本輪已點擊（只記錄在本頁的瀏覽器儲存，不看瀏覽紀錄；可按「取消標記」或「重設」）</span> — 下載完成的壓縮包經 MD5 驗證後會自動收入並從清單移除。</p>')
     required = plan["groups"]["required"]
     if not required: out.append('<p>Nothing to click.</p>')
     elif len(required) <= 25: out += ['<ol>'] + [_item(r) for r in required] + ['</ol>']
@@ -290,7 +291,7 @@ def render_owner_download_html(plan):
         out.extend(f'<li>{_esc(r["name"])} — <code>{_esc(r["url"])}</code></li>' for r in plan["needs_fomod_pin"])
         out.append('</ul>')
     out.extend(f'<p><small>{_esc(n)}</small></p>' for n in plan["caveats"])
-    out.append('</html>')
+    out.append((f'<script id="dbw-click">{_CLICK_JS}</script>\n' if counts["download_rows"] else "") + '</html>')
     return "\n".join(out) + "\n"
 def _legacy_redirect(target):
     return f'<!doctype html>\n<html lang="en"><meta charset="utf-8">\n<title>Moved: manual Nexus downloads</title>\n<meta http-equiv="refresh" content="0; url={_esc(target)}">\n<p>This list moved to <a href="{_esc(target)}">{_esc(target)}</a>.</p>\n'

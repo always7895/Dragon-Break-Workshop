@@ -461,6 +461,17 @@ class Mo2ErrorDialogGuard(unittest.TestCase):
         with stability.mo2_dialog_guard(proc, interval=0.001, close_fn=closer): self.assertTrue(done.wait(5))
         self.assertTrue(2 <= len(calls) <= 3 and set(calls) == {77})
         self.assertLessEqual(stability.mo2_dialog_guard.__wrapped__.__kwdefaults__["interval"], 0.25)  # error box gone within 250 ms
+    def test_guard_sweeps_sibling_mo2_pids(self):
+        class Proc(subprocess.Popen):  # a real Popen type without a child process
+            pid, _child_created, poll = 77, False, lambda self: 0  # secondary IPC exited before the first tick
+        swept, hit = [], threading.Event()
+        def close(pid):
+            swept.append(pid)
+            if {77, 88} <= set(swept): hit.set()
+        with mock.patch.object(stability.os, "name", "nt"), mock.patch.object(stability, "_tasklist_pids", return_value={88}), mock.patch.object(stability, "close_mo2_error_dialogs", side_effect=close):
+            with stability.mo2_dialog_guard(Proc.__new__(Proc), interval=0.001):  # swept while launch still waits inside the guard
+                self.assertTrue(hit.wait(5))
+                self.assertLessEqual({77, 88}, set(swept))
 
 if __name__ == '__main__':
     unittest.main()

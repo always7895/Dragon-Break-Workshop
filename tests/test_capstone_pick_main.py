@@ -40,5 +40,13 @@ class PickMainSupplements(unittest.TestCase):
         self.assertEqual(3, self.pick(files))
 
 
+    def test_4k_rejects_reduced_and_low_res_variants(self):
+        for low in ("Trees Reduced", "Trees with low-res-textures", "Trees Mid Quality Pack", "Trees x1024", "Trees 512", "Trees FPS Boost", "Trees Downscaled 1K"):
+            self.assertEqual(2, self.pick(mains((1, low), (2, "Trees Main")), "4K"), low)
+        self.assertEqual(3, self.pick(mains((3, "Trees 4K Cubemaps"), (4, "Trees Lite")), "4K"))
+        self.assertTrue(all(src._LOW_4K.search(n) for n in ("Skyrim with low res", "Low_Res_Textures", "Mid-Quality-Pack", "FPS-Boost", "x1024")))
+        self.assertFalse(any(src._LOW_4K.search(n) for n in ("Lowres Rocks", "Trees 4K", "Version 5120", "Cubemaps")))
+
+
 if __name__ == "__main__":
     unittest.main()

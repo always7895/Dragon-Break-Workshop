@@ -6,7 +6,9 @@ class NexusManualAndFileIdSmoke(FakeMO2, unittest.TestCase):
     def test_click_page_md5_fileid_and_wait_page(self):
         row = self.entry("Target", kind="nexus", modid=12345, fileid=67890, archive="old-placeholder.bin")
         text = modops.nexus_click_page([row], self.base / "click.html").read_text(encoding="utf-8")
-        self.assertTrue("mods/12345?tab=files&amp;file_id=67890" in text and "Slow Download" in text and "<script" not in text.lower())
+        self.assertTrue("mods/12345?tab=files&amp;file_id=67890" in text and "Slow Download" in text and '<script id="dbw-click">' in text and text.lower().count("<script") == 1)
+        evil = modops.nexus_click_page([self.entry("Evil <script>alert(1)</script>", kind="nexus", modid=12346, fileid=67891, archive="evil.bin")], self.base / "evil.html").read_text(encoding="utf-8")
+        self.assertTrue(evil.lower().count("<script") == 1 and "<script>alert" not in evil.lower())
         unk = self.entry("Unknown", kind="nexus", modid=456, fileid=None, file_name="Foo Release", file_version="1.2")
         files = [{"fileId": 890, "name": "Foo Release", "version": "1.2"}, {"fileId": 891, "name": "Other", "version": "1.2"}]
         self.assertEqual((890, None), (modops.exact_nexus_file(unk, lambda mid: files)["fileid"], unk["fileid"]))

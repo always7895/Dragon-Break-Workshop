@@ -181,7 +181,7 @@ def _gql_category_mods(query_fn, category, *, term=None, count=40, calls=None, c
          + "{ nodes { modId name version updatedAt endorsements downloads status adultContent modCategory { name } summary } } }")
     if calls is not None: calls[0] += 1
     nodes = ((query_fn(q, {}) or {}).get("mods") or {}).get("nodes") or []
-    return (lambda ns: ns if raw else _published(ns))(nodes if isinstance(nodes, list) else [])  # raw: [] marks the end of paging
+    return (lambda ns: ns if raw else _published(ns))(nodes if isinstance(nodes, list) else [])  # raw: [] ends paging
 def _batched(keys, single, frag, pick, *, key, query_fn, calls, cap, sink=None):
     """One call per key through single, else 35 aliased GraphQL fragments per call, up to the call cap."""
     out, step = (sink if sink is not None else {}), 1 if single is not None else 35
@@ -209,13 +209,14 @@ def _tex_key(f, tier):
          + (-3 if tier == "1K" and hit("4k|8k", nv) else
             -2 if tier == "2K" and hit("4k|8k", nv) else
             -2 if tier == "4K" and hit("8k", nv) else
-            -2 if tier == "4K" and hit("1k|performance|lite") and not hit("4k") else
+            -4 if tier == "4K" and hit("1k|x1024|512|performance|lite|reduced|low[ _-]?res|mid[ _-]?quality|downscale|fps[ _-]?boost") and not hit("4k|cubemaps?") else
             3 if tier == "4K" and hit("4k") and not hit("1k|2k") else
             3 if tier == "2K" and hit("2k") and not hit("1k|4k") else
             3 if tier == "1K" and hit("1k|performance|lite") and not hit("2k") else
             1 if hit("2k") else 0))
     p = (2 if hit("no[ _-]?esps?|pluginless", nv) else 0) + (1 if hit("esl|espfe", nv) else 0)
     return t, p
+_LOW_4K = re.compile(r"(?i)(?<![a-z0-9])(?:with[-_ ]low[-_ ]res|low[-_ ]res[-_ ]textures?|mid[-_ ]quality[-_ ]pack|fps[-_ ]?boost|x1024|512)(?![a-z0-9])")
 _ADDON_MAIN = re.compile(  # supplements lose to the base main file
     r"(?i)\b(?:update|hotfix|fix(?:es)?|patch(?:es)?|add-?on|part\s*(?:[2-9]|\d{2,}|ii+|two|three|four)|after\s+main|meshes?\s+only|resources?|optional)\b")
 def _pick_main(files, texture_tier=None):
@@ -455,9 +456,9 @@ def curate_tier_batch(ctx, target_tier=2000, *, target_count=500, discover=True,
             quota_of = lambda r: max(1, int(r.get("quota", 1)))
             cats = [r for r in cfg.get("tier_expansion_categories", ()) if key_of(r) not in cache["exhausted"]]
             have = Counter(e.get("category") for e in existing if e.get("enabled", True))
-            cats.sort(key=lambda r: (have[r.get("category")] / quota_of(r), cache["offsets"].get(key_of(r), 0) / quota_of(r)))  # emptiest genre, then least-paged: no category starves
+            cats.sort(key=lambda r: (have[r.get("category")] / quota_of(r), cache["offsets"].get(key_of(r), 0) / quota_of(r)))  # no category starves
             qsum = sum(map(quota_of, cats)) or 1
-            explore = cap - reserve if cap > reserve else max(1, cap // 2)  # a short budget splits; call_budget reports it
+            explore = cap - reserve if cap > reserve else max(1, cap // 2)  # a short budget splits
             for row in cats:
                 if calls[0] >= explore or sum(eligible(int(k), r) and "has_contents" not in r for k, r in pool.items()) >= nx_target * 2: break
                 key, quota, made = key_of(row), quota_of(row), calls[0]
@@ -479,9 +480,10 @@ def curate_tier_batch(ctx, target_tier=2000, *, target_count=500, discover=True,
             try: _batch_mod_files(f_need, query_fn=qfn, files_fn=files_fn, calls=calls, cap=f_cap, sink=fm)
             except modops.ModopsError as exc: rate_limited = _rate_limited(exc)
             for m in (m for m in f_need if m in fm):
-                if (ch := _pick_main(fm[m], texture_tier)):
-                    pool[str(m)].update(fileid=ch["fileId"], file_name=str(ch.get("name") or ""), file_version=ch.get("version"))
-                else: pool[str(m)].update(fileid=None, rejected_reason="NO_MAIN_FILE")
+                cn = str((ch := _pick_main(fm[m], texture_tier) or {}).get("name") or "")
+                if not ch or texture_tier == "4K" and _LOW_4K.search(f"{pool[str(m)]['name']} {cn}") and not re.search(r"(?i)4k|cubemap", cn):
+                    pool[str(m)].update(fileid=None, rejected_reason="LOW_RES_FOR_4K" if ch else "NO_MAIN_FILE")
+                else: pool[str(m)].update(fileid=ch["fileId"], file_name=cn, file_version=ch.get("version"))
         picked = [m for m in order if pool[str(m)].get("fileid")] if nx_target > 0 else []
         if not rate_limited:
             need = [] if (rem2 := nx_target - _ready_count()) <= 0 else [(m, pool[str(m)]["fileid"]) for m in picked if "has_contents" not in pool[str(m)]][:max(rem2 * 2, rem2 + 40)]
@@ -530,7 +532,7 @@ def curate_tier_batch(ctx, target_tier=2000, *, target_count=500, discover=True,
         if not _pin_ok(pref := r.get("preferred_source")):  # only verified pins are cached
             r.pop("preferred_source", None)
             if _pin_ok(pref := resolve_preferred_source(entry, mirrors=mirrors, github_fn=github_fn, http_json=http_json)): r["preferred_source"] = pref
-        if _pin_ok(pref) and not modops.version_newer(ver, pref["tag"]):  # a pinned mirror no older than Nexus installs unattended
+        if _pin_ok(pref) and not modops.version_newer(ver, pref["tag"]):  # pinned, >= Nexus: unattended
             mir_auto += 1
             entry.update(kind=pref["kind"], preferred_source=PREFERRED, auto_download=True, version=pref["tag"],
                          **{k: pref[k] for k in ("repo", "tag", "archive", "url", "sha256", "platform") if pref.get(k) is not None})
@@ -809,7 +811,7 @@ def discover_renewal_spec(ctx, *, discover=False, save_mode="active_save", slots
                 if hit := cached(item.get("modid"), item.get("fileid")): item.setdefault("archive", hit.name)
                 if discover and (pref := resolve_preferred_source(item, mirrors=mirrors, github_fn=github_fn)).get("sha256"):  # pinned only: auto
                     item.update({k: pref[k] for k in ("repo", "tag", "archive", "url", "sha256") if pref.get(k) is not None}, preferred_source=PREFERRED)
-                elif discover and pref.get("archive") and not item.get("modid"):  # GitHub-only: the owner-clicked asset reaches _locate_archive
+                elif discover and pref.get("archive") and not item.get("modid"):  # GitHub-only: owner click
                     item.update({k: pref[k] for k in ("tag", "archive") if pref.get(k) is not None})
                 cands.append(_cand_from_entry(item, cid, quality_tier=kc.get("quality_tier", 2),
                              supersedes=kc.get("supersedes", ()), save_safe=ssafe, pin_verified=is_pinned(item)))
@@ -840,7 +842,7 @@ def discover_renewal_spec(ctx, *, discover=False, save_mode="active_save", slots
     if discover:
         from modops_sort import entry_category
         seen_names, stale = {str(m.get("name", "")).casefold() for sl in slots.values() for m in sl["candidates"]}, []
-        seen_names |= {str(r).casefold() for x in existing for r in x.get("requires", ())}  # a depended-upon incumbent is never displaced
+        seen_names |= {str(r).casefold() for x in existing for r in x.get("requires", ())}  # keep depended-upon incumbents
         for e in existing:
             if e.get("patch_for") or type(e.get("modid")) is not int or str(e.get("name", "")).casefold() in seen_names: continue
             try:
