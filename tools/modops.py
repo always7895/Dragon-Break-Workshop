@@ -1272,13 +1272,23 @@ def resolve_nexus(ctx: Context, entries, wait_seconds=None, excluded=(), *, on_r
         if write_page: write_owner_click_page(ctx, entries, resolved)
         return finish_all()
     store_rows, known_md5 = cache_index(store) if store is not None else {}, {}
-    for row in (row for row in store_rows.values() if isinstance(row, dict) and row.get("kind") == "nexus" and isinstance(row.get("md5"), str) and re.fullmatch(r"[0-9a-f]{32}", row["md5"])):
-        with contextlib.suppress(KeyError, TypeError, ValueError): known_md5.setdefault(row["md5"], []).append({"modId": int(row["modid"]), "fileId": int(row["fileid"])})
+    for row in [*(r for r in store_rows.values() if isinstance(r, dict) and r.get("kind") == "nexus"), *entries]:
+        if isinstance(d := row.get("md5"), str) and re.fullmatch(r"[0-9a-f]{32}", d):
+            with contextlib.suppress(KeyError, TypeError, ValueError): known_md5.setdefault(d, []).append({"modId": int(row["modid"]), "fileId": int(row["fileid"])})
     pending_names, deadline, last_missing, last_page_missing, opened = {str(e.get("archive") or "").casefold() for rows in pending.values() for e in rows} - {""}, (time.monotonic() + wait_seconds) if wait_seconds is not None else None, None, None, False
+    pending_mids, dl_root, host_browser = {m for m, _ in pending}, ctx.downloads.resolve(), not os.environ.get("MODOPS_BROWSER_DOWNLOADS")
+    def live(k):  # a cached row whose file is unchanged on disk
+        with contextlib.suppress(OSError, ValueError, IndexError): return (st := Path((p := k.rsplit("|", 2))[0]).stat()).st_size == int(p[1]) and st.st_mtime_ns == int(p[2])
+    def save_cache():  # keep rows still in view or unchanged on disk: inventory_only must not drop browser rows
+        active = {ident for paths in archive_by_digest.values() for _, ident in paths if live(ident)}  # a moved archive leaves its old path
+        keep = [k for k in cache if k not in active and live(k)]
+        keep = active | set(keep[max(0, len(keep) + len(active) - 4096):])
+        write_json(cache_path, {k: v for k, v in cache.items() if k in keep})
     while len(resolved) < len(pending):
         archive_by_digest, changed = {}, False
         for path in (_nexus_watch_files(ctx, include_browser=False) if inventory_only else _nexus_watch_files(ctx)):
             if not _archive_ext(path) or str(path.resolve()).casefold() in excluded or not path.is_file(): continue
+            if host_browser and path.parent.resolve() != dl_root and not _in_cache(ctx, path) and path.suffix and path.name.casefold() not in pending_names and not ({int(x) for x in re.findall(r"-(\d+)(?=-|$)", path.stem)} & pending_mids): continue  # personal archives in ~/Downloads
             if isinstance((cache_row := store_rows.get(path.name) if _in_cache(ctx, path) else None), dict) and cache_row.get("kind") not in (None, "nexus"): continue
             if not (info := path.stat()).st_size: continue
             if (record := cache.get((identity := f"{path}|{info.st_size}|{info.st_mtime_ns}"))) is None:
@@ -1291,9 +1301,30 @@ def resolve_nexus(ctx: Context, entries, wait_seconds=None, excluded=(), *, on_r
                 continue
             if record.get("matches") is None and record["md5"] in known_md5: record["matches"], changed = known_md5[record["md5"]], True
             archive_by_digest.setdefault(record["md5"], []).append((path, identity))
-        for i in range(0, len((unknown := [d for d, paths in archive_by_digest.items() if cache[paths[0][1]].get("matches") is None])), 12):
-            for digest, rows in nexus_hash_batch(unknown[i:i + 12]).items():
-                for _, identity in archive_by_digest.get(digest, []): cache[identity]["matches"], changed = rows, True
+        if changed: save_cache()
+        try:
+            for i in range(0, len((unknown := [d for d, paths in archive_by_digest.items() if cache[paths[0][1]].get("matches") is None])), 12):
+                try: found = nexus_hash_batch(unknown[i:i + 12])
+                except ModopsError as exc:
+                    if "rate limited" not in str(exc).casefold(): raise
+                    import modops_nexus_api as nx  # GraphQL is rate limited: fail over to REST v1 with the MO2 key
+                    if (sec := nx.read_credential()) is not None:
+                        with sec:
+                            br, mc = nx.Breaker(), nx.MetaCache(Path(ctx.mo2) / "modops" / "nexus-meta.json" if getattr(ctx, "mo2", None) else None)
+                            for d in unknown[i:]:
+                                if not br.allow(): break
+                                try: rows = nx.md5_search(d, secret=sec, breaker=br, cache=mc)
+                                except nx.NexusApiError: break
+                                for _, ident in archive_by_digest.get(d, ()): cache[ident]["matches"], changed = rows, True
+                    if all(cache[archive_by_digest[d][0][1]].get("matches") is not None for d in unknown[i:]): break
+                    if wait_seconds == 0 or inventory_only:  # unresolved rows keep matches None: deferred, never quarantined
+                        print(f"[acquire] WARNING: {exc}; continuing with locally verified archives")
+                        break
+                    raise
+                for digest, rows in found.items():
+                    for _, identity in archive_by_digest.get(digest, []): cache[identity]["matches"], changed = rows, True
+        finally:
+            if changed: save_cache()
         for digest, paths in archive_by_digest.items():
             for archive, identity in paths:
                 if (not inventory_only and cache[identity].get("matches") == [] and archive.name.casefold() in pending_names and archive.parent.resolve() == ctx.downloads.resolve()):
@@ -1312,10 +1343,9 @@ def resolve_nexus(ctx: Context, entries, wait_seconds=None, excluded=(), *, on_r
                     shutil.move(str(archive), str(target))
                     archive = target
                     _req(md5(archive) == digest, f"{archive.name}: MD5 changed during download monitoring")
+                    cache[f"{archive}|{(ts := archive.stat()).st_size}|{ts.st_mtime_ns}"], changed = {"md5": digest, "matches": cache[identity]["matches"]}, True
                 for key in keys: record_ready(key, archive, digest)
-        if changed:
-            active = {ident for paths in archive_by_digest.values() for _, ident in paths}
-            write_json(cache_path, {k: v for k, v in cache.items() if k in active})
+        if changed: save_cache()
         missing = set(pending) - set(resolved)  # Nexus ToS section 11: no automated download, owner clicks only
         if missing != last_missing:
             print(f"[acquire] identified {len(resolved)}/{len(pending)} Nexus archives by MD5")

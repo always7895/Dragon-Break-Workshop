@@ -947,6 +947,45 @@ class AblationFailureModeRegressions(unittest.TestCase):
         with mock.patch.object(Path, "is_file", return_value=True), mock.patch.object(Path, "is_symlink", side_effect=PermissionError("locked")):
             self.assertEqual([], models.discover_launchers(roots=[Path("X:/locked")]))
 
+    def test_resolve_nexus_rate_limit_failover_cache_keep_and_personal_archive_skip(self):
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, True)
+        dl, br = tmp / "dl", tmp / "browser"
+        dl.mkdir(), br.mkdir()
+        ctx = SimpleNamespace(downloads=dl, download_cache=None, mo2=tmp / "mo2")
+        row = lambda mid, fid, arc: {"name": f"M{mid}-{fid}", "kind": "nexus", "modid": mid, "fileid": fid, "archive": arc}
+        cache = lambda: json.loads((dl / ".modops-nexus-cache.json").read_text(encoding="utf-8"))
+        limited = mock.patch.object(modops, "nexus_hash_batch", side_effect=modops.ModopsError("Nexus metadata API rate limited after bounded retries"))
+        env = mock.patch.dict(os.environ, {"MODOPS_BROWSER_DOWNLOADS": str(br)})
+        (a := br / "a.7z").write_bytes(b"7z\xbc\xaf\x27\x1c alpha")
+        sec, digest = nx.SecretBuffer(bytearray(b"k" * 20)), modops.md5(a)
+        with env, limited, mock.patch.object(nx, "read_credential", return_value=sec), mock.patch.object(nx, "md5_search", return_value=[{"modId": 5, "fileId": 6}]) as ms:
+            self.assertEqual({"M5-6": dl / "a.7z"}, modops.resolve_nexus(ctx, [row(5, 6, "a.7z")], wait_seconds=0, write_page=False))
+        self.assertEqual((digest, bytes(20), False), (ms.call_args.args[0], bytes(sec._buf), a.exists()))
+        self.assertEqual([[{"modId": 5, "fileId": 6}]], [v["matches"] for v in cache().values()])  # the old browser path is pruned
+        with env, mock.patch.object(modops, "nexus_hash_batch", side_effect=AssertionError("API")), mock.patch.object(nx, "md5_search", side_effect=AssertionError("API")):
+            self.assertEqual({"M5-6": dl / "a.7z"}, modops.resolve_nexus(ctx, [row(5, 6, "a.7z")], wait_seconds=0, write_page=False))
+        (b := dl / "b.7z").write_bytes(b"7z\xbc\xaf\x27\x1c beta")
+        with env, limited, mock.patch.object(nx, "read_credential", return_value=None):
+            with self.assertRaisesRegex(modops.ModopsError, "waiting for 1 manually clicked Nexus downloads"): modops.resolve_nexus(ctx, [row(7, 8, "b.7z")], wait_seconds=0, write_page=False)
+            self.assertEqual((True, {"md5": modops.md5(b), "matches": None}), (b.exists(), cache()[next(k for k in cache() if k.startswith(str(b)))]))
+            with self.assertRaisesRegex(modops.ModopsError, "rate limited"): modops.resolve_nexus(ctx, [row(7, 8, "b.7z")], wait_seconds=5, write_page=False)
+        b.unlink()
+        (ext := br / "ext.7z").write_bytes(b"7z\xbc\xaf\x27\x1c ext")
+        keep, gone = f"{ext}|{(s := ext.stat()).st_size}|{s.st_mtime_ns}", f"{br / 'gone.7z'}|5|1"
+        modops.write_json(dl / ".modops-nexus-cache.json", {**cache(), keep: {"md5": modops.md5(ext), "matches": []}, gone: {"md5": "0" * 32, "matches": []}})
+        (dl / "c.7z").write_bytes(b"7z\xbc\xaf\x27\x1c gamma")
+        with env, mock.patch.object(modops, "nexus_hash_batch", side_effect=lambda ds: {d: [] for d in ds}):
+            self.assertEqual({}, modops.resolve_nexus(ctx, [row(9, 9, "z.7z")], wait_seconds=0, inventory_only=True, write_page=False))
+        self.assertEqual((True, False, True), (keep in cache(), gone in cache(), any(k.startswith(str(dl / "c.7z")) for k in cache())))
+        for name, data in (("notes.zip", b"PK\x03\x04 personal"), ("CoolMod-777-1-0-1700000000.7z", b"7z\xbc\xaf\x27\x1c cool"), ("uuid-blob", b"7z\xbc\xaf\x27\x1c blob")): (br / name).write_bytes(data)
+        hits, notes = {modops.md5(br / "CoolMod-777-1-0-1700000000.7z"): [{"modId": 777, "fileId": 1}], modops.md5(br / "uuid-blob"): [{"modId": 777, "fileId": 2}]}, br / "notes.zip"
+        with mock.patch.dict(os.environ, {"MODOPS_BROWSER_DOWNLOADS": ""}), mock.patch.object(modops, "_browser_download_dirs", return_value=[br]), mock.patch.object(modops, "md5", wraps=modops.md5) as hashed, \
+                mock.patch.object(modops, "nexus_hash_batch", side_effect=lambda ds: {d: hits.get(d, []) for d in ds}) as q:
+            got = modops.resolve_nexus(ctx, [row(777, 1, "CoolMod-777-1-0-1700000000.7z"), row(777, 2, "x.7z")], wait_seconds=0, write_page=False)
+        self.assertEqual({"M777-1": dl / "CoolMod-777-1-0-1700000000.7z", "M777-2": dl / "uuid-blob.7z"}, got)
+        self.assertEqual((True, False, False), (notes.exists(), any(c.args[0] == notes for c in hashed.call_args_list), any(modops.md5(notes) in c.args[0] for c in q.call_args_list)))
+
 
 if __name__ == "__main__":
     unittest.main()
