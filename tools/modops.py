@@ -4459,8 +4459,8 @@ def run_go(args):
                 for name, (cand, payload_archive) in ((name, (cand, payload_archive)) for name, (cand, payload_archive) in list(waiting_arrivals.items()) if all(str(req).casefold() in ready_mods for req in cand.get("requires", ()))):
                     try: install_one(ctx, cand, payload_archive, replace=(ctx.mo2 / "mods" / cand["name"]).is_dir())
                     except ModopsError as exc:
-                        if not (progressive and (isinstance(exc, FomodEscalation) or "FOMOD yielded no files" in str(exc))): raise
-                        deferred_fomod.add(_log_ret(f"[install] DEFERRED FOMOD {name}: {exc}", name))
+                        if not (progressive and (isinstance(exc, FomodEscalation) or "FOMOD yielded no files" in str(exc) or int(cand.get("tier") or 1000) > __import__("modops_size").VERIFIED_MAX and any(s in str(exc) for s in ("duplicate archive path", "archive path case alias")))): raise
+                        deferred_fomod.add(_log_ret(f"[install] {'DEFERRED FOMOD' if isinstance(exc, FomodEscalation) or 'FOMOD' in str(exc) else 'DEFERRED'} {name}: {exc}", name))
                     else: ready_mods.add(name.casefold()) or installed_arrivals.add(name)
                     del waiting_arrivals[name]
                     changed = True

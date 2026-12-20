@@ -683,6 +683,31 @@ class Wave22GraphicsPerfTrpClickAndVfsGuardProperties(unittest.TestCase):
                 (p := Path(d) / name).write_bytes(data)
                 with self.subTest(name=name): self.assertEqual(want, modops._archive_ext(p))
 
+    def test_progressive_unverified_tier_defer_and_fomod_locks_positive_and_counterexamples(self):
+        src = inspect.getsource(modops.run_go)
+        cond = re.search(r"if not (\(progressive and .+\)): raise\n\s+deferred_fomod\.add", src).group(1)
+        dup, esc, sha = modops.ModopsError("a.zip: duplicate archive path"), modops.FomodEscalation({"step": "S1", "group_name": "G", "candidates": []}), modops.ModopsError("a.zip: SHA256 mismatch")
+        def deferred(progressive, tier, exc): return eval(cond, {**vars(modops), "progressive": progressive, "cand": {"tier": tier}, "exc": exc})
+        for prog, tier, exc, want in [(True, 2500, dup, True), (True, 1000, esc, True), (True, 1000, dup, False), (True, None, dup, False),
+                                      (True, 2500, sha, False), (True, 2500, modops.ModopsError("MD5 mismatch"), False), (False, 2500, dup, False), (False, 1000, esc, False),
+                                      (True, 1000, modops.FomodEscalation({"step": "Color Mismatch", "group_name": "G", "candidates": []}), True),
+                                      (True, 2500, modops.ModopsError("archive path case alias or file/directory collision"), True), (True, 2500, modops.ModopsError("Chooser: unrelated install failure"), False)]:
+            with self.subTest(progressive=prog, tier=tier, exc=str(exc)): self.assertIs(want, deferred(prog, tier, exc))
+        rules = json.loads((ROOT / "config/modops-rules.json").read_text(encoding="utf-8"))["fomod_locks"]
+        new = ["153681:731914", "73348:533426", "40257:159813", "86990:369994", "51346:544240", "4752:9860",
+               "23026:80502", "38760:152629", "87955:406311", "42033:169701", "68069:285646", "132984:615039"]
+        for key in new:
+            for step, lock in rules[key].items():
+                with self.subTest(key=key, step=step):
+                    self.assertRegex(lock["candidates_sha256"], r"^[0-9a-f]{64}$")
+                    self.assertTrue(lock["choice"] and len(set(lock["choice"])) == len(lock["choice"]))
+        slots = json.loads((ROOT / "config/renewal-slots.json").read_text(encoding="utf-8"))
+        self.assertIn("\\bMantella\\b", slots["exclude_patterns"])
+        self.assertTrue({"98631", "113445"} <= set(slots["blocked_modids"]))
+        pat, cat = re.compile(r"\bMantella\b", re.I), json.loads((ROOT / "config/modlist-catalog.json").read_text(encoding="utf-8"))["entries"]
+        self.assertEqual([], [e["name"] for e in cat if pat.search(e["name"])])
+        self.assertTrue(pat.search("Mantella - Bring NPCs to Life") and not pat.search("Mantellan Crux") and not pat.search("Amantella"))
+
     def test_vfs_guard_standalone_tools_and_obsolete_downscale_positive_and_counterexamples(self):
         tex = {"textures/x.dds": b"x"}
         def guard(mods):

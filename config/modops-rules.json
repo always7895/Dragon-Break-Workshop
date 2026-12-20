@@ -2927,6 +2927,147 @@
           "JS Knapsacks SE"
         ]
       }
+    },
+    "153681:731914": {
+      "Step1/Main installation": {
+        "candidates_sha256": "25807bc3f58364dec6e978f6f513ad1baf9d602517f4cec2f74ec1f639b9ea8a",
+        "choice": [
+          "Wood"
+        ]
+      },
+      "Step2/Shader installation": {
+        "candidates_sha256": "cc3add62c1afe0b1f2c49dfb282b38e6490875892834092a88a917f04c4b9f97",
+        "choice": [
+          "PBR"
+        ]
+      }
+    },
+    "73348:533426": {
+      "Step1/Hint Button Visual Selection": {
+        "candidates_sha256": "b823d72032a39c8e93a502a7f55fe22c85abe26983cbf9ca5f10134f2732bca4",
+        "choice": [
+          "Xbox360"
+        ]
+      }
+    },
+    "40257:159813": {
+      "Step1/Shields": {
+        "candidates_sha256": "cc51cc2de8c6e2818cf289667d0b7d84cfeed761070a11466cee7f552beef264",
+        "choice": [
+          "Banded",
+          "Dwarven",
+          "Ebony",
+          "Elven",
+          "Glass",
+          "Hide",
+          "Iron",
+          "Orcish",
+          "Stalhrim",
+          "Steel"
+        ]
+      }
+    },
+    "86990:369994": {
+      "Quality/Quality": {
+        "candidates_sha256": "d6a6da2b4c8dc5557577868071c9d9ecb266dcbe0e54b9a1748c50111aa5d797",
+        "choice": [
+          "High Quality"
+        ]
+      },
+      "Quality/Resolution": {
+        "candidates_sha256": "9800121d261c4ba229f5390c584ca0b4bb8ea5fbbd245e6fac439ca1331a47c3",
+        "choice": [
+          "4k"
+        ]
+      }
+    },
+    "51346:544240": {
+      "Installation/Compatiblity": {
+        "candidates_sha256": "c121f5d6ea5e11b10763c3084c3a7b747c6a3407e16b8610b1f2a084dda1b1b0",
+        "choice": [
+          "Dynamic Cubemaps"
+        ]
+      }
+    },
+    "4752:9860": {
+      "Options/Talos Statue": {
+        "candidates_sha256": "3c5ce04e9627a4a5ee51e7486862663231dbcc3610df0bc65b7c097f264cec38",
+        "choice": [
+          "High-Poly Statue"
+        ]
+      },
+      "Options/Weapon": {
+        "candidates_sha256": "9d04602bc052dc8a8fa8d9ce037aab12a1e726cb767378a28677b8d0c1d7955f",
+        "choice": [
+          "Steel Greatsword"
+        ]
+      }
+    },
+    "23026:80502": {
+      "Step1/Choose your Sound Mod": {
+        "candidates_sha256": "4febb8aa197fec442d871581f9636275e4d533b3290082360c484791ef2aa980",
+        "choice": [
+          "Vanilla"
+        ]
+      }
+    },
+    "38760:152629": {
+      "Install/Install everything": {
+        "candidates_sha256": "e217db3689d588690db879cd2c46b9345e6027bea3ac90b2af28ea843e0d7df4",
+        "choice": [
+          "All cubemaps"
+        ]
+      }
+    },
+    "87955:406311": {
+      "SWAPS/SWAP inis": {
+        "candidates_sha256": "f7e8a181000941d06dc967f7086a15bb6a8cfdd9069ea04c35177b4327004c66",
+        "choice": [
+          "Main Version"
+        ]
+      }
+    },
+    "42033:169701": {
+      "Step1/Main Files": {
+        "candidates_sha256": "2ecfa2b9cbb2cc78edb7d6670958d2227cd6988c7666f970282f0f23068ad8d0",
+        "choice": [
+          "Main Files"
+        ]
+      },
+      "Step1/Berry Brightnesss": {
+        "candidates_sha256": "d376965f2b6d5b3e541559a5b0042022e0053a639cb6a9956bf82b2c39538132",
+        "choice": [
+          "Brighter Berries"
+        ]
+      }
+    },
+    "68069:285646": {
+      "Pick Texture Quality/ Texture Options": {
+        "candidates_sha256": "85d26fbeab3c97439616591106241586bb129d6ea4412e7458c0d0bafda0a186",
+        "choice": [
+          "4k"
+        ]
+      },
+      "Fur Effect/Meshes": {
+        "candidates_sha256": "c8242ee630c12a79267801183d659a58c999a82c22c9b399c555fe719fc65abe",
+        "choice": [
+          "Fluffy Wolves(Recommended)"
+        ]
+      }
+    },
+    "132984:615039": {
+      "Vanilla or PBR/Choose one": {
+        "candidates_sha256": "39561ea5b75a9dbd0d8619f2347088bd249fb94c8d54c3852e150d9035f29846",
+        "choice": [
+          "PBR"
+        ]
+      },
+      "PBR/Choose color": {
+        "candidates_sha256": "99374d995b482ac030c28c2075c3a2207ec33a2dc99556053de9349d8f7119a5",
+        "choice": [
+          "Grey"
+        ]
+      }
     }
   }
 }
