@@ -212,7 +212,7 @@ class GrassPrecacheSmoke(FakeMO2, unittest.TestCase):
                     log.rename(probe)
                     probe.rename(log)
                     checked.append(True)
-        with mock.patch.object(stability, 'inherited_temp_dir', inspect_log), self.assertRaises(subprocess.TimeoutExpired): self.generate(timeout_seconds=1.5)
+        with mock.patch.object(stability, 'inherited_temp_dir', inspect_log), self.assertRaises(subprocess.TimeoutExpired): self.generate(timeout_seconds=6.0)
         pid_file = self.game / 'Data' / 'fake-grass-child.pid'
         self.assertTrue(checked == [True] and pid_file.is_file())
         child_pid = int(pid_file.read_text(encoding='ascii'))

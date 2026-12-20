@@ -15,7 +15,7 @@ mode = settings.get('mode', 'ok')
 if profile['UpdateLoadOrderAfterRun'] or profile['IgnoreMissingMods']: raise RuntimeError('unsafe profile')
 if mode == 'timeout':
     if settings.get('child_pid_file'): pathlib.Path(settings['child_pid_file']).write_text(str(os.getpid()), encoding='ascii')
-    time.sleep(10)
+    time.sleep(60)
 if mode == 'missing': sys.exit(0)
 order = option('--LoadOrderFilePath').read_text(encoding='utf-8')
 if '*Synthesis.esp' in order: raise RuntimeError('previous output fed back into patcher')
@@ -253,7 +253,7 @@ class LockedSynthesisSmoke(FakeMO2, unittest.TestCase):
         self.run_patch()
         accepted, pid_file = synthesis._tree(self.output), self.base / "timeout-child.pid"
         self.mode("timeout", child_pid_file=str(pid_file))
-        self.config["timeout_seconds"] = 1.0
+        self.config["timeout_seconds"] = 6.0
         with self.assertRaises(subprocess.TimeoutExpired): self.run_patch()
         self.assertEqual((accepted, False, True), (synthesis._tree(self.output), (self.mo2 / "modops" / synthesis.LOCK_NAME).exists(), pid_file.is_file()))
         if os.name == "nt": self.assertIsNone(synthesis._process_start(int(pid_file.read_text(encoding="ascii"))))

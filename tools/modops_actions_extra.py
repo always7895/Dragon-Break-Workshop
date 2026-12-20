@@ -10,8 +10,12 @@ def run_extra(sender, native, capture, *, health_check, window_state, clock=time
     def state(command="state"):
         checked()
         reply = native.request(command, guard=sender.guard)
-        if command != "state" and isinstance(reply, dict) and reply.get("ok") is not True and reply.get("in_combat") is True:
+        for retry in range(4 if command != "state" else 0):  # retry 0 is sleep-free; later retries wait for a CombatManager AI tick to drop wildlife aggro
+            if not isinstance(reply, dict) or reply.get("ok") is True or reply.get("in_combat") is not True: break
             native.request("combat_quiet", guard=sender.guard)
+            if retry:
+                checked()
+                sleep(0.4)
             reply = native.request(command, guard=sender.guard)
         if not isinstance(reply, dict) or reply.get("ok") is not True or reply.get("ready") is not True: raise RuntimeError("NATIVE_STATE_UNVERIFIED")
         return reply

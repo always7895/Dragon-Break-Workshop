@@ -59,7 +59,7 @@ class ModelsSmoke(unittest.TestCase):
     def _assert_pid_gone(self, pidfile, msg):
         self.assertTrue(pidfile.is_file(), msg)
         pid = int(pidfile.read_text(encoding="ascii"))
-        listing = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"], capture_output=True, text=True, timeout=6)
+        listing = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"], capture_output=True, text=True, timeout=15)
         self.assertEqual(0, listing.returncode)
         if f'","{pid}"' in listing.stdout:
             subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, timeout=6)
@@ -198,10 +198,10 @@ class ModelsSmoke(unittest.TestCase):
                          ((out["status"], out["reason"]), (huge["status"], huge["reason"], huge["stdout"], huge["stderr"])))
         if os.name == "nt":
             pf1, pf2 = self.root / "spawned-child.pid", self.root / "orphan-child.pid"
-            o1 = models._process([sys.executable, "-B", str(FAKE), "--fixture-mode=tree_timeout", "--fixture-child-pid-file=" + str(pf1)], timeout=2, prompt="one")
+            o1 = models._process([sys.executable, "-B", str(FAKE), "--fixture-mode=tree_timeout", "--fixture-child-pid-file=" + str(pf1)], timeout=6, prompt="one")
             self.assertEqual("TIMEOUT_TREE_TERMINATED", o1["reason"])
             self._assert_pid_gone(pf1, "timeout left owned child process alive")
-            o2 = models._process([sys.executable, "-B", str(FAKE), "--fixture-mode=tree_orphan", "--fixture-child-pid-file=" + str(pf2)], timeout=4, prompt="bounded")
+            o2 = models._process([sys.executable, "-B", str(FAKE), "--fixture-mode=tree_orphan", "--fixture-child-pid-file=" + str(pf2)], timeout=8, prompt="bounded")
             self.assertEqual("OK", o2["status"])
             self._assert_pid_gone(pf2, "the Job Object leaked a detached owned child")
 

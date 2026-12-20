@@ -116,6 +116,24 @@ class GrassWiringSmoke(FakeMO2, unittest.TestCase):
             counts[status] = len(calls)
         self.assertEqual((counts["SKIPPED"] + 1, counts["SKIPPED"] + 1), (counts["DONE"], counts["FAILED"]))
 
+    def test_generated_lod_defers_post_verify_grass_until_after_lod(self):  # a pre-LOD grass build would bind the pre-LOD conflict patch and Seasons INI
+        import modops_autogen
+        self.configure(enabled=False)
+        self.args.no_world_qa, real_failed = False, modops.post_verify_failed
+        for status, pending in (("DONE", ["DynDOLOD Output"]), ("FAILED", ["DynDOLOD Output"]), ("DONE", [])):
+            seen, reports, fails = [], [], []
+            with contextlib.ExitStack() as s:
+                for p in (mock.patch.object(modops, "_post_verify_grass", lambda *a, s=status: (seen.append(s), {"status": s})[1]), mock.patch.object(modops, "_lod_decision", lambda c, o: (True, "VERIFY passed")),
+                          mock.patch.object(modops_autogen, "autogen_lod", lambda *a, execute=True, **k: {"status": "NEEDS_GENERATION" if execute is False else "RAN"}),
+                          mock.patch.object(modops, "_post_verify_lod", lambda c, e, pend=pending: (seen.append("lod"), {"status": "CURRENT", **({"pending": pend} if pend else {})})[1]),
+                          mock.patch.object(modops, "finish_after_lod", lambda *a: 0), mock.patch.object(modops, "go_readback_failed", lambda c, o: False),
+                          mock.patch.object(modops, "final_english_report", lambda c: reports.append(c)), mock.patch.object(modops, "post_verify_failed", lambda c, w: (fails.append(w), real_failed(c, w))),
+                          contextlib.redirect_stdout(io.StringIO())):
+                    s.enter_context(p)
+                self.assertEqual(int(status == "FAILED"), self.run_go_mocked(lambda ctx, **kw: {"status": "NEEDS_PRECACHE"}))
+            self.assertEqual((["lod", status], 1, ["GRASS_FAILED"] if status == "FAILED" else []), (seen, len(reports), fails))
+            if fails: self.assertEqual("GRASS_FAILED", reports[-1]._go_report["post_verify_failure"])
+
     def test_go_rechecks_consumer_config_advisory_and_safety_errors(self):
         self.configure(timeout=251)
         plugins = self.profile / "plugins.txt"

@@ -28,7 +28,7 @@ PROFILE_INIS, PROFILE_LISTS = ("Skyrim.ini", "SkyrimPrefs.ini"), ("modlist.txt",
 QA_MOD_PREFIX, COC_TOOL = "ModOps QA - ", "modops_qa_coc"
 COC_MOD, COC_DLL, COC_LOG = QA_MOD_PREFIX + "ModOpsQACoc", "SKSE/Plugins/ModOpsQACoc.dll", "ModOpsQACoc.log"
 MAIN_MENU_SETTLE_S, MAIN_MENU_SIGNAL_WAIT_S = 1.0, 20.0
-PERF_RESUME_SETTLE_S = 0.12  # lets DWM drain PrintWindow readback frames before frame times are sampled again
+PERF_RESUME_SETTLE_S = 0.4  # lets DWM and BSResource drain PrintWindow/teleport frames before sampling
 QA_COC_ROOT = Path(__file__).resolve().parent / "qa_coc"
 QA_COC_SOURCE, QA_COC_BUILT_DLL = QA_COC_ROOT / "ModOpsQACoc.cpp", QA_COC_ROOT / "dist" / "ModOpsQACoc.dll"
 LEGACY_COC_MOD, LEGACY_COC_DLL, LEGACY_COC_INI = QA_MOD_PREFIX + "COC On Load", "SKSE/Plugins/CocOnLoad.dll", "SKSE/Plugins/CocOnLoad.ini"
@@ -3309,7 +3309,7 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
         state["phase"] = "walk"
         if visual_checks and not smoke and isinstance(res.get("combat_qa"), dict) and res["combat_qa"].get("groups"):
             if prepare_walk_perf(tune_refresh_hz, combat_dwm_hz, perf_request=perf_request, sender=sender, wait=wait, budget=native_budget, evidence=evidence): return
-            if PERF_RESUME_SETTLE_S > 0: time.sleep(PERF_RESUME_SETTLE_S)
+            if PERF_RESUME_SETTLE_S > 0: time.sleep(PERF_RESUME_SETTLE_S * (3 if subprocess.Popen is _REAL_POPEN else 1))
             perf_request("perf_start")
             perf_running = True
         walk = walk_phase(sender, walk_seconds, walk_check, stamp=since_launch, on_action=lambda name: state.update(walk_action=name), recovery=focus)

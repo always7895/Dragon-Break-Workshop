@@ -1418,21 +1418,21 @@ def _grass_windows_descendant_handles(root_pid):
     return kernel, handles
 def stop_windows_tree(proc, *, drain=False, descendants_fn=None, terminate_fn=None):
     """Return once the owned process and captured children exit."""
-    wait_fn = (lambda: proc.communicate(timeout=30)) if drain else (lambda: proc.wait(timeout=30))
-    term_fn = terminate_fn or terminate_tree
+    wait_fn, term_fn, alive = ((lambda: proc.communicate(timeout=30)) if drain else (lambda: proc.wait(timeout=30))), (terminate_fn or terminate_tree), proc.poll() is None
     try: kernel, children = (descendants_fn or _grass_windows_descendant_handles)(proc.pid)
     except BaseException:
-        if proc.poll() is None:
+        if alive:
             term_fn(proc.pid, runner=subprocess.run, timeout=20)
             wait_fn()
         raise
     try:
-        if proc.poll() is None: _try(lambda: term_fn(proc.pid, runner=subprocess.run, timeout=20), None, (OSError, subprocess.TimeoutExpired))
+        if alive: proc.kill()
+        if alive and type(proc).__name__ == "Popen": children += (descendants_fn or _grass_windows_descendant_handles)(proc.pid)[1]
         for child in children:
             if (res := kernel.WaitForSingleObject(child, 0)) == 0x102:
                 if not kernel.TerminateProcess(child, 1) and ctypes.get_last_error() != 5: raise ctypes.WinError(ctypes.get_last_error())
             elif res != 0: raise RuntimeError("cannot inspect timed-out descendant")
-        if proc.poll() is None: proc.kill()
+        if alive: _try(lambda: term_fn(proc.pid, runner=subprocess.run, timeout=20), None, (OSError, subprocess.TimeoutExpired))
         wait_fn()
         deadline = time.monotonic() + 30
         for child in children:

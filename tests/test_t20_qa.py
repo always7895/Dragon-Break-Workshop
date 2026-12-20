@@ -217,6 +217,20 @@ class ExtraActionOffline(unittest.TestCase):
         self.assertEqual("PASS", result["status"], result)
         self.assertIn("combat_quiet", native.commands)
         self.assertLess(native.commands.index("combat_quiet"), native.commands.index("bow", native.commands.index("bow") + 1))
+        for clear_on in (2, None):  # aggro that outlives one combat_quiet waits 0.4 s for the next AI tick; aggro stuck through 4 retries stays unverified
+            native, vclk, sleeps = ActionsExtraFakeNative(combat=True), [0.0], []
+            def request(command, base=native.request, native=native, clear_on=clear_on, **kw):
+                reply = base(command, **kw)
+                native.combat = native.combat or (command == "combat_quiet" and native.commands.count("combat_quiet") != clear_on)
+                return reply
+            native.request = request
+            value = extra.run_extra(ActionsExtraFakeSender(native), native, lambda l: {"path": f"fake/{l}.png"}, health_check=lambda: False, window_state=lambda: {"hung": False},
+                                    sleep=lambda s: (sleeps.append(s), vclk.__setitem__(0, vclk[0] + max(float(s or 0), 0.1))), clock=lambda: vclk[0])
+            healing, quiets = {row["name"]: row for row in value["groups"]}["restoration_healing"], native.commands.count("combat_quiet")
+            refused = sum(c in ("bow", "healing", "shout", "equip") for c in native.commands)
+            with self.subTest(clear_on=clear_on):
+                if clear_on: self.assertEqual(("PASS", "PASS", [0.4], 2), (value["status"], healing["status"], [s for s in sleeps if s == 0.4], quiets))
+                else: self.assertEqual(("UNVERIFIED", "UNVERIFIED", True, quiets * 3, refused * 4), (value["status"], healing["status"], "NATIVE_STATE_UNVERIFIED" in healing["reason"], sleeps.count(0.4) * 4, quiets * 5))
 
     def test_health_or_window_hang_never_sends_combat_input(self):
         for name, kw in (("health", {"health": lambda: True}), ("hung", {"hung": True})):

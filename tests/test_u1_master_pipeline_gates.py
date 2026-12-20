@@ -454,6 +454,8 @@ class FinalScanBeforeLaunchTests(unittest.TestCase):  # GAP-11
         fast = go[go.index("compared = compared_summary(ctx)"):go.index("go_second_go_marker(ctx, compared")]
         self.assertLess(fast.index("final_english_report(ctx)"), fast.index("run_one_game_stage(ctx, args, entries)"))
         self.assertEqual(2, go.count("final_english_report(ctx)"))
+        post = inspect.getsource(modops.post_lod_final_verify)
+        self.assertLess(post.index("final_english_report(ctx)"), post.index("run_one_game_stage(ctx, args, entries)"))
 
 
 class GrassFingerprintStabilityTests(FakeMO2, unittest.TestCase):  # GAP-12

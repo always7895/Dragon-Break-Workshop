@@ -2361,6 +2361,7 @@ def post_lod_final_verify(ctx, args, entries, capacity_fn):
         go_cht_fill(ctx)
         go_face_forward(ctx, entries)
         go_texture_refresh(ctx, entries)
+        final_english_report(ctx)  # GAP-11: refresh final-winner scan before the post-LOD launch
         _post_lod_gates(ctx, capacity_fn)
         go_deleted_records_gate(ctx)
     except ModopsError as exc:
@@ -4388,9 +4389,9 @@ def run_go(args):
     if not ctx.dry: _pending_autogen.disable_extra_dyndolod_resources(ctx, entries)
     tuning = None
     scale, grass_generation_error, grass_seen = load_json(ctx.catalogue).get("scale", {}), None, [None]
-    def refresh_grass(*, generate=False):
+    def refresh_grass(*, generate=False, force=False):
         nonlocal grass_generation_error
-        if (key := None if generate else _grass_memo_key(ctx)) is not None and key == grass_seen[0]: return None  # nothing grass_precache reads changed: the last check still stands
+        if (key := None if generate else _grass_memo_key(ctx)) is not None and not force and key == grass_seen[0]: return None  # nothing grass_precache reads changed: the last check still stands
         write_json(ctx.profile_dir / "modops-grass-status.json", {"status": "SKIPPED", "reason": "grass evidence refresh in progress", "runtime_evidence": "UNVERIFIED"})
         try:
             grass = grass_precache(ctx, execute=False)
@@ -4640,17 +4641,22 @@ def run_go(args):
     if go_readback_failed(ctx, outcome): return 1
     lod_result = grass_result = None
     if ctx._go_report["mode"] == "VERIFY":
-        if outcome == 0:
-            if (grass_result := _post_verify_grass(ctx, scale, grass_precache)).get("status") in ("DONE", "FAILED"): refresh_grass()
-            _pending_autogen.clear_pending_lod(ctx)
         due, why = _lod_decision(ctx, outcome)
+        if outcome == 0: _pending_autogen.clear_pending_lod(ctx)
+        try: lod_due_gen = due and _pending_autogen.autogen_lod(ctx, load_json(ctx.catalogue).get("lod_generation"), None, snapshot=None, restore=None, ensure_xedit=None, execute=False).get("status") == "NEEDS_GENERATION"
+        except Exception: lod_due_gen = False
+        if not lod_due_gen and (outcome == 0 or due) and (grass_result := _post_verify_grass(ctx, scale, grass_precache)).get("status") in ("DONE", "FAILED"): refresh_grass(force=True)  # LOD about to generate: grass waits for the post-LOD plugin set
         if due:
             print("[lod] post-verify LOD starts: " + why)
-            if (outcome != 0) and ((grass_result := _post_verify_grass(ctx, scale, grass_precache)).get("status") in ("DONE", "FAILED")): refresh_grass()
             _announce_final_verify(ctx)
             lod_result = _post_verify_lod(ctx, entries)
         else: print("[lod] post-verify LOD not started: " + why)
         outcome = finish_after_lod(ctx, args, entries, outcome, lod_result, grass_result, capacity)
+        if outcome == 0 and (lod_generated(lod_result) or grass_result is None):  # post-LOD rewrote conflict patch/Seasons INI or pre-LOD grass waited
+            if (grass_result := _post_verify_grass(ctx, scale, grass_precache)).get("status") in ("DONE", "FAILED"): refresh_grass(force=True)
+            if gfail := lod_grass_failure(None, grass_result):
+                post_verify_failed(ctx, gfail)
+                outcome = 1
         outcome, done = e3_last_step(ctx, outcome), go_done_report(ctx)
         go_final_seal(ctx, entries, (outcome := critical_outcome(done, outcome)), done, source="go-prelaunch-and-world-verified", pipeline_started=getattr(ctx, "_go_started", None))
     _timing(ctx, None)
