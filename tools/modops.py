@@ -57,6 +57,11 @@ def _log_ret(msg, val=None):
     return val
 def now(): return dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
 sha256 = hash_file
+def _sha256_many(paths):  # sha256 or None (not a file) per path in order; over 32 paths hash on 16 threads
+    one, paths = (lambda p: sha256(p) if p.is_file() else None), list(paths)
+    if len(paths) <= 32: return [one(p) for p in paths]
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=16) as pool: return list(pool.map(one, paths))
 load_json = read_json
 def md5(path: Path): return hash_file(path, "md5")
 def _json_dict(path: Path) -> dict: return data if isinstance((data := read_json_or(path, {})), dict) else {}
@@ -2224,8 +2229,9 @@ def run_health_command(args):
     lines = [f"[compact-esl] full {res['full_active']}: direct {res['direct_esl_safe']}, compactable {res['compactable_esl']}, slots freed {res['potential_slots_freed']}; ineligible {res['reasons']}"] + ([f"[compact-esl] applied: {res['compacted']} compacted, {len(res['skipped']) + len(res['applied']) - res['compacted']} skipped; snapshot {res['snapshot']}"] if "applied" in res else []) if cmd == "compact-esl" else modops_audit.doctor_lines(res) if cmd == "doctor" else _optimize_lines(res) if cmd == "optimize" else [f"[{cmd}] {res['status']} {res.get('module') or res.get('reason') or ''} {[h['code'] for h in res.get('hints') or ()]}"] if cmd == "diagnose-crash" else [f"[save-health] {res['status']}: {len(res['saves'])} save(s)"] + [f"[save-health] {r['status']} {Path(r['file']).name}: {r['reasons']}" for r in res["saves"] if r["status"] != "PASS"]
     return _log_ret("\n".join(lines), rc)
 def go_c1(ctx):
-    import modops_c1, modops_worldqa
-    report = modops_c1.run_ladder(modops_c1.load_config(), run=lambda: modops_worldqa.world_qa(ctx, review=False, save_check=False, visual_checks=False, c1=True), apply=lambda preset: _tune_with_runtime(ctx, preset=preset), save=lambda data: write_json(ctx.profile_dir / "modops-c1.json", data), readback=lambda: go_readback(ctx))
+    import modops_c1, modops_stability, modops_worldqa
+    idle = lambda: modops_stability._try(lambda: modops_stability.await_helpers_exit(("SkyrimSE.exe",), timeout_s=120.0), None, ValueError)  # noqa: E731 (still alive: the launch reports SKYRIM_ALREADY_RUNNING)
+    report = modops_c1.run_ladder(modops_c1.load_config(), run=lambda: modops_worldqa.world_qa(ctx, review=False, save_check=False, visual_checks=False, c1=True), apply=lambda preset: _tune_with_runtime(ctx, preset=preset), save=lambda data: write_json(ctx.profile_dir / "modops-c1.json", data), readback=lambda: go_readback(ctx), idle=idle)
     return _log_ret(f"[c1] {report['status']} ({report['reason']}): winner {(report['winner'] or {}).get('name')}, fg_ab {(report['fg_ab'] or {}).get('status')}", report)
 def go_refcount_report(ctx):
     try:
@@ -3335,12 +3341,13 @@ def generate_cht_fill(ctx):
         listed = {l.strip().lstrip("*").strip().casefold() for l in view_plugins if l.strip() and not l.lstrip().startswith("#")}
         implicit = {p.casefold() for p in official if p.casefold() not in listed and p.casefold() in visible}
         if extras := [p for p in official if p.casefold() in implicit and p.casefold() not in {m.casefold() for m in BASE_MASTERS}]: write_text(view.profile_dir / "plugins.txt", "\n".join([*("*" + p for p in extras), *view_plugins]) + "\n")
-        paths = {}
-        add = lambda label, p: paths.__setitem__(label, sha256(p) if p.is_file() else None)
+        paths, pending = {}, {}  # label -> Path queued, hashed in batches before and after the model translation pass
+        add, flush = (lambda label, p: pending.__setitem__(label, p)), (lambda: (paths.update(zip(pending, _sha256_many(pending.values()))), pending.clear()))
         for label, folder in ((label, folder) for label, folder in ([("Data", ctx.game / "Data")] if ctx.game else []) + [("mods/" + m, ctx.mo2 / "mods" / m) for m in enabled] if folder.is_dir()):
             for p in (p for p in sorted(folder.iterdir()) if p.is_file() and p.suffix.casefold() in _PLUGIN_EXTS): add(label + "/" + p.name, p)
         for chain in tr.resource_providers(ctx.mo2, enabled).values():
             for mod, p in chain: add((f"overwrite/{p.relative_to(ctx.mo2 / 'overwrite').as_posix()}" if mod == "(overwrite)" else f"mods/{mod}/{p.relative_to(ctx.mo2 / 'mods' / mod).as_posix()}"), p)
+        flush()
         if getattr(ctx, "_model_translation_authorized", False): model_translate.go_model_translation(view, state_dir=ctx.profile_dir)
         else:
             try: model_translate.sync_hand_dictionary(ctx, ctx.profile_dir, ROOT / "config" / "cht-dictionary.json")
@@ -3351,6 +3358,7 @@ def generate_cht_fill(ctx):
         for module in (tr, conflicts, model_translate, modops_closure, modops_owner_terms, __import__("modops_lstring"), __import__("modops_vfs_engine"), sys.modules[__name__]): add("implementation/" + Path(module.__file__).name, Path(module.__file__))
         add("config/cht-japanese-source.json", tr.JAPANESE_SOURCE_PATH)
         add("profile/" + model_translate.OFFICIAL_FILE, ctx.profile_dir / model_translate.OFFICIAL_FILE)
+        flush()
         ini_inputs = (pipeline_inputs := tr.cht_pipeline_inputs(view, dictionary_path=dictionary))["runtime"]["ini_inputs"]
         for fn in ("Skyrim.ini", "SkyrimCustom.ini", "initweaks.ini"):
             if (tmp_ini := str(view.profile_dir / fn)) in ini_inputs: ini_inputs[str(ctx.profile_dir / fn)] = ini_inputs.pop(tmp_ini)
@@ -3361,7 +3369,8 @@ def generate_cht_fill(ctx):
             expected, plgs, rep_exp = rec.get("outputs"), rec.get("plugins"), rec.get("report_outputs")
             if not (isinstance(expected, dict) and expected and isinstance(plgs, list) and isinstance(rep_exp, dict) and set(rep_exp) == set(CHT_FILL_REPORTS) and all(isinstance(k, str) for k in expected) and all(isinstance(p, str) for p in plgs) and _plain_dir(root) and _plain_dir(rep_root)): return False
             if any(map(_is_link, (*(ents := list(root.rglob("*"))), *rep_root.rglob("*")))): return False
-            actual, exp_n, ps = {norm(p.relative_to(root).as_posix()): sha256(p) for p in ents if p.is_file() and norm(p.relative_to(root).as_posix()) != CHT_FILL_RECEIPT}, {norm(k): v for k, v in expected.items()}, {norm(p) for p in plgs}
+            keep = [(k, p) for p in ents if p.is_file() and (k := norm(p.relative_to(root).as_posix())) != CHT_FILL_RECEIPT]
+            actual, exp_n, ps = dict(zip((k for k, _ in keep), _sha256_many(p for _, p in keep))), {norm(k): v for k, v in expected.items()}, {norm(p) for p in plgs}
             res_ok = lambda k: next((k.casefold().endswith(e) for p, e in (("strings/", (".strings", ".dlstrings", ".ilstrings")), ("interface/imguiicons/fonts/", (".ttf", ".md", ".txt")), ("interface/tweenoptions/", (".json",)), ("interface/", (".txt", ".ini")), ("mcm/config/", (".json",)), ("skse/plugins/", (".json", ".ini")), ("scripts/", (".pex",))) if k.casefold().startswith(p)), False)
             if not (len(exp_n) == len(expected) and actual == exp_n and len(ps) == len(plgs) and all(Path(p).name == p and p.casefold() in valid_names and ((p.casefold() == tr.FILL_NAME.casefold()) if len(plgs) == 1 else (p.casefold() != tr.FILL_NAME.casefold())) for p in plgs) and ps == {k for k in actual if "/" not in k and k.casefold().endswith((".esp", ".esm", ".esl"))} and all(k in ps or (ps and k == norm(tr.SOURCE_RECEIPT_NAME)) or res_ok(k) for k in actual) and all((rep_root / p).is_file() and sha256(rep_root / p) == d for p, d in rep_exp.items())): return False
             try:
@@ -3992,6 +4001,19 @@ def run_texture_qa(ctx, entries, *, changed_mods=()):
         report = {"schema": "modops.textures.v2", "status": "ERROR", "error_type": type(exc).__name__, "reason": str(exc), "rows": [], "purple_count": 0, "purple_gate": "UNVERIFIED", "purple_outside_allowlist": None, "degraded_count": 0, "unreachable_count": 0}
         with contextlib.suppress(Exception): write_json(ctx.profile_dir / "modops-textures.json", report)
         return report
+def _auto_quarantine_purple(ctx, entries, tex_rep, touched):  # a purple FAIL owned only by add-ons nothing needs: quarantine them, rewrite the profile, rescan
+    if getattr(ctx, "dry", False) or tex_rep.get("purple_gate") != "FAIL" or (bool(pg := tex_rep.get("purple_pgpatcher")) and tex_rep.get("purple_outside_allowlist") == pg): return tex_rep
+    if not (culprits := sorted({str(r.get("mod") or "") for r in tex_rep.get("rows") or () if isinstance(r, dict) and r.get("severity") == "PURPLE" and r.get("mod")})): return tex_rep
+    import modops_autodebug, modops_autogen
+    core, rows = {str(x.get("name") if isinstance(x, dict) else x).casefold() for x in load_json(ctx.catalogue).get("stability_baseline", [])}, {str(e.get("name", "")).casefold(): e for e in entries if isinstance(e, dict)}
+    needed = {str(t).casefold() for e in rows.values() if e.get("enabled", True) for k in ("requires", "patch_for") for t in (e.get(k) or ())}
+    if any((low := m.casefold()) in core or low in needed or rows.get(low, {}).get("kind") in ("generated", "translation") or m.startswith(("ModOps - ", "EasyNPC", "PGPatcher", "BodySlide", "Pandora")) or not (ctx.mo2 / "mods" / m).is_dir() or (ctx.mo2 / "mods" / m / ".modops-autogen.json").is_file() or not modops_autodebug.can_quarantine(ctx, m, entries)[0] for m in culprits): return tex_rep
+    vars(ctx).setdefault("_go_disable", set()).update(culprits)
+    held = data if isinstance(data := read_json_or(q_path := ctx.profile_dir / "modops-quarantine.json", {}), dict) else {}
+    write_json(q_path, {**held, **{m: modops_autogen.quarantine_digest(ctx.mo2 / "mods" / m) for m in culprits}})
+    print("[textures] auto-quarantined broken purple-mesh mod(s): " + ", ".join(culprits))
+    write_profile(ctx, entries)
+    return run_texture_qa(ctx, entries, changed_mods=touched)
 def _go_mark(ctx, entries):  # tool decisions, fresh autogen rows, profile lists and mesh/texture/plugin/strings stats of the folders go steps write; shortcut: a new step writing into another mod must add its folder here
     import modops_faceforward as ff, modops_lstring as ls
     todo, stats = [r for r in (ctx.mo2 / "overwrite", *(ctx.mo2 / "mods" / n for n in {ff.MOD, ls.OVERLAY_MOD, *(e["name"] for e in entries if isinstance(e, dict) and e.get("kind") in ("generated", "translation"))})) if r.is_dir()], []
@@ -4000,7 +4022,7 @@ def _go_mark(ctx, entries):  # tool decisions, fresh autogen rows, profile lists
             with os.scandir(todo.pop()) as it:
                 for e in it:
                     if e.is_dir(follow_symlinks=False): todo.append(e.path)
-                    elif e.name.casefold().endswith((".nif", ".dds", ".bsa", ".ba2", ".esp", ".esm", ".esl", "strings")): stats.append((e.path, (st := e.stat()).st_size, st.st_mtime_ns))
+                    elif e.name.casefold().endswith((".nif", ".dds", ".bsa", ".ba2", ".esp", ".esm", ".esl", "strings")): stats.append((e.path, (st := e.stat(follow_symlinks=False)).st_size, st.st_mtime_ns))
         from modops_conflicts import read_plugin_list
         return {t: len(v) for t, v in (getattr(ctx, "_go_report", None) or {}).get("tools", {}).items()}, list(getattr(ctx, "_autogen_fresh", None) or []), [sha256(p) if p.is_file() else None for p in (ctx.profile_dir / "modlist.txt", ctx.profile_dir / "plugins.txt")], sorted(stats), tuple((e["name"], e.get("kind")) for e in entries if isinstance(e, dict)), tuple(p.casefold() for p in read_plugin_list(ctx.profile_dir / "plugins.txt", active_only=True))
     except OSError: return None
@@ -4114,11 +4136,12 @@ def rollback_fresh_autogen(ctx, report, world):
     return rows
 def verify_crash_diagnosis(ctx, report, since=None):
     """VERIFY crashed: diagnose the newest crash log into one root-cause line and the go report; one older than since is [stale]."""
-    import modops_audit, modops_loggates as lg, modops_stability as st
+    import modops_audit, modops_autodebug, modops_loggates as lg, modops_stability as st
     try: dx = lg.diagnose_crash_log((st.latest_crash(ctx) or {}).get("log"), since=since if since is not None else modops_audit._last_clean_run(ctx))
     except Exception as exc: dx = {"status": "ERROR", "reason": type(exc).__name__}  # never masks the crash failure itself
     report["crash_diagnosis"] = dx
     print(f"[crash-diagnosis]{' [stale]' if dx.get('stale') else ''} {dx.get('status')}: {dx.get('faulting') or dx.get('reason')} {dx.get('module') or ''}{'; ' + cause if (cause := '; '.join(f'{k} {', '.join(dx[k][:3])}' for k in ('plugins', 'assets', 'formids') if dx.get(k))) else ''}; hints {[h['code'] for h in dx.get('hints') or ()]}")
+    with contextlib.suppress(Exception): modops_autodebug.auto_quarantine_crash_dll(ctx, dx, read_catalogue(ctx))  # a second fresh crash in one add-on DLL
     return dx
 def run_one_game_stage(ctx, args, entries):
     import modops_worldqa
@@ -4460,7 +4483,7 @@ def run_go(args):
         if (dfr := getattr(ctx, "_go_deferred", None)): write_json(szp, {**load_json(szp), "deferred": len(dfr), "deferred_names": dfr})
         go_deleted_records_gate(ctx)  # before texture QA and LOOT
         _timing(ctx, "texture_qa")
-        _req((tex_rep := run_texture_qa(ctx, entries, changed_mods=touched)).get("purple_gate") != "FAIL" or (bool(pg := tex_rep.get("purple_pgpatcher")) and tex_rep.get("purple_outside_allowlist") == pg and any("pgpatcher output" in e["name"].casefold() for e in entries if e.get("enabled", True)) and find_pgpatcher(ctx) is not None), f"purple texture gate FAIL ({tex_rep.get('purple_outside_allowlist', 0)} winning meshes outside allowlist); see modops-textures.json")
+        _req((tex_rep := _auto_quarantine_purple(ctx, entries, run_texture_qa(ctx, entries, changed_mods=touched), touched)).get("purple_gate") != "FAIL" or (bool(pg := tex_rep.get("purple_pgpatcher")) and tex_rep.get("purple_outside_allowlist") == pg and any("pgpatcher output" in e["name"].casefold() for e in entries if e.get("enabled", True)) and find_pgpatcher(ctx) is not None), f"purple texture gate FAIL ({tex_rep.get('purple_outside_allowlist', 0)} winning meshes outside allowlist); see modops-textures.json")
         tex_mark = _go_mark(ctx, entries) if tex_rep.get("status") == "COMPLETE" and tex_rep.get("purple_gate") == "PASS" else None  # a partial or failed first pass is always redone
         refresh_grass()
         print("[capacity] 254 full / 4096 light; flag only safe ESPs")
@@ -5024,11 +5047,13 @@ def print_plugin_budget(prefix, budget, policy=None):
     if budget.get("scan_failures"): print(f"[{prefix}] ESL eligibility unreadable: {len(budget['scan_failures'])}")
 def enforce_install_budget(ctx, entries):
     policy = plugin_budget_policy((catalogue := load_json(ctx.catalogue)))
-    budget, full_limit, light_limit = plugin_budget(entries, ctx), policy["hard_full"] - policy["reserve_full"], policy["light"]
-    from modops_size import collect_tier_live_evidence, effective_verified_max, selected_size, tier_budget_table, tier_expansion_readiness
-    table = tier_budget_table(catalogue, ctx=ctx, reporter=print, max_size=(chosen_size := selected_size(ctx, catalogue)))
+    from modops_size import _tier_memo, collect_tier_live_evidence, effective_verified_max, selected_size, tier_budget_table, tier_expansion_readiness
+    saved = _tier_memo()  # the live budget and the tier table share one header and mod scan
+    try: budget, table = plugin_budget(entries, ctx), tier_budget_table(catalogue, ctx=ctx, reporter=print, max_size=(chosen_size := selected_size(ctx, catalogue)))
+    finally: _tier_memo(saved)
+    full_limit, light_limit = policy["hard_full"] - policy["reserve_full"], policy["light"]
     if chosen_size > effective_verified_max():
-        te = tier_expansion_readiness(catalogue, chosen_size, ctx=ctx, evidence=collect_tier_live_evidence(ctx, chosen_size))
+        te = tier_expansion_readiness(catalogue, chosen_size, ctx=ctx, evidence=collect_tier_live_evidence(ctx, chosen_size), budget_row=table[-1] if table else None)
         print(f"[tier-expansion] {chosen_size}: {te['status']}; blockers={te['blockers'] or 'none'}; open_gates={len(te['open_gates'])}")
         _req(not (nb := [b for b in te["blockers"] if b != "plugin_budget"]), f"size {chosen_size} tier expansion blocked: {', '.join(nb)}")
         full_limit, light_limit = min(full_limit, te["caps"]["full"]), min(light_limit, te["caps"]["light"])

@@ -1,7 +1,7 @@
 """Offline Windows crash triage from minidumps, event logs, SKSE/Papyrus evidence."""
 import bisect, collections, datetime as dt, json, os, re, struct, subprocess
 from pathlib import Path
-from modops_shared import active_plugins_list
+from modops_shared import active_plugins_list, read_json_or, write_json
 from modops_tool_engine import NO_WINDOW
 SYSTEM_DLLS = {"skyrimse.exe", "enginefixes.dll", "gameoverlayrenderer64.dll", "gameoverlayrenderer.dll", "steamclient64.dll", "steamclient.dll", "ucrtbase.dll", "kernel32.dll", "kernelbase.dll", "ntdll.dll", "user32.dll", "win32u.dll", "msvcp140.dll", "vcruntime140.dll"}
 MAX_DUMP_BYTES, PROTECTED_PREFIXES = 1 << 33, ("SKSE64", "Address Library for SKSE Plugins", "SSE Engine Fixes")
@@ -184,8 +184,7 @@ def play_crash_advice(ctx, culprit, *, snapshot=None, triage=None):
     return report
 def quarantine(ctx, culprit, entries):
     import modops, modops_stability as st
-    if (getattr(ctx, "_go_report", None) or {}).get("mode", getattr(ctx, "_launch_mode", "VERIFY")) != "VERIFY":
-        return play_crash_advice(ctx, culprit, snapshot=getattr(ctx, "_go_rollback_snapshot", None))
+    if (getattr(ctx, "_go_report", None) or {}).get("mode", getattr(ctx, "_launch_mode", "VERIFY")) != "VERIFY": return play_crash_advice(ctx, culprit, snapshot=getattr(ctx, "_go_rollback_snapshot", None))
     okay, reason = can_quarantine(ctx, culprit, entries)
     if not okay: return {"status": "REFUSED", "reason": reason, "mod": culprit}
     if culprit not in (enabled := st._enabled_mod_names(ctx.profile_dir)): return {"status": "ALREADY_DISABLED", "mod": culprit}
@@ -201,6 +200,27 @@ def quarantine(ctx, culprit, entries):
     cmd = restore_command(snap)
     print(f"[triage] auto-disabled {culprit}; snapshot: {snap}; restore: {cmd}")
     return {"status": "QUARANTINED", "mod": culprit, "reason": reason, "dropped_plugins": dropped, "snapshot": str(snap), "restore_command": cmd}
+def auto_quarantine_crash_dll(ctx, dx, entries=()):
+    """Second fresh crash in one add-on's SKSE DLL: quarantine it (no baseline, ModOps, generator or depended-on mod); the next profile write keeps it off."""
+    if not isinstance(dx, dict) or dx.get("stale") or getattr(ctx, "dry", False): return None
+    import modops
+    from modops_autogen import quarantine_digest
+    dlls = {d for n in (dx.get("faulting"), dx.get("module"), *(dx.get("stack_dlls") or ())) if (d := str(n or "").split("+", 1)[0].replace("/", "\\").rsplit("\\", 1)[-1].strip().casefold()).endswith(".dll") and d not in SYSTEM_DLLS}
+    if len(mods := {prov[d] for prov in (_providers(ctx),) for d in dlls if d in prov}) != 1: return None
+    culprit, rows, profile = next(iter(mods)), [e for e in entries or () if isinstance(e, dict)], Path(ctx.profile_dir)
+    base = {str(x.get("name") if isinstance(x, dict) else x).casefold() for x in modops.load_json(ctx.catalogue).get("stability_baseline", [])}
+    own = next((e for e in rows if str(e.get("name", "")).casefold() == (low := culprit.casefold())), {})
+    if low in base or culprit.startswith("ModOps - ") or protected_framework(culprit) or own.get("kind") in ("generated", "translation") or (Path(ctx.mo2) / "mods" / culprit / ".modops-autogen.json").is_file() or not can_quarantine(ctx, culprit, rows)[0]: return None
+    if any(low == str(t).casefold() for e in rows if e.get("enabled", True) for k in ("requires", "patch_for") for t in (e.get(k) or ())): return None
+    digest = quarantine_digest(Path(ctx.mo2) / "mods" / culprit)
+    strikes = data if isinstance(data := read_json_or(strikes_path := profile / "modops-crash-strikes.json", {}), dict) else {}
+    skey = f"{culprit}:{digest}"
+    write_json(strikes_path, {**strikes, skey: (count := int(strikes.get(skey) or 0) + 1)})
+    if count < 2: return None
+    held = data if isinstance(data := read_json_or(q_path := profile / "modops-quarantine.json", {}), dict) else {}
+    write_json(q_path, {**held, culprit: digest})
+    print(f"[crash-self-heal] auto-quarantined repeated crash DLL mod: {culprit}")
+    return culprit
 SECTION_RE, REGISTER_LABEL = re.compile(r"^([A-Z][A-Z ]+):\s*$"), re.compile(r"R[A-Z]{2}|R\d{1,2}[DWB]?|[ER]?FLAGS|XMM\d{1,2}|[CDEFGS]S")
 def section_header(line):
     """CrashLogger section name at column 0, or None; register labels such as RAX: never open a section."""

@@ -96,6 +96,9 @@ namespace
         std::int32_t greatswordCount = 0;
         bool addedGreatsword = false;
     } original;
+    // Native weapon draw: the Flames equip sheathes the hands ~0.3 s later and a simulated R is then ignored.
+    Clock::time_point drawUntil{};
+    bool drawUntilDrawn = false;
     struct OriginalZoom { bool captured = false; float target = 0.0f, current = 0.0f; } originalZoom;
     // The vanilla courier force-greets about 80 s into every session; its Dialogue Menu disables controls mid-QA.
     constexpr RE::FormID kCourierRef = 0x39FB7;
@@ -1329,6 +1332,10 @@ namespace
             }
         }
         bool ok = ready && protectionVerified;
+        if (ok && Clock::now() < drawUntil && original.captured && !original.equipmentRestored) {
+            if (PlayerState(player)->IsWeaponDrawn()) { if (drawUntilDrawn) drawUntil = Clock::time_point{}; }
+            else { player->DrawWeaponMagicHands(true); Log("QA_DRAW_REISSUED"); }
+        }
         LosResult los;
         if (command == "restore" || command == "equipment_restore") StopInputTrace();
         if (command == "restore") ok = RestoreAll();
@@ -1608,8 +1615,18 @@ namespace
                 if (!player->HasSpell(Flames())) { player->AddSpell(Flames()); Log("QA_FLAMES_ADDED"); }
                 RE::ActorEquipManager::GetSingleton()->EquipSpell(player, Flames(), Slot(true));
                 Log("QA_FLAMES_EQUIP_REQUESTED");
+                player->DrawWeaponMagicHands(true);
+                drawUntil = Clock::now() + std::chrono::seconds(3); drawUntilDrawn = false;
                 ok = player->HasSpell(Flames()) && player->GetEquippedObject(true) == Flames();
                 Log(ok ? "QA_FLAMES_EQUIP_VERIFIED" : "QA_FLAMES_EQUIP_UNVERIFIED");
+            }
+        }
+        else if (ready && protectionVerified && command == "draw") {
+            ok = original.captured && !original.equipmentRestored && Sword() && !player->IsInCombat();
+            if (ok) {
+                player->DrawWeaponMagicHands(true);
+                drawUntil = Clock::now() + std::chrono::seconds(3); drawUntilDrawn = true;
+                Log("QA_DRAW_REQUESTED");
             }
         }
         else if (ready && protectionVerified && command == "combat_spawn") {
@@ -1789,7 +1806,7 @@ namespace
         std::string id, command, extra;
         { std::ifstream input(requestPath); input >> id >> command >> extra; }
         if (id.size() != 32 || !extra.empty() || id.find_first_not_of("0123456789abcdef") != std::string::npos) return;
-        if (command != "prepare" && command != "state" && command != "flames" &&
+        if (command != "prepare" && command != "state" && command != "flames" && command != "draw" &&
             command != "bow" && command != "healing" && command != "book" &&
             command != "open_book" && command != "equipment_restore" && command != "restore" &&
             command != "shout" && command != "equip" && command != "activate" &&

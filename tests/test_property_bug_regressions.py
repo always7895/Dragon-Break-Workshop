@@ -3,7 +3,7 @@
 Set MODOPS_PROPERTY_SEED to replay a run; each failing subTest prints its seed and iteration.
 """
 from __future__ import annotations
-import contextlib, html, io, json, os, random, re, string, sys, tempfile, time, unittest
+import ast, contextlib, html, inspect, io, json, os, random, re, string, sys, tempfile, time, unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixture import ROOT, modops
 import modops_audit as audit, modops_elevate as el, modops_loggates as lg, modops_models as models, modops_nexus_api as nx
 import modops_owner_click as oc, modops_pandora as pd, modops_refocus as rf, modops_shared as shared, modops_sources as src
-import modops_stability as st, modops_vfs_engine as vfs, modops_worldqa as wq
+import modops_stability as st, modops_vfs_engine as vfs, modops_worldqa as wq, modops_autodebug as ad, modops_c1 as c1, modops_translate as tr
 
 SEED = int(os.environ.get("MODOPS_PROPERTY_SEED", "20261214"))
 def rng(tag): return random.Random(f"{SEED}:{tag}")
@@ -480,6 +480,106 @@ class StaleModAndSkyPatcherCht(unittest.TestCase):
             key = lambda owned: modops._cht_stale_key(ctx, ["A"], set(), [], owned)
             self.assertEqual(key((True, "Fill", False, None)), key((True, "Fill", False, None)))
             self.assertNotEqual(key((True, "Fill", False, None)), key((False, "Fill", False, None)))
+
+
+class C40PurpleAndCrashSelfHealSafety(unittest.TestCase):
+    KINDS = ("baseline", "generated", "has_dependent", "safe_addon", "safe_addon", "modops", "missing")
+    def world(self, d, r):
+        mo2, prof, mods, entries, base = Path(d) / "mo2", Path(d) / "prof", {}, [], []
+        prof.mkdir(parents=True)
+        for i in range(r.randint(2, 6)):
+            k = r.choice(self.KINDS)
+            m = ("ModOps - " if k == "modops" else "Addon") + f"{i}{word(r, 4, string.ascii_lowercase)}"
+            mods[m] = (k, f"dll{i}.dll")
+            if k != "missing":
+                (mo2 / "mods" / m / "SKSE/Plugins").mkdir(parents=True)
+                (mo2 / "mods" / m / "SKSE/Plugins" / f"dll{i}.dll").write_bytes(b"MZ")
+            if k == "generated" and r.random() < 0.5: (mo2 / "mods" / m / ".modops-autogen.json").write_text("{}", encoding="utf-8")
+            entries.append({"name": m, "kind": "generated" if k == "generated" else "mod"})
+            if k == "baseline": base.append(r.choice((m, {"name": m.upper()})))
+            if k == "has_dependent": entries.append({"name": f"Dep{i}", r.choice(("requires", "patch_for")): [m.casefold()]})
+            if k == "safe_addon" and r.random() < 0.5: entries.append({"name": f"Off{i}", "enabled": False, "requires": [m]})  # disabled dependents never pin
+        (prof / "modlist.txt").write_text("# h\n" + "".join(f"+{m}\n" for m in mods), encoding="utf-8")
+        (cat := Path(d) / "cat.json").write_text(json.dumps({"stability_baseline": base}), encoding="utf-8")
+        return SimpleNamespace(dry=False, catalogue=cat, mo2=mo2, profile_dir=prof), mods, entries
+    def test_purple_quarantine_only_safe_culprits_then_rescan(self):
+        r = rng("C40p")
+        for i in range(60):
+            with tempfile.TemporaryDirectory() as d, self.subTest(seed=SEED, i=i):
+                ctx, mods, entries = self.world(d, r)
+                culprits, gate = r.sample(sorted(mods), r.randint(1, min(3, len(mods)))), r.choice(("FAIL", "FAIL", "FAIL", "PASS"))
+                rep = {"purple_gate": gate, "rows": [{"severity": "PURPLE", "mod": m} for m in culprits] + [{"severity": "DEGRADED", "mod": "Other"}]}
+                with mock.patch.object(modops, "write_profile") as wp, mock.patch.object(modops, "run_texture_qa", return_value={"rescan": i}) as rq, contextlib.redirect_stdout(io.StringIO()):
+                    got = modops._auto_quarantine_purple(ctx, entries, rep, ["T"])
+                safe = gate == "FAIL" and all(mods[m][0] == "safe_addon" for m in culprits)
+                q = json.loads((ctx.profile_dir / "modops-quarantine.json").read_text(encoding="utf-8")) if safe else {}
+                self.assertEqual((got, wp.call_count, rq.call_count, getattr(ctx, "_go_disable", set()), set(q)),
+                                 ({"rescan": i}, 1, 1, set(culprits), set(culprits)) if safe else (rep, 0, 0, set(), set()))
+    def test_crash_dll_needs_two_fresh_strikes_on_a_safe_unique_culprit(self):
+        r = rng("C40c")
+        for i in range(40):
+            with tempfile.TemporaryDirectory() as d:
+                ctx, mods, entries = self.world(d, r)
+                strikes = {}
+                for j in range(8):
+                    m, stale, sysdll = r.choice(sorted(mods)), r.random() < 0.3, r.random() < 0.15
+                    dx = {"faulting": ("C:\\Windows\\System32\\ntdll.dll" if sysdll else f"D:\\mods\\{m}\\SKSE\\Plugins\\{mods[m][1].upper()}") + "+0x1A2B",
+                          "stack_dlls": ["KERNELBASE.dll"], "stale": stale}
+                    with contextlib.redirect_stdout(io.StringIO()): got = ad.auto_quarantine_crash_dll(ctx, dx, entries)
+                    if counts := not stale and not sysdll and mods[m][0] == "safe_addon": strikes[m] = strikes.get(m, 0) + 1
+                    with self.subTest(seed=SEED, i=i, j=j, kind=mods[m][0]): self.assertEqual(m if counts and strikes[m] >= 2 else None, got)
+
+
+class C41DisplayStandbyWakeAndC1RelaunchPolarity(unittest.TestCase):
+    def test_wake_sends_one_input_only_below_throttle_and_never_raises(self):
+        r = rng("C41w")
+        for i in range(150):
+            hz, boom, sent, slept = r.choice((None, 0, -5.0, float("nan"), "60", r.uniform(0.5, 44.9), r.uniform(45, 240), 45.0, 30, RuntimeError("dwm"))), r.random() < 0.25, [], []
+            def hz_fn(n, hz=hz):
+                if isinstance(hz, Exception): raise hz
+                return hz
+            def send(boom=boom):
+                sent.append(1)
+                if boom: raise OSError("lease")
+            out = wq.wake_display_if_standby(hz_fn, send, sleep=slept.append)
+            low = type(hz) in (int, float) and 0 < hz < wq.DWM_THROTTLE_HZ
+            with self.subTest(seed=SEED, i=i, hz=hz, boom=boom):
+                self.assertEqual((len(sent), slept, out["woken"], "error" in out), (int(low), [0.25] if low and not boom else [], low and not boom, low and boom))
+    def test_already_running_relaunches_at_most_once_and_only_when_idle_is_truthy(self):
+        r = rng("C41c")
+        for i in range(150):
+            first = {"status": r.choice(("FAIL", "UNVERIFIED")), "reason": r.choice(("SKYRIM_ALREADY_RUNNING", "SKYRIM_ALREADY_RUNNING", "WORLD_TIMEOUT", None))}
+            second, idle_v, idles = {"status": "FAIL", "reason": "SECOND_" + word(r)}, r.choice(({}, False, None, 0, {"idle": True}, True, {"waited": 3})), []
+            runs = [first, second, {"status": "FAIL", "reason": "THIRD"}]
+            got = c1._trial("P", "fg-off", {"name": "P"}, lambda: runs.pop(0), lambda p: None, 0, idle=lambda: idles.append(1) or idle_v)
+            retry, busy = first["reason"] == "SKYRIM_ALREADY_RUNNING" and bool(idle_v), first["reason"] == "SKYRIM_ALREADY_RUNNING"
+            with self.subTest(seed=SEED, i=i, first=first, idle=idle_v):
+                self.assertEqual((len(runs), len(idles), got["reason"]), (2 - retry, 1 + busy, (second if retry else first)["reason"] or "C1_NOT_RUN"))
+
+
+class C42SkseJsonPlaceholderAndSupersededSourceExclusion(unittest.TestCase):
+    REL = "skse/plugins/swiftpotionng_translation.json"
+    def test_swiftpotion_json_registered_and_placeholders_survive(self):
+        self.assertIn(self.REL, json.loads((ROOT / "config/cht-skse-ui.json").read_text(encoding="utf-8"))["files"])
+        entries = json.loads((ROOT / "config/cht-dictionary.json").read_text(encoding="utf-8"))["entries"]
+        en = {f"k{i}": s for i, s in enumerate(("You have no {} potions", "You have no {} poisons", "You have no {} effect potions"))}
+        data, changed = tr.fill_skse_ui(json.dumps(en).encode("utf-8"), self.REL, entries)
+        out = json.loads(data.decode("utf-8-sig"))
+        for k, s in en.items():
+            with self.subTest(s=s):
+                self.assertEqual((entries[s], 1, None), (out[k], out[k].count("{}"), tr.batch_problems(s, out[k])))
+        self.assertEqual(3, len(changed))
+    def test_stale_titles_rejected_and_mirrors_rank_before_click_rows(self):
+        r = rng("C42")
+        for i in range(120):
+            tag = r.choice(("(Superseded)", "( superceded )", "OBSOLETE", "Deprecated", "", "Supersede", "deprecation", "(superseded by v2"))
+            name, stale = f"Mod{word(r, 8, string.digits)} {tag} {word(r, 4, string.digits)}", tag in ("(Superseded)", "( superceded )", "OBSOLETE", "Deprecated")
+            files = [{"name": name, "category": "MAIN", "fileId": 9, "version": "2"}, {"name": "Core", "category": "MAIN", "fileId": 3, "version": "1"}]
+            with self.subTest(seed=SEED, i=i, name=name):
+                self.assertEqual((stale, stale), (bool(src._STALE.search(name)), src._pick_main(files)["fileId"] == 3))
+        ranked = next(n for n in ast.walk(ast.parse(inspect.getsource(src.curate_tier_batch))) if isinstance(n, ast.Assign) and getattr(n.targets[0], "id", "") == "ranked")
+        key = next(k.value for k in ranked.value.body.keywords if k.arg == "key")  # sort key leads with "not a direct mirror": mirrors first
+        self.assertEqual("(m not in mir_ids, pool[str(m)]['rank'], m)", ast.unparse(key.body))
 
 
 if __name__ == "__main__":

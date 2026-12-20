@@ -41,25 +41,25 @@ def fg_eval(on_fps, off_fps, *, ratio_max=1.25, interop_ms=1.0, fps_ceiling=120.
     ok = worst <= ratio_max
     return dict(out, status="PASS" if ok else "FAIL", recommend="fg-on" if ok else "fg-off", reason="FG_AB_WITHIN_RATIO" if ok else "FG_FRAME_TIME_ABOVE_RATIO")
 def fg_ab(on, off, ratio_max, *, interop_ms=0.0, fps_ceiling=None, refresh_hz=None, min_samples=3):
-    """C1 trials {fg, vistas}: fg_eval with no interop credit or ceiling unless asked."""
+    """C1 trials {fg, vistas}: fg_eval, no interop credit or ceiling unless asked."""
     if on.get("fg") is not True or off.get("fg") is not False: return {"status": "UNVERIFIED", "reason": "FG_STATE_NOT_PROVEN", "ratio_max": ratio_max}
     fps = lambda t: {r["key"]: (r.get("frame_time") or {}).get("median_fps", 0) for r in t["vistas"]}  # noqa: E731
     return fg_eval(fps(on), fps(off), ratio_max=ratio_max, interop_ms=interop_ms, fps_ceiling=fps_ceiling, refresh_hz=refresh_hz, min_samples=min_samples)
 def _with_fg(preset, mode):
     return dict(preset, cs=(lambda cs: dict(cs, Upscaling=dict(cs.get("Upscaling") or {}, frameGenerationMode=mode)))(dict(preset.get("cs") or {})))
-def _trial(name, variant, preset, run, apply, fg_mode):
-    apply(_with_fg(preset, fg_mode))
-    c1 = (world := run()).get("c1") or {}
+def _trial(name, variant, preset, run, apply, fg_mode, idle=dict):
+    world = (idle(), apply(_with_fg(preset, fg_mode)), run())[2]
+    c1 = (world := run() if world.get("reason") == "SKYRIM_ALREADY_RUNNING" and idle() else world).get("c1") or {}
     status, reason = (gate(c1) if world.get("status") == "PASS" and world.get("c1") else (world.get("status") or "UNVERIFIED", world.get("reason") or "C1_NOT_RUN"))
     return {"name": name, "variant": variant, "status": status, "reason": reason, "fg": c1.get("fg"), "vistas": c1.get("vistas") or []}
-def _gain(on, off, ratio=1.15):  # FG on counts only when the worst vista's 1% low or median fps is at least ratio x the FG-off one (otherwise keep lower latency)
+def _gain(on, off, ratio=1.15):  # FG on counts only if the worst vista's p1 low or median fps is >= ratio x FG off (else keep lower latency)
     worst = lambda t, k: min((r.get("frame_time") or {}).get(k, 0) for r in t["vistas"])  # noqa: E731
     return any(worst(on, k) > ratio * worst(off, k) for k in ("p1_low_fps", "median_fps"))
-def run_ladder(cfg, *, run, apply, save, readback):
+def run_ladder(cfg, *, run, apply, save, readback, idle=dict):
     report, winner = {"schema": SCHEMA, "status": "FAIL", "reason": "NO_PRESET_PASSED", "presets": [], "winner": None, "fg_ab": None, "readback": None, "fg_rollback": False, "selected_fg": None}, None
     try:
-        for preset in cfg["presets"]:  # per preset: FG off and FG on; the first preset where either variant passes the floors wins
-            off, on = (_trial(preset["name"], v, preset, run, apply, m) for v, m in (("fg-off", 0), ("fg-on", 1)))
+        for preset in cfg["presets"]:  # FG off and on per preset; first preset with a passing variant wins
+            off, on = (_trial(preset["name"], v, preset, run, apply, m, idle) for v, m in (("fg-off", 0), ("fg-on", 1)))
             report["presets"] += [off, on]
             report["fg_ab"] = ab = fg_ab(on, off, cfg["fg_ratio_max"])
             if (use_on := on["status"] == "PASS" and ab["status"] == "PASS" and (off["status"] != "PASS" or _gain(on, off))) or off["status"] == "PASS":
@@ -77,7 +77,7 @@ def run_ladder(cfg, *, run, apply, save, readback):
     save(report)
     return report
 def demote(profile_dir, world, apply, cfg=None):
-    # perf-floor world QA failure: try the verified FG-on variant of the same preset, else step down one preset (never past the last), persist and apply for the next VERIFY
+    # perf-floor failure: try the verified FG-on variant, else step down one preset (never past the last); persist and apply
     path, reason, presets = Path(profile_dir) / "modops-c1.json", str(world.get("reason") or ""), (cfg or load_config())["presets"]
     names, won = [p["name"] for p in presets], ((rep := read_json_or(path, {}, encoding="utf-8")).get("winner") or {}).get("name")
     if not reason.startswith(("PERF_P1_LOW_FPS_BELOW", "PERF_MEDIAN_FPS_BELOW")) or won not in names: return None

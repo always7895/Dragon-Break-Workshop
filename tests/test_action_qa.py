@@ -76,7 +76,7 @@ class WeaponBridge(PollingBridge):
         reply = super().request(command, **kwargs)
         if reply["sprinting"]: self.phase = "draw"
         elif reply["casting_flames"]: self.phase = "sheathe"
-        elif command == "state" and self.phase in self.scenarios:
+        elif command in ("state", "draw") and self.phase in self.scenarios:
             now = self.clock.monotonic()
             del reply["ready_weapon_input_enabled"]
             reply.update(self.scenarios[self.phase](now - self.phase_starts.setdefault(self.phase, now), reply))

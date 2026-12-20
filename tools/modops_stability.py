@@ -40,9 +40,15 @@ LOOT_PRELUDE_PIN = {"commit": "3ae09f060500468d937f38bf23ffc40b2c950d13", "sha25
 LOOT_TIMEOUT_SECONDS, LOOT_POLL_SECONDS, LOOT_CANCEL_TEXT, LOOT_SORT_COMPLETE_MARKERS = 1800, 2, "auto-sort has been cancelled", ("Sorting operation complete.",)
 LOOT_INSTALL_CHECK, LOOT_STALL_POLLS = "Checking that the current install is valid", 12  # ~22s of an unchanged log; sorting 4000 plugins buffers spdlog
 _plugin_list = active_plugins_list
-def _read_header(path: Path):
-    with path.open("rb") as f: header = read_tes4(f, path.stat().st_size)
-    return header["start"] - 24, header["flags"]
+_HEADER_CACHE = {}
+def _read_header(path: Path):  # keyed by path, mtime_ns, size; files under 2 s old are not cached
+    if (hit := _HEADER_CACHE.get(key := (str(path), (st := path.stat()).st_mtime_ns, st.st_size))) is not None: return hit
+    with path.open("rb") as f: header = read_tes4(f, st.st_size)
+    hit = header["start"] - 24, header["flags"]
+    if time.time_ns() - st.st_mtime_ns > 2_000_000_000:
+        if len(_HEADER_CACHE) >= 8192: _HEADER_CACHE.clear()
+        _HEADER_CACHE[key] = hit
+    return hit
 def scan_formids(path: Path):
     """Count new FormIDs from record headers only."""
     formids, total_records = [], 0
@@ -527,7 +533,13 @@ def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=N
     if width and height: render[("Render", "Resolution")] = f"{int(width)}x{int(height)}"
     else: notes.append("display resolution unknown; existing resolution retained")
     engine_values = {("Patches", "bFormCaching"): "true", ("Patches", "bTreeLodReferenceCaching"): "true", ("Patches", "bINISettingCollection"): "true", ("Patches", "bMaxStdIO"): "true", ("Patches", "iMaxStdIO"): "8192", ("Patches", "iSaveGameMaxSize"): "128", ("Patches", "bRegularQuicksaves"): "true", ("Debug", "bDisableTBB"): "false", **{("MemoryManager", k): "true" for k in ("bOverrideMemoryManager", "bOverrideScrapHeap", "bOverrideScaleformAllocator", "bOverrideRenderPassCache", "bOverrideHavokMemorySystem", "bReplaceImports")}}
-    ini_settings = {"settings.ini": {("General", "LocalSettings"): "true", ("General", "LocalSaves"): "true"}, "Skyrim.ini": {("General", "bUseCombinedObjects"): "1", ("General", "bAlwaysActive"): "1", ("General", "uGridsToLoad"): "5", ("General", "uExterior Cell Buffer"): "36", ("Display", "iShadowMapResolutionPrimary"): "4096", ("Decals", "uMaxSkinDecalPerActor"): "100", ("Papyrus", "fUpdateBudgetMS"): "1.2", ("Papyrus", "fExtraTaskletBudgetMS"): "1.2", ("Papyrus", "fPostLoadUpdateTimeMS"): "500", ("Papyrus", "bEnableLogging"): "0", ("Papyrus", "bEnableTrace"): "0"}, "SkyrimPrefs.ini": {("Display", "bFull Screen"): "0", ("Display", "iMaxAnisotropy"): "16", ("Display", "bBorderless"): "1", ("Display", "iVSyncPresentInterval"): "0", ("Display", "iShadowMapResolution"): "4096", ("Display", "fShadowDistance"): "10000", ("Display", "bDrawLandShadows"): "1", ("Display", "iReflectionResolutionDivider"): "1", ("Particles", "iMaxDesired"): "2000", ("Decals", "uMaxDecals"): "2000", ("Display", "fInteriorShadowDistance"): "3000", ("Display", "bFXAAEnabled"): "0", ("Display", "bUsePrecipitationOcclusion"): "1", ("Display", "bEnableImprovedSnow"): "1", ("Display", "bEnableProjecteUVDiffuseNormals"): "1", ("Display", "bToggleSparkles"): "1", ("Display", "bUseTAA"): "0", ("Display", "bSAOEnable"): "0", ("Display", "bScreenSpaceReflectionEnabled"): "0", ("LOD", "fLODFadeOutMultObjects"): "15", ("LOD", "fLODFadeOutMultItems"): "10", ("LOD", "fLODFadeOutMultActors"): "10"}}
+    ini_settings = {"settings.ini": {("General", "LocalSettings"): "true", ("General", "LocalSaves"): "true"},
+        "Skyrim.ini": {("General", "bUseCombinedObjects"): "1", ("General", "bAlwaysActive"): "1", ("General", "uGridsToLoad"): "5", ("General", "uExterior Cell Buffer"): "36", ("Display", "iShadowMapResolutionPrimary"): "4096", ("Decals", "uMaxSkinDecalPerActor"): "100",
+        ("Papyrus", "fUpdateBudgetMS"): "1.2", ("Papyrus", "fExtraTaskletBudgetMS"): "1.2", ("Papyrus", "fPostLoadUpdateTimeMS"): "500", ("Papyrus", "bEnableLogging"): "0", ("Papyrus", "bEnableTrace"): "0"},
+        "SkyrimPrefs.ini": {("Display", "bFull Screen"): "0", ("Display", "iMaxAnisotropy"): "16", ("Display", "bBorderless"): "1", ("Display", "iVSyncPresentInterval"): "0", ("Display", "iShadowMapResolution"): "4096", ("Display", "fShadowDistance"): "10000",
+        ("Display", "bDrawLandShadows"): "1", ("Display", "iReflectionResolutionDivider"): "1", ("Particles", "iMaxDesired"): "2000", ("Decals", "uMaxDecals"): "2000", ("Display", "fInteriorShadowDistance"): "3000", ("Display", "bFXAAEnabled"): "0",
+        ("Display", "bUsePrecipitationOcclusion"): "1", ("Display", "bEnableImprovedSnow"): "1", ("Display", "bEnableProjecteUVDiffuseNormals"): "1", ("Display", "bToggleSparkles"): "1", ("Display", "bUseTAA"): "0", ("Display", "bSAOEnable"): "0", ("Display", "bScreenSpaceReflectionEnabled"): "0",
+        ("LOD", "fLODFadeOutMultObjects"): "15", ("LOD", "fLODFadeOutMultItems"): "10", ("LOD", "fLODFadeOutMultActors"): "10"}}
     if width and height: ini_settings["SkyrimPrefs.ini"].update({("Display", "iSize W"): str(int(width)), ("Display", "iSize H"): str(int(height))})
     for fn, secs in (preset.get("ini") or {}).items(): ini_settings.setdefault(fn, {}).update({(sec, k): str(v) for sec, keys in secs.items() for k, v in keys.items()})
     # cs2 keys merge only into a Community Shaders 2.x SettingsUser.json (cs_v2)

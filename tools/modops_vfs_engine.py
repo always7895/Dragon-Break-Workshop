@@ -5,20 +5,14 @@ from collections import Counter, defaultdict
 from functools import lru_cache
 from pathlib import Path, PureWindowsPath
 from modops_shared import atomic_replace_bytes, hash_file, inherited_temp_dir, read_json, read_json_or, read_modlist_lines, sha256_bytes, sha256_json, write_json
-# Late-bound seams: shims own the names tests patch, so the engine resolves them through the shim module at call time.
-def _shim(name): return __import__(name)
+def _shim(name): return __import__(name)  # Late-bound seams: shims own the names tests patch, so the engine resolves them through the shim module at call time.
 def is_link(path): return (p := Path(path)).is_symlink() or getattr(p, "is_junction", lambda: False)()
 def long_path(path):
     """Windows extended-length form (\\\\?\\) for absolute paths longer than 240 characters."""
     s = os.path.abspath(path)
     if os.name != "nt" or len(s) <= 240 or s.startswith("\\\\?\\"): return s
     return "\\\\?\\UNC\\" + s[2:] if s.startswith("\\\\") else "\\\\?\\" + s
-def _reparse_unsafe(entry):
-    """True for symlinks, junctions and mount points found by os.scandir (blocks junction loops)."""
-    try: return entry.is_symlink() or getattr(entry.stat(follow_symlinks=False), "st_reparse_tag", 0) in (0xA0000003, 0xA000000C)
-    except OSError: return True
-# Bounded stdlib LZ4 block/frame decoder shared by SSE saves and v105 BSA resources.
-def _lz4_block(data, out, limit, floor=0):
+def _lz4_block(data, out, limit, floor=0):  # Bounded stdlib LZ4 block/frame decoder shared by SSE saves and v105 BSA resources.
     pos = 0
     def length(v):
         nonlocal pos
@@ -63,8 +57,7 @@ def _lz4_decode(data, expected):
         if pos + (4 if flags & 4 else 0) != len(data): raise ValueError("LZ4 frame length differs from payload")
     if len(out) != expected: raise ValueError("BSA expanded size mismatch")
     return bytes(out)
-# SSE v105 / Oldrim v104 BSA and BA2 readers (offset + packed size bounded by the archive stat size).
-MAX_MEMBER, MAX_INDEX = 128 << 20, 1_000_000
+MAX_MEMBER, MAX_INDEX = 128 << 20, 1_000_000  # SSE v105 / Oldrim v104 BSA and BA2 readers (offset + packed size bounded by the archive stat size).
 class ArchiveUnverified(ValueError): pass
 class BSAInventory(list):
     def __init__(self, rows, remainder): return (super().__init__(rows), setattr(self, "remainder", remainder))[1]
@@ -153,8 +146,7 @@ def archive_reference(path, plugin_name):
             if magic == b"BTDX": return _ba2(file, total, plugin_name)
             raise ArchiveUnverified("unknown archive signature")
     except (ArchiveUnverified, OSError, ValueError, struct.error): return "ARCHIVE_UNVERIFIED"
-# Read-only SSE .ess plugin tables.
-SAVE_MAGIC = b"TESV_SAVEGAME"
+SAVE_MAGIC = b"TESV_SAVEGAME"  # Read-only SSE .ess plugin tables.
 MAX_HEADER, MAX_PIXELS, MAX_COMPRESSED, MAX_UNCOMPRESSED, MAX_NAME, MAX_LIGHT, SAVE_CACHE_SCHEMA = 1 << 20, 8_388_608, 256 << 20, 512 << 20, 4096, 4096, "modops.save-cache.v1"
 class SaveFormatError(ValueError): pass
 def _linked(path):
@@ -234,8 +226,7 @@ def _recursive_ini_saves(root):
                 dirs.remove(name)
         files.extend(Path(cur) / n for n in filenames if n.casefold().endswith(".ess"))
     return sorted(files), unknown
-# TES4/GRUP/subrecord walkers and MO2 load-order helpers.
-MAX_GROUP_DEPTH, COMPRESSED, ESM_FLAG, MASTER_SUFFIXES, PLUGIN_EXTS = 64, 0x00040000, 0x1, (".esm", ".esl"), (".esp", ".esm", ".esl")
+MAX_GROUP_DEPTH, COMPRESSED, ESM_FLAG, MASTER_SUFFIXES, PLUGIN_EXTS = 64, 0x00040000, 0x1, (".esm", ".esl"), (".esp", ".esm", ".esl")  # TES4/GRUP/subrecord walkers and MO2 load-order helpers.
 BASE_PLUGINS = ("Skyrim.esm", "Update.esm", "Dawnguard.esm", "HearthFires.esm", "Dragonborn.esm")
 GENERATOR_PLUGIN_NAMES = frozenset(("npc appearances merged.esp", "pgpatcher.esp", "pg_1.esp", "dyndolod.esp", "dyndolod.esm", "occlusion.esp", "modops - leveled list merge.esp", "modops - face forward.esp", "modops - conflict patch.esp", *(f"modops - conflict patch {n}.esp" for n in range(2, 33))))
 GENERATOR_RECEIPTS = (".modops-autogen.json", ".modops-generate.json")
@@ -407,8 +398,7 @@ def generator_owners(mods_dir, mods=None, generated=()):
 def is_foreign_generator_output(plugin, mod, owners):
     key = str(plugin).casefold()
     return False if ((key not in _shim("modops_conflicts").GENERATOR_PLUGIN_NAMES and key not in owners) or mod is None) else str(mod).casefold() not in {m.casefold() for m in owners.get(key, {})}
-# Placed-reference counting and MO2 plugin location index (refcount, deleted records).
-COUNTED_TYPES = frozenset({b"REFR", b"ACHR", b"PGRE", b"PMIS", b"PHZD", b"PARW", b"PBAR", b"PBEA", b"PCON", b"PFLA"})
+COUNTED_TYPES = frozenset({b"REFR", b"ACHR", b"PGRE", b"PMIS", b"PHZD", b"PARW", b"PBAR", b"PBEA", b"PCON", b"PFLA"})  # Placed-reference counting and MO2 plugin location index (refcount, deleted records).
 FAIL_THRESHOLD, TOP_N, ESL_FLAG, PERSISTENT_FLAG = 800_000, 20, 0x200, 0x400
 SOURCE = {"verified": False, "repository": "TES5Edit/TES5Edit", "commit": None, "file": None, "lines": None, "note": "Count Loaded Refs.pas is absent at the pinned commit 081cd8672bd366306eaafbbc8771f3a72c6cea7a; no counting rule was verified."}
 def verdict(total): return "FAIL" if total >= FAIL_THRESHOLD else "REPORT"
@@ -451,14 +441,10 @@ def count_refs(mo2, profile_dir, game_data=None, implicit=()):
         total, spec = total + sum(everything.values()), spec + contrib
         rows.append({"plugin": path.name, "provider": provider, "count": contrib, "total": sum(everything.values()), "temporary": sum(temporary.values()), "by_type": temporary, "esm": esm, "esl": bool(flags & ESL_FLAG)})
     spec_rows = sorted((r for r in rows if r["count"]), key=lambda r: (-r["count"], r["plugin"].casefold()))
-    return {"status": verdict(spec), "spec_count": spec, "spec_threshold": FAIL_THRESHOLD, "total": total, "plugins": len(rows), "top": spec_rows[:TOP_N], "missing": missing, "unreadable": unreadable, "source": SOURCE,
-            "label": "spec_count = temporary placed refs in plugins that are neither ESM-flagged nor .esl; total = every counted record in all active plugins (context only). Neither is the runtime handle count.",
-            "rule": {"types": sorted(t.decode("ascii") for t in COUNTED_TYPES), "spec": "temporary (0x400 off) in plugins without ESM flag 0x1 and not .esl", "top_ranks": "spec_count contribution per plugin"}}
-# Localized-string (.strings/.dlstrings/.ilstrings) integrity of plugins.
-LOCALIZED_FLAG, KINDS = 0x80, ("strings", "dlstrings", "ilstrings")
+    return {"status": verdict(spec), "spec_count": spec, "spec_threshold": FAIL_THRESHOLD, "total": total, "plugins": len(rows), "top": spec_rows[:TOP_N], "missing": missing, "unreadable": unreadable, "source": SOURCE, "label": "spec_count = temporary placed refs in plugins that are neither ESM-flagged nor .esl; total = every counted record in all active plugins (context only). Neither is the runtime handle count.", "rule": {"types": sorted(t.decode("ascii") for t in COUNTED_TYPES), "spec": "temporary (0x400 off) in plugins without ESM flag 0x1 and not .esl", "top_ranks": "spec_count contribution per plugin"}}
+LOCALIZED_FLAG, KINDS = 0x80, ("strings", "dlstrings", "ilstrings")  # Localized-string (.strings/.dlstrings/.ilstrings) integrity of plugins.
 _COMMON, _ONLY = ("FULL", "DESC"), {"REFR": ("FULL",), "GMST": (), "BPTD": ("BPTN",)}
-_EXTRA = {"NPC_": ("SHRT",), "BOOK": ("CNAM",), "QUST": ("NNAM", "CNAM"), "INFO": ("NAM1", "RNAM"), "MESG": ("ITXT",), "MGEF": ("DNAM",), "ACTI": ("RNAM",), "FLOR": ("RNAM",), "WOOP": ("TNAM",),
-          "NOTE": ("TNAM",), "REGN": ("RDMP",), "PERK": ("EPF2",), "FACT": ("MNAM", "FNAM"), "LSCR": (), "RACE": (), "LCTN": (), "DIAL": ()}
+_EXTRA = {"NPC_": ("SHRT",), "BOOK": ("CNAM",), "QUST": ("NNAM", "CNAM"), "INFO": ("NAM1", "RNAM"), "MESG": ("ITXT",), "MGEF": ("DNAM",), "ACTI": ("RNAM",), "FLOR": ("RNAM",), "WOOP": ("TNAM",), "NOTE": ("TNAM",), "REGN": ("RDMP",), "PERK": ("EPF2",), "FACT": ("MNAM", "FNAM"), "LSCR": (), "RACE": (), "LCTN": (), "DIAL": ()}
 _NO_COMMON = frozenset(("TES4", "GRUP", "REFR", "ACHR", "NAVM", "LAND", "PGRE", "PHZD", "PARW", "PBAR", "PBEA", "PCON", "PFLA", "PMIS", "NAVI", "DLBR", "DLVW", "LAYR"))
 class Unrepairable(Exception): pass
 def lstring_subrecords(rtype): return frozenset(_ONLY[rtype]) if rtype in _ONLY else frozenset() if rtype in _NO_COMMON else frozenset(_COMMON + _EXTRA.get(rtype, ()))
@@ -581,8 +567,7 @@ def verify_plugin(data, tables=None, tolerated=frozenset()):
     if scan["localized"] and scan["inline"]: problems.append(f"{len(scan['inline'])} inline lstring(s) remain in a localized plugin")
     if tables is not None and scan["localized"]: problems += [f"unresolved {kind} ID {sid}" for kind, sid in sorted(unresolved_ids(data, tables) - set(tolerated))][:1]
     return problems
-# EasyNPC output completeness: NPC face records, FaceGen providers and head-part tables.
-ESP_NAME, FAILED_RE = "NPC Appearances Merged.esp", re.compile(r"(?m)^[^\r\n]*\[ERR\] Analysis failed for (.+?)[ \t]*\r?$")
+ESP_NAME, FAILED_RE = "NPC Appearances Merged.esp", re.compile(r"(?m)^[^\r\n]*\[ERR\] Analysis failed for (.+?)[ \t]*\r?$")  # EasyNPC output completeness: NPC face records, FaceGen providers and head-part tables.
 FACEGEOM_RE = re.compile(r"^meshes/actors/character/facegendata/facegeom/([^/]+)/([0-9a-f]{8})\.nif$")
 FACETINT_RE = re.compile(r"^textures/actors/character/facegendata/facetint/([^/]+)/([0-9a-f]{8})\.dds$")
 FACE_SUBS = (b"PNAM", b"FTST", b"NAM9", b"QNAM", b"NAMA", b"TINI", b"TINC", b"TINV", b"TIAS", b"HCLF", b"TIND")
@@ -620,8 +605,7 @@ def bsa_paths(path):
     except (OSError, ValueError, struct.error): return set()
 def facegen_keys(root):
     root = Path(root)
-    return {(m.group(1), m.group(2)) for p in root.rglob("*") if p.is_file() and (sfx := p.suffix.lower()) in (".bsa", ".nif")
-            for rel in (bsa_paths(p) if sfx == ".bsa" else (p.relative_to(root).as_posix(),)) if (m := FACEGEOM_RE.match(rel.replace("\\", "/").lower()))}
+    return {(m.group(1), m.group(2)) for p in root.rglob("*") if p.is_file() and (sfx := p.suffix.lower()) in (".bsa", ".nif") for rel in (bsa_paths(p) if sfx == ".bsa" else (p.relative_to(root).as_posix(),)) if (m := FACEGEOM_RE.match(rel.replace("\\", "/").lower()))}
 def _npc_header(path):
     with (p := Path(path)).open("rb") as f: tes4 = read_tes4(f, p.stat().st_size)
     return [m.casefold() for m in tes4["masters"]] + [p.name.casefold()], tes4["start"]
@@ -810,8 +794,7 @@ class FaceModel:
         if self.provider("tint", key, on) is None: return "geom_no_tint", win, row, plugin, src, geom[1], set()
         if src is None: return "source_unknown", win, row, plugin, None, geom[1], set()
         return ("mismatch" if (diff := face_diff(row, src, self.tables)) else "match"), win, row, plugin, src, geom[1], diff
-# Runtime-fit evidence: SKSE DLL headers/log, PE VS_FIXEDFILEINFO, plugin masters/HEDR and version drift.
-def _modops(): return __import__("modops")
+def _modops(): return __import__("modops")  # Runtime-fit evidence: SKSE DLL headers/log, PE VS_FIXEDFILEINFO, plugin masters/HEDR and version drift.
 def _runtime(ctx, unreadable):
     try: observed = _modops().file_version(ctx.game / "SkyrimSE.exe") if ctx.game else "unknown"
     except OSError as exc: observed, _ = "unknown", _unreadable(unreadable, "<profile evidence>", ctx.game or ctx.profile_dir, exc)
@@ -1055,12 +1038,7 @@ def compat(ctx, entries=None, *, fix=False, snapshot_fn=None, write_reports=True
         denied = [a for a in artifacts if a["status"] == "UNREADABLE"]
         bad = [a for a in artifacts if a.get("effective", True) and a.get("active", True) and a["status"] in ("REJECTED", "HEADER_BAD", "PLUGIN_BAD", "MISSING")]
         uncertain = [a for a in artifacts if a["status"] == "UNKNOWN" or (a.get("effective", True) and a["status"] not in ("LOADED", "PLUGIN_OK", "PRESENT"))]
-        verdict, reason = (("UNVERIFIED_UNREADABLE", "; ".join(dict.fromkeys(a["reason"] for a in denied))) if denied else
-                           ("DOES_NOT_FIT", "; ".join(f"{a.get('dll', a.get('name', a['kind']))}: {a['reason']}" for a in bad)) if bad else
-                           ("FITS_UNVERIFIED", "not enabled/installed in this profile") if (key not in enabled_keys or folder not in inventory["folders"]) else
-                           ("FITS_UNVERIFIED", "data/assets only; no runtime-fit evidence") if not artifacts else
-                           ("FITS_UNVERIFIED", "; ".join(sorted({a["status"] for a in uncertain})) or "all artifacts shadowed") if (uncertain or not any(a.get("effective", True) for a in artifacts)) else
-                           ("FITS", "winning artifacts checked; all SKSE DLLs have current matching-runtime load evidence"))
+        verdict, reason = (("UNVERIFIED_UNREADABLE", "; ".join(dict.fromkeys(a["reason"] for a in denied))) if denied else ("DOES_NOT_FIT", "; ".join(f"{a.get('dll', a.get('name', a['kind']))}: {a['reason']}" for a in bad)) if bad else ("FITS_UNVERIFIED", "not enabled/installed in this profile") if (key not in enabled_keys or folder not in inventory["folders"]) else ("FITS_UNVERIFIED", "data/assets only; no runtime-fit evidence") if not artifacts else ("FITS_UNVERIFIED", "; ".join(sorted({a["status"] for a in uncertain})) or "all artifacts shadowed") if (uncertain or not any(a.get("effective", True) for a in artifacts)) else ("FITS", "winning artifacts checked; all SKSE DLLs have current matching-runtime load evidence"))
         row = {"name": entry["name"], "source_kind": entry.get("kind", "unknown"), "catalogue_version": entry.get("version", ""), "catalogue_file_version": entry.get("file_version", ""), "installed_versions": installed[key], "artifacts": artifacts, "priority": priority.get(key), "enabled": key in enabled_keys, "verdict": verdict, "reason": reason}
         mods.append({**row, "version_drift": _drift(row)})
     mods.sort(key=lambda r: (r["priority"] is None, r["priority"] if r["priority"] is not None else 0, r["name"].casefold()))
@@ -1082,8 +1060,7 @@ def compat(ctx, entries=None, *, fix=False, snapshot_fn=None, write_reports=True
                 result.setdefault("report_write_errors", []).append(str(exc))
                 print(f"[compat] UNREADABLE report destination {name}: {exc}")
     return result
-# Missing-texture QA of winning meshes: NIF BSShaderTextureSet slots, BSA members and allowlist.
-MAX_NIF_SIZE, PARSER_VERSION, TEXTURE_CACHE_SCHEMA, DEFAULT_BUDGET_SECONDS = 32 << 20, 4, "modops.textures-cache.v1", 300
+MAX_NIF_SIZE, PARSER_VERSION, TEXTURE_CACHE_SCHEMA, DEFAULT_BUDGET_SECONDS = 32 << 20, 4, "modops.textures-cache.v1", 300  # Missing-texture QA of winning meshes: NIF BSShaderTextureSet slots, BSA members and allowlist.
 SEVERITY_ORDER, PGPATCHER_RERUN_TOKEN = {"PURPLE": 0, "DEGRADED": 1, "UNREACHABLE": 2, "UNVERIFIED": 3, "ALLOWED": 4}, "2026-11-25-texture-triage"
 DEGRADED_SUFFIXES, FACEGEOM_FOLDER_RE = ("_n", "_msn", "_e", "_em", "_m", "_p", "_g", "_s", "_b", "_sk", "_h", "_r", "_parallax", "_env", "_spec", "_glow"), re.compile(r"^meshes/actors/character/facegendata/facegeom/([^/]+)/([0-9a-f]{8})\.nif$")
 def _allowed_texture_references():
@@ -1177,21 +1154,27 @@ def _budget(ctx, explicit):
     if type(val) not in (int, float) or not 0 <= val <= 3600: raise ValueError("textures_budget_seconds must be within 0..3600")
     return float(val)
 def _walk_files(folder, *, clock, deadline):
-    paths, uncertain = [], []
+    """os.walk(topdown) order over casefold-sorted names; DirEntry link/dir bits are cached by FindNextFile, so no per-file lstat."""
+    paths, uncertain, stack = [], [], [(folder, "")]
     if folder.is_symlink() or (hasattr(folder, "is_junction") and folder.is_junction()): return paths, [{"path": str(folder), "reason": "LINK_UNVERIFIED"}], False
     if not folder.is_dir(): return paths, uncertain, False
-    for where, dirs, files in os.walk(folder, topdown=True, followlinks=False, onerror=lambda e: uncertain.append({"path": str(e.filename or folder), "reason": "DIRECTORY_UNREADABLE"})):
+    while stack:  # pre-order: a folder's own files, then each sorted subfolder in full
         if clock() >= deadline: return paths, uncertain, True
-        dirs.sort(key=str.casefold)
-        files.sort(key=str.casefold)
-        for name in list(dirs):
-            if (p := Path(where) / name).is_symlink() or (hasattr(p, "is_junction") and p.is_junction()):
-                dirs.remove(name)
-                uncertain.append({"path": str(p), "reason": "LINK_UNVERIFIED"})
-        for name in files:
+        cur, prefix = stack.pop()
+        try:
+            with os.scandir(cur) as it: entries = sorted(it, key=lambda e: e.name.casefold())
+        except OSError as exc:
+            uncertain.append({"path": str(exc.filename or cur), "reason": "DIRECTORY_UNREADABLE"})
+            continue
+        dirs, files = [], []
+        for e in entries:
+            if (lnk := e.is_symlink() or (hasattr(e, "is_junction") and e.is_junction())) and e.is_dir(): uncertain.append({"path": e.path, "reason": "LINK_UNVERIFIED"})
+            else: (dirs if not lnk and e.is_dir(follow_symlinks=False) else files).append((e, lnk))
+        for e, lnk in files:
             if clock() >= deadline: return paths, uncertain, True
-            if (f := Path(where) / name).is_symlink(): uncertain.append({"path": str(f), "reason": "LINK_UNVERIFIED"})
-            else: paths.append((f.relative_to(folder).as_posix().casefold(), f))
+            if lnk: uncertain.append({"path": e.path, "reason": "LINK_UNVERIFIED"})
+            else: paths.append((prefix + e.name.casefold(), Path(e.path)))
+        stack.extend((Path(e.path), f"{prefix}{e.name.casefold()}/") for e, _ in reversed(dirs))
     return paths, uncertain, False
 def texture_qa(ctx, entries, *, budget_seconds=None, changed_mods=(), progress_every=5000, clock=None, cache_path=None):
     import modops
@@ -1352,11 +1335,9 @@ def texture_qa(ctx, entries, *, budget_seconds=None, changed_mods=(), progress_e
     else: result["cache_status"] = "READ_ONLY"
     result["elapsed_seconds"] = round(now() - start_time, 3)
     return result
-# Reversible ESL FormID compaction core (supported TES4 layouts only).
-FORMS_IN_GROUP_LABEL, MAX_RECORD = frozenset((1, 6, 7, 8, 9, 10)), 128 << 20
+FORMS_IN_GROUP_LABEL, MAX_RECORD = frozenset((1, 6, 7, 8, 9, 10)), 128 << 20  # Reversible ESL FormID compaction core (supported TES4 layouts only).
 TEXT_SUFFIXES = frozenset((".ini", ".json", ".toml", ".txt", ".yaml", ".yml", ".xml", ".psc"))
-LAYOUTS = {b"FLST": {b"EDID": "O", b"FULL": "O", b"LNAM": "P"}, b"KYWD": {b"EDID": "O", b"CNAM": "O", b"TNAM": "O"}, b"STAT": {b"EDID": "O", b"OBND": "O", b"MODL": "O", b"MODT": "O", b"MODS": "U", b"WNAM": "P"},
-    b"MISC": {b"EDID": "O", b"FULL": "O", b"OBND": "O", b"MODL": "O", b"DATA": "O", b"KSIZ": "O", b"KWDA": "A", b"CNAM": "P"}, b"REFR": {b"EDID": "O", b"NAME": "P", b"DATA": "O", b"XSCL": "O", b"XOWN": "P", b"XESP": "E", b"XLCM": "O", b"XMRK": "O"}, b"CELL": {b"EDID": "O", b"FULL": "O", b"DATA": "O", b"XCLW": "O", b"XOWN": "P", b"XCCM": "P", b"LTMP": "P", b"XCLR": "A"}}
+LAYOUTS = {b"FLST": {b"EDID": "O", b"FULL": "O", b"LNAM": "P"}, b"KYWD": {b"EDID": "O", b"CNAM": "O", b"TNAM": "O"}, b"STAT": {b"EDID": "O", b"OBND": "O", b"MODL": "O", b"MODT": "O", b"MODS": "U", b"WNAM": "P"}, b"MISC": {b"EDID": "O", b"FULL": "O", b"OBND": "O", b"MODL": "O", b"DATA": "O", b"KSIZ": "O", b"KWDA": "A", b"CNAM": "P"}, b"REFR": {b"EDID": "O", b"NAME": "P", b"DATA": "O", b"XSCL": "O", b"XOWN": "P", b"XESP": "E", b"XLCM": "O", b"XMRK": "O"}, b"CELL": {b"EDID": "O", b"FULL": "O", b"DATA": "O", b"XCLW": "O", b"XOWN": "P", b"XCCM": "P", b"LTMP": "P", b"XCLR": "A"}}
 SUPPORTED_RECORDS = tuple(k.decode("ascii") for k in LAYOUTS)
 class CompactSkip(ValueError):
     def __init__(self, reason, detail=""): return (setattr(self, "reason", reason), setattr(self, "detail", detail), super().__init__(reason + (": " + detail if detail else "")))[2]
@@ -1479,8 +1460,7 @@ def validate_rewrite(original, rewritten, mapping, stats):
     restored, reverse_stats = transform(rewritten, {v: k for k, v in mapping.items()}, light=False)
     if stats != reverse_stats or logical_structure(original) != logical_structure(restored): raise CompactSkip("VERIFY_REVERSE_MISMATCH")
     return True
-# Fail-closed TES4/VMAD checks of the active winning plugins.
-MAX_SCRIPT_COUNT, MAX_PROPERTIES, MAX_ARRAY, MAX_UNPACKED = 10000, 50000, 100000, 128 << 20
+MAX_SCRIPT_COUNT, MAX_PROPERTIES, MAX_ARRAY, MAX_UNPACKED = 10000, 50000, 100000, 128 << 20  # Fail-closed TES4/VMAD checks of the active winning plugins.
 class VmadError(PluginError): pass
 class VMADReader:
     def __init__(self, data): self.data, self.at = data, 0
@@ -1595,8 +1575,7 @@ def gate(ctx, *, fix=False, scan_one=vmad_scan_plugin, output=True, sleeper=None
     if report["status"] == "PASS": report["status"] = "REVIEW" if report["review"] or to_disable else "WATCH" if report["watch"] else "PASS"
     if output: modops.write_json(Path(ctx.profile_dir) / "modops-plugincheck.json", report)
     return report
-# F11 deleted navmesh / UDR scan of the active load order.
-DR_SCHEMA, DR_REPORT, DR_CACHE, DR_CACHE_SCHEMA = "modops.deleted-records.v1", "modops-deleted-records.json", "modops-deleted-records-cache.json", "modops.deleted-records-cache.v1"
+DR_SCHEMA, DR_REPORT, DR_CACHE, DR_CACHE_SCHEMA = "modops.deleted-records.v1", "modops-deleted-records.json", "modops-deleted-records-cache.json", "modops.deleted-records-cache.v1"  # F11 deleted navmesh / UDR scan of the active load order.
 DELETED_FLAG, NAVMESH, REFERENCES = 0x20, b"NAVM", frozenset((b"REFR", b"ACHR", b"PGRE"))
 WATCHED, LIST_LIMIT, LOAD_ORDERS_KEPT, GATE_OK = REFERENCES | {NAVMESH}, 200, 4, ("PASS", "WARN")
 XEDIT_NOT_RUN = {"status": "NOT_RUN", "reason": "the pinned SSEEdit runs only as a GUI through MO2 run; no headless Check for Errors is available to this gate"}
@@ -1668,8 +1647,7 @@ def _write(path, data, indent=None): atomic_replace_bytes(path, (json.dumps(data
 def _xedit_status(ctx):
     data = read_json_or(Path(cat), {}, encoding="utf-8") if (cat := getattr(ctx, "catalogue", None)) else {}
     return dict(XEDIT_NOT_RUN, catalogue_xedit_enabled=data.get("xedit", {}).get("enabled") if isinstance(data, dict) else None)
-# Start-of-run lean: bounded retention of toolkit-owned leftovers.
-KEEP_QA_RUNS, KEEP_SNAPSHOTS, KEEP_SAVES, KEEP_RUNNER, TEMP_MAX_AGE = 3, 5, 5, 20, 86400
+KEEP_QA_RUNS, KEEP_SNAPSHOTS, KEEP_SAVES, KEEP_RUNNER, TEMP_MAX_AGE = 3, 5, 5, 20, 86400  # Start-of-run lean: bounded retention of toolkit-owned leftovers.
 RUN_NAME, RUNNER_FILE = re.compile(r"\d{8}-\d{6}"), re.compile(r"(run-[0-9A-Za-z-]+)\.(log|exit)\Z")
 BACKUP_REF, TEMP_PREFIXES = re.compile(r"(?:snapshot|saves)-\d{8}T\d{6}Z-[0-9a-f]{6}", re.IGNORECASE), ("fresh-bootstrap-", "modops-")
 def _inside(path, root):
@@ -1756,8 +1734,7 @@ SP_FULLNAME = re.compile(r":?fullName\s*=\s*~([^~]*)~", re.I)
 def sp_english(name): return name.isascii() and any(c.isalpha() for c in name)
 def _ce_won(mods_dir, enabled_mods, pattern, overwrite_dir=None):  # rel.casefold() -> winning path; later mods, then overwrite, win
     won = {}
-    for root in [Path(mods_dir) / m for m in enabled_mods] + ([Path(overwrite_dir)] if overwrite_dir and Path(overwrite_dir).is_dir() else []):
-        won.update({p.relative_to(root).as_posix().casefold(): p for p in root.glob(pattern) if p.is_file()})
+    for root in [Path(mods_dir) / m for m in enabled_mods] + ([Path(overwrite_dir)] if overwrite_dir and Path(overwrite_dir).is_dir() else []): won.update({p.relative_to(root).as_posix().casefold(): p for p in root.glob(pattern) if p.is_file()})
     return won
 def _ce_text(path):
     try: return path.read_text(encoding="utf-8", errors="replace")
@@ -1821,14 +1798,11 @@ def audit_live_counterexamples(mods_dir, enabled_mods, *, overwrite_dir=None):
     for dll in ("ForHonorPowerAttack.dll", "SimplePowerAttack.dll"):
         if has(dll): add("CE-L5", f"{dll} hijacks right mouse button")
     packs = won("SKSE/Plugins/NPCsNamesDistributor/*.json") or won("SKSE/Plugins/**/*_NND.ini")
-    if has("NPCsNamesDistributor.dll") and not packs and not re.search(r"^\s*bObscurity\s*=\s*false\b", _ce_text(skse["npcsnamesdistributor.ini"]) if has("NPCsNamesDistributor.ini") else "", re.I | re.M):
-        add("CE-L6", "NPCsNamesDistributor.dll obscures names with no name packs")
+    if has("NPCsNamesDistributor.dll") and not packs and not re.search(r"^\s*bObscurity\s*=\s*false\b", _ce_text(skse["npcsnamesdistributor.ini"]) if has("NPCsNamesDistributor.ini") else "", re.I | re.M): add("CE-L6", "NPCsNamesDistributor.dll obscures names with no name packs")
     if has("Paraglider.dll") and not won("Paragliding.esp"): add("CE-L7", "Paraglider.dll without Paragliding.esp")
     if has("Accuracy.dll") and not has("CoreImpactFramework.dll"): add("CE-L7", "Accuracy.dll without CoreImpactFramework.dll")
-    if has("NavmeshInfoCrashFix.ini") and _ini_true(_ce_text(skse["navmeshinfocrashfix.ini"]), (("VisualDebugger", "bEnabled"), ("VisualDebugger", "bShowStatusBanner"), ("StartupScan", "bNotifyHud"))):
-        add("CE-L7", "NavmeshInfoCrashFix.ini enables the visual debugger or HUD banner")
-    if has("MCM-Unlocked.dll") and not (has("MCM-Unlocked.ini") and _mcmu_overwrite_off(_ce_text(skse["mcm-unlocked.ini"]))):
-        add("CE-L8", "MCM-Unlocked.dll active without MCM-Unlocked.ini [General] bOverwriteInvalidScripts = 0")
+    if has("NavmeshInfoCrashFix.ini") and _ini_true(_ce_text(skse["navmeshinfocrashfix.ini"]), (("VisualDebugger", "bEnabled"), ("VisualDebugger", "bShowStatusBanner"), ("StartupScan", "bNotifyHud"))): add("CE-L7", "NavmeshInfoCrashFix.ini enables the visual debugger or HUD banner")
+    if has("MCM-Unlocked.dll") and not (has("MCM-Unlocked.ini") and _mcmu_overwrite_off(_ce_text(skse["mcm-unlocked.ini"]))): add("CE-L8", "MCM-Unlocked.dll active without MCM-Unlocked.ini [General] bOverwriteInvalidScripts = 0")
     pex, bsas = won("scripts/*.pex"), {}
     def script(plug, name):  # shortcut: loose winner, else a BSA beside the plugin; upgrade to the full archive VFS if a modal ships in another mod's BSA
         if (p := pex.get(f"scripts/{name.casefold()}.pex")): return p.read_bytes()
@@ -1878,8 +1852,7 @@ def default_runner(ctx):
     if (configured := os.environ.get("MODOPS_RUNNER_DIR") or settings.get("runner_dir")): return Path(configured) if str(configured).casefold() not in ("off", "none") else None
     if isinstance(queue := (settings.get("service") or {}).get("queue") if isinstance(settings.get("service"), dict) else None, str) and queue.strip(): return Path(queue)
     return default_service_queue() if os.path.normcase(os.path.abspath(ctx.mo2)) == os.path.normcase(os.path.abspath(modops.default_mo2_root())) else None
-# Stale MO2 overwrite files that shadow generator outputs.
-OW_QUARANTINE_MOD, OW_RECEIPT, OW_SCHEMA, OW_RETENTION_DAYS = "ModOps - Stale Overwrite (Disabled)", ".modops-overwrite-quarantine.json", "modops.overwrite-quarantine.v1", 30
+OW_QUARANTINE_MOD, OW_RECEIPT, OW_SCHEMA, OW_RETENTION_DAYS = "ModOps - Stale Overwrite (Disabled)", ".modops-overwrite-quarantine.json", "modops.overwrite-quarantine.v1", 30  # Stale MO2 overwrite files that shadow generator outputs.
 OW_USER_CONFIG_EXT = (".ini", ".json", ".toml", ".cfg", ".yaml", ".yml")
 def _is_behavior(low): return low.startswith("meshes/actors/") and "/behaviors/" in low and low.endswith(".hkx")
 def scan(ctx, entries):
@@ -1935,8 +1908,7 @@ def cleanup(ctx, *, dry_run=False, now=None, retention_days=OW_RETENTION_DAYS):
             out["mod_removed"] = True
         except OSError: pass
     return out
-# Fresh Scaleform CHT fonts from the owner's official Interface BSA only.
-FONT_MOD, FONT_RECEIPT, FONT_SCHEMA = "ModOps - CHT Fonts", ".modops-cht-fonts.json", "modops.cht-fonts.v1"
+FONT_MOD, FONT_RECEIPT, FONT_SCHEMA = "ModOps - CHT Fonts", ".modops-cht-fonts.json", "modops.cht-fonts.v1"  # Fresh Scaleform CHT fonts from the owner's official Interface BSA only.
 _WANTED = {"interface/fontconfig_cn.txt": "Interface/fontconfig.txt", "interface/fonts_cn.swf": "Interface/fonts_cn.swf"}
 def _plain(path): return not is_link(path)
 def owned_fonts(folder):
@@ -1975,12 +1947,10 @@ def ensure_fonts(ctx, snapshot, write_json):
         pkg.rename(output)
     print("[localize] installed official Traditional Chinese Scaleform fonts")
     return True
-# One read-only plugin-reference index shared across a capacity-fix run.
-MEDIA = {".esp", ".esm", ".esl", ".dds", ".nif", ".tri", ".wav", ".xwm", ".fuz", ".lip", ".bik", ".hkx", ".png", ".jpg", ".jpeg", ".bmp", ".mp3", ".ogg", ".mp4"}
+MEDIA = {".esp", ".esm", ".esl", ".dds", ".nif", ".tri", ".wav", ".xwm", ".fuz", ".lip", ".bik", ".hkx", ".png", ".jpg", ".jpeg", ".bmp", ".mp3", ".ogg", ".mp4"}  # One read-only plugin-reference index shared across a capacity-fix run.
 MAX_CONTENT, STREAM_CHUNK, HARD_CONTENT_CAP = 128 << 20, 8 << 20, 4 << 30
 def build_reference_index(ctx, candidates, *, progress_every=5000):
-    keys = {str(r.get("plugin", "")).casefold(): {"ascii": str(r.get("plugin", "")).encode("utf-8").lower(), "wide": str(r.get("plugin", "")).encode("utf-16le").lower(), "provider": str(r.get("mod") or "")}
-            for r in candidates if str(r.get("plugin", "")).lower().endswith(".esp")}
+    keys = {str(r.get("plugin", "")).casefold(): {"ascii": str(r.get("plugin", "")).encode("utf-8").lower(), "wide": str(r.get("plugin", "")).encode("utf-16le").lower(), "provider": str(r.get("mod") or "")} for r in candidates if str(r.get("plugin", "")).lower().endswith(".esp")}
     hits, symlinks, path_hits, archive_blocks, unreadable_blocks = {k: None for k in keys}, [], [], [], []
     count_files = count_archives = 0
     try: owners = ordered_mods(ctx.profile_dir)
@@ -2050,9 +2020,8 @@ def build_reference_index(ctx, candidates, *, progress_every=5000):
                             except (OSError, ValueError) as exc: block_unreadable(file, "FILE_READ_FAILED", exc)
             except (OSError, ValueError, UnicodeError) as exc: block_unreadable(folder, "FOLDER_WALK_FAILED", exc)
     return {"hits": hits, "saves": _shim("modops_saverefs").collect_save_plugins(ctx, all_profiles=True), "symlink_blocks": symlinks, "path_name_blocks": path_hits, "archive_blocks": archive_blocks, "unreadable_blocks": unreadable_blocks, "scanned_files": count_files, "scanned_archives": count_archives, "candidate_count": len(keys)}
-# Two-tier Skyrim SE VFS winners, Merkle stage DAG hashes, PEX string tables and PE exports.
 def scan_loose(folder):
-    """{casefolded posix rel: Path} of regular files under folder; symlinks, junctions and mount points are skipped."""
+    """{casefolded posix rel: Path} of regular files under folder; symlinks, junctions and mount points (0xA0000003, 0xA000000C) are skipped."""
     out, stack = {}, [(Path(folder), "")]
     while stack:
         base, prefix = stack.pop()
@@ -2060,23 +2029,13 @@ def scan_loose(folder):
             with os.scandir(long_path(base)) as it: entries = list(it)
         except OSError: continue
         for e in entries:
-            if _reparse_unsafe(e): continue
+            try:
+                if e.is_symlink() or getattr(e.stat(follow_symlinks=False), "st_reparse_tag", 0) in (0xA0000003, 0xA000000C): continue
+            except OSError: continue
             if e.is_dir(follow_symlinks=False): stack.append((base / e.name, prefix + e.name + "/"))
             elif e.is_file(follow_symlinks=False): out[(prefix + e.name).casefold()] = base / e.name
     return out
-def vfs_winners(mo2, profile_dir, game=None, *, inventory=bsa_inventory):
-    """Loose files beat BSA members; loose rank by modlist.txt priority, BSA members by the loading plugin's plugins.txt index."""
-    mo2, profile_dir, loose, ranked, packed = Path(mo2), Path(profile_dir), {}, [], {}
-    for name, folder in ([("<game Data>", Path(game) / "Data")] if game else []) + [(m, mo2 / "mods" / m) for m in ordered_mods(profile_dir)] + [("<overwrite>", mo2 / "overwrite")]: loose.update((k, {"tier": "loose", "source": name, "path": p, "archive": None}) for k, p in scan_loose(folder).items())
-    base = {n.casefold() for n in BASE_PLUGINS}
-    stems = {Path(p).stem.casefold(): i for i, p in enumerate([*BASE_PLUGINS, *(p for p in read_plugin_list(profile_dir / "plugins.txt", active_only=True) if p.casefold() not in base)])}
-    for key, row in loose.items():
-        if key.endswith(".bsa") and "/" not in key and (idx := stems.get(key[:-4], next((i for s, i in stems.items() if key.startswith(s + " - ")), None))) is not None: ranked.append((idx, key, row))
-    for _idx, _key, row in sorted(ranked, key=lambda r: r[:2]):
-        try: packed.update((m["name"].casefold(), {"tier": "bsa", "source": row["source"], "path": row["path"], "archive": row["path"], "member": m["name"]}) for m in inventory(row["path"]))
-        except (ArchiveUnverified, OSError, ValueError): continue
-    return {**packed, **loose}
-def stage_hash(tool_ver, config_hash, winners, upstream=()):
+def stage_hash(tool_ver, config_hash, winners, upstream=()):  # Merkle stage DAG hashes, PEX string tables and PE exports.
     """Merkle node H(v) over tool version, config hash, the resolved winner slice (key, source, tier, size, mtime) and upstream hashes."""
     rows = []
     for key in sorted(winners):
@@ -2110,8 +2069,7 @@ def pex_strings(data):
     if pos + 2 > len(data): raise ValueError("truncated PEX string table")
     count, pos = struct.unpack_from(">H", data, pos)[0], pos + 2
     return [wstring() for _ in range(count)]
-# EasyNPC Missing Asset Repair helpers: provider files, active BSA owners and receipt fingerprints.
-_SKIP = re.compile(r"(?:^\.modops|^meta\.ini\Z|\.mohidden\Z)", re.I)
+_SKIP = re.compile(r"(?:^\.modops|^meta\.ini\Z|\.mohidden\Z)", re.I)  # EasyNPC Missing Asset Repair helpers: provider files, active BSA owners and receipt fingerprints.
 def _files(root: Path): return {} if not root.is_dir() else {(Path(base) / name).relative_to(root).as_posix().lower(): Path(base) / name for base, _dirs, names in os.walk(root) for name in names if not _SKIP.search(name)}
 def _ini_archives(profile_dir):
     names = set()
@@ -2134,8 +2092,7 @@ def _same(a: Path, b: Path):
     try: return b is not None and a.stat().st_size == b.stat().st_size and hash_file(a) == hash_file(b)
     except OSError: return False
 def _move(src: Path, dst: Path): return (dst.parent.mkdir(parents=True, exist_ok=True), os.replace(src, dst))[1]
-# Former shim bodies kept in the engine; patched names are looked up through the shim at call time.
-def plugin_records(path):
+def plugin_records(path):  # Former shim bodies kept in the engine; patched names are looked up through the shim at call time.
     records, masters, compressed, errors = set(), [], 0, []
     try:
         with path.open("rb") as f:
@@ -2183,8 +2140,7 @@ def all_dependents(ctx, entries=()):
     rows = [e for e in entries if isinstance(e, dict)]
     for child in rows:
         targets = {str(x).casefold() for f in ("requires", "patch_for") for x in child.get(f, ())}
-        for p in (p for parent in rows if child is not parent and str(parent.get("name", "")).casefold() in targets for p in parent.get("plugins", ())):
-            deps.setdefault(p.casefold(), set()).add(str(child.get("name", "pending entry")))
+        for p in (p for parent in rows if child is not parent and str(parent.get("name", "")).casefold() in targets for p in parent.get("plugins", ())): deps.setdefault(p.casefold(), set()).add(str(child.get("name", "pending entry")))
     return deps
 def archive_receipt(directory, name):
     (dest := directory / ("restored-" + dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%S%fZ"))).mkdir(parents=True, exist_ok=False)
@@ -2241,8 +2197,7 @@ def dr_run(ctx, *, cache_path=None, report_path=None, write=True):
     cache["plugins"], cache["stat"] = {k: v for k, v in cache["plugins"].items() if k in current}, {p: r for p, r in cache["stat"].items() if p in paths}
     navmesh, udr = result["navmesh"], result["udr"]
     status = "FAIL" if navmesh["winning_deleted"] else "UNVERIFIED" if result["unreadable"] or missing else "WARN" if udr["winning"] or navmesh["official_winning_deleted"] else "PASS"
-    report = {"schema": DR_SCHEMA, "status": status, "generated_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"), "load_order_hash": order_hash, "missing": missing, "cache": {"load_order": state, "plugins_scanned": scanned, "plugins_from_cache": reused},
-              "xedit_check_for_errors": _xedit_status(ctx), "rule": "FAIL: a deleted NAVM wins outside the official game plugins; official ones and winning deleted REFR/ACHR/PGRE are reported (WARN, never a gate); header flag 0x20, no xEdit", **result}
+    report = {"schema": DR_SCHEMA, "status": status, "generated_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"), "load_order_hash": order_hash, "missing": missing, "cache": {"load_order": state, "plugins_scanned": scanned, "plugins_from_cache": reused}, "xedit_check_for_errors": _xedit_status(ctx), "rule": "FAIL: a deleted NAVM wins outside the official game plugins; official ones and winning deleted REFR/ACHR/PGRE are reported (WARN, never a gate); header flag 0x20, no xEdit", **result}
     if write:
         _write(cache_path, cache)
         write_json(report_path, report, indent=2, sort_keys=False)
@@ -2252,11 +2207,7 @@ CONFIG_FILES = ("modlist-catalog.json", "modops-rules.json", "cht-dictionary.jso
 def watched(ctx, entries):
     config, states, mod_dir = (root := Path(__file__).resolve().parents[1]) / "config", ctx.mo2 / "modops" / "states", ctx.mo2 / "mods"
     names = set(CONFIG_FILES) | ({p.name for p in config.glob("*.json")} if config.is_dir() else set())
-    files = {**{f"config/{name}": p for name in sorted(names) if (p := config / name).is_file()}, **{f"tools/{p.name}": p for p in sorted((root / "tools").glob("*.py"))},
-             **{f"qa_coc/{name}": p for name in ("ModOpsQACoc.cpp", "dist/ModOpsQACoc.dll") if (p := root / "tools/qa_coc" / name).exists()},
-             **{f"profile/{name}": p for name in OUTPUT_FILES if (p := ctx.profile_dir / name).exists()},
-             **({f"state/{p.name}": p for p in sorted(states.glob("*.json"))} if states.is_dir() else {}),
-             **({"engine": exe} if (exe := ctx.game / "SkyrimSE.exe").is_file() else {})}
+    files = {**{f"config/{name}": p for name in sorted(names) if (p := config / name).is_file()}, **{f"tools/{p.name}": p for p in sorted((root / "tools").glob("*.py"))}, **{f"qa_coc/{name}": p for name in ("ModOpsQACoc.cpp", "dist/ModOpsQACoc.dll") if (p := root / "tools/qa_coc" / name).exists()}, **{f"profile/{name}": p for name in OUTPUT_FILES if (p := ctx.profile_dir / name).exists()}, **({f"state/{p.name}": p for p in sorted(states.glob("*.json"))} if states.is_dir() else {}), **({"engine": exe} if (exe := ctx.game / "SkyrimSE.exe").is_file() else {})}
     from modops_done import _grass_cache_status
     metadata = {"selected": sorted({e["name"].casefold() for e in entries}), "members": sorted(p.name.casefold() for p in mod_dir.iterdir() if p.is_dir()), "game_runtime": str(ctx.game / "SkyrimSE.exe"), "profile": str(ctx.profile_dir), "grass_cache": _grass_cache_status(ctx)}
     for e in entries:
@@ -2501,8 +2452,7 @@ def dr_summary(report):
 def texture_summary(report): return "[textures] purple {purple_count}, degraded {degraded_count}, unreachable {unreachable_count} (report modops-textures.json); {status}; scanned {scanned_meshes} winners".format(**report)
 def purple_gate(report):
     rows = report.get("rows") if isinstance(report, dict) else None
-    if not isinstance(rows, list) or report.get("status") != "COMPLETE" or report.get("archive_unverified") or any(isinstance(r, dict) and r.get("reason") == "ARCHIVE_OR_PATH_UNVERIFIED" for r in rows):
-        return {"status": "UNVERIFIED", "purple_outside_allowlist": None, "pgpatcher_purple": None, "mods": {}}
+    if not isinstance(rows, list) or report.get("status") != "COMPLETE" or report.get("archive_unverified") or any(isinstance(r, dict) and r.get("reason") == "ARCHIVE_OR_PATH_UNVERIFIED" for r in rows): return {"status": "UNVERIFIED", "purple_outside_allowlist": None, "pgpatcher_purple": None, "mods": {}}
     mods = dict(sorted(Counter(str(r.get("mod", "")) for r in rows if isinstance(r, dict) and r.get("severity") == "PURPLE").items()))
     return {"status": "FAIL" if (total := sum(mods.values())) else "PASS", "purple_outside_allowlist": total, "pgpatcher_purple": sum(n for m, n in mods.items() if "pgpatcher" in m.casefold()), "mods": mods}
 def gate_line(gate):

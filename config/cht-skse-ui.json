@@ -65,6 +65,7 @@
   "skse/plugins/po3_tweaks.ini": "(?-i:^s[A-Z])",
   "skse/plugins/po3_namethoseashpiles.ini": "^name$",
   "skse/plugins/customskills/dragonborn.json": "^(?:name|description)$",
-  "skse/plugins/mcm-unlocked_userdata.json": "^name$"
+  "skse/plugins/mcm-unlocked_userdata.json": "^name$",
+  "skse/plugins/swiftpotionng_translation.json": "."
  }
 }

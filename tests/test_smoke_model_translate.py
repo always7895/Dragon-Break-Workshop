@@ -9,8 +9,7 @@ import modops_models as models
 import modops_translate as tr
 from _helpers import bsa_file, strings_file
 
-def sha256_hex(raw):
-    return hashlib.sha256(raw).hexdigest()
+def sha256_hex(raw): return hashlib.sha256(raw).hexdigest()
 
 def fixture_scan(*texts):
     rows = [v if isinstance(v, dict) else {"text": v} for v in texts]
@@ -19,14 +18,11 @@ def fixture_scan(*texts):
                                  for r in rows], parsed=[{"record": {"localized": False}}])
 
 def listing(*, available=True):
-    return {"schema": "modops.models.v1",
-            "backends": [{"name": "agy", "status": "AVAILABLE" if available else "UNSAFE_TOOLS",
-                          "reason": "SYNTHETIC_VERIFIED" if available else "AGY_CANARY_NOT_VERIFIED",
-                          "models": ["gemini-4-argon-high", "gemini-3.8-flash-high"]}],
+    return {"schema": "modops.models.v1", "backends": [{"name": "agy", "status": "AVAILABLE" if available else "UNSAFE_TOOLS",
+                          "reason": "SYNTHETIC_VERIFIED" if available else "AGY_CANARY_NOT_VERIFIED", "models": ["gemini-4-argon-high", "gemini-3.8-flash-high"]}],
             "jobs": {"translate": [{"backend": "agy", "model": "gemini-4-argon-high"}, {"backend": "agy", "model": "gemini-3.8-flash-high"}]}}
 
-def _rejections(path):
-    return trans._json(path / trans.REJECT_FILE, {}).get("rejected", [])
+def _rejections(path): return trans._json(path / trans.REJECT_FILE, {}).get("rejected", [])
 
 class ModelTranslationSmoke(unittest.TestCase):
     def setUp(self):
@@ -48,12 +44,9 @@ class ModelTranslationSmoke(unittest.TestCase):
         self.prints = []
         self.official = {"schema": trans.SCHEMA, "entries": {}, "ambiguous": {}, "sources": []}
         return self.root
-    def learned(self):
-        return tr.load_dictionary(self.profile / trans.LEARNED_FILE)
-    def state(self):
-        return trans._json(self.profile / trans.STATE_FILE, {})
-    def state_bytes(self):
-        return (self.profile / trans.STATE_FILE).read_bytes()
+    def learned(self): return tr.load_dictionary(self.profile / trans.LEARNED_FILE)
+    def state(self): return trans._json(self.profile / trans.STATE_FILE, {})
+    def state_bytes(self): return (self.profile / trans.STATE_FILE).read_bytes()
     def _hand_patch(self, hand):
         return mock.patch.object(tr, "load_dictionary", side_effect=lambda p: dict(hand) if Path(p).name == "cht-dictionary.json" else self._real_load_dict(p))
     def _write_out(self, queue, answers, fname="00001.json"):
@@ -74,8 +67,7 @@ class ModelTranslationSmoke(unittest.TestCase):
         if export_harvest is not None:
             with mock.patch.object(tr, "harvest_dictionary", return_value={"entries": export_harvest}):
                 trans.export_translation_queue(self.ctx, queue, scan=scan, official_loader=lambda *_: self.official, report=self.prints.append)
-        else:
-            self.export_queue(scan, queue)
+        else: self.export_queue(scan, queue)
         manifest = trans._json(queue / "manifest.json")
         rec, rules_id = manifest["batches"][0], manifest["rules_id"]
         infile, old_bytes = queue / "in" / rec["file"], None
@@ -87,29 +79,22 @@ class ModelTranslationSmoke(unittest.TestCase):
         outfile = self._write_out(queue, answers, rec["file"])
         state_path = self.profile / trans.STATE_FILE
         st = trans._json(state_path)
-        if old_bytes is not None:
-            st["exported_queues"][trans._queue_key(queue)]["files"][rec["file"]]["prompt_sha256"] = sha256_hex(old_bytes)
+        if old_bytes is not None: st["exported_queues"][trans._queue_key(queue)]["files"][rec["file"]]["prompt_sha256"] = sha256_hex(old_bytes)
         if reasons is not None:
-            st["rejected_runs"] = {trans._digest(k): {"source_sha256": rules_id, "runs": runs[k] if isinstance(runs, dict) else runs, "reason": r}
-                                   for k, r in reasons.items()}
+            st["rejected_runs"] = {trans._digest(k): {"source_sha256": rules_id, "runs": runs[k] if isinstance(runs, dict) else runs, "reason": r} for k, r in reasons.items()}
         b_ent = {"source_sha256": rules_id, "answer_sha256": sha256_hex(outfile.read_bytes()), "accepted_keys": list(accepted_keys), "import_path": "BOUND"}
-        if batch_rejected == "auto" and reasons is not None:
-            b_ent["rejected"] = dict(reasons)
-        elif isinstance(batch_rejected, dict):
-            b_ent["rejected"] = dict(batch_rejected)
-        if value_hashes:
-            b_ent["answer_value_hashes"] = {k: trans._digest(v) for k, v in answers.items()}
+        if batch_rejected == "auto" and reasons is not None: b_ent["rejected"] = dict(reasons)
+        elif isinstance(batch_rejected, dict): b_ent["rejected"] = dict(batch_rejected)
+        if value_hashes: b_ent["answer_value_hashes"] = {k: trans._digest(v) for k, v in answers.items()}
         st["imported_batches"] = {rec["batch_id"]: b_ent}
         trans._save(state_path, st)
-        if clear_rejects:
-            trans._save(self.profile / trans.REJECT_FILE, {"schema": trans.SCHEMA, "rejected": [], "rejected_count": 0})
+        if clear_rejects: trans._save(self.profile / trans.REJECT_FILE, {"schema": trans.SCHEMA, "rejected": [], "rejected_count": 0})
         return queue, rec, rules_id, infile, outfile, old_bytes
     def _assert_unchanged_reimport(self, scan, queue, *, covered=None):
         before = self.state_bytes()
         again = self.import_queue(scan, queue)
         self.assertEqual((0, 1, 0, before), (again["accepted"], again["unchanged"], again["rejected"], self.state_bytes()))
-        if covered is not None:
-            self.assertEqual(covered, again["covered"])
+        if covered is not None: self.assertEqual(covered, again["covered"])
         return again
     def synthetic_official_support(self):
         return {"entries": {f"Journal entry about {en} in section {chr(97+n)}.": f"日誌章節說明{zh}的記錄。"
@@ -117,8 +102,7 @@ class ModelTranslationSmoke(unittest.TestCase):
     def run_job(self, scan, runner, **overrides):
         with mock.patch.object(tr, "harvest_dictionary", return_value=self.synthetic_official_support()):
             return trans.translate_profile(self.ctx, state_dir=self.profile, scan=scan, runner=runner,
-                                           listing=overrides.pop("listing", listing()), official_loader=lambda g, p: self.official,
-                                           report=self.prints.append, **overrides)
+                                           listing=overrides.pop("listing", listing()), official_loader=lambda g, p: self.official, report=self.prints.append, **overrides)
     def export_queue(self, scan, directory):
         with mock.patch.object(tr, "harvest_dictionary", return_value=self.synthetic_official_support()):
             return trans.export_translation_queue(self.ctx, directory, scan=scan, official_loader=lambda g, p: self.official, report=self.prints.append)
@@ -126,8 +110,7 @@ class ModelTranslationSmoke(unittest.TestCase):
         with mock.patch.object(tr, "harvest_dictionary", return_value=self.synthetic_official_support()):
             return trans.import_translation_answers(self.ctx, directory, scan=scan, official_loader=lambda g, p: self.official, report=self.prints.append)
     def _long_book_fixture(self):
-        src = ("A traveller explored the kingdom in winter. " * 49 + "[pagebreak]"
-               + "\r\n\r\nA mage searched the valley <Alias=Player> for %s and $GOLD. " * 31
+        src = ("A traveller explored the kingdom in winter. " * 49 + "[pagebreak]" + "\r\n\r\nA mage searched the valley <Alias=Player> for %s and $GOLD. " * 31
                + "[pagebreak]" + "\n\nThe author described the forest and a thousand stones. " * 44 + "{0} [note] End of the book.")
         self.assertGreater(len(src), trans.MAX_SOURCE_CHARS)
         return src
@@ -146,8 +129,7 @@ class ModelTranslationSmoke(unittest.TestCase):
             pairs.append((rec, item, raw))
         self.assertEqual(len(pairs), pairs[0][1]["segment"]["count"])
         return book, scan, queue, pairs
-    def _write_book_answer(self, queue, rec, item, answer=None):
-        self._write_out(queue, {item["key"]: "翻譯" + item["text"] if answer is None else answer}, rec["file"])
+    def _write_book_answer(self, queue, rec, item, answer=None): self._write_out(queue, {item["key"]: "翻譯" + item["text"] if answer is None else answer}, rec["file"])
     def _book_prose_bracket_fixture(self):
         passage = ('The chronicler called her ["Enlightened One"] in the chronicle. A note added [emphasis mine] for the readers. '
                    'The record states [here Taheritae lists the rest of the 111 Prodigalities]. '
@@ -157,7 +139,6 @@ class ModelTranslationSmoke(unittest.TestCase):
         book = passage * 8 + "[pagebreak]" + ("The chronicler returned to the ancient archive with his notes. " * 35)
         self.assertGreater(len(book), trans.MAX_SOURCE_CHARS)
         return book
-
     def test_book_splitting_atoms_and_prose_brackets(self):
         prefix = "A" + " longword" * 6 + " endword"
         for atom in ("<font face='source sans' size='18'>", "[protected a b long name]"):
@@ -170,8 +151,7 @@ class ModelTranslationSmoke(unittest.TestCase):
         uparts = list(trans._book_split_piece(unbroken, 90))
         self.assertEqual((("A" * 90, ""), unbroken), (uparts[0], "".join(b + s for b, s in uparts)))
         for en, zh in [('The sage said ["Enlightened One"].', '賢者說[「覺醒者」]。'), ('A note reads [emphasis mine].', '註記為[著重號為筆者所加]。'),
-                       ('Read [here Taheritae lists the rest of the 111 Prodigalities].', '閱讀[此處泰赫利泰列出其餘的111種放蕩行為]。'),
-                       ('The poem calls this ["bad change"].', '詩中稱之為[「惡變」]。')]:
+                       ('Read [here Taheritae lists the rest of the 111 Prodigalities].', '閱讀[此處泰赫利泰列出其餘的111種放蕩行為]。'), ('The poem calls this ["bad change"].', '詩中稱之為[「惡變」]。')]:
             self.assertTrue(trans._book_import_atoms_match(en, zh) and (en.count("["), en.count("]")) == (zh.count("["), zh.count("]")))
         for en, zh in [('A scribble [Dwemer God].', '塗鴉為矮人之神。'), ('A note [the text is worn away].', '註記文字已磨損。'),
                        ('A note [emphasis mine].', '註記為[著重][譯者注]。'), ('A note [emphasis mine].', '註記為[譯者注]]。')]:
@@ -201,20 +181,14 @@ class ModelTranslationSmoke(unittest.TestCase):
         segs = [sha256_hex(s.encode("utf-8")) for s in split["segments"]]
         seps = [sha256_hex(s.encode("utf-8")) for s in split["joiners"]]
         keys = [trans._book_segment_key(book, i, len(segs)) for i in range(len(segs))]
-        self.assertEqual((76, "6387cd2a5988bf1e401531a82a672740cd5ddef1ca254feae4a097be6f005c1b",
-                          "818e65a93d4d6ba3114c5e60f484a787c9158e5df8e1ef10d55f1b9633001303",
-                          "6216387be435d8a64bc0fe448385bacf088937e6f3e1133c684411e4e0dce01c",
-                          "e21944ad2a3b0c2b0528eca0b25c5f01c9d496673b4a7bed8c88e245a6980b0d", book),
+        self.assertEqual((76, "6387cd2a5988bf1e401531a82a672740cd5ddef1ca254feae4a097be6f005c1b", "818e65a93d4d6ba3114c5e60f484a787c9158e5df8e1ef10d55f1b9633001303",
+                          "6216387be435d8a64bc0fe448385bacf088937e6f3e1133c684411e4e0dce01c", "e21944ad2a3b0c2b0528eca0b25c5f01c9d496673b4a7bed8c88e245a6980b0d", book),
                          (len(split["segments"]), trans._book_source_hash(book), sha256_hex("".join(segs).encode()),
                           sha256_hex("".join(seps).encode()), sha256_hex("".join(keys).encode()), trans._join_long_book(split, split["segments"])))
         self.assertTrue(all(0 < len(p) <= trans.MAX_SOURCE_CHARS for p in split["segments"]))
-        for sep in ("[pagebreak]", "\r\n\r\n"):
-            self.assertEqual(book.count(sep), "".join(split["joiners"]).count(sep))
-        for term in ("<Alias=Player>", "%s", "$GOLD", "{0}", "[note]"):
-            self.assertEqual(book.count(term), "".join(split["segments"]).count(term))
-        with self.assertRaises(ValueError):
-            trans._split_long_book("Text <" + "long" * 1000 + "> tail.", limit=64)
-
+        for sep in ("[pagebreak]", "\r\n\r\n"): self.assertEqual(book.count(sep), "".join(split["joiners"]).count(sep))
+        for term in ("<Alias=Player>", "%s", "$GOLD", "{0}", "[note]"): self.assertEqual(book.count(term), "".join(split["segments"]).count(term))
+        with self.assertRaises(ValueError): trans._split_long_book("Text <" + "long" * 1000 + "> tail.", limit=64)
     def test_book_signed_imports_mutations_and_atomicity(self):
         self._fresh("b_inj")
         for label, substitute in (("extra-pagebreak", "[pagebreak]"), ("duplicate-surv", "[SURV=Swim unharmed in freezing cold water.]"),
@@ -241,8 +215,7 @@ class ModelTranslationSmoke(unittest.TestCase):
         passage, note, ctrls = "Mist drifts across the river. " * 60, "[The editor remained on the island.]", "[pagebreak]\r\n\r\n[SURV=Keep the waters calm.]"
         book, scan, queue, pairs = self._book_queue(book="\r\n\r\n".join((passage, passage, ctrls, note)))
         ans_map = {passage: "薄霧飄過河面。", note: "[編者留在島上。]"}
-        for rec, item, _ in pairs:
-            self._write_book_answer(queue, rec, item, ans_map[item["text"]])
+        for rec, item, _ in pairs: self._write_book_answer(queue, rec, item, ans_map[item["text"]])
         self.import_queue(scan, queue)
         self.assertEqual("\r\n\r\n".join((ans_map[passage], ans_map[passage], ctrls, ans_map[note])), self.learned()[book])
         self._fresh("b_whole")
@@ -273,13 +246,11 @@ class ModelTranslationSmoke(unittest.TestCase):
         dropped = 0
         for rec, item, _ in pairs:
             res = "譯文。" + item["text"]
-            if not dropped and "[emphasis mine]" in res:
-                res, dropped = res.replace("[emphasis mine]", "著重號為筆者所加", 1), 1
+            if not dropped and "[emphasis mine]" in res: res, dropped = res.replace("[emphasis mine]", "著重號為筆者所加", 1), 1
             self._write_book_answer(queue, rec, item, res)
         rej = self.import_queue(scan, queue)
         self.assertTrue(dropped == 1 and rej["accepted"] == 0 and rej["rejected"] >= 1 and source not in self.learned())
-        for rec, item, _ in pairs:
-            self._write_book_answer(queue, rec, item, ("譯文。" + item["text"]).replace("[emphasis mine]", "[著重號為筆者所加]"))
+        for rec, item, _ in pairs: self._write_book_answer(queue, rec, item, ("譯文。" + item["text"]).replace("[emphasis mine]", "[著重號為筆者所加]"))
         self.assertEqual((1, True), (self.import_queue(scan, queue)["accepted"], source in self.learned()))
         self._fresh("b_tech")
         for label, orig, alt in (("surv", "[SURV=Swim unharmed in freezing cold water.]", "[SURV=Cold water is safe.]"),
@@ -289,19 +260,16 @@ class ModelTranslationSmoke(unittest.TestCase):
             changed = 0
             for rec, item, _ in pairs:
                 res = "譯文。" + item["text"]
-                if changed == 0 and (orig is None or orig in res):
-                    res, changed = (res + alt if orig is None else res.replace(orig, alt, 1)), 1
+                if changed == 0 and (orig is None or orig in res): res, changed = (res + alt if orig is None else res.replace(orig, alt, 1)), 1
                 self._write_book_answer(queue, rec, item, res)
             inv = self.import_queue(scan, queue)
             self.assertTrue(changed == 1 and inv["accepted"] == 0 and inv["rejected"] >= 1 and source not in self.learned())
         self._fresh("b_idem")
         book, scan, queue, pairs = self._book_queue()
-        for rec, item, _ in pairs:
-            self._write_book_answer(queue, rec, item)
+        for rec, item, _ in pairs: self._write_book_answer(queue, rec, item)
         res = self.import_queue(scan, queue)
         learned = self.learned()
-        self.assertEqual((1, 0, 0, 1, book.count("[pagebreak]"), False),
-                         (res["accepted"], res["rejected"], res["malformed"], res["bound_accepted"],
+        self.assertEqual((1, 0, 0, 1, book.count("[pagebreak]"), False), (res["accepted"], res["rejected"], res["malformed"], res["bound_accepted"],
                           learned[book].count("[pagebreak]"), any(k.startswith("modops.book.") for k in learned)))
         self.assertTrue(learned[book].startswith("翻譯"))
         before = self.state_bytes()
@@ -311,27 +279,21 @@ class ModelTranslationSmoke(unittest.TestCase):
             var = self._long_book_fixture().replace("traveller", "explorer" if kind == "invalid" else "traveller", 1)
             book, scan, queue, pairs = self._book_queue(book=var, name="book-" + kind)
             for rec, item, _ in pairs:
-                if rec["file"] != pairs[-1][0]["file"]:
-                    self._write_book_answer(queue, rec, item)
-                elif kind == "invalid":
-                    self._write_book_answer(queue, rec, item, "Only English reply.")
+                if rec["file"] != pairs[-1][0]["file"]: self._write_book_answer(queue, rec, item)
+                elif kind == "invalid": self._write_book_answer(queue, rec, item, "Only English reply.")
             self.assertEqual((0, False), (self.import_queue(scan, queue)["accepted"], book in self.learned()))
             self._write_book_answer(queue, pairs[-1][0], pairs[-1][1])
             self.assertEqual((1, True), (self.import_queue(scan, queue)["accepted"], book in self.learned()))
         self._fresh("b_stale")
         book, _, queue, pairs = self._book_queue(name="stale-book")
-        for rec, item, _ in pairs:
-            self._write_book_answer(queue, rec, item)
+        for rec, item, _ in pairs: self._write_book_answer(queue, rec, item)
         rs = self.import_queue(fixture_scan(book.replace("traveller", "wizard", 1)), queue)
         self.assertTrue(rs["accepted"] == 0 and rs["stale"] > 0 and book not in self.learned())
-
     def test_book_glossary_hints_advisories_and_legacy_prompts(self):
         self._fresh("bg_sup")
         self.official["entries"] = {"Tamriel": "泰姆瑞爾大陸", "Flames": "火舌術"}
-        static = {k: v for i in range(5) for k, v in (
-            (f"Imperial garrison notes section {chr(97+i)}.", "帝國軍團留下的記錄。"),
-            (f"Tamriel history notes section {chr(97+i)}.", "泰姆瑞爾的古代歷史。"),
-            (f"Flames lit the chamber in section {chr(97+i)}.", "火光照亮了房間。"))}
+        static = {k: v for i in range(5) for k, v in ((f"Imperial garrison notes section {chr(97+i)}.", "帝國軍團留下的記錄。"),
+            (f"Tamriel history notes section {chr(97+i)}.", "泰姆瑞爾的古代歷史。"), (f"Flames lit the chamber in section {chr(97+i)}.", "火光照亮了房間。"))}
         book = "Imperial scribes described Flames over Tamriel in the past. " * 72 + "An Invented term appears in the last chapter."
         scan, queue = fixture_scan(book), self.root / "book-g1-corpus-filtered-prompts"
         trans._save_profile_dictionary(self.profile / trans.LEARNED_FILE, {"Invented": "杜撰詞"})
@@ -371,8 +333,7 @@ class ModelTranslationSmoke(unittest.TestCase):
         self.official["entries"] = {"Queen": "女王"}
         book, scan, queue, pairs = self._book_queue(
             book="Queen welcomed <Alias=Player> to the palace. " + "Queen spoke of the court and the distant river. " * 80, name="book-advisory-invalid")
-        for rec, item, _ in pairs:
-            self._write_book_answer(queue, rec, item, "王后在宮廷談話。" + ("<Alias=Wrong>" if "<Alias=Player>" in item["text"] else ""))
+        for rec, item, _ in pairs: self._write_book_answer(queue, rec, item, "王后在宮廷談話。" + ("<Alias=Wrong>" if "<Alias=Player>" in item["text"] else ""))
         rt = self.import_queue(scan, queue)
         self.assertTrue(len(pairs) >= 2 and rt["accepted"] == 0 and rt["rejected"] > 0 and book not in self.learned())
         for rec, item, _ in pairs:
@@ -410,8 +371,7 @@ class ModelTranslationSmoke(unittest.TestCase):
         valid_b = trans._verified_long_book_sources(SimpleNamespace(gaps=[], refill_gaps=[orig_g]))
         strict_b = trans._verified_long_book_sources(SimpleNamespace(gaps=[{**orig_g, "record": "QUST"}], refill_gaps=[orig_g]))
         bargs = {"book_sources": valid_b, "taiwan": ("設置",), "ambiguous": (), "lowercase_words": (), "ambiguous_keys": ()}
-        self.assertTrue(book_r in valid_b and book_r not in strict_b
-                        and not trans._learned_answer_is_stale(book_r, "王后向朝臣講述往事。", [["Queen", "女王"]], **bargs)
+        self.assertTrue(book_r in valid_b and book_r not in strict_b and not trans._learned_answer_is_stale(book_r, "王后向朝臣講述往事。", [["Queen", "女王"]], **bargs)
                         and trans._learned_answer_is_stale(book_r, "王后設置朝廷。", [["Queen", "女王"]], **bargs)
                         and trans._learned_answer_is_stale(book_r, "王后向朝臣講述往事。", [["Queen", "女王"]], **{**bargs, "book_sources": strict_b}))
         self._fresh("bg_nb")
@@ -425,7 +385,6 @@ class ModelTranslationSmoke(unittest.TestCase):
         self._write_out(nb_q, {nb_src: "王后向朝臣說明情況。"}, nb_rec["file"])
         nb_res = self.import_queue(nb_scan, nb_q)
         self.assertEqual((0, 1, 0, False), (nb_res["accepted"], nb_res["rejected"], nb_res["book_glossary_advisories"], nb_src in self.learned()))
-
     def test_case_matching_variants_and_h1_core_strikes(self):
         entries = {"MAG": "魔法", "DUR": "持續", "Health": "生命", "Khajiit": "虎人", "Black": "黑色", "HOUSE": "房屋", "In combat": "戰鬥中"}
         heals = "heals <mag> points of Health for <dur> seconds"
@@ -441,8 +400,7 @@ class ModelTranslationSmoke(unittest.TestCase):
             self.assertEqual(([], None), (json.loads(trans._batch_prompt([r]))["items"][0]["terms"], trans.check_answer(r, zh)))
         named = {"en": "Khajiit merchant sells blue cloth.", "class": "EN", "terms": [["Khajiit", "虎人"]]}
         self.assertEqual(([["Khajiit", "虎人"]], "glossary term not preserved: Khajiit", None),
-                         (json.loads(trans._batch_prompt([named]))["items"][0]["terms"], trans.check_answer(named, "商人販售藍色布料。"),
-                          trans.check_answer(named, "虎人商人販售藍色布料。")))
+                         (json.loads(trans._batch_prompt([named]))["items"][0]["terms"], trans.check_answer(named, "商人販售藍色布料。"), trans.check_answer(named, "虎人商人販售藍色布料。")))
         self._fresh("mc_2")
         common, tagged, proper = "a khajiit with blue fur", "heals <mag> points for <dur> seconds", "Khajiit merchant sells blue cloth."
         scan = fixture_scan(common, tagged, proper)
@@ -467,14 +425,12 @@ class ModelTranslationSmoke(unittest.TestCase):
         prompts = []
         res_l = self.run_job(scan_l, lambda j, p, **k: prompts.append(json.loads(p)["items"]) or {"ok": True, "answer": {common: "一位藍毛旅人在附近。"}}, max_batches=3)
         lat_l = self.state()["rejected_runs"]
-        self.assertEqual((1, [[common]], [], False, 2),
-                         (res_l["accepted_strings"], [[i["text"] for i in b] for b in prompts], prompts[0][0]["terms"],
+        self.assertEqual((1, [[common]], [], False, 2), (res_l["accepted_strings"], [[i["text"] for i in b] for b in prompts], prompts[0][0]["terms"],
                           trans._digest(common) in lat_l, lat_l[trans._digest(proper)]["runs"]))
         self._fresh("mc_4")
         upper, title = "FORGED FROM AETHERIUM in the mountain.", "The blade was forged from Aetherium."
         phrase, lower = "A map called Call of the Wild lies on the table.", "a aetherium shard is in the chest."
-        self.official.update(entries={"AETHERIUM": "神光水晶", "Aetherium": "神光水晶", "Call Of The Wild": "野性呼喚", "Call of the Wild": "野性呼喚"},
-                             case_counts={"aetherium": [0, 140]})
+        self.official.update(entries={"AETHERIUM": "神光水晶", "Aetherium": "神光水晶", "Call Of The Wild": "野性呼喚", "Call of the Wild": "野性呼喚"}, case_counts={"aetherium": [0, 140]})
         scan_v, q_v = fixture_scan(upper, title, phrase, lower), self.root / "g1-variant-export"
         self.assertEqual("EXPORTED", self.export_queue(scan_v, q_v)["status"])
         man_v = trans._json(q_v / "manifest.json")
@@ -483,8 +439,7 @@ class ModelTranslationSmoke(unittest.TestCase):
         items_v = {r["text"]: r["terms"] for r in json.loads(pb_v)["items"]}
         self.assertEqual((1, sha256_hex(pb_v), [["AETHERIUM", "神光水晶"]], [["Aetherium", "神光水晶"]], [["Call of the Wild", "野性呼喚"]], []),
                          (len(man_v["batches"]), rec_v["prompt_sha256"], items_v[upper], items_v[title], items_v[phrase], items_v[lower]))
-        self.assertEqual(("glossary term not preserved: Aetherium", None),
-                         (trans.check_answer({"en": title, "terms": items_v[title]}, "這把刀是在遠山中打造的。"),
+        self.assertEqual(("glossary term not preserved: Aetherium", None), (trans.check_answer({"en": title, "terms": items_v[title]}, "這把刀是在遠山中打造的。"),
                           trans.check_answer({"en": title, "terms": items_v[title]}, "這把刀是用神光水晶打造的。")))
         ans_v = {upper: "山上的神光水晶被拿去鍛造武器。", title: "這把刀是用神光水晶打造的。", phrase: "桌上的地圖名叫野性呼喚。", lower: "箱子裡有一塊罕見的碎片。"}
         self._write_out(q_v, ans_v, rec_v["file"])
@@ -499,8 +454,7 @@ class ModelTranslationSmoke(unittest.TestCase):
         q5, *_ = self._seed_bound(sc5, "g1-variant-existing-receipt", {src5: "山頂上發出耀眼的光芒。"}, reasons={src5: rsn5})
         with mock.patch.object(tr, "harvest_dictionary", return_value=self.synthetic_official_support()):
             pl5 = trans._queue_plan(self.ctx, self.profile, scan=sc5, official_loader=lambda *_: self.official)
-        self.assertEqual((2, False, "glossary term not preserved: Aetherium"),
-                         (pl5["rejection_runs"][trans._digest(src5)]["runs"],
+        self.assertEqual((2, False, "glossary term not preserved: Aetherium"), (pl5["rejection_runs"][trans._digest(src5)]["runs"],
                           trans._obsolete_glossary_rejection(rsn5, pl5["enforced_terms"], source=src5, surface_forms=pl5["enforced_forms"]),
                           trans.check_answer({"en": src5, "terms": tr.glossary_hits(src5, tr.glossary_index(self.official["entries"]))}, "山頂上發出耀眼的光芒。")))
         self._assert_unchanged_reimport(sc5, q5)
@@ -529,8 +483,7 @@ class ModelTranslationSmoke(unittest.TestCase):
         with mock.patch.object(tr, "harvest_dictionary", return_value={"entries": st_h1}):
             r_h1 = trans.import_translation_answers(self.ctx, q_h1, scan=sc_h1, official_loader=lambda *_: self.official, report=self.prints.append)
         st1 = self.state()
-        self.assertEqual(((1, 0, 0), h_ans, False, False),
-                         ((r_h1["accepted"], r_h1["rejected"], r_h1["malformed"]), self.learned()[h_src],
+        self.assertEqual(((1, 0, 0), h_ans, False, False), ((r_h1["accepted"], r_h1["rejected"], r_h1["malformed"]), self.learned()[h_src],
                           trans._digest(h_src) in st1["rejected_runs"], h_src in next(iter(st1["imported_batches"].values()))["rejected"]))
         sb1 = sp_h1.read_bytes()
         with mock.patch.object(tr, "harvest_dictionary", return_value={"entries": st_h1}):
@@ -557,8 +510,7 @@ class ModelTranslationSmoke(unittest.TestCase):
             self.assertEqual((0, exp_r), (out_h3["accepted_strings"], self.state()["rejected_runs"][trans._digest(h_src)]["runs"]))
         st3 = self.state()
         df, dl = trans._digest(h_src), trans._digest(legacy)
-        self.assertEqual(((2, 2), ("泰姆瑞爾大陸", "泰姆瑞爾大陸")),
-                         ((st3["rejected_runs"][df]["runs"], st3["rejected_runs"][dl]["runs"]),
+        self.assertEqual(((2, 2), ("泰姆瑞爾大陸", "泰姆瑞爾大陸")), ((st3["rejected_runs"][df]["runs"], st3["rejected_runs"][dl]["runs"]),
                           (st3["rejected_runs"][df]["enforced_value"], st3["rejected_runs"][dl]["enforced_value"])))
         st3["rejected_runs"][dl].pop("enforced_value")
         trans._save(self.profile / trans.STATE_FILE, st3)
@@ -567,10 +519,8 @@ class ModelTranslationSmoke(unittest.TestCase):
             sb3 = self.state_bytes()
             ag3 = trans._queue_plan(self.ctx, self.profile, scan=sc_h3, official_loader=lambda *_: self.official)
         queued = {r["en"] for b in pl3["batches"] for r in b}
-        self.assertEqual(("泰姆瑞爾", False, 2, True, False, sb3, pl3["rules_id"]),
-                         (pl3["support_evidence"]["enforced_values"]["tamriel"], df in pl3["rejection_runs"],
+        self.assertEqual(("泰姆瑞爾", False, 2, True, False, sb3, pl3["rules_id"]), (pl3["support_evidence"]["enforced_values"]["tamriel"], df in pl3["rejection_runs"],
                           pl3["rejection_runs"][dl]["runs"], h_src in queued, legacy in queued, self.state_bytes(), ag3["rules_id"]))
-
     def synthetic_fill_scan(self, source, *, same_records=1, actual_mod="Warden", unrelated=False, fake_owner=False):
         fill_name = "ModOps - CHT Fill - Warden.esp"
         old = fixture_scan({"text": source, "mod": tr.FILL_MOD})
@@ -602,18 +552,15 @@ class ModelTranslationSmoke(unittest.TestCase):
             return p
         src_p = put_txt("source/HUD", "$BACK\t" + (current_value or source))
         chain = [("HUD", src_p), (tr.FILL_MOD, put_txt("old-fill", "$BACK\t已經翻譯"))]
-        if conflicting:
-            chain.insert(1, ("Newer", put_txt("other-provider", "$BACK\tOther English")))
+        if conflicting: chain.insert(1, ("Newer", put_txt("other-provider", "$BACK\tOther English")))
         cur = fixture_scan()
         cur.parsed, cur.record_winners, cur.providers, cur.winners = [], {}, {rel: chain}, {rel: chain[-1]}
         return old, cur, rel, src_p
-
     def test_corpus_support_noise_filtering_and_manual_repairs(self):
         self._fresh("cs_1")
         self.official.update(entries={"Black": "黑色", "Optional": "其它可選材料", "Khajiit": "虎人", "Skyrim": "天際省", "Tamriel": "泰姆瑞爾大陸", "Magicka": "法力"},
                              case_counts={"black": [158, 399], "optional": [0, 69], "khajiit": [3, 150], "skyrim": [1, 1242], "tamriel": [0, 449], "magicka": [189, 347]})
-        static = {k: v for n in range(5) for c in (chr(97 + n),) for k, v in (
-            (f"Black Books chapter {c} is ready.", "古代書籍已完成。"), (f"Optional quest {c} has a note.", "任務備註。"),
+        static = {k: v for n in range(5) for c in (chr(97 + n),) for k, v in ((f"Black Books chapter {c} is ready.", "古代書籍已完成。"), (f"Optional quest {c} has a note.", "任務備註。"),
             (f"Khajiit trader {c} visits.", "虎人來訪。"), (f"Skyrim travel notes {c} are ready.", "天際省旅行筆記。"),
             (f"Tamriel atlas {c} is on the table.", "泰姆瑞爾地圖。"), (f"Magicka study {c} begins.", "法力研究開始。" if n < 4 else "研究開始。"))}
         scan = fixture_scan("Black Optional Khajiit Skyrim Tamriel Magicka travels.")
@@ -651,13 +598,11 @@ class ModelTranslationSmoke(unittest.TestCase):
         p_sec["support_evidence"]["total"]["black"] = -999
         self.assertEqual(p_first["support_evidence"]["total"]["black"], get_plan2()["support_evidence"]["total"]["black"])
         self._fresh("cs_3")
-        trans._save_profile_dictionary(self.profile / trans.LEARNED_FILE, {
-            "Black Marsh": "黑沼死池術", "Qyrelle": "綺瑞兒",
+        trans._save_profile_dictionary(self.profile / trans.LEARNED_FILE, {"Black Marsh": "黑沼死池術", "Qyrelle": "綺瑞兒",
             **{f"Qyrelle shares a secret {chr(97+i)}.": "綺瑞兒分享了秘密。" if i < 4 else "有人分享了秘密。" for i in range(6)},
             **{f"The Black Marsh landscape {chr(97+i)}.": "黑沼死池術的研究。" if i == 0 else "黑沼的景色。" for i in range(5)}})
         self.official["entries"] = {"Khajiit": "虎人"}
-        sup3 = {**self.synthetic_official_support()["entries"], "Qyrelle": "綺瑞兒",
-                **{f"Qyrelle walks along the road {chr(97+i)}.": "綺瑞兒沿路前進。" for i in range(5)},
+        sup3 = {**self.synthetic_official_support()["entries"], "Qyrelle": "綺瑞兒", **{f"Qyrelle walks along the road {chr(97+i)}.": "綺瑞兒沿路前進。" for i in range(5)},
                 **{f"Black Marsh atlas page {chr(97+i)}.": "黑沼死池術圖譜。" if i == 0 else "黑沼地圖。" for i in range(5)}}
         with mock.patch.object(tr, "harvest_dictionary", return_value={"entries": sup3}):
             pl3 = trans._queue_plan(self.ctx, self.profile, scan=fixture_scan("Visit Black Marsh with Qyrelle and Khajiit."), official_loader=lambda *_: self.official)
@@ -666,8 +611,7 @@ class ModelTranslationSmoke(unittest.TestCase):
         self.assertTrue("black marsh" not in pl3["learned_supported"] and "qyrelle" in diag and "Qyrelle shares a secret a." in pl3["dictionary"]
                         and "qyrelle" in sup_dir and {"qyrelle", "khajiit"} <= pl3["learned_supported"]
                         and {tuple(p) for p in pl3["todo"][0]["terms"]} == {("Qyrelle", "綺瑞兒"), ("Khajiit", "虎人")})
-        self.assertEqual(("glossary term not preserved: Qyrelle", None),
-                         (trans.check_answer(pl3["todo"][0], "請與虎人前往黑沼。", taiwan=pl3["taiwan"], ambiguous=pl3["s2t"]),
+        self.assertEqual(("glossary term not preserved: Qyrelle", None), (trans.check_answer(pl3["todo"][0], "請與虎人前往黑沼。", taiwan=pl3["taiwan"], ambiguous=pl3["s2t"]),
                           trans.check_answer(pl3["todo"][0], "請與綺瑞兒和虎人前往黑沼。", taiwan=pl3["taiwan"], ambiguous=pl3["s2t"])))
         self._fresh("cs_4")
         p_src = "[Unshippedmarker]"
@@ -694,8 +638,7 @@ class ModelTranslationSmoke(unittest.TestCase):
         out6.write_text(json.dumps({s6: ans6}, ensure_ascii=False), encoding="utf-8")
         rep6 = self.import_queue(sc6, q6)
         fx6 = self.state()
-        self.assertEqual(((1, 0, 0), ans6, False, trans._digest(ans6)),
-                         ((rep6["accepted"], rep6["rejected"], rep6["malformed"]), self.learned()[s6],
+        self.assertEqual(((1, 0, 0), ans6, False, trans._digest(ans6)), ((rep6["accepted"], rep6["rejected"], rep6["malformed"]), self.learned()[s6],
                           trans._digest(s6) in fx6["rejected_runs"], fx6["imported_batches"][rec6["batch_id"]]["answer_value_hashes"][s6]))
         self._assert_unchanged_reimport(sc6, q6)
         self._fresh("cs_7")
@@ -706,8 +649,7 @@ class ModelTranslationSmoke(unittest.TestCase):
         out7.write_text(json.dumps({a7: "綠色燈籠在港灣旁邊。", b7: "軟件設置"}, ensure_ascii=False), encoding="utf-8")
         chg7 = self.import_queue(sc7, q7)
         sv7 = self.state()
-        self.assertEqual(((1, 1), 2, False, "SKIPPED_TWO_REJECTED_RUNS"),
-                         ((chg7["accepted"], chg7["rejected"]), sv7["rejected_runs"][trans._digest(b7)]["runs"],
+        self.assertEqual(((1, 1), 2, False, "SKIPPED_TWO_REJECTED_RUNS"), ((chg7["accepted"], chg7["rejected"]), sv7["rejected_runs"][trans._digest(b7)]["runs"],
                           trans._digest(a7) in sv7["rejected_runs"], sv7["imported_batches"][rec7["batch_id"]]["rejected"][b7]))
         self._assert_unchanged_reimport(sc7, q7)
         for en, zh in (("Friend.", "我需要一點錢。"), ("Thrall", "我會記在心上的。"), ("Fortify Armor", "管好你自己的事。"),
@@ -723,7 +665,6 @@ class ModelTranslationSmoke(unittest.TestCase):
                          (trans.check_answer(rf, "請在設定裡調整字型大小。", taiwan=tw), json.loads(trans._batch_prompt([rf], taiwan=tw))["items"][0]["terms"],
                           trans.check_answer(rf, "請調整字體大小。", taiwan=tw), trans.check_answer({"en": "Font Size", "terms": []}, "字型大小", exact="字體大小", taiwan=tw),
                           trans.check_answer({"en": "Thalmor", "terms": []}, "普通翻譯", exact="梭默", taiwan=tw)))
-
     def test_fill_identity_txt_recovery_and_ambiguity(self):
         self._fresh("fi_1")
         src, tr_zh = "Return to game", "返回遊戲"
@@ -736,11 +677,9 @@ class ModelTranslationSmoke(unittest.TestCase):
         self.assertEqual("txt.value " + rel, trans._json(prompt)["items"][0]["where"])
         resp = self._write_out(q, {src: tr_zh}, rec["file"])
         ans_b = resp.read_bytes()
-        with mock.patch.object(trans, "_original_fill_txt_sources", return_value=iter(())):
-            bef = self.import_queue(cur, q)
+        with mock.patch.object(trans, "_original_fill_txt_sources", return_value=iter(())): bef = self.import_queue(cur, q)
         recov = self.import_queue(cur, q)
-        self.assertEqual(((0, 1), (1, 0, 0, 0), tr_zh, (orig_b, ans_b)),
-                         ((bef["accepted"], bef["gone"]), (recov["accepted"], recov["gone"], recov["rejected"], recov["malformed"]),
+        self.assertEqual(((0, 1), (1, 0, 0, 0), tr_zh, (orig_b, ans_b)), ((bef["accepted"], bef["gone"]), (recov["accepted"], recov["gone"], recov["rejected"], recov["malformed"]),
                           self.learned()[src], (prompt.read_bytes(), resp.read_bytes())))
         fdir = self.root / "next-cht-fill"
         fill = tr.build_cht_fill(self.ctx, {src: tr_zh}, fdir / "ModOps - CHT Fill.esp", scan=cur)
@@ -748,8 +687,7 @@ class ModelTranslationSmoke(unittest.TestCase):
         self.assertTrue((fill["surface_strings"]["translation_txt"], len(fill["resource_files"])) == (1, 1) and fdata.startswith(b"\xff\xfe")
                         and ("$BACK\t" + tr_zh) in fdata.decode("utf-16") and ("$BACK\t" + src) in src_f.read_bytes().decode("utf-16"))
         self._assert_unchanged_reimport(cur, q)
-        for tag, s_txt, kw in (("fi_2", "Open interface", {"conflicting": True}),
-                               ("fi_3a", "Close interface", {"current_value": "Different English"}),
+        for tag, s_txt, kw in (("fi_2", "Open interface", {"conflicting": True}), ("fi_3a", "Close interface", {"current_value": "Different English"}),
                                ("fi_3b", "Adjust HUD", {"forged": True})):
             self._fresh(tag)
             o_t, c_t, *_ = self.synthetic_fill_txt_scan(s_txt, **kw)
@@ -768,15 +706,13 @@ class ModelTranslationSmoke(unittest.TestCase):
         pb4 = (q4 / "in" / row4["file"]).read_bytes()
         out4 = self._write_out(q4, {s4: c4}, row4["file"])
         ob4 = out4.read_bytes()
-        with mock.patch.object(trans, "_verified_fill_identity_rows", return_value=({}, set())):
-            f4 = self.import_queue(cur4, q4)
+        with mock.patch.object(trans, "_verified_fill_identity_rows", return_value=({}, set())): f4 = self.import_queue(cur4, q4)
         rcp4 = self.state()["imported_batches"][row4["batch_id"]]
         self.assertEqual(((0, 1, 0), ([], {}, man4["rules_id"], sha256_hex(ob4))),
                          ((f4["accepted"], f4["gone"], f4["unchanged"]), (rcp4["accepted_keys"], rcp4["rejected"], rcp4["source_sha256"], rcp4["answer_sha256"])))
         br4 = self.import_queue(cur4, q4)
         af4 = self.state()["imported_batches"][row4["batch_id"]]
-        self.assertEqual(((1, 0, 0, 0, 1), c4, ([s4], {}), (ob4, pb4)),
-                         ((br4["accepted"], br4["gone"], br4["unchanged"], br4["malformed"], br4["bound_accepted"]),
+        self.assertEqual(((1, 0, 0, 0, 1), c4, ([s4], {}), (ob4, pb4)), ((br4["accepted"], br4["gone"], br4["unchanged"], br4["malformed"], br4["bound_accepted"]),
                           self.learned()[s4], (af4["accepted_keys"], af4["rejected"]), (out4.read_bytes(), (q4 / "in" / row4["file"]).read_bytes())))
         self._assert_unchanged_reimport(cur4, q4, covered=1)
         self._fresh("fi_5")
@@ -787,23 +723,20 @@ class ModelTranslationSmoke(unittest.TestCase):
         self.export_queue(o5, q5)
         rec5 = trans._json(q5 / "manifest.json")["batches"][0]
         self._write_out(q5, {newly: "軟件設置", prev: "這是舊的合成翻譯。"}, rec5["file"])
-        with mock.patch.object(trans, "_verified_fill_identity_rows", return_value=({}, set())):
-            f5 = self.import_queue(cur5, q5)
+        with mock.patch.object(trans, "_verified_fill_identity_rows", return_value=({}, set())): f5 = self.import_queue(cur5, q5)
         self.assertEqual((0, 2), (f5["accepted"], f5["gone"]))
         sv5 = self.state()
         sv5["imported_batches"][rec5["batch_id"]]["rejected"] = {prev: "mainland vocabulary: 設置"}
         trans._save(self.profile / trans.STATE_FILE, sv5)
         rv5 = self.import_queue(cur5, q5)
         st5 = self.state()
-        self.assertEqual(((0, 1, 1, 0), ("mainland vocabulary: 設置", 1), {newly: "mainland vocabulary: 設置"}),
-                         ((rv5["accepted"], rv5["rejected"], rv5["gone"], rv5["unchanged"]),
+        self.assertEqual(((0, 1, 1, 0), ("mainland vocabulary: 設置", 1), {newly: "mainland vocabulary: 設置"}), ((rv5["accepted"], rv5["rejected"], rv5["gone"], rv5["unchanged"]),
                           (st5["rejected_runs"][trans._digest(newly)]["reason"], st5["rejected_runs"][trans._digest(newly)]["runs"]),
                           st5["imported_batches"][rec5["batch_id"]]["rejected"]))
         self._assert_unchanged_reimport(cur5, q5)
         self._fresh("fi_6")
         off6 = {"The Rift": "裂痕", "A Reviewed City": "審定城"}
-        amb6 = {"The Rift": {"裂痕": 9, "裂痕領": 2}, "Whiterun": {"白漫": 12, "白漫城": 5},
-                "A Reviewed City": {"審定城": 5, "原版城": 2}, "Unselected Place": {"無選擇甲": 2, "無選擇乙": 1}}
+        amb6 = {"The Rift": {"裂痕": 9, "裂痕領": 2}, "Whiterun": {"白漫": 12, "白漫城": 5}, "A Reviewed City": {"審定城": 5, "原版城": 2}, "Unselected Place": {"無選擇甲": 2, "無選擇乙": 1}}
         hand6, ov6 = {"Whiterun": "白漫"}, {"The Rift": "裂痕領", "A Reviewed City": "審定城"}
         self.official.update(entries=off6, ambiguous=amb6)
         with self._hand_patch(hand6), mock.patch.object(trans, "_overrides", return_value=ov6), mock.patch.object(tr, "harvest_dictionary", return_value={"entries": {}}):
@@ -859,7 +792,6 @@ class ModelTranslationSmoke(unittest.TestCase):
         self._write_out(q11, {s11: "附魔書：驅散不死生物"})
         r11 = self.import_queue(fixture_scan({"text": s11, "mod": "Enchantment Tomes - Don't destroy items"}), q11)
         self.assertEqual((0, 1, 0, {"MOD_IDENTITY_CHANGED_OR_MISSING": 1}), (r11["accepted"], r11["gone"], r11["malformed"], r11["gone_reasons"]))
-
     def test_stopwords_lowercase_corpus_and_bound_rechecks(self):
         self._fresh("sw_1")
         hand, ov = {"Whiterun": "白漫", "Winterhold": "冬堡", "CREDITS": "製作人員", "credits": "開發名單"}, {"Fortify Health": "強化生命力"}
@@ -892,21 +824,17 @@ class ModelTranslationSmoke(unittest.TestCase):
                           ("her", "The candle is beside her."), ("Me.", "Me. I want to read the story.")):
             row = {"en": src, "where": "BOOK.DESC Synthetic.esp", "terms": [[word, sw_ent[word]]]}
             self.assertTrue(tr.is_glossary_stopword(word) and " ".join(word.lower().split()) not in sw_idx
-                            and not any(tr.is_glossary_stopword(t[0]) for t in tr.glossary_hits(src, sw_idx))
-                            and trans.check_answer(row, "這是正確且完整的繁體中文合成句子。") is None
+                            and not any(tr.is_glossary_stopword(t[0]) for t in tr.glossary_hits(src, sw_idx)) and trans.check_answer(row, "這是正確且完整的繁體中文合成句子。") is None
                             and json.loads(trans._batch_prompt([{**row, "class": "EN"}]))["items"][0]["terms"] == [])
         for term, src, zh in (("Font Size", "Adjust Font Size in the menu.", "字體大小"), ("Cobalt Moth Talon", "Take Cobalt Moth Talon.", "鈷藍飛蛾之爪")):
             row = {"en": src, "where": "BOOK.DESC Dummy.esp", "terms": [[term, zh]]}
             self.assertTrue(not tr.is_glossary_stopword(term) and any(h[0] == term for h in tr.glossary_hits(src, sw_idx))
-                            and trans.check_answer(row, "請使用替代說法而不加入專用名稱。") == "glossary term not preserved: " + term
-                            and trans.check_answer(row, f"請保留{zh}的官方名稱。") is None)
-        cnts = tr.corpus_case_counts([
-            "The Whiterun banner hangs near Skyrim and Khajiit.", "I met Whiterun, Skyrim, and Khajiit beside Alduin.",
+                            and trans.check_answer(row, "請使用替代說法而不加入專用名稱。") == "glossary term not preserved: " + term and trans.check_answer(row, f"請保留{zh}的官方名稱。") is None)
+        cnts = tr.corpus_case_counts(["The Whiterun banner hangs near Skyrim and Khajiit.", "I met Whiterun, Skyrim, and Khajiit beside Alduin.",
             "I saw Dragonborn, Argonian, Nord, and Daedra at Whiterun.", "The Draugr follows Jarl to Solitude.",
             "The Whiterun guard meets Imperial and Dwemer.", "The khajiit typo was written once beside alduin.",
             "https://creations.bethesda.net/skyrim", "img:textures/skyrim/khajiit.dds", "<Quest Skyrim Whiterun Khajiit>",
-            "C:/textures/whiterun/skyrim.dds", "They like to go and fight for the hold.",
-            "I like the place; here we go again.", "She likes the place and knows the time."])
+            "C:/textures/whiterun/skyrim.dds", "They like to go and fight for the hold.", "I like the place; here we go again.", "She likes the place and knows the time."])
         self.assertEqual((0, [1, 2], [1, 1], [0, 4], [2, 0], [2, 0], [1, 0], False),
                          (cnts["skyrim"][0], cnts["khajiit"], cnts["alduin"], cnts["whiterun"], cnts["like"], cnts["go"], cnts["fight"], "textures" in cnts))
         com_w = trans._corpus_lowercase_words({"case_counts": cnts, "lowercase_words": ["skyrim"], "sources": [], "entries": {}, "ambiguous": {}}, "synthetic-rule-id")
@@ -916,8 +844,7 @@ class ModelTranslationSmoke(unittest.TestCase):
         first_h2 = trans._corpus_lowercase_words({"lowercase_words": []}, rid_h2)
         sec_h2 = {"case_counts": {"like": [50, 1], "skyrim": [1, 100]}, "lowercase_words": ["skyrim"]}
         obs_h2 = trans._corpus_lowercase_words(sec_h2, rid_h2)
-        self.assertTrue("like" not in first_h2 and "like" in obs_h2 and "skyrim" not in obs_h2
-                        and obs_h2 is trans._corpus_lowercase_words(sec_h2, rid_h2)
+        self.assertTrue("like" not in first_h2 and "like" in obs_h2 and "skyrim" not in obs_h2 and obs_h2 is trans._corpus_lowercase_words(sec_h2, rid_h2)
                         and "like" not in trans._corpus_lowercase_words({"case_counts": {"like": [1, 20], "skyrim": [1, 100]}}, rid_h2))
         cands, prop_w = ("Like", "Never", "GO", "Right", "Well", "Place", "TIME", "Fight", "Here."), ("S'ariq", "Bikhai", "Falskaar")
         c_ent = {**{w: "官方專有翻譯" for w in (*cands, *prop_w)}, "Font Size": "字體大小", "Her Grace": "殿下"}
@@ -947,15 +874,12 @@ class ModelTranslationSmoke(unittest.TestCase):
         def ed3(doc):
             self.assertEqual(3, len(doc["items"]))
             for it in doc["items"]:
-                if it["text"] == sa:
-                    it["terms"] = [["Friend.", "我需要一點錢。"]]
-                elif it["text"] == sc:
-                    it["terms"] = [["Font Size", "字體大小"]]
+                if it["text"] == sa: it["terms"] = [["Friend.", "我需要一點錢。"]]
+                elif it["text"] == sc: it["terms"] = [["Font Size", "字體大小"]]
         q3, rec3, rid3, *_ = self._seed_bound(sc3, "old-bound-sentence", pairs3, reasons=rsn3, runs={sa: 2, sb: 1, sc: 2}, prompt_edit=ed3, clear_rejects=True)
         r3 = self.import_queue(sc3, q3)
         lrn3, st3 = self.learned(), self.state()
-        self.assertEqual(((2, 1, 0), pairs3[sa], pairs3[sc], False, {sb: rsn3[sb]}, 1),
-                         ((r3["accepted"], r3["rejected"], r3["malformed"]), lrn3[sa], lrn3[sc], sb in lrn3,
+        self.assertEqual(((2, 1, 0), pairs3[sa], pairs3[sc], False, {sb: rsn3[sb]}, 1), ((r3["accepted"], r3["rejected"], r3["malformed"]), lrn3[sa], lrn3[sc], sb in lrn3,
                           st3["imported_batches"][rec3["batch_id"]]["rejected"], st3["rejected_runs"][trans._digest(sb)]["runs"]))
         self.assertFalse({trans._digest(sa), trans._digest(sc)} & set(st3["rejected_runs"]))
         self._assert_unchanged_reimport(sc3, q3)
@@ -968,8 +892,7 @@ class ModelTranslationSmoke(unittest.TestCase):
         pr4 = []
         o4 = self.run_job(sc4, lambda j, p, **k: pr4.append(json.loads(p)) or {"ok": True, "answer": {s4a: "請在中庭入口附近詢問朋友。"}}, max_batches=4)
         act4 = self.state()["rejected_runs"]
-        self.assertEqual((1, [[s4a]], [], False, 2),
-                         (o4["accepted_strings"], [[i["text"] for i in p["items"]] for p in pr4], pr4[0]["items"][0]["terms"],
+        self.assertEqual((1, [[s4a]], [], False, 2), (o4["accepted_strings"], [[i["text"] for i in p["items"]] for p in pr4], pr4[0]["items"][0]["terms"],
                           trans._digest(s4a) in act4, act4[trans._digest(s4b)]["runs"]))
         self._fresh("sw_5")
         s5 = "Your Cobalt Moth Talon is ready."
@@ -1024,8 +947,7 @@ class ModelTranslationSmoke(unittest.TestCase):
                     "rejected": [{"batch_sha256": "unrelated", "en": "Another synthetic string", "reason": "UNEXPECTED_SOURCE_KEY"}]})
         i7 = self.import_queue(sc7, q7)
         sv7 = self.state()
-        self.assertEqual(((1, 1), 1, False, {bd: brsn}),
-                         ((i7["accepted"], i7["rejected"]), sv7["rejected_runs"][trans._digest(bd)]["runs"],
+        self.assertEqual(((1, 1), 1, False, {bd: brsn}), ((i7["accepted"], i7["rejected"]), sv7["rejected_runs"][trans._digest(bd)]["runs"],
                           trans._digest(resc) in sv7["rejected_runs"], sv7["imported_batches"][rec7["batch_id"]]["rejected"]))
         self._assert_unchanged_reimport(sc7, q7)
         tr7[bd] = "軟體設定"
@@ -1047,8 +969,7 @@ class ModelTranslationSmoke(unittest.TestCase):
         q9, rec9, *_ = self._seed_bound(sc9, "old-receipt-after-live", tr9, reasons={bd: brsn}, runs=1, batch_rejected=None, clear_rejects=True)
         u9 = self.import_queue(sc9, q9)
         lat9 = self.state()
-        self.assertEqual(((1, 1), 1, {bd: brsn}, tr9[st_s]),
-                         ((u9["accepted"], u9["rejected"]), lat9["rejected_runs"][trans._digest(bd)]["runs"],
+        self.assertEqual(((1, 1), 1, {bd: brsn}, tr9[st_s]), ((u9["accepted"], u9["rejected"]), lat9["rejected_runs"][trans._digest(bd)]["runs"],
                           lat9["imported_batches"][rec9["batch_id"]]["rejected"], self.learned()[st_s]))
         self._assert_unchanged_reimport(sc9, q9)
         self._fresh("sw_10")
@@ -1072,20 +993,17 @@ class ModelTranslationSmoke(unittest.TestCase):
         self.assertEqual(2, self.import_queue(in11, q11)["accepted"])
         bef11 = self.state_bytes(), (self.profile / trans.LEARNED_FILE).read_bytes()
         sec11 = self.import_queue(fixture_scan(), q11)
-        self.assertEqual(((0, 1, 2, 0, 0, 0), bef11),
-                         ((sec11["accepted"], sec11["unchanged"], sec11["covered"], sec11["gone"], sec11["malformed"], sec11["rejected"]),
+        self.assertEqual(((0, 1, 2, 0, 0, 0), bef11), ((sec11["accepted"], sec11["unchanged"], sec11["covered"], sec11["gone"], sec11["malformed"], sec11["rejected"]),
                           (self.state_bytes(), (self.profile / trans.LEARNED_FILE).read_bytes())))
         self._fresh("sw_12")
         rem12, cur12 = "The vanished amber urn contains a secret.", "A little compass points toward the harbor."
         q12 = self.root / "gone-mod-queue"
         self.export_queue(fixture_scan({"text": rem12, "mod": "RemovedMod"}, {"text": cur12, "mod": "SurvivingMod"}), q12)
-        for r in trans._json(q12 / "manifest.json")["batches"]:
-            self._write_out(q12, {rem12: "消失的琥珀甕中藏著秘密。"} if r["mod"] == "RemovedMod" else {cur12: "小羅盤指向港灣。"}, r["file"])
+        for r in trans._json(q12 / "manifest.json")["batches"]: self._write_out(q12, {rem12: "消失的琥珀甕中藏著秘密。"} if r["mod"] == "RemovedMod" else {cur12: "小羅盤指向港灣。"}, r["file"])
         now12 = fixture_scan({"text": cur12, "mod": "SurvivingMod"})
         r12 = self.import_queue(now12, q12)
         st12 = self.learned()
-        self.assertEqual(((1, 1, 0, 0, 0), "小羅盤指向港灣。", False),
-                         ((r12["accepted"], r12["gone"], r12["covered"], r12["malformed"], r12["rejected"]), st12[cur12], rem12 in st12))
+        self.assertEqual(((1, 1, 0, 0, 0), "小羅盤指向港灣。", False), ((r12["accepted"], r12["gone"], r12["covered"], r12["malformed"], r12["rejected"]), st12[cur12], rem12 in st12))
         self.assertIn("1 gone", self.prints[-1])
         ag12 = self.import_queue(now12, q12)
         self.assertEqual((0, 1, 1), (ag12["accepted"], ag12["gone"], ag12["covered"]))
@@ -1093,18 +1011,15 @@ class ModelTranslationSmoke(unittest.TestCase):
         alr13, rej13 = "An amber lantern shines near the courtyard.", "Your velvet pouch rests on the table."
         self.official["entries"] = {"Your": "你的"}
         a13 = {alr13: "琥珀燈籠照亮中庭附近。", rej13: "天鵝絨袋子放在桌上。"}
-        q13, rec13, *_ = self._seed_bound(fixture_scan(alr13, rej13), "stopword-partly-covered", a13,
-                                          reasons={rej13: "glossary term not preserved: Your"}, accepted_keys=[alr13])
+        q13, rec13, *_ = self._seed_bound(fixture_scan(alr13, rej13), "stopword-partly-covered", a13, reasons={rej13: "glossary term not preserved: Your"}, accepted_keys=[alr13])
         trans._save_profile_dictionary(self.profile / trans.LEARNED_FILE, {alr13: a13[alr13]})
         rv13 = self.import_queue(fixture_scan(rej13), q13)
         af13 = self.state()
         fin13 = self.import_queue(fixture_scan(), q13)
         self.assertEqual(((1, 1, 0, 0, 0), a13[rej13], False, sorted((alr13, rej13)), (0, 1, 2, 0)),
                          ((rv13["accepted"], rv13["covered"], rv13["gone"], rv13["malformed"], rv13["rejected"]),
-                          self.learned()[rej13], trans._digest(rej13) in af13["rejected_runs"],
-                          sorted(af13["imported_batches"][rec13["batch_id"]]["accepted_keys"]),
+                          self.learned()[rej13], trans._digest(rej13) in af13["rejected_runs"], sorted(af13["imported_batches"][rec13["batch_id"]]["accepted_keys"]),
                           (fin13["accepted"], fin13["unchanged"], fin13["covered"], fin13["malformed"])))
-
     def test_queue_integrity_legacy_manifests_and_checkpoints(self):
         self._fresh("qi_1")
         rows = [{"text": f"Synthetic viewport {i} glows beside the garden.", "mod": "Synthetic A"} for i in range(43)] + [{"text": "A cobalt lantern lights a peaceful room.", "mod": "Synthetic B"}]
@@ -1117,8 +1032,7 @@ class ModelTranslationSmoke(unittest.TestCase):
         self.assertTrue(all(len(r["batch_id"]) == 64 and len(r["prompt_sha256"]) == 64 for r in man1["batches"]))
         cap1 = []
         r_j1 = self.run_job(sc1, lambda j, p, **k: cap1.append(p) or {"ok": True, "answer": {
-            it["text"]: ("合成視窗 " + it["text"].split("viewport ")[1].split()[0] + " 在花園旁發光。") if "viewport " in it["text"] else "鈷藍燈籠照亮安靜的房間。"
-            for it in json.loads(p)["items"]}})
+            it["text"]: ("合成視窗 " + it["text"].split("viewport ")[1].split()[0] + " 在花園旁發光。") if "viewport " in it["text"] else "鈷藍燈籠照亮安靜的房間。" for it in json.loads(p)["items"]}})
         self.assertEqual(("COMPLETE", [(q1 / "in" / i["file"]).read_text(encoding="utf-8") for i in man1["batches"]]), (r_j1["status"], cap1))
         self._fresh("qi_2")
         self.official["entries"] = {"Cobalt Moth Talon": "鈷藍飛蛾之爪"}
@@ -1181,8 +1095,7 @@ class ModelTranslationSmoke(unittest.TestCase):
         st6.pop("exported_queues", None)
         trans._save(self.profile / trans.STATE_FILE, st6)
         self.official["entries"] = {"Cobalt Moth Talon": "官方鈷藍飛蛾之爪"}
-        with self.assertRaises(ValueError):
-            self.export_queue(sc6, q6)
+        with self.assertRaises(ValueError): self.export_queue(sc6, q6)
         self._write_out(q6, {gd6: "合成鈴聲在中庭響起。", nm6: "拿取鐵匕首", ot6: "柔和燈籠在室外發光。"}, next(r["file"] for r in leg6 if r["mod"] == "Synthetic A"))
         r6 = self.import_queue(sc6, q6)
         lrn6, rsn6 = self.learned(), {r["en"]: r["reason"] for r in _rejections(self.profile)}
@@ -1204,10 +1117,8 @@ class ModelTranslationSmoke(unittest.TestCase):
         self._fresh("qi_8")
         txts8 = [f"Synthetic Zyloran panel {i:03d} is available." for i in range(205)]
         sc8, q8 = fixture_scan(*txts8), self.root / "checkpoint-queue"
-        with mock.patch.object(trans, "DEFAULT_BATCH_SIZE", 1):
-            self.assertEqual(205, self.export_queue(sc8, q8)["batches"])
-        for i, src in enumerate(txts8, 1):
-            self._write_out(q8, {src: f"合成 Zyloran 面板 {i-1:03d} 可以使用。"}, f"{i:05d}.json")
+        with mock.patch.object(trans, "DEFAULT_BATCH_SIZE", 1): self.assertEqual(205, self.export_queue(sc8, q8)["batches"])
+        for i, src in enumerate(txts8, 1): self._write_out(q8, {src: f"合成 Zyloran 面板 {i-1:03d} 可以使用。"}, f"{i:05d}.json")
         pw8, sw8, od8, os8 = [], [], trans._save_profile_dictionary, trans._save
         with mock.patch.object(trans, "DEFAULT_BATCH_SIZE", 1), \
              mock.patch.object(trans, "_save_profile_dictionary", side_effect=lambda p, e: pw8.append(len(e)) or od8(p, e)), \
@@ -1215,8 +1126,7 @@ class ModelTranslationSmoke(unittest.TestCase):
             imp8 = self.import_queue(sc8, q8)
         self.assertEqual((205, 205, 205, 3, [100, 200, 205]), (imp8["accepted"], imp8["bound_accepted"], imp8["bound_files"], len(pw8), sw8))
         pr8 = self.state_bytes(), (self.profile / trans.LEARNED_FILE).read_bytes()
-        with mock.patch.object(trans, "DEFAULT_BATCH_SIZE", 1):
-            ag8 = self.import_queue(sc8, q8)
+        with mock.patch.object(trans, "DEFAULT_BATCH_SIZE", 1): ag8 = self.import_queue(sc8, q8)
         self.assertEqual(((205, 0), pr8), ((ag8["unchanged"], ag8["accepted"]), (self.state_bytes(), (self.profile / trans.LEARNED_FILE).read_bytes())))
         self._fresh("qi_9")
         s9 = "The synthetic lantern is warm."
@@ -1245,8 +1155,7 @@ class ModelTranslationSmoke(unittest.TestCase):
                          (self.export_queue(sc10, q10)["new_prompts"], (pp10.read_bytes(), ap10.read_bytes(), trans._json(mp10)["rules_id"]),
                           self.import_queue(sc10, q10)["accepted"], self.learned()[s10]))
         pp10.write_text("tampered", encoding="utf-8")
-        with self.assertRaisesRegex(ValueError, "existing queue"):
-            self.export_queue(sc10, q10)
+        with self.assertRaisesRegex(ValueError, "existing queue"): self.export_queue(sc10, q10)
         self._fresh("qi_11")
         s11, v11 = "A synthetic reminder appears beside the gate.", "合成提醒出現在大門旁。"
         sc11, q11 = fixture_scan(s11), self.root / "malformed-queue"
@@ -1267,14 +1176,12 @@ class ModelTranslationSmoke(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "outside repository"):
             self.export_queue(fixture_scan("A synthetic warning will appear."), trans.ROOT / "uncommitted-bethesda-prompt")
         self.assertFalse((trans.ROOT / "uncommitted-bethesda-prompt").exists())
-
     def test_live_runner_retries_breakers_and_mod_isolation(self):
         self._fresh("lr_1")
         orig1, inv1, c1 = "The azure lantern lights the synthetic harbor.", "The cobalt compass displays software settings.", []
         o1 = self.run_job(fixture_scan(orig1, inv1), lambda j, p, **k: c1.append([i["text"] for i in json.loads(p)["items"]])
                           or ({"ok": True, "answer": {orig1: "蔚藍燈籠照亮合成港口。", inv1: "軟件設置"}} if len(c1) == 1 else {"ok": False, "status": "ERROR", "error": "TIMEOUT_TREE_TERMINATED"}))
-        self.assertEqual((("PAUSED", "TIMEOUT", 1, 2, [inv1]), False, "蔚藍燈籠照亮合成港口。"),
-                         ((o1["status"], o1["breaker"], o1["accepted_strings"], o1["calls"], c1[1]),
+        self.assertEqual((("PAUSED", "TIMEOUT", 1, 2, [inv1]), False, "蔚藍燈籠照亮合成港口。"), ((o1["status"], o1["breaker"], o1["accepted_strings"], o1["calls"], c1[1]),
                           trans._digest(inv1) in self.state().get("rejected_runs", {}), self.learned()[orig1]))
         self._fresh("lr_2")
         self.official["entries"] = {"Cobalt Moth Talon": "鈷藍飛蛾之爪"}
@@ -1349,8 +1256,7 @@ class ModelTranslationSmoke(unittest.TestCase):
         with mock.patch.object(trans, "DEFAULT_BATCH_SIZE", 1):
             o8 = self.run_job(fixture_scan(*[{"text": f"The synthetic signal station {i} displays a welcome message."} for i in range(10)]),
                               lambda j, p, **k: c8.append(json.loads(p)["items"][0]["text"]) or {"ok": False, "status": "ERROR", "error": "NONZERO_EXIT"}, max_batches=20)
-        self.assertEqual((("PAUSED", "BACKEND_FAILING", 2, 2, 2), 1, {}),
-                         ((o8["status"], o8["breaker"], o8["attempted_batches"], o8["calls"], len(c8)),
+        self.assertEqual((("PAUSED", "BACKEND_FAILING", 2, 2, 2), 1, {}), ((o8["status"], o8["breaker"], o8["attempted_batches"], o8["calls"], len(c8)),
                           sum("STOP: BACKEND_FAILING" in l for l in self.prints), self.state().get("rejected_runs", {})))
         self._fresh("lr_9")
         c9 = []
@@ -1377,20 +1283,17 @@ class ModelTranslationSmoke(unittest.TestCase):
         r11c = self.run_job(sc11, lambda *a, **k: self.fail("string should be skipped"))
         sk11 = _rejections(self.profile)
         self.assertEqual(((2, 2), (0, 0), ([s11], "SKIPPED_TWO_REJECTED_RUNS")),
-                         ((r11b["calls"], self.state()["rejected_runs"][dig11]["runs"]), (r11c["calls"], r11c["attempted_batches"]),
-                          ([r["en"] for r in sk11], sk11[0]["reason"])))
+                         ((r11b["calls"], self.state()["rejected_runs"][dig11]["runs"]), (r11c["calls"], r11c["attempted_batches"]), ([r["en"] for r in sk11], sk11[0]["reason"])))
         self.official["sources"] = [{"name": "Synthetic-Only", "sha256": "f" * 64}]
         r11d = self.run_job(sc11, lambda *a, **k: {"ok": True, "answer": {s11: "合成軟體設定仍然可以使用。"}})
-        self.assertEqual(((1, 1), "合成軟體設定仍然可以使用。", False),
-                         ((r11d["calls"], r11d["accepted_strings"]), self.learned()[s11], dig11 in self.state()["rejected_runs"]))
+        self.assertEqual(((1, 1), "合成軟體設定仍然可以使用。", False), ((r11d["calls"], r11d["accepted_strings"]), self.learned()[s11], dig11 in self.state()["rejected_runs"]))
         self._fresh("lr_12")
         s12 = "The synthetic notice glows at the gate."
         sc12, c12 = fixture_scan(s12), []
         with mock.patch.object(tr, "scan_profile", side_effect=lambda _c: time.sleep(0.3) or sc12), \
              mock.patch.object(tr, "harvest_dictionary", return_value={"entries": {}}):
             o12 = trans.translate_profile(self.ctx, listing=listing(), official_loader=lambda *a: self.official,
-                                          runner=lambda *a, **k: c12.append(True) or {"ok": True, "answer": {s12: "合成通知在大門旁發光。"}},
-                                          wall_budget=1.15, report=self.prints.append)
+                                          runner=lambda *a, **k: c12.append(True) or {"ok": True, "answer": {s12: "合成通知在大門旁發光。"}}, wall_budget=1.15, report=self.prints.append)
         bef12 = len(self.prints)
         lim12 = self.run_job(fixture_scan("A synthetic warning appears near the river."), lambda *a, **k: self.fail("no model call"), wall_budget=0.2)
         self.assertEqual((("COMPLETE", 1, 1), ("PAUSED", "WALL_BUDGET", 0), 1),
@@ -1426,8 +1329,7 @@ class ModelTranslationSmoke(unittest.TestCase):
         v17, pr17 = "The crystal brazier illuminates the lower hall.", []
         r17 = self.run_job(fixture_scan(*[{"text": v17, "mod": f"Synthetic{i}"} for i in range(3)]),
                            lambda j, p, **k: pr17.append(json.loads(p)) or {"ok": True, "answer": {v17: "水晶火盆照亮了下層大廳。"}})
-        self.assertEqual((("COMPLETE", 1, 1, 1), 3, "水晶火盆照亮了下層大廳。"),
-                         ((r17["status"], len(pr17), len(pr17[0]["items"]), r17["glossary_candidates"]),
+        self.assertEqual((("COMPLETE", 1, 1, 1), 3, "水晶火盆照亮了下層大廳。"), ((r17["status"], len(pr17), len(pr17[0]["items"]), r17["glossary_candidates"]),
                           trans._json(self.profile / trans.CANDIDATE_FILE, {})["proposals"][0]["mods"], self.learned()[v17]))
         self._fresh("lr_18")
         sc18, obs18 = fixture_scan("The xylovex beetle chirps in twilight.", "The zurnic mist fades beside the doorway.", "A tiny qyrmag stone lies near the threshold."), []
@@ -1436,10 +1338,8 @@ class ModelTranslationSmoke(unittest.TestCase):
             f18 = self.run_job(sc18, run18, max_batches=2)
             s18 = self.run_job(sc18, run18, max_batches=1)
             z18 = self.run_job(sc18, run18, max_batches=1)
-        self.assertEqual(((2, 2, 2), (1, 1, 3, 3), 0),
-                         ((f18["attempted_batches"], f18["calls"], f18["accepted_batches"]),
+        self.assertEqual(((2, 2, 2), (1, 1, 3, 3), 0), ((f18["attempted_batches"], f18["calls"], f18["accepted_batches"]),
                           (s18["attempted_batches"], s18["accepted_batches"], len(obs18), len(set(obs18))), z18["calls"]))
-
     def test_cli_locks_offline_refresh_bsa_cache_and_fallbacks(self):
         self._fresh("cl_1")
         rt1 = self.root / "temporary-root"
@@ -1515,8 +1415,7 @@ class ModelTranslationSmoke(unittest.TestCase):
         with mock.patch.object(trans, "translate_profile", return_value=exp5) as dj5, contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(0, modops.main(["translate", "--model-run", "--mo2", str(mo2_5), "--game-root", str(self.root)]))
         self.assertEqual(("ModOps-Main", 3600), (dj5.call_args.args[0].profile, dj5.call_args.kwargs["wall_budget"]))
-        with self.assertRaises(SystemExit):
-            modops.main(["translate", "--profile", "Synthetic"])
+        with self.assertRaises(SystemExit): modops.main(["translate", "--profile", "Synthetic"])
         self._fresh("cl_6")
         obs6 = []
         with mock.patch.object(trans.models, "detect", side_effect=lambda *, settings=None, profile_dir=None: obs6.append((settings, profile_dir)) or listing(available=False)), \
@@ -1541,8 +1440,7 @@ class ModelTranslationSmoke(unittest.TestCase):
         self.assertEqual(("COMPLETE", "鈷藍飛蛾之爪", "霜風絲甲蟲", "開啟物品欄", 1, 64),
                          (in8["status"], in8["entries"]["Cobalt Moth Talon"], in8["entries"]["Frostwind Silkbeetle"], in8["entries"]["Open inventory"], len(in8["sources"]), len(in8["sources"][0]["sha256"])))
         sv8 = (self.profile / trans.OFFICIAL_FILE).read_bytes()
-        with mock.patch.object(trans, "_archive_pairs", side_effect=AssertionError("cache miss")):
-            self.assertEqual(in8, trans.official_glossary(self.root, self.profile))
+        with mock.patch.object(trans, "_archive_pairs", side_effect=AssertionError("cache miss")): self.assertEqual(in8, trans.official_glossary(self.root, self.profile))
         self.assertEqual(sv8, (self.profile / trans.OFFICIAL_FILE).read_bytes())
         arc8.write_bytes(bsa_file({**res8, "strings/skyrim_chinese.strings": strings_file([(14, "鈷藍飛蛾之爪"), (15, "冰霜絲甲蟲")])}, version=105, compressed=True))
         cg8 = trans.official_glossary(self.root, self.profile)
@@ -1586,21 +1484,18 @@ class ModelTranslationSmoke(unittest.TestCase):
         ow11 = trans._corpus_lowercase_words(f11, ir11)
         idx11 = tr.glossary_index(f11["entries"], lowercase_words=ow11)
         self.assertTrue(f11["entries"]["Like"] == "喜歡" and {"like", "fight", "go", "right", "time", "place", "never", "well", "here"} <= w11 and "cobalt" not in w11
-                        and ow11 is trans._corpus_lowercase_words(f11, ir11) and len(trans._OFFICIAL_CORPUS_CACHE) == 1
-                        and "like" not in idx11 and "cobalt moth talon" in idx11)
+                        and ow11 is trans._corpus_lowercase_words(f11, ir11) and len(trans._OFFICIAL_CORPUS_CACHE) == 1 and "like" not in idx11 and "cobalt moth talon" in idx11)
         trans._save(self.profile / trans.OFFICIAL_FILE, {k: v for k, v in f11.items() if k != "lowercase_words"})
         up11 = trans.official_glossary(self.root, self.profile)
         sv11 = (self.profile / trans.OFFICIAL_FILE).read_bytes()
-        with mock.patch.object(trans, "_archive_pairs", side_effect=AssertionError("cache miss")):
-            self.assertEqual(up11, trans.official_glossary(self.root, self.profile))
+        with mock.patch.object(trans, "_archive_pairs", side_effect=AssertionError("cache miss")): self.assertEqual(up11, trans.official_glossary(self.root, self.profile))
         self.assertEqual((f11["lowercase_words"], ir11, sv11),
                          (up11["lowercase_words"], trans._rules_digest(up11, upg := up11["entries"], {}, {}, (), ()), (self.profile / trans.OFFICIAL_FILE).read_bytes()))
         self._fresh("cl_12")
         cb12 = trans._authority_tables({"Cobalt Moth Talon": "官方鈷藍飛蛾之爪"}, {"Cobalt Moth Talon": "人工鈷藍飛蛾之爪", "Sword": "人工長劍"},
                                        {"Cobalt Moth Talon": "覆寫鈷藍飛蛾之爪", "Sword": "覆寫長劍"}, {"Cobalt Moth Talon": "模型鈷藍飛蛾之爪", "Sword": "模型長劍", "Axe": "模型斧"})
         self.official["ambiguous"] = {"Frostwind Silkbeetle": {"霜風絲甲蟲": 2, "冰霜絲甲蟲": 1}}
-        self.assertEqual((("官方鈷藍飛蛾之爪", "人工長劍", "模型斧"), None, "authoritative official/hand term differs"),
-                         ((cb12["Cobalt Moth Talon"], cb12["Sword"], cb12["Axe"]),
+        self.assertEqual((("官方鈷藍飛蛾之爪", "人工長劍", "模型斧"), None, "authoritative official/hand term differs"), ((cb12["Cobalt Moth Talon"], cb12["Sword"], cb12["Axe"]),
                           trans.check_answer({"en": "Frostwind Silkbeetle", "terms": []}, "霜風絲甲蟲"),
                           trans.check_answer({"en": "Cobalt Moth Talon", "terms": []}, "普通鈷藍飛蛾之爪", exact="官方鈷藍飛蛾之爪")))
         self._fresh("cl_13")
@@ -1613,26 +1508,22 @@ class ModelTranslationSmoke(unittest.TestCase):
         self.assertEqual(("OFF", 0, 1, "鈷藍飛蛾之爪", str(self.profile / trans.LEARNED_FILE), True),
                          (o13["status"], o13["calls"], len(self.prints), self.learned()["Cobalt Moth Talon"], o13["dictionary_path"], (self.profile / trans.OFFICIAL_FILE).is_file()))
         tb14 = listing(available=False)
-        tb14["backends"].extend([
-            {"name": "claude-cli", "status": "AVAILABLE", "reason": "FAKE_SUBSCRIPTION", "models": ["claude-opus-5-5"]},
+        tb14["backends"].extend([{"name": "claude-cli", "status": "AVAILABLE", "reason": "FAKE_SUBSCRIPTION", "models": ["claude-opus-5-5"]},
             {"name": "omp", "status": "AVAILABLE", "reason": "FAKE_SUBSCRIPTION", "models": [{"id": "openai-codex/gpt-6-astra", "provider": "openai-codex", "status": "AVAILABLE"}]},
             {"name": "systemone", "status": "AVAILABLE", "reason": "FAKE_CPU", "models": ["LemonDecider-v3"]},
             {"name": "command:unsafe", "status": "AVAILABLE", "reason": "FORGED", "models": ["remote"]}])
         c14 = []
         with mock.patch.object(models, "detect", return_value=tb14), \
              mock.patch.object(models, "run", side_effect=lambda j, p, **k: c14.append((j, k["backend"])) or {"ok": True, "status": "OK", "seconds": 0.02, "answer": {"ok": True}, "error": None}):
-            with contextlib.redirect_stdout(b14 := io.StringIO()):
-                self.assertEqual(0, modops.main(["models", "--json"]))
+            with contextlib.redirect_stdout(b14 := io.StringIO()): self.assertEqual(0, modops.main(["models", "--json"]))
             self.assertEqual(("modops.models.v1", []), (json.loads(b14.getvalue())["schema"], c14))
-            with contextlib.redirect_stdout(b14 := io.StringIO()):
-                self.assertEqual(0, modops.main(["models", "--test", "--json"]))
+            with contextlib.redirect_stdout(b14 := io.StringIO()): self.assertEqual(0, modops.main(["models", "--test", "--json"]))
         dt14 = json.loads(b14.getvalue())
         self.assertEqual((3, "claude-sonnet-5-5", [("translate", "claude-cli"), ("translate", "omp"), ("choice", "systemone")]),
                          (len(dt14["tests"]), next(r["model"] for r in dt14["tests"] if r["backend"] == "claude-cli"), c14))
         self._fresh("cl_15")
         tb15 = {"backends": [{"name": "agy", "status": "UNSAFE_TOOLS", "reason": "AGY_CANARY_NOT_VERIFIED", "models": []},
-                             {"name": "claude-cli", "status": "AVAILABLE", "reason": "FAKE_SUBSCRIPTION", "models": ["claude-sonnet-5-5"]}],
-                "jobs": models._job_order({})}
+                             {"name": "claude-cli", "status": "AVAILABLE", "reason": "FAKE_SUBSCRIPTION", "models": ["claude-sonnet-5-5"]}], "jobs": models._job_order({})}
         c15 = []
         o15 = self.run_job(fixture_scan("The xzvory lantern glows over the harbor."),
                            lambda j, p, **kw: (self.assertEqual("translate", j), c15.append((kw["backend"], kw["model"])),
@@ -1642,8 +1533,7 @@ class ModelTranslationSmoke(unittest.TestCase):
         self._fresh("cl_16")
         with mock.patch.object(trans.models, "detect", return_value=listing(available=False)), mock.patch.object(tr, "scan_profile", side_effect=AssertionError("should not scan")):
             self.assertEqual(("OFF", 1), (trans.go_model_translation(self.ctx, report=self.prints.append)["status"], len(self.prints)))
-        with mock.patch.object(trans.models, "detect", side_effect=RuntimeError("service not connected")):
-            o16 = trans.go_model_translation(self.ctx, report=self.prints.append)
+        with mock.patch.object(trans.models, "detect", side_effect=RuntimeError("service not connected")): o16 = trans.go_model_translation(self.ctx, report=self.prints.append)
         self.assertEqual(("OFF", "RuntimeError", 2), (o16["status"], o16["reason"], len(self.prints)))
     def test_agy_executables_override_reaches_version_canary_detect_and_run(self):
         exe, cfg_path, prof, seen = self.root / "bin" / "agy.exe", self.root / "local-settings.json", self.root / "agy-profile", []

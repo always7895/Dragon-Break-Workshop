@@ -13,15 +13,13 @@ TIER_STATES = ("VERIFIED", "UNVERIFIED")
 @lru_cache(maxsize=4)
 def _smoke_file(path, mtime_ns, size):
     names = json.loads(path.read_text(encoding="utf-8-sig"))["entries"]
-    if not isinstance(names, list) or not names or any(not isinstance(n, str) or not n for n in names) or len({n.casefold() for n in names}) != len(names):
-        raise ValueError("invalid names")
+    if not isinstance(names, list) or not names or any(not isinstance(n, str) or not n for n in names) or len({n.casefold() for n in names}) != len(names): raise ValueError("invalid names")
     return frozenset(n.casefold() for n in names)
 def smoke_names(catalogue=None):
     try:
         info = SMOKE_FILE.stat()
         names = _smoke_file(SMOKE_FILE, info.st_mtime_ns, info.st_size)
-        if catalogue is not None and not names <= {r.get("name", "").casefold() for r in catalogue["entries"] if isinstance(r, dict) and r.get("enabled", True)}:
-            raise ValueError("missing or disabled smoke entry")
+        if catalogue is not None and not names <= {r.get("name", "").casefold() for r in catalogue["entries"] if isinstance(r, dict) and r.get("enabled", True)}: raise ValueError("missing or disabled smoke entry")
         return names
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc: _error(f"invalid smoke tier: {exc}")
 def selected_entry(entry, catalogue, size):
@@ -48,8 +46,7 @@ def size_policy(catalogue):
     if not base <= size <= maximum or (size - base) % unit: _error(f"scale.size must be a multiple of {unit} between {base} and {maximum}")
     return policy
 def validate_tier(tier, policy, *, label="tier"):
-    if type(tier) is not int or not (policy["size_base"] <= tier <= policy["size_max"]) or (tier - policy["size_base"]) % policy["size_unit"]:
-        _error(f"{label} must be one of {policy['size_base']}, {policy['size_base'] + policy['size_unit']}, ... {policy['size_max']}")
+    if type(tier) is not int or not (policy["size_base"] <= tier <= policy["size_max"]) or (tier - policy["size_base"]) % policy["size_unit"]: _error(f"{label} must be one of {policy['size_base']}, {policy['size_base'] + policy['size_unit']}, ... {policy['size_max']}")
     return tier
 def profile_size(ctx, policy=None):
     directory = getattr(ctx, "profile_dir", None)
@@ -63,8 +60,7 @@ def selected_size(ctx_or_args, catalogue):
     if override is not None:
         chosen = SMOKE if type(override) is int and override == SMOKE else validate_tier(override, policy, label="--size")
         cmd, base = getattr(ctx_or_args, "command", None), saved if saved is not None else policy["size"]
-        if cmd in ("update", "compat", "conflicts", "capacity", "generate", "skse-scan", "grass", "tune") and chosen != base:
-            _error(f"{cmd} cannot change modlist size from {base} to {chosen}; use go --size {chosen}")
+        if cmd in ("update", "compat", "conflicts", "capacity", "generate", "skse-scan", "grass", "tune") and chosen != base: _error(f"{cmd} cannot change modlist size from {base} to {chosen}; use go --size {chosen}")
         return chosen
     return saved if saved is not None else policy["size"]
 def commit_go_size(ctx, catalogue, *, clock=None):
@@ -92,8 +88,7 @@ def describe_go_resize(ctx, catalogue, selected_rows, *, allow_save_loss=False):
     print(f"[size] explicit resize: {before} -> {after}" + (f" (UNVERIFIED: above the audited {VERIFIED_MAX} tier)" if size_label(after) == "UNVERIFIED" else ""))
     for n in sorted(enabled, key=str.casefold): print("[size] enable " + n)
     for n in sorted(disabled, key=str.casefold): print("[size] disable " + n)
-    if disabled and not allow_save_loss and (lock := resize_save_lock(old_rows, selected_rows, *newest_save_plugin_sets(ctx))):
-        _error(f"size {after} would disable save plugins: {lock.partition(': ')[2] or 'unverified save headers'}; use go --size {after} --allow-save-loss to proceed")
+    if disabled and not allow_save_loss and (lock := resize_save_lock(old_rows, selected_rows, *newest_save_plugin_sets(ctx))): _error(f"size {after} would disable save plugins: {lock.partition(': ')[2] or 'unverified save headers'}; use go --size {after} --allow-save-loss to proceed")
     return {"previous": before, "new": after, "enabled": enabled, "disabled": disabled}
 def resize_save_lock(old_rows, new_rows, save_plugins, uncertain=(), *, allow_save_loss=False, has_saves=True):
     """C-5: any resize direction (upward, same-tier renewal, downward) that drops a save's plugin is locked."""
@@ -162,10 +157,8 @@ def assign_batch_tiers(existing, batch, policy, *, baseline=(), reporter=print):
         adjusted = validate_tier(max([natural] + needed), policy, label=name + ".tier")
         if adjusted > natural and reporter: reporter(f"[grow] raised tier for {name}: {natural} -> {adjusted} (requires/patch target must exist at the same size)")
         if direct is not None and adjusted > explicit_high: explicit_high = adjusted
-        elif direct is None and natural >= explicit_high and explicit_high > policy["size_base"] and reporter:
-            reporter(f"[grow] auto tier for {name} follows prior explicit higher tier {explicit_high}")
-        if (name.casefold() in baseline_names or name.casefold() in forced_base) and adjusted != policy["size_base"]:
-            _error(f"baseline/size-1000 dependency {name} cannot be at tier {adjusted}")
+        elif direct is None and natural >= explicit_high and explicit_high > policy["size_base"] and reporter: reporter(f"[grow] auto tier for {name} follows prior explicit higher tier {explicit_high}")
+        if (name.casefold() in baseline_names or name.casefold() in forced_base) and adjusted != policy["size_base"]: _error(f"baseline/size-1000 dependency {name} cannot be at tier {adjusted}")
         assigned[i] = adjusted
         virtual.append({"name": name, "tier": adjusted, "enabled": True})
     return assigned
@@ -213,11 +206,10 @@ def tier_budget_table(catalogue, *, ctx=None, reporter=None, max_size=None, prep
                "plugins_unscanned": sum(bool(r.get("plugins_unscanned")) for r in rows)}
         row["over"] = row["full"] > full_lim or row["light"] > light_lim
         result.append(row)
-        if reporter is not None:
-            reporter(f"[size] {sz}: {row['entries']} entries; full {row['full']}/{full_lim}, light {row['light']}/{light_lim}" + (" OVER_CAPACITY" if row["over"] else "") + (" UNVERIFIED" if size_label(sz) == "UNVERIFIED" else ""))
+        if reporter is not None: reporter(f"[size] {sz}: {row['entries']} entries; full {row['full']}/{full_lim}, light {row['light']}/{light_lim}" + (" OVER_CAPACITY" if row["over"] else "") + (" UNVERIFIED" if size_label(sz) == "UNVERIFIED" else ""))
     return result
 TIER_EXPANSION_FILE = Path(__file__).resolve().parents[1] / "config" / "tier-expansion.json"
-def tier_expansion_readiness(catalogue, target_tier, *, policy_path=None, evidence=None, ctx=None):
+def tier_expansion_readiness(catalogue, target_tier, *, policy_path=None, evidence=None, ctx=None, budget_row=None):
     """M4 Phase D: BLOCKED on static failures, UNVERIFIED while live gates are open, READY only when all pass."""
     policy = size_policy(catalogue)
     validate_tier(target_tier, policy, label="target_tier")
@@ -238,7 +230,7 @@ def tier_expansion_readiness(catalogue, target_tier, *, policy_path=None, eviden
     delta, names = [r for r in rows if tier_of(r, policy) == target_tier], {str(r.get("name", "")).casefold() for r in rows}
     missing = sorted({f"{r.get('name')} -> {t}" for r in rows for k in ("requires", "patch_for") for t in (r.get(k) or ()) if str(t).casefold() not in names}, key=str.casefold)
     esl = round(100.0 * sum(1 for r in delta if not (ps := r.get("plugins") or ()) or r.get("light") is True or (r.get("light") is not False and all(str(p).casefold().endswith(".esl") for p in ps))) / len(delta), 2) if delta else None
-    budget, st_map, refs = tier_budget_table(catalogue, ctx=ctx, max_size=target_tier)[-1], tier_status(catalogue), ev.get("ref_handles")
+    budget, st_map, refs = budget_row if budget_row is not None else tier_budget_table(catalogue, ctx=ctx, max_size=target_tier)[-1], tier_status(catalogue), ev.get("ref_handles")
     checks = (("plugin_budget", budget["over"] or budget["full"] > full_cap or budget["light"] > light_cap), ("missing_dependencies", bool(missing)),
               ("esl_bias", esl is not None and esl < esl_min), ("ref_handles", refs is not None and (type(refs) is not int or refs < 0 or refs >= ref_cap)),
               ("staging", target_tier > VERIFIED_MAX and (step != policy["size_unit"] or target_tier not in raw_st or any(t not in verified and st_map.get(str(t)) != "VERIFIED" for t in range(VERIFIED_MAX, target_tier, step)))))
@@ -287,8 +279,7 @@ def safe_extract(archive, dest, *, max_bytes=MAX_ARCHIVE_BYTES, max_files=MAX_AR
             for info in infos:
                 parts = [x for x in info.filename.replace("\\", "/").split("/") if x not in ("", ".")]
                 out = root.joinpath(*parts).resolve()
-                if info.filename[:1] in "/\\" or any(":" in x for x in parts) or not parts or stat.S_ISLNK(info.external_attr >> 16) or not out.is_relative_to(root):
-                    raise ValueError(f"ARCHIVE_MEMBER_REFUSED: {info.filename!r}")
+                if info.filename[:1] in "/\\" or any(":" in x for x in parts) or not parts or stat.S_ISLNK(info.external_attr >> 16) or not out.is_relative_to(root): raise ValueError(f"ARCHIVE_MEMBER_REFUSED: {info.filename!r}")
                 if info.is_dir(): out.mkdir(parents=True, exist_ok=True)
                 else:
                     out.parent.mkdir(parents=True, exist_ok=True)
@@ -354,8 +345,7 @@ def restore_profile_snapshot(snapshot, profile_dir, overwrite_dir):
     """Verify every snapshot hash first, then put the files and overwrite/ back."""
     snap = Path(snapshot)
     files = (read_json_or(snap / "manifest.json") or {}).get("files")
-    if not isinstance(files, dict) or any(files.get(n) and hash_file(snap / n) != files[n] for n in SNAPSHOT_FILES) or (files.get("overwrite") and tree_digest(snap / "overwrite") != files["overwrite"]):
-        raise RuntimeError(f"SNAPSHOT_CORRUPT: {snap}")
+    if not isinstance(files, dict) or any(files.get(n) and hash_file(snap / n) != files[n] for n in SNAPSHOT_FILES) or (files.get("overwrite") and tree_digest(snap / "overwrite") != files["overwrite"]): raise RuntimeError(f"SNAPSHOT_CORRUPT: {snap}")
     for name in SNAPSHOT_FILES:
         dest = Path(profile_dir) / name
         if files.get(name):
@@ -489,8 +479,7 @@ def plan_slot_renewals(slots, runtime=RUNTIME, soft_refs=None):
         slot, ranked = slots[name], score_slot_candidates(slots[name], runtime)
         cur = next((r for r in ranked if r["id"] == slot.get("current")), None)
         bar, top = cur["score"] if cur and cur["gate"] is None else -math.inf, next((r for r in ranked if r is not cur), None)
-        if (best := next((r for r in ranked if r is not cur and r["gate"] is None), None)) and best["score"] > bar:
-            decision, pick = _swap_blocker(slot, cur, best, {c["id"]: c for c in slot["candidates"]}, soft_refs) or "UPGRADE_REPLACE", best
+        if (best := next((r for r in ranked if r is not cur and r["gate"] is None), None)) and best["score"] > bar: decision, pick = _swap_blocker(slot, cur, best, {c["id"]: c for c in slot["candidates"]}, soft_refs) or "UPGRADE_REPLACE", best
         elif top and top["gate"] and top["score"] > bar: decision, pick = top["gate"], top
         elif cur and cur["gate"]: decision, pick = cur["gate"], cur
         else: decision, pick = "KEEP_CURRENT", cur
@@ -565,8 +554,7 @@ def collect_tier_live_evidence(ctx, target_tier, *, policy_path=None):
     from modops_vfs_engine import ordered_mods
     gates = ("ref_handles_lt_800k", "xedit_masters_dll_audit", "papyrus_zero_dumps", "vram_ram_leak_check", "crowded_city_ui_stress", "cht_zero_gaps_and_mojibake")
     prof = getattr(ctx, "profile_dir", None)
-    if prof is None or not Path(prof).is_dir():
-        return {"ref_handles": None, **{g: "OPEN" for g in gates}, "_sources": {}}
+    if prof is None or not Path(prof).is_dir(): return {"ref_handles": None, **{g: "OPEN" for g in gates}, "_sources": {}}
     since = sp.stat().st_mtime_ns if (sp := Path(prof) / "modops-size.json").is_file() else 0
     cat_sha, stale = hash_file(ctx.catalogue) if Path(getattr(ctx, "catalogue", "") or "").is_file() else None, []
     def rd(n):
@@ -631,8 +619,7 @@ def scan_profile_soft_refs(ctx, *, exclude_mods=(), max_bytes=16 << 20):
     exts = (".pex", ".ini", ".toml", ".json", ".yaml", ".yml", ".txt", ".dll")
     link = lambda p: p.is_symlink() or p.is_junction()
     for mod in ordered_mods(ctx.profile_dir):
-        if mod.casefold() in skip or not (root := Path(ctx.mo2) / "mods" / mod).is_dir() or link(root):
-            continue
+        if mod.casefold() in skip or not (root := Path(ctx.mo2) / "mods" / mod).is_dir() or link(root): continue
         for dp, dns, fns in os.walk(root):
             dns[:] = [d for d in dns if not link(Path(dp, d))]
             for sub in (Path(dp, f) for f in fns):
@@ -698,8 +685,7 @@ def _unpack_candidate(cand, dest, ctx):
         for child in list(tmp.iterdir()): shutil.move(str(child), str(dest / child.name))
         tmp.rmdir()
     top = {p.name.casefold(): p for p in dest.iterdir()}
-    if "fomod" in top and not any(n in DATA_FOLDERS - {"data", "fomod"} or n.endswith((".esp", ".esm", ".esl", ".bsa")) for n in top):
-        raise ValueError(f"FOMOD_ONLY_ARCHIVE: {src.name} needs FOMOD rules, not a flat unpack")
+    if "fomod" in top and not any(n in DATA_FOLDERS - {"data", "fomod"} or n.endswith((".esp", ".esm", ".esl", ".bsa")) for n in top): raise ValueError(f"FOMOD_ONLY_ARCHIVE: {src.name} needs FOMOD rules, not a flat unpack")
 def _promote_profile_files(prof, old_mods, new_mods, old_plugs, new_plugs):
     ml = Path(prof) / "modlist.txt"
     old_k, new_k = {m.casefold() for m in old_mods}, {m.casefold() for m in new_mods}
@@ -776,8 +762,7 @@ def execute_renewal(ctx, spec, *, save_mode="active_save", execute=False, state_
         def r0():
             for e in new_ents:
                 nm = e.get("name") or e["id"]
-                if not _bare(nm) or not ((mo2 / "mods" / nm).is_dir() or _locate_archive(e, ctx) or (e.get("url") and e.get("sha256"))):
-                    return False
+                if not _bare(nm) or not ((mo2 / "mods" / nm).is_dir() or _locate_archive(e, ctx) or (e.get("url") and e.get("sha256"))): return False
             return True
         def r1():
             ctx_run["work"] = tmp = Path(tempfile.mkdtemp(prefix=f"renew-{uid}-", dir=sdir))

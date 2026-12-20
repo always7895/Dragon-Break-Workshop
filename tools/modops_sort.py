@@ -52,7 +52,12 @@ def _promotion_proof(base, translation):
         return None
     except (OSError, ValueError, struct.error, zlib.error) as exc: return f"binary safety proof failed: {type(exc).__name__}: {exc}"
 CATEGORIES = ("Core", "1 Fixes, engine and SKSE frameworks", "2 UI, HUD, QoL", "3 Textures: landscape, architecture, clutter", "4 Lighting, weather, water, sky", "5 Flora, trees, grass", "6 NPC and creature appearance, AI, behaviour", "7 Animation, combat, movement (OAR/BFCO-compatible)", "8 Gameplay: perks, magic, economy, survival, alchemy, smithing", "9 Quests, new lands, dungeons, followers", "10 Audio, music, immersion", "11 Armour, weapons, items (distributed by SPID/KID)", "Translation", "Generated", "Patches")
-_CATEGORY_RULES = ((1, r"\b(?:skse|address library|engine fixes|bug fixes|bug fix|sse fixes|scrambled bugs|powerofthree.s tweaks|papyrus extender|library|framework)\b"), (2, r"\b(?:skyui|nordic ui|truehud|skyhud|hud|user interface|interface|quickloot|compass|map markers|widescreen|menu|widget)\b"), (4, r"\b(?:weather|lighting|light sources|water|skies|sky mesh|clouds|community shaders|enb light)\b"), (5, r"\b(?:flora|trees?|grass|forests?|plants?|flowers?)\b"), (6, r"\b(?:npc|npcs|follower appearance|facegen|facial|hairdos|hair|brows|eyes of beauty|skin|creatures?|animals?|beasts?|body replacer|cbbe|himbo)\b"), (7, r"\b(?:animation|animations|animator|behavior|behaviour|pandora|bfco|combat|dodge|movement|precision|attack|payload interpreter)\b"), (8, r"\b(?:perk|perks|magic|spells?|alchemy|alchemist|smithing|survival|economy|standing stone|race overhaul|adamant|mysticism|apothecary|aetherius|encounter zone)\b"), (9, r"\b(?:quests?|dungeons?|followers?|new lands|forgotten city|missives|headhunter|encounters|dialogue)\b"), (10, r"\b(?:audio|sounds?|music|immersive sounds|jingles)\b"), (11, r"\b(?:armou?r|weapons?|swords?|shields?|bows?|arrows?|equipment|artifacts?|artificer|spid|kid)\b"), (3, r"\b(?:textures?|meshes?|landscape|architecture|clutter|parallax|rustic|high poly|retexture|reworked|4k|2k)\b"))
+_CATEGORY_RULES = ((1, r"\b(?:skse|address library|engine fixes|bug fix(?:es)?|sse fixes|scrambled bugs|powerofthree.s tweaks|papyrus extender|library|framework)\b"), (2, r"\b(?:skyui|nordic ui|truehud|skyhud|hud|user interface|interface|quickloot|compass|map markers|widescreen|menu|widget)\b"),
+    (4, r"\b(?:weather|lighting|light sources|water|skies|sky mesh|clouds|community shaders|enb light)\b"), (5, r"\b(?:flora|trees?|grass|forests?|plants?|flowers?)\b"),
+    (6, r"\b(?:npcs?|follower appearance|facegen|facial|hairdos|hair|brows|eyes of beauty|skin|creatures?|animals?|beasts?|body replacer|cbbe|himbo)\b"), (7, r"\b(?:animat(?:ions?|or)|behaviou?r|pandora|bfco|combat|dodge|movement|precision|attack|payload interpreter)\b"),
+    (8, r"\b(?:perks?|magic|spells?|alchem(?:y|ist)|smithing|survival|economy|standing stone|race overhaul|adamant|mysticism|apothecary|aetherius|encounter zone)\b"), (9, r"\b(?:quests?|dungeons?|followers?|new lands|forgotten city|missives|headhunter|encounters|dialogue)\b"),
+    (10, r"\b(?:audio|sounds?|music|immersive sounds|jingles)\b"), (11, r"\b(?:armou?r|weapons?|swords?|shields?|bows?|arrows?|equipment|artifacts?|artificer|spid|kid)\b"),
+    (3, r"\b(?:textures?|meshes?|landscape|architecture|clutter|parallax|rustic|high poly|retexture|reworked|4k|2k)\b"))
 _COMPILED_CATEGORY_RULES = tuple((CATEGORIES[i], re.compile(p, re.I)) for i, p in _CATEGORY_RULES)
 _CATEGORY_ALIASES = {k: cat for cat in CATEGORIES for k in (cat.casefold(), re.sub(r"^\d+\s+", "", cat).casefold())}
 def entry_category(entry):
@@ -96,7 +101,7 @@ def pgpatcher_priority(names):
     names = list(names)
     pg, built = [n for n in names if n.casefold() == "pgpatcher output"], [n for n in names if n.casefold() in ("bodyslide output", "pandora output")]
     if not pg and not built: return names
-    keep = re.compile(r"(?:modops - cht fill|modops - cht lstring repair|modops - mcm presets|modops - first run|easynpc output|(?:dyndolod|texgen|xlodgen terrain) output(?: - e\d+)?)\Z")
+    keep = re.compile(r"(?:modops - (?:cht fill|cht lstring repair|mcm presets|first run)|easynpc output|(?:dyndolod|texgen|xlodgen terrain) output(?: - e\d+)?)\Z")
     top = [n for n in names if keep.match(n.casefold())] if pg else []
     return top + pg + built + [n for n in names if n not in top and n not in pg and n not in built]
 def sort_plugin_order(plugins, masters, rank=None): return topological(plugins, masters, rank)
@@ -120,7 +125,7 @@ def cht_safe_priority(ctx, ordered, entries, disabled=()):
             if copy["priority"] < 0 or copy["mod"].casefold() not in translations or (ident := (key, copy["mod"].casefold())) in reported: continue
             ref = base if base is not copy else min((o for o in copies if o is not copy), key=lambda o: (o["cht"], o["priority"]))
             fit = translation_fit(ref["path"], copy["path"])
-            fits.append({"plugin": ref["name"], "base_mod": ref["mod"], "base_priority": ref["priority"], "base_cht": ref["cht"], "base_en": ref["en"], "translation_mod": copy["mod"], "translation_priority": copy["priority"], "translation_cht": copy["cht"], "translation_en": copy["en"], "wins": copy["priority"] == top, "winner": next(i["mod"] for i in copies if i["priority"] == top), "fit": fit["fit"], "reasons": fit["reasons"][:6]})
+            fits.append(dict(plugin=ref["name"], base_mod=ref["mod"], base_priority=ref["priority"], base_cht=ref["cht"], base_en=ref["en"], translation_mod=copy["mod"], translation_priority=copy["priority"], translation_cht=copy["cht"], translation_en=copy["en"], wins=copy["priority"] == top, winner=next(i["mod"] for i in copies if i["priority"] == top), fit=fit["fit"], reasons=fit["reasons"][:6]))
             reported.add(ident)
     fits.sort(key=lambda r: (r["plugin"].casefold(), r["translation_priority"]))
     copies_by_key = plugin_copies(sc)
@@ -217,8 +222,22 @@ def _paper_map(root, top):
     lod, tex = root / "meshes/terrain/tamriel", root / "textures/terrain/tamriel"
     if any(n.startswith("fwmf") and n.endswith(".ini") for n in top) or any((tex / n).is_file() for n in ("skyrim.dds", "back.dds")): return True
     return (lod / "tamriel.32.0.0.btr").is_file() and not any(any(lod.glob(f"tamriel.{n}.*.btr")) for n in (4, 8, 16))
+_SUPERSEDED, _ADDON = re.compile(r"\(\s*super[sc]eded\s*\)", re.I), re.compile(r"\b(?:patch|patches|addon)\b", re.I)
+_FEM = re.compile(r"\b(?:princess horse riding|sidesaddle|pretty (?:combat|jump) animations|2b dodge|female|feminine|girly)\b", re.I)
+_DUPES = {"animals report no crime - skypatcher": "skypatcher - narc remade - no animals report crimes"}  # dropped: kept
+def _subject(name): return set(re.findall(r"[a-z]+", _SUPERSEDED.sub("", name).casefold())) - {"animations", "animation", "and", "ii", "iii", "the"}
+def _read_low(p):
+    try: return p.read_bytes().decode("utf-8", "replace").casefold()
+    except OSError: return ""
+def _female_leak(anim):  # .hkx reaching males: loose outside female/male/OAR/DAR, or DAR without IsFemale
+    if not anim.is_dir(): return False
+    files = [(p, [s.casefold() for s in p.relative_to(anim).parts]) for p in anim.rglob("*") if p.is_file()]
+    hkx, dar = [s for _, s in files if s[-1].endswith(".hkx")], [_read_low(p) for p, s in files if s[0] == "dynamicanimationreplacer" and s[-1] == "_conditions.txt"]
+    if any(s[0] not in ("female", "male", "openanimationreplacer", "dynamicanimationreplacer") for s in hkx): return True
+    return bool(dar) and any(s[0] == "dynamicanimationreplacer" and "female" not in s for s in hkx) and not any("isfemale" in t for t in dar)
 def vfs_ui_map_guard(mo2_dir, available_high_first, disabled=(), *, extra_plugins=()):
-    """Disable orphan or broken UI/map mods and put reskins above their base. Returns (order, {mod: reason}, moves), highest priority first."""
+    """Disable orphan/broken UI and map mods, superseded or duplicate mods and female animations leaking to males;
+    put reskins above their base. Returns (order, {mod: reason}, moves), highest priority first."""
     order, off, moves, mods_dir, skip = list(available_high_first), {}, [], Path(mo2_dir) / "mods", {str(n).casefold() for n in disabled}
     enabled, tops, ui = [n for n in order if n.casefold() not in skip], {}, {}
     for name in enabled:
@@ -232,6 +251,11 @@ def vfs_ui_map_guard(mo2_dir, available_high_first, disabled=(), *, extra_plugin
     has_plugin = lambda n: any(t.endswith(_PLUGIN_EXTS) for t in tops[n])
     plugins = {t for n in enabled for t in tops[n] if t.endswith(_PLUGIN_EXTS)} | {str(p).casefold() for p in extra_plugins}
     if "fwmf.esp" not in plugins: off.update({n: "ORPHAN_PAPER_MAP" for n in enabled if not guarded(n) and _paper_map(mods_dir / n, tops[n])})
+    sup = [n for n in live() if _SUPERSEDED.search(n)]
+    off.update({n: "SUPERSEDED_MOD" for n in sup if not guarded(n) and _subject(n) and any(_subject(n) <= _subject(o) for o in live() if o not in sup and not _ADDON.search(o))})
+    off.update({n: "FEMALE_ANIM_SHARED_LEAK" for n in live() if not guarded(n) and _FEM.search(n) and not re.search(r"\b(?:male|unisex)\b", n, re.I) and _female_leak(mods_dir / n / "meshes/actors/character/animations")})
+    lk = {n.casefold(): n for n in live()}
+    off.update({lk[d]: "DUPLICATE_EXCLUSIVE_MOD" for d, k in _DUPES.items() if d in lk and k in lk})
     swf = {n: {rel: _swf_skyui_state(p) for rel, p in ui[n].items() if rel.startswith("interface/") and rel.endswith(".swf")} for n in live()}
     off.update({n: "CORRUPT_SWF" for n in live() if not guarded(n) and "corrupt" in swf[n].values()})
     core, names = {f"interface/{n}" for n in CORE_SKYUI_SWFS}, live()
@@ -253,7 +277,7 @@ def vfs_ui_map_guard(mo2_dir, available_high_first, disabled=(), *, extra_plugin
         moves.append({"mod": name, "action": f"below {nordic}"})
     for skin in [n for n in names if ui[n] and n != nordic and not guarded(n) and not has_dll[n] and _UI_RESKIN.search(n)]:
         above = [n for n in order[:order.index(skin)] if n in has_dll and n not in off and ui[n].keys() & ui[skin].keys()]
-        stop = max((i for i, n in enumerate(above) if pinned(n) or _UI_CHT.search(n)), default=-1)  # never jump over a generated or Chinese text overlay
+        stop = max((i for i, n in enumerate(above) if pinned(n) or _UI_CHT.search(n)), default=-1)  # never above a generated or CHT overlay
         bases = [n for n in above[stop + 1:] if _ui_subject(skin) & _ui_subject(n) and (has_dll[n] or not _UI_RESKIN.search(n))]
         if not bases: continue
         order.remove(skin)
@@ -263,4 +287,4 @@ def vfs_ui_map_guard(mo2_dir, available_high_first, disabled=(), *, extra_plugin
 REPAIR_MOD = "EasyNPC Missing Asset Repair"
 def repair_lowest_priority(names):
     items = list(names)
-    return [n for n in items if n.casefold() != REPAIR_MOD.casefold()] + [n for n in items if n.casefold() == REPAIR_MOD.casefold()]
+    return sorted(items, key=lambda n: n.casefold() == REPAIR_MOD.casefold())  # stable: the repair mod goes last

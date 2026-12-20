@@ -1,6 +1,6 @@
-"""Pillar 4: executable proofs of the eleven project invariants (INV1-INV11), see docs/INVARIANTS.md."""
+"""Pillar 4: executable proofs of the project invariants (INV1-INV14), see docs/INVARIANTS.md."""
 from __future__ import annotations
-import ast, contextlib, functools, hashlib, io, inspect, itertools, json, os, random, subprocess, sys, tempfile, time, unittest, zipfile
+import ast, contextlib, functools, hashlib, io, inspect, itertools, json, os, random, struct, subprocess, sys, tempfile, time, unittest, zipfile
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -8,8 +8,9 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixture import ROOT, modops
 import modops_audit as audit, modops_hostlock as hl, modops_lod as lod, modops_nexus_api as nx, modops_size as size
-import modops_sort as sort, modops_stability as st, modops_translate as tr
-import test_property_bug_regressions as _p
+import modops_sort as sort, modops_stability as st, modops_translate as tr, modops_vfs_engine as vfs
+import test_property_bug_regressions as _p, test_smoke_translate as ts
+from _helpers import group, plugin_bytes, record, sub, z
 
 TOOLS = ROOT / "tools"
 SEED = _p.SEED
@@ -313,6 +314,115 @@ class Inv11SafeInstalledArchivePruning(unittest.TestCase):
     def test_newest_backups_are_always_retained(self):
         import modops_lean as lean
         self.assertGreaterEqual(min(lean.KEEP_SAVES, lean.KEEP_SNAPSHOTS), 5)
+
+
+def _vmad_obj(fid):  # VMAD v5, one script with one object property (u16, alias, FormID)
+    w = lambda s: struct.pack("<H", len(s)) + s
+    return struct.pack("<hhH", 5, 2, 1) + w(b"S") + b"\0" + struct.pack("<H", 1) + w(b"Obj") + b"\x01\x01" + struct.pack("<HhI", 0, -1, fid)
+
+
+class INV12TesFileMasterClampPreservation(ts._ProfileBase, unittest.TestCase):
+    FIDS = {b"CONT": (b"CNTO", b"SNAM", b"QNAM", b"SCRI"), b"SPEL": (b"EFID", b"ETYP", b"MDOB"), b"ARMO": (b"EITM", b"ETYP", b"YNAM", b"ZNAM", b"RNAM"), b"NPC_": (b"RNAM", b"PKID", b"SCRI", b"INAM")}
+    def test_clamp_pins_only_out_of_range_master_bytes_and_is_idempotent(self):
+        r = random.Random(f"{SEED}:INV12")
+        for i in range(500):
+            kind, own = r.choice(list(self.FIDS)), r.choice((0, 1, 2, 5))
+            fid = lambda: 0 if r.random() < 0.1 else (r.choice((*range(own + 1), own + 1, own + 3, 0xFD, 0xFE, 0xFF)) << 24) | r.randrange(1 << 24)
+            body, want, vm_bad = b"", b"", False
+            for _ in range(r.randint(1, 7)):
+                tag, f = r.choice((*self.FIDS[kind], b"EDID", b"DATA", b"ACBS", b"VMAD")), None
+                if tag == b"VMAD": p, vm_bad = _vmad_obj(v := fid()), vm_bad or own < (v >> 24) < 0xFE
+                elif tag == b"CNTO": p = struct.pack("<II", f := fid(), r.randrange(1, 99)) + b"\0" * r.choice((0, 4))
+                elif tag in self.FIDS[kind]: p = struct.pack("<I", f := fid())
+                else: p = bytes(r.randrange(256) for _ in range(r.choice((3, 4, 8, 24))))  # non-FormID fields, even 4-byte ones, stay raw
+                body += sub(tag.decode(), p)
+                want += sub(tag.decode(), struct.pack("<I", (own << 24) | (f & 0xFFFFFF)) + p[4:] if f is not None and own < (f >> 24) < 0xFE else p)
+            out = tr._clamp_record_formids(body, kind, own)
+            with self.subTest(seed=SEED, i=i, kind=kind, own=own):  # an extra parent master K >= 1 can never rebind a pinned self-reference
+                self.assertEqual(None if vm_bad else want, out)
+                if out is not None: self.assertEqual(out, tr._clamp_record_formids(out, kind, own))
+    def test_cht_fill_skips_out_of_range_vmad_record_instead_of_dangling_override(self):
+        recs = [record("WEAP", 0x800 + n, [sub("EDID", z(f"W{n}")), sub("VMAD", _vmad_obj(v)), sub("FULL", z(en))]) for n, (v, en) in enumerate(((0x05000801, "Iron Sword"), (0x00000800, "Steel Sword")))]
+        self.mod("B", {"B.esp": plugin_bytes([group("WEAP", b"".join(recs))])})
+        self.profile(["B"], ["B.esp"])
+        res = tr.build_cht_fill(self.ctx, {"Iron Sword": "鐵劍", "Steel Sword": "鋼劍"}, self.base / "out" / tr.FILL_NAME)
+        self.assertEqual(([{"formid": "b.esp:000800", "record": "WEAP", "reason": "corrupted out-of-range VMAD FormID"}], 1),
+                         ([{k: s.get(k) for k in ("formid", "record", "reason")} for s in res["skipped"]["records"]], res["records"]))
+
+
+class INV13VfsGenderSupersessionAndDedupSoundness(unittest.TestCase):
+    DAR = "DynamicAnimationReplacer/_CustomConditions/"
+    LEAK = {"YY Anim Replacer - Princess Horse Riding": {"horse/mt_ride.hkx": ""}, "Pretty Combat Animations": {"1hm_attack.hkx": ""}, "Pretty Jump Animations": {"jump/jumpstart.hkx": ""},
+            "2B Dodge": {DAR + "900/_conditions.txt": 'IsActorBase("Skyrim.esm" | 0x7)', DAR + "900/dodge.hkx": ""}}
+    SAFE = {"Girly Animation": {"female/mt_idle.hkx": ""}, "Feminize - Crafting": {DAR + "50/_conditions.txt": "IsFemale() AND\nIsInFaction(x)", DAR + "50/craft.hkx": ""},
+            "Girly DAR Walk": {DAR + "60/_conditions.txt": "ISFEMALE()", DAR + "60/walk.hkx": ""}, "Female Combat OAR": {"OpenAnimationReplacer/F/config.json": '{"conditions":[{"condition":"IsFemale"}]}', "OpenAnimationReplacer/F/a.hkx": ""},
+            "Female Preset OAR": {"OpenAnimationReplacer/P/config.json": '{"conditionPresets":[]}', "OpenAnimationReplacer/P/b.hkx": ""}, "Pretty Sit Idles Oar": {"Female/sit.hkx": "", "Male/sit.hkx": ""},
+            "Unisex Pretty Combat Animations": {"1hm_idle.hkx": ""}}
+    DROP, KEEP = "Animals Report No Crime - SkyPatcher", "SkyPatcher - NARC Remade - No Animals Report Crimes"
+    def test_guard_disables_exactly_the_leaking_superseded_and_duplicate_mods_idempotently(self):
+        r, pools = random.Random(f"{SEED}:INV13"), (("dodge", "sprint", "parry"), ("swim", "climb", "roll"), ("torch", "bow", "cloak"))
+        for i in range(30):
+            with tempfile.TemporaryDirectory() as d:
+                files, state, want = {}, {}, {}
+                for n in r.sample(sorted({**self.LEAK, **self.SAFE}), r.randint(2, 8)): files[n], state[n] = {**self.LEAK, **self.SAFE}[n], r.choice(("on", "on", "off"))
+                for g, pool in enumerate(pools):
+                    subj = " ".join(r.sample(pool, r.randint(0, 2))).title() or "Animations"
+                    old, succ, s = f"{subj} {r.choice(('(Superseded)', '(superceded)', '( SUPERSEDED )'))}", f"{subj} {r.choice(('Remastered', 'SE', 'NG'))}", r.choice(("on", "off", "absent", "other"))
+                    state[old] = "on"
+                    if s != "absent": state[succ if s != "other" else f"Zz{g} Remastered"] = "on" if s == "other" else s
+                    if s == "on" and subj != "Animations": want[old] = "SUPERSEDED_MOD"
+                state.update({self.DROP: r.choice(("on", "off")), self.KEEP: r.choice(("on", "off", "absent"))})
+                want.update({n: "FEMALE_ANIM_SHARED_LEAK" for n in self.LEAK if state.get(n) == "on"})
+                if state[self.DROP] == state[self.KEEP] == "on": want[self.DROP] = "DUPLICATE_EXCLUSIVE_MOD"
+                for n, rels in files.items():
+                    for rel, text in rels.items(): (p := Path(d) / "mods" / n / "meshes/actors/character/animations" / rel).parent.mkdir(parents=True, exist_ok=True), p.write_text(text, encoding="utf-8")
+                avail, off_list = [n for n, s in state.items() if s != "absent"], [n for n, s in state.items() if s == "off"]
+                r.shuffle(avail)
+                order, off, moves = sort.vfs_ui_map_guard(d, avail, off_list)
+                again = sort.vfs_ui_map_guard(d, order, [*off_list, *off])
+                with self.subTest(seed=SEED, i=i, state=state):
+                    self.assertEqual((want, avail, []), (off, order, moves))
+                    self.assertEqual((order, {}, []), again)
+
+
+class INV14ScandirWalkOracleAndHeaderCacheCoherence(unittest.TestCase):
+    @staticmethod
+    def oracle(root, deadline):  # os.walk topdown over casefold-sorted names; one clock tick per folder and per file
+        events, paths = [], []
+        for cur, ds, fs in os.walk(root):
+            ds.sort(key=str.casefold)
+            pre = "" if (rel := Path(cur).relative_to(root).as_posix()) == "." else rel.casefold() + "/"
+            events += [None, *((pre + f.casefold(), Path(cur) / f) for f in sorted(fs, key=str.casefold))]
+        for t, e in enumerate(events):
+            if t >= deadline: return paths, True
+            if e: paths.append(e)
+        return paths, False
+    def test_walk_files_equals_os_walk_oracle_under_any_deadline(self):
+        r = random.Random(f"{SEED}:INV14")
+        for i in range(40):
+            with tempfile.TemporaryDirectory() as d:
+                dirs = [root := Path(d) / "m"]
+                root.mkdir()
+                for _ in range(r.randint(0, 30)):
+                    parent, name = r.choice(dirs), r.choice("Ff") + _p.word(r, 5) + r.choice(("", ".DDS", ".nif", ".Hkx"))
+                    if name.casefold() in {c.name.casefold() for c in parent.iterdir()}: continue
+                    if r.random() < 0.35: (sub_dir := parent / name).mkdir(), dirs.append(sub_dir)
+                    else: (parent / name).write_bytes(b"x")
+                deadline = r.choice((float("inf"), r.randrange(0, 40)))
+                got = vfs._walk_files(root, clock=itertools.count().__next__, deadline=deadline)
+                with self.subTest(seed=SEED, i=i, deadline=deadline): self.assertEqual((*self.oracle(root, deadline), []), (got[0], got[2], got[1]))
+    def test_read_header_follows_every_flag_or_size_change(self):
+        r, old = random.Random(f"{SEED}:INV14h"), time.time_ns() - 60_000_000_000
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(st._HEADER_CACHE, clear=True):
+            p, n, ns = Path(d) / "x.esp", 1, old
+            for i in range(60):
+                if r.random() < 0.5: n += 1  # size moves by one byte, mtime kept (a repeated (mtime, size) key is the documented cache limit)
+                else: ns += 1000  # same size, new mtime (NTFS keeps 100 ns ticks)
+                flags, hdr = r.choice((0, 1, st.LIGHT_FLAG, st.LIGHT_FLAG | 1, 0x80, 0x280)), sub("HEDR", struct.pack("<fII", 1.71, 0, 0x800)) + sub("CNAM", b"a" * n + b"\0")
+                p.write_bytes(b"TES4" + struct.pack("<IIIIHH", len(hdr), flags, 0, 0, 44, 0) + hdr)
+                os.utime(p, ns=(ns, ns))
+                with self.subTest(seed=SEED, i=i): self.assertEqual(((len(hdr), flags), (len(hdr), flags)), (st._read_header(p), st._read_header(p)))
+            self.assertTrue(st._HEADER_CACHE)  # the cache was warm throughout
 
 
 if __name__ == "__main__":

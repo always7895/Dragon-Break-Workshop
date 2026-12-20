@@ -912,7 +912,7 @@ class GapSmoke(_ProfileBase, unittest.TestCase):
                           [(e["text"], e["class"]) for m in lp_todo["mods"] for e in m["entries"]], (self.mo2 / "mods/Base/A.esp").read_bytes()))
         npc_plug = "NPC Appearances Local.esp"
         targets = [(0x0F1A49, "矮人高级炼金术士护手", "矮人高階煉金術士護手", 101, "矮人短稱"), (0x045BE0, "精灵高级炼金术士护手", "精靈高階煉金術士護手", 102, "精靈短稱"), (0x102D63, "翠琉璃高级毁灭护甲", "翠琉璃高階毀滅護甲", 103, "琉璃短稱")]
-        npc_src = plugin_bytes([group("NPC_", b"".join(record("NPC_", fid, [sub("EDID", z(f"Npc_{i}")), sub("FULL", z(src)), sub("SHRT", U32(sid)), sub("RNAM", U32(0x01000500 + i)),
+        npc_src = plugin_bytes([group("NPC_", b"".join(record("NPC_", fid, [sub("EDID", z(f"Npc_{i}")), sub("FULL", z(src)), sub("SHRT", U32(sid)), sub("RNAM", U32(0x00000500 + i)),
                                                                              sub("ACBS", bytes((i + 1, 2, 3, 4))), sub("ZZZZ", bytes((9, 8, 7, i)))], compress=True)
                                                        for i, (fid, src, _, sid, _) in enumerate(targets)))], localized=True)
         self.mod("NPC Data", {npc_plug: npc_src, "Strings/NPC Appearances Local_english.STRINGS": strings_file([(s, sh) for _, _, _, s, sh in targets]),
