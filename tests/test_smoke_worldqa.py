@@ -363,6 +363,17 @@ class LiveAdvisorSmoke(unittest.TestCase):
                     wait_for(lambda: adv.completed >= accepted)
             self.assertFalse(adv.accepting())
         self.assertEqual((4, 4, 4), (accepted, len(c_cap.calls), adv.evidence()["summary"]["calls"]))
+    def test_studio_client_ready_or_systemone_fallback(self):
+        for state in ("ready", "down", "raise", "missing"):
+            with self.subTest(state=state), tempfile.TemporaryDirectory() as tmp, mock.patch.dict(wq.sys.modules), mock.patch.object(wq.sys, "path", list(wq.sys.path)), mock.patch.object(wq, "studio_root", return_value=Path(tmp)), mock.patch("modops_models.systemone_client", return_value="fallback") as fallback:
+                [wq.sys.modules.pop(name, None) for name in ("studio", "studio.systemone")]
+                if state != "missing":
+                    (pkg := Path(tmp, "studio")).mkdir()
+                    (pkg / "__init__.py").write_text("", encoding="utf-8")
+                    (pkg / "systemone.py").write_text("class SystemOneClient:\n    def state(self):\n        " + ("raise RuntimeError('boom')" if state == "raise" else f"return {state!r}") + "\n", encoding="utf-8")
+                client = wq._studio_client()
+                if state == "ready": self.assertEqual(("SystemOneClient", 0), (type(client).__name__, fallback.call_count))
+                else: self.assertEqual("fallback", client), fallback.assert_called_once_with(require_vision=True, auto_start=True)
     def test_unavailable_unverified_and_flagged_summaries(self):
         idle_ev = wq.LiveAdvisor(FakeSystemOne()).evidence()["summary"]
         self.assertEqual((False, 0), (idle_ev["available"], idle_ev["calls"]))

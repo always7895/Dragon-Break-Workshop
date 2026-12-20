@@ -2596,10 +2596,11 @@ def studio_root():
     configured = os.environ.get("MODOPS_STUDIO_ROOT") or modops.read_local_settings().get("studio_root")
     return Path(configured) if isinstance(configured, str) and configured.strip() else None
 def _studio_client():
-    if (root := studio_root()) is None: return __import__("modops_models").systemone_client(require_vision=True, auto_start=True)  # Piccolo + Nemotron, no studio
-    if str(root) not in sys.path: sys.path.insert(0, str(root))
-    from studio.systemone import SystemOneClient
-    return SystemOneClient()
+    if (root := studio_root()) is not None:
+        if str(root) not in sys.path: sys.path.insert(0, str(root))
+        with contextlib.suppress(Exception):
+            if (c := __import__("studio.systemone", fromlist=["SystemOneClient"]).SystemOneClient()).state() == "ready": return c
+    return __import__("modops_models").systemone_client(require_vision=True, auto_start=True)  # Piccolo + Nemotron when studio is absent or not ready
 def _parse_answers(answers):
     summary = {}
     for key in ("screen", "action"):
