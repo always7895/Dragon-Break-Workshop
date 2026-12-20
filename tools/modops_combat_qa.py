@@ -32,7 +32,7 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
     def ask(command, *, must_ok=True):
         (checked(), reply := native.request(command, guard=sender.guard), _must_rt(isinstance(reply, dict) and reply.get('ready') is True, 'NATIVE_STATE_UNVERIFIED'), _must_rt(reply.get('protected') is True, 'QA_PROTECTION_LOST'), _must_rt(not must_ok or reply.get('ok') is True, f'NATIVE_{command.upper()}_REFUSED'))
         return reply
-    state = lambda: ask("state")
+    state, quiet = lambda: ask("state"), lambda: r if (r := state()).get("in_combat") is not True else ask("combat_quiet", must_ok=False)
     def until(predicate, timeout, *, command="state", interval=0.15, must_ok=True):
         deadline = min(started + budget_s, clock() + timeout)
         while True:
@@ -51,6 +51,10 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
             if (reply := state()).get("weapon_drawn") is True: return reply
             (_must_rt(until(lambda s: s.get('ready_weapon_input_enabled') is True, 3.5)[1], 'READY_WEAPON_PERMISSION_UNVERIFIED'), settle_for_input(), sender.key(COMBAT_KEYS['ready_weapon']['key']))
             if (drawn := until(lambda s: s.get("weapon_drawn") is True, 5.0))[1]: return drawn[0]
+        c = quiet().get("in_combat")
+        for _ in range(2 if c is True else 0):
+            if (sleep(0.4), c := quiet().get("in_combat"))[1] is False: break
+        if c is False and ask("draw", must_ok=False).get("ok") is True and (drawn := until(lambda s: s.get("weapon_drawn") is True, 2.5))[1]: return drawn[0]
         raise RuntimeError("WEAPON_NOT_DRAWN")
     def equip(command, predicate):
         with pause():  # AddItem/EquipItem weapon NIF and texture loads are QA setup
@@ -104,7 +108,7 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
     def shout_arm():
         with pause():  # TeachWord/UnlockWord/EquipShout setup
             for _ in range(3):
-                if state().get("in_combat") is True: ask("combat_quiet", must_ok=False)
+                quiet()
                 reply, ok = until(lambda s: s.get("shout_equipped") is True, 4.0, command="shout", must_ok=False)
                 if ok or reply.get("in_combat") is not True: break
         return verdict(ok, "SHOUT_UNLOCKED_AND_EQUIPPED", "SHOUT_NOT_EQUIPPED")
@@ -128,7 +132,7 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
         (heal(), before := state(), health0 := before.get('dummy_health'), _must_rt(_num(health0) and health0 > 1.0, 'DUMMY_HEALTH_UNVERIFIED'))
         return (before, health0, *engage(tries, act, lambda s: s.get("dummy_dead") is True or (_num(s.get("dummy_health")) and s["dummy_health"] < health0 - 0.01), timeout, DUMMY_MELEE_REACH))
     def light_attack():
-        (need_dummy(), recenter_spot(), equip('combat_weapon_1h', lambda s: s.get('right_is_sword') is True), ensure_drawn())
+        (need_dummy(), recenter_spot(), state().get('shield_worn') is True and (equip('combat_weapon_2h', lambda s: s.get('right_weapon_type') in WEAPON_TWO_HANDED), ensure_drawn()), equip('combat_weapon_1h', lambda s: s.get('right_is_sword') is True), ensure_drawn())
         samples, steps = [], []
         for retry in (0, 1):  # one recentred retry before failing; the health-drop verdict stays strict
             if retry: (recenter_spot(), hold_dummy(DUMMY_MELEE_REACH), steps.clear())
@@ -265,6 +269,7 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
             (z := s.get('pos_z'), still := bool(last_z) and _num(z) and (abs(z - last_z[-1]) < 0.5), last_z.append(z))
             return still
         (until(landed, 4.0, interval=0.3), mounted := False)
+        if (pre := quiet()).get("sitting") is False and pre.get("weapon_drawn") is True: (settle_for_input(), sender.key(COMBAT_KEYS["ready_weapon"]["key"]), until(lambda s: s.get("weapon_drawn") is False, 2.5))
         for placement in range(2):
             with pause():
                 if placement: (ask('combat_remove'), until(lambda s: s.get('horse_present') is False, 4.0))
@@ -274,6 +279,7 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
             if mounted: break
         tpose_path = None
         if mounted:
+            until(lambda s: s.get("sitting") is not False, 2.5)
             sleep(0.8)
             tpose_path = frame("mounted")
             if callable(getattr(sender, "mouse", None)):
@@ -281,7 +287,11 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
                     sender.mouse(900, 0)
                     sleep(0.25)
                     frame("mounted", f"mounted-{n}")
-        dismounted = bool(mounted and any((settle_for_input(), sender.key(COMBAT_KEYS["activate"]["key"], 120), until(lambda s: s.get("mounted") is False, 3.0)[1])[2] for _ in range(4)))
+        def unmount(n):
+            if quiet().get("mounted") is False: return True
+            if n: (n == 3 and callable(getattr(sender, "mouse", None)) and sender.mouse(900, 0), n == 4 and (sender.key("Space", 150), sleep(0.9)), sender.key("S" if n == 2 else "W", 850 if n == 3 else 750), sleep(0.45))
+            return (settle_for_input(), sender.key(COMBAT_KEYS["activate"]["key"], 360 if n else 120), until(lambda s: s.get("mounted") is False, 3.5)[1])[2]
+        dismounted = bool(mounted and any(unmount(n) for n in range(5)))
         with pause():
             ask("combat_remove")
             _, gone = until(lambda s: s.get("horse_present") is False, 4.0)

@@ -29,6 +29,7 @@ class World:
         if "combat" in self.fail or "combat_sticky" in self.fail: self.s["in_combat"] = True
         if "lock_unknown" in self.fail: self.s["tdm_lock_known"] = False
         if "sheathed" in self.fail: self.s["weapon_drawn"] = False
+        if "shield" in self.fail: self.s.update(shield_worn=True, weapon_drawn=False, right_empty=True, right_is_sword=False)  # Run 10 1H+Shield graph desync
         self.r_drops = 2 if "drop_draw_twice" in self.fail else 10 ** 6 if "drop_draw_all" in self.fail else 0  # lost R edges
     def request(self, command, guard=None, timeout=6.0):
         s, ok = self.s, True
@@ -36,6 +37,8 @@ class World:
         self.events.append(("cmd", command))
         self.clock.t += 0.05
         if getattr(self, "auto_drawn_at", None) is not None and self.clock.t >= self.auto_drawn_at: s["weapon_drawn"], self.auto_drawn_at = True, None
+        if getattr(self, "dismount_at", None) is not None and self.clock.t >= self.dismount_at: (s.update(mounted=False), setattr(self, "dismount_at", None)) if self.__dict__.pop("dismount_seen", False) else setattr(self, "dismount_seen", True)  # lands just after the 3.5 s poll
+        if getattr(self, "sit_at", None) is not None and self.clock.t >= self.sit_at: (s.update(sitting=True), setattr(self, "sit_at", None), self.events.append(("sit",)))
         if command == "state" and getattr(self, "_dodge_ticks", 0) > 0:
             self._dodge_ticks -= 1
             if self._dodge_ticks == 0: s["tk_dodging"] = False
@@ -59,7 +62,9 @@ class World:
                 self.aimed = True
         elif command == "combat_quiet":
             self.quiets = getattr(self, "quiets", 0) + 1
-            if "combat_sticky" not in self.fail or self.quiets > 1: s["in_combat"] = False
+            if "combat_stuck" not in self.fail and ("combat_sticky" not in self.fail or self.quiets > 1): s["in_combat"] = False
+        elif command == "draw":
+            if (ok := not s.get("in_combat") and "draw_refused" not in self.fail): s["weapon_drawn"] = True
         elif command == "shout":
             if s.get("in_combat"): ok = False
             else: s["shout_equipped"] = ok = "shout_arm" not in self.fail
@@ -80,9 +85,9 @@ class World:
             elif "hp1_once" in self.fail: self.fail.discard("hp1_once")
             else: s["dummy_health"] = 1.0
         elif command == "combat_weapon_1h":
-            s.update(right_weapon_type=1, right_is_sword=True, right_empty=False)
+            s.update(right_weapon_type=1, right_is_sword=True, right_empty=False, in_combat=True if "aggro" in self.fail else s.get("in_combat"))
             if "late_auto_draw" in self.fail: s["weapon_drawn"], self.auto_drawn_at = False, self.clock.t + 0.9  # bow/shield swap redraws late
-        elif command == "combat_weapon_2h": s.update(right_weapon_type=5 if "2h" not in self.fail else 1, right_is_sword=False, right_empty=False)
+        elif command == "combat_weapon_2h": s.update(right_weapon_type=5 if "2h" not in self.fail else 1, right_is_sword=False, right_empty=False, shield_worn=False)
         elif command == "combat_weapon_unarmed": s.update(right_weapon_type=-1, right_is_sword=False, right_empty=True)
         elif command == "combat_dodge":
             s["dodge_notify"] = 0 if "dodge_refused" in self.fail else 1
@@ -104,6 +109,7 @@ class World:
             s.update(face_camera=False, first_person=False, third_person=True)
             if not hasattr(self, "face_dummy_end_x"): self.face_dummy_end_x = s["pos_x"]
         elif command == "combat_remove":
+            if "roadside" in self.fail and not hasattr(self, "sit_at"): (s.update(in_combat=True, sitting=False), setattr(self, "sit_at", None))  # Run 10 horse entry
             s.update(dummy_present=False, horse_present=False, dummy_ref=0)
             self.fresh = True
         elif command == "combat_horse":
@@ -111,11 +117,12 @@ class World:
             s.update(horse_present=True, horse_loaded="horse" not in self.fail)
         elif command == "combat_mount":
             s["mounted"] = "mount" not in self.fail and not ("mount_first_refused" in self.fail and getattr(self, "horses", 0) < 2) and wq.qa_at_spot(s)
+            if "roadside" in self.fail: self.sit_at = self.clock.t + 1.0  # saddle settle
         reply = dict(s, ok=ok, command=command)
         if guard: guard()
         return reply
     def guard(self): return None
-    def mouse(self, dx, dy, steps=10): self.mouses.append((dx, dy))
+    def mouse(self, dx, dy, steps=10): (self.mouses.append((dx, dy)), self.events.append(("mouse", dx, dy)))
     def key(self, name, ms=80, during=None):
         s = self.s
         self.keys.append((name, ms))
@@ -125,10 +132,12 @@ class World:
             aimed, self.aimed = self.aimed, False
             if "shout_cd" not in self.fail: s["shout_recovery"] = 15.0
             if "shout_stagger" not in self.fail and aimed: s["dummy_stagger_latched"] = True
-        elif name == "E" and s["mounted"] and "dismount" not in self.fail: s["mounted"] = False
+        elif name == "E" and s["mounted"] and "slow_dismount" in self.fail: self.dismount_at = self.clock.t + 3.5
+        elif name == "E" and s["mounted"] and "dismount" not in self.fail and not ("roadside" in self.fail and s["pos_x"] < wq.QA_SPOT["x"] + 100): s["mounted"] = False  # boulder blocks
         elif name == "R" and getattr(self, "auto_drawn_at", None) is not None: self.auto_drawn_at = None  # R mid auto-draw cancels it
         elif name == "R" and self.r_drops > 0: self.r_drops -= 1
-        elif name == "R": s["weapon_drawn"] = True
+        elif name == "R" and s.get("shield_worn"): pass  # 1H+Shield desync ignores R
+        elif name == "R": s["weapon_drawn"] = not s["weapon_drawn"]
         elif name == "W": s["pos_x"] += ms * 0.25
     def button(self, name, ms, during=None, first_ms=600):
         s = self.s
@@ -584,6 +593,35 @@ class C16DrawRetryAndDwmThrottleTests(unittest.TestCase):
         self.assertIn("WEAPON_NOT_DRAWN", row["reason"])
         res, world, _ = run(late_auto_draw=True)  # an R tap before the late auto-draw lands would cancel it
         self.assertEqual(("PASS", 0), (rows(res)["light_attack"]["status"], self.light_taps(world)))
+        for flags in ({"combat": True}, {"combat_sticky": True}, {"aggro": True}):  # Run 10: native draw after 3 dropped R taps, quieting combat first
+            res, world, _ = run(sheathed=True, drop_draw_all=True, **flags)
+            self.assertEqual(("PASS", 3, True), (rows(res)["light_attack"]["status"], self.light_taps(world), "draw" in world.calls), flags)
+        self.assertLess(world.calls.index("combat_quiet", world.calls.index("combat_weapon_1h")), world.calls.index("draw"))
+        for flags in ({"combat": True, "draw_refused": True}, {"combat": True, "combat_stuck": True}):
+            res, world, _ = run(sheathed=True, drop_draw_all=True, **flags)
+            self.assertIn("WEAPON_NOT_DRAWN", rows(res)["light_attack"]["reason"], flags)
+            self.assertEqual("combat_stuck" not in flags, "draw" in world.calls, flags)
+    def test_shield_flushes_through_2h_and_roadside_horse_walks_clear(self):
+        res, log, _ = M2PerfPauseMidswingTposeTests.combat(self, shield=True)
+        cmds, w = [c for c, _ in log], self._last_world
+        self.assertEqual(("PASS", "PASS"), (res["status"], rows(res)["light_attack"]["status"]))
+        two, one = cmds.index("combat_weapon_2h"), cmds.index("combat_weapon_1h")
+        self.assertTrue(two < one < cmds.index("combat_engage") and log[two][1] and log[one][1])
+        self.assertEqual(["combat_weapon_2h"], [c for c in cmds[:one] if c.startswith("combat_weapon_")])
+        self.assertIn("WEAPON_EQUIP_UNVERIFIED", rows(run(shield=True, **{"2h": True})[0])["light_attack"]["reason"])  # unverified BothHands flush fails closed
+        res, w, _ = run(roadside=True)
+        ev, row = w.events, rows(res)["mount_dismount"]
+        self.assertEqual(("PASS", "MOUNTED_TRUE_THEN_FALSE_HORSE_REMOVED", False), (row["status"], row["reason"], w.s["horse_present"]))
+        horse = ev.index(("cmd", "combat_horse"))
+        self.assertTrue(ev.index(("cmd", "combat_quiet"), ev.index(("cmd", "combat_remove"))) < ev.index(("key", "R", 80), ev.index(("cmd", "combat_remove"))) < horse)
+        self.assertTrue(ev.index(("cmd", "combat_mount")) < ev.index(("sit",)) < ev.index(("mouse", 900, 0)))
+        self.assertEqual([("E", 120), ("W", 750), ("E", 360)], [k for k in w.keys[w.keys.index(("E", 120)):] if k[0] in "EWS"])
+        self.assertEqual([(900, 0), (900, 0)], w.mouses)
+        res, w, _ = run(slow_dismount=True)  # late dismount must not re-tap E and re-mount
+        self.assertEqual(("PASS", [("E", 120)]), (rows(res)["mount_dismount"]["status"], [k for k in w.keys[w.keys.index(("E", 120)):] if k[0] in "EWS"]))
+        res, w, _ = run(roadside=True, dismount=True)
+        self.assertEqual(("FAIL", "DISMOUNT_NOT_OBSERVED"), (rows(res)["mount_dismount"]["status"], rows(res)["mount_dismount"]["reason"]))
+        self.assertEqual([("E", 120), ("W", 750), ("E", 360), ("S", 750), ("E", 360), ("W", 850), ("E", 360), ("Space", 150), ("W", 750), ("E", 360)], [k for k in w.keys if k[0] in ("E", "W", "S", "Space")][-10:])
     def test_dwm_flush_hz_discards_warmup_and_fails_to_none(self):
         def probe(steps, hresults=(), **kw):
             clock, left, codes = Clock(), list(steps), list(hresults)

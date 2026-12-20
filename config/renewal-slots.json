@@ -21,7 +21,8 @@
     {"id": "aft-ufo-eff-to-nff", "legacy": "^(?:Amazing Follower Tweaks|Ultimate Follower Overhaul|Extensible Follower Framework)\\b", "successor": "^Nether'?s Follower Framework\\b"},
     {"id": "open-cities-to-sr-exterior", "legacy": "^Open Cities Skyrim\\b", "successor": "^SR Exterior Cities\\b"},
     {"id": "legacy-sos-split-to-audio-overhaul", "legacy": "^Sounds of Skyrim - (?:The Wilds|The Dungeons|Civilization)\\b", "successor": "^(?:Audio Overhaul for Skyrim|Sounds of Skyrim Complete|Regional Sounds Expansion)\\b"},
-    {"id": "alla-to-skypatcher", "legacy": "^Automated Leveled List Addition\\b", "successor": "^SkyPatcher\\b(?!\\s*[-—])"}
+    {"id": "alla-to-skypatcher", "legacy": "^Automated Leveled List Addition\\b", "successor": "^SkyPatcher\\b(?!\\s*[-—])"},
+    {"id": "backshields-to-ied", "legacy": "^(?:Auto Unequip Shield to Back|Backshields SE|Ecotone (?:Dual Sheath|AUSB Backshield))\\b", "successor": "^Immersive Equipment Displays\\b(?!\\s*[-—]\\s*(?:Preset|Conditions)\\b)"}
   ],
   "slots": [
     {
@@ -517,7 +518,9 @@
     "77285": "Run 29d ORPHAN_DLL: SCAR AE Support ships SCAR.dll and Nemesis_Engine/mod/scar without base 72014 SCAR.esp, firing SCARActionData.cpp:102 ADXP_NPCNormalAttack modal dialog on NPC combat; BFCO Vanilla Attack NPC active",
     "98631": "External desktop LLM/TTS server requiring API keys; zip ships duplicate archive paths",
     "113445": "External XTTS Mantella API server",
-    "57212": "Orphan RDO Update-and-MCM Legacy Settings Loader overwrites RDO Final rdo_mcmconfig.pex without base 44601, causing 14 Papyrus None errors and raw $RDOStartingUpMsg HUD keys"
+    "57212": "Orphan RDO Update-and-MCM Legacy Settings Loader overwrites RDO Final rdo_mcmconfig.pex without base 44601, causing 14 Papyrus None errors and raw $RDOStartingUpMsg HUD keys",
+    "3182": "Run 10 SUPERSEDED: Auto Unequip Shield to Back - Backshields SE replaced by Immersive Equipment Displays",
+    "14505": "Run 10 SUPERSEDED: legacy backshield/dual sheath superseded by Immersive Equipment Displays"
   },
   "blocked_names": {
     "Map Marker Framework": "2.2.2 hook CTD",

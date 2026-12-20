@@ -156,7 +156,8 @@ class VfsSupersession(unittest.TestCase):
     PAIRS = (("Cool Mod (Old Version)", "Cool Mod", "SUPERSEDED_MOD"), ("Fancy Hair [Deprecated]", "Fancy Hair SE", "SUPERSEDED_MOD"),
              ("Rocks (Outdated)", "Rocks Remastered", "SUPERSEDED_MOD"), ("Dynamic Animation Replacer", "Open Animation Replacer", "SUPERSEDED_BY_UPGRADE_CHAIN"),
              ("Enhanced Lights and FX", "Lux", "SUPERSEDED_BY_UPGRADE_CHAIN"), ("Skyrim Flora Overhaul SE", "Happy Little Trees", "SUPERSEDED_BY_UPGRADE_CHAIN"),
-             ("Amazing Follower Tweaks SE", "Nether's Follower Framework", "SUPERSEDED_BY_UPGRADE_CHAIN"))
+             ("Amazing Follower Tweaks SE", "Nether's Follower Framework", "SUPERSEDED_BY_UPGRADE_CHAIN"),
+             ("Auto Unequip Shield to Back for Skyrim SE - Backshields SE", "Immersive Equipment Displays 1.7.4", "SUPERSEDED_BY_UPGRADE_CHAIN"))
 
     def guard(self, names):
         with tempfile.TemporaryDirectory() as d:
