@@ -40,10 +40,8 @@ AUTOSAVE_OFF, QA_GRASS_OFF = {("MAIN", "bSaveOnPause"): "0", ("MAIN", "bSaveOnTr
 SCAN = {"W": 0x11, "S": 0x1F, "LShift": 0x2A, "LCtrl": 0x1D, "F12": 0x58, "Enter": 0x1C, "Grave": 0x29, "C": 0x2E, "O": 0x18, "Space": 0x39, "R": 0x13, "I": 0x17, "V": 0x2F, "CapsLock": 0x3A, "E": 0x12, "D": 0x20, "A": 0x1E, "M": 0x32, "P": 0x19,
         "Q": 0x10, "H": 0x23, "K": 0x25, "L": 0x26, "F": 0x21, "LAlt": 0x38, "Escape": 0x01, "Minus": 0x0C, "J": 0x24, "B": 0x30, "Z": 0x2C, "Tab": 0x0F, "Up": 0xC8, "Down": 0xD0, "Left": 0xCB, "Right": 0xCD, "T": 0x14, "U": 0x16, "G": 0x22, "N": 0x31, "X": 0x2D, "1": 0x02, "0": 0x0B}
 QA_SAVE_NAME = "modopsqasavecheck"
-SAVE_CHECK_SAVE_TIMEOUT, SAVE_CHECK_LOAD_TIMEOUT = 90.0, 180.0
-SAVE_CHECK_STABLE_SECONDS, SAVE_CHECK_POST_SECONDS = 2.0, 8.0
-VISION_MAX_W, VISION_MAX_B = 960, 450_000
-UI_VISION_MAX_W, UI_VISION_MAX_B = 1280, 2_500_000
+SAVE_CHECK_SAVE_TIMEOUT, SAVE_CHECK_LOAD_TIMEOUT, SAVE_CHECK_STABLE_SECONDS, SAVE_CHECK_POST_SECONDS = 90.0, 180.0, 2.0, 8.0
+VISION_MAX_W, VISION_MAX_B, UI_VISION_MAX_W, UI_VISION_MAX_B = 960, 450_000, 1280, 2_500_000
 def vision_capture_size(label): return (UI_VISION_MAX_W, UI_VISION_MAX_B) if str(label).startswith(("ui-", "combat-", "action-activate")) else (VISION_MAX_W, VISION_MAX_B)
 SAVE_CHECK_GATE_SAVE_S, SAVE_CHECK_GATE_LOAD_S = 30.0, 60.0
 CONSOLE_STILL_GRID_NOISE, CONSOLE_CLOSED_MATCH_MIN_CORR = 0.48, 0.85
@@ -947,8 +945,7 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive, windo
         thread.start()
         return thread, box
     def get_capture(job):
-        thread, box = job
-        dl = min(started + ACTION_QA_BUDGET_S, clock() + 3.5)
+        (thread, box), dl = job, min(started + ACTION_QA_BUDGET_S, clock() + 3.5)
         while thread.is_alive() and clock() < dl:
             guard()
             thread.join(0.05)
@@ -1208,8 +1205,7 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive, windo
     regain_focus, focus_reruns, native_reruns, start_at, initial = getattr(sender, "regain_focus", None), {}, {}, 0, None
     zoom_state = {"detents": 0, "framed": False}
     result["focus_reruns"], result["native_reruns"] = [], []
-    before_sent = key_trace_start = key_trace_dropped = 0
-    flames_at = [-9.0]
+    before_sent, key_trace_start, key_trace_dropped, flames_at = 0, 0, 0, [-9.0]
     settle_flames = lambda: sleep(min(w, max(0.0, started + ACTION_QA_BUDGET_S - clock()))) if (w := flames_at[0] + 3.2 - clock()) > 0 else None
     try:
         while True:
@@ -1667,6 +1663,11 @@ def _frame_luma_check(frame, *, reject_err=False):
 def _save_check_world_frame(frame):
     ms = _frame_luma_check(frame)
     return ms is not None and WORLD_BLACK_FLOOR_LUMA <= ms[0] <= 255 and WORLD_BLACK_FLOOR_SPREAD <= ms[1] <= 128
+def _await_arrival_world_frame(arrival, capture, wait_fn, *, polls=60, interval=2.0):
+    for _ in range(0 if _save_check_world_frame(arrival) else polls):
+        if wait_fn(interval): return arrival, True
+        if _save_check_world_frame(arrival := capture("arrival-settle") or arrival): return arrival, False
+    return arrival, False
 def _is_black_frame(frame):
     ms = _frame_luma_check(frame, reject_err=True)
     return ms is not None and 0 <= ms[0] < WORLD_BLACK_FLOOR_LUMA and 0 <= ms[1] < WORLD_BLACK_FLOOR_SPREAD
@@ -2590,7 +2591,10 @@ def advisor_default(ctx):
     if (block := modops.load_json(ctx.catalogue).get("world_qa")) is None: return False
     _must(isinstance(block, dict) and isinstance(block.get("advisor", False), bool), "catalogue world_qa must be an object with a boolean advisor", modops.ModopsError)
     return block.get("advisor", False)
-def advisor_wanted(ctx, args): return False if getattr(args, "no_world_review", False) else bool(getattr(args, "world_review", False)) or advisor_default(ctx)
+def advisor_wanted(ctx, args, *, nodes_fn=None):
+    if getattr(args, "no_world_review", False): return False
+    if getattr(args, "world_review", False) or advisor_default(ctx): return True
+    return os.environ.get("MODOPS_NO_MODEL_CONFIG") != "1" and any(n.get("supports_vision") and n.get("ready") for n in _try_or(nodes_fn or __import__("modops_models").discover_systemone_nodes, ()))
 def studio_root():
     import modops
     configured = os.environ.get("MODOPS_STUDIO_ROOT") or modops.read_local_settings().get("studio_root")
@@ -2871,8 +2875,7 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
     perf_running = managed = native_prepared = native_restored = visits_failed = False
     baseline_mtime = baseline["mtime"] + 0.0001 if (baseline := st.latest_crash(ctx)) else time.time()
     command = [str(ctx.mo2 / "ModOrganizer.exe"), "-p", ctx.profile, "moshortcut://:SKSE"]
-    mo2 = owned_game = focus = ime_guard = native = native_budget = None
-    vision_jobs = {}
+    (mo2, owned_game, focus, ime_guard, native, native_budget), vision_jobs = (None,) * 6, {}
     state = {"pid": None, "launched": 0.0, "watch": None, "sampled": 0.0, "foreground": None, "phase": "launch", "signal": None, "walk_action": None, "advised": float("-inf"), "advice_n": 0, "idle_loss_handled": False}
     since_launch, pid_alive = (lambda: round(time.time() - state["launched"], 1)), (lambda: state["pid"] in st.skyrim_pids())
     win_hung, latest_crash_now = (lambda: owned_skyrim_window_hung(state["pid"])), (lambda: st.latest_crash(ctx, after=baseline_mtime))
@@ -3203,6 +3206,10 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
         retry_ime_when_responsive("arrival")
         protected_capture = (lambda lbl: shot(lbl, ARRIVAL_CAPTURE_TIMEOUT_S)) if screenshots else (lambda lbl: ui_cap(lbl))
         arrival = arrival or protected_capture("arrival-protection")
+        if subprocess.Popen is _REAL_POPEN and not _save_check_world_frame(arrival):
+            arrival, stopped = _await_arrival_world_frame(arrival, ui_cap, wait)
+            if stopped: return
+            if _save_check_world_frame(arrival) and screenshots and _save_check_world_frame(fresh := shot("arrival", ARRIVAL_CAPTURE_TIMEOUT_S)): arrival = fresh
         native, native_prepared = native or NativeQAControl(ctx, state["pid"], launched_at=state["launched"]), True
         protection = res["qa_player_protection"] = protect_qa_player(ui_sender, arrival, protected_capture, native=native)
         if protection["status"] != "SENT": return fail_if_live("QA_PLAYER_PROTECTION_UNVERIFIED", status="UNVERIFIED")

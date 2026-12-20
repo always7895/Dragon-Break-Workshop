@@ -512,6 +512,25 @@ class AdvisorWiringSmoke(WorldQaSmoke):
             with mock.patch.object(modops, "run_go", lambda args: seen.append(args) or 0):
                 modops.main([*argv, "--profile", "Smoke"])
             self.assertEqual(exp, (seen[-1].world_review, seen[-1].no_world_review))
+    def test_advisor_auto_on_ready_vision_node_and_arrival_settle(self):
+        modops.write_json(self.base / "catalog.json", {"schema": "modops.modlist-catalog.v1", "entries": []})
+        node = lambda vis, ready: lambda: [{"id": "n", "supports_vision": vis, "ready": ready}]
+        for env, flags, nodes, exp in (("0", {}, node(True, True), True), ("0", {"no_world_review": True}, node(True, True), False), ("0", {}, node(False, True), False),
+                                       ("0", {}, node(True, False), False), ("1", {}, node(True, True), False), ("0", {}, mock.Mock(side_effect=OSError), False)):
+            with self.subTest(env=env, flags=flags), mock.patch.dict(os.environ, {"MODOPS_NO_MODEL_CONFIG": env}):
+                self.assertIs(exp, wq.advisor_wanted(self.ctx, argparse.Namespace(**{"world_review": False, "no_world_review": False, **flags}), nodes_fn=nodes))
+        frame = lambda m, s: {"path": f"{m}.png", "image": {"mean_luma": m, "spread_luma": s, "grid_size": [16, 9], "grid": [m] * 144}}
+        black, lit = frame(0.44, 3.45), frame(42.0, 26.0)
+        cap, waits = mock.Mock(), mock.Mock(return_value=False)
+        self.assertEqual(((lit, False), 0, 0), (wq._await_arrival_world_frame(lit, cap, waits), cap.call_count, waits.call_count))
+        cap.side_effect = [black, None, lit]
+        self.assertEqual(((lit, False), 3), (wq._await_arrival_world_frame(black, cap, waits), waits.call_count))
+        last = frame(0.5, 3.4)
+        cap.side_effect = [black, None, last]
+        self.assertEqual((last, False), wq._await_arrival_world_frame(black, cap, waits, polls=3))
+        self.assertEqual("NATIVE_SETUP_UNAVAILABLE", wq.protect_qa_player(None, last, cap, native=object())["reason"])
+        cap.reset_mock()
+        self.assertEqual(((black, True), 0), (wq._await_arrival_world_frame(black, cap, mock.Mock(return_value=True)), cap.call_count))
 class ProbeFlowSmoke(WorldQaSmoke):
     def run_probe(self, *, pids, foreground=4242, signal=True, crash=None, dialog=None, calibrated=False, loaded=True, forbid_win32=False, dump_files=None, stop=None, walk_hook=None, coc=None, qa_error=None, stale=False, mo2_busy=False, coc_failure=None, advisor_client=None, settle=0, idle=0, flip_foreground_on_enter=False, report=False, ime_guard_factory=None, responsive=None, screenshots_override=None, protection_result=None, protection_hook=None, action_result=None, action_hook=None, restore_result=None, restore_hook=None, before_walk_hook=None, probe_kwargs=None, ctx_settings=None, budget=None, native_setup=None):
         calls, launched, flip = {"scan": [], "mouse": []}, {"yes": False}, {"lost": False}
