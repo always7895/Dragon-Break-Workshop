@@ -3,6 +3,7 @@
   "local_providers": {
     "strata": {"protocol": "openai", "base_url": "http://127.0.0.1:8080/v1", "supports_vision": true},
     "abyss": {"protocol": "openai", "base_url": "http://127.0.0.1:8095/v1", "supports_vision": true},
+    "basalt": {"protocol": "openai", "base_url": "http://127.0.0.1:8001/v1", "default_model": "mistral-5-nano-uncensored", "supports_vision": true},
     "ollama": {"protocol": "ollama", "base_url": "http://127.0.0.1:11434", "default_model": "qwen2.5:14b", "supports_vision": true},
     "lm-studio": {"protocol": "openai", "base_url": "http://127.0.0.1:1234/v1", "supports_vision": true},
     "llamacpp": {"protocol": "openai", "base_url": "http://127.0.0.1:8080/v1", "supports_vision": false},
@@ -19,7 +20,7 @@
     "litellm-local": {"protocol": "openai", "base_url": "http://127.0.0.1:4000/v1", "supports_vision": true},
     "custom-local": {"protocol": "openai", "base_url": "http://127.0.0.1:8080/v1", "supports_vision": true}
   },
-  "extra_local_ports": [[8000, "vllm"], [8095, "abyss"], [5000, "tabbyapi"], [5001, "koboldcpp"], [30000, "sglang"], [1337, "jan"],
+  "extra_local_ports": [[8000, "vllm"], [8095, "abyss"], [8001, "basalt"], [5000, "tabbyapi"], [5001, "koboldcpp"], [30000, "sglang"], [1337, "jan"],
     [8081, "localai"], [5272, "foundry-local"], [4891, "gpt4all"], [12434, "docker-model"], [4000, "litellm-local"]],
   "cloud_providers": {
     "openai": {"protocol": "openai", "base_url": "https://api.openai.com/v1", "api_key_env": "OPENAI_API_KEY", "default_model": "gpt-5", "supports_vision": true},
@@ -62,5 +63,21 @@
     "kilo": {"executable": "kilo", "argv": ["--no-tools"]},
     "droid": {"executable": "droid", "argv": ["--no-tools"]},
     "custom": {"executable": "", "argv": ["--no-tools"]}
+  }
+,
+  "setup_actions": {
+    "PAID_API_DUAL_GATE_BLOCKED": "Cloud calls need both gates: set {env} to your key and MODOPS_ALLOW_PAID_API=1 in the environment, and keep models.allow_paid true.",
+    "PAID_API_PROVIDER_NO_OWNER_APPROVAL": "Re-add this cloud provider with --add-provider so it records allow_paid and api_key_env.",
+    "API_KEY_ENV_MISSING": "Set the environment variable {env} to your API key. Never paste the key into local-settings.json.",
+    "LOOPBACK_API_KEY_EGRESS_BLOCKED": "A local endpoint must not receive an API key: remove api_key_env or open both paid gates.",
+    "AGY_CANARY_NOT_VERIFIED": "Run once: python tools/modops.py models --agy-canary --profile-dir <MO2 profile path>",
+    "ISOLATED_NO_AUTH": "Run once: omp --profile=modops login openai-codex",
+    "NO_MODELS_IN_ISOLATED_PROFILE": "Run once: omp --profile=modops login openai-codex",
+    "LOCAL_PORT_CLOSED": "Start your local model server (Ollama, LM Studio, llama.cpp or vLLM), or ignore this port.",
+    "GPU_RESERVED_CPU_ONLY_UNVERIFIED": "Add the server as provider:<id> with --add-provider, or list {backend} in models.cpu_only_models if it runs on the CPU only.",
+    "NOT_INSTALLED": "Install the CLI, or record its absolute path with --set-executable {backend}.",
+    "TOOLS_NOT_DISABLED": "Add the CLI's documented no-tools flag (--no-tools, --tools= or --sandbox read-only) to its argv.",
+    "UNSAFE_PROVIDER_URL": "Use https:// for a cloud endpoint or http://127.0.0.1:<port> for a local one.",
+    "NO_VERIFIED_NO_TOOLS_MODE": "Add it as a read-only harness: --add-harness pi, or --add-harness custom with its no-tools flag."
   }
 }

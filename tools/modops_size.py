@@ -184,11 +184,12 @@ def _tier_memo(saved=None):
     if saved is not None:
         for mod, name, fn in saved: setattr(mod, name, fn)
         return None
-    saved = [(st, "_read_header", st._read_header), (st, "plugin_paths", st.plugin_paths), (modops, "requires_install", modops.requires_install)]
-    keys = (lambda p: str(p), lambda m, g, mods: (str(m), str(g), tuple(mods)), lambda c, r: (id(c), str(r.get("name"))))
+    saved = [(st, "_read_header", st._read_header), (st, "scan_formids", st.scan_formids), (st, "_mod_plugin_files", st._mod_plugin_files), (st, "load_plugin_light_table", st.load_plugin_light_table), (st, "plugin_paths", st.plugin_paths), (modops, "requires_install", modops.requires_install)]
+    pk = lambda p=None, **kw: str(p if p is not None else next(iter(kw.values()), None))
+    keys = (pk, pk, pk, pk, lambda m, g, mods: (str(m), str(g), tuple(mods)), lambda c, r, **_: (id(c), str(r.get("name"))))
     for (mod, name, fn), key in zip(saved, keys):
         def once(*a, _fn=fn, _key=key, _memo={}, **kw):
-            if (k := (_key(*a), tuple(sorted(kw.items())))) not in _memo: _memo[k] = _fn(*a, **kw)
+            if (k := (_key(*a, **kw), tuple(sorted((x, str(y)) for x, y in kw.items())))) not in _memo: _memo[k] = _fn(*a, **kw)
             return dict(_memo[k]) if isinstance(_memo[k], dict) else _memo[k]  # plugin_paths callers mutate the dict they get
         setattr(mod, name, once)
     return saved

@@ -1148,8 +1148,7 @@ def _facegen_not_loaded(mesh, owner_dir, memo):
     return None if memo[mkey] is None or m.group(2) in memo[mkey] else "FACEGEN_NOT_LOADED"
 def _budget(ctx, explicit):
     if (val := explicit if explicit is not None else getattr(ctx, "textures_budget_seconds", None)) is None:
-        import modops
-        settings = read_json_or(Path(os.environ.get("MODOPS_LOCAL_SETTINGS", modops.ROOT / "config" / "local-settings.json")), {})
+        settings = read_json_or(Path(os.environ.get("MODOPS_LOCAL_SETTINGS", _modops().ROOT / "config" / "local-settings.json")), {})
         val = settings.get("textures_budget_seconds", DEFAULT_BUDGET_SECONDS) if isinstance(settings, dict) else DEFAULT_BUDGET_SECONDS
     if type(val) not in (int, float) or not 0 <= val <= 3600: raise ValueError("textures_budget_seconds must be within 0..3600")
     return float(val)
@@ -1177,7 +1176,6 @@ def _walk_files(folder, *, clock, deadline):
         stack.extend((Path(e.path), f"{prefix}{e.name.casefold()}/") for e, _ in reversed(dirs))
     return paths, uncertain, False
 def texture_qa(ctx, entries, *, budget_seconds=None, changed_mods=(), progress_every=5000, clock=None, cache_path=None):
-    import modops
     T, allowed_refs, now, budget = _shim("modops_textures"), _allowed_texture_references(), clock or time.monotonic, _budget(ctx, budget_seconds)
     deadline = (start_time := now()) + budget
     if getattr(ctx, "game", None) is None: raise ValueError("game root unavailable for texture QA")
@@ -1185,7 +1183,7 @@ def texture_qa(ctx, entries, *, budget_seconds=None, changed_mods=(), progress_e
     rows = profile_mods(profile)
     if rows:
         order = [selected[n.casefold()]["name"] for n, en in rows if en and n.casefold() in selected]
-        seen = {n.casefold() for n in order}
+        seen = {n.casefold() for n, _ in rows}
         order.extend(e["name"] for e in entries if isinstance(e, dict) and e.get("enabled", True) and e["name"].casefold() not in seen)
     else: order = [e["name"] for e in sorted(selected.values(), key=lambda x: (-int(x.get("priority", 0)), str(x["name"]).casefold()))]
     if len({n.casefold() for n in order}) != len(order): raise ValueError("duplicate active mesh provider")
@@ -1194,7 +1192,7 @@ def texture_qa(ctx, entries, *, budget_seconds=None, changed_mods=(), progress_e
         try: enabled_plugins = {l[1:].strip().casefold() for l in plugins.read_text(encoding="utf-8-sig").splitlines() if l.startswith("*") and l[1:].strip()}
         except (OSError, UnicodeError) as exc: raise ValueError("active plugin list unreadable: " + type(exc).__name__) from exc
     else: enabled_plugins = {str(p).casefold() for e in entries if isinstance(e, dict) and e.get("enabled", True) for p in e.get("plugins", ())}
-    if cache_path is None and isinstance(ctx, modops.Context) and not getattr(ctx, "dry", False): cache_path = profile / "modops-textures-cache.json"
+    if cache_path is None and isinstance(ctx, _modops().Context) and not getattr(ctx, "dry", False): cache_path = profile / "modops-textures-cache.json"
     cache_file = Path(cache_path) if cache_path is not None else profile / "modops-textures-cache.json"
     cached = payload["items"] if isinstance(payload := read_json_or(cache_file, {}), dict) and payload.get("schema") == TEXTURE_CACHE_SCHEMA and payload.get("parser_version") == PARSER_VERSION and isinstance(payload.get("items"), dict) else {}
     updated_cache, used_cache_keys, cache_dirty, face_ids = dict(cached), set(), False, {}
@@ -1328,7 +1326,7 @@ def texture_qa(ctx, entries, *, budget_seconds=None, changed_mods=(), progress_e
         if cache_dirty or len(items) != len(cached):
             try:
                 cache_file.parent.mkdir(parents=True, exist_ok=True)
-                modops.write_json(cache_file, {"schema": TEXTURE_CACHE_SCHEMA, "parser_version": PARSER_VERSION, "items": items})
+                _modops().write_json(cache_file, {"schema": TEXTURE_CACHE_SCHEMA, "parser_version": PARSER_VERSION, "items": items})
                 result["cache_status"] = "UPDATED"
             except (OSError, ValueError, TypeError) as exc: result["cache_status"], result["cache_error"] = "WRITE_UNVERIFIED", f"{type(exc).__name__}: {exc}"
         else: result["cache_status"] = "UNCHANGED"
@@ -1535,7 +1533,6 @@ def vmad_scan_plugin(path):
 def _proven_vmad(result): return result.get("status") == "MALFORMED" and bool(result.get("vmad_errors") or any("VmadError:" in str(m) for m in result.get("errors", ())))
 def _deactivatable(result): return result.get("status") == "MISSING" or _proven_vmad(result)
 def gate(ctx, *, fix=False, scan_one=vmad_scan_plugin, output=True, sleeper=None):
-    import modops
     sleeper = time.sleep if sleeper is None else sleeper
     active, visible = _shim("modops_plugincheck").profile_winners(ctx)
     if (reported := getattr(ctx, "_plugincheck_logged", None)) is None: reported = ctx._plugincheck_logged = set()
@@ -1559,8 +1556,8 @@ def gate(ctx, *, fix=False, scan_one=vmad_scan_plugin, output=True, sleeper=None
     blocked = [{"plugin": r["plugin"], "required_by": deps} for r in to_disable if (deps := [o["plugin"] for o in scanned if o["plugin"].casefold() != r["plugin"].casefold() and any(m.casefold() == r["plugin"].casefold() for m in o.get("masters", ()))])]
     report = {"schema": "modops.plugincheck.v1", "active": len(active), "scanned": scanned, "malformed": [r["plugin"] for r in to_disable if r.get("status") == "MALFORMED"], "blocked": blocked, "disabled": [], "disabled_plugins": [], "disabled_providers": [], "review": [r["plugin"] for r in scanned if r.get("status") == "REVIEW"], "watch": [r["plugin"] for r in scanned if r.get("status") == "WATCH"], "form43_records": sum(r.get("form43_records", 0) for r in scanned), "status": "BLOCKED_DEPENDENCY" if blocked and fix else "PASS"}
     if blocked and fix:
-        if output: modops.write_json(Path(ctx.profile_dir) / "modops-plugincheck.json", report)
-        raise modops.ModopsError("unsafe VMAD plugin is a master of active plugins: " + "; ".join(f"{r['plugin']} -> {', '.join(r['required_by'])}" for r in blocked))
+        if output: _modops().write_json(Path(ctx.profile_dir) / "modops-plugincheck.json", report)
+        raise _modops().ModopsError("unsafe VMAD plugin is a master of active plugins: " + "; ".join(f"{r['plugin']} -> {', '.join(r['required_by'])}" for r in blocked))
     if fix and to_disable:
         pfile, names = Path(ctx.profile_dir) / "plugins.txt", {r["plugin"].casefold() for r in to_disable}
         lines = pfile.read_text(encoding="utf-8-sig").splitlines(keepends=True)
@@ -1569,11 +1566,11 @@ def gate(ctx, *, fix=False, scan_one=vmad_scan_plugin, output=True, sleeper=None
                 lines[i] = line[1:]
                 report["disabled"].append(line[1:].strip())
         if report["disabled"]:
-            modops.write_text(pfile, "".join(lines))
+            _modops().write_text(pfile, "".join(lines))
             report["disabled_plugins"], dis_keys = list(report["disabled"]), {p.casefold() for p in report["disabled"]}
             report["disabled_providers"], report["status"] = [{"plugin": r["plugin"], "provider": r.get("provider")} for r in to_disable if r["plugin"].casefold() in dis_keys], "DEACTIVATED"
     if report["status"] == "PASS": report["status"] = "REVIEW" if report["review"] or to_disable else "WATCH" if report["watch"] else "PASS"
-    if output: modops.write_json(Path(ctx.profile_dir) / "modops-plugincheck.json", report)
+    if output: _modops().write_json(Path(ctx.profile_dir) / "modops-plugincheck.json", report)
     return report
 DR_SCHEMA, DR_REPORT, DR_CACHE, DR_CACHE_SCHEMA = "modops.deleted-records.v1", "modops-deleted-records.json", "modops-deleted-records-cache.json", "modops.deleted-records-cache.v1"  # F11 deleted navmesh / UDR scan of the active load order.
 DELETED_FLAG, NAVMESH, REFERENCES = 0x20, b"NAVM", frozenset((b"REFR", b"ACHR", b"PGRE"))
@@ -1834,24 +1831,21 @@ def empty_mod_victims(ctx, keep_names):
     try: return [f for f in sorted((ctx.mo2 / "mods").iterdir()) if f.is_dir() and not is_link(f) and f.name.casefold() not in keep and not any(True for _ in f.iterdir())]
     except OSError: return []
 def _catalogue_keep(ctx, entries=None):
-    import modops
     try:
-        entries = list(entries) if entries is not None else modops.read_catalogue(ctx)
+        entries = list(entries) if entries is not None else _modops().read_catalogue(ctx)
         return entries, {e["name"].casefold() for e in entries}
     except Exception: return None, None
 def orphan_report(ctx, entries):  # report only: one failure (plan or stat race) empties the whole report
     try:
-        import modops
-        v = modops._prune_plan(ctx, entries, True)[2] if entries is not None else {}
+        v = _modops()._prune_plan(ctx, entries, True)[2] if entries is not None else {}
         return {"mods": [Path(p).name for p in v.get("mods", ())], "archives": [{"name": Path(p).name, "bytes": Path(p).stat().st_size} for p in v.get("archives", ())]}
     except Exception: return {"mods": [], "archives": []}
 def default_service_queue(): return Path(local) / "DragonBreak" / "runner" if (local := os.environ.get("LOCALAPPDATA")) else None
 def default_runner(ctx):
-    import modops
     settings = ctx.local_settings if isinstance(ctx.local_settings, dict) else {}
     if (configured := os.environ.get("MODOPS_RUNNER_DIR") or settings.get("runner_dir")): return Path(configured) if str(configured).casefold() not in ("off", "none") else None
     if isinstance(queue := (settings.get("service") or {}).get("queue") if isinstance(settings.get("service"), dict) else None, str) and queue.strip(): return Path(queue)
-    return default_service_queue() if os.path.normcase(os.path.abspath(ctx.mo2)) == os.path.normcase(os.path.abspath(modops.default_mo2_root())) else None
+    return default_service_queue() if os.path.normcase(os.path.abspath(ctx.mo2)) == os.path.normcase(os.path.abspath(_modops().default_mo2_root())) else None
 OW_QUARANTINE_MOD, OW_RECEIPT, OW_SCHEMA, OW_RETENTION_DAYS = "ModOps - Stale Overwrite (Disabled)", ".modops-overwrite-quarantine.json", "modops.overwrite-quarantine.v1", 30  # Stale MO2 overwrite files that shadow generator outputs.
 OW_USER_CONFIG_EXT = (".ini", ".json", ".toml", ".cfg", ".yaml", ".yml")
 def _is_behavior(low): return low.startswith("meshes/actors/") and "/behaviors/" in low and low.endswith(".hkx")
@@ -2366,18 +2360,16 @@ def lean_run(ctx, *, dry=None, now=None, runner_dir="auto", temp_dir=None, prote
         state.files, state.bytes = state.files + cleaned["files"], state.bytes + cleaned["bytes"]
     entries, keep_names = _catalogue_keep(ctx, entries)
     if keep_names is not None:
-        import modops
         from modops_fonts import FONT_MOD
         from modops_translate import FILL_MOD
         keep_all = set(keep_names) | {"skse scripts", FILL_MOD.casefold(), FONT_MOD.casefold(), "modops - cht lstring repair", "modops - face forward", "modops - conflict patch"}
-        for cfg in (modops._configured_grass_output(ctx), modops._configured_synthesis_output(ctx)):
+        for cfg in (_modops()._configured_grass_output(ctx), _modops()._configured_synthesis_output(ctx)):
             if cfg: keep_all.add(cfg.casefold())
         drop([p for p in empty_mod_victims(ctx, keep_all) if not p.name.endswith("_separator")], ctx.mo2 / "mods", "empty_mod")
     orphans = orphan_report(ctx, entries)
     report = {"schema": LEAN_SCHEMA, "dry_run": dry, "removed_files": state.files, "removed_bytes": state.bytes, "removed": state.removed, "failed": state.failed, "kept": state.kept, "orphans_reported": orphans, "overwrite_quarantine": cleaned}
     if ctx.profile_dir.is_dir() and not dry:
-        import modops
-        try: modops.write_json(ctx.profile_dir / "modops-lean.json", report)
+        try: _modops().write_json(ctx.profile_dir / "modops-lean.json", report)
         except OSError: pass
     kept_text = ", ".join(f"{k} {v}" for k, v in sorted(state.kept.items())) or "nothing"
     print(f"[lean] {'would remove' if dry else 'removed'} {state.files} files ({state.bytes / 1048576:.1f} MB); kept {kept_text}")

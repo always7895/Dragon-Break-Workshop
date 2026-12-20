@@ -20,8 +20,7 @@ def _localized(path):
 def _raw_npcs(path, keys):
     size = (p := Path(path)).stat().st_size
     with p.open("rb") as f:
-        tes4 = read_tes4(f, size)
-        names = tes4["masters"] + [p.name]
+        (tes4 := (read_tes4(f, size)), names := (tes4["masters"] + [p.name]))
         folded, found = [n.casefold() for n in names], {}
         for pos, tag, flags, form, end, _d in iter_records(f, size, tes4["start"], top=(b"NPC_",)):
             if tag != b"NPC_": continue
@@ -31,8 +30,7 @@ def _raw_npcs(path, keys):
             found[key] = (header, list(iter_subrecords(body)), names)
     return found
 def _load_order(ctx_like):
-    mods = [m for m in ctx_like["mods_lowest_first"] if m.casefold() != MOD.casefold()]
-    names = [n for n in (ctx_like.get("plugin_names") or ()) if n.casefold() != PLUGIN.casefold()]
+    (mods), (names) = ([m for m in ctx_like["mods_lowest_first"] if m.casefold() != MOD.casefold()]), ([n for n in (ctx_like.get("plugin_names") or ()) if n.casefold() != PLUGIN.casefold()])
     return chk.FaceModel(ctx_like["mods_dir"], mods, ctx_like.get("game_data"), names or None, wanted=None, implicit=ctx_like.get("implicit_plugins"))
 def detect(model):
     flagged = []
@@ -41,18 +39,14 @@ def detect(model):
         parts = [p.decode("latin-1") for t, p in row["face"] if t == b"PNAM"]
         if not parts or all(model.tables.exists(p) for p in parts): continue
         _, _, _, plugin, src, geom, _ = model.assess(key)
-        usable = src is not None and plugin is not None and geom is not None and all(model.tables.exists(p.decode("latin-1")) for t, p in src["face"] if t == b"PNAM")
-        flagged.append((key, win, plugin if usable else None, row))
+        (usable := (src is not None and plugin is not None and geom is not None and all(model.tables.exists(p.decode("latin-1")) for t, p in src["face"] if t == b"PNAM")), flagged.append((key, win, plugin if usable else None, row)))
     return flagged
 def build(model, flagged):
     by_winner, by_source = {}, {}
     for key, win, source, _ in flagged:
         if source:
-            by_winner.setdefault(win, set()).add(key)
-            by_source.setdefault(source, set()).add(key)
-    raw = {w: _raw_npcs(model.plugins[w], ks) for w, ks in by_winner.items()}
-    src_raw = {s: _raw_npcs(model.plugins[s], ks) for s, ks in by_source.items()}
-    lists = {w: next(iter(r.values()))[2] for w, r in raw.items() if r}
+            (by_winner.setdefault(win, set()).add(key), by_source.setdefault(source, set()).add(key))
+    (raw := ({w: _raw_npcs(model.plugins[w], ks) for w, ks in by_winner.items()}), src_raw := ({s: _raw_npcs(model.plugins[s], ks) for s, ks in by_source.items()}), lists := ({w: next(iter(r.values()))[2] for w, r in raw.items() if r}))
     skipped, base, kept_winners = [], max(lists.values(), key=len) if lists else [], {}
     for win, names in lists.items():
         if _localized(model.plugins[win]): skipped.extend((k, "LOCALIZED_WINNER") for k in by_winner[win])
@@ -61,8 +55,7 @@ def build(model, flagged):
     masters, index = list(base), {n.casefold(): i for i, n in enumerate(base)}
     def master_index(name, source_names):
         if (folded := name.casefold()) not in index:
-            index[folded] = len(masters)
-            masters.append(next((n for n in source_names if n.casefold() == folded), name))
+            ((lambda __modops_v_64: (index).__setitem__(folded, __modops_v_64))(len(masters)), masters.append(next((n for n in source_names if n.casefold() == folded), name)))
         return index[folded]
     records, kept = b"", []
     for key, win, source, _ in flagged:
@@ -73,8 +66,7 @@ def build(model, flagged):
         for tag, payload in s_subs:
             if tag not in FACE_TAGS: continue
             if tag in chk.FORMID_FACE_SUBS and len(payload) == 4:
-                ref = struct.unpack("<I", payload)[0]
-                payload = struct.pack("<I", (master_index(s_names[min(ref >> 24, len(s_names) - 1)], s_names) << 24) | (ref & 0xFFFFFF))
+                (ref := (struct.unpack("<I", payload)[0]), payload := (struct.pack("<I", (master_index(s_names[min(ref >> 24, len(s_names) - 1)], s_names) << 24) | (ref & 0xFFFFFF))))
             (head_part if tag in HEAD_GROUP else skin).append((tag, payload))
         skin.sort(key=lambda r: SKIN_GROUP.index(r[0]) if r[0] in SKIN_GROUP[:4] else 4)
         out, spot = [], None
@@ -142,24 +134,17 @@ def run(ctx_like, mo2, state_path, *, enabled=True):
         return {"status": "DISABLED", "changed": removed}
     cache = dict(state.get("hash_cache") or {})
     digest, cache = fingerprint(ctx_like, ctx_like["mods_dir"], state.get("inputs") or (), cache)
-    if state.get("fingerprint") == digest and state.get("schema") == SCHEMA and (folder / PLUGIN).is_file() == bool(state.get("npcs")):
-        return {"status": "CURRENT", "changed": False, "npcs": state.get("npcs", [])}
-    model = _load_order(ctx_like)
-    flagged = detect(model)
-    used = {w for _, w, _, _ in flagged} | {s for _, _, s, _ in flagged if s} | {n.casefold() for n in (ctx_like.get("plugin_names") or ()) if n.casefold().startswith(FILL_PREFIX)}
-    inputs = sorted(used)
+    if state.get("fingerprint") == digest and state.get("schema") == SCHEMA and (folder / PLUGIN).is_file() == bool(state.get("npcs")): return {"status": "CURRENT", "changed": False, "npcs": state.get("npcs", [])}
+    (model := (_load_order(ctx_like)), flagged := (detect(model)), used := ({w for _, w, _, _ in flagged} | {s for _, _, s, _ in flagged if s} | {n.casefold() for n in (ctx_like.get("plugin_names") or ()) if n.casefold().startswith(FILL_PREFIX)}), inputs := (sorted(used)))
     digest, cache = fingerprint(ctx_like, ctx_like["mods_dir"], inputs, cache)
     data, kept, skipped = build(model, flagged)
-    unfixed = [(f"{k[0]}:{k[1]}", "NO_FACEGEN_SOURCE") for k, _, s, _ in flagged if not s] + [(f"{k[0]}:{k[1]}", r) for k, r in skipped]
-    changed = False
+    (unfixed), (changed) = ([(f"{k[0]}:{k[1]}", "NO_FACEGEN_SOURCE") for k, _, s, _ in flagged if not s] + [(f"{k[0]}:{k[1]}", r) for k, r in skipped]), (False)
     if not kept:
         if folder.is_dir():
-            shutil.rmtree(folder)
-            changed = True
+            (shutil.rmtree(folder), changed := (True))
         result = {"status": "NONE_FLAGGED" if not flagged else "UNFIXABLE", "changed": changed, "npcs": [], "unfixed": unfixed}
     else:
-        folder.mkdir(parents=True, exist_ok=True)
-        (temp := folder / (PLUGIN + ".tmp")).write_bytes(data)
+        (folder.mkdir(parents=True, exist_ok=True), (temp := folder / (PLUGIN + ".tmp")).write_bytes(data))
         if (problems := validate(temp, model, kept, flagged)):
             temp.unlink()
             if not owned(folder): shutil.rmtree(folder, ignore_errors=True)

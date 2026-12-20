@@ -107,6 +107,16 @@ class HostLockTests(unittest.TestCase):
             rh.assert_called_once()
         sa2.assert_called_once()
         tm2.assert_called_once_with(202, timeout=30)
+        rows = '"basalt.exe","303","Console","1","9 K"\n' + llama_row
+        cim = mock.Mock(stdout="303 basalt.exe --gpu\n202 llama-server.exe -m nemotron-decision.gguf -ngl 0 --port 9931\n")
+        with mock.patch.object(hl.os, "name", "nt"), mock.patch.object(hl, "_tasklist_csv", return_value=rows), mock.patch.object(hl, "run_hidden", return_value=cim) as rh, \
+             mock.patch.object(hl, "terminate_tree") as tm3:
+            self.assertEqual([303], hl.stop_llm_servers())  # GPU basalt evicted, CPU Nemotron (-ngl 0) spared
+        tm3.assert_called_once_with(303, timeout=30)
+        self.assertIn("ProcessId=303 OR ProcessId=202", rh.call_args[0][0][-1])
+        with mock.patch.object(hl.os, "name", "nt"), mock.patch.object(hl, "run_hidden", side_effect=OSError("no powershell")):
+            self.assertEqual(set(), hl._cpu_only_llm_pids([101, 202]))
+        self.assertEqual(set(), hl._cpu_only_llm_pids([]))
 
     def test_comfy_vram_reclaim_retry_and_missing_settings(self):
         settings = self.dir / "local-settings.json"

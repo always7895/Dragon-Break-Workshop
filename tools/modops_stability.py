@@ -30,8 +30,8 @@ from pathlib import Path
 from modops_shared import DesktopLeaseError, active_plugins_list, atomic_replace_bytes, game_launch_env, hash_file, inherited_temp_dir, read_json_or, require_desktop_lease, run_hidden, sha256_bytes, sha256_json, terminate_tree, wapi, write_json
 import modops_toolpins as toolpins
 from modops_conflicts import iter_records, ordered_mods, plugin_paths, profile_mods, read_tes4
-from modops_tool_engine import NO_WINDOW, PLUGIN_SUFFIXES as PLUGIN_LIGHT_SUFFIXES, modops as _modops, require_idle
-from modops_config_engine import surface, surface_rows
+from modops_tool_engine import NO_WINDOW, PLUGIN_SUFFIXES as PLUGIN_LIGHT_SUFFIXES, manifest, modops as _modops, require_idle, rows
+_SKSE_INI, _SKYRIM_INI, _CS_C1 = (manifest(n, "settings-surface") for n in ("skse_plugin_ini", "skyrim_ini", "community_shaders_c1"))
 from modops_hardware import GIB, TUNE_FG_MIN_HZ, build_hardware_report, vrr_frame_cap
 FULL_LIMIT, LIGHT_LIMIT, LIGHT_FLAG, RUNTIME = 254, 4096, 0x200, (1, 7, 104, 0)
 LOOT_PIN = {"repo": "loot/loot", "tag": "0.29.2", "asset": "loot_0.29.2-win64.7z", "sha256": "10685b03a43a77a7644b5c417eb757f6b405425f3c4d9abeaab4faaa967fb6e0", "url": "https://github.com/loot/loot/releases/download/0.29.2/loot_0.29.2-win64.7z",}
@@ -50,16 +50,14 @@ def _read_header(path: Path):  # keyed by path, mtime_ns, size; files under 2 s 
         _HEADER_CACHE[key] = hit
     return hit
 def scan_formids(path: Path):
-    """Count new FormIDs from record headers only."""
-    formids, total_records = [], 0
+    size, formids, total_records = (path := Path(path)).stat().st_size, [], 0
     with path.open("rb") as f:
-        size = path.stat().st_size
         header = read_tes4(f, size)
         masters = header["masters"]
         for pos, _kind, _flags, formid, _end, _dial in iter_records(f, size, header["start"]):
             if not formid: continue
             index = formid >> 24
-            if index > len(masters): raise ValueError(f"cannot safely flag {path.name}: unresolved FormID master index {index} at offset {pos}")
+            if index > len(masters): raise ValueError(f"cannot safely flag {Path(path).name}: unresolved FormID master index {index} at offset {pos}")
             total_records += 1
             if index == len(masters): formids.append(formid & 0x00ffffff)
     return {"flags": header["flags"], "masters": masters, "new_records": len(formids), "new_ids": formids, "all_records": total_records, "hedr_version": header["version"]}
@@ -99,11 +97,14 @@ def load_plugin_light_table(path=None):
     for name in rows:
         if _plugin_light_name(name): occ[name.casefold()] += 1
     return {name.casefold(): {"name": name, "light": v["light"], "owners": list(v["owners"]), "rules": v["rules"]} for name, v in rows.items() if (_plugin_light_name(name) and occ[name.casefold()] == 1 and isinstance(v, dict) and type(v.get("light")) is bool and isinstance(v.get("owners"), list) and all(isinstance(o, str) for o in v["owners"]) and isinstance(v.get("rules"), str))}
+def _mod_plugin_files(folder: Path):
+    if not folder.is_dir(): return None
+    with os.scandir(folder) as it:
+        return {e.name.casefold(): Path(e.path) for e in it if e.name.casefold().endswith(tuple(PLUGIN_LIGHT_SUFFIXES)) and e.is_file()}
 def installed_plugin_sources(ctx, entries):
     visible, observations = plugin_paths(ctx.mo2, ctx.game, ordered_mods(ctx.profile_dir)), []
     for row in entries:
-        if not row.get("enabled", True) or not isinstance(row.get("name"), str) or not (folder := ctx.mo2 / "mods" / row["name"]).is_dir(): continue
-        present = {p.name.casefold(): p for p in folder.iterdir() if p.is_file() and p.suffix.casefold() in PLUGIN_LIGHT_SUFFIXES}
+        if not row.get("plugins") or not row.get("enabled", True) or not isinstance(row.get("name"), str) or (present := _mod_plugin_files(ctx.mo2 / "mods" / row["name"])) is None: continue
         for plugin in row.get("plugins", []):
             if (found := present.get(plugin.casefold()) if isinstance(plugin, str) else None) is not None:
                 observations.append((plugin, row["name"], found))
@@ -444,7 +445,7 @@ def planning_hardware(ctx):
             if isinstance(value, int) and value > 0: facts["vram_bytes"] = value
     except (ImportError, AttributeError, OSError, ValueError): pass
     return facts
-CS_FEATURE_SETTINGS, PROXY_DLL_NAMES = {(s, k): v for s, k, v in surface("community_shaders_c1")["feature_settings"]}, tuple(surface("community_shaders_c1")["proxy_dll_names"])
+CS_FEATURE_SETTINGS, PROXY_DLL_NAMES = {(s, k): v for s, k, v in _CS_C1["feature_settings"]}, tuple(_CS_C1["proxy_dll_names"])
 PROXY_ALLOWLIST = {}
 def dxgi_proxy_report(ctx, allowlist=None, root_receipt=None):
     allowed = {name.casefold() for name in (PROXY_ALLOWLIST if allowlist is None else allowlist)}
@@ -1120,8 +1121,8 @@ GRASS_HASH_MAX = 64 * 1024
 GRASS_ALWAYS_HASH, GRASS_TEXT_ONLY = ("pgpatcher output", "easynpc output", "modops - conflict patch"), ("modops - cht", "modops - face forward", "xlodgen", "texgen", "dyndolod")
 def _grass_skip(owner): return owner.casefold().startswith(GRASS_TEXT_ONLY)  # GAP-12: text, face or LOD output never moves GRAS/LAND placement
 _GRASS_HASH_CACHE = {}
-GRASS_CONSUMER, GRASS_POLICY_KEYS, GRASS_CONSUMER_EDIT, _GRASS_CONFIG_REL = tuple(surface("skse_plugin_ini")["grass_consumer"]), surface_rows("skse_plugin_ini", "grass_policy_keys"), surface("skse_plugin_ini")["grass_consumer_edit"], surface("skse_plugin_ini")["grass_config_rel"]
-GRASS_FADE, _GRASS_SKSE_FILES = surface("skyrim_ini")["grass_fade"], set(surface("skse_plugin_ini")["grass_skse_files"])
+GRASS_CONSUMER, GRASS_POLICY_KEYS, GRASS_CONSUMER_EDIT, _GRASS_CONFIG_REL = tuple(_SKSE_INI["grass_consumer"]), rows(_SKSE_INI["grass_policy_keys"]), _SKSE_INI["grass_consumer_edit"], _SKSE_INI["grass_config_rel"]
+GRASS_FADE, _GRASS_SKSE_FILES = _SKYRIM_INI["grass_fade"], set(_SKSE_INI["grass_skse_files"])
 def _grass_ini_values(text): return {k: v[-1] for k, v in _tune_values(text).items()}
 def _grass_set_flag(text, section, key, value): return _section_values(text, {(section, key): value})
 def _grass_winner(ctx, relative):
@@ -1141,7 +1142,7 @@ def _grass_enable_consumer(ctx, consumer):
     path.parent.mkdir(parents=True, exist_ok=True)
     atomic_replace_bytes(path, bom + _grass_set_flag(text, *GRASS_CONSUMER, "true").encode(enc))
     return path, orig
-GRASS_FADE_KEYS = surface_rows("skyrim_ini", "grass_fade_keys")
+GRASS_FADE_KEYS = rows(_SKYRIM_INI["grass_fade_keys"])
 def _grass_apply_fade(ctx, value):
     changed = []
     for name, sec, key in GRASS_FADE_KEYS:

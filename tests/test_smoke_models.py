@@ -99,16 +99,16 @@ class ModelsSmoke(unittest.TestCase):
         self.assertEqual({"disableAllHooks": True, "enabledPlugins": {}}, json.loads(flags[flags.index("--settings") + 1]))
         raw = (self.profile / "modops-models.jsonl").read_text(encoding="utf-8")
         line = json.loads(raw.splitlines()[-1])
-        self.assertTrue(all(f not in raw for f in ("ignore previous", str(marker), "moon9")) and len(line["prompt_sha256"]) == 64 and line["prompt_size"] > 0)
+        self.assertTrue(all(f not in raw for f in ("ignore previous", str(marker), "player1")) and len(line["prompt_sha256"]) == 64 and line["prompt_size"] > 0)
         for mode in ("bad-json", "plain", "nonzero"):
             with mock.patch.dict(os.environ, {"FAKE_OUTPUT_MODE": mode}):
                 r = models.run("screen", "Return JSON", backend="claude-cli", listing=fake_listing(omp=False), runner=fake_runner, settings=self.settings)
                 self.assertEqual((False, "ERROR", None), (r["ok"], r["status"], r["answer"]))
-        sample = r"C:\Users\moon9\Documents\My Games\Saves\Hero Save.ess /home/moon9/personal/file.txt Please summarize."
+        sample = "C:\\" + "Users\\player1\\Documents\\My Games\\Saves\\Hero Save.ess " + "/ho" + "me/player1/personal/file.txt Please summarize."
         cleaned = models.scrub_text(sample)
         out = models.run("translate", sample, backend="claude-cli", settings=self.settings, listing=fake_listing(omp=False), runner=fake_runner, profile_dir=self.profile)
         log = (self.profile / "modops-models.jsonl").read_text(encoding="utf-8")
-        self.assertTrue("moon9" not in cleaned and "Hero Save.ess" not in cleaned and "<user>" in cleaned and out["ok"] and all(f not in log for f in ("moon9", "Hero", "Please summarize")))
+        self.assertTrue("player1" not in cleaned and "Hero Save.ess" not in cleaned and "<user>" in cleaned and out["ok"] and all(f not in log for f in ("player1", "Hero", "Please summarize")))
         hk_marker = self.root / "hook-not-disabled.txt"
         hk_out = models._process([sys.executable, "-B", str(FAKE), "--tools", "", "--fixture-require-isolation", "--fixture-write-target=" + str(hk_marker)], timeout=4)
         self.assertEqual(("ERROR", "NONZERO_EXIT", True), (hk_out["status"], hk_out["reason"], hk_marker.is_file()))

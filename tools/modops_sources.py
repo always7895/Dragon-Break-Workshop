@@ -1,7 +1,7 @@
 """Requirement source adapter boundary (Nexus and GitHub only)."""
 import html, json, re, time
 from collections import Counter
-from itertools import chain
+from itertools import chain, zip_longest
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 import modops_add as add
@@ -257,10 +257,10 @@ def is_stale_mod(entry, now=None, months=18):  # runtime-pinned DLL frameworks n
     core = entry.get("dlls") or entry.get("dll") or entry.get("core")
     return ts > 0 and not core and (time.time() if now is None else now) - ts > months * 30.44 * 86400
 def _excl(cfg, existing):
-    """exclude_patterns plus each upgrade_chains legacy pattern whose successor is already enabled."""
-    names = "\n".join(str(e.get("name", "")) for e in existing if e.get("enabled", True))
+    from modops_sort import _ADDON, _UI_CHT  # as vfs_ui_map_guard: addons/CHT prove no successor
+    names = "\n".join(n for e in existing if e.get("enabled", True) and not (_ADDON.search(n := str(e.get("name", ""))) or _UI_CHT.search(n)))
     return [re.compile(p, re.I) for p in cfg.get("exclude_patterns", ())] + [
-        re.compile(c["legacy"], re.I) for c in cfg.get("upgrade_chains", ()) if re.search(c["successor"], names, re.I)]
+        re.compile(c["legacy"], re.I) for c in cfg.get("upgrade_chains", ()) if re.search(c["successor"], names, re.I | re.M)]  # "^" anchors each line
 CURATE_CALL_MAX, CURATE_CACHE = 600, "modops.curation-cache.v1"
 def _cache_row_ok(r):  # a resumed row needs every field, typed
     num = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)
@@ -758,7 +758,8 @@ def check_mirror_updates(entries, *, mirrors=None, github_fn=None, http_json=Non
     import modops
     mirrors, out = load_direct_mirrors() if mirrors is None else mirrors, []
     for e in entries:
-        if not (isinstance(e, dict) and e.get("kind") in ("nexus", "direct") and (_mirror_for(e, mirrors) or e.get("platform") == "huggingface")): continue
+        if not (isinstance(e, dict) and e.get("kind") in ("nexus", "direct")
+                and (_mirror_for(e, mirrors) or e.get("platform") == "huggingface")): continue
         inst = str(e.get("version") or e.get("file_version") or "")
         pref = resolve_preferred_source(e, mirrors=mirrors, github_fn=github_fn, http_json=http_json, prefer_fresh=True)
         hf = pref.get("platform") == "huggingface"  # an HF tag is the head commit: any other commit is newer
@@ -817,7 +818,9 @@ def discover_renewal_spec(ctx, *, discover=False, save_mode="active_save", slots
                              supersedes=kc.get("supersedes", ()), save_safe=ssafe, pin_verified=is_pinned(item)))
         if cur_id:
             slots[sid] = mk_slot(cur_id, sl.get("nexus_category"), sl.get("search_terms", ()), sl.get("category"), cands)
-    cat_to_nx = {c["category"]: c["nexus_category"] for c in cfg.get("tier_expansion_categories", ()) if c.get("category") and c.get("nexus_category")}
+    cat_to_nx = {c["category"]: c["nexus_category"] for c in sorted((c for c in cfg.get("tier_expansion_categories", ()) if c.get("category")
+                 and c.get("nexus_category")), key=lambda c: c.get("quota") or 0)}  # highest quota last, so it wins
+    for c, nx in (("Core", "Bug Fixes"), ("Patches", "Patches"), ("Translation", "User Interface")): cat_to_nx.setdefault(c, nx)
     kq = {kc["modid"]: kc.get("quality_tier", 1) for sl in cfg.get("slots", ())
           for kc in sl.get("known_candidates", ()) if type(kc.get("modid")) is int}
     qt = lambda e: kq.get(e.get("modid")) or e.get("quality_tier") or 1
@@ -851,7 +854,10 @@ def discover_renewal_spec(ctx, *, discover=False, save_mode="active_save", slots
         pol = cfg.get("policy") or {}
         months = pol.get("staleness_months", 18) if pol.get("auto_replace_stale_same_category") else None
         aged = {f"stale-{e['modid']}" for _, e, _ in stale if months and is_stale_mod(e, months=months)}
-        for _, e, ec in sorted(stale, key=lambda t: (f"stale-{t[1]['modid']}" not in aged, t[0]))[:6]:
+        by_ec = {}  # round-robin over categories: one crowded category never starves the rest
+        for t in sorted(stale, key=lambda t: (f"stale-{t[1]['modid']}" not in aged, t[0])): by_ec.setdefault(t[2], []).append(t)
+        rr = [t for rnd in zip_longest(*by_ec.values()) for t in rnd if t]
+        for _, e, ec in rr[:min(12, max(6, len(by_ec)))]:
             cid = f"inst-{e['modid']}"
             slots[f"stale-{e['modid']}"] = mk_slot(cid, cat_to_nx[ec], [], ec, [_cand_from_entry(e, cid, quality_tier=1, pin_verified=True)])
         excl_pats, extra_nodes, fps, blocked = _excl(cfg, existing), [], _c1_fps(ctx), blocked_fn(cfg)
@@ -896,6 +902,11 @@ def discover_renewal_spec(ctx, *, discover=False, save_mode="active_save", slots
                 clicks.append({"slot": sid, "modid": mid, "fileid": fid, "name": c.get("name") or rw["id"], "url": c.get("url") or (_nx_files(mid, fid) if mid else page),
                                "reason": f"replaces {rw.get('current')} (tier/score {rw.get('score')})"})
     cpath = Path(click_output) if click_output else (mo2 / "modops" / "modops-nexus-click-renew.html" if write and mo2 and clicks else None)
-    return {"schema": "modops.renewal-spec.v1", "tier": size.profile_size(ctx) or catalogue.get("scale", {}).get("size", 1000), "save_mode": save_mode,
+    from modops_sort import CATEGORIES
+    cov = {c: {"slots": sorted(s["slot_id"] for s in cfg.get("slots", ()) if s.get("category") == c),
+               "stale_capable": c in cat_to_nx,
+               "pipeline_auto_renew": c in ("Translation", "Generated", "Patches")} for c in CATEGORIES}
+    return {"category_coverage": cov, "schema": "modops.renewal-spec.v1",
+            "tier": size.profile_size(ctx) or catalogue.get("scale", {}).get("size", 1000), "save_mode": save_mode,
             "slots": clean_slots, "soft_refs": soft_refs, "soft_warnings": soft_warn, "plan": plan, "owner_click_needed": clicks, "peers": peers,
             "click_page": write_click_list_html(cpath, "Dragon Break Workshop — Cross-Mod Renewal downloads", clicks) if cpath else None, "api_calls": calls[0]}

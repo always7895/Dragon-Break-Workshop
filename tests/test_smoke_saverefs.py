@@ -120,7 +120,7 @@ class SaveRefsSmoke(unittest.TestCase):
             self.assertTrue(fnd == set() and rows == [] and any("UNVERIFIED" in str(x) for x in u2)
                             and sr.save_blocker(c_p, "Any.esp", inventory=(fnd, u2, rows)) == "SAVE_PLUGIN_LIST_UNVERIFIED")
             if hasattr(Path("."), "is_junction"):
-                with mock.patch.object(Path, "is_symlink", return_value=False), mock.patch.object(Path, "is_junction", side_effect=OSError("jq")):
+                with mock.patch.object(Path, "is_symlink", return_value=False), mock.patch.object(Path, "is_junction", create=True, side_effect=OSError("jq")):
                     self.assertTrue(sr._linked(c_p.ini / "Saves"))
             c_g = SimpleNamespace(ini=root / "s3/ini", profile_dir=root / "s3/profile")
             saves = c_g.ini / "Saves"

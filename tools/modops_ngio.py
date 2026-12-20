@@ -4,8 +4,8 @@ import datetime as dt, hashlib, shutil, subprocess, time
 from pathlib import Path
 from modops_shared import atomic_replace_bytes, hash_file, read_json_or, sha256_json, terminate_tree, write_json
 TRIGGER, SCHEMA, STORE_NAME = "PrecacheGrass.txt", "modops.ngio-cache.v1", "ngio-grass"
-from modops_config_engine import manifest, surface, surface_rows
-CONSUMER, ONLY_WORLDS, FALLBACK_KEYS = tuple(surface("skse_plugin_ini")["grass_consumer"]), tuple(surface("skse_plugin_ini")["only_worlds"]), surface_rows("skse_plugin_ini", "fallback_keys")
+from modops_tool_engine import manifest, rows
+CONSUMER, ONLY_WORLDS, FALLBACK_KEYS = tuple((ini := manifest("skse_plugin_ini", "settings-surface"))["grass_consumer"]), tuple(ini["only_worlds"]), rows(ini["fallback_keys"])
 CONSUME = ((*CONSUMER, "true"), ("GrassConfig", "Extend-grass-distance", "true"))
 DEFAULTS = dict(manifest("fasterngio")["runtime"])
 CACHE_ENABLED_LINE, CACHE_INDEX_RE = "Grass Cache is Enabled", r"Indexed (\d+) grass cache files for (\d+) worldspaces"

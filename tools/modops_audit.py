@@ -600,10 +600,7 @@ def print_summary(report):
     for line in ([f"[audit] DLL {x['status']}: {x['mod']} {x['dll']}: {x['reason']}" for x in dll["failures"]] + [f"[audit] DLL uninspected: {x['mod']}: {x['reason']}" for x in dll["uninspected"]] + [f"[audit] runtime unsupported selected: {x['name']}" for x in dll["runtime_unsupported_selected"]]): print(line)
     print(f"[audit] tiers above {report['verified_max']}: UNVERIFIED")
     print(f"[audit] result {report['result']}")
-# Stage 26 network and pin closure check (static): parses tools/*.py with ast, never imports or runs it.
-# Every urlopen / Request / HTTP(S)Connection site and literal http(s) URL is checked against
-# config/network-closure.json; each *sha256 in config/*.json must be 64 hex digits. Outside modops_net no module may
-# import a raw network module or shell out to a downloader. Open rows need a remediation; verdict stays OPEN.
+# Stage 26 static network closure: tools/*.py against config/network-closure.json.
 CLOSURE_SCHEMA = "modops.network-closure-report.v1"
 NET_CALLS = {"urlopen", "Request", "HTTPConnection", "HTTPSConnection"}
 URL_RE = re.compile(r"https?://[^\s\"'<>{}]+")
@@ -626,7 +623,6 @@ def url_host(text):
     try: return urlsplit(text).hostname if URL_RE.match(text) else None
     except ValueError: return None
 def literal(node, consts):
-    """Static string prefix of a node: constant, module constant, f-string head, a + b."""
     if isinstance(node, ast.Constant) and isinstance(node.value, str): return node.value
     if isinstance(node, ast.Name): return consts.get(node.id)
     if isinstance(node, ast.JoinedStr) and node.values: return literal(node.values[0], consts)
@@ -646,8 +642,6 @@ def call_name(node):
     return f.attr if isinstance(f, ast.Attribute) else getattr(f, "id", None)
 def _reads(node, mods): return {n.id for n in ast.walk(node) if isinstance(n, ast.Name)} - mods
 def guarded(scope, consts, closure, arg, mods=frozenset()):
-    """A host-bearing startswith(...) or a compare against a listed host guards the URL, but
-    only when its subject reads a variable (not an imported module) the URL argument reads."""
     names = _reads(arg, mods)
     for node in ast.walk(scope):
         if (isinstance(node, ast.Call) and call_name(node) == "startswith" and node.args
@@ -663,7 +657,6 @@ def guarded(scope, consts, closure, arg, mods=frozenset()):
                 return True
     return False
 def net_imports(rel, tree):
-    """Raw network modules and shell downloaders (scan_source skips the gateway module)."""
     rows = []
     for node in ast.walk(tree):
         names = [a.name for a in node.names] if isinstance(node, ast.Import) else []
@@ -727,7 +720,6 @@ def audit_pins(rel, data):
     walk(data, "", "")
     return rows
 def verify(tools_dir, config_dir, closure=None):
-    """Closure report for tools/ and config/; closure defaults to config/network-closure.json."""
     tools_dir, config_dir = Path(tools_dir), Path(config_dir)
     closure = closure or load_closure(config_dir / "network-closure.json")
     sites, literals, pins, imports = [], [], [], []
@@ -753,7 +745,6 @@ def verify(tools_dir, config_dir, closure=None):
             "net_imports": imports, "undocumented_open": undocumented,
             "unresolved_hosts": closure["unresolved_hosts"]}
 def remediate(row, closure):
-    """Attach the manifest's remediation to one open row; False when none is documented."""
     plan = closure.get("remediation") or {}
     what = row.get("pointer") or row.get("call") or row.get("module") or row.get("host")
     note = plan.get(f"{row['file']}#{what}")
@@ -776,7 +767,6 @@ def _mirrors(ctx):
             "global_curated": len(src.load_global_sources().get("curated_entries", ()))}
 CLEAN_RESULTS = ("VERIFY_PASS", "BOOT_ONLY_PASS", "PLAY_COMPLETE")
 def _last_clean_run(ctx):
-    """mtime of the newest passing verify or DONE report: a crash log older than it is history."""
     prof, out = Path(ctx.profile_dir), []
     for name, key, ok in (("verify", "result", CLEAN_RESULTS), ("done", "status", ("DONE",))):
         if (_read_json(f := prof / f"modops-{name}.json") or {}).get(key) in ok:
@@ -789,7 +779,6 @@ def _latest_crash(ctx):
     return lg.diagnose_crash_log(log, since=_last_clean_run(ctx))
 REF_HANDLE_MAX = 800_000
 def _ready_to_play(rep):
-    """Play verdict: every blocker a player must clear first; unknown optional data is no blocker."""
     cap, ref, cht, crash, saves = rep["capacity"], rep["ref_handles"], rep["cht"], rep["crash"], rep["save_health"]
     spec = ref.get("spec_count")
     blockers = [code for code, bad in (
@@ -806,7 +795,6 @@ def _ready_to_play(rep):
 EVIDENCE = {"capacity": ("over_capacity", bool), "refcount": ("spec_count", int),
             "done": ("status", str), "finalscan": ("ok", bool)}
 def _stale_evidence(prof):
-    """Receipts older than plugins/modlist, future, malformed, or missing with plugins active."""
     try:
         plug, act = (pt := prof / "plugins.txt").stat().st_mtime_ns, "\n*" in "\n" + pt.read_text(encoding="utf-8-sig", errors="replace")
         with contextlib.suppress(FileNotFoundError): plug = max(plug, (prof / "modlist.txt").stat().st_mtime_ns)
@@ -818,11 +806,9 @@ def _stale_evidence(prof):
         val = d.get(kt[0]) if isinstance(d, dict) else None
         ok = st.st_mode & 0o170000 == 0o100000 and isinstance(val, kt[1])
         ok = ok and not (kt[1] is int and isinstance(val, bool))  # bool is an int subclass
-        # over 60 s in the future is clock skew: stale
         return not ok or not plug <= st.st_mtime_ns <= time.time_ns() + 60_000_000_000
     return [n for n, k in EVIDENCE.items() if stale(n, k)]
 def _scale_ceiling(ctx, cap, ref, verified):
-    """modops_size.scale_ceiling_report when present, else the free plugin and RefHandle headroom."""
     import modops_size
     if callable(fn := getattr(modops_size, "scale_ceiling_report", None)): return _safe(lambda: fn(ctx))
     free = lambda lim, used: lim - used if isinstance(lim, int) and isinstance(used, int) else None
@@ -831,7 +817,6 @@ def _scale_ceiling(ctx, cap, ref, verified):
             "light_free": free(cap["limit_light"], cap["light"]),
             "ref_handles_free": free(ref.get("spec_threshold") or REF_HANDLE_MAX, ref.get("spec_count"))}
 def run_doctor(ctx, *, os_audit=None):
-    """Read-only health view: OS/GPU, capacity, evidence, CHT, saves, crash."""
     import modops_hardware as hw, modops_loggates as lg, modops_translate as tr, modops_vfs_engine as vfs
     from modops_size import effective_verified_max
     rd = lambda name: _read_json(Path(ctx.profile_dir) / name) or {}
@@ -855,7 +840,80 @@ def run_doctor(ctx, *, os_audit=None):
     rep["ready_to_play"] = _ready_to_play(rep)
     tier = rep["tiers"]["effective_verified_max"]
     rep["scale_ceiling"] = _scale_ceiling(ctx, rep["capacity"], rep["ref_handles"], tier)
+    rep["holistic_qa"] = _safe(lambda: holistic_qa(ctx, rep))
     return rep
+def _vfs_roots(ctx):  # (provider, folder), lowest priority first
+    from modops_vfs_engine import ordered_mods
+    roots = ([("<game Data>", Path(ctx.game) / "Data")] if getattr(ctx, "game", None) else []) + [(m, Path(ctx.mo2) / "mods" / m) for m in ordered_mods(ctx.profile_dir)]
+    return [(m, r) for m, r in roots + [("<overwrite>", Path(ctx.mo2) / "overwrite")] if r.is_dir() and not r.is_symlink()]
+def quest_script_audit(ctx):
+    from modops_autodebug import vmad_script_names
+    from modops_shared import active_plugins_list
+    import modops_vfs_engine as v
+    loose, bsa, where, win, bad = {}, set(), {}, {}, (OSError, ValueError, KeyError, struct.error, zlib.error)
+    for q in (q for _, r in _vfs_roots(ctx) for q in r.iterdir()):  # shortcut: every BSA counts as active
+        if (low := q.name.casefold()) == "scripts" and q.is_dir(): loose.update({p.stem.casefold(): p for p in q.iterdir() if p.suffix.casefold() == ".pex"})
+        elif low.endswith(_PLUG_EXTS) and q.is_file(): where[low] = q
+        elif low.endswith(".bsa"):
+            with contextlib.suppress(*bad): bsa.update(n[8:-4] for e in v.bsa_inventory(q) if (n := e["name"].casefold()).startswith("scripts/") and n.endswith(".pex"))
+    for name in active_plugins_list(ctx.profile_dir):
+        with contextlib.suppress(*bad):
+            size = (p := where[name.casefold()]).stat().st_size
+            with p.open("rb") as f:
+                h = v.read_tes4(f, size)
+                for pos, _k, flags, fid, end, _d in v.iter_records(f, size, h["start"], top={b"QUST"}):
+                    f.seek(pos + 24)
+                    win[v.resolve_formid(fid, h["masters"], name)] = (name, fid, flags, f.read(end - pos - 24))
+    deleted, scripts, missing, corrupt = [f"{n}:{i:08X}" for n, i, fl, _ in win.values() if fl & 0x20], set(), [], []
+    for _n, _i, flags, body in win.values():
+        with contextlib.suppress(*bad):
+            subs = v.iter_subrecords(v.decompress_record(body) if flags & v.COMPRESSED else body, wanted={b"VMAD"})
+            scripts.update(n.casefold() for _, vm in subs for n in vmad_script_names(vm))
+    for n in sorted(scripts):
+        if n not in loose and n not in bsa: missing.append(n)
+        with contextlib.suppress(OSError, KeyError), loose[n].open("rb") as f:
+            if f.read(4) not in (b"\xfa\x57\xc0\xde", b"\xde\xc0\x57\xfa"): corrupt.append(n)
+    return {"status": "FAIL" if deleted or corrupt else "WARN" if missing else "PASS", "quests_checked": len(win), "scripts_checked": len(scripts),
+            "deleted_quests": deleted, "missing_pex": missing, "corrupt_pex": corrupt}
+def holistic_qa(ctx, base_rep=None):  # 12 QA dimensions; WARN/FAIL asks the decision model
+    import modops_models as mm, modops_sort as so, modops_vfs_engine as v
+    rep, prof, gated, order = base_rep or {}, Path(ctx.profile_dir), os.environ.get("MODOPS_NO_MODEL_CONFIG") == "1", v.ordered_mods(ctx.profile_dir)
+    st = lambda bad, warn=False, known=True, **kw: {"status": "FAIL" if bad else "WARN" if warn else "PASS" if known else "UNKNOWN", **kw}
+    off = _safe(lambda: so.vfs_ui_map_guard(ctx.mo2, order[::-1])[1], {})
+    hit = lambda *codes: sorted(m for m, c in off.items() if c in codes)
+    mod = lambda pat: next((Path(ctx.mo2) / "mods" / m for m in order if re.search(pat, m, re.I)), None)
+    cap, cht, saves, crash = (rep.get(k) or {} for k in ("capacity", "cht", "save_health", "crash"))
+    dr, c1, tex, vg = (_read_json(prof / f"modops-{n}.json") or {} for n in ("deleted-records", "c1", "textures", "vfs-guard"))
+    gfx, trp, pandora, ui = [], mod(r"\btheo.?s render pipeline\b"), mod(r"^pandora output$"), hit("CORRUPT_SWF", "VANILLA_SWF_REGRESSION", "ORPHAN_PAPER_MAP")
+    if trp:
+        ini = next(trp.rglob("TheosRenderPipeline.ini"), None)
+        checks = (("TRP_DLL", any(trp.rglob("*.dll"))), ("TRP_INI_NEURAL", ini and "neuralrenderingenabled" in so._read_low(ini)))
+        gfx = [k for k, ok in (*checks, ("TRP_LANG_ZH_TW", any(trp.rglob("zh-TW.ini")))) if not ok]
+    blockers = (rep.get("ready_to_play") or {}).get("blockers") or ()
+    bsa_sk = lambda rel: any(rel in {e["name"].casefold() for e in _safe(lambda q=q: v.bsa_inventory(q), ())}
+                             for _, r in _vfs_roots(ctx) for q in r.glob("*.bsa"))
+    skel = {n: winning_file(ctx, order, rel := f"meshes/actors/character/character assets/{n}.nif") is not None or bsa_sk(rel)
+            for n in ("skeleton", "skeleton_female")}
+    dims = {"mods": st(cap.get("over_capacity") is True, known=cap.get("over_capacity") is not None),
+            "conflicts": st(dr.get("status") == "FAIL", dr.get("status") not in (None, "PASS"), bool(dr)),
+            "graphics": st(c1.get("status") == "FAIL", bool(gfx), bool(c1 or trp), missing=gfx),
+            "patches": st(vg.get("status") == "FAIL" or vg.get("ok") is False,
+                          vg.get("status") == "WARN" or bool(vg.get("offenders") or vg.get("disabled")), bool(vg)),
+            "translation": st(cht.get("finalscan_ok") is False, (cht.get("english_left") or 0) > 0, cht.get("finalscan_ok") is not None),
+            "animations": st(False, bool(hit("FEMALE_ANIM_SHARED_LEAK")) or bool(pandora and not any(pandora.rglob("*.hkx"))), leaks=hit("FEMALE_ANIM_SHARED_LEAK")),
+            "textures": st(tex.get("purple_gate") == "FAIL", known=tex.get("purple_gate") in ("PASS", "FAIL")),
+            "characters": st((kn := bool(order or getattr(ctx, "game", None))) and not skel["skeleton"],
+                             kn and not skel["skeleton_female"], kn or any(skel.values()), **skel),
+            "quests": _safe(lambda: quest_script_audit(ctx)), "audio_ui": st(bool(hit("CORRUPT_SWF")), bool(ui), mods=ui),
+            "saves_stability": st(saves.get("status") == "FAIL" or (crash.get("status") == "DIAGNOSED" and not crash.get("stale")) or "REF_HANDLES_OVER_800K" in blockers,
+                                  "ERROR" in (saves.get("status"), crash.get("status")), bool(saves or crash)),
+            "ai_models": {"status": "OFFLINE_GATED"} if gated else _safe(lambda: st(False, summary=mm.discover_all(extra_ports=True).get("summary")))}
+    bad = {k: d.get("status") for k, d in dims.items() if d.get("status") in ("WARN", "FAIL", "ERROR")}
+    acts = {k: k for k in ("ready", "rebuild_patches", "quarantine_asset", "investigate_quest_or_crash")}
+    q = {"priority_action": {"type": "choice", "instructions": "Next step for this Skyrim modlist?", "criteria": acts},
+         "safe_to_launch": {"type": "noul", "instructions": "Safe to launch Skyrim now?"}}
+    res = _safe(lambda: mm.decide(bad, q, auto_start=False, timeout=3.0)) if bad and not gated else {}
+    return {"dimensions": dims, "decision_arbitration": {"status": "DECIDED", "answers": res["answers"]} if res.get("ok") else {"status": "SKIPPED", "reason": res.get("reason")}}
 def doctor_lines(rep):
     os_rep, cht, cap, ref = rep["os"], rep["cht"], rep["capacity"], rep["ref_handles"]
     desc, saves, crash, e4 = cht["desc_ini"], rep["save_health"], rep["crash"], rep["e4_extended"]
@@ -875,15 +933,12 @@ def doctor_lines(rep):
 ESL_LIMITS = {True: (range(1, 0x1000), 4095), False: (range(0x800, 0x1000), 2048)}  # HEDR >= 1.71 (SE 1.6.1130+) also opens 0x001-0x7FF
 _FACEGEN = ("meshes/actors/character/facegendata/facegeom", "textures/actors/character/facegendata/facetint")
 def _coupled_path(rel):
-    """(plugin, reason) when a casefolded Data path is keyed to a plugin's own FormIDs: voice/SEQ or FaceGen."""
     p = rel.split("/")
     if len(p) > 3 and p[:2] == ["sound", "voice"]: return p[2], "HAS_VOICE_OR_SEQ"
     if len(p) == 2 and p[0] == "seq" and p[1].endswith(".seq"): return p[1][:-4] + ".esp", "HAS_VOICE_OR_SEQ"
     if len(p) > 6 and "/".join(p[:5]) in _FACEGEN: return p[5], "HAS_FACEGEN"
     return None
 def _formid_coupled(roots):
-    """{plugin: reason} for FormID-keyed assets across the VFS roots, loose or in a BSA: voice/SEQ, FaceGen, .pex GetFormFromFile
-    and SKSE/Plugins configs, *_DISTR/_KID/_SWAP/_DESC.ini rows. An unreadable BSA blocks the plugin it is named after."""
     from modops_size import soft_dependencies
     from modops_vfs_engine import bsa_inventory, is_link
     hit, cfg = {}, re.compile(r"_(?:distr|kid|swap|desc)\.ini$")
@@ -913,14 +968,10 @@ def _formid_coupled(roots):
                     for name in soft_dependencies({rel: q.read_bytes()}): add(name, "SCRIPT_OR_SKSE_REFERENCE")
     return hit
 def audit_esl_compact_candidates(ctx, *, limit=50):
-    """Read-only: active full-slot .esp plugins (full_active) that could take the ESL flag as they are (new FormIDs in the HEDR range, no 12-bit
-    collision) or after FormID compaction. FormID-keyed assets anywhere in the VFS, dependents and an unreadable active plugin block compaction."""
     from modops_shared import active_plugins_list
-    from modops_vfs_engine import BASE_PLUGINS, ESL_FLAG, iter_records, ordered_mods, read_tes4
+    from modops_vfs_engine import BASE_PLUGINS, ESL_FLAG, iter_records, read_tes4
     skip, heads, rows, errors, where, bad_read = {p.casefold() for p in BASE_PLUGINS}, {}, [], [], {}, (OSError, ValueError, struct.error, zlib.error)
-    roots = ([("<game Data>", Path(ctx.game) / "Data")] if getattr(ctx, "game", None) else []) + [(m, Path(ctx.mo2) / "mods" / m) for m in ordered_mods(ctx.profile_dir)]
-    roots = [(m, r) for m, r in roots + [("<overwrite>", Path(ctx.mo2) / "overwrite")] if r.is_dir() and not r.is_symlink()]
-    for mod, root in roots:  # one listing per root; the last provider wins
+    for mod, root in (roots := _vfs_roots(ctx)):  # one listing per root; the last provider wins
         where.update({p.name.casefold(): (mod, p) for p in root.iterdir() if p.suffix.casefold() in (".esp", ".esm", ".esl") and p.is_file() and not p.is_symlink()})
     active = {n.casefold(): n for n in active_plugins_list(ctx.profile_dir)}
     for low, (mod, path) in where.items():

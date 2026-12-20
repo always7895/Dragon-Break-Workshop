@@ -26,6 +26,7 @@ namespace DragonBreak {
         internal static readonly ModelPreset[] LocalPresets = {
             Engine("strata", "Strata (8080)", "openai", "http://127.0.0.1:8080/v1", "", true),
             Engine("abyss", "Abyss (8095)", "openai", "http://127.0.0.1:8095/v1", "", true),
+            Engine("basalt", "Basalt (8001)", "openai", "http://127.0.0.1:8001/v1", "mistral-5-nano-uncensored", true),
             Engine("ollama", "Ollama (11434)", "ollama", "http://127.0.0.1:11434", "qwen2.5:14b", true),
             Engine("lm-studio", "LM Studio (1234)", "openai", "http://127.0.0.1:1234/v1", "", true),
             Engine("llamacpp", "llama.cpp (8080)", "openai", "http://127.0.0.1:8080/v1", "", false),
@@ -289,11 +290,11 @@ namespace DragonBreak {
             return Field(t, "backend") + ": " + Field(t, "status") + (detail.Length > 0 ? " (" + detail + ")" : ""); }
 
         internal static void SelfTest() {
-            foreach (string id in new[] { "strata", "abyss", "ollama", "custom-local", "sglang", "jan", "localai", "docker-model",
+            foreach (string id in new[] { "strata", "abyss", "basalt", "ollama", "custom-local", "sglang", "jan", "localai", "docker-model",
                     "litellm-local", "lm-studio" }) Check(Has(LocalPresets, id).Vision, "vision " + id);
             foreach (string id in new[] { "llamacpp", "vllm", "tabbyapi", "koboldcpp", "foundry-local", "oobabooga", "gpt4all" })
                 Check(!Has(LocalPresets, id).Vision, "no vision " + id);
-            Check(LocalPresets.Length == 17 && CloudPresets.Length == 23 && HarnessPresets.Length == 18, "preset counts");
+            Check(LocalPresets.Length == 18 && CloudPresets.Length == 23 && HarnessPresets.Length == 18, "preset counts");
             foreach (ModelPreset mp in LocalPresets) Check(mp.BaseUrl.StartsWith("http://127.0.0.1:", StringComparison.Ordinal), "local url " + mp.Id);
             foreach (ModelPreset mp in CloudPresets)
                 Check(mp.Id == "custom" || mp.BaseUrl.StartsWith("https://", StringComparison.Ordinal) && IsEnvName(mp.KeyEnv) && IsCloudPreset(mp.Id),

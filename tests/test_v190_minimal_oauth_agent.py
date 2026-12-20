@@ -5,20 +5,15 @@ from pathlib import Path
 from unittest import mock
 from fixture import modops
 import modops_models as models
-
 ROOT = Path(__file__).resolve().parents[1]
 LAUNCHER_SRC = (ROOT / "tools" / "launcher" / "ModelsUI.cs").read_text(encoding="utf-8")
 GUIDE = ROOT / "docs" / "SCALE-4000-GUIDE.md"
 MODES = {"OAUTH_SUBSCRIPTION", "LOCAL_FREE", "LOCAL_OR_SUBSCRIPTION", "PAID_API"}
 ALL_JOBS = ["translate", "screen", "triage", "choice", "vision"]
-
-
 def run_main(argv):
     with contextlib.redirect_stdout(buf := io.StringIO()):
         code = modops.main(argv)
     return code, buf.getvalue()
-
-
 class Temp(unittest.TestCase):
     """A settings file plus empty per-user install folders, so no real CLI is found by accident."""
     def setUp(self):
@@ -32,11 +27,8 @@ class Temp(unittest.TestCase):
             os.environ.pop(k, None)
         self.cfg = self.root / "local-settings.json"
         self.cfg.write_text(json.dumps({"mo2_root": "X:/MO2", "models": {}}), encoding="utf-8")
-
     def jobs(self):
         return json.loads(self.cfg.read_text(encoding="utf-8"))["models"].get("jobs", {})
-
-
 class BillingModeTests(Temp):
     def test_mapping(self):
         cases = {("claude-cli", None): "OAUTH_SUBSCRIPTION", ("agy", None): "OAUTH_SUBSCRIPTION", ("omp", None): "OAUTH_SUBSCRIPTION",
@@ -48,7 +40,6 @@ class BillingModeTests(Temp):
             with self.subTest(name=name, local=local):
                 self.assertEqual(want, models._billing_mode(name, is_local=local))
                 self.assertEqual({"billing_mode": want, "oauth_subscription": want == "OAUTH_SUBSCRIPTION"}, models._billing(name, local))
-
     def test_safe_environment_never_carries_keys_or_tokens(self):
         keys = {"OPENAI_API_KEY": "x", "ANTHROPIC_API_KEY": "x", "GEMINI_API_KEY": "x", "HF_TOKEN": "x", "GITHUB_TOKEN": "x",
                 "MODOPS_ALLOW_PAID_API": "1", "CLAUDE_CODE_OAUTH_TOKEN": "x"}
@@ -60,21 +51,19 @@ class BillingModeTests(Temp):
         for bad in ("OPENAI_API_KEY", "HF_TOKEN", "GITHUB_TOKEN"):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 models._safe_environment({bad: "x"})
-
     def test_discover_all_rows_carry_billing(self):
         found = models.discover_all(settings=self.cfg, port_probe=lambda p: p == 11434, http_get=lambda u: {"models": [{"name": "qwen3"}]},
                                     env={}, which_fn=lambda n: None, extra_ports=False)
         self.assertTrue(found["local_services"] and found["cloud_providers"] and found["harnesses"])
         for s in found["local_services"]:
             self.assertEqual(("LOCAL_FREE", False), (s["billing_mode"], s["oauth_subscription"]), s["kind"])
-        for c in found["cloud_providers"]:  # presence-only rows (v1.8.0 privacy contract); the launcher labels them PAID_API
+        for c in found["cloud_providers"]:  
             self.assertNotIn("billing_mode", c, c["id"])
         self.assertIn('Field(c, "default_model"), "PAID_API" }', LAUNCHER_SRC)
         for h in found["harnesses"]:
             want = "OAUTH_SUBSCRIPTION" if h["built_in"] else "LOCAL_OR_SUBSCRIPTION"
             self.assertEqual((want, h["built_in"]), (h["billing_mode"], h["oauth_subscription"]), h["id"])
         self.assertEqual({"claude-cli", "codex-cli", "agy", "omp"}, {h["id"] for h in found["harnesses"] if h["oauth_subscription"]})
-
     def test_detect_rows_carry_billing(self):
         self.cfg.write_text(json.dumps({"models": {"providers": [
             {"id": "abyss", "protocol": "openai", "base_url": "http://127.0.0.1:8095/v1", "models": ["m"]},
@@ -87,8 +76,6 @@ class BillingModeTests(Temp):
         for name, mode in want.items():
             self.assertEqual((mode, mode == "OAUTH_SUBSCRIPTION"), (rows[name]["billing_mode"], rows[name]["oauth_subscription"]), name)
         self.assertTrue(all(r["billing_mode"] in MODES for r in rows.values()))
-
-
 class SetPrimaryBackendTests(Temp):
     def test_oauth_cli_goes_first_and_keeps_fallbacks(self):
         res = models.set_primary_backend(self.cfg, backend="claude-cli")
@@ -99,18 +86,20 @@ class SetPrimaryBackendTests(Temp):
         for job in ALL_JOBS:
             self.assertEqual({"backend": "claude-cli"}, jobs[job][0], job)
             self.assertEqual(1, sum(e["backend"] == "claude-cli" for e in jobs[job]), job)
-        self.assertEqual(["claude-cli", "systemone", "omp"], [e["backend"] for e in jobs["choice"]])
+        self.assertEqual(["claude-cli", "nemotron-decision", "piccolo-vl", "systemone", "omp"], [e["backend"] for e in jobs["choice"]])
         self.assertEqual(["claude-cli", "agy", "agy"], [e["backend"] for e in jobs["translate"]])
         self.assertEqual("X:/MO2", json.loads(self.cfg.read_text(encoding="utf-8"))["mo2_root"])
         models.set_primary_backend(self.cfg, backend="agy", model="gemini-4-hydrogen-high")
         self.assertEqual([{"backend": "agy", "model": "gemini-4-hydrogen-high"}, {"backend": "claude-cli"}], self.jobs()["screen"][:2])
         self.assertEqual(["agy", "claude-cli"], [e["backend"] for e in models._job_order(json.loads(self.cfg.read_text(encoding="utf-8"))["models"])["vision"][:2]])
-
     def test_systemone_only_takes_choice(self):
         res = models.set_primary_backend(self.cfg, backend="systemone")
         self.assertEqual((["choice"], "LOCAL_FREE", False), (res["jobs_updated"], res["billing_mode"], res["supports_vision"]))
         self.assertEqual(["choice"], list(self.jobs()))
-
+        res = models.set_primary_backend(self.cfg, backend="nemotron-decision"); self.assertEqual((["choice"], "LOCAL_FREE", False), (res["jobs_updated"], res["billing_mode"], res["supports_vision"]))
+        res = models.set_primary_backend(self.cfg, backend="piccolo-vl"); self.assertEqual((["choice", "vision"], "LOCAL_FREE", True), (res["jobs_updated"], res["billing_mode"], res["supports_vision"]))
+        self.assertEqual(("piccolo-vl", "piccolo-vl"), (self.jobs()["choice"][0]["backend"], self.jobs()["vision"][0]["backend"]))
+        self.assertEqual(("LOCAL_FREE", "LOCAL_FREE"), (models._billing_mode("piccolo-vl"), models._billing_mode("systemone:7001")))
     def test_refuses_unsafe_or_unknown_names_without_writing(self):
         before = self.cfg.read_bytes()
         for bad in ("", "a b", "--model", "claud-cli", "cli:pi", None, 7):
@@ -121,7 +110,6 @@ class SetPrimaryBackendTests(Temp):
         with self.assertRaisesRegex(ValueError, "no configured backend named harness:nope"):
             models.set_primary_backend(self.cfg, backend="harness:nope")
         self.assertEqual(before, self.cfg.read_bytes())
-
     def test_pi_is_configured_on_the_spot(self):
         exe = self.root / "bin" / "pi.exe"
         exe.parent.mkdir()
@@ -133,16 +121,13 @@ class SetPrimaryBackendTests(Temp):
         self.assertEqual(["pi"], [h["name"] for h in block["harnesses"]])
         self.assertEqual(str(exe), block["executables"]["harness:pi"])
         self.assertEqual({"backend": "harness:pi"}, block["jobs"]["vision"][0])
-        # A second pick reuses the configured harness instead of adding another.
         models.set_primary_backend(self.cfg, backend="pi", which_fn=lambda n: None)
         self.assertEqual(1, len(json.loads(self.cfg.read_text(encoding="utf-8"))["models"]["harnesses"]))
-
     def test_missing_pi_is_refused(self):
         before = self.cfg.read_bytes()
         with self.assertRaisesRegex(ValueError, "pi is not installed or not direct-safe"):
             models.set_primary_backend(self.cfg, backend="pi", which_fn=lambda n: None)
         self.assertEqual(before, self.cfg.read_bytes())
-
     def test_cloud_provider_needs_both_paid_gates(self):
         models.configure_provider(self.cfg, pid="openai", preset="openai")
         before = self.cfg.read_bytes()
@@ -156,7 +141,6 @@ class SetPrimaryBackendTests(Temp):
         models.configure_provider(self.cfg, pid="openai", preset="openai", allow_paid=False)
         with mock.patch.dict(os.environ, {"MODOPS_ALLOW_PAID_API": "1", "OPENAI_API_KEY": "x"}), self.assertRaisesRegex(ValueError, "PAID_API_DUAL_GATE_BLOCKED"):
             models.set_primary_backend(self.cfg, backend="provider:openai")
-
     def test_local_provider_and_running_engine(self):
         models.configure_provider(self.cfg, pid="abyss", preset="abyss")
         res = models.set_primary_backend(self.cfg, backend="provider:abyss")
@@ -169,14 +153,11 @@ class SetPrimaryBackendTests(Temp):
         block = json.loads(self.cfg.read_text(encoding="utf-8"))["models"]
         self.assertEqual(["qwen3:8b"], next(p for p in block["providers"] if p["id"] == "ollama")["models"])
         self.assertEqual(["provider:ollama", "provider:abyss"], [e["backend"] for e in block["jobs"]["translate"][:2]])
-
     def test_harness_vision_comes_from_its_config(self):
         models.configure_harness(self.cfg, name="oc", preset="opencode")
         res = models.set_primary_backend(self.cfg, backend="harness:oc")
         self.assertEqual((False, ["translate", "screen", "triage", "choice"]), (res["supports_vision"], res["jobs_updated"]))
         self.assertNotIn("vision", self.jobs())
-
-
 class CliTests(Temp):
     def test_use_backend_flag(self):
         code, out = run_main(["models", "--use-backend", "agy", "--config", str(self.cfg)])
@@ -191,14 +172,10 @@ class CliTests(Temp):
         import argparse
         self.assertEqual("claude-cli", models.add_cli_arguments(argparse.ArgumentParser()).parse_args(["--use-backend", "claude-cli"]).use_backend)
         self.assertIsNone(models.add_cli_arguments(argparse.ArgumentParser()).parse_args([]).use_backend)
-
-
 class LauncherSourceTests(unittest.TestCase):
     src = LAUNCHER_SRC
-
     def body(self, start, end):
         return self.src[self.src.index(start):self.src.index(end)]
-
     def test_use_selected_and_billing_labels(self):
         for tok in ('new List<string> { "--use-backend", b }', 'b = "provider:" + b.Substring(6)', 'b = (IsBuiltIn(sub) || sub == "pi") ? sub : "harness:" + sub;',
                     '{"OAUTH_SUBSCRIPTION",new[]{"OAuth 訂閱額度","OAuth Subscription"}}', '{"LOCAL_FREE",new[]{"本機免費","Local Free"}}',
@@ -212,7 +189,6 @@ class LauncherSourceTests(unittest.TestCase):
             self.assertIn(tok, self.src)
         modes = set(re.findall(r'\{"([A-Z_]+)",new\[\]\{"[^"]+","[^"]+"\}\}', self.body("Dictionary<string, string[]> Billing", "internal static string BillingLabel")))
         self.assertEqual(MODES, modes)
-
     def test_minimal_default_view(self):
         self.assertIn("showAll = false, advancedOpen = false;", self.src)
         ctor = self.body("internal ModelsDialog(", "private void SetAdvanced(")
@@ -227,18 +203,15 @@ class LauncherSourceTests(unittest.TestCase):
         for tok in ("modeBar.Visible = open; host.Visible = open;", "top.Dock = open ? DockStyle.Top : DockStyle.Fill;",
                     "new Size(820, 720) : new Size(820, 420)", "new Size(980, 860) : new Size(980, 470)"):
             self.assertIn(tok, adv)
-        self.assertLess(adv.index("MinimumSize ="), adv.index(" Size = open"))  # shrink the floor before the size
+        self.assertLess(adv.index("MinimumSize ="), adv.index(" Size = open"))  
         render = self.body("private void Render()", "private void AddDetectedRows()")
         self.assertIn("if (!showAll && !ModelsUI.IsEssentialRow(name, status, reason)) continue;", render)
         self.assertIn("if (!showAll && !ModelsUI.IsEssentialRow(row[0], row[1], row[2])) continue;", self.body("private void AddDetectedRows()", "private void UseSelected()"))
         self.assertIn('reason == "NOT_INSTALLED" || reason == "LOCAL_PORT_CLOSED" || reason == "LOCAL_CPU_SERVICE_DOWN"', self.src)
-
     def test_self_test_covers_new_helpers(self):
         st = self.body("internal static void SelfTest()", "private static ModelPreset Has(")
         for tok in ('"BuildUseBackendArgs"', '"BillingLabel"', '"IsEssentialRow"', '"use-backend needs a name"'):
             self.assertIn(tok, st)
-
-
 class GuideTests(unittest.TestCase):
     def test_guide_format_and_coverage(self):
         raw = GUIDE.read_bytes()
@@ -253,10 +226,7 @@ class GuideTests(unittest.TestCase):
                     "CHT Fill", "FinalScan", "optimize --profile ModOps-Main --apply --fix-autohdr", "doctor", "tier-expand --profile ModOps-Main --promote --execute"):
             self.assertIn(tok, text)
         self.assertIsNone(re.search(r"(?i)[a-z]:[\\/]users[\\/]|\bsk-[A-Za-z0-9]{8,}", text))
-
-
     def test_r1_regressions_backend_validation_and_contents_ttl(self):
-        # P2-5: command:* and openai-compatible:* must be validated
         with tempfile.TemporaryDirectory(prefix="dbw-v190-r1-") as d:
             cfg = Path(d) / "local-settings.json"
             cfg.write_text(json.dumps({"models": {"commands": [{"name": "okcmd", "argv": ["okcmd", "--no-tools"], "tool_isolation": "documented_no_tools"}]}}), encoding="utf-8")
@@ -265,7 +235,6 @@ class GuideTests(unittest.TestCase):
                     models.set_primary_backend(cfg, backend=bad)
             self.assertEqual("command:okcmd", models.set_primary_backend(cfg, backend="command:okcmd")["backend"])
             self.assertEqual("openai-compatible:11434", models.set_primary_backend(cfg, backend="openai-compatible:11434")["backend"])
-            # P2-6: CONTENTS_UNAVAILABLE skips retry within TTL and expires after 7d or fileid change
             import modops_sources as src, time as _t
             from types import SimpleNamespace
             base = Path(d) / "cur"
@@ -283,15 +252,11 @@ class GuideTests(unittest.TestCase):
             src.curate_tier_batch(ctx, 2000, target_count=1, max_calls=10, global_first=False, slots_path=slots_p, cache_path=cfile, query_fn=q1, files_fn=f1, contents_fn=c_fn)
             cdoc = json.loads(cfile.read_text(encoding="utf-8"))
             self.assertEqual(("CONTENTS_UNAVAILABLE", 99010), (cdoc["mods"]["9901"]["rejected_reason"], cdoc["mods"]["9901"]["contents_unavailable_fid"]))
-            # Within TTL: does NOT retry contents_fn
             src.curate_tier_batch(ctx, 2000, target_count=1, max_calls=10, global_first=False, slots_path=slots_p, cache_path=cfile, query_fn=q1, files_fn=f1, contents_fn=c_fn)
             self.assertEqual(1, c_calls[0])
-            # Expired TTL (>7 days): clears rejection and retries contents_fn successfully
             cdoc["mods"]["9901"]["contents_unavailable_at"] = int(_t.time()) - 8 * 86400
             cfile.write_text(json.dumps(cdoc), encoding="utf-8")
             rep = src.curate_tier_batch(ctx, 2000, target_count=1, max_calls=10, global_first=False, slots_path=slots_p, cache_path=cfile, query_fn=q1, files_fn=f1, contents_fn=c_fn)
             self.assertEqual((2, 1), (c_calls[0], rep["count"]))
-
-
 if __name__ == "__main__":
     unittest.main()

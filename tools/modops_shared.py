@@ -27,8 +27,7 @@ def inherited_temp_dir(parent, prefix):
         except FileExistsError: continue
     else: raise FileExistsError("could not allocate inherited temporary directory")
     def unlock(func, path, _exc):
-        os.chmod(path, stat.S_IREAD | stat.S_IWRITE | stat.S_IEXEC)
-        func(path)
+        (os.chmod(path, stat.S_IREAD | stat.S_IWRITE | stat.S_IEXEC), func(path))
     try: yield stage
     finally:
         original = sys.exc_info()[1]
@@ -62,16 +61,14 @@ def folder_digest(folder: Path, hash_suffixes=None) -> str:
     base, rows = Path(folder), []
     for path in sorted(base.rglob("*")):
         if path.is_file() and path.name != "meta.ini" and not path.name.startswith(".modops-"):
-            by_content = hash_suffixes is None or path.suffix.casefold() in hash_suffixes
-            rows.append([path.relative_to(base).as_posix(), hash_file(path) if by_content else path.stat().st_size])
+            (by_content := hash_suffixes is None or path.suffix.casefold() in hash_suffixes, rows.append([path.relative_to(base).as_posix(), hash_file(path) if by_content else path.stat().st_size]))
     return sha256_bytes(json.dumps(rows, ensure_ascii=False).encode("utf-8"))
 def generator_modlist_sha256(path: Path, output_mod: str):
     """Hash every MO2 modlist row except the generator's own output mod row."""
     path = Path(path)
     if not path.is_file(): return None
     if not isinstance(output_mod, str) or not output_mod: raise ValueError("generator output mod must be named")
-    wanted = output_mod.casefold()
-    stable = "".join(line for line in path.read_text(encoding="utf-8-sig").splitlines(keepends=True) if not (line[:1] in ("+", "-") and line[1:].strip().casefold() == wanted))
+    (wanted := output_mod.casefold(), stable := ''.join((line for line in path.read_text(encoding='utf-8-sig').splitlines(keepends=True) if not (line[:1] in ('+', '-') and line[1:].strip().casefold() == wanted))))
     return sha256_bytes(stable.encode("utf-8"))
 def read_json(path: Path, *, encoding="utf-8-sig"):
     """Read a UTF-8 JSON file; callers retain their own validation/fallbacks."""
@@ -89,9 +86,7 @@ def atomic_replace_bytes(path: Path, data: bytes, *, make_parents=False, durable
         temp = Path(name)
         try:
             with os.fdopen(fd, "wb") as handle:
-                handle.write(data)
-                handle.flush()
-                os.fsync(handle.fileno())
+                (handle.write(data), handle.flush(), os.fsync(handle.fileno()))
             (replace or os.replace)(temp, path)
         except BaseException:
             temp.unlink(missing_ok=True)
@@ -99,13 +94,11 @@ def atomic_replace_bytes(path: Path, data: bytes, *, make_parents=False, durable
         return
     temp = path.with_name(path.name + suffix)
     try:
-        temp.write_bytes(data)
-        os.replace(temp, path)
+        (temp.write_bytes(data), os.replace(temp, path))
     finally: temp.unlink(missing_ok=True)
 def write_json(path: Path, obj, *, indent=2, sort_keys=True) -> None:
     """Atomically write obj as UTF-8 JSON with trailing LF."""
-    text = json.dumps(obj, ensure_ascii=False, indent=indent, sort_keys=sort_keys) + "\n"
-    atomic_replace_bytes(path, text.encode("utf-8"), make_parents=True)
+    (text := json.dumps(obj, ensure_ascii=False, indent=indent, sort_keys=sort_keys) + '\n', atomic_replace_bytes(path, text.encode('utf-8'), make_parents=True))
 def run_hidden(argv, *, cwd=None, env=None, timeout=None, check=False, text=True, input=None, capture_output=True, stdin=None):
     """Run a child process with CREATE_NO_WINDOW on Windows."""
     return subprocess.run(argv, cwd=cwd, env=env, timeout=timeout, check=check, text=text, input=input, capture_output=capture_output, stdin=stdin, creationflags=_NO_WINDOW)
@@ -117,8 +110,7 @@ def terminate_tree(pid: int, *, runner=None, text=False, timeout=None):
     return (runner or subprocess.run)(["taskkill", "/PID", str(pid), "/T", "/F"], **opts)
 def game_launch_env(base_env=None):
     """Return a child environment with per-process HighDpiAware."""
-    env = dict(os.environ if base_env is None else base_env)
-    tokens = env.get("__COMPAT_LAYER", "").split()
+    (env := dict(os.environ if base_env is None else base_env), tokens := env.get('__COMPAT_LAYER', '').split())
     if not any(token.casefold() == "highdpiaware" for token in tokens): tokens.append("HighDpiAware")
     env["__COMPAT_LAYER"] = " ".join(tokens)
     return env
@@ -138,13 +130,9 @@ def enable_plugin_lines(profile_dir, names, drop=()) -> list[str]:
     """Drop `drop` rows, then activate `names` in plugins.txt (a bare row turns *) and loadorder.txt; return names newly active."""
     key, gone, fresh = lambda ln: ln.lstrip("*").strip().casefold(), {d.casefold() for d in drop}, []
     for fn, pfx in (("plugins.txt", "*"), ("loadorder.txt", "")):
-        path = Path(profile_dir) / fn
-        rows = [ln for ln in (path.read_text(encoding="utf-8-sig").splitlines() if path.is_file() else []) if key(ln) not in gone]
+        (path := Path(profile_dir) / fn, rows := [ln for ln in (path.read_text(encoding='utf-8-sig').splitlines() if path.is_file() else []) if key(ln) not in gone])
         on, have = {key(ln) for ln in rows if ln.startswith(pfx) and ln.strip()}, {key(ln) for ln in rows}
-        new = [n for n in names if n.casefold() not in on]
-        rows = [pfx + ln.lstrip("*") if key(ln) in {n.casefold() for n in new} else ln for ln in rows] + [pfx + n for n in new if n.casefold() not in have]
-        atomic_replace_bytes(path, ("\n".join(rows) + "\n").encode("utf-8"), make_parents=True)
-        fresh = new if pfx else fresh
+        (new := [n for n in names if n.casefold() not in on], rows := [pfx + ln.lstrip('*') if key(ln) in {n.casefold() for n in new} else ln for ln in rows] + [pfx + n for n in new if n.casefold() not in have], atomic_replace_bytes(path, ('\n'.join(rows) + '\n').encode('utf-8'), make_parents=True), fresh := new if pfx else fresh)
     return fresh
 def _checked_win32(value):
     if not value: raise ctypes.WinError(ctypes.get_last_error())
@@ -152,8 +140,7 @@ def _checked_win32(value):
 def _req(cond, msg: str) -> None:
     if not cond: raise DesktopLeaseError(msg)
 def _wapi(dll, name: str, restype, *argtypes):
-    lib = ctypes.WinDLL(dll, use_last_error=True) if isinstance(dll, str) else dll
-    fn = getattr(lib, name)
+    (lib := ctypes.WinDLL(dll, use_last_error=True) if isinstance(dll, str) else dll, fn := getattr(lib, name))
     fn.argtypes, fn.restype = argtypes, restype
     return fn
 wapi = _wapi
@@ -163,27 +150,17 @@ def _lease_process_info(pid: int) -> tuple[int, int, str, bool]:
     k, a = ctypes.WinDLL("kernel32", use_last_error=True), ctypes.WinDLL("advapi32", use_last_error=True)
     dw, p_dw, p_ft, h_t = wintypes.DWORD, ctypes.POINTER(wintypes.DWORD), ctypes.POINTER(wintypes.FILETIME), wintypes.HANDLE
     open_proc, close_h = _wapi(k, "OpenProcess", h_t, dw, wintypes.BOOL, dw), _wapi(k, "CloseHandle", wintypes.BOOL, h_t)
-    wait_s = _wapi(k, "WaitForSingleObject", dw, h_t, dw)
-    get_times = _wapi(k, "GetProcessTimes", wintypes.BOOL, h_t, p_ft, p_ft, p_ft, p_ft)
-    pid_sid = _wapi(k, "ProcessIdToSessionId", wintypes.BOOL, dw, p_dw)
-    open_tok = _wapi(a, "OpenProcessToken", wintypes.BOOL, h_t, dw, ctypes.POINTER(h_t))
-    get_tok = _wapi(a, "GetTokenInformation", wintypes.BOOL, h_t, dw, ctypes.c_void_p, dw, p_dw)
-    lookup = _wapi(a, "LookupAccountSidW", wintypes.BOOL, wintypes.LPCWSTR, ctypes.c_void_p, wintypes.LPWSTR, p_dw, wintypes.LPWSTR, p_dw, p_dw)
-    handle = _checked_win32(open_proc(0x101000, False, pid))
+    (wait_s := _wapi(k, 'WaitForSingleObject', dw, h_t, dw), get_times := _wapi(k, 'GetProcessTimes', wintypes.BOOL, h_t, p_ft, p_ft, p_ft, p_ft), pid_sid := _wapi(k, 'ProcessIdToSessionId', wintypes.BOOL, dw, p_dw), open_tok := _wapi(a, 'OpenProcessToken', wintypes.BOOL, h_t, dw, ctypes.POINTER(h_t)), get_tok := _wapi(a, 'GetTokenInformation', wintypes.BOOL, h_t, dw, ctypes.c_void_p, dw, p_dw), lookup := _wapi(a, 'LookupAccountSidW', wintypes.BOOL, wintypes.LPCWSTR, ctypes.c_void_p, wintypes.LPWSTR, p_dw, wintypes.LPWSTR, p_dw, p_dw), handle := _checked_win32(open_proc(1052672, False, pid)))
     try:
         sid, times = dw(), [wintypes.FILETIME() for _ in range(4)]
-        _checked_win32(pid_sid(pid, ctypes.byref(sid)))
-        _checked_win32(get_times(handle, *(ctypes.byref(t) for t in times)))
+        (_checked_win32(pid_sid(pid, ctypes.byref(sid))), _checked_win32(get_times(handle, *(ctypes.byref(t) for t in times))))
         start_ft, state = (times[0].dwHighDateTime << 32) | times[0].dwLowDateTime, wait_s(handle, 0)
         if state not in (0, 0x102): raise ctypes.WinError(ctypes.get_last_error())
-        token = h_t()
-        _checked_win32(open_tok(handle, 8, ctypes.byref(token)))
+        (token := h_t(), _checked_win32(open_tok(handle, 8, ctypes.byref(token))))
         try:
             n, nn, dn, use = dw(), dw(), dw(), dw()
             if get_tok(token, 1, None, 0, ctypes.byref(n)) or ctypes.get_last_error() != 122 or not n.value: raise DesktopLeaseError("Cannot size holder TokenUser")
-            raw = ctypes.create_string_buffer(n.value)
-            _checked_win32(get_tok(token, 1, raw, n, ctypes.byref(n)))
-            user_sid = ctypes.cast(raw, ctypes.POINTER(ctypes.c_void_p))[0]
+            (raw := ctypes.create_string_buffer(n.value), _checked_win32(get_tok(token, 1, raw, n, ctypes.byref(n))), user_sid := ctypes.cast(raw, ctypes.POINTER(ctypes.c_void_p))[0])
             if (lookup(None, user_sid, None, ctypes.byref(nn), None, ctypes.byref(dn), ctypes.byref(use)) or ctypes.get_last_error() != 122 or not nn.value or not dn.value):
                 raise DesktopLeaseError("Cannot size holder account")
             name, domain = ctypes.create_unicode_buffer(nn.value), ctypes.create_unicode_buffer(dn.value)
@@ -193,13 +170,10 @@ def _lease_process_info(pid: int) -> tuple[int, int, str, bool]:
     finally: close_h(handle)
 def _lease_listener_pid(port: int) -> int:
     """Return the unique loopback TCP listener PID bound to port."""
-    dw = wintypes.DWORD
-    table = _wapi("iphlpapi", "GetExtendedTcpTable", dw, ctypes.c_void_p, ctypes.POINTER(dw), wintypes.BOOL, wintypes.ULONG, dw, wintypes.ULONG)
-    n = dw()
+    (dw := wintypes.DWORD, table := _wapi('iphlpapi', 'GetExtendedTcpTable', dw, ctypes.c_void_p, ctypes.POINTER(dw), wintypes.BOOL, wintypes.ULONG, dw, wintypes.ULONG), n := dw())
     if table(None, ctypes.byref(n), False, socket.AF_INET, 3, 0) != 122: raise DesktopLeaseError("Cannot size TCP listener table")
     for _ in range(3):
-        raw = ctypes.create_string_buffer(n.value)
-        status = table(raw, ctypes.byref(n), False, socket.AF_INET, 3, 0)
+        (raw := ctypes.create_string_buffer(n.value), status := table(raw, ctypes.byref(n), False, socket.AF_INET, 3, 0))
         if status == 122: continue
         if status: raise DesktopLeaseError(f"Cannot read TCP listener table: {status}")
         count, = struct.unpack_from("<I", raw)
@@ -213,18 +187,13 @@ def _lease_listener_pid(port: int) -> int:
     raise DesktopLeaseError("TCP listener table did not stabilize")
 def _lease_challenge(state: dict) -> None:
     """Authenticate a live holder over loopback HMAC-SHA256 challenge-response."""
-    nonce = secrets.token_hex(32)
-    encoded = json.dumps([nonce, {k: v for k, v in state.items() if k != "key"}], sort_keys=True, separators=(",", ":")).encode("ascii")
-    expected = hmac.new(bytes.fromhex(state["key"]), encoded, hashlib.sha256).hexdigest().encode("ascii")
-    deadline = time.monotonic() + _LEASE_IO_TIMEOUT
+    (nonce := secrets.token_hex(32), encoded := json.dumps([nonce, {k: v for k, v in state.items() if k != 'key'}], sort_keys=True, separators=(',', ':')).encode('ascii'), expected := hmac.new(bytes.fromhex(state['key']), encoded, hashlib.sha256).hexdigest().encode('ascii'), deadline := time.monotonic() + _LEASE_IO_TIMEOUT)
     with socket.create_connection(("127.0.0.1", state["port"]), timeout=_LEASE_IO_TIMEOUT) as sock:
-        sock.sendall(nonce.encode("ascii"))
-        reply = bytearray()
+        (sock.sendall(nonce.encode('ascii')), reply := bytearray())
         while len(reply) < 64:
             remaining = deadline - time.monotonic()
             if remaining <= 0: raise DesktopLeaseError("Lease handshake timed out")
-            sock.settimeout(remaining)
-            part = sock.recv(64 - len(reply))
+            (sock.settimeout(remaining), part := sock.recv(64 - len(reply)))
             if not part: raise DesktopLeaseError("Lease socket disconnected")
             reply.extend(part)
     if not hmac.compare_digest(bytes(reply), expected): raise DesktopLeaseError("Invalid live lease challenge response")
@@ -249,8 +218,7 @@ def _validate_lease_state(state: object, now: float) -> dict:
 def _desktop_fence_path(session_id: int) -> Path:
     k = ctypes.WinDLL("kernel32", use_last_error=True)
     get_p, close_h = _wapi(k, "GetCurrentProcess", wintypes.HANDLE), _wapi(k, "CloseHandle", wintypes.BOOL, wintypes.HANDLE)
-    open_tok = _wapi("advapi32", "OpenProcessToken", wintypes.BOOL, wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE))
-    folder_fn = _wapi("shell32", "SHGetFolderPathW", wintypes.LONG, wintypes.HWND, ctypes.c_int, wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR)
+    (open_tok := _wapi('advapi32', 'OpenProcessToken', wintypes.BOOL, wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)), folder_fn := _wapi('shell32', 'SHGetFolderPathW', wintypes.LONG, wintypes.HWND, ctypes.c_int, wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR))
     folder, token = ctypes.create_unicode_buffer(260), wintypes.HANDLE()
     _checked_win32(open_tok(get_p(), 0x000C, ctypes.byref(token)))
     try:
@@ -271,9 +239,7 @@ def _lease_desktop_names() -> tuple[str, str, str]:
     try: return name(station()), name(t_desk(tid())), name(active)
     finally: _checked_win32(close_d(active))
 def _lease_session_active(session_id: int) -> bool:
-    w = ctypes.WinDLL("wtsapi32", use_last_error=True)
-    query = _wapi(w, "WTSQuerySessionInformationW", wintypes.BOOL, wintypes.HANDLE, wintypes.DWORD, ctypes.c_int, ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(wintypes.DWORD))
-    free = _wapi(w, "WTSFreeMemory", None, ctypes.c_void_p)
+    (w := ctypes.WinDLL('wtsapi32', use_last_error=True), query := _wapi(w, 'WTSQuerySessionInformationW', wintypes.BOOL, wintypes.HANDLE, wintypes.DWORD, ctypes.c_int, ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(wintypes.DWORD)), free := _wapi(w, 'WTSFreeMemory', None, ctypes.c_void_p))
     data, count = ctypes.c_void_p(), wintypes.DWORD()
     _checked_win32(query(None, session_id, 8, ctypes.byref(data), ctypes.byref(count)))
     try:
@@ -307,13 +273,10 @@ def require_desktop_lease(context: str = "") -> dict | None:
         _lease_challenge(state)
         _validate_lease_state(state, time.time())
         _, hold_ft2, _, hold_alive2 = _lease_process_info(state["pid"])
-        _req(hold_alive2 and hold_ft2 == state["start_filetime"] and _lease_listener_pid(state["port"]) == state["pid"], "Lease holder exited or disconnected during handshake")
-        _req(read_json(fence_path, encoding="utf-8") == state, "Session fence changed during handshake")
-        expected = state.get("input_desktop")
+        (_req(hold_alive2 and hold_ft2 == state['start_filetime'] and (_lease_listener_pid(state['port']) == state['pid']), 'Lease holder exited or disconnected during handshake'), _req(read_json(fence_path, encoding='utf-8') == state, 'Session fence changed during handshake'), expected := state.get('input_desktop'))
         if expected is not None:
             station, own, active = _lease_desktop_names()
-            _req(all(x.casefold() == y.casefold() for x, y in ((station, "winsta0"), (own, expected), (active, expected))), "Isolated input desktop is no longer active")
-            _req(_lease_session_active(recv_sid), "Isolated Windows session is disconnected")
+            (_req(all((x.casefold() == y.casefold() for x, y in ((station, 'winsta0'), (own, expected), (active, expected)))), 'Isolated input desktop is no longer active'), _req(_lease_session_active(recv_sid), 'Isolated Windows session is disconnected'))
         return dict(state)
     except Exception as exc: raise DesktopLeaseError(f"DESKTOP_LEASE_LOST:{context}: {exc}") from exc
 def direct_backup_manifests(backup_dir: Path) -> dict[str, str]:
@@ -330,8 +293,7 @@ def backup_directory_identity(backup: Path) -> dict:
     return {"device": info.st_dev, "file_id": info.st_ino, "birth_ns": getattr(info, "st_birthtime_ns", None)}
 def backup_completion_identity(backup: Path) -> dict:
     """Bind a completed direct backup to its directory and manifest bytes."""
-    before = backup_directory_identity(backup)
-    digest = hash_file(_no_reparse_file(backup / "manifest.json"))
+    (before := backup_directory_identity(backup), digest := hash_file(_no_reparse_file(backup / 'manifest.json')))
     if before != backup_directory_identity(backup): raise RuntimeError(f"Backup changed while recording completion: {backup}")
     return {**before, "manifest_sha256": digest}
 def pre_prune_barrier_script() -> bytes | None:
@@ -346,9 +308,7 @@ def run_pre_prune_barrier(ctx, *, script_bytes: bytes, keep_mod_names, keep_arch
     require_desktop_lease("prune_pre_barrier")
     def write_sync(p: Path, raw: bytes) -> None:
         with p.open("xb") as out:
-            out.write(raw)
-            out.flush()
-            os.fsync(out.fileno())
+            (out.write(raw), out.flush(), os.fsync(out.fileno()))
     with tempfile.TemporaryDirectory(prefix="dbw-prune-barrier-") as tmp:
         tmp_dir = Path(tmp)
         staged_script, req_path, rec_path = tmp_dir / "barrier.py", tmp_dir / "request.json", tmp_dir / "receipt.json"
@@ -382,8 +342,7 @@ def process_start(pid):
         handle = _wapi(k, "OpenProcess", wintypes.HANDLE, dw, wintypes.BOOL, dw)(0x1000, False, pid)
         if not handle: return None if ctypes.get_last_error() in (87, 1168) else "unknown"
         try:
-            get_t = _wapi(k, "GetProcessTimes", wintypes.BOOL, wintypes.HANDLE, p_ft, p_ft, p_ft, p_ft)
-            get_e = _wapi(k, "GetExitCodeProcess", wintypes.BOOL, wintypes.HANDLE, ctypes.POINTER(dw))
+            (get_t := _wapi(k, 'GetProcessTimes', wintypes.BOOL, wintypes.HANDLE, p_ft, p_ft, p_ft, p_ft), get_e := _wapi(k, 'GetExitCodeProcess', wintypes.BOOL, wintypes.HANDLE, ctypes.POINTER(dw)))
             times, status = [wintypes.FILETIME() for _ in range(4)], dw()
             if not get_e(handle, ctypes.byref(status)) or not get_t(handle, *(ctypes.byref(t) for t in times)): return "unknown"
             return None if status.value != 259 else (times[0].dwHighDateTime << 32) | times[0].dwLowDateTime
@@ -406,18 +365,14 @@ def owner_gone(record):
 @contextmanager
 def aside_owner(target):
     """Mark target's aside folders as owned by this process during replacement."""
-    target = Path(target)
-    marker = target.with_name(target.name + OWNER_SUFFIX)
-    marker.parent.mkdir(parents=True, exist_ok=True)
-    marker.write_text(json.dumps(owner_record()), encoding="utf-8")
+    (target := Path(target), marker := target.with_name(target.name + OWNER_SUFFIX), marker.parent.mkdir(parents=True, exist_ok=True), marker.write_text(json.dumps(owner_record()), encoding='utf-8'))
     try: yield marker
     finally: marker.unlink(missing_ok=True)
 def xedit_skip_developer_message(settings=None, today=None):
     """Mark xEdit's developer message dialog as shown today so headless runs do not block."""
     local = os.environ.get("LOCALAPPDATA", "")
     if not (settings or local): return
-    path = Path(settings or Path(local) / "Skyrim Special Edition" / "Plugins.sseviewsettings")
-    serial = ((today or datetime.date.today()) - datetime.date(1899, 12, 30)).days
+    (path := Path(settings or Path(local) / 'Skyrim Special Edition' / 'Plugins.sseviewsettings'), serial := ((today or datetime.date.today()) - datetime.date(1899, 12, 30)).days)
     try: text = path.read_text(encoding="utf-8-sig")
     except OSError as exc:
         if not isinstance(exc, FileNotFoundError): return
@@ -425,8 +380,6 @@ def xedit_skip_developer_message(settings=None, today=None):
     section = re.search(r"(?ms)^\[DeveloperMessage\][^\[]*", text)
     if section is None: text = (text.rstrip("\n") + "\n\n" if text.strip() else "") + f"[DeveloperMessage]\nLastShownOn={serial}\n"
     else:
-        body = section.group()
-        new = (re.sub(r"(?m)^LastShownOn=.*$", f"LastShownOn={serial}", body) if "LastShownOn=" in body else body.replace("[DeveloperMessage]", f"[DeveloperMessage]\nLastShownOn={serial}", 1))
-        text = text[:section.start()] + new + text[section.end():]
+        (body := section.group(), new := re.sub('(?m)^LastShownOn=.*$', f'LastShownOn={serial}', body) if 'LastShownOn=' in body else body.replace('[DeveloperMessage]', f'[DeveloperMessage]\nLastShownOn={serial}', 1), text := text[:section.start()] + new + text[section.end():])
     try: atomic_replace_bytes(path, text.encode("utf-8"), make_parents=True)
     except OSError: pass

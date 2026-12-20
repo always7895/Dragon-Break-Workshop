@@ -202,6 +202,8 @@ def judge(image_path, question, choices, expected, *, settings=None, profile_dir
                 elif backend == "systemone":
                     from modops_worldqa import _studio_client
                     response = _systemone((client_factory or _studio_client)(), path, question, choices)
+                elif backend == "piccolo-vl" or backend.startswith("systemone:"):
+                    response = _systemone((client_factory or (lambda: models.systemone_client(preferred=backend, settings=settings, auto_start=True, timeout=left)))(), path, question, choices)
                 elif backend.startswith("openai-compatible:"): response = _local_llm(backend, model_name, data, mime, prompt, timeout=timeout)
                 elif backend.startswith("provider:"):
                     pcfg = row.get("provider_config") or {}
@@ -220,7 +222,7 @@ def judge(image_path, question, choices, expected, *, settings=None, profile_dir
                     attempt(backend, "UNVERIFIED", reason=str(response.get("error"))[:100], elapsed_s=round(time.monotonic() - t_try, 3))
                     continue
                 raw = response["answer"]
-                normalized = raw if "probabilities" in raw and backend == "systemone" else normalize(raw, choices)
+                normalized = raw if "probabilities" in raw and (backend in ("systemone", "piccolo-vl") or backend.startswith("systemone:")) else normalize(raw, choices)
                 conf, ok_choice = normalized["confidence"], normalized["choice"] == expected
                 candidate = {"backend": backend, "model": model_name, "answer": normalized, "status": "UNVERIFIED" if conf < THRESHOLD else ("PASS" if ok_choice else "FAIL"),
                              "reason": "VISION_LOW_CONFIDENCE" if conf < THRESHOLD else ("VISION_EXPECTED" if ok_choice else "VISION_WRONG_CHOICE")}

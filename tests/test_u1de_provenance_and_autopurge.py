@@ -13,16 +13,12 @@ def put(path, data=b"x", age=100):
     path.write_bytes(data)
     os.utime(path, (time.time() - age,) * 2)
     return path
-
-
 class LedgerLookup(unittest.TestCase):
     rows = [{"name": "Better Dialogue Patch", "kind": "nexus", "modid": 10, "fileid": 100, "sha256": SHA_A, "archive": "BDP-10-1-0-1.7z"},
             {"name": "Better Dialogue Patch ", "kind": "nexus", "modid": 10, "fileid": 101, "sha256": SHA_B, "archive": "BDP-10-1-1-2.7z"}]
-
     def ledger(self, d):
         modops.record_provenance(path := Path(d, "ledger.json"), "installed", *self.rows)
         return modops.provenance_rows(path)
-
     def test_similar_names_resolve_only_by_exact_codes(self):
         with self.subTest("positive"), tempfile.TemporaryDirectory() as d:
             rows = self.ledger(d)
@@ -74,7 +70,6 @@ class LedgerLookup(unittest.TestCase):
             modops.sync_repo_provenance(ctx, repo := Path(d, "repo.json"))
             self.assertEqual(["archive_pruned"], [r["status"] for r in modops.provenance_rows(repo)])
         self.assertEqual(before, hashlib.sha256(modops.REPO_PROVENANCE.read_bytes()).hexdigest())
-
 
 class PruneAndAuditProof(unittest.TestCase):
     def case(self, d, *, ledger=None):
@@ -130,7 +125,6 @@ class PruneAndAuditProof(unittest.TestCase):
             self.assertEqual((["PRUNED_LEDGER_PROVEN"], []), ([c["classification"] for c in out["classifications"]], out["uncovered"]))
             ctx.provenance = Path(d, "empty.json")
             self.assertEqual(["ModA"], audit.fomod_audit(ctx, [row], {})["uncovered"])
-
 
 class PrunePlanAndEviction(FakeMO2, unittest.TestCase):
     def setUp(self):
@@ -210,7 +204,6 @@ class PrunePlanAndEviction(FakeMO2, unittest.TestCase):
         self.assertEqual({"evicted"}, {r["status"] for r in modops.provenance_rows(modops.prov_path(self.ctx))})
         self.assertIn("Guide", [p.name for p in modops._prune_plan(self.ctx, modops.read_catalogue(self.ctx), False)[2]["mods"]])
 
-
 class RefillDisplacementPulse(FakeMO2, unittest.TestCase):
     def update(self, tier, live):
         with mock.patch.object(modops, "read_catalogue", return_value=[{"name": f"m{i}"} for i in range(live)]), mock.patch.object(lean, "run"), \
@@ -268,7 +261,6 @@ class RefillDisplacementPulse(FakeMO2, unittest.TestCase):
         with mock.patch.object(modops, "request_json", return_value={"items": [{"full_name": "a/b"}]}) as rq:
             self.assertEqual([{"full_name": "a/b"}], src._gh_author_repos("topic:skse"))
         self.assertIn("/search/repositories?q=topic:skse+stars:>=25+pushed:>", rq.call_args.args[0])
-
 
 if __name__ == "__main__":
     unittest.main()

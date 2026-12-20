@@ -3,17 +3,25 @@
   "policy": {"quality_first": true, "min_fps_floor": 30, "prefer_resolution_order": ["8K", "4K", "PBR", "2K", "1K"], "require_runtime_compat": "1.7.104",
     "staleness_months": 18, "hardware_ceiling_maximize": true, "auto_replace_stale_same_category": true},
   "upgrade_chains": [
-    {"id": "dar-to-oar", "legacy": "^Dynamic Animation Replacer\\b", "successor": "\\bOpen Animation Replacer\\b"},
-    {"id": "fnis-nemesis-to-pandora", "legacy": "^(?:Fores New Idles in Skyrim|FNIS (?:SE|Behavior|Creature Pack|PCEA2)|Nemesis Unlimited Behaviou?r Engine)\\b", "successor": "\\bPandora Behaviou?r Engine\\b"},
-    {"id": "mco-skysa-to-bfco", "legacy": "^(?:Attack - MCO|Modern Combat Overhaul|Dodge - MCO|DMCO|SkySA|Skyrim Souls Attack)\\b", "successor": "\\bBFCO\\b"},
-    {"id": "power-attack-to-bfco", "legacy": "^(?:For Honor Power Attacks?|Simple Power Attacks?|Power Attack Key NG|One Click Power Attacks?(?: NG)?)\\b", "successor": "\\bBFCO\\b"},
-    {"id": "enb-evlas-to-community-shaders", "legacy": "^(?:Enhanced Volumetric Lighting and Shadows|EVLaS|ENB Light|ENB Helper SE|Particle Patch for ENB)\\b", "successor": "\\bCommunity Shaders\\b"},
-    {"id": "controlmap-to-kontrol", "legacy": "^[^\\n]{0,40}?\\bcontrol ?map(?:\\.txt)?\\b(?![^\\n]{0,40}?\\b(?:AE|Kontrol)\\b)", "successor": "\\bKontrol\\b"},
+    {"id": "dar-to-oar", "legacy": "^Dynamic Animation Replacer\\b", "successor": "^Open Animation Replacer\\b"},
+    {"id": "fnis-nemesis-to-pandora", "legacy": "^(?:Fores New Idles in Skyrim|FNIS (?:SE|Behavior|Creature Pack|PCEA2)|Nemesis Unlimited Behaviou?r Engine)\\b", "successor": "^Pandora Behaviou?r Engine\\b"},
+    {"id": "mco-skysa-to-bfco", "legacy": "^(?:Attack - MCO|Modern Combat Overhaul|Dodge - MCO|DMCO|SkySA|Skyrim Souls Attack)\\b", "successor": "^BFCO\\b"},
+    {"id": "power-attack-to-bfco", "legacy": "^(?:For Honor Power Attacks?|Simple Power Attacks?|Power Attack Key NG|One Click Power Attacks?(?: NG)?)\\b", "successor": "^BFCO\\b"},
+    {"id": "enb-evlas-to-community-shaders", "legacy": "^(?:Enhanced Volumetric Lighting and Shadows|EVLaS|ENB Light|ENB Helper SE|Particle Patch for ENB)\\b", "successor": "^Community Shaders\\b"},
+    {"id": "controlmap-to-kontrol", "legacy": "^[^\\n]{0,40}?\\bcontrol ?map(?:\\.txt)?\\b(?![^\\n]{0,40}?\\b(?:AE|Kontrol)\\b)", "successor": "^Kontrol\\b"},
     {"id": "legacy-textures-to-pbr-parallax", "legacy": "^(?:Skyrim HD(?: SE| - 2K Textures)?|Skyrim 201[789]|Skyrim 2020|CleverCharff'?s AIO|Real Mountains|HORNCANDLES|HD Baskets Textures|HD Reworked Baskets|Frankly HD Markarth|Fine Face Textures for Men|Botox for MEN|Project SNNR|LushAMP|Iconic'?s Real Hay|Skyrim 202X Downscale|Tamriel Retextured|MystiriousDawn's HD Skyrim Overhaul|Optimized SSE Textures|Septentrional Landscapes|Tamrielic Textures)\\b", "successor": "\\b(?:Complex Parallax|Complex Material|PBR)\\b"},
     {"id": "legacy-face-skin-to-high-poly", "legacy": "^(?:EBD SSE|EveryBody'?s Different)\\b", "successor": "\\b(?:High[- ]Poly Head|EasyNPC)\\b"},
-    {"id": "legacy-lighting-to-lux", "legacy": "^(?:Enhanced Lights and FX|ELFX|Relighting Skyrim|Luminosity Lighting Overhaul|Ultimate Lighting Overhaul|Window Shadows)\\b", "successor": "\\bLux\\b"},
-    {"id": "nsf-to-crash-logger", "legacy": "^\\.NET Script Framework\\b", "successor": "\\bCrash Logger\\b"},
-    {"id": "hdt-smp-to-fsmp", "legacy": "^HDT-SMP \\(Skinned Mesh Physics\\)", "successor": "\\b(?:FSMP|Faster HDT-SMP)\\b"}
+    {"id": "legacy-lighting-to-lux", "legacy": "^(?:Enhanced Lights and FX|ELFX|Relighting Skyrim|Luminosity Lighting Overhaul|Ultimate Lighting Overhaul|Window Shadows)\\b", "successor": "^Lux\\b(?!\\s*(?:[-—]\\s*)?(?:Via|Orbis|Patch)\\b)"},
+    {"id": "nsf-to-crash-logger", "legacy": "^\\.NET Script Framework\\b", "successor": "^Crash Logger\\b"},
+    {"id": "hdt-smp-to-fsmp", "legacy": "^HDT-SMP \\(Skinned Mesh Physics\\)", "successor": "^(?:FSMP|Faster HDT-SMP)\\b"},
+    {"id": "bees-ssefixes-to-engine-fixes", "legacy": "^(?:SSE Fixes|DLL Plugin Loader|Backported Extended ESL Support)\\b", "successor": "^SSE Engine Fixes\\b"},
+    {"id": "sfo-to-modern-trees", "legacy": "^Skyrim Flora Overhaul\\b", "successor": "^(?:Happy Little Trees|Nature of the Wild Lands|Ulvenwald|Traverse the Ulvenwald)\\b"},
+    {"id": "immersive-citizens-to-ai-overhaul", "legacy": "^Immersive Citizens - AI Overhaul\\b", "successor": "^AI Overhaul\\b"},
+    {"id": "legacy-needs-to-modern-survival", "legacy": "^(?:iNeed - Food,? Water and Sleep|Frostfall - Hypothermia)\\b", "successor": "^(?:Starfrost|SunHelm)\\b"},
+    {"id": "aft-ufo-eff-to-nff", "legacy": "^(?:Amazing Follower Tweaks|Ultimate Follower Overhaul|Extensible Follower Framework)\\b", "successor": "^Nether'?s Follower Framework\\b"},
+    {"id": "open-cities-to-sr-exterior", "legacy": "^Open Cities Skyrim\\b", "successor": "^SR Exterior Cities\\b"},
+    {"id": "legacy-sos-split-to-audio-overhaul", "legacy": "^Sounds of Skyrim - (?:The Wilds|The Dungeons|Civilization)\\b", "successor": "^(?:Audio Overhaul for Skyrim|Sounds of Skyrim Complete|Regional Sounds Expansion)\\b"},
+    {"id": "alla-to-skypatcher", "legacy": "^Automated Leveled List Addition\\b", "successor": "^SkyPatcher\\b(?!\\s*[-—])"}
   ],
   "slots": [
     {
@@ -264,6 +272,116 @@
       "save_safe_default": true,
       "known_candidates": [
         {"id": "bos-60805", "modid": 60805, "name": "Base Object Swapper", "quality_tier": 3, "dll": true, "runtimes": ["1.5.97", "1.6.1170", "1.7.104"], "save_safe": true}
+      ]
+    },
+    {
+      "slot_id": "core-address-library",
+      "category": "Core",
+      "nexus_category": "Modders Resources",
+      "search_terms": ["Address Library for SKSE Plugins"],
+      "save_safe_default": true,
+      "known_candidates": [
+        {"id": "bees-106441", "modid": 106441, "name": "Backported Extended ESL Support", "quality_tier": 1, "dll": true, "runtimes": ["1.5.97", "1.6.640"], "save_safe": true},
+        {"id": "addrlib-32444", "modid": 32444, "name": "Address Library for SKSE Plugins", "quality_tier": 3, "supersedes": ["bees-106441"], "save_safe": true}
+      ]
+    },
+    {
+      "slot_id": "core-architecture-textures",
+      "category": "3 Textures: landscape, architecture, clutter",
+      "nexus_category": "Models and Textures",
+      "search_terms": ["Skyrim 202X"],
+      "save_safe_default": true,
+      "known_candidates": [
+        {"id": "skyrim-hd-29885", "modid": 29885, "name": "Skyrim HD SE", "quality_tier": 1, "save_safe": true},
+        {"id": "skyrim-202x-2347", "modid": 2347, "name": "Skyrim 202X by Pfuscher", "quality_tier": 3, "supersedes": ["skyrim-hd-29885"], "save_safe": true}
+      ]
+    },
+    {
+      "slot_id": "interior-lighting",
+      "category": "4 Lighting, weather, water, sky",
+      "nexus_category": "Visuals and Graphics",
+      "search_terms": ["Lux"],
+      "save_safe_default": false,
+      "known_candidates": [
+        {"id": "elfx-2424", "modid": 2424, "name": "Enhanced Lights and FX", "quality_tier": 1, "plugins": ["EnhancedLightsandFX.esp"], "save_safe": false},
+        {"id": "lux-43158", "modid": 43158, "name": "Lux", "quality_tier": 3, "supersedes": ["elfx-2424"], "plugins": ["Lux.esp"], "save_safe": false}
+      ]
+    },
+    {
+      "slot_id": "neural-upscaler",
+      "category": "4 Lighting, weather, water, sky",
+      "nexus_category": "Utilities",
+      "search_terms": ["Theo's Render Pipeline"],
+      "save_safe_default": true,
+      "known_candidates": [
+        {"id": "upscaler-80343", "modid": 80343, "name": "Skyrim Upscaler - DLSS FSR2 XeSS", "quality_tier": 1, "dll": true, "runtimes": ["1.5.97", "1.6.640"], "save_safe": true},
+        {"id": "trp-192113", "modid": 192113, "name": "Theo's Render Pipeline", "quality_tier": 3, "supersedes": ["upscaler-80343"], "dll": true, "runtimes": ["1.6.1170", "1.7.104"], "save_safe": true}
+      ]
+    },
+    {
+      "slot_id": "tree-flora-overhaul",
+      "category": "5 Flora, trees, grass",
+      "nexus_category": "Environmental",
+      "search_terms": ["Happy Little Trees"],
+      "save_safe_default": false,
+      "known_candidates": [
+        {"id": "sfo-2154", "modid": 2154, "name": "Skyrim Flora Overhaul SE", "quality_tier": 1, "plugins": ["Skyrim Flora Overhaul.esp"], "save_safe": false},
+        {"id": "hlt-50961", "modid": 50961, "name": "Happy Little Trees", "quality_tier": 3, "supersedes": ["sfo-2154"], "plugins": ["HappyLittleTrees.esp"], "save_safe": false}
+      ]
+    },
+    {
+      "slot_id": "npc-ai-overhaul",
+      "category": "6 NPC and creature appearance, AI, behaviour",
+      "nexus_category": "NPC",
+      "search_terms": ["AI Overhaul SSE"],
+      "save_safe_default": false,
+      "known_candidates": [
+        {"id": "ic-173", "modid": 173, "name": "Immersive Citizens - AI Overhaul SE", "quality_tier": 1, "plugins": ["Immersive Citizens - AI Overhaul.esp"], "save_safe": false},
+        {"id": "aio-21654", "modid": 21654, "name": "AI Overhaul SSE", "quality_tier": 3, "supersedes": ["ic-173"], "plugins": ["AI Overhaul.esp"], "save_safe": false}
+      ]
+    },
+    {
+      "slot_id": "survival-needs",
+      "category": "8 Gameplay: perks, magic, economy, survival, alchemy, smithing",
+      "nexus_category": "Gameplay",
+      "search_terms": ["Starfrost"],
+      "save_safe_default": false,
+      "known_candidates": [
+        {"id": "ineed-645", "modid": 645, "name": "iNeed - Food, Water and Sleep", "quality_tier": 1, "plugins": ["iNeed.esp"], "save_safe": false},
+        {"id": "starfrost-97536", "modid": 97536, "name": "Starfrost - A Survival Overhaul", "quality_tier": 3, "supersedes": ["ineed-645"], "esl": true, "plugins": ["Starfrost.esp"], "save_safe": false}
+      ]
+    },
+    {
+      "slot_id": "auri-follower-integrated",
+      "category": "9 Quests, new lands, dungeons, followers",
+      "nexus_category": "Followers & Companions",
+      "search_terms": ["Song of the Green Auri"],
+      "save_safe_default": true,
+      "known_candidates": [
+        {"id": "auri-dismount-57976", "modid": 57976, "name": "Auri - Dismount AI fix", "quality_tier": 1, "plugins": ["Auri - Dismount AI fix.esp"], "save_safe": true},
+        {"id": "auri-11278", "modid": 11278, "name": "Song of the Green (Auri Follower)", "quality_tier": 3, "supersedes": ["auri-dismount-57976"], "plugins": ["018Auri.esp"], "save_safe": false}
+      ]
+    },
+    {
+      "slot_id": "audio-reverb-overhaul",
+      "category": "10 Audio, music, immersion",
+      "nexus_category": "Audio",
+      "search_terms": ["Acoustic Space Improvement Fixes"],
+      "save_safe_default": true,
+      "known_candidates": [
+        {"id": "rao-701", "modid": 701, "name": "Reverb and Ambiance Overhaul", "quality_tier": 1, "plugins": ["Reverb and Ambiance Overhaul - Skyrim.esp"], "save_safe": false},
+        {"id": "asif-78992", "modid": 78992, "name": "Acoustic Space Improvement Fixes", "quality_tier": 3, "supersedes": ["rao-701"], "esl": true, "plugins": ["AcousticTemplateFixes.esp"], "save_safe": true}
+      ]
+    },
+    {
+      "slot_id": "leveled-list-distributor",
+      "category": "11 Armour, weapons, items (distributed by SPID/KID)",
+      "nexus_category": "Utilities",
+      "search_terms": ["SkyPatcher"],
+      "save_safe_default": true,
+      "known_candidates": [
+        {"id": "alla-25395", "modid": 25395, "name": "Automated Leveled List Addition", "quality_tier": 1, "save_safe": true},
+        {"id": "skypatcher-106659", "modid": 106659, "name": "SkyPatcher", "quality_tier": 3, "supersedes": ["alla-25395"], "dll": true, "runtimes": ["1.5.97", "1.6.1170", "1.7.104"], "save_safe": true}
       ]
     }
   ],

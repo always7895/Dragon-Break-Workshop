@@ -3,13 +3,14 @@
 Set MODOPS_PROPERTY_SEED to replay a run; each failing subTest prints its seed and iteration.
 """
 from __future__ import annotations
-import ast, contextlib, html, inspect, io, json, os, random, re, string, sys, tempfile, time, unittest
+import ast, contextlib, html, inspect, io, json, os, random, re, shutil, string, struct, sys, tempfile, time, unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from fixture import ROOT, modops
+from fixture import ROOT, FakeMO2, modops
+from _helpers import bsa_file, group, plugin_bytes, record, sub
 import modops_audit as audit, modops_elevate as el, modops_loggates as lg, modops_models as models, modops_nexus_api as nx
 import modops_owner_click as oc, modops_pandora as pd, modops_refocus as rf, modops_shared as shared, modops_sources as src
 import modops_stability as st, modops_vfs_engine as vfs, modops_worldqa as wq, modops_autodebug as ad, modops_c1 as c1, modops_translate as tr
@@ -726,6 +727,225 @@ class Wave22GraphicsPerfTrpClickAndVfsGuardProperties(unittest.TestCase):
         legacy = {"PBR Landscapes (Legacy)": tex, "Skyrim HD SE": tex}  # a legacy PBR pack is no successor of itself
         self.assertEqual({}, guard(legacy))
         self.assertEqual(dict.fromkeys(legacy, "OBSOLETE_DOWNSCALE_PACK"), guard({**legacy, "Tomato's Complex Parallax Material Landscapes AIO": tex}))
+
+
+NIF = lambda *tex: b"BSShaderTextureSet\0" + b"".join(len(t).to_bytes(4, "little") + t.encode() for t in tex)
+LANG, STEPS = "Please select a language.", (("日本語", "English"), ("Default", "No Low beams"))
+def put(p, data=b"x"):
+    Path(p).parent.mkdir(parents=True, exist_ok=True)
+    Path(p).write_bytes(data.encode() if isinstance(data, str) else data)
+    return Path(p)
+def fomod_tree(d):  # every step: name "" and one group LANG, as in 109619:467705
+    root = Path(d) / "x"
+    for o in (o for opts in STEPS for o in opts): put(root / o / f"{o}.txt", o)
+    opt = '<plugin name="{0}"><files><folder source="{0}"/></files><typeDescriptor><type name="Optional"/></typeDescriptor></plugin>'
+    grp = lambda opts: f'<group name="{LANG}" type="SelectExactlyOne"><plugins>{"".join(opt.format(o) for o in opts)}</plugins></group>'
+    steps = "".join(f'<installStep name=""><optionalFileGroups>{grp(o)}</optionalFileGroups></installStep>' for o in STEPS)
+    put(root / "fomod/ModuleConfig.xml", f'<config><installSteps order="Explicit">{steps}</installSteps></config>')
+    return root
+def fomod_locks(picks):
+    sha = modops.fomod_candidates_sha256
+    return {f"{i}:/{LANG}": {"candidates_sha256": sha(o), "choice": [c]} for i, (o, c) in enumerate(zip(STEPS, picks))}
+def fomod_run(d, rules, decide=None, entry=None):
+    (tgt := Path(d) / f"t{len(os.listdir(d))}").mkdir()
+    entry = entry or {"name": "Lang", "modid": 1, "fileid": 2, "tier": 2000}
+    return modops._assemble_decided(fomod_tree(tempfile.mkdtemp(dir=d)), tgt, rules, entry, decide)
+def culprit_world(r, n):  # n crash candidates through an SKSE fault plus DLL dialogs
+    names = sorted({f"Mod{word(r, 5)}" for _ in range(n)})
+    tri = {"faulting_module": "d0.dll+0x1" if names else ""}
+    return names, {f"d{i}.dll": m for i, m in enumerate(names)}, tri, [f"d{i}.dll" for i in range(1, len(names))]
+
+
+class Wave7AgiPropertyRegressions(FakeMO2, unittest.TestCase):
+    def test_prop_texture_qa_disabled_modlist_exclusion_and_purple_quarantine(self):
+        r, prof, mods = rng("W7tex"), self.ctx.profile_dir, self.mo2 / "mods"
+        prof.mkdir(parents=True, exist_ok=True)
+        for i in range(20):
+            shutil.rmtree(mods)
+            state = {f"M{j}{word(r, 3)}": r.choice("++-") for j in range(r.randint(2, 6))}
+            for m in state:
+                put(mods / m / "meshes/shared.nif", NIF(f"textures\\x\\{m}.dds"))
+                put(mods / m / f"meshes/{m}.nif", NIF(f"textures\\x\\{m}.dds"))
+            (prof / "modlist.txt").write_text("".join(f"{s}{m}\n" for m, s in state.items()), encoding="utf-8")
+            rep = vfs.texture_qa(self.ctx, [self.entry(m) for m in state], cache_path=self.base / "c.json")
+            with self.subTest(seed=SEED, i=i, state=state):
+                self.assertEqual({m for m, s in state.items() if s == "+"}, {x["mod"] for x in rep["rows"]})
+        shutil.rmtree(mods)
+        names = ["Good A", "NOTWL Rock Replacer", "Good B"]  # run 6: one broken rock mesh pack
+        for m in names:
+            put(mods / m / f"meshes/{m}.nif", NIF(f"textures\\x\\{m}.dds"))
+            if m != names[1]: put(mods / m / f"textures/x/{m}.dds", b"DDS ")
+        self.catalog(entries := [self.entry(m) for m in names])
+        (prof / "modlist.txt").write_text("".join(f"+{m}\n" for m in names), encoding="utf-8")
+        rq = mock.patch.object(modops, "run_texture_qa", wraps=modops.run_texture_qa)
+        with contextlib.redirect_stdout(io.StringIO()), rq as rq:
+            first = modops.run_texture_qa(self.ctx, entries)
+            got = modops._auto_quarantine_purple(self.ctx, entries, first, ["T"])
+        rescan = rq.call_args.kwargs["changed_mods"]  # the culprit's cached winners are re-read
+        self.assertEqual(("FAIL", "PASS", ["T", names[1]]), (first["purple_gate"], got["purple_gate"], rescan))
+        self.assertIn(f"-{names[1]}", (prof / "modlist.txt").read_text(encoding="utf-8").splitlines())
+        self.assertIn(names[1], json.loads((prof / "modops-quarantine.json").read_text(encoding="utf-8")))
+    def test_prop_requirements_memoized_index_and_scan_files_scandir_oracle(self):
+        import modops_conflicts as cf, modops_requirements as rq
+        r, gm = rng("W7req"), ("skyrim.esm", "Update.esm", "DAWNGUARD.ESM", "x.esm")
+        for i in range(25):
+            with tempfile.TemporaryDirectory() as d, self.subTest(seed=SEED, i=i):
+                rules = {"keep_disabled": [{"mod_glob": "*off*"}]}
+                ctx = SimpleNamespace(profile_dir=Path(d), mo2=Path(d), game=Path(d), rules=rules)
+                (Path(d) / "Data").mkdir()
+                masters = {m.casefold() for m in gm[:3] if r.random() < 0.5 and put(Path(d) / "Data" / m.casefold())}
+                rows, q = [{"name": f"{r.choice(('Mod', 'Off'))}{j}", "tier": r.choice((1000, 1500, 2000)),
+                            "enabled": r.random() < 0.8, "keep_disabled": r.random() < 0.1} for j in range(8)], {}
+                rec = lambda e: Path(d) / "mods" / e["name"] / ".modops-install.json"
+                for e in (e for e in rows if r.random() < 0.4):
+                    q[e["name"]] = r.choice((shared.hash_file(put(rec(e), e["name"])), "0" * 64))
+                put(Path(d) / "modops-quarantine.json", json.dumps(q))
+                held = lambda e: q.get(e["name"]) == (rec(e).is_file() and shared.hash_file(rec(e)))
+                want = lambda e: ("keep_disabled" if e["keep_disabled"] else "quarantined by startup isolation" if held(e)
+                                  else "above selected size" if e["tier"] > 1500 else "disabled" if not e["enabled"]
+                                  else "keep_disabled by policy" if "Off" in e["name"] else None)
+                memo = {}
+                got = [rq._eligible(e, 1500, ctx, _memo=m) for m in (memo, None) for e in rows]
+                self.assertEqual([want(e) for e in rows] * 2, got)
+                got = [rq._game_master_present(ctx, m, _memo=k) for k in (memo, None) for m in gm]
+                self.assertEqual([m.casefold() in masters for m in gm] * 2, got)
+                mods, order, seen = Path(d) / "tree", [f"T{j}" for j in range(r.randint(1, 5))], {}
+                for m in order:
+                    for _ in range(r.randint(0, 6)):
+                        put(mods / m / r.choice(("", "a/", "A/b/")) / r.choice(("x.dds", "y.NIF", "z.esp", ".modops-install.json")))
+                    for rel in sorted(p.relative_to(mods / m).as_posix() for p in (mods / m).rglob("*") if p.is_file()):
+                        if rel != ".modops-install.json": seen.setdefault(rel.casefold(), []).append((m, rel))
+                oracle = [{"file": o[-1][1], "winner": w[-1], "losers": w[:-1], "expected_winner": None, "unexpected": False}
+                          for _, o in sorted(seen.items()) if len(w := list(dict.fromkeys(n for n, _ in o))) > 1]
+                self.assertEqual(oracle, cf.scan_files(mods, order))
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(rq._MASTERS_CACHE, clear=True):
+            p, ns = Path(d) / "p.esp", time.time_ns() - 10**11
+            for i, ms in enumerate((["A.esm"], ["A.esm", "Bb.esm"], ["Ab.esm", "C.esm"], ["Ac.esm", "D.esm"])):  # size moves, then mtime only
+                put(p, plugin_bytes([], masters=ms))
+                os.utime(p, ns=(ns + i * 1000, ns + i * 1000))
+                self.assertEqual((ms, ms), (rq._verified_masters(p), rq._verified_masters(p)))
+            put(p, b"TES3" + b"\0" * 40)
+            for _ in range(2): self.assertRaises(ValueError, rq._verified_masters, p)
+            self.assertEqual(4, len(rq._MASTERS_CACHE))
+        with tempfile.TemporaryDirectory() as d:
+            import modops_size as sz
+            p, fixed_ns = Path(d) / "f.esp", 1_700_000_000_000_000_000  # same size + forced past utime never returns stale FormIDs
+            for fid in (0xFFF, 0x1000):
+                put(p, plugin_bytes([group("WEAP", record("WEAP", fid, [sub("EDID", b"W\0")]))]))
+                os.utime(p, ns=(fixed_ns, fixed_ns))
+                self.assertEqual([fid], st.scan_formids(p)["new_ids"])
+            saved = sz._tier_memo()
+            try: self.assertEqual([0x1000], st.scan_formids(p)["new_ids"])
+            finally: sz._tier_memo(saved)
+    def test_prop_step_indexed_duplicate_group_fomod_locks_and_decider_retry(self):
+        locks = json.loads((ROOT / "config/modops-rules.json").read_text(encoding="utf-8"))["fomod_locks"]
+        for key in ("109619:467705", "17083:61173"):
+            picks = [c for v in locks[key].values() for c in v["choice"]]
+            shas = [v["candidates_sha256"] for v in locks[key].values()]
+            self.assertTrue(len(picks) == len(set(picks)) and all(re.fullmatch(r"[0-9a-f]{64}", h) for h in shas), key)
+        self.assertEqual({f"1:/{LANG}", f"2:/{LANG}"}, set(locks["109619:467705"]))
+        env = mock.patch.dict(os.environ, {"MODOPS_NO_MODEL_CONFIG": "0"})
+        with tempfile.TemporaryDirectory() as d, env, contextlib.redirect_stdout(io.StringIO()):
+            rules, cur = {"fomod_locks": {"1:2": fomod_locks(("English", "Default"))}}, modops.install_rule_inputs_current
+            self.assertEqual([f"{LANG} / English", f"{LANG} / Default"], ans := fomod_run(d, rules))
+            exp = modops.install_rule_inputs(rules, {"name": "Lang", "modid": 1, "fileid": 2})
+            self.assertTrue(cur({"install_rule_inputs": {}, "fomod": ans}, exp))
+            self.assertFalse(cur({"install_rule_inputs": {}, "fomod": ans[::-1]}, exp))  # steps swapped
+            bare = {"fomod_locks": {"1: Textures": {"candidates_sha256": "0" * 64, "choice": ["4K"]}}}  # no slash: not a step prefix
+            self.assertTrue(cur({"install_rule_inputs": {}, "fomod": ["1: Textures / 4K"]}, bare))
+            slash = {"fomod_locks": {"0:Patches (1/2)/Lighting": {"candidates_sha256": "a" * 64, "choice": ["Lux"]}}}  # "/" inside step_name
+            self.assertTrue(cur({"install_rule_inputs": {}, "fomod": ["Lighting / Lux"]}, slash))
+            self.assertFalse(cur({"install_rule_inputs": {}, "fomod": ["Lighting / ELFX"]}, slash))
+            for k in range(2):  # either step's answer tampered
+                self.assertFalse(cur({"install_rule_inputs": {}, "fomod": [a if j != k else f"{LANG} / 日本語" for j, a in enumerate(ans)]}, exp))
+            asked = []
+            pick = lambda e, p: asked.append(p["step_idx"]) or [STEPS[p["step_idx"]][1 - p["step_idx"]]]
+            self.assertEqual(ans, fomod_run(d, {}, pick))
+            self.assertEqual([0, 1], asked)
+            both = lambda e, p: [c["name"] for c in p["candidates"]]  # wrong arity for SelectExactlyOne
+            for bad in (lambda e, p: None, lambda e, p: ["Klingon"], both, lambda e, p: 1 / 0):
+                self.assertRaises(modops.FomodEscalation, fomod_run, d, {}, bad)
+            verified = {"name": "Lang", "modid": 1, "fileid": 2, "tier": 1500}  # audited tiers never ask a model
+            self.assertRaises(modops.FomodEscalation, fomod_run, d, {}, lambda e, p: ["English"], verified)
+            with mock.patch("modops_size.VERIFIED_MAX", 500):  # tier 0 (SMOKE) is verified, never coerced to 1000
+                self.assertRaises(modops.FomodEscalation, fomod_run, d, {}, lambda e, p: ["English"], {**verified, "tier": 0})
+    def test_prop_female_horse_mount_oar_leak_and_quest_vmad_pex_audit(self):
+        r, A = rng("W7anim"), "character/animations/"
+        O, D = A + "OpenAnimationReplacer/S/", A + "DynamicAnimationReplacer/_CustomConditions/9/"
+        LEAK = ({"horse/mt_ride.hkx": ""}, {O + "config.json": '{"conditions":[]}', O + "a.hkx": ""},
+                {O + "config.json": '{"name":"Catwalk Preset","conditions":[],"conditionPresets":[]}', O + "a.hkx": ""},
+                {A + "DynamicAnimationReplacer/_CustomConditions/8/_conditions.txt": "IsFemale()", A + "DynamicAnimationReplacer/_CustomConditions/8/a.hkx": "",
+                 D + "_conditions.txt": "IsRidingMount()", D + "a.hkx": ""})
+        SAFE = ({O + "config.json": '{"conditions":[{"condition":"IsFemale"}]}', O + "a.hkx": ""},
+                {O + "config.json": '{"conditionPresets":[{"name":"Fem"}]}', O + "a.hkx": ""},
+                {O + "config.json": '{"conditions":[{"condition":"PRESET","Preset":"Fem"}]}', O + "a.hkx": ""},
+                {A + "female/a.hkx": "", A + "male/a.hkx": ""}, {D + "_conditions.txt": "IsFemale()", D + "a.hkx": ""})
+        kinds = [("leak", f) for f in LEAK] + [("safe", f) for f in SAFE] + [("Unisex", LEAK[0]), ("Male", LEAK[1])]
+        for i in range(20):
+            with tempfile.TemporaryDirectory() as d:
+                plan = {f"{r.choice(('Female', 'Girly', 'Princess Horse Riding'))} {k} {j}{word(r, 3)}": (k, f)
+                        for j in range(r.randint(1, 6)) for k, f in [r.choice(kinds)]}
+                for n, (_, files) in plan.items():
+                    for rel, text in files.items(): put(Path(d) / "mods" / n / "meshes/actors" / rel, text)
+                with self.subTest(seed=SEED, i=i, plan=list(plan)):
+                    want = {n: "FEMALE_ANIM_SHARED_LEAK" for n, (k, _) in plan.items() if k == "leak"}
+                    self.assertEqual(want, sort.vfs_ui_map_guard(d, list(plan))[1])
+        vmad = lambda *ns: struct.pack("<hhH", 5, 2, len(ns)) + b"".join(struct.pack("<H", len(n)) + n.encode() + b"\0\0\0" for n in ns)
+        for i in range(12):
+            with tempfile.TemporaryDirectory() as d, self.subTest(seed=SEED, i=i):
+                ctx, mod = SimpleNamespace(profile_dir=Path(d) / "p", mo2=Path(d), game=None), Path(d) / "mods/Q"
+                scripts, deleted = [f"qf_{word(r, 5, string.ascii_lowercase)}_{k}" for k in range(r.randint(1, 4))], r.random() < 0.2
+                self.assertEqual(scripts, ad.vmad_script_names(vmad(*scripts)))
+                fate = {s: r.choice(("loose", "loose_be", "bsa", "missing", "corrupt")) for s in scripts}
+                magic = {"loose": b"\xfa\x57\xc0\xde", "loose_be": b"\xde\xc0\x57\xfa", "corrupt": b"BAD!"}
+                for s, f in fate.items():
+                    if f in magic: put(mod / "scripts" / f"{s}.pex", magic[f] + b"\0" * 8)
+                packed = {f"scripts/{s}.pex": magic["loose"] for s, f in fate.items() if f == "bsa"}
+                put(mod / "Q.bsa", bsa_file(packed or {"scripts/none.pex": b"x"}))
+                quest = record("QUST", 0x800, [sub("VMAD", vmad(*scripts))], 0x20 if deleted else 0)
+                put(mod / "Q.esp", plugin_bytes([group("QUST", quest)]))
+                put(ctx.profile_dir / "modlist.txt", "+Q\n"), put(ctx.profile_dir / "plugins.txt", "*Q.esp\n")
+                rep, missing = audit.quest_script_audit(ctx), sorted(s for s, f in fate.items() if f == "missing")
+                want = "FAIL" if deleted or "corrupt" in fate.values() else "WARN" if missing else "PASS"
+                self.assertEqual((want, 1, missing), (rep["status"], rep["quests_checked"], rep["missing_pex"]))
+                if not i:
+                    sk = "meshes/actors/character/character assets/skeleton"
+                    put(mod / "S.bsa", bsa_file({f"{sk}.nif": b"n", f"{sk}_female.nif": b"n"}))
+                    put(ctx.profile_dir / "modops-vfs-guard.json", '{"ok": false}')
+                    with mock.patch.dict(os.environ, {"MODOPS_NO_MODEL_CONFIG": "1"}):
+                        dims = audit.holistic_qa(ctx)["dimensions"]
+                    self.assertEqual((12, "FAIL", "PASS"), (len(dims), dims["patches"]["status"], dims["characters"]["status"]))
+                    with mock.patch.dict(os.environ, {"MODOPS_NO_MODEL_CONFIG": "1"}):  # no load order and no game: unknown, never a FAIL
+                        empty = audit.holistic_qa(SimpleNamespace(profile_dir=Path(d) / "empty", mo2=Path(d), game=None))["dimensions"]
+                    self.assertEqual("UNKNOWN", empty["characters"]["status"])
+    def test_prop_hostlock_llm_names_eviction_and_ambiguous_culprit_arbitration(self):
+        import modops_hostlock as hl
+        r, pool = rng("W7llm"), sorted(hl.LLM_NAMES) + ["SkyrimSE", "ModOrganizer", "explorer"]
+        for i in range(40):
+            mixed = lambda n: "".join(c.upper() if r.random() < 0.5 else c for c in n) + r.choice(("", ".exe", ".EXE"))
+            rows = [(mixed(n), r.randint(1, 99999), n in hl.LLM_NAMES) for n in r.choices(pool, k=r.randint(0, 9))]
+            text = "".join(f'"{n}","{p}","Console","1","1,024 K"\n' for n, p, _ in rows)
+            with self.subTest(seed=SEED, i=i): self.assertEqual([p for _, p, llm in rows if llm], hl.llm_pids_from_tasklist(text))
+        with mock.patch.object(ad, "_active_plugin_names", return_value=[]):
+            for i in range(40):
+                names, prov, tri, dlg = culprit_world(r, r.randint(2, 5))
+                k, conf, how = r.randrange(len(names)), r.choice((0.75, 0.9, 0.5, 0.74)), r.choice(("ok", "none", "raise"))
+                ans = {"choice": "none" if how == "none" else f"m{k}", "confidence": conf}
+                fn = lambda *a, **kw: 1 / 0 if how == "raise" else {"ok": True, "answers": {"culprit": ans}}
+                with mock.patch.object(ad, "_providers", return_value=prov):
+                    got = ad.select_evidence_culprit(None, tri, dialog_dlls=dlg, decision_fn=fn)
+                win = how == "ok" and conf >= 0.75 and len(names) > 1
+                with self.subTest(seed=SEED, i=i): self.assertEqual((names[k] if win else "unknown", win), (got, "decision_arbitrated" in tri))
+
+
+class AblationFailureModeRegressions(unittest.TestCase):
+    def test_scalar_requires_and_locked_launcher_root(self):
+        import modops_requirements as rq
+        lux = [{"name": "Lux"}, {"name": "Lux Patch", "requires": "Lux", "patch_for": "Lux"}]
+        self.assertEqual(lux, rq.curated_only(SimpleNamespace(lang="zh"), lux))
+        self.assertEqual([lux[0]], rq.curated_only(SimpleNamespace(lang="zh"), [lux[0], {"name": "Orphan", "requires": "Missing"}]))
+        with mock.patch.object(Path, "is_file", return_value=True), mock.patch.object(Path, "is_symlink", side_effect=PermissionError("locked")):
+            self.assertEqual([], models.discover_launchers(roots=[Path("X:/locked")]))
 
 
 if __name__ == "__main__":

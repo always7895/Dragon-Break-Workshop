@@ -49,6 +49,7 @@ class FakeMO2:
             "MODOPS_PLUGIN_LIGHT": str(self.base / "absent-plugin-light.json"),
             "MODOPS_BROWSER_DOWNLOADS": str(self.base / "BrowserDownloads"),
             "MODOPS_SKIP_JOB_CHECK": "1",
+            "MODOPS_NO_MODEL_CONFIG": "1",
             "MODOPS_DOWNLOAD_CACHE": "off",
             "DBW_NO_OPEN_PAGES": "1",
         })

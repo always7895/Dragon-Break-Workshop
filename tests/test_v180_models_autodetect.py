@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PRESETS = ROOT / "config" / "model-presets.json"
 LAUNCHER = ROOT / "tools" / "launcher"
 SECRET = re.compile(r"\b(?:sk-[A-Za-z0-9_-]{16,}|AIza[0-9A-Za-z_-]{30,}|gh[pousr]_[A-Za-z0-9]{20,}|xai-[A-Za-z0-9]{20,}|gsk_[A-Za-z0-9]{10,}|hf_[A-Za-z0-9]{10,})")
-LOCAL = ("strata", "abyss", "ollama", "lm-studio", "llamacpp", "vllm", "tabbyapi", "sglang", "koboldcpp", "jan", "localai",
+LOCAL = ("strata", "abyss", "basalt", "ollama", "lm-studio", "llamacpp", "vllm", "tabbyapi", "sglang", "koboldcpp", "jan", "localai",
          "foundry-local", "oobabooga", "gpt4all", "docker-model", "litellm-local", "custom-local")
 CLOUD = ("openai", "anthropic", "gemini", "openrouter", "deepseek", "xai", "groq", "mistral", "together", "fireworks", "perplexity",
          "cohere", "cerebras", "sambanova", "nvidia-nim", "github-models", "huggingface", "qwen", "moonshot", "zhipu", "minimax", "siliconflow")
@@ -65,7 +65,7 @@ class PresetCatalogTests(unittest.TestCase):
 
     def test_ports_and_built_ins(self):
         self.assertEqual(((11434, "ollama"), (1234, "lm-studio"), (8080, "llamacpp")), models.LOCAL_OPENAI_PORTS)
-        self.assertEqual(((8000, "vllm"), (8095, "abyss"), (5000, "tabbyapi"), (5001, "koboldcpp"), (30000, "sglang"), (1337, "jan"),
+        self.assertEqual(((8000, "vllm"), (8095, "abyss"), (8001, "basalt"), (5000, "tabbyapi"), (5001, "koboldcpp"), (30000, "sglang"), (1337, "jan"),
                           (8081, "localai"), (5272, "foundry-local"), (4891, "gpt4all"), (12434, "docker-model"), (4000, "litellm-local")),
                          models.EXTRA_LOCAL_PORTS)
         self.assertTrue(all(kind in models.PROVIDER_PRESETS for _, kind in models.LOCAL_OPENAI_PORTS + models.EXTRA_LOCAL_PORTS))
@@ -89,8 +89,9 @@ class PresetCatalogTests(unittest.TestCase):
         self.assertEqual(("none", "pi-json"), (models.HARNESS_PRESETS["pi"]["stdin"], models.HARNESS_PRESETS["pi"]["output"]))
 
     def test_missing_file_keeps_minimal_fallback(self):
-        prov, harn, extra = models._load_presets(Path(tempfile.gettempdir()) / "dbw-no-such-presets.json")
+        prov, harn, extra, actions = models._load_presets(Path(tempfile.gettempdir()) / "dbw-no-such-presets.json")
         self.assertEqual((["custom-local"], ["custom"], ()), (list(prov), list(harn), extra))
+        self.assertIn("MISSING_EXECUTABLE", actions)
         self.assertTrue(prov["custom-local"]["local"] and harn["custom"]["context_disabled"])
 
 
@@ -181,7 +182,7 @@ class DiscoverAllTests(CliTemp):
         self.assertNotIn(SECRET_VALUE, dumped)
         self.assertNotIn("sk-proj-fakeFAKE", dumped)
         local = {s["port"]: s for s in res["local_services"]}
-        self.assertEqual(14, len(local))
+        self.assertEqual(15, len(local))
         self.assertEqual((True, ["qwen3:8b"], False, "ollama"), tuple(local[11434][k] for k in ("reachable", "models", "configured", "preset")))
         self.assertEqual((True, ["abyss-r1"], True), tuple(local[8095][k] for k in ("reachable", "models", "configured")))
         self.assertFalse(local[30000]["reachable"])
@@ -201,6 +202,9 @@ class DiscoverAllTests(CliTemp):
                           "presets_total": len(models.PROVIDER_PRESETS) + len(models.HARNESS_PRESETS)}, res["summary"])
         gated = self.sweep(cfg, {**env, "MODOPS_ALLOW_PAID_API": "1"}, extra_ports=False)
         self.assertEqual(3, len(gated["local_services"]))
+        self.assertEqual([("nemotron-decision", 9931, False), ("piccolo-vl", 9932, False), ("systemone", 30003, False)], [(d["id"], d["port"], d["reachable"]) for d in res["decision_models"]])
+        self.assertTrue(all(d["protocol"] == "systemone" and d["cpu_only"] for d in res["decision_models"]))
+        self.assertIn("llm_launchers", res)
         self.assertEqual(2, gated["summary"]["cloud_ready"])
 
     def test_os_environ_is_the_default_env(self):
@@ -272,6 +276,168 @@ class DiscoverAllTests(CliTemp):
             self.assertIs(False, conn.call_args.kwargs["allow_paid"])
             code, out = run_main(["models", "--auto-connect", "--allow-paid", "--config", str(cfg)])
         self.assertEqual((0, True, True), (code, conn.call_args.kwargs["allow_paid"], json.loads(out)["ok"]))
+
+
+class DecisionLauncherTests(CliTemp):
+    def scripts(self, *names):
+        for n in names: self.put("L", n)
+        return [self.root / "L"]
+
+    def test_discover_launchers_finds_known_scripts_and_refuses_links(self):
+        roots = self.scripts("Start-Nemotron-Decision-CPU.ps1", "Start-Mistral5-Nano-Basalt.ps1", "Start-Piccolo-4B-VL-CPU.ps1", "Other.ps1")
+        found = {x["id"]: x for x in models.discover_launchers(roots=roots)}
+        self.assertEqual({"nemotron-decision", "basalt", "piccolo-vl"}, set(found))
+        self.assertEqual((9932, "systemone", True, True, 0, "vision_decision"), tuple(found["piccolo-vl"][k] for k in ("port", "protocol", "cpu_only", "ocr", "vram_mib", "role")))
+        self.assertEqual((9931, "systemone", True, 0, "decision"), tuple(found["nemotron-decision"][k] for k in ("port", "protocol", "cpu_only", "vram_mib", "role")))
+        self.assertEqual((8001, "openai", "pi", "mistral-5-nano-uncensored"), tuple(found["basalt"][k] for k in ("port", "protocol", "harness", "model")))
+        self.assertEqual(str(self.root / "L" / "Start-Mistral5-Nano-Basalt.ps1"), found["basalt"]["script"])
+        by_env = models.discover_launchers(env={"MODOPS_LLM_LAUNCHERS": str(self.root / "none") + os.pathsep + str(self.root / "L")})
+        by_env = [x for x in by_env if x["id"] in ("nemotron-decision", "basalt")]  # this PC's own <drive>:/LLM may add piccolo-vl
+        self.assertEqual({"nemotron-decision", "basalt"}, {x["id"] for x in by_env})  # env folders win over <drive>:/LLM/Launchers
+        self.assertTrue(all(x["script"].startswith(str(self.root)) for x in by_env))
+        with mock.patch.object(models, "_is_reparse", side_effect=lambda p: Path(p).name == "L"):
+            self.assertEqual([], models.discover_launchers(roots=roots))
+        link = self.root / "J" / "Start-Nemotron-Decision-CPU.ps1"
+        link.parent.mkdir()
+        try: link.symlink_to(self.root / "L" / "Start-Nemotron-Decision-CPU.ps1")
+        except OSError: return
+        self.assertEqual([], models.discover_launchers(roots=[self.root / "J"]))
+
+    def test_locked_root_is_skipped_and_next_root_still_found(self):
+        roots, real = [self.root / "X", *self.scripts("Start-Nemotron-Decision-CPU.ps1")], Path.is_file
+        def is_file(p):
+            if p.parent.name == "X": raise PermissionError("locked drive")
+            return real(p)
+        with mock.patch.object(Path, "is_file", is_file):
+            self.assertEqual(["nemotron-decision"], [x["id"] for x in models.discover_launchers(roots=roots)])
+
+    def test_ready_health_and_cjk_fomod_payload_fit(self):
+        kw = dict(launcher_roots=[self.root / "none"], port_probe=lambda p: True, http_get=lambda u: {"status": "ready"})
+        r = models.ensure_decision_server(env={}, **kw)
+        self.assertEqual((True, False), (r["ok"], r["started"]))
+        names = [chr(0x4E00 + i) * 65 for i in range(10)]
+        post = lambda url, payload, timeout: {"answers": {"pick": {"type": "choice", "choice": "c3", "confidence": 0.9, "probabilities": {k: float(k == "c3") for k in payload["questions"]["pick"]["criteria"]}}}}
+        res = []
+        fn = lambda st, q: res.append(models.decide(st, q, auto_start=False, http_post=post)) or res[-1]
+        esc = {"group_type": "SelectExactlyOne", "step": "材質", "group_name": "解析度", "candidates": [{"name": n} for n in names]}
+        self.assertEqual([names[3]], models.decide_fomod_choice({"name": "中文模組"}, esc, decide_fn=fn), res)
+
+    def test_ensure_decision_server_gates_and_starts(self):
+        roots, calls, health = self.scripts("Start-Nemotron-Decision-CPU.ps1"), [], {"status": "loading"}
+        kw = dict(launcher_roots=roots, port_probe=lambda p: True, http_get=lambda u: health, starter=lambda cmd, to: calls.append(cmd))
+        self.assertEqual({"ok": False, "reason": "AUTO_START_DISABLED"}, models.ensure_decision_server(env={"MODOPS_NO_MODEL_CONFIG": "1"}, **kw))
+        models._HELD.add("test-gpu-stage")
+        try: self.assertEqual({"ok": False, "reason": "AUTO_START_DISABLED"}, models.ensure_decision_server(env={}, **kw))
+        finally: models._HELD.discard("test-gpu-stage")
+        self.assertEqual([], calls)
+        self.assertEqual("LAUNCHER_NOT_FOUND", models.ensure_decision_server(env={}, **{**kw, "launcher_roots": [self.root / "none"]})["reason"])
+        self.assertEqual("NOT_HEALTHY_AFTER_START", models.ensure_decision_server(env={}, **kw)["reason"])
+        self.assertEqual(["-File", str(roots[0] / "Start-Nemotron-Decision-CPU.ps1"), "-Port", "9931"], calls[0][-4:])
+        kw["starter"] = lambda cmd, to: health.update(status="ok")
+        self.assertEqual({"ok": True, "url": models.NEMOTRON_DECISION_URL, "model": models.NEMOTRON_DECISION_MODEL, "started": True}, models.ensure_decision_server(env={}, **kw))
+        self.assertFalse(models.ensure_decision_server(env={"MODOPS_NO_MODEL_CONFIG": "1"}, **kw)["started"])
+        self.assertEqual("NOT_HEALTHY_AFTER_START", models.ensure_decision_server(env={}, **{**kw, "port_probe": lambda p: False})["reason"])
+        roots, calls = self.scripts("Start-Piccolo-4B-VL-CPU.ps1"), []
+        r = models.ensure_decision_server("piccolo-vl", env={}, launcher_roots=roots, port_probe=lambda p: bool(calls), http_get=lambda u: {"status": "ok"}, starter=lambda cmd, to: calls.append(cmd))
+        self.assertEqual((True, models.PICCOLO_VL_URL, ["-Port", "9932"]), (r["ok"], r["url"], calls[0][-2:]))
+
+
+class MultiSystemOneTests(CliTemp):
+    Q = {"pick": {"type": "choice", "instructions": "Pick", "criteria": {"a": "A", "b": "B"}}}
+    ACT = {"action": {"type": "choice", "instructions": "Next?", "criteria": {"none": "N", "wait": "W"}}, "render_defect": {"type": "noul", "instructions": "Defect?"}}
+
+    def fake(self, live, answers, sent):
+        """port_probe and http_post for nodes on the given ports; answers maps port -> answers dict."""
+        def post(url, *, payload, timeout):
+            port = int(url.split(":")[2].split("/")[0])
+            sent.append((port, payload))
+            return {"model": {9931: models.NEMOTRON_DECISION_MODEL, 9932: models.PICCOLO_VL_MODEL}.get(port, "x"), "answers": answers[port]}
+        return dict(port_probe=lambda p: p in live, http_post=post)
+
+    @staticmethod
+    def choice(p_a, key="pick"): return {key: {"type": "choice", "choice": "a" if p_a >= 0.5 else "b", "probabilities": {"a": p_a, "b": round(1 - p_a, 6)}, "confidence": max(p_a, 1 - p_a)}}
+
+    def test_failover_fusion_and_standalone(self):
+        sent = []
+        res = models.decide({}, self.Q, auto_start=False, **self.fake({9932}, {9932: self.choice(0.9)}, sent))  # Nemotron absent: Piccolo answers
+        self.assertEqual((True, models.PICCOLO_VL_MODEL, [9932]), (res["ok"], res["model"], [p for p, _ in sent]))
+        sent.clear()
+        res = models.decide({}, self.Q, auto_start=False, **self.fake({9931}, {9931: self.choice(0.6)}, sent))  # borderline, no second node: no fusion
+        self.assertEqual((True, [9931]), (res["ok"], [p for p, _ in sent]))
+        self.assertNotIn("paired_model", res)
+        sent.clear()
+        res = models.decide({}, self.Q, auto_start=False, **self.fake({9931, 9932}, {9931: self.choice(0.6), 9932: self.choice(0.2)}, sent))
+        self.assertEqual(([9931, 9932], models.PICCOLO_VL_MODEL, "b", 0.6), ([p for p, _ in sent], res["paired_model"], res["answers"]["pick"]["choice"], round(res["answers"]["pick"]["confidence"], 6)))
+        sent.clear()
+        res = models.decide({}, self.Q, media=["shot.png"], auto_start=False, **self.fake({9931, 9932}, {9932: self.choice(0.95)}, sent))  # media skips Nemotron
+        self.assertEqual(([9932], ["shot.png"]), ([p for p, _ in sent], sent[0][1]["media"]))
+        self.assertEqual({"ok": False, "reason": "LOCAL_CPU_SERVICE_DOWN", "answers": {}}, models.decide({}, self.Q, auto_start=False, **self.fake(set(), {}, sent)))
+        self.assertEqual("LAUNCHER_NOT_FOUND", models.decide({}, self.Q, env={}, launcher_roots=[self.root / "none"], port_probe=lambda p: False)["reason"])  # no node, no launcher
+        sent.clear()
+        nem = {"pick": {"type": "choice", "choice": "a", "probabilities": {"a": 0.675, "b": 0.325}, "confidence": 0.35}}  # TypeSafe |2p-1| below 0.50 still pairs
+        res = models.decide({}, self.Q, auto_start=False, **self.fake({9931, 9932}, {9931: nem, 9932: self.choice(0.9)}, sent))
+        self.assertEqual(([9931, 9932], models.PICCOLO_VL_MODEL, "a"), ([p for p, _ in sent], res["paired_model"], res["answers"]["pick"]["choice"]))
+        sent.clear()
+        vl = dict(env={"MODOPS_SYSTEMONE_URLS": "http://127.0.0.1:7002"}, http_get=lambda u: {"status": "ok", "model": "custom-vl", "ocr": True})
+        res = models.decide({}, self.Q, media=["/img.png"], auto_start=False, **vl, **self.fake({7002}, {7002: self.choice(0.9)}, sent))  # custom VL extra serves media
+        self.assertEqual((True, [7002], ["/img.png"]), (res["ok"], [p for p, _ in sent], sent[0][1]["media"]))
+
+    def test_discovery_extra_urls_run_and_client_arbitration(self):
+        env = {"MODOPS_SYSTEMONE_URLS": "http://127.0.0.1:7001; https://example.com:1,http://localhost:9931"}
+        health = {9932: {"status": "ok", "model": "piccolo-4b-vl", "device": "cpu", "ocr": True}, 7001: {"status": "ready", "model": "qwen-vl", "device": "cuda"}}
+        nodes = models.discover_systemone_nodes(env=env, port_probe=lambda p: p in health, http_get=lambda u: health[int(u.split(":")[2].split("/")[0])])
+        self.assertEqual(["nemotron-decision", "piccolo-vl", "systemone", "systemone:7001"], [n["id"] for n in nodes])
+        pic, ext = nodes[1], nodes[3]
+        self.assertEqual((True, True, True, True), (pic["reachable"], pic["ocr"], pic["supports_vision"], pic["ready"]))
+        self.assertEqual((True, False, False), (ext["supports_vision"], ext["cpu_only"], ext["ready"]))
+        good = {"model": models.PICCOLO_VL_MODEL, "answers": {"answer": {"type": "choice", "choice": "yes", "probabilities": {"yes": 0.9, "no": 0.1}}}}
+        listing = {"backends": [{"name": "piccolo-vl", "status": "AVAILABLE", "reason": "LOCAL_CPU_READY", "models": [models.PICCOLO_VL_MODEL]}], "jobs": {}}
+        r = models.run("choice", "yes?", backend="piccolo-vl", listing=listing, settings=self.root / "none.json", http_post=lambda url, payload, timeout: good)
+        self.assertEqual((True, "yes", models.PICCOLO_VL_MODEL), (r["ok"], r["answer"]["choice"], r["model"]))
+        sent = []
+        answers = {9932: {**self.choice(0.7, "action"), "render_defect": {"type": "noul", "noul": 0.1}}, 9931: self.choice(0.1, "action")}
+        answers[9932]["action"]["probabilities"] = {"none": 0.7, "wait": 0.3}
+        answers[9932]["action"]["choice"], answers[9931]["action"] = "none", {"type": "choice", "choice": "wait", "probabilities": {"none": 0.1, "wait": 0.9}, "confidence": 0.9}
+        client = models.systemone_client(**self.fake({9931, 9932}, answers, sent))
+        self.assertEqual("ready", client.state())
+        got = client.evaluate({"stage": "walk"}, self.ACT, ["shot.png"])
+        self.assertEqual(([9932, 9931], "wait", 0.6, models.NEMOTRON_DECISION_MODEL), ([p for p, _ in sent], got["action"]["choice"], round(got["action"]["probabilities"]["wait"], 6), got["action"]["arbiter_model"]))
+        self.assertIn("vision_action", sent[1][1]["state"])
+        sent.clear()
+        alone = models.systemone_client(**self.fake({9932}, answers, sent)).evaluate({}, self.ACT, ["shot.png"])
+        self.assertEqual(([9932], "none"), ([p for p, _ in sent], alone["action"]["choice"]))
+        self.assertEqual(("down", {}), (models.systemone_client(port_probe=lambda p: False).state(), models.systemone_client(port_probe=lambda p: False).evaluate({}, self.ACT, ["s.png"])))
+
+    def test_vision_timeout_defaults_and_caps(self):
+        tos = []
+        def fake(live, answers):
+            def post(url, *, payload, timeout):
+                tos.append((int(url.split(":")[2].split("/")[0]), timeout))
+                return {"model": "m", "answers": answers[tos[-1][0]]}
+            return dict(port_probe=lambda p: p in live, http_post=post)
+        for kw, want in (({"media": ["shot.png"]}, 75.0), ({"media": ["shot.png"], "timeout": 9.5}, 9.5), ({"media": ["shot.png"], "timeout": 15.0}, 15.0), ({}, 15.0)):
+            tos.clear()
+            models.decide({}, self.Q, auto_start=False, consensus=False, **kw, **fake({9931, 9932}, {9931: self.choice(0.9), 9932: self.choice(0.9)}))
+            self.assertEqual([want], [t for _, t in tos], kw)
+        for dev, want in (("cuda", []), ("cpu", [(7002, 75.0)])):  # ready=False GPU vision extras are skipped
+            tos.clear()
+            models.decide({}, self.Q, media=["shot.png"], auto_start=False, consensus=False, env={"MODOPS_SYSTEMONE_URLS": "http://127.0.0.1:7002"},
+                          http_get=lambda u, d=dev: {"status": "ok", "model": "x-vl", "device": d}, **fake({7002}, {7002: self.choice(0.9)}))
+            self.assertEqual(want, tos, dev)
+        answers = {9932: {**self.choice(0.6, "action"), "render_defect": {"type": "noul", "noul": 0.1}}, 9931: self.choice(0.9, "action")}
+        for p in (9931, 9932): answers[p]["action"].update(choice="none", probabilities={"none": 0.6, "wait": 0.4})
+        for kw, want in (({"timeout": 12.0}, [(9932, 12.0), (9931, 12.0)]), ({"timeout": 25.0}, [(9932, 25.0), (9931, 15.0)]), ({}, [(9932, 75.0), (9931, 15.0)])):
+            tos.clear()
+            models.systemone_client(**kw, **fake({9931, 9932}, answers)).evaluate({}, self.ACT, ["shot.png"])
+            self.assertEqual(want, tos, kw)
+        import modops_vision as vision
+        (img := self.root / "shot.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"\0" * 120)
+        real, tos[:] = models.systemone_client, []
+        listing = {"backends": [{"name": "piccolo-vl", "status": "AVAILABLE"}], "jobs": {"vision": ["piccolo-vl"]}}
+        with mock.patch.object(models, "systemone_client", lambda **k: real(**k, **fake({9932}, {9932: {"answer": {"type": "choice", "choice": "a", "probabilities": {"a": 0.9, "b": 0.1}, "confidence": 0.9}}}))):
+            vision.judge(img, "Q?", {"a": "A", "b": "B"}, "a", listing=listing, timeout=21.0)
+        self.assertEqual(1, len(tos))
+        self.assertTrue(0 < tos[0][1] <= 21.0 and tos[0][1] != 75.0, tos)
 
 
 class LauncherSourceTests(unittest.TestCase):
@@ -348,7 +514,7 @@ class LauncherSourceTests(unittest.TestCase):
             for raw in ("[]", '{"local_providers": null}', '{"extra_local_ports": [["bad", "vllm"]]}', '{"harnesses": 123}'):
                 bad_json = root / "bad-presets.json"
                 bad_json.write_text(raw, encoding="utf-8")
-                prov, harn, extra = models._load_presets(bad_json)
+                prov, harn, extra, _ = models._load_presets(bad_json)
                 self.assertEqual((["custom-local"], ["custom"], ()), (list(prov), list(harn), extra), raw)
             # Non-LLM open port (reachable, 0 models) is skipped instead of blindly registered
             cfg = root / "local-settings.json"

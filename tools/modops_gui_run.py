@@ -16,8 +16,7 @@ class Hooks:
     def __init__(self, *, now=time.monotonic, sleep=time.sleep, fetch_json=default_fetch_json, lease=None, launch=None, uia=None, terminate=None, read_text=None):
         self.now, self.sleep, self.fetch_json = now, sleep, fetch_json
         self.lease, self.launch, self.uia = lease or require_desktop_lease, launch, uia
-        self.terminate = terminate or (lambda pid: terminate_tree(pid, runner=subprocess.run))
-        self.read_text = read_text or _default_read_text
+        ((lambda __modops_v_19: setattr((self), 'terminate', __modops_v_19))(terminate or (lambda pid: terminate_tree(pid, runner=subprocess.run))), (lambda __modops_v_20: setattr((self), 'read_text', __modops_v_20))(read_text or _default_read_text))
 def comfy_idle(fetch_json, url=COMFY_QUEUE_URL):
     try: queue = fetch_json(url)
     except (OSError, ValueError): return True, "ComfyUI not reachable"
@@ -25,14 +24,12 @@ def comfy_idle(fetch_json, url=COMFY_QUEUE_URL):
     running, pending = queue.get("queue_running") or [], queue.get("queue_pending") or []
     return (False, f"ComfyUI busy: {len(running)} running, {len(pending)} pending") if (running or pending) else (True, "ComfyUI queue empty")
 def guard(hooks, label, *, idle_wait_seconds=0, poll_seconds=15):
-    hooks.lease(label)
-    deadline = hooks.now() + max(0, idle_wait_seconds)
+    (hooks.lease(label), deadline := (hooks.now() + max(0, idle_wait_seconds)))
     while True:
         idle, reason = comfy_idle(hooks.fetch_json)
         if idle: return reason
         if hooks.now() >= deadline: raise AutogenError(f"GPU_BUSY: {label}: {reason}")
-        hooks.sleep(poll_seconds)
-        hooks.lease(label)
+        (hooks.sleep(poll_seconds), hooks.lease(label))
 def _read_log_candidate(hooks, log_path):
     target = log_path() if callable(log_path) else log_path
     return '' if not target else '\n'.join((hooks.read_text(p) for p in target if p)) if isinstance(target, (list, tuple)) else hooks.read_text(target)
@@ -48,8 +45,7 @@ def wait_for_log(hooks, log_path, success, failure, deadline, *, poll_seconds=5,
             if dialog(): return "DIALOG"
         if hooks.now() >= deadline: return "TIMEOUT"
         hooks.sleep(poll_seconds)
-COMPLETION_DIALOGS = {t: {k: tuple(v) if k == "buttons" else v for k, v in manifest(t)["completion_dialog"].items()} for t in ("texgen", "dyndolod")}
-_UNSAFE_BUTTON = re.compile(r"(?i)zip|check log|restart|ignore|cancel|close")
+(COMPLETION_DIALOGS), (_UNSAFE_BUTTON) = ({t: {k: tuple(v) if k == "buttons" else v for k, v in manifest(t)["completion_dialog"].items()} for t in ("texgen", "dyndolod")}), (re.compile(r"(?i)zip|check log|restart|ignore|cancel|close"))
 def completion_button(tool, text):
     if not (spec := tool.get("completion_dialog")) or not text: return ""
     head, _, tail = str(text).partition(" [buttons: ")
@@ -104,8 +100,7 @@ def check_switches(tool):
         if not any(re.fullmatch(p, str(arg)) for p in allowed): raise AutogenError(f"UNSUPPORTED_SWITCH: {tool['label']}: {arg}")
 def check_final_log(hooks, tool, *, attempts=3, pause=2):
     if not (spec := tool.get("final_log")): return []
-    bad, fail = (re.compile(spec["errors"], re.M) if spec.get("errors") else None), (re.compile(tool["failure_regex"], re.M) if tool.get("failure_regex") else None)
-    missing = list(spec.get("required", ()))
+    (bad, fail), (missing) = ((re.compile(spec["errors"], re.M) if spec.get("errors") else None), (re.compile(tool["failure_regex"], re.M) if tool.get("failure_regex") else None)), (list(spec.get("required", ())))
     for i in range(attempts):
         text = _read_log_candidate(hooks, tool["log_path"])
         if (hit := (bad.search(text) if bad else None) or (fail.search(text) if fail else None)): raise AutogenError(f"LOG_ERROR: {tool['label']}: {hit.group(0).strip()[:300]}")
@@ -117,11 +112,9 @@ def run_gui_tool(hooks, tool, *, evidence_path):
     deadline, exit_wait = started + int(tool.get("timeout_seconds", 3600)), int(tool.get("exit_wait_seconds", 60))
     evidence, proc = {"tool": label, "status": "RUNNING", "args": list(tool.get("args", []))}, None
     try:
-        check_switches(tool)
-        evidence["guard"] = guard(hooks, label, idle_wait_seconds=int(tool.get("idle_wait_seconds", 0)))
+        (check_switches(tool), (lambda __modops_v_121: (evidence).__setitem__("guard", __modops_v_121))(guard(hooks, label, idle_wait_seconds=int(tool.get("idle_wait_seconds", 0)))))
         if hooks.launch is None: raise AutogenError(f"NO_LAUNCHER: {label}")
-        evidence["old_log"] = set_aside_old_log(tool.get("log_path"))
-        proc = hooks.launch(tool["exe"], list(tool.get("args", [])))
+        ((lambda __modops_v_123: (evidence).__setitem__("old_log", __modops_v_123))(set_aside_old_log(tool.get("log_path"))), proc := (hooks.launch(tool["exe"], list(tool.get("args", [])))))
         with mo2_dialog_guard(proc):
             base = {"process": tool.get("process", ""), "title_regex": tool.get("title_regex", ""), "timeout": int(tool.get("ui_timeout_seconds", 120))}
             if tool.get("error_pane"): base["error_pane"] = tool["error_pane"]
@@ -145,11 +138,9 @@ def run_gui_tool(hooks, tool, *, evidence_path):
             elif outcome != "SUCCESS": raise AutogenError(f"GENERATION_{outcome}: {label}")
             elif callable(probe) and (late := _try(lambda: probe(dict(base)) or '', '', Exception)): clicked = answer_completion(late)
             if not clicked:
-                hooks.lease(label + " finish")
-                run_ui(hooks, dict(base, steps=list(tool.get("finish_steps", []))), label + " finish")
+                (hooks.lease(label + " finish"), run_ui(hooks, dict(base, steps=list(tool.get("finish_steps", []))), label + " finish"))
             if callable(getattr(proc, "wait", None)) and not _wait_process_exit(proc, exit_wait):
-                hooks.terminate(proc.pid)
-                _wait_process_exit(proc, min(15, exit_wait))
+                (hooks.terminate(proc.pid), _wait_process_exit(proc, min(15, exit_wait)))
                 raise AutogenError(f"EXIT_TIMEOUT: {label}: process did not exit after finish")
             evidence["exit_code"] = code = proc.poll() if proc is not None else None
             if isinstance(code, int) and code != 0: raise AutogenError(f"TOOL_EXIT_CODE: {label}: {code}")
@@ -161,10 +152,8 @@ def run_gui_tool(hooks, tool, *, evidence_path):
         raise
     finally:
         if proc is not None and proc.poll() is None and evidence["status"] != "SUCCESS":
-            hooks.terminate(proc.pid)
-            _wait_process_exit(proc, exit_wait)
-        evidence["seconds"] = round(hooks.now() - started, 1)
-        _try(lambda: write_json(Path(evidence_path), evidence, indent=1), None, OSError)
+            (hooks.terminate(proc.pid), _wait_process_exit(proc, exit_wait))
+        ((lambda __modops_v_166: (evidence).__setitem__("seconds", __modops_v_166))(round(hooks.now() - started, 1)), _try(lambda: write_json(Path(evidence_path), evidence, indent=1), None, OSError))
 def _tree_hashes(root: Path): return {p.relative_to(root).as_posix(): hash_file(p) for p in sorted(root.rglob("*")) if p.is_file()}
 def install_output(ctx, snapshot, restore, produced: Path, mod_name: str, *, schema: str, fingerprint: str, extra=None, receipt_name=".modops-autogen.json"):
     if not produced.is_dir() or not any(p.is_file() for p in produced.rglob("*")): raise AutogenError(f"OUTPUT_EMPTY: {mod_name}")
@@ -173,12 +162,9 @@ def install_output(ctx, snapshot, restore, produced: Path, mod_name: str, *, sch
     snap, stage = snapshot(ctx, mods=[mod_name]), target.with_name(target.name + ".modops-new")
     with aside_owner(target):
         try:
-            shutil.rmtree(stage, ignore_errors=True)
-            shutil.copytree(produced, stage)
-            write_json(stage / receipt_name, {"schema": schema, "input_fingerprint": fingerprint, "files": files, **(extra or {})}, indent=1)
+            (shutil.rmtree(stage, ignore_errors=True), shutil.copytree(produced, stage), write_json(stage / receipt_name, {"schema": schema, "input_fingerprint": fingerprint, "files": files, **(extra or {})}, indent=1))
             if target.exists():
-                shutil.rmtree(old := target.with_name(target.name + ".modops-old"), ignore_errors=True)
-                os.replace(target, old)
+                (shutil.rmtree(old := target.with_name(target.name + ".modops-old"), ignore_errors=True), os.replace(target, old))
                 try: os.replace(stage, target)
                 except OSError:
                     os.replace(old, target)
@@ -186,8 +172,7 @@ def install_output(ctx, snapshot, restore, produced: Path, mod_name: str, *, sch
                 shutil.rmtree(old, ignore_errors=True)
             else: os.replace(stage, target)
         except BaseException:
-            shutil.rmtree(stage, ignore_errors=True)
-            restore(snap)
+            (shutil.rmtree(stage, ignore_errors=True), restore(snap))
             raise
     return {"mod": mod_name, "files": len(files), "snapshot": str(snap)}
 def read_state(path: Path): return v if isinstance(v := read_json_or(path, {}, encoding="utf-8"), dict) else {}

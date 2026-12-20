@@ -1,4 +1,4 @@
-"""Pillar 4: executable proofs of the project invariants (INV1-INV14), see docs/INVARIANTS.md."""
+"""Pillar 4: executable proofs of the project invariants (INV1-INV17)."""
 from __future__ import annotations
 import ast, contextlib, functools, hashlib, io, inspect, itertools, json, os, random, struct, subprocess, sys, tempfile, time, unittest, zipfile
 from pathlib import Path
@@ -7,7 +7,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixture import ROOT, modops
-import modops_audit as audit, modops_hostlock as hl, modops_lod as lod, modops_nexus_api as nx, modops_size as size
+import modops_audit as audit, modops_autodebug as ad, modops_hostlock as hl, modops_lod as lod, modops_nexus_api as nx, modops_size as size
 import modops_sort as sort, modops_stability as st, modops_translate as tr, modops_vfs_engine as vfs
 import test_property_bug_regressions as _p, test_smoke_translate as ts
 from _helpers import group, plugin_bytes, record, sub, z
@@ -373,7 +373,7 @@ class INV13VfsGenderSupersessionAndDedupSoundness(unittest.TestCase):
             "2B Dodge": {DAR + "900/_conditions.txt": 'IsActorBase("Skyrim.esm" | 0x7)', DAR + "900/dodge.hkx": ""}}
     SAFE = {"Girly Animation": {"female/mt_idle.hkx": ""}, "Feminize - Crafting": {DAR + "50/_conditions.txt": "IsFemale() AND\nIsInFaction(x)", DAR + "50/craft.hkx": ""},
             "Girly DAR Walk": {DAR + "60/_conditions.txt": "ISFEMALE()", DAR + "60/walk.hkx": ""}, "Female Combat OAR": {"OpenAnimationReplacer/F/config.json": '{"conditions":[{"condition":"IsFemale"}]}', "OpenAnimationReplacer/F/a.hkx": ""},
-            "Female Preset OAR": {"OpenAnimationReplacer/P/config.json": '{"conditionPresets":[]}', "OpenAnimationReplacer/P/b.hkx": ""}, "Pretty Sit Idles Oar": {"Female/sit.hkx": "", "Male/sit.hkx": ""},
+            "Female Preset OAR": {"OpenAnimationReplacer/P/config.json": '{"conditionPresets":[{"name":"Fem"}]}', "OpenAnimationReplacer/P/b.hkx": ""}, "Pretty Sit Idles Oar": {"Female/sit.hkx": "", "Male/sit.hkx": ""},
             "Unisex Pretty Combat Animations": {"1hm_idle.hkx": ""}}
     DROP, KEEP = "Animals Report No Crime - SkyPatcher", "SkyPatcher - NARC Remade - No Animals Report Crimes"
     def test_guard_disables_exactly_the_leaking_superseded_and_duplicate_mods_idempotently(self):
@@ -440,6 +440,52 @@ class INV14ScandirWalkOracleAndHeaderCacheCoherence(unittest.TestCase):
                 os.utime(p, ns=(ns, ns))
                 with self.subTest(seed=SEED, i=i): self.assertEqual(((len(hdr), flags), (len(hdr), flags)), (st._read_header(p), st._read_header(p)))
             self.assertTrue(st._HEADER_CACHE)  # the cache was warm throughout
+
+
+class INV15VfsDisabledModlistExclusionSoundness(unittest.TestCase):
+    def test_texture_qa_owners_equal_the_active_vfs_projection_for_all_27_states(self):
+        mods = ("Alpha", "Beta", "Gamma")
+        for states in itertools.product(("on", "off", "absent"), repeat=3):
+            with tempfile.TemporaryDirectory() as d:
+                ctx = SimpleNamespace(game=Path(d), mo2=Path(d), profile_dir=Path(d) / "p")
+                (Path(d) / "Data").mkdir(), ctx.profile_dir.mkdir()
+                for m in mods:
+                    for rel, raw in ((f"meshes/{m}.nif", _p.NIF(f"textures\\x\\{m}.dds")), ("meshes/shared.nif", _p.NIF(f"textures\\x\\{m}.dds")), ("textures/x/shared.dds", b"DDS ")):
+                        (f := Path(d) / "mods" / m / rel).parent.mkdir(parents=True, exist_ok=True), f.write_bytes(raw)
+                (ctx.profile_dir / "modlist.txt").write_text("".join(f"{'+' if s == 'on' else '-'}{m}\n" for m, s in zip(mods, states) if s != "absent"), encoding="utf-8")
+                rep = vfs.texture_qa(ctx, [{"name": m, "enabled": True} for m in mods], cache_path=Path(d) / "c.json")
+                active = [m for m, s in zip(mods, states) if s == "on"] + [m for m, s in zip(mods, states) if s == "absent"]
+                with self.subTest(states=states):
+                    self.assertEqual(set(active), {r["mod"] for r in rep["rows"]})
+                    self.assertEqual(active[:1], [r["mod"] for r in rep["rows"] if r["mesh"] == "meshes/shared.nif"])
+
+
+class INV16StepIndexedFomodLockBijection(unittest.TestCase):
+    def test_four_lock_pairs_map_one_to_one_and_receipts_match_only_their_own_multiset(self):
+        pairs, got = list(itertools.product(("日本語", "English"), ("Default", "No Low beams"))), {}
+        with tempfile.TemporaryDirectory() as d, contextlib.redirect_stdout(io.StringIO()):
+            for pair in pairs: got[pair] = _p.fomod_run(d, {"fomod_locks": {"1:2": _p.fomod_locks(pair)}})
+        self.assertEqual({pair: [f"{_p.LANG} / {c}" for c in pair] for pair in pairs}, got)
+        for want, seen in itertools.product(pairs, pairs):
+            exp = modops.install_rule_inputs({"fomod_locks": {"1:2": _p.fomod_locks(want)}}, {"name": "Lang", "modid": 1, "fileid": 2})
+            with self.subTest(want=want, seen=seen): self.assertIs(want == seen, modops.install_rule_inputs_current({"install_rule_inputs": {}, "fomod": got[seen]}, exp))
+        exp = modops.install_rule_inputs({"fomod_locks": {"1:2": _p.fomod_locks(("English", "Default"))}}, {"name": "Lang", "modid": 1, "fileid": 2})
+        self.assertFalse(modops.install_rule_inputs_current({"install_rule_inputs": {}, "fomod": [f"{_p.LANG} / Default", f"{_p.LANG} / English"]}, exp))
+
+
+class INV17DecisionArbitrationSafetyEnvelope(unittest.TestCase):
+    OUTCOMES = {"valid_high_conf": ("m0", 0.9), "valid_low_conf": ("m0", 0.6), "none_choice": ("none", 0.99), "out_of_domain_choice": ("Evil.esp", 0.99), "exception": None,
+                "bool_conf": ("m0", True), "over_unit_conf": ("m0", 1.5)}
+    def test_model_never_invents_overrides_or_escapes_the_candidate_set(self):
+        r = random.Random(f"{SEED}:INV17")
+        for det, (outcome, ans) in itertools.product(range(4), self.OUTCOMES.items()):
+            names, prov, tri, dlg = _p.culprit_world(r, det)
+            fn = lambda *a, **k: {"ok": True, "answers": {"culprit": {"choice": ans[0], "confidence": ans[1]}}} if ans else 1 / 0
+            with mock.patch.object(ad, "_providers", return_value=prov), mock.patch.object(ad, "_active_plugin_names", return_value=[]):
+                got = ad.select_evidence_culprit(None, tri, dialog_dlls=dlg, decision_fn=fn)
+            with self.subTest(det=det, outcome=outcome):
+                if len(names) < 2: self.assertEqual(names[0] if names else "unknown", got)
+                else: self.assertTrue(got in {*names, "unknown"} and (got != "unknown") == (outcome == "valid_high_conf"))
 
 
 if __name__ == "__main__":

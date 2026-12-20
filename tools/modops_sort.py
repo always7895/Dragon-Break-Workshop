@@ -1,8 +1,11 @@
 """Deterministic topological MO2 load ordering with the Python standard library."""
-import re, struct, zlib
+import json, re, struct, time, zlib
 from pathlib import Path
-_PLUGIN_EXTS = (".esp", ".esm", ".esl")
+_PLUGIN_EXTS, _SHAPE_CACHE = (".esp", ".esm", ".esl"), {}
 def _promotion_shape(path):
+    p = Path(path)
+    st = p.stat()
+    if (key := (str(p), st.st_mtime_ns, st.st_size)) in _SHAPE_CACHE: return _SHAPE_CACHE[key]
     from modops_conflicts import COMPRESSED, decompress_record, iter_records, iter_subrecords, read_tes4
     from modops_translate import _open_plugin
     def walk(mm, size):
@@ -29,7 +32,11 @@ def _promotion_shape(path):
         drain()
         if ends: raise ValueError("unclosed group")
         return masters, header["flags"], result
-    return _open_plugin(path, walk)
+    shape = _open_plugin(p, walk)
+    if time.time_ns() - st.st_mtime_ns > 2_000_000_000:  # a file still being written may change within the mtime tick
+        if len(_SHAPE_CACHE) >= 2048: _SHAPE_CACHE.clear()
+        _SHAPE_CACHE[key] = shape
+    return shape
 def _promotion_proof(base, translation):
     from modops_translate import RECORD_SUBRECORDS
     unambiguous = frozenset(("FULL", "DESC", "SHRT", "ITXT"))
@@ -188,7 +195,7 @@ def cht_new_unsafe_winners(ctx, proposed_high_first, disabled, fit_rows):
     from modops_conflicts import ordered_mods, plugin_paths
     from modops_translate import GAME_LABEL
     dis = {n.casefold() for n in disabled}
-    old = plugin_paths(ctx.mo2, ctx.game, ordered_mods(ctx.profile_dir))
+    old = plugin_paths(ctx.mo2, ctx.game, list(ordered_mods(ctx.profile_dir)))
     proposed = plugin_paths(ctx.mo2, ctx.game, [n for n in reversed(list(proposed_high_first)) if n.casefold() not in dis])
     unsafe = []
     for row in fit_rows:
@@ -222,8 +229,16 @@ def _paper_map(root, top):
     lod, tex = root / "meshes/terrain/tamriel", root / "textures/terrain/tamriel"
     if any(n.startswith("fwmf") and n.endswith(".ini") for n in top) or any((tex / n).is_file() for n in ("skyrim.dds", "back.dds")): return True
     return (lod / "tamriel.32.0.0.btr").is_file() and not any(any(lod.glob(f"tamriel.{n}.*.btr")) for n in (4, 8, 16))
-_SUPERSEDED, _ADDON = re.compile(r"\(\s*super[sc]eded\s*\)", re.I), re.compile(r"\b(?:patch|patches|addon)\b", re.I)
-_FEM = re.compile(r"\b(?:princess horse riding|sidesaddle|pretty (?:combat|jump) animations|2b dodge|female|feminine|girly)\b", re.I)
+_SUPERSEDED = re.compile(r"[\[(]\s*(?:super[sc]eded|outdated|deprecated|obsolete|old(?: version)?|redundant)\s*[\])]", re.I)
+_ADDON, _UPGRADE_CHAINS = re.compile(r"\b(?:patch|patches|addon)\b", re.I), None
+def _upgrade_chains():  # (legacy_rx, successor_rx) from config/renewal-slots.json, loaded once
+    global _UPGRADE_CHAINS
+    if _UPGRADE_CHAINS is None:
+        try: _UPGRADE_CHAINS = tuple((re.compile(c["legacy"], re.I), re.compile(c["successor"], re.I)) for c in json.loads(
+            (Path(__file__).resolve().parents[1] / "config" / "renewal-slots.json").read_text(encoding="utf-8-sig")).get("upgrade_chains", ()))
+        except (OSError, ValueError, KeyError, TypeError, re.error): _UPGRADE_CHAINS = ()
+    return _UPGRADE_CHAINS
+_FEM = re.compile(r"\b(?:princess horse riding|sidesaddle|pretty (?:combat|jump) animations|2b dodge|female|feminine|girly|wom[ae]n|ladies|kunoichi|valkyrie|catwalk|high\s*heels?)\b", re.I)
 _DUPES = {"animals report no crime - skypatcher": "skypatcher - narc remade - no animals report crimes"}
 _TOOL_EXES = frozenset(("bethini.exe", "facefxwrapper.exe", "sse nif optimizer.exe", "sseedit.exe", "sseedit64.exe", "sseeditquickautoclean.exe"))
 _OBSOLETE_TEX = re.compile(r"^(?:skyrim 20(?:1[789]|20)|skyrim 202x downscale|skyrim hd(?: se| - 2k)?|tamriel retextured|optimized sse textures)\b|\(\s*legacy\s*\)", re.I)
@@ -232,12 +247,25 @@ def _subject(name): return set(re.findall(r"[a-z]+", _SUPERSEDED.sub("", name).c
 def _read_low(p):
     try: return p.read_bytes().decode("utf-8", "replace").casefold()
     except OSError: return ""
-def _female_leak(anim):  # loose .hkx outside female/male/OAR/DAR, or DAR without IsFemale
-    if not anim.is_dir(): return False
-    files = [(p, [s.casefold() for s in p.relative_to(anim).parts]) for p in anim.rglob("*") if p.is_file()]
-    hkx, dar = [s for _, s in files if s[-1].endswith(".hkx")], [_read_low(p) for p, s in files if s[0] == "dynamicanimationreplacer" and s[-1] == "_conditions.txt"]
-    if any(s[0] not in ("female", "male", "openanimationreplacer", "dynamicanimationreplacer") for s in hkx): return True
-    return bool(dar) and any(s[0] == "dynamicanimationreplacer" and "female" not in s for s in hkx) and not any("isfemale" in t for t in dar)
+def _oar_fem(p):  # an OAR config.json gating on IsFemale directly or through a non-empty condition preset
+    if not (raw := _read_low(p)): return False
+    try: doc = json.loads(raw)
+    except ValueError: return "isfemale" in raw
+    cj = json.dumps(doc.get("conditions")) if isinstance(doc, dict) else ""
+    return isinstance(doc, dict) and bool(doc.get("conditionpresets") or "isfemale" in cj or '"condition": "preset"' in cj)
+def _hkx_leak(base):  # .hkx males can play: loose outside female/male, or DAR/OAR conditions without IsFemale
+    if not base.is_dir(): return False
+    for p, s in ((p, [s.casefold() for s in p.relative_to(base).parts]) for p in base.rglob("*") if p.is_file()):
+        if not s[-1].endswith(".hkx") or "female" in s: continue
+        if (k := next((i for i, t in enumerate(s) if t in ("openanimationreplacer", "dynamicanimationreplacer")), None)) is None:
+            if "male" not in s[:-1]: return True
+        elif s[k][0] == "d":  # only this file's own DAR ancestors, never a sibling condition folder
+            if (c := "".join(_read_low(d / "_conditions.txt") for d in p.parents[:len(s) - k - 1])) and "isfemale" not in c: return True
+        elif (cfgs := [d / "config.json" for d in p.parents[:len(s) - k - 1] if (d / "config.json").is_file()]) and not any(_oar_fem(c) for c in cfgs): return True
+    return False
+def _female_leak(anim):  # a character/animations folder, or a mod root (character animations plus horse/mount)
+    if (anim.name.casefold(), anim.parent.name.casefold()) == ("animations", "character"): return _hkx_leak(anim)
+    return any(_hkx_leak(anim / "meshes/actors" / s) for s in ("character/animations", "horse"))
 def vfs_ui_map_guard(mo2_dir, available_high_first, disabled=(), *, extra_plugins=()):
     """Disable orphan/broken UI and map mods, superseded or duplicate mods and female animations leaking to males;
     put reskins above their base. Returns (order, {mod: reason}, moves), highest priority first."""
@@ -256,12 +284,14 @@ def vfs_ui_map_guard(mo2_dir, available_high_first, disabled=(), *, extra_plugin
     if "fwmf.esp" not in plugins: off.update({n: "ORPHAN_PAPER_MAP" for n in enabled if not guarded(n) and _paper_map(mods_dir / n, tops[n])})
     sup = [n for n in live() if _SUPERSEDED.search(n)]
     off.update({n: "SUPERSEDED_MOD" for n in sup if not guarded(n) and _subject(n) and any(_subject(n) <= _subject(o) for o in live() if o not in sup and not _ADDON.search(o))})
-    off.update({n: "FEMALE_ANIM_SHARED_LEAK" for n in live() if not guarded(n) and _FEM.search(n) and not re.search(r"\b(?:male|unisex)\b", n, re.I) and _female_leak(mods_dir / n / "meshes/actors/character/animations")})
+    off.update({n: "FEMALE_ANIM_SHARED_LEAK" for n in live() if not guarded(n) and _FEM.search(n) and not re.search(r"\b(?:male|unisex)\b", n, re.I) and _female_leak(mods_dir / n)})
     lk = {n.casefold(): n for n in live()}
     off.update({lk[d]: "DUPLICATE_EXCLUSIVE_MOD" for d, k in _DUPES.items() if d in lk and k in lk})
     bare = lambda n: not guarded(n) and not any(t == "skse" or t.endswith((".bsa", *_PLUGIN_EXTS)) for t in tops[n])
     off.update({n: "STANDALONE_TOOL_MOD" for n in live() if bare(n) and tops[n] & _TOOL_EXES})
     if any(_MODERN_TEX.search(o) and not (bare(o) and _OBSOLETE_TEX.search(o)) for o in live()): off.update({n: "OBSOLETE_DOWNSCALE_PACK" for n in live() if bare(n) and _OBSOLETE_TEX.search(n)})
+    for lx, sx in _upgrade_chains():  # after specific reasons: only a real base successor (never an addon/CHT/legacy pack) retires the legacy mod
+        if any(sx.search(o) and not (lx.search(o) or _ADDON.search(o) or _UI_CHT.search(o) or _SUPERSEDED.search(o) or _OBSOLETE_TEX.search(o)) for o in live()): off.update({n: "SUPERSEDED_BY_UPGRADE_CHAIN" for n in live() if not guarded(n) and lx.search(n)})
     swf = {n: {rel: _swf_skyui_state(p) for rel, p in ui[n].items() if rel.startswith("interface/") and rel.endswith(".swf")} for n in live()}
     off.update({n: "CORRUPT_SWF" for n in live() if not guarded(n) and "corrupt" in swf[n].values()})
     core, names = {f"interface/{n}" for n in CORE_SKYUI_SWFS}, live()

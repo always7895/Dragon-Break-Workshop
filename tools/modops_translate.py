@@ -8,7 +8,7 @@ from modops_conflicts import PluginError, effective_load_order, iter_records, it
 from modops_contracts_leaf import KANA as _KANA, TAG as _TAG, has_hangul
 from modops_decision_engine import tes4_bytes as _tes4_bytes
 from modops_lstring import (_body as _record_body, _child, _sub_bytes as _encode_sub, build_table as _build_strings_table, encode_entry as _encode_strings_entry, string_spans as _lstring_spans, table_kind as strings_kind)
-from modops_lz4 import _lz4_block, _lz4_decode
+from modops_vfs_engine import _lz4_block, _lz4_decode
 import modops_owner_terms as owner_terms, modops_s2twp as s2twp
 from modops_shared import active_plugins_list, atomic_replace_bytes, hash_file, read_json_or, sha256_bytes, sha256_json
 CLASSES, SAMPLE_LIMIT, GAME_LABEL, SCHEMA = ("CHT", "CHS", "EN", "OTHER", "ID", "JA"), 20, "(game Data)", "modops.translate.v1"

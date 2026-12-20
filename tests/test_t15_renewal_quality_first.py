@@ -1,10 +1,11 @@
 """T15: quality-first renewal policy, upgrade_chains supersession and hardened ReDoS-safe exclude patterns."""
 from pathlib import Path
-import json, re, sys, time, unittest
+import json, re, sys, tempfile, time, unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixture import FakeMO2, ROOT
 
+import modops_sort as sort
 import modops_sources as src
 
 CFG = src._slots_cfg()
@@ -81,6 +82,7 @@ class Supersession(unittest.TestCase):
         off = src._excl(CFG, [{"name": "Lux", "enabled": False}])  # a disabled successor proves nothing
         self.assertFalse(any(p.search("Relighting Skyrim SSE") for p in off))
         self.assertEqual(len(EXCL), len(src._excl(CFG, [])))
+        self.assertEqual(len(EXCL), len(src._excl(CFG, [{"name": "Lux - Translation"}, {"name": "Open Animation Replacer - Patch"}])))  # addon/CHT never proves a successor
 
     def test_curated_slot_prefers_the_stronger_successor(self):
         slot = next(s for s in CFG["slots"] if s["slot_id"] == "animation-replacer")
@@ -116,6 +118,60 @@ class QualityFirst(FakeMO2, unittest.TestCase):
         for body in ({"winner": {}, "presets": [{"status": "PASS", "vistas": vis(70.0)}]}, {"winner": {"name": "high"}, "presets": [{"name": "high", "status": "PASS", "vistas": vis(True)}]}):
             (self.ctx.profile_dir / "modops-c1.json").write_text(json.dumps(body), encoding="utf-8")
             self.assertIsNone(src._c1_fps(self.ctx))  # an unnamed winner matches nothing; a bool is not an fps
+
+
+class AllCategoryRenewal(FakeMO2, unittest.TestCase):
+    TEX, GP, Q, AU = (sort.CATEGORIES[i] for i in (3, 8, 9, 10))
+
+    def test_every_category_has_renewal_coverage(self):
+        for c in sort.CATEGORIES[:12]:
+            self.assertTrue(any(sl["category"] == c and any(k.get("supersedes") for k in sl["known_candidates"]) for sl in CFG["slots"]), c)
+        self.catalog([])
+        cov = src.discover_renewal_spec(self.ctx, slots_path=ROOT / "config" / "renewal-slots.json")["category_coverage"]
+        self.assertEqual(list(sort.CATEGORIES), list(cov))
+        self.assertEqual([], [c for c, v in cov.items() if not (v["slots"] or v["pipeline_auto_renew"])])
+        self.assertEqual([], [c for c, v in cov.items() if not v["stale_capable"] and c != "Generated"])
+
+    def test_round_robin_stale_discovery_never_starves_a_category(self):
+        ents = [self.entry(f"Tex {i}", kind="nexus", modid=500 + i, category=self.TEX, file_date_epoch=1 + i) for i in range(8)]
+        ents += [self.entry(n, kind="nexus", modid=m, category=c, file_date_epoch=100) for n, m, c in (("Gp", 601, self.GP), ("Qs", 602, self.Q), ("Au", 603, self.AU))]
+        self.catalog(ents)
+        spec = src.discover_renewal_spec(self.ctx, discover=True, save_mode="clean_save", slots_path=ROOT / "config" / "renewal-slots.json",
+                                         query_fn=lambda *_a, **_k: {"mods": {"nodes": []}}, files_fn=lambda *_a, **_k: [], contents_fn=lambda *_a, **_k: [])
+        self.assertEqual({"stale-500", "stale-501", "stale-502", "stale-601", "stale-602", "stale-603"}, {k for k in spec["slots"] if k.startswith("stale-")})
+
+    def test_mirrored_nexus_and_direct_entries_get_mirror_updates(self):
+        rel = lambda tag, *names: {"tag_name": tag, "assets": [{"name": n, "digest": "sha256:" + "ef" * 32,
+                                   "browser_download_url": f"https://github.com/o/gh/releases/download/{tag}/{n}"} for n in names]}
+        mir = [{"name": "Gh Mod", "modid": 7, "kind": "github", "repo": "o/gh"}]
+        e = {"name": "Gh Mod", "kind": "nexus", "modid": 7, "version": "1.0"}
+        obs = src.check_mirror_updates([e, {**e, "kind": "direct"}], mirrors=mir, github_fn=lambda _r: rel("v1.4", "gh-1.4.7z"))
+        self.assertEqual([("github", "1.0", "v1.4", "ef" * 32)] * 2, [(o["source"], o["installed"], o["available"], o["mirror"]["sha256"]) for o in obs])
+        self.assertEqual([], src.check_mirror_updates([e], mirrors=mir, github_fn=lambda _r: rel("v1.0", "gh-1.0.7z")))  # not newer
+        self.assertEqual([], src.check_mirror_updates([{**e, "modid": 8}], mirrors=mir, github_fn=lambda _r: rel("v9", "gh-9.7z")))  # no mirror
+        gh = {"name": "Gh Mod", "kind": "github", "repo": "o/gh", "version": "1.0"}  # run_update covers github via detect_updates
+        self.assertEqual([], src.check_mirror_updates([gh], mirrors=[], github_fn=lambda _r: rel("v1.4", "gh-1.4.7z")))
+
+class VfsSupersession(unittest.TestCase):
+    PAIRS = (("Cool Mod (Old Version)", "Cool Mod", "SUPERSEDED_MOD"), ("Fancy Hair [Deprecated]", "Fancy Hair SE", "SUPERSEDED_MOD"),
+             ("Rocks (Outdated)", "Rocks Remastered", "SUPERSEDED_MOD"), ("Dynamic Animation Replacer", "Open Animation Replacer", "SUPERSEDED_BY_UPGRADE_CHAIN"),
+             ("Enhanced Lights and FX", "Lux", "SUPERSEDED_BY_UPGRADE_CHAIN"), ("Skyrim Flora Overhaul SE", "Happy Little Trees", "SUPERSEDED_BY_UPGRADE_CHAIN"),
+             ("Amazing Follower Tweaks SE", "Nether's Follower Framework", "SUPERSEDED_BY_UPGRADE_CHAIN"))
+
+    def guard(self, names):
+        with tempfile.TemporaryDirectory() as d:
+            for n in names: (Path(d) / "mods" / n).mkdir(parents=True)
+            return sort.vfs_ui_map_guard(d, list(names))[1]
+
+    def test_legacy_mods_retire_only_when_a_successor_is_active(self):
+        self.assertEqual({old: why for old, _new, why in self.PAIRS}, self.guard([n for p in self.PAIRS for n in p[:2]]))
+        self.assertEqual({}, self.guard([old for old, _new, _why in self.PAIRS]))
+        self.assertEqual({}, self.guard(["Immersive Citizens - AI Overhaul SE"]))  # a legacy name matching its own successor pattern retires nothing
+        elfx, alla, chain = "Enhanced Lights and FX", "Automated Leveled List Addition", "SUPERSEDED_BY_UPGRADE_CHAIN"
+        for names, want in ((["Immersive Citizens - AI Overhaul SE", "CHT - Immersive Citizens - AI Overhaul SE"], {}), ([elfx, "Lux Via"], {}),
+                            ([elfx, "JK's Skyrim - Lux Patch"], {}), ([elfx, "Lux"], {elfx: chain}), ([alla, "SkyPatcher - NARC Remade"], {}),
+                            ([alla, "SkyPatcher 8.0.1"], {alla: chain}), (["Dynamic Animation Replacer", "[CHT] Open Animation Replacer"], {})):
+            with self.subTest(names=names): self.assertEqual(want, self.guard(names))  # patches, CHT overlays and consumer packs are not successors
 
 
 if __name__ == "__main__":

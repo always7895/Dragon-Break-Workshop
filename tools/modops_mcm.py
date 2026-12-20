@@ -6,9 +6,8 @@ from pathlib import Path
 from types import SimpleNamespace
 import modops_stability as _stab
 from modops_shared import atomic_replace_bytes, enabled_mods as _shared_enabled_mods, read_json_or, sha256_bytes, write_json
-from modops_tool_engine import need
-from modops_config_engine import surface
-MOD_NAME, RECEIPT, SCHEMA, OVERWRITE_ADOPTION_CAP, OVERWRITE_SNAPSHOT_SCHEMA, AUDIT_FILE, AUDIT_SCHEMA = (surface("mcm_helper_settings")[k] for k in ("mod_name", "receipt", "receipt_schema", "overwrite_adoption_cap", "overwrite_snapshot_schema", "audit_file", "audit_schema"))
+from modops_tool_engine import manifest, need
+MOD_NAME, RECEIPT, SCHEMA, OVERWRITE_ADOPTION_CAP, OVERWRITE_SNAPSHOT_SCHEMA, AUDIT_FILE, AUDIT_SCHEMA = (manifest("mcm_helper_settings", "settings-surface")[k] for k in ("mod_name", "receipt", "receipt_schema", "overwrite_adoption_cap", "overwrite_snapshot_schema", "audit_file", "audit_schema"))
 BUNDLED_SCHEMAS = Path(__file__).resolve().parent.parent / "config" / "mcm-bundled-schemas.json"
 PRESET_ID = re.compile(r"[A-Za-z0-9_ .-]+")
 class MCMPresetError(Exception): pass

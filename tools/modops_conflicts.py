@@ -1,4 +1,5 @@
 """Offline MO2 conflicts and the shared TES4/GRUP/subrecord walkers."""
+import os
 from collections import defaultdict
 from pathlib import Path
 from modops_shared import hash_file
@@ -32,8 +33,16 @@ def scan_files(mods, ordered, expected_winners=None):
     seen = defaultdict(list)
     for name in ordered:
         if not (folder := mods / name).is_dir(): continue
-        for path in folder.rglob("*"):
-            if not path.is_symlink() and path.is_file() and (rel := path.relative_to(folder).as_posix()) not in (".modops-install.json", ".modops-generate.json"): seen[rel.casefold()].append((name, rel))
+        stack = [(str(folder), "")]
+        while stack:
+            top, prefix = stack.pop()
+            try:
+                with os.scandir(top) as it: items = sorted(it, key=lambda e: e.name)
+            except OSError: continue
+            for e in items:
+                if e.is_symlink(): continue
+                if e.is_dir(): stack.append((e.path, f"{prefix}{e.name}/"))
+                elif e.is_file() and (rel := f"{prefix}{e.name}") not in (".modops-install.json", ".modops-generate.json"): seen[rel.casefold()].append((name, rel))
     conflicts = []
     for key, owners in sorted(seen.items()):
         if len(distinct := list(dict.fromkeys(n for n, _ in owners))) < 2: continue

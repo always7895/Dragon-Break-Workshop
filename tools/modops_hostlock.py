@@ -1,13 +1,13 @@
 """Host lock: one heavy job at a time on this PC (suites, CI, go, game launches)."""
 from __future__ import annotations
-import argparse, ctypes, csv, hashlib, io, json, os, secrets, shutil, subprocess, sys, tempfile, time, urllib.error, urllib.parse, urllib.request
+import argparse, ctypes, csv, hashlib, io, json, os, re, secrets, shutil, subprocess, sys, tempfile, time, urllib.error, urllib.parse, urllib.request
 from contextlib import contextmanager, suppress
 from ctypes import wintypes
 from pathlib import Path
 from modops_hardware import query_dxgi_vram_usage
 from modops_shared import owner_gone, owner_record, read_json_or, run_hidden, terminate_tree, wapi
 TOKEN_ENV, LOCK_ENV = "DBW_HOST_LOCK_TOKEN", "MODOPS_HOST_LOCK"
-LLM_NAMES = frozenset({"abyss", "llama-server", "delta-inference"})
+LLM_NAMES = frozenset({"abyss", "basalt", "llama-server", "delta-inference", "vllm", "sglang"})
 RAM_MIN_BYTES, VRAM_MIN_MIB = 64 * 1024 ** 3, 24 * 1024
 COMFY_BUSY_WAIT_S, COMFY_BUSY_RETRY_S, LLM_RECLAIM_WAIT_S = 6 * 3600, 300, 30
 class HostLockError(RuntimeError): pass
@@ -75,15 +75,23 @@ def _tasklist_csv() -> str:
             return buf.getvalue()
         except Exception: pass
     return run_hidden(["tasklist", "/FO", "CSV", "/NH"], timeout=30).stdout
+CPU_LLM = re.compile(r"(?i)(?:(?:-ngl|--n-gpu-layers)\s+0\b|nemotron-decision|piccolo_vl_server)")
+def _cpu_only_llm_pids(pids) -> set[int]:  # 0-VRAM CPU System One servers among pids, by command line; empty when unknown
+    if not pids or os.name != "nt": return set()
+    query = "Get-CimInstance Win32_Process -Filter '" + " OR ".join(f"ProcessId={int(p)}" for p in pids) + "' | ForEach-Object { '' + $_.ProcessId + ' ' + $_.CommandLine }"
+    try: out = run_hidden(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", query], timeout=30).stdout or ""
+    except Exception: return set()
+    return {int(f[0]) for f in (line.split(None, 1) for line in out.splitlines()) if len(f) == 2 and f[0].isdigit() and CPU_LLM.search(f[1])}
 def stop_llm_servers() -> list[int]:
     listing = _tasklist_csv()
     pids = llm_pids_from_tasklist(listing)
+    keep = _cpu_only_llm_pids(pids)  # GPU servers go before Skyrim; CPU-only System One servers keep running
     if any(len(r) >= 2 and r[0].rsplit(".", 1)[0].casefold() == "abyss" and r[1].isdigit() for r in csv.reader(io.StringIO(listing))):
         stop_abyss()
         remaining = llm_pids_from_tasklist(_tasklist_csv())
     else: remaining = pids
-    for pid in remaining: terminate_tree(pid, timeout=30)
-    return pids
+    for pid in (p for p in remaining if p not in keep): terminate_tree(pid, timeout=30)
+    return [p for p in pids if p not in keep]
 class _MemoryStatus(ctypes.Structure):
     _fields_ = [("length", wintypes.DWORD), ("load", wintypes.DWORD), ("total_phys", ctypes.c_uint64), ("avail_phys", ctypes.c_uint64), ("total_page", ctypes.c_uint64), ("avail_page", ctypes.c_uint64), ("total_virtual", ctypes.c_uint64), ("avail_virtual", ctypes.c_uint64), ("avail_extended", ctypes.c_uint64)]
 def free_ram_bytes() -> int:

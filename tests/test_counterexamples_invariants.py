@@ -1,7 +1,7 @@
 """Executable counterexample and invariant suite (CE-1..CE-10 / INV-1..INV-9)."""
 from __future__ import annotations
 
-import ast, configparser, contextlib, errno, hashlib, importlib, inspect, io, json, os
+import ast, configparser, contextlib, errno, hashlib, importlib, inspect, io, json, os, re
 from pathlib import Path
 import random, subprocess, sys, tempfile, tokenize, unicodedata, unittest
 from unittest import mock
@@ -26,6 +26,18 @@ from test_t8a_combat_qa import Clock as CombatClock, World as CombatWorld
 _CHOICES = {"a": "Choice A", "b": "Choice B"}
 _OK_ANS = {"ok": True, "answer": {"choice": "a", "confidence": 0.95, "reason": "ok"}}
 _QUOTA_ANS = {"ok": False, "status": "QUOTA_EXHAUSTED", "error": "QUOTA_EXHAUSTED"}
+
+def audit_markdown_hygiene(text: str) -> list[str]:
+    """Violation codes for stale context-rot claims in agent/doc markdown."""
+    checks = (("STALE_COMMIT_SHA", re.search(r"\be5b1817f[0-9a-f]*\b", text, re.I)), ("STALE_WORKTREE_PATH", "wt-P8-R22" in text),
+              ("STALE_M1_LOC_CAP", re.search(r"\b(?:32,500|32,497|38,913|71,410)\b", text)),
+              ("STALE_VERIFIED_TIER_1000", re.search(r"tiers above 1,?000 remain unverified", text, re.I)), ("CR_LINE_ENDING", "\r" in text),
+              ("PRIVATE_PATH", _PRIVATE_PATH.search(text)))
+    return [code for code, hit in checks if hit]
+
+_PRIVATE_PATH = re.compile(r"(?i)[a-z]:[\\/]{1,2}users[\\/]{1,2}(?!public\b|<|%|\*)[a-z0-9._-]+|(?<![a-z0-9_:])/(?:users|home)/(?!shared/|public/|<|\*)[a-z0-9._-]+/")
+# shortcut: user-path hits in files outside this suite's owner, keyed by path with a count ceiling; drop each entry once its file is scrubbed
+_PRIVATE_PATH_BASELINE = {"tests/test_cht_v140_engine.py": 1, "tests/test_fresh_bootstrap.py": 6, "tests/test_m2_swap_preflight.py": 6, "tests/test_m3_network_nexus.py": 1, "tests/test_property_invariants.py": 6}
 
 def _write_lf(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -485,3 +497,61 @@ class HostDiscoveryPinAndAuditCounterexamples(unittest.TestCase):
             self.assertNotIn(b"\r", raw, path.name)
             for tok in tokenize.tokenize(io.BytesIO(raw).readline):
                 self.assertFalse(tok.type == tokenize.OP and tok.string == ";", f"{path.name}:{tok.start}")
+
+    def test_ce11_mechanized_stdlib_ps1_actions_lf_privacy_and_doc_anti_rot(self):
+        tools_py = sorted((ROOT / "tools").glob("*.py"))
+        # studio: the owner's optional local System One package, imported inside _studio_client from studio_root, never from PyPI
+        allowed = sys.stdlib_module_names | {p.stem for p in tools_py} | {"nt", "msvcrt", "winreg", "_winapi", "studio"}
+        def imported(tree):
+            return {name.split(".")[0] for node in ast.walk(tree) for name in ([a.name for a in node.names] if isinstance(node, ast.Import)
+                    else [node.module] if isinstance(node, ast.ImportFrom) and not node.level and node.module else [])}
+        self.assertEqual(({"requests"}, set()), (imported(ast.parse("import requests, json\nfrom os import path\nfrom . import x\n")) - allowed, imported(ast.parse("import json")) - allowed))
+        self.assertEqual({}, {p.name: sorted(bad) for p in tools_py if (bad := imported(ast.parse(p.read_text(encoding="utf-8-sig"))) - allowed)})
+        iex = re.compile(r"\b(?:Invoke-Expression|iex)\b", re.I)
+        unquoted = lambda text: re.sub(r"<#[\s\S]*?#>|'(?:''|[^'])*'|" + r'"(?:`"|[^"])*"', "''", text)  # block comments and strings may hold "#"
+        uncommented = lambda text: "\n".join(line.split("#", 1)[0] for line in unquoted(text).splitlines())
+        self.assertEqual((1, 0), (len(iex.findall(uncommented("$x = 'a'\niex $x # Invoke-Expression\n"))), len(iex.findall(uncommented("# never Invoke-Expression\n$index = 1\n")))))
+        self.assertEqual([1, 0, 1], [len(iex.findall(uncommented(s))) for s in ('Write-Host "#"; iex $cmd\n', "<#\niex $cmd\n#>\n$a = 1\n", "$s = 'it''s #'; iex $s\n")])
+        ps1 = sorted((ROOT / "tools").rglob("*.ps1"))
+        self.assertTrue(ps1)
+        for p in ps1:
+            raw = p.read_bytes()
+            self.assertEqual((True, []), (raw.startswith(b"\xef\xbb\xbf"), iex.findall(uncommented(raw.decode("utf-8-sig")))), p.name)
+        uses, pinned = re.compile(r"^\s*-?\s*uses:\s*(\S+)"), re.compile(r"@[0-9a-f]{40}\b")
+        self.assertEqual([True, False, False], [bool(pinned.search(s)) for s in ("actions/checkout@" + "3d3c42e5" * 5, "actions/checkout@v4", "actions/checkout@main")])
+        refs = [(p.name, m.group(1)) for p in sorted((ROOT / ".github" / "workflows").glob("*.yml")) for line in p.read_text(encoding="utf-8").splitlines()
+                if (m := uses.match(line.split("#", 1)[0])) and not m.group(1).startswith("./")]
+        self.assertTrue(refs)
+        self.assertEqual([], [r for r in refs if not pinned.search(r[1])])
+        users = "Users"
+        self.assertEqual([1, 1, 0, 0, 0], [len(_PRIVATE_PATH.findall(s)) for s in ("C:/" + users + "/alice/x", "/ho" + "me/alice/x", "C:/" + users + "/Public/x", "/home/<user>/x", "%USERPROFILE%\\x")])
+        # tracked files only: gitignored local config and build output (config/local-settings.json, tools/launcher/obj) never ship
+        tracked = [t for t in subprocess.run(["git", "-c", "core.quotepath=off", "-C", str(ROOT), "ls-files"], check=True, capture_output=True, text=True,
+                   encoding="utf-8").stdout.splitlines() if t.endswith((".py", ".json", ".yml", ".cs", ".ps1", ".md")) and (ROOT / t).is_file()]
+        self.assertTrue(tracked)
+        texts, hits = {}, {}
+        for rel in tracked:
+            raw = (ROOT / rel).read_bytes()
+            self.assertNotIn(b"\r", raw, rel)
+            if n := len(_PRIVATE_PATH.findall(texts.setdefault(rel, raw.decode("utf-8-sig", "replace")))): hits[rel] = n
+        self.assertEqual({}, {k: n for k, n in hits.items() if n > _PRIVATE_PATH_BASELINE.get(k, 0)})
+        mine = lambda me: re.compile(rf"(?im)(?:[\\/]|^){re.escape(me)}(?:[\\/\"'\s]|$)")
+        self.assertEqual([1, 0, 0], [len(mine("max").findall(s)) for s in ("C:/x/max/y", "max_len = 3", "SYSTEMONE_URL")])
+        service = {"public", "runner", "runneradmin", "system", "networkservice", "localservice", "user", "users", "owner", "admin", "administrator",
+                   "default", "guest", "wdagutilityaccount", "dev", "test"}
+        if len(me := os.environ.get("USERNAME", "")) >= 3 and me.casefold() not in service:  # the owner's account name never ships in tracked files
+            self.assertEqual([], [t for t, s in texts.items() if mine(me).search(s)])
+        self.assertEqual([], audit_markdown_hygiene("# Dragon Break Workshop\n\nRun the smoke tests.\n"))
+        rotten = "Commit E5B1817F00 in wt-P8-R22 kept 32,497 LOC.\r\nTiers above 1000 remain unverified.\n"
+        self.assertEqual(["STALE_COMMIT_SHA", "STALE_WORKTREE_PATH", "STALE_M1_LOC_CAP", "STALE_VERIFIED_TIER_1000", "CR_LINE_ENDING"], audit_markdown_hygiene(rotten))
+        self.assertEqual([False] * 3, [(ROOT / n).exists() for n in (".agents", ".claude", "CLAUDE.md")])
+        mds = [p for d in (ROOT, ROOT / "docs", ROOT / "tools" / "qa_coc") for p in sorted(d.glob("*.md"))]
+        self.assertTrue(mds)
+        self.assertEqual({}, {p.relative_to(ROOT).as_posix(): bad for p in mds if (bad := audit_markdown_hygiene(p.read_bytes().decode("utf-8")))})
+        entries = json.loads((ROOT / "config" / "modlist-catalog.json").read_text(encoding="utf-8"))["entries"]
+        self.assertEqual([], [(e.get("name"), f) for e in entries for f in ("requires", "patch_for") if f in e and not (isinstance(e[f], list) and all(isinstance(x, str) and x for x in e[f]))])
+        def junction_without_create(tree):
+            return [n.lineno for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "object" and len(n.args) > 1
+                    and isinstance(n.args[1], ast.Constant) and n.args[1].value == "is_junction" and not any(k.arg == "create" and getattr(k.value, "value", None) is True for k in n.keywords)]
+        self.assertEqual(([3], []), (junction_without_create(ast.parse("\n\nmock.patch.object(Path, 'is_junction', return_value=False)\n")), junction_without_create(ast.parse("mock.patch.object(Path, 'is_junction', create=True)\n"))))
+        self.assertEqual({}, {p.name: bad for p in sorted((ROOT / "tests").glob("*.py")) if (bad := junction_without_create(ast.parse(p.read_text(encoding="utf-8-sig"))))})

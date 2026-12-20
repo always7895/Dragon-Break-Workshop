@@ -172,4 +172,4 @@ class DefaultCacheAndPolicySmoke(FakeMO2, unittest.TestCase):
         self.assertEqual(1, (ROOT / "tools" / "modops_nexus_api.py").read_text(encoding="utf-8").count("download_link"))
         guard = ast.unparse(hits[0].body[0])
         self.assertTrue(guard.startswith("if ") and "is_premium" in guard and "fresh" in guard and "is not True" in guard and "raise" in guard, guard)
-        self.assertEqual(84, len(tools))
+        self.assertEqual(82, len(tools))

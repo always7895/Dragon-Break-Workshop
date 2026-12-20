@@ -101,7 +101,37 @@ def _providers(ctx):
         if folder.is_dir():
             for path in folder.glob("*.dll"): lookup[path.name.casefold()] = mod
     return lookup
-def select_evidence_culprit(ctx, triage, *, gate_report=None, crash_mapping=None, dialog_dlls=()):
+def vmad_script_names(p):  # scripts a VMAD attaches (quest scripts missing from Papyrus); stops where the layout diverges, as quest fragments follow
+    from modops_translate import _VMAD_ARRAY as arr, _VMAD_FIXED as fix
+    names, pos = [], 0
+    def num(f, n=None):
+        nonlocal pos
+        if (pos := pos + (k := struct.calcsize(f) if n is None else n)) > len(p): raise ValueError("truncated VMAD")
+        return p[pos - k:pos] if n is not None else struct.unpack_from(f, p, pos - k)[0]
+    try:
+        ver, _fmt, count = num("<h"), num("<h"), num("<H")
+        for _ in range(count if ver >= 4 else 0):  # VMAD v4+ (every SE plugin) adds a status byte after each name
+            names.append(num("", num("<H")).decode("latin-1"))
+            for _ in range(num("<xH")):
+                num("", num("<H"))
+                if (kind := num("<Bx")) in (2, 12): [num("", num("<H")) for _ in range(num("<I") if kind == 12 else 1)]
+                elif kind in fix or kind in arr: num("", fix[kind] if kind in fix else arr[kind] * num("<I"))
+                else: return names
+    except (ValueError, struct.error): pass
+    return names
+def _arbitrate(triage, cands, decision_fn):  # fail-safe: below 0.75 confidence or on any error the culprit stays unknown
+    try:
+        import modops_models as mm
+        decision_fn = decision_fn or (lambda st, q: mm.decide(st, q, auto_start=False, timeout=3.0))
+        if not callable(fn := decision_fn): return
+        state = {k: str(triage.get(k) or "")[:300] for k in ("faulting_module", "rip")} | {"reasons": json.dumps(triage["probable_reasons"])[:400], "papyrus": " | ".join(map(str, (triage.get("papyrus_tail") or [])[:2]))[:300]}
+        crit = {f"m{i}": m for i, m in enumerate(cands)} | {"none": "Ambiguous or core engine fault"}
+        res = fn(state, {"culprit": {"type": "choice", "instructions": "Which mod most likely caused this Skyrim crash?", "criteria": crit}})
+        ans = (res.get("answers") or {}).get("culprit") or {} if res.get("ok") else {}
+        if (key := ans.get("choice")) in crit and key != "none" and mm._unit(conf := ans.get("confidence")) and conf >= 0.75:
+            triage["probable_mod"], triage["decision_arbitrated"] = crit[key], {"mod": crit[key], "confidence": round(conf, 4)}
+    except Exception: pass  # model trouble never changes the deterministic verdict
+def select_evidence_culprit(ctx, triage, *, gate_report=None, crash_mapping=None, dialog_dlls=(), decision_fn=None):
     reasons, providers = [], _providers(ctx)
     triage["ignored_modules"] = [m for m in triage.get("stack_hits", []) if (d := m.split("+", 1)[0].casefold()) in SYSTEM_DLLS or d.startswith(("api-ms-", "ext-ms-"))]
     fault = (triage.get("faulting_module") or "").split("+", 1)[0].casefold()
@@ -118,6 +148,8 @@ def select_evidence_culprit(ctx, triage, *, gate_report=None, crash_mapping=None
     names = {n for _, n in reasons}
     triage["probable_mod"] = next(iter(names)) if len(names) == 1 else "unknown"
     triage["probable_reasons"] = [{"type": t, "mod": m} for t, m in reasons]
+    if len(names) > 1 and (decision_fn is not None or os.environ.get("MODOPS_NO_MODEL_CONFIG") != "1"):
+        _arbitrate(triage, sorted(names)[:8], decision_fn)
     return triage["probable_mod"]
 def collect(ctx, launched_at, *, dump_root=None, runner=subprocess.run, gate_report=None, crash_mapping=None, event_reader=None, dump_finder=None, dump_reader=None, papyrus_reader=None, skse_reader=None, dialog_dlls=()):
     out = {"schema": "modops.triage.v1", "after": launched_at, "dump": None, "event": None, "papyrus_tail": [], "skse_logs": [], "probable_mod": "unknown", "stack_hits": [], "ignored_modules": []}

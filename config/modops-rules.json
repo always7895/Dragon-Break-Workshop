@@ -3068,6 +3068,36 @@
           "Grey"
         ]
       }
+    },
+    "109619:467705": {
+      "1:/Please select a language.": {
+        "candidates_sha256": "aa0bff46f116de15992009d986441cfcec36e3b248a9b07a04d558a5525992a9",
+        "choice": [
+          "English"
+        ]
+      },
+      "2:/Please select a language.": {
+        "candidates_sha256": "5835e956a5bed9bb9fda3c92792f0fd471edc4b0d572558b650e93ead7255804",
+        "choice": [
+          "Default"
+        ]
+      }
+    },
+    "17083:61173": {
+      "Bijin Family/Bijin Family": {
+        "candidates_sha256": "eb6867a82fe6683e9c8d29c568a3aa2e95b829ab6099e17f7b48dfd29580e0a8",
+        "choice": [
+          "Bijin NPCs",
+          "Bijin Warmaidens",
+          "Bijin Wives"
+        ]
+      },
+      "Bijin Family/Serana Options": {
+        "candidates_sha256": "ac4aa745736080081f86b548b8e673c394786102b2a4c2298ab2c0c37c167a95",
+        "choice": [
+          "1.8"
+        ]
+      }
     }
   }
 }
