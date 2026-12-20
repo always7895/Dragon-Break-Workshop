@@ -460,6 +460,7 @@ class Mo2ErrorDialogGuard(unittest.TestCase):
         proc = SimpleNamespace(pid=77, poll=lambda: next(polls, 0))
         with stability.mo2_dialog_guard(proc, interval=0.001, close_fn=closer): self.assertTrue(done.wait(5))
         self.assertTrue(2 <= len(calls) <= 3 and set(calls) == {77})
+        self.assertLessEqual(stability.mo2_dialog_guard.__wrapped__.__kwdefaults__["interval"], 0.25)  # error box gone within 250 ms
 
 if __name__ == '__main__':
     unittest.main()

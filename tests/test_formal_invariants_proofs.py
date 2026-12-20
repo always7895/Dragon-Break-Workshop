@@ -348,6 +348,23 @@ class INV12TesFileMasterClampPreservation(ts._ProfileBase, unittest.TestCase):
         res = tr.build_cht_fill(self.ctx, {"Iron Sword": "鐵劍", "Steel Sword": "鋼劍"}, self.base / "out" / tr.FILL_NAME)
         self.assertEqual(([{"formid": "b.esp:000800", "record": "WEAP", "reason": "corrupted out-of-range VMAD FormID"}], 1),
                          ([{k: s.get(k) for k in ("formid", "record", "reason")} for s in res["skipped"]["records"]], res["records"]))
+    def test_clamped_fill_passes_final_verify_and_unclamped_tamper_fails(self):
+        import modops_finalscan as fs
+        self.mod("Skyrim", {"Skyrim.esm": plugin_bytes([])})
+        self.mod("A", {"A.esp": plugin_bytes([group("ARMO", record("ARMO", 0x01000800, [sub("EDID", z("AR")), sub("FULL", z("Iron Helmet")), sub("MODL", struct.pack("<I", 0x02000A2D))]))], masters=["Skyrim.esm"])})
+        self.profile(["Skyrim", "A"], ["Skyrim.esm", "A.esp"])
+        (self.ctx.profile_dir / "modops-translate-dictionary.json").write_text(json.dumps({"entries": (d := {"Iron Helmet": "鐵頭盔"})}, ensure_ascii=False), encoding="utf-8")
+        res = tr.build_cht_fill(self.ctx, d, self.base / "out" / tr.FILL_NAME)
+        fill = Path(res["files"][0]["path"])
+        self.mod(tr.FILL_MOD, {tr.SOURCE_RECEIPT_NAME: (fill.parent / tr.SOURCE_RECEIPT_NAME).read_bytes()})
+        for raw in ((data := fill.read_bytes()), data.replace(struct.pack("<I", 0x01000A2D), struct.pack("<I", 0x02000A2D))):
+            with self.subTest(tampered=raw is not data):
+                self.assertEqual(1, data.count(struct.pack("<I", 0x01000A2D)))  # TESFile pins byte 02 to A.esp (index 01 in the fill)
+                self.mod(tr.FILL_MOD, {fill.name: raw})
+                self.profile([tr.FILL_MOD, "Skyrim", "A"], ["Skyrim.esm", "A.esp", fill.name])
+                fin = fs.verify_final_winners(self.ctx, scan=None, allowlist_path=self.base / "none.json", glyphs=None)
+                if raw is data: self.assertEqual((True, []), (fin["ok"], fin["gate_problems"]))
+                else: self.assertTrue(not fin["ok"] and any("UNVERIFIED_FILL_OVERRIDE" in p for p in fin["gate_problems"]), fin["gate_problems"])
 
 
 class INV13VfsGenderSupersessionAndDedupSoundness(unittest.TestCase):

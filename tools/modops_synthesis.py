@@ -160,7 +160,8 @@ def _execute(ctx, exe, args, env, timeout, log):
         command = [str(ctx.mo2 / "ModOrganizer.exe"), "-p", ctx.profile, "run", "--arguments", subprocess.list2cmdline([str(shim), str(log), str(status), str(exe), *args]), sys.executable]
         require_desktop_lease("synthesis_mo2_launch")
         proc = subprocess.Popen(command, cwd=ctx.mo2, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **({} if os.name == "nt" else {"start_new_session": True}))
-        try: code = proc.wait(timeout=timeout)
+        try:
+            with __import__("modops_stability").mo2_dialog_guard(proc): code = proc.wait(timeout=timeout)
         except BaseException:
             if os.name == "nt": _stop_windows_tree(proc)
             elif proc.poll() is None:

@@ -3027,6 +3027,7 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
         managed = require_desktop_lease("worldqa_launch") is not None
         modops.game_launch_claim(ctx)
         mo2 = subprocess.Popen(command, cwd=ctx.mo2, env=game_launch_env())
+        if callable(dg := getattr(st, "mo2_dialog_guard", None)) and hasattr(cm := dg(mo2), "__enter__"): _awake.enter_context(cm)
         deadline = time.monotonic() + 90
         if managed:
             owned_game = st.ManagedSkyrimProcess(mo2, ctx.game)

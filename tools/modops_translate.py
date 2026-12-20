@@ -35,6 +35,7 @@ def _known_traditional_characters():
 _KNOWN_HAN = _known_traditional_characters()
 SIMPLIFIED_ONLY, _GBK_ST = frozenset(s2twp.simplified_only_characters() - _KNOWN_HAN), frozenset(s2twp._tables()["st_characters"])
 _SOURCE_SIMPLIFIED_HINTS, _ASCII_ALPHA, _CJK_RE = frozenset("万筑"), re.compile("[A-Za-z]"), re.compile("[\u4e00-\u9fff\u3400-\u4dbf\uf900-\ufaff\U00020000-\U0002a6df]")  # _CJK_RE: the _is_cjk ranges
+_CJK_SEQ, _cjk_str = re.compile(_CJK_RE.pattern + "+"), (lambda t: "".join(_CJK_SEQ.findall(t)))
 JA_PLUGIN_MIN_KANA, JA_PLUGIN_SHARE = 5, 0.2
 _IDENT_CHARS = re.compile(r"[A-Za-z0-9_.:\-]+")
 _CAMEL_OR_DIGIT = re.compile(r"[a-z][A-Z]|[A-Za-z][0-9]|[0-9][A-Za-z]")
@@ -256,7 +257,7 @@ def _is_trusted_gbk(b, txt):
     gbk_han, _, gbk_log, _, gbk_bi2, punct, cht_bi1 = _decode_stats()
     if (kg := _is_known_gbk(b, gbk_han, punct)) is None or kg[0] != txt: return False
     return not ((len(kg[1]) == 1 and not _gbk_l1(kg[1][0])) or _is_ambig_accent_only(b) or _is_euckr_hangul(b, kg[0], kg[1], gbk_log, gbk_bi2) or _is_ambig_big5_l1(b, kg[0], kg[1], gbk_bi2, punct, cht_bi1))
-def _cyr_untrusted(b, txt): return bool((_is_cyr_punct_only(b) or ((c_b := _CYR_SYM.sub(lambda s: b"\0" * len(s[0]), b)) and (b"\xab" in c_b) == (b"\xbb" in c_b) and _CP1251_TEXT.fullmatch(c_b) and txt != b.decode("cp1251") and (st := _decode_stats(), dc := [c for c in ("gbk", "cp950") if b.decode(c, "replace") == txt], bd := {k.start() for k in _DBCS_CH.finditer(b)}) and any(m.lastindex is None or not any(any((p := w[k:k + 2]) in st[4] or p in st[6] for k in range(len(w) - 1)) for i in (m.start() - 1, m.start()) if i in bd for c in dc for w in (b[i:m.end() + 1].decode(c, "ignore"),)) for m in _CYR_ABBR.finditer(c_b))) or (_is_cyr(b) and _is_known_cp950(b) and not all(_big5_l1(c) for c in b.decode("cp950") if _is_cjk(c))) or ((_is_cyr(c_b) or _is_cyr_punct_only(c_b)) and not (len(b) == 4 and c_b.endswith(b"\0") and max(b[0], b[2]) < (0xC6 if txt == b.decode("cp950", "replace") else 0xD8)) and (runs := _CJK_RUN.findall(txt)) and not (any(hs := [_bi_hits(r, _decode_stats()[4]) or _bi_hits(r, _decode_stats()[6]) for r in runs]) and all(h or len(r) < 2 for h, r in zip(hs, runs))))) and not (
+def _cyr_untrusted(b, txt): return bool((_is_cyr_punct_only(b) or ((c_b := _CYR_SYM.sub(lambda s: b"\0" * len(s[0]), b)) and (b"\xab" in c_b) == (b"\xbb" in c_b) and _CP1251_TEXT.fullmatch(c_b) and txt != b.decode("cp1251") and _CYR_ABBR.search(c_b) and (st := _decode_stats(), dc := [c for c in ("gbk", "cp950") if b.decode(c, "replace") == txt], bd := {k.start() for k in _DBCS_CH.finditer(b)}) and any(m.lastindex is None or not any(any((p := w[k:k + 2]) in st[4] or p in st[6] for k in range(len(w) - 1)) for i in (m.start() - 1, m.start()) if i in bd for c in dc for w in (b[i:m.end() + 1].decode(c, "ignore"),)) for m in _CYR_ABBR.finditer(c_b))) or (_is_cyr(b) and _is_known_cp950(b) and not all(_big5_l1(c) for c in b.decode("cp950") if _is_cjk(c))) or ((_is_cyr(c_b) or _is_cyr_punct_only(c_b)) and not (len(b) == 4 and c_b.endswith(b"\0") and max(b[0], b[2]) < (0xC6 if txt == b.decode("cp950", "replace") else 0xD8)) and (runs := _CJK_RUN.findall(txt)) and not (any(hs := [_bi_hits(r, _decode_stats()[4]) or _bi_hits(r, _decode_stats()[6]) for r in runs]) and all(h or len(r) < 2 for h, r in zip(hs, runs))))) and not (
         (runs := _CJK_RUN.findall(txt)) and txt == b.decode("cp950", "replace") and all(len(r) >= 2 and _bi_hits(r, _decode_stats()[6]) >= len(r) - 1 and (len(r) > 2 or (rb := r.encode("cp950"))[0] == 0xA8 or not _CYR_VOWEL.intersection(rb)) for r in runs)))
 def _raw_untrusted(raw, txt=None):
     b = raw.split(b"\0", 1)[0]
@@ -314,7 +315,7 @@ def _decode_stats():
         for w in (vs if isinstance(vs, (list, tuple)) else (vs,)):
             if len(w) >= 2 and _CJK_RUN.fullmatch(w): cht_bi1.update(w[i:i + 2] for i in range(len(w) - 1))
     return gbk_han, {c: math.log1p(n) for c, n in cht_f.items()}, {c: math.log1p(n) for c, n in gbk_f.items()}, frozenset(k for k, n in cht_bi.items() if n >= 2), frozenset(k for k, n in gbk_bi.items() if n >= 2), ok_p, frozenset(cht_bi1)
-def _bad_non_cjk(t, punct): return any(ord(c) >= 128 and not _is_cjk(c) and c not in punct for c in t)
+def _bad_non_cjk(t, punct): return any(ord(c) >= 128 and not _is_cjk(c) and c not in punct for c in set(t))
 def _bi_hits(t, bi): return sum(t[i:i + 2] in bi for i in range(len(t) - 1))
 def _avg_log(cjk, logm): return sum(logm.get(c, 0.0) for c in cjk) / len(cjk)
 def _cjk_ok(t, cjk, known_fn, cyr):
@@ -323,21 +324,20 @@ def _cjk_ok(t, cjk, known_fn, cyr):
 def _is_known_cp950(raw, prose=None, cyr=None):
     try: t = raw.decode("cp950")
     except UnicodeDecodeError: return False
-    cjk = [c for c in t if _is_cjk(c)]
-    if not (cjk and all(c not in SIMPLIFIED_ONLY for c in cjk)) or _emb_cjk(raw, t, prose): return False
+    cjk, uc = _cjk_str(t), set(_cjk_str(t))
+    if not (cjk and uc.isdisjoint(SIMPLIFIED_ONLY)) or _emb_cjk(raw, t, prose): return False
     if len(cjk) == 1 and not _big5_l1(cjk[0]) and cjk[0].encode("cp950")[1] < 0x80: return False
     gbk_han, cht_log, gbk_log, cht_bi2, gbk_bi2, punct, cht_bi1 = _decode_stats()
     if _bad_non_cjk(t, punct): return False
-    cyr = _is_cyr(raw) if cyr is None else cyr
-    all_b5 = all(c in _KNOWN_HAN and _big5_l1(c) for c in cjk)
+    cyr, all_b5 = (_is_cyr(raw) if cyr is None else cyr), uc <= _KNOWN_HAN and all(map(_big5_l1, uc))
     if cyr and all(b != 0xB8 and b < 0xE0 for b in raw) and not (len(cjk) == 2 and raw.startswith(b"\xa8") and b"\xa8" not in raw[1:] and all_b5 and not any(b in _CYR_VOWEL for b in raw[1:])):
         if len(cjk) < 2 or _bi_hits(t, cht_bi1) < max(1, len(cjk) // 2): return False
     try:
         gt = raw.decode("gbk")
-        if not _emb_cjk(raw, gt, prose) and not _bad_non_cjk(gt, punct) and (gc := [c for c in gt if _is_cjk(c)]) and all(c in gbk_han for c in gc):
+        if not _emb_cjk(raw, gt, prose) and not _bad_non_cjk(gt, punct) and (gc := _cjk_str(gt)) and (ugc := set(gc)) <= gbk_han:
             if _gbk_punct_win(gt, t): return False
-            cb, gb, has_st = _bi_hits(t, cht_bi2), _bi_hits(gt, gbk_bi2), any(c in _GBK_ST for c in gc)
-            if all(_gbk_l1(c) for c in gc) and cb <= gb and has_st and not all_b5: return False
+            cb, gb, has_st = _bi_hits(t, cht_bi2), _bi_hits(gt, gbk_bi2), not ugc.isdisjoint(_GBK_ST)
+            if all(map(_gbk_l1, ugc)) and cb <= gb and has_st and not all_b5: return False
             if len(cjk) >= 2 and len(gc) >= len(cjk):
                 cs, gs = _avg_log(cjk, cht_log), _avg_log(gc, gbk_log)
                 if (gb > cb and (gs >= cs - (1.5 if has_st else 0.5) or (cb == 0 and has_st))) or (gb == cb == 0 and gs > cs + (1.5 if all_b5 else 0.5)): return False
@@ -356,14 +356,14 @@ def decode_text(raw):
     for c in ("gbk", "cp950"):
         try: t = raw.decode(c)
         except UnicodeDecodeError: continue
-        cjk = [x for x in t if _is_cjk(x)]
+        cjk, uc = _cjk_str(t), set(_cjk_str(t))
         if not _emb_cjk(raw, t, prose):
             gbk_han, _, _, _, gbk_bi2, punct, _ = (st := st or _decode_stats())
             if not _bad_non_cjk(t, punct):
                 skip_g = c == "gbk" and len(cjk) == 1 and (not _gbk_l1(cjk[0]) or (not cyr and _is_ambig_big5_l1(raw, t, cjk, gbk_bi2, punct)))
-                if cjk and all((x in gbk_han) if c == "gbk" else (x in _KNOWN_HAN or (len(cjk) >= 2 and _big5_l1(x))) for x in cjk) and not skip_g:
+                if cjk and (uc <= gbk_han if c == "gbk" else all(x in _KNOWN_HAN or (len(cjk) >= 2 and _big5_l1(x)) for x in uc)) and not skip_g:
                     if not cyr: return t
-                    if c == "gbk" and ((all(_gbk_l1(x) for x in cjk) and not all_caps) or (len(cjk) >= 2 and _bi_hits(t, gbk_bi2) >= max(1, len(cjk) // 2))): return t
+                    if c == "gbk" and ((all(map(_gbk_l1, uc)) and not all_caps) or (len(cjk) >= 2 and _bi_hits(t, gbk_bi2) >= max(1, len(cjk) // 2))): return t
                 elif not cjk and not cyr: return t
         dec[c] = (t, cjk)
     if cyr: return raw.decode("cp1251")
@@ -572,7 +572,9 @@ def read_plugin_text(path, *, all_groups=False):
             seen, rtype, edid, edid_n, vmad_n, gmst_p, nt = defaultdict(int), kind.decode(), b"", 0, 0, [], hashlib.sha256(kind + struct.pack("<I", flags & ~0x40000))
             try:
                 for sub, payload in iter_subrecords(_record_body(mm, pos, end, flags)):
-                    if sub not in wanted and sub != b"VMAD": nt.update(sub + struct.pack("<I", len(payload)) + payload)
+                    if sub not in wanted and sub != b"VMAD":
+                        cp = _clamp_sub_formids(kind, sub, payload, len(hdr["masters"]))
+                        nt.update(sub + struct.pack("<I", len(cp)) + cp)
                     if sub == b"EDID":
                         edid = res["edids"][(origin, oid)] = payload.split(b"\0", 1)[0]
                         edid_n += 1
@@ -1732,6 +1734,12 @@ def _translate_parent_full(raw_rec, dictionary):
     return (_record_bytes(raw_rec[:24], rebuilt[0]), (src, out, raw_bad)) if rebuilt and rebuilt[1] == 1 else (raw_rec, None)
 _FILL_FIDS = {k.encode(): frozenset(f"{v} EFID EITM ETYP MDOB SCRI".encode().split()) for k, v in {"": "", **dict.fromkeys(("WEAP", "BOOK", "MISC", "ALCH", "INGR", "KEYM", "AMMO", "SLGM", "SCRL", "APPA"), "YNAM ZNAM"),
     "ARMO": "YNAM ZNAM RNAM TNAM MODL", "NPC_": "INAM VTCK TPLT RNAM WNAM PKID CNAM ZNAM SPLO PNAM", "CONT": "SNAM QNAM", "DOOR": "SNAM ANAM BNAM", "INFO": "TPIC PNAM DNAM ANAM", "REFR": "NAME XOWN XEZN XLCN"}.items()}
+def _clamp_sub_formids(kind, tag, p, own):
+    if kind in _PARENT_FORM_IDS:
+        try: offs = _parent_offsets(kind, tag, p, "")
+        except ValueError: offs = ()
+    else: offs = (() if len(p) % 4 else range(0, len(p), 4)) if tag == b"KWDA" else (0,) if (tag == b"CNTO" and len(p) in (8, 12)) or (len(p) == 4 and tag in _FILL_FIDS.get(kind, _FILL_FIDS[b""])) else ()
+    return bytes(own if i - 3 in offs else c for i, c in enumerate(p)) if (offs := {o for o in offs if own < p[o + 3] < 0xFE}) else p
 def _clamp_record_formids(body, kind, own):
     """TESFile reads a master byte past the plugin itself as the plugin: pin such TES5 FormID fields to it (the fill has more masters). None: VMAD object out of range."""
     parts, hit = [], False
@@ -1740,11 +1748,7 @@ def _clamp_record_formids(body, kind, own):
             try: _vmad_spans(p, objs=(objs := []))
             except (ValueError, struct.error): pass
             if any(own < (v >> 24) < 0xFE for v in objs): return None
-        if kind in _PARENT_FORM_IDS:
-            try: offs = _parent_offsets(kind, tag, p, "")
-            except ValueError: offs = ()
-        else: offs = (() if len(p) % 4 else range(0, len(p), 4)) if tag == b"KWDA" else (0,) if (tag == b"CNTO" and len(p) in (8, 12)) or (len(p) == 4 and tag in _FILL_FIDS.get(kind, _FILL_FIDS[b""])) else ()
-        if offs := {o for o in offs if own < p[o + 3] < 0xFE}: p, hit = bytes(own if i - 3 in offs else c for i, c in enumerate(p)), True
+        if (cp := _clamp_sub_formids(kind, tag, p, own)) is not p: p, hit = cp, True
         parts.append(_encode_sub(tag, p))
     return b"".join(parts) if hit else body
 def _fill_one(plugin, items, record_winners, *, load_order=(), winning_cache=None, localized_lookup=None, repair_lookup=None, dictionary=None, force=()):

@@ -1880,33 +1880,39 @@ def run_mo2_generator(ctx: Context, exe: Path, arguments: list[str], label: str,
     cmd = [str(ctx.mo2 / "ModOrganizer.exe"), "-p", ctx.profile, "run", "--arguments", subprocess.list2cmdline(arguments), str(exe)]
     print(f"[generate] {label} via MO2 run")
     require_desktop_lease("mo2_generator_launch")
+    real_mo2 = os.name == "nt" and isinstance(subprocess.Popen, type)  # mocked Popen: no host process waits
+    if real_mo2: _wait_mo2_teardown(timeout=15.0)
     proc = subprocess.Popen(cmd, cwd=ctx.mo2)
-    with __import__("modops_stability").mo2_dialog_guard(proc):
-        if done_file is None:
-            try: rc = proc.wait(timeout=timeout)
-            except subprocess.TimeoutExpired:
-                terminate_tree(proc.pid)
-                proc.wait(timeout=60)
-                if not check: raise
-                raise ModopsError(f"{label} timed out") from None
-            _req(not (rc and check), f"{label} via MO2 failed: {rc}")
-            return rc if not check else None
-        deadline, last, stable = time.monotonic() + timeout, None, 0
-        while proc.poll() is None:
-            if time.monotonic() > deadline:
-                terminate_tree(proc.pid, runner=subprocess.run)
-                proc.wait(timeout=60)
-                if not check: raise subprocess.TimeoutExpired(cmd, timeout)
-                raise ModopsError(f"{label} timed out")
-            stable = stable + 1 if (size := sum(f.stat().st_size for f in done_file.parent.rglob("*") if f.is_file()) if done_file.is_file() else None) is not None and size == last else 0
-            last = size
-            if stable >= 5:
-                terminate_tree(proc.pid, runner=subprocess.run)
-                proc.wait(timeout=60)
-                return _log_ret(f"[generate] {label} finished; closed its completion dialog", proc.returncode if not check else None)
-            time.sleep(2)
-        _req(not (proc.returncode and check), f"{label} via MO2 failed: {proc.returncode}")
-        return proc.returncode if not check else None
+    pstart = process_start(proc.pid) if real_mo2 and type(getattr(proc, "pid", None)) is int else None
+    try:
+        with __import__("modops_stability").mo2_dialog_guard(proc):
+            if done_file is None:
+                try: rc = proc.wait(timeout=timeout)
+                except subprocess.TimeoutExpired:
+                    terminate_tree(proc.pid)
+                    proc.wait(timeout=60)
+                    if not check: raise
+                    raise ModopsError(f"{label} timed out") from None
+                _req(not (rc and check), f"{label} via MO2 failed: {rc}")
+                return rc if not check else None
+            deadline, last, stable = time.monotonic() + timeout, None, 0
+            while proc.poll() is None:
+                if time.monotonic() > deadline:
+                    terminate_tree(proc.pid, runner=subprocess.run)
+                    proc.wait(timeout=60)
+                    if not check: raise subprocess.TimeoutExpired(cmd, timeout)
+                    raise ModopsError(f"{label} timed out")
+                stable = stable + 1 if (size := sum(f.stat().st_size for f in done_file.parent.rglob("*") if f.is_file()) if done_file.is_file() else None) is not None and size == last else 0
+                last = size
+                if stable >= 5:
+                    terminate_tree(proc.pid, runner=subprocess.run)
+                    proc.wait(timeout=60)
+                    return _log_ret(f"[generate] {label} finished; closed its completion dialog", proc.returncode if not check else None)
+                time.sleep(2)
+            _req(not (proc.returncode and check), f"{label} via MO2 failed: {proc.returncode}")
+            return proc.returncode if not check else None
+    finally:
+        if real_mo2 and type(pstart) is int: _wait_mo2_teardown(proc.pid, pstart, timeout=15.0)  # Pandora -> PGPatcher: let MO2/usvfs pipes close
 def find_pgpatcher(ctx: Context):
     if configured := pinned_override("pgpatcher"):
         require_tool_dotnet("pgpatcher", configured)
@@ -2401,13 +2407,15 @@ def _esl_lookup(ctx):
     return is_light, where
 def _wait_mo2_teardown(mo2_pid=None, mo2_start=None, *, timeout=30.0, processes=None, start_fn=None, sleep=time.sleep, monotonic=time.monotonic):
     if os.name != "nt" and processes is None: return []
-    from modops_stability import c1_blockers, close_mo2_error_dialogs, running_process_names
+    from modops_stability import _tasklist_pids, c1_blockers, close_mo2_error_dialogs, running_process_names
     proc_fn, probe_start, deadline = processes or running_process_names, start_fn or process_start, monotonic() + timeout
     def probe():
         try: return c1_blockers(proc_fn)
         except OSError: return ["process_probe_error"]
     while (blockers := probe()) and monotonic() < deadline:
         if processes is None and "modorganizer.exe" in blockers and type(mo2_pid) is int and mo2_pid > 0 and type(mo2_start) is int: close_mo2_error_dialogs(mo2_pid, mo2_start=mo2_start)  # MO2 2.5 secondary-instance error box blocks exit
+        elif processes is None and "modorganizer.exe" in blockers and mo2_pid is None:
+            for p in _tasklist_pids(("ModOrganizer.exe",)): close_mo2_error_dialogs(p)  # only its 錯誤/Error boxes, never its main window or the tree
         sleep(0.5)
     if "modorganizer.exe" in blockers and type(mo2_pid) is int and mo2_pid > 0 and type(mo2_start) is int and probe_start(mo2_pid) == mo2_start:
         with contextlib.suppress(OSError, subprocess.SubprocessError): terminate_tree(mo2_pid, timeout=15)

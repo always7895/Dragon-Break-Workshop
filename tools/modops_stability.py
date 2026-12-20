@@ -845,7 +845,7 @@ def close_mo2_error_dialogs(mo2_pid, *, mo2_start=None, user32=None, enum_fn=Non
         return scan() if mine else 0
     finally: k32.CloseHandle(h)
 @contextlib.contextmanager
-def mo2_dialog_guard(proc, *, interval=1.5, close_fn=None):
+def mo2_dialog_guard(proc, *, interval=0.25, close_fn=None):
     if not ((isinstance(subprocess.Popen, type) and isinstance(proc, subprocess.Popen) and os.name == "nt") or close_fn is not None):  # a mocked Popen stays a no-op
         yield
         return
@@ -2230,7 +2230,7 @@ def live_soak_probe(ctx, *, minutes=6, qa_save=None):
     original_logs = latest_crash(ctx)
     baseline_mtime, cell = original_logs["mtime"] + 0.0001 if original_logs else time.time(), START_COMMAND.split(" ", 1)[-1] if START_COMMAND else "main menu"
     ini_path, command = ctx.profile_dir / "Skyrim.ini", [str(ctx.mo2 / "ModOrganizer.exe"), "-p", ctx.profile, "moshortcut://:SKSE"]
-    original_ini, mo2, owned = ini_path.read_bytes() if ini_path.is_file() else None, None, None
+    original_ini, mo2, owned, guard = ini_path.read_bytes() if ini_path.is_file() else None, None, None, contextlib.ExitStack()
     def game_running():
         if owned is None: return skyrim_running()
         owned.observe(current := skyrim_pids())
@@ -2242,6 +2242,7 @@ def live_soak_probe(ctx, *, minutes=6, qa_save=None):
             ini_path.write_bytes(_section_values(original_ini.decode("utf-8-sig") if original_ini is not None else "", {("General", "sStartingConsoleCommand"): START_COMMAND}).encode("utf-8"))
         launched_at, managed = time.time(), require_desktop_lease("soak_launch") is not None
         mo2 = subprocess.Popen(command, cwd=ctx.mo2, env=game_launch_env())
+        guard.enter_context(mo2_dialog_guard(mo2))
         if managed: owned = ManagedSkyrimProcess(mo2, ctx.game)
         deadline = time.monotonic() + 90
         while time.monotonic() < deadline and not game_running():
@@ -2288,6 +2289,7 @@ def live_soak_probe(ctx, *, minutes=6, qa_save=None):
                 mo2.terminate()
                 _try(lambda: mo2.wait(timeout=10), None, subprocess.TimeoutExpired)
                 if mo2.poll() is None: mo2.kill()
+            guard.close()
             if START_COMMAND: ini_path.unlink(missing_ok=True) if original_ini is None else ini_path.write_bytes(original_ini)
 def _quarantine(ctx, mods):
     qf = ctx.profile_dir / "modops-quarantine.json"

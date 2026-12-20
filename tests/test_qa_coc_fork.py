@@ -188,10 +188,15 @@ class QACocForkOffline(FakeMO2, unittest.TestCase):
                    "PostControl(); if (published.size()!=1 || published[0]!=b) return 6; simulatedTid=45816; write(c); PostControl(); if (tasks.queue.size()!=3) return 7;\n"
                    "tasks.queue[2](); if (processed.size()!=2 || processed[1]!=c || controlPending) return 8; PostControl();\n"
                    "if (processed.size()!=2 || processed[1]!=c || published.size()!=2 || published[1]!=c) return 12; return 0; }\n")
-        setup = subprocess.run([os.environ["COMSPEC"], "/d", "/c", "call", str(vcvars), "10.0.26100.0", "-vcvars_ver=14.44.35207", ">nul", "&&", "set"],
-                               cwd=self.base, capture_output=True, text=True, timeout=120)
-        self.assertEqual(0, setup.returncode, setup.stderr)
-        env = dict(os.environ, **{k: v for l in setup.stdout.splitlines() if "=" in l and not l.startswith("=") for k, v in [l.split("=", 1)]})
+        msvc, sdk = compiler.parents[3], Path("C:/Program Files (x86)/Windows Kits/10")
+        if (sdk / "Lib/10.0.26100.0/um/x64").is_dir():
+            env = {**os.environ, "PATH": f"{compiler.parent};{sdk / 'bin/10.0.26100.0/x64'};{os.environ.get('PATH', '')}",
+                   "INCLUDE": ";".join(str(p) for p in (msvc / "include", *(sdk / "Include/10.0.26100.0" / s for s in ("ucrt", "shared", "um", "winrt")))),
+                   "LIB": ";".join(str(p) for p in (msvc / "lib/x64", sdk / "Lib/10.0.26100.0/ucrt/x64", sdk / "Lib/10.0.26100.0/um/x64"))}
+        else:
+            setup = subprocess.run([os.environ["COMSPEC"], "/d", "/c", "call", str(vcvars), "10.0.26100.0", "-vcvars_ver=14.44.35207", ">nul", "&&", "set"], cwd=self.base, capture_output=True, text=True, timeout=120)
+            self.assertEqual(0, setup.returncode, setup.stderr)
+            env = dict(os.environ, **{k: v for l in setup.stdout.splitlines() if "=" in l and not l.startswith("=") for k, v in [l.split("=", 1)]})
         jobs = []
         def compile_and_run(cpp_text, *args, timeout=20):
             jobs.append((cpp_text, args or ((),), timeout))

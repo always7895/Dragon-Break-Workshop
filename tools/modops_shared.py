@@ -52,8 +52,8 @@ def hash_file(path: Path, algorithm: str = "sha256") -> str:
     h = hashlib.new(algorithm)
     with Path(path).open("rb") as handle:
         for chunk in iter(lambda: handle.read(1 << 20), b""): h.update(chunk)
-    # racy-mtime guard: a same-size rewrite within the filesystem timestamp tick keeps its mtime, so only memo settled files
-    if key is not None and time.time_ns() - key[2] > 2_000_000_000:
+    # racy-mtime guard: a same-size rewrite within the filesystem or subprocess settling window keeps its mtime, so only memo settled files
+    if key is not None and time.time_ns() - key[2] > 60_000_000_000:
         if len(_HASH_MEMO) >= 65536: _HASH_MEMO.clear()
         _HASH_MEMO[key] = h.hexdigest()
     return h.hexdigest()
