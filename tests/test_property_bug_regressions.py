@@ -709,6 +709,17 @@ class Wave22GraphicsPerfTrpClickAndVfsGuardProperties(unittest.TestCase):
         self.assertEqual([], [e["name"] for e in cat if pat.search(e["name"])])
         self.assertTrue(pat.search("Mantella - Bring NPCs to Life") and not pat.search("Mantellan Crux") and not pat.search("Amantella"))
 
+    def test_orphan_rdo_settings_loader_blocked_and_4k_fomod_locks(self):
+        loader, update = "Relationship Dialogue Overhaul - Update and MCM - Legacy Settings Loader", "Relationship Dialogue Overhaul - Update and MCM"
+        def guard(names):
+            with tempfile.TemporaryDirectory() as d:
+                for n in names: ((p := Path(d) / "mods" / n / "Scripts/rdo_mcmconfig.pex").parent.mkdir(parents=True, exist_ok=True), p.write_bytes(b"x"))
+                return sort.vfs_ui_map_guard(d, names)[1]
+        self.assertEqual(({loader: "ORPHAN_SETTINGS_LOADER"}, {}), (guard([loader, "RDO Final"]), guard([loader, update, "RDO Final"])))
+        self.assertIn("57212", json.loads((ROOT / "config/renewal-slots.json").read_text(encoding="utf-8"))["blocked_modids"])
+        locks = json.loads((ROOT / "config/modops-rules.json").read_text(encoding="utf-8"))["fomod_locks"]
+        self.assertEqual((["Dark"], ["INSTALL EVERYTHING"], 4), (locks["8429:21072"]["Rock Color/Rock Color"]["choice"], locks["58801:246028"]["well?/WELL?"]["choice"], len(locks["84607:714287"])))
+
     def test_vfs_guard_standalone_tools_and_obsolete_downscale_positive_and_counterexamples(self):
         tex = {"textures/x.dds": b"x"}
         def guard(mods):

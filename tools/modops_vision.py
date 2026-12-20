@@ -161,12 +161,14 @@ def _later_runnable(entries, status_by_name):
         if name == "agy": m = models._pick_agy_model(m, row.get("models"))
         if row.get("status") == "AVAILABLE" and not _is_tripped(name, m): return True
     return False
-def _systemone(client, image_path, question, choices):
+def _systemone(client, image_path, question, choices, *, deadline=None):
     if client.state() != "ready": return {"ok": False, "status": "UNAVAILABLE", "error": "SYSTEMONE_NOT_READY"}
-    with _SYSTEMONE_LOCK:
+    with _SYSTEMONE_LOCK:  # waiters behind the lock must not start a CPU pass after their verdict budget expired
+        if deadline is not None and deadline - time.monotonic() < MIN_ATTEMPT_S: return {"ok": False, "status": "UNVERIFIED", "error": "VERDICT_BUDGET_SPENT"}
         answers = client.evaluate({"job": "vision", "readonly": True}, {"answer": {"type": "choice", "instructions": INJECTION_GUARD + "\n" + question, "criteria": choices}}, [str(image_path)])
     if not isinstance(answers, dict) or "answer" not in answers: return {"ok": False, "status": "UNAVAILABLE", "error": "SYSTEMONE_NO_ANSWER"}
     return {"ok": True, "answer": parse_systemone(answers["answer"], choices)}
+_REAL_SYSTEMONE = _systemone
 def judge(image_path, question, choices, expected, *, settings=None, profile_dir=None, client_factory=None, invoke=None, listing=None, timeout=MODEL_TIMEOUT, http_post=None):
     t_start = time.monotonic()
     result = {"status": "UNVERIFIED", "reason": "VISION_NOT_STARTED", "backend": None, "model": None, "answer": None, "attempts": [], "threshold": THRESHOLD, "screenshot": str(image_path)}
@@ -197,13 +199,14 @@ def judge(image_path, question, choices, expected, *, settings=None, profile_dir
             if left < MIN_ATTEMPT_S:
                 attempt(backend, "UNVERIFIED", reason="VERDICT_BUDGET_SPENT")
                 break
+            dl = {"deadline": t_try + left} if _systemone is _REAL_SYSTEMONE else {}
             try:
                 if invoke is not None: response = invoke(backend, model_name, path, question, choices)
                 elif backend == "systemone":
                     from modops_worldqa import _studio_client
-                    response = _systemone((client_factory or _studio_client)(), path, question, choices)
+                    response = _systemone((client_factory or _studio_client)(), path, question, choices, **dl)
                 elif backend == "piccolo-vl" or backend.startswith("systemone:"):
-                    response = _systemone((client_factory or (lambda: models.systemone_client(preferred=backend, settings=settings, auto_start=True, timeout=left)))(), path, question, choices)
+                    response = _systemone((client_factory or (lambda: models.systemone_client(preferred=backend, settings=settings, auto_start=True, timeout=left)))(), path, question, choices, **dl)
                 elif backend.startswith("openai-compatible:"): response = _local_llm(backend, model_name, data, mime, prompt, timeout=timeout)
                 elif backend.startswith("provider:"):
                     pcfg = row.get("provider_config") or {}

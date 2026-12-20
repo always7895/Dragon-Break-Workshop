@@ -286,6 +286,7 @@ def vfs_ui_map_guard(mo2_dir, available_high_first, disabled=(), *, extra_plugin
     off.update({n: "SUPERSEDED_MOD" for n in sup if not guarded(n) and _subject(n) and any(_subject(n) <= _subject(o) for o in live() if o not in sup and not _ADDON.search(o))})
     off.update({n: "FEMALE_ANIM_SHARED_LEAK" for n in live() if not guarded(n) and _FEM.search(n) and not re.search(r"\b(?:male|unisex)\b", n, re.I) and _female_leak(mods_dir / n)})
     lk = {n.casefold(): n for n in live()}
+    if "relationship dialogue overhaul - update and mcm" not in lk and (rdo_l := lk.get("relationship dialogue overhaul - update and mcm - legacy settings loader")): off[rdo_l] = "ORPHAN_SETTINGS_LOADER"
     off.update({lk[d]: "DUPLICATE_EXCLUSIVE_MOD" for d, k in _DUPES.items() if d in lk and k in lk})
     bare = lambda n: not guarded(n) and not any(t == "skse" or t.endswith((".bsa", *_PLUGIN_EXTS)) for t in tops[n])
     off.update({n: "STANDALONE_TOOL_MOD" for n in live() if bare(n) and tops[n] & _TOOL_EXES})

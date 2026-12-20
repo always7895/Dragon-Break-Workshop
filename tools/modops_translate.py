@@ -107,8 +107,7 @@ def _verified_target_pair(source, target, dictionary, *, japanese=False, surface
     if not (isinstance(source, str) and isinstance(target, str) and source != target and classify(target) == "CHT" and not has_kana(target) and not is_mojibake_text(target)): return False
     if japanese: return dictionary.get(source) == target
     if surface == "skse_ui" and _skse_ui()["values"].get(source) == target: return True
-    if surface in ("mcm_config", "skse_ui") and classify_source(source) == "ID" and source in dictionary:
-        return dictionary[source] == target or taiwan_unify(dictionary[source], surface=surface) == target
+    if surface in ("mcm_config", "skse_ui") and classify_source(source) == "ID" and source in dictionary: return dictionary[source] == target or taiwan_unify(dictionary[source], surface=surface) == target
     src_eff = rep if (rep := repair_mojibake_text(source)) != source and not is_mojibake_text(rep) else source
     if classify_source(src_eff) == "CHT" and not has_kana(src_eff) and not is_mojibake_text(src_eff) and surface is not None: return taiwan_unify(src_eff, surface=surface) == target
     if classify_source(src_eff) not in ("EN", "CHS") and not _is_accented_latin(src_eff): return False
@@ -403,8 +402,7 @@ def repair_mojibake_text(text):
         prev, ch, at = m.group(1), m.group(2), m.start(2)
         nxt = text[at + 1:at + 2]
         nxt_u = nxt if nxt and nxt.isascii() and nxt.isupper() and not (at + 2 < n and text[at + 2].isalpha()) else ""
-        if (r := _moji_char(ch, prev[-1].islower(), bool(nxt and nxt.isascii() and nxt.islower()), not (nxt and nxt.isalpha()), prev == "I", prev.isupper(), prev[-1] in "nN", nxt_u)):
-            hits.append((at, r))
+        if (r := _moji_char(ch, prev[-1].islower(), bool(nxt and nxt.isascii() and nxt.islower()), not (nxt and nxt.isalpha()), prev == "I", prev.isupper(), prev[-1] in "nN", nxt_u)): hits.append((at, r))
     if not hits or len(hits) != sum(map(_is_cjk, text)): return text
     parts, pos = [], 0
     for at, rep in hits:
@@ -792,8 +790,7 @@ class _ModRow:
     def __init__(self, name): self.name, self.surfaces, self.plugins, self.samples, self.problems = name, {}, [], [], []
     def count(self, surface, key): self.surfaces.setdefault(surface, {c: 0 for c in CLASSES} | {"unresolved": 0, "overridden": 0})[key] += 1
     def sample(self, plugin, formid, record, subrecord, text, source=None):
-        if len(self.samples) < SAMPLE_LIMIT:
-            self.samples.append({"plugin": plugin, "formid": formid, "record": record, "subrecord": subrecord, "text": text[:120], **({"strings": source} if source else {})})
+        if len(self.samples) < SAMPLE_LIMIT: self.samples.append({"plugin": plugin, "formid": formid, "record": record, "subrecord": subrecord, "text": text[:120], **({"strings": source} if source else {})})
     def totals(self):
         out = {c: 0 for c in CLASSES} | {"unresolved": 0, "overridden": 0}
         for row in self.surfaces.values():
@@ -818,7 +815,10 @@ def _parse_translation_txt_data(data):
     for k, v in _translation_txt_pairs(data): out.setdefault(k, v)
     return out
 def parse_translation_txt(path): return _parse_translation_txt_data(path.read_bytes())
-_MISSING_TRANSLATION_KEYS = {"quicklootie_english.txt": (("$qlie_SortRule_Enchanted", "Enchanted Items"),)}
+_MISSING_TRANSLATION_KEYS = {"quicklootie_english.txt": (("$qlie_SortRule_Enchanted", "Enchanted Items"),),
+    "translate_english.txt": (("$CSKILLS", "Custom Skills"), ("$hint_cskill", "Custom Skills"), ("$leftbumper_hint", "Previous Page"),
+        ("$rightbumper_hint", "Next Page"), ("$RDOStartingUpMsg", "RDO: Initializing dialogue overhaul..."),
+        ("$RDOUpdatedToNewestVersion", "RDO: Updated to the newest version."), ("$RDOCombatHotKeyNotification", "RDO: Stopping combat."))}
 def add_missing_translation_keys(data, name):
     if not (missing := _MISSING_TRANSLATION_KEYS.get(name.casefold(), ())) or not data.startswith(b"\xff\xfe"): return data
     text = data[2:].decode("utf-16-le")
@@ -1425,8 +1425,7 @@ def _nontext_records(path, own_origin):
     return _open_plugin(path, walk)
 def translation_fit(base_plugin_path, translated_plugin_path):
     bp, tp = Path(base_plugin_path), Path(translated_plugin_path)
-    if any(re.fullmatch(r"(?:dyndolod|occlusion)\.(?:esp|esm|esl)", p.name.casefold()) for p in (bp, tp)):
-        return {"fit": "STALE", "reasons": ["GENERATED_PLUGIN: load-order-generated plugin"], "counts": {}}
+    if any(re.fullmatch(r"(?:dyndolod|occlusion)\.(?:esp|esm|esl)", p.name.casefold()) for p in (bp, tp)): return {"fit": "STALE", "reasons": ["GENERATED_PLUGIN: load-order-generated plugin"], "counts": {}}
     base, other = plugin_index(bp), plugin_index(tp)
     if errors := [f"base: {e}" for e in base["errors"][:3]] + [f"translation: {e}" for e in other["errors"][:3]]: return {"fit": "UNKNOWN", "reasons": errors, "counts": {}}
     reasons, counts = [], {}
@@ -1501,8 +1500,7 @@ def load_dictionary(path):
     if not path.is_file(): return {}
     try: st, key = path.stat(), str(path.resolve())
     except OSError: st = key = None
-    if st is not None and key is not None and (cached := _DICTIONARY_CACHE.get(key)) is not None and cached[:2] == (st.st_mtime_ns, st.st_size):
-        return _CachedDict(cached[2], (key, st.st_mtime_ns, st.st_size))
+    if st is not None and key is not None and (cached := _DICTIONARY_CACHE.get(key)) is not None and cached[:2] == (st.st_mtime_ns, st.st_size): return _CachedDict(cached[2], (key, st.st_mtime_ns, st.st_size))
     data = json.loads(path.read_text(encoding="utf-8-sig"))
     entries = data.get("entries") if isinstance(data, dict) else None
     if not isinstance(entries, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in entries.items()): raise ValueError(f"{path}: 'entries' must map EN text to CHT text")
@@ -1716,8 +1714,7 @@ def _parent_semantic_record(raw, kind, master_names, inline_full=None):
     return kind, flags & ~0x00040000, raw[16:24], ref(form), tuple(fields)
 def _assert_winning_parent_integrity(path, kind, identity, rewritten, master_names, extra, cache, resolve=None):
     masters, _raw, localized, rows = _winning_parent_index(path, cache)
-    if (orig := rows.get((kind, identity))) is None or (localized and resolve is None) or len(targets := [*master_names, *(n for n, _ in extra)]) > 254:
-        raise ValueError("winning parent integrity mismatch")
+    if (orig := rows.get((kind, identity))) is None or (localized and resolve is None) or len(targets := [*master_names, *(n for n, _ in extra)]) > 254: raise ValueError("winning parent integrity mismatch")
     if _parent_semantic_record(orig, kind, [*masters, path.name], (lambda p: _inline_parent_full(path, kind, p, resolve)) if localized else None) != _parent_semantic_record(rewritten, kind, targets):
         raise ValueError("winning parent integrity mismatch: subrecord or FormID differs")
 def _translate_parent_full(raw_rec, dictionary):
@@ -1797,8 +1794,7 @@ def _fill_one(plugin, items, record_winners, *, load_order=(), winning_cache=Non
                             break
                         if repair_lookup and (rep := repair_lookup(plugin["name"], sid, kind_s, raw)) is not None:
                             replacements[fld] = rep
-                            if (rep != txt or classify_source(txt) == "CHS") and (_clean_repaired_text(rep) or _verified_target_pair(txt, rep, dictionary or {}, surface="plugin")):
-                                loc_targets[fld] = (txt, rep)
+                            if (rep != txt or classify_source(txt) == "CHS") and (_clean_repaired_text(rep) or _verified_target_pair(txt, rep, dictionary or {}, surface="plugin")): loc_targets[fld] = (txt, rep)
                         elif not (unres := unres or (f"{fld[0]} ID {sid}: corrupted localized text" if (_raw_untrusted(raw, txt) and not (_raw_q_only(raw, txt) and txt in (dictionary or {}))) else None)):
                             replacements[fld] = tgt = _translation_for(txt, dictionary or {}, "plugin") or txt
                             if _verified_target_pair(txt, tgt, dictionary or {}, surface="plugin"): loc_targets[fld] = (txt, tgt)
@@ -1885,6 +1881,7 @@ def _fill_one(plugin, items, record_winners, *, load_order=(), winning_cache=Non
     return out
 _CHT_SKSE_FONT, _CHT_FULL_CJK_FONT = "NotoSansJP-Medium.ttf", "JunkItOverlay-CJK.ttf"
 _CS_EN, _CS_ZHTW, _SMF_FONT_INI = "skse/plugins/communityshaders/translations/en.json", "skse/plugins/communityshaders/translations/zh_tw.json", "SKSE/Plugins/SKSEMenuFramework.ini"
+_VBT_INI = "SKSE/Plugins/VariousBookTags_UserConfig.ini"
 _CHT_FONT_TARGETS = (
     ("Dialogue History ", "Interface/DialogueHistory/fonts.ini", frozenset({"buttonfont", "titlefont", "localhistoryfont", "globalhistoryfont"})),
     ("Floating Subtitles ", "Interface/FloatingSubtitles/fonts.ini", frozenset({"primaryfont", "secondaryfont"})),
@@ -1913,14 +1910,18 @@ def _patch_cht_font_ini(raw, sections, *, font=_CHT_SKSE_FONT):
 def _patch_smf_font_ini(raw):
     targets = {"primaryfont": "Futura Condensed (CN)", "enablechinese": "true"}
     return _patch_ini_values(raw, lambda p, pre: "fonts" in pre and p.has_option(pre["fonts"], "PrimaryFont") and p.has_option(pre["fonts"], "EnableChinese"), lambda sec, key: (key, targets[key]) if sec == "fonts" and key in targets else None, strip_comment=True)
+def _patch_vbt_ini(raw):
+    keys = frozenset(("skilltags", "modnametags"))
+    return _patch_ini_values(raw, lambda p, pre: "general" in pre and all(p.has_option(pre["general"], k) for k in ("SkillTags", "ModNameTags")), lambda sec, key: (key, "false") if sec == "general" and key in keys else None)
 def _cht_skse_font_fills(sc):
     ctx, enabled = getattr(sc, "ctx", None), getattr(sc, "enabled", ())
     if (mo2 := getattr(ctx, "mo2", None)) is None or not enabled: return []
     base, prepared, imgui_hits = Path(mo2) / "mods", [], 0
-    if not (Path(mo2) / "overwrite" / _SMF_FONT_INI).exists() and (src := next(((m, base / m / _SMF_FONT_INI) for m in reversed(enabled) if m != FILL_MOD and (base / m / _SMF_FONT_INI).is_file()), None)):
-        try:
-            if (dc := _patch_smf_font_ini(raw := src[1].read_bytes()))[1]: prepared.append((_SMF_FONT_INI.casefold(), _res_info(_SMF_FONT_INI, src[1], src[0], "font_ini", len(dc[1]), raw, dc[0]), dc[0], dc[1]))
-        except OSError: pass
+    for rel_ini, patch in ((_SMF_FONT_INI, _patch_smf_font_ini), (_VBT_INI, _patch_vbt_ini)):
+        if not (Path(mo2) / "overwrite" / rel_ini).exists() and (src := next(((m, base / m / rel_ini) for m in reversed(enabled) if m != FILL_MOD and (base / m / rel_ini).is_file()), None)):
+            try:
+                if (dc := patch(raw := src[1].read_bytes()))[1]: prepared.append((rel_ini.casefold(), _res_info(rel_ini, src[1], src[0], "font_ini", len(dc[1]), raw, dc[0]), dc[0], dc[1]))
+            except OSError: pass
     if not any((base / m / "Interface/ImGuiIcons/Fonts" / _CHT_SKSE_FONT).is_file() and (base / m / "Interface/ImGuiIcons/Fonts/OFL.txt").is_file() for m in enabled if m != FILL_MOD): return prepared
     selected_font, cjk_src = _CHT_SKSE_FONT, None
     for mod in enabled:
@@ -2266,8 +2267,7 @@ def build_cht_fill(ctx, dictionary, out_path, scan=None, japanese_source=None):
             ck = (g["origin"], g["object_id"], g["subrecord"], g["n"])
             candidates[ck] = (candidates[ck][0] if ck in candidates else None, g)
     for g in getattr(sc, "accent_gaps", ()):
-        if g["text"] in usable and not (sc.parsed[g["parsed"]]["record"]["localized"] and g.get("string_id") is not None):
-            candidates.setdefault((g["origin"], g["object_id"], g["subrecord"], g["n"]), (None, g))
+        if g["text"] in usable and not (sc.parsed[g["parsed"]]["record"]["localized"] and g.get("string_id") is not None): candidates.setdefault((g["origin"], g["object_id"], g["subrecord"], g["n"]), (None, g))
     ja_skips, ja_emitted, refill_skips, refill_emitted = [], [], [], []
     def add_skip(lst, gap, reason): lst.append({k: gap.get(k) for k in ("mod", "plugin", "formid", "record", "subrecord", "n", "text")} | {"reason": reason})
     owners = generator_owners(Path(mo2) / "mods", generated=_catalogue_generated(ctx)) if (mo2 := getattr(ctx, "mo2", None)) is not None else {}
@@ -2513,8 +2513,7 @@ _KEEP_SOURCE_BRACKET, _KEEP_BOOK_TAG = re.compile(r"\[([A-Za-z0-9_/-]+)\]\Z"), r
 @lru_cache(maxsize=1)
 def _keep_source_dictionary_words():
     words = set(_GLOSSARY_STOPWORDS) | set(("sky junk iron sword armor armour bow blade blades load heavy dummy vanilla sack vile maul conditioning inhale shout shouts spell dragon attack press start save cancel open close play yes no hello world word words item items name names page light dark water fire steel gold silver stone music temp teleport").split())
-    if isinstance(ent := (read_json_or(ROOT / "config/cht-dictionary.json", {}) or {}).get("entries"), dict):
-        words.update(k.casefold() for k in ent if isinstance(k, str) and re.fullmatch(r"[A-Za-z]{2,}", k))
+    if isinstance(ent := (read_json_or(ROOT / "config/cht-dictionary.json", {}) or {}).get("entries"), dict): words.update(k.casefold() for k in ent if isinstance(k, str) and re.fullmatch(r"[A-Za-z]{2,}", k))
     return frozenset(words)
 def _script_font_only_source(text):
     if not isinstance(text, str) or "<font" not in text.casefold(): return False
@@ -2616,8 +2615,7 @@ def glossary_supported_keys(index, known_pairs, authoritative_keys=(), min_conte
     put("support.v3.value-core.official-or-combined", min_contexts, consensus_pct)
     for tag, seq in (("reviewed", sorted(trusted)), ("official", sorted(off_keys))):
         for k in seq: put(tag, k)
-    for k, (en, zh) in sorted(index.items()):
-        put("term", k, en, zh, *(x for f in getattr(index, "forms", {}).get(k, ()) for x in ("form", f)), *(("caps", k, repr(case_counts.get(k))) if k in off_keys else ()))
+    for k, (en, zh) in sorted(index.items()): put("term", k, en, zh, *(x for f in getattr(index, "forms", {}).get(k, ()) for x in ("form", f)), *(("caps", k, repr(case_counts.get(k))) if k in off_keys else ()))
     for tag, sm in (("pair", known_pairs), ("official-pair", official_pairs)):
         for en, zh in sorted(sm.items()):
             if isinstance(en, str) and isinstance(zh, str): put(tag, en, zh)
@@ -2763,7 +2761,7 @@ def _scan_with_prior_fill(ctx, hand_path):
 def stale_report(ctx, dictionary_path=None, plugins=None): return stale_english_counts(_scan_with_prior_fill(ctx, Path(dictionary_path) if dictionary_path else (p if (p := ctx.profile_dir / "modops-translate-dictionary.json").is_file() else ROOT / "config/cht-dictionary.json"))[0], stale_plugins(ctx.profile_dir) if plugins is None else plugins)
 def cht_pipeline_inputs(ctx, dictionary_path=None, scan=None, *, excluded_texts=()):
     sc, game = scan if scan is not None else _init_scan(ctx)[0], getattr(ctx, "game", None)
-    mo2, font_rels = getattr(ctx, "mo2", None), (_SMF_FONT_INI, *(r for _, r, _ in _CHT_FONT_TARGETS), "Interface/ImGuiIcons/Fonts/" + _CHT_SKSE_FONT, "Interface/ImGuiIcons/Fonts/OFL.txt")
+    mo2, font_rels = getattr(ctx, "mo2", None), (_SMF_FONT_INI, _VBT_INI, *(r for _, r, _ in _CHT_FONT_TARGETS), "Interface/ImGuiIcons/Fonts/" + _CHT_SKSE_FONT, "Interface/ImGuiIcons/Fonts/OFL.txt")
     junk_rels = tuple(f"Interface/JunkIt/{n}" for n in (_CHT_FULL_CJK_FONT, "LICENSE.md", "OFL.txt", "ResourceHanRounded-OFL.txt"))
     font_paths = ({p for m in sc.enabled if m != FILL_MOD for r in (font_rels + (junk_rels if m.startswith("Junk It ") else ())) if (p := Path(mo2) / "mods" / m / r).is_file()} | {p for r in font_rels if (p := Path(mo2) / "overwrite" / r).is_file()}) if mo2 is not None else set()
     paths = {it["path"] for it in sc.visible.values()} | {c["path"] for ch in plugin_copies(sc).values() for c in ch} | font_paths | {

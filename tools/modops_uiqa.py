@@ -378,6 +378,9 @@ def run_ui_checks(sender, native, capture, *, judge=modops_vision.judge, profile
                     break
                 if st.get("menu_blocked") is not True and not open_tween(): break
             tap("Up", wait_s=0.18)
+            if attempt and poll_flag("stats_menu_open", 6, sleep_first=False):  # a second Up on 技能 opens StatsMenu
+                entered = True
+                break
             shot_frame = shot("skills-nav" if attempt == 0 else "skills-nav-retry")
             if attempt == 0: check_menu("tween", frame=shot_frame)
             path = _fpath(shot_frame)
@@ -389,6 +392,9 @@ def run_ui_checks(sender, native, capture, *, judge=modops_vision.judge, profile
             budget_cut = verdict.get("reason") == "JUDGE_UI_BUDGET_EXCEEDED"
             result["navigation"].append({"step": "skills", "attempt": attempt, "choice": selected, "verdict": verdict, "screenshot": path, "enter_sent": not (confident_wrong or budget_cut)})
             _must(not budget_cut, "UI_TIME_BUDGET", TimeoutError)
+            if _native_state(sender, native).get("stats_menu_open") is True:
+                entered = True
+                break
             if confident_wrong: continue
             if selected != "skills_open": tap("Enter", wait_s=0.25)
             if poll_flag("stats_menu_open", SKILLS_OPEN_POLLS, sleep_first=False):

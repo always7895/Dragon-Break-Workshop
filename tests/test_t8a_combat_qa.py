@@ -35,6 +35,7 @@ class World:
         self.calls.append(command)
         self.events.append(("cmd", command))
         self.clock.t += 0.05
+        if getattr(self, "auto_drawn_at", None) is not None and self.clock.t >= self.auto_drawn_at: s["weapon_drawn"], self.auto_drawn_at = True, None
         if command == "state" and getattr(self, "_dodge_ticks", 0) > 0:
             self._dodge_ticks -= 1
             if self._dodge_ticks == 0: s["tk_dodging"] = False
@@ -78,7 +79,9 @@ class World:
             if "hp1_never" in self.fail: s["dummy_health"] = 29.0
             elif "hp1_once" in self.fail: self.fail.discard("hp1_once")
             else: s["dummy_health"] = 1.0
-        elif command == "combat_weapon_1h": s.update(right_weapon_type=1, right_is_sword=True, right_empty=False)
+        elif command == "combat_weapon_1h":
+            s.update(right_weapon_type=1, right_is_sword=True, right_empty=False)
+            if "late_auto_draw" in self.fail: s["weapon_drawn"], self.auto_drawn_at = False, self.clock.t + 0.9  # bow/shield swap redraws late
         elif command == "combat_weapon_2h": s.update(right_weapon_type=5 if "2h" not in self.fail else 1, right_is_sword=False, right_empty=False)
         elif command == "combat_weapon_unarmed": s.update(right_weapon_type=-1, right_is_sword=False, right_empty=True)
         elif command == "combat_dodge":
@@ -123,6 +126,7 @@ class World:
             if "shout_cd" not in self.fail: s["shout_recovery"] = 15.0
             if "shout_stagger" not in self.fail and aimed: s["dummy_stagger_latched"] = True
         elif name == "E" and s["mounted"] and "dismount" not in self.fail: s["mounted"] = False
+        elif name == "R" and getattr(self, "auto_drawn_at", None) is not None: self.auto_drawn_at = None  # R mid auto-draw cancels it
         elif name == "R" and self.r_drops > 0: self.r_drops -= 1
         elif name == "R": s["weapon_drawn"] = True
         elif name == "W": s["pos_x"] += ms * 0.25
@@ -578,6 +582,8 @@ class C16DrawRetryAndDwmThrottleTests(unittest.TestCase):
         row = rows(res)["light_attack"]
         self.assertEqual(("UNVERIFIED", "UNVERIFIED", 3), (res["status"], row["status"], self.light_taps(world)))
         self.assertIn("WEAPON_NOT_DRAWN", row["reason"])
+        res, world, _ = run(late_auto_draw=True)  # an R tap before the late auto-draw lands would cancel it
+        self.assertEqual(("PASS", 0), (rows(res)["light_attack"]["status"], self.light_taps(world)))
     def test_dwm_flush_hz_discards_warmup_and_fails_to_none(self):
         def probe(steps, hresults=(), **kw):
             clock, left, codes = Clock(), list(steps), list(hresults)

@@ -1,7 +1,7 @@
 import hashlib, json, shutil, struct, tempfile, unittest
 from pathlib import Path
 from unittest import mock
-from fixture import FakeMO2, modops
+from fixture import ROOT, FakeMO2, modops
 import modops_translate as tr
 from modops_conflicts import iter_subrecords
 from _helpers import U32, bsa_file, group, plugin_bytes, record, strings_file, sub, z
@@ -495,6 +495,23 @@ class TranslateSmoke(_ProfileBase, unittest.TestCase):
         ow.parent.mkdir(parents=True, exist_ok=True)
         ow.write_text("[ButtonFont]\nsFont = Jost.ttf\n", encoding="utf-8")
         self.mod(d_mod, {a: source})
+        self.assertEqual([], tr._cht_skse_font_fills(tr.scan_profile(self.ctx)))
+
+    def test_hud_translate_keys_and_various_book_tags_ini(self):
+        raw = b"\xff\xfe" + "$SKILLS\tSkills\r\n".encode("utf-16-le")
+        full = tr.add_missing_translation_keys(raw, "Translate_ENGLISH.txt")
+        data, chg = tr.fill_translation_txt(full, json.loads((ROOT / "config/cht-dictionary.json").read_text(encoding="utf-8"))["entries"])
+        self.assertEqual((full, "自訂技能", "自訂技能", "上一頁", "下一頁", "RDO：正在初始化對話大修……"), (tr.add_missing_translation_keys(full, "translate_english.txt"), *(chg[k] for k in ("$cskills", "$hint_cskill", "$leftbumper_hint", "$rightbumper_hint", "$rdostartingupmsg"))))
+        self.assertTrue("$RDOStartingUpMsg\tRDO：" in data[2:].decode("utf-16-le") and raw == tr.add_missing_translation_keys(raw, "Other_english.txt"))
+        rel, v_mod = "SKSE/Plugins/VariousBookTags_UserConfig.ini", "Various Book Tags"
+        self.mod(v_mod, {rel: "[General]\nSkillTags = true ; skill names\nModNameTags = true\nOtherTags = true\n"})
+        self.profile([v_mod], [])
+        fills = tr._cht_skse_font_fills(tr.scan_profile(self.ctx))
+        self.assertEqual(([rel.casefold()], {"skilltags": "false", "modnametags": "false"}), ([f[0] for f in fills], fills[0][3]))
+        self.assertTrue(b"SkillTags = false ; skill names\nModNameTags = false\nOtherTags = true" in fills[0][2])
+        ow = self.mo2 / "overwrite" / rel  # an owner-edited overwrite copy is never replaced
+        ow.parent.mkdir(parents=True, exist_ok=True)
+        ow.write_text("[General]\nSkillTags = true\nModNameTags = true\n", encoding="utf-8")
         self.assertEqual([], tr._cht_skse_font_fills(tr.scan_profile(self.ctx)))
 
     def test_mcm_config_scanning_and_rewriting(self):

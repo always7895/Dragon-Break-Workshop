@@ -3098,6 +3098,48 @@
           "1.8"
         ]
       }
+    },
+    "8429:21072": {
+      "Rock Color/Rock Color": {
+        "candidates_sha256": "073837bd152afe7aad93f0ec004baf20abb221f9c23b27a330b671708e0ab628",
+        "choice": [
+          "Dark"
+        ]
+      }
+    },
+    "58801:246028": {
+      "well?/WELL?": {
+        "candidates_sha256": "2c5545cc8ed079f501b9f70b9eee23a1af53756d0d60ec8aebcf0e4a1e8715ab",
+        "choice": [
+          "INSTALL EVERYTHING"
+        ]
+      }
+    },
+    "84607:714287": {
+      "Orcish Armor Mesh Patches/Male Meshes": {
+        "candidates_sha256": "7685e334efef4a10aa5f7ba2e8eb6b067b0e9b90b4cdf240d98ab9fc9097b51b",
+        "choice": [
+          "HIMBO Meshes"
+        ]
+      },
+      "Orcish Armor Mesh Patches/Female Meshes": {
+        "candidates_sha256": "adc29fb1df968da0c9639d68dad1098557842f39d50d754be06242d81b3ee0e4",
+        "choice": [
+          "CBBE Meshes"
+        ]
+      },
+      "CC Orcish Plate Meshes/Female Meshes": {
+        "candidates_sha256": "adc29fb1df968da0c9639d68dad1098557842f39d50d754be06242d81b3ee0e4",
+        "choice": [
+          "CBBE Meshes"
+        ]
+      },
+      "CC Orcish Scale Meshes/Female Meshes": {
+        "candidates_sha256": "adc29fb1df968da0c9639d68dad1098557842f39d50d754be06242d81b3ee0e4",
+        "choice": [
+          "CBBE Meshes"
+        ]
+      }
     }
   }
 }

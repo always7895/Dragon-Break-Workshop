@@ -275,6 +275,12 @@ class VisionOffline(unittest.TestCase):
         r = v.judge(self.path, "Camera?", self.choices, "camera_level", listing={"backends": [{"name": "piccolo-vl", "status": "AVAILABLE"}], "jobs": {"vision": [{"backend": "piccolo-vl"}]}}, client_factory=client)
         self.assertEqual(("PASS", "piccolo-vl", 0.9), (r["status"], r["backend"], r["answer"]["confidence"]))
         self.assertTrue(sent[0][0].endswith(":9932/v1/systemone") and sent[0][1]["media"] == [str(self.path)])
+    def test_systemone_skips_forward_pass_after_deadline(self):
+        client = mock.Mock(**{"state.return_value": "ready"})
+        self.assertEqual({"ok": False, "status": "UNVERIFIED", "error": "VERDICT_BUDGET_SPENT"}, v._systemone(client, self.path, "Camera?", self.choices, deadline=time.monotonic() + 1.0))
+        client.evaluate.assert_not_called()
+        client.evaluate.return_value = {"answer": {"choice": "camera_level", "probabilities": {"camera_level": .9, "camera_up": .1}}}
+        self.assertTrue(v._systemone(client, self.path, "Camera?", self.choices, deadline=time.monotonic() + 60)["ok"] and client.evaluate.call_count == 1)
     def test_systemone_busy_serial_timeout_and_cli_identity(self):
         class Busy:
             state = lambda self: "ready"; evaluate = lambda self, *a, **kw: None
@@ -459,6 +465,14 @@ class SkillsSelection(unittest.TestCase):
         self.assertEqual(("UNVERIFIED", 0), (out["status"], self.sender.keys.count("Enter")))
         self.assertIn("skills", out["missing"])
         self.assertTrue(any(r["name"] == "skills" and r.get("reason") == "SKILLS_NAVIGATION_UNVERIFIED" for r in out["checks"]))
+    def test_second_up_opens_stats_menu_without_enter(self):
+        self.setUp(); orig = self.sender.key
+        def up_opens(name, hold_ms=80):
+            orig(name, hold_ms)
+            if name == "Up" and self.sender.keys.count("Up") == 2: self.native.tween_open, self.native.stats_open = False, True
+        self.sender.key = up_opens; out = self.run_ui("skills_other")
+        skills = next(c for c in out["checks"] if c["name"] == "skills")
+        self.assertEqual(("PASS", 0, 2), (skills["status"], self.sender.keys.count("Enter"), self.sender.keys.count("Up")), skills)
 class SkillsNativeProof(unittest.TestCase):
     def setUp(self):
         self.sender, self.native = FakeSender(), FakeNative(); self.sender.native = self.native

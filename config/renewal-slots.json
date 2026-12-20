@@ -516,7 +516,8 @@
     "135771": "Run 29 SUPERSEDED: author-marked (OLD) Tomato's PBR Whiterun",
     "77285": "Run 29d ORPHAN_DLL: SCAR AE Support ships SCAR.dll and Nemesis_Engine/mod/scar without base 72014 SCAR.esp, firing SCARActionData.cpp:102 ADXP_NPCNormalAttack modal dialog on NPC combat; BFCO Vanilla Attack NPC active",
     "98631": "External desktop LLM/TTS server requiring API keys; zip ships duplicate archive paths",
-    "113445": "External XTTS Mantella API server"
+    "113445": "External XTTS Mantella API server",
+    "57212": "Orphan RDO Update-and-MCM Legacy Settings Loader overwrites RDO Final rdo_mcmconfig.pex without base 44601, causing 14 Papyrus None errors and raw $RDOStartingUpMsg HUD keys"
   },
   "blocked_names": {
     "Map Marker Framework": "2.2.2 hook CTD",

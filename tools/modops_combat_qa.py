@@ -46,10 +46,11 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
         _must_rt(ok, "PLAYER_NOT_READY_FOR_INPUT")
         return reply
     def ensure_drawn():
-        if (reply := state()).get("weapon_drawn") is True: return reply
-        for _ in range(3):
+        if (drawn := until(lambda s: s.get("weapon_drawn") is True, 1.8))[1]: return drawn[0]
+        for _ in range(3):  # bow/shield swaps auto-redraw 1-2 s late; R during that cancels the draw
+            if (reply := state()).get("weapon_drawn") is True: return reply
             (_must_rt(until(lambda s: s.get('ready_weapon_input_enabled') is True, 3.5)[1], 'READY_WEAPON_PERMISSION_UNVERIFIED'), settle_for_input(), sender.key(COMBAT_KEYS['ready_weapon']['key']))
-            if (drawn := until(lambda s: s.get("weapon_drawn") is True, 4.0))[1]: return drawn[0]
+            if (drawn := until(lambda s: s.get("weapon_drawn") is True, 5.0))[1]: return drawn[0]
         raise RuntimeError("WEAPON_NOT_DRAWN")
     def equip(command, predicate):
         with pause():  # AddItem/EquipItem weapon NIF and texture loads are QA setup
@@ -58,8 +59,7 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
         _must_rt(ok, "WEAPON_EQUIP_UNVERIFIED")
         return reply
     def swing(hold_ms=300, first_ms=120):
-        (samples := [], sender.button('left', hold_ms, during=lambda: samples.append(state().get('attack_state')), first_ms=first_ms))
-        return samples
+        return (samples := [], sender.button('left', hold_ms, during=lambda: samples.append(state().get('attack_state')), first_ms=first_ms))[0]
     spawn_ready = lambda s, far=DUMMY_REACH[1]: (s.get("dummy_present") is True and s.get("dummy_loaded") is True and s.get("dummy_ai_held") is True and _num(s.get("dummy_distance")) and DUMMY_REACH[0] <= s["dummy_distance"] <= far and s.get("dummy_dead") is False)
     pause = perf_pause or contextlib.nullcontext  # spawn, teleport and PrintWindow stalls are QA harness setup, not gameplay frames
     def hold_dummy(far=DUMMY_REACH[1], allow_dead=False):
@@ -75,8 +75,7 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
         raise RuntimeError("DUMMY_HOLD_UNVERIFIED")
     def heal(fresh=False):
         if not fresh and ask("combat_heal", must_ok=False).get("ok") is True: return
-        with pause():
-            (ask('combat_remove'), _must_rt(until(spawn_ready, FACE_LOADED_WAIT_S, command='combat_spawn', interval=0.3, must_ok=False)[1], 'DUMMY_RESPAWN_UNVERIFIED'))
+        with pause(): (ask('combat_remove'), _must_rt(until(spawn_ready, FACE_LOADED_WAIT_S, command='combat_spawn', interval=0.3, must_ok=False)[1], 'DUMMY_RESPAWN_UNVERIFIED'))
         ask("combat_heal")
     def frame(label, name=None):
         (checked(), shot := capture('combat-' + (name or label)))
@@ -92,12 +91,11 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
             if not ok: result.setdefault("spot_misses", []).append({k: reply.get(k) for k in ("pos_x", "pos_y", "pos_z", "yaw", "attack_state", "staggered")})
             return verdict(ok, "QA_SPOT_READ_BACK", "QA_SPOT_UNVERIFIED")
     def engage(tries, attempt, predicate, timeout, far=DUMMY_REACH[1]):
-        reply = None
+        res = (None, False)
         for _ in range(tries):
             (hold_dummy(far), settle_for_input(), attempt())
-            reply, seen = until(predicate, timeout)
-            if seen: return reply, True
-        return reply, False
+            if (res := until(predicate, timeout))[1]: break
+        return res
     def dummy_spawn():
         with pause():
             reply, ok = until(spawn_ready, FACE_LOADED_WAIT_S, command="combat_spawn", interval=0.3, must_ok=False)
@@ -116,8 +114,7 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
             for _ in range(2):
                 reply, ok = until(face_framed, FACE_LOADED_WAIT_S, command=command, interval=0.4, must_ok=False)
                 end = clock() + FACE_SETTLE_S
-                while ok and clock() < end:
-                    (sleep(0.25), reply := ask(command, must_ok=False), ok := face_framed(reply))
+                while ok and clock() < end: (sleep(0.25), reply := ask(command, must_ok=False), ok := face_framed(reply))
                 if ok: break
             paths = []
             for shot in range(FACE_SHOTS if ok else 0):
@@ -129,8 +126,7 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
             return verdict(passed, "FACE_FRAMED_SCREENSHOT", "FACE_NOT_FRAMED", subject=name, face_distance=reply.get("face_distance"), screenshot=path)
     def damage_probe(tries, act, timeout):
         (heal(), before := state(), health0 := before.get('dummy_health'), _must_rt(_num(health0) and health0 > 1.0, 'DUMMY_HEALTH_UNVERIFIED'))
-        reply, hit = engage(tries, act, lambda s: s.get("dummy_dead") is True or (_num(s.get("dummy_health")) and s["dummy_health"] < health0 - 0.01), timeout, DUMMY_MELEE_REACH)
-        return before, health0, reply, hit
+        return (before, health0, *engage(tries, act, lambda s: s.get("dummy_dead") is True or (_num(s.get("dummy_health")) and s["dummy_health"] < health0 - 0.01), timeout, DUMMY_MELEE_REACH))
     def light_attack():
         (need_dummy(), recenter_spot(), equip('combat_weapon_1h', lambda s: s.get('right_is_sword') is True), ensure_drawn())
         samples, steps = [], []
@@ -164,13 +160,10 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
             if attempt: hold_dummy()
             first = settle_for_input()
             if first.get("tdm_lock_known") is not True: return {"status": "UNVERIFIED", "reason": "TDM_GRAPH_VARIABLE_UNREADABLE", "signal": "graph variable TDM_TargetLock on the player"}
-            if first.get("tdm_target_lock") is True:
-                (sender.button(btn, 80), until(lambda s: s.get('tdm_target_lock') is False, 2.0))
-            sender.button(btn, 80)
-            _, locked = until(lambda s: s.get("tdm_target_lock") is True, 4.0)
+            if first.get("tdm_target_lock") is True: (sender.button(btn, 80), until(lambda s: s.get('tdm_target_lock') is False, 2.0))
+            (sender.button(btn, 80), locked := until(lambda s: s.get("tdm_target_lock") is True, 4.0)[1])
             if locked:
-                sender.button(btn, 80)
-                _, released = until(lambda s: s.get("tdm_target_lock") is False, 2.0)
+                (sender.button(btn, 80), released := until(lambda s: s.get("tdm_target_lock") is False, 2.0)[1])
                 break
         return verdict(locked, "TDM_LOCK_ON_GRAPH_VARIABLE_TRUE", "TDM_LOCK_ON_NOT_OBSERVED", signal="graph variable TDM_TargetLock on the player", released=released)
     def tk_dodge():
@@ -188,8 +181,7 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
         return verdict(accepted and animation, "TK_DODGE_EVENT_ACCEPTED_AND_ANIMATION", "TK_DODGE_EVENT_REFUSED" if not accepted else "TK_DODGE_ANIMATION_NOT_OBSERVED", event_accepted=accepted, animation_observed=animation, moved_units=round(seen["moved"], 1),
                        graph_events=(reply.get("tk_dodge_events") or 0) - events0, stamina_before=stamina0, stamina_min=seen["min_stamina"], stamina_dropped=drop, last_graph_event=reply.get("last_graph_event"))
     def shout_cast():
-        (need_dummy(), _must_rt(state().get('shout_equipped') is True, 'NATIVE_SHOUT_NOT_EQUIPPED'), until(lambda s: s.get('tk_dodging') is not True, 2.5), recenter_spot(), heal(), before := state())
-        events0, cooldown0 = before.get("dummy_stagger_events") or 0, before.get("shout_recovery")
+        (need_dummy(), _must_rt(state().get('shout_equipped') is True, 'NATIVE_SHOUT_NOT_EQUIPPED'), until(lambda s: s.get('tk_dodging') is not True, 2.5), recenter_spot(), heal(), before := state(), events0 := before.get("dummy_stagger_events") or 0, cooldown0 := before.get("shout_recovery"))
         (cast_of := lambda s: _num(s.get('shout_recovery')) and s['shout_recovery'] > 0.0, stagger_of := lambda s: bool(s.get('dummy_staggered') is True or s.get('dummy_ragdoll') is True or s.get('dummy_stagger_latched') is True or ((s.get('dummy_stagger_events') or 0) > events0)))
         reply, evidence = engage(1, lambda: sender.key(COMBAT_KEYS["shout"]["key"], 1200, during=lambda: (state(), shot_angle("shout"))), lambda s: cast_of(s) or stagger_of(s), 1.5)
         (shot_angle('shout', extra=True), out := verdict(evidence, 'SHOUT_CAST_EVIDENCE_COOLDOWN_OR_STAGGER', 'SHOUT_NOT_CAST_NO_EVIDENCE', cooldown_before=cooldown0, cooldown_after=reply.get('shout_recovery'), cooldown_set=bool(cast_of(reply)), target_staggered=bool(stagger_of(reply)), report_only=True))
@@ -198,8 +190,7 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
         (need_dummy(), heal(), reply := equip(command, predicate), ensure_drawn())
         samples, after, events0, event, swung = [], reply, 0, False, False
         for attempt in range(3):
-            if attempt:
-                (sleep(0.35), ensure_drawn())
+            if attempt: (sleep(0.35), ensure_drawn())
             (events0 := settle_for_input().get('attack_events') or 0, cur := swing(), samples.extend(cur))
             after, event = until(lambda s: (s.get("attack_events") or 0) > events0, 1.5)
             if swung := bool(event) or any(type(v) is int and v > 0 for v in cur): break
@@ -216,11 +207,9 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
             if (rem := max(0.0, KILLMOVE_CAPTURE_DELAY_S - (age / 1000.0 if _num(age) and age >= 0 else 0.0))) > 0: sleep(rem)
             km_shot[0] = frame("killmove")
         def kill_swing(hold_ms=300, first_ms=120):
-            (samples := [], sender.button('left', hold_ms, during=lambda: ((s := state()), samples.append(s.get('attack_state')), check_km(s)), first_ms=first_ms))
-            return samples
+            return (samples := [], sender.button('left', hold_ms, during=lambda: ((s := state()), samples.append(s.get('attack_state')), check_km(s)), first_ms=first_ms))[0]
         try:
-            ref = reply = low = None
-            swings, samples, stuck = 0, [], False
+            ref, reply, low, swings, samples, stuck = None, None, None, 0, [], False
             def engage_dead():
                 ask("combat_engage", must_ok=False)
                 return until(lambda s: (check_km(s), s.get("dummy_dead") is True and s.get("player_in_killmove") is not True)[1], 4.0)
@@ -239,8 +228,7 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
                 if not (ref := ref or held.get("dummy_ref")): return {"status": "UNVERIFIED", "reason": "DUMMY_REF_UNVERIFIED"}
                 if held.get("dummy_ref") != ref or low.get("dummy_ref") != ref: return verdict(False, "", "DUMMY_ACTOR_CHANGED", dummy_ref=ref, dummy_ref_now=low.get("dummy_ref"))
                 if not (_num(low.get("dummy_distance")) and low["dummy_distance"] <= DUMMY_MELEE_REACH): continue
-                samples = kill_swing() if swings % 2 == 0 else kill_swing(1400, 500)
-                swings += 1
+                (samples := kill_swing() if swings % 2 == 0 else kill_swing(1400, 500), swings := swings + 1)
                 reply, dead = until(lambda s: (check_km(s), s.get("dummy_dead") is True and s.get("player_in_killmove") is not True)[1], 3.5)
                 if not dead:
                     reply, _ = until(lambda s: (check_km(s), (s.get("dummy_dead") is True or (s.get("attack_state") == 0 and s.get("third_person") is True)) and s.get("player_in_killmove") is not True)[1], 8.0)
@@ -279,8 +267,7 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
         (until(landed, 4.0, interval=0.3), mounted := False)
         for placement in range(2):
             with pause():
-                if placement:
-                    (ask('combat_remove'), until(lambda s: s.get('horse_present') is False, 4.0))
+                if placement: (ask('combat_remove'), until(lambda s: s.get('horse_present') is False, 4.0))
                 ask("combat_horse")
                 if not until(lambda s: s.get("horse_present") is True and s.get("horse_loaded") is True, FACE_LOADED_WAIT_S, command="combat_horse", interval=0.3)[1]: return {"status": "UNVERIFIED", "reason": "HORSE_NOT_LOADED"}
             mounted = any(((r := ask("combat_mount", must_ok=False)).get("ok") is True and until(lambda s: s.get("mounted") is True, 3.0)[1]) or (r.get("ok") is not True and (sleep(0.3), False)[1]) for _ in range(3 if placement else 2))
