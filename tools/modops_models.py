@@ -83,7 +83,6 @@ def _find(name):
     return None if ("/" in name or "\\" in name) else shutil.which(name)
 def _is_pi_wrapper(path): return path.stem.casefold() == "pi" and path.suffix.casefold() in (".cmd", ".bat", ".ps1", "")
 def _unwrap_pi_wrapper(found):
-    """pi wrappers only run node on the sibling pi-launcher.js: return (node, launcher), not the wrapper."""
     launcher, node = Path(found).parent / "pi-launcher.js", _find("node")
     if not node or not launcher.is_file() or (os.name == "nt" and Path(node).suffix.casefold() != ".exe"): return None
     links = (Path(found), Path(found).parent, launcher, Path(node), Path(node).parent)
@@ -422,7 +421,6 @@ def _cleanup_empty_claude_project(cwd, home=None):
         if target.is_dir() and not target.is_symlink(): target.rmdir()
     except OSError: pass
 def _lenient_json(text):
-    """Strict JSON, else without one leading (or prefilled) <think> block and one ```json fence."""
     try: return _parse_json(text)
     except ValueError:
         body = re.sub(r"\A\s*(?:<think>)?.*?</think>\s*", "", text.decode("utf-8-sig") if isinstance(text, bytes) else text, count=1, flags=re.S | re.I).strip()
@@ -688,7 +686,6 @@ def _port_open(port, timeout=PROBE_TIMEOUT):
     except (OSError, ValueError): return False
 def _unit(v): return type(v) in (int, float) and 0 <= v <= 1
 def _valid_answer(q, a, strict=True):
-    """noul in 0..1, or a criteria choice with normalized probabilities (0..1 confidence when strict)."""
     if not isinstance(a, dict) or a.get("type") != q.get("type"): return False
     pr, keys = a.get("probabilities"), set(q.get("criteria") or ())
     if q["type"] == "noul": return _unit(a.get("noul"))
@@ -706,7 +703,6 @@ def _probe_ports(ports, probe):
     return results
 def _port(url): return urllib.parse.urlsplit(url).port
 def _nemotron_port(): return _port(NEMOTRON_DECISION_URL)
-def _piccolo_port(): return _port(PICCOLO_VL_URL) or 9932
 def _s1_nodes(): return [("nemotron-decision", NEMOTRON_DECISION_URL, NEMOTRON_DECISION_MODEL), ("piccolo-vl", PICCOLO_VL_URL, PICCOLO_VL_MODEL), ("systemone", SYSTEMONE_URL, SYSTEMONE_MODEL)]
 def _systemone_extra(settings=None, env=None):  # MODOPS_SYSTEMONE_URLS, models.systemone_urls; loopback only
     raw, urls = re.split("[,;]", str((os.environ if env is None else env).get("MODOPS_SYSTEMONE_URLS") or "")) + (x if isinstance(x := _settings(settings).get("systemone_urls"), list) else []), {}
@@ -973,7 +969,6 @@ def run(job, prompt, *, backend=None, model=None, thinking=None, settings=None, 
         _log(profile_dir, {"job": job, "backend": target, "model": model, "prompt_sha256": digest, "prompt_size": len(clean.encode("utf-8")), "seconds": result["seconds"], "ok": result["ok"], "status": result["status"], "error": result.get("error")})
     return result
 def _drop_empty_model(argv):
-    """Without a model, drop "--model {model}" (or --model={model}) so the CLI keeps its default."""
     out, i = [], 0
     while i < len(argv):
         if argv[i] in ("--model={model}", "--model="): i += 1
@@ -1008,7 +1003,6 @@ _PRESET_FALLBACK = {"local_providers": {"custom-local": {"protocol": "openai", "
     "harnesses": {"custom": {"executable": "", "argv": ["--no-tools"]}},
     "setup_actions": {k: "Install, sign in to or start this backend, then run --diagnose." for k in ("MISSING_EXECUTABLE", "NOT_INSTALLED", "ISOLATED_NO_AUTH", "LOCAL_PORT_CLOSED", "LOCAL_CPU_SERVICE_DOWN")}}
 def _load_presets(path=ROOT / "config" / "model-presets.json"):
-    """-> (provider presets, harness presets, extra local ports, setup actions); a broken file keeps a minimal set."""
     def build(data):
         if not isinstance(data, dict): raise TypeError("presets root must be an object")
         for k, tp in (("local_providers", dict), ("cloud_providers", dict), ("harnesses", dict), ("extra_local_ports", list), ("setup_actions", dict)):
@@ -1030,7 +1024,6 @@ _CLI_BACKENDS = ("claude-cli", "agy", "omp", "codex-cli")
 _RAW_KEY_PREFIXES = ("sk-", "sk_", "aiza", "gsk_", "xai-", "hf_", "ghp_")
 _OUTPUT_MODE = re.compile(r"json(?::[A-Za-z0-9_.]+)?|text|pi-json")
 def probe_local_models(base_url, protocol="openai", *, timeout=1.5, http_get=None):
-    """List model ids a loopback server reports; [] when it does not answer."""
     base = local_url(base_url)  # a non-loopback URL is refused, never probed
     get = http_get or (lambda url: _http_json(url, timeout=timeout))
     if protocol == "ollama": url, list_key, id_key = base + "/api/tags", "models", "name"
@@ -1042,7 +1035,6 @@ def probe_local_models(base_url, protocol="openai", *, timeout=1.5, http_get=Non
     names = {r.get(id_key) for r in rows if isinstance(r, dict)} if isinstance(rows, list) else set()
     return sorted(n for n in names if isinstance(n, str) and _SAFE_SELECTOR.fullmatch(n))
 def discover_local_services(*, port_probe=None, http_get=None, extra_ports=True):
-    """Scan the known local model ports and list the models each open one serves."""
     specs = list(LOCAL_OPENAI_PORTS) + (list(EXTRA_LOCAL_PORTS) if extra_ports else [])
     reachable = _probe_ports([port for port, _ in specs], port_probe or _port_open)
     out = []
@@ -1056,7 +1048,6 @@ _CLI_DIRS = (("LOCALAPPDATA", "{exe}", "bin"), ("LOCALAPPDATA", "Programs", "{ex
              ("USERPROFILE", ".pi", "agent", "bin"), ("USERPROFILE", ".omp", "bin"), ("USERPROFILE", ".cargo", "bin"), ("USERPROFILE", ".bun", "bin"))
 _BUILT_IN_EXES = {"claude-cli": "claude", "codex-cli": "codex", "agy": "agy", "omp": "omp"}
 def _no_link_chain(path, stop=None):
-    """True when path and its ancestors up to stop (or the root) hold no symlink or reparse point."""
     cur, lim = Path(path), Path(stop) if stop is not None else None
     while True:
         if cur.is_symlink() or _is_reparse(cur): return False
@@ -1082,7 +1073,6 @@ def _find_cli_anywhere(executable, *, which_fn=None, extra_dirs=None):
             if (ok := _check_cli_cand(cand, executable, root=root, must_exist=True)): return ok
     return None
 def discover_all(*, settings=None, port_probe=None, http_get=None, env=None, which_fn=None, extra_ports=True, launcher_roots=None):
-    """Read-only sweep: engines, decision models, launchers, cloud key presence (never values), CLIs."""
     config, env = _settings(settings), os.environ if env is None else env
     provs = _entry_list(config, "providers", "id") or _entry_list(config, "endpoints", "id")
     ids, urls = {p.get("id") or p.get("name") for p in provs}, {str(p.get("base_url") or p.get("url") or "").rstrip("/") for p in provs}
@@ -1105,7 +1095,6 @@ _LAUNCHERS = {"Start-Nemotron-Decision-CPU.ps1": {"id": "nemotron-decision", "ro
     "url": PICCOLO_VL_URL, "port": 9932, "protocol": "systemone", "cpu_only": True, "supports_vision": True, "ocr": True, "vram_mib": 0},
     "Start-Mistral5-Nano-Basalt.ps1": {"id": "basalt", "role": "executor", "harness": "pi", "model": "mistral-5-nano-uncensored", "url": "http://127.0.0.1:8001/v1", "port": 8001, "protocol": "openai", "cpu_only": False, "supports_vision": True}}
 def discover_launchers(*, env=None, roots=None):
-    """Known LLM launchers in MODOPS_LLM_LAUNCHERS or <D|C|E>:/LLM/Launchers; links are refused."""
     extra = [Path(x.strip()) for x in str((os.environ if env is None else env).get("MODOPS_LLM_LAUNCHERS") or "").split(os.pathsep) if x.strip()]
     dirs = [Path(r) for r in roots] if roots is not None else extra + [Path(f"{d}:/LLM/Launchers") for d in "DCE"]
     found = {}
@@ -1118,7 +1107,6 @@ def discover_launchers(*, env=None, roots=None):
             if "piccolo-vl" not in found and (f := d.parent / "Engines/piccolo_vl/piccolo_vl_server.py").is_file() and _no_link_chain(f): found["piccolo-vl"] = {**_LAUNCHERS["Start-Piccolo-4B-VL-CPU.ps1"], "server": str(f)}
     return list(found.values())
 def ensure_decision_server(target="nemotron-decision", *, env=None, launcher_roots=None, port_probe=None, http_get=None, starter=None, timeout=45.0):
-    """Start a CPU System One server (nemotron-decision, piccolo-vl) on demand, never during a GPU or game stage."""
     _, url, mid = next((n for n in _s1_nodes() if n[0] == target), (0, "", ""))
     def up(started):
         try:
@@ -1135,7 +1123,6 @@ def ensure_decision_server(target="nemotron-decision", *, env=None, launcher_roo
     except Exception: pass  # the launcher waits for /health itself
     return up(True) or {"ok": False, "reason": "NOT_HEALTHY_AFTER_START"}
 def discover_systemone_nodes(*, settings=None, env=None, port_probe=None, http_get=None):
-    """Built-in and extra loopback System One nodes, flagged from /health."""
     nodes, get, out = _s1_nodes() + _systemone_extra(settings, env), http_get or (lambda u: _http_json(u, timeout=HEALTH_TIMEOUT)), []
     up = _probe_ports([_port(u) for _, u, _ in nodes], port_probe or _port_open)
     for i, u, m in nodes:
@@ -1153,7 +1140,6 @@ def _fuse(a, b):  # mean of two nodes' choice probabilities
     return {**a, "choice": (best := max(p, key=p.get)), "probabilities": p, "confidence": p[best]}
 def decide(state, questions, *, media=None, auto_start=True, consensus=True, prefer=None, settings=None, timeout=None, http_post=_http_json, port_probe=None,
           http_get=None, env=None, launcher_roots=None, starter=None):
-    """Typed questions to the first live System One node (text: Nemotron <= 1600 bytes; media: vision nodes); never raises."""
     fail = lambda why: {"ok": False, "reason": why, "answers": {}}
     if not isinstance(questions, dict) or not questions: return fail("NO_QUESTIONS")
     try:
@@ -1196,7 +1182,6 @@ def decide(state, questions, *, media=None, auto_start=True, consensus=True, pre
     except Exception as exc: return fail("DECIDE_" + type(exc).__name__)
 def systemone_client(*, preferred="piccolo-vl", require_vision=True, settings=None, auto_start=False, timeout=None,
                      http_post=_http_json, http_get=None, port_probe=None):
-    """Vision/LiveAdvisor client; Nemotron arbitrates a doubtful live-QA action when both nodes run."""
     kw, probe = dict(settings=settings, http_post=http_post, http_get=http_get, port_probe=port_probe), port_probe or _port_open
     class Client:
         def state(self):
@@ -1204,7 +1189,18 @@ def systemone_client(*, preferred="piccolo-vl", require_vision=True, settings=No
             if any(map(probe, ports)): return "ready"
             return "ready" if auto_start and ensure_decision_server("piccolo-vl" if require_vision else "nemotron-decision", port_probe=port_probe, http_get=http_get)["ok"] else "down"
         def evaluate(self, state, questions, media=None):
-            ans = decide(state, questions, media=media, auto_start=auto_start, prefer=preferred, timeout=timeout, **kw)["answers"]
+            ask = lambda q, auto=auto_start: decide(state, q, media=media, auto_start=auto, prefer=preferred, timeout=timeout, **kw)["answers"]
+            if media and isinstance(questions, dict) and {"screen", "render_defect", "error_text", "action"} <= set(questions):  # CPU: one screen pass first
+                if "screen" not in (ans := ask({"screen": questions["screen"]})): return {}
+                sc, sig = ans["screen"], state.get("controller_signal") if isinstance(state, dict) else None
+                if sc.get("choice") not in ("message_box", "black_or_frozen", "other_window") and sc.get("confidence", 0.0) >= 0.80 and sig != "world_signal" and len(questions) == 4:
+                    crit = list(questions["action"]["criteria"])
+                    ak = "wait" if sc.get("choice") == "loading_screen" and "wait" in crit else "none" if "none" in crit else crit[0]
+                    return {**ans, "action": {"type": "choice", "choice": ak, "probabilities": {k: float(k == ak) for k in crit}, "confidence": 1.0},
+                            **{k: {"type": "noul", "noul": 0.0, "probabilities": {"yes": 0.0, "no": 1.0}, "confidence": 1.0} for k in ("render_defect", "error_text")}}
+                if len(r := ask({k: v for k, v in questions.items() if k != "screen"}, False)) < len(questions) - 1: return {}
+                ans.update(r)
+            else: ans = ask(questions)
             doubt = (a := ans.get("action")) and a["type"] == "choice" and (a["confidence"] < 0.85 or any(ans.get(k, {}).get("noul", 0) >= 0.5 for k in ("render_defect", "error_text")))
             if doubt and probe(_nemotron_port()):  # fast CPU text pass over Piccolo's probabilities
                 seen = {**(state if isinstance(state, dict) else {}), "vision_action": json.dumps(a["probabilities"]), **{k: ans[k]["noul"] for k in ("render_defect", "error_text") if "noul" in ans.get(k, {})}}
@@ -1214,7 +1210,6 @@ def systemone_client(*, preferred="piccolo-vl", require_vision=True, settings=No
             return ans
     return Client()
 def decide_fomod_choice(entry, payload, *, min_confidence=0.70, decide_fn=None):
-    """One FOMOD option from the decision model, or None (fail closed) below min_confidence."""
     try:
         names = [c["name"] for c in payload.get("candidates", ()) if isinstance(c, dict) and c.get("name")]
         if not 2 <= len(names) <= 12 or payload.get("group_type") not in ("SelectExactlyOne", "SelectAtMostOne", "SelectAtLeastOne"): return None
@@ -1227,7 +1222,6 @@ def decide_fomod_choice(entry, payload, *, min_confidence=0.70, decide_fn=None):
         return [keys[ans["choice"]]] if ans and _unit(ans.get("confidence")) and ans["confidence"] >= min_confidence else None
     except (AttributeError, KeyError, TypeError): return None
 def auto_connect_detected(settings_path=None, *, port_probe=None, http_get=None, env=None, which_fn=None, allow_paid=False):
-    """Register running local engines, direct-safe pi and built-in CLIs off PATH; paid clouds need both gates."""
     env = os.environ if env is None else env
     found, connected, skipped = discover_all(settings=settings_path, port_probe=port_probe, http_get=http_get, env=env, which_fn=which_fn), [], []
     def attempt(item, fn, **kw):
@@ -1251,7 +1245,6 @@ def auto_connect_detected(settings_path=None, *, port_probe=None, http_get=None,
         else: skipped.append({"item": "cloud:" + c["id"], "reason": "PAID_API_DUAL_GATE_BLOCKED"})
     return {"schema": "modops.models-autoconnect.v1", "connected": connected, "skipped": skipped, "discovered": found}
 def _billing_mode(name, *, is_local=None):
-    """OAuth CLIs spend subscription quota (no *_API_KEY is passed); loopback engines are free."""
     if name in _CLI_BACKENDS: return "OAUTH_SUBSCRIPTION"
     if is_local is True or name in ("systemone", "nemotron-decision", "piccolo-vl") or name.startswith(("openai-compatible:", "systemone:")): return "LOCAL_FREE"
     return "PAID_API" if name.startswith("provider:") and is_local is False else "LOCAL_OR_SUBSCRIPTION"
@@ -1259,7 +1252,6 @@ def _billing(name, is_local=None):
     mode = _billing_mode(name, is_local=is_local)
     return {"billing_mode": mode, "oauth_subscription": mode == "OAUTH_SUBSCRIPTION"}
 def set_primary_backend(settings_path=None, *, backend, model=None, which_fn=None, port_probe=None, http_get=None):
-    """The owner's pick goes first in every job it serves; the old order stays as fallback."""
     if not isinstance(backend, str) or _SAFE_SELECTOR.fullmatch(backend) is None: raise ValueError("backend name contains unsafe characters")
     target = "harness:pi" if backend == "pi" else backend
     if not (target in (*_CLI_BACKENDS, "systemone", "nemotron-decision", "piccolo-vl", "dsh") or target.startswith(("provider:", "harness:", "command:", "openai-compatible:", "systemone:"))): raise ValueError(f"unknown backend: {backend}")
@@ -1335,11 +1327,9 @@ def _set_executable(block, key, exe):
     table = block.get("executables") if isinstance(block.get("executables"), dict) else {}
     block["executables"] = {**table, key: str(Path(exe))}
 def _sync_allow_paid(block):
-    """Gate 1 is true only while a provider is approved (MODOPS_ALLOW_PAID_API=1 stays a runtime choice)."""
     if any(isinstance(p, dict) and p.get("allow_paid") is True for p in block.get("providers") or ()): block["allow_paid"] = True
     else: block.pop("allow_paid", None)
 def configure_provider(settings_path=None, *, pid, protocol=None, base_url=None, models=None, preset=None, api_key_env=None, allow_paid=None, supports_vision=None, set_jobs=None):
-    """Add or replace one models.providers entry. API keys stay in environment variables."""
     if preset is not None and preset not in PROVIDER_PRESETS: raise ValueError(f"unknown provider preset: {preset}")
     base = PROVIDER_PRESETS.get(preset, {})
     pid = _safe_id(pid, "provider id")
@@ -1371,7 +1361,6 @@ def configure_provider(settings_path=None, *, pid, protocol=None, base_url=None,
         out["paid_dual_gate_hint"] = (f"Set {key_env} to your key and MODOPS_ALLOW_PAID_API=1 " "in the environment. Calls stay blocked until both are set.")
     return out
 def configure_harness(settings_path=None, *, name, executable=None, argv=None, models=None, preset=None, supports_vision=None, context_disabled=None, stdin=None, output=None, set_jobs=None, verify_exists=True):
-    """Add or replace one read-only models.harnesses entry; argv None takes the preset."""
     if preset in BUILT_IN_HARNESS_HINTS: raise ValueError(BUILT_IN_HARNESS_HINTS[preset])
     if preset is not None and preset not in HARNESS_PRESETS: raise ValueError(f"unknown harness preset: {preset}")
     base = {**_HARNESS_BASE, **HARNESS_PRESETS.get(preset, {})}
@@ -1400,7 +1389,6 @@ def configure_harness(settings_path=None, *, name, executable=None, argv=None, m
     row = next(r for r in _harness_entries(block) if r["name"] == backend)
     return {"backend": backend, "status": row["status"], "reason": row["reason"]}
 def set_cli_executable(settings_path=None, *, backend, executable, verify_exists=True):
-    """Record the absolute path of a built-in CLI or harness (bare names map to harness:<name>)."""
     if not isinstance(backend, str): raise ValueError("backend must be a string")
     key = backend if backend in _CLI_BACKENDS or backend.startswith("harness:") else "harness:" + backend
     if key not in _CLI_BACKENDS: _safe_id(key[8:], "harness name")
@@ -1411,7 +1399,6 @@ def set_cli_executable(settings_path=None, *, backend, executable, verify_exists
     write_json(path, data, sort_keys=False)
     return {"backend": key, "executable": str(Path(exe))}
 def set_job_order(settings_path=None, *, job, entries):
-    """Replace the backend order of one job; each entry is a name or {backend, model, thinking}."""
     if job not in MODEL_JOBS: raise ValueError(f"unknown model job: {job}")
     if not isinstance(entries, (list, tuple)): raise ValueError("entries must be a list")
     order = []
@@ -1429,7 +1416,6 @@ def set_job_order(settings_path=None, *, job, entries):
     write_json(path, data, sort_keys=False)
     return {"job": job, "order": _job_order(block)[job]}
 def remove_backend(settings_path=None, *, target):
-    """Remove provider:<id>, harness:<name> or a CLI path override, and its job references."""
     if not isinstance(target, str) or _SAFE_SELECTOR.fullmatch(target) is None: raise ValueError("backend name contains unsafe characters")
     path, data, block = _load_models_block(settings_path)
     kind, _, ident = target.partition(":")
@@ -1457,7 +1443,6 @@ def remove_backend(settings_path=None, *, target):
     write_json(path, data, sort_keys=False)
     return {"removed": target, "jobs": _job_order(block)}
 def diagnose_setup(listing):
-    """Turn detect() rows that are not AVAILABLE into one concrete next step each."""
     out = []
     for row in (listing or {}).get("backends", ()):
         if not isinstance(row, dict) or row.get("status") == "AVAILABLE": continue
@@ -1484,12 +1469,10 @@ def _table(data, *, limit=20):
         else: print(f"{row['name'][:24]:24} {'':18} {str(row['models'][0] if row['models'] else '')[:40]:40} {row['status']} ({row['reason']})")
     print(status_line(data))
 def add_cli_arguments(p):
-    """Flags shared by this CLI, modops.py models and DragonBreak.exe."""
     for a, kw in (("--backend", {}), ("--model", {}), ("--thinking", {"choices": REASONING}), ("--config", {"type": Path}), ("--discover", {"action": "store_true", "help": "list local model servers and their models"}), ("--auto-detect", {"action": "store_true", "help": "list local engines, cloud key presence and installed CLI harnesses"}), ("--auto-connect", {"action": "store_true", "help": "register detected engines and CLIs (paid clouds need --allow-paid)"}), ("--diagnose", {"action": "store_true", "help": "print one next step per unavailable backend"}), ("--probe-url", {"help": "list the models one loopback server reports (with --protocol)"}), ("--add-provider", {"choices": [*PROVIDER_PRESETS, "custom"]}), ("--add-harness", {"choices": [*HARNESS_PRESETS, *BUILT_IN_HARNESS_HINTS]}), ("--set-executable", {"metavar": "BACKEND"}), ("--remove", {"metavar": "BACKEND"}), ("--use-backend", {"metavar": "BACKEND", "help": "make one backend first for every job it serves (optional --model)"}), ("--set-job", {"choices": MODEL_JOBS, "help": "replace one job's backend order with --backends"}), ("--backends", {"nargs": "+", "default": ()}), ("--argv-json", {"help": "harness argv after the executable"}), *((f, {}) for f in ("--name", "--protocol", "--base-url", "--api-key-env", "--executable")), ("--allow-paid", {"action": argparse.BooleanOptionalAction}), ("--vision", {"action": argparse.BooleanOptionalAction}), ("--jobs", {"nargs": "+", "choices": MODEL_JOBS, "default": ()})):
         p.add_argument(a, **kw)
     return p
 def setup_command(args):
-    """Run the named setup action and print its JSON: 0 done, 2 refused, None if none."""
     if args.discover or args.auto_detect:
         print(json.dumps(discover_all(settings=args.config) if args.auto_detect else discover_local_services(), ensure_ascii=False, indent=2))
         return 0

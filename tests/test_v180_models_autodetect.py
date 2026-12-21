@@ -1,6 +1,6 @@
 """v1.8.0 offline tests: data-driven model presets, auto-detection, auto-connect and the launcher wiring."""
 from __future__ import annotations
-import contextlib, io, json, os, re, tempfile, unittest
+import contextlib, io, json, os, re, tempfile, time, unittest
 from pathlib import Path
 from unittest import mock
 from fixture import modops
@@ -407,6 +407,48 @@ class MultiSystemOneTests(CliTemp):
         alone = models.systemone_client(**self.fake({9932}, answers, sent)).evaluate({}, self.ACT, ["shot.png"])
         self.assertEqual(([9932], "none"), ([p for p, _ in sent], alone["action"]["choice"]))
         self.assertEqual(("down", {}), (models.systemone_client(port_probe=lambda p: False).state(), models.systemone_client(port_probe=lambda p: False).evaluate({}, self.ACT, ["s.png"])))
+
+    def test_systemone_client_two_stage_live_advisor_gate(self):
+        import modops_worldqa as wq
+        crit = list(wq.ADVISOR_QUESTIONS["screen"]["criteria"])
+        def screen(c, p): return {"type": "choice", "choice": c, "probabilities": {k: p if k == c else round((1 - p) / (len(crit) - 1), 6) for k in crit}, "confidence": p}
+        rest = {"render_defect": {"type": "noul", "noul": 0.1}, "error_text": {"type": "noul", "noul": 0.7},
+                "action": {"type": "choice", "choice": wq.ENTER_ACTION, "probabilities": {"none": 0.2, "wait": 0.2, wq.ENTER_ACTION: 0.6}, "confidence": 0.6}}
+        nem = {"action": {"type": "choice", "choice": wq.ENTER_ACTION, "probabilities": {"none": 0.05, "wait": 0.05, wq.ENTER_ACTION: 0.9}, "confidence": 0.9}}
+        def run(choice, p, signal):
+            sent = []
+            def post(url, *, payload, timeout):
+                port = int(url.split(":")[2].split("/")[0])
+                sent.append((port, set(payload["questions"])))
+                return {"model": "m", "answers": nem if port == 9931 else {"screen": screen(choice, p)} if set(payload["questions"]) == {"screen"} else rest}
+            got = models.systemone_client(port_probe=lambda q: q in (9931, 9932), http_post=post).evaluate({"controller_signal": signal}, wq.ADVISOR_QUESTIONS, ["s1-x.png"])
+            return got, sent
+        for choice, p, signal, act in (("in_world", 0.92, "walk_start", "none"), ("loading_screen", 0.90, "menu_settled", "wait")):
+            got, sent = run(choice, p, signal)
+            self.assertEqual(([(9932, {"screen"})], act, 0.0, 0.0, 1.0), (sent, got["action"]["choice"], got["render_defect"]["noul"], got["error_text"]["noul"], got["action"]["probabilities"][act]))
+            self.assertEqual((act, False), (wq._parse_answers(got)[0]["action"]["choice"], wq._parse_answers(got)[1]))
+        for choice, p, signal in (("in_world", 0.92, "world_signal"), ("message_box", 0.91, "walk_start"), ("black_or_frozen", 0.88, "idle_end"), ("in_world", 0.72, "walk_start")):
+            got, sent = run(choice, p, signal)
+            self.assertEqual([(9932, {"screen"}), (9932, {"render_defect", "error_text", "action"}), (9931, {"action"})], sent, (choice, signal))
+            self.assertEqual((choice, 0.7, "m"), (got["screen"]["choice"], got["error_text"]["noul"], got["action"]["arbiter_model"]))
+        bad = lambda url, *, payload, timeout: {"model": "m", "answers": {"screen": screen("message_box", 0.9)} if set(payload["questions"]) == {"screen"} else {}}
+        self.assertEqual({}, models.systemone_client(port_probe=lambda q: q == 9932, http_post=bad).evaluate({}, wq.ADVISOR_QUESTIONS, ["s.png"]))
+        self.assertEqual({}, models.systemone_client(port_probe=lambda q: q == 9932, http_post=lambda url, *, payload, timeout: {"model": "m", "answers": {}}).evaluate({}, wq.ADVISOR_QUESTIONS, ["s.png"]))
+        seen = []
+        client = type("C", (), {"state": lambda self: "ready", "evaluate": lambda self, st, q, media: seen.append(media) or {}})()
+        with tempfile.TemporaryDirectory() as d:
+            full, small, late = (Path(d) / n for n in ("walk.png", "s1-walk.png", "s1-late.png"))
+            for f in (full, small, late): f.write_bytes(b"png")
+            adv = wq.LiveAdvisor(client)
+            adv.start()
+            self.assertTrue(adv.submit(full, {"stage": "walk"}, media_path=small))
+            for _ in range(200):
+                if adv.completed: break
+                time.sleep(0.01)
+            adv.stop()
+            adv.join(5)
+            self.assertEqual(([[str(small)]], False, True, False, False), (seen, small.exists(), full.exists(), adv.submit(full, {}, media_path=late), late.exists()))
+            self.assertEqual(str(full), adv.evidence()["calls"][0]["screenshot"])
 
     def test_vision_timeout_defaults_and_caps(self):
         tos = []

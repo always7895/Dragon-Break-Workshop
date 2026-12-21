@@ -14,7 +14,7 @@ from _helpers import bsa_file, group, plugin_bytes, record, sub
 import modops_audit as audit, modops_elevate as el, modops_loggates as lg, modops_models as models, modops_nexus_api as nx
 import modops_owner_click as oc, modops_pandora as pd, modops_refocus as rf, modops_shared as shared, modops_sources as src
 import modops_stability as st, modops_vfs_engine as vfs, modops_worldqa as wq, modops_autodebug as ad, modops_c1 as c1, modops_translate as tr
-import modops_combat_qa as cq, modops_sort as sort, modops_add as add, test_smoke_tune as _tune
+import modops_combat_qa as cq, modops_sort as sort, modops_add as add, modops_lstring as ls, test_smoke_tune as _tune
 
 SEED = int(os.environ.get("MODOPS_PROPERTY_SEED", "20261214"))
 def rng(tag): return random.Random(f"{SEED}:{tag}")
@@ -1061,6 +1061,156 @@ class AblationFailureModeRegressions(unittest.TestCase):
             ng.type_text(inst, 1, "prid 8b466438", sleep=lambda s: None, _ks=ng.KeySender.send)
             ng.type_text(SimpleNamespace(send=lambda pid, key: sent.append(key)), 1, "prid 8b466438", sleep=lambda s: None)
             self.assertEqual((1, 26, 27), (clr.call_count, len(sent), len(order)))
+
+
+class QustAliasActorGuardRegressions(FakeMO2, unittest.TestCase):
+    UNSAFE, GUARDS = (286, 287, 289, 568), (353, 69, 72)
+
+    @staticmethod
+    def ctda(func, op=0, comp=1.0, runon=0, short=False):
+        raw = struct.pack("<BB2xfHHIIIII", op, 0, comp, func, 0, 0, 0, runon, 0, 0xFFFFFFFF)
+        return raw[:28] if short else raw
+
+    def holds(self, cv, actor, truth):
+        """Reference TESCondition item on a Subject ref; a non-actor (Container, FormType 28) crashes 1.7.104 under console TLS."""
+        op, _, comp, func = struct.unpack_from("<BB2xfH", cv)
+        runon = struct.unpack_from("<I", cv, 20)[0]
+        if not runon and not op & 0x10 and not actor and func in self.UNSAFE: raise RuntimeError("EXCEPTION_ACCESS_VIOLATION SkyrimSE.exe+0CE325F reading 0x88")
+        if op & 0x14: return bool(truth[cv])  # SwapSubjectAndTarget runs on the Target; UseGlobal compares a GLOB, not 1.0
+        value = float(actor) if func == 353 and not runon else 0.0 if func in (69, 72) and not runon and not actor else float(truth[cv])
+        return (value == comp) == (not op >> 5)
+
+    def evaluate(self, ctdas, actor, truth):
+        """OR binds to the next item; a false OR-clause stops the AND chain (short circuit)."""
+        clause = False
+        for cv in ctdas:
+            clause = clause or self.holds(cv, actor, truth)
+            if not cv[0] & 1:
+                if not clause: return False
+                clause = False
+        return clause if ctdas and ctdas[-1][0] & 1 else True
+
+    def segments(self, data):
+        out = []
+        for pos, kind, flags, _fid, end, _ in vfs.iter_records(io.BytesIO(data), len(data), vfs._tes4_end(data)):
+            if kind == b"QUST":
+                segs = [cur := ["quest", []]]
+                for t, p in vfs.iter_subrecords(vfs._body(data, pos, end, flags)):
+                    if t in (b"ALST", b"ALLS", b"ALED"): segs.append(cur := [t.decode(), []])
+                    cur[1].append((t, p))
+                out.append((flags, segs))
+        return out
+
+    @staticmethod
+    def valid(seg): return [p for t, p in seg if t == b"CTDA" and len(p) in (28, 32)]
+
+    def rand_ctda(self, r):
+        return self.ctda(r.choice(self.UNSAFE + self.GUARDS + (46, 560, 1)), op=r.choice((0, 0, 0, 1, 1, 0x20, 0x21, 0x10, 0x04, 0x11)), comp=r.choice((1.0, 1.0, 0.0)),
+                         runon=r.choice((0, 0, 0, 1, 2)), short=r.random() < 0.15)
+
+    def rand_plugin(self, r):
+        qusts = []
+        for i in range(r.randint(1, 3)):
+            subs = [sub("EDID", b"Q%d\0" % i)] + [sub("CTDA", self.rand_ctda(r)) for _ in range(r.randint(0, 2))]
+            for k in range(r.randint(0, 4)):
+                subs += [sub(r.choice(("ALST", "ALST", "ALLS")), struct.pack("<I", k)), sub("ALID", b"A\0"), *(sub("CTDA", self.rand_ctda(r)) for _ in range(r.randint(0, 5))), sub("ALED", b"")]
+            subs += [sub("CTDA", self.rand_ctda(r)) for _ in range(r.randint(0, 1))]
+            qusts.append(record("QUST", 0x800 + i, subs, flags=0x20 if r.random() < 0.08 else 0, compress=r.random() < 0.4))
+        return plugin_bytes([group("NPC_", record("NPC_", 0x900, [sub("EDID", b"N\0")])), group("QUST", b"".join(qusts))])
+
+    def alias_plugin(self, aliases, tag="ALST", quest=()):
+        subs = [sub("EDID", b"Q\0"), *(sub("CTDA", c) for c in quest)]
+        for k, conds in enumerate(aliases): subs += [sub(tag, struct.pack("<I", k)), sub("ALID", b"A\0"), *(sub("CTDA", c) for c in conds), sub("ALED", b"")]
+        return plugin_bytes([group("QUST", record("QUST", 0x800, subs))])
+
+    def check(self, raw, r, tag):
+        fixed, n = ls.guard_qust_alias_ctdas(raw)
+        self.assertEqual((fixed, 0), ls.guard_qust_alias_ctdas(fixed), tag)
+        if not n: self.assertIs(raw, fixed, tag)
+        before, after, inserted = self.segments(raw), self.segments(fixed), 0
+        self.assertEqual([f for f, _ in before], [f for f, _ in after], tag)
+        for (flags, s0), (_, s1) in zip(before, after):
+            for (kind, a), (_, b) in zip(s0, s1):
+                ca, cb = self.valid(a), self.valid(b)
+                if kind != "ALST" or flags & 0x20 or a == b:
+                    self.assertEqual(a, b, tag)
+                else:
+                    self.assertEqual(a[:(i := a.index((b"CTDA", ca[0])))] + [(b"CTDA", ls.IS_ACTOR_CTDA)] + a[i:], b, tag)
+                    inserted += 1
+                if kind != "ALST" or flags & 0x20: continue
+                crashed = False
+                for _ in range(4):
+                    truth = {c: r.random() < 0.5 for c in ca + cb}
+                    self.assertEqual(self.evaluate(ca, True, truth), self.evaluate(cb, True, truth), tag)
+                    try: self.evaluate(ca, False, truth)
+                    except RuntimeError: crashed = True
+                    self.evaluate(cb, False, truth)
+                truth = dict.fromkeys(ca + cb, True)
+                try: self.evaluate(ca, False, truth)
+                except RuntimeError: crashed = True
+                self.assertTrue(not crashed or a != b, tag)
+        self.assertEqual(n, inserted, tag)
+        return fixed, n
+
+    def test_prop_qust_alias_is_actor_guard_and_non_lod_crash_keep(self):
+        r, c = rng("qust-alias-guard"), self.ctda
+        smart = self.alias_plugin([[c(289), c(46, comp=0.0)]] * 3)
+        horses = self.alias_plugin([[c(560, op=1), c(46), c(1), c(289, comp=0.0)]] * 20)
+        for raw, want in ((smart, 3), (horses, 20)):
+            ca = self.valid(self.segments(raw)[0][1][1][1])
+            with self.assertRaises(RuntimeError): self.evaluate(ca, False, dict.fromkeys(ca, True))
+            fixed, n = self.check(raw, r, "counterexample")
+            cb = self.valid(self.segments(fixed)[0][1][1][1])
+            self.assertEqual((want, False), (n, self.evaluate(cb, False, dict.fromkeys(cb, True))))
+        safe = [self.alias_plugin([[c(289)]], tag="ALLS"), self.alias_plugin([[c(46)]], quest=[c(289)]), self.alias_plugin([[c(289, runon=1), c(568, runon=2)]]),
+                *(self.alias_plugin([[c(g), c(286), c(289, op=1), c(568)]]) for g in self.GUARDS), self.alias_plugin([[c(353, short=True), c(287)]]), plugin_bytes([group("NPC_", record("NPC_", 0x900, []))])]
+        for raw in safe: self.assertEqual((raw, 0), ls.guard_qust_alias_ctdas(raw))
+        for conds in ([c(353, op=1), c(289)], [c(353, comp=0.0), c(289)], [c(353, op=0x20), c(289)], [c(46, op=1), c(353), c(289)], [c(353, runon=1), c(289)],
+                      [c(353, op=0x10), c(289)], [c(353, op=0x04), c(289)], [c(69, op=0x10), c(289)]):
+            self.assertEqual(1, self.check(self.alias_plugin([conds]), r, str(conds))[1])
+        self.assertEqual(0, self.check(self.alias_plugin([[c(289, op=0x10)]]), r, "swapped 289")[1])
+        seen = 0
+        for i in range(160):
+            with self.subTest(seed=SEED, i=i): seen += self.check(self.rand_plugin(r), r, f"plugin {i}")[1]
+        self.assertGreater(seen, 20)
+        with self.assertRaises(vfs.PluginError): ls.guard_qust_alias_ctdas(smart[:-5])
+        # repair_lstring_defects: the overlay guards the winning QUST plugin, retries a NEW_CRASH_LOG LOD rollback and skips generator outputs
+        prof, mods = self.ctx.profile_dir, self.mo2 / "mods"
+        prof.mkdir(parents=True, exist_ok=True)
+        for mod, fn, raw in (("Smart NPC Potions", "Smart_NPC_Potions.esp", smart), ("Clean Mod", "Clean.esp", safe[-1]), ("DynDOLOD Output", "DynDOLOD.esp", horses), ("Broken Mod", "Broken.esp", smart[:-5])):
+            (mods / mod).mkdir(parents=True)
+            (mods / mod / fn).write_bytes(raw)
+        modops.write_text(prof / "modlist.txt", "+Smart NPC Potions\n+Clean Mod\n+DynDOLOD Output\n+Broken Mod\n")
+        lod = {"status": "ROLLED_BACK", "reason": "VERIFY_CRASH:NEW_CRASH_LOG", "tools": {"dyndolod": {"mod": "DynDOLOD Output"}, "texgen": {"mod": "TexGen Output"}}}
+        (prof / "modops-lod-auto.json").write_text(json.dumps(lod), encoding="utf-8")
+        (prof / "modops-quarantine.json").write_text(json.dumps({"DynDOLOD Output": "a", "TexGen Output": "b", "Other": "c"}), encoding="utf-8")
+        with contextlib.redirect_stdout(io.StringIO()): rep = modops.repair_lstring_defects(self.ctx)
+        overlay = mods / ls.OVERLAY_MOD
+        self.assertEqual(([{"plugin": "Smart_NPC_Potions.esp", "mod": "Smart NPC Potions", "aliases_guarded": 3}], ["Smart_NPC_Potions.esp"], 0, smart),
+                         (rep["qust_actor_guards"], sorted(p.name for p in overlay.glob("*.es*")), ls.guard_qust_alias_ctdas((overlay / "Smart_NPC_Potions.esp").read_bytes())[1], (mods / "Smart NPC Potions/Smart_NPC_Potions.esp").read_bytes()))
+        self.assertEqual(("RECHECK", {"Other"}), (json.loads((prof / "modops-lod-auto.json").read_text(encoding="utf-8"))["status"], set(json.loads((prof / "modops-quarantine.json").read_text(encoding="utf-8")))))
+        stamp = (overlay / "Smart_NPC_Potions.esp").stat().st_mtime_ns
+        with contextlib.redirect_stdout(io.StringIO()): modops.repair_lstring_defects(self.ctx)
+        self.assertEqual(stamp, (overlay / "Smart_NPC_Potions.esp").stat().st_mtime_ns)
+        # rollback_fresh_autogen keeps LOD outputs only when a fresh NEW_CRASH_LOG names non-LOD plugins or an add-on DLL
+        import modops_autogen
+        fresh, crash = [{"mod": "DynDOLOD Output", "kind": "lod"}, {"mod": "TexGen Output", "kind": "lod"}, {"mod": "EasyNPC Output", "kind": "easynpc"}], {"status": "CRASH", "reason": "NEW_CRASH_LOG"}
+        dx = lambda **k: {"status": "DIAGNOSED", "stale": False, "module": "SkyrimSE.exe", "plugins": ["Skyrim.esm", "Smart_NPC_Potions.esp"], "assets": [], **k}
+        every = [r["mod"] for r in fresh]
+        for report, world, want in (({"crash_diagnosis": dx()}, crash, ["EasyNPC Output"]), ({"crash_diagnosis": dx(module="po3_Tweaks.dll", plugins=[])}, crash, ["EasyNPC Output"]),
+                                    ({"crash_diagnosis": dx(plugins=["DynDOLOD.esp"])}, crash, every), ({"crash_diagnosis": dx(assets=["textures/terrain/DynDOLOD/a.dds"])}, crash, every),
+                                    ({"crash_diagnosis": dx(module="Occlusion.esp")}, crash, every), ({}, crash, every), ({"crash_diagnosis": dx(stale=True)}, crash, every),
+                                    ({"crash_diagnosis": dx(plugins=[])}, crash, every), ({"crash_diagnosis": dx(module="ntdll.dll", plugins=[])}, crash, every),
+                                    ({"crash_diagnosis": dx(status="ERROR")}, crash, every), ({"crash_diagnosis": dx(), "save_check": {"status": "FAIL", "reason": "x"}}, crash, every),
+                                    ({"crash_diagnosis": dx()}, {"status": "CRASH", "reason": "CTD"}, every), ({"crash_diagnosis": dx(plugins=["Skyrim.esm"])}, crash, every),
+                                    ({"crash_diagnosis": dx(plugins=["Skyrim.esm", "ccBGSSSE001-Fish.esm", "ccKRTSSE001_Altar.esl", "_ResourcePack.esl"])}, crash, every),
+                                    *(({"crash_diagnosis": dx(plugins=["Smart_NPC_Potions.esp"], assets=[a])}, crash, every) for a in (r"meshes\terrain\tamriel\tamriel.4.0.0.btr", r"meshes\lod\whiterun\wr_lod.nif", r"lod\whiterun\whiterun.dds")),
+                                    ({"crash_diagnosis": dx(assets=[r"meshes\actors\character\blood\spray.nif"])}, crash, ["EasyNPC Output"])):
+            self.ctx._autogen_fresh = [dict(f) for f in fresh]
+            with mock.patch.object(modops_autogen, "rollback_fresh_outputs", lambda ctx, reason, keep: [dict(f, reason=reason) for f in fresh if f["mod"] not in keep]), contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(want, [row["mod"] for row in modops.rollback_fresh_autogen(self.ctx, report, world)], (report, world))
+        gate = inspect.getsource(modops.run_one_game_stage)
+        self.assertLess(gate.index("verify_crash_diagnosis(ctx, report, since=launch_ts)"), gate.index("rollback_fresh_autogen(ctx, report, world)"))
 
 
 if __name__ == "__main__":

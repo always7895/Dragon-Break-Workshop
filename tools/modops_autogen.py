@@ -48,7 +48,6 @@ def stage_standalone_tool(ctx, exe):
     _ensure_dyndolod_wizard_ini(target)
     return target / Path(exe).name
 def name_unresolved_formid(ctx, message):
-    """Append the plugin owning an `Unresolved FormID [FExxxyyy]` light slot (effective load order) so the broken pair is visible. Never raises."""
     if not (m := re.search(r"Unresolved FormID \[FE([0-9A-F]{3})([0-9A-F]{3})\]", message)): return message
     try:
         from modops_translate import _implicit_plugins
@@ -415,10 +414,11 @@ def autogen_lod(ctx, spec, hooks: Hooks, *, snapshot, restore, ensure_xedit, fre
             key = tool["key"]
             if key in skip_reasons:
                 kind, mod_name = skip_reasons[key]
+                was_dis = bool(mod_name and _enable_lod_mod(ctx.profile_dir, mod_name))
                 if kind == "PRESERVED_PREBUILT": result["tools"][key] = {"status": "PRESERVED_PREBUILT", "reason": "XEDIT_NO_TERRAIN_LOD", "mod": mod_name}
                 else:
-                    (register_fresh_output(ctx, mod_name, "lod", state_path, fingerprint), (lambda __modops_v_452: (result["tools"]).__setitem__(key, __modops_v_452))({"evidence": "REUSED_CURRENT", "mod": mod_name, "reused": True}))
-                if mod_name: _enable_lod_mod(ctx.profile_dir, mod_name)
+                    register_fresh_output(ctx, mod_name, "lod", state_path, fingerprint)
+                    result["tools"][key] = {"evidence": "REUSED_CURRENT", "mod": mod_name, "reused": True, **({"was_disabled": True} if was_dis else {})}
                 continue
             tool["output_dir"].mkdir(parents=True, exist_ok=True)
             if tool.get("native_output_dir"): shutil.rmtree(tool["native_output_dir"], ignore_errors=True)
