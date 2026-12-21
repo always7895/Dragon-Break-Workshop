@@ -937,17 +937,17 @@ def holistic_qa(ctx, base_rep=None):
     ft, fh = (winning_file(ctx, order, ca + "femalehead." + x) for x in ("tri", "nif"))
     hph = lambda: ft and (big(ft) or re.search(r"\b(?:for\s+hph|with\s+high\s+poly\s+head)\b", ft[0], re.I)) and (
       "high poly head.esm" not in act and not big(fh))
-    def npc7(p):  # an NPC_ override of Skyrim.esm:00000007 replaces the Player record
-        if (w := winning_file(ctx, order, p)) is None: return False
-        with w[1].open("rb") as f:
-            h = v.read_tes4(f, n := w[1].stat().st_size)
-            m = h["masters"]
+    want = act - {"skyrim.esm", "update.esm", "dawnguard.esm", "hearthfires.esm", "dragonborn.esm"}
+    pmap = {k: Path(e.path) for _, r in (_vfs_roots(ctx) if want else ()) for e in _safe(lambda r=r: list(os.scandir(r)), ())
+      if (k := e.name.casefold()) in want and e.is_file(follow_symlinks=False)}
+    def npc7(p):
+        if (fp := pmap.get(p)) is None: return False
+        with fp.open("rb") as f:
+            m = (h := v.read_tes4(f, n := fp.stat().st_size))["masters"]
             return any(k == b"NPC_" and (i & 0xFFFFFF) == 7 and (i >> 24) < len(m) and m[i >> 24].casefold() == "skyrim.esm"
               for _p, k, _f, i, _e, _d in v.iter_records(f, n, h["start"], top={b"NPC_"}))
-    base = {"skyrim.esm", "update.esm", "dawnguard.esm", "hearthfires.esm", "dragonborn.esm"}
     cw = [c for c, on in (("SKIN_HEAD_BODY_MISMATCH", any(_safe(lambda g=g: skin_bad(g), False) for g in ("male", "female"))),
-      ("ORPHAN_HPH_ASSET", _safe(hph, False)),
-      ("PLAYER_NPC_OVERRIDE", any(_safe(lambda p=p: npc7(p), False) for p in sorted(act - base)))) if on]
+      ("ORPHAN_HPH_ASSET", _safe(hph, False)), ("PLAYER_NPC_OVERRIDE", any(_safe(lambda p=p: npc7(p), False) for p in sorted(want)))) if on]
     cw += [f for f in gfx if f in chv]
     rx = r"(?i)^(?:data[\\/])?[^\\/]+_swap\.ini$"  # RFR legacy root target
     rules = lambda j: d if isinstance(d := _safe(lambda: _read_json(j)), list) else ([d] if d else ())
