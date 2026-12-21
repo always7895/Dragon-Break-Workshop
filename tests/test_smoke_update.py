@@ -18,13 +18,22 @@ class UpdateSmoke(FakeMO2, unittest.TestCase):
             "owner/repo": "v2.0", "ip7z/7zip": "26.06",
             "Monitor221hz/Pandora-Behaviour-Engine-Plus": "v5.0.0-beta",
             "ModOrganizer2/modorganizer": "v2.5.0", "ianpatt/skse64": "v2.3.1",
+            "loot/loot": "0.29.2", "TES5Edit/TES5Edit": "xedit-4.1.5f", "hakasapl/PGPatcher": "2.5.0",
+            "panthuncia/FasterNGIO": "1.6", "ousnius/BodySlide-and-Outfit-Studio": "v6.1.0", "Mutagen-Modding/Synthesis": "0.36.6",
         }[repo]
         observed = modops.detect_updates(self.ctx, rows, nexus_lookup=nexus, github_lookup=github)
         changes = {x["name"]: x for x in observed if x["source"] in ("nexus", "github")}
         self.assertEqual((5, "Nexus release", "2.0", "v2.0"),
                          (changes["Nexus"]["fileid"], changes["Nexus"]["file_name"],
                           changes["Nexus"]["file_version"], changes["Github"]["tag"]))
-        self.assertEqual({"7-Zip", "Pandora", "MO2", "SKSE"}, {x["name"] for x in observed if x["source"] == "tool"})
+        tools = {x["name"]: x for x in observed if x["source"] == "tool"}
+        self.assertEqual({"7-Zip", "Pandora", "MO2", "SKSE", "LOOT", "xEdit", "PGPatcher", "FasterNGIO", "BodySlide", "Synthesis"}, set(tools))
+        self.assertTrue(tools["PGPatcher"]["update"])
+        self.catalog([])
+        self.args.include_tools, self.args.apply = True, False
+        with mock.patch.object(modops, "detect_updates", return_value=observed), contextlib.redirect_stdout(io.StringIO()):
+            modops.run_update(self.args)
+        self.assertIn("PGPatcher", {x["name"] for x in modops.load_json(self.mo2 / "modops" / "tool-updates.json")["updates"]})
         fake = {"tag_name": "v2.0", "assets": [
             {"name": f"{p}-v2.0.7z", "digest": f"sha256:{c * 64}",
              "browser_download_url": f"https://github.com/owner/repo/releases/download/v2.0/{p}-v2.0.7z"}

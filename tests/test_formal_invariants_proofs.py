@@ -488,5 +488,59 @@ class INV17DecisionArbitrationSafetyEnvelope(unittest.TestCase):
                 else: self.assertTrue(got in {*names, "unknown"} and (got != "unknown") == (outcome == "valid_high_conf"))
 
 
+class INV21VisualFidelityAndQualityRankBounds(unittest.TestCase):
+    def test_visual_metrics_bounds_for_every_synthetic_frame(self):
+        import math, modops_worldqa as worldqa
+        shapes = ((1, 1), (1, 3), (3, 1), (2, 2), (5, 7), (64, 64))
+        for w, h in shapes:
+            for pattern in range(5):  # black, white, checkerboard, gradient, step edge with halo
+                rgb = bytearray(w * h * 3)
+                for y in range(h):
+                    for x in range(w):
+                        v = (0, 255, 255 * ((x + y) % 2), (x * 255 // max(1, w - 1) + y * 255 // max(1, h - 1)) // 2, 255 if x == w // 2 else (0 if x < w // 2 else 255))[pattern]
+                        p = 3 * (y * w + x)
+                        rgb[p:p + 3] = bytes((v, 255 - v, v // 2))
+                with self.subTest(shape=(w, h), pattern=pattern):
+                    m = worldqa.visual_fidelity_metrics(w, h, bytes(rgb))
+                    for key, low, high in (("sky_clip_fraction", 0.0, 1.0), ("black_crush_fraction", 0.0, 1.0), ("dynamic_range_p95_p05", 0.0, 255.0), ("halo_overshoot_ratio", 0.0, float("inf"))):
+                        self.assertTrue(type(value := m[key]) is float and math.isfinite(value) and low <= value <= high, (key, value))
+                    self.assertIsInstance(m["flags"] if "flags" in m else m["warnings"], list)
+    def test_quality_rank_bounds_and_strict_material_monotonicity(self):
+        templates = ("TruePBR", "Vanilla PBR AIO", "Complex Material", "4K Pack", "Plain Pack", "2K Pack", "1K Legacy")
+        observed = [sort.quality_vfs_rank(name) for name in templates]
+        self.assertEqual(list(range(7)), observed)
+        self.assertTrue(all(a < b for a, b in zip(observed, observed[1:])))
+        for i in range(100):
+            rank = sort.quality_vfs_rank(name := f"{templates[i % 7]} {i}", {"name": name, "kind": "nexus"})
+            self.assertEqual((int, True, i % 7), (type(rank), rank in range(7), rank))
+
+class INV22VfsMaterialRankTopologicalSoundness(unittest.TestCase):
+    def test_seeded_dags_preserve_edges_and_cross_component_vfs_rank(self):
+        r = random.Random(20261221)
+        templates = {0: "TruePBR", 1: "Vanilla PBR AIO", 2: "Complex Parallax", 3: "4K", 4: "Plain", 5: "2K", 6: "1K"}
+        for case in range(120):
+            n = r.randint(12, 20)
+            entries = [{"name": f"{templates[i % 7]} {i:02d}", "requires": [], "patch_for": [], "after": []} for i in range(n)]
+            by, ranks, component = {e["name"]: e for e in entries}, {e["name"]: sort.quality_vfs_rank(e["name"]) for e in entries}, {e["name"]: i % 3 for i, e in enumerate(entries)}
+            load = []
+            for rank in range(6, -1, -1):
+                r.shuffle(group := [name for name in by if ranks[name] == rank])
+                load.extend(group)
+            for j in range(1, n):
+                child, candidates = load[j], [load[k] for k in range(j) if component[load[k]] == component[load[j]]]
+                for _ in range(r.randint(0, 2)):
+                    if not candidates: break
+                    parent, field = r.choice(candidates), r.choice(("requires", "patch_for", "after"))
+                    if parent not in by[child][field]: by[child][field].append(parent)
+            ordered = modops.sort_mods([by[name] for name in load[::-1]])[::-1]
+            self.assertEqual((len(entries), {e["name"] for e in entries}), (len(ordered), set(ordered)))
+            for e in entries:
+                for field in ("requires", "patch_for", "after"):
+                    for parent in e[field]: self.assertLess(ordered.index(parent), ordered.index(e["name"]), (case, field, parent, e["name"]))
+            for a in by:
+                for b in by:
+                    if component[a] == component[b] or ranks[a] == ranks[b]: continue
+                    high, low = (a, b) if ranks[a] < ranks[b] else (b, a)
+                    self.assertGreater(ordered.index(high), ordered.index(low), (case, high, low))
 if __name__ == "__main__":
     unittest.main()

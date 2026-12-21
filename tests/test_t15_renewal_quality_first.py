@@ -175,5 +175,123 @@ class VfsSupersession(unittest.TestCase):
             with self.subTest(names=names): self.assertEqual(want, self.guard(names))  # patches, CHT overlays and consumer packs are not successors
 
 
+class QualityVfsRank(FakeMO2, unittest.TestCase):
+    def test_tiers_and_sort_mods_order_with_explicit_edges_winning(self):
+        import modops
+        tiers = {"Illustrious Whiterun 8K PBR": 0, "Kanjs - Nests and Eggs PBRed": 0, "Vanilla PBR AIO": 1, "SMIM PBR": 1, "Rocks Complex Parallax": 2,
+                 "Rocks 4K": 3, "Rocks High Poly": 3, "Skyrim 202X Downscale 4K": 4, "Wet and Cold SE 2.4.0": 4, "Skyland Whiterun": 5, "Rocks 2K": 5,
+                 "Rocks 1K": 6, "Iconic Hay (Legecy)": 6, "Osmodius Pack": 6, "Rocks 2016": 6, "Rock4Kids": 4, "UI Overhaul": 4}
+        self.assertEqual(tiers, {n: sort.quality_vfs_rank(n) for n in tiers})
+        (self.mo2 / "mods" / "Plain Rocks" / "PBRNifPatcher").mkdir(parents=True)
+        self.assertEqual((0, 4), (sort.quality_vfs_rank("Plain Rocks", root=self.mo2 / "mods" / "Plain Rocks"), sort.quality_vfs_rank("Plain Rocks")))
+        self.assertEqual(4, sort.quality_vfs_rank("Plain Rocks", root=self.mo2 / "mods" / "missing"))
+        e = lambda n, **k: self.entry(n, **k)
+        low = ["Rocks 1K", "Skyland Whiterun", "Skyking Alchemy Ingredients", "Wet and Cold SE 2.4.0", "Rocks 4K", "Rocks Complex Parallax", "Vanilla PBR AIO",
+               "Kanjs - Nests and Eggs PBRed", "Wet and Cold - Cleaned and Upscaled PBR", "Illustrious Whiterun 8K PBR"]
+        self.assertEqual(["Kanjs - Nests and Eggs PBRed", "Wet and Cold - Cleaned and Upscaled PBR", "Illustrious Whiterun 8K PBR", "Vanilla PBR AIO", "Rocks Complex Parallax",
+                          "Rocks 4K", "Skyking Alchemy Ingredients", "Wet and Cold SE 2.4.0", "Skyland Whiterun", "Rocks 1K"], modops.sort_mods([e(n) for n in low]))  # ties keep catalogue order
+        self.assertEqual(["Plain Rocks", "Rocks 4K"], modops.sort_mods([e("Rocks 4K"), e("Plain Rocks")], self.mo2))  # PBRNifPatcher folder on disk
+        for k in ("requires", "dependencies", "after"):  # an explicit edge beats the quality rank
+            self.assertEqual(["Skyland Whiterun", "Illustrious Whiterun 8K PBR"], modops.sort_mods([e("Illustrious Whiterun 8K PBR"), e("Skyland Whiterun", **{k: ["Illustrious Whiterun 8K PBR"]})]), k)
+        self.assertEqual(["Skyland Whiterun", "Illustrious Whiterun 8K PBR"], modops.sort_mods([e("Illustrious Whiterun 8K PBR", before=["Skyland Whiterun"]), e("Skyland Whiterun")]))
+        cyc = [e("A 1K", after=["B 4K"]), e("B 4K", after=["A 1K"], requires=["A 1K"])]
+        self.assertEqual(["B 4K", "A 1K"], modops.sort_mods(cyc))  # an after/before cycle falls back to the hard edges
+
+    def test_null_edges_and_a_soft_cycle_keep_every_other_soft_edge(self):
+        import modops
+        e = lambda n, **k: self.entry(n, **k)
+        self.assertEqual(["Rocks 4K", "Rocks 1K"], modops.sort_mods([e("Rocks 1K", after=None, before=None, requires=None), e("Rocks 4K", dependencies=None)]))
+        out = modops.sort_mods([e("A 2K", after=["B 2K"]), e("B 2K", after=["A 2K"]), e("C 8K"), e("D 1K", after=["C 8K"]), e("E 1K", before=["C 8K"])])
+        self.assertTrue(out.index("D 1K") < out.index("C 8K") < out.index("E 1K"), out)  # A<->B cycle drops one edge, D/E rules survive
+        self.assertEqual(sorted(["X 4K", "Y 1K"]), sorted(modops.sort_mods([e("X 4K", requires=["Y 1K"]), e("Y 1K", requires=["X 4K"])])))  # hard cycle
+
+    def test_detect_updates_covers_every_pinned_core_tool(self):
+        import modops
+        rows = [r for r in modops.detect_updates(self.ctx, [], github_lookup=lambda r: "v999") if r["source"] == "tool"]
+        self.assertEqual(["7-Zip", "Pandora", "MO2", "SKSE", "LOOT", "xEdit", "PGPatcher", "FasterNGIO", "BodySlide", "Synthesis"], [r["name"] for r in rows])
+        self.assertTrue(all(r["repo"].count("/") == 1 and r["update"] for r in rows))
+        self.assertEqual({"unknown"}, {r["available"] for r in modops.detect_updates(self.ctx, [], github_lookup=lambda r: {}[r])})
+
+
+class LowerResAndOrphans(unittest.TestCase):
+    def guard(self, mods):
+        with tempfile.TemporaryDirectory() as d:
+            for n, tops in mods.items():
+                for t in tops: (Path(d) / "mods" / n / t).mkdir(parents=True)
+                (Path(d) / "mods" / n).mkdir(parents=True, exist_ok=True)
+            return sort.vfs_ui_map_guard(d, list(mods))[1]
+
+    def test_lower_res_duplicates_retire_without_mesh_or_plugin_loss(self):
+        T, TM = ("textures",), ("textures", "meshes")
+        pairs = {"ElSopa - HD Keys Redone 1K": "ElSopa - HD Keys Redone SE", "ElSopa HD - Dirt Blast SE 2K": "ElSopa HD - Dirt Blast SE",
+                 "ElSopa HD - Remade Better Dust Piles 2K": "ElSopa HD - Remade Better Dust Piles SE", "Rally's Lava": "Rally's Lava 4K",
+                 "ElSopa HD - Unique Hand Made Signs Overhaul SE 2K": "ElSopa HD - Unique Hand Made Signs Overhaul SE", "Rally's Water Foam": "Rally's Water Foam HQ - 4K",
+                 "Rally's Werewolf Totems": "Rally's Werewolf Totems 4K-2K", "Quality CubeMaps - HD Cube Maps Optimized 1.02": "Quality CubeMaps - HD Cube Maps 1.02",
+                 "Glowing Ore Veins 300 SSE - Optimized 1.0": "Glowing Ore Veins 300 SSE"}
+        self.assertEqual(dict.fromkeys(pairs, "LOWER_RES_DUPLICATE"), self.guard({n: T for p in pairs.items() for n in p}))
+        keep = {"Embers XD": ("embers xd.esp", "textures"), "Embers XD 4K": T, "Wet and Cold SE 2.4.0": ("wetandcold.esp",), "Wet and Cold SE 4K": T,
+                "GDOS SE 1.1": ("gdos.bsa",), "GDOS SE 4K": T, "Pilgrim 1.3.1": ("skse",), "Pilgrim 4K": T, "Rally's Rocks": TM, "Rally's Rocks 4K": T,
+                "Tomato's Rocks": T, "Tomato's Rocks PBR": T, "Lamps 1K": ("pbrnifpatcher",), "Lamps 4K": T, "Abc 1K": T, "Abc 4K": T}
+        self.assertEqual({}, self.guard(keep))  # plugin/BSA/DLL, meshes vs textures-only, PBR addon, PBRNifPatcher and short stems stay
+        T = ("textures",)
+        self.assertEqual({"Skyrim 202X Downscale 4K": "OBSOLETE_DOWNSCALE_PACK"}, self.guard(dict.fromkeys(["Skyrim 202X", "Skyrim 202X Downscale 4K", "Vanilla PBR AIO"], T)))
+        self.assertEqual({}, self.guard(dict.fromkeys(["Skyrim 202X - Part 1 - 4K", "Skyrim 202X - Part 2 - 2K"], T)))
+        self.assertEqual(("skyrim 202x - part 1", "skyrim 202x - part 2", 0, 1, 3), (sort._dup_stem("Skyrim 202X - Part 1 - 4K"), sort._dup_stem("Skyrim 202X - Part 2 - 2K"),
+                         sort._dup_score("Skyrim 202X Downscale 4K"), sort._dup_score("Skyrim 202X"), sort._dup_score("Mod 4K-2K")))
+        for mods, want in (({"Nordic Armor SE": ("nordic.esp", "meshes"), "Nordic Armor SE 2K": T}, {}), ({"Wet and Cold SE 2.4.0": ("wet.esp", "textures"), "Wet and Cold SE 2K": T}, {}),
+                           ({"Wet and Cold SE 4K": ("wet.esp", "textures"), "Wet and Cold SE 2K": T}, {"Wet and Cold SE 2K": "LOWER_RES_DUPLICATE"}),
+                           ({"FX Overhaul 2K": ("textures", "sound"), "FX Overhaul 4K": T}, {}), ({"FX Overhaul 2K": ("textures", "docs"), "FX Overhaul 4K": T}, {"FX Overhaul 2K": "LOWER_RES_DUPLICATE"})):
+            with self.subTest(mods=mods): self.assertEqual(want, self.guard(mods))  # never loses an asset folder or a base mod's own textures
+
+    def test_dup_stem_is_linear_on_adversarial_suffixes(self):
+        start = time.perf_counter()
+        self.assertEqual("mod" + " - 4k-2k" * 200 + " (pbr)", sort._dup_stem("Mod" + " - 4K-2K" * 200 + " (PBR)"))
+        self.assertEqual("mod", sort._dup_stem("Mod" + " - 4K-2K" * 200))
+        self.assertLess(time.perf_counter() - start, 0.05)
+
+    def test_orphan_hair_patch_retires_only_without_its_base(self):
+        patch = "Faithful Faces - Vanilla Hair Remake SMP - Consistency Patches"
+        self.assertEqual({patch: "ORPHAN_HAIR_PATCH"}, self.guard({patch: (), "Faithful Faces": ()}))
+        for base in ("Vanilla hair remake", "Vanilla hair remake SMP"):
+            self.assertEqual({}, self.guard({patch: (), base: ()}), base)
+        self.assertIsNotNone(sort._OBSOLETE_TEX.search("Iconic's Real Hay (Legecy)"))
+
+
+class LuxHdrGate(FakeMO2, unittest.TestCase):
+    def test_lux_hdr_plugin_follows_the_measured_display(self):
+        import modops
+        (self.mo2 / "mods" / "Lux").mkdir(parents=True)
+        for p in ("Lux.esp", "Lux - HDR.esp"): (self.mo2 / "mods" / "Lux" / p).write_bytes(b"TES4" + bytes(20))
+        ents = [self.entry("Lux", plugins=["Lux.esp", "Lux - HDR.esp"])]
+        self.catalog(ents)
+        self.ctx.profile_dir.mkdir(parents=True, exist_ok=True)
+        rows = lambda: (self.ctx.profile_dir / "plugins.txt").read_text(encoding="utf-8").splitlines()
+        for hdr, want in ((False, "Lux - HDR.esp"), (True, "*Lux - HDR.esp"), (None, "*Lux - HDR.esp")):
+            rep = self.ctx.profile_dir / "modops-hardware-report.json"
+            rep.write_text(json.dumps({"display": {"hdr_active": hdr}} if hdr is not None else {}), encoding="utf-8")
+            modops.write_profile(self.ctx, ents)
+            self.assertIn(want, rows(), hdr)
+            self.assertIn("*Lux.esp", rows())
+
+
+class PotatoStrippers(unittest.TestCase):
+    def test_quality_strippers_and_lighting_conflicts_are_blocked(self):
+        for s in ("Remove Landscape Vertex Color", "Remove Clouds", "Remove Dust Fog Smoke Mist Glow", "Remove Small Rocks", "Remove Blurry Snowflakes",
+                  "Remove All Ugly Dead Shrubs and Thickets", "Skyrim Performance - More FPS", "Interior Floating Fog Remover", "Ugly Wind-and-Snow Effect Remover",
+                  "Pebbles and Underwater Grass Remover", "Faster HDT-SMP - Ultra Performance Config", "Skyrim is Luminous - SkyPatcher", "DALC Fix KreatE Preset", "Interior DALC Fix"):
+            self.assertTrue(hit(s), s)
+        for s in ("Remove Ugly Torch Glow Special Edition 1.0", "Faster HDT-SMP", "Clouds Remastered", "Lux", "DALC", "How to Remove Clouds", "Interior Lighting Fix"):
+            self.assertFalse(hit(s), s)  # the catalogue's torch-glow entry, successors and mid-title mentions stay
+        ids = {i: r for i, r in CFG["blocked_modids"].items() if r.startswith(("QUALITY_FIRST_", "LIGHTING_CONFLICT", "REDUNDANT_INI", "OBSOLETE_PRE_PBR", "SUPERSEDED_AUDIO"))}
+        self.assertEqual(27, len(ids))
+        self.assertTrue({"64132", "5679", "112540", "89992", "2477", "151035", "83757", "144637", "1782", "21034", "23419", "23420"} <= set(ids))
+        cat = {str(e.get("modid")) for e in json.loads((ROOT / "config" / "modlist-catalog.json").read_bytes().decode("utf-8-sig"))["entries"]}
+        cur = {str(r.get("modid")) for r in src.load_global_sources()["curated_entries"]}
+        self.assertEqual(set(), set(ids) & (cat | cur))
+        self.assertFalse({"26687", "30029", "11222"} & set(CFG["blocked_modids"]))
+        slot = next(s for s in CFG["slots"] if s["slot_id"] == "vanilla-hair-replacer")
+        self.assertEqual(["salt-wind-45147"], next(c for c in slot["known_candidates"] if c["modid"] == 63979)["supersedes"])
+
+
 if __name__ == "__main__":
     unittest.main()

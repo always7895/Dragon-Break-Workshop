@@ -24,11 +24,11 @@ def _swap_dir(staged, target, previous):
         raise
 import configparser, contextlib, csv, ctypes, datetime as dt, hashlib, json, os, re, shutil, signal, stat, struct, subprocess, threading, time
 from collections import defaultdict
-from ctypes import wintypes
+from ctypes import wintypes as W
 from ctypes.wintypes import BOOL, DWORD, HANDLE, HWND
 from pathlib import Path
 from modops_shared import DesktopLeaseError, active_plugins_list, atomic_replace_bytes, game_launch_env, hash_file, inherited_temp_dir, read_json_or, require_desktop_lease, run_hidden, sha256_bytes, sha256_json, terminate_tree, wapi, write_json
-import modops_toolpins as toolpins
+import modops_toolpins as toolpins, modops_hardware as _hw
 from modops_conflicts import iter_records, ordered_mods, plugin_paths, profile_mods, read_tes4
 from modops_tool_engine import NO_WINDOW, PLUGIN_SUFFIXES as PLUGIN_LIGHT_SUFFIXES, manifest, modops as _modops, require_idle, rows
 _SKSE_INI, _SKYRIM_INI, _CS_C1 = (manifest(n, "settings-surface") for n in ("skse_plugin_ini", "skyrim_ini", "community_shaders_c1"))
@@ -378,7 +378,7 @@ def _find_config(ctx, relative):
     roots = [ctx.mo2 / "overwrite"] + [ctx.mo2 / "mods" / n for n, on in profile_mods(ctx.profile_dir) if on]
     return next((r / rel for r in roots if (r / rel).is_file()), None)
 def _display_device_struct():
-    return type("DisplayDevice", (ctypes.Structure,), {"_fields_": [("cb", DWORD), ("name", wintypes.WCHAR * 32), ("description", wintypes.WCHAR * 128), ("flags", DWORD), ("device_id", wintypes.WCHAR * 128), ("device_key", wintypes.WCHAR * 128)]})
+    return type("DisplayDevice", (ctypes.Structure,), {"_fields_": [("cb", DWORD), ("name", W.WCHAR * 32), ("description", W.WCHAR * 128), ("flags", DWORD), ("device_id", W.WCHAR * 128), ("device_key", W.WCHAR * 128)]})
 def _memory_status_struct():
     return type("MemoryStatus", (ctypes.Structure,), {"_fields_": [("length", DWORD), ("load", DWORD), ("total_phys", ctypes.c_uint64), ("avail_phys", ctypes.c_uint64), ("total_page", ctypes.c_uint64), ("avail_page", ctypes.c_uint64), ("total_virtual", ctypes.c_uint64), ("avail_virtual", ctypes.c_uint64), ("avail_extended", ctypes.c_uint64)]})
 def _primary_display_device():
@@ -392,7 +392,7 @@ def _primary_display_device():
 def _tune_hardware():
     facts = {"width": None, "height": None, "refresh_hz": None, "vrr": None, "gpu": None, "vram_mib": None}
     if os.name != "nt": return facts
-    DevMode = type("DevMode", (ctypes.Structure,), {"_fields_": [("device", wintypes.WCHAR * 32), ("spec", wintypes.WORD), ("driver", wintypes.WORD), ("size", wintypes.WORD), ("extra", wintypes.WORD), ("fields", DWORD), ("union", ctypes.c_byte * 16), ("color", wintypes.SHORT), ("duplex", wintypes.SHORT), ("yres", wintypes.SHORT), ("tt", wintypes.SHORT), ("collate", wintypes.SHORT), ("form", wintypes.WCHAR * 32), ("logpixels", wintypes.WORD), ("bpp", DWORD), ("width", DWORD), ("height", DWORD), ("flags", DWORD), ("frequency", DWORD), ("icm", DWORD), ("intent", DWORD), ("media", DWORD), ("dither", DWORD), ("reserved1", DWORD), ("reserved2", DWORD), ("panwidth", DWORD), ("panheight", DWORD)]})
+    DevMode = type("DevMode", (ctypes.Structure,), {"_fields_": [("device", W.WCHAR * 32), ("spec", W.WORD), ("driver", W.WORD), ("size", W.WORD), ("extra", W.WORD), ("fields", DWORD), ("union", ctypes.c_byte * 16), ("color", W.SHORT), ("duplex", W.SHORT), ("yres", W.SHORT), ("tt", W.SHORT), ("collate", W.SHORT), ("form", W.WCHAR * 32), ("logpixels", W.WORD), ("bpp", DWORD), ("width", DWORD), ("height", DWORD), ("flags", DWORD), ("frequency", DWORD), ("icm", DWORD), ("intent", DWORD), ("media", DWORD), ("dither", DWORD), ("reserved1", DWORD), ("reserved2", DWORD), ("panwidth", DWORD), ("panheight", DWORD)]})
     try:
         if (dev := _primary_display_device()) is not None:
             mode = DevMode()
@@ -446,7 +446,8 @@ def planning_hardware(ctx):
     except (ImportError, AttributeError, OSError, ValueError): pass
     return facts
 CS_FEATURE_SETTINGS, PROXY_DLL_NAMES = {(s, k): v for s, k, v in _CS_C1["feature_settings"]}, tuple(_CS_C1["proxy_dll_names"])
-PROXY_ALLOWLIST = {}
+PROXY_ALLOWLIST, _CS_PACKS = {}, ("Default Physical Sky", "Default Post Processing")
+_WEATHER_RE = re.compile(r"^(?:(?:azurite|cathedral|obsidian|raid|vivid) weathers|mythical ages|(?:nat(?:-enb)?|wander)\.esp)", re.I)
 def dxgi_proxy_report(ctx, allowlist=None, root_receipt=None):
     allowed = {name.casefold() for name in (PROXY_ALLOWLIST if allowlist is None else allowlist)}
     enabled = [name for name, on in profile_mods(ctx.profile_dir) if on]
@@ -479,31 +480,34 @@ def _tune_snapshot(ctx, changed, snapshot_fn):
             manifest["records"].append(rec)
         _modops().write_json(manifest_path, manifest)
     return snap
+def _kv(sec, **kw): return {(sec, k): v for k, v in kw.items()}
 def _norm(value):
     text = str(int(value) if isinstance(value, bool) else value).strip().casefold()
     return _try(lambda: float({"true": "1", "false": "0"}.get(text, text)), text, ValueError)
 def readback(ctx, presets=None, *, hardware=None):
-    """After exit: FAIL if a tune() or MCM preset value was overwritten."""
     diffs = []
     try:
-        diffs.extend(f"{e['path']} [{r['section']}] {r['key']}: expected {r['new']!r}, got {r['old']!r}" for e in tune(ctx, dry_run=True, hardware=hardware)["files"] for r in e["settings"] if not (old := r["old"] if isinstance(r["old"], list) else [r["old"]]) or any(_norm(v) != _norm(r["new"]) for v in old))
+        diffs.extend(f"{e['path']} [{r['section']}] {r['key']}: expected {r['new']!r}, got {r['old']!r}" for e in tune(ctx, dry_run=True, hardware=hardware)["files"] for r in e["settings"] if (r["old"] != r["new"] if isinstance(r["new"], (list, dict)) else not (old := r["old"] if isinstance(r["old"], list) else [r["old"]]) or any(_norm(v) != _norm(r["new"]) for v in old)))
         diffs += [d for d in __import__("modops_mcm").verify_applied(ctx, presets)["differences"] if d != "no applicable preset to verify"]
     except Exception as exc: return {"status": "UNVERIFIED", "differences": diffs, "error": f"{type(exc).__name__}: {exc}"}
     return {"status": "FAIL" if diffs else "PASS", "differences": diffs}
 def c1_winner_preset(ctx):
     won = _try(lambda: (json.loads((ctx.profile_dir / 'modops-c1.json').read_text(encoding='utf-8')).get('winner') or {}).get('preset') or {}, {}, (OSError, ValueError, AttributeError))
-    if isinstance(won, dict) and won.get("name") and "cs2" not in won:
-        presets = _try(lambda: json.loads((Path(__file__).resolve().parents[1] / "config" / "c1-presets.json").read_text(encoding="utf-8"))["presets"], [], (OSError, ValueError, KeyError))
-        won = dict(won, cs2=next((p.get("cs2") or {} for p in presets if p.get("name") == won["name"]), {}))
-    return won
+    presets = _try(lambda: json.loads((Path(__file__).resolve().parents[1] / "config" / "c1-presets.json").read_text(encoding="utf-8"))["presets"], [], (OSError, ValueError, KeyError)) if isinstance(won, dict) and won.get("name") else []
+    if (cur := next((p for p in presets if isinstance(p, dict) and p.get("name") == won["name"]), None)) is None: return won
+    merged = {**won, **cur}
+    if type(fgm := ((won.get("cs") or {}).get("Upscaling") or {}).get("frameGenerationMode")) is int and fgm in (0, 1): merged.setdefault("cs", {}).setdefault("Upscaling", {})["frameGenerationMode"] = fgm
+    return merged
 def _hw_preset(ctx):  # shortcut: DXGI proxy until a measured C1 winner exists
     hw = read_json_or(ctx.profile_dir / "modops-hardware-report.json", {}) or {}
-    want = {"4K": "ultra", "2K": "high"}.get(tex := (hw.get("recommendations") or {}).get("texture_tier"), "medium" if ((hw.get("gpu") or {}).get("vram_bytes") or 0) >= 6 * GIB else "low")
-    return next((p for p in read_json_or(_modops().ROOT / "config" / "c1-presets.json", {}).get("presets", ()) if tex and p.get("name") == want), {})
+    vram, tex = (hw.get("gpu") or {}).get("vram_bytes"), (hw.get("recommendations") or {}).get("texture_tier")
+    want = next(n for n, g in (("ultra", 16), ("ultra-gi", 12), ("high", 8), ("medium", 6), ("low", 0)) if vram >= g * GIB) if type(vram) in (int, float) and vram > 0 else tex and {"4K": "ultra", "2K": "high"}.get(tex, "low")
+    return next((p for p in read_json_or(_modops().ROOT / "config" / "c1-presets.json", {}).get("presets", ()) if hw and want and p.get("name") == want), {})
 def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=None, preset=None):
     """Plan or apply game-local settings to the effective MO2 files."""
     preset = (c1_winner_preset(ctx) or _hw_preset(ctx)) if preset is None else preset
-    hardware = dict(_tune_hardware() if hardware is None else hardware)
+    explicit_hw, hardware = hardware is not None, dict(_tune_hardware() if hardware is None else hardware)
+    hdr_disp = hardware if "hdr_active" in hardware else rep_d if isinstance(rep_d := (read_json_or(ctx.profile_dir / "modops-hardware-report.json", {}) or {}).get("display"), dict) and "hdr_active" in rep_d else _try(_hw.probe_hdr_display, {}) if not explicit_hw and os.name == "nt" else {}
     scale = _modops().load_json(ctx.catalogue).get("scale", {}) if ctx.catalogue.is_file() else {}
     fps = None if (fps := scale.get("frame_limit", "auto") if fps is None else fps) == "auto" else fps
     if fps is not None and not 30 <= int(fps) <= 1000: raise ValueError("frame limit must be between 30 and 1000 fps")
@@ -524,25 +528,26 @@ def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=N
     cs_data = json.loads(cs_text) if cs else {}
     upscale = cs_data.get("Upscaling") if isinstance(cs_data, dict) else None
     if upscale is not None and not isinstance(upscale, dict): raise ValueError("Community Shaders Upscaling settings are not an object")
-    cs_v2 = isinstance(cs_data, dict) and (v0 := str(cs_data.get("Version") or "").split("-", 1)[0]).isdigit() and int(v0) >= 2
-    fg = bool(refresh >= TUNE_FG_MIN_HZ and (upscale is not None if cs_v2 else (upscale and "frameGenerationMode" in upscale)) and ((preset.get("cs") or {}).get("Upscaling") or {}).get("frameGenerationMode", 1) != 0) if refresh else None  # C1 FG-off winner: FG off
-    if trp and refresh: fg = refresh >= TUNE_FG_MIN_HZ  # TRP
+    cs_v2 = isinstance(cs_data, dict) and (v0 := re.split(r"[-.]", str(cs_data.get("Version") or ""), 1)[0]).isdigit() and int(v0) >= 2
+    hdr = hdr_disp.get("hdr_active") if cs_v2 else None
+    fg = bool(refresh >= TUNE_FG_MIN_HZ and (upscale is not None if cs_v2 else (upscale and "frameGenerationMode" in upscale)) and ((preset.get("cs") or {}).get("Upscaling") or {}).get("frameGenerationMode", 1) != 0) if refresh else None
+    if trp and refresh: fg = refresh >= TUNE_FG_MIN_HZ
     notes = (["Community Shaders SettingsUser.json not found; upscaling and frame generation skipped"] if not cs else ["Community Shaders Upscaling settings missing or empty; skipped"] if not upscale else []) + (["display refresh unknown; frame limit and Community Shaders upscaling skipped"] if not refresh else ["frame generation disabled below 200 Hz"] if 120 <= refresh < 200 else [])
     frame_limit = None if not refresh else int(fps) if fps is not None else vrr_frame_cap(refresh, fg) if vrr_value is True else refresh // 2 if fg else refresh
-    render = {("Main", "LogLevel"): "message", ("Render", "Fullscreen"): "false", ("Render", "Borderless"): "true", ("Render", "BorderlessUpscale"): "false", ("Render", "EnableVSync"): "true", ("Render", "VSyncPresentInterval"): "1", ("Render", "EnableTearing"): "false", ("Render", "SwapEffect"): "flip_discard", ("Render", "SwapBufferCount"): "3", ("Render", "MaxFrameLatency"): "1", ("Render", "FramerateLimitMode"): "0", ("Render", "UIFramerateLimitMain"): "60", ("Render", "LoadingScreenFramerateLimit"): "60", **{("Render", k): "120" for k in ("UIFramerateLimit", "UIFramerateLimitMap", "UIFramerateLimitInventory")}, ("HAVOK", "Enabled"): "true", ("HAVOK", "DynamicMaxTimeScaling"): "true", ("HAVOK", "MinimumFramerate"): "40", ("HAVOK", "PhysicsDamagePatch"): "true", ("HAVOK", "PerformanceMode"): "false"}
+    render = {("Main", "LogLevel"): "message", **_kv("Render", Fullscreen="false", Borderless="true", BorderlessUpscale="false", EnableVSync="true", VSyncPresentInterval="1", EnableTearing="false", SwapEffect="flip_discard", SwapBufferCount="3", MaxFrameLatency="1", FramerateLimitMode="0", UIFramerateLimitMain="60", LoadingScreenFramerateLimit="60"), **{("Render", k): "120" for k in ("UIFramerateLimit", "UIFramerateLimitMap", "UIFramerateLimitInventory")}, **_kv("HAVOK", Enabled="true", DynamicMaxTimeScaling="true", MinimumFramerate="40", PhysicsDamagePatch="true", PerformanceMode="false")}
     if frame_limit: render[("Render", "FramerateLimit")] = str(frame_limit)
     if refresh: render[("Render", "MaximumRefreshRate")] = render[("HAVOK", "MaximumFramerate")] = str(refresh)
     width, height = hardware.get("width"), hardware.get("height")
     if width and height: render[("Render", "Resolution")] = f"{int(width)}x{int(height)}"
     else: notes.append("display resolution unknown; existing resolution retained")
-    engine_values = {("Patches", "bFormCaching"): "true", ("Patches", "bTreeLodReferenceCaching"): "true", ("Patches", "bINISettingCollection"): "true", ("Patches", "bMaxStdIO"): "true", ("Patches", "iMaxStdIO"): "8192", ("Patches", "iSaveGameMaxSize"): "128", ("Patches", "bRegularQuicksaves"): "true", ("Debug", "bDisableTBB"): "false", **{("MemoryManager", k): "true" for k in ("bOverrideMemoryManager", "bOverrideScrapHeap", "bOverrideScaleformAllocator", "bOverrideRenderPassCache", "bOverrideHavokMemorySystem", "bReplaceImports")}}
+    engine_values = {**_kv("Patches", bFormCaching="true", bTreeLodReferenceCaching="true", bINISettingCollection="true", bMaxStdIO="true", iMaxStdIO="8192", iSaveGameMaxSize="128", bRegularQuicksaves="true"), ("Debug", "bDisableTBB"): "false", **{("MemoryManager", k): "true" for k in ("bOverrideMemoryManager", "bOverrideScrapHeap", "bOverrideScaleformAllocator", "bOverrideRenderPassCache", "bOverrideHavokMemorySystem", "bReplaceImports")}}
     ini_settings = {"settings.ini": {("General", "LocalSettings"): "true", ("General", "LocalSaves"): "true"},
-        "Skyrim.ini": {("General", "bUseCombinedObjects"): "1", ("General", "bAlwaysActive"): "1", ("General", "uGridsToLoad"): "5", ("General", "uExterior Cell Buffer"): "36", ("Display", "iShadowMapResolutionPrimary"): "4096", ("Decals", "uMaxSkinDecalPerActor"): "100",
-        ("Papyrus", "fUpdateBudgetMS"): "1.2", ("Papyrus", "fExtraTaskletBudgetMS"): "1.2", ("Papyrus", "fPostLoadUpdateTimeMS"): "500", ("Papyrus", "bEnableLogging"): "0", ("Papyrus", "bEnableTrace"): "0"},
-        "SkyrimPrefs.ini": {("Display", "bFull Screen"): "0", ("Display", "iMaxAnisotropy"): "16", ("Display", "bBorderless"): "1", ("Display", "iVSyncPresentInterval"): "0", ("Display", "iShadowMapResolution"): "4096", ("Display", "fShadowDistance"): "10000",
-        ("Display", "bDrawLandShadows"): "1", ("Display", "iReflectionResolutionDivider"): "1", ("Particles", "iMaxDesired"): "2000", ("Decals", "uMaxDecals"): "2000", ("Display", "fInteriorShadowDistance"): "3000", ("Display", "bFXAAEnabled"): "0",
-        ("Display", "bUsePrecipitationOcclusion"): "1", ("Display", "bEnableImprovedSnow"): "1", ("Display", "bEnableProjecteUVDiffuseNormals"): "1", ("Display", "bToggleSparkles"): "1", ("Display", "bUseTAA"): "0", ("Display", "bSAOEnable"): "0", ("Display", "bScreenSpaceReflectionEnabled"): "0",
-        ("LOD", "fLODFadeOutMultObjects"): "15", ("LOD", "fLODFadeOutMultItems"): "10", ("LOD", "fLODFadeOutMultActors"): "10"}}
+        "Skyrim.ini": {**_kv("General", bUseCombinedObjects="1", bAlwaysActive="1", uGridsToLoad="5"), ("General", "uExterior Cell Buffer"): "36", ("Display", "iShadowMapResolutionPrimary"): "4096", ("Decals", "uMaxSkinDecalPerActor"): "100",
+        **_kv("Papyrus", fUpdateBudgetMS="1.2", fExtraTaskletBudgetMS="1.2", fPostLoadUpdateTimeMS="500", bEnableLogging="0", bEnableTrace="0")},
+        "SkyrimPrefs.ini": {("Display", "bFull Screen"): "0", **_kv("Display", iMaxAnisotropy="16", bBorderless="1", iVSyncPresentInterval="0", iShadowMapResolution="4096", fShadowDistance="10000",
+        bDrawLandShadows="1", iReflectionResolutionDivider="1"), ("Particles", "iMaxDesired"): "2000", ("Decals", "uMaxDecals"): "2000", ("Display", "fInteriorShadowDistance"): "3000", ("Display", "bFXAAEnabled"): "0",
+        **_kv("Display", bUse64bitsHDRRenderTarget="1", bUsePrecipitationOcclusion="1", bEnableImprovedSnow="1", bEnableProjecteUVDiffuseNormals="1", bToggleSparkles="1", bUseTAA="0", bSAOEnable="0", bScreenSpaceReflectionEnabled="0"),
+        **_kv("LOD", fLODFadeOutMultObjects="15", fLODFadeOutMultItems="10", fLODFadeOutMultActors="10")}}
     if width and height: ini_settings["SkyrimPrefs.ini"].update({("Display", "iSize W"): str(int(width)), ("Display", "iSize H"): str(int(height))})
     for fn, secs in (preset.get("ini") or {}).items(): ini_settings.setdefault(fn, {}).update({(sec, k): str(v) for sec, keys in secs.items() for k, v in keys.items()})
     preset_cs, updates = {(s, k): v for blk in ("cs", "cs2") if blk == "cs" or cs_v2 for s, keys in (preset.get(blk) or {}).items() for k, v in keys.items()}, defaultdict(dict)
@@ -556,6 +561,7 @@ def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=N
     inis = (_find_config(ctx, tp + ".ini") or trp.with_suffix(".ini"), _find_config(ctx, tp + ".User.ini")) if trp else ()
     for t in filter(None, inis):
         updates[t].update({("FrameGeneration", "Enabled"): str(fg is not False).lower(), ("FrameGeneration", "Provider"): "0", ("SourceDLSSG", "ReflexMode"): "2",
+            ("Settings", "UpscaleType"): "3", ("Settings", "Sharpening"): "false", ("Settings", "Sharpness"): "0.0",
             ("SourceDLSSG", "NeuralRenderingEnabled"): "true", ("Experimental", "NeuralRenderingRuntimePath"): "Automatic",
             ("Hotkeys", "ToggleOverlay"): "0x79", ("Overlay", "Language"): "zh-TW" if getattr(ctx, "lang", "zh") != "en" and _find_config(ctx, tp + "/Lang/zh-TW.ini") else "en"})  # F10, not CS End
     existing_engine = _tune_values(_tune_text(engine)[0])
@@ -595,7 +601,7 @@ def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=N
     if cs and (upscale is not None if cs_v2 else upscale) and refresh:
         desired = {"frameGenerationForceEnable": 0, "frameGenerationAllowInMenus": False, "frameLimitMode": 0, "presetDLSS": 0, "sharpnessEnabledDLSS": False, "reflexUseFPSLimit": False,
                    **dict.fromkeys(("reflexLowLatencyMode", "reflexLowLatencyBoost"), rfx := nvidia and not trp),
-                   **({"reflexUseMarkersToOptimize": rfx} if cs_v2 or "reflexUseMarkersToOptimize" in upscale else {}),  # CS 2+
+                   **({"reflexUseMarkersToOptimize": rfx} if cs_v2 or "reflexUseMarkersToOptimize" in upscale else {}),
                    **({"upscaleMethod": 3, "qualityMode": 0} if nvidia_rtx else {"upscaleMethodNoDLSS": 2} if cs_v2 else {}),  # CS 2.0.6: 0 None, 1 TAA, 2 FSR, 3 DLSS
                    **{k: v for (s, k), v in preset_cs.items() if s == "Upscaling" and k != "upscaleMethod"}, "frameGenerationMode": int(fg and not trp)}  # fg folds in the preset; off below 200 Hz
         if not cs_v2 and (missing := [k for k in desired if k not in upscale]): raise ValueError("Community Shaders Upscaling keys missing from SettingsUser.json, tune cannot set owned keys: " + ", ".join(missing))
@@ -604,8 +610,19 @@ def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=N
         for (sec, k), v in {**CS_FEATURE_SETTINGS, **{k: v for k, v in preset_cs.items() if k[0] != "Upscaling"}}.items(): cs_set(sec, k, v)
         boot = cs_data.get("Disable at Boot", {})
         if not isinstance(boot, dict): raise ValueError("Community Shaders 'Disable at Boot' is not an object in SettingsUser.json")
-        cs_entries.append({"section": "Disable at Boot", "key": "Effects11", "old": (old := boot.get("Effects11")), "new": True})
-        if old is not True: boot["Effects11"], cs_data["Disable at Boot"] = True, boot
+        has_weather = cs_v2 and any(_WEATHER_RE.search(p) for p in active_plugins_list(ctx.profile_dir))
+        for bk in ("Effects11", *(("PhysicalSky", "PostProcessing") if has_weather else ())):  # CS default packs rely on vanilla weathers
+            cs_entries.append({"section": "Disable at Boot", "key": bk, "old": (old := boot.get(bk)), "new": True})
+            if old is not True: boot[bk], cs_data["Disable at Boot"] = True, boot
+        if hdr is True:
+            pn = pn if type(pn := hdr_disp.get("peak_nits")) in (int, float) and 0 < pn < 1e9 else 1000.0
+            for k, v in dict(dontShowHDRWarning=True, enableHDR=True, hdrAutoDetected=True, hdrPaperWhite=203, hdrPeakNits=max(400, min(10000, round(pn))), hdrUIBrightness=1.0).items(): cs_set("HDR Display", k, v)
+        elif hdr is False: cs_set("HDR Display", "enableHDR", False)
+        seen = [x for x in ((cs_data.get("Presets") or {}).get("defaultPacksSeen") or ()) if isinstance(x, str)]
+        for k, v in (("activePackId", ""), ("defaultPacksSeen", [*seen, *(x for x in _CS_PACKS if x not in seen)])) if has_weather else (): cs_set("Presets", k, v)
+        if has_weather or (cs_v2 and trp):
+            cur, tn = [x for x in ((cs_data.get("Presets") or {}).get("baselinePackIds") or ()) if isinstance(x, str) and not (has_weather and x in _CS_PACKS)], "Theos Render Pipeline"
+            cs_set("Presets", "baselinePackIds", [x for x in cur if trp or x != tn] + [tn] * bool(trp and tn not in cur))
     if cs_entries:
         if (dirty_cs := [e for e in cs_entries if e["old"] != e["new"] or type(e["old"]) is not type(e["new"])]):
             changes.extend({"file": str(cs), **e} for e in dirty_cs)
@@ -615,17 +632,17 @@ def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=N
     result = {"schema": "modops.tune.v2", "hardware": hardware, "policy": {"vrr": vrr_value, "vrr_source": vrr_source, "fps_override": int(fps) if fps is not None else None}, "frame_generation": fg, "framerate_limit": frame_limit, "files": files, "changes": changes, "notes": notes, "dry_run": dry_run, "snapshot": None}
     if dry_run: return result
     receipt = ctx.profile_dir / "modops-tune.json"
-    if not outputs and receipt.is_file() and (prev := _modops().load_json(receipt)).get("hardware") == hardware and prev.get("policy") == result["policy"]: return result
-    result["snapshot"] = str(snap := _tune_snapshot(ctx, list(outputs), snapshot_fn))
-    try:
-        for path, content in outputs.items(): atomic_replace_bytes(path, content, make_parents=True)
-        write_json(receipt, result)
-    except Exception:
-        if snapshot_fn is None: _modops().restore(snap)
-        raise
+    if outputs or not receipt.is_file() or (prev := _modops().load_json(receipt)).get("hardware") != hardware or prev.get("policy") != result["policy"]:
+        result["snapshot"] = str(snap := _tune_snapshot(ctx, list(outputs), snapshot_fn))
+        try:
+            for path, content in outputs.items(): atomic_replace_bytes(path, content, make_parents=True)
+            write_json(receipt, result)
+        except Exception:
+            if snapshot_fn is None: _modops().restore(snap)
+            raise
+    if cs and cs_v2 and (cs_data.get("HDR Display") or {}).get("enableHDR") is True and ctx.game and (gexe := Path(ctx.game) / "SkyrimSE.exe").is_file(): _try(lambda: _hw.disable_skyrim_autohdr(ctx, gexe))
     return result
 def optimize_game_audit(ctx):
-    """Read-only: pending tune() changes and a ScrambledBugs.json parse check."""
     try: plan = tune(ctx, dry_run=True)
     except ValueError as exc: return {"status": "UNVERIFIED", "error": str(exc)}
     sb = _find_config(ctx, "SKSE/Plugins/ScrambledBugs.json")
@@ -760,7 +777,6 @@ def parse_skse_version(path: Path, runtime=RUNTIME):
     else: info["reason"] = "no declared runtimes or valid independence evidence"
     return info
 def skse_scan(ctx, *, fix=False, snapshot_fn=None, parser=None, exempt_mods=()):
-    """Report shared compatibility evidence; isolate only effective log rejections."""
     from modops_compat import disable_mods, inspect_dlls
     inspection = inspect_dlls(ctx, parser=parser)
     unreadable, denied_mods = inspection["unreadable"], set(inspection["unreadable_mods"])
@@ -826,21 +842,20 @@ def _loot_stop_signal(data, windows, state=None):
     return None
 def _loot_order_digest(path): return hash_file(path) if path.is_file() else None
 def _enum_windows(fn):
-    u, cb_t = _u32(), ctypes.WINFUNCTYPE(BOOL, HWND, wintypes.LPARAM)
+    u, cb_t = _u32(), ctypes.WINFUNCTYPE(BOOL, HWND, W.LPARAM)
     @cb_t
     def visit(hwnd, _): return bool(fn(u, hwnd) is not False)
-    wapi(u, "EnumWindows", BOOL, cb_t, wintypes.LPARAM)(visit, 0)
+    wapi(u, "EnumWindows", BOOL, cb_t, W.LPARAM)(visit, 0)
 MO2_ERR_TITLES = frozenset({"error", "錯誤", "错误", "erreur", "fehler", "errore"})
 def close_mo2_error_dialogs(mo2_pid, *, mo2_start=None, user32=None, enum_fn=None, pid_fn=None, verify_proc=None):
-    """WM_CLOSE the modal Qt/Win32 error box MO2 raises on a broken secondary-instance IPC, so the owned MO2 can exit."""
     if type(mo2_pid) is not int or mo2_pid <= 0 or (os.name != "nt" and enum_fn is None): return 0
     closed = []
     def visit(u, hwnd):
         if (pid_fn or _window_pid)(hwnd) != mo2_pid or not wapi(u := user32 or u, "IsWindowVisible", BOOL, HWND)(hwnd): return True
         t, c = ctypes.create_unicode_buffer(256), ctypes.create_unicode_buffer(256)
-        wapi(u, "GetWindowTextW", ctypes.c_int, HWND, wintypes.LPWSTR, ctypes.c_int)(hwnd, t, 256)
-        wapi(u, "GetClassNameW", ctypes.c_int, HWND, wintypes.LPWSTR, ctypes.c_int)(hwnd, c, 256)
-        if ((cl := c.value.casefold()) == "#32770" or ("qt" in cl and "qwindow" in cl)) and t.value.strip().casefold() in MO2_ERR_TITLES and wapi(u, "PostMessageW", BOOL, HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)(hwnd, 0x0010, 0, 0): closed.append(hwnd)
+        wapi(u, "GetWindowTextW", ctypes.c_int, HWND, W.LPWSTR, ctypes.c_int)(hwnd, t, 256)
+        wapi(u, "GetClassNameW", ctypes.c_int, HWND, W.LPWSTR, ctypes.c_int)(hwnd, c, 256)
+        if ((cl := c.value.casefold()) == "#32770" or ("qt" in cl and "qwindow" in cl)) and t.value.strip().casefold() in MO2_ERR_TITLES and wapi(u, "PostMessageW", BOOL, HWND, W.UINT, W.WPARAM, W.LPARAM)(hwnd, 0x0010, 0, 0): closed.append(hwnd)
         return True
     def scan():
         _try(lambda: (enum_fn or _enum_windows)(visit), None, Exception)
@@ -853,7 +868,7 @@ def close_mo2_error_dialogs(mo2_pid, *, mo2_start=None, user32=None, enum_fn=Non
     finally: k32.CloseHandle(h)
 @contextlib.contextmanager
 def mo2_dialog_guard(proc, *, interval=0.25, close_fn=None):
-    if not ((isinstance(subprocess.Popen, type) and isinstance(proc, subprocess.Popen) and os.name == "nt") or close_fn is not None):  # mock Popen: no-op
+    if not ((isinstance(subprocess.Popen, type) and isinstance(proc, subprocess.Popen) and os.name == "nt") or close_fn is not None):
         yield
         return
     stop = threading.Event()
@@ -879,8 +894,8 @@ def _loot_windows(mo2_pid):
             wapi(u, "GetWindowThreadProcessId", DWORD, HWND, ctypes.POINTER(DWORD))(hwnd, ctypes.byref(pid))
             if pid.value in watched:
                 title, klass = ctypes.create_unicode_buffer(512), ctypes.create_unicode_buffer(128)
-                wapi(u, "GetWindowTextW", ctypes.c_int, HWND, wintypes.LPWSTR, ctypes.c_int)(hwnd, title, len(title))
-                wapi(u, "GetClassNameW", ctypes.c_int, HWND, wintypes.LPWSTR, ctypes.c_int)(hwnd, klass, len(klass))
+                wapi(u, "GetWindowTextW", ctypes.c_int, HWND, W.LPWSTR, ctypes.c_int)(hwnd, title, len(title))
+                wapi(u, "GetClassNameW", ctypes.c_int, HWND, W.LPWSTR, ctypes.c_int)(hwnd, klass, len(klass))
                 if title.value or klass.value == "#32770":
                     win = {"pid": pid.value, "exe": processes.get(pid.value, (0, ""))[1], "title": title.value[:300], "class": klass.value, "modal": klass.value == "#32770", "visible": bool(wapi(u, "IsWindowVisible", BOOL, HWND)(hwnd))}
                     win["modal"] = win["modal"] or _loot_qt_dialog(win)
@@ -1044,7 +1059,6 @@ def loot_remember(ctx, state, result):
         write_json(profile / LOOT_RECEIPT, {"schema": LOOT_RECEIPT_SCHEMA, "entries": dict(list(entries.items())[-LOOT_RECEIPT_KEEP:])})
     except (OSError, ValueError): pass
 def loot_sort(ctx, *, exe=None, runner=None, provision=True, order_digest=None, clock=None):
-    """Run pinned-data LOOT on a plugin-only hardlinked view, outside MO2/USVFS."""
     if exe is None:
         if not provision: return {"status": "UNAVAILABLE", "reason": "LOOT executable not provisioned"}
         exe = ensure_loot(ctx)
@@ -1311,7 +1325,7 @@ _GRASS_SHIM = 'import subprocess, sys\nlog, status, program = sys.argv[1:4]\ntry
 def _toolhelp_processes(*, strict=False):
     table = {}
     if os.name != "nt": return table
-    class PE(ctypes.Structure): _fields_ = [("dwSize", DWORD), ("cntUsage", DWORD), ("th32ProcessID", DWORD), ("th32DefaultHeapID", ctypes.c_size_t), ("th32ModuleID", DWORD), ("cntThreads", DWORD), ("th32ParentProcessID", DWORD), ("pcPriClassBase", ctypes.c_long), ("dwFlags", DWORD), ("szExeFile", wintypes.WCHAR * 260)]
+    class PE(ctypes.Structure): _fields_ = [("dwSize", DWORD), ("cntUsage", DWORD), ("th32ProcessID", DWORD), ("th32DefaultHeapID", ctypes.c_size_t), ("th32ModuleID", DWORD), ("cntThreads", DWORD), ("th32ParentProcessID", DWORD), ("pcPriClassBase", ctypes.c_long), ("dwFlags", DWORD), ("szExeFile", W.WCHAR * 260)]
     try:
         k = _k32()
         snap = wapi(k, "CreateToolhelp32Snapshot", HANDLE, DWORD, DWORD)(0x2, 0)
@@ -1334,10 +1348,10 @@ def _toolhelp_processes(*, strict=False):
 def _windows_process_parents(): return {pid: ppid for pid, (ppid, _) in _toolhelp_processes(strict=True).items()}
 def _windows_process_api():
     k, h, dw, b = _k32(), HANDLE, DWORD, BOOL
-    for name, res, args in (("OpenProcess", h, (dw, b, dw)), ("CloseHandle", b, (h,)), ("WaitForSingleObject", dw, (h, dw)), ("TerminateProcess", b, (h, wintypes.UINT)), ("GetProcessTimes", b, (h,) + (ctypes.POINTER(wintypes.FILETIME),) * 4), ("QueryFullProcessImageNameW", b, (h, dw, wintypes.LPWSTR, ctypes.POINTER(dw)))): wapi(k, name, res, *args)
+    for name, res, args in (("OpenProcess", h, (dw, b, dw)), ("CloseHandle", b, (h,)), ("WaitForSingleObject", dw, (h, dw)), ("TerminateProcess", b, (h, W.UINT)), ("GetProcessTimes", b, (h,) + (ctypes.POINTER(W.FILETIME),) * 4), ("QueryFullProcessImageNameW", b, (h, dw, W.LPWSTR, ctypes.POINTER(dw)))): wapi(k, name, res, *args)
     return k
 def _process_times(kernel, handle):
-    times = [wintypes.FILETIME() for _ in range(4)]
+    times = [W.FILETIME() for _ in range(4)]
     if not kernel.GetProcessTimes(handle, *(ctypes.byref(t) for t in times)): raise ctypes.WinError(ctypes.get_last_error())
     return tuple((s.dwHighDateTime << 32) | s.dwLowDateTime for s in times)
 def _process_lifetime(kernel, handle): return _process_times(kernel, handle)[:2]
@@ -1491,7 +1505,6 @@ def _grass_run_mo2(ctx, exe, arguments, timeout_seconds, run):
     if code: raise ValueError(f"FasterNGIO exited {code}: {output[-500:]}")
     return output
 def grass_precache(ctx, *, execute=False, timeout_seconds=3600):
-    """Offline FasterNGIO only. PASS verifies cache files, never runtime fitness."""
     from modops_worldqa import restore_stale_overrides
     try: restore_stale_overrides(ctx.profile_dir)
     except OSError as exc: raise GrassSafetyError(f"stale override not restored: {exc}") from exc
@@ -1596,7 +1609,7 @@ def _qa_save_preflight(ctx, qa_save):
     return None
 def _tasklist_pids(names, *, runner=None, windows=None):
     if not ((os.name == "nt") if windows is None else windows): return set()
-    if (names := tuple(names)) and runner is None and windows is None and getattr(subprocess.run, "__module__", "") == "subprocess":  # in-process snapshot
+    if (names := tuple(names)) and runner is None and windows is None and getattr(subprocess.run, "__module__", "") == "subprocess":
         wanted = {str(n).casefold() for n in names if n}
         try: return {pid for pid, (_, exe) in _toolhelp_processes(strict=True).items() if exe.casefold() in wanted}
         except (OSError, ValueError, AttributeError, TypeError): pass
@@ -1650,7 +1663,6 @@ def skyrim_dll_dialog():
     """Title of a visible SkyrimSE window named after a DLL."""
     return _skyrim_dialog_match()[1]
 def dialog_text_from_children(children):
-    """Join the non-empty body lines of a dialog from (class name, text) pairs."""
     return "\n".join(" ".join(str(t).split()) for c, t in children if str(c).casefold() in ("static", "edit", "richedit20w") and str(t).strip())
 def skyrim_dll_dialog_text():
     """Body text of the blocking SkyrimSE dialog, or ""."""
@@ -1659,7 +1671,7 @@ def skyrim_dll_dialog_text():
     try:
         if not (hwnd := _skyrim_dialog_match()[0]): return ""
         out = []
-        @ctypes.WINFUNCTYPE(BOOL, HWND, wintypes.LPARAM)
+        @ctypes.WINFUNCTYPE(BOOL, HWND, W.LPARAM)
         def visit_child(child, _):
             cls, buf, res = ctypes.create_unicode_buffer(64), ctypes.create_unicode_buffer(4096), ctypes.c_size_t()
             u.GetClassNameW(child, cls, 64)
@@ -1694,8 +1706,8 @@ def _skyrim_hwnd(pid):
     found = []
     def visit(u, hwnd):
         if _window_pid(hwnd) == pid and wapi(u, "IsWindowVisible", BOOL, HWND)(hwnd):
-            cls, rect = ctypes.create_unicode_buffer(64), wintypes.RECT()
-            if wapi(u, "GetClassNameW", ctypes.c_int, HWND, wintypes.LPWSTR, ctypes.c_int)(hwnd, cls, len(cls)) and cls.value != "#32770" and wapi(u, "GetWindowRect", BOOL, HWND, ctypes.POINTER(wintypes.RECT))(hwnd, ctypes.byref(rect)) and (area := (rect.right - rect.left) * (rect.bottom - rect.top)) > 0: found.append((area, int(hwnd)))
+            cls, rect = ctypes.create_unicode_buffer(64), W.RECT()
+            if wapi(u, "GetClassNameW", ctypes.c_int, HWND, W.LPWSTR, ctypes.c_int)(hwnd, cls, len(cls)) and cls.value != "#32770" and wapi(u, "GetWindowRect", BOOL, HWND, ctypes.POINTER(W.RECT))(hwnd, ctypes.byref(rect)) and (area := (rect.right - rect.left) * (rect.bottom - rect.top)) > 0: found.append((area, int(hwnd)))
     _enum_windows(visit)
     return max(found)[1] if found else None
 def _foreground_window_info():
@@ -1704,8 +1716,8 @@ def _foreground_window_info():
     result["pid"] = _window_pid(hwnd)
     try:
         u, cls, title = _u32(), ctypes.create_unicode_buffer(128), ctypes.create_unicode_buffer(260)
-        if wapi(u, "GetClassNameW", ctypes.c_int, HWND, wintypes.LPWSTR, ctypes.c_int)(hwnd, cls, len(cls)): result["class"] = cls.value
-        if wapi(u, "GetWindowTextW", ctypes.c_int, HWND, wintypes.LPWSTR, ctypes.c_int)(hwnd, title, len(title)): result["title"] = title.value or None
+        if wapi(u, "GetClassNameW", ctypes.c_int, HWND, W.LPWSTR, ctypes.c_int)(hwnd, cls, len(cls)): result["class"] = cls.value
+        if wapi(u, "GetWindowTextW", ctypes.c_int, HWND, W.LPWSTR, ctypes.c_int)(hwnd, title, len(title)): result["title"] = title.value or None
         if result["pid"] and (h := (k32 := _windows_process_api()).OpenProcess(0x1000, False, result["pid"])):
             try: result["exe"] = _process_image_path(k32, h).name.casefold()
             finally: k32.CloseHandle(h)
@@ -1740,7 +1752,7 @@ def _process_cmdlines(pids, timeout=6.0):
     return {int(pid): text.strip()[:500] for line in (r.stdout or "").splitlines() for pid, _, text in (line.partition("\t"),) if pid.strip().isdigit()} if r else {}
 def _last_input_tick():
     if os.name != "nt": return None
-    class LASTINPUTINFO(ctypes.Structure): _fields_ = [("cbSize", wintypes.UINT), ("dwTime", DWORD)]
+    class LASTINPUTINFO(ctypes.Structure): _fields_ = [("cbSize", W.UINT), ("dwTime", DWORD)]
     u = _u32()
     u.GetLastInputInfo.argtypes, u.GetLastInputInfo.restype = (ctypes.POINTER(LASTINPUTINFO),), BOOL
     info = LASTINPUTINFO(ctypes.sizeof(LASTINPUTINFO), 0)
@@ -1749,7 +1761,6 @@ def _tick_ms(): return int(wapi(_k32(), "GetTickCount", ctypes.c_uint32)()) if o
 ES_CONTINUOUS, ES_SYSTEM_REQUIRED, ES_DISPLAY_REQUIRED = 0x80000000, 0x00000001, 0x00000002
 @contextlib.contextmanager
 def display_awake(*, kernel32=None):
-    """Hold ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED during unattended live runs."""
     if os.name != "nt" and kernel32 is None:
         yield False
         return
@@ -1785,7 +1796,7 @@ def _foreground_skyrim(pid, *, trace=None, user32=None, allow_alt=False):
     try:
         if not (hwnd := _skyrim_hwnd(pid)) or _window_pid(hwnd) != pid: return False, "owned main Skyrim HWND unavailable"
         fg_before, tick_before, u = _foreground_hwnd(), _last_input_tick(), user32 if user32 is not None else _u32()
-        for fn, res, args in (("ShowWindow", BOOL, (HWND, ctypes.c_int)), ("SetForegroundWindow", BOOL, (HWND,)), ("keybd_event", None, (wintypes.BYTE, wintypes.BYTE, DWORD, ctypes.c_size_t))): wapi(u, fn, res, *args)
+        for fn, res, args in (("ShowWindow", BOOL, (HWND, ctypes.c_int)), ("SetForegroundWindow", BOOL, (HWND,)), ("keybd_event", None, (W.BYTE, W.BYTE, DWORD, ctypes.c_size_t))): wapi(u, fn, res, *args)
         if (managed := _try(lambda: require_desktop_lease("focus_activate") is not None, "LOST", DesktopLeaseError)) == "LOST": return False, "desktop_lease_lost"
         if _skyrim_hwnd(pid) != hwnd or _window_pid(hwnd) != pid: return False, "owned main Skyrim HWND changed; refusing activation"
         if managed and (_foreground_hwnd() != fg_before or _last_input_tick() != tick_before): return False, "foreground/input changed; refusing activation"
@@ -1817,7 +1828,6 @@ class FocusRecovery:
         del self.events[:-50]
         return event
     def wait(self, *, check=None, limit_s=RETURN_SECONDS, stamp=None, phase="walk", owner_input_at_loss=False, injected_tick=None):
-        """Return {back,failure,event}. Health checks continue during the pause."""
         clock, sleep = self._clock, self._sleep
         now, mark, target, foreign, initial_tick, uptime = clock(), stamp or clock, self._main(self.pid), self._front(), self._input(), self._tick()
         event = {"lost_t": mark(), "back_t": None, "phase": phase, "thief_pid": foreign.get("pid"), "thief_exe": foreign.get("exe"), "thief_hwnd": foreign.get("hwnd"), "owner_input": False, "action": "refused", "reason": None, "activation_input": "none"}
@@ -1922,7 +1932,7 @@ def _send_thread_dump_hotkey(pid):
     if os.name != "nt": return False, "thread dump hotkey requires Windows"
     try:
         u = _u32()
-        get_fg, get_pid, keybd = wapi(u, "GetForegroundWindow", HWND), wapi(u, "GetWindowThreadProcessId", DWORD, HWND, ctypes.POINTER(DWORD)), wapi(u, "keybd_event", None, wintypes.BYTE, wintypes.BYTE, DWORD, ctypes.c_size_t)
+        get_fg, get_pid, keybd = wapi(u, "GetForegroundWindow", HWND), wapi(u, "GetWindowThreadProcessId", DWORD, HWND, ctypes.POINTER(DWORD)), wapi(u, "keybd_event", None, W.BYTE, W.BYTE, DWORD, ctypes.c_size_t)
         owner, hwnd = DWORD(), get_fg()
         if not hwnd or not get_pid(hwnd, ctypes.byref(owner)) or owner.value != pid: return False, "Skyrim is not foreground"
         pressed = []
@@ -2039,7 +2049,7 @@ def _dispatch8(text):  # (closed, last kDataLoaded handle): SKSE64 stack automat
     def norm(it):
         if len(it := tuple(it)) == 1: return it
         dead, by_p, kd = [], {}, {}
-        for a in it: by_p.setdefault(a[:-1], []).append(a[-1][:2]) if a and not a[-1][2] and not a[-1][3] else dead.append(a)  # dead-handle runs by prefix
+        for a in it: by_p.setdefault(a[:-1], []).append(a[-1][:2]) if a and not a[-1][2] and not a[-1][3] else dead.append(a)
         for p, ivs in by_p.items():
             (lo, hi), *ivs = sorted(ivs)
             for a, b in ivs:
@@ -2055,7 +2065,7 @@ def _dispatch8(text):  # (closed, last kDataLoaded handle): SKSE64 stack automat
     amf = lambda a, lo, hi, ts, se: a[:-1] + ((a[-1][0] + lo, a[-1][1] + hi, E, False),) if not ts and not se and a and not a[-1][2] and not a[-1][3] else a + ((lo, hi, ts, se),)
     lc, hc, slo, shi = {}, {}, (lambda s: lc[s] if s in lc else lc.setdefault(s, 1 if s[0] != "G" else 0 if () in s[2] else min(sum(x[0] for x in a) for a in s[2]))), (lambda s: hc[s] if s in hc else hc.setdefault(s, 1 if s[0] != "G" else max(sum(x[1] for x in a) for a in s[2])))
     dlo, dhi, has8, se8 = (lambda sh: sum(map(slo, sh))), (lambda sh: sum(map(shi, sh))), (lambda sh: any(s[0] == "T" or (s[0] in "PB" and s[2]) for s in sh)), (lambda sh: any((s[0] == "T" and s[2]) or (s[0] == "B" and s[3]) for s in sh))
-    def okq(sh, q):  # greedy top-down match of bq on slot types
+    def okq(sh, q):
         if not (rc := q and q[1]) or not sh or (sh[0][0] != "B" and ((len(sh) < q[3] and dhi(sh) < q[3]) or (q[0] is None and not q[2]))): return not q or (bool(sh) and (sh[0][0] == "B" or len(sh) >= q[3] or dhi(sh) >= q[3]))
         for s in reversed(sh[1:] if sh[0][0] == "B" else sh):
             st, rem = "8" if s[0] == "T" else s[1], shi(s)
@@ -2146,7 +2156,7 @@ def _dispatch8(text):  # (closed, last kDataLoaded handle): SKSE64 stack automat
                 if not okq(sh2, bq) or (kind in (1, 2) and (sh2 := clamp(sh2, R)) is None): continue
                 std2 = std if er is False else 3 if std == 4 else 1 if std == 2 and er == "8" else std
                 if kind == 1 and not (sh2 and sh2[-1][0] == "P"):
-                    if sh2 and dlo(sh2) == 0 and ((t == "8" and not d8) or wt == 1):  # split empty from non-empty stacks
+                    if sh2 and dlo(sh2) == 0 and ((t == "8" and not d8) or wt == 1):
                         put((("P", t, t == "8" and not d8),), (d8, l8, 2 if t == "8" and not d8 and not std2 else 0 if wt == 1 else wt, std2, dp))
                         for j, sj in enumerate(sh2):
                             if ne := tuple(a for a in sj[2] if a): emit(capsh((("G", sj[1], ne),) + sh2[j + 1:] + (("P", t, False),), cap), d8, l8, wt, std2, dp)
@@ -2160,7 +2170,7 @@ def _dispatch8(text):  # (closed, last kDataLoaded handle): SKSE64 stack automat
                         ns, bsh = frozenset({h}) if hl else E, rebuild(sh2[:-1], lt, lv, r_e - 1, len(sh2) < 16 or (step & 15) == 0)
                         std3, f1, nl = (((2 if std2 > 1 and not se8(bsh[:1]) else 1) if std2 and (d8 or has8(bsh[:1])) else 0) if t == "8" else std2), (((1, 1, ns, False),),), l8
                         if sh2[-1][2]: outs, std3, nl = [bsh + (("T", ns, False),)], std2, h
-                        elif bsh and bsh[-1][0] == "G" and bsh[-1][1] == t:  # a non-coalescing send opens a second slot
+                        elif bsh and bsh[-1][0] == "G" and bsh[-1][1] == t:
                             fit, over = [amf(a, 1, 1, ns, False) if a else f1[0] for a in bsh[-1][2] if len(a) < 2 or (not a[-1][2] and not a[-1][3] and not ns)], tuple(a for a in bsh[-1][2] if len(a) >= 2 and (a[-1][2] or a[-1][3] or ns))
                             outs = ([bsh[:-1] + (("G", t, norm(fit)),)] if fit else []) + ([bsh[:-1] + (("G", t, over), ("G", t, f1))] if over else [])
                         else: outs = [bsh + (("G", t, f1),)]
@@ -2313,7 +2323,6 @@ def triage_missing_crashlog(ctx, launched_at):
     gate_report = _try(lambda: _modops().load_json(gf) if gf.is_file() else None, None, (OSError, ValueError))
     return modops_autodebug.collect(ctx, launched_at, gate_report=gate_report)
 def soak(ctx, *, minutes=6, qa_save=None, launcher=None, max_launches=MAX_LAUNCHES):
-    """Back up saves and observe once, with at most two named-DLL dialog retries."""
     if qa_save is not None: raise ValueError("qa_save is not supported without keyboard input")
     max_launches = min(max_launches, MAX_LAUNCHES)
     _qa_save_preflight(ctx, None)

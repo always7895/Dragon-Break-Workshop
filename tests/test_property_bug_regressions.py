@@ -1213,5 +1213,174 @@ class QustAliasActorGuardRegressions(FakeMO2, unittest.TestCase):
         self.assertLess(gate.index("verify_crash_diagnosis(ctx, report, since=launch_ts)"), gate.index("rollback_fresh_autogen(ctx, report, world)"))
 
 
+
+class Wave9HolisticVisualAndPbrInvariants(unittest.TestCase):
+    def qa(self, ctx):
+        with mock.patch.dict(os.environ, {"MODOPS_NO_MODEL_CONFIG": "1"}): return audit.holistic_qa(ctx)["dimensions"]
+    def test_graphics_hdr_physical_sky_and_trp_sharpening_matrix(self):
+        with tempfile.TemporaryDirectory() as d:
+            ctx, mods = SimpleNamespace(profile_dir=Path(d) / "p", mo2=Path(d), game=None), Path(d) / "mods"
+            trp, prof = mods / "Theo's Render Pipeline/SKSE/Plugins", ctx.profile_dir
+            put(trp / "TRP.dll"), put(trp / "zh-TW.ini"), put(prof / "modlist.txt", "+Theo's Render Pipeline\n+Community Shaders\n")
+            ini = lambda sharp: put(trp / "TheosRenderPipeline.ini", f"[Main]\nNeuralRenderingEnabled=true\n Sharpening = {sharp}\n")
+            cs = lambda hdr, sky, ver="2.0.6-0": put(mods / "Community Shaders/SKSE/Plugins/CommunityShaders/SettingsUser.json",
+                                                    json.dumps({"Version": ver, "HDR Display": {"enableHDR": hdr}, "Disable at Boot": {"PhysicalSky": sky}}))
+            hw = lambda on: put(prof / "modops-hardware-report.json", json.dumps({"display": {"hdr_active": on}}))
+            gfx = lambda: self.qa(ctx)["graphics"]
+            ini("true"), put(prof / "plugins.txt", "*Skyrim.esm\n*Azurite Weathers III.esp\n")
+            self.assertEqual(("WARN", ["TRP_DOUBLE_SHARPENING"]), (gfx()["status"], gfx()["missing"]))  # no hardware report and no CS 2 file: no new HDR code
+            hw(True), cs(False, False, "1-1-1-0")
+            self.assertEqual(["TRP_DOUBLE_SHARPENING"], gfx()["missing"])  # CS 1 has no HDR or PhysicalSky settings
+            cs(False, False)
+            g = gfx()
+            self.assertEqual("WARN", g["status"])
+            self.assertLessEqual({"CS_HDR_DISABLED_ON_HDR_DISPLAY", "CS_PHYSICAL_SKY_WEATHER_CONFLICT", "TRP_DOUBLE_SHARPENING"}, set(g["missing"]))
+            cs(True, True), ini("false")
+            self.assertEqual(("PASS", []), (gfx()["status"], gfx()["missing"]))
+            put(mods.parent / "overwrite/SKSE/Plugins/TheosRenderPipeline.ini", "NeuralRenderingEnabled=1\nsharpening=TRUE\n")  # overwrite wins
+            self.assertEqual(["TRP_DOUBLE_SHARPENING"], gfx()["missing"])
+            (mods.parent / "overwrite/SKSE/Plugins/TheosRenderPipeline.ini").unlink()
+            hw(False), cs(False, True), put(prof / "plugins.txt", "*Skyrim.esm\n*Lux - HDR.esp\n*Azurite Weathers III.esp\n")
+            self.assertEqual(["LUX_HDR_ON_SDR_DISPLAY"], gfx()["missing"])
+            (prof / "modops-hardware-report.json").unlink()
+            self.assertEqual([], gfx()["missing"])  # unknown display: Lux HDR stays
+            hw(False), put(prof / "plugins.txt", "*Skyrim.esm\nLux - HDR.esp\n")
+            self.assertEqual(("PASS", []), (gfx()["status"], gfx()["missing"]))
+            cs(True, False)
+            self.assertEqual(["CS_HDR_ENABLED_ON_SDR_DISPLAY"], gfx()["missing"])  # weather plugin inactive: no PhysicalSky conflict
+    def test_vfs_pbr_clobbers_follow_priority_and_skip_generated_output(self):
+        with tempfile.TemporaryDirectory() as d:
+            ctx, mods = SimpleNamespace(profile_dir=Path(d) / "p", mo2=Path(d), game=None), Path(d) / "mods"
+            pbr, sky, out = mods / "Illustrious Whiterun PBR", mods / "Skyland Whiterun", mods / "PGPatcher Output"
+            put(pbr / "PBRNifPatcher/a.json", "{}"), put(pbr / "textures/whiterun/stone.dds"), put(pbr / "textures/whiterun/stone_rmaos.dds")
+            put(pbr / "textures/terrain/tamriel/lod.dds"), put(sky / "textures/terrain/tamriel/lod.dds"), put(sky / "textures/whiterun/stone.dds")
+            put(sky / "textures/whiterun/roof.dds"), put(out / "textures/whiterun/stone.dds"), put(ctx.profile_dir / "modops-textures.json", '{"purple_gate": "PASS"}')
+            for top, want, status in (("Skyland Whiterun\n+Illustrious Whiterun PBR", (1, ["Skyland Whiterun"]), "WARN"), ("Illustrious Whiterun PBR\n+Skyland Whiterun", (0, []), "PASS")):
+                with self.subTest(top=top):
+                    put(ctx.profile_dir / "modlist.txt", f"+PGPatcher Output\n+{top}\n")
+                    rep, tex = audit.vfs_pbr_clobbers(ctx), self.qa(ctx)["textures"]
+                    self.assertEqual(want, (rep["clobbered_files"], rep["top_clobberers"]))
+                    self.assertEqual((status, want[0], want[1]), (tex["status"], tex["pbr_clobbered"], tex["pbr_clobberers"]))
+            put(sky / "PBRNifPatcher/b.json", "{}")  # a second PBR provider on top restores the PBR winner
+            put(ctx.profile_dir / "modlist.txt", "+Skyland Whiterun\n+Illustrious Whiterun PBR\n")
+            self.assertEqual(0, audit.vfs_pbr_clobbers(ctx)["clobbered_files"])
+    def test_visual_fidelity_flags_clipped_sky_and_ringing_but_not_a_clean_frame(self):
+        w, h = 64, 48
+        frame = lambda f: bytes(c for y in range(h) for x in range(w) for c in f(x, y))
+        ring = frame(lambda x, y: (255,) * 3 if y < h // 4 else (50, 200, 100, 0)[x % 4:x % 4 + 1] * 3)
+        clean = frame(lambda x, y: (60 + y, 120 + y, 255) if y < h // 4 else (min(200, max(40, 40 + (x - 29) * 40)),) * 3)
+        bad, good = wq.visual_fidelity_metrics(w, h, ring), wq.frame_metrics(w, h, clean)["visual_fidelity"]
+        self.assertLessEqual({"SKY_WHITE_CLIPPED", "SEVERE_HALO_RINGING"}, set(bad["warnings"]))
+        self.assertEqual((1.0, 1.0), (bad["sky_clip_fraction"], bad["halo_overshoot_ratio"]))
+        self.assertEqual(([], 0.0, 0.0, 0.0), (good["warnings"], good["sky_clip_fraction"], good["halo_overshoot_ratio"], good["black_crush_fraction"]))
+        self.assertGreaterEqual(good["dynamic_range_p95_p05"], 100.0)
+        flat = wq.visual_fidelity_metrics(w, h, bytes([128]) * (w * h * 3))
+        self.assertEqual((["FLAT_DYNAMIC_RANGE"], 0.0), (flat["warnings"], flat["dynamic_range_p95_p05"]))
+        big = wq.visual_fidelity_metrics(3840, 2160, bytes(3840 * 2160 * 3))
+        self.assertEqual((1.0, 0.0), (big["black_crush_fraction"], big["sky_clip_fraction"]))
+
+
+
+class TestWaveW9bHolisticAndRenewalArbitration(FakeMO2, unittest.TestCase):
+    @staticmethod
+    def cand(i, **kw): return {"id": i, "name": i.upper(), "quality_tier": 2, "cht_coverage": 0.0, "esl": True, "supersedes": [], "known_defects": 0, "full_slots": 0,
+                               "plugins": [], "dll": False, "runtimes": [], "save_safe": True, "pin_verified": True, **kw}
+    def slots(self, *cs, locked=False): return {"s": {"current": "cur", "save_locked": locked, "candidates": [self.cand("cur", quality_tier=1), *cs]}}
+    def arbitrate(self, slots, answer):
+        calls, before = [], json.loads(json.dumps(slots))
+        def fn(state, q):
+            calls.append((state, q))
+            if isinstance(answer, Exception): raise answer
+            return answer
+        src._arbitrate_renewal_ties(slots, decide_fn=fn)
+        return calls, before, __import__("modops_size").plan_slot_renewals(slots)["s"]["id"]
+    def test_confident_allowlisted_choice_wins_every_tie_without_touching_gates(self):
+        r = rng("w9b-ties")
+        for it in range(25):
+            with self.subTest(seed=SEED, it=it):
+                ids = [f"c{word(r, 4, string.ascii_lowercase)}{n}" for n in range(r.randint(2, 6))]
+                slots, win = self.slots(*(self.cand(i, cht_coverage=0.5) for i in r.sample(ids, len(ids)))), r.choice(ids)
+                calls, before, pick = self.arbitrate(slots, {"ok": True, "answers": {"winner": {"choice": win, "confidence": 0.88}}})
+                self.assertEqual((1, win), (len(calls), pick))
+                self.assertEqual(set(ids), set(calls[0][1]["winner"]["criteria"]))
+                self.assertLess(len(json.dumps(calls[0])), 1200)
+                strip = lambda sl: [{k: v for k, v in c.items() if k != "cht_coverage"} for c in sl["s"]["candidates"]]
+                self.assertEqual(strip(before), strip(slots))  # tier, pin, save_safe and plugins never change
+                self.assertEqual(before["s"]["candidates"][1:], [self.cand(c["id"], cht_coverage=0.5) for c in before["s"]["candidates"][1:]])
+    def test_hallucinated_low_confidence_offline_or_raising_answers_keep_deterministic_order(self):
+        ok = lambda choice, conf=0.88: {"ok": True, "answers": {"winner": {"choice": choice, "confidence": conf}}}
+        for ans in (ok("evil-unpinned"), ok("cur"), ok("low"), ok(["a"]), ok("b", 0.55), ok("b", True), ok("b", "0.9"), ok("b", float("nan")), ok("b", 7),
+                    {"ok": False, "reason": "offline"}, {"ok": True}, None, TimeoutError("timeout")):
+            with self.subTest(ans=repr(ans)):
+                slots = self.slots(self.cand("b"), self.cand("a"), self.cand("low", quality_tier=1), self.cand("evil-unpinned", quality_tier=3, pin_verified=False))
+                calls, before, pick = self.arbitrate(slots, ans)
+                self.assertEqual((1, before, "a"), (len(calls), slots, pick))
+                self.assertEqual({"a", "b"}, set(calls[0][1]["winner"]["criteria"]))
+    def test_unpinned_or_save_unsafe_candidates_never_enter_the_tie(self):
+        win = {"ok": True, "answers": {"winner": {"choice": "b", "confidence": 0.99}}}
+        for slots in (self.slots(self.cand("a"), self.cand("b", pin_verified=False)), self.slots(self.cand("a"), self.cand("b", save_safe=False), locked=True),
+                      self.slots(self.cand("a"), self.cand("b", known_defects=1)), self.slots(self.cand("a"))):
+            with self.subTest(slots=slots):
+                calls, before, _ = self.arbitrate(slots, win)
+                self.assertEqual(([], before), (calls, slots))
+        with mock.patch.dict(os.environ, {"MODOPS_NO_MODEL_CONFIG": "1"}), mock.patch.object(models, "decide") as dec:
+            src._arbitrate_renewal_ties(slots := self.slots(self.cand("a"), self.cand("b")))
+            dec.assert_not_called()
+    def test_discover_renewal_spec_passes_decide_fn_to_the_arbiter(self):
+        self.catalog([])
+        fn = lambda st, q: {"ok": False}
+        with mock.patch.object(src, "_arbitrate_renewal_ties") as arb:
+            src.discover_renewal_spec(self.ctx, slots_path=ROOT / "config" / "renewal-slots.json", decide_fn=fn)
+        self.assertIs(fn, arb.call_args.kwargs["decide_fn"])
+
+    def holistic(self, d, gated=True, decide=None):
+        env = {"MODOPS_NO_MODEL_CONFIG": "1" if gated else "0"}
+        ctx = SimpleNamespace(profile_dir=Path(d) / "p", mo2=Path(d), game=None)
+        with mock.patch.dict(os.environ, env), mock.patch.object(models, "decide", decide or mock.Mock(return_value={"ok": False, "reason": "offline"})), \
+                mock.patch.object(models, "discover_all", return_value={"summary": "none"}):
+            return audit.holistic_qa(ctx)["dimensions"]
+    def test_trp_user_ini_overrides_base_sharpening_including_numeric_true(self):
+        with tempfile.TemporaryDirectory() as d:
+            trp, prof = Path(d) / "mods/Theo's Render Pipeline/SKSE/Plugins", Path(d) / "p"
+            put(trp / "TRP.dll"), put(trp / "zh-TW.ini"), put(prof / "modlist.txt", "+Theo's Render Pipeline\n")
+            for base, user, flagged in (("false", "Sharpening = 1", True), ("true", "Sharpening = false", False), ("true", "Other=1", True),
+                                        ("1", None, True), ("false", None, False), ("false", "sharpening=TRUE", True), ("true", "Sharpening = 10", False)):
+                with self.subTest(base=base, user=user):
+                    put(trp / "TheosRenderPipeline.ini", f"[Main]\nNeuralRenderingEnabled=true\nSharpening = {base}\n")
+                    (trp / "TheosRenderPipeline.User.ini").unlink(missing_ok=True)
+                    if user: put(trp / "TheosRenderPipeline.User.ini", f"[Main]\n{user}\n")
+                    self.assertEqual(flagged, "TRP_DOUBLE_SHARPENING" in self.holistic(d)["graphics"]["missing"])
+    def test_worldqa_visual_fidelity_flags_reach_graphics_and_the_decision_state(self):
+        vf = {"flags": ["SKY_WHITE_CLIPPED", "SKY_WHITE_CLIPPED", 3], "sky_clip_fraction": 0.42}
+        for doc in ({"evidence": {"frame_metrics": {"visual_fidelity": vf}}}, {"frame_metrics": {"visual_fidelity": vf}}):
+            with self.subTest(doc=doc), tempfile.TemporaryDirectory() as d:
+                put(Path(d) / "p/modlist.txt", ""), put(Path(d) / "p/modops-worldqa.json", json.dumps(doc))
+                dec = mock.Mock(return_value={"ok": True, "answers": {"priority_action": {"choice": "ready"}}})
+                g = self.holistic(d, gated=False, decide=dec)["graphics"]
+                self.assertEqual((["SKY_WHITE_CLIPPED"], vf, "WARN"), (g["missing"], g["visual_fidelity"], g["status"]))
+                state = dec.call_args.args[0]
+                self.assertEqual(("WARN", 0, "SKY_WHITE_CLIPPED", 0, 0), (state["graphics"], state["pbr_clobbered"], state["gfx_issues"], state["english_left"], state["retired_dups"]))
+                self.assertLess(len(json.dumps(state)), 1200)
+        real = {"warnings": ["SEVERE_HALO_RINGING"], "halo_overshoot_ratio": 0.5}  # live worldqa shape: screenshots[].image.visual_fidelity.warnings
+        for doc in ({"screenshots": [{"label": "final", "image": {"visual_fidelity": real}}]}, {"evidence": {"screenshots": [{"label": "final", "image": {"visual_fidelity": real}}]}}):
+            with self.subTest(doc=doc), tempfile.TemporaryDirectory() as d:
+                put(Path(d) / "p/modlist.txt", ""), put(Path(d) / "p/modops-worldqa.json", json.dumps(doc))
+                g = self.holistic(d)["graphics"]
+                self.assertEqual(real, g["visual_fidelity"])
+                self.assertIn("SEVERE_HALO_RINGING", g["missing"])
+        with tempfile.TemporaryDirectory() as d:
+            put(Path(d) / "p/modlist.txt", ""), put(Path(d) / "p/modops-worldqa.json", "[1, 2]")
+            self.assertNotIn("visual_fidelity", self.holistic(d)["graphics"])  # a malformed report is ignored
+    def test_weather_overhaul_match_is_anchored_to_the_plugin_name(self):
+        with tempfile.TemporaryDirectory() as d:
+            prof = Path(d) / "p"
+            put(prof / "modlist.txt", "+Community Shaders\n")
+            put(Path(d) / "mods/Community Shaders/SKSE/Plugins/CommunityShaders/SettingsUser.json", json.dumps({"Version": "2.0.6-0", "Disable at Boot": {"PhysicalSky": False}}))
+            for plug, hit in (("alexander_wander.esp", False), ("Wander.esp", True), ("Azurite Weathers III.esp", True), ("NAT-ENB.esp", True), ("my vivid weathers patch.esp", False)):
+                with self.subTest(plug=plug):
+                    put(prof / "plugins.txt", f"*Skyrim.esm\n*{plug}\n")
+                    self.assertEqual(hit, "CS_PHYSICAL_SKY_WEATHER_CONFLICT" in self.holistic(d)["graphics"]["missing"])
+
+
 if __name__ == "__main__":
     unittest.main()

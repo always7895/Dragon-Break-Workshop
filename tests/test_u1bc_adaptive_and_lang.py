@@ -59,12 +59,12 @@ class HardwareMatrixTests(FakeMO2, unittest.TestCase):  # D1..D5
     def test_h2_rtx3060_144hz_dlss_and_fg_off_below_200hz_in_both_plans(self):
         rep, res, v = self.tune("rtx3060_8g")
         self.assertEqual((3, 0, False), (v[("SettingsUser.json", "Upscaling", "upscaleMethod")], v[("SettingsUser.json", "Upscaling", "frameGenerationMode")], res["frame_generation"]))
-        self.assertEqual("2048", v[("SkyrimPrefs.ini", "Display", "iShadowMapResolution")])  # medium: 8 GiB, 1080p
+        self.assertEqual("2048", v[("SkyrimPrefs.ini", "Display", "iShadowMapResolution")])  # high: 8 GiB
         self.assertEqual(2000, rep["recommendations"]["recommended_max_tier"])
 
     def test_h3_rx7800xt_1440p_high_preset_never_dlss(self):
         rep, res, v = self.tune("rx7800xt_16g")
-        self.assertEqual(("2K", "2048", "8000"), (rep["recommendations"]["texture_tier"], v[("SkyrimPrefs.ini", "Display", "iShadowMapResolution")], v[("SkyrimPrefs.ini", "Display", "fShadowDistance")]))
+        self.assertEqual(("2K", "4096", "10000"), (rep["recommendations"]["texture_tier"], v[("SkyrimPrefs.ini", "Display", "iShadowMapResolution")], v[("SkyrimPrefs.ini", "Display", "fShadowDistance")]))
         self.assertNotIn(("SettingsUser.json", "Upscaling", "upscaleMethod"), v)
         self.assertEqual(2, v[("SettingsUser.json", "Upscaling", "upscaleMethodNoDLSS")])
         self.assertFalse(res["frame_generation"])  # 165 Hz < 200 Hz
@@ -86,7 +86,7 @@ class HardwareMatrixTests(FakeMO2, unittest.TestCase):  # D1..D5
         self.assertEqual("2K", out["dxgi"]["texture_tier"])
         self.assertEqual("2K", json.loads((self.ctx.profile_dir / "modops-hardware-report.json").read_text(encoding="utf-8"))["recommendations"]["texture_tier"])
         self.assertIn("hardware_report(ctx, dxgi=True)", Path(modops.__file__).read_text(encoding="utf-8"))
-        self.assertEqual("high", st._hw_preset(self.ctx)["name"])
+        self.assertEqual("ultra", st._hw_preset(self.ctx)["name"])
         modops.write_json(self.ctx.profile_dir / "modops-c1.json", {"winner": {"preset": {"name": "low", "cs2": {}, "ini": {"SkyrimPrefs.ini": {"Display": {"iShadowMapResolution": 1024}}}}}})
         self.assertEqual("1024", self.tune("rx7800xt_16g")[2][("SkyrimPrefs.ini", "Display", "iShadowMapResolution")])
         (self.ctx.profile_dir / "modops-c1.json").unlink()

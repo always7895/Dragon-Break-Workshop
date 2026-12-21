@@ -94,7 +94,18 @@ def topological(nodes, predecessors, rank=None):
         del dep[picked]
         for req in dep.values(): req.discard(picked)
     return ordered
-def sort_mod_priority(selected, dependencies, rules=(), *, sealed_rules=None, name_key=str.casefold):
+_RES = lambda alt: rf"(?<![a-z0-9])(?:{alt})(?![a-z0-9])"
+def quality_vfs_rank(name, entry=None, root=None):  # 0 wins shared .dds/.nif
+    try: pbr = root is not None and any(c.name.casefold() == "pbrnifpatcher" and c.is_dir() for c in Path(root).iterdir())
+    except OSError: pbr = False
+    f = lambda pat: re.search(pat, str(name), re.I)
+    if f(r"^(?:vanilla|smim) pbr\b"): return 1
+    if pbr or f(r"\b(?:true\s*pbr|pbr(?:ed)?)\b"): return 0
+    if f(r"\bcomplex\s+(?:materials?|parallax)\b"): return 2
+    if f(_RES("8k|4k") + r"|\bhigh[- ]poly\b") and not f(r"\bdownscale\b"): return 3
+    if f(_RES("2k") + r"|\bhd[- ]2k\b|^skyland\b"): return 5
+    return 6 if f(_RES("1k|512|x1024") + r"|\(\s*leg[ae]cy\s*\)|\b201[67]\b|\b(?:osmodius|noble skyrim)\b") else 4
+def sort_mod_priority(selected, dependencies, rules=(), *, sealed_rules=None, name_key=str.casefold, rank=None):
     selected = list(selected)
     deps = {n: list(dependencies.get(n, ())) for n in selected}
     topological(selected, deps)
@@ -103,7 +114,7 @@ def sort_mod_priority(selected, dependencies, rules=(), *, sealed_rules=None, na
         for p in parents: reverse[p].append(node)
     for rule in rules:
         if rule.get("kind") == "mod_after": reverse[rule["dependency"]].append(rule["mod"])
-    return topological(selected, reverse)
+    return topological(selected, reverse, rank=rank)
 def pgpatcher_priority(names):
     names = list(names)
     pg, built = [n for n in names if n.casefold() == "pgpatcher output"], [n for n in names if n.casefold() in ("bodyslide output", "pandora output")]
@@ -241,8 +252,14 @@ def _upgrade_chains():  # (legacy_rx, successor_rx) from config/renewal-slots.js
 _FEM = re.compile(r"\b(?:princess horse riding|sidesaddle|pretty (?:combat|jump) animations|2b dodge|female|feminine|girly|wom[ae]n|ladies|kunoichi|valkyrie|catwalk|high\s*heels?)\b", re.I)
 _DUPES = {"animals report no crime - skypatcher": "skypatcher - narc remade - no animals report crimes"}
 _TOOL_EXES = frozenset(("bethini.exe", "facefxwrapper.exe", "sse nif optimizer.exe", "sseedit.exe", "sseedit64.exe", "sseeditquickautoclean.exe"))
-_OBSOLETE_TEX = re.compile(r"^(?:skyrim 20(?:1[789]|20)|skyrim 202x downscale|skyrim hd(?: se| - 2k)?|tamriel retextured|optimized sse textures)\b|\(\s*legacy\s*\)", re.I)
+_OBSOLETE_TEX = re.compile(r"^(?:skyrim 20(?:1[789]|20)|skyrim 202x downscale|skyrim hd(?: se| - 2k)?|tamriel retextured|optimized sse textures)\b|\(\s*leg[ae]cy\s*\)", re.I)
 _MODERN_TEX = re.compile(r"\b(?:pbr|complex (?:material|parallax)|skyrim 202x(?! downscale))\b", re.I)
+_VER = r"(?:v\d+(?:\.\d+)*|\d+\.\d+(?:\.\d+)*)"
+def _dup_stem(s):  # keeps pbr/parallax/part: an addon never collapses onto its base
+    s = re.sub(rf"(?:\s+{_VER})?$", "", s, flags=re.I)
+    while (t := re.sub(rf"(?:\s*[-\u2014]\s*|\s+)(?:se|sse|hq|8k|4k-2k|4k|2k-1k|2k|1k|optimized|downscale|lite|reduced|{_VER})$", "", s, flags=re.I)) != s: s = t
+    return " ".join(s.split()).casefold()
+def _dup_score(s): return next((v for v, alt in ((0, "optimized|downscale|lite|reduced"), (3, "8k|4k"), (0, "2k"), (-1, "1k|512|x1024")) if re.search(_RES(alt), s, re.I)), 1)
 def _subject(name): return set(re.findall(r"[a-z]+", _SUPERSEDED.sub("", name).casefold())) - {"animations", "animation", "and", "ii", "iii", "the"}
 def _read_low(p):
     try: return p.read_bytes().decode("utf-8", "replace").casefold()
@@ -253,7 +270,7 @@ def _oar_fem(p):  # an OAR config.json gating on IsFemale directly or through a 
     except ValueError: return "isfemale" in raw
     cj = json.dumps(doc.get("conditions")) if isinstance(doc, dict) else ""
     return isinstance(doc, dict) and bool(doc.get("conditionpresets") or "isfemale" in cj or '"condition": "preset"' in cj)
-def _hkx_leak(base):  # .hkx males can play: loose outside female/male, or DAR/OAR conditions without IsFemale
+def _hkx_leak(base):  # .hkx males can play: loose, or DAR/OAR without IsFemale
     if not base.is_dir(): return False
     for p, s in ((p, [s.casefold() for s in p.relative_to(base).parts]) for p in base.rglob("*") if p.is_file()):
         if not s[-1].endswith(".hkx") or "female" in s: continue
@@ -263,7 +280,7 @@ def _hkx_leak(base):  # .hkx males can play: loose outside female/male, or DAR/O
             if (c := "".join(_read_low(d / "_conditions.txt") for d in p.parents[:len(s) - k - 1])) and "isfemale" not in c: return True
         elif (cfgs := [d / "config.json" for d in p.parents[:len(s) - k - 1] if (d / "config.json").is_file()]) and not any(_oar_fem(c) for c in cfgs): return True
     return False
-def _female_leak(anim):  # a character/animations folder, or a mod root (character animations plus horse/mount)
+def _female_leak(anim):  # character/animations, or a mod root (plus horse/mount)
     if (anim.name.casefold(), anim.parent.name.casefold()) == ("animations", "character"): return _hkx_leak(anim)
     return any(_hkx_leak(anim / "meshes/actors" / s) for s in ("character/animations", "horse"))
 def vfs_ui_map_guard(mo2_dir, available_high_first, disabled=(), *, extra_plugins=()):
@@ -290,8 +307,15 @@ def vfs_ui_map_guard(mo2_dir, available_high_first, disabled=(), *, extra_plugin
     off.update({lk[d]: "DUPLICATE_EXCLUSIVE_MOD" for d, k in _DUPES.items() if d in lk and k in lk})
     bare = lambda n: not guarded(n) and not any(t == "skse" or t.endswith((".bsa", *_PLUGIN_EXTS)) for t in tops[n])
     off.update({n: "STANDALONE_TOOL_MOD" for n in live() if bare(n) and tops[n] & _TOOL_EXES})
+    hp = r"\b(?:patch(?:es)?|consistency)\b"
+    if not any(re.match(r"vanilla hair remake\b", o, re.I) and not re.search(hp, o, re.I) for o in live()):
+        off.update({n: "ORPHAN_HAIR_PATCH" for n in live() if not guarded(n) and re.search(r"\bvanilla hair remake\b.*" + hp, n, re.I)})
     if any(_MODERN_TEX.search(o) and not (bare(o) and _OBSOLETE_TEX.search(o)) for o in live()): off.update({n: "OBSOLETE_DOWNSCALE_PACK" for n in live() if bare(n) and _OBSOLETE_TEX.search(n)})
-    for lx, sx in _upgrade_chains():  # after specific reasons: only a real base successor (never an addon/CHT/legacy pack) retires the legacy mod
+    stem, meta = {n: _dup_stem(n) for n in live()}, {"meta.ini", ".modops-install.json", "pics", "images", "photos", "docs", "readme.txt"}
+    for n in [n for n in live() if bare(n) and not tops[n] & {"pbrnifpatcher", "lightplacer"} and len(stem[n]) >= 5]:
+        if any(o != n and stem[o] == stem[n] and "textures" in tops[n] & tops[o] and tops[n] - meta <= tops[o]
+           and (bare(o) or _dup_score(o) >= 3) and _dup_score(o) > _dup_score(n) for o in live()): off[n] = "LOWER_RES_DUPLICATE"
+    for lx, sx in _upgrade_chains():  # only a real base successor (never an addon/CHT/legacy pack) retires it
         if any(sx.search(o) and not (lx.search(o) or _ADDON.search(o) or _UI_CHT.search(o) or _SUPERSEDED.search(o) or _OBSOLETE_TEX.search(o)) for o in live()): off.update({n: "SUPERSEDED_BY_UPGRADE_CHAIN" for n in live() if not guarded(n) and lx.search(n)})
     swf = {n: {rel: _swf_skyui_state(p) for rel, p in ui[n].items() if rel.startswith("interface/") and rel.endswith(".swf")} for n in live()}
     off.update({n: "CORRUPT_SWF" for n in live() if not guarded(n) and "corrupt" in swf[n].values()})

@@ -2410,7 +2410,22 @@ def frame_metrics(width, height, rgb):
             vals = [_rgb_luma(rgb, (min(height - 1, ((gy * 4 + sy) * 2 + 1) * height // 72) * width + min(width - 1, ((gx * 4 + sx) * 2 + 1) * width // 128)) * 3) for sy in range(4) for sx in range(4)]
             cells.append(round(sum(vals) / 16, 2))
             samples.extend(vals)
-    return {"mean_luma": round(statistics.mean(samples), 2), "spread_luma": round(statistics.pstdev(samples), 2), "grid_size": [16, 9], "grid": cells, "sample_count": len(samples), "qa_menu_regions": qa_menu_regions(width, height, rgb)}
+    return {"mean_luma": round(statistics.mean(samples), 2), "spread_luma": round(statistics.pstdev(samples), 2), "grid_size": [16, 9], "grid": cells, "sample_count": len(samples), "qa_menu_regions": qa_menu_regions(width, height, rgb),
+        "visual_fidelity": visual_fidelity_metrics(width, height, rgb)}
+def visual_fidelity_metrics(width, height, rgb):  # strided <=32x24 grid (<1 ms at 4K): sky clip, black crush, BT.709 range, sharpening halos
+    step, ds, sky, crush, lums, edges, halos = 3 * -(-width // 32), (0, 3, 6) if width >= 3 else (0, 0, 0), [], [], [], 0, 0
+    for y in range(0, height, -(-height // 24)):
+        o, end = y * width * 3, (y * width + max(1, width - 2)) * 3  # each sample x keeps x + 2 inside the row
+        px = lambda d: zip(rgb[o + d:end + d:step], rgb[o + d + 1:end + d + 1:step], rgb[o + d + 2:end + d + 2:step])
+        (sky if y < height // 4 else crush).extend(min(t) >= 250 if y < height // 4 else max(t) <= 2 for t in px(0))
+        l0, l1, l2 = ([0.2126 * r + 0.7152 * g + 0.0722 * b for r, g, b in px(d)] for d in ds)
+        lums += l0
+        for a, b, c in zip(l0, l1, l2):
+            if abs(c - a) >= 24: edges, halos = edges + 1, halos + (b > max(a, c) + 18 or b < min(a, c) - 18)  # ringing over- or undershoot
+    q = lambda f, s=sorted(lums): s[min(len(s) - 1, int(f * len(s)))]
+    m = {"sky_clip_fraction": round(sum(sky) / len(sky), 4) if sky else 0.0, "black_crush_fraction": round(sum(crush) / len(crush), 4) if crush else 0.0, "dynamic_range_p95_p05": round(q(0.95) - q(0.05), 2), "halo_overshoot_ratio": round(halos / edges, 4) if edges else 0.0}
+    m["warnings"] = [w for w, on in (("SKY_WHITE_CLIPPED", m["sky_clip_fraction"] >= 0.45), ("SEVERE_HALO_RINGING", m["halo_overshoot_ratio"] >= 0.35), ("FLAT_DYNAMIC_RANGE", m["dynamic_range_p95_p05"] < 18.0)) if on]
+    return m
 def qa_menu_regions(width, height, rgb):
     def patch(rect, cols, rows):
         x0, y0, x1, y1 = rect

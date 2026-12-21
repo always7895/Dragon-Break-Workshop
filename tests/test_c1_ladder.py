@@ -82,5 +82,5 @@ class LadderTests(unittest.TestCase):
         stability.tune(t.ctx, hardware=t.hardware)
         cs, text = json.loads(t.cs.read_text(encoding="utf-8"))["Upscaling"], ini.read_text(encoding="utf-8")
         self.assertEqual((0, False, False, 3), tuple(cs[k] for k in ("frameGenerationMode", "reflexLowLatencyMode", "reflexLowLatencyBoost", "upscaleMethod")))
-        self.assertTrue(all(f"{k} = {v}" in text for k, v in (("Enabled", "true"), ("NeuralRenderingEnabled", "true"), ("ReflexMode", 2), ("ToggleOverlay", "0x79"), ("Language", "zh-TW"))), text)
+        self.assertTrue(all(f"{k} = {v}" in text for k, v in (("Enabled", "true"), ("NeuralRenderingEnabled", "true"), ("ReflexMode", 2), ("ToggleOverlay", "0x79"), ("Language", "zh-TW"), ("UpscaleType", 3), ("Sharpening", "false"), ("Sharpness", "0.0"))), text)
         self.assertEqual("PASS", stability.readback(t.ctx, hardware=t.hardware)["status"])

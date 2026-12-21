@@ -1,4 +1,4 @@
-"""Nexus REST v1 (M3 OD-2): MO2 key in memory, read-only metadata, Premium-gated links."""
+"""Nexus REST metadata gateway with in-memory credentials."""
 import configparser, contextlib, ctypes, ctypes.wintypes as w, datetime, email.utils, json, os, re, sys, time, urllib.error, urllib.parse, urllib.request
 from pathlib import Path
 API_HOST, GAME, TARGET, APP_VERSION = "api.nexusmods.com", "skyrimspecialedition", "ModOrganizer2_APIKEY", "1.10.0"
@@ -9,7 +9,6 @@ REDACTED = f"<REDACTED:{TARGET}>"
 class NexusApiError(RuntimeError): code, __str__ = property(lambda self: self.args[0]), lambda self: " ".join(filter(None, self.args))
 class NexusPolicyError(NexusApiError): pass
 class SecretBuffer:
-    """Redacted, unpicklable, zeroed on exit; tests prove sink absence (U-2)."""
     __slots__ = ("_buf", "last_written")
     def __init__(self, buf, last_written=0): self._buf, self.last_written = buf, last_written
     def __repr__(self): return REDACTED
@@ -23,7 +22,6 @@ def _advapi():
     a.CredReadW.argtypes, a.CredReadW.restype, a.CredFree.argtypes, a.CredFree.restype = [w.LPCWSTR, w.DWORD, w.DWORD, ctypes.POINTER(ctypes.POINTER(CREDENTIALW))], w.BOOL, [ctypes.c_void_p], None
     return a
 def read_credential(*, api=None):
-    """MO2's key or None. Blob zeroed before CredFree; only mutable copies."""
     api = api or (_advapi() if os.name == "nt" else None)
     if api is None or not api.CredReadW(TARGET, 1, 0, ctypes.byref(p := ctypes.POINTER(CREDENTIALW)())): return None
     try:
@@ -42,7 +40,6 @@ def _transport(req, *, opener):
         body = r.read(MAX_BODY + 1)
         return r.status, dict(r.headers), body if len(body) <= MAX_BODY else b""
 def gateway_transport(net):
-    """T7 G-2 seam: modops_net checks the exact host and sends through its ProxyHandler({}) opener with redirects=0, so the apikey never follows a hop. Refusals become NexusApiError NET_<code>."""
     hosts = frozenset((API_HOST,))
     opener = net.build_opener(hosts, redirects=0)
     def send(req):
@@ -63,10 +60,6 @@ def _retry_after(v, now):
     try: return email.utils.parsedate_to_datetime(str(v).strip()).timestamp() if v else None
     except (TypeError, ValueError, IndexError): return None
 class Breaker:
-    """CLOSED/OPEN_QUOTA/OPEN_AUTH/OPEN_FAULT plus 60 keyed metadata calls per run (D-10).
-    Premium link calls (links) skip that cap: only the X-RL-Hourly/Daily-Remaining floors stop them.
-    max_pause > 0 pauses out a short quota window (X-RL-Hourly/Daily-Remaining at the floor)
-    through the injected sleep, records it in delays, then resumes; longer windows still fail."""
     def __init__(self, clock=time.time, sleep=time.sleep, max_pause=0):
         self.state, self.until, self.faults, self.calls, self.clock, self.sleep, self.limits = "CLOSED", 0.0, 0, 0, clock, sleep, {}
         self.max_pause, self.delays, self.links = max_pause, [], 0
@@ -121,7 +114,6 @@ def _write_json(path, obj):
         with contextlib.suppress(OSError): tmp.unlink(missing_ok=True)
         raise
 class MetaCache:
-    """Rows [stored_at, ttl, value]; 5,000 max, oldest evicted."""
     def __init__(self, path, clock=time.time):
         self.path, self.clock, self.rows = Path(path) if path else None, clock, {}
         with contextlib.suppress(OSError, ValueError, KeyError, TypeError, AttributeError):
@@ -169,13 +161,11 @@ def premium_download_url(account, mod_id, file_id, *, secret, breaker=None, tran
         if u.scheme == "https" and port in (None, 443) and not u.username and not u.password and (u.hostname or "").endswith(CDN_SUFFIXES): return u.geturl()
     raise NexusApiError("CDN_HOST_REFUSED")
 def download_premium_archive(account, mod_id, file_id, dest, *, secret, md5=None, sha256=None, breaker=None, transport=None):
-    """Premium only: stream the CDN archive to dest through modops_net, pinned by the files.json md5 (or a sha256)."""
     import modops_net
     url = premium_download_url(account, mod_id, file_id, secret=secret, breaker=breaker, transport=transport)
     try: return modops_net.fetch_to_file(url, dest, hosts=(), host_suffixes=CDN_SUFFIXES, redirects=0, md5=md5, sha256=sha256)
     except modops_net.NetRefused as e: raise NexusApiError(f"NET_{e.code}") from None
 def auto_download_pending(ctx, pending, resolved, record_ready, **_kw):
-    """Refused: Nexus ToS section 11 and AGENTS.md keep every Nexus download an owner click."""
     return {"disabled": True, "reason": "NEXUS_TOS_OWNER_ONLY", "route": "CLICK_PAGE", "downloaded": 0}
 def account_mode_for(secret, *, handoff=False, breaker=None, cache=None, transport=None):
     if secret is None: return {"route": "CLICK_PAGE", "handoff": handoff, "tier": "NONE"}
@@ -190,7 +180,6 @@ def _assoc_exe():
 def _unq(v): return (v[11:-1] if (v := str(v or "").strip().strip('"')).startswith("@ByteArray(") else v).replace("\\\\", "\\")
 def _fold(p): return os.path.normcase(os.path.normpath(p)) if p else ""
 def mo2_handler_matches(ctx, *, assoc=None):
-    """Read-only: nxm runs nxmhandler.exe whose skyrimse handler is this MO2 with ctx.downloads."""
     try:
         exe, ini, mo = Path((assoc or _assoc_exe)() or ""), *(configparser.ConfigParser(interpolation=None, strict=False) for _ in "ab")
         if exe.name.casefold() != "nxmhandler.exe" or not exe.is_file(): return False
@@ -201,7 +190,6 @@ def mo2_handler_matches(ctx, *, assoc=None):
         return ok and _fold(dl or str(Path(base) / "downloads")) == _fold(str(ctx.downloads))
     except (OSError, ValueError, KeyError, configparser.Error): return False
 def leak_audit(rounds=20, seed=20261204):
-    """Sentinel keys via 200/401/403/429/503 and Premium refusal; counts leaks."""
     import base64, contextlib, io, random, tempfile, traceback
     rng, found, quiet = random.Random(seed), 0, lambda: Breaker(sleep=lambda s: None)
     for _ in range(rounds):

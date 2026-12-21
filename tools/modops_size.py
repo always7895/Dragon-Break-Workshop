@@ -91,7 +91,6 @@ def describe_go_resize(ctx, catalogue, selected_rows, *, allow_save_loss=False):
     if disabled and not allow_save_loss and (lock := resize_save_lock(old_rows, selected_rows, *newest_save_plugin_sets(ctx))): _error(f"size {after} would disable save plugins: {lock.partition(': ')[2] or 'unverified save headers'}; use go --size {after} --allow-save-loss to proceed")
     return {"previous": before, "new": after, "enabled": enabled, "disabled": disabled}
 def resize_save_lock(old_rows, new_rows, save_plugins, uncertain=(), *, allow_save_loss=False, has_saves=True):
-    """C-5: any resize direction (upward, same-tier renewal, downward) that drops a save's plugin is locked."""
     current = {r["name"].casefold() for r in new_rows}
     gone = [r for r in old_rows if r["name"].casefold() not in current]
     if not gone or allow_save_loss or not has_saves: return None
@@ -179,7 +178,6 @@ def cumulative_rows(catalogue, size):
     size_policy(catalogue)
     return [r for r in catalogue.get("entries", []) if isinstance(r, dict) and r.get("enabled", True) and selected_entry(r, catalogue, size)]
 def _tier_memo(saved=None):
-    """S4: cumulative tiers re-read the same headers, mod scan and install state; memoise them for one table, then restore."""
     import modops, modops_stability as st
     if saved is not None:
         for mod, name, fn in saved: setattr(mod, name, fn)
@@ -211,7 +209,6 @@ def tier_budget_table(catalogue, *, ctx=None, reporter=None, max_size=None, prep
     return result
 TIER_EXPANSION_FILE = Path(__file__).resolve().parents[1] / "config" / "tier-expansion.json"
 def tier_expansion_readiness(catalogue, target_tier, *, policy_path=None, evidence=None, ctx=None, budget_row=None):
-    """M4 Phase D: BLOCKED on static failures, UNVERIFIED while live gates are open, READY only when all pass."""
     policy = size_policy(catalogue)
     validate_tier(target_tier, policy, label="target_tier")
     path = Path(policy_path or TIER_EXPANSION_FILE)
@@ -247,7 +244,6 @@ MAX_ARCHIVE_BYTES, MAX_ARCHIVE_FILES, ESL_FLAG = 8 << 30, 200_000, 0x0200
 SNAPSHOT_FILES, SAVE_MODES = ("modlist.txt", "plugins.txt", "loadorder.txt"), ("active_save", "clean_save", "new_game")
 def _journal(path, obj): atomic_replace_bytes(path, json.dumps(obj, sort_keys=True, indent=1).encode("utf-8"), make_parents=True, durable=True)
 def validate_unit(u):
-    """modops.renewal-unit.v1 check; returns the violations (empty list = valid)."""
     if not isinstance(u, dict): return ["SCHEMA_INVALID:unit"]
     names = lambda v: isinstance(v, list) and all(isinstance(x, str) and x for x in v)
     ok = {"schema": u.get("schema") == RENEWAL_SCHEMA, "unit_id": isinstance(u.get("unit_id"), str) and bool(_UNIT_ID.fullmatch(u["unit_id"])),
@@ -256,12 +252,10 @@ def validate_unit(u):
           "rollback_snapshot_required": u.get("rollback_snapshot_required") is True}
     return [f"SCHEMA_INVALID:{k}" for k in UNIT_KEYS if not ok[k]] + [f"SCHEMA_UNKNOWN_KEY:{k}" for k in sorted(set(u) - set(UNIT_KEYS))]
 def validate_waves(units):
-    """Every unit valid, unique unit_id, and one unit per (tier, wave 1..6): at most 6 waves per tier."""
     errors, good = [f"{u.get('unit_id', '?') if isinstance(u, dict) else '?'}:{e}" for u in units for e in validate_unit(u)], [u for u in units if not validate_unit(u)]
     ids, waves = Counter(u["unit_id"] for u in good), Counter((u["tier"], u["wave_index"]) for u in good)
     return errors + [f"DUPLICATE_UNIT:{k}" for k, n in ids.items() if n > 1] + [f"DUPLICATE_WAVE:{t}:{w}" for (t, w), n in waves.items() if n > 1]
 def tree_digest(root):
-    """sha256 over sorted (posix relpath, file sha256); links, junctions and NTFS hardlinks are refused."""
     root, h = Path(root), hashlib.sha256()
     for p in sorted(root.rglob("*"), key=lambda q: q.relative_to(root).as_posix()):
         if p.is_symlink() or p.is_junction(): raise ValueError(f"STORE_LINK_REFUSED: {p}")
@@ -269,8 +263,6 @@ def tree_digest(root):
         if p.is_file(): h.update(p.relative_to(root).as_posix().encode("utf-8") + b"\0" + bytes.fromhex(hash_file(p)))
     return h.hexdigest()
 def safe_extract(archive, dest, *, max_bytes=MAX_ARCHIVE_BYTES, max_files=MAX_ARCHIVE_FILES):
-    """Unzip into a fresh dest: zip-slip/ADS/link members refused, file count and uncompressed bytes capped
-    (zipfile never yields more than a member's declared size and CRC-checks it); any refusal removes dest."""
     (dest := Path(dest)).mkdir(parents=True)
     root = dest.resolve()
     try:
@@ -290,7 +282,6 @@ def safe_extract(archive, dest, *, max_bytes=MAX_ARCHIVE_BYTES, max_files=MAX_AR
         raise
     return {"files": len(infos), "bytes": written}
 def store_put(store, src):
-    """Copy a staged mod once into mods_store/<sha256>/; an existing entry must re-hash to its own name."""
     if ":" in os.path.splitdrive(str(src))[1]: raise ValueError(f"STORE_ADS_REFUSED: {src}")
     store, digest = Path(store), tree_digest(src)
     if not (dest := store / digest).is_dir():
@@ -300,13 +291,11 @@ def store_put(store, src):
     if tree_digest(dest) != digest: raise ValueError(f"STORE_DIGEST_MISMATCH: {dest}")
     return digest
 def save_lock_check(save_masters, new_plugins, *, allow_save_loss=False):
-    """.ess lock: every master baked into the newest save must survive the plugin swap unless save loss is allowed."""
     if save_masters is None: return {"status": "SAVE_PLUGIN_LIST_UNVERIFIED", "missing": None, "load_order_master_digest": None}
     keep = {p.casefold() for p in new_plugins}
     missing = [p for p in save_masters if p.casefold() not in keep]
     return {"status": "QUARANTINED_SAVE_LOCK" if missing and not allow_save_loss else "PASS", "missing": missing, "load_order_master_digest": load_order_master_digest(save_masters)}
 def plugin_facts(data):
-    """(ESL flag, frozenset of record FormIDs) of a TES4 plugin; GRUP bodies are contiguous, so one linear walk."""
     try:
         if data[:4] != b"TES4": raise ValueError("PLUGIN_NOT_TES4")
         flags, pos, ids = struct.unpack_from("<I", data, 8)[0], 24 + struct.unpack_from("<I", data, 4)[0], set()
@@ -320,8 +309,6 @@ def plugin_facts(data):
     if pos != len(data): raise ValueError("PLUGIN_TRUNCATED")
     return bool(flags & ESL_FLAG), frozenset(ids)
 def plugin_invariance_gate(before, after, *, save_mode):
-    """{plugin: bytes} before/after a wave. A changed ESL flag or FormID set, or a removed (merged) plugin, needs a clean save
-    or a new game; FormID-changing compaction or merging on an active save is blocked."""
     if save_mode not in SAVE_MODES: return {"status": "SAVE_MODE_INVALID", "changed": None}
     old, new = ({k.casefold(): v for k, v in d.items()} for d in (before, after))
     try: changed = sorted(n for n in old if n not in new or plugin_facts(old[n]) != plugin_facts(new[n]))
@@ -329,7 +316,6 @@ def plugin_invariance_gate(before, after, *, save_mode):
     if changed and save_mode == "active_save": return {"status": "BLOCKED_ACTIVE_SAVE", "changed": changed}
     return {"status": "PASS", "changed": changed, "requires": save_mode if changed else None}
 def snapshot_profile(profile_dir, overwrite_dir, snap_root, unit_id):
-    """Pre-wave snapshot of modlist/plugins/loadorder and overwrite/, built aside then renamed into place."""
     final, tmp, manifest = Path(snap_root) / unit_id, Path(snap_root) / f".incoming-{unit_id}", {}
     if final.exists(): raise FileExistsError(f"SNAPSHOT_EXISTS: {final}")
     shutil.rmtree(tmp, ignore_errors=True)
@@ -343,7 +329,6 @@ def snapshot_profile(profile_dir, overwrite_dir, snap_root, unit_id):
     os.replace(tmp, final)
     return str(final)
 def restore_profile_snapshot(snapshot, profile_dir, overwrite_dir):
-    """Verify every snapshot hash first, then put the files and overwrite/ back."""
     snap = Path(snapshot)
     files = (read_json_or(snap / "manifest.json") or {}).get("files")
     if not isinstance(files, dict) or any(files.get(n) and hash_file(snap / n) != files[n] for n in SNAPSHOT_FILES) or (files.get("overwrite") and tree_digest(snap / "overwrite") != files["overwrite"]): raise RuntimeError(f"SNAPSHOT_CORRUPT: {snap}")
@@ -363,9 +348,6 @@ def _quarantine(state_dir, rec, reason):
     _journal(path, doc)
     return {"status": "QUARANTINED", "reason": reason, "unit_id": rec.get("unit_id")}
 def run_renewal_unit(unit, stages, state_dir, *, save_masters, new_plugins, snapshot, invariance, allow_save_loss=False):
-    """R0..R8 in a sandbox; ModOps-Main changes only at R7 after R0..R6 pass. stages: "R0".."R8"/"rollback" callables.
-    snapshot() takes the pre-wave profile snapshot (its token rides in the journal for rollback); invariance()
-    returns plugin_invariance_gate's verdict and is asked again right before R7 promotes."""
     if errors := validate_unit(unit): return {"status": "SCHEMA_INVALID", "errors": errors}
     if (journal := Path(state_dir) / f"renewal-{unit['unit_id']}.journal.json").exists(): raise RuntimeError(f"RENEWAL_JOURNAL_PENDING: {journal}")
     rec = {"schema": JOURNAL_SCHEMA, "stage": "R0", "attempt": 0, "done": []} | {k: unit[k] for k in ("unit_id", "tier", "wave_index")}
@@ -392,7 +374,6 @@ def run_renewal_unit(unit, stages, state_dir, *, save_masters, new_plugins, snap
     journal.unlink()
     return {"status": "PROMOTED", "unit_id": unit["unit_id"], "attempts": rec["attempt"] + 1}
 def reconcile_renewal_journals(state_dir, rollback):
-    """Startup: any journal left behind is an interrupted unit; roll it back deterministically and quarantine it."""
     out = []
     for journal in sorted(Path(state_dir).glob("renewal-*.journal.json")):
         if not isinstance(rec := read_json_or(journal), dict) or rec.get("schema") != JOURNAL_SCHEMA: raise RuntimeError(f"RENEWAL_JOURNAL_CORRUPT: {journal}")
@@ -427,8 +408,6 @@ RECEIPT_GATES = (  # gate(receipt, rd): rd(name) reads a sibling receipt ({} if 
      and _eq(r["save_check"], status="PASS") and ("l3" not in r or _l3(r["l3"])))),
     ("P-5", "modops-second-go.json", lambda r, rd: _eq(r, schema="modops.second-go.v1", status="PASS", outcome=0, rebuilt=[])))
 def verify_tier_promotion_receipts(profile_dir, target_tier, *, verified_max, catalogue_sha256):
-    """Rule-03: VERIFIED_MAX moves up in whole +500 steps, only with every P-1..P-5 receipt for this size and catalogue.
-    A receipt without size uses modops-size.json; catalogue_sha256 is checked where a receipt records it."""
     failed = [] if type(target_tier) is int and type(verified_max) is int and target_tier > verified_max and (target_tier - verified_max) % TIER_STEP == 0 else ["TIER_STEP"]  # receipts at size == target_tier: one cycle at the real size promotes directly
     failed += [] if isinstance(catalogue_sha256, str) and _HEX64.fullmatch(catalogue_sha256) else ["CATALOGUE_SHA256"]
     def rd(name): return x if isinstance(x := read_json_or(Path(profile_dir) / name), dict) else {}
@@ -451,12 +430,10 @@ def score(cand, current_id=None):
     return (W_QUALITY * quality + round(W_CHT * cht) + W_ESL * bool(cand.get("esl")) + W_SUPERSEDE * (current_id in cand.get("supersedes", ()))
             + W_DEFECT * int(cand.get("known_defects", 0)) + W_SLOT * int(cand.get("full_slots", 0)))
 def score_slot_candidates(slot, runtime=RUNTIME):
-    """Ranked rows {id, score, gate} for slot {current, candidates}; ties break on id."""
     rows = [{"id": c["id"], "score": score(c, slot.get("current")), "gate": gate(c, runtime), "save_safe": c.get("save_safe") is True} for c in slot["candidates"]]
     if len({r["id"] for r in rows}) != len(rows): raise ValueError("duplicate candidate id in slot")
     return sorted(rows, key=lambda r: (-r["score"], r["id"]))
 def soft_dependencies(files):
-    """{plugin casefold: [paths]} for GetFormFromFile .pex and SKSE/Plugins soft references."""
     from modops_vfs_engine import pex_strings
     refs = {}
     for path, data in sorted(files.items()):
@@ -468,13 +445,11 @@ def soft_dependencies(files):
         for name in {n.strip().casefold() for n in names}: refs.setdefault(name, []).append(str(path))
     return refs
 def _swap_blocker(slot, cur, best, cands, soft_refs):
-    """Orphaned soft patches first, then the new-game rule, then the asset save lock."""
     old, new = {p.casefold() for p in cands.get(cur and cur["id"], {}).get("plugins", ())}, {p.casefold() for p in cands[best["id"]].get("plugins", ())}
     if any((soft_refs or {}).get(p) for p in old - new): return "SUPERSESSION_ORPHANED_PATCHES"
     if (locked := slot.get("save_locked", True) and cur is not None) and (old or new): return "RENEWAL_REQUIRES_NEW_GAME"
     return "BLOCKED_SAVE_LOCK" if locked and not best["save_safe"] else None
 def plan_slot_renewals(slots, runtime=RUNTIME, soft_refs=None):
-    """slot -> {decision, id, score, current}; soft_refs from soft_dependencies() over every other mod. A slot is save-locked unless it says not."""
     plan = {}
     for name in sorted(slots):
         slot, ranked = slots[name], score_slot_candidates(slots[name], runtime)
@@ -488,7 +463,6 @@ def plan_slot_renewals(slots, runtime=RUNTIME, soft_refs=None):
         if decision == "UPGRADE_REPLACE": plan[name]["invalidate_before_wave"] = list(PRE_WAVE_INVALIDATE)
     return plan
 def frame_cap_guard(caps, fg, floor_fps=FLOOR_FPS):
-    """One limiter only. With FG a DisplayTweaks base cap must stay within tune()'s VRR half-refresh cap (caps["refresh_hz"]; unknown fails)."""
     from modops_hardware import vrr_frame_cap
     caps, hz = caps or {}, (caps or {}).get("refresh_hz")
     active = [k for k in ("driver_cap", "display_tweaks_cap") if caps.get(k)]
@@ -498,13 +472,9 @@ def _tier_policy(policy_path=None):
     try: return d if isinstance(d := json.loads(Path(policy_path or TIER_EXPANSION_FILE).read_text(encoding="utf-8-sig")), dict) else {}
     except (OSError, ValueError): return {}
 def effective_verified_max(policy_path=None):
-    """Return max verified tier from config/tier-expansion.json, else VERIFIED_MAX."""
     vt = _tier_policy(policy_path).get("verified_tiers")
     return max((v for v in (vt if isinstance(vt, list) else ()) if type(v) is int), default=VERIFIED_MAX)
 def scale_ceiling_report(ctx, catalogue=None, *, policy_path=None, compact_audit=None, live_capacity=None):
-    """Engine-ceiling auto-scale: the largest +500 tier that full/light slots, RefHandles and hardware still allow.
-    A +500 step costs the list's current plugins per mod; full plugins at most (100 - esl_bias)% of the step.
-    live_capacity ({full, light, ref_handles}; default modops-capacity.json counts) wins over a smaller static count."""
     cat = catalogue if catalogue is not None else json.loads(Path(ctx.catalogue).read_bytes().decode("utf-8-sig"))
     pol, tp, prof = size_policy(cat), _tier_policy(policy_path), getattr(ctx, "profile_dir", None)
     unit, base, top = pol["size_unit"], pol["size_base"], pol["size_max"]
@@ -550,8 +520,6 @@ def scale_ceiling_report(ctx, catalogue=None, *, policy_path=None, compact_audit
             "hardware_recommended_max_tier": hcap, "steps_left": steps, "binding_limit": binding,
             "safe_auto_max_tier": safe}
 def collect_tier_live_evidence(ctx, target_tier, *, policy_path=None):
-    """Auto-collect M4 live gate evidence from profile receipts; fail closed on a stale size, a profile below the
-    tier's enabled-mod floor, a receipt older than modops-size.json or one recording another catalogue hash."""
     from modops_vfs_engine import ordered_mods
     gates = ("ref_handles_lt_800k", "xedit_masters_dll_audit", "papyrus_zero_dumps", "vram_ram_leak_check", "crowded_city_ui_stress", "cht_zero_gaps_and_mojibake")
     prof = getattr(ctx, "profile_dir", None)
@@ -591,7 +559,6 @@ def collect_tier_live_evidence(ctx, target_tier, *, policy_path=None):
           "cht_zero_gaps_and_mojibake": cht_ok and dn.get("status") == "DONE" and dn_open == []}
     return {"ref_handles": refs, **{g: "PASS" if ok[g] and dn.get("status") == "DONE" else "OPEN" for g in gates}, "_sources": {"size": sz, "ref_handles": refs, "enabled_mods": enabled, "stale": stale}}
 def promote_tier(ctx, target_tier, *, execute=False, policy_path=None, evidence=None):
-    """Promote VERIFIED_MAX in +500 steps only after readiness and P-1..P-5 receipts pass; execute always collects live evidence."""
     from modops import _backup_write_catalogue
     pol_path, cat_path = Path(policy_path or TIER_EXPANSION_FILE), Path(ctx.catalogue)
     catalogue = json.loads(cat_path.read_bytes().decode("utf-8-sig"))
@@ -614,7 +581,6 @@ def promote_tier(ctx, target_tier, *, execute=False, policy_path=None, evidence=
     return {"schema": "modops.tier-promotion.v1", "status": st, "promoted": promoted, "target_tier": target_tier,
             "verified_max": target_tier if promoted else cur_max, "readiness": te, "receipts": rec, "evidence": ev}
 def scan_profile_soft_refs(ctx, *, exclude_mods=(), max_bytes=16 << 20):
-    """Aggregate soft_dependencies across enabled mods safely without failing on bad files."""
     from modops_vfs_engine import ordered_mods
     skip, refs, warn = {m.casefold() for m in exclude_mods}, {}, []
     exts = (".pex", ".ini", ".toml", ".json", ".yaml", ".yml", ".txt", ".dll")
@@ -653,7 +619,6 @@ def _bare(name):
     s = str(name or "")
     return bool(re.fullmatch(r'[^\\/:*?"<>|\x00-\x1f]+', s)) and s.strip(" .") == s and not re.fullmatch(r"(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\..*)?", s, re.I)
 def _locate_archive(cand, ctx):
-    """Named archive in downloads/cache, else the MO2 .meta modID/fileID index; sha256 checked when the candidate pins one."""
     from modops_sources import _dl_index
     if (ap := cand.get("archive_path")) and Path(ap).is_file(): return Path(ap)
     roots = [Path(r) for r in (getattr(ctx, "downloads", None), getattr(ctx, "download_cache", None)) if r]
@@ -699,7 +664,6 @@ def _promote_profile_files(prof, old_mods, new_mods, old_plugs, new_plugs):
     enable_plugin_lines(prof, new_plugs, drop=old_plugs)
 def execute_renewal(ctx, spec, *, save_mode="active_save", execute=False, state_dir=None,
                     snap_root=None, store_root=None, stage_hooks=None):
-    """Plan or execute cross-mod same-category renewal waves with R0..R8 quarantine and rollback."""
     if save_mode not in SAVE_MODES: raise ValueError(f"invalid save_mode: {save_mode}")
     from modops_build_pipeline import plan_incremental_tools, STAGES as DAG_STAGES
     from modops_shared import active_plugins_list
@@ -856,8 +820,6 @@ def _meta_archive(d):  # MO2 meta.ini installationFile basename; Qt quotes value
     m = re.search(r"^installationFile=(.+)$", q.read_text(encoding="utf-8-sig", errors="replace"), re.M)
     return Path(m.group(1).strip().strip('"').replace("\\", "/")).name if m else ""
 def reclaim_retired_mods(ctx, retired_names, *, dry_run=True, snapshot_fn=None):
-    """Free disk held by retired mods: a plain MO2/mods folder no profile enables and no live catalogue entry names, plus its
-    download archive when no live entry or other installed mod uses it. dry_run (the default) only reports; a real run snapshots first."""
     mods = (Path(ctx.mo2) / "mods").resolve()
     lists = [q for q in (Path(ctx.profile_dir) / "modlist.txt", *(Path(ctx.mo2) / "profiles").glob("*/modlist.txt")) if q.is_file()]
     on = {ln[1:].strip().casefold() for q in lists for ln in q.read_text(encoding="utf-8-sig").splitlines() if ln.startswith("+")}

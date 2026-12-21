@@ -1,8 +1,4 @@
-"""Sole UAC helper (OD-1 A). Python only reads the registry; the ps1 writes.
-
-Nothing is staged before UAC: the prompt carries only source paths and their SHA-256 pins.
-The elevated -EncodedCommand stub seals %SystemRoot%\\Temp\\dbw-<128-bit random> (SYSTEM +
-Administrators only), copies and re-hashes the ps1 there and runs only that copy."""
+"""Sole UAC helper: Python probes, PowerShell writes."""
 import base64, ctypes, hashlib, json, ntpath, os, re, shutil, subprocess, sys, tempfile, time, uuid
 from pathlib import Path
 from types import SimpleNamespace
@@ -103,18 +99,15 @@ def visible_window_station():
         return bool(u32.GetUserObjectInformationW(station, 1, flags, ctypes.sizeof(flags), ctypes.byref(need)) and flags[2] & 0x1)  # WSF_VISIBLE
     except (AttributeError, OSError, TypeError, ValueError): return False
 def can_elevate():
-    """True on a visible Windows desktop outside tests, CI, GitHub Actions and DBW_UNATTENDED."""
     if under_test_runner() or os.name != "nt" or _env_on("CI") or _env_on("GITHUB_ACTIONS"): return False
     return str(os.environ.get("DBW_UNATTENDED", "")).casefold() not in ("1", "yes", "true", "on") and visible_window_station()
 def console_interactive(): return bool(sys.stdin and sys.stdin.isatty()) and can_elevate()
 def vcredist_registry_ok(): return _reg("LOCAL_MACHINE", VC_KEY, "Installed") == 1
 def dotnet_desktop_listed():
-    """B-2: `dotnet --list-runtimes` names Microsoft.WindowsDesktop.App; None (UNVERIFIED) when dotnet is absent or fails."""
     if not (exe := shutil.which("dotnet")): return None
     out = subprocess.run([exe, "--list-runtimes"], capture_output=True, text=True, timeout=30, creationflags=NO_WINDOW)
     return None if out.returncode else any(l.startswith("Microsoft.WindowsDesktop.App ") for l in out.stdout.splitlines())
 class NativeHost:
-    """Read-only probes. vcredist_ok / dotnet_desktop_ok / interactive_hook are injectable."""
     def __init__(self, bootstrap, *, vcredist_ok=None, dotnet_desktop_ok=None, interactive_hook=None):
         self.b, self.hook, self._pending_receipt = bootstrap, interactive_hook, None
         self.vc = vcredist_ok or getattr(bootstrap, "vcredist_ok", None) or vcredist_registry_ok
@@ -149,7 +142,6 @@ class NativeHost:
         return _ok(ok and 1 in (_reg("LOCAL_MACHINE", WER_KEY, "DontShowUI"), _reg("CURRENT_USER", WER_KEY, "DontShowUI")))
 def _cache_excluded(root): return root if root and Path(root, "dbw-cache-index.json").is_file() else None  # B-3: = ps1 $CacheOk
 def exclusion_state(lines, roots, last_receipt):
-    """Unreadable exclusions trust the last receipt for the same roots."""
     head, *rest = [l.strip() for l in lines if l.strip()] or [""]
     if not head.startswith("MODE="): return "UNVERIFIED"
     if head != "MODE=Normal|True": return "NOT_APPLICABLE"
@@ -181,12 +173,9 @@ def build_task(bootstrap, plan, host=None):
         if path.name != pin["filename"] or path.parent != Path(r["project_root"], ".bootstrap", "downloads") or _sha256(path) != pin["sha256"]: raise ElevationError(f"INSTALLER_PIN_MISMATCH: {c}", 21)
         if host.is_reparse(path) or os.stat(path).st_nlink > 1: raise ElevationError(f"INSTALLER_SOURCE_REFUSED: {c}", 21)
         installers.append(dict(check=c, path=str(path), sha256=pin["sha256"], filename=path.name))
-    return {"schema": TASK_SCHEMA, "run_id": run_id, "actions": [c for c in ELEVATED_CHECKS if c in plan], **r, "dump_folder": str(Path(r["backup_dir"], "wer-dumps")),
-            "installers": installers, "settings_sha256": _sha256(Path(r["project_root"], "config", "local-settings.json")),
-            "exclusion_roots": [x for x in (r["game_root"], r["mo2_root"], _cache_excluded(r["cache_root"])) if x][:MAX_ROOTS],
-            "pagefile": host.pagefile_plan()[1] if "pagefile" in plan else None}
+    return {"schema": TASK_SCHEMA, "run_id": run_id, "actions": [c for c in ELEVATED_CHECKS if c in plan], **r, "dump_folder": str(Path(r["backup_dir"], "wer-dumps")), "installers": installers, "settings_sha256": _sha256(Path(r["project_root"], "config", "local-settings.json")),
+            "exclusion_roots": [x for x in (r["game_root"], r["mo2_root"], _cache_excluded(r["cache_root"])) if x][:MAX_ROOTS], "pagefile": host.pagefile_plan()[1] if "pagefile" in plan else None}
 def _shell_execute(file, params):
-    """Sole runas site; the latch refuses a second prompt (D-2)."""
     if _LATCH: raise ElevationError("second UAC prompt refused in this run", 22)
     _LATCH.append(str(file))
     from ctypes import wintypes as w
@@ -205,14 +194,12 @@ def ps_quote(text):
     if not SAFE_RE.match(s): raise ElevationError(f"UNSAFE_PATH: {s!r}")
     return "'" + s.replace("'", "''") + "'"
 def elevated_args(ps1, ps1_sha, task_path, task_sha, *, rollback=False):
-    """powershell.exe arguments: fixed flags plus the sealing stub as UTF-16LE base64 (no -File TOCTOU)."""
     if not all(re.fullmatch(r"[0-9a-f]{64}", h) for h in (ps1_sha, task_sha)): raise ElevationError("HASH_SPEC")
     stub = STUB
     for key, value in (("@SRC@", ps_quote(ps1)), ("@SHA@", f"'{ps1_sha}'"), ("@TASK@", ps_quote(task_path)), ("@TASKSHA@", task_sha), ("@ROLLBACK@", "-Rollback" if rollback else "")):
         stub = stub.replace(key, value)
     return f"{PS_FLAGS} -EncodedCommand {base64.b64encode(stub.encode('utf-16-le')).decode('ascii')}"
 def powershell_exe():
-    """%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe from GetSystemDirectoryW, never PATH."""
     buf = ctypes.create_unicode_buffer(260)
     if not ctypes.WinDLL("kernel32").GetSystemDirectoryW(buf, 260): raise ElevationError("SYSTEM_DIRECTORY_UNAVAILABLE")
     return Path(buf.value, "WindowsPowerShell", "v1.0", "powershell.exe")
@@ -225,18 +212,15 @@ def _clean(val):
     if not SAFE_RE.match(s): raise ElevationError(f"UNSAFE_PATH: {s!r}")
     return s
 def _no_reparse_chain(path, host=None):
-    """True when path and every parent is neither a junction nor a symlink (checked on the literal path, not resolve())."""
     host, p = host or NativeHost(None), Path(path).absolute()
     return not any(host.is_reparse(x) or x.is_symlink() for x in (p, *p.parents))
 def verify_safe_result_path(path, host=None):
-    """The elevated child's result file: SAFE_RE path, plain folder chain, the file itself no link."""
     host, p = host or NativeHost(None), Path(path).absolute()
     try: _clean(p)
     except (ElevationError, OSError): return False
     return _no_reparse_chain(p.parent, host) and not host.is_reparse(p) and not p.is_symlink()
 _OS_OPT_SCHEMAS = {"apply": "modops.os-optimize-apply.v1", "restore": "modops.os-optimize-restore.v1", "audit": "modops.os-optimize.v1"}
 def elevate_os_optimize(action, *, profile, mo2=None, game_root=None, catalog=None, include_mpo=False, restore_path=None, launcher=None):
-    """Run one elevated OS-only optimize step through the sole UAC helper (_shell_execute)."""
     if action not in _OS_OPT_SCHEMAS: raise ElevationError(f"UNSUPPORTED_ACTION: {action}")
     bad_name = not isinstance(profile, str) or profile.strip(" .") != profile or profile.startswith("-")  # Windows drops trailing dots/spaces: "..", "x." alias other folders
     if bad_name or not profile or re.search(r'[\\/:*?"<>|\x00-\x1f]', profile): raise ElevationError("INVALID_PROFILE")
@@ -268,7 +252,6 @@ def elevate_os_optimize(action, *, profile, mo2=None, game_root=None, catalog=No
         return code or 29, {"status": "ELEVATION_FAILED", "exit_code": code or 29}
 def install_single(exe): return _shell_execute(Path(exe), "/install /quiet /norestart")
 def scan_files(paths, *, scanner=None):
-    """D-9 hook: M2 has no scanner outside the ps1, so every binary fails closed."""
     files = {str(p): "CLEAN" if scanner and scanner(Path(p)) == 0 else "NOT_CLEAN" for p in paths}
     return {"status": "CLEAN" if scanner and files and set(files.values()) == {"CLEAN"} else "BINARY_SOURCE_REFUSED_D9", "files": files}
 def _finish(bootstrap, receipt):
@@ -277,7 +260,6 @@ def _finish(bootstrap, receipt):
     (tmp := path.with_name(f"{path.name}.{os.getpid()}.tmp")).write_text(json.dumps(receipt, indent=2, sort_keys=True), encoding="utf-8")
     return os.replace(tmp, path) or receipt
 def _carry_prior(rec, prev, *, carry_defender=True, carry_rollback=True):
-    """Preserve prior Win11 defender proof and rollback_file across non-UAC or partial follow-up runs."""
     if not isinstance(prev, dict): return rec
     out = dict(rec)
     prev_rb = prev.get("rollback_file")
@@ -291,11 +273,8 @@ def _carry_prior(rec, prev, *, carry_defender=True, carry_rollback=True):
         out_roots = out.get("exclusion_roots")
         valid_out = isinstance(out_roots, list) and bool(out_roots) and all(isinstance(x, str) for x in out_roots)
         cur_acts = out.get("actions") if isinstance(out.get("actions"), dict) else {}
-        if (isinstance(prev_def, dict)
-                and prev_def.get("status") in ("APPLIED", "ALREADY_COMPLIANT", "BLOCKED_BY_POLICY")
-                and "defender_exclusions" not in cur_acts
-                and valid_prev and valid_out
-                and sorted(map(_fold, out_roots)) == sorted(map(_fold, prev_roots))):
+        if (isinstance(prev_def, dict) and prev_def.get("status") in ("APPLIED", "ALREADY_COMPLIANT", "BLOCKED_BY_POLICY") and "defender_exclusions" not in cur_acts
+                and valid_prev and valid_out and sorted(map(_fold, out_roots)) == sorted(map(_fold, prev_roots))):
             out["actions"] = {**cur_acts, "defender_exclusions": dict(prev_def)}
     return out
 def run(bootstrap, *, host=None, launcher=None):
@@ -342,8 +321,7 @@ def run(bootstrap, *, host=None, launcher=None):
     rb = prev_rb if keep_prev_rb else str(rb_path)
     for name in ("task.json", "result.json"): (run_dir / name).unlink(missing_ok=True)
     rec.update(run_id=task["run_id"], uac_prompts=1, status=status, exit_code=code, actions=actions, reboot_reasons=reasons, exclusion_roots=task["exclusion_roots"], state=post)
-    final = _carry_prior({**rec, "task_sha256": sha, "rollback_file": rb, "ps1_sha256": _sha256(PS1) if PS1.is_file() else None},
-                         prev, carry_defender=("defender_exclusions" not in runnable), carry_rollback=False)
+    final = _carry_prior({**rec, "task_sha256": sha, "rollback_file": rb, "ps1_sha256": _sha256(PS1) if PS1.is_file() else None}, prev, carry_defender=("defender_exclusions" not in runnable), carry_rollback=False)
     return _finish(bootstrap, final)
 def main(argv=None):
     a = sys.argv[1:] if argv is None else list(argv)

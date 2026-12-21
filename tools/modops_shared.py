@@ -37,10 +37,8 @@ def inherited_temp_dir(parent, prefix):
             if original is not None and hasattr(original, "add_note"): original.add_note(message)
             print(f"[temp] warning: {message}", file=sys.stderr)
 def sha256_bytes(data: bytes) -> str:
-    """Return lowercase hex SHA-256 of bytes."""
     return hashlib.sha256(data).hexdigest()
 def sha256_json(obj) -> str:
-    """Return deterministic SHA-256 hex digest of a JSON-serializable value."""
     return sha256_bytes(json.dumps(obj, ensure_ascii=False, sort_keys=True).encode("utf-8"))
 _HASH_MEMO: dict = {}
 def hash_file(path: Path, algorithm: str = "sha256") -> str:
@@ -71,10 +69,8 @@ def generator_modlist_sha256(path: Path, output_mod: str):
     (wanted := output_mod.casefold(), stable := ''.join((line for line in path.read_text(encoding='utf-8-sig').splitlines(keepends=True) if not (line[:1] in ('+', '-') and line[1:].strip().casefold() == wanted))))
     return sha256_bytes(stable.encode("utf-8"))
 def read_json(path: Path, *, encoding="utf-8-sig"):
-    """Read a UTF-8 JSON file; callers retain their own validation/fallbacks."""
     with Path(path).open(encoding=encoding) as handle: return json.load(handle)
 def read_json_or(path: Path, default=None, *, encoding="utf-8-sig"):
-    """Read JSON from path, returning default on missing/unreadable/invalid JSON."""
     try: return read_json(path, encoding=encoding)
     except (OSError, ValueError): return default
 def atomic_replace_bytes(path: Path, data: bytes, *, make_parents=False, durable=False, suffix=".modops-tmp", replace=None) -> None:
@@ -97,19 +93,15 @@ def atomic_replace_bytes(path: Path, data: bytes, *, make_parents=False, durable
         (temp.write_bytes(data), os.replace(temp, path))
     finally: temp.unlink(missing_ok=True)
 def write_json(path: Path, obj, *, indent=2, sort_keys=True) -> None:
-    """Atomically write obj as UTF-8 JSON with trailing LF."""
     (text := json.dumps(obj, ensure_ascii=False, indent=indent, sort_keys=sort_keys) + '\n', atomic_replace_bytes(path, text.encode('utf-8'), make_parents=True))
 def run_hidden(argv, *, cwd=None, env=None, timeout=None, check=False, text=True, input=None, capture_output=True, stdin=None):
-    """Run a child process with CREATE_NO_WINDOW on Windows."""
     return subprocess.run(argv, cwd=cwd, env=env, timeout=timeout, check=check, text=text, input=input, capture_output=capture_output, stdin=stdin, creationflags=_NO_WINDOW)
 def terminate_tree(pid: int, *, runner=None, text=False, timeout=None):
-    """Stop only a caller-owned Windows process tree via taskkill."""
     opts = {"capture_output": True, "check": False, "creationflags": _NO_WINDOW}
     if text: opts["text"] = True
     if timeout is not None: opts["timeout"] = timeout
     return (runner or subprocess.run)(["taskkill", "/PID", str(pid), "/T", "/F"], **opts)
 def game_launch_env(base_env=None):
-    """Return a child environment with per-process HighDpiAware."""
     (env := dict(os.environ if base_env is None else base_env), tokens := env.get('__COMPAT_LAYER', '').split())
     if not any(token.casefold() == "highdpiaware" for token in tokens): tokens.append("HighDpiAware")
     env["__COMPAT_LAYER"] = " ".join(tokens)
@@ -118,13 +110,10 @@ def _profile_lines(profile_dir, filename: str, prefixes: tuple[str, ...]) -> lis
     path = Path(profile_dir) / filename
     return [line for line in path.read_text(encoding="utf-8-sig").splitlines() if line.startswith(prefixes)] if path.is_file() else []
 def read_modlist_lines(profile_dir) -> list[str]:
-    """Return active/inactive (+/-) mod lines from MO2 modlist.txt."""
     return _profile_lines(profile_dir, "modlist.txt", ("+", "-"))
 def enabled_mods(profile_dir) -> list[str]:
-    """Return enabled mod names (without leading '+') from MO2 modlist.txt."""
     return [line[1:] for line in read_modlist_lines(profile_dir) if line.startswith("+")]
 def active_plugins_list(profile_dir) -> list[str]:
-    """Return enabled plugin names from MO2 plugins.txt."""
     return [line[1:].strip() for line in _profile_lines(profile_dir, "plugins.txt", ("*",))]
 def enable_plugin_lines(profile_dir, names, drop=()) -> list[str]:
     """Drop `drop` rows, then activate `names` in plugins.txt (a bare row turns *) and loadorder.txt; return names newly active."""
@@ -146,7 +135,6 @@ def _wapi(dll, name: str, restype, *argtypes):
 wapi = _wapi
 checked_win32 = _checked_win32
 def _lease_process_info(pid: int) -> tuple[int, int, str, bool]:
-    """Return (session_id, start_filetime, DOMAIN\\User, alive) for a Windows PID."""
     k, a = ctypes.WinDLL("kernel32", use_last_error=True), ctypes.WinDLL("advapi32", use_last_error=True)
     dw, p_dw, p_ft, h_t = wintypes.DWORD, ctypes.POINTER(wintypes.DWORD), ctypes.POINTER(wintypes.FILETIME), wintypes.HANDLE
     open_proc, close_h = _wapi(k, "OpenProcess", h_t, dw, wintypes.BOOL, dw), _wapi(k, "CloseHandle", wintypes.BOOL, h_t)
@@ -169,7 +157,6 @@ def _lease_process_info(pid: int) -> tuple[int, int, str, bool]:
         finally: close_h(token)
     finally: close_h(handle)
 def _lease_listener_pid(port: int) -> int:
-    """Return the unique loopback TCP listener PID bound to port."""
     (dw := wintypes.DWORD, table := _wapi('iphlpapi', 'GetExtendedTcpTable', dw, ctypes.c_void_p, ctypes.POINTER(dw), wintypes.BOOL, wintypes.ULONG, dw, wintypes.ULONG), n := dw())
     if table(None, ctypes.byref(n), False, socket.AF_INET, 3, 0) != 122: raise DesktopLeaseError("Cannot size TCP listener table")
     for _ in range(3):
@@ -186,7 +173,6 @@ def _lease_listener_pid(port: int) -> int:
         return matches[0]
     raise DesktopLeaseError("TCP listener table did not stabilize")
 def _lease_challenge(state: dict) -> None:
-    """Authenticate a live holder over loopback HMAC-SHA256 challenge-response."""
     (nonce := secrets.token_hex(32), encoded := json.dumps([nonce, {k: v for k, v in state.items() if k != 'key'}], sort_keys=True, separators=(',', ':')).encode('ascii'), expected := hmac.new(bytes.fromhex(state['key']), encoded, hashlib.sha256).hexdigest().encode('ascii'), deadline := time.monotonic() + _LEASE_IO_TIMEOUT)
     with socket.create_connection(("127.0.0.1", state["port"]), timeout=_LEASE_IO_TIMEOUT) as sock:
         (sock.sendall(nonce.encode('ascii')), reply := bytearray())
@@ -335,7 +321,6 @@ def run_pre_prune_barrier(ctx, *, script_bytes: bytes, keep_mod_names, keep_arch
     if direct_backup_manifests(ctx.backup) != direct_backups: raise RuntimeError("Backup roots changed during pre-prune preservation")
     return receipt
 def process_start(pid):
-    """Return Windows process creation FILETIME, None when gone, or unknown."""
     if type(pid) is not int or pid < 1: return "unknown"
     if os.name == "nt":
         k, dw, p_ft = ctypes.WinDLL("kernel32", use_last_error=True), wintypes.DWORD, ctypes.POINTER(wintypes.FILETIME)

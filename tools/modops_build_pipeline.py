@@ -95,7 +95,6 @@ def restore_root_verified(ctx, snapshot_dir):
     _need(root_inventory(ctx, names)["files"] == receipt["before"]["files"], "root restoration is not 0-diff", RuntimeError)
     return {"status": "VANILLA_ROOT_0_DIFF", "restored": names, "snapshot": str(path), "runtime_loaded": "UNVERIFIED"}
 def engine_stdio_probe(ctx):
-    """bMaxStdIO=true is Engine Fixes' 8192-handle switch, not a numeric TOML key."""
     from modops_stability import _find_config
     path = _find_config(ctx, "SKSE/Plugins/EngineFixes.toml")
     if path is None or not _plain(path): return {"status": "MISSING", "expected_handles": 8192, "setting": "Patches.bMaxStdIO"}
@@ -110,7 +109,6 @@ def engine_stdio_probe(ctx):
         "sha256": _hash(path), "setting": "Patches.bMaxStdIO", "value": value, "expected_handles": 8192,
         "runtime_confirmed": False}
 def address_library_probe(ctx, mod_name="Address Library for SKSE Plugins"):
-    """Check matching 1.7.104 database; a 24-byte placeholder cannot pass."""
     root, expected = ctx.mo2 / "mods" / _modops().simple_name(mod_name), "versionlib-1-7-104-0.bin"
     if not root.is_dir() or root.is_symlink(): return {"status": "MISSING_MOD", "expected": expected}
     matches = list(root.rglob(expected))
@@ -137,7 +135,6 @@ def _vcpp_probe():
         return {"status": "OK" if all(p["installed"] for p in found) else "INCOMPLETE", "runtimes": found}
     except (ImportError, OSError) as exc: return {"status": "UNKNOWN", "reason": type(exc).__name__}
 def prerequisites_probe(*, runner=subprocess.run):
-    """Read-only inventory: .NET SDK is distinct from Desktop Runtime."""
     sdks, runtimes = _dotnet_list("--list-sdks", runner=runner), _dotnet_list("--list-runtimes", runner=runner)
     desktop = [row for row in runtimes["versions"] if row.startswith("Microsoft.WindowsDesktop.App ")]
     return {"dotnet_sdk": sdks, "dotnet_runtimes": runtimes,
@@ -431,7 +428,6 @@ SKSE_DYNAMIC = ((re.compile(r"_distr\.ini$"), {"plugin", "npc_visual"}), (re.com
                 (re.compile(r"_kid\.ini$"), {"plugin"}), (re.compile(r"openanimationreplacer/.*\.json$"), {"oar_dar_anim"}))  # Keyword Item Distributor, OAR
 def norm(rel): return str(rel).replace("\\", "/").strip("/").casefold()
 def topo_order(stages=STAGES):
-    """Kahn order; raises ValueError on a cycle or an unknown upstream stage."""
     if any(d not in stages for deps, _ in stages.values() for d in deps): raise ValueError("unknown upstream stage")
     indeg = {s: len(deps) for s, (deps, _) in stages.items()}
     ready, order = [s for s in stages if not indeg[s]], []
@@ -444,7 +440,6 @@ def topo_order(stages=STAGES):
     if len(order) != len(stages): raise ValueError("impact graph has a cycle")
     return order
 def classify_entry(entry):
-    """Impact tags of one changed file; `records=None` on a plugin means facets unknown, a BSA is classified by its file table."""
     name = (path := norm(entry["path"])).rsplit("/", 1)[-1]
     ext = "." + name.rsplit(".", 1)[-1] if "." in name else ""
     if path.startswith("fomod/") or ext in DOC_EXTS or name.startswith("readme"): return frozenset()
@@ -472,7 +467,6 @@ def classify_entry(entry):
 def _content(entry):  # an archive's leaf hash covers its own bytes and its whole internal file table
     return entry.get("hash") if not isinstance(table := entry.get("bsa_files"), list) else _digest([entry.get("hash"), sorted((norm(f["path"]), f.get("hash")) for f in table)])
 def _leaves(mods, manifest=()):
-    """stage -> sorted rows whose tags the stage reads: changed files, then VFS winners."""
     out = {s: [] for s in STAGES}
     def route(row, tags):
         for stage, (_, reads) in STAGES.items():
@@ -496,7 +490,6 @@ def _why(stage, old, rows, ups, force, tool_moved):
     if rows: return "changed:" + ",".join(sorted({t for row in rows for t in row[3]}))
     return "upstream:" + ",".join(ups) if ups else None
 def plan_incremental_tools(prev_digests, mod_deltas, force_stages=(), *, tools, prev_tools):
-    """{run, skip, reasons, next_digests}; a skipped stage keeps its prior digest. A stage whose tool key differs from prev_tools (or has none recorded) reruns."""
     if (unknown := set(force_stages) - set(STAGES)): raise ValueError(f"unknown force stages: {sorted(unknown)}")
     _tools_or_fail(tools)
     prev = prev_digests if isinstance(prev_digests, dict) else {}
@@ -524,13 +517,11 @@ LOOSE_GLOBS = ("/skse/*", "/netscriptframework/*", "/nemesis_engine/*", "/pandor
                "*_distr.ini", "*_swap.ini", "*_kid.ini", "*.dll", "*.exe", "*.ini", "*.toml", "*.json", "*.esp", "*.esm", "*.esl", "*.tri", "*.hkx", "*.bsa", "*.mohidden")
 UNCOMPRESSED_EXT, PACK_DIRS = (".fuz", ".xwm", ".wav", ".strings", ".dlstrings", ".ilstrings"), ("meshes/", "scripts/", "interface/", "sound/", "music/", "strings/", "seq/")
 def classify(rel):
-    """'loose', 'textures' or 'main' for one mod-relative path."""
     p = norm(rel)
     if any(fnmatch.fnmatchcase("/" + p, g) for g in LOOSE_GLOBS): return "loose"
     return "textures" if p.startswith("textures/") else "main" if p.startswith(PACK_DIRS) else "loose"
 def needs_raw(rel): return norm(rel).endswith(UNCOMPRESSED_EXT)  # audio and string tables must be stored uncompressed or the engine reads garbage
 def bin_pack(files, cap=BSA_CAP):
-    """First-fit decreasing over (size desc, path); deterministic. files: [(rel, size)]."""
     bins = []
     for rel, size in sorted(files, key=lambda f: (-f[1], norm(f[0]))):
         if (cost := size + PER_FILE + len(rel)) > cap: raise ValueError(f"{rel}: {size} bytes cannot fit a 1.90 GiB archive")
@@ -539,13 +530,10 @@ def bin_pack(files, cap=BSA_CAP):
         target["files"].append(rel)
     return [sorted(b["files"], key=norm) for b in bins]
 def esl_dummy(author="Dragon Break Workshop"):
-    """Minimal SSE TES4 header: HEDR 1.71, 0 records, ESL flag 0x200, CNAM author."""
     cnam = author.encode("ascii") + b"\0"
     data = b"HEDR" + struct.pack("<HfiI", 12, 1.71, 0, 0x800) + b"CNAM" + struct.pack("<H", len(cnam)) + cnam
     return b"TES4" + struct.pack("<IIIIHH", len(data), 0x200, 0, 0, 44, 0) + data
 def plan_mod(files, *, mod_name, current_light_count, lower_loose):
-    """files: [(rel, size)]; lower_loose: loose paths of lower-priority mods as listed on disk (an MO2-hidden 'x.nif.mohidden'
-    never equals 'x.nif', so it does not count). Returns PLANNED or a fail-closed reason."""
     plugins = sorted((r for r, _ in files if "/" not in norm(r) and norm(r).endswith(PLUGIN_EXTS)), key=norm)
     base, lower, groups, kept = plugins[0].rsplit(".", 1)[0] if plugins else mod_name, {norm(r) for r in lower_loose}, {"textures": [], "main": [], "loose": []}, []
     for rel, size in files:
@@ -572,13 +560,10 @@ def plan_mod(files, *, mod_name, current_light_count, lower_loose):
         "reason": f"{current_light_count} + {len(plan['dummies'])} > {LIGHT_MAX}"}
     return {**plan, "status": "PLANNED"}
 def roundtrip_gaps(arch, rows):
-    """Files missing from the archive, or stored compressed when they must be raw."""
     got = {norm(row["name"]): row for row in rows}
     return sorted([norm(f) for f in arch["files"] if norm(f) not in got] + [norm(f) for f in arch["files"] if norm(f) in got and needs_raw(f) and got[norm(f)].get("compressed") is not False])
 def plan_and_pack(mod_dir, *, mod_name, current_light_count, lower_loose, list_files,
     require_packer, snapshot, run_packer, bsa_inventory, write_bytes, delete_file, restore):
-    """Injected: require_packer() -> pinned, SHA-256-verified packer path (toolpins.require); run_packer(packer, mod_dir, name, files, compress=bool)
-    -> archive path; bsa_inventory(path) -> rows with 'name' and 'compressed'; restore(token) undoes everything written since snapshot(mod_dir)."""
     if (plan := plan_mod(list_files(mod_dir), mod_name=mod_name, lower_loose=lower_loose,
         current_light_count=current_light_count))["status"] != "PLANNED": return plan
     try: packer = require_packer()
@@ -598,18 +583,15 @@ def plan_and_pack(mod_dir, *, mod_name, current_light_count, lower_loose, list_f
         return {**plan, "status": "PACK_FAILED", "reason": f"{type(exc).__name__}: {exc}"}
     return {**plan, "status": "PACKED", "snapshot": token}
 def find_bsarch(ctx, *, environ=None):
-    """Return pinned BSArch64.exe from MODOPS_BSARCH_EXE, ctx.tools, or ctx.mo2/tools."""
     import modops_toolpins as tp
     if (ov := tp.env_override("bsarch", environ)) is not None: return ov
     cands = ([Path(ctx.tools) / "xEdit-4.1.5f" / "BSArch64.exe"] if getattr(ctx, "tools", None) else []) + [
         Path(ctx.mo2) / "tools" / "xEdit-4.1.5f" / "BSArch64.exe"]
     return tp.require("bsarch", next((p for p in cands if p.exists()), cands[0]))
 def bsa_inventory_pack(path):
-    """bsa_inventory plus derived 'compressed' boolean matching TES4/TES5 BSA flags."""
     from modops_vfs_engine import bsa_inventory
     return [{**r, "compressed": bool(r["flags"] & 4) ^ bool(r["length"] & 0x40000000)} for r in bsa_inventory(path)]
 def run_bsarch_pack(packer, mod_dir, archive_name, members, *, compress, runner=subprocess.run, timeout=1800):
-    """Stage selected members only, pack via BSArch64.exe -sse -mt [-z], and move into mod_dir."""
     root = Path(mod_dir)
     _need(root.is_dir() and not root.is_symlink() and not getattr(root, "is_junction", lambda: False)(), f"mod folder must be plain: {root}")
     _need(_bare(archive_name), f"unsafe BSA name: {archive_name!r}")
@@ -644,7 +626,6 @@ def _delete_and_prune(mod_dir, rel):
         cur = cur.parent
 def _activate_dummies(profile_dir, dummies): return enable_plugin_lines(profile_dir, dummies) if dummies else []
 def execute_pack_bsa(ctx, mod_name=None, *, auto=False, min_loose=500, execute=False, runner=subprocess.run, packer_finder=None):
-    """Plan or execute Stage 25 BSA packing via pinned BSArch64 with roundtrip check and rollback."""
     from modops_vfs_engine import ordered_mods, plugin_paths, scan_loose
     _need(bool(mod_name) != bool(auto), "specify either mod_name or auto=True")
     order, cap = ordered_mods(ctx.profile_dir), read_json_or(Path(ctx.profile_dir) / "modops-capacity.json") or {}
@@ -689,7 +670,6 @@ def execute_pack_bsa(ctx, mod_name=None, *, auto=False, min_loose=500, execute=F
         os.utime(sp)  # new BSAs and dummy plugins: QA receipts from before the pack no longer back a tier promotion
     return {"schema": "modops.pack-bsa.v1", "executed": execute, **pinfo, "light_count": light, "results": results}
 def m4_report(ctx, *, renew=None, impact=None, pack_bsa=None):
-    """build-pipeline --renew/--impact/--pack-bsa: best-in-slot renewal plan with its save lock, incremental tool plan, BSA pack plan for one mod."""
     import modops_size as size
     from modops_vfs_engine import ordered_mods, scan_loose
     out, load = {}, lambda p: _modops().load_json(Path(p))

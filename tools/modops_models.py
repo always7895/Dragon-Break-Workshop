@@ -431,7 +431,7 @@ def _parse_answer(stdout, backend, *, mode="json"):
     if mode == "text":
         if not raw: raise ValueError("empty text response")
         return {"text": raw}
-    if backend == "omp" or mode == "pi-json":  # pi --mode json emits the same JSONL event stream as omp
+    if backend == "omp" or mode == "pi-json":  # pi --mode json emits omp's JSONL events
         texts = []
         for ev in _omp_events(stdout):
             if isinstance(ev.get("answer"), dict): return ev["answer"]
@@ -551,12 +551,12 @@ def _http_json(url, *, payload=None, headers=None, timeout=3, allow_remote=False
     if len(data) > MAX_OUTPUT: raise ValueError("HTTP model response too large")
     return _parse_json(data)
 def enforce_paid_api_dual_gate(base_url, *, allow_paid, api_key_env, global_allow_paid=False, runtime_opt_in=None, env_map=None):
-    # -> (base_url, is_local, key env name). Gate 1: config + provider allow_paid. Gate 2: env opt-in + a real key.
+    # -> (base_url, is_local, key env). Gate 1: config allow_paid. Gate 2: env opt-in + a real key.
     env, host = os.environ if env_map is None else env_map, urllib.parse.urlsplit(base_url).hostname
     opt_in = env.get("MODOPS_ALLOW_PAID_API") == "1" and runtime_opt_in in (None, True)
     key_ok = isinstance(api_key_env, str) and bool(_API_KEY_ENV_RE.match(api_key_env)) and api_key_env not in _ENV_ALLOWED
     paid = global_allow_paid is True and allow_paid is True and opt_in and key_ok and bool(env.get(api_key_env))
-    if host in LOOPBACK:  # a loopback reverse proxy must not receive the key either (WN-18)
+    if host in LOOPBACK:  # no key to a loopback reverse proxy either (WN-18)
         if api_key_env and not paid: raise ModelGuardError("PAID_API_BLOCKED", "LOOPBACK_API_KEY_EGRESS_BLOCKED")
         return base_url, True, api_key_env if paid else ""
     if urllib.parse.urlsplit(base_url).scheme != "https" or not paid: raise ModelGuardError("PAID_API_BLOCKED", "PAID_API_DUAL_GATE_BLOCKED")
@@ -572,11 +572,11 @@ def safe_request_headers(caller, netloc, *, keep_auth=False):  # WN-19: no Host/
 def harness_tools_disabled(spec, argv_base):  # WN-20: allow_custom_harness alone is not enough
     flag = any(a in _NO_TOOLS_FLAGS for a in argv_base) or ("--sandbox", "read-only") in zip(argv_base, argv_base[1:])
     return None if spec.get("tool_isolation") == "documented_no_tools" and flag else ("UNSAFE_TOOLS", "TOOLS_NOT_DISABLED")
-def _yaml_unquote(line):  # quoted scalars become Q, so flow brackets and " #" inside them stay inert
+def _yaml_unquote(line):  # quoted scalars become Q: flow brackets and " #" in them stay inert
     bare = _YAML_QUOTED.sub("Q", line)
     if '"' in bare or "'" in bare: raise ModelGuardError("UNSAFE_TOOLS", "LOCAL_PROVIDER_YAML_UNSAFE")
     return bare.split(" #")[0]
-def yaml_subset_guard(lines):  # WN-21: no flow (bar a lone {} or []), block scalars, anchors/tags, tabs or duplicate keys
+def yaml_subset_guard(lines):  # WN-21: no flow (bar lone {} or []), block scalars, anchors, tags, tabs, duplicate keys
     seen, path = set(), []
     for line in lines:
         stripped = _yaml_unquote(line).strip()
@@ -704,7 +704,7 @@ def _probe_ports(ports, probe):
 def _port(url): return urllib.parse.urlsplit(url).port
 def _nemotron_port(): return _port(NEMOTRON_DECISION_URL)
 def _s1_nodes(): return [("nemotron-decision", NEMOTRON_DECISION_URL, NEMOTRON_DECISION_MODEL), ("piccolo-vl", PICCOLO_VL_URL, PICCOLO_VL_MODEL), ("systemone", SYSTEMONE_URL, SYSTEMONE_MODEL)]
-def _systemone_extra(settings=None, env=None):  # MODOPS_SYSTEMONE_URLS, models.systemone_urls; loopback only
+def _systemone_extra(settings=None, env=None):  # MODOPS_SYSTEMONE_URLS, models.systemone_urls: loopback
     raw, urls = re.split("[,;]", str((os.environ if env is None else env).get("MODOPS_SYSTEMONE_URLS") or "")) + (x if isinstance(x := _settings(settings).get("systemone_urls"), list) else []), {}
     for u in filter(None, (str(u).strip() for u in raw)):
         with contextlib.suppress(ValueError, OSError): urls[local_url(u)] = 0
@@ -997,7 +997,7 @@ def _claude_stdout_failure(stdout):
             if ev.get("is_error") is True:
                 if (c := _classify_limit_text(" ".join(str(v) for v in (ev.get("result"), ev.get("error"), ev.get("message")) if isinstance(v, (str, dict))))) is not None: return c
     return None
-# Owner setup: presets, local discovery and safe edits of the "models" settings section.
+# Owner setup: presets, local discovery and safe "models" settings edits.
 _HARNESS_BASE = {"tool_isolation": "documented_no_tools", "context_disabled": True, "stdin": "prompt", "output": "json", "supports_vision": False}
 _PRESET_FALLBACK = {"local_providers": {"custom-local": {"protocol": "openai", "base_url": "http://127.0.0.1:8080/v1", "supports_vision": True}},
     "harnesses": {"custom": {"executable": "", "argv": ["--no-tools"]}},
@@ -1014,7 +1014,7 @@ def _load_presets(path=ROOT / "config" / "model-presets.json"):
         return {**local, **cloud}, harn, tuple((int(p), str(k)) for p, k in data.get("extra_local_ports", ())), {str(k): str(v) for k, v in data.get("setup_actions", {}).items()}
     try: return build(json.loads(Path(path).read_text(encoding="utf-8")))
     except (OSError, ValueError, TypeError, AttributeError): return build(_PRESET_FALLBACK)
-# shortcut: preset flags are templates unchecked per CLI release; confirm the CLI documents them (pi's are checked).
+# shortcut: preset flags unchecked per CLI release, confirm in its docs (pi's are checked).
 PROVIDER_PRESETS, HARNESS_PRESETS, EXTRA_LOCAL_PORTS, _SETUP_ACTIONS = _load_presets()
 BUILT_IN_HARNESS_HINTS = {"claude-cli": "claude-cli is built in: install Claude Code and sign in, or record its path with --set-executable claude-cli.",
     "codex-cli": "codex-cli is built in: install the Codex CLI and sign in, or record its path with --set-executable codex-cli.",
@@ -1024,10 +1024,10 @@ _CLI_BACKENDS = ("claude-cli", "agy", "omp", "codex-cli")
 _RAW_KEY_PREFIXES = ("sk-", "sk_", "aiza", "gsk_", "xai-", "hf_", "ghp_")
 _OUTPUT_MODE = re.compile(r"json(?::[A-Za-z0-9_.]+)?|text|pi-json")
 def probe_local_models(base_url, protocol="openai", *, timeout=1.5, http_get=None):
-    base = local_url(base_url)  # a non-loopback URL is refused, never probed
+    base = local_url(base_url)  # non-loopback URLs are refused unprobed
     get = http_get or (lambda url: _http_json(url, timeout=timeout))
     if protocol == "ollama": url, list_key, id_key = base + "/api/tags", "models", "name"
-    else:  # Strata, Abyss, vLLM and llama.cpp all list /v1/models
+    else:  # Strata, Abyss, vLLM, llama.cpp: /v1/models
         url, list_key, id_key = base + ("/models" if base.endswith("/v1") else "/v1/models"), "data", "id"
     try: rows = get(url).get(list_key)
     except Exception:  # a probe never breaks setup
@@ -1045,7 +1045,7 @@ def discover_local_services(*, port_probe=None, http_get=None, extra_ports=True)
         out.append({"kind": kind, "port": port, "base_url": base, "protocol": protocol, "reachable": reachable[port], "models": found})
     return out
 _CLI_DIRS = (("LOCALAPPDATA", "{exe}", "bin"), ("LOCALAPPDATA", "Programs", "{exe}"), ("APPDATA", "npm"), ("USERPROFILE", ".local", "bin"),
-             ("USERPROFILE", ".pi", "agent", "bin"), ("USERPROFILE", ".omp", "bin"), ("USERPROFILE", ".cargo", "bin"), ("USERPROFILE", ".bun", "bin"))
+            ("USERPROFILE", ".pi", "agent", "bin"), ("USERPROFILE", ".omp", "bin"), ("USERPROFILE", ".cargo", "bin"), ("USERPROFILE", ".bun", "bin"))
 _BUILT_IN_EXES = {"claude-cli": "claude", "codex-cli": "codex", "agy": "agy", "omp": "omp"}
 def _no_link_chain(path, stop=None):
     cur, lim = Path(path), Path(stop) if stop is not None else None
@@ -1062,7 +1062,7 @@ def _check_cli_cand(cand, executable, *, root=None, must_exist=True):
         return (direct if isinstance(direct, str) else str(cand)) if direct else None
     return str(cand)
 def _find_cli_anywhere(executable, *, which_fn=None, extra_dirs=None):
-    """PATH, then user install folders: safe bare names, no link chain, .cmd only for claude/pi once unwrapped."""
+    """PATH, then user install dirs: safe bare names, no link chain, .cmd only for unwrapped claude/pi."""
     if not isinstance(executable, str) or _SAFE_SELECTOR.fullmatch(executable) is None or any(c in executable for c in "/\\:"): return None
     if (hit := (which_fn or _find)(executable)):
         if (ok := _check_cli_cand(Path(hit), executable, must_exist=which_fn is None)):
@@ -1082,7 +1082,7 @@ def discover_all(*, settings=None, port_probe=None, http_get=None, env=None, whi
     gate, cloud, harness = env.get("MODOPS_ALLOW_PAID_API") == "1", [], []
     for pid, p in PROVIDER_PRESETS.items():
         if p["local"]: continue
-        key_set = bool(str(env.get(p["api_key_env"]) or "").strip())  # presence only: the value never leaves the environment
+        key_set = bool(str(env.get(p["api_key_env"]) or "").strip())  # presence only; the value stays in env
         cloud.append({"id": pid, **{k: p[k] for k in ("protocol", "base_url", "default_model", "api_key_env", "supports_vision")}, "env_set": key_set, "paid_gate_set": gate, "ready": key_set and gate, "configured": pid in ids or p["base_url"] in urls})
     for hid, exe, built_in in [*((b, e, True) for b, e in _BUILT_IN_EXES.items()), *((h, p["executable"], False) for h, p in HARNESS_PRESETS.items() if h != "custom")]:
         path = _find_cli_anywhere(exe, which_fn=which_fn) or ""
@@ -1102,10 +1102,14 @@ def discover_launchers(*, env=None, roots=None):
         for name, spec in _LAUNCHERS.items():
             with contextlib.suppress(OSError):  # locked BitLocker, denied or offline drives
                 if spec["id"] not in found and (f := d / name).is_file() and _no_link_chain(f): found[spec["id"]] = {**spec, "script": str(f)}
-    for d in dict.fromkeys(dirs if roots is None else ()):  # bare Piccolo install: listed, never auto-started
+    for d in dict.fromkeys(dirs if roots is None else ()):  # bare Piccolo: listed, never auto-started
         with contextlib.suppress(OSError):
             if "piccolo-vl" not in found and (f := d.parent / "Engines/piccolo_vl/piccolo_vl_server.py").is_file() and _no_link_chain(f): found["piccolo-vl"] = {**_LAUNCHERS["Start-Piccolo-4B-VL-CPU.ps1"], "server": str(f)}
     return list(found.values())
+def _launch_argv(target, port, env, roots):
+    if (os.environ if env is None else env).get("MODOPS_NO_MODEL_CONFIG") == "1" or _HELD: return {"ok": False, "reason": "AUTO_START_DISABLED"}
+    script = next((x["script"] for x in discover_launchers(env=env, roots=roots) if x["id"] == target and "script" in x), None)
+    return {"ok": False, "reason": "LAUNCHER_NOT_FOUND"} if script is None else ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script, "-Port", str(port)]
 def ensure_decision_server(target="nemotron-decision", *, env=None, launcher_roots=None, port_probe=None, http_get=None, starter=None, timeout=45.0):
     _, url, mid = next((n for n in _s1_nodes() if n[0] == target), (0, "", ""))
     def up(started):
@@ -1115,13 +1119,22 @@ def ensure_decision_server(target="nemotron-decision", *, env=None, launcher_roo
         except Exception: ok = False
         return {"ok": True, "url": url, "model": mid, "started": started} if ok else None
     if (r := up(False)): return r
-    if (os.environ if env is None else env).get("MODOPS_NO_MODEL_CONFIG") == "1" or _HELD: return {"ok": False, "reason": "AUTO_START_DISABLED"}
-    script = next((x["script"] for x in discover_launchers(env=env, roots=launcher_roots) if x["id"] == target and "script" in x), None)
-    if script is None: return {"ok": False, "reason": "LAUNCHER_NOT_FOUND"}
-    argv = ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script, "-Port", str(_port(url))]
+    if isinstance(argv := _launch_argv(target, _port(url), env, launcher_roots), dict): return argv
     try: (starter or (lambda cmd, to: run_hidden(cmd, timeout=to, env=_safe_environment())))(argv, timeout)
     except Exception: pass  # the launcher waits for /health itself
     return up(True) or {"ok": False, "reason": "NOT_HEALTHY_AFTER_START"}
+def ensure_executor_server(target="basalt", *, env=None, launcher_roots=None, port_probe=None, http_get=None, spawner=None, timeout=45.0, sleep=time.sleep):
+    if (spec := next((x for x in _LAUNCHERS.values() if x["id"] == target and x.get("role") == "executor"), None)) is None: return {"ok": False, "reason": "UNKNOWN_EXECUTOR"}
+    def ready(started):
+        up = (port_probe or _port_open)(spec["port"]) and probe_local_models(spec["url"], spec["protocol"], http_get=http_get)
+        return {"ok": True, "id": target, "url": spec["url"], "model": spec["model"], "started": started} if up else None
+    if (r := ready(False)): return r
+    if isinstance(argv := _launch_argv(target, spec["port"], env, launcher_roots), dict): return argv
+    nul, flags = subprocess.DEVNULL, NO_WINDOW | getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    with contextlib.suppress(Exception): (spawner or (lambda a: subprocess.Popen(a, stdin=nul, stdout=nul, stderr=nul, close_fds=True, env=_safe_environment(), creationflags=flags)))(argv)
+    deadline = time.monotonic() + float(timeout)
+    while not (r := ready(True)) and time.monotonic() < deadline: sleep(0.5)
+    return r or {"ok": False, "reason": "NOT_HEALTHY_AFTER_START"}
 def discover_systemone_nodes(*, settings=None, env=None, port_probe=None, http_get=None):
     nodes, get, out = _s1_nodes() + _systemone_extra(settings, env), http_get or (lambda u: _http_json(u, timeout=HEALTH_TIMEOUT)), []
     up = _probe_ports([_port(u) for _, u, _ in nodes], port_probe or _port_open)
@@ -1133,7 +1146,7 @@ def discover_systemone_nodes(*, settings=None, env=None, port_probe=None, http_g
         cpu = h.get("device", "cpu") == "cpu"
         vis = i in ("piccolo-vl", "systemone") or bool(h.get("ocr") or h.get("vision") or "vl" in str(h.get("model", "")).casefold())
         out.append({"id": i, "port": p, "base_url": u, "model": str(h.get("model") or m), "protocol": "systemone", "cpu_only": cpu, "supports_vision": vis, "reachable": up[p],
-                    "ocr": bool(h.get("ocr")), "ready": h.get("status") in ("ok", "ready") and cpu})
+            "ocr": bool(h.get("ocr")), "ready": h.get("status") in ("ok", "ready") and cpu})
     return out
 def _fuse(a, b):  # mean of two nodes' choice probabilities
     p = {k: (v + b["probabilities"][k]) / 2 for k, v in a["probabilities"].items()}
@@ -1161,7 +1174,7 @@ def decide(state, questions, *, media=None, auto_start=True, consensus=True, pre
             while size() > lim and (longest := max((k for k, v in s.items() if isinstance(v, str) and v), key=lambda k: len(s[k]), default=None)): s[longest] = s[longest][:len(s[longest]) // 2]
             if size() > lim: return fail("PAYLOAD_TOO_LARGE")
             data = http_post(node[1] + "/v1/systemone", payload={**payload, "media": media} if media else payload,
-                             timeout=eff_to)
+                timeout=eff_to)
             got, answers = data.get("answers") if isinstance(data, dict) else None, {}
             for qid, q in questions.items():
                 if not _valid_answer(q, a := got.get(qid) if isinstance(got, dict) else None): return fail("INVALID_ANSWER")
@@ -1181,7 +1194,7 @@ def decide(state, questions, *, media=None, auto_start=True, consensus=True, pre
         return fail(why)
     except Exception as exc: return fail("DECIDE_" + type(exc).__name__)
 def systemone_client(*, preferred="piccolo-vl", require_vision=True, settings=None, auto_start=False, timeout=None,
-                     http_post=_http_json, http_get=None, port_probe=None):
+        http_post=_http_json, http_get=None, port_probe=None):
     kw, probe = dict(settings=settings, http_post=http_post, http_get=http_get, port_probe=port_probe), port_probe or _port_open
     class Client:
         def state(self):
@@ -1197,15 +1210,15 @@ def systemone_client(*, preferred="piccolo-vl", require_vision=True, settings=No
                     crit = list(questions["action"]["criteria"])
                     ak = "wait" if sc.get("choice") == "loading_screen" and "wait" in crit else "none" if "none" in crit else crit[0]
                     return {**ans, "action": {"type": "choice", "choice": ak, "probabilities": {k: float(k == ak) for k in crit}, "confidence": 1.0},
-                            **{k: {"type": "noul", "noul": 0.0, "probabilities": {"yes": 0.0, "no": 1.0}, "confidence": 1.0} for k in ("render_defect", "error_text")}}
+                        **{k: {"type": "noul", "noul": 0.0, "probabilities": {"yes": 0.0, "no": 1.0}, "confidence": 1.0} for k in ("render_defect", "error_text")}}
                 if len(r := ask({k: v for k, v in questions.items() if k != "screen"}, False)) < len(questions) - 1: return {}
                 ans.update(r)
             else: ans = ask(questions)
             doubt = (a := ans.get("action")) and a["type"] == "choice" and (a["confidence"] < 0.85 or any(ans.get(k, {}).get("noul", 0) >= 0.5 for k in ("render_defect", "error_text")))
-            if doubt and probe(_nemotron_port()):  # fast CPU text pass over Piccolo's probabilities
+            if doubt and probe(_nemotron_port()):  # fast CPU pass over Piccolo's probabilities
                 seen = {**(state if isinstance(state, dict) else {}), "vision_action": json.dumps(a["probabilities"]), **{k: ans[k]["noul"] for k in ("render_defect", "error_text") if "noul" in ans.get(k, {})}}
                 if (arb := decide(seen, {"action": questions["action"]}, auto_start=False, consensus=False, prefer="nemotron-decision", **kw,
-                                  **({"timeout": min(15.0, timeout)} if timeout is not None else {})))["ok"]:
+                    **({"timeout": min(15.0, timeout)} if timeout is not None else {})))["ok"]:
                     ans["action"] = {**_fuse(a, arb["answers"]["action"]), "arbiter_model": arb["model"]}
             return ans
     return Client()
@@ -1261,7 +1274,7 @@ def set_primary_backend(settings_path=None, *, backend, model=None, which_fn=Non
         found = _find_cli_anywhere("pi", which_fn=which_fn)
         if not found or _direct_executable(found) is None: raise ValueError("pi is not installed or not direct-safe")
         configure_harness(settings_path, name="pi", preset="pi", executable=found)
-    elif target.startswith("provider:") and not any(p["name"] == target for p in _provider_entries(block)):  # a running local engine connects on the spot
+    elif target.startswith("provider:") and not any(p["name"] == target for p in _provider_entries(block)):  # a running local engine connects at once
         svc = next((s for s in discover_local_services(port_probe=port_probe, http_get=http_get) if s["kind"] == target[9:] and s["reachable"] and s["models"]), None)
         if svc is None: raise ValueError(f"{target} is not configured: press Auto-Connect Detected or add it under Advanced")
         configure_provider(settings_path, pid=svc["kind"], preset=svc["kind"] if svc["kind"] in PROVIDER_PRESETS else None, protocol=svc["protocol"], base_url=svc["base_url"], models=svc["models"])
@@ -1342,7 +1355,7 @@ def configure_provider(settings_path=None, *, pid, protocol=None, base_url=None,
     key_env = base.get("api_key_env") if api_key_env is None else api_key_env
     key_env = _validate_secret_free_env_name(key_env) if key_env else ""
     paid = base.get("allow_paid") if allow_paid is None else allow_paid
-    if is_local and paid is not True: key_env = ""  # a loopback proxy must not receive a key (WN-18)
+    if is_local and paid is not True: key_env = ""  # no key to a loopback proxy (WN-18)
     if not is_local and not key_env: raise ValueError("cloud providers need api_key_env: the name of the variable holding the key")
     vision = base.get("supports_vision", False) if supports_vision is None else supports_vision
     entry = {"id": pid, "protocol": protocol, "base_url": url, "models": models, "supports_vision": bool(vision)}
@@ -1439,7 +1452,7 @@ def remove_backend(settings_path=None, *, target):
             if not isinstance(order, list): continue
             rest = [i for i in order if not (i == target or isinstance(i, dict) and i.get("backend") == target)]
             if rest: jobs[job] = rest
-            else: del jobs[job]  # an emptied job falls back to the default order
+            else: del jobs[job]  # an emptied job uses the default order
     write_json(path, data, sort_keys=False)
     return {"removed": target, "jobs": _job_order(block)}
 def diagnose_setup(listing):
@@ -1450,7 +1463,7 @@ def diagnose_setup(listing):
         if action:
             env = (row.get("provider_config") or {}).get("api_key_env") or "<api_key_env>"
             out.append({"backend": row.get("name"), "status": row.get("status"),
-                        "reason": row["reason"], "action": action.format(env=env, backend=row.get("name"))})
+                "reason": row["reason"], "action": action.format(env=env, backend=row.get("name"))})
     return out
 def _table(data, *, limit=20):
     print("Harness                  Provider           Model                                    Status")

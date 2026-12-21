@@ -342,6 +342,97 @@ class DecisionLauncherTests(CliTemp):
         self.assertEqual((True, models.PICCOLO_VL_URL, ["-Port", "9932"]), (r["ok"], r["url"], calls[0][-2:]))
 
 
+class ExecutorAutoStartTests(CliTemp):
+    def test_ensure_executor_server_ready_spawn_and_gates(self):
+        self.put("L", "Start-Mistral5-Nano-Basalt.ps1")
+        roots, spawned, listing = [self.root / "L"], [], {"data": [{"id": "mistral-5-nano-uncensored"}]}
+        kw = dict(launcher_roots=roots, port_probe=lambda p: p == 8001, http_get=lambda u: listing, spawner=spawned.append, timeout=0, sleep=lambda s: None)
+        up = {"ok": True, "id": "basalt", "url": "http://127.0.0.1:8001/v1", "model": "mistral-5-nano-uncensored", "started": False}
+        self.assertEqual(up, models.ensure_executor_server(env={"MODOPS_NO_MODEL_CONFIG": "1"}, **kw))  # already up: no start needed
+        self.assertEqual({"ok": False, "reason": "UNKNOWN_EXECUTOR"}, models.ensure_executor_server("nemotron-decision", env={}, **kw))
+        listing["data"] = []
+        self.assertEqual({"ok": False, "reason": "AUTO_START_DISABLED"}, models.ensure_executor_server(env={"MODOPS_NO_MODEL_CONFIG": "1"}, **kw))
+        models._HELD.add("test-gpu-stage")
+        try: self.assertEqual({"ok": False, "reason": "AUTO_START_DISABLED"}, models.ensure_executor_server(env={}, **kw))
+        finally: models._HELD.discard("test-gpu-stage")
+        self.assertEqual({"ok": False, "reason": "LAUNCHER_NOT_FOUND"}, models.ensure_executor_server(env={}, **{**kw, "launcher_roots": [self.root / "none"]}))
+        self.assertEqual([], spawned)
+        self.assertEqual({"ok": False, "reason": "NOT_HEALTHY_AFTER_START"}, models.ensure_executor_server(env={}, **kw))
+        self.assertEqual(["powershell.exe", "-File", str(roots[0] / "Start-Mistral5-Nano-Basalt.ps1"), "-Port", "8001"], spawned[0][:1] + spawned[0][-4:])
+        polls, sleeps = [], []
+        def get(u):
+            polls.append(u)
+            return {"data": [{"id": "mistral-5-nano-uncensored"}] if len(polls) > 3 else []}
+        r = models.ensure_executor_server(env={}, **{**kw, "http_get": get, "timeout": 45, "sleep": sleeps.append})
+        self.assertEqual(({**up, "started": True}, [0.5, 0.5]), (r, sleeps))
+        kw["spawner"] = lambda a: listing.update(data=[{"id": "mistral-5-nano-uncensored"}])  # timeout=0 still checks once after the spawn
+        self.assertEqual({**up, "started": True}, models.ensure_executor_server(env={}, **kw))
+
+    def test_default_spawner_is_detached_and_never_waited(self):
+        self.put("L", "Start-Mistral5-Nano-Basalt.ps1")
+        with mock.patch.object(models.subprocess, "Popen") as popen, mock.patch.object(models, "run_hidden") as blocking:
+            r = models.ensure_executor_server(env={}, launcher_roots=[self.root / "L"], port_probe=lambda p: False, timeout=0, sleep=lambda s: None)
+        self.assertEqual("NOT_HEALTHY_AFTER_START", r["reason"])
+        blocking.assert_not_called()
+        opts = popen.call_args.kwargs
+        self.assertEqual((models.subprocess.DEVNULL,) * 3 + (True,), (opts["stdin"], opts["stdout"], opts["stderr"], opts["close_fds"]))
+        detached = getattr(models.subprocess, "DETACHED_PROCESS", 0) | getattr(models.subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        self.assertEqual(detached, opts["creationflags"] & detached)
+
+
+class BasaltResumeTests(unittest.TestCase):
+    def setUp(self):
+        import modops_hostlock as hostlock
+        tmp = tempfile.TemporaryDirectory(prefix="dbw-v180-resume-")
+        self.addCleanup(tmp.cleanup)
+        self.h, self.root = hostlock, Path(tmp.name)
+        env = mock.patch.dict(os.environ, {"MODOPS_HOST_LOCK": str(self.root / "host.lock")})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def stop(self, listing, cpu=()):
+        with mock.patch.object(self.h, "_tasklist_csv", return_value=listing), mock.patch.object(self.h, "_cpu_only_llm_pids", return_value=set(cpu)), mock.patch.object(self.h, "terminate_tree") as term:
+            return self.h.stop_llm_servers(), [c.args[0] for c in term.call_args_list]
+
+    def test_stop_writes_marker_and_resume_consumes_it_once(self):
+        marker = self.h.basalt_resume_path()
+        self.assertEqual(self.root / "resume-basalt.json", marker)
+        self.assertEqual(([4242], [4242]), self.stop('"basalt.exe","4242"\r\n"llama-server.exe","77"\r\n', cpu=[77]))
+        self.assertEqual([4242], json.loads(marker.read_text(encoding="utf-8"))["pids"])
+        self.assertEqual(([], []), self.stop('"llama-server.exe","77"\r\n', cpu=[77]))  # no Basalt now: the pending marker stays
+        self.assertEqual([4242], json.loads(marker.read_text(encoding="utf-8"))["pids"])
+        calls, starter = [], lambda: calls.append(1) or {"ok": True, "started": True}
+        for env in ({"MODOPS_AUTO_RESUME_BASALT": "0"}, {"MODOPS_NO_MODEL_CONFIG": "1"}):
+            self.assertEqual({"ok": False, "reason": "RESUME_GATED"}, self.h.resume_llm_servers(env=env, starter=starter))
+        self.assertTrue(marker.exists())
+        self.assertEqual({"ok": True, "started": True}, self.h.resume_llm_servers(env={}, starter=starter))
+        self.assertFalse(marker.exists())
+        self.assertEqual({"ok": False, "reason": "NO_MARKER"}, self.h.resume_llm_servers(env={}, starter=starter))
+        self.assertEqual([1], calls)
+        marker.write_text(json.dumps({"stopped_at": time.time() - 7 * 3600, "pids": [1]}), encoding="utf-8")
+        self.assertEqual({"ok": False, "reason": "NO_MARKER"}, self.h.resume_llm_servers(env={}, starter=starter))
+        self.assertFalse(marker.exists())
+        self.assertEqual({"ok": True, "started": True}, self.h.resume_llm_servers(env={}, starter=starter, force=True))
+        self.assertEqual([1, 1], calls)
+        self.stop('"basalt.exe","5"\r\n')
+        with mock.patch.object(models, "ensure_executor_server", return_value={"ok": True}) as ensure:
+            self.assertEqual({"ok": True}, self.h.resume_llm_servers(env={}))
+        self.assertEqual((("basalt",), {"env": {}}), (ensure.call_args.args, ensure.call_args.kwargs))
+
+    def test_gpu_lease_exit_resumes_only_live_game_holders_outside_unittest(self):
+        import secrets, sys
+        with mock.patch.object(self.h, "resume_llm_servers", side_effect=OSError("no launcher")) as resume:
+            for holder in ("worldqa_launch", "live_soak", "lod_gen"):
+                with self.h.GpuLease(self.root, holder, mutex_name="Local\\DBW_TEST_" + secrets.token_hex(8)): pass
+            self.assertEqual(0, resume.call_count)  # under unittest the hook never spawns anything
+            with mock.patch.dict(sys.modules):
+                del sys.modules["unittest"]
+                for holder in ("worldqa_launch", "live_soak", "lod_gen"):
+                    with self.h.GpuLease(self.root, holder, mutex_name="Local\\DBW_TEST_" + secrets.token_hex(8)): pass
+            self.assertEqual(2, resume.call_count)  # a failing resume never breaks the lease release
+        self.assertFalse((self.root / "modops" / "gpu_lease.lock").exists())
+
+
 class MultiSystemOneTests(CliTemp):
     Q = {"pick": {"type": "choice", "instructions": "Pick", "criteria": {"a": "A", "b": "B"}}}
     ACT = {"action": {"type": "choice", "instructions": "Next?", "criteria": {"none": "N", "wait": "W"}}, "render_defect": {"type": "noul", "instructions": "Defect?"}}

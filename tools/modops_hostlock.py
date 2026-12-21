@@ -5,7 +5,7 @@ from contextlib import contextmanager, suppress
 from ctypes import wintypes
 from pathlib import Path
 from modops_hardware import query_dxgi_vram_usage
-from modops_shared import owner_gone, owner_record, read_json_or, run_hidden, terminate_tree, wapi
+from modops_shared import owner_gone, owner_record, read_json_or, run_hidden, terminate_tree, wapi, write_json
 TOKEN_ENV, LOCK_ENV = "DBW_HOST_LOCK_TOKEN", "MODOPS_HOST_LOCK"
 LLM_NAMES = frozenset({"abyss", "basalt", "llama-server", "delta-inference", "vllm", "sglang"})
 RAM_MIN_BYTES, VRAM_MIN_MIB = 64 * 1024 ** 3, 24 * 1024
@@ -15,6 +15,14 @@ def lock_path() -> Path:
     if (override := os.environ.get(LOCK_ENV)): return Path(override)
     return Path(os.environ.get("LOCALAPPDATA") or tempfile.gettempdir()) / "Skyrim-ModOps" / "host.lock"
 def _read_record(path: Path): return read_json_or(path)
+def basalt_resume_path() -> Path: return lock_path().with_name("resume-basalt.json")
+def resume_llm_servers(*, force=False, starter=None, env=None, max_age_s=6 * 3600) -> dict:
+    e, marker = os.environ if env is None else env, basalt_resume_path()
+    if e.get("MODOPS_NO_MODEL_CONFIG") == "1" or e.get("MODOPS_AUTO_RESUME_BASALT") == "0" or _HELD: return {"ok": False, "reason": "RESUME_GATED"}
+    rec = read_json_or(marker)
+    marker.unlink(missing_ok=True)  # consumed once, fresh or stale, so a missing launcher never loops
+    if not force and (not isinstance(rec, dict) or time.time() - float(rec.get("stopped_at") or 0) > max_age_s): return {"ok": False, "reason": "NO_MARKER"}
+    return (starter or (lambda: __import__("modops_models").ensure_executor_server("basalt", env=e)))()
 def _try_create(path: Path, purpose: str, token: str) -> bool:
     path.parent.mkdir(parents=True, exist_ok=True)
     try: fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
@@ -64,6 +72,8 @@ def held(purpose: str, timeout: float = 600, poll: float = 2.0):
     try: yield token
     finally:
         if (_read_record(path) or {}).get("token") == token: path.unlink(missing_ok=True)
+        if "unittest" not in sys.modules and purpose.startswith(("bootstrap", "go", "worldqa", "soak", "c1", "verify", "l3")):
+            with suppress(Exception): resume_llm_servers(starter=lambda: __import__("modops_models").ensure_executor_server("basalt", timeout=0))
 def llm_pids_from_tasklist(text: str) -> list[int]: return [int(r[1]) for r in csv.reader(io.StringIO(text)) if len(r) >= 2 and r[0].rsplit(".", 1)[0].casefold() in LLM_NAMES and r[1].isdigit()]
 def _tasklist_csv() -> str:
     if os.name == "nt":
@@ -91,6 +101,7 @@ def stop_llm_servers() -> list[int]:
         remaining = llm_pids_from_tasklist(_tasklist_csv())
     else: remaining = pids
     for pid in (p for p in remaining if p not in keep): terminate_tree(pid, timeout=30)
+    if (basalt := [int(r[1]) for r in csv.reader(io.StringIO(listing)) if len(r) >= 2 and r[0].rsplit(".", 1)[0].casefold() == "basalt" and r[1].isdigit() and int(r[1]) not in keep]): write_json(basalt_resume_path(), {"stopped_at": time.time(), "pids": basalt})  # none stopped: keep a pending marker
     return [p for p in pids if p not in keep]
 class _MemoryStatus(ctypes.Structure):
     _fields_ = [("length", wintypes.DWORD), ("load", wintypes.DWORD), ("total_phys", ctypes.c_uint64), ("avail_phys", ctypes.c_uint64), ("total_page", ctypes.c_uint64), ("avail_page", ctypes.c_uint64), ("total_virtual", ctypes.c_uint64), ("avail_virtual", ctypes.c_uint64), ("avail_extended", ctypes.c_uint64)]
@@ -204,6 +215,8 @@ class GpuLease:
         finally:
             _HELD.discard(self.mutex_name)
             self._close(True)
+        if self.holder in ("worldqa_launch", "live_soak") and "unittest" not in sys.modules and not lock_path().is_file():
+            with suppress(Exception): resume_llm_servers(starter=lambda: __import__("modops_models").ensure_executor_server("basalt", timeout=0))
     def _close(self, owned):
         if self._h:
             k32 = ctypes.WinDLL("kernel32", use_last_error=True)

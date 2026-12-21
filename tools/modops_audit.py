@@ -1,4 +1,4 @@
-"""Offline static audit: can a modlist size install unattended on a fresh machine?"""
+"""Offline static audit: can a modlist size install unattended?"""
 import argparse, ast, base64, contextlib, fnmatch, json, os, re, shutil, struct, subprocess, tempfile, time, zipfile, zlib
 from collections import Counter
 from pathlib import Path
@@ -16,8 +16,8 @@ _SHA256_RE = re.compile(r"[0-9a-fA-F]{64}")
 _PLUG_EXTS = (".esp", ".esm", ".esl")
 _DEP_TAGS = {"flagDependency", "fileDependency", "gameDependency", "foseDependency", "skseDependency", "scriptExtenderDependency", "fommDependency", "dependencies"}
 _GROUP_TYPES = {"SelectAll", "SelectExactlyOne", "SelectAtMostOne", "SelectAtLeastOne", "SelectAny"}
-KNOWN_FIRST_RUN_PROMPTS = ({"id": "ngio-raycast-warning", "kind": "mod_ini_asked_flag", "trigger_file": "SKSE/Plugins/NGIO-NG.dll", "ini": "SKSE/Plugins/GrassControl.ini", "section": "Debug", "key": "Asked-Enable-Raycast-Warning", "wanted": "true", "handler": "normal-go tune seeds missing key, but preserves explicit owner false"}, {"id": "vanilla-survival-prompt", "kind": "game_message_box", "trigger_plugin": "ccQDRSSE001-SurvivalMode.esl", "handler": "UNHANDLED in normal GO/PLAY; QA-native VERIFY-only marker"}, {"id": "skse-plugin-message-box", "kind": "skse_message_box", "handler": "UNHANDLED: SKSE detector aborts on plugin dialog; not a resolver"}, {"id": "mcm-first-run", "kind": "mcm_first_run", "handler": "mcm_preset: config/mcm-presets.json through ModOps - MCM Presets"},
-    {"id": "oar-welcome-banner", "kind": "mod_ini_banner", "ini": "SKSE/Plugins/OpenAnimationReplacer.ini", "section": "UI", "key": "bShowWelcomeBanner", "wanted": "false", "handler": "ini_winner: non-blocking banner; mod default is off"}, {"id": "ied-intro-banner", "kind": "mod_ini_banner", "ini": "SKSE/Plugins/ImmersiveEquipmentDisplays.ini", "section": "GUI", "key": "DisableIntroBanner", "wanted": "true", "handler": "ini_winner: non-blocking banner; CHT startup recovery disables it"},)
+KNOWN_FIRST_RUN_PROMPTS = ({"id": "ngio-raycast-warning", "kind": "mod_ini_asked_flag", "trigger_file": "SKSE/Plugins/NGIO-NG.dll", "ini": "SKSE/Plugins/GrassControl.ini", "section": "Debug", "key": "Asked-Enable-Raycast-Warning", "wanted": "true", "handler": "go tune seeds a missing key, keeps an owner false"}, {"id": "vanilla-survival-prompt", "kind": "game_message_box", "trigger_plugin": "ccQDRSSE001-SurvivalMode.esl", "handler": "UNHANDLED in GO/PLAY; VERIFY-only QA marker"}, {"id": "skse-plugin-message-box", "kind": "skse_message_box", "handler": "UNHANDLED: SKSE detector aborts on plugin dialog"}, {"id": "mcm-first-run", "kind": "mcm_first_run", "handler": "mcm_preset: config/mcm-presets.json via ModOps - MCM Presets"},
+    {"id": "oar-welcome-banner", "kind": "mod_ini_banner", "ini": "SKSE/Plugins/OpenAnimationReplacer.ini", "section": "UI", "key": "bShowWelcomeBanner", "wanted": "false", "handler": "ini_winner: non-blocking banner; mod default is off"}, {"id": "ied-intro-banner", "kind": "mod_ini_banner", "ini": "SKSE/Plugins/ImmersiveEquipmentDisplays.ini", "section": "GUI", "key": "DisableIntroBanner", "wanted": "true", "handler": "ini_winner: non-blocking banner; CHT recovery disables it"},)
 KNOWN_KEYS = {(p["ini"].casefold(), p["key"].casefold()) for p in KNOWN_FIRST_RUN_PROMPTS if "ini" in p}
 BASELINED = ("fomod", "masters", "first_run")
 def _read_json(path): return read_json_or(path, None)
@@ -189,7 +189,7 @@ def fomod_audit(ctx, rows, rules, *, seven_zip=None, inspect_archives=True):
         def mark_unk(why, cls="UNKNOWN"):
             detail.update(classification=cls, reason=why)
             unknown.append(detail)
-        if archive is None and src_ok: detail.update(classification="PRUNED_LEDGER_PROVEN", reason=src_reason)  # INV13 identity, no replay
+        if archive is None and src_ok: detail.update(classification="PRUNED_LEDGER_PROVEN", reason=src_reason)
         elif arch_fomod is False and receipt_fomod: mark_unk("archive contradicts identified FOMOD receipt")
         elif arch_fomod is False and rule != "resolver": mark_unk("FOMOD option rule targets non-FOMOD archive", "INVALID_NON_FOMOD_RULE")
         elif arch_fomod is False:
@@ -224,12 +224,12 @@ def fomod_audit(ctx, rows, rules, *, seven_zip=None, inspect_archives=True):
     covered, potential = sum(i["covered"] for i in items), len(items) + len(unknown)
     uncovered = sorted([i["name"] for i in items if not i["covered"]] + [i["name"] for i in unknown], key=str.casefold)
     return {"archive_entries": len(classifications), "non_fomod_verified": known_non_fomod, "known_fomod_archives": len(items), "fomod_archives": potential, "covered": covered,
-            "coverage_percent": round(100.0 * covered / potential, 2) if potential else 100.0, "by_rule": {r: sum(i["rule"] == r for i in items) for r in ("pin", "preference", "resolver")},
-            "uncovered": uncovered, "unmatched_pins": {i["name"]: i["unmatched_pins"] for i in items if i["unmatched_pins"]},
-            "unmatched_preferences": {i["name"]: i["unmatched_preferences"] for i in items if i["unmatched_preferences"]},
-            "orphan_pins": orphan_pins, "orphan_preferences": orphan_prefs,
-            "no_evidence": sorted((i["name"] for i in unknown), key=str.casefold), "unknown": unknown, "classifications": classifications,
-            "items": items, "ok": covered == len(items) and not unknown and not orphan_pins and not orphan_prefs}
+        "coverage_percent": round(100.0 * covered / potential, 2) if potential else 100.0, "by_rule": {r: sum(i["rule"] == r for i in items) for r in ("pin", "preference", "resolver")},
+        "uncovered": uncovered, "unmatched_pins": {i["name"]: i["unmatched_pins"] for i in items if i["unmatched_pins"]},
+        "unmatched_preferences": {i["name"]: i["unmatched_preferences"] for i in items if i["unmatched_preferences"]},
+        "orphan_pins": orphan_pins, "orphan_preferences": orphan_prefs,
+        "no_evidence": sorted((i["name"] for i in unknown), key=str.casefold), "unknown": unknown, "classifications": classifications,
+        "items": items, "ok": covered == len(items) and not unknown and not orphan_pins and not orphan_prefs}
 def slot_audit(catalogue, ctx, size):
     with tempfile.TemporaryDirectory(prefix="modops-audit-fresh-") as empty:
         fresh = tier_budget_table(catalogue, ctx=modops.Context(_args_like(ctx, mo2=empty)), max_size=size)
@@ -600,16 +600,14 @@ def print_summary(report):
     for line in ([f"[audit] DLL {x['status']}: {x['mod']} {x['dll']}: {x['reason']}" for x in dll["failures"]] + [f"[audit] DLL uninspected: {x['mod']}: {x['reason']}" for x in dll["uninspected"]] + [f"[audit] runtime unsupported selected: {x['name']}" for x in dll["runtime_unsupported_selected"]]): print(line)
     print(f"[audit] tiers above {report['verified_max']}: UNVERIFIED")
     print(f"[audit] result {report['result']}")
-# Stage 26 static network closure: tools/*.py against config/network-closure.json.
 CLOSURE_SCHEMA = "modops.network-closure-report.v1"
 NET_CALLS = {"urlopen", "Request", "HTTPConnection", "HTTPSConnection"}
 URL_RE = re.compile(r"https?://[^\s\"'<>{}]+")
 HEX64 = re.compile(r"[0-9a-fA-F]{64}")
 OPEN = {"STATIC_UNLISTED", "STATIC_OWNER_PAGE", "DYNAMIC_UNGUARDED", "MISSING_PIN",
-        "INVALID_PIN", "PENDING_OWNER_PIN", "NET_IMPORT_OUTSIDE_GATEWAY", "NET_SHELL_OUTSIDE_GATEWAY"}
+    "INVALID_PIN", "PENDING_OWNER_PIN", "NET_IMPORT_OUTSIDE_GATEWAY", "NET_SHELL_OUTSIDE_GATEWAY"}
 NET_MODULES = ("urllib.request", "http.client", "socket")
 GATEWAY = "modops_net"
-# Joined at import time so no string constant in this file matches its own downloader pattern.
 SHELL_RE = re.compile("(?i)" + "|".join((r"\bcu" + r"rl(\.exe)?\b", "invoke-" + "webrequest", "invoke-" + "restmethod", r"\bi" + r"wr\b")))
 def load_closure(path):
     data = json.loads(Path(path).read_text(encoding="utf-8"))
@@ -634,8 +632,8 @@ def module_consts(tree):
         t, v = node.targets[0], node.value
         tup = isinstance(t, ast.Tuple) and isinstance(v, ast.Tuple)
         out.update({a.id: b.value for a, b in (zip(t.elts, v.elts) if tup else [(t, v)])
-                    if isinstance(a, ast.Name) and isinstance(b, ast.Constant)
-                    and isinstance(b.value, str)})
+            if isinstance(a, ast.Name) and isinstance(b, ast.Constant)
+            and isinstance(b.value, str)})
     return out
 def call_name(node):
     f = node.func
@@ -645,15 +643,15 @@ def guarded(scope, consts, closure, arg, mods=frozenset()):
     names = _reads(arg, mods)
     for node in ast.walk(scope):
         if (isinstance(node, ast.Call) and call_name(node) == "startswith" and node.args
-                and isinstance(node.func, ast.Attribute) and _reads(node.func.value, mods) & names):
+            and isinstance(node.func, ast.Attribute) and _reads(node.func.value, mods) & names):
             if host_status(url_host(literal(node.args[0], consts) or ""),
-                           closure) == "STATIC_ALLOWED":
+                closure) == "STATIC_ALLOWED":
                 return True
         if isinstance(node, ast.Compare):
             sides = [node.left, *node.comparators]
             vals = [v for s in sides for v in getattr(s, "elts", [s])]
             if any(_reads(s, mods) & names for s in sides) and any(
-                    isinstance(v, ast.Constant) and v.value in closure["hosts"] for v in vals):
+                isinstance(v, ast.Constant) and v.value in closure["hosts"] for v in vals):
                 return True
     return False
 def net_imports(rel, tree):
@@ -673,7 +671,7 @@ def scan_source(rel, text, closure):
     gateway = Path(rel).stem in (GATEWAY, GATEWAY + "_slice")
     consts, parents = module_consts(tree), {}
     mods = {(a.asname or a.name).split(".")[0] for n in ast.walk(tree)
-            if isinstance(n, (ast.Import, ast.ImportFrom)) for a in n.names}
+        if isinstance(n, (ast.Import, ast.ImportFrom)) for a in n.names}
     for node in ast.walk(tree):
         for child in ast.iter_child_nodes(node): parents[child] = node
     req_names = {t.id for n in ast.walk(tree) if isinstance(n, ast.Assign) and isinstance(
@@ -684,17 +682,17 @@ def scan_source(rel, text, closure):
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
             for url in URL_RE.findall(node.value):
                 if host := url_host(url):
-                    status = host_status(host, closure)  # a page link is fine, a fetch not
+                    status = host_status(host, closure)
                     status = "OWNER_PAGE_LINK" if status == "STATIC_OWNER_PAGE" else status
                     literals.append({"file": rel, "line": node.lineno, "host": host,
-                                     "status": status})
+                        "status": status})
         if gateway or not (isinstance(node, ast.Call) and call_name(node) in NET_CALLS
-                           and node.args):
+            and node.args):
             continue
         arg, name = node.args[0], call_name(node)
         if name == "urlopen" and (isinstance(arg, ast.Call) and call_name(arg) == "Request"
-                                  or isinstance(arg, ast.Name) and arg.id in req_names):
-            continue  # reported at its Request(...) call
+            or isinstance(arg, ast.Name) and arg.id in req_names):
+            continue
         text_arg = literal(arg, consts)
         host = text_arg if name.endswith("Connection") else url_host(text_arg or "")
         scope = node
@@ -702,7 +700,7 @@ def scan_source(rel, text, closure):
         status = host_status(host, closure) if host else (
             "GUARDED" if guarded(scope, consts, closure, arg, mods) else "DYNAMIC_UNGUARDED")
         sites.append({"file": rel, "line": node.lineno, "call": name, "host": host,
-                      "status": status})
+            "status": status})
     return sites, literals, [] if gateway else net_imports(rel, tree)
 def audit_pins(rel, data):
     rows = []
@@ -714,8 +712,8 @@ def audit_pins(rel, data):
         elif str(key).casefold().replace("-", "_").endswith("sha256"):
             value = str(obj or "")
             status = ("VALID" if HEX64.fullmatch(value) else "PENDING_OWNER_PIN"
-                      if "OWNER_PIN_REQUIRED" in value or (pending and not value) else
-                      "MISSING_PIN" if obj is None else "INVALID_PIN")
+                if "OWNER_PIN_REQUIRED" in value or (pending and not value) else
+                "MISSING_PIN" if obj is None else "INVALID_PIN")
             rows.append({"file": rel, "pointer": path, "status": status})
     walk(data, "", "")
     return rows
@@ -727,10 +725,10 @@ def verify(tools_dir, config_dir, closure=None):
         raise FileNotFoundError(f"nothing to scan in {tools_dir} / {config_dir}")
     for py in sorted(tools_dir.rglob("*.py")):
         found = scan_source(py.relative_to(tools_dir.parent).as_posix(),
-                            py.read_text(encoding="utf-8-sig"), closure)
+            py.read_text(encoding="utf-8-sig"), closure)
         sites, literals, imports = sites + found[0], literals + found[1], imports + found[2]
     for js in sorted(config_dir.rglob("*.json")):
-        if js == config_dir / "network-closure.json": continue  # the manifest itself: its remediation keys name pins, they are not pins
+        if js == config_dir / "network-closure.json": continue
         data = json.loads(js.read_text(encoding="utf-8-sig"))
         pins += audit_pins(js.relative_to(config_dir.parent).as_posix(), data)
     counts = Counter(row["status"] for row in sites + literals + pins + imports)
@@ -739,16 +737,16 @@ def verify(tools_dir, config_dir, closure=None):
     open_rows += [r for r in pins if r["status"] != "VALID"]
     undocumented = sum(not remediate(r, closure) for r in open_rows)
     return {"schema": CLOSURE_SCHEMA, "verdict": "OPEN" if OPEN & set(counts) else "CLOSED",
-            "counts": dict(sorted(counts.items())), "hosts_seen": hosts,
-            "call_sites": sites, "open_literals": [r for r in literals if r["status"] in OPEN],
-            "open_pins": [r for r in pins if r["status"] != "VALID"],
-            "net_imports": imports, "undocumented_open": undocumented,
-            "unresolved_hosts": closure["unresolved_hosts"]}
+        "counts": dict(sorted(counts.items())), "hosts_seen": hosts,
+        "call_sites": sites, "open_literals": [r for r in literals if r["status"] in OPEN],
+        "open_pins": [r for r in pins if r["status"] != "VALID"],
+        "net_imports": imports, "undocumented_open": undocumented,
+        "unresolved_hosts": closure["unresolved_hosts"]}
 def remediate(row, closure):
     plan = closure.get("remediation") or {}
     what = row.get("pointer") or row.get("call") or row.get("module") or row.get("host")
     note = plan.get(f"{row['file']}#{what}")
-    if not note and row["status"] != "DYNAMIC_UNGUARDED":  # each dynamic site needs its own
+    if not note and row["status"] != "DYNAMIC_UNGUARDED":
         note = plan.get(row["status"])
     if note: row["remediation"] = note
     return bool(note)
@@ -764,7 +762,7 @@ def _mirrors(ctx):
     cat = _read_json(Path(ctx.catalogue)) or {}
     github = sum(1 for e in cat.get("entries") or () if e.get("kind") == "github")
     return {"direct_mirrors": len(src.load_direct_mirrors()), "native_github": github,
-            "global_curated": len(src.load_global_sources().get("curated_entries", ()))}
+        "global_curated": len(src.load_global_sources().get("curated_entries", ()))}
 CLEAN_RESULTS = ("VERIFY_PASS", "BOOT_ONLY_PASS", "PLAY_COMPLETE")
 def _last_clean_run(ctx):
     prof, out = Path(ctx.profile_dir), []
@@ -793,19 +791,19 @@ def _ready_to_play(rep):
     ) if bad]
     return {"ready": not blockers, "blockers": blockers}
 EVIDENCE = {"capacity": ("over_capacity", bool), "refcount": ("spec_count", int),
-            "done": ("status", str), "finalscan": ("ok", bool)}
+    "done": ("status", str), "finalscan": ("ok", bool)}
 def _stale_evidence(prof):
     try:
         plug, act = (pt := prof / "plugins.txt").stat().st_mtime_ns, "\n*" in "\n" + pt.read_text(encoding="utf-8-sig", errors="replace")
         with contextlib.suppress(FileNotFoundError): plug = max(plug, (prof / "modlist.txt").stat().st_mtime_ns)
-    except FileNotFoundError: plug, act = 0, True  # no plugins.txt proves nothing: demand receipts
+    except FileNotFoundError: plug, act = 0, True
     except OSError: return list(EVIDENCE)
     def stale(n, kt):
         try: st, d = (p := prof / f"modops-{n}.json").stat(), _read_json(p)
         except OSError: return act
         val = d.get(kt[0]) if isinstance(d, dict) else None
         ok = st.st_mode & 0o170000 == 0o100000 and isinstance(val, kt[1])
-        ok = ok and not (kt[1] is int and isinstance(val, bool))  # bool is an int subclass
+        ok = ok and not (kt[1] is int and isinstance(val, bool))
         return not ok or not plug <= st.st_mtime_ns <= time.time_ns() + 60_000_000_000
     return [n for n, k in EVIDENCE.items() if stale(n, k)]
 def _scale_ceiling(ctx, cap, ref, verified):
@@ -813,9 +811,9 @@ def _scale_ceiling(ctx, cap, ref, verified):
     if callable(fn := getattr(modops_size, "scale_ceiling_report", None)): return _safe(lambda: fn(ctx))
     free = lambda lim, used: lim - used if isinstance(lim, int) and isinstance(used, int) else None
     return {"source": "headroom", "verified_max": verified,
-            "full_free": free(cap["limit_full"], cap["full"]),
-            "light_free": free(cap["limit_light"], cap["light"]),
-            "ref_handles_free": free(ref.get("spec_threshold") or REF_HANDLE_MAX, ref.get("spec_count"))}
+        "full_free": free(cap["limit_full"], cap["full"]),
+        "light_free": free(cap["limit_light"], cap["light"]),
+        "ref_handles_free": free(ref.get("spec_threshold") or REF_HANDLE_MAX, ref.get("spec_count"))}
 def run_doctor(ctx, *, os_audit=None):
     import modops_hardware as hw, modops_loggates as lg, modops_translate as tr, modops_vfs_engine as vfs
     from modops_size import effective_verified_max
@@ -825,24 +823,24 @@ def run_doctor(ctx, *, os_audit=None):
     top = lambda r: {"top_error": r["samples"][0]} if r.get("errors") else {}
     rows = lambda res: {n: {**{k: r.get(k) for k in ("status", "errors", "warnings", "benign_warnings")}, **top(r)} for n, r in res.items()}
     rep = {"schema": "modops.doctor.v1", "profile": ctx.profile, "catalog": str(c) if (c := getattr(ctx, "catalogue", None)) else None,
-            "os": _safe(lambda: hw.audit_os_optimization(ctx)) if os_audit is None else os_audit,
-            "capacity": {"full": counts.get("full"), "light": counts.get("light"), "limit_full": cap.get("limit_full"),
-                         "limit_light": cap.get("limit_light"), "over_capacity": cap.get("over_capacity")},
-            "ref_handles": {k: ref.get(k) for k in ("spec_count", "spec_threshold", "status")},
-            "tiers": {"effective_verified_max": _safe(effective_verified_max)},
-            "bsarch": _safe(lambda: _bsarch(ctx)), "mirrors": _safe(lambda: _mirrors(ctx)),
-            "cht": {"done": done.get("status"), "done_at": done.get("generated_at"), "finalscan_ok": fs.get("ok"),
-                    "english_left": 0 if fs.get("lang") == "en" else fsc.get("english_left"), "desc_ini": _safe(lambda: tr.desc_ini_status(ctx))},
-            "e4_extended": _safe(lambda: rows(lg.evaluate_e4_extended(ctx))),
-            "save_health": _safe(lambda: lg.inspect_save_health(ctx)), "crash": _safe(lambda: _latest_crash(ctx)),
-            "live_counterexamples": _safe(lambda: vfs.live_counterexamples(ctx)),
-            "stale_evidence": _safe(lambda: _stale_evidence(Path(ctx.profile_dir)), list(EVIDENCE))}
+        "os": _safe(lambda: hw.audit_os_optimization(ctx)) if os_audit is None else os_audit,
+        "capacity": {"full": counts.get("full"), "light": counts.get("light"), "limit_full": cap.get("limit_full"),
+        "limit_light": cap.get("limit_light"), "over_capacity": cap.get("over_capacity")},
+        "ref_handles": {k: ref.get(k) for k in ("spec_count", "spec_threshold", "status")},
+        "tiers": {"effective_verified_max": _safe(effective_verified_max)},
+        "bsarch": _safe(lambda: _bsarch(ctx)), "mirrors": _safe(lambda: _mirrors(ctx)),
+        "cht": {"done": done.get("status"), "done_at": done.get("generated_at"), "finalscan_ok": fs.get("ok"),
+        "english_left": 0 if fs.get("lang") == "en" else fsc.get("english_left"), "desc_ini": _safe(lambda: tr.desc_ini_status(ctx))},
+        "e4_extended": _safe(lambda: rows(lg.evaluate_e4_extended(ctx))),
+        "save_health": _safe(lambda: lg.inspect_save_health(ctx)), "crash": _safe(lambda: _latest_crash(ctx)),
+        "live_counterexamples": _safe(lambda: vfs.live_counterexamples(ctx)),
+        "stale_evidence": _safe(lambda: _stale_evidence(Path(ctx.profile_dir)), list(EVIDENCE))}
     rep["ready_to_play"] = _ready_to_play(rep)
     tier = rep["tiers"]["effective_verified_max"]
     rep["scale_ceiling"] = _scale_ceiling(ctx, rep["capacity"], rep["ref_handles"], tier)
     rep["holistic_qa"] = _safe(lambda: holistic_qa(ctx, rep))
     return rep
-def _vfs_roots(ctx):  # (provider, folder), lowest priority first
+def _vfs_roots(ctx):
     from modops_vfs_engine import ordered_mods
     roots = ([("<game Data>", Path(ctx.game) / "Data")] if getattr(ctx, "game", None) else []) + [(m, Path(ctx.mo2) / "mods" / m) for m in ordered_mods(ctx.profile_dir)]
     return [(m, r) for m, r in roots + [("<overwrite>", Path(ctx.mo2) / "overwrite")] if r.is_dir() and not r.is_symlink()]
@@ -874,8 +872,16 @@ def quest_script_audit(ctx):
         with contextlib.suppress(OSError, KeyError), loose[n].open("rb") as f:
             if f.read(4) not in (b"\xfa\x57\xc0\xde", b"\xde\xc0\x57\xfa"): corrupt.append(n)
     return {"status": "FAIL" if deleted or corrupt else "WARN" if missing else "PASS", "quests_checked": len(win), "scripts_checked": len(scripts),
-            "deleted_quests": deleted, "missing_pex": missing, "corrupt_pex": corrupt}
-def holistic_qa(ctx, base_rep=None):  # 12 QA dimensions; WARN/FAIL asks the decision model
+        "deleted_quests": deleted, "missing_pex": missing, "corrupt_pex": corrupt}
+def vfs_pbr_clobbers(ctx, order=None):
+    seen = {}
+    for m in (m for m in order or modops.ordered_mods(ctx.profile_dir) if not re.search(r"output|^modops - ", m, re.I)):
+        pbr = (root := Path(ctx.mo2) / "mods" / m).is_dir() and (re.search(r"\b(?:true\s*pbr|pbr(?:ed)?)\b", m, re.I) or any(q.name.casefold() == "pbrnifpatcher" and q.is_dir() for q in root.iterdir()))
+        for rel in (f.relative_to(root).as_posix().casefold() for f in (root / "textures").rglob("*.dds")):
+            if (pbr or rel in seen) and not rel.startswith(("textures/actors/character/facegendata/", "textures/terrain/")): seen[rel] = None if pbr else m
+    by = Counter(filter(None, seen.values()))
+    return {"clobbered_files": by.total(), "top_clobberers": [m for m, _ in by.most_common(5)]}
+def holistic_qa(ctx, base_rep=None):
     import modops_models as mm, modops_sort as so, modops_vfs_engine as v
     rep, prof, gated, order = base_rep or {}, Path(ctx.profile_dir), os.environ.get("MODOPS_NO_MODEL_CONFIG") == "1", v.ordered_mods(ctx.profile_dir)
     st = lambda bad, warn=False, known=True, **kw: {"status": "FAIL" if bad else "WARN" if warn else "PASS" if known else "UNKNOWN", **kw}
@@ -886,33 +892,48 @@ def holistic_qa(ctx, base_rep=None):  # 12 QA dimensions; WARN/FAIL asks the dec
     dr, c1, tex, vg = (_read_json(prof / f"modops-{n}.json") or {} for n in ("deleted-records", "c1", "textures", "vfs-guard"))
     gfx, trp, pandora, ui = [], mod(r"\btheo.?s render pipeline\b"), mod(r"^pandora output$"), hit("CORRUPT_SWF", "VANILLA_SWF_REGRESSION", "ORPHAN_PAPER_MAP")
     if trp:
-        ini = next(trp.rglob("TheosRenderPipeline.ini"), None)
-        checks = (("TRP_DLL", any(trp.rglob("*.dll"))), ("TRP_INI_NEURAL", ini and "neuralrenderingenabled" in so._read_low(ini)))
+        ini, usr = (w[1] if (w := winning_file(ctx, order, f"skse/plugins/theosrenderpipeline{x}ini")) else None for x in (".", ".user."))
+        low, usr = (so._read_low(f) if f else "" for f in (ini or next(trp.rglob("TheosRenderPipeline.ini"), None), usr))
+        sharp = re.search(r"(?m)^\s*sharpening\s*=\s*(?:true|1)\b", usr if re.search(r"(?m)^\s*sharpening\s*=", usr) else low)
+        checks = (("TRP_DLL", any(trp.rglob("*.dll"))), ("TRP_INI_NEURAL", "neuralrenderingenabled" in low), ("TRP_DOUBLE_SHARPENING", not sharp))
         gfx = [k for k, ok in (*checks, ("TRP_LANG_ZH_TW", any(trp.rglob("zh-TW.ini")))) if not ok]
+    cs = _read_json(w[1]) if (w := winning_file(ctx, order, "skse/plugins/communityshaders/settingsuser.json")) else None
+    if isinstance(cs, dict) and re.match(r"[2-9]|\d\d", str(cs.get("Version"))):
+        hdr, en = ((_read_json(prof / "modops-hardware-report.json") or {}).get("display") or {}).get("hdr_active"), (cs.get("HDR Display") or {}).get("enableHDR") is True
+        act = "\n" + "\n".join(pl := _safe(lambda: modops.active_plugins_list(prof), ())).casefold() + "\n"
+        wx = any(re.search(r"^(?:(?:azurite|cathedral|obsidian|raid|vivid) weathers|mythical ages|(?:nat(?:-enb)?|wander)\.esp)", p, re.I) for p in pl)
+        gfx += [k for k, on in (("CS_HDR_DISABLED_ON_HDR_DISPLAY", hdr is True and not en), ("CS_HDR_ENABLED_ON_SDR_DISPLAY", hdr is False and en),
+            ("LUX_HDR_ON_SDR_DISPLAY", hdr is False and "\nlux - hdr.esp\n" in act),
+            ("CS_PHYSICAL_SKY_WEATHER_CONFLICT", wx and (cs.get("Disable at Boot") or {}).get("PhysicalSky") is not True)) if on]
+    vf = _safe(lambda: (lambda w: next((x for d in (w.get("evidence") or {}, w) for x in ((d.get("frame_metrics") or {}).get("visual_fidelity"), *((s.get("image") or {}).get("visual_fidelity") for s in reversed(d.get("screenshots") or ()) if isinstance(s, dict))) if isinstance(x, dict)), {}))(_read_json(prof / "modops-worldqa.json")), {})
+    gfx = list(dict.fromkeys([*gfx, *(f for k in ("warnings", "flags") for f in (vf.get(k) or ()) if isinstance(f, str))]))
+    pbr, hair = _safe(lambda: vfs_pbr_clobbers(ctx, order), {"clobbered_files": 0, "top_clobberers": []}), hit("ORPHAN_HAIR_PATCH")
     blockers = (rep.get("ready_to_play") or {}).get("blockers") or ()
     bsa_sk = lambda rel: any(rel in {e["name"].casefold() for e in _safe(lambda q=q: v.bsa_inventory(q), ())}
-                             for _, r in _vfs_roots(ctx) for q in r.glob("*.bsa"))
-    skel = {n: winning_file(ctx, order, rel := f"meshes/actors/character/character assets/{n}.nif") is not None or bsa_sk(rel)
-            for n in ("skeleton", "skeleton_female")}
-    dims = {"mods": st(cap.get("over_capacity") is True, known=cap.get("over_capacity") is not None),
-            "conflicts": st(dr.get("status") == "FAIL", dr.get("status") not in (None, "PASS"), bool(dr)),
-            "graphics": st(c1.get("status") == "FAIL", bool(gfx), bool(c1 or trp), missing=gfx),
-            "patches": st(vg.get("status") == "FAIL" or vg.get("ok") is False,
-                          vg.get("status") == "WARN" or bool(vg.get("offenders") or vg.get("disabled")), bool(vg)),
-            "translation": st(cht.get("finalscan_ok") is False, (cht.get("english_left") or 0) > 0, cht.get("finalscan_ok") is not None),
-            "animations": st(False, bool(hit("FEMALE_ANIM_SHARED_LEAK")) or bool(pandora and not any(pandora.rglob("*.hkx"))), leaks=hit("FEMALE_ANIM_SHARED_LEAK")),
-            "textures": st(tex.get("purple_gate") == "FAIL", known=tex.get("purple_gate") in ("PASS", "FAIL")),
-            "characters": st((kn := bool(order or getattr(ctx, "game", None))) and not skel["skeleton"],
-                             kn and not skel["skeleton_female"], kn or any(skel.values()), **skel),
-            "quests": _safe(lambda: quest_script_audit(ctx)), "audio_ui": st(bool(hit("CORRUPT_SWF")), bool(ui), mods=ui),
-            "saves_stability": st(saves.get("status") == "FAIL" or (crash.get("status") == "DIAGNOSED" and not crash.get("stale")) or "REF_HANDLES_OVER_800K" in blockers,
-                                  "ERROR" in (saves.get("status"), crash.get("status")), bool(saves or crash)),
-            "ai_models": {"status": "OFFLINE_GATED"} if gated else _safe(lambda: st(False, summary=mm.discover_all(extra_ports=True).get("summary")))}
+        for _, r in _vfs_roots(ctx) for q in r.glob("*.bsa"))
+    skel = {n: winning_file(ctx, order, rel := f"{(ca := 'meshes/actors/character/character assets/')}{n}.nif") is not None or bsa_sk(rel)
+        for n in ("skeleton", "skeleton_female")}
+    dims = {"mods": st(cap.get("over_capacity") is True, known=cap.get("over_capacity") is not None, retired_duplicates=hit("LOWER_RES_DUPLICATE", "OBSOLETE_DOWNSCALE_PACK", "SUPERSEDED_BY_UPGRADE_CHAIN")),
+        "conflicts": st(dr.get("status") == "FAIL", dr.get("status") not in (None, "PASS"), bool(dr)),
+        "graphics": st(c1.get("status") == "FAIL", bool(gfx), bool(c1 or trp or gfx), missing=gfx, **({"visual_fidelity": vf} if vf else {})),
+        "patches": st(vg.get("status") == "FAIL" or vg.get("ok") is False,
+            vg.get("status") == "WARN" or bool(vg.get("offenders") or vg.get("disabled")), bool(vg)),
+        "translation": st(cht.get("finalscan_ok") is False, (cht.get("english_left") or 0) > 0, cht.get("finalscan_ok") is not None),
+        "animations": st(False, bool(hit("FEMALE_ANIM_SHARED_LEAK") or pandora and not any(pandora.rglob("*.hkx"))), leaks=hit("FEMALE_ANIM_SHARED_LEAK")),
+        "textures": st(tex.get("purple_gate") == "FAIL", (n := pbr["clobbered_files"]), n or tex.get("purple_gate") in ("PASS", "FAIL"),
+            pbr_clobbered=n, pbr_clobberers=pbr["top_clobberers"]),
+        "characters": st((kn := bool(order or getattr(ctx, "game", None))) and not skel["skeleton"], kn and not skel["skeleton_female"] or hair, kn or any(skel.values()),
+            orphan_hair_patches=hair, high_poly_hair=bool(mod(r"\b(?:vanilla hair remake|high poly vanilla hair)\b")
+            or winning_file(ctx, order, ca + "hair/male/hairmaleimperial1.nif")), **skel),
+        "quests": _safe(lambda: quest_script_audit(ctx)), "audio_ui": st(bool(hit("CORRUPT_SWF")), bool(ui), mods=ui),
+        "saves_stability": st(saves.get("status") == "FAIL" or (crash.get("status") == "DIAGNOSED" and not crash.get("stale")) or "REF_HANDLES_OVER_800K" in blockers,
+        "ERROR" in (saves.get("status"), crash.get("status")), bool(saves or crash)),
+        "ai_models": {"status": "OFFLINE_GATED"} if gated else _safe(lambda: st(False, summary=mm.discover_all(extra_ports=True).get("summary")))}
     bad = {k: d.get("status") for k, d in dims.items() if d.get("status") in ("WARN", "FAIL", "ERROR")}
-    acts = {k: k for k in ("ready", "rebuild_patches", "quarantine_asset", "investigate_quest_or_crash")}
-    q = {"priority_action": {"type": "choice", "instructions": "Next step for this Skyrim modlist?", "criteria": acts},
-         "safe_to_launch": {"type": "noul", "instructions": "Safe to launch Skyrim now?"}}
-    res = _safe(lambda: mm.decide(bad, q, auto_start=False, timeout=3.0)) if bad and not gated else {}
+    d_state = {**bad, "pbr_clobbered": pbr["clobbered_files"], "gfx_issues": ",".join(gfx[:6]), "english_left": cht.get("english_left") or 0, "retired_dups": len(dims["mods"]["retired_duplicates"])}
+    q = {"priority_action": {"type": "choice", "instructions": "Next step for this Skyrim modlist?", "criteria": {k: k for k in ("ready", "rebuild_patches", "quarantine_asset", "investigate_quest_or_crash")}},
+        "safe_to_launch": {"type": "noul", "instructions": "Safe to launch Skyrim now?"}}
+    res = _safe(lambda: mm.decide(d_state, q, auto_start=False, timeout=3.0)) if bad and not gated else {}
     return {"dimensions": dims, "decision_arbitration": {"status": "DECIDED", "answers": res["answers"]} if res.get("ok") else {"status": "SKIPPED", "reason": res.get("reason")}}
 def doctor_lines(rep):
     os_rep, cht, cap, ref = rep["os"], rep["cht"], rep["capacity"], rep["ref_handles"]
@@ -922,15 +943,15 @@ def doctor_lines(rep):
     verdict = "YES" if (play := rep.get("ready_to_play") or {}).get("ready") else f"NO {play.get('blockers')}" + (f" stale {s}" if (s := rep.get("stale_evidence")) else "")
     stale = " [stale]" if crash.get("stale") else ""
     return [f"[doctor] ready to play: {verdict}; OS/GPU: {os_rep.get('summary') or os_rep.get('error')}",
-            f"[doctor] plugins: {cap['full']} full / {cap['light']} light (limits {cap['limit_full']}/{cap['limit_light']}), over {cap['over_capacity']}",
-            f"[doctor] RefHandles: {ref['spec_count']} < {ref['spec_threshold']}; verified tier {rep['tiers']['effective_verified_max']}",
-            f"[doctor] BSArch: {rep['bsarch']['status']}; mirrors: {rep['mirrors']}",
-            f"[doctor] CHT: done {cht['done']}, finalscan ok {cht['finalscan_ok']}, english_left {cht['english_left']}",
-            f"[doctor] DESC.ini: {desc.get('files')} files, {desc.get('english_left')} English rows ({desc.get('unique_english')} unique)",
-            f"[doctor] rule logs: {e4_text}{first}",
-            f"[doctor] saves: {saves.get('status')} ({len(saves.get('saves') or ())} checked)",
-            f"[doctor] crash: {crash.get('status')}{stale} {crash.get('module') or ''} {[h['code'] for h in crash.get('hints') or ()]}"]
-ESL_LIMITS = {True: (range(1, 0x1000), 4095), False: (range(0x800, 0x1000), 2048)}  # HEDR >= 1.71 (SE 1.6.1130+) also opens 0x001-0x7FF
+        f"[doctor] plugins: {cap['full']} full / {cap['light']} light (limits {cap['limit_full']}/{cap['limit_light']}), over {cap['over_capacity']}",
+        f"[doctor] RefHandles: {ref['spec_count']} < {ref['spec_threshold']}; verified tier {rep['tiers']['effective_verified_max']}",
+        f"[doctor] BSArch: {rep['bsarch']['status']}; mirrors: {rep['mirrors']}",
+        f"[doctor] CHT: done {cht['done']}, finalscan ok {cht['finalscan_ok']}, english_left {cht['english_left']}",
+        f"[doctor] DESC.ini: {desc.get('files')} files, {desc.get('english_left')} English rows ({desc.get('unique_english')} unique)",
+        f"[doctor] rule logs: {e4_text}{first}",
+        f"[doctor] saves: {saves.get('status')} ({len(saves.get('saves') or ())} checked)",
+        f"[doctor] crash: {crash.get('status')}{stale} {crash.get('module') or ''} {[h['code'] for h in crash.get('hints') or ()]}"]
+ESL_LIMITS = {True: (range(1, 0x1000), 4095), False: (range(0x800, 0x1000), 2048)}  # HEDR>=1.71 opens 0x001-0x7FF
 _FACEGEN = ("meshes/actors/character/facegendata/facegeom", "textures/actors/character/facegendata/facetint")
 def _coupled_path(rel):
     p = rel.split("/")
@@ -958,20 +979,20 @@ def _formid_coupled(roots):
                 for m in re.finditer(r"~\s*([^|~\r\n,]+?\.es[pml])\b", q.read_text(encoding="utf-8-sig", errors="replace"), re.I): add(m[1].strip(), "FORMID_CONFIG_REFERENCE")
             elif low.endswith(".bsa"):
                 try: names = [e["name"].casefold() for e in bsa_inventory(q)]
-                except (OSError, ValueError, struct.error): add(q.stem.split(" - ")[0] + ".esp", "BSA_UNREADABLE")  # Foo - Textures.bsa serves Foo.esp
+                except (OSError, ValueError, struct.error): add(q.stem.split(" - ")[0] + ".esp", "BSA_UNREADABLE")
                 else:
                     for k in filter(None, map(_coupled_path, names)): add(*k)
         for rel, q in files.items():
             if (k := _coupled_path(rel)): add(*k)
             elif rel.endswith(".pex") or rel.startswith("skse/plugins/"):
-                with contextlib.suppress(OSError, ValueError, struct.error):  # a script the game cannot load references nothing
+                with contextlib.suppress(OSError, ValueError, struct.error):
                     for name in soft_dependencies({rel: q.read_bytes()}): add(name, "SCRIPT_OR_SKSE_REFERENCE")
     return hit
 def audit_esl_compact_candidates(ctx, *, limit=50):
     from modops_shared import active_plugins_list
     from modops_vfs_engine import BASE_PLUGINS, ESL_FLAG, iter_records, read_tes4
     skip, heads, rows, errors, where, bad_read = {p.casefold() for p in BASE_PLUGINS}, {}, [], [], {}, (OSError, ValueError, struct.error, zlib.error)
-    for mod, root in (roots := _vfs_roots(ctx)):  # one listing per root; the last provider wins
+    for mod, root in (roots := _vfs_roots(ctx)):
         where.update({p.name.casefold(): (mod, p) for p in root.iterdir() if p.suffix.casefold() in (".esp", ".esm", ".esl") and p.is_file() and not p.is_symlink()})
     active = {n.casefold(): n for n in active_plugins_list(ctx.profile_dir)}
     for low, (mod, path) in where.items():
@@ -980,7 +1001,7 @@ def audit_esl_compact_candidates(ctx, *, limit=50):
         except bad_read as exc:
             if low in active: errors.append({"plugin": active[low], "error": str(exc)[:160]})
     deps, coupled, blind = {m.casefold() for _, h in heads.values() for m in h["masters"]}, _formid_coupled([r for _, r in roots]), bool(errors)
-    for low, name in ((k, n) for k, n in active.items() if k in heads):  # blind: an unreadable active plugin may depend on any candidate
+    for low, name in ((k, n) for k, n in active.items() if k in heads):
         (mod, path), h = heads[low]
         if not low.endswith(".esp") or low in skip or h["flags"] & ESL_FLAG: continue
         new, cellw, own, cc = [], False, len(h["masters"]), re.match(r"cc[a-z]{3}sse\d{3}-", low)
@@ -988,21 +1009,21 @@ def audit_esl_compact_candidates(ctx, *, limit=50):
         try:
             with path.open("rb") as f:
                 for _pos, kind, _fl, fid, _end, _dial in () if cc else iter_records(f, os.fstat(f.fileno()).st_size, h["start"]):
-                    if (fid >> 24) >= own:  # a master-less plugin owns FormID 0x00000000 too
+                    if (fid >> 24) >= own:
                         new.append(fid & 0xFFFFFF)
                         cellw |= kind in (b"CELL", b"WRLD")
-                        if len(new) > max_new: break  # bounded: already over the ESL limit
+                        if len(new) > max_new: break
         except bad_read as exc:
             errors.append({"plugin": name, "error": str(exc)[:160]})
             continue
-        direct = all(i in ids for i in new) and len(set(new)) == len(new)  # two masters' 0x800 would collide as FE xxx 800
+        direct = all(i in ids for i in new) and len(set(new)) == len(new)  # two masters' 0x800 collide
         why = ("CREATION_CLUB" if cc else f"RECORD_COUNT_OVER_{max_new}" if len(new) > max_new else "NEW_CELL_OR_WRLD" if cellw else None if direct
-               else coupled.get(low) or ("IS_MASTER_FOR_OTHERS" if low in deps else "DEPENDENCY_SCAN_INCOMPLETE" if blind else None))
+            else coupled.get(low) or ("IS_MASTER_FOR_OTHERS" if low in deps else "DEPENDENCY_SCAN_INCOMPLETE" if blind else None))
         rows.append({"plugin": name, "mod": mod, "new_records": len(new), "verdict": "ineligible" if why else "direct_esl_safe" if direct else "compactable_esl",
-                     **({"ineligible_reason": why} if why else {}), **({"new_records_capped": True} if len(new) > max_new else {})})
+            **({"ineligible_reason": why} if why else {}), **({"new_records_capped": True} if len(new) > max_new else {})})
     pick = lambda v: [r["plugin"] for r in rows if r["verdict"] == v]
     direct, comp, bad = pick("direct_esl_safe"), pick("compactable_esl"), [r for r in rows if "ineligible_reason" in r]
     light = sum(k.endswith(".esl") or k in heads and bool(heads[k][1]["flags"] & ESL_FLAG) for k in active)
     return {"schema": "modops.esl-audit.v1", "read_only": True, "full_active": len(rows), "light_active": light, "direct_esl_safe": len(direct), "compactable_esl": len(comp),
-            "potential_slots_freed": len(direct) + len(comp), "ineligible": len(bad), "reasons": dict(Counter(r["ineligible_reason"] for r in bad)),
-            "direct": direct[:limit], "compactable": comp[:limit], "ineligible_rows": bad[:limit], "errors": errors[:limit]}
+        "potential_slots_freed": len(direct) + len(comp), "ineligible": len(bad), "reasons": dict(Counter(r["ineligible_reason"] for r in bad)),
+        "direct": direct[:limit], "compactable": comp[:limit], "ineligible_rows": bad[:limit], "errors": errors[:limit]}

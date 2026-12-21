@@ -384,6 +384,17 @@
         {"id": "alla-25395", "modid": 25395, "name": "Automated Leveled List Addition", "quality_tier": 1, "save_safe": true},
         {"id": "skypatcher-106659", "modid": 106659, "name": "SkyPatcher", "quality_tier": 3, "supersedes": ["alla-25395"], "dll": true, "runtimes": ["1.5.97", "1.6.1170", "1.7.104"], "save_safe": true}
       ]
+    },
+    {
+      "slot_id": "vanilla-hair-replacer",
+      "category": "6 NPC and creature appearance, AI, behaviour",
+      "nexus_category": "Hair and Face",
+      "search_terms": ["Vanilla hair remake"],
+      "save_safe_default": true,
+      "known_candidates": [
+        {"id": "salt-wind-45147", "modid": 45147, "name": "Vanilla hair - Salt and Wind", "quality_tier": 1, "save_safe": true},
+        {"id": "vhr-smp-63979", "modid": 63979, "name": "Vanilla hair remake", "quality_tier": 3, "supersedes": ["salt-wind-45147"], "esl": true, "plugins": ["Vanilla hair remake SMP.esp"], "save_safe": true}
+      ]
     }
   ],
   "tier_expansion_categories": [
@@ -520,7 +531,34 @@
     "113445": "External XTTS Mantella API server",
     "57212": "Orphan RDO Update-and-MCM Legacy Settings Loader overwrites RDO Final rdo_mcmconfig.pex without base 44601, causing 14 Papyrus None errors and raw $RDOStartingUpMsg HUD keys",
     "3182": "Run 10 SUPERSEDED: Auto Unequip Shield to Back - Backshields SE replaced by Immersive Equipment Displays",
-    "14505": "Run 10 SUPERSEDED: legacy backshield/dual sheath superseded by Immersive Equipment Displays"
+    "14505": "Run 10 SUPERSEDED: legacy backshield/dual sheath superseded by Immersive Equipment Displays",
+    "64132": "QUALITY_FIRST_POTATO_STRIPPER: Remove Landscape Vertex Color strips terrain AO and vertex blending",
+    "5679": "QUALITY_FIRST_POTATO_STRIPPER: Remove Clouds deletes sky cloud layers",
+    "38196": "QUALITY_FIRST_POTATO_STRIPPER: Remove Dust Fog Smoke Mist Glow strips volumetric atmosphere and glow",
+    "7787": "QUALITY_FIRST_POTATO_STRIPPER: Skyrim Performance - More FPS strips clutter and degrades INI fidelity",
+    "18437": "QUALITY_FIRST_POTATO_STRIPPER: Remove Useless Plants strips ground flora",
+    "8733": "QUALITY_FIRST_POTATO_STRIPPER: Remove Small Rocks strips ground detail",
+    "8734": "QUALITY_FIRST_POTATO_STRIPPER: Remove Underwater Grass strips underwater flora",
+    "3168": "QUALITY_FIRST_POTATO_STRIPPER: Pebbles and Underwater Grass Remover strips ground and water detail",
+    "21615": "QUALITY_FIRST_POTATO_STRIPPER: Ugly Wind-and-Snow Effect Remover strips weather particles",
+    "38358": "QUALITY_FIRST_POTATO_STRIPPER: Remove Blurry Snowflakes strips snow particles",
+    "4298": "QUALITY_FIRST_POTATO_STRIPPER: Interior Floating Fog Remover strips interior atmosphere",
+    "76924": "QUALITY_FIRST_POTATO_STRIPPER: Remove All Ugly Dead Shrubs and Thickets strips flora",
+    "112540": "QUALITY_FIRST_POTATO_STRIPPER: Excessive Shrubs Removed strips landscape shrubs",
+    "89992": "QUALITY_FIRST_POTATO_CONFIG: Faster HDT-SMP - Ultra Performance Config degrades cloth and hair physics",
+    "2477": "QUALITY_FIRST_SUPERSEDED: Frame Rate Stutter Fix - Steady FPS fights CS 2.0.6 and Display Tweaks",
+    "151035": "LIGHTING_CONFLICT: Skyrim is Luminous - SkyPatcher conflicts with Lux interior lighting overhaul",
+    "103052": "LIGHTING_CONFLICT: DALC Fix KreatE Preset conflicts with Lux CS 2.6.0 and Community Shaders IBL",
+    "187914": "LIGHTING_CONFLICT: Interior DALC Fix conflicts with Lux CS 2.6.0 and Community Shaders IBL",
+    "83757": "LIGHTING_CONFLICT: KreatE legacy preset tool superseded by Community Shaders 2.0.6 Scene Manager",
+    "144637": "REDUNDANT_INI: DisplayTweaks settings for Frame Generation shadows hardware-tuned SSEDisplayTweaks_Custom.ini",
+    "37890": "OBSOLETE_PRE_PBR: HD Vanilla Tree Bark - ESRGAN AI Upscale superseded by Tomato's PBR Vanilla Trees",
+    "1782": "OBSOLETE_PRE_PBR: SSE Texture Pack - Osmodius superseded by Skyrim 202X and Vanilla PBR AIO",
+    "21423": "OBSOLETE_PRE_PBR: Noble Skyrim Mod HD-2K superseded by Vanilla PBR AIO and TruePBR overhauls",
+    "21034": "OBSOLETE_PRE_PBR: SMIM - Noble Skyrim Patch orphaned after Noble Skyrim retirement",
+    "5488": "OBSOLETE_PRE_PBR: Vivid Landscapes - All in One superseded by Complex Parallax and TruePBR",
+    "23419": "SUPERSEDED_AUDIO: Bow Before The Dead Legacy Edition superseded by Enigma Remaster",
+    "23420": "SUPERSEDED_AUDIO: Falmer Sounds Legacy Edition superseded by Falmer Sounds Remaster"
   },
   "blocked_names": {
     "Map Marker Framework": "2.2.2 hook CTD",
@@ -566,6 +604,8 @@
     "^SCAR AE Support\\b",
     "\\b(?:FWMF|Flat World Map Framework|Paper Maps?)\\b",
     "\\bQD Inventory\\b",
-    "\\bMantella\\b"
+    "\\bMantella\\b",
+    "^Remove (?:Landscape Vertex Color|Clouds|Dust Fog Smoke|Useless Plants|Small Rocks|Underwater Grass|Blurry Snowflakes|All Ugly Dead Shrubs)\\b",
+    "^(?:Skyrim Performance - More FPS|Interior Floating Fog Remover|Ugly Wind-and-Snow Effect Remover|Pebbles and Underwater Grass Remover|Faster HDT-SMP - Ultra Performance Config|Skyrim is Luminous|DALC Fix KreatE|Interior DALC Fix)\\b"
   ]
 }

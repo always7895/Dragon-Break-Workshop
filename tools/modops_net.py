@@ -1,10 +1,4 @@
-"""G-2 sole network gateway (modops_net): every toolkit fetch goes through here.
-
-Remote fetches are HTTPS to an exact hostname allowlist or a dotted host suffix (no userinfo,
-no raw IP, port 443 only); artifacts carry a SHA-256 (or Nexus MD5) pin, API JSON does not. Loopback calls (MO2 bridge, ComfyUI) are http to
-127.0.0.1 / ::1 only. Every opener drops system proxies (ProxyHandler({})); redirects are
-refused or revalidated against the allowlist, and auth headers never cross hosts.
-"""
+"""Pinned HTTPS/loopback network gateway with proxy-free redirects."""
 import hashlib, ipaddress, json, os, re, ssl, urllib.parse, urllib.request
 HEX64, HEX32 = re.compile(r"[0-9a-f]{64}"), re.compile(r"[0-9a-f]{32}")
 LOOPBACK = ("127.0.0.1", "::1")
@@ -18,7 +12,6 @@ def _is_ip(host):
     except ValueError: return False
     return True
 def check_url(url, hosts, *, loopback=False, host_suffixes=()):
-    """Split url, or raise NetRefused before any socket is opened."""
     try:
         u = urllib.parse.urlsplit(str(url))
         port = u.port
@@ -39,7 +32,6 @@ def require_pin(sha256):
     if not HEX64.fullmatch(value.lower()): raise NetRefused("UNPINNED_ARTIFACT_BLOCKED", repr(sha256))
     return value.lower()
 class Redirects(urllib.request.HTTPRedirectHandler):
-    """limit 0 refuses every redirect; otherwise each hop is re-checked like the first URL."""
     def __init__(self, hosts, limit=MAX_REDIRECTS, suffixes=()): self.hosts, self.max_redirections, self.suffixes = frozenset(hosts), limit, tuple(suffixes)
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         if not self.max_redirections: raise NetRefused("REDIRECT_REFUSED", newurl)
@@ -56,7 +48,6 @@ def _read(opener, req, timeout, max_bytes):
     if len(data) > max_bytes: raise NetRefused("RESPONSE_TOO_LARGE", str(max_bytes))
     return data
 def fetch(url, *, sha256, hosts, headers=None, opener=None, timeout=TIMEOUT, max_bytes=MAX_BYTES, redirects=MAX_REDIRECTS):
-    """Pinned artifact bytes; the pin is checked before the URL and after the body."""
     pin = require_pin(sha256)
     check_url(url, hosts)
     req = urllib.request.Request(url, headers=dict(headers or {}))
@@ -64,12 +55,10 @@ def fetch(url, *, sha256, hosts, headers=None, opener=None, timeout=TIMEOUT, max
     if hashlib.sha256(data).hexdigest() != pin: raise NetRefused("HASH_MISMATCH", url)
     return data
 def loopback_get(url, *, opener=None, timeout=5, max_bytes=1 << 20):
-    """Local services only; proxies are never consulted, so 127.0.0.1 cannot be relayed."""
     check_url(url, (), loopback=True)
     op = opener or build_opener((), redirects=0)
     return _read(op, urllib.request.Request(url), timeout, max_bytes)
 def fetch_to_file(url, dest, *, hosts, sha256=None, md5=None, host_suffixes=(), headers=None, opener=None, timeout=TIMEOUT, max_bytes=MAX_BYTES, redirects=MAX_REDIRECTS):
-    """Stream a pinned artifact to dest in CHUNK pieces (never whole in RAM); exactly one of sha256 / md5 pins it. The body lands in a .part file and replaces dest only on a match."""
     if (sha256 is None) == (md5 is None): raise NetRefused("UNPINNED_ARTIFACT_BLOCKED", "one of sha256 or md5")
     pin = require_pin(sha256) if md5 is None else str(md5).lower()
     if not (HEX64 if md5 is None else HEX32).fullmatch(pin): raise NetRefused("UNPINNED_ARTIFACT_BLOCKED", repr(md5))
@@ -91,12 +80,10 @@ def fetch_to_file(url, dest, *, hosts, sha256=None, md5=None, host_suffixes=(), 
         if os.path.exists(part): os.remove(part)
     return pin
 def fetch_json(url, *, hosts, headers=None, data=None, opener=None, timeout=TIMEOUT, max_bytes=MAX_JSON, redirects=0):
-    """Unpinned API JSON (metadata only, never an artifact); redirects are refused by default."""
     check_url(url, hosts)
     req = urllib.request.Request(url, data=data, headers=dict(headers or {}))
     return json.loads(_read(opener or build_opener(hosts, redirects=redirects), req, timeout, max_bytes))
 def loopback_post(url, data, *, headers=None, opener=None, timeout=5, max_bytes=1 << 20):
-    """POST bytes to a 127.0.0.1 / ::1 service; same proxy-free, hop-free opener as GET."""
     check_url(url, (), loopback=True)
     req = urllib.request.Request(url, data=data, headers=dict(headers or {}), method="POST")
     return _read(opener or build_opener((), redirects=0), req, timeout, max_bytes)

@@ -32,7 +32,7 @@ from modops_mcm import restore_overwrite_adoptions
 from modops_overwrite import QUARANTINE_MOD as stale_overwrite_mod
 from modops_refcount import _index_locations
 from modops_size import _meta_archive, describe_go_resize, future_size_entries, parse_size, smoke_names
-from modops_sort import sort_mod_priority, sort_plugin_order
+from modops_sort import quality_vfs_rank, sort_mod_priority, sort_plugin_order
 from modops_stability import _installed_version, grass_apply_policy, GrassSafetyError, plugin_light_inventory, plugin_light_path
 from modops_synthesis import _tree, RECEIPT
 from modops_textures import pgpatcher_purple_signature
@@ -1579,10 +1579,28 @@ def ensure_skse(ctx: Context):
                 (dest := mod / "Scripts" / script.relative_to(scripts)).parent.mkdir(parents=True, exist_ok=True)
                 changed += _root_copy(script, dest)
     return _log_ret("[skse] official loader and scripts copied (snapshot covers root replacements)", True) if changed else False
-def sort_mods(entries):
+def sort_mods(entries, mo2_dir=None):
     mods = [x["name"] for x in entries]
-    selected = {n.casefold(): n for n in mods}
-    return sort_mod_priority(mods, {e["name"]: list(dict.fromkeys(selected[d.casefold()] for k in ("dependencies", "requires", "patch_for") for d in e.get(k, []) if d.casefold() in selected)) for e in entries}, [], sealed_rules=[], name_key=str.casefold)
+    selected, rank = {n.casefold(): n for n in mods}, {e["name"]: quality_vfs_rank(e["name"], e, Path(mo2_dir) / "mods" / e["name"] if mo2_dir else None) for e in entries}
+    def deps(keys, before):
+        out = {e["name"]: [selected[d.casefold()] for k in keys for d in (e.get(k) or ()) if d.casefold() in selected and selected[d.casefold()] != e["name"]] for e in entries}
+        for e in entries if before else ():
+            for b in (e.get("before") or ()):
+                if b.casefold() in selected and selected[b.casefold()] != e["name"]: out[selected[b.casefold()]].append(e["name"])
+        return {n: list(dict.fromkeys(v)) for n, v in out.items()}
+    order = lambda d: sort_mod_priority(mods, d, [], sealed_rules=[], name_key=str.casefold, rank=rank)
+    try: return order(deps(("dependencies", "requires", "patch_for", "after"), True))
+    except ValueError: hard, soft = deps(("dependencies", "requires", "patch_for"), False), deps(("after",), True)
+    def needs(a, b):  # a transitively depends on b through the kept edges
+        seen, todo = {a}, [a]
+        while todo:
+            if (x := todo.pop()) == b: return True
+            todo.extend(y for y in hard[x] if y not in seen and not seen.add(y))
+        return False
+    for n, ps in soft.items():  # a soft after/before cycle drops only the edges that would close it
+        hard[n].extend(p for p in ps if p not in hard[n] and not needs(p, n))
+    try: return order(hard)
+    except ValueError: return sorted(mods, key=rank.get)  # hard dependency cycle
 def plugin_masters(path: Path):
     try:
         with path.open("rb") as f:
@@ -1612,7 +1630,7 @@ def sort_plugins(ctx: Context, entries, mod_order=None, previous=None):
     by_name = {e["name"].casefold(): e for e in entries}
     selected = [by_name[n.casefold()]["name"] for n in (mod_order or ()) if n.casefold() in by_name]
     present = {n.casefold() for n in selected}
-    sorted_mod_names = selected + [n for n in sort_mods(entries) if n.casefold() not in present]
+    sorted_mod_names = selected + [n for n in sort_mods(entries, ctx.mo2) if n.casefold() not in present]
     priority = {n: i for i, n in enumerate(sorted_mod_names)}
     rows = observed_plugins(ctx, (low_first := [by_name[n.casefold()] for n in reversed(sorted_mod_names)]))
     masters, previous_pos = {k: [m.casefold() for m in plugin_masters(f) if m.casefold() in rows] for k, (_, f, _) in rows.items()}, {}
@@ -1748,7 +1766,7 @@ def write_profile(ctx: Context, entries, *, keep_plugin_order=False):
     from modops_sort import category_counts, cht_new_unsafe_winners, cht_safe_priority, entry_category, pgpatcher_priority, repair_lowest_priority, vfs_ui_map_guard
     ctx.profile_dir.mkdir(parents=True, exist_ok=True)
     if not (ctx.profile_dir / "settings.ini").exists(): write_text(ctx.profile_dir / "settings.ini", "[General]\nLocalSettings=true\nLocalSaves=true\n")
-    available = [n for n in sort_mods(entries) if (ctx.mo2 / "mods" / n).is_dir()]
+    available = [n for n in sort_mods(entries, ctx.mo2) if (ctx.mo2 / "mods" / n).is_dir()]
     has_key = lambda k: k.casefold() in {n.casefold() for n in available}
     def ensure_mod(mod_name, *, front=False, pos=None):
         if not has_key(mod_name): available.insert(0 if front else len(available) if pos is None else pos, mod_name)
@@ -1859,6 +1877,7 @@ def write_profile(ctx: Context, entries, *, keep_plugin_order=False):
     off, synthesis_keys = {p.casefold() for e in actual_entries for p in e.get("disabled_plugins", [])}, {p.casefold() for p in synthesis_entry["plugins"]} if synthesis_entry else set()
     off.update(item.casefold() for line in old_plugin_rows if (item := line.strip()) and not item.startswith(("#", "*")) and item.casefold() in synthesis_keys)
     if synthesis_name and synthesis_name in disabled: off.update(synthesis_keys)
+    if ((read_json_or(ctx.profile_dir / "modops-hardware-report.json", {}) or {}).get("display") or {}).get("hdr_active") is False: off.add("lux - hdr.esp")  # proven SDR display
     ff_keys = set()
     if ff_owned and ff_name and ff_name.casefold() in enabled_names:
         append_actual({"name": ff_name, "kind": "generated"})
@@ -2894,9 +2913,12 @@ def detect_updates(ctx: Context, entries, *, nexus_lookup=None, github_lookup=No
                 elif version_newer((latest := github_lookup(e["repo"])), versions[e["name"]]): found.append({"name": e["name"], "source": "github", "installed": versions[e["name"]], "available": latest, "tag": latest, "entry": e})
             except (ModopsError, KeyError, TypeError, ValueError) as exc: print(f"[update] {e['name']}: metadata unavailable ({type(exc).__name__})")
         if found: rows.append(found[-1] if len(found) == 2 and version_newer(found[1]["available"], found[0]["available"]) else found[0])
-    for label, repo, installed in [("7-Zip", "ip7z/7zip", SEVEN_ZIP["version"]), ("Pandora", PANDORA_REPO, PANDORA_TAG), ("MO2", "ModOrganizer2/modorganizer", "installed"), ("SKSE", "ianpatt/skse64", "2.3.1")]:
-        try: rows.append({"name": label, "source": "tool", "installed": installed, "available": (latest := github_lookup(repo)), "update": version_newer(latest, installed)})
-        except (ModopsError, TypeError): rows.append({"name": label, "source": "tool", "installed": installed, "available": "unknown"})
+    pin, mo2 = lambda k: toolpins.TOOL_PINS[k]["version"], read_json(ROOT / "config" / "bootstrap-lock.json")["artifacts"]["mo2"]["version"]
+    for label, repo, installed in [("7-Zip", "ip7z/7zip", SEVEN_ZIP["version"]), ("Pandora", PANDORA_REPO, PANDORA_TAG), ("MO2", "ModOrganizer2/modorganizer", mo2), ("SKSE", "ianpatt/skse64", "2.3.1"),
+                                   ("LOOT", "loot/loot", pin("loot")), ("xEdit", "TES5Edit/TES5Edit", pin("xedit")), ("PGPatcher", "hakasapl/PGPatcher", pin("pgpatcher")),
+                                   ("FasterNGIO", "panthuncia/FasterNGIO", pin("fasterngio")), ("BodySlide", "ousnius/BodySlide-and-Outfit-Studio", pin("bodyslide")), ("Synthesis", "Mutagen-Modding/Synthesis", "0.36.6")]:
+        try: rows.append((row := {"name": label, "source": "tool", "repo": repo, "installed": installed, "available": "unknown"}) | {"available": (latest := github_lookup(repo)), "update": version_newer(latest, installed)})
+        except (ModopsError, KeyError, TypeError, ValueError): rows.append(row)
     return rows
 def initialize_go_profile_marker(ctx: Context):
     if ctx.dry: return
@@ -5013,8 +5035,11 @@ def run_update(args):
     modops_lean.run(ctx, entries=entries)
     import modops_size as size, modops_sources
     if (tier := size.profile_size(ctx) or 0) > size.VERIFIED_MAX and (vac := tier - len(entries)) > 0: modops_sources.curate_tier_batch(ctx, tier, target_count=min(vac, 500), apply=bool(args.apply))
-    observations = detect_updates(ctx, entries)
+    observations = [] if getattr(args, "mirrors_only", False) else detect_updates(ctx, entries)
     for item in observations: print(f"{item['name']}: {item['installed']} -> {item['available']}{' (new)' if item.get('update', item['source'] != 'tool') else ''}")
+    if getattr(args, "include_tools", False):  # tool pins are bumped by hand after review, never auto-applied
+        write_json(ctx.mo2 / "modops" / "tool-updates.json", {"checked": now(), "updates": (tu := [x for x in observations or detect_updates(ctx, []) if x["source"] == "tool" and x.get("update")])})
+        print("[update] tool updates available: " + ", ".join(f"{x['name']} {x['installed']} -> {x['available']}" for x in tu) if tu else "[update] all pinned tools up to date")
     changes = [x for x in observations if x["source"] in ("github", "nexus")]
     for m in [m for m in modops_sources.check_mirror_updates(entries) if m["name"] not in {c["name"] for c in changes}]:  # zero Nexus calls; Nexus ids stay the fallback
         print(f"[update] {m['name']}: {m['installed']} -> {m['available']} via verified non-Nexus mirror {m['mirror'].get('platform') or m['mirror']['url']}")
@@ -5056,6 +5081,7 @@ def run_update(args):
         stamps = {e["name"].casefold(): e["file_date_epoch"] for e in entries if e.get("file_date_epoch")}  # upload times seen by this check
         raw["entries"] = [repl.get(k := e["name"].casefold(), {**e, **({"file_date_epoch": stamps[k]} if k in stamps else {})}) for e in raw["entries"]]
         _backup_write_catalogue(ctx.catalogue, raw)
+        evict_rows(ctx, read_catalogue(ctx))
     except Exception:
         print("[update] failure; rolling back snapshot")
         restore(snap)
@@ -5679,7 +5705,7 @@ def main(argv=None):
             sub.add_argument("--qa-save")
             sub.add_argument("--soak-minutes", type=int, default=None)
             flags(sub.add_mutually_exclusive_group(), "--save-check", "--no-save-check")
-        elif command == "update": flags(sub, "--apply")
+        elif command == "update": flags(sub, "--apply", "--mirrors-only", "--include-tools")
         elif command in ("conflicts", "capacity", "skse-scan", "compat"): flags(sub, "--fix")
         elif command == "tune":
             sub.add_argument("--fps", type=int, default=None)

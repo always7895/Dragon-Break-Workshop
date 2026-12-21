@@ -1,8 +1,8 @@
 import contextlib, io, json, unittest
 from pathlib import Path
 from unittest import mock
-import modops_stability
 from fixture import FakeMO2, modops
+import modops_stability
 from modops_stability import tune
 class TuneSmoke(FakeMO2, unittest.TestCase):
     def setUp(self):
@@ -358,3 +358,115 @@ class TuneSmoke(FakeMO2, unittest.TestCase):
         (self.ctx.profile_dir / "modops-c1.json").write_text(json.dumps({"winner": None}), encoding="utf-8")
         tune(self.ctx, hardware=self.hardware)
         self.assertTrue("iShadowMapResolution = 4096" in (self.ctx.profile_dir / "SkyrimPrefs.ini").read_text(encoding="utf-8") and json.loads(self.cs.read_text(encoding="utf-8"))["Upscaling"]["frameGenerationMode"] == 1)
+    def cs206(self, display, plugins="*Skyrim.esm\n*Azurite Weathers III.esp\n", trp=True):
+        data = json.loads(self.cs.read_text(encoding="utf-8"))
+        data["Version"] = "2-0-6-0"
+        self.cs.write_text(json.dumps(data, indent=1), encoding="utf-8")
+        (self.ctx.profile_dir / "modops-hardware-report.json").write_text(json.dumps({"display": display}), encoding="utf-8")
+        modops.write_text(self.ctx.profile_dir / "plugins.txt", plugins)
+        if trp: self.add_mod("TRP", {"TheosRenderPipeline.dll": b"fixture", "TheosRenderPipeline.ini": "[FrameGeneration]\nEnabled=false\n"})
+    def test_cs206_native_hdr10_weather_and_trp_deconflict(self):
+        self.cs206({"hdr_active": True, "peak_nits": 1037.5, "sdr_white_nits": 480.0})
+        with mock.patch("modops_hardware.read_autohdr", return_value=False), mock.patch("modops_hardware.apply_os_optimization") as heal:
+            tune(self.ctx, hardware=self.hardware)
+            cs = json.loads(self.cs.read_text(encoding="utf-8"))
+            self.assertEqual({"dontShowHDRWarning": True, "enableHDR": True, "hdrAutoDetected": True, "hdrPaperWhite": 203, "hdrPeakNits": 1038, "hdrUIBrightness": 1.0}, cs["HDR Display"])
+            self.assertEqual((True, True, True), tuple(cs["Disable at Boot"][k] for k in ("Effects11", "PhysicalSky", "PostProcessing")))
+            self.assertEqual({"activePackId": "", "baselinePackIds": ["Theos Render Pipeline"], "defaultPacksSeen": ["Default Physical Sky", "Default Post Processing"]}, cs["Presets"])
+            self.assertIn("bUse64bitsHDRRenderTarget = 1", (self.ctx.profile_dir / "SkyrimPrefs.ini").read_text(encoding="utf-8"))
+            self.assertEqual({"status": "PASS", "differences": []}, modops_stability.readback(self.ctx, hardware=self.hardware))
+            self.assertIsNone(tune(self.ctx, hardware=self.hardware)["snapshot"])
+            heal.assert_not_called()
+    def test_cs206_sdr_monitor_without_weather_or_trp(self):
+        self.cs206({"hdr_active": False, "peak_nits": 80.0}, plugins="*Skyrim.esm\nAzurite Weathers III.esp\n", trp=False)  # inactive weather row
+        tune(self.ctx, hardware=self.hardware)
+        cs = json.loads(self.cs.read_text(encoding="utf-8"))
+        self.assertEqual(({"enableHDR": False}, False, True), (cs["HDR Display"], "Presets" in cs, cs["Disable at Boot"]["Effects11"]))
+        self.assertFalse({"PhysicalSky", "PostProcessing"} & set(cs["Disable at Boot"]))
+        self.assertEqual("PASS", modops_stability.readback(self.ctx, hardware=self.hardware)["status"])
+        self.cs.write_text(json.dumps(dict(cs, Presets={"baselinePackIds": ["My Pack"]})), encoding="utf-8")
+        self.add_mod("TRP", {"TheosRenderPipeline.dll": b"fixture"})
+        self.assertEqual([["My Pack", "Theos Render Pipeline"]], [c["new"] for c in tune(self.ctx, dry_run=True, hardware=self.hardware)["changes"] if c["key"] == "baselinePackIds"])
+        self.cs.write_text(json.dumps(dict(cs, Version="1-9-1-0")), encoding="utf-8")  # CS v1: no HDR Display write
+        self.assertFalse([c for c in tune(self.ctx, dry_run=True, hardware=self.hardware)["changes"] if c["section"] == "HDR Display"])
+    def test_cs206_autohdr_self_heal_only_on_apply(self):
+        import modops_hardware as hw
+        key, exe = hw.AUTOHDR_KEY, str(self.game / "SkyrimSE.exe")
+        reg = {exe.casefold(): "SwapEffectUpgradeEnable=1;AutoHDREnable=1;"}
+        read = lambda hive, k, n: reg.get(n.casefold()) if (hive, k) == ("HKCU", key) else None  # noqa: E731
+        write = lambda hive, k, n, v: reg.__setitem__(n.casefold(), v) if (hive, k) == ("HKCU", key) else self.fail(f"host write {k}")  # noqa: E731
+        self.cs206({"hdr_active": True, "peak_nits": 1000.0}, trp=False)
+        with mock.patch.object(hw, "_reg_read", read), mock.patch.object(hw, "_reg_write", write), mock.patch.object(hw, "_run") as run, mock.patch.object(hw, "audit_os_optimization") as audit:
+            tune(self.ctx, dry_run=True, hardware=self.hardware)
+            modops_stability.readback(self.ctx, hardware=self.hardware)
+            self.assertIn("AutoHDREnable=1", reg[exe.casefold()])  # dry run and readback never write
+            tune(self.ctx, hardware=self.hardware)
+            self.assertEqual("SwapEffectUpgradeEnable=1;AutoHDREnable=0;", reg[exe.casefold()])
+            run.assert_not_called()  # no fsutil / powercfg
+            audit.assert_not_called()  # no host-wide GameDVR or power steps
+            backups = list(self.ctx.profile_dir.glob("os-optimize-backup-*.json"))
+            self.assertEqual(["auto_hdr"], [st["name"] for st in json.loads(backups[0].read_text(encoding="utf-8"))["steps"]])
+            self.assertEqual(["RESTORED"], [st["status"] for st in hw.restore_os_optimization(backups[0], reg_writer=write)["steps"]])
+            self.assertEqual("SwapEffectUpgradeEnable=1;AutoHDREnable=1;", reg[exe.casefold()])  # restore-compatible snapshot
+            self.assertEqual([], json.loads(self.cs.read_text(encoding="utf-8"))["Presets"]["baselinePackIds"])  # weather overhaul, no TRP
+        for disp, drop_cs in (({"hdr_active": False}, False), ({"hdr_active": True}, True)):
+            self.cs206(disp, trp=False)
+            if drop_cs: self.cs.unlink()
+            with mock.patch.object(hw, "disable_skyrim_autohdr") as heal, mock.patch.object(hw, "apply_os_optimization") as host:
+                tune(self.ctx, hardware=self.hardware)
+                heal.assert_not_called()
+                host.assert_not_called()
+    def test_cs206_readback_passes_after_runtime_pack_append(self):
+        self.cs206({"hdr_active": True, "peak_nits": 1000.0})
+        with mock.patch("modops_hardware.disable_skyrim_autohdr"):
+            tune(self.ctx, hardware=self.hardware)
+        data = json.loads(self.cs.read_text(encoding="utf-8"))
+        data["Presets"]["defaultPacksSeen"].append("Theos Render Pipeline")  # CS 2.0.6 at runtime
+        self.cs.write_text(json.dumps(data, indent=1), encoding="utf-8")
+        self.assertEqual({"status": "PASS", "differences": []}, modops_stability.readback(self.ctx, hardware=self.hardware))
+        data["Presets"]["baselinePackIds"] = ["My Pack", "Default Physical Sky", "Theos Render Pipeline"]
+        self.cs.write_text(json.dumps(data, indent=1), encoding="utf-8")
+        self.assertEqual([["My Pack", "Theos Render Pipeline"]], [c["new"] for c in tune(self.ctx, dry_run=True, hardware=self.hardware)["changes"] if c["key"] == "baselinePackIds"])
+    def test_hw_preset_vram_sets_shader_ceiling_on_any_display(self):
+        rep = self.ctx.profile_dir / "modops-hardware-report.json"
+        self.assertEqual({}, modops_stability._hw_preset(self.ctx))  # no report
+        for gib, want in ((24, "ultra"), (16, "ultra"), (12, "ultra-gi"), (8, "high"), (6, "medium"), (4, "low")):
+            rep.write_text(json.dumps({"display": {"width": 1920, "height": 1080}, "gpu": {"vram_bytes": gib * 2**30}, "recommendations": {"texture_tier": "1K"}}), encoding="utf-8")
+            self.assertEqual(want, modops_stability._hw_preset(self.ctx).get("name"), gib)
+        for tex, want in (("4K", "ultra"), ("2K", "high"), ("1K", "low")):  # no VRAM figure: texture tier fallback
+            rep.write_text(json.dumps({"gpu": {"vram_bytes": None}, "recommendations": {"texture_tier": tex}}), encoding="utf-8")
+            self.assertEqual(want, modops_stability._hw_preset(self.ctx).get("name"), tex)
+        rep.write_text(json.dumps({"gpu": {"vram_bytes": True}, "recommendations": {}}), encoding="utf-8")
+        self.assertEqual({}, modops_stability._hw_preset(self.ctx))
+    def test_weather_overhaul_match_is_anchored(self):
+        for plugin, hit in (("alexander_wander.esp", False), ("my_gnat.esp", False), ("Azurite Weathers III.esp", True), ("NAT-ENB.esp", True)):
+            self.cs206({"hdr_active": False}, plugins=f"*Skyrim.esm\n*{plugin}\n", trp=False)
+            keys = {r["key"] for f in tune(self.ctx, dry_run=True, hardware=self.hardware)["files"] for r in f["settings"] if r["section"] == "Disable at Boot"}
+            self.assertEqual(hit, "PhysicalSky" in keys, plugin)
+    def test_bootstrap_first_run_optimizes_host_outside_test_runner(self):
+        import modops_bootstrap as boot, modops_elevate as el, modops_hardware as hw
+        from types import SimpleNamespace
+        b = SimpleNamespace(project=modops.ROOT, profile="Fresh", settings={"mo2_root": str(self.base / "FreshMO2"), "game_root": str(self.game)})
+        rep = {"display": {"hdr_active": True}, "recommendations": {"texture_tier": "2K"}}
+        with mock.patch.object(hw, "build_hardware_report", return_value=rep) as build, mock.patch.object(hw, "apply_os_optimization", return_value={"steps": [{}, {}], "audit": {"summary": "2 CHANGE"}}) as apply:
+            self.assertEqual({"hardware": {"texture_tier": "2K"}, "os_optimization": {"steps": 2, "summary": "2 CHANGE"}}, boot.NativeOps().optimize_host(b))
+            hctx = build.call_args.args[0]
+            self.assertEqual((Path(b.settings["mo2_root"]) / "profiles" / "Fresh", self.game, None), (Path(hctx.profile_dir), hctx.game, hctx.proxy_report))
+            apply.assert_called_once_with(hctx, dry_run=False, fix_autohdr=True)
+            build.side_effect = OSError("no DXGI")
+            self.assertEqual({"os_optimization": {"error": "OSError: no DXGI"}}, boot.NativeOps().optimize_host(b))
+        ops = boot.NativeOps()
+        with mock.patch.object(el, "run", side_effect=OSError("skip")), mock.patch.object(ops, "optimize_host", return_value={"hardware": 1}) as opt:
+            self.assertNotIn("hardware", ops.provision_host(b))  # unit tests never mutate the live OS
+            with mock.patch.object(el, "under_test_runner", return_value=False):
+                self.assertEqual(1, ops.provision_host(b)["hardware"])
+            opt.assert_called_once_with(b)
+    def test_c1_winner_refreshes_presets_but_keeps_measured_fg(self):
+        stale = {"name": "ultra", "cs": {"Upscaling": {"qualityMode": 0, "frameGenerationMode": 1}}, "cs2": {"Grass Optimizations": {"FullDetailPixelSize": 16.0}}, "extra": 7}
+        c1 = self.ctx.profile_dir / "modops-c1.json"
+        for fgm, want in ((0, 0), (1, 1), (2, 0)):
+            c1.write_text(json.dumps({"winner": {"preset": dict(stale, cs={"Upscaling": {"frameGenerationMode": fgm}})}}), encoding="utf-8")
+            got = modops_stability.c1_winner_preset(self.ctx)
+            self.assertEqual((4.0, 1, want, 7), (got["cs2"]["Grass Optimizations"]["FullDetailPixelSize"], got["cs2"]["Hair Specular"]["EnableSelfShadow"], got["cs"]["Upscaling"]["frameGenerationMode"], got["extra"]), fgm)
+        c1.write_text(json.dumps({"winner": {"preset": dict(stale, name="gone")}}), encoding="utf-8")
+        self.assertEqual(dict(stale, name="gone"), modops_stability.c1_winner_preset(self.ctx))

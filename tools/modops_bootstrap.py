@@ -17,7 +17,6 @@ DEFENDER_STEP = "Open Windows Security > Virus & threat protection > Manage sett
 STEAM_UPDATE_STEP = "In Steam open Library, right-click Skyrim Special Edition > Properties > Updates and set Automatic Updates to 'Only update this game when I launch it'; always start the game from Dragon Break Workshop, never with Steam's Play button. A Steam update past 1.7.104 stops every SKSE plugin and bootstrap refuses to continue until 1.7.104 is restored."
 ONEDRIVE_STEP = "Set ini_dir in config/local-settings.json to an absolute folder outside OneDrive (for example C:\\DBW\\INIs) or turn off OneDrive Documents backup in OneDrive Settings > Sync and backup > Manage backup, and keep portable MO2 (portable.txt) with profile-local INIs and saves enabled (LocalSettings=true, LocalSaves=true / local_ini=true, local_saves=true in profiles/<profile>/settings.ini) so OneDrive cannot lock or overwrite INIs and saves."
 def pagefile_status(entries):
-    """Classify the registry PagingFiles value: (status, detail)."""
     if entries is None: return "UNVERIFIED", "the pagefile setting could not be read"
     managed, maximum = False, 0
     for entry in (str(v).strip() for v in entries if str(v).strip()):
@@ -28,7 +27,6 @@ def pagefile_status(entries):
     if managed: return "OK", "system-managed pagefile"
     return ('OK', f'custom pagefile maximum {maximum} MB') if maximum >= PAGEFILE_MIN_MB else ('WARN', f'custom pagefile maximum is {maximum} MB, below {PAGEFILE_MIN_MB} MB') if maximum else ('WARN', 'no pagefile is configured')
 def flags_from_elevate(state, *, pagefile_min_mb=None):
-    """modops_elevate.probe() states -> preflight flags; UNVERIFIED stays None. The state is injected, so neither module imports the other."""
     ok = lambda name: None if state.get(name, "UNVERIFIED") == "UNVERIFIED" else state[name] in ("COMPLIANT", "SETTLED", "NOT_APPLICABLE")
     page, floor = ok("pagefile"), PAGEFILE_MIN_MB if pagefile_min_mb is None else pagefile_min_mb
     return {"long_paths_enabled": ok("long_paths"), "vcredist_ok": ok("vcredist"), "dotnet_desktop_ok": ok("dotnet_desktop"), "pagefile_commit_gb": None if page is None else floor // 1024 if page else 0}
@@ -55,7 +53,6 @@ class OwnerDownloadsRequired(BootstrapError):
         super().__init__(f"Download the listed official archives: {page}")
 def version_tuple(value): return tuple(int(n) for n in re.findall(r"\d+", str(value)))
 def parse_vdf(text):
-    """Steam's quoted key/value and brace format, including legacy library paths."""
     tokens, pos = [re.sub(r'\\(["\\])', r'\1', m.group(1)) if m.group(1) is not None else m.group(2) for m in re.finditer(r'//[^\n]*|"((?:\\.|[^"\\])*)"|([{}])', text) if m.group(1) is not None or m.group(2)], 0
     def object_(nested=False):
         nonlocal pos
@@ -123,7 +120,6 @@ class NativeOps:
         except modops_net.NetRefused as exc: raise BootstrapError(f"download refused: {exc}") from None
     def seed_first_launch(self, **kw): return seed_first_launch(registry=BethesdaRegistry(), **kw)
     def provision_host(self, b):
-        """M2 seams on a real host: one UAC prompt (modops_elevate), the host preflight verdict and the audio probe; recorded, never fatal."""
         import modops_audio, modops_elevate
         s, out = b.settings, {}
         try:
@@ -135,7 +131,14 @@ class NativeOps:
                              read_text=read, is_file=os.path.isfile, file_version=lambda f: self.runtime_version(Path(f)), free_gb=free)
             out.update(preflight=host["status"], checks=host["checks"], audio=modops_audio.probe_default_audio_format())
         except (OSError, ValueError, KeyError, TypeError, AttributeError, RuntimeError) as exc: out["error"] = f"{type(exc).__name__}: {exc}"
-        return out
+        return {**out, **({} if modops_elevate.under_test_runner() else self.optimize_host(b))}  # tests never mutate the live OS
+    def optimize_host(self, b):  # first run: hardware report, then snapshot-first OS tuning (per-app Auto-HDR off only under HDR)
+        s, hw = b.settings, __import__("modops_hardware")
+        try:
+            hctx = SimpleNamespace(catalogue=str(b.project / "config" / "modlist-catalog.json"), profile_dir=str(Path(s["mo2_root"]) / "profiles" / b.profile), game=Path(s["game_root"]), mo2=Path(s["mo2_root"]), proxy_report=None)
+            opt = hw.apply_os_optimization(hctx, dry_run=False, fix_autohdr=bool(((rep := hw.build_hardware_report(hctx, write=True)).get("display") or {}).get("hdr_active")))
+            return {"hardware": rep.get("recommendations"), "os_optimization": {"steps": len(opt.get("steps") or ()), "summary": (opt.get("audit") or {}).get("summary")}}
+        except Exception as exc: return {"os_optimization": {"error": f"{type(exc).__name__}: {exc}"}}
     def vcredist_installed(self, minimum):
         import winreg
         k = r"SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64"
@@ -496,7 +499,6 @@ STEPS = {
 }
 class VdfError(ValueError): pass
 def _tokens(text):
-    """Valve KeyValues tokens: quoted strings (with escapes), bare words, braces."""
     i, n, esc = 0, len(text), {"n": "\n", "t": "\t", "\\": "\\", '"': '"'}
     while i < n:
         c = text[i]
@@ -542,7 +544,6 @@ def kv_get(node, key):
     if not isinstance(node, dict): return None
     return next((v for k, v in node.items() if k.casefold() == key.casefold()), None)
 def libraries(kv):
-    """[(path, app ids or None)] from legacy ("1" "D:\\Lib") or modern ("path"/"apps")."""
     out = []
     for key, val in (kv_get(kv, "libraryfolders") or {}).items():
         path = val if isinstance(val, str) else kv_get(val, "path")
@@ -550,7 +551,6 @@ def libraries(kv):
         if key.isdigit() and isinstance(path, str) and path.strip(): out.append((path, frozenset(apps) if isinstance(apps, dict) else None))
     return out
 def discover_skyrim(steam_roots, *, read_text, is_file, app_id=APP_ID, mounted=None, notes=None):
-    """First fully installed (StateFlags 4) copy; `notes` collects why other libraries failed."""
     notes = [] if notes is None else notes
     for root in steam_roots:
         text = read_text(ntpath.join(root, "steamapps", "libraryfolders.vdf"))
@@ -573,7 +573,6 @@ def discover_skyrim(steam_roots, *, read_text, is_file, app_id=APP_ID, mounted=N
     return None
 def _drive(path): return ntpath.splitdrive(str(path))[0].upper() or "?"
 def preflight(*, steam_roots, mo2_root, tier, flags, read_text, is_file, file_version, free_gb, target=TARGET, mounted=None):
-    """Deterministic verdict + ordered remediation; settings replaces hand-edited JSON."""
     if tier not in TIER_GB: raise ValueError(f"unknown tier {tier}")
     rows, notes = {}, []
     try:
@@ -616,7 +615,6 @@ SKYRIM_KEYS = (("General", "sLanguage", "ENGLISH"),)
 PREFS_KEYS = (("Interface", "bDialogueSubtitles", "1"), ("Interface", "bGeneralSubtitles", "1"), ("Display", "bFull Screen", "0"), ("Display", "bBorderless", "1"))
 PREFS_SOURCES = ("SkyrimPrefs.ini", "Skyrim\\SkyrimPrefs.ini", "Medium.ini", "Skyrim\\Medium.ini")
 def verify_install(library, *, read_text, is_file):
-    """Return (game_root, None) when the manifest proves a full install, else (None, why)."""
     acf = read_text(ntpath.join(library, "steamapps", f"appmanifest_{APP_ID}.acf"))
     if not acf: return None, "appmanifest_489830.acf missing"
     try: state = kv_get(parse_kv(acf), "AppState")
@@ -630,7 +628,6 @@ def verify_install(library, *, read_text, is_file):
     if not is_file(ntpath.join(game, "SkyrimSE.exe")): return None, "SkyrimSE.exe missing"
     return game, None
 def set_ini(text, section, key, value):
-    """Set one key, keeping every other line. Section/key match ignores case like the game."""
     lines, sec, at, end = text.splitlines(), None, None, None
     for i, line in enumerate(lines):
         s = line.strip()
@@ -645,7 +642,6 @@ def set_ini(text, section, key, value):
     else: lines += ([""] if lines else []) + [f"[{section}]", f"{key}={value}"]
     return "\r\n".join(lines) + "\r\n"
 def resolution(hardware):
-    """(width, height) from modops_hardware, or 1920x1080 when absent or implausible."""
     try: w, h = int((hardware or {})["width"]), int((hardware or {})["height"])
     except (KeyError, TypeError, ValueError): return DEFAULT_RES
     return (w, h) if 640 <= w <= 16384 and 480 <= h <= 16384 else DEFAULT_RES
@@ -664,14 +660,12 @@ def write_atomic(path, text):
         raise
 def is_readonly(path): return os.path.exists(path) and not os.access(path, os.W_OK)
 def onedrive_roots(env=None):
-    """OneDrive sync roots; Known Folder Move puts Documents inside one of them."""
     env = os.environ if env is None else env
     return [env[k] for k in ("OneDrive", "OneDriveConsumer", "OneDriveCommercial") if env.get(k)]
 def _under(path, root):
     p, r = (ntpath.normcase(ntpath.normpath(x)).rstrip("\\") for x in (path, root))
     return p == r or p.startswith(r + "\\")
 class BethesdaRegistry:
-    """HKLM\\SOFTWARE\\WOW6432Node\\Bethesda Softworks\\Skyrim Special Edition, value Installed Path."""
     KEY, NAME = r"SOFTWARE\Bethesda Softworks\Skyrim Special Edition", "Installed Path"
     def get(self):
         import winreg
@@ -682,7 +676,6 @@ class BethesdaRegistry:
         import winreg
         with winreg.CreateKeyEx(winreg.HKEY_LOCAL_MACHINE, self.KEY, 0, 0x20006 | winreg.KEY_WOW64_32KEY) as key: winreg.SetValueEx(key, self.NAME, 0, winreg.REG_SZ, value)
 def seed_environment(game, *, registry, local_appdata, make_dir=os.makedirs):
-    """Installed Path registry value and %LOCALAPPDATA%\\Skyrim Special Edition (plugins.txt)."""
     want, have = game.rstrip("\\") + "\\", registry.get()
     status = "PRESENT"
     if not isinstance(have, str) or ntpath.normcase(have.rstrip("\\")) != ntpath.normcase(game.rstrip("\\")):
@@ -698,10 +691,6 @@ def seed_first_launch(*, library, ini_dir, hardware=None, read_text, is_file,
                       write=write_atomic, profile_dir=None, cloud_roots=None,
                       readonly=is_readonly, registry=None, local_appdata=None,
                       make_dir=os.makedirs):
-    """SEEDED / ALREADY_PRESENT / BLOCKED_*; idempotent, never overwrites an owner INI.
-
-    With profile_dir (MO2 LocalSettings) the profile's Skyrim.ini / SkyrimPrefs.ini are
-    seeded too, so the game sees the same keys with and without the MO2 VFS."""
     dirs = {"": ini_dir, **({"profile/": profile_dir} if profile_dir else {})}
     roots = onedrive_roots() if cloud_roots is None else cloud_roots
     cloud = [d for d in dirs.values() if any(_under(d, r) for r in roots)]
