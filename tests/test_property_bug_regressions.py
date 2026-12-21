@@ -1248,6 +1248,29 @@ class Wave9HolisticVisualAndPbrInvariants(unittest.TestCase):
             self.assertEqual(("PASS", []), (gfx()["status"], gfx()["missing"]))
             cs(True, False)
             self.assertEqual(["CS_HDR_ENABLED_ON_SDR_DISPLAY"], gfx()["missing"])  # weather plugin inactive: no PhysicalSky conflict
+    def test_oar_preloading_override_warns_animations(self):
+        with tempfile.TemporaryDirectory() as d:
+            ctx, mods = SimpleNamespace(profile_dir=Path(d) / "p", mo2=Path(d), game=None), Path(d) / "mods"
+            put(ctx.profile_dir / "modlist.txt", "+OAR\n")
+            anim = lambda: (lambda a: (a["status"], a.get("warnings")))(self.qa(ctx)["animations"])
+            self.assertEqual(("PASS", None), anim())  # no OAR ini
+            for text, want in (("[Experimental]\nbDisablePreloading = false\n", ("WARN", ["OAR_PRELOADING_ENABLED"])),
+                               ("[Experimental]\nbDisablePreloading=0\n", ("WARN", ["OAR_PRELOADING_ENABLED"])),
+                               ("[Experimental]\nbDisablePreloading = true\n", ("PASS", None)),
+                               ("[UI]\nbShowWelcomeBanner = false\n", ("PASS", None)),
+                               ("[General]\nbDisablePreloading = false\n", ("PASS", None)),
+                               ("[General]\nbDisablePreloading = false\n[Experimental]\nbDisablePreloading = true\n", ("PASS", None))):
+                put(mods / "OAR/SKSE/Plugins/OpenAnimationReplacer.ini", text)
+                self.assertEqual(want, anim(), text)
+    def test_bos_subfolder_swap_ini_couples_formid_plugins(self):
+        for rel in ("clutter_SWAP.ini", "BaseObjectSwapper/clutter_SWAP.ini", "baseobjectswapper/clutter_SWAP.ini"):
+            with self.subTest(rel=rel), tempfile.TemporaryDirectory() as d:
+                put(Path(d) / "Mod" / rel, "[Forms]\n0x800~TargetMod.esp|0x801~Other.esp\n")
+                hit = audit._formid_coupled([Path(d) / "Mod"])
+                self.assertEqual(("FORMID_CONFIG_REFERENCE",) * 2, (hit.get("targetmod.esp"), hit.get("other.esp")))
+        with tempfile.TemporaryDirectory() as d:
+            put(Path(d) / "Mod/BaseObjectSwapper/readme.txt", "0x800~TargetMod.esp")
+            self.assertNotIn("targetmod.esp", audit._formid_coupled([Path(d) / "Mod"]))
     def test_vfs_pbr_clobbers_follow_priority_and_skip_generated_output(self):
         with tempfile.TemporaryDirectory() as d:
             ctx, mods = SimpleNamespace(profile_dir=Path(d) / "p", mo2=Path(d), game=None), Path(d) / "mods"

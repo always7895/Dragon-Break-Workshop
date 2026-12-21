@@ -20,7 +20,7 @@ KNOWN_FIRST_RUN_PROMPTS = ({"id": "ngio-raycast-warning", "kind": "mod_ini_asked
     {"id": "oar-welcome-banner", "kind": "mod_ini_banner", "ini": "SKSE/Plugins/OpenAnimationReplacer.ini", "section": "UI", "key": "bShowWelcomeBanner", "wanted": "false", "handler": "ini_winner: non-blocking banner; mod default is off"}, {"id": "ied-intro-banner", "kind": "mod_ini_banner", "ini": "SKSE/Plugins/ImmersiveEquipmentDisplays.ini", "section": "GUI", "key": "DisableIntroBanner", "wanted": "true", "handler": "ini_winner: non-blocking banner; CHT recovery disables it"},)
 KNOWN_KEYS = {(p["ini"].casefold(), p["key"].casefold()) for p in KNOWN_FIRST_RUN_PROMPTS if "ini" in p}
 BASELINED = ("fomod", "masters", "first_run")
-def _read_json(path): return read_json_or(path, None)
+_read_json = read_json_or
 def _ini_value_text(text, section, key):
     cur, found, sec_cf, key_cf = None, None, section.casefold(), key.casefold()
     for line in map(str.strip, text.splitlines()):
@@ -182,10 +182,10 @@ def fomod_audit(ctx, rows, rules, *, seven_zip=None, inspect_archives=True):
         answers = ([str(a) for a in receipt["fomod"]] if isinstance(receipt, dict) and isinstance(receipt.get("fomod"), list) and all(isinstance(a, str) and a.strip() for a in receipt["fomod"]) else [])
         receipt_fomod = bool(answers) and receipt_cur
         archive = _archive_for(ctx, row, receipt if receipt_cur else None) if inspect_archives else None
-        members = archive_members(archive, seven_zip) if archive else None
+        members = archive and archive_members(archive, seven_zip)
         arch_fomod = None if members is None else any(m == FOMOD_CONFIG or m.endswith("/" + FOMOD_CONFIG) for m in members)
         src_ok, src_reason, digest = _archive_sha_proof(archive, row, receipt, receipt_cur, prov)
-        detail = {"name": row["name"], "key": f"{row.get('modid')}:{row.get('fileid')}", "kind": row.get("kind"), "rule": rule, "archive": str(archive) if archive else None, "receipt_present": isinstance(receipt, dict), "receipt_identity_current": receipt_cur, "archive_fomod": arch_fomod, "archive_sha256_verified": src_ok, "actual_archive_sha256": digest}
+        detail = {"name": row["name"], "key": f"{row.get('modid')}:{row.get('fileid')}", "kind": row.get("kind"), "rule": rule, "archive": archive and str(archive), "receipt_present": isinstance(receipt, dict), "receipt_identity_current": receipt_cur, "archive_fomod": arch_fomod, "archive_sha256_verified": src_ok, "actual_archive_sha256": digest}
         def mark_unk(why, cls="UNKNOWN"):
             detail.update(classification=cls, reason=why)
             unknown.append(detail)
@@ -373,8 +373,8 @@ def prompt_audit(ctx, rows, presets, *, fomod=None):
             trigger = (prompt.get("trigger_file") or prompt["ini"]).casefold()
             fresh_trig = any(d["path"] == trigger for d in dll_hashes) if trigger.endswith(".dll") else trigger in ini_winners
             lw, w = winning_file(ctx, live_order, prompt["ini"]), ini_winners.get(prompt["ini"].casefold())
-            fv = _ini_value_bytes(w[1], prompt["section"], prompt["key"]) if w else None
-            item.update(applies=fresh_trig or uncertain, fresh_trigger_verified=not uncertain, winner=lw[0] if lw else None, value=_ini_value(lw[1], prompt["section"], prompt["key"]) if lw else None, fresh_winner=w[0] if w else None, fresh_value=fv)
+            fv = w and _ini_value_bytes(w[1], prompt["section"], prompt["key"])
+            item.update(applies=fresh_trig or uncertain, fresh_trigger_verified=not uncertain, winner=lw and lw[0], value=lw and _ini_value(lw[1], prompt["section"], prompt["key"]), fresh_winner=w and w[0], fresh_value=fv)
             if kind == "mod_ini_asked_flag":
                 eff = fv if fv is not None else "true"
                 item.update(effective_value=eff, fresh_effective_value=eff, resolution="go-tune-seeds-missing-key" if fv is None else "persisted-fresh-INI-value", handled=not uncertain and (not fresh_trig or eff.casefold() == prompt["wanted"]))
@@ -913,13 +913,16 @@ def holistic_qa(ctx, base_rep=None):
         for _, r in _vfs_roots(ctx) for q in r.glob("*.bsa"))
     skel = {n: winning_file(ctx, order, rel := f"{(ca := 'meshes/actors/character/character assets/')}{n}.nif") is not None or bsa_sk(rel)
         for n in ("skeleton", "skeleton_female")}
+    oar = (w := winning_file(ctx, order, "skse/plugins/openanimationreplacer.ini")) and (
+        _ini_value(w[1], "Experimental", "bDisablePreloading") or "").casefold() in ("false", "0", "no", "off")
     dims = {"mods": st(cap.get("over_capacity") is True, known=cap.get("over_capacity") is not None, retired_duplicates=hit("LOWER_RES_DUPLICATE", "OBSOLETE_DOWNSCALE_PACK", "SUPERSEDED_BY_UPGRADE_CHAIN")),
         "conflicts": st(dr.get("status") == "FAIL", dr.get("status") not in (None, "PASS"), bool(dr)),
         "graphics": st(c1.get("status") == "FAIL", bool(gfx), bool(c1 or trp or gfx), missing=gfx, **({"visual_fidelity": vf} if vf else {})),
         "patches": st(vg.get("status") == "FAIL" or vg.get("ok") is False,
             vg.get("status") == "WARN" or bool(vg.get("offenders") or vg.get("disabled")), bool(vg)),
         "translation": st(cht.get("finalscan_ok") is False, (cht.get("english_left") or 0) > 0, cht.get("finalscan_ok") is not None),
-        "animations": st(False, bool(hit("FEMALE_ANIM_SHARED_LEAK") or pandora and not any(pandora.rglob("*.hkx"))), leaks=hit("FEMALE_ANIM_SHARED_LEAK")),
+        "animations": st(False, bool(hit("FEMALE_ANIM_SHARED_LEAK") or oar or pandora and not any(pandora.rglob("*.hkx"))), leaks=hit("FEMALE_ANIM_SHARED_LEAK"),
+            **({"warnings": ["OAR_PRELOADING_ENABLED"]} if oar else {})),
         "textures": st(tex.get("purple_gate") == "FAIL", (n := pbr["clobbered_files"]), n or tex.get("purple_gate") in ("PASS", "FAIL"),
             pbr_clobbered=n, pbr_clobberers=pbr["top_clobberers"]),
         "characters": st((kn := bool(order or getattr(ctx, "game", None))) and not skel["skeleton"], kn and not skel["skeleton_female"] or hair, kn or any(skel.values()),
@@ -973,7 +976,9 @@ def _formid_coupled(roots):
             if (d := root / sub).is_dir() and not is_link(d):
                 for q in (d.rglob("*") if sub == "skse/plugins" else d.iterdir()):
                     if q.is_file() and not q.is_symlink() and q.stat().st_size <= 16 << 20: files[q.relative_to(root).as_posix().casefold()] = q
-        for q in (q for q in root.iterdir() if q.is_file() and not q.is_symlink()):
+        subs = [c for c in root.iterdir() if c.name.casefold() == "baseobjectswapper"] if root.is_dir() and not is_link(root) else ()
+        for q in (q for d in (root, *subs) if d.is_dir() and not is_link(d)
+                for q in d.iterdir() if q.is_file() and not is_link(q)):
             low = q.name.casefold()
             if cfg.search(low):
                 for m in re.finditer(r"~\s*([^|~\r\n,]+?\.es[pml])\b", q.read_text(encoding="utf-8-sig", errors="replace"), re.I): add(m[1].strip(), "FORMID_CONFIG_REFERENCE")

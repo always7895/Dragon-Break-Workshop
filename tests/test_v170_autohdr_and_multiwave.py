@@ -1,4 +1,3 @@
-"""V170-A: Auto HDR bit-0 read, opt-in reversible Auto HDR off, multi-wave tier curation with one click page. Offline."""
 import json
 import sys
 import tempfile
@@ -6,29 +5,21 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
-
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixture import FakeMO2
-
 import modops
 import modops_hardware as hw
 import modops_sources as src
 import test_m5b_optimize_and_doctor as m5b
-
 EXE = r"C:\Games\Skyrim Special Edition\SkyrimSE.exe"
 KEY = ("HKCU", hw.AUTOHDR_KEY, EXE)
 SHA = "cd" * 32
-
-
 class AutoHdr(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.ctx = SimpleNamespace(mo2=Path("E:/Modding/MO2"), profile_dir=self.tmp, game_exe=EXE)
-
     def apply(self, fake, **kw):
-        return hw.apply_os_optimization(self.ctx, dry_run=False, backup_dir=self.tmp, runner=fake.run, reg_reader=fake.read,
-                                        reg_writer=fake.write, cache_dirs=[], **kw)
-
+        return hw.apply_os_optimization(self.ctx, dry_run=False, backup_dir=self.tmp, runner=fake.run, reg_reader=fake.read, reg_writer=fake.write, cache_dirs=[], **kw)
     def test_bit_zero_is_the_switch(self):
         per_app = lambda v: hw.read_autohdr(EXE, values={EXE.casefold(): v})
         self.assertEqual([True, False, True, False], [per_app(f"AutoHDREnable={n};") for n in (2097, 2096, 1, 0)])
@@ -37,7 +28,6 @@ class AutoHdr(unittest.TestCase):
         self.assertFalse(hw.read_autohdr(EXE, values={**glob, EXE.casefold(): "AutoHDREnable=2096;"}))
         self.assertIsNone(hw.read_autohdr(EXE, values={}))
         self.assertTrue(hw.read_autohdr(EXE, values={**glob, EXE.casefold(): "GpuPreference=2;"}))
-
     def test_per_app_without_token_falls_back_to_global_and_restores(self):
         fake = m5b.FakeOS()
         fake.reg[("HKCU", hw.AUTOHDR_KEY, hw.AUTOHDR_GLOBAL)] = "AutoHDREnable=1;"
@@ -47,7 +37,6 @@ class AutoHdr(unittest.TestCase):
         self.assertEqual(("GpuPreference=2;AutoHDREnable=0;", "GpuPreference=2;"), (step["set"], step["previous"]))
         hw.restore_os_optimization(res["backup"], runner=fake.run, reg_writer=fake.write)
         self.assertEqual("GpuPreference=2;", fake.reg[KEY])
-
     def test_non_string_prev_and_elevated_step_name(self):
         fake = m5b.FakeOS()
         fake.reg[("HKCU", hw.AUTOHDR_KEY, hw.AUTOHDR_GLOBAL)] = "AutoHDREnable=1;"
@@ -55,21 +44,15 @@ class AutoHdr(unittest.TestCase):
         res = self.apply(fake, fix_autohdr=True)
         self.assertNotIn("auto_hdr", [s["name"] for s in res["steps"]])
         (self.tmp / ".modops-minimal-profile.json").write_text(json.dumps({"schema": "modops.minimal-profile.v1", "profile": "Main"}), encoding="utf-8")
-        args = SimpleNamespace(audit=False, apply=True, restore_os=None, elevate=True, no_elevate=False,
-                               include_mpo=False, os_only=True, fix_autohdr=True, json=False, result_file=None)
+        args = SimpleNamespace(audit=False, apply=True, restore_os=None, elevate=True, no_elevate=False, include_mpo=False, os_only=True, fix_autohdr=True, json=False, result_file=None)
         ctx = SimpleNamespace(profile="Main", mo2=self.tmp, game=self.tmp, catalogue=self.tmp / "c.json", profile_dir=self.tmp, dry=True)
-        with mock.patch("modops_elevate.can_elevate", return_value=True), \
-             mock.patch("modops_elevate.elevate_os_optimize", return_value=(0, {"schema": "modops.os-optimize-apply.v1", "steps": []})), \
-             mock.patch("modops_hardware.audit_os_optimization", return_value={"checks": {}, "summary": {}}):
+        with mock.patch("modops_elevate.can_elevate", return_value=True), mock.patch("modops_elevate.elevate_os_optimize", return_value=(0, {"schema": "modops.os-optimize-apply.v1", "steps": []})), mock.patch("modops_hardware.audit_os_optimization", return_value={"checks": {}, "summary": {}}):
             out = modops._run_optimize(args, ctx)
         self.assertEqual("auto_hdr", out["steps"][-1]["name"])
         self.assertEqual("SKIPPED_ELEVATED", out["steps"][-1]["result"]["status"])
-        with mock.patch("modops_elevate.can_elevate", return_value=True), \
-             mock.patch("modops_elevate.elevate_os_optimize", return_value=(0, {"schema": "modops.os-optimize-apply.v1", "steps": []})), \
-             mock.patch("modops_hardware.audit_os_optimization", return_value={"checks": {"auto_hdr": {"status": "OPTIMAL"}}, "summary": {}}):
+        with mock.patch("modops_elevate.can_elevate", return_value=True), mock.patch("modops_elevate.elevate_os_optimize", return_value=(0, {"schema": "modops.os-optimize-apply.v1", "steps": []})), mock.patch("modops_hardware.audit_os_optimization", return_value={"checks": {"auto_hdr": {"status": "OPTIMAL"}}, "summary": {}}):
             out_opt = modops._run_optimize(args, ctx)
         self.assertEqual([], out_opt["steps"])
-
     def test_token_boundary_whitespace_case_and_unc_refusal(self):
         self.assertTrue(hw.read_autohdr(EXE, values={EXE.casefold(): "GpuPreference=2; autohdrenable=2097;"}))
         self.assertFalse(hw.read_autohdr(EXE, values={EXE.casefold(): "FakeAutoHDREnable=2097;"}))
@@ -79,7 +62,6 @@ class AutoHdr(unittest.TestCase):
         for bad_path in (r"\\attacker.example\share\SkyrimSE.exe", r"..\SkyrimSE.exe", r"C:\Games\..\SkyrimSE.exe", "SkyrimSE.exe"):
             with self.subTest(path=bad_path), self.assertRaises(ValueError):
                 hw._reg_write("HKCU", hw.AUTOHDR_KEY, bad_path, "AutoHDREnable=0;")
-
     def test_fix_keeps_other_settings_and_restores_exactly(self):
         fake = m5b.FakeOS()
         prev = "AppStatus=1;GpuPreference=2;AutoHDREnable=2097;"
@@ -94,7 +76,6 @@ class AutoHdr(unittest.TestCase):
         out = hw.restore_os_optimization(res["backup"], runner=fake.run, reg_writer=fake.write)
         self.assertIn({"name": "auto_hdr", "status": "RESTORED"}, out["steps"])
         self.assertEqual(prev, fake.reg[KEY])
-
     def test_global_only_creates_then_deletes_the_app_value(self):
         fake = m5b.FakeOS()
         fake.reg[("HKCU", hw.AUTOHDR_KEY, hw.AUTOHDR_GLOBAL)] = "AutoHDREnable=1;"
@@ -104,7 +85,6 @@ class AutoHdr(unittest.TestCase):
         hw.restore_os_optimization(res["backup"], runner=fake.run, reg_writer=fake.write)
         self.assertNotIn(KEY, fake.reg)
         self.assertEqual("AutoHDREnable=1;", fake.reg[("HKCU", hw.AUTOHDR_KEY, hw.AUTOHDR_GLOBAL)])
-
     def test_opt_out_leaves_auto_hdr_alone(self):
         fake = m5b.FakeOS()
         fake.reg[KEY] = "AutoHDREnable=2097;"
@@ -112,7 +92,6 @@ class AutoHdr(unittest.TestCase):
         self.assertEqual("CHANGE", res["audit"]["checks"]["auto_hdr"]["status"])
         self.assertNotIn("auto_hdr", [s["name"] for s in res["steps"]])
         self.assertEqual("AutoHDREnable=2097;", fake.reg[KEY])
-
     def test_writer_and_snapshot_refuse_other_values(self):
         for args in (("HKLM", hw.AUTOHDR_KEY, EXE, "AutoHDREnable=0;"), ("HKCU", r"Software\Evil", EXE, "AutoHDREnable=0;"),
                      ("HKCU", hw.AUTOHDR_KEY, r"C:\Evil\other.exe", "AutoHDREnable=0;"), ("HKCU", hw.AUTOHDR_KEY, hw.AUTOHDR_GLOBAL, "AutoHDREnable=0;"),
@@ -125,14 +104,10 @@ class AutoHdr(unittest.TestCase):
             (snap := self.tmp / "crafted.json").write_text(json.dumps({"schema": "modops.os-optimize-backup.v1", "steps": [step]}), encoding="utf-8")
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 hw.restore_os_optimization(snap, runner=fake.run, reg_writer=fake.write)
-
-
 def rel(repo):
     name = f"{repo.split('/')[1]}-1.0.zip"
     return {"tag_name": "v1.0", "assets": [{"name": name, "digest": "sha256:" + SHA,
                                             "browser_download_url": f"https://github.com/{repo}/releases/download/v1.0/{name}"}]}
-
-
 class MultiWave(FakeMO2, unittest.TestCase):
     def setUp(self):
         super().setUp()
@@ -145,17 +120,12 @@ class MultiWave(FakeMO2, unittest.TestCase):
         self.gsrc.write_text(json.dumps({"schema": "modops.global-sources.v1", "curated_entries": [
             {"name": f"Glob{i}", "kind": "github", "platform": "github", "repo": f"auth/Glob{i}", "category": "Core", "plugins": []} for i in range(4)]}), encoding="utf-8")
         self.next_id = 5000
-
     def query(self, _q, _v=None):
         nodes = [{"modId": self.next_id + i, "name": f"Nx {self.next_id + i}", "summary": "SE", "version": "1.0"} for i in range(6)]
         self.next_id += 6
         return {"mods": {"nodes": nodes}}
-
     def run_waves(self, target=3000, **kw):
-        return src.curate_to_tier(self.ctx, target, step_budget=3, max_calls_per_wave=40, query_fn=self.query, slots_path=self.slots,
-                                  files_fn=lambda m: [{"fileId": m * 10, "name": f"Nx{m}.7z", "category": "MAIN", "version": "1.0"}],
-                                  contents_fn=lambda m, f: [], github_fn=rel, global_sources_path=self.gsrc, **kw)
-
+        return src.curate_to_tier(self.ctx, target, step_budget=3, max_calls_per_wave=40, query_fn=self.query, slots_path=self.slots, files_fn=lambda m: [{"fileId": m * 10, "name": f"Nx{m}.7z", "category": "MAIN", "version": "1.0"}], contents_fn=lambda m, f: [], github_fn=rel, global_sources_path=self.gsrc, **kw)
     def test_dry_run_chains_waves_and_writes_one_page(self):
         before, page = self.ctx.catalogue.read_bytes(), self.base / "click.html"
         rep = self.run_waves(click_output=page)
@@ -168,7 +138,6 @@ class MultiWave(FakeMO2, unittest.TestCase):
         self.assertEqual({"path": str(page), "count": 5}, rep["click_page"])
         self.assertEqual(before, self.ctx.catalogue.read_bytes())
         self.assertEqual([], list(self.ctx.mo2.rglob("modops-nexus-click-*")))
-
     def test_apply_writes_catalogue_once_and_default_page(self):
         rep = self.run_waves(target=2500, apply=True)
         self.assertTrue(rep["applied"])
@@ -177,12 +146,10 @@ class MultiWave(FakeMO2, unittest.TestCase):
         self.assertEqual(1, len(list(self.ctx.catalogue.parent.glob(self.ctx.catalogue.name + ".backup-*"))))
         self.assertEqual(str(self.ctx.mo2 / "downloads" / "modops-nexus-click-2500.html"), rep["click_page"]["path"])
         self.assertEqual(2, len(json.loads((self.ctx.mo2 / "downloads" / "modops-nexus-click-2500.json").read_text(encoding="utf-8"))["rows"]))
-
     def test_invalid_target_tiers(self):
         for bad in (1500, 2250, 10500, "3000", None):
             with self.subTest(tier=bad), self.assertRaises(ValueError):
                 src.curate_to_tier(self.ctx, bad)
-
     def test_clicks_dedupe_across_waves_and_4k_upgrades(self):
         self.catalog([self.entry("BaseMod", modid=10, fileid=100), self.entry("Tex", kind="nexus", modid=77, fileid=1, variants={"2K": 1, "4K": 99})])
         def fake_batch(ctx, tier, *, click_output, **_kw):
@@ -200,7 +167,6 @@ class MultiWave(FakeMO2, unittest.TestCase):
                                  step_budget=1, max_calls_per_wave=5, github_fn=rel, query_fn=self.query, slots_path=self.slots)
         rows = json.loads(page.with_suffix(".json").read_text(encoding="utf-8"))["rows"]
         self.assertEqual([("4K_TEXTURE_UPGRADE", 77, 99)], [(r["reason"], r["modid"], r["fileid"]) for r in rows])
-
     def test_failed_wave_does_not_leak_clicks_totals_or_batch_files(self):
         page = self.base / "fail_wave.html"
         def fake_batch(ctx, tier, *, output_path, click_output, **_kw):
@@ -229,7 +195,6 @@ class MultiWave(FakeMO2, unittest.TestCase):
             rep0 = src.curate_to_tier(self.ctx, 2500, apply=True)
         self.assertEqual((False, False, None), (rep0["applied"], rep0["all_grow_ok"], rep0["click_page"]["path"]))
         self.assertEqual("KEEP_ME", existing_page.read_text(encoding="utf-8"))
-
     def test_partial_tier_subtracts_existing_count_and_cli_gates(self):
         self.catalog([self.entry(f"M{i}", modid=100 + i, fileid=1, tier=2000 if i >= 1500 else 1000) for i in range(1800)])
         seen = []
@@ -241,14 +206,10 @@ class MultiWave(FakeMO2, unittest.TestCase):
         with mock.patch.object(src, "curate_tier_batch", fake_batch):
             src.curate_to_tier(self.ctx, 2500)
         self.assertEqual([(2000, 200)], seen)
-        bad_args = SimpleNamespace(size=None, plan_ceiling=False, curate_to=2500, curate=True, promote=False, execute=False,
-                                   apply=False, include_4k=False, no_discover=False, max_calls_per_wave=120,
-                                   click_output=None, cache=None, no_global=False, global_sources=None, json=False,
-                                   output=None, evidence=None)
+        bad_args = SimpleNamespace(size=None, plan_ceiling=False, curate_to=2500, curate=True, promote=False, execute=False, apply=False, include_4k=False, no_discover=False, max_calls_per_wave=120, click_output=None, cache=None, no_global=False, global_sources=None, json=False, output=None, evidence=None)
         with mock.patch.object(modops, "Context", return_value=self.ctx), self.assertRaises(modops.ModopsError):
             modops.run_tier_expand_command(bad_args)
-        for bad_kw in ({"curate": False, "size": 2000}, {"curate": False, "output": "x.json"}, {"curate": False, "evidence": "e.json"},
-                       {"curate_to": None, "curate": True, "no_discover": True}, {"curate_to": None, "curate": True, "include_4k": True}):
+        for bad_kw in ({"curate": False, "size": 2000}, {"curate": False, "output": "x.json"}, {"curate": False, "evidence": "e.json"}, {"curate_to": None, "curate": True, "no_discover": True}, {"curate_to": None, "curate": True, "include_4k": True}):
             with mock.patch.object(modops, "Context", return_value=self.ctx), self.assertRaises(modops.ModopsError):
                 modops.run_tier_expand_command(SimpleNamespace(**{**vars(bad_args), **bad_kw}))
         ok_args = SimpleNamespace(**{**vars(bad_args), "curate": False, "cache": str(self.base / "cdir")})
@@ -260,7 +221,5 @@ class MultiWave(FakeMO2, unittest.TestCase):
         with mock.patch.object(modops, "Context", return_value=self.ctx), mock.patch.object(src, "curate_to_tier", stub_to):
             rc = modops.run_tier_expand_command(ok_args)
         self.assertEqual((1, str(self.base / "cdir")), (rc, captured["cache_dir"]))
-
-
 if __name__ == "__main__":
     unittest.main()

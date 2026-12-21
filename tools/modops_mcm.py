@@ -482,11 +482,28 @@ def _plan_runtime_settings(ctx, *, cpu_cores=None, ram_gb=None):
         writes[orphan], cm_audit = None, {"status": "DRIFT", "path": str(orphan), "reason": "no controlmap.txt provider"}
     for rel, seed in cfg.get("seed_files", {}).items():  # a first-run profile the mod's Papyrus loads (a missing one raises a HUD "profile not found")
         if _find_all_rel(roots, seed["when"]) and not _find_all_rel(roots, rel): diffs.append(f"{(t := mo2 / 'mods' / MOD_NAME / rel)}: missing {seed['when']} profile"), writes.__setitem__(t, seed["content"].encode())
+    linked, bos_migrated = lambda p: p.is_symlink() or getattr(p, "is_junction", lambda: False)(), []
+    bos_dll = bool(_find_all_rel(roots, "SKSE/Plugins/po3_BaseObjectSwapper.dll"))  # BOS 4+ reads only Data/BaseObjectSwapper and modals on root _SWAP.ini
+    for owner, root in roots if bos_dll else ():  # overwrite/ is mounted on Data/ and snapshot-backed too
+        if not root.is_dir() or linked(root): continue
+        if not (srcs := sorted((c for c in root.iterdir() if c.name.casefold().endswith("_swap.ini") and (linked(c) or c.is_file())), key=lambda p: p.name.casefold())): continue
+        _no_links(srcs, "refusing linked BOS config: {}")
+        bdir, planned = _child(root, "BaseObjectSwapper") or root / "BaseObjectSwapper", {}  # planned: in-batch destinations, casefold name -> bytes
+        _no_links([bdir], "refusing linked BOS directory: {}"), _need(not bdir.exists() or bdir.is_dir(), f"BOS path is not a directory: {bdir}")
+        for src in srcs:
+            raw, key, hit = src.read_bytes(), src.name.casefold(), _child(bdir, src.name)
+            if key not in planned and hit is not None: _no_links([hit], "refusing linked BOS config: {}"), _need(hit.is_file(), f"BOS target is not a file: {hit}")
+            if (cur := planned[key] if key in planned else (hit.read_bytes() if hit is not None else None)) != raw:
+                n = src.name if cur is None else next(n for k in range(10**4) if (n := f"{src.name[:-9]}__root{k or ''}{src.name[-9:]}").casefold() not in planned and _child(bdir, n) is None)
+                writes[bdir / n] = planned[n.casefold()] = raw
+            writes[src] = None  # after the destination, so dict order writes before it unlinks
+            diffs.append(f"{src}: legacy root _SWAP.ini requires BaseObjectSwapper/"), bos_migrated.append(str(src))
+    bos_audit = {"status": ("DRIFT" if bos_migrated else "OK") if bos_dll else "NOT_APPLICABLE", "migrated_count": len(bos_migrated)}
     buckets = {"GLOB": [], "JSON": [], "MCM Recorder": []}
     for row in cfg["classic_papyrus_mcms"]: buckets[row["bucket"]].append(row["mod"])
     tier_a = [{"path": r["path"], "owner": hits[0][0] if hits else None, "shadows": [o for o, _ in hits[1:]]} for r in cfg["tier_a_skse_configs"] for hits in (_find_all_rel(roots, r["path"]),)]
     ow_shadows = sorted(p.stem for p in ow_mcm.iterdir() if p.is_file() and p.suffix.casefold() == ".ini") if (ow_mcm := _find(mo2 / "overwrite", ("MCM", "Settings"))) and ow_mcm.is_dir() else []
-    return {"schema": AUDIT_SCHEMA, "hardware": hw, "community_shaders": cs_audit, "oar": oar_audit, "ini": ini_audit, "controlmap": cm_audit, "classic_papyrus_mcms": {"total": len(cfg["classic_papyrus_mcms"]), "buckets": buckets}, "tier_a_skse_configs": tier_a, "overwrite_mcm_shadows": ow_shadows, "warnings": warnings, "blocked": blocked}, writes, diffs
+    return {"schema": AUDIT_SCHEMA, "hardware": hw, "community_shaders": cs_audit, "oar": oar_audit, "ini": ini_audit, "controlmap": cm_audit, "bos_swap_configs": bos_audit, "classic_papyrus_mcms": {"total": len(cfg["classic_papyrus_mcms"]), "buckets": buckets}, "tier_a_skse_configs": tier_a, "overwrite_mcm_shadows": ow_shadows, "warnings": warnings, "blocked": blocked}, writes, diffs
 def apply_runtime_settings(ctx, *, dry_run=False, cpu_cores=None, ram_gb=None):
     audit, writes, _ = _plan_runtime_settings(ctx, cpu_cores=cpu_cores, ram_gb=ram_gb)
     snap = None
@@ -497,7 +514,7 @@ def apply_runtime_settings(ctx, *, dry_run=False, cpu_cores=None, ram_gb=None):
         except Exception:
             if snap is not None: __import__("modops").restore(Path(snap))
             raise
-    for sec in (audit["community_shaders"], audit["oar"], audit["controlmap"], *audit["ini"]["files"].values()):
+    for sec in (audit["community_shaders"], audit["oar"], audit["controlmap"], audit["bos_swap_configs"], *audit["ini"]["files"].values()):
         if sec.get("status") == "DRIFT": sec["status"] = "WOULD_WRITE" if dry_run else "APPLIED"
     audit.update(dry_run=dry_run, snapshot=snap, written_files=[] if dry_run else [str(p) for p in writes], status="DRY_RUN" if dry_run else ("APPLIED_WITH_BLOCKS" if audit["blocked"] else "APPLIED"))
     if not dry_run: write_json(Path(ctx.profile_dir) / AUDIT_FILE, audit)

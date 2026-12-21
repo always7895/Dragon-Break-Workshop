@@ -37,7 +37,8 @@
     "value": "65534",
     "extra": {
       "Experimental": {
-        "bIncreaseAnimationLimit": "true"
+        "bIncreaseAnimationLimit": "true",
+        "bDisablePreloading": "true"
       },
       "Filtering": {
         "bFilterOutDuplicateAnimations": "false"
@@ -109,7 +110,7 @@
     {"path": "SKSE/Plugins/SSEDisplayTweaks.ini", "managed_by": "modops_stability.tune"},
     {"path": "SKSE/Plugins/SSEDisplayTweaks_Custom.ini", "managed_by": "modops_stability.tune"},
     {"path": "SKSE/Plugins/CommunityShaders/SettingsUser.json", "managed_by": "modops_stability.tune + modops_mcm.apply_runtime_settings (Advanced.Compiler Threads, Menu.FirstTimeSetupCompleted, General.Language)"},
-    {"path": "SKSE/Plugins/OpenAnimationReplacer.ini", "managed_by": "modops_stability.tune (UI.bShowWelcomeBanner) + modops_mcm.apply_runtime_settings (General.uAnimationLimit, General.uParsingWorkerCount, Experimental.bIncreaseAnimationLimit, Filtering.bFilterOutDuplicateAnimations)"},
+    {"path": "SKSE/Plugins/OpenAnimationReplacer.ini", "managed_by": "modops_stability.tune (UI.bShowWelcomeBanner) + modops_mcm.apply_runtime_settings (General.uAnimationLimit, General.uParsingWorkerCount, Experimental.bIncreaseAnimationLimit, Experimental.bDisablePreloading, Filtering.bFilterOutDuplicateAnimations)"},
     {"path": "SKSE/Plugins/CrashLogger.ini", "managed_by": "audit_only"},
     {"path": "SKSE/Plugins/po3_Tweaks.ini", "managed_by": "audit_only"},
     {"path": "SKSE/Plugins/PapyrusTweaks.ini", "managed_by": "audit_only"},

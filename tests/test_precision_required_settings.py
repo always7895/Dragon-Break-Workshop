@@ -1,6 +1,4 @@
-"""Fast precision contract tests for required core mods, in-game-only settings, MCM presets, and translate caches."""
 from __future__ import annotations
-
 import hashlib
 import importlib
 import json
@@ -9,49 +7,29 @@ import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest import mock
-
 from fixture import FakeMO2, ROOT
 import modops_first_run as first_run
 import modops_mcm as mcm
 import modops_owner_terms as owner_terms
 import modops_translate as tr
 import run_parallel as run_par
-
 def _read_cfg(name: str) -> dict:
     return json.loads((ROOT / "config" / name).read_text(encoding="utf-8"))
-
 class RequiredCoreModsPrecisionTests(unittest.TestCase):
-    """Exact catalog, root vs MO2 split, SHA-256 pin, and grass/QA contracts."""
-
     def test_stability_baseline_root_and_mod_entries(self):
         catalog = _read_cfg("modlist-catalog.json")
         baseline = catalog["stability_baseline"]
-        expected = (
-            "SKSE64",
-            "Address Library for SKSE Plugins",
-            "SSE Engine Fixes 7.0.21",
-            "SSE Engine Fixes Part 2",
-            "Crash Logger 1.27.0",
-            "SSE Display Tweaks 0.5.25",
-            "powerofthree's Tweaks 1.17.1 1.7.99+",
-            "Papyrus Tweaks NG 4.2.1",
-            "Actor Limit Fix Anniversary 9",
-            "No Grass In Objects NG 2.0.3",
-            "Grass Cache Helper NG 1.0.3",
-            "Bug Fixes SSE 10",
-        )
+        expected = ("SKSE64", "Address Library for SKSE Plugins", "SSE Engine Fixes 7.0.21", "SSE Engine Fixes Part 2",
+                    "Crash Logger 1.27.0", "SSE Display Tweaks 0.5.25", "powerofthree's Tweaks 1.17.1 1.7.99+", "Papyrus Tweaks NG 4.2.1",
+                    "Actor Limit Fix Anniversary 9", "No Grass In Objects NG 2.0.3", "Grass Cache Helper NG 1.0.3", "Bug Fixes SSE 10")
         self.assertEqual(list(expected), [item["name"] for item in baseline])
-        self.assertEqual(
-            {"SKSE64", "SSE Engine Fixes Part 2"},
-            {item["name"] for item in baseline if item.get("install_kind") == "root"},
-        )
+        self.assertEqual({"SKSE64", "SSE Engine Fixes Part 2"}, {item["name"] for item in baseline if item.get("install_kind") == "root"})
         mod_baseline = {item["name"] for item in baseline if item.get("install_kind") == "mod"}
         self.assertEqual(set(expected) - {"SKSE64", "SSE Engine Fixes Part 2"}, mod_baseline)
         entries = {entry["name"]: entry for entry in catalog["entries"]}
         for name in mod_baseline:
             self.assertIn(name, entries)
             self.assertTrue(entries[name].get("enabled", True), name)
-
     def test_pinned_native_qa_first_run_and_grass_generator(self):
         catalog = _read_cfg("modlist-catalog.json")
         qa = catalog["qa_tools"]["modops_qa_coc"]
@@ -71,7 +49,6 @@ class RequiredCoreModsPrecisionTests(unittest.TestCase):
             tampered.write_bytes(bytes([raw[0] ^ 1]) + raw[1:])
             with mock.patch.object(first_run, "DLL", tampered), self.assertRaises(first_run.FirstRunError):
                 first_run.verify_pin()
-
     def test_ast_discovery_matches_unittest_loader_parity(self):
         td = ROOT / "tests"
         def _walk(suite):
@@ -90,10 +67,7 @@ class RequiredCoreModsPrecisionTests(unittest.TestCase):
             flat = [tid for shard in shards for tid in shard]
             expected = list(_walk(unittest.defaultTestLoader.loadTestsFromModule(importlib.import_module(mod_name))))
             self.assertEqual((len(expected), set(expected)), (len(flat), set(flat)), mod_name)
-
 class InGameOnlySettingsPrecisionTests(unittest.TestCase):
-    """Config precision checks for C1 presets, Survival first-run, MCM policy, and hotkeys."""
-
     def test_c1_presets_and_first_run_survival_contract(self):
         c1 = _read_cfg("c1-presets.json")
         presets = c1["presets"]
@@ -113,11 +87,7 @@ class InGameOnlySettingsPrecisionTests(unittest.TestCase):
         self.assertEqual("modops.first-run-policy.v1", frp["schema"])
         self.assertIs(True, frp["normal_go_play"])
         surv = frp["survival"]
-        self.assertEqual(
-            ("ccQDRSSE001-SurvivalMode.esl", "0x8DF", "0x826", "0x828"),
-            (surv["plugin"], surv["prompted_form"], surv["enabled_form"], surv["toggle_form"]),
-        )
-
+        self.assertEqual(("ccQDRSSE001-SurvivalMode.esl", "0x8DF", "0x826", "0x828"), (surv["plugin"], surv["prompted_form"], surv["enabled_form"], surv["toggle_form"]))
     def test_mcm_policy_and_hotkey_disjoint_uniqueness(self):
         presets = _read_cfg("mcm-presets.json")
         mcm._validate(presets)
@@ -135,34 +105,22 @@ class InGameOnlySettingsPrecisionTests(unittest.TestCase):
         self.assertEqual(len(diks), len(set(diks)))
         reserved = {int(k) for k in hk["vanilla_controls"]} | {item["dik"] for item in hk["mod_keys"]}
         self.assertEqual(set(), set(diks) & reserved)
-
 class ModSettingsAndCachePrecisionTests(FakeMO2, unittest.TestCase):
-    """Behavioral precision tests for MCM ownership/adoption/coverage and translate cache keys."""
-
     def _write_ini(self, rel_root: Path, rel_path: str, text: str):
         target = rel_root / rel_path
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(text, encoding="utf-8", newline="\n")
-
     def test_mcm_apply_verify_intentional_owner_adoption_and_coverage(self):
         mods = self.mo2 / "mods"
         (mods / mcm.MOD_NAME).mkdir(parents=True, exist_ok=True)
-        self._write_ini(
-            mods / "Precision",
-            "MCM/Config/Precision/settings.ini",
-            "[AttackCollisions]\nbAttackCollisionsEnabled=0\nbEnableJumpIframes=0\n",
-        )
+        self._write_ini(mods / "Precision", "MCM/Config/Precision/settings.ini", "[AttackCollisions]\nbAttackCollisionsEnabled=0\nbEnableJumpIframes=0\n")
         owner_mod = "Nordic UI - TrueHUD Patch Style 2 1.2"
         self._write_ini(mods / owner_mod, "MCM/Config/TrueHUD/settings.ini", "[General]\nbEnableBossBars=0\n")
         self._write_ini(mods / owner_mod, "MCM/Settings/TrueHUD.ini", "[General]\nbEnableBossBars=1\n")
         self._write_ini(mods / "SkyUI_SE", "MCM/Config/SkyUI_SE/settings.ini", "[General]\nbEnable=1\n")
         self._write_ini(mods / "UnreviewedMod", "MCM/Config/UnreviewedMod/settings.ini", "[Main]\niVal=1\n")
         self.ctx.profile_dir.mkdir(parents=True, exist_ok=True)
-        (self.ctx.profile_dir / "modlist.txt").write_text(
-            f"+{mcm.MOD_NAME}\n+{owner_mod}\n+Precision\n+SkyUI_SE\n+UnreviewedMod\n",
-            encoding="utf-8",
-            newline="\n",
-        )
+        (self.ctx.profile_dir / "modlist.txt").write_text(f"+{mcm.MOD_NAME}\n+{owner_mod}\n+Precision\n+SkyUI_SE\n+UnreviewedMod\n", encoding="utf-8", newline="\n")
         subset = {
             "Precision": {"AttackCollisions": {"bAttackCollisionsEnabled": 1, "bEnableJumpIframes": 1}},
             "TrueHUD": {"General": {"bEnableBossBars": 1}},
@@ -198,7 +156,6 @@ class ModSettingsAndCachePrecisionTests(FakeMO2, unittest.TestCase):
         restored = mcm.restore_overwrite_adoptions(snap, self.mo2)
         self.assertEqual([str(ow_file)], restored)
         self.assertEqual(ow_orig, ow_file.read_bytes())
-
     def test_translate_cached_dict_and_usable_fill_cache_invalidation(self):
         dict_path = self.base / "dict.json"
         dict_path.write_text(json.dumps({"entries": {"Iron Sword": "鐵劍", "Oak Shield": "橡木盾"}}), encoding="utf-8")

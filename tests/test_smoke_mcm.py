@@ -275,6 +275,7 @@ class RuntimeSettingsAuditSmoke(FakeMO2, unittest.TestCase):
         self.assertEqual("PASS", modops_mcm.verify_runtime_settings(self.ctx, cpu_cores=10, ram_gb=12)["status"])
         oar = st._tune_values((self.mo2 / "mods" / "OAR_A" / "SKSE" / "Plugins" / "OpenAnimationReplacer.ini").read_text(encoding="utf-8"))
         self.assertEqual((["false"], ["1"], ["65534"], ["true"]), tuple(oar.get(k) for k in (("filtering", "bfilteroutduplicateanimations"), ("general", "uparsingworkercount"), ("general", "uanimationlimit"), ("experimental", "bincreaseanimationlimit"))))
+        self.assertEqual(["true"], oar.get(("experimental", "bdisablepreloading")))
         self.assertEqual("PASS", st.readback(self.ctx, hardware=hw)["status"])
         self.assertNotIn("fmaxtime", (self.ctx.profile_dir / "Skyrim.ini").read_text(encoding="utf-8").lower())
         self.assertEqual(25, rep["classic_papyrus_mcms"]["total"])
@@ -282,6 +283,26 @@ class RuntimeSettingsAuditSmoke(FakeMO2, unittest.TestCase):
         self.assertTrue(any("duplicate OpenAnimationReplacer.ini" in w for w in rep["warnings"]))
         self.assertTrue((self.ctx.profile_dir / modops_mcm.AUDIT_FILE).is_file())
         self.assertIsNotNone(rep["snapshot"])
+
+    def test_bos4_root_swap_ini_migration_is_snapshot_backed(self):
+        self._seed_stack()
+        mods, run = self.mo2 / "mods", lambda **kw: quiet(modops_mcm.apply_runtime_settings, self.ctx, cpu_cores=10, ram_gb=12, **kw)
+        verify, sw, bd = lambda: modops_mcm.verify_runtime_settings(self.ctx, cpu_cores=10, ram_gb=12), mods / "Swaps", mods / "Swaps/BaseObjectSwapper"
+        _w(self.ctx.profile_dir / "modlist.txt", (self.ctx.profile_dir / "modlist.txt").read_text(encoding="utf-8") + "+Swaps\n")
+        for rel, body in (("a_SWAP.ini", "ruleA"), ("b_SWAP.ini", "same"), ("BaseObjectSwapper/b_SWAP.ini", "same"), ("c_SWAP.ini", "rootC"), ("BaseObjectSwapper/c_SWAP.ini", "subC"), ("c__root_SWAP.ini", "rootC2")): _w(sw / rel, body)
+        _w(ov := self.mo2 / "overwrite" / "ov_SWAP.ini", "ovRule")
+        roots = lambda: sorted(p.name for p in sw.glob("*_SWAP.ini"))
+        self.assertEqual(("NOT_APPLICABLE", 4), (verify()["bos_swap_configs"]["status"], len(roots())))
+        _w(self.ctx.profile_dir / "modlist.txt", (self.ctx.profile_dir / "modlist.txt").read_text(encoding="utf-8") + "+BOS\n")
+        _w(mods / "BOS/SKSE/Plugins/po3_BaseObjectSwapper.dll", "dll")
+        self.assertEqual(("FAIL", 5, 1), ((v := verify())["status"], sum("BaseObjectSwapper/" in d for d in v["differences"]), sum(str(ov) in d for d in v["differences"])))
+        self.assertEqual(("WOULD_WRITE", 4), (run(dry_run=True)["bos_swap_configs"]["status"], len(roots())))
+        rep = run()
+        self.assertEqual(("APPLIED", 5, [], False, b"ovRule"), (rep["bos_swap_configs"]["status"], rep["bos_swap_configs"]["migrated_count"], roots(), ov.exists(), (ov.parent / "BaseObjectSwapper/ov_SWAP.ini").read_bytes()))
+        self.assertEqual({"a_SWAP.ini": b"ruleA", "b_SWAP.ini": b"same", "c_SWAP.ini": b"subC", "c__root_SWAP.ini": b"rootC2", "c__root1_SWAP.ini": b"rootC"}, {p.name: p.read_bytes() for p in bd.iterdir()})
+        self.assertEqual(("PASS", []), ((v := verify())["status"], v["differences"]))
+        quiet(modops.restore, Path(rep["snapshot"]))
+        self.assertEqual((["a_SWAP.ini", "b_SWAP.ini", "c_SWAP.ini", "c__root_SWAP.ini"], ["b_SWAP.ini", "c_SWAP.ini"], b"ovRule", False), (roots(), sorted(p.name for p in bd.iterdir()), ov.read_bytes(), (ov.parent / "BaseObjectSwapper/ov_SWAP.ini").exists()))
 
     def test_controlmap_and_hotkey_inis_heal_once(self):
         self._seed_stack()
