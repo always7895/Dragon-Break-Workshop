@@ -1063,8 +1063,8 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive, windo
         row["input"].append({"button": name, "hold_ms": ms})
         guard()
         sender.button(name, ms, during=held if during else None)
-    def wait_drawn(cmd="state"):  # native draw/watch lands within ~3 s: let it finish before any R
-        try: return state(cmd, lambda s: s.get("weapon_drawn") is True, observe_timeout=3.5, until=started + ACTION_QA_BUDGET_S)
+    def wait_drawn(cmd="state"):  # native draw reissues for 3 s then animates ~1.8 s: finish before any R
+        try: return state(cmd, lambda s: s.get("weapon_drawn") is True, observe_timeout=6.0 if cmd == "draw" else 3.5, until=started + ACTION_QA_BUDGET_S)
         except (NativeQAError, ActionQAError): return (row.pop("failing_criterion", None), state())[1]
     def set_weapon_drawn(current, *, drawn, force_retry=False):
         dl, pre = min(started + ACTION_QA_BUDGET_S, clock() + 12), {}
@@ -1323,7 +1323,7 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive, windo
                     else:
                         if current.get("weapon_drawn") is False:
                             row["weapon_state_at_start"] = "sheathed"
-                            if (current := wait_drawn("draw")).get("weapon_drawn") is False: current = set_weapon_drawn(current, drawn=True)  # native draw first, R only as fallback
+                            if (current := (sleep(0.6), wait_drawn("draw"))[1]).get("weapon_drawn") is False: current = set_weapon_drawn(current, drawn=True)  # native draw first, R only as fallback
                             sleep(2.0)  # R 1.3 s after the drawn flag was swallowed by the sword+flames draw
                         current = set_weapon_drawn(current, drawn=False, force_retry=True)
                         if zoom_state["detents"] and callable(getattr(sender, "wheel", None)):

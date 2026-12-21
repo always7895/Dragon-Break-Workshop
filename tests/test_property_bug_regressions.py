@@ -1450,5 +1450,36 @@ class HeadPartExtrasAndSpawnFlagTests(unittest.TestCase):
         self.assertEqual((0, False), (seen[0][0].wait(timeout=5), seen[0][1] & 0x08000008 == 0x08000008))
 
 
+class SheatheDrawReissueRaceTests(unittest.TestCase):
+    def test_sheathe_first_person_waits_past_native_draw_reissue_window(self):
+        import test_action_qa as _aq
+        seen = []
+        class ReissueBridge(_aq.PollingBridge):  # ModOpsQACoc drawUntil: every state poll inside 3 s restarts the 1.4 s draw
+            draw_until = anim_ready_at = None
+            last_state_at, draw_gap = 0.0, 0.0
+            def request(self, command, **kw):
+                now = self.clock.monotonic()
+                if command == "draw": self.draw_gap, self.draw_until, self.anim_ready_at = now - self.last_state_at, now + 3.0, now + 1.4
+                elif command == "state" and self.anim_ready_at is not None:
+                    if now < self.draw_until: self.anim_ready_at = now + 1.4
+                    elif now >= self.anim_ready_at: self.state["weapon_drawn"], self.anim_ready_at = True, None
+                rep = super().request(command, **kw)
+                if command == "state": self.last_state_at = self.clock.monotonic()
+                if rep["casting_flames"]: self.state["weapon_drawn"] = False  # SBF_CastStopLeft
+                return rep
+        orig_key = _aq.Sender.key
+        def key_hook(sender, name, ms=80, *, during=None):
+            b = sender.bridge
+            if name == "R" and b.anim_ready_at is not None:  # R mid-draw aborts the in-flight draw
+                b.anim_ready_at, b.state["weapon_drawn"] = None, False
+                return sender.action(name, ms, during)
+            return orig_key(sender, name, ms, during=during)
+        with mock.patch.object(_aq.Sender, "key", key_hook):
+            res, _, _ = _aq.ActionQAOffline("run_actions").run_actions(bridge_factory=lambda *a, **k: (seen.append(ReissueBridge(*a, **k)), seen[-1])[1])
+        sfp = next(g for g in res["groups"] if g["name"] == "sheathe_first_person")
+        self.assertGreaterEqual(seen[0].draw_gap, 0.59)
+        self.assertEqual(("PASS", "PASS", "sheathed", 1), (res["status"], sfp["status"], sfp.get("weapon_state_at_start"), sum(1 for i in sfp["input"] if i.get("key") == "R")))
+
+
 if __name__ == "__main__":
     unittest.main()

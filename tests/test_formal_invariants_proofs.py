@@ -567,5 +567,41 @@ class INV23HeadPartExtraClosureTerminationAndMonotonicity(unittest.TestCase):
                 if u in S: self.assertEqual(T, cl(S | {e})); redundant += 1
             for w in set(V) - T: U = cl(S | {w}); self.assertTrue(T < U); separations += 1
         self.assertGreater(redundant, 0); self.assertGreater(separations, 0)
+class INV24DisabledDllSelfHealAndBosBatchPayloadConservation(unittest.TestCase):
+    def test_disabled_dll_self_heal_and_bos_batch_payload_conservation(self):
+        import modops_mcm as mcm, test_smoke_mcm as sm; r = random.Random(f"{SEED}:INV24")
+        for i in range(25):
+            with tempfile.TemporaryDirectory() as d:
+                f, disabled, active = Path(d), set(), set()
+                for j in range(r.randint(1, 4)):
+                    stem, mode = f"s{j}", (i + j) % 4
+                    if mode != 2: disabled.add(stem); sm._w(f / f"{stem}.dll.disabled{r.choice(('', '.1'))}", b"x")
+                    if mode == 1 or (mode == 0 and j > 0) or (mode == 3 and r.random() < .5): active.add(stem); sm._w(f / f"{stem}.dll", b"x")
+                sm._w(f / "helper.dll", b"x")
+                receipt = "invalid" if i % 5 == 4 else r.choice(("absent", "valid"))
+                entry = {"sha256": hashlib.sha256(b"x").hexdigest()}
+                if receipt != "absent": sm._w(f / ".modops-install.json", json.dumps([] if receipt == "invalid" else {"sha256": entry["sha256"]}))
+                expected = receipt != "invalid" and all(stem in active for stem in disabled)
+                with self.subTest(i=i, receipt=receipt): self.assertEqual(expected, modops.github_folder_intact(f, entry))
+        for i in range(25):
+            c = sm.RuntimeSettingsAuditSmoke("test_bos4_root_swap_ini_migration_is_snapshot_backed")
+            c.setUp(); self.addCleanup(c.doCleanups); c._seed_stack()
+            prof = c.ctx.profile_dir; sm._w(prof / "modlist.txt", (prof / "modlist.txt").read_text(encoding="utf-8") + "+Swaps\n+BOS\n")
+            sm._w(c.mo2 / "mods/BOS/SKSE/Plugins/po3_BaseObjectSwapper.dll", b"dll")
+            roots = [c.mo2 / "overwrite", c.mo2 / "mods/Swaps"]; rels = ["overwrite/ov_SWAP.ini", "mods/Swaps/a_SWAP.ini", "mods/Swaps/a__root_SWAP.ini", "mods/Swaps/BaseObjectSwapper/a_SWAP.ini"]
+            rels += [r.choice(("mods/Swaps/b_SWAP.ini", "mods/Swaps/b__root_SWAP.ini", "mods/Swaps/BaseObjectSwapper/b_SWAP.ini", "overwrite/extra_SWAP.ini")) for _ in range(r.randint(0, 4))]
+            payloads = [r.randbytes(16) for _ in rels]
+            if i % 2: payloads[3] = payloads[1]
+            for rel, pay in zip(rels, payloads): sm._w(c.mo2 / rel, pay)
+            snap = lambda root: {p.relative_to(root): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+            before = {root: snap(root) for root in roots}
+            payloads_before = {root: set(before[root].values()) for root in roots}
+            with contextlib.redirect_stdout(io.StringIO()): rep = mcm.apply_runtime_settings(c.ctx, cpu_cores=10, ram_gb=12)
+            self.assertEqual(payloads_before, {root: set(snap(root).values()) for root in roots})
+            self.assertEqual([], [p for root in roots for p in root.glob("*_SWAP.ini")])
+            with contextlib.redirect_stdout(io.StringIO()): self.assertEqual("PASS", mcm.verify_runtime_settings(c.ctx, cpu_cores=10, ram_gb=12)["status"])
+            with contextlib.redirect_stdout(io.StringIO()): modops.restore(Path(rep["snapshot"]))
+            self.assertEqual(before, {root: snap(root) for root in roots})
+
 if __name__ == "__main__":
     unittest.main()
