@@ -905,38 +905,38 @@ def holistic_qa(ctx, base_rep=None):
         gfx += [k for k, on in (("CS_HDR_DISABLED_ON_HDR_DISPLAY", hdr is True and not en), ("CS_HDR_ENABLED_ON_SDR_DISPLAY", hdr is False and en),
             ("LUX_HDR_ON_SDR_DISPLAY", hdr is False and "\nlux - hdr.esp\n" in act),
             ("CS_PHYSICAL_SKY_WEATHER_CONFLICT", wx and (cs.get("Disable at Boot") or {}).get("PhysicalSky") is not True)) if on]
-    vf = _safe(lambda: (lambda w: next((x for d in (w.get("evidence") or {}, w) for x in ((d.get("frame_metrics") or {}).get("visual_fidelity"), *((s.get("image") or {}).get("visual_fidelity") for s in reversed(d.get("screenshots") or ()) if isinstance(s, dict))) if isinstance(x, dict)), {}))(_read_json(prof / "modops-worldqa.json")), {})
+    wq = _read_json(prof / "modops-world.json") or _read_json(prof / "modops-worldqa.json") or {}
+    vf = _safe(lambda: next((x for d in (wq.get("evidence") or {}, wq) for x in ((d.get("frame_metrics") or {}).get("visual_fidelity"), *((s.get("image") or {}).get("visual_fidelity") for s in reversed(d.get("screenshots") or ()) if isinstance(s, dict))) if isinstance(x, dict)), {}), {})
     chv = ("CHARACTER_NECK_SEAM_OR_GREY_FACE", "HAIR_FLOATING_EXPLODED")
-    adv = _safe(lambda: [f for f in _read_json(prof / "modops-worldqa.json")["advisor"]["summary"]["warnings"]
-      if f in chv], [])  # live System One character answers
+    adv = _safe(lambda: [f for f in wq["advisor"]["summary"]["warnings"] if f in chv], [])
     gfx = list(dict.fromkeys([*gfx, *(f for k in ("warnings", "flags") for f in (vf.get(k) or ()) if isinstance(f, str)), *adv]))
     pbr, hair = _safe(lambda: vfs_pbr_clobbers(ctx, order), {"clobbered_files": 0, "top_clobberers": []}), hit("ORPHAN_HAIR_PATCH")
-    blockers = (rep.get("ready_to_play") or {}).get("blockers") or ()
+    blockers, ca = (rep.get("ready_to_play") or {}).get("blockers") or (), "meshes/actors/character/character assets/"
     bsa_sk = lambda rel: any(rel in {e["name"].casefold() for e in _safe(lambda q=q: v.bsa_inventory(q), ())}
         for _, r in _vfs_roots(ctx) for q in r.glob("*.bsa"))
-    skel = {n: winning_file(ctx, order, rel := f"{(ca := 'meshes/actors/character/character assets/')}{n}.nif") is not None or bsa_sk(rel)
+    skel = {n: any(winning_file(ctx, order, r) is not None or bsa_sk(r) for r in (f"{ca}{n}.nif", *((ca[:-1] + " female/skeleton_female.nif",) if n == "skeleton_female" else ())))
         for n in ("skeleton", "skeleton_female")}
     aw = list(filter(None, ("OAR_PRELOADING_ENABLED" if (w := winning_file(ctx, order, "skse/plugins/openanimationreplacer.ini")) and (
         _ini_value(w[1], "Experimental", "bDisablePreloading") or "").casefold() in ("false", "0", "no", "off") else "",
         "SMP_PHYSICS_DLL_MISSING" if mod(r"\b(?:vanilla hair remake smp|hdt[\s-]?smp|fsmp)\b")
         and not winning_file(ctx, order, "skse/plugins/hdtsmp64.dll") else "")))
-    def wind_bad():  # FSMP wind on <mass>0.01</mass> SMP hair blows the strands apart
+    def wind_bad():
         fc = _read_json(winning_file(ctx, order, "skse/plugins/hdtskinnedmeshconfigs/configs.json")[1])
         wd = fc.get("wind") or {}
         return wd.get("enabled") is True and float(wd.get("windStrength") or 0) > 0.1
     if mod(r"\bvanilla hair remake\b") and winning_file(ctx, order, "skse/plugins/hdtsmp64.dll"):
         aw += ["FSMP_WIND_EXPLOSION"] if _safe(wind_bad, False) else []
     fam = lambda m: re.sub(r"(?:[\s_-]+(?:v?\d[\w.]*|update|fix|hotfix|patch|cbbe|3ba|3bbb|bhunp|unp|himbo|sos|tng|rsv|vanilla))+$", "", m.casefold())
-    def skin_bad(g):  # head and body from different skins, or BnP's 152-byte SK dummy under a non-BnP skin
+    def skin_bad(g):
         h, b, *sk = (winning_file(ctx, order, f"textures/actors/character/{g}/{g}{p}.dds")
           for p in ("head", "body_1", "head_sk", "body_1_sk"))
         dummy = any(s and s[1].stat().st_size <= 256 for s in sk)
         return h and b and fam(h[0]) != fam(b[0]) or dummy and any(x and not re.search("bnp", x[0], re.I) for x in (h, b))
     act = {p.casefold() for p in _safe(lambda: modops.active_plugins_list(prof), ())}
     big = lambda w: w and w[1].stat().st_size > 200_000
+    tri_hi = lambda w: w and (struct.unpack_from("<I", b, 8)[0] > 2000 if len(b := w[1].read_bytes()[:12]) == 12 and b.startswith(b"FRTRI003") else big(w))
     ft, fh = (winning_file(ctx, order, ca + "femalehead." + x) for x in ("tri", "nif"))
-    hph = lambda: ft and (big(ft) or re.search(r"\b(?:for\s+hph|with\s+high\s+poly\s+head)\b", ft[0], re.I)) and (
-      "high poly head.esm" not in act and not big(fh))
+    hph = lambda: ft and (tri_hi(ft) or re.search(r"\b(?:for\s+hph|with\s+high\s+poly\s+head)\b", ft[0], re.I)) and ("high poly head.esm" not in act and not big(fh))
     want = act - {"skyrim.esm", "update.esm", "dawnguard.esm", "hearthfires.esm", "dragonborn.esm"}
     pmap = {k: Path(e.path) for _, r in (_vfs_roots(ctx) if want else ()) for e in _safe(lambda r=r: list(os.scandir(r)), ())
       if (k := e.name.casefold()) in want and e.is_file(follow_symlinks=False)}

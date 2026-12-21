@@ -1323,7 +1323,7 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive, windo
                     else:
                         if current.get("weapon_drawn") is False:
                             row["weapon_state_at_start"] = "sheathed"
-                            if (current := (sleep(0.6), wait_drawn("draw"))[1]).get("weapon_drawn") is False: current = set_weapon_drawn(current, drawn=True)  # native draw first, R only as fallback
+                            if (current := (sleep(0.6), wait_drawn("draw"))[1]).get("weapon_drawn") is False: current = set_weapon_drawn(current, drawn=True, force_retry=True)  # native draw first, R retries if graph desynced
                             sleep(2.0)  # R 1.3 s after the drawn flag was swallowed by the sword+flames draw
                         current = set_weapon_drawn(current, drawn=False, force_retry=True)
                         if zoom_state["detents"] and callable(getattr(sender, "wheel", None)):
@@ -1422,7 +1422,7 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive, windo
         if not result["within_budget"]: result.update(status="UNVERIFIED", reason="ACTION_TIME_BUDGET")
     return result
 def visits_due(visual_checks, smoke, screenshots, status): return bool(visual_checks and not smoke and screenshots and status == "PASS")
-# Bare-PC VERIFY fallback (zero vision backends): native evidence passes only if every vision backend is absent, every visual miss is VISION_NO_VERIFIED_BACKEND with its shot on disk, and all native gates passed; never for smoke.
+# Bare-PC VERIFY fallback: native passes when all vision backends are absent and all native gates pass.
 VISION_ABSENT_REASONS = frozenset(("NOT_INSTALLED", "LOCAL_PORT_CLOSED", "LOCAL_CPU_SERVICE_DOWN"))
 def _shot_on_disk(path): return isinstance(path, str) and bool(path) and Path(path).is_file()
 def _no_backend_verdict(verdict):

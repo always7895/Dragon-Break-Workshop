@@ -309,7 +309,7 @@ class ActionQAOffline(unittest.TestCase):
         res, _, _ = self.run_actions()
         self.assertTrue((res["status"], sum(1 for i in res["groups"][2]["input"] if i.get("key") == "R")) == ("PASS", 1) and "predrawn" not in res["groups"][2])
         res, snd, _ = self.run_actions(bridge_factory=lambda c: WeaponBridge(c, sheathe=lambda a, r: {"weapon_drawn": False, "ready_weapon_input_enabled": True}))
-        self.assertTrue((res["status"], res["failed_group"], res["groups"][-1].get("weapon_state_at_start"), snd.events.count("R")) == ("UNVERIFIED", "sheathe_first_person", "sheathed", 2) and res["groups"][-1]["reason"] != "WEAPON_TOGGLE_SOURCE_UNVERIFIED")
+        self.assertTrue((res["status"], res["failed_group"], res["groups"][-1].get("weapon_state_at_start"), snd.events.count("R")) == ("UNVERIFIED", "sheathe_first_person", "sheathed", 4) and res["groups"][-1]["reason"] != "WEAPON_TOGGLE_SOURCE_UNVERIFIED")
         Responsive = type("Responsive", (WeaponBridge,), {"request": lambda self, cmd, **kw: (reply := WeaponBridge.request(self, cmd, **kw), self.state.__setitem__("weapon_drawn", False) if reply["casting_flames"] else None, reply)[2]})
         res, snd, _ = self.run_actions(bridge_factory=Responsive)
         self.assertEqual(("sheathe_first_person", "sheathed", 2), (res["groups"][-1]["name"], res["groups"][-1].get("weapon_state_at_start"), snd.events.count("R") - 1))
