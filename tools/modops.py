@@ -2433,13 +2433,13 @@ def post_lod_final_verify(ctx, args, entries, capacity_fn):
         go_conflict_patch(ctx, entries)
         go_cht_fill(ctx)
         go_face_forward(ctx, entries)
+        modops_mcm.apply_runtime_settings(ctx)
         go_texture_refresh(ctx, entries)
         final_english_report(ctx)
         _post_lod_gates(ctx, capacity_fn)
         go_deleted_records_gate(ctx)
     except ModopsError as exc:
-        print("[lod] post-LOD gate failed: " + str(exc))
-        post_verify_failed(ctx, "POST_LOD_GATE")
+        print("[lod] post-LOD gate failed: " + str(exc)) or post_verify_failed(ctx, "POST_LOD_GATE")
         return 1
     ctx._go_launch_budget = GameLaunchBudget()
     print("[lod] LOD generated in this run: final VERIFY launch")
