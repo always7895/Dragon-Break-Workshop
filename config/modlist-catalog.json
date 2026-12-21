@@ -41398,15 +41398,22 @@
    "nexus_alias_modids": [
     57339
    ],
+   "protected_framework": true,
    "enabled": true,
    "priority": 1146,
-   "kind": "local",
+   "kind": "github",
    "modid": 0,
-   "version": "4.0.1.0",
-   "archive": "FSMP-4.0.1.zip",
+   "version": "4.1.1",
+   "archive": "FSMP-4.1.1-ci-gpusmp-4bda2cc.zip",
    "fileid": null,
    "resolution": null,
-   "plugins": []
+   "plugins": [],
+   "repo": "alandtse/hdtSMP64",
+   "tag": "v4.1.1-ci-gpusmp-4bda2cc",
+   "url": "https://github.com/alandtse/hdtSMP64/releases/download/v4.1.1-ci-gpusmp-4bda2cc/FSMP-4.1.1-ci-gpusmp-4bda2cc.zip",
+   "sha256": "b39dcf7956747a5adc52ca88565d8f0e28f929b08655b79614cf4ebe0a89aa18",
+   "archive_size_bytes": 39520201,
+   "reinstall": 1
   },
   {
    "name": "The Welkynar Knight - Quest 0.5.1",
@@ -57319,7 +57326,7 @@
     "HIMBO BG-DG-DB Refits",
     "CBBE 3BA"
    ],
-   "effect": "SMP cloth, hair and body physics stay inert; CBPC bounce remains. No crash expected, mesh and xml files are inert without the DLL."
+   "effect": "Legacy 1.5.97 HDT-SMP (30872) is superseded by Faster HDT-SMP 4.1.1 (alandtse/hdtSMP64 CommonLibSSE-NG build for 1.7.104 with BSFaceGenModelExtraData 8-bone clamp and GPUSMPPhysicsNG interface 2.2)."
   }
  ],
  "lod_generation": {

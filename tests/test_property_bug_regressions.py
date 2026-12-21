@@ -1262,6 +1262,23 @@ class Wave9HolisticVisualAndPbrInvariants(unittest.TestCase):
                                ("[General]\nbDisablePreloading = false\n[Experimental]\nbDisablePreloading = true\n", ("PASS", None))):
                 put(mods / "OAR/SKSE/Plugins/OpenAnimationReplacer.ini", text)
                 self.assertEqual(want, anim(), text)
+    def test_smp_hair_without_hdtsmp_dll_warns_and_disabled_dll_reinstalls(self):
+        with tempfile.TemporaryDirectory() as d:
+            ctx, mods = SimpleNamespace(profile_dir=Path(d) / "p", mo2=Path(d), game=None), Path(d) / "mods"
+            anim = lambda: (lambda a: (a["status"], a.get("warnings")))(self.qa(ctx)["animations"])
+            put(ctx.profile_dir / "modlist.txt", "+Vanilla hair - Salt and Wind 1.0\n")
+            put(mods / "Vanilla hair - Salt and Wind 1.0/meshes/hair.nif")
+            self.assertEqual(("PASS", None), anim())  # non-SMP hair needs no DLL
+            put(ctx.profile_dir / "modlist.txt", "+Vanilla hair remake SMP - NPCs\n+Faster HDT-SMP\n")
+            put(mods / "Vanilla hair remake SMP - NPCs/meshes/hair.nif")
+            put(mods / "Faster HDT-SMP/SKSE/Plugins/hdtsmp64.dll.disabled-1.6.1170")
+            self.assertEqual(("WARN", ["SMP_PHYSICS_DLL_MISSING"]), anim())
+            put(mods / "Faster HDT-SMP/SKSE/Plugins/hdtsmp64.dll")
+            self.assertEqual(("PASS", None), anim())
+        for files, want in ((("SKSE/Plugins/hdtsmp64.dll.disabled-1.6.1170", "Tools/helper.dll"), False), (("SKSE/Plugins/hdtsmp64.dll.disabled-1.6.1170", "SKSE/Plugins/hdtsmp64.dll"), True), (("SKSE/Plugins/hdtsmp64.dll",), True)):
+            with self.subTest(files=files), tempfile.TemporaryDirectory() as d:
+                for rel in (*files, "Readme.txt"): put(Path(d) / rel)
+                self.assertIs(want, modops.github_folder_intact(Path(d), {"sha256": "a" * 64}))
     def test_bos_subfolder_swap_ini_couples_formid_plugins(self):
         for rel in ("clutter_SWAP.ini", "BaseObjectSwapper/clutter_SWAP.ini", "baseobjectswapper/clutter_SWAP.ini"):
             with self.subTest(rel=rel), tempfile.TemporaryDirectory() as d:

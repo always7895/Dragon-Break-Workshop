@@ -772,7 +772,7 @@ class RequirementsSmoke(FakeMO2, unittest.TestCase):
         entries, report = self.aud_cat([owner, consumer])
         self.assertTrue("hiddenmaster.esm" not in requirements._installed_master_index(self.ctx, [owner, consumer], 1000) and requirements._master_providers([owner, consumer], "HiddenMaster.esm", 1000, self.ctx) == [] and (len(entries), [r["name"] for r in self.aim(entries, report)], report["summary"]["blocked"]) == (2, ["Owner"], 1) and any(r["name"] == "HiddenMaster.esm" and r["state"] == "UNRESOLVABLE" for r in next(r for r in report["parents"] if r["name"] == "Consumer")["requirements"]))
         catalogue = modops.load_json(modops.ROOT / "config" / "modlist-catalog.json")["entries"]
-        for name, (alias, repo) in {"Keyword Item Distributor 4.1.0 1.7.99+": (55728, "powerof3/Keyword-Item-Distributor"), "Frozen Electrocuted Combustion 6.1.3 1.7.99+": (3532, "powerof3/FEC"), "Pandora Behaviour Engine v5.0.0-beta": (133232, "Monitor221hz/Pandora-Behaviour-Engine-Plus"), "Faster HDT-SMP": (57339, None)}.items():
+        for name, (alias, repo) in {"Keyword Item Distributor 4.1.0 1.7.99+": (55728, "powerof3/Keyword-Item-Distributor"), "Frozen Electrocuted Combustion 6.1.3 1.7.99+": (3532, "powerof3/FEC"), "Pandora Behaviour Engine v5.0.0-beta": (133232, "Monitor221hz/Pandora-Behaviour-Engine-Plus"), "Faster HDT-SMP": (57339, "alandtse/hdtSMP64")}.items():
             with self.subTest(name=name):
                 entry = next(e for e in catalogue if e["name"] == name)
                 self.assertEqual(([alias], 0, "github" if repo is not None else "local", repo), (entry["nexus_alias_modids"], entry.get("modid", 0), entry["kind"], entry.get("repo")))

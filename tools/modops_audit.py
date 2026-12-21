@@ -913,16 +913,18 @@ def holistic_qa(ctx, base_rep=None):
         for _, r in _vfs_roots(ctx) for q in r.glob("*.bsa"))
     skel = {n: winning_file(ctx, order, rel := f"{(ca := 'meshes/actors/character/character assets/')}{n}.nif") is not None or bsa_sk(rel)
         for n in ("skeleton", "skeleton_female")}
-    oar = (w := winning_file(ctx, order, "skse/plugins/openanimationreplacer.ini")) and (
-        _ini_value(w[1], "Experimental", "bDisablePreloading") or "").casefold() in ("false", "0", "no", "off")
+    aw = list(filter(None, ("OAR_PRELOADING_ENABLED" if (w := winning_file(ctx, order, "skse/plugins/openanimationreplacer.ini")) and (
+        _ini_value(w[1], "Experimental", "bDisablePreloading") or "").casefold() in ("false", "0", "no", "off") else "",
+        "SMP_PHYSICS_DLL_MISSING" if mod(r"\b(?:vanilla hair remake smp|hdt[\s-]?smp|fsmp)\b")
+        and not winning_file(ctx, order, "skse/plugins/hdtsmp64.dll") else "")))
     dims = {"mods": st(cap.get("over_capacity") is True, known=cap.get("over_capacity") is not None, retired_duplicates=hit("LOWER_RES_DUPLICATE", "OBSOLETE_DOWNSCALE_PACK", "SUPERSEDED_BY_UPGRADE_CHAIN")),
         "conflicts": st(dr.get("status") == "FAIL", dr.get("status") not in (None, "PASS"), bool(dr)),
         "graphics": st(c1.get("status") == "FAIL", bool(gfx), bool(c1 or trp or gfx), missing=gfx, **({"visual_fidelity": vf} if vf else {})),
         "patches": st(vg.get("status") == "FAIL" or vg.get("ok") is False,
             vg.get("status") == "WARN" or bool(vg.get("offenders") or vg.get("disabled")), bool(vg)),
         "translation": st(cht.get("finalscan_ok") is False, (cht.get("english_left") or 0) > 0, cht.get("finalscan_ok") is not None),
-        "animations": st(False, bool(hit("FEMALE_ANIM_SHARED_LEAK") or oar or pandora and not any(pandora.rglob("*.hkx"))), leaks=hit("FEMALE_ANIM_SHARED_LEAK"),
-            **({"warnings": ["OAR_PRELOADING_ENABLED"]} if oar else {})),
+        "animations": st(False, bool(hit("FEMALE_ANIM_SHARED_LEAK") or aw or pandora and not any(pandora.rglob("*.hkx"))), leaks=hit("FEMALE_ANIM_SHARED_LEAK"),
+            **({"warnings": aw} if aw else {})),
         "textures": st(tex.get("purple_gate") == "FAIL", (n := pbr["clobbered_files"]), n or tex.get("purple_gate") in ("PASS", "FAIL"),
             pbr_clobbered=n, pbr_clobberers=pbr["top_clobberers"]),
         "characters": st((kn := bool(order or getattr(ctx, "game", None))) and not skel["skeleton"], kn and not skel["skeleton_female"] or hair, kn or any(skel.values()),

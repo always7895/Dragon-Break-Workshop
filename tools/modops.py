@@ -931,7 +931,7 @@ def github_folder_intact(folder: Path, entry: dict) -> bool:
     if (receipt := folder / ".modops-install.json").is_file():
         if not isinstance((record := read_json_or(receipt)), dict): return False
         if (expected := str(entry.get("sha256") or "").casefold()) and str(record.get("sha256", "")).casefold() != expected: return False
-    return any(p.is_file() and p.name not in (".modops-install.json", "meta.ini") for p in folder.rglob("*"))
+    return bool(ns := {p.name.casefold() for p in folder.rglob("*") if p.is_file() and p.name not in (".modops-install.json", "meta.ini")}) and not any(n.split(".dll.disabled", 1)[0] + ".dll" not in ns for n in ns if ".dll.disabled" in n)
 @contextlib.contextmanager
 def staging_dir(parent: Path, prefix: str, *, owner=False):
     for _ in range(100):

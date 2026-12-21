@@ -3140,6 +3140,14 @@
           "CBBE Meshes"
         ]
       }
+    },
+    "Faster HDT-SMP": {
+      "AVX/AVX": {
+        "candidates_sha256": "27f3bcaeb153defa6a4528ef2fb7c4e075603c0ef8c3df0a63925291b0618947",
+        "choice": [
+          "AVX (recommended)"
+        ]
+      }
     }
   }
 }

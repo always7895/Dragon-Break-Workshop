@@ -1,4 +1,4 @@
-"""Log gates read after the game has closed (world QA)."""
+"""Post-launch log gates."""
 from modops_stability import _try
 import json, ntpath, re
 from datetime import datetime
@@ -176,7 +176,7 @@ def gate_d3dx9_preload(text):
                 'blocking': True, 'evidence': ev} if _D3DX9_FAILED.search(nxt) else _e4_unverified('D3DX9_PRELOAD_NOT_CONFIRMED', evidence=ev)
     return _e4_unverified("D3DX9_PRELOAD_LINE_NOT_FOUND")
 def _cs_is_error(level, message): return level in ("E", "C") or (level == "W" and bool(re.search(r"(?i)\b(fail\w*|error)\b", message) and re.search(r"(?i)shader", message) and re.search(r"(?i)compil", message)))
-def _last_session(text, header): return text[text.rfind("\n", 0, i) + 1:] if (i := text.rfind(header)) >= 0 else text  # appended logs: judge only the newest launch
+def _last_session(text, header): return text[text.rfind("\n", 0, i) + 1:] if (i := text.rfind(header)) >= 0 else text
 def _cs_expect_fg(ctx):
     try:
         import modops_stability as st
@@ -195,14 +195,14 @@ def gate_community_shaders(text, *, expect_fg=True):
     return _e4_unverified("CS_ACTIVE_NOT_CONFIRMED", detail=missing,
         evidence=ev) if missing else {"status": "PASS", "reason": "CS_CLEAN_ACTIVE",
         "blocking": False, "evidence": ev}
-def gate_cs_cht(text):  # zh_TW is the last locale CS switched to, its CJK font atlas was rebuilt, and no init or zh_TW I18n problem is logged
+def gate_cs_cht(text):
     if not (rows := [m.groups() for m in (_CS_LINE.match(l) for l in _last_session(text, "CommunityShaders v").splitlines()) if m]): return _e4_unverified("CS_FORMAT_UNKNOWN")
     bad, locs, atlas = [f"[{lv}] {msg}"[:300] for lv, msg in rows if _cs_is_error(lv, msg) or (lv in ("W", "E", "C") and "[I18n]" in msg and "zh_TW" in msg)], [m.group(1) for _, msg in rows if (m := _CS_LOCALE.search(msg))], any("Rebuilt font atlas with locale glyph support for 'zh_TW'" in msg for _, msg in rows)
     ev = [f"locale={locs[-1] if locs else None} cjk_atlas={atlas} problems={len(bad)}", *bad[:MAX_LISTED]]
     if bad: return {"status": "FAIL", "reason": "CS_CHT_INIT_ERROR", "blocking": True, "evidence": ev, "errors": len(bad)}
     return {"status": "PASS", "reason": "CS_CHT_ACTIVE", "blocking": False,
         "evidence": ev} if locs[-1:] == ["zh_TW"] and atlas else _e4_unverified("CS_CHT_NOT_CONFIRMED", evidence=ev)
-def gate_grass_cache(text):  # NGIO-NG.log: Grass Cache Helper NG detected, the cache enabled and indexed, and no NGIO error or freeze
+def gate_grass_cache(text):
     from modops_ngio import CACHE_ENABLED_LINE, CACHE_INDEX_RE
     text = _last_session(text, "NGIO-NG v")
     errors, idx, helper = [l.strip()[:300] for l in text.splitlines() if _NGIO_ERROR.search(l)], re.findall(CACHE_INDEX_RE, text), "Grass Cache Helper NG detected" in text
@@ -251,7 +251,7 @@ def evaluate_e4(ctx, launched_at, *, allow=None):
             row = fn(text) if text is not None else _e4_unverified(f"{prefix}_{prob}")
         except Exception as exc: row = _e4_unverified(f"{prefix}_ERROR", error=f"{type(exc).__name__}: {exc}")
         out[name] = {**({"runtime_evidence": "UNVERIFIED"} if name == "grass_cache" else {}),
-            **row, "path": str(path)}  # a missing or stale NGIO log is no runtime evidence
+            **row, "path": str(path)}
     return out
 def merge_e4(gates, e4):
     gates["e4"] = e4
@@ -270,7 +270,6 @@ CORE_HOOK_DLLS = frozenset((
 _EXC = re.compile(r'Unhandled exception "([^"]+)" at 0x[0-9A-Fa-f]+ ([\w.-]+\.(?:dll|exe))\+([0-9A-Fa-f]+)', re.I)
 _FRAME = re.compile(r"([\w.-]+\.(?:dll|exe))\+([0-9A-Fa-f]+)", re.I)
 def parse_crashlogger_log(src):
-    """Exception, faulting module+RVA, PROBABLE CALL STACK frames, REGISTERS/RELEVANT OBJECTS FormIDs/plugins/assets."""
     text, sections, cur = src.read_text(encoding="utf-8", errors="replace") if isinstance(src, Path) else src, {}, "HEAD"
     for line in text.splitlines():
         cur = section_header(line) or cur
@@ -284,17 +283,14 @@ def parse_crashlogger_log(src):
 TOP_N_FRAMES = 5
 def _base(module): return ntpath.basename(str(module or "")).lower()
 def _top_frames(frames):
-    """First TOP_N_FRAMES non-system (non core hook) frames, module names folded to lower-case basenames."""
     return [(_base(m), r) for m, r in frames if _base(m) not in CORE_HOOK_DLLS][:TOP_N_FRAMES]
-# CrashLogger auto-diagnosis, E4+ SKSE rule-parser logs and save health: all read-only and report-only.
-CRASH_HINTS = (  # (code, signature over the whole log, remediation)
+CRASH_HINTS = (
     ("MISSING_MASTER", r"(?i)missing masters?\b|masters? (?:file )?not (?:found|loaded)", "a plugin's master is missing or out of order: rerun modops.py go (masters gate) or reinstall the master's mod"),
     ("SKELETON_PHYSICS", r"(?i)hdtSMP64\.dll|\bFSMP\b|skeleton(?:_female)?\.nif|\bXPMSE", "skeleton or HDT-SMP/FSMP physics: let XPMSSE win and use the FSMP build for 1.7.104"),
     ("GPU_VRAM_D3D11", r"(?i)DXGI_ERROR_DEVICE_REMOVED|E_OUTOFMEMORY|\bd3d11\.dll\+|nvwgf2umx\.dll|nvldumdx\.dll|amdxx64\.dll", "GPU, VRAM or D3D11 fault: lower the texture tier or C1 preset, update the driver, close VRAM-heavy apps"),
     ("MESH_NIF", r"(?i)\.nif\b", "a mesh (.nif) is near the crash: reinstall or disable the mod that supplies it, then check it in NifSkope"),
     ("ANIMATION_HKX", r"(?i)\.hkx\b", "an animation (.hkx) is near the crash: rerun Pandora and check the animation mod"),
     ("TEXTURE_DDS", r"(?i)\.dds\b", "a texture (.dds) is near the crash: check the file is a valid BC-compressed DDS"))
-# paired quotes: "Lydia's Armor.esp" keeps its apostrophe; findall yields (quote, name)
 _CRASH_PLUGIN = re.compile(r"([\"'`])((?:(?!\1)[^\r\n])+?\.es[mpl])\1", re.I)
 _CRASH_ASSET = re.compile(r"([\"'`])((?:(?!\1)[^\r\n])+?\.(?:nif|dds|hkx))\1", re.I)
 _CRASH_FORMID = re.compile(r"\[0x([0-9A-Fa-f]{8})\]|FormID:\s*0x([0-9A-Fa-f]{8})")
@@ -304,15 +300,13 @@ def _mtime(p):
     try: return p.stat().st_mtime
     except OSError: return -1
 _CRASH_SKIP = {"MODULES", "SKSE PLUGINS", "PLUGINS", "SYSTEM SPECS",
-    "PROCESS INFO", "GAME STATE"}  # inventories name every DLL and plugin: no evidence
+    "PROCESS INFO", "GAME STATE"}
 def _crash_focus(text):
     keep, cur = [], "HEAD"
     for line in text.splitlines():
         if (cur := section_header(line) or cur).upper() not in _CRASH_SKIP: keep.append(line)
     return "\n".join(keep)
 def diagnose_crash_log(path_or_dir, *, since=None):
-    """Newest crash-*.log under a folder (or one log): exception, faulting module, top frames, plugins, assets, FormIDs and remediation hints.
-    stale is True when the log predates since (a later clean run): the evidence stays, marked historical."""
     src = Path(path_or_dir) if path_or_dir else None
     if src is not None and src.is_dir(): src = max(filter(Path.is_file, src.glob("crash-*.log")), key=_mtime, default=None)
     text, prob = read_run_log(src) if src is not None else (None, "LOG_MISSING")
@@ -335,8 +329,7 @@ E4X_LOGS = {"kid": "po3_KeywordItemDistributor.log", "spid": "po3_SpellPerkItemD
     "bos": "po3_BaseObjectSwapper.log", "srd": "SoundRecordDistributor.log",
             "skypatcher": "SkyPatcher.log", "oar": "OpenAnimationReplacer.log", "payload": "PayloadFramework.log"}
 _E4X_ERR = re.compile(r"\[(?:E|C|(?i:error|critical))\]|\bFAIL\b|\b(?:Error|ERROR)\b|(?i:syntax error)")
-_E4X_WARN = re.compile(r"\[(?:W|(?i:warn(?:ing)?))\]|\bSKIP\b|(?i:not found|doesn't exist|does not exist|(?<!\b0 )\binvalid\b)")  # "0 invalid entries" is a clean count
-# an optional companion mod is simply not installed: a notice, not a rule problem
+_E4X_WARN = re.compile(r"\[(?:W|(?i:warn(?:ing)?))\]|\bSKIP\b|(?i:not found|doesn't exist|does not exist|(?<!\b0 )\binvalid\b)")
 _E4X_BENIGN = re.compile(r"(?i)Failed to dispatch message to MergeMapper|\bPlugin\b.*\bis not loaded, skipping configs")
 def gate_rule_log(text):
     errs, warns, benign = [], [], []
@@ -348,7 +341,6 @@ def gate_rule_log(text):
     return {"status": status, "errors": len(errs), "warnings": len(warns), "benign_warnings": len(benign),
             "samples": (errs + warns + benign)[:5], "blocking": False}
 def evaluate_e4_extended(ctx, launched_at=None):
-    """Report only (never a blocker): KID, SPID, BOS, SRD, SkyPatcher, OAR and Payload logs as PASS, WARN, STALE (older than launched_at) or ABSENT."""
     if not getattr(ctx, "ini", None): return {name: {"status": "ABSENT", "detail": "NO_INI_DIR", "blocking": False, "path": None} for name in E4X_LOGS}
     out, skse = {}, Path(ctx.ini) / "SKSE"
     for name, fnm in E4X_LOGS.items():
@@ -356,7 +348,7 @@ def evaluate_e4_extended(ctx, launched_at=None):
         out[name] = {**(gate_rule_log(text) if text is not None else {"status": "STALE" if prob == "STALE_LOG" else "ABSENT", "detail": prob, "blocking": False}), "path": str(p)}
     return out
 ESS_WARN_MB, SKSE_WARN_MB = 35, 5
-PLUGINS_FULL_MAX, PLUGINS_LIGHT_MAX = 244, 3800  # headroom under the 254 full / 4096 light engine limits
+PLUGINS_FULL_MAX, PLUGINS_LIGHT_MAX = 244, 3800
 def _ess_header(path):
     from modops_vfs_engine import MAX_HEADER, SAVE_MAGIC, Cursor, SaveFormatError
     with Path(path).open("rb") as f:
@@ -367,7 +359,6 @@ def _ess_header(path):
     version, number, player, level, location = h.number("<I"), h.number("<I"), ws(), h.number("<I"), ws()
     return {"header_size": hsz, "version": version, "save_number": number, "player": player, "level": level, "location": location}
 def inspect_save_health(ctx, *, max_saves=10):
-    """Newest .ess saves with their .skse co-saves: header, plugin counts and bloat (.ess > 35 MB or .skse > 5 MB WARN, bad header FAIL)."""
     from modops_vfs_engine import save_details, save_roots
     try: roots = save_roots(ctx)
     except OSError as exc: return {"schema": "modops.save-health.v1", "status": "UNVERIFIED", "error": str(exc), "saves": []}
@@ -375,7 +366,7 @@ def inspect_save_health(ctx, *, max_saves=10):
     rows = []
     for ess in saves:
         co, row = ess.with_suffix(".skse"), {"file": str(ess), "ess_mb": 0, "skse_mb": None, "reasons": []}
-        try:  # a save rotated away or locked mid-scan is UNREADABLE (WARN), not a crash
+        try:
             row.update(ess_mb=round(ess.stat().st_size / 2**20, 2),
                 skse_mb=round(co.stat().st_size / 2**20, 2) if co.is_file() else None)
             try: row.update(_ess_header(ess))
