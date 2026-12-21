@@ -2,24 +2,13 @@
 import ctypes, os
 from modops_shared import _wapi
 class WinImeApi:
-    """Thin Win32 boundary: injected fakes in tests never call the real APIs."""
     def __init__(self):
         if os.name != "nt": raise OSError("WINDOWS_ONLY")
         from ctypes import wintypes as w
         self.w = w
         self.user32 = ctypes.WinDLL("user32", use_last_error=True)
         self.imm32 = ctypes.WinDLL("imm32", use_last_error=True)
-        for dll, name, res, args in (
-            (self.user32, "GetWindowThreadProcessId", w.DWORD, (w.HWND, ctypes.POINTER(w.DWORD))),
-            (self.user32, "SendMessageTimeoutW", w.LPARAM,
-             (w.HWND, w.UINT, w.WPARAM, w.LPARAM, w.UINT, w.UINT, ctypes.POINTER(ctypes.c_size_t))),
-            (self.imm32, "ImmGetContext", w.HANDLE, (w.HWND,)),
-            (self.imm32, "ImmGetOpenStatus", w.BOOL, (w.HANDLE,)),
-            (self.imm32, "ImmSetOpenStatus", w.BOOL, (w.HANDLE, w.BOOL)),
-            (self.imm32, "ImmReleaseContext", w.BOOL, (w.HWND, w.HANDLE)),
-            (self.imm32, "ImmGetDefaultIMEWnd", w.HWND, (w.HWND,)),
-        ):
-            _wapi(dll, name, res, *args)
+        for dll, name, res, args in ((self.user32, "GetWindowThreadProcessId", w.DWORD, (w.HWND, ctypes.POINTER(w.DWORD))), (self.user32, "SendMessageTimeoutW", w.LPARAM, (w.HWND, w.UINT, w.WPARAM, w.LPARAM, w.UINT, w.UINT, ctypes.POINTER(ctypes.c_size_t))), (self.imm32, "ImmGetContext", w.HANDLE, (w.HWND,)), (self.imm32, "ImmGetOpenStatus", w.BOOL, (w.HANDLE,)), (self.imm32, "ImmSetOpenStatus", w.BOOL, (w.HANDLE, w.BOOL)), (self.imm32, "ImmReleaseContext", w.BOOL, (w.HWND, w.HANDLE)), (self.imm32, "ImmGetDefaultIMEWnd", w.HWND, (w.HWND,))): _wapi(dll, name, res, *args)
     def pid_of(self, hwnd):
         if not hwnd: return None
         pid = self.w.DWORD()
@@ -35,7 +24,6 @@ class WinImeApi:
         if not self.user32.SendMessageTimeoutW(hwnd, 0x0283, command, value, 0x0002, timeout_ms, ctypes.byref(reply)): raise TimeoutError("SendMessageTimeoutW failed or timed out")
         return int(reply.value)
 def close_window_ime(pid, hwnd, *, backend=None, main_hwnd=None):
-    """Attempt one IME-close operation on exactly one owned main game HWND."""
     res = {"hwnd": hwnd, "pid": pid, "before": None, "after": None, "method": None, "status": "IME_UNVERIFIED", "error": None}
     if not isinstance(pid, int) or pid <= 0 or not hwnd:
         res["error"] = "INVALID_TARGET"
@@ -78,13 +66,11 @@ def close_window_ime(pid, hwnd, *, backend=None, main_hwnd=None):
     except (OSError, RuntimeError, ValueError, AttributeError, TypeError, TimeoutError) as exc: res["error"] = f"{type(exc).__name__}: {exc}"
     return res
 class GameImeGuard:
-    """Cached window-local IME evidence, with explicit bounded retry at safe phases."""
     MAX_ATTEMPTS = 3
     def __init__(self, pid, *, backend=None, main_hwnd=None):
         self.pid, self.backend, self.main_hwnd, self._attempted = pid, backend, main_hwnd, {}
         self.last = {"hwnd": None, "pid": pid, "before": None, "after": None, "method": None, "status": "IME_UNVERIFIED", "error": "GAME_HWND_NOT_READY"}
     def ensure(self, *, hwnd=None, refresh=False, retry=False, phase=None):
-        """Return cached evidence unless an explicit, bounded retry is allowed."""
         if self._attempted and hwnd is None and not (refresh or retry): return dict(self.last)
         main = self.main_hwnd
         if main is None: from modops_stability import _skyrim_hwnd as main

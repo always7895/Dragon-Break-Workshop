@@ -581,7 +581,7 @@ class C42SkseJsonPlaceholderAndSupersededSourceExclusion(unittest.TestCase):
                 self.assertEqual((stale, stale), (bool(src._STALE.search(name)), src._pick_main(files)["fileId"] == 3))
         ranked = next(n for n in ast.walk(ast.parse(inspect.getsource(src.curate_tier_batch))) if isinstance(n, ast.Assign) and getattr(n.targets[0], "id", "") == "ranked")
         key = next(k.value for k in ranked.value.body.keywords if k.arg == "key")  # sort key leads with "not a direct mirror": mirrors first
-        self.assertEqual("(m not in mir_ids, pool[str(m)]['rank'], m)", ast.unparse(key.body))
+        self.assertEqual("(m not in mir_ids and m not in dl_idx['by_mod'], pool[str(m)]['rank'], m)", ast.unparse(key.body))
 
 
 class Wave22GraphicsPerfTrpClickAndVfsGuardProperties(unittest.TestCase):
@@ -1420,6 +1420,97 @@ class TestWaveW9bHolisticAndRenewalArbitration(FakeMO2, unittest.TestCase):
                 with self.subTest(plug=plug):
                     put(prof / "plugins.txt", f"*Skyrim.esm\n*{plug}\n")
                     self.assertEqual(hit, "CS_PHYSICAL_SKY_WEATHER_CONFLICT" in self.holistic(d)["graphics"]["missing"])
+
+
+V141_CODES = ("SKIN_HEAD_BODY_MISMATCH", "ORPHAN_HPH_ASSET", "PLAYER_NPC_OVERRIDE", "FSMP_WIND_EXPLOSION", "RFR_LEGACY_BOS_TARGET")
+def v141_stack(d, skin=(), tri=None, nif=None, hph_esm=False, npc=None, hair=False, smp_dll=False, wind=None, bos=False, rfr=None, worldqa=None):
+    """One mod per asset (no overlaps, so each owner wins); returns (dimensions, sorted v141 codes from holistic_qa)."""
+    root, owners, plugins = Path(d), [], ["*Skyrim.esm"] + (["*High Poly Head.esm"] if hph_esm else [])
+    def add(mod, rel, data=b"x"): owners.append(mod), put(root / "mods" / mod / rel, data)
+    for part, mod, n in skin: add(mod, f"textures/actors/character/male/male{part}.dds", b"x" * n)
+    ca = "meshes/actors/character/character assets/"
+    if tri: add(tri[0], ca + "femalehead.tri", b"x" * tri[1])
+    if nif: add("HPH Head Mesh", ca + "femalehead.nif", b"x" * nif)
+    if npc:
+        fid, master, active = npc
+        add("Bad Plugin", "Bad.esp", plugin_bytes([group("NPC_", record("NPC_", fid, [sub("EDID", b"Player\0")]))], masters=(master,)))
+        plugins.append(("*" if active else "") + "Bad.esp")
+    if hair: add("Vanilla hair remake SMP", "meshes/hair/smp/hair.xml", "<mass>0.01</mass>")
+    if smp_dll: add("Faster HDT-SMP", "SKSE/Plugins/hdtsmp64.dll")
+    if wind: add("FSMP Config", "SKSE/Plugins/hdtSkinnedMeshConfigs/configs.json", json.dumps({"wind": {"enabled": wind[0], "windStrength": wind[1]}}))
+    if bos: add("Base Object Swapper", "SKSE/Plugins/po3_BaseObjectSwapper.dll")
+    if rfr:
+        if len(rfr) > 2 and rfr[2]: add("RFR Rules", "RuntimeFileResolver/00_bad.json", "{")
+        add("RFR Rules", "RuntimeFileResolver/rules.json", json.dumps([{"target": rfr[0]}] if rfr[1] else {"target": rfr[0]}))
+    put(root / "p/modlist.txt", "".join(f"+{m}\n" for m in dict.fromkeys(owners))), put(root / "p/plugins.txt", "\n".join(plugins) + "\n")
+    if worldqa is not None: put(root / "p/modops-worldqa.json", json.dumps(worldqa))
+    with mock.patch.dict(os.environ, {"MODOPS_NO_MODEL_CONFIG": "1"}):
+        dims = audit.holistic_qa(SimpleNamespace(profile_dir=root / "p", mo2=root, game=None))["dimensions"]
+    return dims, sorted({c for k in ("characters", "animations", "patches") for c in dims[k].get("warnings") or () if c in V141_CODES})
+class V141CharacterFsmpRfrGapRegressions(unittest.TestCase):
+    def codes(self, **kw):
+        with tempfile.TemporaryDirectory() as d: return v141_stack(d, **kw)[1]
+    def test_clean_stack_stays_pass(self):
+        with tempfile.TemporaryDirectory() as d:
+            dims, codes = v141_stack(d)
+            self.assertEqual(([], None, None, None), (codes, *(dims[k].get("warnings") for k in ("characters", "animations", "patches"))))
+    def test_skin_family_and_sk_dummy(self):
+        bnp, mos = "BnP Male Skin", "Males of Skyrim by zzjay"
+        for skin, bad in (([("head", bnp + " 2.2 fix", 9), ("body_1", bnp + " 4K", 9)], False),
+                          ([("head", "BnP Female Skin 2.1 Update", 9), ("body_1", "BnP Female Skin 4K CBBE", 9)], False), ([("head", mos, 9), ("body_1", bnp, 9)], True),
+                          ([("head", mos, 9), ("body_1", mos + " Update", 9), ("head_sk", bnp + " SK", 152)], True),
+                          ([("head", bnp, 9), ("body_1", bnp + " v2", 9), ("body_1_sk", "BnP SK fix", 152)], False),
+                          ([("head", mos, 9), ("body_1", mos, 9), ("head_sk", "Real SK", 4096)], False), ([("head", mos, 9)], False)):
+            with self.subTest(skin=skin): self.assertEqual(["SKIN_HEAD_BODY_MISMATCH"] if bad else [], self.codes(skin=skin))
+    def test_orphan_high_poly_head_morphs(self):
+        for kw, bad in ((dict(tri=("Female Head Morphs for HPH", 10)), True), (dict(tri=("Female Head Morphs for HPH", 10), hph_esm=True), False),
+                        (dict(tri=("Morphs", 200_001)), True), (dict(tri=("Morphs", 200_001), nif=200_001), False), (dict(tri=("Morphs", 10)), False)):
+            with self.subTest(kw=kw): self.assertEqual(["ORPHAN_HPH_ASSET"] if bad else [], self.codes(**kw))
+    def test_player_npc_override(self):
+        for npc, bad in (((0x7, "Skyrim.esm", True), True), ((0x7, "Skyrim.esm", False), False), ((0x01000007, "Skyrim.esm", True), False),
+                         ((0x7, "Other.esm", True), False), ((0x14, "Skyrim.esm", True), False)):
+            with self.subTest(npc=npc): self.assertEqual(["PLAYER_NPC_OVERRIDE"] if bad else [], self.codes(npc=npc))
+    def test_fsmp_wind_on_low_mass_hair(self):
+        for kw, bad in ((dict(hair=True, smp_dll=True, wind=(True, 1.0)), True), (dict(hair=True, smp_dll=True, wind=(True, 0.1)), False),
+                        (dict(hair=True, smp_dll=True, wind=(False, 5)), False), (dict(smp_dll=True, wind=(True, 5)), False),
+                        (dict(hair=True, smp_dll=True, wind=(True, "junk")), False), (dict(hair=True, smp_dll=True), False)):
+            with self.subTest(kw=kw): self.assertEqual(["FSMP_WIND_EXPLOSION"] if bad else [], self.codes(**kw))
+    def test_rfr_legacy_root_bos_target(self):
+        for kw, bad in ((dict(bos=True, rfr=("Data\\foo_SWAP.ini", True, True)), True), (dict(bos=True, rfr=("foo_SWAP.ini", False)), True),
+                        (dict(bos=True, rfr=("Data\\BaseObjectSwapper\\foo_SWAP.ini", True)), False), (dict(rfr=("foo_SWAP.ini", True)), False)):
+            with self.subTest(kw=kw):
+                with tempfile.TemporaryDirectory() as d: dims, codes = v141_stack(d, **kw)
+                self.assertEqual((["RFR_LEGACY_BOS_TARGET"] if bad else [], bad), (codes, dims["patches"]["status"] == "WARN"))
+    def test_live_character_flags_reach_characters_and_graphics(self):
+        for doc in ({"advisor": {"summary": {"warnings": ["HAIR_FLOATING_EXPLODED", "BOGUS"]}}},
+                    {"screenshots": [{"label": "final", "image": {"visual_fidelity": {"warnings": ["HAIR_FLOATING_EXPLODED"]}}}]}):
+            with self.subTest(doc=doc), tempfile.TemporaryDirectory() as d:
+                dims = v141_stack(d, worldqa=doc)[0]
+                self.assertEqual((["HAIR_FLOATING_EXPLODED"], "WARN"), (dims["characters"]["warnings"], dims["characters"]["status"]))
+                self.assertIn("HAIR_FLOATING_EXPLODED", dims["graphics"]["missing"])
+                self.assertNotIn("BOGUS", dims["graphics"]["missing"])
+    def test_advisor_asks_character_questions_in_world_and_flags_at_065(self):
+        class Client:
+            def __init__(s, extra): s.extra, s.asked = extra, []
+            def state(s): return "ready"
+            def evaluate(s, state, questions, images=None):
+                s.asked.append(set(questions))
+                p = lambda key, c: {"choice": c, "probabilities": {k: float(k == c) for k in wq.ADVISOR_QUESTIONS[key]["criteria"]}}
+                return {"screen": p("screen", "in_world"), "action": p("action", "none"), "render_defect": {"noul": 0.1}, "error_text": {"noul": 0.1},
+                        **{k: {"noul": v} for k, v in s.extra.items() if k in questions}}
+        neck, hair = "neck_seam_or_grey_face", "floating_or_exploded_hair"
+        for signal, extra, want in (("walk_end", {neck: 0.7, hair: 0.64}, ["CHARACTER_NECK_SEAM_OR_GREY_FACE"]), ("idle_end", {neck: 0.2, hair: 0.65}, ["HAIR_FLOATING_EXPLODED"]),
+                                    ("menu_settled", {neck: 0.9, hair: 0.9}, None), ("walk_end", {}, None)):
+            with self.subTest(signal=signal, extra=extra):
+                adv = wq.LiveAdvisor(client := Client(extra))
+                adv.start()
+                self.assertTrue(adv.submit("a.png", {"stage": "walk", "seconds_since_launch": 1.0, "controller_signal": signal}))
+                end = time.monotonic() + 10
+                while adv.completed < 1 and time.monotonic() < end: time.sleep(0.005)
+                adv.stop(), adv.join(5)
+                ev = adv.evidence()
+                self.assertEqual((want, signal != "menu_settled"), (ev["summary"].get("warnings"), neck in client.asked[0]))
+                self.assertNotIn("label", ev["calls"][0])  # old-schema answers in world parse cleanly
 
 
 class HeadPartExtrasAndSpawnFlagTests(unittest.TestCase):

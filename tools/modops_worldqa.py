@@ -2601,6 +2601,10 @@ ADVISOR_QUESTIONS = {"screen": {"type": "choice", "instructions": "Which screen 
     "render_defect": {"type": "noul", "instructions": "Are visible rendering defects shown, such as purple or missing textures, stretched or exploded meshes, or T-posed or floating actors?"},
     "error_text": {"type": "noul", "instructions": "Is an error, warning or missing-requirement message visible on the screen?"}, "action": {"type": "choice", "instructions": "What should an operator do next with this screen?",
                "criteria": {"none": "Nothing: no input is needed.", "wait": "Wait: a load or transition is in progress.", ENTER_ACTION: "A message box is visible and pressing Enter dismisses it."}},}
+CHARACTER_QUESTIONS = {  # asked on in-world frames only, beside ADVISOR_QUESTIONS
+    "neck_seam_or_grey_face": {"type": "noul", "instructions": "Does a character show a sharp grey or dark discolored head or neck seam mismatched against the body skin?"},
+    "floating_or_exploded_hair": {"type": "noul", "instructions": "Is a character's hair floating detached above the scalp or splayed horizontally outward like stiff wings?"}}
+CHARACTER_FLAGS, CHARACTER_FLAG_P = {"neck_seam_or_grey_face": "CHARACTER_NECK_SEAM_OR_GREY_FACE", "floating_or_exploded_hair": "HAIR_FLOATING_EXPLODED"}, 0.65
 def advisor_default(ctx):
     import modops
     if (block := modops.load_json(ctx.catalogue).get("world_qa")) is None: return False
@@ -2627,6 +2631,7 @@ def _parse_answers(answers):
         _must(choice in probs, f"{key}: chosen key absent", ValueError)
         summary[key] = {"choice": choice, "probabilities": {k: round(float(v), 4) for k, v in probs.items()}}
     for key in ("render_defect", "error_text"): summary[key] = round(float(answers[key]["noul"]), 4)
+    summary.update({k: round(float(answers[k]["noul"]), 4) for k in CHARACTER_QUESTIONS if k in answers})
     sc, ac = answers["screen"], answers["action"]
     wants = ac["choice"] == ENTER_ACTION and ac["probabilities"][ENTER_ACTION] >= ADVISOR_ACT_P and sc["choice"] == "message_box" and sc["probabilities"]["message_box"] >= ADVISOR_ACT_P
     return summary, wants
@@ -2710,7 +2715,8 @@ class LiveAdvisor:
                 self._inflight = dict(base, started=time.monotonic())
             record, started, error, answers, wants_enter = dict(base, latency_s=None, answers=None, action_taken=None), self._clock(), None, None, False
             try:
-                if not (answers := client.evaluate(state, ADVISOR_QUESTIONS, [mp or path])): error = "no verified answer"
+                qs = {**ADVISOR_QUESTIONS, **CHARACTER_QUESTIONS} if state.get("controller_signal") in ADVISOR_IN_WORLD else ADVISOR_QUESTIONS
+                if not (answers := client.evaluate(state, qs, [mp or path])): error = "no verified answer"
             except Exception as exc: error = f"{type(exc).__name__}: {exc}"
             finally: Path(mp).unlink(missing_ok=True) if mp else None
             record["latency_s"] = round(self._clock() - started, 2)
@@ -2734,7 +2740,8 @@ class LiveAdvisor:
             calls = [dict(self._down_record)] if self._down else copy.deepcopy(self._records)
             latencies = [c["latency_s"] for c in calls if c.get("latency_s") is not None]
             flagged = [{"index": idx, "t": call["t"], "stage": call["stage"], "screenshot": call["screenshot"], "reasons": reasons} for idx, call in enumerate(calls) if (ans := call.get("answers")) and (reasons := [k for k in ("render_defect", "error_text") if ans[k] >= ADVISOR_FLAG_P] + (["screen:" + ans["screen"]["choice"]] if ans["screen"]["choice"] in ADVISOR_FLAG_SCREENS and call["controller_signal"] in ADVISOR_IN_WORLD else []))]
-            return {"calls": calls, "summary": {"available": not self._down, "calls": 0 if self._down else len(calls), "unverified": 0 if self._down else sum(1 for c in calls if c.get("label")), "median_latency_s": round(statistics.median(latencies), 2) if latencies else None,
+            cw = [c for k, c in CHARACTER_FLAGS.items() if any((call.get("answers") or {}).get(k, 0) >= CHARACTER_FLAG_P for call in calls)]
+            return {"calls": calls, "summary": {**({"warnings": cw} if cw else {}), "available": not self._down, "calls": 0 if self._down else len(calls), "unverified": 0 if self._down else sum(1 for c in calls if c.get("label")), "median_latency_s": round(statistics.median(latencies), 2) if latencies else None,
                 "max_latency_s": max(latencies) if latencies else None, "actions_taken": self._actions, "frames_dropped": self._dropped, "frame_failures": dict(self._frame_failures), "flagged": flagged,
                 "worker_still_running": self._thread is not None and self._thread.is_alive()}}
 def advisor_line(world):

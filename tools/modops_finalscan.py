@@ -1,4 +1,4 @@
-"""Final-winner localisation gate (E7): English, Hangul, Kana and Simplified Chinese left in the final load order, CHT font glyphs, translation files and raw `$` keys (M3 X-12, WH-11, WH-12)."""
+"""Final-winner CHT localisation gate (E7): leftover text, font glyphs, translation files, raw $ keys."""
 import configparser, json, lzma, os, re, struct, zlib
 from collections import Counter
 from pathlib import Path
@@ -8,11 +8,9 @@ import modops_translate as tr
 SCHEMA = "modops.finalscan.v1"
 LEAK_CODES = (("korean_left", "KOREAN_LEFT"), ("japanese_left", "KANA_LEFT"), ("simplified_left", "SIMPLIFIED_LEFT"))
 def script_leak_gate(counts):
-    """Hangul, Kana and Simplified Chinese leaks each fail closed, in that order."""
     for key, code in LEAK_CODES:
         if counts.get(key, 0): raise RuntimeError(f"{code}: {counts[key]} winning strings leak")
 def _swf_glyphs(data):
-    """Code points of every DefineFont2/3 code table in an FWS, CWS (zlib) or ZWS (LZMA) SWF."""
     if len(data) < 8: raise ValueError("truncated SWF")
     if data[:3] == b"CWS": data = data[:8] + zlib.decompress(data[8:])
     elif data[:3] == b"ZWS":
@@ -48,7 +46,6 @@ def _swf_glyphs(data):
     return out
 _TTF_CACHE = {}
 def _ttf_glyphs(data):
-    """Code points of the cmap format 4 and 12 subtables of a TrueType/OpenType font or TTC (face 0)."""
     offs, out = ((struct.unpack_from(">I", data, 12) if struct.unpack_from(">I", data, 8)[0] else ()) if data[:4] == b"ttcf" else (0,)), set()
     for head in offs:
         tables = {data[head + 12 + 16 * i:head + 16 + 16 * i]: struct.unpack_from(">I", data, head + 20 + 16 * i)[0] for i in range(struct.unpack_from(">H", data, head + 4)[0])}
@@ -74,7 +71,6 @@ def _cached_ttf(p):
     except (OSError, KeyError, struct.error, IndexError): return None
 _FONTLIB = re.compile(r'^\s*fontlib\s+"([^"]+)"', re.M | re.I)
 def _loose(sc, rel):
-    """Winning loose file across game Data, enabled mods (lowest first) and overwrite."""
     ctx, hit = sc.ctx, None
     for folder in ([ctx.game / "Data"] if getattr(ctx, "game", None) else []) + [ctx.mo2 / "mods" / m for m in sc.enabled] + [ctx.mo2 / "overwrite"]:
         if (folder / rel).is_file(): hit = folder / rel
@@ -93,7 +89,6 @@ def _vfs_bytes(sc, rel, *, include_game_bsa=True, cache=None):
                 with bsa.open("rb") as h: return tr._archives._member(h, ent["offset"], ent["length"] & 0x3fffffff, bsa.stat().st_size, bool(ent["flags"] & 4) ^ bool(ent["length"] & 0x40000000), bsa=True, embedded=bool(ent["flags"] & 0x100), version=ent["version"])
     return None
 def extract_profile_font_glyphs(sc):
-    """ui, book, handwritten, smf, cs_en, cs and all glyph sets of fontconfig SWFs + SKSE fonts."""
     if getattr(sc, "ctx", None) is None: return None
     bc, ctx = {}, sc.ctx
     try: cfg_raw = _vfs_bytes(sc, "interface/fontconfig.txt", include_game_bsa=False, cache=bc)
@@ -149,7 +144,6 @@ def _allowed(gap, entries):
     g = {f: str(gap.get(f, "")).casefold() for f in _MATCH_FIELDS[:-1]}
     return next((e["reason"] for e in entries if (e.get("text") in (None, "") or e["text"] == gap.get("text")) and all(str(e[f]).casefold() == g[f] for f in _MATCH_FIELDS[:-1] if e.get(f) not in (None, ""))), None)
 def _winning_text(sc):
-    """{record: (last plugin defining it, its text rows)} in first-seen order; a non-fill winner without text rows yields nothing, so it is left out."""
     owner, rows = {}, {}
     for plugin in sc.parsed: owner.update(dict.fromkeys(plugin["record"]["records"], plugin))
     for plugin in sc.parsed:
@@ -316,8 +310,7 @@ def _winning_strings(sc, vt=None, final=None):
         is_parent_rec = is_fill and any((gt, key[0], key[1]) in (plugin["record"].get("parents") or {}) for gt in (1, 6, 7))
         if vt is not None and is_fill and spos is None:
             for vp in ((plugin["record"].get("vmad_payloads") or {}).get(key) or ()):
-                for vs_t in _vmad_leaks(vp):
-                    out.append((f"{plugin['name']} {key[0]}:{key[1]:06X} VMAD", vs_t, {"mod": src_p.get("mod"), "surface": "vmad", "plugin": src_p["name"], "formid": f"{key[0]}:{key[1]:06X}", "record": src_p["record"]["rtypes"].get(key, "QUST"), "subrecord": "VMAD", "text": vs_t, "_unv_target": True}))
+                for vs_t in _vmad_leaks(vp): out.append((f"{plugin['name']} {key[0]}:{key[1]:06X} VMAD", vs_t, {"mod": src_p.get("mod"), "surface": "vmad", "plugin": src_p["name"], "formid": f"{key[0]}:{key[1]:06X}", "record": src_p["record"]["rtypes"].get(key, "QUST"), "subrecord": "VMAD", "text": vs_t, "_unv_target": True}))
         if vt is not None and is_fill and spos is not None:
             if (by_rec := by_pos.get(spos)) is None:
                 by_rec = by_pos[spos] = {}
@@ -340,8 +333,7 @@ def _winning_strings(sc, vt=None, final=None):
                     sk = tr.strings_kind(rt, s)
                     ow = next((nm for nm, _ in reversed(sc.providers.get(f"strings/{tr._stem(src_p['name'])}_english.{sk}".casefold(), ())) if nm != tr.FILL_MOD), None)
                     r0 = sc.strings.lookup(src_p["name"], v, sk, ow)[0] if isinstance(v, int) and ow else (v if not isinstance(v, int) else None)
-                    if r0 and r0.split(b"\0", 1)[0] and not (rt == "GMST" and tr._ASSET_TEXT.search(r0.split(b"\0", 1)[0])):
-                        out.append((f"{plugin['name']} {o}:{i:06X} {rt}.{s}", "", {"mod": src_p.get("mod"), "surface": "plugin_text", "plugin": src_p["name"], "formid": f"{o}:{i:06X}", "record": rt, "subrecord": s, "text": "", "_unv_target": True}))
+                    if r0 and r0.split(b"\0", 1)[0] and not (rt == "GMST" and tr._ASSET_TEXT.search(r0.split(b"\0", 1)[0])): out.append((f"{plugin['name']} {o}:{i:06X} {rt}.{s}", "", {"mod": src_p.get("mod"), "surface": "plugin_text", "plugin": src_p["name"], "formid": f"{o}:{i:06X}", "record": rt, "subrecord": s, "text": "", "_unv_target": True}))
         rec_changed = loc_any = False
         for origin, oid, rtype, sub, n, value in texts:
             srel = f"strings/{tr._stem(plugin['name'])}_english.{tr.strings_kind(rtype, sub)}".casefold() if isinstance(value, int) else None
@@ -381,8 +373,7 @@ def _winning_strings(sc, vt=None, final=None):
             if not m or m.group(1) not in loc_stems:
                 out.append(_unv_sent(f"{rel} ({src_mod})", src_mod, "localized_strings", rel, vt))
                 try:
-                    for sid, rraw in tr.parse_strings(path.read_bytes(), kind).items():
-                        out.append((f"{rel} #{sid}", tr.decode_text(rraw), {"mod": src_mod, "surface": "localized_strings", "plugin": rel, "formid": f"#{sid}", "record": "strings", "subrecord": kind, "text": tr.decode_text(rraw), "_owner_drift": False, "_unv_target": vt is not None}))
+                    for sid, rraw in tr.parse_strings(path.read_bytes(), kind).items(): out.append((f"{rel} #{sid}", tr.decode_text(rraw), {"mod": src_mod, "surface": "localized_strings", "plugin": rel, "formid": f"#{sid}", "record": "strings", "subrecord": kind, "text": tr.decode_text(rraw), "_owner_drift": False, "_unv_target": vt is not None}))
                 except (OSError, ValueError, struct.error): pass
                 continue
             try: cur_tbl = tr.parse_strings(path.read_bytes(), kind)
@@ -399,11 +390,7 @@ def _winning_strings(sc, vt=None, final=None):
                     src = tr.decode_text(oraw) if oraw is not None else None
                     laundered = bool(oraw is not None and src == text and _raw_bad(oraw, text))
                     unv_launder = laundered and vt is not None and vt.get("localized_strings", {}).get((rel, sid)) != (src, text)
-                    out.append((f"{rel} #{sid}", text, {
-                        "mod": src_mod, "surface": "localized_strings", "plugin": rel, "formid": f"#{sid}", "record": "strings", "subrecord": kind, "text": text,
-                        "_raw_corrupt": (tr._decode_utf8(rraw) is None and (tr._is_corrupted_string(rraw) or tr._raw_untrusted(rraw, text))) or laundered,
-                        "_owner_drift": _od(src, text),
-                        "_unv_target": _unv_pair(vt, "localized_strings", (rel, sid), src, text) or unv_launder}))
+                    out.append((f"{rel} #{sid}", text, {"mod": src_mod, "surface": "localized_strings", "plugin": rel, "formid": f"#{sid}", "record": "strings", "subrecord": kind, "text": text, "_raw_corrupt": (tr._decode_utf8(rraw) is None and (tr._is_corrupted_string(rraw) or tr._raw_untrusted(rraw, text))) or laundered, "_owner_drift": _od(src, text), "_unv_target": _unv_pair(vt, "localized_strings", (rel, sid), src, text) or unv_launder}))
     return out
 class _JObj(list): pass
 def _json_str_leaves(obj):
@@ -490,8 +477,7 @@ def _mcm_values(sc, vt=None):
                         "_unv_target": mod == tr.FILL_MOD and _unv_pair(vt, "mcm_config", (rel, i), s, t)}))
                 if mod != tr.FILL_MOD and dups:
                     for dk, dv in dups:
-                        for t in tr.mcm_display_strings({dk: dv}):
-                            out.append((f"{rel} ({src_mod})", t, {"mod": src_mod, "surface": "mcm_config", "plugin": rel, "text": t, "_raw_corrupt": bad_enc, "_owner_drift": False, "_unv_target": False}))
+                        for t in tr.mcm_display_strings({dk: dv}): out.append((f"{rel} ({src_mod})", t, {"mod": src_mod, "surface": "mcm_config", "plugin": rel, "text": t, "_raw_corrupt": bad_enc, "_owner_drift": False, "_unv_target": False}))
                 if bad_enc and not cur_v and not dups: out.append((f"{rel} ({src_mod})", "", {"mod": src_mod, "surface": "mcm_config", "plugin": rel, "text": "", "_raw_corrupt": True, "_owner_drift": False, "_unv_target": False}))
                 if mod == tr.FILL_MOD:
                     ok_j, leaks = _check_fill_json(cur_raw, orig_raw, lambda k, il: k.casefold() == "options" if il else k.casefold() in tr._MCM_TEXT_KEYS)
@@ -564,7 +550,6 @@ def _book_font_parts(text):
     (hw if stack and stack[-1] else norm).append(text[pos:])
     return "".join(hw), "".join(norm)
 def verify_final_winners(ctx, *, allowlist_path=None, scan=None, language="english", sample_limit=40, simplified_only=None, glyphs=None):
-    """simplified_only defaults to the OpenCC STCharacters simplified set minus TW-valid characters (tr.SIMPLIFIED_ONLY)."""
     sc = scan if scan is not None else tr._scan_with_prior_fill(ctx, p if getattr(ctx, "profile_dir", None) and (p := Path(ctx.profile_dir) / "modops-translate-dictionary.json").is_file() else tr.ROOT / "config/cht-dictionary.json")[0]
     (entries, allow_problems), ucfg = load_allowlist(allowlist_path), tr._config(tr.TAIWAN_UNIFY_PATH, tr._unify_rules)
     left, kept, allowed, japanese, vt, vt_auto = [], 0, 0, [], getattr(sc, "validated_targets", None), False
@@ -617,8 +602,7 @@ def verify_final_winners(ctx, *, allowlist_path=None, scan=None, language="engli
                     if vis or chg:
                         tv = v if isinstance(v, str) else ""
                         added += 1
-                        skse_vals.append((f"{rel} {k} ({src_m})", tv, {"mod": src_m, "surface": surf, "plugin": rel, "formid": k, "text": tv,
-                            "_owner_drift": mod == tr.FILL_MOD and vis and not tr.is_translation_key(v) and _od(s, tv), "_unv_target": mod == tr.FILL_MOD and _unv_pair(vt, surf, (rel, i), s, v)}))
+                        skse_vals.append((f"{rel} {k} ({src_m})", tv, {"mod": src_m, "surface": surf, "plugin": rel, "formid": k, "text": tv, "_owner_drift": mod == tr.FILL_MOD and vis and not tr.is_translation_key(v) and _od(s, tv), "_unv_target": mod == tr.FILL_MOD and _unv_pair(vt, surf, (rel, i), s, v)}))
                 if mod == tr.FILL_MOD and rel.endswith((".json", ".ini")):
                     orig_cs_zh = _orig_prov(sc, tr._CS_ZHTW) if rel == tr._CS_ZHTW else None
                     cs_from_en = rel == tr._CS_ZHTW and orig_cs_zh is None
@@ -644,8 +628,7 @@ def verify_final_winners(ctx, *, allowlist_path=None, scan=None, language="engli
                     try:
                         raw_ok_ini = rel.endswith(".ini") and all(ln.lstrip().startswith((b";", b"#")) or tr._decode_utf8(ln) is not None for ln in path.read_bytes().splitlines())
                         for k, v in tr.iter_skse_tween_values(rel, path, fallback=True)[1]:
-                            if isinstance(v, str) and v.strip() and not (raw_ok_ini and tr.keep_source_reason(v)):
-                                skse_vals.append((f"{rel} {k} ({src_m})", v, {"mod": src_m, "surface": bad_s, "plugin": rel, "formid": k, "text": v, "_raw_corrupt": True, "_owner_drift": False, "_unv_target": False}))
+                            if isinstance(v, str) and v.strip() and not (raw_ok_ini and tr.keep_source_reason(v)): skse_vals.append((f"{rel} {k} ({src_m})", v, {"mod": src_m, "surface": bad_s, "plugin": rel, "formid": k, "text": v, "_raw_corrupt": True, "_owner_drift": False, "_unv_target": False}))
                     except (OSError, ValueError): pass
                     if len(skse_vals) == bad_n and not raw_ok_ini: skse_vals.append((f"{rel} ({src_m})", "", {"mod": src_m, "surface": bad_s, "plugin": rel, "text": "", "_raw_corrupt": True, "_owner_drift": False, "_unv_target": False}))
     raw, every = _raw_keys(sc, runtime_keys, strings, mcm, skse_vals, tl_values), strings + tl_values + [x for x in mcm if not tr.is_translation_key(x[1]) or x[2].get("_raw_corrupt")] + [x for x in skse_vals if not tr.is_translation_key(x[1]) or x[2].get("_unv_target") or x[2].get("_raw_corrupt")] + pex_vals

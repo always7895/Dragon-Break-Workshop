@@ -8,10 +8,7 @@ from fixture import FakeMO2, ROOT
 import modops_worldqa as wq, test_save_load_check as helpers
 
 def ready(**changes):
-    d = dict(ok=True, ready=True, protected=True, tutorials_disabled=True, bindings_standard=True, jump_input_enabled=True, sprint_input_enabled=True,
-             ready_weapon_input_enabled=True, in_combat=False, menu_blocked=False, sword_right=True, left_empty=True, flames_left=False, first_person=True,
-             third_person=False, weapon_drawn=False, sprinting=False, sprint_scan=0x38, blocking=False, casting_flames=False, attack_state=0, staggered=False,
-             pitch=0., aim_known=True, aim_actor=False, equipment_restored=False, zoom_valid=True, zoom_target=1.0, zoom_current=1.0, zoom_framed_by_qa=False)
+    d = dict(ok=True, ready=True, protected=True, tutorials_disabled=True, bindings_standard=True, jump_input_enabled=True, sprint_input_enabled=True, ready_weapon_input_enabled=True, in_combat=False, menu_blocked=False, sword_right=True, left_empty=True, flames_left=False, first_person=True, third_person=False, weapon_drawn=False, sprinting=False, sprint_scan=0x38, blocking=False, casting_flames=False, attack_state=0, staggered=False, pitch=0., aim_known=True, aim_actor=False, equipment_restored=False, zoom_valid=True, zoom_target=1.0, zoom_current=1.0, zoom_framed_by_qa=False)
     d.update(changes)
     return d
 
@@ -22,8 +19,7 @@ class Bridge:
     def request(self, command, *, guard=None, timeout=3):
         if guard: guard()
         self.calls.append(command)
-        updates = {"flames": dict(flames_left=True, left_empty=False), "equipment_restore": dict(equipment_restored=True),
-                   "camera_frame": dict(zoom_target=1.0, zoom_current=1.0, zoom_framed_by_qa=True), "camera_unframe": dict(zoom_framed_by_qa=False)}
+        updates = {"flames": dict(flames_left=True, left_empty=False), "equipment_restore": dict(equipment_restored=True), "camera_frame": dict(zoom_target=1.0, zoom_current=1.0, zoom_framed_by_qa=True), "camera_unframe": dict(zoom_framed_by_qa=False)}
         if command in updates: self.state.update(updates[command])
         self.trace.append((command, self.state["pitch"]))
         return dict(self.state)
@@ -48,8 +44,7 @@ class ActorInLineBridge(Bridge):
         return super().request(command, **kwargs)
 
 class PollingBridge(Bridge):
-    def await_state(self, reply, predicate, **kwargs):
-        return wq.NativeQAControl.await_state(SimpleNamespace(clock=self.clock.monotonic, sleep=self.clock.sleep, request=self.request), reply, predicate, **kwargs)
+    def await_state(self, reply, predicate, **kwargs): return wq.NativeQAControl.await_state(SimpleNamespace(clock=self.clock.monotonic, sleep=self.clock.sleep, request=self.request), reply, predicate, **kwargs)
 
 class PollingBlockWakesBridge(BlockWakesBystanderBridge, PollingBridge): pass
 
@@ -131,15 +126,10 @@ class ActionQAOffline(unittest.TestCase):
     @unittest.skipUnless(os.name == "nt", "Windows process handle semantics")
     def test_fast_pid_probe_and_fallback_preserve_identity_and_exit_checks(self):
         Fn = type("Fn", (), {"__init__": lambda s, f: setattr(s, "f", f), "__call__": lambda s, *a: s.f(*a)})
-        for name, statuses, open_ok, query_ok, fallback, expected in (
-                ("SkyrimSE.exe", [0x102, 0x102], True, True, set(), True), ("other.exe", [0x102, 0x102], True, True, {42}, False),
-                ("SkyrimSE.exe", [0], True, True, {42}, False), ("SkyrimSE.exe", [0x102, 0], True, True, {42}, False),
-                ("", [], False, True, {42}, True), ("", [0x102], True, False, set(), False)):
+        for name, statuses, open_ok, query_ok, fallback, expected in (("SkyrimSE.exe", [0x102, 0x102], True, True, set(), True), ("other.exe", [0x102, 0x102], True, True, {42}, False), ("SkyrimSE.exe", [0], True, True, {42}, False), ("SkyrimSE.exe", [0x102, 0], True, True, {42}, False), ("", [], False, True, {42}, True), ("", [0x102], True, False, set(), False)):
             vals = iter(statuses)
-            kernel = SimpleNamespace(OpenProcess=Fn(lambda *_: 42 if open_ok else 0), WaitForSingleObject=Fn(lambda *_: next(vals)),
-                                     QueryFullProcessImageNameW=Fn(lambda _h, _f, out, _s, n=name, q=query_ok: (setattr(out, "value", "C:\\Games\\" + n) if q else None, q)[1]), CloseHandle=Fn(lambda *_: True))
-            with self.subTest(name=name, statuses=statuses), mock.patch.object(wq.ctypes, "WinDLL", return_value=kernel):
-                self.assertEqual(expected, wq._skyrim_pid_alive(42, lambda: fallback))
+            kernel = SimpleNamespace(OpenProcess=Fn(lambda *_: 42 if open_ok else 0), WaitForSingleObject=Fn(lambda *_: next(vals)), QueryFullProcessImageNameW=Fn(lambda _h, _f, out, _s, n=name, q=query_ok: (setattr(out, "value", "C:\\Games\\" + n) if q else None, q)[1]), CloseHandle=Fn(lambda *_: True))
+            with self.subTest(name=name, statuses=statuses), mock.patch.object(wq.ctypes, "WinDLL", return_value=kernel): self.assertEqual(expected, wq._skyrim_pid_alive(42, lambda: fallback))
 
     def run_actions(self, fault="none", *, bridge_factory=None, slow_health=False, logs=None):
         clock, n = helpers.FakeClock(), [0]
@@ -154,20 +144,16 @@ class ActionQAOffline(unittest.TestCase):
             if fault != "static": frame["image"]["grid"] = [v + n[0] for v in frame["image"]["grid"]]
             if fault == "deadline" and n[0] > 1: clock.sleep(wq.ACTION_QA_BUDGET_S + 1)
             return frame
-        return wq.run_action_qa(sender, bridge, capture=capture, health_check=lambda: (clock.sleep(2) if slow_health else None, fault == "crash" and sender.sent > 0)[1],
-            process_alive=lambda: True, window_state=lambda: {"window_found": fault != "unknown_window", "hung": fault == "hung"},
-            logs=logs or (lambda: {"status": "FAIL" if fault == "log_error" else "UNVERIFIED" if fault == "missing_log" else "PASS"}), clock=clock.monotonic, sleep=clock.sleep), sender, bridge
+        return wq.run_action_qa(sender, bridge, capture=capture, health_check=lambda: (clock.sleep(2) if slow_health else None, fault == "crash" and sender.sent > 0)[1], process_alive=lambda: True, window_state=lambda: {"window_found": fault != "unknown_window", "hung": fault == "hung"}, logs=logs or (lambda: {"status": "FAIL" if fault == "log_error" else "UNVERIFIED" if fault == "missing_log" else "PASS"}), clock=clock.monotonic, sleep=clock.sleep), sender, bridge
 
-    def run_locomotion(self, fault="none", *, logs=None, **scenarios):
-        return self.run_actions(fault, logs=logs, bridge_factory=lambda clock: LocomotionBridge(clock, **scenarios))
+    def run_locomotion(self, fault="none", *, logs=None, **scenarios): return self.run_actions(fault, logs=logs, bridge_factory=lambda clock: LocomotionBridge(clock, **scenarios))
 
     def predrawn_run(self, drawn_for_count):
         holder = []
         return self.run_actions(bridge_factory=lambda clock: (holder.append(WeaponBridge(clock, draw=lambda age, reply: (lambda v: {"ready_weapon_input_enabled": v[1] if isinstance(v, tuple) else True, "weapon_drawn": v[0] if isinstance(v, tuple) else v})(drawn_for_count(sum(1 for k, s in holder[0].trace if (k, s) == ("input", "R")))))), holder[-1])[1])
 
     def test_locomotion_permissions_budgets_and_fixtures(self):
-        result, sender, bridge = self.run_locomotion(jump=lambda a, r: r.update(jump_input_enabled=a >= 1, sprint_input_enabled=True, ready_weapon_input_enabled=False),
-            sprint=lambda a, r: r.update(jump_input_enabled=False, sprint_input_enabled=a >= 3, ready_weapon_input_enabled=False, sprint_scan=0x2A if a >= 3 else 0x38))
+        result, sender, bridge = self.run_locomotion(jump=lambda a, r: r.update(jump_input_enabled=a >= 1, sprint_input_enabled=True, ready_weapon_input_enabled=False), sprint=lambda a, r: r.update(jump_input_enabled=False, sprint_input_enabled=a >= 3, ready_weapon_input_enabled=False, sprint_scan=0x2A if a >= 3 else 0x38))
         timing, chord = result["groups"][1]["input"][-1], ["W", 0x2A]
         self.assertTrue((result["status"], timing["forward_lead_ms"], timing["hold_ms"], sender.events[:3], sender.events.count("Space"), [e for e in sender.events if isinstance(e, list)], result["groups"][1]["during"]["sprinting"]) == ("PASS", 300, 2000, ["F", "Space", chord], 1, [chord], True) and result["limit_s"] <= 300 and timing["observe_limit_ms"] <= 9500)
         for phase, flag, event in (("jump", "jump_input_enabled", "Space"), ("sprint", "sprint_input_enabled", chord)):
@@ -190,19 +176,14 @@ class ActionQAOffline(unittest.TestCase):
         orig = LocomotionBridge.request
         for label, sleep_s, jump_at, exp in (("slow", 3, 8, ("UNVERIFIED", None, ["F", "Space"])), ("late", .45, 8.7, ("UNVERIFIED", "SPRINT_OBSERVATION_DEADLINE", ["F", "Space", ["W", "LAlt"]]))):
             seen = []
-            with mock.patch.object(LocomotionBridge, "request", lambda br, cmd, _lbl=label, _s=sleep_s, _seen=seen, **kw: ((_seen.append(kw["timeout"]), br.clock.sleep(_s)) if cmd == "state" and ((br.last_input == "Space") if _lbl == "slow" else br.state["sprinting"]) and not _seen else None, orig(br, cmd, **kw))[1]):
-                res, snd, _ = self.run_locomotion(jump=lambda a, r, ja=jump_at: r.update(jump_input_enabled=a >= ja))
+            with mock.patch.object(LocomotionBridge, "request", lambda br, cmd, _lbl=label, _s=sleep_s, _seen=seen, **kw: ((_seen.append(kw["timeout"]), br.clock.sleep(_s)) if cmd == "state" and ((br.last_input == "Space") if _lbl == "slow" else br.state["sprinting"]) and not _seen else None, orig(br, cmd, **kw))[1]): res, snd, _ = self.run_locomotion(jump=lambda a, r, ja=jump_at: r.update(jump_input_enabled=a >= ja))
             self.assertTrue((res["status"], snd.events, len(seen)) == (exp[0], exp[2], 1) and seen[0] < (3 if label == "slow" else .41))
             if exp[1]: self.assertEqual(exp[1], res["reason"])
             if label == "late": self.assertGreater(res["groups"][-1]["input"][-1]["observe_limit_ms"], 450)
         lines = []
-        res, snd, _ = self.run_locomotion("unconfirmed_sprint", jump=lambda a, r: r.update(jump_input_enabled=a >= 2), sprint=lambda a, r: r.update(sprint_input_enabled=a >= 2),
-            held=lambda age, r: (r.__setitem__("running", True), lines.append("event=QA_INPUT_EVENT device=keyboard id_code=56 user_event=[] value=1 held_duration=0") if not lines else None,
-                                 lines.append("event=QA_INPUT_EVENT device=keyboard id_code=56 user_event=[Sprint] value=1 held_duration=3") if age >= 3 and len(lines) == 1 else None, r.__setitem__("sprinting", 1) if age >= 3.5 else None),
-            logs=lambda: {"status": "PASS", "input_trace": {"lines": list(lines)}})
+        res, snd, _ = self.run_locomotion("unconfirmed_sprint", jump=lambda a, r: r.update(jump_input_enabled=a >= 2), sprint=lambda a, r: r.update(sprint_input_enabled=a >= 2), held=lambda age, r: (r.__setitem__("running", True), lines.append("event=QA_INPUT_EVENT device=keyboard id_code=56 user_event=[] value=1 held_duration=0") if not lines else None, lines.append("event=QA_INPUT_EVENT device=keyboard id_code=56 user_event=[Sprint] value=1 held_duration=3") if age >= 3 and len(lines) == 1 else None, r.__setitem__("sprinting", 1) if age >= 3.5 else None), logs=lambda: {"status": "PASS", "input_trace": {"lines": list(lines)}})
         row = res["groups"][-1]
-        self.assertTrue((res["status"], res["failed_group"], snd.events, row["failing_criterion"], len(row["runtime_logs"]["input_trace"]["lines"])) == ("UNVERIFIED", "jump_sprint", ["F", "Space", ["W", "LAlt"]], "sprinting_true", 2)
-                        and any(s["running"] is True and s["sprinting"] is False for s in row["state_samples"]) and not any(s["sprinting"] is True for s in row["state_samples"]) and row["ended_s"] - row["started_s"] <= 10.8)
+        self.assertTrue((res["status"], res["failed_group"], snd.events, row["failing_criterion"], len(row["runtime_logs"]["input_trace"]["lines"])) == ("UNVERIFIED", "jump_sprint", ["F", "Space", ["W", "LAlt"]], "sprinting_true", 2) and any(s["running"] is True and s["sprinting"] is False for s in row["state_samples"]) and not any(s["sprinting"] is True for s in row["state_samples"]) and row["ended_s"] - row["started_s"] <= 10.8)
         for case in json.loads((ROOT / "tests/fixtures/action_qa/cases.json").read_text())["cases"]:
             with self.subTest(fault=case["fault"]):
                 res, _, _ = self.run_actions(case["fault"])
@@ -220,16 +201,13 @@ class ActionQAOffline(unittest.TestCase):
                     raise wq.NativeQAError("NATIVE_REPLY_TIMEOUT")
                 return orig(br, cmd, guard=guard, timeout=timeout)
             with mock.patch.object(Bridge, "request", req), mock.patch.object(Bridge, "await_state", PollingBridge.await_state): res, snd, _ = self.run_actions()
-            self.assertEqual(("UNVERIFIED", "NATIVE_STATE_UNVERIFIED", 2, 1) if persistent else ("PASS", [wq.NATIVE_REQUEST_TIMEOUT_S], 1, True),
-                             (res["status"], res["reason"], len(missed), snd.events.count(["W", "LAlt"])) if persistent else (res["status"], missed, snd.events.count(["W", "LAlt"]), res["groups"][1]["during"]["sprinting"]))
+            self.assertEqual(("UNVERIFIED", "NATIVE_STATE_UNVERIFIED", 2, 1) if persistent else ("PASS", [wq.NATIVE_REQUEST_TIMEOUT_S], 1, True), (res["status"], res["reason"], len(missed), snd.events.count(["W", "LAlt"])) if persistent else (res["status"], missed, snd.events.count(["W", "LAlt"]), res["groups"][1]["during"]["sprinting"]))
         for seconds in (3.0, 5.0):
-            with self.subTest(seconds=seconds), mock.patch.object(Bridge, "request", lambda br, cmd, *, guard=None, timeout=3, sec=seconds: (
-                    self.assertGreaterEqual(round(timeout * 1e9), round(sec * 1e9)), br.clock.sleep(min(sec, timeout)), br.latencies_s.append(sec), orig(br, cmd, guard=guard, timeout=timeout))[3]):
+            with self.subTest(seconds=seconds), mock.patch.object(Bridge, "request", lambda br, cmd, *, guard=None, timeout=3, sec=seconds: (self.assertGreaterEqual(round(timeout * 1e9), round(sec * 1e9)), br.clock.sleep(min(sec, timeout)), br.latencies_s.append(sec), orig(br, cmd, guard=guard, timeout=timeout))[3]):
                 res, _, _ = self.run_actions()
                 self.assertTrue((res["status"], res["native_latency"]["max_s"], res["native_latency"]["p50_s"], res["groups"][1]["during"]["sprinting"]) == ("PASS", seconds, seconds, True) and res["elapsed_s"] > 70 and res["native_latency"]["count"] >= 30)
         orig_run, checks = wq.run_action_qa, []
-        with mock.patch.object(wq, "run_action_qa", lambda s, b, **kw: orig_run(s, b, **{**kw, "health_check": lambda: (checks.append(("health", b.state["sprinting"])), b.clock.sleep(4.2), False)[2], "process_alive": lambda: (checks.append(("alive", b.state["sprinting"])), b.clock.sleep(1.5), True)[2]})):
-            res, _, _ = self.run_actions()
+        with mock.patch.object(wq, "run_action_qa", lambda s, b, **kw: orig_run(s, b, **{**kw, "health_check": lambda: (checks.append(("health", b.state["sprinting"])), b.clock.sleep(4.2), False)[2], "process_alive": lambda: (checks.append(("alive", b.state["sprinting"])), b.clock.sleep(1.5), True)[2]})): res, _, _ = self.run_actions()
         self.assertTrue(res["status"] == "PASS" and any(s["sprinting"] is True for s in res["groups"][1]["state_samples"]) and checks and res["within_budget"] and not any(h for _, h in checks))
         tid, rid = "a" * 32, "b" * 32
         def nonce_req(br, cmd, *, guard=None, timeout=3):
@@ -242,8 +220,7 @@ class ActionQAOffline(unittest.TestCase):
             return dict(orig(br, cmd, guard=guard, timeout=timeout), request_id=rid, command=cmd)
         with mock.patch.object(Bridge, "request", nonce_req), mock.patch.object(Bridge, "await_state", PollingBridge.await_state): res, _, _ = self.run_actions()
         samples = res["groups"][1]["state_samples"]
-        self.assertTrue((res["status"], sorted(s["t_s"] for s in samples)) == ("PASS", [s["t_s"] for s in samples]) and any(s["result"] == "TIMEOUT" and s["request_id"] == tid for s in samples)
-                        and any(s["sprinting"] is True and s["request_id"] == rid for s in samples) and all("t_s" in s and "airborne" in s and "position" in s for s in samples))
+        self.assertTrue((res["status"], sorted(s["t_s"] for s in samples)) == ("PASS", [s["t_s"] for s in samples]) and any(s["result"] == "TIMEOUT" and s["request_id"] == tid for s in samples) and any(s["sprinting"] is True and s["request_id"] == rid for s in samples) and all("t_s" in s and "airborne" in s and "position" in s for s in samples))
         res, _, _ = self.run_actions("unconfirmed_sprint")
         self.assertTrue((res["status"], res["groups"][1]["failing_criterion"], [e["direction"] for e in res["groups"][1]["key_events"]]) == ("UNVERIFIED", "sprinting_true", ["down", "down", "up", "up"]) and any(s["sprinting"] is False for s in res["groups"][1]["state_samples"]))
         for scan in (0x38, 0x2A):
@@ -256,8 +233,7 @@ class ActionQAOffline(unittest.TestCase):
         clock, events, held = helpers.FakeClock(), [], set()
         snd = wq.InputSender(4242, foreground_pid=lambda: 4242, send_scan=lambda sc, up: (events.append((sc, up, clock.monotonic())), held.discard(sc) if up else held.add(sc)), sleep=clock.sleep, clock=clock.monotonic, epoch=clock.epoch)
         snd.sprint(0x2A, 2000, during=lambda: (self.assertEqual({0x11, 0x2A}, held), events.append(("observe", False, clock.monotonic())), clock.sleep(9.5)))
-        self.assertTrue((events[0][:2], events[1][:2], events[2][0], [e[:2] for e in events[-2:]], bool(held), [e["direction"] for e in snd.key_events]) == ((0x11, False), (0x2A, False), "observe", [(0x2A, True), (0x11, True)], False, ["down", "down", "up", "up"])
-                        and events[1][2] - events[0][2] >= .3 and snd.key_events[2]["monotonic_s"] - snd.key_events[1]["monotonic_s"] > 9.5 and all(e["result"] == "SENT" and "epoch_s" in e for e in snd.key_events))
+        self.assertTrue((events[0][:2], events[1][:2], events[2][0], [e[:2] for e in events[-2:]], bool(held), [e["direction"] for e in snd.key_events]) == ((0x11, False), (0x2A, False), "observe", [(0x2A, True), (0x11, True)], False, ["down", "down", "up", "up"]) and events[1][2] - events[0][2] >= .3 and snd.key_events[2]["monotonic_s"] - snd.key_events[1]["monotonic_s"] > 9.5 and all(e["result"] == "SENT" and "epoch_s" in e for e in snd.key_events))
         for remaining, expected in ((.2, []), (.4, [(0x11, False), (0x11, True)])):
             c2, edges = helpers.FakeClock(), []
             s2 = wq.InputSender(4242, foreground_pid=lambda: 4242, send_scan=lambda sc, up: edges.append((sc, up)), sleep=lambda s: c2.sleep(s + .2), clock=c2.monotonic, epoch=c2.epoch)
@@ -299,10 +275,7 @@ class ActionQAOffline(unittest.TestCase):
             self.assertTrue(res["status"] == "PASS" and "combat_quiet" in br.calls and (not check_idx or br.calls.index("combat_quiet") < len(br.calls) - 1 - br.calls[::-1].index("flames")))
         res, _, br = self.run_actions()
         groups = res["groups"]
-        self.assertTrue((res["status"], [r["name"] for r in groups], len(res["frame_sequence"]), br.calls[-1], res["claim"], groups[-1]["after"]["weapon_drawn"])
-                        == ("PASS", ["third_person", "jump_sprint", "draw_sword", "light_attacks", "power_attack", "block", "flames", "sheathe_first_person"], 9, "equipment_restore", "exercised_actions_observed_stability", False)
-                        and groups[5]["during"]["left_empty"] and groups[5]["during"]["blocking"] and groups[6]["during"]["casting_flames"] and groups[-1]["after"]["first_person"]
-                        and all((r["aim_mode"], r["aim"]["aim_actor"], r["camera_during"]["third_person"]) == ("level_clear", False, True) and r["aim"]["pitch"] > -1.1 and abs(r["camera_during"]["pitch"] - r["camera_during"]["target_pitch"]) <= .35 for r in groups[3:7]))
+        self.assertTrue((res["status"], [r["name"] for r in groups], len(res["frame_sequence"]), br.calls[-1], res["claim"], groups[-1]["after"]["weapon_drawn"]) == ("PASS", ["third_person", "jump_sprint", "draw_sword", "light_attacks", "power_attack", "block", "flames", "sheathe_first_person"], 9, "equipment_restore", "exercised_actions_observed_stability", False) and groups[5]["during"]["left_empty"] and groups[5]["during"]["blocking"] and groups[6]["during"]["casting_flames"] and groups[-1]["after"]["first_person"] and all((r["aim_mode"], r["aim"]["aim_actor"], r["camera_during"]["third_person"]) == ("level_clear", False, True) and r["aim"]["pitch"] > -1.1 and abs(r["camera_during"]["pitch"] - r["camera_during"]["target_pitch"]) <= .35 for r in groups[3:7]))
 
     def test_weapon_transitions_and_predrawn(self):
         masked = {"ready_weapon_input_enabled": False}
@@ -320,11 +293,9 @@ class ActionQAOffline(unittest.TestCase):
         for phase, group, count in (("draw", "draw_sword", 1), ("sheathe", "sheathe_first_person", 3)):  # C15: sheathe retries an ignored R inside the same 12 s deadline
             res, snd, _ = self.run_actions("ignored_" + phase, bridge_factory=lambda c, ph=phase: WeaponBridge(c, **{ph: lambda a, _: {"ready_weapon_input_enabled": a >= 5}}))
             self.assertTrue((res["status"], res["failed_group"], snd.events.count("R"), snd.events[-1]) == ("UNVERIFIED", group, count, "R") and res["elapsed_s"] - res["groups"][-1]["started_s"] <= 12.15)
-        with mock.patch.object(wq, "ACTION_QA_BUDGET_S", 8):
-            res, snd, _ = self.run_actions(bridge_factory=lambda c: WeaponBridge(c, draw=lambda a, r: {"ready_weapon_input_enabled": a >= 6}))
+        with mock.patch.object(wq, "ACTION_QA_BUDGET_S", 8): res, snd, _ = self.run_actions(bridge_factory=lambda c: WeaponBridge(c, draw=lambda a, r: {"ready_weapon_input_enabled": a >= 6}))
         self.assertTrue((res["status"], res["failed_group"]) == ("UNVERIFIED", "draw_sword") and "R" not in snd.events and res["elapsed_s"] <= 8.15)
-        for phase, group, count, invalid in (("draw", "draw_sword", 0, {"weapon_drawn": None}), ("draw", "draw_sword", 0, {"left_empty": False}),
-                ("sheathe", "sheathe_first_person", 1, {"weapon_drawn": False}), ("sheathe", "sheathe_first_person", 1, {"sword_right": False}), ("sheathe", "sheathe_first_person", 1, {"flames_left": False})):
+        for phase, group, count, invalid in (("draw", "draw_sword", 0, {"weapon_drawn": None}), ("draw", "draw_sword", 0, {"left_empty": False}), ("sheathe", "sheathe_first_person", 1, {"weapon_drawn": False}), ("sheathe", "sheathe_first_person", 1, {"sword_right": False}), ("sheathe", "sheathe_first_person", 1, {"flames_left": False})):
             res, snd, _ = self.run_actions(bridge_factory=lambda c, ph=phase, inv=invalid: WeaponBridge(c, **{ph: lambda age, _: {"ready_weapon_input_enabled": False} if age < .25 else dict(inv, ready_weapon_input_enabled=True)}))
             self.assertEqual(("UNVERIFIED", group, count), (res["status"], res["failed_group"], snd.events.count("R")))
         res, _, _ = self.predrawn_run(lambda n: n != 1)
@@ -377,8 +348,7 @@ class ActionQAOffline(unittest.TestCase):
                     self.state.update(jump_input_enabled=False, ready_weapon_input_enabled=False)
                 elif cmd == "state": self.state.update(jump_input_enabled=True, ready_weapon_input_enabled=True)
                 return super().request(cmd, **kw)
-        with mock.patch.object(Sender, "key", lambda s, n, ms=80, *, during=None: (at_press.append(holder[0].state["jump_input_enabled"]) if n == "F" else None, orig_key(s, n, ms, during=during))[1]):
-            res, _, _ = self.run_actions(bridge_factory=lambda c: (holder.append(LoadingBridge(c)) or holder[0]))
+        with mock.patch.object(Sender, "key", lambda s, n, ms=80, *, during=None: (at_press.append(holder[0].state["jump_input_enabled"]) if n == "F" else None, orig_key(s, n, ms, during=during))[1]): res, _, _ = self.run_actions(bridge_factory=lambda c: (holder.append(LoadingBridge(c)) or holder[0]))
         self.assertTrue(res["status"] == "PASS" and at_press and all(at_press))
         class OutageBridge(PollingBridge):
             loading = 0
@@ -394,13 +364,10 @@ class ActionQAOffline(unittest.TestCase):
         res, snd, _ = self.run_actions(bridge_factory=type("StuckBridge", (PollingBridge,), {"request": lambda self, cmd, **kw: (self.state.update(ready_weapon_input_enabled=False), PollingBridge.request(self, cmd, **kw))[1]}))
         self.assertTrue(res["status"] == "UNVERIFIED" and "F" not in snd.events)
         ignored = []
-        with mock.patch.object(Sender, "key", lambda s, n, ms=80, *, during=None: (ignored.append(True), s.action(n, ms, during))[1] if n == "F" and not ignored else orig_key(s, n, ms, during=during)), mock.patch.object(Bridge, "await_state", PollingBridge.await_state):
-            res, snd, _ = self.run_actions()
+        with mock.patch.object(Sender, "key", lambda s, n, ms=80, *, during=None: (ignored.append(True), s.action(n, ms, during))[1] if n == "F" and not ignored else orig_key(s, n, ms, during=during)), mock.patch.object(Bridge, "await_state", PollingBridge.await_state): res, snd, _ = self.run_actions()
         self.assertTrue((res["status"], snd.events.count("F")) == ("PASS", 3) and "failing_criterion" not in res["groups"][0] and any(s["third_person"] is False for s in res["groups"][0]["state_samples"]) and any(s["third_person"] is True for s in res["groups"][0]["state_samples"]))
         res, snd, _ = self.run_actions()
-        self.assertTrue((res["status"], len(res["frame_sequence"])) == ("PASS", 9) and not any(isinstance(e, tuple) for e in snd.events)
-                        and all((g["name"] == "sheathe_first_person" or (g.get("camera_level") is not None and g["camera_level"]["third_person"] is True and abs(g["camera_level"]["pitch"] - g["camera_level"]["target_pitch"]) <= .13))
-                                and (g["name"] not in ("light_attacks", "power_attack", "block", "flames") or (g["aim_mode"] == "level_clear" and g["screenshot"] is not None)) for g in res["groups"]))
+        self.assertTrue((res["status"], len(res["frame_sequence"])) == ("PASS", 9) and not any(isinstance(e, tuple) for e in snd.events) and all((g["name"] == "sheathe_first_person" or (g.get("camera_level") is not None and g["camera_level"]["third_person"] is True and abs(g["camera_level"]["pitch"] - g["camera_level"]["target_pitch"]) <= .13)) and (g["name"] not in ("light_attacks", "power_attack", "block", "flames") or (g["aim_mode"] == "level_clear" and g["screenshot"] is not None)) for g in res["groups"]))
         start, step = .1984052, 1.1999999
         for orientation, expected_pitches in ((1, [-1.0015947, -1.5]), (-1, [1.3984051, start, -1.0015947, -1.5])):
             res, _, br = self.run_actions(bridge_factory=lambda c, o=orientation: ActorInLineBridge(c, pitch=start, pitch_per_pixel=o * step / 1600))
@@ -442,11 +409,9 @@ class ActionQAOffline(unittest.TestCase):
                 finally: sender.bridge.state.update(attack_state=0, blocking=False, casting_flames=False)
                 return
             return orig_button(sender, name, ms, during=during)
-        with mock.patch.object(Sender, "button", drop_first_block):
-            res, _, _ = self.run_actions(bridge_factory=PollingBridge)
+        with mock.patch.object(Sender, "button", drop_first_block): res, _, _ = self.run_actions(bridge_factory=PollingBridge)
         blk = next(g for g in res["groups"] if g["name"] == "block")
-        self.assertEqual(("PASS", True, True, False, ["right", "R", "R", "right"]),
-                         (res["status"], dropped[0], blk["during"]["blocking"], "failing_criterion" in blk, [i.get("key") or i.get("button") for i in blk["input"]]))
+        self.assertEqual(("PASS", True, True, False, ["right", "R", "R", "right"]), (res["status"], dropped[0], blk["during"]["blocking"], "failing_criterion" in blk, [i.get("key") or i.get("button") for i in blk["input"]]))
         res_fail, _, _ = self.run_actions("unconfirmed_block", bridge_factory=PollingBridge)
         blk_fail = res_fail["groups"][-1]
         self.assertEqual(("UNVERIFIED", "block", "NATIVE_STATE_UNVERIFIED", "block_active", 4), (res_fail["status"], res_fail["failed_group"], res_fail["reason"], blk_fail["failing_criterion"], len(blk_fail["input"])))
@@ -471,8 +436,7 @@ class ActionQAOffline(unittest.TestCase):
                 finally: sender.bridge.state.update(attack_state=0, blocking=False, casting_flames=False)
                 return
             return orig_btn(sender, name, ms, during=during)
-        with mock.patch.object(Sender, "button", btn_hook), mock.patch.object(Sender, "key", key_hook):
-            res, _, _ = self.run_actions(bridge_factory=OutageBridge)
+        with mock.patch.object(Sender, "button", btn_hook), mock.patch.object(Sender, "key", key_hook): res, _, _ = self.run_actions(bridge_factory=OutageBridge)
         pa = next(g for g in res["groups"] if g["name"] == "power_attack")
         self.assertEqual(("PASS", True, [False, True], ["R", "R", "left"]), (res["status"], pa_blocked[0], r_seen[:2], [i.get("key") or i.get("button") for i in pa["input"]]))
 
@@ -484,13 +448,10 @@ class ActionQAOffline(unittest.TestCase):
                 if cmd == "spot":
                     self.state.update(pos_x=wq.QA_SPOT["x"], pos_y=wq.QA_SPOT["y"], pos_z=wq.QA_SPOT["z"], yaw=wq.QA_SPOT["yaw"])
                     rep.update(pos_x=wq.QA_SPOT["x"], pos_y=wq.QA_SPOT["y"], pos_z=wq.QA_SPOT["z"], yaw=wq.QA_SPOT["yaw"])
-                    if self.state.get("flames_left") and not outage_done[0] and not hasattr(self, "_outage_end"):
-                        self._outage_end = self.clock.monotonic() + 9.0
+                    if self.state.get("flames_left") and not outage_done[0] and not hasattr(self, "_outage_end"): self._outage_end = self.clock.monotonic() + 9.0
                 if hasattr(self, "_outage_end"):
-                    if self.clock.monotonic() < self._outage_end:
-                        rep["ready_weapon_input_enabled"] = False
-                    else:
-                        outage_done[0] = True
+                    if self.clock.monotonic() < self._outage_end: rep["ready_weapon_input_enabled"] = False
+                    else: outage_done[0] = True
                 return rep
         def key_hook(sender, name, ms=80, *, during=None):
             if name == "R" and outage_done[0]:
@@ -502,8 +463,7 @@ class ActionQAOffline(unittest.TestCase):
                     return
             return orig_key(sender, name, ms, during=during)
         orig_run = wq.run_action_qa
-        with mock.patch.object(Sender, "key", key_hook), mock.patch.object(wq, "run_action_qa", lambda *a, **k: orig_run(*a, **{**k, "place_spot": True})):
-            res, _, _ = self.run_actions(bridge_factory=SheatheOutageBridge)
+        with mock.patch.object(Sender, "key", key_hook), mock.patch.object(wq, "run_action_qa", lambda *a, **k: orig_run(*a, **{**k, "place_spot": True})): res, _, _ = self.run_actions(bridge_factory=SheatheOutageBridge)
         sfp = next(g for g in res["groups"] if g["name"] == "sheathe_first_person")
         self.assertEqual(("PASS", True, 2), (res["status"], outage_done[0], sheathe_r[0]))
         self.assertEqual(2, sum(1 for i in sfp["input"] if i.get("key") == "R"))
@@ -514,10 +474,8 @@ class ActionQAOffline(unittest.TestCase):
             def request(self, cmd, **kw):
                 rep = super().request(cmd, **kw)
                 if hasattr(self, "_outage_end"):
-                    if self.clock.monotonic() < self._outage_end:
-                        rep.update(ready_weapon_input_enabled=False, jump_input_enabled=False, sprint_input_enabled=False, blocking=False)
-                    else:
-                        outage_done[0] = True
+                    if self.clock.monotonic() < self._outage_end: rep.update(ready_weapon_input_enabled=False, jump_input_enabled=False, sprint_input_enabled=False, blocking=False)
+                    else: outage_done[0] = True
                 return rep
         def btn_hook(sender, name, ms, *, during=None):
             if name == "right" and sender.bridge.state["left_empty"] and not hasattr(sender.bridge, "_outage_end"):
@@ -535,8 +493,7 @@ class ActionQAOffline(unittest.TestCase):
                     sender.clock.sleep(ms / 1000.0)
                     return
             return orig_key(sender, name, ms, during=during)
-        with mock.patch.object(Sender, "button", btn_hook), mock.patch.object(Sender, "key", key_hook):
-            res, _, _ = self.run_actions(bridge_factory=BlockOutageBridge)
+        with mock.patch.object(Sender, "button", btn_hook), mock.patch.object(Sender, "key", key_hook): res, _, _ = self.run_actions(bridge_factory=BlockOutageBridge)
         blk = next(g for g in res["groups"] if g["name"] == "block")
         self.assertEqual(("PASS", True, 4), (res["status"], outage_done[0], r_cnt[0]))
         self.assertEqual(["right", "R", "R", "R", "right"], [i.get("key") or i.get("button") for i in blk["input"]])
@@ -554,15 +511,12 @@ class ActionQAOffline(unittest.TestCase):
                 elif cmd == "flames":
                     self.state.update(weapon_drawn=False, attack_state=1, busy=3)
                     rep["weapon_drawn"] = False
-                elif cmd == "state" and self.state.get("busy"):
-                    self.state.update(busy=self.state["busy"] - 1, attack_state=int(self.state["busy"] > 1))
+                elif cmd == "state" and self.state.get("busy"): self.state.update(busy=self.state["busy"] - 1, attack_state=int(self.state["busy"] > 1))
                 return rep
         def btn_require_drawn(sender, name, ms, *, during=None):
             if name == "right" and sender.bridge.state["flames_left"] and not sender.bridge.state["weapon_drawn"]:
-                try:
-                    sender.action(name, ms, during)
-                finally:
-                    sender.bridge.state.update(attack_state=0, blocking=False, casting_flames=False)
+                try: sender.action(name, ms, during)
+                finally: sender.bridge.state.update(attack_state=0, blocking=False, casting_flames=False)
                 return
             return orig_btn(sender, name, ms, during=during)
         for drop_r, outage_in_block, exp in ((1, False, ("PASS", True, ["R", "R", "right"])), (0, True, ("PASS", True, ["R", "right"])), (3, False, ("PASS", True, ["R", "R", "R", "R", "right"])), (9, False, ("UNVERIFIED", "flames", ["R"] * 6))):
@@ -572,14 +526,11 @@ class ActionQAOffline(unittest.TestCase):
                     sr[0] += 1
                     if sr[0] <= dr or sender.bridge.state["attack_state"]: return sender.action(name, ms, during)  # R ignored mid equip animation
                 return orig_key(sender, name, ms, during=during)
-            with mock.patch.object(Sender, "button", btn_require_drawn), mock.patch.object(Sender, "key", key_hook):
-                res, _, _ = self.run_actions(bridge_factory=lambda c, ob=outage_in_block: FlamesDropBridge(c, outage_in_block=ob))
+            with mock.patch.object(Sender, "button", btn_require_drawn), mock.patch.object(Sender, "key", key_hook): res, _, _ = self.run_actions(bridge_factory=lambda c, ob=outage_in_block: FlamesDropBridge(c, outage_in_block=ob))
             flm = next(g for g in res["groups"] if g["name"] == "flames")
             seq = [i.get("key") or i.get("button") for i in flm["input"]]
-            if exp[0] == "PASS":
-                self.assertEqual(exp, (res["status"], (flm.get("during") or {}).get("casting_flames"), seq))
-            else:
-                self.assertEqual((exp[0], exp[1], "NATIVE_STATE_UNVERIFIED", exp[2]), (res["status"], res["failed_group"], res["reason"], seq))
+            if exp[0] == "PASS": self.assertEqual(exp, (res["status"], (flm.get("during") or {}).get("casting_flames"), seq))
+            else: self.assertEqual((exp[0], exp[1], "NATIVE_STATE_UNVERIFIED", exp[2]), (res["status"], res["failed_group"], res["reason"], seq))
 
     def test_sheathe_first_person_retries_r_after_sheathed_start(self):
         orig_key = Sender.key
@@ -593,13 +544,11 @@ class ActionQAOffline(unittest.TestCase):
                         sender.action(name, ms, during)
                         return
                 return orig_key(sender, name, ms, during=during)
-            with mock.patch.object(Sender, "key", key_hook):
-                res, _, _ = self.run_actions(bridge_factory=lambda c: SheathedEnd(c))
+            with mock.patch.object(Sender, "key", key_hook): res, _, _ = self.run_actions(bridge_factory=lambda c: SheathedEnd(c))
             sfp = next(g for g in res["groups"] if g["name"] == "sheathe_first_person")
             r_cnt = sum(1 for i in sfp["input"] if i.get("key") == "R")
             self.assertEqual(exp, (res["status"], sfp.get("weapon_state_at_start"), res.get("failed_group"), r_cnt))
-            if exp[0] != "PASS":
-                self.assertEqual("NATIVE_STATE_UNVERIFIED", res["reason"])
+            if exp[0] != "PASS": self.assertEqual("NATIVE_STATE_UNVERIFIED", res["reason"])
 
     def test_sheathe_first_person_retries_r_after_drawn_flames_end(self):
         orig_key = Sender.key
@@ -612,13 +561,11 @@ class ActionQAOffline(unittest.TestCase):
                         sender.action(name, ms, during)
                         return
                 return orig_key(sender, name, ms, during=during)
-            with mock.patch.object(Sender, "key", key_hook):
-                res, _, _ = self.run_actions(bridge_factory=lambda c: PollingBridge(c))
+            with mock.patch.object(Sender, "key", key_hook): res, _, _ = self.run_actions(bridge_factory=lambda c: PollingBridge(c))
             sfp = next(g for g in res["groups"] if g["name"] == "sheathe_first_person")
             r_cnt = sum(1 for i in sfp["input"] if i.get("key") == "R")
             self.assertEqual(exp, (res["status"], sfp.get("weapon_state_at_start"), res.get("failed_group"), r_cnt))
-            if exp[0] != "PASS":
-                self.assertEqual("NATIVE_STATE_UNVERIFIED", res["reason"])
+            if exp[0] != "PASS": self.assertEqual("NATIVE_STATE_UNVERIFIED", res["reason"])
 
 class _ChannelBridge(Bridge):
     def __init__(self, clock, ctx, *, on_respond=None, slow_guard_s=0):
@@ -685,11 +632,9 @@ class NativeTransportOffline(FakeMO2, unittest.TestCase):
         self.assertEqual("owner data", self.client.request_path.read_text())
         self.setUp()
         orig = wq.run_action_qa
-        with mock.patch.object(wq, "run_action_qa", lambda s, b, **kw: orig(s, b, **{**kw, **{n: (lambda fn=kw[n], name=n: (_ for _ in ()).throw(AssertionError(name + " ran during native request")) if b.in_request else fn()) for n in ("health_check", "process_alive", "window_state")}})):
-            res, snd, br = ActionQAOffline().run_actions(bridge_factory=lambda c: _ChannelBridge(c, self.ctx, on_respond=lambda b, ident, cmd, first, new_req: (setattr(b, "lost", ident) if new_req and cmd == "state" and b.state["third_person"] and b.lost is None else None, ident != b.lost)[1]))
+        with mock.patch.object(wq, "run_action_qa", lambda s, b, **kw: orig(s, b, **{**kw, **{n: (lambda fn=kw[n], name=n: (_ for _ in ()).throw(AssertionError(name + " ran during native request")) if b.in_request else fn()) for n in ("health_check", "process_alive", "window_state")}})): res, snd, br = ActionQAOffline().run_actions(bridge_factory=lambda c: _ChannelBridge(c, self.ctx, on_respond=lambda b, ident, cmd, first, new_req: (setattr(b, "lost", ident) if new_req and cmd == "state" and b.state["third_person"] and b.lost is None else None, ident != b.lost)[1]))
         g0 = res["groups"][0]
-        self.assertTrue((res["status"], g0["status"], snd.events.count("F"), br.channel.reply_timeouts, br.channel.cleanup()) == ("PASS", "PASS", 2, 1, [])
-                        and any(s["result"] == "TIMEOUT" and s["request_id"] == br.lost for s in g0["state_samples"]) and any(s["result"] == "REPLY" and s["third_person"] is True and s["request_id"] != br.lost for s in g0["state_samples"]))
+        self.assertTrue((res["status"], g0["status"], snd.events.count("F"), br.channel.reply_timeouts, br.channel.cleanup()) == ("PASS", "PASS", 2, 1, []) and any(s["result"] == "TIMEOUT" and s["request_id"] == br.lost for s in g0["state_samples"]) and any(s["result"] == "REPLY" and s["third_person"] is True and s["request_id"] != br.lost for s in g0["state_samples"]))
         self.setUp()
         calls = []
         self.clock.on_advance = lambda: self.reply() if self.client.request_path.exists() and self.clock.monotonic() >= 2.1 else None
@@ -731,8 +676,7 @@ class NativeTransportOffline(FakeMO2, unittest.TestCase):
         self.assertEqual(("TIMEOUT", 32, 1), (self.client.stage_timings[-1]["result"], len(self.client.stage_timings[-1]["request_id"]), self.client.reply_timeouts))
         self.setUp()
         res, _, br = ActionQAOffline().run_actions(bridge_factory=lambda c: _ChannelBridge(c, self.ctx, slow_guard_s=2), slow_health=True)
-        self.assertTrue((res["status"], [g["status"] for g in res["groups"][:2]], br.channel.cleanup()) == ("PASS", ["PASS", "PASS"], []) and res["within_budget"]
-                        and res["native_latency"]["stages"] and all(i["guard_total_s"] >= 2 for i in res["native_latency"]["stages"]) and res["native_latency"]["guard_components"]["health_check"]["total_s"] > 0)
+        self.assertTrue((res["status"], [g["status"] for g in res["groups"][:2]], br.channel.cleanup()) == ("PASS", ["PASS", "PASS"], []) and res["within_budget"] and res["native_latency"]["stages"] and all(i["guard_total_s"] >= 2 for i in res["native_latency"]["stages"]) and res["native_latency"]["guard_components"]["health_check"]["total_s"] > 0)
 
     def test_safety_transitions_sharing_reply_and_logs(self):
         orig_run, orig_guard = wq.run_action_qa, Sender.guard
@@ -752,8 +696,7 @@ class NativeTransportOffline(FakeMO2, unittest.TestCase):
                     flags["sender"] = sender
                     if not flags["focus"]: raise wq.ForegroundLost("focus lost during reply")
                     return orig_guard(sender)
-                with mock.patch.object(Sender, "guard", focus_guard), mock.patch.object(wq, "run_action_qa", lambda *a, **kw: orig_run(*a, **{**kw, "health_check": lambda: flags["crash"], "process_alive": lambda: flags["alive"], "window_state": lambda: {"window_found": True, "hung": flags["hung"]}})):
-                    res, _, br = ActionQAOffline().run_actions(bridge_factory=lambda c: _ChannelBridge(c, self.ctx, on_respond=on_resp))
+                with mock.patch.object(Sender, "guard", focus_guard), mock.patch.object(wq, "run_action_qa", lambda *a, **kw: orig_run(*a, **{**kw, "health_check": lambda: flags["crash"], "process_alive": lambda: flags["alive"], "window_state": lambda: {"window_found": True, "hung": flags["hung"]}})): res, _, br = ActionQAOffline().run_actions(bridge_factory=lambda c: _ChannelBridge(c, self.ctx, on_respond=on_resp))
                 self.assertTrue(flags["triggered"] and (res["status"], res["reason"], br.channel.cleanup()) == ("UNVERIFIED" if fault == "focus" else "FAIL", {"focus": "focus lost during reply", "process_exit": "GAME_HEALTH_FAILED", "crash": "GAME_HEALTH_FAILED", "hung": "ACTION_WINDOW_HUNG"}[fault], []))
                 if stage == "group": self.assertNotEqual("PASS", res["groups"][0]["status"], res)
         self.setUp()
@@ -773,8 +716,7 @@ class NativeTransportOffline(FakeMO2, unittest.TestCase):
                 perm_left[0] -= 1
                 raise PermissionError(13, "sharing violation")
             return real_unlink(p, *a, **kw)
-        with mock.patch.object(Path, "unlink", flaky_unlink):
-            self.assertEqual(([], False, 0), (self.client.cleanup(), self.client.request_path.exists(), perm_left[0]))
+        with mock.patch.object(Path, "unlink", flaky_unlink): self.assertEqual(([], False, 0), (self.client.cleanup(), self.client.request_path.exists(), perm_left[0]))
         self.setUp()
         t_attempts = []
         with mock.patch.object(self.client, "request", side_effect=lambda *a, timeout, **kw: (t_attempts.append(timeout), self.clock.sleep(timeout), (_ for _ in ()).throw(wq.NativeQAError("NATIVE_REPLY_TIMEOUT")))), \
@@ -826,11 +768,9 @@ class NativeTransportOffline(FakeMO2, unittest.TestCase):
             self._setup_oar(enabled=False, installed=installed, skse_log="SKSE64 runtime: initialize\nloaded correctly\n", coc_log="event=QA_PREPARE_VERIFIED\n")
             for error in (PermissionError("stale OAR denied"), OSError("stale OAR I/O error")):
                 reads = []
-                with mock.patch.object(Path, "read_bytes", lambda path, e=error, r=reads: (r.append(path), (_ for _ in ()).throw(e)) if path == oar else read_bytes(path)):
-                    res = wq.action_runtime_logs(self.ctx, time.time() - 1, wq.action_log_baseline(self.ctx))
+                with mock.patch.object(Path, "read_bytes", lambda path, e=error, r=reads: (r.append(path), (_ for _ in ()).throw(e)) if path == oar else read_bytes(path)): res = wq.action_runtime_logs(self.ctx, time.time() - 1, wq.action_log_baseline(self.ctx))
                 row = res["components"]["OpenAnimationReplacer"]
-                self.assertEqual(("PASS", "N/A", "not_enabled", str(error), type(error).__name__, str(oar), [oar], []),
-                                 (res["status"], row["status"], row["reason"], row["baseline_error"]["error"], row["baseline_error"]["type"], row["baseline_error"]["path"], reads, res["missing"]))
+                self.assertEqual(("PASS", "N/A", "not_enabled", str(error), type(error).__name__, str(oar), [oar], []), (res["status"], row["status"], row["reason"], row["baseline_error"]["error"], row["baseline_error"]["type"], row["baseline_error"]["path"], reads, res["missing"]))
         self.setUp()
         skse = self._setup_oar(enabled=True, installed=True)
         filenames = {"SKSE": "skse64.log", "ModOpsQACoc": wq.COC_LOG, "OpenAnimationReplacer": "OpenAnimationReplacer.log"}
@@ -843,8 +783,7 @@ class NativeTransportOffline(FakeMO2, unittest.TestCase):
                     blocked[0] = stays
                     res = wq.action_runtime_logs(self.ctx, time.time() - 1, bl)
                 row = res["components"][component]
-                self.assertEqual(("UNVERIFIED", [component], "UNVERIFIED", "required log denied", "required log denied" if stays else "LOG_BASELINE_UNVERIFIED"),
-                                 (res["status"], res["missing"], row["status"], row["baseline_error"]["error"], row["error"]))
+                self.assertEqual(("UNVERIFIED", [component], "UNVERIFIED", "required log denied", "required log denied" if stays else "LOG_BASELINE_UNVERIFIED"), (res["status"], res["missing"], row["status"], row["baseline_error"]["error"], row["error"]))
         self.setUp()
         skse = self._setup_oar(skse_log="SKSE64 runtime: initialize\n[E] startup error\n")
         oar = skse / "OpenAnimationReplacer.log"
@@ -859,10 +798,7 @@ class NativeTransportOffline(FakeMO2, unittest.TestCase):
         self.assertEqual(("FAIL", 2), (lambda r: (r["status"], len(r["components"]["OpenAnimationReplacer"]["errors"])))(wq.action_runtime_logs(self.ctx, time.time() - 1, bl)))
         oar.write_text("[E] rewritten after baseline\n")
         self.assertEqual(("UNVERIFIED", "ACTION_LOG_CHANGED_SINCE_BASELINE"), (lambda r: (r["status"], r["components"]["OpenAnimationReplacer"]["error"]))(wq.action_runtime_logs(self.ctx, time.time() - 1, bl)))
-        for hdr_line, tail1, tail2, exp_st, exp_val in (
-            ("[E] old complete error\n[12:00:00.001] [E]", " animation state corrupted\n", None, "FAIL", ["[12:00:00.001] [E] animation state corrupted"]),
-            ("[E] old complete error\n[03:24:08.037] [W]", " Failed to dispatch message to MergeMapper", "\n", "PASS", [warning]),
-        ):
+        for hdr_line, tail1, tail2, exp_st, exp_val in (("[E] old complete error\n[12:00:00.001] [E]", " animation state corrupted\n", None, "FAIL", ["[12:00:00.001] [E] animation state corrupted"]), ("[E] old complete error\n[03:24:08.037] [W]", " Failed to dispatch message to MergeMapper", "\n", "PASS", [warning]),):
             oar.write_text(hdr_line, encoding="utf-8")
             bl = wq.action_log_baseline(self.ctx)
             if tail2 is None: self.assertEqual("UNVERIFIED", wq.action_runtime_logs(self.ctx, time.time() - 1, bl)["status"])
@@ -881,6 +817,5 @@ class NativeTransportOffline(FakeMO2, unittest.TestCase):
                 with oar.open("ab") as s: s.write(b" animation state corrupted\n")
                 completed.append(event)
             return orig_act(sender, event, ms, during)
-        with mock.patch.object(Sender, "action", act_comp), mock.patch.object(wq, "run_action_qa", lambda *a, **k: orig_run(*a, **{**k, "logs": lambda: wq.action_runtime_logs(self.ctx, launched, bl)})):
-            res, _, _ = ActionQAOffline().run_actions()
+        with mock.patch.object(Sender, "action", act_comp), mock.patch.object(wq, "run_action_qa", lambda *a, **k: orig_run(*a, **{**k, "logs": lambda: wq.action_runtime_logs(self.ctx, launched, bl)})): res, _, _ = ActionQAOffline().run_actions()
         self.assertTrue(completed and (res["status"], res["groups"][0]["reason"]) == ("FAIL", "ACTION_RUNTIME_LOGS_FAIL"))

@@ -602,6 +602,31 @@ class INV24DisabledDllSelfHealAndBosBatchPayloadConservation(unittest.TestCase):
             with contextlib.redirect_stdout(io.StringIO()): self.assertEqual("PASS", mcm.verify_runtime_settings(c.ctx, cpu_cores=10, ram_gb=12)["status"])
             with contextlib.redirect_stdout(io.StringIO()): modops.restore(Path(rep["snapshot"]))
             self.assertEqual(before, {root: snap(root) for root in roots})
+class INV25CharacterSkinFsmpAndRfrBosCoherence(unittest.TestCase):
+    """holistic_qa raises exactly the v141 codes whose coherence invariant a random VFS stack breaks: no false positive, no false negative."""
+    def test_codes_fire_iff_an_invariant_is_violated(self):
+        r, bnp, fams, sfx = random.Random(f"{SEED}:INV25"), "BnP Male Skin", ("Males of Skyrim by zzjay", "Tempered Skins for Males"), ("", " 4K", " 2.2 fix", " Update", " v1.3")
+        for i in range(60):
+            kw, broken = {}, set()
+            if (mode := r.randrange(5)):  # 1 same family, 2 split families, 3 BnP SK dummy, 4 BnP dummy under another skin
+                fam = r.choice(fams) if mode in (2, 4) else bnp
+                head, body = fam + r.choice(sfx), (bnp if mode == 2 else fam) + r.choice(sfx)
+                kw["skin"] = [("head", head, 9), ("body_1", body, 9)] + ([(r.choice(("head_sk", "body_1_sk")), "BnP SK fix", r.choice((152, 256)))] if mode > 2 else [])
+                broken |= {"skin_family_match"} if mode == 2 else {"sk_dummy_match"} if mode == 4 else set()
+            if (hph := r.randrange(4)):  # morphs: HPH-named small, big; then maybe the esm or the HPH mesh
+                kw["tri"] = ("Female Head Morphs for HPH", 10) if hph == 1 else ("Head Morphs", 200_001) if hph == 2 else ("Head Morphs", 10)
+                kw["hph_esm"], kw["nif"] = r.random() < .3, r.choice((None, 10, 200_001))
+                if hph < 3 and not kw["hph_esm"] and kw["nif"] != 200_001: broken.add("hph_mesh_morph_match")
+            if r.random() < .5:
+                kw["npc"] = (r.choice((0x7, 0x7, 0x01000007, 0x14)), r.choice(("Skyrim.esm", "Skyrim.esm", "Dawnguard.esm")), r.random() < .8)
+                if kw["npc"] == (0x7, "Skyrim.esm", True): broken.add("no_player_000007_override")
+            kw.update(hair=r.random() < .6, smp_dll=r.random() < .7, wind=(r.random() < .7, r.choice((0, 0.1, 0.5, 2.0))) if r.random() < .8 else None)
+            if kw["hair"] and kw["smp_dll"] and kw["wind"] and kw["wind"][0] and kw["wind"][1] > 0.1: broken.add("fsmp_wind_safe_for_low_mass")
+            kw.update(bos=r.random() < .6, rfr=(r.choice(("foo_SWAP.ini", "Data\\foo_SWAP.ini", "Data/BaseObjectSwapper/foo_SWAP.ini", "BaseObjectSwapper\\foo_SWAP.ini")), r.random() < .5) if r.random() < .8 else None)
+            if kw["bos"] and kw["rfr"] and "BaseObjectSwapper" not in kw["rfr"][0]: broken.add("rfr_bos4_subdir_target")
+            want = sorted({"skin_family_match": "SKIN_HEAD_BODY_MISMATCH", "sk_dummy_match": "SKIN_HEAD_BODY_MISMATCH", "hph_mesh_morph_match": "ORPHAN_HPH_ASSET",
+                           "no_player_000007_override": "PLAYER_NPC_OVERRIDE", "fsmp_wind_safe_for_low_mass": "FSMP_WIND_EXPLOSION", "rfr_bos4_subdir_target": "RFR_LEGACY_BOS_TARGET"}[k] for k in broken)
+            with self.subTest(seed=SEED, i=i, kw=kw), tempfile.TemporaryDirectory() as d: self.assertEqual(want, _p.v141_stack(d, **kw)[1])
 
 if __name__ == "__main__":
     unittest.main()

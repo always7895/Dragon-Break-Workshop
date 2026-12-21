@@ -309,5 +309,63 @@ class PotatoStrippers(unittest.TestCase):
         self.assertEqual(["salt-wind-45147"], next(c for c in slot["known_candidates"] if c["modid"] == 63979)["supersedes"])
 
 
+class CharacterSeams(unittest.TestCase):
+    """Run 18/19: skin UV seams, orphan HPH morphs, skin fix ordering and post-FaceGen NPC_ clobbers."""
+    def guard(self, mods, order=None):
+        with tempfile.TemporaryDirectory() as d:
+            for n, files in mods.items():
+                for rel, size in files.items():
+                    (p := Path(d) / "mods" / n / rel).parent.mkdir(parents=True, exist_ok=True)
+                    p.write_bytes(b"\0" * size)
+                (Path(d) / "mods" / n).mkdir(parents=True, exist_ok=True)
+            return sort.vfs_ui_map_guard(d, list(order or mods))
+
+    def test_blocked_modids_and_chains_retire_legacy_skins(self):
+        new = {"37485", "49327", "20517", "160357", "70691", "82271", "133392"}
+        self.assertTrue(new <= set(CFG["blocked_modids"]) and not {"45147", "57701"} & set(CFG["blocked_modids"]))
+        cat = json.loads((ROOT / "config" / "modlist-catalog.json").read_bytes().decode("utf-8-sig"))["entries"]
+        self.assertEqual(set(), new & {str(e.get("modid")) for e in cat})
+        chains = {c["id"]: c for c in CFG["upgrade_chains"]}
+        live = [e["name"] for e in cat if e.get("enabled", True)]
+        for i in ("male-skin-zzjay-to-bnp", "unp-vanilla-to-cbbe-3ba", "vanilla-hair-efm-fix-to-vhr", "helmet-toggle-smp-cfg-to-fsmp", "skip-opening-to-ap"):
+            self.assertEqual([], [n for n in live if re.search(chains[i]["legacy"], n, re.I)], i)
+        chain = "SUPERSEDED_BY_UPGRADE_CHAIN"
+        for old, new_, want in (("Males Of Skyrim by zzjay", "BnP Male Skin 4K", chain), ("Males Of Skyrim by zzjay", "BnP Male Skin 2.2 Fix", None),
+                                ("Vanilla Body with UNP Textures", "CBBE 3BA", chain), ("Vanilla Hairs Fixes (EFM Compatibility)", "Vanilla hair remake", chain),
+                                ("Vanilla Hairs Fixes (EFM Compatibility)", "Vanilla hair remake SMP - NPCs", None), ("Helmet Toggle 2 - SMP Hair Fix", "Faster HDT-SMP", chain),
+                                ("Skip The Opening Video", "Alternate Perspective", chain), ("Skip The Opening Video", "Alternate Perspective - Alternate Start", None)):
+            with self.subTest(old=old, new=new_): self.assertEqual({old: want} if want else {}, self.guard({old: {}, new_: {}})[1])
+
+    def test_orphan_hph_mods_retire_only_without_high_poly_head(self):
+        meep, waifu, tex = "LDD - MEEP for HPH", "Waifu Expression Redux (With High Poly Head Support)", "Argonian Textures for HPH"
+        mods = {meep: {"meshes/actors/character/character assets/eyes.nif": 1}, waifu: {"meshes/actors/character/character assets/femalehead.tri": 1},
+                tex: {"textures/a.dds": 1}, "Vanilla Head": {"meshes/actors/character/character assets/femalehead.nif": 83_000}}
+        self.assertEqual({meep: "ORPHAN_HPH_MOD", waifu: "ORPHAN_HPH_MOD"}, self.guard(mods)[1])
+        self.assertEqual({}, self.guard({**mods, "High Poly Head": {"High Poly Head.esm": 1}})[1])
+        self.assertEqual({}, self.guard({**mods, "HPH Meshes": {"meshes/actors/character/character assets/FemaleHead.nif": 300_000}})[1])
+
+    def test_skin_update_and_fix_move_above_their_base(self):
+        names = ["Modops - Output", "BnP Female Skin 4K CBBE", "BnP Male Skin 4K", "Other Mod"] + ["BnP Female Skin 2.1 Update", "BnP Male Skin 2.2 Fix"]
+        order, off, moves = self.guard({n: {"textures/a.dds": 1} for n in names}, names)
+        self.assertEqual({}, off)
+        self.assertEqual(["Modops - Output", "BnP Female Skin 2.1 Update", "BnP Female Skin 4K CBBE", "BnP Male Skin 2.2 Fix", "BnP Male Skin 4K", "Other Mod"], order)
+        self.assertEqual([{"mod": "BnP Female Skin 2.1 Update", "action": "above BnP Female Skin 4K CBBE"}, {"mod": "BnP Male Skin 2.2 Fix", "action": "above BnP Male Skin 4K"}], moves)
+        self.assertEqual([], self.guard({n: {"textures/a.dds": 1} for n in names[4:] + names[:4]}, names[4:] + names[:4])[2])  # already above: no move
+
+    def test_face_forward_repairs_post_facegen_clobbers_but_never_the_player(self):
+        import modops_faceforward as ff
+        ok = lambda: {"face": [(b"PNAM", b"skyrim.esm:000800")], "templated": False}
+        keys = (("skyrim.esm", "00000800"), ("skyrim.esm", "00000007"), ("skyrim.esm", "00000900"))
+        class Model:
+            records = {"immersive weapons.esp": {k: ok() for k in keys}}
+            tables = type("T", (), {"exists": staticmethod(lambda p: True)})
+            winner = lambda self, key: "immersive weapons.esp"
+            assess = lambda self, key: ("match" if key[1] == "00000900" else "mismatch", None, None, Model.src, ok(), Model.geom, {"PNAM"})
+        for src_, geom, want in (("npc appearances merged.esp", ("loose", "EasyNPC Output"), [(keys[0], "immersive weapons.esp", "npc appearances merged.esp")]),
+                                 ("immersive weapons.esp", ("loose", "Mod"), []), ("skyrim.esm", ("game",), [])):  # winner's own or vanilla FaceGen: no repair
+            Model.src, Model.geom = src_, geom
+            with self.subTest(src=src_): self.assertEqual(want, [r[:3] for r in ff.detect(Model())])
+
+
 if __name__ == "__main__":
     unittest.main()

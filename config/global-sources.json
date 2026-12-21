@@ -10,7 +10,7 @@
     "\\b(?:starfield|sfse|f4se|fo4|oblivion|morrowind|fallout4|skyrimle|oldrim)\\b"
   ],
   "plugins_note": "plugins lists the .esp/.esl/.esm files a row enables. plugins_verified true means the release archive was listed (SmoothCam: FOMOD picks SmoothCam.esl or .esp, ESL listed; Wash That Blood Off 2: SKSE DLL only). Any other row is curated plugins_unscanned until its archive is inspected.",
-  "trusted_github_authors": ["powerof3", "Exit-9B", "hakasapl", "alandtse", "mwilsnd", "SeaSparrowOG", "mlthelama", "adya", "DeadOnKeyboard1", "Alaxouche", "Blackshield-Company", "ProxyNew", "PrismaUI-SKSE"],
+  "trusted_github_authors": ["powerof3", "Exit-9B", "hakasapl", "alandtse", "mwilsnd", "SeaSparrowOG", "mlthelama", "adya", "DeadOnKeyboard1", "Alaxouche", "Blackshield-Company", "ProxyNew", "PrismaUI-SKSE", "Monitor221hz", "ThirdEyeSqueegee", "MaskedRPGFan", "doodlum", "CharmedBaryon"],
   "github_topics": {"skyrim-se": "1 Fixes, engine and SKSE frameworks", "skse": "1 Fixes, engine and SKSE frameworks", "skypatcher": "1 Fixes, engine and SKSE frameworks", "community-shaders": "4 Lighting, weather, water, sky", "bfco": "7 Animation, combat, movement (OAR/BFCO-compatible)"},
   "github_topics_auto_adopt": false,
   "curated_entries": [

@@ -906,7 +906,10 @@ def holistic_qa(ctx, base_rep=None):
             ("LUX_HDR_ON_SDR_DISPLAY", hdr is False and "\nlux - hdr.esp\n" in act),
             ("CS_PHYSICAL_SKY_WEATHER_CONFLICT", wx and (cs.get("Disable at Boot") or {}).get("PhysicalSky") is not True)) if on]
     vf = _safe(lambda: (lambda w: next((x for d in (w.get("evidence") or {}, w) for x in ((d.get("frame_metrics") or {}).get("visual_fidelity"), *((s.get("image") or {}).get("visual_fidelity") for s in reversed(d.get("screenshots") or ()) if isinstance(s, dict))) if isinstance(x, dict)), {}))(_read_json(prof / "modops-worldqa.json")), {})
-    gfx = list(dict.fromkeys([*gfx, *(f for k in ("warnings", "flags") for f in (vf.get(k) or ()) if isinstance(f, str))]))
+    chv = ("CHARACTER_NECK_SEAM_OR_GREY_FACE", "HAIR_FLOATING_EXPLODED")
+    adv = _safe(lambda: [f for f in _read_json(prof / "modops-worldqa.json")["advisor"]["summary"]["warnings"]
+      if f in chv], [])  # live System One character answers
+    gfx = list(dict.fromkeys([*gfx, *(f for k in ("warnings", "flags") for f in (vf.get(k) or ()) if isinstance(f, str)), *adv]))
     pbr, hair = _safe(lambda: vfs_pbr_clobbers(ctx, order), {"clobbered_files": 0, "top_clobberers": []}), hit("ORPHAN_HAIR_PATCH")
     blockers = (rep.get("ready_to_play") or {}).get("blockers") or ()
     bsa_sk = lambda rel: any(rel in {e["name"].casefold() for e in _safe(lambda q=q: v.bsa_inventory(q), ())}
@@ -917,19 +920,55 @@ def holistic_qa(ctx, base_rep=None):
         _ini_value(w[1], "Experimental", "bDisablePreloading") or "").casefold() in ("false", "0", "no", "off") else "",
         "SMP_PHYSICS_DLL_MISSING" if mod(r"\b(?:vanilla hair remake smp|hdt[\s-]?smp|fsmp)\b")
         and not winning_file(ctx, order, "skse/plugins/hdtsmp64.dll") else "")))
+    def wind_bad():  # FSMP wind on <mass>0.01</mass> SMP hair blows the strands apart
+        fc = _read_json(winning_file(ctx, order, "skse/plugins/hdtskinnedmeshconfigs/configs.json")[1])
+        wd = fc.get("wind") or {}
+        return wd.get("enabled") is True and float(wd.get("windStrength") or 0) > 0.1
+    if mod(r"\bvanilla hair remake\b") and winning_file(ctx, order, "skse/plugins/hdtsmp64.dll"):
+        aw += ["FSMP_WIND_EXPLOSION"] if _safe(wind_bad, False) else []
+    fam = lambda m: re.sub(r"(?:[\s_-]+(?:v?\d[\w.]*|update|fix|hotfix|patch|cbbe|3ba|3bbb|bhunp|unp|himbo|sos|tng|rsv|vanilla))+$", "", m.casefold())
+    def skin_bad(g):  # head and body from different skins, or BnP's 152-byte SK dummy under a non-BnP skin
+        h, b, *sk = (winning_file(ctx, order, f"textures/actors/character/{g}/{g}{p}.dds")
+          for p in ("head", "body_1", "head_sk", "body_1_sk"))
+        dummy = any(s and s[1].stat().st_size <= 256 for s in sk)
+        return h and b and fam(h[0]) != fam(b[0]) or dummy and any(x and not re.search("bnp", x[0], re.I) for x in (h, b))
+    act = {p.casefold() for p in _safe(lambda: modops.active_plugins_list(prof), ())}
+    big = lambda w: w and w[1].stat().st_size > 200_000
+    ft, fh = (winning_file(ctx, order, ca + "femalehead." + x) for x in ("tri", "nif"))
+    hph = lambda: ft and (big(ft) or re.search(r"\b(?:for\s+hph|with\s+high\s+poly\s+head)\b", ft[0], re.I)) and (
+      "high poly head.esm" not in act and not big(fh))
+    def npc7(p):  # an NPC_ override of Skyrim.esm:00000007 replaces the Player record
+        if (w := winning_file(ctx, order, p)) is None: return False
+        with w[1].open("rb") as f:
+            h = v.read_tes4(f, n := w[1].stat().st_size)
+            m = h["masters"]
+            return any(k == b"NPC_" and (i & 0xFFFFFF) == 7 and (i >> 24) < len(m) and m[i >> 24].casefold() == "skyrim.esm"
+              for _p, k, _f, i, _e, _d in v.iter_records(f, n, h["start"], top={b"NPC_"}))
+    base = {"skyrim.esm", "update.esm", "dawnguard.esm", "hearthfires.esm", "dragonborn.esm"}
+    cw = [c for c, on in (("SKIN_HEAD_BODY_MISMATCH", any(_safe(lambda g=g: skin_bad(g), False) for g in ("male", "female"))),
+      ("ORPHAN_HPH_ASSET", _safe(hph, False)),
+      ("PLAYER_NPC_OVERRIDE", any(_safe(lambda p=p: npc7(p), False) for p in sorted(act - base)))) if on]
+    cw += [f for f in gfx if f in chv]
+    rx = r"(?i)^(?:data[\\/])?[^\\/]+_swap\.ini$"  # RFR legacy root target
+    rules = lambda j: d if isinstance(d := _safe(lambda: _read_json(j)), list) else ([d] if d else ())
+    pw = ["RFR_LEGACY_BOS_TARGET"] if winning_file(ctx, order, "skse/plugins/po3_baseobjectswapper.dll") and _safe(
+      lambda: any(isinstance(t, dict) and re.match(rx, str(t.get("target"))) for _, r in _vfs_roots(ctx)
+      for d in r.iterdir() if d.is_dir() and d.name.casefold() == "runtimefileresolver"
+      for j in d.glob("*.json") for t in rules(j)), False) else []
     dims = {"mods": st(cap.get("over_capacity") is True, known=cap.get("over_capacity") is not None, retired_duplicates=hit("LOWER_RES_DUPLICATE", "OBSOLETE_DOWNSCALE_PACK", "SUPERSEDED_BY_UPGRADE_CHAIN")),
         "conflicts": st(dr.get("status") == "FAIL", dr.get("status") not in (None, "PASS"), bool(dr)),
         "graphics": st(c1.get("status") == "FAIL", bool(gfx), bool(c1 or trp or gfx), missing=gfx, **({"visual_fidelity": vf} if vf else {})),
         "patches": st(vg.get("status") == "FAIL" or vg.get("ok") is False,
-            vg.get("status") == "WARN" or bool(vg.get("offenders") or vg.get("disabled")), bool(vg)),
+            vg.get("status") == "WARN" or bool(vg.get("offenders") or vg.get("disabled") or pw), bool(vg or pw),
+            **({"warnings": pw} if pw else {})),
         "translation": st(cht.get("finalscan_ok") is False, (cht.get("english_left") or 0) > 0, cht.get("finalscan_ok") is not None),
         "animations": st(False, bool(hit("FEMALE_ANIM_SHARED_LEAK") or aw or pandora and not any(pandora.rglob("*.hkx"))), leaks=hit("FEMALE_ANIM_SHARED_LEAK"),
             **({"warnings": aw} if aw else {})),
         "textures": st(tex.get("purple_gate") == "FAIL", (n := pbr["clobbered_files"]), n or tex.get("purple_gate") in ("PASS", "FAIL"),
             pbr_clobbered=n, pbr_clobberers=pbr["top_clobberers"]),
-        "characters": st((kn := bool(order or getattr(ctx, "game", None))) and not skel["skeleton"], kn and not skel["skeleton_female"] or hair, kn or any(skel.values()),
+        "characters": st((kn := bool(order or getattr(ctx, "game", None))) and not skel["skeleton"], kn and not skel["skeleton_female"] or hair or bool(cw), kn or any(skel.values()),
             orphan_hair_patches=hair, high_poly_hair=bool(mod(r"\b(?:vanilla hair remake|high poly vanilla hair)\b")
-            or winning_file(ctx, order, ca + "hair/male/hairmaleimperial1.nif")), **skel),
+            or winning_file(ctx, order, ca + "hair/male/hairmaleimperial1.nif")), **skel, **({"warnings": cw} if cw else {})),
         "quests": _safe(lambda: quest_script_audit(ctx)), "audio_ui": st(bool(hit("CORRUPT_SWF")), bool(ui), mods=ui),
         "saves_stability": st(saves.get("status") == "FAIL" or (crash.get("status") == "DIAGNOSED" and not crash.get("stale")) or "REF_HANDLES_OVER_800K" in blockers,
         "ERROR" in (saves.get("status"), crash.get("status")), bool(saves or crash)),

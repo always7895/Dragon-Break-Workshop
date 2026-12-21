@@ -35,11 +35,12 @@ def _load_order(ctx_like):
 def detect(model):
     flagged = []
     for key in sorted({k for rows in model.records.values() for k in rows}):
-        if (win := model.winner(key)) is None or (row := model.records[win][key])["templated"]: continue
+        if key == ("skyrim.esm", "00000007") or (win := model.winner(key)) is None or (row := model.records[win][key])["templated"]: continue
         parts = [p.decode("latin-1") for t, p in row["face"] if t == b"PNAM"]
-        if not parts or all(model.tables.exists(p) for p in parts): continue
-        _, _, _, plugin, src, geom, _ = model.assess(key)
-        (usable := (src is not None and plugin is not None and geom is not None and all(model.tables.exists(p.decode("latin-1")) for t, p in src["face"] if t == b"PNAM")), flagged.append((key, win, plugin if usable else None, row)))
+        status, _, _, plugin, src, geom, _ = model.assess(key)
+        usable = src is not None and plugin is not None and geom is not None and all(model.tables.exists(p.decode("latin-1")) for t, p in src["face"] if t == b"PNAM")
+        if parts and not all(model.tables.exists(p) for p in parts): flagged.append((key, win, plugin if usable else None, row))
+        elif usable and status == "mismatch" and plugin != win and geom[0] != "game": flagged.append((key, win, plugin, row))  # a later plugin clobbered the FaceGen face
     return flagged
 def build(model, flagged):
     by_winner, by_source = {}, {}

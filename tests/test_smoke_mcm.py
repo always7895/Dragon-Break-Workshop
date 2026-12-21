@@ -304,6 +304,42 @@ class RuntimeSettingsAuditSmoke(FakeMO2, unittest.TestCase):
         quiet(modops.restore, Path(rep["snapshot"]))
         self.assertEqual((["a_SWAP.ini", "b_SWAP.ini", "c_SWAP.ini", "c__root_SWAP.ini"], ["b_SWAP.ini", "c_SWAP.ini"], b"ovRule", False), (roots(), sorted(p.name for p in bd.iterdir()), ov.read_bytes(), (ov.parent / "BaseObjectSwapper/ov_SWAP.ini").exists()))
 
+    def _settled(self, extra):
+        self._seed_stack()
+        quiet(modops_mcm.apply_runtime_settings, self.ctx, cpu_cores=10, ram_gb=12)
+        _w(self.ctx.profile_dir / "modlist.txt", (self.ctx.profile_dir / "modlist.txt").read_text(encoding="utf-8") + extra)
+        return self.mo2 / "mods", lambda: quiet(modops_mcm.apply_runtime_settings, self.ctx, cpu_cores=10, ram_gb=12), lambda: modops_mcm.verify_runtime_settings(self.ctx, cpu_cores=10, ram_gb=12)
+
+    def test_fsmp_wind_off_overlay_beats_clobbering_mod_and_restores(self):
+        mods, run, verify = self._settled("+Helmet Toggle 2 - SMP Hair Fix\n+Faster HDT-SMP\n")
+        rel, hot = "SKSE/Plugins/hdtSkinnedMeshConfigs/configs.json", {"wind": {"enabled": True, "windStrength": 2.0}, "smp": {"maximumActiveSkeletons": 5}}
+        _w(mods / "Faster HDT-SMP" / rel, json.dumps({**hot, "solver": {"numIterations": 8}}))
+        clob, ow = _w(mods / "Helmet Toggle 2 - SMP Hair Fix" / rel, json.dumps(hot)), _w(self.mo2 / "overwrite" / rel, json.dumps({"wind": {"enabled": True}}))
+        self.assertEqual(("PASS", "NOT_APPLICABLE"), ((v := verify())["status"], v["fsmp"]["status"]))
+        _w(mods / "Faster HDT-SMP/SKSE/Plugins/hdtsmp64.dll", "dll")
+        self.assertEqual(("FAIL", "DRIFT", 2), ((v := verify())["status"], v["fsmp"]["status"], sum("FSMP wind off" in d for d in v["differences"])))
+        before, rep = {p: p.read_bytes() for p in (clob, ow)}, run()
+        ov = mods / modops_mcm.MOD_NAME / rel
+        cfg, owc = (json.loads(p.read_text(encoding="utf-8")) for p in (ov, ow))
+        self.assertEqual(("APPLIED", "Faster HDT-SMP", False, 0.0, 20, 8, True, True), (rep["fsmp"]["status"], rep["fsmp"]["base_owner"], cfg["wind"]["enabled"], cfg["wind"]["windStrength"], cfg["smp"]["maximumActiveSkeletons"], cfg["solver"]["numIterations"], cfg["smp"]["autoAdjustMaxSkeletons"], cfg["smp"]["disable1stPersonViewPhysics"]))
+        self.assertEqual((False, 0.0, 20, before[clob]), (owc["wind"]["enabled"], owc["wind"]["windStrength"], owc["smp"]["maximumActiveSkeletons"], clob.read_bytes()))
+        self.assertEqual(("PASS", [], "OK"), ((v := verify())["status"], v["differences"], v["fsmp"]["status"]))
+        quiet(modops.restore, Path(rep["snapshot"]))
+        self.assertEqual((False, before), (ov.exists(), {p: p.read_bytes() for p in (clob, ow)}))
+
+    def test_runtime_file_resolver_root_swap_target_moves_with_ini(self):
+        mods, run, verify = self._settled("+Lightened\n+BOS\n")
+        _w(mods / "BOS/SKSE/Plugins/po3_BaseObjectSwapper.dll", "dll")
+        rj = _w(mods / "Lightened/RuntimeFileResolver/LightenedSkyrimUSSEP.json", json.dumps({"source": "a.ini", "target": "Data\\Lightened_Skyrim_SWAP.ini"}))
+        lj = _w(mods / "Lightened/RuntimeFileResolver/list.json", json.dumps([{"target": "x_SWAP.ini"}, {"target": "BaseObjectSwapper\\y_SWAP.ini"}]))
+        ini, bad = _w(self.mo2 / "overwrite/Lightened_Skyrim_SWAP.ini", "rule"), _w(mods / "Lightened/RuntimeFileResolver/bad.json", "{")
+        before, rep = {p: p.read_bytes() for p in (rj, lj, ini, bad)}, run()
+        self.assertEqual(("APPLIED", 3, "Data\\BaseObjectSwapper\\Lightened_Skyrim_SWAP.ini", ["BaseObjectSwapper\\x_SWAP.ini", "BaseObjectSwapper\\y_SWAP.ini"]), (rep["bos_swap_configs"]["status"], rep["bos_swap_configs"]["migrated_count"], json.loads(rj.read_text(encoding="utf-8"))["target"], [d["target"] for d in json.loads(lj.read_text(encoding="utf-8"))]))
+        self.assertEqual((False, b"rule", b"{"), (ini.exists(), (ini.parent / "BaseObjectSwapper" / ini.name).read_bytes(), bad.read_bytes()))
+        self.assertEqual(("PASS", []), ((v := verify())["status"], v["differences"]))
+        quiet(modops.restore, Path(rep["snapshot"]))
+        self.assertEqual((before, False), ({p: p.read_bytes() for p in before}, (ini.parent / "BaseObjectSwapper" / ini.name).exists()))
+
     def test_controlmap_and_hotkey_inis_heal_once(self):
         self._seed_stack()
         mods, rel = self.mo2 / "mods", "Interface/Controls/PC/controlmap.txt"

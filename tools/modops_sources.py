@@ -115,7 +115,8 @@ def blocked_fn(cfg=None):  # GAP-10 offenders stay out
     return lambda e: str(e.get("modid")) in ids or str(e.get("name") or "").casefold() in names or str(e.get("repo") or "").casefold() in names
 def _dl_index(ctx):
     idx = {"by_id": {}, "by_mod": {}, "by_name": {}}
-    for root in (getattr(ctx, "downloads", None), getattr(ctx, "download_cache", None)):
+    xd = (getattr(ctx, "local_settings", None) or {}).get("extra_download_dirs")
+    for root in (getattr(ctx, "downloads", None), getattr(ctx, "download_cache", None), *(xd if isinstance(xd, list) else ())):
         if not root or not Path(root).is_dir(): continue
         for p in sorted(Path(root).iterdir(), key=lambda q: (q.stat().st_mtime_ns, q.name), reverse=True):
             if not p.is_file() or p.suffix.lower() not in (".7z", ".zip", ".rar"): continue
@@ -433,7 +434,9 @@ def curate_tier_batch(ctx, target_tier=2000, *, target_count=500, discover=True,
         txt = r["name"] + " " + r["summary"]
         return (mid not in used_ids and not blocked({"modid": mid, "name": r["name"]}) and not r.get("rejected_reason") and not any(p.search(txt) for p in excl_pats) and not _bad_rt(txt) and not _STALE.search(r["name"])
                 and not add._exclusive(catalogue, rules, mid, name=r["name"], category=r["nexus_category"])[1])
-    ranked = lambda: sorted((m for k, r in pool.items() if eligible(m := int(k), r)), key=lambda m: (m not in mir_ids, pool[str(m)]["rank"], m))
+    dl_idx = _dl_index(ctx)  # on-disk archives need no click
+    ranked = lambda: sorted((m for k, r in pool.items() if eligible(m := int(k), r)),
+                            key=lambda m: (m not in mir_ids and m not in dl_idx["by_mod"], pool[str(m)]["rank"], m))
     def _ready_count():
         ok, ne = 0, 0
         for m in ranked():
@@ -503,7 +506,6 @@ def curate_tier_batch(ctx, target_tier=2000, *, target_count=500, discover=True,
         picked = [m for m in order if pool[str(m)].get("fileid")] if nx_target > 0 else []
     finally:
         if cache_file: write_json(cache_file, cache)
-    dl_idx = _dl_index(ctx)
     batch_entries, click_rows, mir_auto = list(g_entries), [], 0
     non_esl_used, light_used = g_used  # global-first plugins already spent part of both budgets
     for mid in picked:
@@ -590,23 +592,29 @@ def curate_to_tier(ctx, target_tier=4000, *, step_budget=None, max_calls_per_wav
         shutil.copyfile(cat_path, scratch)
         wctx.catalogue = scratch
         load = lambda: json.loads(scratch.read_bytes().decode("utf-8-sig"))
+        cnt = lambda t: sum(n for k, n in size.counts(load()).items() if int(k) <= t)
         for t in range(size.VERIFIED_MAX + unit, target_tier + 1, unit):
-            if (have := sum(n for k, n in size.counts(load()).items() if int(k) <= t)) >= t:
+            if (have := cnt(t)) >= t:
                 waves.append({"tier": t, "skipped": "ALREADY_FILLED", "have": have})
                 continue
-            out = Path(tmp) / f"tier-{t}.json"
-            rep = curate_tier_batch(wctx, t, target_count=min(step_budget or unit, t - have), discover=discover, max_calls=max_calls_per_wave,
-                                    output_path=out, click_output=Path(tmp) / f"click-{t}.html", apply=True,
-                                    cache_path=shared_cache, texture_tier=eff_tier, zero_full_slots=zero_full_slots, **batch_kw)
-            waves.append({"tier": t, "global_auto_direct": rep["source_breakdown"]["global_auto_direct"],
-                          **{k: rep.get(k) for k in ("count", "auto_direct", "click_count", "grow_ok", "grow_error", "api_calls", "call_budget", "rate_limited")}})
-            if rep["grow_ok"]:
-                for r in json.loads((Path(tmp) / f"click-{t}.json").read_text(encoding="utf-8"))["rows"]: add_click(r)
-                staged.append((t, out))
-            if rep.get("rate_limited"):
-                rate_limited = rep["rate_limited"]
-                break
-            if not rep["grow_ok"]: break  # failed wave never leaks into click page or totals
+            for w in range(-(-(t - have) // unit) + 1):  # retired rows: >1 wave
+                sfx = f"-w{w + 1}" if w else ""
+                out = Path(tmp) / f"tier-{t}{sfx}.json"
+                rep = curate_tier_batch(wctx, t, target_count=min(step_budget or unit, t - have), discover=discover,
+                                        max_calls=max_calls_per_wave, output_path=out, click_output=Path(tmp) / f"click-{t}{sfx}.html",
+                                        apply=True, cache_path=shared_cache or Path(tmp) / f"tier-{t}.cache.json",
+                                        texture_tier=eff_tier, zero_full_slots=zero_full_slots, **batch_kw)
+                waves.append({"tier": t, "global_auto_direct": rep["source_breakdown"]["global_auto_direct"],
+                              **{k: rep.get(k) for k in ("count", "auto_direct", "click_count", "grow_ok", "grow_error", "api_calls", "call_budget", "rate_limited")}})
+                if rep["grow_ok"]:
+                    for r in json.loads((Path(tmp) / f"click-{t}{sfx}.json").read_text(encoding="utf-8"))["rows"]: add_click(r)
+                    staged.append((f"{t}{sfx}", out))
+                if rep.get("rate_limited"):
+                    rate_limited = rep["rate_limited"]
+                    break
+                old, have = have, cnt(t)
+                if not rep["grow_ok"] or step_budget or have <= old or have >= t: break
+            if rate_limited or not rep["grow_ok"]: break  # failed wave never leaks into click page or totals
         if include_4k_upgrades or include_tier_upgrades:
             up = eff_tier or "2K"
             rows = {e["name"]: e for e in load()["entries"] if isinstance(e, dict) and e.get("enabled", True)

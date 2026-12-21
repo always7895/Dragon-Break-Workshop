@@ -1,4 +1,4 @@
-"""DXGI 1.6 hardware probe (W-M2-2): high-performance GPU, HDR output, texture tier, upscaler plan."""
+"""DXGI 1.6 hardware probe: GPU, HDR output, texture tier and upscaler plan."""
 import ctypes, hashlib, itertools, json, os, re, shutil, subprocess, sys, time, uuid
 from collections import Counter
 from ctypes import wintypes as w
@@ -37,13 +37,9 @@ class HardwareError(RuntimeError): pass
 class GUID(ctypes.Structure): _fields_ = [("b", ctypes.c_ubyte * 16)]
 class LUID(ctypes.Structure): _fields_ = [("low", w.DWORD), ("high", w.LONG)]
 class ADAPTER_DESC3(ctypes.Structure):
-    _fields_ = [("desc", w.WCHAR * 128), ("vendor", w.UINT), ("device", w.UINT), ("subsys", w.UINT), ("rev", w.UINT),
-                ("vram", ctypes.c_size_t), ("sysmem", ctypes.c_size_t), ("shared", ctypes.c_size_t), ("luid", LUID),
-                ("flags", w.UINT), ("gfx_preempt", ctypes.c_int), ("compute_preempt", ctypes.c_int)]
+    _fields_ = [("desc", w.WCHAR * 128), ("vendor", w.UINT), ("device", w.UINT), ("subsys", w.UINT), ("rev", w.UINT), ("vram", ctypes.c_size_t), ("sysmem", ctypes.c_size_t), ("shared", ctypes.c_size_t), ("luid", LUID), ("flags", w.UINT), ("gfx_preempt", ctypes.c_int), ("compute_preempt", ctypes.c_int)]
 class OUTPUT_DESC1(ctypes.Structure):
-    _fields_ = [("name", w.WCHAR * 32), ("rect", w.RECT), ("attached", w.BOOL), ("rotation", ctypes.c_int), ("monitor", w.HMONITOR),
-                ("bits", w.UINT), ("color_space", ctypes.c_int), ("primaries", ctypes.c_float * 8), ("min_lum", ctypes.c_float),
-                ("max_lum", ctypes.c_float), ("max_full_frame_lum", ctypes.c_float)]
+    _fields_ = [("name", w.WCHAR * 32), ("rect", w.RECT), ("attached", w.BOOL), ("rotation", ctypes.c_int), ("monitor", w.HMONITOR), ("bits", w.UINT), ("color_space", ctypes.c_int), ("primaries", ctypes.c_float * 8), ("min_lum", ctypes.c_float), ("max_lum", ctypes.c_float), ("max_full_frame_lum", ctypes.c_float)]
 class PATH_INFO(ctypes.Structure):
     _fields_ = [("src_luid", LUID), ("src_id", w.UINT), ("src_mode", w.UINT), ("src_flags", w.UINT), ("tgt_luid", LUID),
                 ("tgt_id", w.UINT), ("tgt_mode", w.UINT), ("tech", w.UINT), ("rotation", w.UINT), ("scaling", w.UINT),
@@ -61,7 +57,6 @@ def _api(dll, name, restype, *argtypes):
     fn.argtypes, fn.restype = list(argtypes), restype
     return fn
 class DxgiDisplayBackend:
-    """Read-only DXGI 1.6 + CCD probes. Tests inject a fake with the same three methods."""
     def _adapters(self):
         fac, pp = ctypes.c_void_p(), ctypes.POINTER(ctypes.c_void_p)
         if _api("dxgi", "CreateDXGIFactory2", ctypes.c_long, w.UINT, ctypes.POINTER(GUID), pp)(0, ctypes.byref(_guid(IID_FACTORY6)), ctypes.byref(fac)) < 0: raise HardwareError("DXGI_FACTORY6_UNAVAILABLE")
@@ -80,12 +75,9 @@ class DxgiDisplayBackend:
             if _com(ad, 18, ctypes.POINTER(ADAPTER_DESC3))(ad, ctypes.byref(d)) < 0: continue
             ok = _com(ad, 9, ctypes.POINTER(GUID), ctypes.POINTER(ctypes.c_longlong))(ad, ctypes.byref(_guid(IID_DXGI_DEVICE)), ctypes.byref(umd)) >= 0
             driver = ".".join(str(umd.value >> s & 0xFFFF) for s in (48, 32, 16, 0)) if ok else None
-            out.append({"description": d.desc, "vendor_id": d.vendor, "device_id": d.device, "vram_bytes": d.vram, "flags": d.flags,
-                        "luid": [d.luid.high, d.luid.low], "driver_version": driver, "order": i})
+            out.append({"description": d.desc, "vendor_id": d.vendor, "device_id": d.device, "vram_bytes": d.vram, "flags": d.flags, "luid": [d.luid.high, d.luid.low], "driver_version": driver, "order": i})
         return out
     def query_target_display(self, adapter_luid):
-        """Output of the chosen adapter (DXGI 1.6 GetDesc1; primary first, any adapter when it drives none),
-        joined to its CCD path by (adapter LUID, GDI device name) for refresh rate and SDR white level."""
         outs = []
         for _, ad in self._adapters():
             desc = ADAPTER_DESC3()
@@ -110,7 +102,6 @@ class DxgiDisplayBackend:
         ms = MEMORY_STATUS(length=ctypes.sizeof(MEMORY_STATUS))
         return ms.total_phys if _api("kernel32", "GlobalMemoryStatusEx", w.BOOL, ctypes.POINTER(MEMORY_STATUS))(ctypes.byref(ms)) else 0
     def storage_is_hdd(self, path):
-        """IncursSeekPenalty of the volume holding path (IOCTL_STORAGE_QUERY_PROPERTY); None when unknown."""
         drive = os.path.splitdrive(os.path.abspath(path))[0]
         create = _api("kernel32", "CreateFileW", w.HANDLE, w.LPCWSTR, w.DWORD, w.DWORD, ctypes.c_void_p, w.DWORD, w.DWORD, w.HANDLE)
         handle = create("\\\\.\\" + drive, 0, 3, None, 3, 0, None) if drive else None
@@ -148,8 +139,6 @@ def ccd_row(ccd, luid, name):
     if luid is not None and (tuple(luid), name) in ccd: return ccd[(tuple(luid), name)]
     return next((row for (_, n), row in ccd.items() if n == name), (0, 0, 0, 0))
 def _ccd(*, sizes=None, query=None, info=None):
-    """{(adapter LUID, GDI source name): (refresh_hz, SDR white raw, phys_w, phys_h)} from CCD; physical pixels,
-    unscaled by DPI. A hotplug between the two calls returns ERROR_INSUFFICIENT_BUFFER, so it retries 4 times."""
     pu = ctypes.POINTER(w.UINT)
     sizes = sizes or _api("user32", "GetDisplayConfigBufferSizes", ctypes.c_long, w.UINT, pu, pu)
     query = query or _api("user32", "QueryDisplayConfig", ctypes.c_long, w.UINT, pu, ctypes.POINTER(PATH_INFO), pu, ctypes.c_void_p, ctypes.c_void_p)
@@ -175,21 +164,16 @@ def _ccd(*, sizes=None, query=None, info=None):
     return out
 def probe_dxgi_adapters(*, backend=None): return list((backend or DxgiDisplayBackend()).enum_high_perf_adapters())
 def query_dxgi_vram_usage(*, backend=None):
-    """(free, total) bytes of local video memory on the largest hardware adapter, live from
-    IDXGIAdapter3::QueryVideoMemoryInfo (Budget - CurrentUsage; total = max(dedicated, Budget)); None on failure."""
     if os.name != "nt" and backend is None: return None
     best = None
     try:
         for _, ad in (backend or DxgiDisplayBackend())._adapters():
             d, info = ADAPTER_DESC3(), (ctypes.c_uint64 * 4)()  # Budget, CurrentUsage, 2 reservation fields
             if _com(ad, 18, ctypes.POINTER(ADAPTER_DESC3))(ad, ctypes.byref(d)) < 0 or d.vendor == SOFTWARE_VENDOR or d.flags & FLAG3_SOFTWARE: continue
-            if _com(ad, 14, w.UINT, ctypes.c_int, ctypes.POINTER(ctypes.c_uint64 * 4))(ad, 0, 0, ctypes.byref(info)) >= 0 and (best is None or d.vram > best[0]):
-                best = (d.vram, max(0, info[0] - info[1]), max(d.vram, info[0]))
+            if _com(ad, 14, w.UINT, ctypes.c_int, ctypes.POINTER(ctypes.c_uint64 * 4))(ad, 0, 0, ctypes.byref(info)) >= 0 and (best is None or d.vram > best[0]): best = (d.vram, max(0, info[0] - info[1]), max(d.vram, info[0]))
     except (OSError, ValueError, HardwareError): return None
     return best and best[1:]
 def has_rt_cores(a):
-    """NVIDIA RT cores: a D3D12 raytracing tier when a probe supplied one, else a Turing-or-later device id
-    outside the TU116/TU117 blocks and not named GTX (workstation RTX A4000 / L40 carry no "RTX" token)."""
     if a.get("rt_tier") is not None: return a["rt_tier"] >= D3D12_RAYTRACING_TIER_1_0
     dev = a["device_id"]
     return dev >= RTX_MIN_DEVICE and not any(lo <= dev <= hi for lo, hi in NON_RT_RANGES) and not re.search(r"\bGTX\b", a.get("description", ""))
@@ -218,9 +202,6 @@ def probe_hdr_display(adapter_luid=None, *, backend=None):
             "sdr_white_nits": round(white / 1000.0 * 80.0, 1) if white else (203.0 if hdr else 80.0),
             "peak_nits": (raw.get("max_luminance") or 1000.0) if hdr else 80.0}
 def recommend_tiers(gpu_info, display_info, ram_bytes, nvme_free_bytes, *, scale_cfg, storage_hdd=None):
-    """Texture tier from catalogue scale.texture_tiers (data, never hardcoded); size tier from SIZE_RULES.
-    An ultrawide of >= 4.95 MP counts as 4K-class with >= 20 GiB VRAM. recommended_max_tier is the lowest
-    TIER_CAPS entry that applies (None when nothing caps it)."""
     tiers, vram = scale_cfg["texture_tiers"], gpu_info["vram_bytes"]
     height, pixels = display_info.get("height") or 0, (display_info.get("width") or 0) * (display_info.get("height") or 0)
     tall = lambda t: height >= tiers[t].get("min_display_height", 0) or t == "4K" and pixels >= UW_4K_PIXELS and vram >= UW_4K_VRAM_GIB * GIB
@@ -324,7 +305,6 @@ def _nvidia_row(run, cache_dirs):
             "vram_used_mib": num(cells[5]), "shader_cache_bytes": cache, "advice": [f"NVIDIA app: Shader Cache Size {SHADER_CACHE_GIB} GB or Unlimited (2000+ mods, CS 2.0.6)",
             "Low Latency Mode Off: Community Shaders Reflex handles latency", "Power management: Prefer maximum performance for SkyrimSE.exe"]}
 def _audio_row(reg):
-    """Shortcut: lists every active render device, not only the default; upgrade with IMMDeviceEnumerator."""
     devices = []
     for sub in reg("HKLM", MMDEV, None) or ():
         if reg("HKLM", f"{MMDEV}\\{sub}", "DeviceState") != 1: continue
@@ -334,7 +314,6 @@ def _audio_row(reg):
     rates = [d["sample_rate_hz"] for d in devices if d["sample_rate_hz"]]
     return {"status": "UNKNOWN" if not rates else "OPTIMAL" if max(rates) <= AUDIO_MAX_HZ else "CHANGE", "current": f"{max(rates)} Hz" if rates else None, "recommended": f"<= {AUDIO_MAX_HZ} Hz", "devices": devices}
 def audit_os_optimization(ctx=None, *, runner=None, reg_reader=None, cache_dirs=None, include_mpo=False):
-    """Read-only: NTFS, power plan, HAGS, Game Mode, GameDVR, MPO, NVIDIA, audio, Auto HDR."""
     run, reg, checks = runner or _run, reg_reader or _reg_read, {}
     rc, text = _out(run, ["fsutil", "behavior", "query", "disablelastaccess"])
     cur = _num(r"DisableLastAccess\s*=\s*(\d)", text) if rc == 0 else None
@@ -363,7 +342,6 @@ def audit_os_optimization(ctx=None, *, runner=None, reg_reader=None, cache_dirs=
     summary = dict(Counter(c.get("status") for c in checks.values()))
     return {"schema": "modops.os-optimize.v1", "checks": checks, "summary": summary, "changes_os": False}
 def _auto_hdr_row(ctx, exe, reg):
-    """Read-only: Windows Auto HDR beside Community Shaders HDR tone-maps twice."""
     try: values = {n.casefold(): v for n in (str(exe), AUTOHDR_GLOBAL) if isinstance(v := reg("HKCU", AUTOHDR_KEY, n), str)}
     except OSError: values = {}
     try: display = json.loads((Path(ctx.profile_dir) / "modops-hardware-report.json").read_text(encoding="utf-8"))["display"]
@@ -440,7 +418,6 @@ def os_needs_elevation(audit, *, include_mpo=False):
     if d83.get("status") == "CHANGE" or str(d83.get("detail") or "").startswith("NEEDS_ELEVATION"): return True
     return bool(include_mpo and checks.get("mpo", {}).get("status") == "CHANGE")
 def _revert_plan(backup_path, run):
-    """Every snapshot step rebuilt by _revert_step, newest first; any invalid step raises ValueError."""
     snap = json.loads(Path(backup_path).read_text(encoding="utf-8"))
     if not isinstance(snap, dict) or snap.get("schema") != "modops.os-optimize-backup.v1" or not isinstance(raw := snap.get("steps"), list) or not all(isinstance(s, dict) for s in raw): raise ValueError(f"not an OS optimize backup: {backup_path}")
     return [_revert_step(s, run) for s in reversed(raw)]
@@ -453,7 +430,6 @@ def restore_os_optimization(backup_path, *, runner=None, reg_writer=None):
     steps = [{"name": s["name"], **_os_step(s, run, reg_writer or _reg_write, revert=True)} for s in plan]
     return {"schema": "modops.os-optimize-restore.v1", "backup": str(backup_path), "steps": steps}
 def main(argv=None):
-    """--probe [--json] [--profile-dir DIR] [--catalogue FILE]: print the hardware report; write it only with --profile-dir."""
     a = list(sys.argv[1:] if argv is None else argv)
     opt = lambda flag, default=None: a[a.index(flag) + 1] if flag in a[:-1] else default
     if "--probe" not in a: return print(main.__doc__) or 2

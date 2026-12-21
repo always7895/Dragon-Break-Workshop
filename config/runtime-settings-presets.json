@@ -24,6 +24,15 @@
       "Screen Space GI"
     ]
   },
+  "fsmp": {
+    "path": "SKSE/Plugins/hdtSkinnedMeshConfigs/configs.json",
+    "dll_gate": "SKSE/Plugins/hdtsmp64.dll",
+    "ensure": {
+      "wind": {"enabled": false, "windStrength": 0.0},
+      "smp": {"autoAdjustMaxSkeletons": true, "disable1stPersonViewPhysics": true}
+    },
+    "min_skeletons": 20
+  },
   "oar": {
     "path": "SKSE/Plugins/OpenAnimationReplacer.ini",
     "engine_fixes_path": "SKSE/Plugins/EngineFixes.toml",

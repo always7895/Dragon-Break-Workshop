@@ -22,7 +22,12 @@
     {"id": "open-cities-to-sr-exterior", "legacy": "^Open Cities Skyrim\\b", "successor": "^SR Exterior Cities\\b"},
     {"id": "legacy-sos-split-to-audio-overhaul", "legacy": "^Sounds of Skyrim - (?:The Wilds|The Dungeons|Civilization)\\b", "successor": "^(?:Audio Overhaul for Skyrim|Sounds of Skyrim Complete|Regional Sounds Expansion)\\b"},
     {"id": "alla-to-skypatcher", "legacy": "^Automated Leveled List Addition\\b", "successor": "^SkyPatcher\\b(?!\\s*[-—])"},
-    {"id": "backshields-to-ied", "legacy": "^(?:Auto Unequip Shield to Back|Backshields SE|Ecotone (?:Dual Sheath|AUSB Backshield))\\b", "successor": "^Immersive Equipment Displays\\b(?!\\s*[-—]\\s*(?:Preset|Conditions)\\b)"}
+    {"id": "backshields-to-ied", "legacy": "^(?:Auto Unequip Shield to Back|Backshields SE|Ecotone (?:Dual Sheath|AUSB Backshield))\\b", "successor": "^Immersive Equipment Displays\\b(?!\\s*[-—]\\s*(?:Preset|Conditions)\\b)"},
+    {"id": "male-skin-zzjay-to-bnp", "legacy": "^Males Of Skyrim by zzjay\\b", "successor": "^BnP Male Skin\\b(?!.*?\\b(?:Fix|Update|Patch)\\b)"},
+    {"id": "unp-vanilla-to-cbbe-3ba", "legacy": "^Vanilla Body with UNP Textures\\b", "successor": "^(?:CBBE 3BA|BnP Female Skin)\\b(?!.*?\\b(?:Fix|Update|Patch)\\b)"},
+    {"id": "vanilla-hair-efm-fix-to-vhr", "legacy": "^Vanilla Hairs Fixes \\(EFM Compatibility\\)", "successor": "^Vanilla hair remake\\b(?!.*?\\b(?:NPCs|Patch|Consistency)\\b)"},
+    {"id": "helmet-toggle-smp-cfg-to-fsmp", "legacy": "^Helmet Toggle 2 - SMP Hair Fix\\b", "successor": "^Faster HDT-SMP\\b"},
+    {"id": "skip-opening-to-ap", "legacy": "^Skip The Opening Video\\b", "successor": "^Alternate Perspective\\b(?!\\s*[-—])"}
   ],
   "slots": [
     {
@@ -558,7 +563,14 @@
     "21034": "OBSOLETE_PRE_PBR: SMIM - Noble Skyrim Patch orphaned after Noble Skyrim retirement",
     "5488": "OBSOLETE_PRE_PBR: Vivid Landscapes - All in One superseded by Complex Parallax and TruePBR",
     "23419": "SUPERSEDED_AUDIO: Bow Before The Dead Legacy Edition superseded by Enigma Remaster",
-    "23420": "SUPERSEDED_AUDIO: Falmer Sounds Legacy Edition superseded by Falmer Sounds Remaster"
+    "23420": "SUPERSEDED_AUDIO: Falmer Sounds Legacy Edition superseded by Falmer Sounds Remaster",
+    "37485": "SKIN_UV_SEAM_CLOBBER: Males Of Skyrim by zzjay ships vanilla-UV 1K/2K head and body maps that clobber BnP Male Skin 4K and HIMBO BodySlide meshes, causing grey neck seam",
+    "49327": "PLAYER_00000007_OVERRIDE: Skip The Opening Video overrides Player (0x00000007) and MQ101, corrupting pre-RaceMenu player FaceGen tint and conflicting with Alternate Perspective",
+    "20517": "BODY_UV_MISMATCH: Vanilla Body with UNP Textures conflicts with CBBE 3BA and BnP Female Skin 4K CBBE",
+    "160357": "ORPHAN_HPH_MESH: LDD - MEEP for HPH installs High Poly Head offset eye and mouth NIFs without High Poly Head base mesh",
+    "70691": "ORPHAN_HPH_MORPH: Waifu Expression Redux (With High Poly Head Support) installs 354KB HPH FemaleHead.tri onto 83KB non-HPH FemaleHead.nif",
+    "82271": "SUPERSEDED_HAIR_FIX: Vanilla Hairs Fixes (EFM Compatibility) is superseded by Vanilla hair remake 1.0.3 which bundles EFM morphs",
+    "133392": "FSMP_CONFIG_CLOBBER: Helmet Toggle 2 - SMP Hair Fix ships an unpinned configs.json with windStrength=2.0 that blows 0.01-mass Vanilla hair remake SMP horizontally"
   },
   "blocked_names": {
     "Map Marker Framework": "2.2.2 hook CTD",

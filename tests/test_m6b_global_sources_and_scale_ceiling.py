@@ -201,6 +201,38 @@ class GlobalFirstCurate(FakeMO2, unittest.TestCase):
         for tier in (1500, 2250, 10500, '3000', True):
             with self.assertRaisesRegex(ValueError, 'target_tier'): self.run_curate(tier=tier)
         self.assertEqual([], self.nexus)
+    def test_locally_cached_nexus_archive_ranks_before_click_candidates(self):
+        self.write_global([])
+        dl = Path(self.ctx.downloads)
+        (dl / 'Nx3.7z').write_bytes(b'7z')
+        (dl / 'Nx3.7z.meta').write_text('modID=5003\nfileID=50030\n', encoding='utf-8')
+        rep = self.run_curate(target_count=1, files_fn=lambda m: [{'fileId': m * 10, 'name': f'Nx{m}.7z', 'category': 'MAIN', 'version': '1.0'}])
+        self.assertEqual([(5003, 'Nx3.7z')], [(e['modid'], e['archive']) for e in rep['entries']])
+        self.assertEqual(0, rep['click_count'])
+
+    def test_deficit_over_unit_runs_more_waves_until_tier_is_full(self):
+        self.catalog([self.entry(f'Old{i}', modid=100 + i, fileid=1, tier=1000) for i in range(3100)] + [self.entry(f'Retired{i}', modid=9000 + i, fileid=1, tier=4000, enabled=False) for i in range(900)])
+        seen = []
+        def fake_batch(ctx, tier, *, target_count, output_path, click_output, **_kw):
+            n = min(target_count, 300)  # a short pool: each wave yields at most 300
+            seen.append((tier, target_count, n))
+            doc = json.loads(Path(ctx.catalogue).read_text(encoding='utf-8'))
+            base = len(doc['entries'])
+            doc['entries'] += [self.entry(f'New{base + i}', modid=20000 + base + i, fileid=1, tier=tier) for i in range(n)]
+            Path(ctx.catalogue).write_text(json.dumps(doc), encoding='utf-8')
+            Path(output_path).write_text('{}', encoding='utf-8')
+            src.write_click_list_html(click_output, 'w', [])
+            return {'count': n, 'auto_direct': n, 'click_count': 0, 'grow_ok': True, 'grow_error': None, 'api_calls': 0, 'call_budget': 'OK', 'source_breakdown': {'global_auto_direct': n}}
+        with mock.patch.object(src, 'curate_tier_batch', fake_batch):
+            rep = src.curate_to_tier(self.ctx, 4000, apply=True)
+        self.assertEqual([(3500, 400, 300), (3500, 100, 100), (4000, 500, 300), (4000, 200, 200)], seen)
+        self.assertEqual(({'1000': 3100, '3500': 400, '4000': 500}, 900, True), (size.counts(json.loads(self.ctx.catalogue.read_text(encoding='utf-8'))), rep['total_curated'], rep['applied']))
+        self.assertTrue((self.ctx.mo2 / 'modops' / 'tier-4000-w2-batch.json').is_file())
+        seen.clear()
+        self.catalog([self.entry(f'Old{i}', modid=100 + i, fileid=1, tier=1000) for i in range(3100)])
+        with mock.patch.object(src, 'curate_tier_batch', fake_batch):
+            src.curate_to_tier(self.ctx, 4000, step_budget=500)
+        self.assertEqual([(3500, 400, 300), (4000, 500, 300)], seen)  # an explicit step_budget keeps one wave a tier
 class MirrorUpdates(unittest.TestCase):
     MIR = [{'name': 'Mirrored', 'modid': 5, 'kind': 'github', 'repo': 'o/mirrored'}]
 

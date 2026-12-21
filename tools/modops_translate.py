@@ -602,7 +602,7 @@ def read_plugin_text(path, *, all_groups=False):
                             gmst_p.append((name, n, payload, val))
                         else:
                             if all_groups and n > 0 and sub not in _MULTI_SUBS.get(kind, ()): res["bad_groups"] = True
-                            if val: res["texts"].append((origin, oid, rtype, name, n, val))
+                            if val and rk != ("skyrim.esm", 7): res["texts"].append((origin, oid, rtype, name, n, val))  # Player 0x7: any override breaks player FaceGen tint
             except (ValueError, struct.error, zlib.error) as exc: raise _record_error(path, kind, fid, pos, exc) from exc
             finally:
                 res["nontext_digests"][rk] = nt.digest()

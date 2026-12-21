@@ -318,6 +318,11 @@ def vfs_ui_map_guard(mo2_dir, available_high_first, disabled=(), *, extra_plugin
            and (bare(o) or _dup_score(o) >= 3) and _dup_score(o) > _dup_score(n) for o in live()): off[n] = "LOWER_RES_DUPLICATE"
     for lx, sx in _upgrade_chains():  # only a real base successor (never an addon/CHT/legacy pack) retires it
         if any(sx.search(o) and not (lx.search(o) or _ADDON.search(o) or _UI_CHT.search(o) or _SUPERSEDED.search(o) or _OBSOLETE_TEX.search(o)) for o in live()): off.update({n: "SUPERSEDED_BY_UPGRADE_CHAIN" for n in live() if not guarded(n) and lx.search(n)})
+    hph = lambda n: re.search(r"\b(?:for\s+hph|with\s+high\s+poly\s+head)\b", n, re.I) and "meshes" in tops[n]
+    cas = lambda n: (mods_dir / n / "meshes/actors/character/character assets").rglob("*.nif")
+    big = lambda n: any(p.name.casefold() == "femalehead.nif" and p.stat().st_size > 2e5 for p in cas(n))
+    if "high poly head.esm" not in plugins and not any(not hph(n) and big(n) for n in live()):
+        off.update({n: "ORPHAN_HPH_MOD" for n in live() if not guarded(n) and hph(n)})
     swf = {n: {rel: _swf_skyui_state(p) for rel, p in ui[n].items() if rel.startswith("interface/") and rel.endswith(".swf")} for n in live()}
     off.update({n: "CORRUPT_SWF" for n in live() if not guarded(n) and "corrupt" in swf[n].values()})
     core, names = {f"interface/{n}" for n in CORE_SKYUI_SWFS}, live()
@@ -345,6 +350,14 @@ def vfs_ui_map_guard(mo2_dir, available_high_first, disabled=(), *, extra_plugin
         order.remove(skin)
         order.insert(order.index(bases[0]), skin)
         moves.append({"mod": skin, "action": f"above {bases[0]}"})
+    upd = re.compile(r"^(.+?)[\s_-]+(?:v?\d+(?:\.\d+)*[\s_-]+)?(?:update|fix|hotfix)\b", re.I)
+    for n in [n for n in live() if not guarded(n) and tops[n] & {"textures", "meshes"} and upd.match(n)]:
+        above, pre, on = order[:order.index(n)], upd.match(n)[1].casefold(), set(live())
+        stop = max((i for i, o in enumerate(above) if pinned(o) or _UI_CHT.search(o)), default=-1)
+        if bases := [o for o in above[stop + 1:] if o in on and re.match(rf"{re.escape(pre)}(?:$|[\s\-_:(])", o, re.I) and not upd.match(o)]:
+            order.remove(n)
+            order.insert(order.index(bases[0]), n)
+            moves.append({"mod": n, "action": f"above {bases[0]}"})
     return order, off, moves
 REPAIR_MOD = "EasyNPC Missing Asset Repair"
 def repair_lowest_priority(names):

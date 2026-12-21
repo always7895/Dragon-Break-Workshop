@@ -6,7 +6,6 @@ OWNER_INPUT_WINDOW_MS = 1500
 SETTLE_S = 1.5
 POLL_S = 0.1
 def make_refocus(pid, stability, *, sender=None, events=None, tries=MAX_TRIES, sleep=time.sleep):
-    """Return refocus() -> bool; each call appends one evidence event."""
     ledger = events if events is not None else []
     def is_front():
         hwnd = stability._skyrim_hwnd(pid)
@@ -20,21 +19,13 @@ def make_refocus(pid, stability, *, sender=None, events=None, tries=MAX_TRIES, s
         if is_front(): return True
         try: thief = stability._foreground_window_info()
         except Exception: thief = {}
-        event = {
-            "thief_exe": thief.get("exe"), "thief_title": thief.get("title"),
-            "thief_class": thief.get("class"), "thief_pid": thief.get("pid"),
-            "tries": 0, "regained": False, "reason": None, "activation_input": [],
-        }
+        event = {"thief_exe": thief.get("exe"), "thief_title": thief.get("title"), "thief_class": thief.get("class"), "thief_pid": thief.get("pid"), "tries": 0, "regained": False, "reason": None, "activation_input": []}
         try:
             if isinstance(thief.get("pid"), int): event["thief_owner"] = stability.process_ancestry(thief["pid"])
         except Exception as exc: event["thief_owner"] = {"error": type(exc).__name__}
         ledger.append(event)
         del ledger[:-MAX_EVENTS]
-        unsafe = (
-            not thief.get("hwnd") or not thief.get("exe") or not thief.get("class")
-            or thief.get("class") == "#32770" or thief.get("pid") == pid
-            or thief["exe"].casefold() in getattr(stability, "FOCUS_UNSAFE_EXES", ())
-        )
+        unsafe = (not thief.get("hwnd") or not thief.get("exe") or not thief.get("class") or thief.get("class") == "#32770" or thief.get("pid") == pid or thief["exe"].casefold() in getattr(stability, "FOCUS_UNSAFE_EXES", ()))
         if unsafe or owner_typing():
             event["reason"] = "unsafe_foreground" if unsafe else "owner_input"
             return False
@@ -58,16 +49,13 @@ def make_refocus(pid, stability, *, sender=None, events=None, tries=MAX_TRIES, s
     refocus.events = ledger
     return refocus
 class RefocusSender:
-    """Same interface as InputSender; every guard first tries a bounded refocus."""
     def __init__(self, sender, refocus): self._sender, self._refocus = sender, refocus
     def guard(self):
         try: return self._sender.guard()
         except Exception as exc:
             if type(exc).__name__ != "ForegroundLost" or self._refocus is None or not self._refocus(): raise
             return self._sender.guard()
-    def regain_focus(self):
-        """Bounded refocus after the raw sender lost the foreground mid-hold."""
-        return bool(self._refocus is not None and self._refocus())
+    def regain_focus(self): return bool(self._refocus is not None and self._refocus())
     def __getattr__(self, name):
         attr = getattr(self._sender, name)
         if name == "guard" or name.startswith("_") or not callable(attr): return attr

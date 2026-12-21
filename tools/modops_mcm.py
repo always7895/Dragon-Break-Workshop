@@ -482,6 +482,24 @@ def _plan_runtime_settings(ctx, *, cpu_cores=None, ram_gb=None):
         writes[orphan], cm_audit = None, {"status": "DRIFT", "path": str(orphan), "reason": "no controlmap.txt provider"}
     for rel, seed in cfg.get("seed_files", {}).items():  # a first-run profile the mod's Papyrus loads (a missing one raises a HUD "profile not found")
         if _find_all_rel(roots, seed["when"]) and not _find_all_rel(roots, rel): diffs.append(f"{(t := mo2 / 'mods' / MOD_NAME / rel)}: missing {seed['when']} profile"), writes.__setitem__(t, seed["content"].encode())
+    fs_cfg, fs_audit, mine = cfg.get("fsmp") or {}, {"status": "NOT_APPLICABLE", "reason": "hdtsmp64.dll not installed"}, MOD_NAME.casefold()
+    if fs_cfg and _find_all_rel(roots, fs_cfg["dll_gate"]):  # FSMP wind is unscaled: 0.01-mass hair bones float and splay
+        fs_hits, fs_drift, overlay = _find_all_rel(roots, fs_cfg["path"]), [], mo2 / "mods" / MOD_NAME / fs_cfg["path"]
+        base = [h for h in fs_hits if h[0].casefold() not in (mine, "overwrite")]
+        base = next((h for h in base if h[0].casefold().startswith("faster hdt-smp")), base[0] if base else None)
+        for tgt, src in ((overlay, base and base[1]), *((p, p) for o, p in fs_hits[:1] if o == "overwrite")):
+            data = json.loads(src.read_text(encoding="utf-8-sig")) if src else {}
+            _need(isinstance(data, dict) and all(isinstance(data.get(s, {}), dict) for s in fs_cfg["ensure"]), f"FSMP config is not an object: {src}")
+            for sec, pairs in fs_cfg["ensure"].items(): data.setdefault(sec, {}).update(pairs)
+            smp = data["smp"]
+            smp["maximumActiveSkeletons"] = max(int(smp.get("maximumActiveSkeletons") or 0), int(fs_cfg.get("min_skeletons", 20)))
+            if _try(lambda t=tgt: json.loads(t.read_text(encoding="utf-8-sig")), None, (OSError, ValueError)) != data:
+                fs_drift.append(str(tgt)), diffs.append(f"{tgt}: FSMP wind off and maximumActiveSkeletons >= {fs_cfg.get('min_skeletons', 20)}")
+                writes[tgt] = (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+        names = [o.casefold() for o, _ in roots]
+        if (miss := mine not in names or any(names.index(o.casefold()) < names.index(mine) for o, _ in fs_hits if o.casefold() not in (mine, "overwrite"))):
+            diffs.append(f"{overlay}: overlay does not win the VFS (needs {MOD_NAME} enabled above every configs.json provider)")
+        fs_audit = {"status": "DRIFT" if (fs_drift or miss) else "OK", "path": str(overlay), "base_owner": base and base[0], "targets": fs_drift}
     linked, bos_migrated = lambda p: p.is_symlink() or getattr(p, "is_junction", lambda: False)(), []
     bos_dll = bool(_find_all_rel(roots, "SKSE/Plugins/po3_BaseObjectSwapper.dll"))  # BOS 4+ reads only Data/BaseObjectSwapper and modals on root _SWAP.ini
     for owner, root in roots if bos_dll else ():  # overwrite/ is mounted on Data/ and snapshot-backed too
@@ -498,12 +516,24 @@ def _plan_runtime_settings(ctx, *, cpu_cores=None, ram_gb=None):
                 writes[bdir / n] = planned[n.casefold()] = raw
             writes[src] = None  # after the destination, so dict order writes before it unlinks
             diffs.append(f"{src}: legacy root _SWAP.ini requires BaseObjectSwapper/"), bos_migrated.append(str(src))
+    for owner, root in roots if bos_dll else ():  # RuntimeFileResolver regenerates its "target" each boot, so a root target respawns the _SWAP.ini
+        if linked(root) or (rdir := _child(root, "RuntimeFileResolver")) is None: continue
+        _no_links([rdir], "refusing linked RuntimeFileResolver directory: {}")
+        for jf in sorted((c for c in rdir.iterdir() if c.suffix.casefold() == ".json") if rdir.is_dir() else (), key=lambda p: p.name.casefold()):
+            _no_links([jf], "refusing linked RuntimeFileResolver config: {}")
+            data, hit = _try(lambda f=jf: json.loads(f.read_text(encoding="utf-8-sig")), None, (OSError, ValueError)), False
+            for d in data if isinstance(data, list) else [data]:
+                if isinstance(d, dict) and isinstance(d.get("target"), str) and (m := re.match(r"(?i)^(data[\\/])?([^\\/]+_swap\.ini)$", d["target"])):
+                    d["target"], hit = ("Data\\" if m[1] else "") + "BaseObjectSwapper\\" + m[2], True
+            if hit:
+                writes[jf] = (json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+                diffs.append(f"{jf}: RuntimeFileResolver legacy root _SWAP.ini target requires BaseObjectSwapper/"), bos_migrated.append(str(jf))
     bos_audit = {"status": ("DRIFT" if bos_migrated else "OK") if bos_dll else "NOT_APPLICABLE", "migrated_count": len(bos_migrated)}
     buckets = {"GLOB": [], "JSON": [], "MCM Recorder": []}
     for row in cfg["classic_papyrus_mcms"]: buckets[row["bucket"]].append(row["mod"])
     tier_a = [{"path": r["path"], "owner": hits[0][0] if hits else None, "shadows": [o for o, _ in hits[1:]]} for r in cfg["tier_a_skse_configs"] for hits in (_find_all_rel(roots, r["path"]),)]
     ow_shadows = sorted(p.stem for p in ow_mcm.iterdir() if p.is_file() and p.suffix.casefold() == ".ini") if (ow_mcm := _find(mo2 / "overwrite", ("MCM", "Settings"))) and ow_mcm.is_dir() else []
-    return {"schema": AUDIT_SCHEMA, "hardware": hw, "community_shaders": cs_audit, "oar": oar_audit, "ini": ini_audit, "controlmap": cm_audit, "bos_swap_configs": bos_audit, "classic_papyrus_mcms": {"total": len(cfg["classic_papyrus_mcms"]), "buckets": buckets}, "tier_a_skse_configs": tier_a, "overwrite_mcm_shadows": ow_shadows, "warnings": warnings, "blocked": blocked}, writes, diffs
+    return {"schema": AUDIT_SCHEMA, "hardware": hw, "community_shaders": cs_audit, "oar": oar_audit, "ini": ini_audit, "controlmap": cm_audit, "bos_swap_configs": bos_audit, "fsmp": fs_audit, "classic_papyrus_mcms": {"total": len(cfg["classic_papyrus_mcms"]), "buckets": buckets}, "tier_a_skse_configs": tier_a, "overwrite_mcm_shadows": ow_shadows, "warnings": warnings, "blocked": blocked}, writes, diffs
 def apply_runtime_settings(ctx, *, dry_run=False, cpu_cores=None, ram_gb=None):
     audit, writes, _ = _plan_runtime_settings(ctx, cpu_cores=cpu_cores, ram_gb=ram_gb)
     snap = None
@@ -514,7 +544,7 @@ def apply_runtime_settings(ctx, *, dry_run=False, cpu_cores=None, ram_gb=None):
         except Exception:
             if snap is not None: __import__("modops").restore(Path(snap))
             raise
-    for sec in (audit["community_shaders"], audit["oar"], audit["controlmap"], audit["bos_swap_configs"], *audit["ini"]["files"].values()):
+    for sec in (audit["community_shaders"], audit["oar"], audit["controlmap"], audit["bos_swap_configs"], audit["fsmp"], *audit["ini"]["files"].values()):
         if sec.get("status") == "DRIFT": sec["status"] = "WOULD_WRITE" if dry_run else "APPLIED"
     audit.update(dry_run=dry_run, snapshot=snap, written_files=[] if dry_run else [str(p) for p in writes], status="DRY_RUN" if dry_run else ("APPLIED_WITH_BLOCKS" if audit["blocked"] else "APPLIED"))
     if not dry_run: write_json(Path(ctx.profile_dir) / AUDIT_FILE, audit)

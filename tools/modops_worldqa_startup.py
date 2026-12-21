@@ -1,107 +1,99 @@
-"""Guarded, fail-closed startup settle gate before native Skyrim action QA."""
-import math, time
-def await_action_startup_quiet(*, read_log_stamp, probe_state, valid_state, guard, health_check, clock=None, sleep=None,
-    min_settle_s=25.0, quiet_s=10.0, max_wait_s=155.0, max_reply_s=0.9, fast_samples=4, sample_interval_s=1.0, background_log_rate_bps=2048.0, passive_focus_return_s=0.0,
-    recover_combat=None, combat_recovery_after_s=12.0, combat_recovery_cooldown_s=25.0, max_combat_recoveries=3,):
-    clock, sleep = clock or time.monotonic, sleep or time.sleep
-    started = clock()
-    prior_stamp = prior_change_at = quiet_since = last_combat_recovery_at = last_reply = last_error = None
-    consecutive = combat_streak = 0
-    samples, focus_pauses, combat_recoveries = [], [], []
-    status, reason = "UNVERIFIED", "STARTUP_QUIET_DEADLINE"
-    focus_loss_reason = lambda exc, fallback: ("OWNER_FOREGROUND_INPUT" if type(exc).__name__ == "ForegroundLost" and getattr(exc, "owner_input_at_loss", None) is True else fallback)
-    def recover_focus(exc):
-        nonlocal last_error, reason, consecutive, quiet_since
-        if passive_focus_return_s <= 0 or type(exc).__name__ != "ForegroundLost" or getattr(exc, "owner_input_at_loss", None) is not False: return False
-        from_t, until, consecutive = clock(), min(started + max_wait_s, clock() + passive_focus_return_s), 0
-        while clock() < until:
-            if health_check():
-                reason = "GAME_HEALTH_FAILED"
-                return False
-            try: guard()
-            except Exception as again:
-                if type(again).__name__ != "ForegroundLost":
-                    last_error, reason = type(again).__name__, "HEALTH_OR_FOREGROUND_UNVERIFIED"
-                    return False
-            else:
-                quiet_since = clock()
-                focus_pauses.append({"from_s": round(from_t - started, 3), "duration_s": round(clock() - from_t, 3), "result": "PASSIVE_RETURN"})
-                return True
-            sleep(min(0.25, until - clock()))
-        reason = "FOREGROUND_NOT_RESTORED"
-        focus_pauses.append({"from_s": round(from_t - started, 3), "duration_s": round(clock() - from_t, 3), "result": reason})
-        return False
-    while clock() - started < max_wait_s:
-        try:
-            if health_check():
-                reason = "GAME_HEALTH_FAILED"
-                break
-            guard()
-        except Exception as exc:
-            last_error = type(exc).__name__
-            if recover_focus(exc): continue
-            if reason not in ("FOREGROUND_NOT_RESTORED", "GAME_HEALTH_FAILED"): reason = focus_loss_reason(exc, "HEALTH_OR_FOREGROUND_UNVERIFIED")
-            break
-        try: stamp = read_log_stamp()
-        except (OSError, ValueError) as exc:
-            reason, last_error = "PAPYRUS_LOG_UNAVAILABLE", type(exc).__name__
-            break
-        if stamp is None:
-            reason = "PAPYRUS_LOG_UNAVAILABLE"
-            break
-        log_bps, log_burst = None, False
-        if prior_stamp != stamp:
-            now, log_burst = clock(), True
-            if (isinstance(stamp, (tuple, list)) and isinstance(prior_stamp, (tuple, list)) and len(stamp) >= 2 and len(prior_stamp) >= 2
-                    and type(stamp[1]) is int and type(prior_stamp[1]) is int and prior_change_at is not None):
-                delta = stamp[1] - prior_stamp[1]
-                log_bps = round(delta / max(0.001, now - prior_change_at), 1)
-                log_burst = delta < 0 or log_bps > background_log_rate_bps
-            prior_stamp, prior_change_at = stamp, now
-            if log_burst: quiet_since, consecutive = now, 0
-        t0, reply = clock(), None
-        try:
-            reply = probe_state()
-            latency = clock() - t0
-            allowed = bool(valid_state(reply)) and math.isfinite(latency) and latency <= max_reply_s
-        except Exception as exc:
-            latency, allowed, last_error = clock() - t0, False, type(exc).__name__
-            if last_error == "ForegroundLost":
-                if recover_focus(exc): continue
-                if reason not in ("FOREGROUND_NOT_RESTORED", "GAME_HEALTH_FAILED"): reason = focus_loss_reason(exc, "NATIVE_PREFLIGHT_ABORTED")
-                break
-            if last_error == "ActionQAError":
-                reason = "NATIVE_PREFLIGHT_ABORTED"
-                break
-        last_reply = reply
-        consecutive = consecutive + 1 if allowed else 0
-        elapsed, quiet_elapsed = clock() - started, (max(0.0, clock() - quiet_since) if quiet_since is not None else 0.0)
-        samples.append({"t_s": round(elapsed, 3), "latency_s": round(latency, 3), "native_fast_ready": allowed, "quiet_s": round(quiet_elapsed, 3), "consecutive_fast": consecutive, "papyrus_rate_bytes_s": log_bps, "papyrus_startup_burst": log_burst})
-        combat_streak = combat_streak + 1 if isinstance(reply, dict) and reply.get("in_combat") is True else 0
-        if (recover_combat is not None and combat_streak >= 3 and elapsed >= combat_recovery_after_s and len(combat_recoveries) < max_combat_recoveries
-                and (last_combat_recovery_at is None or clock() - last_combat_recovery_at >= combat_recovery_cooldown_s) and isinstance(reply, dict) and all(reply.get(k) is True for k in ("ok", "ready", "protected")) and reply.get("menu_blocked") is False):
-            last_combat_recovery_at = clock()
-            try:
-                guard()
-                rec = recover_combat()
-                accepted = isinstance(rec, dict) and rec.get("command") == "combat_quiet" and all(rec.get(k) is True for k in ("ok", "ready", "protected"))
-                combat_recoveries.append({"t_s": round(clock() - started, 3), "accepted": accepted, "in_combat_after_request": rec.get("in_combat") if isinstance(rec, dict) else None})
-                if not accepted:
-                    reason = "COMBAT_QUIET_REFUSED"
-                    break
-                consecutive, combat_streak, quiet_since = 0, 0, clock()
-            except Exception as exc:
-                last_error, reason = type(exc).__name__, "COMBAT_QUIET_TRANSPORT_UNVERIFIED"
-                break
-        if elapsed >= min_settle_s and quiet_elapsed >= quiet_s and consecutive >= fast_samples:
-            status, reason = "PASS", "STARTUP_BURST_QUIET_AND_NATIVE_FAST_READY"
-            break
-        remaining = max_wait_s - (clock() - started)
-        if remaining > 0:
-            need = max(min_settle_s - elapsed, quiet_s - quiet_elapsed) if quiet_since is not None and consecutive >= fast_samples else sample_interval_s
-            sleep(min(sample_interval_s, remaining, need) if need > 0 else min(sample_interval_s, remaining))
-    if status != "PASS" and reason == "STARTUP_QUIET_DEADLINE" and combat_recoveries:
-        reason = "COMBAT_QUIET_NOT_VERIFIED" if isinstance(last_reply, dict) and last_reply.get("in_combat") is True else "POST_COMBAT_NATIVE_STATE_UNVERIFIED"
-    return {"status": status, "reason": reason, "elapsed_s": round(clock() - started, 3), "requirements": {"min_settle_s": min_settle_s, "quiet_s": quiet_s, "max_wait_s": max_wait_s, "max_reply_s": max_reply_s,
-                             "fast_samples": fast_samples, "background_log_rate_bps": background_log_rate_bps, "passive_focus_return_s": passive_focus_return_s}, "last_error": last_error, "samples": samples[-80:], "sample_count": len(samples),
-            "focus_pauses": focus_pauses, "combat_recoveries": combat_recoveries}
+import math,time
+def await_action_startup_quiet(*,read_log_stamp,probe_state,valid_state,guard,health_check,clock=None,sleep=None,min_settle_s=25.0,quiet_s=10.0,max_wait_s=155.0,max_reply_s=0.9,fast_samples=4,sample_interval_s=1.0,background_log_rate_bps=2048.0,passive_focus_return_s=0.0,recover_combat=None,combat_recovery_after_s=12.0,combat_recovery_cooldown_s=25.0,max_combat_recoveries=3):
+ clock,sleep= (clock or time.monotonic,sleep or time.sleep)
+ started=clock()
+ prior_stamp=prior_change_at=quiet_since=last_combat_recovery_at=last_reply=last_error=None
+ consecutive=combat_streak=0
+ samples,focus_pauses,combat_recoveries= ([], [], [])
+ status,reason= ('UNVERIFIED','STARTUP_QUIET_DEADLINE')
+ focus_loss_reason=lambda exc,fallback:'OWNER_FOREGROUND_INPUT' if type(exc).__name__=='ForegroundLost' and getattr(exc,'owner_input_at_loss',None)is True else fallback
+ def recover_focus(exc):
+  nonlocal last_error,reason,consecutive,quiet_since
+  if passive_focus_return_s<=0 or type(exc).__name__!='ForegroundLost' or getattr(exc,'owner_input_at_loss',None)is not False:return False
+  from_t,until,consecutive= (clock(),min(started+max_wait_s,clock() +passive_focus_return_s),0)
+  while clock() <until:
+   if health_check():
+    reason='GAME_HEALTH_FAILED'
+    return False
+   try:guard()
+   except Exception as again:
+    if type(again).__name__!='ForegroundLost':
+     last_error,reason= (type(again).__name__,'HEALTH_OR_FOREGROUND_UNVERIFIED')
+     return False
+   else:
+    quiet_since=clock()
+    focus_pauses.append({'from_s':round(from_t-started,3),'duration_s':round(clock() -from_t,3),'result':'PASSIVE_RETURN'})
+    return True
+   sleep(min(0.25,until-clock()))
+  reason='FOREGROUND_NOT_RESTORED'
+  focus_pauses.append({'from_s':round(from_t-started,3),'duration_s':round(clock() -from_t,3),'result':reason})
+  return False
+ while clock() -started<max_wait_s:
+  try:
+   if health_check():
+    reason='GAME_HEALTH_FAILED'
+    break
+   guard()
+  except Exception as exc:
+   last_error=type(exc).__name__
+   if recover_focus(exc):continue
+   if reason not in('FOREGROUND_NOT_RESTORED','GAME_HEALTH_FAILED'):reason=focus_loss_reason(exc,'HEALTH_OR_FOREGROUND_UNVERIFIED')
+   break
+  try:stamp=read_log_stamp()
+  except(OSError,ValueError)as exc:
+   reason,last_error= ('PAPYRUS_LOG_UNAVAILABLE',type(exc).__name__)
+   break
+  if stamp is None:
+   reason='PAPYRUS_LOG_UNAVAILABLE'
+   break
+  log_bps,log_burst= (None,False)
+  if prior_stamp!=stamp:
+   now,log_burst= (clock(),True)
+   if isinstance(stamp, (tuple,list))and isinstance(prior_stamp, (tuple,list))and(len(stamp) >=2)and(len(prior_stamp) >=2)and(type(stamp[1])is int)and(type(prior_stamp[1])is int)and(prior_change_at is not None):
+    delta=stamp[1] -prior_stamp[1]
+    log_bps=round(delta/max(0.001,now-prior_change_at),1)
+    log_burst=delta<0 or log_bps>background_log_rate_bps
+   prior_stamp,prior_change_at= (stamp,now)
+   if log_burst:quiet_since,consecutive= (now,0)
+  t0,reply= (clock(),None)
+  try:
+   reply=probe_state()
+   latency=clock() -t0
+   allowed=bool(valid_state(reply))and math.isfinite(latency)and(latency<=max_reply_s)
+  except Exception as exc:
+   latency,allowed,last_error= (clock() -t0,False,type(exc).__name__)
+   if last_error=='ForegroundLost':
+    if recover_focus(exc):continue
+    if reason not in('FOREGROUND_NOT_RESTORED','GAME_HEALTH_FAILED'):reason=focus_loss_reason(exc,'NATIVE_PREFLIGHT_ABORTED')
+    break
+   if last_error=='ActionQAError':
+    reason='NATIVE_PREFLIGHT_ABORTED'
+    break
+  last_reply=reply
+  consecutive=consecutive+1 if allowed else 0
+  elapsed,quiet_elapsed= (clock() -started,max(0.0,clock() -quiet_since)if quiet_since is not None else 0.0)
+  samples.append({'t_s':round(elapsed,3),'latency_s':round(latency,3),'native_fast_ready':allowed,'quiet_s':round(quiet_elapsed,3),'consecutive_fast':consecutive,'papyrus_rate_bytes_s':log_bps,'papyrus_startup_burst':log_burst})
+  combat_streak=combat_streak+1 if isinstance(reply,dict)and reply.get('in_combat')is True else 0
+  if recover_combat is not None and combat_streak>=3 and(elapsed>=combat_recovery_after_s)and(len(combat_recoveries) <max_combat_recoveries)and(last_combat_recovery_at is None or clock() -last_combat_recovery_at>=combat_recovery_cooldown_s)and isinstance(reply,dict)and all((reply.get(k)is True for k in('ok','ready','protected')))and(reply.get('menu_blocked')is False):
+   last_combat_recovery_at=clock()
+   try:
+    guard()
+    rec=recover_combat()
+    accepted=isinstance(rec,dict)and rec.get('command') =='combat_quiet' and all((rec.get(k)is True for k in('ok','ready','protected')))
+    combat_recoveries.append({'t_s':round(clock() -started,3),'accepted':accepted,'in_combat_after_request':rec.get('in_combat')if isinstance(rec,dict)else None})
+    if not accepted:
+     reason='COMBAT_QUIET_REFUSED'
+     break
+    consecutive,combat_streak,quiet_since= (0,0,clock())
+   except Exception as exc:
+    last_error,reason= (type(exc).__name__,'COMBAT_QUIET_TRANSPORT_UNVERIFIED')
+    break
+  if elapsed>=min_settle_s and quiet_elapsed>=quiet_s and(consecutive>=fast_samples):
+   status,reason= ('PASS','STARTUP_BURST_QUIET_AND_NATIVE_FAST_READY')
+   break
+  remaining=max_wait_s- (clock() -started)
+  if remaining>0:
+   need=max(min_settle_s-elapsed,quiet_s-quiet_elapsed)if quiet_since is not None and consecutive>=fast_samples else sample_interval_s
+   sleep(min(sample_interval_s,remaining,need)if need>0 else min(sample_interval_s,remaining))
+ if status!='PASS' and reason=='STARTUP_QUIET_DEADLINE' and combat_recoveries:reason='COMBAT_QUIET_NOT_VERIFIED' if isinstance(last_reply,dict)and last_reply.get('in_combat')is True else 'POST_COMBAT_NATIVE_STATE_UNVERIFIED'
+ return{'status':status,'reason':reason,'elapsed_s':round(clock() -started,3),'requirements': {'min_settle_s':min_settle_s,'quiet_s':quiet_s,'max_wait_s':max_wait_s,'max_reply_s':max_reply_s,'fast_samples':fast_samples,'background_log_rate_bps':background_log_rate_bps,'passive_focus_return_s':passive_focus_return_s},'last_error':last_error,'samples':samples[-80:],'sample_count':len(samples),'focus_pauses':focus_pauses,'combat_recoveries':combat_recoveries}

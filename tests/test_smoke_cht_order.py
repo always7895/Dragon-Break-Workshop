@@ -1,4 +1,5 @@
 import contextlib, copy, io, json, struct, unittest, zlib
+from pathlib import Path
 from unittest import mock
 
 from fixture import FakeMO2
@@ -221,3 +222,16 @@ class CHTPrioritySmoke(FakeMO2, unittest.TestCase):
         self.mod("GTr", {"GameShared.esp": plugin("鐵劍")})
         ro_g2, rws_g2 = cht_safe_priority(self.ctx, ["GTr"], [])
         self.assertEqual((["GTr"], "(game Data)", "MATCH", "already_wins"), (ro_g2, rws_g2[0]["base_mod"], rws_g2[0]["fit"], rws_g2[0]["status"]))
+
+class PlayerBaseRecordFill(FakeMO2, unittest.TestCase):
+    def test_player_npc_override_is_never_filled(self):  # Run 18/19: a fill override of Skyrim.esm 0x7 turned the player's head ash-grey
+        import modops_translate as tr
+        (path := self.mo2 / "mods/Skip/AAASkipTheOpeningVideo.esp").parent.mkdir(parents=True)
+        path.write_bytes(plugin_bytes([group("NPC_", record("NPC_", 0x7, [sub("EDID", z("Player")), sub("FULL", z("Prisoner"))])), group("WEAP", record("WEAP", 0x01000800, [sub("FULL", z("Iron Sword"))]))], masters=["Skyrim.esm"]))
+        self.ctx.profile_dir.mkdir(parents=True, exist_ok=True)
+        (self.ctx.profile_dir / "modlist.txt").write_text("+Skip\n", encoding="utf-8")
+        (self.ctx.profile_dir / "plugins.txt").write_text("*AAASkipTheOpeningVideo.esp\n", encoding="utf-8")
+        scan = tr.scan_profile(self.ctx)
+        res = tr.build_cht_fill(self.ctx, {"Prisoner": "囚犯", "Iron Sword": "鐵劍"}, self.base / "out" / "Fill.esp", scan=scan)
+        self.assertEqual((["Iron Sword"], 1), ([g["text"] for g in scan.gaps], res["records"]))
+        self.assertNotIn(("skyrim.esm", 7), tr.read_plugin_text(Path(res["files"][0]["path"]), all_groups=True)["records"])
