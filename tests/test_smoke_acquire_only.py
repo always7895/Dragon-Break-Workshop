@@ -159,3 +159,22 @@ class AcquireOnlySmoke(FakeMO2, unittest.TestCase):
         self.ctx.acquire_only = True
         modops.requires_install(self.ctx, loose)
         self.assertEqual((b_loose, False), (self.file_snapshot(l_dir), (l_dir / "SKSE").exists()))
+
+    def test_pinned_github_skips_api_when_rate_limited(self):
+        self.ctx.acquire_only = False
+        local = self.archive(self.ctx.downloads / "local-gh.zip", b"local gh")
+        e_local = self.entry("GH Local", kind="github", repo="owner/repo", tag="v1.0", archive="local-gh.zip", sha256=modops.sha256(local))
+        rem_bytes = b"PKremote gh"
+        rem_sha = modops.hashlib.sha256(rem_bytes).hexdigest()
+        e_rem = self.entry("GH Remote", kind="github", repo="owner/repo", tag="v2.0", archive="rem-gh.zip", sha256=rem_sha)
+        seen_urls = []
+        def fake_dl(url, path, expected):
+            seen_urls.append(url)
+            path.write_bytes(rem_bytes)
+            modops.check_hash(path, expected)
+            return path
+        with mock.patch.object(modops, "github_asset", side_effect=AssertionError("rate-limited api.github.com must not be called")), \
+             mock.patch.object(modops, "download_verified", side_effect=fake_dl):
+            got = modops.acquire(self.ctx, [e_local, e_rem], force=True)
+        self.assertEqual((local, self.ctx.downloads / "rem-gh.zip", ["https://github.com/owner/repo/releases/download/v2.0/rem-gh.zip"]),
+                         (got["GH Local"], got["GH Remote"], seen_urls))

@@ -1393,28 +1393,31 @@ def acquire(ctx: Context, entries, *, wait_seconds=None, force=False, on_ready=N
         if kind == "nexus": nexus.append(exact_nexus_file(e))
         elif kind in ("github", "https", "direct"):
             try:
-                expected, asset = e.get("sha256"), None
-                if kind == "github":
-                    if (cached := _verified_cache_archive(ctx, e["archive"], expected)) is not None:
-                        acquired[e["name"]] = cached
-                        continue
-                    if not expected or not inventory_only:
-                        asset = github_asset(e["repo"], e["tag"], e["archive"])
-                        expected = expected or asset["sha256"]
-                else: _req(expected, f"{e['name']}: direct source requires pinned SHA256")
+                expected, path = e.get("sha256"), ctx.downloads / archive_name(e["archive"])
+                pin_sha = isinstance(expected, str) and bool(re.fullmatch(r"[0-9a-f]{64}", expected.lower()))
                 if (cached := _verified_cache_archive(ctx, e["archive"], expected)) is not None:
                     acquired[e["name"]] = cached
                     continue
-                path = ctx.downloads / archive_name(e["archive"])
-                if inventory_only and path.is_file():
-                    with contextlib.suppress(ModopsError, OSError):
+                if pin_sha and path.is_file() and not path.is_symlink():
+                    try:
                         check_hash(path, expected)
                         acquired[e["name"]] = path
                         continue
-                elif not inventory_only and isinstance(expected, str) and re.fullmatch(r"[0-9a-f]{64}", expected.lower()) and path.is_file():
-                    try: check_hash(path, expected)
-                    except ModopsError: quarantine_file(path, path.parent, "SHA256 mismatch")
-                acquired[e["name"]] = download_verified(((asset or github_asset(e["repo"], e["tag"], e["archive"]))["url"] if kind == "github" else e["url"]), path, expected)
+                    except (ModopsError, OSError):
+                        if not inventory_only: quarantine_file(path, path.parent, "SHA256 mismatch")
+                if kind == "github":
+                    _req(re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", str(repo := e.get("repo") or "")) and str(repo).split("/")[1] not in (".", "..") and re.fullmatch(r"[A-Za-z0-9._+-]+", str(tag := e.get("tag") or "")), f"{e['name']}: invalid GitHub repo/tag")
+                    pfx = f"https://github.com/{repo}/releases/download/"
+                    if pin_sha: dl_url = u if isinstance(u := e.get("url"), str) and u.casefold().startswith(pfx.casefold()) else f"{pfx}{urllib.parse.quote(str(tag), safe='')}/{urllib.parse.quote(path.name, safe='')}"
+                    else:
+                        dl_url, expected = (asset := github_asset(repo, tag, e["archive"]))["url"], asset["sha256"]
+                        if (cached := _verified_cache_archive(ctx, e["archive"], expected)) is not None:
+                            acquired[e["name"]] = cached
+                            continue
+                else:
+                    _req(expected, f"{e['name']}: direct source requires pinned SHA256")
+                    dl_url = e["url"]
+                acquired[e["name"]] = download_verified(dl_url, path, expected)
             except (ModopsError, OSError, KeyError) as exc:
                 if not inventory_only: raise
                 print(f"[acquire-only] FETCH-FAILED entry={e['name']} kind={kind} reason={type(exc).__name__}: {exc}")
