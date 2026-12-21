@@ -997,6 +997,71 @@ class AblationFailureModeRegressions(unittest.TestCase):
         self.assertEqual({"M777-1": dl / "CoolMod-777-1-0-1700000000.7z", "M777-2": dl / "uuid-blob.7z"}, got)
         self.assertEqual((True, False, False), (notes.exists(), any(c.args[0] == notes for c in hashed.call_args_list), any(modops.md5(notes) in c.args[0] for c in q.call_args_list)))
 
+    def test_prop_caps_lock_shifted_digit_console_guard_and_balanced_keyup(self):
+        import modops_newgame as ng
+        shift = dict(zip("1234567890.", "!@#$%^&*()>"))
+        def device(text, caps): return "".join(shift.get(c, c.upper()) if caps else c for c in text)  # BSWin32KeyboardDevice: CapsLock acts as Shift
+        r = rng("caps-lock-console")
+        cmds = ["coc bleakfallsbarrow01", "prid 8b466438", "player.moveto 8b3271ca"] + [" ".join(word(r, 8, string.ascii_lowercase + string.digits) for _ in range(r.randint(1, 3))) for _ in range(25)]
+        self.assertEqual("COC BLEAKFALLSBARROW)!", device(cmds[0], True))
+        self.assertEqual("PRID *B$^^$#*", device(cmds[1], True))
+        self.assertEqual("PLAYER>MOVETO *B#@&!CA", device(cmds[2], True))
+        with mock.patch.object(wq, "_send_input") as send:  # never reaches SendInput
+            (wq._send_caps_vk(False), wq._send_caps_vk(True))
+        self.assertEqual([(1, 0x14, 0x3A, 0), (1, 0x14, 0x3A, 0x2)], [(inp.type, inp.ki.wVk, inp.ki.wScan, inp.ki.dwFlags) for (inp, _), _k in send.call_args_list])
+        for i, cmd in enumerate(cmds):
+            with self.subTest(seed=SEED, i=i, cmd=cmd):
+                st_ = {"caps": True}
+                def vk(up, st_=st_):
+                    if not up: st_["caps"] = not st_["caps"]  # the toggle flips on key down
+                self.assertTrue(wq.clear_caps_lock(sleep=lambda s: None, lease=False, get_state=lambda st_=st_: int(st_["caps"]), send_vk=vk))
+                self.assertEqual(cmd, device(cmd, st_["caps"]))
+        for state in (0, 0xFFFE, -128):
+            calls, sleeps = [], []
+            with mock.patch.object(wq, "require_desktop_lease") as lease:
+                self.assertFalse(wq.clear_caps_lock(sleep=sleeps.append, get_state=lambda state=state: state, send_vk=calls.append))
+            self.assertEqual(([], [], 0), (calls, sleeps, lease.call_count), state)
+        for state in (1, -127):
+            for after, cleared in ((0, True), (1, False)):
+                log, sleeps, reads = [], [], iter([state, after])
+                with mock.patch.object(wq, "require_desktop_lease", side_effect=lambda name: log.append(("lease", name))):
+                    self.assertEqual(cleared, wq.clear_caps_lock(sleep=sleeps.append, get_state=lambda: next(reads), send_vk=log.append))
+                self.assertEqual(([("lease", "worldqa_caps_lock"), False, True], [0.06, 0.04]), (log, sleeps))
+        def boom(s):
+            if s == 0.06: raise RuntimeError("boom")
+        log = []
+        with self.assertRaisesRegex(RuntimeError, "boom"): wq.clear_caps_lock(sleep=boom, lease=False, get_state=lambda: 1, send_vk=log.append)
+        self.assertEqual([False, True], log)
+        def denied(up):
+            log.append(up)
+            if not up: raise wq.InputNotSent("denied")
+        log = []
+        with self.assertRaises(wq.InputNotSent): wq.clear_caps_lock(sleep=lambda s: None, lease=False, get_state=lambda: 1, send_vk=denied)
+        self.assertEqual([False], log)
+        class Raw:
+            def __init__(self, scan): self._send_scan, self.sent, self.log = scan, 0, []
+            def guard(self): self.log.append("guard")
+            def key(self, code, *_): (self.log.append(code), setattr(self, "sent", self.sent + 1))
+            def _mark_sent(self): self.log.append("mark")
+        real = wq.clear_caps_lock
+        for scan, states, head in ((lambda c, u: None, (1, 0), ["C"]), (wq._send_scan, (1, 0), ["guard", False, True, "mark", "C"]), (wq._send_scan, (1, 1), ["guard", False, True, "mark", "C"]), (wq._send_scan, (0,), ["guard", "C"])):
+            raw, reads = Raw(scan), iter(states)  # (1, 1): readback stays on, yet VK_CAPITAL went out so _mark_sent still runs
+            with mock.patch.object(wq, "clear_caps_lock", side_effect=lambda **k: real(**k, lease=False, get_state=lambda: next(reads), send_vk=raw.log.append)) as clr:  # Raw.key never reaches SendInput
+                wq._type_console_chars(raw, cmds[0], lambda s: None)
+            self.assertEqual((head, len(cmds[0])), (raw.log[:len(head)], raw.sent))
+            self.assertEqual((0, None) if head == ["C"] else (1, raw._mark_sent), (clr.call_count, clr.call_args and clr.call_args.kwargs["on_emit"]))
+        order = []
+        with mock.patch.object(ng.KeySender, "send", lambda self, pid, key: order.append(key)), mock.patch.object(wq, "clear_caps_lock", side_effect=lambda **k: order.append(("caps", k["lease"]))) as clr:
+            ng.type_text(ng.KeySender(lambda pid: None), 1, "prid 8b466438", sleep=(nap := lambda s: None), _ks=ng.KeySender.send)  # _ks = the send in place: stands in for the unpatched method
+            self.assertEqual([("caps", False), *"prid", "space", *"8b466438"], order)
+            self.assertEqual({"sleep": nap, "lease": False}, clr.call_args.kwargs)
+            ng.type_text(ng.KeySender(lambda pid: None), 1, "prid 8b466438", sleep=lambda s: None)  # class-patched send, default _ks: no host CapsLock toggle
+            inst, sent = ng.KeySender(lambda pid: None), []
+            inst.send = lambda pid, key: sent.append(key)
+            ng.type_text(inst, 1, "prid 8b466438", sleep=lambda s: None, _ks=ng.KeySender.send)
+            ng.type_text(SimpleNamespace(send=lambda pid, key: sent.append(key)), 1, "prid 8b466438", sleep=lambda s: None)
+            self.assertEqual((1, 26, 27), (clr.call_count, len(sent), len(order)))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -110,7 +110,8 @@ def start_in_background(ctx, spec, pid, *, sender, saves_dir, evidence_path):
     (thread := (threading.Thread(target=drive_new_game, args=(ctx, spec, pid), kwargs={"sender": sender, "saves_dir": saves_dir, "evidence_path": evidence_path}, name="modops-newgame", daemon=True)), thread.start())
     return thread
 def ini_overrides(): return {"SkyrimPrefs.ini": dict(AP_AUTOSAVE_OFF)}
-def type_text(sender, pid, text, *, sleep=time.sleep):
+def type_text(sender, pid, text, *, sleep=time.sleep, _ks=KeySender.send):
+    if type(sender) is KeySender and getattr(sender.send, "__func__", None) is _ks: __import__("modops_worldqa").clear_caps_lock(sleep=sleep, lease=False)  # CapsLock shifts digits too
     for char in text.lower():
         (key := ("space" if char == " " else "period" if char == "." else char), _must_ng((len(key) == 1 or key in ("space", "period")) and key in SCANCODES, "cannot type: " + repr(char)), sender.send(pid, key), sleep(0.05))
 def console_command(sender, pid, text, *, sleep=time.sleep):

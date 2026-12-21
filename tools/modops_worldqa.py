@@ -92,14 +92,8 @@ def _sidecars(path: Path): return Path(f"{path}{BACKUP_SUFFIX}"), Path(f"{path}{
 def restore_stale(path):
     path = Path(path)
     backup, absent = _sidecars(path)
-    if backup.is_file():
-        path.write_bytes(backup.read_bytes())
-        backup.unlink()
-        return True
-    if absent.is_file():
-        path.unlink(missing_ok=True)
-        absent.unlink()
-        return True
+    if backup.is_file(): return (path.write_bytes(backup.read_bytes()), backup.unlink(), True)[-1]
+    if absent.is_file(): return (path.unlink(missing_ok=True), absent.unlink(), True)[-1]
     return False
 def restore_stale_overrides(profile_dir): return [n for n in PROFILE_INIS + PROFILE_LISTS + ("loadorder.txt", "SkyrimCustom.ini") if restore_stale(Path(profile_dir) / n)]
 class RestoreFailed(OSError): pass
@@ -182,9 +176,7 @@ def ensure_qa_mod(ctx):
     if target.is_dir():
         unexpected = [p for p in target.rglob("*") if p.is_file() and p != dll]
         _must(not unexpected, "unexpected file inside owned QA mod: " + (str(unexpected[0]) if unexpected else ""), QaToolError)
-    if not dll.is_file() or modops.sha256(dll) != tool["dll_sha256"]:
-        dll.parent.mkdir(parents=True, exist_ok=True)
-        _write_atomic(dll, QA_COC_BUILT_DLL.read_bytes())
+    if not dll.is_file() or modops.sha256(dll) != tool["dll_sha256"]: (dll.parent.mkdir(parents=True, exist_ok=True), _write_atomic(dll, QA_COC_BUILT_DLL.read_bytes()))
     return {"mod": COC_MOD, "commit": tool["commit"], "commonlib_commit": tool["commonlib_commit"], "sha256": tool["dll_sha256"], "header": header}
 def ensure_skylink_qa(ctx):
     import modops
@@ -213,9 +205,7 @@ def ensure_skylink_qa(ctx):
         info, header = _skse_header_summary(out / SKYLINK_DLL)
         if info.get("status") != "HEADER_OK" or not info.get("compatible"): return refused(f"{SKYLINK_DLL}: SKSE header does not declare this runtime ({info.get('status')}: {info.get('reason')})")
         for d in (stage, old): shutil.rmtree(d, ignore_errors=True)
-        for rel in files:
-            (stage / rel).parent.mkdir(parents=True, exist_ok=True)
-            (stage / rel).write_bytes((out / rel).read_bytes())
+        for rel in files: ((stage / rel).parent.mkdir(parents=True, exist_ok=True), (stage / rel).write_bytes((out / rel).read_bytes()))
         if target.exists(): os.replace(target, old)
         try: os.replace(stage, target)
         except OSError:
@@ -286,6 +276,20 @@ def _send_input(inp, msg): _must(ctypes.WinDLL("user32", use_last_error=True).Se
 def _send_scan(code, up):
     INPUT, KEYBDINPUT, _ = _input_types()
     _send_input(INPUT(type=1, ki=KEYBDINPUT(0, code & 0x7F, 0x8 | (0x1 if code > 0x7F else 0) | (0x2 if up else 0), 0, 0)), "SendInput scan code failed")
+def _send_caps_vk(up):
+    INPUT, KEYBDINPUT, _ = _input_types()
+    _send_input(INPUT(type=1, ki=KEYBDINPUT(0x14, 0x3A, 0x2 if up else 0, 0, 0)), "SendInput VK_CAPITAL failed")
+def clear_caps_lock(*, sleep=time.sleep, lease=True, get_state=None, send_vk=None, on_emit=None):
+    """Toggle CapsLock off: BSWin32KeyboardDevice treats it as Shift for every scan code, digits included."""
+    if os.name != "nt" and (get_state is None or send_vk is None): return False
+    read = get_state or (lambda: ctypes.WinDLL("user32", use_last_error=True).GetKeyState(0x14))
+    if not (int(read()) & 1): return False
+    if lease: require_desktop_lease("worldqa_caps_lock")
+    (emit := send_vk or _send_caps_vk)(False)
+    try: sleep(0.06)
+    finally: (emit(True), on_emit and on_emit())  # never leave VK_CAPITAL held down once the down event went out
+    sleep(0.04)
+    return not (int(read()) & 1)
 def _send_mouse(dx, dy):
     INPUT, _, MOUSEINPUT = _input_types()
     _send_input(INPUT(type=0, mi=MOUSEINPUT(dx, dy, 0, 0x1, 0, 0)), "SendInput mouse movement failed")
@@ -409,14 +413,13 @@ class InputSender:
             self._emit("worldqa_mouse", lambda: self._send_mouse(dx // steps, dy // steps))
             self._sleep(0.01)
 def _type_console_chars(sender, command, sleep, *, guard_each=False):
-    fast = callable(getattr(type(getattr(sender, "_sender", sender)), "_press", None))
+    fast = callable(getattr(type(raw := getattr(sender, "_sender", sender)), "_press", None))
+    if getattr(raw, "_send_scan", None) is _send_scan: (sender.guard(), clear_caps_lock(sleep=sleep, on_emit=getattr(raw, "_mark_sent", None)))
     for i, char in enumerate(command):
         if guard_each: sender.guard()
         code = "Space" if char == " " else char.upper()
         sender.key(code, 20) if fast else sender.key(code)
-        if i + 1 < len(command):
-            sleep(0.04)
-            sender.guard()
+        if i + 1 < len(command): (sleep(0.04), sender.guard())
 def _record_shot(target, key, raw):
     frame = raw if isinstance(raw, dict) else {"error": "CAPTURE_UNAVAILABLE"}
     target["screenshots"][key] = frame.get("path")
@@ -439,9 +442,7 @@ def resend_coc_from_menu(sender, *, menu_frame=None, capture=None, sleep=None):
     def guard_key(k, wait_s=0.0):
         sender.guard()
         sender.key(k)
-        if wait_s:
-            sleep(wait_s)
-            sender.guard()
+        if wait_s: (sleep(wait_s), sender.guard())
     try:
         sender.guard()
         original, _ = shot("before")
@@ -3030,6 +3031,7 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
         if callable(desk_fn := getattr(st, "desktop_isolation_status", None)) and isinstance(desk := desk_fn(), dict): evidence["desktop"] = desk
         import modops
         managed = require_desktop_lease("worldqa_launch") is not None
+        if os.name == "nt" and subprocess.Popen is _REAL_POPEN: evidence["caps_lock_cleared"] = clear_caps_lock()
         modops.game_launch_claim(ctx)
         mo2 = subprocess.Popen(command, cwd=ctx.mo2, env=game_launch_env())
         if callable(dg := getattr(st, "mo2_dialog_guard", None)) and hasattr(cm := dg(mo2), "__enter__"): _awake.enter_context(cm)
