@@ -542,5 +542,30 @@ class INV22VfsMaterialRankTopologicalSoundness(unittest.TestCase):
                     if component[a] == component[b] or ranks[a] == ranks[b]: continue
                     high, low = (a, b) if ranks[a] < ranks[b] else (b, a)
                     self.assertGreater(ordered.index(high), ordered.index(low), (case, high, low))
+class INV23HeadPartExtraClosureTerminationAndMonotonicity(unittest.TestCase):
+    def test_seeded_directed_graph_extra_part_closure(self):
+        r = random.Random(20261222); separations = redundant = 0
+        for case in range(400):
+            n = 6 + case % 4
+            V = list(range(n))
+            kind = case % 4
+            extra = ({(u, (u + 1) % n) for u in V} if kind == 0 else {(0, 0), (1, 1)} if kind == 1 else {(0, 1), (0, 2), (1, 3), (2, 3)} if kind == 2 else {(0, 1), (3, 4), (6, 7)})
+            E = {(u, v) for u in V for v in V if r.random() < 0.22 and (kind != 3 or u // 3 == v // 3)} | extra
+            S = {case % n}
+            def cl(seed):
+                T = set(seed)
+                for _ in range(n + 1):
+                    N = T | {v for u, v in E if u in T}
+                    if N == T: return T
+                    T = N
+                raise AssertionError("closure failed to terminate")
+            T = cl(S)
+            closed = [{v for i, v in enumerate(V) if mask >> i & 1} for mask in range(1 << n)]
+            closed = [U for U in closed if S <= U and all(u not in U or v in U for u, v in E)]
+            self.assertIn(T, closed); self.assertTrue(all(T <= U for U in closed)); self.assertEqual(T, cl(T))
+            for u, e in E:
+                if u in S: self.assertEqual(T, cl(S | {e})); redundant += 1
+            for w in set(V) - T: U = cl(S | {w}); self.assertTrue(T < U); separations += 1
+        self.assertGreater(redundant, 0); self.assertGreater(separations, 0)
 if __name__ == "__main__":
     unittest.main()

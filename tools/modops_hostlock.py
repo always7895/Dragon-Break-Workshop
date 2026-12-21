@@ -1,4 +1,4 @@
-"""Host lock: one heavy job at a time on this PC (suites, CI, go, game launches)."""
+"""Host lock: one heavy job at a time on this PC (suites, CI, launches)."""
 from __future__ import annotations
 import argparse, ctypes, csv, hashlib, io, json, os, re, secrets, shutil, subprocess, sys, tempfile, time, urllib.error, urllib.parse, urllib.request
 from contextlib import contextmanager, suppress
@@ -30,14 +30,12 @@ def _try_create(path: Path, purpose: str, token: str) -> bool:
     with os.fdopen(fd, "w", encoding="utf-8") as h: json.dump({**owner_record(), "purpose": purpose, "token": token}, h)
     return True
 def _dead_record(path: Path):
-    """The dead owner's record, None for a lock left empty or truncated for 5 s, or False while it may be live."""
     try: age = time.time() - path.stat().st_mtime
     except OSError: return False
     record = _read_record(path)
     return record if (record is None and age > 5) or owner_gone(record) else False
 @contextmanager
 def _guard(path: Path):
-    """A named mutex serialises create and stale takeover, so no third creator lands in the takeover rename gap."""
     if os.name != "nt":  # shortcut: POSIX keeps the rename gap; add fcntl.flock on the lock dir if hosts ever run there
         yield
         return
@@ -160,8 +158,6 @@ def evict_ollama(port, resident, *, http_post=None):  # keep_alive 0 frees VRAM 
     for name in resident: (http_post or _loopback_json)(f"http://127.0.0.1:{int(port)}/api/generate", {"model": name, "keep_alive": 0})
 def vram_floor_ok(free, total, stage_min): return free >= stage_min + max(2 * GIB, int(0.15 * total))
 def handoff_gpu_to_skyrim(port, *, vram_usage=None, stage_min=0, http_get=None, http_post=None, timeout_s=HANDOFF_TIMEOUT_S, clock=time.monotonic, sleep=time.sleep):
-    """Evict every resident Ollama model, then wait for /api/ps == [] and, if any was resident, the VRAM floor.
-    A port nobody listens on means Ollama is not running: nothing is resident. Unrelated desktop VRAM churn is never compared."""
     if not 5.0 <= timeout_s <= 8.0: raise ValueError("HANDOFF_TIMEOUT_OUT_OF_RANGE")
     get, probe, ps_url = http_get or _loopback_json, vram_usage or query_dxgi_vram_usage, f"http://127.0.0.1:{int(port)}/api/ps"
     def listed():
@@ -180,9 +176,6 @@ def handoff_gpu_to_skyrim(port, *, vram_usage=None, stage_min=0, http_get=None, 
         sleep(HANDOFF_POLL_S)
 _HELD = set()  # a Windows mutex is re-entrant for its owner thread, so in-process holders are tracked here
 class GpuLease:
-    """<mo2_root>/modops/gpu_lease.lock behind a named mutex: one GPU holder (LLM or graphics stage) at a time.
-    WAIT_ABANDONED means a holder died mid-stage, so the GPU is dirty: on_abandoned (Ollama eviction) reruns and the
-    stale file goes. Local mutexes are per session, so a file whose owner still lives (runner vs desktop) is kept."""
     def __init__(self, mo2_root, holder, *, mutex_name=GPU_MUTEX, on_abandoned=None):
         self.path, self.holder, self.mutex_name, self._h = Path(mo2_root) / "modops" / "gpu_lease.lock", holder, mutex_name, None
         self.on_abandoned, self.abandoned = on_abandoned, False

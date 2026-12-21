@@ -1,4 +1,4 @@
-"""Shared stdlib-only file, process, lease, and MO2 helpers for ModOps tools."""
+"""Shared file, process, lease, and MO2 helpers for ModOps tools."""
 from __future__ import annotations
 import ctypes, datetime, hashlib, hmac, ipaddress, json, math, os, re, secrets, shutil, socket, stat, struct, subprocess, sys, tempfile, time
 from ctypes import wintypes
@@ -13,10 +13,9 @@ _LEASE_MAX_TTL = 86400
 _LEASE_IO_TIMEOUT = 0.75
 _PRUNE_BARRIER_KEYS = ("DBW_PRUNE_BARRIER_REQUIRED", "DBW_PRUNE_BARRIER_SCRIPT", "DBW_PRUNE_BARRIER_SHA256")
 OWNER_SUFFIX = ".modops-owner.json"
-class DesktopLeaseError(RuntimeError): """Raised when an active DBW desktop lease is incomplete, expired, or revoked."""
+class DesktopLeaseError(RuntimeError): pass
 @contextmanager
 def inherited_temp_dir(parent, prefix):
-    """Stage publishable folders with the parent's DACL, not tempfile's 0o700."""
     parent = Path(parent)
     if not isinstance(prefix, str) or not prefix or "/" in prefix or "\\" in prefix: raise ValueError("invalid inherited temporary directory prefix")
     for _ in range(32):
@@ -42,7 +41,6 @@ def sha256_json(obj) -> str:
     return sha256_bytes(json.dumps(obj, ensure_ascii=False, sort_keys=True).encode("utf-8"))
 _HASH_MEMO: dict = {}
 def hash_file(path: Path, algorithm: str = "sha256") -> str:
-    """Hash file contents in bounded 1 MiB chunks; memoised in-process by (path, size, mtime_ns, inode)."""
     try: key = (os.path.abspath(path), (st := os.stat(path)).st_size, st.st_mtime_ns, st.st_ino, algorithm)
     except OSError: key = None
     if key is not None and (hit := _HASH_MEMO.get(key)): return hit
@@ -55,14 +53,12 @@ def hash_file(path: Path, algorithm: str = "sha256") -> str:
         _HASH_MEMO[key] = h.hexdigest()
     return h.hexdigest()
 def folder_digest(folder: Path, hash_suffixes=None) -> str:
-    """SHA-256 over sorted (relative posix path, content hash or size) rows in folder."""
     base, rows = Path(folder), []
     for path in sorted(base.rglob("*")):
         if path.is_file() and path.name != "meta.ini" and not path.name.startswith(".modops-"):
             (by_content := hash_suffixes is None or path.suffix.casefold() in hash_suffixes, rows.append([path.relative_to(base).as_posix(), hash_file(path) if by_content else path.stat().st_size]))
     return sha256_bytes(json.dumps(rows, ensure_ascii=False).encode("utf-8"))
 def generator_modlist_sha256(path: Path, output_mod: str):
-    """Hash every MO2 modlist row except the generator's own output mod row."""
     path = Path(path)
     if not path.is_file(): return None
     if not isinstance(output_mod, str) or not output_mod: raise ValueError("generator output mod must be named")
@@ -74,7 +70,6 @@ def read_json_or(path: Path, default=None, *, encoding="utf-8-sig"):
     try: return read_json(path, encoding=encoding)
     except (OSError, ValueError): return default
 def atomic_replace_bytes(path: Path, data: bytes, *, make_parents=False, durable=False, suffix=".modops-tmp", replace=None) -> None:
-    """Atomically replace path via an adjacent temp file; durable mode fsyncs and calls replace (default os.replace)."""
     path = Path(path)
     if make_parents: path.parent.mkdir(parents=True, exist_ok=True)
     if durable:
@@ -116,7 +111,6 @@ def enabled_mods(profile_dir) -> list[str]:
 def active_plugins_list(profile_dir) -> list[str]:
     return [line[1:].strip() for line in _profile_lines(profile_dir, "plugins.txt", ("*",))]
 def enable_plugin_lines(profile_dir, names, drop=()) -> list[str]:
-    """Drop `drop` rows, then activate `names` in plugins.txt (a bare row turns *) and loadorder.txt; return names newly active."""
     key, gone, fresh = lambda ln: ln.lstrip("*").strip().casefold(), {d.casefold() for d in drop}, []
     for fn, pfx in (("plugins.txt", "*"), ("loadorder.txt", "")):
         (path := Path(profile_dir) / fn, rows := [ln for ln in (path.read_text(encoding='utf-8-sig').splitlines() if path.is_file() else []) if key(ln) not in gone])
@@ -233,7 +227,6 @@ def _lease_session_active(session_id: int) -> bool:
         return ctypes.cast(data, ctypes.POINTER(ctypes.c_int)).contents.value == 0
     finally: free(data)
 def require_desktop_lease(context: str = "") -> dict | None:
-    """Verify active DBW_LEASE_* env vars if present; inert no-op when all are unset."""
     env = {key: os.environ.get(key, "").strip() for key in _LEASE_ENV_KEYS}
     if not any(key in os.environ for key in _LEASE_ENV_KEYS): return None
     _req(all(env.values()), f"DESKTOP_LEASE_LOST:{context}: incomplete DBW_LEASE_* environment")
@@ -266,7 +259,6 @@ def require_desktop_lease(context: str = "") -> dict | None:
         return dict(state)
     except Exception as exc: raise DesktopLeaseError(f"DESKTOP_LEASE_LOST:{context}: {exc}") from exc
 def direct_backup_manifests(backup_dir: Path) -> dict[str, str]:
-    """Return sorted {name: manifest_sha256_or_empty} for direct snapshot-/saves- dirs."""
     if not backup_dir.is_dir(): return {}
     return {
         e.name: hash_file(e / "manifest.json") if (e / "manifest.json").is_file() else ""
@@ -278,7 +270,6 @@ def backup_directory_identity(backup: Path) -> dict:
     if not stat.S_ISDIR(info.st_mode) or info.st_ino <= 0 or getattr(info, "st_file_attributes", 0) & 0x400: raise RuntimeError(f"Backup does not have a stable directory identity: {backup}")
     return {"device": info.st_dev, "file_id": info.st_ino, "birth_ns": getattr(info, "st_birthtime_ns", None)}
 def backup_completion_identity(backup: Path) -> dict:
-    """Bind a completed direct backup to its directory and manifest bytes."""
     (before := backup_directory_identity(backup), digest := hash_file(_no_reparse_file(backup / 'manifest.json')))
     if before != backup_directory_identity(backup): raise RuntimeError(f"Backup changed while recording completion: {backup}")
     return {**before, "manifest_sha256": digest}
@@ -290,7 +281,6 @@ def pre_prune_barrier_script() -> bytes | None:
     if sha256_bytes(script) != digest.lower(): raise RuntimeError("Pre-prune barrier script SHA-256 mismatch")
     return script
 def run_pre_prune_barrier(ctx, *, script_bytes: bytes, keep_mod_names, keep_archive_names, archives: bool, direct_backups: dict[str, str], victims: dict[str, list[str]]) -> dict:
-    """Run the pinned preservation script before any deletion."""
     require_desktop_lease("prune_pre_barrier")
     def write_sync(p: Path, raw: bytes) -> None:
         with p.open("xb") as out:
@@ -338,10 +328,8 @@ def process_start(pid):
     except FileNotFoundError: return None
     except (OSError, ValueError, IndexError): return "unknown"
 def owner_record():
-    """Owner record of this process for a folder a later run must not touch while it lives."""
     return {"pid": os.getpid(), "start": process_start(os.getpid())}
 def owner_gone(record):
-    """True when the process of an owner record is gone or reused."""
     if not isinstance(record, dict): return False
     current = process_start(record.get("pid"))
     if current is None: return True
@@ -349,12 +337,10 @@ def owner_gone(record):
     return current != record.get("start")
 @contextmanager
 def aside_owner(target):
-    """Mark target's aside folders as owned by this process during replacement."""
     (target := Path(target), marker := target.with_name(target.name + OWNER_SUFFIX), marker.parent.mkdir(parents=True, exist_ok=True), marker.write_text(json.dumps(owner_record()), encoding='utf-8'))
     try: yield marker
     finally: marker.unlink(missing_ok=True)
 def xedit_skip_developer_message(settings=None, today=None):
-    """Mark xEdit's developer message dialog as shown today so headless runs do not block."""
     local = os.environ.get("LOCALAPPDATA", "")
     if not (settings or local): return
     (path := Path(settings or Path(local) / 'Skyrim Special Edition' / 'Plugins.sseviewsettings'), serial := ((today or datetime.date.today()) - datetime.date(1899, 12, 30)).days)

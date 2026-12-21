@@ -8,7 +8,6 @@ from modops_shared import atomic_replace_bytes, hash_file, inherited_temp_dir, r
 def _shim(name): return __import__(name)  # Late-bound seams: shims own the names tests patch, so the engine resolves them through the shim module at call time.
 def is_link(path): return (p := Path(path)).is_symlink() or getattr(p, "is_junction", lambda: False)()
 def long_path(path):
-    """Windows extended-length form (\\\\?\\) for absolute paths longer than 240 characters."""
     s = os.path.abspath(path)
     if os.name != "nt" or len(s) <= 240 or s.startswith("\\\\?\\"): return s
     return "\\\\?\\UNC\\" + s[2:] if s.startswith("\\\\") else "\\\\?\\" + s
@@ -314,7 +313,6 @@ def decompress_record(body, max_size=128 << 20):
     if not z.eof or z.unused_data or len(inflated) != declared: raise PluginError(f"compressed record length mismatch declared={declared} actual={len(inflated)}")
     return inflated
 def _record_body(f, pos, end, flags):
-    """Record payload at pos (stream), inflated when compressed; None when it does not inflate."""
     f.seek(pos + 24)
     body = f.read(end - pos - 24)
     if not flags & COMPRESSED: return body
@@ -645,7 +643,7 @@ def npc_records(path, wanted=None):
     return rows
 def npc_face_records(path): return {k: v["face"] for k, v in npc_records(path).items()}
 class HeadTables:
-    def __init__(self, plugins, order=()): self.plugins, self.rank, self.race_rank, self.type_rank, self._loaded, self.types, self.defined, self.races = plugins, {n: i for i, n in enumerate(order)}, {}, {}, set(), {}, set(), {}
+    def __init__(self, plugins, order=()): self.plugins, self.rank, self.race_rank, self.type_rank, self._loaded, self.types, self.defined, self.races, self.extras, self.extra_rank = plugins, {n: i for i, n in enumerate(order)}, {}, {}, set(), {}, set(), {}, {}, {}
     def _load(self, origin):
         if origin in self._loaded or (path := self.plugins.get(origin)) is None: return self._loaded.add(origin)
         self._loaded.add(origin)
@@ -657,6 +655,8 @@ class HeadTables:
                     self.defined.add(key)
                     for sub, payload in subs:
                         if sub == b"PNAM" and len(payload) == 4 and rank >= self.type_rank.get(key, -1): self.types[key], self.type_rank[key] = struct.unpack("<I", payload)[0], rank
+                    ex = tuple(_ref(names, f) for sub, payload in subs if sub == b"HNAM" and len(payload) == 4 and (f := struct.unpack("<I", payload)[0]))
+                    if rank >= self.extra_rank.get(key, -1): self.extras[key], self.extra_rank[key] = ex, rank  # an override without HNAM clears them
                 elif tag == b"RACE":
                     heads, inhead, sex = {0: [], 1: []}, False, None
                     for sub, payload in subs:
@@ -667,6 +667,7 @@ class HeadTables:
         except (OSError, ValueError, struct.error): return
     def exists(self, ref): return (self._load(ref.split(":", 1)[0]), ref in self.defined)[1]
     def head_type(self, ref): return (self._load(ref.split(":", 1)[0]), self.types.get(ref))[1]
+    def extra_parts(self, ref): return (self._load(ref.split(":", 1)[0]), self.extras.get(ref, ()))[1]
     def race_defaults(self, race, female): return (self._load(race.split(":", 1)[0]), self.races.get(race, {}).get(1 if female else 0, []))[1] if race else []
     def effective_parts(self, row):
         parts = {p.decode("latin-1") for t, p in row["face"] if t == b"PNAM"}
@@ -675,8 +676,11 @@ class HeadTables:
             if (k := self.head_type(d)) is not None and k not in have:
                 parts.add(d)
                 have.add(k)
+        todo = list(parts)  # the engine attaches HDPT.HNAM extra parts transitively; the set stops cycles
+        while todo: todo.extend(e for e in self.extra_parts(todo.pop()) if e not in parts and not parts.add(e))
         return parts
 def face_diff(a, b, tables):
+    for s in [x for r in (a, b) for x in ([r["rnam"]] if r["rnam"] else []) + [p.decode("latin-1") for t, p in r["face"] if t == b"PNAM"]]: tables._load(s.split(":", 1)[0])
     diff = ({"RNAM"} if a["rnam"] != b["rnam"] else set()) | ({"PNAM"} if tables.effective_parts(a) != tables.effective_parts(b) else set())
     def group(row):
         fields, layers = {}, []
@@ -2030,7 +2034,6 @@ def scan_loose(folder):
             elif e.is_file(follow_symlinks=False): out[(prefix + e.name).casefold()] = base / e.name
     return out
 def stage_hash(tool_ver, config_hash, winners, upstream=()):  # Merkle stage DAG hashes, PEX string tables and PE exports.
-    """Merkle node H(v) over tool version, config hash, the resolved winner slice (key, source, tier, size, mtime) and upstream hashes."""
     rows = []
     for key in sorted(winners):
         try: st = os.stat(long_path((w := winners[key])["path"]))
@@ -2038,7 +2041,6 @@ def stage_hash(tool_ver, config_hash, winners, upstream=()):  # Merkle stage DAG
         rows.append([key, w["source"], w["tier"], st and st.st_size, st and st.st_mtime_ns])
     return sha256_json([str(tool_ver), str(config_hash), rows, sorted(upstream)])
 def dag_hashes(stages):
-    """{stage: H} for {stage: (tool_ver, config_hash, winners, upstream stage names)}; a cycle raises ValueError."""
     out, busy = {}, set()
     def visit(name):
         if name not in out:
@@ -2051,7 +2053,6 @@ def dag_hashes(stages):
     return out
 def should_skip_stage(receipt, node_hash): return isinstance(receipt, dict) and receipt.get("status") == "DONE" and receipt.get("node_hash") == node_hash
 def pex_strings(data):
-    """String table of a compiled Skyrim Papyrus .pex (big-endian, magic FA57C0DE)."""
     if len(data) < 16 or data[:4] != b"\xfa\x57\xc0\xde": raise ValueError("not a Skyrim PEX file")
     pos = 16
     def wstring():

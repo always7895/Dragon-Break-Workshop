@@ -205,6 +205,22 @@ class QualityVfsRank(FakeMO2, unittest.TestCase):
         self.assertTrue(out.index("D 1K") < out.index("C 8K") < out.index("E 1K"), out)  # A<->B cycle drops one edge, D/E rules survive
         self.assertEqual(sorted(["X 4K", "Y 1K"]), sorted(modops.sort_mods([e("X 4K", requires=["Y 1K"]), e("Y 1K", requires=["X 4K"])])))  # hard cycle
 
+    def test_translation_overlays_outrank_english_4k_bases(self):
+        import modops
+        e, r = self.entry, sort.quality_vfs_rank
+        fl = "zz - FastLean V8 Unified Taiwan CHT Overlay"
+        cht = "CHT - Final Translation Patch"
+        lsc = "Lore-Friendly Load Screen Compendium 2.1 - 16-9 4K"
+        self.assertEqual(0, r(fl, {"name": fl, "kind": "translation"}))
+        self.assertEqual((0, 4), (r("Some Mod", {"category": "Translation"}), r("UI - Traditional Chinese", {"category": "Translation", "requires": ["UI"]})))
+        self.assertEqual(4, r("Some Mod", {"name": "Some Mod"}))
+        self.assertEqual((3, 5), (r("Some 4K Mod"), r("Some 2K Mod")))
+        tr = lambda n: e(n, kind="translation")
+        got = modops.sort_mods([e(lsc), tr(fl), tr(cht)])
+        self.assertEqual([fl, cht, lsc], got)
+        got = modops.sort_mods([e("Some 2K Mod"), e("Some 4K Mod")])
+        self.assertEqual(["Some 4K Mod", "Some 2K Mod"], got)
+
     def test_detect_updates_covers_every_pinned_core_tool(self):
         import modops
         rows = [r for r in modops.detect_updates(self.ctx, [], github_lookup=lambda r: "v999") if r["source"] == "tool"]

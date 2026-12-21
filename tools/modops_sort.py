@@ -1,4 +1,4 @@
-"""Deterministic topological MO2 load ordering with the Python standard library."""
+"""Deterministic topological MO2 load ordering."""
 import json, re, struct, time, zlib
 from pathlib import Path
 _PLUGIN_EXTS, _SHAPE_CACHE = (".esp", ".esm", ".esl"), {}
@@ -33,7 +33,7 @@ def _promotion_shape(path):
         if ends: raise ValueError("unclosed group")
         return masters, header["flags"], result
     shape = _open_plugin(p, walk)
-    if time.time_ns() - st.st_mtime_ns > 2_000_000_000:  # a file still being written may change within the mtime tick
+    if time.time_ns() - st.st_mtime_ns > 2_000_000_000:
         if len(_SHAPE_CACHE) >= 2048: _SHAPE_CACHE.clear()
         _SHAPE_CACHE[key] = shape
     return shape
@@ -95,10 +95,11 @@ def topological(nodes, predecessors, rank=None):
         for req in dep.values(): req.discard(picked)
     return ordered
 _RES = lambda alt: rf"(?<![a-z0-9])(?:{alt})(?![a-z0-9])"
-def quality_vfs_rank(name, entry=None, root=None):  # 0 wins shared .dds/.nif
+def quality_vfs_rank(name, entry=None, root=None):
     try: pbr = root is not None and any(c.name.casefold() == "pbrnifpatcher" and c.is_dir() for c in Path(root).iterdir())
     except OSError: pbr = False
     f = lambda pat: re.search(pat, str(name), re.I)
+    if entry_category(d := {**(entry or {}), "name": name}) == "Translation" and not any(d.get(k) for k in ("requires", "patch_for", "dependencies", "after", "before")): return 0
     if f(r"^(?:vanilla|smim) pbr\b"): return 1
     if pbr or f(r"\b(?:true\s*pbr|pbr(?:ed)?)\b"): return 0
     if f(r"\bcomplex\s+(?:materials?|parallax)\b"): return 2

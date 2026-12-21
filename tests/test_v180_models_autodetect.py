@@ -376,8 +376,8 @@ class ExecutorAutoStartTests(CliTemp):
         blocking.assert_not_called()
         opts = popen.call_args.kwargs
         self.assertEqual((models.subprocess.DEVNULL,) * 3 + (True,), (opts["stdin"], opts["stdout"], opts["stderr"], opts["close_fds"]))
-        detached = getattr(models.subprocess, "DETACHED_PROCESS", 0) | getattr(models.subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-        self.assertEqual(detached, opts["creationflags"] & detached)
+        hidden = models.NO_WINDOW | getattr(models.subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        self.assertEqual((hidden, 0), (opts["creationflags"] & hidden, opts["creationflags"] & getattr(models.subprocess, "DETACHED_PROCESS", 0)))
 
 
 class BasaltResumeTests(unittest.TestCase):

@@ -1130,7 +1130,7 @@ def ensure_executor_server(target="basalt", *, env=None, launcher_roots=None, po
         return {"ok": True, "id": target, "url": spec["url"], "model": spec["model"], "started": started} if up else None
     if (r := ready(False)): return r
     if isinstance(argv := _launch_argv(target, spec["port"], env, launcher_roots), dict): return argv
-    nul, flags = subprocess.DEVNULL, NO_WINDOW | getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    nul, flags = subprocess.DEVNULL, NO_WINDOW | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
     with contextlib.suppress(Exception): (spawner or (lambda a: subprocess.Popen(a, stdin=nul, stdout=nul, stderr=nul, close_fds=True, env=_safe_environment(), creationflags=flags)))(argv)
     deadline = time.monotonic() + float(timeout)
     while not (r := ready(True)) and time.monotonic() < deadline: sleep(0.5)

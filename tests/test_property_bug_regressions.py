@@ -1382,5 +1382,33 @@ class TestWaveW9bHolisticAndRenewalArbitration(FakeMO2, unittest.TestCase):
                     self.assertEqual(hit, "CS_PHYSICAL_SKY_WEATHER_CONFLICT" in self.holistic(d)["graphics"]["missing"])
 
 
+class HeadPartExtrasAndSpawnFlagTests(unittest.TestCase):
+    def test_hnam_extra_parts_expand_transitively_cycle_safe_and_follow_the_winning_override(self):
+        r = rng("hnam")
+        for i in range(8):
+            P, E1, E2, C1, C2, Q = r.sample(range(0x800, 0xFFFFFF), 6)
+            hd = lambda fid, *h: record("HDPT", fid, [sub("PNAM", struct.pack("<I", r.randrange(5)))] + [sub("HNAM", struct.pack("<I", x)) for x in h])
+            ref, row = (lambda f: f"base.esp:{f:06x}"), (lambda *f: {"face": tuple((b"PNAM", f"base.esp:{x:06x}".encode()) for x in f), "rnam": None, "female": False})
+            with self.subTest(seed=SEED, i=i), tempfile.TemporaryDirectory() as d:
+                (base := Path(d) / "base.esp").write_bytes(plugin_bytes([group("HDPT", hd(P, E1, 0) + hd(E1, E2) + hd(E2) + hd(C1, C2) + hd(C2, C1) + hd(Q))]))
+                (over := Path(d) / "over.esp").write_bytes(plugin_bytes([group("HDPT", hd(P))], masters=("base.esp",)))
+                t = vfs.HeadTables({"base.esp": base}, ["base.esp"])
+                self.assertEqual(set(), vfs.face_diff(row(P), row(P, E1, E2), t))  # E3DemoTowerBandit: canonical PNAM without redundant HNAM children
+                self.assertEqual({ref(C1), ref(C2)}, t.effective_parts(row(C1)))
+                self.assertEqual({"PNAM"}, vfs.face_diff(row(P), row(P, Q), t))  # an unreachable part is still a real diff
+                (add := Path(d) / "add.esp").write_bytes(plugin_bytes([group("HDPT", hd(P, 0x01000000 | Q))], masters=("base.esp",)))
+                b_add = {"face": ((b"PNAM", f"base.esp:{P:06x}".encode()), (b"PNAM", f"add.esp:{Q:06x}".encode())), "rnam": None, "female": False}
+                for x, y in ((row(P), b_add), (b_add, row(P))): self.assertEqual(set(), vfs.face_diff(x, y, vfs.HeadTables({"base.esp": base, "add.esp": add}, ["base.esp", "add.esp"])))
+                t2 = vfs.HeadTables({"base.esp": base, "over.esp": over}, ["base.esp", "over.esp"])
+                (t2._load("base.esp"), t2._load("over.esp"), self.assertEqual({ref(P)}, t2.effective_parts(row(P))))
+    def test_executor_spawn_flags_are_accepted_by_create_process(self):
+        argv, real, seen = (["cmd.exe", "/c", "exit", "0"] if os.name == "nt" else [sys.executable, "-B", "-c", ""]), models.subprocess.Popen, []
+        spy = lambda *a, **k: seen.append((real(*a, **k), k.get("creationflags", 0))) or seen[-1][0]
+        with mock.patch.object(models, "_launch_argv", return_value=argv), mock.patch.object(models.subprocess, "Popen", spy):
+            self.assertFalse(models.ensure_executor_server("basalt", port_probe=lambda p: False, timeout=0.01, sleep=lambda s: None)["ok"])
+        self.assertEqual(1, len(seen))  # DETACHED_PROCESS ignores CREATE_NO_WINDOW on Win32
+        self.assertEqual((0, False), (seen[0][0].wait(timeout=5), seen[0][1] & 0x08000008 == 0x08000008))
+
+
 if __name__ == "__main__":
     unittest.main()
