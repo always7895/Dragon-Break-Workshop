@@ -1,16 +1,16 @@
 """Executable counterexample and invariant suite (CE-1..CE-10 / INV-1..INV-9)."""
 from __future__ import annotations
 
-import ast, configparser, contextlib, errno, hashlib, importlib, inspect, io, json, os, re
+import argparse, ast, configparser, contextlib, errno, hashlib, importlib, inspect, io, json, os, re
 from pathlib import Path
-import random, subprocess, sys, tempfile, tokenize, unicodedata, unittest
+import random, shlex, subprocess, sys, tempfile, tokenize, unicodedata, unittest
 from unittest import mock
 
 _TESTS_DIR = Path(__file__).resolve().parent
 if str(_TESTS_DIR) not in sys.path:
     sys.path.insert(0, str(_TESTS_DIR))
 
-from fixture import FakeMO2, ROOT
+from fixture import FakeMO2, ROOT, modops
 import modops_combat_qa as combat_qa
 import modops_mcm as mcm
 import modops_models as models
@@ -38,6 +38,26 @@ def audit_markdown_hygiene(text: str) -> list[str]:
 _PRIVATE_PATH = re.compile(r"(?i)[a-z]:[\\/]{1,2}users[\\/]{1,2}(?!public\b|<|%|\*)[a-z0-9._-]+|(?<![a-z0-9_:])/(?:users|home)/(?!shared/|public/|<|\*)[a-z0-9._-]+/")
 # shortcut: user-path hits in files outside this suite's owner, keyed by path with a count ceiling; drop each entry once its file is scrubbed
 _PRIVATE_PATH_BASELINE = {"tests/test_cht_v140_engine.py": 1, "tests/test_fresh_bootstrap.py": 6, "tests/test_m2_swap_preflight.py": 6, "tests/test_m3_network_nexus.py": 1, "tests/test_property_invariants.py": 6}
+
+def stale_doc_commands(text: str) -> list[str]:
+    """Documented modops.py commands the real parser rejects, plus any --promote without --size (it would silently promote 2000)."""
+    class Parsed(BaseException): pass
+    real, bad = argparse.ArgumentParser.parse_known_args, []
+    def parse_only(parser, *a, **kw):  # stop before dispatch: at the top parser, or at the one run_models_command builds
+        ns, extra = real(parser, *a, **kw)
+        if parser.prog == "modops.py models" or parser._subparsers and ns.command != "models":
+            raise Parsed(bool(extra) or bool(getattr(ns, "promote", False)) and ns.size is None)
+        return ns, extra
+    for cmd in re.findall(r"modops\.py[ \t]+([^\n`#|]+)", re.sub(r"<[^<>\n]+>", "X", text)):
+        with mock.patch.object(argparse.ArgumentParser, "parse_known_args", parse_only), contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            try: failed = modops.main(shlex.split(cmd)) is not cmd  # parse_only never ran: always a failure
+            except Parsed as done: failed = done.args[0]
+            except SystemExit as done: failed = done.code != 0  # --help exits 0
+        if failed: bad.append(cmd.strip())
+    return bad
+
+def stale_doc_paths(text: str) -> list[str]:
+    return [p for p in re.findall(r"(?<![\w./\\<>-])(?:tools|config|tests|docs)/[\w./-]*\w", text) if p != "config/local-settings.json" and not (ROOT / p).exists()]
 
 def _write_lf(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -548,7 +568,24 @@ class HostDiscoveryPinAndAuditCounterexamples(unittest.TestCase):
         mds = [p for d in (ROOT, ROOT / "docs", ROOT / "tools" / "qa_coc") for p in sorted(d.glob("*.md"))]
         self.assertTrue(mds)
         self.assertEqual({}, {p.relative_to(ROOT).as_posix(): bad for p in mds if (bad := audit_markdown_hygiene(p.read_bytes().decode("utf-8")))})
-        entries = json.loads((ROOT / "config" / "modlist-catalog.json").read_text(encoding="utf-8"))["entries"]
+        docs = {t: s for t, s in texts.items() if t.endswith(".md")}
+        self.assertEqual({"AGENTS.md", "README.md", "docs/MODELS.md", "docs/SCALE-4000-GUIDE.md", "tools/qa_coc/README.md"}, set(docs))
+        self.assertLessEqual((ROOT / "AGENTS.md").stat().st_size, 600)
+        good, wrong = "modops.py go --profile X --size 1500", ["go --profile X --nope", "bogus", "tier-expand --promote --execute", "models --nope"]
+        self.assertEqual(wrong, stale_doc_commands("\n".join([good, "`modops.py models --help`", *(f"modops.py {w}" for w in wrong)])))
+        self.assertEqual(["tools/gone.py"], stale_doc_paths("`tools/gone.py`, `tools/modops.py` and `config/local-settings.json`."))
+        self.assertEqual({}, {t: bad for t, s in docs.items() if (bad := stale_doc_commands(s) + stale_doc_paths(s))})
+        load, readme = (lambda name: json.loads((ROOT / "config" / name).read_text(encoding="utf-8"))), docs["README.md"]
+        self.assertTrue(buttons := re.findall(r"click \*\*([^*]+)\*\*", readme))
+        self.assertEqual([], [b for b in buttons if f'"{b}"' not in texts["tools/launcher/UI.cs"]])
+        presets, rows = load("mcm-presets.json"), re.findall(r"(?m)^\| (.+?) \| (.+?) \| (\d+) \|$", readme.split("## Controls", 1)[1].split("\n## ", 1)[0])
+        self.assertEqual([(r["feature"], r["label"], str(presets[r["preset"]][r["section"]][r["key"]])) for r in load("hotkey-defaults.json")["assignments"]], rows)
+        self.assertEqual(load("tier-expansion.json")["verified_tiers"], [int(n) for n in re.findall(r"\d+", re.search(r"Live-verified tiers: ([\d, ]+)\.", readme)[1])])
+        self.assertIn(f"upstream commit `{wq.QA_COC_UPSTREAM_COMMIT}`", docs["tools/qa_coc/README.md"])
+        with tempfile.TemporaryDirectory() as tmp:  # the update scan keys Nexus tools "nexus/<modid>"; a renamed label must still match
+            _write_lf(Path(tmp) / "modops/tool-updates.json", json.dumps({"updates": [{"name": "old label", "repo": "nexus/30379", "available": "9.9"}]}))
+            self.assertEqual({"skse": "9.9"}, {r["id"]: r["available"] for r in modops.tool_engine.tool_registry_status(mock.Mock(mo2=tmp)) if r["available"]})
+        entries = load("modlist-catalog.json")["entries"]
         self.assertEqual([], [(e.get("name"), f) for e in entries for f in ("requires", "patch_for") if f in e and not (isinstance(e[f], list) and all(isinstance(x, str) and x for x in e[f]))])
         def junction_without_create(tree):
             return [n.lineno for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "object" and len(n.args) > 1

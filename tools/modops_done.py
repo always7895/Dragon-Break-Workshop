@@ -15,7 +15,7 @@ ALLOWLIST_FILES = ("config/log-gate-allowlists.json", "config/texture-qa-allowli
 OPTIONAL_ALLOWLIST_FILES = ("config/final-english-allowlist.json", "config/quick-auto-clean.json")
 BODY_STATUSES, OWNERSHIP_REPORT, AUTOGEN_REPORT = ("CURRENT", "GENERATED"), "modops-generator-ownership.json", "modops-autogen.json"
 EASYNPC_OK, SKSE_OK = ("CURRENT", "DISABLED"), ("LOADED", "HEADER_OK", "NON_PLUGIN")
-EASYNPC_WARN = {"REJECTED": "the same plugin set failed before and is not retried; change the plugin set (add, remove or update a mod) to allow a new EasyNPC run, or fix the cause named above", "TOOL_MISSING": "EasyNPC is not installed, so its output stays disabled; install EasyNPC to generate it",}
+EASYNPC_WARN = {"REJECTED": "this plugin set failed before; change the plugin set or fix the cause named above to allow a new run", "TOOL_MISSING": "its output stays disabled; install EasyNPC to generate it"}
 CRITICAL_ROWS, STALE, SLACK = ("generators", "loot", "skse_dlls", "refcount", "masters", "purple"), "STALE", 2.0
 class _Unreadable:
     def __init__(self, error): self.error = error
@@ -151,15 +151,15 @@ def _check_generators(run: _Run):
     auto, bad = _fresh_read(run, "generators", crit, AUTOGEN_REPORT, anchor="pipeline")
     if bad: return bad
     if auto.get("error"): return _row("generators", crit, NOT_DONE, AUTOGEN_REPORT, "EasyNPC FAILED: " + str(auto["error"]))
+    enabled = (_catalogue(run.ctx).get("easynpc_generation") or {}).get("enabled")
     if (easynpc := auto.get("easynpc")) is None:
-        return _row('generators', crit, MISSING, AUTOGEN_REPORT, 'easynpc missing although enabled') if (_catalogue(run.ctx).get('easynpc_generation') or {}).get('enabled') else _row('generators', crit, DONE, OWNERSHIP_REPORT, 'ownership PASS; EasyNPC not enabled')
+        return _row("generators", crit, MISSING, AUTOGEN_REPORT, "easynpc missing although enabled") if enabled else _row("generators", crit, DONE, OWNERSHIP_REPORT, "ownership PASS; EasyNPC not enabled")
     status = easynpc.get("status") if isinstance(easynpc, dict) else easynpc
     why = (easynpc.get("error") or easynpc.get("reason") or easynpc.get("note")) if isinstance(easynpc, dict) else None
-    if status in EASYNPC_WARN:
-        row = _row("generators", crit, DONE, AUTOGEN_REPORT, f"ownership PASS; EasyNPC {status} (output disabled, not blocking)")
-        row["warning"] = f"EasyNPC {status}" + (f": {why}" if why else "") + "; " + EASYNPC_WARN[status]
-        return row
-    return _row('generators', crit, NOT_DONE, AUTOGEN_REPORT, f'EasyNPC {status}' + (f': {why}' if why else '')) if status not in EASYNPC_OK else _row('generators', crit, DONE, AUTOGEN_REPORT, f'ownership PASS; EasyNPC {status}')
+    detail, warn = f"EasyNPC {status}" + (f": {why}" if why else ""), EASYNPC_WARN.get(status)
+    if status not in EASYNPC_OK and (not warn or (status == "TOOL_MISSING" and enabled)): return _row("generators", crit, NOT_DONE, AUTOGEN_REPORT, detail)
+    row = _row("generators", crit, DONE, AUTOGEN_REPORT, f"ownership PASS; EasyNPC {status}" + (" (output disabled, not blocking)" if warn else ""))
+    return {**row, "warning": f"{detail}; {warn}"} if warn else row
 def _check_skse_dlls(run: _Run):
     crit, ev = "every enabled SKSE DLL loaded or its header declares the installed runtime", "modops-skse-scan.json"
     data, bad = _fresh_read(run, "skse_dlls", crit, ev, anchor="pipeline")

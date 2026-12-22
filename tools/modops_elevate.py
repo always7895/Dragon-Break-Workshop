@@ -82,6 +82,8 @@ def pagefile_plan(entries, ram_mb, free_mb, drive="C:"):
     cur = next((z for r, z in zip(rows, sizes) if r[:2].casefold() == drive.casefold()), [0, 0])
     if free_mb + cur[1] - top < DISK_RESERVE_MB: return "SETTLED", None
     return "MISSING", [r for r in rows if r[:2].casefold() != drive.casefold()] + [f"{drive}\\pagefile.sys {max(init, cur[0])} {max(top, cur[1])}"]
+def pagefile_warning(state):  # SETTLED: nothing was changed, so it is never a pass
+    return f"RAM + pagefile is below {FLOOR_MB // 1024} GB and the system drive lacks the free space to raise it" if state.get("pagefile") == "SETTLED" else None
 def under_test_runner(): return "unittest" in sys.modules or "pytest" in sys.modules or bool(os.environ.get("PYTEST_CURRENT_TEST"))
 def _env_on(name, off=("", "0", "false", "no")): return str(os.environ.get(name, "")).casefold() not in off
 def is_admin():
@@ -132,12 +134,10 @@ class NativeHost:
         if last is None: last = _read_json(Path(self.b.project_root) / ".bootstrap" / "elevation-receipt.json")
         return exclusion_state([] if out.returncode else out.stdout.split("\n"), roots, last)
     def pagefile_plan(self):
-        class MS(ctypes.Structure): _fields_ = [("n", ctypes.c_ulong), ("load", ctypes.c_ulong)] + [(f"q{i}", ctypes.c_ulonglong) for i in range(7)]
-        ms, k, drive = MS(n=ctypes.sizeof(MS)), ctypes.WinDLL("kernel32"), os.environ.get("SystemDrive") or "C:"
-        k.GlobalMemoryStatusEx.argtypes, k.GlobalMemoryStatusEx.restype = [ctypes.POINTER(MS)], ctypes.c_int
+        ms, drive = __import__("modops_hardware").memory_status(), os.environ.get("SystemDrive") or "C:"
         rows = _reg("LOCAL_MACHINE", r"SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management", "PagingFiles")
-        if not k.GlobalMemoryStatusEx(ctypes.byref(ms)): return "UNVERIFIED", None
-        return pagefile_plan([rows] if isinstance(rows, str) else rows, ms.q0 // 2**20, shutil.disk_usage(drive + "\\").free // 2**20, drive)
+        if not ms: return "UNVERIFIED", None
+        return pagefile_plan([rows] if isinstance(rows, str) else rows, ms.total_phys // 2**20, shutil.disk_usage(drive + "\\").free // 2**20, drive)
     def pagefile(self): return self.pagefile_plan()[0]
     def bethesda_registry(self):  # B-1: HKLM Installed Path must name this game; a never-launched game has none
         return _ok(isinstance(v := _reg("LOCAL_MACHINE", BETHESDA_KEY, "Installed Path"), str) and _fold(v) == _fold(self.b.game_root))
@@ -332,6 +332,6 @@ def main(argv=None):
     if a[0] == "--rollback":
         rb = Path((_read_json(proj / ".bootstrap" / "elevation-receipt.json") or {}).get("rollback_file") or "")
         return launch_elevated(PS1, rb.with_name("task.json"), _sha256(rb), rollback=True) if rb.is_file() else 20
-    print(json.dumps({"state": (state := probe(b)), "plan": (plan := plan_actions(state)), "uac_prompts": prompt_count(plan)}, indent=2))
+    print(json.dumps({"state": (state := probe(b)), "plan": (plan := plan_actions(state)), "uac_prompts": prompt_count(plan), "warning": pagefile_warning(state)}, indent=2))
     return run(b)["exit_code"] if a[0] == "--apply" else 0
 if __name__ == "__main__": sys.exit(main())

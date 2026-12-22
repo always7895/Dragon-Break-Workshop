@@ -2,14 +2,12 @@
 import collections, contextlib, hashlib, io, tempfile, unittest
 from pathlib import Path
 from unittest import mock
-from fixture import modops
+from fixture import modops, put
 import modops_owner_click as owner
 
 class OwnerClickListSmoke(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name)
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.cache, self.downloads = self.root / "cache", self.root / "downloads"
         self.cache.mkdir()
         self.downloads.mkdir()
@@ -47,8 +45,7 @@ class OwnerClickListSmoke(unittest.TestCase):
                         and "Local replacement" in html and "GitHub" in html and "<script" not in html.lower())
 
     def test_corrupt_cache_missing_fileid_and_html_escape(self):
-        bad = self.cache / "github.zip"
-        bad.write_bytes(b"incorrect bytes")
+        bad = put(self.cache / "github.zip", b"incorrect bytes")
         plan = self.build([self.entry("Pinned", "github", "github.zip", repo="owner/repo", tag="v1", sha256=hashlib.sha256(b"expected bytes").hexdigest())])
         self.assertEqual((0, "PINNED_BYTES_NOT_FOUND", b"incorrect bytes", ["github.zip"]),
                          (plan["counts"]["sha256_verified"], plan["missing"]["github"][0]["cache_status"], bad.read_bytes(), [x.name for x in self.cache.iterdir()]))

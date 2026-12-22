@@ -6,14 +6,13 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from fixture import FakeMO2
+from fixture import FakeCuration, github_release, put, tier_batch
 import modops
 import modops_hardware as hw
 import modops_sources as src
 import test_m5b_optimize_and_doctor as m5b
 EXE = r"C:\Games\Skyrim Special Edition\SkyrimSE.exe"
 KEY = ("HKCU", hw.AUTOHDR_KEY, EXE)
-SHA = "cd" * 32
 class AutoHdr(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -104,28 +103,10 @@ class AutoHdr(unittest.TestCase):
             (snap := self.tmp / "crafted.json").write_text(json.dumps({"schema": "modops.os-optimize-backup.v1", "steps": [step]}), encoding="utf-8")
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 hw.restore_os_optimization(snap, runner=fake.run, reg_writer=fake.write)
-def rel(repo):
-    name = f"{repo.split('/')[1]}-1.0.zip"
-    return {"tag_name": "v1.0", "assets": [{"name": name, "digest": "sha256:" + SHA,
-                                            "browser_download_url": f"https://github.com/{repo}/releases/download/v1.0/{name}"}]}
-class MultiWave(FakeMO2, unittest.TestCase):
-    def setUp(self):
-        super().setUp()
-        self.ctx.profile_dir.mkdir(parents=True)
-        self.catalog([self.entry("BaseMod", modid=10, fileid=100)])
-        self.slots = self.base / "slots.json"
-        self.slots.write_text(json.dumps({"schema": "modops.renewal-slots.v1", "slots": [], "exclude_patterns": [],
-                                          "tier_expansion_categories": [{"nexus_category": "Alpha", "category": "Core", "quota": 1}]}), encoding="utf-8")
-        self.gsrc = self.base / "global.json"
-        self.gsrc.write_text(json.dumps({"schema": "modops.global-sources.v1", "curated_entries": [
-            {"name": f"Glob{i}", "kind": "github", "platform": "github", "repo": f"auth/Glob{i}", "category": "Core", "plugins": []} for i in range(4)]}), encoding="utf-8")
-        self.next_id = 5000
-    def query(self, _q, _v=None):
-        nodes = [{"modId": self.next_id + i, "name": f"Nx {self.next_id + i}", "summary": "SE", "version": "1.0"} for i in range(6)]
-        self.next_id += 6
-        return {"mods": {"nodes": nodes}}
+class MultiWave(FakeCuration, unittest.TestCase):
+    SOURCES = [{"name": f"Glob{i}"} for i in range(4)]
     def run_waves(self, target=3000, **kw):
-        return src.curate_to_tier(self.ctx, target, step_budget=3, max_calls_per_wave=40, query_fn=self.query, slots_path=self.slots, files_fn=lambda m: [{"fileId": m * 10, "name": f"Nx{m}.7z", "category": "MAIN", "version": "1.0"}], contents_fn=lambda m, f: [], github_fn=rel, global_sources_path=self.gsrc, **kw)
+        return src.curate_to_tier(self.ctx, target, step_budget=3, max_calls_per_wave=40, query_fn=self.query, slots_path=self.slots, files_fn=lambda m: [{"fileId": m * 10, "name": f"Nx{m}.7z", "category": "MAIN", "version": "1.0"}], contents_fn=lambda m, f: [], github_fn=github_release, global_sources_path=self.gsrc, **kw)
     def test_dry_run_chains_waves_and_writes_one_page(self):
         before, page = self.ctx.catalogue.read_bytes(), self.base / "click.html"
         rep = self.run_waves(click_output=page)
@@ -155,8 +136,7 @@ class MultiWave(FakeMO2, unittest.TestCase):
         def fake_batch(ctx, tier, *, click_output, **_kw):
             rows = [{"modid": 5, "fileid": 50, "name": "Shared"}, {"modid": 77, "fileid": 99, "name": "Tex 4K"}, {"modid": 6 + tier, "fileid": 1, "name": "Own"}]
             src.write_click_list_html(click_output, "w", rows)
-            return {"count": 1, "auto_direct": 1, "click_count": 3, "grow_ok": True, "grow_error": None, "api_calls": 0,
-                    "call_budget": "OK", "source_breakdown": {"global_auto_direct": 1}}
+            return tier_batch(1, 1, 3, 1)
         page = self.base / "all.html"
         with mock.patch.object(src, "curate_tier_batch", fake_batch):
             rep = src.curate_to_tier(self.ctx, 2500, click_output=page, include_4k_upgrades=True)
@@ -164,18 +144,15 @@ class MultiWave(FakeMO2, unittest.TestCase):
         self.assertEqual([(5, 50), (77, 99), (2006, 1), (2506, 1)], [(r["modid"], r["fileid"]) for r in rows])
         self.assertEqual((4, 2, 2), (rep["click_count"], rep["total_curated"], rep["global_auto_direct"]))
         rep = src.curate_to_tier(self.ctx, 2000, click_output=page, include_4k_upgrades=True, global_sources_path=self.gsrc,
-                                 step_budget=1, max_calls_per_wave=5, github_fn=rel, query_fn=self.query, slots_path=self.slots)
+                                 step_budget=1, max_calls_per_wave=5, github_fn=github_release, query_fn=self.query, slots_path=self.slots)
         rows = json.loads(page.with_suffix(".json").read_text(encoding="utf-8"))["rows"]
         self.assertEqual([("4K_TEXTURE_UPGRADE", 77, 99)], [(r["reason"], r["modid"], r["fileid"]) for r in rows])
     def test_failed_wave_does_not_leak_clicks_totals_or_batch_files(self):
         page = self.base / "fail_wave.html"
         def fake_batch(ctx, tier, *, output_path, click_output, **_kw):
             Path(output_path).write_text(json.dumps({"tier": tier}), encoding="utf-8")
-            ok = tier == 2000
             src.write_click_list_html(click_output, "w", [{"modid": tier, "fileid": 1, "name": f"M{tier}"}])
-            return {"count": 500 if ok else 120, "auto_direct": 20 if ok else 10, "click_count": 1,
-                    "grow_ok": ok, "grow_error": None if ok else "CAP", "api_calls": 1, "call_budget": "OK",
-                    "source_breakdown": {"global_auto_direct": 15 if ok else 5}}
+            return tier_batch(500, 20, 1, 15) if tier == 2000 else tier_batch(120, 10, 1, 5, "CAP")
         with mock.patch.object(src, "curate_tier_batch", fake_batch):
             rep = src.curate_to_tier(self.ctx, 2500, click_output=page, apply=True)
         self.assertEqual((500, 20, 15, 1, True, False), (rep["total_curated"], rep["total_auto_direct"],
@@ -184,13 +161,10 @@ class MultiWave(FakeMO2, unittest.TestCase):
         self.assertFalse((self.ctx.mo2 / "modops" / "tier-2500-batch.json").exists())
         rows = json.loads(page.with_suffix(".json").read_text(encoding="utf-8"))["rows"]
         self.assertEqual([2000], [r["modid"] for r in rows])
-        existing_page = self.ctx.mo2 / "downloads" / "modops-nexus-click-2500.html"
-        existing_page.parent.mkdir(parents=True, exist_ok=True)
-        existing_page.write_text("KEEP_ME", encoding="utf-8")
+        existing_page = put(self.ctx.mo2 / "downloads" / "modops-nexus-click-2500.html", "KEEP_ME")
         def fail_first(ctx, tier, *, output_path, click_output, **_kw):
             src.write_click_list_html(click_output, "w", [])
-            return {"count": 0, "auto_direct": 0, "click_count": 0, "grow_ok": False, "grow_error": "ERR",
-                    "api_calls": 1, "call_budget": "OK", "source_breakdown": {"global_auto_direct": 0}}
+            return tier_batch(error="ERR")
         with mock.patch.object(src, "curate_tier_batch", fail_first):
             rep0 = src.curate_to_tier(self.ctx, 2500, apply=True)
         self.assertEqual((False, False, None), (rep0["applied"], rep0["all_grow_ok"], rep0["click_page"]["path"]))
@@ -201,8 +175,7 @@ class MultiWave(FakeMO2, unittest.TestCase):
         def fake_batch(ctx, tier, *, target_count, output_path, click_output, **_kw):
             seen.append((tier, target_count))
             src.write_click_list_html(click_output, "w", [])
-            return {"count": 0, "auto_direct": 0, "click_count": 0, "grow_ok": False, "grow_error": "STOP",
-                    "api_calls": 0, "call_budget": "OK", "source_breakdown": {"global_auto_direct": 0}}
+            return tier_batch(error="STOP")
         with mock.patch.object(src, "curate_tier_batch", fake_batch):
             src.curate_to_tier(self.ctx, 2500)
         self.assertEqual([(2000, 200)], seen)

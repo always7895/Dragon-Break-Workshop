@@ -1,4 +1,4 @@
-"""Offline build/deployment gaps: BodySlide, root receipts, prerequisite probes, the go impact graph and Stage 25 BSA packing."""
+"""Offline build steps: BodySlide, root receipts, prerequisite probes, the go impact graph and BSA packing."""
 from __future__ import annotations
 from modops_stability import _swap_dir, _try
 import fnmatch, json, os, re, shutil, struct, subprocess, tempfile, xml.etree.ElementTree as ET
@@ -257,16 +257,24 @@ def run_bodyslide(ctx, config, *, execute=False, publish=True, runner=None, evid
         _swap_dir(output, target, temp / "previous")
         return {**report, "receipt": str(target / BODY_RECEIPT), "snapshot": str(snapshot)}
 def _target_has_nifs(target): return _plain_dir(target) and _nif_count(rel for rel, _ in _safe_tree(target).values()) > 0
-def _select_cold_groups(ctx, config):
-    if "himbo" in config.get("receipt", BODY_ADDITIONS).casefold(): return list(config["groups"])
-    if config.get("cold_install_groups"): return list(config["cold_install_groups"])
-    if not config.get("cold_install_all_groups"): return list(config["groups"])
+def _cold_config(ctx, config):
+    if "himbo" in config.get("receipt", BODY_ADDITIONS).casefold(): return config
+    if config.get("cold_install_groups"): return {**config, "groups": list(config["cold_install_groups"])}
+    if config.get("cold_install_all_groups") is False: return config
     from modops_conflicts import ordered_mods
-    enabled, found = _cf(ordered_mods(ctx.profile_dir)), set()
-    for mod in config["source_mods"]:
-        if mod.casefold() in enabled and (root := _slider_dir(ctx, mod)).is_dir():
-            found.update(g for g in _body_xml_names(root)[1] if _valid_groups([g]))
-    return sorted(found) if found else list(config["groups"])
+    base, sources, found = _cf(config["source_mods"]), list(config["source_mods"]), set()
+    for mod in ordered_mods(ctx.profile_dir):  # lowest priority first: later files win, as in MO2
+        root, extra = _slider_dir(ctx, mod), mod.casefold() not in base
+        if extra and mod.casefold() in _cf((config["tool_mod"], config["output_mod"])) or not (root / "SliderSets" if extra else root).is_dir(): continue
+        try: files, groups = _safe_tree(root), _body_xml_names(root)[1]
+        except (ValueError, OSError, ET.ParseError) as exc:
+            if not extra: raise
+            print(f"[generate] BodySlide: {mod} skipped, unreadable slider files: {exc}")
+            continue
+        if extra and not any(k.startswith("slidersets/") for k in files): continue
+        sources += [mod] * extra
+        found.update(g for g in groups if _valid_groups([g]) and "himbo" not in g.casefold())  # HIMBO runs with its own preset
+    return {**config, "source_mods": sources, "groups": sorted(found) or list(config["groups"])}
 def _merge_current(target, receipt, fingerprint):
     files = receipt.get("files")
     if receipt.get("schema") != "modops.bodyslide-additions.v1" or receipt.get("input_fingerprint") != fingerprint: return False
@@ -278,17 +286,14 @@ def _run_bodyslide_merge(ctx, config, *, execute, runner=None):
     try:
         _need(not target.exists() or _plain_dir(target), "BodySlide output target is not a plain directory")
         had_target = target.exists()
-        has_nifs = had_target and _target_has_nifs(target)
-        receipt_path = target / config.get("receipt", BODY_ADDITIONS)
+        has_nifs, receipt_path = had_target and _target_has_nifs(target), target / config.get("receipt", BODY_ADDITIONS)
         receipt = r if _plain(receipt_path) and isinstance(r := read_json_or(receipt_path, {}), dict) else {}
-        recorded = r if isinstance(r := receipt.get("source_fingerprints"), dict) else {}
-        known = receipt.get("schema") == "modops.bodyslide-additions.v1"
+        recorded, known = (r if isinstance(r := receipt.get("source_fingerprints"), dict) else {}), receipt.get("schema") == "modops.bodyslide-additions.v1"
         cold = (not has_nifs) or bool(known and receipt.get("cold_install"))
-        extra = {"cold_install": True} if cold else {}
-        active_cfg = {**config, "groups": _select_cold_groups(ctx, config)} if cold else config
+        extra, active_cfg = ({"cold_install": True} if cold else {}), (_cold_config(ctx, config) if cold else config)
+        if active_cfg["source_mods"] != config["source_mods"]: _, _, data, base_manifest, _ = _body_files(ctx, active_cfg)
         manifest = {k: v for k, v in {**base_manifest, "config": active_cfg}.items() if k != "modlist_sha256"}
-        fingerprint = _digest(manifest)
-        source_fp = {mod: _digest(rows) for mod, rows in manifest["sources"].items()}
+        fingerprint, source_fp = _digest(manifest), {mod: _digest(rows) for mod, rows in manifest["sources"].items()}
         changed = sorted(mod for mod in source_fp if known and recorded.get(mod) != source_fp[mod])
         if has_nifs and _merge_current(target, receipt, fingerprint):
             _clear_body_failure_evidence(ctx)
@@ -392,10 +397,10 @@ def build_pipeline_status(ctx, config, *, execute=False, publish=True, evidence_
         "bodyslide": run_bodyslide(ctx, config.get("bodyslide"), execute=execute, publish=publish, evidence_path=evidence_path),
         "synthesis": {"status": "LOCKED_READY" if _modops()._synthesis_configured(synthesis) else "NOT_CONFIGURED", "patchers": patchers},
         "grass": {"status": "SEPARATE_OFFLINE_GATE", "command": "grass --execute", "runtime_loaded": "UNVERIFIED"}}
-# Impact graph (Merkle DAG): rerun only the go stages a mod change can affect; unknown content reruns every stage (over-run, never false-skip).
+# Impact graph: rerun only the go stages a mod change can affect; unknown content reruns every stage.
 TAGS = ("plugin", "world_exterior", "npc_visual", "behavior_graph", "oar_dar_anim", "bodyslide", "parallax_pbr", "texture_dds", "lod_asset", "skse_dll",
         "config_surface", "strings_cht", "classic_mcm", "unknown_binary")
-STAGES = {  # stage -> (upstream stages, impact tags read directly); dict order is a valid topo order
+STAGES = {  # stage -> (upstream stages, impact tags); in topological order
     "loot": ((), ("plugin",)), "conflict_patch": (("loot",), ("plugin",)), "compat_patch": (("loot",), ("plugin", "oar_dar_anim")),
     "easynpc": ((), ("npc_visual",)), "bodyslide": ((), ("bodyslide",)), "pandora": ((), ("behavior_graph",)), "pgpatcher": ((), ("parallax_pbr",)),
     "grass_cache": ((), ("world_exterior",)), "texgen": ((), ("world_exterior", "lod_asset")), "dyndolod": (("texgen", "grass_cache"), ("world_exterior", "lod_asset")),
@@ -414,7 +419,7 @@ PATH_RULES = SKSE_DYNAMIC + tuple((re.compile(rule), {tag}) for rule, tag in (  
     (r"(openanimationreplacer|dynamicanimationreplacer)/", "oar_dar_anim"), (r"/facegendata/", "npc_visual"), (r"^calientetools/bodyslide/", "bodyslide"),
     (r"\.hkx$|^(pandora|nemesis)_engine/|fnis_.*_list\.txt$", "behavior_graph"), (r"^skse/plugins/.*\.dll$", "skse_dll"), (r"^(interface/translations|strings)/", "strings_cht"),
     (r"(mcm|config)[^/]*\.pex$", "classic_mcm"), (r"\.(pex|psc|seq)$", "plugin"), (r"\.(ini|toml|json|yaml)$", "config_surface"),
-    (LOD_RE, "lod_asset"), (PBR_RE, "parallax_pbr"), (r"\.dds$", "texture_dds"), (r"\.(nif|tri)$", "parallax_pbr")))  # meshes feed PGPatcher and texture QA like PBR textures
+    (LOD_RE, "lod_asset"), (PBR_RE, "parallax_pbr"), (r"\.dds$", "texture_dds"), (r"\.(nif|tri)$", "parallax_pbr")))
 def norm(rel): return str(rel).replace("\\", "/").strip("/").casefold()
 def topo_order(stages=None):
     stages = STAGES if stages is None else stages
@@ -443,7 +448,7 @@ def classify_entry(entry):
         return frozenset({"plugin"} | ({"world_exterior"} if sigs & WORLD_SIGS else set()) | ({"npc_visual"} if sigs & NPC_SIGS else set()) | set().union(*(RECORD_EDGES.get(s, set()) for s in sigs)))
     if ext == ".dll" and entry.get("format") not in DLL_FORMATS: return frozenset({"unknown_binary"})
     return next((frozenset(tags) for rule, tags in PATH_RULES if rule.search(path)), frozenset({"unknown_binary"}))
-def _content(entry):  # an archive's leaf hash covers its own bytes and its whole internal file table
+def _content(entry):  # covers its bytes and internal file table
     return entry.get("hash") if not isinstance(table := entry.get("bsa_files"), list) else _digest([entry.get("hash"), sorted((norm(f["path"]), f.get("hash")) for f in table)])
 def _leaves(mods, manifest=()):
     out = {s: [] for s in STAGES}
@@ -480,8 +485,8 @@ def plan_incremental_tools(prev_digests, mod_deltas, force_stages=(), *, tools, 
         prior = "" if why in ("no_prior_digest", "corrupt_prior_digest") else old
         nxt[stage] = old if why is None else _digest([stage, prior, leaves[stage], [nxt[d] for d in deps], key])
     return {"run": run, "skip": skip, "reasons": reasons, "next_digests": nxt}
-# Stage 25 BSA packing (tiers 2000-3000, USVFS nodes < 350,000): 1.90 GiB chunks, ESL dummy plugins for extra chunks, loose copies deleted only
-# after a bsa_inventory round trip; a file a lower-priority mod holds loose stays loose (loose beats archived).
+# BSA packing: ESL dummy plugins for extra chunks; loose copies are deleted only after a bsa_inventory round trip.
+# A file a lower-priority mod holds loose stays loose (loose beats archived).
 BSA_CAP, LIGHT_MAX = 1_900 * 2**30 // 1_000, 3800  # 1.90 GiB: margin under the 2 GiB SSE archive limit
 PER_FILE = 64  # shortcut: record+name overhead estimate; use the packer's real size if a chunk nears BSA_CAP
 # Read from disk by SKSE plugins, engines or MO2 tools, never archived; matched against "/" + the normalised path.
@@ -493,7 +498,7 @@ def classify(rel):
     p = norm(rel)
     if any(fnmatch.fnmatchcase("/" + p, g) for g in LOOSE_GLOBS): return "loose"
     return "textures" if p.startswith("textures/") else "main" if p.startswith(PACK_DIRS) else "loose"
-def needs_raw(rel): return norm(rel).endswith(UNCOMPRESSED_EXT)  # audio and string tables must be stored uncompressed or the engine reads garbage
+def needs_raw(rel): return norm(rel).endswith(UNCOMPRESSED_EXT)  # the engine reads audio and strings only uncompressed
 def bin_pack(files, cap=BSA_CAP):
     bins = []
     for rel, size in sorted(files, key=lambda f: (-f[1], norm(f[0]))):
@@ -578,7 +583,7 @@ def run_bsarch_pack(packer, mod_dir, archive_name, members, *, compress, runner=
         res = _run_logged(cmd, runner, timeout, encoding="utf-8", errors="replace")
         _need(res.returncode == 0 and out_bsa.is_file() and out_bsa.stat().st_size > 0, f"BSArch64 pack {archive_name} failed (rc={res.returncode}): {(res.stdout or '')[:200]}")
         def put():
-            if dest.exists(): os.chmod(dest, 0o666)  # clears read-only; _retry_locked rides out AV scan locks
+            if dest.exists(): os.chmod(dest, 0o666)  # read-only files, AV scan locks
             os.replace(out_bsa, dest)
         _modops()._retry_locked(put)
     return dest
@@ -626,13 +631,13 @@ def execute_pack_bsa(ctx, mod_name=None, *, auto=False, min_loose=500, execute=F
                 write_bytes=lambda d, n, b: atomic_replace_bytes(Path(d) / n, b), delete_file=_delete_and_prune, restore=lambda tok: _modops().restore(Path(tok)))
             if rep.get("status") == "PACKED":
                 try: rep["dummies_activated"] = _activate_dummies(ctx.profile_dir, rep.get("dummies", []))
-                except OSError as exc:  # loose files are gone; without the dummy plugin the BSA never loads
+                except OSError as exc:  # without the dummy plugin the BSA never loads
                     _modops().restore(Path(rep["snapshot"]))
                     rep = {**rep, "status": "ACTIVATE_FAILED", "reason": f"{type(exc).__name__}: {exc}"}
                 light += len(rep.get("dummies_activated") or [])
         results.append({"mod": name, **rep})
     if any(r.get("status") == "PACKED" for r in results) and (sp := Path(ctx.profile_dir) / "modops-size.json").is_file():
-        os.utime(sp)  # new BSAs and dummy plugins: QA receipts from before the pack no longer back a tier promotion
+        os.utime(sp)  # QA receipts from before the pack no longer back a tier promotion
     return {"schema": "modops.pack-bsa.v1", "executed": execute, **pinfo, "light_count": light, "results": results}
 def m4_report(ctx, *, renew=None, impact=None, pack_bsa=None):
     import modops_size as size
@@ -652,7 +657,7 @@ def m4_report(ctx, *, renew=None, impact=None, pack_bsa=None):
     if impact:
         s = load(impact)
         out["impact"] = plan_incremental_tools(s.get("prev_digests"), s.get("mod_deltas"), s.get("force_stages", ()), tools=s.get("tools"), prev_tools=s.get("prev_tools"))
-    if pack_bsa:  # read-only plan report; live execution uses modops.py pack-bsa --execute
+    if pack_bsa:  # read-only plan report
         order, mod = ordered_mods(ctx.profile_dir), ctx.mo2 / "mods" / pack_bsa
         _need(pack_bsa in order and mod.is_dir(), f"not an enabled mod folder in the profile: {pack_bsa}")
         light = ((read_json_or(ctx.profile_dir / "modops-capacity.json") or {}).get("counts") or {}).get("light") or 0  # shortcut: last capacity receipt; run capacity first

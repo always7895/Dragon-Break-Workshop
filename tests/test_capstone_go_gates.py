@@ -1,8 +1,8 @@
 import contextlib, io, json, os, struct, time, unittest, xml.etree.ElementTree as ET
 from unittest import mock
-from fixture import FakeMO2, modops
-import test_smoke_install as _smoke, test_t35_no_manual as _t35, easynpc_fixture as _enf
-import modops_autogen as _ag, modops_easynpc_check as _chk
+from fixture import FakeClock, FakeMO2, easynpc_launch, make_hooks, modops, put
+import test_smoke_install as _smoke
+import modops_autogen as _ag
 import modops_compat_patches, modops_deleted_records, modops_fastpath, modops_size, modops_stability
 class Stop(Exception): pass
 class CapstoneGoGates(FakeMO2, unittest.TestCase):
@@ -126,8 +126,7 @@ class CapstoneGoGates(FakeMO2, unittest.TestCase):
     def acquire_with(self, error):
         def acquire(ctx, entries, *, wait_seconds=None, on_ready=None, **_):
             self.calls.append(("wait", wait_seconds))
-            arc = self.mo2 / "downloads" / "Chooser.7z"
-            arc.write_bytes(b"7z")
+            arc = put(self.mo2 / "downloads" / "Chooser.7z", b"7z")
             ctx.verified_nexus_md5 = {"Chooser": "x"}
             on_ready(next(e for e in entries if e["name"] == "Chooser"), arc)
             raise modops.ModopsError("waiting for 1 manually clicked Nexus downloads; open page and rerun")
@@ -161,12 +160,10 @@ class CapstoneGoGates(FakeMO2, unittest.TestCase):
         rows = [r for r in self.progressive_rows() if r["name"] != "Chooser"]
         self.catalog(rows)
         since = time.time() + 1000  # the seal postdates the catalogue and rules unless a test touches them
-        receipt = self.ctx.profile_dir / modops_fastpath.RECEIPT
-        receipt.write_text(json.dumps({"pipeline_started": since} if started else {}), encoding="utf-8")
+        receipt = put(self.ctx.profile_dir / modops_fastpath.RECEIPT, json.dumps({"pipeline_started": since} if started else {}))
         os.utime(receipt, ((since + 1000,) if started else (since,)) * 2)  # started: sealed long after the go began
         modops.write_json(self.ctx.profile_dir / "modops-size.json", size_doc if size_doc is not None else {"schema": "modops.size.v1", "size": modops_size.selected_size(self.ctx, modops.load_json(self.ctx.catalogue)), "deferred": 3, "deferred_names": ["Unclicked", "Dependent", "Late"]})
-        old = self.mo2 / "downloads" / "Old.7z"
-        old.write_bytes(b"7z")
+        old = put(self.mo2 / "downloads" / "Old.7z", b"7z")
         os.utime(old, (since - 100,) * 2)
         if new_archive:
             (new := self.mo2 / "downloads" / "Unclicked.7z").write_bytes(b"7z")
@@ -259,28 +256,19 @@ class CapstoneGoGates(FakeMO2, unittest.TestCase):
     def test_fresh_easynpc_install_lifts_its_own_quarantine_only(self):
         mods, prof = self.mo2 / "mods", self.ctx.profile_dir
         prof.mkdir(parents=True, exist_ok=True)
-        (mods / "Lux").mkdir(parents=True)
-        (mods / "Lux" / "Lux.esp").write_bytes(b"x")
-        (self.mo2 / "tools" / "EasyNPC").mkdir(parents=True)
-        (self.mo2 / "tools" / "EasyNPC" / "EasyNPC.exe").write_bytes(b"x")
+        put(mods / "Lux" / "Lux.esp", b"x")
+        put(self.mo2 / "tools" / "EasyNPC" / "EasyNPC.exe", b"x")
         appdata = self.base / "localappdata" / "EasyNPC"
         appdata.mkdir(parents=True)
-        clock, logs, lf = _t35.FakeClock(), {}, appdata / "Log_20261215_110000_1.txt"
-        def launch(exe, args):
-            lf.write_text("x", encoding="utf-8")
-            logs[str(lf)] = "2026-12-15 [INF] All tasks completed\n"
-            (merge := mods / "NPC Merge 2026-12-15").mkdir(exist_ok=True)
-            _enf.make_plugin(merge / _chk.ESP_NAME, ["Skyrim.esm"], [0x100])
-            (merge / "build_info.json").write_text("{}", encoding="utf-8")
-            return _t35.FakeProc(clock=clock)
+        clock = FakeClock()
         for run in range(2):
             (prof / "modlist.txt").write_text(f"+Lux\n{'-' if run else '+'}EasyNPC Output\n", encoding="utf-8")
             if run:
                 _ag.quarantine_outputs(self.ctx, ["EasyNPC Output"])
                 modops.write_json(prof / "modops-quarantine.json", {**json.loads((prof / "modops-quarantine.json").read_text(encoding="utf-8")), "Other Quarantined Mod": "abc"})
                 (prof / "modops-easynpc-auto.json").unlink()
-            hooks = _t35.make_hooks(clock, logs=logs)
-            hooks.launch = launch
+            hooks = make_hooks(clock)
+            hooks.launch = easynpc_launch(mods, appdata, hooks, clock, "2026-12-15 [INF] All tasks completed\n", forms=(0x100,))
             self.assertEqual("CURRENT", _ag.autogen_easynpc(self.ctx, {"enabled": True, "idle_wait_seconds": 0, "local_appdata": str(appdata)}, hooks, snapshot=lambda ctx, mods=(): self.base / "snap", restore=lambda s: None)["status"])
         self.assertEqual({"Other Quarantined Mod": "abc"}, json.loads((prof / "modops-quarantine.json").read_text(encoding="utf-8")))
 if __name__ == '__main__':

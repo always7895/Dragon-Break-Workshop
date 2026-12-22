@@ -1,27 +1,20 @@
 """T36: fixes for LOD detection/reconciliation, EasyNPC CLI/UIA, grass inputs, and HIMBO detection."""
-import io, json, os, re, subprocess, sys, time, unittest
+import functools, io, json, os, re, subprocess, sys, time, unittest
 from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from easynpc_fixture import make_plugin  # noqa: E402
-from fixture import FakeMO2, ROOT  # noqa: E402
-from test_t35_no_manual import LOD_LOG_OK, FakeClock, FakeProc, FakeUia, make_hooks  # noqa: E402
+from fixture import FakeEasyNpc, FakeLod, FakeMO2, FakeProc, FakeUia, ROOT, easynpc_launch, make_hooks, put  # noqa: E402
 import modops, modops_autogen as ag, modops_gui_run as gr, modops_stability as st, modops_uia as uia, modops_worldqa as wq  # noqa: E402
 
-def _w(path, data):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(data) if isinstance(data, bytes) else path.write_text(data, encoding="utf-8", newline="\n")
-    return path
+_w = functools.partial(put, newline="\n")
 
-class LodDetectionAndResourcesTests(FakeMO2, unittest.TestCase):
+class LodDetectionAndResourcesTests(FakeLod, unittest.TestCase):
     SPEC = {"automation": {"enabled": True, "idle_wait_seconds": 0, "worldspaces": ["Tamriel"]}}
     def setUp(self):
         super().setUp()
-        self.profile, self.ctx.catalogue, self.clock = self.ctx.profile_dir, self.base / "catalog.json", FakeClock()
-        self.profile.mkdir(parents=True, exist_ok=True)
-        _w(self.mo2 / "mods" / "Lux" / "Lux.esp", b"P" * 10)
-        _w(self.profile / "modlist.txt", "+Lux\n")
+        self.profile_files(modlist="+Lux\n")
     def _write_catalog(self, entries, *, automated=True):
         modops.write_json(self.ctx.catalogue, {"schema": "modops.catalog.v1", "entries": entries,
                                                "lod_generation": {"mode": "automated" if automated else "owner-run", "outputs": ["DynDOLOD Output"],
@@ -63,18 +56,9 @@ class LodDetectionAndResourcesTests(FakeMO2, unittest.TestCase):
         waiting = self._run_lod()
         self.assertEqual(("WAITING_FOR_NEXUS_CLICK", True), (waiting["status"], "DynDOLOD Resources SE Alpha-60" in waiting["missing"]))
         _w(self.profile / "modlist.txt", "+Lux\n+DynDOLOD Resources SE Alpha-60\n")
-        logs, started = {}, []
-        hooks = make_hooks(self.clock, logs=logs)
-        def launch(exe, args):
-            p = Path(exe)
-            started.append(p.name)
-            _w(Path(args[1][3:].rstrip("\\")) / "out.bin", b"ok")
-            k = "texgen" if "texgen" in p.stem.lower() else ("xlodgen" if "xlodgen" in p.stem.lower() else "dyndolod")
-            logs[str(p.parent / ag.DEFAULT_TOOLS[k]["log"])] = LOD_LOG_OK
-            return FakeProc(clock=self.clock)
-        hooks.launch = launch
+        hooks = self.hooks_for_success()
         res = self._run_lod(hooks, ensure_xedit=lambda ctx: _w(Path(ctx.tools) / "xEdit" / "SSEEdit64.exe", b"x"))
-        self.assertEqual(("CURRENT", ["TexGenx64.exe", "xLODGen.exe", "DynDOLODx64.exe"]), (res["status"], started))
+        self.assertEqual(("CURRENT", ["TexGenx64.exe", "xLODGen.exe", "DynDOLODx64.exe"]), (res["status"], hooks.started))
     def test_dyndolod_resources_retire_disable_and_addon_protection(self):
         a60, a59, a58 = [self.mo2 / "mods" / n for n in ("DynDOLOD Resources SE Alpha-60", "DynDOLOD Resources SE 3 Alpha-59", "DynDOLOD Resources SE Alpha-58")]
         a59.mkdir(parents=True)
@@ -98,34 +82,21 @@ class LodDetectionAndResourcesTests(FakeMO2, unittest.TestCase):
         self.assertEqual([a59.name], ag.disable_extra_dyndolod_resources(self.ctx, entries2))
         self.assertIn(f"+{addon.name}", (self.profile / "modlist.txt").read_text(encoding="utf-8"))
 
-class EasyNpcAutomationTests(FakeMO2, unittest.TestCase):
-    def setUp(self):
-        super().setUp()
-        self.profile, self.appdata, self.clock = self.ctx.profile_dir, self.base / "localappdata" / "EasyNPC", FakeClock()
-        _w(self.profile / "modlist.txt", "+Lux\n")
-        _w(self.mo2 / "mods" / "Lux" / "Lux.esp", b"x")
-        _w(self.mo2 / "tools" / "EasyNPC-0.9.6" / "EasyNPC.exe", b"x")
-        self.appdata.mkdir(parents=True)
+class EasyNpcAutomationTests(FakeEasyNpc, unittest.TestCase):
     def test_uia_script_baml_ids_and_fail_closed_logs(self):
         text = uia.SCRIPT.read_text(encoding="utf-8-sig")
         self.assertTrue(all(n in text for n in ("AutomationIdProperty", "NameProperty", "fallbacks", "IsEnabled", "SelectionItemPattern", "Step-TimeoutSeconds", "Find-Windows", "Test-WindowAlive")))
         self.assertIsNone(re.search(r"(?i)\$matches\b", text))
         uia.validate_spec({"process": "EasyNPC", "steps": [{"op": "wait_window"}, {"op": "click", "id": "IgnoreButton", "optional": True, "timeout": 10}, {"op": "click", "id": "BuildButton", "fallbacks": ["Build Anyway"]}]})
         self.assertEqual(([{"op": "close"}], 10), (ag.EASYNPC_DEFAULTS["finish_steps"], ag.EASYNPC_DEFAULTS["setup_steps"][0]["timeout"]))
-        log_file, logs, driver, snaps = self.appdata / "Log_20261124_093000_0000001.txt", {}, FakeUia(), []
-        hooks = make_hooks(self.clock, logs=logs, uia_driver=driver)
+        driver, snaps = FakeUia(), []
+        hooks = make_hooks(self.clock, uia_driver=driver)
+        finished = easynpc_launch(self.mo2 / "mods", self.appdata, hooks, self.clock, "2026-11-24 [INF] All tasks completed\n2026-11-24 [INF] Cleanup succeeded, build has ended.\n")
         def launch(exe, args):
             self.assertEqual([], args)
-            _w(log_file, "started\n")
-            logs[str(log_file)] = "2026-11-24 [INF] All tasks completed\n2026-11-24 [INF] Cleanup succeeded, build has ended.\n"
-            merge = self.mo2 / "mods" / "NPC Merge 2026-11-24"
-            merge.mkdir(parents=True)
-            make_plugin(merge / "NPC Appearances Merged.esp", ["Skyrim.esm"])
-            _w(merge / "build_info.json", "{}")
-            return FakeProc(clock=self.clock)
+            return finished(exe, args)
         hooks.launch = launch
-        res = ag.autogen_easynpc(self.ctx, {"enabled": True, "idle_wait_seconds": 0, "local_appdata": str(self.appdata)}, hooks,
-                                 snapshot=lambda c, mods=(): snaps.append(list(mods)) or self.base / "snap", restore=lambda s: None)
+        res = self.autogen(hooks, snapshot=lambda c, mods=(): snaps.append(list(mods)) or self.base / "snap")
         ids = [s.get("id") for s in driver.specs[0]["steps"] if s.get("id")]
         self.assertEqual(("CURRENT", True, False), (res["status"], (self.mo2 / "mods" / "EasyNPC Output" / "NPC Appearances Merged.esp").is_file(), (self.mo2 / "mods" / "NPC Merge 2026-11-24").exists()))
         self.assertTrue(["NPC Merge 2026-11-24"] in snaps and "ConfirmLoad" in ids and "BuildButton" in ids)
@@ -137,7 +108,7 @@ class EasyNpcAutomationTests(FakeMO2, unittest.TestCase):
             lf, b_logs = self.appdata / f"Log_20261124_09300{idx}_0000001.txt", {}
             hk = make_hooks(self.clock, logs=b_logs)
             hk.launch = lambda exe, args, f=lf, b=bad_log, d=b_logs: (_w(f, b), d.__setitem__(str(f), b), FakeProc(exits_at=5, clock=self.clock))[-1]
-            self.assertEqual("FAILED", ag.autogen_easynpc(self.ctx, {"enabled": True, "idle_wait_seconds": 0, "local_appdata": str(self.appdata)}, hk, snapshot=lambda c, mods=(): self.base / "snap", restore=lambda s: None)["status"], idx)
+            self.assertEqual("FAILED", self.autogen(hk)["status"], idx)
     def test_stale_merge_custom_mod_root_and_process_exit_waits(self):
         stale, old_t = self.mo2 / "mods" / "NPC Merge 2026-08-24", time.time() - 3600
         _w(stale / "NPC Appearances Merged.esp", b"old")
@@ -150,7 +121,7 @@ class EasyNpcAutomationTests(FakeMO2, unittest.TestCase):
         lf, logs = self.appdata / "Log_20261124_100000_0000001.txt", {}
         hooks = make_hooks(self.clock, logs=logs)
         hooks.launch = lambda exe, args: (_w(lf, "ok"), logs.__setitem__(str(lf), "2026-11-24 [INF] All tasks completed\n"), FakeProc(clock=self.clock))[-1]
-        fail_res = ag.autogen_easynpc(self.ctx, {"enabled": True, "idle_wait_seconds": 0, "local_appdata": str(self.appdata)}, hooks, snapshot=lambda c, mods=(): self.base / "snap", restore=lambda s: None)
+        fail_res = self.autogen(hooks)
         self.assertTrue((fail_res["status"], (stale / "NPC Appearances Merged.esp").is_file()) == ("FAILED", True) and "no fresh output" in fail_res["error"])
         def launch_custom(exe, args):
             _w(lf, "ok")
@@ -161,7 +132,7 @@ class EasyNpcAutomationTests(FakeMO2, unittest.TestCase):
             _w(fresh / "build_info.json", "{}")
             return FakeProc(clock=self.clock)
         hooks.launch = launch_custom
-        ok_res = ag.autogen_easynpc(self.ctx, {"enabled": True, "idle_wait_seconds": 0, "local_appdata": str(self.appdata)}, hooks, snapshot=lambda c, mods=(): self.base / "snap", restore=lambda s: None)
+        ok_res = self.autogen(hooks)
         self.assertEqual(("CURRENT", make_plugin(self.base / "expected.esp", ["Skyrim.esm"], [0x341FE]).read_bytes()), (ok_res["status"], (self.mo2 / "mods" / "EasyNPC Output" / "NPC Appearances Merged.esp").read_bytes()))
         waits = []
         class WaitProc:
@@ -224,8 +195,7 @@ class GrassFingerprintTests(FakeMO2, unittest.TestCase):
         self.assertEqual(before, st._grass_inputs(self.ctx, cfg)[0])
         _w(self.ini / "Skyrim.ini", "[General]\nuGridsToLoad=7\n")
         self.assertNotEqual(before, st._grass_inputs(self.ctx, cfg)[0])
-        ini = self.ini / "Skyrim.ini"
-        ini.write_bytes(b"[General]\nsLanguage = ENGLISH\n;c\n\n[Grass]\nbAllowLoadGrass=0\n")
+        ini = put(self.ini / "Skyrim.ini", b"[General]\nsLanguage = ENGLISH\n;c\n\n[Grass]\nbAllowLoadGrass=0\n")
         h_ini = st._grass_text_sha256(ini, ini=True)
         ini.write_bytes(b"[Grass]\r\nbAllowLoadGrass=0\r\n[General]\r\nsLanguage=ENGLISH\r\n")
         self.assertEqual(h_ini, st._grass_text_sha256(ini, ini=True))

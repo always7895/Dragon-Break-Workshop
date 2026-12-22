@@ -4,7 +4,6 @@ from modops_stability import _try
 import configparser, json, os, re, stat
 from itertools import groupby
 from pathlib import Path
-from types import SimpleNamespace
 import modops_stability as _stab
 from modops_shared import atomic_replace_bytes, enabled_mods as _shared_enabled_mods, read_json_or, sha256_bytes, write_json
 from modops_tool_engine import manifest, need
@@ -95,9 +94,7 @@ def _overrides_match(actual, applied): return all(actual.get(s, {}).get(k) == v 
 def _adopt_pairs(applied, owner, current):
     sections = {}
     def put(sec, key, val): sections.setdefault(sec.casefold(), [sec, {}])[1][key.casefold()] = (key, val)
-    for data in (current, owner):
-        for sec, keys in data.items():
-            for key, val in keys.items(): put(sec, key, val)
+    for row in ((sec, key, val) for data in (current, owner) for sec, keys in data.items() for key, val in keys.items()): put(*row)
     desired = {(s.casefold(), k.casefold()) for s, k, _ in applied}
     kept, baseline = [f"{lbl}.{k}" for lbl, vals in sections.values() for lo, (k, _) in vals.items() if (lbl.casefold(), lo) not in desired], {}
     for s, k, v in applied:
@@ -207,28 +204,20 @@ def _plan_preset(mo2: Path, mods_dir: Path, enabled, pid, sections, previous, in
     if source is None: return {"status": "skipped", "outcome": "NOT_APPLICABLE", "reason": skipped}, None
     prior = _prior(previous, pid)
     entry = {"status": "skipped", "outcome": "FAILED", "source": source, "defaults_sha256": _sha256(raw), "defaults_changed": (prior.get("defaults_sha256") != _sha256(raw) if prior else None)}
-    if applied is None:
-        entry["reason"] = skipped
-        return entry, None
+    if applied is None: return {**entry, "reason": skipped}, None
     skipped_rows = [{"key": k, "reason": r} for k, r in skipped]
     entry.update(keys=[f"{s}.{k}={v}" for s, k, v in applied], skipped_keys=skipped_rows, owner_kept=[])
-    if not applied:
-        entry["reason"] = "no valid preset keys"
-        return entry, None
+    if not applied: return {**entry, "reason": "no valid preset keys"}, None
     entry["preset_sha256"] = _sha256(json.dumps(applied, sort_keys=True).encode("utf-8"))
     if skipped_rows: entry["reason"] = "preset keys missing in defaults: " + ", ".join(item["key"] for item in skipped_rows)
     provider, path = _provider(mo2, mods_dir, enabled, pid)
     if provider is not None:
         if skipped_rows: return entry, None
         entry.update(reason=f"existing provider {provider} owns MCM/Settings/{pid}.ini; not overridden", provider=provider, provider_path=str(path))
-        if provider.casefold() == "overwrite":
-            entry["outcome"] = "OVERWRITE_DRIFT"
-            return entry, applied
+        if provider.casefold() == "overwrite": return {**entry, "outcome": "OVERWRITE_DRIFT"}, applied
         if provider.casefold() in {str(n).casefold() for n in intentional_owners}: entry["outcome"] = "INTENTIONAL_OWNER"
         return entry, None
-    entry["status"] = "ok"
-    entry["outcome"] = "FAILED" if skipped_rows else "APPLIED"
-    return entry, applied
+    return {**entry, "status": "ok", "outcome": "FAILED" if skipped_rows else "APPLIED"}, applied
 def apply(mo2_dir, profile_dir, presets, dry_run=False, *, snapshot_dir=None):
     """Plan, then (unless dry_run) write MCM preset overlays. Returns a report dict."""
     _validate(presets)
@@ -355,11 +344,11 @@ def verify_applied(ctx, presets=None):
 RUNTIME_PRESETS_FILE = CONFIG_DIR / "runtime-settings-presets.json"
 HOTKEYS_FILE = RUNTIME_PRESETS_FILE.with_name("hotkey-defaults-v2.json")
 def _probe_hw(ctx, cpu_cores, ram_gb, cs_cfg):
-    hw_ctx = SimpleNamespace(mo2=ctx.mo2, game=getattr(ctx, "game", None))
-    cores = int(cpu_cores) if cpu_cores is not None else int((_try(lambda: _stab.planning_hardware(hw_ctx), {}) or {}).get("cpu_cores") or os.cpu_count() or 4)
-    ram = float(ram_gb) if ram_gb is not None else float((_try(lambda: _stab.hardware_report(hw_ctx), {}) or {}).get("free_ram_gb") or 8)
-    threads = max(int(cs_cfg.get("min_threads", 2)), min(cores - 2, int(ram // 2), int(cs_cfg.get("max_threads", 12))))
-    return {"cpu_cores": cores, "free_ram_gb": ram, "compiler_threads": threads}
+    """Installed RAM and physical cores: the same answer on every run, unlike free RAM."""
+    cores = int(cpu_cores if cpu_cores is not None else _try(_stab._physical_cores) or os.cpu_count() or 4)
+    ram = round(ram_gb if ram_gb is not None else _try(lambda: _stab._hw.memory_status().total_phys / _stab.GIB) or 8)
+    threads = max(int(cs_cfg.get("min_threads", 2)), min(cores - 2, ram // 2, int(cs_cfg.get("max_threads", 12))))
+    return {"cpu_cores": cores, "total_ram_gb": ram, "compiler_threads": threads}
 def _find_all_rel(roots, rel: str): return list(_hits(roots, Path(rel).parts))
 def _repair_controlmap(text, reserved):
     """Main Gameplay Hotkey1-8: drop numpad/reserved secondary keys and make them keyboard-remappable; other columns stay verbatim."""

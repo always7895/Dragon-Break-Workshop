@@ -181,7 +181,7 @@ class SteamHardeningTests(unittest.TestCase):
         self.assertEqual([c["check"] for c in blocked["checks"] if c["status"] == "FAIL"], ["long_paths", "pagefile"])
         after = {c: "COMPLIANT" for c in el.ELEVATED_CHECKS} | {"long_paths": "SETTLED", "pagefile": "SETTLED"}
         ready = run_preflight(files, flags=boot.flags_from_elevate(after) | tail)
-        self.assertEqual((ready["status"], ready["remediation"]), ("READY", []))
+        self.assertEqual((ready["status"], ready["remediation"]), ("READY", [boot.STEPS["pagefile"]]))  # SETTLED: a WARN, never silent
 class FakeRegistry:
     def __init__(self, value=None, deny=False, sticky=False):
         self.value, self.deny, self.sticky, self.sets = value, deny, sticky, []

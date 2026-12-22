@@ -85,12 +85,12 @@ class ZeroToPlay(FakeMO2, unittest.TestCase):
             with self.subTest(ver=ver):
                 with mock.patch.object(elevate.shutil, "which", return_value=None): self.assertEqual(root if ok else None, elevate.dotnet10_root(root))
                 with mock.patch.object(elevate.shutil, "which", return_value="dotnet"), mock.patch.object(elevate.subprocess, "run", run): self.assertEqual(root if ok else None, elevate.dotnet10_root())
-    def test_catalogue_vrr_is_ignored_at_75_hz_or_less(self):
+    def test_catalogue_vrr_is_never_trusted_for_an_unknown_display(self):
         plugins = self.mo2 / "mods" / "Display" / "SKSE" / "Plugins"
         plugins.mkdir(parents=True), self.ctx.profile_dir.mkdir()
         (plugins / "EngineFixes.toml").write_text("[Patches]\nbMaxStdIO = false\n"), (plugins / "SSEDisplayTweaks.ini").write_text("[Render]\nFramerateLimit=60\n")
         modops.write_text(self.ctx.profile_dir / "modlist.txt", "+Display\n"), modops.write_json(self.ctx.catalogue, {"scale": {"vrr": True}})
-        for hz, cli, want in ((60, None, (False, 60)), (60, "on", (True, 57)), (75, None, (False, 75)), (75, "on", (True, 72)), (76, None, (True, 73))):
+        for hz, cli, want in ((60, None, (None, 60)), (60, "on", (True, 57)), (60, "off", (False, 60)), (75, None, (None, 75)), (75, "on", (True, 72)), (76, None, (None, 76)), (76, "on", (True, 73))):
             gpu = {"width": 1920, "height": 1080, "refresh_hz": hz, "vrr": None, "gpu": "AMD Radeon RX 6600", "vram_mib": 8192, "cpu_cores": 8, "ram_bytes": 32 * 2**30}
             with self.subTest(hz=hz, cli=cli):
                 r = st.tune(self.ctx, dry_run=True, hardware=gpu, vrr=cli)

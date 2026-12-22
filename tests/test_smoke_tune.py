@@ -21,6 +21,7 @@ class TuneSmoke(FakeMO2, unittest.TestCase):
         self.lower_custom.write_text("[Render]\nFramerateLimit=55\n", encoding="utf-8")
         self.cs.write_text(json.dumps({"Upscaling": { "upscaleMethod": 2, "qualityMode": 1, "frameGenerationMode": 0, "frameLimitMode": 1, "reflexLowLatencyMode": True, "frameGenerationAllowInMenus": True, "frameGenerationForceEnable": 0, "reflexLowLatencyBoost": False, "reflexUseMarkersToOptimize": False, "reflexUseFPSLimit": False, "presetDLSS": 0, "sharpnessEnabledDLSS": False}, "Image Based Lighting": {"EnableIBL": 1}, "Extended Materials": {"EnableTerrain": 1}, "Screen Space Shadows": {"SampleCount": 3}, "other": {"untouched": True}}, indent=2), encoding="utf-8")
         modops.write_text(self.ctx.profile_dir / "modlist.txt", "+High\n+Low\n+Engine\n+Display\n+Shaders\n")
+        modops.write_json(self.ctx.profile_dir / "modops-c1.json", {"winner": {"preset": {"cs": {"Upscaling": {"frameGenerationMode": 1}}}}})  # a measured winner: ultra defaults, FG on
         self.hardware = {"width": 3840, "height": 2160, "refresh_hz": 240, "vrr": None, "gpu": "NVIDIA GeForce RTX 5090", "vram_mib": 32607, "cpu_cores": 8, "ram_bytes": 192 * 2**30}
     def add_mod(self, name, files=None, *, skse=True):
         base = self.mo2 / "mods" / name / ("SKSE/Plugins" if skse else "")
@@ -177,7 +178,7 @@ class TuneSmoke(FakeMO2, unittest.TestCase):
         cat = modops.load_json(self.ctx.catalogue)
         cat["scale"] = {"frame_limit": "auto", "vrr": True}
         modops.write_json(self.ctx.catalogue, cat)
-        for cli, exp, src, cap in ((None, True, "catalogue", 117), ("off", False, "cli", 120), ("unknown", None, "cli", 120), ("on", True, "cli", 117)):
+        for cli, exp, src, cap in ((None, None, "probe", 120), ("off", False, "cli", 120), ("unknown", None, "cli", 120), ("on", True, "cli", 117)):
             rep = tune(self.ctx, hardware=self.hardware, vrr=cli, dry_run=True)
             self.assertEqual((exp, src, cap), (rep["policy"]["vrr"], rep["policy"]["vrr_source"], rep["framerate_limit"]))
         del cat["scale"]["vrr"]
@@ -236,7 +237,7 @@ class TuneSmoke(FakeMO2, unittest.TestCase):
         self.cs.unlink()
         for refresh, vrr, exp in ((60, False, 60), (144, True, 141), (240, True, 235), (240, False, 240), (240, None, 240)):  # FG off on 200 Hz+ VRR keeps 5 fps of headroom
             with self.subTest(refresh=refresh, vrr=vrr):
-                r = tune(self.ctx, dry_run=True, hardware=dict(self.hardware, refresh_hz=refresh, vrr=vrr))
+                r = tune(self.ctx, dry_run=True, fps="auto", hardware=dict(self.hardware, refresh_hz=refresh, vrr=vrr))  # "auto" clears the fps=90 saved above
                 self.assertTrue(not r["frame_generation"] and r["framerate_limit"] == exp and any("not found" in n for n in r["notes"]))
         self.setUp()
         prefs, ini = self.ctx.profile_dir / "SkyrimPrefs.ini", self.ctx.profile_dir / "Skyrim.ini"
@@ -372,7 +373,7 @@ class TuneSmoke(FakeMO2, unittest.TestCase):
         (self.ctx.profile_dir / "modops-c1.json").write_text(json.dumps({"winner": {"name": "t", "preset": preset}}), encoding="utf-8")
         self.assertEqual("PASS", modops_stability.readback(self.ctx, hardware=self.hardware)["status"])
         (self.ctx.profile_dir / "modops-c1.json").write_text(json.dumps({"winner": None}), encoding="utf-8")
-        tune(self.ctx, hardware=self.hardware)
+        tune(self.ctx, hardware=self.hardware, preset={})
         self.assertTrue("iShadowMapResolution = 4096" in (self.ctx.profile_dir / "SkyrimPrefs.ini").read_text(encoding="utf-8") and json.loads(self.cs.read_text(encoding="utf-8"))["Upscaling"]["frameGenerationMode"] == 1)
     def cs206(self, display, plugins="*Skyrim.esm\n*Azurite Weathers III.esp\n", trp=True):
         data = json.loads(self.cs.read_text(encoding="utf-8"))
@@ -445,7 +446,8 @@ class TuneSmoke(FakeMO2, unittest.TestCase):
         self.assertEqual([["My Pack", "Theos Render Pipeline"]], [c["new"] for c in tune(self.ctx, dry_run=True, hardware=self.hardware)["changes"] if c["key"] == "baselinePackIds"])
     def test_hw_preset_vram_sets_shader_ceiling_on_any_display(self):
         rep = self.ctx.profile_dir / "modops-hardware-report.json"
-        self.assertEqual({}, modops_stability._hw_preset(self.ctx))  # no report
+        fallback = lambda: (lambda p: (p.get("name"), p.get("fallback")))(modops_stability._hw_preset(self.ctx))
+        self.assertEqual(("medium", True), fallback())  # no report
         for gib, want in ((24, "ultra"), (16, "ultra"), (12, "ultra-gi"), (8, "high"), (6, "medium"), (4, "low")):
             rep.write_text(json.dumps({"display": {"width": 1920, "height": 1080}, "gpu": {"vram_bytes": gib * 2**30}, "recommendations": {"texture_tier": "1K"}}), encoding="utf-8")
             self.assertEqual(want, modops_stability._hw_preset(self.ctx).get("name"), gib)
@@ -453,7 +455,7 @@ class TuneSmoke(FakeMO2, unittest.TestCase):
             rep.write_text(json.dumps({"gpu": {"vram_bytes": None}, "recommendations": {"texture_tier": tex}}), encoding="utf-8")
             self.assertEqual(want, modops_stability._hw_preset(self.ctx).get("name"), tex)
         rep.write_text(json.dumps({"gpu": {"vram_bytes": True}, "recommendations": {}}), encoding="utf-8")
-        self.assertEqual({}, modops_stability._hw_preset(self.ctx))
+        self.assertEqual(("medium", True), fallback())
     def test_weather_overhaul_match_is_anchored(self):
         for plugin, hit in (("alexander_wander.esp", False), ("my_gnat.esp", False), ("Azurite Weathers III.esp", True), ("NAT-ENB.esp", True)):
             self.cs206({"hdr_active": False}, plugins=f"*Skyrim.esm\n*{plugin}\n", trp=False)

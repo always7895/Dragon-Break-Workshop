@@ -1,11 +1,26 @@
 """Owner terminology layer: config/cht-owner-terms.json rewrites CHT values by English trigger."""
 import re
+from contextlib import contextmanager
 from pathlib import Path
 from modops_shared import hash_file, read_json
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_PATH = ROOT / "config" / "cht-owner-terms.json"
 SCHEMA = "modops.owner-terms.v1"
 _CACHE = {}
+_RUN = []  # stamps already read by the run that holds one_stat_per_run
+def file_stamp(path):
+    """(path, size, mtime_ns), or (path, None, None) for a missing file: read once per held run, else on every call."""
+    if _RUN and path in _RUN[-1]: return _RUN[-1][path]
+    try: stamp = (str(path), (st := path.stat()).st_size, st.st_mtime_ns)
+    except OSError: stamp = (str(path), None, None)
+    if _RUN: _RUN[-1][path] = stamp
+    return stamp
+@contextmanager
+def one_stat_per_run():
+    """Every text of one scan, fill or pipeline sees the same rules; a config edit counts from the next run on."""
+    _RUN.append(_RUN[-1] if _RUN else {})
+    try: yield
+    finally: _RUN.pop()
 class Rule:
     __slots__ = ("id", "trigger", "pairs", "scope", "reason", "accept")
     def __init__(self, id, trigger, pairs, scope, reason, accept=()):
@@ -38,10 +53,7 @@ def _parse(data):
         rules.append(Rule(rid, regex, tuple(pairs), row["scope"], row["reason"], accept))
     return tuple(rules)
 def load_rules(path=None):
-    path = Path(path or DEFAULT_PATH)
-    try: st = path.stat()
-    except OSError: return ()
-    key = (str(path), st.st_size, st.st_mtime_ns)
+    if (key := file_stamp(path := Path(path or DEFAULT_PATH)))[1] is None: return ()
     if key not in _CACHE:
         _CACHE.clear()
         _CACHE[key] = _parse(read_json(path))

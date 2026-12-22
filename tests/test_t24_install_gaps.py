@@ -1,22 +1,16 @@
 """T24 offline install gaps: install_transform, stale overwrite, MCM, textures, BodySlide."""
-import json, subprocess, tempfile, unittest, zipfile
+import json, subprocess, tempfile, unittest
 from pathlib import Path
 from unittest import mock
-from fixture import FakeMO2, modops
+from fixture import FakeBodySlide, FakeMO2, modops, put, zip_file
 import modops_build_pipeline as build, modops_overwrite, modops_textures
 CATA = "meshes/actors/character/animations/OpenAnimationReplacer/CATA/Heavy Armor/male/"
 GLOBAL = "meshes/actors/character/animations/male/"
 def transform_entry(**extra):
     return {"name": "Leviathan Fixture", "enabled": True, "priority": 0, "kind": "direct", "modid": 0, "fileid": None, "archive": "", "version": "2.3", "plugins": [], "install_transform": {"required": True, "method": "route", "file_mappings": [ {"source_path": "Leviathan/data/" + GLOBAL + n, "destination_path": CATA + n} for n in ("mt_idle.hkx", "mt_walkforward.hkx")]}, **extra}
 class InstallTransformTests(FakeMO2, unittest.TestCase):
-    def archive(self, extra=None):
-        path = self.base / "leviathan.zip"
-        with zipfile.ZipFile(path, "w") as z:
-            for name, data in (("mt_idle.hkx", b"idle"), ("mt_walkforward.hkx", b"walk"), ("mt_unrouted.hkx", b"extra")):
-                z.writestr("Leviathan/data/" + GLOBAL + name, data)
-            for name, data in (extra or {}).items():
-                z.writestr(name, data)
-        return path
+    def archive(self):
+        return zip_file(self.base / "leviathan.zip", {"Leviathan/data/" + GLOBAL + name: data for name, data in (("mt_idle.hkx", b"idle"), ("mt_walkforward.hkx", b"walk"), ("mt_unrouted.hkx", b"extra"))})
     def test_install_transform_routing_and_catalogue(self):
         row = transform_entry()
         self.assertTrue(modops.install_one(self.ctx, row, self.archive()))
@@ -55,18 +49,13 @@ class OverwriteQuarantineTests(FakeMO2, unittest.TestCase):
         for e in self.entries:
             (self.mo2 / "mods" / e["name"]).mkdir(parents=True)
     def put(self, relative, data=b"x"):
-        p = self.overwrite / relative
-        p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_bytes(data)
-        return p
+        return put(self.overwrite / relative, data)
     def test_quarantine_behavior_shadow_dry_run_clash_and_fastpath(self):
         beh = "meshes/actors/character/_1stperson/Behaviors/mt_behavior.hkx"
         self.put(beh, b"old behavior")
         self.put("Data/SKSE/Plugins/Fix/Settings.ini", b"[x]")
         self.put("textures/a.dds", b"stale")
-        gen = self.mo2 / "mods" / "PGPatcher Output" / "textures" / "a.dds"
-        gen.parent.mkdir(parents=True)
-        gen.write_bytes(b"new")
+        gen = put(self.mo2 / "mods" / "PGPatcher Output" / "textures" / "a.dds", b"new")
         self.put("SKSE/Plugins/keep.log", b"log")
         self.assertTrue(modops_overwrite.pending(self.ctx, self.entries))
         res = modops_overwrite.quarantine(self.ctx, self.entries)
@@ -74,9 +63,7 @@ class OverwriteQuarantineTests(FakeMO2, unittest.TestCase):
         self.assertEqual((["Data/SKSE/Plugins/Fix/Settings.ini"], 2, True, False, False, b"[x]", b"new", True, False, 1, False), (res["moved"], len(res["deleted"]), res["regenerate"], (folder / beh).exists(), (folder / "textures/a.dds").exists(), (folder / "Data/SKSE/Plugins/Fix/Settings.ini").read_bytes(), gen.read_bytes(), (self.overwrite / "SKSE/Plugins/keep.log").is_file(), (self.overwrite / "Data").exists(), len(json.loads((folder / modops_overwrite.RECEIPT).read_text(encoding="utf-8"))["files"]), modops_overwrite.pending(self.ctx, self.entries)))
         self.setUp()
         self.put("textures/a.dds")
-        gen2 = self.mo2 / "mods" / "PGPatcher Output" / "textures" / "a.dds"
-        gen2.parent.mkdir(parents=True)
-        gen2.write_bytes(b"new")
+        put(self.mo2 / "mods" / "PGPatcher Output" / "textures" / "a.dds", b"new")
         res2 = modops_overwrite.quarantine(self.ctx, self.entries)
         self.assertEqual((["textures/a.dds"], [], False), (res2["deleted"], res2["moved"], res2["regenerate"]))
         self.setUp()
@@ -87,8 +74,7 @@ class OverwriteQuarantineTests(FakeMO2, unittest.TestCase):
         self.setUp()
         self.put("Data/SKSE/Plugins/x.ini", b"second")
         qf = self.mo2 / "mods" / modops_overwrite.QUARANTINE_MOD / "Data/SKSE/Plugins"
-        qf.mkdir(parents=True)
-        (qf / "x.ini").write_bytes(b"first")
+        put(qf / "x.ini", b"first")
         modops_overwrite.quarantine(self.ctx, self.entries)
         self.assertEqual((b"first", b"second"), ((qf / "x.ini").read_bytes(), (qf / "x.ini.dup1").read_bytes()))
         self.ctx.profile_dir.mkdir(parents=True, exist_ok=True)
@@ -97,8 +83,7 @@ class OverwriteQuarantineTests(FakeMO2, unittest.TestCase):
         self.setUp()
         self.put("Data/x.ini")
         import modops_fastpath
-        fp = self.base / "fast.json"
-        fp.write_text(json.dumps({"schema": modops_fastpath.SCHEMA, "prelaunch_complete": True, "manifest": {"files": {"a": "b"}}}), encoding="utf-8")
+        fp = put(self.base / "fast.json", json.dumps({"schema": modops_fastpath.SCHEMA, "prelaunch_complete": True, "manifest": {"files": {"a": "b"}}}))
         with mock.patch.object(modops_fastpath, "manifest", return_value={"files": {"a": "b"}}), mock.patch.object(modops_fastpath, "_receipt", return_value=fp):
             self.assertFalse(modops_fastpath.current(self.ctx, self.entries, requires_install=lambda *_: False))
             modops_overwrite.quarantine(self.ctx, self.entries)
@@ -142,29 +127,14 @@ class DataGapTests(unittest.TestCase):
             rep["status"] = "PARTIAL_TIME_LIMIT"
             (prof / "modops-textures.json").write_text(json.dumps(rep), encoding="utf-8")
             self.assertIsNone(modops_textures.pgpatcher_purple_signature(prof))
-class BodySlideMergeTests(FakeMO2, unittest.TestCase):
+class BodySlideMergeTests(FakeBodySlide, unittest.TestCase):
+    TOOL, GROUPS = "Tool", {"Src": "KSA Only"}
     def setUp(self):
         super().setUp()
-        self.ctx.profile_dir.mkdir()
-        (self.ctx.profile_dir / "modlist.txt").write_text("+Tool\n+Src\n", encoding="utf-8")
-        self.tool = self.mo2 / "mods" / "Tool" / "CalienteTools" / "BodySlide"
-        self.tool.mkdir(parents=True)
-        (self.tool / "BodySlide.exe").write_bytes(b"pinned")
-        (self.tool / "Config.xml").write_text("<Config><TargetGame>-1</TargetGame><GameDataPath></GameDataPath><OutputDataPath></OutputDataPath><GameDataPaths><SkyrimSpecialEdition></SkyrimSpecialEdition></GameDataPaths></Config>", encoding="utf-8")
-        src = self.mo2 / "mods" / "Src" / "CalienteTools" / "BodySlide"
-        for sub in ("SliderGroups", "SliderSets", "ShapeData", "SliderPresets"):
-            (src / sub).mkdir(parents=True)
-        (src / "SliderSets" / "s.osp").write_bytes(b"<SliderSet/>")
-        (src / "ShapeData" / "s.nif").write_bytes(b"shape")
-        (src / "SliderGroups" / "g.xml").write_text('<SliderGroups><Group name="KSA Only"/></SliderGroups>', encoding="utf-8")
-        (src / "SliderPresets" / "p.xml").write_text('<SliderPresets><Preset name="CBBE Curvy"/></SliderPresets>', encoding="utf-8")
-        self.config = {"enabled": True, "merge_missing": True, "trimorphs": True, "tool_mod": "Tool", "source_mods": ["Src"], "preset": "CBBE Curvy", "groups": ["KSA Only"], "output_mod": "BodySlide Output", "tool_sha256": build._hash(self.tool / "BodySlide.exe"), "timeout_seconds": 30}
-        self.target, self.calls = self.mo2 / "mods" / "BodySlide Output", []
-        (self.target / "meshes").mkdir(parents=True)
-        (self.target / "meshes" / "existing.nif").write_bytes(b"owner built")
-        for pt in (mock.patch("modops_worldqa.mo2_running", return_value=False), mock.patch("modops.skyrim_running", return_value=False), mock.patch.object(modops, "snapshot", return_value=self.base / "snap")):
-            pt.start()
-            self.addCleanup(pt.stop)
+        self.config.update(merge_missing=True, trimorphs=True)
+        self.calls = []
+        put(self.target / "meshes" / "existing.nif", b"owner built")
+        self.enterContext(mock.patch.object(modops, "snapshot", return_value=self.base / "snap"))
     def runner(self, args, **kw):
         self.calls.append(args)
         out = Path(args[args.index("--targetdir") + 1])

@@ -12,6 +12,21 @@ using System.Web.Script.Serialization;
 using Microsoft.Win32;
 
 namespace DragonBreak {
+    // Bytecode goes to LocalAppData, never beside the sources. The managed Python has a ._pth file and
+    // ignores PYTHONPYCACHEPREFIX, so its command-line form is used. -B if the folder is unavailable.
+    internal static class PythonCache {
+        internal static readonly string Flag = Create();
+        private static string Create() {
+            try {
+                string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+                if (local.Length == 0) return "-B ";
+                string folder = Path.Combine(local, "DragonBreak", "pycache");
+                Directory.CreateDirectory(folder);
+                return "-X \"pycache_prefix=" + folder + "\" ";
+            } catch (IOException) { return "-B "; }
+              catch (UnauthorizedAccessException) { return "-B "; }
+        }
+    }
     // Start may download; finder consumers only reuse a fully verified cache.
     internal static class PythonBootstrap {
         private sealed class Pin {

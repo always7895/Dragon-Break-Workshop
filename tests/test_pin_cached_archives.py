@@ -5,14 +5,12 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from fixture import modops  # noqa: F401
+from fixture import put
 import modops_pin_cache as pin
 
 class PinCachedArchivesTests(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name)
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.cache = self.root / "cache"
         self.cache.mkdir()
         self.catalogue, self.output = self.root / "catalogue.json", self.root / "evidence.json"
@@ -23,8 +21,7 @@ class PinCachedArchivesTests(unittest.TestCase):
     def digest(data):
         return hashlib.md5(data, usedforsecurity=False).hexdigest()
     def file(self, name, data=b"verified archive data", meta=None):
-        p = self.cache / name
-        p.write_bytes(data)
+        p = put(self.cache / name, data)
         if meta is not None:
             p.with_name(p.name + ".meta").write_text(meta, encoding="utf-8")
         return p
@@ -34,6 +31,9 @@ class PinCachedArchivesTests(unittest.TestCase):
         return pin.execute(self.catalogue, [self.cache], self.output, write=write,
                            entries=json.loads(self.catalogue.read_text())["entries"],
                            nexus_lookup=lambda batch: {m: (matches or {}).get(m, []) for m in batch}, github_request=github)
+    def clear(self):
+        for p in self.cache.iterdir():
+            p.unlink()
     def cat_entries(self):
         return json.loads(self.catalogue.read_text())["entries"]
 
@@ -64,14 +64,12 @@ class PinCachedArchivesTests(unittest.TestCase):
         self.build([self.nexus("Example", "catalogue-name.zip")])
         r_no = self.execute(write=True, matches={self.digest(b"other"): [{"modId": 100, "fileId": 201}], self.digest(b"unk"): []})
         self.assertEqual((None, "catalogue-name.zip", 0), (self.cat_entries()[0].get("sha256"), self.cat_entries()[0]["archive"], r_no["counts"]["new_pins_proven"]))
-        for p in self.cache.iterdir():
-            p.unlink()
+        self.clear()
         self.file("catalogue-name.zip", b"same")
         self.file("copy (1).zip", b"same")
         self.execute(write=True, matches={self.digest(b"same"): [{"modId": 100, "fileId": 200}]})
         self.assertEqual("catalogue-name.zip", self.cat_entries()[0]["archive"])
-        for p in self.cache.iterdir():
-            p.unlink()
+        self.clear()
         self.file("expected.7z", b"wrong", meta="[General]\nmodID=100\nfileID=200\nmd5=" + "0" * 32 + "\n")
         self.build([self.nexus("Example", "expected.7z")])
         ev_w = self.execute(write=True, matches={self.digest(b"wrong"): []})
@@ -79,8 +77,7 @@ class PinCachedArchivesTests(unittest.TestCase):
         self.file("expected.7z", b"otherf", meta=f"[General]\nmodID=100\nfileID=200\nmd5={self.digest(b'otherf')}\nurl=https://sensitive-signed-url-should-not-leak.example?token=secret\n")
         ev_id = self.execute(write=True, matches={self.digest(b"otherf"): [{"modId": 100, "fileId": 201}]})
         self.assertTrue(ev_id["counts"]["new_pins_proven"] == 0 and ev_id["conflicts"] and "sensitive-signed-url" not in self.output.read_text(encoding="utf-8"))
-        for p in self.cache.iterdir():
-            p.unlink()
+        self.clear()
         self.file("expected.zip", b"metaok", meta=f"[General]\nmodID=100\nfileID=200\nmd5={self.digest(b'metaok')}\n")
         self.build([self.nexus("Example", "expected.zip")])
         self.assertEqual("mo2_meta_ids_md5", self.execute(write=True)["accepted"][0]["identity_source"])
@@ -88,8 +85,7 @@ class PinCachedArchivesTests(unittest.TestCase):
         self.build([self.nexus("Example", "expected.zip", sha256="f" * 64)])
         r_cf = self.execute(write=True, matches={self.digest(b"metaok"): [{"modId": 100, "fileId": 200}]})
         self.assertTrue(self.cat_entries()[0]["sha256"] == "f" * 64 and any("SHA256 conflicts" in c["reason"] for c in r_cf["conflicts"]))
-        for p in self.cache.iterdir():
-            p.unlink()
+        self.clear()
         self.file("one.zip", b"one")
         self.file("two.zip", b"two")
         self.build([self.nexus("Example")])

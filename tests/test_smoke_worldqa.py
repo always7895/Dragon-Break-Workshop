@@ -753,7 +753,8 @@ class ProbeFlowSmoke(WorldQaSmoke):
   self.assertEqual({"stage", "seconds_since_launch", "controller_signal", "walk_action"}, set(client.calls[0]["state"]))
   hostile = dict(screen="black_or_frozen", render_defect=0.99, error_text=0.99, action="wait")
   for cal, exp in ((False, ("UNVERIFIED", "WORLD_UNCALIBRATED")), (True, ("PASS", "ALIVE"))):
-   res, _ = self.advisor_probe(FakeSystemOne(**hostile), calibrated=cal, idle=0.3)
+   client = FakeSystemOne(**hostile)
+   res, _ = self.advisor_probe(client, calibrated=cal, idle=0.3, walk_hook=lambda c=client: c.started.wait(10))  # the fake clock can outrun a starved advisor thread
    self.assertEqual((exp, True), ((res["status"], res["reason"]), bool(res["advisor"]["summary"]["flagged"])))
   self.assertEqual(("CRASH", "NEW_CRASH_LOG"), (lambda r: (r["status"], r["reason"]))(self.advisor_probe(FakeSystemOne(), crash={"log": "x.log", "mtime": 1.0, "suspects": {}}, settle=0.3)[0]))
   down = FakeSystemOne(status="down")

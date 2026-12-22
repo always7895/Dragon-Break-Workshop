@@ -3,17 +3,13 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 from xml.etree import ElementTree
-from fixture import FakeMO2, modops
+from fixture import FakeMO2, go_stubs, modops, put, zip_file as _zip
 import modops_stability, modops_worldqa
 
 def fake_plain_single_launch(ctx, **_kwargs):
     modops.game_save_backup(ctx), modops.game_launch_claim(ctx), modops.game_pid_observed(ctx, {4242})
     ctx._last_game_launch = {"booted": True, "game_closed": True, "focus_incidents": [], "ime": {"status": "IME_UNVERIFIED"}}
     return True
-def _zip(path, files):
-    with zipfile.ZipFile(path, "w") as z:
-        for k, v in files.items(): z.writestr(k, v)
-    return path
 def _ab_xml():
     return "<config><installSteps><installStep name='Pick'><optionalFileGroups><group name='Variant' type='SelectExactlyOne'><plugins><plugin name='A'><files><folder source='A' destination=''/></files></plugin><plugin name='B'><files><folder source='B' destination=''/></files></plugin></plugins></group></optionalFileGroups></installStep></installSteps></config>"
 
@@ -30,21 +26,7 @@ def fake_pe_skse_dll(name="Demo", runtime=None, independent=False):
     return bytes(data)
 
 def _go_patches(base, *, launch_mock=None, mock_acquire=True):
-    ps = [mock.patch.object(modops.Context, "validate_live"), mock.patch.object(modops, "repair_mod_acls"),
-          mock.patch.object(modops, "ensure_7zip", return_value=base / "7za.exe"), mock.patch.object(modops, "ensure_skse"),
-          mock.patch.object(modops, "ensure_engine_part2"), mock.patch.object(modops, "check_skse_sources", return_value=[]),
-          mock.patch.object(modops, "go_loot", return_value={"status": "SKIPPED"}), mock.patch("modops_mcm.apply", return_value={"blockers": []}),
-          mock.patch.object(modops, "generate", return_value=False), launch_mock or mock.patch.object(modops, "launch", side_effect=fake_plain_single_launch),
-          mock.patch.object(modops_stability, "capacity", return_value={"over_capacity": False}), mock.patch.object(modops_stability, "tune", return_value={"status": "PASS"}),
-          mock.patch.object(modops_stability, "hardware_report", return_value={"free_ram_gb": 32.0}), mock.patch.object(modops_stability, "disk_preflight", return_value={"warnings": []}),
-          mock.patch("modops_models.detect", return_value={"schema": "modops.models.v1", "backends": [], "jobs": {"translate": [], "vision": []}, "billing_guard": "FREE_SUBSCRIPTION_OR_CPU_ONLY", "model_count": 0}),
-          mock.patch("modops_plugincheck.time.sleep", return_value=None),
-          mock.patch.object(modops_stability, "skse_scan", return_value={"disabled": []}), mock.patch.object(modops_stability, "loot_sort", return_value={"dirty_plugins": []}),
-          mock.patch.object(modops_stability, "grass_precache", return_value={"status": "PREGENERATED"}),
-          mock.patch.object(modops_stability, "baseline_status", return_value={"ready": True, "blockers": [], "unverified": []}),
-          mock.patch.object(modops_stability, "soak", return_value={"status": "PASS"})]
-    if mock_acquire: ps.append(mock.patch.object(modops, "acquire", return_value={}))
-    return ps
+    return go_stubs(base, () if mock_acquire else ("acquire",)) + [launch_mock or mock.patch.object(modops, "launch", side_effect=fake_plain_single_launch)]
 
 class InstallSmoke(FakeMO2, unittest.TestCase):
     def test_zip_nexus_rules_and_preferences(self):
@@ -53,8 +35,7 @@ class InstallSmoke(FakeMO2, unittest.TestCase):
         self.assertTrue(modops.install_one(self.ctx, row, arc) and (self.mo2 / "mods" / row["name"] / "Smoke.esp").is_file() and not modops.install_one(self.ctx, row, arc) and modops.sha256(arc) == modops.installed_meta(self.ctx, row)["sha256"])
         pinned = self.entry("Owner Pin", kind="nexus", modid=89496, fileid=807132, archive="unavailable.zip", plugins=["Owner.esp"])
         folder = self.mo2 / "mods" / pinned["name"]
-        folder.mkdir()
-        (folder / "Owner.esp").write_bytes(b"TES4")
+        put(folder / "Owner.esp", b"TES4")
         self.ctx.rules = {"fomod_choices": {"89496:807132": ["Pick / Choice"]}}
         with mock.patch("builtins.print") as out: self.assertFalse(modops.requires_install(self.ctx, pinned))
         out.assert_not_called()
@@ -176,7 +157,7 @@ class InstallSmoke(FakeMO2, unittest.TestCase):
         self.official_font_assets()
         arc = _zip(self.base / "fixture.zip", {"Data/Smoke.esp": b"TES4" + bytes(200)})
         self.catalog([self.entry("Fixture", kind="https", archive="fixture.zip", url="https://example.org/fixture.zip", sha256=modops.sha256(arc))])
-        args = ["go", "--profile", "Smoke", "--mo2", str(self.mo2), "--game-root", str(self.game), "--ini-dir", str(self.ini), "--backup-dir", str(self.base / "backups"), "--tools-dir", str(self.base / "tools"), "--catalog", str(self.base / "catalog.json"), "--wait-seconds", "0", "--no-world-qa"]
+        args = ["go", *self.cli_args(), "--backup-dir", str(self.base / "backups"), "--tools-dir", str(self.base / "tools"), "--wait-seconds", "0", "--no-world-qa"]
         (self.base / "7za.exe").write_bytes(b"fake")
         with contextlib.ExitStack() as st:
             for p in (*_go_patches(self.base, mock_acquire=False), mock.patch.object(modops, "download_verified", return_value=arc)): st.enter_context(p)
@@ -192,9 +173,7 @@ class InstallSmoke(FakeMO2, unittest.TestCase):
             pruned = st.enter_context(mock.patch.object(modops, "prune"))
             self.assertEqual(1, modops.main(args))
         pruned.assert_not_called()
-        exe = self.mo2 / "tools" / "xEdit-4.1.5f" / "SSEEdit64.exe"
-        exe.parent.mkdir(parents=True)
-        exe.write_bytes(b"MZ")
+        exe = put(self.mo2 / "tools" / "xEdit-4.1.5f" / "SSEEdit64.exe", b"MZ")
         with mock.patch.dict(os.environ, {}, clear=False):
             os.environ.pop("MODOPS_XEDIT_EXE", None)
             self.assertEqual(exe, modops.xedit_executable(self.ctx))
@@ -204,15 +183,13 @@ class ToolsAndGeneratorsSmoke(FakeMO2, unittest.TestCase):
     def test_profile_pandora_pgpatcher_xedit_and_skse(self):
         self.catalog([self.entry()])
         self.ctx.profile_dir.mkdir()
-        sentinel = self.ctx.profile_dir / "modlist.txt"
-        sentinel.write_text("+DO NOT TOUCH\\n", encoding="utf-8")
+        sentinel = put(self.ctx.profile_dir / "modlist.txt", "+DO NOT TOUCH\\n")
         with mock.patch.object(modops, "repair_mod_acls"), self.assertRaisesRegex(modops.ModopsError, "existing MO2 profile"): modops.run_go(self.args)
         self.assertEqual("+DO NOT TOUCH\\n", sentinel.read_text(encoding="utf-8"))
         entry = self.entry("Pandora Engine")
         (self.mo2 / "mods" / entry["name"]).mkdir()
         sentinel.write_text("+Pandora Engine\\n", encoding="utf-8")
-        exe = self.base / "Pandora.exe"
-        exe.write_bytes(b"synthetic")
+        exe = put(self.base / "Pandora.exe", b"synthetic")
         self.ctx.pandora = exe
         with mock.patch.object(modops.subprocess, "Popen") as proc:
             proc.return_value.wait.return_value = 0
@@ -221,27 +198,20 @@ class ToolsAndGeneratorsSmoke(FakeMO2, unittest.TestCase):
         self.assertTrue((argv[3:5], argv[6]) == (["run", "--arguments"], str(exe)) and all(tok in argv[5] for tok in ("--auto_run", "--auto_close", "-o")))
         self.setUp()
         pg_entry = self.entry("PGPatcher Output", kind="generated")
-        self.ctx.profile_dir.mkdir()
-        (self.ctx.profile_dir / "modlist.txt").write_text("+PGPatcher Output\\n", encoding="utf-8")
-        pg_exe = self.base / "PGPatcher.exe"
-        pg_exe.write_bytes(b"synthetic")
+        put(self.ctx.profile_dir / "modlist.txt", "+PGPatcher Output\\n")
+        pg_exe = put(self.base / "PGPatcher.exe", b"synthetic")
         with mock.patch.dict(os.environ, {"MODOPS_PGPATCHER_EXE": str(pg_exe)}), mock.patch.object(modops.subprocess, "Popen") as proc:
             proc.side_effect = lambda *a, **k: ((self.mo2 / "mods" / "PGPatcher Output" / "PGPatcher.esp").write_bytes(b"TES4"), mock.Mock(returncode=0, poll=mock.Mock(return_value=0)))[1]
             self.assertTrue(modops.generate(self.ctx, [pg_entry]))
         argv = proc.call_args.args[0]
         self.assertEqual((["run", "--arguments"], "--autostart", True), (argv[3:5], argv[5], (self.mo2 / "mods" / "PGPatcher Output" / ".modops-generate.json").is_file()))
-        old = self.mo2 / "mods" / "PGPatcher 2.1.1" / "PGPatcher" / "cfg" / "settings.json"
-        old.parent.mkdir(parents=True)
-        old.write_text('{"params": {}}', encoding="utf-8")
-        exe2 = self.mo2 / "mods" / "PGPatcher 2.4.0" / "PGPatcher" / "PGPatcher.exe"
-        exe2.parent.mkdir(parents=True)
-        exe2.write_bytes(b"synthetic")
+        put(self.mo2 / "mods" / "PGPatcher 2.1.1" / "PGPatcher" / "cfg" / "settings.json", '{"params": {}}')
+        exe2 = put(self.mo2 / "mods" / "PGPatcher 2.4.0" / "PGPatcher" / "PGPatcher.exe", b"synthetic")
         self.assertEqual(exe2, modops.find_pgpatcher(self.ctx))
         modops.carry_pgpatcher_settings(self.ctx, exe2)
         self.assertEqual(('{"params": {}}', True), ((exe2.parent / "cfg" / "settings.json").read_text(encoding="utf-8"), (self.mo2 / "modops" / "pgpatcher-settings.json").is_file()))
         out = self.mo2 / "mods" / "PGPatcher Output"
-        (out / "meshes" / "armor").mkdir(parents=True)
-        (out / "meshes" / "armor" / "original.nif").write_bytes(b"\\x00kept-original\\xff")
+        put(out / "meshes" / "armor" / "original.nif", b"\\x00kept-original\\xff")
         (out / "meta.ini").write_bytes(b"[General]\\nname=original\\n")
         before = {p.relative_to(out): p.read_bytes() for p in out.rglob("*") if p.is_file()}
         with mock.patch.object(modops, "find_pgpatcher", return_value=pg_exe), mock.patch.object(modops, "run_mo2_generator", side_effect=RuntimeError("injected failure")), self.assertRaisesRegex(RuntimeError, "injected failure"):
@@ -249,13 +219,11 @@ class ToolsAndGeneratorsSmoke(FakeMO2, unittest.TestCase):
         self.assertTrue(before == {p.relative_to(out): p.read_bytes() for p in out.rglob("*") if p.is_file()} and not (self.mo2 / "mods" / "PGPatcher Output.modops-prev").exists())
         self.setUp()
         folder = self.mo2 / "mods" / "Dirty"
-        folder.mkdir()
-        (folder / "Dirty.esp").write_bytes(b"TES4" + bytes(24))
+        put(folder / "Dirty.esp", b"TES4" + bytes(24))
         (folder / ".modops-install.json").write_text('{"name": "Dirty"}', encoding="utf-8")
         self.assertEqual("SKIP", modops.run_quick_auto_clean(self.ctx, ["Dirty.esp"], ["Dirty"], allowlist=["Dirty.esp"])[0]["status"])
         (self.ini / "Skyrim.ini").write_text("[General]\n", encoding="utf-8")
-        xe = self.base / "SSEEdit.exe"
-        xe.write_bytes(b"fake")
+        xe = put(self.base / "SSEEdit.exe", b"fake")
         with mock.patch.dict(os.environ, {"MODOPS_XEDIT_EXE": str(xe)}), mock.patch.object(modops.subprocess, "Popen") as ex:
             ex.return_value.wait.return_value = 0
             self.assertEqual("NOT_ALLOWLISTED", modops.run_quick_auto_clean(self.ctx, ["Dirty.esp"], ["Dirty"])[0]["reason"])
@@ -287,12 +255,9 @@ class ToolsAndGeneratorsSmoke(FakeMO2, unittest.TestCase):
         modops.write_text(self.ctx.profile_dir / "modlist.txt", "+Rejected\n+Shadow\n")
         for n in ("Rejected", "Shadow"):
             d = self.mo2 / "mods" / n / "SKSE" / "Plugins"
-            d.mkdir(parents=True, exist_ok=True)
-            (d / "shared.dll").write_bytes(fake_pe_skse_dll("Shared"))
+            put(d / "shared.dll", fake_pe_skse_dll("Shared"))
             os.utime(d / "shared.dll", (10, 10))
-        log = self.ini / "SKSE" / "skse64.log"
-        log.parent.mkdir(parents=True)
-        log.write_text("SKSE64 runtime: initialize (version = 2.3.1 01070680 01DC0000)\nplugin shared.dll (00000001 Shared 00000007) reported as incompatible during load 0 (handle 0)\n", encoding="utf-8")
+        log = put(self.ini / "SKSE" / "skse64.log", "SKSE64 runtime: initialize (version = 2.3.1 01070680 01DC0000)\nplugin shared.dll (00000001 Shared 00000007) reported as incompatible during load 0 (handle 0)\n")
         os.utime(log, (20, 20))
         snap2 = mock.Mock(return_value=self.base / "snapshot")
         rep3 = skse_scan(self.ctx, fix=True, snapshot_fn=snap2, exempt_mods=("Rejected",))
@@ -347,8 +312,7 @@ class ScaleTuneCleanupSmoke(FakeMO2, unittest.TestCase):
             arc = _zip(self.base / f"{name}.zip", files)
             self.assertTrue(modops.install_one(self.ctx, self.entry(name, kind="direct", archive=arc.name), arc) and (self.mo2 / "mods" / name / exp).is_file())
         flat = self.mo2 / "mods" / "Flat"
-        flat.mkdir(parents=True)
-        (flat / "Plugin.esp").write_bytes(b"x")
+        put(flat / "Plugin.esp", b"x")
         self.assertFalse(modops.flattened_install(flat))
         (flat / "Logger.dll").write_bytes(b"x")
         self.assertTrue(modops.flattened_install(flat))
@@ -462,12 +426,10 @@ class HotPathAndFomodSmoke(FakeMO2, unittest.TestCase):
         p3.assert_called_once()
         for missing in ("missing_bsa", "interface/fonts_cn.swf", "interface/fontconfig_cn.txt"):
             self.setUp()
-            args = ["go", "--profile", "Smoke", "--mo2", str(self.mo2), "--game-root", str(self.game), "--ini-dir", str(self.ini), "--backup-dir", str(self.ctx.backup), "--tools-dir", str(self.ctx.tools), "--catalog", str(self.ctx.catalogue), "--wait-seconds", "0"]
+            args = ["go", *self.cli_args(), "--backup-dir", str(self.ctx.backup), "--tools-dir", str(self.ctx.tools), "--wait-seconds", "0"]
             arc = self.official_font_assets(() if missing == "missing_bsa" else (missing,))
             if missing == "missing_bsa": arc.unlink()
-            t = self.game / "Data/Interface/Translations/Example_english.txt"
-            t.parent.mkdir(parents=True, exist_ok=True)
-            t.write_text("$Prompt\t是否開啟生存模式？\n", encoding="utf-8")
+            put(self.game / "Data/Interface/Translations/Example_english.txt", "$Prompt\t是否開啟生存模式？\n")
             w, p, lines, code = self.go_with_world({"status": "PASS", "reason": "WORLD_PASS", "attempts": []}, invoke=lambda _a: modops.main(args))
             self.assertEqual(1, code)
             w.assert_not_called()
@@ -478,8 +440,7 @@ class HotPathAndFomodSmoke(FakeMO2, unittest.TestCase):
         self.setUp()
         mods, states = self.mo2 / "mods", self.mo2 / "modops" / "states"
         for n in ("Keep", "Old 1.0", "SKSE Scripts"):
-            (mods / n).mkdir()
-            (mods / n / "f.txt").write_text("x", encoding="utf-8")
+            put(mods / n / "f.txt", "x")
         os.chmod(mods / "Old 1.0" / "f.txt", 0o444)
         states.mkdir(parents=True)
         modops.write_json(states / "a.json", {"name": "Keep"})

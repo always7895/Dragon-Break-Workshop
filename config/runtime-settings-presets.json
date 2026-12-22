@@ -2,7 +2,7 @@
   "schema": "modops.runtime-settings-presets.v1",
   "community_shaders": {
     "path": "SKSE/Plugins/CommunityShaders/SettingsUser.json",
-    "compiler_threads_formula": "max(2, min(physical_cores - 2, free_ram_gb // 2, 12))",
+    "compiler_threads_formula": "max(2, min(physical_cores - 2, total_ram_gb // 2, 12))",
     "compiler_threads_section": "Advanced",
     "compiler_threads_key": "Compiler Threads",
     "min_threads": 2,

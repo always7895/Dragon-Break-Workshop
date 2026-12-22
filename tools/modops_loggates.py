@@ -16,6 +16,8 @@ _D3DX9_HOOK, _D3DX9_FAILED = re.compile(r"registering preload hook\s*$", re.I), 
 _CS_LINE, _CS_FRAMEGEN, _CS_UPSCALER = re.compile(r"^\[\d{2}:\d{2}:\d{2}\.\d{3}\] \[ *\d+ *\] \[([IWEDC])\] (.*)$"), re.compile(r"\[Frame Generation\] Frame Generation enabled"), re.compile(r"\[Streamline\] DLSS is available|\[Upscaling\].*\b(enabled|active)\b", re.I)
 _CS_LOCALE, _NGIO_ERROR = re.compile(r"^\[I18n\] (?:Switched to locale '|Initialized\. Locale: )([\w-]+)"), re.compile(r"\[(?:error|critical)\]|appears to have frozen", re.I)
 _SKSE_PLUGIN_LIST, _SKSE_PLUGIN_MAP, _SKSE_MISSING_SLOTS = re.compile(r"^Loading plugin list:\s*$"), re.compile(r"^\s*\((\d+) -> (\d+)\)\s+(.+?)\s*$"), ("255", "65535")
+_SKSE_REJECT = re.compile(r"""(?im)^(?:could(?:n't| not) load plugin\b.*|plugin (?!.*\bloaded correctly).*?\.dll"?[ \t]*(?:\(.*?\)[ \t]*)?(?=[a-z])[^(\r\n]*?"""
+    r"(?:disabled|incompatible|not compatible|must be recompiled|failed to load|crashed during).*)")
 def load_allowlists(path=None): return data if isinstance(data := json.loads(Path(path or ALLOWLIST_FILE).read_text(encoding="utf-8-sig")), dict) else {}
 def _severity(line): return m.group(1).lower() if (m := _LEVEL.search(line)) else None
 def _is_error(line): return (sev := _severity(line)) in ("e",
@@ -227,6 +229,8 @@ def _skse_plugin_map(log_text):
 def skse_cosave_problems(log_text): return [f"({o} -> {n})\t{name}"[:300] for o, n, name in (_skse_plugin_map(log_text) or [] if log_text else []) if n in _SKSE_MISSING_SLOTS]
 def gate_skse_cosave(text):
     if not text: return _e4_unverified("SKSE_LOG_FORMAT_UNKNOWN")
+    if rejected := [m.strip()[:300] for m in _SKSE_REJECT.findall(text.rpartition("SKSE64 runtime: initialize")[2])]:
+        return {"status": "FAIL", "reason": "SKSE_PLUGIN_REJECTED", "blocking": True, "evidence": rejected[:MAX_LISTED]}
     if _skse_plugin_map(text) is None: return _e4_unverified("SKSE_PLUGIN_LIST_NOT_FOUND",
         detail=f"no co-save was loaded in this run ({sum(1 for l in text.splitlines() if l.strip() == 'Saving plugin list:')} co-save(s) written)")
     if (problems := skse_cosave_problems(text)): return {"status": "FAIL",
@@ -282,8 +286,7 @@ def parse_crashlogger_log(src):
             "assets": re.findall(r"[`\"']([^`\"'\r\n]+\.(?:nif|dds))[`\"']", regs, re.I), "device_removed": "DXGI_ERROR_DEVICE_REMOVED" in text}
 TOP_N_FRAMES = 5
 def _base(module): return ntpath.basename(str(module or "")).lower()
-def _top_frames(frames):
-    return [(_base(m), r) for m, r in frames if _base(m) not in CORE_HOOK_DLLS][:TOP_N_FRAMES]
+def _top_frames(frames): return [(_base(m), r) for m, r in frames if _base(m) not in CORE_HOOK_DLLS][:TOP_N_FRAMES]
 CRASH_HINTS = (
     ("MISSING_MASTER", r"(?i)missing masters?\b|masters? (?:file )?not (?:found|loaded)", "a plugin's master is missing or out of order: rerun modops.py go (masters gate) or reinstall the master's mod"),
     ("SKELETON_PHYSICS", r"(?i)hdtSMP64\.dll|\bFSMP\b|skeleton(?:_female)?\.nif|\bXPMSE", "skeleton or HDT-SMP/FSMP physics: let XPMSSE win and use the FSMP build for 1.7.104"),

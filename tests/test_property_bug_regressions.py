@@ -3,18 +3,19 @@
 Set MODOPS_PROPERTY_SEED to replay a run; each failing subTest prints its seed and iteration.
 """
 from __future__ import annotations
-import ast, contextlib, html, inspect, io, json, os, random, re, shutil, string, struct, sys, tempfile, time, unittest
+import ast, contextlib, html, inspect, io, itertools, json, os, random, re, shutil, string, struct, sys, tempfile, time, unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from fixture import ROOT, FakeMO2, modops
+from fixture import ROOT, FakeBodySlide, FakeEasyNpc, FakeMO2, modops
 from _helpers import bsa_file, group, plugin_bytes, record, sub
 import modops_audit as audit, modops_elevate as el, modops_loggates as lg, modops_models as models, modops_nexus_api as nx
 import modops_owner_click as oc, modops_pandora as pd, modops_refocus as rf, modops_shared as shared, modops_sources as src
 import modops_stability as st, modops_vfs_engine as vfs, modops_worldqa as wq, modops_autodebug as ad, modops_c1 as c1, modops_translate as tr
 import modops_combat_qa as cq, modops_sort as sort, modops_add as add, modops_lstring as ls, test_smoke_tune as _tune
+import modops_build_pipeline as bp, modops_done as done_mod, modops_hardware as hwm, modops_mcm as mcm, test_m5b_optimize_and_doctor as _os, test_t32_pex_notifications as _pex
 
 SEED = int(os.environ.get("MODOPS_PROPERTY_SEED", "20261214"))
 def rng(tag): return random.Random(f"{SEED}:{tag}")
@@ -632,6 +633,8 @@ class Wave22GraphicsPerfTrpClickAndVfsGuardProperties(unittest.TestCase):
         t.add_mod("TRP", {"TheosRenderPipeline.dll": b"fixture", "TheosRenderPipeline.ini": "[FrameGeneration]\nEnabled=false\n", "TheosRenderPipeline.User.ini": "[Overlay]\nLanguage=en\n",
                           **({"TheosRenderPipeline/Lang/zh-TW.ini": ""} if lang else {})})
         hw = dict(t.hardware, gpu=gpu, refresh_hz=hz)
+        modops.write_json(t.ctx.profile_dir / "modops-hardware-report.json", {"gpu": {"vram_bytes": 32607 << 20}})  # no report means the medium fallback
+        t.cs.write_text(json.dumps({"Version": "2-0-6-0", **json.loads(t.cs.read_text(encoding="utf-8"))}), encoding="utf-8")  # the ultra preset needs CS 2 keys
         res = st.tune(t.ctx, dry_run=dry, hardware=hw)
         got = lambda suffix: {(s["section"], s["key"]): s["new"] for f in res["files"] if f["path"].endswith(suffix) for s in f["settings"]}
         return t, hw, res, got("TheosRenderPipeline.ini"), got("TheosRenderPipeline.User.ini"), got("SettingsUser.json")
@@ -1592,5 +1595,134 @@ class SheatheDrawReissueRaceTests(unittest.TestCase):
         self.assertEqual(("PASS", "PASS", "sheathed", 1), (res["status"], sfp["status"], sfp.get("weapon_state_at_start"), sum(1 for i in sfp["input"] if i.get("key") == "R")))
 
 
+class W15VersionAndUpdateHonesty(FakeMO2, unittest.TestCase):
+    def test_version_newer_known_pairs(self):
+        chain = ("0", "1.7.99", "1.7.104", "2.0-alpha", "2.0-beta.2", "2.0-beta9", "2.0-rc1", "2.0rc2", "2.0", "2.0.1", "2.1-rc1", "2.1", "4.1.5", "4.1.5f", "4.1.5g", "5.0.0-beta", "5.0.0")
+        for (i, a), (j, b) in itertools.product(enumerate(chain), repeat=2):
+            with self.subTest(a=a, b=b): self.assertIs(i > j, modops.version_newer(a, b))
+        for a, b in (("2.0.0", "2.0"), ("2.0", "2"), ("v2.0", "2.0.0.0"), ("unknown", "1"), ("1", "unknown")): self.assertFalse(modops.version_newer(a, b) or "unknown" not in (a, b) and modops.version_newer(b, a), (a, b))
+        self.assertTrue(modops.version_newer("2.0a", "2.0") and modops.version_newer("xedit-4.1.5g", "4.1.5f"))  # a bare letter is a later hotfix, never an alpha
+    def test_tools_come_first_and_a_429_opens_the_breaker(self):
+        r, tools = rng("W15U"), [{"id": f"t{i}", "label": f"T{i}", "source": "nexus", "ref": 10 + i, "version": "1.0"} for i in range(4)]
+        self.ctx.profile_dir.mkdir(), self.enterContext(mock.patch.object(modops.tool_engine, "tool_registry_status", return_value=tools))
+        for limit in (0, 1, 3, 4, *(r.randint(5, 30) for _ in range(4))):
+            calls, rows = [], [self.entry(f"M{i}", kind="nexus", modid=1000 + i, fileid=4) for i in range(30)]
+            def lookup(mid):
+                calls.append(mid)
+                if len(calls) > limit: raise modops.ModopsError("Nexus metadata API rate limited (Retry-After 3600s)")
+                return [{"fileId": 9, "name": "f", "version": "2.0", "category": "MAIN"}]
+            with self.subTest(seed=SEED, limit=limit), contextlib.redirect_stdout(io.StringIO()):
+                res = modops.detect_updates(self.ctx, rows, nexus_lookup=lookup, github_lookup=lambda _r: "0")
+                seen = {x["name"]: x for x in res if x["source"] == "tool"}
+                self.assertEqual(([10, 11, 12, 13, *range(1000, 1030)][:limit + 1], max(0, limit - 4)), (calls, sum(x["source"] == "nexus" for x in res)))
+                self.assertEqual([("2.0", True) if i < limit else ("unknown", None) for i in range(4)], [(seen[t["label"]]["available"], seen[t["label"]].get("update")) for t in tools])
+class W15StopAndSort(unittest.TestCase):
+    def test_a_surviving_pid_is_never_reported_as_stopped(self):
+        for rc, term, survives in itertools.product((0, 1), (False, True), (False, True)):
+            alive, terminate = {5}, lambda _pid: (survives or alive.clear(), term and not survives)[1]
+            with self.subTest(rc=rc, term=term, survives=survives), mock.patch.object(st, "skyrim_pids", side_effect=lambda **_k: set(alive)), mock.patch.object(st, "terminate_tree", return_value=SimpleNamespace(returncode=rc)), \
+                    mock.patch.object(st, "_win_terminate_pid", side_effect=terminate), mock.patch.object(st.os, "name", "nt"): self.assertEqual([] if survives else [5], st.stop_owned_skyrim(set()))
+    def test_heap_topological_equals_the_reference_scan(self):
+        r = rng("W15T")
+        for i in range(250):
+            nodes = r.sample(range(100), r.randint(1, 14))
+            deps, rank = {n: r.sample(nodes[:k], r.randint(0, min(k, 3))) for k, n in enumerate(nodes)}, {n: r.randint(0, 2) for n in nodes if r.random() < .8}
+            shown, want = r.sample(nodes, len(nodes)), []
+            while len(want) < len(nodes): want.append(min((n for n in shown if n not in want and set(deps[n]) <= set(want)), key=lambda n: (rank.get(n, shown.index(n)), shown.index(n))))
+            with self.subTest(seed=SEED, i=i): self.assertEqual(want, sort.topological(shown, deps, rank))
+            if (kid := next((n for n in nodes if deps[n]), None)) is not None: self.assertRaisesRegex(ValueError, "cycle", sort.topological, shown, {**deps, deps[kid][0]: [kid]})
+class W15HardwareTuning(FakeMO2, unittest.TestCase):
+    HW = {"width": 2560, "height": 1440, "refresh_hz": 144, "vrr": None, "gpu": "NVIDIA GeForce RTX 4090"}
+    def setUp(self):
+        super().setUp(), self.profile_files(modlist=f"+{mcm.MOD_NAME}\n+Core\n")
+        self.dlls, self.settings = self.mo2 / "mods/Core/SKSE/Plugins", self.base / "absent.json"
+        put(self.dlls / "EngineFixes.toml", "[Patches]\n"), put(self.dlls / "SSEDisplayTweaks.ini", "[Render]\n")
+    def tune(self, hw=None, **kw): return st.tune(self.ctx, hardware={**self.HW, **(hw or {})}, **kw)
+    def test_unknown_vrr_caps_at_refresh_and_overrides_persist(self):
+        modops.write_json(self.ctx.catalogue, {"entries": [], "scale": {"vrr": True}})  # the catalogue cannot know this monitor
+        with mock.patch.object(hwm.ctypes, "CDLL", side_effect=OSError): self.assertIsNone(hwm.nvapi_vrr())
+        for hz in (60, 100, 144, 240): self.assertEqual(hz, self.tune({"refresh_hz": hz}, dry_run=True)["framerate_limit"])
+        modops.write_json(self.settings, {"mo2_root": "x"})
+        self.tune({"vrr": True}, vrr="off", fps=90, dry_run=True)
+        self.assertNotIn("tune", modops.load_json(self.settings))
+        self.tune({"vrr": True}, vrr="off", fps=90), setattr(self.ctx, "command", "go")  # go passes the catalogue default, never an owner choice
+        got = self.tune({"vrr": True}, fps="auto", dry_run=True)
+        self.assertEqual((90, "local-settings", False), (got["framerate_limit"], got["policy"]["vrr_source"], got["policy"]["vrr"]))
+        setattr(self.ctx, "command", "tune"), self.tune(vrr="auto", fps="auto")
+        self.assertEqual({"mo2_root": "x"}, modops.load_json(self.settings))
+    def test_vram_rounding_presets_and_fresh_cs_seed(self):
+        for gib, card, name in ((5.8, 6, "medium"), (7.75, 8, "high"), (11.75, 12, "ultra-gi"), (15.75, 16, "ultra"), (31.43, 31, "ultra"), (31.84, 32, "ultra")):
+            modops.write_json(self.ctx.profile_dir / "modops-hardware-report.json", {"gpu": {"vram_bytes": int(gib * 2**30)}})
+            self.assertEqual((card, name), (hwm.vram_gib(gib * 2**30), st._hw_preset(self.ctx)["name"]))
+        put(self.dlls / "CommunityShaders.dll")
+        seed = self.mo2 / "mods" / mcm.MOD_NAME / "SKSE/Plugins/CommunityShaders/SettingsUser.json"
+        self.assertFalse(self.tune(dry_run=True) and seed.exists())
+        self.tune()
+        self.assertEqual(("2-0-6-0", 3), ((cs := modops.load_json(seed))["Version"], cs["Upscaling"]["upscaleMethod"]))
+        self.assertEqual([], st.readback(self.ctx, hardware=self.HW)["differences"])
+    def test_gpu_tokens_battery_and_compile_threads(self):
+        r, keys = rng("W15G"), ("AutoHDREnable", "SwapEffectUpgradeEnable", "AppStatus")
+        for i in range(80):
+            keep = [f"{k}={r.randint(0, 9)}" for k in r.sample(keys, r.randint(0, 3))]
+            prev = [*keep, *(f"{r.choice(('GpuPreference', 'gpupreference', ' GPUPREFERENCE'))}={r.randint(0, 2)}" for _ in range(r.randint(0, 2)))]
+            got = r.shuffle(prev) or hwm._merge_tokens(";".join(prev) + r.choice(("", ";")) if prev else None, {"GpuPreference": 2})
+            with self.subTest(seed=SEED, i=i, prev=prev): self.assertEqual((sorted([*keep, "GpuPreference=2", ""]), got), (sorted(got.split(";")), hwm._merge_tokens(got, {"GpuPreference": 2})))
+        for battery in (False, True):
+            with mock.patch.object(hwm, "has_battery", return_value=battery): fake = _os.FakeOS(); res = hwm.apply_os_optimization(self.ctx, runner=fake.run, reg_reader=fake.read, cache_dirs=[])
+            self.assertEqual(("ADVISORY" if battery else "CHANGE", not battery), (res["audit"]["checks"]["power_plan"]["status"], "power_plan" in [s["name"] for s in res["steps"]]))
+        for total in (8, 16, 31.8, 64, 192):
+            free = [SimpleNamespace(total_phys=int(total * 2**30), q0=r.randrange(2**33)) for _ in range(5)]  # free RAM moves between runs; installed RAM decides
+            with mock.patch.object(hwm, "memory_status", side_effect=free), mock.patch.object(st, "_physical_cores", return_value=12):
+                self.assertEqual([{"cpu_cores": 12, "total_ram_gb": round(total), "compiler_threads": min(10, round(total) // 2)}] * 5, [mcm._probe_hw(self.ctx, None, None, {}) for _ in free])
+class W15PexAndQaEvidence(unittest.TestCase):
+    def test_pex_shows_exactly_the_literals_that_reach_the_screen(self):
+        r = rng("W15P")
+        for i in range(80):
+            names, funcs, want = [b"Debug", b"Notification", b"MessageBox", b"::nonevar", b"Trace", b"fn"], [], set()
+            for n in range(r.randint(1, 5)):
+                shown, leaked, plain = r.random() < .7, r.random() < .3, r.random() < .8
+                text = f"You found relic {n}!" if plain else f"Relic{n}"
+                names.append(text.encode())
+                funcs += [(25, [(1, 0), (1, r.choice((1, 2)) if hit else 4), (1, 3), (3, 1), (2, len(names) - 1)]) for hit in [True] * shown + [False] * leaked]
+                if shown and plain and not leaked: want.add(text)
+            with self.subTest(seed=SEED, i=i): self.assertEqual(want, set(tr.pex_literals("W15Unlisted", _pex.make_pex(names, functions=[(5, funcs)]))))
+    def test_visual_defects_need_two_distinct_captures(self):
+        r = rng("W15V")
+        for i in range(80):
+            shots = [(r.choice(sorted(wq.HEALTH_DEFECTS)), f"s{n}", r.random() < .7) for n in range(r.randint(0, 5))]
+            flags = [(r.choice(sorted(wq.CHARACTER_FLAGS)), f"a{r.randint(0, 2)}", r.choice((0.0, wq.ADVISOR_ACT_P - .01, wq.ADVISOR_ACT_P, 1.0))) for _ in range(r.randint(0, 5))]
+            res, hits = {"mod_health": {s: {"choice": c, "status": "FAIL" if bad else "PASS"} for c, s, bad in shots}, "advisor": {"calls": [{"screenshot": s, "answers": {q: p}} for q, s, p in flags]}}, {}
+            for code, s in [(wq.HEALTH_DEFECTS[c], s) for c, s, bad in shots if bad] + [(wq.CHARACTER_FLAGS[q], s) for q, s, p in flags if p >= wq.ADVISOR_ACT_P]: hits.setdefault(code, set()).add(s)
+            for lang in (True, False):
+                want = {c for c, seen in hits.items() if len(seen) > 1 and (lang or c != "ENGLISH_LEAK")}
+                with self.subTest(seed=SEED, i=i, lang=lang): self.assertEqual(want, {b["code"] for b in wq.visual_blocking_defects(res, gate_language=lang)})
+    def test_post_exit_log_blocks_only_on_the_last_session(self):
+        head, bad, ok = "SKSE64 runtime: initialize (version = 1.7.104)\n", "plugin C:\\Data\\SKSE\\Plugins\\{}.dll (00000001 X 00000001) {}\n", "loaded correctly (handle 1)"
+        rows = [bad.format("Disabled", reason) for reason in C01SkseLogKeyword.REJECT if "couldn't" not in reason] + ["couldn't load plugin C:\\Data\\SKSE\\Plugins\\X.dll (error 126)\n"]
+        for row, stale in itertools.product(rows, (False, True)):
+            with self.subTest(row=row, stale=stale): self.assertIs(not stale, lg.gate_skse_cosave(head + row + head * stale + bad.format("Incompatible", ok))["reason"] == "SKSE_PLUGIN_REJECTED")
+class W15EasyNpcColdStart(FakeEasyNpc, unittest.TestCase):
+    def test_missing_easynpc_downloads_or_stays_not_done(self):
+        (self.mo2 / "tools/EasyNPC-0.9.6/EasyNPC.exe").unlink()
+        self.ctx.seven_zip = self.base / "7z.exe"
+        with mock.patch.object(modops, "ensure_registry_tool", side_effect=[modops.ModopsError("offline"), put(self.base / "download/EasyNPC.exe")]) as fetch: miss, done = self.run_easynpc(""), self.run_easynpc("Build complete\n")
+        self.assertEqual(("TOOL_MISSING", True, "CURRENT", 2, 1), (miss["status"], "automatic download failed: offline" in miss["note"], done["status"], fetch.call_count, self.starts))
+        docs = {done_mod.OWNERSHIP_REPORT: {"problems": []}, done_mod.AUTOGEN_REPORT: {"easynpc": miss}}
+        for enabled, want in ((True, "NOT_DONE"), (False, "DONE")):
+            with mock.patch.object(done_mod, "_fresh_read", side_effect=lambda _r, _i, _c, name, **_k: (docs[name], None)), mock.patch.object(done_mod, "_catalogue", return_value={"easynpc_generation": {"enabled": enabled}}):
+                self.assertEqual(want, done_mod._check_generators(SimpleNamespace(ctx=self.ctx))["status"])
+class W15BodySlideColdInstall(FakeBodySlide, unittest.TestCase):
+    def test_cold_install_builds_every_enabled_group_once(self):
+        r = rng("W15B")
+        for i in range(12):
+            extra = [(f"X{i}_{n}", r.choice(("Armor A", "Armor B", "Robes", "HIMBO Set")), r.random() < .7, r.random() < .8) for n in range(r.randint(0, 5))]  # name, group, enabled, has slider sets
+            for name, grp, _on, sets in extra:
+                put(self.slides(name) / "SliderGroups/g.xml", f'<SliderGroups><Group name="{grp}"/></SliderGroups>')
+                if sets: put(self.slides(name) / "SliderSets/s.osp", "<SliderSet/>")
+            self.profile_files(modlist="".join(f"{'+' if on else '-'}{n}\n" for n, _g, on, _s in extra) + "".join(f"+{m}\n" for m in (self.TOOL, *self.GROUPS)))
+            used, got = [(n, g) for n, g, on, sets in extra if on and sets], bp._cold_config(self.ctx, self.config)
+            with self.subTest(seed=SEED, i=i, extra=extra):
+                self.assertEqual((sorted({"CBBE", "CBBE Bodies"} | {g for _n, g in used} - {"HIMBO Set"}), sorted([*self.GROUPS, *(n for n, _g in used)])), (got["groups"], sorted(got["source_mods"])))
+                self.assertEqual(["Only"], bp._cold_config(self.ctx, {**self.config, "cold_install_groups": ["Only"]})["groups"])
 if __name__ == "__main__":
     unittest.main()

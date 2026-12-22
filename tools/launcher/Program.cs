@@ -335,7 +335,7 @@ namespace DragonBreak { internal static class Program {
             if (python == null) return result;
             try {
                 var psi = new ProcessStartInfo(python[0],
-                    python[1] + "-B tools/modops.py plan --sizes-json");
+                    python[1] + PythonCache.Flag + "tools/modops.py plan --sizes-json");
                 psi.WorkingDirectory = root; psi.UseShellExecute = false;
                 psi.CreateNoWindow = true; psi.RedirectStandardOutput = true;
                 psi.RedirectStandardError = true;

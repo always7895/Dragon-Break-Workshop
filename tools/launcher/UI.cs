@@ -510,10 +510,10 @@ namespace DragonBreak {
                 }
                 catch (IOException ex) { LogFileUnavailable(ex); }
                 catch (UnauthorizedAccessException ex) { LogFileUnavailable(ex); }
-                var psi = new ProcessStartInfo(python[0], toolCommand != null ? python[1] + "-B -u tools/modops.py " +
+                var psi = new ProcessStartInfo(python[0], toolCommand != null ? python[1] + PythonCache.Flag + "-B -u tools/modops.py " + // -B still reads the cache
                     (toolCommand == "restore" ? "restore --snapshot " + AddModsDialog.Quote(restorePath) :
                      ToolArgs(toolCommand, settings.Profile, settings.Size)) :
-                    python[1] + "-B -u tools/modops_bootstrap.py go --profile " + Q(settings.Profile) +
+                    python[1] + PythonCache.Flag + "-u tools/modops_bootstrap.py go --profile " + Q(settings.Profile) +
                     " --size " + (settings.Size == 0 ? "smoke" : settings.Size.ToString()) + (settings.Play && settings.Size != 0 ? " --play" : ""));
                 psi.WorkingDirectory = root; psi.UseShellExecute = false;
                 psi.CreateNoWindow = true; psi.RedirectStandardOutput = true;

@@ -17,7 +17,8 @@ PAGEFILE_STEP = f"Press Win+R, run sysdm.cpl, open Advanced > Performance Settin
 DEFENDER_STEP = "Open Windows Security > Virus & threat protection > Manage settings > Exclusions > Add or remove exclusions > Add an exclusion > Folder, and add each folder listed here."
 STEAM_UPDATE_STEP = "In Steam open Library, right-click Skyrim Special Edition > Properties > Updates and set Automatic Updates to 'Only update this game when I launch it'; always start the game from Dragon Break Workshop, never with Steam's Play button. A Steam update past 1.7.104 stops every SKSE plugin and bootstrap refuses to continue until 1.7.104 is restored."
 ONEDRIVE_STEP = "Set ini_dir in config/local-settings.json to an absolute folder outside OneDrive (for example C:\\DBW\\INIs) or turn off OneDrive Documents backup in OneDrive Settings > Sync and backup > Manage backup, and keep portable MO2 (portable.txt) with profile-local INIs and saves enabled (LocalSettings=true, LocalSaves=true / local_ini=true, local_saves=true in profiles/<profile>/settings.ini) so OneDrive cannot lock or overwrite INIs and saves."
-def pagefile_status(entries):
+def pagefile_status(entries, ram=None):
+    floor = __import__("modops_elevate").pagefile_target(ram)[1] if ram else PAGEFILE_MIN_MB
     if entries is None: return "UNVERIFIED", "the pagefile setting could not be read"
     managed, maximum = False, 0
     for entry in (str(v).strip() for v in entries if str(v).strip()):
@@ -26,11 +27,12 @@ def pagefile_status(entries):
         if parts[0].startswith("?:") or len(sizes) < 2 or sizes == [0, 0]: managed = True
         else: maximum += sizes[1]
     if managed: return "OK", "system-managed pagefile"
-    return ('OK', f'custom pagefile maximum {maximum} MB') if maximum >= PAGEFILE_MIN_MB else ('WARN', f'custom pagefile maximum is {maximum} MB, below {PAGEFILE_MIN_MB} MB') if maximum else ('WARN', 'no pagefile is configured')
+    return ('OK', f'custom pagefile maximum {maximum} MB') if maximum >= floor else ('WARN', f'custom pagefile maximum is {maximum} MB, below {floor} MB') if maximum else ('WARN', 'no pagefile is configured')
 def flags_from_elevate(state, *, pagefile_min_mb=None):
     ok = lambda name: None if state.get(name, "UNVERIFIED") == "UNVERIFIED" else state[name] in ("COMPLIANT", "SETTLED", "NOT_APPLICABLE")
     page, floor = ok("pagefile"), PAGEFILE_MIN_MB if pagefile_min_mb is None else pagefile_min_mb
-    return {"long_paths_enabled": ok("long_paths"), "vcredist_ok": ok("vcredist"), "dotnet_desktop_ok": ok("dotnet_desktop"), "pagefile_commit_gb": None if page is None else floor // 1024 if page else 0}
+    return {"long_paths_enabled": ok("long_paths"), "vcredist_ok": ok("vcredist"), "dotnet_desktop_ok": ok("dotnet_desktop"), "pagefile_commit_gb": None if page is None else floor // 1024 if page else 0,
+            "pagefile_warning": __import__("modops_elevate").pagefile_warning(state)}
 def _folded(path): return os.path.normcase(os.path.realpath(str(path))).rstrip("\\/")
 def is_onedrive_path(path): return bool(path) and any((c := p.strip().casefold()) == "onedrive" or c.startswith("onedrive - ") for p in re.split(r"[\\/]+", str(path)) if p.strip())
 def under_any(path, roots):
@@ -160,6 +162,7 @@ class NativeOps:
         inst, ver = (_hklm(r"SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64", n) for n in ("Installed", "Version"))
         return inst == 1 and ver is not None and version_tuple(ver) >= version_tuple(minimum)
     def game_registry_path(self): return val if isinstance(val := BethesdaRegistry().get(), str) and val.strip() else None
+    def ram_mb(self): return getattr(__import__("modops_hardware").memory_status(), "total_phys", 0) >> 20
     def pagefile_entries(self):
         val = _hklm(r"SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management", "PagingFiles")
         return None if val is None else ([val] if isinstance(val, str) else list(val))
@@ -308,7 +311,7 @@ class Bootstrap:
         return _check("onedrive_documents", *verdict, ONEDRIVE_STEP)
     def preflight(self):
         folders = [str(p) for p in dict.fromkeys((self.game, self.context.mo2, self.tools_dir(self.settings), Path(self.settings["downloads_dir"])))]
-        pagefile, exclusions = pagefile_status(self.ops.pagefile_entries()), self.ops.defender_exclusions()
+        pagefile, exclusions = pagefile_status(self.ops.pagefile_entries(), getattr(self.ops, "ram_mb", int)()), self.ops.defender_exclusions()
         if exclusions is None: defender = "UNVERIFIED", "Windows Defender exclusions are not readable without administrator rights or Defender is not active; check them yourself: " + "; ".join(folders)
         elif (uncovered := defender_uncovered(folders, exclusions)): defender = "WARN", "not excluded from scanning: " + "; ".join(uncovered)
         else: defender = "OK", "all game, MO2, tools and downloads folders are excluded"
@@ -508,7 +511,7 @@ STEPS = {
     "onedrive_kfm": "Move Documents (and mo2_root) out of OneDrive Known Folder Move; synced saves and INIs lock and roll back.",
     "space": "Free disk space on the listed drives or set mo2_root to a larger drive.",
     "long_paths": "Accept the one UAC prompt: modops_elevate sets LongPathsEnabled=1.",
-    "pagefile": "Accept the one UAC prompt: modops_elevate sets a system-managed pagefile (>= 20 GB commit).",
+    "pagefile": "Accept the UAC prompt: modops_elevate raises RAM + pagefile to 48 GB (free disk first).",
     "vcredist": "Accept the VC++ 2015-2022 x64 install offered by bootstrap.ensure_runtime.",
     "dotnet": "Rerun online: bootstrap installs portable .NET 10 without UAC; or install it from https://dotnet.microsoft.com/download/dotnet/10.0.",
 }
@@ -593,6 +596,7 @@ def preflight(*, steam_roots, mo2_root, tier, flags, read_text, is_file, file_ve
     for name, ok in (("long_paths", flags.get("long_paths_enabled")), ("pagefile", None if commit is None else commit >= PAGEFILE_MIN_GB),
                      ("vcredist", flags.get("vcredist_ok")), ("dotnet", flags.get("dotnet_desktop_ok"))):
         rows[name] = _verdict(ok, "ok" if ok else f"{name} not ready")
+    if flags.get("pagefile_warning"): rows["pagefile"] = ("WARN", flags["pagefile_warning"])
     cfa = flags.get("controlled_folder_access")  # Get-MpPreference: 0 off, 1 block, 2 audit
     blocks = cfa == 1 and not flags.get("cfa_apps_allowed")
     rows["controlled_folder_access"] = _verdict(None if cfa is None else not blocks, "CFA blocks unlisted writers" if blocks else f"CFA mode {cfa}")

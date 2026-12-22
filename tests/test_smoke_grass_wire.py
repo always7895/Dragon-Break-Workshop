@@ -1,9 +1,9 @@
 """Grass controller integration tests using only synthetic TEMP installations."""
 import contextlib, io, subprocess, unittest
 from unittest import mock
-from fixture import FakeMO2, modops
+from fixture import FakeMO2, go_stubs, modops, put
 from modops_conflicts import scan_files
-import modops_mcm, modops_stability as stability
+import modops_stability as stability
 
 class GrassWiringSmoke(FakeMO2, unittest.TestCase):
     def setUp(self):
@@ -21,29 +21,17 @@ class GrassWiringSmoke(FakeMO2, unittest.TestCase):
     def run_go_mocked(self, grass, *, cht=None, repair=None):
         with contextlib.ExitStack() as s:
             for p in (
-                mock.patch.object(modops.Context, "validate_live"), mock.patch.object(modops, "require_owned_profile"),
-                mock.patch.object(modops, "require_job_breakaway"), mock.patch.object(modops, "repair_mod_acls"),
-                mock.patch.object(modops, "ensure_7zip", return_value=self.base / "7za.exe"), mock.patch.object(modops, "ensure_skse"),
-                mock.patch.object(modops, "ensure_engine_part2"), mock.patch.object(modops, "check_skse_sources", return_value=[]),
-                mock.patch.object(modops, "acquire", return_value={}), mock.patch.object(modops, "go_loot", return_value={"status": "SKIPPED"}),
-                mock.patch.object(modops, "generate", return_value=False), mock.patch.object(modops, "localize"),
+                *go_stubs(self.base), mock.patch.object(modops, "require_owned_profile"), mock.patch.object(modops, "require_job_breakaway"), mock.patch.object(modops, "localize"),
                 mock.patch.object(modops, "go_cht_fill", side_effect=cht and (lambda c, **_: cht(c))), mock.patch.object(modops, "repair_active_masters", side_effect=repair),
                 mock.patch.object(modops, "run_one_game_stage", return_value=0), mock.patch.object(modops, "prune", side_effect=AssertionError("no prune")),
-                mock.patch.object(modops_mcm, "apply", return_value={"blockers": []}), mock.patch.object(stability, "capacity", return_value={"over_capacity": False}),
-                mock.patch.object(stability, "tune", return_value={}), mock.patch.object(stability, "skse_scan", return_value={}),
-                mock.patch.object(stability, "hardware_report", return_value={"free_ram_gb": 32.0}), mock.patch.object(stability, "disk_preflight", return_value={"warnings": []}),
-                mock.patch("modops_models.detect", return_value={"schema": "modops.models.v1", "backends": [], "jobs": {"translate": [], "vision": []}, "billing_guard": "FREE_SUBSCRIPTION_OR_CPU_ONLY", "model_count": 0}),
-                mock.patch.object(stability, "grass_precache", side_effect=grass),
-                mock.patch.object(stability, "baseline_status", return_value={"ready": True, "blockers": [], "unverified": []}),
-                mock.patch.object(stability, "soak", side_effect=AssertionError("default go must not soak")),
+                mock.patch.object(stability, "grass_precache", side_effect=grass), mock.patch.object(stability, "soak", side_effect=AssertionError("default go must not soak")),
             ):
                 s.enter_context(p)
             return modops.run_go(self.args)
 
     def test_profile_retention_prune_priority_and_cli_timeouts(self):
         self.configure()
-        self.output.mkdir()
-        (self.output / "owner.dat").write_bytes(b"keep")
+        put(self.output / "owner.dat", b"keep")
         unrel = self.mo2 / "mods/Other Cache"
         unrel.mkdir()
         modops.write_text(self.profile / "modlist.txt", "-Grass Cache\n+Other Cache\n")
@@ -70,7 +58,7 @@ class GrassWiringSmoke(FakeMO2, unittest.TestCase):
         modops.write_profile(self.ctx, [self.entry("Other")])
         en = [l[1:] for l in (self.profile / "modlist.txt").read_text(encoding="utf-8").splitlines() if l.startswith("+")]
         self.assertEqual("Grass Cache", next(r for r in scan_files(self.mo2 / "mods", list(reversed(en))) if r["file"].casefold() == "grass/tamrielx0y0.cgid")["winner"])
-        argv = ["grass", "--profile", "Smoke", "--mo2", str(self.mo2), "--game-root", str(self.game), "--ini-dir", str(self.ini), "--catalog", str(self.ctx.catalogue), "--execute"]
+        argv = ["grass", *self.cli_args(), "--execute"]
         for cfg_t, exp_t in ((None, 10800), (237, 237)):
             self.configure(timeout=cfg_t)
             with mock.patch.object(stability, "grass_precache", return_value={"status": "PASS", "runtime_evidence": "UNVERIFIED"}) as g:

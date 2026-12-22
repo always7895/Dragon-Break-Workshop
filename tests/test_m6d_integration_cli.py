@@ -1,8 +1,8 @@
 from __future__ import annotations
-import argparse, contextlib, inspect, io, json, os, tempfile, unittest
+import argparse, contextlib, inspect, io, json, os, unittest
 from pathlib import Path
 from unittest import mock
-from fixture import FakeMO2, modops
+from fixture import FakeMO2, ModelSettings, modops, put
 import modops_models as models
 PI_EVENTS=b'\n'.join((json.dumps(e).encode() for e in ({'type': 'message_end', 'message': {'role': 'user', 'content': [{'type': 'text', 'text': '{"user":true}'}]}}, {'type': 'message_end', 'message': {'role': 'assistant', 'content': [{'type': 'thinking', 'thinking': 'hmm'}, {'type': 'text', 'text': '<think>plan</think>\n```json\n{"ok": true}\n```'}]}}, {'type': 'agent_end', 'messages': []})))
 def run_main(argv):
@@ -10,21 +10,9 @@ def run_main(argv):
         code=modops.main(argv)
     return code, buf.getvalue()
 
-class TempSettings(unittest.TestCase):
-    def setUp(self):
-        tmp=tempfile.TemporaryDirectory(prefix="dbw-m6d-")
-        self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
-        self.cfg = self.root / "local-settings.json"
-        self.cfg.write_text(json.dumps({"models": {}}), encoding="utf-8")
-        env=mock.patch.dict(os.environ, {"LOCALAPPDATA": str(self.root / "local")})
-        env.start()
-        self.addCleanup(env.stop)
-        for name in ('MODOPS_ALLOW_PAID_API', 'OPENAI_API_KEY'):
-            os.environ.pop(name, None)
-
+class TempSettings(ModelSettings, unittest.TestCase):
     def doc(self):
-        return json.loads(self.cfg.read_text(encoding="utf-8"))["models"]
+        return super().doc()["models"]
 
     def pi_install(self, launcher=True):
         folder = self.root / "bin"
@@ -202,7 +190,7 @@ class ModopsWiringTests(FakeMO2, unittest.TestCase):
     def setUp(self):
         super().setUp()
         (self.base / "catalog.json").write_text(json.dumps({"entries": []}), encoding="utf-8")
-        self.cli = ["--mo2", str(self.mo2), "--profile", "Smoke", "--catalog", str(self.base / "catalog.json"), "--game-root", str(self.game)]
+        self.cli = self.cli_args()
     def test_grow_plan_github_repo_message(self):
         with self.assertRaisesRegex(modops.ModopsError, 'GitHub repo required'):
             modops.grow_plan({"entries": []}, {"entries": [{"name": "Broken", "kind": "github"}]})
@@ -217,12 +205,10 @@ class ModopsWiringTests(FakeMO2, unittest.TestCase):
         self.assertIn("safe auto max 3500 (binding full_plugins)", out)
     def compact_setup(self):
         prof = self.mo2 / "profiles" / "Smoke"
-        prof.mkdir(parents=True)
-        (prof / ".modops-minimal-profile.json").write_text(json.dumps({"schema": "modops.minimal-profile.v1", "profile": "Smoke"}), encoding="utf-8")
+        put(prof / ".modops-minimal-profile.json", json.dumps({"schema": "modops.minimal-profile.v1", "profile": "Smoke"}))
         (prof / "modlist.txt").write_text("+ModB\n+ModA\n", encoding="utf-8")
         for mod, plugin in (('ModA', 'A.esp'), ('ModB', 'A.esp'), ('ModA', 'C.esp')):
-            (self.mo2 / "mods" / mod).mkdir(parents=True, exist_ok=True)
-            (self.mo2 / "mods" / mod / plugin).write_bytes(b"TES4")
+            put(self.mo2 / "mods" / mod / plugin, b"TES4")
         return {"compactable": ["A.esp", "C.esp", "Gone.esp"], "full_active": 3, "direct_esl_safe": 0, "compactable_esl": 3, "potential_slots_freed": 3, "reasons": {}}
     def test_compact_esl_apply_gates_and_snapshots_first(self):
         import modops_saverefs, modops_tool_engine, modops_compact

@@ -3,10 +3,9 @@ import contextlib, hashlib, io, json, shutil, sys, tempfile, unittest
 from pathlib import Path
 from types import SimpleNamespace
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from easynpc_fixture import facegeom, make_bsa, make_plugin  # noqa: E402
-from fixture import FakeMO2  # noqa: E402
+from easynpc_fixture import facegeom, make_bsa  # noqa: E402
+from fixture import FakeClock, FakeEasyNpc, make_hooks, put  # noqa: E402
 from test_p3_order_faces_textures import HEAD_DEFAULT, HEAD_HAIR, NPC, OUT, RACE, Base, npc, race_record, tint, u32, write_plugin  # noqa: E402
-from test_t35_no_manual import FakeClock, FakeProc, make_hooks  # noqa: E402
 from test_t38_easynpc_rollback import FAIL_LOG, MASTERS  # noqa: E402
 import modops, modops_autogen as ag, modops_conflicts as conflicts, modops_easynpc_check as chk  # noqa: E402
 ESP = "NPC Appearances Merged.esp"
@@ -16,21 +15,16 @@ def _quiet(fn, *args, **kwargs):
         return fn(*args, **kwargs)
 class GoFailureRestoreTests(unittest.TestCase):
     def setUp(self):
-        temp = tempfile.TemporaryDirectory(prefix="a4c-")
-        self.addCleanup(temp.cleanup)
-        base = Path(temp.name)
+        base = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="a4c-")))
         self.mo2, ini = base / "MO2", base / "ini"
         profile_dir = self.mo2 / "profiles" / "Main"
-        profile_dir.mkdir(parents=True)
-        ini.mkdir()
         (self.mo2 / "modops" / "states").mkdir(parents=True)
-        (profile_dir / "modlist.txt").write_text("+EasyNPC Output\n", encoding="utf-8")
-        (ini / "Skyrim.ini").write_text("[a]\n", encoding="utf-8")
+        put(profile_dir / "modlist.txt", "+EasyNPC Output\n")
+        put(ini / "Skyrim.ini", "[a]\n")
         self.ctx = SimpleNamespace(mo2=self.mo2, ini=ini, game=None, backup=base / "backup", profile="Main", profile_dir=profile_dir, _extra_snapshots=[])
         self.ctx.backup.mkdir()
         self.out = self.mo2 / "mods" / "EasyNPC Output"
-        self.out.mkdir(parents=True)
-        (self.out / ESP).write_bytes(b"old build")
+        put(self.out / ESP, b"old build")
         self.pre_install = _quiet(modops.snapshot, self.ctx)
         self.ctx._extra_snapshots.append(str(_quiet(modops.snapshot, self.ctx, mod_files=[self.out / ESP])))
         (self.out / ESP).write_bytes(b"new build")
@@ -44,44 +38,20 @@ class GoFailureRestoreTests(unittest.TestCase):
         (self.out / ESP).write_bytes(b"edited by another tool")
         _quiet(modops.restore_go_failure, self.ctx, None, self.pre_install)
         self.assertEqual((b"old build", [f"{ESP} in EasyNPC Output differs from its receipt hash"]), ((self.out / ESP).read_bytes(), self.problems()))
-class StaleOutputTests(FakeMO2, unittest.TestCase):
-    SPEC = {"enabled": True, "idle_wait_seconds": 0}
+class StaleOutputTests(FakeEasyNpc, unittest.TestCase):
+    MODLIST = "+EasyNPC Output\n+Lux\n"
     def setUp(self):
         super().setUp()
-        self.profile = self.ctx.profile_dir
-        self.profile.mkdir(parents=True, exist_ok=True)
-        (self.mo2 / "mods" / "Lux").mkdir(parents=True)
-        (self.mo2 / "mods" / "Lux" / "Lux.esp").write_bytes(b"x")
-        (self.profile / "modlist.txt").write_text("+EasyNPC Output\n+Lux\n", encoding="utf-8")
-        tools = self.mo2 / "tools" / "EasyNPC-0.9.6"
-        tools.mkdir(parents=True)
-        (tools / "EasyNPC.exe").write_bytes(b"x")
-        self.appdata = self.base / "localappdata" / "EasyNPC"
-        self.appdata.mkdir(parents=True)
-        self.clock, self.starts, self.output = FakeClock(), 0, self.mo2 / "mods" / "EasyNPC Output"
-    def run_easynpc(self, log):
-        hooks, log_file = make_hooks(self.clock, logs=(logs_ref := {})), self.appdata / "Log_20261127_002900_1.txt"
-        def launch(exe, args):
-            self.starts += 1
-            log_file.write_text("x", encoding="utf-8")
-            logs_ref[str(log_file)] = log
-            merge = self.mo2 / "mods" / "NPC Merge 2026-11-27"
-            merge.mkdir(exist_ok=True)
-            make_plugin(merge / ESP, MASTERS, (0x100,))
-            (merge / "build_info.json").write_text("{}", encoding="utf-8")
-            return FakeProc(clock=self.clock)
-        hooks.launch = launch
-        return ag.autogen_easynpc(self.ctx, dict(self.SPEC, local_appdata=str(self.appdata)), hooks, snapshot=lambda ctx, mods=(): self.base / "snap", restore=lambda s: None)
+        self.output = self.mo2 / "mods" / "EasyNPC Output"
     def installed(self, esp_bytes, receipt_esp_bytes):
-        self.output.mkdir(exist_ok=True)
-        (self.output / ESP).write_bytes(esp_bytes)
+        put(self.output / ESP, esp_bytes)
         (self.output / ".modops-autogen.json").write_text(json.dumps({ "assessment": {"complete": True}, "files": {ESP: sha(receipt_esp_bytes)}, "input_fingerprint": "older inputs", "schema": "modops.easynpc-auto.v1"}), encoding="utf-8")
     def test_stale_missing_dry_current_and_foreign_edit(self):
         for esp, rec, log, exp_st, exp_dis in ((b"older plugin", b"newer plugin", FAIL_LOG, "FAILED", True), (b"plugin", b"plugin", FAIL_LOG, "FAILED", False), (b"older plugin", b"newer plugin", "2026-11-27 [FTL] EasyNPC crashed\n", "FAILED", True)):
             with self.subTest(log=log[:20], exp_dis=exp_dis):
                 self.setUp()
                 self.installed(esp, rec)
-                res = self.run_easynpc(log)
+                res = self.run_easynpc(log, masters=MASTERS, forms=(0x100,))
                 self.assertEqual((exp_st, exp_dis, "-EasyNPC Output\n+Lux\n" if exp_dis else "+EasyNPC Output\n+Lux\n"), (res["status"], res["disabled"], (self.profile / "modlist.txt").read_text(encoding="utf-8")), res)
                 if "[FTL]" in log:
                     self.assertFalse(res["error"].startswith("OUTPUT_INCOMPLETE"), res)
@@ -90,23 +60,23 @@ class StaleOutputTests(FakeMO2, unittest.TestCase):
         self.setUp()
         shutil.rmtree(self.mo2 / "tools")
         self.installed(b"older plugin", b"newer plugin")
-        r_miss = self.run_easynpc("")
+        r_miss = self.run_easynpc("", masters=MASTERS, forms=(0x100,))
         self.assertEqual(("TOOL_MISSING", True, "-EasyNPC Output\n+Lux\n", []), (r_miss["status"], r_miss["disabled"], (self.profile / "modlist.txt").read_text(encoding="utf-8"), conflicts.generator_ownership_problems(self.mo2, conflicts.ordered_mods(self.profile))))
         self.setUp()
         self.installed(b"plugin", b"plugin")
-        run = lambda: ag.autogen_easynpc(self.ctx, dict(self.SPEC), make_hooks(self.clock), snapshot=None, restore=None, execute=False)
+        run = lambda: ag.autogen_easynpc(self.ctx, dict(self.SPEC), make_hooks(FakeClock()), snapshot=None, restore=None, execute=False)
         self.assertEqual(("NEEDS_GENERATION", False, "+EasyNPC Output\n+Lux\n"), (run()["status"], run()["disabled"], (self.profile / "modlist.txt").read_text(encoding="utf-8")))
         (self.output / ESP).write_bytes(b"restored older plugin")
         self.assertEqual((True, "-EasyNPC Output\n+Lux\n"), (run()["disabled"], (self.profile / "modlist.txt").read_text(encoding="utf-8")))
         self.setUp()
-        self.assertEqual("CURRENT", self.run_easynpc("2026-11-27 [INF] All tasks completed\n")["status"])
+        self.assertEqual("CURRENT", self.run_easynpc("2026-11-27 [INF] All tasks completed\n", masters=MASTERS, forms=(0x100,))["status"])
         rp = self.output / ".modops-autogen.json"
-        rp.write_text(json.dumps(dict(json.loads(rp.read_text(encoding="utf-8")), input_fingerprint="older inputs")), encoding="utf-8")
-        self.assertEqual(("CURRENT", 2), (self.run_easynpc("2026-11-27 [INF] All tasks completed\n")["status"], self.starts))
+        put(rp, json.dumps(dict(json.loads(rp.read_text(encoding="utf-8")), input_fingerprint="older inputs")))
+        self.assertEqual(("CURRENT", 2), (self.run_easynpc("2026-11-27 [INF] All tasks completed\n", masters=MASTERS, forms=(0x100,))["status"], self.starts))
         self.setUp()
-        self.run_easynpc("2026-11-27 [INF] All tasks completed\n")
+        self.run_easynpc("2026-11-27 [INF] All tasks completed\n", masters=MASTERS, forms=(0x100,))
         (self.output / ESP).write_bytes(b"edited by another tool")
-        self.assertEqual(("CURRENT", 1, [f"{ESP} in EasyNPC Output differs from its receipt hash"]), (self.run_easynpc("")["status"], self.starts, conflicts.generator_ownership_problems(self.mo2, conflicts.ordered_mods(self.profile))))
+        self.assertEqual(("CURRENT", 1, [f"{ESP} in EasyNPC Output differs from its receipt hash"]), (self.run_easynpc("", masters=MASTERS, forms=(0x100,))["status"], self.starts, conflicts.generator_ownership_problems(self.mo2, conflicts.ordered_mods(self.profile))))
 def layer(index, color, value, preset):
     return [(b"TINI", bytes([index, 0])), (b"TINC", bytes(color)), (b"TINV", value.to_bytes(4, "little")), (b"TIAS", preset.to_bytes(2, "little", signed=True))]
 class FaceCheckTests(Base):
@@ -130,8 +100,7 @@ class FaceCheckTests(Base):
         write_plugin(self.mods / "Faces" / "Faces.esp", ["Skyrim.esm"], {b"NPC_": {f: npc(face_ftst=0x777, edid=f"Vanilla{f:x}") for f in vanilla}})
         write_plugin(self.mods / "Lady" / "Lady.esp", ["Skyrim.esm"], {b"NPC_": {0x01000800: npc(edid="Lady")}})
         for rel in ("meshes/actors/character/facegendata/facegeom/lady.esp/00000800.nif", "textures/actors/character/facegendata/facetint/lady.esp/00000800.dds"):
-            (self.mods / "Lady" / rel).parent.mkdir(parents=True, exist_ok=True)
-            (self.mods / "Lady" / rel).write_bytes(b"x")
+            put(self.mods / "Lady" / rel, b"x")
         rows = {f: npc(edid=f"Vanilla{f:x}") for f in vanilla}
         rows[0x02000800] = npc(parts=(0x212,), edid="Lady")
         write_plugin(self.out / OUT, ["Skyrim.esm", "Faces.esp", "Lady.esp"], {b"NPC_": rows})
@@ -146,8 +115,7 @@ class FaceCheckTests(Base):
         make_bsa(self.game / "ccTest.bsa", [facegeom("cctest.esm", NPC), tint("cctest.esm", NPC)])
         write_plugin(self.out / OUT, ["Skyrim.esm", "ccTest.esm"], {b"NPC_": {0x01000800: npc(face_ftst=0x777, edid="Creation")}})
         prof = self.base / "profile"
-        prof.mkdir()
-        (prof / "modlist.txt").write_text("", encoding="utf-8")
+        put(prof / "modlist.txt", "")
         (prof / "plugins.txt").write_text(f"*{OUT}\n", encoding="utf-8")
         ctx = SimpleNamespace(profile_dir=prof, mo2=self.base, game=gr)
         context = ag._face_context(ctx, "EasyNPC Output")
@@ -190,8 +158,7 @@ class FaceForwardLeftoverTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="a4e-") as tmp:
             ctx = SimpleNamespace(profile_dir=Path(tmp))
             (ctx.profile_dir / "modops-easynpc-auto.json").write_text(json.dumps({ "status": "CURRENT", "assessment": {"face_coverage": {"left_to_face_forward": [ {"form": "dawnguard.esm:00003360"}, {"form": "dawnguard.esm:00003ba7"}]}}}), encoding="utf-8")
-            state = ctx.profile_dir / "modops-face-forward.json"
-            state.write_text(json.dumps({"npcs": ["dawnguard.esm:00003360"]}), encoding="utf-8")
+            state = put(ctx.profile_dir / "modops-face-forward.json", json.dumps({"npcs": ["dawnguard.esm:00003360"]}))
             missing = _quiet(modops._report_face_forward_leftovers, ctx, {"status": "GENERATED", "npcs": ["dawnguard.esm:00003360"]})
             self.assertEqual((["dawnguard.esm:00003ba7"], ["dawnguard.esm:00003ba7"], ["dawnguard.esm:00003360", "dawnguard.esm:00003ba7"]), (missing, json.loads(state.read_text(encoding="utf-8"))["easynpc_face_regression"], _quiet(modops._report_face_forward_leftovers, ctx, None)))
             state.write_text(json.dumps({"easynpc_face_regression": ["dawnguard.esm:00003ba7"]}), encoding="utf-8")

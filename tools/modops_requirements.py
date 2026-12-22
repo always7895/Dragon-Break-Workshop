@@ -653,8 +653,8 @@ def print_summary(report): return "[requirements] satisfied {satisfied}, auto-ad
 def _file_names(values): return sorted({str(v).replace("\\", "/").rsplit("/", 1)[-1].casefold() for v in values or ()})
 def _repo_key(url):
     return (m := re.fullmatch(r"(?:(?:https?://)?(?:www\.)?github\.com/)?([\w-]+/[\w.-]+?)(?:\.git)?(?:[/?#].*)?", str(url or "").strip(), re.I)) and m.group(1).casefold()
-def match_installed_mod(registry, *, modid=None, repo=None, plugins=(), dlls=(), sha256=None, name=None, **_other_fields):
-    """Best row by modid, repo, SHA-256, shared plugins/DLLs, then name; the last two never override a conflicting modid or repo."""
+def match_installed_mod(registry, *, modid=None, fileid=None, repo=None, plugins=(), dlls=(), sha256=None, name=None, **_other_fields):
+    """Best row by modid (then fileid), repo, SHA-256, shared plugins/DLLs, then name; the last two never override a conflicting modid or repo."""
     key, want = lambda v: str(v or "").casefold(), {"plugins": set(_file_names(plugins)), "dlls": set(_file_names(dlls))}
     mid, rp, sha, nm = key(modid), _repo_key(repo), key(sha256), key(name)
     same = lambda r, k, v: bool(v) and key(r.get(k)) == v
@@ -664,7 +664,7 @@ def match_installed_mod(registry, *, modid=None, repo=None, plugins=(), dlls=(),
     for hit in (lambda r: same(r, "modid", mid), lambda r: same(r, "repo", rp), lambda r: same(r, "archive_sha256", sha),
                 lambda r: not clash(r) and alike(r), lambda r: not clash(r) and same(r, "folder", nm)):
         if rows := [r for r in registry.get("mods", ()) if hit(r)]:
-            return max(rows, key=lambda r: (sum(len(w & set(r.get(k, ()))) for k, w in want.items()), same(r, "folder", nm), r.get("enabled") is True))
+            return max(rows, key=lambda r: (same(r, "fileid", key(fileid)), sum(len(w & set(r.get(k, ()))) for k, w in want.items()), same(r, "folder", nm), r.get("enabled") is True))
 def build_installed_registry(mo2_dir, profile_dir, entries=(), *, write=True):
     """Identity of every real mod folder: its own files first, its catalogue entry second."""
     from modops_sort import entry_category
@@ -672,6 +672,8 @@ def build_installed_registry(mo2_dir, profile_dir, entries=(), *, write=True):
     on = {key(ln[1:].strip()): ln[0] == "+" for ln in read_modlist_lines(profile_dir)}
     dirs = {key(d.name): d for d in (sorted(root.iterdir()) if root.is_dir() else ()) if _is_real_dir(d) and not key(d.name).endswith("_separator")}
     named = {key(e["name"]): e for e in entries if isinstance(e, dict) and e.get("name")}
+    pair = lambda r: (str(r.get("modid")), str(r.get("fileid")))
+    exact = {pair(e): e for e in reversed(named.values()) if e.get("modid") and e.get("fileid")}
     lost = {"mods": [{**e, "folder": e["name"], "repo": _repo_key(e.get("repo") or e.get("url")), "archive_sha256": e.get("sha256"),
                       **{k: _file_names(e.get(k)) for k in ("plugins", "dlls")}} for n, e in named.items() if n not in dirs]}
     for n, d in dirs.items():
@@ -681,9 +683,10 @@ def build_installed_registry(mo2_dir, profile_dir, entries=(), *, write=True):
         files = lambda p, *ext: _file_names(q.name for q in p.iterdir() if q.suffix.casefold() in ext and q.is_file())
         row = {"plugins": files(d, ".esp", ".esm", ".esl"), "dlls": files(s, ".dll") if _is_real_dir(d / "SKSE") and _is_real_dir(s := d / "SKSE" / "Plugins") else []}
         first = lambda k, *src: next((v for s in src if (v := s.get(k)) and str(v) not in ("0", "-1")), None)
-        ids = {"modid": first("modid", meta, rec), "repo": first("url", meta) or first("repo", rec), "sha256": rec.get("archive_sha256") or rec.get("sha256")}
+        ids = {"modid": first("modid", meta, rec), "fileid": first("fileid", meta, rec), "repo": first("url", meta) or first("repo", rec), "sha256": rec.get("archive_sha256") or rec.get("sha256")}
         seen = row if entry_category({"name": d.name}) not in _OVERLAYS else {}  # an overlay repeats its parent's plugin names
-        e = named.get(n) or named.get(key((match_installed_mod(lost, **ids, **seen, name=rec.get("name")) or {}).get("folder")), {})
+        e = named.get(n)
+        if not e or pair(e) != pair(ids): e = exact.get(pair(ids)) or e or named.get(key((match_installed_mod(lost, **ids, **seen, name=rec.get("name")) or {}).get("folder")), {})
         row |= {k: first(k, meta, rec, e) for k in ("modid", "fileid", "version", "url")} | {"folder": d.name, "catalogue_name": e.get("name")}
         row |= {k: int(row[k]) if str(row[k]).isdecimal() else None for k in ("modid", "fileid")}
         mods.append({**row, "repo": next(filter(None, map(_repo_key, (ids["repo"], e.get("repo"), row["url"]))), None), "archive_sha256": (sha := ids["sha256"] or e.get("sha256")),
@@ -691,6 +694,3 @@ def build_installed_registry(mo2_dir, profile_dir, entries=(), *, write=True):
                      "category": e.get("category") or entry_category({"name": d.name, "kind": e.get("kind")}), "enabled": on.get(n, False) if on else None})
     if write: write_json(Path(profile_dir) / INSTALLED_REGISTRY, {"schema": REGISTRY_SCHEMA, "mods": mods})
     return {"schema": REGISTRY_SCHEMA, "mods": mods}
-def load_installed_registry(profile_dir):
-    val = read_json_or(Path(profile_dir) / INSTALLED_REGISTRY)
-    return val if isinstance(val, dict) and val.get("schema") == REGISTRY_SCHEMA else {"schema": REGISTRY_SCHEMA, "mods": []}

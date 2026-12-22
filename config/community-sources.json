@@ -1,7 +1,6 @@
 {
   "schema": "modops.community-sources.v1",
   "phase": "M3",
-  "source_plan": "MASTER-M1-M4-100X-LEAN-PLAN.md section 4.5",
   "allow_nsfw": false,
   "https_port": 443,
   "max_redirects": 0,

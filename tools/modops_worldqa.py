@@ -1,4 +1,4 @@
-"""In-world QA for the soak: enter a disposable world, walk, idle, and name the mod behind a crash."""
+"""In-world QA: enter a disposable world, walk, idle, and name the mod behind a crash."""
 from __future__ import annotations
 import base64, contextlib, copy, ctypes, datetime as dt, json, math, os, re, shutil, stat, statistics, struct, subprocess, sys, threading, time, uuid, zipfile, zlib
 from ctypes import wintypes
@@ -28,7 +28,7 @@ PROFILE_INIS, PROFILE_LISTS = ("Skyrim.ini", "SkyrimPrefs.ini"), ("modlist.txt",
 QA_MOD_PREFIX, COC_TOOL = "ModOps QA - ", "modops_qa_coc"
 COC_MOD, COC_DLL, COC_LOG = QA_MOD_PREFIX + "ModOpsQACoc", "SKSE/Plugins/ModOpsQACoc.dll", "ModOpsQACoc.log"
 MAIN_MENU_SETTLE_S, MAIN_MENU_SIGNAL_WAIT_S = 1.0, 20.0
-PERF_RESUME_SETTLE_S = 0.4  # lets DWM and BSResource drain PrintWindow/teleport frames before sampling
+PERF_RESUME_SETTLE_S = 0.4  # drains PrintWindow/teleport frames before sampling
 QA_COC_ROOT = Path(__file__).resolve().parent / "qa_coc"
 QA_COC_SOURCE, QA_COC_BUILT_DLL = QA_COC_ROOT / "ModOpsQACoc.cpp", QA_COC_ROOT / "dist" / "ModOpsQACoc.dll"
 LEGACY_COC_MOD, LEGACY_COC_DLL, LEGACY_COC_INI = QA_MOD_PREFIX + "COC On Load", "SKSE/Plugins/CocOnLoad.dll", "SKSE/Plugins/CocOnLoad.ini"
@@ -45,8 +45,7 @@ VISION_MAX_W, VISION_MAX_B, UI_VISION_MAX_W, UI_VISION_MAX_B = 960, 450_000, 128
 def vision_capture_size(label): return (UI_VISION_MAX_W, UI_VISION_MAX_B) if str(label).startswith(("ui-", "combat-", "action-activate")) else (VISION_MAX_W, VISION_MAX_B)
 SAVE_CHECK_GATE_SAVE_S, SAVE_CHECK_GATE_LOAD_S = 30.0, 60.0
 CONSOLE_STILL_GRID_NOISE, CONSOLE_CLOSED_MATCH_MIN_CORR = 0.48, 0.85
-CONSOLE_REQUIRED_WALK_CHECKS = ("walk_completed", "walk_grid_changed", "walk_shape_changed", "foreground_entire_walk")
-_INPUT_TYPES = None
+CONSOLE_REQUIRED_WALK_CHECKS, _INPUT_TYPES = ("walk_completed", "walk_grid_changed", "walk_shape_changed", "foreground_entire_walk"), None
 def _fnum(v): return type(v) is int or (type(v) is float and math.isfinite(v))
 def _try_or(fn, default=None, exc=(OSError, ValueError), on_err=None):
     try: return fn()
@@ -280,14 +279,14 @@ def _send_caps_vk(up):
     INPUT, KEYBDINPUT, _ = _input_types()
     _send_input(INPUT(type=1, ki=KEYBDINPUT(0x14, 0x3A, 0x2 if up else 0, 0, 0)), "SendInput VK_CAPITAL failed")
 def clear_caps_lock(*, sleep=time.sleep, lease=True, get_state=None, send_vk=None, on_emit=None):
-    """Toggle CapsLock off: BSWin32KeyboardDevice treats it as Shift for every scan code, digits included."""
+    """Toggle CapsLock off: the game treats it as Shift for every scan code."""
     if os.name != "nt" and (get_state is None or send_vk is None): return False
     read = get_state or (lambda: ctypes.WinDLL("user32", use_last_error=True).GetKeyState(0x14))
     if not (int(read()) & 1): return False
     if lease: require_desktop_lease("worldqa_caps_lock")
     (emit := send_vk or _send_caps_vk)(False)
     try: sleep(0.06)
-    finally: (emit(True), on_emit and on_emit())  # never leave VK_CAPITAL held down once the down event went out
+    finally: (emit(True), on_emit and on_emit())  # never leave VK_CAPITAL held down
     sleep(0.04)
     return not (int(read()) & 1)
 def _send_mouse(dx, dy):
@@ -502,9 +501,9 @@ def _console_open_proof(before, after, paused, world_closed):
     direction, pp = "darkening" if signed_delta < -threshold else ("brightening" if signed_delta > threshold else "mixed"), _postload_console_panel_proof(after)
     top_shift, bot_drop = sum(abs(b - a) for a, b in zip(base[:64], shown[:64])) / 64, sum(a - b for a, b in zip(base[96:], shown[96:])) / 48
     dark_band = direction == "darkening" and pp.get("bottom_to_top_ratio", 1.0) <= 0.78 and ((pp.get("separator_step", 0.0) >= 3.0 and pp.get("separator_band_ratio", 1.0) <= 0.93) or (bot_drop >= 12.0 and bot_drop >= 3.0 * max(top_shift, 1.0)))
-    paused_bot = sum(abs(b - a) for a, b in zip(shown[96:], paused["image"]["grid"][96:])) / 48  # CS 2.0.6 auto-exposure drifts the bright sky while the dark console band stays still
+    paused_bot = sum(abs(b - a) for a, b in zip(shown[96:], paused["image"]["grid"][96:])) / 48  # CS auto-exposure drifts the sky; the console band stays still
     paused_ok = paused_delta <= info["pause_limit"] or ((pp.get("panel_detected") or dark_band) and paused_bot <= info["pause_limit"] and paused_delta <= 4.0)
-    reason = "CONSOLE_STATE_UNCERTAIN" if not paused_ok or (raw_delta > threshold and (direction == "brightening" or world_closed.get("source") != "unobscured_main_menu") and not (pp.get("panel_detected") or dark_band)) else ("CONSOLE_NOT_OPEN" if raw_delta <= threshold else "OPEN_PROOF")  # in the world a shift with no panel is a console closing or a passing shadow; the static main menu has its typed-panel check
+    reason = "CONSOLE_STATE_UNCERTAIN" if not paused_ok or (raw_delta > threshold and (direction == "brightening" or world_closed.get("source") != "unobscured_main_menu") and not (pp.get("panel_detected") or dark_band)) else ("CONSOLE_NOT_OPEN" if raw_delta <= threshold else "OPEN_PROOF")  # in the world a shift with no panel is a closing console or a shadow
     info.update(grid_delta=raw_delta, signed_grid_delta=signed_delta, paused_grid_delta=paused_delta, direction=direction, threshold=threshold, noise_floor=CONSOLE_STILL_GRID_NOISE, reason=reason)
     return info
 def _console_panel_state(before_image, open_image, frame, *, want_open):
@@ -542,7 +541,7 @@ def _postload_console_proof(frame, pid, read_state, guard, sleep=time.sleep):
     if read_state is None: return panel
     proof = {"closed": False, "reason": "POSTLOAD_NATIVE_STATE_UNVERIFIED", "method": "native_world_state", "panel_diagnostic": panel}
     def poll():
-        for attempt in range(16):  # the load fade keeps menu_blocked True briefly after the world frame: retry for up to 3 s
+        for attempt in range(16):  # the load fade keeps menu_blocked True briefly: retry up to 3 s
             st_p = read_state()
             require_desktop_lease("worldqa_postload_state")
             guard()
@@ -870,8 +869,7 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive, windo
         t0 = clock()
         try: return fn()
         finally:
-            el = max(0.0, clock() - t0)
-            item = guard_timings.setdefault(name, {"count": 0, "total_s": 0.0, "max_s": 0.0, "samples_s": []})
+            el, item = max(0.0, clock() - t0), guard_timings.setdefault(name, {"count": 0, "total_s": 0.0, "max_s": 0.0, "samples_s": []})
             item["count"], item["total_s"], item["max_s"] = item["count"] + 1, item["total_s"] + el, max(item["max_s"], el)
             item["samples_s"].append(round(el, 3))
     def check_health_pair(skip_alive_on_fail=False):
@@ -1063,7 +1061,7 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive, windo
         row["input"].append({"button": name, "hold_ms": ms})
         guard()
         sender.button(name, ms, during=held if during else None)
-    def wait_drawn(cmd="state"):  # native draw reissues for 3 s then animates ~1.8 s: finish before any R
+    def wait_drawn(cmd="state"):  # finish the native draw (~4.8 s) before any R
         try: return state(cmd, lambda s: s.get("weapon_drawn") is True, observe_timeout=6.0 if cmd == "draw" else 3.5, until=started + ACTION_QA_BUDGET_S)
         except (NativeQAError, ActionQAError): return (row.pop("failing_criterion", None), state())[1]
     def set_weapon_drawn(current, *, drawn, force_retry=False):
@@ -1284,12 +1282,12 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive, windo
                                 flames_at[0] = clock()
                             equipped = lambda s: s.get("flames_left") is True and s.get("sword_right") is True
                             current = row["equipment"] = state(predicate=equipped)
-                            if current.get("last_graph_event") == "SBF_ReadyStart":  # each poll reissues the native draw: settle unpolled
+                            if current.get("last_graph_event") == "SBF_ReadyStart":  # each poll reissues the draw
                                 sleep(0.8)
                                 current = state(predicate=equipped)
                             if current.get("weapon_drawn") is False and (current := wait_drawn()).get("weapon_drawn") is False:
                                 stance_stale[0] = False
-                                for retry in (0, 1):  # equip/sheathe animation must settle before R, else R is ignored
+                                for retry in (0, 1):  # R is ignored until equip/sheathe settles
                                     try:
                                         settle_flames()
                                         current = set_weapon_drawn(state(predicate=lambda s: s.get("attack_state") == 0 and s.get("ready_weapon_input_enabled") is True, until=started + ACTION_QA_BUDGET_S, criterion="ready_weapon_input_enabled"), drawn=True, force_retry=True)
@@ -1327,8 +1325,8 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive, windo
                     else:
                         if current.get("weapon_drawn") is False:
                             row["weapon_state_at_start"] = "sheathed"
-                            if (current := (sleep(0.6), wait_drawn("draw"))[1]).get("weapon_drawn") is False: current = set_weapon_drawn(current, drawn=True, force_retry=True)  # native draw first, R retries if graph desynced
-                            sleep(2.0)  # R 1.3 s after the drawn flag was swallowed by the sword+flames draw
+                            if (current := (sleep(0.6), wait_drawn("draw"))[1]).get("weapon_drawn") is False: current = set_weapon_drawn(current, drawn=True, force_retry=True)
+                            sleep(2.0)  # R 1.3 s after the drawn flag was swallowed
                         current = set_weapon_drawn(current, drawn=False, force_retry=True)
                         if zoom_state["detents"] and callable(getattr(sender, "wheel", None)):
                             wheel_steps(6, zoom_state["detents"])
@@ -1426,7 +1424,7 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive, windo
         if not result["within_budget"]: result.update(status="UNVERIFIED", reason="ACTION_TIME_BUDGET")
     return result
 def visits_due(visual_checks, smoke, screenshots, status): return bool(visual_checks and not smoke and screenshots and status == "PASS")
-# Bare-PC VERIFY fallback: native passes when all vision backends are absent and all native gates pass.
+# Bare-PC VERIFY: passes when every vision backend is absent and all native gates pass.
 VISION_ABSENT_REASONS = frozenset(("NOT_INSTALLED", "LOCAL_PORT_CLOSED", "LOCAL_CPU_SERVICE_DOWN"))
 def _shot_on_disk(path): return isinstance(path, str) and bool(path) and Path(path).is_file()
 def _no_backend_verdict(verdict):
@@ -1493,7 +1491,7 @@ def run_visits_stage(res, evidence, *, sky_ok, sender, capture, wait, sample, al
             outcome = dict(once(), focus_retry=True) if world_closed["verified"] else dict(outcome, focus_retry=True, world_after_focus=fresh)
         if isinstance(outcome, dict) and outcome.get("status") == "SENT" and world_closed["verified"]: pending.update(spec=spec, at=clock(), cell=before.get("cell_form_id"), once=once, ref=outcome.get("console_reference"))
         return outcome
-    def tick(seconds):  # a coc whose console toggle missed left the cell unchanged for 115 s; resend once after coc_retry_s, never into a console still open
+    def tick(seconds):  # a missed console toggle: resend once after coc_retry_s, never into an open console
         if pending and clock() - pending["at"] >= coc_retry_s:
             row, now = dict(pending), vm.observe(safe_sample())
             pending.clear()
@@ -1540,7 +1538,7 @@ def run_l3_stage(res, evidence, *, sky_ok, sender, native, capture, wait, sample
                 sender.key("W", hold_ms=int(modops_l3.PROBE_S * 1000), during=probe)
                 a, b = pos[-2:] if len(pos) > before_n and len(pos) >= 2 else (None, None)
                 if check() or not (isinstance(a, dict) and isinstance(b, dict) and all(_fnum(p.get(k)) for p in (a, b) for k in "xy")): continue
-                if (b["x"] - a["x"]) ** 2 + (b["y"] - a["y"]) ** 2 < 90000.0:  # under 300 units per probe: stuck on a tree, rock or wall
+                if (b["x"] - a["x"]) ** 2 + (b["y"] - a["y"]) ** 2 < 90000.0:  # under 300 units per probe: stuck
                     for _ in range(2): yaw("yaw_step")  # 2 x 30 degrees
                     sender.key("Space", hold_ms=250)
                     evidence["l3_stall_turns"] = evidence.get("l3_stall_turns", 0) + 1
@@ -1549,13 +1547,13 @@ def run_l3_stage(res, evidence, *, sky_ok, sender, native, capture, wait, sample
         return ev
     blocked = lambda: _try_or(lambda: r.get("menu_blocked") if isinstance(r := native.request("state"), dict) and r.get("ok") is True else None, None, (NativeQAError, OSError, ValueError)) if native is not None else None
     def cycle(number, spec):
-        pre_b, first = blocked(), save_cycle(number + 1)  # retries: a Riften NPC swallowed the typed save; a dark doorway hid the opened console
+        pre_b, first = blocked(), save_cycle(number + 1)  # retries: an NPC can swallow the typed save, a dark doorway can hide the console
         why, fail = first.get("reason"), {"status": "UNVERIFIED", "timings": first.get("timings") or {}}
         if why == "SAVE_FILE_NOT_CREATED": saved = save_cycle(number + 9)
         elif why != "SAVE_INPUT_CONSOLE_NOT_OPEN" or (blocked() is not True and pre_b is not True): saved = first
-        elif pre_b is not False: saved = dict(fail, reason="CONSOLE_STATE_AMBIGUOUS")  # a menu may have been up before the save: never toggle Grave blind
-        else:  # menu_blocked went False -> True during the save, so the save opened the console: close it, turn away from the doorway, retry
-            closed = (sender.key("Grave"), not wait(0.6) and blocked() is False)[1]  # still blocked: Dialogue, Pause or another menu is up
+        elif pre_b is not False: saved = dict(fail, reason="CONSOLE_STATE_AMBIGUOUS")  # a menu may already be up: never toggle Grave blind
+        else:  # the save opened the console: close it, turn away from the doorway, retry
+            closed = (sender.key("Grave"), not wait(0.6) and blocked() is False)[1]  # another menu is up
             for _ in range(6 if closed else 0): yaw("yaw_step")  # 6 yaw steps = 180 degrees
             saved = (save_cycle(number + 9) if not wait(0.5) else dict(fail, reason="L3_ABORTED")) if closed else dict(fail, reason="CONSOLE_STATE_AMBIGUOUS")
         status, reason, after = saved.get("status"), saved.get("reason"), modops_visits.observe(safe_sample())
@@ -1637,7 +1635,7 @@ def send_guarded_console_command(sender, command, *, capture=None, epoch=None, c
             closed_shot = snapshot("closed")
             verification = _console_panel_state(original["image"], opened["image"], closed_shot, want_open=False)
             if not (v := verification)["closed"] and "rebound" in v and v["rebound"] >= v["required_rebound"] and v["baseline_error"] < v["open_error"]:
-                outcome["console_close_first_proof"] = v  # NPC or cloud drift: one more sample, same strict proof, no key
+                outcome["console_close_first_proof"] = v  # NPC or cloud drift: one more sample, no key
                 timed_do("close_recheck_settle_s", lambda: (sleep(1.0), sender.guard()))
                 closed_shot = snapshot("closed_recheck")
                 verification = _console_panel_state(original["image"], opened["image"], closed_shot, want_open=False)
@@ -1647,7 +1645,7 @@ def send_guarded_console_command(sender, command, *, capture=None, epoch=None, c
             outcome["sent_at_verified_close"] = sender.sent
         else:
             for n in range(1, 3 if kind == "load" else 1):
-                if not _console_panel_state(original["image"], opened["image"], after_enter, want_open=True)["open"] or sum(abs(a - b) for a, b in zip(paused["image"]["grid"][:64], after_enter["image"]["grid"][:64])) / 64 > 3 * CONSOLE_STILL_GRID_NOISE: break  # upper scene must still be the paused one, not a fade
+                if not _console_panel_state(original["image"], opened["image"], after_enter, want_open=True)["open"] or sum(abs(a - b) for a, b in zip(paused["image"]["grid"][:64], after_enter["image"]["grid"][:64])) / 64 > 3 * CONSOLE_STILL_GRID_NOISE: break  # still the paused scene, not a fade
                 outcome["enter_retries"] = outcome.get("enter_retries", 0) + 1
                 sender.guard(), sender.key("Enter"), sleep(1.0), sender.guard()
                 outcome["final_enter_step"] = f"after_enter_retry_{n}"  # run_save_load_check reads the final step
@@ -1971,8 +1969,7 @@ def run_save_load_check(ctx, sender, pid, *, health_check, process_alive, window
         last, err_reason = verify_postload("save-check-post-20s", "post_load_screenshot", "post_20s_closed", "post_20s")
         if err_reason: return stop("FAIL", err_reason)
         last_cpu, wall = cpu_seconds(), clock() - post_started
-        delta = (last_cpu - first_cpu) if last_cpu is not None else None
-        frame_change = _try_or(lambda: grid_luminance_difference(first["image"], last["image"]), None, (ValueError, TypeError, KeyError))
+        delta, frame_change = ((last_cpu - first_cpu) if last_cpu is not None else None), _try_or(lambda: grid_luminance_difference(first["image"], last["image"]), None, (ValueError, TypeError, KeyError))
         result["timings"]["post_load_s"] = round(wall, 2)
         result["post_load_checks"] = {"frame_grid_delta": frame_change, "cpu_delta_s": delta, "window": window, "process_alive": True}
         return stop("FAIL", "POSTLOAD_WORLD_NOT_STABLE") if delta is None or wall < post_seconds or delta / wall < WORLD_MIN_IDLE_CPU_PER_WALL or frame_change is None or frame_change <= WORLD_MIN_IDLE_FRAME_CHANGE else stop("PASS", "SAVE_RELOAD_VERIFIED")
@@ -2197,7 +2194,7 @@ def dwm_flush_hz(*, samples=5, dwm=None, clock=time.perf_counter):
     except (OSError, AttributeError, TypeError, ValueError): return None
 _REAL_POPEN = subprocess.Popen
 def wake_display_if_standby(hz_fn=None, send_fn=None, *, sleep=time.sleep):
-    """A DPMS-standby monitor caps DWM near 32 Hz and fails perf gates: a 0-pixel SendInput move wakes it before launch. Never raises."""
+    """DPMS standby caps DWM near 32 Hz and fails perf gates: a 0-pixel move wakes the monitor. Never raises."""
     hz = lambda: _try_or(lambda: (hz_fn or (lambda n: dwm_flush_hz(samples=n)))(6), None, Exception)  # noqa: E731
     out = {"woken": False, "before_hz": round(before, 2) if _fnum(before := hz()) else None}
     if not (_fnum(before) and 0 < before < DWM_THROTTLE_HZ): return out
@@ -2208,8 +2205,7 @@ def wake_display_if_standby(hz_fn=None, send_fn=None, *, sleep=time.sleep):
 def prepare_walk_perf(refresh_hz, combat_dwm_hz, *, perf_request, sender, wait, budget, evidence, dwm_fn=dwm_flush_hz):
     if not _fnum(refresh_hz) or refresh_hz < 90: return False
     import modops_combat_qa as qa
-    throttled = lambda v: _fnum(v) and 0 < v < DWM_THROTTLE_HZ
-    awake = lambda v: _fnum(v) and v >= DWM_AWAKE_HZ
+    throttled, awake = (lambda v: _fnum(v) and 0 < v < DWM_THROTTLE_HZ), (lambda v: _fnum(v) and v >= DWM_AWAKE_HZ)
     hz0 = hz = dwm_fn()
     if throttled(hz0):
         waited, need_s = 0.0, sum(map(native_step_cost_s, ("walk_perf", "vista_perf", "idle"))) + NATIVE_TAIL_S + 2.5
@@ -2421,7 +2417,7 @@ def frame_metrics(width, height, rgb):
             samples.extend(vals)
     return {"mean_luma": round(statistics.mean(samples), 2), "spread_luma": round(statistics.pstdev(samples), 2), "grid_size": [16, 9], "grid": cells, "sample_count": len(samples), "qa_menu_regions": qa_menu_regions(width, height, rgb),
         "visual_fidelity": visual_fidelity_metrics(width, height, rgb)}
-def visual_fidelity_metrics(width, height, rgb):  # strided <=32x24 grid (<1 ms at 4K): sky clip, black crush, BT.709 range, sharpening halos
+def visual_fidelity_metrics(width, height, rgb):  # strided <=32x24 grid (<1 ms at 4K)
     step, ds, sky, crush, lums, edges, halos = 3 * -(-width // 32), (0, 3, 6) if width >= 3 else (0, 0, 0), [], [], [], 0, 0
     for y in range(0, height, -(-height // 24)):
         o, end = y * width * 3, (y * width + max(1, width - 2)) * 3  # each sample x keeps x + 2 inside the row
@@ -2509,8 +2505,7 @@ def evaluate_world_calibration(world, *, archival_replay=False):
     walk = world.get("walk") or {}
     check("walk_completed", walk.get("status") == "DONE" and walk.get("refused") is False and type(walk.get("actions")) is int and walk["actions"] > 0 and start_t is not None and end_t is not None and end_t - start_t >= 5, {"status": walk.get("status"), "refused": walk.get("refused"), "actions": walk.get("actions")}, "DONE, refused=false, actions>0, duration>=5s")
     events = sorted((t, e["skyrim"]) for e in (evidence.get("foreground") or []) if isinstance(e, dict) and type(e.get("skyrim")) is bool and (t := num(e.get("t"))) is not None)
-    before = [val for t, val in events if start_t is not None and t <= start_t]
-    lost = [t for t, val in events if start_t is not None and end_t is not None and start_t <= t <= end_t and val is False]
+    before, lost = ([val for t, val in events if start_t is not None and t <= start_t]), ([t for t, val in events if start_t is not None and end_t is not None and start_t <= t <= end_t and val is False])
     pauses, raw_pauses = [], walk.get("interruptions")
     pauses_ok = raw_pauses is None or (isinstance(raw_pauses, list) and len(raw_pauses) <= WALK_MAX_INTERRUPTIONS)
     for r in raw_pauses if isinstance(raw_pauses, list) else []:
@@ -2614,6 +2609,17 @@ CHARACTER_QUESTIONS = {  # asked on in-world frames only, beside ADVISOR_QUESTIO
     "neck_seam_or_grey_face": {"type": "noul", "instructions": "Does a character show a sharp grey or dark discolored head or neck seam mismatched against the body skin?"},
     "floating_or_exploded_hair": {"type": "noul", "instructions": "Is a character's hair floating detached above the scalp or splayed horizontally outward like stiff wings?"}}
 CHARACTER_FLAGS, CHARACTER_FLAG_P = {"neck_seam_or_grey_face": "CHARACTER_NECK_SEAM_OR_GREY_FACE", "floating_or_exploded_hair": "HAIR_FLOATING_EXPLODED"}, 0.65
+HEALTH_DEFECTS, DEFECT_REPAIR = {"visual_artifact": "RENDER_ARTIFACT", "english_or_rawkey": "ENGLISH_LEAK"}, {**dict.fromkeys(CHARACTER_FLAGS.values(), "faceforward"), "RENDER_ARTIFACT": "texture_qa", "ENGLISH_LEAK": "cht"}
+def judge_face_frames(paths, judge, profile_dir):
+    seen, spy = [], lambda path, *a, **kw: seen.append((str(path), v := judge(path, *a, **kw))) or v
+    out = __import__("modops_combat_qa").judge_face(paths, spy, profile_dir)
+    return {**out, "dark_frames": [p for p, v in seen if isinstance(v, dict) and v.get("status") == "FAIL" and (v.get("answer") or {}).get("choice") == "dark"]}
+def visual_blocking_defects(res, *, gate_language=True):  # one capture can be a misread: two confirm
+    hits, rows = {}, [("CHARACTER_NECK_SEAM_OR_GREY_FACE", p) for k, v in (res.get("combat_vision") or {}).items() if k.startswith("face-") and v.get("status") == "FAIL" for p in v.get("dark_frames") or ()]
+    rows += [(HEALTH_DEFECTS.get(v.get("choice")), k) for k, v in res.get("mod_health", {}).items() if v.get("status") == "FAIL"]
+    rows += [(code, c.get("screenshot")) for c in (res.get("advisor") or {}).get("calls") or () for q, code in CHARACTER_FLAGS.items() if ((c.get("answers") or {}).get(q) or 0) >= ADVISOR_ACT_P]
+    for code, shot in rows: hits.setdefault(code, set()).add(str(shot))
+    return [{"code": c, "repair": r, "captures": sorted(hits[c])} for c, r in DEFECT_REPAIR.items() if len(hits.get(c, ())) >= 2 and (gate_language or r != "cht")]
 def advisor_default(ctx):
     import modops
     if (block := modops.load_json(ctx.catalogue).get("world_qa")) is None: return False
@@ -2738,7 +2744,7 @@ class LiveAdvisor:
                 if self._sealed: return
                 self._records.append(record)
                 self._pending = (record, submitted_at) if (wants_enter and state.get("stage") in ADVISOR_ENTER_STAGES and not self._stop) else None
-                if error and len(self._records) > 1 and self._records[-2].get("label"):  # two in a row: stop piling requests on the server's single lock
+                if error and len(self._records) > 1 and self._records[-2].get("label"):  # two in a row: spare the server's single lock
                     record["reason"] += "; advisor disabled for the rest of the run"
                     self.stop()
     def evidence(self):
@@ -2927,8 +2933,7 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
         try:
             submit()
             cam, cbt = vision_jobs["camera"], vision_jobs["combat"]
-            cg = {k: cam.pop(k) for k in list(cam) if not gating_only or k == modops_uiqa.CAMERA_GATING_GROUP}
-            bg = {k: cbt.pop(k) for k in list(cbt) if not gating_only or k.startswith("tpose-")}
+            cg, bg = ({k: cam.pop(k) for k in list(cam) if not gating_only or k == modops_uiqa.CAMERA_GATING_GROUP}), ({k: cbt.pop(k) for k in list(cbt) if not gating_only or k.startswith("tpose-")})
             if cg: res.setdefault("camera_qa", {}).update(settle_vision_jobs(cg, deadline))
             if bg: res.setdefault("combat_vision", {}).update(settle_vision_jobs(bg, deadline))
             if vision_jobs.get("menu") is not None:
@@ -3057,7 +3062,7 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
         return failure
     _awake = contextlib.ExitStack()
     try:
-        if os.name == "nt" and subprocess.Popen is _REAL_POPEN: evidence["display_wake"] = wake_display_if_standby()  # fake-clock tests patch Popen: no real DWM wait
+        if os.name == "nt" and subprocess.Popen is _REAL_POPEN: evidence["display_wake"] = wake_display_if_standby()  # fake-clock tests patch Popen
         state["launched"] = time.time()
         state["sampled"] = time.monotonic()
         evidence["launched_at"] = dt.datetime.fromtimestamp(state["launched"], dt.timezone.utc).isoformat()
@@ -3251,8 +3256,7 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
         protection = res["qa_player_protection"] = protect_qa_player(ui_sender, arrival, protected_capture, native=native)
         if protection["status"] != "SENT": return fail_if_live("QA_PLAYER_PROTECTION_UNVERIFIED", status="UNVERIFIED")
         from modops_worldqa_startup import await_action_startup_quiet
-        startup_last_invalid = {}
-        papyrus_startup_stamp = lambda: (m[1], m[0]) if (m := _papyrus_marker(ctx, state["launched"])) else None
+        startup_last_invalid, papyrus_startup_stamp = {}, (lambda: (m[1], m[0]) if (m := _papyrus_marker(ctx, state["launched"])) else None)
         def ready_for_action_qa(reply):
             ok = (isinstance(reply, dict) and qa_native_ready(reply) and all(reply.get(k) is True for k in ("control_map_present", "movement_controls_enabled", "jump_input_enabled", "sprint_input_enabled", "stamina_valid")) and type(reply.get("first_person")) is bool and type(reply.get("third_person")) is bool and reply["first_person"] != reply["third_person"])
             if not ok and isinstance(reply, dict):
@@ -3308,7 +3312,7 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
                     with pause_perf(): return ui_cap(label)
                 res["combat_qa"], perf_running = combat_qa.run_combat(ui_sender, native, capture=combat_cap, health_check=check, window_state=win_hung, perf_pause=pause_perf), False
                 mark("combat_end")
-                if res["reason"] is not None or check(): return  # a crash or DLL dialog already failed the run
+                if res["reason"] is not None or check(): return  # already failed
                 perf_request("perf_stop")
                 if dwm_probe: combat_dwm_hz.append(dwm_flush_hz())
                 evidence["world_run_s_at_combat_end"] = round(since_launch(), 1)
@@ -3325,15 +3329,16 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
             menus_deadline = native_budget.deadline_before(*MENUS_LATER_STEPS)
             evidence.update(native_session_deadline_t=round(session_deadline - state["launched"], 1), native_session_end_t=round(native_budget.end - state["launched"], 1), native_menus_deadline_t=round(menus_deadline - state["launched"], 1))
             camera_jobs, combat_jobs, menu_vision_queue, menu_vision_jobs, mcm_gating_flag = {}, {}, [], [], not smoke
+            submit = lambda fn, *a, **kw: vision_pool.submit(before_native_deadline, session_deadline, functools.partial(fn, *a, **kw))
             def submit_pending_vision():
                 if "vision_jobs_submitted" in evidence: return
-                vision_jobs["menu"] = vision_pool.submit(before_native_deadline, session_deadline, functools.partial(ui_verdict, initial_menu_frame, "main_menu", judge=bg_judge, profile_dir=ctx.profile_dir, report_only=smoke_menu_report_only))
+                vision_jobs["menu"] = submit(ui_verdict, initial_menu_frame, "main_menu", judge=bg_judge, profile_dir=ctx.profile_dir, report_only=smoke_menu_report_only)
                 menu_vision_jobs.extend((row, vision_pool.submit(modops_uiqa._recheck_verdict, frame, extra, lambda f, k=name, r=ro: ui_verdict(f, k, judge=bg_judge, profile_dir=ctx.profile_dir, report_only=r), time_left=lambda: session_deadline - time.time(), deadline_reason="JUDGE_UI_BUDGET_EXCEEDED", first_key="first_verdict", distinct_extra=True, null_model=True)) for row, frame, extra, name, ro in menu_vision_queue)
                 combat_res = res.get("combat_qa") if isinstance(res.get("combat_qa"), dict) else {}
-                combat_jobs.update({"tpose-" + lbl: vision_pool.submit(before_native_deadline, session_deadline, functools.partial(combat_qa.judge_tpose, paths, bg_judge, ctx.profile_dir)) for lbl, paths in combat_qa.tpose_frames(combat_res.get("frames")).items()})
+                combat_jobs.update({"tpose-" + lbl: submit(combat_qa.judge_tpose, paths, bg_judge, ctx.profile_dir) for lbl, paths in combat_qa.tpose_frames(combat_res.get("frames")).items()})
                 camera_jobs.update({lbl: vision_pool.submit(camera_group_verdict, cam_groups.get(lbl) or {}, judge=bg_judge, profile_dir=ctx.profile_dir, gating=(lbl == modops_uiqa.CAMERA_GATING_GROUP), time_left=lambda: session_deadline - time.time()) for lbl in sorted(CAMERA_JUDGED_GROUPS, key=lambda l: l != modops_uiqa.CAMERA_GATING_GROUP)})
-                combat_jobs.update({"face-" + i["subject"]: vision_pool.submit(before_native_deadline, session_deadline, functools.partial(combat_qa.judge_face, i.get("paths") or i["path"], bg_judge, ctx.profile_dir)) for i in (combat_res.get("faces") or [])})
-                vision_jobs.setdefault("health", {}).update({"action-activate": vision_pool.submit(before_native_deadline, session_deadline, functools.partial(modops_uiqa.mod_health_verdict, {"path": g["screenshot"]}, context="container_loot_hover", judge=bg_judge, profile_dir=ctx.profile_dir)) for g in (res.get("extra_actions") or {}).get("groups", ()) if g.get("name") == "activate_door_or_container" and g.get("screenshot")})
+                combat_jobs.update({"face-" + i["subject"]: submit(judge_face_frames, i.get("paths") or i["path"], bg_judge, ctx.profile_dir) for i in (combat_res.get("faces") or [])})
+                vision_jobs.setdefault("health", {}).update({"action-activate": submit(modops_uiqa.mod_health_verdict, {"path": g["screenshot"]}, context="container_loot_hover", judge=bg_judge, profile_dir=ctx.profile_dir) for g in (res.get("extra_actions") or {}).get("groups", ()) if g.get("name") == "activate_door_or_container" and g.get("screenshot")})
                 evidence["vision_jobs_submitted"] = len(camera_jobs) + len(combat_jobs) + len(menu_vision_jobs) + 1
             vision_jobs.update(pool=vision_pool, deadline=session_deadline, camera=camera_jobs, combat=combat_jobs, menu=None, menu_ui=menu_vision_jobs, mcm_gating=mcm_gating_flag, submit=submit_pending_vision)
             res["ui_qa"] = ({"status": "SKIPPED_DIAGNOSTIC"} if skip_ui_menus else modops_uiqa.run_ui_checks(ui_sender, native, capture=ui_cap, profile_dir=ctx.profile_dir, health_check=check, judge=judge_frame, phase="menus", deadline_s=menus_deadline - native_budget.clock(), deferred_checks=menu_vision_queue, **smoke_ui_flags))
@@ -3389,7 +3394,7 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
             res["walk"]["occlusion_recovery"] = recovery
             if recovery.get("foreground_lost"): res["walk"].update(refused=True, status="NOT_FOREGROUND")
             if recovery_failed: return
-        if vision_jobs and (aw := next((s for s in reversed(res["screenshots"]) if s.get("label") == "after-walk" and s.get("path")), None)):  # report-only mod-health diagnosis
+        if vision_jobs and (aw := next((s for s in reversed(res["screenshots"]) if s.get("label") == "after-walk" and s.get("path")), None)):
             vision_jobs.setdefault("health", {})["after-walk"] = vision_jobs["pool"].submit(before_native_deadline, vision_jobs["deadline"], functools.partial(modops_uiqa.mod_health_verdict, aw, judge=bg_judge, profile_dir=ctx.profile_dir))
         skylink_sample("after_walk")
         mark("idle_start")
@@ -3487,9 +3492,8 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
             if smoke and smoke_ro:
                 res["smoke_ui_report_only"] = smoke_ro
                 print("[world] WARNING: report-only smoke UI verdicts: " + ", ".join(f"{w['name']}={w['status']}" for w in smoke_ro))
-            visual = [res.get("main_menu_qa"), (res.get("camera_qa") or {}).get(modops_uiqa.CAMERA_GATING_GROUP), res.get("ui_qa")]
-            ui_ok = (res.get("ui_qa") or {}).get("status") in ("PASS", "PASS_WITH_NATIVE_EXCEPTIONS")
-            if (any((r or {}).get("status") != "PASS" for r in visual[:-1]) or not ui_ok or (res.get("ui_qa") or {}).get("phase") == "menus" or (res.get("extra_actions") or {}).get("status") not in ("PASS", "PASS_WITH_NATIVE_EXCEPTIONS")):
+            visual, ui, ok = (res.get("main_menu_qa"), (res.get("camera_qa") or {}).get(modops_uiqa.CAMERA_GATING_GROUP)), res.get("ui_qa") or {}, ("PASS", "PASS_WITH_NATIVE_EXCEPTIONS")
+            if any((r or {}).get("status") != "PASS" for r in visual) or ui.get("status") not in ok or ui.get("phase") == "menus" or (res.get("extra_actions") or {}).get("status") not in ok:
                 if (vision_mode := deterministic_vision_fallback(res, getattr(judge_frame, "keywords", {}).get("listing"), smoke=smoke)):
                     res["vision_mode"] = vision_mode
                     print("[world] WARNING: no vision backend is installed; VERIFY accepted deterministic native evidence only (" + vision_mode + ")")
@@ -3563,6 +3567,10 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
                 advisor.join(ADVISOR_JOIN)
                 res["advisor"] = advisor.evidence()
         with contextlib.suppress(Exception): _awake.close()
+        if blocking := visual_blocking_defects(res, gate_language="profile_size" not in evidence and getattr(ctx, "lang", "zh") != "en"):
+            res["blocking_defects"], codes = blocking, ", ".join(f"{b['code']} -> {b['repair']}" for b in blocking)
+            print("[world] visual defects: " + codes)
+            if res["status"] == "PASS": finish("VISUAL_DEFECT_CONFIRMED", status="UNVERIFIED", error=codes)
         _apply_log_gates(ctx, res, state["launched"], finish)
 def live_world_probe(ctx, *, walk_seconds=WALK_SECONDS, idle_seconds=IDLE_SECONDS, screenshots=True, review=False, advisor_client=None, holder=None, save_check=False, visual_checks=False, l3=False, c1=False):
     if getattr(ctx, "play", False) or getattr(ctx, "command", None) == "play": return dict(_base_result(), reason="QA_ONLY_VERIFY", stage="setup")

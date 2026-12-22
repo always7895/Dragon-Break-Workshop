@@ -100,11 +100,13 @@ def _nx_files(mid, fid=None): return f"https://www.nexusmods.com/skyrimspecialed
 def _norm_title(val): return re.sub(r"[^a-z0-9]+", " ", str(val or "").casefold()).strip()
 _STALE = re.compile(r"\(\s*super[sc]eded\s*\)|\b(?:obsolete|deprecated)\b", re.I)
 def _safe_name(raw, mid, seen):
-    clean = re.sub(r"\s+", " ", re.sub(r'[\\/:*?"<>|\x00-\x1f]', "-", str(raw or f"Nexus {mid}"))).strip(" .")[:155].strip(" .") or f"Nexus {mid}"
-    if re.fullmatch(r"(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\..*)?", clean, re.I): clean = f"{clean} {mid}"
-    if clean.casefold() in seen: clean = f"{clean[:140].strip(' .')} ({mid})"
-    seen.add(clean.casefold())
-    return clean
+    plain = lambda s: re.sub(r"\s+", " ", re.sub(r'[\\/:*?"<>|\x00-\x1f]', "-", str(s))).strip(" .")
+    mid, n = plain(mid), 1  # a repo id holds a slash
+    clean = out = plain(raw or "")[:155].strip(" .") or f"Nexus {mid}"
+    if re.fullmatch(r"(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\..*)?", clean, re.I): clean = out = f"{clean} {mid}"
+    while out.casefold() in seen: out, n = f"{clean[:140].strip(' .')} ({mid}{f'-{n}' if n > 1 else ''})", n + 1
+    seen.add(out.casefold())
+    return out
 def _slots_cfg(path=None):
     data = json.loads(Path(path or RENEWAL_SLOTS_FILE).read_text(encoding="utf-8-sig"))
     if data.get("schema") != "modops.renewal-slots.v1": raise ValueError("invalid renewal-slots schema")
@@ -211,8 +213,9 @@ def _tex_key(f, tier):
     nv = f"{nm} {f.get('version') or ''}".casefold()
     hit = lambda rx, s=nm: bool(re.search(rf"(?<![a-z0-9])(?:{rx})(?![a-z0-9])", s))
     t = ((2 if tier == "4K" and hit("pbr") else 1 if tier == "2K" and hit("pbr") else 0)
-         + (-3 if tier == "1K" and hit("4k|8k", nv) else
-            -2 if tier == "2K" and hit("4k|8k", nv) else
+         + (-4 if tier in ("1K", "2K") and hit("8k", nv) else
+            -3 if tier == "1K" and hit("4k", nv) else
+            -2 if tier == "2K" and hit("4k", nv) else
             -2 if tier == "4K" and hit("8k", nv) else
             -4 if tier == "4K" and hit("1k|x1024|512|performance|lite|reduced|low[ _-]?res|mid[ _-]?quality|downscale|fps[ _-]?boost") and not hit("4k|cubemaps?") else
             3 if tier == "4K" and hit("4k") and not hit("1k|2k") else
@@ -718,7 +721,7 @@ def _mirror_for(entry, mirrors):  # the modid, else the name plus version tokens
     mid, nm = entry.get("modid"), str(entry.get("name") or "").strip()
     if type(mid) is int and mid > 0: return next((m for m in mirrors if m.get("modid") == mid), None)
     tail = r"(?:\s+v?\d+(?:\.\d+)*\+?)*"
-    return next((m for m in mirrors if re.fullmatch(re.escape(m["name"]) + tail, nm, re.I)), None)
+    return next((m for m in mirrors if (n := m.get("name") or "") and re.fullmatch(re.escape(n) + tail, nm, re.I)), None)
 def resolve_preferred_source(entry, *, mirrors=None, github_fn=None, prefer_non_nexus=True, http_json=None, prefer_fresh=False):
     """A verified auto_direct GitHub/HuggingFace/direct source, else the Nexus card; prefer_fresh skips the entry's pin."""
     keep = {k: entry[k] for k in ("modid", "fileid") if entry.get(k) is not None}
@@ -933,11 +936,12 @@ def discover_renewal_spec(ctx, *, discover=False, save_mode="active_save", slots
             plugs = man["plugins"]
             esl = known and all(p.casefold().endswith(".esl") for p in plugs)
             qt = _peer_tier(nd.get("endorsements"), txt, pol, fps, tex, nd) + (sid in aged)
-            pin = is_pinned({"id": f"nx-{mid}", "modid": mid, "fileid": fid, "name": nd.get("name"), "archive": ch.get("name")})
+            peer_name = _safe_name(nd.get("name") or f"nx-{mid}", mid, set())  # it becomes the mod folder
+            pin = is_pinned({"id": f"nx-{mid}", "modid": mid, "fileid": fid, "name": peer_name, "archive": ch.get("name")})
             pref = resolve_preferred_source({"kind": "nexus", "modid": mid, "fileid": fid}, mirrors=mirrors, github_fn=github_fn) if _mirror_for({"modid": mid}, mirrors) else {}
             auto = {k: pref[k] for k in ("repo", "tag", "archive", "url", "sha256") if pref.get(k)} | {"preferred_source": PREFERRED} if _pin_ok(pref) else {}
             peers.setdefault(sid, []).append({  # advisory: same-category peers prove no supersession
-                "id": f"nx-{mid}", "name": str(nd.get("name") or f"nx-{mid}"), "modid": mid, "fileid": fid, "category": slots[sid]["category"], "quality_tier": qt,
+                "id": f"nx-{mid}", "name": peer_name, "modid": mid, "fileid": fid, "category": slots[sid]["category"], "quality_tier": qt,
                 "cht_coverage": 0.0, "esl": esl, "supersedes": [], "known_defects": 0, "full_slots": 0 if esl else len(plugs), "plugins": plugs, "dll": bool(man["dlls"]),
                 "runtimes": ["1.7.104"] if man["dlls"] else [], "save_safe": known and not plugs, "contents_known": known, "md5": ch.get("md5"), "pin_verified": pin or bool(auto), "archive": str(ch.get("name") or ""), "url": _nx_files(mid, fid), **auto})
             if (sid in aged and known and not man["dlls"] and qt - cs[0]["quality_tier"] > 2

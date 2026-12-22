@@ -3,9 +3,8 @@ import re, sys, unittest
 from pathlib import Path
 from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from easynpc_fixture import make_plugin  # noqa: E402
-from fixture import FakeMO2, ROOT  # noqa: E402
-import test_action_qa as _aq, test_t22_qa_spot as _t22, test_t35_no_manual as _t35  # noqa: E402
+from fixture import FakeEasyNpc, ROOT  # noqa: E402
+import test_action_qa as _aq, test_t22_qa_spot as _t22  # noqa: E402
 import modops_autogen as ag, modops_uia as uia, modops_worldqa as wq  # noqa: E402
 
 framed = lambda **changes: {"third_person": True, "first_person": False, "pitch": 0.0, "zoom_valid": True, "zoom_target": 1.0, "zoom_current": 1.0, "zoom_framed_by_qa": True} | changes
@@ -86,37 +85,12 @@ REAL_ANALYSIS_ERRORS = ("2026-11-24 12:05:13.031 +08:00 [10] [ERR] Analysis fail
                         "2026-11-24 12:05:13.295 +08:00 [10] [ERR] Analysis failed for AlternatePerspective.esp\n"
                         "2026-11-24 12:05:13.330 +08:00 [19] [ERR] Analysis failed for AI Overhaul.esp\n")
 
-class EasyNpcLogVerdictTests(FakeMO2, unittest.TestCase):
-    def setUp(self):
-        super().setUp()
-        self.ctx.profile_dir.mkdir(parents=True, exist_ok=True)
-        (self.ctx.profile_dir / "modlist.txt").write_text("+Lux\n", encoding="utf-8")
-        for p in (self.mo2 / "mods/Lux/Lux.esp", self.mo2 / "tools/EasyNPC-0.9.6/EasyNPC.exe"):
-            p.parent.mkdir(parents=True, exist_ok=True)
-            p.write_bytes(b"x")
-        self.clock, self.appdata = _t35.FakeClock(), self.base / "localappdata" / "EasyNPC"
-        self.appdata.mkdir(parents=True)
-
-    def run_with_log(self, text):
-        log_file, logs = self.appdata / "Log_20261124_120448_6580054.txt", {}
-        hooks = _t35.make_hooks(self.clock, logs=logs)
-        def launch(exe, args):
-            log_file.write_text("x", encoding="utf-8")
-            logs[str(log_file)] = text
-            merge = self.mo2 / "mods" / "NPC Merge 2026-11-24"
-            merge.mkdir(exist_ok=True)
-            make_plugin(merge / "NPC Appearances Merged.esp", ["Skyrim.esm"])
-            (merge / "build_info.json").write_text("{}", encoding="utf-8")
-            return _t35.FakeProc(clock=self.clock)
-        hooks.launch = launch
-        return ag.autogen_easynpc(self.ctx, {"enabled": True, "idle_wait_seconds": 0, "local_appdata": str(self.appdata)}, hooks,
-                                  snapshot=lambda ctx, mods=(): self.base / "snap", restore=lambda s: None)
-
+class EasyNpcLogVerdictTests(FakeEasyNpc, unittest.TestCase):
     def test_plugin_analysis_errors_and_fatal_lines(self):
         self.assertIsNone(re.search(ag.EASYNPC_DEFAULTS["failure_regex"], REAL_ANALYSIS_ERRORS, re.M))
-        self.assertEqual("CURRENT", self.run_with_log(REAL_ANALYSIS_ERRORS + "2026-11-24 [INF] All tasks completed\n")["status"])
+        self.assertEqual("CURRENT", self.run_easynpc(REAL_ANALYSIS_ERRORS + "2026-11-24 [INF] All tasks completed\n")["status"])
         for line in ("[ERR] Exception was not handled", "[ERR] Build failed", "[FTL] crash", "Task 'Pack' ended with status \"Faulted\""):
             with self.subTest(line=line):
                 self.assertTrue(re.search(ag.EASYNPC_DEFAULTS["failure_regex"], "2026-11-24 [10] " + line, re.M))
         self.setUp()
-        self.assertEqual("FAILED", self.run_with_log(REAL_ANALYSIS_ERRORS + "2026-11-24 [09] [ERR] Exception was not handled\n")["status"])
+        self.assertEqual("FAILED", self.run_easynpc(REAL_ANALYSIS_ERRORS + "2026-11-24 [09] [ERR] Exception was not handled\n")["status"])

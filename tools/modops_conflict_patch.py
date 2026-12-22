@@ -11,8 +11,8 @@ from modops_shared import read_json
 MOD_NAME = "ModOps - Conflict Patch"
 OUTPUT_NAME, RECEIPT_SCHEMA = "ModOps - Conflict Patch.esp", "modops.conflict-patch-receipt.v1"
 RECEIPT_NAME = ".modops-generate.json"
-VERSION, MAX_MASTERS, DELETED = 3, 253, 0x20
-LVL_TYPES = (b"LVLI", b"LVLN", b"LVSP")
+VERSION, MAX_MASTERS, DELETED = 4, 253, 0x20
+LVL_TYPES, PLAYER = (b"LVLI", b"LVLN", b"LVSP"), ("skyrim.esm", 7, b"NPC_")  # any Player override breaks its FaceGen tint
 SKIP_TYPES = {b"REFR", b"ACHR", b"ACRE", b"PGRE", b"PMIS", b"PARW", b"PBAR", b"PBEA", b"PCON", b"PFLA", b"PHZD", b"NAVM", b"NAVI", b"LAND", b"TES4"}
 RAW_TAGS = {b"EDID", b"FULL", b"DESC", b"MODL", b"MODT", b"MODC", b"MODS", b"ICON", b"MICO", b"VMAD", b"NAM1"}
 RAW_CNAM_TYPES = {b"BOOK", b"INFO", b"QUST", b"MESG", b"DIAL"}
@@ -156,6 +156,9 @@ def _split(payload, offsets, masters, own, _base):
 def encode_parts(parts, fid):
     return b"".join(p if isinstance(p, bytes) else struct.pack("<I", fid(p.key) if p.key else 0) for p in parts)
 sub_bytes = pack_subrecord
+def encode_master(name):
+    try: return name.encode("cp1252") + b"\0"
+    except UnicodeEncodeError: return name.encode("utf-8") + b"\0"  # e.g. a Chinese plugin name
 def origins_of(subs): return {p.key[0] for _t, parts in subs for p in parts if isinstance(p, F) and p.key}
 def scan_plugin(path, own):
     path, own, recs = Path(path), own.casefold(), {}
@@ -271,7 +274,7 @@ def analyse(order, visible, generated, tagger, *, meta=None, progress=None):
     for pk in keys:
         for rk in meta[pk]["recs"]:
             if rk[0] != pk: (gen_by if pk in generated else by)[rk].append(pk)
-    cand, masters = [rk for rk, v in by.items() if len(v) >= 2], {pk: frozenset(m.casefold() for m in meta[pk]["masters"]) for pk in keys}
+    cand, masters = [rk for rk, v in by.items() if len(v) >= 2 and rk != PLAYER], {pk: frozenset(m.casefold() for m in meta[pk]["masters"]) for pk in keys}
     final, final_reason, row_class, row_reason, plans, errors, records = collections.Counter(), collections.Counter(), collections.Counter(), collections.Counter(), [], [], []
     with Reader(meta) as reader:
         for n, rk in enumerate(cand):
@@ -586,7 +589,7 @@ def build_plugin(items, order, visible, number=1):
         if kind == "rec" and item.get("world"): cells[item["world"]["key"]].append((tuple(item["grid"]), record_data(item, fid)[1]))
         else: by_type[item["type"]].append(record_data(item, fid) if kind == "rec" else lv.row_record(item, fid))
     content = b"".join(_cell_group(by_type[rt]) if rt == "CELL" else _grup(rt.encode(), 0, b"".join(d for _f, d in sorted(by_type[rt]))) for rt in sorted(by_type)) + (_world_group(worlds, cells, fid) if worlds else b"")
-    tes4 = _tes4_bytes([visible[k]["name"].encode("cp1252") + b"\0" for k in masters], records := len(items) + len(worlds), description=b"ModOps conflict patch\0")
+    tes4 = _tes4_bytes([encode_master(visible[k]["name"]) for k in masters], records := len(items) + len(worlds), description=b"ModOps conflict patch\0")
     keys = sorted((i["rk"] if k == "rec" else i["key"])[:2] for k, i in items) + sorted(b["rk"][:2] for b in worlds.values())
     sources = {i["rk"]: {"plugin": i["source"], "changed": i["changed"]} for k, i in items if k == "rec"}
     sources.update({(w := i["world"]["built"])["rk"]: {"plugin": w["source"], "changed": w["changed"]} for k, i in items if k == "rec" and i.get("world")})
@@ -754,7 +757,7 @@ def apply_vmad_fixes(fixes, items, reader, meta, positions, generated, owner_typ
             row["reason"] = "PLUGIN_NOT_ACTIVE"
             continue
         try:
-            if (rk := (pk, fix["object_id"], fix["type"].encode("latin-1"))) not in meta[pk]["recs"]: raise Skip("VMAD_FIX_RECORD_ABSENT")
+            if (rk := (pk, fix["object_id"], fix["type"].encode("latin-1"))) == PLAYER or rk not in meta[pk]["recs"]: raise Skip("VMAD_FIX_PLAYER_REFUSED" if rk == PLAYER else "VMAD_FIX_RECORD_ABSENT")
             targets = []
             for prop in fix["properties"]:
                 tgt, tk = prop["target"], (prop["target"]["plugin"].casefold(), prop["target"]["object_id"])

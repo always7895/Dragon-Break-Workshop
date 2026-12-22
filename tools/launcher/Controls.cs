@@ -239,7 +239,6 @@ namespace DragonBreak {
             get { return indeterminate; }
             set { if (indeterminate != value) { indeterminate = value; phase = 0; UpdateTimer(); } }
         }
-        internal bool Animating { get { return timer.Enabled; } }
         private void UpdateTimer() {
             bool live = running && Visible && !Disposing && !IsDisposed;
             if (!live) shown = target;

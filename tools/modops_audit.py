@@ -185,7 +185,8 @@ def fomod_audit(ctx, rows, rules, *, seven_zip=None, inspect_archives=True):
         members = archive and archive_members(archive, seven_zip)
         arch_fomod = None if members is None else any(m == FOMOD_CONFIG or m.endswith("/" + FOMOD_CONFIG) for m in members)
         src_ok, src_reason, digest = _archive_sha_proof(archive, row, receipt, receipt_cur, prov)
-        detail = {"name": row["name"], "key": f"{row.get('modid')}:{row.get('fileid')}", "kind": row.get("kind"), "rule": rule, "archive": archive and str(archive), "receipt_present": isinstance(receipt, dict), "receipt_identity_current": receipt_cur, "archive_fomod": arch_fomod, "archive_sha256_verified": src_ok, "actual_archive_sha256": digest}
+        detail = {"name": row["name"], "key": f"{row.get('modid')}:{row.get('fileid')}", "kind": row.get("kind"), "rule": rule, "archive": archive and str(archive), "receipt_present": isinstance(receipt, dict),
+            "receipt_identity_current": receipt_cur, "archive_fomod": arch_fomod, "archive_sha256_verified": src_ok, "actual_archive_sha256": digest}
         def mark_unk(why, cls="UNKNOWN"):
             detail.update(classification=cls, reason=why)
             unknown.append(detail)
@@ -295,7 +296,8 @@ def master_audit(ctx, rows, size, *, fomod=None):
         declared = sorted({str(p) for p in row.get("plugins") or [] if str(p).casefold() not in disabled}, key=str.casefold)
         actual = sorted((p for p in (replay or {}).get("output_plugins", {}) if p.casefold() not in disabled), key=str.casefold)
         source = "downloaded" if kind in ARCHIVE_KINDS else "owner-local-absent" if kind in ("local", "translation") else "generated-unverified" if kind == "generated" else "unsupported-source"
-        fresh_manifest.append({"name": name, "kind": kind, "fresh_source": source, "fomod_selection_proven": replay is not None, "fomod_classification": fclass.get(key), "declared_plugins": declared, "live_observed_plugins": obs, "fresh_replayed_plugins": actual, "replay_attestation": unattested.get(key), "fresh_eligible": source == "downloaded"})
+        fresh_manifest.append({"name": name, "kind": kind, "fresh_source": source, "fomod_selection_proven": replay is not None, "fomod_classification": fclass.get(key), "declared_plugins": declared,
+            "live_observed_plugins": obs, "fresh_replayed_plugins": actual, "replay_attestation": unattested.get(key), "fresh_eligible": source == "downloaded"})
         if source == "downloaded":
             proved = {x.casefold() for x in actual}
             for p in declared:
@@ -776,9 +778,11 @@ def _latest_crash(ctx):
     log = (latest_crash(ctx) or {}).get("log")
     return lg.diagnose_crash_log(log, since=_last_clean_run(ctx))
 REF_HANDLE_MAX = 800_000
+HOLISTIC_BLOCKERS = ("KNOWN_CTD_DLL_WHEREABOUTS", "SMP_PHYSICS_DLL_MISSING", "SKIN_HEAD_BODY_MISMATCH", "PLAYER_NPC_OVERRIDE")
 def _ready_to_play(rep):
     cap, ref, cht, crash, saves = rep["capacity"], rep["ref_handles"], rep["cht"], rep["crash"], rep["save_health"]
     spec = ref.get("spec_count")
+    seen = {w for d in ((rep.get("holistic_qa") or {}).get("dimensions") or {}).values() for w in d.get("warnings") or ()}
     blockers = [code for code, bad in (
         ("OVER_CAPACITY", cap.get("over_capacity") is True),
         ("REF_HANDLES_OVER_800K", isinstance(spec, int) and spec >= REF_HANDLE_MAX),
@@ -788,7 +792,7 @@ def _ready_to_play(rep):
         ("CHECK_ERROR", "ERROR" in (crash.get("status"), saves.get("status"))),
         ("FRESH_CRASH", crash.get("status") == "DIAGNOSED" and not crash.get("stale")),
         ("CHT_NOT_DONE", cht.get("done") not in (None, "DONE")), ("STALE_EVIDENCE", bool(rep.get("stale_evidence"))),
-    ) if bad]
+        *((c, c in seen) for c in HOLISTIC_BLOCKERS)) if bad]
     return {"ready": not blockers, "blockers": blockers}
 EVIDENCE = {"capacity": ("over_capacity", bool), "refcount": ("spec_count", int),
     "done": ("status", str), "finalscan": ("ok", bool)}
@@ -835,15 +839,14 @@ def run_doctor(ctx, *, os_audit=None):
         "save_health": _safe(lambda: lg.inspect_save_health(ctx)), "crash": _safe(lambda: _latest_crash(ctx)),
         "live_counterexamples": _safe(lambda: vfs.live_counterexamples(ctx)),
         "stale_evidence": _safe(lambda: _stale_evidence(Path(ctx.profile_dir)), list(EVIDENCE))}
-    rep["ready_to_play"] = _ready_to_play(rep)
     tier = rep["tiers"]["effective_verified_max"]
     rep["scale_ceiling"] = _scale_ceiling(ctx, rep["capacity"], rep["ref_handles"], tier)
     rep["holistic_qa"] = _safe(lambda: holistic_qa(ctx, rep))
+    rep["ready_to_play"] = _ready_to_play(rep)
     rep["tool_updates"] = rd("tool-updates.json") or _read_json(Path(ctx.mo2) / "modops/tool-updates.json")
     rep["renewal"] = rd("modops-renew-receipt.json")
     import modops_tool_engine as te
-    if fn := getattr(te, "tool_registry_status", None):
-        rep["tool_registry"] = _safe(lambda: fn(ctx))
+    rep["tool_registry"] = _safe(lambda: te.tool_registry_status(ctx))
     return rep
 def _vfs_roots(ctx):
     from modops_vfs_engine import ordered_mods
@@ -916,7 +919,7 @@ def holistic_qa(ctx, base_rep=None):
     adv = _safe(lambda: [f for f in wq["advisor"]["summary"]["warnings"] if f in chv], [])
     gfx = list(dict.fromkeys([*gfx, *(f for k in ("warnings", "flags") for f in (vf.get(k) or ()) if isinstance(f, str)), *adv]))
     pbr, hair = _safe(lambda: vfs_pbr_clobbers(ctx, order), {"clobbered_files": 0, "top_clobberers": []}), hit("ORPHAN_HAIR_PATCH")
-    blockers, ca = (rep.get("ready_to_play") or {}).get("blockers") or (), "meshes/actors/character/character assets/"
+    ca = "meshes/actors/character/character assets/"
     bsa_sk = lambda rel: any(rel in {e["name"].casefold() for e in _safe(lambda q=q: v.bsa_inventory(q), ())}
         for _, r in _vfs_roots(ctx) for q in r.glob("*.bsa"))
     skel = {n: any(winning_file(ctx, order, r) is not None or bsa_sk(r) for r in (f"{ca}{n}.nif", *((ca[:-1] + " female/skeleton_female.nif",) if n == "skeleton_female" else ())))
@@ -954,7 +957,7 @@ def holistic_qa(ctx, base_rep=None):
     cw = [c for c, on in (("SKIN_HEAD_BODY_MISMATCH", any(_safe(lambda g=g: skin_bad(g), False) for g in ("male", "female"))),
       ("ORPHAN_HPH_ASSET", _safe(hph, False)), ("PLAYER_NPC_OVERRIDE", any(_safe(lambda p=p: npc7(p), False) for p in sorted(want)))) if on]
     cw += [f for f in gfx if f in chv]
-    rx = r"(?i)^(?:data[\\/])?[^\\/]+_swap\.ini$"  # RFR legacy root target
+    rx = r"(?i)^(?:data[\\/])?[^\\/]+_swap\.ini$"
     rules = lambda j: d if isinstance(d := _safe(lambda: _read_json(j)), list) else ([d] if d else ())
     pw = ["RFR_LEGACY_BOS_TARGET"] if winning_file(ctx, order, "skse/plugins/po3_baseobjectswapper.dll") and _safe(
       lambda: any(isinstance(t, dict) and re.match(rx, str(t.get("target"))) for _, r in _vfs_roots(ctx)
@@ -977,7 +980,7 @@ def holistic_qa(ctx, base_rep=None):
             orphan_hair_patches=hair, high_poly_hair=bool(mod(r"\b(?:vanilla hair remake|high poly vanilla hair)\b")
             or winning_file(ctx, order, ca + "hair/male/hairmaleimperial1.nif")), **skel, **({"warnings": cw} if cw else {})),
         "quests": _safe(lambda: quest_script_audit(ctx)), "audio_ui": st(bool(hit("CORRUPT_SWF")), bool(ui), mods=ui),
-        "saves_stability": st(saves.get("status") == "FAIL" or (crash.get("status") == "DIAGNOSED" and not crash.get("stale")) or "REF_HANDLES_OVER_800K" in blockers,
+        "saves_stability": st(saves.get("status") == "FAIL" or (crash.get("status") == "DIAGNOSED" and not crash.get("stale")) or ((rep.get("ref_handles") or {}).get("spec_count") or 0) >= REF_HANDLE_MAX,
         "ERROR" in (saves.get("status"), crash.get("status")), bool(saves or crash)),
         "ai_models": {"status": "OFFLINE_GATED"} if gated else _safe(lambda: st(False, summary=mm.discover_all(extra_ports=True).get("summary")))}
     bad = {k: d.get("status") for k, d in dims.items() if d.get("status") in ("WARN", "FAIL", "ERROR")}
@@ -999,7 +1002,7 @@ def doctor_lines(rep):
     renewed = rn and f"{sum(x.get('status') == 'PROMOTED' for x in res)}/{len(res)} promoted, {len((rn.get('reclaim') or {}).get('reclaimed_mods') or ())} reclaimed, {len(rn.get('owner_click_needed') or ())} owner clicks"
     more = {"holistic QA": ", ".join(bad), "tool updates": tu and (ups or "none"), "renewal": renewed,
         "tool registry": reg.get("error") if isinstance(reg, dict) else dict(Counter(r["status"] for r in reg))}
-    extra = "".join(f"\n[doctor] {k}: {v}" for k, v in more.items() if v)  # callers index nine rows
+    extra = "".join(f"\n[doctor] {k}: {v}" for k, v in more.items() if v)
     return [f"[doctor] ready to play: {verdict}; OS/GPU: {os_rep.get('summary') or os_rep.get('error')}",
         f"[doctor] plugins: {cap['full']} full / {cap['light']} light (limits {cap['limit_full']}/{cap['limit_light']}), over {cap['over_capacity']}",
         f"[doctor] RefHandles: {ref['spec_count']} < {ref['spec_threshold']}; verified tier {rep['tiers']['effective_verified_max']}",

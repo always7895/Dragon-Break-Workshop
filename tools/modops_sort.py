@@ -1,5 +1,5 @@
 """Deterministic topological MO2 load ordering."""
-import json, re, struct, time, zlib
+import heapq, json, re, struct, time, zlib
 from pathlib import Path
 _PLUGIN_EXTS, _SHAPE_CACHE = (".esp", ".esm", ".esl"), {}
 def _promotion_shape(path):
@@ -84,15 +84,19 @@ def category_counts(entries):
 def topological(nodes, predecessors, rank=None):
     nodes = list(nodes)
     if len(nodes) != len(set(nodes)): raise ValueError("duplicate entries")
-    available, dep = set(nodes), {n: set(predecessors.get(n, ())) for n in nodes}
+    available, dep, after = set(nodes), {n: set(predecessors.get(n, ())) for n in nodes}, {n: [] for n in nodes}
     if any(n in s or not s <= available for n, s in dep.items()): raise ValueError("invalid dependency reference")
-    pos, rank, ordered = {n: i for i, n in enumerate(nodes)}, rank or {}, []
-    while dep:
-        if not (ready := [n for n, req in dep.items() if not req]): raise ValueError("dependency cycle")
-        picked = min(ready, key=lambda n: (rank.get(n, pos[n]), pos[n], str(n).casefold()))
-        ordered.append(picked)
-        del dep[picked]
-        for req in dep.values(): req.discard(picked)
+    for n, req in dep.items():
+        for p in req: after[p].append(n)
+    rank, pos, ordered = rank or {}, {n: i for i, n in enumerate(nodes)}, []
+    key = lambda n: (rank.get(n, pos[n]), pos[n], n)  # pos is unique: the node itself is never compared
+    heapq.heapify(ready := [key(n) for n, req in dep.items() if not req])
+    while ready:
+        ordered.append(picked := heapq.heappop(ready)[2])
+        for n in after[picked]:
+            dep[n].remove(picked)
+            if not dep[n]: heapq.heappush(ready, key(n))
+    if len(ordered) != len(nodes): raise ValueError("dependency cycle")
     return ordered
 _RES = lambda alt: rf"(?<![a-z0-9])(?:{alt})(?![a-z0-9])"
 def quality_vfs_rank(name, entry=None, root=None):
@@ -126,25 +130,23 @@ def pgpatcher_priority(names):
 def sort_plugin_order(plugins, masters, rank=None): return topological(plugins, masters, rank)
 def cht_safe_priority(ctx, ordered, entries, disabled=()):
     from modops_conflicts import scan_files
-    from modops_translate import Scan, _Strings, _decoded_copy, fit_table, plugin_copies, resource_providers, translation_fit
+    from modops_translate import Scan, _Strings, _decoded_copy, fit_row, fit_table, plugin_copies, resource_providers
     result, entries = list(ordered), tuple(entries)
     names = {n.casefold(): n for n in result}
     if len(names) != len(result): raise ValueError("duplicate modlist names")
     disabled_keys = {n.casefold() for n in disabled}
-    enabled = [n for n in reversed(result) if n.casefold() not in disabled_keys]
-    sc = Scan()
+    enabled, sc = [n for n in reversed(result) if n.casefold() not in disabled_keys], Scan()
     sc.ctx, sc.enabled, sc.priority, sc.providers, sc.cache = ctx, enabled, {n: i for i, n in enumerate(enabled)}, resource_providers(ctx.mo2, enabled), {}
     sc.strings = _Strings(sc.providers)
     fits, translations = fit_table(sc), {str(e["name"]).casefold() for e in entries if e.get("name") and entry_category(e) == "Translation"}
     reported = {(r["plugin"].casefold(), r["translation_mod"].casefold()) for r in fits}
     for key, chain in sorted(plugin_copies(sc).items()):
         copies = [_decoded_copy(sc, c) for c in chain]
-        base, top = min(copies, key=lambda c: (c["cht"], c["priority"])), max(c["priority"] for c in copies)
+        base = min(copies, key=lambda c: (c["cht"], c["priority"]))
         for copy in copies:
             if copy["priority"] < 0 or copy["mod"].casefold() not in translations or (ident := (key, copy["mod"].casefold())) in reported: continue
             ref = base if base is not copy else min((o for o in copies if o is not copy), key=lambda o: (o["cht"], o["priority"]))
-            fit = translation_fit(ref["path"], copy["path"])
-            fits.append(dict(plugin=ref["name"], base_mod=ref["mod"], base_priority=ref["priority"], base_cht=ref["cht"], base_en=ref["en"], translation_mod=copy["mod"], translation_priority=copy["priority"], translation_cht=copy["cht"], translation_en=copy["en"], wins=copy["priority"] == top, winner=next(i["mod"] for i in copies if i["priority"] == top), fit=fit["fit"], reasons=fit["reasons"][:6]))
+            fits.append(fit_row(ref, copy, copies))
             reported.add(ident)
     fits.sort(key=lambda r: (r["plugin"].casefold(), r["translation_priority"]))
     copies_by_key = plugin_copies(sc)
@@ -206,8 +208,7 @@ def cht_safe_priority(ctx, ordered, entries, disabled=()):
 def cht_new_unsafe_winners(ctx, proposed_high_first, disabled, fit_rows):
     from modops_conflicts import ordered_mods, plugin_paths
     from modops_translate import GAME_LABEL
-    dis = {n.casefold() for n in disabled}
-    old = plugin_paths(ctx.mo2, ctx.game, list(ordered_mods(ctx.profile_dir)))
+    dis, old = {n.casefold() for n in disabled}, plugin_paths(ctx.mo2, ctx.game, list(ordered_mods(ctx.profile_dir)))
     proposed = plugin_paths(ctx.mo2, ctx.game, [n for n in reversed(list(proposed_high_first)) if n.casefold() not in dis])
     unsafe = []
     for row in fit_rows:
@@ -228,8 +229,7 @@ _UI_CHT = re.compile(r"\b(?:cht|chinese|translation)\b", re.I)
 _UI_STYLED = re.compile(r"\b(?:nordic|reskin|dear\s*diary|untarnished|edge\s*ui|cht|chinese|translation)\b", re.I)
 _UI_RESKIN = re.compile(r"\b(?:reskin|nordic(?:\s+ui|-ish))\b", re.I)
 _UI_NOISE = frozenset("nordic reskin dragonborn patch patches style styled skin like retexture menu menus overhaul skyui skyrim refined edition special interface the for and with from".split())
-def _ui_subject(name):
-    return {t[:-2] if t.endswith("ie") and len(t) > 5 else t for t in re.findall(r"[a-z]{3,}", name.casefold().replace("quick loot", "quickloot")) if t not in _UI_NOISE}
+def _ui_subject(name): return {t[:-2] if t.endswith("ie") and len(t) > 5 else t for t in re.findall(r"[a-z]{3,}", name.casefold().replace("quick loot", "quickloot")) if t not in _UI_NOISE}
 def _swf_skyui_state(path):
     raw = path.read_bytes()
     if len(raw) < 16 or raw[:3] not in (b"FWS", b"CWS", b"ZWS", b"GFX", b"CFX"): return "corrupt"
@@ -297,12 +297,17 @@ def vfs_ui_map_guard(mo2_dir, available_high_first, disabled=(), *, extra_plugin
     pinned = lambda n: _UI_PINNED.match(n) is not None
     guarded = lambda n: pinned(n) or n.casefold() in ("skyui", NORDIC_UI)
     live = lambda: [n for n in enabled if n not in off]
+    free = lambda: [n for n in live() if not guarded(n)]
+    def move(name, base, below=0):
+        order.remove(name)
+        order.insert(order.index(base) + below, name)
+        moves.append({"mod": name, "action": f"{'below' if below else 'above'} {base}"})
     has_plugin = lambda n: any(t.endswith(_PLUGIN_EXTS) for t in tops[n])
     plugins = {t for n in enabled for t in tops[n] if t.endswith(_PLUGIN_EXTS)} | {str(p).casefold() for p in extra_plugins}
     if "fwmf.esp" not in plugins: off.update({n: "ORPHAN_PAPER_MAP" for n in enabled if not guarded(n) and _paper_map(mods_dir / n, tops[n])})
     sup = [n for n in live() if _SUPERSEDED.search(n)]
     off.update({n: "SUPERSEDED_MOD" for n in sup if not guarded(n) and _subject(n) and any(_subject(n) <= _subject(o) for o in live() if o not in sup and not _ADDON.search(o))})
-    off.update({n: "FEMALE_ANIM_SHARED_LEAK" for n in live() if not guarded(n) and _FEM.search(n) and not re.search(r"\b(?:male|unisex)\b", n, re.I) and _female_leak(mods_dir / n)})
+    off.update({n: "FEMALE_ANIM_SHARED_LEAK" for n in free() if _FEM.search(n) and not re.search(r"\b(?:male|unisex)\b", n, re.I) and _female_leak(mods_dir / n)})
     lk = {n.casefold(): n for n in live()}
     if "relationship dialogue overhaul - update and mcm" not in lk and (rdo_l := lk.get("relationship dialogue overhaul - update and mcm - legacy settings loader")): off[rdo_l] = "ORPHAN_SETTINGS_LOADER"
     off.update({lk[d]: "DUPLICATE_EXCLUSIVE_MOD" for d, k in _DUPES.items() if d in lk and k in lk})
@@ -310,21 +315,20 @@ def vfs_ui_map_guard(mo2_dir, available_high_first, disabled=(), *, extra_plugin
     off.update({n: "STANDALONE_TOOL_MOD" for n in live() if bare(n) and tops[n] & _TOOL_EXES})
     hp = r"\b(?:patch(?:es)?|consistency)\b"
     if not any(re.match(r"vanilla hair remake\b", o, re.I) and not re.search(hp, o, re.I) for o in live()):
-        off.update({n: "ORPHAN_HAIR_PATCH" for n in live() if not guarded(n) and re.search(r"\bvanilla hair remake\b.*" + hp, n, re.I)})
+        off.update({n: "ORPHAN_HAIR_PATCH" for n in free() if re.search(r"\bvanilla hair remake\b.*" + hp, n, re.I)})
     if any(_MODERN_TEX.search(o) and not (bare(o) and _OBSOLETE_TEX.search(o)) for o in live()): off.update({n: "OBSOLETE_DOWNSCALE_PACK" for n in live() if bare(n) and _OBSOLETE_TEX.search(n)})
     stem, meta = {n: _dup_stem(n) for n in live()}, {"meta.ini", ".modops-install.json", "pics", "images", "photos", "docs", "readme.txt"}
     for n in [n for n in live() if bare(n) and not tops[n] & {"pbrnifpatcher", "lightplacer"} and len(stem[n]) >= 5]:
         if any(o != n and stem[o] == stem[n] and "textures" in tops[n] & tops[o] and tops[n] - meta <= tops[o]
            and (bare(o) or _dup_score(o) >= 3) and _dup_score(o) > _dup_score(n) for o in live()): off[n] = "LOWER_RES_DUPLICATE"
     for lx, sx in _upgrade_chains():  # only a real base successor (never an addon/CHT/legacy pack) retires it
-        if any(sx.search(o) and not (lx.search(o) or _ADDON.search(o) or _UI_CHT.search(o) or _SUPERSEDED.search(o) or _OBSOLETE_TEX.search(o)) for o in live()): off.update({n: "SUPERSEDED_BY_UPGRADE_CHAIN" for n in live() if not guarded(n) and lx.search(n)})
+        if any(sx.search(o) and not (lx.search(o) or _ADDON.search(o) or _UI_CHT.search(o) or _SUPERSEDED.search(o) or _OBSOLETE_TEX.search(o)) for o in live()): off.update({n: "SUPERSEDED_BY_UPGRADE_CHAIN" for n in free() if lx.search(n)})
     hph = lambda n: re.search(r"\b(?:for\s+hph|with\s+high\s+poly\s+head)\b", n, re.I) and "meshes" in tops[n]
     cas = lambda n: (mods_dir / n / "meshes/actors/character/character assets").rglob("*.nif")
     big = lambda n: any(p.name.casefold() == "femalehead.nif" and p.stat().st_size > 2e5 for p in cas(n))
-    if "high poly head.esm" not in plugins and not any(not hph(n) and big(n) for n in live()):
-        off.update({n: "ORPHAN_HPH_MOD" for n in live() if not guarded(n) and hph(n)})
+    if "high poly head.esm" not in plugins and not any(not hph(n) and big(n) for n in live()): off.update({n: "ORPHAN_HPH_MOD" for n in free() if hph(n)})
     swf = {n: {rel: _swf_skyui_state(p) for rel, p in ui[n].items() if rel.startswith("interface/") and rel.endswith(".swf")} for n in live()}
-    off.update({n: "CORRUPT_SWF" for n in live() if not guarded(n) and "corrupt" in swf[n].values()})
+    off.update({n: "CORRUPT_SWF" for n in free() if "corrupt" in swf[n].values()})
     core, names = {f"interface/{n}" for n in CORE_SKYUI_SWFS}, live()
     has_dll = {n: "skse" in tops[n] and any((mods_dir / n / "skse/plugins").rglob("*.dll")) for n in names if ui[n]}
     if any(tops[n] & {"skyui_se.esp", "skyui_se.bsa"} or any(swf[n].get(r) == "skyui" for r in core) for n in names):
@@ -339,25 +343,17 @@ def vfs_ui_map_guard(mo2_dir, available_high_first, disabled=(), *, extra_plugin
     icons = {f"interface/{n}menu.swf" for n in ("inventory", "barter", "container", "crafting")}
     for name in reversed(names[:names.index(nordic)] if nordic else []):
         if guarded(name) or len(icons & ui[name].keys()) < 2 or has_dll[name] or _UI_STYLED.search(name): continue
-        order.remove(name)
-        order.insert(order.index(nordic) + 1, name)
-        moves.append({"mod": name, "action": f"below {nordic}"})
+        move(name, nordic, 1)
     for skin in [n for n in names if ui[n] and n != nordic and not guarded(n) and not has_dll[n] and _UI_RESKIN.search(n)]:
         above = [n for n in order[:order.index(skin)] if n in has_dll and n not in off and ui[n].keys() & ui[skin].keys()]
         stop = max((i for i, n in enumerate(above) if pinned(n) or _UI_CHT.search(n)), default=-1)
         bases = [n for n in above[stop + 1:] if _ui_subject(skin) & _ui_subject(n) and (has_dll[n] or not _UI_RESKIN.search(n))]
-        if not bases: continue
-        order.remove(skin)
-        order.insert(order.index(bases[0]), skin)
-        moves.append({"mod": skin, "action": f"above {bases[0]}"})
+        if bases: move(skin, bases[0])
     upd = re.compile(r"^(.+?)[\s_-]+(?:v?\d+(?:\.\d+)*[\s_-]+)?(?:update|fix|hotfix)\b", re.I)
-    for n in [n for n in live() if not guarded(n) and tops[n] & {"textures", "meshes"} and upd.match(n)]:
+    for n in [n for n in free() if tops[n] & {"textures", "meshes"} and upd.match(n)]:
         above, pre, on = order[:order.index(n)], upd.match(n)[1].casefold(), set(live())
         stop = max((i for i, o in enumerate(above) if pinned(o) or _UI_CHT.search(o)), default=-1)
-        if bases := [o for o in above[stop + 1:] if o in on and re.match(rf"{re.escape(pre)}(?:$|[\s\-_:(])", o, re.I) and not upd.match(o)]:
-            order.remove(n)
-            order.insert(order.index(bases[0]), n)
-            moves.append({"mod": n, "action": f"above {bases[0]}"})
+        if bases := [o for o in above[stop + 1:] if o in on and re.match(rf"{re.escape(pre)}(?:$|[\s\-_:(])", o, re.I) and not upd.match(o)]: move(n, bases[0])
     return order, off, moves
 REPAIR_MOD = "EasyNPC Missing Asset Repair"
 def repair_lowest_priority(names):

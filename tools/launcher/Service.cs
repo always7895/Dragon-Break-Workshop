@@ -630,8 +630,8 @@ namespace DragonBreak {
                 throw new IOException("verification worktree lacks tools/modops.py");
             string[] python = PythonFinder.Find(options.Worktree);
             if (python == null) throw new IOException("Python 3 unavailable for verification service");
-            var psi = new ProcessStartInfo(python[0], python[1] +
-                "-B -u tools\\modops.py go --profile " +
+            var psi = new ProcessStartInfo(python[0], python[1] + PythonCache.Flag +
+                "-u tools\\modops.py go --profile " +
                 AddModsDialog.Quote(options.Profile) +
                 " --wait-seconds " + options.WaitSeconds.ToString(CultureInfo.InvariantCulture));
             psi.WorkingDirectory = options.Worktree;

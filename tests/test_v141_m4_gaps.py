@@ -8,10 +8,9 @@ import shutil
 import sys
 import tempfile
 import unittest
-import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from fixture import FakeMO2, ROOT
+from fixture import FakeMO2, FakeRenewal, ROOT, put, zip_file
 from _helpers import bsa_file, group, plugin_bytes, record, sub
 
 import modops
@@ -23,13 +22,9 @@ import modops_toolpins as toolpins
 LIVE_BSARCH = Path(r"E:\Modding\Skyrim\ModOps-Tools\xEdit-4.1.5f\BSArch64.exe")
 BSARCH_SHA256 = "5a8f1fd36adb183fcf3eec04e092f61f2afa5e9a869ab181f81bd65a55e5b267"
 
-def _sha256(data): return hashlib.sha256(data).hexdigest()
+GATES = ("ref_handles_lt_800k", "xedit_masters_dll_audit", "papyrus_zero_dumps", "vram_ram_leak_check", "crowded_city_ui_stress", "cht_zero_gaps_and_mojibake")
 
-def _write_archive(path, files):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with zipfile.ZipFile(path, "w") as zf:
-        for rel, data in files.items(): zf.writestr(rel, data)
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+def _write_archive(path, files): return modops.sha256(zip_file(path, files))
 
 def _write_clean_receipts(prof_dir, tier_size, ref_handles=100000):
     files = { "modops-size.json": {"schema": "modops.size.v1", "size": tier_size}, "modops-refcount.json": {"spec_count": ref_handles, "status": "PASS"}, "modops-plugincheck.json": { "schema": "modops.plugincheck.v1", "status": "PASS", "active": 5, "malformed": [], "blocked": [], "disabled": [], "disabled_plugins": [], }, "modops-deleted-records.json": { "schema": "modops.deleted-records.v1", "status": "PASS", "missing": [], "unreadable": [], "unresolved_form_ids": {}, "navmesh": {"winning_deleted": []}, }, "modops-skse-scan.json": { "schema": "modops.skse-scan.v1", "incompatible": [], "unreadable": [], "unreadable_count": 0, "counts": {"UNVERIFIED_UNREADABLE": 0}, }, "modops-world.json": { "schema": "modops.worldqa.v5", "status": "PASS", "crashed": False, "save_check": {"status": "PASS"}, "visits": {"whiterun": {"status": "PASS"}, "dungeon": {"status": "PASS"}}, "log_gates": {"status": "PASS", "e4": {"papyrus": {"status": "PASS", "unlisted_stack_blocks": 0}}}, "perf": {"status": "PASS", "vram": {"delta_mib": 4096}, "frame_time": {"p1_low_fps": 72.0}}, "ui_qa": {"status": "PASS"}, }, "modops-capacity.json": { "schema": "modops.capacity.v1", "over_capacity": False, "provisional": 0, "counts": {"full": 5, "light": 0}, }, "modops-verify.json": { "schema": "modops.verify.v2", "result": "VERIFY_PASS", "launch_attempts": 1, "game_closed": True, "profile_restored": True, "crash": None, "final_english": "PASS", "log_gates": {"e4": {"papyrus": {"status": "PASS", "unlisted_stack_blocks": 0}}}, }, "modops-c1.json": { "schema": "modops.c1.v1", "status": "PASS", "fg_rollback": True, "selected_fg": False, "vistas": { "whiterun": {"median_fps": 95.0, "p1_low_fps": 72.0}, "riften": {"median_fps": 96.0, "p1_low_fps": 65.0}, "windhelm": {"median_fps": 105.0, "p1_low_fps": 78.0}, }, }, "modops-readback.json": { "schema": "modops.settings-audit.v1", "status": "PASS", "differences": [], }, "modops-finalscan.json": { "schema": "modops.finalscan.v1", "ok": True, "counts": {"english_left": 0, "japanese_left": 0, "mojibake_left": 0, "raw_keys": 0}, }, "modops-done.json": {"schema": "modops.done.v1", "status": "DONE", "rows": []}, "modops-second-go.json": { "schema": "modops.second-go.v1", "status": "PASS", "outcome": 0, "rebuilt": [], }, }
@@ -41,8 +36,7 @@ class TestBsarchPinAndPackBsa(unittest.TestCase):
         self.assertIn(BSARCH_SHA256, pin["sha256"])
         self.assertEqual(pin["env"], "MODOPS_BSARCH_EXE")
         with tempfile.TemporaryDirectory() as tmp:
-            bad = Path(tmp) / "BSArch64.exe"
-            bad.write_bytes(b"tampered-binary")
+            bad = put(Path(tmp) / "BSArch64.exe", b"tampered-binary")
             with self.assertRaises(toolpins.ToolPinError): toolpins.require("bsarch", bad)
             with self.assertRaises(toolpins.ToolPinError): toolpins.env_override("bsarch", {"MODOPS_BSARCH_EXE": str(bad)})
         if LIVE_BSARCH.is_file():
@@ -77,22 +71,21 @@ class TestExecutePackBsaWorkflow(FakeMO2, unittest.TestCase):
     def setUp(self):
         super().setUp()
         self.prof = self.mo2 / "profiles" / "Smoke"
-        self.prof.mkdir(parents=True, exist_ok=True)
-        (self.prof / "modlist.txt").write_text("+PackMe\n+Pandora Output\n", encoding="utf-8")
-        (self.prof / "plugins.txt").write_text("*Skyrim.esm\n", encoding="utf-8")
-        (self.prof / "loadorder.txt").write_text("Skyrim.esm\n", encoding="utf-8")
+        self.profile_files(modlist="+PackMe\n+Pandora Output\n", plugins="*Skyrim.esm\n", loadorder="Skyrim.esm\n")
         modops.write_json(self.prof / "modops-capacity.json", {"counts": {"light": 10}})
-        self.fake_bsarch = self.base / "tools" / "BSArch64.exe"
-        self.fake_bsarch.parent.mkdir(parents=True, exist_ok=True)
-        self.fake_bsarch.write_bytes(b"fake-bsarch")
+        self.fake_bsarch = put(self.base / "tools" / "BSArch64.exe", b"fake-bsarch")
         self.catalog([self.entry("PackMe", category="Visuals")])
         self.mod_dir = self.mo2 / "mods" / "PackMe"
         (self.mod_dir / "sound" / "fx").mkdir(parents=True, exist_ok=True)
         self.wav_bytes = b"RIFF0000WAVE" * 8
         (self.mod_dir / "sound" / "fx" / "hit.wav").write_bytes(self.wav_bytes)
-        p_out = self.mo2 / "mods" / "Pandora Output" / "meshes"
-        p_out.mkdir(parents=True, exist_ok=True)
-        (p_out / "out.nif").write_bytes(b"nifdata")
+        put(self.mo2 / "mods" / "Pandora Output" / "meshes" / "out.nif", b"nifdata")
+
+    def _runner(self, cmd, **kw):
+        self.kw = kw
+        stage, out_bsa = Path(cmd[2]), Path(cmd[3])
+        out_bsa.write_bytes(bsa_file({p.relative_to(stage).as_posix(): p.read_bytes() for p in stage.rglob("*") if p.is_file()}, compressed=("-z" in cmd), embedded=True))
+        return mock.Mock(returncode=0, stdout="ok")
 
     def test_pack_bsa_dry_run_auto_and_live_execute_with_dummy(self):
         with mock.patch.object(bp, "_idle", lambda: None):
@@ -101,12 +94,7 @@ class TestExecutePackBsaWorkflow(FakeMO2, unittest.TestCase):
             self.assertFalse(dry["executed"])
             self.assertEqual([r["mod"] for r in dry["results"]], ["PackMe"])
             self.assertTrue((self.mod_dir / "sound" / "fx" / "hit.wav").is_file())
-            def fake_runner(cmd, **_kw):
-                stage, out_bsa = Path(cmd[2]), Path(cmd[3])
-                members = {p.relative_to(stage).as_posix(): p.read_bytes() for p in stage.rglob("*") if p.is_file()}
-                out_bsa.write_bytes(bsa_file(members, compressed=("-z" in cmd), embedded=True))
-                return mock.Mock(returncode=0, stdout="ok")
-            res = bp.execute_pack_bsa(self.ctx, "PackMe", execute=True, runner=fake_runner, packer_finder=lambda _c: self.fake_bsarch)
+            res = bp.execute_pack_bsa(self.ctx, "PackMe", execute=True, runner=self._runner, packer_finder=lambda _c: self.fake_bsarch)
             row = res["results"][0]
             self.assertEqual(row["status"], "PACKED")
             self.assertTrue((self.mod_dir / "PackMe.bsa").is_file())
@@ -131,18 +119,18 @@ class TestTierLiveEvidenceAndPromotion(FakeMO2, unittest.TestCase):
         self.prof = self.mo2 / "profiles" / "Smoke"
         self.prof.mkdir(parents=True, exist_ok=True)
         self.policy = self.base / "tier-expansion.json"
-        modops.write_json(self.policy, { "schema": "modops.tier-expansion.v1", "verified_tiers": [1000, 1500], "staged_targets": [2000, 2500], "max_tier_step": 500, "max_ref_handles": 800000, "max_full_plugins": 244, "max_light_plugins": 3800, "esl_bias_min_pct": 90.0, "required_live_gates": [ "ref_handles_lt_800k", "xedit_masters_dll_audit", "papyrus_zero_dumps", "vram_ram_leak_check", "crowded_city_ui_stress", "cht_zero_gaps_and_mojibake", ], })
+        modops.write_json(self.policy, { "schema": "modops.tier-expansion.v1", "verified_tiers": [1000, 1500], "staged_targets": [2000, 2500], "max_tier_step": 500, "max_ref_handles": 800000, "max_full_plugins": 244, "max_light_plugins": 3800, "esl_bias_min_pct": 90.0, "required_live_gates": list(GATES), })
         self.catalog([self.entry("ModA")])
         (self.prof / "modlist.txt").write_text("".join(f"+M{i}\n" for i in range(2000)), encoding="utf-8")
 
     def test_collect_evidence_stale_size_and_promote_tier(self):
         _write_clean_receipts(self.prof, 1500)
         stale = size.collect_tier_live_evidence(self.ctx, 2000)
-        for gate in ( "ref_handles_lt_800k", "xedit_masters_dll_audit", "papyrus_zero_dumps", "vram_ram_leak_check", "crowded_city_ui_stress", "cht_zero_gaps_and_mojibake", ):
+        for gate in GATES:
             self.assertEqual(stale[gate], "STALE_SIZE")
         _write_clean_receipts(self.prof, 2000)
         ev = size.collect_tier_live_evidence(self.ctx, 2000)
-        for gate in ( "ref_handles_lt_800k", "xedit_masters_dll_audit", "papyrus_zero_dumps", "vram_ram_leak_check", "crowded_city_ui_stress", "cht_zero_gaps_and_mojibake", ):
+        for gate in GATES:
             self.assertEqual(ev[gate], "PASS")
         ready = size.promote_tier(self.ctx, 2000, execute=False, policy_path=self.policy, evidence=ev)
         self.assertEqual(ready["schema"], "modops.tier-promotion.v1")
@@ -234,23 +222,13 @@ class TestCurateTierBatch(FakeMO2, unittest.TestCase):
         self.assertEqual([e["modid"] for e in rep["entries"]], [7002])
         self.assertEqual(rep["entries"][0]["plugins"], [])
 
-class TestDiscoverySoftRefsAndRenewal(FakeMO2, unittest.TestCase):
+class TestDiscoverySoftRefsAndRenewal(FakeRenewal, unittest.TestCase):
     def setUp(self):
         super().setUp()
-        self.prof = self.mo2 / "profiles" / "Smoke"
-        (self.prof / "saves").mkdir(parents=True, exist_ok=True)
-        (self.prof / "modlist.txt").write_text("+OldMod\n", encoding="utf-8")
-        (self.prof / "plugins.txt").write_text("*Skyrim.esm\n*OldMod.esp\n", encoding="utf-8")
-        (self.prof / "loadorder.txt").write_text("Skyrim.esm\nOldMod.esp\n", encoding="utf-8")
         self.old_mod = self.mo2 / "mods" / "OldMod"
-        self.old_mod.mkdir(parents=True, exist_ok=True)
-        (self.old_mod / "OldMod.esp").write_bytes(plugin_bytes([group("DIAL", b"")]))
-        self.catalog([self.entry("OldMod", kind="nexus", category="Animation", modid=1111, fileid=2222, plugins=["OldMod.esp"], priority=1)])
 
     def test_scan_profile_soft_refs_finds_ini_reference_and_respects_exclude(self):
-        cfg_mod = self.mo2 / "mods" / "IniUser" / "SKSE" / "Plugins"
-        cfg_mod.mkdir(parents=True, exist_ok=True)
-        (cfg_mod / "custom.ini").write_text("target = OldMod.esp\n", encoding="utf-8")
+        put(self.mo2 / "mods" / "IniUser" / "SKSE" / "Plugins" / "custom.ini", "target = OldMod.esp\n")
         (self.prof / "modlist.txt").write_text("+IniUser\n+OldMod\n", encoding="utf-8")
         soft, _ = size.scan_profile_soft_refs(self.ctx)
         self.assertIn("oldmod.esp", soft)
@@ -284,7 +262,7 @@ class TestDiscoverySoftRefsAndRenewal(FakeMO2, unittest.TestCase):
         new_arc = self.mo2 / "downloads" / "NewMod-1.0.zip"
         new_esp = plugin_bytes([group("DIAL", b"")])
         sha = _write_archive(new_arc, {"NewMod.esp": new_esp})
-        spec = { "slots": { "combat-slot": { "current": "old", "save_locked": False, "candidates": [ { "id": "old", "name": "OldMod", "category": "Combat", "quality_tier": 1, "cht_coverage": 0.0, "esl": False, "supersedes": [], "known_defects": 0, "full_slots": 1, "plugins": ["OldMod.esp"], "dll": False, "runtimes": ["1.7.104"], "save_safe": True, "pin_verified": True, }, { "id": "new", "name": "NewMod", "category": "Combat", "quality_tier": 3, "cht_coverage": 0.0, "esl": False, "supersedes": ["old"], "known_defects": 0, "full_slots": 1, "plugins": ["NewMod.esp"], "dll": False, "runtimes": ["1.7.104"], "save_safe": True, "pin_verified": True, "archive": "NewMod-1.0.zip", "sha256": sha, }, ], }, }, "soft_refs": {}, }
+        spec = _renew_spec(archive="NewMod-1.0.zip", sha256=sha)
         state_dir, snap_root, store_root = self.base / "state", self.base / "snaps", self.base / "store"
         dry = size.execute_renewal(self.ctx, spec, save_mode="clean_save", execute=False, state_dir=state_dir, snap_root=snap_root, store_root=store_root)
         self.assertEqual(dry["schema"], "modops.renew-exec.v1")
@@ -303,8 +281,7 @@ class TestDiscoverySoftRefsAndRenewal(FakeMO2, unittest.TestCase):
         self.assertFalse(by_name["OldMod"]["enabled"])
         self.assertTrue(by_name["NewMod"]["enabled"])
         aborted = self.mo2 / "mods" / "AbortedMod"
-        aborted.mkdir(parents=True, exist_ok=True)
-        (aborted / "orphan.txt").write_text("x", encoding="utf-8")
+        put(aborted / "orphan.txt", "x")
         snap_tok = size.snapshot_profile(self.prof, self.mo2 / "overwrite", snap_root, "u-crash")
         rb_meta = state_dir / ".rollback-u-crash.json"
         modops.write_json(rb_meta, {"staged_dirs": [str(aborted)], "cat_backup": None})
@@ -318,7 +295,7 @@ class TestDiscoverySoftRefsAndRenewal(FakeMO2, unittest.TestCase):
     def test_execute_renewal_soft_ref_block_and_invariance_rollback(self):
         new_arc = self.mo2 / "downloads" / "NewModFail-1.0.zip"
         sha = _write_archive(new_arc, {"NewMod.esp": plugin_bytes([group("DIAL", b"")])})
-        spec = { "slots": { "combat-slot": { "current": "old", "save_locked": False, "candidates": [ { "id": "old", "name": "OldMod", "category": "Combat", "quality_tier": 1, "cht_coverage": 0.0, "esl": False, "supersedes": [], "known_defects": 0, "full_slots": 1, "plugins": ["OldMod.esp"], "dll": False, "runtimes": ["1.7.104"], "save_safe": True, "pin_verified": True, }, { "id": "new", "name": "NewMod", "category": "Combat", "quality_tier": 3, "cht_coverage": 0.0, "esl": False, "supersedes": ["old"], "known_defects": 0, "full_slots": 1, "plugins": ["NewMod.esp"], "dll": False, "runtimes": ["1.7.104"], "save_safe": True, "pin_verified": True, "archive": "NewModFail-1.0.zip", "sha256": sha, }, ], }, }, "soft_refs": {"oldmod.esp": ["OtherMod/cfg.ini"]}, }
+        spec = {**_renew_spec(archive="NewModFail-1.0.zip", sha256=sha), "soft_refs": {"oldmod.esp": ["OtherMod/cfg.ini"]}}
         state_dir, snap_root, store_root = self.base / "st2", self.base / "sn2", self.base / "sr2"
         res = size.execute_renewal(self.ctx, spec, save_mode="clean_save", execute=True, state_dir=state_dir, snap_root=snap_root, store_root=store_root)
         self.assertEqual(res["plan"]["combat-slot"]["decision"], "SUPERSESSION_ORPHANED_PATCHES")
@@ -347,17 +324,12 @@ class TestCliAndReadOnlyGuards(FakeMO2, unittest.TestCase):
     def setUp(self):
         super().setUp()
         self.prof = self.mo2 / "profiles" / "Smoke"
-        self.prof.mkdir(parents=True, exist_ok=True)
-        (self.prof / "modlist.txt").write_text("+ModA\n", encoding="utf-8")
-        (self.prof / "plugins.txt").write_text("*Skyrim.esm\n", encoding="utf-8")
-        (self.prof / "loadorder.txt").write_text("Skyrim.esm\n", encoding="utf-8")
-        mod_a = self.mo2 / "mods" / "ModA" / "textures"
-        mod_a.mkdir(parents=True, exist_ok=True)
-        (mod_a / "x.dds").write_bytes(b"DDS x")
+        self.profile_files(modlist="+ModA\n", plugins="*Skyrim.esm\n", loadorder="Skyrim.esm\n")
+        put(self.mo2 / "mods" / "ModA" / "textures" / "x.dds", b"DDS x")
         self.catalog([self.entry("ModA")])
 
     def _ctx_args(self):
-        return [ "--profile", "Smoke", "--mo2", str(self.mo2), "--game-root", str(self.game), "--ini-dir", str(self.ini), "--catalog", str(self.base / "catalog.json"), "--tools-dir", str(self.base / "tools"), ]
+        return [*self.cli_args(), "--tools-dir", str(self.base / "tools")]
 
     def test_build_pipeline_stays_read_only_and_new_cli_commands_run(self):
         rc_ro = modops.main(["build-pipeline", *self._ctx_args(), "--pack-bsa", "ModA", "--execute"])
@@ -378,29 +350,15 @@ def _esl(data): return data[:8] + (0x200).to_bytes(4, "little") + data[12:]
 def _renew_spec(new_name="NewMod", **new):
     base = {"category": "Combat", "cht_coverage": 0.0, "esl": False, "known_defects": 0, "full_slots": 1, "dll": False, "runtimes": ["1.7.104"], "save_safe": True, "pin_verified": True}
     return {"soft_refs": {}, "slots": {"combat-slot": {"current": "old", "candidates": [ {**base, "id": "old", "name": "OldMod", "quality_tier": 1, "supersedes": [], "plugins": ["OldMod.esp"]}, {**base, "id": "new", "name": new_name, "quality_tier": 3, "supersedes": ["old"], "plugins": ["NewMod.esp"], **new}]}}}
-class TestV141ReviewFixes(FakeMO2, unittest.TestCase):
+class TestV141ReviewFixes(FakeRenewal, unittest.TestCase):
     """Carbon/Neon review of f179285d: P0 and P1 regressions."""
-    def setUp(self):
-        super().setUp()
-        self.prof = self.mo2 / "profiles" / "Smoke"
-        (self.prof / "saves").mkdir(parents=True, exist_ok=True)
-        (self.prof / "modlist.txt").write_text("+OldMod\n", encoding="utf-8")
-        (self.prof / "plugins.txt").write_text("*Skyrim.esm\n*OldMod.esp\n", encoding="utf-8")
-        (self.prof / "loadorder.txt").write_text("Skyrim.esm\nOldMod.esp\n", encoding="utf-8")
-        (self.mo2 / "mods" / "OldMod").mkdir(parents=True, exist_ok=True)
-        (self.mo2 / "mods" / "OldMod" / "OldMod.esp").write_bytes(plugin_bytes([group("DIAL", b"")]))
-        self.catalog([self.entry("OldMod", kind="nexus", category="Animation", modid=1111, fileid=2222, plugins=["OldMod.esp"], priority=1)])
-        self.sha = _write_archive(self.mo2 / "downloads" / "NewMod-1.0.zip", {"NewMod.esp": plugin_bytes([group("DIAL", b"")])})
-        self.state = self.base / "state"
-    def _run(self, spec, execute=True, **kw):
-        return size.execute_renewal(self.ctx, spec, save_mode="clean_save", execute=execute, state_dir=self.state, snap_root=self.base / "snaps", store_root=self.base / "store", **kw)
     def test_dry_run_lists_pending_journal_without_rollback(self):
         orphan = self.mo2 / "mods" / "Orphan"
         orphan.mkdir(parents=True)
         modops.write_json(self.state / ".rollback-u1.json", {"staged_dirs": [str(orphan)], "cat_backup": None})
         modops.write_json(self.state / "renewal-u1.journal.json", {"schema": "modops.renewal-journal.v1", "unit_id": "u1", "stage": "R3"})
         with mock.patch("modops_tool_engine.require_idle", side_effect=AssertionError("dry run must not idle-check")):
-            dry = self._run(_renew_spec(archive="NewMod-1.0.zip", sha256=self.sha), execute=False)
+            dry = self.renew(_renew_spec(archive="NewMod-1.0.zip", sha256=self.sha), execute=False)
         self.assertEqual(dry["pending_journals"], ["renewal-u1.journal.json"])
         self.assertEqual(dry["reconciled"], [])
         self.assertTrue(orphan.is_dir() and (self.state / "renewal-u1.journal.json").is_file())
@@ -408,11 +366,11 @@ class TestV141ReviewFixes(FakeMO2, unittest.TestCase):
         self.assertFalse((self.base / "fresh-state").exists())
     def test_unverified_save_fails_closed_on_execute(self):
         (self.prof / "saves" / "corrupt.ess").write_bytes(b"not a save")
-        rep = self._run(_renew_spec(archive="NewMod-1.0.zip", sha256=self.sha))
+        rep = self.renew(_renew_spec(archive="NewMod-1.0.zip", sha256=self.sha))
         self.assertEqual(rep["blocked"], "SAVE_PLUGIN_LIST_UNVERIFIED")
         self.assertFalse(rep["executed"])
         self.assertFalse((self.mo2 / "mods" / "NewMod").exists())
-        self.assertNotEqual(modops.main(["renew", "--profile", "Smoke", "--mo2", str(self.mo2), "--game-root", str(self.game), "--ini-dir", str(self.ini), "--catalog", str(self.base / "catalog.json"), "--spec", str(self._spec_file()), "--save-mode", "clean_save", "--execute"]), 0)
+        self.assertNotEqual(modops.main(["renew", *self.cli_args(), "--spec", str(self._spec_file()), "--save-mode", "clean_save", "--execute"]), 0)
     def _spec_file(self):
         modops.write_json(path := self.base / "spec.json", _renew_spec(archive="NewMod-1.0.zip", sha256=self.sha))
         return path
@@ -424,7 +382,7 @@ class TestV141ReviewFixes(FakeMO2, unittest.TestCase):
                 Path(dst).mkdir()
                 raise OSError("disk full")
             return real(src, dst, *a, **kw)
-        with mock.patch.object(size.shutil, "copytree", boom): rep = self._run(_renew_spec(archive="NewMod-1.0.zip", sha256=self.sha))
+        with mock.patch.object(size.shutil, "copytree", boom): rep = self.renew(_renew_spec(archive="NewMod-1.0.zip", sha256=self.sha))
         self.assertEqual(seen[0], [str(self.mo2 / "mods" / "NewMod")])
         self.assertEqual(len(seen), 2)  # one retry from R2
         self.assertTrue(rep["results"][0]["reason"].startswith("R3_FAILED:OSError"))
@@ -434,10 +392,9 @@ class TestV141ReviewFixes(FakeMO2, unittest.TestCase):
         bulk.mkdir(parents=True)
         names = [f"Fe{i:03}.esp" for i in range(245)]
         for n in names: (bulk / n).write_bytes(_esl(plugin_bytes([group("DIAL", b"")])))
-        (self.prof / "modlist.txt").write_text("+Bulk\n+OldMod\n", encoding="utf-8")
-        (self.prof / "plugins.txt").write_text("*Skyrim.esm\n*OldMod.esp\n" + "".join(f"*{n}\n" for n in names), encoding="utf-8")
+        self.profile_files(modlist="+Bulk\n+OldMod\n", plugins="*Skyrim.esm\n*OldMod.esp\n" + "".join(f"*{n}\n" for n in names))
         self.catalog([self.entry("OldMod", plugins=["OldMod.esp"]), self.entry("NewMod", enabled=False, plugins=["NewMod.esp"])])
-        rep = self._run(_renew_spec(archive="NewMod-1.0.zip", sha256=self.sha))
+        rep = self.renew(_renew_spec(archive="NewMod-1.0.zip", sha256=self.sha))
         self.assertEqual(rep["results"][0]["status"], "PROMOTED")
         by = {e["name"]: e for e in json.loads((self.base / "catalog.json").read_text(encoding="utf-8"))["entries"]}
         self.assertTrue(by["NewMod"]["enabled"])
@@ -446,7 +403,7 @@ class TestV141ReviewFixes(FakeMO2, unittest.TestCase):
         spec = _renew_spec("NewMod2", archive="NewMod-1.0.zip", sha256=self.sha)
         spec["slots"]["combat-slot"]["candidates"][0].update(name="NewMod", plugins=["NewMod.esp"])
         shutil.rmtree(self.base / "snaps")
-        self.assertEqual(self._run(spec)["results"][0]["reason"], "R5_FAILED")
+        self.assertEqual(self.renew(spec)["results"][0]["reason"], "R5_FAILED")
     def test_end_to_end_discover_nexus_download_meta_to_promotion(self):
         self.catalog([self.entry("Dynamic Animation Replacer", kind="nexus", category="Animation", modid=33746, fileid=111, plugins=[], priority=1)])
         (self.mo2 / "mods" / "Dynamic Animation Replacer").mkdir(parents=True)
@@ -497,8 +454,7 @@ class TestV141ReviewFixes(FakeMO2, unittest.TestCase):
     def test_soft_ref_scan_skips_junctions(self):
         import _winapi
         outside = self.base / "outside" / "SKSE" / "Plugins"
-        outside.mkdir(parents=True)
-        (outside / "cfg.ini").write_text("target = OldMod.esp\n", encoding="utf-8")
+        put(outside / "cfg.ini", "target = OldMod.esp\n")
         (skse := self.mo2 / "mods" / "Linker" / "SKSE").mkdir(parents=True)
         _winapi.CreateJunction(str(outside), str(skse / "Plugins"))
         (self.prof / "modlist.txt").write_text("+Linker\n+OldMod\n", encoding="utf-8")
@@ -508,13 +464,13 @@ class TestV141ReviewFixes(FakeMO2, unittest.TestCase):
         (self.prof / "plugins.txt").write_text("*Skyrim.esm\n*OldMod.esp\n*FNIS.esp\n", encoding="utf-8")
         spec = _renew_spec(archive="NewMod-1.0.zip", sha256=self.sha, plugins=["NewMod.esp", "FNIS.esp"])
         spec["slots"]["combat-slot"]["candidates"][0]["plugins"] = ["OldMod.esp", "FNIS.esp"]
-        rep = self._run(spec)
+        rep = self.renew(spec)
         self.assertIn("RENEWAL_PLUGIN_MISSING: ['FNIS.esp']", rep["results"][0]["reason"])
         self.assertIn("*FNIS.esp", (self.prof / "plugins.txt").read_text(encoding="utf-8"))  # rolled back, no ghost
         sha = _write_archive(self.mo2 / "downloads" / "NewMod-2.0.zip", {"NewMod.esp": plugin_bytes([]), "Extra.esp": plugin_bytes([])})
         shutil.rmtree(self.base / "snaps")
         (self.prof / "plugins.txt").write_text("*Skyrim.esm\n*OldMod.esp\n", encoding="utf-8")
-        rep = self._run(_renew_spec(archive="NewMod-2.0.zip", sha256=sha))
+        rep = self.renew(_renew_spec(archive="NewMod-2.0.zip", sha256=sha))
         self.assertEqual(rep["results"][0]["status"], "PROMOTED")
         self.assertEqual((self.prof / "plugins.txt").read_text(encoding="utf-8").split(), ["*Skyrim.esm", "*NewMod.esp", "*Extra.esp"])
         by = {e["name"]: e for e in json.loads((self.base / "catalog.json").read_text(encoding="utf-8"))["entries"]}
@@ -551,13 +507,11 @@ class TestV141ReviewFixes(FakeMO2, unittest.TestCase):
         for bad in ("CON", "nul.esp", "COM1.7z", "lpt9"): self.assertFalse(size._bare(bad), bad)
         self.assertTrue(size._bare("CONSOLE.esp"))
         with self.assertRaisesRegex(Exception, "unsafe BSA name"): bp.run_bsarch_pack(self.base / "BSArch64.exe", self.mo2 / "mods" / "OldMod", "AUX.bsa", [], compress=False)
-        (ro := self.base / "ro" / "sub" / "f.txt").parent.mkdir(parents=True)
-        ro.write_bytes(b"x")
+        ro = put(self.base / "ro" / "sub" / "f.txt", b"x")
         os.chmod(ro, 0o444)
         size._rmtree(self.base / "ro")
         self.assertFalse((self.base / "ro").exists())
-        (ro2 := self.mo2 / "mods" / "OldMod" / "a" / "b.txt").parent.mkdir(parents=True)
-        ro2.write_bytes(b"x")
+        ro2 = put(self.mo2 / "mods" / "OldMod" / "a" / "b.txt", b"x")
         os.chmod(ro2, 0o444)
         bp._delete_and_prune(self.mo2 / "mods" / "OldMod", "a/b.txt")
         self.assertFalse((self.mo2 / "mods" / "OldMod" / "a").exists())
@@ -605,12 +559,11 @@ class TestV141EvidenceAndCliFixes(FakeMO2, unittest.TestCase):
         with mock.patch.object(size, "atomic_replace_bytes", fail_policy), self.assertRaises(OSError): size.promote_tier(self.ctx, 2000, execute=True, policy_path=self.policy)
         self.assertEqual((self.base / "catalog.json").read_bytes(), before)
     def test_cli_rejects_conflicting_flags_and_failed_apply(self):
-        args = ["--profile", "Smoke", "--mo2", str(self.mo2), "--game-root", str(self.game), "--ini-dir", str(self.ini), "--catalog", str(self.base / "catalog.json")]
         ev = self.base / "ev.json"
         modops.write_json(ev, {})
         for extra in (["tier-expand", "--curate", "--execute"], ["tier-expand", "--promote", "--apply"], ["tier-expand", "--apply"], ["tier-expand", "--promote", "--execute", "--evidence", str(ev)], ["renew", "--spec", str(ev), "--discover"]):
-            with self.subTest(extra=extra): self.assertNotEqual(modops.main([extra[0], *args, *extra[1:]]), 0)
-        with mock.patch.object(sources, "curate_tier_batch", lambda *a, **kw: {"applied": False}): self.assertEqual(modops.main(["tier-expand", *args, "--curate", "--apply"]), 1)
+            with self.subTest(extra=extra): self.assertNotEqual(modops.main([extra[0], *self.cli_args(), *extra[1:]]), 0)
+        with mock.patch.object(sources, "curate_tier_batch", lambda *a, **kw: {"applied": False}): self.assertEqual(modops.main(["tier-expand", *self.cli_args(), "--curate", "--apply"]), 1)
     def test_click_sidecar_and_dry_curate_write_nothing_by_default(self):
         out = self.base / "c.json"
         sources.write_click_list_html(out, "t", [])
@@ -629,11 +582,6 @@ class TestV141EvidenceAndCliFixes(FakeMO2, unittest.TestCase):
         modops.write_json(self.prof / "modops-done.json", {"schema": "modops.done.v1", "status": "RUNNING", "rows": []})
         self.assertEqual(set(self._gates(size.collect_tier_live_evidence(self.ctx, 2000, policy_path=self.policy)).values()), {"OPEN"})
 class TestV141PackFixes(TestExecutePackBsaWorkflow):
-    def _runner(self, cmd, **kw):
-        self.kw = kw
-        stage, out_bsa = Path(cmd[2]), Path(cmd[3])
-        out_bsa.write_bytes(bsa_file({p.relative_to(stage).as_posix(): p.read_bytes() for p in stage.rglob("*") if p.is_file()}, compressed=("-z" in cmd), embedded=True))
-        return mock.Mock(returncode=0, stdout="ok")
     def test_activation_failure_restores_loose_files(self):
         with mock.patch.object(bp, "_idle", lambda: None), mock.patch.object(bp, "_activate_dummies", side_effect=OSError("plugins.txt locked")):
             row = bp.execute_pack_bsa(self.ctx, "PackMe", execute=True, runner=self._runner, packer_finder=lambda _c: self.fake_bsarch)["results"][0]

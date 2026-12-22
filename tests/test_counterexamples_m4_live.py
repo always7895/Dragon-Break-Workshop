@@ -165,12 +165,12 @@ class CounterexamplesM4Live(unittest.TestCase):
             cs_p.parent.mkdir(parents=True, exist_ok=True)
             hw = {"gpu": "NVIDIA GeForce RTX 5090", "refresh_hz": 240, "width": 3840, "height": 2160, "vrr": True}
             cs_p.write_text(json.dumps({"Version": "2-0-6-0", "Upscaling": {"frameLimitMode": 0}}), encoding="utf-8")
-            res = stab.tune(ctx, dry_run=True, hardware=hw)
+            res = stab.tune(ctx, dry_run=True, hardware=hw, preset={})
             self.assertTrue(res["frame_generation"])
             self.assertEqual(117, res["framerate_limit"])
             cs_p.write_text(json.dumps({"Version": "1-9-1-0", "Upscaling": {"frameLimitMode": 0}}), encoding="utf-8")
             with self.assertRaises(ValueError):
-                stab.tune(ctx, dry_run=True, hardware=hw)
+                stab.tune(ctx, dry_run=True, hardware=hw, preset={})
 
     def test_ce24_cs206_whiterun_sunlit_console_open_proof(self):
         # CS 2.0.6 Physical Sky sunlit cobblestone: row 5 drops -52 onto row 4 luma, rows 6-8 drop -127, rows 0-3 unchanged

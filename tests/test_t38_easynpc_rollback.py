@@ -3,8 +3,7 @@ import json, sys, tempfile, unittest
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from easynpc_fixture import facegeom, make_bsa, make_plugin  # noqa: E402
-from fixture import FakeMO2, ROOT  # noqa: E402
-from test_t35_no_manual import FakeClock, FakeProc, make_hooks  # noqa: E402
+from fixture import FakeClock, FakeEasyNpc, FakeMO2, ROOT, make_hooks, put  # noqa: E402
 import modops, modops_autodebug as autodebug, modops_autogen as ag, modops_easynpc_check as chk, modops_gui_run as gr, modops_stability as st  # noqa: E402
 FAIL_LOG = ("2026-11-24 13:49:19.833 +08:00 [19] [ERR] Analysis failed for Unofficial Skyrim Modders Patch.esp\n" "System.ArgumentException: String in Strings File format had unexpected length: 13 != 4\n" "2026-11-24 13:49:20.109 +08:00 [19] [ERR] Analysis failed for AlternatePerspective.esp\n" "2026-11-24 13:49:20.131 +08:00 [09] [ERR] Analysis failed for AI Overhaul.esp\n" "2026-11-24 13:49:22.773 +08:00 [01] [INF] Cleanup succeeded, build has ended.\n" "2026-11-24 13:49:22.771 +08:00 [01] [INF] All tasks completed\n")
 MASTERS = ["Skyrim.esm", "Update.esm", "Dawnguard.esm", "AI Overhaul.esp"]
@@ -23,43 +22,16 @@ class AssessmentTests(FakeMO2, unittest.TestCase):
         v2 = chk.assess_output(self.output(MASTERS, [0x100, 0x101], [("Skyrim.esm", 0x100)], name="part"), log)
         self.assertTrue(not v2["complete"] and "FACEGEN_MISSING: 1 of 2" in v2["problems"][0] and chk.assess_output(self.output(MASTERS, [0x100, 0x101], [("Skyrim.esm", 0x100), ("Skyrim.esm", 0x101)], name="full"), log)["complete"])
         loose_dir = self.output(MASTERS, [0x100], name="loose")
-        lp = loose_dir / "meshes/actors/character/facegendata/facegeom/skyrim.esm/00000100.nif"
-        lp.parent.mkdir(parents=True)
-        lp.write_bytes(b"n")
+        put(loose_dir / "meshes/actors/character/facegendata/facegeom/skyrim.esm/00000100.nif", b"n")
         self.assertTrue(chk.assess_output(loose_dir, log)["complete"] and chk.assess_output(self.output(MASTERS, [0x100], name="clean"), "")["complete"])
         empty = self.base / "empty"
         empty.mkdir()
         self.assertEqual(["MERGED_PLUGIN_MISSING"], chk.assess_output(empty, "")["problems"])
         (empty / chk.ESP_NAME).write_bytes(b"junk")
         self.assertTrue(chk.assess_output(empty, "")["problems"][0].startswith("MERGED_PLUGIN_UNREADABLE"))
-class GenerationGateTests(FakeMO2, unittest.TestCase):
-    SPEC = {"enabled": True, "idle_wait_seconds": 0}
-    def setUp(self):
-        super().setUp()
-        self.profile = self.ctx.profile_dir
-        self.profile.mkdir(parents=True, exist_ok=True)
-        (self.mo2 / "mods" / "Lux").mkdir(parents=True)
-        (self.mo2 / "mods" / "Lux" / "Lux.esp").write_bytes(b"x")
-        (self.profile / "modlist.txt").write_text("+Lux\n", encoding="utf-8")
-        tools = self.mo2 / "tools" / "EasyNPC-0.9.6"
-        tools.mkdir(parents=True)
-        (tools / "EasyNPC.exe").write_bytes(b"x")
-        self.appdata = self.base / "localappdata" / "EasyNPC"
-        self.appdata.mkdir(parents=True)
-        self.clock, self.starts = FakeClock(), 0
-    def run_easynpc(self, log, masters=MASTERS, forms=(0x100,)):
-        hooks, lf = make_hooks(self.clock, logs=(logs_ref := {})), self.appdata / "Log_20261124_134855_1.txt"
-        def launch(exe, args):
-            self.starts += 1
-            lf.write_text("x", encoding="utf-8")
-            logs_ref[str(lf)] = log
-            merge = self.mo2 / "mods" / "NPC Merge 2026-11-24"
-            merge.mkdir(exist_ok=True)
-            make_plugin(merge / chk.ESP_NAME, masters, forms)
-            (merge / "build_info.json").write_text("{}", encoding="utf-8")
-            return FakeProc(clock=self.clock)
-        hooks.launch = launch
-        return ag.autogen_easynpc(self.ctx, dict(self.SPEC, local_appdata=str(self.appdata)), hooks, snapshot=lambda ctx, mods=(): self.base / "snap", restore=lambda s: None)
+class GenerationGateTests(FakeEasyNpc, unittest.TestCase):
+    def run_easynpc(self, log):
+        return super().run_easynpc(log, masters=MASTERS, forms=(0x100,))
     def test_incomplete_quarantine_complete_assessment_and_derived_exclusions(self):
         res = self.run_easynpc(FAIL_LOG)
         self.assertTrue(res["status"] == "FAILED" and res["error"].startswith("OUTPUT_INCOMPLETE") and not (self.mo2 / "mods" / "EasyNPC Output").exists() and not (self.mo2 / "mods" / "NPC Merge 2026-11-24").exists() and (self.run_easynpc(FAIL_LOG)["status"], self.starts) == ("REJECTED", 1))
@@ -88,21 +60,17 @@ class GenerationGateTests(FakeMO2, unittest.TestCase):
         self.setUp()
         before = ag.easynpc_fingerprint(self.ctx)
         for mod, plugin in (("ModOps - CHT Fill", "ModOps - CHT Fill - NPC Appearances Merged.esp"), ("ModOps - Conflict Patch", "ModOps - Conflict Patch.esp"), ("ModOps - Face Forward", "ModOps - Face Forward.esp")):
-            f = self.mo2 / "mods" / mod
-            f.mkdir()
-            (f / plugin).write_bytes(b"p")
+            put(self.mo2 / "mods" / mod / plugin, b"p")
         (self.profile / "modlist.txt").write_text("+ModOps - CHT Fill\n+ModOps - Face Forward\n+ModOps - Conflict Patch\n+Lux\n", encoding="utf-8")
         self.assertEqual(before, ag.easynpc_fingerprint(self.ctx))
 class RollbackTests(FakeMO2, unittest.TestCase):
     def setUp(self):
         super().setUp()
         self.profile = self.ctx.profile_dir
-        self.profile.mkdir(parents=True, exist_ok=True)
-        for name in ("EasyNPC Output", "DynDOLOD Output - E115", "Lux"):
-            (self.mo2 / "mods" / name).mkdir(parents=True)
+        (self.mo2 / "mods/Lux").mkdir()
         for name in ("EasyNPC Output", "DynDOLOD Output - E115"):
-            (self.mo2 / "mods" / name / ".modops-autogen.json").write_text('{"v":1}', encoding="utf-8")
-        (self.profile / "modlist.txt").write_text("+EasyNPC Output\n+DynDOLOD Output - E115\n+Lux\n", encoding="utf-8")
+            put(self.mo2 / "mods" / name / ".modops-autogen.json", '{"v":1}')
+        self.profile_files(modlist="+EasyNPC Output\n+DynDOLOD Output - E115\n+Lux\n")
         self.easy_state, self.lod_state = self.profile / "modops-easynpc-auto.json", self.profile / "modops-lod-auto.json"
         self.easy_state.write_text('{"status": "CURRENT", "input_fingerprint": "f1"}', encoding="utf-8")
         self.lod_state.write_text('{"status": "CURRENT", "input_fingerprint": "f2"}', encoding="utf-8")
@@ -113,16 +81,13 @@ class RollbackTests(FakeMO2, unittest.TestCase):
         rows = modops.rollback_fresh_autogen(self.ctx, report, world)
         es, q = json.loads(self.easy_state.read_text(encoding="utf-8")), json.loads((self.profile / "modops-quarantine.json").read_text(encoding="utf-8"))
         self.assertTrue(({r["mod"] for r in rows}, (self.profile / "modlist.txt").read_text(encoding="utf-8"), es["status"], q["EasyNPC Output"], report["autogen_rollback"], self.ctx._autogen_fresh, modops.rollback_fresh_autogen(self.ctx, report, world)) == ({"EasyNPC Output", "DynDOLOD Output - E115"}, "-EasyNPC Output\n-DynDOLOD Output - E115\n+Lux\n", "ROLLED_BACK", ag.quarantine_digest(self.mo2 / "mods" / "EasyNPC Output"), rows, [], []) and "GAME_HEALTH_FAILED_DURING_LOAD" in es["reason"])
-        tools = self.mo2 / "tools" / "EasyNPC"
-        tools.mkdir(parents=True)
-        (tools / "EasyNPC.exe").write_bytes(b"x")
+        put(self.mo2 / "tools" / "EasyNPC" / "EasyNPC.exe", b"x")
         es["input_fingerprint"] = ag.easynpc_fingerprint(self.ctx)
         self.easy_state.write_text(json.dumps(es), encoding="utf-8")
         hooks = make_hooks(FakeClock())
         hooks.launch = None
         self.assertEqual("REJECTED", ag.autogen_easynpc(self.ctx, {"enabled": True}, hooks, snapshot=None, restore=None)["status"])
-        rec = self.mo2 / "mods" / "EasyNPC Output" / ".modops-autogen.json"
-        rec.write_text('{"v":2}', encoding="utf-8")
+        rec = put(self.mo2 / "mods" / "EasyNPC Output" / ".modops-autogen.json", '{"v":2}')
         self.assertNotEqual(q["EasyNPC Output"], ag.quarantine_digest(rec.parent))
         self.setUp()
         st._quarantine(self.ctx, ["EasyNPC Output"])
@@ -131,8 +96,7 @@ class RollbackTests(FakeMO2, unittest.TestCase):
         gate = src[src.index("def run_one_game_stage"):]
         self.assertTrue(gate.index("rollback_fresh_autogen(ctx, report, world)") < gate.index("raise ModopsError(modops_worldqa.crash_message(world))") and 'report["save_check"].get("status") == "FAIL"' in gate)
     def provider(self, mod, dll, extra=""):
-        (self.mo2 / "mods" / mod / "SKSE" / "Plugins").mkdir(parents=True)
-        (self.mo2 / "mods" / mod / "SKSE" / "Plugins" / dll).write_bytes(b"x")
+        put(self.mo2 / "mods" / mod / "SKSE" / "Plugins" / dll, b"x")
         (self.profile / "modlist.txt").write_text(f"+EasyNPC Output\n+DynDOLOD Output - E115\n{extra}+Lux\n+{mod}\n", encoding="utf-8")
     def test_dll_dialog_keeps_unimplicated_outputs(self):
         self.provider("SCAR AE Support", "SCAR.dll")

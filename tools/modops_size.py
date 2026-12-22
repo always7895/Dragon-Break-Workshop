@@ -437,10 +437,10 @@ def same_subject(old, name, summary=""):  # bidirectional subject overlap; an ad
     addon = re.search(r"\b(patch(?:es)?|add-?on|compat\w*|fix(?:es)? for)\b", f"{name} {summary}", re.I)
     o, n, ns = subject(old), _stems(name), subject(name)
     return bool(not addon and o & n and 2 * len(o & (n | _stems(summary))) > len(o) and (o <= _GENERIC or 2 * len(o & ns) > len(ns)))
-def res_fits(tex, old_name, new_text):  # hard ceiling: never push 1K/2K into 4K/8K, nor downgrade 4K/8K on a 4K host
-    tier = lambda s: max((int(m) for m in re.findall(r"(?i)\b([1248])k\b", str(s or ""))), default=0)
+def res_fits(tex, old_name, new_text):  # never above the host's tier, nor below a resolution the host can already hold
+    tier = lambda s: max(map(int, re.findall(r"(?<![a-z0-9])([1248])k(?![a-z0-9])", str(s or "").casefold())), default=0)
     cap, cur, nxt = {"1K": 1, "2K": 2, "4K": 8}.get(tex, 8), tier(old_name), tier(new_text)
-    return (not nxt or nxt <= cap) and not (tex == "4K" and cur >= 4 and 0 < nxt < cur)
+    return (not nxt or nxt <= cap) and not (cur <= cap and 0 < nxt < cur)
 def dir_matches_cand(d, c):  # nx-* peers cannot reuse an existing folder by name alone without matching Nexus id
     if not d.is_dir(): return False
     if not str(c.get("id") or "").startswith("nx-") or type(mid := c.get("modid")) is not int: return True
@@ -484,21 +484,25 @@ def _swap_blocker(slot, cur, best, cands, soft_refs):
     if (locked := slot.get("save_locked", True) and cur is not None) and (old or new): return "RENEWAL_REQUIRES_NEW_GAME"
     return "BLOCKED_SAVE_LOCK" if locked and not best["save_safe"] else None
 def plan_slot_renewals(slots, runtime=RUNTIME, soft_refs=None):
-    plan, claimed = {}, set()
+    def keys(slot, cid):
+        c = next((c for c in slot["candidates"] if c["id"] == cid), {})
+        return {cid, f"m:{c.get('modid') or cid}", f"r:{str(c.get('repo') or cid).casefold()}"}
+    plan, held = {}, {n: keys(s, s.get("current")) for n, s in slots.items()}  # each slot's current mod, then also its pick
     for name in sorted(slots):
         slot, ranked = slots[name], score_slot_candidates(slots[name], runtime)
         cmap = {c["id"]: c for c in slot["candidates"]}
         cur = next((r for r in ranked if r["id"] == slot.get("current")), None)
         bar, top = cur["rank"] if cur and cur["gate"] is None else (-math.inf,), next((r for r in ranked if r is not cur), None)
-        key = lambda cid: (m := cmap.get(cid, {}).get("modid")) and f"m:{m}" or cid
-        if (best := next((r for r in ranked if r is not cur and r["gate"] is None and key(r["id"]) not in claimed), None)) and best["rank"] > bar:
+        taken = set().union(*(k for n, k in held.items() if n != name))
+        free = [r for r in ranked if r is not cur and not keys(slot, r["id"]) & taken]
+        if (best := next((r for r in free if r["gate"] is None), None)) and best["rank"] > bar:
             decision, pick = _swap_blocker(slot, cur, best, cmap, soft_refs) or "UPGRADE_REPLACE", best
-        elif top and top["gate"] and top["rank"] > bar and key(top["id"]) not in claimed: decision, pick = top["gate"], top
+        elif top and top["gate"] and top["rank"] > bar and top in free: decision, pick = top["gate"], top
         elif cur and cur["gate"]: decision, pick = cur["gate"], cur
         else: decision, pick = "KEEP_CURRENT", cur
         plan[name] = {"decision": decision, "id": pick and pick["id"], "score": pick and pick["score"], "current": slot.get("current")}
         if decision == "UPGRADE_REPLACE":
-            claimed.add(key(pick["id"]))
+            held[name] |= keys(slot, pick["id"])
             plan[name]["invalidate_before_wave"] = list(PRE_WAVE_INVALIDATE)
     return plan
 def frame_cap_guard(caps, fg, floor_fps=FLOOR_FPS):
@@ -677,14 +681,14 @@ def _unpack_candidate(cand, dest, ctx):
     if "fomod" in top and not any(n in DATA_FOLDERS - {"data", "fomod"} or n.endswith((".esp", ".esm", ".esl", ".bsa")) for n in top): raise ValueError(f"FOMOD_ONLY_ARCHIVE: {src.name} needs FOMOD rules, not a flat unpack")
 def _promote_profile_files(prof, old_mods, new_mods, old_plugs, new_plugs):
     ml, key = Path(prof) / "modlist.txt", lambda ln: ln[1:].strip().casefold()
-    old_k, new_k = _cf(old_mods), _cf(new_mods)
+    old_k, new_k = _cf(old_mods) - _cf(new_mods), _cf(new_mods)  # a reused folder stays enabled
     raw_ml = ml.read_text(encoding="utf-8-sig").splitlines() if ml.is_file() else []
     out = [f"-{ln[1:]}" if ln[:1] == "+" and key(ln) in old_k else "+" + ln[1:] if ln[:1] == "-" and key(ln) in new_k else ln for ln in raw_ml]
     seen = {key(ln) for ln in out if ln[:1] in ("+", "-")}
     pos = next((i for i, ln in enumerate(out) if key(ln) in old_k), 0)
     out[pos:pos] = [f"+{m}" for m in new_mods if m.casefold() not in seen]
     atomic_replace_bytes(ml, ("\n".join(out) + "\n").encode("utf-8"), make_parents=True)
-    enable_plugin_lines(prof, new_plugs, drop=old_plugs)
+    enable_plugin_lines(prof, new_plugs, drop=_cf(old_plugs) - _cf(new_plugs))  # a kept name keeps its slot
 def newest_save(profile_dir):  # read-only: (name, masters) of this profile's newest .ess; no save locks nothing, unverified masters are None
     from modops_vfs_engine import save_details
     ess = max((p for p in (Path(profile_dir) / "saves").glob("*.ess") if p.is_file()), key=lambda p: (p.stat().st_mtime_ns, p.name), default=None)
@@ -692,9 +696,9 @@ def newest_save(profile_dir):  # read-only: (name, masters) of this profile's ne
     details = save_details(ess)
     return ess.name, details["full"] + details["light"] if details["verified"] else None
 def _mod_name(cand): return cand.get("name") or cand["id"]
-def _swap_plugins(active, old, new, have):  # drop the replaced plugins, append the new ones that `have` lacks
-    gone = _cf(old)
-    return [p for p in active if p.casefold() not in gone] + [p for p in new if p.casefold() in gone or p.casefold() not in have]
+def _swap_plugins(active, old, new):  # drop the replaced plugins, append the new names; a kept name keeps its slot
+    gone, have = _cf(old) - _cf(new), _cf(active)
+    return [p for p in active if p.casefold() not in gone] + [p for p in new if p.casefold() not in have]
 def execute_renewal(ctx, spec, *, save_mode="active_save", execute=False, state_dir=None,
                     snap_root=None, store_root=None, stage_hooks=None):
     if save_mode not in SAVE_MODES: raise ValueError(f"invalid save_mode: {save_mode}")
@@ -730,7 +734,7 @@ def execute_renewal(ctx, spec, *, save_mode="active_save", execute=False, state_
     if waves and (werrs := validate_waves(waves)): raise ValueError("invalid renewal waves: " + "; ".join(werrs))
     plugins = active_plugins_list(prof)
     now_set, after_plugs = _cf(plugins), list(plugins)
-    for sl, rw in ups: after_plugs = _swap_plugins(after_plugs, plugs_of(sl, rw.get("current")), plugs_of(sl, rw["id"]), now_set)
+    for sl, rw in ups: after_plugs = _swap_plugins(after_plugs, plugs_of(sl, rw.get("current")), plugs_of(sl, rw["id"]))
     save_name, masters = newest_save(prof)
     act_masters = masters and [m for m in masters if m.casefold() in now_set]
     slock = save_lock_check(act_masters, after_plugs, allow_save_loss=(save_mode == "new_game"))
@@ -746,7 +750,7 @@ def execute_renewal(ctx, spec, *, save_mode="active_save", execute=False, state_
         uid, old_mods, new_ents = unit["unit_id"], unit["replaces_mods"], unit["adds_entries"]
         old_plugs = [p for e in new_ents for p in e.get("replaces_plugins", ())]
         new_plugs = [p for e in new_ents for p in e.get("plugins", ())]
-        wave_plugs = _swap_plugins(cur_plugs, old_plugs, new_plugs, _cf(cur_plugs))
+        wave_plugs = _swap_plugins(cur_plugs, old_plugs, new_plugs)
         meta_file = sdir / f".rollback-{uid}.json"
         pre_dirs = [mo2 / "overwrite"] + [mo2 / "mods" / m for m in reversed(ordered_mods(prof)) if (mo2 / "mods" / m).is_dir()]
         def read_plugs(names, dirs): return {pn: fp.read_bytes() for pn in names if (fp := next((q for d in dirs if (q := Path(d) / pn).is_file()), None))}
@@ -772,7 +776,8 @@ def execute_renewal(ctx, spec, *, save_mode="active_save", execute=False, state_
         def r3():
             for nm, (src_d, is_new) in ctx_run["staged"].items():
                 dest, meta = mo2 / "mods" / nm, read_json_or(meta_file) or {}
-                if not is_new or (dest.exists() and str(dest) not in meta.get("staged_dirs", ())): continue
+                if not is_new: continue
+                if dest.exists() and str(dest) not in meta.get("staged_dirs", ()): raise ValueError(f"FOREIGN_MOD_DIR_COLLISION: {nm}")
                 _rmtree(dest)  # our partial copy from a failed attempt
                 _journal(meta_file, {**meta, "staged_dirs": sorted({*meta.get("staged_dirs", ()), str(dest)})})  # write-ahead: a crash mid-copy still rolls back
                 shutil.copytree(src_d, dest)
@@ -792,7 +797,8 @@ def execute_renewal(ctx, spec, *, save_mode="active_save", execute=False, state_
                 from modops import _backup_write_catalogue
                 cat_old = [e["replaces_catalogue_name"] for e in new_ents if e.get("replaces_catalogue_name")]
                 cat_new = [e["catalogue_name"] for e in new_ents if e.get("catalogue_name")]
-                cat_obj, old_k, new_k = read_json(cat_path), _cf((*old_mods, *cat_old)), _cf((*rep_map, *cat_new))
+                cat_obj, new_k = read_json(cat_path), _cf((*rep_map, *cat_new))
+                old_k = _cf((*old_mods, *cat_old)) - new_k
                 id_of = lambda r: (r["modid"], r["fileid"]) if type(r.get("modid")) is int and type(r.get("fileid")) is int else None
                 new_ids = {k for e in new_ents if (k := id_of(e))}
                 row_key = lambda r: str(r.get("name", "")).casefold() if isinstance(r, dict) else None

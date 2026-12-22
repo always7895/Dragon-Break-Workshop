@@ -1,26 +1,15 @@
 from __future__ import annotations
-import contextlib, io, json, os, tempfile, unittest
+import contextlib, io, json, os, unittest
 from pathlib import Path
 from unittest import mock
-from fixture import modops  # noqa: F401
+from fixture import ModelSettings, put
 import modops_models as models
 _NO_PROBE = {"include_models": False, "light": True, "port_probe": lambda _p: False}
-class ModelConnectorTests(unittest.TestCase):
+class ModelConnectorTests(ModelSettings, unittest.TestCase):
+    DOC = {'mo2_root': 'D:/MO2', 'service': {'profile': 'ModOps-Main'}, 'models': {'cpu_only_models': ['x'], 'jobs': {'translate': [{'backend': 'agy'}]}}}
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix="dbw-m6e-")
-        self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
-        self.cfg = self.root / "local-settings.json"
-        self.cfg.write_text(json.dumps({'mo2_root': 'D:/MO2', 'service': {'profile': 'ModOps-Main'}, 'models': {'cpu_only_models': ['x'], 'jobs': {'translate': [{'backend': 'agy'}]}}}), encoding='utf-8')
-        self.exe = self.root / "mycli.exe"
-        self.exe.write_bytes(b"MZ")
-        env = mock.patch.dict(os.environ)
-        env.start()
-        self.addCleanup(env.stop)
-        for name in ('OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'GEMINI_API_KEY', 'MODOPS_ALLOW_PAID_API'):
-            os.environ.pop(name, None)
-    def doc(self):
-        return json.loads(self.cfg.read_text(encoding="utf-8"))
+        super().setUp()
+        self.exe = put(self.root / "mycli.exe", b"MZ")
     def test_presets_are_safe(self):
         for name, p in models.PROVIDER_PRESETS.items():
             with self.subTest(provider=name):

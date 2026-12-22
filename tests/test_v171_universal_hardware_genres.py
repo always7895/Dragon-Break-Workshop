@@ -9,13 +9,11 @@ from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from fixture import FakeMO2
+from fixture import FakeCuration, ROOT, github_release, put, tier_batch
 
 import modops
 import modops_sources as src
 
-ROOT = Path(__file__).resolve().parents[1]
-SHA = "ab" * 32
 NEW = {"BluishCat/free-menu-cursor": [], "ApocryphaRealm/DynamicSimpleKnockSystemSKSE": [],
        "saruzoru/InteractivePlants": [], "sayngwyn/followers-follow": [], "Alduin-Thuri/UniversalCraftingFramework": [],
        "DeadOnKeyboard1/BehaviorNodeIdLimitFix": [], "xBoraNas/Dynamic-Music-Framework": [],
@@ -24,10 +22,10 @@ NEW = {"BluishCat/free-menu-cursor": [], "ApocryphaRealm/DynamicSimpleKnockSyste
        "Blackshield-Company/roadwarden": ["Roadwarden.esp"], "Blackshield-Company/contract-hunter": ["ContractHunter.esp"]}
 
 
-def rel(repo):
-    name = f"{repo.split('/')[1]}-1.0.zip"
-    return {"tag_name": "v1.0", "assets": [{"name": name, "digest": "sha256:" + SHA,
-                                            "browser_download_url": f"https://github.com/{repo}/releases/download/v1.0/{name}"}]}
+def expand_args(**over):
+    return SimpleNamespace(**{**dict.fromkeys(("size", "curate_to", "click_output", "cache", "global_sources", "output", "evidence", "texture_tier")),
+                              **dict.fromkeys(("plan_ceiling", "curate", "promote", "execute", "apply", "include_4k", "no_discover", "no_global", "json",
+                                               "include_tier_upgrades", "zero_full_slots"), False), "max_calls_per_wave": 120, **over})
 
 
 class Config(unittest.TestCase):
@@ -89,30 +87,12 @@ class PickMain(unittest.TestCase):
         self.assertIsNone(src._resolve_texture_tier(SimpleNamespace()))
 
 
-class Curation(FakeMO2, unittest.TestCase):
-    def setUp(self):
-        super().setUp()
-        self.ctx.profile_dir.mkdir(parents=True)
-        self.catalog([self.entry("BaseMod", modid=10, fileid=100)])
-        self.slots = self.base / "slots.json"
-        self.slots.write_text(json.dumps({"schema": "modops.renewal-slots.v1", "slots": [], "exclude_patterns": [],
-                                          "tier_expansion_categories": [{"nexus_category": "Alpha", "category": "Core", "quota": 1}]}), encoding="utf-8")
-        self.gsrc = self.base / "global.json"
-        self.gsrc.write_text(json.dumps({"schema": "modops.global-sources.v1", "curated_entries": [
-            {"name": "FullOne", "kind": "github", "platform": "github", "repo": "auth/FullOne", "category": "Core", "plugins": ["FullOne.esp"]},
-            {"name": "LightOne", "kind": "github", "platform": "github", "repo": "auth/LightOne", "category": "Core",
-             "plugins": ["LightOne.esp"], "esl": True, "plugins_verified": True}]}), encoding="utf-8")
-        self.queries, self.next_id = [], 5000
-
-    def query(self, q, _v=None):
-        self.queries.append(q)
-        nodes = [{"modId": self.next_id + i, "name": f"Nx {self.next_id + i}", "summary": "SE", "version": "1.0"} for i in range(60)]
-        self.next_id += 60
-        return {"mods": {"nodes": nodes}}
+class Curation(FakeCuration, unittest.TestCase):
+    PAGE, SOURCES = 60, [{"name": "FullOne", "plugins": ["FullOne.esp"]}, {"name": "LightOne", "plugins": ["LightOne.esp"], "esl": True, "plugins_verified": True}]
 
     def batch(self, tier=2000, **kw):
         return src.curate_tier_batch(self.ctx, tier, target_count=kw.pop("target_count", 10), max_calls=kw.pop("max_calls", 4),
-                                     query_fn=self.query, slots_path=self.slots, global_sources_path=self.gsrc, github_fn=rel,
+                                     query_fn=self.query, slots_path=self.slots, global_sources_path=self.gsrc, github_fn=github_release,
                                      files_fn=lambda m: [], contents_fn=lambda m, f: [], **kw)
 
     def report(self, **rec):
@@ -140,8 +120,7 @@ class Curation(FakeMO2, unittest.TestCase):
         def fake_batch(ctx, tier, *, click_output, texture_tier, zero_full_slots, **_kw):
             seen.append((texture_tier, zero_full_slots))
             src.write_click_list_html(click_output, "w", [])
-            return {"count": 1, "auto_direct": 1, "click_count": 0, "grow_ok": True, "grow_error": None, "api_calls": 0,
-                    "call_budget": "OK", "source_breakdown": {"global_auto_direct": 1}}
+            return tier_batch(1, 1, 0, 1)
         page = self.base / "up.html"
         def run(target=2000, **kw):
             with mock.patch.object(src, "curate_tier_batch", fake_batch):
@@ -181,17 +160,13 @@ class Curation(FakeMO2, unittest.TestCase):
         self.assertNotIn("<script", page.read_text(encoding="utf-8"))
 
     def test_cli_flags_mutex_and_forwarding(self):
-        base = SimpleNamespace(size=None, plan_ceiling=False, curate_to=None, curate=True, promote=False, execute=False, apply=False,
-                               include_4k=False, no_discover=False, max_calls_per_wave=120, click_output=None, cache=None, no_global=False,
-                               global_sources=None, json=False, output=None, evidence=None, include_tier_upgrades=False, texture_tier=None,
-                               zero_full_slots=False)
+        base = expand_args(curate=True)
         for bad in ({"include_tier_upgrades": True}, {"texture_tier": "1K"}, {"zero_full_slots": True}):
             with self.subTest(bad=bad), mock.patch.object(modops, "Context", return_value=self.ctx), self.assertRaises(modops.ModopsError):
                 modops.run_tier_expand_command(SimpleNamespace(**{**vars(base), **bad}))
         captured = {}
         stub = lambda ctx, target, **kw: captured.update(kw) or {"waves": [], "all_grow_ok": True, "hardware_advisory": "warn"}
-        argv = ["tier-expand", "--profile", "Smoke", "--mo2", str(self.mo2), "--game-root", str(self.game), "--ini-dir", str(self.ini),
-                "--catalog", str(self.base / "catalog.json"), "--curate-to", "2500", "--include-tier-upgrades", "--texture-tier", "1K", "--zero-full-slots"]
+        argv = ["tier-expand", *self.cli_args(), "--curate-to", "2500", "--include-tier-upgrades", "--texture-tier", "1K", "--zero-full-slots"]
         with mock.patch.object(src, "curate_to_tier", stub):
             self.assertEqual(0, modops.main(argv))
         self.assertEqual((True, "1K", True), (captured["include_tier_upgrades"], captured["texture_tier"], captured["zero_full_slots"]))
@@ -238,8 +213,7 @@ class Curation(FakeMO2, unittest.TestCase):
             self.assertEqual(77, src._pick_main([{"fileId": 77, "name": "Mod AE", "category": "MAIN"}, {"fileId": 88, "name": "Mod SE", "category": "MAIN"}], "4K")["fileId"])
             chf.assert_called_once()
         # P1-2: monotonic 40-slot reserve cliff at full=203 on tier>=2500
-        self.ctx.profile_dir.mkdir(parents=True, exist_ok=True)
-        (self.ctx.profile_dir / "modops-hardware-report.json").write_text(json.dumps({"recommendations": {"texture_tier": "1K"}}), encoding="utf-8")
+        put(self.ctx.profile_dir / "modops-hardware-report.json", json.dumps({"recommendations": {"texture_tier": "1K"}}))
         self.assertIsNone(src._resolve_texture_tier(self.ctx, "8K"))
         with mock.patch("modops.plugin_budget", return_value={"full": 203, "light": 0}):
             rep = src.curate_tier_batch(
@@ -262,8 +236,7 @@ class Curation(FakeMO2, unittest.TestCase):
         gpath.write_text(json.dumps({"schema": "modops.global-sources.v1", "curated_entries": [
             {"name": "QuestA", "kind": "github", "platform": "github", "repo": "auth/QuestA", "category": "Core", "plugins": ["A.esp"], "esl": True, "plugins_verified": True}
         ]}), encoding="utf-8")
-        rel = lambda repo: {"tag_name": "v1", "assets": [{"name": "a.zip", "digest": "sha256:" + "ab" * 32, "browser_download_url": f"https://github.com/{repo}/releases/download/v1/a.zip"}]}
-        rg = src.curate_tier_batch(self.ctx, 2000, target_count=1, discover=False, zero_full_slots=True, global_sources_path=gpath, slots_path=self.slots, github_fn=rel, inspect_plugins_fn=lambda _r, _p: ["A.esp", "UnexpectedFull.esp"])
+        rg = src.curate_tier_batch(self.ctx, 2000, target_count=1, discover=False, zero_full_slots=True, global_sources_path=gpath, slots_path=self.slots, github_fn=github_release, inspect_plugins_fn=lambda _r, _p: ["A.esp", "UnexpectedFull.esp"])
         self.assertEqual(0, rg["count"])
         # P2-1: javascript: URI stripped to safe Nexus https:// URL; safe Object.create(null) + auxclick
         xss_page = self.base / "xss.html"
@@ -274,10 +247,7 @@ class Curation(FakeMO2, unittest.TestCase):
         self.assertIn("Object.create(null)", htxt)
         self.assertIn("auxclick", htxt)
         # P2-2 & P2-3: --plan-ceiling + --include-4k/--texture-tier conflicts
-        base = SimpleNamespace(size=None, plan_ceiling=True, curate_to=None, curate=False, promote=False, execute=False, apply=False,
-                               include_4k=False, no_discover=False, max_calls_per_wave=120, click_output=None, cache=None, no_global=False,
-                               global_sources=None, json=False, output=None, evidence=None, include_tier_upgrades=False, texture_tier="1K",
-                               zero_full_slots=False)
+        base = expand_args(plan_ceiling=True, texture_tier="1K")
         with mock.patch.object(modops, "Context", return_value=self.ctx), self.assertRaises(modops.ModopsError):
             modops.run_tier_expand_command(base)
         with mock.patch.object(modops, "Context", return_value=self.ctx), self.assertRaises(modops.ModopsError):

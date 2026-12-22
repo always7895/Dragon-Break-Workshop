@@ -174,7 +174,7 @@ namespace DragonBreak
                     string[] python = PythonFinder.Find(root);
                     if (python == null) error = "Python 3 not found";
                     else {
-                        var args = new StringBuilder(python[1] + "-B -u tools/modops.py add");
+                        var args = new StringBuilder(python[1] + PythonCache.Flag + "-u tools/modops.py add");
                         args.Append(" --profile ").Append(Quote(settings.Profile));
                         args.Append(" --size ").Append(settings.Size);
                         args.Append(" --mo2 ").Append(Quote(settings.Mo2Root));

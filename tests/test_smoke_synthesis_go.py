@@ -1,8 +1,8 @@
 """TEMP-only Synthesis controller tests; provisioning and execution are mocked."""
 import contextlib, struct, unittest
 from unittest import mock
-from fixture import FakeMO2, modops
-import modops_compat, modops_mcm, modops_stability as stability, modops_synthesis as synthesis
+from fixture import FakeMO2, go_stubs, modops
+import modops_compat, modops_stability as stability, modops_synthesis as synthesis
 
 plugin_bytes = lambda: struct.pack("<4sIIIIHH", b"TES4", 18, 0, 0, 0, 44, 0) + b"HEDR" + struct.pack("<HfII", 12, 1.71, 0, 0x800)
 
@@ -22,16 +22,12 @@ class SynthesisControllerSmoke(FakeMO2, unittest.TestCase):
         modops.write_json(self.output.parent / synthesis.RECEIPT, {"schema": "modops.synthesis-receipt.v1", "plugins": ["Synthesis.esp"], "files": synthesis._tree(self.output.parent, exclude=(synthesis.RECEIPT,))})
         self.reset_profile()
         for name in ("run_mo2_generator", "download_verified"):
-            p = mock.patch.object(modops, name, side_effect=AssertionError(name))
-            p.start()
-            self.addCleanup(p.stop)
+            self.enterContext(mock.patch.object(modops, name, side_effect=AssertionError(name)))
 
     def reset_profile(self, output="disabled"):
         mod = {"disabled": "-Synthesis Output\n", "plugin_disabled": "+Synthesis Output\n", "fresh": "", "active": "+Synthesis Output\n"}[output]
         plug = {"disabled": "Synthesis.esp\n", "plugin_disabled": "Synthesis.esp\n", "fresh": "", "active": "*Synthesis.esp\n"}[output]
-        (self.ctx.profile_dir / "modlist.txt").write_text("+Unmanaged\n-Dormant\n+Base\n" + mod, encoding="utf-8")
-        (self.ctx.profile_dir / "plugins.txt").write_text("*Base.esp\nDisabled.esp\n*Unmanaged.esp\n" + plug, encoding="utf-8")
-        (self.ctx.profile_dir / "loadorder.txt").write_text("Base.esp\nDisabled.esp\nUnmanaged.esp\n" + ("" if output == "fresh" else "Synthesis.esp\n"), encoding="utf-8")
+        self.profile_files(modlist="+Unmanaged\n-Dormant\n+Base\n" + mod, plugins="*Base.esp\nDisabled.esp\n*Unmanaged.esp\n" + plug, loadorder="Base.esp\nDisabled.esp\nUnmanaged.esp\n" + ("" if output == "fresh" else "Synthesis.esp\n"))
 
     profile = lambda self: {n: (self.ctx.profile_dir / n).read_bytes() for n in ("modlist.txt", "plugins.txt", "loadorder.txt")}
     lines = lambda self, name: (self.ctx.profile_dir / name).read_text(encoding="utf-8-sig").splitlines()
@@ -40,18 +36,10 @@ class SynthesisControllerSmoke(FakeMO2, unittest.TestCase):
     @contextlib.contextmanager
     def _go_patches(self, *extra):
         base = [
-            mock.patch.object(modops, "build_identity", return_value="fixture"), mock.patch.object(modops.Context, "validate_live"),
-            mock.patch.object(modops, "require_owned_profile"), mock.patch.object(modops, "require_job_breakaway"), mock.patch.object(modops, "repair_mod_acls"),
-            mock.patch.object(modops, "ensure_7zip", return_value=self.base / "7za.exe"), mock.patch.object(modops, "ensure_skse"), mock.patch.object(modops, "ensure_engine_part2"),
-            mock.patch.object(modops, "check_skse_sources", return_value=[]), mock.patch.object(modops, "acquire", return_value={}),
-            mock.patch.object(modops, "go_loot", return_value={"status": "SKIPPED"}), mock.patch.object(modops, "run_conflicts", side_effect=lambda ctx, entries, **kw: (entries, {})),
-            mock.patch.object(modops, "generate", return_value=False), mock.patch.object(modops, "run_one_game_stage", return_value=0), mock.patch.object(modops, "prune"),
-            mock.patch.object(modops_mcm, "apply", return_value={"blockers": []}), mock.patch.object(modops_compat, "compat", return_value={}),
-            mock.patch.object(modops_compat, "summary", return_value="compat"), mock.patch.object(stability, "hardware_report", return_value={}),
-            mock.patch.object(stability, "disk_preflight", return_value={"warnings": []}), mock.patch.object(stability, "tune", return_value={}),
-            mock.patch.object(stability, "skse_scan", return_value={}), mock.patch.object(stability, "grass_precache", return_value={"status": "SKIPPED"}),
-            mock.patch.object(stability, "baseline_status", return_value={"ready": True, "blockers": [], "unverified": []}),
-            mock.patch.object(stability, "soak", return_value={"status": "PASS"}), *extra]
+            *go_stubs(self.base, ("capacity",)), mock.patch.object(modops, "build_identity", return_value="fixture"), mock.patch.object(modops, "require_owned_profile"),
+            mock.patch.object(modops, "require_job_breakaway"), mock.patch.object(modops, "run_conflicts", side_effect=lambda ctx, entries, **kw: (entries, {})),
+            mock.patch.object(modops, "run_one_game_stage", return_value=0), mock.patch.object(modops, "prune"), mock.patch.object(modops_compat, "compat", return_value={}),
+            mock.patch.object(modops_compat, "summary", return_value="compat"), *extra]
         with contextlib.ExitStack() as s:
             for p in base:
                 s.enter_context(p)

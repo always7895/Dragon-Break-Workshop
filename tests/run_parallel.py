@@ -42,50 +42,78 @@ WAIT_BOUND = frozenset((
     "test_smoke_models", "test_action_qa", "test_qa_coc_fork",
     "test_smoke_grass", "test_smoke_synthesis", "test_rc20_lease_prune_guards",
 ))
-STANDALONE_STAGGER = {"test_qa_coc_fork": 35_000_000, "test_m2_bootstrap_hw": 33_000_000, "test_rc20_lease_prune_guards": 32_000_000, "test_release_pipeline": 25_000_000}
+STANDALONE_STAGGER = {"test_m2_bootstrap_hw": 33_000_000, "test_release_pipeline": 25_000_000}
 BATCH_WEIGHT_OVERRIDES = {  # measured standalone milliseconds; unlisted modules use max(250, size // 12)
-    "test_f6_kill_resume": 6400,
-    "test_f2_critical_gates": 5500,
-    "test_counterexamples_invariants": 5200,
-    "test_h1_e2e_hooks": 5200,
-    "test_smoke_compat": 5000,
-    "test_m3_network_nexus": 4900,
-    "test_smoke_translate_reject_fix": 4900,
-    "test_smoke_xedit": 4700,
-    "test_smoke_grass_wire": 4200,
-    "test_t21_qa": 4100,
-    "test_c2_carbon_fixes": 3900,
-    "test_smoke_cht_fill_go": 3800,
-    "test_s1h_idempotence": 3700,
-    "test_smoke_launcher": 3500,
-    "test_t20_qa": 3400,
-    "test_smoke_tier": 3200,
-    "test_cht_dictionary_quality": 3000,
+    "test_formal_invariants_proofs": 9900,
+    "test_u1_master_pipeline_gates": 9900,
+    "test_smoke_grass": 8600,
+    "test_smoke_synthesis": 7700,
+    "test_f6_kill_resume": 7400,
+    "test_rc20_lease_prune_guards": 7000,
+    "test_counterexamples_invariants": 6700,
+    "test_f2_critical_gates": 6100,
+    "test_smoke_service": 5700,
+    "test_smoke_grass_wire": 5200,
+    "test_smoke_models_zero_dependency": 5000,
+    "test_smoke_models": 4900,
+    "test_smoke_tier": 4600,
+    "test_m3_network_nexus": 4300,
+    "test_p3_conflict_patch": 4200,
+    "test_capstone_go_gates": 4100,
+    "test_static_audit": 4000,
+    "test_t21_qa": 4000,
+    "test_action_qa": 3900,
+    "test_p3_order_faces_textures": 3800,
+    "test_s1h_idempotence": 3400,
+    "test_smoke_cht_fill_go": 3400,
+    "test_smoke_compat": 3400,
     "test_s7_wer_clone_diag": 3000,
-    "test_finalscan": 2900,
-    "test_p3_conflict_patch": 2800,
-    "test_p3_order_faces_textures": 2700,
-    "test_finalscan_v140": 2600,
-    "test_universal_models": 2600,
-    "test_static_audit": 2500,
-    "test_smoke_sort": 2400,
-    "test_smoke_tune": 2300,
-    "test_smoke_requirements": 2200,
-    "test_bootstrap_launcher": 2100,
-    "test_s2t_taiwan_cases": 1900,
-    "test_a4c_generator_consistency": 1800,
-    "test_precision_required_settings": 1800,
-    "test_smoke_single_launch": 1800,
-    "test_smoke_synthesis_go": 1800,
-    "test_a2_steady_state": 1600,
-    "test_f13_fastpath_final_seal": 1600,
-    "test_s1_gate_lod": 1600,
-    "test_stale_cht_harvest": 1600,
-    "test_save_load_check": 1500,
-    "test_m3_bisect_gates": 1300,
+    "test_counterexamples_m4_live": 2900,
+    "test_c2_carbon_fixes": 2800,
+    "test_e3_newgame_ap": 2800,
+    "test_m6c_gamer_diagnostics_and_launcher": 2600,
+    "test_m6d_launcher_models_ui": 2600,
+    "test_finalscan_v140": 2500,
+    "test_cht_dictionary_quality": 2400,
+    "test_qa_coc_fork": 2400,
+    "test_smoke_single_launch": 2400,
+    "test_smoke_synthesis_go": 2400,
+    "test_f5_lod_gates": 2300,
+    "test_finalscan": 2300,
+    "test_f14_native_session_expiry": 2200,
+    "test_smoke_budget": 2200,
+    "test_smoke_xedit": 2100,
+    "test_smoke_launcher": 2000,
+    "test_smoke_requirements": 2000,
+    "test_m5b_optimize_and_doctor": 1900,
+    "test_s1_gate_lod": 1900,
+    "test_smoke_size": 1900,
+    "test_v141_m4_gaps": 1900,
+    "test_smoke_mcm": 1800,
+    "test_smoke_plan": 1800,
+    "test_f13_fastpath_final_seal": 1700,
+    "test_f9_bare_pc": 1700,
+    "test_s2t_taiwan_cases": 1700,
+    "test_smoke_saverefs": 1700,
+    "test_smoke_tune": 1700,
+    "test_stale_cht_harvest": 1700,
+    "test_e5_build_winners": 1600,
+    "test_hostlock": 1600,
+    "test_precision_required_settings": 1600,
+    "test_smoke_cht_fonts": 1600,
+    "test_universal_models": 1600,
+    "test_t20_qa": 1500,
+    "test_bootstrap_launcher": 1400,
+    "test_p3_compat_alt_start": 1400,
+    "test_save_load_check": 1400,
+    "test_a4c_generator_consistency": 1300,
     "test_m4_renewal_and_pipeline": 1300,
-    "test_p3_compat_alt_start": 1300,
-    "test_t43_camera_los_texgen_complete": 600,
+    "test_h1_e2e_hooks": 1200,
+    "test_smoke_sort": 1200,
+    "test_a2_steady_state": 1100,
+    "test_m3_bisect_gates": 1000,
+    "test_t43_camera_los_texgen_complete": 1000,
+    "test_smoke_translate_reject_fix": 100,
 }
 
 def _worker_env(tests_dir: Path, temp_dir: str, pycache_dir: str | None = None) -> dict[str, str]:
@@ -337,23 +365,25 @@ def main(argv=None):
             check=False,
         )
         for mod, shards in zip(par_mods, pool.map(lambda m: _discover_module_targets(tests_dir, m, run_temp), par_mods)):
-            size = (tests_dir / f"{mod}.py").stat().st_size
+            cost = BATCH_WEIGHT_OVERRIDES.get(mod, max(250, (tests_dir / f"{mod}.py").stat().st_size // 12))
             if len(shards) == 1 and mod not in CRITICAL_MODULES and mod not in SHARD_HEAVY and mod not in UNSHARDABLE_MODULES and mod not in STANDALONE_STAGGER and mod not in WAIT_BOUND:
-                batchable.append((BATCH_WEIGHT_OVERRIDES.get(mod, max(250, size // 12)), mod))
+                batchable.append((cost, mod))
                 continue
             for idx, targets in enumerate(shards):
                 label = f"{mod}#{idx}" if len(shards) > 1 else mod
-                # LPT scheduling: start critical and heavy/sharded modules first.
-                if mod in CRITICAL_MODULES:
-                    weight = 50_000_000 + size
+                # LPT scheduling: the wait lane is its own pool, so it orders by cost alone; elsewhere critical and heavy/sharded modules start first.
+                if mod in WAIT_BOUND:
+                    weight = 60_000_000 + cost
+                elif mod in CRITICAL_MODULES:
+                    weight = 50_000_000 + cost
                 elif mod in SHARD_HEAVY or len(shards) > 1:
-                    weight = 40_000_000 + size
+                    weight = 40_000_000 + cost
                 elif mod in STANDALONE_STAGGER:
-                    weight = STANDALONE_STAGGER[mod] + size
+                    weight = STANDALONE_STAGGER[mod] + cost
                 elif mod in UNSHARDABLE_MODULES:
-                    weight = 20_000_000 + size
+                    weight = 20_000_000 + cost
                 else:
-                    weight = size
+                    weight = cost
                 tasks.append((weight, (str(tests_dir), label, targets, run_temp, ns.timeout)))
         if (warm := prewarm.result()).returncode:
             results.append(("compileall", False, None, 0, 0.0, f"compileall exited {warm.returncode}\n{warm.stdout}"))

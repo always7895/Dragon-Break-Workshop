@@ -15,7 +15,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from fixture import FakeMO2, ROOT, modops
+from fixture import FakeMO2, FakeRenewal, ROOT, modops, put
 from _helpers import group, plugin_bytes
 
 import modops_sources as src
@@ -140,9 +140,7 @@ class UpdatePrefersMirror(FakeMO2, unittest.TestCase):
 class LiveFingerprintCaches(FakeMO2, unittest.TestCase):
     def setUp(self):
         super().setUp()
-        self.ctx.profile_dir.mkdir(parents=True, exist_ok=True)
-        (self.ctx.profile_dir / "modlist.txt").write_text("+ModA\n", encoding="utf-8")
-        (self.ctx.profile_dir / "plugins.txt").write_text("*ModA.esp\n", encoding="utf-8")
+        self.profile_files(modlist="+ModA\n", plugins="*ModA.esp\n")
         (self.ctx.profile_dir / "Skyrim.ini").write_text("[General]\nsLanguage=ENGLISH\n", encoding="utf-8")
         (mod := self.mo2 / "mods" / "ModA").mkdir(parents=True)
         (mod / "ModA.esp").write_bytes(b"TES4-a")
@@ -155,22 +153,18 @@ class LiveFingerprintCaches(FakeMO2, unittest.TestCase):
 
     def changes(self):
         mod, prof = self.mo2 / "mods" / "ModA", self.ctx.profile_dir
-        def write(p, data):
-            p.parent.mkdir(parents=True, exist_ok=True)
-            p.write_bytes(data)
-        return {"plugin": lambda: write(mod / "ModA.esp", b"TES4-changed"), "modlist": lambda: write(prof / "modlist.txt", b"+ModA\n+ModB\n"),
-                "plugins": lambda: write(prof / "plugins.txt", b"*ModA.esp\n*B.esp\n"), "ini": lambda: write(prof / "Skyrim.ini", b"[General]\nsLanguage=CHINESE\n"),
-                "skse_ui": lambda: write(mod / "SKSE" / "Plugins" / "ui.json", b"{}"), "overwrite_plugin": lambda: write(self.mo2 / "overwrite" / "New.esp", b"TES4"),
-                **{rel: (lambda r: lambda: write(self.mo2 / "overwrite" / r, b"{}"))(rel) for rel in ("SKSE/Plugins/ui.json", "MCM/Config/mod/config.json", "SSEDisplayTweaks_Custom.ini")},
-                "mo2_ini": lambda: write(self.mo2 / "ModOrganizer.ini", b"[General]\nprofile_local_inis=false\n"), "game_dll": lambda: write(self.ctx.game / "dxgi.dll", b"MZ"),
+        return {"plugin": lambda: put(mod / "ModA.esp", b"TES4-changed"), "modlist": lambda: put(prof / "modlist.txt", b"+ModA\n+ModB\n"),
+                "plugins": lambda: put(prof / "plugins.txt", b"*ModA.esp\n*B.esp\n"), "ini": lambda: put(prof / "Skyrim.ini", b"[General]\nsLanguage=CHINESE\n"),
+                "skse_ui": lambda: put(mod / "SKSE" / "Plugins" / "ui.json", b"{}"), "overwrite_plugin": lambda: put(self.mo2 / "overwrite" / "New.esp", b"TES4"),
+                **{rel: (lambda r: lambda: put(self.mo2 / "overwrite" / r, b"{}"))(rel) for rel in ("SKSE/Plugins/ui.json", "MCM/Config/mod/config.json", "SSEDisplayTweaks_Custom.ini")},
+                "mo2_ini": lambda: put(self.mo2 / "ModOrganizer.ini", b"[General]\nprofile_local_inis=false\n"), "game_dll": lambda: put(self.ctx.game / "dxgi.dll", b"MZ"),
                 **{cfg: (lambda n: lambda: self.edit_config(n))(cfg) for cfg in ("cht-dictionary.json", "final-english-allowlist.json", "modlist-catalog.json")}}
 
     def test_fingerprint_stable_and_ignores_runtime_writes(self):
         fp = modops.run_input_fingerprint(self.ctx)
         self.assertRegex(fp, r"^[0-9a-f]{64}$")
         for rel in ("ShaderCache/ContentStore/00/x.bin", "MCM/Settings/a.ini", "SKSE/Plugins/x.log", "StorageUtilData/x.json"):
-            (p := self.mo2 / "overwrite" / rel).parent.mkdir(parents=True, exist_ok=True)
-            p.write_text("runtime", encoding="utf-8")
+            put(self.mo2 / "overwrite" / rel, "runtime")
         self.assertEqual(fp, modops.run_input_fingerprint(self.ctx))
         self.assertIsNone(modops.run_input_fingerprint(SimpleNamespace(profile_dir=self.ctx.profile_dir, game=None, mo2=self.mo2)))
 
@@ -230,8 +224,7 @@ class ChangedSelection(unittest.TestCase):
                  "tests/fixture.py": "", "tests/test_a.py": "import modops_a\n", "tests/test_b.py": "import modops_b\n",
                  "tests/test_c.py": "from unittest import mock\nP = mock.patch('modops_c.x')\n", "tests/test_d.py": "import unittest\n"}
         for rel, text in files.items():
-            (p := self.root / rel).parent.mkdir(parents=True, exist_ok=True)
-            p.write_text(text, encoding="utf-8")
+            put(self.root / rel, text)
         self.git = git = lambda *a: subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t.invalid", "-c", "core.autocrlf=false", *a], cwd=self.root, check=True, capture_output=True)
         git("init", "-q")
         git("add", "-A")
@@ -276,8 +269,7 @@ class TexturePassGate(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.ctx, self.entries = SimpleNamespace(mo2=self.tmp, profile_dir=self.tmp / "profiles" / "P", dry=False, _go_report={"tools": {}}), [{"name": "Gen", "kind": "generated"}]
         for rel, data in (("profiles/P/modlist.txt", "+Gen\n"), ("profiles/P/plugins.txt", "*A.esp\n*B.esp\n"), ("mods/Gen/meshes/a.nif", "nif"), ("mods/Gen/Gen.esp", "TES4")):
-            (p := self.tmp / rel).parent.mkdir(parents=True, exist_ok=True)
-            p.write_text(data, encoding="utf-8")
+            put(self.tmp / rel, data)
 
     def unchanged(self, change):
         mark = modops._go_mark(self.ctx, self.entries)
@@ -293,27 +285,14 @@ class TexturePassGate(unittest.TestCase):
         self.assertEqual(([True, True], [False, False, False]), (same, moved))  # an ESP rewrite or an inactive row cannot move a texture winner; BSA order and generator runs can
 
 
-class R3P3RenewalFixes(FakeMO2, unittest.TestCase):
-    _run = m4.TestV141ReviewFixes._run
-
-    def setUp(self):  # the m4 renewal fixture; its class is not subclassed so its tests do not run twice
-        super().setUp()
-        self.prof, self.state = self.mo2 / "profiles" / "Smoke", self.base / "state"
-        (self.prof / "saves").mkdir(parents=True, exist_ok=True)
-        for name, text in (("modlist.txt", "+OldMod\n"), ("plugins.txt", "*Skyrim.esm\n*OldMod.esp\n"), ("loadorder.txt", "Skyrim.esm\nOldMod.esp\n")):
-            (self.prof / name).write_text(text, encoding="utf-8")
-        (self.mo2 / "mods" / "OldMod").mkdir(parents=True, exist_ok=True)
-        (self.mo2 / "mods" / "OldMod" / "OldMod.esp").write_bytes(plugin_bytes([group("DIAL", b"")]))
-        self.catalog([self.entry("OldMod", kind="nexus", category="Animation", modid=1111, fileid=2222, plugins=["OldMod.esp"], priority=1)])
-        self.sha = m4._write_archive(self.mo2 / "downloads" / "NewMod-1.0.zip", {"NewMod.esp": plugin_bytes([group("DIAL", b"")])})
-
+class R3P3RenewalFixes(FakeRenewal, unittest.TestCase):
     def test_r8_removes_read_only_work_files(self):
         locked = []
         def lock_work():
             for p in self.state.glob("renew-*/**/*"):
                 if p.is_file(): (os.chmod(p, stat.S_IREAD), locked.append(p))
             return True
-        rep = self._run(m4._renew_spec(archive="NewMod-1.0.zip", sha256=self.sha), stage_hooks={"R2": lock_work})
+        rep = self.renew(m4._renew_spec(archive="NewMod-1.0.zip", sha256=self.sha), stage_hooks={"R2": lock_work})
         self.assertGreater(len(locked), 0)  # the hook really locked work files before R8
         self.assertEqual("PROMOTED", rep["results"][0]["status"])
         self.assertEqual([], [p.name for p in self.state.glob("renew-*")])
@@ -335,7 +314,7 @@ class R3P3RenewalFixes(FakeMO2, unittest.TestCase):
     def test_r5_need_is_case_insensitive(self):
         (self.mo2 / "mods" / "OldMod" / "FNIS.esp").write_bytes(plugin_bytes([group("DIAL", b"")]))
         (self.prof / "plugins.txt").write_text("*Skyrim.esm\n*OldMod.esp\n*fnis.ESP\n", encoding="utf-8")
-        rep = self._run(m4._renew_spec(archive="NewMod-1.0.zip", sha256=self.sha, plugins=["NewMod.esp", "FNIS.esp"]))  # declared in another case
+        rep = self.renew(m4._renew_spec(archive="NewMod-1.0.zip", sha256=self.sha, plugins=["NewMod.esp", "FNIS.esp"]))  # declared in another case
         self.assertIn("RENEWAL_PLUGIN_MISSING: ['fnis.ESP']", rep["results"][0]["reason"])
         self.assertIn("*fnis.ESP", (self.prof / "plugins.txt").read_text(encoding="utf-8"))  # rolled back
 

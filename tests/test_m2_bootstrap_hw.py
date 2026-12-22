@@ -507,7 +507,7 @@ class FakeBackend:
 class AdapterSelection(unittest.TestCase):
     def test_shuffled_adapters_pick_dgpu_and_method(self):
         rng = random.Random(20261204)
-        cases = [(adapter(0x10DE, 0x2B85, 32, "NVIDIA GeForce RTX 5090"), "nvidia", 3, "dlss_g"), (adapter(0x10DE, 0x2B85, 24, "NVIDIA GeForce RTX 4090"), "nvidia", 3, "dlss_g"), (adapter(0x1002, 0x744C, 16, "AMD Radeon RX 7900"), "amd", 2, "fsr_fg"), (adapter(0x8086, 0x56A0, 8, "Intel Arc A770"), "intel", 1, "xess_fg"), (adapter(0x8086, 0x56A5, 4, "Intel Arc A380"), "intel", 0, "none"), (adapter(0x10DE, 0x2184, 6, "NVIDIA GeForce GTX 1660"), "nvidia", 0, "none"), (adapter(0x1AE0, 0x1, 8, "Unknown GPU"), "generic", 0, "none")]
+        cases = [(adapter(0x10DE, 0x2B85, 32, "NVIDIA GeForce RTX 5090"), "nvidia", 3, "dlss_g"), (adapter(0x10DE, 0x2B85, 24, "NVIDIA GeForce RTX 4090"), "nvidia", 3, "dlss_g"), (adapter(0x1002, 0x744C, 16, "AMD Radeon RX 7900"), "amd", 2, "fsr_fg"), (adapter(0x8086, 0x56A0, 8, "Intel Arc A770"), "intel", 2, "fsr_fg"), (adapter(0x8086, 0x56A5, 4, "Intel Arc A380"), "intel", 0, "none"), (adapter(0x10DE, 0x2184, 6, "NVIDIA GeForce GTX 1660"), "nvidia", 0, "none"), (adapter(0x1AE0, 0x1, 8, "Unknown GPU"), "generic", 0, "none")]
         for dgpu, vendor, method, fg in cases:
             for _ in range(50):
                 pool = [BASIC, IGPU, dgpu]; rng.shuffle(pool); got = hw.select_primary_gpu(pool)

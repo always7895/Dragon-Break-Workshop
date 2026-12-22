@@ -91,9 +91,10 @@ class HardwareMatrixTests(FakeMO2, unittest.TestCase):  # D1..D5
         self.assertEqual("1024", self.tune("rx7800xt_16g")[2][("SkyrimPrefs.ini", "Display", "iShadowMapResolution")])
         (self.ctx.profile_dir / "modops-c1.json").unlink()
         (self.ctx.profile_dir / "modops-hardware-report.json").write_text("{broken", encoding="utf-8")
-        self.assertEqual({}, st._hw_preset(self.ctx))  # corrupt or missing report: today's ultra defaults
-        res = st.tune(self.ctx, dry_run=True, hardware={"width": 1920, "height": 1080, "refresh_hz": 60, "vrr": None, "gpu": "AMD"})
-        self.assertIn(("Display", "iShadowMapResolution", "4096"), [(r["section"], r["key"], r["new"]) for f in res["files"] for r in f["settings"]])
+        self.assertEqual("medium", st._hw_preset(self.ctx)["name"])  # corrupt or missing report: safe medium, FG off even on a fast RTX
+        res = st.tune(self.ctx, dry_run=True, hardware={"width": 3840, "height": 2160, "refresh_hz": 240, "vrr": None, "gpu": "NVIDIA GeForce RTX 5090"})
+        self.assertFalse(res["frame_generation"])
+        self.assertIn(("Display", "iShadowMapResolution", "2048"), [(r["section"], r["key"], r["new"]) for f in res["files"] for r in f["settings"]])
 
     def test_h6_high_plan_upgrades_to_ultimate_without_elevation(self):
         fake, ctx = _m5b.FakeOS(), SimpleNamespace(mo2=Path("E:/Modding/MO2"), profile_dir=self.base)

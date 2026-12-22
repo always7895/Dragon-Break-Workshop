@@ -379,8 +379,6 @@ def _find_config(ctx, relative):
     return next((r / rel for r in roots if (r / rel).is_file()), None)
 def _display_device_struct():
     return type("DisplayDevice", (ctypes.Structure,), {"_fields_": [("cb", DWORD), ("name", W.WCHAR * 32), ("description", W.WCHAR * 128), ("flags", DWORD), ("device_id", W.WCHAR * 128), ("device_key", W.WCHAR * 128)]})
-def _memory_status_struct():
-    return type("MemoryStatus", (ctypes.Structure,), {"_fields_": [("length", DWORD), ("load", DWORD), ("total_phys", ctypes.c_uint64), ("avail_phys", ctypes.c_uint64), ("rest", ctypes.c_uint64 * 5)]})
 def _primary_display_device():
     DisplayDevice, user32, index = _display_device_struct(), ctypes.windll.user32, 0
     while True:
@@ -392,6 +390,7 @@ def _primary_display_device():
 def _tune_hardware():
     facts = dict.fromkeys(("width", "height", "refresh_hz", "vrr", "gpu", "vram_mib"))
     if os.name != "nt": return facts
+    facts["vrr"] = _hw.nvapi_vrr()
     DevMode = type("DevMode", (ctypes.Structure,), {"_fields_": [("device", W.WCHAR * 32), ("spec", W.WORD * 2), ("size", W.WORD), ("extra", W.WORD), ("fields", DWORD * 5), ("print", W.SHORT * 5), ("form", W.WCHAR * 32), ("logpixels", W.WORD), ("bpp", DWORD), ("width", DWORD), ("height", DWORD), ("flags", DWORD), ("frequency", DWORD), ("tail", DWORD * 8)]})
     try:
         if dev := _primary_display_device():
@@ -401,12 +400,19 @@ def _tune_hardware():
     except (AttributeError, OSError): pass
     if gpu := _try(lambda: _hw.select_primary_gpu(_hw.probe_dxgi_adapters())):  # hybrid: dGPU, not display iGPU
         facts.update(gpu=gpu["description"], vram_mib=gpu["vram_bytes"] >> 20)
-    for row in _nvsmi_lines("name,memory.total") if facts["gpu"] and not gpu else ():
-        name, _, memory = row.rpartition(",")
-        if name.strip().casefold() == facts["gpu"].strip().casefold():
-            if (v := _try(lambda: int(memory), None, ValueError)) is not None: facts["vram_mib"] = v
-            break
+    rows_ = (row.rpartition(",") for row in _nvsmi_lines("name,memory.total")) if facts["gpu"] and not gpu else ()
+    facts["vram_mib"] = facts["vram_mib"] or next((int(m) for n, _, m in rows_ if n.strip().casefold() == facts["gpu"].strip().casefold() and m.strip().isdigit()), None)
     return facts
+def _physical_cores():
+    query, size = _k32().GetLogicalProcessorInformationEx, DWORD(0)
+    query(0, None, ctypes.byref(size))
+    if not size.value or not query(0, buf := ctypes.create_string_buffer(size.value), ctypes.byref(size)): return None
+    offset = count = 0
+    while offset + 8 <= size.value:
+        rel, rec_size = struct.unpack_from("<II", buf, offset)
+        if rec_size < 8 or offset + rec_size > size.value: break
+        count, offset = count + (rel == 0), offset + rec_size
+    return count if count and offset == size.value else None
 def planning_hardware(ctx):
     """Hardware capacity; unavailable facts stay unknown."""
     facts = dict.fromkeys(("cpu_name", "cpu_cores", "ram_bytes"))
@@ -419,20 +425,8 @@ def planning_hardware(ctx):
         with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"HARDWARE\DESCRIPTION\System\CentralProcessor\0") as key:
             if isinstance(name := winreg.QueryValueEx(key, "ProcessorNameString")[0], str) and name.strip(): facts["cpu_name"] = name.strip()
     except (ImportError, OSError): pass
-    try:
-        kernel, status = _k32(), _memory_status_struct()()
-        status.length = ctypes.sizeof(status)
-        if kernel.GlobalMemoryStatusEx(ctypes.byref(status)) and status.total_phys: facts["ram_bytes"] = int(status.total_phys)
-        size = DWORD(0)
-        kernel.GetLogicalProcessorInformationEx(0, None, ctypes.byref(size))
-        if size.value and kernel.GetLogicalProcessorInformationEx(0, buf := ctypes.create_string_buffer(size.value), ctypes.byref(size)):
-            offset = count = 0
-            while offset + 8 <= size.value:
-                rel, rec_size = struct.unpack_from("<II", buf, offset)
-                if rec_size < 8 or offset + rec_size > size.value: break
-                count, offset = count + (rel == 0), offset + rec_size
-            if count and offset == size.value: facts["cpu_cores"] = count
-    except (AttributeError, OSError, ValueError, OverflowError): pass
+    facts["ram_bytes"] = _try(lambda: int(_hw.memory_status().total_phys))
+    facts["cpu_cores"] = _try(_physical_cores)
     if not (gpu := facts["gpu_name"]): return facts
     sys_root = os.environ.get("SystemRoot") or os.environ.get("WINDIR")
     for exe in dict.fromkeys(e for e in (shutil.which("nvidia-smi"), str(Path(sys_root) / "System32" / "nvidia-smi.exe") if sys_root else None) if e):
@@ -504,44 +498,59 @@ def c1_winner_preset(ctx):
 def _hw_preset(ctx):  # shortcut: DXGI proxy until a measured C1 winner exists
     hw = read_json_or(ctx.profile_dir / "modops-hardware-report.json", {}) or {}
     vram, tex = (hw.get("gpu") or {}).get("vram_bytes"), (hw.get("recommendations") or {}).get("texture_tier")
-    want = next(n for n, g in (("ultra", 16), ("ultra-gi", 12), ("high", 8), ("medium", 6), ("low", 0)) if vram >= g * GIB) if type(vram) in (int, float) and vram > 0 else tex and {"4K": "ultra", "2K": "high"}.get(tex, "low")
-    return next((p for p in read_json_or(_modops().ROOT / "config" / "c1-presets.json", {}).get("presets", ()) if hw and want and p.get("name") == want), {})
+    want = next(n for n, g in (("ultra", 16), ("ultra-gi", 12), ("high", 8), ("medium", 6), ("low", 0)) if _hw.vram_gib(vram) >= g) if type(vram) in (int, float) and vram > 0 else {"4K": "ultra", "2K": "high", "1K": "low"}.get(tex)
+    preset = next((p for p in read_json_or(_modops().ROOT / "config" / "c1-presets.json", {}).get("presets", ()) if p.get("name") == (want or "medium")), {})
+    return preset if want else {**preset, "fallback": True}
+def _tune_overrides(ctx, fps, vrr):
+    """Explicit --fps/--vrr over the saved local-settings "tune" block; "auto" clears one."""
+    settings = _modops().read_local_settings()
+    saved = dict(old) if isinstance(old := settings.get("tune"), dict) else {}
+    if getattr(ctx, "command", None) == "go": fps = None  # go passes the catalogue default, not an owner choice
+    for k, v in (("fps", fps), ("vrr", vrr)):
+        if v == "auto": saved.pop(k, None)
+        elif v is not None: saved[k] = v
+    return settings, saved
 def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=None, preset=None):
     """Plan or apply game-local settings to the effective MO2 files."""
     preset = (c1_winner_preset(ctx) or _hw_preset(ctx)) if preset is None else preset
     explicit_hw, hardware = hardware is not None, dict(_tune_hardware() if hardware is None else hardware)
+    seen = (read_json_or(ctx.profile_dir / "modops-tune.json", {}) or {}).get("hardware") or {}
+    if not explicit_hw and {**seen, "vrr": None} == hardware: hardware = seen  # a sleeping display hides VRR: keep the last answer
     hdr_disp = hardware if "hdr_active" in hardware else rep_d if isinstance(rep_d := (read_json_or(ctx.profile_dir / "modops-hardware-report.json", {}) or {}).get("display"), dict) and "hdr_active" in rep_d else _try(_hw.probe_hdr_display, {}) if not explicit_hw and os.name == "nt" else {}
     scale = _modops().load_json(ctx.catalogue).get("scale", {}) if ctx.catalogue.is_file() else {}
-    fps = None if (fps := scale.get("frame_limit", "auto") if fps is None else fps) == "auto" else fps
+    settings, saved = _tune_overrides(ctx, fps, vrr)
+    cli_vrr, vrr = vrr not in (None, "auto"), saved.get("vrr")
+    fps = None if (fps := saved.get("fps", scale.get("frame_limit", "auto"))) == "auto" else fps
     if fps is not None and not 30 <= int(fps) <= 1000: raise ValueError("frame limit must be between 30 and 1000 fps")
     if vrr is not None:
         if vrr not in ("on", "off", "unknown"): raise ValueError("vrr must be on, off, or unknown")
-        vrr_value, vrr_source = {"on": True, "off": False, "unknown": None}[vrr], "cli"
-    elif "vrr" in scale and type(hardware.get("vrr")) is not bool:
-        vrr_value, vrr_source = scale["vrr"], "catalogue"
-        if vrr_value is not None and type(vrr_value) is not bool: raise ValueError("catalogue scale.vrr must be true, false, or null")
-    else: vrr_value, vrr_source = hardware.get("vrr"), "probe"
+        vrr_value, vrr_source = {"on": True, "off": False, "unknown": None}[vrr], "cli" if cli_vrr else "local-settings"
+    else: vrr_value, vrr_source = hardware.get("vrr"), "probe"  # never catalogue scale.vrr: it cannot know this monitor
     refresh = int(r) if (r := hardware.get("refresh_hz")) and int(r) > 1 else None
-    if vrr_source == "catalogue" and vrr_value and refresh and refresh <= 75: vrr_value = False  # shortcut: assumes <= 75 Hz screens lack VRR, --vrr on overrides, drop when VRR is probed
     gpu = str(hardware.get("gpu") or "")
     nvidia_rtx = (nvidia := "nvidia" in gpu.casefold()) and bool(re.search(r"\bRTX\b", gpu, re.I))
     trp = nvidia_rtx and _find_config(ctx, (tp := "SKSE/Plugins/TheosRenderPipeline") + ".dll")
     engine, base, custom, cs = (_find_config(ctx, f"SKSE/Plugins/{p}") for p in ("EngineFixes.toml", "SSEDisplayTweaks.ini", "SSEDisplayTweaks_Custom.ini", "CommunityShaders/SettingsUser.json"))
     if not engine or not base: raise ValueError("tune requires installed EngineFixes.toml and SSEDisplayTweaks.ini")
     if (proxies := dxgi_proxy_report(ctx))["unknown"]: raise ValueError("; ".join(f"game-root DXGI/D3D proxy {r['path']} (sha256 {r['sha256'][:12]}, no allowlisted owner) breaks Community Shaders frame generation; delete it or add its mod to PROXY_ALLOWLIST" for r in proxies["unknown"]))
+    if not cs and _find_config(ctx, "SKSE/Plugins/CommunityShaders.dll"): cs = ctx.mo2 / "mods" / __import__("modops_mcm").MOD_NAME / "SKSE/Plugins/CommunityShaders/SettingsUser.json"
     cs_text, cs_encoding, cs_bom = _tune_text(cs) if cs else ("", "utf-8", b"")
-    cs_data = json.loads(cs_text) if cs else {}
+    cs_data = json.loads(cs_text or '{"Version": "2-0-6-0", "Upscaling": {}}') if cs else {}  # first run: seed the file
     upscale = cs_data.get("Upscaling") if isinstance(cs_data, dict) else None
     if upscale is not None and not isinstance(upscale, dict): raise ValueError("Community Shaders Upscaling settings are not an object")
     cs_v2 = isinstance(cs_data, dict) and (v0 := re.split(r"[-.]", str(cs_data.get("Version") or ""), 1)[0]).isdigit() and int(v0) >= 2
     hdr = hdr_disp.get("hdr_active") if cs_v2 else None
-    fg = bool(refresh >= TUNE_FG_MIN_HZ and (upscale is not None if cs_v2 else (upscale and "frameGenerationMode" in upscale)) and ((preset.get("cs") or {}).get("Upscaling") or {}).get("frameGenerationMode", 1) != 0) if refresh else None
-    if trp and refresh: fg = refresh >= TUNE_FG_MIN_HZ
-    notes = (["Community Shaders SettingsUser.json not found; upscaling and frame generation skipped"] if not cs else ["Community Shaders Upscaling settings missing or empty; skipped"] if not upscale else []) + (["display refresh unknown; frame limit and Community Shaders upscaling skipped"] if not refresh else ["frame generation disabled below 200 Hz"] if 120 <= refresh < 200 else [])
-    frame_limit = None if not refresh else int(fps) if fps is not None else vrr_frame_cap(refresh, fg) if vrr_value is True else refresh // 2 if fg else refresh
+    fg_ok = bool(refresh and refresh >= TUNE_FG_MIN_HZ and _hw.FG_GPU_RE.search(gpu) and not preset.get("fallback"))
+    fg = bool(fg_ok and (upscale is not None if cs_v2 else (upscale and "frameGenerationMode" in upscale)) and ((preset.get("cs") or {}).get("Upscaling") or {}).get("frameGenerationMode", 1) != 0) if refresh else None
+    if trp and refresh: fg = fg_ok
+    notes = (["Community Shaders SettingsUser.json not found; upscaling and frame generation skipped"] if not cs else ["Community Shaders Upscaling settings missing or empty; skipped"] if (upscale is None if cs_v2 else not upscale) else []) + (["display refresh unknown; frame limit and Community Shaders upscaling skipped"] if not refresh else ["frame generation disabled below 200 Hz"] if 120 <= refresh < 200 else [])
+    if preset.get("fallback"): notes.append("hardware report missing or unusable; medium preset, frame generation off")
+    if refresh and fps is not None and int(fps) > refresh: notes.append(f"requested {fps} fps is above the {refresh} Hz display; capped at {refresh}")
+    frame_limit = None if not refresh else min(int(fps), refresh) if fps is not None else vrr_frame_cap(refresh, fg) if vrr_value is True else refresh // 2 if fg else refresh
     render = {("Main", "LogLevel"): "message", **_kv("Render", Fullscreen="false", Borderless="true", BorderlessUpscale="false", EnableVSync="true", VSyncPresentInterval="1", EnableTearing="false", SwapEffect="flip_discard", SwapBufferCount="3", MaxFrameLatency="1", FramerateLimitMode="0", UIFramerateLimitMain="60", LoadingScreenFramerateLimit="60"), **{("Render", k): "120" for k in ("UIFramerateLimit", "UIFramerateLimitMap", "UIFramerateLimitInventory")}, **_kv("HAVOK", Enabled="true", DynamicMaxTimeScaling="true", MinimumFramerate="40", PhysicsDamagePatch="true", PerformanceMode="false")}
     if frame_limit: render[("Render", "FramerateLimit")] = str(frame_limit)
     if refresh: render[("Render", "MaximumRefreshRate")] = render[("HAVOK", "MaximumFramerate")] = str(refresh)
+    if frame_limit: render[("HAVOK", "MinimumFramerate")] = str(min(40, frame_limit))
     width, height = hardware.get("width"), hardware.get("height")
     if width and height: render[("Render", "Resolution")] = f"{int(width)}x{int(height)}"
     else: notes.append("display resolution unknown; existing resolution retained")
@@ -554,8 +563,9 @@ def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=N
         **_kv("Display", bUse64bitsHDRRenderTarget="1", bUsePrecipitationOcclusion="1", bEnableImprovedSnow="1", bEnableProjecteUVDiffuseNormals="1", bToggleSparkles="1", bUseTAA="0", bSAOEnable="0", bScreenSpaceReflectionEnabled="0"),
         **_kv("LOD", fLODFadeOutMultObjects="15", fLODFadeOutMultItems="10", fLODFadeOutMultActors="10")}}
     if width and height: ini_settings["SkyrimPrefs.ini"].update({("Display", "iSize W"): str(int(width)), ("Display", "iSize H"): str(int(height))})
+    if (wide := _hw.classify_aspect_ratio(width, height))["ultrawide_patches"]: ini_settings["Skyrim.ini"].update(_kv("Display", fDefaultWorldFOV=str(wide["fov_world"]), fDefault1stPersonFOV=str(wide["fov_1st"])))
     for fn, secs in (preset.get("ini") or {}).items(): ini_settings.setdefault(fn, {}).update({(sec, k): str(v) for sec, keys in secs.items() for k, v in keys.items()})
-    preset_cs, updates = {(s, k): v for blk in ("cs", "cs2") if blk == "cs" or cs_v2 for s, keys in (preset.get(blk) or {}).items() for k, v in keys.items()}, defaultdict(dict)
+    preset_cs, updates = {(s, k): v for blk in ("cs", "cs2") if blk == "cs" or cs_v2 for s, keys in (preset.get(blk) or {}).items() for k, v in keys.items() if cs_v2 or not preset.get("fallback") or k in (cs_data.get(s) or {})}, defaultdict(dict)
     if _find_config(ctx, "SKSE/Plugins/NGIO-NG.dll"): updates[_find_config(ctx, "SKSE/Plugins/GrassControl.ini") or ctx.mo2 / "overwrite/SKSE/Plugins/GrassControl.ini"][("Debug", "Asked-Enable-Raycast-Warning")] = "true"
     for dll, rel, sec, k, v in (("ImmersiveEquipmentDisplays.dll", "ImmersiveEquipmentDisplays.ini", "GUI", "DisableIntroBanner", "true"), ("OpenAnimationReplacer.dll", "OpenAnimationReplacer.ini", "UI", "bShowWelcomeBanner", "false"), ("ImmersiveEquipmentDisplays.dll", "ImmersiveEquipmentDisplays.ini", "General", "LogLevel", "message"), ("AnimationMotionRevolution.dll", "AnimationMotionRevolution.ini", "Debug", "uLogLevel", "2"), ("CBPCSystem.ini", "CBPCSystem.ini", "", "SkipFramesPelvis", "0"), ("CBPCSystem.ini", "CBPCSystem.ini", "", "ActorBounceDistance", "4096"), ("MCM-Unlocked.dll", "MCM-Unlocked.ini", "General", "bOverwriteInvalidScripts", "0"),
                              *(("MCM-Unlocked.dll", "MCM-Unlocked.ini", "Language", k, v) for k, v in
@@ -645,6 +655,9 @@ def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=N
         except Exception:
             if snapshot_fn is None: _modops().restore(snap)
             raise
+    if saved != (settings.get("tune") or {}):
+        path = Path(os.environ.get("MODOPS_LOCAL_SETTINGS") or _modops().ROOT / "config" / "local-settings.json")
+        write_json(path, {**{k: v for k, v in settings.items() if k != "tune"}, **({"tune": saved} if saved else {})}, sort_keys=False)
     if cs and cs_v2 and (cs_data.get("HDR Display") or {}).get("enableHDR") is True and ctx.game and (gexe := Path(ctx.game) / "SkyrimSE.exe").is_file(): _try(lambda: _hw.disable_skyrim_autohdr(ctx, gexe))
     return result
 def optimize_game_audit(ctx):
@@ -657,10 +670,8 @@ def optimize_game_audit(ctx):
 def hardware_report(ctx, *, execute=None, nvidia=None, dxgi=False):
     """Report only: no registry write, pagefile change or OS tune."""
     execute, mem = execute or subprocess.run, {"free_ram_gb": None, "free_vram_gb": None}
-    if os.name == "nt":
-        MemoryStatus = _memory_status_struct()
-        status = MemoryStatus(length=ctypes.sizeof(MemoryStatus))
-        if _try(lambda: ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)), False, (AttributeError, OSError)): mem["free_ram_gb"] = round(status.avail_phys / 2**30, 2)
+    if (status := _try(_hw.memory_status)): mem["free_ram_gb"] = round(status.q0 / GIB, 2)  # q0: ullAvailPhys
+    need = __import__("modops_elevate").pagefile_target(status.total_phys >> 20 if status else 0)[1] / 1024  # RAM + pagefile >= 48 GB
     if (rows := _nvsmi_lines("memory.free", nvidia or shutil.which("nvidia-smi"), runner=execute)): mem["free_vram_gb"] = [round(int(x.strip()) / 1024, 2) for x in rows if x.strip().isdigit()]
     disks = {}
     for key, path in (("mo2", ctx.mo2), ("game", ctx.game)):
@@ -674,8 +685,8 @@ def hardware_report(ctx, *, execute=None, nvidia=None, dxgi=False):
         if (data := _ps_json("$a=Get-CimInstance Win32_PageFileUsage -ErrorAction SilentlyContinue;$b=Get-CimInstance Win32_ComputerSystem -ErrorAction SilentlyContinue;@{AllocatedMB=(@($a|Measure-Object AllocatedBaseSize -Sum)[0].Sum);Managed=$b.AutomaticManagedPagefile}|ConvertTo-Json -Compress", runner=execute)):
             alloc = data.get("AllocatedMB")
             pagefile.update(allocated_gb=round(float(alloc) / 1024, 2) if alloc is not None else None, system_managed=data.get("Managed"))
-            if pagefile["allocated_gb"] is not None: pagefile["warning"] = "BELOW_40GB" if pagefile["allocated_gb"] < 40 else "NONE"
-            if pagefile["system_managed"] and any(x.get("free_gb") is not None and x["free_gb"] < 40 for x in disks.values()): pagefile["warning"] = "SYSTEM_MANAGED_ON_LOW_FREE_DISK"
+            if pagefile["allocated_gb"] is not None: pagefile["warning"] = "RAM_PLUS_PAGEFILE_BELOW_48GB" if pagefile["allocated_gb"] < need and not pagefile["system_managed"] else "NONE"
+            if pagefile["system_managed"] and any(x.get("free_gb") is not None and x["free_gb"] < need for x in disks.values()): pagefile["warning"] = "SYSTEM_MANAGED_ON_LOW_FREE_DISK"
         if (pm := _ps_json("Get-PhysicalDisk | Select-Object FriendlyName,MediaType | ConvertTo-Json -Compress", runner=execute)) is not None: disks["physical_media"] = pm
     if dxgi: mem["dxgi"] = _try(lambda: build_hardware_report(ctx)["recommendations"])
     return {"schema": "modops.hardware-report.v1", **mem, "disks": disks, "pagefile": pagefile, "windows_settings_changed": False}
@@ -1662,7 +1673,7 @@ def stop_owned_skyrim(started_after, *, runner=None, windows=None):
     for pid in pids:
         if pid <= 0: continue
         ok = terminate_tree(pid, runner=run, text=True, timeout=20).returncode == 0
-        if live and (not ok or pid in skyrim_pids()): ok = _win_terminate_pid(pid) or ok
+        if live and (not ok or pid in skyrim_pids()): ok = _win_terminate_pid(pid) or pid not in skyrim_pids()
         if ok: out.append(pid)
     return out
 def _skyrim_dialog_match():

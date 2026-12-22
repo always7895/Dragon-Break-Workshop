@@ -3,8 +3,8 @@ import contextlib, io, json, shutil, sys, types, unittest
 from pathlib import Path
 from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from fixture import FakeMO2, modops  # noqa: E402
-import test_action_qa as _aq, test_t22_qa_spot as _t22, test_t35_no_manual as _t35, test_t37_regress as _t37  # noqa: E402
+from fixture import FakeLod, FakeMO2, XEDIT_NO_TERRAIN, fake_xedit, modops, put  # noqa: E402
+import test_action_qa as _aq, test_t22_qa_spot as _t22, test_t37_regress as _t37  # noqa: E402
 import modops_autogen as ag, modops_build_pipeline as bp, modops_uiqa as ui, modops_worldqa as wq  # noqa: E402
 SPEC = {"automation": {"enabled": True, "idle_wait_seconds": 0, "worldspaces": ["Tamriel", "DLC2SolstheimWorld"]}}
 BASES = ("TexGen Output", "xLODGen Terrain Output", "DynDOLOD Output")
@@ -12,58 +12,20 @@ SOFT_GROUPS = ("jump_sprint", "draw_sword", "light_attacks", "power_attack", "bl
 FP = "f" * 64
 def lod_entries():
     return [{"name": "Lux", "kind": "local", "plugins": ["Lux.esp"]}, *({"name": b, "kind": "generated", "generated_output": True, "enabled": True, "plugins": []} for b in BASES)]
-def no_terrain_xedit(ctx):
-    exe = Path(ctx.tools) / "xEdit/SSEEdit64.exe"
-    exe.parent.mkdir(parents=True, exist_ok=True)
-    exe.write_bytes(b"SSEEdit TfrmLODGen cbObjectsLOD")
-    return exe
-class LodChainTests(FakeMO2, unittest.TestCase):
+class LodChainTests(FakeLod, unittest.TestCase):
     def setUp(self):
         super().setUp()
-        self.profile = self.ctx.profile_dir
-        self.profile.mkdir(parents=True, exist_ok=True)
-        self.add_mod("Lux", plugin="Lux.esp")
-        self.add_mod("DynDOLOD 3 Standalone", files=["DynDOLOD.exe", "TexGen.exe"])
-        (self.profile / "modlist.txt").write_text("+Lux\n", encoding="utf-8")
-        (self.profile / "plugins.txt").write_text("*Lux.esp\n", encoding="utf-8")
-        (self.profile / ".modops-minimal-profile.json").write_text("{}", encoding="utf-8")
+        self.tools_installed()
+        self.profile_files(modlist="+Lux\n", plugins="*Lux.esp\n")
+        put(self.profile / ".modops-minimal-profile.json", "{}")
         modops.write_json(self.ctx.catalogue, {"entries": [], "lod_generation": SPEC})
-        self.clock = _t35.FakeClock()
-    def add_mod(self, name, plugin=None, files=()):
-        folder = self.mo2 / "mods" / name
-        folder.mkdir(parents=True, exist_ok=True)
-        if plugin:
-            (folder / plugin).write_bytes(b"P" * 10)
-        for rel in files:
-            (folder / rel).parent.mkdir(parents=True, exist_ok=True)
-            (folder / rel).write_bytes(b"x")
-        return folder
     def add_output(self, base, fingerprint=FP, *, receipt=True):
         folder = self.add_mod(base, files=["x.bin"])
         if receipt:
             (folder / ".modops-autogen.json").write_text(json.dumps( {"schema": "modops.lod-auto.v1", "input_fingerprint": fingerprint, "tool": base.split()[0].lower()}), encoding="utf-8")
         return folder
-    def hooks(self, *, fail_exe=None):
-        logs, started = {}, []
-        hooks = _t35.make_hooks(self.clock, logs=logs)
-        def launch(exe, args):
-            name = Path(exe).name
-            started.append(name)
-            if name != fail_exe:
-                out = Path(args[1][3:].rstrip("\\"))
-                out.mkdir(parents=True, exist_ok=True)
-                (out / "out.bin").write_bytes(name.encode())
-                logs[str(Path(exe).parent / ag.DEFAULT_TOOLS[Path(exe).stem.lower()]["log"])] = _t35.LOD_LOG_OK
-            return _t35.FakeProc(clock=self.clock)
-        hooks.launch, hooks.started = launch, started
-        return hooks
-    def ensure_xedit(self, ctx):
-        exe = Path(ctx.tools) / "xEdit/SSEEdit64.exe"
-        exe.parent.mkdir(parents=True, exist_ok=True)
-        exe.write_bytes(b"xedit")
-        return exe
     def run_lod(self, hooks, ensure_xedit=None):
-        with mock.patch.object(ag, "default_hooks", return_value=hooks), mock.patch("modops_xedit.ensure_xedit", ensure_xedit or self.ensure_xedit), mock.patch("modops_stability.hardware_report", return_value={"free_ram_gb": 64}):
+        with mock.patch.object(ag, "default_hooks", return_value=hooks), mock.patch("modops_xedit.ensure_xedit", ensure_xedit or fake_xedit()), mock.patch("modops_stability.hardware_report", return_value={"free_ram_gb": 64}):
             return modops.run_lod_chain(self.ctx, [])
     def outputs_on_disk(self):
         return sorted(p.name for p in (self.mo2 / "mods").iterdir() if p.name in BASES)
@@ -103,12 +65,12 @@ class LodChainTests(FakeMO2, unittest.TestCase):
             self.assertEqual({"status": "CURRENT"}, modops.run_lod_command(self.ctx))
         chain.assert_called_once_with(self.ctx, ["entries"])
     def test_chain_rollbacks_prebuilt_xlodgen_and_quarantine(self):
-        self.assertEqual(("FAILED", []), (self.run_lod(self.hooks(fail_exe="TexGen.exe"))["status"], self.outputs_on_disk()))
-        hooks = self.hooks(fail_exe="DynDOLOD.exe")
+        self.assertEqual(("FAILED", []), (self.run_lod(self.hooks_for_success(fail_exe="TexGen.exe"))["status"], self.outputs_on_disk()))
+        hooks = self.hooks_for_success(fail_exe="DynDOLOD.exe")
         res = self.run_lod(hooks)
         self.assertEqual(("FAILED", ["TexGen.exe", "xLODGen.exe", "DynDOLOD.exe"], [], sorted(BASES[:2]), False, "+Lux\n", "FAILED", False), (res["status"], hooks.started, self.outputs_on_disk(), sorted(res["rolled_back"]), "enabled" in res, self.modlist(), json.loads((self.profile / "modops-lod-auto.json").read_text())["status"], (self.profile / ag.PENDING_LOD_FILE).exists()))
         self.assertNotIn("dyndolod", self.plugins().casefold())
-        hooks_ok = self.hooks()
+        hooks_ok = self.hooks_for_success()
         ok = self.run_lod(hooks_ok)
         pending = json.loads((self.profile / ag.PENDING_LOD_FILE).read_text(encoding="utf-8"))
         self.assertEqual(("CURRENT", ["TexGen.exe", "xLODGen.exe", "DynDOLOD.exe"], sorted(BASES), sorted(BASES), False, ("+Lux\n", "*Lux.esp\n"), sorted(BASES), "CURRENT", True), (ok["status"], hooks_ok.started, self.outputs_on_disk(), sorted(ok["pending"]), "enabled" in ok, (self.modlist(), self.plugins()), sorted(r["mod"] for r in pending["rows"]), json.loads((self.profile / "modops-lod-run.json").read_text())["status"], ag.lod_chain_state(self.ctx)["complete"]))
@@ -116,16 +78,20 @@ class LodChainTests(FakeMO2, unittest.TestCase):
         old = {b: (self.mo2 / "mods" / b / "out.bin").read_bytes() for b in BASES}
         self.add_mod("Newmod", plugin="New.esp")
         (self.profile / "modlist.txt").write_text("+Newmod\n+Lux\n", encoding="utf-8")
-        self.assertEqual(("FAILED", sorted(BASES), old), (self.run_lod(self.hooks(fail_exe="DynDOLOD.exe"))["status"], self.outputs_on_disk(), {b: (self.mo2 / "mods" / b / "out.bin").read_bytes() for b in BASES}))
+        self.assertEqual(("FAILED", sorted(BASES), old), (self.run_lod(self.hooks_for_success(fail_exe="DynDOLOD.exe"))["status"], self.outputs_on_disk(), {b: (self.mo2 / "mods" / b / "out.bin").read_bytes() for b in BASES}))
     def test_prebuilt_xlodgen_and_quarantine(self):
-        h_nt = self.hooks()
-        r_nt = self.run_lod(h_nt, ensure_xedit=no_terrain_xedit)
-        self.assertTrue((h_nt.started, r_nt["status"], sorted(r_nt["rolled_back"]), self.outputs_on_disk(), modops.lod_exit_code(r_nt)) == (["TexGen.exe", "DynDOLOD.exe"], "FAILED", sorted(("TexGen Output", "DynDOLOD Output")), [], 1) and "LOD_CHAIN_INCOMPLETE" in r_nt["error"] and json.loads((self.profile / "modops-lod-auto.json").read_text())["status"] != "CURRENT")
+        h_nt = self.hooks_for_success()
+        r_nt = self.run_lod(h_nt, ensure_xedit=XEDIT_NO_TERRAIN)
+        kept = ["DynDOLOD Output", "TexGen Output"]
+        self.assertEqual((["TexGen.exe", "DynDOLOD.exe"], "CURRENT", False, kept, 0, "CURRENT"), (h_nt.started, r_nt["status"], "rolled_back" in r_nt, self.outputs_on_disk(), modops.lod_exit_code(r_nt), json.loads((self.profile / "modops-lod-auto.json").read_text())["status"]))
+        self.assertIn("XLODGEN_TERRAIN_UNSUPPORTED", r_nt["reason"])
+        for b in kept: shutil.rmtree(self.mo2 / "mods" / b)
+        (self.profile / "modops-lod-auto.json").unlink()
         modops.write_profile(self.ctx, lod_entries())
         self.assertTrue(all(b not in self.modlist() for b in BASES))
         for receipt in (False, True):
             fld = self.add_output("xLODGen Terrain Output - E113", fingerprint="old", receipt=receipt)
-            r2 = self.run_lod(self.hooks(), ensure_xedit=no_terrain_xedit)
+            r2 = self.run_lod(self.hooks_for_success(), ensure_xedit=XEDIT_NO_TERRAIN)
             self.assertEqual(("CURRENT", "PRESERVED_PREBUILT", True, 0), (r2["status"], r2["tools"]["xlodgen"]["status"], ag.lod_chain_state(self.ctx)["complete"], modops.lod_exit_code(r2)))
             for b in ("TexGen Output", "DynDOLOD Output"):
                 shutil.rmtree(self.mo2 / "mods" / b)
@@ -142,8 +108,7 @@ class LodChainTests(FakeMO2, unittest.TestCase):
         (self.mo2 / "mods/DynDOLOD Output/DynDOLOD.esm").write_bytes(b"P" * 10)
         (self.mo2 / "mods/DynDOLOD Output/.modops-autogen.json").write_text(json.dumps({"schema": "modops.lod-auto.v1", "input_fingerprint": FP, "tool": "dyndolod"}))
         (self.mo2 / "mods/TexGen Output/.modops-autogen.json").write_text(json.dumps({"schema": "modops.lod-auto.v1", "input_fingerprint": FP, "tool": "texgen"}))
-        (self.profile / "modlist.txt").write_text("+TexGen Output\n+DynDOLOD Output\n+Lux\n", encoding="utf-8")
-        (self.profile / "plugins.txt").write_text("*Lux.esp\n*DynDOLOD.esm\n", encoding="utf-8")
+        self.profile_files(modlist="+TexGen Output\n+DynDOLOD Output\n+Lux\n", plugins="*Lux.esp\n*DynDOLOD.esm\n")
         with mock.patch.object(ag, "autogen_lod", return_value={"status": "CURRENT"}), mock.patch("modops_plugincheck.gate"), mock.patch.object(modops, "repair_active_masters"):
             rp = modops.run_lod_chain(self.ctx, [])
         self.assertEqual(("PARTIAL_DISABLED", 1, "-TexGen Output\n-DynDOLOD Output\n+Lux\n", "*Lux.esp\n", {"TexGen Output", "DynDOLOD Output"}), (rp["status"], modops.lod_exit_code(rp), self.modlist(), self.plugins(), set(json.loads((self.profile / "modops-quarantine.json").read_text()))))
@@ -162,31 +127,31 @@ class LodChainTests(FakeMO2, unittest.TestCase):
         (self.profile / "modops-lod-auto.json").write_text(json.dumps({"status": "RUNNING", "input_fingerprint": "a" * 64}))
         self.assertEqual((sorted(BASES), False, "INTERRUPTED", []), (sorted(ag.recover_killed_lod(self.ctx)), "+DynDOLOD Output" in self.modlist(), json.loads((self.profile / "modops-lod-auto.json").read_text())["status"], ag.recover_killed_lod(self.ctx)))
         (self.profile / "modops-quarantine.json").unlink(missing_ok=True)
-        seen, hooks = [], self.hooks()
+        seen, hooks = [], self.hooks_for_success()
         inner = hooks.launch
         hooks.launch = lambda exe, args: seen.append(json.loads((self.profile / "modops-lod-auto.json").read_text())["status"]) or inner(exe, args)
         self.assertEqual(("CURRENT", {"RUNNING"}), (self.run_lod(hooks)["status"], set(seen)))
         rec = self.mo2 / "mods/DynDOLOD Output/.modops-autogen.json"
-        rec.write_text(json.dumps({**json.loads(rec.read_text()), "input_fingerprint": "older"}))
+        put(rec, json.dumps({**json.loads(rec.read_text()), "input_fingerprint": "older"}))
         self.assertTrue(ag.lod_chain_state(self.ctx)["mixed"])
-        h2 = self.hooks()
+        h2 = self.hooks_for_success()
         self.assertEqual(("CURRENT", ["DynDOLOD.exe"], True), (self.run_lod(h2)["status"], h2.started, ag.lod_chain_state(self.ctx)["complete"]))
     def test_pending_lifecycle_and_absent_outputs(self):
-        self.assertEqual("CURRENT", self.run_lod(self.hooks())["status"])
+        self.assertEqual("CURRENT", self.run_lod(self.hooks_for_success())["status"])
         self.ctx._autogen_fresh = []
         self.assertEqual(3, len(ag.load_pending_lod(self.ctx)))
         ag.clear_pending_lod(self.ctx)
         self.assertEqual([], [r for r in self.ctx._autogen_fresh if r.get("kind") == "lod"])
-        h0 = self.hooks()
+        h0 = self.hooks_for_success()
         r0 = self.run_lod(h0)
         self.assertTrue((r0["status"], h0.started) == ("CURRENT", []) and "pending" not in r0 and not (self.profile / ag.PENDING_LOD_FILE).exists())
         self.ctx._autogen_fresh = [{"mod": b, "kind": "lod", "state_path": "", "fingerprint": "x"} for b in BASES]
-        self.run_lod(self.hooks())
+        self.run_lod(self.hooks_for_success())
         self.assertFalse((self.profile / ag.PENDING_LOD_FILE).exists())
         for b in BASES:
             shutil.rmtree(self.mo2 / "mods" / b)
         (self.profile / "modops-lod-auto.json").unlink()
-        self.assertEqual("CURRENT", self.run_lod(self.hooks())["status"])
+        self.assertEqual("CURRENT", self.run_lod(self.hooks_for_success())["status"])
         shutil.rmtree(self.mo2 / "mods/DynDOLOD Output")
         self.ctx._autogen_fresh = []
         self.assertEqual(([], False), (ag.load_pending_lod(self.ctx), (self.profile / ag.PENDING_LOD_FILE).exists()))
@@ -194,7 +159,7 @@ class LodChainTests(FakeMO2, unittest.TestCase):
             shutil.rmtree(self.mo2 / "mods" / b)
         (self.profile / "modops-lod-auto.json").unlink()
         (self.profile / "modops-quarantine.json").unlink(missing_ok=True)
-        self.assertEqual("CURRENT", self.run_lod(self.hooks())["status"])
+        self.assertEqual("CURRENT", self.run_lod(self.hooks_for_success())["status"])
         entries = lod_entries()
         self.ctx._autogen_fresh = []
         self.assertEqual(sorted(BASES), sorted(r["mod"] for r in ag.load_pending_lod(self.ctx)))
@@ -205,7 +170,7 @@ class LodChainTests(FakeMO2, unittest.TestCase):
         self.assertTrue(all("-" + b in self.modlist() for b in BASES))
         modops.write_profile(self.ctx, entries)
         self.assertTrue(all("+" + b not in self.modlist() for b in BASES))
-        h_rej = self.hooks()
+        h_rej = self.hooks_for_success()
         self.assertEqual(("REJECTED", []), (self.run_lod(h_rej)["status"], h_rej.started))
         for b in BASES:
             shutil.rmtree(self.mo2 / "mods" / b, ignore_errors=True)

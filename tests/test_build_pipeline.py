@@ -3,49 +3,24 @@ import contextlib, json, subprocess, unittest
 from io import StringIO
 from pathlib import Path
 from unittest import mock
-from fixture import FakeMO2, modops
+from fixture import FakeBodySlide, modops, put
 import modops_build_pipeline as build
-class BuildPipelineSmoke(FakeMO2, unittest.TestCase):
+class BuildPipelineSmoke(FakeBodySlide, unittest.TestCase):
     def setUp(self):
         super().setUp()
-        self.ctx.profile_dir.mkdir()
-        (self.ctx.profile_dir / "modlist.txt").write_text("+BodySlide and Outfit Studio 6.1.0\n+CBBE\n+3BA\n", encoding="utf-8")
-        self.tool_dir = self.mo2 / "mods" / "BodySlide and Outfit Studio 6.1.0" / "CalienteTools" / "BodySlide"
-        self.tool_dir.mkdir(parents=True)
-        (self.tool_dir / "BodySlide.exe").write_bytes(b"pinned-body-fixture")
-        (self.tool_dir / "Config.xml").write_text("<Config><TargetGame>-1</TargetGame><GameDataPath></GameDataPath><OutputDataPath></OutputDataPath><GameDataPaths><SkyrimSpecialEdition></SkyrimSpecialEdition></GameDataPaths></Config>", encoding="utf-8")
-        self.cbbe, self.ba = self.mo2 / "mods" / "CBBE" / "CalienteTools" / "BodySlide", self.mo2 / "mods" / "3BA" / "CalienteTools" / "BodySlide"
-        for root in (self.cbbe, self.ba):
-            for sub in ("SliderGroups", "SliderSets", "ShapeData"):
-                (root / sub).mkdir(parents=True)
-            (root / "SliderSets" / (root.parent.parent.parent.name + ".osp")).write_bytes(b"<SliderSet/>")
-        (self.cbbe / "SliderPresets").mkdir()
-        (self.cbbe / "SliderPresets" / "CBBE.xml").write_text('<SliderPresets><Preset name="CBBE Curvy"><Group name="CBBE"/></Preset></SliderPresets>', encoding="utf-8")
-        (self.cbbe / "SliderGroups" / "base.xml").write_text('<SliderGroups><Group name="CBBE"/></SliderGroups>', encoding="utf-8")
-        (self.ba / "SliderGroups" / "3BA.xml").write_text('<SliderGroups><Group name="CBBE Bodies"/></SliderGroups>', encoding="utf-8")
-        (self.ba / "ShapeData" / "shape.nif").write_bytes(b"synthetic shape data")
-        self.config = {"enabled": True, "tool_mod": "BodySlide and Outfit Studio 6.1.0", "source_mods": ["CBBE", "3BA"], "preset": "CBBE Curvy", "groups": ["CBBE Bodies"], "output_mod": "BodySlide Output", "tool_sha256": build._hash(self.tool_dir / "BodySlide.exe"), "timeout_seconds": 30}
-        self.target, self.runs = self.mo2 / "mods" / "BodySlide Output", []
-        for p in ("modops_worldqa.mo2_running", "modops.skyrim_running"):
-            pt = mock.patch(p, return_value=False)
-            pt.start()
-            self.addCleanup(pt.stop)
+        self.tool_dir, self.ba, self.runs = self.slides(self.TOOL), self.slides("3BA"), []
         for name in ("run_mo2_generator", "launch"):
-            pt = mock.patch.object(modops, name, side_effect=AssertionError("forbidden " + name))
-            pt.start()
-            self.addCleanup(pt.stop)
+            self.enterContext(mock.patch.object(modops, name, side_effect=AssertionError("forbidden " + name)))
     def runner(self, args, **kw):
         self.assertTrue(all(t in args for t in ("--quiet", "--groupbuild", "CBBE Bodies", "--preset", "CBBE Curvy")) and args[0].endswith("BodySlide.exe") and "OutfitStudio.exe" not in " ".join(args) and kw["stdin"] == subprocess.DEVNULL and "<TargetGame>4</TargetGame>" in (Path(kw["cwd"]) / "Config.xml").read_text(encoding="utf-8"))
-        path = Path(args[args.index("--targetdir") + 1]) / "meshes" / "actors" / "character" / "femalebody_0.nif"
-        path.parent.mkdir(parents=True)
-        path.write_bytes(b"synthetic valid nonempty mesh")
+        put(Path(args[args.index("--targetdir") + 1]) / "meshes" / "actors" / "character" / "femalebody_0.nif", b"synthetic valid nonempty mesh")
         self.runs.append(tuple(args))
         return subprocess.CompletedProcess(args, 0, "All command-line build sets processed successfully!")
     def test_bodyslide_cache_failures_root_deploy_and_probes(self):
         first = build.run_bodyslide(self.ctx, self.config, execute=True, runner=self.runner)
         self.assertTrue((("GENERATED", 0, 1, 1, True)) == ((first["status"], first["exit_code"], first["mesh_count"], len(self.runs), (self.target / build.BODY_RECEIPT).is_file())) and (("CURRENT", 1)) == ((build.run_bodyslide(self.ctx, self.config, execute=True, runner=self.runner)["status"], len(self.runs))))
         ml = self.ctx.profile_dir / "modlist.txt"
-        ml.write_text("+BodySlide Output\n" + ml.read_text(encoding="utf-8"), encoding="utf-8")
+        put(ml, "+BodySlide Output\n" + ml.read_text(encoding="utf-8"))
         self.assertEqual(("CURRENT", 1), (build.run_bodyslide(self.ctx, self.config, execute=True, runner=self.runner)["status"], len(self.runs)))
         ml.write_text("+3BA\n+CBBE\n+BodySlide and Outfit Studio 6.1.0\n", encoding="utf-8")
         self.assertEqual(("GENERATED", 2, "CURRENT"), (build.run_bodyslide(self.ctx, self.config, execute=True, runner=self.runner)["status"], len(self.runs), build.run_bodyslide(self.ctx, self.config)["status"]))
@@ -57,8 +32,7 @@ class BuildPipelineSmoke(FakeMO2, unittest.TestCase):
         self.assertRaisesRegex(ValueError, "SHA256", lambda: build.run_bodyslide(self.ctx, self.config))
         self.assertEqual(3, len(self.runs))
         self.setUp()
-        self.target.mkdir()
-        (self.target / "owner-mesh.nif").write_bytes(b"precious mesh")
+        put(self.target / "owner-mesh.nif", b"precious mesh")
         self.assertRaisesRegex(ValueError, "owner-managed", lambda: build.run_bodyslide(self.ctx, self.config, execute=True, runner=self.runner))
         self.assertEqual((b"precious mesh", []), ((self.target / "owner-mesh.nif").read_bytes(), self.runs))
         ev = self.base / "evidence.json"
@@ -105,8 +79,7 @@ class BuildPipelineSmoke(FakeMO2, unittest.TestCase):
         with mock.patch.object(build, "atomic_replace_bytes", side_effect=half_fail), self.assertRaisesRegex(OSError, "fixture write failed"):
             build.deploy_root(self.ctx, {"d3dx9_42.dll": {"path": str(a), "sha256": build._hash(a)}, "skse64_loader.exe": {"path": str(b), "sha256": build._hash(b)}})
         self.assertEqual(orig_inv["files"], build.root_inventory(self.ctx)["files"])
-        toml = self.base / "EngineFixes.toml"
-        toml.write_text("[Patches]\nbMaxStdIO = true # 8192 handles\n", encoding="utf-8")
+        toml = put(self.base / "EngineFixes.toml", "[Patches]\nbMaxStdIO = true # 8192 handles\n")
         with mock.patch("modops_stability._find_config", return_value=toml):
             self.assertEqual(("ENABLED_8192_EXPECTED", 8192), (build.engine_stdio_probe(self.ctx)["status"], build.engine_stdio_probe(self.ctx)["expected_handles"]))
         toml.write_text("[Patches]\nbMaxStdIO = false\n", encoding="utf-8")
@@ -114,8 +87,7 @@ class BuildPipelineSmoke(FakeMO2, unittest.TestCase):
             self.assertEqual("DISABLED_OR_MISSING", build.engine_stdio_probe(self.ctx)["status"])
         dest = self.mo2 / "mods" / "Address Library for SKSE Plugins" / "SKSE" / "Plugins"
         dest.mkdir(parents=True)
-        bf = dest / "versionlib-1-7-104-0.bin"
-        bf.write_bytes(b"not a real database")
+        bf = put(dest / "versionlib-1-7-104-0.bin", b"not a real database")
         self.assertEqual("SUSPICIOUS_TRUNCATED", build.address_library_probe(self.ctx)["status"])
         bf.write_bytes(b"x" * 4096)
         self.assertEqual("PRESENT", build.address_library_probe(self.ctx)["status"])
@@ -124,8 +96,7 @@ class BuildPipelineSmoke(FakeMO2, unittest.TestCase):
             row = build.prerequisites_probe(runner=lambda a, **k: (calls.append(tuple(a)), subprocess.CompletedProcess(a, 0, "Microsoft.WindowsDesktop.App 10.0.15 [C:\\dotnet\\shared]" if a[-1] == "--list-runtimes" else ""))[1])
         self.assertEqual(([], "PRESENT", [("dotnet", "--list-sdks"), ("dotnet", "--list-runtimes")], 0), (row["dotnet_sdk"]["versions"], row["windows_desktop_runtime"]["status"], calls, row["mutations"]))
         from modops_shared import generator_modlist_sha256
-        ml = self.ctx.profile_dir / "modlist.txt"
-        ml.write_text("+Base\n# comment\n-Something\n", encoding="utf-8")
+        ml = put(self.ctx.profile_dir / "modlist.txt", "+Base\n# comment\n-Something\n")
         orig_h = generator_modlist_sha256(ml, "BodySlide Output")
         for line, same in (("+BodySlide Output\n+Base\n# comment\n-Something\n", True), ("-BodySlide Output\n+Base\n# comment\n-Something\n", True), ("+BodySlide Output\n+Other\n+Base\n# comment\n-Something\n", False), ("+BodySlide Output\n-Something\n# comment\n+Base\n", False)):
             ml.write_text(line, encoding="utf-8")
@@ -141,8 +112,7 @@ class BuildPipelineSmoke(FakeMO2, unittest.TestCase):
             self.assertTrue(modops.generate(self.ctx, []))
             body.assert_called_once_with(self.ctx, self.config, execute=True, publish=True)
             prof.assert_called_once()
-        cfg = self.base / "pipeline.json"
-        cfg.write_text(json.dumps({"schema": "modops.build-pipeline.config.v1", "bodyslide": {"enabled": False}}), encoding="utf-8")
+        cfg = put(self.base / "pipeline.json", json.dumps({"schema": "modops.build-pipeline.config.v1", "bodyslide": {"enabled": False}}))
         self.catalog([])
         with mock.patch.object(modops, "Context", return_value=self.ctx),  mock.patch.object(build, "build_pipeline_status", return_value={"root": {"status": "PRESENT_ON_DISK"}, "engine_fixes": {"status": "ENABLED_8192_EXPECTED"}, "address_library": {"status": "PRESENT"}, "bodyslide": {"status": "GENERATED", "mesh_count": 14}, "synthesis": {"status": "NOT_CONFIGURED", "patchers": []}}),  contextlib.redirect_stdout(StringIO()):
             self.assertEqual((0, 1), (modops.main(["build-pipeline", "--config", str(cfg)]), modops.main(["build-pipeline", "--config", str(cfg), "--strict"])))
@@ -158,9 +128,7 @@ class BuildPipelineSmoke(FakeMO2, unittest.TestCase):
             out = Path(args[args.index("--targetdir") + 1])
             for g in groups:
                 slug = g.lower().replace(" ", "_")
-                p = out / "meshes" / f"{slug}.nif"
-                p.parent.mkdir(parents=True, exist_ok=True)
-                p.write_bytes(f"mesh:{g}".encode())
+                p = put(out / "meshes" / f"{slug}.nif", f"mesh:{g}".encode())
             return subprocess.CompletedProcess(args, 0, "ok")
         mcfg = {**self.config, "merge_missing": True, "cold_install_groups": ["CBBE", "CBBE Bodies"]}
         self.assertFalse(self.target.exists())
@@ -195,8 +163,7 @@ class BuildPipelineSmoke(FakeMO2, unittest.TestCase):
         self.assertEqual(("GENERATED", [["CBBE", "CBBE Bodies"]], "CURRENT"),
                          (r_all["status"], seen_groups, build.run_bodyslide(self.ctx, acfg, execute=True, runner=merge_runner)["status"]))
         self.setUp()
-        (self.target / "meshes").mkdir(parents=True)
-        (self.target / "meshes" / "owner.nif").write_bytes(b"owner prebuilt")
+        put(self.target / "meshes" / "owner.nif", b"owner prebuilt")
         seen_groups.clear()
         r_warm = build.run_bodyslide(self.ctx, {**self.config, "merge_missing": True, "cold_install_groups": ["CBBE", "CBBE Bodies"]}, execute=True, runner=merge_runner)
         rec_warm = modops.load_json(self.target / build.BODY_ADDITIONS)

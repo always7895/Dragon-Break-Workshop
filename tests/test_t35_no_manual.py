@@ -4,45 +4,8 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from easynpc_fixture import make_plugin  # noqa: E402
-from fixture import FakeMO2, ROOT  # noqa: E402
+from fixture import FakeClock, FakeLod, FakeMO2, FakeProc, FakeUia, ROOT, easynpc_launch, fake_xedit, make_hooks, put  # noqa: E402
 import modops, modops_autogen as ag, modops_build_pipeline as bp, modops_gui_run as gr, modops_newgame as ng, modops_size, modops_uia as uia  # noqa: E402
-
-LOD_LOG_OK = ("Done\nTexGen completed successfully\nDynDOLOD plugins generated successfully\n"
-              + "".join(f"LODGen generated object LOD for {w} successfully\n" for w in ag.DEFAULT_WORLDSPACES))
-
-class FakeClock:
-    def __init__(self):
-        self.t = 0.0
-    def now(self):
-        return self.t
-    def sleep(self, seconds):
-        self.t += seconds
-
-class FakeProc:
-    def __init__(self, pid=4242, exits_at=None, clock=None):
-        self.pid, self.exits_at, self.clock = pid, exits_at, clock
-    def poll(self):
-        return 0 if self.exits_at is not None and self.clock.now() >= self.exits_at else None
-
-class FakeUia:
-    def __init__(self, fail_on=None):
-        self.specs, self.fail_on = [], fail_on
-    def run(self, spec):
-        self.specs.append(spec)
-        steps = [{"op": s["op"], "name": s.get("name", ""), "ok": self.fail_on is None or s.get("name") != self.fail_on,
-                  "error": "element not found: " + str(s.get("name"))} for s in spec["steps"]]
-        return {"ok": all(s["ok"] for s in steps), "steps": steps}
-
-def make_hooks(clock, *, logs=None, queue=None, uia_driver=None, proc=None, lease=None):
-    logs = logs if logs is not None else {}
-    terminated = []
-    hooks = gr.Hooks(now=clock.now, sleep=clock.sleep,
-                     fetch_json=lambda u: queue() if callable(queue) else (queue or {"queue_running": [], "queue_pending": []}),
-                     lease=lease or (lambda ctx: None), launch=lambda exe, args: proc or FakeProc(clock=clock),
-                     uia=uia_driver or FakeUia(), terminate=terminated.append, read_text=lambda p: logs.get(str(p), ""))
-    hooks.terminated = terminated
-    return hooks
 
 class UiaGuardAndGuiToolTests(unittest.TestCase):
     def tool(self, **kw):
@@ -104,8 +67,7 @@ class InstallOutputTests(FakeMO2, unittest.TestCase):
         (produced / "meshes/a.nif").write_bytes(b"new")
         snap_fn = lambda ctx, mods=(): (snaps.append(list(mods)), self.base / "snap")[1]
         old = self.mo2 / "mods/DynDOLOD Output"
-        old.mkdir()
-        (old / "stale.txt").write_text("old")
+        put(old / "stale.txt", "old")
         res = gr.install_output(self.ctx, snap_fn, restored.append, produced, "DynDOLOD Output", schema="s", fingerprint="fp")
         receipt = json.loads((old / ".modops-autogen.json").read_text())
         self.assertEqual((1, False, "fp", True, [["DynDOLOD Output"]], False),
@@ -122,45 +84,11 @@ class InstallOutputTests(FakeMO2, unittest.TestCase):
             gr.install_output(self.ctx, snap_fn, restored.append, produced, "TexGen Output", schema="s", fingerprint="f")
         self.assertEqual([self.base / "snap"], restored)
 
-class LodAutomationTests(FakeMO2, unittest.TestCase):
+class LodAutomationTests(FakeLod, unittest.TestCase):
     SPEC = {"automation": {"enabled": True, "idle_wait_seconds": 0, "worldspaces": ["Tamriel", "DLC2SolstheimWorld"]}}
-    def setUp(self):
-        super().setUp()
-        self.profile = self.ctx.profile_dir
-        self.profile.mkdir(parents=True, exist_ok=True)
-        self.add_mod("Lux", plugin="Lux.esp")
-        (self.profile / "modlist.txt").write_text("+Lux\n+DynDOLOD Output\n", encoding="utf-8")
-        self.clock, self.restores = FakeClock(), []
-    def add_mod(self, name, plugin=None, files=()):
-        folder = self.mo2 / "mods" / name
-        folder.mkdir(parents=True, exist_ok=True)
-        if plugin:
-            (folder / plugin).write_bytes(b"P" * 10)
-        for rel in files:
-            (folder / rel).parent.mkdir(parents=True, exist_ok=True)
-            (folder / rel).write_bytes(b"x")
-        return folder
     def snapshot(self, ctx, mods=()):
         return self.base / "snap"
-    def tools_installed(self):
-        self.add_mod("DynDOLOD 3 Standalone", files=["DynDOLOD.exe", "TexGen.exe"])
-    def ensure_xedit(self, ctx):
-        exe = Path(ctx.tools) / "xEdit/SSEEdit64.exe"
-        exe.parent.mkdir(parents=True, exist_ok=True)
-        exe.write_bytes(b"xedit")
-        return exe
-    def hooks_for_success(self):
-        logs, started = {}, []
-        hooks = make_hooks(self.clock, logs=logs)
-        def launch(exe, args):
-            started.append(Path(exe).name)
-            out = Path(args[1][3:].rstrip("\\"))
-            out.mkdir(parents=True, exist_ok=True)
-            (out / "out.bin").write_bytes(Path(exe).name.encode())
-            logs[str(Path(exe).parent / ag.DEFAULT_TOOLS[Path(exe).stem.lower()]["log"])] = LOD_LOG_OK
-            return FakeProc(clock=self.clock)
-        hooks.launch, hooks.started = launch, started
-        return hooks
+    ensure_xedit = staticmethod(fake_xedit())
     def run_lod(self, hooks, **kw):
         return ag.autogen_lod(self.ctx, self.SPEC, hooks, snapshot=self.snapshot, restore=self.restores.append, ensure_xedit=self.ensure_xedit, **kw)
     def test_lod_clears_dyndolod_cache_before_launch(self):
@@ -221,16 +149,12 @@ class EasyNpcTests(LodAutomationTests):
                          (ag.autogen_easynpc(self.ctx, {}, make_hooks(self.clock), snapshot=self.snapshot, restore=None)["status"],
                           ag.autogen_easynpc(self.ctx, spec, make_hooks(self.clock), snapshot=self.snapshot, restore=None)["status"]))
         tools = self.mo2 / "tools/EasyNPC"
-        tools.mkdir(parents=True)
-        (tools / "EasyNPC.exe").write_bytes(b"x")
+        put(tools / "EasyNPC.exe")
         hooks, started = make_hooks(self.clock, logs={str(tools / "EasyNPC.log"): "Build complete\n"}), []
+        finished = easynpc_launch(self.mo2 / "mods", self.base / "appdata", hooks, self.clock, "")
         def launch(exe, args):
             started.append((exe, list(args)))
-            merge = self.mo2 / "mods/NPC Merge 2026-11-24"
-            merge.mkdir(parents=True, exist_ok=True)
-            make_plugin(merge / "NPC Appearances Merged.esp", ["Skyrim.esm"])
-            (merge / "build_info.json").write_text("{}", encoding="utf-8")
-            return FakeProc(clock=self.clock)
+            return finished(exe, args)
         hooks.launch = launch
         res = ag.autogen_easynpc(self.ctx, spec, hooks, snapshot=self.snapshot, restore=None)
         self.assertEqual(("CURRENT", [], True, False, ("CURRENT", 1)),
@@ -257,8 +181,7 @@ class HimboGrassAndNewGameTests(FakeMO2, unittest.TestCase):
         self.assertEqual(("OK", "HIMBO Default", "documented-default", ["HIMBO - KSA Male Sets"]),
                          (picked["status"], picked["preset"], picked["source"], picked["groups"]))
         out = self.mo2 / "mods/BodySlide Output"
-        out.mkdir()
-        (out / ".modops-bodyslide-additions.json").write_text(json.dumps({"preset": "HIMBO Muscular"}))
+        put(out / ".modops-bodyslide-additions.json", json.dumps({"preset": "HIMBO Muscular"}))
         self.assertEqual(("HIMBO Muscular", "output-metadata"), tuple(ag.resolve_himbo(self.ctx, self.BODY, {"preset_preferences": ["HIMBO Default"]})[k] for k in ("preset", "source")))
         (tool / "Config.xml").write_text("<Config><LastPreset>HIMBO Muscular</LastPreset></Config>", encoding="utf-8")
         self.assertEqual(("HIMBO Muscular", "config"), tuple(ag.resolve_himbo(self.ctx, self.BODY, {"preset_preferences": ["HIMBO Default"]})[k] for k in ("preset", "source")))
@@ -379,8 +302,7 @@ class CatalogueAndSubsetTests(FakeMO2, unittest.TestCase):
         src, target = self.base / "fomod-src", self.base / "out"
         target.mkdir()
         for fld, plug in (("A", "Hub - Moon and Star.esp"), ("B", "Hub - Wyrmstooth.esp"), ("C", "Hub - Unwanted.esp")):
-            (src / fld).mkdir(parents=True)
-            (src / fld / plug).write_bytes(b"x")
+            put(src / fld / plug, b"x")
         (src / "fomod").mkdir()
         (src / "fomod/ModuleConfig.xml").write_text(
             "<config><installSteps><installStep name='Patches'><optionalFileGroups><group name='Followers' type='SelectAny'><plugins>"

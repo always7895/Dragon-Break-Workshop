@@ -1,4 +1,4 @@
-"""Pillar 4: executable proofs of the project invariants (INV1-INV17)."""
+"""Pillar 4: executable proofs of the project invariants (INV1-INV36)."""
 from __future__ import annotations
 import ast, contextlib, functools, hashlib, io, inspect, itertools, json, os, random, struct, subprocess, sys, tempfile, time, unittest, zipfile
 from pathlib import Path
@@ -6,10 +6,11 @@ from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from fixture import ROOT, modops
+from fixture import ROOT, FakeMO2, FakeRenewal, modops, put
 import modops_audit as audit, modops_autodebug as ad, modops_hostlock as hl, modops_lod as lod, modops_nexus_api as nx, modops_size as size
 import modops_sort as sort, modops_stability as st, modops_translate as tr, modops_vfs_engine as vfs
-import test_property_bug_regressions as _p, test_smoke_translate as ts
+import modops_build_pipeline as bp, modops_conflict_patch as cp, modops_faceforward as ff, modops_requirements as rq, modops_sources as src, modops_tool_engine as te
+import test_m5b_optimize_and_doctor as _os, test_p3_order_faces_textures as pf, test_property_bug_regressions as _p, test_smoke_translate as ts
 from _helpers import group, plugin_bytes, record, sub, z
 
 TOOLS = ROOT / "tools"
@@ -644,6 +645,190 @@ class INV26Npc7ScandirEquivalenceAndTriHeaderSoundness(unittest.TestCase):
                 ctx = SimpleNamespace(profile_dir=root / "p", mo2=root, game=None)
                 want, got = any((w := audit.winning_file(ctx, vfs.ordered_mods(ctx.profile_dir), n)) and w[1].read_bytes() == bad for n in active), audit.holistic_qa(ctx)["dimensions"]["characters"].get("warnings") or ()
                 with self.subTest(seed=SEED, i=i, verts=verts): self.assertEqual((want, verts > 2000), ("PLAYER_NPC_OVERRIDE" in got, "ORPHAN_HPH_ASSET" in got))
+
+class INV27ToolRegistryDAGPinAndHostBoundarySoundness(unittest.TestCase):
+    def test_dag_merge_pins_and_host_boundaries(self):
+        r, reg = random.Random(f"{SEED}:INV27"), te.load_tool_registry()
+        self.assertTrue(all(te._pin(e)[1] and all(len(s) == 64 for s in te._pin(e)[1]) for e in reg.values() if e["enabled"]))
+        for i in range(120):
+            new = {n: {"enabled": r.random() < .8, "dag": {"tags": ["plugin"], "after": r.sample(["loot", "texgen"], r.randint(0, 2)), "before": r.sample(["bsa_pack", "shader_prewarm"], r.randint(0, 2))}} for n in (f"x{k}" for k in range(r.randint(1, 6)))}
+            for a, b in zip(on := [n for n in new if new[n]["enabled"]], on[1:]): new[b]["dag"]["after"].append(a)
+            pos = dict(zip(out := bp.merge_registry_stages(bp.STAGES, new), itertools.count()))
+            with self.subTest(seed=SEED, i=i):
+                self.assertEqual(set(bp.STAGES) | set(on), set(out))
+                self.assertTrue(all(pos[d] < pos[s] for s, (deps, _t) in out.items() for d in deps) and all(pos[n] < pos[b] for n in on for b in new[n]["dag"]["before"]))
+                self.assertEqual([out] * 2, [bp.merge_registry_stages(out, {}), bp.merge_registry_stages(bp.STAGES, new)])
+                if on: self.assertRaises(ValueError, bp.merge_registry_stages, out, new)  # a second merge never duplicates a stage
+                if len(on) > 1: self.assertRaisesRegex(ValueError, "cycle", bp.merge_registry_stages, bp.STAGES, {**new, on[0]: {"enabled": True, "dag": {"tags": ["plugin"], "after": [on[-1]]}}})
+        def ok(**e):
+            try: return bool(te.validate_tool_entry("t", {"label": "T", "enabled": False, "source": {"kind": "nexus", "modid": 1}, **e}))
+            except ValueError: return False
+        direct, repo = lambda host, sha="0" * 64: ok(source={"kind": "direct", "url": f"https://{host}/a.zip", "sha256": sha}), lambda name: ok(source={"kind": "github", "repo": name})
+        runs = lambda mod: ok(exe="t.exe", pin={"label": "x", "version": "1", "source": "s", "sha256": {}}, run={"argv": ["-x"], "output_mod": mod})
+        for check, good, bad in ((direct, ("example.com", "nexus-cdn.com.evil.org"), ("nexus-cdn.com", "cf-files.nexus-cdn.com", "a.nexus-cdn.com.", "www.nexusmods.com")),
+                                 (runs, ("Tool Output", "Console", "COM10"), ("NUL", "con", "Aux.txt", "COM1", "lpt9 .x", "..", "a/b")), (repo, ("a/b.c", "a/.github"), ("a/..", "a/.", "../b", "a/../b"))):
+            for value in good + bad: self.assertIs(value in good, check(value), value)
+        self.assertFalse(direct("example.com", "0" * 63) or ok(enabled=True))  # enabled needs a pin
+class INV28InstalledModRegistryFileIdDisambiguation(unittest.TestCase):
+    def test_modid_and_fileid_pick_one_folder_in_any_order(self):
+        r = random.Random(f"{SEED}:INV28")
+        for i in range(200):
+            rows = [{"folder": f"F{m}_{f}", "modid": m, "fileid": f, "enabled": r.random() < .5} for m in r.sample(range(1, 50), 3) for f in r.sample(range(1, 90), r.randint(1, 4))]
+            want, shuffled = r.choice(rows), r.sample(rows, len(rows))
+            with self.subTest(seed=SEED, i=i): self.assertEqual({want["folder"]}, {rq.match_installed_mod({"mods": m}, modid=want["modid"], fileid=f)["folder"] for m in (rows, shuffled) for f in (want["fileid"], str(want["fileid"]))})
+class _RenewalProof(FakeRenewal):
+    CAND = {"id": "nx-9", "name": "NewMod", "modid": 9, "fileid": 90, "quality_tier": 3, "pin_verified": True, "save_safe": True, "plugins": ["NewMod.esp"], "archive": "NewMod-1.0.zip"}
+    def spec(self): return {"slots": {"s": {"current": "old", "candidates": [{"id": "old", "name": "OldMod", "catalogue_name": "OldMod", "modid": 1111, "fileid": 2222, "quality_tier": 1, "pin_verified": True, "plugins": ["OldMod.esp"]}, {**self.CAND, "sha256": self.sha}]}}}
+    def run_renewal(self, **kw):
+        with contextlib.redirect_stdout(io.StringIO()): return self.renew(self.spec(), stage_hooks=kw)["results"][0]
+    def world(self):
+        roots = [self.mo2 / "mods", self.mo2 / "overwrite", *(self.prof / n for n in size.SNAPSHOT_FILES), self.ctx.catalogue]
+        return {str(p): p.read_bytes() for root in roots for p in (root.rglob("*") if root.is_dir() else [root]) if p.is_file()}
+class INV29RenewalConservationCrossSlotUniquenessAndForeignDirGuard(_RenewalProof, unittest.TestCase):
+    def test_random_slots_never_share_a_mod(self):
+        r, ups = random.Random(f"{SEED}:INV29"), 0
+        ident = lambda c: {("id", c["id"]), ("m", c["modid"]), *([("r", c["repo"].casefold())] if c.get("repo") else [])}
+        for i in range(300):
+            pool = [{"id": f"c{k}", "modid": r.choice((k, 100 + k % 4)), "quality_tier": r.randint(1, 4), "pin_verified": r.random() < .9, "save_safe": True, **({"repo": r.choice(("O/R", "o/r", "A/B"))} if r.random() < .3 else {})} for k in range(12)]
+            slots = {f"s{k}": {"current": f"c{k}", "candidates": [pool[k], *r.sample(pool[4:] + [pool[(k + 1) % 4]], 4)]} for k in range(4)}
+            by, plan = {c["id"]: c for c in pool}, size.plan_slot_renewals(slots)
+            for name, row in ((n, w) for n, w in plan.items() if w["decision"] == "UPGRADE_REPLACE"):
+                ups, others = ups + 1, set().union(*(ident(by[s["current"]]) | (ident(by[plan[n]["id"]]) if plan[n]["decision"] == "UPGRADE_REPLACE" else set()) for n, s in slots.items() if n != name))
+                with self.subTest(seed=SEED, i=i, slot=name): self.assertEqual(set(), ident(by[row["id"]]) & others)
+        self.assertGreater(ups, 100)
+    def test_enabled_count_is_conserved_and_a_foreign_folder_is_refused(self):
+        enabled = lambda: ((self.prof / "modlist.txt").read_text(encoding="utf-8").count("+"), sum(e["enabled"] for e in modops.load_json(self.ctx.catalogue)["entries"]))
+        foreign, before, world, res = put(self.mo2 / "mods/NewMod/mine.txt", b"owner"), enabled(), self.world(), self.run_renewal()
+        self.assertEqual(("QUARANTINED", True, world), (res["status"], "FOREIGN_MOD_DIR_COLLISION" in res["reason"], self.world()))
+        foreign.unlink(), foreign.parent.rmdir()
+        self.assertEqual(("PROMOTED", before), (self.run_renewal()["status"], enabled()))
+        self.assertEqual({"+NewMod", "-OldMod"}, set((self.prof / "modlist.txt").read_text(encoding="utf-8").split()))
+class INV30HardwareResolutionMonotonicityAndSeparatorInvariance(unittest.TestCase):
+    def test_every_separator_ceiling_and_incumbent(self):
+        name = lambda k, a, b: f"Rocks{a}{k}K{b}Parallax" if k else "Rocks Parallax"
+        for (tier, cap), new, old, a, b in itertools.product((("1K", 1), ("2K", 2), ("4K", 8)), (0, 1, 2, 4, 8), (0, 1, 2, 4, 8), "_- (", "_- )"):
+            with self.subTest(tier=tier, new=new, old=old, a=a, b=b): self.assertIs((not new or new <= cap) and not (old <= cap and 0 < new < old), size.res_fits(tier, name(old, b, a), name(new, a, b)))
+        for a, b, tier in itertools.product("_- ", "_- ", ("1K", "2K")):
+            for rows in itertools.permutations({"fileId": k, "name": name(k, a, b), "version": "1", "category": "MAIN"} for k in (4, 8)): self.assertEqual(4, src._pick_main(rows, tier)["fileId"], (a, b, tier))
+class INV31RenewalRollbackExactStateAndUniqueSnapshotIds(_RenewalProof, unittest.TestCase):
+    def test_every_failing_stage_restores_the_exact_bytes(self):
+        put(self.mo2 / "overwrite/keep/a.bin", b"\x00\xff"), put(self.prof / "plugins.txt", b"\xef\xbb\xbf*Skyrim.esm\r\n*OldMod.esp\r\n")
+        before, stages = self.world(), [s for s in size.STAGES if s != "R0"]
+        def boom(): raise OSError("disk full")
+        dirty = lambda: bool(put(self.prof / "modlist.txt", "+Broken\n") and put(self.mo2 / "overwrite/new.bin", b"n") and (self.mo2 / "overwrite/keep/a.bin").unlink())  # damages the live profile, then fails
+        for i, (stage, hook) in enumerate(itertools.product(stages, (boom, dirty)), 1):
+            res = self.run_renewal(**{stage: hook})  # a failing R8 also undoes the R7 promotion
+            with self.subTest(stage=stage, i=i): self.assertEqual(("QUARANTINED", False, before, i), (res["status"], "SNAPSHOT" in res["reason"], self.world(), len([p for p in (self.base / "snaps").iterdir() if not p.name.startswith(".")])))
+        self.assertEqual("PROMOTED", self.run_renewal()["status"])
+class INV32SnapshotIntegrityTamperRefusal(FakeMO2, unittest.TestCase):
+    def test_one_changed_or_injected_file_restores_nothing(self):
+        r = random.Random(f"{SEED}:INV32")
+        self.profile_files(modlist="+A\n", plugins="*A.esp\n"), put(self.ctx.profile_dir / "saves/s.ess", b"save"), put(self.mo2 / "mods/A/a/x.bin", b"good"), put(self.ini / "Skyrim.ini", "[General]\n")
+        live = lambda: {str(p): p.read_bytes() for root in (self.ctx.profile_dir, self.mo2 / "mods", self.ini) for p in root.rglob("*") if p.is_file()}
+        with contextlib.redirect_stdout(io.StringIO()):
+            snap, good = modops.snapshot(self.ctx, mods=["A"]), live()
+            for path in good: Path(path).write_bytes(b"live")
+            changed, files = live(), [p for p in (snap / "payload").rglob("*") if p.is_file()]
+            for victim in files:
+                at = r.randrange(len(raw := victim.read_bytes()))
+                victim.write_bytes(raw[:at] + bytes([raw[at] ^ 1 << r.randrange(8)]) + raw[at + 1:])
+                with self.subTest(victim=victim.name): self.assertRaises(modops.ModopsError, modops.restore, snap), self.assertEqual(changed, live())
+                victim.write_bytes(raw)
+            for extra in (put(p / "injected.esp") for p in {p.parent for p in files} - {snap / "payload"}):
+                with self.subTest(extra=extra): self.assertRaises(modops.ModopsError, modops.restore, snap), self.assertEqual(changed, live()), extra.unlink()
+            modops.restore(snap)
+        self.assertEqual(good, live())
+class INV33ZeroGeneratorPlayer0x7NonMutation(ts._ProfileBase, unittest.TestCase):
+    PEER = ("skyrim.esm", 0x800, b"NPC_")  # the positive control beside the player
+    def test_cht_fill_and_conflict_patch_emit_the_peer_never_the_player(self):
+        npc = lambda fid, name, extra=(): record("NPC_", fid, [sub("EDID", z(f"N{fid}")), sub("VMAD", _vmad_obj(0x14)), sub("FULL", z(name)), *extra])
+        plug = lambda name, *extra, masters=("Skyrim.esm",): plugin_bytes([group("NPC_", b"".join(npc(f, name, extra) for f in (7, 0x800)))], masters=masters)
+        for name, data in (("Skyrim.esm", plug("Prisoner", masters=())), ("A.esp", plug("Iron Man", sub("SNAM", struct.pack("<II", 0x900, 1)))), ("B.esp", plug("Prisoner"))): self.mod(name[:-4], {name: data})
+        visible = {n.casefold(): {"name": n, "path": self.mo2 / "mods" / n[:-4] / n} for n in ("Skyrim.esm", "A.esp", "B.esp")}
+        fix = lambda fid: {"id": f"f{fid}", "plugin": "Skyrim.esm", "type": "NPC_", "object_id": fid, "script": "S", "properties": [{"name": "P", "target": {"plugin": "Skyrim.esm", "object_id": 0x800, "type": "NPC_", "edid": "N2048"}}]}
+        got = cp.run(order := [v["name"] for v in visible.values()], visible, set(), lambda _k: frozenset({"Names", "Actors.Factions.Add"}), vmad_fixes=[fix(7), fix(0x800)])
+        self.assertEqual(([self.PEER], [self.PEER], True), ([p["rk"] for p in got["analysis"]["plans"]], [i["rk"] for k, i in got["items"] if k == "rec"], "VMAD_FIX VMAD_FIX_PLAYER_REFUSED" in {s["reason"] for s in got["skipped"]}))
+        self.profile(["B", "A", "Skyrim"], order)
+        res = tr.build_cht_fill(self.ctx, {"Prisoner": "囚犯", "Iron Man": "鐵人"}, self.base / "out" / tr.FILL_NAME)
+        self.assertEqual({self.PEER}, set().union(*(cp.scan_plugin(f["path"], Path(f["path"]).name)["recs"] for f in res["files"])))
+    def test_face_forward_repairs_the_peer_never_the_player(self):
+        broken, key = (t := _face(self)).subs([0x01000800]), ("skyrim.esm", "00000800")
+        for name in ("Patch", "Fill"): pf.write_plugin(t.mods / name / f"{name}.esp", ["Skyrim.esm", "Gone.esp"], {b"NPC_": {7: broken, pf.NPC: broken}})
+        self.assertEqual([key], [row[0] for row in ff.detect(ff._load_order(t.load_order()))])
+        self.assertEqual((["skyrim.esm:00000800"], {key}), (ff.run(t.load_order(), t.base, t.state)["npcs"], set(ff.chk.npc_records(t.mods / ff.MOD / ff.PLUGIN))))
+def _face(case):  # the P3 face-forward world: broken heads whose FaceGen source is Skyrim.esm
+    t = pf.FaceForwardTests("load_order")
+    t.setUp(), case.addCleanup(t.doCleanups)
+    return t
+class INV34FaceForwardBijectiveRemap253CapAndUnicodeMasters(unittest.TestCase):
+    def test_remap_is_a_bijection_and_masters_encode(self):
+        r = random.Random(f"{SEED}:INV34")
+        for i in range(100):
+            used, pos = set(r.sample(pool := [f"m{k}.esp" for k in range(300)], r.randint(1, 253))), {n: k for k, n in enumerate(r.sample(pool, 300))}
+            masters, fid = ff.compact_masters(used, pos)
+            keys = {(r.choice(masters), r.randrange(1, 1 << 24)) for _ in range(60)}
+            with self.subTest(seed=SEED, i=i): self.assertEqual((sorted(used, key=pos.get), keys), (masters, {(masters[v >> 24], v & 0xFFFFFF) for v in map(fid, keys)}))
+        for name, raw in (("中文臉.esp", "中文臉.esp".encode()), ("é.esp", b"\xe9.esp"), ("A.esp", b"A.esp")): self.assertEqual(raw + b"\0", cp.encode_master(name))
+    def test_build_stops_at_253_masters_and_keeps_every_reference(self):
+        t, npcs, face = _face(self), (0x800, 0x801, 0x802), "中文臉.esp".encode().decode("cp1252")  # how read_tes4 returns a UTF-8 master name
+        t.skyrim = {n: pf.npc() for n in npcs}
+        t.write_game(), pf.make_bsa(t.game / "Skyrim - Meshes0.bsa", [f("skyrim.esm", n) for n in npcs for f in (pf.facegeom, pf.tint)])
+        t.order, t.names, ghosts = ["P0", "P1", "P2"], ["Skyrim.esm", "P0.esp", "P1.esp", "P2.esp"], {}
+        for k, (n, count) in enumerate(zip(npcs, (150, 150, 60))):
+            ghosts[n] = [f"g{k}.esp", face, *(f"g{k}_{j}.esp" for j in range(count - 2))]  # PNAM points at the ASCII master
+            pf.write_plugin(t.mods / f"P{k}/P{k}.esp", ["Skyrim.esm", *(g.encode("cp1252").decode("latin-1") for g in ghosts[n])], {b"NPC_": {n: t.subs([0x01000999], [(b"SPLO", pf.u32((j + 1) << 24 | 0xA00 + j)) for j in range(count)])}})
+        res, out = ff.run(t.load_order(), t.base, t.state), t.mods / ff.MOD / ff.PLUGIN
+        self.assertEqual(("GENERATED", ["skyrim.esm:00000800", "skyrim.esm:00000802"], [("skyrim.esm:00000801", "MORE_THAN_253_MASTERS")]), (res["status"], res["npcs"], [tuple(u) for u in res["unfixed"]]))
+        self.assertTrue(len(masters := ff._header(out)[0]) == len(set(masters)) <= 253 and "中文臉.esp".encode() + b"\0" in out.read_bytes())
+        for n in (0x800, 0x802):
+            _head, subs, names = ff._raw_npcs(out, {key := ("skyrim.esm", f"{n:08x}")})[key]
+            self.assertEqual([(g, 0xA00 + j) for j, g in enumerate(ghosts[n])], [(names[v >> 24], v & 0xFFFFFF) for tag, p in subs if tag == b"SPLO" for v in struct.unpack("<I", p)])
+class INV35UniversalTuneBoundsAndOSRestoreIdempotence(FakeMO2, unittest.TestCase):
+    def test_framerates_stay_ordered_and_below_refresh(self):
+        self.profile_files(modlist="+Core\n")
+        put(self.mo2 / "mods/Core/SKSE/Plugins/EngineFixes.toml", "[Patches]\n"), put(self.mo2 / "mods/Core/SKSE/Plugins/SSEDisplayTweaks.ini", "[Render]\n"), put(self.mo2 / "mods/Core/SKSE/Plugins/CommunityShaders.dll")
+        r = random.Random(f"{SEED}:INV35")
+        for hz, vrr in itertools.product(sorted({24, 30, 48, 60, 144, 199, 200, 240, 360, *r.sample(range(24, 361), 12)}), (True, False, None)):
+            fps, gpu, vram = r.choice((None, 30, 90, 500)), r.choice((None, "NVIDIA GeForce RTX 5090", "AMD Radeon RX 7900 XTX", "Intel(R) UHD Graphics")), r.choice((None, 6, 8, 12, 24, 32))
+            put(self.ctx.profile_dir / "modops-hardware-report.json", json.dumps({"gpu": {"vram_bytes": vram and vram << 30}}))
+            res = st.tune(self.ctx, fps=fps, dry_run=True, hardware={"width": 1920, "height": 1080, "refresh_hz": hz, "vrr": vrr, "gpu": gpu})
+            val = {s["key"]: s["new"] for f in res["files"] for s in f["settings"]}
+            lo, hi, cap = (int(val[k]) for k in ("MinimumFramerate", "MaximumFramerate", "FramerateLimit"))
+            with self.subTest(seed=SEED, hz=hz, vrr=vrr, fps=fps, gpu=gpu, vram=vram):
+                self.assertTrue(0 < lo <= cap <= hz and lo <= hi <= hz, (lo, hi, cap))
+                if vram is None: self.assertEqual(("medium", True, False), (*(st._hw_preset(self.ctx)[k] for k in ("name", "fallback")), res["frame_generation"]))
+                if gpu is None or hz < 200: self.assertFalse(res["frame_generation"])
+    def test_os_apply_then_restore_is_the_identity(self):
+        r, exe = random.Random(f"{SEED}:INV35os"), r"C:\Games\Skyrim Special Edition\SkyrimSE.exe"
+        ctx, _ = SimpleNamespace(mo2=Path("E:/M"), profile_dir=self.base, game_exe=exe), put(self.base / "modops-hardware-report.json", json.dumps({"system": {"hardware_gpus": 2}}))
+        for i in range(40):
+            fake = _os.FakeOS()
+            fake.la, fake.d83, fake.active = r.randrange(4), r.randrange(2), r.choice(sorted(fake.schemes))
+            for _name, (hive, key, value, _rec) in _os.hw.OS_REGISTRY.items():
+                fake.reg.pop((hive, key, value), None)
+                if r.random() < .7: fake.reg[(hive, key, value)] = r.randrange(6)
+            if r.random() < .7: fake.reg[("HKCU", _os.hw.AUTOHDR_KEY, exe)] = r.choice(("AutoHDREnable=1;", "AppStatus=1;gpupreference=1;", "GpuPreference=2;", ""))
+            before, kw = fake.state(), {"include_mpo": r.random() < .5, "fix_autohdr": r.random() < .5, "reg_reader": fake.read, "cache_dirs": []}
+            with self.subTest(seed=SEED, i=i), mock.patch.object(_os.hw, "has_battery", return_value=r.random() < .5):
+                res = _os.hw.apply_os_optimization(ctx, dry_run=False, backup_dir=self.base, runner=fake.run, reg_writer=fake.write, **kw)
+                self.assertEqual([], _os.hw.apply_os_optimization(ctx, runner=fake.run, **kw)["steps"])  # a second apply plans nothing
+                for _ in range(2): _os.hw.restore_os_optimization(res["backup"], runner=fake.run, reg_writer=fake.write), self.assertEqual(before, fake.state())
+class INV36VersionWeakOrderAndUpdateEpistemicHonesty(FakeMO2, unittest.TestCase):
+    def test_strict_weak_order_and_zero_padding(self):
+        r, newer, core = random.Random(f"{SEED}:INV36"), modops.version_newer, lambda: ".".join(str(r.randrange(3)) for _ in range(r.randint(1, 4)))
+        vs = [r.choice(("", "v")) + core() + r.choice(("", "", "a", "g", "-rc1", "rc2", "-beta", "-beta.2", "-alpha")) for _ in range(60)]
+        same = lambda x, y: not newer(x, y) and not newer(y, x)
+        for a, b, c in (r.choices(vs, k=3) for _ in range(6000)):
+            if newer(a, a) or newer(a, b) and newer(b, a) or newer(a, b) and newer(b, c) and not newer(a, c) or same(a, b) and same(b, c) and not same(a, c): self.fail(f"not a strict weak order: {a} {b} {c}")
+        for v in (core() for _ in range(100)): self.assertTrue(v.count(".") == 3 or same(v, v + ".0") and newer(v, v + "-rc1") and newer(v + "g", v + "f") and newer(v + "f", v), v)
+    def test_an_unknown_check_is_never_up_to_date_and_never_wipes(self):
+        self.args.include_tools, path = self.catalog([]) is None, self.mo2 / "modops/tool-updates.json"
+        for states in itertools.product(("unknown", "same", "newer"), repeat=3):
+            modops.write_json(path, {"updates": [{"name": f"T{i}"} for i in range(3)]})
+            rows = [{"name": f"T{i}", "source": "tool", "repo": f"o/t{i}", "installed": "1", "available": {"same": "1", "newer": "2"}.get(s, s), "update": s == "newer"} for i, s in enumerate(states)]
+            with self.subTest(states=states), mock.patch.object(modops, "detect_updates", return_value=rows), contextlib.redirect_stdout(io.StringIO()) as out: modops.run_update(self.args)
+            text, kept = out.getvalue(), {u["name"] for u in modops.load_json(path)["updates"]}
+            self.assertEqual(("unknown" in states, set(states) == {"same"}, {f"T{i}" for i, s in enumerate(states) if s != "same"}), ("UNVERIFIED (unknown)" in text, "up to date" in text, kept), states)
 
 if __name__ == "__main__":
     unittest.main()

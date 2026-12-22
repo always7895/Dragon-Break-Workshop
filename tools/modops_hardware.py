@@ -9,13 +9,14 @@ HARDWARE_SCHEMA, GIB = "modops.hardware-report.v2", 2**30
 # DXGI_ADAPTER_FLAG3_SOFTWARE is 0x2 (0x4 is ACG_COMPATIBLE and is set on real GPUs).
 SOFTWARE_VENDOR, FLAG3_SOFTWARE, HDR10_COLOR_SPACE, HIGH_PERFORMANCE = 0x1414, 0x2, 12, 2
 VENDORS = {0x10DE: "nvidia", 0x1002: "amd", 0x8086: "intel"}
-UPSCALE = {"nvidia": (3, "dlss_g"), "amd": (2, "fsr_fg"), "intel": (1, "xess_fg"), "generic": (0, "none")}
+UPSCALE = {"nvidia": (3, "dlss_g"), "amd": (2, "fsr_fg"), "intel": (2, "fsr_fg"), "generic": (0, "none")}  # CS 2.0.6: 2 FSR, 3 DLSS, no XeSS
 FG_MIN_HZ, LOW_VRAM_GIB, INTEL_FG_MIN_GIB, RTX_MIN_DEVICE = 200, 8, 6, 0x1E00
 TUNE_FG_MIN_HZ = FG_MIN_HZ  # one FG threshold: the upscaler plan and modops_stability.tune() agree
 # VRR frame cap: FG caps output frames at half refresh with headroom; FG off keeps 3 fps under refresh (5 at 200 Hz and up).
 def vrr_frame_cap(refresh, fg): return max(1, refresh // 2 - 3 if fg else refresh - (5 if refresh >= 200 else 3))
 # DLSS Frame Generation needs Ada (AD10x from 0x2680) or Blackwell; Turing/Ampere RTX use FSR FG instead.
 ADA_MIN_DEVICE = 0x2680
+FG_GPU_RE = re.compile(r"\bRTX [4-9]0[5-9]0\b|\b(?:Ada|Blackwell|Arc)\b|\bRadeon(?:\(TM\))? (?:RX|PRO)\b", re.I)
 # Turing-era NVIDIA dies without RT cores (GTX 16xx and MX/T-series): TU117 and TU116 device-id blocks.
 NON_RT_RANGES = ((0x1F80, 0x1FFF), (0x2180, 0x21FF))
 D3D12_RAYTRACING_TIER_1_0 = 10
@@ -50,6 +51,26 @@ def _guid(text): return GUID((ctypes.c_ubyte * 16).from_buffer_copy(uuid.UUID(te
 def _com(ptr, slot, *argtypes):
     vtbl = ctypes.cast(ptr, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
     return ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, *argtypes)(vtbl[slot])
+def vram_gib(size): return round(size / GIB)  # DXGI reports 7.75 GiB on an 8 GB card
+def memory_status():
+    ms = MEMORY_STATUS(length=ctypes.sizeof(MEMORY_STATUS))
+    return ms if _api("kernel32", "GlobalMemoryStatusEx", w.BOOL, ctypes.POINTER(MEMORY_STATUS))(ctypes.byref(ms)) else None
+def has_battery():  # BatteryFlag 128: none; 255 (unknown) counts
+    try: return bool(_api("kernel32", "GetSystemPowerStatus", w.BOOL, ctypes.c_void_p)(s := (w.DWORD * 3)())) and s[0] >> 8 & 0xFF != 128
+    except (AttributeError, OSError): return False
+def nvapi_vrr():
+    """VRR possible and requested on the primary display; None: unknown (AMD/Intel, asleep)."""
+    def call(fid, *args):
+        fn = query(fid)
+        return ctypes.CFUNCTYPE(ctypes.c_int, *map(type, args))(fn)(*args) if fn else -1
+    try:
+        query = ctypes.CDLL("nvapi64.dll").nvapi_QueryInterface
+        query.restype, query.argtypes = ctypes.c_void_p, [w.UINT]
+        display, info = w.UINT(), (w.UINT * 6)(24 | 1 << 16)  # NV_GET_VRR_INFO_VER1
+        # Initialize, DISP_GetGDIPrimaryDisplayId, Disp_GetVRRInfo
+        if call(0x0150E828) or call(0x1E9D8A31, ctypes.pointer(display)) or call(0xDF8FDA57, display, ctypes.pointer(info)): return None
+    except (AttributeError, OSError, TypeError, ValueError): return None
+    return info[1] & 6 == 6
 def _release(ptr):
     if ptr: _com(ptr, 2)(ptr)
 def _api(dll, name, restype, *argtypes):
@@ -92,15 +113,13 @@ class DxgiDisplayBackend:
                         if _com(o6, 27, ctypes.POINTER(OUTPUT_DESC1))(o6, ctypes.byref(d)) >= 0 and d.attached: outs.append((luid, d))
                 finally: _release(o6), _release(o)
         if not outs: return {}
-        luid, d = pick_output(outs, adapter_luid)
+        luid, d = pick_output(outs, None)  # the Windows primary, like tune()
         row = ccd_row(_ccd(), luid, d.name)
         hz, white = row[0], row[1]
         pw, ph = row[2:4] if len(row) >= 4 else (0, 0)
         return {"width": pw or (d.rect.right - d.rect.left), "height": ph or (d.rect.bottom - d.rect.top), "refresh_hz": hz, "color_space": d.color_space,
                 "max_luminance": round(d.max_lum, 1), "sdr_white_raw": white, "device": d.name}
-    def system_memory_bytes(self):
-        ms = MEMORY_STATUS(length=ctypes.sizeof(MEMORY_STATUS))
-        return ms.total_phys if _api("kernel32", "GlobalMemoryStatusEx", w.BOOL, ctypes.POINTER(MEMORY_STATUS))(ctypes.byref(ms)) else 0
+    def system_memory_bytes(self): return getattr(memory_status(), "total_phys", 0)
     def storage_is_hdd(self, path):
         drive = os.path.splitdrive(os.path.abspath(path))[0]
         create = _api("kernel32", "CreateFileW", w.HANDLE, w.LPCWSTR, w.DWORD, w.DWORD, ctypes.c_void_p, w.DWORD, w.DWORD, w.HANDLE)
@@ -183,7 +202,7 @@ def select_primary_gpu(adapters, *, proxy_report=None):
     a = max(hw, key=lambda a: (a["vram_bytes"], a["vendor_id"], a["device_id"], tuple(a.get("luid") or ())))
     vendor = VENDORS.get(a["vendor_id"], "generic")
     rtx = vendor == "nvidia" and has_rt_cores(a)
-    family = vendor if rtx or vendor == "amd" or vendor == "intel" and a["vram_bytes"] >= INTEL_FG_MIN_GIB * GIB else "generic"
+    family = vendor if rtx or vendor == "amd" or vendor == "intel" and vram_gib(a["vram_bytes"]) >= INTEL_FG_MIN_GIB else "generic"
     conflict = bool(proxy_report and proxy_report.get("status") == "FAIL")
     method, fg = UPSCALE[family]
     if family == "nvidia" and a["device_id"] < ADA_MIN_DEVICE: fg = "fsr_fg"
@@ -202,18 +221,18 @@ def probe_hdr_display(adapter_luid=None, *, backend=None):
             "sdr_white_nits": round(white / 1000.0 * 80.0, 1) if white else (203.0 if hdr else 80.0),
             "peak_nits": (raw.get("max_luminance") or 1000.0) if hdr else 80.0}
 def recommend_tiers(gpu_info, display_info, ram_bytes, nvme_free_bytes, *, scale_cfg, storage_hdd=None):
-    tiers, vram = scale_cfg["texture_tiers"], gpu_info["vram_bytes"]
+    tiers, vram = scale_cfg["texture_tiers"], vram_gib(gpu_info["vram_bytes"])
     height, pixels = display_info.get("height") or 0, (display_info.get("width") or 0) * (display_info.get("height") or 0)
-    tall = lambda t: height >= tiers[t].get("min_display_height", 0) or t == "4K" and pixels >= UW_4K_PIXELS and vram >= UW_4K_VRAM_GIB * GIB
-    fits = lambda t: vram >= tiers[t]["min_vram_gib"] * GIB and tall(t)
+    tall = lambda t: height >= tiers[t].get("min_display_height", 0) or t == "4K" and pixels >= UW_4K_PIXELS and vram >= UW_4K_VRAM_GIB
+    fits = lambda t: vram >= tiers[t]["min_vram_gib"] and tall(t)
     texture = "4K" if fits("4K") else "2K" if fits("2K") else "1K"
-    size = next((s for s, ram, v, disk in SIZE_RULES if ram_bytes >= ram * GIB and vram >= v * GIB and nvme_free_bytes >= disk * GIB), "smoke")
-    caps = [r for r, hit in (("RAM_16GIB_OR_LESS", ram_bytes <= 16 * GIB), ("HDD_STORAGE", storage_hdd is True), ("VRAM_BELOW_8GIB", vram < LOW_VRAM_GIB * GIB), ("VRAM_BELOW_6GIB", vram < 6 * GIB)) if hit]
-    return {"size_tier": size, "texture_tier": texture, "needs_low_vram_pass": texture == "1K" and vram <= scale_cfg.get("low_vram_gib", LOW_VRAM_GIB) * GIB,
+    size = next((s for s, ram, v, disk in SIZE_RULES if ram_bytes >= ram * GIB and vram >= v and nvme_free_bytes >= disk * GIB), "smoke")
+    caps = [r for r, hit in (("RAM_16GIB_OR_LESS", ram_bytes <= 16 * GIB), ("HDD_STORAGE", storage_hdd is True), ("VRAM_BELOW_8GIB", vram < LOW_VRAM_GIB), ("VRAM_BELOW_6GIB", vram < 6)) if hit]
+    return {"size_tier": size, "texture_tier": texture, "needs_low_vram_pass": texture == "1K" and vram <= scale_cfg.get("low_vram_gib", LOW_VRAM_GIB),
             "recommended_max_tier": min((TIER_CAPS[r] for r in caps), default=None), "tier_caps": caps}
 def build_hardware_report(ctx, *, backend=None, write=True):
     backend = backend or DxgiDisplayBackend()
-    gpu = select_primary_gpu(probe_dxgi_adapters(backend=backend), proxy_report=getattr(ctx, "proxy_report", None))
+    gpu = select_primary_gpu(adapters := probe_dxgi_adapters(backend=backend), proxy_report=getattr(ctx, "proxy_report", None))
     display = probe_hdr_display(gpu["luid"], backend=backend)
     scale = json.loads(Path(ctx.catalogue).read_text(encoding="utf-8"))["scale"]
     disk = getattr(ctx, "mo2", None) or getattr(ctx, "profile_dir", None) or ctx.game  # mods live on the MO2 drive, not the game's
@@ -223,7 +242,7 @@ def build_hardware_report(ctx, *, backend=None, write=True):
     keep = ("vendor", "vendor_id", "device_id", "description", "vram_bytes", "driver_version", "luid", "upscale_method", "fg_family", "fg_supported", "proxy_conflict")
     gpu = {k: gpu.get(k) for k in keep}
     report = {"schema": HARDWARE_SCHEMA, "fingerprint": hashlib.sha256(json.dumps([gpu, display], sort_keys=True).encode()).hexdigest(), "gpu": gpu,
-              "display": display, "system": {"ram_bytes": ram, "nvme_free_bytes": free, "storage_hdd": hdd},
+              "display": display, "system": {"ram_bytes": ram, "nvme_free_bytes": free, "storage_hdd": hdd, "hardware_gpus": sum(a["vendor_id"] in VENDORS for a in adapters)},
               "recommendations": recommend_tiers(gpu, display, ram, free, scale_cfg=scale, storage_hdd=hdd),
               "auto_hdr": auto_hdr_policy(display, cs_hdr=bool(getattr(ctx, "cs_hdr", False)), autohdr=autohdr)}
     pages = read_json_or(Path(__file__).resolve().parents[1] / "config" / "bootstrap-lock.json", {}).get("driver_pages") or {}
@@ -263,8 +282,10 @@ def _autohdr_writable(hive, key, name):
             and _AUTOHDR_EXE_RE.fullmatch(name) is not None
             and not any(seg in (".", "..") for seg in name.split("\\")))
 def _sz_ok(v): return v is None or isinstance(v, str) and len(v) <= 512 and "\x00" not in v
-def _autohdr_off_value(prev):
-    return ";".join([t for t in (prev or "").split(";") if t.strip() and not t.strip().casefold().startswith("autohdrenable=")] + ["AutoHDREnable=0", ""])
+def _merge_tokens(prev, new):
+    keep = [t for t in (prev or "").split(";") if t.strip() and t.partition("=")[0].strip().casefold() not in map(str.casefold, new)]
+    return ";".join([*keep, *(f"{k}={v}" for k, v in new.items()), ""])
+def _autohdr_off_value(prev): return _merge_tokens(prev, {"AutoHDREnable": 0})
 def _reg_write(hive, key, name, value):
     import winreg
     sz = _autohdr_writable(hive, key, name) and _sz_ok(value)  # any prior string: restore writes it back
@@ -328,6 +349,7 @@ def audit_os_optimization(ctx=None, *, runner=None, reg_reader=None, cache_dirs=
     m = re.search(_GUID, text.lower()) if rc == 0 else None
     cur, schemes = m and m.group(), (_out(run, ["powercfg", "/list"])[1] or "").lower()
     checks["power_plan"] = {**_row(cur, ULTIMATE_PLAN, cur in (ULTIMATE_PLAN, MODOPS_ULTIMATE) or cur == HIGH_PLAN and ULTIMATE_PLAN not in schemes and MODOPS_ULTIMATE not in schemes), "ultimate_upgrade_available": cur not in (ULTIMATE_PLAN, MODOPS_ULTIMATE), "modops_scheme_present": MODOPS_ULTIMATE in schemes}
+    if checks["power_plan"]["status"] == "CHANGE" and has_battery(): checks["power_plan"].update(status="ADVISORY", note="laptop: pick High or Ultimate Performance when plugged in")
     for name, (hive, key, value, rec) in OS_REGISTRY.items():
         rec = MPO_OFF if name == "mpo" and include_mpo else rec
         try: cur = reg(hive, key, value)
@@ -341,20 +363,22 @@ def audit_os_optimization(ctx=None, *, runner=None, reg_reader=None, cache_dirs=
     except OSError as exc: checks["audio"] = {"status": "UNKNOWN", "current": None, "recommended": f"<= {AUDIO_MAX_HZ} Hz", "detail": str(exc)[:200]}
     if (exe := getattr(ctx, "game_exe", None) or (getattr(ctx, "game", None) and Path(ctx.game, "SkyrimSE.exe"))):
         checks["auto_hdr"] = _auto_hdr_row(ctx, exe, reg)
+        if ((_saved_report(ctx).get("system") or {}).get("hardware_gpus") or 0) > 1:
+            checks["gpu_preference"] = _row(cur := _num(r"(?i)(?:^|;)\s*GpuPreference=(\d+)", checks["auto_hdr"]["value"]) or 0, 2, cur == 2)
     summary = dict(Counter(c.get("status") for c in checks.values()))
     return {"schema": "modops.os-optimize.v1", "checks": checks, "summary": summary, "changes_os": False}
+def _saved_report(ctx): return rep if isinstance(rep := read_json_or(Path(getattr(ctx, "profile_dir", None) or ".") / "modops-hardware-report.json", {}), dict) else {}
 def _auto_hdr_row(ctx, exe, reg):
     try: values = {n.casefold(): v for n in (str(exe), AUTOHDR_GLOBAL) if isinstance(v := reg("HKCU", AUTOHDR_KEY, n), str)}
     except OSError: values = {}
-    try: display = json.loads((Path(ctx.profile_dir) / "modops-hardware-report.json").read_text(encoding="utf-8"))["display"]
-    except (OSError, ValueError, KeyError, TypeError, AttributeError): display = None
+    display = _saved_report(ctx).get("display")
     # shortcut: no hardware report assumes HDR + CS HDR (SDR + Auto HDR sees CHANGE); run hardware --probe
     if (cs_hdr := getattr(ctx, "cs_hdr", None)) is None:  # what tune() wrote to SettingsUser.json; unknown means CS HDR
         try: cs_hdr = json.loads(__import__("modops_stability")._find_config(ctx, "SKSE/Plugins/CommunityShaders/SettingsUser.json").read_text(encoding="utf-8-sig"))["HDR Display"]["enableHDR"]
         except (OSError, ValueError, KeyError, TypeError, AttributeError): cs_hdr = True
     pol = auto_hdr_policy(display if isinstance(display, dict) else {"hdr_active": True}, cs_hdr=bool(cs_hdr), autohdr=(on := read_autohdr(exe, values=values)))
     status = {"CONFLICT": "CHANGE", "AUTOHDR_UNVERIFIED": "UNKNOWN"}.get(pol["status"], "OPTIMAL")
-    return {"current": on, "recommended": False, "status": status, "policy": pol["status"], "action": pol["action"], "exe": str(exe), "note": "Settings > Display > Graphics > SkyrimSE.exe > Auto HDR off"}
+    return {"current": on, "recommended": False, "status": status, "policy": pol["status"], "action": pol["action"], "exe": str(exe), "value": values.get(str(exe).casefold(), ""), "note": "Settings > Display > Graphics > SkyrimSE.exe > Auto HDR off"}
 def _os_steps(audit, ctx, include_mpo, fix_autohdr=False, reg=None):
     c, steps = audit["checks"], []
     if (la := c.get("ntfs_last_access", {})).get("status") == "CHANGE":
@@ -367,10 +391,12 @@ def _os_steps(audit, ctx, include_mpo, fix_autohdr=False, reg=None):
     for name, want in (("game_mode", 1), ("game_dvr", 0), *((("mpo", MPO_OFF),) if include_mpo else ())):
         hive, key, value, _ = OS_REGISTRY[name]
         if c[name]["status"] != "UNKNOWN" and c[name]["current"] != want: steps.append({"name": name, "kind": "reg", "hive": hive, "key": key, "value": value, "set": want, "previous": c[name]["current"]})
-    ah = c.get("auto_hdr", {}) if fix_autohdr else {}  # a non-string prior value is never planned
-    if ah.get("status") == "CHANGE" and _autohdr_writable("HKCU", AUTOHDR_KEY, exe := ah.get("exe")):
-        if _sz_ok(prev := (reg or _reg_read)("HKCU", AUTOHDR_KEY, exe)) and _sz_ok(new := _autohdr_off_value(prev)):
-            steps.append({"name": "auto_hdr", "kind": "reg", "hive": "HKCU", "key": AUTOHDR_KEY, "value": exe, "set": new, "previous": prev})
+    change = lambda n: c.get(n, {}).get("status") == "CHANGE"
+    tokens = {"AutoHDREnable": 0} if fix_autohdr and change("auto_hdr") else {}
+    if change("gpu_preference"): tokens["GpuPreference"] = 2
+    if tokens and _autohdr_writable("HKCU", AUTOHDR_KEY, exe := c["auto_hdr"].get("exe")):  # non-string prior: never planned
+        if _sz_ok(prev := (reg or _reg_read)("HKCU", AUTOHDR_KEY, exe)) and _sz_ok(new := _merge_tokens(prev, tokens)):
+            steps.append({"name": "auto_hdr" if "AutoHDREnable" in tokens else "gpu_preference", "kind": "reg", "hive": "HKCU", "key": AUTOHDR_KEY, "value": exe, "set": new, "previous": prev})
     return steps
 def _os_step(step, run, write, *, revert=False):
     try:
@@ -409,7 +435,7 @@ def _revert_step(s, run):
         cmds = [["powercfg", "/setactive", prev]] * (MODOPS_ULTIMATE in active) + [["powercfg", "/delete", MODOPS_ULTIMATE]] * made
     elif name in ("game_mode", "game_dvr", "mpo") and (s.get("hive"), s.get("key"), s.get("value")) == OS_REGISTRY[name][:3] and (prev is None or _dword(prev)):
         return {"name": name, "kind": "reg", "hive": s["hive"], "key": s["key"], "value": s["value"], "previous": prev}
-    elif name == "auto_hdr" and _autohdr_writable(s.get("hive"), s.get("key"), s.get("value")) and _sz_ok(prev):
+    elif name in ("auto_hdr", "gpu_preference") and _autohdr_writable(s.get("hive"), s.get("key"), s.get("value")) and _sz_ok(prev):
         return {"name": name, "kind": "reg", "hive": "HKCU", "key": AUTOHDR_KEY, "value": s["value"], "previous": prev}
     else: raise ValueError(f"invalid OS optimize backup step: {str(s)[:200]}")
     return {"name": name, "kind": "cmd", "revert": cmds}

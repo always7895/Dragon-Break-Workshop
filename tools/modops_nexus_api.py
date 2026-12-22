@@ -1,5 +1,5 @@
 """Nexus REST metadata gateway with in-memory credentials."""
-import configparser, contextlib, ctypes, ctypes.wintypes as w, datetime, email.utils, json, os, re, sys, time, urllib.error, urllib.parse, urllib.request
+import configparser, contextlib, ctypes, ctypes.wintypes as w, datetime, email.utils, functools, json, os, re, sys, time, urllib.error, urllib.parse, urllib.request
 from pathlib import Path
 API_HOST, GAME, TARGET, APP_VERSION = "api.nexusmods.com", "skyrimspecialedition", "ModOrganizer2_APIKEY", "1.10.0"
 MAX_KEYED_CALLS, DAILY_FLOOR, HOURLY_FLOOR, FAULT_LIMIT, FAULT_COOLDOWN, TIMEOUT, MAX_BODY = 60, 1000, 100, 3, 300, 15, 4 << 20
@@ -114,8 +114,8 @@ def _write_json(path, obj):
         with contextlib.suppress(OSError): tmp.unlink(missing_ok=True)
         raise
 class MetaCache:
-    def __init__(self, path, clock=time.time):
-        self.path, self.clock, self.rows = Path(path) if path else None, clock, {}
+    def __init__(self, path, clock=time.time, cap=5000):
+        self.path, self.clock, self.rows, self.cap = Path(path) if path else None, clock, {}, cap
         with contextlib.suppress(OSError, ValueError, KeyError, TypeError, AttributeError):
             if self.path and self.path.is_file() and isinstance(raw := json.loads(self.path.read_text(encoding="utf-8")).get("rows"), dict):
                 self.rows = {k: v for k, v in raw.items() if isinstance(v, list) and len(v) == 3 and all(isinstance(v[i], (int, float)) and not isinstance(v[i], bool) for i in (0, 1))}
@@ -124,8 +124,55 @@ class MetaCache:
     def get(self, key): return row[2] if (row := self.rows.get(key)) and self.clock() - row[0] < row[1] else None
     def put(self, key, ttl, value):
         self.rows[key] = [self.clock(), ttl, value]
-        for k in sorted(self.rows, key=lambda k: self.rows[k][0])[: max(0, len(self.rows) - 5000)]: del self.rows[k]
+        for k in sorted(self.rows, key=lambda k: self.rows[k][0])[: len(self.rows) - self.cap] if len(self.rows) > self.cap else (): del self.rows[k]
         self.save()
+GITHUB_ETAGS = None  # the update run's MetaCache while its GitHub checks run
+@functools.lru_cache(maxsize=1)
+def _gh_cli_token():
+    import modops_shared, shutil, subprocess
+    try: return str(modops_shared.run_hidden([gh, "auth", "token"], timeout=10).stdout).strip() if (gh := shutil.which("gh")) else ""
+    except (OSError, subprocess.SubprocessError): return ""
+def github_fetch(url, headers, fetch):  # the user's token (never logged) and a cached ETag; a rejected token falls back to an anonymous call
+    if not url.startswith("https://api.github.com/"): return fetch(headers)
+    import modops_net, types
+    token, cache, key, seen, kw = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN") or _gh_cli_token(), GITHUB_ETAGS, f"etag:{url}", [], {}
+    if cache:
+        opener = modops_net.build_opener(("api.github.com",), redirects=0)
+        kw["opener"] = types.SimpleNamespace(open=lambda *a, **k: seen.append(opener.open(*a, **k)) or seen[-1])
+        if row := cache.get(key): headers = {**headers, "If-None-Match": row[0]}
+    for auth in ({"Authorization": f"Bearer {token}"}, {}) if re.fullmatch(r"[!-~]+", token) else ({},):
+        try: value = fetch({**headers, **auth}, **kw)
+        except urllib.error.HTTPError as e:
+            if e.code == 304 and cache and row: return row[1]
+            if e.code != 401 or not auth: raise
+        else: break
+    if seen and (etag := seen[-1].headers.get("ETag")): cache.rows[key] = [cache.clock(), 2592000, [etag, value]]
+    return value
+def update_lookups(ctx, modids, repos, *, files, latest, query=None):
+    """(nexus, github) lookups for one update run. query: batch 35 mods per call into a one-hour disk cache; a Nexus outage stops every later call."""
+    global GITHUB_ETAGS
+    import concurrent.futures as cf, modops_sources
+    cache, down = MetaCache(Path(ctx.mo2) / "modops" / "update-meta-cache.json", cap=50000), []
+    before, need = dict(cache.rows), [m for m in dict.fromkeys(int(m) for m in modids if str(m).isdigit()) if cache.get(f"update:{m}") is None] if query else []
+    def nexus(mid, call=None):
+        if query and not call and (rows := cache.get(f"update:{mid}")) is not None: return rows
+        if down: raise down[0].with_traceback(None)
+        try: rows = call() if call else files(mid)
+        except Exception as e:
+            if re.search(r"(?i)rate limited|quota exhausted|unavailable|retries exhausted", str(e)): down.append(e)
+            raise
+        if query and not call: cache.put(f"update:{mid}", 3600, rows)
+        return rows
+    for i in range(0, len(need), 35):
+        with contextlib.suppress(Exception):  # an outage fills down; any other failed batch is asked again mod by mod
+            got = nexus(None, lambda: modops_sources._batch_mod_files(need[i:i + 35], query_fn=query, files_fn=None, calls=[0], cap=1))
+            cache.rows.update({f"update:{m}": [cache.clock(), 3600, rows] for m, rows in got.items() if rows})
+        if down: break
+    GITHUB_ETAGS = cache
+    with cf.ThreadPoolExecutor(max_workers=8) as pool: tags = {repo: pool.submit(latest, repo) for repo in dict.fromkeys(repos)}
+    GITHUB_ETAGS = None  # each future keeps its own error, so nothing raises before this line
+    if cache.rows != before: cache.save()
+    return nexus, lambda repo: tags[repo].result()
 def _cached(key, ttl, path, shape, *, secret, breaker, cache, transport=None):
     if (hit := cache.get(key)) is not None: return hit
     value = shape(_get(path, secret, breaker=breaker, transport=transport))

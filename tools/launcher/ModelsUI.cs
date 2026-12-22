@@ -211,7 +211,7 @@ namespace DragonBreak {
                 b.Append('\\', c == '"' ? slashes * 2 + 1 : slashes); slashes = 0; b.Append(c); }
             return b.Append('\\', slashes * 2).Append('"').ToString(); }
         internal static string CommandLine(IList<string> args) {
-            var b = new StringBuilder("-B tools/modops.py models");
+            var b = new StringBuilder("tools/modops.py models");
             foreach (string a in args) b.Append(' ').Append(Quote(a));
             return b.ToString(); }
 
@@ -227,7 +227,7 @@ namespace DragonBreak {
         internal static string Exec(string root, IList<string> args, int timeoutMs, out int code) {
             code = -1; string[] python = PythonFinder.Find(root);
             if (python == null) throw new InvalidOperationException("Python 3 was not found.");
-            var psi = new ProcessStartInfo(python[0], python[1] + CommandLine(args));
+            var psi = new ProcessStartInfo(python[0], python[1] + PythonCache.Flag + CommandLine(args));
             psi.WorkingDirectory = root; psi.UseShellExecute = false; psi.CreateNoWindow = true;
             psi.RedirectStandardOutput = true; psi.RedirectStandardError = true;
             psi.StandardOutputEncoding = Encoding.UTF8; psi.StandardErrorEncoding = Encoding.UTF8;
@@ -399,7 +399,7 @@ namespace DragonBreak {
                   string.Join(" ", BuildSetExecutableArgs("agy", "D:\\a b\\agy.exe")) ==
                   "--set-executable agy --executable D:\\a b\\agy.exe", "remove/set-executable");
             Check(Quote("a\"b\\") == "\"a\\\"b\\\\\"" && Quote("C:\\p q\\") == "\"C:\\p q\\\\\"", "argv quoting");
-            Check(CommandLine(BuildRemoveArgs("x")) == "-B tools/modops.py models \"--remove\" \"x\"", "command line");
+            Check(CommandLine(BuildRemoveArgs("x")) == "tools/modops.py models \"--remove\" \"x\"", "command line");
             Check(ModelIds(Parse("[\"a\",{\"id\":\"b\"}]")).Count == 2, "model id parsing");
             using (var dialog = new ModelsDialog(new LauncherSettings(), Environment.CurrentDirectory, "en"))
                 Check(dialog.Controls.Count > 0, "ModelsDialog constructor"); }

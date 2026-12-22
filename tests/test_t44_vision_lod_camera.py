@@ -6,16 +6,15 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_action_qa as _aq, test_t20_qa as _flow, test_t35_no_manual as _t35, test_t37_regress as _t37  # noqa: E402
+from fixture import XEDIT_NO_TERRAIN, put  # noqa: E402
 import modops_autogen as ag, modops_gui_run as gr, modops_models as models, modops_uiqa as ui, modops_vision as vision, modops_worldqa as wq  # noqa: E402
 
 class VisionResilienceTests(unittest.TestCase):
     def setUp(self):
         vision.reset_tripped_backends()
         self.addCleanup(vision.reset_tripped_backends)
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        self.img, self.choices = Path(self.temp.name) / "shot.png", {"a": "Choice A", "b": "Choice B"}
-        self.img.write_bytes(b"\x89PNG\r\n\x1a\n" + b"x" * 200)
+        self.root, self.choices = Path(self.enterContext(tempfile.TemporaryDirectory())), {"a": "Choice A", "b": "Choice B"}
+        self.img = put(self.root / "shot.png", b"\x89PNG\r\n\x1a\n" + b"x" * 200)
 
     def test_claude_stream_quota_circuit_breaker_and_low_conf_fallthrough(self):
         ndjson = b'{"type":"system","subtype":"init"}\n{"type":"assistant","message":{"content":[{"type":"text","text":"hi"}]}}\n{"type":"result","is_error":true,"result":"You\'ve hit your limit \xc2\xb7 resets 2pm (UTC)"}\n'
@@ -60,7 +59,7 @@ class VisionResilienceTests(unittest.TestCase):
         o_pick = vision.judge(self.img, "Q?", self.choices, "a", listing={"backends": [{"name": "agy", "status": "AVAILABLE", "models": avail}], "jobs": {"vision": [{"backend": "agy", "model": "gemini-3.8-flash-medium"}, {"backend": "none"}]}},
                               invoke=lambda b, m, *a: picked.append((b, m)) or {"ok": True, "answer": {"choice": "a", "confidence": 0.95, "reason": "ok"}})
         self.assertEqual(("PASS", [("agy", "gemini-4-hydrogen-medium")]), (o_pick["status"], picked))
-        prof = Path(self.temp.name) / "profile"
+        prof = self.root / "profile"
         stream_denied = "\n".join([json.dumps({"event": "init", "init": {"model": "gemini-3.8-flash-low"}}),
                                    *(json.dumps({"event": "step_update", "step_update": {"step_type": "tool", "tool_name": t, "state": "ERROR", "tool_info": {"error": {"type": "TOOL_ERROR", "message": f"permission check failed for {m}"}}}})
                                      for t, m in (("write_file", "write_file"), ("run_command", "command"))),
@@ -168,11 +167,8 @@ class LodAutogenT44Tests(unittest.TestCase):
         self.case.setUp()
         self.addCleanup(self.case.doCleanups)
 
-    def _xedit_no_terrain(self, ctx):
-        exe = Path(ctx.tools) / "xEdit/SSEEdit64.exe"
-        exe.parent.mkdir(parents=True, exist_ok=True)
-        exe.write_bytes(b"SSEEdit TfrmLODGen cbObjectsLOD cbTreesLOD")
-        return exe
+    def run_lod(self, hooks):
+        return ag.autogen_lod(self.case.ctx, self.case.SPEC, hooks, snapshot=self.case.snapshot, restore=self.case.restores.append, ensure_xedit=XEDIT_NO_TERRAIN, free_ram_gb=64)
 
     def test_xlodgen_capability_preservation_and_incomplete_chain(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -184,22 +180,23 @@ class LodAutogenT44Tests(unittest.TestCase):
         prebuilt, hooks, seen = self.case.add_mod("xLODGen Terrain Output - E113", files=["terrain/tamriel.btr"]), self.case.hooks_for_success(), {}
         inner = hooks.launch
         hooks.launch = lambda exe, args: seen.__setitem__(Path(exe).stem.lower(), (self.case.profile / "modlist.txt").read_text(encoding="utf-8").splitlines()) or inner(exe, args)
-        res = ag.autogen_lod(self.case.ctx, self.case.SPEC, hooks, snapshot=self.case.snapshot, restore=self.case.restores.append, ensure_xedit=self._xedit_no_terrain, free_ram_gb=64)
+        res = self.run_lod(hooks)
         self.assertEqual(("CURRENT", ["TexGen.exe", "DynDOLOD.exe"], {"status": "PRESERVED_PREBUILT", "reason": "XEDIT_NO_TERRAIN_LOD", "mod": "xLODGen Terrain Output - E113"}),
                          (res["status"], hooks.started, res["tools"]["xlodgen"]))
         self.assertTrue((prebuilt / "terrain/tamriel.btr").is_file() and "+xLODGen Terrain Output - E113" in seen["texgen"] and "+xLODGen Terrain Output - E113" in seen["dyndolod"])
         hooks2 = self.case.hooks_for_success()
-        res2 = ag.autogen_lod(self.case.ctx, self.case.SPEC, hooks2, snapshot=self.case.snapshot, restore=self.case.restores.append, ensure_xedit=self._xedit_no_terrain, free_ram_gb=64)
+        res2 = self.run_lod(hooks2)
         self.assertEqual(("CURRENT", []), (res2["status"], hooks2.started))
 
-    def test_incomplete_chain_without_existing_folder(self):
+    def test_no_terrain_support_keeps_texgen_and_dyndolod(self):
         self.case.tools_installed()
         (self.case.profile / "modlist.txt").write_text("+Lux\n+DynDOLOD Output\n", encoding="utf-8")
         for i in range(2):
-            r = ag.autogen_lod(self.case.ctx, self.case.SPEC, self.case.hooks_for_success(), snapshot=self.case.snapshot, restore=self.case.restores.append, ensure_xedit=self._xedit_no_terrain, free_ram_gb=64)
-            self.assertEqual("FAILED", r["status"])
+            r = self.run_lod(self.case.hooks_for_success())
+            self.assertEqual(("CURRENT", False), (r["status"], "rolled_back" in r))
+            self.assertTrue(all((self.case.mo2 / "mods" / b).is_dir() for b in ("TexGen Output", "DynDOLOD Output")))
             if i == 0:
-                self.assertTrue("LOD_CHAIN_INCOMPLETE" in r["error"] and sorted(r["rolled_back"]) == ["DynDOLOD Output", "TexGen Output"])
+                self.assertIn("XLODGEN_TERRAIN_UNSUPPORTED", r["reason"])
 
     def test_per_tool_reuse_ui_steps_and_dialogs(self):
         self.case.tools_installed()

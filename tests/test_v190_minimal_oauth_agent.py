@@ -1,4 +1,4 @@
-"""v1.9.0 offline tests: billing modes, one-click default agent (--use-backend), the minimal launcher view and the 4,000-mod guide."""
+"""v1.9.0 offline tests: billing modes, one-click default agent (--use-backend), the minimal launcher view and curation cache TTL."""
 from __future__ import annotations
 import contextlib, io, json, os, re, tempfile, unittest
 from pathlib import Path
@@ -7,7 +7,6 @@ from fixture import modops
 import modops_models as models
 ROOT = Path(__file__).resolve().parents[1]
 LAUNCHER_SRC = (ROOT / "tools" / "launcher" / "ModelsUI.cs").read_text(encoding="utf-8")
-GUIDE = ROOT / "docs" / "SCALE-4000-GUIDE.md"
 MODES = {"OAUTH_SUBSCRIPTION", "LOCAL_FREE", "LOCAL_OR_SUBSCRIPTION", "PAID_API"}
 ALL_JOBS = ["translate", "screen", "triage", "choice", "vision"]
 def run_main(argv):
@@ -212,20 +211,7 @@ class LauncherSourceTests(unittest.TestCase):
         st = self.body("internal static void SelfTest()", "private static ModelPreset Has(")
         for tok in ('"BuildUseBackendArgs"', '"BillingLabel"', '"IsEssentialRow"', '"use-backend needs a name"'):
             self.assertIn(tok, st)
-class GuideTests(unittest.TestCase):
-    def test_guide_format_and_coverage(self):
-        raw = GUIDE.read_bytes()
-        self.assertFalse(raw.startswith(b"\xef\xbb\xbf"))
-        self.assertNotIn(b"\r", raw)
-        text = raw.decode("utf-8")
-        self.assertLess(len(text.splitlines()), 150)
-        for tok in ("--use-backend", "OAUTH_SUBSCRIPTION", "_safe_environment", "MODOPS_ALLOW_PAID_API", "PAID_API_DUAL_GATE_BLOCKED",
-                    "GitHub", "GitLab", "Codeberg", "SourceForge", "ModDB", "Hugging Face", "CurseForge", "Google Drive", "SHA-256", "GraphQL",
-                    "--curate-to 4000 --include-tier-upgrades --zero-full-slots --apply", "429", "%USERPROFILE%\\Downloads", "MD5", "DBW-Cache",
-                    "1500 -> 2000 -> 2500 -> 3000 -> 3500 -> 4000", "skse-scan", "1.7.104", "loot", "Conflict Patch", "Synthesis", "Pandora",
-                    "CHT Fill", "FinalScan", "optimize --profile ModOps-Main --apply --fix-autohdr", "doctor", "tier-expand --profile ModOps-Main --promote --execute"):
-            self.assertIn(tok, text)
-        self.assertIsNone(re.search(r"(?i)[a-z]:[\\/]users[\\/]|\bsk-[A-Za-z0-9]{8,}", text))
+class BackendValidationTests(unittest.TestCase):
     def test_r1_regressions_backend_validation_and_contents_ttl(self):
         with tempfile.TemporaryDirectory(prefix="dbw-v190-r1-") as d:
             cfg = Path(d) / "local-settings.json"

@@ -59,9 +59,9 @@ def detect(model):
     flagged = []
     for key in sorted({k for rows in model.records.values() for k in rows}):
         if key == ("skyrim.esm", "00000007") or (win := model.winner(key)) is None or (row := model.records[win][key])["templated"]: continue
-        parts = [p.decode("latin-1") for t, p in row["face"] if t == b"PNAM"]
+        parts = [p.decode("utf-8") for t, p in row["face"] if t == b"PNAM"]
         status, _, _, plugin, src, geom, _ = model.assess(key)
-        usable = src is not None and plugin is not None and geom is not None and all(model.tables.exists(p.decode("latin-1")) for t, p in src["face"] if t == b"PNAM")
+        usable = src is not None and plugin is not None and geom is not None and all(model.tables.exists(p.decode("utf-8")) for t, p in src["face"] if t == b"PNAM")
         if parts and not all(model.tables.exists(p) for p in parts): flagged.append((key, win, plugin if usable else None, row))
         elif usable and status == "mismatch" and plugin != win and geom[0] != "game": flagged.append((key, win, plugin, row))  # a later plugin clobbered the FaceGen face
     return flagged
@@ -111,7 +111,7 @@ def build(model, flagged):
         records += pack_record(header, b"".join(_sub(t, cp.encode_parts(p, fid)) for t, p in out), fid((key[0], int(key[1], 16))))
         kept.append((key, win, source))
     head = _sub(b"HEDR", struct.pack("<fII", 1.7, len(kept), 0x800)) + _sub(b"CNAM", b"ModOps\0")
-    for name in masters: head += _sub(b"MAST", display[name].encode("cp1252") + b"\0") + _sub(b"DATA", b"\0" * 8)
+    for name in masters: head += _sub(b"MAST", cp.encode_master(display[name])) + _sub(b"DATA", b"\0" * 8)
     tes4 = b"TES4" + struct.pack("<IIIIHH", len(head), 0x200, 0, 0, 44, 0) + head
     return (tes4 + pack_grup(b"NPC_", records) if kept else b""), kept, skipped
 def validate(path, model, kept, flagged_rows):
@@ -123,7 +123,7 @@ def validate(path, model, kept, flagged_rows):
             problems.append(f"MISSING_RECORD {key[0]}:{key[1]}")
             continue
         for tag, payload in row["face"]:
-            if tag == b"PNAM" and not model.tables.exists(payload.decode("latin-1")): problems.append(f"DANGLING_PNAM {key[0]}:{key[1]}")
+            if tag == b"PNAM" and not model.tables.exists(payload.decode("utf-8")): problems.append(f"DANGLING_PNAM {key[0]}:{key[1]}")
         (_, orig, o_names), (_, donor, d_names), (_, mine, m_names) = winners[win][key], donors[source][key], built[key]
         order = lambda subs: sorted(subs, key=lambda r: r[0])  # stable: the forwarded face is regrouped by tag
         if order(_decode(model, d_names, split(donor, True))) != order(_decode(model, m_names, split(mine, True))): problems.append(f"FACE_CHANGED {key[0]}:{key[1]}")

@@ -1,7 +1,7 @@
 import json
 from pathlib import Path
-from modops_shared import atomic_replace_bytes,hash_file,read_json_or,sha256_bytes
-from modops_vfs_engine import CONFIG_FILES,OUTPUT_FILES,dag_hashes,should_skip_stage,stage_hash,watched
+from modops_shared import atomic_replace_bytes,hash_file,read_json,read_json_or,sha256_bytes
+from modops_vfs_engine import CONFIG_FILES,watched
 SCHEMA,RECEIPT,DELETED_RECORDS_REPORT= ('modops.go-fastpath.v2','modops-go-fastpath.json','modops-deleted-records.json')
 KEY_FIELDS= ('vfs_merkle_root','load_order_sha256','config_watch_sha256','ini_bundle_sha256')
 CONFIG_GLOBS,DATA_GLOBS= (('tools/*.json','settings-surface/*.json'), ('SKSE/Plugins/**/*','MCM/**/*','McmRecorder/*.json','McmRecorder/*/*.json'))
@@ -30,7 +30,7 @@ def manifest(ctx,entries):
 def _receipt(ctx):return ctx.profile_dir/RECEIPT
 def current(ctx,entries, *,requires_install):
  try:
-  proof=json.loads(_receipt(ctx).read_text(encoding='utf-8'))
+  proof=read_json(_receipt(ctx))
   before=proof.get('manifest')
   if proof.get('schema') !=SCHEMA or proof.get('prelaunch_complete')is not True or(not isinstance(before,dict))or(not before.get('files'))or(manifest(ctx,entries) !=before)or any((requires_install(ctx,e)for e in entries)):return False
   from modops_overwrite import pending
@@ -45,7 +45,7 @@ def receipt_digest(ctx):
  except OSError:return None
 def compared_summary(ctx):
  try:
-  proof=json.loads(_receipt(ctx).read_text(encoding='utf-8'))
+  proof=read_json(_receipt(ctx))
   data=proof.get('manifest')or{}
   canonical=json.dumps(data,separators=(',',':'),sort_keys=True).encode('utf-8')
   return{'receipt_sha256':receipt_digest(ctx),'manifest_sha256':sha256_bytes(canonical),'watched_files':len(data.get('files')or{}),'source':proof.get('source')}
