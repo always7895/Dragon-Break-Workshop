@@ -3148,6 +3148,20 @@
           "AVX (recommended)"
         ]
       }
+    },
+    "4745:136339": {
+      " - Main/Install Sword Retexture": {
+        "candidates_sha256": "f83c1be51cb2c9c7fa2fabdb2f5a39bf32812f0755bc97d5b8ed2e58b37054e7",
+        "choice": [
+          "Yes"
+        ]
+      },
+      "Sheath Options/Choose your Sheath Type": {
+        "candidates_sha256": "67766c8a846c450155163d47ed03f6d6176a269dd4d75033a9a519470e076906",
+        "choice": [
+          "Vanilla Sheath"
+        ]
+      }
     }
   }
 }
