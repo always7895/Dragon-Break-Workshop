@@ -1,15 +1,9 @@
-"""M2 bootstrap UAC scratch flow, PowerShell helpers, hardware/display/upscaler plans and audio device checks."""
 import ast, base64, contextlib, ctypes, hashlib, itertools, json, os, random, re, shutil, subprocess, sys
-import tempfile, threading, unittest
-from pathlib import Path
-from types import SimpleNamespace
-from unittest import mock
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+import tempfile, threading, unittest; from pathlib import Path; from types import SimpleNamespace
+from unittest import mock; sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import modops_audio as au, modops_elevate as el, modops_hardware as hw
-TOOLS = Path(__file__).resolve().parents[1] / "tools"
-LANE = Path(__file__).resolve().parents[2]
-PS1 = TOOLS / "bootstrap-elevated.ps1"
-NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+TOOLS = Path(__file__).resolve().parents[1] / "tools"; LANE = Path(__file__).resolve().parents[2]
+PS1 = TOOLS / "bootstrap-elevated.ps1"; NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 class FakeHost:
     def __init__(self, **states):
         self.states = {c: "COMPLIANT" for c in el.ELEVATED_CHECKS} | states
@@ -23,34 +17,25 @@ class FakeHost:
     def interactive(self): return self.tty
     def pagefile_plan(self): return self.states["pagefile"], [r"C:\pagefile.sys 16384 32768"]
 def defender_pick_cases(case, pick):
-    """Shared by the ps1 and Python pickers: numeric version then revision; -evil, a.b.c.d.e and junctions never win."""
     import _winapi
     case.plat, case.fallback = plat, fallback = case.root / "Platform", case.root / "Windows Defender" / "MpCmdRun.exe"
     for name in ("4.18.9.0", "4.18.26090.9-0", "4.18.26100.4-0", "4.18.26100.4-1", "4.18.26100.4-evil", "4.18.30000.1.1"):
-        (plat / name).mkdir(parents=True)
-        (plat / name / "MpCmdRun.exe").write_bytes(b"MZ")
+        (plat / name).mkdir(parents=True); (plat / name / "MpCmdRun.exe").write_bytes(b"MZ")
     for link in ("4.18.99999.1-9", "CurrentVersion"):
         _winapi.CreateJunction(str(plat / "4.18.26100.4-evil"), str(plat / link))
-    fallback.parent.mkdir()
-    fallback.write_bytes(b"MZ")
+    fallback.parent.mkdir(); fallback.write_bytes(b"MZ")
     for want in ("4.18.26100.4-1", "4.18.26100.4-0", "4.18.26090.9-0", "4.18.9.0"):
-        case.assertEqual([str(plat / want / "MpCmdRun.exe")], pick(), want)
-        shutil.rmtree(plat / want)
-    case.assertEqual([str(fallback)], pick())
-    case.fallback = case.root / "missing.exe"
+        case.assertEqual([str(plat / want / "MpCmdRun.exe")], pick(), want); shutil.rmtree(plat / want)
+    case.assertEqual([str(fallback)], pick()); case.fallback = case.root / "missing.exe"
     case.assertEqual([], pick())
 class ScratchCase(unittest.TestCase):
-    """Roots must sit outside TEMP, so scratch lives in the lane folder."""
     @staticmethod
     def _clean_scratch():
         with contextlib.suppress(OSError): (LANE / ".scratch").rmdir()
     def setUp(self):
-        el._LATCH.clear()
-        (LANE / ".scratch").mkdir(exist_ok=True)
-        self.root = Path(tempfile.mkdtemp(dir=LANE / ".scratch"))
-        self.addCleanup(self._clean_scratch)
-        self.addCleanup(shutil.rmtree, self.root, True)
-        self.addCleanup(el._LATCH.clear)
+        el._LATCH.clear(); (LANE / ".scratch").mkdir(exist_ok=True)
+        self.root = Path(tempfile.mkdtemp(dir=LANE / ".scratch")); self.addCleanup(self._clean_scratch)
+        self.addCleanup(shutil.rmtree, self.root, True); self.addCleanup(el._LATCH.clear)
         for d in ("proj/config", "game", "mo2", "backup", "proj/.bootstrap/downloads"):
             (self.root / d).mkdir(parents=True, exist_ok=True)
         r = {k: str(self.root / v) for k, v in (("game_root", "game"), ("mo2_root", "mo2"), ("backup_dir", "backup"))}
@@ -62,8 +47,7 @@ class PlanProperties(unittest.TestCase):
     def test_single_prompt_and_idempotence_exhaustive(self):
         rng = random.Random(20261204)
         for combo in itertools.product(el.STATES, repeat=len(el.ELEVATED_CHECKS)):
-            state = dict(zip(el.ELEVATED_CHECKS, combo))
-            plan = el.plan_actions(state)
+            state = dict(zip(el.ELEVATED_CHECKS, combo)); plan = el.plan_actions(state)
             self.assertEqual([c for c in el.ELEVATED_CHECKS if state[c] == "MISSING"], plan)
             self.assertEqual(1 if plan else 0, el.prompt_count(plan))
             self.assertTrue(set(plan) <= el.ALLOWED_ACTIONS)
@@ -85,10 +69,8 @@ class PlanProperties(unittest.TestCase):
             other = f"E:\\pagefile.sys {rng.randrange(1024, 4096)} 4096"
             state, rows = el.pagefile_plan([other, f"C:\\pagefile.sys {cur[0]} {cur[1]}"], ram, 10**6)
             if state == "COMPLIANT":
-                self.assertGreaterEqual(4096 + cur[1], el.pagefile_target(ram)[1])
-                continue
-            self.assertEqual("MISSING", state)
-            self.assertEqual(other, rows[0])
+                self.assertGreaterEqual(4096 + cur[1], el.pagefile_target(ram)[1]); continue
+            self.assertEqual("MISSING", state); self.assertEqual(other, rows[0])
             new = [int(v) for v in rows[1].split()[1:]]
             self.assertTrue(new[0] >= cur[0] and new[1] >= cur[1] and new[0] <= new[1])
     def test_pagefile_plan_states(self):
@@ -108,8 +90,7 @@ class RootContainment(ScratchCase):
         self.assertEqual(self.b.game_root, el.check_root(self.b.game_root, host=host))
         host.reparse.add(str(Path(self.b.game_root).parent))
         self.assertRaises(el.ElevationError, el.check_root, self.b.game_root, host=host)
-        host.reparse.clear()
-        host.fixed = False
+        host.reparse.clear(); host.fixed = False
         self.assertRaises(el.ElevationError, el.check_root, self.b.game_root, host=host)
         with mock.patch.dict(os.environ, {"USERPROFILE": r"C:\Windows\ServiceProfiles\NetworkService"}):
             with self.assertRaises(el.ElevationError) as cm:
@@ -118,10 +99,8 @@ class RootContainment(ScratchCase):
     def test_native_host_accepts_lane_scratch(self):
         self.assertEqual(self.b.mo2_root, el.check_root(self.b.mo2_root))
     def test_installer_pin_mismatch_is_exit_21_with_zero_launches(self):
-        exe = self.root / "proj/.bootstrap/downloads/vc_redist.x64.exe"
-        exe.write_bytes(b"MZ installer")
-        good = hashlib.sha256(exe.read_bytes()).hexdigest()
-        calls = []
+        exe = self.root / "proj/.bootstrap/downloads/vc_redist.x64.exe"; exe.write_bytes(b"MZ installer")
+        good = hashlib.sha256(exe.read_bytes()).hexdigest(); calls = []
         for sha, name in ((good[:-1] + ("0" if good[-1] != "0" else "1"), exe.name), (good, "other.exe")):
             self.b.installers = {"vcredist": {"path": str(exe), "sha256": sha, "filename": name}}
             rec = el.run(self.b, host=FakeHost(vcredist="MISSING"), launcher=lambda *a: calls.append(a))
@@ -136,8 +115,7 @@ class RunFlow(ScratchCase):
         calls = []
         rec = el.run(self.b, host=FakeHost(pagefile="SETTLED", wer="NOT_APPLICABLE"), launcher=lambda *a: calls.append(a))
         self.assertEqual(("ALREADY_COMPLIANT", 0), (rec["status"], rec["uac_prompts"]))
-        host = FakeHost(long_paths="MISSING")
-        host.tty = False
+        host = FakeHost(long_paths="MISSING"); host.tty = False
         rec = el.run(self.b, host=host, launcher=lambda *a: calls.append(a))
         self.assertEqual(("ELEVATION_REQUIRED_NONINTERACTIVE", 0, 22), (rec["status"], rec["uac_prompts"], rec["exit_code"]))
         self.assertEqual([], calls)
@@ -148,8 +126,7 @@ class RunFlow(ScratchCase):
             task = json.loads(Path(task_path).read_text(encoding="utf-8"))
             res = {"schema": el.RESULT_SCHEMA, "run_id": run_id or task["run_id"], "steps": steps, "reboot_reasons": []}
             Path(task_path).with_name("result.json").write_text(json.dumps(res), encoding="utf-8")
-            host.states.update(after or {})
-            return code
+            host.states.update(after or {}); return code
         return el.run(self.b, host=host, launcher=launcher)
     def test_spoofed_applied_without_postcondition_is_downgraded(self):
         host = FakeHost(long_paths="MISSING", wer="MISSING")
@@ -173,20 +150,17 @@ class RunFlow(ScratchCase):
             el.install_single(r"C:\x\vc_redist.x64.exe")
         self.assertEqual(22, cm.exception.code)
     def test_unpinned_installers_are_skipped_not_fatal(self):
-        seen = []
-        host = FakeHost(dotnet_desktop="MISSING", long_paths="MISSING")
+        seen = []; host = FakeHost(dotnet_desktop="MISSING", long_paths="MISSING")
         def launcher(ps1, task_path, sha):
             task = json.loads(Path(task_path).read_text(encoding="utf-8"))
             seen.append((task["actions"], task["installers"]))
             res = {"schema": el.RESULT_SCHEMA, "run_id": task["run_id"], "steps": {"long_paths": {"status": "APPLIED"}}}
             Path(task_path).with_name("result.json").write_text(json.dumps(res), encoding="utf-8")
-            host.states["long_paths"] = "COMPLIANT"
-            return 0
+            host.states["long_paths"] = "COMPLIANT"; return 0
         rec = el.run(self.b, host=host, launcher=launcher)
         self.assertEqual([(["long_paths"], [])], seen)
         self.assertEqual(("PARTIAL", 1, "OWNER_PIN_REQUIRED", "APPLIED"), (rec["status"], rec["uac_prompts"], rec["actions"]["dotnet_desktop"]["status"], rec["actions"]["long_paths"]["status"]))
-        self.assertEqual("COMPLIANT", rec["state"]["long_paths"])
-        calls = []
+        self.assertEqual("COMPLIANT", rec["state"]["long_paths"]); calls = []
         rec = el.run(self.b, host=FakeHost(vcredist="MISSING", dotnet_desktop="MISSING"), launcher=lambda *a: calls.append(a))
         self.assertEqual(("OWNER_PIN_REQUIRED", 21, 0, []), (rec["status"], rec["exit_code"], rec["uac_prompts"], calls))
         self.assertEqual({"vcredist": {"status": "OWNER_PIN_REQUIRED"}, "dotnet_desktop": {"status": "OWNER_PIN_REQUIRED"}}, rec["actions"])
@@ -194,8 +168,7 @@ class RunFlow(ScratchCase):
     def test_unreadable_defender_trusts_this_runs_result(self):
         class Win11Host(el.NativeHost):
             def __init__(self, bootstrap, extra=None):
-                super().__init__(bootstrap)
-                self.extra = extra or {}
+                super().__init__(bootstrap); self.extra = extra or {}
             def __getattribute__(self, name):
                 if name in el.ELEVATED_CHECKS and name != "defender_exclusions":
                     extra = object.__getattribute__(self, "extra")
@@ -225,20 +198,17 @@ class RunFlow(ScratchCase):
     def test_win11_defender_and_rollback_survive_early_returns_and_partial_followup(self):
         class Win11Host(el.NativeHost):
             def __init__(self, bootstrap, extra):
-                super().__init__(bootstrap)
-                self.extra, self.tty = extra, True
+                super().__init__(bootstrap); self.extra, self.tty = extra, True
             def __getattribute__(self, name):
                 if name in el.ELEVATED_CHECKS and name != "defender_exclusions":
                     extra = object.__getattribute__(self, "extra")
                     return lambda: extra.get(name, "COMPLIANT")
                 return object.__getattribute__(self, name)
             def interactive(self): return self.tty
-        extra, prompts, outcome = {"dotnet_desktop": "MISSING"}, [], [0]
-        host = Win11Host(self.b, extra)
+        extra, prompts, outcome = {"dotnet_desktop": "MISSING"}, [], [0]; host = Win11Host(self.b, extra)
         def launcher(ps1, task_path, sha):
             task = json.loads(Path(task_path).read_text(encoding="utf-8"))
-            prompts.append(task["actions"])
-            code = outcome[0]
+            prompts.append(task["actions"]); code = outcome[0]
             if code in (0, 10, 21, 23, 24):  # Step 0 writes non-empty rollback.json before Step 1 (Install-Runtimes) runs
                 Path(task_path).with_name("rollback.json").write_text('{"schema":"dragonbreak.elevation-rollback.v1"}', encoding="utf-8")
             steps = {c: {"status": "APPLIED"} for c in task["actions"]} if code in (0, 10) else {}
@@ -251,19 +221,15 @@ class RunFlow(ScratchCase):
             self.assertEqual(("PARTIAL", "APPLIED", "OWNER_PIN_REQUIRED"), (r1["status"], r1["actions"]["defender_exclusions"]["status"], r1["actions"]["dotnet_desktop"]["status"]))
             r_unpinned = el.run(self.b, host=host, launcher=launcher)
             self.assertEqual(("OWNER_PIN_REQUIRED", r1["rollback_file"], "APPLIED"), (r_unpinned["status"], r_unpinned["rollback_file"], r_unpinned["actions"]["defender_exclusions"]["status"]))
-            host.tty = False
-            r_nonint = el.run(self.b, host=host, launcher=launcher)
+            host.tty = False; r_nonint = el.run(self.b, host=host, launcher=launcher)
             self.assertEqual(("ELEVATION_REQUIRED_NONINTERACTIVE", r1["rollback_file"], "APPLIED"), (r_nonint["status"], r_nonint["rollback_file"], r_nonint["actions"]["defender_exclusions"]["status"]))
-            host.tty = True
-            exe = self.root / "proj/.bootstrap/downloads/dotnet-desktop.exe"
+            host.tty = True; exe = self.root / "proj/.bootstrap/downloads/dotnet-desktop.exe"
             exe.write_bytes(b"MZ")
             self.b.installers = {"dotnet_desktop": {"path": str(exe), "sha256": hashlib.sha256(b"MZ").hexdigest(), "filename": exe.name}}
             for fail_code in (22, 21, 23, 24):
-                outcome[0] = fail_code
-                rf = el.run(self.b, host=host, launcher=launcher)
+                outcome[0] = fail_code; rf = el.run(self.b, host=host, launcher=launcher)
                 self.assertEqual((r1["rollback_file"], "APPLIED"), (rf["rollback_file"], rf["actions"]["defender_exclusions"]["status"]), fail_code)
-            outcome[0] = 0
-            r2 = el.run(self.b, host=host, launcher=launcher)
+            outcome[0] = 0; r2 = el.run(self.b, host=host, launcher=launcher)
             self.assertEqual(("PROVISIONED", "COMPLIANT", "APPLIED", r1["rollback_file"]), (r2["status"], r2["state"]["defender_exclusions"], r2["actions"]["defender_exclusions"]["status"], r2["rollback_file"]))
             self.assertEqual(["defender_exclusions"], prompts[0])
             self.assertEqual(["dotnet_desktop"], prompts[-1])
@@ -279,19 +245,15 @@ class RunFlow(ScratchCase):
         for raw_bad in (b"[]", b'{"exclusion_roots": 123, "actions": {"defender_exclusions": {"status": "APPLIED"}}, "rollback_file": ""}'):
             rp.write_bytes(raw_bad)
             with mock.patch.object(el.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, "MODE=Normal|True\nN/A\n", "")):
-                host = FakeHost(long_paths="COMPLIANT")
-                host.tty = False
+                host = FakeHost(long_paths="COMPLIANT"); host.tty = False
                 host.defender_exclusions = el.NativeHost(self.b).defender_exclusions
-                st = el.probe(self.b, host=host)
-                self.assertEqual("MISSING", st["defender_exclusions"])
+                st = el.probe(self.b, host=host); self.assertEqual("MISSING", st["defender_exclusions"])
                 rec = el.run(self.b, host=host, launcher=lambda *a: 22)
-                self.assertNotIn("rollback_file", rec)
-                self.assertNotIn("exclusion_roots", rec)
+                self.assertNotIn("rollback_file", rec); self.assertNotIn("exclusion_roots", rec)
                 self.assertNotIn("defender_exclusions", rec["actions"])
 class DefenderAndScan(unittest.TestCase):
     def test_exclusion_state(self):
-        roots = [r"E:\Game", r"E:\MO2"]
-        ok = ["MODE=Normal|True", r"E:\Game", "E:\\"]
+        roots = [r"E:\Game", r"E:\MO2"]; ok = ["MODE=Normal|True", r"E:\Game", "E:\\"]
         self.assertEqual("COMPLIANT", el.exclusion_state(ok, roots, None))
         self.assertEqual("MISSING", el.exclusion_state(["MODE=Normal|True", r"E:\Game"], roots, None))
         self.assertEqual("NOT_APPLICABLE", el.exclusion_state(["MODE=Passive|True"], roots, None))
@@ -308,15 +270,12 @@ class DefenderAndScan(unittest.TestCase):
         self.assertEqual("BINARY_SOURCE_REFUSED_D9", el.scan_files(["a.dll", "b.dll"], scanner=lambda p: p.name == "b.dll")["status"])
         self.assertEqual("BINARY_SOURCE_REFUSED_D9", el.scan_files([], scanner=lambda p: 0)["status"])
 class StaticScope(unittest.TestCase):
-    """Local mirror of the addendum section 2.6 test_t4_credibility rules."""
     BANS = re.compile(r"Invoke-Expression|\biex\b|ScriptBlock\]::Create|Add-Type|-EncodedCommand|Restart-Computer|Stop-Computer|\bshutdown(\.exe)?\b|-Exclusion(Process|Extension|IpAddress)|Disable(RealtimeMonitoring|BehaviorMonitoring|IOAVProtection|ScriptScanning|IntrusionPreventionSystem|ArchiveScanning)", re.I)
     KEYS = {r"HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management", r"HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem", r"HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting", r"HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\SkyrimSE.exe", r"HKLM:\SOFTWARE\WOW6432Node\Bethesda Softworks\Skyrim Special Edition"}
     GLOBAL = re.compile(r"winreg\.(SetValue|SetValueEx|CreateKey|CreateKeyEx|DeleteKey|DeleteKeyEx|DeleteValue)\b|Set-MpPreference|Add-MpPreference|MpCmdRun|New-LocalUser|\bnet\s+(user|localgroup)\b|\breg(\.exe)?\s+(add|delete|import)\b|CreateSubKey|DeleteSubKey|Registry\.SetValue|(Set|New|Remove)-ItemProperty|LongPathsEnabled|\bfsutil(\.exe)?[\"',\s]+(behavior[\"',\s]+set|8dot3name[\"',\s]+(set|strip))\b|\bpowercfg(\.exe)?[\"',\s]+[/-](setactive|duplicatescheme|delete)\b", re.I)
     EXEMPT = {"bootstrap-elevated.ps1": re.compile(r"\b(Set|New|Remove)-ItemProperty\b|\bAdd-MpPreference\b|MpCmdRun|LongPathsEnabled", re.I), "modops_elevate.py": re.compile(r"LongPathsEnabled"), "modops_bootstrap.py": re.compile(r"LongPathsEnabled|winreg\.(CreateKeyEx|SetValueEx)\b"), "modops_hardware.py": re.compile(r"winreg\.(CreateKeyEx|SetValueEx|DeleteValue)\b|\bfsutil(\.exe)?[\"',\s]+(behavior[\"',\s]+set|8dot3name[\"',\s]+(set|strip))\b|\bpowercfg(\.exe)?[\"',\s]+[/-](setactive|duplicatescheme|delete)\b", re.I)}
     def test_helper_scope(self):
-        raw = PS1.read_bytes()
-        text = raw.decode("utf-8-sig")
-        lines = text.splitlines()
+        raw = PS1.read_bytes(); text = raw.decode("utf-8-sig"); lines = text.splitlines()
         self.assertTrue(raw.startswith(b"\xef\xbb\xbf") and b"\r" not in raw and b";" not in raw)
         self.assertEqual([], [n for n, l in enumerate(lines, 1) if self.BANS.search(l)])
         self.assertLessEqual(set(re.findall(r"HK[A-Z]{2,4}:\\[^'\"\n]+", text)), self.KEYS)
@@ -351,10 +310,8 @@ class StaticScope(unittest.TestCase):
 class Ps1ValidateOnly(ScratchCase):
     def ps1(self, task, sha=None):
         run_dir = self.root / "proj/.bootstrap/elevate" / task["run_id"]
-        run_dir.mkdir(parents=True, exist_ok=True)
-        data = json.dumps(task).encode()
-        (run_dir / "task.json").write_bytes(data)
-        (run_dir / "result.json").write_bytes(b"")
+        run_dir.mkdir(parents=True, exist_ok=True); data = json.dumps(task).encode()
+        (run_dir / "task.json").write_bytes(data); (run_dir / "result.json").write_bytes(b"")
         args = ["powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(PS1), "-TaskFile", str(run_dir / "task.json"), "-TaskSha256", sha or hashlib.sha256(data).hexdigest(), "-ValidateOnly"]
         code = subprocess.run(args, capture_output=True, timeout=120, creationflags=NO_WINDOW).returncode
         res = json.loads((run_dir / "result.json").read_text(encoding="utf-8-sig") or "{}")
@@ -378,8 +335,7 @@ class Ps1ValidateOnly(ScratchCase):
         script.write_text("\n".join(body) + "\n", encoding="utf-8-sig")
         def ok(settings, cache):
             out = subprocess.run(["powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(script)], capture_output=True, text=True, timeout=120, env={**os.environ, "S": json.dumps(settings), "C": str(self.root / cache)}, creationflags=NO_WINDOW)
-            self.assertEqual(0, out.returncode, out.stderr)
-            return out.stdout.strip()
+            self.assertEqual(0, out.returncode, out.stderr); return out.stdout.strip()
         self.assertEqual(("True", "False", "True"), (ok({"game_root": "g"}, "DBW-Cache"), ok({"game_root": "g"}, "other"), ok({"download_cache_dir": str(self.root / "other")}, "other")))
 PS_HELPER = r"""$ErrorActionPreference = 'Stop'
 $env:PSModulePath = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\Modules'
@@ -416,8 +372,7 @@ class ElevatedStub(unittest.TestCase):
             self.assertRaises(el.ElevationError, el.elevated_args, self.SRC, "a" * 64, self.TASK, sha)
     @unittest.skipUnless(os.name == "nt", "Windows only")
     def test_launch_uses_system32_powershell_and_fresh_ps1_hash(self):
-        exe, calls = el.powershell_exe(), []
-        self.assertTrue(exe.is_file())
+        exe, calls = el.powershell_exe(), []; self.assertTrue(exe.is_file())
         self.assertEqual(("system32", "windowspowershell", "v1.0", "powershell.exe"), tuple(x.casefold() for x in exe.parts[-4:]))
         with mock.patch.object(el, "_shell_execute", lambda f, p: calls.append((f, p)) or 0):
             self.assertEqual(0, el.launch_elevated(el.PS1, Path(self.TASK), "b" * 64))
@@ -433,8 +388,7 @@ class Probes(ScratchCase):
         self.assertIs(el.vcredist_registry_ok, el.NativeHost(self.b).vc)
         self.assertIsInstance(el.vcredist_registry_ok(), bool)
     def test_test_runner_is_never_interactive(self):
-        self.assertTrue(el.under_test_runner())
-        self.assertFalse(el.console_interactive())
+        self.assertTrue(el.under_test_runner()); self.assertFalse(el.console_interactive())
         host, calls = FakeHost(vcredist="MISSING"), []
         host.interactive = el.NativeHost(self.b).interactive
         rec = el.run(self.b, host=host, launcher=lambda *a: calls.append(a))
@@ -442,16 +396,13 @@ class Probes(ScratchCase):
         with mock.patch.dict(sys.modules), mock.patch.dict(os.environ):
             for name in ("unittest", "pytest"):
                 sys.modules.pop(name, None)
-            os.environ.pop("PYTEST_CURRENT_TEST", None)
-            self.assertFalse(el.under_test_runner())
-            os.environ["PYTEST_CURRENT_TEST"] = "x"
-            self.assertTrue(el.under_test_runner())
+            os.environ.pop("PYTEST_CURRENT_TEST", None); self.assertFalse(el.under_test_runner())
+            os.environ["PYTEST_CURRENT_TEST"] = "x"; self.assertTrue(el.under_test_runner())
     @unittest.skipUnless(os.name == "nt", "Windows window stations only")
     def test_console_interactive_needs_visible_station_and_no_unattended_flags(self):
         def station(visible):
             def info(handle, index, buf, size, need):
-                buf[2] = visible
-                return 1
+                buf[2] = visible; return 1
             return SimpleNamespace(GetProcessWindowStation=lambda: 7, GetUserObjectInformationW=info)
         tty = SimpleNamespace(isatty=lambda: True)
         clean = {k: v for k, v in os.environ.items() if k.upper() not in ("CI", "GITHUB_ACTIONS", "DBW_UNATTENDED")}
@@ -468,22 +419,18 @@ class Probes(ScratchCase):
             with mock.patch.object(el.ctypes, "WinDLL", side_effect=OSError):
                 self.assertFalse(el.console_interactive())
     def test_hardlinked_or_reparse_installer_source_refused(self):
-        exe = self.root / "proj/.bootstrap/downloads/vc_redist.x64.exe"
-        exe.write_bytes(b"MZ installer")
+        exe = self.root / "proj/.bootstrap/downloads/vc_redist.x64.exe"; exe.write_bytes(b"MZ installer")
         self.b.installers = {"vcredist": {"path": str(exe), "sha256": hashlib.sha256(exe.read_bytes()).hexdigest(), "filename": exe.name}}
-        os.link(exe, self.root / "elsewhere.exe")
-        host = FakeHost()
+        os.link(exe, self.root / "elsewhere.exe"); host = FakeHost()
         with self.assertRaisesRegex(el.ElevationError, "INSTALLER_SOURCE_REFUSED") as cm:
             el.build_task(self.b, ["vcredist"], host)
-        self.assertEqual(21, cm.exception.code)
-        (self.root / "elsewhere.exe").unlink()
+        self.assertEqual(21, cm.exception.code); (self.root / "elsewhere.exe").unlink()
         host.reparse.add(str(exe))
         self.assertRaisesRegex(el.ElevationError, "INSTALLER_SOURCE_REFUSED", el.build_task, self.b, ["vcredist"], host)
         host.reparse.clear()
         self.assertEqual(str(exe), el.build_task(self.b, ["vcredist"], host)["installers"][0]["path"])
 @unittest.skipUnless(os.name == "nt" and shutil.which("powershell.exe"), "Windows PowerShell 5.1 only")
 class Ps1Functions(ScratchCase):
-    """Functions lifted out of the ps1 AST and run unelevated; nothing here needs or asks for UAC."""
     def ps(self, body, **env):
         script = self.root / "helper.ps1"
         script.write_text(PS_HELPER + body + "\n", encoding="utf-8-sig")
@@ -491,9 +438,7 @@ class Ps1Functions(ScratchCase):
         self.assertEqual(0, out.returncode, out.stderr)
         return [l.strip() for l in out.stdout.splitlines() if l.strip()]
     def test_link_count_and_reparse(self):
-        import _winapi
-        f = self.root / "a.exe"
-        f.write_bytes(b"MZ")
+        import _winapi; f = self.root / "a.exe"; f.write_bytes(b"MZ")
         self.assertEqual(["1", "False"], self.ps("Get-LinkCount $env:F\nTest-Reparse $env:F", F=str(f)))
         os.link(f, self.root / "b.exe")
         _winapi.CreateJunction(str(self.root / "game"), str(self.root / "jn"))
@@ -507,8 +452,7 @@ class Ps1Functions(ScratchCase):
         self.assertEqual(["CLEAN"] + ["DEFENDER_SCAN_UNAVAILABLE"] * 3, got)
     def test_signature_needs_microsoft_signer_and_root(self):
         fsutil = Path(os.environ["SystemRoot"], "System32", "fsutil.exe")
-        fake = self.root / "unsigned.exe"
-        fake.write_bytes(b"MZ" + b"\0" * 64)
+        fake = self.root / "unsigned.exe"; fake.write_bytes(b"MZ" + b"\0" * 64)
         body = "Test-Signed $env:A\nTest-Signed $env:B\nTest-Signed $env:C\n"
         body += "Test-MsRoot (Get-AuthenticodeSignature -LiteralPath $env:A).SignerCertificate\n"
         body += "$roots = @(Get-ChildItem Cert:\\LocalMachine\\Root | Where-Object { $_.NotAfter -gt (Get-Date) })\n"
@@ -540,8 +484,7 @@ class SealedScope(unittest.TestCase):
         self.assertEqual([], [w for w in ("DragonBreakWorkshop", "bootstrap_stage", "STAGE_ROOT", "stage_dir", '-File "') if w in src])
         text = PS1.read_text(encoding="utf-8-sig")
         self.assertNotRegex(text, r"(?i)ProgramData.DragonBreak|icacls|stage_dir|Lock-Dir")
-        lines = text.splitlines()
-        seal = next(n for n, l in enumerate(lines) if "UNSEALED_SCRIPT" in l)
+        lines = text.splitlines(); seal = next(n for n, l in enumerate(lines) if "UNSEALED_SCRIPT" in l)
         self.assertIn("if (-not (Test-SealedDir $SealedDir) -or (Split-Path -Parent $PSCommandPath) -cne $SealedDir)", lines[seal])
         validate = max(n for n, l in enumerate(lines) if "$ValidateOnly" in l and "exit" in l)
         mutate = min(n for n, l in enumerate(lines) if l.startswith(("$Code = ", "if ($Rollback)", "$RollbackFile")))
@@ -567,9 +510,7 @@ class AdapterSelection(unittest.TestCase):
         cases = [(adapter(0x10DE, 0x2B85, 32, "NVIDIA GeForce RTX 5090"), "nvidia", 3, "dlss_g"), (adapter(0x10DE, 0x2B85, 24, "NVIDIA GeForce RTX 4090"), "nvidia", 3, "dlss_g"), (adapter(0x1002, 0x744C, 16, "AMD Radeon RX 7900"), "amd", 2, "fsr_fg"), (adapter(0x8086, 0x56A0, 8, "Intel Arc A770"), "intel", 1, "xess_fg"), (adapter(0x8086, 0x56A5, 4, "Intel Arc A380"), "intel", 0, "none"), (adapter(0x10DE, 0x2184, 6, "NVIDIA GeForce GTX 1660"), "nvidia", 0, "none"), (adapter(0x1AE0, 0x1, 8, "Unknown GPU"), "generic", 0, "none")]
         for dgpu, vendor, method, fg in cases:
             for _ in range(50):
-                pool = [BASIC, IGPU, dgpu]
-                rng.shuffle(pool)
-                got = hw.select_primary_gpu(pool)
+                pool = [BASIC, IGPU, dgpu]; rng.shuffle(pool); got = hw.select_primary_gpu(pool)
                 self.assertEqual((dgpu["description"], vendor, method, fg), (got["description"], got["vendor"], got["upscale_method"], got["fg_family"]))
                 self.assertEqual(dgpu["vram_bytes"], got["vram_bytes"])
     def test_software_only_and_real_gpu_flags(self):
@@ -578,8 +519,7 @@ class AdapterSelection(unittest.TestCase):
         self.assertEqual("nvidia", hw.select_primary_gpu([BASIC, adapter(0x10DE, 0x2B85, 32, "NVIDIA GeForce RTX 5090", flags=0x2C)])["vendor"])
     def test_proxy_conflict_disables_frame_generation(self):
         got = hw.select_primary_gpu([adapter(0x10DE, 0x2B85, 24, "NVIDIA GeForce RTX 4090")], proxy_report={"status": "FAIL"})
-        self.assertTrue(got["proxy_conflict"])
-        self.assertFalse(got["fg_supported"])
+        self.assertTrue(got["proxy_conflict"]); self.assertFalse(got["fg_supported"])
 class DisplayAndTiers(unittest.TestCase):
     def test_aspect_classes(self):
         for (wdt, hgt), name, fov in (((1920, 1200), "16:10", None), ((2560, 1440), "16:9", None), ((3840, 2160), "16:9", None), ((3440, 1440), "21:9", 95.0), ((2560, 1080), "21:9", 95.0), ((5120, 1440), "32:9", 105.0), ((1024, 768), "other", None)):
@@ -629,12 +569,10 @@ class ReportAndLive(unittest.TestCase):
             self.assertEqual(["modops-hardware-report.json", "catalog.json"][::-1], sorted(os.listdir(tmp)))
     @unittest.skipUnless(os.name == "nt", "DXGI is Windows-only")
     def test_live_dxgi_probe_is_read_only_and_sane(self):
-        b = hw.DxgiDisplayBackend()
-        adapters = hw.probe_dxgi_adapters(backend=b)
+        b = hw.DxgiDisplayBackend(); adapters = hw.probe_dxgi_adapters(backend=b)
         self.assertTrue(adapters)
         self.assertTrue(all(a["vram_bytes"] >= 0 and len(a["luid"]) == 2 for a in adapters))
-        gpu = hw.select_primary_gpu(adapters)
-        disp = hw.probe_hdr_display(gpu["luid"], backend=b)
+        gpu = hw.select_primary_gpu(adapters); disp = hw.probe_hdr_display(gpu["luid"], backend=b)
         sid = ctypes.c_ulong(1)
         self.assertTrue(ctypes.WinDLL("kernel32").ProcessIdToSessionId(os.getpid(), ctypes.byref(sid)))
         if sid.value != 0:
@@ -644,8 +582,7 @@ class ReportAndLive(unittest.TestCase):
         self.assertGreater(b.system_memory_bytes(), GIB)
     def test_ccd_physical_resolution_overrides_dpi_virtualized_rect(self):
         real_desc = hw.OUTPUT_DESC1(name=r"\\.\DISPLAY1", rect=hw.w.RECT(0, 0, 2560, 1440), attached=1, color_space=12, max_lum=1000.0)
-        b = hw.DxgiDisplayBackend()
-        b._adapters = lambda: [(0, 1)]
+        b = hw.DxgiDisplayBackend(); b._adapters = lambda: [(0, 1)]
         fill = lambda _o6, p: (ctypes.memmove(p, ctypes.byref(real_desc), ctypes.sizeof(real_desc)), 0)[1]
         com_fn = lambda _p, slot, *a: fill if slot == 27 else (lambda _a, j, _o: 0 if j == 0 else -1) if slot == 7 else (lambda *_a: 0)
         with mock.patch.object(hw, "_release", return_value=None), mock.patch.object(hw, "_com", side_effect=com_fn):
@@ -689,11 +626,9 @@ class RtCoresAndOutputs(unittest.TestCase):
         def run(codes, size_rc=0):
             calls = {"sizes": 0, "query": 0}
             def sizes(flags, np, nm):
-                calls["sizes"] += 1
-                return size_rc
+                calls["sizes"] += 1; return size_rc
             def query(*args):
-                calls["query"] += 1
-                return codes[min(calls["query"], len(codes)) - 1]
+                calls["query"] += 1; return codes[min(calls["query"], len(codes)) - 1]
             return hw._ccd(sizes=sizes, query=query, info=lambda p: 1), calls
         self.assertEqual(({}, {"sizes": 4, "query": 4}), run([122] * 9))
         self.assertEqual(({}, {"sizes": 3, "query": 3}), run([122, 122, 0]))
@@ -713,8 +648,7 @@ class UltrawideCapsAndHdr(unittest.TestCase):
         self.assertEqual("4K", self.tier(20, 3440, 1440, moved)["texture_tier"])
     def test_resource_caps(self):
         cap = lambda **kw: (lambda r: (r["recommended_max_tier"], r["tier_caps"]))(self.tier(**{"gib": 24, "w": 2560, "h": 1440, **kw}))  # noqa: E731
-        self.assertEqual((None, []), cap())
-        self.assertEqual((2000, ["RAM_16GIB_OR_LESS"]), cap(ram=16))
+        self.assertEqual((None, []), cap()); self.assertEqual((2000, ["RAM_16GIB_OR_LESS"]), cap(ram=16))
         self.assertEqual((None, []), cap(ram=17))
         self.assertEqual((2500, ["HDD_STORAGE"]), cap(hdd=True))
         self.assertEqual((None, []), cap(hdd=False))
@@ -764,8 +698,7 @@ class M3HardwareFixes(unittest.TestCase):
             usage = lambda p: seen.append(("free", p)) or SimpleNamespace(free=500 * GIB)  # noqa: E731
             with mock.patch.object(hw.shutil, "disk_usage", side_effect=usage):
                 hw.build_hardware_report(SimpleNamespace(catalogue=str(cat), profile_dir="P:/prof", game="G:/game", mo2="M:/mo2"), backend=b, write=False)
-                self.assertEqual([("free", "M:/mo2"), ("hdd", "M:/mo2")], seen)
-                seen.clear()
+                self.assertEqual([("free", "M:/mo2"), ("hdd", "M:/mo2")], seen); seen.clear()
                 hw.build_hardware_report(SimpleNamespace(catalogue=str(cat), profile_dir="P:/prof", game="G:/game"), backend=b, write=False)
                 self.assertEqual([("free", "P:/prof"), ("hdd", "P:/prof")], seen)
     def test_dxgi_vram_probe_and_safe_fallback(self):
@@ -803,28 +736,22 @@ class LiveWasapi(unittest.TestCase):
         ole.CoInitializeEx.argtypes, ole.CoInitializeEx.restype = [ctypes.c_void_p, ctypes.c_uint32], ctypes.c_long
         ole.CoUninitialize.argtypes, ole.CoUninitialize.restype = [], None
         def worker():
-            out["sta"] = ole.CoInitializeEx(None, 2) & 0xFFFFFFFF
-            out["info"] = au._wasapi()
+            out["sta"] = ole.CoInitializeEx(None, 2) & 0xFFFFFFFF; out["info"] = au._wasapi()
             out["again"] = ole.CoInitializeEx(None, 2) & 0xFFFFFFFF
             for _ in range(2):
                 ole.CoUninitialize()
-        t = threading.Thread(target=worker)
-        t.start()
-        t.join(30)
-        self.assertEqual(0, out["sta"])
+        t = threading.Thread(target=worker); t.start(); t.join(30); self.assertEqual(0, out["sta"])
         self.assertIn("rate", out["info"])
         self.assertEqual(1, out["again"], "the caller's STA must still be initialized (S_FALSE)")
 def fake_ole(init, create=0x80070490):
     calls = []
     def fn(name, result=0):
         def f(*args):
-            calls.append(name)
-            return result
+            calls.append(name); return result
         return f
     ole = SimpleNamespace(CoInitializeEx=fn("init", init), CoCreateInstance=fn("create", create), CoUninitialize=fn("uninit"), CoTaskMemFree=fn("free"), PropVariantClear=fn("clear"))
     return ole, calls
 class ComLifetime(unittest.TestCase):
-    """Fake ole32: CoCreateInstance fails, so no vtable is ever touched; only the init/uninit pairing is checked."""
     def run_with(self, init, create=0x80070490):
         ole, calls = fake_ole(init, create)
         return au._wasapi(ole=ole, user32=SimpleNamespace(GetSystemMetrics=lambda i: 0)), calls
@@ -833,8 +760,7 @@ class ComLifetime(unittest.TestCase):
             info, calls = self.run_with(init)
             self.assertEqual((["init", "create", "uninit"], "NO_DEFAULT_ENDPOINT"), (calls, info["endpoint"]))
     def test_changed_mode_never_uninitializes(self):
-        info, calls = self.run_with(au.RPC_E_CHANGED_MODE)
-        self.assertEqual(["init", "create"], calls)
+        info, calls = self.run_with(au.RPC_E_CHANGED_MODE); self.assertEqual(["init", "create"], calls)
         self.assertEqual(au.E_NOTFOUND, info["hr"])
     def test_com_failure_returns_before_any_call(self):
         info, calls = self.run_with(0x8000FFFF)

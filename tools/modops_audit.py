@@ -840,6 +840,7 @@ def run_doctor(ctx, *, os_audit=None):
     rep["scale_ceiling"] = _scale_ceiling(ctx, rep["capacity"], rep["ref_handles"], tier)
     rep["holistic_qa"] = _safe(lambda: holistic_qa(ctx, rep))
     rep["tool_updates"] = rd("tool-updates.json") or _read_json(Path(ctx.mo2) / "modops/tool-updates.json")
+    rep["renewal"] = rd("modops-renew-receipt.json")
     import modops_tool_engine as te
     if fn := getattr(te, "tool_registry_status", None):
         rep["tool_registry"] = _safe(lambda: fn(ctx))
@@ -994,7 +995,9 @@ def doctor_lines(rep):
     qa, tu, reg = (rep.get(k) or {} for k in ("holistic_qa", "tool_updates", "tool_registry"))
     bad = [f"{k} {s}" for k, d in (qa.get("dimensions") or {}).items() if (s := d.get("status")) in ("WARN", "FAIL")]
     ups = ", ".join(f"{u.get('name')} {u.get('installed')} -> {u.get('available')}" for u in tu.get("updates") or ())
-    more = {"holistic QA": ", ".join(bad), "tool updates": tu and (ups or "none"),
+    rn, res = (r := rep.get("renewal") or {}), r.get("results") or ()
+    renewed = rn and f"{sum(x.get('status') == 'PROMOTED' for x in res)}/{len(res)} promoted, {len((rn.get('reclaim') or {}).get('reclaimed_mods') or ())} reclaimed, {len(rn.get('owner_click_needed') or ())} owner clicks"
+    more = {"holistic QA": ", ".join(bad), "tool updates": tu and (ups or "none"), "renewal": renewed,
         "tool registry": reg.get("error") if isinstance(reg, dict) else dict(Counter(r["status"] for r in reg))}
     extra = "".join(f"\n[doctor] {k}: {v}" for k, v in more.items() if v)  # callers index nine rows
     return [f"[doctor] ready to play: {verdict}; OS/GPU: {os_rep.get('summary') or os_rep.get('error')}",

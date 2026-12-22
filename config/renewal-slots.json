@@ -73,7 +73,7 @@
       "save_safe_default": true,
       "known_candidates": [
         {"id": "hdtsmp-30872", "modid": 30872, "name": "HDT-SMP (Skinned Mesh Physics)", "quality_tier": 1, "dll": true, "runtimes": ["1.5.97"], "save_safe": true},
-        {"id": "fsmp-57339", "modid": 57339, "name": "FSMP - Faster HDT-SMP", "quality_tier": 3, "supersedes": ["hdtsmp-30872"], "dll": true, "runtimes": ["1.5.97", "1.6.1170", "1.7.104"], "save_safe": true}
+        {"id": "fsmp-57339", "modid": 57339, "name": "Faster HDT-SMP", "repo": "alandtse/hdtSMP64", "quality_tier": 3, "supersedes": ["hdtsmp-30872"], "dll": true, "runtimes": ["1.5.97", "1.6.1170", "1.7.104"], "save_safe": true}
       ]
     },
     {
@@ -267,7 +267,7 @@
       "search_terms": ["Keyword Item Distributor"],
       "save_safe_default": true,
       "known_candidates": [
-        {"id": "kid-55728", "modid": 55728, "name": "Keyword Item Distributor (KID)", "quality_tier": 3, "dll": true, "runtimes": ["1.5.97", "1.6.1170", "1.7.104"], "save_safe": true}
+        {"id": "kid-55728", "modid": 55728, "name": "Keyword Item Distributor", "repo": "powerof3/Keyword-Item-Distributor", "quality_tier": 3, "dll": true, "runtimes": ["1.5.97", "1.6.1170", "1.7.104"], "save_safe": true}
       ]
     },
     {
@@ -332,7 +332,8 @@
       "save_safe_default": false,
       "known_candidates": [
         {"id": "sfo-2154", "modid": 2154, "name": "Skyrim Flora Overhaul SE", "quality_tier": 1, "plugins": ["Skyrim Flora Overhaul.esp"], "save_safe": false},
-        {"id": "hlt-50961", "modid": 50961, "name": "Happy Little Trees", "quality_tier": 3, "supersedes": ["sfo-2154"], "plugins": ["HappyLittleTrees.esp"], "save_safe": false}
+        {"id": "hlt-50961", "modid": 50961, "name": "Happy Little Trees", "quality_tier": 3, "supersedes": ["sfo-2154"], "plugins": ["HappyLittleTrees.esp"], "save_safe": false},
+        {"id": "tomato-pbr-trees", "name": "Tomato's PBR Vanilla Trees", "quality_tier": 3, "save_safe": true}
       ]
     },
     {
@@ -376,7 +377,8 @@
       "save_safe_default": true,
       "known_candidates": [
         {"id": "rao-701", "modid": 701, "name": "Reverb and Ambiance Overhaul", "quality_tier": 1, "plugins": ["Reverb and Ambiance Overhaul - Skyrim.esp"], "save_safe": false},
-        {"id": "asif-78992", "modid": 78992, "name": "Acoustic Space Improvement Fixes", "quality_tier": 3, "supersedes": ["rao-701"], "esl": true, "plugins": ["AcousticTemplateFixes.esp"], "save_safe": true}
+        {"id": "asif-78992", "modid": 78992, "name": "Acoustic Space Improvement Fixes", "quality_tier": 2, "supersedes": ["rao-701"], "esl": true, "plugins": ["AcousticTemplateFixes.esp"], "save_safe": true},
+        {"id": "rise-installed", "name": "Reverb Interior Sounds Expansion (SRD - Rain Thunder Ambience - Fixes)", "quality_tier": 3, "supersedes": ["rao-701"], "plugins": ["Reverb Interior Sounds Expansion.esp", "Reverb Interior Sounds Expansion_VolumeSlider_Rain.esp", "Reverb Interior Sounds Expansion_VolumeSlider_Thunder.esp"], "save_safe": false}
       ]
     },
     {
@@ -392,6 +394,7 @@
     },
     {
       "slot_id": "vanilla-hair-replacer",
+      "complementary": true,
       "category": "6 NPC and creature appearance, AI, behaviour",
       "nexus_category": "Hair and Face",
       "search_terms": ["Vanilla hair remake"],
@@ -399,6 +402,188 @@
       "known_candidates": [
         {"id": "salt-wind-45147", "modid": 45147, "name": "Vanilla hair - Salt and Wind", "quality_tier": 1, "save_safe": true},
         {"id": "vhr-smp-63979", "modid": 63979, "name": "Vanilla hair remake", "quality_tier": 3, "supersedes": ["salt-wind-45147"], "esl": true, "plugins": ["Vanilla hair remake SMP.esp"], "save_safe": true}
+      ]
+    },
+    {
+      "slot_id": "weather-overhaul",
+      "category": "4 Lighting, weather, water, sky",
+      "nexus_category": "Environmental",
+      "search_terms": ["Weathers"],
+      "save_safe_default": false,
+      "known_candidates": [
+        {"id": "obsidian-weathers", "name": "Obsidian Weathers and Seasons", "quality_tier": 1, "plugins": ["Obsidian Weathers.esp"], "save_safe": false},
+        {"id": "cathedral-weathers", "name": "Cathedral Weathers and Seasons", "quality_tier": 2, "supersedes": ["obsidian-weathers"], "plugins": ["Cathedral Weathers.esp"], "save_safe": false},
+        {"id": "azurite-weathers-3", "name": "Azurite Weathers III", "quality_tier": 3, "supersedes": ["obsidian-weathers", "cathedral-weathers"], "plugins": ["Azurite Weathers III.esp"], "save_safe": false}
+      ]
+    },
+    {
+      "slot_id": "water-overhaul",
+      "category": "4 Lighting, weather, water, sky",
+      "nexus_category": "Visuals and Graphics",
+      "search_terms": ["Water"],
+      "save_safe_default": false,
+      "known_candidates": [
+        {"id": "realistic-water-two", "name": "Realistic Water Two SE (RWT)", "quality_tier": 1, "plugins": ["RealisticWaterTwo - Resources.esm"], "save_safe": false},
+        {"id": "water-for-enb", "name": "Water for ENB", "quality_tier": 2, "supersedes": ["realistic-water-two"], "plugins": ["Water for ENB.esm"], "save_safe": false},
+        {"id": "simplicity-of-sea", "name": "Simplicity of Sea", "quality_tier": 3, "supersedes": ["realistic-water-two", "water-for-enb"], "plugins": ["water mod.esp"], "save_safe": false}
+      ]
+    },
+    {
+      "slot_id": "mountain-textures",
+      "category": "3 Textures: landscape, architecture, clutter",
+      "nexus_category": "Models and Textures",
+      "search_terms": ["Mountains"],
+      "save_safe_default": false,
+      "known_candidates": [
+        {"id": "authentic-mountains", "name": "Authentic Mountains and Rocks", "quality_tier": 1, "save_safe": true},
+        {"id": "majestic-mountains", "name": "Majestic Mountains", "quality_tier": 2, "supersedes": ["authentic-mountains"], "plugins": ["MajesticMountains.esp"], "save_safe": false},
+        {"id": "enhanced-rocks-mountains", "name": "Enhanced Rocks and Mountains - Complex Material and PBR", "quality_tier": 3, "supersedes": ["authentic-mountains", "majestic-mountains"], "save_safe": true}
+      ]
+    },
+    {
+      "slot_id": "landscape-textures",
+      "category": "3 Textures: landscape, architecture, clutter",
+      "nexus_category": "Models and Textures",
+      "search_terms": ["Landscapes"],
+      "save_safe_default": false,
+      "known_candidates": [
+        {"id": "septentrional-landscapes", "name": "Septentrional Landscapes SE - 2K 4K 8K", "quality_tier": 1, "save_safe": true},
+        {"id": "cathedral-landscapes", "name": "Cathedral Landscapes", "quality_tier": 2, "supersedes": ["septentrional-landscapes"], "plugins": ["Cathedral Landscapes.esp"], "save_safe": false},
+        {"id": "sloppy-landscapes-pbr", "name": "Sloppy Vanilla Landscapes - Parallax and PBR", "quality_tier": 3, "supersedes": ["septentrional-landscapes", "cathedral-landscapes"], "plugins": ["Icfur Exist PBR landscapes.esp"], "save_safe": false}
+      ]
+    },
+    {
+      "slot_id": "snow-shader",
+      "category": "3 Textures: landscape, architecture, clutter",
+      "nexus_category": "Environmental",
+      "search_terms": ["Snow"],
+      "save_safe_default": false,
+      "known_candidates": [
+        {"id": "better-dynamic-snow", "name": "Better Dynamic Snow SE", "quality_tier": 3, "plugins": ["Better Dynamic Snow SE.esp"], "save_safe": false},
+        {"id": "simplicity-of-snow", "name": "Simplicity of Snow", "quality_tier": 2, "plugins": ["Simplicity of Snow.esp"], "save_safe": false}
+      ]
+    },
+    {
+      "slot_id": "grass-overhaul",
+      "category": "5 Flora, trees, grass",
+      "nexus_category": "Environmental",
+      "search_terms": ["Grass"],
+      "save_safe_default": false,
+      "known_candidates": [
+        {"id": "verdant-grass", "name": "Verdant - A Skyrim Grass Plugin", "quality_tier": 1, "plugins": ["Verdant - A Skyrim Grass Plugin SSE Version.esp"], "save_safe": false},
+        {"id": "folkvangr-grass", "name": "Folkvangr - Grass and Landscape Overhaul", "quality_tier": 2, "supersedes": ["verdant-grass"], "plugins": ["Folkvangr - Grass and Landscape Overhaul.esp"], "save_safe": false},
+        {"id": "veydosebrom-grass", "name": "Veydosebrom Regions - A Skyrim Grass Overhaul - ENB Complex Grass", "quality_tier": 3, "supersedes": ["verdant-grass", "folkvangr-grass"], "plugins": ["Veydosebrom Regions.esp"], "save_safe": false}
+      ]
+    },
+    {
+      "slot_id": "female-skin",
+      "category": "6 NPC and creature appearance, AI, behaviour",
+      "nexus_category": "Body, Face, and Hair",
+      "search_terms": ["Skin"],
+      "save_safe_default": false,
+      "known_candidates": [
+        {"id": "fried-female-skin", "name": "Fried's Female Skin Textures - 4k Female Skin Textures and Complexions", "quality_tier": 1, "save_safe": true},
+        {"id": "bnp-female-skin", "name": "BnP Female Skin 4K CBBE", "quality_tier": 3, "supersedes": ["fried-female-skin"], "plugins": ["BnP - Skinfix.esp"], "save_safe": false}
+      ]
+    },
+    {
+      "slot_id": "male-skin",
+      "category": "6 NPC and creature appearance, AI, behaviour",
+      "nexus_category": "Body, Face, and Hair",
+      "search_terms": ["Male Skin"],
+      "save_safe_default": false,
+      "known_candidates": [
+        {"id": "fried-male-skin", "name": "Fried's Male Skin Textures - 4k Male Skin Textures and Complexions", "quality_tier": 1, "save_safe": true},
+        {"id": "bnp-male-skin", "name": "BnP Male Skin 4K", "quality_tier": 3, "supersedes": ["fried-male-skin"], "save_safe": true}
+      ]
+    },
+    {
+      "slot_id": "perk-overhaul",
+      "category": "8 Gameplay: perks, magic, economy, survival, alchemy, smithing",
+      "nexus_category": "Overhauls",
+      "search_terms": ["Perk"],
+      "save_safe_default": false,
+      "known_candidates": [
+        {"id": "ordinator", "name": "Ordinator - Perks of Skyrim", "quality_tier": 2, "plugins": ["Ordinator - Perks of Skyrim.esp"], "save_safe": false},
+        {"id": "vokrii", "name": "Vokrii - Minimalistic Perks of Skyrim", "quality_tier": 2, "plugins": ["Vokrii - Minimalistic Perks of Skyrim.esp"], "save_safe": false},
+        {"id": "adamant", "name": "Adamant", "quality_tier": 3, "plugins": ["Adamant.esp"], "save_safe": false}
+      ]
+    },
+    {
+      "slot_id": "magic-overhaul",
+      "category": "8 Gameplay: perks, magic, economy, survival, alchemy, smithing",
+      "nexus_category": "Magic - Spells & Enchantments",
+      "search_terms": ["Magic Overhaul"],
+      "save_safe_default": false,
+      "known_candidates": [
+        {"id": "odin", "name": "Odin - Skyrim Magic Overhaul", "quality_tier": 2, "plugins": ["Odin - Skyrim Magic Overhaul.esp"], "save_safe": false},
+        {"id": "mysticism", "name": "Mysticism", "quality_tier": 3, "plugins": ["MysticismMagic.esp"], "save_safe": false}
+      ]
+    },
+    {
+      "slot_id": "combat-ai",
+      "category": "7 Animation, combat, movement (OAR/BFCO-compatible)",
+      "nexus_category": "Combat",
+      "search_terms": ["Enemies"],
+      "save_safe_default": false,
+      "known_candidates": [
+        {"id": "smart-npc-potions", "name": "Smart NPC Potions - Enemies Use Potions and Poisons", "quality_tier": 3, "plugins": ["Smart_NPC_Potions.esp"], "save_safe": false}
+      ]
+    },
+    {
+      "slot_id": "creature-bears",
+      "category": "6 NPC and creature appearance, AI, behaviour",
+      "nexus_category": "Models and Textures",
+      "search_terms": ["Bears"],
+      "save_safe_default": false,
+      "known_candidates": [
+        {"id": "better-bears", "name": "Better Bears", "quality_tier": 1, "save_safe": true},
+        {"id": "hd-reworked-bears", "name": "HD Reworked Bears 4K", "quality_tier": 2, "supersedes": ["better-bears"], "save_safe": true},
+        {"id": "bears-of-the-north", "name": "Bears of the North", "quality_tier": 3, "supersedes": ["better-bears", "hd-reworked-bears"], "plugins": ["Bears of the North.esp"], "save_safe": false}
+      ]
+    },
+    {
+      "slot_id": "creature-wolves",
+      "category": "6 NPC and creature appearance, AI, behaviour",
+      "nexus_category": "Creatures and Mounts",
+      "search_terms": ["Wolves"],
+      "save_safe_default": false,
+      "known_candidates": [
+        {"id": "better-skyrim-wolves", "name": "Better Skyrim Wolves", "quality_tier": 1, "save_safe": true},
+        {"id": "simply-better-wolves", "name": "Simply Better Wolves", "quality_tier": 3, "supersedes": ["better-skyrim-wolves"], "save_safe": true}
+      ]
+    },
+    {
+      "slot_id": "city-overhaul",
+      "category": "3 Textures: landscape, architecture, clutter",
+      "nexus_category": "Cities, Towns, Villages, and Hamlets",
+      "search_terms": ["Cities"],
+      "save_safe_default": false,
+      "known_candidates": [
+        {"id": "dawn-of-skyrim", "name": "Dawn of Skyrim (Director's Cut) SE", "quality_tier": 1, "plugins": ["Dawn of Skyrim.esp"], "save_safe": false},
+        {"id": "jks-skyrim", "name": "JK's Skyrim", "quality_tier": 2, "supersedes": ["dawn-of-skyrim"], "plugins": ["JKs Skyrim.esp"], "save_safe": false},
+        {"id": "spaghetti-cities", "name": "Spaghetti's Cities - AIO", "quality_tier": 3, "supersedes": ["dawn-of-skyrim"], "plugins": ["Spaghetti's Cities - AIO.esp"], "save_safe": false}
+      ]
+    },
+    {
+      "slot_id": "town-overhaul",
+      "category": "3 Textures: landscape, architecture, clutter",
+      "nexus_category": "Cities, Towns, Villages, and Hamlets",
+      "search_terms": ["Towns"],
+      "save_safe_default": false,
+      "known_candidates": [
+        {"id": "great-cities", "name": "The Great Cities - Minor Cities and Towns SSE Edition", "quality_tier": 2, "plugins": ["The Great Cities - Minor Cities and Towns.esp"], "save_safe": false},
+        {"id": "spaghetti-towns", "name": "Spaghetti's Towns - AIO", "quality_tier": 3, "plugins": ["Spaghetti's Towns - AIO.esp"], "save_safe": false}
+      ]
+    },
+    {
+      "slot_id": "music-soundtrack",
+      "category": "10 Audio, music, immersion",
+      "nexus_category": "Audio",
+      "search_terms": ["Music"],
+      "save_safe_default": false,
+      "known_candidates": [
+        {"id": "chapter-ii-music", "name": "Chapter II - Jeremy Soule Inspired Music v4 ESL", "quality_tier": 3, "plugins": ["Chapter II - Soundtrack mod by Dreyma Music.esp"], "save_safe": false}
       ]
     }
   ],

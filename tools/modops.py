@@ -5078,13 +5078,34 @@ def prune_installed_archives(ctx, entries, dry_run=False):
         report["deleted"].append(arc.name)
     if not dry_run: write_json(ctx.profile_dir / "modops-archive-prune.json", report)
     return _log_ret(f"[prune-archives] {'would remove' if dry_run else 'removed'} {report['count']} archive(s), freed {report['freed_bytes'] / 2**30:.2f} GiB", report)
+def _update_renewal(ctx, args, rc):  # swap in verified successors, reclaim what they retired
+    if not getattr(args, "renew", False): return rc
+    import modops_size as size, modops_sources
+    spec = modops_sources.discover_renewal_spec(ctx, discover=not getattr(args, "mirrors_only", False), write=bool(args.apply))
+    ups, clicks = {s: r for s, r in spec["plan"].items() if r["decision"] == "UPGRADE_REPLACE"}, spec["owner_click_needed"]
+    for sid, r in ups.items():
+        names = {c["id"]: c.get("name") for c in spec["slots"][sid]["candidates"]}
+        print(f"[renew] {sid}: {names.get(r['current']) or r['current']} -> {names.get(r['id']) or r['id']}")
+    print(f"[renew] {len(ups)} verified replacements, {len(clicks)} owner downloads" + (f"; click page: {spec.get('click_page') or 'modops-nexus-click-renew.html (needs --apply)'}" if clicks else ""))
+    if not (args.apply and ups): return rc
+    require_owned_profile(ctx)
+    before = set(ordered_mods(ctx.profile_dir))
+    rep = size.execute_renewal(ctx, spec, execute=True)
+    bad = rep.get("blocked") or ", ".join(str(r.get("reason") or r.get("status")) for r in rep["results"] if r.get("status") != "PROMOTED")
+    if bad: return _log_ret(f"[renew] incomplete ({bad}); nothing reclaimed", 1)
+    rep["reclaim"] = rec = size.reclaim_retired_mods(ctx, sorted(before - set(ordered_mods(ctx.profile_dir))), dry_run=False)
+    write_json(ctx.profile_dir / "modops-renew-receipt.json", rep)  # the receipt keeps the reclaim snapshot
+    return _log_ret(f"[renew] promoted {len(rep['results'])} waves; reclaimed {len(rec['reclaimed_mods'])} mods, refused {len(rec['refused'])}; run go to refresh outputs", rc)
 def run_update(args):
     require_pinned_rules((ctx := Context(args)))
     entries = read_catalogue(ctx)
     modops_lean.run(ctx, entries=entries)
     import modops_size as size, modops_sources
-    if (tier := size.profile_size(ctx) or 0) > size.VERIFIED_MAX and (vac := tier - len(entries)) > 0: modops_sources.curate_tier_batch(ctx, tier, target_count=min(vac, 500), apply=bool(args.apply))
+    if getattr(args, "expand", False) and (tier := size.profile_size(ctx) or 0) > size.VERIFIED_MAX and (vac := tier - len(entries)) > 0: modops_sources.curate_tier_batch(ctx, tier, target_count=min(vac, 500), apply=bool(args.apply))
     observations = [] if getattr(args, "mirrors_only", False) else detect_updates(ctx, entries)
+    if args.apply:  # keep upload dates even without updates; dry runs stay read-only
+        raw, stamps = load_json(ctx.catalogue), {e["name"].casefold(): {"file_date_epoch": ts} for e in entries if (ts := e.get("file_date_epoch"))}
+        if (rows := [{**e, **stamps.get(e["name"].casefold(), {})} for e in raw["entries"]]) != raw["entries"]: _backup_write_catalogue(ctx.catalogue, {**raw, "entries": rows})
     for item in observations: print(f"{item['name']}: {item['installed']} -> {item['available']}{' (new)' if item.get('update', item['source'] != 'tool') else ''}")
     if getattr(args, "include_tools", False):  # tool pins are bumped by hand after review, never auto-applied
         write_json(ctx.mo2 / "modops" / "tool-updates.json", {"checked": now(), "updates": (tu := [x for x in observations or detect_updates(ctx, []) if x["source"] == "tool" and x.get("update")])})
@@ -5099,8 +5120,8 @@ def run_update(args):
             ch.update(source=pref["kind"], available=pref["tag"], tag=pref["tag"], mirror=pref)
     governed = {v for t, e in tool_engine.load_tool_registry().items() if {t, e.get("manifest")} & set(toolpins.TOOL_PINS) for v in (e["source"].get("repo"), e["source"].get("modid")) if v}
     changes = [c for c in changes if not {c["entry"].get("repo"), c["entry"].get("modid")} & governed or print(f"[update] tool notice: {c['name']} {c['installed']} -> {c['available']} not applied; review and bump its executable pin first")]
-    if not args.apply: return _log_ret(f"{len(changes)} mod updates; use --apply to install verified updates", 0)
-    if not changes: return _log_ret("Nothing to apply", 0)
+    if not args.apply: return _update_renewal(ctx, args, _log_ret(f"{len(changes)} mod updates; use --apply to install verified updates", 0))
+    if not changes: return _update_renewal(ctx, args, _log_ret("Nothing to apply", 0))
     require_owned_profile(ctx)
     ctx.validate_live()
     _req((observed := file_version(ctx.game / "SkyrimSE.exe")) == RUNTIME or observed.startswith(RUNTIME + "."), f"game runtime {observed} is not {RUNTIME}")
@@ -5129,15 +5150,14 @@ def run_update(args):
             write_json(ctx.profile_dir / "modops-synthesis-status.json", syn_res)
         write_json(ctx.mo2 / "modops" / "update-state.json", {"applied": now(), "mods": [{k: e.get(k) for k in ("name", "version", "fileid", "tag")} for e in updated]})
         raw, repl = load_json(ctx.catalogue), {e["name"].casefold(): e for e in updated}
-        stamps = {e["name"].casefold(): e["file_date_epoch"] for e in entries if e.get("file_date_epoch")}  # upload times seen by this check
-        raw["entries"] = [repl.get(k := e["name"].casefold(), {**e, **({"file_date_epoch": stamps[k]} if k in stamps else {})}) for e in raw["entries"]]
+        raw["entries"] = [repl.get(e["name"].casefold(), e) for e in raw["entries"]]
         _backup_write_catalogue(ctx.catalogue, raw)
         evict_rows(ctx, read_catalogue(ctx))
     except Exception:
         print("[update] failure; rolling back snapshot")
         restore(snap)
         raise
-    return _log_ret(f"[update] applied {len(updated)} changes; snapshot: {snap}", 0)
+    return _update_renewal(ctx, args, _log_ret(f"[update] applied {len(updated)} changes; snapshot: {snap}", 0))
 def plugin_budget(entries, ctx=None):
     from modops_stability import measure_plugin_budget
     return measure_plugin_budget(ctx, entries)
@@ -5387,15 +5407,19 @@ def texture_tier(hardware, scale, override=None):
     _req(not any(isinstance(v, bool) or not isinstance(v, (int, float)) or v < 0 for v in (four_vram, four_h, two_vram)), "texture tier thresholds must be nonnegative numbers")
     h = hardware.get("display_height")
     return "4K" if vram >= four_vram * 2**30 and h is not None and h >= four_h else "2K" if vram >= two_vram * 2**30 else "1K"
+def _variant_rank(key): return int(m[1]) if (m := re.match(r"([1248])k(?![a-z0-9])", str(key), re.I)) else None  # "4k (FOMOD)", "4k-2k"
 def texture_variants(entries, tier):
     changes, unavailable = [], []
     if tier is None: return changes, unavailable
-    allowed = TEXTURE_TIERS[:TEXTURE_TIERS.index(tier) + 1]
+    allowed = {"4K": (4, 8, 2, 1), "2K": (2, 1), "1K": (1,)}[tier]  # 8K: 4K hosts only, when no 4K file exists
     for entry in entries:
         if not (variants := entry.get("variants") or {}): continue
         _req(isinstance(variants, dict), f"{entry['name']}: variants must be an object")
-        norm = {str(k).upper(): v for k, v in variants.items()}
-        if (choice := next((nm for nm in reversed(allowed) if nm in norm), None)) is None:
+        ranked, norm = {}, {}
+        for k, v in variants.items(): ranked.setdefault(_variant_rank(k), {})[str(k).upper()] = v
+        for rank, vs in ranked.items():  # 4k_gray vs 4k_black is a content choice, not a tier
+            if (nm := f"{rank}K") in vs or len({_variant_fileid(v) for v in vs.values()}) == 1: norm[nm] = vs.get(nm, next(iter(vs.values())))
+        if (choice := next((nm for r in allowed if (nm := f"{r}K") in norm), None)) is None:
             unavailable.append(entry["name"])
             continue
         variant = val if isinstance((val := norm[choice]), dict) else {"fileid": val}
@@ -5418,7 +5442,7 @@ def apply_texture_variants(ctx, entries):
     planned, originals = {r["name"].casefold(): r for r in forced}, {e.get("name", "").casefold(): e for e in entries}
     if (decided := getattr(ctx, "_texture_decided", None)) is None: decided = ctx._texture_decided = {}
     stale, optional = set(getattr(ctx, "_texture_stale", ())), {o["name"]: o for o in getattr(ctx, "_texture_optional", ())}
-    v_rank = lambda vs, fid: next((TEXTURE_TIERS.index(ku) if (ku := str(k).upper()) in TEXTURE_TIERS else None for k, v in (vs or {}).items() if _variant_fileid(v) == fid), None)
+    v_rank = lambda vs, fid: next((_variant_rank(k) for k, v in (vs or {}).items() if _variant_fileid(v) == fid), None)
     candidates = []
     for key, change in planned.items():
         if key in decided: continue
@@ -5756,7 +5780,7 @@ def main(argv=None):
             sub.add_argument("--qa-save")
             sub.add_argument("--soak-minutes", type=int, default=None)
             flags(sub.add_mutually_exclusive_group(), "--save-check", "--no-save-check")
-        elif command == "update": flags(sub, "--apply", "--mirrors-only", "--include-tools")
+        elif command == "update": flags(sub, "--apply", "--mirrors-only", "--include-tools", "--renew", "--expand")
         elif command in ("conflicts", "capacity", "skse-scan", "compat"): flags(sub, "--fix")
         elif command == "tune":
             sub.add_argument("--fps", type=int, default=None)

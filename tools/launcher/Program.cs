@@ -432,7 +432,8 @@ internal static class SelfTest { internal static int Run() {
                       LauncherForm.MustStopUnreadPipes(false, true) &&
                       !LauncherForm.MustStopUnreadPipes(true, true),
                       "missing async reader requires rollback stop");
-                Check(LauncherForm.ToolArgs("update", "Main", 1000) == "update --profile \"Main\" --apply --include-tools", "update reports tool updates");
+                Check(LauncherForm.ToolArgs("update", "Main", 1000) == "update --profile \"Main\" --apply --include-tools --renew" &&
+                      LauncherForm.ToolLabel("update", "zh") == "更新並替換" && LauncherForm.ToolLabel("update", "en") == "Update & Renew", "update renews and reports tool updates");
                 Check(LauncherForm.ToolArgs("doctor", "Main", 0) == "doctor --profile \"Main\"" && LauncherForm.NextTier(0) == 2000 && LauncherForm.NextTier(1000) == 2000 &&
                       LauncherForm.ToolArgs("tierExpand", "Main", 1500) == "tier-expand --profile \"Main\" --curate-to 2000 --include-tier-upgrades --zero-full-slots --apply" &&
                       LauncherForm.ToolArgs("tierExpand", "Main", 4000) == "tier-expand --profile \"Main\" --curate-to 4000 --include-tier-upgrades --zero-full-slots --apply" &&

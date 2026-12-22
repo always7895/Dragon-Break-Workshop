@@ -1,6 +1,6 @@
 """Modlist sizes: 1,000 baseline, 500-mod increments, at most 10,000."""
 from __future__ import annotations
-import datetime as dt, hashlib, json, math, os, re, shutil, stat, struct, subprocess, tempfile, zipfile
+import datetime as dt, hashlib, json, math, os, re, shutil, stat, struct, subprocess, tempfile, time, zipfile
 from urllib.parse import urlsplit
 from collections import Counter
 from functools import lru_cache
@@ -424,15 +424,47 @@ PLUGIN_NAME, FLOOR_FPS = re.compile(rb"[\w .'()+&!-]{1,120}\.es[mpl]\b", re.I), 
 W_QUALITY, W_CHT, W_ESL, W_SUPERSEDE, W_DEFECT, W_SLOT = 20, 20, 10, 25, -15, -3
 def gate(cand, runtime=RUNTIME):
     if cand.get("dll") and runtime not in cand.get("runtimes", ()): return "BLOCKED_RUNTIME_INCOMPAT"
-    return None if cand.get("pin_verified") is True else "BLOCKED_UNVERIFIED_SOURCE"
+    return None if cand.get("pin_verified") is True and cand.get("contents_known") is not False else "BLOCKED_UNVERIFIED_SOURCE"
 def score(cand, current_id=None):
     quality, cht = min(3, max(0, int(cand.get("quality_tier", 0)))), min(1.0, max(0.0, float(cand.get("cht_coverage", 0.0))))
     return (W_QUALITY * quality + round(W_CHT * cht) + W_ESL * bool(cand.get("esl")) + W_SUPERSEDE * (current_id in cand.get("supersedes", ()))
             + W_DEFECT * int(cand.get("known_defects", 0)) + W_SLOT * int(cand.get("full_slots", 0)))
+def rank(cand, current_id=None): return score(cand, current_id), max(3, int(cand.get("quality_tier") or 0))  # tiers above the score cap break ties
+_GENERIC = frozenset("""the and for with from all one new old better best improved enhanced realistic immersive authentic redone remake reworked remastered simple simply high quality ultra texture retexture mesh model replacer overhaul complex material parallax pbr enb community shader skyrim special edition vanilla mod pack update performance""".split())
+def _stems(text): return {w.rstrip("s") for w in re.findall(r"[a-z]{3,}", str(text or "").casefold())}
+def subject(name): return (toks := _stems(name)) - _GENERIC or toks - {"old", "new"}  # an all-generic name keeps its own words
+def same_subject(old, name, summary=""):  # bidirectional subject overlap; an add-on succeeds nothing
+    addon = re.search(r"\b(patch(?:es)?|add-?on|compat\w*|fix(?:es)? for)\b", f"{name} {summary}", re.I)
+    o, n, ns = subject(old), _stems(name), subject(name)
+    return bool(not addon and o & n and 2 * len(o & (n | _stems(summary))) > len(o) and (o <= _GENERIC or 2 * len(o & ns) > len(ns)))
+def res_fits(tex, old_name, new_text):  # hard ceiling: never push 1K/2K into 4K/8K, nor downgrade 4K/8K on a 4K host
+    tier = lambda s: max((int(m) for m in re.findall(r"(?i)\b([1248])k\b", str(s or ""))), default=0)
+    cap, cur, nxt = {"1K": 1, "2K": 2, "4K": 8}.get(tex, 8), tier(old_name), tier(new_text)
+    return (not nxt or nxt <= cap) and not (tex == "4K" and cur >= 4 and 0 < nxt < cur)
+def dir_matches_cand(d, c):  # nx-* peers cannot reuse an existing folder by name alone without matching Nexus id
+    if not d.is_dir(): return False
+    if not str(c.get("id") or "").startswith("nx-") or type(mid := c.get("modid")) is not int: return True
+    meta = (d / "meta.ini").read_text(encoding="utf-8-sig", errors="replace") if (d / "meta.ini").is_file() else ""
+    rec = read_json_or(d / ".modops-install.json") or {}
+    rm = rec.get("modid") or ((m := re.search(r"(?im)^modid\s*=\s*(\d+)", meta)) and int(m.group(1)))
+    rf = rec.get("fileid") or ((m := re.search(r"(?im)^fileid\s*=\s*(\d+)", meta)) and int(m.group(1)))
+    return rm == mid and (not (fid := c.get("fileid")) or rf == fid)
+def stale_round(rows, old, path, write):  # (date, entry, category) round-robin over categories, old and longest unchecked first: repeated runs sweep every mod
+    scan, seen = (read_json_or(path) or {}).get("checked", {}) if path else {}, Counter()
+    order = sorted(rows, key=lambda t: (not old(t[1]), scan.get(str(t[1]["modid"]), 0), t[0]))
+    out = [t for _, t in sorted(((seen.update([t[2]]) or seen[t[2]], t) for t in order), key=lambda r: r[0])][:min(12, max(6, len(seen)))]
+    if write and path: write_json(path, {"schema": "modops.renewal-scan-state.v1", "checked": scan | {str(e["modid"]): 1 + max(scan.values(), default=0) for _, e, _ in out}})
+    return out
+def pin_nexus_md5(slots, cached, **net):  # Nexus itself must map an owner download's md5 to the same modId/fileId: a .meta proves nothing
+    from modops_sources import _batched
+    todo = [(c, hash_file(p, "md5")) for s in slots.values() for c in s["candidates"] if c["id"] != s["current"] and c.get("fileid") and not (c.get("sha256") or c.get("md5")) and (p := cached(c.get("modid"), c["fileid"]))]
+    hits = _batched([*{d for _, d in todo}], None, lambda j, d: f'h{j}:fileHash(md5:"{d}"){{gameId modFile{{modId fileId}}}}', lambda res, j: res.get(f"h{j}") or [], key=str, **net)
+    for c, d in todo:
+        if any((str(h.get("gameId")), str(f.get("modId")), str(f.get("fileId"))) == ("1704", str(c["modid"]), str(c["fileid"])) for h in hits.get(d, ()) if (f := h.get("modFile"))): c["md5"] = d
 def score_slot_candidates(slot, runtime=RUNTIME):
-    rows = [{"id": c["id"], "score": score(c, slot.get("current")), "gate": gate(c, runtime), "save_safe": c.get("save_safe") is True} for c in slot["candidates"]]
+    rows = [{"id": c["id"], "score": score(c, slot.get("current")), "rank": rank(c, slot.get("current")), "gate": gate(c, runtime), "save_safe": c.get("save_safe") is True} for c in slot["candidates"]]
     if len({r["id"] for r in rows}) != len(rows): raise ValueError("duplicate candidate id in slot")
-    return sorted(rows, key=lambda r: (-r["score"], r["id"]))
+    return sorted(rows, key=lambda r: (*(-x for x in r["rank"]), r["id"]))
 def soft_dependencies(files):
     from modops_vfs_engine import pex_strings
     refs = {}
@@ -448,20 +480,26 @@ def _swap_blocker(slot, cur, best, cands, soft_refs):
     plugs = lambda cid: _cf(cands.get(cid, {}).get("plugins", ()))
     old, new = plugs(cur and cur["id"]), plugs(best["id"])
     if any((soft_refs or {}).get(p) for p in old - new): return "SUPERSESSION_ORPHANED_PATCHES"
+    if old and old == new: return None  # drop-in: no master leaves the save, and R7 still compares the FormIDs
     if (locked := slot.get("save_locked", True) and cur is not None) and (old or new): return "RENEWAL_REQUIRES_NEW_GAME"
     return "BLOCKED_SAVE_LOCK" if locked and not best["save_safe"] else None
 def plan_slot_renewals(slots, runtime=RUNTIME, soft_refs=None):
-    plan = {}
+    plan, claimed = {}, set()
     for name in sorted(slots):
         slot, ranked = slots[name], score_slot_candidates(slots[name], runtime)
+        cmap = {c["id"]: c for c in slot["candidates"]}
         cur = next((r for r in ranked if r["id"] == slot.get("current")), None)
-        bar, top = cur["score"] if cur and cur["gate"] is None else -math.inf, next((r for r in ranked if r is not cur), None)
-        if (best := next((r for r in ranked if r is not cur and r["gate"] is None), None)) and best["score"] > bar: decision, pick = _swap_blocker(slot, cur, best, {c["id"]: c for c in slot["candidates"]}, soft_refs) or "UPGRADE_REPLACE", best
-        elif top and top["gate"] and top["score"] > bar: decision, pick = top["gate"], top
+        bar, top = cur["rank"] if cur and cur["gate"] is None else (-math.inf,), next((r for r in ranked if r is not cur), None)
+        key = lambda cid: (m := cmap.get(cid, {}).get("modid")) and f"m:{m}" or cid
+        if (best := next((r for r in ranked if r is not cur and r["gate"] is None and key(r["id"]) not in claimed), None)) and best["rank"] > bar:
+            decision, pick = _swap_blocker(slot, cur, best, cmap, soft_refs) or "UPGRADE_REPLACE", best
+        elif top and top["gate"] and top["rank"] > bar and key(top["id"]) not in claimed: decision, pick = top["gate"], top
         elif cur and cur["gate"]: decision, pick = cur["gate"], cur
         else: decision, pick = "KEEP_CURRENT", cur
         plan[name] = {"decision": decision, "id": pick and pick["id"], "score": pick and pick["score"], "current": slot.get("current")}
-        if decision == "UPGRADE_REPLACE": plan[name]["invalidate_before_wave"] = list(PRE_WAVE_INVALIDATE)
+        if decision == "UPGRADE_REPLACE":
+            claimed.add(key(pick["id"]))
+            plan[name]["invalidate_before_wave"] = list(PRE_WAVE_INVALIDATE)
     return plan
 def frame_cap_guard(caps, fg, floor_fps=FLOOR_FPS):
     from modops_hardware import vrr_frame_cap
@@ -714,11 +752,11 @@ def execute_renewal(ctx, spec, *, save_mode="active_save", execute=False, state_
         def read_plugs(names, dirs): return {pn: fp.read_bytes() for pn in names if (fp := next((q for d in dirs if (q := Path(d) / pn).is_file()), None))}
         ctx_run = {"staged": {}, "deltas": {}, "before": read_plugs(cur_plugs, pre_dirs), "after": {}, "impact": None}
         def r0():
-            return all(_bare(nm := _mod_name(e)) and bool((mo2 / "mods" / nm).is_dir() or _locate_archive(e, ctx) or (e.get("url") and e.get("sha256"))) for e in new_ents)
+            return all(_bare(nm := _mod_name(e)) and bool(dir_matches_cand(mo2 / "mods" / nm, e) or _locate_archive(e, ctx) or (e.get("url") and e.get("sha256"))) for e in new_ents)
         def r1():
             ctx_run["work"] = tmp = Path(tempfile.mkdtemp(prefix=f"renew-{uid}-", dir=sdir))
             for e in new_ents:
-                if not (ex := mo2 / "mods" / (nm := _mod_name(e))).is_dir():
+                if not dir_matches_cand(ex := mo2 / "mods" / (nm := _mod_name(e)), e):
                     _unpack_candidate(e, ex := tmp / re.sub(r"[^A-Za-z0-9_-]+", "-", e["id"]), ctx)  # no dots: never . or ..
                     store_put(store, ex)
                 ctx_run["staged"][nm] = (ex, ex.parent == tmp)  # a reused mod dir still feeds R2 its deltas
@@ -779,7 +817,7 @@ def execute_renewal(ctx, spec, *, save_mode="active_save", execute=False, state_
         stages = {"R0": r0, "R1": r1, "R2": r2, "R3": r3, "R4": lambda: True, "R5": r5, "R6": lambda: True, "R7": r7, "R8": r8, "rollback": rb_fn, **(stage_hooks if isinstance(stage_hooks, dict) else {})}
         def _snap():
             _journal(meta_file, {"staged_dirs": [], "cat_backup": None})
-            return snapshot_profile(prof, mo2 / "overwrite", snaps, uid)
+            return snapshot_profile(prof, mo2 / "overwrite", snaps, f"{uid}-{int(time.time())}-{time.perf_counter_ns() % 10**9:09d}")
         res = run_renewal_unit(unit, stages, sdir, save_masters=lambda: act_masters, new_plugins=wave_plugs, snapshot=_snap,
             invariance=lambda: plugin_invariance_gate(ctx_run["before"], ctx_run["after"], save_mode=save_mode), allow_save_loss=(save_mode == "new_game"))
         if res.get("status") == "PROMOTED":

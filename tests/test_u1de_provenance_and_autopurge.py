@@ -206,6 +206,7 @@ class PrunePlanAndEviction(FakeMO2, unittest.TestCase):
 
 class RefillDisplacementPulse(FakeMO2, unittest.TestCase):
     def update(self, tier, live):
+        self.args.expand = True
         with mock.patch.object(modops, "read_catalogue", return_value=[{"name": f"m{i}"} for i in range(live)]), mock.patch.object(lean, "run"), \
                 mock.patch.object(size, "profile_size", return_value=tier), mock.patch.object(modops, "detect_updates", return_value=[]), \
                 mock.patch.object(src, "check_mirror_updates", return_value=[]), mock.patch.object(src, "curate_tier_batch") as cur, quiet():

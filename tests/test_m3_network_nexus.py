@@ -92,8 +92,7 @@ key=lambda r: r[0] != "www.nexusmods.com"))
             self.assertEqual(("CLOSED", ["github.com"]), (rep["verdict"], rep["hosts_seen"]))
             (config / "tools" / "q.json").write_text(
                 '{"sha256": "", "pin_status": "OWNER_PIN_REQUIRED"}', encoding="utf-8")
-            rep = nc.verify(tools, config, CLOSURE)
-            self.assertEqual(("OPEN", 1, "config/tools/q.json"),
+            rep = nc.verify(tools, config, CLOSURE); self.assertEqual(("OPEN", 1, "config/tools/q.json"),
 (rep["verdict"], rep["counts"]["PENDING_OWNER_PIN"], rep["open_pins"][0]["file"]))
             with self.assertRaises(FileNotFoundError):
                 nc.verify(Path(d, "nope"), config, CLOSURE)
@@ -120,8 +119,7 @@ class NetImportGateTests(unittest.TestCase):
         self.assertEqual(3 * [("shell", "NET_SHELL_OUTSIDE_GATEWAY")], self.rows(src))
     def test_every_open_row_needs_documented_remediation(self):
         with tmpdir() as d:
-            tools, config = Path(d, "tools"), Path(d, "config"); tools.mkdir()
-            config.mkdir()
+            tools, config = Path(d, "tools"), Path(d, "config"); tools.mkdir(); config.mkdir()
             (tools / "a.py").write_text("def f(u):\n    return urlopen(u)\n", encoding="utf-8")
             (config / "p.json").write_text('{"sha256": null}', encoding="utf-8")
             bare = {**CLOSURE, "remediation": {"MISSING_PIN": "x", "DYNAMIC_UNGUARDED": "y"}}
@@ -269,8 +267,7 @@ class Requests(unittest.TestCase):
         self.assertEqual(("OPEN_QUOTA", 3600.0), (br.state, br.until)); clock[0] = 3600.0
         self.assertTrue(br.allow()); br = quiet()
         self.assertRaises(nx.NexusApiError, nx._get, "x.json", self.secret, breaker=br, transport=transport([], 401))
-        self.assertEqual("OPEN_AUTH", br.state); self.assertFalse(br.allow())
-        br, calls = quiet(), []
+        self.assertEqual("OPEN_AUTH", br.state); self.assertFalse(br.allow()); br, calls = quiet(), []
         for _ in range(nx.MAX_KEYED_CALLS):
             nx._get("x.json", self.secret, breaker=br, transport=transport(calls))
         with self.assertRaises(nx.NexusApiError) as cm:
@@ -559,9 +556,7 @@ class FetchToFile(unittest.TestCase):
         self.assertRaises(net.NetRefused, net.loopback_post, "http://evil.example:80/", b"", opener=op)
 GIB = hl.GIB
 def closed_port():
-    s = socket.socket(); s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]; s.close()
-    return port
+    s = socket.socket(); s.bind(("127.0.0.1", 0)); port = s.getsockname()[1]; s.close(); return port
 class ReExports(unittest.TestCase):
     def test_hostlock_owns_and_models_reexports(self):
         for name in ("GpuLease", "handoff_gpu_to_skyrim", "grant_gpu_stage", "vram_floor_ok", "ModelGuardError", "NoRedirect"):
@@ -674,8 +669,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             self.end_headers(); return
         body = json.dumps(self.routes.get(self.path, {})).encode()
         self.send_response(200 if self.path in self.routes else 404)
-        self.send_header("Content-Length", str(len(body))); self.end_headers()
-        self.wfile.write(body)
+        self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
     def log_message(self, *args):
         pass
 def serve(case):
@@ -715,8 +709,7 @@ class GpuLeaseTests(unittest.TestCase):
             dead.append(k32.OpenThread(0x00100000, False, k32.GetCurrentThreadId()))  # SYNCHRONIZE handle: 3.12 join() returns before the OS thread ends
             self.addCleanup(k32.CloseHandle, dead[0])
         keep = k32.CreateMutexW(None, False, self.mutex); self.addCleanup(k32.CloseHandle, keep)
-        t = threading.Thread(target=grab); t.start()
-        t.join()
+        t = threading.Thread(target=grab); t.start(); t.join()
         self.assertEqual(0, k32.WaitForSingleObject(dead[0], 10_000))  # the mutex is abandoned only once the OS thread is gone; under load that lags join()
     def test_zero_overlap_and_owner_record(self):
         with hl.GpuLease(self.root, "ollama", mutex_name=self.mutex):
@@ -792,8 +785,7 @@ class GpuLeaseTests(unittest.TestCase):
         lease = hl.GpuLease(self.root, "x", mutex_name=self.mutex).__enter__()
         with mock.patch.object(Path, "unlink", side_effect=PermissionError("locked")), self.assertRaises(PermissionError):
             lease.__exit__(None, None, None)
-        self.assertNotIn(self.mutex, hl._HELD); self.assertIsNone(lease._h)
-        self.lock.unlink()
+        self.assertNotIn(self.mutex, hl._HELD); self.assertIsNone(lease._h); self.lock.unlink()
         with hl.GpuLease(self.root, "after", mutex_name=self.mutex):
             pass
     def test_grant_evicts_first_then_checks_vram_floor(self):

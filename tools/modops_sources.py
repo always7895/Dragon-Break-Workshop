@@ -1,7 +1,7 @@
 """Requirement source adapter boundary (Nexus and GitHub only)."""
 import html, json, os, re, time
 from collections import Counter
-from itertools import chain, zip_longest
+from itertools import chain
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 import modops_add as add
@@ -250,16 +250,20 @@ def _c1_fps(ctx):  # worst-vista median fps of the C1 winner
     except (OSError, ValueError, TypeError, KeyError, AttributeError): return None
     return min(f) if f and all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in f) else None
 QF_RX = re.compile(r"(?<![a-z0-9])(?:8k|4k|pbr|truepbr|complex (?:material|parallax)|parallax|community shaders|202[5-9])(?![a-z0-9])", re.I)
-def _qf_bump(txt, pol, fps=None):
-    """quality_first: a hi-res/PBR/parallax/CS/2025+ candidate ranks a tier up, below min_fps_floor a tier down."""
-    if not (pol.get("quality_first") and QF_RX.search(txt)): return 0
-    return -1 if fps is not None and fps < float(pol.get("min_fps_floor", 30)) else 1
-def _peer_tier(endorsements, txt, pol, fps=None):
-    e = int(endorsements or 0)
-    return max(1, (3 if e >= 10_000 else 2 if e >= 2_000 else 1) + _qf_bump(txt, pol, fps))
-def is_stale_mod(entry, now=None, months=18):  # runtime-pinned DLL frameworks never age out
-    ts = int(entry.get("file_date_epoch") or 0)
-    core = entry.get("dlls") or entry.get("dll") or entry.get("core")
+def _qf_bump(txt, pol, fps=None, tex=None):
+    """+1 for textures the hardware can show, -1 for hi-res below min_fps_floor or on a 1K host."""
+    if not pol.get("quality_first"): return 0
+    hit = lambda rx: re.search(rf"(?i)(?<![a-z0-9])(?:{rx})(?![a-z0-9])", txt)
+    if (hi := QF_RX.search(txt)) and fps is not None and fps < float(pol.get("min_fps_floor", 30)): return -1
+    if tex == "1K": return -bool(hit("4k|8k") and not hit("1k"))
+    return int(bool(hit("2k") if tex == "2K" else hi))
+def _peer_tier(endorsements, txt, pol, fps=None, tex=None, nd={}):
+    e, up = max(int(endorsements or 0), int(nd.get("downloads") or 0) // 200), str(nd.get("updatedAt") or "")[:4]
+    age = time.gmtime().tm_year - int(up) if up.isdigit() else 3
+    return max(1, 1 + (e >= 2_000) + (e >= 10_000) + _qf_bump(txt, pol, fps, tex) + (e >= 500 and age < 2) - (age > 5))
+def is_stale_mod(entry, now=None, months=18, mo2=None, undated=0):  # runtime-pinned DLL frameworks never age out
+    ts = int(entry.get("file_date_epoch") or undated)
+    core = entry.get("dlls") or entry.get("dll") or entry.get("core") or mo2 and any(Path(mo2, "mods", entry["folder"], "SKSE/Plugins").glob("*.dll"))
     return ts > 0 and not core and (time.time() if now is None else now) - ts > months * 30.44 * 86400
 def _excl(cfg, existing):
     from modops_sort import _ADDON, _UI_CHT  # as vfs_ui_map_guard: addons/CHT prove no successor
@@ -795,7 +799,7 @@ def _arbitrate_renewal_ties(clean_slots, *, soft_refs=None, decide_fn=None):  # 
     import modops_size as size
     fn = decide_fn or (lambda st, q: __import__("modops_models").decide(st, q, auto_start=False, prefer="nemotron-decision", timeout=2.5))
     for sid, sl in list(clean_slots.items()):
-        cur, sc = next((c for c in sl["candidates"] if c["id"] == sl["current"]), None), lambda c: size.score(c, sl["current"])
+        cur, sc = next((c for c in sl["candidates"] if c["id"] == sl["current"]), None), lambda c: size.rank(c, sl["current"])
         elig = [c for c in sl["candidates"] if c["id"] != sl["current"] and c.get("pin_verified") is True and c.get("known_defects", 0) == 0
                 and (not sl.get("save_locked") or c.get("save_safe") is True) and c.get("quality_tier", 1) > (cur or {}).get("quality_tier", 1)]
         if not 2 <= len(tied := [c for c in elig if sc(c) == max(map(sc, elig))]) <= 8: continue
@@ -825,25 +829,27 @@ def discover_renewal_spec(ctx, *, discover=False, save_mode="active_save", slots
             r["fileid"] is not None and r["fileid"] == fids.get(r["catalogue_name"]),
             r["folder"].casefold() == r["catalogue_name"].casefold()))}
     existing = [{**e, "folder": f} for e in rows if e.get("enabled", True) and (n := e.get("name")) and (f := real.get(n, n)) and (on is None or f.casefold() in on)]
-    by_modid = {e["modid"]: e for e in existing if type(e.get("modid")) is int}
+    by_modid = {m: e for e in existing for m in (*e.get("nexus_alias_modids", ()), e.get("modid")) if type(m) is int}
     by_repo = {str(e["repo"]).casefold(): e for e in existing if e.get("repo")}
-    by_norm = {_norm_title(e["name"]): e for e in existing}
+    by_norm = {_norm_title(re.sub(rx, "", e["name"])): e for rx in (r"(\s+v?\d+\.[\w.+]*)+$", "^$") for e in existing}
     dl_idx, reg = _dl_index(ctx), {"mods": [r for r in reg if not r["catalogue_name"]]}
     cached = lambda mid, fid: (dl_idx["by_id"].get((mid, fid)) if fid else dl_idx["by_mod"].get(mid)) if mid else None
     def is_pinned(c):
         nm = c.get("name")
-        if mo2 and nm and (mo2 / "mods" / str(nm)).is_dir(): return True
+        if mo2 and nm and size.dir_matches_cand(mo2 / "mods" / str(nm), c): return True
         if (c.get("sha256") and c.get("url")) or cached(c.get("modid"), c.get("fileid")): return True
         return bool(c.get("archive") and str(c["archive"]).casefold() in dl_idx["by_name"])
-    calls, cap, qfn, peers, mirrors = [0], min(int(max_calls), TIER_1_CALL_CAP), query_fn or modops.nexus_query, {}, all_direct_mirrors()
+    calls, cap, qfn, peers, mirrors, tex = [0], min(int(max_calls), TIER_1_CALL_CAP), query_fn or modops.nexus_query, {}, all_direct_mirrors(), _resolve_texture_tier(ctx)
     match = lambda kc: by_modid.get(kc.get("modid")) or by_repo.get(str(kc.get("repo") or "").casefold()) or rq.match_installed_mod(reg, **kc) or by_norm.get(_norm_title(kc.get("name")))
-    live, info = [sl for sl in cfg.get("slots", ()) if any(map(match, sl.get("known_candidates", ())))], {}
+    live, info = [sl for sl in cfg.get("slots", ()) if not sl.get("complementary") and any(map(match, sl.get("known_candidates", ())))], {}
+    files = lambda mids, lim: _batch_mod_files(mids, query_fn=qfn, files_fn=files_fn, calls=calls, cap=lim)
+    def resolve(mids, lim):
+        picks = {m: ch for m, f in files(mids, lim).items() if (ch := _pick_main(f, tex))}
+        return picks, _batch_mod_contents([(m, ch["fileId"]) for m, ch in picks.items()], query_fn=qfn, contents_fn=contents_fn, calls=calls, cap=cap)
     if discover:  # resolve successors' fileid and plugins for the download index
         mids = sorted({m for sl in live for kc in sl["known_candidates"] if not match(kc) and type(m := kc.get("modid")) is int and m > 0})
-        fm = _batch_mod_files(mids, query_fn=qfn, files_fn=files_fn, calls=calls, cap=cap) if mids else {}
-        picks = {m: ch for m in mids if (ch := _pick_main(fm.get(m)))}
-        cm = _batch_mod_contents([(m, ch["fileId"]) for m, ch in picks.items()], query_fn=qfn, contents_fn=contents_fn, calls=calls, cap=cap) if picks else {}
-        info = {m: {"fileid": ch["fileId"]} | ({"plugins": add.manifest_paths(cm[ch["fileId"]])["plugins"]} if cm.get(ch["fileId"]) is not None else {}) for m, ch in picks.items()}
+        picks, cm = resolve(mids, cap)
+        info = {m: {"fileid": ch["fileId"], "md5": ch.get("md5")} | ({"plugins": add.manifest_paths(cm[ch["fileId"]])["plugins"]} if cm.get(ch["fileId"]) is not None else {}) for m, ch in picks.items()}
     slots, mk_slot = {}, lambda cur, nx, terms, cat, cands: {"current": cur, "save_locked": save_mode == "active_save",
         "nexus_category": nx, "search_terms": terms, "category": cat, "candidates": cands}
     for sl in live:
@@ -894,48 +900,51 @@ def discover_renewal_spec(ctx, *, discover=False, save_mode="active_save", slots
         seen_names, stale = {str(m.get("name", "")).casefold() for sl in slots.values() for m in sl["candidates"]}, []
         seen_names |= {str(r).casefold() for x in existing for r in x.get("requires", ())}
         for e in existing:
-            if e.get("patch_for") or type(e.get("modid")) is not int or seen_names & {e["name"].casefold(), e["folder"].casefold()}: continue
+            if e.get("patch_for") or type(e.get("modid")) is not int or e["modid"] < 1 or seen_names & {e["name"].casefold(), e["folder"].casefold()}: continue
             try:
                 if (ec := entry_category(e)) in cat_to_nx: stale.append((int(e.get("file_date_epoch") or 0), e, ec))
             except ValueError: continue
         pol = cfg.get("policy") or {}
         months = pol.get("staleness_months", 18) if pol.get("auto_replace_stale_same_category") else None
-        aged = {f"stale-{e['modid']}" for _, e, _ in stale if months and is_stale_mod(e, months=months)}
-        by_ec = {}  # round-robin over categories: one crowded category never starves the rest
-        for t in sorted(stale, key=lambda t: (f"stale-{t[1]['modid']}" not in aged, t[0])): by_ec.setdefault(t[2], []).append(t)
-        rr = [t for rnd in zip_longest(*by_ec.values()) for t in rnd if t]
-        for _, e, ec in rr[:min(12, max(6, len(by_ec)))]:
-            cid = f"inst-{e['modid']}"
-            slots[f"stale-{e['modid']}"] = mk_slot(cid, cat_to_nx[ec], [], ec, [_cand_from_entry(e, cid, quality_tier=1, pin_verified=True)])
-        excl_pats, extra_nodes, fps, blocked = _excl(cfg, existing), [], _c1_fps(ctx), blocked_fn(cfg)
-        for sid, sl in slots.items():
-            if calls[0] >= cap: break
+        old = lambda e, u=1: months and is_stale_mod(e, months=months, mo2=mo2, undated=u)
+        rr = size.stale_round(stale, old, mo2 and mo2 / "modops" / "renewal-scan-state.json", write)
+        dates = files([e["modid"] for ts, e, _ in rr if not ts and old(e)], cap // 4)
+        for _, e, ec in rr:
+            e.update({"file_date_epoch": f.get("date") for f in dates.get(e["modid"], ()) if f.get("fileId", f.get("file_id")) == e.get("fileid")})
+            cid, term = f"inst-{e['modid']}", max(size.subject(e["name"]), key=lambda w: (len(w), w), default="")
+            slots[f"stale-{e['modid']}"] = mk_slot(cid, cat_to_nx[ec], [term], ec, [_cand_from_entry(e, cid, quality_tier=1, pin_verified=True)])
+        aged = {f"stale-{e['modid']}" for _, e, _ in rr if old(e, 0)}
+        excl_pats, found, fps, blocked = _excl(cfg, existing), [], _c1_fps(ctx), blocked_fn(cfg)
+        for sid, sl in sorted(slots.items(), key=lambda kv: (kv[0] not in aged, kv[0].startswith("stale-"))):
+            if calls[0] >= cap - cap // 2: break  # half is for contents
             term = (sl.get("search_terms") or (None,))[0]
             if not (sl.get("nexus_category") or term): continue
-            seen_mids = {c.get("modid") for c in sl["candidates"] if c.get("modid")}
+            seen_mids = {c.get("modid") for c in sl["candidates"]}
             for nd in _gql_category_mods(qfn, sl.get("nexus_category"), term=term, count=8, calls=calls, cap=cap):
-                txt = str(nd.get("name") or "") + " " + str(nd.get("summary") or "")
-                if type(nd.get("modId")) is int and nd["modId"] > 0 and nd["modId"] not in seen_mids and not blocked({"modid": nd["modId"], "name": nd.get("name")}) and not any(p.search(txt) for p in excl_pats) and not _bad_rt(txt) and not _STALE.search(str(nd.get("name") or "")):
-                    extra_nodes.append((sid, nd))
-        fmap = _batch_mod_files([nd["modId"] for _, nd in extra_nodes], query_fn=qfn, files_fn=files_fn, calls=calls, cap=cap) if extra_nodes else {}
-        pairs = [(nd["modId"], ch["fileId"]) for _, nd in extra_nodes if (ch := _pick_main(fmap.get(nd["modId"])))]
-        cmap = _batch_mod_contents(pairs, query_fn=qfn, contents_fn=contents_fn, calls=calls, cap=cap) if pairs else {}
-        for sid, nd in extra_nodes:
-            if not (ch := _pick_main(fmap.get(nd["modId"]))): continue
-            mid, fid = nd["modId"], ch["fileId"]
-            if any(c["id"] == f"nx-{mid}" for c in slots[sid]["candidates"] + peers.get(sid, [])): continue
-            man = add.manifest_paths(cmap.get(fid)) if fid in cmap else {"known": False, "plugins": [], "dlls": []}
+                mid, txt = nd.get("modId"), (nm := str(nd.get("name") or "")) + f" {nd.get('summary') or ''}"
+                if (type(mid) is int and mid > 0 and mid not in seen_mids and not match(kc := {"modid": mid, "name": nm}) and not blocked(kc)
+                        and not any(p.search(txt) for p in excl_pats) and not _bad_rt(txt) and not _STALE.search(nm)):
+                    found.append((sid, nd, txt))
+        picks, cmap = resolve([*dict.fromkeys(nd["modId"] for _, nd, _ in found)], (calls[0] + cap + 1) // 2)
+        for sid, nd, txt in found:
+            cs = slots[sid]["candidates"]
+            if not (ch := picks.get(mid := nd["modId"])) or any(c["id"] == f"nx-{mid}" for c in cs + peers.get(sid, [])): continue
+            man, known = add.manifest_paths(cmap.get(fid := ch["fileId"])), cmap.get(fid) is not None
             plugs = man["plugins"]
-            esl = not plugs or all(p.casefold().endswith(".esl") for p in plugs)
-            qt = _peer_tier(nd.get("endorsements"), str(nd.get("name") or "") + " " + str(nd.get("summary") or ""), pol, fps) + (sid in aged)
-            pin = is_pinned({"modid": mid, "fileid": fid, "name": nd.get("name"), "archive": ch.get("name")})
+            esl = known and all(p.casefold().endswith(".esl") for p in plugs)
+            qt = _peer_tier(nd.get("endorsements"), txt, pol, fps, tex, nd) + (sid in aged)
+            pin = is_pinned({"id": f"nx-{mid}", "modid": mid, "fileid": fid, "name": nd.get("name"), "archive": ch.get("name")})
             pref = resolve_preferred_source({"kind": "nexus", "modid": mid, "fileid": fid}, mirrors=mirrors, github_fn=github_fn) if _mirror_for({"modid": mid}, mirrors) else {}
             auto = {k: pref[k] for k in ("repo", "tag", "archive", "url", "sha256") if pref.get(k)} | {"preferred_source": PREFERRED} if _pin_ok(pref) else {}
             peers.setdefault(sid, []).append({  # advisory: same-category peers prove no supersession
                 "id": f"nx-{mid}", "name": str(nd.get("name") or f"nx-{mid}"), "modid": mid, "fileid": fid, "category": slots[sid]["category"], "quality_tier": qt,
                 "cht_coverage": 0.0, "esl": esl, "supersedes": [], "known_defects": 0, "full_slots": 0 if esl else len(plugs), "plugins": plugs, "dll": bool(man["dlls"]),
-                "runtimes": ["1.7.104"] if man["dlls"] else [], "save_safe": not plugs, "pin_verified": pin or bool(auto), "archive": str(ch.get("name") or ""), "url": _nx_files(mid, fid), **auto})
-            if sid in aged and qt - 1 - slots[sid]["candidates"][0]["quality_tier"] >= 2 and not re.search(r"\b(patch|add-?on|compat\w*|fix(?:es)? for)\b", f"{nd.get('name') or ''} {nd.get('summary') or ''}", re.I): slots[sid]["candidates"].append(peers[sid][-1])  # hysteresis: 2+ tiers up
+                "runtimes": ["1.7.104"] if man["dlls"] else [], "save_safe": known and not plugs, "contents_known": known, "md5": ch.get("md5"), "pin_verified": pin or bool(auto), "archive": str(ch.get("name") or ""), "url": _nx_files(mid, fid), **auto})
+            if (sid in aged and known and not man["dlls"] and qt - cs[0]["quality_tier"] > 2
+                    and size.res_fits(tex, cs[0]["name"], f"{nd.get('name') or ''} {ch.get('name') or ''}")
+                    and size.same_subject(cs[0]["name"], nd.get("name"), nd.get("summary"))):
+                cs.append(peers[sid][-1])  # hysteresis: 2+ tiers up
+        size.pin_nexus_md5(slots, cached, query_fn=qfn, calls=calls, cap=cap)
     has_prof = mo2 and prof and Path(prof).is_dir()
     soft_refs, soft_warn = size.scan_profile_soft_refs(ctx) if has_prof else ({}, [])
     clean_slots = {k: {"current": v["current"], "save_locked": v["save_locked"],

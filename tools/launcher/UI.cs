@@ -19,6 +19,9 @@ namespace DragonBreak {
             {"settings",new[]{"設定","Settings"}}, {"openLogs",new[]{"開啟日誌資料夾","Open log folder"}},
             {"addMods",new[]{"加入模組","Add mods"}}, {"toolsMenu",new[]{"維護工具","Tools"}}, {"doctor",new[]{"全系統健檢","Health Check"}},
             {"optimize",new[]{"系統與遊戲最佳化","Optimize"}}, {"update",new[]{"更新模組","Update Mods"}}, {"tierExpand",new[]{"擴充模組規模","Expand Tier"}}, {"models",new[]{"AI 模型與 Harness","AI Models & Harnesses"}},
+            {"updateRenew",new[]{"更新並替換","Update & Renew"}},
+            {"updateRenewTip",new[]{"維持相同模組數量：更新已安裝模組、以同類更佳模組替換，並回報工具更新","Keep the same mod count: update installed mods, replace them with better ones of the same category, and report tool updates"}},
+            {"askRebuild",new[]{"更新並替換已完成。現在重新建置並驗證？（等同按下「開始遊玩」）","Update & Renew is done. Rebuild and verify now? (Same as pressing Play)"}},
             {"autoVerify",new[]{"自動驗證","Auto verification"}},
             {"stopVerify",new[]{"停止自動驗證","Stop auto verification"}},
             {"signInService",new[]{"登入 Windows 時自動啟動驗證服務","Start verification service when signing in to Windows"}},
@@ -412,7 +415,7 @@ namespace DragonBreak {
             tips.SetToolTip(models, L.Get("models", lang)); addMods.Text = L.Get("addMods", lang); RefreshToggleLabel();
             menu.Items.Clear(); menu.Items.Add(addMods);
             foreach (string key in ToolKeys) if (key != "doctor" && key != "optimize") // these two are badges
-                menu.Items.Add(L.Get(key, lang), null, (s, e) => StartRun(key));
+                menu.Items.Add(ToolLabel(key, lang).Replace("&", "&&"), null, (s, e) => StartRun(key)).ToolTipText = key == "update" ? L.Get("updateRenewTip", lang) : null;
             menu.Items.Add(L.Get("restore", lang), null, (s, e) => RestoreSnapshot());
             menu.Items.Add(new ToolStripSeparator()); menu.Items.Add(serviceToggle);
             menu.Items.Add(L.Get("openLogs", lang), null, (s, e) => OpenFolder());
@@ -431,7 +434,7 @@ namespace DragonBreak {
         private string SizeName { get { return settings.Size == 0 ? "Smoke test" : settings.Size.ToString(); } }
         private void SetStatus(string value) { status.Set(value + " · " + SizeName, "", ""); }
         private void RunningStatus() {
-            status.Set(toolCommand != null ? L.Get(toolCommand, settings.Language) + " " :
+            status.Set(toolCommand != null ? ToolLabel(toolCommand, settings.Language) + " " :
                            L.Get("running", settings.Language) + " " + SizeName + ": ",
                        toolCommand != null ? "" : L.Get("stage" + Math.Max(0, stages.Active), settings.Language),
                        "   " + (elapsed.IsRunning ? elapsed.Elapsed.ToString(@"hh\:mm\:ss") : "00:00:00")); }
@@ -459,10 +462,11 @@ namespace DragonBreak {
         private void PostUi(Action action) { try { if (IsHandleCreated && !IsDisposed) BeginInvoke(action); }
             catch (ObjectDisposedException) { } catch (InvalidOperationException) { } }
         internal static readonly string[] ToolKeys = { "doctor", "optimize", "update", "tierExpand" };
+        internal static string ToolLabel(string key, string lang) { return L.Get(key == "update" ? "updateRenew" : key, lang); }
         internal static int NextTier(int size) { return Math.Min(10000, Math.Max(2000, size + 500)); }
         internal static string ToolArgs(string key, string profile, int size) { string p = " --profile " + Q(profile);
             if (key == "doctor") return "doctor" + p; if (key == "optimize") return "optimize" + p + " --apply";
-            if (key == "update") return "update" + p + " --apply" + " --include-tools";
+            if (key == "update") return "update" + p + " --apply" + " --include-tools" + " --renew";
             if (key == "tierExpand") { int target = size >= 2000 ? Math.Min(10000, size) : NextTier(size);  // 2000+ refills its own tier
                 return "tier-expand" + p + " --curate-to " + target + " --include-tier-upgrades --zero-full-slots --apply"; }
             throw new ArgumentException("unknown tool " + key); }
@@ -758,7 +762,7 @@ namespace DragonBreak {
             if (gate.Holder == "manual") gate.Release("manual");
             ShowProgress(); stopping = false;
             outcome = stoppedByUser ? L.Get("stopped", settings.Language) : success ? L.Get("done", settings.Language) :
-                L.Get("failed", settings.Language) + ": " + (toolCommand != null ? L.Get(toolCommand, settings.Language) : stages.FailureStage);
+                L.Get("failed", settings.Language) + ": " + (toolCommand != null ? ToolLabel(toolCommand, settings.Language) : stages.FailureStage);
             SetStatus(outcome);
             start.Enabled = true; options.Enabled = true; health.Enabled = true; hardware.Enabled = true; models.Enabled = true;
             addMods.Enabled = true; tools.Enabled = true;
@@ -768,7 +772,10 @@ namespace DragonBreak {
                 MessageBox.Show(this, RollbackWarningText(),
                     "Dragon Break Workshop", MessageBoxButtons.OK,
                     MessageBoxIcon.Warning);
-            if (closeAfterStop) { closeAfterStop = false; Close(); }
+            if (closeAfterStop) { closeAfterStop = false; Close(); return; }
+            if (success && toolCommand == "update") { string toolNews = null;
+                foreach (string line in recent) if (line.StartsWith("[update] tool updates available: ", StringComparison.Ordinal)) toolNews = line;
+                if (Confirmed("askRebuild", toolNews) && !IsDisposed) StartRun(); }
         }
         protected override void WndProc(ref Message msg) {
             if (msg.Msg == Program.ActivateMessage) {

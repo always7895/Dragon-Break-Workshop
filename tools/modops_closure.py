@@ -21,7 +21,8 @@ _TABLE_ROW = re.compile(r"^\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|\s*$")
 _CJK = re.compile("[一-鿿]")
 LABEL_FIELDS = ("FULL", "ITXT")
 VERB_STARTS = frozenset(("Explore Retrieve Return Talk Find Speak Defeat Kill Collect Deliver Bring Visit Go Enter Travel Meet Ask Read Obtain Complete Investigate Escort Clear Destroy Steal Learn Take Use Open Get Search Follow Report Protect Rescue Help Check Fight Join Seek Convince Persuade Examine Discover Reach Stop Choose Wait Start Give Cast Accept Activate Pick Optional").split())
-ALT_FORMS = {"Tamriel": ("泰姆瑞爾",), "Dwemer": ("鍛莫", "矮人"), "The Rift": ("裂谷",), "Bosmer": ("木精靈", "波茲莫"), "Dunmer": ("丹莫", "暗精靈"), "Altmer": ("傲爾特莫", "高等精靈"), "Orsimer": ("歐瑞斯莫", "獸人"), "Aedra": ("伊德拉", "聖靈", "創世神", "阿埃德拉", "眾神", "諸神"), "Aedric": ("伊德拉", "聖靈", "創世神", "阿埃德拉", "眾神", "諸神"), "Daedra": ("迪德拉", "魔神", "魔族", "魔侯", "外來神", "魔裔", "達德拉"), "Daedric": ("迪德拉", "魔神", "魔族", "魔侯", "外來神", "魔裔", "達德拉"), "Shrine of Mehrunes Dagon": ("神殿", "祭壇"), "Whiterun": ("白漫",), "Solitude": ("獨孤城",), "Dragonborn": ("龍裔",), "Skyrim": ("天際",)}
+_AEDRA, _DAEDRA = ("伊德拉", "聖靈", "創世神", "阿埃德拉", "眾神", "諸神"), ("迪德拉", "魔神", "魔族", "魔侯", "外來神", "魔裔", "達德拉")
+ALT_FORMS = {"Tamriel": ("泰姆瑞爾",), "Dwemer": ("鍛莫", "矮人"), "The Rift": ("裂谷",), "Bosmer": ("木精靈", "波茲莫"), "Dunmer": ("丹莫", "暗精靈"), "Altmer": ("傲爾特莫", "高等精靈"), "Orsimer": ("歐瑞斯莫", "獸人"), "Aedra": _AEDRA, "Aedric": _AEDRA, "Daedra": _DAEDRA, "Daedric": _DAEDRA, "Shrine of Mehrunes Dagon": ("神殿", "祭壇"), "Whiterun": ("白漫",), "Solitude": ("獨孤城",), "Dragonborn": ("龍裔",), "Skyrim": ("天際",)}
 _QUOTED = re.compile(r"[（(「『\"“][^）)」』\"”]*[）)」』\"”]")
 _ZH_NAME = re.compile(r"chinese|traditional|\bcht\b|cht[ _-]|[ _-]cht|taiwan|\bzh\b|\btw\b|\btc\b|繁|中文|漢化|汉化|正體|正体|國語", re.I)
 SEARCH_ALIASES = {"Alternate Start": ("Live Another Life",), "OBIS SE": ("Organized Bandits",), "The Notice Board SE": ("Notice Board",), "Lore Weapon Expansion SE": ("Lore Weapon Expansion",), "VIGILANT SE": ("Vigilant",), "Wet and Cold SE": ("Wet and Cold",), "Zim's Immersive Artifacts": ("Immersive Artifacts",), "Even Better Quest Objectives SE": ("Better Quest Objectives",), "New Beginnings": ("Live Another Life Extension",)}
@@ -39,12 +40,15 @@ def _edid_map(sc):
 def _fid(origins, value):
     idx = (value >> 24) & 0xFF
     return (origins[idx], value & 0xFFFFFF) if idx < len(origins) else None
+def _zstring(raw): return raw.split(b"\0", 1)[0].decode("utf-8", "replace")
+def _first_three(values): return ", ".join(list(dict.fromkeys(v for v in values if v))[:3]) or None
 def dialogue_context(path, sc=None):
     out, edids, path = {}, (_edid_map(sc) if sc is not None else {}), Path(path)
     def label(key): return None if key is None else f"{key[0]}:{key[1]:06X}" + (f" {edids[key]}" if edids.get(key) else "")
     def handler(mm, size):
         header = read_tes4(mm, size)
         origins, dial = tr._origins(header["masters"], path), {}
+        def linked(raw): return label(_fid(origins, struct.unpack("<I", raw)[0])) if len(raw) == 4 else None
         for pos, kind, flags, form_id, end, dial_pos in iter_records(mm, size, header["start"], top=frozenset((b"DIAL",))):
             if kind not in (b"DIAL", b"INFO") or not form_id: continue
             try: body = tr._record_body(mm, pos, end, flags)
@@ -54,21 +58,16 @@ def dialogue_context(path, sc=None):
                 subs.setdefault(name, payload)
                 if name == b"CTDA" and len(payload) >= 20: conds.append(payload)
             if kind == b"DIAL":
-                quest = _fid(origins, struct.unpack("<I", subs[b"QNAM"])[0]) if len(subs.get(b"QNAM", b"")) == 4 else None
                 full = subs.get(b"FULL", b"")
-                dial[pos] = {"topic": subs.get(b"EDID", b"").split(b"\0", 1)[0].decode("utf-8", "replace"), "topic_text": full.split(b"\0", 1)[0].decode("utf-8", "replace") if len(full) != 4 else "", "quest": label(quest)}
+                dial[pos] = {"topic": _zstring(subs.get(b"EDID", b"")), "topic_text": _zstring(full) if len(full) != 4 else "", "quest": linked(subs.get(b"QNAM", b""))}
                 continue
-            ctx = dict(dial.get(dial_pos, {}))
-            speakers = [label(_fid(origins, struct.unpack("<I", subs[b"ANAM"])[0]))] if len(subs.get(b"ANAM", b"")) == 4 else []
-            voices, aliases = [], []
+            speakers, voices, aliases = [linked(subs.get(b"ANAM", b""))], [], []
             for p in conds:
-                fn, param = struct.unpack_from("<H", p, 8)[0], struct.unpack_from("<I", p, 12)[0]
-                if fn == 72 and (lbl := label(_fid(origins, param))): speakers.append(lbl)
-                elif fn == 426 and (lbl := label(_fid(origins, param))): voices.append(lbl)
-                elif fn == 566: aliases.append(str(param))
-            ctx["speaker"] = ", ".join(list(dict.fromkeys(s for s in speakers if s))[:3]) or None
-            ctx["voice_type"] = ", ".join(list(dict.fromkeys(voices))[:3]) or None
-            ctx["quest_alias"] = ", ".join(list(dict.fromkeys(aliases))[:3]) or None
+                fn, param = struct.unpack_from("<H", p, 8)[0], p[12:16]
+                if fn == 72: speakers.append(linked(param))
+                elif fn == 426: voices.append(linked(param))
+                elif fn == 566: aliases.append(str(struct.unpack("<I", param)[0]))
+            ctx = {**dial.get(dial_pos, {}), "speaker": _first_three(speakers), "voice_type": _first_three(voices), "quest_alias": _first_three(aliases)}
             if (key := _fid(origins, form_id)): out[key] = {k: v for k, v in ctx.items() if v}
     try: tr._open_plugin(path, handler)
     except (OSError, ValueError, struct.error, tr.PluginError, tr.zlib.error): pass
@@ -80,14 +79,14 @@ def collect_items(sc, *, english_words=(), known=None):
         counts = Counter(g["mod"] for g in gaps)
         mod = sorted(counts, key=lambda m: (-counts[m], m.casefold()))[0]
         first = next(g for g in gaps if g["mod"] == mod)
-        item = {"id": text_id(text), "mod": mod, "surface": first["surface"], "plugin": first["plugin"], "record": first["record"], "formid": first["formid"], "field": first["subrecord"], "en": text, "class": first["class"], "count": len(gaps)}
+        item = {"id": text_id(text), "mod": mod, **{k: first[k] for k in ("surface", "plugin", "record", "formid", "class")}, "field": first["subrecord"], "en": text, "count": len(gaps)}
         if text in known: item["has_entry"], item["known_cht"] = True, known[text]
         if first["surface"] in ("plugin_text", "vmad"):
             key = (first.get("origin"), first.get("object_id"))
             if edids.get(key): item["editor_id"] = edids[key]
-            if first["record"] == "INFO" and first.get("parsed") is not None:
-                if first["parsed"] not in contexts: contexts[first["parsed"]] = dialogue_context(sc.parsed[first["parsed"]]["path"], sc)
-                if (info := contexts[first["parsed"]].get(key)): item["context"] = info
+            if first["record"] == "INFO" and (parsed := first.get("parsed")) is not None:
+                if parsed not in contexts: contexts[parsed] = dialogue_context(sc.parsed[parsed]["path"], sc)
+                if (info := contexts[parsed].get(key)): item["context"] = info
         else: item["editor_id"] = str(first["formid"])
         others = [f"{g['plugin']}|{g['formid']}|{g['record']}.{g['subrecord']}" for g in gaps if g is not first and g["mod"] == mod][:MAX_ALSO]
         if others: item["also"] = others
@@ -95,11 +94,14 @@ def collect_items(sc, *, english_words=(), known=None):
         items.append(item)
     return items
 def _line(row): return json.dumps(row, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+def _write_text(path, text): Path(path).write_text(text, encoding="utf-8", newline="\n")
+def _write_rows(path, rows): _write_text(path, "".join(_line(r) + "\n" for r in rows))
+def _write_report(path, data): _write_text(path, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
 def export_batches(sc, out_dir, *, chunk=DEFAULT_CHUNK, english_words=(), known=None, skip_known=False):
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     items = collect_items(sc, english_words=english_words, known=known)
-    skipped_known = [i for i in items if i.get("has_entry")] if skip_known else []
+    flagged = [i for i in items if i.get("has_entry")]
     if skip_known: items = [i for i in items if not i.get("has_entry")]
     by_mod = defaultdict(list)
     for item in items: by_mod[item["mod"]].append(item)
@@ -108,15 +110,15 @@ def export_batches(sc, out_dir, *, chunk=DEFAULT_CHUNK, english_words=(), known=
         rows = sorted(by_mod[mod], key=lambda i: (rank.get(i["surface"], 9), i["plugin"].casefold(), i["record"], i["formid"], i["field"], i["en"]))
         files = []
         for start in range(0, len(rows), chunk):
-            name = f"{mod_slug(mod)}-{start // chunk + 1:03d}.jsonl"
-            (out / name).write_text("".join(_line(r) + "\n" for r in rows[start:start + chunk]), encoding="utf-8", newline="\n")
+            name, batch = f"{mod_slug(mod)}-{start // chunk + 1:03d}.jsonl", rows[start:start + chunk]
+            _write_rows(out / name, batch)
             written.add(name)
-            files.append({"file": name, "lines": len(rows[start:start + chunk])})
+            files.append({"file": name, "lines": len(batch)})
         mods.append({"mod": mod, "unique": len(rows), "strings": sum(r["count"] for r in rows), "batches": len(files), "files": files})
     for stale in out.glob("*.jsonl"):
         if stale.name not in written: stale.unlink()
-    manifest = {"schema": SCHEMA, "profile": sc.ctx.profile if hasattr(sc, "ctx") else None, "chunk": chunk, "mods": mods, "skipped_known": len(skipped_known), "flagged_known": sum(1 for i in items if i.get("has_entry")), "totals": {"mods": len(mods), "unique": len(items), "strings": sum(i["count"] for i in items), "batches": sum(m["batches"] for m in mods)}}
-    (out / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
+    manifest = {"schema": SCHEMA, "profile": sc.ctx.profile if hasattr(sc, "ctx") else None, "chunk": chunk, "mods": mods, "skipped_known": len(flagged) if skip_known else 0, "flagged_known": 0 if skip_known else len(flagged), "totals": {"mods": len(mods), "unique": len(items), "strings": sum(i["count"] for i in items), "batches": sum(m["batches"] for m in mods)}}
+    _write_report(out / "manifest.json", manifest)
     return manifest
 def glossary_table_terms(path):
     terms = {}
@@ -127,6 +129,10 @@ def glossary_table_terms(path):
             en, zh = m.group(1), m.group(2)
             if en not in ("English", "---") and _CJK.search(zh) and not re.search(r"[/(),;]", en + zh) and len(en) <= 40 and "|" not in zh: terms.setdefault(en, zh)
     return terms
+def _surface_form(text, surf): return tr.taiwan_unify(text, surface=surf, include_owner=False) if surf == "vmad" else text
+def _mask_hidden(text): return tr._GLOSSARY_HIDDEN.sub(lambda m: " " * len(m.group()), text)
+def _occurrences(term, text, flags=0): return re.finditer(r"(?<![A-Za-z0-9-])" + re.escape(term) + r"(?![A-Za-z0-9-])", text, flags)
+def _inside_longer(start, end, spans): return any(o[0] <= start and end <= o[1] and o[1] - o[0] > end - start for o in spans)
 class Rules:
     def __init__(self, *, official_cache=None, overrides_path=None, glossary_md=None):
         import modops_model_translate as mt
@@ -202,16 +208,16 @@ class Rules:
         if any(w == "the" and (i == 0 or words[i - 1] != "of") for i, w in enumerate(words)): return False
         return all(w[0].isupper() or w in ("of", "the") for w in words) and any(w in self.proper for w in words if w not in ("of", "the"))
     def _term_problem(self, en, cht, surf="plugin"):
-        visible = tr._GLOSSARY_HIDDEN.sub(lambda m: " " * len(m.group()), en)
+        visible = _mask_hidden(en)
         for word in {w.casefold() for w in _WORDS.findall(visible)}:
             for phrase, zh in self._phrases.get(word, ()):
-                if phrase in visible and (zh in cht or (surf == "vmad" and tr.taiwan_unify(zh, surface=surf, include_owner=False) in cht)): visible = visible.replace(phrase, " " * len(phrase))
+                if phrase in visible and (zh in cht or _surface_form(zh, surf) in cht): visible = visible.replace(phrase, " " * len(phrase))
         folded = {w.casefold() for w in _WORDS.findall(visible)}
         folded |= {w[:-2] for w in folded if w.endswith("'s") and len(w) > 3}
-        found = [(m.start(), m.end(), term) for word in folded for term in self._by_word.get(word, ()) for m in re.finditer(r"(?<![A-Za-z0-9-])" + re.escape(term) + r"(?![A-Za-z0-9-])", visible, re.I if " " in term else 0) if all(w[0].isupper() or w in ("of", "the", "and", "in") for w in m.group().split()) or not term[0].isupper()]
+        found = [(m.start(), m.end(), term) for word in folded for term in self._by_word.get(word, ()) for m in _occurrences(term, visible, re.I if " " in term else 0) if all(w[0].isupper() or w in ("of", "the", "and", "in") for w in m.group().split()) or not term[0].isupper()]
         for start, end, term in sorted(set(found)):
-            if any(o != (start, end, term) and o[0] <= start and end <= o[1] and o[1] - o[0] > end - start for o in found): continue
-            forms = {tr.taiwan_unify(f, surface=surf, include_owner=False) for f in self.terms[term]} if surf == "vmad" else self.terms[term]
+            if _inside_longer(start, end, found): continue
+            forms = {_surface_form(f, surf) for f in self.terms[term]}
             if any(f in cht or (len(f) >= 3 and f[:-1] in cht) for f in forms): continue
             if " " not in term and any(f.endswith("人") for f in forms) and re.match(r" [A-Z]", visible[end:]): continue
             lead = visible[:start].rstrip(" \"'(")
@@ -219,16 +225,16 @@ class Rules:
             return f"glossary term not preserved: {term} ({' or '.join(sorted(forms))})"
         return None
     def _name_problem(self, en, cht, surf="plugin"):
-        visible, hits = tr._GLOSSARY_HIDDEN.sub(lambda m: " " * len(m.group()), en), []
+        visible, hits = _mask_hidden(en), []
         for name, zh in self.names.items():
-            if name not in visible: continue
-            for m in re.finditer(r"(?<![A-Za-z0-9-])" + re.escape(name) + r"(?![A-Za-z0-9-])", visible):
-                before, after = re.search(r"([A-Za-z'-]+)[ ]$", visible[:m.start()]), re.match(r" ([A-Za-z'-]+)", visible[m.end():])
-                if (before and before.group(1)[0].isupper() and not before.group(1).endswith("'s")) or (after and after.group(1)[0].isupper()) or re.match(r" of [A-Z]", visible[m.end():]): continue
+            for m in _occurrences(name, visible) if name in visible else ():
+                tail = visible[m.end():]
+                before, after = re.search(r"([A-Za-z'-]+)[ ]$", visible[:m.start()]), re.match(r" ([A-Za-z'-]+)", tail)
+                if (before and before.group(1)[0].isupper() and not before.group(1).endswith("'s")) or (after and after.group(1)[0].isupper()) or re.match(r" of [A-Z]", tail): continue
                 hits.append((m.start(), m.end(), name, zh))
         for start, end, name, zh in sorted(hits):
-            if any(o[:3] != (start, end, name) and o[0] <= start and end <= o[1] and o[1] - o[0] > end - start for o in hits): continue
-            zh_s = tr.taiwan_unify(zh, surface=surf, include_owner=False) if surf == "vmad" else zh
+            if _inside_longer(start, end, hits): continue
+            zh_s = _surface_form(zh, surf)
             if zh_s not in cht and (len(zh_s) < 3 or zh_s[:-1] not in cht): return f"official name not preserved: {name} ({zh_s})"
         return None
     def _english_left(self, en, cht):
@@ -246,12 +252,12 @@ class Rules:
         if _EDGE.match(cht).groups() != _EDGE.match(en).groups(): return "leading or trailing whitespace differs"
         if tr._KANA.search(en) or tr._KANA.search(cht): return "kana (Japanese) text"
         if (stale := owner_terms.old_forms(en, cht, self.owner)): return "owner term: " + ", ".join(f"use {new} not {old}" for _r, old, new in stale)
-        exact = tr.taiwan_unify(ex, surface=surf, include_owner=False) if (ex := self.exact.get(en)) is not None and surf == "vmad" else ex
+        exact = None if (ex := self.exact.get(en)) is None else _surface_form(ex, surf)
         if exact != cht and (absent := owner_terms.missing_forms(en, cht, self.owner)): return "owner term: " + ", ".join(f"{rid} needs {' or '.join(forms)}" for rid, forms in absent)
         if len(_BRACKET.findall(en)) != len(_BRACKET.findall(cht)) or en.count("[") != cht.count("[") or en.count("]") != cht.count("]"): return "square brackets differ"
         if ({row.get("field", "")} | {x.rsplit(".", 1)[-1] for x in row.get("also", ()) or ()}) & set(LABEL_FIELDS) and len(cht) > max(16, len(en)): return "short player-visible label too long"
         if tr.is_mojibake_text(cht): return "mojibake or corrupted characters"
-        terms = [] if exact == cht or row.get("class") != "EN" else [[h[0], tr.taiwan_unify(h[1], surface=surf, include_owner=False) if surf == "vmad" else h[1]] for h in tr.glossary_hits(en, self.index) if h[0] not in self.whole_text_only and not self._owner_form_present(h[0], cht)]
+        terms = [] if exact == cht or row.get("class") != "EN" else [[h[0], _surface_form(h[1], surf)] for h in tr.glossary_hits(en, self.index) if h[0] not in self.whole_text_only and not self._owner_form_present(h[0], cht)]
         reason = self.mt.check_answer({"en": en, "terms": terms, "where": f"{row.get('record', '')}.{row.get('field', '')} {row.get('plugin', '')}"}, cht, taiwan=self.taiwan, ambiguous=self.ambiguous, exact=exact, lowercase_words=self.lowercase, ambiguous_keys=self.ambiguous_keys, surface=surf)
         if reason and exact is not None and reason.startswith("authoritative"): return f"{reason}: use {exact}"
         if exact == cht: return reason
@@ -262,13 +268,8 @@ def _read_jsonl(path):
     for num, raw in enumerate(Path(path).read_text(encoding="utf-8-sig").splitlines(), 1):
         if not raw.strip(): continue
         try: row = json.loads(raw)
-        except ValueError as exc:
-            rows.append({"_error": f"line {num}: invalid JSON ({exc})", "_line": num})
-            continue
-        if not isinstance(row, dict): rows.append({"_error": f"line {num}: not an object", "_line": num})
-        else:
-            row["_line"] = num
-            rows.append(row)
+        except ValueError as exc: row = {"_error": f"line {num}: invalid JSON ({exc})"}
+        rows.append({**(row if isinstance(row, dict) else {"_error": f"line {num}: not an object"}), "_line": num})
     return rows
 def import_files(paths, *, dictionary_path=DEFAULT_DICTIONARY, rules=None, reject_dir=None, dry_run=False):
     rules, dictionary_path = rules or Rules(), Path(dictionary_path)
@@ -277,20 +278,19 @@ def import_files(paths, *, dictionary_path=DEFAULT_DICTIONARY, rules=None, rejec
     summary = {"files": 0, "lines": 0, "accepted": 0, "added": 0, "unchanged": 0, "kept_existing": 0, "todo": 0, "rejected": 0, "source_chinese": 0, "reasons": Counter(), "per_file": []}
     for path in map(Path, paths):
         rejected, stats = [], Counter()
+        def reject(reason, **detail): rejected.append({"id": text_id(en), "line": line, "en": en, "reason": reason, **detail})
         for row in _read_jsonl(path):
             summary["lines"] += 1
-            if "_error" in row:
-                rejected.append({"line": row["_line"], "reason": row["_error"]})
-                continue
-            en, cht = row.get("en"), row.get("cht")
-            if not isinstance(en, str) or not en: rejected.append({"line": row["_line"], "reason": "missing en"})
+            line, en, cht = row["_line"], row.get("en"), row.get("cht")
+            if "_error" in row: rejected.append({"line": line, "reason": row["_error"]})
+            elif not isinstance(en, str) or not en: rejected.append({"line": line, "reason": "missing en"})
             elif tr.classify_source(en) == "CHS": stats["source_chinese"] += 1
-            elif row.get("id") not in (None, text_id(en)): rejected.append({"id": text_id(en), "line": row["_line"], "en": en, "reason": "id does not match en"})
+            elif row.get("id") not in (None, text_id(en)): reject("id does not match en")
             elif cht in (None, ""): stats["todo"] += 1
             else:
                 if isinstance(cht, str) and cht.strip(): cht = en[:len(en) - len(en.lstrip())] + cht.strip() + en[len(en.rstrip()):]
-                if (reason := rules.problem(row, cht)): rejected.append({"id": text_id(en), "line": row["_line"], "en": en, "cht": cht, "reason": reason})
-                elif pending.get(en, cht) != cht: rejected.append({"id": text_id(en), "line": row["_line"], "en": en, "cht": cht, "reason": "another line of this import gives a different value"})
+                if (reason := rules.problem(row, cht)): reject(reason, cht=cht)
+                elif pending.get(en, cht) != cht: reject("another line of this import gives a different value", cht=cht)
                 else:
                     pending[en] = cht
                     stats["accepted"] += 1
@@ -299,12 +299,12 @@ def import_files(paths, *, dictionary_path=DEFAULT_DICTIONARY, rules=None, rejec
             target = Path(reject_dir) / f"{path.stem}.rejected.jsonl"
             if rejected:
                 Path(reject_dir).mkdir(parents=True, exist_ok=True)
-                target.write_text("".join(_line(r) + "\n" for r in rejected), encoding="utf-8", newline="\n")
+                _write_rows(target, rejected)
             elif target.exists(): target.unlink()
         summary["files"] += 1
-        for k in ("accepted", "todo", "source_chinese"): summary[k] += stats[k]
-        summary["rejected"] += len(rejected)
-        summary["per_file"].append({"file": path.name, "accepted": stats["accepted"], "todo": stats["todo"], "rejected": len(rejected)})
+        stats["rejected"] = len(rejected)
+        for k in ("accepted", "todo", "source_chinese", "rejected"): summary[k] += stats[k]
+        summary["per_file"].append({"file": path.name, **{k: stats[k] for k in ("accepted", "todo", "rejected")}})
     for en, cht in pending.items():
         if en not in entries:
             entries[en] = cht
@@ -320,17 +320,12 @@ def known_values(dictionary_path=DEFAULT_DICTIONARY):
     import modops_model_translate as mt
     return tr.usable_dictionary({**tr.load_dictionary(dictionary_path), **mt._overrides()})[0]
 def status(batch_dir, dictionary_path=DEFAULT_DICTIONARY):
-    entries, done, total, per_mod = tr.load_dictionary(dictionary_path), 0, 0, {}
+    entries, per_mod = tr.load_dictionary(dictionary_path), {}
     for path in sorted(Path(batch_dir).glob("*.jsonl")):
         for row in _read_jsonl(path):
-            if "en" in row:
-                total += 1
-                hit = row["en"] in entries
-                done += hit
-                slot = per_mod.setdefault(row.get("mod", path.stem), [0, 0])
-                slot[0] += hit
-                slot[1] += 1
-    return {"done": done, "total": total, "todo": total - done, "per_mod": {m: {"done": d, "total": t} for m, (d, t) in sorted(per_mod.items())}}
+            if "en" in row: per_mod.setdefault(row.get("mod", path.stem), []).append(row["en"] in entries)
+    done, total = sum(map(sum, per_mod.values())), sum(map(len, per_mod.values()))
+    return {"done": done, "total": total, "todo": total - done, "per_mod": {m: {"done": sum(hits), "total": len(hits)} for m, hits in sorted(per_mod.items())}}
 def search_key(mod_name, version=""):
     name = mod_name[:-len(version)].rstrip() if version and mod_name.endswith(version) else mod_name
     return name.split(" - ")[0].strip() or name
@@ -368,14 +363,15 @@ def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
     exp = sub.add_parser("export", help="write JSONL work files for the English left")
-    for n in ("mo2", "game-root", "ini-dir", "backup-dir", "tools-dir", "downloads", "catalog"): exp.add_argument(f"--{n}", default=None)
-    for a, kw in (("--profile", {"required": True}), ("--out", {"required": True}), ("--chunk", {"type": int, "default": DEFAULT_CHUNK}), ("--mark-known", {"action": "store_true"}), ("--skip-known", {"action": "store_true"})): exp.add_argument(a, **kw)
+    for n in ("mo2", "game-root", "ini-dir", "backup-dir", "tools-dir", "downloads", "catalog"): exp.add_argument(f"--{n}")
     imp = sub.add_parser("import", help="validate translated JSONL and merge into the dictionary")
-    for a, kw in (("files", {"nargs": "+"}), ("--dictionary", {"default": str(DEFAULT_DICTIONARY)}), ("--official-cache", {"default": None}), ("--glossary", {"default": None}), ("--reject-dir", {"default": None}), ("--dry-run", {"action": "store_true"})): imp.add_argument(a, **kw)
     cht = sub.add_parser("cht-mods", help="Nexus Traditional Chinese translation mods of the top mods")
-    for a, kw in (("batch_dir", {}), ("--top", {"type": int, "default": 20}), ("--out", {"required": True})): cht.add_argument(a, **kw)
     stat = sub.add_parser("status", help="how many exported lines already have an entry")
-    for a, kw in (("batch_dir", {}), ("--dictionary", {"default": str(DEFAULT_DICTIONARY)})): stat.add_argument(a, **kw)
+    required, flag, dictionary = {"required": True}, {"action": "store_true"}, ("--dictionary", {"default": str(DEFAULT_DICTIONARY)})
+    for parser, options in ((exp, (("--profile", required), ("--out", required), ("--chunk", {"type": int, "default": DEFAULT_CHUNK}), ("--mark-known", flag), ("--skip-known", flag))),
+                            (imp, (("files", {"nargs": "+"}), dictionary, ("--official-cache", {}), ("--glossary", {}), ("--reject-dir", {}), ("--dry-run", flag))),
+                            (cht, (("batch_dir", {}), ("--top", {"type": int, "default": 20}), ("--out", required))), (stat, (("batch_dir", {}), dictionary))):
+        for name, kw in options: parser.add_argument(name, **kw)
     args = p.parse_args(argv)
     if args.cmd == "export":
         import modops
@@ -391,7 +387,7 @@ def main(argv=None):
         top = sorted(json.loads((Path(args.batch_dir) / "manifest.json").read_text(encoding="utf-8"))["mods"], key=lambda m: (-m["strings"], m["mod"]))[:args.top]
         rows = find_cht_mods([m["mod"] for m in top])
         for row, mod in zip(rows, top): row["strings"] = mod["strings"]
-        Path(args.out).write_text(json.dumps(rows, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
+        _write_report(args.out, rows)
         print(json.dumps([{"mod": r["mod"], "candidates": len(r["candidates"])} for r in rows], ensure_ascii=False, indent=1))
         return 0
     print(json.dumps(status(args.batch_dir, args.dictionary), ensure_ascii=False, indent=1))
