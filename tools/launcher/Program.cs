@@ -168,7 +168,7 @@ namespace DragonBreak { internal static class Program {
             Match m = Prefix.Match(line);
             string tag = m.Success ? m.Groups[1].Value : "";
             int next;
-            if (Tags.TryGetValue(tag, out next) && next != Active && !Failed) {
+            if (Tags.TryGetValue(tag, out next) && next != Active && (next > 0 || Active < 0) && !Failed) { // late [plan] lines never rewind
                 if (Active >= 0 && State[Active] == 1) State[Active] = 2;
                 Active = next;
                 State[Active] = 1;
@@ -414,8 +414,8 @@ internal static class SelfTest { internal static int Run() {
                 late.Feed("[sort] deterministic order");
                 Check(!late.MissingNexus, "later stage proves acquire complete");
                 Check(t.InstallProgress < t.Total, "not 100 percent before sort");
-                t.Feed("[sort] deterministic order");
-                Check(t.InstallProgress == t.Total && t.State[2] == 2,
+                t.Feed("[sort] deterministic order"); t.Feed("[plan] late summary"); // must not rewind
+                Check(t.Active == 3 && t.InstallProgress == t.Total && t.State[2] == 2,
                       "install meter completes only at end of stage");
                 t.Feed("[launch] BOOTED with SKSE");
                 Check(t.Active == 7 && t.Booted, "booted");

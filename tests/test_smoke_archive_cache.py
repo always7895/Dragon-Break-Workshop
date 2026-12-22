@@ -86,6 +86,7 @@ class ArchiveCacheSmoke(FakeMO2, unittest.TestCase):
                          (stale.exists(), (self.ctx.downloads / ".dbw-quarantine" / stale.name).is_file(), (self.store / ".dbw-quarantine" / stale_c.name).is_file(),
                           modops.load_json(self.ctx.downloads / ".dbw-quarantine" / "quarantine.json")[0]["reason"], fresh.is_file(), foreign.is_file()))
         corrupt, other, owner = self.archive(self.ctx.downloads / "corrupt.zip", b"truncated"), self.archive(self.ctx.downloads / "unrelated.zip", b"other"), self.archive(self.store / "owner-file.zip", b"owner")
+        os.utime(corrupt, ((t := time.time()) - 120, t - 120))  # past the 60 s active-download guard
         kept, kept_p = self.row("Kept", 9, 10, "kept.zip"), self.archive(self.store / "kept.zip", b"good")
         self.index([kept])
         kept_p.write_bytes(kept_p.read_bytes() + b"bitrot")

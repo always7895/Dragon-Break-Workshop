@@ -1,12 +1,12 @@
 import ast, base64, contextlib, ctypes, datetime, hashlib, http.server, io, json, os, pickle, random, re
-import socket, sys, tempfile, threading, unittest, urllib.error, urllib.parse, urllib.request, uuid
+import socket, sys, tempfile, threading, unittest, urllib.error, urllib.parse, urllib.request
 from pathlib import Path; from types import SimpleNamespace
 from unittest import mock; ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 import modops, modops_audit as nc, modops_bootstrap as boot, modops_elevate as el, modops_fastpath
 import modops_hostlock as hl, modops_models as models, modops_net as net
 import modops_nexus_api as nx, modops_owner_click, modops_sources as src_gate, test_fresh_bootstrap as fresh
-from modops_shared import owner_record; CLOSURE = nc.load_closure(ROOT / "config" / "network-closure.json")
+CLOSURE = nc.load_closure(ROOT / "config" / "network-closure.json")
 def tmpdir():
     return tempfile.TemporaryDirectory()
 def scan(src):
@@ -559,7 +559,7 @@ def closed_port():
     s = socket.socket(); s.bind(("127.0.0.1", 0)); port = s.getsockname()[1]; s.close(); return port
 class ReExports(unittest.TestCase):
     def test_hostlock_owns_and_models_reexports(self):
-        for name in ("GpuLease", "handoff_gpu_to_skyrim", "grant_gpu_stage", "vram_floor_ok", "ModelGuardError", "NoRedirect"):
+        for name in ("handoff_gpu_to_skyrim", "vram_floor_ok", "ModelGuardError", "NoRedirect"):
             self.assertIs(getattr(hl, name), getattr(models, name), name)
         self.assertTrue(hasattr(models.socket, "getaddrinfo") and hasattr(models.urllib.request, "build_opener"))
 class PaidApiGateTests(unittest.TestCase):
@@ -591,6 +591,16 @@ class PaidApiGateTests(unittest.TestCase):
         hdrs = models.safe_request_headers({"Authorization": "Bearer sk-secret", "x-api-key": "k", "X-Goog-Api-Key": "g"}, "127.0.0.1:11434")
         self.assertFalse({"authorization", "x-api-key", "x-goog-api-key"} & {k.casefold() for k in hdrs})
         self.assertIn("Authorization", models.safe_request_headers({"Authorization": "Bearer x"}, "h", keep_auth=True))
+    def test_live_game_refuses_local_gpu_providers_even_from_a_stale_listing(self):
+        config = {"providers": [{"id": n, "protocol": "ollama", "base_url": "http://127.0.0.1:11434", "models": ["m"]} for n in ("gpu", "cpu")], "cpu_only_models": ["provider:cpu"]}
+        post = mock.Mock(return_value={"message": {"content": '{"ok": true}'}})
+        with mock.patch.object(models, "skyrim_live", return_value=False): stale = models._provider_entries(config)
+        self.assertEqual(["AVAILABLE"] * 2, [r["status"] for r in stale])
+        with mock.patch.object(models, "skyrim_live", return_value=True):
+            self.assertEqual([("UNAVAILABLE", "GPU_RESERVED_CPU_ONLY_UNVERIFIED"), ("AVAILABLE", "LOCAL_ENDPOINT_CONFIGURED")], [(r["status"], r["reason"]) for r in models._provider_entries(config)])
+            self.blocked("GPU_RESERVED_CPU_ONLY_UNVERIFIED", models.call_provider, stale[0]["provider_config"], "x", http_post=post)
+            post.assert_not_called()
+            self.assertEqual({"ok": True}, models.call_provider(stale[1]["provider_config"], "x", http_post=post))
     def test_provider_auth_keeps_ssrf_checks_and_positional_contract(self):
         self.assertEqual("PAID_API_BLOCKED", self.blocked("PAID_API_PROVIDER_NO_OWNER_APPROVAL", models._provider_auth, "https://api.example.com/v1", False, "").status)
         for bad in ("https://169.254.169.254/v1", "https://10.0.0.1/v1", "http://api.acme.test/v1", "https://u:p@api.acme.test/v1", "http://127.0.0.2:8080/v1"):
@@ -691,122 +701,6 @@ class LocalHealthTests(unittest.TestCase):
         post = mock.Mock(); hl.evict_ollama(11434, ["qwen3:8b", "gemma"], http_post=post)
         self.assertEqual([mock.call("http://127.0.0.1:11434/api/generate", {"model": "qwen3:8b", "keep_alive": 0}),
                           mock.call("http://127.0.0.1:11434/api/generate", {"model": "gemma", "keep_alive": 0})], post.call_args_list)
-class GpuLeaseTests(unittest.TestCase):
-    def setUp(self):
-        tmp = tempfile.TemporaryDirectory(); self.addCleanup(tmp.cleanup)
-        self.root, self.mutex = Path(tmp.name), f"Local\\DBW_GpuLeaseTest_{uuid.uuid4().hex}"
-        self.lock = self.root / "modops" / "gpu_lease.lock"
-        self.assertEqual("Local\\DBW_GPU_MUTEX_v1", hl.GPU_MUTEX)
-    def holder(self): return json.loads(self.lock.read_text(encoding="utf-8"))
-    def abandon(self):
-        import ctypes; k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        k32.CreateMutexW.restype, k32.CreateMutexW.argtypes = ctypes.c_void_p, (ctypes.c_void_p, ctypes.c_int, ctypes.c_wchar_p)
-        k32.WaitForSingleObject.argtypes, k32.CloseHandle.argtypes = (ctypes.c_void_p, ctypes.c_uint32), (ctypes.c_void_p,)
-        k32.OpenThread.restype, k32.OpenThread.argtypes, dead = ctypes.c_void_p, (ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32), []
-        def grab():
-            h = k32.CreateMutexW(None, False, self.mutex); self.assertEqual(0, k32.WaitForSingleObject(h, 0))
-            k32.CloseHandle(h)  # the name lives on through the test's own handle below
-            dead.append(k32.OpenThread(0x00100000, False, k32.GetCurrentThreadId()))  # SYNCHRONIZE handle: 3.12 join() returns before the OS thread ends
-            self.addCleanup(k32.CloseHandle, dead[0])
-        keep = k32.CreateMutexW(None, False, self.mutex); self.addCleanup(k32.CloseHandle, keep)
-        t = threading.Thread(target=grab); t.start(); t.join()
-        self.assertEqual(0, k32.WaitForSingleObject(dead[0], 10_000))  # the mutex is abandoned only once the OS thread is gone; under load that lags join()
-    def test_zero_overlap_and_owner_record(self):
-        with hl.GpuLease(self.root, "ollama", mutex_name=self.mutex):
-            self.assertEqual({"holder": "ollama", **owner_record()}, self.holder())
-            with self.assertRaises(hl.ModelGuardError) as cm:
-                hl.GpuLease(self.root, "DynDOLODx64.exe", mutex_name=self.mutex).__enter__()
-            self.assertEqual("GPU_LEASE_BUSY", cm.exception.status)
-            self.assertEqual("ollama", self.holder()["holder"])
-        self.assertFalse(self.lock.exists())
-        with hl.GpuLease(self.root, "SkyrimSE.exe", mutex_name=self.mutex):
-            self.assertEqual("SkyrimSE.exe", self.holder()["holder"])
-    def test_concurrent_threads_never_overlap(self):
-        active, peak, guard = [0], [0], threading.Lock()
-        def worker():
-            for _ in range(20):
-                try:
-                    with hl.GpuLease(self.root, threading.current_thread().name, mutex_name=self.mutex):
-                        with guard:
-                            active[0] += 1; peak[0] = max(peak[0], active[0])
-                        with guard:
-                            active[0] -= 1
-                except hl.ModelGuardError:
-                    pass
-        threads = [threading.Thread(target=worker) for _ in range(4)]
-        for t in threads:
-            t.start()
-        for t in threads:
-            t.join()
-        self.assertEqual(1, peak[0])
-    def test_live_owner_file_is_never_deleted(self):
-        self.lock.parent.mkdir(parents=True)
-        for record in ({"holder": "desktop", **owner_record()}, {"holder": "legacy, no pid"}):
-            self.lock.write_text(json.dumps(record), encoding="utf-8")
-            with self.subTest(record), self.assertRaises(hl.ModelGuardError) as cm:
-                hl.GpuLease(self.root, "runner", mutex_name=self.mutex).__enter__()
-            self.assertEqual(("GPU_LEASE_BUSY", record), (cm.exception.status, self.holder()))
-        with mock.patch.object(hl, "owner_gone", return_value=True) as gone, hl.GpuLease(self.root, "fresh", mutex_name=self.mutex):
-            self.assertEqual("fresh", self.holder()["holder"])
-        gone.assert_called_once_with({"holder": "legacy, no pid"})
-    @unittest.skipUnless(os.name == "nt", "named mutexes are Windows-only")
-    def test_abandoned_mutex_evicts_and_clears_even_a_live_owner_file(self):
-        self.lock.parent.mkdir(parents=True)
-        self.lock.write_text(json.dumps({"holder": "crashed DynDOLOD", **owner_record()}), encoding="utf-8")
-        evicted = []; self.abandon()
-        with hl.GpuLease(self.root, "fresh", mutex_name=self.mutex, on_abandoned=lambda: evicted.append(1)) as lease:
-            self.assertTrue(lease.abandoned); self.assertEqual("fresh", self.holder()["holder"])
-        self.assertEqual([1], evicted)
-        with hl.GpuLease(self.root, "next", mutex_name=self.mutex) as again:  # released, not abandoned twice
-            self.assertFalse(again.abandoned)
-    @unittest.skipUnless(os.name == "nt", "named mutexes are Windows-only")
-    def test_dirty_eviction_failure_still_releases_mutex(self):
-        self.abandon()
-        def boom():
-            raise hl.ModelGuardError("UNAVAILABLE", "EVICT_FAILED")
-        with self.assertRaisesRegex(hl.ModelGuardError, "EVICT_FAILED"):
-            hl.GpuLease(self.root, "x", mutex_name=self.mutex, on_abandoned=boom).__enter__()
-        with hl.GpuLease(self.root, "after", mutex_name=self.mutex):
-            pass
-        self.assertEqual(0x80, hl.WAIT_ABANDONED)
-    def test_dead_owner_file_counts_as_dirty_gpu(self):
-        self.lock.parent.mkdir(parents=True)
-        self.lock.write_text(json.dumps({"holder": "crashed TexGen", "pid": 1}), encoding="utf-8")
-        evicted = []
-        with mock.patch.object(hl, "owner_gone", return_value=True), \
-                hl.GpuLease(self.root, "fresh", mutex_name=self.mutex, on_abandoned=lambda: evicted.append(1)) as lease:
-            self.assertEqual((True, "fresh"), (lease.abandoned, self.holder()["holder"]))
-        self.assertEqual([1], evicted)
-        with mock.patch.object(hl, "owner_gone", side_effect=AssertionError("no file, no owner check")), \
-                hl.GpuLease(self.root, "clean", mutex_name=self.mutex, on_abandoned=lambda: evicted.append(2)) as lease:
-            self.assertFalse(lease.abandoned)
-        self.assertEqual([1], evicted)
-    def test_exit_releases_even_when_the_lock_file_cannot_be_removed(self):
-        lease = hl.GpuLease(self.root, "x", mutex_name=self.mutex).__enter__()
-        with mock.patch.object(Path, "unlink", side_effect=PermissionError("locked")), self.assertRaises(PermissionError):
-            lease.__exit__(None, None, None)
-        self.assertNotIn(self.mutex, hl._HELD); self.assertIsNone(lease._h); self.lock.unlink()
-        with hl.GpuLease(self.root, "after", mutex_name=self.mutex):
-            pass
-    def test_grant_evicts_first_then_checks_vram_floor(self):
-        order, total, stage_min = [], 24 * GIB, 8 * GIB; floor = stage_min + int(0.15 * total)
-        query = lambda free: lambda: (order.append("query"), (free, total))[1]  # noqa: E731
-        lease = hl.grant_gpu_stage(self.root, "TexGenx64.exe", stage_min, vram_query=query(floor), evict=lambda: order.append("evict"), mutex_name=self.mutex)
-        self.assertEqual(["evict", "query"], order); lease.__exit__(None, None, None)
-        for vram, reason in ((query(floor - 1), "VRAM_FLOOR"), (lambda: None, "VRAM_UNVERIFIED")):
-            with self.assertRaises(hl.ModelGuardError) as cm:
-                hl.grant_gpu_stage(self.root, "TexGenx64.exe", stage_min, vram_query=vram, mutex_name=self.mutex)
-            self.assertEqual(reason, cm.exception.reason)
-        with hl.GpuLease(self.root, "next", mutex_name=self.mutex):  # the refused grant released its lease
-            pass
-        self.assertTrue(hl.vram_floor_ok(4 * GIB, 8 * GIB, 2 * GIB))
-        self.assertFalse(hl.vram_floor_ok(4 * GIB - 1, 8 * GIB, 2 * GIB))
-    @unittest.skipUnless(os.name == "nt", "named mutexes are Windows-only")
-    def test_grant_passes_evict_as_on_abandoned_and_evicts_once(self):
-        self.abandon(); evicted = []
-        lease = hl.grant_gpu_stage(self.root, "DynDOLODx64.exe", 0, vram_query=lambda: (20 * GIB, 24 * GIB), evict=lambda: evicted.append(1), mutex_name=self.mutex)
-        self.assertTrue(lease.abandoned and lease.on_abandoned is not None); lease.__exit__(None, None, None)
-        self.assertEqual([1], evicted)
 class HandoffTests(unittest.TestCase):
     def handoff(self, ps_rows, vram, timeout_s=6.0, **kw):
         now, posts, rows, use = [0.0], [], iter(ps_rows), iter(vram)
@@ -856,11 +750,12 @@ class HandoffTests(unittest.TestCase):
                                        http_post=lambda *a: 1 / 0, clock=lambda: 1 / 0)
         self.assertEqual(({"ok": True, "status": "GPU_HANDED_OFF", "evicted": []}, 1), (got, len(calls)))
     def test_default_vram_probe_is_dxgi(self):
-        with mock.patch.object(hl, "query_dxgi_vram_usage", return_value=(20 * GIB, 24 * GIB)) as dxgi, tempfile.TemporaryDirectory() as tmp:
+        with mock.patch.object(hl, "query_dxgi_vram_usage", return_value=(20 * GIB, 24 * GIB)) as dxgi:
             rows = iter([[{"name": "m"}], []])
             hl.handoff_gpu_to_skyrim(1, http_get=lambda url: {"models": next(rows)}, http_post=lambda *a: None)
-            hl.grant_gpu_stage(tmp, "x", 0, mutex_name=f"Local\\DBW_GpuLeaseTest_{uuid.uuid4().hex}").__exit__(None, None, None)
-        self.assertEqual(2, dxgi.call_count)
+        dxgi.assert_called_once_with()
+        self.assertTrue(hl.vram_floor_ok(4 * GIB, 8 * GIB, 2 * GIB))
+        self.assertFalse(hl.vram_floor_ok(4 * GIB - 1, 8 * GIB, 2 * GIB))
 class NexusHandoffLinkTests(unittest.TestCase):
     def test_nmm_only_inside_a_click_page_whose_handler_is_this_mo2(self):
         row, seen = {"modid": 52, "fileid": 72}, []

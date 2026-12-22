@@ -211,7 +211,7 @@ def judge(image_path, question, choices, expected, *, settings=None, profile_dir
                     response = _systemone((client_factory or _studio_client)(), path, question, choices, **dl)
                 elif backend == "piccolo-vl" or backend.startswith("systemone:"):
                     response = _systemone((client_factory or (lambda: models.systemone_client(preferred=backend, settings=settings, auto_start=True, timeout=left)))(), path, question, choices, **dl)
-                elif backend.startswith("openai-compatible:"): response = _local_llm(backend, model_name, data, mime, prompt, timeout=timeout)
+                elif backend.startswith("openai-compatible:"): response = _local_llm(backend, model_name, data, mime, prompt, timeout=left)
                 elif backend.startswith("provider:"):
                     pcfg = row.get("provider_config") or {}
                     response = {"ok": True, "answer": models.call_provider(pcfg, prompt, model=model_name or pcfg.get("model"), image_bytes=data, mime=mime, timeout=left, http_post=http_post or models._http_json)}

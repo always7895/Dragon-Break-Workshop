@@ -189,7 +189,10 @@
       "source": {
         "kind": "github",
         "repo": "alandtse/CrashLoggerSSE",
-        "modid": 59818
+        "modid": 59818,
+        "tag": "v1.29.3",
+        "asset": "CrashLogger_1.29.3.7z",
+        "sha256": "5c5659d3032cae9d40825c499c37a9a7369dc134af9c4b1475535fc99add0461"
       }
     }
   }

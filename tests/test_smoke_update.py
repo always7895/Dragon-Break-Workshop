@@ -19,7 +19,7 @@ class UpdateSmoke(FakeMO2, unittest.TestCase):
             "owner/repo": "v2.0", "ip7z/7zip": "26.06",
             "Monitor221hz/Pandora-Behaviour-Engine-Plus": "v5.0.0-beta",
             "ModOrganizer2/modorganizer": "v2.5.0", "sheson/xLODGen": "xlodgen-999", "focustense/easymod": "v0.9.7", "alandtse/CrashLoggerSSE": "v1.0",
-            "loot/loot": "0.29.2", "TES5Edit/TES5Edit": "xedit-4.1.5f", "hakasapl/PGPatcher": "2.5.0",
+            "loot/loot": "0.29.2", "TES5Edit/TES5Edit": "xedit-4.1.5f", "hakasapl/PGPatcher": "2.7.0",
             "panthuncia/FasterNGIO": "1.6", "ousnius/BodySlide-and-Outfit-Studio": "v6.1.0", "Mutagen-Modding/Synthesis": "0.36.6",
         }[repo]
         observed = modops.detect_updates(self.ctx, rows, nexus_lookup=nexus, github_lookup=github)

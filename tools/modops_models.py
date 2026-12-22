@@ -1,14 +1,13 @@
-"""Safe model-adapter discovery and tiny offline-testable subprocess bridge."""
+"""Safe model-adapter discovery and offline-testable subprocess bridge."""
 from __future__ import annotations
 import argparse, base64, contextlib, ctypes, datetime as dt, http.client, io, ipaddress, json, os, re, shutil, socket, sqlite3, ssl, subprocess, sys, tempfile, threading, time, urllib.parse, urllib.request
 from pathlib import Path
-from modops_hostlock import GpuLease, ModelGuardError, NoRedirect, _loopback_json, evict_ollama, grant_gpu_stage, handoff_gpu_to_skyrim, vram_floor_ok, _HELD  # re-exported here
+from modops_hostlock import ModelGuardError, NoRedirect, handoff_gpu_to_skyrim, skyrim_live, vram_floor_ok  # re-exported here
 from modops_shared import run_hidden, sha256_bytes, terminate_tree, write_json
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 ROOT = Path(__file__).resolve().parents[1]
 LOCAL_SETTINGS = ROOT / "config" / "local-settings.json"
 MODEL_JOBS = ("translate", "screen", "triage", "choice", "vision")
-STATUSES = ("AVAILABLE", "UNAVAILABLE", "PAID_API_BLOCKED", "UNSAFE_TOOLS")
 REASONING = ("off", "minimal", "low", "medium", "high", "xhigh", "max", "auto")
 SYSTEMONE_URL = "http://127.0.0.1:30003"
 SYSTEMONE_MODEL = "LemonDecider-v3"
@@ -183,7 +182,7 @@ def _process(argv, *, prompt="", timeout=30, directory=None, environment=None, e
                 if not isinstance(name, str) or Path(name).name != name or name in ("", ".", ".."): raise ValueError("unsafe extra workdir filename")
                 (Path(folder) / name).write_bytes(payload)
             args = [str(x).replace("{workdir}", folder) for x in argv]
-            proc = subprocess.Popen(args, shell=False, cwd=folder, env=_safe_environment(environment), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=(os.name != "nt"), creationflags=((subprocess.CREATE_NEW_PROCESS_GROUP | NO_WINDOW) if os.name == "nt" else 0),)
+            proc = subprocess.Popen(args, shell=False, cwd=folder, env=_safe_environment(environment), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=(os.name != "nt"), creationflags=((subprocess.CREATE_NEW_PROCESS_GROUP | NO_WINDOW) if os.name == "nt" else 0))
             try:
                 job = _WindowsKillJob(proc)
                 lock, output, errors, total, overflow = threading.Lock(), bytearray(), bytearray(), [0], threading.Event()
@@ -315,7 +314,7 @@ def _omp_has_oauth_login(provider="openai-codex"):
     if not dbfile.is_file(): return False
     try:
         with contextlib.closing(sqlite3.connect(f"file:{dbfile.as_posix()}?mode=ro", uri=True, timeout=1)) as db:
-            return db.execute("SELECT EXISTS(SELECT 1 FROM auth_credentials WHERE provider=? " "AND lower(credential_type) LIKE 'oauth%' AND coalesce(disabled_cause,'')='' LIMIT 1)", (provider,)).fetchone()[0] == 1
+            return db.execute("SELECT EXISTS(SELECT 1 FROM auth_credentials WHERE provider=? AND lower(credential_type) LIKE 'oauth%' AND coalesce(disabled_cause,'')='' LIMIT 1)", (provider,)).fetchone()[0] == 1
     except (sqlite3.Error, OSError, ValueError): return False
 def _safe_prompt_root(*, context_disabled=False, check_claude_memory=False):
     local = os.environ.get("LOCALAPPDATA")
@@ -591,12 +590,13 @@ def yaml_subset_guard(lines):  # WN-21: no flow (bar lone {} or []), block scala
             if full in seen: raise ModelGuardError("UNSAFE_TOOLS", "LOCAL_PROVIDER_YAML_UNSAFE")
             seen.add(full)
             path.append((depth, key.strip()))
-def _provider_auth(base, allow_paid=False, api_key_env="", *, global_allow_paid=False):
+def _provider_auth(base, allow_paid=False, api_key_env="", *, global_allow_paid=False, cpu_only=False):
     norm = provider_url(base, allow_remote=True)
     if urlsplit(norm).hostname not in LOOPBACK and not allow_paid: raise ModelGuardError("PAID_API_BLOCKED", "PAID_API_PROVIDER_NO_OWNER_APPROVAL")
     key_env = str(api_key_env or "").strip()
     if key_env and not os.environ.get(key_env, "").strip(): raise ModelGuardError("UNAVAILABLE", "API_KEY_ENV_MISSING")
     norm, is_local, key_env = enforce_paid_api_dual_gate(norm, allow_paid=allow_paid, api_key_env=key_env, global_allow_paid=global_allow_paid)
+    if is_local and not cpu_only and skyrim_live(): raise ModelGuardError("UNAVAILABLE", "GPU_RESERVED_CPU_ONLY_UNVERIFIED")
     return norm, is_local, os.environ.get(key_env, "").strip() if key_env else ""
 def _provider_entries(config):
     raw = config.get("providers") or config.get("endpoints")
@@ -607,9 +607,11 @@ def _provider_entries(config):
         if not isinstance(pid, str) or not pid.strip() or proto not in PROTOCOL_ADAPTERS or not base: continue
         pid, mraw = pid.strip(), item.get("models")
         models = [m for m in mraw if isinstance(m, str) and m.strip()] if isinstance(mraw, list) else ([item["model"].strip()] if isinstance(item.get("model"), str) and item["model"].strip() else [])
-        cfg = {"id": pid, "protocol": proto, "base_url": str(base).strip(), "models": models, "model": item.get("model") or (models[0] if models else ""), "api_key_env": str(item.get("api_key_env") or "").strip(), "allow_paid": item.get("allow_paid") is True, "global_allow_paid": config.get("allow_paid") is True, "supports_vision": item.get("supports_vision", item.get("vision", proto != "ollama" or bool(models))), "anthropic_version": str(item.get("anthropic_version") or "2023-06-01"), "max_tokens": int(item.get("max_tokens", 1024))}
+        cfg = {"id": pid, "protocol": proto, "base_url": str(base).strip(), "models": models,
+            "model": item.get("model") or (models[0] if models else ""), "api_key_env": str(item.get("api_key_env") or "").strip(), "allow_paid": item.get("allow_paid") is True, "global_allow_paid": config.get("allow_paid") is True, "cpu_only": _gpu_safe(f"provider:{pid}", config),
+            "supports_vision": item.get("supports_vision", item.get("vision", proto != "ollama" or bool(models))), "anthropic_version": str(item.get("anthropic_version") or "2023-06-01"), "max_tokens": int(item.get("max_tokens", 1024))}
         try:
-            cfg["base_url"], is_local, _ = _provider_auth(cfg["base_url"], cfg["allow_paid"], cfg["api_key_env"], global_allow_paid=cfg["global_allow_paid"])
+            cfg["base_url"], is_local, _ = _provider_auth(cfg["base_url"], cfg["allow_paid"], cfg["api_key_env"], global_allow_paid=cfg["global_allow_paid"], cpu_only=cfg["cpu_only"])
             st, why = "AVAILABLE", "LOCAL_ENDPOINT_CONFIGURED" if is_local else "CLOUD_API_OWNER_OPT_IN"
         except ModelGuardError as exc: st, why = exc.status, exc.reason
         except (OSError, ValueError): st, why = "UNAVAILABLE", "UNSAFE_PROVIDER_URL"
@@ -645,7 +647,7 @@ def call_provider(entry, prompt, *, model=None, image_bytes=None, mime=None, tim
     if not isinstance(entry, dict): raise ValueError("provider entry must be a dict")
     proto = str(entry.get("protocol") or "openai").casefold()
     if proto not in PROTOCOL_ADAPTERS: raise ValueError(f"unsupported provider protocol: {proto}")
-    base, is_local, api_key = _provider_auth(entry.get("base_url") or entry.get("url"), entry.get("allow_paid") is True, entry.get("api_key_env"), global_allow_paid=entry.get("global_allow_paid") is True)
+    base, is_local, api_key = _provider_auth(entry.get("base_url") or entry.get("url"), entry.get("allow_paid") is True, entry.get("api_key_env"), global_allow_paid=entry.get("global_allow_paid") is True, cpu_only=entry.get("cpu_only") is True)
     chosen = model or entry.get("model") or (entry.get("models") or [""])[0]
     if not chosen: raise ModelGuardError("UNAVAILABLE", "LOCAL_MODEL_NOT_SELECTED")
     clean, img_mime = _bounded(prompt), mime or "image/png"
@@ -919,7 +921,7 @@ def run(job, prompt, *, backend=None, model=None, thinking=None, settings=None, 
             if target.startswith("harness:"):
                 hcfg = (_row(listing, target) or {}).get("harness_config") or next((h.get("harness_config") for h in _harness_entries(config) if h["name"] == target), None)
                 if not hcfg: raise ModelGuardError("UNAVAILABLE", "UNKNOWN_BACKEND")
-            with tempfile.TemporaryDirectory(prefix="modops-prompt-", dir=_safe_prompt_root(context_disabled=(target in ("omp", "claude-cli", "agy") or bool(hcfg and hcfg.get("context_disabled"))), check_claude_memory=target == "claude-cli"), ignore_cleanup_errors=True,) as workdir:
+            with tempfile.TemporaryDirectory(prefix="modops-prompt-", dir=_safe_prompt_root(context_disabled=(target in ("omp", "claude-cli", "agy") or bool(hcfg and hcfg.get("context_disabled"))), check_claude_memory=target == "claude-cli"), ignore_cleanup_errors=True) as workdir:
                 ppath = Path(workdir) / "prompt.txt"
                 ppath.write_text(_SYSTEM_PROMPT + "\n\n" + clean, encoding="utf-8", newline="\n")
                 ptext, input_text = ppath.read_text(encoding="utf-8"), ""
@@ -1019,7 +1021,7 @@ def _load_presets(path=ROOT / "config" / "model-presets.json"):
         return {**local, **cloud}, harn, tuple((int(p), str(k)) for p, k in data.get("extra_local_ports", ())), {str(k): str(v) for k, v in data.get("setup_actions", {}).items()}
     try: return build(json.loads(Path(path).read_text(encoding="utf-8")))
     except (OSError, ValueError, TypeError, AttributeError): return build(_PRESET_FALLBACK)
-# shortcut: preset flags are checked (--help) on auto-connect only, else see the CLI's docs.
+# shortcut: preset flags are checked (--help) only when the CLI is installed.
 PROVIDER_PRESETS, HARNESS_PRESETS, EXTRA_LOCAL_PORTS, _SETUP_ACTIONS = _load_presets()
 BUILT_IN_HARNESS_HINTS = {"claude-cli": "claude-cli is built in: install Claude Code and sign in, or record its path with --set-executable claude-cli.",
     "codex-cli": "codex-cli is built in: install the Codex CLI and sign in, or record its path with --set-executable codex-cli.",
@@ -1119,7 +1121,7 @@ def discover_launchers(*, env=None, roots=None):
             if "piccolo-vl" not in found and (f := d.parent / "Engines/piccolo_vl/piccolo_vl_server.py").is_file() and _no_link_chain(f): found["piccolo-vl"] = {**_LAUNCHERS["Start-Piccolo-4B-VL-CPU.ps1"], "server": str(f)}
     return list(found.values())
 def _launch_argv(target, port, env, roots):
-    if (os.environ if env is None else env).get("MODOPS_NO_MODEL_CONFIG") == "1" or (_HELD and target not in ("nemotron-decision", "piccolo-vl")): return {"ok": False, "reason": "AUTO_START_DISABLED"}
+    if (os.environ if env is None else env).get("MODOPS_NO_MODEL_CONFIG") == "1": return {"ok": False, "reason": "AUTO_START_DISABLED"}
     script = next((x["script"] for x in discover_launchers(env=env, roots=roots) if x["id"] == target and "script" in x), None)
     return {"ok": False, "reason": "LAUNCHER_NOT_FOUND"} if script is None else ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script, "-Port", str(port)]
 def ensure_decision_server(target="nemotron-decision", *, env=None, launcher_roots=None, port_probe=None, http_get=None, starter=None, timeout=45.0):
@@ -1246,6 +1248,9 @@ def decide_fomod_choice(entry, payload, *, min_confidence=0.70, decide_fn=None):
         ans = res["answers"]["pick"] if res.get("ok") else None
         return [keys[ans["choice"]]] if ans and _unit(ans.get("confidence")) and ans["confidence"] >= min_confidence else None
     except (AttributeError, KeyError, TypeError): return None
+def _lists_no_tools(path, hid, run):  # ignored flags do not isolate
+    out = run([path, *HARNESS_PRESETS.get(hid, {"argv": ()})["argv"][:-1], "--help"], timeout=10)
+    return re.search(rb"--no-tools(?![\w-])", out["stdout"] + out["stderr"])
 def auto_connect_detected(settings_path=None, *, port_probe=None, http_get=None, env=None, which_fn=None, allow_paid=False, runner=_process):
     env = os.environ if env is None else env
     found, connected, skipped = discover_all(settings=settings_path, port_probe=port_probe, http_get=http_get, env=env, which_fn=which_fn), [], []
@@ -1257,15 +1262,11 @@ def auto_connect_detected(settings_path=None, *, port_probe=None, http_get=None,
         if s["configured"]: skipped.append({"item": "local:" + s["kind"], "reason": "ALREADY_CONFIGURED"})
         elif not s["models"]: skipped.append({"item": "local:" + s["kind"], "reason": "NO_MODELS_REPORTED"})
         else: attempt("local:" + s["kind"], configure_provider, pid=s["kind"], preset=s["preset"] or None, protocol=s["protocol"], base_url=s["base_url"], models=s["models"])
-    def lists_no_tools(h):  # an ignored flag is no isolation
-        cmd = [h["detected_path"], *HARNESS_PRESETS.get(h["id"], {"argv": ()})["argv"][:-1], "--help"]
-        out = runner(cmd, timeout=10)
-        return re.search(rb"--no-tools(?![\w-])", out["stdout"] + out["stderr"])
     for h in found["harnesses"]:
         hid, exe, path, why = h["id"], h["executable"], h["detected_path"], ""
         if not path: continue
         if h["configured"] or not h["direct_safe"]: why = "ALREADY_CONFIGURED" if h["configured"] else "NOT_DIRECT_SAFE"
-        elif not h["built_in"] and hid != "pi" and not lists_no_tools(h): why = "NO_VERIFIED_NO_TOOLS_MODE"
+        elif not h["built_in"] and hid != "pi" and not _lists_no_tools(path, hid, runner): why = "NO_VERIFIED_NO_TOOLS_MODE"
         elif not h["built_in"]: attempt("harness:" + hid, configure_harness, name=hid, preset=hid if hid != "dsh" else "custom", executable=path)
         elif (ph := (which_fn or _find)(exe)) and _check_cli_cand(Path(ph), exe, must_exist=which_fn is None): why = "READY_ON_PATH"
         elif path.casefold().endswith(".exe"): attempt(hid, set_cli_executable, backend=hid, executable=path)
@@ -1290,6 +1291,8 @@ def set_primary_backend(settings_path=None, *, backend, model=None, which_fn=Non
     if model is not None: _model_selector(model)
     block = _load_models_block(settings_path)[2]
     if new := not any(r["name"] == target for r in (*_provider_entries(block), *_harness_entries(block))): target = _CLI_ALIASES.get(target, target)
+    if target in ("codex-cli", "dsh"):
+        raise ValueError(f"{target} is UNSAFE_TOOLS: no verified no-tools mode")
     if new and target == "harness:pi":
         found = _find_cli_anywhere("pi", which_fn=which_fn)
         if not found or _direct_executable(found) is None: raise ValueError("pi is not installed or not direct-safe")
@@ -1393,7 +1396,7 @@ def configure_provider(settings_path=None, *, pid, protocol=None, base_url=None,
     if not is_local:
         out["paid_dual_gate_hint"] = (f"Set {key_env} to your key and MODOPS_ALLOW_PAID_API=1 in the environment. Calls stay blocked until both are set.")
     return out
-def configure_harness(settings_path=None, *, name, executable=None, argv=None, models=None, preset=None, supports_vision=None, context_disabled=None, stdin=None, output=None, set_jobs=None, verify_exists=True):
+def configure_harness(settings_path=None, *, name, executable=None, argv=None, models=None, preset=None, supports_vision=None, context_disabled=None, stdin=None, output=None, set_jobs=None, verify_exists=True, runner=None):
     if preset in BUILT_IN_HARNESS_HINTS: raise ValueError(BUILT_IN_HARNESS_HINTS[preset])
     if preset is not None and preset not in HARNESS_PRESETS: raise ValueError(f"unknown harness preset: {preset}")
     base = {**_HARNESS_BASE, **HARNESS_PRESETS.get(preset, {})}
@@ -1416,6 +1419,9 @@ def configure_harness(settings_path=None, *, name, executable=None, argv=None, m
     kept = [h for h in _entry_list(block, "harnesses", "name") if name not in (h.get("id"), h.get("name"))]
     block["harnesses"] = kept + [entry]
     backend = f"harness:{name}"
+    if runner and preset not in ("pi", "custom") and "--no-tools" in args:
+        cli = _resolve_cli_executable(backend, exe, block)
+        if cli and not _lists_no_tools(cli, preset, runner): raise ValueError(f"NO_VERIFIED_NO_TOOLS_MODE: {exe_name} --help lists no --no-tools")
     if Path(exe).is_absolute(): _set_executable(block, backend, exe)
     _prepend_jobs(block, set_jobs, {"backend": backend, **({"model": models[0]} if models else {})})
     write_json(path, data, sort_keys=False)
@@ -1515,7 +1521,7 @@ def setup_command(args):
         elif args.add_provider:
             res = configure_provider(args.config, pid=args.name or args.add_provider, preset=None if args.add_provider == "custom" else args.add_provider, protocol=args.protocol, base_url=args.base_url, models=model, supports_vision=args.vision, api_key_env=args.api_key_env, allow_paid=args.allow_paid, set_jobs=args.jobs)
         elif args.add_harness:
-            res = configure_harness(args.config, name=args.name or args.add_harness, preset=args.add_harness, executable=args.executable, argv=None if args.argv_json is None else json.loads(args.argv_json), models=model, supports_vision=args.vision, set_jobs=args.jobs)
+            res = configure_harness(args.config, name=args.name or args.add_harness, preset=args.add_harness, executable=args.executable, argv=None if args.argv_json is None else json.loads(args.argv_json), models=model, supports_vision=args.vision, set_jobs=args.jobs, runner=_process)
         elif args.set_executable: res = set_cli_executable(args.config, backend=args.set_executable, executable=args.executable)
         elif args.set_job: res = set_job_order(args.config, job=args.set_job, entries=[b for raw in args.backends for b in raw.split(",") if b])
         elif args.remove: res = remove_backend(args.config, target=args.remove)

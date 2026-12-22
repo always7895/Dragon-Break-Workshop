@@ -148,30 +148,46 @@ def github_fetch(url, headers, fetch):  # the user's token (never logged) and a 
         else: break
     if seen and (etag := seen[-1].headers.get("ETag")): cache.rows[key] = [cache.clock(), 2592000, [etag, value]]
     return value
-def update_lookups(ctx, modids, repos, *, files, latest, query=None):
-    """(nexus, github) lookups for one update run. query: batch 35 mods per call into a one-hour disk cache; a Nexus outage stops every later call."""
+def update_cache(ctx): return MetaCache(Path(ctx.mo2) / "modops" / "update-meta-cache.json", cap=50000)
+def pooled(fn, items, cache=None):  # GitHub calls in fn revalidate the cache's ETags
     global GITHUB_ETAGS
-    import concurrent.futures as cf, modops_sources
-    cache, down = MetaCache(Path(ctx.mo2) / "modops" / "update-meta-cache.json", cap=50000), []
-    before, need = dict(cache.rows), [m for m in dict.fromkeys(int(m) for m in modids if str(m).isdigit()) if cache.get(f"update:{m}") is None] if query else []
+    import concurrent.futures as cf
+    GITHUB_ETAGS = cache
+    with cf.ThreadPoolExecutor(max_workers=8) as pool: futures = [pool.submit(fn, item) for item in items]
+    GITHUB_ETAGS = None  # errors stay in their futures
+    if cache and cache.rows: cache.save()
+    return futures
+def newer_files(entry, files, installed, own):  # same title first, then its prefix; never an older upload
+    import modops
+    title, name, epoch = str(entry.get("file_name") or "").casefold(), lambda f: str(f.get("name") or "").casefold(), modops._upload_epoch
+    patch, bare, cat = title and entry.get("patch_for"), lambda s: re.sub(r"(?i)[\s_-]*(?<![a-z0-9])\(?v?\d+(?:[._]\d+)+\w*\)?|[\s_-]+v\d+\b", "", s).strip(), lambda f: str(f.get("category", "")).upper()
+    rows = [f for f in files if (cat(f) not in ("ARCHIVED", "OLD_VERSION", "REMOVED", "DELETED") if patch else cat(f) in ("MAIN", "UPDATE", "1", "4"))]
+    named = title and ([f for f in rows if bare(name(f)) == bare(title)] or [f for f in rows if name(f).startswith(title)])
+    since = next((epoch(f) for f in files if str(f.get("fileId")) == str(own)), 0) or str(own) == str(entry.get("fileid")) and entry.get("file_date_epoch") or 0
+    return [f for f in (named if named or patch else rows) if modops.version_newer(f.get("version", ""), installed) and not 0 < epoch(f) <= since]
+def update_lookups(ctx, modids, repos, *, files, latest, query=None):
+    """(nexus, github) lookups. query: 35 mods per call into a one-day disk cache, oldest first; a Nexus outage stops later calls."""
+    import modops, modops_sources
+    cache, down = update_cache(ctx), []
+    if query and (until := cache.get("cooldown_until")): down.append(modops.ModopsError(f"Nexus metadata API rate limited until {time.ctime(until)}"))
+    need = [] if down or not query else sorted((m for m in dict.fromkeys(int(m) for m in modids if str(m).isdigit()) if cache.get(f"update:{m}") is None), key=lambda m: (cache.rows.get(f"update:{m}") or [0])[0])
     def nexus(mid, call=None):
         if query and not call and (rows := cache.get(f"update:{mid}")) is not None: return rows
         if down: raise down[0].with_traceback(None)
         try: rows = call() if call else files(mid)
         except Exception as e:
             if re.search(r"(?i)rate limited|quota exhausted|unavailable|retries exhausted", str(e)): down.append(e)
+            if query and re.search(r"(?i)rate limited|quota exhausted", str(e)):
+                cache.put("cooldown_until", wait := min(int(m[1]), 86400) if (m := re.search(r"Retry-After (\d+)s", str(e))) else 3600, cache.clock() + wait)
             raise
-        if query and not call: cache.put(f"update:{mid}", 3600, rows)
+        if query and not call: cache.put(f"update:{mid}", 86400, rows)
         return rows
     for i in range(0, len(need), 35):
         with contextlib.suppress(Exception):  # an outage fills down; any other failed batch is asked again mod by mod
             got = nexus(None, lambda: modops_sources._batch_mod_files(need[i:i + 35], query_fn=query, files_fn=None, calls=[0], cap=1))
-            cache.rows.update({f"update:{m}": [cache.clock(), 3600, rows] for m, rows in got.items() if rows})
+            cache.rows.update({f"update:{m}": [cache.clock(), 86400, rows] for m, rows in got.items() if rows})
         if down: break
-    GITHUB_ETAGS = cache
-    with cf.ThreadPoolExecutor(max_workers=8) as pool: tags = {repo: pool.submit(latest, repo) for repo in dict.fromkeys(repos)}
-    GITHUB_ETAGS = None  # each future keeps its own error, so nothing raises before this line
-    if cache.rows != before: cache.save()
+    tags = dict(zip(names := list(dict.fromkeys(repos)), pooled(latest, names, cache)))
     return nexus, lambda repo: tags[repo].result()
 def _cached(key, ttl, path, shape, *, secret, breaker, cache, transport=None):
     if (hit := cache.get(key)) is not None: return hit

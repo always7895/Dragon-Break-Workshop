@@ -118,6 +118,23 @@ class HostLockTests(unittest.TestCase):
             self.assertEqual(set(), hl._cpu_only_llm_pids([101, 202]))
         self.assertEqual(set(), hl._cpu_only_llm_pids([]))
 
+    def test_unreadable_process_list_counts_as_a_live_game(self):
+        import modops_stability as st
+        for kw, want in (({"return_value": {7}}, True), ({"return_value": set()}, False), ({"side_effect": ValueError("no list")}, True)):
+            with self.subTest(kw=kw), mock.patch.object(st, "skyrim_pids", **kw): self.assertIs(want, hl.skyrim_live())
+
+    def test_soak_claims_gpu_and_ram_before_popen(self):
+        from types import SimpleNamespace
+        import modops_stability as st
+        ctx = SimpleNamespace(mo2=self.dir, profile="P", profile_dir=self.dir, game=self.dir)
+        with mock.patch.object(st, "skyrim_pids", return_value=set()), mock.patch.object(st, "latest_crash", return_value=None), \
+                mock.patch.object(st, "require_desktop_lease", return_value=None), mock.patch.object(st, "START_COMMAND", ""), \
+                mock.patch.object(st, "stop_owned_skyrim"), mock.patch.object(st.subprocess, "Popen") as popen, \
+                mock.patch.object(modops, "game_launch_claim", side_effect=modops.ModopsError("need 24")) as claim:
+            self.assertRaisesRegex(modops.ModopsError, "need 24", st.live_soak_probe, ctx)
+        claim.assert_called_once_with(ctx)
+        popen.assert_not_called()
+
     def test_comfy_vram_reclaim_retry_and_missing_settings(self):
         settings = self.dir / "local-settings.json"
         settings.write_text(json.dumps({"studio_root": "D:/studio", "studio_python": "py.exe"}))

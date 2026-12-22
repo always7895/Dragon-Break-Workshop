@@ -60,6 +60,7 @@ CACHE_DISABLED = frozenset(("off", "none", "false", "0", "disabled"))
 CACHE_INDEX = "dbw-cache-index.json"
 QUARANTINE_DIR = ".dbw-quarantine"
 CACHE_RESERVE_BYTES = 2 << 30
+REMOTE_KINDS = ("nexus", "github", "https", "direct")
 PARTIAL_SUFFIXES = (".crdownload", ".part", ".partial", ".download", ".unfinished", ".tmp", ".dbw-tmp")
 PARTIAL_STALE_SECONDS = 1800
 BASE_MASTERS = ("Skyrim.esm", "Update.esm", "Dawnguard.esm", "HearthFires.esm", "Dragonborn.esm")
@@ -196,7 +197,10 @@ def runtime_tuple(s: str): return tuple(int(x) for x in re.findall(r"\d+", str(s
 def version_key(s):  # total order: 2.0 == 2.0.0, 4.1.5 < 4.1.5g, alpha < beta < rc < release
     head, tag, tail = m.groups() if (m := re.match(r"(?i)(.*?\d)[-._+( ]*(alpha|beta|pre|rc)(?![a-z])(.*)", str(s).strip())) else (str(s).strip(), "~", "")
     return (runtime_tuple(head) + (0,) * 4)[:4], (m[1].lower() if (m := re.search(r"\d([a-zA-Z])$", head)) else ""), tag.lower(), runtime_tuple(tail)
-def version_newer(candidate, previous): return bool(runtime_tuple(candidate) and runtime_tuple(previous)) and version_key(candidate) > version_key(previous)
+_CALENDAR = re.compile(r"\D*(199\d|20\d\d)(?:([-._])|(?=\d{4}(?!\d)))(0?[1-9]|1[0-2])(?(2)\2)(0?[1-9]|[12]\d|3[01])(?!\d)")
+def version_newer(candidate, previous):  # a date never compares with a version
+    new, old = (f"{m[1]}.{m[3]}.{m[4]}{s[m.end():]}" if (m := _CALENDAR.match(s)) else None for s in (str(candidate), str(previous)))
+    return (not new) == (not old) and bool(runtime_tuple(candidate) and runtime_tuple(previous)) and version_key(new or candidate) > version_key(old or previous)
 def config_value(key, envname, settings, default=None): return os.environ.get(envname) or settings.get(key) or default
 def check_download_cache_paths(ctx):
     if (cache := getattr(ctx, "download_cache", None)) is None: return
@@ -919,13 +923,13 @@ def _requires_install(ctx: Context, entry: dict):
             print(f"[install] {entry['name']}: rule change pending archive")
             sound = None  # never memoized: the archive may still arrive
         else: return _notify_once(ctx, "_rules_reinstall_notified", entry["name"], f"[install] {entry['name']}: install selection rules changed; reinstalling")
-    if (kind := entry.get("kind")) in ("nexus", "github", "https", "direct"):
+    if (kind := entry.get("kind")) in REMOTE_KINDS:
         if missing_payload(folder, entry) or sorted(p.casefold() for p in meta.get("excluded", [])) != sorted(p.casefold() for p in normalized_exclusions(entry)): return True
         if install_transform_digest(entry) != meta.get("install_transform") or _install_transform_wrong(folder, entry): return _log_ret(f"[install] {entry['name']}: install_transform not applied; reinstalling through the CATA routing", True)
         if _excluded_payload_reappeared(folder, entry): return _notify_once(ctx, "_exclusion_reinstall_notified", entry["name"], f"[install] {entry['name']}: excluded loose asset returned; reinstalling")
         if ("reinstall" in entry and meta.get("reinstall") != entry["reinstall"]) or (kind == "nexus" and meta.get("fileid") is not None and entry.get("fileid") is not None and str(meta["fileid"]) != str(entry["fileid"])): return True
     if kind == "github" and not github_folder_intact(folder, entry): return True
-    if kind in ("nexus", "github", "https", "direct"):
+    if kind in REMOTE_KINDS:
         if not getattr(ctx, "acquire_only", False) and repair_flattened_skse(folder): print(f"[install] {entry['name']}: moved root SKSE plugin files back into SKSE/Plugins")
         if flattened_install(folder): return _log_ret(f"[install] {entry['name']}: files sit outside their Data folders; reinstalling", True)
     if (rec := _json_dict(_state_path(ctx, entry["name"]))).get("status") == "COMPLETE" and rec.get("name") == entry["name"] and rec.get("version", "") == entry.get("version", ""): return sound
@@ -1146,7 +1150,9 @@ def _watch_folders(ctx: Context, include_browser=True):
     return out
 def _nexus_watch_files(ctx: Context, *, include_browser=True):
     for folder in _watch_folders(ctx, include_browser):
-        with contextlib.suppress(OSError): yield from list(folder.iterdir())
+        with contextlib.suppress(OSError):
+            files = {p.name: p for p in folder.iterdir()}
+            yield from [p for n, p in files.items() if n + ".aria2" not in files]  # aria2 still writes it
 def _watch_archive_names(ctx: Context) -> set:
     key = tuple((f, f.stat().st_mtime_ns) for f in _watch_folders(ctx))
     if (memo := getattr(ctx, "_watch_names", None)) and memo[0] == key: return memo[1]
@@ -1296,51 +1302,12 @@ def resolve_nexus(ctx: Context, entries, wait_seconds=None, excluded=(), *, on_r
         keep = [k for k in cache if k not in active and live(k)]
         keep = active | set(keep[max(0, len(keep) + len(active) - 4096):])
         write_json(cache_path, {k: v for k, v in cache.items() if k in keep})
-    while len(resolved) < len(pending):
-        archive_by_digest, changed = {}, False
-        for path in (_nexus_watch_files(ctx, include_browser=False) if inventory_only else _nexus_watch_files(ctx)):
-            if not _archive_ext(path) or str(path.resolve()).casefold() in excluded or not path.is_file(): continue
-            if host_browser and path.parent.resolve() != dl_root and not _in_cache(ctx, path) and path.suffix and path.name.casefold() not in pending_names and not ({int(x) for x in re.findall(r"-(\d+)(?=-|$)", path.stem)} & pending_mids): continue  # personal archives in ~/Downloads
-            if isinstance((cache_row := store_rows.get(path.name) if _in_cache(ctx, path) else None), dict) and cache_row.get("kind") not in (None, "nexus"): continue
-            if not (info := path.stat()).st_size: continue
-            if (record := cache.get((identity := f"{path}|{info.st_size}|{info.st_mtime_ns}"))) is None:
-                before, digest = (info.st_size, info.st_mtime_ns), md5(path)
-                if before != ((after := path.stat()).st_size, after.st_mtime_ns): continue
-                record = cache[identity] = {"md5": digest, "matches": None}
-                changed = True
-            if isinstance(cache_row, dict) and cache_row.get("md5") and cache_row["md5"] != record["md5"] and not inventory_only:
-                _drop_cache_row(store, path, "MD5 differs from cache index")
-                continue
-            if record.get("matches") is None and record["md5"] in known_md5: record["matches"], changed = known_md5[record["md5"]], True
-            archive_by_digest.setdefault(record["md5"], []).append((path, identity))
-        if changed: save_cache()
-        try:
-            for i in range(0, len((unknown := [d for d, paths in archive_by_digest.items() if cache[paths[0][1]].get("matches") is None])), 12):
-                try: found = nexus_hash_batch(unknown[i:i + 12])
-                except ModopsError as exc:
-                    if "rate limited" not in str(exc).casefold(): raise
-                    import modops_nexus_api as nx  # GraphQL is rate limited: fail over to REST v1 with the MO2 key
-                    if (sec := nx.read_credential()) is not None:
-                        with sec:
-                            br, mc = nx.Breaker(), nx.MetaCache(Path(ctx.mo2) / "modops" / "nexus-meta.json" if getattr(ctx, "mo2", None) else None)
-                            for d in unknown[i:]:
-                                if not br.allow(): break
-                                try: rows = nx.md5_search(d, secret=sec, breaker=br, cache=mc)
-                                except nx.NexusApiError: break
-                                for _, ident in archive_by_digest.get(d, ()): cache[ident]["matches"], changed = rows, True
-                    if all(cache[archive_by_digest[d][0][1]].get("matches") is not None for d in unknown[i:]): break
-                    if wait_seconds == 0 or inventory_only:
-                        print(f"[acquire] WARNING: {exc}; continuing with locally verified archives")
-                        break
-                    raise
-                for digest, rows in found.items():
-                    for _, identity in archive_by_digest.get(digest, []): cache[identity]["matches"], changed = rows, True
-        finally:
-            if changed: save_cache()
+    def settle():
+        nonlocal changed
         for digest, paths in archive_by_digest.items():
             for archive, identity in paths:
                 if (not inventory_only and cache[identity].get("matches") == [] and archive.name.casefold() in pending_names and archive.parent.resolve() == ctx.downloads.resolve()):
-                    with contextlib.suppress(OSError): quarantine_file(archive, ctx.downloads, "MD5 unknown to Nexus")
+                    with contextlib.suppress(OSError): time.time() - archive.stat().st_mtime > 60 and quarantine_file(archive, ctx.downloads, "MD5 unknown to Nexus")
                     continue
                 keys = []
                 for match in cache[identity].get("matches") or []:
@@ -1357,6 +1324,49 @@ def resolve_nexus(ctx: Context, entries, wait_seconds=None, excluded=(), *, on_r
                     _req(md5(archive) == digest, f"{archive.name}: MD5 changed during download monitoring")
                     cache[f"{archive}|{(ts := archive.stat()).st_size}|{ts.st_mtime_ns}"], changed = {"md5": digest, "matches": cache[identity]["matches"]}, True
                 for key in keys: record_ready(key, archive, digest)
+    while len(resolved) < len(pending):
+        archive_by_digest, changed = {}, False
+        for path in (_nexus_watch_files(ctx, include_browser=False) if inventory_only else _nexus_watch_files(ctx)):
+            if not _archive_ext(path) or str(path.resolve()).casefold() in excluded or not path.is_file(): continue
+            if host_browser and path.parent.resolve() != dl_root and not _in_cache(ctx, path) and path.suffix and path.name.casefold() not in pending_names and not ({int(x) for x in re.findall(r"-(\d+)(?=-|$)", path.stem)} & pending_mids): continue  # personal archives in ~/Downloads
+            if isinstance((cache_row := store_rows.get(path.name) if _in_cache(ctx, path) else None), dict) and cache_row.get("kind") not in (None, "nexus"): continue
+            if not (info := path.stat()).st_size: continue
+            if (record := cache.get((identity := f"{path}|{info.st_size}|{info.st_mtime_ns}"))) is None:
+                before, digest = (info.st_size, info.st_mtime_ns), md5(path)
+                if before != ((after := path.stat()).st_size, after.st_mtime_ns): continue
+                record = cache[identity] = {"md5": digest, "matches": None}
+                changed = True
+            if record.get("matches") == [] and time.time() - record.get("checked", 0) > 3600: record["matches"] = None
+            if isinstance(cache_row, dict) and cache_row.get("md5") and cache_row["md5"] != record["md5"] and not inventory_only:
+                _drop_cache_row(store, path, "MD5 differs from cache index")
+                continue
+            if record.get("matches") is None and record["md5"] in known_md5: record["matches"], changed = known_md5[record["md5"]], True
+            archive_by_digest.setdefault(record["md5"], []).append((path, identity))
+        if changed: save_cache()
+        settle()  # never waits for Nexus
+        try:
+            for i in range(0, len((unknown := [d for d, paths in archive_by_digest.items() if cache[paths[0][1]].get("matches") is None])) * (len(resolved) < len(pending)), 12):
+                try: found = nexus_hash_batch(unknown[i:i + 12])
+                except ModopsError as exc:
+                    import modops_nexus_api as nx  # GraphQL is rate limited: fail over to REST v1 with the MO2 key
+                    if "rate limited" in str(exc).casefold() and (sec := nx.read_credential()) is not None:
+                        with sec:
+                            br, mc = nx.Breaker(), nx.MetaCache(Path(ctx.mo2) / "modops" / "nexus-meta.json" if getattr(ctx, "mo2", None) else None)
+                            for d in unknown[i:]:
+                                if not br.allow(): break
+                                try: rows = nx.md5_search(d, secret=sec, breaker=br, cache=mc)
+                                except nx.NexusApiError: break
+                                for _, ident in archive_by_digest.get(d, ()): cache[ident], changed = {**cache[ident], "matches": rows, "checked": time.time()}, True
+                    if all(cache[archive_by_digest[d][0][1]].get("matches") is not None for d in unknown[i:]): break
+                    if wait_seconds == 0 or inventory_only:
+                        ctx._acquire_retry = _log_ret(f"[acquire] WARNING: {exc}; continuing with locally verified archives", True)
+                        break
+                    raise
+                for digest, rows in found.items():
+                    for _, ident in archive_by_digest.get(digest, []): cache[ident], changed = {**cache[ident], "matches": rows, "checked": time.time()}, True
+        finally:
+            if changed: save_cache()
+        settle()
         if changed: save_cache()
         missing = set(pending) - set(resolved)  # Nexus ToS section 11: no automated download, owner clicks only
         if missing != last_missing:
@@ -1374,7 +1384,7 @@ def resolve_nexus(ctx: Context, entries, wait_seconds=None, excluded=(), *, on_r
         flush_provenance(), time.sleep(min(5, max(0, deadline - time.monotonic())) if inventory_only and deadline is not None else 5)  # installed rows survive a kill
     return {}
 @batch_provenance()
-def acquire(ctx: Context, entries, *, wait_seconds=None, force=False, on_ready=None, inventory_only=False):
+def acquire(ctx: Context, entries, *, wait_seconds=None, force=False, on_ready=None, inventory_only=False, deferred=None):  # deferred: {name: reason}
     _req(not (inventory_only and on_ready is not None), "acquire-only cannot accept an install callback")
     check_download_cache_paths(ctx)
     ctx.downloads.mkdir(parents=True, exist_ok=True)
@@ -1406,9 +1416,9 @@ def acquire(ctx: Context, entries, *, wait_seconds=None, force=False, on_ready=N
                     print(f"[acquire] {e['name']}: promoted to verified global mirror ({pref['platform']}: {pref.get('repo') or pref['url']})")
                     continue
             except (ModopsError, OSError, KeyError, ValueError) as exc: print(f"[acquire] {e['name']}: global mirror unavailable ({type(exc).__name__}); using Nexus")
-        if kind == "nexus": nexus.append(exact_nexus_file(e))
-        elif kind in ("github", "https", "direct"):
+        if kind in REMOTE_KINDS:
             try:
+                if kind == "nexus" and not nexus.append(exact_nexus_file(e)): continue
                 expected, path = e.get("sha256"), ctx.downloads / archive_name(e["archive"])
                 pin_sha = isinstance(expected, str) and bool(re.fullmatch(r"[0-9a-f]{64}", expected.lower()))
                 if (cached := _verified_cache_archive(ctx, e["archive"], expected)) is not None:
@@ -1435,8 +1445,9 @@ def acquire(ctx: Context, entries, *, wait_seconds=None, force=False, on_ready=N
                     dl_url = e["url"]
                 acquired[e["name"]] = download_verified(dl_url, path, expected)
             except (ModopsError, OSError, KeyError) as exc:
-                if not inventory_only: raise
-                print(f"[acquire-only] FETCH-FAILED entry={e['name']} kind={kind} reason={type(exc).__name__}: {exc}")
+                if (not inventory_only or kind == "nexus") if deferred is None else (isinstance(exc, PermissionError) or getattr(exc, "errno", None) == 28): raise  # 28: disk full
+                if deferred is not None: deferred[e["name"]], ctx._acquire_retry = f"{type(exc).__name__}: {exc}", True
+                print(f"[{'acquire-only' if inventory_only else 'acquire'}] FETCH-FAILED entry={e['name']} kind={kind} reason={type(exc).__name__}: {exc}")
         elif kind in ("local", "translation", "generated"): print(f"[acquire] {kind} entry supplied locally or generated: {e['name']}")
         else: raise ModopsError(f"{e['name']}: unsupported source kind {kind}")
     if on_ready is not None and not inventory_only:
@@ -2974,6 +2985,7 @@ def detect_updates(ctx: Context, entries, *, nexus_lookup=None, github_lookup=No
             latest = github_lookup(ref) if kind == "github" else max((str(f.get("version")) for f in nexus_lookup(ref) if str(f.get("category")).casefold() in ("main", "1")), key=version_key) if kind == "nexus" else "unknown"
             row.update(available=latest, update=" " not in installed and version_newer(latest, installed))  # "xEdit 4.1.5f" never compares
         except (ModopsError, KeyError, TypeError, ValueError): pass
+    dark = {}
     for e in entries:
         found = []
         for side in sides(e):
@@ -2981,15 +2993,13 @@ def detect_updates(ctx: Context, entries, *, nexus_lookup=None, github_lookup=No
                 if side == "nexus":
                     candidates, title, current = nexus_lookup(int(e["modid"])), e.get("file_name"), versions[e["name"]]
                     if (ts := next((_upload_epoch(f) for f in candidates if str(f.get("fileId")) == str(e.get("fileid"))), 0)): e["file_date_epoch"] = ts
-                    options = [f for f in candidates if f.get("category") in ("MAIN", "UPDATE", 1, 4) or str(f.get("category", "")).lower() in ("main", "update")]
-                    if title and e.get("patch_for"): options = [f for f in candidates if str(f.get("category", "")).upper() not in ("ARCHIVED", "OLD_VERSION", "REMOVED", "DELETED") and str(f.get("name", "")).casefold().startswith(title.casefold())]
-                    elif title and (matching := [f for f in options if str(f.get("name", "")).casefold().startswith(title.casefold())]): options = matching
-                    if options := [f for f in options if version_newer(f.get("version", ""), current)]:
+                    if options := modops_nexus_api.newer_files(e, candidates, current, installed_meta(ctx, e).get("fileid") or e.get("fileid")):
                         best = max(options, key=lambda x: version_key(x.get("version")))
                         found.append({"name": e["name"], "source": "nexus", "installed": current, "available": best["version"], "modid": e["modid"], "fileid": int(best["fileId"]), "entry": e, "file_name": str(best.get("name") or ""), "file_version": str(best.get("version") or ""), "file_date_epoch": _upload_epoch(best) or None})
                 elif version_newer((latest := github_lookup(e["repo"])), versions[e["name"]]): found.append({"name": e["name"], "source": "github", "installed": versions[e["name"]], "available": latest, "tag": latest, "entry": e})
-            except (ModopsError, KeyError, TypeError, ValueError) as exc: print(f"[update] {e['name']}: metadata unavailable ({type(exc).__name__})")
+            except (ModopsError, KeyError, TypeError, ValueError) as exc: dark[e["name"]] = type(exc).__name__
         if found: rows.append(found[-1] if len(found) == 2 and version_newer(found[1]["available"], found[0]["available"]) else found[0])
+    if dark: print(f"[update] {len(dark)} entries: metadata unavailable ({', '.join(sorted(set(dark.values())))}): {', '.join([*dark][:5])}")
     return rows + trows
 def initialize_go_profile_marker(ctx: Context):
     if ctx.dry: return
@@ -3022,7 +3032,7 @@ def patch_entries(ctx: Context, installed):
         _req(isinstance(follows, list) and all(isinstance(x, str) for x in follows), f"{row['name']}: patch after must be an array of mod names")
         row["after"] = list(dict.fromkeys([*requires, *follows]))
         row.setdefault("plugins", [])
-        _req(row["kind"] in ("nexus", "github", "https", "direct"), f"{row['name']}: patch needs Nexus, GitHub or verified HTTPS archive")
+        _req(row["kind"] in REMOTE_KINDS, f"{row['name']}: patch needs Nexus, GitHub or verified HTTPS archive")
         _req(row["kind"] not in ("https", "direct") or row.get("sha256"), f"{row['name']}: missing pinned patch SHA256")
         chosen.append(row) if {x.casefold() for x in requires} <= installed_set else skipped.append({"name": row["name"], "requires_all": requires, "reason": "PREREQUISITE_MISSING"})
     _req(len({p["name"].casefold() for p in chosen}) == len(chosen), "duplicate selected patch names")
@@ -3262,6 +3272,7 @@ def run_scale_command(args):
     fail = ((command == "capacity" and result.get("over_capacity"))
             or (command == "baseline" and not result["ready"])
             or (command == "soak" and result.get("status") != "PASS")
+            or (command == "grass" and getattr(args, "runtime", False) and args.execute and result.get("status") != "VERIFIED")
             or (command == "tune" and getattr(args, "readback", False) and result["status"] == "FAIL")
             or (command == "tune" and getattr(args, "c1", False) and result["status"] != "PASS"))
     return 1 if fail else 0
@@ -4369,7 +4380,7 @@ def run_one_game_stage(ctx, args, entries):
     return _log_ret("[launch] BOOTED: single verify launch (startup PASS, world PASS, game closed)", 0)
 def run_acquire_only_inventory(ctx, entries, *, wait_seconds=None):
     _req((wait := 0 if wait_seconds is None else wait_seconds) >= 0, "--acquire-only --wait-seconds must be nonnegative")
-    print(f"[acquire-only] inspecting {len((requested := [exact_nexus_file(e) if e["kind"] == "nexus" else e for e in entries if e.get("kind") in ("nexus", "github", "https", "direct") and requires_install(ctx, e)]))} required archive(s); wait up to {wait}s; no installation")
+    print(f"[acquire-only] inspecting {len((requested := [exact_nexus_file(e) if e["kind"] == "nexus" else e for e in entries if e.get("kind") in REMOTE_KINDS and requires_install(ctx, e)]))} required archive(s); wait up to {wait}s; no installation")
     found = acquire(ctx, requested, wait_seconds=wait, force=True, on_ready=None, inventory_only=True)
     for entry in requested:
         name, archive = entry["name"], entry.get("archive") or ""
@@ -4468,7 +4479,7 @@ def run_go(args):
     if ctx.acquire_only: return run_acquire_only_inventory(ctx, entries, wait_seconds=args.wait_seconds)
     from modops_fastpath import current as fastpath_current, stored_pipeline_started, compared_summary, RECEIPT
     full_entries, progressive = entries, ctx._size_selected > __import__("modops_size").VERIFIED_MAX
-    if progressive and (fp_rec := ctx.profile_dir / RECEIPT).is_file() and (prev_def := _json_dict(ctx.profile_dir / "modops-size.json").get("deferred_names")) and getattr(ctx, "downloads", None) and ctx.downloads.is_dir() and (since := stored_pipeline_started(ctx) or fp_rec.stat().st_mtime) and not any(a.suffix.lower() in DOWNLOAD_SUFFIXES and a.stat().st_mtime >= since for a in ctx.downloads.glob("*")) and not any(p.is_file() and p.stat().st_mtime >= since for p in (Path(ctx.catalogue), ROOT / "config" / "modops-rules.json")): entries = [e for e in entries if e["name"].casefold() not in {str(x).casefold() for x in prev_def}]  # no new archive since the seal
+    if progressive and (fp_rec := ctx.profile_dir / RECEIPT).is_file() and (prev_def := (szd := _json_dict(ctx.profile_dir / "modops-size.json")).get("deferred_names")) and not szd.get("deferred_retry") and getattr(ctx, "downloads", None) and ctx.downloads.is_dir() and (since := stored_pipeline_started(ctx) or fp_rec.stat().st_mtime) and not any(a.stat().st_mtime >= since and _archive_ext(a) for a in _nexus_watch_files(ctx)) and not any(p.is_file() and p.stat().st_mtime >= since for p in (Path(ctx.catalogue), ROOT / "config" / "modops-rules.json")): entries = [e for e in entries if e["name"].casefold() not in {str(x).casefold() for x in prev_def}]  # no new archive since the seal
     import modops_autogen as _pending_autogen
     lod_state = not ctx.dry and (_pending_autogen.read_state(ctx.profile_dir / "modops-lod-auto.json").get("status") == "RUNNING" or bool(_pending_autogen.read_state(ctx.profile_dir / _pending_autogen.PENDING_LOD_FILE).get("rows")))
     if ctx._go_report["mode"] == "VERIFY" and not lod_state and fastpath_current(ctx, entries, requires_install=requires_install):
@@ -4502,7 +4513,7 @@ def run_go(args):
     print_incomplete_payload(payload_report(ctx, entries))
     print("[acquire] verified direct HTTPS/GitHub; manual Nexus HTML")
     root_files = sorted(set(check_skse_sources(ctx) + [p.name for p in ctx.game.glob("skse64_*.dll")] + ["skse64_loader.exe", "d3dx9_42.dll"]))
-    (touched := [e["name"] for e in entries if e.get("kind") in ("nexus", "github", "https", "direct") and (flattened_install(ctx.mo2 / "mods" / e["name"]) or requires_install(ctx, e))]).extend(("ModOps - MCM Presets", "ModOps - CHT Fill", "ModOps - CHT Lstring Repair"))
+    (touched := [e["name"] for e in entries if e.get("kind") in REMOTE_KINDS and (flattened_install(ctx.mo2 / "mods" / e["name"]) or requires_install(ctx, e))]).extend(("ModOps - MCM Presets", "ModOps - CHT Fill", "ModOps - CHT Lstring Repair"))
     touched.append("ModOps - First Run")
     if os.environ.get("MODOPS_SKSE_ARCHIVE"): touched.append("SKSE Scripts")
     if _synthesis_configured((synthesis := load_json(ctx.catalogue).get("synthesis", {}))): touched.append(simple_name(synthesis.get("output_mod", "Synthesis Output")))
@@ -4572,7 +4583,7 @@ def run_go(args):
         try: first_run = install_first_run(ctx)
         except FirstRunError as exc: raise ModopsError(f"[first-run] prelaunch component FAILED: {exc}") from exc
         print("[first-run] " + first_run["status"] + " " + first_run["sha256"])
-        waiting_arrivals, installed_arrivals, deferred_fomod = {}, set(), set()
+        waiting_arrivals, installed_arrivals, deferred = {}, set(), {}
         ready_mods = {row["name"].casefold() for row in entries if not requires_install(ctx, row)}
         def install_arrival(entry, archive):
             waiting_arrivals[entry["name"]], changed = (entry, archive), True
@@ -4580,13 +4591,13 @@ def run_go(args):
                 changed = False
                 for name, (cand, payload_archive) in ((name, (cand, payload_archive)) for name, (cand, payload_archive) in list(waiting_arrivals.items()) if all(str(req).casefold() in ready_mods for req in cand.get("requires", ()))):
                     try: install_one(ctx, cand, payload_archive, replace=(ctx.mo2 / "mods" / cand["name"]).is_dir())
-                    except ModopsError as exc:
-                        if not (progressive and (isinstance(exc, FomodEscalation) or "FOMOD yielded no files" in str(exc) or int(cand.get("tier") or 1000) > __import__("modops_size").VERIFIED_MAX and any(s in str(exc) for s in ("duplicate archive path", "archive path case alias")))): raise
-                        deferred_fomod.add(_log_ret(f"[install] {'DEFERRED FOMOD' if isinstance(exc, FomodEscalation) or 'FOMOD' in str(exc) else 'DEFERRED'} {name}: {exc}", name))
+                    except (ModopsError, zipfile.BadZipFile, subprocess.TimeoutExpired, UnicodeError, NotImplementedError) as exc:  # OSError still aborts
+                        if not (progressive and not re.search(r"(?i)\bMD5\b|SHA256 mismatch|not enough space|no space left|access is denied", str(exc))): raise
+                        deferred[name] = _log_ret(f"[install] {'DEFERRED FOMOD' if isinstance(exc, FomodEscalation) or 'FOMOD' in str(exc) else 'DEFERRED'} {name}: {exc}", f"{type(exc).__name__}: {exc}")
                     else: ready_mods.add(name.casefold()) or installed_arrivals.add(name)
                     del waiting_arrivals[name]
                     changed = True
-        try: incoming=acquire(ctx, entries, wait_seconds=0 if progressive else args.wait_seconds, on_ready=install_arrival)
+        try: incoming=acquire(ctx, entries, wait_seconds=0 if progressive else args.wait_seconds, on_ready=install_arrival, deferred=deferred if progressive else None)
         except ModopsError as exc:
             if (waiting_refusal is None and not progressive) or not str(exc).startswith("waiting for ") or "manually clicked Nexus downloads" not in str(exc): raise
             verified = getattr(ctx, "verified_nexus_md5", {})
@@ -4594,7 +4605,7 @@ def run_go(args):
             if not progressive and not (outstanding and refused_names and all(e.get("auto_requirement_of") and all(str(p).casefold() in refused_names for p in e["auto_requirement_of"]) for e in outstanding)): raise
             incoming = {}
             print("[requirements] WARNING: " + str(exc))
-        if progressive and (unready := {e["name"].casefold() for e in entries if e["name"] in deferred_fomod or e["name"] in waiting_arrivals or (e.get("kind") == "nexus" and e["name"] not in getattr(ctx, "verified_nexus_md5", {}) and requires_install(ctx, e))}):
+        if progressive and (unready := {e["name"].casefold() for e in entries if e["name"] in deferred or e["name"] in waiting_arrivals or (e.get("kind") in REMOTE_KINDS and e["name"] not in installed_arrivals and e["name"] not in getattr(ctx, "verified_nexus_md5", {}) and requires_install(ctx, e))}):
             while (more := {e["name"].casefold() for e in entries if e["name"].casefold() not in unready and unready & {str(r).casefold() for r in e.get("requires", ())}}): unready |= more
             ctx._go_deferred, entries, waiting_arrivals = sorted(e["name"] for e in entries if e["name"].casefold() in unready), [e for e in entries if e["name"].casefold() not in unready], _log_ret(f"[acquire] DEFERRED {len(unready)} entry(s) pending download/FOMOD; size {ctx._size_selected} continues with {len(entries) - len(unready)} ready mods", {})
         if waiting_arrivals:
@@ -4624,7 +4635,7 @@ def run_go(args):
         write_profile(ctx,entries)
         from modops_size import commit_go_size
         szp = commit_go_size(ctx, load_json(ctx.catalogue))
-        if (dfr := getattr(ctx, "_go_deferred", None)): write_json(szp, {**load_json(szp), "deferred": len(dfr), "deferred_names": dfr})
+        if (dfr := getattr(ctx, "_go_deferred", None)): write_json(szp, {**load_json(szp), "deferred": len(dfr), "deferred_names": dfr, "deferred_reasons": deferred, "deferred_retry": getattr(ctx, "_acquire_retry", False)})
         go_deleted_records_gate(ctx)  # before texture QA and LOOT
         _timing(ctx, "texture_qa")
         _req((tex_rep := _auto_quarantine_purple(ctx, entries, run_texture_qa(ctx, entries, changed_mods=touched), touched)).get("purple_gate") != "FAIL" or (bool(pg := tex_rep.get("purple_pgpatcher")) and tex_rep.get("purple_outside_allowlist") == pg and any("pgpatcher output" in e["name"].casefold() for e in entries if e.get("enabled", True)) and find_pgpatcher(ctx) is not None), f"purple texture gate FAIL ({tex_rep.get('purple_outside_allowlist', 0)} winning meshes outside allowlist); see modops-textures.json")
@@ -5129,7 +5140,7 @@ def run_update(args):
     entries = read_catalogue(ctx)
     modops_lean.run(ctx, entries=entries)
     import modops_size as size, modops_sources
-    if getattr(args, "expand", False) and (tier := size.profile_size(ctx) or 0) > size.VERIFIED_MAX and (vac := tier - len(entries)) > 0: modops_sources.curate_tier_batch(ctx, tier, target_count=min(vac, 500), apply=bool(args.apply))
+    if getattr(args, "expand", False) and (tier := size.profile_size(ctx) or 0) > size.VERIFIED_MAX and (vac := tier - len(entries)) > 0: modops_sources.curate_tier_batch(ctx, tier, target_count=min(vac, 500), apply=bool(args.apply), discover=not getattr(args, "mirrors_only", False))
     observations = [] if getattr(args, "mirrors_only", False) else detect_updates(ctx, entries)
     if args.apply:  # keep upload dates even without updates; dry runs stay read-only
         raw, stamps = load_json(ctx.catalogue), {e["name"].casefold(): {"file_date_epoch": ts} for e in entries if (ts := e.get("file_date_epoch"))}
@@ -5142,7 +5153,7 @@ def run_update(args):
         if tu: print("[update] tool updates available: " + ", ".join(f"{x['name']} {x['installed']} -> {x['available']}" for x in tu))
         if dark or not tu: print("[update] tool check UNVERIFIED (unknown): " + ", ".join(dark) if dark else "[update] all pinned tools up to date")
     changes = [x for x in observations if x["source"] in ("github", "nexus")]
-    for m in [m for m in modops_sources.check_mirror_updates(entries) if m["name"] not in {c["name"] for c in changes}]:  # zero Nexus calls; Nexus ids stay the fallback
+    for m in [m for m in modops_sources.check_mirror_updates(entries, ctx=ctx) if m["name"] not in {c["name"] for c in changes}]:  # zero Nexus calls; Nexus ids stay the fallback
         print(f"[update] {m['name']}: {m['installed']} -> {m['available']} via verified non-Nexus mirror {m['mirror'].get('platform') or m['mirror']['url']}")
         changes.append(m)
     for ch in (c for c in changes if c["source"] == "nexus" and not c.get("mirror")):  # a pinned newer non-Nexus mirror wins; Nexus stays the click-card fallback
@@ -5152,20 +5163,24 @@ def run_update(args):
     governed = {v for t, e in tool_engine.load_tool_registry().items() if {t, e.get("manifest")} & set(toolpins.TOOL_PINS) for v in (e["source"].get("repo"), e["source"].get("modid")) if v}
     changes = [c for c in changes if not {c["entry"].get("repo"), c["entry"].get("modid")} & governed or print(f"[update] tool notice: {c['name']} {c['installed']} -> {c['available']} not applied; review and bump its executable pin first")]
     if not args.apply: return _update_renewal(ctx, args, _log_ret(f"{len(changes)} mod updates; use --apply to install verified updates", 0))
-    if not changes: return _update_renewal(ctx, args, _log_ret("Nothing to apply", 0))
-    require_owned_profile(ctx)
-    ctx.validate_live()
-    _req((observed := file_version(ctx.game / "SkyrimSE.exe")) == RUNTIME or observed.startswith(RUNTIME + "."), f"game runtime {observed} is not {RUNTIME}")
-    ctx.seven_zip = ensure_7zip(ctx)
-    if needs_pandora(entries): ctx.pandora = with_dotnet(ctx, ensure_pandora, ctx)
     updated = []
     for ch in changes:
         e = dict(ch["entry"], version=ch["available"])
         if "fileid" in ch: e.update(fileid=ch["fileid"], file_name=ch.get("file_name", ""), file_version=ch.get("file_version") or ch["available"], file_date_epoch=ch.get("file_date_epoch") or e.get("file_date_epoch"))
         if mir := ch.get("mirror"): e.update({k: mir[k] for k in ("repo", "tag", "archive", "url", "sha256", "platform") if mir.get(k) is not None}, kind=mir["kind"], preferred_source=mir["source_policy"])
         elif ch["source"] == "nexus": e = {k: v for k, v in e.items() if not (e.get("preferred_source") and k in ("repo", "tag", "url", "sha256", "preferred_source", "platform"))} | {"kind": "nexus", "archive": ""}  # a newer Nexus file turns a mirror install back into a click card
-        else: e.update(tag=ch["tag"], archive=(a := github_asset(e["repo"], ch["tag"], previous=ch["entry"]["archive"]))["name"], sha256=a["sha256"], url=a["url"])  # never a stale pin for the new release
+        else:
+            try: e.update(tag=ch["tag"], archive=(a := github_asset(e["repo"], ch["tag"], previous=ch["entry"]["archive"]))["name"], sha256=a["sha256"], url=a["url"])  # never a stale pin for the new release
+            except ModopsError as exc:
+                print(f"[update] SKIPPED {ch['name']}: {exc}")
+                continue
         updated.append(e)
+    if not updated: return _update_renewal(ctx, args, _log_ret("Nothing to apply", 0))
+    require_owned_profile(ctx)
+    ctx.validate_live()
+    _req((observed := file_version(ctx.game / "SkyrimSE.exe")) == RUNTIME or observed.startswith(RUNTIME + "."), f"game runtime {observed} is not {RUNTIME}")
+    ctx.seven_zip = ensure_7zip(ctx)
+    if needs_pandora(entries): ctx.pandora = with_dotnet(ctx, ensure_pandora, ctx)
     synthesis = load_json(ctx.catalogue).get("synthesis", {})
     snap = snapshot(ctx, mods=([e["name"] for e in updated] + ([simple_name(synthesis.get("output_mod", "Synthesis Output")), "ModOps - CHT Fill"] if _synthesis_configured(synthesis) else [])))
     try:
@@ -5642,7 +5657,8 @@ def run_models_command(args):
     statuses = []
     for entry in listing.get("backends", []) if not args.backend else [next((e for e in listing.get("backends", []) if e["name"] == args.backend), {"name": args.backend, "models": []})]:
         name, rows = entry["name"], entry.get("models") or []
-        if not args.backend and (entry["status"] != "AVAILABLE" or not (name in ("claude-cli", "agy", "omp", "systemone") or name.startswith(("provider:", "harness:")))): continue
+        decider = name in ("systemone", "nemotron-decision", "piccolo-vl") or name.startswith("systemone:")
+        if not args.backend and (entry["status"] != "AVAILABLE" or not (decider or name in ("claude-cli", "agy", "omp") or name.startswith(("provider:", "harness:")))): continue
         if name == "omp": model = next((r["id"] for r in rows if r.get("status") == "AVAILABLE" and (r.get("provider") == "openai-codex" or r.get("provider", "").endswith("-local"))), None)
         elif name == "agy": model = rows[0] if rows else None
         elif name == "systemone": model = models.SYSTEMONE_MODEL
@@ -5656,7 +5672,7 @@ def run_models_command(args):
                 statuses.append({"backend": name, "model": None, "status": "UNAVAILABLE", "seconds": None, "reason": "NO_MODEL_CONFIGURED"})
                 continue
         if (model := args.model or model) is None and not args.backend: continue
-        statuses.append({"backend": name, "model": model, "status": (res := models.run("choice" if name == "systemone" else "translate", '{"ok":true}', backend=name, model=model or None, settings=args.config, listing=listing, profile_dir=profile, timeout=15))["status"], "seconds": res.get("seconds"), "reason": res.get("error")})
+        statuses.append({"backend": name, "model": model, "status": (res := models.run("choice" if decider else "translate", '{"ok":true}', backend=name, model=model or None, settings=args.config, listing=listing, profile_dir=profile, timeout=15))["status"], "seconds": res.get("seconds"), "reason": res.get("error")})
     if args.json: print(json.dumps({"tests": statuses}, ensure_ascii=False, indent=2))
     else:
         for r in statuses: print(f"[models-test] {r['backend']}: {r['status']} ({r['reason'] or 'OK'})")
@@ -5703,7 +5719,7 @@ def run_build_pipeline_command(args):
         _req((spec := load_json(Path(args.root_manifest))).get("schema") == "modops.root-deployment-spec.v1" and isinstance(spec.get("files"), dict), "root deployment manifest is missing a file map")
         report = deploy_root(ctx, spec["files"])
     else:
-        if args.config: _req(not (config := load_json(path) if (path := Path(args.config)).is_file() else {}) or config.get("schema") == "modops.build-pipeline.config.v1", "unrecognized build-pipeline config schema")
+        if args.config: _req(not (config := load_json(Path(args.config))) or config.get("schema") == "modops.build-pipeline.config.v1", "unrecognized build-pipeline config schema")
         else: config = dict(spec, schema="modops.build-pipeline.config.v1") if isinstance((spec := load_json(ctx.catalogue).get("build_pipeline", {}) if ctx.catalogue.is_file() else {}), dict) and spec else {}
         report, synthesis = build_pipeline_status(ctx, config, execute=args.execute, publish=not args.verify_live, evidence_path=args.evidence), load_json(ctx.catalogue).get("synthesis", {})
         if args.execute and not args.verify_live and _synthesis_configured(synthesis): _, report["synthesis"] = apply_synthesis(ctx, read_catalogue(ctx), synthesis)
@@ -5849,6 +5865,7 @@ def main(argv=None):
     if args.command == "go" and args.acquire_only and (args.dry_run or args.play or args.compact): parser.error("go --acquire-only cannot be combined with --dry-run, --play or --compact")
     if args.command == "optimize" and args.restore_os and args.include_mpo: parser.error("optimize --restore-os cannot be combined with --include-mpo")
     if args.command == "optimize" and args.result_file and not (args.os_only and args.no_elevate): parser.error("optimize --result-file requires --os-only and --no-elevate")
+    if args.command == "tune" and args.c1 + args.readback + bool(args.dry_run or args.fps is not None or args.vrr) > 1: parser.error("tune --c1, --readback and --dry-run/--fps/--vrr are exclusive")
     try:
         cmd = args.command
         dispatch = {"build-pipeline": run_build_pipeline_command, "models": run_models_command, "translate": run_translate_model_command, "plan": run_plan, "grow": run_grow, "requirements": run_requirements_dry_run, "plugin-light": run_plugin_light_command, "update": run_update, "conflicts": run_conflicts_command, "pack-bsa": run_pack_bsa_command, "renew": run_renew_command, "tier-expand": run_tier_expand_command, **dict.fromkeys(("optimize", "diagnose-crash", "save-health", "doctor", "compact-esl"), run_health_command)}
@@ -5886,8 +5903,10 @@ def main(argv=None):
     except (ModopsError, DesktopLeaseError, OSError, ValueError, subprocess.SubprocessError, ET.ParseError, zipfile.BadZipFile) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
-def _skip_hostlock(argv):
-    return len(argv) >= 2 and argv[1] == "optimize" and {"--os-only", "--no-elevate", "--result-file"} <= set(argv)
+def _skip_hostlock(argv):  # read-only calls never wait
+    cmd, flags = "".join(argv[1:2]), {a.partition("=")[0] for a in argv[1:] if a.startswith("-")}
+    return bool(flags & {"-h", "--help"} or cmd == "plan" and "--sizes-json" in flags or cmd == "optimize" and {"--os-only", "--no-elevate", "--result-file"} <= flags
+                or cmd == "models" and flags <= {"--list", "--detect", "--diagnose", "--status", "--json", "--config", "--profile", "--profile-dir"})
 if __name__ == "__main__":
     try:
         if _skip_hostlock(sys.argv): code = main()

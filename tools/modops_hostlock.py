@@ -14,11 +14,13 @@ class HostLockError(RuntimeError): pass
 def lock_path() -> Path:
     if (override := os.environ.get(LOCK_ENV)): return Path(override)
     return Path(os.environ.get("LOCALAPPDATA") or tempfile.gettempdir()) / "Skyrim-ModOps" / "host.lock"
-def _read_record(path: Path): return read_json_or(path)
 def basalt_resume_path() -> Path: return lock_path().with_name("resume-basalt.json")
+def skyrim_live() -> bool:  # an unreadable process list counts as live: never risk Skyrim's VRAM
+    try: return bool(__import__("modops_stability").skyrim_pids())
+    except Exception: return True
 def resume_llm_servers(*, force=False, starter=None, env=None, max_age_s=6 * 3600) -> dict:
     e, marker = os.environ if env is None else env, basalt_resume_path()
-    if e.get("MODOPS_NO_MODEL_CONFIG") == "1" or e.get("MODOPS_AUTO_RESUME_BASALT") == "0" or _HELD: return {"ok": False, "reason": "RESUME_GATED"}
+    if e.get("MODOPS_NO_MODEL_CONFIG") == "1" or e.get("MODOPS_AUTO_RESUME_BASALT") == "0" or skyrim_live(): return {"ok": False, "reason": "RESUME_GATED"}
     rec = read_json_or(marker)
     marker.unlink(missing_ok=True)  # consumed once, fresh or stale, so a missing launcher never loops
     if not force and (not isinstance(rec, dict) or time.time() - float(rec.get("stopped_at") or 0) > max_age_s): return {"ok": False, "reason": "NO_MARKER"}
@@ -32,7 +34,7 @@ def _try_create(path: Path, purpose: str, token: str) -> bool:
 def _dead_record(path: Path):
     try: age = time.time() - path.stat().st_mtime
     except OSError: return False
-    record = _read_record(path)
+    record = read_json_or(path)
     return record if (record is None and age > 5) or owner_gone(record) else False
 @contextmanager
 def _guard(path: Path):
@@ -49,7 +51,7 @@ def _guard(path: Path):
 @contextmanager
 def held(purpose: str, timeout: float = 600, poll: float = 2.0):
     path, inherited = lock_path(), os.environ.get(TOKEN_ENV)
-    if inherited and (_read_record(path) or {}).get("token") == inherited:
+    if inherited and (read_json_or(path) or {}).get("token") == inherited:
         yield inherited
         return
     token, deadline = secrets.token_hex(16), time.monotonic() + timeout
@@ -64,23 +66,20 @@ def held(purpose: str, timeout: float = 600, poll: float = 2.0):
                 else:
                     with suppress(OSError): os.rename(grave, path)  # only a pre-guard process can still race here
                 continue
-        record = _read_record(path)
+        record = read_json_or(path)
         if time.monotonic() >= deadline: raise HostLockError(f"host lock busy: held by {record} ; {purpose!r} refused")
         time.sleep(poll)
     try: yield token
     finally:
-        if (_read_record(path) or {}).get("token") == token: path.unlink(missing_ok=True)
-        if "unittest" not in sys.modules and purpose.startswith(("bootstrap", "go", "worldqa", "soak", "c1", "verify", "l3")):
+        if (read_json_or(path) or {}).get("token") == token: path.unlink(missing_ok=True)
+        if "unittest" not in sys.modules and basalt_resume_path().is_file():
             with suppress(Exception): resume_llm_servers(starter=lambda: __import__("modops_models").ensure_executor_server("basalt", timeout=0))
 def llm_pids_from_tasklist(text: str) -> list[int]: return [int(r[1]) for r in csv.reader(io.StringIO(text)) if len(r) >= 2 and r[0].rsplit(".", 1)[0].casefold() in LLM_NAMES and r[1].isdigit()]
 def _tasklist_csv() -> str:
     if os.name == "nt":
         try:
             from modops_stability import _toolhelp_processes
-            buf = io.StringIO()
-            w = csv.writer(buf)
-            for pid, (_, exe) in _toolhelp_processes(strict=True).items(): w.writerow([exe, str(pid)])
-            return buf.getvalue()
+            return "".join(f'"{exe}","{pid}"\n' for pid, (_, exe) in _toolhelp_processes(strict=True).items())
         except Exception: pass
     return run_hidden(["tasklist", "/FO", "CSV", "/NH"], timeout=30).stdout
 CPU_LLM = re.compile(r"(?i)(?:(?:-ngl|--n-gpu-layers)\s+0\b|nemotron-decision|piccolo_vl_server)")
@@ -141,7 +140,7 @@ def guard_game_launch() -> None:
             time.sleep(2)
             vram = free_vram_mib()
     if ram < RAM_MIN_BYTES or vram < VRAM_MIN_MIB: raise HostLockError(f"game launch refused: free RAM {ram / 1024 ** 3:.1f} GB (need 64), free VRAM {vram / 1024:.1f} GB (need 24); stopped LLM pids {stopped}" + (f"; {comfy}" if comfy else ""))
-GPU_MUTEX, GIB, PROBE_TIMEOUT_S, WAIT_ABANDONED = "Local\\DBW_GPU_MUTEX_v1", 1 << 30, 0.8, 0x00000080
+GIB, PROBE_TIMEOUT_S = 1 << 30, 0.8
 HANDOFF_TIMEOUT_S, HANDOFF_POLL_S = 6.0, 0.25  # bounded 5-8 s wait for Ollama to free VRAM
 class ModelGuardError(Exception):
     def __init__(self, status, reason):
@@ -170,62 +169,10 @@ def handoff_gpu_to_skyrim(port, *, vram_usage=None, stage_min=0, http_get=None, 
     evict_ollama(port, resident, http_post=http_post)
     deadline = clock() + timeout_s
     while True:
-        # shortcut: no DXGI reading (None) leaves /api/ps as the only evidence; grant_gpu_stage still refuses unverified VRAM
+        # shortcut: no DXGI reading (None) leaves /api/ps as the only evidence; guard_game_launch still checks free VRAM
         if not listed() and (not resident or (vram := probe()) is None or vram_floor_ok(*vram, stage_min)): return {"ok": True, "status": "GPU_HANDED_OFF", "evicted": resident}
         if clock() >= deadline: raise ModelGuardError("GPU_LEASE_REFUSED", "OLLAMA_EVICT_TIMEOUT")
         sleep(HANDOFF_POLL_S)
-_HELD = set()  # a Windows mutex is re-entrant for its owner thread, so in-process holders are tracked here
-class GpuLease:
-    def __init__(self, mo2_root, holder, *, mutex_name=GPU_MUTEX, on_abandoned=None):
-        self.path, self.holder, self.mutex_name, self._h = Path(mo2_root) / "modops" / "gpu_lease.lock", holder, mutex_name, None
-        self.on_abandoned, self.abandoned = on_abandoned, False
-    def __enter__(self):
-        if self.mutex_name in _HELD: raise ModelGuardError("GPU_LEASE_BUSY", self.mutex_name)
-        if os.name == "nt":
-            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-            self._h = wapi(k32, "CreateMutexW", wintypes.HANDLE, wintypes.LPVOID, wintypes.BOOL, wintypes.LPCWSTR)(None, False, self.mutex_name)
-            rc = wapi(k32, "WaitForSingleObject", wintypes.DWORD, wintypes.HANDLE, wintypes.DWORD)(self._h, 0) if self._h else None
-            if rc not in (0, WAIT_ABANDONED):
-                self._close(False)
-                raise ModelGuardError("GPU_LEASE_BUSY", self.mutex_name)
-            self.abandoned = rc == WAIT_ABANDONED
-        try:  # from here on we own the mutex (an abandoned one too), so every failure must release it
-            if self.abandoned or (self.path.exists() and owner_gone(read_json_or(self.path))):  # a dead holder left the GPU dirty too
-                self.abandoned = True
-                self.path.unlink(missing_ok=True)
-                if self.on_abandoned: self.on_abandoned()
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            try: fd = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-            except FileExistsError: raise ModelGuardError("GPU_LEASE_BUSY", str(self.path)) from None
-            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f: json.dump({"holder": self.holder, **owner_record()}, f)
-        except BaseException:
-            self._close(True)
-            raise
-        _HELD.add(self.mutex_name)
-        return self
-    def __exit__(self, *exc):
-        try: self.path.unlink(missing_ok=True)
-        finally:
-            _HELD.discard(self.mutex_name)
-            self._close(True)
-        if self.holder in ("worldqa_launch", "live_soak") and "unittest" not in sys.modules and not lock_path().is_file():
-            with suppress(Exception): resume_llm_servers(starter=lambda: __import__("modops_models").ensure_executor_server("basalt", timeout=0))
-    def _close(self, owned):
-        if self._h:
-            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-            if owned: wapi(k32, "ReleaseMutex", wintypes.BOOL, wintypes.HANDLE)(self._h)
-            wapi(k32, "CloseHandle", wintypes.BOOL, wintypes.HANDLE)(self._h)
-        self._h = None
-def grant_gpu_stage(mo2_root, stage, stage_min, *, vram_query=None, evict=None, mutex_name=GPU_MUTEX):  # lease, evict, floor
-    lease = GpuLease(mo2_root, stage, mutex_name=mutex_name, on_abandoned=evict).__enter__()
-    try:
-        if evict and not lease.abandoned: evict()
-        vram = (vram_query or query_dxgi_vram_usage)()
-        if vram is None or not vram_floor_ok(*vram, stage_min): raise ModelGuardError("GPU_LEASE_REFUSED", "VRAM_UNVERIFIED" if vram is None else "VRAM_FLOOR")
-    except BaseException:
-        lease.__exit__(None, None, None)
-        raise
-    return lease
 def _main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description="Run a command while holding the host lock.")
     run = parser.add_subparsers(dest="cmd", required=True).add_parser("run")

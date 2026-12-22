@@ -102,15 +102,15 @@ def _mod_plugin_files(folder: Path):
     with os.scandir(folder) as it:
         return {e.name.casefold(): Path(e.path) for e in it if e.name.casefold().endswith(tuple(PLUGIN_LIGHT_SUFFIXES)) and e.is_file()}
 def installed_plugin_sources(ctx, entries):
-    visible, observations = plugin_paths(ctx.mo2, ctx.game, ordered_mods(ctx.profile_dir)), []
+    visible, obs = plugin_paths(ctx.mo2, ctx.game, ordered_mods(ctx.profile_dir)), []
     for row in entries:
         if not row.get("plugins") or not row.get("enabled", True) or not isinstance(row.get("name"), str) or (present := _mod_plugin_files(ctx.mo2 / "mods" / row["name"])) is None: continue
         for plugin in row.get("plugins", []):
             if (found := present.get(plugin.casefold()) if isinstance(plugin, str) else None) is not None:
-                observations.append((plugin, row["name"], found))
+                obs.append((plugin, row["name"], found))
                 visible.setdefault(plugin.casefold(), {"name": found.name, "path": found, "provider": row["name"]})
     if (overwrite := ctx.mo2 / "overwrite").is_dir(): visible.update({p.name.casefold(): {"name": p.name, "path": p, "provider": "<overwrite>"} for p in sorted(overwrite.iterdir()) if p.is_file() and p.suffix.lower() in PLUGIN_LIGHT_SUFFIXES})
-    return visible, observations
+    return visible, obs
 def _plugin_light_commit():
     try:
         done = run_hidden(["git", "-C", str(_modops().ROOT), "rev-parse", "HEAD"], timeout=5)
@@ -118,19 +118,19 @@ def _plugin_light_commit():
     except (OSError, subprocess.SubprocessError): pass
     return "unknown"
 def plugin_light_inventory(ctx, entries):
-    visible, observations = installed_plugin_sources(ctx, entries)
-    owners, names, installed, pending_owners = defaultdict(list), {}, defaultdict(list), {}
+    visible, obs = installed_plugin_sources(ctx, entries)
+    owners, names, installed, pend_own = defaultdict(list), {}, defaultdict(list), {}
     for row in entries:
         if isinstance(row, dict) and row.get("enabled", True):
             for name in row.get("plugins", []):
                 if _plugin_light_name(name):
                     owners[name.casefold()].append(row)
                     names.setdefault(name.casefold(), name)
-    for name, _prov, path in observations: installed[name.casefold()].append(path)
+    for name, _prov, path in obs: installed[name.casefold()].append(path)
     counts = {"light": 0, "full": 0, "not_found": 0, "unreadable": 0, "left_out": 0}
     plugins = {}
     def pending_owner(row):
-        if (ident := id(row)) not in pending_owners:
+        if (ident := id(row)) not in pend_own:
             name = row.get("name")
             pending = not isinstance(name, str)
             if not pending and (ctx.mo2 / "mods" / name).is_dir():
@@ -140,8 +140,8 @@ def plugin_light_inventory(ctx, entries):
                         pending = not _modops().install_rule_inputs_current(meta, _modops().install_rule_inputs(ctx.rules, row))
                     pending = pending or _modops().requires_install(ctx, row)
                 except (OSError, ValueError): pending = True
-            pending_owners[ident] = pending
-        return pending_owners[ident]
+            pend_own[ident] = pending
+        return pend_own[ident]
     for key in sorted(names):
         if (winner := visible.get(key)) is None: counts["not_found"] += 1
         elif any(pending_owner(row) for row in owners[key]): counts["left_out"] += 1
@@ -155,34 +155,34 @@ def plugin_light_inventory(ctx, entries):
                 counts["light" if light else "full"] += 1
     return {"__policy__": {"generated_by": "modops.py plugin-light", "commit": _plugin_light_commit(), "profile": ctx.profile}, "plugins": plugins}, counts
 def measure_plugin_budget(ctx, entries):
-    identities = {n.casefold(): {"name": n, "light": False, "unknown": False} for n in _modops().BASE_MASTERS}
-    owners, pending_replacements = defaultdict(list), set()
+    idents = {n.casefold(): {"name": n, "light": False, "unknown": False} for n in _modops().BASE_MASTERS}
+    owners, pending_repl = defaultdict(list), set()
     for row in entries:
         if not row.get("enabled", True): continue
         ml = row.get("light")
-        if ctx is not None and row.get("kind") in ("nexus", "github", "https", "direct") and _try(lambda: _modops().requires_install(ctx, row), True, (OSError, ValueError)): pending_replacements.add(str(row.get("name", "")).casefold())
+        if ctx is not None and row.get("kind") in ("nexus", "github", "https", "direct") and _try(lambda: _modops().requires_install(ctx, row), True, (OSError, ValueError)): pending_repl.add(str(row.get("name", "")).casefold())
         for name in row.get("plugins", []):
             k = name.casefold()
             owners[k].append(row)
-            identities[k] = {"name": identities[k]["name"] if k in identities else name, "light": (identities[k]["light"] if k in identities else True) and (ml is True), "unknown": (identities[k]["unknown"] if k in identities else False) or (ml is None)}
-    visible, installed_observations = {}, []
+            idents[k] = {"name": idents[k]["name"] if k in idents else name, "light": (idents[k]["light"] if k in idents else True) and (ml is True), "unknown": (idents[k]["unknown"] if k in idents else False) or (ml is None)}
+    visible, inst_obs = {}, []
     if ctx is not None:
-        for name in _modops().implicit_game_plugins(ctx): identities.setdefault(name.casefold(), {"name": name, "light": False, "unknown": False})
-        visible, installed_observations = installed_plugin_sources(ctx, entries)
-        for name in active_plugins_list(ctx.profile_dir): identities.setdefault(name.casefold(), {"name": name, "light": False, "unknown": True})
+        for name in _modops().implicit_game_plugins(ctx): idents.setdefault(name.casefold(), {"name": name, "light": False, "unknown": False})
+        visible, inst_obs = installed_plugin_sources(ctx, entries)
+        for name in active_plugins_list(ctx.profile_dir): idents.setdefault(name.casefold(), {"name": name, "light": False, "unknown": True})
     recorded_table = load_plugin_light_table() if ctx is not None else {}
     result = {k: 0 for k in ("full", "light", "measured", "recorded", "assumed", "measured_full", "measured_light", "recorded_full", "recorded_light", "assumed_full", "assumed_light", "unreadable", "safe_esl_candidates")}
     result.update({k: [] for k in ("installed_headers_observed", "measured_plugin_classes", "scan_failures", "unreadable_headers", "safe_esl_plugins", "provisional_plugins")})
-    result["installed_headers_observed"] = [_try(lambda p=path: {"plugin": plugin, "provider": provider, "light": p.suffix.lower() == ".esl" or bool(_read_header(p)[1] & LIGHT_FLAG)}, exc=(OSError, ValueError, struct.error), on_err=lambda e, pl=plugin, pr=provider: {"plugin": pl, "provider": pr, "unreadable": type(e).__name__}) for plugin, provider, path in installed_observations]
+    result["installed_headers_observed"] = [_try(lambda p=path: {"plugin": plugin, "provider": provider, "light": p.suffix.lower() == ".esl" or bool(_read_header(p)[1] & LIGHT_FLAG)}, exc=(OSError, ValueError, struct.error), on_err=lambda e, pl=plugin, pr=provider: {"plugin": pl, "provider": pr, "unreadable": type(e).__name__}) for plugin, provider, path in inst_obs]
     oname = lambda r: r["name"].casefold() if isinstance(r.get("name"), str) else ""
     ptargets = lambda r: {t.casefold() for t in r.get("patch_for", []) if isinstance(t, str)} if isinstance(r.get("patch_for"), list) else set()
-    for key, identity in identities.items():
+    for key, identity in idents.items():
         item, pending = visible.get(key), []
         if item is not None and item["provider"]:
             prov, cands, reached = item["provider"].casefold(), owners[key], {item["provider"].casefold()}
             while (desc := {oname(r) for r in cands if oname(r) and oname(r) not in reached and ptargets(r) & reached}): reached.update(desc)
             pending = [r for r in cands if oname(r) in reached - {prov} and not any(oname(r) in ptargets(o) for o in cands if oname(o) in reached)]
-        if pending or any(oname(r) in pending_replacements for r in owners[key]): item, pending = None, pending or owners[key]
+        if pending or any(oname(r) in pending_repl for r in owners[key]): item, pending = None, pending or owners[key]
         if item is None:
             explicit_full = any(r.get("light") is False for r in owners[key])
             cand = recorded_table.get(key) if owners[key] and not explicit_full else None
@@ -239,7 +239,7 @@ def capacity(ctx, *, fix=False, snapshot_fn=None):
         details[name] = {"name": name, "path": item["path"], "provider": item["provider"], "light": item["path"].suffix.lower() == ".esl" or bool(info["flags"] & LIGHT_FLAG), "info": info}
     dep_failed = bool(_try(lambda: [dependencies[p].update(d) for p, d in all_dependents(ctx, _modops().load_json(ctx.catalogue).get("entries", []) if ctx.catalogue.is_file() else []).items()] and False, True, (CompactSkip, OSError, ValueError)))
     totals = {"full": sum(not d["light"] for d in details.values()), "light": sum(d["light"] for d in details.values())}
-    candidates, generated = [], {}
+    cands, generated = [], {}
     for name, d in details.items():
         if d["path"].suffix.lower() != ".esp" or not d["provider"]: continue
         ok, reason = eligibility(d["info"])
@@ -247,10 +247,10 @@ def capacity(ctx, *, fix=False, snapshot_fn=None):
         if generated[prov]: ok, reason = False, "GENERATED_OUTPUT"
         elif d["info"].get("unscannable"): ok, reason = False, "FORMID_SCAN_FAILED"
         if reason == "NEW_FORMID_OUT_OF_RANGE" and dep_failed: reason = "DEPENDENCY_SCAN_UNVERIFIED"
-        if not d["light"]: candidates.append({"plugin": name, "mod": prov, "eligible": ok, "reason": reason, "dependents": sorted(dependencies.get(name.casefold(), ())), "new_records": d["info"]["new_records"]})
-    wanted = [c for c in candidates if c["eligible"]]
-    merge = [c["plugin"] for c in candidates if not c["eligible"] and c["reason"] not in ("GENERATED_OUTPUT", "FORMID_SCAN_FAILED") and not c["dependents"] and c["new_records"] < 4096]
-    result = {"schema": "modops.capacity.v1", "limit_full": FULL_LIMIT, "limit_light": LIGHT_LIMIT, "counts": totals, "projected_after_fix": {"full": totals["full"] - len(wanted), "light": totals["light"] + len(wanted)}, "candidates": candidates, "merge_candidates": merge, "issues": problems, "not_flaggable": notes, "flagged": [], "compacted": [], "skipped": [], "snapshot": None, "archive_blocks": [], "symlink_blocks": [], "path_name_blocks": [], "unreadable_blocks": []}
+        if not d["light"]: cands.append({"plugin": name, "mod": prov, "eligible": ok, "reason": reason, "dependents": sorted(dependencies.get(name.casefold(), ())), "new_records": d["info"]["new_records"]})
+    wanted = [c for c in cands if c["eligible"]]
+    merge = [c["plugin"] for c in cands if not c["eligible"] and c["reason"] not in ("GENERATED_OUTPUT", "FORMID_SCAN_FAILED") and not c["dependents"] and c["new_records"] < 4096]
+    result = {"schema": "modops.capacity.v1", "limit_full": FULL_LIMIT, "limit_light": LIGHT_LIMIT, "counts": totals, "projected_after_fix": {"full": totals["full"] - len(wanted), "light": totals["light"] + len(wanted)}, "candidates": cands, "merge_candidates": merge, "issues": problems, "not_flaggable": notes, "flagged": [], "compacted": [], "skipped": [], "snapshot": None, "archive_blocks": [], "symlink_blocks": [], "path_name_blocks": [], "unreadable_blocks": []}
     if ctx.catalogue.is_file():
         try:
             m = measure_plugin_budget(ctx, _modops().read_catalogue(ctx))
@@ -260,7 +260,7 @@ def capacity(ctx, *, fix=False, snapshot_fn=None):
     if fix:
         if problems: raise ValueError("cannot modify malformed/missing plugins: " + str(problems[:5]))
         from modops_compact import preview_one, compact_capacity
-        allow, potential, proven, preflight_skipped, ref_idx = bool(getattr(ctx, "compact", False)), [c for c in candidates if c["reason"] == "NEW_FORMID_OUT_OF_RANGE"], [], [], None
+        allow, potential, proven, pre_skipped, ref_idx = bool(getattr(ctx, "compact", False)), [c for c in cands if c["reason"] == "NEW_FORMID_OUT_OF_RANGE"], [], [], None
         if allow and potential:
             from modops_reference_index import build_reference_index
             ref_idx = build_reference_index(ctx, potential)
@@ -269,7 +269,7 @@ def capacity(ctx, *, fix=False, snapshot_fn=None):
             for c in potential:
                 if not c.get("mod"): continue
                 ok, reason = preview_one(ctx, c["plugin"], provider=c["mod"], dependents=c.get("dependents") or (), reference_index=ref_idx)
-                (proven if ok else preflight_skipped).append(c if ok else {"plugin": c["plugin"], "mod": c["mod"], "status": "SKIPPED", "reason": reason})
+                (proven if ok else pre_skipped).append(c if ok else {"plugin": c["plugin"], "mod": c["mod"], "status": "SKIPPED", "reason": reason})
         forecast = {"full": totals["full"] - len(wanted) - len(proven), "light": totals["light"] + len(wanted) + len(proven)}
         result["preflight"] = {"allow_compact": allow, "verified": [c["plugin"] for c in proven], "forecast": forecast}
         if forecast["full"] > FULL_LIMIT or forecast["light"] > LIGHT_LIMIT: raise ValueError(f"plugin capacity still over limits BEFORE writes; projected full={forecast['full']}, light={forecast['light']}; merge candidates={merge[:25]}")
@@ -289,7 +289,7 @@ def capacity(ctx, *, fix=False, snapshot_fn=None):
             result["compacted"], result["skipped"] = compact_capacity(ctx, proven, allow=allow, reference_index=ref_idx)
             if not allow: result["skipped"].extend({"plugin": c["plugin"], "mod": c.get("mod"), "status": "SKIPPED", "reason": "PRIOR_SOAK_REQUIRES_EXPLICIT_COMPACT"} for c in potential)
             seen_sk = {x["plugin"] for x in result["skipped"]}
-            result["skipped"].extend(r for r in preflight_skipped if r["plugin"] not in seen_sk)
+            result["skipped"].extend(r for r in pre_skipped if r["plugin"] not in seen_sk)
             actual = sum(x["status"] == "COMPACTED" for x in result["compacted"])
             result["counts"] = {"full": totals["full"] - len(wanted) - actual, "light": totals["light"] + len(wanted) + actual}
             if result["counts"]["full"] > FULL_LIMIT or result["counts"]["light"] > LIGHT_LIMIT: raise ValueError("post-write plugin budget differs from preflight")
@@ -324,9 +324,9 @@ def baseline_status(ctx, entries):
         elif selected.get(name.casefold()) is None: status, problem = "MISSING", "not an enabled catalogue entry"
         elif not (ctx.mo2 / "mods" / name).is_dir() or name.casefold() not in installed: status, problem = "MISSING", "not an installed/enabled MO2 mod"
         else:
-            observed, expected = _installed_version(ctx.mo2 / "mods" / name), str(item["version"])
-            if observed and observed != expected: status, problem = "VERSION_MISMATCH", f"installed {observed}, required {expected}"
-            elif not observed: status, problem = "UNVERIFIED_INSTALLED_VERSION", "no install receipt/meta.ini version"
+            seen, expected = _installed_version(ctx.mo2 / "mods" / name), str(item["version"])
+            if seen and seen != expected: status, problem = "VERSION_MISMATCH", f"installed {seen}, required {expected}"
+            elif not seen: status, problem = "UNVERIFIED_INSTALLED_VERSION", "no install receipt/meta.ini version"
         results.append({"name": name, "version": item["version"], "source_page": item["source_page"], "verification": item.get("verification", "UNVERIFIED"), "status": status, "detail": problem})
     return {"schema": "modops.stability-baseline.v1", "items": results, "ready": not (blockers := [r for r in results if r["status"] == "MISSING"]), "blockers": blockers, "unverified": [r["name"] for r in results if r["verification"] in ("UNVERIFIED", "EXPERIMENTAL") or r["status"] in ("UNVERIFIED_INSTALLED_VERSION", "VERSION_MISMATCH")]}
 _INI_KV_RE = re.compile(r"^([ \t]*)([^=;#\[\s][^=;#\[]*?)([ \t]*=[ \t]*)(.*?)(\r?\n)?$")
@@ -555,16 +555,16 @@ def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=N
     if width and height: render[("Render", "Resolution")] = f"{int(width)}x{int(height)}"
     else: notes.append("display resolution unknown; existing resolution retained")
     engine_values = {**_kv("Patches", bFormCaching="true", bTreeLodReferenceCaching="true", bINISettingCollection="true", bMaxStdIO="true", iMaxStdIO="8192", iSaveGameMaxSize="128", bRegularQuicksaves="true"), ("Debug", "bDisableTBB"): "false", **{("MemoryManager", k): "true" for k in ("bOverrideMemoryManager", "bOverrideScrapHeap", "bOverrideScaleformAllocator", "bOverrideRenderPassCache", "bOverrideHavokMemorySystem", "bReplaceImports")}}
-    ini_settings = {"settings.ini": {("General", "LocalSettings"): "true", ("General", "LocalSaves"): "true"},
+    ini_set = {"settings.ini": {("General", "LocalSettings"): "true", ("General", "LocalSaves"): "true"},
         "Skyrim.ini": {**_kv("General", bUseCombinedObjects="1", bAlwaysActive="1", uGridsToLoad="5"), ("General", "uExterior Cell Buffer"): "36", ("Display", "iShadowMapResolutionPrimary"): "4096", ("Decals", "uMaxSkinDecalPerActor"): "100",
         **_kv("Papyrus", fUpdateBudgetMS="1.2", fExtraTaskletBudgetMS="1.2", fPostLoadUpdateTimeMS="500", bEnableLogging="0", bEnableTrace="0")},
         "SkyrimPrefs.ini": {("Display", "bFull Screen"): "0", **_kv("Display", iMaxAnisotropy="16", bBorderless="1", iVSyncPresentInterval="0", iShadowMapResolution="4096", fShadowDistance="10000",
         bDrawLandShadows="1", iReflectionResolutionDivider="1"), ("Particles", "iMaxDesired"): "2000", ("Decals", "uMaxDecals"): "2000", ("Display", "fInteriorShadowDistance"): "3000", ("Display", "bFXAAEnabled"): "0",
         **_kv("Display", bUse64bitsHDRRenderTarget="1", bUsePrecipitationOcclusion="1", bEnableImprovedSnow="1", bEnableProjecteUVDiffuseNormals="1", bToggleSparkles="1", bUseTAA="0", bSAOEnable="0", bScreenSpaceReflectionEnabled="0"),
         **_kv("LOD", fLODFadeOutMultObjects="15", fLODFadeOutMultItems="10", fLODFadeOutMultActors="10")}}
-    if width and height: ini_settings["SkyrimPrefs.ini"].update({("Display", "iSize W"): str(int(width)), ("Display", "iSize H"): str(int(height))})
-    if (wide := _hw.classify_aspect_ratio(width, height))["ultrawide_patches"]: ini_settings["Skyrim.ini"].update(_kv("Display", fDefaultWorldFOV=str(wide["fov_world"]), fDefault1stPersonFOV=str(wide["fov_1st"])))
-    for fn, secs in (preset.get("ini") or {}).items(): ini_settings.setdefault(fn, {}).update({(sec, k): str(v) for sec, keys in secs.items() for k, v in keys.items()})
+    if width and height: ini_set["SkyrimPrefs.ini"].update({("Display", "iSize W"): str(int(width)), ("Display", "iSize H"): str(int(height))})
+    if (wide := _hw.classify_aspect_ratio(width, height))["ultrawide_patches"]: ini_set["Skyrim.ini"].update(_kv("Display", fDefaultWorldFOV=str(wide["fov_world"]), fDefault1stPersonFOV=str(wide["fov_1st"])))
+    for fn, secs in (preset.get("ini") or {}).items(): ini_set.setdefault(fn, {}).update({(sec, k): str(v) for sec, keys in secs.items() for k, v in keys.items()})
     preset_cs, updates = {(s, k): v for blk in ("cs", "cs2") if blk == "cs" or cs_v2 for s, keys in (preset.get(blk) or {}).items() for k, v in keys.items() if cs_v2 or not preset.get("fallback") or k in (cs_data.get(s) or {})}, defaultdict(dict)
     if _find_config(ctx, "SKSE/Plugins/NGIO-NG.dll"): updates[_find_config(ctx, "SKSE/Plugins/GrassControl.ini") or ctx.mo2 / "overwrite/SKSE/Plugins/GrassControl.ini"][("Debug", "Asked-Enable-Raycast-Warning")] = "true"
     for dll, rel, sec, k, v in (("ImmersiveEquipmentDisplays.dll", "ImmersiveEquipmentDisplays.ini", "GUI", "DisableIntroBanner", "true"), ("OpenAnimationReplacer.dll", "OpenAnimationReplacer.ini", "UI", "bShowWelcomeBanner", "false"), ("ImmersiveEquipmentDisplays.dll", "ImmersiveEquipmentDisplays.ini", "General", "LogLevel", "message"), ("AnimationMotionRevolution.dll", "AnimationMotionRevolution.ini", "Debug", "uLogLevel", "2"), ("CBPCSystem.ini", "CBPCSystem.ini", "", "SkipFramesPelvis", "0"), ("CBPCSystem.ini", "CBPCSystem.ini", "", "ActorBounceDistance", "4096"), ("MCM-Unlocked.dll", "MCM-Unlocked.ini", "General", "bOverwriteInvalidScripts", "0"),
@@ -585,7 +585,7 @@ def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=N
     for k, v in render.items(): updates[custom if custom and tuple(map(str.casefold, k)) in custom_values else base][k] = v
     profile_custom = ctx.profile_dir / "SkyrimCustom.ini"
     custom_ini_values = _tune_values(_tune_text(profile_custom)[0])
-    for fn, values in ini_settings.items():
+    for fn, values in ini_set.items():
         for k, v in values.items(): updates[profile_custom if fn != "settings.ini" and tuple(map(str.casefold, k)) in custom_ini_values else ctx.profile_dir / fn][k] = v
     if not profile_custom.is_file(): updates.setdefault(profile_custom, {})
     outputs, changes, files = {}, [], []
@@ -737,13 +737,13 @@ def _pe_export(path, name=b"SKSEPlugin_Version"):
     if len(data) < 512 or data[:2] != b"MZ": raise ValueError("not a PE executable")
     pe = struct.unpack_from("<I", data, 0x3c)[0]
     if pe + 24 > len(data) or data[pe:pe + 4] != b"PE\0\0": raise ValueError("PE signature missing")
-    sections_count, opt_size, opt = *struct.unpack_from("<H", data, pe + 6), *struct.unpack_from("<H", data, pe + 20), pe + 24
+    n_sections, opt_size, opt = *struct.unpack_from("<H", data, pe + 6), *struct.unpack_from("<H", data, pe + 20), pe + 24
     if opt + opt_size > len(data) or struct.unpack_from("<H", data, opt)[0] != 0x20b: raise ValueError("not a PE32+ DLL")
     if opt_size < 120: raise ValueError("PE optional header too small")
     headers_end, (exports_rva, exports_size) = struct.unpack_from("<I", data, opt + 60)[0], struct.unpack_from("<II", data, opt + 112)
     if not exports_rva or not exports_size: raise ValueError(f"{name.decode('ascii')} export absent")
-    if opt + opt_size + sections_count * 40 > len(data): raise ValueError("truncated PE section table")
-    sections = [(va, vs, ra, rs) for i in range(sections_count) for vs, va, rs, ra in (struct.unpack_from("<IIII", data, opt + opt_size + i * 40 + 8),)]
+    if opt + opt_size + n_sections * 40 > len(data): raise ValueError("truncated PE section table")
+    sections = [(va, vs, ra, rs) for i in range(n_sections) for vs, va, rs, ra in (struct.unpack_from("<IIII", data, opt + opt_size + i * 40 + 8),)]
     tr = lambda addr: _rva_location(data, addr, sections, headers_end)
     if (exp := tr(exports_rva)) + 40 > len(data): raise ValueError("truncated PE export directory")
     functions, names = struct.unpack_from("<II", data, exp + 20)
@@ -778,15 +778,15 @@ def parse_skse_version(path: Path, runtime=RUNTIME):
     version, plugin_version = struct.unpack_from("<II", data, offset)
     info["data_version"] = version
     if version != 1: return dict(info, reason="unsupported SKSEPlugin_Version data version")
-    name, (independence_ex, independence), raw_vers = data[offset + 8:offset + 264].split(b"\0", 1)[0].decode("ascii", "replace"), struct.unpack_from("<II", data, offset + 772), struct.unpack_from("<16I", data, offset + 780)
+    name, (indep_ex, indep), raw_vers = data[offset + 8:offset + 264].split(b"\0", 1)[0].decode("ascii", "replace"), struct.unpack_from("<II", data, offset + 772), struct.unpack_from("<16I", data, offset + 780)
     versions = raw_vers[:raw_vers.index(0)] if 0 in raw_vers else raw_vers
     skse_required, exact, build_time = struct.unpack_from("<I", data, offset + 844)[0], ((runtime[0] << 24) | (runtime[1] << 16) | (runtime[2] << 4) | (runtime[3] if len(runtime) > 3 else 0)) in versions, struct.unpack_from("<I", data, struct.unpack_from("<I", data, 0x3c)[0] + 8)[0]
-    info.update(name=name, plugin_version=plugin_version, runtime_versions=[f"0x{x:08X}" for x in versions], version_independence_ex=independence_ex, version_independence=independence, build_timestamp=build_time, exact_runtime_match=exact, skse_required=skse_required)
-    if not name or independence & ~7: return dict(info, reason="SKSEPlugin_Version has no plugin name" if not name else "unknown version independence flags")
-    addr_bad = bool(independence & 1) and tuple(runtime[:3]) >= (1, 7, 99) and (not (independence_ex & 2) and 520128000 <= build_time < 1748217600 or b"Data/SKSE/Plugins/versionlib-{}.bin" in data and bool(re.search(rb"\x66[\x40-\x4f]?\x83[\xf8-\xff]\x06([\x40-\x4f]?)\x0f\x95([\xc0-\xc7])\1\xfe\2", data)))  # pre-1.7 CommonLibSSE-NG setne: minor != 6 -> SE
-    independent = bool(independence & 3) and not addr_bad
-    struct_bad = independent and tuple(runtime[:3]) >= (1, 6, 629) and not (independence & 4 or independence_ex & 1)
-    info.update(address_library_independent=bool(independent and independence & 1 and not struct_bad), signature_independent=bool(independent and independence & 2 and not struct_bad))
+    info.update(name=name, plugin_version=plugin_version, runtime_versions=[f"0x{x:08X}" for x in versions], version_independence_ex=indep_ex, version_independence=indep, build_timestamp=build_time, exact_runtime_match=exact, skse_required=skse_required)
+    if not name or indep & ~7: return dict(info, reason="SKSEPlugin_Version has no plugin name" if not name else "unknown version independence flags")
+    addr_bad = bool(indep & 1) and tuple(runtime[:3]) >= (1, 7, 99) and (not (indep_ex & 2) and 520128000 <= build_time < 1748217600 or b"Data/SKSE/Plugins/versionlib-{}.bin" in data and bool(re.search(rb"\x66[\x40-\x4f]?\x83[\xf8-\xff]\x06([\x40-\x4f]?)\x0f\x95([\xc0-\xc7])\1\xfe\2", data)))  # pre-1.7 CommonLibSSE-NG setne: minor != 6 -> SE
+    independent = bool(indep & 3) and not addr_bad
+    struct_bad = independent and tuple(runtime[:3]) >= (1, 6, 629) and not (indep & 4 or indep_ex & 1)
+    info.update(address_library_independent=bool(independent and indep & 1 and not struct_bad), signature_independent=bool(independent and indep & 2 and not struct_bad))
     if struct_bad: info.update(status="HEADER_BAD", compatible=False, reason="independence flags only support pre-1.6.629 structures")
     elif exact or independent: info.update(status="HEADER_OK", compatible=True, reason="exact runtime listed" if exact else "valid runtime independence declaration")
     elif versions or addr_bad: info.update(status="HEADER_BAD", compatible=False, reason="declared runtimes exclude the installed runtime" if versions else "old Address Library encoding excludes this runtime")
@@ -847,8 +847,8 @@ def _loot_stop_signal(data, windows, state=None):
         if win.get("visible") and (win.get("modal") or _loot_qt_dialog(win)):
             sig = {"source": "blocking_modal", "message": title[:500], "pid": win.get("pid"), "class": win.get("class")}
             if title.strip().casefold() != "ambiguous load order detected": return sig
-            ambig = ambig or sig  # LOOT 0.29 --auto-sort keeps sorting behind it, then applies and quits
-    if state is not None and (tail or ambig):  # LOOT 0.29 cancels silently after install checks: a quiet log there is a stall
+            ambig = ambig or sig  # LOOT 0.29 --auto-sort sorts behind it, applies, quits
+    if state is not None and (tail or ambig):  # LOOT 0.29 cancels silently: a quiet log is a stall
         checked = bool(state.get("checked")) or any(LOOT_INSTALL_CHECK.casefold() in l.casefold() for l in lines)  # latched: a 512 KB tail can roll past it
         done = bool(state.get("sorted")) or any(m in l for m in LOOT_SORT_COMPLETE_MARKERS for l in lines)
         state["checked"], state["sorted"] = checked, done
@@ -997,16 +997,16 @@ def _loot_order_texts(ctx, implicit_names, result):
     placed = {n.casefold() for n in result} | implicit
     rest = [(on, n) for on, n in rows if n.casefold() not in placed]
     tail = [n for n in [n for _, n in _loot_plugin_lines(profile / "loadorder.txt")] if n.casefold() not in placed]
-    plugins_text = "# Generated by Dragon Break Workshop\n" + "".join(("*" if flags.get(n.casefold(), True) else "") + n + "\n" for n in implicit_names) + "".join(("*" if flags.get(n.casefold()) else "") + n + "\n" for n in result) + "".join(("*" if on else "") + n + "\n" for on, n in rest)
-    return plugins_text, "".join(n + "\n" for n in [*implicit_names, *result, *tail])
+    plug_text = "# Generated by Dragon Break Workshop\n" + "".join(("*" if flags.get(n.casefold(), True) else "") + n + "\n" for n in implicit_names) + "".join(("*" if flags.get(n.casefold()) else "") + n + "\n" for n in result) + "".join(("*" if on else "") + n + "\n" for on, n in rest)
+    return plug_text, "".join(n + "\n" for n in [*implicit_names, *result, *tail])
 def _loot_write_order(ctx, plugins_text, order_text):
-    profile, order_file, plugins_file = ctx.profile_dir, ctx.profile_dir / "loadorder.txt", ctx.profile_dir / "plugins.txt"
-    if order_file.is_file() and order_file.read_bytes() == order_text.encode("utf-8"): return False
-    before = plugins_file.read_bytes() if plugins_file.is_file() else None
-    _modops().write_text(plugins_file, plugins_text)
-    try: _modops().write_text(order_file, order_text)
+    profile, ord_file, plug_file = ctx.profile_dir, ctx.profile_dir / "loadorder.txt", ctx.profile_dir / "plugins.txt"
+    if ord_file.is_file() and ord_file.read_bytes() == order_text.encode("utf-8"): return False
+    before = plug_file.read_bytes() if plug_file.is_file() else None
+    _modops().write_text(plug_file, plugins_text)
+    try: _modops().write_text(ord_file, order_text)
     except OSError:
-        plugins_file.unlink(missing_ok=True) if before is None else atomic_replace_bytes(plugins_file, before)
+        plug_file.unlink(missing_ok=True) if before is None else atomic_replace_bytes(plug_file, before)
         raise
     return True
 def _loot_real_plugins_file(): return Path(local) / "Skyrim Special Edition" / "plugins.txt" if (local := os.environ.get("LOCALAPPDATA")) else None
@@ -1057,11 +1057,11 @@ def loot_reuse(ctx):
     if not isinstance(order, list) or not isinstance(entry.get("result"), dict) or len(order) != len(names) or {str(n).casefold() for n in order} != state["names"]:
         state["reason"] = "receipt order does not fit the plugin set"
         return None, state
-    plugins_text, order_text = _loot_order_texts(ctx, implicit, order)
-    if hashlib.sha256(plugins_text.encode("utf-8")).hexdigest() != entry.get("plugins_sha256") or hashlib.sha256(order_text.encode("utf-8")).hexdigest() != entry.get("loadorder_sha256"):
+    plug_text, order_text = _loot_order_texts(ctx, implicit, order)
+    if hashlib.sha256(plug_text.encode("utf-8")).hexdigest() != entry.get("plugins_sha256") or hashlib.sha256(order_text.encode("utf-8")).hexdigest() != entry.get("loadorder_sha256"):
         state["reason"] = "profile rows differ from the receipted output"
         return None, state
-    _loot_write_order(ctx, plugins_text, order_text)
+    _loot_write_order(ctx, plug_text, order_text)
     return {**entry["result"], "status": "PASS", "reused_receipt": state["fingerprint"]}, state
 def loot_remember(ctx, state, result):
     """Store a verified PASS; a failed receipt write is not fatal."""
@@ -1088,8 +1088,8 @@ def loot_sort(ctx, *, exe=None, runner=None, provision=True, order_digest=None, 
 def _loot_sort_in_view(ctx, exe, runner, order_digest, clock, root, real_file, real_before):
     view = _loot_build_view(ctx, root)
     data = ensure_loot_data(ctx, game_path=view["game"], local_path=view["appdata"])
-    command, digest, order_file = [str(exe), f"--loot-data-path={data}", f"--game-path={view['game']}", "--game", "Skyrim Special Edition", "--auto-sort"], order_digest or _loot_order_digest, ctx.profile_dir / "loadorder.txt"
-    before, hint = digest(order_file), "LOOT cancels auto-sort on any error message; inspect the isolated LOOT log"
+    command, digest, ord_file = [str(exe), f"--loot-data-path={data}", f"--game-path={view['game']}", "--game", "Skyrim Special Edition", "--auto-sort"], order_digest or _loot_order_digest, ctx.profile_dir / "loadorder.txt"
+    before, hint = digest(ord_file), "LOOT cancels auto-sort on any error message; inspect the isolated LOOT log"
     meta = {"version": LOOT_PIN["tag"], "args": command, "timeout_seconds": LOOT_TIMEOUT_SECONDS, "view": {"plugins": len(view["names"]) + len(view["implicit"]), "copied_instead_of_linked": view["copied_instead_of_linked"]}, "masterlist": {"commit": LOOT_MASTERLIST_PIN["commit"], "sha256": LOOT_MASTERLIST_PIN["sha256"]}, "prelude": {"commit": LOOT_PRELUDE_PIN["commit"], "sha256": LOOT_PRELUDE_PIN["sha256"]}, "loadorder_sha256_before": before, "dirty_plugins": [], "missing_requirements": [], "diagnostics_available": False}
     proc, windows, stdout, stderr, failure, signal, poll_state, monotonic = None, [], "", "", None, None, {}, clock or time.monotonic
     atomic_replace_bytes(data / "LOOTDebugLog.txt", b"", make_parents=True, durable=True)
@@ -1097,12 +1097,12 @@ def _loot_sort_in_view(ctx, exe, runner, order_digest, clock, root, real_file, r
     try:
         proc, deadline = (runner or subprocess.Popen)(command, cwd=view["root"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, creationflags=NO_WINDOW), monotonic() + LOOT_TIMEOUT_SECONDS
         while True:
-            if (remaining := deadline - monotonic()) <= 0:
+            if (left := deadline - monotonic()) <= 0:
                 windows, failure = _loot_windows(proc.pid), f"LOOT TimeoutExpired after {LOOT_TIMEOUT_SECONDS}s; {hint}"
                 _loot_cleanup_owned(proc)
                 break
             try:
-                stdout, stderr = proc.communicate(timeout=min(LOOT_POLL_SECONDS, remaining))
+                stdout, stderr = proc.communicate(timeout=min(LOOT_POLL_SECONDS, left))
                 break
             except subprocess.TimeoutExpired:
                 if (signal := _loot_stop_signal(data, windows := _loot_windows(proc.pid), poll_state)):
@@ -1112,13 +1112,13 @@ def _loot_sort_in_view(ctx, exe, runner, order_digest, clock, root, real_file, r
     except (OSError, subprocess.SubprocessError) as exc:
         windows, failure = (_loot_windows(proc.pid) if proc is not None else []), f"LOOT failed: {type(exc).__name__}; {hint}"
         _loot_cleanup_owned(proc)
-    evidence = _loot_log_evidence(data)
+    ev = _loot_log_evidence(data)
     if signal is None: signal = _loot_stop_signal(data, windows)
     if signal and not failure: failure = f"LOOT auto-sort completion cancelled/blocked ({signal['source']}): {signal['message']}"
-    result = {**meta, **evidence, "windows": windows, "stdout_tail": (stdout or "")[-1000:], "stderr_tail": (stderr or "")[-1000:], **({"stop_signal": signal} if signal else {})}
+    result = {**meta, **ev, "windows": windows, "stdout_tail": (stdout or "")[-1000:], "stderr_tail": (stderr or "")[-1000:], **({"stop_signal": signal} if signal else {})}
     if _loot_restore_real(real_file, real_before): result["real_appdata_plugins_restored"], failure = True, failure or "LOOT wrote the real AppData plugins.txt (restored); local_path not honoured"
     if failure or proc.returncode != 0: return {**result, "status": "FALLBACK", "reason": failure or f"LOOT exited {proc.returncode}; {hint}"}
-    markers, out_file = [m for m in LOOT_SORT_COMPLETE_MARKERS if any(m in l for l in evidence["log_tail"])], view["appdata"] / "plugins.txt"
+    markers, out_file = [m for m in LOOT_SORT_COMPLETE_MARKERS if any(m in l for l in ev["log_tail"])], view["appdata"] / "plugins.txt"
     unverified = lambda why: {**result, "status": "FALLBACK", "reason_code": "UNCHANGED_UNVERIFIED", "reason": f"LOOT exited 0: load order unchanged ({why}); LOOT completion unverified"}
     sorted_ok = {**result, "status": "PASS", "completion_evidence": "verified_loot_debug_marker"}
     if not out_file.is_file(): return unverified("view plugins.txt missing")
@@ -1126,7 +1126,7 @@ def _loot_sort_in_view(ctx, exe, runner, order_digest, clock, root, real_file, r
     try: applied = _loot_apply_order(ctx, view)
     except (ValueError, OSError) as exc: return {**result, "status": "FALLBACK", "reason": str(exc)}
     if not applied: return sorted_ok if markers else unverified("profile left as it was")
-    result["loadorder_sha256_after"] = after = digest(order_file)
+    result["loadorder_sha256_after"] = after = digest(ord_file)
     if before is not None and after is not None and before != after: result["completion_evidence"] = "loadorder_sha256_changed"
     elif markers: result["completion_evidence"] = "verified_loot_debug_marker"
     else: return unverified("no confirmed sort marker")
@@ -1560,9 +1560,9 @@ def grass_precache(ctx, *, execute=False, timeout_seconds=3600):
             log = _grass_run(ctx, exe, args, timeout_seconds, run)
             await_helpers_exit(timeout_s=30.0)
             complete = _grass_completion(out, log, config)
-            after, after_inputs, _ = _grass_inputs(ctx, config)
+            after, after_in, _ = _grass_inputs(ctx, config)
             if after != fingerprint:
-                moved = sorted([k for p in ("files", "profile_files") for k in set(inputs[p]) | set(after_inputs[p]) if inputs[p].get(k) != after_inputs[p].get(k)] + [k for k in set(inputs) | set(after_inputs) if k not in ("files", "profile_files") and inputs.get(k) != after_inputs.get(k)])
+                moved = sorted([k for p in ("files", "profile_files") for k in set(inputs[p]) | set(after_in[p]) if inputs[p].get(k) != after_in[p].get(k)] + [k for k in set(inputs) | set(after_in) if k not in ("files", "profile_files") and inputs.get(k) != after_in.get(k)])
                 raise ValueError("grass inputs changed during generation; old cache retained" + (f" (changed: {', '.join(moved[:5])})" if moved else "") + _grass_modlist_diff(rows_before, _grass_modlist_rows(ctx.profile_dir / "modlist.txt")))
             _grass_idle(ctx)
             if _grass_visible(ctx, replacement=staged, known=((staged, complete["files"]),)) != complete["files"]: raise ValueError("other enabled/Overwrite caches would pollute the generated cache")
@@ -1859,19 +1859,19 @@ class FocusRecovery:
         return event
     def wait(self, *, check=None, limit_s=RETURN_SECONDS, stamp=None, phase="walk", owner_input_at_loss=False, injected_tick=None):
         clock, sleep = self._clock, self._sleep
-        now, mark, target, foreign, initial_tick, uptime = clock(), stamp or clock, self._main(self.pid), self._front(), self._input(), self._tick()
+        now, mark, target, foreign, tick0, uptime = clock(), stamp or clock, self._main(self.pid), self._front(), self._input(), self._tick()
         event = {"lost_t": mark(), "back_t": None, "phase": phase, "thief_pid": foreign.get("pid"), "thief_exe": foreign.get("exe"), "thief_hwnd": foreign.get("hwnd"), "owner_input": False, "action": "refused", "reason": None, "activation_input": "none"}
         if isinstance(foreign.get("pid"), int): event["thief_owner"] = _try(lambda: process_ancestry(foreign["pid"]), exc=Exception, on_err=lambda e: {"error": type(e).__name__})
         failure = None
         if self.is_front():
             event.update(back_t=mark(), action="natural", reason="already_returned")
             return {"back": True, "failure": None, "event": self._record(event)}
-        age = ((uptime - initial_tick) & 0xffffffff if uptime is not None and initial_tick is not None else None)
-        owner = bool(owner_input_at_loss or age is None or (age <= 2000 and initial_tick != injected_tick))
+        age = ((uptime - tick0) & 0xffffffff if uptime is not None and tick0 is not None else None)
+        owner = bool(owner_input_at_loss or age is None or (age <= 2000 and tick0 != injected_tick))
         unsafe = not target or not foreign.get("hwnd") or not foreign.get("pid") or foreign.get("pid") == self.pid or not foreign.get("exe") or not foreign.get("class") or foreign.get("class") == "#32770" or foreign["exe"].casefold() in FOCUS_UNSAFE_EXES
         if (rapidly_lost := self._recovered_at is not None and 0 <= now - self._recovered_at < 2.0): self.disabled = True
         cooldown, over_limit = self.mode == "play" and self._recovered_at is not None and now - self._recovered_at < 60.0, self.mode == "verify" and len(self.events) >= self.MAX_VERIFY_INCIDENTS
-        can_recover = not (unsafe or owner or self.disabled or cooldown or over_limit)
+        can_fix = not (unsafe or owner or self.disabled or cooldown or over_limit)
         reason = "rapid_reloss" if rapidly_lost else "focus_recovery_disabled" if self.disabled else "owner_input" if owner else "unsafe_foreground" if unsafe else "verify_incident_limit" if over_limit else "play_cooldown" if cooldown else None
         attempted, deadline = False, now + max(0.0, limit_s)
         while clock() < deadline:
@@ -1884,10 +1884,10 @@ class FocusRecovery:
             if self.is_front():
                 event.update(back_t=mark(), action="natural", reason=None)
                 break
-            if can_recover and not attempted and ((last := self._input()) is None or (initial_tick is not None and last != initial_tick and last != injected_tick)): owner, can_recover, reason = True, False, "owner_input"
-            if can_recover and not attempted and clock() - now >= self.SETTLE_SECONDS:
+            if can_fix and not attempted and ((last := self._input()) is None or (tick0 is not None and last != tick0 and last != injected_tick)): owner, can_fix, reason = True, False, "owner_input"
+            if can_fix and not attempted and clock() - now >= self.SETTLE_SECONDS:
                 attempted, current = True, self._front()
-                if current.get("hwnd") != foreign.get("hwnd") or self._main(self.pid) != target or self._input() not in (initial_tick, injected_tick): reason, can_recover = "foreground_or_input_changed", False
+                if current.get("hwnd") != foreign.get("hwnd") or self._main(self.pid) != target or self._input() not in (tick0, injected_tick): reason, can_fix = "foreground_or_input_changed", False
                 else:
                     trace = {"activation_input": "none"}
                     try:
@@ -1906,7 +1906,7 @@ class FocusRecovery:
                         event["reason"] = error
                         self._record(event)
                         raise DesktopLeaseError("Desktop lease lost during focus recovery")
-                    reason, can_recover = error or "activation_refused", False
+                    reason, can_fix = error or "activation_refused", False
             sleep(min(0.25, max(0, deadline - clock())))
         event["owner_input"] = owner
         if event["back_t"] is None and self.is_front() and not failure: event.update(back_t=mark(), action="natural", reason=None)
@@ -2015,14 +2015,14 @@ def _recent_skse_logs(skse_dir, since):
     except OSError: return []
 def _stall_evidence(ctx, since, *, owned=None):
     skse_dir, errors = Path(ctx.ini) / "SKSE", []
-    def authorized_identity():
+    def auth_ident():
         require_desktop_lease("soak_stall_diagnostics")
         return owned.diagnostic_identity(skyrim_pids())
-    identity = authorized_identity() if owned is not None else None
+    identity = auth_ident() if owned is not None else None
     try: pids = [identity[0]] if owned is not None else sorted(skyrim_pids())
     except Exception as exc: pids, errors = [], errors + [f"process enumeration failed: {exc}"]
     def recheck():
-        if owned is not None and authorized_identity() != identity: raise SkyrimOwnershipError("Skyrim diagnostics target changed")
+        if owned is not None and auth_ident() != identity: raise SkyrimOwnershipError("Skyrim diagnostics target changed")
     before = {pid: _process_cpu_seconds(pid) for pid in pids}
     time.sleep(10)
     recheck()
@@ -2059,7 +2059,7 @@ def _stall_evidence(ctx, since, *, owned=None):
     return {"cpu_seconds_in_10s": cpu, "thread_dump_sent": sent, "thread_dumps": [dump] if dump else [], "thread_dump_error": "; ".join(errors) or None, "minidump": minidump, "skse_tail": tail, "recent_logs": _recent_skse_logs(skse_dir, since)}
 _SKSE_RESET = ("init complete", "hooked dinput", "Reading translations from ")  # top-level SKSE64 hooks, outside Dispatch_Message
 _SKSE_M, _SKSE_S = re.compile(r"dispatch message \((-?\d+)\)"), re.compile(r"sending message type (-?\d+) to plugin (\d+)")
-def _dispatch8(text):  # (closed, last kDataLoaded handle): SKSE64 stack automaton over factored slot alternatives
+def _dispatch8(text):  # (closed, last kDataLoaded handle): SKSE64 stack automaton, factored slots
     lines = text.splitlines()
     if "init complete" in lines: lines = lines[lines.index("init complete") + 1:]  # kDataLoaded never runs inside SKSE64_Initialize
     elif lines and lines[0].startswith("SKSE64 runtime:"): return False, None
@@ -2275,12 +2275,12 @@ class SkyrimOwnershipError(RuntimeError): """A new game process could not be att
 def live_soak_probe(ctx, *, minutes=6, qa_save=None):
     """Launch, wait for the main menu and observe without keyboard input."""
     from modops import skyrim_running
-    if (original_pids := skyrim_pids()): return {"crashed": True, "reason": "SKYRIM_ALREADY_RUNNING"}
+    if (orig_pids := skyrim_pids()): return {"crashed": True, "reason": "SKYRIM_ALREADY_RUNNING"}
     original_logs = latest_crash(ctx)
-    baseline_mtime, cell = original_logs["mtime"] + 0.0001 if original_logs else time.time(), START_COMMAND.split(" ", 1)[-1] if START_COMMAND else "main menu"
+    base_mtime, cell = original_logs["mtime"] + 0.0001 if original_logs else time.time(), START_COMMAND.split(" ", 1)[-1] if START_COMMAND else "main menu"
     ini_path, command = ctx.profile_dir / "Skyrim.ini", [str(ctx.mo2 / "ModOrganizer.exe"), "-p", ctx.profile, "moshortcut://:SKSE"]
-    original_ini, mo2, owned, guard = ini_path.read_bytes() if ini_path.is_file() else None, None, None, contextlib.ExitStack()
-    def game_running():
+    orig_ini, mo2, owned, guard = ini_path.read_bytes() if ini_path.is_file() else None, None, None, contextlib.ExitStack()
+    def running():
         if owned is None: return skyrim_running()
         owned.observe(current := skyrim_pids())
         if current and current != {owned.pid}: raise SkyrimOwnershipError(f"Unattributed Skyrim PIDs: {sorted(current - {owned.pid})}")
@@ -2288,58 +2288,59 @@ def live_soak_probe(ctx, *, minutes=6, qa_save=None):
     try:
         if START_COMMAND:
             ini_path.parent.mkdir(parents=True, exist_ok=True)
-            ini_path.write_bytes(_section_values(original_ini.decode("utf-8-sig") if original_ini is not None else "", {("General", "sStartingConsoleCommand"): START_COMMAND}).encode("utf-8"))
+            ini_path.write_bytes(_section_values(orig_ini.decode("utf-8-sig") if orig_ini is not None else "", {("General", "sStartingConsoleCommand"): START_COMMAND}).encode("utf-8"))
         launched_at, managed = time.time(), require_desktop_lease("soak_launch") is not None
+        _modops().game_launch_claim(ctx)
         mo2 = subprocess.Popen(command, cwd=ctx.mo2, env=game_launch_env())
         guard.enter_context(mo2_dialog_guard(mo2))
         if managed: owned = ManagedSkyrimProcess(mo2, ctx.game)
         deadline = time.monotonic() + 90
-        while time.monotonic() < deadline and not game_running():
+        while time.monotonic() < deadline and not running():
             require_desktop_lease("soak_wait_for_game")
             time.sleep(0.25 if managed else 2)
-        if not game_running(): return {"crashed": True, "reason": "GAME_NOT_LAUNCHED", "crash": latest_crash(ctx, after=baseline_mtime)}
-        menu_ready, started, stall, menu_deadline = None, time.monotonic(), None, time.monotonic() + MENU_TIMEOUT
-        while time.monotonic() < menu_deadline:
-            next_probe = started + STALL_PROBE_AT + (STALL_SECOND_PROBE_AFTER if stall else 0) if menu_ready is None and (stall is None or len(stall["probes"]) < 2) else menu_deadline
+        if not running(): return {"crashed": True, "reason": "GAME_NOT_LAUNCHED", "crash": latest_crash(ctx, after=base_mtime)}
+        at_menu, started, stall, menu_end = None, time.monotonic(), None, time.monotonic() + MENU_TIMEOUT
+        while time.monotonic() < menu_end:
+            next_probe = started + STALL_PROBE_AT + (STALL_SECOND_PROBE_AFTER if stall else 0) if at_menu is None and (stall is None or len(stall["probes"]) < 2) else menu_end
             time.sleep(max(0, min(2, next_probe - time.monotonic())))
             require_desktop_lease("soak_menu")
-            if menu_ready is None and _data_loaded(ctx, launched_at): menu_ready = time.monotonic()
-            if menu_ready is None and time.monotonic() >= next_probe and next_probe < menu_deadline:
+            if at_menu is None and _data_loaded(ctx, launched_at): at_menu = time.monotonic()
+            if at_menu is None and time.monotonic() >= next_probe and next_probe < menu_end:
                 after_s = round(time.monotonic() - started)
                 probe = _stall_evidence(ctx, launched_at) if owned is None else _stall_evidence(ctx, launched_at, owned=owned)
                 probe["after_seconds"] = after_s
                 stall = {**probe, "probes": [probe]} if stall is None else (stall["probes"].append(probe) or stall)
                 print(f"[soak] no main menu after {after_s} s: cpu {probe['cpu_seconds_in_10s']}, dump sent {probe['thread_dump_sent']}, last {probe['skse_tail'][-1:]}", flush=True)
             if (dialog := skyrim_dll_dialog()): return {"crashed": True, "reason": "DLL_DIALOG", "dlls": _dialog_dlls(ctx, dialog), "dialog_text": skyrim_dll_dialog_text()}
-            if not game_running(): return {"crashed": True, "reason": "MAIN_MENU_STALL_EXIT" if (menu_ready is None and (stall is not None or time.monotonic() - started >= STALL_PROBE_AT)) else "PROCESS_EXIT", "stage": "loading", "stall": stall, "crash": latest_crash(ctx, after=baseline_mtime)}
-            if menu_ready is not None and time.monotonic() - menu_ready >= MENU_SETTLE: break
-        else: return {"crashed": True, "reason": "MAIN_MENU_TIMEOUT", "stall": stall, "crash": latest_crash(ctx, after=baseline_mtime)}
+            if not running(): return {"crashed": True, "reason": "MAIN_MENU_STALL_EXIT" if (at_menu is None and (stall is not None or time.monotonic() - started >= STALL_PROBE_AT)) else "PROCESS_EXIT", "stage": "loading", "stall": stall, "crash": latest_crash(ctx, after=base_mtime)}
+            if at_menu is not None and time.monotonic() - at_menu >= MENU_SETTLE: break
+        else: return {"crashed": True, "reason": "MAIN_MENU_TIMEOUT", "stall": stall, "crash": latest_crash(ctx, after=base_mtime)}
         if stall is not None: print(f"[soak] main menu reached after {round(time.monotonic() - started)} s (slow load, not a hang)", flush=True)
         for _ in range(max(1, (int(minutes * 60) + 4) // 5)):
             time.sleep(5)
             require_desktop_lease("soak_observe")
-            if not game_running(): return {"crashed": True, "reason": "PROCESS_EXIT", "crash": latest_crash(ctx, after=baseline_mtime)}
+            if not running(): return {"crashed": True, "reason": "PROCESS_EXIT", "crash": latest_crash(ctx, after=base_mtime)}
             if (dialog := skyrim_dll_dialog()): return {"crashed": True, "reason": "DLL_DIALOG", "dlls": _dialog_dlls(ctx, dialog), "dialog_text": skyrim_dll_dialog_text()}
-        if (crash := latest_crash(ctx, after=baseline_mtime)): return {"crashed": True, "reason": "NEW_CRASH_LOG", "crash": crash}
+        if (crash := latest_crash(ctx, after=base_mtime)): return {"crashed": True, "reason": "NEW_CRASH_LOG", "crash": crash}
         require_desktop_lease("soak_result")
         if owned is not None: owned.diagnostic_identity(skyrim_pids())
         return {"crashed": False, "process_alive": True, "verified": True, "reason": "ALIVE", "cell": cell}
     except SkyrimOwnershipError as exc: return {"crashed": True, "reason": "SKYRIM_OWNERSHIP_UNVERIFIED", "error": str(exc)}
     except DesktopLeaseError as exc: return {"crashed": True, "reason": "DESKTOP_LEASE_LOST", "error": str(exc)}
-    except (OSError, ValueError, UnicodeError) as exc: return {"crashed": True, "reason": "QA_DRIVER_UNVERIFIED", "error": str(exc), "crash": latest_crash(ctx, after=baseline_mtime)}
+    except (OSError, ValueError, UnicodeError) as exc: return {"crashed": True, "reason": "QA_DRIVER_UNVERIFIED", "error": str(exc), "crash": latest_crash(ctx, after=base_mtime)}
     finally:
         try:
             if owned is not None:
                 try: owned.stop()
                 finally: owned.close()
-            elif mo2 is not None and not managed: stop_owned_skyrim(original_pids)
+            elif mo2 is not None and not managed: stop_owned_skyrim(orig_pids)
         finally:
             if mo2 is not None and mo2.poll() is None:
                 mo2.terminate()
                 _try(lambda: mo2.wait(timeout=10), None, subprocess.TimeoutExpired)
                 if mo2.poll() is None: mo2.kill()
             guard.close()
-            if START_COMMAND: ini_path.unlink(missing_ok=True) if original_ini is None else ini_path.write_bytes(original_ini)
+            if START_COMMAND: ini_path.unlink(missing_ok=True) if orig_ini is None else ini_path.write_bytes(orig_ini)
 def _quarantine(ctx, mods):
     qf = ctx.profile_dir / "modops-quarantine.json"
     quarantine = _modops().load_json(qf) if qf.is_file() else {}
@@ -2360,13 +2361,13 @@ def soak(ctx, *, minutes=6, qa_save=None, launcher=None, max_launches=MAX_LAUNCH
     ctx._autodebug_snapshot = snap
     last_good = ctx.profile_dir / "modops-soak-good.json"
     good = (read_json_or(last_good, {}, encoding="utf-8") or {}).get("enabled_mods", []) if last_good.is_file() else []
-    candidates = [n for n in enabled if n not in good] if good else enabled
+    cands = [n for n in enabled if n not in good] if good else enabled
     launcher, plugin_file = launcher or live_soak_probe, ctx.profile_dir / "plugins.txt"
-    original_plugins = plugin_file.read_text(encoding="utf-8-sig") if plugin_file.is_file() else None
+    orig_plugins = plugin_file.read_text(encoding="utf-8-sig") if plugin_file.is_file() else None
     launches, trace = 0, []
     def restore_order(active):
         _set_mods(ctx, active)
-        if original_plugins is not None: _modops().write_text(plugin_file, original_plugins)
+        if orig_plugins is not None: _modops().write_text(plugin_file, orig_plugins)
         _sync_active_plugins_after_isolation(ctx)
         _modops().repair_active_masters(ctx)
     def attempt(active):
@@ -2380,7 +2381,7 @@ def soak(ctx, *, minutes=6, qa_save=None, launcher=None, max_launches=MAX_LAUNCH
         launches += 1
         trace.append({"attempt": launches, "enabled": len(active), "outcome": outcome.get("reason", "UNKNOWN"), "dialog": outcome.get("dlls"), "stall": outcome.get("stall"), "crashed": outcome.get("crashed", True)})
         return outcome
-    result, dialog_culprits, triage_culprits = None, [], []
+    result, dlg_culprits, tri_culprits = None, [], []
     try:
         first = attempt(enabled)
         while first.get("crashed") and first.get("triage", {}).get("probable_mod", "unknown") != "unknown" and launches < max_launches and getattr(ctx, "_autodebug_retries", 0) < 3:
@@ -2391,8 +2392,8 @@ def soak(ctx, *, minutes=6, qa_save=None, launcher=None, max_launches=MAX_LAUNCH
                 break
             ctx._autodebug_retries = getattr(ctx, "_autodebug_retries", 0) + 1
             print(f"[triage] soak retry {ctx._autodebug_retries}/3: {cand}")
-            triage_culprits.append(cand)
-            enabled, candidates = [m for m in enabled if m != cand], [m for m in candidates if m != cand]
+            tri_culprits.append(cand)
+            enabled, cands = [m for m in enabled if m != cand], [m for m in cands if m != cand]
             first = attempt(enabled)
         while first.get("reason") == "DLL_DIALOG" and launches < max_launches:
             owners, alnum = [], lambda t: re.sub(r"[^a-z0-9]", "", t.casefold())
@@ -2410,8 +2411,8 @@ def soak(ctx, *, minutes=6, qa_save=None, launcher=None, max_launches=MAX_LAUNCH
             _quarantine(ctx, allowed)
             print(f"[triage] auto-disabled DLL-dialog provider(s): {', '.join(allowed)}; snapshot: {snap}; restore: {modops_autodebug.restore_command(snap)}")
             ctx._autodebug_retries = getattr(ctx, "_autodebug_retries", 0) + 1
-            dialog_culprits.extend(allowed)
-            enabled, candidates = [n for n in enabled if n not in allowed], [n for n in candidates if n not in allowed]
+            dlg_culprits.extend(allowed)
+            enabled, cands = [n for n in enabled if n not in allowed], [n for n in cands if n not in allowed]
             first = attempt(enabled)
         if not first.get("crashed", True) and first.get("process_alive", False):
             verified = bool(first.get("verified", False))
@@ -2419,9 +2420,9 @@ def soak(ctx, *, minutes=6, qa_save=None, launcher=None, max_launches=MAX_LAUNCH
             if verified: write_json(last_good, {"enabled_mods": enabled, "date": dt.datetime.now(dt.timezone.utc).isoformat()})
         elif first.get("reason") in ("MAIN_MENU_TIMEOUT", "MAIN_MENU_STALL_EXIT"): result = {"status": "UNRESOLVED", "culprits": [], "reason": first["reason"], "stall": first.get("stall"), "evidence": first.get("crash") or {}}
         elif first.get("reason") in ("GAME_NOT_LAUNCHED", "DLL_DIALOG", "QA_DRIVER_UNVERIFIED", "SKYRIM_ALREADY_RUNNING", "DESKTOP_LEASE_LOST", "SKYRIM_OWNERSHIP_UNVERIFIED"): result = {"status": "UNRESOLVED", "culprits": [], "reason": first["reason"], "dialog": first.get("dlls"), "evidence": first.get("crash") or {}}
-        else: result = {"status": "UNRESOLVED", "culprits": [], "reason": first.get("reason", "UNKNOWN"), "suspects": (crash := first.get("crash") or {}).get("suspects") or {}, "candidate_mods": candidates, "evidence": crash, "triage": first.get("triage")}
+        else: result = {"status": "UNRESOLVED", "culprits": [], "reason": first.get("reason", "UNKNOWN"), "suspects": (crash := first.get("crash") or {}).get("suspects") or {}, "candidate_mods": cands, "evidence": crash, "triage": first.get("triage")}
     finally: restore_order(enabled)
-    report = {"schema": "modops.soak.v1", "status": result["status"] if result else "ERROR", "result": result, "launches": launches, "max_launches": max_launches, "trace": trace, "qa_save": str(qa_save), "snapshot": str(snap), "restore_command": __import__("modops_autodebug").restore_command(snap), "dll_dialog_disabled": dialog_culprits, "triage_disabled": triage_culprits, "start_command": START_COMMAND, "formal_saves_loaded": False, "triage": first.get("triage") if "first" in locals() else None, "automatic_retries": getattr(ctx, "_autodebug_retries", 0)}
+    report = {"schema": "modops.soak.v1", "status": result["status"] if result else "ERROR", "result": result, "launches": launches, "max_launches": max_launches, "trace": trace, "qa_save": str(qa_save), "snapshot": str(snap), "restore_command": __import__("modops_autodebug").restore_command(snap), "dll_dialog_disabled": dlg_culprits, "triage_disabled": tri_culprits, "start_command": START_COMMAND, "formal_saves_loaded": False, "triage": first.get("triage") if "first" in locals() else None, "automatic_retries": getattr(ctx, "_autodebug_retries", 0)}
     write_json(ctx.profile_dir / "modops-soak.json", report)
     return report
 C1_GUARD_PROCESSES = ("skyrimse.exe", "modorganizer.exe", "usvfs_proxy_x64.exe", "usvfs_proxy_x86.exe")

@@ -133,17 +133,18 @@ class CapstoneGoGates(FakeMO2, unittest.TestCase):
         return acquire, mock.patch.object(modops, "install_one", side_effect=error)
     def test_progressive_defers_unready_rows_and_records_them(self):
         esc = modops.FomodEscalation({"step": "S", "group_name": "G", "candidates": [{"name": "a"}, {"name": "b"}]})
-        for error in (esc, modops.ModopsError('Chooser: FOMOD yielded no files')):
+        for error, tag in ((esc, 'DEFERRED FOMOD'), (modops.ModopsError('Chooser: FOMOD yielded no files'), 'DEFERRED FOMOD'), (modops.ModopsError('Chooser: unrelated install failure'), 'DEFERRED')):
             with self.subTest(error=str(error)):
                 self.setUp()
                 acquire, install = self.acquire_with(error)
                 exc, out = self.go(self.progressive_rows(), acquire=acquire, extra=(install,))
                 self.assertIsInstance(exc, Stop, out)
                 self.assertIn(("wait", 0), self.calls)
-                self.assertIn("[install] DEFERRED FOMOD Chooser", out)
+                self.assertIn(f"[install] {tag} Chooser", out)
                 self.assertIn("[acquire] DEFERRED 4 entry(s) pending download/FOMOD", out)
                 self.assertEqual((4, ["Chooser", "Dependent", "Late", "Unclicked"]), (self.size_doc["deferred"], self.size_doc["deferred_names"]))
-    def test_verified_size_still_aborts_on_unclicked_nexus_and_fomod_escalation(self):
+                self.assertEqual({"Chooser": f"{type(error).__name__}: {error}"}, self.size_doc["deferred_reasons"])
+    def test_verified_size_still_aborts_on_unclicked_nexus_fomod_escalation_and_install_failure(self):
         exc, _ = self.go(self.progressive_rows(), progressive=False, acquire=lambda *a, **k: (_ for _ in ()).throw(modops.ModopsError("waiting for 1 manually clicked Nexus downloads; open page and rerun")))
         self.assertRegex(str(exc), "^waiting for 1 manually clicked")
         self.setUp()
@@ -152,7 +153,7 @@ class CapstoneGoGates(FakeMO2, unittest.TestCase):
         self.assertIsInstance(exc, modops.FomodEscalation)
         self.setUp()
         acquire, install = self.acquire_with(modops.ModopsError("Chooser: unrelated install failure"))
-        exc, _ = self.go(self.progressive_rows(), progressive=True, acquire=acquire, extra=(install,))
+        exc, _ = self.go(self.progressive_rows(), progressive=False, acquire=acquire, extra=(install,))
         self.assertEqual("Chooser: unrelated install failure", str(exc))
     def fastpath_seen(self, *, new_archive, started=False, size_doc=None, touch=None, expect=Stop):
         self.args.no_world_qa = False  # VERIFY is the only mode that tries the fastpath

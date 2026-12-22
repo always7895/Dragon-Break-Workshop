@@ -30,7 +30,7 @@ class WrongHashAndOverrides(Base):
         ctx = self.ctx()
         self.tool("MO2/mods/PGPatcher 2.4.0/PGPatcher/PGPatcher.exe", b"tampered build")
         with self.assertRaises(modops.ModopsError) as caught: modops.find_pgpatcher(ctx)
-        self.assertTrue(all(s in str(caught.exception) for s in ("not a pinned build", "PGPatcher 2.4.0", "github.com/hakasapl/PGPatcher")))
+        self.assertTrue(all(s in str(caught.exception) for s in ("not a pinned build", "PGPatcher 2.6.0", "github.com/hakasapl/PGPatcher")))
         self.tool("MO2/mods/PGPatcher 2.5.0/PGPatcher/PGPatcher.exe", b"unknown newer build")
         good = self.tool("MO2/mods/PGPatcher 2.4.0/PGPatcher/PGPatcher.exe", b"pinned build")
         for rel in ("dotnetlib/hostfxr.dll", "dotnetlib/coreclr.dll"): self.tool("MO2/mods/PGPatcher 2.4.0/PGPatcher/" + rel, b"dll")
@@ -134,6 +134,10 @@ class MissingDotnetAndTable(Base):
         self.assertTrue(toolpins._version_key("10.0.0-rc.2") < toolpins._version_key("10.0.0-rc.10") < toolpins._version_key("10.0.0"))
         cat = json.loads((ROOT / "config" / "modlist-catalog.json").read_text(encoding="utf-8"))
         for key, sha in (("xedit", modops_xedit.PIN["exe_sha256"]), ("xlodgen", modops_xedit.PIN["exe_sha256"]), ("fasterngio", cat["grass_generator"]["exe_sha256"]), ("bodyslide", cat["build_pipeline"]["bodyslide"]["tool_sha256"])): self.assertIn(sha, toolpins.TOOL_PINS[key]["sha256"])
+        for tool, name in (("pgpatcher", "PGPatcher 2.4.0"), ("crashlogger", "Crash Logger 1.27.0")):  # entry names stay; only the pins move
+            src, e = toolpins.load_tool_registry()[tool]["source"], next(e for e in cat["entries"] if e["name"] == name)
+            self.assertEqual((src["repo"], src["tag"], src["asset"], src["sha256"]), (e["repo"], e["tag"], e["archive"], e["sha256"]))
+            self.assertEqual((f"https://github.com/{e['repo']}/releases/download/{e['tag']}/{e['archive']}", e["tag"].lstrip("v")), (e["url"], e["version"]))
 @unittest.skipUnless(LIVE_TOOLS.is_dir() and LIVE_MO2.is_dir(), "live ModOps-Tools not present")
 class LiveToolSet(unittest.TestCase):
     LIVE = {"pandora": LIVE_TOOLS / "pandora/v5.0.0-beta/Pandora Behaviour Engine+.exe", "loot": LIVE_TOOLS / "loot/loot_0.29.2-0-g0402143_0.29.2/LOOT.exe", "xedit": LIVE_TOOLS / "xEdit-4.1.5f/SSEEdit64.exe", "xlodgen": LIVE_TOOLS / "xlodgen/xLODGen.exe", "bsarch": LIVE_TOOLS / "xEdit-4.1.5f/BSArch64.exe", "texgen": LIVE_MO2 / "mods/DynDOLOD 3 Standalone Alpha-221.1/DynDOLOD/TexGenx64.exe", "dyndolod": LIVE_MO2 / "mods/DynDOLOD 3 Standalone Alpha-221.1/DynDOLOD/DynDOLODx64.exe", "pgpatcher": LIVE_MO2 / "mods/PGPatcher 2.4.0/PGPatcher/PGPatcher.exe", "easynpc": LIVE_MO2 / "tools/EasyNPC-0.9.6/EasyNPC.exe", "bodyslide": LIVE_MO2 / "mods/BodySlide and Outfit Studio 6.1.0/CalienteTools/BodySlide/BodySlide.exe", "7zip": Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "7-Zip/7z.exe"}

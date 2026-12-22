@@ -843,7 +843,7 @@ def _pex_notify_literals(data):
                     if dest.startswith("::temp"): temps[dest] = got
                     else: (used if dest.startswith("::") else held[dest]).update(got)  # ::x_var is a property: other scripts read it
                 else: (shown if op == 25 and args[0][1].casefold() == "debug" and args[1][1].casefold() in ("notification", "messagebox") else used).update(x for a in args for x in texts(a))
-    return tuple(sorted(x for x in shown - used if not _PEX_NAME.fullmatch(x)))  # shortcut: a single word may double as an identifier; list it in cht-pex-notifications.json once checked
+    return tuple(sorted(x for x in shown - used if not _PEX_NAME.fullmatch(re.sub(r"</?\w[^>]*(?:>|$)", "", x))))  # shortcut: a single word may double as an identifier; list it in cht-pex-notifications.json once checked
 def pex_literals(script, data): return frozenset((*pex_notification_literals_for(script), *_pex_notify_literals(data)))
 def _with_notifying_pex(found, mo2):
     """Drop scripts whose winner shows no literal text; the kept chains stay whole, so the fill always copies the real winner."""

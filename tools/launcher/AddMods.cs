@@ -193,7 +193,8 @@ namespace DragonBreak
                         var psi = new ProcessStartInfo(python[0], args.ToString());
                         psi.WorkingDirectory = root; psi.UseShellExecute = false;
                         psi.CreateNoWindow = true; psi.RedirectStandardOutput = true;
-                        psi.RedirectStandardError = true;
+                        psi.RedirectStandardError = true; psi.EnvironmentVariables["PYTHONIOENCODING"] = "utf-8";
+                        psi.StandardOutputEncoding = Encoding.UTF8; psi.StandardErrorEncoding = Encoding.UTF8;
                         using (Process proc = Process.Start(psi)) {
                             Task<string> stdout = proc.StandardOutput.ReadToEndAsync();
                             Task<string> stderr = proc.StandardError.ReadToEndAsync();

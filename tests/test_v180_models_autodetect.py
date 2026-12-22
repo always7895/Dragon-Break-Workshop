@@ -327,9 +327,6 @@ class DecisionLauncherTests(CliTemp):
         kw = dict(launcher_roots=roots, port_probe=lambda p: True, http_get=lambda u: health, starter=lambda cmd, to: calls.append(cmd))
         self.assertEqual({"ok": False, "reason": "AUTO_START_DISABLED"}, models.ensure_decision_server(env={"MODOPS_NO_MODEL_CONFIG": "1"}, **kw))
         self.assertEqual([], calls)
-        with mock.patch.object(models, "_HELD", {"test-gpu-stage"}):  # a held GPU does not block the CPU-only decision model
-            self.assertEqual("NOT_HEALTHY_AFTER_START", models.ensure_decision_server(env={}, **kw)["reason"])
-        self.assertEqual(1, len(calls))
         self.assertEqual("LAUNCHER_NOT_FOUND", models.ensure_decision_server(env={}, **{**kw, "launcher_roots": [self.root / "none"]})["reason"])
         self.assertEqual("NOT_HEALTHY_AFTER_START", models.ensure_decision_server(env={}, **kw)["reason"])
         self.assertEqual(["-File", str(roots[0] / "Start-Nemotron-Decision-CPU.ps1"), "-Port", "9931"], calls[0][-4:])
@@ -352,9 +349,6 @@ class ExecutorAutoStartTests(CliTemp):
         self.assertEqual({"ok": False, "reason": "UNKNOWN_EXECUTOR"}, models.ensure_executor_server("nemotron-decision", env={}, **kw))
         listing["data"] = []
         self.assertEqual({"ok": False, "reason": "AUTO_START_DISABLED"}, models.ensure_executor_server(env={"MODOPS_NO_MODEL_CONFIG": "1"}, **kw))
-        models._HELD.add("test-gpu-stage")
-        try: self.assertEqual({"ok": False, "reason": "AUTO_START_DISABLED"}, models.ensure_executor_server(env={}, **kw))
-        finally: models._HELD.discard("test-gpu-stage")
         self.assertEqual({"ok": False, "reason": "LAUNCHER_NOT_FOUND"}, models.ensure_executor_server(env={}, **{**kw, "launcher_roots": [self.root / "none"]}))
         self.assertEqual([], spawned)
         self.assertEqual({"ok": False, "reason": "NOT_HEALTHY_AFTER_START"}, models.ensure_executor_server(env={}, **kw))
@@ -389,6 +383,9 @@ class BasaltResumeTests(unittest.TestCase):
         env = mock.patch.dict(os.environ, {"MODOPS_HOST_LOCK": str(self.root / "host.lock")})
         env.start()
         self.addCleanup(env.stop)
+        live = mock.patch.object(hostlock, "skyrim_live", return_value=False)
+        self.live = live.start()
+        self.addCleanup(live.stop)
 
     def stop(self, listing, cpu=()):
         with mock.patch.object(self.h, "_tasklist_csv", return_value=listing), mock.patch.object(self.h, "_cpu_only_llm_pids", return_value=set(cpu)), mock.patch.object(self.h, "terminate_tree") as term:
@@ -404,6 +401,9 @@ class BasaltResumeTests(unittest.TestCase):
         calls, starter = [], lambda: calls.append(1) or {"ok": True, "started": True}
         for env in ({"MODOPS_AUTO_RESUME_BASALT": "0"}, {"MODOPS_NO_MODEL_CONFIG": "1"}):
             self.assertEqual({"ok": False, "reason": "RESUME_GATED"}, self.h.resume_llm_servers(env=env, starter=starter))
+        self.live.return_value = True  # PLAY detached: Skyrim keeps the VRAM and the marker waits
+        self.assertEqual({"ok": False, "reason": "RESUME_GATED"}, self.h.resume_llm_servers(env={}, starter=starter, force=True))
+        self.live.return_value = False
         self.assertTrue(marker.exists())
         self.assertEqual({"ok": True, "started": True}, self.h.resume_llm_servers(env={}, starter=starter))
         self.assertFalse(marker.exists())
@@ -419,18 +419,34 @@ class BasaltResumeTests(unittest.TestCase):
             self.assertEqual({"ok": True}, self.h.resume_llm_servers(env={}))
         self.assertEqual((("basalt",), {"env": {}}), (ensure.call_args.args, ensure.call_args.kwargs))
 
-    def test_gpu_lease_exit_resumes_only_live_game_holders_outside_unittest(self):
-        import secrets, sys
-        with mock.patch.object(self.h, "resume_llm_servers", side_effect=OSError("no launcher")) as resume:
-            for holder in ("worldqa_launch", "live_soak", "lod_gen"):
-                with self.h.GpuLease(self.root, holder, mutex_name="Local\\DBW_TEST_" + secrets.token_hex(8)): pass
-            self.assertEqual(0, resume.call_count)  # under unittest the hook never spawns anything
-            with mock.patch.dict(sys.modules):
-                del sys.modules["unittest"]
-                for holder in ("worldqa_launch", "live_soak", "lod_gen"):
-                    with self.h.GpuLease(self.root, holder, mutex_name="Local\\DBW_TEST_" + secrets.token_hex(8)): pass
-            self.assertEqual(2, resume.call_count)  # a failing resume never breaks the lease release
-        self.assertFalse((self.root / "modops" / "gpu_lease.lock").exists())
+    def test_every_lock_holder_resumes_a_pending_marker_outside_unittest(self):
+        import sys
+        with mock.patch.object(self.h, "resume_llm_servers", side_effect=OSError("no launcher")) as resume, mock.patch.dict(sys.modules):
+            for marked, unittest_loaded, want in ((True, True, 0), (True, False, 1), (False, False, 1)):
+                self.h.basalt_resume_path().write_text("{}", encoding="utf-8") if marked else self.h.basalt_resume_path().unlink()
+                if not unittest_loaded: sys.modules.pop("unittest", None)
+                with self.h.held("modops go"): pass  # a failing resume never breaks the release
+                self.assertEqual((want, False), (resume.call_count, (self.root / "host.lock").exists()))
+
+
+class SafePrimaryAndPresetTests(CliTemp):
+    settings = DiscoverAllTests.settings
+
+    def test_unsafe_builtins_are_refused_as_primary(self):
+        cfg = self.settings({})
+        before = cfg.read_bytes()
+        for bad in ("codex-cli", "dsh", "harness:codex"):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "UNSAFE_TOOLS"): models.set_primary_backend(cfg, backend=bad)
+        self.assertEqual(before, cfg.read_bytes())
+
+    def test_manual_preset_needs_a_listed_no_tools_flag(self):
+        cfg, exe = self.settings({}), self.put("bin", "opencode.exe")
+        before = cfg.read_bytes()
+        for text, code in ((b"--no-tools-x", 2), (b"  --no-tools  off", 0)):
+            with mock.patch.object(models, "_process", return_value={"status": "OK", "stdout": text, "stderr": b""}) as probe:
+                self.assertEqual(code, run_main(["models", "--add-harness", "opencode", "--executable", str(exe), "--config", str(cfg)])[0])
+            self.assertEqual([str(exe), "run", "--help"], probe.call_args.args[0])
+            self.assertEqual(code == 2, before == cfg.read_bytes())
 
 
 class MultiSystemOneTests(CliTemp):
@@ -572,6 +588,14 @@ class MultiSystemOneTests(CliTemp):
         self.assertEqual(1, len(tos))
         self.assertTrue(0 < tos[0][1] <= 21.0 and tos[0][1] != 75.0, tos)
 
+    def test_local_vision_call_gets_only_the_time_left(self):
+        import modops_vision as vision
+        (img := self.root / "shot.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"\0" * 120)
+        listing = {"backends": [{"name": n, "status": "AVAILABLE", "models": ["m"]} for n in ("openai-compatible:1234", "claude-cli")], "jobs": {"vision": ["openai-compatible:1234", "claude-cli"]}}
+        answer = {"ok": True, "answer": {"choice": "a", "confidence": 0.9, "reason": "r"}}
+        with mock.patch.object(vision, "_local_llm", return_value=answer) as call: vision.judge(img, "Q?", {"a": "A", "b": "B"}, "a", listing=listing, timeout=60)
+        self.assertLessEqual(call.call_args.kwargs["timeout"], vision.VERDICT_BUDGET - vision.LATER_RESERVE_S)
+
     def test_vision_auto_starts_only_an_installed_stopped_piccolo(self):
         import modops_vision as vision
         (img := self.root / "shot.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"\0" * 120)
@@ -581,7 +605,7 @@ class MultiSystemOneTests(CliTemp):
             vision.reset_tripped_backends()
             listing = {"backends": [{"name": "piccolo-vl", "status": "UNAVAILABLE", "reason": reason}], "jobs": {"vision": ["piccolo-vl"]}}
             with self.subTest(reason=reason, found=found, env=env), mock.patch.dict(os.environ, {"MODOPS_NO_MODEL_CONFIG": env}), \
-                    mock.patch.object(models, "_HELD", False), mock.patch.object(models, "discover_launchers", return_value=found), mock.patch.object(models, "systemone_client") as client:
+                    mock.patch.object(models, "discover_launchers", return_value=found), mock.patch.object(models, "systemone_client") as client:
                 client.return_value.state.return_value = "down"
                 runs = [vision.judge(img, "Q?", {"a": "A", "b": "B"}, "a", listing=listing)["attempts"] for _ in range(2)]
                 self.assertEqual([True] * starts, [c.kwargs["auto_start"] for c in client.call_args_list])  # a failed start is not repeated

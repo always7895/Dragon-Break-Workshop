@@ -783,17 +783,17 @@ def resolve_preferred_source(entry, *, mirrors=None, github_fn=None, prefer_non_
     if not (re.fullmatch(r"sha256:[0-9a-fA-F]{64}", dig) and dl.casefold().startswith(rel_dl) and _auto(dl)):
         return pin_fb if pin_fb and (not tag or tag == pin_fb["tag"]) else {**fb, "repo": repo, "tag": tag, "archive": name, "reason": "UNPINNED_RELEASE_ASSET"}
     return {**keep, "source_policy": PREFERRED, "kind": "github", "platform": "github", "repo": repo, "tag": tag, "archive": name, "url": dl, "sha256": dig[7:].lower()}
-def check_mirror_updates(entries, *, mirrors=None, github_fn=None, http_json=None):
-    """run_update observations for entries whose mirror has a newer SHA-256-pinned release, with zero Nexus calls."""
-    import modops
+def check_mirror_updates(entries, *, mirrors=None, github_fn=None, http_json=None, ctx=None):
+    """run_update observations: mirrors with a newer SHA-256-pinned release, without Nexus calls."""
+    import modops, modops_nexus_api as nx
     mirrors, out = load_direct_mirrors() if mirrors is None else mirrors, []
-    for e in entries:
-        if not (isinstance(e, dict) and e.get("kind") in ("nexus", "direct")
-                and (_mirror_for(e, mirrors) or e.get("platform") == "huggingface")): continue
-        inst = str(e.get("version") or e.get("file_version") or "")
-        pref = resolve_preferred_source(e, mirrors=mirrors, github_fn=github_fn, http_json=http_json, prefer_fresh=True)
-        hf = pref.get("platform") == "huggingface"  # an HF tag is the head commit: any other commit is newer
-        if _pin_ok(pref) and (pref["tag"] != inst if hf else modops.version_newer(pref["tag"], inst)):  # never a downgrade
+    rows = [e for e in entries if isinstance(e, dict) and e.get("kind") in ("nexus", "direct")
+        and (_mirror_for(e, mirrors) or e.get("platform") == "huggingface")]
+    look = lambda e: resolve_preferred_source(e, mirrors=mirrors, github_fn=github_fn, http_json=http_json, prefer_fresh=True)
+    for e, f in zip(rows, nx.pooled(look, rows, ctx and nx.update_cache(ctx))):
+        inst, pref = str(e.get("version") or e.get("file_version") or ""), f.result()
+        hf = pref.get("platform") == "huggingface"  # an HF tag is the head commit
+        if _pin_ok(pref) and (pref["tag"] != inst if hf else modops.version_newer(pref["tag"], inst)):  # no downgrade
             out.append({"name": e.get("name"), "source": pref["kind"], "installed": inst, "available": pref["tag"],
                         "tag": pref["tag"], "mirror": pref, "entry": e})
     return out

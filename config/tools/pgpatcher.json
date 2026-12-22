@@ -6,8 +6,8 @@
   "mode": "mo2_cli",
   "pin": {
     "label": "PGPatcher",
-    "version": "2.4.0",
-    "source": "https://github.com/hakasapl/PGPatcher/releases/tag/2.4.0 (PGPatcher-2.4.0.zip, catalogue SHA-256 2c3141961e5c7d28367649185a5f48aa9d253f44caff3f9d769c4cd8a1956a58); 2.6.0 is also accepted",
+    "version": "2.6.0",
+    "source": "https://github.com/hakasapl/PGPatcher/releases/tag/2.6.0 (PGPatcher-2.6.0.zip, catalogue SHA-256 8a9d964db4b2358adb4506e51367d71c9ab760aede6a37f64aab20cdbaea8ed3); 2.4.0 is also accepted",
     "env": "MODOPS_PGPATCHER_EXE",
     "sha256": {
       "d4f48ea66c1b278d152690ff1c2a0ebc22d8f44d686f3dafd686a2d3fead4fdc": "PGPatcher.exe 2.4.0",
