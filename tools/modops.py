@@ -2543,7 +2543,9 @@ def go_ap_cycle(ctx, *, cycle=None, spec=None):
     def do_close(_pid):
         stop_owned_skyrim(set())
         live_pid[0] = None
-        drain_mo2()
+        if "skyrimse.exe" in drain_mo2():
+            stop_owned_skyrim(set())
+            drain_mo2()
     def cleanup_stack():
         need = live_pid[0] is not None or launched[0] or active_mo2[0] is not None
         if live_pid[0] is not None:

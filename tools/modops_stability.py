@@ -1645,11 +1645,25 @@ def await_helpers_exit(names=("FasterNGIO.exe",), *, timeout_s=20.0, runner=None
         if clock() >= deadline: raise ValueError("offline helper still running before the verify launch: " + ", ".join(map(str, sorted(alive))))
         sleep(0.5)
     return True
+def _win_terminate_pid(pid):
+    kernel = _windows_process_api()
+    if not (h := kernel.OpenProcess(0x00100001, False, pid)): return False
+    try:
+        if kernel.WaitForSingleObject(h, 0) == 0x102: kernel.TerminateProcess(h, 1)
+        return kernel.WaitForSingleObject(h, 15000) == 0
+    finally: kernel.CloseHandle(h)
 def stop_owned_skyrim(started_after, *, runner=None, windows=None):
     """Stop only PIDs absent before the automation started."""
     if not ((os.name == "nt") if windows is None else windows): return []
-    runner = runner or subprocess.run
-    return [pid for pid in sorted(skyrim_pids(runner=runner, windows=True) - set(started_after)) if pid > 0 and terminate_tree(pid, runner=runner, text=True, timeout=20).returncode == 0]
+    live = runner is None and windows is None
+    pids = sorted((skyrim_pids() if live else skyrim_pids(runner=runner, windows=True)) - set(started_after))
+    run, out = runner or subprocess.run, []
+    for pid in pids:
+        if pid <= 0: continue
+        ok = terminate_tree(pid, runner=run, text=True, timeout=20).returncode == 0
+        if live and (not ok or pid in skyrim_pids()): ok = _win_terminate_pid(pid) or ok
+        if ok: out.append(pid)
+    return out
 def _skyrim_dialog_match():
     if os.name != "nt": return None, None
     pids, found = set(skyrim_pids()), []
