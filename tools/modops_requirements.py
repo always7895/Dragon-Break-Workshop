@@ -2,7 +2,7 @@
 import copy, datetime as dt, fnmatch, http.client, json, os, re, shutil, time, urllib.error
 from pathlib import Path
 import modops, modops_add as add
-from modops_shared import hash_file, read_json_or
+from modops_shared import hash_file, read_json_or, read_modlist_lines, write_json
 from modops_size import SMOKE, selected_entry, selected_size
 from modops_sources import NexusGithubAdapter, RequirementsSchemaError, requirement_modid
 SCHEMA, CACHE_SCHEMA = "modops.requirements.v1", "modops.requirements-cache.v2"
@@ -12,6 +12,7 @@ _NEXUS_ALIASES = {266: ("Unofficial Skyrim Special Edition Patch - USSEP",), 120
 _KNOWN_ALTERNATIVES = ({"modids": [33746, 92109], "mod_names": ["Dynamic Animation Replacer", "Open Animation Replacer"]}, {"modids": [3038, 60033], "mod_names": ["FNIS SE", "Fores New Idles in Skyrim SE - FNIS SE", "Nemesis Unlimited Behavior Engine", "Nemesis", "Pandora Behaviour Engine"]}, {"modids": [32444], "mod_names": ["Address Library for SKSE Plugins", "Address Library for SKSE Plugins VR", "VR Address Library"]},)
 _GEN_PREFIXES = ("pgpatcher output", "dyndolod output", "easynpc output", "bodyslide output", "nemesis output", "pandora output")
 _VR_LE_RE = re.compile(r"\b(?:sksevr|skyrim\s+vr|vr[- ]only|vr\s+edition|legendary\s+edition|skyrim\s+le|oldrim|le[- ]only|vr)\b", re.I)
+INSTALLED_REGISTRY, REGISTRY_SCHEMA, _OVERLAYS = "modops-installed-registry.json", "modops.installed-registry.v1", ("Translation", "Generated")
 def _is_real_dir(p): return p.is_dir() and not p.is_symlink() and not getattr(p, "is_junction", lambda: False)()
 def _time(value=None):
     if value is None: return dt.datetime.now(dt.timezone.utc)
@@ -652,3 +653,47 @@ def deactivate_waiting_parents(ctx, entries, *, dry_run=False, pending_providers
     if changed: print("[requirements] deactivated absent-provider chain: " + ", ".join(by_name[k]["name"] for k in sorted(affected)))
     return [by_name[k]["name"] for k in sorted(affected)]
 def print_summary(report): return "[requirements] satisfied {satisfied}, auto-added {auto_added} (waiting for download {waiting_for_download}), blocked {blocked}".format(**report["summary"])
+def _file_names(values): return sorted({str(v).replace("\\", "/").rsplit("/", 1)[-1].casefold() for v in values or ()})
+def _repo_key(url):
+    return (m := re.fullmatch(r"(?:(?:https?://)?(?:www\.)?github\.com/)?([\w-]+/[\w.-]+?)(?:\.git)?(?:[/?#].*)?", str(url or "").strip(), re.I)) and m.group(1).casefold()
+def match_installed_mod(registry, *, modid=None, repo=None, plugins=(), dlls=(), sha256=None, name=None, **_other_fields):
+    """Best row by modid, repo, SHA-256, shared plugins/DLLs, then name; the last two never override a conflicting modid or repo."""
+    key, want = lambda v: str(v or "").casefold(), {"plugins": set(_file_names(plugins)), "dlls": set(_file_names(dlls))}
+    mid, rp, sha, nm = key(modid), _repo_key(repo), key(sha256), key(name)
+    same = lambda r, k, v: bool(v) and key(r.get(k)) == v
+    clash = lambda r: any(v and r.get(k) and not same(r, k, v) for k, v in (("modid", mid), ("repo", rp)))
+    # at least half of the joint set: a merged overlay repeating one plugin is another mod
+    alike = lambda r: r.get("category") not in _OVERLAYS and any(2 * len(w & (h := set(r.get(k, ())))) >= len(w | h) > 0 for k, w in want.items())
+    for hit in (lambda r: same(r, "modid", mid), lambda r: same(r, "repo", rp), lambda r: same(r, "archive_sha256", sha),
+                lambda r: not clash(r) and alike(r), lambda r: not clash(r) and same(r, "folder", nm)):
+        if rows := [r for r in registry.get("mods", ()) if hit(r)]:
+            return max(rows, key=lambda r: (sum(len(w & set(r.get(k, ()))) for k, w in want.items()), same(r, "folder", nm), r.get("enabled") is True))
+def build_installed_registry(mo2_dir, profile_dir, entries=(), *, write=True):
+    """Identity of every real mod folder: its own files first, its catalogue entry second."""
+    from modops_sort import entry_category
+    root, key, mods = Path(mo2_dir) / "mods", lambda v: str(v).casefold(), []
+    on = {key(ln[1:].strip()): ln[0] == "+" for ln in read_modlist_lines(profile_dir)}
+    dirs = {key(d.name): d for d in (sorted(root.iterdir()) if root.is_dir() else ()) if _is_real_dir(d) and not key(d.name).endswith("_separator")}
+    named = {key(e["name"]): e for e in entries if isinstance(e, dict) and e.get("name")}
+    lost = {"mods": [{**e, "folder": e["name"], "repo": _repo_key(e.get("repo") or e.get("url")), "archive_sha256": e.get("sha256"),
+                      **{k: _file_names(e.get(k)) for k in ("plugins", "dlls")}} for n, e in named.items() if n not in dirs]}
+    for n, d in dirs.items():
+        ini = q.read_text(encoding="utf-8-sig", errors="replace") if (q := d / "meta.ini").is_file() and not q.is_symlink() else ""
+        meta = {k.lower(): v.strip(' \t"') for k, v in re.findall(r"^(?:1\\)?(\w+)[ \t]*=(.*)$", ini, re.M)[::-1]}
+        rec = next((r for f in (".modops-install.json", ".modops-receipt.json") if isinstance(r := read_json_or(d / f), dict)), {})
+        files = lambda p, *ext: _file_names(q.name for q in p.iterdir() if q.suffix.casefold() in ext and q.is_file())
+        row = {"plugins": files(d, ".esp", ".esm", ".esl"), "dlls": files(s, ".dll") if _is_real_dir(d / "SKSE") and _is_real_dir(s := d / "SKSE" / "Plugins") else []}
+        first = lambda k, *src: next((v for s in src if (v := s.get(k)) and str(v) not in ("0", "-1")), None)
+        ids = {"modid": first("modid", meta, rec), "repo": first("url", meta) or first("repo", rec), "sha256": rec.get("archive_sha256") or rec.get("sha256")}
+        seen = row if entry_category({"name": d.name}) not in _OVERLAYS else {}  # an overlay repeats its parent's plugin names
+        e = named.get(n) or named.get(key((match_installed_mod(lost, **ids, **seen, name=rec.get("name")) or {}).get("folder")), {})
+        row |= {k: first(k, meta, rec, e) for k in ("modid", "fileid", "version", "url")} | {"folder": d.name, "catalogue_name": e.get("name")}
+        row |= {k: int(row[k]) if str(row[k]).isdecimal() else None for k in ("modid", "fileid")}
+        mods.append({**row, "repo": next(filter(None, map(_repo_key, (ids["repo"], e.get("repo"), row["url"]))), None), "archive_sha256": (sha := ids["sha256"] or e.get("sha256")),
+                     "archive_md5": rec.get("archive_md5") or (e.get("md5") if sha == e.get("sha256") else None),
+                     "category": e.get("category") or entry_category({"name": d.name, "kind": e.get("kind")}), "enabled": on.get(n, False) if on else None})
+    if write: write_json(Path(profile_dir) / INSTALLED_REGISTRY, {"schema": REGISTRY_SCHEMA, "mods": mods})
+    return {"schema": REGISTRY_SCHEMA, "mods": mods}
+def load_installed_registry(profile_dir):
+    val = read_json_or(Path(profile_dir) / INSTALLED_REGISTRY)
+    return val if isinstance(val, dict) and val.get("schema") == REGISTRY_SCHEMA else {"schema": REGISTRY_SCHEMA, "mods": []}

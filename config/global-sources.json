@@ -45,7 +45,6 @@
     {"name": "Dialogue More NPC Info", "kind": "github", "platform": "github", "repo": "mlthelama/DialogueMoreNPCInfo", "category": "2 UI, HUD, QoL", "plugins": []},
     {"name": "Floating Damage NG", "kind": "github", "platform": "github", "repo": "alandtse/FloatingDamageNG", "category": "2 UI, HUD, QoL", "plugins": []},
     {"name": "Quest Tracker NG", "kind": "github", "platform": "github", "repo": "wtarking-cell/QuestTrackerNG", "category": "2 UI, HUD, QoL", "plugins": []},
-    {"name": "Whereabouts NPC Tracker", "kind": "github", "platform": "github", "repo": "Soulslyly/Whereabouts", "asset_regex": "Whereabouts-[\\d.]+-Main\\.zip", "category": "2 UI, HUD, QoL", "plugins": []},
     {"name": "Inventory Renamer SKSE", "kind": "github", "platform": "github", "repo": "Raimundo30/Skyrim-InventoryRenamer", "category": "2 UI, HUD, QoL", "plugins": []},
     {"name": "Loading Flow", "kind": "github", "platform": "github", "repo": "RandyLuaW/LoadingFlow", "category": "2 UI, HUD, QoL", "plugins": []},
     {"name": "Menus Lag Fix", "kind": "github", "platform": "github", "repo": "Saigofu/Menus-Lag-Fix", "category": "1 Fixes, engine and SKSE frameworks", "plugins": []},

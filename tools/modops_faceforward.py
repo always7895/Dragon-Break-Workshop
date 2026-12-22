@@ -1,15 +1,17 @@
 """Face Forward: a small generated override that repairs NPC faces whose head parts no longer exist."""
 import hashlib, json, os, shutil, struct
 from pathlib import Path
-import modops_easynpc_check as chk
+import modops_conflict_patch as cp, modops_easynpc_check as chk
 from modops_conflicts import COMPRESSED, decompress_record, iter_records, iter_subrecords, pack_grup, pack_record, pack_subrecord, read_tes4, stat_sha256
-from modops_decision_engine import read_record
+from modops_decision_engine import compact_masters, read_record
 from modops_shared import read_json_or, sha256_bytes, write_json
 MOD, PLUGIN, SCHEMA, RECEIPT, STATE = "ModOps - Face Forward", "ModOps - Face Forward.esp", "modops.face-forward-receipt.v1", ".modops-generate.json", "modops-face-forward.json"
 FACE_TAGS, HEAD_GROUP = frozenset(chk.FACE_SUBS), (b"PNAM", b"HCLF")
 SKIN_GROUP = (b"FTST", b"QNAM", b"NAM9", b"NAMA", b"TINI", b"TINC", b"TINV", b"TIAS", b"TIND")
 SKIN_ANCHORS = frozenset((b"ZNAM", b"GNAM", b"NAM5", b"NAM6", b"NAM7", b"NAM8", b"CSDT", b"CSCR", b"DOFT", b"SOFT", b"DPLT", b"CRIF"))
 FILL_PREFIX, PATCH_PREFIX = "modops - cht fill", "modops - conflict patch"
+# NPC_ subrecords the conflict patch does not lay out: size (None = any) and FormID offsets.
+EXTRA_LAYOUT = {"ATKD": (44, (8, 28)), "ATKE": (None, ()), "CSDT": (4, ()), "CSDI": (4, (0,)), "CSDC": (1, ())}
 def _sha(path, cache=None): return stat_sha256(path, cache)
 def _sub(tag, payload): return pack_subrecord(tag, payload)
 def _header(path):
@@ -31,7 +33,28 @@ def _raw_npcs(path, keys):
     return found
 def _load_order(ctx_like):
     (mods), (names) = ([m for m in ctx_like["mods_lowest_first"] if m.casefold() != MOD.casefold()]), ([n for n in (ctx_like.get("plugin_names") or ()) if n.casefold() != PLUGIN.casefold()])
-    return chk.FaceModel(ctx_like["mods_dir"], mods, ctx_like.get("game_data"), names or None, wanted=None, implicit=ctx_like.get("implicit_plugins"))
+    model = chk.FaceModel(ctx_like["mods_dir"], mods, ctx_like.get("game_data"), names or None, wanted=None, implicit=ctx_like.get("implicit_plugins"))
+    model.roots = [Path(ctx_like["mods_dir"]) / m for m in reversed(mods)]
+    return model
+def _strings(model, win):
+    """None: inline text; False: localized without loose tables; else the resolver of the highest-priority mod's tables."""
+    if not _localized(path := Path(model.plugins[win])): return None
+    root = next((d for d in (*model.roots, path.parent) if cp.string_files(d / path.name)), None)
+    return cp.StringTables(root / path.name).resolve if root else False
+def _raw_by_plugin(model, pairs):
+    wanted = {}
+    for plugin, key in pairs: wanted.setdefault(plugin, set()).add(key)
+    return {plugin: _raw_npcs(model.plugins[plugin], keys) for plugin, keys in wanted.items()}
+def _decode(model, names, subs, strings=None):
+    owner = lambda k: "NPC_" if k and any((k[0], f"{k[1]:08x}") in rows for rows in model.records.values()) else None
+    out = []
+    for raw_tag, payload in subs:
+        tag = raw_tag.decode("latin-1")
+        if (extra := EXTRA_LAYOUT.get(tag)) is None: parts = cp.decode_sub("ACTI" if tag in cp._DEST else "NPC_", tag, payload, names[:-1], names[-1], owner, strings)
+        elif extra[0] not in (None, len(payload)): raise cp.Skip(f"LAYOUT_SIZE NPC_.{tag}")
+        else: parts = cp._split(payload, extra[1], names[:-1], names[-1], 0)
+        out.append((raw_tag, parts))
+    return out
 def detect(model):
     flagged = []
     for key in sorted({k for rows in model.records.values() for k in rows}):
@@ -43,66 +66,76 @@ def detect(model):
         elif usable and status == "mismatch" and plugin != win and geom[0] != "game": flagged.append((key, win, plugin, row))  # a later plugin clobbered the FaceGen face
     return flagged
 def build(model, flagged):
-    by_winner, by_source = {}, {}
-    for key, win, source, _ in flagged:
-        if source:
-            (by_winner.setdefault(win, set()).add(key), by_source.setdefault(source, set()).add(key))
-    (raw := ({w: _raw_npcs(model.plugins[w], ks) for w, ks in by_winner.items()}), src_raw := ({s: _raw_npcs(model.plugins[s], ks) for s, ks in by_source.items()}), lists := ({w: next(iter(r.values()))[2] for w, r in raw.items() if r}))
-    skipped, base, kept_winners = [], max(lists.values(), key=len) if lists else [], {}
-    for win, names in lists.items():
-        if _localized(model.plugins[win]): skipped.extend((k, "LOCALIZED_WINNER") for k in by_winner[win])
-        elif [n.casefold() for n in base[:len(names)]] == [n.casefold() for n in names]: kept_winners[win] = raw[win]
-        else: skipped.extend((k, "MASTER_LISTS_DIFFER") for k in by_winner[win])
-    masters, index = list(base), {n.casefold(): i for i, n in enumerate(base)}
-    def master_index(name, source_names):
-        if (folded := name.casefold()) not in index:
-            ((lambda __modops_v_64: (index).__setitem__(folded, __modops_v_64))(len(masters)), masters.append(next((n for n in source_names if n.casefold() == folded), name)))
-        return index[folded]
+    rows = [(key, win, source) for key, win, source, _ in flagged if source]
+    raw, src_raw = _raw_by_plugin(model, [(w, k) for k, w, _ in rows]), _raw_by_plugin(model, [(s, k) for k, _, s in rows])
+    strings, skipped, plans, used, rank, display = {w: _strings(model, w) for w in raw}, [], [], set(), {}, {}
+    for key, win, source in rows:
+        if key not in raw[win]: continue
+        (header, subs, names), (_, s_subs, s_names), opaque = raw[win][key], src_raw[source][key], None
+        folded = [n.casefold() for n in names]
+        try:
+            if strings[win] is False: raise cp.Skip("LOCALIZED_WINNER")
+            face = _decode(model, s_names, [(t, p) for t, p in s_subs if t in FACE_TAGS])
+            try: body = _decode(model, names, [(t, p) for t, p in subs if t not in FACE_TAGS], strings[win])
+            except cp.Skip as exc:
+                if strings[win]: raise
+                body, opaque = [(t, [p]) for t, p in subs if t not in FACE_TAGS], exc.reason  # raw bytes: usable only while the winner's master indices stay put
+            needs = cp.origins_of(face + body) | {win, key[0]} | set(folded if opaque else ())
+            if len(used | needs) > cp.MAX_MASTERS: raise cp.Skip(f"MORE_THAN_{cp.MAX_MASTERS}_MASTERS")
+        except cp.Skip as exc:
+            skipped.append((key, exc.reason))
+            continue
+        used |= needs
+        for source_names in (names, s_names):
+            last = -1
+            for name in source_names:
+                last = model.position.get(low := name.casefold(), last)
+                (rank.setdefault(low, last), display.setdefault(low, name))
+        spot = next((i for i, (t, _) in enumerate(subs) if t in FACE_TAGS), len(body))
+        plans.append((key, win, source, header, body, face, spot, folded, opaque))
+    for full in sorted({tuple(plan[7]) for plan in plans}, key=lambda names: (-len(names), names)):
+        if len(used | set(full)) <= cp.MAX_MASTERS: used |= set(full)
+    masters, fid = compact_masters(used, {n: i for i, n in enumerate(sorted(rank, key=rank.get))})
     records, kept = b"", []
-    for key, win, source, _ in flagged:
-        if not source or win not in kept_winners or key not in kept_winners[win]: continue
-        header, subs, _ = kept_winners[win][key]
-        _, s_subs, s_names = src_raw[source][key]
+    for key, win, source, header, out, face, spot, folded, opaque in plans:
+        if opaque and (masters[:len(folded)] != folded or (opaque.startswith("FORMID_") and len(masters) > len(folded))):
+            skipped.append((key, opaque))
+            continue
         head_part, skin = [], []
-        for tag, payload in s_subs:
-            if tag not in FACE_TAGS: continue
-            if tag in chk.FORMID_FACE_SUBS and len(payload) == 4:
-                (ref := (struct.unpack("<I", payload)[0]), payload := (struct.pack("<I", (master_index(s_names[min(ref >> 24, len(s_names) - 1)], s_names) << 24) | (ref & 0xFFFFFF))))
-            (head_part if tag in HEAD_GROUP else skin).append((tag, payload))
+        for tag, parts in face: (head_part if tag in HEAD_GROUP else skin).append((tag, parts))
         skin.sort(key=lambda r: SKIN_GROUP.index(r[0]) if r[0] in SKIN_GROUP[:4] else 4)
-        out, spot = [], None
-        for tag, payload in subs:
-            if tag in FACE_TAGS:
-                if spot is None: spot = len(out)
-                continue
-            out.append((tag, payload))
-        spot = len(out) if spot is None else spot
         out[spot:spot] = head_part
         anchors = [i for i, (tag, _) in enumerate(out) if tag in SKIN_ANCHORS and i >= spot]
         place = (anchors[-1] + 1) if anchors else spot + len(head_part)
         out[place:place] = skin
-        records += pack_record(header, b"".join(_sub(t, p) for t, p in out))
+        records += pack_record(header, b"".join(_sub(t, cp.encode_parts(p, fid)) for t, p in out), fid((key[0], int(key[1], 16))))
         kept.append((key, win, source))
     head = _sub(b"HEDR", struct.pack("<fII", 1.7, len(kept), 0x800)) + _sub(b"CNAM", b"ModOps\0")
-    for name in masters: head += _sub(b"MAST", name.encode("latin-1") + b"\0") + _sub(b"DATA", b"\0" * 8)
+    for name in masters: head += _sub(b"MAST", display[name].encode("cp1252") + b"\0") + _sub(b"DATA", b"\0" * 8)
     tes4 = b"TES4" + struct.pack("<IIIIHH", len(head), 0x200, 0, 0, 44, 0) + head
     return (tes4 + pack_grup(b"NPC_", records) if kept else b""), kept, skipped
 def validate(path, model, kept, flagged_rows):
     problems, rows = [], chk.npc_records(path)
-    for key, win, _src in kept:
+    winners, donors, built = _raw_by_plugin(model, [(w, k) for k, w, _ in kept]), _raw_by_plugin(model, [(s, k) for k, _, s in kept]), _raw_npcs(path, {k for k, _, _ in kept})
+    strings, split = {w: _strings(model, w) for w in winners}, lambda subs, face: [(t, p) for t, p in subs if (t in FACE_TAGS) == face]
+    for key, win, source in kept:
         if (row := rows.get(key)) is None:
             problems.append(f"MISSING_RECORD {key[0]}:{key[1]}")
             continue
         for tag, payload in row["face"]:
             if tag == b"PNAM" and not model.tables.exists(payload.decode("latin-1")): problems.append(f"DANGLING_PNAM {key[0]}:{key[1]}")
-        orig, mine = _raw_npcs(model.plugins[win], {key})[key][1], _raw_npcs(path, {key})[key][1]
-        if [(t, p) for t, p in orig if t not in FACE_TAGS] != [(t, p) for t, p in mine if t not in FACE_TAGS]: problems.append(f"NON_FACE_CHANGED {key[0]}:{key[1]}")
+        (_, orig, o_names), (_, donor, d_names), (_, mine, m_names) = winners[win][key], donors[source][key], built[key]
+        order = lambda subs: sorted(subs, key=lambda r: r[0])  # stable: the forwarded face is regrouped by tag
+        if order(_decode(model, d_names, split(donor, True))) != order(_decode(model, m_names, split(mine, True))): problems.append(f"FACE_CHANGED {key[0]}:{key[1]}")
+        try: same = _decode(model, o_names, split(orig, False), strings[win]) == _decode(model, m_names, split(mine, False))
+        except cp.Skip: same = split(orig, False) == split(mine, False) and [n.casefold() for n in m_names[:len(o_names)]] == [n.casefold() for n in o_names]
+        if not same: problems.append(f"NON_FACE_CHANGED {key[0]}:{key[1]}")
     return problems
 def fingerprint(ctx_like, mods_dir, inputs=(), cache=None):
     cache, names = ({} if cache is None else cache), list(ctx_like.get("plugin_names") or ())
     if (fills := [i for i, n in enumerate(names) if n.casefold().startswith(FILL_PREFIX)]): names = names[:fills[-1] + 1] + [n for n in names[fills[-1] + 1:] if n.casefold().startswith(PATCH_PREFIX)]
     names = [n for n in names if n.casefold() != PLUGIN.casefold()]
-    kept, rows, paths = {n.casefold() for n in names}, [names], {}
+    kept, rows, paths = {n.casefold() for n in names}, ["remap-2", names], {}
     for mod in ctx_like["mods_lowest_first"]:
         if mod.casefold() == MOD.casefold(): continue
         folder = Path(mods_dir) / mod
@@ -116,6 +149,7 @@ def fingerprint(ctx_like, mods_dir, inputs=(), cache=None):
         if owns:
             for e in entries:
                 if e.is_file() and e.name.lower().endswith(".bsa"): rows.append([mod, e.name, (st := e.stat()).st_size, st.st_mtime_ns])
+        if any(e.name.casefold() == "strings" for e in entries): rows += [[mod, t.name, stat_sha256(t, cache)] for n in sorted(inputs) for t in cp.string_files(folder / n)]
         try: rows.append([mod, "facegeom", (folder / "meshes" / "actors" / "character" / "facegendata" / "facegeom").stat().st_mtime_ns])
         except OSError: pass
     if (game := ctx_like.get("game_data")) and Path(game).is_dir():

@@ -380,7 +380,7 @@ def _find_config(ctx, relative):
 def _display_device_struct():
     return type("DisplayDevice", (ctypes.Structure,), {"_fields_": [("cb", DWORD), ("name", W.WCHAR * 32), ("description", W.WCHAR * 128), ("flags", DWORD), ("device_id", W.WCHAR * 128), ("device_key", W.WCHAR * 128)]})
 def _memory_status_struct():
-    return type("MemoryStatus", (ctypes.Structure,), {"_fields_": [("length", DWORD), ("load", DWORD), ("total_phys", ctypes.c_uint64), ("avail_phys", ctypes.c_uint64), ("total_page", ctypes.c_uint64), ("avail_page", ctypes.c_uint64), ("total_virtual", ctypes.c_uint64), ("avail_virtual", ctypes.c_uint64), ("avail_extended", ctypes.c_uint64)]})
+    return type("MemoryStatus", (ctypes.Structure,), {"_fields_": [("length", DWORD), ("load", DWORD), ("total_phys", ctypes.c_uint64), ("avail_phys", ctypes.c_uint64), ("rest", ctypes.c_uint64 * 5)]})
 def _primary_display_device():
     DisplayDevice, user32, index = _display_device_struct(), ctypes.windll.user32, 0
     while True:
@@ -390,25 +390,28 @@ def _primary_display_device():
         if dev.flags & 4: return dev
         index += 1
 def _tune_hardware():
-    facts = {"width": None, "height": None, "refresh_hz": None, "vrr": None, "gpu": None, "vram_mib": None}
+    facts = dict.fromkeys(("width", "height", "refresh_hz", "vrr", "gpu", "vram_mib"))
     if os.name != "nt": return facts
-    DevMode = type("DevMode", (ctypes.Structure,), {"_fields_": [("device", W.WCHAR * 32), ("spec", W.WORD), ("driver", W.WORD), ("size", W.WORD), ("extra", W.WORD), ("fields", DWORD), ("union", ctypes.c_byte * 16), ("color", W.SHORT), ("duplex", W.SHORT), ("yres", W.SHORT), ("tt", W.SHORT), ("collate", W.SHORT), ("form", W.WCHAR * 32), ("logpixels", W.WORD), ("bpp", DWORD), ("width", DWORD), ("height", DWORD), ("flags", DWORD), ("frequency", DWORD), ("icm", DWORD), ("intent", DWORD), ("media", DWORD), ("dither", DWORD), ("reserved1", DWORD), ("reserved2", DWORD), ("panwidth", DWORD), ("panheight", DWORD)]})
+    DevMode = type("DevMode", (ctypes.Structure,), {"_fields_": [("device", W.WCHAR * 32), ("spec", W.WORD * 2), ("size", W.WORD), ("extra", W.WORD), ("fields", DWORD * 5), ("print", W.SHORT * 5), ("form", W.WCHAR * 32), ("logpixels", W.WORD), ("bpp", DWORD), ("width", DWORD), ("height", DWORD), ("flags", DWORD), ("frequency", DWORD), ("tail", DWORD * 8)]})
     try:
-        if (dev := _primary_display_device()) is not None:
+        if dev := _primary_display_device():
             mode = DevMode()
             mode.size = ctypes.sizeof(mode)
-            if ctypes.windll.user32.EnumDisplaySettingsW(dev.name, -1, ctypes.byref(mode)): facts.update(width=int(mode.width), height=int(mode.height), refresh_hz=int(mode.frequency), gpu=dev.description)
+            if ctypes.windll.user32.EnumDisplaySettingsW(dev.name, -1, ctypes.byref(mode)): facts.update(width=mode.width, height=mode.height, refresh_hz=mode.frequency, gpu=dev.description)
     except (AttributeError, OSError): pass
-    for row in _nvsmi_lines("name,memory.total") if facts["gpu"] else ():
+    if gpu := _try(lambda: _hw.select_primary_gpu(_hw.probe_dxgi_adapters())):  # hybrid: dGPU, not display iGPU
+        facts.update(gpu=gpu["description"], vram_mib=gpu["vram_bytes"] >> 20)
+    for row in _nvsmi_lines("name,memory.total") if facts["gpu"] and not gpu else ():
         name, _, memory = row.rpartition(",")
         if name.strip().casefold() == facts["gpu"].strip().casefold():
-            if (v := _try(lambda: int(memory.strip()), None, ValueError)) is not None: facts["vram_mib"] = v
+            if (v := _try(lambda: int(memory), None, ValueError)) is not None: facts["vram_mib"] = v
             break
     return facts
 def planning_hardware(ctx):
     """Hardware capacity; unavailable facts stay unknown."""
-    facts = dict.fromkeys(("cpu_name", "cpu_cores", "ram_bytes", "gpu_name", "vram_bytes", "display_width", "display_height", "refresh_hz", "mo2_free_bytes"))
-    _try(lambda: facts.update({k: v for k, v in zip(("gpu_name", "display_width", "display_height", "refresh_hz"), (_tune_hardware().get(x) for x in ("gpu", "width", "height", "refresh_hz")))}), None, (AttributeError, OSError, ValueError))
+    facts = dict.fromkeys(("cpu_name", "cpu_cores", "ram_bytes"))
+    hw = _try(_tune_hardware, {}, (AttributeError, OSError, ValueError))
+    facts.update(zip(("gpu_name", "display_width", "display_height", "refresh_hz"), map(hw.get, ("gpu", "width", "height", "refresh_hz"))), vram_bytes=(hw.get("vram_mib") or 0) << 20 or None)
     facts["mo2_free_bytes"] = _try(lambda: shutil.disk_usage(ctx.mo2).free, None, (AttributeError, OSError, TypeError, ValueError))
     if os.name != "nt": return facts
     try:
@@ -433,7 +436,7 @@ def planning_hardware(ctx):
     if not (gpu := facts["gpu_name"]): return facts
     sys_root = os.environ.get("SystemRoot") or os.environ.get("WINDIR")
     for exe in dict.fromkeys(e for e in (shutil.which("nvidia-smi"), str(Path(sys_root) / "System32" / "nvidia-smi.exe") if sys_root else None) if e):
-        if len(matches := {int(m.strip()) * 1024 * 1024 for row in _nvsmi_lines("name,memory.total", exe) for name, sep, m in (row.rpartition(","),) if sep and name.strip().casefold() == gpu.strip().casefold() and m.strip().isdigit() and int(m.strip()) > 0}) == 1:
+        if len(matches := {int(m) << 20 for row in _nvsmi_lines("name,memory.total", exe) for name, sep, m in (row.rpartition(","),) if sep and name.strip().casefold() == gpu.strip().casefold() and m.strip().isdigit() and int(m) > 0}) == 1:
             facts["vram_bytes"] = matches.pop()
             return facts
     try:
@@ -514,12 +517,13 @@ def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=N
     if vrr is not None:
         if vrr not in ("on", "off", "unknown"): raise ValueError("vrr must be on, off, or unknown")
         vrr_value, vrr_source = {"on": True, "off": False, "unknown": None}[vrr], "cli"
-    elif "vrr" in scale:
+    elif "vrr" in scale and type(hardware.get("vrr")) is not bool:
         vrr_value, vrr_source = scale["vrr"], "catalogue"
         if vrr_value is not None and type(vrr_value) is not bool: raise ValueError("catalogue scale.vrr must be true, false, or null")
     else: vrr_value, vrr_source = hardware.get("vrr"), "probe"
     refresh = int(r) if (r := hardware.get("refresh_hz")) and int(r) > 1 else None
-    nvidia_rtx = (nvidia := "nvidia" in str(hardware.get("gpu") or "").casefold()) and bool(re.search(r"\bRTX\b", str(hardware.get("gpu") or ""), re.I))
+    gpu = str(hardware.get("gpu") or "")
+    nvidia_rtx = (nvidia := "nvidia" in gpu.casefold()) and bool(re.search(r"\bRTX\b", gpu, re.I))
     trp = nvidia_rtx and _find_config(ctx, (tp := "SKSE/Plugins/TheosRenderPipeline") + ".dll")
     engine, base, custom, cs = (_find_config(ctx, f"SKSE/Plugins/{p}") for p in ("EngineFixes.toml", "SSEDisplayTweaks.ini", "SSEDisplayTweaks_Custom.ini", "CommunityShaders/SettingsUser.json"))
     if not engine or not base: raise ValueError("tune requires installed EngineFixes.toml and SSEDisplayTweaks.ini")
@@ -551,12 +555,12 @@ def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=N
     if width and height: ini_settings["SkyrimPrefs.ini"].update({("Display", "iSize W"): str(int(width)), ("Display", "iSize H"): str(int(height))})
     for fn, secs in (preset.get("ini") or {}).items(): ini_settings.setdefault(fn, {}).update({(sec, k): str(v) for sec, keys in secs.items() for k, v in keys.items()})
     preset_cs, updates = {(s, k): v for blk in ("cs", "cs2") if blk == "cs" or cs_v2 for s, keys in (preset.get(blk) or {}).items() for k, v in keys.items()}, defaultdict(dict)
-    if _find_config(ctx, "SKSE/Plugins/NGIO-NG.dll"): updates[_find_config(ctx, "SKSE/Plugins/GrassControl.ini") or ctx.mo2 / "overwrite" / "SKSE" / "Plugins" / "GrassControl.ini"][("Debug", "Asked-Enable-Raycast-Warning")] = "true"
+    if _find_config(ctx, "SKSE/Plugins/NGIO-NG.dll"): updates[_find_config(ctx, "SKSE/Plugins/GrassControl.ini") or ctx.mo2 / "overwrite/SKSE/Plugins/GrassControl.ini"][("Debug", "Asked-Enable-Raycast-Warning")] = "true"
     for dll, rel, sec, k, v in (("ImmersiveEquipmentDisplays.dll", "ImmersiveEquipmentDisplays.ini", "GUI", "DisableIntroBanner", "true"), ("OpenAnimationReplacer.dll", "OpenAnimationReplacer.ini", "UI", "bShowWelcomeBanner", "false"), ("ImmersiveEquipmentDisplays.dll", "ImmersiveEquipmentDisplays.ini", "General", "LogLevel", "message"), ("AnimationMotionRevolution.dll", "AnimationMotionRevolution.ini", "Debug", "uLogLevel", "2"), ("CBPCSystem.ini", "CBPCSystem.ini", "", "SkipFramesPelvis", "0"), ("CBPCSystem.ini", "CBPCSystem.ini", "", "ActorBounceDistance", "4096"), ("MCM-Unlocked.dll", "MCM-Unlocked.ini", "General", "bOverwriteInvalidScripts", "0"),
                              *(("MCM-Unlocked.dll", "MCM-Unlocked.ini", "Language", k, v) for k, v in
                                (read_json_or(_modops().ROOT / "config" / "cht-skse-ui.json", {}).get("mcm_unlocked_en" if getattr(ctx, "lang", "zh") == "en" else "mcm_unlocked") or {}).items())):  # sLanguage=ENGLISH reads *_English
         if _find_config(ctx, "SKSE/Plugins/" + dll) or _find_config(ctx, "SKSE/Plugins/" + rel):
-            t = _find_config(ctx, "SKSE/Plugins/" + rel) or ctx.mo2 / "overwrite" / "SKSE" / "Plugins" / rel
+            t = _find_config(ctx, "SKSE/Plugins/" + rel) or ctx.mo2 / "overwrite/SKSE/Plugins" / rel
             if sec or ("", k.casefold()) in _tune_values(_tune_text(t)[0]): updates[t][(sec, k)] = v
     inis = (_find_config(ctx, tp + ".ini") or trp.with_suffix(".ini"), _find_config(ctx, tp + ".User.ini")) if trp else ()
     for t in filter(None, inis):
@@ -565,13 +569,13 @@ def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=N
             ("SourceDLSSG", "NeuralRenderingEnabled"): "true", ("Experimental", "NeuralRenderingRuntimePath"): "Automatic",
             ("Hotkeys", "ToggleOverlay"): "0x79", ("Overlay", "Language"): "zh-TW" if getattr(ctx, "lang", "zh") != "en" and _find_config(ctx, tp + "/Lang/zh-TW.ini") else "en"})  # F10, not CS End
     existing_engine = _tune_values(_tune_text(engine)[0])
-    updates[engine].update({k: v for k, v in engine_values.items() if (k[0].casefold(), k[1].casefold()) in existing_engine})
+    updates[engine].update({k: v for k, v in engine_values.items() if tuple(map(str.casefold, k)) in existing_engine})
     custom_values = _tune_values(_tune_text(custom)[0]) if custom else {}
-    for k, v in render.items(): updates[custom if custom and (k[0].casefold(), k[1].casefold()) in custom_values else base][k] = v
+    for k, v in render.items(): updates[custom if custom and tuple(map(str.casefold, k)) in custom_values else base][k] = v
     profile_custom = ctx.profile_dir / "SkyrimCustom.ini"
     custom_ini_values = _tune_values(_tune_text(profile_custom)[0])
     for fn, values in ini_settings.items():
-        for k, v in values.items(): updates[profile_custom if fn != "settings.ini" and (k[0].casefold(), k[1].casefold()) in custom_ini_values else ctx.profile_dir / fn][k] = v
+        for k, v in values.items(): updates[profile_custom if fn != "settings.ini" and tuple(map(str.casefold, k)) in custom_ini_values else ctx.profile_dir / fn][k] = v
     if not profile_custom.is_file(): updates.setdefault(profile_custom, {})
     outputs, changes, files = {}, [], []
     for path, values in updates.items():
@@ -582,7 +586,7 @@ def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=N
         changes.extend({"file": str(path), **row} for row in entries if row["old"] != [row["new"]])
         files.append({"path": str(path), "settings": entries, "changed": path in outputs})
     if (quickloot := _find_config(ctx, "SKSE/Plugins/QuickLootIE.json")):
-        target, (text, enc, bom), rows = ctx.mo2 / "overwrite" / "SKSE" / "Plugins" / "QuickLootIE.json", _tune_text(quickloot), []
+        target, (text, enc, bom), rows = ctx.mo2 / "overwrite/SKSE/Plugins/QuickLootIE.json", _tune_text(quickloot), []
         for key in ("logLevel", "logFlush"):
             text, count = re.subn(rf'("{key}"\s*:\s*)"trace"', r'\1"info"', text)
             if count: rows.append({"section": "", "key": key, "old": ["trace"], "new": "info"})
@@ -716,7 +720,7 @@ def _rva_location(data, rva, sections, headers_end):
             break
     raise ValueError("PE RVA does not resolve to on-disk data")
 def _pe_export(path, name=b"SKSEPlugin_Version"):
-    if path.stat().st_size > 128 * 1024 * 1024: raise ValueError("SKSE DLL too large to inspect")
+    if path.stat().st_size > 128 << 20: raise ValueError("SKSE DLL too large to inspect")
     data = path.read_bytes()
     if len(data) < 512 or data[:2] != b"MZ": raise ValueError("not a PE executable")
     pe = struct.unpack_from("<I", data, 0x3c)[0]
@@ -934,7 +938,7 @@ def _loot_link_requirement_files(ctx, game, data):
     if ctx.game and ctx.game.is_dir():
         for p in sorted(ctx.game.iterdir()):
             if plain(p) and (game / p.name).exists() is False: copied += _loot_link(p, game / p.name)
-    sources, target = ([ctx.game / "Data" / "SKSE" / "Plugins"] if ctx.game else []) + [ctx.mo2 / "mods" / n / "SKSE" / "Plugins" for n in ordered_mods(ctx.profile_dir)] + [ctx.mo2 / "overwrite" / "SKSE" / "Plugins"], data / "SKSE" / "Plugins"
+    sources, target = ([ctx.game / "Data/SKSE/Plugins"] if ctx.game else []) + [ctx.mo2 / "mods" / n / "SKSE/Plugins" for n in ordered_mods(ctx.profile_dir)] + [ctx.mo2 / "overwrite/SKSE/Plugins"], data / "SKSE" / "Plugins"
     for folder in sources:
         if not folder.is_dir(): continue
         for p in sorted(folder.iterdir()):
@@ -1011,7 +1015,7 @@ def _loot_inputs(ctx):
     cache_file = ctx.profile_dir / "modops-loot-hashes.json"
     cache = c if isinstance(c := read_json_or(cache_file, {}, encoding="utf-8"), dict) else {}
     before, rows, used = json.dumps(cache, sort_keys=True), [[n, lv.stat_sha256(visible[n.casefold()]["path"], cache)] for n in [*implicit, *names]], {str(visible[n.casefold()]["path"]) for n in [*implicit, *names]}
-    folders, found, identity = ([ctx.game / "Data" / "SKSE" / "Plugins"] if ctx.game else []) + [ctx.mo2 / "mods" / m / "SKSE" / "Plugins" for m in ordered_mods(ctx.profile_dir)] + [ctx.mo2 / "overwrite" / "SKSE" / "Plugins"], ([ctx.game] if ctx.game else []), []
+    folders, found, identity = ([ctx.game / "Data/SKSE/Plugins"] if ctx.game else []) + [ctx.mo2 / "mods" / m / "SKSE/Plugins" for m in ordered_mods(ctx.profile_dir)] + [ctx.mo2 / "overwrite/SKSE/Plugins"], ([ctx.game] if ctx.game else []), []
     for folder in found + folders:
         if not folder.is_dir(): continue
         for path in sorted(folder.iterdir()):
@@ -1146,7 +1150,7 @@ def _grass_consumer(ctx):
     sec, key = GRASS_CONSUMER
     path = _grass_winner(ctx, "SKSE/Plugins/GrassControl.ini")
     val = _grass_ini_values(_tune_text(path)[0]).get((sec.casefold(), key.casefold())) if path is not None else None
-    return {"file": str(path) if path else None, "target": str(path or ctx.mo2 / "overwrite" / "SKSE" / "Plugins" / "GrassControl.ini"), "key": GRASS_CONSUMER_EDIT, "value": val, "enabled": val is not None and val.casefold() in ("true", "1", "yes", "on")}
+    return {"file": str(path) if path else None, "target": str(path or ctx.mo2 / "overwrite/SKSE/Plugins/GrassControl.ini"), "key": GRASS_CONSUMER_EDIT, "value": val, "enabled": val is not None and val.casefold() in ("true", "1", "yes", "on")}
 def _grass_enable_consumer(ctx, consumer):
     path = Path(consumer["target"])
     if ctx.game is not None and path.resolve().is_relative_to((ctx.game / "Data").resolve()): raise ValueError(f"NGIO cache loading is off; edit by hand ({GRASS_CONSUMER_EDIT}): {path}")

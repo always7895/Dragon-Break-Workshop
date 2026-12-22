@@ -955,6 +955,8 @@ def holistic_qa(ctx, base_rep=None):
       lambda: any(isinstance(t, dict) and re.match(rx, str(t.get("target"))) for _, r in _vfs_roots(ctx)
       for d in r.iterdir() if d.is_dir() and d.name.casefold() == "runtimefileresolver"
       for j in d.glob("*.json") for t in rules(j)), False) else []
+    if winning_file(ctx, order, "skse/plugins/whereabouts.dll"):
+        pw += ["KNOWN_CTD_DLL_WHEREABOUTS"]
     dims = {"mods": st(cap.get("over_capacity") is True, known=cap.get("over_capacity") is not None, retired_duplicates=hit("LOWER_RES_DUPLICATE", "OBSOLETE_DOWNSCALE_PACK", "SUPERSEDED_BY_UPGRADE_CHAIN")),
         "conflicts": st(dr.get("status") == "FAIL", dr.get("status") not in (None, "PASS"), bool(dr)),
         "graphics": st(c1.get("status") == "FAIL", bool(gfx), bool(c1 or trp or gfx), missing=gfx, **({"visual_fidelity": vf} if vf else {})),

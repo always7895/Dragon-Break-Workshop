@@ -193,7 +193,7 @@ class DiscoverAllTests(CliTemp):
         fields = {"id", "protocol", "base_url", "default_model", "api_key_env", "supports_vision", "env_set", "paid_gate_set", "ready", "configured"}
         self.assertTrue(all(set(c) == fields and type(c["env_set"]) is bool for c in cloud.values()))
         harn = {h["id"]: h for h in res["harnesses"]}
-        self.assertEqual({*BUILT_IN, "pi", "opencode", "gemini-cli", "aider", *NEW_CLIS}, set(harn))
+        self.assertEqual({*BUILT_IN, "dsh", "pi", "opencode", "gemini-cli", "aider", *NEW_CLIS}, set(harn))
         self.assertEqual((True, True, True, True), tuple(harn["agy"][k] for k in ("built_in", "installed", "direct_safe", "configured")))
         self.assertEqual((False, True, True), (harn["goose"]["built_in"], harn["goose"]["installed"], harn["goose"]["configured"]))
         self.assertEqual(("", False), (harn["amp"]["detected_path"], harn["amp"]["installed"]))
@@ -326,10 +326,10 @@ class DecisionLauncherTests(CliTemp):
         roots, calls, health = self.scripts("Start-Nemotron-Decision-CPU.ps1"), [], {"status": "loading"}
         kw = dict(launcher_roots=roots, port_probe=lambda p: True, http_get=lambda u: health, starter=lambda cmd, to: calls.append(cmd))
         self.assertEqual({"ok": False, "reason": "AUTO_START_DISABLED"}, models.ensure_decision_server(env={"MODOPS_NO_MODEL_CONFIG": "1"}, **kw))
-        models._HELD.add("test-gpu-stage")
-        try: self.assertEqual({"ok": False, "reason": "AUTO_START_DISABLED"}, models.ensure_decision_server(env={}, **kw))
-        finally: models._HELD.discard("test-gpu-stage")
         self.assertEqual([], calls)
+        with mock.patch.object(models, "_HELD", {"test-gpu-stage"}):  # a held GPU does not block the CPU-only decision model
+            self.assertEqual("NOT_HEALTHY_AFTER_START", models.ensure_decision_server(env={}, **kw)["reason"])
+        self.assertEqual(1, len(calls))
         self.assertEqual("LAUNCHER_NOT_FOUND", models.ensure_decision_server(env={}, **{**kw, "launcher_roots": [self.root / "none"]})["reason"])
         self.assertEqual("NOT_HEALTHY_AFTER_START", models.ensure_decision_server(env={}, **kw)["reason"])
         self.assertEqual(["-File", str(roots[0] / "Start-Nemotron-Decision-CPU.ps1"), "-Port", "9931"], calls[0][-4:])
@@ -571,6 +571,21 @@ class MultiSystemOneTests(CliTemp):
             vision.judge(img, "Q?", {"a": "A", "b": "B"}, "a", listing=listing, timeout=21.0)
         self.assertEqual(1, len(tos))
         self.assertTrue(0 < tos[0][1] <= 21.0 and tos[0][1] != 75.0, tos)
+
+    def test_vision_auto_starts_only_an_installed_stopped_piccolo(self):
+        import modops_vision as vision
+        (img := self.root / "shot.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"\0" * 120)
+        self.addCleanup(vision.reset_tripped_backends)
+        installed, down = [{"id": "piccolo-vl", "script": "x.ps1"}], "LOCAL_CPU_SERVICE_DOWN"
+        for reason, found, env, starts in ((down, installed, "0", 1), ("NOT_INSTALLED", installed, "0", 0), (down, [], "0", 0), (down, installed, "1", 0)):
+            vision.reset_tripped_backends()
+            listing = {"backends": [{"name": "piccolo-vl", "status": "UNAVAILABLE", "reason": reason}], "jobs": {"vision": ["piccolo-vl"]}}
+            with self.subTest(reason=reason, found=found, env=env), mock.patch.dict(os.environ, {"MODOPS_NO_MODEL_CONFIG": env}), \
+                    mock.patch.object(models, "_HELD", False), mock.patch.object(models, "discover_launchers", return_value=found), mock.patch.object(models, "systemone_client") as client:
+                client.return_value.state.return_value = "down"
+                runs = [vision.judge(img, "Q?", {"a": "A", "b": "B"}, "a", listing=listing)["attempts"] for _ in range(2)]
+                self.assertEqual([True] * starts, [c.kwargs["auto_start"] for c in client.call_args_list])  # a failed start is not repeated
+                self.assertEqual({"backend": "piccolo-vl", "status": "UNAVAILABLE"}, runs[1][0])
 
 
 class LauncherSourceTests(unittest.TestCase):

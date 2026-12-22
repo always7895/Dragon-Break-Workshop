@@ -40,6 +40,22 @@ class TuneSmoke(FakeMO2, unittest.TestCase):
         on, amd = tune(self.ctx, dry_run=True, hardware=dict(self.hardware, vrr=True)), tune(self.ctx, dry_run=True, hardware=dict(self.hardware, vrr=True, gpu="AMD Radeon RX 7900 XTX"))
         self.assertEqual(((False, 235, 0), (True, 117, 1)), tuple((r["frame_generation"], r["framerate_limit"], up(r)["frameGenerationMode"]) for r in (off, on)))
         self.assertEqual([(True, True, True, False)] * 2 + [(False, False, False, False)], [tuple(up(r)[k] for k in ("reflexLowLatencyMode", "reflexLowLatencyBoost", "reflexUseMarkersToOptimize", "reflexUseFPSLimit")) for r in (off, on, amd)])
+    def test_hybrid_laptop_renders_on_dgpu_but_keeps_display_mode(self):
+        def settings(_name, _index, ref):
+            ref._obj.width, ref._obj.height, ref._obj.frequency = 2560, 1600, 240
+            return 1
+        dev = mock.Mock(description="Intel(R) UHD Graphics")
+        gpus = [{"description": d, "vendor_id": v, "device_id": i, "vram_bytes": gib << 30} for d, v, i, gib in ((dev.description, 0x8086, 0x9A60, 1), ("NVIDIA GeForce RTX 4070 Laptop GPU", 0x10DE, 0x2820, 8))]
+        with mock.patch.object(modops_stability, "_primary_display_device", return_value=dev), mock.patch.object(modops_stability.ctypes, "windll") as dll, mock.patch.object(modops_stability, "_nvsmi_lines", return_value=[]), mock.patch("modops_hardware.probe_dxgi_adapters", side_effect=[gpus, OSError("no DXGI")]):
+            dll.user32.EnumDisplaySettingsW.side_effect = settings
+            hw, fallback = modops_stability._tune_hardware(), modops_stability._tune_hardware()
+        self.assertEqual(("NVIDIA GeForce RTX 4070 Laptop GPU", 8192, 2560, 1600, 240, dev.description), (*(hw[k] for k in ("gpu", "vram_mib", "width", "height", "refresh_hz")), fallback["gpu"]))
+        up = {e["key"]: e["new"] for f in tune(self.ctx, dry_run=True, hardware=hw)["files"] if f["path"] == str(self.cs) for e in f["settings"]}
+        self.assertEqual((3, True), (up["upscaleMethod"], up["reflexLowLatencyMode"]))
+    def test_detected_non_vrr_display_beats_catalogue_default(self):
+        modops.write_json(self.ctx.catalogue, {"scale": {"vrr": True}})
+        r = tune(self.ctx, dry_run=True, hardware=dict(self.hardware, refresh_hz=60, vrr=False))
+        self.assertEqual((False, "probe", 60), (r["policy"]["vrr"], r["policy"]["vrr_source"], r["framerate_limit"]))
     def test_older_cs_without_markers_and_144hz_preset_fg(self):
         up = lambda r: {e["key"]: e["new"] for f in r["files"] if f["path"] == str(self.cs) for e in f["settings"] if e["section"] == "Upscaling"}
         data = json.loads(self.cs.read_text(encoding="utf-8"))

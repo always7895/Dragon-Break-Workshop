@@ -1,6 +1,7 @@
 """Offline launcher contract: no MO2, game, LOOT, xEdit or go is started."""
 import os
 import pathlib
+import re
 import struct
 import subprocess
 import tempfile
@@ -104,6 +105,30 @@ class LauncherSmoke(unittest.TestCase):
             for tok in tokens:
                 self.assertIn(tok, src[idx])
         self.assertNotIn("modops-nexus-missing.html", src[1])
+
+    def test_window_never_blocks_on_work(self):
+        code = {n: (REPO / "tools" / "launcher" / n).read_text(encoding="utf-8")
+                for n in ("Program.cs", "UI.cs", "ServiceUI.cs", "Runtime.cs")}
+        for name, text in code.items():
+            self.assertNotIn("\r", text, name)
+            self.assertIsNone(re.search(r"WaitForExit\(\s*\)", text), name + ": unbounded wait")
+        ui, program, service_ui = code["UI.cs"], code["Program.cs"], code["ServiceUI.cs"]
+        # A held pipe ends the run after five seconds, off the window thread.
+        for s in ("GoStop.WaitProcessAndStreams(run, outEnd, errEnd, 5000)", "if (line.Data == null) outEnd.Set()",
+                  "if (line.Data == null) errEnd.Set()", "if (!ended)"):
+            self.assertIn(s, ui)
+        self.assertIn("GoStop.WaitProcessAndStreams(held, outEnd, errEnd, 1000)", program)
+        # The window appears before the logon task is checked; only the service path waits for it.
+        self.assertIn("StartupTask.PrepareProcessAsync(root, false,", ui)
+        self.assertIn("if (serviceMode && !detached) StartupTask.PrepareProcess(root, serviceMode);", program)
+        self.assertIn("StartupTask.ApplyAutostartAsync(root, settings.ServiceAutostart,", service_ui)
+        self.assertNotIn("StartupTask.Set(", ui + service_ui)
+        # Log flood: capped ticks, bounded memory, redraw always restored.
+        for s in ("LogKeep = 2000, LinesPerTick = 300, MillisecondsPerTick = 15", "if (logOpen) AppendLog(batch);",
+                  "Theme.SetRedraw(log, false);", "} finally { Theme.SetRedraw(log, true); }", "msg.Msg == 0x02E0", "Theme.SetDpi("):
+            self.assertIn(s, ui)
+
+    def test_ignore_rule_and_icon(self):
         self.assertIn("/tools/launcher/bin/", (REPO / ".gitignore").read_text())
         ico = REPO / "tools" / "launcher" / "bin" / "dragonbreak.ico"
         if ico.is_file():

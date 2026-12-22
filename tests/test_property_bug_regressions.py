@@ -1423,11 +1423,12 @@ class TestWaveW9bHolisticAndRenewalArbitration(FakeMO2, unittest.TestCase):
 
 
 V141_CODES = ("SKIN_HEAD_BODY_MISMATCH", "ORPHAN_HPH_ASSET", "PLAYER_NPC_OVERRIDE", "FSMP_WIND_EXPLOSION", "RFR_LEGACY_BOS_TARGET")
-def v141_stack(d, skin=(), tri=None, nif=None, hph_esm=False, npc=None, hair=False, smp_dll=False, wind=None, bos=False, rfr=None, worldqa=None):
+def v141_stack(d, skin=(), tri=None, nif=None, hph_esm=False, npc=None, hair=False, smp_dll=False, wind=None, bos=False, rfr=None, worldqa=None, files=()):
     """One mod per asset (no overlaps, so each owner wins); returns (dimensions, sorted v141 codes from holistic_qa)."""
     root, owners, plugins = Path(d), [], ["*Skyrim.esm"] + (["*High Poly Head.esm"] if hph_esm else [])
     def add(mod, rel, data=b"x"): owners.append(mod), put(root / "mods" / mod / rel, data)
     for part, mod, n in skin: add(mod, f"textures/actors/character/male/male{part}.dds", b"x" * n)
+    for rel, data in files: add("Extra", rel, data)
     ca = "meshes/actors/character/character assets/"
     if tri: add(tri[0], ca + "femalehead.tri", b"x" * tri[1])
     if nif: add("HPH Head Mesh", ca + "femalehead.nif", b"x" * nif)
@@ -1489,6 +1490,25 @@ class V141CharacterFsmpRfrGapRegressions(unittest.TestCase):
                 self.assertEqual((["HAIR_FLOATING_EXPLODED"], "WARN"), (dims["characters"]["warnings"], dims["characters"]["status"]))
                 self.assertIn("HAIR_FLOATING_EXPLODED", dims["graphics"]["missing"])
                 self.assertNotIn("BOGUS", dims["graphics"]["missing"])
+    def test_frtri003_vertex_count_beats_file_size(self):
+        for verts, bad in ((996, False), (2000, False), (2001, True), (4524, True)):
+            with self.subTest(verts=verts): self.assertEqual(["ORPHAN_HPH_ASSET"] if bad else [], self.codes(files=[("meshes/actors/character/character assets/femalehead.tri", (b"FRTRI003" + struct.pack("<I", verts)).ljust(342_000, b"\0"))]))
+    def test_female_skeleton_at_the_real_se_path(self):
+        for folder, found in (("character assets female", True), ("character assets", True), ("character assets male", False)):
+            with self.subTest(folder=folder), tempfile.TemporaryDirectory() as d: self.assertIs(found, v141_stack(d, files=[(f"meshes/actors/character/{folder}/skeleton_female.nif", b"x")])[0]["characters"]["skeleton_female"])
+    def test_live_world_report_wins_over_stale_worldqa(self):
+        with tempfile.TemporaryDirectory() as d:
+            put(Path(d) / "p/modops-world.json", json.dumps({"screenshots": [{"image": {"visual_fidelity": {"warnings": ["SEVERE_HALO_RINGING"]}}}], "advisor": {"summary": {"warnings": ["HAIR_FLOATING_EXPLODED"]}}}))
+            dims = v141_stack(d, worldqa={"frame_metrics": {"visual_fidelity": {"flags": ["SKY_WHITE_CLIPPED"]}}})[0]
+            self.assertEqual((["SEVERE_HALO_RINGING", "HAIR_FLOATING_EXPLODED"], ["HAIR_FLOATING_EXPLODED"]), (dims["graphics"]["missing"], dims["characters"]["warnings"]))
+    def test_post_lod_migrates_fresh_dyndolod_swap_before_launch_and_readback(self):
+        import test_h1_e2e_hooks as h1
+        with tempfile.TemporaryDirectory() as d:
+            ctx, seen, out = h1.make_ctx(d), [], Path(d) / "mo2/mods/DynDOLOD Output"
+            put(out / "DynDOLOD_SWAP.ini", "[Forms]\n"), put(ctx.mo2 / "mods/BOS/SKSE/Plugins/po3_BaseObjectSwapper.dll"), put(ctx.profile_dir / "modlist.txt", "+DynDOLOD Output\n+BOS\n")
+            look = lambda ret: lambda *a: (seen.append(((out / "DynDOLOD_SWAP.ini").exists(), (out / "BaseObjectSwapper/DynDOLOD_SWAP.ini").is_file())), ret)[1]
+            with h1.E1FinalVerify._verify_patches(None, stage=mock.patch.object(modops, "run_one_game_stage", look(0)), readback=mock.patch.object(modops, "go_readback_failed", look(False))): modops.post_lod_final_verify(ctx, SimpleNamespace(), [], lambda *a, **k: {})
+            self.assertEqual([(False, True)] * 2, seen)
     def test_advisor_asks_character_questions_in_world_and_flags_at_065(self):
         class Client:
             def __init__(s, extra): s.extra, s.asked = extra, []

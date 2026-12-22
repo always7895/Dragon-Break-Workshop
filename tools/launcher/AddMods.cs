@@ -169,11 +169,11 @@ namespace DragonBreak
                 : (settings.Language == "zh" ? "正在讀取公開中繼資料…" :
                                               "Reading public metadata...");
             ThreadPool.QueueUserWorkItem(delegate {
-                string error = null;
-                string[] python = PythonFinder.Find(root);
-                if (python == null) error = "Python 3 not found";
-                else {
-                    try {
+                string error = null; Dictionary<string, object> report = null;
+                try {
+                    string[] python = PythonFinder.Find(root);
+                    if (python == null) error = "Python 3 not found";
+                    else {
                         var args = new StringBuilder(python[1] + "-B -u tools/modops.py add");
                         args.Append(" --profile ").Append(Quote(settings.Profile));
                         args.Append(" --size ").Append(settings.Size);
@@ -204,11 +204,11 @@ namespace DragonBreak
                             else if (proc.ExitCode != 0)
                                 error = stderr.Result + stdout.Result;
                         }
-                    } catch (Exception ex) { error = ex.Message; }
-                }
-                string finalError = error;
-                if (IsHandleCreated && !IsDisposed)
-                    BeginInvoke((Action)(() => Complete(finalError, apply)));
+                    }
+                    if (error == null && !apply) RequireFreshReport(report = JsonStore.Read(ReportPath()), lastCheckUtc);
+                } catch (Exception ex) { error = ex.Message; }
+                try { if (!IsDisposed && IsHandleCreated) BeginInvoke((Action)(() => { if (!IsDisposed) Complete(error, apply, report); })); }
+                catch (InvalidOperationException) { } // closed meanwhile; includes ObjectDisposedException
             });
         }
         private string ReportPath()
@@ -264,7 +264,7 @@ namespace DragonBreak
             }
             return false;
         }
-        private void Complete(string error, bool apply)
+        private void Complete(string error, bool apply, Dictionary<string, object> report)
         {
             busy = false; check.Enabled = true;
             if (error != null) {
@@ -277,8 +277,6 @@ namespace DragonBreak
             }
             grid.Rows.Clear();
             try {
-                var report = JsonStore.Read(ReportPath());
-                RequireFreshReport(report, lastCheckUtc);
                 object fingerprint;
                 if (!report.TryGetValue("screened_sha256", out fingerprint))
                     throw new InvalidDataException("Missing reviewed report SHA256");

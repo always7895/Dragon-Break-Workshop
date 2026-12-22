@@ -1,5 +1,5 @@
 using System; using System.Collections.Generic; using System.Diagnostics; using System.Drawing; using System.Globalization;
-using System.IO; using System.Text; using System.Text.RegularExpressions; using System.Threading;
+using System.IO; using System.Text; using System.Text.RegularExpressions; using System.Threading; using System.Threading.Tasks;
 using System.Web.Script.Serialization; using System.Windows.Forms;
 namespace DragonBreak {
     internal sealed class ModelPreset {
@@ -180,7 +180,7 @@ namespace DragonBreak {
         // The default view keeps rows the owner can pick now: OAuth/local CLIs, running engines, configured backends (unconfigured paid clouds stay in Show All / Advanced).
         internal static bool IsEssentialRow(string name, string status, string reason) {
             if (status == "CONFIGURED" || name.StartsWith("cli:", StringComparison.Ordinal) || name.StartsWith("cloud:", StringComparison.Ordinal)) return false;
-            if (status == "AVAILABLE" || name.StartsWith("provider:", StringComparison.Ordinal) || name.StartsWith("harness:", StringComparison.Ordinal) ||
+            if (name == "nemotron-decision" || name == "piccolo-vl" || status == "AVAILABLE" || name.StartsWith("provider:", StringComparison.Ordinal) || name.StartsWith("harness:", StringComparison.Ordinal) ||
                 name.StartsWith("command:", StringComparison.Ordinal) || name.StartsWith("local:", StringComparison.Ordinal)) return true;
             if (reason == "NOT_INSTALLED" || reason == "LOCAL_PORT_CLOSED" || reason == "LOCAL_CPU_SERVICE_DOWN") return false;
             return IsBuiltIn(name) || name == "pi" || name == "systemone" || name.StartsWith("openai-compatible:", StringComparison.Ordinal); }
@@ -233,13 +233,18 @@ namespace DragonBreak {
             psi.StandardOutputEncoding = Encoding.UTF8; psi.StandardErrorEncoding = Encoding.UTF8;
             psi.EnvironmentVariables["PYTHONIOENCODING"] = "utf-8";
             using (Process proc = Process.Start(psi)) {
-                var stdout = proc.StandardOutput.ReadToEndAsync(); var stderr = proc.StandardError.ReadToEndAsync();
+                StringBuilder stdout = new StringBuilder(), stderr = new StringBuilder();
+                Task outDone = Drain(proc.StandardOutput, stdout), errDone = Drain(proc.StandardError, stderr);
                 if (!proc.WaitForExit(timeoutMs)) {
                     try { proc.Kill(); proc.WaitForExit(3000); } catch (InvalidOperationException) { }
                     return "timed out after " + (timeoutMs / 1000) + " s"; }
-                proc.WaitForExit(); code = proc.ExitCode;
-                string output = stdout.Result.Trim(), error = stderr.Result.Trim();
+                Task.WaitAll(new[] { outDone, errDone }, 3000); code = proc.ExitCode;  // a grandchild may hold the pipes open
+                string output, error; lock (stdout) output = stdout.ToString().Trim(); lock (stderr) error = stderr.ToString().Trim();
                 return output.Length > 0 || code == 0 ? output : error; } }
+        // Keeps what already arrived even when the pipe never closes; its own thread, so a held pipe cannot starve the pool.
+        private static Task Drain(StreamReader reader, StringBuilder into) {
+            return Task.Factory.StartNew(delegate { var buffer = new char[4096]; int n;
+                while ((n = reader.Read(buffer, 0, buffer.Length)) > 0) lock (into) into.Append(buffer, 0, n); }, TaskCreationOptions.LongRunning); }
         internal static object Parse(string text) {
             try { return new JavaScriptSerializer().DeserializeObject(text); } catch (ArgumentException) { return null; } }
         internal static object Get(object row, string key) {
@@ -332,6 +337,7 @@ namespace DragonBreak {
                   IsEssentialRow("openai-compatible:1234", "UNAVAILABLE", "GPU_RESERVED_CPU_ONLY_UNVERIFIED") &&
                   !IsEssentialRow("codex-cli", "UNAVAILABLE", "NOT_INSTALLED") && !IsEssentialRow("openai-compatible:1234", "UNAVAILABLE", "LOCAL_PORT_CLOSED") &&
                   !IsEssentialRow("systemone", "UNAVAILABLE", "LOCAL_CPU_SERVICE_DOWN") && !IsEssentialRow("dsh", "UNSAFE_TOOLS", "NO_VERIFIED_NO_TOOLS_MODE") &&
+                  IsEssentialRow("nemotron-decision", "UNAVAILABLE", "LOCAL_CPU_SERVICE_DOWN") && IsEssentialRow("piccolo-vl", "…", "") &&
                   !IsEssentialRow("cli:agy", "INSTALLED", "p") && !IsEssentialRow("local:x", "CONFIGURED", "u") &&
                   !IsEssentialRow("cloud:groq", "KEY_SET", "GROQ_API_KEY"), "IsEssentialRow");
             Check(SafeDetectedExe(found, "pi") == "C:\\u\\pi.cmd" && SafeDetectedExe(found, "gemini-cli") == "" &&
@@ -406,6 +412,12 @@ namespace DragonBreak {
         private static void Check(bool ok, string label) { if (!ok) throw new InvalidOperationException(label); } }
 
     internal sealed class ModelsDialog : Form {
+        // Obsidian/gold palette; shadows DragonBreak.Look inside this dialog only.
+        private static class Look {
+            internal static readonly Color Background = ColorTranslator.FromHtml("#0E1014"), Card = ColorTranslator.FromHtml("#171A20"),
+                Surface = ColorTranslator.FromHtml("#20252D"), Line = ColorTranslator.FromHtml("#2D333D"), Text = ColorTranslator.FromHtml("#ECE6D8"),
+                Muted = ColorTranslator.FromHtml("#A39E92"), Brass = ColorTranslator.FromHtml("#C9A35C"),
+                Success = DragonBreak.Look.Success, Failure = DragonBreak.Look.Failure; }
         private static readonly Dictionary<string, string[]> Words = new Dictionary<string, string[]> {
             {"title",new[]{"AI 模型與 Harness","AI Models & Harnesses"}}, {"refresh",new[]{"重新整理","Refresh"}},
             {"test",new[]{"測試所選","Test Selected"}}, {"remove",new[]{"移除所選","Remove Selected"}},
@@ -422,6 +434,7 @@ namespace DragonBreak {
             {"allowPaid",new[]{"允許付費 API","Allow paid API"}}, {"exe",new[]{"執行檔","Executable"}},
             {"browse",new[]{"瀏覽…","Browse…"}}, {"argv",new[]{"自訂參數 JSON","Custom args JSON"}},
             {"hint",new[]{"說明","Hint"}}, {"busy",new[]{"執行中，請稍候…","Working, please wait…"}},
+            {"scanning",new[]{"背景偵測中…","Scanning in background…"}},
             {"pick",new[]{"請先在清單中選取一列。","Select a row in the list first."}},
             {"confirmRemove",new[]{"確定移除 {0}？","Remove {0}?"}}, {"ok",new[]{"完成","Done"}},
             {"available",new[]{"可用後端：{0}／{1}","Available backends: {0} of {1}"}},
@@ -448,7 +461,11 @@ namespace DragonBreak {
             {"useDone",new[]{"預設 Agent：{0}（{1}），工作：{2}","Default agent: {0} ({1}), jobs: {2}"}} };
         private readonly string root, lang, profileDir; private bool busy, detectPending = true, showAll = false, advancedOpen = false;
         private object detected;  // last "models --auto-detect" result
-        private object[] lastRows = new object[0];  // last "models --json" backends
+        private object[] lastRows = Array.ConvertAll<string, object>(  // last "models --json" backends; known names until the first list arrives
+            new[] { "claude-cli", "codex-cli", "agy", "omp", "pi", "nemotron-decision", "piccolo-vl" },
+            name => new Dictionary<string, object> { {"name", name}, {"status", "…"} });
+        private readonly int[] tickets = new int[4], pending = new int[4];  // per Run slot: newest request, requests in flight
+        private readonly Label scan = new Label(); private string scanText = "";
         private readonly ListView list = new ListView();
         private readonly Panel top = new Panel(), host = new Panel(); private readonly FlowLayoutPanel modeBar = new FlowLayoutPanel();
         private FlatButton showAllButton, advancedButton;
@@ -466,56 +483,63 @@ namespace DragonBreak {
         internal ModelsDialog(LauncherSettings settings, string repoRoot, string language) {
             root = repoRoot; lang = language == "en" ? "en" : "zh"; profileDir = ModelsUI.ProfileDir(settings);
             Text = BuildInfo.DisplayName + " · " + W("title"); BackColor = Look.Background; ForeColor = Look.Text;
-            Font = Look.Body(lang, 9.5f); AutoScaleMode = AutoScaleMode.Dpi; StartPosition = FormStartPosition.CenterParent;
+            SuspendLayout(); AutoScaleDimensions = new SizeF(96F, 96F); AutoScaleMode = AutoScaleMode.Dpi; DoubleBuffered = true;
+            Font = DragonBreak.Look.Body(lang, 9.5f); StartPosition = FormStartPosition.CenterParent;
             ShowInTaskbar = false; MinimizeBox = false;
             localVision = Tick(W("vision")); cloudVision = Tick(W("vision"));
             cloudPaid = Tick(W("allowPaid")); harnessVision = Tick(W("vision"));
             cloudKey.UseSystemPasswordChar = true; cloudKey.AccessibleName = W("keyValue");
 
             list.View = View.Details; list.FullRowSelect = true; list.MultiSelect = false; list.HideSelection = false;
-            list.BackColor = Look.Surface; list.ForeColor = Look.Text; list.BorderStyle = BorderStyle.None;
+            list.BackColor = Look.Card; list.ForeColor = Look.Text; list.BorderStyle = BorderStyle.None;
             list.Dock = DockStyle.Fill; list.OwnerDraw = true; list.AccessibleName = W("title");
             list.Columns.Add("Backend", 210); list.Columns.Add("Status", 130); list.Columns.Add("Reason", 220);
             list.Columns.Add("Models", 230); list.Columns.Add(W("billing"), 150);
+            list.ClientSizeChanged += delegate { list.Columns[4].Width = -2; };  // last column fills the rest: no white header gap or scroll bar
             list.DrawColumnHeader += (s, e) => {
                 using (var fill = new SolidBrush(Look.Line)) e.Graphics.FillRectangle(fill, e.Bounds);
                 TextRenderer.DrawText(e.Graphics, e.Header.Text, list.Font, e.Bounds, Look.Brass,
                     TextFormatFlags.VerticalCenter | TextFormatFlags.Left); };
-            list.DrawItem += (s, e) => { e.DrawDefault = true; };
-            list.DrawSubItem += (s, e) => { e.DrawDefault = true; };
-            // Pick one row, press Use Selected: the minimal path. Manual tabs live behind Advanced.
+            list.DrawSubItem += (s, e) => {
+                using (var fill = new SolidBrush(e.Item.Selected ? Look.Line : Look.Card)) e.Graphics.FillRectangle(fill, e.Bounds);
+                TextRenderer.DrawText(e.Graphics, e.SubItem.Text, list.Font, e.Bounds, e.Item.Selected ? Look.Text : e.Item.ForeColor,
+                    TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix); };
+            typeof(Control).GetProperty("DoubleBuffered", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic).SetValue(list, true, null);
+            // Pick one row, press Use Selected: the minimal path. Everything else lives behind Advanced.
             var bar = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 44, BackColor = Look.Background, AutoSize = true,
                                             AutoSizeMode = AutoSizeMode.GrowAndShrink, Padding = new Padding(0, 0, 0, 6) };  // buttons wrap when narrow
             bar.Controls.Add(Act(W("use"), true, delegate { UseSelected(); }));
-            bar.Controls.Add(Act(W("test"), false, delegate { TestSelected(); }));
+            modeBar.Controls.Add(Act(W("test"), false, delegate { TestSelected(); }));
             bar.Controls.Add(Act(W("detect"), false, delegate { AutoDetect(); }));
-            bar.Controls.Add(Act(W("connect"), false, delegate { AutoConnect(); }));
-            bar.Controls.Add(Act(W("canary"), false, delegate { Canary(); }));
-            bar.Controls.Add(showAllButton = Act(W("showAll"), false, delegate {
-                showAll = !showAll; showAllButton.Primary = showAll; showAllButton.Invalidate(); Render(); }));
+            modeBar.Controls.Add(Act(W("connect"), false, delegate { AutoConnect(); }));
+            modeBar.Controls.Add(Act(W("canary"), false, delegate { Canary(); }));
+            modeBar.Controls.Add(showAllButton = Act(W("showAll"), false, delegate {
+                showAll = !showAll; showAllButton.Primary = showAll; showAllButton.Invalidate(); Render(); })); modeBar.SetFlowBreak(showAllButton, true);
             bar.Controls.Add(advancedButton = Act(W("advanced"), false, delegate { SetAdvanced(!advancedOpen); }));
-            banner.Dock = DockStyle.Bottom; banner.Height = 44; banner.ForeColor = Look.Brass;
-            banner.BackColor = Look.Surface; banner.Padding = new Padding(10, 4, 10, 4);
+            banner.Dock = DockStyle.Bottom; banner.Height = 44; SetBanner(W("pick"), Look.Muted);
+            banner.BackColor = Look.Card; banner.Padding = new Padding(10, 4, 10, 4);
             banner.TextAlign = ContentAlignment.MiddleLeft; banner.AutoEllipsis = true;
-            top.Height = 290; expandedTopHeight = top.Height; top.Padding = new Padding(14, 12, 14, 6); top.BackColor = Look.Background;
+            top.Height = 290; top.Padding = new Padding(14, 12, 14, 6); top.BackColor = Look.Background;
             top.Controls.Add(list); top.Controls.Add(banner); top.Controls.Add(bar); list.BringToFront();
 
             modeBar.Dock = DockStyle.Top; modeBar.AutoSize = true; modeBar.AutoSizeMode = AutoSizeMode.GrowAndShrink;
             modeBar.MinimumSize = new Size(0, 46); modeBar.BackColor = Look.Background; modeBar.Padding = new Padding(12, 6, 0, 0);
             string[] modeKeys = { "local", "cloud", "cli" };
             for (int i = 0; i < 3; i++) { int index = i;
-                modes[i] = new FlatButton { Text = W(modeKeys[i]), Size = new Size(190, 32) };
+                modes[i] = new FlatButton { Text = W(modeKeys[i]), Size = new Size(190, 32), Fill = Look.Surface, Ink = Look.Text };
                 modes[i].Click += delegate { ShowPage(index); }; modeBar.Controls.Add(modes[i]); }
-            modeBar.Controls.Add(Act(W("refresh"), false, delegate { RefreshList(); }));
+            modeBar.Controls.Add(Act(W("refresh"), false, delegate { if (pending[1] == 0) RefreshList(); }));
             modeBar.Controls.Add(Act(W("remove"), false, delegate { RemoveSelected(); }));
-            host.Dock = DockStyle.Fill; host.BackColor = Look.Background;
+            host.Size = new Size(980, 400); host.Dock = DockStyle.Fill;  // real width before DPI scaling, or narrow cells shrink the buttons for good
+            host.BackColor = Look.Background;
             pages[0] = LocalPage(); pages[1] = CloudPage(); pages[2] = HarnessPage();
             foreach (var page in pages) host.Controls.Add(page);
             var foot = new Panel { Dock = DockStyle.Bottom, Height = 52, BackColor = Look.Background };
             foot.Padding = new Padding(0, 9, 20, 9);
-            var close = new FlatButton { Text = W("close"), Width = 120, Dock = DockStyle.Right };
+            var close = new FlatButton { Text = W("close"), Width = 120, Dock = DockStyle.Right, Fill = Look.Surface, Ink = Look.Text };
             close.Click += delegate { Close(); };
-            foot.Controls.Add(close); CancelButton = close;
+            scan.Dock = DockStyle.Fill; scan.ForeColor = Look.Muted; scan.AutoEllipsis = true; scan.Padding = new Padding(14, 0, 14, 0);
+            scan.TextAlign = ContentAlignment.MiddleLeft; foot.Controls.Add(scan); foot.Controls.Add(close); CancelButton = close;
             Controls.Add(host); Controls.Add(foot); Controls.Add(modeBar); Controls.Add(top); host.BringToFront();
             Fill(localPreset, ModelsUI.LocalPresets); Fill(cloudPreset, ModelsUI.CloudPresets);
             Fill(harnessPreset, ModelsUI.HarnessPresets);
@@ -524,7 +548,9 @@ namespace DragonBreak {
             cloudPreset.SelectedIndexChanged += delegate { ApplyCloud(); };
             harnessPreset.SelectedIndexChanged += delegate { ApplyHarness(); };
             localPreset.SelectedIndex = 0; cloudPreset.SelectedIndex = 0; harnessPreset.SelectedIndex = 0;
-            ShowPage(0); SetAdvanced(false); Shown += delegate { RefreshList(); }; }
+            ResumeLayout(true); expandedTopHeight = top.Height;  // controls are at screen DPI from here on
+            foreach (ColumnHeader c in list.Columns) c.Width = Fit(new Size(c.Width, 0)).Width;
+            Render(); ShowPage(0); SetAdvanced(false); Shown += delegate { RefreshList(); }; }
         // Collapsed: the list fills a compact dialog. Open: list on top, the Local / Cloud / CLI tabs below.
         private readonly int expandedTopHeight;
         private void SetAdvanced(bool open) {
@@ -532,7 +558,12 @@ namespace DragonBreak {
             top.Dock = open ? DockStyle.Top : DockStyle.Fill;
             if (open) { top.Height = expandedTopHeight; top.SendToBack(); } else top.BringToFront();  // docking runs back to front: Fill must come last
             advancedButton.Text = W("advanced").Replace("▸", open ? "▾" : "▸");
-            MinimumSize = open ? new Size(820, 720) : new Size(820, 420); Size = open ? new Size(980, 860) : new Size(980, 470); }
+            MinimumSize = open ? new Size(820, 720) : new Size(820, 420); Size = open ? new Size(980, 860) : new Size(980, 470);
+            Size wanted = Fit(Size); MinimumSize = Fit(MinimumSize); Size = wanted; }
+        // 96-DPI size to screen pixels, never larger than the working area.
+        private Size Fit(Size s) {
+            Size area = (IsHandleCreated ? Screen.FromControl(this) : Screen.PrimaryScreen).WorkingArea.Size; SizeF dpi = AutoScaleDimensions;
+            return new Size(Math.Min(area.Width, (int)(s.Width * dpi.Width / 96F)), Math.Min(area.Height, (int)(s.Height * dpi.Height / 96F))); }
 
         private string W(string key) { return Words[key][lang == "en" ? 1 : 0]; }
         private static ComboBox Combo(bool editable) {
@@ -554,7 +585,7 @@ namespace DragonBreak {
             return jobs; }
         private static void Fill(ComboBox combo, ModelPreset[] table) { foreach (var p in table) combo.Items.Add(p); }
         private FlatButton Act(string text, bool primary, EventHandler click) {
-            var b = new FlatButton { Text = text.Replace("&", "&&"), Primary = primary, Size = new Size(Math.Max(150, text.Length * 9), 32) };
+            var b = new FlatButton { Text = text.Replace("&", "&&"), Primary = primary, Size = new Size(Math.Max(150, text.Length * 9), 32), Fill = Look.Surface, Ink = Look.Text };
             b.Click += click; actions.Add(b); return b; }
         private static Panel Pair(Control fill, Control right) {
             var p = new Panel { Dock = DockStyle.Fill }; right.Dock = DockStyle.Right; right.Width = 230;
@@ -624,10 +655,9 @@ namespace DragonBreak {
             hint.Text = p.Hint; }
 
         private string DetectedExe(string id) { return ModelsUI.SafeDetectedExe(detected, id); }
-        private string pendingBanner;
         private void SetBanner(string text, Color color) { banner.Text = text; banner.ForeColor = color; }
         private void Post(Action action) {
-            try { if (IsHandleCreated && !IsDisposed) BeginInvoke(action); }
+            try { if (IsHandleCreated && !IsDisposed) BeginInvoke((Action)delegate { if (!IsDisposed) action(); }); }
             catch (ObjectDisposedException) { } catch (InvalidOperationException) { } }
         // One background job at a time; false when one is already running.
         private bool SetBusy(bool on) {
@@ -635,13 +665,20 @@ namespace DragonBreak {
             busy = on; UseWaitCursor = on; foreach (var b in actions) b.Enabled = !on;
             if (on) SetBanner(W("busy"), Look.Muted);
             return true; }
+        private void ShowScan(string text) {
+            scanText = text; scan.Text = (pending[1] + pending[2] + pending[3] > 0 ? W("scanning") + "  " : "") + text; }
         // Runs modops.py models on a pool thread; the UI thread only formats the result.
-        private void Run(List<string> args, int timeoutMs, Action<int, string> done) {
-            if (!SetBusy(true)) return;
+        // Slot 0 = owner action, one at a time. Slots 1-3 = background list/diagnose/detect: nothing is locked, only the newest result counts.
+        private void Run(List<string> args, int timeoutMs, Action<int, string> done, int slot = 0) {
+            if (slot == 0 && !SetBusy(true)) return;
+            int ticket = ++tickets[slot]; pending[slot]++; ShowScan(scanText);
             ThreadPool.QueueUserWorkItem(delegate {
                 int code = -1; string output;
                 try { output = ModelsUI.Exec(root, args, timeoutMs, out code); } catch (Exception ex) { output = ex.Message; }
-                Post(delegate { SetBusy(false); done(code, output); }); }); }
+                Post(delegate {
+                    pending[slot]--; if (slot == 0) SetBusy(false);
+                    if (ticket == tickets[slot]) done(code, output);
+                    ShowScan(scanText); }); }); }
         private void Report(int code, string output, bool refresh) {
             object parsed = ModelsUI.Parse(output); string error = ModelsUI.Field(parsed, "error");
             bool ok = code == 0 && ModelsUI.Field(parsed, "ok") != "False";
@@ -652,35 +689,34 @@ namespace DragonBreak {
             try { action(); } catch (ArgumentException ex) { SetBanner(ex.Message, Look.Failure); } }
 
         private void RefreshList() {
+            tickets[2]++;  // an older diagnose must not consume detectPending
             Run(ModelsUI.BuildListArgs(profileDir), 120000, (code, output) => {
                 var rows = ModelsUI.Get(ModelsUI.Parse(output), "backends") as object[];
                 if (code != 0 || rows == null) { SetBanner(output, Look.Failure); return; }
                 int available = 0; foreach (object row in rows) if (ModelsUI.Field(row, "status") == "AVAILABLE") available++;
-                lastRows = rows; Render();
-                SetBanner(string.Format(W("available"), available, rows.Length), Look.Brass);
+                lastRows = rows; Render(); ShowScan(string.Format(W("available"), available, rows.Length));
                 Run(ModelsUI.WithProfile(new List<string> { "--diagnose", "--json" }, profileDir), 120000, (dcode, doutput) => {
                     var steps = ModelsUI.Parse(doutput) as object[]; var lines = new List<string>();
                     lines.Add(string.Format(W("available"), available, rows.Length));
                     if (steps != null) foreach (object s in steps)
                         lines.Add(ModelsUI.Field(s, "backend") + ": " + ModelsUI.Field(s, "action"));
-                    string diag = string.Join("  ·  ", lines.ToArray());
-                    SetBanner(diag, Look.Brass);
-                    if (detectPending) {
-                        string prefix = pendingBanner ?? diag; pendingBanner = null; detectPending = false;
-                        AutoDetect(prefix); } }); }); }
+                    string prefix = string.Join("  ·  ", lines.ToArray()); ShowScan(prefix);
+                    if (detectPending) { detectPending = false; AutoDetect(prefix); } }, 2); }, 1); }
         // Detection only reads: ports on 127.0.0.1, env var presence and install folders. Rows are tagged so Test/Remove skip them.
         private void AutoDetect(string prefix = null) {
+            if (prefix == null && pending[3] > 0) return;  // already scanning
             Run(ModelsUI.BuildAutoDetectArgs(), 120000, (code, output) => {
                 object found = ModelsUI.Parse(output);
                 if (code != 0 || ModelsUI.Get(found, "summary") == null) { Report(code == 0 ? 1 : code, output, false); return; }
                 detected = found; Render();
-                FillDetectedModels();
+                if (localModel.Text == ((ModelPreset)localPreset.SelectedItem).Model) FillDetectedModels();  // keep what the owner typed
                 if (harnessExe.Text.Length == 0) harnessExe.Text = DetectedExe(((ModelPreset)harnessPreset.SelectedItem).Id);
                 string summary = string.Format(W("detected"), ModelsUI.Count(found, "local_reachable"), ModelsUI.Count(found, "local_models"),
                     ModelsUI.Count(found, "cloud_env_set"), ModelsUI.Count(found, "harnesses_installed"));
-                SetBanner(string.IsNullOrEmpty(prefix) ? summary : prefix + "  ·  " + summary, Look.Brass); }); }
+                ShowScan(string.IsNullOrEmpty(prefix) ? summary : summary + "  ·  " + prefix); }, 3); }
         // Show All lists every backend; the default view hides rows the owner cannot pick yet.
         private void Render() {
+            string selected = list.SelectedItems.Count == 0 ? null : list.SelectedItems[0].Text;  // background scans must not drop the pick
             list.BeginUpdate(); list.Items.Clear();
             foreach (object row in lastRows) {
                 string name = ModelsUI.Field(row, "name"), status = ModelsUI.Field(row, "status"), reason = ModelsUI.Field(row, "reason");
@@ -690,7 +726,9 @@ namespace DragonBreak {
                     string.Join(", ", models.GetRange(0, Math.Min(6, models.Count))) + (models.Count > 6 ? " …" : ""),
                     ModelsUI.BillingLabel(ModelsUI.Field(row, "billing_mode"), lang) });
                 item.ForeColor = status == "AVAILABLE" ? Look.Success : Look.Muted; list.Items.Add(item); }
-            AddDetectedRows(); list.EndUpdate(); }
+            AddDetectedRows();
+            foreach (ListViewItem item in list.Items) if (item.Text == selected) { item.Selected = true; item.Focused = true; item.EnsureVisible(); break; }
+            list.EndUpdate(); }
         private void AddDetectedRows() {
             foreach (string[] row in ModelsUI.DetectedRows(detected)) {
                 if (!showAll && !ModelsUI.IsEssentialRow(row[0], row[1], row[2])) continue;
@@ -703,9 +741,8 @@ namespace DragonBreak {
             Guarded(delegate { Run(ModelsUI.BuildUseBackendArgs(name), 120000, (code, output) => {
                 object parsed = ModelsUI.Parse(output); var jobs = ModelsUI.Get(parsed, "jobs_updated") as object[];
                 if (code != 0 || jobs == null) { Report(code, output, false); return; }
-                pendingBanner = string.Format(W("useDone"), ModelsUI.Field(parsed, "backend"),
-                    ModelsUI.BillingLabel(ModelsUI.Field(parsed, "billing_mode"), lang), string.Join(", ", Array.ConvertAll<object, string>(jobs, Convert.ToString)));
-                SetBanner(pendingBanner, Look.Success);
+                SetBanner(string.Format(W("useDone"), ModelsUI.Field(parsed, "backend"),
+                    ModelsUI.BillingLabel(ModelsUI.Field(parsed, "billing_mode"), lang), string.Join(", ", Array.ConvertAll<object, string>(jobs, Convert.ToString))), Look.Success);
                 detectPending = true; RefreshList(); }); }); }
         private void AutoConnect() {
             bool paid = ModelsUI.UnconfiguredCloudReadyCount(detected) > 0 && MessageBox.Show(this, W("confirmPaid"), W("title"),
@@ -714,8 +751,7 @@ namespace DragonBreak {
                 object parsed = ModelsUI.Parse(output); var done = ModelsUI.Get(parsed, "connected") as object[];
                 if (code != 0 || done == null) { Report(code, output, false); return; }
                 var skipped = ModelsUI.Get(parsed, "skipped") as object[];
-                pendingBanner = string.Format(W("connected"), done.Length, skipped == null ? 0 : skipped.Length);
-                SetBanner(pendingBanner, Look.Success);
+                SetBanner(string.Format(W("connected"), done.Length, skipped == null ? 0 : skipped.Length), Look.Success);
                 detectPending = true; RefreshList(); }); }
         private string Selected() {
             if (list.SelectedItems.Count == 0) { SetBanner(W("pick"), Look.Failure); return null; }

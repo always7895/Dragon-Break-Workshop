@@ -164,7 +164,9 @@ namespace DragonBreak {
         internal const string Name = "DragonBreak Verification Service";
         internal const string ServiceMutex = @"Local\DragonBreak-Verification-Service";
         private const string Ns = "http://schemas.microsoft.com/windows/2004/02/mit/task";
-        internal static string LastProblem = "";
+        internal static volatile string LastProblem = "";
+        // Startup repair and an owner opt-out must not interleave their schtasks calls.
+        private static readonly object taskSync = new object();
 
         internal sealed class Reply {
             internal int Code; internal string Output;
@@ -400,7 +402,7 @@ namespace DragonBreak {
         internal static void PrepareProcess(string root, bool serviceMode) {
             // Every UI/service start repairs a missing or moved task.
             // The UI then starts it only when no service process owns its mutex.
-            try {
+            lock (taskSync) try {
                 bool enabled = Preferred(JsonStore.Read(
                     Path.Combine(root, "config", "local-settings.json")));
                 Inspection task = Ensure(enabled, IsElevated(),
@@ -414,6 +416,30 @@ namespace DragonBreak {
             } catch (Exception ex) {
                 LastProblem = "Verification task: " + ex.Message;
             }
+        }
+        // GUI wrappers: onDone runs on a pool thread (marshal it yourself); null means success.
+        internal static void PrepareProcessAsync(string root, bool serviceMode, Action<Exception> onDone) {
+            RunAsync(delegate {
+                PrepareProcess(root, serviceMode);
+                if (LastProblem.Length > 0) throw new IOException(LastProblem);
+            }, onDone);
+        }
+        // Changes only the logon task; the caller still saves local-settings (under root) itself.
+        internal static void ApplyAutostartAsync(string root, bool enabled, Action<Exception> onDone) {
+            RunAsync(delegate {
+                lock (taskSync) try {
+                    Set(enabled, Application.ExecutablePath, Run);
+                    LastProblem = "";
+                } catch (Exception ex) { LastProblem = ex.Message; throw; }
+            }, onDone);
+        }
+        private static void RunAsync(Action work, Action<Exception> onDone) {
+            ThreadPool.QueueUserWorkItem(delegate {
+                Exception problem = null;
+                try { work(); } catch (Exception ex) { problem = ex; }
+                try { if (onDone != null) onDone(problem); }
+                catch (InvalidOperationException) { } // window closed meanwhile (includes ObjectDisposedException)
+            });
         }
         // `DragonBreak.exe --install-service`: headless, no elevation. Registers or
         // repairs the logon task and starts the service unless the owner opted out.
@@ -487,6 +513,16 @@ namespace DragonBreak {
             }
             catch (Exception) { return false; }
         }
+        // The parameterless WaitForExit() also waits for stdout/stderr EOF, which never
+        // comes while a surviving grandchild holds the inherited pipes. The callers'
+        // data handlers set the events on the null (EOF) line. One shared time budget;
+        // false: still running, or the captured output may be incomplete.
+        internal static bool WaitProcessAndStreams(Process proc, ManualResetEventSlim outDone,
+                ManualResetEventSlim errDone, int streamTimeoutMs) {
+            Stopwatch clock = Stopwatch.StartNew();
+            Func<int> left = () => (int)Math.Max(0, streamTimeoutMs - clock.ElapsedMilliseconds);
+            return proc.WaitForExit(streamTimeoutMs) && outDone.Wait(left()) && errDone.Wait(left());
+        }
     }
 
     internal sealed class VerificationRunner {
@@ -494,6 +530,14 @@ namespace DragonBreak {
         private readonly GoGate gate;
         private readonly Func<ProcessStartInfo> factory;
         private readonly object outputLock = new object();
+        private readonly object appendLock = new object();
+        private readonly Queue<Action> jobs = new Queue<Action>(); // also the lock for draining
+        private bool draining;
+        private Action<Action> post; // null: every call is synchronous (self-test)
+        private Func<bool> mayClaim;
+        private volatile bool enabled;
+        private int wanted; // +1 enable, -1 disable still queued; 0 settled
+        private ManualResetEventSlim outDone, errDone;
         private Process active;
         private StreamWriter output;
         private FileStream queueLock;
@@ -515,7 +559,9 @@ namespace DragonBreak {
         internal Action<string, string> AppendFault;
         internal Action<string> ExitFault;
         internal Action<string> ChildLineFault;
-        internal bool Enabled { get; private set; }
+        // Worker mode answers with the owner's newest request at once; the
+        // worker settles it, so a click never waits for WMI, Python or a lease.
+        internal bool Enabled { get { int want = wanted; return want == 0 ? enabled : want > 0; } }
         internal bool Running { get { return active != null || ledgerPending; } }
         internal string Status { get; private set; }
         internal int Runs { get { return runs; } }
@@ -530,7 +576,49 @@ namespace DragonBreak {
             Status = "自動驗證未啟動";
         }
         private void ChangedNow() {
-            if (Changed != null) Changed(this, EventArgs.Empty);
+            Action raise = () => { if (Changed != null) Changed(this, EventArgs.Empty); };
+            if (post != null) post(raise); else raise();
+        }
+        // GUI mode: Enable, Disable and polls run one at a time, in order, on a
+        // pool thread; toUi marshals the Changed event back to the window thread.
+        internal void StartWorker(Action<Action> toUi) { post = toUi; }
+        internal bool Busy { get { lock (jobs) return draining; } }
+        internal void PollAsync(Func<bool> allowConsume) {
+            if (Busy) return; // a slow poll is never queued twice
+            mayClaim = allowConsume;
+            Submit(delegate { Poll(allowConsume()); });
+        }
+        private void Command(Action work, int want) {
+            if (post == null) { work(); return; }
+            wanted = want;
+            Submit(delegate {
+                try { work(); }
+                finally { Interlocked.CompareExchange(ref wanted, 0, want); ChangedNow(); }
+            });
+        }
+        private void Submit(Action work) {
+            lock (jobs) {
+                jobs.Enqueue(work);
+                if (draining) return;
+                draining = true;
+            }
+            ThreadPool.QueueUserWorkItem(delegate { Drain(); });
+        }
+        private void Drain() {
+            while (true) {
+                Action work;
+                lock (jobs) {
+                    if (jobs.Count == 0) { draining = false; Monitor.PulseAll(jobs); return; }
+                    work = jobs.Dequeue();
+                }
+                try { work(); } catch (Exception ex) { ReportPollFault(ex); }
+            }
+        }
+        private void WaitIdle(int milliseconds) {
+            Stopwatch clock = Stopwatch.StartNew();
+            lock (jobs)
+                while (draining && clock.ElapsedMilliseconds < milliseconds)
+                    Monitor.Wait(jobs, (int)Math.Max(1, milliseconds - clock.ElapsedMilliseconds));
         }
         private void SetStatus(string value) {
             if (Status == value) return;
@@ -554,13 +642,14 @@ namespace DragonBreak {
             // from a confirmed legacy go-runner.ps1 process.
             try {
                 using (var query = new ManagementObjectSearcher(
-                    "SELECT CommandLine FROM Win32_Process WHERE Name='powershell.exe' OR Name='pwsh.exe'"))
-                using (var rows = query.Get()) {
-                    foreach (ManagementObject row in rows) {
-                        string cmd = Convert.ToString(row["CommandLine"]) ?? "";
-                        if (cmd.IndexOf("go-runner.ps1", StringComparison.OrdinalIgnoreCase) >= 0)
-                            return LegacyState.Running;
-                    }
+                    "SELECT CommandLine FROM Win32_Process WHERE Name='powershell.exe' OR Name='pwsh.exe'")) {
+                    query.Options.Timeout = TimeSpan.FromSeconds(5); // a hung WMI must not hold up Stop or Exit
+                    using (var rows = query.Get())
+                        foreach (ManagementObject row in rows) {
+                            string cmd = Convert.ToString(row["CommandLine"]) ?? "";
+                            if (cmd.IndexOf("go-runner.ps1", StringComparison.OrdinalIgnoreCase) >= 0)
+                                return LegacyState.Running;
+                        }
                 }
                 return LegacyState.Clear;
             } catch (Exception) { return LegacyState.Unverified; }
@@ -581,10 +670,11 @@ namespace DragonBreak {
                 SetStatus("WMI 檢查失敗，暫停驗證");
         }
         private void Append(string file, string line) {
-            // A single nonblocking attempt on the UI timer tick. The next
-            // one-second tick retries after a sharing violation; never sleep
-            // for two seconds in a WinForms callback.
+            // A single nonblocking attempt per poll. The next one-second tick
+            // retries after a sharing violation. The lock keeps the worker and
+            // a session-end marker from overwriting each other's line.
             if (AppendFault != null) AppendFault(file, line);
+            lock (appendLock)
             using (var stream = new FileStream(file, FileMode.Append,
                     FileAccess.Write, FileShare.ReadWrite))
             using (var writer = new StreamWriter(stream, new UTF8Encoding(true))) {
@@ -595,8 +685,9 @@ namespace DragonBreak {
             FileStream held = queueLock; queueLock = null;
             if (held != null) held.Dispose();
         }
-        internal void Enable() {
-            if (Enabled || Running) return;
+        internal void Enable() { Command(EnableCore, 1); }
+        private void EnableCore() {
+            if (enabled || Running) return;
             try {
                 Directory.CreateDirectory(options.Queue);
                 queueLock = new FileStream(Path.Combine(options.Queue, "service.lock"),
@@ -605,20 +696,20 @@ namespace DragonBreak {
                 Append(RunnerLog, "[runner] started " + DateTime.Now +
                     (StartupTask.IsElevated() ? ", elevated" : ", standard user") +
                     (JobEscape.Blocked() ? ", in a job that blocks MO2 breakaway" : ""));
-                Enabled = true; StoppedByFile = false; stoppedRecorded = false;
+                enabled = true; StoppedByFile = false; stoppedRecorded = false;
                 NoteLegacy(first);
                 if (first == LegacyState.Clear)
                     SetStatus("自動驗證：等待 request");
             } catch (Exception ex) {
-                Enabled = false;
+                enabled = false;
                 ReleaseQueueLock();
                 SetStatus("自動驗證：服務鎖定或日誌不可用 " + ex.Message);
             }
         }
-        internal void Disable() { DisableCore(false); }
+        internal void Disable() { Command(delegate { DisableCore(false); }, -1); }
         private void DisableCore(bool fromFile) {
-            if (!Enabled) return;
-            Enabled = false;
+            if (!enabled) return;
+            enabled = false;
             if (fromFile) StoppedByFile = true;
             if (!Running) { RecordStopped(); ReleaseQueueLock(); }
             SetStatus(!Running ? "自動驗證：已停止" : "自動驗證：執行完本次後停止");
@@ -668,17 +759,18 @@ namespace DragonBreak {
             var output = new StringBuilder();
             var errBuf = new StringBuilder();
             var errSync = new object();
+            var outEnd = new ManualResetEventSlim(); var errEnd = new ManualResetEventSlim();
             try {
                 using (var proc = new Process { StartInfo = check }) {
                     proc.OutputDataReceived += (s, d) => {
                         if (d.Data != null) {
                             lock (errSync) output.AppendLine(d.Data);
-                        }
+                        } else outEnd.Set();
                     };
                     proc.ErrorDataReceived += (s, d) => {
                         if (d.Data != null) {
                             lock (errSync) errBuf.AppendLine(d.Data);
-                        }
+                        } else errEnd.Set();
                     };
                     if (!proc.Start()) {
                         error = "desktop lease helper did not start";
@@ -691,7 +783,7 @@ namespace DragonBreak {
                         error = "desktop lease check timed out";
                         return false;
                     }
-                    proc.WaitForExit();
+                    GoStop.WaitProcessAndStreams(proc, outEnd, errEnd, 5000); // missing output fails the check below
                     if (proc.ExitCode != 0) {
                         string msg;
                         lock (errSync) msg = errBuf.ToString().Trim();
@@ -736,7 +828,7 @@ namespace DragonBreak {
                 if (exited) Finish();
                 if (Running) return;
             }
-            if (!Enabled) {
+            if (!enabled) {
                 if (!stoppedRecorded && queueLock != null) RecordStopped();
                 return;
             }
@@ -776,6 +868,9 @@ namespace DragonBreak {
                 psi.StandardErrorEncoding = Encoding.UTF8;
                 psi.EnvironmentVariables["PYTHONIOENCODING"] = "utf-8";
                 psi.EnvironmentVariables["PYTHONUNBUFFERED"] = "1";
+                // The checks above can take seconds: honour a stop, an exit or an
+                // open confirmation that arrived meanwhile. The request stays queued.
+                if (wanted < 0 || (mayClaim != null && !mayClaim())) return;
                 // Claim first: losing a race with the old runner must never
                 // produce a synthetic run N -> / exit -1 controller record.
                 claimedRequest = Path.Combine(options.Queue,
@@ -798,8 +893,17 @@ namespace DragonBreak {
                                    FileShare.ReadWrite), new UTF8Encoding(true)) {
                     AutoFlush = true, NewLine = "\n" };
                 active = new Process { StartInfo = psi };
-                active.OutputDataReceived += (sender, data) => WriteChildLine(data.Data);
-                active.ErrorDataReceived += (sender, data) => WriteChildLine(data.Data);
+                var outEnd = new ManualResetEventSlim(); var errEnd = new ManualResetEventSlim();
+                outDone = outEnd; errDone = errEnd;
+                // A surviving grandchild may write late: never into the next run's log.
+                active.OutputDataReceived += (sender, data) => {
+                    if (data.Data == null) outEnd.Set();
+                    else if (sender == active) WriteChildLine(data.Data);
+                };
+                active.ErrorDataReceived += (sender, data) => {
+                    if (data.Data == null) errEnd.Set();
+                    else if (sender == active) WriteChildLine(data.Data);
+                };
                 active.Start();
                 try { OwnedJob.Assign(active); }
                 catch {
@@ -827,14 +931,14 @@ namespace DragonBreak {
                         else {
                             // Another controller request arrived meanwhile:
                             // retain this claim and stop instead of losing it.
-                            Enabled = false;
+                            enabled = false;
                             retainedClaim = claimedRequest;
                         }
                     }
                     if (!ledgerStarted && reservedLog != null &&
                         File.Exists(reservedLog)) File.Delete(reservedLog);
                 } catch (Exception) {
-                    Enabled = false; // never consume while claim recovery is uncertain
+                    enabled = false; // never consume while claim recovery is uncertain
                     restoreFailed = true;
                     if (claimedRequest != null && File.Exists(claimedRequest))
                         retainedClaim = claimedRequest;
@@ -844,7 +948,7 @@ namespace DragonBreak {
                         FlushCompletion();
                     } else {
                         logFile = null; exitFile = null;
-                        if (!Enabled) { RecordStopped(); ReleaseQueueLock(); }
+                        if (!enabled) { RecordStopped(); ReleaseQueueLock(); }
                     }
                     claimedRequest = null;
                     if (retainedClaim != null)
@@ -893,7 +997,11 @@ namespace DragonBreak {
         private void Finish() {
             int code = -1;
             Process finished = active;
-            try { finished.WaitForExit(); code = finished.ExitCode; }
+            try {
+                if (!GoStop.WaitProcessAndStreams(finished, outDone, errDone, 5000))
+                    WriteChildLine("[runner] output pipes still held after exit; this log may be incomplete");
+                code = finished.ExitCode;
+            }
             catch (Exception) { }
             finally {
                 try {
@@ -902,11 +1010,12 @@ namespace DragonBreak {
                     }
                 } catch (Exception) { logWriteFailed = true; }
                 try { finished.Dispose(); } catch (Exception) { }
+                // Pending before inactive: Running never reads false in between.
+                completedCode = code; exitWritten = false; ledgerPending = true;
+                nextLedgerRetryUtc = DateTime.MinValue;
                 active = null;
                 OwnedJob.Close();
                 if (gate.Holder == "service") gate.Release("service");
-                completedCode = code; exitWritten = false; ledgerPending = true;
-                nextLedgerRetryUtc = DateTime.MinValue;
             }
             FlushCompletion();
         }
@@ -944,7 +1053,7 @@ namespace DragonBreak {
                 forcedNoted = false;
                 snapshotNoted = false;
                 logFailureNoted = false;
-                if (!Enabled) {
+                if (!enabled) {
                     RecordStopped(); ReleaseQueueLock();
                     SetStatus("自動驗證：已停止");
                 } else SetStatus("自動驗證：本次結束 " + completedCode);
@@ -957,9 +1066,9 @@ namespace DragonBreak {
             }
         }
         internal void StopActiveForExit() {
-            if (active == null || forcedByOwner) return;
-            forcedByOwner = true;
             Process current = active;
+            if (current == null || forcedByOwner) return;
+            forcedByOwner = true;
             ThreadPool.QueueUserWorkItem(delegate { GoStop.StopTree(current); });
         }
         private void NoteSessionEnd(string cause) {
@@ -972,6 +1081,7 @@ namespace DragonBreak {
                 } catch (Exception) { }
             }
             Disable();
+            WaitIdle(1500); // Windows waits for this handler: stay under two seconds
         }
         internal void NoteWindowsShutdown() {
             NoteSessionEnd("Windows shutdown");
@@ -995,7 +1105,7 @@ namespace DragonBreak {
         private readonly System.Windows.Forms.Timer timer;
         private readonly ActivationWindow activation;
         private LauncherForm window;
-        private bool exiting, systemClosing, confirming;
+        private volatile bool exiting, systemClosing, confirming; // read by the runner's worker
         internal bool HasActiveOwnedRun {
             get {
                 return runner != null && runner.Running ||
@@ -1013,6 +1123,11 @@ namespace DragonBreak {
             root = repo; serviceMode = startAsService;
             var options = LauncherSettings.Load(root, LauncherSettings.UserFile).Service;
             runner = new VerificationRunner(options, gate);
+            var ui = new WindowsFormsSynchronizationContext();
+            runner.StartWorker(work => {
+                try { ui.Post(delegate { work(); }, null); }
+                catch (InvalidOperationException) { } // message loop already gone
+            });
             runner.Changed += (sender, e) => {
                 if (window != null && !window.IsDisposed) window.ServiceChanged();
                 tray.Text = runner.Running ? "Dragon Break Workshop - verification running" :
@@ -1030,10 +1145,9 @@ namespace DragonBreak {
             activation = new ActivationWindow(this);
             timer = new System.Windows.Forms.Timer { Interval = 1000 };
             timer.Tick += (s, e) => {
-                try { runner.Poll(!exiting && !systemClosing && !confirming); }
-                catch (Exception ex) { runner.ReportPollFault(ex); }
                 if ((exiting || (serviceMode && runner.StoppedByFile && window == null)) &&
-                    !runner.Running) Shutdown();
+                    !runner.Running && !runner.Busy) { Shutdown(); return; }
+                runner.PollAsync(() => !exiting && !systemClosing && !confirming);
             };
             timer.Start();
             if (startAsService) runner.Enable();
@@ -1082,7 +1196,9 @@ namespace DragonBreak {
                 };
                 window.FormClosed += (sender, e) => {
                     window = null;
-                    if (systemClosing || (!runner.Enabled && !runner.Running)) Shutdown();
+                    if (systemClosing || (!runner.Enabled && !runner.Running)) {
+                        exiting = true; Shutdown(); // the timer finishes this if the worker is busy
+                    }
                 };
             }
             window.ShowInTaskbar = true; window.Show();
@@ -1130,7 +1246,7 @@ namespace DragonBreak {
             exiting = true; runner.Disable(); Shutdown();
         }
         private void Shutdown() {
-            if (!systemClosing && (runner.Running ||
+            if (!systemClosing && (runner.Running || runner.Busy ||
                                    (window != null && window.ManualRunning))) return;
             timer.Stop(); tray.Visible = false; tray.Dispose();
             if (window != null) { window.Dispose(); window = null; }

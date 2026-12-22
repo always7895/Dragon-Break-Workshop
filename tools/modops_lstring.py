@@ -1,4 +1,3 @@
-"""Localized-string integrity of Skyrim plugins (stdlib only)."""
 import struct, zlib
 from pathlib import Path
 RECEIPT_NAME, SCHEMA = ".modops-lstring-repair.json", "modops.lstring-repair-receipt.v1"
@@ -36,20 +35,20 @@ def repair_row(mo2, enabled_lowest_first, row):
     probs = verify_plugin(fixed, new_tables, before)
     if probs: raise Unrepairable("; ".join(probs[:3]))
     return {path.name: fixed, **{"Strings/" + names[k]: build_table(new_tables[k]) for k in KINDS if len(new_tables[k]) != len(tables[k])}}
-UNSAFE_ALIAS_CTDA, ACTOR_GUARD_FUNCS = frozenset((286, 287, 289, 568)), frozenset((353, 69, 72))  # these read a NULL Actor* on a non-actor alias candidate
+UNSAFE_ALIAS_CTDA, ACTOR_GUARD_FUNCS = frozenset((286, 287, 289, 568)), frozenset((353, 69, 72))  # NULL Actor* on non-actor aliases
 IS_ACTOR_CTDA = struct.pack("<BB2xfHHIIIII", 0, 0, 1.0, 353, 0, 0, 0, 0, 0, 0xFFFFFFFF)
 def _spans(data, pos, end):
     while pos < end:
         kind, size = data[pos:pos + 4], struct.unpack_from("<I", data, pos + 4)[0]
-        if (stop := pos + (size if kind == b"GRUP" else 24 + size)) > end or (kind == b"GRUP" and size < 24): raise PluginError(f"truncated or bad size at offset {pos}")
+        if (stop := pos + (size if kind == b"GRUP" else 24 + size)) > end or kind == b"GRUP" and size < 24: raise PluginError(f"truncated or bad size at offset {pos}")
         yield kind, pos, stop
         pos = stop
 def _unguarded(ctdas):
     in_or = guarded = False
     for cv in ctdas:
-        op, _, comp, func, _, _, _, runon = struct.unpack_from("<BB2xfHHIII", cv)  # runOn at offset 20
+        op, _, comp, func, _, _, _, runon = struct.unpack_from("<BB2xfHHIII", cv)
         if func in UNSAFE_ALIAS_CTDA and not runon and not op & 0x10 and not guarded: return True
-        guarded = guarded or (not in_or and not op & 0xF5 and not runon and comp == 1.0 and func in ACTOR_GUARD_FUNCS)  # 0xF5: compare op, UseGlobal, swap, OR
+        guarded = guarded or not in_or and not op & 0xF5 and not runon and comp == 1.0 and func in ACTOR_GUARD_FUNCS  # 0xF5: compare op, UseGlobal, swap, OR
         in_or = bool(op & 1)
     return False
 def _guard_aliases(subs):

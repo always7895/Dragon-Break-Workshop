@@ -55,7 +55,7 @@ class UniversalModelsTests(unittest.TestCase):
             if url.endswith("/api/chat"): return {"message": {"content": ans}}
             raise AssertionError(f"unexpected URL {url}")
         with mock.patch.dict(os.environ, {"DBW_TEST_KEY": secret, "MODOPS_ALLOW_PAID_API": "1"}):  # both paid gates on
-            listing, profile = models.detect(settings=cfg, include_models=False), self.root / "profile"
+            listing, profile = models.detect(settings=cfg, include_models=False, port_probe=lambda p: p == 11434), self.root / "profile"
             for pid, tail, hdr in (("provider:oai", "/v1/chat/completions", "Authorization"), ("provider:ant", "/v1/messages", "x-api-key"),
                                    ("provider:gem", "/v1beta/models/gemini-4-neon:generateContent", "x-goog-api-key"), ("provider:oll", "/api/chat", None)):
                 res = models.run("screen", "check json", backend=pid, settings=cfg, profile_dir=profile, listing=listing, http_post=fake_http)
@@ -93,3 +93,15 @@ class UniversalModelsTests(unittest.TestCase):
             self.assertEqual({"Iron Sword": "鐵劍"}, tr.load_dictionary(dic))
         dic.write_text(json.dumps({"entries": {"Iron Sword": "鐵劍", "Steel Sword": "鋼劍"}}), encoding="utf-8")
         self.assertEqual({"Iron Sword": "鐵劍", "Steel Sword": "鋼劍"}, tr.load_dictionary(dic))
+
+    def test_env_engine_and_detected_harnesses_connect(self):
+        cfg, exe = self._write_cfg({}), self.img.replace(self.root / "opencode.exe")
+        env = {"MODOPS_LOCAL_LLM_URLS": "http://127.0.0.1:9123, http://10.0.0.5:9124,https://evil.example/v1", "OLLAMA_HOST": "0.0.0.0:9125"}
+        get = lambda url: {"http://127.0.0.1:9123/v1/models": {"data": [{"id": "new-b"}, {"id": "new-a"}]}, "http://127.0.0.1:9125/api/tags": {"models": [{"name": "q:8b"}]}}[url]
+        kw = dict(port_probe=lambda p: 9100 < p < 9200, http_get=get, env=env, which_fn=lambda n: str(exe) if n in ("opencode", "omp") else None)
+        with mock.patch.object(models, "_CLI_DIRS", ()):
+            for text, item in ((b"--no-tools-x", []), (b"  --no-tools  off", ["harness:opencode"])):
+                res = models.auto_connect_detected(cfg, runner=lambda argv, **k: {"status": "OK", "stdout": text, "stderr": b""}, **kw)
+                self.assertEqual(item, [c["item"] for c in res["connected"] if c["item"].startswith("harness:")], res["skipped"])
+        self.assertEqual((True, "omp"), ({"item": "omp", "reason": "READY_ON_PATH"} in res["skipped"], models.set_primary_backend(cfg, backend="harness:omp")["backend"]))
+        self.assertEqual({"local-9123": ["new-a", "new-b"], "local-9125": ["q:8b"]}, {p["id"]: p["models"] for p in json.loads(cfg.read_text(encoding="utf-8"))["models"]["providers"]})

@@ -1,6 +1,8 @@
 """T15: quality-first renewal policy, upgrade_chains supersession and hardened ReDoS-safe exclude patterns."""
 from pathlib import Path
-import json, re, sys, tempfile, time, unittest
+from types import SimpleNamespace
+from unittest import mock
+import json, os, re, sys, tempfile, time, unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixture import FakeMO2, ROOT
@@ -365,6 +367,32 @@ class CharacterSeams(unittest.TestCase):
                                  ("immersive weapons.esp", ("loose", "Mod"), []), ("skyrim.esm", ("game",), [])):  # winner's own or vanilla FaceGen: no repair
             Model.src, Model.geom = src_, geom
             with self.subTest(src=src_): self.assertEqual(want, [r[:3] for r in ff.detect(Model())])
+
+
+class KnownCtdDll(unittest.TestCase):
+    """Run 23: Whereabouts.dll 2.2.0 crashes 1.7.104 in its kNewGame callback."""
+    def test_holistic_qa_flags_only_an_active_whereabouts_dll(self):
+        import modops_audit as audit
+        mod = "Whereabouts NPC Tracker"
+        for row, dll, bad in ((f"+{mod}", "Whereabouts.dll", True), (f"-{mod}", "Whereabouts.dll", False), (f"+{mod}", "Other.dll", False)):
+            with self.subTest(row=row, dll=dll), tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {"MODOPS_NO_MODEL_CONFIG": "1"}):
+                (p := Path(d) / "mods" / mod / "SKSE" / "Plugins" / dll).parent.mkdir(parents=True)
+                p.write_bytes(b"MZ")
+                (prof := Path(d) / "p").mkdir()
+                (prof / "modlist.txt").write_text(row + "\n", encoding="utf-8")
+                patches = audit.holistic_qa(SimpleNamespace(profile_dir=prof, mo2=Path(d), game=None))["dimensions"]["patches"]
+                self.assertEqual(["KNOWN_CTD_DLL_WHEREABOUTS"] if bad else [], patches.get("warnings", []))
+                self.assertEqual("WARN" if bad else "UNKNOWN", patches["status"])
+
+    def test_whereabouts_block_hits_no_other_enabled_entry(self):
+        keys = {"whereabouts npc tracker", "soulslyly/whereabouts"}
+        self.assertTrue(keys <= {n.casefold() for n in CFG["blocked_names"]})
+        only = src.blocked_fn({"blocked_names": keys})
+        self.assertTrue(only({"name": "Whereabouts NPC Tracker", "modid": 0}) and only({"repo": "Soulslyly/Whereabouts"}))
+        cat = json.loads((ROOT / "config" / "modlist-catalog.json").read_bytes().decode("utf-8-sig"))["entries"]
+        self.assertEqual([], [e["name"] for e in cat if e.get("enabled", True) and only(e)])
+        rows = src.load_global_sources()["curated_entries"]  # its own curated row may stay: blocked_fn skips it
+        self.assertEqual([], [r["name"] for r in rows if only(r) and r.get("repo") != "Soulslyly/Whereabouts"])
 
 
 if __name__ == "__main__":

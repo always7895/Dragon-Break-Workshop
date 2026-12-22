@@ -9,7 +9,8 @@ using System.Windows.Forms;
 namespace DragonBreak {
     // One owner-approved PNG supplies the application icon, header, previews
     // and taskbar/tray. The installer ICO is embedded as the Win32 icon.
-    internal static class DragonMascot {
+    // Draw, ClearCache and the size cache are in Theme.cs.
+    internal static partial class DragonMascot {
         private const string Resource = "DragonBreakMascot";
         private static Bitmap Source() {
             using (Stream content = Assembly.GetExecutingAssembly()
@@ -97,10 +98,6 @@ namespace DragonBreak {
                         ? RimSmall(sharpened) : new Bitmap(sharpened);
                 }
             }
-        }
-        internal static void Draw(Graphics g, int size) {
-            using (Bitmap image = Render(size))
-                g.DrawImage(image, 0, 0, size, size);
         }
         internal static Icon CreateIcon() {
             // Extract the icon from this executable's Win32 resource; never

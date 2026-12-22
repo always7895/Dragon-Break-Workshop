@@ -627,6 +627,23 @@ class INV25CharacterSkinFsmpAndRfrBosCoherence(unittest.TestCase):
             want = sorted({"skin_family_match": "SKIN_HEAD_BODY_MISMATCH", "sk_dummy_match": "SKIN_HEAD_BODY_MISMATCH", "hph_mesh_morph_match": "ORPHAN_HPH_ASSET",
                            "no_player_000007_override": "PLAYER_NPC_OVERRIDE", "fsmp_wind_safe_for_low_mass": "FSMP_WIND_EXPLOSION", "rfr_bos4_subdir_target": "RFR_LEGACY_BOS_TARGET"}[k] for k in broken)
             with self.subTest(seed=SEED, i=i, kw=kw), tempfile.TemporaryDirectory() as d: self.assertEqual(want, _p.v141_stack(d, **kw)[1])
+class INV26Npc7ScandirEquivalenceAndTriHeaderSoundness(unittest.TestCase):
+    def test_scandir_verdict_matches_winning_file_and_tri_threshold(self):
+        r, names = random.Random(f"{SEED}:INV26"), ("A.esp", "B.esm", "C.esl", "Skyrim.esm", "Dawnguard.esm")
+        bad, ok = (plugin_bytes([group("NPC_", record("NPC_", fid, [sub("EDID", b"P\0")]))], masters=("Skyrim.esm",)) for fid in (0x7, 0x14))
+        for i in range(25):
+            with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {"MODOPS_NO_MODEL_CONFIG": "1"}):
+                root, verts, active = Path(d), (2000, 2001)[i] if i < 2 else r.randint(100, 6000), r.sample(names[:3], r.randint(1, 3))
+                for m in (roots := [f"mods/M{j}" for j in range(r.randint(2, 5))] + ["overwrite"]):
+                    link = _p.put(root / m / "readme.txt", bad)  # a non-plugin file with a bad payload
+                    for p in (root / m / r.choice((n, n.upper())) for n in r.sample(names, r.randint(0, 3))):
+                        kind, data = r.randrange(6), r.choice((bad, ok, ok))
+                        with contextlib.suppress(OSError): p.mkdir() if kind == 0 else p.symlink_to(link) if kind == 1 else p.write_bytes(data)  # symlinks need privilege on Windows
+                _p.put(root / "mods/M0/meshes/actors/character/character assets/femalehead.tri", (b"FRTRI003" + struct.pack("<I", verts)).ljust(r.choice((64, 342_000)), b"\0"))
+                _p.put(root / "p/modlist.txt", "".join(f"{'+' if m == 'mods/M0' or r.random() < .8 else '-'}{m[5:]}\n" for m in roots[:-1])), _p.put(root / "p/plugins.txt", "".join(f"*{n}\n" for n in (*names[3:], *active)))
+                ctx = SimpleNamespace(profile_dir=root / "p", mo2=root, game=None)
+                want, got = any((w := audit.winning_file(ctx, vfs.ordered_mods(ctx.profile_dir), n)) and w[1].read_bytes() == bad for n in active), audit.holistic_qa(ctx)["dimensions"]["characters"].get("warnings") or ()
+                with self.subTest(seed=SEED, i=i, verts=verts): self.assertEqual((want, verts > 2000), ("PLAYER_NPC_OVERRIDE" in got, "ORPHAN_HPH_ASSET" in got))
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,4 +1,3 @@
-"""Fail-closed offline TES4/VMAD checks for the active MO2 winning plugins."""
 import time
 from pathlib import Path
 from modops_vfs_engine import (COMPRESSED, MAX_ARRAY, MAX_PROPERTIES,

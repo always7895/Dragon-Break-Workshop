@@ -48,8 +48,14 @@ class VerificationServiceSmoke(unittest.TestCase):
         self.assertTrue("TaskScheduler.Set(" not in source and '"/SC", "ONLOGON"' not in source)
         for s in ('args[0] == "--service"', "StartupTask.PrepareProcess(root, serviceMode)", "StartupTask.ServiceMutex", 'local["service_autostart"] = ServiceAutostart', "StartupTask.Preferred(local)"):
             self.assertIn(s, program)
-        for s in ("startup.Checked = originalStartup", "startup.Checked, Application.ExecutablePath", "自動啟動排程狀態未知:"):
+        for s in ("startup.Checked = originalStartup", "StartupTask.ApplyAutostartAsync(root, settings.ServiceAutostart", 'L.Get("saving"', "自動啟動排程狀態未知:"):
             self.assertIn(s, service_ui)
+        # The window timer only queues a poll; a worker thread runs it.
+        app = source[source.index("class VerificationApplication"):source.index("class ServiceSelfTest")]
+        for s in ("runner.StartWorker(work =>", "runner.PollAsync(() => !exiting && !systemClosing && !confirming);"):
+            self.assertIn(s, app)
+        self.assertNotIn("runner.Poll(", app)
+        self.assertNotIn(".WaitForExit()", source)
 
 class GoProfileLockSmoke(FakeMO2, unittest.TestCase):
     def setUp(self):

@@ -1282,7 +1282,11 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive, windo
                                 state(predicate=lambda s: s.get("in_combat") is False)
                                 state("flames")
                                 flames_at[0] = clock()
-                            current = row["equipment"] = state(predicate=lambda s: s.get("flames_left") is True and s.get("sword_right") is True)
+                            equipped = lambda s: s.get("flames_left") is True and s.get("sword_right") is True
+                            current = row["equipment"] = state(predicate=equipped)
+                            if current.get("last_graph_event") == "SBF_ReadyStart":  # each poll reissues the native draw: settle unpolled
+                                sleep(0.8)
+                                current = state(predicate=equipped)
                             if current.get("weapon_drawn") is False and (current := wait_drawn()).get("weapon_drawn") is False:
                                 stance_stale[0] = False
                                 for retry in (0, 1):  # equip/sheathe animation must settle before R, else R is ignored
@@ -1632,6 +1636,11 @@ def send_guarded_console_command(sender, command, *, capture=None, epoch=None, c
             timed_do("close_settle_s", lambda: (sleep(0.6), sender.guard()))
             closed_shot = snapshot("closed")
             verification = _console_panel_state(original["image"], opened["image"], closed_shot, want_open=False)
+            if not (v := verification)["closed"] and "rebound" in v and v["rebound"] >= v["required_rebound"] and v["baseline_error"] < v["open_error"]:
+                outcome["console_close_first_proof"] = v  # NPC or cloud drift: one more sample, same strict proof, no key
+                timed_do("close_recheck_settle_s", lambda: (sleep(1.0), sender.guard()))
+                closed_shot = snapshot("closed_recheck")
+                verification = _console_panel_state(original["image"], opened["image"], closed_shot, want_open=False)
             if _save_check_world_frame(closed_shot): outcome["console_reference"]["closed"] = closed_shot
             outcome.update(console_close_proof=verification, close_strategy="guarded_grave_verified")
             if not verification["closed"]: return result("REFUSED", "CONSOLE_LEFT_OPEN")
@@ -3408,21 +3417,27 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
                 return ui_cap(f"save-check-loading-{load_sample_n:02d}", max_w=640, max_b=1_000_000)
             read_save_check_state = lambda: save_native_state_with_focus_recovery(sender, native, focus, check, since_launch)
             def read_pre_save_state():
-                after = first = read_save_check_state()
-                if isinstance(first, dict) and first.get("in_combat") is True:
+                fighting = lambda s: isinstance(s, dict) and s.get("in_combat") is True
+                def quiet_combat(first):
                     quiet = res["save_check_combat_quiet"] = {"before": first}
                     try: quiet["reply"] = native.request("combat_quiet", guard=_native_poll_guard(ui_sender.guard))
                     except (NativeQAError, OSError, ValueError) as exc:
                         quiet["error"] = str(exc)
                         return first
-                    time.sleep(1.0)
-                    after = read_save_check_state()
+                    for _ in range(3):
+                        time.sleep(1.0)
+                        after = read_save_check_state()
+                        if not fighting(after): break
                     quiet["after_in_combat"] = after.get("in_combat") if isinstance(after, dict) else None
+                    return after
+                quieted = fighting(first := read_save_check_state())
+                after = quiet_combat(first) if quieted else first
+                if quieted and after is first: return first  # combat_quiet failed
                 if isinstance(after, dict) and after.get("equipment_restored") is not True:
                     eq = res["save_check_equipment_restore"] = {"before_drawn": after.get("weapon_drawn")}
                     try: after = eq["state"] = native.await_state(native.request("equipment_restore", guard=(fg := _native_poll_guard(ui_sender.guard))), lambda s: s.get("ok") is True and s.get("equipment_restored") is True, guard=fg)
                     except (NativeQAError, OSError, ValueError) as exc: _, after = eq.setdefault("error", str(exc)), read_save_check_state()
-                return after
+                return quiet_combat(after) if fighting(after) and not quieted else after
             _native_world_now = lambda: bool(_try_or(lambda: qa_native_world_observed(read_save_check_state(), state["pid"]), False, (NativeQAError, ForegroundLost, OSError, ValueError)))
             checks = (evidence.get("calibration") or {}).get("checks") or {}
             closed_world_reference = {"source": "world_qa_final", "pid": state["pid"], "frame": final_world_frame, "sent_at_checkpoint": final_sender_sent, "world_qa_passed": res["status"] == "PASS", "walk_checks": {k: (checks.get(k) or {}).get("passed") for k in CONSOLE_REQUIRED_WALK_CHECKS}, "native_world": _native_world_now}

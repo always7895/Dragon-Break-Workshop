@@ -161,6 +161,9 @@ def _later_runnable(entries, status_by_name):
         if name == "agy": m = models._pick_agy_model(m, row.get("models"))
         if row.get("status") == "AVAILABLE" and not _is_tripped(name, m): return True
     return False
+def _can_autostart(backend, row):  # a bare PC reports SERVICE_DOWN too: require a launcher
+    return ((backend == "piccolo-vl" or backend.startswith("systemone:")) and row.get("reason") == "LOCAL_CPU_SERVICE_DOWN"
+        and not _is_tripped("autostart") and isinstance(models._launch_argv("piccolo-vl", 0, None, None), list))
 def _systemone(client, image_path, question, choices, *, deadline=None):
     if client.state() != "ready": return {"ok": False, "status": "UNAVAILABLE", "error": "SYSTEMONE_NOT_READY"}
     with _SYSTEMONE_LOCK:  # waiters behind the lock must not start a CPU pass after their verdict budget expired
@@ -187,7 +190,8 @@ def judge(image_path, question, choices, expected, *, settings=None, profile_dir
             row = status_by_name.get(backend, {})
             model_name = _entry_model(entry, backend, row)
             if backend == "agy": model_name = models._pick_agy_model(model_name, row.get("models"))
-            if backend not in status_by_name or row.get("status") != "AVAILABLE":
+            starting = _can_autostart(backend, row)
+            if backend not in status_by_name or (row.get("status") != "AVAILABLE" and not starting):
                 attempt(backend, "UNAVAILABLE")
                 continue
             if _is_tripped(backend, model_name):
@@ -220,6 +224,8 @@ def judge(image_path, question, choices, expected, *, settings=None, profile_dir
                     extra = {k: v for k, v in (("settings", settings), ("profile_dir", profile_dir), ("harness_config", row.get("harness_config"))) if has_var or k in sig.parameters}
                     response = _llm_result(backend, model_name, data, mime, prompt, timeout=left, **extra)
                 if not response.get("ok"):
+                    if starting and response.get("error") == "SYSTEMONE_NOT_READY":  # never retry per screenshot
+                        with _TRIPPED_LOCK: _TRIPPED_BACKENDS["autostart"] = "START_FAILED"
                     if (backend in ("claude-cli", "agy", "omp", "codex-cli") or backend.startswith(("provider:", "harness:"))) and _is_quota_failure(response):
                         with _TRIPPED_LOCK: _TRIPPED_BACKENDS[_trip_key(backend, model_name)] = "QUOTA_EXHAUSTED"
                     attempt(backend, "UNVERIFIED", reason=str(response.get("error"))[:100], elapsed_s=round(time.monotonic() - t_try, 3))

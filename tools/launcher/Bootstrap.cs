@@ -37,6 +37,9 @@ namespace DragonBreak {
             catch (IOException) { return null; }
             catch (UnauthorizedAccessException) { return null; }
             catch (ArgumentException) { return null; }
+            // No verified cache or a bad pin file: a finder reports "no Python", only Ensure explains why.
+            catch (InvalidDataException) { return null; }
+            catch (KeyNotFoundException) { return null; }
         }
 
         private static string[] EnsureCore(string root, Func<string[]> find,

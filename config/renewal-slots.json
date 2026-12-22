@@ -583,7 +583,9 @@
     "Blackshield-Company/steel-oath": "Run 14 startup modal MessageBox"
 ,
     "Scrolling Speed 2026": "Run 29f INPUT_HIJACK_ENGLISH_HUD: ScrollingSpeed2026.dll blocks 3rd-person mouse-wheel zoom, mutates player SpeedMult to 18 on scroll, and emits hardcoded English Speed N / 5 (%) HUD notifications",
-    "CageTV/Scrolling_Speed_2026": "Run 29f INPUT_HIJACK_ENGLISH_HUD: ScrollingSpeed2026.dll blocks 3rd-person mouse-wheel zoom, mutates player SpeedMult to 18 on scroll, and emits hardcoded English Speed N / 5 (%) HUD notifications"
+    "CageTV/Scrolling_Speed_2026": "Run 29f INPUT_HIJACK_ENGLISH_HUD: ScrollingSpeed2026.dll blocks 3rd-person mouse-wheel zoom, mutates player SpeedMult to 18 on scroll, and emits hardcoded English Speed N / 5 (%) HUD notifications",
+    "Whereabouts NPC Tracker": "Run 23 confirmed CTD on 1.7.104: v2.2.0 Whereabouts.dll+00DE9A0 EXCEPTION_ACCESS_VIOLATION in the SKSE kNewGame callback",
+    "Soulslyly/Whereabouts": "Run 23 confirmed CTD on 1.7.104: v2.2.0 Whereabouts.dll+00DE9A0 EXCEPTION_ACCESS_VIOLATION in the SKSE kNewGame callback"
   },
   "exclude_patterns": [
     "^Scrolling Speed 2026\\b",

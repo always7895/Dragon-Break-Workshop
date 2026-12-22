@@ -1,5 +1,4 @@
 from modops_stability import _try
-"""Deterministic NGIO runtime grass-cache state machine."""
 import datetime as dt, hashlib, shutil, subprocess, time
 from pathlib import Path
 from modops_shared import atomic_replace_bytes, hash_file, read_json_or, sha256_json, terminate_tree, write_json
@@ -21,7 +20,7 @@ def cgid_files(folder):
         if path.is_symlink() or not path.is_file() or path.suffix.casefold() != ".cgid": continue
         size = path.stat().st_size
         with path.open("rb") as s: hdr = s.read(4)
-        if len(hdr) != 4 or ((hdr == b"\0" * 4) != (size == 4)): raise ValueError(f"truncated or invalid grass cache file: {path.name}")
+        if len(hdr) != 4 or (hdr == b"\0" * 4) != (size == 4): raise ValueError(f"truncated or invalid grass cache file: {path.name}")
         result[path.name] = {"sha256": _sha(path), "size": size}
     return result
 def fingerprint(ctx):
@@ -111,7 +110,7 @@ def ngio_runtime(ctx, *, execute=False, only_worlds=None, launcher=None, idle=No
     launcher, pids, stop = launcher or _default_launcher, skyrim_pids or st.skyrim_pids, stop or _default_stop
     owned_game, owned_mo2, stop_mo2, frozen = owned_game or _default_owned_game, owned_mo2 or _default_owned_mo2, stop_mo2 or _default_stop, frozen or _log_frozen
     if mo2_running is None: from modops_worldqa import mo2_running
-    trail, previous_worlds = {"restarts": 0, "launches": 0}, (_ini_value(ctx, *ONLY_WORLDS) if only_worlds else None)
+    trail, previous_worlds = {"restarts": 0, "launches": 0}, _ini_value(ctx, *ONLY_WORLDS) if only_worlds else None
     _write_ini(ctx, [(*CONSUMER, "true"), ("GrassConfig", "Only-load-from-cache", "false")] + ([(*ONLY_WORLDS, ";".join(only_worlds))] if only_worlds else []), snapshot)
     def fail(why, **extra):
         trigger_path(ctx).unlink(missing_ok=True)
@@ -121,13 +120,13 @@ def ngio_runtime(ctx, *, execute=False, only_worlds=None, launcher=None, idle=No
     safe_files = lambda: _try(lambda: cgid_files(grass_dir(ctx)), None, (ValueError, OSError))
     def stop_owned(before):
         current = set(pids()) - before
-        if (mine := current & set(owned_game(ctx))): stop(mine)
+        if mine := current & set(owned_game(ctx)): stop(mine)
         return current - mine
     def settle_mo2():
         for _ in range(24):
             if not mo2_running(): return True
             sleep(5)
-        if (pid := owned_mo2(ctx)):
+        if pid := owned_mo2(ctx):
             stop_mo2({pid})
             for _ in range(6):
                 if not mo2_running(): return True

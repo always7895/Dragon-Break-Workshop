@@ -14,7 +14,7 @@ from modops_shared import (
     sha256_json, terminate_tree, wapi, write_json, xedit_skip_developer_message,
 )
 from modops_synthesis import run_synthesis
-from modops_synthesis_install import ensure_synthesis_bundle
+from modops_synthesis_install import _INSTALL_DIR as SYNTHESIS_DIR, ensure_synthesis_bundle
 import modops_toolpins as toolpins
 import modops_conflicts, modops_conflicts as conflicts, modops_lean
 from modops_conflicts import hoisted_plugins, is_master_plugin, ordered_mods, plugin_paths, priority_order, profile_mods, read_plugin_list, read_tes4
@@ -188,9 +188,10 @@ def safe_target(base: Path, relative: str, *, source=False, case_cache=None):
     _req(current.resolve().is_relative_to(base.resolve()), "archive path escapes its root")
     return current
 def runtime_tuple(s: str): return tuple(int(x) for x in re.findall(r"\d+", str(s))[:4])
+def version_key(s): return runtime_tuple(s), (m[1].lower() if (m := re.search(r"\d([a-zA-Z])$", str(s).strip())) else "")  # one trailing patch letter (4.1.5g), rc1 and beta compare by digits only
 def version_newer(candidate, previous):
-    a, b = runtime_tuple(candidate), runtime_tuple(previous)
-    return bool(a) and bool(b) and a > b
+    a, b = version_key(candidate), version_key(previous)
+    return bool(a[0]) and bool(b[0]) and a > b
 def config_value(key, envname, settings, default=None): return os.environ.get(envname) or settings.get(key) or default
 def check_download_cache_paths(ctx):
     if (cache := getattr(ctx, "download_cache", None)) is None: return
@@ -1791,15 +1792,8 @@ def write_profile(ctx: Context, entries, *, keep_plugin_order=False):
         repair_enabled = (r := old_row_for(repair_name)) is None or r.startswith("+")
         available = [repair_name, *(n for n in available if n.casefold() != repair_name.casefold())]
     old_plugin_rows = old_plugins.read_text(encoding="utf-8-sig").splitlines() if (old_plugins := ctx.profile_dir / "plugins.txt").is_file() else []
-    grass_enabled = False
-    if grass_output:
-        for index, line in ((index, line) for index, line in enumerate(old_rows) if line[1:].strip().casefold() == grass_output.casefold()):
-            grass_enabled = line.startswith("+")
-            if grass_name := next((n for n in available if n.casefold() == grass_output.casefold()), None):
-                available.remove(grass_name)
-                before = {r[1:].strip().casefold() for r in old_rows[:index]}
-                available.insert(sum(n.casefold() in before for n in available), grass_name)
-            break
+    grass_index = next((i for i, l in enumerate(old_rows) if grass_output and l[1:].strip().casefold() == grass_output.casefold()), None)
+    grass_enabled = grass_index is not None and old_rows[grass_index].startswith("+")
     _req(isinstance((quarantine := load_json(quarantine_path) if (quarantine_path := ctx.profile_dir / "modops-quarantine.json").is_file() else {}), dict), "invalid startup-dialog quarantine")
     blocked = __import__("modops_sources").blocked_fn()
     forced_off = {e["name"].casefold() for e in entries if e.get("profile_disabled") is True or blocked(e)} | {str(m).casefold() for m in getattr(ctx, "_go_disable", ())}
@@ -1871,6 +1865,11 @@ def write_profile(ctx: Context, entries, *, keep_plugin_order=False):
     except Exception as exc: raise ModopsError(f"translation priority analysis failed: {exc}") from exc
     _req(not unsafe, "refusing newly winning stale or unreadable translations: " + "; ".join(f"{r['plugin']}: {r['old_provider'] or 'absent'} -> {r['new_provider']} ({r['fit']}: {', '.join(r['reasons'])})" for r in unsafe))
     available = repair_lowest_priority(available)
+    if grass_index is not None and (grass_name := next((n for n in available if n.casefold() == grass_output.casefold()), None)):
+        above = {r[1:].strip().casefold() for r in old_rows[:grass_index]}  # after every reorder, or lifted mods push it down each run
+        available.remove(grass_name)
+        available.insert(sum(n.casefold() in above for n in available), grass_name)
+        available = repair_lowest_priority(available)
     if not getattr(ctx, "dry", False): modops_repair.prune(ctx.mo2, [n for n in reversed(available) if n not in disabled], profile_dir=ctx.profile_dir)
     enabled_names = {n.casefold() for n in available if n not in disabled}
     actual_entries = [e for e in entries if e["name"].casefold() in enabled_names]
@@ -2911,15 +2910,16 @@ def detect_updates(ctx: Context, entries, *, nexus_lookup=None, github_lookup=No
                     if title and e.get("patch_for"): options = [f for f in candidates if str(f.get("category", "")).upper() not in ("ARCHIVED", "OLD_VERSION", "REMOVED", "DELETED") and str(f.get("name", "")).casefold().startswith(title.casefold())]
                     elif title and (matching := [f for f in options if str(f.get("name", "")).casefold().startswith(title.casefold())]): options = matching
                     if options := [f for f in options if version_newer(f.get("version", ""), current)]:
-                        best = max(options, key=lambda x: runtime_tuple(x.get("version")))
+                        best = max(options, key=lambda x: version_key(x.get("version")))
                         found.append({"name": e["name"], "source": "nexus", "installed": current, "available": best["version"], "modid": e["modid"], "fileid": int(best["fileId"]), "entry": e, "file_name": str(best.get("name") or ""), "file_version": str(best.get("version") or ""), "file_date_epoch": _upload_epoch(best) or None})
                 elif version_newer((latest := github_lookup(e["repo"])), versions[e["name"]]): found.append({"name": e["name"], "source": "github", "installed": versions[e["name"]], "available": latest, "tag": latest, "entry": e})
             except (ModopsError, KeyError, TypeError, ValueError) as exc: print(f"[update] {e['name']}: metadata unavailable ({type(exc).__name__})")
         if found: rows.append(found[-1] if len(found) == 2 and version_newer(found[1]["available"], found[0]["available"]) else found[0])
-    pin, mo2 = lambda k: toolpins.TOOL_PINS[k]["version"], read_json(ROOT / "config" / "bootstrap-lock.json")["artifacts"]["mo2"]["version"]
-    for label, repo, installed in [("7-Zip", "ip7z/7zip", SEVEN_ZIP["version"]), ("Pandora", PANDORA_REPO, PANDORA_TAG), ("MO2", "ModOrganizer2/modorganizer", mo2), ("SKSE", "ianpatt/skse64", "2.3.1"),
+    pin, lock = lambda k: toolpins.TOOL_PINS[k]["version"], read_json(ROOT / "config" / "bootstrap-lock.json")["artifacts"]
+    for label, repo, installed in [("7-Zip", "ip7z/7zip", SEVEN_ZIP["version"]), ("Pandora", PANDORA_REPO, PANDORA_TAG), ("MO2", "ModOrganizer2/modorganizer", lock["mo2"]["version"]),
+                                   ("SKSE", "ianpatt/skse64", lock.get("skse", {}).get("version") or ".".join(map(str, SKSE_VERSION))),
                                    ("LOOT", "loot/loot", pin("loot")), ("xEdit", "TES5Edit/TES5Edit", pin("xedit")), ("PGPatcher", "hakasapl/PGPatcher", pin("pgpatcher")),
-                                   ("FasterNGIO", "panthuncia/FasterNGIO", pin("fasterngio")), ("BodySlide", "ousnius/BodySlide-and-Outfit-Studio", pin("bodyslide")), ("Synthesis", "Mutagen-Modding/Synthesis", "0.36.6")]:
+                                   ("FasterNGIO", "panthuncia/FasterNGIO", pin("fasterngio")), ("BodySlide", "ousnius/BodySlide-and-Outfit-Studio", pin("bodyslide")), ("Synthesis", "Mutagen-Modding/Synthesis", SYNTHESIS_DIR.rpartition("-")[2])]:
         try: rows.append((row := {"name": label, "source": "tool", "repo": repo, "installed": installed, "available": "unknown"}) | {"available": (latest := github_lookup(repo)), "update": version_newer(latest, installed)})
         except (ModopsError, KeyError, TypeError, ValueError): rows.append(row)
     return rows
@@ -3427,7 +3427,7 @@ def generate_cht_fill(ctx):
         ini_inputs = (pipeline_inputs := tr.cht_pipeline_inputs(view, dictionary_path=dictionary))["runtime"]["ini_inputs"]
         for fn in ("Skyrim.ini", "SkyrimCustom.ini", "initweaks.ini"):
             if (tmp_ini := str(view.profile_dir / fn)) in ini_inputs: ini_inputs[str(ctx.profile_dir / fn)] = ini_inputs.pop(tmp_ini)
-        inputs = {"profile": ctx.profile, "output_path": str(output.resolve()), "enabled_low_first": enabled, "active_plugins": active, "implicit_game_plugins": [p for p in official if p.casefold() in implicit], "files": paths, "pipeline": pipeline_inputs, "conflict_patch": tr.conflict_patch_inputs(visible, active)}
+        inputs = {"profile": ctx.profile, "output_path": str(output.resolve()), "enabled_low_first": pipeline_inputs["enabled_low_first"], "active_plugins": active, "implicit_game_plugins": [p for p in official if p.casefold() in implicit], "files": paths, "pipeline": pipeline_inputs, "conflict_patch": tr.conflict_patch_inputs(visible, active)}
         fingerprint, norm = sha256_json(inputs), ((lambda s: s.casefold()) if os.name == "nt" else (lambda s: s))
         valid_names = {tr.FILL_NAME.casefold()} | {f"{Path(tr.FILL_NAME).stem} - {lbl}.esp".casefold() for a in (*active, *official) for lbl in (Path(a).stem, a)}
         def cache_ok(rec, root, rep_root):
@@ -5470,9 +5470,9 @@ def run_plan(args):
     for r in changes: print(f"[plan] {r['name']}: fileid {r['current_fileid']} -> {r['planned_fileid']} ({r['variant_tier']})")
     for name in unavailable: print(f"[plan] {name}: no variant at or below {tier}; unchanged")
     print_plugin_budget("plan", budget, policy)
-    tier_budget_table(catalogue, ctx=ctx, reporter=print)
+    table = tier_budget_table(catalogue, ctx=ctx, reporter=print)
     if (plan_sz := selected_size(ctx, catalogue)) > effective_verified_max():
-        report["tier_expansion"] = te = tier_expansion_readiness(catalogue, plan_sz, ctx=ctx, evidence=collect_tier_live_evidence(ctx, plan_sz))
+        report["tier_expansion"] = te = tier_expansion_readiness(catalogue, plan_sz, ctx=ctx, evidence=collect_tier_live_evidence(ctx, plan_sz), budget_row=next((r for r in table if r["size"] == plan_sz), None))
         print(f"[plan] Tier expansion {plan_sz}: {te['status']} (blockers={te['blockers'] or 'none'}, open_gates={len(te['open_gates'])})")
     print(f"[plan] Disk known minimum: {disk['required_free_bytes_at_2_5x']} bytes; free: {shown(disk['free_bytes'])} bytes; unknown archives: {disk['unknown_archives']}; unknown installed variant replacements: {installed_replacements}")
     if disk["warnings"]: print("[plan] Disk warnings: " + "; ".join(disk["warnings"]))

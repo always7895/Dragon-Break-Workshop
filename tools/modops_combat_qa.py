@@ -306,13 +306,21 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
             row = {"name": name, "status": "UNVERIFIED", "reason": "NOT_RUN"}
             result["groups"].append(row)
             t0, fatal = clock(), False
-            try: row.update(fn())
-            except CombatBudgetError as exc:
-                row.update(status="UNVERIFIED", reason=str(exc))
-                fatal = True
-            except Exception as exc:
-                row.update(status="UNVERIFIED", reason=f"{type(exc).__name__}:{str(exc)[:90]}")
-                fatal = str(exc) in FATAL_REASONS
+            for attempt in range(2):
+                try:
+                    row.update(fn())
+                    if attempt: row["native_retry"] = True
+                    break
+                except CombatBudgetError as exc:
+                    row.update(status="UNVERIFIED", reason=str(exc))
+                    fatal = True
+                    break
+                except Exception as exc:
+                    if attempt == 0 and str(exc) == "NATIVE_REPLY_TIMEOUT" and _try_or(lambda: isinstance(native.request("state", guard=sender.guard, timeout=10.0), dict), False, Exception):
+                        continue
+                    row.update(status="UNVERIFIED", reason=f"{type(exc).__name__}:{str(exc)[:90]}")
+                    fatal = str(exc) in FATAL_REASONS
+                    break
             row["elapsed_s"] = round(clock() - t0, 3)
             if fatal: raise _CombatStop
             if name in REPORT_ONLY_ROWS: row["report_only"] = True

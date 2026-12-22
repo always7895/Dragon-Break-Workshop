@@ -10,8 +10,6 @@ namespace DragonBreak { internal static class Program {
         private static extern uint RegisterWindowMessage(string name);
         [DllImport("user32.dll")] private static extern bool PostMessage(
             IntPtr hwnd, uint message, IntPtr wParam, IntPtr lParam);
-        [DllImport("user32.dll")] private static extern bool SetWindowPos(
-            IntPtr hwnd, IntPtr after, int x, int y, int width, int height, uint flags);
         internal static readonly uint ActivateMessage =
             RegisterWindowMessage("DragonBreak.Activate.20261110");
         private static int threadExceptionDialogShown;
@@ -51,7 +49,8 @@ namespace DragonBreak { internal static class Program {
                 return 2; }
             if (installMode) return StartupTask.Install(root);
             if (serviceMode && !JobEscape.CanStartService(detached)) return 2;
-            if (!detached) StartupTask.PrepareProcess(root, serviceMode);
+            // The interactive window repairs the logon task in the background (LauncherForm.Shown).
+            if (serviceMode && !detached) StartupTask.PrepareProcess(root, serviceMode);
             if (serviceMode && !detached && JobEscape.RelaunchUnmanaged()) return 0;
             bool owner;
             using (var mutex = new System.Threading.Mutex(true, serviceMode ?
@@ -106,31 +105,25 @@ namespace DragonBreak { internal static class Program {
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
                 try {
+                    // Only the window may fall back to defaults: an unattended service must not guess.
+                    if (serviceMode) ServiceOptions.Read(JsonStore.Read(Path.Combine(root, "config", "local-settings.json")));
                     application = new VerificationApplication(root, serviceMode);
                 } catch (Exception ex) {
-                    MessageBox.Show("Cannot load verification settings. No settings were changed.\\n" +
+                    MessageBox.Show("Cannot load verification settings. No settings were changed.\n" +
                                     ex.Message, "Dragon Break Workshop"); return 3;
                 } Application.Run(application); }
-            return 0; } internal static int Render(string[] args) {
-            if (args.Length < 2 || !args[1].EndsWith(".png", StringComparison.OrdinalIgnoreCase)) return 2;
+            return 0; }
+        private static int Render(string[] args) {
+            if (args.Length != 2 && !(args.Length == 4 && args[2] == "--render-log")) return 2;
+            return RenderPreview(args[1], args.Length == 4 ? args[3] : null, 96); }
+        internal static int RenderPreview(string png, string log, int dpi) {
+            if (!png.EndsWith(".png", StringComparison.OrdinalIgnoreCase)) return 2;
             string repo = AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\', '/');
             if (!File.Exists(Path.Combine(repo, "tools", "modops.py"))) repo = Environment.CurrentDirectory;
-            if (!File.Exists(Path.Combine(repo, "tools", "modops.py"))) return 2; string logFile = null;
-            if (args.Length == 4 && args[2] == "--render-log") logFile = args[3];
-            else if (args.Length != 2) return 2; try { Application.EnableVisualStyles();
-                Application.SetCompatibleTextRenderingDefault(false);
-                using (var form = new LauncherForm(repo, true)) { form.FormBorderStyle = FormBorderStyle.None;
-                    // A top-level form is clamped to the screen (1044 wide on a service desktop),
-                    // so the preview renders as a child window sized directly.
-                    form.TopLevel = false; form.Size = new Size(1100, 710); form.CreateControl();
-                    SetWindowPos(form.Handle, IntPtr.Zero, 0, 0, 1100, 710, 0x0002 | 0x0004 | 0x0010);
-                    if (form.Width != 1100 || form.Height != 710)
-                        throw new InvalidOperationException("preview size " + form.Size); if (logFile != null) {
-                        int count = 0; foreach (string line in File.ReadLines(logFile, Encoding.UTF8))
-                        { form.PreviewLine(line); if (++count >= 400) break; } } form.PerformLayout();
-                    using (var bitmap = new Bitmap(form.Width, form.Height)) {
-                        PreviewCapture.Render(form, bitmap); bitmap.Save(args[1], ImageFormat.Png); } }
-                Console.WriteLine("RENDERED " + args[1]); return 0; }
+            if (!File.Exists(Path.Combine(repo, "tools", "modops.py"))) return 2;
+            try { Application.EnableVisualStyles(); Application.SetCompatibleTextRenderingDefault(false);
+                PreviewCapture.Save(repo, png, log, dpi);
+                Console.WriteLine("RENDERED " + png); return 0; }
             catch (Exception ex) { Console.Error.WriteLine("RENDER FAILED " + ex); return 1; } } }
     internal sealed class StageTracker { internal static readonly string[] Names =
             { "Plan", "Download", "Install", "Sort", "Patch", "Translate", "Test", "Launch" };
@@ -237,6 +230,7 @@ namespace DragonBreak { internal static class Program {
     } internal sealed class LauncherSettings {
         internal string Profile = "ModOps-Main"; internal string Mo2Root = Path.Combine(ServiceOptions.AppRoot, "MO2");
         internal string GameData = ""; internal string BackupDir = ""; internal string Language = "zh";
+        internal string Problem; // why defaults are in use, or null
         internal bool Play; internal int Size = 1000; internal bool ServiceAutostart = true;
         internal ServiceOptions Service = new ServiceOptions(); internal static string UserFile {
             get { return Path.Combine(Environment.GetFolderPath(
@@ -245,15 +239,18 @@ namespace DragonBreak { internal static class Program {
             object found; return raw.TryGetValue(key, out found) && found != null ?
                 Convert.ToString(found) : fallback; }
         internal static LauncherSettings Load(string root, string userFile) { var s = new LauncherSettings();
-            var local = JsonStore.Read(Path.Combine(root, "config", "local-settings.json")); var ui = JsonStore.Read(userFile);
+            var local = JsonStore.ReadOrDefault(Path.Combine(root, "config", "local-settings.json"), ref s.Problem);
+            var ui = JsonStore.ReadOrDefault(userFile, ref s.Problem);
             if (ui.Count == 0 && !File.Exists(userFile) &&
                 String.Equals(userFile, UserFile, StringComparison.OrdinalIgnoreCase))
             {
                 string oldSettings = Path.Combine(Environment.GetFolderPath(
                     Environment.SpecialFolder.LocalApplicationData), "SkyrimModOps", "launcher.json");
-                if (File.Exists(oldSettings)) ui = JsonStore.Read(oldSettings); // read-only migration
+                if (File.Exists(oldSettings)) ui = JsonStore.ReadOrDefault(oldSettings, ref s.Problem); // read-only migration
             }
-            s.Service = ServiceOptions.Read(local); s.ServiceAutostart = StartupTask.Preferred(local);
+            try { s.ServiceAutostart = StartupTask.Preferred(local); s.Service = ServiceOptions.Read(local); }
+            catch (InvalidDataException ex) { s.Problem = ex.Message; }
+            catch (ArgumentException ex) { s.Problem = ex.Message; }
             s.Mo2Root = Value(local, "mo2_root", Path.Combine(root, "MO2"));
             s.BackupDir = Value(local, "backup_dir", ""); s.GameData = Value(local, "game_data", "");
             if (String.IsNullOrWhiteSpace(s.GameData)) { string gameRoot = Value(local, "game_root", "");
@@ -267,26 +264,38 @@ namespace DragonBreak { internal static class Program {
             return s; }
         internal void Save(string root, string userFile) {
             string localFile = Path.Combine(root, "config", "local-settings.json");
-            var local = JsonStore.Read(localFile); bool changed = false;
-            if (!String.IsNullOrWhiteSpace(Mo2Root)) { local["mo2_root"] = Mo2Root; changed = true; }
-            if (!String.IsNullOrWhiteSpace(GameData)) { local["game_data"] = GameData; changed = true; }
-            if (!String.IsNullOrWhiteSpace(BackupDir)) { local["backup_dir"] = BackupDir; changed = true; }
+            var local = JsonStore.ReadForSave(localFile);
+            if (!String.IsNullOrWhiteSpace(Mo2Root)) local["mo2_root"] = Mo2Root;
+            if (!String.IsNullOrWhiteSpace(GameData)) local["game_data"] = GameData;
+            if (!String.IsNullOrWhiteSpace(BackupDir)) local["backup_dir"] = BackupDir;
             if (!String.IsNullOrWhiteSpace(GameData) &&
                 String.Equals(Path.GetFileName(GameData.TrimEnd('\\', '/')), "Data",
-                              StringComparison.OrdinalIgnoreCase)) {
-                local["game_root"] = Path.GetDirectoryName(GameData.TrimEnd('\\', '/')); changed = true; }
-            local["service_autostart"] = ServiceAutostart; local["language"] = Language; changed = true;
-            if (changed) JsonStore.Write(localFile, local); var ui = JsonStore.Read(userFile);
+                              StringComparison.OrdinalIgnoreCase))
+                local["game_root"] = Path.GetDirectoryName(GameData.TrimEnd('\\', '/'));
+            local["service_autostart"] = ServiceAutostart; local["language"] = Language;
+            JsonStore.Write(localFile, local); var ui = JsonStore.ReadForSave(userFile);
             ui["profile"] = Profile; ui["language"] = Language; ui["play"] = Play;
             ui["size"] = Size; JsonStore.Write(userFile, ui); } } internal static class JsonStore {
         internal static Dictionary<string, object> Read(string path) {
-            if (!File.Exists(path)) return new Dictionary<string, object>(); try {
-                object value = new JavaScriptSerializer().DeserializeObject(
-                    File.ReadAllText(path, Encoding.UTF8)); var data = value as Dictionary<string, object>;
+            if (!File.Exists(path)) return new Dictionary<string, object>();
+            string text = File.ReadAllText(path, Encoding.UTF8); // I/O errors are not a damaged file
+            try {
+                var data = new JavaScriptSerializer().DeserializeObject(text) as Dictionary<string, object>;
                 if (data == null) throw new InvalidDataException("Root must be a JSON object"); return data; }
-            catch (Exception ex) { if (ex is IOException) throw;
-                throw new InvalidDataException("Invalid settings JSON: " + path +
-                    ". Correct it manually; this launcher will not overwrite it.", ex); } }
+            catch (Exception ex) { throw new InvalidDataException("Invalid settings JSON: " + path + ". " + ex.Message, ex); } }
+        // Never blocks startup: an unreadable file gives defaults and the reason. The file is not touched.
+        internal static Dictionary<string, object> ReadOrDefault(string path, ref string problem) {
+            try { return Read(path); }
+            catch (InvalidDataException ex) { problem = ex.Message; }
+            catch (IOException ex) { problem = ex.Message; }
+            catch (UnauthorizedAccessException ex) { problem = ex.Message; }
+            return new Dictionary<string, object>(); }
+        // The owner is saving over a damaged file: keep a copy of it. A locked file still throws.
+        internal static Dictionary<string, object> ReadForSave(string path) {
+            try { return Read(path); }
+            catch (InvalidDataException) {
+                File.Copy(path, path + ".corrupt-" + DateTime.Now.ToString("yyyyMMdd-HHmmssfff"));
+                return new Dictionary<string, object>(); } }
         internal static void Write(string path, Dictionary<string, object> data) {
             string folder = Path.GetDirectoryName(path); Directory.CreateDirectory(folder);
             string temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp"; try {
@@ -460,10 +469,27 @@ internal static class SelfTest { internal static int Run() {
                       Convert.ToString(saved["game_data"]) == @"C:\Test\Game\Data" &&
                       Convert.ToString(saved["backup_dir"]) == @"D:\Test\Backups", "empty fields preserve keys");
                 byte[] broken = Encoding.UTF8.GetBytes("{not valid json"); File.WriteAllBytes(config, broken);
-                try { LauncherSettings.Load(tmp, ui); throw new Exception("accepted malformed JSON"); }
-                catch (InvalidDataException) { }
+                var recovered = LauncherSettings.Load(tmp, ui);
+                Check(recovered.Problem != null && recovered.Mo2Root == Path.Combine(tmp, "MO2") &&
+                      recovered.Profile == "Safe Profile", "malformed config gives defaults and a reason");
                 Check(StructuralComparisons.StructuralEqualityComparer.Equals(
                     File.ReadAllBytes(config), broken), "malformed config unchanged");
+                recovered.Save(tmp, ui);
+                string[] kept = Directory.GetFiles(Path.GetDirectoryName(config), "local-settings.json.corrupt-*");
+                Check(LauncherSettings.Load(tmp, ui).Problem == null && kept.Length == 1 &&
+                      File.ReadAllText(kept[0]) == "{not valid json", "saving keeps a copy of the malformed config");
+                JsonStore.Write(config, new Dictionary<string, object> { {"service", 5} });
+                Check(LauncherSettings.Load(tmp, ui).Problem != null, "invalid service settings do not block the window");
+                var outEnd = new System.Threading.ManualResetEventSlim(); var errEnd = new System.Threading.ManualResetEventSlim();
+                // cmd ends at once; its ping child keeps both inherited pipes open for three seconds.
+                using (var held = new Process { StartInfo = new ProcessStartInfo("cmd.exe", "/d /c start /b ping -n 4 127.0.0.1") {
+                        UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true } }) {
+                    held.OutputDataReceived += (o, d) => { if (d.Data == null) outEnd.Set(); };
+                    held.ErrorDataReceived += (o, d) => { if (d.Data == null) errEnd.Set(); };
+                    held.Start(); held.BeginOutputReadLine(); held.BeginErrorReadLine(); var clock = Stopwatch.StartNew();
+                    Check(!GoStop.WaitProcessAndStreams(held, outEnd, errEnd, 1000) && held.HasExited &&
+                          clock.ElapsedMilliseconds < 2500, "held pipes cannot block the end of a run");
+                }
                 foreach (int dimension in new[] {16, 256})
                 {
                     using (var mascot = DragonMascot.Render(dimension))
@@ -492,11 +518,10 @@ internal static class SelfTest { internal static int Run() {
                       "Windows embedded quote with slash-run");
                 using (var window = new LauncherForm(tmp, true)) {
                     Check(window.MinimumSize.Width >= 880, "WinForms constructor");
-                    int fonts = window.PreviewFontCount;
-                    window.PreviewRefreshLabels();
-                    window.PreviewRefreshLabels();
-                    Check(fonts == window.PreviewFontCount && fonts >= 2,
-                          "language fonts cached across label updates");
+                    Check(ReferenceEquals(Theme.Font(10), Theme.Font(10)), "fonts are cached");
+                    int[] flood = window.PreviewFlood(5000);
+                    Check(flood[0] >= 4700 && flood[1] == 2000 && flood[2] == 0,
+                          "a tick shows at most 300 lines; a closed log keeps 2000 and leaves the text box alone");
                     string warning = window.PreviewLogWriteFailure();
                     Check(warning.StartsWith("log file unavailable: synthetic disk full") &&
                           window.PreviewLogFailureCount == 1,

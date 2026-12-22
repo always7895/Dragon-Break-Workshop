@@ -9,7 +9,7 @@ $ErrorActionPreference = "Stop"
 $compiler = "C:/Windows/Microsoft.NET/Framework64/v4.0.30319/csc.exe"
 if (-not (Test-Path -LiteralPath $compiler)) { throw "Required .NET C# compiler is missing: $compiler" }
 $repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot "../.."))
-$inputs = @("Program.cs", "UI.cs", "Runtime.cs", "Icon.cs", "AddMods.cs", "Service.cs", "ServiceUI.cs", "Bootstrap.cs", "ModelsUI.cs") |
+$inputs = @("Program.cs", "UI.cs", "Runtime.cs", "Icon.cs", "Theme.cs", "Controls.cs", "AddMods.cs", "Service.cs", "ServiceUI.cs", "Bootstrap.cs", "ModelsUI.cs") |
     ForEach-Object { Join-Path $PSScriptRoot $_ }
 $manifest = Join-Path $PSScriptRoot "app.manifest"
 $artwork = Join-Path $PSScriptRoot "dragonbreak.png"

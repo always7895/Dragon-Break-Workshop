@@ -532,6 +532,68 @@ class ActionQAOffline(unittest.TestCase):
             if exp[0] == "PASS": self.assertEqual(exp, (res["status"], (flm.get("during") or {}).get("casting_flames"), seq))
             else: self.assertEqual((exp[0], exp[1], "NATIVE_STATE_UNVERIFIED", exp[2]), (res["status"], res["failed_group"], res["reason"], seq))
 
+    def test_flames_settles_sbf_ready_start_before_polling_or_r(self):
+        class ReadyStartBridge(PollingBridge):  # polls restart the ready animation; only an unpolled gap lets it finish
+            late = False
+            at = polled = None
+            def request(self, cmd, **kw):
+                now = self.clock.monotonic()
+                if cmd == "flames": self.at = self.polled = now
+                elif self.at is not None and cmd == "state":
+                    if now - self.polled >= 0.7: self.at = self.state["last_graph_event"] = None
+                    self.polled = now
+                if self.at is not None: self.state.update(last_graph_event="SBF_ReadyStart", weapon_drawn=self.late and now - self.at < 0.06)
+                elif self.polled == now: self.state["weapon_drawn"] = True
+                return super().request(cmd, **kw)
+        orig_key = Sender.key
+        for late in (False, True):
+            with self.subTest(late=late), mock.patch.object(ReadyStartBridge, "late", late), mock.patch.object(Sender, "key", lambda s, name, ms=80, *, during=None: s.action(name, ms, during) if name == "R" and s.bridge.at is not None else orig_key(s, name, ms, during=during)):
+                res, _, _ = self.run_actions(bridge_factory=ReadyStartBridge)
+                flm = next(g for g in res["groups"] if g["name"] == "flames")
+                self.assertEqual(("PASS", ["right"], True), (res["status"], [i.get("key") or i.get("button") for i in flm["input"]], flm["during"]["weapon_drawn"]))
+
+    def test_pre_save_combat_is_quieted_once_then_polled_or_fails_closed(self):
+        import inspect, textwrap
+        lines = inspect.getsource(wq).split("\n")
+        start = next(i for i, l in enumerate(lines) if l.strip() == "def read_pre_save_state():")
+        pad = len(lines[start]) - len(lines[start].lstrip())
+        end = next(i for i in range(start + 1, len(lines)) if lines[i].strip() and len(lines[i]) - len(lines[i].lstrip()) <= pad)
+        # combat flag per state read, equipment restored at start, combat flag of the restore reply, commands, usable for the save
+        for reads, restored, restore_combat, commands, usable, slept in (
+                ([False], True, False, [], True, 0), ([True, True, False], True, False, ["combat_quiet"], True, 2),
+                ([True] * 4, True, False, ["combat_quiet"], False, 3), ([True] * 4, False, True, ["combat_quiet", "equipment_restore"], False, 3), ([True] * 4, False, False, ["combat_quiet", "equipment_restore"], True, 3),
+                ([False, True, False], False, True, ["equipment_restore", "combat_quiet"], True, 2),
+                ([True, False], False, True, ["combat_quiet", "equipment_restore"], False, 1)):
+            with self.subTest(reads=reads, restored=restored, restore_combat=restore_combat):
+                clock, sent, game, left = helpers.FakeClock(), [], ready(equipment_restored=restored), list(reads)
+                def await_state(reply, pred, guard=None):
+                    game.update(equipment_restored=True)
+                    return dict(game, in_combat=restore_combat)
+                ns = {"read_save_check_state": lambda: dict(game, in_combat=left.pop(0)), "res": {}, "ui_sender": SimpleNamespace(guard=None), "_native_poll_guard": lambda g: g, "time": clock, "NativeQAError": wq.NativeQAError,
+                      "native": SimpleNamespace(request=lambda cmd, guard=None: sent.append(cmd) or {"ok": True}, await_state=await_state)}
+                exec(textwrap.dedent("\n".join(lines[start:end])), ns)
+                out = ns["read_pre_save_state"]()
+                self.assertEqual((commands, usable, slept, []), (sent, wq.qa_native_ready(out) and out["equipment_restored"], clock.now, left))
+        def refuse(cmd, guard=None): raise wq.NativeQAError("NATIVE_REFUSED")
+        ns.update(read_save_check_state=lambda: ready(in_combat=True), native=SimpleNamespace(request=refuse), res={})
+        self.assertTrue(ns["read_pre_save_state"]()["in_combat"] is True and list(ns["res"]) == ["save_check_combat_quiet"])  # quiet refused: no restore, no save
+
+    def test_console_close_rechecks_scene_drift_once_with_the_strict_proof(self):
+        for drifting, status, reason in ((("closed",), "PASS", "SAVE_RELOAD_VERIFIED"), (("closed", "closed-recheck"), "UNVERIFIED", "SAVE_INPUT_CONSOLE_LEFT_OPEN")):
+            with self.subTest(drifting=drifting):
+                case = helpers.SaveLoadOffline()
+                self.addCleanup(case.doCleanups)
+                labels = ["save-check-save-console-" + d for d in drifting]
+                res = case._fresh(lambda l, o: helpers._mod_grid(o(l), lambda i, v: v + 10.0 if i >= 80 else v) if l in labels else o(l))
+                cmd = res["commands"]["save"]
+                first = cmd["console_close_first_proof"]
+                self.assertTrue(first["closed"] is False and first["required_rebound"] < first["baseline_error"] < first["open_error"], first)
+                self.assertEqual((status, reason, status == "PASS", 1), (res["status"], res["reason"], cmd["console_close_proof"]["closed"], case.frames.count("save-check-save-console-closed-recheck")))
+        case = helpers.SaveLoadOffline()
+        self.addCleanup(case.doCleanups)
+        res = case._fresh(setup=lambda: setattr(case.sender, "close_blocked", True))
+        self.assertEqual(("SAVE_INPUT_CONSOLE_LEFT_OPEN", False), (res["reason"], "save-check-save-console-closed-recheck" in case.frames))  # really open: no second chance
+
     def test_sheathe_first_person_retries_r_after_sheathed_start(self):
         orig_key = Sender.key
         SheathedEnd = type("SheathedEnd", (PollingBridge,), {"request": lambda self, cmd, **kw: (rep := PollingBridge.request(self, cmd, **kw), self.state.__setitem__("weapon_drawn", False) if rep["casting_flames"] else None, rep)[2]})

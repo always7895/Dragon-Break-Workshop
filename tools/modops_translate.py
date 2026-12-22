@@ -2770,7 +2770,12 @@ def cht_pipeline_inputs(ctx, dictionary_path=None, scan=None, *, excluded_texts=
         JAPANESE_SOURCE_PATH, Path(__import__("modops_closure").__file__), Path(s2twp.__file__), Path(__import__("modops_decision_engine").__file__), Path(__import__("modops_lstring").__file__), Path(__import__("modops_vfs_engine").__file__),
         ROOT / "config/cht-glossary-overrides.json", ROOT / "config/cht-taiwan-terms.json", ROOT / "config/cht-s2t-ambiguous.json", TAIWAN_UNIFY_PATH, PEX_NOTIFICATIONS_PATH, SKSE_UI_CONFIG_PATH,
         *(p for p in ((Path(game) / "Data" / "Skyrim - Interface.bsa", Path(game) / "Skyrim.ccc") if game else ()) if p.is_file()),}
-    return {"language": "english", "enabled_low_first": sc.enabled, "active_plugins": active_plugins(ctx.profile_dir), "load_order": list(getattr(sc, "load_order", ())), "runtime": sc.runtime,
+    # Only CHT suppliers: a grass or mesh-only mod moving in modlist.txt must not invalidate the fill.
+    root = Path(mo2 or "") / "mods"
+    owners = {m for ch in sc.providers.values() for m, _ in ch}
+    owners |= {p.relative_to(root).parts[0] for p in paths if p.is_relative_to(root)}
+    supplies = lambda m: m in owners or any(any((root / m).glob(g)) for g in ("*.bsa", "Interface/fontconfig*.txt", "SKSE/Plugins/SkyPatcher"))
+    return {"language": "english", "enabled_low_first": [m for m in sc.enabled if supplies(m)], "active_plugins": active_plugins(ctx.profile_dir), "load_order": list(getattr(sc, "load_order", ())), "runtime": sc.runtime,
             "files": {str(p): (hash_file(p) if p.is_file() else None) for p in sorted(paths)},
             "resources": {rel: [{"mod": m, "source": str(s), "sha256": sha256_bytes(s.read_bytes())} for m, s in ch] for rel, ch in sorted(sc.providers.items())},
             "excluded_texts": sorted(set(excluded_texts))}

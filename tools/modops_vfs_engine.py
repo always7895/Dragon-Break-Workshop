@@ -145,7 +145,7 @@ def archive_reference(path, plugin_name):
             if magic == b"BTDX": return _ba2(file, total, plugin_name)
             raise ArchiveUnverified("unknown archive signature")
     except (ArchiveUnverified, OSError, ValueError, struct.error): return "ARCHIVE_UNVERIFIED"
-SAVE_MAGIC = b"TESV_SAVEGAME"  # Read-only SSE .ess plugin tables.
+SAVE_MAGIC = b"TESV_SAVEGAME"
 MAX_HEADER, MAX_PIXELS, MAX_COMPRESSED, MAX_UNCOMPRESSED, MAX_NAME, MAX_LIGHT, SAVE_CACHE_SCHEMA = 1 << 20, 8_388_608, 256 << 20, 512 << 20, 4096, 4096, "modops.save-cache.v1"
 class SaveFormatError(ValueError): pass
 def _linked(path):
@@ -225,7 +225,7 @@ def _recursive_ini_saves(root):
                 dirs.remove(name)
         files.extend(Path(cur) / n for n in filenames if n.casefold().endswith(".ess"))
     return sorted(files), unknown
-MAX_GROUP_DEPTH, COMPRESSED, ESM_FLAG, MASTER_SUFFIXES, PLUGIN_EXTS = 64, 0x00040000, 0x1, (".esm", ".esl"), (".esp", ".esm", ".esl")  # TES4/GRUP/subrecord walkers and MO2 load-order helpers.
+MAX_GROUP_DEPTH, COMPRESSED, ESM_FLAG, MASTER_SUFFIXES, PLUGIN_EXTS = 64, 0x00040000, 0x1, (".esm", ".esl"), (".esp", ".esm", ".esl")
 BASE_PLUGINS = ("Skyrim.esm", "Update.esm", "Dawnguard.esm", "HearthFires.esm", "Dragonborn.esm")
 GENERATOR_PLUGIN_NAMES = frozenset(("npc appearances merged.esp", "pgpatcher.esp", "pg_1.esp", "dyndolod.esp", "dyndolod.esm", "occlusion.esp", "modops - leveled list merge.esp", "modops - face forward.esp", "modops - conflict patch.esp", *(f"modops - conflict patch {n}.esp" for n in range(2, 33))))
 GENERATOR_RECEIPTS = (".modops-autogen.json", ".modops-generate.json")
@@ -396,7 +396,7 @@ def generator_owners(mods_dir, mods=None, generated=()):
 def is_foreign_generator_output(plugin, mod, owners):
     key = str(plugin).casefold()
     return False if ((key not in _shim("modops_conflicts").GENERATOR_PLUGIN_NAMES and key not in owners) or mod is None) else str(mod).casefold() not in {m.casefold() for m in owners.get(key, {})}
-COUNTED_TYPES = frozenset({b"REFR", b"ACHR", b"PGRE", b"PMIS", b"PHZD", b"PARW", b"PBAR", b"PBEA", b"PCON", b"PFLA"})  # Placed-reference counting and MO2 plugin location index (refcount, deleted records).
+COUNTED_TYPES = frozenset({b"REFR", b"ACHR", b"PGRE", b"PMIS", b"PHZD", b"PARW", b"PBAR", b"PBEA", b"PCON", b"PFLA"})
 FAIL_THRESHOLD, TOP_N, ESL_FLAG, PERSISTENT_FLAG = 800_000, 20, 0x200, 0x400
 SOURCE = {"verified": False, "repository": "TES5Edit/TES5Edit", "commit": None, "file": None, "lines": None, "note": "Count Loaded Refs.pas is absent at the pinned commit 081cd8672bd366306eaafbbc8771f3a72c6cea7a; no counting rule was verified."}
 def verdict(total): return "FAIL" if total >= FAIL_THRESHOLD else "REPORT"
@@ -440,7 +440,7 @@ def count_refs(mo2, profile_dir, game_data=None, implicit=()):
         rows.append({"plugin": path.name, "provider": provider, "count": contrib, "total": sum(everything.values()), "temporary": sum(temporary.values()), "by_type": temporary, "esm": esm, "esl": bool(flags & ESL_FLAG)})
     spec_rows = sorted((r for r in rows if r["count"]), key=lambda r: (-r["count"], r["plugin"].casefold()))
     return {"status": verdict(spec), "spec_count": spec, "spec_threshold": FAIL_THRESHOLD, "total": total, "plugins": len(rows), "top": spec_rows[:TOP_N], "missing": missing, "unreadable": unreadable, "source": SOURCE, "label": "spec_count = temporary placed refs in plugins that are neither ESM-flagged nor .esl; total = every counted record in all active plugins (context only). Neither is the runtime handle count.", "rule": {"types": sorted(t.decode("ascii") for t in COUNTED_TYPES), "spec": "temporary (0x400 off) in plugins without ESM flag 0x1 and not .esl", "top_ranks": "spec_count contribution per plugin"}}
-LOCALIZED_FLAG, KINDS = 0x80, ("strings", "dlstrings", "ilstrings")  # Localized-string (.strings/.dlstrings/.ilstrings) integrity of plugins.
+LOCALIZED_FLAG, KINDS = 0x80, ("strings", "dlstrings", "ilstrings")
 _COMMON, _ONLY = ("FULL", "DESC"), {"REFR": ("FULL",), "GMST": (), "BPTD": ("BPTN",)}
 _EXTRA = {"NPC_": ("SHRT",), "BOOK": ("CNAM",), "QUST": ("NNAM", "CNAM"), "INFO": ("NAM1", "RNAM"), "MESG": ("ITXT",), "MGEF": ("DNAM",), "ACTI": ("RNAM",), "FLOR": ("RNAM",), "WOOP": ("TNAM",), "NOTE": ("TNAM",), "REGN": ("RDMP",), "PERK": ("EPF2",), "FACT": ("MNAM", "FNAM"), "LSCR": (), "RACE": (), "LCTN": (), "DIAL": ()}
 _NO_COMMON = frozenset(("TES4", "GRUP", "REFR", "ACHR", "NAVM", "LAND", "PGRE", "PHZD", "PARW", "PBAR", "PBEA", "PCON", "PFLA", "PMIS", "NAVI", "DLBR", "DLVW", "LAYR"))
@@ -565,7 +565,7 @@ def verify_plugin(data, tables=None, tolerated=frozenset()):
     if scan["localized"] and scan["inline"]: problems.append(f"{len(scan['inline'])} inline lstring(s) remain in a localized plugin")
     if tables is not None and scan["localized"]: problems += [f"unresolved {kind} ID {sid}" for kind, sid in sorted(unresolved_ids(data, tables) - set(tolerated))][:1]
     return problems
-ESP_NAME, FAILED_RE = "NPC Appearances Merged.esp", re.compile(r"(?m)^[^\r\n]*\[ERR\] Analysis failed for (.+?)[ \t]*\r?$")  # EasyNPC output completeness: NPC face records, FaceGen providers and head-part tables.
+ESP_NAME, FAILED_RE = "NPC Appearances Merged.esp", re.compile(r"(?m)^[^\r\n]*\[ERR\] Analysis failed for (.+?)[ \t]*\r?$")
 FACEGEOM_RE = re.compile(r"^meshes/actors/character/facegendata/facegeom/([^/]+)/([0-9a-f]{8})\.nif$")
 FACETINT_RE = re.compile(r"^textures/actors/character/facegendata/facetint/([^/]+)/([0-9a-f]{8})\.dds$")
 FACE_SUBS = (b"PNAM", b"FTST", b"NAM9", b"QNAM", b"NAMA", b"TINI", b"TINC", b"TINV", b"TIAS", b"HCLF", b"TIND")
@@ -798,7 +798,7 @@ class FaceModel:
         if self.provider("tint", key, on) is None: return "geom_no_tint", win, row, plugin, src, geom[1], set()
         if src is None: return "source_unknown", win, row, plugin, None, geom[1], set()
         return ("mismatch" if (diff := face_diff(row, src, self.tables)) else "match"), win, row, plugin, src, geom[1], diff
-def _modops(): return __import__("modops")  # Runtime-fit evidence: SKSE DLL headers/log, PE VS_FIXEDFILEINFO, plugin masters/HEDR and version drift.
+def _modops(): return __import__("modops")
 def _runtime(ctx, unreadable):
     try: observed = _modops().file_version(ctx.game / "SkyrimSE.exe") if ctx.game else "unknown"
     except OSError as exc: observed, _ = "unknown", _unreadable(unreadable, "<profile evidence>", ctx.game or ctx.profile_dir, exc)
@@ -869,7 +869,6 @@ def _log_path_matches(ctx, logged, dll):
     if ctx.game: cands.add(str(ctx.game / "Data" / "SKSE" / "Plugins" / dll.name).replace("\\", "/").casefold())
     return norm in cands
 def dll_file_version(path):
-    """PE VS_FIXEDFILEINFO version string (e.g. 1.7.104 runtime builds), or "" when absent."""
     try:
         if path.stat().st_size > 128 * 1024 * 1024 or (data := path.read_bytes())[:2] != b"MZ": return ""
         if data[(pe := struct.unpack_from("<I", data, 0x3c)[0]):pe + 4] != b"PE\0\0": return ""
@@ -1064,7 +1063,7 @@ def compat(ctx, entries=None, *, fix=False, snapshot_fn=None, write_reports=True
                 result.setdefault("report_write_errors", []).append(str(exc))
                 print(f"[compat] UNREADABLE report destination {name}: {exc}")
     return result
-MAX_NIF_SIZE, PARSER_VERSION, TEXTURE_CACHE_SCHEMA, DEFAULT_BUDGET_SECONDS = 32 << 20, 4, "modops.textures-cache.v1", 300  # Missing-texture QA of winning meshes: NIF BSShaderTextureSet slots, BSA members and allowlist.
+MAX_NIF_SIZE, PARSER_VERSION, TEXTURE_CACHE_SCHEMA, DEFAULT_BUDGET_SECONDS = 32 << 20, 4, "modops.textures-cache.v1", 300
 SEVERITY_ORDER, PGPATCHER_RERUN_TOKEN = {"PURPLE": 0, "DEGRADED": 1, "UNREACHABLE": 2, "UNVERIFIED": 3, "ALLOWED": 4}, "2026-11-25-texture-triage"
 DEGRADED_SUFFIXES, FACEGEOM_FOLDER_RE = ("_n", "_msn", "_e", "_em", "_m", "_p", "_g", "_s", "_b", "_sk", "_h", "_r", "_parallax", "_env", "_spec", "_glow"), re.compile(r"^meshes/actors/character/facegendata/facegeom/([^/]+)/([0-9a-f]{8})\.nif$")
 def _allowed_texture_references():
@@ -1156,8 +1155,7 @@ def _budget(ctx, explicit):
         val = settings.get("textures_budget_seconds", DEFAULT_BUDGET_SECONDS) if isinstance(settings, dict) else DEFAULT_BUDGET_SECONDS
     if type(val) not in (int, float) or not 0 <= val <= 3600: raise ValueError("textures_budget_seconds must be within 0..3600")
     return float(val)
-def _walk_files(folder, *, clock, deadline):
-    """os.walk(topdown) order over casefold-sorted names; DirEntry link/dir bits are cached by FindNextFile, so no per-file lstat."""
+def _walk_files(folder, *, clock, deadline):  # os.walk(topdown) order over casefold-sorted names; DirEntry link/dir bits are cached by FindNextFile, so no per-file lstat.
     paths, uncertain, stack = [], [], [(folder, "")]
     if folder.is_symlink() or (hasattr(folder, "is_junction") and folder.is_junction()): return paths, [{"path": str(folder), "reason": "LINK_UNVERIFIED"}], False
     if not folder.is_dir(): return paths, uncertain, False
@@ -1576,7 +1574,7 @@ def gate(ctx, *, fix=False, scan_one=vmad_scan_plugin, output=True, sleeper=None
     if report["status"] == "PASS": report["status"] = "REVIEW" if report["review"] or to_disable else "WATCH" if report["watch"] else "PASS"
     if output: _modops().write_json(Path(ctx.profile_dir) / "modops-plugincheck.json", report)
     return report
-DR_SCHEMA, DR_REPORT, DR_CACHE, DR_CACHE_SCHEMA = "modops.deleted-records.v1", "modops-deleted-records.json", "modops-deleted-records-cache.json", "modops.deleted-records-cache.v1"  # F11 deleted navmesh / UDR scan of the active load order.
+DR_SCHEMA, DR_REPORT, DR_CACHE, DR_CACHE_SCHEMA = "modops.deleted-records.v1", "modops-deleted-records.json", "modops-deleted-records-cache.json", "modops.deleted-records-cache.v1"
 DELETED_FLAG, NAVMESH, REFERENCES = 0x20, b"NAVM", frozenset((b"REFR", b"ACHR", b"PGRE"))
 WATCHED, LIST_LIMIT, LOAD_ORDERS_KEPT, GATE_OK = REFERENCES | {NAVMESH}, 200, 4, ("PASS", "WARN")
 XEDIT_NOT_RUN = {"status": "NOT_RUN", "reason": "the pinned SSEEdit runs only as a GUI through MO2 run; no headless Check for Errors is available to this gate"}
@@ -1648,7 +1646,7 @@ def _write(path, data, indent=None): atomic_replace_bytes(path, (json.dumps(data
 def _xedit_status(ctx):
     data = read_json_or(Path(cat), {}, encoding="utf-8") if (cat := getattr(ctx, "catalogue", None)) else {}
     return dict(XEDIT_NOT_RUN, catalogue_xedit_enabled=data.get("xedit", {}).get("enabled") if isinstance(data, dict) else None)
-KEEP_QA_RUNS, KEEP_SNAPSHOTS, KEEP_SAVES, KEEP_RUNNER, TEMP_MAX_AGE = 3, 5, 5, 20, 86400  # Start-of-run lean: bounded retention of toolkit-owned leftovers.
+KEEP_QA_RUNS, KEEP_SNAPSHOTS, KEEP_SAVES, KEEP_RUNNER, TEMP_MAX_AGE = 3, 5, 5, 20, 86400
 RUN_NAME, RUNNER_FILE = re.compile(r"\d{8}-\d{6}"), re.compile(r"(run-[0-9A-Za-z-]+)\.(log|exit)\Z")
 BACKUP_REF, TEMP_PREFIXES = re.compile(r"(?:snapshot|saves)-\d{8}T\d{6}Z-[0-9a-f]{6}", re.IGNORECASE), ("fresh-bootstrap-", "modops-")
 def _inside(path, root):
@@ -1776,8 +1774,7 @@ def _ce_startup_modal(plug, script, allow=()):  # CE-L9: an SGE quest's VMAD scr
             if any(a[0].casefold() == "show" and (m := re.fullmatch(r"::(\w+)_var", a[1])) and CE_INTRO.search(m[1]) for f in front for a in fns[f]): hits.append(f"{plug.name}: {name} shows a modal intro MESG at startup")
             seen, front = seen | front, {a[0].casefold() for f in front for a in fns[f] if a[1].casefold() == "self"} - seen - front
     return hits[:1]
-def audit_live_counterexamples(mods_dir, enabled_mods, *, overwrite_dir=None):
-    """CE-L1..CE-L10: static pre-launch gates for each failure Runs 1-19 caught live; enabled_mods lowest priority first."""
+def audit_live_counterexamples(mods_dir, enabled_mods, *, overwrite_dir=None):  # CE-L1..CE-L10: static pre-launch gates for each failure Runs 1-19 caught live; enabled_mods lowest priority first.
     won = lambda pat: _ce_won(mods_dir, enabled_mods, pat, overwrite_dir)
     skse, out = {Path(k).name: p for k, p in won("SKSE/Plugins/*").items()}, []
     has, add = lambda n: n.casefold() in skse, lambda ce, msg: out.append({"id": ce, "problem": msg})
@@ -1850,7 +1847,7 @@ def default_runner(ctx):
     if (configured := os.environ.get("MODOPS_RUNNER_DIR") or settings.get("runner_dir")): return Path(configured) if str(configured).casefold() not in ("off", "none") else None
     if isinstance(queue := (settings.get("service") or {}).get("queue") if isinstance(settings.get("service"), dict) else None, str) and queue.strip(): return Path(queue)
     return default_service_queue() if os.path.normcase(os.path.abspath(ctx.mo2)) == os.path.normcase(os.path.abspath(_modops().default_mo2_root())) else None
-OW_QUARANTINE_MOD, OW_RECEIPT, OW_SCHEMA, OW_RETENTION_DAYS = "ModOps - Stale Overwrite (Disabled)", ".modops-overwrite-quarantine.json", "modops.overwrite-quarantine.v1", 30  # Stale MO2 overwrite files that shadow generator outputs.
+OW_QUARANTINE_MOD, OW_RECEIPT, OW_SCHEMA, OW_RETENTION_DAYS = "ModOps - Stale Overwrite (Disabled)", ".modops-overwrite-quarantine.json", "modops.overwrite-quarantine.v1", 30
 OW_USER_CONFIG_EXT = (".ini", ".json", ".toml", ".cfg", ".yaml", ".yml")
 def _is_behavior(low): return low.startswith("meshes/actors/") and "/behaviors/" in low and low.endswith(".hkx")
 def scan(ctx, entries):
@@ -1945,7 +1942,7 @@ def ensure_fonts(ctx, snapshot, write_json):
         pkg.rename(output)
     print("[localize] installed official Traditional Chinese Scaleform fonts")
     return True
-MEDIA = {".esp", ".esm", ".esl", ".dds", ".nif", ".tri", ".wav", ".xwm", ".fuz", ".lip", ".bik", ".hkx", ".png", ".jpg", ".jpeg", ".bmp", ".mp3", ".ogg", ".mp4"}  # One read-only plugin-reference index shared across a capacity-fix run.
+MEDIA = {".esp", ".esm", ".esl", ".dds", ".nif", ".tri", ".wav", ".xwm", ".fuz", ".lip", ".bik", ".hkx", ".png", ".jpg", ".jpeg", ".bmp", ".mp3", ".ogg", ".mp4"}
 MAX_CONTENT, STREAM_CHUNK, HARD_CONTENT_CAP = 128 << 20, 8 << 20, 4 << 30
 def build_reference_index(ctx, candidates, *, progress_every=5000):
     keys = {str(r.get("plugin", "")).casefold(): {"ascii": str(r.get("plugin", "")).encode("utf-8").lower(), "wide": str(r.get("plugin", "")).encode("utf-16le").lower(), "provider": str(r.get("mod") or "")} for r in candidates if str(r.get("plugin", "")).lower().endswith(".esp")}
@@ -2018,8 +2015,7 @@ def build_reference_index(ctx, candidates, *, progress_every=5000):
                             except (OSError, ValueError) as exc: block_unreadable(file, "FILE_READ_FAILED", exc)
             except (OSError, ValueError, UnicodeError) as exc: block_unreadable(folder, "FOLDER_WALK_FAILED", exc)
     return {"hits": hits, "saves": _shim("modops_saverefs").collect_save_plugins(ctx, all_profiles=True), "symlink_blocks": symlinks, "path_name_blocks": path_hits, "archive_blocks": archive_blocks, "unreadable_blocks": unreadable_blocks, "scanned_files": count_files, "scanned_archives": count_archives, "candidate_count": len(keys)}
-def scan_loose(folder):
-    """{casefolded posix rel: Path} of regular files under folder; symlinks, junctions and mount points (0xA0000003, 0xA000000C) are skipped."""
+def scan_loose(folder):  # {casefolded posix rel: Path} of regular files under folder; symlinks, junctions and mount points (0xA0000003, 0xA000000C) are skipped.
     out, stack = {}, [(Path(folder), "")]
     while stack:
         base, prefix = stack.pop()
@@ -2033,7 +2029,7 @@ def scan_loose(folder):
             if e.is_dir(follow_symlinks=False): stack.append((base / e.name, prefix + e.name + "/"))
             elif e.is_file(follow_symlinks=False): out[(prefix + e.name).casefold()] = base / e.name
     return out
-def stage_hash(tool_ver, config_hash, winners, upstream=()):  # Merkle stage DAG hashes, PEX string tables and PE exports.
+def stage_hash(tool_ver, config_hash, winners, upstream=()):
     rows = []
     for key in sorted(winners):
         try: st = os.stat(long_path((w := winners[key])["path"]))
@@ -2064,7 +2060,7 @@ def pex_strings(data):
     if pos + 2 > len(data): raise ValueError("truncated PEX string table")
     count, pos = struct.unpack_from(">H", data, pos)[0], pos + 2
     return [wstring() for _ in range(count)]
-_SKIP = re.compile(r"(?:^\.modops|^meta\.ini\Z|\.mohidden\Z)", re.I)  # EasyNPC Missing Asset Repair helpers: provider files, active BSA owners and receipt fingerprints.
+_SKIP = re.compile(r"(?:^\.modops|^meta\.ini\Z|\.mohidden\Z)", re.I)
 def _files(root: Path): return {} if not root.is_dir() else {(Path(base) / name).relative_to(root).as_posix().lower(): Path(base) / name for base, _dirs, names in os.walk(root) for name in names if not _SKIP.search(name)}
 def _ini_archives(profile_dir):
     names = set()
@@ -2087,7 +2083,7 @@ def _same(a: Path, b: Path):
     try: return b is not None and a.stat().st_size == b.stat().st_size and hash_file(a) == hash_file(b)
     except OSError: return False
 def _move(src: Path, dst: Path): return (dst.parent.mkdir(parents=True, exist_ok=True), os.replace(src, dst))[1]
-def plugin_records(path):  # Former shim bodies kept in the engine; patched names are looked up through the shim at call time.
+def plugin_records(path):
     records, masters, compressed, errors = set(), [], 0, []
     try:
         with path.open("rb") as f:

@@ -1,9 +1,6 @@
 using System;
-using System.Collections.Generic;
 using System.Diagnostics;
 using System.Threading;
-using System.Drawing;
-using System.Drawing.Imaging;
 using System.IO;
 using System.Windows.Forms;
 
@@ -12,15 +9,14 @@ namespace DragonBreak {
         private readonly CheckBox startup = new CheckBox();
         private bool originalStartup;
         private bool startupMismatch;
-        private void InitStartupCheck(TableLayoutPanel grid) {
+        private void InitStartupCheck(TableLayoutPanel grid, int row) {
             originalStartup = initial.ServiceAutostart;
             startup.Checked = originalStartup; // default ON even when task is missing
             startup.Enabled = true;
             startup.Text = L.Get("signInService", lang);
             startup.AccessibleName = L.Get("signInService", lang);
-            startup.ForeColor = Look.Text; startup.BackColor = Look.Background;
-            startup.Dock = DockStyle.Fill; startup.TabIndex = 7;
-            grid.Controls.Add(startup, 1, 7); grid.SetColumnSpan(startup, 2);
+            startup.ForeColor = Theme.Text; startup.Dock = DockStyle.Fill;
+            grid.Controls.Add(startup, 1, row); grid.SetColumnSpan(startup, 2);
             if (!originalStartup) return; // explicit opt-out is never queried/registered
             Shown += (sender, e) => {
                 string exe = Application.ExecutablePath;
@@ -46,27 +42,13 @@ namespace DragonBreak {
                 });
             };
         }
-        private bool ApplyStartupPreference() {
-            if (!startupMismatch && startup.Checked == originalStartup)
-                return true;
-            try {
-                StartupTask.Set(startup.Checked, Application.ExecutablePath, StartupTask.Run);
-                StartupTask.LastProblem = "";
-            } catch (Exception ex) {
-                StartupTask.LastProblem = ex.Message;
-                startup.Text = L.Get("signInService", lang) +
-                    " (排程失敗: " + ex.Message + ")";
-                return false;
-            }
-            return true;
+        internal bool StartupChanged {
+            get { return startupMismatch || startup.Checked != originalStartup; }
         }
     }
 
     internal sealed partial class LauncherForm {
-        private void ConfigureVerificationToggle(Panel actions) {
-            serviceToggle.Location = new Point(760, 16);
-            serviceToggle.Size = new Size(198, 36);
-            serviceToggle.TabIndex = 4; actions.Controls.Add(serviceToggle);
+        private void ConfigureVerificationToggle() {
             serviceToggle.Click += (sender, e) => {
                 if (service == null || previewing) return;
                 try { if (service.Enabled) service.Disable(); else service.Enable(); }
@@ -79,8 +61,8 @@ namespace DragonBreak {
         private void RefreshToggleLabel() {
             serviceToggle.Text = L.Get(service != null && service.Enabled ?
                 "stopVerify" : "autoVerify", settings.Language);
-            serviceToggle.AccessibleName = serviceToggle.Text;
-            serviceToggle.Enabled = !previewing && service != null;
+            // Default service paths from a damaged file are a guess: never verify with them.
+            serviceToggle.Enabled = !previewing && service != null && settings.Problem == null;
         }
         internal void ServiceChanged() {
             if (previewing || service == null || IsDisposed) return;
@@ -88,35 +70,42 @@ namespace DragonBreak {
             if (child == null) {
                 bool available = !service.Running && !searchingPython && sizeStateError == null;
                 start.Enabled = available; addMods.Enabled = available;
+                if (searchingPython) return; // the Python bootstrap owns the status line
                 if (sizeStateError != null) SetStatus("INVALID modops-size.json — Start/Add disabled");
+                else if (service.Running) SetStatus(service.Status);
+                else if (outcome != null) SetStatus(outcome); // how the last manual run ended
                 else if (!String.IsNullOrWhiteSpace(StartupTask.LastProblem))
                     SetStatus("自動啟動排程狀態未知: " + StartupTask.LastProblem);
-                else if (service.Running || service.Enabled) SetStatus(service.Status);
+                else if (service.Enabled) SetStatus(service.Status);
                 else SetStatus(L.Get("ready", settings.Language));
             }
         }
         internal bool RequestManualExit() {
             if (searchingPython && child == null) return false;
             if (child == null) return true;
-            if (MessageBox.Show(this, L.Get("askClose", settings.Language),
-                    L.Get("warning", settings.Language), MessageBoxButtons.YesNo,
-                    MessageBoxIcon.Warning) != DialogResult.Yes) return false;
+            if (!Confirmed("askClose", null)) return false;
             allowClosingAfterManualStop = true; closeAfterStop = true;
             StopRun(false); return true;
         }
         private void OpenSettings() {
             if (child != null) return;
-            using (var dialog = new SettingsDialog(settings, root))
-                if (dialog.ShowDialog(this) == DialogResult.OK) {
-                    try {
-                        dialog.Result.Save(root, LauncherSettings.UserFile);
-                        settings = dialog.Result;
-                        UpdateLabels(); ServiceChanged();
-                        if (service == null) SetStatus(L.Get("ready", settings.Language));
-                    } catch (Exception ex) {
-                        MessageBox.Show(this, ex.Message, "Dragon Break Workshop");
-                    }
+            using (var dialog = new SettingsDialog(settings, root)) {
+                if (dialog.ShowDialog(this) != DialogResult.OK) return;
+                try { dialog.Result.Save(root, LauncherSettings.UserFile); }
+                catch (Exception ex) {
+                    MessageBox.Show(this, ex.Message, "Dragon Break Workshop"); return;
                 }
+                settings = dialog.Result; outcome = null;
+                UpdateLabels(); ServiceChanged();
+                if (service == null) SetStatus(L.Get("ready", settings.Language));
+                if (!dialog.StartupChanged) return;
+                // Task Scheduler can take 45 s. On failure ServiceChanged shows LastProblem
+                // and the next start repairs the task from the saved preference.
+                options.Enabled = false; SetStatus(L.Get("saving", settings.Language));
+                StartupTask.ApplyAutostartAsync(root, settings.ServiceAutostart, error => PostUi(() => {
+                    options.Enabled = child == null; ServiceChanged();
+                }));
+            }
         }
         private void OpenAddMods() {
             if (sizeStateError != null || child != null || searchingPython ||
@@ -130,26 +119,41 @@ namespace DragonBreak {
                     StartRun();
             }
         }
+        private void RestoreSnapshot() {
+            if (child != null || searchingPython) return;
+            restorePath = LatestSnapshot();
+            if (restorePath == null) {
+                MessageBox.Show(this, L.Get("noSnapshot", settings.Language), "Dragon Break Workshop"); return;
+            }
+            if (Confirmed("askRestore", restorePath)) StartRun("restore");
+        }
         internal string RollbackWarningText() {
             return L.Get("rollback", settings.Language) + "\n" + SnapshotHint();
         }
         private string SnapshotHint() {
+            return LatestSnapshot() ?? logPath ?? "(see the [snapshot] line of the run log)";
+        }
+        // The last run's snapshot, or the newest complete one in the backup folder.
+        private string LatestSnapshot() {
             if (!String.IsNullOrWhiteSpace(lastSnapshot)) return lastSnapshot;
-            if (!String.IsNullOrWhiteSpace(settings.BackupDir)) {
-                try {
-                    var paths = Directory.GetDirectories(settings.BackupDir, "snapshot-*");
-                    Array.Sort(paths, StringComparer.OrdinalIgnoreCase);
-                    if (paths.Length > 0) return paths[paths.Length - 1];
-                } catch (IOException) { }
-                catch (UnauthorizedAccessException) { }
-            }
-            return logPath ?? "(see the [snapshot] line of the run log)";
+            try {
+                // Same default as modops.py: ModOps-Backups beside the MO2 folder.
+                string folder = !String.IsNullOrWhiteSpace(settings.BackupDir) ? settings.BackupDir :
+                    Path.Combine(Path.GetDirectoryName(settings.Mo2Root.TrimEnd('\\', '/')) ?? "", "ModOps-Backups");
+                if (!Directory.Exists(folder)) return null;
+                string[] paths = Directory.GetDirectories(folder, "snapshot-*");
+                Array.Sort(paths, StringComparer.OrdinalIgnoreCase);
+                for (int i = paths.Length - 1; i >= 0; i--)
+                    if (File.Exists(Path.Combine(paths[i], "manifest.json"))) return paths[i];
+            } catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            catch (ArgumentException) { }
+            return null;
         }
         private void StopRun(bool confirm) {
             if (child == null || stopping) return;
-            if (confirm && MessageBox.Show(this, L.Get("askStop", settings.Language),
-                    L.Get("warning", settings.Language), MessageBoxButtons.YesNo,
-                    MessageBoxIcon.Warning) != DialogResult.Yes) return;
+            // The run can end while the question is open.
+            if (confirm && (!Confirmed("askStop", null) || child == null || stopping)) return;
             stopping = true; start.Enabled = false; Process current = child;
             ThreadPool.QueueUserWorkItem(delegate {
                 try { if (!current.HasExited) forcedKill = true; }
@@ -175,9 +179,8 @@ namespace DragonBreak {
             if (child == null) return;
             e.Cancel = true;
             if (stopping) { closeAfterStop = true; return; }
-            if (MessageBox.Show(this, L.Get("askClose", settings.Language),
-                    L.Get("warning", settings.Language), MessageBoxButtons.YesNo,
-                    MessageBoxIcon.Warning) != DialogResult.Yes) return;
+            if (!Confirmed("askClose", null)) return;
+            if (child == null) { e.Cancel = false; return; } // the run ended while the question was open
             closeAfterStop = true; StopRun(false);
         }
         private bool HideForVerification(FormClosingEventArgs e) {
@@ -198,8 +201,6 @@ namespace DragonBreak {
     }
 
     internal static class ServicePreview {
-        // A 144-DPI preview is produced by scaling the existing deterministic
-        // 96-DPI composition; no service is started to render it.
         internal static int RenderDpi(string[] args) {
             if (args.Length < 4 || args[0] != "--render") return 2;
             int dpi = 0; string log = null;
@@ -211,35 +212,7 @@ namespace DragonBreak {
                 else return 2;
             }
             if (dpi != 96 && dpi != 144) return 2;
-            if (dpi == 96) return Program.Render(log == null ?
-                new[] { args[0], args[1] } :
-                new[] { args[0], args[1], "--render-log", log });
-            string temporary = Path.Combine(Path.GetTempPath(),
-                "DragonBreak-preview-" + Guid.NewGuid().ToString("N") + ".png");
-            try {
-                int result = Program.Render(log == null ?
-                    new[] { args[0], temporary } :
-                    new[] { args[0], temporary, "--render-log", log });
-                if (result != 0) return result;
-                using (var baseImage = new Bitmap(temporary))
-                using (var scaled = new Bitmap(baseImage.Width * 3 / 2,
-                                               baseImage.Height * 3 / 2)) {
-                    scaled.SetResolution(144, 144);
-                    using (Graphics g = Graphics.FromImage(scaled)) {
-                        g.InterpolationMode =
-                            System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
-                        g.DrawImage(baseImage, new Rectangle(0, 0, scaled.Width, scaled.Height));
-                    }
-                    scaled.Save(args[1], ImageFormat.Png);
-                }
-                return 0;
-            } catch (Exception ex) {
-                Console.Error.WriteLine("RENDER 144 DPI FAILED " + ex);
-                return 1;
-            } finally {
-                try { if (File.Exists(temporary)) File.Delete(temporary); }
-                catch (IOException) { }
-            }
+            return Program.RenderPreview(args[1], log, dpi);
         }
     }
 }

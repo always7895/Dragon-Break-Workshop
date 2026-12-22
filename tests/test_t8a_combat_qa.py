@@ -260,6 +260,17 @@ class CombatGroupTests(unittest.TestCase):
         res3 = cq.run_combat(w3, w3, capture=lambda l: {"path": l}, health_check=lambda: None, window_state=lambda: {"hung": False}, clock=w3.clock.monotonic, sleep=w3.clock.sleep)
         kill = rows(res3)["kill"]
         self.assertTrue(res1["status"] == "UNVERIFIED" and any(r["reason"] == "COMBAT_ACTION_BUDGET" for r in res1["groups"]) and "QA_PROTECTION_LOST" in rows(res2)["spot"]["reason"] and len(res2["groups"]) == 1 and "report_only" not in kill and "QA_PROTECTION_LOST" in kill["reason"] and (res3["groups"][-1]["name"], res3["status"]) == ("kill", "UNVERIFIED"))
+        for fail_n, exp_st in ((1, "PASS"), (2, "UNVERIFIED")):
+            w4, hits = World(Clock()), [0]
+            o4 = w4.request
+            def flaky(cmd, **kw):
+                if cmd == "combat_weapon_1h" and hits[0] < fail_n:
+                    hits[0] += 1
+                    raise wq.NativeQAError("NATIVE_REPLY_TIMEOUT")
+                return o4(cmd, **kw)
+            w4.request = flaky
+            r4 = cq.run_combat(w4, w4, capture=lambda l: {"path": l}, health_check=lambda: None, window_state=lambda: {"hung": False}, clock=w4.clock.monotonic, sleep=w4.clock.sleep)
+            self.assertEqual((exp_st, fail_n == 1), (rows(r4)["light_attack"]["status"], bool(rows(r4)["light_attack"].get("native_retry"))))
 class PerfFaceAndWiringTests(unittest.TestCase):
     def monitor(self, base, peak):
         m = cq.VramMonitor(query=lambda: None)

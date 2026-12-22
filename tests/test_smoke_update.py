@@ -42,6 +42,17 @@ class UpdateSmoke(FakeMO2, unittest.TestCase):
             chosen = modops.github_asset("owner/repo", "v2.0", previous="tool-v1.0.7z")
         self.assertEqual(("tool-v2.0.7z", "a" * 64), (chosen["name"], chosen["sha256"]))
 
+    def test_version_newer_orders_trailing_patch_letters(self):
+        for new, old, expected in (("xedit-4.1.5g", "4.1.5f", True), ("4.1.5f", "4.1.5g", False), ("4.1.5f", "4.1.5", True),
+                                   ("4.1.5f", "4.1.5f", False), ("4.1.6", "4.1.5g", True), ("1.7.104", "1.7.99", True),
+                                   ("v2.5.2", "2.5.1", True), ("5.0.0-beta", "5.0.0", False), ("0.6.3rc2", "0.6.3rc1", True)):
+            with self.subTest(new=new, old=old): self.assertIs(expected, modops.version_newer(new, old))
+        files = [{"fileId": i, "name": "Mod", "version": v, "category": "MAIN"} for i, v in ((5, "1.0b"), (6, "1.0c"))]
+        rows = modops.detect_updates(self.ctx, [self.entry("Mod", kind="nexus", modid=1, fileid=4, version="1.0a")],
+                                     nexus_lookup=lambda _mid: files, github_lookup=lambda _repo: "0")
+        self.assertEqual([6], [r["fileid"] for r in rows if r["source"] == "nexus"])
+        self.assertEqual({"SKSE": "2.3.1", "Synthesis": "0.36.6"}, {r["name"]: r["installed"] for r in rows if r["name"] in ("SKSE", "Synthesis")})
+
     def test_apply_update_persists_new_metadata_with_catalogue_serializer(self):
         old = self.entry("Nexus", kind="nexus", modid=123, fileid=4,
                          file_name="Nexus 2K", file_version="1.0", version="1.0", archive="old-2k.7z")
