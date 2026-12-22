@@ -1,6 +1,7 @@
 """Deterministic topological MO2 load ordering."""
 import heapq, json, re, struct, time, zlib
 from pathlib import Path
+from modops_shared import read_json
 _PLUGIN_EXTS, _SHAPE_CACHE = (".esp", ".esm", ".esl"), {}
 def _promotion_shape(path):
     p = Path(path)
@@ -246,8 +247,7 @@ _ADDON, _UPGRADE_CHAINS = re.compile(r"\b(?:patch|patches|addon)\b", re.I), None
 def _upgrade_chains():  # (legacy_rx, successor_rx) from config/renewal-slots.json, loaded once
     global _UPGRADE_CHAINS
     if _UPGRADE_CHAINS is None:
-        try: _UPGRADE_CHAINS = tuple((re.compile(c["legacy"], re.I), re.compile(c["successor"], re.I)) for c in json.loads(
-            (Path(__file__).resolve().parents[1] / "config" / "renewal-slots.json").read_text(encoding="utf-8-sig")).get("upgrade_chains", ()))
+        try: _UPGRADE_CHAINS = tuple((re.compile(c["legacy"], re.I), re.compile(c["successor"], re.I)) for c in read_json(Path(__file__).resolve().parents[1] / "config" / "renewal-slots.json").get("upgrade_chains", ()))
         except (OSError, ValueError, KeyError, TypeError, re.error): _UPGRADE_CHAINS = ()
     return _UPGRADE_CHAINS
 _FEM = re.compile(r"\b(?:princess horse riding|sidesaddle|pretty (?:combat|jump) animations|2b dodge|female|feminine|girly|wom[ae]n|ladies|kunoichi|valkyrie|catwalk|high\s*heels?)\b", re.I)

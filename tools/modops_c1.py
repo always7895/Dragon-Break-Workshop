@@ -2,7 +2,7 @@
 import math
 from pathlib import Path
 import modops_l3
-from modops_shared import read_json, read_json_or, write_json
+from modops_shared import _unverified, read_json, read_json_or, write_json
 SCHEMA = "modops.c1.v1"
 CONFIG = Path(__file__).resolve().parent.parent / "config" / "c1-presets.json"
 def load_config(path=CONFIG):
@@ -42,7 +42,7 @@ def fg_eval(on_fps, off_fps, *, ratio_max=1.25, interop_ms=1.0, fps_ceiling=120.
     return dict(out, status="PASS" if ok else "FAIL", recommend="fg-on" if ok else "fg-off", reason="FG_AB_WITHIN_RATIO" if ok else "FG_FRAME_TIME_ABOVE_RATIO")
 def fg_ab(on, off, ratio_max, *, interop_ms=0.0, fps_ceiling=None, refresh_hz=None, min_samples=3):
     """C1 trials {fg, vistas}: fg_eval, no interop credit or ceiling unless asked."""
-    if on.get("fg") is not True or off.get("fg") is not False: return {"status": "UNVERIFIED", "reason": "FG_STATE_NOT_PROVEN", "ratio_max": ratio_max}
+    if on.get("fg") is not True or off.get("fg") is not False: return _unverified("FG_STATE_NOT_PROVEN", ratio_max=ratio_max)
     fps = lambda t: {r["key"]: (r.get("frame_time") or {}).get("median_fps", 0) for r in t["vistas"]}  # noqa: E731
     return fg_eval(fps(on), fps(off), ratio_max=ratio_max, interop_ms=interop_ms, fps_ceiling=fps_ceiling, refresh_hz=refresh_hz, min_samples=min_samples)
 def _with_fg(preset, mode):

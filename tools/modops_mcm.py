@@ -5,7 +5,8 @@ import configparser, json, os, re, stat
 from itertools import groupby
 from pathlib import Path
 import modops_stability as _stab
-from modops_shared import atomic_replace_bytes, enabled_mods as _shared_enabled_mods, read_json_or, sha256_bytes, write_json
+from modops_shared import (atomic_replace_bytes, enabled_mods as _shared_enabled_mods, read_json, read_json_or,
+    sha256_bytes, write_json)
 from modops_tool_engine import manifest, need
 MOD_NAME, RECEIPT, SCHEMA, OVERWRITE_ADOPTION_CAP, OVERWRITE_SNAPSHOT_SCHEMA, AUDIT_FILE, AUDIT_SCHEMA = (manifest("mcm_helper_settings", "settings-surface")[k] for k in ("mod_name", "receipt", "receipt_schema", "overwrite_adoption_cap", "overwrite_snapshot_schema", "audit_file", "audit_schema"))
 CONFIG_DIR = Path(__file__).resolve().parent.parent / "config"
@@ -57,7 +58,7 @@ def _defaults(mods_dir: Path, enabled, pid):
     return next(_hits(((name, mods_dir / name) for name in enabled), ("MCM", "Config", pid, "settings.ini")), (None, None))
 def _bundled_defaults(pid, sections):
     if pid != "BetterThirdPersonSelection": return None
-    try: data = json.loads(BUNDLED_SCHEMAS.read_text(encoding="utf-8"))
+    try: data = read_json(BUNDLED_SCHEMAS)
     except (OSError, ValueError) as exc: raise MCMPresetError("missing or invalid bundled BTPS MCM schema") from exc
     _need(data.get("schema") == "modops.mcm-bundled-schema.v1", "unrecognized bundled BTPS MCM schema")
     _need(isinstance(layout := data.get("presets", {}).get(pid), dict), "bundled BTPS MCM defaults missing")
@@ -109,7 +110,7 @@ def _ini_parser(raw: bytes):
     return parser
 def _payload_name(pid): return _sha256(pid.encode("utf-8")) + ".ini"
 def _adoption_manifest(path: Path, mo2: Path, problem):
-    data = json.loads(path.read_text(encoding="utf-8"))
+    data = read_json(path)
     _need(data.get("schema") == OVERWRITE_SNAPSHOT_SCHEMA and data.get("mo2") == str(mo2.resolve()) and isinstance(data.get("entries"), dict), problem)
     return data
 def _snapshot_overwrite(snapshot_dir: Path, mo2: Path, pid: str, raw: bytes):
@@ -298,7 +299,7 @@ def apply(mo2_dir, profile_dir, presets, dry_run=False, *, snapshot_dir=None):
     return report
 PRESETS_FILE = CONFIG_DIR / "mcm-presets.json"
 def _load_presets(presets=None):
-    presets = json.loads(PRESETS_FILE.read_text(encoding="utf-8")) if presets is None else presets
+    presets = read_json(PRESETS_FILE) if presets is None else presets
     _validate(presets)
     return presets
 def _same_value(expected: str, actual: str) -> bool: return True if actual == expected else _try(lambda: float(expected) == float(actual), False, (TypeError, ValueError))
@@ -375,9 +376,9 @@ def _ini_drift(path, values, pairs): return [f"{path} [{s}] {k}: expected {v!r},
 def _overlay_wins(roots, rivals):
     names, mine = [owner.casefold() for owner, _ in roots], MOD_NAME.casefold()
     return mine in names and all(names.index(mine) < names.index(r) for r in rivals)
-def _load_or_none(path): return _try(lambda: json.loads(path.read_text(encoding="utf-8-sig")), None, (OSError, ValueError))
+def _load_or_none(path): return _try(lambda: read_json(path), None, (OSError, ValueError))
 def _plan_runtime_settings(ctx, *, cpu_cores=None, ram_gb=None):
-    cfg, mo2, prof, mine = json.loads(RUNTIME_PRESETS_FILE.read_text(encoding="utf-8")), Path(ctx.mo2), Path(ctx.profile_dir), MOD_NAME.casefold()
+    cfg, mo2, prof, mine = read_json(RUNTIME_PRESETS_FILE), Path(ctx.mo2), Path(ctx.profile_dir), MOD_NAME.casefold()
     roots, overlay_root = [("overwrite", mo2 / "overwrite")] + [(n, mo2 / "mods" / n) for n in enabled_mods(prof)], mo2 / "mods" / MOD_NAME
     cs_cfg, oar_cfg, ini_cfg = cfg["community_shaders"], cfg["oar"], cfg["ini"]
     hw, writes, diffs, warnings, blocked = _probe_hw(ctx, cpu_cores, ram_gb, cs_cfg), {}, [], [], []
@@ -445,7 +446,7 @@ def _plan_runtime_settings(ctx, *, cpu_cores=None, ram_gb=None):
     target = overlay_root / cm_rel
     if (cm_hits := [h for h in found(cm_rel) if h[0].casefold() not in (mine, "overwrite")]):
         cm_owner, cm_src = cm_hits[0]
-        reserved = {a["dik"] for a in json.loads(HOTKEYS_FILE.read_text(encoding="utf-8")).get("assignments", ()) if isinstance(a.get("dik"), int)}
+        reserved = {a["dik"] for a in read_json(HOTKEYS_FILE).get("assignments", ()) if isinstance(a.get("dik"), int)}
         text, enc, bom = _stab._tune_text(cm_src)
         fixed, repaired = _repair_controlmap(text, reserved)
         want, current = bom + fixed.encode(enc), target.read_bytes() if target.is_file() else None
@@ -470,7 +471,7 @@ def _plan_runtime_settings(ctx, *, cpu_cores=None, ram_gb=None):
         rivals = [h for h in fs_hits if h[0].casefold() not in (mine, "overwrite")]
         base = next((h for h in rivals if h[0].casefold().startswith("faster hdt-smp")), rivals[0] if rivals else None)
         for tgt, src in ((overlay, base and base[1]), *((p, p) for o, p in fs_hits[:1] if o == "overwrite")):
-            data = json.loads(src.read_text(encoding="utf-8-sig")) if src else {}
+            data = read_json(src) if src else {}
             _need(isinstance(data, dict) and all(isinstance(data.get(s, {}), dict) for s in fs_cfg["ensure"]), f"FSMP config is not an object: {src}")
             for sec, pairs in fs_cfg["ensure"].items(): data.setdefault(sec, {}).update(pairs)
             data["smp"]["maximumActiveSkeletons"] = max(int(data["smp"].get("maximumActiveSkeletons") or 0), skeletons)

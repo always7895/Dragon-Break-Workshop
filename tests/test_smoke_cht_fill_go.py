@@ -20,20 +20,15 @@ class ChtFillGoSmoke(FakeMO2, unittest.TestCase):
         self.mod("A", "A.esp", "Iron Sword")
         self.mod("B", "B.esp", "Steel Sword")
         self.output = self.mo2 / "mods" / tr.FILL_MOD
-
-    def set_dictionary(self, entries):
-        self.dictionary.write_text(json.dumps({"entries": entries}, ensure_ascii=False), encoding="utf-8")
-
+    def set_dictionary(self, entries): self.dictionary.write_text(json.dumps({"entries": entries}, ensure_ascii=False), encoding="utf-8")
     def profile(self, mods, plugins):
         (self.ctx.profile_dir / "modlist.txt").write_text(mods, encoding="utf-8")
         (self.ctx.profile_dir / "plugins.txt").write_text(plugins, encoding="utf-8")
         (self.ctx.profile_dir / "loadorder.txt").write_text(plugins.replace("*", ""), encoding="utf-8")
-
     def mod(self, name, filename, text):
         folder = self.mo2 / "mods" / name
         folder.mkdir(exist_ok=True)
         (folder / filename).write_bytes(plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("FULL", z(text))]))]))
-
     def resource_inputs(self):
         folder = self.mo2 / "mods" / "B"
         (folder / "B.esp").write_bytes(plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("FULL", struct.pack("<I", 1))]))], localized=True))
@@ -42,20 +37,13 @@ class ChtFillGoSmoke(FakeMO2, unittest.TestCase):
         ui.parent.mkdir(parents=True, exist_ok=True)
         ui.write_bytes("\ufeff$Name\tSteel Sword\r\n".encode("utf-16-le"))
         return rel, ui
-
-    def read_profile(self):
-        return {n: (self.ctx.profile_dir / n).read_bytes() for n in ("modlist.txt", "plugins.txt", "loadorder.txt")}
-
-    def receipt(self):
-        return modops.load_json(self.output / ".modops-cht-fill.json")
-
+    def read_profile(self): return {n: (self.ctx.profile_dir / n).read_bytes() for n in ("modlist.txt", "plugins.txt", "loadorder.txt")}
+    def receipt(self): return modops.load_json(self.output / ".modops-cht-fill.json")
     def assert_disabled(self, before, plugins):
         after, exp_plugins = self.read_profile(), before["plugins.txt"]
-        for name in plugins:
-            exp_plugins = exp_plugins.replace(("*" + name + "\n").encode(), (name + "\n").encode())
+        for name in plugins: exp_plugins = exp_plugins.replace(("*" + name + "\n").encode(), (name + "\n").encode())
         self.assertEqual((before["modlist.txt"].replace(("+" + tr.FILL_MOD).encode(), ("-" + tr.FILL_MOD).encode()), exp_plugins, before["loadorder.txt"]),
                          (after["modlist.txt"], after["plugins.txt"], after["loadorder.txt"]))
-
     def test_real_pipeline_cache_and_exclusion(self):
         from modops_shared import inherited_temp_dir
         with mock.patch.object(tr, "cht_pipeline", wraps=tr.cht_pipeline) as pipeline, mock.patch.object(modops, "inherited_temp_dir", wraps=inherited_temp_dir) as staged:
@@ -74,7 +62,6 @@ class ChtFillGoSmoke(FakeMO2, unittest.TestCase):
                               tr.FILL_MOD in self.receipt()["inputs"]["enabled_low_first"], any(tr.FILL_MOD in p for p in self.receipt()["inputs"]["files"])))
             rep = modops.load_json(self.ctx.profile_dir / "modops-translate" / "cht-fill-summary.json")
             self.assertEqual(({self.output / p for p in first["plugins"]}, False), ({Path(r["path"]) for r in rep["fill"]["files"]}, (self.output / "reports").exists()))
-
     def test_hand_dictionary_sync_and_separators(self):
         import modops_model_translate as mt
         for auth in (False, True):
@@ -82,8 +69,7 @@ class ChtFillGoSmoke(FakeMO2, unittest.TestCase):
                 self.ctx._model_translation_authorized = auth
                 modops.generate_cht_fill(self.ctx)
                 self.assertEqual((0 if auth else 1, 1 if auth else 0), (sync.call_count, translate.call_count))
-                if not auth:
-                    sync.assert_called_once_with(self.ctx, self.ctx.profile_dir, self.dictionary)
+                if not auth: sync.assert_called_once_with(self.ctx, self.ctx.profile_dir, self.dictionary)
         self.ctx._model_translation_authorized = False
         with mock.patch.object(mt, "sync_hand_dictionary", side_effect=OSError("locked")):
             self.assertEqual(2, len(modops.generate_cht_fill(self.ctx)["plugins"]))
@@ -95,14 +81,12 @@ class ChtFillGoSmoke(FakeMO2, unittest.TestCase):
         modops.generate_cht_fill(self.ctx)
         self.assertEqual(["+" + tr.FILL_MOD, "+B", "-ModOps Generated 003_separator", "+A"], (self.ctx.profile_dir / "modlist.txt").read_text(encoding="utf-8").splitlines())
         other_sep = self.mo2 / "mods" / "Other_separator"
-        for s in (self.mo2 / "mods").glob("ModOps Generated *_separator"):
-            modops.shutil.rmtree(s)
+        for s in (self.mo2 / "mods").glob("ModOps Generated *_separator"): modops.shutil.rmtree(s)
         other_sep.mkdir()
         self.profile("+B\n-Other_separator\n+A\n", "*A.esp\n*B.esp\n")
         modops.generate_cht_fill(self.ctx)
         self.assertEqual((["+" + tr.FILL_MOD, "-ModOps Generated 001_separator", "+B", "-Other_separator", "+A"], True),
                          ((self.ctx.profile_dir / "modlist.txt").read_text(encoding="utf-8").splitlines(), other_sep.is_dir()))
-
     def test_synthesis_exclusion_and_ordering(self):
         import modops_synthesis as synthesis
         self.mod("Synthesis Output", "Synthesis.esp", "Iron Sword")
@@ -132,7 +116,6 @@ class ChtFillGoSmoke(FakeMO2, unittest.TestCase):
         for fn in ("plugins.txt", "loadorder.txt"):
             rows = [r.lstrip("*") for r in (self.ctx.profile_dir / fn).read_text(encoding="utf-8-sig").splitlines()]
             self.assertTrue(all(rows.index(pl) < rows.index("Synthesis.esp") for pl in sec["plugins"]))
-
     def test_invalidation_inputs_prune_and_snapshot(self):
         first = modops.generate_cht_fill(self.ctx)
         for path, content in ((self.mo2 / "mods" / "A" / "Interface" / "Translations" / "A_english.txt", b"$A\tApple\n"),
@@ -166,7 +149,6 @@ class ChtFillGoSmoke(FakeMO2, unittest.TestCase):
         self.assertEqual(before_files, {p.relative_to(self.output): p.read_bytes() for p in self.output.rglob("*") if p.is_file()})
         modops.prune(self.ctx, [self.entry("A"), self.entry("B")], archives=False)
         self.assertTrue(self.output.is_dir())
-
     def test_failures_non_owned_capacity_and_bad_masters(self):
         self.output.mkdir()
         (self.output / "owner.txt").write_text("user", encoding="utf-8")
@@ -175,8 +157,7 @@ class ChtFillGoSmoke(FakeMO2, unittest.TestCase):
         self.assertEqual((None, "user", before), (modops.go_cht_fill(self.ctx), (self.output / "owner.txt").read_text(), self.read_profile()))
         (self.output / "owner.txt").unlink()
         self.output.rmdir()
-        with mock.patch("modops_stability.LIGHT_LIMIT", 0):
-            self.assertIsNone(modops.go_cht_fill(self.ctx))
+        with mock.patch("modops_stability.LIGHT_LIMIT", 0): self.assertIsNone(modops.go_cht_fill(self.ctx))
         self.assertEqual((False, before), (self.output.exists(), self.read_profile()))
         path_b = self.mo2 / "mods" / "B" / "B.esp"
         orig_b = path_b.read_bytes()
@@ -195,12 +176,10 @@ class ChtFillGoSmoke(FakeMO2, unittest.TestCase):
         out_snap = {p.relative_to(self.output): p.read_bytes() for p in self.output.rglob("*") if p.is_file()}
         rep_snap = {p.name: p.read_bytes() for p in rdir.iterdir()}
         self.set_dictionary({"Iron Sword": "鐵劍"})
-        with mock.patch.object(tr, "cht_pipeline", side_effect=ValueError("pipeline broke")):
-            self.assertIsNone(modops.go_cht_fill(self.ctx))
+        with mock.patch.object(tr, "cht_pipeline", side_effect=ValueError("pipeline broke")): self.assertIsNone(modops.go_cht_fill(self.ctx))
         self.assert_disabled(before, gen["plugins"])
         self.assertEqual((out_snap, rep_snap), ({p.relative_to(self.output): p.read_bytes() for p in self.output.rglob("*") if p.is_file()}, {p.name: p.read_bytes() for p in rdir.iterdir()}))
-        for fn, data in before.items():
-            (self.ctx.profile_dir / fn).write_bytes(data)
+        for fn, data in before.items(): (self.ctx.profile_dir / fn).write_bytes(data)
         wt = modops.write_text
         with mock.patch.object(modops, "write_text", side_effect=lambda p, t: (_ for _ in ()).throw(OSError("fail")) if p == self.ctx.profile_dir / "plugins.txt" else wt(p, t)), mock.patch("builtins.print") as pr:
             self.assertIsNone(modops.go_cht_fill(self.ctx))
@@ -212,7 +191,6 @@ class ChtFillGoSmoke(FakeMO2, unittest.TestCase):
             self.assertIsNone(modops.go_cht_fill(self.ctx))
         self.assert_disabled(before, gen["plugins"][1:])
         self.assertTrue(other.read_bytes() == plugin_bytes([]) and any("shared plugin names left unchanged" in str(c) for c in pr.call_args_list))
-
     def test_implicit_and_ccc_masters(self):
         data = self.game / "Data"
         (data / "Skyrim.esm").write_bytes(plugin_bytes([]))
@@ -239,7 +217,6 @@ class ChtFillGoSmoke(FakeMO2, unittest.TestCase):
         self.profile("+B\n+A\n", "_ResourcePack.esl\n*A.esp\n*B.esp\n")
         before = self.read_profile()
         self.assertEqual((None, before), (modops.go_cht_fill(self.ctx), self.read_profile()))
-
     def test_resources_bsa_rollback_and_path_safety(self):
         rel, _ = self.resource_inputs()
         before_init, pipe = self.read_profile(), tr.cht_pipeline
@@ -295,8 +272,7 @@ class ChtFillGoSmoke(FakeMO2, unittest.TestCase):
         rfiles, seps = {p.name: p.read_bytes() for p in rdir.iterdir()}, {p.name for p in (self.mo2 / "mods").iterdir() if p.name.endswith("_separator")}
         wt = modops.write_text
         with mock.patch.object(modops, "write_text", side_effect=lambda p, t: (_ for _ in ()).throw(OSError("publication failure")) if p == self.ctx.profile_dir / "plugins.txt" else wt(p, t)), \
-             self.assertRaisesRegex(OSError, "publication failure"):
-            modops.generate_cht_fill(self.ctx)
+             self.assertRaisesRegex(OSError, "publication failure"): modops.generate_cht_fill(self.ctx)
         self.assertEqual((before, files, rfiles, seps),
                          (self.read_profile(), {p.relative_to(self.output): p.read_bytes() for p in self.output.rglob("*") if p.is_file()},
                           {p.name: p.read_bytes() for p in rdir.iterdir()}, {p.name for p in (self.mo2 / "mods").iterdir() if p.name.endswith("_separator")}))

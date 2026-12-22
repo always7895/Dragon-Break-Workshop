@@ -171,8 +171,7 @@ class StartupCombatRecovery(unittest.TestCase):
         state = {"ok": True, "ready": True, "protected": initially_protected, "menu_blocked": False, "in_combat": True, "first_person": camera, "third_person": False}
         def recover_combat():
             calls.append(clock.now())
-            if recover == "ok":
-                state["in_combat"] = False
+            if recover == "ok": state["in_combat"] = False
             return {"command": "combat_quiet", "ok": recover != "refuse", "ready": True, "protected": True, "in_combat": state["in_combat"]}
         out = await_action_startup_quiet( read_log_stamp=lambda: 1, probe_state=lambda: (clock.sleep(.1), dict(state))[1], valid_state=lambda x: x.get("ok") is True and x.get("ready") is True and x.get("protected") is True and x.get("in_combat") is False and x.get("first_person") != x.get("third_person"), recover_combat=recover_combat, guard=lambda: guards.append(clock.now()), health_check=lambda: False, clock=clock.now, sleep=clock.sleep, min_settle_s=8, quiet_s=4, max_wait_s=max_wait_s, combat_recovery_after_s=5, combat_recovery_cooldown_s=3, max_combat_recoveries=2, sample_interval_s=1)
         return out, calls, guards
@@ -195,8 +194,7 @@ class McmCombatAndAtlasTests(unittest.TestCase):
         prompt, choices, expected = ui.question("mcm_page")
         self.assertTrue(all(s in prompt for s in ("EVERY", "even ONE", "mixed Chinese-English")) and "some_english" in choices and expected == "mcm_page_zh")
         def mixed_judge(path, pr, ch, ex, profile_dir=None):
-            if ex != "all_zh":
-                return {"status": "PASS", "backend": "fixture", "answer": {"choice": ex, "confidence": 0.99}}
+            if ex != "all_zh": return {"status": "PASS", "backend": "fixture", "answer": {"choice": ex, "confidence": 0.99}}
             self.assertTrue("even ONE" in pr and "some_english" in ch)
             return {"status": "FAIL", "reason": "VISION_WRONG_CHOICE", "backend": "fixture", "answer": {"choice": "some_english", "confidence": 0.99}}
         verdict = ui.ui_verdict({"path": "mixed-mcm.png"}, "mcm_page", judge=mixed_judge)
@@ -224,13 +222,11 @@ class LockedFillSwap(unittest.TestCase):
         self.h = _x.ChtFillGoSmoke("test_real_pipeline_cache_and_exclusion")
         self.h.setUp()
         self.addCleanup(self.h.doCleanups)
-        for n in ("ctx", "output", "set_dictionary", "receipt", "read_profile"):
-            setattr(self, n, getattr(self.h, n))
+        for n in ("ctx", "output", "set_dictionary", "receipt", "read_profile"): setattr(self, n, getattr(self.h, n))
         p = mock.patch.object(modops, "FILL_LOCK_DELAY", 0)
         p.start()
         self.addCleanup(p.stop)
-    def files(self):
-        return {p.relative_to(self.output): p.read_bytes() for p in self.output.rglob("*") if p.is_file()}
+    def files(self): return {p.relative_to(self.output): p.read_bytes() for p in self.output.rglob("*") if p.is_file()}
     def test_locked_swap_inplace_sync_put_file_and_deactivation(self):
         old = set(modops.generate_cht_fill(self.ctx)["plugins"])
         self.set_dictionary({"Iron Sword": "鐵劍"})
@@ -245,8 +241,7 @@ class LockedFillSwap(unittest.TestCase):
         self.set_dictionary({"Iron Sword": "鋼劍"})
         with mock.patch.object(pathlib.Path, "rename", locked_rename(pathlib.Path.rename)), \
              mock.patch.object(modops, "_sync_fill_dir", side_effect=[OSError("locked file"), None]), \
-             mock.patch("builtins.print") as printed:
-            self.assertIsNone(modops.go_cht_fill(self.ctx))
+             mock.patch("builtins.print") as printed: self.assertIsNone(modops.go_cht_fill(self.ctx))
         txt = " ".join(str(c) for c in printed.call_args_list)
         self.assertTrue("CHT_FILL_STALE_LOCKED" in txt and "deactivated" not in txt and self.read_profile() == before and self.files() == f_snap)
         folder = self.h.base / "putfile"
@@ -259,29 +254,25 @@ class LockedFillSwap(unittest.TestCase):
             modops._put_file(src, dst)
         self.assertEqual(b"new", dst.read_bytes())
         dst.write_bytes(b"old")
-        with mock.patch.object(modops.os, "replace", side_effect=PermissionError(13, "denied", None, 5)):
-            modops._put_file(src, dst)
+        with mock.patch.object(modops.os, "replace", side_effect=PermissionError(13, "denied", None, 5)): modops._put_file(src, dst)
         self.assertEqual((b"new", ["src.txt", "dest.txt"]), (dst.read_bytes(), sorted((p.name for p in folder.iterdir()), reverse=True)))
         gen = modops.generate_cht_fill(self.ctx)
         b_deact = self.read_profile()
         self.set_dictionary({"Iron Sword": "鐵劍"})
-        with mock.patch.object(modops, "_swap_fill_dir", side_effect=OSError(2, "gone")):
-            self.assertIsNone(modops.go_cht_fill(self.ctx))
+        with mock.patch.object(modops, "_swap_fill_dir", side_effect=OSError(2, "gone")): self.assertIsNone(modops.go_cht_fill(self.ctx))
         self.h.assert_disabled(b_deact, gen["plugins"])
 class SprintRetap(unittest.TestCase):
     class Bridge(_aq.Bridge):
         retapped = never = False
         def request(self, cmd, **kw):
             reply = super().request(cmd, **kw)
-            if cmd == "state" and not self.retapped:
-                reply.update(sprinting=False, moving_forward=True, running=True)
+            if cmd == "state" and not self.retapped: reply.update(sprinting=False, moving_forward=True, running=True)
             return reply
         await_state = _aq.PollingBridge.await_state
     class Sender(_aq.Sender):
         def retap(self, code):
             self.events.append(("retap", code))
-            if not self.bridge.never:
-                self.bridge.retapped = self.bridge.state["sprinting"] = True
+            if not self.bridge.never: self.bridge.retapped = self.bridge.state["sprinting"] = True
     def test_sprint_retap_recovery_and_bounded_exhaustion(self):
         for never in (False, True):
             def factory(clock, never=never):
@@ -303,8 +294,7 @@ class LateStability(_t20_qa.FakeStability):
     def _foreground_hwnd(self):
         if self.front == "other" and self.attempts:
             self.polls += 1
-            if self.polls >= self.front_after:
-                self.front = "game"
+            if self.polls >= self.front_after: self.front = "game"
         return super()._foreground_hwnd()
 def real_sender(state):
     sent = []
@@ -313,8 +303,7 @@ def wrapped(stab, state, tries=3):
     raw, sent = real_sender(state)
     events = []
     class Link:
-        def __getattr__(self, name):
-            return getattr(stab, name)
+        def __getattr__(self, name): return getattr(stab, name)
         def _foreground_skyrim(self, pid, *, trace=None, allow_alt=False):
             ok, err = stab._foreground_skyrim(pid, trace=trace, allow_alt=allow_alt)
             state["front"] = stab.front
@@ -355,15 +344,13 @@ class ImeTimeout(unittest.TestCase):
         pid_of = staticmethod(lambda hwnd: 7)
         get_context = staticmethod(lambda hwnd: None)
         default_ime_hwnd = staticmethod(lambda hwnd: 5)
-        def message(self, hwnd, command, value=0, timeout_ms=300):
-            raise TimeoutError("SendMessageTimeoutW failed or timed out")
+        def message(self, hwnd, command, value=0, timeout_ms=300): raise TimeoutError("SendMessageTimeoutW failed or timed out")
     def test_ime_timeouts_and_verify_veto_comment(self):
         out = ime.close_window_ime(7, 1, backend=self.Backend(), main_hwnd=lambda pid: 1)
         self.assertEqual("IME_UNVERIFIED", out["status"])
         self.assertIn("TimeoutError", out["error"])
         guard = ime.GameImeGuard(7, backend=self.Backend(), main_hwnd=lambda pid: 1)
-        for _ in range(4):
-            out = guard.ensure(hwnd=1, retry=True)
+        for _ in range(4): out = guard.ensure(hwnd=1, retry=True)
         self.assertEqual("IME_UNVERIFIED", out["status"])
         self.assertIn("IME_UNVERIFIED is visual QA evidence, not a VERIFY_PASS veto", (ROOT / "tools" / "modops.py").read_text(encoding="utf-8"))
 SPAWN = {"run", "Popen", "check_output", "check_call", "call"}
@@ -371,8 +358,7 @@ PRE_GAME_ONLY = {"modops_bootstrap.py", "modops_build_pipeline.py", "modops_synt
 SUBPROCESS_KWARGS = {"capture_output", "text", "check", "stdout", "stderr", "stdin"}
 def spawn_call(node):
     fn = node.func
-    if isinstance(fn, ast.Attribute) and isinstance(fn.value, ast.Name) and fn.value.id == "subprocess" and fn.attr in SPAWN:
-        return True
+    if isinstance(fn, ast.Attribute) and isinstance(fn.value, ast.Name) and fn.value.id == "subprocess" and fn.attr in SPAWN: return True
     if isinstance(fn, ast.Name) and fn.id in ("runner", "execute"):
         return (bool(node.args) and isinstance(node.args[0], ast.List)) or any(k.arg in SUBPROCESS_KWARGS for k in node.keywords)
     return isinstance(fn, ast.BoolOp) and any(isinstance(v, ast.Attribute) and ast.unparse(v) in {"subprocess." + n for n in SPAWN} for v in fn.values)
@@ -380,8 +366,7 @@ class NoConsoleWindowScan(unittest.TestCase):
     def test_spawn_sites_terminate_tree_and_service_cs(self):
         missing, seen = [], 0
         for path in sorted((ROOT / "tools").glob("modops*.py")):
-            if path.name in PRE_GAME_ONLY:
-                continue
+            if path.name in PRE_GAME_ONLY: continue
             src = path.read_text(encoding="utf-8")
             tree = ast.parse(src)
             owner = {id(inner): fn for fn in ast.walk(tree) if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)) for inner in ast.walk(fn)}
@@ -391,8 +376,7 @@ class NoConsoleWindowScan(unittest.TestCase):
                     if any(k.arg == "cwd" and ast.unparse(k.value) == "ctx.mo2" for k in node.keywords) or any(k.arg == "creationflags" for k in node.keywords):
                         continue
                     fn = owner.get(id(node))
-                    if any(k.arg is None for k in node.keywords) and fn is not None and "creationflags" in ast.get_source_segment(src, fn):
-                        continue
+                    if any(k.arg is None for k in node.keywords) and fn is not None and "creationflags" in ast.get_source_segment(src, fn): continue
                     missing.append(f"{path.name}:{node.lineno}")
         self.assertTrue(seen > 20 and missing == [])
         calls = []
@@ -409,8 +393,7 @@ class NoConsoleWindowScan(unittest.TestCase):
 class ThiefOwnerAndFocusRerun(unittest.TestCase):
     TABLE = {4: (0, "system"), 100: (4, "svchost.exe"), 200: (100, "windowsterminal.exe"), 201: (200, "openconsole.exe"), 202: (201, "python.exe"), 203: (202, "tasklist.exe"), 300: (4, "unrelated.exe")}
     def test_thief_ancestry_and_refocus_events(self):
-        with mock.patch.object(stability, "_process_cmdlines") as lines:
-            info = stability.process_ancestry(200, table=self.TABLE)
+        with mock.patch.object(stability, "_process_cmdlines") as lines: info = stability.process_ancestry(200, table=self.TABLE)
         lines.assert_not_called()
         self.assertEqual((200, 100, "windowsterminal.exe", "svchost.exe", [201, 202, 203], "python.exe", False), (info["pid"], info["ppid"], info["exe"], info["parent_exe"], [c["pid"] for c in info["children"]], info["children"][1]["exe"], "cmdline" in info))
         with mock.patch.object(stability, "_process_table", return_value=self.TABLE), \
@@ -422,8 +405,7 @@ class ThiefOwnerAndFocusRerun(unittest.TestCase):
             me = stability.process_ancestry(os.getpid())
             self.assertTrue(me["pid"] == os.getpid() and isinstance(me["ppid"], int) and me["exe"].endswith(".exe"))
         class Stab(_t20_qa.FakeStability):
-            def process_ancestry(self, pid):
-                return stability.process_ancestry(pid, table=ThiefOwnerAndFocusRerun.TABLE)
+            def process_ancestry(self, pid): return stability.process_ancestry(pid, table=ThiefOwnerAndFocusRerun.TABLE)
         events = []
         self.assertTrue(refocus_mod.make_refocus(1, Stab(thief={"hwnd": 7, "pid": 200, "exe": "windowsterminal.exe", "class": "CASCADIA_HOSTING_WINDOW_CLASS", "title": "Windows PowerShell"}, accept_on=1), events=events, sleep=lambda _: None)())
         owner = events[0]["thief_owner"]
@@ -448,8 +430,7 @@ class ThiefOwnerAndFocusRerun(unittest.TestCase):
         self.assertEqual(("UNVERIFIED", "flames", False), (r3["status"], r3["failed_group"], r3["focus_reruns"][0]["regained"]))
         state, sent = {"front": "game"}, []
         raw = wq.InputSender(7, foreground_pid=lambda: 7 if state["front"] == "game" else 99, foreground_hwnd=lambda: 1 if state["front"] == "game" else 2, main_hwnd=lambda pid: 1, last_input=lambda: 1, send_scan=lambda code, up: sent.append((code, up)), sleep=lambda _: state.update(front="other"))
-        with self.assertRaises(wq.ForegroundLost):
-            raw.key("W", 500)
+        with self.assertRaises(wq.ForegroundLost): raw.key("W", 500)
         self.assertEqual([(wq.SCAN["W"], False), (wq.SCAN["W"], True)], sent)
         self.assertEqual((True, False), (refocus_mod.RefocusSender(object(), lambda: True).regain_focus(), refocus_mod.RefocusSender(object(), None).regain_focus()))
 def verdict(expected, choice, conf):
@@ -509,8 +490,7 @@ class MenuSplit(_t20_qa.UIFlowOffline):
         def judge(path, prompt, choices, expected, **kw):
             if expected in ("screen_ok", "all_zh"):
                 seen.append(path)
-                if path.endswith("mcm_page.png") or "mcm_page" in path and "recheck" not in path:
-                    return verdict(expected, expected, .5)
+                if path.endswith("mcm_page.png") or "mcm_page" in path and "recheck" not in path: return verdict(expected, expected, .5)
             return self.judge(path, prompt, choices, expected)
         row = [c for c in self.run_case(judge=judge)["checks"] if c["name"] == "mcm_page"][-1]
         self.assertTrue(row.get("extra_screenshot"))
@@ -530,8 +510,7 @@ class PexNotifications(unittest.TestCase):
         self.assertEqual({"MCM: Registered ", " new menu(s)."}, set(ski))
         self.assertTrue(all(v.strip() and not any(c.isascii() and c.isalpha() for c in v.replace("MCM", "")) for v in ski.values()), ski)
         self.assertEqual({}, tr.fill_pex_notifications(make_pex([b"PDGAXP Initialised!"]), "OtherScript", self.dic)[1])
-        with self.assertRaises(ValueError):
-            tr.fill_pex_notifications(b"not a pex at all", "PDGAXP_playerscript", self.dic)
+        with self.assertRaises(ValueError): tr.fill_pex_notifications(b"not a pex at all", "PDGAXP_playerscript", self.dic)
         with tempfile.TemporaryDirectory() as d:
             sc = Path(d) / "mods/ModA/Scripts"
             sc.mkdir(parents=True)
@@ -563,8 +542,7 @@ class HudAndZoomChecks(unittest.TestCase):
             del _aq.Sender.wheel
         by_name = {g["name"]: g for g in res["groups"]}
         self.assertEqual(("PASS", [-6, -6, 6, 6], wq.THIRD_PERSON_ZOOM_DETENTS, wq.THIRD_PERSON_ZOOM_DETENTS), (res["status"], wheels, by_name["sheathe_first_person"].get("zoom_restored_detents"), by_name["third_person"].get("zoom_out_detents")))
-        for n in ("third_person", "jump_sprint"):
-            self.assertIn("-recheck", by_name[n]["camera_extra_screenshot"]["path"])
+        for n in ("third_person", "jump_sprint"): self.assertIn("-recheck", by_name[n]["camera_extra_screenshot"]["path"])
 def make_fill(root, files, receipt_files=None):
     out = Path(root) / "ModOps - CHT Fill"
     out.mkdir(parents=True, exist_ok=True)
@@ -592,8 +570,7 @@ class Round10And11Tests(unittest.TestCase):
                     seen["resync_failed"] += 1
                     raise wq.NativeQAError("NATIVE_REPLY_TIMEOUT")
             return real(bridge, cmd, guard=guard, timeout=timeout)
-        with mock.patch.object(_aq.Bridge, "request", request):
-            return _aq.ActionQAOffline("run_actions").run_actions()[0], seen
+        with mock.patch.object(_aq.Bridge, "request", request): return _aq.ActionQAOffline("run_actions").run_actions()[0], seen
     def test_timeout_reruns_and_language_exceptions(self):
         r0, _ = self.run_with(0)
         r1, s1 = self.run_with(1)
@@ -614,21 +591,18 @@ class Round10And11Tests(unittest.TestCase):
         self.assertTrue(all(s in lang for s in ("MCM: Registered <N> new menu(s).", "MOD NAMES", "SkyUI logo")) and "news panel" in menu and "must still be Traditional Chinese" in menu and "news panel" not in dict((k, p) for k, p, _, _ in ui.question_parts("inventory"))["language"])
     def test_fill_receipt_security_junctions_and_inplace_swap(self):
         def inv(out):
-            with self.assertRaisesRegex(modops.ModopsError, "CHT_FILL_RECEIPT_INVALID"):
-                modops.check_cht_fill_receipt(out, "before-launch")
+            with self.assertRaisesRegex(modops.ModopsError, "CHT_FILL_RECEIPT_INVALID"): modops.check_cht_fill_receipt(out, "before-launch")
         good = hashlib.sha256(b"x").hexdigest()
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
             self.assertEqual([], modops.cht_fill_receipt_mismatches(root / "nothing"))
-            with self.assertRaises(modops.ModopsError):
-                modops.check_cht_fill_receipt(root / "ModOps - CHT Fill", "after-game", True)
+            with self.assertRaises(modops.ModopsError): modops.check_cht_fill_receipt(root / "ModOps - CHT Fill", "after-game", True)
             out = make_fill(root, {"Scripts/ski_configmanager.pex": b"translated", "a.txt": b"x"})
             self.assertEqual([], modops.cht_fill_receipt_mismatches(out))
             modops.check_cht_fill_receipt(out, "t")
             modops.check_cht_fill_receipt(out, "after-game", True)
             (out / "Scripts/ski_configmanager.pex").write_bytes(b"original FastLean bytes")
-            with self.assertRaises(modops.ModopsError) as c_rev:
-                modops.check_cht_fill_receipt(out, "after-game")
+            with self.assertRaises(modops.ModopsError) as c_rev: modops.check_cht_fill_receipt(out, "after-game")
             self.assertTrue("CHT_FILL_RECEIPT_MISMATCH[after-game]" in str(c_rev.exception) and "ski_configmanager.pex" in str(c_rev.exception))
             with self.assertRaises(modops.ModopsError):
                 modops.check_cht_fill_receipt(make_fill(root / "m", {"a.txt": b"x"}, {"Scripts/gone.pex": "0" * 64}), "before-launch")
@@ -650,8 +624,7 @@ class Round10And11Tests(unittest.TestCase):
             (o_van / "a.txt").write_bytes(b"tampered")
             real_load = modops.load_json
             with mock.patch.object(modops, "load_json", lambda p, *a, **k: (res := real_load(p, *a, **k), Path(p).unlink())[0]), \
-                 self.assertRaisesRegex(modops.ModopsError, "CHT_FILL_RECEIPT_MISMATCH"):
-                modops.check_cht_fill_receipt(o_van, "after-game")
+                 self.assertRaisesRegex(modops.ModopsError, "CHT_FILL_RECEIPT_MISMATCH"): modops.check_cht_fill_receipt(o_van, "after-game")
             ml = root / "ml"
             ml.mkdir()
             self.assertFalse(modops.cht_fill_enabled(ml))
@@ -660,8 +633,7 @@ class Round10And11Tests(unittest.TestCase):
             with mock.patch.object(Path, "read_text", side_effect=PermissionError("denied")), self.assertRaisesRegex(modops.ModopsError, "CHT_FILL_RECEIPT_INVALID"):
                 modops.cht_fill_enabled(ml)
             (ml / "modlist.txt").write_bytes(b"\xff\xfe\x00bad\x80")
-            with self.assertRaises(modops.ModopsError):
-                modops.cht_fill_enabled(ml)
+            with self.assertRaises(modops.ModopsError): modops.cht_fill_enabled(ml)
             outside, out_j = root / "outside", make_fill(root / "j", {"a.txt": b"x"})
             outside.mkdir()
             (outside / "payload.txt").write_bytes(b"EXTERNAL")

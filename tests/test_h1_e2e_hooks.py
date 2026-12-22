@@ -19,8 +19,7 @@ class TempCase(unittest.TestCase):
         self.root = Path(self._tmp.name)
 def _stack(patches):
     s = contextlib.ExitStack()
-    for p in patches:
-        s.enter_context(p)
+    for p in patches: s.enter_context(p)
     return s
 class E1FinalVerify(TempCase):
     def _verify_patches(self, **ov):
@@ -35,12 +34,10 @@ class E1FinalVerify(TempCase):
             return 0
         def gates(c, fn):
             calls.append("gates")
-            if gate_error:
-                raise modops.ModopsError(gate_error)
+            if gate_error: raise modops.ModopsError(gate_error)
         def deleted(c):
             calls.append("deleted")
-            if deleted_error:
-                raise modops.ModopsError(deleted_error)
+            if deleted_error: raise modops.ModopsError(deleted_error)
         with self._verify_patches( write_profile=mock.patch.object(modops, "write_profile", lambda *a, **k: calls.append("profile")), gates=mock.patch.object(modops, "_post_lod_gates", gates), stage=mock.patch.object(modops, "run_one_game_stage", stage), patch=mock.patch.object(modops, "go_conflict_patch", lambda c, e: calls.append("patch")), lod_chain=mock.patch.object(modops, "run_lod_chain", side_effect=AssertionError("no second LOD")), post_lod=mock.patch.object(modops, "_post_verify_lod", side_effect=AssertionError("no second LOD")), fill=mock.patch.object(modops, "go_cht_fill", lambda c: calls.append("fill")), face=mock.patch.object(modops, "go_face_forward", lambda c, e: calls.append("face")), pagefile=mock.patch.object(modops, "pagefile_report", lambda: {"status": "REPORTED"}), repair=mock.patch.object(modops, "repair_active_masters", lambda c: calls.append("repair")), owner=mock.patch.object(modops, "require_generator_ownership", lambda c: calls.append("owner")), pgate=mock.patch("modops_plugincheck.gate", lambda c, fix=False, **k: calls.append("plugin_gate")), pend=mock.patch("modops_autogen.load_pending_lod", lambda c: [{"mod": "DynDOLOD Output"}]), clear=mock.patch("modops_autogen.clear_pending_lod", lambda c: calls.append("clear")), deleted=mock.patch.object(modops, "go_deleted_records_gate", deleted), seal=mock.patch("modops_fastpath.seal", lambda *a, **k: calls.append("seal")), readback=mock.patch.object(modops, "go_readback_failed", lambda c, o: False)):
             result = modops.finish_after_lod(ctx, SimpleNamespace(), [], outcome, lod, grass, lambda *a, **k: {})
         return result, calls, budgets, ctx
@@ -103,14 +100,12 @@ class E1FinalVerify(TempCase):
                 self.assertTrue(res == 1 and "verify" not in calls and "seal" not in calls)
                 if exp_fail:
                     self.assertEqual(exp_fail, ctx._go_report["post_verify_failure"])
-                    if exp_fail != "GRASS_FAILED":
-                        self.assertEqual("POST_VERIFY_FAILED", ctx._go_report["result"])
+                    if exp_fail != "GRASS_FAILED": self.assertEqual("POST_VERIFY_FAILED", ctx._go_report["result"])
         old = modops.GameLaunchBudget()
         old.launch_attempts = 1
         ctx = make_ctx(self.root)
         ctx._go_launch_budget, ctx._go_report["result"] = old, "VERIFY_PASS"
-        with self._verify_patches():
-            modops.post_lod_final_verify(ctx, SimpleNamespace(), [], lambda *a, **k: {})
+        with self._verify_patches(): modops.post_lod_final_verify(ctx, SimpleNamespace(), [], lambda *a, **k: {})
         self.assertTrue((ctx._go_report["first_verify_launch"]["launch_attempts"], ctx._go_report["first_verify_outcome"]) == (1, "VERIFY_PASS") and old is not ctx._go_launch_budget)
         ctx2, seen = make_ctx(self.root), []
         ctx2._go_report["result"] = "VERIFY_PASS"
@@ -247,15 +242,13 @@ class E5E6aE12Hooks(TempCase):
         with mock.patch("modops_refcount.count_refs", lambda *a: {"status": "FAIL", "spec_count": 9, "total": 10}):
             self.assertEqual("FAIL", modops.go_refcount_report(c12)["status"])
         self.assertTrue((c12.profile_dir / "modops-refcount.json").is_file())
-        with mock.patch("modops_refcount.count_refs", side_effect=ValueError("x")):
-            r12 = modops.go_refcount_report(c12)
+        with mock.patch("modops_refcount.count_refs", side_effect=ValueError("x")): r12 = modops.go_refcount_report(c12)
         self.assertEqual(("FAIL", "ValueError: x", r12), (r12["status"], r12["error"], modops.load_json(c12.profile_dir / "modops-refcount.json")))
 class E13PandoraInPlaceHook(unittest.TestCase):
     def setUp(self):
         from fixture import FakeMO2
         class Host(FakeMO2, unittest.TestCase):
-            def runTest(self):
-                pass
+            def runTest(self): pass
         self.host = Host()
         self.host.setUp()
         self.addCleanup(self.host.doCleanups)
@@ -268,18 +261,14 @@ class E13PandoraInPlaceHook(unittest.TestCase):
         import modops_pandora
         calls = self.calls
         class Orig:
-            def __init__(self, *a):
-                calls.append("orig")
-            def close(self):
-                calls.append("close")
+            def __init__(self, *a): calls.append("orig")
+            def close(self): calls.append("close")
         def run(*a, **k):
             calls.append("run")
-            if run_error:
-                raise run_error
+            if run_error: raise run_error
         def relocate(*a):
             calls.append("relocate")
-            if relocate_error:
-                raise relocate_error
+            if relocate_error: raise relocate_error
             return [{"mod": "M", "path": "p"}]
         with _stack([mock.patch.object(modops_pandora, "ArchiveOriginals", Orig), mock.patch.object(modops_pandora, "find_leaked", lambda *a: calls.append("find") or {"leaked": []}), mock.patch.object(modops_pandora, "recover_leaked", lambda *a, **k: calls.append("recover") or [{"mod": "pre", "path": "q"}]), mock.patch.object(modops_pandora, "snapshot_meshes", lambda *a: calls.append("snapshot") or {}), mock.patch.object(modops_pandora, "relocate_in_place", relocate), mock.patch.object(modops, "run_mo2_generator", run), mock.patch.object(modops, "write_profile")]):
             return modops.generate(self.host.ctx, self.entries)
@@ -294,6 +283,5 @@ class E13PandoraInPlaceHook(unittest.TestCase):
         self.assertRaises(RuntimeError, lambda: self.generate(run_error=RuntimeError("timeout")))
         self.assertEqual(["orig", "find", "recover", "snapshot", "run", "relocate", "close"], self.calls)
         self.setUp()
-        with self.assertRaises(modops.ModopsError) as caught:
-            self.generate(relocate_error=modops_pandora.PandoraInPlaceError("hash"))
+        with self.assertRaises(modops.ModopsError) as caught: self.generate(relocate_error=modops_pandora.PandoraInPlaceError("hash"))
         self.assertTrue("PANDORA_IN_PLACE" in str(caught.exception) and self.calls[-1] == "close")

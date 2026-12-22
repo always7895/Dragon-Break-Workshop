@@ -142,8 +142,7 @@ class E3(unittest.TestCase):
             ShowWindow = staticmethod(lambda h, n: calls.append(("show", h, n)) or True)
             SetForegroundWindow = staticmethod(lambda h: calls.append(("fg", h)) or True)
             SendInput = staticmethod(lambda n, p, sz: sent.append((p._obj.ki.wVk, p._obj.ki.wScan, p._obj.ki.dwFlags)) or 1)
-        with mock.patch.object(ctypes, "WinDLL", return_value=U32), mock.patch.object(ng.time, "sleep"):
-            ng.KeySender(lambda _pid: 777).send(1, "up")
+        with mock.patch.object(ctypes, "WinDLL", return_value=U32), mock.patch.object(ng.time, "sleep"): ng.KeySender(lambda _pid: 777).send(1, "up")
         self.assertEqual(([("iconic", 777), ("show", 777, 9), ("fg", 777)], [(0, 0x48, 0x0009), (0, 0x48, 0x000B)]), (calls, sent))
     def test_saves_cosave_ini_and_close_on_error(self):
         self.owner("owner1.ess")
@@ -228,8 +227,7 @@ class TeardownAndRetryTests(unittest.TestCase):
         case.catalog([])
         case.ctx.profile_dir.mkdir(parents=True, exist_ok=True)
         t = [0.0]
-        def advance(dt):
-            t[0] += dt
+        def advance(dt): t[0] += dt
         seq1 = iter([["ModOrganizer.exe", "usvfs_proxy_x64.exe"], ["usvfs_proxy_x64.exe"], []])
         sleeps1 = []
         with mock.patch.object(modops, "terminate_tree") as kill_fn:
@@ -353,8 +351,7 @@ class TeardownAndRetryTests(unittest.TestCase):
         orig_restore = wq.restore_stale
         def watch_restore(path):
             res = orig_restore(path)
-            if res:
-                events.append(("restore", Path(path).name))
+            if res: events.append(("restore", Path(path).name))
             return res
         def wait_record(mo2_pid=None, mo2_start=None, *, timeout=30.0, **_kw):
             events.append(("drain", mo2_pid, mo2_start))
@@ -363,8 +360,7 @@ class TeardownAndRetryTests(unittest.TestCase):
             c._last_game_launch = {"mo2_pid": 730, "mo2_start": 600, "booted": False, "game_pids": []}
             raise modops.DesktopLeaseError("lease lost")
         with mock.patch.object(modops, "_esl_lookup", lambda _c: (lambda _n: False, {"alternateperspective.esp": (ap, "AP")})), mock.patch("modops_newgame.resolve_ap_refs", return_value={"menu": ["1"], "trigger": ["2"], "start_cells": []}), mock.patch.object(modops, "_wait_mo2_teardown", side_effect=wait_record), mock.patch.object(wq, "restore_stale", side_effect=watch_restore), mock.patch.object(modops, "launch", side_effect=launch_lease_err):
-            with self.assertRaises(modops.DesktopLeaseError):
-                modops.go_ap_cycle(ctx, cycle=lambda _s, *, launch, **_kw: launch(), spec=cat_spec)
+            with self.assertRaises(modops.DesktopLeaseError): modops.go_ap_cycle(ctx, cycle=lambda _s, *, launch, **_kw: launch(), spec=cat_spec)
         self.assertIs(ctx._go_launch_budget, verify_budget)
         self.assertIn(("drain", 730, 600), events)
         self.assertLess(events.index(("drain", 730, 600)), next(i for i, e in enumerate(events) if e[0] == "restore"))
@@ -373,8 +369,7 @@ class TeardownAndRetryTests(unittest.TestCase):
             events.append(("stop", orig))
             return []
         with mock.patch.object(modops, "_esl_lookup", lambda _c: (lambda _n: False, {"alternateperspective.esp": (ap, "AP")})), mock.patch("modops_newgame.resolve_ap_refs", return_value={"menu": ["1"], "trigger": ["2"], "start_cells": []}), mock.patch.object(modops, "_wait_mo2_teardown", side_effect=wait_record), mock.patch.object(st, "stop_owned_skyrim", side_effect=stop_record), mock.patch.object(st, "skyrim_pids", side_effect=ValueError("snapshot fail")), mock.patch.object(wq, "restore_stale", side_effect=watch_restore), mock.patch.object(modops, "launch", side_effect=lambda c, **_kw: setattr(c, "_last_game_launch", {"mo2_pid": 740, "mo2_start": 700, "booted": True, "game_pids": [940]}) or True):
-            with self.assertRaises(ValueError):
-                modops.go_ap_cycle(ctx, cycle=lambda _s, *, launch, **_kw: launch(), spec=cat_spec)
+            with self.assertRaises(ValueError): modops.go_ap_cycle(ctx, cycle=lambda _s, *, launch, **_kw: launch(), spec=cat_spec)
         self.assertIs(ctx._go_launch_budget, verify_budget)
         restore_idx = next(i for i, e in enumerate(events) if e[0] == "restore")
         self.assertTrue(events.index(("stop", set())) < events.index(("drain", 740, 700)) < restore_idx)
@@ -384,8 +379,7 @@ class TeardownAndRetryTests(unittest.TestCase):
             raise modops.DesktopLeaseError("post-launch")
         with mock.patch.object(modops, "_esl_lookup", lambda _c: (lambda _n: False, {"alternateperspective.esp": (ap, "AP")})), mock.patch("modops_newgame.resolve_ap_refs", return_value={"menu": ["1"], "trigger": ["2"], "start_cells": []}), mock.patch.object(modops, "_wait_mo2_teardown", side_effect=wait_record), mock.patch.object(st, "stop_owned_skyrim", side_effect=stop_record), mock.patch.object(st, "skyrim_pids", side_effect=[{941}]), mock.patch.object(st, "_data_loaded", return_value=True), mock.patch.object(wq, "restore_stale", side_effect=watch_restore), mock.patch("modops_ime.GameImeGuard") as ime_cls, mock.patch.object(modops.time, "sleep"), mock.patch.object(modops, "launch", side_effect=lambda c, **_kw: setattr(c, "_last_game_launch", {"mo2_pid": 741, "mo2_start": 701, "booted": True, "game_pids": [941]}) or True):
             ime_cls.return_value.ensure.return_value = {"status": "IME_CLOSED"}
-            with self.assertRaises(modops.DesktopLeaseError):
-                modops.go_ap_cycle(ctx, cycle=post_launch_raise, spec=cat_spec)
+            with self.assertRaises(modops.DesktopLeaseError): modops.go_ap_cycle(ctx, cycle=post_launch_raise, spec=cat_spec)
         self.assertIs(ctx._go_launch_budget, verify_budget)
         restore_idx = next(i for i, e in enumerate(events) if e[0] == "restore")
         self.assertTrue(events.index(("stop", set())) < events.index(("drain", 741, 701)) < restore_idx)
@@ -394,13 +388,11 @@ class TeardownAndRetryTests(unittest.TestCase):
         def flaky_stop(orig):
             stop_attempts[0] += 1
             events.append(("stop", orig, stop_attempts[0]))
-            if stop_attempts[0] == 1:
-                raise ValueError("tasklist hiccup")
+            if stop_attempts[0] == 1: raise ValueError("tasklist hiccup")
             return []
         with mock.patch.object(modops, "_esl_lookup", lambda _c: (lambda _n: False, {"alternateperspective.esp": (ap, "AP")})), mock.patch("modops_newgame.resolve_ap_refs", return_value={"menu": ["1"], "trigger": ["2"], "start_cells": []}), mock.patch.object(modops, "_wait_mo2_teardown", side_effect=wait_record), mock.patch.object(st, "stop_owned_skyrim", side_effect=flaky_stop), mock.patch.object(st, "skyrim_pids", side_effect=[{942}]), mock.patch.object(st, "_data_loaded", return_value=True), mock.patch.object(wq, "restore_stale", side_effect=watch_restore), mock.patch("modops_ime.GameImeGuard") as ime_cls, mock.patch.object(modops.time, "sleep"), mock.patch.object(modops, "launch", side_effect=lambda c, **_kw: setattr(c, "_last_game_launch", {"mo2_pid": 742, "mo2_start": 702, "booted": True, "game_pids": [942]}) or True):
             ime_cls.return_value.ensure.return_value = {"status": "IME_CLOSED"}
-            with self.assertRaises(ValueError):
-                modops.go_ap_cycle(ctx, cycle=lambda _s, *, launch, close, **_kw: close(launch()), spec=cat_spec)
+            with self.assertRaises(ValueError): modops.go_ap_cycle(ctx, cycle=lambda _s, *, launch, close, **_kw: close(launch()), spec=cat_spec)
         self.assertEqual(2, stop_attempts[0])
         self.assertIs(ctx._go_launch_budget, verify_budget)
         restore_idx = next(i for i, e in enumerate(events) if e[0] == "restore")
@@ -429,8 +421,7 @@ class TeardownAndRetryTests(unittest.TestCase):
         def interrupt_wait(mo2_pid=None, mo2_start=None, *, timeout=30.0, **_kw):
             wait_n[0] += 1
             events.append(("drain", mo2_pid, mo2_start, wait_n[0]))
-            if wait_n[0] == 2:
-                raise KeyboardInterrupt()
+            if wait_n[0] == 2: raise KeyboardInterrupt()
             return []
         with mock.patch.object(modops, "_esl_lookup", lambda _c: (lambda _n: False, {"alternateperspective.esp": (ap, "AP")})), mock.patch("modops_newgame.resolve_ap_refs", return_value={"menu": ["1"], "trigger": ["2"], "start_cells": []}), mock.patch.object(modops, "_wait_mo2_teardown", side_effect=interrupt_wait), mock.patch.object(st, "stop_owned_skyrim", side_effect=stop_record), mock.patch.object(st, "skyrim_pids", side_effect=[{944}]), mock.patch.object(st, "_data_loaded", return_value=True), mock.patch.object(wq, "restore_stale", side_effect=watch_restore), mock.patch("modops_ime.GameImeGuard") as ime_cls, mock.patch.object(modops.time, "sleep"), mock.patch.object(modops, "launch", side_effect=lambda c, **_kw: setattr(c, "_last_game_launch", {"mo2_pid": 744, "mo2_start": 704, "booted": True, "game_pids": [944]}) or True):
             ime_cls.return_value.ensure.return_value = {"status": "IME_CLOSED"}
@@ -510,8 +501,7 @@ class TeardownAndRetryTests(unittest.TestCase):
              mock.patch.object(modops.subprocess, "Popen", return_value=play_mo2), \
              mock.patch.object(modops, "terminate_tree") as kill_play, \
              mock.patch.object(modops.time, "monotonic", side_effect=tick_play), \
-             mock.patch.object(modops.time, "sleep"):
-            self.assertFalse(modops.launch(ctx, timeout=100, keep_open=True, play_session=True))
+             mock.patch.object(modops.time, "sleep"): self.assertFalse(modops.launch(ctx, timeout=100, keep_open=True, play_session=True))
         kill_play.assert_not_called()
         play_mo2.kill.assert_not_called()
         owned_mock.stop.assert_not_called()

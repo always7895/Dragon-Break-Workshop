@@ -1,5 +1,4 @@
 """LOD output status and the post-LOD gates (F5)."""
-from __future__ import annotations
 from pathlib import Path
 from modops_shared import active_plugins_list, read_json_or
 from modops_tool_engine import PLUGIN_SUFFIXES

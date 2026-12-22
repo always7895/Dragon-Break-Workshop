@@ -1,9 +1,9 @@
 """W14: safe same-category renewal, hardware-ceiling textures and the same-count update --renew flow."""
 from pathlib import Path
 from unittest import mock
-import contextlib, hashlib, io, re, sys, unittest, zipfile
+import contextlib, hashlib, io, json, re, sys, unittest, zipfile
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from fixture import FakeMO2, ROOT, modops
+from fixture import FakeMO2, ROOT, github_release, modops, put
 import modops_audit as audit, modops_size as size, modops_sort as sort, modops_sources as src
 REAL, OLD, NEW, TEX = ROOT / "config/renewal-slots.json", 1_300_000_000, 4_000_000_000, sort.CATEGORIES[3]
 NEW_SLOTS = set("""weather-overhaul water-overhaul mountain-textures landscape-textures snow-shader grass-overhaul female-skin male-skin perk-overhaul magic-overhaul combat-ai creature-bears creature-wolves city-overhaul town-overhaul music-soundtrack""".split())
@@ -146,3 +146,30 @@ class Renewal(FakeMO2, unittest.TestCase):
         with mock.patch.object(modops, "nexus_query", side_effect=modops.ModopsError("rate limited")), mock.patch.object(modops, "github_latest", side_effect=modops.ModopsError("rate limited")):
             modops.write_json(tp := self.mo2 / "modops/tool-updates.json", {"updates": [{"name": "PGPatcher"}]})
             self.assertEqual((0, ["PGPatcher"]), (self.update(apply=False, renew=True, include_tools=True)[0], [u["name"] for u in modops.load_json(tp)["updates"]]))
+    def test_r4_glued_and_pixel_resolutions_respect_the_host_ceiling(self):
+        for tex, name, ok in (("2K", "4KTextures", False), ("2K", "Rocks4KParallax", False), ("2K", "Rocks 4096", False), ("2K", "14Kills", True), ("2K", "4 Kings", True), ("2K", "Rocks 2K", True), ("4K", "16K Dragon", False)):
+            with self.subTest(tex=tex, name=name): self.assertIs(ok, size.res_fits(tex, "Rocks", name))
+    def test_g8_promotion_keeps_slots_and_puts_masters_before_esps(self):
+        for old, new, want in (("Old.esp", "OLD.esp", "A.esm Old.esp Z.esp"), ("Old.esp", "New.esp", "A.esm Z.esp New.esp"), ("Old.esm", "New.esm", "A.esm New.esm Z.esp"), ("Old.esp", "New.esl", "A.esm New.esl Z.esp"), ("Old.esp", "Z.esp", "A.esm Z.esp")):
+            for fn, pfx in (("plugins.txt", "*"), ("loadorder.txt", "")): put(self.prof / fn, "".join(f"{pfx}{n}\n" for n in ("A.esm", old, "Z.esp")))
+            put(self.prof / "modlist.txt", "+Top\n+Old\n+Base\n")
+            size._promote_profile_files(self.prof, ["Old"], ["New"], [old], [new])
+            read = lambda fn: (self.prof / fn).read_text(encoding="utf-8").split()
+            with self.subTest(old=old, new=new): self.assertEqual((["*" + n for n in want.split()], want.split(), "+Top +New -Old +Base".split()), tuple(map(read, ("plugins.txt", "loadorder.txt", "modlist.txt"))))
+    def test_plugin_masters_decode_utf8_then_cp1252(self):
+        body = b"".join(b"MAST" + (len(r) + 1).to_bytes(2, "little") + r + b"\0" for r in ("\u5929\u969b.esm".encode(), "Caf\u00e9.esm".encode("cp1252"), b"Skyrim.esm"))
+        self.assertEqual(["\u5929\u969b.esm", "Caf\u00e9.esm", "Skyrim.esm"], modops.plugin_masters(put(self.base / "m.esp", b"TES4" + len(body).to_bytes(4, "little") + bytes(16) + body)))
+    def test_audit2_curation_skips_tools_blocked_and_cross_source_duplicates(self):
+        real = src._slots_cfg(REAL)
+        modops.write_json(self.slots, {**real, "slots": [], "tier_expansion_categories": [{"nexus_category": "Alpha", "category": "Core", "quota": 1}]})
+        self.catalog([self.entry("Shared Thing", kind="github", repo="auth/SharedThing"), self.entry("Nexus Owned", modid=77, fileid=770)])
+        names = ["OpenShield", "WireClaw", "MO2Plugin Sorter", "MO2 Plugin Sorter", "OneClickPowerAttack", "One Click Power Attack", "SharedThing", "Good Mod"]
+        pages = iter([[{"modId": 5000 + i, "name": n, "summary": "SE", "version": "1.0"} for i, n in enumerate(names)]])
+        repos = ("auth/OpenShield", "auth/wireclaw", "auth/MO2Plugin-Sorter", "auth/OneClickPowerAttack", "auth/NexusOwned", "auth/GoodRepo")
+        glob = put(self.base / "global.json", json.dumps({"schema": "modops.global-sources.v1", "curated_entries": [{"name": r.split("/")[1], "kind": "github", "repo": r, "category": "Core", "plugins": []} for r in repos]}))
+        rep = src.curate_tier_batch(self.ctx, 2000, target_count=20, max_calls=9, slots_path=self.slots, global_sources_path=glob, github_fn=github_release, author_repos_fn=lambda _a: [],
+                                    query_fn=lambda *_a: {"mods": {"nodes": next(pages, [])}}, files_fn=lambda m: [{"fileId": m, "name": "Main", "version": "1", "category": "MAIN"}], contents_fn=lambda _m, _f: [])
+        self.assertEqual(["Good Mod", "GoodRepo"], sorted(e["name"] for e in rep["entries"]))
+    def test_audit2_light_plugins_need_a_positive_statement(self):
+        for file, summary, light in (("Main ESPFE", "", True), ("Main ESL-flagged", "", True), ("Main", "This mod is ESL flagged.", True), ("Main", "Flagged as ESL", True), ("Main (not ESL)", "", False), ("Main", "not ESL flagged", False), ("Main", "An ESL version is available", False)):
+            with self.subTest(file=file, summary=summary): self.assertIs(light, src._is_light({"name": "Mod", "file_name": file, "summary": summary, "plugins": ["A.esp"]}))

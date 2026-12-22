@@ -1,13 +1,14 @@
 """Offline Windows crash triage from minidumps, event logs, SKSE/Papyrus evidence."""
-import bisect, collections, datetime as dt, json, os, re, struct, subprocess
+from contextlib import suppress
+import bisect, collections, datetime as dt, json, mmap, os, re, struct, subprocess
 from pathlib import Path
-from modops_shared import active_plugins_list, read_json_or, write_json
+from modops_shared import _err, active_plugins_list, read_json_or, write_json
 from modops_tool_engine import NO_WINDOW
 SYSTEM_DLLS = {"skyrimse.exe", "enginefixes.dll", "gameoverlayrenderer64.dll", "gameoverlayrenderer.dll", "steamclient64.dll", "steamclient.dll", "ucrtbase.dll", "kernel32.dll", "kernelbase.dll", "ntdll.dll", "user32.dll", "win32u.dll", "msvcp140.dll", "vcruntime140.dll"}
 MAX_DUMP_BYTES, PROTECTED_PREFIXES = 1 << 33, ("SKSE64", "Address Library for SKSE Plugins", "SSE Engine Fixes")
 class DumpError(ValueError): pass
 def read_minidump(path, *, max_hits=40):
-    blob = Path(path).read_bytes()
+    with Path(path).open("rb") as f: blob = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
     if not 32 <= len(blob) <= MAX_DUMP_BYTES or blob[:4] != b"MDMP": raise DumpError("invalid minidump header")
     _, _, count, directory = struct.unpack_from("<4I", blob)
     if count > 1000 or directory + 12 * count > len(blob): raise DumpError("invalid minidump directory")
@@ -81,10 +82,9 @@ def event_evidence(after, *, runner=subprocess.run):
     if os.name != "nt": return None
     stamp = dt.datetime.fromtimestamp(after).strftime("%Y-%m-%dT%H:%M:%S")
     ps = (f"$t=[datetime]::Parse('{stamp}'); Get-WinEvent -FilterHashtable @{{LogName='Application';StartTime=$t;" "ProviderName=@('Application Error','Windows Error Reporting')} -ErrorAction SilentlyContinue | " "Where-Object {$_.Message -match 'SkyrimSE[.]exe'} | Select-Object -First 1 TimeCreated,Id,ProviderName,Message | ConvertTo-Json -Compress -Depth 3")
-    try:
+    with suppress(OSError, TypeError, ValueError, subprocess.SubprocessError):
         out = runner(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", ps], capture_output=True, text=True, timeout=20, creationflags=NO_WINDOW)
         if out.returncode == 0 and out.stdout.strip(): return json.loads(out.stdout)
-    except (OSError, TypeError, ValueError, subprocess.SubprocessError): pass
     return None
 def _safe_lines(path, n):
     try: return [repr(line) for line in Path(path).read_bytes().splitlines()[-n:]]
@@ -108,7 +108,7 @@ def vmad_script_names(p):  # scripts a VMAD attaches (quest scripts missing from
         nonlocal pos
         if (pos := pos + (k := struct.calcsize(f) if n is None else n)) > len(p): raise ValueError("truncated VMAD")
         return p[pos - k:pos] if n is not None else struct.unpack_from(f, p, pos - k)[0]
-    try:
+    with suppress(ValueError, struct.error):
         ver, _fmt, count = num("<h"), num("<h"), num("<H")
         for _ in range(count if ver >= 4 else 0):  # VMAD v4+ (every SE plugin) adds a status byte after each name
             names.append(num("", num("<H")).decode("latin-1"))
@@ -117,7 +117,6 @@ def vmad_script_names(p):  # scripts a VMAD attaches (quest scripts missing from
                 if (kind := num("<Bx")) in (2, 12): [num("", num("<H")) for _ in range(num("<I") if kind == 12 else 1)]
                 elif kind in fix or kind in arr: num("", fix[kind] if kind in fix else arr[kind] * num("<I"))
                 else: return names
-    except (ValueError, struct.error): pass
     return names
 def _arbitrate(triage, cands, decision_fn):  # fail-safe: below 0.75 confidence or on any error the culprit stays unknown
     try:
@@ -155,7 +154,7 @@ def collect(ctx, launched_at, *, dump_root=None, runner=subprocess.run, gate_rep
     out = {"schema": "modops.triage.v1", "after": launched_at, "dump": None, "event": None, "papyrus_tail": [], "skse_logs": [], "probable_mod": "unknown", "stack_hits": [], "ignored_modules": []}
     if (dump := (dump_finder or newest_dump)(launched_at, root=dump_root)):
         try: out.update((dump_reader or read_minidump)(dump), dump=str(dump))
-        except (DumpError, OSError, struct.error) as exc: out["dump_error"] = f"{type(exc).__name__}: {exc}"
+        except (ValueError, OSError, struct.error, MemoryError) as exc: out["dump_error"] = _err(exc)
     out["event"] = (event_reader or event_evidence)(launched_at, runner=runner)
     out["papyrus_tail"] = (papyrus_reader or _safe_lines)(Path(ctx.ini) / "Logs" / "Script" / "Papyrus.0.log", 5)
     out["skse_logs"] = (skse_reader or _skse_logs)(ctx, launched_at)

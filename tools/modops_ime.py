@@ -1,6 +1,6 @@
 """Best-effort Skyrim window-local IME close (Windows IMM32, stdlib only)."""
 import ctypes, os
-from modops_shared import _wapi
+from modops_shared import _err, _wapi
 class WinImeApi:
     def __init__(self):
         if os.name != "nt": raise OSError("WINDOWS_ONLY")
@@ -63,7 +63,7 @@ def close_window_ime(pid, hwnd, *, backend=None, main_hwnd=None):
             return res
         res["after"] = bool(after)
         res.update(status="IME_CLOSED", error=None) if after == 0 else res.update(error="IME_READBACK_STILL_OPEN")
-    except (OSError, RuntimeError, ValueError, AttributeError, TypeError, TimeoutError) as exc: res["error"] = f"{type(exc).__name__}: {exc}"
+    except (OSError, RuntimeError, ValueError, AttributeError, TypeError, TimeoutError) as exc: res["error"] = _err(exc)
     return res
 class GameImeGuard:
     MAX_ATTEMPTS = 3

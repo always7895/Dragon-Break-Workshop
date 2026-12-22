@@ -4,7 +4,7 @@ import os, re, shutil, subprocess, time, xml.etree.ElementTree as ET
 from pathlib import Path
 from modops_gui_run import COMPLETION_DIALOGS, AutogenError, Hooks, guard, install_output, read_state, run_gui_tool, sha256_text, write_state
 from modops_lod import _matches, _os_or, _plugins as _plugin_files, _read_json
-from modops_shared import atomic_replace_bytes, hash_file, read_json_or, sha256_bytes
+from modops_shared import _err, _unverified, atomic_replace_bytes, hash_file, read_json_or, sha256_bytes
 import modops_toolpins as toolpins
 from modops_tool_engine import PLUGIN_SUFFIXES, load_tool_registry, manifest, modops as _modops
 REJECTED_STATES, CRLF, LOD_TOOL_ORDER = ("ROLLED_BACK", "REJECTED"), "\r\n", ("texgen", "xlodgen", "dyndolod")
@@ -407,7 +407,7 @@ def rollback_lod_chain(ctx, restore, installed_snapshots):
             if snap: restore(Path(snap))
             done.append(mod)
         except Exception as exc:  # noqa: BLE001
-            error = error or f"{type(exc).__name__}: {exc}"
+            error = error or _err(exc)
             print(f"[autogen] WARNING: LOD rollback of {mod} failed: {exc}")
     if (rows := getattr(ctx, "_autogen_fresh", None)) is not None: rows[:] = [r for r in rows if str(r.get("mod", "")).casefold() not in {m.casefold() for m in done}]
     return {"rolled_back": done[::-1], **({"rollback_error": error} if error else {})}
@@ -603,14 +603,14 @@ def run_himbo(ctx, body, himbo, *, run_bodyslide, runner=None):
     chosen = {k: picked[k] for k in ("preset", "groups")}
     cfg = {**body, **chosen, "source_mods": picked["source_mods"], "merge_missing": True, "receipt": himbo.get("receipt", ".modops-bodyslide-additions-himbo.json")}
     try: res = run_bodyslide(ctx, cfg, execute=True, publish=True, runner=runner)
-    except ValueError as exc: return {"status": "UNVERIFIED", "reason": str(exc)}
+    except ValueError as exc: return _unverified(str(exc))
     return {**res, **chosen, "source": picked["source"]}
 def grass_after_verify(ctx, scale, hooks: Hooks, *, grass_precache, fingerprint):
     if not scale.get("grass_precache", False): return {"status": "DISABLED"}
     state = read_state(state_path := ctx.profile_dir / "modops-grass-auto.json")
     try: cur = grass_precache(ctx, execute=False).get("status")
     except Exception as exc:  # noqa: BLE001
-        msg = f"{type(exc).__name__}: {exc}"
+        msg = _err(exc)
         return {"status": "SKIPPED", "reason": msg, "error": msg}
     if cur in GRASS_READY: return {"status": "CURRENT", "cache": cur}
     if cur not in ("NEEDS_PRECACHE", "NEEDS_CONSUMER_CONFIG"): return {"status": "SKIPPED", "reason": str(cur)}
@@ -621,6 +621,6 @@ def grass_after_verify(ctx, scale, hooks: Hooks, *, grass_precache, fingerprint)
         guard(hooks, "grass precache", idle_wait_seconds=int(scale.get("grass_idle_wait_seconds", 1800)))
         res.update(status="DONE", cache=grass_precache(ctx, execute=True, timeout_seconds=budget).get("status"))
     except Exception as exc:  # noqa: BLE001
-        res.update(status="FAILED", error=f"{type(exc).__name__}: {exc}")
+        res.update(status="FAILED", error=_err(exc))
     write_state(state_path, res)
     return res

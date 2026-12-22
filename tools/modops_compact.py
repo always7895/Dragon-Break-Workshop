@@ -3,12 +3,8 @@ import os, struct
 from pathlib import Path
 from modops_shared import atomic_replace_bytes, read_json_or, sha256_bytes as digest, write_json
 from modops_stability import eligibility, scan_formids
-from modops_vfs_engine import (COMPRESSED, FORMS_IN_GROUP_LABEL, LAYOUTS,
-    MAX_RECORD, MEDIA as MEDIA_SUFFIXES, PLUGIN_EXTS, SUPPORTED_RECORDS,
-    TEXT_SUFFIXES, CompactSkip, _subrecords, all_dependents, allocation,
-    archive_receipt, archive_reference, hedr_version, logical_structure,
-    ordered_mods, prefer_pluginless_variant, read_tes4, restore_compacted,
-    transform, validate_rewrite, verify_no_high_own_formids)
+from modops_vfs_engine import (MAX_RECORD, PLUGIN_EXTS, CompactSkip, all_dependents, allocation, archive_receipt, archive_reference, hedr_version, ordered_mods,
+    prefer_pluginless_variant, restore_compacted, transform, validate_rewrite, verify_no_high_own_formids)
 PLUGIN_SUFFIXES = set(PLUGIN_EXTS)
 def external_blocker(ctx, path, provider, active_mods=None):
     target = path.name.casefold()
@@ -92,6 +88,7 @@ def compact_one(ctx, name, *, provider, dependents=(), allow=True, verifier=vali
     if path.suffix.lower() != ".esp" or not path.is_file() or path.is_symlink(): return {"plugin": name, "mod": provider, "status": "SKIPPED", "reason": "NOT_REGULAR_ESP"}
     rdir = path.parent / ".modops-compact"
     orig_file, receipt, before_hash = rdir / (name + ".orig"), rdir / (name + ".json"), digest(data := path.read_bytes())
+    if not receipt.exists() and orig_file.is_file() and digest(orig_file.read_bytes()) == before_hash: orig_file.unlink()  # killed before the receipt
     if receipt.exists() or orig_file.exists():
         if isinstance(prev := read_json_or(receipt, {}, encoding="utf-8"), dict) and orig_file.is_file():
             orig_hash = digest(orig_file.read_bytes())
@@ -105,16 +102,13 @@ def compact_one(ctx, name, *, provider, dependents=(), allow=True, verifier=vali
     except (CompactSkip, OSError, ValueError, struct.error) as exc: return {"plugin": name, "mod": provider, "status": "SKIPPED", "reason": exc.reason if isinstance(exc, CompactSkip) else "VERIFY_FAILED", "detail": str(exc)}
     rdir.mkdir(exist_ok=True)
     rec = {"schema": "modops.compact.v1", "plugin": name, "provider": provider, "source_sha256": before_hash, "target_sha256": digest(candidate), "formids": {f"{k:08X}": f"{v:08X}" for k, v in mapping.items()}, "counts": stats}
-    if (temp := path.with_name(path.name + ".modops-compact-tmp")).exists(): return {"plugin": name, "mod": provider, "status": "SKIPPED", "reason": "TEMP_FILE_EXISTS"}
-    installed = False
+    temp = path.with_name(".modops-compact-" + path.name + ".tmp")  # blocker scans skip .modops-*, so a killed run can retry
     try:
         temp.write_bytes(candidate)
-        atomic_replace_bytes(orig_file, data, make_parents=True)
-        os.replace(temp, path)
-        installed = True
+        atomic_replace_bytes(orig_file, data, make_parents=True, durable=True)
         write_json(receipt, rec, indent=2, sort_keys=False)
+        os.replace(temp, path)  # last: a killed run stays restorable
     except BaseException:
-        if installed: atomic_replace_bytes(path, data, make_parents=False)
         orig_file.unlink(missing_ok=True)
         receipt.unlink(missing_ok=True)
         raise

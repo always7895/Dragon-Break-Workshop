@@ -415,7 +415,7 @@ class BasaltResumeTests(unittest.TestCase):
         self.assertEqual({"ok": True, "started": True}, self.h.resume_llm_servers(env={}, starter=starter, force=True))
         self.assertEqual([1, 1], calls)
         self.stop('"basalt.exe","5"\r\n')
-        with mock.patch.object(models, "ensure_executor_server", return_value={"ok": True}) as ensure:
+        with mock.patch.object(self.h, "_tasklist_csv", return_value=""), mock.patch.object(models, "ensure_executor_server", return_value={"ok": True}) as ensure:
             self.assertEqual({"ok": True}, self.h.resume_llm_servers(env={}))
         self.assertEqual((("basalt",), {"env": {}}), (ensure.call_args.args, ensure.call_args.kwargs))
 

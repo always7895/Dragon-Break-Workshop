@@ -1,5 +1,4 @@
 """Offline, read-only owner click inventory for the 1000-tier acquisition plan."""
-from __future__ import annotations
 import collections, csv, html, json, re
 from pathlib import Path
 from types import SimpleNamespace

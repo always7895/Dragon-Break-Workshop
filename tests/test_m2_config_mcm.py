@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
+import modops
 import modops_classic_mcm as mcm
 import modops_fastpath as fp
 
@@ -88,7 +89,6 @@ class EspfeTests(Fixture):
 
 class GoClassicMcmTests(unittest.TestCase):
     def test_go_compiles_morehud_glob_once_and_retires_it_with_its_master(self):
-        import modops
         with tempfile.TemporaryDirectory(prefix="dbw-q2go-") as tmp:
             mo2 = Path(tmp)
             (src := mo2 / "mods" / "moreHUD").mkdir(parents=True)
@@ -107,6 +107,12 @@ class GoClassicMcmTests(unittest.TestCase):
             (prof / "plugins.txt").write_text("*AHZmoreHUD.esp\n", encoding="utf-8")
             src.joinpath("AHZmoreHUD.esp").write_bytes(master_plugin([(0x22ED, "WrongEdid", "s", 1.0)], ["Skyrim.esm"]))
             self.assertEqual(({"status": "OFF", "globals": 0}, False, True), (modops.go_classic_mcm(ctx), esp.exists(), esp.parent.is_dir()))
+    def test_off_creates_the_empty_mod_folder_only_for_a_catalogued_row(self):
+        with tempfile.TemporaryDirectory(prefix="dbw-q2off-") as tmp:
+            ctx = SimpleNamespace(mo2=Path(tmp), profile_dir=Path(tmp), game=None, dry=False, catalogue=Path(tmp) / "catalogue.json")
+            for name, made in (("Other Mod", False), (mcm.CLASSIC_MOD_NAME, True)):
+                modops.write_json(ctx.catalogue, {"mods": [{"name": name}]})
+                self.assertEqual(("OFF", made), (modops.go_classic_mcm(ctx)["status"], (ctx.mo2 / "mods" / mcm.CLASSIC_MOD_NAME).is_dir()))
 
 def tags(data):
     """Top-level record and GRUP tags, then the records inside each GRUP, in file order."""

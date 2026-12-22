@@ -1,5 +1,4 @@
 """Provision the qualified Synthesis CLI from pinned source and dependencies."""
-from __future__ import annotations
 import contextlib, ctypes, errno, json, os, re, shutil, subprocess, sys, urllib.request
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from xml.sax.saxutils import quoteattr

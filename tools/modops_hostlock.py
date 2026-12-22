@@ -18,13 +18,19 @@ def basalt_resume_path() -> Path: return lock_path().with_name("resume-basalt.js
 def skyrim_live() -> bool:  # an unreadable process list counts as live: never risk Skyrim's VRAM
     try: return bool(__import__("modops_stability").skyrim_pids())
     except Exception: return True
-def resume_llm_servers(*, force=False, starter=None, env=None, max_age_s=6 * 3600) -> dict:
+def resume_llm_servers(*, force=False, starter=None, env=None, max_age_s=6 * 3600, timeout=None) -> dict:
     e, marker = os.environ if env is None else env, basalt_resume_path()
     if e.get("MODOPS_NO_MODEL_CONFIG") == "1" or e.get("MODOPS_AUTO_RESUME_BASALT") == "0" or skyrim_live(): return {"ok": False, "reason": "RESUME_GATED"}
-    rec = read_json_or(marker)
-    marker.unlink(missing_ok=True)  # consumed once, fresh or stale, so a missing launcher never loops
-    if not force and (not isinstance(rec, dict) or time.time() - float(rec.get("stopped_at") or 0) > max_age_s): return {"ok": False, "reason": "NO_MARKER"}
-    return (starter or (lambda: __import__("modops_models").ensure_executor_server("basalt", env=e)))()
+    rec, now = read_json_or(marker), time.time()
+    at = rec.get("stopped_at") if isinstance(rec, dict) else None
+    if not force and not (type(at) in (int, float) and now - max_age_s <= at <= now + 5):  # bool, NaN, infinity, stale and future all fail
+        marker.unlink(missing_ok=True)
+        return {"ok": False, "reason": "NO_MARKER"}
+    opts = {k: v for k, v in (("env", env), ("timeout", timeout)) if v is not None}
+    if starter is None and _basalt_pids(_tasklist_csv()): opts["spawner"] = lambda argv: None  # already loading: wait for health, never start a second one
+    result = (starter or (lambda: __import__("modops_models").ensure_executor_server("basalt", **opts)))()
+    if result.get("ok") or result.get("reason") == "LAUNCHER_NOT_FOUND": marker.unlink(missing_ok=True)  # any other failure retries on the next release
+    return result
 def _try_create(path: Path, purpose: str, token: str) -> bool:
     path.parent.mkdir(parents=True, exist_ok=True)
     try: fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
@@ -73,8 +79,11 @@ def held(purpose: str, timeout: float = 600, poll: float = 2.0):
     finally:
         if (read_json_or(path) or {}).get("token") == token: path.unlink(missing_ok=True)
         if "unittest" not in sys.modules and basalt_resume_path().is_file():
-            with suppress(Exception): resume_llm_servers(starter=lambda: __import__("modops_models").ensure_executor_server("basalt", timeout=0))
+            try: result = resume_llm_servers(timeout=45)
+            except Exception as exc: result = {"ok": False, "reason": f"{type(exc).__name__}: {exc}"}
+            if not result.get("ok") and result.get("reason") != "RESUME_GATED": print(f"[hostlock] Basalt not resumed: {result.get('reason')}", file=sys.stderr, flush=True)
 def llm_pids_from_tasklist(text: str) -> list[int]: return [int(r[1]) for r in csv.reader(io.StringIO(text)) if len(r) >= 2 and r[0].rsplit(".", 1)[0].casefold() in LLM_NAMES and r[1].isdigit()]
+def _basalt_pids(text: str) -> list[int]: return [int(r[1]) for r in csv.reader(io.StringIO(text)) if len(r) >= 2 and r[0].casefold() in ("basalt", "basalt.exe") and r[1].isdigit()]
 def _tasklist_csv() -> str:
     if os.name == "nt":
         try:
@@ -98,7 +107,7 @@ def stop_llm_servers() -> list[int]:
         remaining = llm_pids_from_tasklist(_tasklist_csv())
     else: remaining = pids
     for pid in (p for p in remaining if p not in keep): terminate_tree(pid, timeout=30)
-    if (basalt := [int(r[1]) for r in csv.reader(io.StringIO(listing)) if len(r) >= 2 and r[0].rsplit(".", 1)[0].casefold() == "basalt" and r[1].isdigit() and int(r[1]) not in keep]): write_json(basalt_resume_path(), {"stopped_at": time.time(), "pids": basalt})  # none stopped: keep a pending marker
+    if (basalt := [p for p in _basalt_pids(listing) if p not in keep]): write_json(basalt_resume_path(), {"stopped_at": time.time(), "pids": basalt})  # none stopped: keep a pending marker
     return [p for p in pids if p not in keep]
 class _MemoryStatus(ctypes.Structure):
     _fields_ = [("length", wintypes.DWORD), ("load", wintypes.DWORD), ("total_phys", ctypes.c_uint64), ("avail_phys", ctypes.c_uint64), ("total_page", ctypes.c_uint64), ("avail_page", ctypes.c_uint64), ("total_virtual", ctypes.c_uint64), ("avail_virtual", ctypes.c_uint64), ("avail_extended", ctypes.c_uint64)]

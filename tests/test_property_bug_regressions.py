@@ -3,7 +3,7 @@
 Set MODOPS_PROPERTY_SEED to replay a run; each failing subTest prints its seed and iteration.
 """
 from __future__ import annotations
-import ast, contextlib, html, inspect, io, itertools, json, os, random, re, shutil, string, struct, sys, tempfile, time, unittest, zipfile
+import ast, contextlib, html, inspect, io, itertools, json, os, random, re, shutil, string, struct, subprocess, sys, tempfile, time, unittest, zipfile
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -16,6 +16,7 @@ import modops_owner_click as oc, modops_pandora as pd, modops_refocus as rf, mod
 import modops_stability as st, modops_vfs_engine as vfs, modops_worldqa as wq, modops_autodebug as ad, modops_c1 as c1, modops_translate as tr
 import modops_combat_qa as cq, modops_sort as sort, modops_add as add, modops_lstring as ls, test_smoke_tune as _tune
 import modops_build_pipeline as bp, modops_done as done_mod, modops_hardware as hwm, modops_mcm as mcm, test_m5b_optimize_and_doctor as _os, test_t32_pex_notifications as _pex
+import modops_requirements as rq, test_s1h_idempotence as _idem
 
 SEED = int(os.environ.get("MODOPS_PROPERTY_SEED", "20261214"))
 def rng(tag): return random.Random(f"{SEED}:{tag}")
@@ -1661,6 +1662,12 @@ class W15HardwareTuning(FakeMO2, unittest.TestCase):
         self.tune()
         self.assertEqual(("2-0-6-0", 3), ((cs := modops.load_json(seed))["Version"], cs["Upscaling"]["upscaleMethod"]))
         self.assertEqual([], st.readback(self.ctx, hardware=self.HW)["differences"])
+    def test_cs_seed_needs_the_dll_and_never_replaces_an_owner_file(self):
+        seed = self.mo2 / "mods" / mcm.MOD_NAME / "SKSE/Plugins/CommunityShaders/SettingsUser.json"
+        self.tune(), self.assertFalse(seed.exists())  # no CommunityShaders.dll
+        put(self.dlls / "CommunityShaders.dll"), put(own := self.dlls / "CommunityShaders/SettingsUser.json", '{"Version": "2-0-6-0", "Upscaling": {}, "Mine": 7}')
+        self.tune(), self.assertEqual((False, 7), (seed.exists(), modops.load_json(own)["Mine"]))
+        own.unlink(), self.tune(), self.assertEqual("2-0-6-0", modops.load_json(seed)["Version"])
     def test_gpu_tokens_battery_and_compile_threads(self):
         r, keys = rng("W15G"), ("AutoHDREnable", "SwapEffectUpgradeEnable", "AppStatus")
         for i in range(80):
@@ -1725,5 +1732,42 @@ class W15BodySlideColdInstall(FakeBodySlide, unittest.TestCase):
             with self.subTest(seed=SEED, i=i, extra=extra):
                 self.assertEqual((sorted({"CBBE", "CBBE Bodies"} | {g for _n, g in used} - {"HIMBO Set"}), sorted([*self.GROUPS, *(n for n, _g in used)])), (got["groups"], sorted(got["source_mods"])))
                 self.assertEqual(["Only"], bp._cold_config(self.ctx, {**self.config, "cold_install_groups": ["Only"]})["groups"])
+class V141Audit3PairedProofs(FakeMO2, unittest.TestCase):
+    @unittest.skipUnless(os.name == "nt", "Win32 process API")
+    def test_real_terminate_stops_only_the_owned_pid(self):
+        target, sibling = procs = [subprocess.Popen([sys.executable, "-B", "-c", "import time; time.sleep(60)"], creationflags=subprocess.CREATE_NO_WINDOW) for _ in range(2)]
+        try:
+            self.assertEqual((True, 1, None), (st._win_terminate_pid(target.pid), target.wait(5), sibling.poll()))
+            self.assertEqual([False, False], [st._win_terminate_pid(pid) for pid in (0, 99999999)])
+            with mock.patch.object(st, "skyrim_pids", side_effect=lambda **_k: {sibling.pid} if sibling.poll() is None else set()), mock.patch.object(st, "terminate_tree", return_value=SimpleNamespace(returncode=1)):
+                self.assertEqual(([], None), (st.stop_owned_skyrim({sibling.pid}), sibling.poll()))  # it ran before the automation: never ours
+                self.assertEqual(([sibling.pid], 1), (st.stop_owned_skyrim(set()), sibling.wait(5)))
+        finally:
+            for p in procs: p.kill(), p.wait(5)
+    def test_script_run_shares_one_modops_error(self):
+        code = """import modops, sys; print("SHARED", modops.ModopsError is ModopsError)\ndel sys.modules["modops"]; import modops as copy; print("COPY", copy.ModopsError is ModopsError)\n"""
+        res = subprocess.run([sys.executable, "-B", "-i", str(ROOT / "tools/modops.py"), "--help"], input=code, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)  # -i keeps the real __main__ after --help exits
+        self.assertEqual(["SHARED True", "COPY False"], re.findall(r"(?:SHARED|COPY) \w+", res.stdout), res.stderr[-400:])
+    def test_unknown_fileid_prefers_the_enabled_mod_of_the_same_modid(self):
+        reg = {"mods": [{"folder": "B", "modid": 1, "fileid": 3, "enabled": False}, {"folder": "A", "modid": 1, "fileid": 2, "enabled": True}]}
+        got = [(rq.match_installed_mod(reg, modid=m, fileid=f) or {}).get("folder") for m, f in ((1, 99), (1, 3), (11, 3))]
+        self.assertEqual(["A", "B", None], got)
+    def test_data_folders_and_elevated_script_path(self):
+        self.assertEqual((False, True), ("skypatcher" in modops.DATA_FOLDERS, "dyndolod" in modops.DATA_FOLDERS))
+        self.assertEqual((ROOT / "tools" / "bootstrap-elevated.ps1", True), (el.PS1, el.PS1.is_file()))
+    def test_official_masters_are_cleaned_when_conflicts_are_skipped(self):
+        for extra, want in (({}, "clean"), ({"dirty_plugins": ["X.esp"]}, "conflicts")):
+            go = _idem.GoIdempotenceTests("go")
+            go.setUp(), self.addCleanup(go.doCleanups), self.addCleanup(go.tearDown)
+            modops.write_json(go.ctx.catalogue, {**modops.load_json(go.ctx.catalogue), **extra})
+            with self.subTest(want=want), mock.patch.object(modops, "clean_official_masters", side_effect=RuntimeError("clean")), mock.patch.object(modops, "run_conflicts", side_effect=RuntimeError("conflicts")), self.assertRaisesRegex(RuntimeError, f"^{want}$"): go.go()
+    def test_e3_close_retries_only_while_skyrim_survives(self):
+        self.profile_files(modlist="", plugins="")
+        for blockers, tries in (([["skyrimse.exe"], []], 2), ([["modorganizer.exe"]], 1), ([[]], 1)):
+            self.ctx._go_report, self.ctx._go_launch_budget, self.ctx.force_e3 = {"mode": "VERIFY"}, modops.GameLaunchBudget(), True
+            with self.subTest(blockers=blockers), mock.patch.object(modops, "_esl_lookup", return_value=(lambda _n: False, {"alternateperspective.esp": (self.base / "ap.esp", "AP")})), mock.patch("modops_newgame.resolve_ap_refs", return_value={}), \
+                    mock.patch.object(modops, "_wait_mo2_teardown", side_effect=blockers) as wait, mock.patch.object(st, "stop_owned_skyrim") as stop, contextlib.redirect_stdout(io.StringIO()):
+                modops.go_ap_cycle(self.ctx, cycle=lambda _s, *, close, **_k: close(5) or {"status": "PASS"}, spec={"enabled": True})
+                self.assertEqual((tries, tries), (stop.call_count, wait.call_count))
 if __name__ == "__main__":
     unittest.main()

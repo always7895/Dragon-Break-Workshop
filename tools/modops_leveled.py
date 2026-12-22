@@ -1,7 +1,7 @@
 """Leveled-list merge: a Bashed Patch style "ModOps - Leveled List Merge.esp"."""
 import hashlib, json, struct, zlib
 from pathlib import Path
-from modops_conflicts import (COMPRESSED, PluginError, decompress_record, iter_records, iter_subrecords, pack_grup, pack_record, pack_subrecord, read_tes4, resolve_formid, stat_sha256)
+from modops_conflicts import PluginError, iter_records, iter_subrecords, pack_grup, pack_record, pack_subrecord, read_tes4, resolve_formid, stat_sha256
 from modops_decision_engine import compact_masters, read_record, tes4_bytes as _tes4_bytes
 TYPES = (b"LVLI", b"LVLN", b"LVSP")
 MOD_NAME, OUTPUT_NAME, RECEIPT_NAME, RECEIPT_SCHEMA = "ModOps - Leveled List Merge", "ModOps - Leveled List Merge.esp", ".modops-generate.json", "modops.leveled-merge-receipt.v1"

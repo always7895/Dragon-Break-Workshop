@@ -337,8 +337,7 @@ class T20CameraAndBudget(unittest.TestCase):
         self.assertTrue(5 <= wq.WALK_SECONDS <= 10 and 5 <= wq.IDLE_SECONDS <= 10)
         self.assertTrue(0 < wq.WORLD_SETTLE <= 10 and wq.ACTION_QA_BUDGET_S <= 300 and wq.SPRINT_OBSERVE_S >= 5)
         for reason in ("NEW_CRASH_LOG", "DLL_DIALOG"): self.assertIn(reason, wq.CRASH_REASONS)
-        for cmd in ("bow", "healing", "book", "open_book"):
-            self.assertIn(cmd, wq.NativeQAControl.COMMANDS)
+        for cmd in ("bow", "healing", "book", "open_book"): self.assertIn(cmd, wq.NativeQAControl.COMMANDS)
         for bad in ("console", "arbitrary_form"): self.assertNotIn(bad, wq.NativeQAControl.COMMANDS)
         from inspect import getsource; src = getsource(wq._run)
         marker = src[src.index("initial_menu_frame, menu_settled = None, False"):]
@@ -699,8 +698,7 @@ class Round4Tests(unittest.TestCase):
         budget.observe([70296])
         st.skyrim_process_details = lambda pids: [{"ProcessId": p, "ParentProcessId": 4} for p in sorted(pids)]
         try:
-            with self.assertRaises(modops.ModopsError) as ctx:
-                budget.observe([6192])
+            with self.assertRaises(modops.ModopsError) as ctx: budget.observe([6192])
         finally: st.skyrim_process_details = real
         self.assertTrue("multiple Skyrim PIDs [6192, 70296]" in str(ctx.exception) and "ParentProcessId" in str(ctx.exception))
         rows = st.skyrim_process_details({6192, 7}, runner=lambda c, **kw: Done(json.dumps({"ProcessId": 6192, "ParentProcessId": 11, "ExecutablePath": "x/SkyrimSE.exe", "CommandLine": "y"})), windows=True)

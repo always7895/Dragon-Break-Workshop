@@ -1,11 +1,10 @@
 """Compatibility patch report from the pinned LOOT masterlist (T12c-1)."""
-from __future__ import annotations
 import re, struct, zlib
 from pathlib import Path
 import modops_bashtags as B
 from modops_bashtags import UNKNOWN
 from modops_conflicts import is_master_plugin, read_tes4
-from modops_shared import read_json_or, sha256_bytes, write_json
+from modops_shared import _unverified, read_json_or, sha256_bytes, write_json
 SCHEMA, REPORT_NAME, NEXUS_MOD_URL = 1, "modops-compat-patches.json", "https://www.nexusmods.com/skyrimspecialedition/mods/{}"
 _OBSOLETE = re.compile(r"^\s*(obsolete|delete\b|remove\b)|no longer (needed|required|necessary)|already included|is (now )?obsolete|can (now )?be (deleted|removed)|not (needed|required) (any ?more|with)", re.I)
 _INCOMPATIBLE, _PATCHISH, _SKIP_TEXT, _EXE_SUFFIX = re.compile(r"incompatib", re.I), re.compile(r"patch|compatib", re.I), ("It is recommended that you read",), (".exe", ".dll")
@@ -302,7 +301,7 @@ def go_stage(ctx, entries, *, report_fn=None, resolve=None, screen=None, apply_f
     clock, catalogue = clock or time.time, (modops.load_json(ctx.catalogue) if getattr(ctx, "catalogue", None) else {})
     if isinstance(scale := catalogue.get("scale", {}) if isinstance(catalogue, dict) else {}, dict) and scale.get("compat_patches") is False: return {"status": "DISABLED"}
     report = (report_fn or compat_patch_report)(ctx)
-    if report.get("status") == "NO_MASTERLIST" or "candidates" not in report: return {"status": "UNVERIFIED", "reason": "pinned masterlist not available"}
+    if report.get("status") == "NO_MASTERLIST" or "candidates" not in report: return _unverified("pinned masterlist not available")
     selected = {str(e.get("name", "")).casefold() for e in entries or ()}
     try: size = selected_size(ctx, catalogue) if catalogue else None
     except Exception: size = None

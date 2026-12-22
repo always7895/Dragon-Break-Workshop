@@ -5,16 +5,12 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 from modops_worldqa_startup import await_action_startup_quiet
 class _Clock:
-    def __init__(self):
-        self.t = 0.0
-    def sleep(self, seconds):
-        self.t += seconds
+    def __init__(self): self.t = 0.0
+    def sleep(self, seconds): self.t += seconds
 class StartupQuietGateTests(unittest.TestCase):
-    def setUp(self):
-        self.clock, self.guards, self.probes = _Clock(), 0, 0
+    def setUp(self): self.clock, self.guards, self.probes = _Clock(), 0, 0
     def run_gate(self, stamp=None, latency=0.05, state=True, health=False, **kwargs):
-        def guard():
-            self.guards += 1
+        def guard(): self.guards += 1
         def probe():
             self.probes += 1
             self.clock.sleep(latency)

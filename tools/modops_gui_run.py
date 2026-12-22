@@ -137,8 +137,7 @@ def run_gui_tool(hooks, tool, *, evidence_path):
                     raise AutogenError(f"TOOL_DIALOG: {label}: {seen[-1]}")
             elif outcome != "SUCCESS": raise AutogenError(f"GENERATION_{outcome}: {label}")
             elif callable(probe) and (late := _try(lambda: probe(dict(base)) or '', '', Exception)): clicked = answer_completion(late)
-            if not clicked:
-                (hooks.lease(label + " finish"), run_ui(hooks, dict(base, steps=list(tool.get("finish_steps", []))), label + " finish"))
+            if not clicked: (hooks.lease(label + " finish"), run_ui(hooks, dict(base, steps=list(tool.get("finish_steps", []))), label + " finish"))
             if callable(getattr(proc, "wait", None)) and not _wait_process_exit(proc, exit_wait):
                 (hooks.terminate(proc.pid), _wait_process_exit(proc, min(15, exit_wait)))
                 raise AutogenError(f"EXIT_TIMEOUT: {label}: process did not exit after finish")

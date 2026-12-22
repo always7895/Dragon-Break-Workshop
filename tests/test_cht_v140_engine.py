@@ -835,8 +835,7 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         self.assertEqual((0, [], {}), (tr._decoded_copy(sc_copy, tr.plugin_copies(sc_copy)["update.esm"][0])["cht"], tr.fit_table(sc_copy), tr.harvest_dictionary(sc_copy)["entries"]))
     def test_round23_r22_adversarial_regressions(self):
         for w in ("等級１０", "●開啟", "○關閉", "※注意：★推薦★", "等級ＡＢＣ", "安裝mod後重新啟動", "開啟debug模式", "請安裝skse後再試", "雙持重擊flag，用以簡化判定條件", "版本1的mod列表", "谷奪", "谷乾", "每賜", "求賜",
-                  "I悲劇", "NPC悲劇", "HP悲劇", "Boss悲鳴", "A悲傷"):
-            self.assertEqual(w, tr.decode_text(w.encode("cp950")), w)
+                  "I悲劇", "NPC悲劇", "HP悲劇", "Boss悲鳴", "A悲傷"): self.assertEqual(w, tr.decode_text(w.encode("cp950")), w)
         for w in ("等级１０", "攻击力＋１０", "开启debug模式", "召唤骷髅马", "召唤黑骷髅", "龙骨马铠", "雷霆斗篷", "雷霆风暴", "翡翠谷", "德雷莫拉戟", "匕首风格 (大家)", "琥珀", "蝙蝠", "蜥蜴", "琥珀领", "湮灭引擎", "茱莉亚", "噤声"):
             self.assertEqual(w, tr.decode_text(w.encode("gbk")), w)
         for raw, exp in ((b"Mj\xf6llnir", "Mjöllnir"), (b"\xc9lan", "Élan")): self.assertEqual(exp, tr.decode_text(raw), raw)
@@ -1017,8 +1016,7 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
             raw = s.encode("cp950")
             self.assertEqual((s, False), (tr.decode_text(raw), tr._is_corrupted_string(raw)), s)
         for ru in ("ВСЁ", "ЕЩЁ", "ЛЁД", "МЁД", "СЧЁТ", "ШЁЛК"): self.assertEqual(ru, tr.decode_text(ru.encode("cp1251")), ru)
-        for bad_q in ("鐵劍??".encode("cp950"), "？？？".encode("cp950")):
-            self.assertTrue(tr._is_corrupted_string(bad_q), bad_q)
+        for bad_q in ("鐵劍??".encode("cp950"), "？？？".encode("cp950")): self.assertTrue(tr._is_corrupted_string(bad_q), bad_q)
         u25, _ = tr.usable_dictionary({'<font face=“$HandwrittenFont”>Hello</font>': '<font face=“$HandwrittenFont”>你好</font>'})
         self.assertNotIn('<font face="$HandwrittenFont">Hello</font>', u25)
         def mk_child(wrld_txt, cell_txt, extra_recs=""):
@@ -1109,8 +1107,7 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         for raw, exp in ((b"\xc9LAN", "ÉLAN"), (b"\xc9LITE", "ÉLITE"), (b"\xc9CLAIR", "ÉCLAIR"),
             (b"Dovahkiin\x92s \xc9P\xc9E", "Dovahkiin's ÉPÉE"), (b"caf\xe9", "café"), (b"\xfcber", "über"),
             (b"r\xe9sum\xe9", "résumé"), (b"\xc0 la carte", "À la carte"), (b"I\xb4m ready", "I'm ready"),
-            (b"don\xb4t", "don't"), (b"[\xabhello\xbb]", "[«hello»]"), (b"100\xb0C", "100°C")):
-            self.assertEqual(exp, tr.decode_text(raw), raw)
+            (b"don\xb4t", "don't"), (b"[\xabhello\xbb]", "[«hello»]"), (b"100\xb0C", "100°C")): self.assertEqual(exp, tr.decode_text(raw), raw)
         t0 = time.monotonic()
         self.assertIsNotNone(tr._CP1252_PROSE.fullmatch(b"Sword " * 170000 + b"\xc9P\xc9E"))
         self.assertLess(time.monotonic() - t0, 5.0)
@@ -1976,8 +1973,7 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         def mk_pex(strs):
             body = b"".join(struct.pack(">H", len(b := s.encode("utf-8"))) + b for s in strs)
             return tr._PEX_MAGIC + b"\x03\x09\x00\x00" + b"\x00" * 8 + b"\x00\x00" * 3 + struct.pack(">H", len(strs)) + body + b"\x00\x00"
-        def run_fs(scan=None):
-            return fs.verify_final_winners(self.ctx, scan=scan, allowlist_path=self.base / "none.json", glyphs=None)
+        def run_fs(scan=None): return fs.verify_final_winners(self.ctx, scan=scan, allowlist_path=self.base / "none.json", glyphs=None)
         for raw in (b"Iron Sword \xe5\x81", b" - \xe5\xb7\xb2\xe5\x8f\xaf\xe4\xbd\xbf\xe7", b"Test \xe5\x81", b"Test \xe9\xad"):
             self.assertTrue(tr._raw_untrusted(raw), repr(raw))
             self.assertIsNone(tr._repair_string(1, raw, {}, {}, {}))
@@ -2180,8 +2176,7 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
             self.assertIn("\ufffd", out)
         for raw, exp in ((b'"\xb4Tis fine', '"\'Tis fine'), (b"the guards\xb4 shields", "the guards' shields"),
             (b"Rock \xb4n\xb4 Roll", "Rock 'n' Roll"), (b"Ma\xb4dran", "Ma'dran"), (b"the knights\xb4 honor", "the knights' honor"), (b"DON\xb4T", "DON'T"),
-            ("DLC 就".encode("cp950"), "DLC 就"), ("DLC 悲".encode("cp950"), "DLC 悲")):
-            self.assertEqual(exp, tr.decode_text(raw), raw)
+            ("DLC 就".encode("cp950"), "DLC 就"), ("DLC 悲".encode("cp950"), "DLC 悲")): self.assertEqual(exp, tr.decode_text(raw), raw)
         for bad in ("此工作".encode("utf-8")[:-1], "此工作".encode("utf-8")[:-1] + b"!", b"Test \xe9\xad "): self.assertTrue(tr._is_truncated_utf8(bad), bad)
         for ok_b, exp in ((b"Touch\xe9", "Touché"), (b"Caf\xe9", "Café"), (b"Fu\xdf", "Fuß"), (b"Caf\xe9\x94", 'Café"')):
             self.assertFalse(tr._is_truncated_utf8(ok_b), ok_b)
@@ -2649,8 +2644,7 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         self.assert_blocked(mojibake_left=1)
         for ks_n in ("[Quest Item] +5%", "[Untranslated English sentence here] 1", "10-20% BUFF", "10-20% CRIT", "30-40°C HOT", "100 CRIT", "100 BUFF"):
             self.assertIsNone(tr.keep_source_reason(ks_n), ks_n)
-        for ks_y in ("[pagebreak] HUD", "100% HUD", "T-51", "CBBE 3BA", "RTX 4090", "DX11"):
-            self.assertIsNotNone(tr.keep_source_reason(ks_y), ks_y)
+        for ks_y in ("[pagebreak] HUD", "100% HUD", "T-51", "CBBE 3BA", "RTX 4090", "DX11"): self.assertIsNotNone(tr.keep_source_reason(ks_y), ks_y)
         for s_ok in ("Ask Àvila about the job.", "Ask Ànima about the job.", "Ask Ãgua about the job.", "Ask Âme about the job.", "Ask Äpfel about the job.", "Ask Šárka about the job."):
             rb = s_ok.encode("cp1252")
             self.assertEqual((s_ok, False), (tr.decode_text(rb), tr._raw_untrusted(rb, s_ok)), s_ok)
@@ -2834,8 +2828,7 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         fin_rb = self.final()
         self.assertTrue(not fin_rb["ok"] and fin_rb["counts"]["mojibake_left"] >= len(ru_bad))
         self.reset()
-        for s in ("Где|", "Вор!", "Меч|", "МГц"):
-            self.assertEqual((s, False), (tr.decode_text(b := s.encode("cp1251")), tr._raw_untrusted(b, s)), s)
+        for s in ("Где|", "Вор!", "Меч|", "МГц"): self.assertEqual((s, False), (tr.decode_text(b := s.encode("cp1251")), tr._raw_untrusted(b, s)), s)
         for ini_bad in (b"sMsg = 5\xb0C\n", b"; \x92\nsMsg = 5\xb0C\n"):
             self.solo("IniBad40", {"SKSE/Plugins/po3_Tweaks.ini": ini_bad}, [])
             fin_ib = self.final()
@@ -2862,8 +2855,7 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         for w in ("並護", " 並護", "亞臨", "還願", "還願 還願", "還願, 並護"):
             self.assertEqual((w, False), (tr.decode_text(b := w.encode("cp950")), tr._raw_untrusted(b, w)), w)
         for w in ("媚+", "媚/", "媚&", "媚=", "媚$", "媚@", "媚\\", "媚^", "媚_", "媚`", "_繅_", "$繅", "@繅"): self.assertTrue(tr._raw_untrusted(w.encode("cp950")), w)
-        for s in ("_КИНЖАЛ", "^БУЛАВА", "\\ПОСОХ", "`ШЛЕМ", "[КИНЖАЛ"):
-            self.assertTrue(tr._raw_untrusted(s.encode("cp1251")), s)
+        for s in ("_КИНЖАЛ", "^БУЛАВА", "\\ПОСОХ", "`ШЛЕМ", "[КИНЖАЛ"): self.assertTrue(tr._raw_untrusted(s.encode("cp1251")), s)
         gate = (("媚 1", "cp950"), ("周锡玮", "gbk"), ("繅 1", "cp950"), ("繅1", "cp950"), ("繅\x0b", "cp950"))
         self.solo("Gate41", {"Gate41.esp": plugin_bytes([group("WEAP", b"".join(record("WEAP", 0x800 + i, [sub("EDID", z(f"G{i}")), sub("FULL", s.encode(e) + b"\0")]) for i, (s, e) in enumerate(gate)))])},
                   ["Gate41.esp"])
@@ -2919,8 +2911,7 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         self.reset()
         for s in ("ПВПю??", "№№ДПСу??"):
             self.assertEqual((True, False), (tr._raw_untrusted(b := s.encode("cp1251")), tr._raw_q_only(b, tr.decode_text(b))), s)
-        for s in ("ББбб", "ИЛДому", "Трёх", " Трёх "):
-            self.assertTrue(tr._raw_untrusted(s.encode("cp1251")), s)
+        for s in ("ББбб", "ИЛДому", "Трёх", " Трёх "): self.assertTrue(tr._raw_untrusted(s.encode("cp1251")), s)
         for w, enc in (("矮人马铠", "gbk"), ("台湾版", "gbk"), ("台湾话", "gbk"), ("休戚相关", "gbk"), ("心脏瓣", "gbk"), ("修格斯种族", "gbk"), ("迁徙", "gbk"), ("观念", "gbk"), ("鼓舞", "gbk"), ("浪漫", "gbk"),
                        ("修正", "cp950"), ("藥類", "cp950"), ("НПСом", "cp1251"), ("у НПСа", "cp1251"), ("МГц", "cp1251")):
             self.assertEqual((w, False), (tr.decode_text(b := w.encode(enc)), tr._raw_untrusted(b, w)), w)
@@ -2955,11 +2946,9 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         p23 = ("Лук°C АЛВю", "Лук°C Иэбз", "Вода 10°C иэиэ", "Вода 10°C Ёмдъ", "СНЕГ 10°C иэиэ", "№№ Амулет Ёмдъ")
         raws = [s.encode("cp1251") for s in p21 + p22 + p23] + [a.encode("cp1251") + w.encode(e) for a, w, e in (("Лук°C ", "浪漫", "gbk"), ("СНЕГ 10°C ", "浪漫", "gbk"), ("ЕЧёт", "纔跟", "cp950"))]
         self.assert_raw_blocked("Ru45", raws)
-        for b in ("观念 ".encode("gbk") + "並護".encode("cp950"), "薩捃".encode("cp950")):
-            self.assertTrue(tr._raw_untrusted(b), b)
+        for b in ("观念 ".encode("gbk") + "並護".encode("cp950"), "薩捃".encode("cp950")): self.assertTrue(tr._raw_untrusted(b), b)
         good = [(w, "gbk") for w in ("岩枪", "览前", "周台竹", "观念", "鼓舞", "矮人马铠", "台湾版", "休戚相关", "中 浪漫", "浪漫")] + [(w, "cp950") for w in ("察覈", "藥典", "並護", "事例")]
-        for w, enc in good:
-            self.assertEqual((w, False), (tr.decode_text(b := w.encode(enc)), tr._raw_untrusted(b, w)), w)
+        for w, enc in good: self.assertEqual((w, False), (tr.decode_text(b := w.encode(enc)), tr._raw_untrusted(b, w)), w)
         for unit, enc, size in (("藥典 ", "cp950", 100000), ("观念 ", "gbk", 100000), ("°№", "cp1251", 40000), ("10°№", "cp1251", 40000), ("«№", "cp1251", 40000)):
             s = (unit.encode(enc) * size)[:size]
             t0 = time.process_time()
@@ -2973,8 +2962,7 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         raws = [s.encode("cp1251") for s in p21 + p22 + p23]
         self.assert_raw_blocked("Ru46", raws)
         good = [(w, "gbk") for w in ("岩枪", "览前", "中 浪漫", "矮人马铠", "台湾版", "休戚相关", "观念", "鼓舞", "台湾话", "电话", "说话", " 把评", "老鼠把")] + [(w, "cp950") for w in ("察覈", "並護", "還願", " 參並")]
-        for w, enc in good:
-            self.assertEqual((w, False), (tr.decode_text(b := w.encode(enc)), tr._raw_untrusted(b, w)), w)
+        for w, enc in good: self.assertEqual((w, False), (tr.decode_text(b := w.encode(enc)), tr._raw_untrusted(b, w)), w)
         for unit, size in (("»№°", 40000), ("°С", 40000), (" °С", 100000), ("«»№°", 100000), ("»°", 100000), ("10°№", 100000)):
             s = (unit.encode("cp1251") * size)[:size]
             t0 = time.process_time()
@@ -2985,8 +2973,7 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         self.reset()
         good = [(w, "cp950") for w in ("使館過道", "使魔雷電", "使魔過道", "使館雷電", "使魔到達", "使館到達", "還願過道", "使魔團", "使魔墓", "使館圖", "還願對", "並護實", "還願 參", "並護 對", "[察覈]", "察覈_1")]
         good += [(w, "gbk") for w in ("[骨行者]", "骨行者_1", "[云影]", "[修习]", "[修墓]", "[关了]", "[刮伤]", "[浪漫] 关门", "菅野", "紫砂")]
-        for w, enc in good:
-            self.assertEqual((w, False), (tr.decode_text(b := w.encode(enc)), tr._raw_untrusted(b, w)), w)
+        for w, enc in good: self.assertEqual((w, False), (tr.decode_text(b := w.encode(enc)), tr._raw_untrusted(b, w)), w)
         p46 = ("[Вода] 10°C", "Вода_1 10°C", "[Амулет] 10°C", "[Лук] №№", "Лук_1 °°", "{СНЕГ} 10°C", "[Вода] (°С)")
         p22 = ("Вода «°С»", "«°С» Вода", "СНЕГ «°С»", "Вода («°С»)", "[Вода] «°С»", "Вода °С«тест»", "Жара °С—Лук", "Жара °С–Лук", "Меч—°С", "Вода (°с)", "Вода °с", "Жара (°с)", "СНЕГ (°с)", "Вода (°К)", "Вода (°Ф)", "Жара°«Лук»", "Жара№«Лук»", "Урон°«Лук»", "СНЕГ№«Лук»", "Меч—№Лук", "Меч–№Лук", "Меч…№Лук", "Лук°–Лук", "Лук°—Лук", "Меч…°С", "Меч–°С")
         p23 = ("всё°", "всё№", "моё°", "моё№", "неё°", "неё№", "чьё°", "чьё№", "льё°", "ЯРЛ°", "ЯРЛ№", "ЭРА°", "ЭРА№", "ШАГ°", "ШАГ№", "ШУМ°", "ШУМ№", "ЮГА°", "ЩИТ°")
@@ -2998,8 +2985,7 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         p32 = ("Жара °°С«Лук»", "Вода [°°С]", "Жара °°°С")
         raws = [s.encode("cp1251") for s in p21 + p32]
         self.assert_raw_blocked("Ru48", raws)
-        for w in ("下坠", "岩枪", "览前"):
-            self.assertEqual((w, False), (tr.decode_text(b := w.encode("gbk")), tr._raw_untrusted(b, w)), w)
+        for w in ("下坠", "岩枪", "览前"): self.assertEqual((w, False), (tr.decode_text(b := w.encode("gbk")), tr._raw_untrusted(b, w)), w)
         for s in [(u.encode("cp1251") * n)[:n] for u, n in (("°°С", 40000), ("°°С", 100000), (" °°С«", 100000))] + [("Ж" + "°" * 40000 + "Сж").encode("cp1251")]:
             t0 = time.perf_counter()
             tr._CYR_SYM.sub(lambda m: b"\0" * len(m[0]), s)

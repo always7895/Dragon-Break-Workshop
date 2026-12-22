@@ -3,20 +3,16 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 import json, os, re, sys, tempfile, time, unittest
-
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixture import FakeMO2, ROOT
-
 import modops_sort as sort
 import modops_sources as src
-
 CFG = src._slots_cfg()
 EXCL = [re.compile(p, re.I) for p in CFG["exclude_patterns"]]
 LEGACY = [re.compile(c["legacy"], re.I) for c in CFG["upgrade_chains"]]
 hit = lambda s: any(p.search(s) for p in EXCL)
 # catalogue entries the T15 audit flags for removal after Run 18: true positives, not false ones
 KNOWN_TRUE = {"Daedric Enigma -Daedric Princes Voice Rework- SSE  (Old Version) 2.5"}
-
 
 class Policy(unittest.TestCase):
     def test_policy_and_chains_are_well_formed(self):
@@ -30,7 +26,6 @@ class Policy(unittest.TestCase):
         self.assertTrue({"dar-to-oar", "fnis-nemesis-to-pandora", "mco-skysa-to-bfco", "enb-evlas-to-community-shaders", "controlmap-to-kontrol",
                          "legacy-textures-to-pbr-parallax", "legacy-lighting-to-lux"} <= set(ids))
 
-
 class Excludes(unittest.TestCase):
     def test_blocks_outdated_gog_conflicts_and_english_renamers(self):
         for s in ("OUTDATED Realistic Greatsword Combat Animation Overhaul", "Brutal Flora Harvest Fix (Obsolete)", "ReProccer Reborn (OBSOLETE)",
@@ -41,9 +36,7 @@ class Excludes(unittest.TestCase):
                   "Tamrielic Names\nA name pack for NPCs Names Distributor.", "Improvement Names Customized", "Unique Region Names",
                   "Book Names SkyPatcher", "Soul Gem Universal Sorting - SkyPatcher", "EVLaS - Enhanced Volumetric Lighting and Shadows",
                   "Pretty Clouds\nRequires EVLaS.", "Paraglider - no ESP version", "Controlmap.txt Fixed",
-                  "hank's gamepad and controller fixes\nAn edited controlmap.txt file"):
-            self.assertTrue(hit(s), s)
-
+                  "hank's gamepad and controller fixes\nAn edited controlmap.txt file"): self.assertTrue(hit(s), s)
     def test_zero_false_positives_on_curated_catalogue_and_active_stack(self):
         names = [r["name"] for r in src.load_global_sources()["curated_entries"]]
         names += [e["name"] for e in json.loads((ROOT / "config" / "modlist-catalog.json").read_bytes().decode("utf-8-sig"))["entries"] if e.get("enabled", True)]
@@ -60,7 +53,6 @@ class Excludes(unittest.TestCase):
                 "Sky Sync - Community Shaders 1.1.0", "Vivid Landscapes - Complex Parallax Occlusion Snow",
                 "NPCs Names Distributor")  # the framework stays curated (global-sources); only its English name packs are blocked
         self.assertEqual([], [s for s in live if hit(s) or any(p.search(s) for p in LEGACY)])
-
     def test_linear_time_on_40kb_adversarial_inputs(self):
         k = 40_000
         evil = ["OUTDATED " * (k // 9), "a " * (k // 2) + "GOG", "GOG " * (k // 4), "for " * (k // 4) + "NND", "NPCs " * (k // 5), "control " * (k // 8),
@@ -71,7 +63,6 @@ class Excludes(unittest.TestCase):
         for s in evil:
             for p in EXCL + LEGACY: p.search(s)
         self.assertLess(time.process_time() - t, 1.5)
-
 
 class Supersession(unittest.TestCase):
     def test_installed_successor_blocks_its_legacy_mods(self):
@@ -85,7 +76,6 @@ class Supersession(unittest.TestCase):
         self.assertFalse(any(p.search("Relighting Skyrim SSE") for p in off))
         self.assertEqual(len(EXCL), len(src._excl(CFG, [])))
         self.assertEqual(len(EXCL), len(src._excl(CFG, [{"name": "Lux - Translation"}, {"name": "Open Animation Replacer - Patch"}])))  # addon/CHT never proves a successor
-
     def test_curated_slot_prefers_the_stronger_successor(self):
         slot = next(s for s in CFG["slots"] if s["slot_id"] == "animation-replacer")
         oar = next(c for c in slot["known_candidates"] if c["id"] == "oar-92109")
@@ -93,10 +83,8 @@ class Supersession(unittest.TestCase):
         dar = next(c for c in slot["known_candidates"] if c["id"] == "dar-33746")
         self.assertGreater(oar["quality_tier"], dar["quality_tier"])
 
-
 class QualityFirst(FakeMO2, unittest.TestCase):
     POL = CFG["policy"]
-
     def test_hi_res_pbr_outranks_1k_2k_above_floor_and_falls_back_below(self):
         tier = lambda name, fps: src._peer_tier(3000, name, self.POL, fps)
         for fps in (None, 60, 83.5):
@@ -106,7 +94,6 @@ class QualityFirst(FakeMO2, unittest.TestCase):
         self.assertEqual(tier("Rocks 1K", 29.3), tier("Rocks 1K", 90))
         self.assertEqual(0, src._qf_bump("Rocks 4K PBR", {"quality_first": False}, 90))
         self.assertEqual(1, src._peer_tier(0, "Rocks 4K", self.POL, 10))  # clamped: never below tier 1
-
     def test_measured_fps_is_the_c1_winner_worst_vista(self):
         self.ctx.profile_dir.mkdir(parents=True)
         self.assertIsNone(src._c1_fps(self.ctx))
@@ -121,10 +108,8 @@ class QualityFirst(FakeMO2, unittest.TestCase):
             (self.ctx.profile_dir / "modops-c1.json").write_text(json.dumps(body), encoding="utf-8")
             self.assertIsNone(src._c1_fps(self.ctx))  # an unnamed winner matches nothing; a bool is not an fps
 
-
 class AllCategoryRenewal(FakeMO2, unittest.TestCase):
     TEX, GP, Q, AU = (sort.CATEGORIES[i] for i in (3, 8, 9, 10))
-
     def test_every_category_has_renewal_coverage(self):
         for c in sort.CATEGORIES[:12]:
             self.assertTrue(any(sl["category"] == c and any(k.get("supersedes") for k in sl["known_candidates"]) for sl in CFG["slots"]), c)
@@ -133,7 +118,6 @@ class AllCategoryRenewal(FakeMO2, unittest.TestCase):
         self.assertEqual(list(sort.CATEGORIES), list(cov))
         self.assertEqual([], [c for c, v in cov.items() if not (v["slots"] or v["pipeline_auto_renew"])])
         self.assertEqual([], [c for c, v in cov.items() if not v["stale_capable"] and c != "Generated"])
-
     def test_round_robin_stale_discovery_never_starves_a_category(self):
         ents = [self.entry(f"Tex {i}", kind="nexus", modid=500 + i, category=self.TEX, file_date_epoch=1 + i) for i in range(8)]
         ents += [self.entry(n, kind="nexus", modid=m, category=c, file_date_epoch=100) for n, m, c in (("Gp", 601, self.GP), ("Qs", 602, self.Q), ("Au", 603, self.AU))]
@@ -141,7 +125,6 @@ class AllCategoryRenewal(FakeMO2, unittest.TestCase):
         spec = src.discover_renewal_spec(self.ctx, discover=True, save_mode="clean_save", slots_path=ROOT / "config" / "renewal-slots.json",
                                          query_fn=lambda *_a, **_k: {"mods": {"nodes": []}}, files_fn=lambda *_a, **_k: [], contents_fn=lambda *_a, **_k: [])
         self.assertEqual({"stale-500", "stale-501", "stale-502", "stale-601", "stale-602", "stale-603"}, {k for k in spec["slots"] if k.startswith("stale-")})
-
     def test_mirrored_nexus_and_direct_entries_get_mirror_updates(self):
         rel = lambda tag, *names: {"tag_name": tag, "assets": [{"name": n, "digest": "sha256:" + "ef" * 32,
                                    "browser_download_url": f"https://github.com/o/gh/releases/download/{tag}/{n}"} for n in names]}
@@ -160,12 +143,10 @@ class VfsSupersession(unittest.TestCase):
              ("Enhanced Lights and FX", "Lux", "SUPERSEDED_BY_UPGRADE_CHAIN"), ("Skyrim Flora Overhaul SE", "Happy Little Trees", "SUPERSEDED_BY_UPGRADE_CHAIN"),
              ("Amazing Follower Tweaks SE", "Nether's Follower Framework", "SUPERSEDED_BY_UPGRADE_CHAIN"),
              ("Auto Unequip Shield to Back for Skyrim SE - Backshields SE", "Immersive Equipment Displays 1.7.4", "SUPERSEDED_BY_UPGRADE_CHAIN"))
-
     def guard(self, names):
         with tempfile.TemporaryDirectory() as d:
             for n in names: (Path(d) / "mods" / n).mkdir(parents=True)
             return sort.vfs_ui_map_guard(d, list(names))[1]
-
     def test_legacy_mods_retire_only_when_a_successor_is_active(self):
         self.assertEqual({old: why for old, _new, why in self.PAIRS}, self.guard([n for p in self.PAIRS for n in p[:2]]))
         self.assertEqual({}, self.guard([old for old, _new, _why in self.PAIRS]))
@@ -175,7 +156,6 @@ class VfsSupersession(unittest.TestCase):
                             ([elfx, "JK's Skyrim - Lux Patch"], {}), ([elfx, "Lux"], {elfx: chain}), ([alla, "SkyPatcher - NARC Remade"], {}),
                             ([alla, "SkyPatcher 8.0.1"], {alla: chain}), (["Dynamic Animation Replacer", "[CHT] Open Animation Replacer"], {})):
             with self.subTest(names=names): self.assertEqual(want, self.guard(names))  # patches, CHT overlays and consumer packs are not successors
-
 
 class QualityVfsRank(FakeMO2, unittest.TestCase):
     def test_tiers_and_sort_mods_order_with_explicit_edges_winning(self):
@@ -198,7 +178,6 @@ class QualityVfsRank(FakeMO2, unittest.TestCase):
         self.assertEqual(["Skyland Whiterun", "Illustrious Whiterun 8K PBR"], modops.sort_mods([e("Illustrious Whiterun 8K PBR", before=["Skyland Whiterun"]), e("Skyland Whiterun")]))
         cyc = [e("A 1K", after=["B 4K"]), e("B 4K", after=["A 1K"], requires=["A 1K"])]
         self.assertEqual(["B 4K", "A 1K"], modops.sort_mods(cyc))  # an after/before cycle falls back to the hard edges
-
     def test_null_edges_and_a_soft_cycle_keep_every_other_soft_edge(self):
         import modops
         e = lambda n, **k: self.entry(n, **k)
@@ -206,7 +185,6 @@ class QualityVfsRank(FakeMO2, unittest.TestCase):
         out = modops.sort_mods([e("A 2K", after=["B 2K"]), e("B 2K", after=["A 2K"]), e("C 8K"), e("D 1K", after=["C 8K"]), e("E 1K", before=["C 8K"])])
         self.assertTrue(out.index("D 1K") < out.index("C 8K") < out.index("E 1K"), out)  # A<->B cycle drops one edge, D/E rules survive
         self.assertEqual(sorted(["X 4K", "Y 1K"]), sorted(modops.sort_mods([e("X 4K", requires=["Y 1K"]), e("Y 1K", requires=["X 4K"])])))  # hard cycle
-
     def test_translation_overlays_outrank_english_4k_bases(self):
         import modops
         e, r = self.entry, sort.quality_vfs_rank
@@ -222,7 +200,6 @@ class QualityVfsRank(FakeMO2, unittest.TestCase):
         self.assertEqual([fl, cht, lsc], got)
         got = modops.sort_mods([e("Some 2K Mod"), e("Some 4K Mod")])
         self.assertEqual(["Some 4K Mod", "Some 2K Mod"], got)
-
     def test_detect_updates_covers_every_pinned_core_tool(self):
         import modops
         nx = lambda m: [{"version": "999.0", "category": "MAIN"}]
@@ -231,7 +208,6 @@ class QualityVfsRank(FakeMO2, unittest.TestCase):
         self.assertTrue(core <= {r["name"] for r in rows} and all(r["update"] for r in rows if r["name"] in core))
         self.assertEqual({"unknown"}, {r["available"] for r in modops.detect_updates(self.ctx, [], github_lookup=lambda r: {}[r], nexus_lookup=lambda m: {}[m])})
 
-
 class LowerResAndOrphans(unittest.TestCase):
     def guard(self, mods):
         with tempfile.TemporaryDirectory() as d:
@@ -239,7 +215,6 @@ class LowerResAndOrphans(unittest.TestCase):
                 for t in tops: (Path(d) / "mods" / n / t).mkdir(parents=True)
                 (Path(d) / "mods" / n).mkdir(parents=True, exist_ok=True)
             return sort.vfs_ui_map_guard(d, list(mods))[1]
-
     def test_lower_res_duplicates_retire_without_mesh_or_plugin_loss(self):
         T, TM = ("textures",), ("textures", "meshes")
         pairs = {"ElSopa - HD Keys Redone 1K": "ElSopa - HD Keys Redone SE", "ElSopa HD - Dirt Blast SE 2K": "ElSopa HD - Dirt Blast SE",
@@ -261,20 +236,16 @@ class LowerResAndOrphans(unittest.TestCase):
                            ({"Wet and Cold SE 4K": ("wet.esp", "textures"), "Wet and Cold SE 2K": T}, {"Wet and Cold SE 2K": "LOWER_RES_DUPLICATE"}),
                            ({"FX Overhaul 2K": ("textures", "sound"), "FX Overhaul 4K": T}, {}), ({"FX Overhaul 2K": ("textures", "docs"), "FX Overhaul 4K": T}, {"FX Overhaul 2K": "LOWER_RES_DUPLICATE"})):
             with self.subTest(mods=mods): self.assertEqual(want, self.guard(mods))  # never loses an asset folder or a base mod's own textures
-
     def test_dup_stem_is_linear_on_adversarial_suffixes(self):
         start = time.perf_counter()
         self.assertEqual("mod" + " - 4k-2k" * 200 + " (pbr)", sort._dup_stem("Mod" + " - 4K-2K" * 200 + " (PBR)"))
         self.assertEqual("mod", sort._dup_stem("Mod" + " - 4K-2K" * 200))
         self.assertLess(time.perf_counter() - start, 0.05)
-
     def test_orphan_hair_patch_retires_only_without_its_base(self):
         patch = "Faithful Faces - Vanilla Hair Remake SMP - Consistency Patches"
         self.assertEqual({patch: "ORPHAN_HAIR_PATCH"}, self.guard({patch: (), "Faithful Faces": ()}))
-        for base in ("Vanilla hair remake", "Vanilla hair remake SMP"):
-            self.assertEqual({}, self.guard({patch: (), base: ()}), base)
+        for base in ("Vanilla hair remake", "Vanilla hair remake SMP"): self.assertEqual({}, self.guard({patch: (), base: ()}), base)
         self.assertIsNotNone(sort._OBSOLETE_TEX.search("Iconic's Real Hay (Legecy)"))
-
 
 class LuxHdrGate(FakeMO2, unittest.TestCase):
     def test_lux_hdr_plugin_follows_the_measured_display(self):
@@ -291,7 +262,6 @@ class LuxHdrGate(FakeMO2, unittest.TestCase):
             modops.write_profile(self.ctx, ents)
             self.assertIn(want, rows(), hdr)
             self.assertIn("*Lux.esp", rows())
-
 
 class PotatoStrippers(unittest.TestCase):
     def test_quality_strippers_and_lighting_conflicts_are_blocked(self):
@@ -311,7 +281,6 @@ class PotatoStrippers(unittest.TestCase):
         slot = next(s for s in CFG["slots"] if s["slot_id"] == "vanilla-hair-replacer")
         self.assertEqual(["salt-wind-45147"], next(c for c in slot["known_candidates"] if c["modid"] == 63979)["supersedes"])
 
-
 class CharacterSeams(unittest.TestCase):
     """Run 18/19: skin UV seams, orphan HPH morphs, skin fix ordering and post-FaceGen NPC_ clobbers."""
     def guard(self, mods, order=None):
@@ -322,7 +291,6 @@ class CharacterSeams(unittest.TestCase):
                     p.write_bytes(b"\0" * size)
                 (Path(d) / "mods" / n).mkdir(parents=True, exist_ok=True)
             return sort.vfs_ui_map_guard(d, list(order or mods))
-
     def test_blocked_modids_and_chains_retire_legacy_skins(self):
         new = {"37485", "49327", "20517", "160357", "70691", "82271", "133392"}
         self.assertTrue(new <= set(CFG["blocked_modids"]) and not {"45147", "57701"} & set(CFG["blocked_modids"]))
@@ -338,7 +306,6 @@ class CharacterSeams(unittest.TestCase):
                                 ("Vanilla Hairs Fixes (EFM Compatibility)", "Vanilla hair remake SMP - NPCs", None), ("Helmet Toggle 2 - SMP Hair Fix", "Faster HDT-SMP", chain),
                                 ("Skip The Opening Video", "Alternate Perspective", chain), ("Skip The Opening Video", "Alternate Perspective - Alternate Start", None)):
             with self.subTest(old=old, new=new_): self.assertEqual({old: want} if want else {}, self.guard({old: {}, new_: {}})[1])
-
     def test_orphan_hph_mods_retire_only_without_high_poly_head(self):
         meep, waifu, tex = "LDD - MEEP for HPH", "Waifu Expression Redux (With High Poly Head Support)", "Argonian Textures for HPH"
         mods = {meep: {"meshes/actors/character/character assets/eyes.nif": 1}, waifu: {"meshes/actors/character/character assets/femalehead.tri": 1},
@@ -346,7 +313,6 @@ class CharacterSeams(unittest.TestCase):
         self.assertEqual({meep: "ORPHAN_HPH_MOD", waifu: "ORPHAN_HPH_MOD"}, self.guard(mods)[1])
         self.assertEqual({}, self.guard({**mods, "High Poly Head": {"High Poly Head.esm": 1}})[1])
         self.assertEqual({}, self.guard({**mods, "HPH Meshes": {"meshes/actors/character/character assets/FemaleHead.nif": 300_000}})[1])
-
     def test_skin_update_and_fix_move_above_their_base(self):
         names = ["Modops - Output", "BnP Female Skin 4K CBBE", "BnP Male Skin 4K", "Other Mod"] + ["BnP Female Skin 2.1 Update", "BnP Male Skin 2.2 Fix"]
         order, off, moves = self.guard({n: {"textures/a.dds": 1} for n in names}, names)
@@ -354,7 +320,6 @@ class CharacterSeams(unittest.TestCase):
         self.assertEqual(["Modops - Output", "BnP Female Skin 2.1 Update", "BnP Female Skin 4K CBBE", "BnP Male Skin 2.2 Fix", "BnP Male Skin 4K", "Other Mod"], order)
         self.assertEqual([{"mod": "BnP Female Skin 2.1 Update", "action": "above BnP Female Skin 4K CBBE"}, {"mod": "BnP Male Skin 2.2 Fix", "action": "above BnP Male Skin 4K"}], moves)
         self.assertEqual([], self.guard({n: {"textures/a.dds": 1} for n in names[4:] + names[:4]}, names[4:] + names[:4])[2])  # already above: no move
-
     def test_face_forward_repairs_post_facegen_clobbers_but_never_the_player(self):
         import modops_faceforward as ff
         ok = lambda: {"face": [(b"PNAM", b"skyrim.esm:000800")], "templated": False}
@@ -368,7 +333,6 @@ class CharacterSeams(unittest.TestCase):
                                  ("immersive weapons.esp", ("loose", "Mod"), []), ("skyrim.esm", ("game",), [])):  # winner's own or vanilla FaceGen: no repair
             Model.src, Model.geom = src_, geom
             with self.subTest(src=src_): self.assertEqual(want, [r[:3] for r in ff.detect(Model())])
-
 
 class KnownCtdDll(unittest.TestCase):
     """Run 23: Whereabouts.dll 2.2.0 crashes 1.7.104 in its kNewGame callback."""
@@ -384,7 +348,6 @@ class KnownCtdDll(unittest.TestCase):
                 patches = audit.holistic_qa(SimpleNamespace(profile_dir=prof, mo2=Path(d), game=None))["dimensions"]["patches"]
                 self.assertEqual(["KNOWN_CTD_DLL_WHEREABOUTS"] if bad else [], patches.get("warnings", []))
                 self.assertEqual("WARN" if bad else "UNKNOWN", patches["status"])
-
     def test_whereabouts_block_hits_no_other_enabled_entry(self):
         keys = {"whereabouts npc tracker", "soulslyly/whereabouts"}
         self.assertTrue(keys <= {n.casefold() for n in CFG["blocked_names"]})
@@ -394,7 +357,4 @@ class KnownCtdDll(unittest.TestCase):
         self.assertEqual([], [e["name"] for e in cat if e.get("enabled", True) and only(e)])
         rows = src.load_global_sources()["curated_entries"]  # its own curated row may stay: blocked_fn skips it
         self.assertEqual([], [r["name"] for r in rows if only(r) and r.get("repo") != "Soulslyly/Whereabouts"])
-
-
-if __name__ == "__main__":
-    unittest.main()
+if __name__ == "__main__": unittest.main()

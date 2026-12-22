@@ -43,8 +43,8 @@ class LodTrigger(unittest.TestCase):
     def test_english_only_and_non_blocking_gates_allow_lod(self):
         due, why = modops._lod_decision(self.ctx(world()), 1)
         self.assertTrue(due and "outcome 1" in why, why)
-        self.assertTrue(modops._lod_after_verify_due(self.ctx(world(combat_qa={"status": "PASS"}, perf={"status": "UNVERIFIED"}, log_gates={"status": "UNVERIFIED"})), 1))
-        self.assertTrue(modops._lod_after_verify_due(self.ctx(None), 0))
+        self.assertTrue(modops._lod_decision(self.ctx(world(combat_qa={"status": "PASS"}, perf={"status": "UNVERIFIED"}, log_gates={"status": "UNVERIFIED"})), 1)[0])
+        self.assertTrue(modops._lod_decision(self.ctx(None), 0)[0])
 
     def test_blocking_failures_refuse_lod(self):
         for over in ({"status": "CRASH", "crashed": True}, {"crash": {"file": "x"}}, {"startup": {"status": "STARTUP_UNVERIFIED"}}, {"save_check": {"status": "FAIL"}}, {"save_check": {}}):
@@ -52,16 +52,16 @@ class LodTrigger(unittest.TestCase):
             self.assertFalse(due, over)
             self.assertIn("passed VERIFY", why)
         for over in ({"actions": {"status": "FAIL"}}, {"extra_actions": {"status": "UNVERIFIED"}}, {"combat_qa": {"status": "FAIL"}}, {"game_closed": False}):
-            self.assertFalse(modops._lod_after_verify_due(self.ctx(world(**over)), 1), over)
-        self.assertFalse(modops._lod_after_verify_due(self.ctx(None), 1) or modops._lod_after_verify_due(self.ctx(world(), {"lod_after_verify": False}), 1))
+            self.assertFalse(modops._lod_decision(self.ctx(world(**over)), 1)[0], over)
+        self.assertFalse(modops._lod_decision(self.ctx(None), 1)[0] or modops._lod_decision(self.ctx(world(), {"lod_after_verify": False}), 1)[0])
 
     def test_ui_failure_other_than_english_blocks(self):
-        self.assertFalse(modops._lod_after_verify_due(self.ctx(world(ui_qa=_ui(screen_fail=True))), 1)
-                         or modops._lod_after_verify_due(self.ctx(world(ui_qa={"status": "UNVERIFIED"})), 1))
+        self.assertFalse(modops._lod_decision(self.ctx(world(ui_qa=_ui(screen_fail=True))), 1)[0]
+                         or modops._lod_decision(self.ctx(world(ui_qa={"status": "UNVERIFIED"})), 1)[0])
         for mut in (lambda b: b.__setitem__("missing", ["magic"]), lambda b: b.__setitem__("phase", "menus"), lambda b: b["checks"][0].__setitem__("status", "UNVERIFIED")):
             bad = _ui()
             mut(bad)
-            self.assertFalse(modops._lod_after_verify_due(self.ctx(world(ui_qa=bad)), 1))
+            self.assertFalse(modops._lod_decision(self.ctx(world(ui_qa=bad)), 1)[0])
 
     def test_frozen_live_english_only_report_and_combat_rules(self):
         data = json.loads(FROZEN.read_text(encoding="utf-8"))
@@ -75,7 +75,7 @@ class LodTrigger(unittest.TestCase):
         del w["combat_qa"]
         self.assertTrue(not modops._lod_world_verdict(w)[0] and modops._lod_world_verdict(w, smoke=True)[0])
         w["combat_qa"] = {"status": "FAIL"}
-        self.assertFalse(modops._lod_world_verdict(w, smoke=True)[0] or modops._lod_after_verify_due(self.ctx(world(combat_qa={"status": "UNVERIFIED"})), 1))
+        self.assertFalse(modops._lod_world_verdict(w, smoke=True)[0] or modops._lod_decision(self.ctx(world(combat_qa={"status": "UNVERIFIED"})), 1)[0])
         w["combat_qa"] = {"status": "SKIPPED_SMOKE"}
         self.assertTrue(modops._lod_world_verdict(w)[0])
 

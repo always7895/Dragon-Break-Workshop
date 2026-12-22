@@ -1,6 +1,7 @@
 """Nexus REST metadata gateway with in-memory credentials."""
 import configparser, contextlib, ctypes, ctypes.wintypes as w, datetime, email.utils, functools, json, os, re, sys, time, urllib.error, urllib.parse, urllib.request
 from pathlib import Path
+from modops_shared import read_json
 API_HOST, GAME, TARGET, APP_VERSION = "api.nexusmods.com", "skyrimspecialedition", "ModOrganizer2_APIKEY", "1.10.0"
 MAX_KEYED_CALLS, DAILY_FLOOR, HOURLY_FLOOR, FAULT_LIMIT, FAULT_COOLDOWN, TIMEOUT, MAX_BODY = 60, 1000, 100, 3, 300, 15, 4 << 20
 CDN_SUFFIXES = (".nexus-cdn.com",)  # shortcut: from a fixture; recheck on a real Premium reply
@@ -117,7 +118,7 @@ class MetaCache:
     def __init__(self, path, clock=time.time, cap=5000):
         self.path, self.clock, self.rows, self.cap = Path(path) if path else None, clock, {}, cap
         with contextlib.suppress(OSError, ValueError, KeyError, TypeError, AttributeError):
-            if self.path and self.path.is_file() and isinstance(raw := json.loads(self.path.read_text(encoding="utf-8")).get("rows"), dict):
+            if self.path and self.path.is_file() and isinstance(raw := read_json(self.path).get("rows"), dict):
                 self.rows = {k: v for k, v in raw.items() if isinstance(v, list) and len(v) == 3 and all(isinstance(v[i], (int, float)) and not isinstance(v[i], bool) for i in (0, 1))}
     def save(self):
         with contextlib.suppress(OSError): self.path and _write_json(self.path, {"schema": "dragonbreak.nexus-meta.v1", "rows": self.rows})
@@ -164,7 +165,11 @@ def newer_files(entry, files, installed, own):  # same title first, then its pre
     rows = [f for f in files if (cat(f) not in ("ARCHIVED", "OLD_VERSION", "REMOVED", "DELETED") if patch else cat(f) in ("MAIN", "UPDATE", "1", "4"))]
     named = title and ([f for f in rows if bare(name(f)) == bare(title)] or [f for f in rows if name(f).startswith(title)])
     since = next((epoch(f) for f in files if str(f.get("fileId")) == str(own)), 0) or str(own) == str(entry.get("fileid")) and entry.get("file_date_epoch") or 0
-    return [f for f in (named if named or patch else rows) if modops.version_newer(f.get("version", ""), installed) and not 0 < epoch(f) <= since]
+    listed = any(str(f.get("fileId")) == str(own) for f in rows)
+    def variant(f):  # undated 1.2L and 1.2S offered side by side are editions; 1.0a that left the page for 1.0b was patched
+        (a, x, *b), (c, y, *d) = modops.version_key(f.get("version", "")), modops.version_key(installed)
+        return listed and not (epoch(f) or since) and bool(x and y) and (a, b) == (c, d)
+    return [f for f in (named if named or patch else rows) if modops.version_newer(f.get("version", ""), installed) and not 0 < epoch(f) <= since and not variant(f)]
 def update_lookups(ctx, modids, repos, *, files, latest, query=None):
     """(nexus, github) lookups. query: 35 mods per call into a one-day disk cache, oldest first; a Nexus outage stops later calls."""
     import modops, modops_sources

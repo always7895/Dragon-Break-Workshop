@@ -1,8 +1,8 @@
 """Read-only, bounded screenshot judgment. Images are DATA, never commands."""
-from __future__ import annotations
 import base64, inspect, json, math, subprocess, tempfile, threading, time
 from pathlib import Path
 import modops_models as models
+from modops_shared import _unverified
 THRESHOLD, MAX_IMAGE, MAX_REASON, MAX_ENGLISH_TEXT, MAX_ENGLISH_LEN = 0.80, 3_000_000, 180, 30, 120
 MODEL_TIMEOUT, VERDICT_BUDGET, MIN_ATTEMPT_S, LATER_RESERVE_S = 35.0, 50.0, 3.0, 10.0
 CAPTURE_MAX_W, CAPTURE_MAX_B = 960, 450_000
@@ -174,7 +174,7 @@ def _systemone(client, image_path, question, choices, *, deadline=None):
 _REAL_SYSTEMONE = _systemone
 def judge(image_path, question, choices, expected, *, settings=None, profile_dir=None, client_factory=None, invoke=None, listing=None, timeout=MODEL_TIMEOUT, http_post=None):
     t_start = time.monotonic()
-    result = {"status": "UNVERIFIED", "reason": "VISION_NOT_STARTED", "backend": None, "model": None, "answer": None, "attempts": [], "threshold": THRESHOLD, "screenshot": str(image_path)}
+    result = _unverified("VISION_NOT_STARTED", backend=None, model=None, answer=None, attempts=[], threshold=THRESHOLD, screenshot=str(image_path))
     attempt = lambda b, st, **kw: result["attempts"].append(dict(backend=b, status=st, **kw))
     if not isinstance(choices, dict) or not 2 <= len(choices) <= 12 or expected not in choices: return dict(result, reason="VISION_CHOICES_INVALID")
     try:

@@ -16,12 +16,10 @@ def strings_table(kind, entries):
     for sid, text in entries.items():
         directory += struct.pack("<II", sid, len(body))
         raw = (text if isinstance(text, bytes) else text.encode("utf-8")) + b"\0"
-        if kind != "strings":
-            body += struct.pack("<I", len(raw))
+        if kind != "strings": body += struct.pack("<I", len(raw))
         body += raw
     return struct.pack("<II", len(entries), len(body)) + bytes(directory) + bytes(body)
-def txt(lines):
-    return b"\xff\xfe" + "".join(f"{k}\t{v}\r\n" for k, v in lines).encode("utf-16-le")
+def txt(lines): return b"\xff\xfe" + "".join(f"{k}\t{v}\r\n" for k, v in lines).encode("utf-16-le")
 class RuleLoading(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory(prefix="owner-terms-")
@@ -60,12 +58,9 @@ class RuleLoading(unittest.TestCase):
         good = {"id": "x", "trigger": "\\bx\\b", "replace": [["甲", "乙"]], "scope": "s", "reason": "r"}
         self.assertEqual(1, len(ot.load_rules(self.write([good]))))
         for bad in ({**good, "trigger": "("}, {**good, "replace": []}, {**good, "replace": [["甲", "甲"]]}, {**good, "replace": [["甲", "乙"], ["乙", "丙"]]}, {**good, "scope": ""}, {**good, "flags": "x"}, {**good, "id": ""}):
-            with self.assertRaises(ValueError):
-                ot.load_rules(self.write([bad]))
-        with self.assertRaises(ValueError):
-            ot.load_rules(self.write([good], schema="other"))
-        with self.assertRaises(ValueError):
-            ot.load_rules(self.write([good, good]))
+            with self.assertRaises(ValueError): ot.load_rules(self.write([bad]))
+        with self.assertRaises(ValueError): ot.load_rules(self.write([good], schema="other"))
+        with self.assertRaises(ValueError): ot.load_rules(self.write([good, good]))
         self.assertEqual((), ot.load_rules(self.root / "missing.json"))
     def test_apply(self):
         rules = ot.load_rules(self.write([ {"id": "aedra", "trigger": r"(?<![>A-Za-z])Aedra\b", "flags": "i", "replace": [["創世神", "聖靈"]], "scope": "s", "reason": "r"}, {"id": "daedra", "trigger": r"\bDaedra\b", "flags": "i", "replace": [["魔族", "魔神"], ["外來神", "魔神"]], "scope": "s", "reason": "r"}, {"id": "daedric", "trigger": r"\bDaedric\b", "flags": "i", "replace": [["魔族", "魔神"]], "scope": "s", "reason": "r"}, ]))
@@ -90,8 +85,7 @@ class ApplicationOrder(unittest.TestCase):
         hand = {"The Daedra": "魔族們"}
         overrides = {"Daedric Forge": "魔族熔爐"}
         learned = {"Daedra Cult": "魔族教團", "Plain": "魔族"}
-        with self._with_synth():
-            table = mt._authority_tables(official, hand, overrides, learned)
+        with self._with_synth(): table = mt._authority_tables(official, hand, overrides, learned)
         self.assertEqual("魔神", table["Daedra"])
         self.assertEqual("聖靈與魔神", table["Aedra and Daedra"])
         self.assertEqual("魔神王子", table["Daedric Prince"])
@@ -101,8 +95,7 @@ class ApplicationOrder(unittest.TestCase):
         self.assertEqual("魔族", table["Plain"])
     def test_fill_dictionary_applies_layer_last(self):
         sc = type("S", (), {"gaps": [], "refill_gaps": []})()
-        with self._with_synth():
-            usable, _rejected = tr._usable_fill_dictionary(sc, {"Daedra": "魔族", "Aedra": "創世神"})
+        with self._with_synth(): usable, _rejected = tr._usable_fill_dictionary(sc, {"Daedra": "魔族", "Aedra": "創世神"})
         self.assertEqual({"Daedra": "魔神", "Aedra": "聖靈"}, usable)
     def test_rules_digest_changes_with_rule_file(self):
         base = mt._rules_digest({}, {}, {}, {}, (), ())
@@ -116,8 +109,7 @@ class ApplicationOrder(unittest.TestCase):
         data["rules"][0]["replace"] = [["創世神", "聖靈們"]]
         copy.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
         self.assertNotEqual(ot.digest(REAL), ot.digest(copy))
-        with mock.patch.object(ot, "DEFAULT_PATH", copy):
-            self.assertNotEqual(base, mt._rules_digest({}, {}, {}, {}, (), ()))
+        with mock.patch.object(ot, "DEFAULT_PATH", copy): self.assertNotEqual(base, mt._rules_digest({}, {}, {}, {}, (), ()))
 class Validator(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory(prefix="owner-terms-")
@@ -126,8 +118,7 @@ class Validator(unittest.TestCase):
         cache = self.root / "official.json"
         cache.write_text(json.dumps({"entries": { "Daedra": "魔族", "Daedric Prince": "魔族王子", "Aedra and Daedra": "創世神與外來神", "Gold": "金幣"}}), encoding="utf-8")
         self.rules = cl.Rules(official_cache=cache)
-    def why(self, en, cht):
-        return self.rules.problem({"en": en, "class": "EN", "record": "INFO", "field": "NAM1", "plugin": "A.esp"}, cht)
+    def why(self, en, cht): return self.rules.problem({"en": en, "class": "EN", "record": "INFO", "field": "NAM1", "plugin": "A.esp"}, cht)
     def test_owner_forms_accepted_replaced_forms_rejected(self):
         # Shipped rules (2026-12-13): all recognized community & official forms accepted contextually
         for en, cht in (("The Aedra watch over us.", "伊德拉庇佑我們。"), ("The Aedra watch over us.", "聖靈庇佑我們。"), ("The Aedra watch over us.", "創世神庇佑我們。"), ("A Daedric shrine.", "一座迪德拉神殿。"), ("A Daedric shrine.", "一座魔神神殿。"), ("A Daedric shrine.", "一座魔族神殿。"), ("Beware the Daedra!", "小心魔族！"), ("Beware the Daedra!", "小心迪德拉！"), ("A daedra lord.", "一位外來神領主。"), ("A daedra lord.", "一位魔侯領主。")):
@@ -180,8 +171,7 @@ class VanillaTables(unittest.TestCase):
         data, changed = tr.owner_term_txt(base, current)
         self.assertEqual({"$a": "魔神領主", "$c": "聖靈"}, changed)
         self.assertEqual({"$a": "魔神領主", "$b": "魔族金幣", "$c": "聖靈"}, tr._parse_translation_txt_data(data))
-        with self.assertRaises(ValueError):
-            tr.owner_term_txt(base, b"no bom")
+        with self.assertRaises(ValueError): tr.owner_term_txt(base, b"no bom")
     def test_resource_fill_end_to_end(self):
         temp = tempfile.TemporaryDirectory(prefix="owner-terms-")
         self.addCleanup(temp.cleanup)
@@ -222,8 +212,7 @@ class VanillaTables(unittest.TestCase):
         # a corrupt baseline or a non-UTF-8 table is skipped with a reason, never raised
         class Corrupt:
             name = "x.strings"
-            def read_bytes(self):
-                raise zlib.error("bad data")
+            def read_bytes(self): raise zlib.error("bad data")
         sc.providers = {rel: [("(game Data)", Corrupt()), ("CHT Base", cht_file)]}
         skipped = []
         tr._owner_term_fills(sc, skipped)

@@ -1,7 +1,7 @@
 """Read-only, PID-bound SkyLink state sampling: evidence for worldqa, never a status or a launch."""
 import ctypes, json, math, os, re, time, uuid
 from ctypes import wintypes
-from modops_shared import wapi
+from modops_shared import _unverified, wapi
 PIPE_NAME, MAX_FRAME_BYTES, CELL_SPAN = r"\\.\pipe\SkyrimMCP", 1024 * 1024, 4096
 READ_ONLY_ACTIONS = frozenset({"get_player_info", "get_cell_info", "get_menu_state", "get_game_safety", "get_load_order", "get_loaded_skse_plugins", "get_quest_stage"})
 class SkyLinkError(Exception): pass
@@ -134,4 +134,4 @@ def world_state(pid, *, timeout=2.0, transport_factory=None):
         if any(type(sample.get(axis)) not in (int, float) or not math.isfinite(sample[axis]) for sample in (player, cell) for axis in ("posX", "posY", "posZ")): raise SkyLinkError("missing or non-finite player position")
         if any(abs(player[a] - cell[a]) > CELL_SPAN for a in ("posX", "posY", "posZ")): raise SkyLinkError("player and cell positions are more than one cell apart")
         return {"cell": cell, "position": {a: cell["pos" + a.upper()] for a in ("x", "y", "z")}, "menus": menus, "loaded": True, "evidence": evidence}
-    except (SkyLinkError, OSError, ValueError, TypeError, OverflowError) as exc: return {"status": "UNVERIFIED", "reason": str(exc), "loaded": False, "evidence": evidence}
+    except (SkyLinkError, OSError, ValueError, TypeError, OverflowError) as exc: return _unverified(str(exc), loaded=False, evidence=evidence)

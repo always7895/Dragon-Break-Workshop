@@ -2,7 +2,6 @@
 import contextlib, io, json, lzma, struct, tempfile, types, unittest, zlib
 from pathlib import Path
 from unittest import mock
-
 from fixture import FakeMO2, ROOT, modops  # noqa: F401
 import modops_closure as closure, modops_finalscan as fs, modops_model_translate as mt, modops_translate as tr, test_smoke_translate as _t
 
@@ -45,8 +44,7 @@ def patched():
 class FontExtractTests(unittest.TestCase):
     def test_swf_fws_cws_zws_and_ttf_cmap(self):
         tags = (define_font("龍劍"), define_font("書", wide_offsets=True), define_font("AB", code=48))
-        for sig in (b"FWS", b"CWS", b"ZWS"):
-            self.assertEqual(set("龍劍書AB"), fs._swf_glyphs(swf(sig, *tags)), sig)
+        for sig in (b"FWS", b"CWS", b"ZWS"): self.assertEqual(set("龍劍書AB"), fs._swf_glyphs(swf(sig, *tags)), sig)
         self.assertRaises(ValueError, fs._swf_glyphs, b"GIF89a")
         two = (define_font("龍劍"), tag(1, b"\0" * 16), define_font("書"))
         for sig in (b"FWS", b"CWS", b"ZWS"):
@@ -70,7 +68,6 @@ class FontExtractTests(unittest.TestCase):
 class FinalScanGateTests(FakeMO2, unittest.TestCase):
     mod, profile = _t.GapSmoke.mod, _t.GapSmoke.profile
     rec = staticmethod(lambda kind, fid, **t: _t.record(kind, fid, [_t.sub("EDID", _t.z("Id" + format(fid, "X")))] + [_t.sub(k, _t.z(v)) for k, v in t.items()]))
-
     def test_profile_fonts_route_book_text_and_fail_on_missing_glyphs(self):
         self.mod("Base", {"A.esp": _t.plugin_bytes([_t.group("WEAP", self.rec("WEAP", 0x800, FULL="龍劍")), _t.group("BOOK", self.rec("BOOK", 0x801, DESC="書"))]),
                           "Interface/Translations/Foo_english.txt": b"\xff\xfe" + "$A\t台\r\n".encode("utf-16-le")})
@@ -89,7 +86,6 @@ class FinalScanGateTests(FakeMO2, unittest.TestCase):
         self.assertIn("CHT_GLYPH_MISSING: 1 glyphs: 劍", rep["gate_problems"])
         self.assertIn(("台", "vmad", True), calls)
         self.assertIn(("書", "plugin", True), calls)
-
     def test_handwritten_book_uses_handwritten_font_not_book_union(self):
         self.mod("Base", {"A.esp": _t.plugin_bytes([_t.group("BOOK", self.rec("BOOK", 0x801, DESC='<font face="$HandwrittenFont">龍</font>')), _t.group("BOOK", self.rec("BOOK", 0x802, DESC='<font face="$HandwrittenFont">劍</font>'))])})
         self.mod("Fonts", {"Interface/fontconfig.txt": 'fontlib "Interface\\UI.swf"\nfontlib "Interface\\SkyrimBooks.swf"\nfontlib "Interface\\Handwritten_Font.swf"\n',
@@ -99,7 +95,6 @@ class FinalScanGateTests(FakeMO2, unittest.TestCase):
         with stack: rep = fs.verify_final_winners(self.ctx)
         self.assertEqual((1, ["CHT_GLYPH_MISSING: 1 glyphs: 劍"], [{"where": "A.esp a.esp:000802 BOOK.DESC", "missing": "劍"}]),
                          (rep["counts"]["missing_glyphs"], rep["gate_problems"], rep["missing_glyph_samples"]))
-
     def test_unified_fontlib_falls_back_book_to_ui_and_declared_missing_fails_closed(self):
         self.mod("Base", {"A.esp": _t.plugin_bytes([_t.group("BOOK", self.rec("BOOK", 0x801, FULL="書名", DESC="書本內容"))])})
         self.mod("Unified", {"Interface/fontconfig.txt": 'fontlib "Interface\\fonts_cht.swf"\nmap "$SkyrimBooks" = "CHTFont" Normal\n',
@@ -128,7 +123,6 @@ class FinalScanGateTests(FakeMO2, unittest.TestCase):
         with self.assertRaisesRegex(ValueError, r"Interface\\Handwritten_Missing\.swf: unreadable font SWF \(ValueError\)"):
             self.mod("Unified", {"Interface/Handwritten_Missing.swf": b"FWSbad"})
             fs.extract_profile_font_glyphs(tr.scan_profile(self.ctx))
-
     def test_mojibake_and_taiwan_drift_fail_closed_with_allowlist(self):
         texts = [("Skyrim.esm", i, "WEAP", "FULL", 0, t.encode("utf-8")) for i, t in enumerate(("鐵劍", "Ã©x", "台灣", "点"))]
         plugin = {"name": "X.esp", "mod": "X", "path": "X.esp", "record": {"texts": texts, "records": [t[:2] for t in texts]}}
@@ -144,7 +138,6 @@ class FinalScanGateTests(FakeMO2, unittest.TestCase):
         self.assertEqual(["SIMPLIFIED_LEFT: 1 winning strings leak", "MOJIBAKE_LEFT: 1 corrupted/mojibake strings left", "TAIWAN_TERM_DRIFT: 1 non-unified strings left"], got["gate_problems"])
         self.assertEqual([("X.esp Skyrim.esm:000002 WEAP.FULL", "台灣")], got["taiwan_unify_samples"])
         self.assertEqual((0, ["SIMPLIFIED_LEFT: 1 winning strings leak", "MOJIBAKE_LEFT: 1 corrupted/mojibake strings left"]), (allowed["counts"]["taiwan_unify_left"], allowed["gate_problems"]))
-
     def test_real_allowlist_matches_vigilant_fill_winner_without_plugin_pin(self):
         entries, problems = fs.load_allowlist()
         self.assertEqual([], problems)
@@ -154,7 +147,6 @@ class FinalScanGateTests(FakeMO2, unittest.TestCase):
         sc = types.SimpleNamespace(gaps=[], parsed=[plugin], fill_record_winners={}, winners={}, providers={}, strings=None)
         rep = fs.verify_final_winners(types.SimpleNamespace(profile="P"), scan=sc)
         self.assertEqual((True, 0, 0), (rep["ok"], rep["counts"]["mojibake_left"], rep["counts"]["allowlist_problems"]))
-
     def test_vmad_allowlist_book_cnam_and_mixed_handwritten_segments(self):
         b_ok = _t.plugin_bytes([_t.group("BOOK", self.rec("BOOK", 0x801, CNAM="劍", DESC='<font face="$HandwrittenFont"><font size="18">龍</font>虎</font>劍'))])
         b_bad = _t.plugin_bytes([_t.group("BOOK", self.rec("BOOK", 0x802, CNAM="虎", DESC='龍<font face="$HandwrittenFont">虎</font>劍')),
@@ -164,8 +156,7 @@ class FinalScanGateTests(FakeMO2, unittest.TestCase):
                            "Interface/UI.swf": swf(b"FWS", define_font("劍")), "Interface/SkyrimBooks.swf": swf(b"FWS", define_font("劍")), "Interface/Handwritten.swf": swf(b"FWS", define_font("龍虎"))})
         self.profile(["Fonts", "Base"], ["B.esp"])
         stack, _ = patched()
-        with stack:
-            ok_rep = fs.verify_final_winners(self.ctx)
+        with stack: ok_rep = fs.verify_final_winners(self.ctx)
         self.assertEqual((True, 0), (ok_rep["ok"], ok_rep["counts"]["missing_glyphs"]))
         q_plug = {"name": "Q.esp", "mod": "Q", "path": "Q.esp",
                   "record": {"texts": [("Q.esp", 0x803, "QUST", "VMAD", 0, b"\xe5\x8f\xb0\xe7\x81\xa3"),
@@ -182,12 +173,10 @@ class FinalScanGateTests(FakeMO2, unittest.TestCase):
         self.mod("Bad", {"B.esp": b_bad})
         self.profile(["Fonts", "Bad"], ["B.esp"])
         stack2, _ = patched()
-        with stack2:
-            bad_rep = fs.verify_final_winners(self.ctx)
+        with stack2: bad_rep = fs.verify_final_winners(self.ctx)
         self.assertEqual((0, 0), (rep["counts"]["taiwan_unify_left"], rep["counts"]["allowlist_problems"]))
         self.assertEqual((2, [{"where": "B.esp b.esp:000802 BOOK.CNAM", "missing": "虎"}, {"where": "B.esp b.esp:000802 BOOK.DESC", "missing": "龍"}]),
                          (bad_rep["counts"]["missing_glyphs"], bad_rep["missing_glyph_samples"]))
-
     def test_boundary_cascade_and_compound_protections_pass_final_scan_without_mocks(self):
         self.mod("Demo", {"Interface/Translations/Demo_english.txt": b"\xff\xfe" + "$A\t計算魔力消耗\r\n$B\t酸黃油\r\n$C\t三文魚幹\r\n$D\t計算法術傷害\r\n".encode("utf-16-le")})
         self.profile(["Demo"], [])
@@ -198,7 +187,6 @@ class FinalScanGateTests(FakeMO2, unittest.TestCase):
         self.assertEqual({"$a": "計算法力消耗", "$b": "酸奶油", "$c": "鮭魚乾", "$d": "計算法術傷害"}, out_txt)
         rep = fs.verify_final_winners(self.ctx, glyphs=None)
         self.assertEqual((True, 0, []), (rep["ok"], rep["counts"]["taiwan_unify_left"], rep["gate_problems"]))
-
     def test_fill_mod_overwritten_txt_and_mcm_attribute_to_source_mod_for_allowlist(self):
         self.mod("DemoMod", {
             "Demo.esp": _t.plugin_bytes([_t.group("ACTI", self.rec("ACTI", 0x800, FULL="???", RNAM="Activate"))]),
@@ -237,7 +225,6 @@ class ClosureAndReportTests(unittest.TestCase):
         self.assertEqual(("裂谷",), closure.ALT_FORMS["The Rift"])
         overrides = json.loads((ROOT / "config" / "cht-glossary-overrides.json").read_text(encoding="utf-8"))["overrides"]
         self.assertEqual("高麗菜", next(r["choose"] for r in overrides if r["english"] == "Cabbage"))
-
     def test_closure_accepts_unified_protected_compounds_and_rejects_mainland_terms(self):
         cl_rules = closure.Rules()
         self.assertIsNone(cl_rules.problem({"en": "Map Marker", "class": "EN", "surface": "plugin_text"}, "地圖標記"))
@@ -262,8 +249,7 @@ class ClosureAndReportTests(unittest.TestCase):
             doc = json.loads(tr.TAIWAN_UNIFY_PATH.read_text(encoding="utf-8"))
             doc["protect"].append("臨時測試詞")
             unify_copy.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
-            with mock.patch.object(tr, "TAIWAN_UNIFY_PATH", unify_copy):
-                self.assertNotEqual(base_dig, mt._rules_digest({}, {}, {}, {}, (), ()))
+            with mock.patch.object(tr, "TAIWAN_UNIFY_PATH", unify_copy): self.assertNotEqual(base_dig, mt._rules_digest({}, {}, {}, {}, (), ()))
         idx_off = tr.glossary_index({"Greater Ward": "高級結界術", "Greater Healing": "高級治癒術", "Greater Soul Gem": "高級靈魂石", "Greater Fear": "高級威懼術"}, mainland_terms=cl_rules.taiwan)
         self.assertEqual({"greater ward": ("Greater Ward", "高級結界術"), "greater healing": ("Greater Healing", "高級治癒術"), "greater soul gem": ("Greater Soul Gem", "高級靈魂石")}, dict(idx_off))
         self.assertIsNone(mt.check_answer({"en": "Greater Ward", "terms": []}, "高級結界術", taiwan=mt._taiwan_terms(), exact="高級結界術"))
@@ -291,8 +277,7 @@ class ClosureAndReportTests(unittest.TestCase):
             mt.check_answer({"en": "鼠标", "terms": []}, "鼠標"),
             tr.batch_problems("Iron Sword", "鐵劍\ufffd"),
             tr.batch_problems("Iron Sword", "鉄の剣"),
-        ):
-            self.assertTrue(reason is not None and mt._is_validation_rejection(reason), reason)
+        ): self.assertTrue(reason is not None and mt._is_validation_rejection(reason), reason)
         with tempfile.TemporaryDirectory() as tmp3:
             cp3, gp3 = Path(tmp3) / "amb.json", Path(tmp3)
             cp3.write_text(json.dumps({"entries": {"Whiterun Bread": "白漫麵包", "Bake Whiterun Bread": "烤白漫麵包", "Eat Whiterun Bread": "吃白漫麵包", "Sell Whiterun Bread": "賣白漫麵包"},
@@ -319,7 +304,6 @@ class ClosureAndReportTests(unittest.TestCase):
                                           winners={"interface/translations/m_english.txt": ("M", txt4), "mcm/config/demo/config.json": ("M", cfg4)})
                 r4 = fs.verify_final_winners(types.SimpleNamespace(profile="P"), scan=sc4, allowlist_path=p4 / "none.json", glyphs=None)
                 self.assertEqual((False, 2, ["KOREAN_LEFT: 2 winning strings leak"]), (r4["ok"], r4["counts"]["korean_left"], r4["gate_problems"]))
-
     def test_ui_surface_glossary_terms_align_with_ui_taiwan_unify(self):
         with tempfile.TemporaryDirectory() as tmp:
             cp = Path(tmp) / "off.json"
@@ -339,7 +323,6 @@ class ClosureAndReportTests(unittest.TestCase):
                 self.assertIsNone(tr._t6a_problem(ctx, plug_comp, "自動保存選項"))
             finally:
                 tr._T6A.clear()
-
     def test_round15_chs_s2twp_taiwan_unify_alignment(self):
         cl_rules, tw, amb = closure.Rules(), mt._taiwan_terms(), mt._ambiguous_examples()
         ok_cases = [
@@ -372,7 +355,6 @@ class ClosureAndReportTests(unittest.TestCase):
             {"en": "压缩包", "class": "CHS", "where": "MISC.FULL M.esp"},
         ], taiwan=tw))
         self.assertEqual([("精力藥水"), ("介面排版"), None], [it.get("s2twp_baseline") for it in prompt["items"]])
-
     def test_round16_chs_blocked_bases_ui_terms_bsa_fonts_skse_tween_gmst_and_long_book(self):
         cl_rules, tw, amb = closure.Rules(), mt._taiwan_terms(), mt._ambiguous_examples()
         for en, cht, surf in (("游戏佈局", "遊戲排版", "plugin_text"), ("游戏中的闲置动作", "遊戲中的待機動作", "plugin_text")):
@@ -389,7 +371,6 @@ class ClosureAndReportTests(unittest.TestCase):
         self.assertEqual([["Button Scheme", "按鈕設定"]], ui_p["items"][0]["terms"])
         sc_hb = types.SimpleNamespace(gaps=[], refill_gaps=[], heal_gaps=[{"record": "BOOK", "text": "A " * 2000}])
         self.assertEqual({"A " * 2000}, mt._verified_long_book_sources(sc_hb))
-
     def test_round16_bsa_font_skse_tween_and_gmst_gates(self):
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp)
@@ -415,7 +396,6 @@ class ClosureAndReportTests(unittest.TestCase):
             self.assertEqual(set("龍劍"), fonts["ui"])
             rep = fs.verify_final_winners(ctx, scan=sc, allowlist_path=p / "none.json")
             self.assertEqual((False, 1, 1, 0), (rep["ok"], rep["counts"]["simplified_left"], rep["counts"]["taiwan_unify_left"], rep["counts"]["raw_keys"]))
-
     def test_round18_smf_and_community_shaders_font_gates_and_corrupt_fontconfig(self):
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp)
@@ -477,9 +457,7 @@ class ClosureAndReportTests(unittest.TestCase):
             (ctx.mo2 / "mods/UIFonts/Interface/fontconfig.txt").unlink()
             bad_bsa = _t.bsa_file({"interface/fontconfig.txt": b"A" * 64}, compressed=True, version=104)
             (ctx.mo2 / "mods/UIFonts/Bad.bsa").write_bytes(bad_bsa[:-16] + b"\x00" * 16)
-            with self.assertRaisesRegex(ValueError, "interface/fontconfig.txt: unreadable"):
-                fs.extract_profile_font_glyphs(tr.scan_profile(ctx))
-
+            with self.assertRaisesRegex(ValueError, "interface/fontconfig.txt: unreadable"): fs.extract_profile_font_glyphs(tr.scan_profile(ctx))
     def test_final_english_report_prints_new_counts(self):
         with tempfile.TemporaryDirectory() as root, io.StringIO() as out:
             ctx = types.SimpleNamespace(profile_dir=Path(root), dry=False, profile="P", _go_report={})

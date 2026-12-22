@@ -2,7 +2,7 @@
 import configparser, ctypes, html, json, ntpath, os, re, shutil, subprocess, sys, tempfile, time, urllib.parse, uuid, webbrowser
 from pathlib import Path
 from types import SimpleNamespace
-from modops_shared import atomic_replace_bytes, hash_file, read_json_or, wapi, write_json
+from modops_shared import _err, atomic_replace_bytes, hash_file, read_json, read_json_or, wapi, write_json
 from modops_tool_engine import need
 SUPPORTED_RUNTIME, STEAM_APP_ID = (1, 7, 104), "489830"
 PIN_FILE = Path(__file__).resolve().parents[1] / "config" / "bootstrap-lock.json"
@@ -142,7 +142,7 @@ class NativeOps:
             out.update(preflight=host["status"], checks=host["checks"], audio=modops_audio.probe_default_audio_format())
             for c in (c for c in host["checks"] if c["status"] != "PASS"): print(f"[preflight] {c['status']} {c['check']}: {c['detail']}. Owner step: {STEPS[c['check']]}", flush=True)
             low = next((c["detail"] for c in host["checks"] if (c["check"], c["status"]) == ("space", "FAIL")), None)
-        except (OSError, ValueError, KeyError, TypeError, AttributeError, RuntimeError) as exc: out["error"] = f"{type(exc).__name__}: {exc}"
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, RuntimeError) as exc: out["error"] = _err(exc)
         if "error" in out: print(f"[preflight] FAIL host checks: {out['error']}", flush=True)
         # TIER_GB sizes an empty install: a populated mods folder already holds that space
         _need(not low or any((Path(s["mo2_root"]) / "mods").glob("*")), f"Not enough disk space: {low}. {STEPS['space']}")
@@ -157,7 +157,7 @@ class NativeOps:
             print(f"[preflight] GPU driver {driver.get('version') or 'unknown'}; official driver page: {driver.get('url') or 'your GPU vendor'}", flush=True)
             if gpu.get("fg_supported") and hags.get("status") in ("CHANGE", "UNKNOWN"): print(f"[preflight] WARN hags: off or unset. Owner step: {hags['note']}", flush=True)
             return {"hardware": rep.get("recommendations"), "os_optimization": {"steps": len(opt.get("steps") or ()), "summary": (opt.get("audit") or {}).get("summary")}}
-        except Exception as exc: return {"os_optimization": {"error": f"{type(exc).__name__}: {exc}"}}
+        except Exception as exc: return {"os_optimization": {"error": _err(exc)}}
     def vcredist_installed(self, minimum):
         inst, ver = (_hklm(r"SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64", n) for n in ("Installed", "Version"))
         return inst == 1 and ver is not None and version_tuple(ver) >= version_tuple(minimum)
@@ -201,7 +201,7 @@ def _regular(path):
     for part in (path, *path.parents): _need(not (part.is_symlink() or (part.exists() and getattr(part.lstat(), "st_file_attributes", 0) & 0x400)), f"Link/reparse point refused: {part}")
     return path.is_file()
 def ensure_dotnet(ctx, *, ops=None, pin=None):  # returns DOTNET_ROOT and exports it to the tools this process starts; never needs UAC
-    root, pin = Path(ctx.mo2) / "tools" / "dotnet", pin or json.loads(PIN_FILE.read_text(encoding="utf-8"))["artifacts"]["dotnet"]
+    root, pin = Path(ctx.mo2) / "tools" / "dotnet", pin or read_json(PIN_FILE)["artifacts"]["dotnet"]
     if (found := __import__("modops_elevate").dotnet10_root(root, Path(__file__).with_name("dotnet"))) is None:
         _need(not (_regular(root) or root.exists()), f"{root} exists without a .NET 10 runtime; delete it, then start again")
         root.parent.mkdir(parents=True, exist_ok=True)
@@ -216,7 +216,7 @@ def ensure_dotnet(ctx, *, ops=None, pin=None):  # returns DOTNET_ROOT and export
 class Bootstrap:
     def __init__(self, project, *, ops=None, pins=None, profile="ModOps-Main"):
         self.project, self.ops = Path(project).resolve(), ops or NativeOps()
-        self.pins = pins if pins is not None else json.loads(PIN_FILE.read_text(encoding="utf-8"))
+        self.pins = pins if pins is not None else read_json(PIN_FILE)
         _need(not _unsafe_name(profile or ""), "Invalid bootstrap profile")
         work = self.project / ".bootstrap"
         self.profile, self.cache, self.state_path, self.staging = profile, work / "downloads", work / "state.json", work / "staging"
@@ -262,7 +262,7 @@ class Bootstrap:
     def discover(self):
         sp = self.project / "config" / "local-settings.json"
         _need(not sp.exists() or _regular(sp), "Unsafe local-settings.json")
-        _need(isinstance(settings := (json.loads(sp.read_text(encoding="utf-8")) if sp.exists() else {}), dict), "local-settings.json must contain an object")
+        _need(isinstance(settings := (read_json(sp) if sp.exists() else {}), dict), "local-settings.json must contain an object")
         game = settings.get("game_root") or (str(Path(settings["game_data"]).parent) if settings.get("game_data") else None)
         game = Path(game).resolve() if game else discover_game(self.ops.steam_roots())
         _need(version_tuple(actual := self.ops.runtime_version(game / "SkyrimSE.exe"))[:3] == SUPPORTED_RUNTIME, f"Unsupported Skyrim runtime {actual}; required 1.7.104")

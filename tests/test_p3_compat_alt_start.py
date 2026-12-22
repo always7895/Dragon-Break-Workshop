@@ -9,7 +9,6 @@ import modops_compat_patches as cpp, modops_requirements as requirements, modops
 import test_smoke_compat as _smoke
 from fixture import FakeMO2
 from _helpers import group, plugin_bytes, record, sub, z
-
 # P3-T12c-1: compatibility patch report, version resource conditions and candidates.
 PATCH_LINK = "Patch for Target: [Target - Other Patch](https://www.nexusmods.com/skyrimspecialedition/mods/777/)"
 
@@ -29,7 +28,6 @@ class Facts:
         return (Path(self.game_root) / norm[3:]).exists() if norm.startswith("../") else norm.casefold() in self.index
     def list_dir(self, directory): return [n for n in self.index if "/" not in n] if not directory else []
     def checksums(self, path): return 0xDEADBEEF
-
 YAML = """\
 plugins:
   - name: 'Target.esp'
@@ -88,7 +86,6 @@ class CompatPatchesTests(Base):
     CATALOGUE = {"entries": [{"name": "Target Mod 1.0", "kind": "nexus", "modid": 4000, "plugins": ["Target.esp"]},
                              {"name": "Other Patch Mod", "kind": "nexus", "modid": 9, "plugins": ["Target - Other3 Patch.esp"]}]}
     contents = staticmethod(lambda modid, fileid: {12: ["Data/Target - Other Patch.esp"], 11: ["Data/Target.esp"]}.get(fileid))
-
     def test_versions_conditions_and_removals(self):
         exe = self.put_exe("SkyrimSE.exe", (1, 5, 97, 0))
         self.assertEqual(("1.5.97.0", "1.5.97.0"), (cpp.pe_version(exe), cpp.pe_product_version(exe)))
@@ -149,7 +146,6 @@ class CompatPatchesTests(Base):
         self.assertEqual(({"Real Mod"}, {"Real Mod"}), ({r["mod"] for r in self.report(["Plain.esp"], catalogue=cat, providers={"Plain.esp": "Real Mod"})["rows"]}, {r["mod"] for r in self.report(["Plain.esp"], catalogue=cat)["rows"]}))
         cat2 = {"entries": [{"name": "Patch Mod", "kind": "nexus", "modid": 5, "patch_for": ["Target Mod"]}, {"name": "Kept Patch", "kind": "nexus", "modid": 6, "patch_for": ["Live Mod"]}]}
         self.assertEqual(["Patch Mod"], [r["plugin"] for r in self.report(["Target.esp"], catalogue=cat2, enabled=["Patch Mod", "Kept Patch", "Live Mod"])["removals"] if r["reason"] == "TARGET_NOT_ENABLED"])
-
     def test_candidates_resolve_publish_and_report(self):
         import modops
         self.put_exe("SkyrimSE.exe", (1, 5, 97, 0))
@@ -234,29 +230,24 @@ class CompatPatchesTests(Base):
         loaded = json.loads(path.read_text(encoding="utf-8"))
         self.assertEqual((json.dumps(b, sort_keys=True), "modops-compat-patches.json", a["counts"], 1, []),
                          (json.dumps(a, sort_keys=True), path.name, loaded["counts"], loaded["schema"], [p.name for p in path.parent.iterdir() if p.name != path.name]))
-
 # P3-T12c-1: a patch file on the page of an installed mod is its own catalogue entry.
 URL = "https://www.nexusmods.com/skyrimspecialedition/mods/52130"
 
 class AdditionalFile(FakeMO2, unittest.TestCase):
     FILES = [{"fileId": 100, "category": "MAIN", "name": "Apothecary", "version": "1.3.9"},
              {"fileId": 200, "category": "OPTIONAL", "name": "Apothecary - Rare Curios Patch", "version": "1.0"}]
-
     def info(self, files, contents):
         return {"name": "Apothecary", "author": "a", "version": "1.3.9", "updated": "2026-01-01", "adult": False,
                 "metadata_complete": True, "description": "Anniversary Edition", "files": files, "contents": contents, "requirements": [], "translations": []}
-
     def setUp(self):
         super().setUp()
         self.main = self.entry("Apothecary 1.3.9", kind="nexus", modid=52130, fileid=100, plugins=["Apothecary.esp"], version="1.3.9", archive="Apothecary.zip")
         self.catalog([self.main])
         self.catalogue = modops.load_json(self.ctx.catalogue)
         self.ctx.size = 1500
-
     def screen(self, file_id, contents, **kw):
         meta = self.info(self.FILES, contents)
         return add.screen_one(f"{URL}?tab=files&file_id={file_id}", self.catalogue, nexus=lambda m: meta, github=lambda *a: {}, rules={}, ctx=self.ctx, **kw)
-
     def test_screening_and_apply_rules(self):
         self.assertIn(self.screen(200, ["Data/Apothecary - Rare Curios Patch.esp"])["verdict"], ("ALREADY_INSTALLED", "UPDATE_AVAILABLE"))
         row = self.screen(200, ["Data/Apothecary - Rare Curios Patch.esp"], additional_file=True)
@@ -277,7 +268,6 @@ class AdditionalFile(FakeMO2, unittest.TestCase):
                          (len(res["applied"]), sorted((x["modid"], x["fileid"]) for x in entries if x["modid"] == 52130),
                           next(x for x in entries if x.get("fileid") == 200)["patch_for"], len({x["name"].casefold() for x in entries}),
                           "file_id=200" in (self.ctx.downloads / "modops-nexus-click.html").read_text(encoding="utf-8")))
-
     def test_two_patch_files_and_update_isolation(self):
         files = self.FILES + [{"fileId": 300, "category": "OPTIONAL", "name": "Apothecary - Wyrmstooth Patch", "version": "1.0"}]
         rows = []
@@ -301,7 +291,6 @@ class AdditionalFile(FakeMO2, unittest.TestCase):
         names2 = {r["name"]: r for r in modops.detect_updates(self.ctx, [patch], nexus_lookup=lambda m: ufiles, github_lookup=lambda r: "v0") if r["source"] == "nexus"}
         self.assertEqual(210, names2[patch["name"]]["fileid"])
         self.assertEqual([], [r for r in modops.detect_updates(self.ctx, [patch], nexus_lookup=lambda m: ufiles[:1], github_lookup=lambda r: "v0") if r["source"] == "nexus"])
-
 # T12c-2: Alternate Perspective against Live Another Life (LOOT masterlist inc).
 LAL = "Alternate Start - Live Another Life - SSE 4.2.6a"
 NB = "New Beginnings - Live Another Life Extension SSE 1.3"
@@ -309,8 +298,7 @@ AP = "Alternate Perspective - Alternate Start"
 EBQO = "Even Better Quest Objectives SE - EBQO SE 1.11.1"
 LAL_PLUGINS = ("alternate start - live another life.esp", "alternate start -- new beginnings.esp")
 
-def load(name):
-    return json.loads((ROOT / "config" / name).read_text(encoding="utf-8"))
+def load(name): return json.loads((ROOT / "config" / name).read_text(encoding="utf-8"))
 
 class RealCatalogue(unittest.TestCase):
     @classmethod
@@ -358,12 +346,10 @@ class GoPlanAndRequirements(FakeMO2, unittest.TestCase):
         payload = [group("WEAP", record("WEAP", 0x800, [sub("EDID", z("E" + name[:3])), sub("FULL", z(text))]))] if text else []
         path.write_bytes(plugin_bytes(payload, masters=masters))
         return path
-
     def test_go_plan_pruning_snapshots_and_inactive_fill(self):
         self.ctx.command, self.ctx.size = "go", 1000
         self.catalogue([self.entry(AP, modid=50307, kind="nexus"), self.entry(LAL, modid=272, kind="nexus")])
-        with self.assertRaisesRegex(modops.ModopsError, "exclusive group alternate-start"):
-            modops.read_catalogue(self.ctx)
+        with self.assertRaisesRegex(modops.ModopsError, "exclusive group alternate-start"): modops.read_catalogue(self.ctx)
         self.catalogue([self.entry(AP, modid=50307, kind="nexus"), self.entry(LAL, modid=272, kind="nexus", enabled=False, keep_installed=True)])
         self.assertEqual([AP], [e["name"] for e in modops.read_catalogue(self.ctx)])
         self.catalogue([self.entry("Base", plugins=["Base.esp"], category="2 UI, HUD, QoL", priority=0),
@@ -403,7 +389,6 @@ class GoPlanAndRequirements(FakeMO2, unittest.TestCase):
                                 self.base / "scratch" / tr.FILL_NAME, scan=tr.scan_profile(self.ctx))
         fnames = sorted(Path(f["path"]).name.casefold() for f in res["files"])
         self.assertTrue(len(fnames) == 2 and not any("live another life" in n for n in fnames) and any("active" in n for n in fnames) and any("other" in n for n in fnames))
-
     def test_requirements_audit_and_add_screening(self):
         self.ctx.command = "go"
         ap = self.entry(AP, kind="local", modid=50307)
@@ -415,8 +400,7 @@ class GoPlanAndRequirements(FakeMO2, unittest.TestCase):
             rows, rep = requirements.audit(self.ctx, adapter=mock.Mock())
             self.assertEqual(0, rep["summary"]["reenabled"])
             self.assertNotIn("NB Consumer", [r["name"] for r in rows])
-            if keep:
-                self.assertIs(False, {e["name"]: e for e in modops.load_json(self.ctx.catalogue)["entries"]}[NB]["enabled"])
+            if keep: self.assertIs(False, {e["name"]: e for e in modops.load_json(self.ctx.catalogue)["entries"]}[NB]["enabled"])
         (self.ctx.profile_dir / "modops-requirements-cache.json").unlink(missing_ok=True)
         self.catalog([self.entry(NB, kind="local", modid=4939, enabled=False), consumer])
         self.assertEqual(1, requirements.audit(self.ctx, adapter=mock.Mock())[1]["summary"]["reenabled"])

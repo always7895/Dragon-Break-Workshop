@@ -4,7 +4,7 @@ import json, ntpath, re
 from datetime import datetime
 from pathlib import Path
 from modops_autodebug import section_header
-from modops_shared import read_json_or
+from modops_shared import _err, read_json, read_json_or
 ALLOWLIST_FILE, MAX_LOG_BYTES, MAX_LISTED = Path(__file__).resolve().parent.parent / "config" / "log-gate-allowlists.json", 16_000_000, 40
 _LEVEL, _BDI_FAIL, _BDI_OTHER, _OAR_BLOCK = re.compile(r"\[(trace|debug|info|warn(?:ing)?|error|critical|fatal|[TDIWECF])\]", re.I), re.compile(r'Fail to Inject a (event|variable) "([^"]+)" to graph "([^"]+)"'), re.compile(r"\[(?:E|C|F|error|critical|fatal)\]|failed!", re.I), re.compile(r"\] Creating replacement animations for ")
 _PATCH_FAILURE = re.compile(r"(?i)(\bMod \"[^\"]+\"|\bpatch\b).*\b(FAILED|missing)\b|\b(FAILED|missing)\b.*\bpatch\b")
@@ -18,7 +18,7 @@ _CS_LOCALE, _NGIO_ERROR = re.compile(r"^\[I18n\] (?:Switched to locale '|Initial
 _SKSE_PLUGIN_LIST, _SKSE_PLUGIN_MAP, _SKSE_MISSING_SLOTS = re.compile(r"^Loading plugin list:\s*$"), re.compile(r"^\s*\((\d+) -> (\d+)\)\s+(.+?)\s*$"), ("255", "65535")
 _SKSE_REJECT = re.compile(r"""(?im)^(?:could(?:n't| not) load plugin\b.*|plugin (?!.*\bloaded correctly).*?\.dll"?[ \t]*(?:\(.*?\)[ \t]*)?(?=[a-z])[^(\r\n]*?"""
     r"(?:disabled|incompatible|not compatible|must be recompiled|failed to load|crashed during).*)")
-def load_allowlists(path=None): return data if isinstance(data := json.loads(Path(path or ALLOWLIST_FILE).read_text(encoding="utf-8-sig")), dict) else {}
+def load_allowlists(path=None): return data if isinstance(data := read_json(path or ALLOWLIST_FILE), dict) else {}
 def _severity(line): return m.group(1).lower() if (m := _LEVEL.search(line)) else None
 def _is_error(line): return (sev := _severity(line)) in ("e",
     "c", "f", "error", "critical", "fatal") or (sev is None and bool(re.search(r"\b(error|fatal|exception|failed)\b", line, re.I)))
@@ -125,7 +125,7 @@ def evaluate_run(ctx, launched_at, *, allow=None):
             patch_codes=codes, oar="openanimationreplacer.dll" in plugins,
             bdi="behaviordatainjector.dll" in plugins, tdm="truedirectionalmovement.dll" in plugins, plugins=plugins)
     except Exception as exc: return {"status": "UNVERIFIED",
-        "reason": "LOG_GATES_UNVERIFIED", "error": f"{type(exc).__name__}: {exc}",
+        "reason": "LOG_GATES_UNVERIFIED", "error": _err(exc),
         "blockers": ["LOG_GATES_UNVERIFIED"]}
 def _e4_unverified(reason, **extra): return {"status": "UNVERIFIED", "reason": reason, "blocking": True, "evidence": [], **extra}
 def _papyrus_entries(text):
@@ -184,11 +184,12 @@ def _cs_expect_fg(ctx):
         import modops_stability as st
         p = st._find_config(ctx, "SKSE/Plugins/CommunityShaders/SettingsUser.json") if hasattr(ctx,
             "mo2") and hasattr(ctx, "profile_dir") else None
-        up = (json.loads(p.read_text(encoding="utf-8-sig")).get("Upscaling") or {}) if p else {}
+        up = (read_json(p).get("Upscaling") or {}) if p else {}
         return up.get("frameGenerationMode", 1) != 0
     except Exception: return True
+def _cs_rows(text): return [m.groups() for m in map(_CS_LINE.match, _last_session(text, "CommunityShaders v").splitlines()) if m]
 def gate_community_shaders(text, *, expect_fg=True):
-    if not (rows := [m.groups() for m in (_CS_LINE.match(l) for l in _last_session(text, "CommunityShaders v").splitlines()) if m]): return _e4_unverified("CS_FORMAT_UNKNOWN")
+    if not (rows := _cs_rows(text)): return _e4_unverified("CS_FORMAT_UNKNOWN")
     errors, fg, up = [f"[{lv}] {msg}"[:300] for lv, msg in rows if _cs_is_error(lv, msg)], [msg for _, msg in rows if _CS_FRAMEGEN.search(msg)], [msg for _, msg in rows if _CS_UPSCALER.search(msg)]
     ev = [f"errors={len(errors)} frame_generation={len(fg)} upscaler={len(up)}", *errors[:MAX_LISTED]]
     if errors: return {"status": "FAIL", "reason": "CS_INIT_OR_COMPILE_ERROR",
@@ -198,7 +199,7 @@ def gate_community_shaders(text, *, expect_fg=True):
         evidence=ev) if missing else {"status": "PASS", "reason": "CS_CLEAN_ACTIVE",
         "blocking": False, "evidence": ev}
 def gate_cs_cht(text):
-    if not (rows := [m.groups() for m in (_CS_LINE.match(l) for l in _last_session(text, "CommunityShaders v").splitlines()) if m]): return _e4_unverified("CS_FORMAT_UNKNOWN")
+    if not (rows := _cs_rows(text)): return _e4_unverified("CS_FORMAT_UNKNOWN")
     bad, locs, atlas = [f"[{lv}] {msg}"[:300] for lv, msg in rows if _cs_is_error(lv, msg) or (lv in ("W", "E", "C") and "[I18n]" in msg and "zh_TW" in msg)], [m.group(1) for _, msg in rows if (m := _CS_LOCALE.search(msg))], any("Rebuilt font atlas with locale glyph support for 'zh_TW'" in msg for _, msg in rows)
     ev = [f"locale={locs[-1] if locs else None} cjk_atlas={atlas} problems={len(bad)}", *bad[:MAX_LISTED]]
     if bad: return {"status": "FAIL", "reason": "CS_CHT_INIT_ERROR", "blocking": True, "evidence": ev, "errors": len(bad)}
@@ -248,12 +249,12 @@ def evaluate_e4(ctx, launched_at, *, allow=None):
             ("skse_cosave", ini_skse / "skse64.log", "SKSE", gate_skse_cosave),
             ("cs_cht", ini_skse / "CommunityShaders.log", "CS_CHT", gate_cs_cht if getattr(ctx, "lang", "zh") != "en" else lambda _t: {"status": "PASS", "reason": "CS_EN_MODE", "blocking": False, "evidence": []}),
             ("grass_cache", ini_skse / "NGIO-NG.log", "GRASS", gate_grass_cache))
-    except Exception as exc: return {n: _e4_unverified("E4_GATES_ERROR", error=f"{type(exc).__name__}: {exc}") for n in names}
+    except Exception as exc: return {n: _e4_unverified("E4_GATES_ERROR", error=_err(exc)) for n in names}
     for name, path, prefix, fn in specs:
         try:
             text, prob = read_run_log(path, launched_at)
             row = fn(text) if text is not None else _e4_unverified(f"{prefix}_{prob}")
-        except Exception as exc: row = _e4_unverified(f"{prefix}_ERROR", error=f"{type(exc).__name__}: {exc}")
+        except Exception as exc: row = _e4_unverified(f"{prefix}_ERROR", error=_err(exc))
         out[name] = {**({"runtime_evidence": "UNVERIFIED"} if name == "grass_cache" else {}),
             **row, "path": str(path)}
     return out
@@ -330,7 +331,7 @@ def diagnose_crash_log(path_or_dir, *, since=None):
             "plugins": plugins, "assets": assets, "formids": _uniq(((a or b).upper() for a, b in _CRASH_FORMID.findall(text)), 40), "hints": hints}
 E4X_LOGS = {"kid": "po3_KeywordItemDistributor.log", "spid": "po3_SpellPerkItemDistributor.log",
     "bos": "po3_BaseObjectSwapper.log", "srd": "SoundRecordDistributor.log",
-            "skypatcher": "SkyPatcher.log", "oar": "OpenAnimationReplacer.log", "payload": "PayloadFramework.log"}
+            "skypatcher": "SkyPatcher.log", "oar": "OpenAnimationReplacer.log", "payload": "PayloadInterpreter.log"}
 _E4X_ERR = re.compile(r"\[(?:E|C|(?i:error|critical))\]|\bFAIL\b|\b(?:Error|ERROR)\b|(?i:syntax error)")
 _E4X_WARN = re.compile(r"\[(?:W|(?i:warn(?:ing)?))\]|\bSKIP\b|(?i:not found|doesn't exist|does not exist|(?<!\b0 )\binvalid\b)")
 _E4X_BENIGN = re.compile(r"(?i)Failed to dispatch message to MergeMapper|\bPlugin\b.*\bis not loaded, skipping configs")

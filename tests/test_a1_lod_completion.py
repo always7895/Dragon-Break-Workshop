@@ -14,8 +14,8 @@ class SuccessLineAndTriggerTests(unittest.TestCase):
         self.assertIsNone(re.search(tx, "[01:06] Waiting for Texconv\nDone\n", re.M) or re.search(ag.DEFAULT_TOOLS["texgen"]["failure_regex"], TAIL, re.M) or re.search(dy, TAIL, re.M))
         mk = lambda s=None, closed=True: types.SimpleNamespace(_go_report={"mode": "VERIFY", "game_closed": closed}, local_settings=s or {})
         c_false = mk({"lod_after_verify": False})
-        self.assertTrue((modops._lod_after_verify_due(mk(), 0), modops._lod_after_verify_due(c_false, 0)) == (True, False)
-                        and "lod_after_verify" in modops._lod_skip_reason(c_false, 0) and "passed VERIFY" in modops._lod_skip_reason(mk(), 1) and "not proven closed" in modops._lod_skip_reason(mk(closed=None), 0))
+        self.assertTrue((modops._lod_decision(mk(), 0)[0], modops._lod_decision(c_false, 0)[0]) == (True, False)
+                        and "lod_after_verify" in modops._lod_decision(c_false, 0)[1] and "passed VERIFY" in modops._lod_decision(mk(), 1)[1] and "not proven closed" in modops._lod_decision(mk(closed=None), 0)[1])
         with tempfile.TemporaryDirectory() as folder:
             profile, out = Path(folder), io.StringIO()
             (cat := profile / "cat.json").write_text(json.dumps({"lod_generation": {"automation": {"enabled": True}}}), encoding="utf-8")

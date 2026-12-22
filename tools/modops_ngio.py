@@ -1,7 +1,7 @@
 from modops_stability import _try
 import datetime as dt, hashlib, shutil, subprocess, time
 from pathlib import Path
-from modops_shared import atomic_replace_bytes, hash_file, read_json_or, sha256_json, terminate_tree, write_json
+from modops_shared import _err, atomic_replace_bytes, hash_file, read_json_or, sha256_json, terminate_tree, write_json
 TRIGGER, SCHEMA, STORE_NAME = "PrecacheGrass.txt", "modops.ngio-cache.v1", "ngio-grass"
 from modops_tool_engine import manifest, rows
 CONSUMER, ONLY_WORLDS, FALLBACK_KEYS = tuple((ini := manifest("skse_plugin_ini", "settings-surface"))["grass_consumer"]), tuple(ini["only_worlds"]), rows(ini["fallback_keys"])
@@ -91,8 +91,8 @@ def _log_frozen(ctx, since):
     return _try(lambda: log.stat().st_mtime >= since and 'appears to have frozen' in log.read_text(encoding='utf-8', errors='replace')[-20000:], False, OSError)
 def _fallback(ctx, snapshot, reason, trail, only_worlds_prev=None):
     changes = list(FALLBACK_KEYS) + ([(*ONLY_WORLDS, only_worlds_prev)] if only_worlds_prev is not None else [])
-    write_error = _try(lambda: _write_ini(ctx, changes, snapshot) and None, exc=Exception, on_err=lambda e: f"{type(e).__name__}: {e}"[:300])
-    trigger_error = _try(lambda: trigger_path(ctx).unlink(missing_ok=True) and None, exc=OSError, on_err=lambda e: f"{type(e).__name__}: {e}"[:300])
+    write_error = _try(lambda: _write_ini(ctx, changes, snapshot) and None, exc=Exception, on_err=lambda e: _err(e)[:300])
+    trigger_error = _try(lambda: trigger_path(ctx).unlink(missing_ok=True) and None, exc=OSError, on_err=lambda e: _err(e)[:300])
     mismatched = [key for sec, key, want in changes if (_try(lambda: _ini_value(ctx, sec, key), None, Exception) or "").strip().casefold() != str(want).strip().casefold()]
     partial = _try(lambda: len(cgid_files(grass_dir(ctx))), None, (OSError, ValueError))
     consumer = _try(lambda: _ini_value(ctx, *CONSUMER), None, Exception)
@@ -141,7 +141,7 @@ def ngio_runtime(ctx, *, execute=False, only_worlds=None, launcher=None, idle=No
             before_files, before, started_wall, leftover, timed_out = set(safe_files() or {}), set(pids()), time.time(), set(), False
             trail["launches"] += 1
             try: launcher(ctx)
-            except Exception as exc: leftover, trail["last_error"] = stop_owned(before), f"{type(exc).__name__}: {exc}"[:300]
+            except Exception as exc: leftover, trail["last_error"] = stop_owned(before), _err(exc)[:300]
             else:
                 last_change, seen = clock(), len(before_files)
                 while set(pids()) - before:

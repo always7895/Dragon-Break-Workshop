@@ -1,7 +1,7 @@
 """Shared tool helpers: manifests, declarative tool registry, lazy modops import, guards and the idle check."""
 import functools, json, re, subprocess
 from pathlib import Path
-from modops_shared import read_json_or
+from modops_shared import read_json, read_json_or
 ROOT = Path(__file__).resolve().parent.parent
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 PLUGIN_SUFFIXES = (".esp", ".esm", ".esl")
@@ -17,7 +17,7 @@ _ENTRY = {"label!": _TEXT, "enabled!": bool, "source!": _SOURCE, "exe": _EXE, "m
     "run": {"argv!": _ARGV, "output_mod!": _BARE, "timeout": int, "require": [_BARE]},
     "dag": {"tags!": [_ID], "after": [_ID], "before": [_ID], "input_dirs": [f"{_BARE}(/{_BARE})*"]}}
 @functools.lru_cache(maxsize=None)
-def manifest(name, kind="tools"): return json.loads((ROOT / "config" / kind / f"{name}.json").read_text(encoding="utf-8"))
+def manifest(name, kind="tools"): return read_json(ROOT / "config" / kind / f"{name}.json")
 def rows(items): return tuple(tuple(r) for r in items)
 def modops(): return __import__("modops")
 def need(cond, msg, exc=ValueError):
@@ -46,7 +46,7 @@ def validate_tool_entry(tid, entry):
     need(not entry["enabled"] or _ok(shas := _pin(entry)[1], [_HEX]) and shas, f"{where}: enabled without a valid SHA-256 pin")
     return entry
 def load_tool_registry(path=None):
-    doc = json.loads(Path(path or ROOT / "config" / "tool-registry.json").read_text(encoding="utf-8"))
+    doc = read_json(path or ROOT / "config" / "tool-registry.json")
     need(_ok(doc, {"schema!": r"modops\.tool-registry\.v1", "tools!": dict}), "tool registry: invalid schema or top-level keys")
     return {tid: validate_tool_entry(tid, entry) for tid, entry in doc["tools"].items()}
 def render_tool_argv(entry, *, output, data, profile):
@@ -57,7 +57,9 @@ def registry_supersedes(reg=None):
     return {t: list(e["supersedes"]) for t, e in (load_tool_registry() if reg is None else reg).items() if e["enabled"] and e.get("supersedes")}
 def tool_registry_status(ctx, reg=None):
     cached, out = read_json_or(Path(ctx.mo2) / "modops" / "tool-updates.json", {}), []
-    newer = {k: r.get("available") for r in cached.get("updates") or () for k in (r.get("name"), r.get("repo"))}
+    ups = cached.get("updates") if isinstance(cached, dict) else None  # a malformed cache means "no update known"
+    newer = {k: r.get("available") for r in (ups if isinstance(ups, list) else ()) if isinstance(r, dict)
+             for k in (r.get("name"), r.get("repo")) if isinstance(k, (str, int))}
     for tid, e in (load_tool_registry() if reg is None else reg).items():
         (row, shas), src = _pin(e), e["source"]
         ref = src.get("repo") or src.get("modid")  # scans cache "nexus/<modid>"

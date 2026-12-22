@@ -6,11 +6,9 @@ from unittest import mock
 from fixture import FakeMO2, modops
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import modops_mcm
-
 DEFAULTS = "[General]\nbOn=0\nsCap=abc\n\n[Debug]\nbDraw=0\n"
 def quiet(fn, *args, **kwargs):
-    with contextlib.redirect_stdout(io.StringIO()):
-        return fn(*args, **kwargs)
+    with contextlib.redirect_stdout(io.StringIO()): return fn(*args, **kwargs)
 
 def _w(path, data):
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -27,14 +25,11 @@ class McmPresetSmoke(unittest.TestCase):
         _w(self.mo2 / "mods" / "Synth" / "MCM" / "Config" / "Synth" / "settings.ini", DEFAULTS)
         self.folder = self.mo2 / "mods" / modops_mcm.MOD_NAME
         self.target = self.folder / "MCM" / "Settings" / "Synth.ini"
-
     presets = lambda self, pairs: {"Synth": {"General": pairs}}
-
     def _mcm_go_snapshot(self):
         ctx = SimpleNamespace(mo2=self.mo2, profile="Main", profile_dir=self.profile, backup=self.mo2 / "backups", ini=self.mo2 / "ini", game=self.mo2 / "game")
         for d in (ctx.backup, ctx.ini, ctx.game): d.mkdir(parents=True, exist_ok=True)
         return ctx, modops.snapshot(ctx, mods=[modops_mcm.MOD_NAME])
-
     def test_core_apply_idempotence_owner_edits_and_dry_run(self):
         dry = quiet(modops_mcm.apply, self.mo2, self.profile, self.presets({"bOn": 1}), dry_run=True)
         self.assertEqual(("would-write", False), (dry["presets"]["Synth"]["file"], self.folder.exists()))
@@ -57,7 +52,6 @@ class McmPresetSmoke(unittest.TestCase):
         self.assertTrue(rep_keep["presets"]["Synth"]["owner_kept"] == ["General.bOn"] and "bOn=9" in t_keep and "sCap=y" in t_keep)
         rep_rm = quiet(modops_mcm.apply, self.mo2, self.profile, {})
         self.assertEqual((["MCM/Settings/Synth.ini"], False, False), (rep_rm["removed"], self.target.exists(), "Synth.ini" in rpath.read_text(encoding="utf-8")))
-
     def test_providers_policy_gates_and_readback(self):
         owned = _w(self.mo2 / "overwrite" / "MCM" / "Settings" / "Synth.ini", "[General]\nbOn=7\n")
         rep = quiet(modops_mcm.apply, self.mo2, self.profile, self.presets({"bOn": 1}))
@@ -104,7 +98,6 @@ class McmPresetSmoke(unittest.TestCase):
         fixed = quiet(modops_mcm.apply, self.mo2, self.profile, presets_req)
         t_fix = self.target.read_text(encoding="utf-8")
         self.assertTrue((fixed["presets"]["Synth"]["outcome"], fixed["presets"]["Synth"]["effective_verified"]) == ("APPLIED", True) and "bOn=1" in t_fix and "sMemo=keep me" in t_fix)
-
     def test_overwrite_adoption_and_fail_closed_guards(self):
         _w(self.profile / "modlist.txt", f"+{modops_mcm.MOD_NAME}\n+Synth\n")
         source, presets = self.mo2 / "overwrite" / "MCM" / "Settings" / "Synth.ini", {**self.presets({"bOn": 1}), "__policy__": {"required": ["Synth"]}}
@@ -125,8 +118,7 @@ class McmPresetSmoke(unittest.TestCase):
         with mock.patch.object(modops_mcm, "_write_atomic", side_effect=lambda p, b: (_ for _ in ()).throw(OSError("synthetic disk full")) if Path(p) == self.target else nw(p, b)):
             rep_f = quiet(modops_mcm.apply, self.mo2, self.profile, presets, snapshot_dir=snap2)
         self.assertTrue((rep_f["presets"]["Synth"]["outcome"], source.read_bytes(), self.target.exists()) == ("OVERWRITE_DRIFT", orig_fail, False) and "synthetic disk full" in rep_f["blockers"][0]["reason"])
-        with self.assertRaises(modops.ModopsError):
-            modops.require_mcm_presets(rep_f)
+        with self.assertRaises(modops.ModopsError): modops.require_mcm_presets(rep_f)
         quiet(modops.restore_go_failure, ctx2, None, snap2)
         self.assertEqual(orig_fail, source.read_bytes())
         original = b"[General]\nbOn=9\nsCap=owner choice\n\n[Current]\nsScene=active scene\n[Diagnostics]\nsLoopStatus=running\n"
@@ -155,7 +147,6 @@ class BundledFirstRunMcmSmoke(unittest.TestCase):
         _w(self.profile / "modlist.txt", "+ModOps - MCM Presets\n+BTPS\n")
         self.target = self.mo2 / "mods" / modops_mcm.MOD_NAME / "MCM" / "Settings" / "BetterThirdPersonSelection.ini"
         self.presets = {"__policy__": {"required": ["BetterThirdPersonSelection"]}, "BetterThirdPersonSelection": {"General": {"bIsEnabledInThirdPerson": 1, "fMaxInteractionRange": 200.0}, "Debug": {"bDraw_RayTraces": 0}}}
-
     def test_bundled_schema_precedence_and_drift(self):
         res = quiet(modops_mcm.apply, self.mo2, self.profile, self.presets)
         item = res["presets"]["BetterThirdPersonSelection"]
@@ -171,8 +162,7 @@ class BundledFirstRunMcmSmoke(unittest.TestCase):
         self.assertEqual(("NOT_APPLICABLE", False), (quiet(modops_mcm.apply, self.mo2, self.profile, self.presets)["presets"]["BetterThirdPersonSelection"]["outcome"], self.target.exists()))
         _w(self.mo2 / "mods" / "BTPS" / "BetterThirdPersonSelection.esp", b"fixture")
         self.presets["BetterThirdPersonSelection"]["General"]["bImaginaryPrompt"] = 1
-        with self.assertRaisesRegex(modops_mcm.MCMPresetError, "schema drift"):
-            quiet(modops_mcm.apply, self.mo2, self.profile, self.presets)
+        with self.assertRaisesRegex(modops_mcm.MCMPresetError, "schema drift"): quiet(modops_mcm.apply, self.mo2, self.profile, self.presets)
         self.assertFalse(self.target.exists())
 
 class McmProfileOverlaySmoke(FakeMO2, unittest.TestCase):
@@ -197,10 +187,8 @@ class VerifyAppliedSmoke(unittest.TestCase):
         self.defaults = _w(self.mo2 / "mods" / "Synth" / "MCM" / "Config" / "Synth" / "settings.ini", DEFAULTS)
         self.ctx, self.presets = SimpleNamespace(mo2=self.mo2, profile_dir=self.profile), {"Synth": {"General": {"bOn": 1}}}
         self.overlay, self.overwrite = self.mo2 / "mods" / modops_mcm.MOD_NAME / "MCM" / "Settings" / "Synth.ini", self.mo2 / "overwrite" / "MCM" / "Settings" / "Synth.ini"
-
     set_modlist = lambda self, *names: _w(self.profile / "modlist.txt", "".join(f"+{n}\n" for n in names))
     write_applied = lambda self, presets=None: (self.set_modlist(modops_mcm.MOD_NAME, "Synth"), quiet(modops_mcm.apply, self.mo2, self.profile, presets or self.presets))
-
     def test_verify_applied_and_coverage(self):
         self.set_modlist("Synth")
         r_miss = modops_mcm.verify_applied(self.ctx, self.presets)
@@ -262,7 +250,6 @@ class RuntimeSettingsAuditSmoke(FakeMO2, unittest.TestCase):
         _w(self.mo2 / "mods" / "Precision" / "MCM" / "Config" / "Precision" / "settings.ini", "[AttackCollisions]\nbAttackCollisionsEnabled=1\nbEnableJumpIframes=1\nbNoPlayerTeammateAttackCollision=1\n[Debug]\nbDebug=0\n[Trails]\nbDisplayTrails=1\n[Hitstop]\nbEnableHitstop=1\nbApplyHitstopToTarget=1\n[Recoil]\nbRecoilPlayer=1\nbRecoilNPC=1\nbRecoilPowerAttack=1\n")
         (self.mo2 / "mods" / modops_mcm.MOD_NAME).mkdir(parents=True, exist_ok=True)
         quiet(modops_mcm.apply, self.mo2, self.ctx.profile_dir, json.loads((modops_mcm.PRESETS_FILE).read_text(encoding="utf-8")))
-
     def test_runtime_settings_tune_zero_conflict_oar_gate_and_audit(self):
         import modops_stability as st
         self._seed_stack(signed_crash="true", dyn_havok="true")
@@ -283,7 +270,19 @@ class RuntimeSettingsAuditSmoke(FakeMO2, unittest.TestCase):
         self.assertTrue(any("duplicate OpenAnimationReplacer.ini" in w for w in rep["warnings"]))
         self.assertTrue((self.ctx.profile_dir / modops_mcm.AUDIT_FILE).is_file())
         self.assertIsNotNone(rep["snapshot"])
-
+    def test_bos4_migration_refuses_links_and_a_file_in_place_of_the_folder(self):
+        self._seed_stack()
+        root, run, real = self.mo2 / "mods/Swaps", lambda: quiet(modops_mcm.apply_runtime_settings, self.ctx, cpu_cores=10, ram_gb=12), Path.is_symlink
+        src, dest, prof = root / "a_SWAP.ini", root / "BaseObjectSwapper", self.ctx.profile_dir / "modlist.txt"
+        for path, body in ((prof, prof.read_text(encoding="utf-8") + "+Swaps\n+BOS\n"), (self.mo2 / "mods/BOS/SKSE/Plugins/po3_BaseObjectSwapper.dll", "dll"), (src, "rule")): _w(path, body)
+        for bad in (src, dest):
+            with self.subTest(link=bad.name), mock.patch.object(Path, "is_symlink", lambda p: p == bad or real(p)), self.assertRaisesRegex(modops_mcm.MCMPresetError, "refusing linked BOS"): run()
+            self.assertEqual(("rule", False), (src.read_text(), dest.exists()))
+        _w(dest, "file")
+        with self.assertRaisesRegex(modops_mcm.MCMPresetError, "not a directory"): run()
+        self.assertEqual(("rule", "file"), (src.read_text(), dest.read_text()))
+        dest.unlink()
+        self.assertEqual(("APPLIED", False, "rule"), (run()["bos_swap_configs"]["status"], src.exists(), (dest / "a_SWAP.ini").read_text()))
     def test_bos4_root_swap_ini_migration_is_snapshot_backed(self):
         self._seed_stack()
         mods, run = self.mo2 / "mods", lambda **kw: quiet(modops_mcm.apply_runtime_settings, self.ctx, cpu_cores=10, ram_gb=12, **kw)
@@ -303,13 +302,11 @@ class RuntimeSettingsAuditSmoke(FakeMO2, unittest.TestCase):
         self.assertEqual(("PASS", []), ((v := verify())["status"], v["differences"]))
         quiet(modops.restore, Path(rep["snapshot"]))
         self.assertEqual((["a_SWAP.ini", "b_SWAP.ini", "c_SWAP.ini", "c__root_SWAP.ini"], ["b_SWAP.ini", "c_SWAP.ini"], b"ovRule", False), (roots(), sorted(p.name for p in bd.iterdir()), ov.read_bytes(), (ov.parent / "BaseObjectSwapper/ov_SWAP.ini").exists()))
-
     def _settled(self, extra):
         self._seed_stack()
         quiet(modops_mcm.apply_runtime_settings, self.ctx, cpu_cores=10, ram_gb=12)
         _w(self.ctx.profile_dir / "modlist.txt", (self.ctx.profile_dir / "modlist.txt").read_text(encoding="utf-8") + extra)
         return self.mo2 / "mods", lambda: quiet(modops_mcm.apply_runtime_settings, self.ctx, cpu_cores=10, ram_gb=12), lambda: modops_mcm.verify_runtime_settings(self.ctx, cpu_cores=10, ram_gb=12)
-
     def test_fsmp_wind_off_overlay_beats_clobbering_mod_and_restores(self):
         mods, run, verify = self._settled("+Helmet Toggle 2 - SMP Hair Fix\n+Faster HDT-SMP\n")
         rel, hot = "SKSE/Plugins/hdtSkinnedMeshConfigs/configs.json", {"wind": {"enabled": True, "windStrength": 2.0}, "smp": {"maximumActiveSkeletons": 5}}
@@ -326,7 +323,6 @@ class RuntimeSettingsAuditSmoke(FakeMO2, unittest.TestCase):
         self.assertEqual(("PASS", [], "OK"), ((v := verify())["status"], v["differences"], v["fsmp"]["status"]))
         quiet(modops.restore, Path(rep["snapshot"]))
         self.assertEqual((False, before), (ov.exists(), {p: p.read_bytes() for p in (clob, ow)}))
-
     def test_runtime_file_resolver_root_swap_target_moves_with_ini(self):
         mods, run, verify = self._settled("+Lightened\n+BOS\n")
         _w(mods / "BOS/SKSE/Plugins/po3_BaseObjectSwapper.dll", "dll")
@@ -339,7 +335,6 @@ class RuntimeSettingsAuditSmoke(FakeMO2, unittest.TestCase):
         self.assertEqual(("PASS", []), ((v := verify())["status"], v["differences"]))
         quiet(modops.restore, Path(rep["snapshot"]))
         self.assertEqual((before, False), ({p: p.read_bytes() for p in before}, (ini.parent / "BaseObjectSwapper" / ini.name).exists()))
-
     def test_controlmap_and_hotkey_inis_heal_once(self):
         self._seed_stack()
         mods, rel = self.mo2 / "mods", "Interface/Controls/PC/controlmap.txt"
@@ -374,7 +369,6 @@ class RuntimeSettingsAuditSmoke(FakeMO2, unittest.TestCase):
         self.assertEqual(("FAIL", "DRIFT"), (verify()["status"], verify()["controlmap"]["status"]))
         run()
         self.assertEqual((False, "PASS"), (target.exists(), verify()["status"]))
-
     def test_completionist_profile_seed_heals_once(self):
         import modops_uiqa
         self._seed_stack()
@@ -385,7 +379,6 @@ class RuntimeSettingsAuditSmoke(FakeMO2, unittest.TestCase):
         quiet(modops_mcm.apply_runtime_settings, self.ctx, cpu_cores=10, ram_gb=12)
         self.assertEqual(("#99FFFF", 1, False), ((d := json.loads(target.read_text(encoding="utf-8")))["StateShout_GotColourString"], d["!b_SearchHighlightQuest"], seeded(target)))
         self.assertIn("error_notification", modops_uiqa.question_parts("inventory")[1][2])
-
     def test_oar_blocked_when_signed_crash_false_and_thread_bounds(self):
         self._seed_stack(signed_crash="false", dyn_havok="true")
         oar_ini = self.mo2 / "mods" / "OAR_A" / "SKSE" / "Plugins" / "OpenAnimationReplacer.ini"
@@ -396,7 +389,6 @@ class RuntimeSettingsAuditSmoke(FakeMO2, unittest.TestCase):
         self.assertEqual(before, oar_ini.read_bytes())
         self.assertEqual("PASS", modops_mcm.verify_runtime_settings(self.ctx, cpu_cores=2, ram_gb=4)["status"])
         self.assertEqual(5, modops_mcm._probe_hw(self.ctx, 16, 10, {"min_threads": 2, "max_threads": 12})["compiler_threads"])
-
     def test_mcm_presets_expanded_coverage_and_overwrite_shadow(self):
         presets = json.loads(modops_mcm.PRESETS_FILE.read_text(encoding="utf-8"))
         self.assertEqual(set(), set(presets["__policy__"]["defaults_ok"]))

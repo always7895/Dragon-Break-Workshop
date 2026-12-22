@@ -4,7 +4,7 @@ from modops_stability import _try
 import json, math, os
 from datetime import datetime, timezone
 from pathlib import Path
-from modops_shared import active_plugins_list, write_json
+from modops_shared import _err, _unverified, active_plugins_list, read_json, write_json
 SCHEMA, DONE, NOT_DONE, MISSING = "modops.done.v1", "DONE", "NOT_DONE", "MISSING"
 OUT_NAME, SECOND_GO_MARKER = "modops-done.json", "modops-second-go.json"
 FINALSCAN, FINALSCAN_SCHEMA = "modops-finalscan.json", "modops.finalscan.v1"
@@ -21,8 +21,8 @@ class _Unreadable:
     def __init__(self, error): self.error = error
 def _read(path: Path):
     if not path.is_file(): return None
-    try: return json.loads(path.read_text(encoding="utf-8-sig"))
-    except (OSError, ValueError) as exc: return _Unreadable(f"{type(exc).__name__}: {exc}")
+    try: return read_json(path)
+    except (OSError, ValueError) as exc: return _Unreadable(_err(exc))
 def _row(rid, criterion, status, evidence, reason=""): return {"id": rid, "criterion": criterion, "status": status, "evidence": evidence, "reason": reason}
 def _gate(rid, crit, ev, checks, ok_reason):
     for cond, st, msg in checks:
@@ -63,7 +63,7 @@ def _current_grass_fingerprint(ctx): return _try_call(lambda: __import__("modops
 def _grass_cache_status(ctx): return _try_call(lambda: __import__("modops_stability").grass_precache(ctx, execute=False).get("status"))
 def _cs_dry_run(ctx):
     try: return __import__("modops_stability").tune(ctx, dry_run=True)
-    except Exception as exc: return f"{type(exc).__name__}: {exc}"
+    except Exception as exc: return _err(exc)
 def _catalogue(ctx): return d if isinstance(d := _try_call(lambda: (m := __import__("modops")).load_json(ctx.catalogue)), dict) else {}
 VERIFY_CRIT = "verify PASS from the launch after LOD"
 def _check_verify(run: _Run):
@@ -283,7 +283,7 @@ def _shown(ctx, go_report):
     if pf is None and isinstance(v := _read(_profile(ctx) / "modops-verify.json"), dict): pf = v.get("pagefile")
     if pf is None:
         try: pf = __import__("modops").pagefile_report()
-        except Exception as exc: pf = {"status": "UNVERIFIED", "reason": type(exc).__name__}
+        except Exception as exc: pf = _unverified(type(exc).__name__)
     tiers = (_catalogue(ctx).get("scale") or {}).get("tier_status")
     return {"pagefile": pf, "tier_status": {"1500": "VERIFIED" if isinstance(tiers, dict) and tiers.get("1500") == "VERIFIED" else "UNVERIFIED", "gate": "REPORT_ONLY"}, "tool_decisions": (go_report.get("tools") if isinstance(go_report, dict) else None) or {}}
 LABEL_ZH = {"verify": "LOD 後的驗證啟動通過", "lod": "LOD 為最新、指紋相符且 LOD 後檢查通過", "grass": "草地快取為最新", "loot": "LOOT 排序通過", "world": "世界檢查通過", "combat": "戰鬥檢查通過", "performance": "效能檢查通過", "visits": "白漫城與地城造訪無當機紀錄", "log_papyrus": "Papyrus 日誌閘門通過", "log_d3dx9_preload": "d3dx9_42 預載閘門通過", "log_community_shaders": "Community Shaders 日誌閘門通過", "log_skse_cosave": "SKSE 存檔附屬檔日誌閘門通過", "purple": "紫色貼圖閘門通過", "english_scan": "最終贏家英文掃描為零、原始 $ 鍵為零", "conflict_patch": "衝突補丁分類不變式成立", "bodyslide": "BodySlide 最新且 PGPatcher 輸入相符", "xpmsse": "XPMSSE 骨架勝出", "mcm": "MCM 比對相符", "cs": "Community Shaders 設定比對相符", "newgame_e3": "新遊戲、存檔、讀檔與附屬檔閘門通過", "second_go": "立即第二次 go 不重建任何項目", "freshness": "已知本次 go 的開始時間", "allowlists": "所有例外都在附理由的白名單中", "deleted_records": "非官方外掛沒有勝出的已刪除導航網格", "generators": "EasyNPC 未失敗且生成器輸出由其生成器勝出", "skse_dlls": "啟用的 SKSE DLL 皆符合 1.7.104", "refcount": "放置參照數低於 800000", "masters": "沒有外掛因缺少主檔而停用",}

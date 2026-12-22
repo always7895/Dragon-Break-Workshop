@@ -181,7 +181,6 @@ def run(**fail):
     clock, shots = Clock(), []
     world = World(clock, **fail)
     return cq.run_combat(world, world, capture=lambda l: shots.append(l) or {"path": l + ".png"}, health_check=lambda: None, window_state=lambda: {"hung": False}, clock=clock.monotonic, sleep=clock.sleep), world, shots
-
 rows = lambda result: {r["name"]: r for r in result["groups"]}
 
 class CombatGroupTests(unittest.TestCase):
@@ -441,8 +440,7 @@ class M2PerfPauseMidswingTposeTests(unittest.TestCase):
                     if _box["after_sigrid"] and _when == "exit" and not _box["tripped"]:
                         _box["tripped"] = True
                         raise RuntimeError("pause_exit_err")
-                    if _box["sigrid"] and not _box["after_sigrid"]:
-                        _box["after_sigrid"], _box["tail_idx"] = True, len(_log)
+                    if _box["sigrid"] and not _box["after_sigrid"]: _box["after_sigrid"], _box["tail_idx"] = True, len(_log)
             res_e = cq.run_combat(world, world, capture=lambda l: {"path": l + ".png"}, health_check=lambda: None, window_state=lambda: {"hung": False}, clock=clock.monotonic, sleep=clock.sleep, perf_pause=CleanupErrPause)
             self.assertTrue(box["tripped"] and res_e["status"] == "PASS" and list(res_e["cleanup"]) == list(cleanup_cmds) and all(v is True for v in res_e["cleanup"].values()))
             self.assertEqual([(c, when == "exit") for c in cleanup_cmds], log[box["tail_idx"]:])
@@ -540,7 +538,6 @@ class M2PerfPauseMidswingTposeTests(unittest.TestCase):
         res2 = cq.run_combat(w2, w2, capture=lambda l: {} if l == "combat-shout" else {"path": l + ".png"}, health_check=lambda: None, window_state=lambda: {"hung": False}, clock=clock2.monotonic, sleep=clock2.sleep)
         self.assertNotIn("shout", cq.tpose_frames(res2["frames"]))
         self.assertNotIn("yaw_step", log2[log2.index("combat_dodge"):])
-
     def test_light_attack_recenters_equips_before_engage_and_steps_on_retry(self):
         res, world, _ = run(face_dummy_small_drift=True, sheathed=True)
         self.assertEqual("PASS", rows(res)["light_attack"]["status"])
@@ -576,7 +573,6 @@ class M2PerfPauseMidswingTposeTests(unittest.TestCase):
         fail_cam = w_fail.events.index(("cmd", "camera_frame"), fail_spot)
         fail_pa = w_fail.events.index(("button", "left", 1400), fail_cam)
         self.assertTrue(w3 < last_sw < fail_spot < fail_cam < fail_pa)
-
     def test_light_and_power_attack_pass_after_recentred_retry(self):
         for flag, name, swing, misses in (("light_retry", "light_attack", ("button", "left", 300), 4), ("power_retry", "power_attack", ("button", "left", 1400), 3)):
             res, w, _ = run(**{flag: True})
@@ -632,7 +628,7 @@ class C16DrawRetryAndDwmThrottleTests(unittest.TestCase):
         self.assertEqual(("PASS", [("E", 120)]), (rows(res)["mount_dismount"]["status"], [k for k in w.keys[w.keys.index(("E", 120)):] if k[0] in "EWS"]))
         res, w, _ = run(roadside=True, dismount=True)
         self.assertEqual(("FAIL", "DISMOUNT_NOT_OBSERVED"), (rows(res)["mount_dismount"]["status"], rows(res)["mount_dismount"]["reason"]))
-        self.assertEqual([("E", 120), ("W", 750), ("E", 360), ("S", 750), ("E", 360), ("W", 850), ("E", 360), ("Space", 150), ("W", 750), ("E", 360)], [k for k in w.keys if k[0] in ("E", "W", "S", "Space")][-10:])
+        self.assertEqual([("E", 120), ("W", 750), ("E", 360), ("S", 750), ("E", 360), ("W", 850), ("E", 360), ("Space", 150), ("W", 750), ("E", 360), ("E", 360)], [k for k in w.keys if k[0] in ("E", "W", "S", "Space")][-11:])
     def test_dwm_flush_hz_discards_warmup_and_fails_to_none(self):
         def probe(steps, hresults=(), **kw):
             clock, left, codes = Clock(), list(steps), list(hresults)
@@ -648,8 +644,7 @@ class C16DrawRetryAndDwmThrottleTests(unittest.TestCase):
         self.assertIsNone(wq.dwm_flush_hz(dwm=mock.Mock(DwmFlush=mock.Mock(side_effect=OSError))))
         self.assertIsNone(wq.dwm_flush_hz(dwm=object()))
         flush = mock.Mock(return_value=0)
-        for bad in (0, True, 1.5, "5"):
-            self.assertEqual((None, 0), (wq.dwm_flush_hz(samples=bad, dwm=mock.Mock(DwmFlush=flush)), flush.call_count))
+        for bad in (0, True, 1.5, "5"): self.assertEqual((None, 0), (wq.dwm_flush_hz(samples=bad, dwm=mock.Mock(DwmFlush=flush)), flush.call_count))
     def prepare(self, *hz, refresh=240, combat=(32.22,), med=32.22, p1=31.5, max_ms=34.0, stop=False, budget_s=10 ** 6, mouse_error=None):
         self.cmds, self.waits, self.evidence, readings = [], [], {}, list(hz)
         self.sender, self.budget = mock.Mock(), wq.NativeSessionBudget(budget_s, clock=lambda: 0.0)

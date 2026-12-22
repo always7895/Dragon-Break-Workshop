@@ -732,8 +732,11 @@ class ProbeFlowSmoke(WorldQaSmoke):
   coc_log.unlink()
   self.assertIsNone(wq.coc_command_failure(self.ctx, 0))
  def advisor_probe(self, client, **kw):
-  shots = iter(range(1, 100000))
-  with mock.patch.object(wq, "ADVISOR_EVERY", 0), mock.patch.object(wq, "capture_window", lambda pid, path, **_k: {"path": str(path), "size": [1, 1], "n": next(shots)}): return self.run_probe(pids=lambda: {4242}, advisor_client=client, **kw)
+  shots, real_submit = iter(range(1, 100000)), wq.LiveAdvisor.submit
+  def submit(adv, *a, **k):  # the fake clock outruns a starved worker: finish each frame before the probe moves on
+   if sent := real_submit(adv, *a, **k): wait_for(lambda: not adv.running or (client.started.is_set() and adv._slot is None and not adv.in_flight))
+   return sent
+  with mock.patch.object(wq.LiveAdvisor, "submit", submit), mock.patch.object(wq, "ADVISOR_EVERY", 0), mock.patch.object(wq, "capture_window", lambda pid, path, **_k: {"path": str(path), "size": [1, 1], "n": next(shots)}): return self.run_probe(pids=lambda: {4242}, advisor_client=client, **kw)
  enter_taps = staticmethod(lambda calls, up=False: [a for a in calls["scan"] if a == (wq.SCAN["Enter"], up)])
  def test_advisor_in_probe(self):
   with mock.patch.object(wq, "LiveAdvisor", side_effect=AssertionError("no advisor")): self.assertNotIn("advisor", self.run_probe(pids=lambda: {4242})[0])

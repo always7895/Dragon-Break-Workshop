@@ -41,7 +41,7 @@ class WalkerSmoke(unittest.TestCase):
     def test_tes4_extended_masters_and_escape_boundaries(self):
         name = "M\u00e9tal.esm".encode("cp1252") + b"\0"
         body = sub("HEDR", struct.pack("<fII", 1.71, 7, 0x800)) + b"XXXX" + struct.pack("<HI", 4, len(name)) + b"MAST\x00\x00" + name + sub("MAST", b"Other.esm\0") + sub("MAST", b"Raw\x81.esm\0\0")
-        data, names = record("TES4", 0, [body]), ["M\u00e9tal.esm", "Other.esm", "Raw\ufffd.esm"]
+        data, names = record("TES4", 0, [body]), ["M\u00e9tal.esm", "Other.esm", "Raw\x81.esm"]
         self.path.write_bytes(data)
         meta = read_tes4(io.BytesIO(data), len(data))
         hdr = tr.plugin_header(self.path)
@@ -56,6 +56,17 @@ class WalkerSmoke(unittest.TestCase):
         self.path.write_bytes(plugin_bytes([group("WEAP", escaped), record("ARMO", 0x801, [])]))
         self.assertTrue(plugin_records(self.path)["records"] == set() and all(fn(self.path)["errors"] for fn in (plugin_records, tr.read_plugin_text, tr.plugin_index)))
         with self.assertRaises(PluginError): scan_formids(self.path)
+
+    def test_cell_blocks_and_literal_loot_names(self):
+        import modops_bashtags as bt, modops_conflict_patch as cp, modops_vfs_engine as v
+        cell, name = plugin_bytes([group("CELL", record("CELL", 0x1000, []))]), "A+B (x) [y].esp"
+        self.assertEqual(1, v.transform(cell, {}, light=True)[1]["records"])
+        with self.assertRaises(v.CompactSkip): v.transform(cell, {0x1000: 0x800}, light=True)
+        reader = type("Reader", (), {"record": lambda *_: {"flags": 0x400, "subs": [(b"DATA", b"\0\0")]}})()
+        with self.assertRaises(cp.Skip) as caught: cp.build_record({"rk": ("a.esm", "00001000", b"CELL"), "winner": "a.esm", "later_gen": []}, reader, {}, None, {}, worlds=object())
+        self.assertEqual("PERSISTENT_WORLD_CELL", caught.exception.reason)
+        ctx = bt.ConditionContext(active=[name], files=lambda p: p == name, list_dir=lambda _d: [name])
+        self.assertTrue(ctx.exists(name) and all(bt._Parser([], ctx).call("active", [("str", p)]) for p in (name, r"A\+B.*\.esp")))
 
     def test_group_boundaries_depth_and_unresolved_master(self):
         for frag in (b"x", b"GRUP" + struct.pack("<I", 23) + b"\0" * 16, group("WEAP", b"x")):

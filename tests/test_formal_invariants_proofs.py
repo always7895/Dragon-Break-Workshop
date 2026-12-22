@@ -1,4 +1,4 @@
-"""Pillar 4: executable proofs of the project invariants (INV1-INV36)."""
+"""Pillar 4: executable proofs of the project invariants (INV1-INV42)."""
 from __future__ import annotations
 import ast, contextlib, functools, hashlib, io, inspect, itertools, json, os, random, struct, subprocess, sys, tempfile, time, unittest, zipfile
 from pathlib import Path
@@ -7,10 +7,11 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixture import ROOT, FakeMO2, FakeRenewal, modops, put
-import modops_audit as audit, modops_autodebug as ad, modops_hostlock as hl, modops_lod as lod, modops_nexus_api as nx, modops_size as size
+import modops_audit as audit, modops_autodebug as ad, modops_bashtags as bt, modops_hostlock as hl, modops_lod as lod, modops_nexus_api as nx, modops_size as size
 import modops_sort as sort, modops_stability as st, modops_translate as tr, modops_vfs_engine as vfs
 import modops_build_pipeline as bp, modops_conflict_patch as cp, modops_faceforward as ff, modops_requirements as rq, modops_sources as src, modops_tool_engine as te
-import test_m5b_optimize_and_doctor as _os, test_p3_order_faces_textures as pf, test_property_bug_regressions as _p, test_smoke_translate as ts
+import test_m5b_optimize_and_doctor as _os, test_p3_conflict_patch as cpt, test_smoke_compact as sc, test_p3_order_faces_textures as pf, test_property_bug_regressions as _p, test_smoke_translate as ts
+from test_smoke_autodebug import minidump
 from _helpers import group, plugin_bytes, record, sub, z
 
 TOOLS = ROOT / "tools"
@@ -770,13 +771,13 @@ class INV34FaceForwardBijectiveRemap253CapAndUnicodeMasters(unittest.TestCase):
             with self.subTest(seed=SEED, i=i): self.assertEqual((sorted(used, key=pos.get), keys), (masters, {(masters[v >> 24], v & 0xFFFFFF) for v in map(fid, keys)}))
         for name, raw in (("中文臉.esp", "中文臉.esp".encode()), ("é.esp", b"\xe9.esp"), ("A.esp", b"A.esp")): self.assertEqual(raw + b"\0", cp.encode_master(name))
     def test_build_stops_at_253_masters_and_keeps_every_reference(self):
-        t, npcs, face = _face(self), (0x800, 0x801, 0x802), "中文臉.esp".encode().decode("cp1252")  # how read_tes4 returns a UTF-8 master name
+        t, npcs, face = _face(self), (0x800, 0x801, 0x802), "中文臉.esp"
         t.skyrim = {n: pf.npc() for n in npcs}
         t.write_game(), pf.make_bsa(t.game / "Skyrim - Meshes0.bsa", [f("skyrim.esm", n) for n in npcs for f in (pf.facegeom, pf.tint)])
         t.order, t.names, ghosts = ["P0", "P1", "P2"], ["Skyrim.esm", "P0.esp", "P1.esp", "P2.esp"], {}
         for k, (n, count) in enumerate(zip(npcs, (150, 150, 60))):
             ghosts[n] = [f"g{k}.esp", face, *(f"g{k}_{j}.esp" for j in range(count - 2))]  # PNAM points at the ASCII master
-            pf.write_plugin(t.mods / f"P{k}/P{k}.esp", ["Skyrim.esm", *(g.encode("cp1252").decode("latin-1") for g in ghosts[n])], {b"NPC_": {n: t.subs([0x01000999], [(b"SPLO", pf.u32((j + 1) << 24 | 0xA00 + j)) for j in range(count)])}})
+            pf.write_plugin(t.mods / f"P{k}/P{k}.esp", ["Skyrim.esm", *(g.encode().decode("latin-1") for g in ghosts[n])], {b"NPC_": {n: t.subs([0x01000999], [(b"SPLO", pf.u32((j + 1) << 24 | 0xA00 + j)) for j in range(count)])}})
         res, out = ff.run(t.load_order(), t.base, t.state), t.mods / ff.MOD / ff.PLUGIN
         self.assertEqual(("GENERATED", ["skyrim.esm:00000800", "skyrim.esm:00000802"], [("skyrim.esm:00000801", "MORE_THAN_253_MASTERS")]), (res["status"], res["npcs"], [tuple(u) for u in res["unfixed"]]))
         self.assertTrue(len(masters := ff._header(out)[0]) == len(set(masters)) <= 253 and "中文臉.esp".encode() + b"\0" in out.read_bytes())
@@ -829,6 +830,139 @@ class INV36VersionWeakOrderAndUpdateEpistemicHonesty(FakeMO2, unittest.TestCase)
             with self.subTest(states=states), mock.patch.object(modops, "detect_updates", return_value=rows), contextlib.redirect_stdout(io.StringIO()) as out: modops.run_update(self.args)
             text, kept = out.getvalue(), {u["name"] for u in modops.load_json(path)["updates"]}
             self.assertEqual(("unknown" in states, set(states) == {"same"}, {f"T{i}" for i, s in enumerate(states) if s != "same"}), ("UNVERIFIED (unknown)" in text, "up to date" in text, kept), states)
+def _env(case, base):  # a FakeMO2 environment used as a helper: it is never collected as a TestCase of its own
+    t = type("Env", (base, unittest.TestCase), {"runTest": lambda self: None})()
+    t.setUp(), case.addCleanup(t.doCleanups)
+    return t
+class INV37PersistentWorldCellIsNeverPlacedInAnExteriorBlock(unittest.TestCase):
+    def test_persistent_cell_is_skipped_and_its_exterior_twin_is_forwarded(self):
+        t, wrld = _env(self, cpt.T12ConflictPatchEnv), record("WRLD", 60, [sub("EDID", z("Tamriel")), sub("DATA", b"\0")])
+        def world(image, persistent=0x400):
+            cell = lambda fid, grid, flags: record("CELL", fid, [sub("EDID", z(f"C{fid}")), sub("DATA", bytes(2)), sub("XCLC", struct.pack("<iiI", *grid, 0)), sub("XCIM", struct.pack("<I", image))], flags)
+            block = group(struct.pack("<hh", 1, -1), group(struct.pack("<hh", 4, -1), cell(0x812, (-5, 39), 0), 5), 4)
+            return [group("WRLD", wrld + group(struct.pack("<I", 60), cell(0x813, (0, 0), persistent) + block, 1))]
+        for flags, forwarded, skipped in ((0x400, {0x812}, {("CELL skyrim.esm:000813", "PERSISTENT_WORLD_CELL")}), (0, {0x812, 0x813}, set())):  # only the flag decides
+            res, order, visible = t.three(world(0x901, flags), world(0x911, flags), world(0x901, flags), {"a.esp": {"C.ImageSpace"}})
+            path, info, _ = t.written(res, order, visible)  # runs validate_plugin
+            got = t.read_back(path)
+            with self.subTest(flags=flags):
+                self.assertEqual((forwarded, skipped), ({k[1] for k in got if k[2] == b"CELL"}, {(s["record"], s["reason"]) for s in res["skipped"]}))
+                self.assertEqual({t.sky_key(0x911)}, {t.keys(got["skyrim.esm", n, b"CELL"], "XCIM")[0] for n in forwarded})
+class INV38Utf8MasterRoundTripsEndToEnd(unittest.TestCase):
+    def test_chinese_master_survives_read_patch_and_validate(self):
+        for name, raw in (("中文模組.esp", "中文模組.esp".encode()), ("é模.esp", "é模.esp".encode()), ("é.esp", b"\xe9.esp")):
+            t, armo = _env(self, cpt.T12ConflictPatchEnv), lambda *kw: cpt.ag(cpt.armo(0x800, "Base", kw))
+            t.game_plugin(cpt.SKY, plugin_bytes(armo(0x900)))
+            t.mod("Han", {name: plugin_bytes([], masters=(cpt.SKY,))}), t.mod("ModB", {"B.esp": plugin_bytes(armo(0x900), masters=(cpt.SKY,))})
+            t.mod("ModA", {"A.esp": plugin_bytes(armo(0x900, 0x01000A00), masters=(cpt.SKY, "@@")).replace(sub("MAST", b"@@\0"), sub("MAST", raw + b"\0"))})
+            data = bytearray((path := t.mo2 / "mods/ModA/A.esp").read_bytes())
+            struct.pack_into("<I", data, 4, data.index(b"GRUP") - 24), path.write_bytes(data)  # the real name is longer than its placeholder
+            self.assertEqual([cpt.SKY, name], vfs._tes4(path)["masters"])
+            res, order, visible = t.execute(["ModB", "ModA", "Han"], [name, "A.esp", "B.esp"], {"a.esp": {"Keywords"}})
+            out, info, built = t.written(res, order, visible)  # runs validate_plugin
+            with self.subTest(name=name):
+                self.assertEqual(([cpt.SKY, name], info["masters"], True), (info["masters"], vfs._tes4(out)["masters"], sub("MAST", raw + b"\0") in built))
+                self.assertIn((name.casefold(), 0xA00), t.keys(t.read_back(out)["skyrim.esm", 0x800, b"ARMO"], "KWDA"))
+                out.write_bytes(built.replace(raw, b"x" * len(raw)))  # counterexample: another master of the same length
+                self.assertRaisesRegex(ValueError, "masters not in the load order", cp.validate_plugin, out, info, order, visible)
+class INV39LootLiteralNamesAreNotRegexes(unittest.TestCase):
+    def test_literal_metacharacters_and_real_regexes(self):
+        active = lambda text, *on: bt.evaluate(f'active("{text}")', bt.ConditionContext(active=on))
+        for name, regex_twin in (("Foo+Bar.esp", "FoooBar.esp"), ("Mod (SE).esp", "Mod SE.esp"), ("Patch [1].esp", "Patch 1.esp")):
+            with self.subTest(name=name): self.assertEqual([True, True, False, False], [active(name, name), active(name, name.upper()), active(name, regex_twin), active(name)])
+        for text, on, want in ((r"Patch \[\d\]\.esp", "Patch [1].esp", True), (r"Foo.*\.esp", "Foo+Bar.esp", True), (r"(A|B)\.esp", "B.esp", True), (r"Foo.*\.esp", "Bar.esp", False)):
+            with self.subTest(text=text, on=on): self.assertIs(want, active(text, on))
+class INV40KilledCompactAndFaceForwardRetryAndCellGuard(unittest.TestCase):
+    def compact(self):
+        t = sc.CompactSmoke("_run_one")
+        t.setUp(), self.addCleanup(t.doCleanups)
+        return t, t.folder / ".modops-compact/Pack.esp.orig"
+    def test_a_killed_compact_retries_and_a_foreign_backup_is_kept(self):
+        t, orig = self.compact()
+        put(orig, t.original), put(t.folder / ".modops-compact-Pack.esp.tmp", b"half")  # killed before the receipt
+        self.assertEqual(("COMPACTED", t.original, "RESTORED", t.original), (t._run_one()["status"], orig.read_bytes(), sc.compact.restore_compacted(t.path)["status"], t.path.read_bytes()))
+        t, orig = self.compact()
+        real = os.replace
+        def killed(src, dst): return None if Path(dst) == t.path else real(src, dst)  # receipt written, plugin never swapped
+        with mock.patch.object(sc.compact.os, "replace", killed): t._run_one()
+        self.assertEqual((t.original, True, "COMPACTED"), (t.path.read_bytes(), orig.with_name("Pack.esp.json").is_file(), t._run_one()["status"]))
+        t, orig = self.compact()
+        put(orig, b"another version")  # counterexample: the only copy of other bytes
+        self.assertEqual(("RECEIPT_CONFLICT", b"another version", t.original), (t._run_one()["reason"], orig.read_bytes(), t.path.read_bytes()))
+    def test_a_remapped_interior_cell_is_refused(self):
+        t, fid = self.compact()[0], 0x12345
+        nest = lambda rec: sc.group(int.from_bytes(b"CELL", "little"), sc.group(fid % 10, sc.group(fid // 10 % 10, rec, 3), 2), 0)
+        body = sc.sr(b"EDID", b"Room\0") + sc.sr(b"DATA", b"\1\0")
+        t.path.write_bytes(data := sc.plugin(nest(sc.record(b"CELL", fid, body))))
+        res = t._run_one()
+        self.assertEqual(("UNSUPPORTED_RECORD", True, data), (res["reason"], "CELL block labels" in res["detail"], t.path.read_bytes()))
+        t.path.write_bytes(sc.plugin(nest(sc.record(b"MISC", fid, sc.sr(b"EDID", b"Room\0")))))  # the same tree without a CELL
+        self.assertEqual("COMPACTED", t._run_one()["status"])
+    def test_a_killed_face_forward_is_not_foreign(self):
+        for left in ((), (ff.PLUGIN + ".tmp",), (ff.PLUGIN + ".tmp", ff.RECEIPT + ".modops-tmp")):
+            for foreign in ((), ("owner.txt",), (ff.PLUGIN,)):
+                t = _face(self)
+                (folder := t.mods / ff.MOD).mkdir()
+                for n in left + foreign: put(folder / n, b"mine")
+                with self.subTest(left=left, foreign=foreign):
+                    self.assertEqual("FOREIGN_FOLDER" if foreign else "GENERATED", ff.run(t.load_order(), t.base, t.state)["status"])
+                    self.assertEqual([b"mine"] * len(foreign), [(folder / n).read_bytes() for n in foreign])
+class INV41LargeDumpAndUniqueOsBackups(FakeMO2, unittest.TestCase):
+    def test_a_bad_or_oversized_dump_is_reported_and_never_read_into_memory(self):
+        dump, quiet = self.base / "dumps/SkyrimSE.exe.1.dmp", {"event_reader": lambda *_a, **_k: None, "skse_reader": lambda *_a: []}
+        def collect():
+            with contextlib.redirect_stdout(io.StringIO()), mock.patch.object(Path, "read_bytes", side_effect=AssertionError("dump read into memory")): return ad.collect(self.ctx, 0, dump_root=dump.parent, papyrus_reader=lambda *_a: [], **quiet)
+        put(dump, minidump())
+        self.assertEqual((str(dump), False), (collect()["dump"], "dump_error" in collect()))
+        with mock.patch.object(ad.mmap, "mmap", side_effect=OSError(12, "Not enough memory")): self.assertIn("Not enough memory", collect()["dump_error"])
+        with mock.patch.object(ad, "MAX_DUMP_BYTES", 1 << 20):
+            with dump.open("r+b") as f: f.truncate((1 << 20) + 1)
+            self.assertEqual((None, True), ((res := collect())["dump"], "invalid minidump header" in res["dump_error"]))
+        put(dump, b"")
+        self.assertIn("dump_error", collect())
+    def test_two_backups_in_one_clock_tick_never_collide(self):
+        fake, ctx = _os.FakeOS(), SimpleNamespace(mo2=Path("E:/M"), profile_dir=self.base, game_exe=None)
+        before, kw = fake.state(), {"dry_run": False, "backup_dir": self.base / "b", "runner": fake.run, "reg_writer": fake.write, "reg_reader": fake.read, "cache_dirs": []}
+        with mock.patch.object(_os.hw.time, "time_ns", return_value=10**18), mock.patch.object(_os.hw.time, "strftime", return_value="20260101-000000"):
+            first, second = (_os.hw.apply_os_optimization(ctx, **kw)["backup"] for _ in range(2))
+        self.assertEqual({Path(first), Path(second)}, set((self.base / "b").glob("os-optimize-backup-*.json")))
+        self.assertTrue(first != second and fake.state() != before)
+        _os.hw.restore_os_optimization(first, runner=fake.run, reg_writer=fake.write)
+        self.assertEqual(before, fake.state())  # the second backup did not overwrite the first
+class INV42ReceiptStateHashHairMassAndHolisticPrecision(unittest.TestCase):
+    def test_a_receipt_is_fresh_only_while_its_state_hash_matches(self):
+        with tempfile.TemporaryDirectory() as d:
+            prof, now = Path(d) / "profiles/P", time.time()
+            put(prof / "plugins.txt", "*A.esp\n"), put(prof / "modlist.txt", "+A\n-B\n")
+            for name, (key, kind) in audit.EVIDENCE.items():
+                write = (lambda _c, n, body: modops.write_json(prof / n, body)) if name == "done" else modops.write_state_receipt
+                write(SimpleNamespace(profile_dir=prof), f"modops-{name}.json", {key: kind()})
+            touch = lambda: [os.utime(prof / n, (now + 30, now + 30)) for n in ("plugins.txt", "modlist.txt")]
+            touch()  # MO2 rewrote both lists unchanged
+            self.assertEqual(["done"], audit._stale_evidence(prof))
+            for name, text in (("modlist.txt", "+A\n+B\n"), ("plugins.txt", "A.esp\n*B.esp\n")):
+                old = (prof / name).read_text(encoding="utf-8")
+                put(prof / name, text), touch()
+                with self.subTest(changed=name): self.assertEqual(list(audit.EVIDENCE), audit._stale_evidence(prof))
+                put(prof / name, old), touch()
+            self.assertEqual(["done"], audit._stale_evidence(prof))
+    def test_wind_warns_only_on_the_winning_low_mass(self):
+        for mass, bad in (("0.01", True), ("50", False), ("<!-- x -->50", False)):
+            xml = f"<!-- <mass>0.01</mass> --><mass>{mass}</mass>" if mass == "50" else f"<mass>{mass}</mass>"
+            with self.subTest(mass=mass), tempfile.TemporaryDirectory() as d:  # "Extra" wins over the remake's own 0.01
+                self.assertEqual(["FSMP_WIND_EXPLOSION"] if bad else [], _p.v141_stack(d, hair=True, smp_dll=True, wind=(True, 1.0), files=[("meshes/hair/smp/hair.xml", xml)])[1])
+    def test_known_upstream_gaps_are_info_and_new_ones_warn(self):
+        vmad = lambda n: struct.pack("<hhHH", 5, 2, 1, len(n)) + n.encode() + b"\0\0\0"
+        known = "MAG_JourneymanDistribution_Script"
+        for plugin, script, want in (("Journeyman.esp", known, "INFO"), ("Journeyman.esp", "qf_new", "WARN"), ("Other.esp", known, "WARN")):
+            for udr, conflicts in (({"Dawnguard.esm": 2}, "INFO"), ({"Dawnguard.esm": 2, "Mod.esp": 1}, "WARN")):
+                with self.subTest(plugin=plugin, script=script, udr=udr), tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {"MODOPS_NO_MODEL_CONFIG": "1"}):
+                    ctx = SimpleNamespace(profile_dir=Path(d) / "p", mo2=Path(d), game=None)
+                    put(Path(d) / "mods/Q" / plugin, plugin_bytes([group("QUST", record("QUST", 0x800, [sub("VMAD", vmad(script))]))]))
+                    put(ctx.profile_dir / "modlist.txt", "+Q\n"), put(ctx.profile_dir / "plugins.txt", f"*{plugin}\n")
+                    modops.write_json(ctx.profile_dir / "modops-deleted-records.json", {"status": "WARN", "udr": {"by_plugin": udr}})
+                    dims = audit.holistic_qa(ctx)["dimensions"]
+                    self.assertEqual((want, conflicts), (dims["quests"]["status"], dims["conflicts"]["status"]))
 
 if __name__ == "__main__":
     unittest.main()

@@ -2,7 +2,7 @@
 import hashlib, json, os, shutil, struct
 from pathlib import Path
 import modops_conflict_patch as cp, modops_easynpc_check as chk
-from modops_conflicts import COMPRESSED, decompress_record, iter_records, iter_subrecords, pack_grup, pack_record, pack_subrecord, read_tes4, stat_sha256
+from modops_conflicts import iter_records, iter_subrecords, pack_grup, pack_record, pack_subrecord, read_tes4, stat_sha256
 from modops_decision_engine import compact_masters, read_record
 from modops_shared import read_json_or, sha256_bytes, write_json
 MOD, PLUGIN, SCHEMA, RECEIPT, STATE = "ModOps - Face Forward", "ModOps - Face Forward.esp", "modops.face-forward-receipt.v1", ".modops-generate.json", "modops-face-forward.json"
@@ -163,7 +163,7 @@ def fingerprint(ctx_like, mods_dir, inputs=(), cache=None):
 def owned(folder): return isinstance(r := read_json_or(Path(folder) / RECEIPT), dict) and r.get("schema") == SCHEMA and r.get("mod") == MOD
 def run(ctx_like, mo2, state_path, *, enabled=True):
     folder, state = Path(mo2) / "mods" / MOD, read_json_or(Path(state_path), {})
-    if folder.exists() and not owned(folder): return {"status": "FOREIGN_FOLDER", "changed": False}
+    if folder.exists() and not owned(folder) and {p.name for p in folder.iterdir()} - {PLUGIN + ".tmp", RECEIPT + ".modops-tmp"}: return {"status": "FOREIGN_FOLDER", "changed": False}
     if not enabled:
         if (removed := folder.is_dir()): shutil.rmtree(folder)
         return {"status": "DISABLED", "changed": removed}
@@ -175,8 +175,7 @@ def run(ctx_like, mo2, state_path, *, enabled=True):
     data, kept, skipped = build(model, flagged)
     (unfixed), (changed) = ([(f"{k[0]}:{k[1]}", "NO_FACEGEN_SOURCE") for k, _, s, _ in flagged if not s] + [(f"{k[0]}:{k[1]}", r) for k, r in skipped]), (False)
     if not kept:
-        if folder.is_dir():
-            (shutil.rmtree(folder), changed := (True))
+        if folder.is_dir(): (shutil.rmtree(folder), changed := (True))
         result = {"status": "NONE_FLAGGED" if not flagged else "UNFIXABLE", "changed": changed, "npcs": [], "unfixed": unfixed}
     else:
         (folder.mkdir(parents=True, exist_ok=True), (temp := folder / (PLUGIN + ".tmp")).write_bytes(data))
@@ -184,9 +183,9 @@ def run(ctx_like, mo2, state_path, *, enabled=True):
             temp.unlink()
             if not owned(folder): shutil.rmtree(folder, ignore_errors=True)
             return {"status": "VALIDATION_FAILED", "changed": False, "problems": problems[:10]}
-        os.replace(temp, folder / PLUGIN)
         names = [f"{k[0]}:{k[1]}" for k, _, _ in kept]
         write_json(folder / RECEIPT, {"schema": SCHEMA, "mod": MOD, "plugins": [PLUGIN], "fingerprint": digest, "npcs": names, "files": {PLUGIN: sha256_bytes(data)}}, indent=1)
+        os.replace(temp, folder / PLUGIN)
         result = {"status": "GENERATED", "changed": True, "npcs": names, "unfixed": unfixed}
     write_json(Path(state_path), {"schema": SCHEMA, "fingerprint": digest, "npcs": result["npcs"], "status": result["status"], "unfixed": unfixed, "inputs": inputs, "hash_cache": cache}, indent=1)
     return result

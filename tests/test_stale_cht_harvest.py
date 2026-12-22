@@ -3,7 +3,6 @@ import json, unittest
 from pathlib import Path
 from fixture import FakeMO2, modops  # noqa: F401
 import modops_translate as tr, test_smoke_translate as _t
-
 PLUGIN = "Same.esp"
 
 class StaleCHTHarvestTests(FakeMO2, unittest.TestCase):
@@ -12,19 +11,14 @@ class StaleCHTHarvestTests(FakeMO2, unittest.TestCase):
             path = self.mo2 / "mods" / name / rel
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(data if isinstance(data, bytes) else data.encode("utf-8"))
-
     def profile(self, mods_high_first, plugins):
         self.ctx.profile_dir.mkdir(parents=True, exist_ok=True)
         (self.ctx.profile_dir / "modlist.txt").write_text("# header\n" + "".join(f"+{m}\n" for m in mods_high_first), encoding="utf-8")
         (self.ctx.profile_dir / "plugins.txt").write_text("# header\n" + "".join(f"*{p}\n" for p in plugins), encoding="utf-8")
-
     @staticmethod
     def weap(form_id, **texts):
         return _t.record("WEAP", form_id, [_t.sub("EDID", _t.z("Id" + format(form_id, "X")))] + [_t.sub(k, _t.z(v)) for k, v in texts.items()] + [_t.sub("DNAM", b"\x01\x02\x03\x04")])
-
-    def plugin(self, *records):
-        return _t.plugin_bytes([_t.group("WEAP", b"".join(records))])
-
+    def plugin(self, *records): return _t.plugin_bytes([_t.group("WEAP", b"".join(records))])
     def stale_profile(self):
         self.mod("Base", {PLUGIN: self.plugin(self.weap(0x800, FULL="Iron Sword"), self.weap(0x801, FULL="Door"), self.weap(0x802, FULL="Door"),
                                               self.weap(0x803, FULL="Greater Seal"), self.weap(0x804, FULL="Changed in version two", DESC="Heals <mag> points"),
@@ -33,12 +27,10 @@ class StaleCHTHarvestTests(FakeMO2, unittest.TestCase):
                                                     self.weap(0x803, FULL="高级封印"), self.weap(0x804, FULL="舊版文字", DESC="治療點數"),
                                                     self.weap(0x806, FULL="只存在於舊版"))})
         self.profile(["Base", "Base (CHT)"], [PLUGIN])
-
     def dictionary(self, entries=None):
         p = self.base / "hand.json"
         p.write_text(json.dumps({"entries": entries or {}}), encoding="utf-8")
         return p
-
     def test_positional_harvest_mismatches_fill_and_counters(self):
         self.assertEqual(("高階封印", "CHS"), (tr._s2twp_output("高级封印"), tr.classify_source("高级封印")))
         self.stale_profile()
@@ -65,7 +57,6 @@ class StaleCHTHarvestTests(FakeMO2, unittest.TestCase):
         self.profile(["Base", "Base (CHT)"], [PLUGIN])
         got = {k[3]: v for k, v in tr.harvest_positional(tr.scan_profile(self.ctx)).items()}
         self.assertEqual({0x800: ("Iron Sword", "鐵劍"), 0x803: ("Sword 7", "劍 7")}, got)
-
     def test_kept_identifiers_receipts_tk_dodge_and_todo(self):
         self.stale_profile()
         receipt = self.ctx.profile_dir / tr.STALE_RECEIPT

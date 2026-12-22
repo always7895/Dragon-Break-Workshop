@@ -1,4 +1,4 @@
-import contextlib, io, json, os, struct, time, unittest, xml.etree.ElementTree as ET
+import contextlib, errno, io, json, os, struct, time, unittest, zipfile, xml.etree.ElementTree as ET
 from unittest import mock
 from fixture import FakeClock, FakeMO2, easynpc_launch, make_hooks, modops, put
 import test_smoke_install as _smoke
@@ -133,7 +133,7 @@ class CapstoneGoGates(FakeMO2, unittest.TestCase):
         return acquire, mock.patch.object(modops, "install_one", side_effect=error)
     def test_progressive_defers_unready_rows_and_records_them(self):
         esc = modops.FomodEscalation({"step": "S", "group_name": "G", "candidates": [{"name": "a"}, {"name": "b"}]})
-        for error, tag in ((esc, 'DEFERRED FOMOD'), (modops.ModopsError('Chooser: FOMOD yielded no files'), 'DEFERRED FOMOD'), (modops.ModopsError('Chooser: unrelated install failure'), 'DEFERRED')):
+        for error, tag in ((esc, 'DEFERRED FOMOD'), (modops.ModopsError('Chooser: FOMOD yielded no files'), 'DEFERRED FOMOD'), (modops.ModopsError('Chooser: unrelated install failure'), 'DEFERRED'), (zipfile.BadZipFile('Chooser: not a zip'), 'DEFERRED')):
             with self.subTest(error=str(error)):
                 self.setUp()
                 acquire, install = self.acquire_with(error)
@@ -144,6 +144,13 @@ class CapstoneGoGates(FakeMO2, unittest.TestCase):
                 self.assertIn("[acquire] DEFERRED 4 entry(s) pending download/FOMOD", out)
                 self.assertEqual((4, ["Chooser", "Dependent", "Late", "Unclicked"]), (self.size_doc["deferred"], self.size_doc["deferred_names"]))
                 self.assertEqual({"Chooser": f"{type(error).__name__}: {error}"}, self.size_doc["deferred_reasons"])
+    def test_progressive_still_aborts_on_hash_disk_and_access_errors(self):
+        for error in (modops.ModopsError("Chooser: SHA256 mismatch"), modops.ModopsError("Chooser: MD5 changed"), OSError(errno.ENOSPC, "disk full"), PermissionError(errno.EACCES, "locked")):
+            with self.subTest(error=repr(error)):
+                self.setUp()
+                acquire, install = self.acquire_with(error)
+                exc, out = self.go(self.progressive_rows(), acquire=acquire, extra=(install,))
+                self.assertEqual((error, False), (exc, "DEFERRED" in out), out)
     def test_verified_size_still_aborts_on_unclicked_nexus_fomod_escalation_and_install_failure(self):
         exc, _ = self.go(self.progressive_rows(), progressive=False, acquire=lambda *a, **k: (_ for _ in ()).throw(modops.ModopsError("waiting for 1 manually clicked Nexus downloads; open page and rerun")))
         self.assertRegex(str(exc), "^waiting for 1 manually clicked")

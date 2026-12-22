@@ -297,7 +297,7 @@ namespace DragonBreak { internal static class Program {
             try { data = Read(path); }
             catch (InvalidDataException) { data = new Dictionary<string, object>(); backup = true; }
             if (backup && File.Exists(path))
-                File.Copy(path, path + ".corrupt-" + DateTime.Now.ToString("yyyyMMdd-HHmmssfff"));
+                File.Copy(path, path + ".corrupt-" + DateTime.Now.ToString("yyyyMMdd-HHmmssfff") + "-" + Guid.NewGuid().ToString("N"));
             return data; }
         internal static void Write(string path, Dictionary<string, object> data) {
             string folder = Path.GetDirectoryName(path); Directory.CreateDirectory(folder);

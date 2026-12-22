@@ -1,11 +1,9 @@
 """Owner-URL suitability screening, offline-testable and fail-closed."""
-from __future__ import annotations
 import datetime as dt
 import html, json, os, re, shutil, urllib.parse
 from pathlib import Path
 from modops_shared import hash_file, sha256_bytes
 MAIN = {"MAIN", "MAIN FILE", "MAIN FILES", "1"}
-EXCLUSIVE = ("weather", "enb-cs", "skeleton", "body", "ui-skin")
 OK_RUNTIME = re.compile(r"(?i)(?:\b1\.7\.104\b|\b1\.6\.1170\+?\b|\bNG\b|\bAE\b|anniversary edition)")
 BAD_RUNTIME = re.compile(r"(?im)(?:\b1\.5\.97\s+only\b|\bVR\s+only\b|\bSE\s+only\b|^(?!.*\b(?:steam|also|not|no|without|except)\b)(?!.*\b(?:SE|AE|NG|1\.6\.1170|1\.7\.104)\b\s*(?:[,/&+]|\band\b|\bor\b).*\bGOG\b).*\bGOG\b(?!.{0,25}\b(?:SE|AE|steam)\b))")  # a GOG-only build line
 CHINESE = re.compile(r"(?i)(?:traditional chinese|chinese traditional|\bzh[-_]tw\b|繁體|繁中)")

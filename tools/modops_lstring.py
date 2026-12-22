@@ -1,14 +1,9 @@
 import struct, zlib
 from pathlib import Path
 RECEIPT_NAME, SCHEMA = ".modops-lstring-repair.json", "modops.lstring-repair-receipt.v1"
-from modops_vfs_engine import (COMPRESSED, KINDS, LOCALIZED_FLAG, OVERLAY_MOD,
-    _COMMON, _EXTRA, _NO_COMMON, _ONLY, PluginError, Unrepairable, _body, _child, _iter_ids,
-    _looks_inline4, _rewrite_range, _scan_bytes, _tes4_end, build_table, cht_owned,
-    classify, clear_localized_flag, encode_entry, entry_text, find_defects,
-    generator_owners, is_foreign_generator_output, iter_subrecords, ls_scan_plugin as scan_plugin,
-    lstring_subrecords, move_inline_to_tables, open_plugin,
-    pack_subrecord as _sub_bytes, plugin_paths, plugin_winners, string_spans,
-    table_entries, table_kind, unresolved_ids, verify_plugin)
+from modops_vfs_engine import (COMPRESSED, KINDS, OVERLAY_MOD, PluginError, Unrepairable, _body, _child, _iter_ids, _tes4_end, build_table, classify,
+    clear_localized_flag, encode_entry, entry_text, find_defects, generator_owners, is_foreign_generator_output, iter_subrecords, ls_scan_plugin as scan_plugin,
+    move_inline_to_tables, pack_subrecord as _sub_bytes, string_spans, table_entries, table_kind, unresolved_ids, verify_plugin)
 def repair_row(mo2, enabled_lowest_first, row):
     path = Path(row["path"])
     data = path.read_bytes()

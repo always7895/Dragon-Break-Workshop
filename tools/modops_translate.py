@@ -1,4 +1,5 @@
 """Traditional Chinese coverage, dictionary harvest and text fill for the whole modlist (stdlib only)."""
+from contextlib import suppress
 import configparser, fnmatch, hashlib, json, marshal, math, re, struct, sys, time, unicodedata, zlib
 from collections import Counter, defaultdict
 from functools import lru_cache
@@ -10,7 +11,7 @@ from modops_decision_engine import tes4_bytes as _tes4_bytes
 from modops_lstring import (_body as _record_body, _child, _sub_bytes as _encode_sub, build_table as _build_strings_table, encode_entry as _encode_strings_entry, string_spans as _lstring_spans, table_kind as strings_kind)
 from modops_vfs_engine import PEX_MAGIC as _PEX_MAGIC, _lz4_decode, _u32, open_plugin as _open_plugin, pex_string_table as _pex_string_table
 import modops_owner_terms as owner_terms, modops_s2twp as s2twp
-from modops_shared import active_plugins_list, atomic_replace_bytes, hash_file, read_json_or, sha256_bytes, sha256_json, write_json
+from modops_shared import _err, active_plugins_list, atomic_replace_bytes, hash_file, read_json, read_json_or, sha256_bytes, sha256_json, write_json
 CLASSES, SAMPLE_LIMIT, GAME_LABEL, SCHEMA = ("CHT", "CHS", "EN", "OTHER", "ID", "JA"), 20, "(game Data)", "modops.translate.v1"
 _PARSE_ERRORS = (ValueError, struct.error, zlib.error)  # PluginError, UnicodeError and JSON errors are ValueErrors
 _READ_ERRORS = (OSError, *_PARSE_ERRORS)
@@ -526,12 +527,11 @@ def read_plugin_text(path, *, all_groups=False):
             if (wanted := _SUBS.get(kind)) is None:
                 if all_groups:
                     res["bad_groups"] = True
-                    try:
+                    with suppress(_PARSE_ERRORS):
                         for sub, payload in iter_subrecords(_record_body(mm, pos, end, flags)):
                             if sub == b"VMAD":
                                 res["vmad_payloads"].setdefault(rk, []).append(payload)
                                 res["vmad_digests"].setdefault(rk, []).append(sha256_bytes(payload))
-                    except _PARSE_ERRORS: pass
                 continue
             seen, rtype, edid, edid_n, vmad_n, gmst_p, nt = defaultdict(int), kind.decode(), b"", 0, 0, [], hashlib.sha256(kind + struct.pack("<I", flags & ~0x40000))
             try:
@@ -585,9 +585,8 @@ def _parsed(mo2, name, key, build, *, keep=lambda value: True):
     """build(), kept under <MO2>/modops/cht-parse for the next run until its key (size, mtime_ns, ...) or the parser source changes."""
     if mo2 is None or not (root := Path(mo2) / "modops").is_dir(): return build()
     path, key = root / "cht-parse" / (sha256_bytes(name.encode("utf-8", "surrogatepass"))[:32] + ".bin"), (_parser_version(), name, *key)
-    try:
+    with suppress(OSError, EOFError, IndexError, TypeError, ValueError):
         if (hit := marshal.loads(path.read_bytes()))[0] == key: return hit[1]
-    except (OSError, EOFError, IndexError, TypeError, ValueError): pass
     if keep(value := build()):
         try: atomic_replace_bytes(path, marshal.dumps((key, value)), make_parents=True)
         except (OSError, ValueError): pass  # the cache is optional
@@ -643,8 +642,7 @@ def _bsa_resources(path, *, all_pex=False, scripts=False):
     return resources
 def _decode_ini_bytes(data):
     for codec in ("utf-8-sig", "cp1252", "mbcs"):
-        try: return data.decode(codec)
-        except (UnicodeDecodeError, LookupError): pass
+        with suppress(UnicodeDecodeError, LookupError): return data.decode(codec)
     raise UnicodeDecodeError("utf-8", data, 0, min(1, len(data)), "no supported INI text encoding")
 def _lenient_main_ini(data):
     lines, section, seen = [], None, set()
@@ -825,6 +823,8 @@ def pex_notification_literals_for(script):
     key = script.casefold()
     return PEX_NOTIFICATIONS.get(key, ()) + tuple(lit for pfx, lits in PEX_NOTIFICATIONS.items() if pfx.endswith("__") and key.startswith(pfx) for lit in lits)
 _PEX_NOTIFY, _PEX_NAME = re.compile(rb"notification|messagebox", re.I), re.compile(r"[\w:$.#\[\]-]*")
+_PEX_TAG = re.compile(r"""^['"](?:\s+\w+=['"][^'"<>]*['"]?)*\s*(?:/?>|$)|</?\w[^>]*(?:>|$)""")  # a tag, its cut-off head or its tail
+_PEX_DEBUG = re.compile(r"ERROR:Failed to start zzz\w+|Initiating (?:\w+ Alias|Wuuthrad)|CWFortSiege Stage 100|(?:Done )?Setting Enemy Forts to be cleared of bandits and ready for missions\..*")  # VIGILANT, Zim, USSEP
 def _pex_notify_literals(data):
     """Literals of a compiled script that reach only Debug.Notification or Debug.MessageBox, directly or through string building."""
     if not _PEX_NOTIFY.search(data): return ()
@@ -843,8 +843,8 @@ def _pex_notify_literals(data):
                     if dest.startswith("::temp"): temps[dest] = got
                     else: (used if dest.startswith("::") else held[dest]).update(got)  # ::x_var is a property: other scripts read it
                 else: (shown if op == 25 and args[0][1].casefold() == "debug" and args[1][1].casefold() in ("notification", "messagebox") else used).update(x for a in args for x in texts(a))
-    return tuple(sorted(x for x in shown - used if not _PEX_NAME.fullmatch(re.sub(r"</?\w[^>]*(?:>|$)", "", x))))  # shortcut: a single word may double as an identifier; list it in cht-pex-notifications.json once checked
-def pex_literals(script, data): return frozenset((*pex_notification_literals_for(script), *_pex_notify_literals(data)))
+    return tuple(sorted(x for x in shown - used if not _PEX_NAME.fullmatch(_PEX_TAG.sub("", x)) and not _PEX_DEBUG.fullmatch(x)))  # shortcut: a single word may double as an identifier; list it in cht-pex-notifications.json once checked
+def pex_literals(script, data): return frozenset() if script.casefold() == "dbbigstringarrayexample" else frozenset((*pex_notification_literals_for(script), *_pex_notify_literals(data)))
 def _with_notifying_pex(found, mo2):
     """Drop scripts whose winner shows no literal text; the kept chains stay whole, so the fill always copies the real winner."""
     memo = {}
@@ -1169,9 +1169,8 @@ def _skip_vmad_modname(sc, mod, txt):
             if rel.startswith("mcm/config/") and rel.endswith("/config.json") and len(parts := rel.split("/")) >= 4 and (non_fill := [(m, p) for m, p in ch if m != FILL_MOD]):
                 mods.update(m for m, _ in non_fill)
                 names.add(re.sub(r"[\s_\-]+", "", parts[2].casefold()))
-                try:
+                with suppress(OSError, ValueError, AttributeError):
                     if isinstance(mn := _load_json_dups(_decode_data(non_fill[-1][1].read_bytes()))[0].get("modName"), str): names.add(re.sub(r"[\s_\-]+", "", mn.casefold()))
-                except (OSError, ValueError, AttributeError): pass
         info = sc._mcm_info = (mods, names)
     return mod in info[0] or re.sub(r"[\s_\-]+", "", txt.casefold()) in info[1]
 def iter_skse_tween_values(rel, path, *, fallback=False):
@@ -1310,7 +1309,7 @@ def scan_profile(ctx, extra=(), extra_resources=(), *, validated_targets=None, p
             entry = {"file": rel, "english_provider": mod, "chinese_provider": zh[0] if zh else None, "keys": 0, "missing_in_chinese": 0 if zh else None, "missing_samples": [], "problems": []}
             try: en_pairs, zh_m = _translation_txt_pairs(path.read_bytes()), (parse_translation_txt(zh[1]) if zh else None)
             except (OSError, ValueError) as exc:
-                entry["problems"].append(f"{type(exc).__name__}: {exc}")
+                entry["problems"].append(_err(exc))
                 row(mod).problems.append(f"{rel}: {exc}")
                 translations.append(entry)
                 continue
@@ -1330,7 +1329,7 @@ def scan_profile(ctx, extra=(), extra_resources=(), *, validated_targets=None, p
             entry = {"file": rel, "provider": mod, "strings": 0, "cjk": 0, "keyed": 0}
             try: doc, mcm_dups = _load_json_dups(_decode_data(Path(path).read_bytes()))
             except (OSError, ValueError) as exc:
-                entry["problems"] = [f"{type(exc).__name__}: {exc}"]
+                entry["problems"] = [_err(exc)]
                 row(mod).problems.append(f"{rel}: {exc}")
                 mcm.append(entry)
                 continue
@@ -1475,7 +1474,7 @@ def load_dictionary(path):
     if not path.is_file(): return {}
     stamp = (str(path.resolve()), (st := path.stat()).st_mtime_ns, st.st_size)
     if (cached := _DICTIONARY_CACHE.get(stamp[0])) is None or cached[0] != stamp:
-        data = json.loads(path.read_text(encoding="utf-8-sig"))
+        data = read_json(path)
         entries = data.get("entries") if isinstance(data, dict) else None
         if not isinstance(entries, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in entries.items()): raise ValueError(f"{path}: 'entries' must map EN text to CHT text")
         cached = _DICTIONARY_CACHE[stamp[0]] = (stamp, entries)
@@ -1708,8 +1707,7 @@ def _clamp_record_formids(body, kind, own):
     parts, hit = [], False
     for tag, p in iter_subrecords(body):
         if tag == b"VMAD":
-            try: _vmad_spans(p, objs=(objs := []))
-            except (ValueError, struct.error): pass
+            with suppress(ValueError, struct.error): _vmad_spans(p, objs=(objs := []))
             if any(own < (v >> 24) < 0xFE for v in objs): return None
         if (cp := _clamp_sub_formids(kind, tag, p, own)) is not p: p, hit = cp, True
         parts.append(_encode_sub(tag, p))
@@ -1887,9 +1885,8 @@ def _cht_skse_font_fills(sc):
     def won(rel): return next(((m, base / m / rel) for m in reversed(enabled) if m != FILL_MOD and (base / m / rel).is_file()), None)
     for rel_ini, patch in ((_SMF_FONT_INI, _patch_smf_font_ini), (_VBT_INI, _patch_vbt_ini)):
         if not (Path(mo2) / "overwrite" / rel_ini).exists() and (src := won(rel_ini)):
-            try:
+            with suppress(OSError):
                 if (dc := patch(raw := src[1].read_bytes()))[1]: prepared.append((rel_ini.casefold(), _res_info(rel_ini, src[1], src[0], "font_ini", len(dc[1]), raw, dc[0]), dc[0], dc[1]))
-            except OSError: pass
     if not any((base / m / "Interface/ImGuiIcons/Fonts" / _CHT_SKSE_FONT).is_file() and (base / m / "Interface/ImGuiIcons/Fonts/OFL.txt").is_file() for m in enabled if m != FILL_MOD): return prepared
     selected_font, cjk_src = _CHT_SKSE_FONT, None
     for mod in enabled:
@@ -1897,21 +1894,19 @@ def _cht_skse_font_fills(sc):
             names = (_CHT_FULL_CJK_FONT, "LICENSE.md", "OFL.txt", "ResourceHanRounded-OFL.txt")
             paths = {n: base / mod / "Interface/JunkIt" / n for n in names}
             if all(p.is_file() for p in paths.values()):
-                try:
+                with suppress(OSError):
                     lic = {n: paths[n].read_bytes() for n in names[1:]}
                     if b"SIL OPEN FONT LICENSE" in lic["OFL.txt"] and b"SIL OPEN FONT LICENSE" in lic["ResourceHanRounded-OFL.txt"] and b"JunkItOverlay-CJK.ttf" in lic["LICENSE.md"]:
                         selected_font, cjk_src = _CHT_FULL_CJK_FONT, (mod, paths, lic)
                         break
-                except OSError: pass
     for mod_pfx, rel, sections in _CHT_FONT_TARGETS:
         if any(m.startswith(mod_pfx) and (base / m / rel).is_file() for m in enabled) and not (Path(mo2) / "overwrite" / rel).exists():
             if src := won(rel):
-                try:
+                with suppress(OSError):
                     data, changed = _patch_cht_font_ini(raw := src[1].read_bytes(), sections, font=selected_font)
                     if changed:
                         imgui_hits += 1
                         prepared.append((rel.casefold(), _res_info(rel, src[1], src[0], "font_ini", len(changed), raw, data), data, changed))
-                except OSError: pass
     if imgui_hits and cjk_src is not None:
         mod, paths, lic = cjk_src
         for orig, dest, surf in ((_CHT_FULL_CJK_FONT, _CHT_FULL_CJK_FONT, "font_asset"), ("LICENSE.md", "JunkItOverlay-CJK-LICENSE.md", "font_license"), ("OFL.txt", "JunkItOverlay-CJK-Quicksand-OFL.txt", "font_license"), ("ResourceHanRounded-OFL.txt", "JunkItOverlay-CJK-ResourceHanRounded-OFL.txt", "font_license")):
@@ -1990,7 +1985,7 @@ def _owner_term_fills(sc, prepared):
             cur = prepared[slot][2] if slot is not None else raw
             data, changed = owner_term_strings(base, cur, rel.rsplit(".", 1)[-1]) if is_str else owner_term_txt(base, cur)
         except _READ_ERRORS as exc:
-            sc.owner_term_skips.append({"resource": rel, "provider": w_owner, "reason": f"{type(exc).__name__}: {exc}"[:160]})
+            sc.owner_term_skips.append({"resource": rel, "provider": w_owner, "reason": _err(exc)[:160]})
             continue
         if not changed: continue
         if slot is not None:
@@ -2110,8 +2105,7 @@ def _validated_installed_fill_targets(sc, dictionary):
         if owner == FILL_MOD and (src_hit := _original(sc, *((rel, _CS_EN) if rel == _CS_ZHTW else (rel,)))):
             surf = _surface(rel) if src_hit[0] != "(overwrite)" or not rel.startswith("skse/plugins/") else None
             if surf:
-                try: targets[surf].update(_resource_targets(rel, surf, _source_bytes(src_hit[1], surf), out_path.read_bytes(), dictionary, game, bsa_cache))
-                except _READ_ERRORS: pass
+                with suppress(_READ_ERRORS): targets[surf].update(_resource_targets(rel, surf, _source_bytes(src_hit[1], surf), out_path.read_bytes(), dictionary, game, bsa_cache))
     return targets
 SOURCE_RECEIPT_NAME, SOURCE_RECEIPT_SCHEMA = "cht-fill-source-receipt.json", "modops.cht-fill-source-receipt.v1"
 def _edge_ws(s): return s[:len(s) - len(s.lstrip())], s[len(s.rstrip()):]
@@ -2618,7 +2612,7 @@ def merge_batch(batch, answers, dictionary):
             dictionary[en] = cht
     return {"added": added, "problems": problems}
 def save_dictionary(path, entries):
-    existing = json.loads(path.read_text(encoding="utf-8-sig")) if (path := Path(path)).is_file() else {}
+    existing = read_json(path) if (path := Path(path)).is_file() else {}
     existing["entries"] = dict(sorted(entries.items()))
     existing.setdefault("schema", "modops.cht-dictionary.v1")
     write_json(path, existing, sort_keys=False)
@@ -2647,7 +2641,7 @@ STALE_RECEIPT, STALE_ERRORS = "modops-cht-stale.json", []
 def stale_plugins(profile_dir):
     if not (path := Path(profile_dir) / STALE_RECEIPT).is_file(): return []
     try:
-        return sorted({r["plugin"] for m in json.loads(path.read_text(encoding="utf-8-sig")).get("mods", {}).values() for r in m.get("plugins", ()) if isinstance(r, dict) and isinstance(r.get("plugin"), str)}, key=str.casefold)
+        return sorted({r["plugin"] for m in read_json(path).get("mods", {}).values() for r in m.get("plugins", ()) if isinstance(r, dict) and isinstance(r.get("plugin"), str)}, key=str.casefold)
     except (OSError, ValueError, AttributeError) as exc:
         STALE_ERRORS.append(f"{STALE_RECEIPT}: {type(exc).__name__}: {exc}")
         return []

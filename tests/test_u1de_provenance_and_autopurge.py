@@ -67,7 +67,7 @@ class LedgerLookup(unittest.TestCase):
             modops.record_provenance(modops.prov_path(ctx), "archive_pruned", {**seed, "md5": "f" * 32})
             hit = modops.resolve_provenance(seed["uid"], modops.provenance_index(ctx))
             self.assertEqual(("archive_pruned", "f" * 32), (hit["status"], hit["md5"]))  # the overlay wins over the seed row
-            modops.sync_repo_provenance(ctx, repo := Path(d, "repo.json"))
+            modops.record_provenance(repo := Path(d, "repo.json"), None, *modops.provenance_rows(modops.prov_path(ctx)))
             self.assertEqual(["archive_pruned"], [r["status"] for r in modops.provenance_rows(repo)])
         self.assertEqual(before, hashlib.sha256(modops.REPO_PROVENANCE.read_bytes()).hexdigest())
 

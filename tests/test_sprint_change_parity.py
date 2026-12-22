@@ -4,20 +4,15 @@ import subprocess
 import time
 import unittest
 from pathlib import Path
-
 ROOT = Path(__file__).resolve().parents[1]
 SOURCES = ("3994f084", "6a31dffc")
 
-def node(source, name, typ):
-    return next(x for x in ast.parse(source).body if isinstance(x, typ) and x.name == name)
+def node(source, name, typ): return next(x for x in ast.parse(source).body if isinstance(x, typ) and x.name == name)
 
 class _Clock:
-    def __init__(self):
-        self.t = 0.0
-    def now(self):
-        return self.t
-    def sleep(self, duration):
-        self.t += duration
+    def __init__(self): self.t = 0.0
+    def now(self): return self.t
+    def sleep(self, duration): self.t += duration
 
 def replay_historical_sender(source):
     clock, events = _Clock(), []

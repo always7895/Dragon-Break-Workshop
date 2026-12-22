@@ -36,7 +36,7 @@ class S2TwpTests(unittest.TestCase):
         self.assertIn("发", translate.SIMPLIFIED_ONLY)
         self.assertNotIn("雇", translate.SIMPLIFIED_ONLY)
         self.assertIn(("发型", "髮型"), s2twp.one_to_many_expectations("发型"))
-        self.assertIn("发", s2twp.one_to_many_characters())
+        self.assertIn("发", s2twp._tables()["one_to_many"])
         self.assertEqual(("CHS", "CHT", "CHT"),
                          (translate.classify_source("干部门"), translate.classify("干涉"), translate.classify("一群")))
 

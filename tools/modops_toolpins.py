@@ -1,7 +1,7 @@
 """One SHA-256 pin table for every executable tool go runs, plus the .NET each one needs."""
 import json, os, re
 from pathlib import Path
-from modops_shared import hash_file
+from modops_shared import hash_file, read_json
 from modops_tool_engine import load_tool_registry, manifest
 class ToolPinError(ValueError): """A tool executable or its runtime does not match the pin table."""
 TOOL_PINS = {k: manifest(k)["pin"] for k in ("7zip", "pandora", "loot", "xlodgen", "texgen", "dyndolod", "pgpatcher", "easynpc", "bodyslide", "fasterngio", "bsarch")} | {"xedit": manifest("xedit_check")["pin"]}
@@ -64,7 +64,7 @@ def _download_step(framework, version):
     step = f"download the {_DOTNET_PRODUCT.get(framework, framework)} {major}.0 Windows x64 installer from https://dotnet.microsoft.com/download/dotnet/{major}.0 and run it"
     return f"{step} (or: winget install {w}.{major})" if (w := _DOTNET_WINGET.get(framework)) else step
 def required_frameworks(runtimeconfig):
-    try: opts = json.loads(Path(runtimeconfig).read_text(encoding="utf-8-sig"))["runtimeOptions"]
+    try: opts = read_json(runtimeconfig)["runtimeOptions"]
     except (OSError, ValueError, KeyError, TypeError) as exc: raise ToolPinError(f"{runtimeconfig}: unreadable runtimeconfig.json ({type(exc).__name__})") from None
     rows = list(opts.get("frameworks") or []) + ([opts["framework"]] if isinstance(opts.get("framework"), dict) else [])
     default, valid_rf, out = opts.get("rollForward", "Minor"), {p.casefold() for p in ROLL_FORWARD}, []
@@ -85,7 +85,7 @@ def check_dotnet(name, exe, *, environ=None):
         missing = [rel for rel in need.get("files", []) if not (base / rel).is_file()]
         if (cfg := need.get("runtimeconfig")):
             try:
-                if not json.loads((base / cfg).read_text(encoding="utf-8-sig"))["runtimeOptions"].get("includedFrameworks"): missing.append(cfg + " (not self-contained)")
+                if not read_json(base / cfg)["runtimeOptions"].get("includedFrameworks"): missing.append(cfg + " (not self-contained)")
             except (OSError, ValueError, KeyError, TypeError): missing.append(cfg)
         if missing: raise ToolPinError(f"{pin['label']} {pin['version']} ships its own .NET runtime, but {', '.join(missing)} is missing beside {exe}; reinstall {pin['label']} {pin['version']} from {pin['source']}")
         return {"tool": name, "dotnet": "BUNDLED"}

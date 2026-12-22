@@ -2,8 +2,8 @@
 import contextlib, io, json, subprocess, tempfile, time, unittest
 from pathlib import Path
 from unittest import mock
-from fixture import FakeMO2, modops
-import modops_audit as audit, modops_bootstrap as boot, modops_build_pipeline as build, modops_elevate as elevate, modops_hardware as hw
+from fixture import FakeMO2, modops, put
+import modops_audit as audit, modops_bootstrap as boot, modops_build_pipeline as build, modops_elevate as elevate, modops_hardware as hw, modops_models as models
 import modops_requirements as reqs, modops_stability as st, modops_tool_engine as te, modops_toolpins as pins, modops_uiqa as uiqa, modops_worldqa as wq
 import test_m2_bootstrap_hw as _hw, test_t20_qa as _flow
 SHA, ARGV = "ab" * 32, ["--auto", "-o", "{output}", "-d", "{data}", "-p", "{profile}"]
@@ -101,7 +101,34 @@ class ZeroToPlay(FakeMO2, unittest.TestCase):
             backend = _hw.FakeBackend([{**_hw.adapter(vid, dev, 16, "GPU"), "driver_version": "32.0.15.1"}], {"width": 1920, "height": 1080, "refresh_hz": 60})
             driver = hw.build_hardware_report(self.ctx, backend=backend, write=False)["driver"]
             self.assertEqual(("32.0.15.1", True), (driver["version"], driver["url"].startswith(f"https://{host}/")), host)
+    def test_r5_g10_tool_update_cache_is_tolerant_and_matches_whole_ids(self):
+        rows = lambda raw: te.tool_registry_status(self.ctx) if put(self.mo2 / "modops/tool-updates.json", raw) else None
+        for raw in (b"[]", b'{"updates":[null,5]}', b'{"updates":"bad"}', b"null", b"\xff\x00{bad"):
+            with self.subTest(raw=raw): self.assertEqual((18, set()), (len(got := rows(raw)), {r["available"] for r in got} - {None}))
+        for repo, want in (("nexus/30379", {"skse": "9"}), (30379, {"skse": "9"}), ("nexus/3037", {}), ("nexus/303790", {})):
+            with self.subTest(repo=repo): self.assertEqual(want, {r["id"]: r["available"] for r in rows(json.dumps({"updates": [{"name": "x", "repo": repo, "available": "9"}]}).encode()) if r["available"]})
+    def test_r6_fomod_none_may_lack_its_folder_but_a_real_option_may_not(self):
+        opts, root = (("A", "01 A"), ("None", "99 None"), ("B", "02 B")), self.base / "fomod-src"
+        put(root / "01 A/textures/a.dds"), put(root / "textures/base.dds")
+        put(root / "fomod/ModuleConfig.xml", '<config><installSteps order="Explicit"><installStep name="S"><optionalFileGroups><group name="G" type="SelectExactlyOne"><plugins order="Explicit">' + "".join(
+            f'<plugin name="{n}"><files><folder source="{s}" destination=""/></files><typeDescriptor><type name="Optional"/></typeDescriptor></plugin>' for n, s in opts) + "</plugins></group></optionalFileGroups></installStep></installSteps></config>")
+        def install(choice):
+            lock = {"S/G": {"candidates_sha256": modops.fomod_candidates_sha256(n for n, _ in opts), "choice": [choice]}}
+            (out := self.base / f"out-{choice}").mkdir()
+            modops.assemble_fomod(root, out, {"fomod_locks": {"1:2": lock}}, {"name": "X", "modid": 1, "fileid": 2})
+            return sorted(p.name for p in out.rglob("*.dds"))
+        self.assertEqual((["base.dds"], ["a.dds", "base.dds"]), (install("None"), install("A")))
+        with self.assertRaisesRegex(modops.ModopsError, "missing or linked payload 02 B"): install("B")
 class QaResilience(FakeMO2, unittest.TestCase):
+    def test_g9_no_tools_flag_is_matched_whole(self):
+        for out, err, ok in ((b"  --no-tools  off", b"", True), (b"", b"--no-tools\n", True), (b"--no-tools=all", b"", True), (b"--no-tools-x", b"", False), (b"--no-toolset", b"", False), (b"no-tools", b"", False), (b"", b"", False)):
+            run = mock.Mock(return_value={"stdout": out, "stderr": err})
+            with self.subTest(out=out, err=err): self.assertEqual((ok, ["x.exe", "run", "--help"]), (bool(models._lists_no_tools("x.exe", "opencode", run)), run.call_args.args[0]))
+    def test_whereabouts_warning_needs_the_enabled_dll(self):
+        for mark, dll, warn in (("+", "WHEREABOUTS.DLL", True), ("-", "Whereabouts.dll", False), ("+", "WhereaboutsLite.dll", False), ("+", "whereabouts.dll.disabled", False)):
+            mod = f"W{mark}{dll}"
+            put(self.mo2 / "mods" / mod / "SKSE/Plugins" / dll, b"MZ"), self.profile_files(modlist=f"{mark}{mod}\n")
+            with self.subTest(mark=mark, dll=dll): self.assertIs(warn, "KNOWN_CTD_DLL_WHEREABOUTS" in audit.holistic_qa(self.ctx)["dimensions"]["patches"].get("warnings", ()))
     def test_map_waits_for_shader_compile_before_screenshot(self):
         sender, native, events = _flow.FakeSender(), _flow.FakeNative(), []
         sender.native, request = native, native.request

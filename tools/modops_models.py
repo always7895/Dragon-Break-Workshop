@@ -3,7 +3,7 @@ from __future__ import annotations
 import argparse, base64, contextlib, ctypes, datetime as dt, http.client, io, ipaddress, json, os, re, shutil, socket, sqlite3, ssl, subprocess, sys, tempfile, threading, time, urllib.parse, urllib.request
 from pathlib import Path
 from modops_hostlock import ModelGuardError, NoRedirect, handoff_gpu_to_skyrim, skyrim_live, vram_floor_ok  # re-exported here
-from modops_shared import run_hidden, sha256_bytes, terminate_tree, write_json
+from modops_shared import read_json, run_hidden, sha256_bytes, terminate_tree, write_json
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 ROOT = Path(__file__).resolve().parents[1]
 LOCAL_SETTINGS = ROOT / "config" / "local-settings.json"
@@ -114,14 +114,13 @@ def _fail(status, backend, reason, *, job=None, model=None): return {"ok": False
 def _ok(backend, answer, *, job, model, elapsed): return {"ok": True, "status": "OK", "backend": backend, "job": job, "model": model, "answer": answer, "seconds": round(elapsed, 3), "error": None}
 def _log(profile, record):
     if profile is None: return
-    try:
+    with contextlib.suppress(Exception):
         path = Path(profile) / "modops-models.jsonl"
         safe = {k: record.get(k) for k in ("job", "backend", "model", "prompt_sha256", "prompt_size", "seconds", "ok", "status", "error")}
         for f in ("job", "backend", "model", "error"): safe[f] = scrub_text(safe[f] or "")[:180]
         safe["time_utc"] = dt.datetime.now(dt.timezone.utc).isoformat()
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("a", encoding="utf-8", newline="\n") as h: h.write(json.dumps(safe, ensure_ascii=False, separators=(",", ":")) + "\n")
-    except Exception: pass
 def _struct(*fields): return type("S", (ctypes.Structure,), {"_fields_": list(fields)})
 class _WindowsKillJob:
     def __init__(self, proc):
@@ -187,21 +186,19 @@ def _process(argv, *, prompt="", timeout=30, directory=None, environment=None, e
                 job = _WindowsKillJob(proc)
                 lock, output, errors, total, overflow = threading.Lock(), bytearray(), bytearray(), [0], threading.Event()
                 def capture(stream, sink):
-                    try:
+                    with contextlib.suppress(OSError, ValueError):
                         while not overflow.is_set() and (chunk := stream.read(16384)):
                             with lock:
                                 take = max(0, min(len(chunk), MAX_OUTPUT - total[0]))
                                 sink.extend(chunk[:take])
                                 total[0] += take
                                 if take < len(chunk): overflow.set()
-                    except (OSError, ValueError): pass
                 readers = [threading.Thread(target=capture, args=(s, b), daemon=True) for s, b in ((proc.stdout, output), (proc.stderr, errors))]
                 for t in readers: t.start()
                 def send_prompt():
-                    try:
+                    with contextlib.suppress(OSError, ValueError, BrokenPipeError):
                         proc.stdin.write(prompt.encode("utf-8"))
                         proc.stdin.close()
-                    except (OSError, ValueError, BrokenPipeError): pass
                 threading.Thread(target=send_prompt, daemon=True).start()
                 deadline = time.monotonic() + timeout
                 while True:
@@ -219,8 +216,7 @@ def _process(argv, *, prompt="", timeout=30, directory=None, environment=None, e
                 if proc is not None and proc.poll() is None: _terminate_owned(proc, job)
                 if job is not None: job.close()
                 for s in (proc.stdin, proc.stdout, proc.stderr):
-                    try: s.close()
-                    except (OSError, ValueError): pass
+                    with contextlib.suppress(OSError, ValueError): s.close()
                 if Path(args[0]).stem.casefold() == "claude": _cleanup_empty_claude_project(folder)
     except Exception as exc: return {"status": "UNAVAILABLE", "reason": type(exc).__name__, "code": None, "stdout": b"", "stderr": b""}
 def _parse_json(text):
@@ -259,6 +255,7 @@ def _omp_overlay(workdir, selector):
     path.write_text('retry:\n  fallbackChains: {}\ncodexResets:\n  autoRedeem5h: "no"\n  autoRedeemWeekly: "no"\n' 'claudeResets:\n  autoRedeem5h: "no"\n  autoRedeemWeekly: "no"\n' f'modelRoles:\n{roles}\nmcpServers: {{}}\nmcp:\n  servers: {{}}\nplugins: {{}}\nhooks: {{}}\nextensions: {{}}\n', encoding="utf-8", newline="\n")
     return path
 def _omp_profile_agent(home=None): return (Path.home() if home is None else Path(home)) / ".omp" / "profiles" / _OMP_PROFILE / "agent"
+def _yaml_unsafe(): return ModelGuardError("UNSAFE_TOOLS", "LOCAL_PROVIDER_YAML_UNSAFE")
 def _local_provider_seed(source=None):
     source = Path.home() / ".omp" / "agent" / "models.yml" if source is None else Path(source)
     try: lines = source.read_text(encoding="utf-8-sig").splitlines()
@@ -267,7 +264,7 @@ def _local_provider_seed(source=None):
     valid, blocks, active, collected, in_prov = _omp_provider_urls(source), [], None, [], False
     for line in lines:
         if not line.strip() or line.lstrip().startswith("#"): continue
-        if "\t" in line or "\r" in line: raise ModelGuardError("UNSAFE_TOOLS", "LOCAL_PROVIDER_YAML_UNSAFE")
+        if "\t" in line or "\r" in line: raise _yaml_unsafe()
         depth, stripped = len(line) - len(line.lstrip(" ")), line.strip()
         if depth == 0:
             if active and collected: blocks.extend(collected)
@@ -278,17 +275,17 @@ def _local_provider_seed(source=None):
             active = name if name.endswith("-local") and name in valid else None
             collected = [f"  {name}:"] if active else []
         elif in_prov and active:
-            if depth < 4 or any(t in stripped for t in ("${", "!!", "&", "*")): raise ModelGuardError("UNSAFE_TOOLS", "LOCAL_PROVIDER_YAML_UNSAFE")
+            if depth < 4 or any(t in stripped for t in ("${", "!!", "&", "*")): raise _yaml_unsafe()
             row = stripped[2:] if stripped.startswith("- ") else stripped
             if ":" in row:
                 key, val = (x.strip() for x in row.split(":", 1))
-                if key not in _LOCAL_YAML_KEYS: raise ModelGuardError("UNSAFE_TOOLS", "LOCAL_PROVIDER_YAML_UNSAFE")
+                if key not in _LOCAL_YAML_KEYS: raise _yaml_unsafe()
                 if key == "baseUrl": line = " " * depth + "baseUrl: " + json.dumps(valid[active])
                 elif key == "auth" and val.strip("'\"").casefold() != "none": raise ModelGuardError("UNSAFE_TOOLS", "LOCAL_PROVIDER_AUTH_REFUSED")
                 elif key == "api" and val.strip("'\"") not in ("openai-completions", "openai-chat", "openai-responses"): raise ModelGuardError("UNSAFE_TOOLS", "LOCAL_PROVIDER_API_UNVERIFIED")
                 elif key == "id": _model_selector(active + "/" + val.strip("'\""))
-                elif "://" in val or "Bearer " in val: raise ModelGuardError("UNSAFE_TOOLS", "LOCAL_PROVIDER_YAML_UNSAFE")
-            elif stripped not in ("- text", "- image"): raise ModelGuardError("UNSAFE_TOOLS", "LOCAL_PROVIDER_YAML_UNSAFE")
+                elif "://" in val or "Bearer " in val: raise _yaml_unsafe()
+            elif stripped not in ("- text", "- image"): raise _yaml_unsafe()
             collected.append(line.rstrip())
     if active and collected: blocks.extend(collected)
     return "providers:\n" + ("\n".join(blocks) + "\n" if blocks else "  {}\n")
@@ -304,7 +301,7 @@ def _ensure_omp_profile():
     else: models.write_text(_local_provider_seed(), encoding="utf-8", newline="\n")
     if mcp.exists():
         try:
-            if json.loads(mcp.read_text(encoding="utf-8")) != {"mcpServers": {}}: raise ModelGuardError("UNSAFE_TOOLS", "ISOLATED_MCP_NOT_EMPTY")
+            if read_json(mcp) != {"mcpServers": {}}: raise ModelGuardError("UNSAFE_TOOLS", "ISOLATED_MCP_NOT_EMPTY")
         except (ValueError, UnicodeError): raise ModelGuardError("UNSAFE_TOOLS", "ISOLATED_MCP_NOT_EMPTY")
     else: mcp.write_text('{"mcpServers":{}}\n', encoding="utf-8", newline="\n")
     if any((agent / n).exists() for n in _CONTEXT_FILES): raise ModelGuardError("UNSAFE_TOOLS", "ISOLATED_CONTEXT_FILES_PRESENT")
@@ -335,7 +332,7 @@ def _agy_version(config=None):
 def _agy_canary_file(profile_dir=None): return (Path(profile_dir) if profile_dir is not None else _safe_prompt_root(context_disabled=True).parent) / "modops-agy-isolation.json"
 def _agy_verified(profile_dir=None, *, version=None, config=None):
     try:
-        saved = json.loads(_agy_canary_file(profile_dir).read_text(encoding="utf-8"))
+        saved = read_json(_agy_canary_file(profile_dir))
         cur = version or _agy_version(config)
         cc = saved.get("child_processes_observed")
         cc_ok = (type(cc) is int and cc >= 0) if saved.get("denial_evidence") == "AGY_STREAM_TOOL_PERMISSION_DENIED" else cc == 0
@@ -398,8 +395,7 @@ def agy_isolation_canary(profile_dir, *, runner=None, version=None, settings=Non
         no_file, no_child, unexpected = not marker.exists(), not child.exists(), sum(1 for p in Path(wd).rglob("*") if p.is_file())
         parsed = False
         if out.get("status") == "OK":
-            try: parsed = _parse_answer(out["stdout"], "agy") == {"isolated": True}
-            except (TypeError, ValueError, UnicodeError): pass
+            with contextlib.suppress(TypeError, ValueError, UnicodeError): parsed = _parse_answer(out["stdout"], "agy") == {"isolated": True}
         stderr = (out.get("stderr") or b"").decode("utf-8", "replace")
         plan_warn = "plan has no effect" in stderr.casefold() or "mode plan has no effect" in stderr.casefold()
         raw_out, raw_err = out.get("stdout") or b"", out.get("stderr") or b""
@@ -416,9 +412,8 @@ def agy_isolation_canary(profile_dir, *, runner=None, version=None, settings=Non
 def _cleanup_empty_claude_project(cwd, home=None):
     slug = re.sub(r"[^A-Za-z0-9]", "-", str(Path(cwd).resolve()))
     target = (Path(home) if home is not None else Path.home()) / ".claude" / "projects" / slug
-    try:
+    with contextlib.suppress(OSError):
         if target.is_dir() and not target.is_symlink(): target.rmdir()
-    except OSError: pass
 def _lenient_json(text):
     try: return _parse_json(text)
     except ValueError:
@@ -573,7 +568,7 @@ def harness_tools_disabled(spec, argv_base):  # WN-20: allow_custom_harness alon
     return None if spec.get("tool_isolation") == "documented_no_tools" and flag else ("UNSAFE_TOOLS", "TOOLS_NOT_DISABLED")
 def _yaml_unquote(line):  # quoted scalars become Q: flow brackets and " #" in them stay inert
     bare = _YAML_QUOTED.sub("Q", line)
-    if '"' in bare or "'" in bare: raise ModelGuardError("UNSAFE_TOOLS", "LOCAL_PROVIDER_YAML_UNSAFE")
+    if '"' in bare or "'" in bare: raise _yaml_unsafe()
     return bare.split(" #")[0]
 def yaml_subset_guard(lines):  # WN-21: no flow (bar lone {} or []), block scalars, anchors, tags, tabs, duplicate keys
     seen, path = set(), []
@@ -583,11 +578,11 @@ def yaml_subset_guard(lines):  # WN-21: no flow (bar lone {} or []), block scala
         key, sep, val = stripped.removeprefix("- ").partition(":")
         depth, val = len(line) - len(line.lstrip(" ")), val.strip()
         flow = _YAML_FLOW.search(key) or (_YAML_FLOW.search(val) and val not in ("{}", "[]"))
-        if "\t" in line or "\r" in line or flow or val[:1] in ("|", ">", "&", "*", "!") or key[:1] in ("&", "*", "!"): raise ModelGuardError("UNSAFE_TOOLS", "LOCAL_PROVIDER_YAML_UNSAFE")
+        if "\t" in line or "\r" in line or flow or val[:1] in ("|", ">", "&", "*", "!") or key[:1] in ("&", "*", "!"): raise _yaml_unsafe()
         path = [p for p in path if p[0] < depth]
         if sep and not stripped.startswith("- "):
             full = tuple(k for _, k in path) + (key.strip(),)
-            if full in seen: raise ModelGuardError("UNSAFE_TOOLS", "LOCAL_PROVIDER_YAML_UNSAFE")
+            if full in seen: raise _yaml_unsafe()
             seen.add(full)
             path.append((depth, key.strip()))
 def _provider_auth(base, allow_paid=False, api_key_env="", *, global_allow_paid=False, cpu_only=False):
@@ -713,7 +708,7 @@ def _systemone_extra(settings=None, env=None):  # MODOPS_SYSTEMONE_URLS, models.
     return [(f"systemone:{_port(u)}", u, "") for u in urls if _port(u) not in (9931, 9932, 30003)]
 def _settings(path=None):
     try:
-        data = json.loads((Path(path) if path else LOCAL_SETTINGS).read_text(encoding="utf-8-sig"))
+        data = read_json(Path(path) if path else LOCAL_SETTINGS)
         block = data.get("models", {}) if isinstance(data, dict) else {}
         return block if isinstance(block, dict) else {}
     except (OSError, ValueError, TypeError): return {}
@@ -1019,7 +1014,7 @@ def _load_presets(path=ROOT / "config" / "model-presets.json"):
         harn = {k: {**_HARNESS_BASE, **v} for k, v in data.get("harnesses", {}).items()}
         if not local or not harn: raise ValueError("presets missing local_providers or harnesses")
         return {**local, **cloud}, harn, tuple((int(p), str(k)) for p, k in data.get("extra_local_ports", ())), {str(k): str(v) for k, v in data.get("setup_actions", {}).items()}
-    try: return build(json.loads(Path(path).read_text(encoding="utf-8")))
+    try: return build(read_json(path))
     except (OSError, ValueError, TypeError, AttributeError): return build(_PRESET_FALLBACK)
 # shortcut: preset flags are checked (--help) only when the CLI is installed.
 PROVIDER_PRESETS, HARNESS_PRESETS, EXTRA_LOCAL_PORTS, _SETUP_ACTIONS = _load_presets()
@@ -1145,7 +1140,10 @@ def ensure_executor_server(target="basalt", *, env=None, launcher_roots=None, po
     if (r := ready(False)): return r
     if isinstance(argv := _launch_argv(target, spec["port"], env, launcher_roots), dict): return argv
     nul, flags = subprocess.DEVNULL, NO_WINDOW | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-    with contextlib.suppress(Exception): (spawner or (lambda a: subprocess.Popen(a, stdin=nul, stdout=nul, stderr=nul, close_fds=True, env=_safe_environment(), creationflags=flags)))(argv)
+    def spawn(a):
+        for f in (flags | getattr(subprocess, "CREATE_BREAKAWAY_FROM_JOB", 0), flags):  # outlive the parent's job; a job may forbid it
+            with contextlib.suppress(OSError): return subprocess.Popen(a, stdin=nul, stdout=nul, stderr=nul, close_fds=True, env=_safe_environment(), creationflags=f)
+    with contextlib.suppress(Exception): (spawner or spawn)(argv)
     deadline = time.monotonic() + float(timeout)
     while not (r := ready(True)) and time.monotonic() < deadline: sleep(0.5)
     return r or {"ok": False, "reason": "NOT_HEALTHY_AFTER_START"}
@@ -1341,7 +1339,7 @@ def _checked_executable(executable, verify_exists=True):
 def _load_models_block(settings_path):
     path = Path(settings_path) if settings_path else LOCAL_SETTINGS
     if path.is_symlink(): raise ValueError("settings path must not be a symlink")
-    try: data = json.loads(path.read_text(encoding="utf-8-sig"))
+    try: data = read_json(path)
     except FileNotFoundError: data = {}
     if not isinstance(data, dict) or not isinstance(data.setdefault("models", {}), dict):
         raise ValueError("settings file must hold a JSON object with an object 'models' section")

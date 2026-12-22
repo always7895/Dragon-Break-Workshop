@@ -1,7 +1,7 @@
 """VERIFY combat group, face close-ups, frame-time gate and the Face Discoloration Fix check."""
 import contextlib, math, subprocess, threading, time
 from pathlib import Path
-from modops_shared import read_json_or
+from modops_shared import _unverified, read_json_or
 from modops_worldqa import _qa_step_guard, _try_or
 COMBAT_BUDGET_S, FOCUS_WAIT_S, FACE_LOADED_WAIT_S, FACE_SETTLE_S = 420, 20, 10.0, 0.5
 COMBAT_KEYS = {"tdm_lock_on": {"button": "middle", "mouse_code": 258, "source": "TrueDirectionalMovement settings.ini [Keys] uTargetLockKey=258 (default)"},
@@ -23,13 +23,12 @@ FATAL_REASONS = ("GAME_HEALTH_FAILED", "GAME_WINDOW_HUNG", "QA_PROTECTION_LOST")
 class _CombatStop(Exception): pass
 class CombatBudgetError(RuntimeError): pass
 def _num(value): return type(value) in (int, float) and math.isfinite(value)
-def _unverified(reason, **extra): return {"status": "UNVERIFIED", "reason": reason, **extra}
 def flag(name, want=True): return lambda state: state.get(name) is want
 def _must_rt(ok, code):
     if not ok: raise RuntimeError(code)
 def run_combat(sender, native, capture, *, health_check, window_state, clock=time.monotonic, sleep=time.sleep, budget_s=COMBAT_BUDGET_S, perf_pause=None):
     from modops_worldqa import qa_at_spot
-    (started := clock(), result := {'status': 'UNVERIFIED', 'reason': 'NOT_STARTED', 'groups': [], 'budget_s': budget_s, 'keys': COMBAT_KEYS, 'frames': [], 'faces': []}, checked := lambda: _qa_step_guard(sender, started, budget_s, FOCUS_WAIT_S, health_check, window_state, clock, sleep, lambda: CombatBudgetError('COMBAT_ACTION_BUDGET')), verdict := lambda passed, ok, bad, **detail: dict(detail, status='PASS' if passed else 'FAIL', reason=ok if passed else bad))
+    (started := clock(), result := _unverified('NOT_STARTED', groups=[], budget_s=budget_s, keys=COMBAT_KEYS, frames=[], faces=[]), checked := lambda: _qa_step_guard(sender, started, budget_s, FOCUS_WAIT_S, health_check, window_state, clock, sleep, lambda: CombatBudgetError('COMBAT_ACTION_BUDGET')), verdict := lambda passed, ok, bad, **detail: dict(detail, status='PASS' if passed else 'FAIL', reason=ok if passed else bad))
     def ask(command, *, must_ok=True):
         (checked(), reply := native.request(command, guard=sender.guard), _must_rt(isinstance(reply, dict) and reply.get('ready') is True, 'NATIVE_STATE_UNVERIFIED'), _must_rt(reply.get('protected') is True, 'QA_PROTECTION_LOST'), _must_rt(not must_ok or reply.get('ok') is True, f'NATIVE_{command.upper()}_REFUSED'))
         return reply
@@ -321,9 +320,14 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
     finally:
         cmds = ("combat_killmove_restore", "face_end", "camera_unframe", "combat_remove", "combat_weapon_1h", "spot")
         cleanup = {}
+        def send(c):
+            r = native.request(c, guard=sender.guard)
+            if c == "combat_remove" and isinstance(r, dict) and r.get("mounted") is True:  # the horse stays while ridden; raw requests still work after the combat budget
+                (sender.key(COMBAT_KEYS["activate"]["key"], 360), cleanup.update(dismount=any((sleep(0.3), native.request("state", guard=sender.guard).get("mounted") is False)[1] for _ in range(12))), r := native.request(c, guard=sender.guard))
+            return bool(isinstance(r, dict) and r.get("ok") is True)
         def do_cleanup():
             for c in cmds:
-                if c not in cleanup: cleanup[c] = _try_or(lambda cmd=c: bool(isinstance(r := native.request(cmd, guard=sender.guard), dict) and r.get("ok") is True), None, Exception, lambda exc: type(exc).__name__)
+                if c not in cleanup: cleanup[c] = _try_or(lambda cmd=c: send(cmd), None, Exception, lambda exc: type(exc).__name__)
         try:
             with pause(): do_cleanup()
         except Exception: do_cleanup()
@@ -412,7 +416,7 @@ def _frame_failure(frames, median, frame_generation, *, avg=None):
     return ("PERF_HITCH_ABOVE_%dMS" % PERF_HITCH_MAX_MS) if frames["max_frame_ms"] > PERF_HITCH_MAX_MS else ("PERF_MEDIAN_FPS_BELOW_%d" % median_min) if _num(avg) and avg < median_min else None
 def evaluate_perf(frames, monitor, active=None, frame_generation=None):
     median_min, low_min = perf_floors(frame_generation)
-    out = {"status": "UNVERIFIED", "reason": "PERF_NOT_RUN", "target_seconds": PERF_SECONDS_TARGET, "frame_generation": frame_generation, "gates": {"median_fps_min": median_min, "p1_low_fps_min": low_min, "max_frame_ms": PERF_HITCH_MAX_MS, "vram_delta_max_mib": PERF_VRAM_DELTA_MAX_MIB}}
+    out = _unverified("PERF_NOT_RUN", target_seconds=PERF_SECONDS_TARGET, frame_generation=frame_generation, gates={"median_fps_min": median_min, "p1_low_fps_min": low_min, "max_frame_ms": PERF_HITCH_MAX_MS, "vram_delta_max_mib": PERF_VRAM_DELTA_MAX_MIB})
     if frames is None or not frames.get("frames"): return dict(out, reason="PERF_SAMPLE_UNAVAILABLE")
     base, peak = monitor.baseline_mib, monitor.peak_mib
     out.update(frame_time=dict(frames), vram={"baseline_mib": base, "peak_mib": peak, "samples": monitor.samples, "delta_mib": (peak - base) if base is not None and peak is not None else None})

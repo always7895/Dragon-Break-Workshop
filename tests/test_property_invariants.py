@@ -222,8 +222,13 @@ class PropertyInvariantsTest(FakeMO2, unittest.TestCase):
             (td / "Meshes").mkdir(parents=True, exist_ok=True)
             (td / "Meshes" / "Body.nif").write_bytes(b"new-nif")
             return SimpleNamespace(returncode=0, stdout="ok")
-        res = bp.run_bodyslide(self.ctx, cfg, execute=True, runner=fake_runner)
-        self.assertEqual(("GENERATED", 1, 0), (res["status"], res["rebuilt_count"], res["removed_count"]))
+        with mock.patch.object(modops, "skyrim_running", return_value=False), mock.patch.object(wq, "mo2_running", return_value=True) as mo2:  # never read the live host
+            blocked = bp.run_bodyslide(self.ctx, cfg, execute=True, runner=mock.Mock(side_effect=AssertionError("ran while MO2 was open")))
+            self.assertEqual(("UNVERIFIED", True, b"old-nif"), (blocked["status"], "close MO2 and Skyrim" in blocked["reason"], old_nif.read_bytes()), blocked)
+            mo2.return_value = False
+            res = bp.run_bodyslide(self.ctx, cfg, execute=True, runner=fake_runner)
+        self.assertEqual("GENERATED", res["status"], res)
+        self.assertEqual((1, 0), (res["rebuilt_count"], res["removed_count"]))
         self.assertEqual(b"new-nif", (out_mod / "Meshes" / "Body.nif").read_bytes())
     def test_prop_book_split_roundtrip_and_atom_injection(self):
         atoms = ["<Alias=Player>", "[pagebreak]", "[SURV=Cold water.]", "[emphasis mine]", "%s", "$GOLD", "{0}", "\r\n\r\n", "\n\n"]

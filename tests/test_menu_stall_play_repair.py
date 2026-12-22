@@ -5,7 +5,6 @@ from types import SimpleNamespace
 from unittest import mock
 from fixture import modops
 import modops_autodebug as ad, modops_stability as stability, modops_worldqa as wq
-
 _FRAMES = {
     "plain": ("menu-stall-120", "iX6HycStenSVxca/wrixqJWLdFBqaFhNXnqBipGWnGxZTEZLX1xlV1haXG54jJxhEDZSaXlkaHh2bXuDdI5RXAgLKEN2YHN9gnJuVDlXLUQJBAwXWWZtb0kxRDYlDQgxCAUDAgMTExwZIFx4NwsHAgMDAgICAhkeGhouGwcGAwIAAgMCAQEDEBAaFAUEBAMC", 73.63, 62.79),
     "news": ("menu-stall-300", "b2hznZaJZmR2lpWUmJKKfXRvY0xfXVJLV2hqdoaaf1xSS0VJWFVaUlRUVmBmcXhYETJQXmVaXWZlYGhYTl9AMgUJJ0dgVWBna2JgRzpHLj0HAQsPNz8+PS4hKh0UBAIcAQAAAAADAwQEBQ0QBgECAwIAAAAAAAMEBAQIAwEAAQIEAgAAAAAAAgMEAwAAAAAA", 56.87, 54.01),
@@ -33,14 +32,12 @@ class MenuStallFlow(unittest.TestCase):
         root = Path(self.tmp.name)
         self.ctx = SimpleNamespace(mo2=root / "MO2", game=root / "game", ini=root / "ini", profile="Smoke",
                                    profile_dir=root / "profile", backup=root / "backups", _go_launch_budget=None)
-        for f in (self.ctx.mo2, self.ctx.game, self.ctx.ini, self.ctx.profile_dir, self.ctx.backup):
-            f.mkdir(parents=True)
+        for f in (self.ctx.mo2, self.ctx.game, self.ctx.ini, self.ctx.profile_dir, self.ctx.backup): f.mkdir(parents=True)
         import modops_hostlock
         for name in ("guard_game_launch", "handoff_gpu_to_skyrim"):
             p = mock.patch.object(modops_hostlock, name, lambda *_a, **_kw: None)
             p.start()
             self.addCleanup(p.stop)
-
     def simulate(self, screen="menu", *, signal=False, native_arrival=None):
         clock = SimpleNamespace(now=0.0)
         clock.monotonic, clock.time, clock.sleep = lambda: clock.now, lambda: 1762000000.0 + clock.now, lambda s: setattr(clock, "now", clock.now + s)
@@ -54,19 +51,15 @@ class MenuStallFlow(unittest.TestCase):
                 sent.append(name)
                 if name == "Grave": game["console_open"] = not game["console_open"]
                 elif name == "Enter":
-                    if game["console_open"] and "".join(game["typed"]) == "coc riverwood":
-                        game["resend"], game["console_open"] = True, False
-                elif game["console_open"]:
-                    game["typed"].append(" " if name == "Space" else name.lower())
+                    if game["console_open"] and "".join(game["typed"]) == "coc riverwood": game["resend"], game["console_open"] = True, False
+                elif game["console_open"]: game["typed"].append(" " if name == "Space" else name.lower())
         def screenshot(pid, path, **kw):
-            if screen == "slow_capture" and path.name.startswith("menu-resend-"):
-                clock.sleep(1.5)
+            if screen == "slow_capture" and path.name.startswith("menu-resend-"): clock.sleep(1.5)
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(b"offline-fake")
             shots.append(path)
             frame = loading_frame() if screen in ("command_loading", "papyrus_loading") else live_menu_frame("news" if screen in ("news", "news_then_console") else "plain")
-            if game["console_open"]:
-                console_shaded(frame)
+            if game["console_open"]: console_shaded(frame)
             return {**frame, "path": str(path)}
         def activity(ctx, since, *, coc_at=None, include_coc_second=False):
             if native_arrival is not None and include_coc_second and clock.now >= 35:
@@ -76,11 +69,9 @@ class MenuStallFlow(unittest.TestCase):
                 return {"signal": "papyrus_activity", "verified": False, "coc_at": coc_at, "burst_at": coc_at + 3, "burst_lines": 40, "followup_at": coc_at + 25, "followup_delay": 22}
             return None
         def coc_lines(*a):
-            if screen == "command_loading":
-                return ["[2026-11-16 04:15:11] event=COC_SUBMITTED command[coc riverwood] execute[true]"]
+            if screen == "command_loading": return ["[2026-11-16 04:15:11] event=COC_SUBMITTED command[coc riverwood] execute[true]"]
             ev = ["[2026-11-16 04:15:11] event=QA_DATA_LOADED_ARMED"] if screen == "menu_coc_logged" else []
-            if clock.now >= 180 and screen not in ("hung", "papyrus_loading"):
-                ev.append("[2026-11-16 04:18:11] event=QA_MENU_NOT_READY timeout_180s")
+            if clock.now >= 180 and screen not in ("hung", "papyrus_loading"): ev.append("[2026-11-16 04:18:11] event=QA_MENU_NOT_READY timeout_180s")
             if screen == "late_command" and game.get("walked"):
                 ev.append(f"[{dt.datetime.fromtimestamp(1762000000 + clock.now - 1):%Y-%m-%d %H:%M:%S}] event=COC_SUBMITTED command[coc riverwood] execute[true]")
             return ev
@@ -118,10 +109,8 @@ class MenuStallFlow(unittest.TestCase):
         if native_arrival is not None:
             native.request.assert_any_call("state", timeout=1.0)
             native.cleanup.assert_called_once_with()
-            if not native_arrival:
-                native.restore.assert_not_called()
+            if not native_arrival: native.restore.assert_not_called()
         return res, sent, shots, clock
-
     def staged_resend(self, *, news_stage=None):
         keys, captures = [], []
         sender = SimpleNamespace(sent=0, guard=lambda: None)
@@ -133,7 +122,6 @@ class MenuStallFlow(unittest.TestCase):
         res = wq.resend_coc_from_menu(sender, menu_frame=live_menu_frame("plain"), capture=capture, sleep=lambda _: None)
         self.assertEqual(sender.sent, len(keys))
         return res, keys, captures
-
     def manual_world_fixture(self):
         from test_smoke_worldqa import WorldCalibrationSmoke
         world = WorldCalibrationSmoke().world_fixture()
@@ -142,12 +130,10 @@ class MenuStallFlow(unittest.TestCase):
         proof["timeline"] = [{"t": 12, "event": "data_loaded"}, {"t": 13, "event": "menu_settled"}, {"t": 170, "event": "world_signal"}, {"t": 190, "event": "walk_start"}, {"t": 230, "event": "walk_end"}, {"t": 270, "event": "idle_end"}]
         proof["coc_on_load"].update(command_at=None, log_tail=[])
         proof["papyrus_activity"].update(coc_at=launch + 133, burst_at=launch + 137, followup_at=launch + 159)
-        for row, new_t in zip(proof["calibration"]["samples"], (232, 250, 270)):
-            row["t"] = new_t
+        for row, new_t in zip(proof["calibration"]["samples"], (232, 250, 270)): row["t"] = new_t
         proof["menu_stall_samples"] = [{"t": 133, "since_menu_s": 120, "screen_state": "MAIN_MENU", "window": {"source": "IsHungAppWindow", "window_found": True, "hung": False}}]
         proof["coc_resend"] = {"t": 133, "command_at": launch + 133, "reason": "STILL_AT_MENU after 120 s", "result": {"status": "SENT", "command": "coc riverwood", "keys": len("coc riverwood") + 2}, "coc_log_at_idle_end": {"checked": True, "commands": [], "late_line": None}}
         return world
-
     def test_resend_flows_and_non_resend_stalls(self):
         expected_keys = ["Grave"] + [("Space" if x == " " else x.upper()) for x in "coc riverwood"] + ["Enter"]
         out, sent, shots, clock = self.simulate(signal=True)
@@ -178,14 +164,12 @@ class MenuStallFlow(unittest.TestCase):
         for screen, exp_reason in (("hung", "MENU_HUNG"), ("command_loading", "LOADING_STALL"), ("papyrus_loading", "LOADING_STALL")):
             out, sent, _, _ = self.simulate(screen)
             self.assertEqual(("UNVERIFIED", exp_reason, [], False), (out["status"], out["reason"], sent, "coc_resend" in out["evidence"]))
-            if screen == "command_loading":
-                self.assertTrue(any(r["coc_last_line"] for r in out["evidence"]["menu_stall_samples"]))
+            if screen == "command_loading": self.assertTrue(any(r["coc_last_line"] for r in out["evidence"]["menu_stall_samples"]))
         for ready in (False, True):
             out, sent, _, _ = self.simulate("command_loading", native_arrival=ready)
             self.assertEqual(([], False), (sent, "coc_resend" in out["evidence"]))
             self.assertEqual(("PASS", "WORLD_PASS", 4242, "DONE") if ready else ("UNVERIFIED", "LOADING_STALL", False),
                              (out["status"], out["reason"], out["evidence"]["papyrus_activity"]["native_state"]["pid"], out["walk"]["status"]) if ready else (out["status"], out["reason"], "papyrus_activity" in out["evidence"]))
-
     def test_visual_classification_and_staged_resend_guards(self):
         plain, news, shaded, load = live_menu_frame("plain"), live_menu_frame("news"), console_shaded(live_menu_frame("plain")), loading_frame()
         normal, blocked, proof = wq.menu_stall_visual_proof(plain), wq.menu_stall_visual_proof(news), wq.menu_stall_visual_proof(shaded)
@@ -195,8 +179,7 @@ class MenuStallFlow(unittest.TestCase):
         self.assertAlmostEqual(0, normal["grid_delta"], delta=0.5)
         win = {"window_found": True, "hung": False}
         with mock.patch.object(wq, "_coc_log_lines", return_value=["command[coc riverwood] execute[true]"]), mock.patch.object(wq, "_papyrus_marker", return_value=(100, 100)):
-            for f in (plain, news, shaded):
-                self.assertEqual("MAIN_MENU", wq.classify_menu_stall(self.ctx, 1, None, win, frame=f))
+            for f in (plain, news, shaded): self.assertEqual("MAIN_MENU", wq.classify_menu_stall(self.ctx, 1, None, win, frame=f))
         self.assertNotEqual("MAIN_MENU", wq.menu_stall_visual_proof(load)["state"])
         with mock.patch.object(wq, "_coc_log_lines", return_value=["event=COC_SUBMITTED command[coc riverwood] execute[true]"]), mock.patch.object(wq, "_papyrus_marker", return_value=None):
             self.assertEqual("LOADING_SCREEN", wq.classify_menu_stall(self.ctx, 1, None, win, frame=load))
@@ -224,7 +207,6 @@ class MenuStallFlow(unittest.TestCase):
         for frame in (None, load, {"error": "SCREENSHOT_BLANK"}):
             out = wq.resend_coc_from_menu(sender, menu_frame=frame, capture=lambda _: plain)
             self.assertEqual(("REFUSED", "MAIN_MENU_NOT_PROVEN", 0), (out["status"], out["reason"], sender.sent))
-
     def test_manual_coc_provenance_and_delayed_reload(self):
         world = self.manual_world_fixture()
         dec = wq.evaluate_world_calibration(world)
@@ -258,9 +240,7 @@ class PlayCrashSafety(unittest.TestCase):
         root = Path(self.tmp.name)
         self.ctx = SimpleNamespace(mo2=root / "MO2", game=root / "game", ini=root / "ini", profile="Smoke",
                                    profile_dir=root / "profile", backup=root / "backups", catalogue=root / "catalog.json", _go_report={"mode": "VERIFY"})
-        for f in (self.ctx.mo2, self.ctx.game, self.ctx.ini, self.ctx.profile_dir, self.ctx.backup):
-            f.mkdir(parents=True)
-
+        for f in (self.ctx.mo2, self.ctx.game, self.ctx.ini, self.ctx.profile_dir, self.ctx.backup): f.mkdir(parents=True)
     def test_verify_quarantine_vs_system_faults_and_play_report_only(self):
         triage = {"faulting_module": "Bad.dll+0x15", "stack_hits": []}
         with mock.patch.object(ad, "_providers", return_value={"bad.dll": "BadMod"}), mock.patch.object(ad, "_active_plugin_names", return_value=[]):
@@ -293,7 +273,6 @@ class PlayCrashSafety(unittest.TestCase):
         report = self.ctx.profile_dir / "modops-play-crash-repair.json"
         self.assertEqual(("REPORT_ONLY", [], True, str(save)), (res["status"], res["auto_disabled"], res["save_protection"]["played_save"], res["save_protection"]["latest_save"]))
         self.assertTrue(str(self.ctx._go_rollback_snapshot) in res["restore_command"] and "BadMod" in report.read_text(encoding="utf-8"))
-
     def test_plain_launch_qa_guards_and_go_pass_log(self):
         modlist = self.ctx.profile_dir / "modlist.txt"
         modlist.write_bytes(f"\ufeff+{wq.COC_MOD}\n+NormalMod\n+{wq.SKYLINK_MOD}\n-Other\n".encode("utf-8"))
@@ -317,8 +296,7 @@ class PlayCrashSafety(unittest.TestCase):
         self.assertEqual(before, modlist.read_bytes())
         with mock.patch.object(wq, "restore_stale_overrides"), mock.patch.object(wq, "prepare_plain_launch_qa", side_effect=modops.ModopsError("QA file found")) as gate, \
              mock.patch.object(modops, "game_save_backup", side_effect=AssertionError("no backup")), mock.patch.object(modops.subprocess, "Popen", side_effect=AssertionError("no launch")), \
-             self.assertRaisesRegex(modops.ModopsError, "QA file found"):
-            modops.launch(self.ctx, keep_open=True, play_session=True)
+             self.assertRaisesRegex(modops.ModopsError, "QA file found"): modops.launch(self.ctx, keep_open=True, play_session=True)
         gate.assert_called_once_with(self.ctx)
         result = {"status": "PASS", "reason": "WORLD_PASS", "startup": {"status": "PASS"}, "profile_restored": True, "game_closed": True, "ime": {"status": "IME_CLOSED"},
                   "evidence": {"coc_resend": {"result": {"status": "SENT"}, "t": 133}}, "attempts": []}

@@ -208,6 +208,15 @@ class TextureSmoke(FakeMO2, unittest.TestCase):
         self.assertTrue(not (folder / "meshes/clutter/bucket01.nif").exists() and not modops.requires_install(self.ctx, row))
         row["exclude_files"] = ["meshes/clutter/bucket02b.nif"]
         self.assertTrue(modops.requires_install(self.ctx, row))
+    def test_bsa_packed_refit_is_an_orphan_only_when_its_archive_is_generated(self):
+        for packer, want in (("BodySlide Output", ("UNREACHABLE", "GENERATED_REFIT_ORPHAN")), ("Real Armour", ("PURPLE", None))):
+            with self.subTest(packer=packer):
+                self.setUp()
+                rows = [self.add("BodySlide Output", mesh="meshes/armor/kon/refit.nif", raw=b"textures\\armor\\kon\\missing.dds"), {**self.entry(packer), "plugins": ["Pack.esp"]}]
+                for rel, data in (("Pack.bsa", fake_bsa("meshes/armor/kon", ["refit.nif"])), ("Pack.esp", b"TES4")): self._put(packer, rel, data)
+                self.profile_files(modlist="".join(f"+{n}\n" for n in sorted({r["name"] for r in rows})), plugins="*Pack.esp\n")
+                row, = texture_qa(self.ctx, rows[packer == "BodySlide Output":])["rows"]
+                self.assertEqual(want, (row["severity"], row.get("unreachable_reason")))
     def test_n1_unreadable_shader_cache_and_generated_manifest(self):
         entry, folder = self.entry("ACL", kind="nexus", exclude_files=["meshes/optional.nif"]), self.mo2 / "mods" / "ACL"
         folder.mkdir(parents=True)

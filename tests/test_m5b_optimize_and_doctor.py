@@ -1,13 +1,11 @@
 """M5-B: OS/GPU/audio optimizer, CS 2.x presets, *_DESC.ini CHT, crash diagnosis, rule logs, save health, doctor."""
-import contextlib, io, json, struct, sys, unittest, zlib
+import contextlib, io, json, struct, sys, time, unittest, zlib
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
-
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixture import FakeMO2, ROOT, modops
 import modops_audit, modops_hardware as hw, modops_loggates as lg, modops_sources as src, modops_stability as st, modops_translate as tr
-
 BAL = "381b4222-f694-41f0-9685-ff5bb260df2e"
 GPU_KEY, MPO_KEY = hw.OS_REGISTRY["hags"][1], hw.OS_REGISTRY["mpo"][1]
 
@@ -21,8 +19,7 @@ class FakeOS:
         self.reg = {("HKLM", GPU_KEY, "HwSchMode"): 2, ("HKCU", hw.OS_REGISTRY["game_mode"][1], "AutoGameModeEnabled"): 0,
                     ("HKCU", hw.OS_REGISTRY["game_dvr"][1], "AppCaptureEnabled"): 1, ("HKLM", dev, "DeviceState"): 1,
                     ("HKLM", dev + r"\Properties", hw.PKEY_FORMAT): wave_blob(96000), ("HKLM", dev + r"\Properties", hw.PKEY_NAME): "Speakers"}
-    def state(self):
-        return (self.la, self.d83, self.active, sorted(self.schemes), dict(self.reg))
+    def state(self): return (self.la, self.d83, self.active, sorted(self.schemes), dict(self.reg))
     def run(self, cmd):
         self.calls.append(list(cmd))
         out, rc = "", 0
@@ -54,8 +51,7 @@ class OsOptimizer(unittest.TestCase):
         (cache := self.tmp / "DXCache").mkdir()
         (cache / "a.bin").write_bytes(b"x" * 1234)
         self.cache, self.ctx = [cache], SimpleNamespace(mo2=Path("E:/Modding/MO2"), profile_dir=self.tmp)
-    def kw(self, fake):
-        return {"runner": fake.run, "reg_reader": fake.read, "cache_dirs": self.cache}
+    def kw(self, fake): return {"runner": fake.run, "reg_reader": fake.read, "cache_dirs": self.cache}
     def test_audit_is_read_only_and_flags_each_setting(self):
         fake = FakeOS()
         before = fake.state()
@@ -115,12 +111,10 @@ class OsOptimizer(unittest.TestCase):
                 fake = FakeOS()
                 before = fake.state()
                 (bad := self.tmp / "crafted.json").write_text(json.dumps(steps if isinstance(steps, dict) else {"schema": "modops.os-optimize-backup.v1", "steps": steps} if steps else []), encoding="utf-8")
-                with self.assertRaises(ValueError):
-                    hw.restore_os_optimization(bad, runner=fake.run, reg_writer=fake.write)
+                with self.assertRaises(ValueError): hw.restore_os_optimization(bad, runner=fake.run, reg_writer=fake.write)
                 self.assertEqual((before, []), (fake.state(), [c for c in fake.calls if c[1] != "/getactivescheme"]))
         for args in (("HKLM", r"SOFTWARE\Evil", "X", 1), ("HKCR", gm[1], gm[2], 1), (*gm[:3], -1), (*gm[:3], "1")):
-            with self.subTest(write=args), self.assertRaises(ValueError):
-                hw._reg_write(*args)  # refused before winreg opens anything
+            with self.subTest(write=args), self.assertRaises(ValueError): hw._reg_write(*args)  # refused before winreg opens anything
         self.assertEqual({v[:3] for k, v in hw.OS_REGISTRY.items() if k != "hags"}, hw.OS_REG_WRITABLE)
     def test_snapshot_commands_never_run_and_owner_power_plan_stays(self):
         fake = FakeOS()
@@ -178,8 +172,7 @@ class OsOptimizer(unittest.TestCase):
             ok.side_effect = FileNotFoundError(2, "absent")
             self.assertIsNone(hw._reg_read("HKCU", "k", "v"))
             ok.side_effect = PermissionError(5, "denied")
-            with self.assertRaises(PermissionError):
-                hw._reg_read("HKCU", "k", "v")
+            with self.assertRaises(PermissionError): hw._reg_read("HKCU", "k", "v")
     def test_audio_over_48k_and_mpo_preview_in_summary(self):
         audit = hw.audit_os_optimization(self.ctx, **self.kw(FakeOS()), include_mpo=True)
         lines = modops._optimize_lines({"os": audit, "game": {"status": "OPTIMAL", "pending": []}})
@@ -201,8 +194,7 @@ class InGameTune(FakeMO2, unittest.TestCase):
         self.cs.write_text(json.dumps({"Version": "2-0-6-0", "Upscaling": {}, "Disable at Boot": {"Effects11": True}}), encoding="utf-8")
         modops.write_text(self.ctx.profile_dir / "modlist.txt", "+Core\n")
         self.preset = next(p for p in json.loads((ROOT / "config" / "c1-presets.json").read_text(encoding="utf-8"))["presets"] if p["name"] == "low")
-    def changes(self, **kw):
-        return {(c["section"], c["key"]): c["new"] for c in st.tune(self.ctx, dry_run=True, hardware=self.HW, **kw)["changes"]}
+    def changes(self, **kw): return {(c["section"], c["key"]): c["new"] for c in st.tune(self.ctx, dry_run=True, hardware=self.HW, **kw)["changes"]}
     def test_cs2_and_engine_keys_but_papyrus_experimental_untouched(self):
         got = self.changes(preset=self.preset)
         self.assertEqual(("8192", "true"), (got[("Patches", "iMaxStdIO")], got[("Patches", "bMaxStdIO")]))
@@ -223,8 +215,7 @@ class InGameTune(FakeMO2, unittest.TestCase):
         (self.ctx.profile_dir / "modops-c1.json").write_text(json.dumps({"winner": {"name": "low", "preset": winner}}), encoding="utf-8")
         self.assertEqual(self.preset["cs2"], st.c1_winner_preset(self.ctx)["cs2"])
         before = self.cs.read_bytes()
-        with mock.patch.object(st, "_tune_hardware", return_value=self.HW):
-            audit = st.optimize_game_audit(self.ctx)
+        with mock.patch.object(st, "_tune_hardware", return_value=self.HW): audit = st.optimize_game_audit(self.ctx)
         self.assertEqual(before, self.cs.read_bytes())
         self.assertEqual(("CHANGE", False), (audit["status"], audit["scrambled_bugs"]["valid_json"]))
         self.assertIn(("Cloud Shadows", "Opacity", 0.5), {(p["section"], p["key"], p["new"]) for p in audit["pending"]})
@@ -311,8 +302,7 @@ POSSIBLE RELEVANT OBJECTS:
 """
 
 class CrashDiagnosis(unittest.TestCase):
-    def setUp(self):
-        self.dir = Path(self.enterContext(__import__("tempfile").TemporaryDirectory()))
+    def setUp(self): self.dir = Path(self.enterContext(__import__("tempfile").TemporaryDirectory()))
     def diag(self, name, text):
         (p := self.dir / name).write_text(text, encoding="utf-8")
         return lg.diagnose_crash_log(p)
@@ -360,13 +350,39 @@ class RuleLogsAndSaves(FakeMO2, unittest.TestCase):
         (self.skse / "SkyPatcher.log").write_text("[12:00:01] [ERROR] bad filter\n", encoding="utf-8")
         (self.skse / "SoundRecordDistributor.log").write_text("[12:00:01] [WARNING] odd entry\n", encoding="utf-8")
         (self.skse / "po3_BaseObjectSwapper.log").write_text("[12:00:01] [I] 0 invalid entries\n[12:00:01] [I] 12 swaps\n", encoding="utf-8")
-        (self.skse / "PayloadFramework.log").write_text("[12:00:01] [I] 3 invalid entries\n", encoding="utf-8")
+        (self.skse / "PayloadInterpreter.log").write_text("[12:00:01] [I] 3 invalid entries\n", encoding="utf-8")
         out = lg.evaluate_e4_extended(self.ctx)
         self.assertEqual([("WARN", 1, 0), ("WARN", 0, 1), ("PASS", 0, 0), ("WARN", 0, 1)], [(out[n]["status"], out[n]["errors"], out[n]["warnings"]) for n in ("skypatcher", "srd", "bos", "payload")])
+        for text, want in (("payloadManager.cpp: Error: invalid key. Key should begin with $.", ("WARN", 1, False)), ("[I] mapping loaded for $A\n[I] mapping loaded for $ErrorHandler", ("PASS", 0, False))):
+            (self.skse / "PayloadInterpreter.log").write_text(text + "\n", encoding="utf-8")
+            row = lg.evaluate_e4_extended(self.ctx)["payload"]
+            with self.subTest(text=text): self.assertEqual(want, (row["status"], row["errors"], row["blocking"]))
         stale = lg.evaluate_e4_extended(self.ctx, launched_at=(self.skse / "SkyPatcher.log").stat().st_mtime + 60)
         self.assertEqual(("STALE", "ABSENT"), (stale["skypatcher"]["status"], stale["kid"]["status"]))
         self.ctx.ini = None
         self.assertEqual({"ABSENT"}, {r["status"] for r in lg.evaluate_e4_extended(self.ctx).values()})
+    def test_basalt_resume_marker_rules_and_breakaway_fallback(self):
+        import modops_hostlock as hl, modops_models as models
+        marker, now, start = self.base / "resume-basalt.json", time.time(), mock.Mock()
+        with mock.patch.dict("os.environ", {hl.LOCK_ENV: str(self.base / "host.lock")}), mock.patch.object(hl, "skyrim_live", return_value=False):
+            for bad in ("{broken", "[]", "{}", *(json.dumps({"stopped_at": v}) for v in (True, "1", None, [], float("nan"), float("inf"), 10**400, now - 7 * 3600, now + 600))):
+                marker.write_text(bad, encoding="utf-8")
+                with self.subTest(bad=bad[:40]): self.assertEqual(("NO_MARKER", False), (hl.resume_llm_servers(env={}, starter=start)["reason"], marker.exists()))
+            start.assert_not_called()
+            for result, kept in (({"ok": False, "reason": "NOT_HEALTHY_AFTER_START"}, True), ({"ok": False, "reason": "LAUNCHER_NOT_FOUND"}, False), ({"ok": True}, False)):
+                marker.write_text(json.dumps({"stopped_at": now}), encoding="utf-8")
+                seen = lambda: self.assertTrue(marker.exists()) or result
+                with self.subTest(result=result): self.assertEqual((result, kept), (hl.resume_llm_servers(env={}, starter=seen), marker.exists()))
+            marker.write_text(json.dumps({"stopped_at": now}), encoding="utf-8")
+            with mock.patch.dict(sys.modules), mock.patch.object(hl, "resume_llm_servers", return_value={"ok": False, "reason": "NOT_HEALTHY_AFTER_START"}) as resume, contextlib.redirect_stderr(io.StringIO()) as err:
+                sys.modules.pop("unittest", None)
+                with hl.held("t"): pass
+            resume.assert_called_once_with(timeout=45)
+            self.assertIn("NOT_HEALTHY_AFTER_START", err.getvalue())
+        with mock.patch.object(models, "_launch_argv", return_value=["x"]), mock.patch.object(models.subprocess, "Popen", side_effect=[PermissionError(5, "job"), None]) as popen:
+            models.ensure_executor_server(env={}, port_probe=lambda p: False, timeout=0)
+        first, second = (c.kwargs["creationflags"] for c in popen.call_args_list)
+        self.assertEqual(getattr(models.subprocess, "CREATE_BREAKAWAY_FROM_JOB", 0), first ^ second)
     def test_save_health_truncated_non_utf8_oversize_and_unreadable(self):
         self.ess("big.ess", player=b"Caf\xe9", size=36 * 2**20)
         (trunc := self.ess("trunc.ess")).write_bytes(trunc.read_bytes()[:20])
@@ -376,8 +392,7 @@ class RuleLogsAndSaves(FakeMO2, unittest.TestCase):
         self.assertEqual(("WARN", ["ESS_OVER_35MB"], "Caf\ufffd"), (rows["big.ess"]["status"], rows["big.ess"]["reasons"], rows["big.ess"]["player"]))
         self.assertEqual("FAIL", rows["trunc.ess"]["status"])
         self.assertTrue(rows["trunc.ess"]["reasons"][0].startswith("HEADER_CORRUPT"))
-        with mock.patch("modops_vfs_engine.save_details", side_effect=PermissionError(13, "locked")):
-            rep = lg.inspect_save_health(self.ctx)
+        with mock.patch("modops_vfs_engine.save_details", side_effect=PermissionError(13, "locked")): rep = lg.inspect_save_health(self.ctx)
         big = next(r for r in rep["saves"] if r["file"].endswith("big.ess"))
         self.assertEqual(("FAIL", "WARN"), (rep["status"], big["status"]))
         self.assertTrue(big["reasons"][0].startswith("UNREADABLE: PermissionError"))
@@ -424,8 +439,7 @@ class DoctorAndCli(FakeMO2, unittest.TestCase):
         self.assertEqual(9, len(modops_audit.doctor_lines(rep)))
     def cli(self, *argv):
         buf = io.StringIO()
-        with contextlib.redirect_stdout(buf):
-            rc = modops.main([*argv, "--mo2", str(self.mo2), "--profile", self.ctx.profile])
+        with contextlib.redirect_stdout(buf): rc = modops.main([*argv, "--mo2", str(self.mo2), "--profile", self.ctx.profile])
         return rc, buf.getvalue()
     def test_cli_routes_each_health_command(self):
         os_rep = {"checks": {"game_mode": {"status": "CHANGE", "current": 0, "recommended": 1}}, "summary": {"CHANGE": 1}}
@@ -436,19 +450,16 @@ class DoctorAndCli(FakeMO2, unittest.TestCase):
         (log := self.base / "crash-9.log").write_text(CRASH_NIF, encoding="utf-8")
         rc, out = self.cli("diagnose-crash", "--log", str(log))
         self.assertTrue(rc == 0 and "[diagnose-crash] DIAGNOSED SkyrimSE.exe ['MESH_NIF', 'PLUGIN_RECORD']" in out)
-        with mock.patch.object(lg, "inspect_save_health", return_value={"status": "PASS", "saves": []}) as sh:
-            rc, out = self.cli("save-health")
+        with mock.patch.object(lg, "inspect_save_health", return_value={"status": "PASS", "saves": []}) as sh: rc, out = self.cli("save-health")
         self.assertTrue(rc == 0 and sh.called and "[save-health] PASS: 0 save(s)" in out)
-        with mock.patch.object(modops_audit, "run_doctor", return_value={"schema": "modops.doctor.v1"}):
-            rc, out = self.cli("doctor", "--json")
+        with mock.patch.object(modops_audit, "run_doctor", return_value={"schema": "modops.doctor.v1"}): rc, out = self.cli("doctor", "--json")
         self.assertEqual((0, "modops.doctor.v1"), (rc, json.loads(out)["schema"]))
         with mock.patch.object(hw, "restore_os_optimization", return_value={"steps": [{"name": "power_plan", "status": "RESTORED"}]}) as ro:
             rc, out = self.cli("optimize", "--restore-os", str(self.base / "b.json"))
         self.assertTrue(rc == 0 and ro.called and "[optimize] restore power_plan: RESTORED" in out)
     def test_cli_flag_conflicts_json_only_and_failure_exit_codes(self):
         for argv in (("--audit", "--apply"), ("--apply", "--restore-os", "b.json"), ("--audit", "--restore-os", "b.json"), ("--restore-os", "b.json", "--include-mpo")):
-            with self.subTest(argv=argv), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
-                self.cli("optimize", *argv)
+            with self.subTest(argv=argv), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit): self.cli("optimize", *argv)
         game = {"status": "OPTIMAL", "pending": []}
         with mock.patch.object(hw, "audit_os_optimization", return_value={"checks": {}, "summary": {}}) as au, mock.patch.object(st, "optimize_game_audit", return_value=game):
             rc, out = self.cli("optimize", "--include-mpo", "--json")
@@ -482,5 +493,4 @@ class NeonP3PinnedDirect(FakeMO2, unittest.TestCase):
         cand = next(c for c in spec["slots"]["crash-logger"]["candidates"] if c["id"] == "crashlogger-59818")
         self.assertEqual((pref["url"], pref["sha256"], src.PREFERRED), (cand["url"], cand["sha256"], cand["preferred_source"]))
         self.assertNotIn("repo", cand)
-if __name__ == "__main__":
-    unittest.main()
+if __name__ == "__main__": unittest.main()

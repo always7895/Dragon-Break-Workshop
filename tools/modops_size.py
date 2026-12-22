@@ -1,5 +1,4 @@
 """Modlist sizes: 1,000 baseline, 500-mod increments, at most 10,000."""
-from __future__ import annotations
 import datetime as dt, hashlib, json, math, os, re, shutil, stat, struct, subprocess, tempfile, time, zipfile
 from urllib.parse import urlsplit
 from collections import Counter
@@ -437,9 +436,10 @@ def same_subject(old, name, summary=""):  # bidirectional subject overlap; an ad
     addon = re.search(r"\b(patch(?:es)?|add-?on|compat\w*|fix(?:es)? for)\b", f"{name} {summary}", re.I)
     o, n, ns = subject(old), _stems(name), subject(name)
     return bool(not addon and o & n and 2 * len(o & (n | _stems(summary))) > len(o) and (o <= _GENERIC or 2 * len(o & ns) > len(ns)))
+_RES = re.compile(r"(?i)(?<!\d)(?:(16|[1248])k(?:(?-i:(?![a-z]))|(?=tex|parallax|pbr))|(?<!\d\.)(1024|2048|4096|8192|16384)(?!\d))")
 def res_fits(tex, old_name, new_text):  # never above the host's tier, nor below a resolution the host can already hold
-    tier = lambda s: max(map(int, re.findall(r"(?<![a-z0-9])([1248])k(?![a-z0-9])", str(s or "").casefold())), default=0)
-    cap, cur, nxt = {"1K": 1, "2K": 2, "4K": 8}.get(tex, 8), tier(old_name), tier(new_text)
+    tier = lambda s: max((int(k or int(px) // 1024) for k, px in _RES.findall(str(s or ""))), default=0)
+    cap, cur, nxt = {"1K": 1, "2K": 2, "16K": 16}.get(tex, 8), tier(old_name), tier(new_text)
     return (not nxt or nxt <= cap) and not (cur <= cap and 0 < nxt < cur)
 def dir_matches_cand(d, c):  # nx-* peers cannot reuse an existing folder by name alone without matching Nexus id
     if not d.is_dir(): return False
@@ -688,6 +688,10 @@ def _promote_profile_files(prof, old_mods, new_mods, old_plugs, new_plugs):
     pos = next((i for i, ln in enumerate(out) if key(ln) in old_k), 0)
     out[pos:pos] = [f"+{m}" for m in new_mods if m.casefold() not in seen]
     atomic_replace_bytes(ml, ("\n".join(out) + "\n").encode("utf-8"), make_parents=True)
+    for path, pfx in ((ml.with_name("plugins.txt"), "*"), (ml.with_name("loadorder.txt"), "")):  # new masters go before the first .esp
+        rows = path.read_text(encoding="utf-8-sig").splitlines() if path.is_file() else []
+        at, have = next((i for i, ln in enumerate(rows) if ln.strip().casefold().endswith(".esp")), len(rows)), _cf(ln.lstrip("*").strip() for ln in rows)
+        atomic_replace_bytes(path, "".join(f"{ln}\n" for ln in rows[:at] + [pfx + n for n in new_plugs if n.casefold().endswith((".esm", ".esl")) and n.casefold() not in have] + rows[at:]).encode("utf-8"))
     enable_plugin_lines(prof, new_plugs, drop=_cf(old_plugs) - _cf(new_plugs))  # a kept name keeps its slot
 def newest_save(profile_dir):  # read-only: (name, masters) of this profile's newest .ess; no save locks nothing, unverified masters are None
     from modops_vfs_engine import save_details

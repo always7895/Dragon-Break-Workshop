@@ -4,10 +4,8 @@ from unittest import mock
 from fixture import FakeMO2, modops
 import modops_worldqa as worldqa, modops_stability as stability
 class FakeClock:
-    def __init__(self, step=31.0):
-        self.t, self.step, self.intervals = 0.0, step, []
-    def now(self):
-        return self.t
+    def __init__(self, step=31.0): self.t, self.step, self.intervals = 0.0, step, []
+    def now(self): return self.t
     def monotonic(self):
         self.t += self.step
         return self.t
@@ -15,12 +13,9 @@ class FakeClock:
         self.intervals.append(seconds)
         self.t += seconds
 class FakeStop:
-    def __init__(self):
-        self.waits = []
-    def is_set(self):
-        return False
-    def wait(self, seconds):
-        self.waits.append(seconds)
+    def __init__(self): self.waits = []
+    def is_set(self): return False
+    def wait(self, seconds): self.waits.append(seconds)
 class SingleLaunchSmoke(FakeMO2, unittest.TestCase):
     def setUp(self):
         super().setUp()
@@ -157,8 +152,7 @@ class SingleLaunchSmoke(FakeMO2, unittest.TestCase):
         clock, frame_iter = FakeClock(), iter(frames)
         def pids():
             row = next(frame_iter, set())
-            if isinstance(row, BaseException):
-                raise row
+            if isinstance(row, BaseException): raise row
             return set(row)
         guardian = mock.Mock()
         guardian.start.return_value = guardian
@@ -194,8 +188,7 @@ class SingleLaunchSmoke(FakeMO2, unittest.TestCase):
         self.assertEqual(crash, out["launch"]["crash"])
         self.args.play = True
         self.ctx._go_report = modops._go_verify_record(self.args)
-        with mock.patch.object(modops, "launch", return_value=True):
-            self.assertEqual(0, modops.run_one_game_stage(self.ctx, self.args, []))
+        with mock.patch.object(modops, "launch", return_value=True): self.assertEqual(0, modops.run_one_game_stage(self.ctx, self.args, []))
         self.assertEqual(("PLAY_CRASHED", crash, "GAME_EXITED"), (self.ctx._go_report["result"], self.ctx._go_report["crash"], self.ctx._go_report["play_supervision"]["status"]))
         self.setUp()
         self.assertEqual(2.0, stability.PlayFocusGuardian(99, recovery=mock.Mock(), pids=lambda: set())._poll)
@@ -203,8 +196,7 @@ class SingleLaunchSmoke(FakeMO2, unittest.TestCase):
         self.assertTrue(0.5 not in out_p["clock"].intervals and 2 in out_p["clock"].intervals)
         self.setUp()
         out_b = io.StringIO()
-        with contextlib.redirect_stdout(out_b):
-            code, error, _run, prune, _ = self.invoke(self.world())
+        with contextlib.redirect_stdout(out_b): code, error, _run, prune, _ = self.invoke(self.world())
         self.assertEqual((0, None), (code, error))
         prune.assert_called_once()
         lines, token = out_b.getvalue().splitlines(), "[launch] BOOTED: single verify launch (startup PASS, world PASS, game closed)"
@@ -214,8 +206,7 @@ class SingleLaunchSmoke(FakeMO2, unittest.TestCase):
             with self.subTest(reason=row["reason"], status=row["status"]):
                 self.setUp()
                 out2 = io.StringIO()
-                with contextlib.redirect_stdout(out2):
-                    self.invoke(row)
+                with contextlib.redirect_stdout(out2): self.invoke(row)
                 self.assertNotIn("[launch] BOOTED", out2.getvalue())
         self.setUp()
         out3 = io.StringIO()
@@ -235,8 +226,7 @@ class SingleLaunchSmoke(FakeMO2, unittest.TestCase):
                 def stop_owned(orig):
                     self.assertEqual(set(), orig)
                     state["stops"] += 1
-                    if state["stops"] == 2 and stop_ok:
-                        state["late"] = False
+                    if state["stops"] == 2 and stop_ok: state["late"] = False
                     return [77] if state["stops"] == 2 and stop_ok else []
                 st.stop_owned_skyrim.side_effect = stop_owned
                 mo2.poll.return_value = None
@@ -245,8 +235,7 @@ class SingleLaunchSmoke(FakeMO2, unittest.TestCase):
                     worldqa._run(self.ctx, st, result, walk_seconds=0, idle_seconds=0, screenshots=False, run_dir=self.base)
                 self.assertEqual((1, "GAME_NOT_LAUNCHED", 2, [77], {77}, stop_ok), (popen.call_count, result["reason"], state["stops"], result["evidence"]["late_game_pids"], self.ctx._go_launch_budget.game_pids, result["game_closed"]))
                 mo2.wait.assert_called_once_with(timeout=10)
-                if not stop_ok:
-                    self.assertIn("Skyrim still running", result["evidence"]["cleanup_error"])
+                if not stop_ok: self.assertIn("Skyrim still running", result["evidence"]["cleanup_error"])
         rows, rec, stop = iter([ValueError("tasklist transient"), {99}, {99}, set()]), mock.Mock(events=[]), FakeStop()
         rec.is_front.side_effect = [True, False]
         rec.wait.return_value = {"back": True, "failure": None, "event": {}}
@@ -288,8 +277,7 @@ class SingleLaunchSmoke(FakeMO2, unittest.TestCase):
                 @modops._record_go_verification
                 def fake_go(args):
                     args._go_receipt_context = self.ctx
-                    with mock.patch.object(modops, "launch", return_value=True):
-                        return modops.run_one_game_stage(self.ctx, args, [])
+                    with mock.patch.object(modops, "launch", return_value=True): return modops.run_one_game_stage(self.ctx, args, [])
                 self.assertEqual(0, fake_go(self.args))
                 saved = modops.load_json(self.ctx.profile_dir / "modops-verify.json")
                 self.assertEqual(("modops.verify.v1", "PLAY_COMPLETE", "GAME_EXITED", expected, errs, 5 if errs == 5 else 0, errs), (saved["schema"], saved["result"], saved["play_supervision"]["status"], saved["play_supervision"]["guardian"]["status"], saved["play_supervision"]["guardian"]["error_count"], saved["play_supervision"]["guardian"]["consecutive_errors"], len(saved["play_supervision"]["guardian"]["errors"])))
@@ -322,8 +310,7 @@ class SingleLaunchSmoke(FakeMO2, unittest.TestCase):
         world = self.world()
         world["ime"] = {"status": "IME_UNVERIFIED", "method": "WM_IME_CONTROL_TIMEOUT", "after": None, "error": "TimeoutError: message pump busy", "attempt_count": 3, "attempts": [{"phase": p, "status": "IME_UNVERIFIED"} for p in ("loading", "menu_settled", "arrival")]}
         out = io.StringIO()
-        with contextlib.redirect_stdout(out):
-            code, error, _run, pruned, _ = self.invoke(world)
+        with contextlib.redirect_stdout(out): code, error, _run, pruned, _ = self.invoke(world)
         self.assertEqual((0, None, "VERIFY_PASS", world["ime"]), (code, error, self.ctx._go_report["result"], self.ctx._go_report["ime"]))
         pruned.assert_called_once()
         ime_lines = [l for l in out.getvalue().splitlines() if l.startswith("[ime] ")]

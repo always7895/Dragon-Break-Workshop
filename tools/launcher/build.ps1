@@ -95,9 +95,30 @@ $arguments = @("/nologo", "/target:winexe", "/optimize+", "/platform:anycpu",
 if ($NoManifest) { $arguments += "/nowin32manifest" }
 else { $arguments += "/win32manifest:$manifest" }
 $arguments += $inputs + @($buildCommit)
-& $compiler @arguments
-if ($LASTEXITCODE -ne 0) { throw "C# compiler failed with exit code $LASTEXITCODE" }
-if (-not (Test-Path -LiteralPath $OutputFile)) { throw "No DragonBreak.exe output" }
+# Windows cannot overwrite a running exe (the auto-verify service) but can rename it.
+$stalePattern = '^' + [regex]::Escape([IO.Path]::GetFileName($OutputFile)) + '(\.\d{17})?\.old$'
+$removeOld = {
+    Get-ChildItem -LiteralPath $targetDir -File | Where-Object { $_.Name -match $stalePattern } |
+        Remove-Item -Force -ErrorAction SilentlyContinue # still running: a later build removes it
+}
+& $removeOld
+$old = $null
+if (Test-Path -LiteralPath $OutputFile) {
+    $old = "$OutputFile.old"
+    if (Test-Path -LiteralPath $old) { $old = "$OutputFile.$(Get-Date -Format 'yyyyMMddHHmmssfff').old" }
+    Move-Item -LiteralPath $OutputFile -Destination $old
+}
+$built = $false
+try {
+    & $compiler @arguments
+    if ($LASTEXITCODE -ne 0) { throw "C# compiler failed with exit code $LASTEXITCODE" }
+    if (-not (Test-Path -LiteralPath $OutputFile)) { throw "No DragonBreak.exe output" }
+    $built = $true
+}
+finally {
+    if (-not $built -and $old) { Move-Item -LiteralPath $old -Destination $OutputFile -Force }
+}
+& $removeOld
 Write-Output ("BUILT: {0} ({1} bytes, icon: {2} bytes, manifest: {3})" -f
     $OutputFile, (Get-Item -LiteralPath $OutputFile).Length,
     (Get-Item -LiteralPath $icon).Length, (-not $NoManifest))

@@ -435,6 +435,7 @@ def build_record(plan, reader, meta, owner_type, positions, worlds=None):
         if not (data := next((p for t, p in wrec["subs"] if t == b"DATA"), b"")): raise Skip("CELL_WITHOUT_DATA")
         if not data[0] & 1:
             if worlds is None: raise Skip("EXTERIOR_CELL")
+            if wrec["flags"] & 0x400: raise Skip("PERSISTENT_WORLD_CELL")  # belongs directly under World Children, not in a block
             if (wkey := worlds.cell_world(base_pk, rk)) is None: raise Skip("EXTERIOR_CELL_WORLD_UNKNOWN")
             if len(xclc := next((p for t, p in wrec["subs"] if t == b"XCLC"), b"")) < 8: raise Skip("EXTERIOR_CELL_WITHOUT_GRID")
             grid, world = struct.unpack_from("<ii", xclc), {"key": wkey, "built": worlds.world(wkey)}

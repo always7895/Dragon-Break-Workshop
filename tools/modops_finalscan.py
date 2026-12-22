@@ -1,10 +1,12 @@
 """Final-winner CHT localisation gate (E7): leftover text, font glyphs, translation files, raw $ keys."""
+from contextlib import suppress
 import configparser, json, lzma, os, re, struct, zlib
 from collections import Counter
 from pathlib import Path
 import modops_contracts_leaf as cc
 from modops_size import load_order_master_digest
 import modops_translate as tr
+from modops_shared import _err, read_json
 SCHEMA = "modops.finalscan.v1"
 LEAK_CODES = (("korean_left", "KOREAN_LEFT"), ("japanese_left", "KANA_LEFT"), ("simplified_left", "SIMPLIFIED_LEFT"))
 def script_leak_gate(counts):
@@ -111,21 +113,19 @@ def extract_profile_font_glyphs(sc):
         sets[kind] |= vfs_swf(rel, lib)
     if "book" not in declared: sets["book"] = set(sets["ui"])
     smf_en, smf_pri, cs_lang, cs_cjk = False, "", "", set()
-    try:
+    with suppress(OSError, *_DECODE_ERRORS, configparser.Error):
         if (ini := loose("skse/plugins/sksemenuframework.ini")) is not None:
             cp = configparser.ConfigParser(interpolation=None, strict=True)
             cp.read_string(ini.decode("utf-8-sig"))
             if fs_sec := next((s for s in cp.sections() if s.casefold() == "fonts"), None):
                 smf_en, smf_pri = (cp.get(fs_sec, key, fallback="").strip().casefold() for key in ("EnableChinese", "PrimaryFont"))
                 smf_en = smf_en == "true"
-    except (OSError, *_DECODE_ERRORS, configparser.Error): pass
     smf_ttf = set().union(*(g if smf_en else {c for c in g if ord(c) < 0x2E80 or 0xE000 <= ord(c) <= 0xF8FF} for g in ttf_sets("SKSE/Plugins/fonts", "*.ttf")))
     cs_en = set().union(*ttf_sets("Interface/CommunityShaders/Fonts", "**/*.ttf"))
     sets["smf"] = vfs_swf("interface/fonts_en.swf") | smf_ttf | (vfs_swf("interface/fonts_cn.swf") if smf_en and smf_pri == "futura condensed (cn)" else set())
-    try:
+    with suppress(OSError, *_DECODE_ERRORS, AttributeError):
         if (su := loose("skse/plugins/communityshaders/settingsuser.json")) is not None:
             cs_lang = (json.loads(su.decode("utf-8-sig")).get("General") or {}).get("Language") or ""
-    except (OSError, *_DECODE_ERRORS, AttributeError): pass
     if cs_lang == "zh_TW":
         wf = Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts"
         cs_cjk = next((g for fn in ("msjh.ttc", "mingliu.ttc", "msyh.ttc", "simsun.ttc", "simhei.ttf") if (g := _cached_ttf(wf / fn))), set())
@@ -137,7 +137,7 @@ _KEY = re.compile(r"^\$([A-Za-z_](?:[\x20-\x7a\x7c\x7e]|\{(?:\$[A-Za-z_][A-Za-z0
 _MATCH_FIELDS = ("surface", "mod", "plugin", "formid", "record", "subrecord", "text")
 def load_allowlist(path=None):
     if not (path := Path(path) if path else ALLOWLIST).is_file(): return [], []
-    try: data = json.loads(path.read_text(encoding="utf-8-sig"))
+    try: data = read_json(path)
     except (OSError, ValueError) as exc: return [], [f"allowlist {path.name}: {type(exc).__name__}: {exc}"]
     entries, problems = [], []
     for i, entry in enumerate(data.get("entries", []) if isinstance(data, dict) else []):
@@ -212,7 +212,7 @@ def _translation_files(sc, language, vt=None):
                 keys, wanted = tr._parse_translation_txt_data(raw), tr.parse_translation_txt(source)
                 if (missing := sorted(set(wanted) - set(keys))): row["problems"].append(f"{len(missing)} English key(s) missing, e.g. {', '.join(missing[:3])}")
                 row["keys"] = len(keys)
-            except (OSError, ValueError) as exc: row["problems"].append(f"{type(exc).__name__}: {exc}")
+            except (OSError, ValueError) as exc: row["problems"].append(_err(exc))
         problems.extend(f"{rel}: {p}" for p in row["problems"])
         rows.append(row)
     font_txts = None
@@ -242,11 +242,10 @@ def _translation_files(sc, language, vt=None):
             runtime_keys |= keys
         except (OSError, ValueError): ok_p = False
         if filled and (op := _orig_prov(sc, rel, fb)):
-            try:
+            with suppress(OSError, ValueError):
                 ob = tr.add_missing_translation_keys(op.read_bytes(), op.name)
                 orig_pairs = tr._translation_txt_pairs(ob)
                 if ob.startswith(b"\xff\xfe"): orig_non = _non_pairs(ob)
-            except (OSError, ValueError): pass
         seq_bad = len(keys) != len(pairs) if orig_pairs is None else [k for k, _ in pairs] != [k for k, _ in orig_pairs]
         if filled:
             for bad_ln in (Counter(cur_non) - Counter(orig_non)).elements() if cur_non is not None and orig_non is not None else (cur_non or ()): add(f"{rel} (non-pair)", bad_ln)
@@ -275,13 +274,12 @@ def _vmad_leaks(vp, src_vp=None):
                 while i + 2 <= len(tail):
                     n = struct.unpack_from("<H", tail, i)[0]
                     if 0 < n <= len(tail) - i - 2:
-                        try:
+                        with suppress(UnicodeDecodeError):
                             s = tail[i + 2:i + 2 + n].decode("utf-8")
                             if s and all(ch.isprintable() or ch in "\r\n\t" for ch in s):
                                 found.append(s)
                                 i += 2 + n
                                 continue
-                        except UnicodeDecodeError: pass
                     i += 1
                 runs = _VMAD_RUN.findall(tail.decode("utf-8", "replace"))
                 vstrs.extend([*found, *runs] or [tail.decode("utf-8", "replace")])
@@ -435,8 +433,7 @@ def _mcm_values(sc, vt=None):
         if rel.startswith("mcm/config/") and rel.endswith(".json"):
             filled, src_mod, orig_raw, orig_v = mod == tr.FILL_MOD, _src_mod(sc, rel, mod), None, None
             if filled and (op := _orig_prov(sc, rel)) is not None:
-                try: orig_v = list(tr.mcm_display_strings(tr._load_json_dups(orig_raw := tr._decode_data(op.read_bytes()))[0]))
-                except (OSError, ValueError): pass
+                with suppress(OSError, ValueError): orig_v = list(tr.mcm_display_strings(tr._load_json_dups(orig_raw := tr._decode_data(op.read_bytes()))[0]))
             try:
                 raw_b = path.read_bytes()
                 bad_enc = not filled and tr._decode_utf8(raw_b) is None
@@ -547,11 +544,10 @@ def _skse_values(sc, vt):
                 add(formid="-", surface=bad_s, unv=checked)
                 continue
             shown, raw_ok_ini = len(out), False
-            try:
+            with suppress(OSError, ValueError):
                 raw_ok_ini = rel.endswith(".ini") and all(ln.lstrip().startswith((b";", b"#")) or tr._decode_utf8(ln) is not None for ln in path.read_bytes().splitlines())
                 for k, v in tr.iter_skse_tween_values(rel, path, fallback=True)[1]:
                     if isinstance(v, str) and v.strip() and not (raw_ok_ini and tr.keep_source_reason(v)): add(v, k, surface=bad_s, tag=f" {k}", _raw_corrupt=True)
-            except (OSError, ValueError): pass
             if len(out) == shown and not raw_ok_ini: add(surface=bad_s, _raw_corrupt=True)
     return out
 def _record_key(gap): return gap.get("origin"), gap.get("object_id")

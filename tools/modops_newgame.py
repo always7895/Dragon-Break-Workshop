@@ -2,7 +2,7 @@
 from __future__ import annotations
 import json, mmap, re, struct, threading, time
 from pathlib import Path, PurePosixPath
-from modops_shared import read_json_or, sha256_bytes
+from modops_shared import _err, _unverified, read_json_or, sha256_bytes
 DEFAULTS_MOD, RECEIPT, SCHEMA = "ModOps - New Game Defaults", ".modops-newgame-defaults.json", "modops.newgame-defaults.v1"
 SAVE_SLOT, AP_PLUGIN, AP_MENU_SCRIPT, AP_TRIGGER_SCRIPT = "modopsng", "AlternatePerspective.esp", "APOpenStartMenu", "APEnterGameTrigger"
 START_MARKERS = ("alternate perspective", "ap start", "apstart", "start cell")
@@ -145,7 +145,7 @@ def cosave_status(saves_dir, slot=SAVE_SLOT):
     return {"status": "PASS", "reason": "COSAVE_OK", "ess_bytes": ess_size, "skse_bytes": skse_size}
 def cosave_log_gate(log_text):
     try: from modops_loggates import skse_cosave_problems
-    except ImportError: return {"status": "UNVERIFIED", "reason": "SKSE_COSAVE_GATE_UNAVAILABLE", "problems": []}
+    except ImportError: return _unverified("SKSE_COSAVE_GATE_UNAVAILABLE", problems=[])
     problems = [str(p) for p in skse_cosave_problems(log_text)]
     return {"status": "FAIL" if problems else "PASS", "reason": "COSAVE_LOG", "problems": problems}
 def runtime_formid(load_order, plugin, local, is_light=False):
@@ -182,8 +182,7 @@ def resolve_ap_refs(plugin_path, load_order, *, is_light=False, plugin=AP_PLUGIN
                         if vmad and len(needle).to_bytes(2, "little") + needle.lower() in folded:
                             (direct if kind == b"REFR" else bases)[label].add(formid)
                             if kind == b"REFR": cells[formid] = cell_name
-                    if kind == b"REFR" and base is not None:
-                        (refrs.append((formid, base)), cells.setdefault(formid, cell_name))
+                    if kind == b"REFR" and base is not None: (refrs.append((formid, base)), cells.setdefault(formid, cell_name))
     except (OSError, ValueError, PluginError) as exc: raise NewGameError("cannot read the AP plugin: " + type(exc).__name__) from exc
     result, names = {}, set()
     for label in wanted:
@@ -203,9 +202,9 @@ def save_header(path):
 def landing_from_ess(path, active, *, markers=START_MARKERS, plugin=AP_PLUGIN, exact=()):
     from modops_saverefs import save_details
     try: header = save_header(path)
-    except (OSError, ValueError, ImportError, struct.error): return {"status": "UNVERIFIED", "reason": "ESS_UNREADABLE"}
+    except (OSError, ValueError, ImportError, struct.error): return _unverified("ESS_UNREADABLE")
     detail = save_details(path)
-    if not detail.get("verified"): return {"status": "UNVERIFIED", "reason": "ESS_PLUGIN_TABLE_UNREADABLE", **header}
+    if not detail.get("verified"): return _unverified("ESS_PLUGIN_TABLE_UNREADABLE", **header)
     table, active_folded = detail["full"] + detail["light"], {str(n).casefold() for n in active}
     (missing := ([p for p in table if p.casefold() not in active_folded]), result := ({**header, "plugins": len(table), "missing_masters": missing}))
     if missing: return {**result, "status": "FAIL", "reason": "MISSING_MASTERS"}
@@ -214,7 +213,7 @@ def landing_from_ess(path, active, *, markers=START_MARKERS, plugin=AP_PLUGIN, e
     if not location or set(location) <= {"?"} or folded in {str(m).casefold() for m in exact} or any(m in folded for m in markers): return {**result, "status": "UNVERIFIED", "reason": "STILL_IN_START_CELL"}
     return {**result, "status": "PASS", "reason": "LANDED"}
 def prove_landing(sender, pid, *, saves_dir, active, deadline, sleep=time.sleep, now=time.monotonic, slot=SAVE_SLOT, newer_than_ns=0, markers=START_MARKERS, interval=10, exact=()):
-    ess, result = Path(saves_dir) / (slot + ".ess"), {"status": "UNVERIFIED", "reason": "NO_SAVE_BEFORE_DEADLINE"}
+    ess, result = Path(saves_dir) / (slot + ".ess"), _unverified("NO_SAVE_BEFORE_DEADLINE")
     while True:
         (console_save(sender, pid, slot, sleep=sleep), sleep(2.0))
         if ess.is_file() and ess.stat().st_mtime_ns > newer_than_ns:
@@ -227,8 +226,7 @@ def drive_ap(sender, pid, refs, *, choice_keys=("down", "enter"), judge=None, sl
     (_in_console(sender, pid, sleep, "prid " + refs["menu"][0], "activate player"), sleep(3.5))
     if callable(on_hook): on_hook("ap_menu", pid)
     _must_ng(judge is None or judge("menu") is not False, "AP menu was not shown")
-    for key in choice_keys:
-        (sender.send(pid, key), sleep(1.0))
+    for key in choice_keys: (sender.send(pid, key), sleep(1.0))
     (sleep(2.5), _in_console(sender, pid, sleep, "player.moveto " + refs["trigger"][0]))
     if callable(on_hook): on_hook("after_moveto", pid)
     sleep(5.0)
@@ -243,8 +241,7 @@ def run_ap_cycle(spec, *, saves_dir, active, refs, launch, close, sender, read_s
         (pid := (launch()), open_pids.append(pid))
         return pid
     def shut(pid):
-        if pid in open_pids:
-            (open_pids.remove(pid), close(pid))
+        if pid in open_pids: (open_pids.remove(pid), close(pid))
     try:
         pid = start()
         if callable(on_hook): on_hook("main_menu", pid)
@@ -266,10 +263,10 @@ def run_ap_cycle(spec, *, saves_dir, active, refs, launch, close, sender, read_s
             shut(pid)
             statuses = (second["status"], evidence["reload_cosave"]["status"], evidence["cosave_log"]["status"])
             evidence["status"] = "FAIL" if "FAIL" in statuses else ("UNVERIFIED" if "UNVERIFIED" in statuses else "PASS")
-    except Exception as exc: evidence.update(status="FAIL", error=f"{type(exc).__name__}: {exc}")
+    except Exception as exc: evidence.update(status="FAIL", error=_err(exc))
     finally:
         from modops_worldqa import _try_or
-        for pid in list(open_pids): _try_or(lambda p=pid: shut(p), None, Exception, lambda exc: (evidence.setdefault("close_errors", []).append(f"{type(exc).__name__}: {exc}"), evidence.update(status="FAIL")))
+        for pid in list(open_pids): _try_or(lambda p=pid: shut(p), None, Exception, lambda exc: (evidence.setdefault("close_errors", []).append(_err(exc)), evidence.update(status="FAIL")))
     after = snapshot_saves(saves)
     untouched, created = owner_saves_untouched(before, after, slot), new_cycle_saves(before, after, slot)
     evidence.update(owner_saves_untouched=untouched, cycle_saves=created)

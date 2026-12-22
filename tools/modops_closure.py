@@ -7,7 +7,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import modops_owner_terms as owner_terms  # noqa: E402
 import modops_translate as tr  # noqa: E402
 from modops_conflicts import iter_records, iter_subrecords, read_tes4  # noqa: E402
-from modops_shared import atomic_replace_bytes, read_json_or, sha256_bytes  # noqa: E402
+from modops_shared import atomic_replace_bytes, read_json, read_json_or, sha256_bytes
 SCHEMA = "modops.closure.v1"
 DEFAULT_CHUNK = 500
 DEFAULT_DICTIONARY = ROOT / "config" / "cht-dictionary.json"
@@ -332,7 +332,7 @@ def search_key(mod_name, version=""):
 def find_cht_mods(names, catalogue_path=None, *, query=None, files=None, pages=3, page_size=100):
     import modops
     query, files = query or modops.nexus_query, files or modops.nexus_files
-    entries = json.loads((Path(catalogue_path) if catalogue_path else ROOT / "config" / "modlist-catalog.json").read_text(encoding="utf-8-sig")).get("entries", [])
+    entries = read_json(Path(catalogue_path) if catalogue_path else ROOT / "config" / "modlist-catalog.json").get("entries", [])
     by_name, known = {e.get("name"): e for e in entries}, {}
     for e in entries:
         for mid in [e.get("modid"), *(e.get("nexus_alias_modids") or [])]:
@@ -384,7 +384,7 @@ def main(argv=None):
         print(json.dumps({k: v for k, v in s.items() if k != "per_file"}, ensure_ascii=False, indent=1))
         return 0 if not s["rejected"] else 2
     if args.cmd == "cht-mods":
-        top = sorted(json.loads((Path(args.batch_dir) / "manifest.json").read_text(encoding="utf-8"))["mods"], key=lambda m: (-m["strings"], m["mod"]))[:args.top]
+        top = sorted(read_json(Path(args.batch_dir) / "manifest.json")["mods"], key=lambda m: (-m["strings"], m["mod"]))[:args.top]
         rows = find_cht_mods([m["mod"] for m in top])
         for row, mod in zip(rows, top): row["strings"] = mod["strings"]
         _write_report(args.out, rows)

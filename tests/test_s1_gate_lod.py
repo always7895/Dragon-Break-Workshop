@@ -40,8 +40,8 @@ class LodChainTests(FakeLod, unittest.TestCase):
             with mock.patch.object(modops, "run_lod_chain", side_effect=err):
                 self.assertEqual("SKIPPED", modops._post_verify_lod(self.ctx, [])["status"])
         mk = lambda mode="VERIFY", closed=True, settings=None: types.SimpleNamespace(_go_report={"mode": mode, "game_closed": closed}, local_settings=settings or {})
-        self.assertTrue(modops._lod_after_verify_due(mk(), 0) and modops._lod_after_verify_due(mk(settings={"lod_after_verify": True}), 0))
-        self.assertFalse(any(modops._lod_after_verify_due(c, cd) for c, cd in ( (mk(settings={"lod_after_verify": False}), 0), (mk(), 1), (mk(closed=None), 0), (mk(closed=False), 0), (mk(mode="PLAY"), 0), (mk(mode="BOOT_ONLY"), 0))))
+        self.assertTrue(modops._lod_decision(mk(), 0)[0] and modops._lod_decision(mk(settings={"lod_after_verify": True}), 0)[0])
+        self.assertFalse(any(modops._lod_decision(c, cd)[0] for c, cd in ( (mk(settings={"lod_after_verify": False}), 0), (mk(), 1), (mk(closed=None), 0), (mk(closed=False), 0), (mk(mode="PLAY"), 0), (mk(mode="BOOT_ONLY"), 0))))
         ctx = types.SimpleNamespace(_go_report={"result": "VERIFY_PASS", "mode": "VERIFY", "game_closed": True}, _go_launch_budget=types.SimpleNamespace(backup=None, record=lambda: {"launch_attempts": 1}), _go_report_writable=True, profile_dir=self.profile)
         with contextlib.redirect_stdout(out := io.StringIO()):
             modops._announce_final_verify(ctx)

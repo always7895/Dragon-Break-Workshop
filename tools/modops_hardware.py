@@ -4,7 +4,7 @@ from collections import Counter
 from ctypes import wintypes as w
 from pathlib import Path
 from types import SimpleNamespace
-from modops_shared import read_json_or, run_hidden, write_json
+from modops_shared import read_json, read_json_or, run_hidden, write_json
 HARDWARE_SCHEMA, GIB = "modops.hardware-report.v2", 2**30
 # DXGI_ADAPTER_FLAG3_SOFTWARE is 0x2 (0x4 is ACG_COMPATIBLE and is set on real GPUs).
 SOFTWARE_VENDOR, FLAG3_SOFTWARE, HDR10_COLOR_SPACE, HIGH_PERFORMANCE = 0x1414, 0x2, 12, 2
@@ -234,7 +234,7 @@ def build_hardware_report(ctx, *, backend=None, write=True):
     backend = backend or DxgiDisplayBackend()
     gpu = select_primary_gpu(adapters := probe_dxgi_adapters(backend=backend), proxy_report=getattr(ctx, "proxy_report", None))
     display = probe_hdr_display(gpu["luid"], backend=backend)
-    scale = json.loads(Path(ctx.catalogue).read_text(encoding="utf-8"))["scale"]
+    scale = read_json(ctx.catalogue)["scale"]
     disk = getattr(ctx, "mo2", None) or getattr(ctx, "profile_dir", None) or ctx.game  # mods live on the MO2 drive, not the game's
     ram, free = backend.system_memory_bytes(), shutil.disk_usage(disk).free
     hdd = backend.storage_is_hdd(disk) if hasattr(backend, "storage_is_hdd") else None
@@ -374,7 +374,7 @@ def _auto_hdr_row(ctx, exe, reg):
     display = _saved_report(ctx).get("display")
     # shortcut: no hardware report assumes HDR + CS HDR (SDR + Auto HDR sees CHANGE); run hardware --probe
     if (cs_hdr := getattr(ctx, "cs_hdr", None)) is None:  # what tune() wrote to SettingsUser.json; unknown means CS HDR
-        try: cs_hdr = json.loads(__import__("modops_stability")._find_config(ctx, "SKSE/Plugins/CommunityShaders/SettingsUser.json").read_text(encoding="utf-8-sig"))["HDR Display"]["enableHDR"]
+        try: cs_hdr = read_json(__import__("modops_stability")._find_config(ctx, "SKSE/Plugins/CommunityShaders/SettingsUser.json"))["HDR Display"]["enableHDR"]
         except (OSError, ValueError, KeyError, TypeError, AttributeError): cs_hdr = True
     pol = auto_hdr_policy(display if isinstance(display, dict) else {"hdr_active": True}, cs_hdr=bool(cs_hdr), autohdr=(on := read_autohdr(exe, values=values)))
     status = {"CONFLICT": "CHANGE", "AUTOHDR_UNVERIFIED": "UNKNOWN"}.get(pol["status"], "OPTIMAL")
@@ -414,7 +414,7 @@ def apply_os_optimization(ctx, *, dry_run=True, include_mpo=False, fix_autohdr=F
     for step in steps: step["result"] = _os_step(step, run, write)
     write_json(path, snap)
     return {"schema": "modops.os-optimize-apply.v1", "dry_run": False, "backup": str(path), "steps": steps, "audit": audit}
-def _os_backup_path(ctx, backup_dir): return Path(backup_dir or getattr(ctx, "profile_dir", None) or ".") / f"os-optimize-backup-{time.strftime('%Y%m%d-%H%M%S')}-{time.time_ns() // 1000 % 10**6:06d}-{os.getpid()}.json"
+def _os_backup_path(ctx, backup_dir): return Path(backup_dir or getattr(ctx, "profile_dir", None) or ".") / f"os-optimize-backup-{time.strftime('%Y%m%d-%H%M%S')}-{time.time_ns() // 1000 % 10**6:06d}-{os.getpid()}-{uuid.uuid4().hex[:8]}.json"
 def disable_skyrim_autohdr(ctx, game_exe=None, *, reg_reader=None, reg_writer=None, backup_dir=None):  # per-app only; restore_os_optimization reverts it
     exe, reg = str(game_exe or getattr(ctx, "game_exe", None) or (Path(ctx.game) / "SkyrimSE.exe" if getattr(ctx, "game", None) else "")), reg_reader or _reg_read
     if not exe or not _autohdr_writable("HKCU", AUTOHDR_KEY, exe): return {"status": "SKIPPED"}
@@ -446,7 +446,7 @@ def os_needs_elevation(audit, *, include_mpo=False):
     if d83.get("status") == "CHANGE" or str(d83.get("detail") or "").startswith("NEEDS_ELEVATION"): return True
     return bool(include_mpo and checks.get("mpo", {}).get("status") == "CHANGE")
 def _revert_plan(backup_path, run):
-    snap = json.loads(Path(backup_path).read_text(encoding="utf-8"))
+    snap = read_json(backup_path)
     if not isinstance(snap, dict) or snap.get("schema") != "modops.os-optimize-backup.v1" or not isinstance(raw := snap.get("steps"), list) or not all(isinstance(s, dict) for s in raw): raise ValueError(f"not an OS optimize backup: {backup_path}")
     return [_revert_step(s, run) for s in reversed(raw)]
 def restore_needs_elevation(backup_path):

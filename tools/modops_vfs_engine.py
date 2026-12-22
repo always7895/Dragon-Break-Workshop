@@ -5,7 +5,7 @@ from collections import Counter, defaultdict
 from contextlib import contextmanager, suppress
 from functools import lru_cache
 from pathlib import Path, PureWindowsPath
-from modops_shared import atomic_replace_bytes, hash_file, inherited_temp_dir, read_json, read_json_or, read_modlist_lines, sha256_bytes, sha256_json, write_json
+from modops_shared import _err, atomic_replace_bytes, hash_file, inherited_temp_dir, read_json, read_json_or, read_modlist_lines, sha256_bytes, sha256_json, write_json
 def _shim(name): return __import__(name)  # Late-bound seams: shims own the names tests patch, so the engine resolves them through the shim module at call time.
 def is_link(path): return (p := Path(path)).is_symlink() or getattr(p, "is_junction", lambda: False)()
 def long_path(path):
@@ -16,7 +16,6 @@ READ_ERRORS = (OSError, ValueError, struct.error)  # PluginError and ArchiveUnve
 def _attempt(action, default=None, errors=OSError):
     try: return action()
     except errors: return default
-def _err(exc): return f"{type(exc).__name__}: {exc}"
 def _u16(data, at=0): return struct.unpack_from("<H", data, at)[0]
 def _u32(data, at=0): return struct.unpack_from("<I", data, at)[0]
 def _low(path): return path.name.casefold()
@@ -284,7 +283,7 @@ def read_tes4(stream, size):
     for kind, payload in iter_subrecords(stream, end, wanted={b"MAST", b"HEDR"}):
         if kind == b"MAST":
             out["raw_masters"].append(payload)
-            out["masters"].append(payload.rstrip(b"\0").decode("cp1252", "replace"))
+            out["masters"].append(_bsa_name(payload.rstrip(b"\0")))
         elif len(payload) >= 8: out["version"], out["records"] = struct.unpack_from("<fI", payload)
     return out
 @contextmanager
@@ -1045,7 +1044,7 @@ SEVERITY_ORDER, PGPATCHER_RERUN_TOKEN = {"PURPLE": 0, "DEGRADED": 1, "UNREACHABL
 DEGRADED_SUFFIXES, FACEGEOM_FOLDER_RE = ("_n", "_msn", "_e", "_em", "_m", "_p", "_g", "_s", "_b", "_sk", "_h", "_r", "_parallax", "_env", "_spec", "_glow"), FACEGEOM_RE
 CONFIG_DIR = Path(__file__).resolve().parents[1] / "config"
 def _allowed_texture_references():
-    data = json.loads((CONFIG_DIR / "texture-qa-allowlist.json").read_text(encoding="utf-8"))
+    data = read_json(CONFIG_DIR / "texture-qa-allowlist.json")
     if not isinstance(data, dict) or data.get("schema") != "modops.texture-allowlist.v1" or not isinstance(data.get("entries"), list): raise ValueError("invalid texture QA allowlist schema")
     allowed = {}
     for item in data["entries"]:
@@ -1382,6 +1381,7 @@ def transform(data, mapping, *, light):
                 continue
             if (last := at + 24 + length) > end: raise CompactSkip("BAD_RECORD", "record size exceeds group")
             flags, formid = struct.unpack_from("<II", hdr, 8)
+            if kind == b"CELL" and formid in mapping: raise CompactSkip("UNSUPPORTED_RECORD", "CELL block labels follow the FormID")
             new_body, n = _subrecords(_unpacked(data[at + 24:last], flags, "BAD_COMPRESSED_RECORD"), kind, mapping)
             if flags & COMPRESSED: new_body, counts["compressed"] = struct.pack("<I", len(new_body)) + zlib.compress(new_body), counts["compressed"] + 1
             if formid in mapping: struct.pack_into("<I", hdr, 12, mapping[formid])
@@ -2039,7 +2039,7 @@ def all_dependents(ctx, entries=()):
         for p in (p for parent in rows if child is not parent and str(parent.get("name", "")).casefold() in targets for p in parent.get("plugins", ())): deps.setdefault(p.casefold(), set()).add(str(child.get("name", "pending entry")))
     return deps
 def archive_receipt(directory, name):
-    (dest := directory / ("restored-" + dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%S%fZ"))).mkdir(parents=True, exist_ok=False)
+    (dest := directory / f"restored-{dt.datetime.now(dt.timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')}-{os.urandom(3).hex()}").mkdir(parents=True, exist_ok=False)
     moved = []
     for sfx in (".orig", ".json"):
         if (src := directory / (name + sfx)).exists():

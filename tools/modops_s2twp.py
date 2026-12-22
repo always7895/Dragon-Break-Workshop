@@ -58,7 +58,6 @@ def _convert_taiwan(text, tables): return _replace_phrases(_replace_phrases(text
 def simplified_conversion(text): return "".join(v for _, v in _st_segments(text, _tables())) if _str(text) else ""
 def convert(text): return _convert_taiwan(simplified_conversion(text), _tables()) if _str(text) else ""
 def simplified_only_characters(): return _tables()["simplified_only"]
-def one_to_many_characters(): return _tables()["one_to_many"]
 def one_to_many_expectations(text):
     tables, out = _tables(), []
     for src, trad in _st_segments(_str(text), tables):

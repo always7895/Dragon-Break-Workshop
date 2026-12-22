@@ -3,14 +3,10 @@ import os
 from collections import defaultdict
 from pathlib import Path
 from modops_shared import hash_file
-from modops_vfs_engine import (BASE_PLUGINS, COMPRESSED, ESM_FLAG,
-    GENERATOR_PLUGIN_NAMES, GENERATOR_RECEIPTS, MASTER_SUFFIXES, MAX_GROUP_DEPTH,
-    PLUGIN_EXTS, PluginError, _plugin_masters, decompress_record,
-    effective_load_order, generator_owners, hoisted_plugins,
-    is_foreign_generator_output, is_master_plugin, iter_records, iter_subrecords,
-    load_order_problems, ordered_mods, pack_grup, pack_record, pack_subrecord,
-    plugin_paths, plugin_records, profile_mods, read_plugin_list, read_tes4,
-    resolve_formid, scan_plugins, stat_sha256)
+from modops_vfs_engine import (BASE_PLUGINS, COMPRESSED, GENERATOR_PLUGIN_NAMES, GENERATOR_RECEIPTS, MAX_GROUP_DEPTH, PluginError, _plugin_masters, decompress_record,
+    effective_load_order, generator_owners, hoisted_plugins, is_foreign_generator_output, is_master_plugin, iter_records, iter_subrecords, load_order_problems,
+    ordered_mods, pack_grup, pack_record, pack_subrecord, plugin_paths, plugin_records, profile_mods, read_plugin_list, read_tes4, resolve_formid, scan_plugins,
+    stat_sha256)
 def priority_order(names, rules):
     names, skipped, out = list(names), [], []
     if len(identities := {n.casefold(): n for n in names}) != len(names): raise ValueError("duplicate modlist names")

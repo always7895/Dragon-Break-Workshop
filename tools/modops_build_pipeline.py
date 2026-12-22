@@ -1,9 +1,8 @@
 """Offline build steps: BodySlide, root receipts, prerequisite probes, the go impact graph and BSA packing."""
-from __future__ import annotations
 from modops_stability import _swap_dir, _try
 import fnmatch, json, os, re, shutil, struct, subprocess, tempfile, xml.etree.ElementTree as ET
 from pathlib import Path
-from modops_shared import active_plugins_list, atomic_replace_bytes, enable_plugin_lines, hash_file as _hash, read_json_or, sha256_json as _digest
+from modops_shared import _err, active_plugins_list, atomic_replace_bytes, enable_plugin_lines, hash_file as _hash, read_json_or, sha256_json as _digest
 from modops_size import _bare, _cf, _esl_header, _linked
 ROOT_NAMES = ("skse64_loader.exe", "skse64_1_7_104.dll", "d3dx9_42.dll")
 BODY_RECEIPT, BODY_LOG, BODY_ADDITIONS = ".modops-bodyslide.json", ".modops-bodyslide.log", ".modops-bodyslide-additions.json"
@@ -554,7 +553,7 @@ def plan_and_pack(mod_dir, *, mod_name, current_light_count, lower_loose, list_f
         for rel in (rel for arch in plan["archives"] for rel in arch["files"]): delete_file(mod_dir, rel)
     except Exception as exc:
         restore(token)
-        return {**plan, "status": "PACK_FAILED", "reason": f"{type(exc).__name__}: {exc}"}
+        return {**plan, "status": "PACK_FAILED", "reason": _err(exc)}
     return {**plan, "status": "PACKED", "snapshot": token}
 def find_bsarch(ctx, *, environ=None):
     import modops_toolpins as tp
@@ -633,7 +632,7 @@ def execute_pack_bsa(ctx, mod_name=None, *, auto=False, min_loose=500, execute=F
                 try: rep["dummies_activated"] = _activate_dummies(ctx.profile_dir, rep.get("dummies", []))
                 except OSError as exc:  # without the dummy plugin the BSA never loads
                     _modops().restore(Path(rep["snapshot"]))
-                    rep = {**rep, "status": "ACTIVATE_FAILED", "reason": f"{type(exc).__name__}: {exc}"}
+                    rep = {**rep, "status": "ACTIVATE_FAILED", "reason": _err(exc)}
                 light += len(rep.get("dummies_activated") or [])
         results.append({"mod": name, **rep})
     if any(r.get("status") == "PACKED" for r in results) and (sp := Path(ctx.profile_dir) / "modops-size.json").is_file():

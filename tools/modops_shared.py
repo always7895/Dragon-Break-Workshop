@@ -64,6 +64,8 @@ def generator_modlist_sha256(path: Path, output_mod: str):
     if not isinstance(output_mod, str) or not output_mod: raise ValueError("generator output mod must be named")
     (wanted := output_mod.casefold(), stable := ''.join((line for line in path.read_text(encoding='utf-8-sig').splitlines(keepends=True) if not (line[:1] in ('+', '-') and line[1:].strip().casefold() == wanted))))
     return sha256_bytes(stable.encode("utf-8"))
+def _unverified(reason, **extra): return {"status": "UNVERIFIED", "reason": reason, **extra}
+def _err(exc): return f"{type(exc).__name__}: {exc}"
 def read_json(path: Path, *, encoding="utf-8-sig"):
     with Path(path).open(encoding=encoding) as handle: return json.load(handle)
 def read_json_or(path: Path, default=None, *, encoding="utf-8-sig"):
@@ -76,8 +78,7 @@ def atomic_replace_bytes(path: Path, data: bytes, *, make_parents=False, durable
         fd, name = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".", suffix=".tmp")
         temp = Path(name)
         try:
-            with os.fdopen(fd, "wb") as handle:
-                (handle.write(data), handle.flush(), os.fsync(handle.fileno()))
+            with os.fdopen(fd, "wb") as handle: (handle.write(data), handle.flush(), os.fsync(handle.fileno()))
             (replace or os.replace)(temp, path)
         except BaseException:
             temp.unlink(missing_ok=True)
@@ -283,8 +284,7 @@ def pre_prune_barrier_script() -> bytes | None:
 def run_pre_prune_barrier(ctx, *, script_bytes: bytes, keep_mod_names, keep_archive_names, archives: bool, direct_backups: dict[str, str], victims: dict[str, list[str]]) -> dict:
     require_desktop_lease("prune_pre_barrier")
     def write_sync(p: Path, raw: bytes) -> None:
-        with p.open("xb") as out:
-            (out.write(raw), out.flush(), os.fsync(out.fileno()))
+        with p.open("xb") as out: (out.write(raw), out.flush(), os.fsync(out.fileno()))
     with tempfile.TemporaryDirectory(prefix="dbw-prune-barrier-") as tmp:
         tmp_dir = Path(tmp)
         staged_script, req_path, rec_path = tmp_dir / "barrier.py", tmp_dir / "request.json", tmp_dir / "receipt.json"

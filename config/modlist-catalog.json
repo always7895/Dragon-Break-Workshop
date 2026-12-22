@@ -57069,8 +57069,8 @@
   {
    "id": "powerofthree's Tweaks",
    "name": "powerofthree's Tweaks 1.17.1 1.7.99+",
-   "version": "1.17.1",
-   "source_page": "https://www.nexusmods.com/skyrimspecialedition/mods/51073?tab=files",
+   "version": "v1.18.0",
+   "source_page": "https://github.com/powerof3/po3-Tweaks/releases/tag/v1.18.0",
    "install_kind": "mod",
    "root_files": [],
    "runtime": "1.7.104",

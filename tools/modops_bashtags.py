@@ -1,5 +1,4 @@
 """LOOT masterlist reader: Bash Tags, patch messages, conditions and TES4 {{BASH:...}} tags."""
-from __future__ import annotations
 import re, struct, zlib
 from pathlib import Path
 from modops_conflicts import COMPRESSED, decompress_record, iter_subrecords
@@ -271,7 +270,7 @@ class ConditionContext:
     def exists(self, path):
         norm = str(path)
         last = norm.rsplit("/", 1)[-1]
-        if any(c in last for c in "*?|\\[]()+") and self.list_dir is not None:
+        if is_regex_name(last) and self.list_dir is not None:
             names, rx = self.list_dir(norm.rsplit("/", 1)[0] if "/" in norm else ""), self.regex(last)
             return UNKNOWN if names is None or rx is None else any(rx.fullmatch(n) for n in names)
         return UNKNOWN if self.files is None or (res := self.files(norm)) is None else bool(res)
@@ -280,7 +279,6 @@ class ConditionContext:
         norm = str(path)
         names, rx = self.list_dir(norm.rsplit("/", 1)[0] if "/" in norm else ""), self.regex(norm.rsplit("/", 1)[-1])
         return UNKNOWN if names is None or rx is None else sum(1 for n in names if rx.fullmatch(n))
-def _is_regex_path(text): return any(c in text for c in "*?|\\[]()+{}^$")
 class _Parser:
     def __init__(self, tokens, ctx): self.t, self.i, self.ctx = tokens, 0, ctx
     def peek(self): return self.t[self.i] if self.i < len(self.t) else (None, None)
@@ -321,7 +319,7 @@ class _Parser:
         ctx, strs = self.ctx, [v for k, v in args if k == "str"]
         has = lambda p: True if p.casefold() in ctx.active else ctx.exists(p)
         if name == "active" and len(args) == 1 and strs:
-            return (UNKNOWN if (rx := ctx.regex(strs[0])) is None else any(rx.fullmatch(n) for n in ctx.active)) if _is_regex_path(strs[0]) else (strs[0].casefold() in ctx.active)
+            return (UNKNOWN if (rx := ctx.regex(strs[0])) is None else any(rx.fullmatch(n) for n in ctx.active)) if is_regex_name(strs[0]) else (strs[0].casefold() in ctx.active)
         if name in ("many_active", "many_plugins") and strs: return UNKNOWN if (rx := ctx.regex(strs[0])) is None else sum(1 for n in ctx.active if rx.fullmatch(n)) > 1
         if name in ("file", "readable") and len(args) == 1 and strs: return has(strs[0])
         if name == "many" and strs: return UNKNOWN if (c := ctx.count_files(strs[0])) is UNKNOWN else c > 1

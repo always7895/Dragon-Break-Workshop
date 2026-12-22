@@ -6,7 +6,7 @@ import codecs, contextlib, locale, os, re, shutil, subprocess, time, uuid
 from pathlib import Path
 import modops
 from modops_conflicts import ordered_mods, plugin_paths
-from modops_shared import hash_file, inherited_temp_dir, sha256_bytes, xedit_skip_developer_message
+from modops_shared import _err, hash_file, inherited_temp_dir, sha256_bytes, xedit_skip_developer_message
 PIN = manifest("xedit_check")["release"]
 _ELAPSED = r"(?:[1-9][0-9]*:)?[0-5][0-9]:[0-5][0-9]"
 _TIMESTAMP, _FILE_HEADER = re.compile(r"^\[" + _ELAPSED + r"\]\s?"), re.compile(r"(?:\[[0-9A-Fa-f]{2}(?:[ :][0-9A-Fa-f]{3})?\] )?(.+)")
@@ -150,7 +150,7 @@ def check_generated_plugin(ctx, plugin, *, runner=None) -> dict:
         else: process_error = "runner did not report process completion"
     except subprocess.CalledProcessError as exc: returncode = exc.returncode
     except subprocess.TimeoutExpired as exc: timed_out, process_error = True, f"no auto-close within {exc.timeout} seconds (likely loader error or check exception)"
-    except (modops.ModopsError, OSError) as exc: process_error = f"{type(exc).__name__}: {exc}"
+    except (modops.ModopsError, OSError) as exc: process_error = _err(exc)
     result["returncode"] = returncode
     if process_error: result["process_error"] = process_error
     check = parse_check_log(log, started_ns=started_ns, returncode=returncode, plugin=target["plugin"])

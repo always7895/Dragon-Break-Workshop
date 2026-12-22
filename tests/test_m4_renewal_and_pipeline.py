@@ -5,7 +5,6 @@ from types import SimpleNamespace
 from unittest import mock
 import fixture  # noqa: F401
 import modops, modops_build_pipeline as bp, modops_size as R
-
 GIB, SHA = 1 << 30, "ab" * 32
 tool = lambda seed="1", version=1: {"tool_binary_sha256": seed * 64, "cli_args_hash": "c" * 64, "engine_schema_version": version}
 TOOLS = {stage: tool() for stage in bp.STAGES}
@@ -25,7 +24,6 @@ class ImpactGraphTests(unittest.TestCase):
         self.assertTrue(all(order.index(d) < order.index(s) for s, (deps, _) in bp.STAGES.items() for d in deps))
         for bad, msg in (({"a": (("b",), ()), "b": (("a",), ())}, "cycle"), ({"a": (("zz",), ())}, "unknown")):
             with self.assertRaisesRegex(ValueError, msg): bp.topo_order(bad)
-
     def test_changes_run_only_their_stages(self):
         r = plan(f("Textures\\Armor\\Iron\\cuirass.dds"))
         self.assertEqual((["texture_qa", "bsa_pack", "shader_prewarm"], "changed:texture_dds"), (r["run"], r["reasons"]["texture_qa"]))
@@ -44,7 +42,6 @@ class ImpactGraphTests(unittest.TestCase):
         self.assertEqual({"plugin", "world_exterior", "npc_visual"}, bp.classify_entry(f("Unknown.esp")))
         self.assertEqual(sorted(bp.STAGES), sorted(plan(f("Mystery - Textures.bsa"))["run"]))
         self.assertEqual(["pgpatcher", "texture_qa", "bsa_pack", "shader_prewarm"], plan(f("textures/rock_p.dds"))["run"])
-
     def test_prior_digest_states_and_force(self):
         prev = base_digests()
         del prev["texgen"]
@@ -63,7 +60,6 @@ class ImpactGraphTests(unittest.TestCase):
         delta = {"M": [f("t/a.dds")]}
         self.assertNotEqual(pit(base_digests(), delta)["next_digests"]["texture_qa"],
                             pit(dict(base_digests(), texture_qa="1" * 64), delta)["next_digests"]["texture_qa"])
-
     def test_digests_deterministic_and_transitive(self):
         entries = [f("a.dds", "1"), f("b.esp", "2", ["QUST"]), f("x/lod/c.nif", "3")]
         mods = {"M1": entries, "M2": [f("SKSE/Plugins/d.dll", "4")]}
@@ -74,7 +70,6 @@ class ImpactGraphTests(unittest.TestCase):
         d0, d1, d2 = csd(base), csd({"M": [base["M"][0], f("t/armor.dds", "2")]}), csd({"M": base["M"] + [f("Land.esp", "1", ["LAND"])]})
         self.assertEqual({"texture_qa", "bsa_pack", "shader_prewarm"}, {s for s in d0 if d0[s] != d1[s]})
         self.assertTrue(d0["texgen"] != d2["texgen"] and d0["dyndolod"] != d2["dyndolod"] and d0["pandora"] == d2["pandora"])
-
     def test_classifier_tags_and_hardening(self):
         cases = {"textures/stone_p.dds": "parallax_pbr", "textures/pbr/x.dds": "parallax_pbr", "textures/lod/rock.dds": "lod_asset", "meshes/x_lod_0.nif": "lod_asset",
                  "interface/translations/a_chinese.txt": "strings_cht", "Scripts/FooMCMScript.pex": "classic_mcm", "scripts/quest.pex": "plugin",
@@ -97,7 +92,6 @@ class ImpactGraphTests(unittest.TestCase):
                          (plan(bsa)["run"], bp.classify_entry(dict(bsa, bsa_files=[]))))
         moved = csd({"M": [dict(bsa, bsa_files=[{"path": "textures/armor/a.dds", "hash": "y"}])]})
         self.assertTrue(csd({"M": [bsa]})["texture_qa"] != moved["texture_qa"] and csd({"M": [bsa]})["pandora"] == moved["pandora"])
-
     def test_tool_key_is_part_of_every_node(self):
         r = pit(base_digests(), {}, prev_tools=dict(TOOLS, texgen=tool("2")))
         self.assertEqual((["texgen", "dyndolod", "bsa_pack", "shader_prewarm"], "tool_changed", "tool_changed"),
@@ -108,7 +102,6 @@ class ImpactGraphTests(unittest.TestCase):
                     dict(TOOLS, loot=dict(tool(), engine_schema_version="1"))):
             with self.assertRaisesRegex(ValueError, "TOOL_IDENTITY_INVALID"): csd({}, bad)
             with self.assertRaisesRegex(ValueError, "TOOL_IDENTITY_INVALID"): pit(base_digests(), {}, tools=bad or {"x": 1})
-
 cand = lambda cid, **kw: dict({"id": cid, "pin_verified": True, "quality_tier": 1, "save_safe": True}, **kw)
 decide = lambda current, *cands, **slot: R.plan_slot_renewals({"s": dict({"current": current, "candidates": list(cands)}, **slot)})["s"]
 def pex(*strings):
@@ -136,14 +129,12 @@ class RenewalScorerTests(unittest.TestCase):
         d = decide("NSF", cand("NSF", dll=True, runtimes=["1.5.97"]), cand("Fork", quality_tier=3, pin_verified=False),
                    cand("CrashLoggerNG", supersedes=["NSF"], dll=True, runtimes=["1.7.104"]))
         self.assertEqual(("UPGRADE_REPLACE", "CrashLoggerNG"), (d["decision"], d["id"]))
-
     def test_score_weights_ties_and_duplicates(self):
         self.assertEqual((5, 54, 80),
                          (R.score(cand("x", known_defects=1)), R.score(cand("a", quality_tier=2, cht_coverage=0.5, esl=True, full_slots=2)),
                           R.score(cand("b", quality_tier=9, cht_coverage=4))))
         self.assertEqual(["a", "z"], [r["id"] for r in R.score_slot_candidates({"candidates": [cand("z"), cand("a")]})])
         with self.assertRaisesRegex(ValueError, "duplicate"): R.score_slot_candidates({"candidates": [cand("a"), cand("a")]})
-
     def test_soft_dependencies_orphans_new_game_and_invalidation(self):
         files = {"Scripts/PatchQuest.pex": pex("GetFormFromFile", "ModA.esp", "Debug"), "Scripts/Plain.pex": pex("ModA.esp", "Trace"),
                  "SKSE/Plugins/Tweaks_DISTR.ini": b"Spell = 0x800~ModA.esp|NONE\n", "SKSE/Plugins/x.dll": b"\x00ModB.esm\x00", "meshes/m.nif": b"ModA.esp"}
@@ -225,7 +216,6 @@ class RenewalQuarantineTests(Temp):
                          (R.validate_waves(waves), R.validate_waves(waves + [unit(unit_id="u7", wave_index=7)])))
         self.assertEqual(["DUPLICATE_UNIT:u1", "DUPLICATE_WAVE:2000:3"],
                          R.validate_waves(waves + [unit(unit_id="u1", wave_index=2, tier=2500), unit(unit_id="z", wave_index=3)]))
-
     def test_content_addressed_store_refuses_links_hardlinks_and_ads(self):
         src = self.mkdir("mod", "mesh")
         (src / "sub").mkdir()
@@ -241,7 +231,6 @@ class RenewalQuarantineTests(Temp):
         try: os.symlink(src / "f.txt", src / "link.txt")
         except OSError: return
         with self.assertRaisesRegex(ValueError, "STORE_LINK_REFUSED"): R.tree_digest(src)
-
     def test_safe_extract(self):
         self.assertEqual({"files": 3, "bytes": 3},
                          R.safe_extract(self.zip([("Data/a.esp", b"x"), ("Data/sub/", b""), ("b.txt", b"yy")]), self.tmp / "out"))
@@ -258,7 +247,6 @@ class RenewalQuarantineTests(Temp):
         with mock.patch("warnings.warn"): dup = self.zip([("a.txt", b"1"), ("A.txt", b"2")])
         with self.assertRaises(FileExistsError): R.safe_extract(dup, self.tmp / "dup")
         self.assertFalse((self.tmp / "dup").exists())
-
     def test_save_lock_and_plugin_invariance(self):
         lock = R.save_lock_check(self.SAVE, ["skyrim.esm", "old.ESP", "New.esp"])
         self.assertEqual(("PASS", R.load_order_master_digest(self.SAVE)), (lock["status"], lock["load_order_master_digest"]))
@@ -282,7 +270,6 @@ class RenewalQuarantineTests(Temp):
                                                                      gate(after, mode))
         self.assertEqual(("SAVE_MODE_INVALID", "PLUGIN_UNREADABLE"),
                          (gate(base, "keep")["status"], gate({**base, "A.esp": b"junk"})["status"]))
-
     def test_run_promotes_retries_quarantines_and_rolls_back(self):
         log = []
         self.assertEqual(({"status": "PROMOTED", "unit_id": "visuals-w1", "attempts": 1}, list(R.STAGES), []),
@@ -300,7 +287,6 @@ class RenewalQuarantineTests(Temp):
             self.assertEqual((f"{stage}_FAILED", 1),
                              (self.run_unit(make_stages(log, {stage: 1}), u=unit(unit_id=f"u-{stage}"))["reason"], log.count(stage)))
         self.assertEqual(5, len(self.quarantine()))
-
     def test_save_lock_drift_snapshot_and_invariance_block_promotion(self):
         log = []
         self.assertEqual(("QUARANTINED_SAVE_LOCK", [], "SAVE_PLUGIN_LIST_UNVERIFIED"),
@@ -326,7 +312,6 @@ class RenewalQuarantineTests(Temp):
         self.assertEqual(("PLUGIN_INVARIANCE_None", "PROMOTED"),
                          (self.run_unit(make_stages([]), u=unit(unit_id="v2"), invariance=lambda: None)["reason"],
                           self.run_unit(make_stages([]), u=unit(unit_id="v3"))["status"]))
-
     def test_schema_pending_journal_and_crash_reconcile(self):
         log = []
         self.assertEqual(("SCHEMA_INVALID", []), (self.run_unit(make_stages(log), u=unit(wave_index=9))["status"], log))
@@ -341,7 +326,6 @@ class RenewalQuarantineTests(Temp):
         (self.tmp / "state" / "renewal-x.journal.json").unlink()
         (self.tmp / "state" / R.QUARANTINE_FILE).write_text("[]", encoding="utf-8")
         with self.assertRaisesRegex(RuntimeError, "QUARANTINE_FILE_CORRUPT"): self.run_unit(make_stages([]), plugins=["Skyrim.esm"])
-
     def test_profile_snapshot_roundtrip(self):
         prof, ow, snaps = self.tmp / "profile", self.tmp / "overwrite", self.tmp / "snaps"
         prof.mkdir()
@@ -394,11 +378,9 @@ class PromotionReceiptTests(Temp):
         for name, doc in docs.items():
             if doc is not None: (d / name).write_text(json.dumps(dict(doc, **stamp)), encoding="utf-8")
         return R.verify_tier_promotion_receipts(d, target, verified_max=current, catalogue_sha256=sha)
-
     def failed(self, change):
         change(docs := receipts())
         return [x.split(":", 1)[1] for x in self.check(docs)["failed"]]
-
     def test_receipts_gate_one_step(self):
         self.assertEqual({"status": "PASS", "failed": [], "verified_max": 2000}, self.check(receipts()))
         for fg_ab, extra, status in ((None, {}, "PASS"), ({"worst": 1.6}, {"fg_rollback": True, "selected_fg": False}, "PASS"),
@@ -419,7 +401,6 @@ class PromotionReceiptTests(Temp):
         siblings = {"modops-size.json": GATED, "modops-refcount.json": ["modops-capacity.json"], "modops-finalscan.json": ["modops-done.json"],
                     "modops-deleted-records.json": ["modops-plugincheck.json"]}
         for name, hit in siblings.items(): self.assertEqual(hit, self.failed(lambda d: d.update({name: None})), name)
-
     def test_each_gate_rejects_its_own_breach(self):
         def put(name, path, value):
             def change(docs):
@@ -463,7 +444,6 @@ class BsaPackerTests(unittest.TestCase):
         for rel, kind in cases.items(): self.assertEqual(kind, bp.classify(rel), rel)
         self.assertEqual(([True] * 5, False),
                          ([bp.needs_raw("x" + e) for e in (".xwm", ".wav", ".strings", ".DLSTRINGS", ".fuz")], bp.needs_raw("a.nif")))
-
     def test_bin_pack_and_dummy(self):
         files = [(f"m/{i}.nif", s) for i, s in enumerate([70, 50, 40, 30, 20, 10])]
         packed = bp.bin_pack(files, cap=300)
@@ -477,7 +457,6 @@ class BsaPackerTests(unittest.TestCase):
         data = bp.esl_dummy("DBW")
         self.assertEqual(((b"TES4", len(data) - 24, 0x200, 0, 44), b"HEDR", (12, 1.71, 0, 0x800), b"CNAM\x04\x00DBW\x00"),
                          (struct.unpack_from("<4sIIIIHH", data)[:4] + (struct.unpack_from("<4sIIIIHH", data)[5],), data[24:28], (lambda t: (t[0], round(t[1], 2), t[2], t[3]))(struct.unpack_from("<HfiI", data, 28)), data[42:]))
-
     def test_plan_mod(self):
         pm = lambda files, light=0, lower=(), name="M": bp.plan_mod(files, mod_name=name, current_light_count=light, lower_loose=lower)
         p = pm([("Mod.esp", 1), ("textures/a.dds", 10), ("meshes/a.nif", 5), ("SKSE/Plugins/x.dll", 3), ("sound/voice/mod.esp/n/a.fuz", 1)],
@@ -493,7 +472,6 @@ class BsaPackerTests(unittest.TestCase):
                lower=["MESHES\\A.NIF", "meshes/b.nif.mohidden"])  # a lower mod's loose copy keeps this winner loose
         self.assertEqual((["meshes/a.nif"], ["meshes/b.nif", "textures/a.dds"], True),
                          (p["winner_kept_loose"], sorted(f for a in p["archives"] for f in a["files"]), "meshes/a.nif" in p["loose"]))
-
     def pack(self, files, drop=None, fail=None, pin_error=None, lower=(), raw=True, del_fail=None):
         log, state, modes = [], {}, {}
         archives = {a["name"]: a["files"] for a in bp.plan_mod(list(files.items()), mod_name="M", current_light_count=0,
@@ -515,7 +493,6 @@ class BsaPackerTests(unittest.TestCase):
                                snapshot=lambda d: log.append("snapshot") or "snap-1", run_packer=packer, bsa_inventory=inventory, write_bytes=lambda d, n, b: log.append(f"write {n}"),
                                delete_file=delete, restore=lambda t: state.update(restored=t))
         return res, log, state.get("restored"), modes
-
     def test_plan_and_pack(self):
         files = {"textures/a.dds": 10, "meshes/a.nif": 5, "skse/x.dll": 1}
         res, log, restored, _ = self.pack(files)
@@ -582,6 +559,4 @@ class M4CliTests(unittest.TestCase):
                 with mock.patch("builtins.print") as said:
                     self.assertEqual(1, modops.main(["build-pipeline", "--mo2", str(mo2), "--profile", "P", "--renew", str(spec), *extra]))
                 self.assertIn("read-only reports", str(said.call_args), extra)
-
-if __name__ == "__main__":
-    unittest.main()
+if __name__ == "__main__": unittest.main()

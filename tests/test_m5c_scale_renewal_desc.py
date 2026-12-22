@@ -2,13 +2,10 @@
 from pathlib import Path
 from unittest import mock
 import contextlib, io, json, os, re, struct, sys, unittest
-
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixture import FakeMO2, ROOT
 from _helpers import group, plugin_bytes, record
-
 import modops, modops_audit, modops_hardware as hw, modops_size as size, modops_sources as src, modops_translate as tr
-
 # Every slot modid was checked against live Nexus GraphQL (gameId 1704) on 2026-12-12; ids in the catalogue match it too.
 LIVE_NEXUS_SE = {21085, 69980, 120075, 24858, 76649, 21294, 59596, 59818, 33746, 92109, 3038, 60033, 30872, 57339, 17230, 34705, 86492, 62775, 51614,
                  45147, 63979, 72347, 12604, 68518, 42161, 1988, 74484, 191684, 117052, 56956, 105799, 77779, 36869, 55728, 60805,
@@ -81,7 +78,6 @@ class ReclaimRetired(FakeMO2, unittest.TestCase):
         self.catalog([self.entry("Keep", archive="Keep.7z"), self.entry("Referenced"), self.entry("Fresh", file_name="Pinned.7z"), self.entry("Staged", enabled=False),
                       self.entry("Old", enabled=False, superseded_by=["Keep"], archive="Old Shared, v1.7z")])
         self.names = ["Old", "Old2", "Old3", "Old4", "Enabled", "OtherProf", "Referenced", "Staged", "..\\Keep", "Missing"]
-
     def test_dry_run_reports_without_deleting_and_refuses_unsafe(self):
         rep = size.reclaim_retired_mods(self.ctx, self.names)
         self.assertEqual({"Old": str(self.dl / "Old Shared, v1.7z"), "Old2": None, "Old3": None, "Old4": None}, {r["mod"]: r["archive"] for r in rep["candidates"]})
@@ -89,7 +85,6 @@ class ReclaimRetired(FakeMO2, unittest.TestCase):
                           "..\\Keep": "UNSAFE_NAME", "Missing": "NOT_A_PLAIN_DIR"}, {r["mod"]: r["reason"] for r in rep["refused"]})
         self.assertEqual((None, 0, []), (rep["snapshot"], rep["freed_bytes"], rep["reclaimed_mods"]))
         self.assertTrue((self.mo2 / "mods" / "Old").is_dir() and (self.dl / "Old Shared, v1.7z").is_file())
-
     def test_execute_guards_then_snapshots_then_removes_dirs_and_archive(self):
         seen = []
         with mock.patch.object(modops, "require_owned_profile", lambda ctx: seen.append("owned")), mock.patch("modops_tool_engine.require_idle", lambda task: seen.append("idle")):
@@ -98,13 +93,11 @@ class ReclaimRetired(FakeMO2, unittest.TestCase):
         self.assertFalse((self.mo2 / "mods" / "Old").exists() or (self.dl / "Old Shared, v1.7z").exists() or (self.dl / "Old Shared, v1.7z.meta").exists())
         self.assertTrue(all((self.mo2 / "mods" / n).is_dir() for n in ("Keep", "Enabled", "Referenced", "Sub")) and all((self.dl / a).is_file() for a in ("Keep.7z", "Pinned.7z", "Fomod.7z")))
         self.assertEqual(rep["freed_bytes"], sum(r["bytes"] + r["archive_bytes"] for r in rep["candidates"]))
-
     def test_busy_or_foreign_profile_deletes_nothing(self):
         for target in ("modops.require_owned_profile", "modops_tool_engine.require_idle"):
             with self.subTest(target), mock.patch.object(modops, "require_owned_profile"), mock.patch(target, side_effect=modops.ModopsError("busy")):
                 with self.assertRaises(modops.ModopsError): size.reclaim_retired_mods(self.ctx, ["Old"], dry_run=False, snapshot_fn=self.fail)
             self.assertTrue((self.mo2 / "mods" / "Old").is_dir() and (self.dl / "Old Shared, v1.7z").is_file())
-
     @unittest.skipUnless(os.name == "nt", "NTFS junction")
     def test_junction_is_never_followed_even_nested(self):
         import _winapi
@@ -127,8 +120,7 @@ class RenewPrune(FakeMO2, unittest.TestCase):
         for executed, results, dry in ((False, [], False), (True, [{"status": "QUARANTINED"}], True)):
             reclaim = mock.Mock(return_value={"dry_run": dry, "snapshot": "SNAP"})
             with self.subTest(results), mock.patch.object(size, "execute_renewal", return_value={"executed": executed, "results": results}), \
-                    mock.patch.object(size, "reclaim_retired_mods", reclaim), contextlib.redirect_stdout(io.StringIO()):
-                rc = modops.main(argv)
+                    mock.patch.object(size, "reclaim_retired_mods", reclaim), contextlib.redirect_stdout(io.StringIO()): rc = modops.main(argv)
             self.assertEqual((int(dry), ["Old"], dry), (rc, reclaim.call_args.args[1], reclaim.call_args.kwargs["dry_run"]))  # nothing to promote is not a failure
             self.assertEqual({"dry_run": dry, "snapshot": "SNAP"}, json.loads((prof / "modops-renew-receipt.json").read_text(encoding="utf-8"))["reclaim"])
 
@@ -140,11 +132,9 @@ class CurateScale(FakeMO2, unittest.TestCase):
         self.slots = self.base / "slots.json"
         self.cfg(("Alpha", 30), ("Beta", 10), ("Gamma", 10))
         self.files_calls, self.queries = [], []
-
     def cfg(self, *cats):
         self.slots.write_text(json.dumps({"schema": "modops.renewal-slots.v1", "slots": [], "exclude_patterns": [],
                                           "tier_expansion_categories": [{"nexus_category": c, "category": "Core", "quota": q} for c, q in cats]}), encoding="utf-8")
-
     def query(self, q, _v=None):
         self.queries.append(q)
         self.assertEqual((0, q.count("{")), (q.count("{{"), q.count("}")))  # a real GraphQL document, not f-string residue
@@ -152,12 +142,10 @@ class CurateScale(FakeMO2, unittest.TestCase):
         off, n = int((re.search(r"offset: (\d+)", q) or [0, 0])[1]), int(re.search(r"count: (\d+)", q).group(1))
         base = {"Alpha": 100000, "Beta": 200000, "Gamma": 300000}.get(cat) or 400000 + 1000 * int(cat[1:])
         return {"mods": {"nodes": [{"modId": base + off + i, "name": f"{cat} Mod {off + i}", "summary": "SE", "version": "1.0"} for i in range(n)]}}
-
     def run_curate(self, **kw):
         files = lambda m: self.files_calls.append(m) or [{"fileId": m * 10, "name": f"F{m}.7z", "category": "MAIN", "version": "1.0", "date": 1700000000}]
         args = {"target_count": 8, "max_calls": 40, "query_fn": self.query, "files_fn": files, "contents_fn": lambda m, f: [f"M{m}.esl"], "slots_path": self.slots, "github_fn": lambda r: {}, **kw}
         return src.curate_tier_batch(self.ctx, kw.pop("tier", 2000), **{k: v for k, v in args.items() if k != "tier"})
-
     def test_quota_rotation_and_resumable_cache(self):
         cache = self.base / "cur.cache.json"
         first = self.run_curate(cache_path=cache)
@@ -167,14 +155,11 @@ class CurateScale(FakeMO2, unittest.TestCase):
         again = self.run_curate(cache_path=cache)  # every cached modid is reused: no listing, file or contents call
         self.assertEqual((0, [], [e["modid"] for e in first["entries"]]), (again["api_calls"], self.files_calls, [e["modid"] for e in again["entries"]]))
         self.assertTrue(all("offset" not in q for q in self.queries[:3]))
-
     def test_bare_dry_run_writes_nothing_and_tier_ladder(self):
         before = sorted(self.base.rglob("*"))
-        for tier in (2000, 2500, 3000):
-            self.assertEqual((tier, None), (lambda r: (r["target_tier"], r["cache_file"]))(self.run_curate(tier=tier)))
+        for tier in (2000, 2500, 3000): self.assertEqual((tier, None), (lambda r: (r["target_tier"], r["cache_file"]))(self.run_curate(tier=tier)))
         self.assertEqual(before, sorted(self.base.rglob("*")))
         with self.assertRaisesRegex(ValueError, "target_tier"): self.run_curate(tier=1500)
-
     def test_max_calls_lifts_the_tier1_cap(self):
         self.cfg(*[(f"C{i}", 1) for i in range(70)])
         rep = self.run_curate(target_count=40, max_calls=200)
@@ -183,7 +168,6 @@ class CurateScale(FakeMO2, unittest.TestCase):
         with mock.patch.object(src, "curate_tier_batch", return_value={"applied": False}) as cur, contextlib.redirect_stdout(io.StringIO()):
             modops.main(["tier-expand", "--curate", "--max-calls", "200", "--cache", str(self.base / "c.json"), "--mo2", str(self.mo2), "--profile", "Smoke", "--catalog", str(self.base / "catalog.json")])
         self.assertEqual((200, str(self.base / "c.json")), (cur.call_args.kwargs["max_calls"], cur.call_args.kwargs["cache_path"]))
-
     def test_resume_pages_on_and_stops_at_exhausted_categories(self):
         cache, cat = self.base / "cur.cache.json", lambda q: re.search(r'categoryName: \[\{ value: "(\w+)"', q)[1]
         gamma_end = lambda q, v=None: self.queries.append(q) or {"mods": {"nodes": []}} if '"Gamma"' in q and "offset:" in q else self.query(q, v)
@@ -196,7 +180,6 @@ class CurateScale(FakeMO2, unittest.TestCase):
         self.queries.clear()
         self.run_curate(cache_path=cache, target_count=40, query_fn=gamma_end)
         self.assertEqual(["Alpha", "Beta"], sorted(map(cat, self.queries)))
-
     def test_corrupt_cache_rows_and_negative_offsets_are_dropped(self):
         cache = self.base / "cur.cache.json"
         row = {"name": "X", "summary": "SE", "category": "Core", "nexus_category": "Alpha", "rank": 0.0}
@@ -207,7 +190,6 @@ class CurateScale(FakeMO2, unittest.TestCase):
             rep = self.run_curate(cache_path=cache)
             self.assertEqual(({"Alpha": 5, "Beta": 2, "Gamma": 1}, []), (rep["by_category"], [q for q in self.queries if "offset:" in q and "categoryName" in q]))
             self.assertFalse({"abc", "-5", "7", "8"} & set(json.loads(cache.read_text(encoding="utf-8"))["mods"]))
-
     def test_poisoned_cached_pin_never_auto_downloads(self):
         cache, mid = self.base / "cur.cache.json", 555
         poison = {"repo": "evil/x", "tag": "9.9", "archive": "x.7z", "url": f"https://www.nexusmods.com/skyrimspecialedition/mods/{mid}", "sha256": SHA}
@@ -216,14 +198,12 @@ class CurateScale(FakeMO2, unittest.TestCase):
         rep = self.run_curate(cache_path=cache, target_count=1)
         self.assertEqual((mid, "nexus", None), (rep["entries"][0]["modid"], rep["entries"][0]["kind"], rep["entries"][0].get("auto_download")))
         self.assertNotIn("preferred_source", json.loads(cache.read_text(encoding="utf-8"))["mods"][str(mid)])
-
     def test_max_calls_bounds_and_short_budget(self):
         for bad in (0, -1, src.CURATE_CALL_MAX + 1):
             with self.assertRaisesRegex(ValueError, "max_calls"): self.run_curate(max_calls=bad)
         rep = self.run_curate(max_calls=3)  # below the files/contents reserve: one page per category, then an explicit status
         self.assertEqual((3, 3, "INSUFFICIENT_CALL_BUDGET"), (rep["api_calls"], rep["effective_max_calls"], rep["call_budget"]))
         self.assertEqual("OK", self.run_curate()["call_budget"])
-
     def test_pinned_mirror_is_auto_and_leaves_the_click_card(self):
         self.cfg(("Alpha", 1))
         q = lambda qs, _v=None: {"mods": {"nodes": [{"modId": 36869, "name": "Spell Perk Item Distributor", "summary": "SE", "version": "7.3.3"}]}}
@@ -270,10 +250,7 @@ class CompactEslAudit(FakeMO2, unittest.TestCase):
         self.active = list(plugins)
         (prof / "modlist.txt").write_text("".join(f"+{n[:-4]}\n" for n in plugins) + "+Assets\n+Garbage\n+Inactive\n", encoding="utf-8")
         self.tick()
-
-    def tick(self, extra=()):
-        (self.ctx.profile_dir / "plugins.txt").write_text("".join(f"*{n}\n" for n in [*self.active, *extra]), encoding="utf-8")
-
+    def tick(self, extra=()): (self.ctx.profile_dir / "plugins.txt").write_text("".join(f"*{n}\n" for n in [*self.active, *extra]), encoding="utf-8")
     def test_verdicts_counts_and_read_only(self):
         before = {p: p.stat().st_mtime_ns for p in self.base.rglob("*")}
         rep = modops_audit.audit_esl_compact_candidates(self.ctx)
@@ -291,7 +268,6 @@ class CompactEslAudit(FakeMO2, unittest.TestCase):
         with contextlib.redirect_stdout(buf := io.StringIO()):
             rc = modops.main(["compact-esl", "--json", "--mo2", str(self.mo2), "--profile", "Smoke", "--catalog", str(self.base / "catalog.json"), "--game-root", str(self.game)])
         self.assertEqual((0, 8), (rc, json.loads(buf.getvalue())["potential_slots_freed"]))
-
     def test_unreadable_plugins_fail_closed(self):
         import zlib, modops_vfs_engine as vfs
         real = vfs.iter_records
@@ -300,12 +276,10 @@ class CompactEslAudit(FakeMO2, unittest.TestCase):
             if f.name.endswith("Collide.esp"): raise struct.error("short")
             return real(f, size, pos, **kw)
         self.tick(["Garbage.esp"])
-        with mock.patch.object(vfs, "iter_records", walk):
-            rep = modops_audit.audit_esl_compact_candidates(self.ctx)
+        with mock.patch.object(vfs, "iter_records", walk): rep = modops_audit.audit_esl_compact_candidates(self.ctx)
         self.assertEqual(["Collide.esp", "Compact.esp", "Garbage.esp"], sorted(e["plugin"] for e in rep["errors"]))
         self.assertEqual(([], "DEPENDENCY_SCAN_INCOMPLETE"), (rep["compactable"], {r["plugin"]: r.get("ineligible_reason") for r in rep["ineligible_rows"]}["NoMaster.esp"]))
         self.assertIn("V171.esp", rep["direct"])  # flagging without renumbering needs no dependency proof
-
 LIVE_DESC = Path(r"E:\Modding\Skyrim\MO2")
 
 class DescIniDictionary(unittest.TestCase):
@@ -324,7 +298,6 @@ class DescIniDictionary(unittest.TestCase):
         out, changed = tr.translate_desc_ini(text, usable)
         self.assertEqual(len(rows), len(changed))
         self.assertEqual([], [r["text"] for r in tr.parse_desc_ini(out) if r.get("text") and tr.classify_source(r["text"]) == "EN"])
-
     @unittest.skipUnless(os.environ.get("MODOPS_LIVE_TESTS") == "1" and (LIVE_DESC / "profiles" / "ModOps-Main" / "modlist.txt").is_file(), "live ModOps-Main (MODOPS_LIVE_TESTS=1)")
     def test_live_desc_files_leave_no_english(self):  # read-only: the winning files translate in memory
         from modops_vfs_engine import ordered_mods
@@ -345,6 +318,4 @@ class M5bCarbonP3(unittest.TestCase):
         run = lambda cmd: mock.Mock(returncode=1, stdout=b"", stderr=b"")
         row = hw.audit_os_optimization(None, runner=run, reg_reader=read, cache_dirs=[])["checks"]["game_mode"]
         self.assertEqual(("UNKNOWN", None), (row["status"], row["current"]))
-
-if __name__ == "__main__":
-    unittest.main()
+if __name__ == "__main__": unittest.main()

@@ -2,7 +2,7 @@
 import concurrent.futures, time
 from pathlib import Path
 import modops_vision
-from modops_shared import sha256_bytes
+from modops_shared import _unverified, sha256_bytes
 from modops_worldqa import _must, _try_or
 UI_BUDGET_S, JUDGE_RESULT_TIMEOUT_S = 420.0, 360.0
 CLOSE_POLLS, CLOSE_READ_TIMEOUT_S, MAP_SHADER_TIMEOUT_S = 3, 2.0, 90
@@ -48,7 +48,6 @@ CAMERA_PRESENCE_PARTS = (("presence", "Look at the third-person view. Is the pla
       "transparent": "The character is invisible, transparent, stretched or exploded"}, "present"),)
 def _dict(value): return value if isinstance(value, dict) else {}
 def _is_num(value): return type(value) in (int, float)
-def _unverified(reason, **extra): return {"status": "UNVERIFIED", "reason": reason, **extra}
 def _pick(row, *keys): return {k: row.get(k) for k in keys}
 def _grid(frame):
     grid = _dict(_dict(frame).get("image")).get("grid")
