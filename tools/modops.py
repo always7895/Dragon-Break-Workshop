@@ -5082,7 +5082,8 @@ def _update_renewal(ctx, args, rc):  # swap in verified successors, reclaim what
     if not getattr(args, "renew", False): return rc
     import modops_size as size, modops_sources
     try: spec = modops_sources.discover_renewal_spec(ctx, discover=not getattr(args, "mirrors_only", False), write=bool(args.apply))
-    except ModopsError as exc:
+    except Exception as exc:
+        if type(exc).__name__ != "ModopsError": raise
         print(f"[renew] live discovery skipped ({exc}); using local slots")
         spec = modops_sources.discover_renewal_spec(ctx, discover=False, write=bool(args.apply))
     ups, clicks = {s: r for s, r in spec["plan"].items() if r["decision"] == "UPGRADE_REPLACE"}, spec["owner_click_needed"]
