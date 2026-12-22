@@ -196,7 +196,7 @@ class SingleLaunchSmoke(FakeMO2, unittest.TestCase):
         self.ctx._go_report = modops._go_verify_record(self.args)
         with mock.patch.object(modops, "launch", return_value=True):
             self.assertEqual(0, modops.run_one_game_stage(self.ctx, self.args, []))
-        self.assertEqual(("PLAY_COMPLETE", crash, "GAME_EXITED"), (self.ctx._go_report["result"], self.ctx._go_report["crash"], self.ctx._go_report["play_supervision"]["status"]))
+        self.assertEqual(("PLAY_CRASHED", crash, "GAME_EXITED"), (self.ctx._go_report["result"], self.ctx._go_report["crash"], self.ctx._go_report["play_supervision"]["status"]))
         self.setUp()
         self.assertEqual(2.0, stability.PlayFocusGuardian(99, recovery=mock.Mock(), pids=lambda: set())._poll)
         out_p = self._fake_play_with_pid_frames([set(), {99}, {99}, {99}, set()])

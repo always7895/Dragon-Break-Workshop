@@ -107,6 +107,12 @@ def dotnet_desktop_listed():
     if not (exe := shutil.which("dotnet")): return None
     out = subprocess.run([exe, "--list-runtimes"], capture_output=True, text=True, timeout=30, creationflags=NO_WINDOW)
     return None if out.returncode else any(l.startswith("Microsoft.WindowsDesktop.App ") for l in out.stdout.splitlines())
+def dotnet10_root(*portable):  # 10.x only: default rollForward never crosses a major
+    rx, exe = r"10\.\d+\.\d+", shutil.which("dotnet")
+    out = subprocess.run([exe, "--list-runtimes"], capture_output=True, text=True, timeout=30, creationflags=NO_WINDOW).stdout if exe else ""
+    system = [Path(p).parents[1] for p in re.findall(rf"(?m)^Microsoft\.NETCore\.App {rx} \[(.+)\]\s*$", out) if "(x86)" not in p]
+    local = (r for r in map(Path, portable) if (r / "dotnet.exe").is_file() and any(re.fullmatch(rx, p.name) for p in (r / "shared" / "Microsoft.NETCore.App").glob("10.*")))
+    return system[0] if system else next(local, None)
 class NativeHost:
     def __init__(self, bootstrap, *, vcredist_ok=None, dotnet_desktop_ok=None, interactive_hook=None):
         self.b, self.hook, self._pending_receipt = bootstrap, interactive_hook, None
@@ -146,9 +152,8 @@ def exclusion_state(lines, roots, last_receipt):
     if not head.startswith("MODE="): return "UNVERIFIED"
     if head != "MODE=Normal|True": return "NOT_APPLICABLE"
     if not any(l.startswith("N/A") for l in rest): return _ok(all(any(_under(r, e) for e in rest) for r in roots))
-    last = last_receipt if isinstance(last_receipt, dict) else {}
-    prev_roots = last.get("exclusion_roots")
-    same = (isinstance(prev_roots, list) and all(isinstance(x, str) for x in prev_roots) and sorted(map(_fold, roots)) == sorted(map(_fold, prev_roots)))
+    prev_roots = (last := last_receipt if isinstance(last_receipt, dict) else {}).get("exclusion_roots")
+    same = isinstance(prev_roots, list) and all(isinstance(x, str) for x in prev_roots) and sorted(map(_fold, roots)) == sorted(map(_fold, prev_roots))
     acts = last.get("actions") if isinstance(last.get("actions"), dict) else {}
     def_step = acts.get("defender_exclusions") if isinstance(acts.get("defender_exclusions"), dict) else {}
     step = same and def_step.get("status")
@@ -265,8 +270,7 @@ def _carry_prior(rec, prev, *, carry_defender=True, carry_rollback=True):
     prev_rb = prev.get("rollback_file")
     if carry_rollback and not out.get("rollback_file") and isinstance(prev_rb, str) and bool(prev_rb): out["rollback_file"] = prev_rb
     if carry_defender:
-        prev_roots = prev.get("exclusion_roots")
-        prev_acts = prev.get("actions")
+        prev_roots, prev_acts = prev.get("exclusion_roots"), prev.get("actions")
         prev_def = prev_acts.get("defender_exclusions") if isinstance(prev_acts, dict) else None
         valid_prev = isinstance(prev_roots, list) and bool(prev_roots) and all(isinstance(x, str) for x in prev_roots)
         if "exclusion_roots" not in out and valid_prev: out["exclusion_roots"] = list(prev_roots)
@@ -287,8 +291,7 @@ def run(bootstrap, *, host=None, launcher=None):
         return _finish(bootstrap, _carry_prior(early, prev))
     pins = getattr(bootstrap, "installers", None) or {}
     unpinned = [c for c in plan if c in INSTALLERS and c not in pins]
-    runnable = [c for c in plan if c not in unpinned]
-    skipped = {c: {"status": "OWNER_PIN_REQUIRED"} for c in unpinned}
+    runnable, skipped = [c for c in plan if c not in unpinned], {c: {"status": "OWNER_PIN_REQUIRED"} for c in unpinned}
     if not runnable: return _finish(bootstrap, _carry_prior({**rec, "status": "OWNER_PIN_REQUIRED", "exit_code": 21, "actions": skipped}, prev))
     try: task = build_task(bootstrap, runnable, host)
     except (ElevationError, OSError, KeyError) as e: return _finish(bootstrap, _carry_prior({**rec, "status": "FAILED", "exit_code": getattr(e, "code", 20), "detail": str(e)}, prev))
@@ -296,8 +299,7 @@ def run(bootstrap, *, host=None, launcher=None):
     run_dir.mkdir(parents=True, exist_ok=True)
     for name, body in (("task.json", data), ("result.json", b""), ("rollback.json", b"")): (run_dir / name).write_bytes(body)
     Path(task["dump_folder"]).mkdir(parents=True, exist_ok=True)
-    code = (launcher or launch_elevated)(PS1, run_dir / "task.json", sha := hashlib.sha256(data).hexdigest())
-    res = _read_json(run_dir / "result.json") or {}
+    code, res = (launcher or launch_elevated)(PS1, run_dir / "task.json", sha := hashlib.sha256(data).hexdigest()), _read_json(run_dir / "result.json") or {}
     res = res if (res.get("schema"), res.get("run_id")) == (RESULT_SCHEMA, task["run_id"]) else {}
     steps, reasons = res.get("steps") or {}, list(res.get("reboot_reasons") or [])
     actions = {**skipped, **{c: dict(steps.get(c) or {"status": "NOT_RUN"}) for c in runnable}}
@@ -313,22 +315,20 @@ def run(bootstrap, *, host=None, launcher=None):
     if status == "PROVISIONED":
         failed = unpinned or any(str(s.get("status")).startswith("FAILED") for s in actions.values())
         status = "PARTIAL" if failed else "PROVISIONED_RESTART_RECOMMENDED" if reasons else status
-    rb_path = run_dir / "rollback.json"
-    prev_rb = prev.get("rollback_file") if isinstance(prev, dict) else None
-    has_prev_rb = isinstance(prev_rb, str) and bool(prev_rb)
+    rb_path, prev_rb = run_dir / "rollback.json", prev.get("rollback_file") if isinstance(prev, dict) else None
     no_rb_mutation = set(runnable) <= set(INSTALLERS) or code in (21, 23, 24)
-    keep_prev_rb = has_prev_rb and (no_rb_mutation or (code not in (0, 10) and (not rb_path.is_file() or rb_path.stat().st_size == 0)))
-    rb = prev_rb if keep_prev_rb else str(rb_path)
+    keep_prev_rb = isinstance(prev_rb, str) and bool(prev_rb) and (no_rb_mutation or (code not in (0, 10) and (not rb_path.is_file() or rb_path.stat().st_size == 0)))
     for name in ("task.json", "result.json"): (run_dir / name).unlink(missing_ok=True)
     rec.update(run_id=task["run_id"], uac_prompts=1, status=status, exit_code=code, actions=actions, reboot_reasons=reasons, exclusion_roots=task["exclusion_roots"], state=post)
-    final = _carry_prior({**rec, "task_sha256": sha, "rollback_file": rb, "ps1_sha256": _sha256(PS1) if PS1.is_file() else None}, prev, carry_defender=("defender_exclusions" not in runnable), carry_rollback=False)
+    final = _carry_prior({**rec, "task_sha256": sha, "rollback_file": prev_rb if keep_prev_rb else str(rb_path), "ps1_sha256": _sha256(PS1) if PS1.is_file() else None}, prev, carry_defender=("defender_exclusions" not in runnable), carry_rollback=False)
     return _finish(bootstrap, final)
 def main(argv=None):
     a = sys.argv[1:] if argv is None else list(argv)
     if not a or a[0] not in ("--check-only", "--apply", "--rollback"): return print("usage: --check-only|--apply|--rollback [project]") or 2
     proj = Path(a[1]) if len(a) > 1 else Path(__file__).resolve().parents[1]
     s = json.loads((proj / "config" / "local-settings.json").read_text(encoding="utf-8"))
-    b = SimpleNamespace(project_root=str(proj), game_root=s.get("game_root"), mo2_root=s.get("mo2_root"), cache_root=s.get("download_cache_dir"), backup_dir=s.get("backup_dir"), installers={})
+    b = SimpleNamespace(project_root=str(proj), game_root=s.get("game_root"), mo2_root=s.get("mo2_root"), cache_root=s.get("download_cache_dir"), backup_dir=s.get("backup_dir"), installers={},
+                        dotnet_desktop_ok=lambda: bool(dotnet10_root(Path(s["mo2_root"], "tools", "dotnet"), Path(__file__).with_name("dotnet"))))
     if a[0] == "--rollback":
         rb = Path((_read_json(proj / ".bootstrap" / "elevation-receipt.json") or {}).get("rollback_file") or "")
         return launch_elevated(PS1, rb.with_name("task.json"), _sha256(rb), rollback=True) if rb.is_file() else 20

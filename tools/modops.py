@@ -15,11 +15,11 @@ from modops_shared import (
 )
 from modops_synthesis import run_synthesis
 from modops_synthesis_install import _INSTALL_DIR as SYNTHESIS_DIR, ensure_synthesis_bundle
-import modops_toolpins as toolpins
+import modops_tool_engine as tool_engine, modops_toolpins as toolpins
 import modops_conflicts, modops_conflicts as conflicts, modops_lean
 from modops_conflicts import hoisted_plugins, is_master_plugin, ordered_mods, plugin_paths, priority_order, profile_mods, read_plugin_list, read_tes4
 from modops_sort import entry_category
-from modops_build_pipeline import execute_pack_bsa
+from modops_build_pipeline import STAGES as BUILD_STAGES, execute_pack_bsa
 from modops_compact import prefer_pluginless_variant, restore_compact_cli
 from modops_compat import _plugin_header
 from modops_deleted_records import OFFICIAL_CLEAN_MASTERS, qac_allowlist
@@ -45,7 +45,7 @@ RUNTIME = "1.7.104"
 NEXUS_GAME = 1704
 NEXUS_API = "https://api.nexusmods.com/v2/graphql"
 GITHUB_API = "https://api.github.com"
-DOWNLOAD_HOSTS = ("github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com", "raw.githubusercontent.com", "codeload.github.com", "gitlab.com", "codeberg.org", "sourceforge.net", "downloads.sourceforge.net", "www.moddb.com", "media.moddb.com", "huggingface.co", "cdn-lfs.hf.co", "edge.forgecdn.net", "drive.usercontent.google.com")
+DOWNLOAD_HOSTS = ("github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com", "raw.githubusercontent.com", "codeload.github.com", "gitlab.com", "codeberg.org", "sourceforge.net", "downloads.sourceforge.net", "www.moddb.com", "media.moddb.com", "huggingface.co", "cdn-lfs.hf.co", "edge.forgecdn.net", "drive.usercontent.google.com", "builds.dotnet.microsoft.com")
 SEVEN_ZIP = {"version": "26.06", "url": "https://github.com/ip7z/7zip/releases/download/26.06/7z2606-extra.7z", "sha256": "396c180f12d2247c24b0b1fcd482c6fc2a2700f61211ffede1061dd971f5e104",}
 PANDORA_REPO = "Monitor221hz/Pandora-Behaviour-Engine-Plus"
 PANDORA_TAG = "v5.0.0-beta"
@@ -364,6 +364,11 @@ def _toolpin_call(fn, *args, **kwargs):
 def pinned_tool(name, path, origin=None): return _toolpin_call(toolpins.require, name, path, origin=origin)
 def pinned_override(name): return _toolpin_call(toolpins.env_override, name)
 def require_tool_dotnet(name, exe): return _toolpin_call(toolpins.check_dotnet, name, exe)
+def with_dotnet(ctx, fn, *args):  # .NET missing: add the pinned portable runtime; MO2 children inherit DOTNET_ROOT
+    try: return fn(*args)
+    except ModopsError as exc: _req("which is not installed" in str(exc), str(exc))
+    with contextlib.suppress(RuntimeError, OSError): __import__("modops_bootstrap").ensure_dotnet(ctx)
+    return fn(*args)
 def require_pinned_rules(ctx: Context):
     pinned = ROOT / "config" / "modops-rules.json"
     if ctx.rules_file.resolve() == pinned.resolve(): return
@@ -1768,6 +1773,7 @@ def write_profile(ctx: Context, entries, *, keep_plugin_order=False):
     import modops_autogen as _autogen, modops_faceforward as _ff, modops_lod, modops_lstring as _lstring, modops_repair
     from modops_fonts import FONT_MOD, owned_fonts
     from modops_sort import category_counts, cht_new_unsafe_winners, cht_safe_priority, entry_category, pgpatcher_priority, repair_lowest_priority, vfs_ui_map_guard
+    entries = [*entries, *({"name": n, "kind": "generated"} for n in _registry_outputs(ctx) if n.casefold() not in {e["name"].casefold() for e in entries})]
     ctx.profile_dir.mkdir(parents=True, exist_ok=True)
     if not (ctx.profile_dir / "settings.ini").exists(): write_text(ctx.profile_dir / "settings.ini", "[General]\nLocalSettings=true\nLocalSaves=true\n")
     available = [n for n in sort_mods(entries, ctx.mo2) if (ctx.mo2 / "mods" / n).is_dir()]
@@ -2620,8 +2626,40 @@ def _generator_inputs(ctx, ordered_mods, idents, dirs, own, include_bsa=False):
     for line in ordered_mods:
         if not line.startswith("+") or line.endswith("_separator") or (name := line[1:]).casefold() in _POST_GENERATE_MODS or name.casefold() == own: continue
         with contextlib.suppress(OSError), os.scandir(ctx.mo2 / "mods" / name) as it:
-            if any((d.name.casefold() in dirs and d.is_dir()) or (include_bsa and d.name.casefold().endswith(".bsa") and d.is_file()) for d in it): rows.append((name, idents.get(name.casefold(), "")))
+            if any(dirs is None or (d.name.casefold() in dirs and d.is_dir()) or (include_bsa and d.name.casefold().endswith(".bsa") and d.is_file()) for d in it): rows.append((name, idents.get(name.casefold(), "")))
     return rows
+def _registry_runs(): return sorted(((t, e, f"modops.registry-tool.{t}.v1") for t, e in tool_engine.load_tool_registry().items() if e["enabled"] and "run" in e), key=lambda row: [*BUILD_STAGES, row[0]].index(row[0]))
+def _registry_outputs(ctx): return [n for _, e, schema in _registry_runs() if _owned_receipt(ctx.mo2 / "mods" / (n := e["run"]["output_mod"]), ".modops-generate.json", schema, n)]
+def ensure_registry_tool(ctx, tid, entry):
+    src, out, pid = entry["source"], ctx.tools / "registry" / tid, tid if tid in toolpins.TOOL_PINS else entry.get("manifest", tid)
+    find = lambda: next((p for p in sorted(out.rglob(entry["exe"])) if toolpins.matches(pid, p)), None)
+    if (exe := pinned_override(pid) or find()) is None:
+        _req("sha256" in src, f"{entry['label']}: no pinned automatic download (Nexus stays an owner click); put the pinned {entry['exe']} under {out}")
+        url, dest = src.get("url") or f"https://github.com/{src['repo']}/releases/download/{src['tag']}/{src['asset']}", out / src["sha256"][:12]
+        extract(download_verified(url, ctx.tools / "downloads" / f"{dest.name}-{Path(urllib.parse.urlsplit(url).path).name}", src["sha256"]), dest, ctx.seven_zip)
+        exe = pinned_tool(pid, find() or dest / entry["exe"])
+    return with_dotnet(ctx, require_tool_dotnet, pid, exe) and exe
+def run_registry_tools(ctx, entries, idents, touched=False):
+    for tid, entry, schema in (_registry_runs() if not ctx.dry and ctx.profile_dir.is_dir() else ()):
+        label, output, cache = entry["label"], ctx.mo2 / "mods" / (name := simple_name((run := entry["run"])["output_mod"])), {}
+        _, receipt, exe = recover_interrupted_output(output), _owned_receipt(output, ".modops-generate.json", schema, name, strict=True), ensure_registry_tool(ctx, tid, entry)
+        argv = tool_engine.render_tool_argv(entry, output=(fresh := output.with_name(name + ".modops-new")), data=ctx.game / "Data", profile=ctx.profile_dir)
+        rows = [(n, i, _json_dict(output.with_name(n) / ".modops-generate.json").get("output_sha256")) for n, i in _generator_inputs(ctx, read_modlist_lines(ctx.profile_dir), idents, {d.split("/")[0].casefold() for d in entry.get("dag", {}).get("input_dirs", ())} or None, name.casefold(), True)]
+        state = {"schema": schema, "mod": name, "fingerprint": sha256_json([rows, sha256(exe), argv, run, schema])}
+        current = receipt.get("fingerprint") == state["fingerprint"] and receipt.get("output_sha256") == folder_digest(output)
+        if record_tool(ctx, label, "CURRENT" if current else "RAN", "inputs and outputs " + ("unchanged" if current else "changed"), ret=current): continue
+        try:
+            with aside_owner(output):
+                if had := output.is_dir(): output.rename(output.with_name(name + ".modops-prev"))
+                for folder in (fresh, *[output] * had): folder.mkdir()  # the enabled mod stays listed, but empty
+                run_mo2_generator(ctx, exe, argv, label, timeout=run.get("timeout", 1200))
+                _req(any([safe_target(fresh, p.relative_to(fresh).as_posix(), case_cache=cache).is_file() for p in fresh.rglob("*")]) and all((fresh / r).is_file() for r in run.get("require", ())), f"{label} finished without its output files")
+                write_json(fresh / ".modops-generate.json", {**state, "output_sha256": folder_digest(fresh)})
+                if had: _rmtree(output)
+                fresh.rename(output)
+        finally: recover_interrupted_output(output)  # after a failure: restores the previous output
+        touched = (write_profile(ctx, entries), True)[1]  # a later tool needs this output
+    return touched
 def generate(ctx: Context, entries):
     idents, ordered_mods = {e["name"].casefold(): installed_meta(ctx, e).get("sha256") or e.get("version") or "" for e in entries}, read_modlist_lines(ctx.profile_dir)
     input_fingerprint = lambda tool, dirs, own, bsa=False: sha256_json({"mods": _generator_inputs(ctx, ordered_mods, idents, dirs, own, bsa), "tool": tool})
@@ -2652,7 +2690,7 @@ def generate(ctx: Context, entries):
                 spec_errors, unchecked = modops_pandora.check_spec(plan, patch_spec)
                 _req(not spec_errors, "PANDORA_SPEC_INVALID " + "; ".join(spec_errors))
                 if unchecked: print("[generate] Pandora patches without a verify rule: " + ", ".join(unchecked))
-                exe, snap = ctx.pandora or ensure_pandora(ctx), in_place_guard(modops_pandora.snapshot_meshes, mods_dir, enabled_names)
+                exe, snap = ctx.pandora or with_dotnet(ctx, ensure_pandora, ctx), in_place_guard(modops_pandora.snapshot_meshes, mods_dir, enabled_names)
                 state.unlink(missing_ok=True)
                 gen_error = None
                 try: run_mo2_generator(ctx, exe, ["--auto_run", "--auto_close", "-o", str(output)], "Pandora")
@@ -2729,6 +2767,7 @@ def generate(ctx: Context, entries):
             touched = True
     if missing_prebuilt := [e["name"] for e in entries if e.get("kind") == "generated" and not any(x in e["name"].casefold() for x in ("pandora", "pgpatcher", "leveled list merge", "conflict patch", "classic mcm")) and not (ctx.mo2 / "mods" / e["name"]).is_dir()]:
         print("[generate] prebuilt external outputs not present: " + ", ".join(missing_prebuilt))
+    if run_registry_tools(ctx, entries, idents): touched = True
     if run_autogen(ctx, entries, ordered_mods, himbo_report=himbo_report): touched = True
     advise_owner_run(ctx, entries, ordered_mods)
     if touched: write_profile(ctx, entries)
@@ -2738,6 +2777,8 @@ def localize(ctx: Context, entries):
     try:
         if ensure_fonts(ctx, snapshot, write_json): write_profile(ctx, entries)
     except (OSError, ValueError) as exc: raise ModopsError(f"CHT font provisioning failed: {exc}") from exc
+    for source in (p for p in (ctx.mo2 / "mods").glob("*/SKSE/Plugins/TheosRenderPipeline/Lang/zh-CN.ini") if not p.with_name("zh-TW.ini").exists()):
+        with contextlib.suppress(OSError, ValueError): write_text(source.with_name("zh-TW.ini"), "\ufeff" + __import__("modops_s2twp").convert(source.read_text(encoding="utf-8-sig")))
     chosen = [e for e in entries if e.get("kind") == "translation"]
     print(f"[localize] {len(missing)} owner-supplied zh-TW overlays absent (not fabricated)" if (missing := [e["name"] for e in chosen if not (ctx.mo2 / "mods" / e["name"]).is_dir()]) else f"[localize] {len(chosen)} zh-TW overlays included in MO2 profile")
     for e in chosen:
@@ -2823,14 +2864,13 @@ def launch(ctx: Context, timeout=180, keep_open=False, *, play_session=False, ke
         info["booted"] = True
         print("[launch] BOOTED")
         if play_session:
-            sup, sup["status"], consecutive_errors = info["play_supervision"], "ACTIVE", 0
+            sup, sup["status"], consecutive_errors, hung_at = info["play_supervision"], "ACTIVE", 0, None
             _start_new_game_driver(ctx, pid)
             while True:
                 try:
                     require_desktop_lease("play_observe")
                     if guardian.lease_lost is True: raise DesktopLeaseError("PLAY focus guardian lost its desktop lease")
-                    current = skyrim_pids()
-                    if extra := (current - {pid}):
+                    if extra := ((current := skyrim_pids()) - {pid}):
                         info["extra_game_pids"] = sorted((seen := set(info["extra_game_pids"])) | extra)
                         if extra - seen: print(f"[play] additional Skyrim PID(s) observed; leaving games untouched: {sorted(extra - seen)!r}")
                     consecutive_errors = sup["consecutive_errors"] = 0
@@ -2841,6 +2881,10 @@ def launch(ctx: Context, timeout=180, keep_open=False, *, play_session=False, ke
                     require_desktop_lease("play_ime")
                     if guardian.lease_lost is True: raise DesktopLeaseError("PLAY focus guardian lost its desktop lease")
                     info["ime"] = ime_guard.ensure(hwnd=_skyrim_hwnd(pid))
+                    if not modops_worldqa.owned_skyrim_window_hung(pid).get("hung"): hung_at = None
+                    elif (hung_s := time.monotonic() - (hung_at := hung_at or time.monotonic())) >= 60:  # report only
+                        if (key := str(round(hung_at - launched_mono, 1))) not in (hangs := sup.setdefault("window_hangs", {})): print(f"[play] WARNING: Skyrim window not responding for {hung_s:.0f} s; game left running")
+                        hangs[key] = round(hung_s, 1)
                 except DesktopLeaseError as exc:
                     record_play_lease_loss(exc)
                     return False
@@ -2917,13 +2961,13 @@ def detect_updates(ctx: Context, entries, *, nexus_lookup=None, github_lookup=No
                 elif version_newer((latest := github_lookup(e["repo"])), versions[e["name"]]): found.append({"name": e["name"], "source": "github", "installed": versions[e["name"]], "available": latest, "tag": latest, "entry": e})
             except (ModopsError, KeyError, TypeError, ValueError) as exc: print(f"[update] {e['name']}: metadata unavailable ({type(exc).__name__})")
         if found: rows.append(found[-1] if len(found) == 2 and version_newer(found[1]["available"], found[0]["available"]) else found[0])
-    pin, lock = lambda k: toolpins.TOOL_PINS[k]["version"], read_json(ROOT / "config" / "bootstrap-lock.json")["artifacts"]
-    for label, repo, installed in [("7-Zip", "ip7z/7zip", SEVEN_ZIP["version"]), ("Pandora", PANDORA_REPO, PANDORA_TAG), ("MO2", "ModOrganizer2/modorganizer", lock["mo2"]["version"]),
-                                   ("SKSE", "ianpatt/skse64", lock.get("skse", {}).get("version") or ".".join(map(str, SKSE_VERSION))),
-                                   ("LOOT", "loot/loot", pin("loot")), ("xEdit", "TES5Edit/TES5Edit", pin("xedit")), ("PGPatcher", "hakasapl/PGPatcher", pin("pgpatcher")),
-                                   ("FasterNGIO", "panthuncia/FasterNGIO", pin("fasterngio")), ("BodySlide", "ousnius/BodySlide-and-Outfit-Studio", pin("bodyslide")), ("Synthesis", "Mutagen-Modding/Synthesis", SYNTHESIS_DIR.rpartition("-")[2])]:
-        try: rows.append((row := {"name": label, "source": "tool", "repo": repo, "installed": installed, "available": "unknown"}) | {"available": (latest := github_lookup(repo)), "update": version_newer(latest, installed)})
-        except (ModopsError, KeyError, TypeError, ValueError): rows.append(row)
+    for t in tool_engine.tool_registry_status(ctx):
+        kind, ref, installed = t["source"], t["ref"], {"sevenzip": SEVEN_ZIP["version"], "synthesis": SYNTHESIS_DIR.rpartition("-")[2]}.get(t["id"]) or t["version"] or next((versions[e["name"]] for e in entries if e.get("repo") == t["ref"]), "unknown")
+        rows.append(row := {"name": t["label"], "source": "tool", "repo": ref if kind == "github" else f"{kind}/{ref or t['id']}", "installed": installed, "available": "unknown"})
+        try:
+            latest = github_lookup(ref) if kind == "github" else max((str(f.get("version")) for f in nexus_lookup(ref) if str(f.get("category")).casefold() in ("main", "1")), key=version_key) if kind == "nexus" else "unknown"
+            row.update(available=latest, update=" " not in installed and version_newer(latest, installed))  # "xEdit 4.1.5f" never compares
+        except (ModopsError, KeyError, TypeError, ValueError): pass
     return rows
 def initialize_go_profile_marker(ctx: Context):
     if ctx.dry: return
@@ -3438,7 +3482,7 @@ def generate_cht_fill(ctx):
             if any(map(_is_link, (*(ents := list(root.rglob("*"))), *rep_root.rglob("*")))): return False
             keep = [(k, p) for p in ents if p.is_file() and (k := norm(p.relative_to(root).as_posix())) != CHT_FILL_RECEIPT]
             actual, exp_n, ps = dict(zip((k for k, _ in keep), _sha256_many(p for _, p in keep))), {norm(k): v for k, v in expected.items()}, {norm(p) for p in plgs}
-            res_ok = lambda k: next((k.casefold().endswith(e) for p, e in (("strings/", (".strings", ".dlstrings", ".ilstrings")), ("interface/imguiicons/fonts/", (".ttf", ".md", ".txt")), ("interface/tweenoptions/", (".json",)), ("interface/", (".txt", ".ini")), ("mcm/config/", (".json",)), ("skse/plugins/", (".json", ".ini")), ("scripts/", (".pex",))) if k.casefold().startswith(p)), False)
+            res_ok = lambda k: next((k.casefold().endswith(e) for p, e in (("strings/", (".strings", ".dlstrings", ".ilstrings")), ("interface/imguiicons/fonts/", (".ttf", ".md", ".txt")), ("interface/tweenoptions/", (".json",)), ("interface/", (".txt", ".ini")), ("mcm/config/", (".json",)), ("skse/plugins/", (".json", ".ini")), ("scripts/", (".pex",))) if k.casefold().startswith(p)), "/" not in k and k.casefold().endswith("_desc.ini"))
             if not (len(exp_n) == len(expected) and actual == exp_n and len(ps) == len(plgs) and all(Path(p).name == p and p.casefold() in valid_names and ((p.casefold() == tr.FILL_NAME.casefold()) if len(plgs) == 1 else (p.casefold() != tr.FILL_NAME.casefold())) for p in plgs) and ps == {k for k in actual if "/" not in k and k.casefold().endswith((".esp", ".esm", ".esl"))} and all(k in ps or (ps and k == norm(tr.SOURCE_RECEIPT_NAME)) or res_ok(k) for k in actual) and all((rep_root / p).is_file() and sha256(rep_root / p) == d for p, d in rep_exp.items())): return False
             try:
                 sf = load_json(rep_root / "cht-fill-summary.json")["fill"]
@@ -4218,13 +4262,13 @@ def rollback_fresh_autogen(ctx, report, world):
     report["autogen_rollback"] = (rows := modops_autogen.rollback_fresh_outputs(ctx, (f"VERIFY_{world.get('status')}:{world.get('reason') or ''}" + (f"; save-check {save.get('reason')}" if save.get("status") == "FAIL" else "")), keep=keep))
     for row in rows: print(f"[autogen] rolled back {row['mod']} ({row['kind']}): {row['reason']}; quarantined until its inputs change")
     return rows
-def verify_crash_diagnosis(ctx, report, since=None):
+def verify_crash_diagnosis(ctx, report, since=None, quarantine=True):
     import modops_audit, modops_autodebug, modops_loggates as lg, modops_stability as st
     try: dx = lg.diagnose_crash_log((st.latest_crash(ctx) or {}).get("log"), since=since if since is not None else modops_audit._last_clean_run(ctx))
     except Exception as exc: dx = {"status": "ERROR", "reason": type(exc).__name__}  # never masks the crash failure itself
     report["crash_diagnosis"] = dx
     print(f"[crash-diagnosis]{' [stale]' if dx.get('stale') else ''} {dx.get('status')}: {dx.get('faulting') or dx.get('reason')} {dx.get('module') or ''}{'; ' + cause if (cause := '; '.join(f'{k} {', '.join(dx[k][:3])}' for k in ('plugins', 'assets', 'formids') if dx.get(k))) else ''}; hints {[h['code'] for h in dx.get('hints') or ()]}")
-    with contextlib.suppress(Exception): modops_autodebug.auto_quarantine_crash_dll(ctx, dx, read_catalogue(ctx))  # a second fresh crash in one add-on DLL
+    with contextlib.suppress(Exception): quarantine and modops_autodebug.auto_quarantine_crash_dll(ctx, dx, read_catalogue(ctx))  # a second fresh crash in one add-on DLL
     return dx
 def run_one_game_stage(ctx, args, entries):
     report, budget = ctx._go_report, ctx._go_launch_budget
@@ -4239,8 +4283,8 @@ def run_one_game_stage(ctx, args, entries):
             report.update(play_supervision=info.get("play_supervision"), extra_game_pids=info.get("extra_game_pids", []), crash=info.get("crash"))
             if info.get("crash"):
                 import modops_autodebug
-                mapped = modops_worldqa.crash_mod_report(ctx, info["crash"])
-                try: triage = modops_autodebug.collect(ctx, info.get("launched_at") or time.time(), crash_mapping=mapped)
+                verify_crash_diagnosis(ctx, report, since=info.get("launched_at"), quarantine=False)
+                try: triage = modops_autodebug.collect(ctx, info.get("launched_at") or time.time(), crash_mapping=modops_worldqa.crash_mod_report(ctx, info["crash"]))
                 except (OSError, ValueError, TypeError, subprocess.SubprocessError) as exc: triage = {"probable_mod": "unknown", "error": f"{type(exc).__name__}: {exc}"}
                 report["play_crash_repair"] = modops_autodebug.play_crash_advice(ctx, triage.get("probable_mod") or "unknown", snapshot=getattr(ctx, "_go_rollback_snapshot", None), triage=triage)
             if info.get("crash_check_error"): report["crash_check_error"] = info["crash_check_error"]
@@ -4250,7 +4294,7 @@ def run_one_game_stage(ctx, args, entries):
         if not (success and booted and (play or info.get("game_closed")) and budget.launch_attempts == 1 and len(budget.game_pids) == 1 and not budget.wer_clones):
             report["result"] = "BOOT_UNVERIFIED"
             return 1
-        report["result"], report["prune"]["reason"] = ("PLAY_COMPLETE", "PLAY_MODE") if play else ("BOOT_ONLY_PASS", "BOOT_ONLY_MODE")
+        report["result"], report["prune"]["reason"] = ("PLAY_CRASHED" if info.get("crash") else "PLAY_COMPLETE", "PLAY_MODE") if play else ("BOOT_ONLY_PASS", "BOOT_ONLY_MODE")
         return 0
     report["advisor_enabled"] = (review := modops_worldqa.advisor_wanted(ctx, args))
     print(f"[verify] one game: kDataLoaded -> COC Riverwood -> walk {modops_worldqa.WALK_SECONDS} s -> stability {modops_worldqa.IDLE_SECONDS} s, full UI+camera QA, then Whiterun and dungeon visits")
@@ -4423,7 +4467,7 @@ def run_go(args):
     entries = full_entries
     if (skylink_found := modops_worldqa.skylink_profile_warning(ctx)): print(f"[warning] SkyLink plugin active outside the QA launch ({', '.join(skylink_found)}): disable it; it is QA-only.")
     ctx.seven_zip = ensure_7zip(ctx)
-    if needs_pandora(entries): ctx.pandora = ensure_pandora(ctx)
+    if needs_pandora(entries): ctx.pandora = with_dotnet(ctx, ensure_pandora, ctx)
     print(f"[plan] {len(entries)} selected catalogue entries")
     print(f"[plan] size {ctx._size_selected}: {len(entries)} selected catalogue entries ({ctx._size_higher_count} entries belong to larger sizes)")
     from modops_size import size_label
@@ -4841,7 +4885,7 @@ def _prune_plan(ctx, entries, archives):
         all_cat = list(entries) + future + _kept_disabled_entries(ctx)
     else: all_cat = list(entries) + _kept_disabled_entries(ctx)
     keep.update(e["name"].casefold() for e in all_cat)
-    for extra in (extra for extra in (_configured_grass_output(ctx), _configured_synthesis_output(ctx), SP_NAMES_MOD if getattr(ctx, "lang", "zh") != "en" and any((ctx.mo2 / "mods" / SP_NAMES_MOD).rglob("*.ini")) else None) if extra): keep.add(extra.casefold())
+    for extra in (extra for extra in (*_registry_outputs(ctx), _configured_grass_output(ctx), _configured_synthesis_output(ctx), SP_NAMES_MOD if getattr(ctx, "lang", "zh") != "en" and any((ctx.mo2 / "mods" / SP_NAMES_MOD).rglob("*.ini")) else None) if extra): keep.add(extra.casefold())
     mods = ctx.mo2 / "mods"
     mod_victims = [f for f in (sorted(mods.iterdir()) if mods.is_dir() else ()) if f.is_dir() and f.name.casefold() not in keep and not f.name.startswith(modops_worldqa.QA_MOD_PREFIX) and not (f.name.endswith("_separator") and (f / ".modops-separator").is_file())]
     states = ctx.mo2 / "modops" / "states"
@@ -5053,13 +5097,15 @@ def run_update(args):
         if (pref := modops_sources.resolve_preferred_source(ch["entry"], prefer_fresh=True)).get("sha256") and version_newer(pref.get("tag"), ch["installed"]) and not version_newer(ch["available"], pref.get("tag")):
             print(f"[update] {ch['name']}: verified non-Nexus mirror {pref.get('repo') or pref.get('platform') or pref['url']} {pref['tag']} preferred over Nexus {ch['available']}")
             ch.update(source=pref["kind"], available=pref["tag"], tag=pref["tag"], mirror=pref)
+    governed = {v for t, e in tool_engine.load_tool_registry().items() if {t, e.get("manifest")} & set(toolpins.TOOL_PINS) for v in (e["source"].get("repo"), e["source"].get("modid")) if v}
+    changes = [c for c in changes if not {c["entry"].get("repo"), c["entry"].get("modid")} & governed or print(f"[update] tool notice: {c['name']} {c['installed']} -> {c['available']} not applied; review and bump its executable pin first")]
     if not args.apply: return _log_ret(f"{len(changes)} mod updates; use --apply to install verified updates", 0)
     if not changes: return _log_ret("Nothing to apply", 0)
     require_owned_profile(ctx)
     ctx.validate_live()
     _req((observed := file_version(ctx.game / "SkyrimSE.exe")) == RUNTIME or observed.startswith(RUNTIME + "."), f"game runtime {observed} is not {RUNTIME}")
     ctx.seven_zip = ensure_7zip(ctx)
-    if needs_pandora(entries): ctx.pandora = ensure_pandora(ctx)
+    if needs_pandora(entries): ctx.pandora = with_dotnet(ctx, ensure_pandora, ctx)
     updated = []
     for ch in changes:
         e = dict(ch["entry"], version=ch["available"])

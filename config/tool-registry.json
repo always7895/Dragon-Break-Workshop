@@ -1,0 +1,196 @@
+{
+  "schema": "modops.tool-registry.v1",
+  "tools": {
+    "mo2": {
+      "label": "Mod Organizer 2",
+      "enabled": true,
+      "exe": "ModOrganizer.exe",
+      "lock": "mo2",
+      "source": {
+        "kind": "github",
+        "repo": "ModOrganizer2/modorganizer"
+      }
+    },
+    "skse": {
+      "label": "SKSE64",
+      "enabled": true,
+      "exe": "skse64_loader.exe",
+      "lock": "skse",
+      "source": {
+        "kind": "nexus",
+        "modid": 30379
+      }
+    },
+    "pandora": {
+      "label": "Pandora Behaviour Engine+",
+      "enabled": true,
+      "exe": "Pandora Behaviour Engine+.exe",
+      "manifest": "pandora",
+      "source": {
+        "kind": "github",
+        "repo": "Monitor221hz/Pandora-Behaviour-Engine-Plus",
+        "modid": 133232
+      },
+      "supersedes": [
+        3038,
+        60033
+      ]
+    },
+    "pgpatcher": {
+      "label": "PGPatcher",
+      "enabled": true,
+      "exe": "PGPatcher.exe",
+      "manifest": "pgpatcher",
+      "source": {
+        "kind": "github",
+        "repo": "hakasapl/PGPatcher",
+        "modid": 120946,
+        "tag": "2.6.0",
+        "asset": "PGPatcher-2.6.0.zip",
+        "sha256": "8a9d964db4b2358adb4506e51367d71c9ab760aede6a37f64aab20cdbaea8ed3"
+      }
+    },
+    "loot": {
+      "label": "LOOT",
+      "enabled": true,
+      "exe": "LOOT.exe",
+      "manifest": "loot",
+      "source": {
+        "kind": "github",
+        "repo": "loot/loot"
+      }
+    },
+    "xedit": {
+      "label": "xEdit (SSEEdit64)",
+      "enabled": true,
+      "exe": "SSEEdit64.exe",
+      "manifest": "xedit_check",
+      "source": {
+        "kind": "github",
+        "repo": "TES5Edit/TES5Edit"
+      }
+    },
+    "bodyslide": {
+      "label": "BodySlide",
+      "enabled": true,
+      "exe": "BodySlide.exe",
+      "manifest": "bodyslide",
+      "source": {
+        "kind": "github",
+        "repo": "ousnius/BodySlide-and-Outfit-Studio",
+        "modid": 201
+      }
+    },
+    "dyndolod": {
+      "label": "DynDOLOD",
+      "enabled": true,
+      "exe": "DynDOLODx64.exe",
+      "manifest": "dyndolod",
+      "source": {
+        "kind": "nexus",
+        "modid": 68518
+      }
+    },
+    "texgen": {
+      "label": "TexGen",
+      "enabled": true,
+      "exe": "TexGenx64.exe",
+      "manifest": "texgen",
+      "source": {
+        "kind": "nexus",
+        "modid": 68518
+      }
+    },
+    "xlodgen": {
+      "label": "xLODGen",
+      "enabled": true,
+      "exe": "xLODGen.exe",
+      "manifest": "xlodgen",
+      "note": "The pinned executable is a renamed xEdit, so its version is not comparable with sheson/xLODGen tags.",
+      "source": {
+        "kind": "github",
+        "repo": "sheson/xLODGen"
+      }
+    },
+    "synthesis": {
+      "label": "Synthesis",
+      "enabled": false,
+      "manifest": "synthesis",
+      "note": "Metadata only: built from source_commit and pinned per file by config/synthesis-cli-lock.json.",
+      "source": {
+        "kind": "github",
+        "repo": "Mutagen-Modding/Synthesis"
+      }
+    },
+    "easynpc": {
+      "label": "EasyNPC",
+      "enabled": true,
+      "exe": "EasyNPC.exe",
+      "manifest": "easynpc",
+      "source": {
+        "kind": "github",
+        "repo": "focustense/easymod",
+        "modid": 52313,
+        "tag": "v0.9.6",
+        "asset": "EasyNPC-0.9.6.7z",
+        "sha256": "f51494ab7fb74a31a54a3eac592a7933bfccaec8027093022a6d2d9e75bdf503"
+      }
+    },
+    "fasterngio": {
+      "label": "FasterNGIO",
+      "enabled": true,
+      "exe": "FasterNGIO.exe",
+      "manifest": "fasterngio",
+      "source": {
+        "kind": "github",
+        "repo": "panthuncia/FasterNGIO"
+      }
+    },
+    "sevenzip": {
+      "label": "7-Zip",
+      "enabled": true,
+      "exe": "7za.exe",
+      "manifest": "7zip",
+      "source": {
+        "kind": "github",
+        "repo": "ip7z/7zip"
+      }
+    },
+    "python": {
+      "label": "Python (embedded)",
+      "enabled": true,
+      "lock": "python",
+      "source": {
+        "kind": "direct"
+      }
+    },
+    "vcredist": {
+      "label": "Visual C++ Redistributable x64",
+      "enabled": true,
+      "exe": "VC_redist.x64.exe",
+      "lock": "vcredist",
+      "source": {
+        "kind": "direct"
+      }
+    },
+    "dotnet": {
+      "label": ".NET Runtime",
+      "enabled": false,
+      "lock": "dotnet",
+      "note": "Metadata only: a machine runtime checked by modops_toolpins.check_dotnet.",
+      "source": {
+        "kind": "direct"
+      }
+    },
+    "crashlogger": {
+      "label": "Crash Logger",
+      "enabled": false,
+      "note": "Metadata only: a catalogue mod, pinned by its config/modlist-catalog.json entry.",
+      "source": {
+        "kind": "github",
+        "repo": "alandtse/CrashLoggerSSE",
+        "modid": 59818
+      }
+    }
+  }
+}

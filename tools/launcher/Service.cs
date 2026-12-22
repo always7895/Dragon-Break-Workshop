@@ -566,6 +566,7 @@ namespace DragonBreak {
         internal string Status { get; private set; }
         internal int Runs { get { return runs; } }
         internal bool StoppedByFile { get; private set; }
+        internal string SettingsProblem; // why the options are defaults, or null; fixed until restart
         internal event EventHandler Changed;
 
         internal VerificationRunner(ServiceOptions settings, GoGate ownership,
@@ -1121,8 +1122,10 @@ namespace DragonBreak {
 
         internal VerificationApplication(string repo, bool startAsService) {
             root = repo; serviceMode = startAsService;
-            var options = LauncherSettings.Load(root, LauncherSettings.UserFile).Service;
-            runner = new VerificationRunner(options, gate);
+            var settings = LauncherSettings.Load(root, LauncherSettings.UserFile);
+            // An unattended service must not run on default paths.
+            if (startAsService && settings.Problem != null) throw new InvalidDataException(settings.Problem);
+            runner = new VerificationRunner(settings.Service, gate) { SettingsProblem = settings.Problem };
             var ui = new WindowsFormsSynchronizationContext();
             runner.StartWorker(work => {
                 try { ui.Post(delegate { work(); }, null); }

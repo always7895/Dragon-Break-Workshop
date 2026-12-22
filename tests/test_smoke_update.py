@@ -2,6 +2,8 @@ import contextlib
 import io
 import json
 import unittest
+import zipfile
+from pathlib import Path
 from unittest import mock
 
 from fixture import FakeMO2, modops
@@ -12,12 +14,11 @@ class UpdateSmoke(FakeMO2, unittest.TestCase):
             self.entry("Nexus", kind="nexus", modid=123, fileid=4, file_name="Nexus", version="1.0"),
             self.entry("Github", kind="github", repo="owner/repo", tag="v1.0", archive="asset.zip", version="1.0"),
         ]
-        nexus = lambda mid: (self.assertEqual(123, mid),
-                             [{"fileId": 5, "name": "Nexus release", "version": "2.0", "category": "MAIN"}])[1]
+        nexus = lambda mid: [{"fileId": 5, "name": "Nexus release", "version": {123: "2.0", 30379: "2.3.1", 68518: "3.0"}[mid], "category": "MAIN"}]
         github = lambda repo: {
             "owner/repo": "v2.0", "ip7z/7zip": "26.06",
             "Monitor221hz/Pandora-Behaviour-Engine-Plus": "v5.0.0-beta",
-            "ModOrganizer2/modorganizer": "v2.5.0", "ianpatt/skse64": "v2.3.1",
+            "ModOrganizer2/modorganizer": "v2.5.0", "sheson/xLODGen": "xlodgen-999", "focustense/easymod": "v0.9.7", "alandtse/CrashLoggerSSE": "v1.0",
             "loot/loot": "0.29.2", "TES5Edit/TES5Edit": "xedit-4.1.5f", "hakasapl/PGPatcher": "2.5.0",
             "panthuncia/FasterNGIO": "1.6", "ousnius/BodySlide-and-Outfit-Studio": "v6.1.0", "Mutagen-Modding/Synthesis": "0.36.6",
         }[repo]
@@ -27,8 +28,9 @@ class UpdateSmoke(FakeMO2, unittest.TestCase):
                          (changes["Nexus"]["fileid"], changes["Nexus"]["file_name"],
                           changes["Nexus"]["file_version"], changes["Github"]["tag"]))
         tools = {x["name"]: x for x in observed if x["source"] == "tool"}
-        self.assertEqual({"7-Zip", "Pandora", "MO2", "SKSE", "LOOT", "xEdit", "PGPatcher", "FasterNGIO", "BodySlide", "Synthesis"}, set(tools))
-        self.assertTrue(tools["PGPatcher"]["update"])
+        self.assertEqual({e["label"] for e in modops.tool_engine.load_tool_registry().values()}, set(tools))
+        self.assertEqual({"PGPatcher", "EasyNPC"}, {n for n, row in tools.items() if row["update"]})  # "xEdit 4.1.5f" never compares with an xLODGen tag
+        self.assertEqual(("nexus/30379", "2.3.1", "unknown"), (tools["SKSE64"]["repo"], tools["SKSE64"]["available"], tools["Python (embedded)"]["available"]))
         self.catalog([])
         self.args.include_tools, self.args.apply = True, False
         with mock.patch.object(modops, "detect_updates", return_value=observed), contextlib.redirect_stdout(io.StringIO()):
@@ -51,7 +53,7 @@ class UpdateSmoke(FakeMO2, unittest.TestCase):
         rows = modops.detect_updates(self.ctx, [self.entry("Mod", kind="nexus", modid=1, fileid=4, version="1.0a")],
                                      nexus_lookup=lambda _mid: files, github_lookup=lambda _repo: "0")
         self.assertEqual([6], [r["fileid"] for r in rows if r["source"] == "nexus"])
-        self.assertEqual({"SKSE": "2.3.1", "Synthesis": "0.36.6"}, {r["name"]: r["installed"] for r in rows if r["name"] in ("SKSE", "Synthesis")})
+        self.assertEqual({"SKSE64": "2.3.1", "Synthesis": "0.36.6"}, {r["name"]: r["installed"] for r in rows if r["name"] in ("SKSE64", "Synthesis")})
 
     def test_apply_update_persists_new_metadata_with_catalogue_serializer(self):
         old = self.entry("Nexus", kind="nexus", modid=123, fileid=4,
@@ -80,3 +82,54 @@ class UpdateSmoke(FakeMO2, unittest.TestCase):
                          self.ctx.catalogue.read_text(encoding="utf-8"))
         backups = list(self.ctx.catalogue.parent.glob(self.ctx.catalogue.name + ".backup-*"))
         self.assertEqual((1, original), (len(backups), backups[0].read_bytes()))
+
+    def test_update_apply_reports_pinned_tools_instead_of_installing_them(self):
+        rows = [self.entry("PGPatcher 2.4.0", kind="github", repo="hakasapl/PGPatcher"), self.entry("BodySlide", kind="nexus", modid=201)]
+        self.catalog(rows)
+        self.args.apply, out = True, io.StringIO()
+        found = [{"name": e["name"], "source": e["kind"], "installed": "1.0", "available": "9.0", "tag": "9.0", "entry": e} for e in rows]
+        with mock.patch.object(modops, "detect_updates", return_value=found), mock.patch("modops_sources.resolve_preferred_source", return_value={}), \
+                mock.patch.object(modops, "acquire", side_effect=AssertionError("pinned tool installed")), contextlib.redirect_stdout(out):
+            self.assertEqual(0, modops.run_update(self.args))
+        self.assertEqual((2, True), (out.getvalue().count("tool notice"), "Nothing to apply" in out.getvalue()))
+
+    def test_missing_dotnet_is_provisioned_once_and_other_errors_pass_through(self):
+        import modops_bootstrap
+        for text, runs in (("needs X 10.0.0, which is not installed; download", 1), ("SHA-256 mismatch", 0)):
+            fn = mock.Mock(side_effect=[modops.ModopsError(text), "ok"])
+            with self.subTest(text), mock.patch.object(modops_bootstrap, "ensure_dotnet") as ensure:
+                if runs: self.assertEqual("ok", modops.with_dotnet(self.ctx, fn))
+                else: self.assertRaisesRegex(modops.ModopsError, text, modops.with_dotnet, self.ctx, fn)
+                self.assertEqual(runs, ensure.call_count)
+
+    def test_registry_tool_runs_skips_restores_and_never_downloads_nexus(self):
+        tool = {"label": "Tool", "enabled": True, "exe": "Tool.exe", "pin": {}, "run": {"argv": ["-o", "{output}"], "output_mod": "Tool Output", "require": ["a.txt"]},
+                "source": {"kind": "github", "repo": "o/r", "tag": "v1", "asset": "Tool.zip", "sha256": "a" * 64}}
+        archive, out, runs = self.base / "Tool.zip", self.mo2 / "mods" / "Tool Output", []
+        with zipfile.ZipFile(archive, "w") as z: z.writestr("bin/Tool.exe", b"tool")
+        main = self.entry("Main")
+        (self.mo2 / "mods" / "Main" / "meshes").mkdir(parents=True)
+        self.catalog([main])
+        def run(ctx, exe, argv, label, timeout):
+            self.assertEqual([], list(out.glob("*")))  # the old output is never an input
+            runs.append(argv)
+            if text: Path(argv[1], "a.txt").write_text(text, encoding="utf-8")
+        go = lambda version="1": modops.run_registry_tools(self.ctx, [main], {"main": version})
+        with mock.patch.object(modops.tool_engine, "load_tool_registry", return_value={"tool": tool}), mock.patch.dict(modops.toolpins.TOOL_PINS, {"tool": {"label": "Tool", "version": "1", "source": "x", "sha256": {}}}), \
+                mock.patch.object(modops, "download_verified", return_value=archive) as fetch, mock.patch.object(modops, "run_mo2_generator", side_effect=run), contextlib.redirect_stdout(io.StringIO()):
+            modops.write_profile(self.ctx, [main])
+            text = "one"
+            self.assertEqual((True, False, 1, 1), (go(), go(), len(runs), fetch.call_count))
+            self.assertIn("+Tool Output", modops.read_modlist_lines(self.ctx.profile_dir))
+            self.assertIn("tool output", modops._prune_plan(self.ctx, [main], False)[0])
+            (out / "a.txt").write_text("edited", encoding="utf-8")
+            self.assertEqual((True, "one"), (go(), (out / "a.txt").read_text(encoding="utf-8")))
+            text = ""
+            self.assertRaisesRegex(modops.ModopsError, "output files", go, "2")
+            self.assertEqual(("one", ["Main", "Tool Output"]), ((out / "a.txt").read_text(encoding="utf-8"), sorted(p.name for p in out.parent.iterdir() if not p.name.endswith("_separator"))))
+            (out / ".modops-generate.json").unlink()
+            self.assertRaisesRegex(modops.ModopsError, "non-owned", go)
+            tool["source"] = {"kind": "nexus", "modid": 1}
+            modops._rmtree(self.ctx.tools / "registry")
+            self.assertRaisesRegex(modops.ModopsError, "owner click", modops.ensure_registry_tool, self.ctx, "tool", tool)
+            self.assertEqual(1, fetch.call_count)

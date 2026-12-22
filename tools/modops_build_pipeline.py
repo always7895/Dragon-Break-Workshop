@@ -7,7 +7,7 @@ from modops_shared import active_plugins_list, atomic_replace_bytes, enable_plug
 from modops_size import _bare, _cf, _esl_header, _linked
 ROOT_NAMES = ("skse64_loader.exe", "skse64_1_7_104.dll", "d3dx9_42.dll")
 BODY_RECEIPT, BODY_LOG, BODY_ADDITIONS = ".modops-bodyslide.json", ".modops-bodyslide.log", ".modops-bodyslide-additions.json"
-from modops_tool_engine import manifest, modops as _modops, need as _need, require_idle
+from modops_tool_engine import load_tool_registry, manifest, modops as _modops, need as _need, require_idle
 BODY_PARTS = tuple(manifest("bodyslide")["tree_parts"])
 def _plain(path): return (p := Path(path)).is_file() and not _linked(p)
 def _plain_dir(p): return p.is_dir() and not _linked(p)
@@ -416,18 +416,21 @@ PATH_RULES = SKSE_DYNAMIC + tuple((re.compile(rule), {tag}) for rule, tag in (  
     (r"(mcm|config)[^/]*\.pex$", "classic_mcm"), (r"\.(pex|psc|seq)$", "plugin"), (r"\.(ini|toml|json|yaml)$", "config_surface"),
     (LOD_RE, "lod_asset"), (PBR_RE, "parallax_pbr"), (r"\.dds$", "texture_dds"), (r"\.(nif|tri)$", "parallax_pbr")))  # meshes feed PGPatcher and texture QA like PBR textures
 def norm(rel): return str(rel).replace("\\", "/").strip("/").casefold()
-def topo_order(stages=STAGES):
+def topo_order(stages=None):
+    stages = STAGES if stages is None else stages
     if any(d not in stages for deps, _ in stages.values() for d in deps): raise ValueError("unknown upstream stage")
-    indeg = {s: len(deps) for s, (deps, _) in stages.items()}
-    ready, order = [s for s in stages if not indeg[s]], []
-    while ready:
-        order.append(stage := ready.pop(0))
-        for s, (deps, _) in stages.items():
-            if stage in deps:
-                indeg[s] -= 1
-                if not indeg[s]: ready.append(s)
+    order = [s for s, (deps, _) in stages.items() if not deps]
+    for i, stage in enumerate(order): order += [s for s, (deps, _) in stages.items() if stage in deps and set(deps) <= set(order[:i + 1])]  # grows while walked
     if len(order) != len(stages): raise ValueError("impact graph has a cycle")
     return order
+def merge_registry_stages(stages, reg):
+    dags = {tid: e["dag"] for tid, e in reg.items() if e["enabled"] and "dag" in e}
+    new = {tid: (tuple(dag.get("after", ())), tuple(dag["tags"])) for tid, dag in dags.items()}
+    _need(not (set(new) & set(stages)) and all(t and set(t) <= set(TAGS) for _, t in new.values()), "registry stage: duplicate id or missing/unknown impact tag")
+    _need({b for dag in dags.values() for b in dag.get("before", ())} <= set(out := {**stages, **new}), "registry stage: unknown downstream stage")
+    out = {s: (tuple(dict.fromkeys((*deps, *(t for t, dag in dags.items() if s in dag.get("before", ()))))), tags) for s, (deps, tags) in out.items()}
+    return {s: out[s] for s in topo_order(out)} if dags else stages
+STAGES = merge_registry_stages(STAGES, load_tool_registry())
 def classify_entry(entry):
     name = (path := norm(entry["path"])).rsplit("/", 1)[-1]
     ext = "." + name.rsplit(".", 1)[-1] if "." in name else ""

@@ -43,19 +43,19 @@ class VerificationServiceSmoke(unittest.TestCase):
                   '"MultipleInstancesPolicy", "IgnoreNew"', '"RestartOnFailure"', '"Interval", "PT1M"', '"Count", "3"', "TaskXml(exe, user)", "!File.Exists(lastTempXml)",
                   "Inspection task = Ensure(enabled, IsElevated()", "EnsureRunning(enabled, task.State,", "GoGate", "if (message.Msg == 0x0011)", "ActualSessionEnd(",
                   "message.Msg, message.WParam", "msg == 0x0016 && wParam != IntPtr.Zero", "!exiting && !systemClosing && !confirming", "if (!runner.Running || confirming) return;",
-                  'interrupted by " + cause', "SameAccount(ids[0].InnerText, user)", "LastProblem"):
+                  'interrupted by " + cause', "SameAccount(ids[0].InnerText, user)", "LastProblem", "if (startAsService && settings.Problem != null) throw", "{ SettingsProblem = settings.Problem }"):
             self.assertIn(s, source)
         self.assertTrue("TaskScheduler.Set(" not in source and '"/SC", "ONLOGON"' not in source)
         for s in ('args[0] == "--service"', "StartupTask.PrepareProcess(root, serviceMode)", "StartupTask.ServiceMutex", 'local["service_autostart"] = ServiceAutostart', "StartupTask.Preferred(local)"):
             self.assertIn(s, program)
-        for s in ("startup.Checked = originalStartup", "StartupTask.ApplyAutostartAsync(root, settings.ServiceAutostart", 'L.Get("saving"', "自動啟動排程狀態未知:"):
+        for s in ("startup.Checked = originalStartup", "StartupTask.ApplyAutostartAsync(root, settings.ServiceAutostart", 'L.Get("saving"', "自動啟動排程狀態未知:", "service.SettingsProblem == null;", "settings = LauncherSettings.Load(root, LauncherSettings.UserFile)"):
             self.assertIn(s, service_ui)
         # The window timer only queues a poll; a worker thread runs it.
         app = source[source.index("class VerificationApplication"):source.index("class ServiceSelfTest")]
         for s in ("runner.StartWorker(work =>", "runner.PollAsync(() => !exiting && !systemClosing && !confirming);"):
             self.assertIn(s, app)
-        self.assertNotIn("runner.Poll(", app)
-        self.assertNotIn(".WaitForExit()", source)
+        self.assertTrue("runner.Poll(" not in app and ".WaitForExit()" not in source)
+        self.assertRegex((REPO / "tools" / "launcher" / "UI.cs").read_text(encoding="utf-8"), r"(?s)Problem = initial\.Problem.*if \(child == run\) exitCallbackFailed = 1;.*if \(held\) AcceptLine\(")
 
 class GoProfileLockSmoke(FakeMO2, unittest.TestCase):
     def setUp(self):

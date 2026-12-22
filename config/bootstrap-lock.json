@@ -32,6 +32,12 @@
       "sha256": "d1f04d990aee1253d8569e8e5104e30fa9f5fa830899f14843448872d936a2cf",
       "filename": "python-3.13.15-embed-amd64.zip"
     },
+    "dotnet": {
+      "version": "10.0.16",
+      "url": "https://builds.dotnet.microsoft.com/dotnet/Runtime/10.0.16/dotnet-runtime-10.0.16-win-x64.zip",
+      "sha256": "d1259eddbd6dcbceee3ec848373bbd22dffc49961807fea1912e2da29ce61e74",
+      "filename": "dotnet-runtime-10.0.16-win-x64.zip"
+    },
     "vcredist": {
       "version": "14.44.35211.0",
       "url": "https://download.visualstudio.microsoft.com/download/pr/73aabf2e-9532-4f68-99f7-3247081a619c/CC0FF0EB1DC3F5188AE6300FAEF32BF5BEEBA4BDD6E8E445A9184072096B713B/VC_redist.x64.exe",
@@ -49,6 +55,11 @@
         "Skyrim Script Extender (SKSE64) Steam 30379 2.3.1"
       ]
     }
+  },
+  "driver_pages": {
+    "nvidia": "https://www.nvidia.com/en-us/drivers/",
+    "amd": "https://www.amd.com/en/support/download/drivers.html",
+    "intel": "https://www.intel.com/content/www/us/en/download-center/home.html"
   },
   "root_packages": [
     {

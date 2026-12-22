@@ -2,34 +2,30 @@
 import json, os, re
 from pathlib import Path
 from modops_shared import hash_file
-from modops_tool_engine import manifest
+from modops_tool_engine import load_tool_registry, manifest
 class ToolPinError(ValueError): """A tool executable or its runtime does not match the pin table."""
-def _m(name): return manifest(name)["pin"]
-TOOL_PINS = {"7zip": {"label": "7-Zip", "version": "26.02 x64 (installer) / 26.06 extra 7za.exe", "source": "https://www.7-zip.org/a/7z2602-x64.exe; https://github.com/ip7z/7zip/releases/download/26.06/7z2606-extra.7z", "env": "MODOPS_7Z", "sha256": {"83967f1b02b43c4efeda302795722c809e0e81b8307de73558d10484d5676a7d": "7z.exe 26.02 x64", "dd3757f31c97e33776f2590317d4fb12f2da075db3dbb1e3f94d0f2a01d84ffa": "x64/7za.exe 26.06", "5f891b035cc23fa7923c135cf22b6d97464c61858a96a374b9ce365ed2ffb566": "7za.exe 26.06 (x86)"}, "dotnet": None}, "pandora": _m("pandora"),
-    "loot": {"label": "LOOT", "version": "0.29.2", "source": "https://github.com/loot/loot/releases/download/0.29.2/loot_0.29.2-win64.7z", "env": "MODOPS_LOOT_EXE", "sha256": {"4487f04ab02fc438efadeb3595979b198272356e9d9f064c52d1b39d9bdcec98": "LOOT.exe 0.29.2"}, "dotnet": None}, "xedit": _m("xedit_check"), "xlodgen": _m("xlodgen"), "texgen": _m("texgen"), "dyndolod": _m("dyndolod"),
-    "pgpatcher": {"label": "PGPatcher", "version": "2.4.0", "source": "https://github.com/hakasapl/PGPatcher/releases/tag/2.4.0 (PGPatcher-2.4.0.zip, catalogue SHA-256 2c3141961e5c7d28367649185a5f48aa9d253f44caff3f9d769c4cd8a1956a58)", "env": "MODOPS_PGPATCHER_EXE", "sha256": {"d4f48ea66c1b278d152690ff1c2a0ebc22d8f44d686f3dafd686a2d3fead4fdc": "PGPatcher.exe 2.4.0"}, "dotnet": {"kind": "bundled", "runtimeconfig": "dotnetlib/PGMutagen.runtimeconfig.json", "files": ["dotnetlib/hostfxr.dll", "dotnetlib/coreclr.dll"]}}, "easynpc": _m("easynpc"), "bodyslide": _m("bodyslide"), "fasterngio": _m("fasterngio"), "bsarch": _m("bsarch")}
+TOOL_PINS = {k: manifest(k)["pin"] for k in ("7zip", "pandora", "loot", "xlodgen", "texgen", "dyndolod", "pgpatcher", "easynpc", "bodyslide", "fasterngio", "bsarch")} | {"xedit": manifest("xedit_check")["pin"]}
+_INLINE = {tid: {"dotnet": None, **e["pin"]} for tid, e in load_tool_registry().items() if e["enabled"] and "pin" in e}
+if (clash := set(_INLINE) & set(TOOL_PINS)): raise ToolPinError(f"tool registry redefines pinned tools: {sorted(clash)}")
+TOOL_PINS.update(_INLINE)
 _DOTNET_WINGET = {"Microsoft.NETCore.App": "Microsoft.DotNet.Runtime", "Microsoft.WindowsDesktop.App": "Microsoft.DotNet.DesktopRuntime", "Microsoft.AspNetCore.App": "Microsoft.DotNet.AspNetCore"}
 _DOTNET_PRODUCT = {"Microsoft.NETCore.App": ".NET Runtime", "Microsoft.WindowsDesktop.App": ".NET Desktop Runtime", "Microsoft.AspNetCore.App": "ASP.NET Core Runtime"}
 ROLL_FORWARD = ("Disable", "LatestPatch", "Minor", "LatestMinor", "Major", "LatestMajor")
 def file_sha256(path): return hash_file(path)
 def _pin(name):
-    try: return TOOL_PINS[name]
-    except KeyError: raise ToolPinError(f"no tool pin named {name!r}") from None
+    if name not in TOOL_PINS: raise ToolPinError(f"no tool pin named {name!r}")
+    return TOOL_PINS[name]
 def is_pinned(name, sha256): return sha256 in _pin(name)["sha256"]
-def matches(name, path):
-    p = Path(path)
-    return p.is_file() and is_pinned(name, file_sha256(p))
+def matches(name, path): return Path(path).is_file() and is_pinned(name, file_sha256(path))
 def require(name, path, *, origin=None):
     pin, path, where = _pin(name), Path(path), f" ({origin})" if origin else ""
     if not path.is_file(): raise ToolPinError(f"{pin['label']}{where}: {path} is not a file; install {pin['label']} {pin['version']} from {pin['source']}")
     actual = file_sha256(path)
-    if not is_pinned(name, actual):
-        raise ToolPinError(f"{pin['label']}{where}: {path} has SHA-256 {actual}, which is not a pinned build; expected {pin['label']} {pin['version']} from {pin['source']} (SHA-256 {' or '.join(pin['sha256'])})")
+    if not is_pinned(name, actual): raise ToolPinError(f"{pin['label']}{where}: {path} has SHA-256 {actual}, which is not a pinned build; expected {pin['label']} {pin['version']} from {pin['source']} (SHA-256 {' or '.join(pin['sha256'])})")
     return path
 def env_override(name, environ=None):
-    var = _pin(name).get("env")
-    val = (environ if environ is not None else os.environ).get(var or "", "") if var else ""
-    return require(name, Path(val), origin=f"{var} override") if val else None
+    var = _pin(name).get("env") or ""
+    return require(name, Path(val), origin=f"{var} override") if (val := (os.environ if environ is None else environ).get(var)) else None
 def _version_key(text):
     core, _, pre = str(text).partition("-")
     parts = ([int(p) for p in re.findall(r"\d+", core)[:3]] + [0, 0, 0])[:3]
@@ -39,12 +35,9 @@ def _prerelease(text): return "-" in str(text)
 def roll_forward_accepts(policy, requested, candidate):
     want, have = _version_key(requested), _version_key(candidate)
     if (_prerelease(candidate) and not _prerelease(requested)) or have < want: return False
-    key = policy.casefold()
-    if key == "disable": return have == want
-    if key == "latestpatch": return have[:2] == want[:2]
-    if key in ("minor", "latestminor"): return have[0] == want[0]
-    if key in ("major", "latestmajor"): return True
-    raise ToolPinError(f"unknown rollForward {policy!r}; expected one of {', '.join(ROLL_FORWARD)}")
+    width = {"disable": 5, "latestpatch": 2, "minor": 1, "latestminor": 1, "major": 0, "latestmajor": 0}.get(policy.casefold())
+    if width is None: raise ToolPinError(f"unknown rollForward {policy!r}; expected one of {', '.join(ROLL_FORWARD)}")
+    return have[:width] == want[:width]
 def registered_install_location():
     try: import winreg
     except ImportError: return None
@@ -55,21 +48,16 @@ def registered_install_location():
         except OSError: continue
     return None
 def dotnet_roots(environ=None):
-    environ = environ if environ is not None else os.environ
-    roots, seen = [], set()
+    environ, found = os.environ if environ is None else environ, {}
     for val in (environ.get("DOTNET_ROOT"), registered_install_location(), str(Path(environ.get("ProgramFiles", r"C:\Program Files")) / "dotnet")):
-        if val and (k := os.path.normcase(os.path.realpath(val))) not in seen:
-            seen.add(k)
-            roots.append(Path(val))
-    return roots
+        if val: found.setdefault(os.path.normcase(os.path.realpath(val)), Path(val))
+    return list(found.values())
+def _subdirs(path):
+    try: return [p for p in path.iterdir() if p.is_dir()]
+    except OSError: return []
 def installed_frameworks(roots):
     found = {}
-    for root in roots:
-        try: names = [p for p in (Path(root) / "shared").iterdir() if p.is_dir()]
-        except OSError: continue
-        for folder in names:
-            try: found.setdefault(folder.name, []).extend(p.name for p in folder.iterdir() if p.is_dir())
-            except OSError: continue
+    for folder in (p for root in roots for p in _subdirs(Path(root) / "shared")): found.setdefault(folder.name, []).extend(p.name for p in _subdirs(folder))
     return found
 def _download_step(framework, version):
     major = _version_key(version)[0]
@@ -91,8 +79,7 @@ def _later(policy, version):
     return {"disable": "exactly this version", "latestpatch": f"or a later {major}.{minor}.x", "minor": f"or a later {major}.x", "latestminor": f"or a later {major}.x"}.get(policy.casefold(), "or any later version")
 def check_dotnet(name, exe, *, environ=None):
     pin, exe = _pin(name), Path(exe)
-    need = pin.get("dotnet")
-    if not need: return {"tool": name, "dotnet": "NOT_REQUIRED"}
+    if not (need := pin.get("dotnet")): return {"tool": name, "dotnet": "NOT_REQUIRED"}
     base = exe.parent
     if need["kind"] == "bundled":
         missing = [rel for rel in need.get("files", []) if not (base / rel).is_file()]
@@ -100,8 +87,7 @@ def check_dotnet(name, exe, *, environ=None):
             try:
                 if not json.loads((base / cfg).read_text(encoding="utf-8-sig"))["runtimeOptions"].get("includedFrameworks"): missing.append(cfg + " (not self-contained)")
             except (OSError, ValueError, KeyError, TypeError): missing.append(cfg)
-        if missing:
-            raise ToolPinError(f"{pin['label']} {pin['version']} ships its own .NET runtime, but {', '.join(missing)} is missing beside {exe}; reinstall {pin['label']} {pin['version']} from {pin['source']}")
+        if missing: raise ToolPinError(f"{pin['label']} {pin['version']} ships its own .NET runtime, but {', '.join(missing)} is missing beside {exe}; reinstall {pin['label']} {pin['version']} from {pin['source']}")
         return {"tool": name, "dotnet": "BUNDLED"}
     if need["kind"] != "framework": raise ToolPinError(f"{name}: unknown dotnet kind {need['kind']!r}")
     installed, rows = installed_frameworks(dotnet_roots(environ)), []

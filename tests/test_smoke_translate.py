@@ -5,15 +5,12 @@ from fixture import ROOT, FakeMO2, modops
 import modops_translate as tr
 from modops_conflicts import iter_subrecords
 from _helpers import U32, bsa_file, group, plugin_bytes, record, strings_file, sub, z
-
 EN, CHT_TEXT, CHS_TEXT = "Iron Sword", "鐵劍", "铁剑"
 _tes4_len = lambda data: data[:24 + struct.unpack_from("<I", data, 4)[0]]
-
 def npc_nontext_payloads(path):
     return tr._open_plugin(path, lambda mm, sz: {
         row[3] & 0xFFFFFF: [(t, p) for t, p in iter_subrecords(tr._record_body(mm, row[0], row[4], row[2])) if t not in (b"FULL", b"SHRT")]
         for row, _ in tr._record_paths(mm, sz, tr.read_tes4(mm, sz)["start"]) if row[1] == b"NPC_"})
-
 class GlossaryPolicySmoke(unittest.TestCase):
     def test_case_variants_and_conflicting_translations(self):
         variants = {"AETHERIUM": "神光水晶", "Aetherium": "神光水晶", "STALHRIM": "魔冰", "Stalhrim": "魔冰", "SOUL GEMS": "靈魂石", "Soul Gems": "靈魂石",
@@ -31,7 +28,6 @@ class GlossaryPolicySmoke(unittest.TestCase):
         self.assertEqual((1, [], []), (len(tr.glossary_hits("Aetherium with AETHERIUM", idx)), tr.glossary_hits("Call <tag> of the Wild", idx), tr.glossary_hits("Call [tag] of the Wild", idx)))
         bad = tr.glossary_index({"AETHERIUM": "神光水晶", "Aetherium": "另一個中文譯名", "East Empire Company": "東帝國公司"})
         self.assertTrue("aetherium" not in bad and "aetherium" not in bad.forms and tr.glossary_hits("Meet East Empire Company representatives.", bad) == [["East Empire Company", "東帝國公司"]])
-
     def test_s1_v1_v2_support_and_core_fallbacks(self):
         off = {"Black": "黑色", "Imperial": "帝國人", "Optional": "其它可選材料", "Khajiit": "虎人", "Tamriel": "泰姆瑞爾大陸", "Skyrim": "天際省", "Magicka": "法力", "Kynesgrove": "凱娜之林"}
         rev = {"Reviewed Hand": "人工定稿", "Reviewed Override": "審核定稿"}
@@ -67,7 +63,6 @@ class GlossaryPolicySmoke(unittest.TestCase):
                          (sup3, ev3["enforced_values"]["alchemy"], ev3["enforced_values"]["conjuration"], ev3["enforced_values"]["altrius"], ev3["basis"]["altrius"], ev3["total"]["alchemy"]))
         sel3 = tr.glossary_filter_supported(idx3, sup3, ev3["enforced_values"])
         self.assertEqual(([["Alchemy", "鍊金"]], []), (tr.glossary_hits("Alchemy masters gather.", sel3), tr.glossary_hits("Imperial Shock Smithing masters gather.", sel3)))
-
     def test_s2_s3_l1_l2_l3_cache_consistency_compounds_and_protected(self):
         sp = {"Auri": "悠璃", "Black Marsh": "黑沼死池術", "Auri gives a letter.": "悠璃帶來信件。", "Auri listens to you.": "悠璃聆聽。", "Auri returns tomorrow.": "悠璃明天回來。", "Black Marsh appears on the map.": "地圖顯示黑沼。"}
         idx = tr.glossary_index({"Auri": "悠璃", "Black Marsh": "黑沼死池術"})
@@ -117,7 +112,6 @@ class GlossaryPolicySmoke(unittest.TestCase):
             self.assertTrue(tr.protected_only_source(src) and tr.batch_problems(src, src) is None and tr.merge_batch([{"en": src}], {src: src}, out)["added"] == 1 and out[src] == src)
         for src in ("Invisible", "Please [Invisible]", "Visible <mag>"):
             self.assertTrue(not tr.protected_only_source(src) and tr.batch_problems(src, src) is not None)
-
     def test_sentence_policy_ambiguity_and_mainland_guards(self):
         idx = tr.glossary_index({"Khajiit": "虎人", "Black": "黑色", "HOUSE": "房屋", "Tail": "尾巴", "In combat": "戰鬥中", "East Empire Company": "東帝國公司"})
         for s, t in (("a khajiit with blue fur", "Khajiit"), ("a little black bird", "Black"), ("The pitter-patter of something in the house", "HOUSE"),
@@ -154,7 +148,6 @@ class GlossaryPolicySmoke(unittest.TestCase):
         r3 = tr.glossary_index({"Font Size": "字體大小", "East Empire Company": "東帝國公司"}, mainland_terms=("字體",))
         self.assertTrue("font size" not in r3 and "east empire company" in r3 and tr.glossary_term_value("Font Size", "字體大小", mainland_terms=("字體",)) is None
                         and tr.glossary_term_value("Font Size", "字型大小", mainland_terms=("字體",)) == "字型大小")
-
 class ClassifyBatchAndIdSmoke(unittest.TestCase):
     def test_classify_decode_identifiers_batch_and_save_dictionary(self):
         for text, exp in {"Iron Sword": "EN", "鐵劍": "CHT", "铁剑": "CHS", "Sword 鐵劍": "CHT", "鐵劍 铁": "CHS", "<Alias=Player> %s 100": "OTHER",
@@ -184,19 +177,16 @@ class ClassifyBatchAndIdSmoke(unittest.TestCase):
             tr.save_dictionary(p, {"b": "乙", "a": "甲"})
             raw, data = p.read_bytes(), json.loads(p.read_bytes())
             self.assertTrue(b"\r" not in raw and "甲".encode() in raw and (list(data["entries"]), data["notes"]) == (["a", "b"], "keep"))
-
 class _ProfileBase(FakeMO2):
     def mod(self, name, files):
         for rel, data in files.items():
             path = self.mo2 / "mods" / name / rel
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(data if isinstance(data, bytes) else data.encode("utf-8"))
-
     def profile(self, mods_high_first, plugins):
         self.ctx.profile_dir.mkdir(parents=True, exist_ok=True)
         (self.ctx.profile_dir / "modlist.txt").write_text("# header\n" + "".join(f"+{m}\n" for m in mods_high_first), encoding="utf-8")
         (self.ctx.profile_dir / "plugins.txt").write_text("# header\n" + "".join(f"*{p}\n" for p in plugins), encoding="utf-8")
-
 class ResourceFillSmoke(_ProfileBase, unittest.TestCase):
     def test_bsa_names_padding_and_encodings(self):
         raw, arc = bsa_file({"interface/translations/abc_english.txt": b"legacy text"}), self.base / "legacy-names.bsa"
@@ -228,7 +218,6 @@ class ResourceFillSmoke(_ProfileBase, unittest.TestCase):
         self.mod("Translations", {"中文.esp": plugin_bytes([]), "中文.bsa": u_bsa})
         self.profile(["Translations"], ["中文.esp"])
         self.assertEqual(strings_file([(9, "Iron Sword")]), tr.runtime_resources(self.ctx, ["Translations"], ["中文.esp"])[0][u_name][-1][1].read_bytes())
-
     def test_ini_decoding_precedence_sections_template_and_spid(self):
         arc = bsa_file({"strings/reader_english.strings": strings_file([(1, "Iron Sword")])})
         self.mod("Reader", {"Reader.esp": plugin_bytes([]), "Reader - Assets.bsa": arc, "Reader.ini": b"; Caf\xe9\n; \xa4\xa4\xa4\xe5\n[Archive]\nsResourceArchiveList=Reader - Assets.bsa\n"})
@@ -291,7 +280,6 @@ class ResourceFillSmoke(_ProfileBase, unittest.TestCase):
         scan = tr.scan_profile(self.ctx)
         built = tr.build_cht_fill(self.ctx, {"Iron Sword": "鐵劍"}, self.base / "CHT/ModOps - CHT Fill.esp", scan=scan)
         self.assertEqual((1, 1, 1), (len(scan.runtime["ini_ignored"]), built["strings"], len(built["files"])))
-
     def test_txt_quickloot_strings_bsa_precedence_pipeline_and_lz4(self):
         text = "\ufeff; keep\tcomment\r\n$A\tIron Sword\n$B\t已有\t文字\r$C\t铁剑\r\n\r\n$D\tNo entry"
         raw = text.encode("utf-16-le")
@@ -374,12 +362,10 @@ class ResourceFillSmoke(_ProfileBase, unittest.TestCase):
         for d, sz in [(b"\x10a\0\0", 5), (b"\x15a\x01\x00", 9), (b"\xf0", 20)]:
             with self.assertRaises(ValueError):
                 tr._lz4_decode(d, sz)
-
 class TranslateSmoke(_ProfileBase, unittest.TestCase):
     def report(self):
         rep = tr.build_report(self.ctx)
         return rep, {m["mod"]: m for m in rep["mods"]}
-
     def test_plugin_subrecords_compression_xxxx_localized_and_overrides(self):
         weap = record("WEAP", 0x800, [sub("EDID", z("IronSword")), sub("FULL", z(EN)), sub("DESC", z(CHT_TEXT)), sub("DNAM", b"\x01\x02\x03\x04")])
         dial = group("DIAL", record("DIAL", 0x802, [sub("FULL", z("Hello"))]) + group(b"\x02\x08\x00\x80", record("INFO", 0x803, [sub("NAM1", z("Welcome, traveller")), sub("RNAM", z("歡迎"))]), 7))
@@ -412,7 +398,6 @@ class TranslateSmoke(_ProfileBase, unittest.TestCase):
         self.profile(["High", "Low"], ["Same.esp"])
         _, mods = self.report()
         self.assertTrue(mods["High"]["totals"]["CHT"] == 1 and "Low" not in mods)
-
     def test_interface_pairs_report_sorting_run_damaged_and_ghost(self):
         txt = lambda rows: ("\ufeff" + "".join(f"{k}\t{v}\r\n" for k, v in rows)).encode("utf-16-le")
         self.mod("Base", {"Interface/Translations/Mod_ENGLISH.txt": txt([("$A", "Alpha"), ("$B", "Beta"), ("$C", "Gamma")]),
@@ -450,7 +435,6 @@ class TranslateSmoke(_ProfileBase, unittest.TestCase):
         self.assertTrue(any("Bad.esp: parse error" in p for p in mods["Bad"]["problems"]) and mods["Good"]["totals"]["CHT"] == 1)
         self.profile([], ["Ghost.esp"])
         self.assertEqual(["Ghost.esp"], self.report()[0]["active_plugins_not_found"])
-
     def test_b2_skse_font_overlays_and_fail_closed_cases(self):
         d_mod, s_mod, i_mod, j_mod, font = "Dialogue History 2.5.0 1.7.99+", "Floating Subtitles 3.3.5", "ImGui Icons 1.2.0", "Junk It - Easy Inventory Management 2.1.4", tr._CHT_SKSE_FONT
         self.mod(i_mod, {"Interface/ImGuiIcons/Fonts/" + font: b"synthetic-font", "Interface/ImGuiIcons/Fonts/OFL.txt": b"SIL OPEN FONT LICENSE"})
@@ -496,7 +480,6 @@ class TranslateSmoke(_ProfileBase, unittest.TestCase):
         ow.write_text("[ButtonFont]\nsFont = Jost.ttf\n", encoding="utf-8")
         self.mod(d_mod, {a: source})
         self.assertEqual([], tr._cht_skse_font_fills(tr.scan_profile(self.ctx)))
-
     def test_hud_translate_keys_and_various_book_tags_ini(self):
         raw = b"\xff\xfe" + "$SKILLS\tSkills\r\n".encode("utf-16-le")
         full = tr.add_missing_translation_keys(raw, "Translate_ENGLISH.txt")
@@ -513,7 +496,6 @@ class TranslateSmoke(_ProfileBase, unittest.TestCase):
         ow.parent.mkdir(parents=True, exist_ok=True)
         ow.write_text("[General]\nSkillTags = true\nModNameTags = true\n", encoding="utf-8")
         self.assertEqual([], tr._cht_skse_font_fills(tr.scan_profile(self.ctx)))
-
     def test_mcm_config_scanning_and_rewriting(self):
         cfg = {"modName": "Demo", "pages": [{"pageDisplayName": "$Page", "content": [{"id": "x", "type": "text", "text": "Enable the thing", "help": "選項說明"},
                                                                                        {"id": "y", "type": "enum", "valueOptions": {"options": ["One", "二"]}, "text": "$Pick"}]}]}
@@ -564,23 +546,18 @@ class TranslateSmoke(_ProfileBase, unittest.TestCase):
         de = json.loads(res_e.decode("utf-8"))
         self.assertEqual(("Enable Magic", "Enable Magic", "Enable Magic", "$Key", "啟用魔法", [{"id": "Enable Magic"}, "啟用魔法"], {"Enable Magic": "啟用魔法"}, (raw_elig, {})),
                          (de["type"], de["id"], de["metadata"]["path"], de["pages"][0]["content"][0]["text"], de["pages"][0]["content"][0]["help"], de["pages"][0]["content"][1]["valueOptions"]["options"], chg_e, tr.fill_mcm_config(raw_elig, {})))
-
 class GapSmoke(_ProfileBase, unittest.TestCase):
     @staticmethod
     def weap(form_id, **texts):
         return record("WEAP", form_id, [sub("EDID", z("Id" + format(form_id, "X")))] + [sub(k, z(v)) for k, v in texts.items()] + [sub("DNAM", b"\x01\x02\x03\x04")])
-
     def plugin(self, *records, masters=(), localized=False):
         return plugin_bytes([group("WEAP", b"".join(records))], masters=masters, localized=localized)
-
     def fit(self, base, translated):
         self.mod("Base", {"Same.esp": base})
         self.mod("Tr", {"Same.esp": translated})
         return tr.translation_fit(self.mo2 / "mods/Base/Same.esp", self.mo2 / "mods/Tr/Same.esp")
-
     def fill(self, dictionary, scan=None):
         return tr.build_cht_fill(self.ctx, dictionary, self.base / "out" / tr.FILL_NAME, scan=scan)
-
     def _install_fill(self, fill_res, base_mods, base_plugins):
         plugins, resources = {}, {}
         for item in fill_res["files"]:
@@ -592,7 +569,6 @@ class GapSmoke(_ProfileBase, unittest.TestCase):
             self.mod(tr.FILL_MOD, {item["relative"]: resources[item["relative"].casefold()]})
         self.profile([tr.FILL_MOD, *base_mods], [*base_plugins, *(Path(i["path"]).name for i in fill_res["files"])])
         return plugins, resources
-
     def test_fit_rules_and_fit_table(self):
         base = plugin_bytes([group("WEAP", self.weap(0x01000800, FULL=EN) + self.weap(0x00000801, FULL="Override")), group("ARMO", record("ARMO", 0x802, [sub("FULL", z("Armor"))]))], masters=["A.esm"])
         other = plugin_bytes([group("ARMO", record("ARMO", 0x802, [sub("FULL", z("盔甲"))])), group("WEAP", self.weap(0x00000801, FULL="覆寫") + self.weap(0x01000800, FULL=CHT_TEXT))], masters=["a.esm"])
@@ -628,7 +604,6 @@ class GapSmoke(_ProfileBase, unittest.TestCase):
             self.mod("Base", {name: self.plugin(self.weap(0x800, FULL="Iron Sword"))})
             self.mod("Tr", {name: self.plugin(self.weap(0x800, FULL="鐵劍"))})
             self.assertNotEqual("MATCH", tr.translation_fit(self.mo2 / "mods/Base" / name, self.mo2 / "mods/Tr" / name)["fit"])
-
     def test_harvest_and_dictionary_validation(self):
         self.mod("Base", {"Same.esp": self.plugin(self.weap(0x800, FULL="Iron Sword"), self.weap(0x801, FULL="Axe"), self.weap(0x802, FULL="Heals <mag> points"),
                                                   self.weap(0x803, FULL="Iron_Sword_Name"), self.weap(0x804, FULL="Same name"), self.weap(0x805, FULL="Shared"))})
@@ -658,7 +633,6 @@ class GapSmoke(_ProfileBase, unittest.TestCase):
         with self.assertRaises(ValueError):
             tr.load_dictionary(p)
         self.assertEqual([], tr.usable_dictionary(tr.load_dictionary(Path(tr.__file__).resolve().parents[1] / "config/cht-dictionary.json"))[1])
-
     def test_fill_round_trip_determinism_masters_and_dialogue(self):
         plain = self.weap(0x01000800, FULL="Iron Sword", DESC="Not in the dictionary")
         packed = record("WEAP", 0x01000801, [sub("EDID", z("Packed")), sub("FULL", z("Steel Sword")), sub("DNAM", b"\x07\x00\x00\x00"), sub("DESC", z("Steel Sword"))], compress=True, flags=0x20)
@@ -697,7 +671,6 @@ class GapSmoke(_ProfileBase, unittest.TestCase):
         dp = Path(dres["files"][0]["path"])
         self.assertEqual((2, 1, 4, {("a.esp", 0x900): "DIAL", ("a.esp", 0x901): "INFO"}, {(0x900, "FULL"): b"Topic", (0x901, "NAM1"): "歡迎，旅人".encode(), (0x901, "RNAM"): b"Greet"}),
                          (dres["records"], dres["strings"], tr.plugin_header(dp)["records"], tr.plugin_index(dp)["overrides"], {(t[1], t[3]): t[5].rstrip(b"\0") for t in tr.read_plugin_text(dp)["texts"]}))
-
     def test_refill_provenance_multifill_queue_orphan_and_localized_rebuild(self):
         import modops_model_translate as mt
         s_mod, s_plug, full, desc, f_zh, d_zh = "Warden of the Coast", "Warden.esp", "The guiding crystal lantern shines.", "The traveller records the coastal journey.", "指引水晶燈籠閃耀。", "旅人記錄海岸旅程。"
@@ -781,7 +754,6 @@ class GapSmoke(_ProfileBase, unittest.TestCase):
         self.assertEqual((([hd], ["Herbs"], False), (0, 2, "Herbs"), {7: z(htr[hf])[:-1], 8: z(htr[hd])[:-1]}, ([], 0)),
                          (([g["text"] for g in hcur.gaps], [g["mod"] for g in hcur.gaps], hf in tr.harvest_dictionary(hcur)["entries"]), (len(href["files"]), href["strings"], newest["source_mod"]),
                           tr.parse_strings(Path(newest["path"]).read_bytes(), "strings"), (haft.gaps, haft.report["overall"]["untranslated"])))
-
     def test_nested_cells_malformed_records_and_edge_cases(self):
         wid, pid, eid, rid = 0x800, 0x01000800, 0x801, 0x01000804
         world, pers = record("WRLD", wid, [sub("FULL", z("World")), sub("WNAM", U32(0x900))], compress=True), record("CELL", pid, [sub("FULL", z("Persistent cell")), sub("DATA", b"\x00\x00")])
@@ -886,7 +858,6 @@ class GapSmoke(_ProfileBase, unittest.TestCase):
         p_un = Path(r_un["files"][0]["path"])
         self.assertEqual((["B.esp"], ["中文.esp"], ["B.esp"], "鋼劍"),
                          ([f["source"] for f in r_un["files"]], [r["plugin"] for r in r_un["skipped"]["records"]], tr.plugin_header(p_un)["masters"], tr.decode_text(tr.read_plugin_text(p_un)["texts"][0][5])))
-
     def test_todo_and_cht_pipeline_flows(self):
         self.mod("A", {"A.esp": self.plugin(self.weap(0x800, FULL="Iron Sword"), self.weap(0x801, FULL="Repeated"), self.weap(0x802, FULL="Repeated"), self.weap(0x803, FULL="Poison"))})
         self.mod("B", {"B.esp": self.plugin(self.weap(0x900, FULL="Elsewhere"))})
@@ -997,36 +968,24 @@ class GapSmoke(_ProfileBase, unittest.TestCase):
                          ((summ["dictionary"]["hand"], summ["dictionary"]["harvested"], summ["dictionary"]["merged"]),
                           (summ["coverage"]["before"]["percent_cht"], summ["coverage"]["after"]["percent_cht"]),
                           summ["todo"]["strings"], len(summ["fill"]["files"]), json.loads((out_p / "cht-fill-summary.json").read_text(encoding="utf-8"))["coverage"]))
-
     def test_corrupted_strings_repair_and_vanilla_preservation(self):
         raw_table = lambda rows, kind="strings": tr._build_strings_table([(sid, tr._encode_strings_entry(kind, b)) for sid, b in rows])
         for bad in (b"??????????!", b"???", "??\ufffd?".encode("utf-8"), b"???\x85\x85??????"):
             self.assertTrue(tr._is_corrupted_string(bad), bad)
         for ok in (b"What?? Really?", "真正的諾德人永不退縮！".encode("utf-8"), b"?", b""):
             self.assertFalse(tr._is_corrupted_string(ok), ok)
-        il_corrupt = raw_table([
-            (0x00021E, b"??????????!"),
-            (0x0001B9, b"???\x85\x85??????"),
-            (0x01050C, "??\ufffd?".encode("utf-8")),
-            (0x000300, b"????????"),
-            (0x000301, b"???"),
-            (0x000999, b"???"),
-            (0x000998, b"???"),
-            (0x000997, b"What?? Really?"),
-        ], "ilstrings")
-        en_map = {
-            0x00021E: b"True Nords never back down!",
-            0x0001B9: b"Is there... something I can do for you?",
-            0x01050C: b"\xc3\xa1 \xc3\xa9",
-            0x000300: b"Iron Sword",
-            0x000301: b"Worship the Daedra",
-            0x000999: b"???",
-        }
-        cn_map = {
-            0x00021E: "真正的诺德人永不退缩！".encode("utf-8"),
+        il_corrupt = raw_table([ (0x00021E, b"??????????!"),
+            (0x0001B9, b"???\x85\x85??????"), (0x01050C, "??\ufffd?".encode("utf-8")),
+            (0x000300, b"????????"), (0x000301, b"???"),
+            (0x000999, b"???"), (0x000998, b"???"),
+            (0x000997, b"What?? Really?"), ], "ilstrings")
+        en_map = { 0x00021E: b"True Nords never back down!",
+            0x0001B9: b"Is there... something I can do for you?", 0x01050C: b"\xc3\xa1 \xc3\xa9",
+            0x000300: b"Iron Sword", 0x000301: b"Worship the Daedra",
+            0x000999: b"???", }
+        cn_map = { 0x00021E: "真正的诺德人永不退缩！".encode("utf-8"),
             0x0001B9: "有什么……可以效劳的？".encode("utf-8"),
-            0x01050C: "．．．".encode("utf-8"),
-            0x000300: "铁剑".encode("utf-8"),
+            0x01050C: "．．．".encode("utf-8"), 0x000300: "铁剑".encode("utf-8"),
             0x000301: "崇拜魔族".encode("utf-8"),
             0x000999: "？？？".encode("utf-8"),
             0x000998: "不該蓋過".encode("utf-8"),

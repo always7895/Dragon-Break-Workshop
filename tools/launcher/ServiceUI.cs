@@ -62,7 +62,15 @@ namespace DragonBreak {
             serviceToggle.Text = L.Get(service != null && service.Enabled ?
                 "stopVerify" : "autoVerify", settings.Language);
             // Default service paths from a damaged file are a guess: never verify with them.
-            serviceToggle.Enabled = !previewing && service != null && settings.Problem == null;
+            // The runner keeps its startup paths, so saving good settings needs a restart.
+            serviceToggle.Enabled = !previewing && service != null && settings.Problem == null &&
+                service.SettingsProblem == null;
+        }
+        private void ShowSettingsNotice() {
+            if (settings.Problem != null)
+                ShowNotice(L.Get("settingsReset", settings.Language) + " " + settings.Problem);
+            else if (service != null && service.SettingsProblem != null)
+                ShowNotice(L.Get("settingsRestart", settings.Language));
         }
         internal void ServiceChanged() {
             if (previewing || service == null || IsDisposed) return;
@@ -95,8 +103,10 @@ namespace DragonBreak {
                 catch (Exception ex) {
                     MessageBox.Show(this, ex.Message, "Dragon Break Workshop"); return;
                 }
-                settings = dialog.Result; outcome = null;
-                UpdateLabels(); ServiceChanged();
+                if (settings.Problem != null) noticeShown = false;
+                settings = LauncherSettings.Load(root, LauncherSettings.UserFile); outcome = null;
+                settings.ServiceAutostart = dialog.Result.ServiceAutostart; // the choice survives a failed reload
+                ShowSettingsNotice(); UpdateLabels(); ServiceChanged();
                 if (service == null) SetStatus(L.Get("ready", settings.Language));
                 if (!dialog.StartupChanged) return;
                 // Task Scheduler can take 45 s. On failure ServiceChanged shows LastProblem

@@ -1,0 +1,25 @@
+{
+  "schema": "modops.tool-manifest.v1",
+  "tool_id": "pgpatcher",
+  "display_name": "PGPatcher",
+  "phase": "mesh_build",
+  "mode": "mo2_cli",
+  "pin": {
+    "label": "PGPatcher",
+    "version": "2.4.0",
+    "source": "https://github.com/hakasapl/PGPatcher/releases/tag/2.4.0 (PGPatcher-2.4.0.zip, catalogue SHA-256 2c3141961e5c7d28367649185a5f48aa9d253f44caff3f9d769c4cd8a1956a58); 2.6.0 is also accepted",
+    "env": "MODOPS_PGPATCHER_EXE",
+    "sha256": {
+      "d4f48ea66c1b278d152690ff1c2a0ebc22d8f44d686f3dafd686a2d3fead4fdc": "PGPatcher.exe 2.4.0",
+      "5e2b859650a4b09ea1dc7605576b1c0deb6feba6642b37be8a77586a9423fb37": "PGPatcher.exe 2.6.0"
+    },
+    "dotnet": {
+      "kind": "bundled",
+      "runtimeconfig": "dotnetlib/PGMutagen.runtimeconfig.json",
+      "files": [
+        "dotnetlib/hostfxr.dll",
+        "dotnetlib/coreclr.dll"
+      ]
+    }
+  }
+}

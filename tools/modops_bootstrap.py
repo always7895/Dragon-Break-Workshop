@@ -8,7 +8,7 @@ SUPPORTED_RUNTIME, STEAM_APP_ID = (1, 7, 104), "489830"
 PIN_FILE = Path(__file__).resolve().parents[1] / "config" / "bootstrap-lock.json"
 WINDOWS_MAX_PATH, DEEPEST_INSTALLED_MOD_PATH, DEEPEST_MOD_RELATIVE_PATH = 260, 194, 159
 INSTALL_STAGING_PREFIX = len(".modops-stage-") + 32 + len("\\unpacked\\")
-DOWNLOAD_HOSTS = ("github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com", "www.python.org", "download.visualstudio.microsoft.com")
+DOWNLOAD_HOSTS = ("github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com", "www.python.org", "download.visualstudio.microsoft.com", "builds.dotnet.microsoft.com")
 VC_RUNTIME_PAGE = "https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist"
 REQUIRED_MASTERS = ("Skyrim.esm", "Update.esm", "Dawnguard.esm", "HearthFires.esm", "Dragonborn.esm")
 SKSE_FILES, GAME_INIS = ("skse64_loader.exe", "skse64_1_7_104.dll"), ("Skyrim.ini", "SkyrimPrefs.ini")
@@ -117,17 +117,33 @@ class NativeOps:
         try: modops_net.fetch_to_file(url, str(target), sha256=sha256, hosts=DOWNLOAD_HOSTS, headers={"User-Agent": "DragonBreak-Workshop"}, timeout=120)
         except modops_net.NetRefused as exc: raise BootstrapError(f"download refused: {exc}") from None
     def seed_first_launch(self, **kw): return seed_first_launch(registry=BethesdaRegistry(), **kw)
+    def fetch_vcredist(self, b):  # fetched before elevation, so one UAC prompt covers the installer too
+        if self.vcredist_installed((pin := b._pin("vcredist"))["version"]): return {}
+        exe, target = b.acquire("vcredist"), b.cache / pin["filename"]
+        if exe != target: atomic_replace_bytes(target, exe.read_bytes(), make_parents=True)
+        return {"vcredist": {"path": str(target), "sha256": pin["sha256"], "filename": pin["filename"]}}
     def provision_host(self, b):
         import modops_audio, modops_elevate
-        s, out = b.settings, {}
+        s, out, low = b.settings, {}, None
+        def attempt(name, fn, arg):  # one failed download must not hide the other host checks
+            try: return fn(arg)
+            except (OSError, RuntimeError, subprocess.SubprocessError) as exc: print(f"[preflight] FAIL {name}: {exc}", flush=True)
         try:
-            el = modops_elevate.run(SimpleNamespace(project_root=str(b.project), game_root=s["game_root"], mo2_root=s["mo2_root"], cache_root=s.get("download_cache_dir"), backup_dir=s["backup_dir"], installers={}))
+            dotnet, installers = attempt("dotnet", ensure_dotnet, b.context), attempt("vcredist", self.fetch_vcredist, b) or {}
+            el = modops_elevate.run(SimpleNamespace(project_root=str(b.project), game_root=s["game_root"], mo2_root=s["mo2_root"], cache_root=s.get("download_cache_dir"), backup_dir=s["backup_dir"], installers=installers,
+                                                     dotnet_desktop_ok=lambda: bool(dotnet), vcredist_ok=lambda: self.vcredist_installed(b._pin("vcredist")["version"])))
             out["elevation"] = el.get("status")
+            if el.get("reboot_reasons"): print(f"[preflight] Restart Windows to finish: {', '.join(map(str, el['reboot_reasons']))}", flush=True)
             free = lambda d: shutil.disk_usage(d + "\\").free / 2 ** 30 if os.path.isdir(d + "\\") else None
             host = preflight(steam_roots=[str(r) for r in self.steam_roots()], mo2_root=s["mo2_root"], tier=s.get("size") if s.get("size") in TIER_GB else 1000, flags=flags_from_elevate(el.get("state") or {}),
                              read_text=_read_text, is_file=os.path.isfile, file_version=lambda f: self.runtime_version(Path(f)), free_gb=free)
             out.update(preflight=host["status"], checks=host["checks"], audio=modops_audio.probe_default_audio_format())
+            for c in (c for c in host["checks"] if c["status"] != "PASS"): print(f"[preflight] {c['status']} {c['check']}: {c['detail']}. Owner step: {STEPS[c['check']]}", flush=True)
+            low = next((c["detail"] for c in host["checks"] if (c["check"], c["status"]) == ("space", "FAIL")), None)
         except (OSError, ValueError, KeyError, TypeError, AttributeError, RuntimeError) as exc: out["error"] = f"{type(exc).__name__}: {exc}"
+        if "error" in out: print(f"[preflight] FAIL host checks: {out['error']}", flush=True)
+        # TIER_GB sizes an empty install: a populated mods folder already holds that space
+        _need(not low or any((Path(s["mo2_root"]) / "mods").glob("*")), f"Not enough disk space: {low}. {STEPS['space']}")
         return {**out, **({} if modops_elevate.under_test_runner() else self.optimize_host(b))}  # tests never mutate the live OS
     def optimize_host(self, b):  # first run: hardware report, then snapshot-first OS tuning (per-app Auto-HDR off only under HDR)
         s, hw = b.settings, __import__("modops_hardware")
@@ -135,6 +151,9 @@ class NativeOps:
             hctx = SimpleNamespace(catalogue=str(b.project / "config" / "modlist-catalog.json"), profile_dir=str(Path(s["mo2_root"]) / "profiles" / b.profile), game=Path(s["game_root"]), mo2=Path(s["mo2_root"]), proxy_report=None)
             rep = hw.build_hardware_report(hctx, write=True)
             opt = hw.apply_os_optimization(hctx, dry_run=False, fix_autohdr=bool((rep.get("display") or {}).get("hdr_active")))
+            gpu, driver, hags = rep.get("gpu") or {}, rep.get("driver") or {}, ((opt.get("audit") or {}).get("checks") or {}).get("hags") or {}
+            print(f"[preflight] GPU driver {driver.get('version') or 'unknown'}; official driver page: {driver.get('url') or 'your GPU vendor'}", flush=True)
+            if gpu.get("fg_supported") and hags.get("status") in ("CHANGE", "UNKNOWN"): print(f"[preflight] WARN hags: off or unset. Owner step: {hags['note']}", flush=True)
             return {"hardware": rep.get("recommendations"), "os_optimization": {"steps": len(opt.get("steps") or ()), "summary": (opt.get("audit") or {}).get("summary")}}
         except Exception as exc: return {"os_optimization": {"error": f"{type(exc).__name__}: {exc}"}}
     def vcredist_installed(self, minimum):
@@ -178,6 +197,19 @@ class NativeOps:
 def _regular(path):
     for part in (path, *path.parents): _need(not (part.is_symlink() or (part.exists() and getattr(part.lstat(), "st_file_attributes", 0) & 0x400)), f"Link/reparse point refused: {part}")
     return path.is_file()
+def ensure_dotnet(ctx, *, ops=None, pin=None):  # returns DOTNET_ROOT and exports it to the tools this process starts; never needs UAC
+    root, pin = Path(ctx.mo2) / "tools" / "dotnet", pin or json.loads(PIN_FILE.read_text(encoding="utf-8"))["artifacts"]["dotnet"]
+    if (found := __import__("modops_elevate").dotnet10_root(root, Path(__file__).with_name("dotnet"))) is None:
+        _need(not (_regular(root) or root.exists()), f"{root} exists without a .NET 10 runtime; delete it, then start again")
+        root.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix=".dotnet-", dir=root.parent) as tmp:
+            archive, stage = Path(tmp) / pin["filename"], Path(tmp) / "dotnet"
+            (ops := ops or NativeOps()).download(pin["url"], archive, sha256=pin["sha256"])
+            ops.extract(archive, stage, None)  # refuses links and path traversal
+            _need(all((stage / p).is_file() for p in ("dotnet.exe", f"shared/Microsoft.NETCore.App/{pin['version']}/coreclr.dll")), "Unexpected .NET runtime archive layout")
+            os.replace(stage, found := root)
+    os.environ["DOTNET_ROOT"] = str(found)
+    return found
 class Bootstrap:
     def __init__(self, project, *, ops=None, pins=None, profile="ModOps-Main"):
         self.project, self.ops = Path(project).resolve(), ops or NativeOps()
@@ -470,20 +502,15 @@ ORDER = ("steam", "runtime", "auto_update", "space", "long_paths", "pagefile", "
 AUTO_UPDATE_ON_LAUNCH = "1"  # appmanifest AutoUpdateBehavior: 0 always, 1 only on launch, 2 high
 STEPS = {
     "steam": "Install Steam and Skyrim Special Edition (app 489830), start it once, then rerun.",
-    "runtime": "Restore runtime 1.7.104 (Steam depot or downgrade patcher); keep auto-update "
-               "on 'only on launch'.",
-    "auto_update": "Steam > Skyrim SE > Properties > Updates: 'Only update this game when I "
-                   "launch it', so 1.7.104 is never patched behind the toolkit.",
-    "controlled_folder_access": "Allow SkyrimSE.exe, skse64_loader.exe and ModOrganizer.exe in "
-                                "Defender Controlled Folder Access, or the saves cannot be written.",
-    "onedrive_kfm": "Move Documents (and mo2_root) out of OneDrive Known Folder Move; synced "
-                    "saves and INIs lock and roll back.",
+    "runtime": "Restore runtime 1.7.104 (Steam depot or downgrade patcher); keep auto-update on 'only on launch'.",
+    "auto_update": "Steam > Skyrim SE > Properties > Updates: 'Only update this game when I launch it', so 1.7.104 is never patched behind the toolkit.",
+    "controlled_folder_access": "Allow SkyrimSE.exe, skse64_loader.exe and ModOrganizer.exe in Defender Controlled Folder Access, or the saves cannot be written.",
+    "onedrive_kfm": "Move Documents (and mo2_root) out of OneDrive Known Folder Move; synced saves and INIs lock and roll back.",
     "space": "Free disk space on the listed drives or set mo2_root to a larger drive.",
     "long_paths": "Accept the one UAC prompt: modops_elevate sets LongPathsEnabled=1.",
-    "pagefile": "Accept the one UAC prompt: modops_elevate sets a system-managed pagefile "
-                "(>= 20 GB commit).",
+    "pagefile": "Accept the one UAC prompt: modops_elevate sets a system-managed pagefile (>= 20 GB commit).",
     "vcredist": "Accept the VC++ 2015-2022 x64 install offered by bootstrap.ensure_runtime.",
-    "dotnet": "Accept the .NET Desktop Runtime install offered by the elevation helper.",
+    "dotnet": "Rerun online: bootstrap installs portable .NET 10 without UAC; or install it from https://dotnet.microsoft.com/download/dotnet/10.0.",
 }
 class VdfError(ValueError): pass
 _TOKEN = re.compile(r'\s+|//[^\n]*|([{}])|"((?:\\.|[^"\\])*)"|\[\$[^\s{}"]*|([^\s{}"]+)', re.S)  # shortcut: platform conditionals ([$WIN32]) dropped
@@ -563,10 +590,8 @@ def preflight(*, steam_roots, mo2_root, tier, flags, read_text, is_file, file_ve
     low = [f"{d} {have:.0f}/{gb} GB" for d, (have, gb) in short.items() if have is not None and have < gb]
     rows["space"] = ("FAIL", "; ".join(low)) if low else (("UNVERIFIED", "unreadable " + ",".join(unknown)) if unknown else ("PASS", str(need)))
     commit = flags.get("pagefile_commit_gb")
-    for name, ok in (("long_paths", flags.get("long_paths_enabled")),
-                     ("pagefile", None if commit is None else commit >= PAGEFILE_MIN_GB),
-                     ("vcredist", flags.get("vcredist_ok")),
-                     ("dotnet", flags.get("dotnet_desktop_ok"))):
+    for name, ok in (("long_paths", flags.get("long_paths_enabled")), ("pagefile", None if commit is None else commit >= PAGEFILE_MIN_GB),
+                     ("vcredist", flags.get("vcredist_ok")), ("dotnet", flags.get("dotnet_desktop_ok"))):
         rows[name] = _verdict(ok, "ok" if ok else f"{name} not ready")
     cfa = flags.get("controlled_folder_access")  # Get-MpPreference: 0 off, 1 block, 2 audit
     blocks = cfa == 1 and not flags.get("cfa_apps_allowed")
@@ -640,10 +665,8 @@ def seed_environment(game, *, registry, local_appdata, make_dir=os.makedirs):
     make_dir(ntpath.join(local_appdata, "Skyrim Special Edition"), exist_ok=True)
     return {"registry": status, "appdata": "ENSURED"}
 def _blocked(verdict, reason): return {"verdict": verdict, "seeded": [], "reason": reason}
-def seed_first_launch(*, library, ini_dir, hardware=None, read_text, is_file,
-                      write=write_atomic, profile_dir=None, cloud_roots=None,
-                      readonly=is_readonly, registry=None, local_appdata=None,
-                      make_dir=os.makedirs):
+def seed_first_launch(*, library, ini_dir, hardware=None, read_text, is_file, write=write_atomic, profile_dir=None, cloud_roots=None,
+                      readonly=is_readonly, registry=None, local_appdata=None, make_dir=os.makedirs):
     dirs = {"": ini_dir, **({"profile/": profile_dir} if profile_dir else {})}
     roots = onedrive_roots() if cloud_roots is None else cloud_roots
     cloud = [d for d in dirs.values() if any(_under(d, r) for r in roots)]

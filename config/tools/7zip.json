@@ -1,0 +1,19 @@
+{
+  "schema": "modops.tool-manifest.v1",
+  "tool_id": "7zip",
+  "display_name": "7-Zip",
+  "phase": "bootstrap",
+  "mode": "cli",
+  "pin": {
+    "label": "7-Zip",
+    "version": "26.02 x64 (installer) / 26.06 extra 7za.exe",
+    "source": "https://www.7-zip.org/a/7z2602-x64.exe; https://github.com/ip7z/7zip/releases/download/26.06/7z2606-extra.7z",
+    "env": "MODOPS_7Z",
+    "sha256": {
+      "83967f1b02b43c4efeda302795722c809e0e81b8307de73558d10484d5676a7d": "7z.exe 26.02 x64",
+      "dd3757f31c97e33776f2590317d4fb12f2da075db3dbb1e3f94d0f2a01d84ffa": "x64/7za.exe 26.06",
+      "5f891b035cc23fa7923c135cf22b6d97464c61858a96a374b9ce365ed2ffb566": "7za.exe 26.06 (x86)"
+    },
+    "dotnet": null
+  }
+}

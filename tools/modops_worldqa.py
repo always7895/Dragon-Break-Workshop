@@ -2601,7 +2601,7 @@ def menu_stall_sample(ctx, st, pid, since, menu_papyrus, run_dir, elapsed, previ
 ADVISOR_MAX_CALLS, ADVISOR_EVERY, ADVISOR_JOIN = 40, 15, 10
 ADVISOR_ACT_P, ADVISOR_MAX_ACTIONS, ADVISOR_ACT_MAX_AGE = 0.80, 3, 10
 ADVISOR_ENTER_STAGES = ("world_settle", "walk", "idle")
-ADVISOR_MAX_WIDTH, ADVISOR_MAX_BYTES, ADVISOR_FLAG_P = 640, 16 * 1024 * 1024, 0.6
+ADVISOR_MAX_WIDTH, ADVISOR_MAX_BYTES, ADVISOR_FLAG_P, ADVISOR_TIMEOUT_S = 448, 16 * 1024 * 1024, 0.6, 115.0
 ADVISOR_FLAG_SCREENS, ADVISOR_IN_WORLD = ("message_box", "black_or_frozen", "other_window"), ("world_signal", "walk_start", "walk_end", "idle_end")
 ENTER_ACTION = "press_enter_to_dismiss_message"
 ADVISOR_QUESTIONS = {"screen": {"type": "choice", "instructions": "Which screen does this screenshot of the Skyrim window show?", "criteria": {"main_menu": "The Skyrim main menu.", "loading_screen": "A loading screen (artwork or a model with tips or a progress bar).",
@@ -2725,7 +2725,7 @@ class LiveAdvisor:
             record, started, error, answers, wants_enter = dict(base, latency_s=None, answers=None, action_taken=None), self._clock(), None, None, False
             try:
                 qs = {**ADVISOR_QUESTIONS, **CHARACTER_QUESTIONS} if state.get("controller_signal") in ADVISOR_IN_WORLD else ADVISOR_QUESTIONS
-                if not (answers := client.evaluate(state, qs, [mp or path])): error = "no verified answer"
+                if not (answers := client.evaluate(state, qs, [mp or path], **({} if self._client else {"timeout": ADVISOR_TIMEOUT_S}))): error = "no verified answer"
             except Exception as exc: error = f"{type(exc).__name__}: {exc}"
             finally: Path(mp).unlink(missing_ok=True) if mp else None
             record["latency_s"] = round(self._clock() - started, 2)
@@ -2738,6 +2738,9 @@ class LiveAdvisor:
                 if self._sealed: return
                 self._records.append(record)
                 self._pending = (record, submitted_at) if (wants_enter and state.get("stage") in ADVISOR_ENTER_STAGES and not self._stop) else None
+                if error and len(self._records) > 1 and self._records[-2].get("label"):  # two in a row: stop piling requests on the server's single lock
+                    record["reason"] += "; advisor disabled for the rest of the run"
+                    self.stop()
     def evidence(self):
         if self._thread is None: self._go_down("never started: the run ended before the menu settled")
         with self._cv:

@@ -839,6 +839,10 @@ def run_doctor(ctx, *, os_audit=None):
     tier = rep["tiers"]["effective_verified_max"]
     rep["scale_ceiling"] = _scale_ceiling(ctx, rep["capacity"], rep["ref_handles"], tier)
     rep["holistic_qa"] = _safe(lambda: holistic_qa(ctx, rep))
+    rep["tool_updates"] = rd("tool-updates.json") or _read_json(Path(ctx.mo2) / "modops/tool-updates.json")
+    import modops_tool_engine as te
+    if fn := getattr(te, "tool_registry_status", None):
+        rep["tool_registry"] = _safe(lambda: fn(ctx))
     return rep
 def _vfs_roots(ctx):
     from modops_vfs_engine import ordered_mods
@@ -961,7 +965,7 @@ def holistic_qa(ctx, base_rep=None):
         "conflicts": st(dr.get("status") == "FAIL", dr.get("status") not in (None, "PASS"), bool(dr)),
         "graphics": st(c1.get("status") == "FAIL", bool(gfx), bool(c1 or trp or gfx), missing=gfx, **({"visual_fidelity": vf} if vf else {})),
         "patches": st(vg.get("status") == "FAIL" or vg.get("ok") is False,
-            vg.get("status") == "WARN" or bool(vg.get("offenders") or vg.get("disabled") or pw), bool(vg or pw),
+            vg.get("status") == "WARN" or bool(vg.get("offenders") or pw), bool(vg or pw),
             **({"warnings": pw} if pw else {})),
         "translation": st(cht.get("finalscan_ok") is False, (cht.get("english_left") or 0) > 0, cht.get("finalscan_ok") is not None),
         "animations": st(False, bool(hit("FEMALE_ANIM_SHARED_LEAK") or aw or pandora and not any(pandora.rglob("*.hkx"))), leaks=hit("FEMALE_ANIM_SHARED_LEAK"),
@@ -977,8 +981,7 @@ def holistic_qa(ctx, base_rep=None):
         "ai_models": {"status": "OFFLINE_GATED"} if gated else _safe(lambda: st(False, summary=mm.discover_all(extra_ports=True).get("summary")))}
     bad = {k: d.get("status") for k, d in dims.items() if d.get("status") in ("WARN", "FAIL", "ERROR")}
     d_state = {**bad, "pbr_clobbered": pbr["clobbered_files"], "gfx_issues": ",".join(gfx[:6]), "english_left": cht.get("english_left") or 0, "retired_dups": len(dims["mods"]["retired_duplicates"])}
-    q = {"priority_action": {"type": "choice", "instructions": "Next step for this Skyrim modlist?", "criteria": {k: k for k in ("ready", "rebuild_patches", "quarantine_asset", "investigate_quest_or_crash")}},
-        "safe_to_launch": {"type": "noul", "instructions": "Safe to launch Skyrim now?"}}
+    q = {"safe_to_launch": {"type": "noul", "instructions": "Safe to launch Skyrim now?"}}
     res = _safe(lambda: mm.decide(d_state, q, auto_start=False, timeout=3.0)) if bad and not gated else {}
     return {"dimensions": dims, "decision_arbitration": {"status": "DECIDED", "answers": res["answers"]} if res.get("ok") else {"status": "SKIPPED", "reason": res.get("reason")}}
 def doctor_lines(rep):
@@ -988,6 +991,12 @@ def doctor_lines(rep):
     first = next((f"; {n} error: {r['top_error']}" for n, r in e4.items() if isinstance(r, dict) and r.get("top_error")), "")
     verdict = "YES" if (play := rep.get("ready_to_play") or {}).get("ready") else f"NO {play.get('blockers')}" + (f" stale {s}" if (s := rep.get("stale_evidence")) else "")
     stale = " [stale]" if crash.get("stale") else ""
+    qa, tu, reg = (rep.get(k) or {} for k in ("holistic_qa", "tool_updates", "tool_registry"))
+    bad = [f"{k} {s}" for k, d in (qa.get("dimensions") or {}).items() if (s := d.get("status")) in ("WARN", "FAIL")]
+    ups = ", ".join(f"{u.get('name')} {u.get('installed')} -> {u.get('available')}" for u in tu.get("updates") or ())
+    more = {"holistic QA": ", ".join(bad), "tool updates": tu and (ups or "none"),
+        "tool registry": reg.get("error") if isinstance(reg, dict) else dict(Counter(r["status"] for r in reg))}
+    extra = "".join(f"\n[doctor] {k}: {v}" for k, v in more.items() if v)  # callers index nine rows
     return [f"[doctor] ready to play: {verdict}; OS/GPU: {os_rep.get('summary') or os_rep.get('error')}",
         f"[doctor] plugins: {cap['full']} full / {cap['light']} light (limits {cap['limit_full']}/{cap['limit_light']}), over {cap['over_capacity']}",
         f"[doctor] RefHandles: {ref['spec_count']} < {ref['spec_threshold']}; verified tier {rep['tiers']['effective_verified_max']}",
@@ -996,7 +1005,7 @@ def doctor_lines(rep):
         f"[doctor] DESC.ini: {desc.get('files')} files, {desc.get('english_left')} English rows ({desc.get('unique_english')} unique)",
         f"[doctor] rule logs: {e4_text}{first}",
         f"[doctor] saves: {saves.get('status')} ({len(saves.get('saves') or ())} checked)",
-        f"[doctor] crash: {crash.get('status')}{stale} {crash.get('module') or ''} {[h['code'] for h in crash.get('hints') or ()]}"]
+        f"[doctor] crash: {crash.get('status')}{stale} {crash.get('module') or ''} {[h['code'] for h in crash.get('hints') or ()]}{extra}"]
 ESL_LIMITS = {True: (range(1, 0x1000), 4095), False: (range(0x800, 0x1000), 2048)}  # HEDR>=1.71 opens 0x001-0x7FF
 _FACEGEN = ("meshes/actors/character/facegendata/facegeom", "textures/actors/character/facegendata/facetint")
 def _coupled_path(rel):

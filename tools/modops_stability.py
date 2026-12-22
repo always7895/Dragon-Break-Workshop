@@ -522,6 +522,7 @@ def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=N
         if vrr_value is not None and type(vrr_value) is not bool: raise ValueError("catalogue scale.vrr must be true, false, or null")
     else: vrr_value, vrr_source = hardware.get("vrr"), "probe"
     refresh = int(r) if (r := hardware.get("refresh_hz")) and int(r) > 1 else None
+    if vrr_source == "catalogue" and vrr_value and refresh and refresh <= 75: vrr_value = False  # shortcut: assumes <= 75 Hz screens lack VRR, --vrr on overrides, drop when VRR is probed
     gpu = str(hardware.get("gpu") or "")
     nvidia_rtx = (nvidia := "nvidia" in gpu.casefold()) and bool(re.search(r"\bRTX\b", gpu, re.I))
     trp = nvidia_rtx and _find_config(ctx, (tp := "SKSE/Plugins/TheosRenderPipeline") + ".dll")

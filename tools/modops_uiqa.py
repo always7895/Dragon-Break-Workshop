@@ -5,7 +5,7 @@ import modops_vision
 from modops_shared import sha256_bytes
 from modops_worldqa import _must, _try_or
 UI_BUDGET_S, JUDGE_RESULT_TIMEOUT_S = 420.0, 360.0
-CLOSE_POLLS, CLOSE_READ_TIMEOUT_S = 3, 2.0
+CLOSE_POLLS, CLOSE_READ_TIMEOUT_S, MAP_SHADER_TIMEOUT_S = 3, 2.0, 90
 SKILLS_ENTER_ATTEMPTS, SKILLS_OPEN_POLLS = 2, 20
 MCM_PAGE_FIRST_SETTLE_S, MCM_ROW_LIMIT, MARGINAL_CONFIDENCE = 0.8, 10, 0.85
 HUD_QUIET_MAX_S, HUD_QUIET_POLL_S, HUD_TEXT_CELL_LUMA, HUD_TEXT_MAX_CELLS = 8.0, 0.5, 170, 3
@@ -335,6 +335,7 @@ def run_ui_checks(sender, native, capture, *, judge=modops_vision.judge, profile
             tap(key)
             if poll_flag(MENU_FLAG[name], polls) or is_open(): break
         sleep(0.45 if name == "map" else 0.15)  # the 3D map camera zooms in after the menu flag is set
+        if name == "map": state(timeout=MAP_SHADER_TIMEOUT_S)  # the first world-map open compiles LOD shaders (49 s seen live)
         check_menu(name)
         if name == "magic" and is_open("magic_menu_open"):  # favorite a spell for open_favorites
             for key in ("Down", "F"): tap(key, wait_s=0.10)

@@ -4,7 +4,7 @@ from collections import Counter
 from ctypes import wintypes as w
 from pathlib import Path
 from types import SimpleNamespace
-from modops_shared import run_hidden, write_json
+from modops_shared import read_json_or, run_hidden, write_json
 HARDWARE_SCHEMA, GIB = "modops.hardware-report.v2", 2**30
 # DXGI_ADAPTER_FLAG3_SOFTWARE is 0x2 (0x4 is ACG_COMPATIBLE and is set on real GPUs).
 SOFTWARE_VENDOR, FLAG3_SOFTWARE, HDR10_COLOR_SPACE, HIGH_PERFORMANCE = 0x1414, 0x2, 12, 2
@@ -226,6 +226,8 @@ def build_hardware_report(ctx, *, backend=None, write=True):
               "display": display, "system": {"ram_bytes": ram, "nvme_free_bytes": free, "storage_hdd": hdd},
               "recommendations": recommend_tiers(gpu, display, ram, free, scale_cfg=scale, storage_hdd=hdd),
               "auto_hdr": auto_hdr_policy(display, cs_hdr=bool(getattr(ctx, "cs_hdr", False)), autohdr=autohdr)}
+    pages = read_json_or(Path(__file__).resolve().parents[1] / "config" / "bootstrap-lock.json", {}).get("driver_pages") or {}
+    report["driver"] = {"version": gpu["driver_version"], "url": pages.get(gpu["vendor"])}
     if write: write_json(Path(ctx.profile_dir) / "modops-hardware-report.json", report)  # atomic, makes the profile dir
     return report
 # Out-of-game optimizer: read-only audit, snapshot-first apply, restore from that snapshot.
@@ -323,8 +325,8 @@ def audit_os_optimization(ctx=None, *, runner=None, reg_reader=None, cache_dirs=
         cur = _num(r"([01])\s*[（(]", (text.splitlines() or [""])[0]) if rc == 0 else None  # line 1: volume state, any UI language
         checks["ntfs_8dot3"] = _row(cur, 1, cur == 1, drive=drive, **({} if cur is not None else {"detail": ("NEEDS_ELEVATION: " if rc != 0 else "") + text.strip()[:160]}))
     rc, text = _out(run, ["powercfg", "/getactivescheme"])
-    m = re.search(r"([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})", text.lower()) if rc == 0 else None
-    cur, schemes = m and m.group(1), (_out(run, ["powercfg", "/list"])[1] or "").lower()
+    m = re.search(_GUID, text.lower()) if rc == 0 else None
+    cur, schemes = m and m.group(), (_out(run, ["powercfg", "/list"])[1] or "").lower()
     checks["power_plan"] = {**_row(cur, ULTIMATE_PLAN, cur in (ULTIMATE_PLAN, MODOPS_ULTIMATE) or cur == HIGH_PLAN and ULTIMATE_PLAN not in schemes and MODOPS_ULTIMATE not in schemes), "ultimate_upgrade_available": cur not in (ULTIMATE_PLAN, MODOPS_ULTIMATE), "modops_scheme_present": MODOPS_ULTIMATE in schemes}
     for name, (hive, key, value, rec) in OS_REGISTRY.items():
         rec = MPO_OFF if name == "mpo" and include_mpo else rec
@@ -333,7 +335,7 @@ def audit_os_optimization(ctx=None, *, runner=None, reg_reader=None, cache_dirs=
         bad = cur is not None and not _dword(cur)  # never planned, so restore never retypes it
         checks[name] = {"current": None if bad else cur, "recommended": rec, "status": "UNKNOWN" if bad else "ADVISORY" if rec is None else "OPTIMAL" if cur == rec else "CHANGE", **({"detail": f"unreadable or not REG_DWORD: {cur}"[:200]} if bad else {})}
     checks["mpo"]["note"] = f"OverlayTestMode={MPO_OFF} disables MPO; opt-in (--include-mpo) only when HDR/VRR flicker appears"
-    checks["hags"]["note"] = "needed by CS frame generation; set in Settings > Display > Graphics, then reboot"
+    checks["hags"]["note"] = "needed by CS frame generation; turn on Settings > Display > Graphics > Hardware-accelerated GPU scheduling, then reboot"
     checks["nvidia"] = _nvidia_row(run, _shader_cache_dirs() if cache_dirs is None else cache_dirs)
     try: checks["audio"] = _audio_row(reg)
     except OSError as exc: checks["audio"] = {"status": "UNKNOWN", "current": None, "recommended": f"<= {AUDIO_MAX_HZ} Hz", "detail": str(exc)[:200]}
@@ -437,6 +439,6 @@ def main(argv=None):
     ctx = SimpleNamespace(catalogue=cat, profile_dir=opt("--profile-dir", "."), game=None, proxy_report=None)
     try: report = build_hardware_report(ctx, write="--profile-dir" in a)
     except (HardwareError, OSError, KeyError, ValueError) as e: return print(f"hardware probe failed: {e}", file=sys.stderr) or 1
-    print(json.dumps(report, indent=2, sort_keys=True) if "--json" in a else f"{report['gpu']['description']} {report['display']['width']}x{report['display']['height']}@{report['display']['refresh_hz']} {report['recommendations']}")
+    print(json.dumps(report, indent=2, sort_keys=True) if "--json" in a else f"{report['gpu']['description']} {report['display']['width']}x{report['display']['height']}@{report['display']['refresh_hz']} {report['recommendations']} driver {report['driver']}")
     return 0
 if __name__ == "__main__": sys.exit(main())

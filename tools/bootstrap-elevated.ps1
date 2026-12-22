@@ -102,7 +102,7 @@ if (-not $Rollback) {
     if ([IO.Path]::GetFullPath($Settings.game_root) -ine $Task.game_root -or [IO.Path]::GetFullPath($Settings.mo2_root) -ine $Task.mo2_root) { Fail 'SETTINGS_ROOTS' }
     $Exe = Join-Path $Task.game_root 'SkyrimSE.exe'
     if (-not (Test-Path -LiteralPath $Exe -PathType Leaf) -or -not ((Get-Item -LiteralPath $Exe).VersionInfo.FileVersion -like '1.7.104*')) { Fail 'GAME_VERSION' }
-    $Mo2 = @(Get-ChildItem -LiteralPath $Task.mo2_root -Force -ErrorAction SilentlyContinue)
+    $Mo2 = @(Get-ChildItem -LiteralPath $Task.mo2_root -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne 'tools' })
     if ($Mo2.Count -and -not ($Mo2 | Where-Object { $_.Name -in 'ModOrganizer.exe', 'portable.txt' })) { Fail 'MO2_ROOT' }
     $ExclRoots = @($Task.exclusion_roots)
     if ($ExclRoots.Count -gt 3 -or @($ExclRoots | Where-Object { @($Task.game_root, $Task.mo2_root, $Task.cache_root) -notcontains $_ }).Count) { Fail 'EXCLUSION_ROOTS' }

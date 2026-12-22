@@ -1,15 +1,17 @@
 """Fail-closed pre-acquire requirement closure for Dragon Break Workshop."""
-import copy, datetime as dt, fnmatch, http.client, json, os, re, shutil, time, urllib.error
+import collections, copy, datetime as dt, fnmatch, http.client, json, os, re, shutil, time, urllib.error
 from pathlib import Path
 import modops, modops_add as add
 from modops_shared import hash_file, read_json_or, read_modlist_lines, write_json
 from modops_size import SMOKE, selected_entry, selected_size
+from modops_tool_engine import load_tool_registry, registry_supersedes
 from modops_sources import NexusGithubAdapter, RequirementsSchemaError, requirement_modid
 SCHEMA, CACHE_SCHEMA = "modops.requirements.v1", "modops.requirements-cache.v2"
 CACHE_TTL, NEGATIVE_TTL, MAX_DEPTH = dt.timedelta(days=7), dt.timedelta(days=1), 3
 DEFAULT_CALL_BUDGET, DEFAULT_TIME_BUDGET = 400, 600
 _NEXUS_ALIASES = {266: ("Unofficial Skyrim Special Edition Patch - USSEP",), 120946: ("PGPatcher 2.4.0",), 43158: ("Lux",), 56095: ("Lux Orbis 4.5",), 37085: ("Embers XD",)}
-_KNOWN_ALTERNATIVES = ({"modids": [33746, 92109], "mod_names": ["Dynamic Animation Replacer", "Open Animation Replacer"]}, {"modids": [3038, 60033], "mod_names": ["FNIS SE", "Fores New Idles in Skyrim SE - FNIS SE", "Nemesis Unlimited Behavior Engine", "Nemesis", "Pandora Behaviour Engine"]}, {"modids": [32444], "mod_names": ["Address Library for SKSE Plugins", "Address Library for SKSE Plugins VR", "VR Address Library"]},)
+_SUPERSEDES = registry_supersedes(_TOOLS := load_tool_registry())
+_KNOWN_ALTERNATIVES = ({"modids": [33746, 92109], "mod_names": ["Dynamic Animation Replacer", "Open Animation Replacer"]}, {"modids": _SUPERSEDES.pop("pandora", []), "mod_names": ["FNIS SE", "Fores New Idles in Skyrim SE - FNIS SE", "Nemesis Unlimited Behavior Engine", "Nemesis", "Pandora Behaviour Engine"]}, {"modids": [32444], "mod_names": ["Address Library for SKSE Plugins", "Address Library for SKSE Plugins VR", "VR Address Library"]}, *({"modids": [m for m in (_TOOLS[t]["source"].get("modid"), *old) if m]} for t, old in _SUPERSEDES.items()))
 _GEN_PREFIXES = ("pgpatcher output", "dyndolod output", "easynpc output", "bodyslide output", "nemesis output", "pandora output")
 _VR_LE_RE = re.compile(r"\b(?:sksevr|skyrim\s+vr|vr[- ]only|vr\s+edition|legendary\s+edition|skyrim\s+le|oldrim|le[- ]only|vr)\b", re.I)
 INSTALLED_REGISTRY, REGISTRY_SCHEMA, _OVERLAYS = "modops-installed-registry.json", "modops.installed-registry.v1", ("Translation", "Generated")
@@ -143,13 +145,8 @@ def _different_runtime(label): return bool(_VR_LE_RE.search(str(label or "")))
 def _reason(detail, state, *, evidence, action, reason=None, name=None, modid=None):
     detail.append({"name": name, "modid": modid, "state": state, "evidence": evidence, "action": action, "reason": reason})
 def _warning_reasons(rows):
-    counts = {}
-    for rec in rows.values():
-        for req in rec.get("requirements", ()):
-            if req.get("state") == "REVIEW":
-                r = str(req.get("reason") or "unknown")
-                counts[r] = counts.get(r, 0) + 1
-    return dict(sorted(counts.items()))
+    reqs = (req for rec in rows.values() for req in rec.get("requirements", ()) if req.get("state") == "REVIEW")
+    return dict(sorted(collections.Counter(str(req.get("reason") or "unknown") for req in reqs).items()))
 def _new_report_row(name): return {"name": name, "state": "SATISFIED", "requirements": [], "evidence": [], "action": "KEEP"}
 def _set_review(row, master, reason, *, evidence="GENERATED_TES4", action="REGENERATE"):
     if row["state"] == "SATISFIED": row["state"], row["action"] = "REVIEW", "WARN"

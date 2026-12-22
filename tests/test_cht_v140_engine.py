@@ -1,4 +1,3 @@
-"""CHT v1.4.0 engine: record types, decoding, healing, VMAD, Taiwan unification and SKSE UI surfaces."""
 import json, os, shutil, struct, tempfile, time, unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -6,19 +5,15 @@ from unittest import mock
 import test_smoke_translate as ts
 from _helpers import U32, bsa_file, group, plugin_bytes, record, sub, z
 import modops, modops_closure as cl, modops_finalscan as fs, modops_model_translate as mt, modops_translate as tr, modops_vfs_engine as vfs
-
 def wstr(text):
     raw = text.encode("utf-8")
     return struct.pack("<H", len(raw)) + raw
-
 def vmad(mod_name="My Mod", pages=("General", "$KEY"), version=5, tail=b"\x02\x00FRAGMENT-TAIL\x00\x01"):
     props = [wstr("ModName") + b"\x02\x01" + wstr(mod_name), wstr("SomeInt") + b"\x03\x01" + struct.pack("<i", 7),
              wstr("Pages") + b"\x0c\x01" + struct.pack("<I", len(pages)) + b"".join(wstr(p) for p in pages),
              wstr("Refs") + b"\x0b\x01" + struct.pack("<I", 1) + b"\0" * 8, wstr("Flag") + b"\x05\x01\x01"]
     return struct.pack("<hhH", version, 2, 1) + wstr("MyMCM") + b"\x00" + struct.pack("<H", len(props)) + b"".join(props) + tail
-
 def texts(path): return {(t[2], t[1], t[3], t[4]): tr.decode_text(t[5]) for t in tr.read_plugin_text(path)["texts"] if not isinstance(t[5], int)}
-
 class PureEngine(unittest.TestCase):
     def test_decode_repair_and_classify(self):
         for raw, exp in ((b"Boethiah\x92s Pillow Book", "Boethiah's Pillow Book"), (b"You\x92ll", "You'll"), (b"Hmm\x85if Bal", "Hmm...if Bal"),
@@ -140,7 +135,6 @@ class PureEngine(unittest.TestCase):
             self.assertEqual(("時間問題", "$KEY", raw, 0), (doc["X::A Matter of Time"]["Name"], doc["Y::$KEY"]["Name"], (bak / (target.name + ".orig")).read_bytes(),
                                                              tr.localize_overwrite_ui_files(mo2, bak, dictionary={"A Matter of Time": "時間問題"})))
             self.assertEqual(0, tr.localize_overwrite_ui_files(mo2 / "absent"))
-
 class ProfileEngine(ts._ProfileBase, unittest.TestCase):
     def setUp(self):
         super().setUp()
@@ -160,7 +154,6 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         for item in res["resource_files"]: self.mod(tr.FILL_MOD, {item["relative"]: Path(item["path"]).read_bytes()})
         self.profile([tr.FILL_MOD, *mods], [*plugins, *(Path(i["path"]).name for i in res["files"])])
     def fill(self, dictionary, name="out", mods=None, plugins=(), learn=False):
-        """Build the CHT fill into base/name; learn first records the dictionary, mods installs the result."""
         if learn: self.learn(dictionary)
         res = tr.build_cht_fill(self.ctx, dictionary, self.base / name / tr.FILL_NAME)
         if mods is not None: self.install(res, mods, plugins)
@@ -176,12 +169,10 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         if mods is not None: self.profile(mods, plugins)
         return fs.verify_final_winners(self.ctx, scan=None, allowlist_path=self.base / "none.json", glyphs=None)
     def assert_blocked(self, mods=None, plugins=(), **minimums):
-        """The final-winner verify must fail with every named count at or above its minimum; then reset."""
         fin = self.final(mods, plugins)
         self.assertTrue(not fin["ok"] and all(fin["counts"][k] >= v for k, v in minimums.items()), (minimums, fin["counts"]))
         self.reset()
     def assert_raw_blocked(self, name, raws):
-        """Every raw FULL is untrusted, so the fill emits no plugin and the final verify counts each as mojibake; then reset."""
         for b in raws: self.assertTrue(tr._raw_untrusted(b), b)
         recs = b"".join(record("WEAP", 0x800 + i, [sub("EDID", z(f"R{i}")), sub("FULL", s + b"\0")]) for i, s in enumerate(raws))
         self.solo(name, {f"{name}.esp": plugin_bytes([group("WEAP", recs)])}, [f"{name}.esp"])
@@ -233,7 +224,6 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         sc, *_ = tr._scan_with_prior_fill(self.ctx, self.base / "absent.json")
         again = tr.build_cht_fill(self.ctx, dictionary, self.base / "again" / tr.FILL_NAME, scan=sc)
         self.assertEqual(want, {fid: t for p in again["files"] for (_r, fid, s, _n), t in texts(Path(p["path"])).items() if s == "FULL"})
-        # Phase 2B: the validated-targets rescan reuses the first pass's parsed plugins and equals a fresh scan
         src = tr.scan_profile(self.ctx)
         targets = tr._validated_installed_fill_targets(src, dictionary)
         with mock.patch.object(tr, "read_plugin_text", side_effect=AssertionError("unchanged plugin parsed twice")):
@@ -682,11 +672,9 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         self.assertEqual("Boethiah's Pillow", by16["ModOps - CHT Fill - OverH.esp"][("WEAP", 0x810, "FULL", 0)])
         self.assertEqual(("預設配置", "尸鬼"), (by16["ModOps - CHT Fill - GbkInline.esp"][("WEAP", 0x830, "FULL", 0)], by16["ModOps - CHT Fill - GbkInline.esp"][("WEAP", 0x833, "FULL", 0)]))
         self.install(res16, mods, plgs)
-        # Run 2 with empty learned dict on GbkInline default-config GBK + scan=None verify_final_winners
         res_empty = tr.build_cht_fill(self.ctx, {"True HUD Quest": "真實任務", "Loc Quest": "本地任務", "cafés": "咖啡館"}, self.base / "r16_fill2" / tr.FILL_NAME)
         by16_r2 = {Path(f["path"]).name: texts(Path(f["path"])) for f in res_empty["files"]}
         self.assertEqual("預設配置", by16_r2["ModOps - CHT Fill - GbkInline.esp"][("WEAP", 0x830, "FULL", 0)])
-        # Test _t6a_problem rejection on raw_corrupt EN falling back to UTF-8 (RejectPos's Item)
         self.mod("RejectPosCht", {"GbkInline.esp": plugin_bytes([group("WEAP", record("WEAP", 0x832, [sub("EDID", z("G3")), sub("FULL", z("無關翻譯"))]))])})
         self.mod("GbkInline", {"GbkInline.esp": plugin_bytes([group("WEAP", record("WEAP", 0x830, [sub("EDID", z("G1")), sub("FULL", "默认配置".encode("gbk") + b"\0")])
                                                               + record("WEAP", 0x831, [sub("EDID", z("G2")), sub("FULL", z("Iron Sword"))])
@@ -700,7 +688,6 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         self.install(r_ok, ["GbkInline", "RejectPosCht", "AccentMod", "TrueHUDMod", "LocQust"], ["TrueHUD.esl", "LocQust.esp", "Accent.esp", "GbkInline.esp"])
         rep_none = fs.verify_final_winners(self.ctx, glyphs=None)
         self.assertEqual((True, 0, 0, 0), (rep_none["ok"], rep_none["counts"]["english_left"], rep_none["counts"]["simplified_left"], rep_none["counts"]["mojibake_left"]))
-        # R18-R20: SMF font patch (section/value comments stripped), CommunityShaders PascalCase & _sync_fill_dir casefold, skse_ui/tween_json validated_targets & fingerprint
         smf_ini = "[General]\nToggleKey = F1\n\n[Fonts] ; font config\nPrimaryFont = Futura Condensed (EN) ; comment\nEnableChinese = false ; off\nEnableJapanese = false\n\n[DebugFont] ; debug\nPrimaryFont = KeepMe\n"
         self.solo("SmfCsMod", {"SKSE/Plugins/SKSEMenuFramework.ini": smf_ini.replace("\n", "\r\n"), "SKSE/Plugins/CommunityShaders/Themes/Dark.json": '{"name": "Active"}\n',
             "SKSE/Plugins/CommunityShaders/Translations/en.json": '{\n  "_meta": {\n    "language": "English",\n    "locale": "en"\n  },\n  "common.active": "Active",\n  "common.missing": "Untranslated Key"\n}\n',
@@ -750,7 +737,6 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         self.install(f20, ["HintUiMod"], [])
         r20 = fs.verify_final_winners(self.ctx, allowlist_path=self.base / "none.json", glyphs=None)
         self.assertEqual((True, 0, 0), (r20["ok"], r20["counts"]["english_left"], r20["counts"]["simplified_left"]))
-        # R21: scan_profile non-FILL_MOD .strings provenance prevents harvest poisoning on Run 2; skse_ui ID/values; intact() casefold
         shutil.rmtree(self.mo2 / "mods" / tr.FILL_MOD, ignore_errors=True)
         self.mod("ProvBase", {"ProvBase.esm": plugin_bytes([group("MGEF", record("MGEF", 0x800, [sub("EDID", z("PB")), sub("DNAM", U32(1))]))], localized=True),
                               "Strings/ProvBase_english.strings": ts.strings_file([(1, "原始繁中")])})
@@ -848,7 +834,6 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         self.assertEqual([tr.GAME_LABEL, "CleanedMasters"], [c["mod"] for c in tr.plugin_copies(sc_copy)["update.esm"]])
         self.assertEqual((0, [], {}), (tr._decoded_copy(sc_copy, tr.plugin_copies(sc_copy)["update.esm"][0])["cht"], tr.fit_table(sc_copy), tr.harvest_dictionary(sc_copy)["entries"]))
     def test_round23_r22_adversarial_regressions(self):
-        # Area 1: symbols/fullwidth, CJK+lowercase, GB2312 L2, _CYR_MIX, ok_p clean filter, acute CJK lookahead
         for w in ("等級１０", "●開啟", "○關閉", "※注意：★推薦★", "等級ＡＢＣ", "安裝mod後重新啟動", "開啟debug模式", "請安裝skse後再試", "雙持重擊flag，用以簡化判定條件", "版本1的mod列表", "谷奪", "谷乾", "每賜", "求賜",
                   "I悲劇", "NPC悲劇", "HP悲劇", "Boss悲鳴", "A悲傷"):
             self.assertEqual(w, tr.decode_text(w.encode("cp950")), w)
@@ -856,7 +841,6 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
             self.assertEqual(w, tr.decode_text(w.encode("gbk")), w)
         for raw, exp in ((b"Mj\xf6llnir", "Mjöllnir"), (b"\xc9lan", "Élan")): self.assertEqual(exp, tr.decode_text(raw), raw)
         self.assertFalse({"é", "\uf0d7"} & tr._decode_stats()[5])
-        # Area 2: _verified_owner_pair protection + reverse tamper + WEAP/VMAD CHS taiwan_unify
         self.assertTrue(tr._verified_owner_pair("驅逐外來神祇筑波", "驅逐魔神祇筑波", {}, surface="translation_txt"))
         self.assertFalse(tr._verified_owner_pair("Banish Daedra", "驅逐魔族筑波", {"Banish Daedra": "驅逐魔神筑波"}, surface="translation_txt"))
         self.mod("ChsUnifyMod", {"ChsUnify.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("EDID", z("W1")), sub("FULL", z("雪漫筑波劍"))])),
@@ -872,7 +856,6 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         shutil.copy2(self.base / "r23_u" / tr.SOURCE_RECEIPT_NAME, self.mo2 / "mods" / tr.FILL_MOD / tr.SOURCE_RECEIPT_NAME)
         rep_u = self.final()
         self.assertEqual((True, 0, 0), (rep_u["ok"], rep_u["counts"]["english_left"], rep_u["counts"]["taiwan_unify_left"]))
-        # Cross-fill spoofing, stale receipt vs dict/PosCht, _t6a_problem receipt rejection, un-unified JA rejection
         self.mod("SpoofA", {"SpoofA.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("EDID", z("S1")), sub("FULL", z("Alpha Edge"))]))])})
         self.mod("SpoofB", {"SpoofB.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("EDID", z("S1")), sub("FULL", z("Alpha Edge"))]))])})
         self.mod("PosCht2", {"SpoofA.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("EDID", z("S1")), sub("FULL", z("萬象鋒刃"))]))])})
@@ -900,7 +883,6 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         self.profile([tr.FILL_MOD, "JaUnify"], ["JaUnify.esp", fj.name])
         with mock.patch.object(tr, "JAPANESE_SOURCE_PATH", ja_bad):
             self.assertNotIn(("jaunify.esp", 0x830, "FULL", 0), tr._validated_installed_fill_targets(tr.scan_profile(self.ctx), {})["plugin_text"])
-        # Malformed receipt / japanese source never crash
         for bad_entries in (None, [[123, "worship.esp", 0x820, "FULL", 0, "a", "b"]], [["Worship.esp", ["o"], 0x820, "FULL", 0, "a", "b"]], [["Worship.esp", "worship.esp", True, "FULL", 0, "a", "b"]]):
             (self.mo2 / "mods" / tr.FILL_MOD / tr.SOURCE_RECEIPT_NAME).write_text(json.dumps({
                 "schema": tr.SOURCE_RECEIPT_SCHEMA, "fills": {fw.name: {"sha256": modops.sha256(fw), "entries": bad_entries}}}), encoding="utf-8")
@@ -908,7 +890,6 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         for bad_ja in (None, [{"plugin": "J.esp", "formid": "j.esp:800", "subrecord": ["FULL"], "n": 0, "ja": "あ", "cht": "甲"}], [{"plugin": "J.esp", "formid": "j.esp:800", "subrecord": "FULL", "n": True, "ja": "あ", "cht": "甲"}]):
             ja_bad.write_text(json.dumps({"schema": tr.JAPANESE_SOURCE_SCHEMA, "entries": bad_ja}, ensure_ascii=False), encoding="utf-8")
             self.assertEqual(({}, {"malformed row": 1}), tr.read_japanese_source(ja_bad))
-        # modops.py intact() non-string plugins & parked reports junction/symlink guard
         self.solo("TinyTheme", {"SKSE/Plugins/CommunityShaders/Themes/Dark.json": '{"DisplayName": "Dark Theme"}\n'}, [])
         (self.ctx.profile_dir / "loadorder.txt").write_text("", encoding="utf-8")
         self.learn({"Dark Theme": "深色主題"})
@@ -931,7 +912,6 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
             with mock.patch.object(modops, "_is_link", side_effect=lambda p: Path(p) == park_d / "reports"): g_park = modops.generate_cht_fill(self.ctx)
         self.assertEqual((False, False, False), (g_ok["cached"], g_nonstr["cached"], g_park["cached"]))
     def test_round24_r23_adversarial_regressions(self):
-        # 1. Out-of-sample CP950, ─ (em-dash), tags/[pagebreak], rare chars, and _EMBEDDED_CJK spacing
         for s in ("我們只能說，兩者皆是，也兩者皆非──那是神聖的奧秘。", "他說──不。", "<p align=\"center\">飢腸轆轆</p>", "飢腸轆轆", "魚缸", "火砲", "櫥櫃", "（打嗝）", "*嘟囔*", "亞沃", "黑檀岩驚厥戰錘", "[pagebreak]飢腸轆轆",
                   '<font face="$HandwrittenFont" size="18"><b>4E 201 飢腸轆轆</b></font>', "有bug嗎", "按shift鍵", "第1頁mod", "【高】", "＃1 護甲"):
             self.assertEqual(s, tr.decode_text(s.encode("cp950")), s)
@@ -939,30 +919,24 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         for s in ("Mjöllnir", "Élan", "Épée", "L'Épée", "Dovahkiin’s Épée", "I’d", "don’t"):
             exp = s.translate(tr._ASCII_PUNCT)
             self.assertEqual(exp, tr.decode_text(s.encode("cp1252")), s)
-        # 2. GBK Zone-1 punctuation vs CP950 symbols & corruption detection
         for g in ("【高】", "【低】", "【边框】", "【马厩】", "【剑】", "《龙》", "“好”", "“不”", "‘不’", "「风」", "『冰』", "〈火〉", "〔雷〕", "那……", "不……", "嘿嘿……", "嘿嘿嘿嘿……"):
             raw = g.encode("gbk")
             self.assertEqual((g, True), (tr.decode_text(raw), tr._is_corrupted_string(raw)), g)
         self.assertFalse(tr._is_corrupted_string("【高】".encode("cp950")))
         self.assertFalse(tr._is_corrupted_string("＃1 護甲".encode("cp950")))
-        # 10. Russian CP1251 mixed typography + 4-byte ALL-CAPS
         for ru in ("Всё", "Шёлк", "«Довакин пришёл» — и ушёл.", "ВОДА", "ВОИН", "ЗМЕЯ", "МЕНЮ"):
             self.assertEqual(ru, tr.decode_text(ru.encode("cp1251")), ru)
-        # 4. usable_dictionary curly-quote ASCII alias
         u4, _ = tr.usable_dictionary({'You came here with “good intentions”…': "你懷著「善意」而來……", 'That “test”': "顯式曲引號", 'That "test"': "顯式直引號", "測試……": "繁體測試……"})
         self.assertEqual("你懷著「善意」而來……", u4.get('You came here with "good intentions"...'))
         self.assertEqual("顯式直引號", u4.get('That "test"'))
         self.assertNotIn("測試......", u4)
         self.assertEqual("你懷著「善意」而來……", tr._translation_for(tr.decode_text(b'You came here with \x93good intentions\x94\x85'), u4, "plugin"))
-        # 5. _verified_owner_pair pure-CHT + swap guard + resource filled accounting
         self.assertTrue(tr._verified_owner_pair("驅逐外來神祇", "驅逐魔神祇", {}, surface="translation_txt"))
         self.assertFalse(tr._verified_owner_pair("魔神與外來神祇", "外來神與魔神祇", {}, surface="translation_txt"))
         self.assertFalse(tr._verified_owner_pair("驅逐魔神祇", "驅逐外來神祇", {}, surface="translation_txt"))
         self.mod("OwnR24Base", {"Interface/Translations/OwnR24_english.txt": b"\xff\xfe" + "$k1\tBanish Daedra\r\n".encode("utf-16-le")})
         self.mod("OwnR24Cht", {"Interface/Translations/OwnR24_english.txt": b"\xff\xfe" + "$k1\t驅逐外來神祇筑波\r\n".encode("utf-16-le")})
-        # 6. QuickLootIE_english.txt already-CHT base still injects $qlie_SortRule_Enchanted
         self.mod("QlCht24", {"Interface/Translations/QuickLootIE_english.txt": b"\xff\xfe" + "$qlie_Other\t離開\r\n".encode("utf-16-le")})
-        # 9. GBK inline identity re-encode validates on both runs
         self.mod("GbkId24", {"GbkId24.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("EDID", z("G1")), sub("FULL", "筑波劍".encode("gbk"))]))])})
         self.profile(["OwnR24Cht", "OwnR24Base", "QlCht24", "GbkId24"], ["GbkId24.esp"])
         b24 = tr.build_cht_fill(self.ctx, {"Enchanted Items": "附魔物品"}, self.base / "r24_b1" / tr.FILL_NAME)
@@ -973,7 +947,6 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         self.assertTrue(tr._validated_pair("筑波劍", ("筑波劍", "筑波劍")))
         rep24 = self.final()
         self.assertEqual((True, 0, 0), (rep24["ok"], rep24["counts"]["english_left"], rep24["counts"]["simplified_left"]))
-        # 3. Cross-fill receipt spoofing rejected in both _read_source_receipts and build_cht_fill
         self.mod("SpfBase24", {"SpfBase24.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("EDID", z("S1")), sub("FULL", z("Alpha Edge"))])
                         + record("WEAP", 0x801, [sub("EDID", z("S2")), sub("FULL", z("Beta Edge"))]))])})
         self.mod("SpfC24", {"SpfC24.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("EDID", z("S1")), sub("FULL", z("Alpha Edge"))]))], masters=["SpfBase24.esp"])})
@@ -1001,7 +974,6 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         b_spoof = tr.build_cht_fill(self.ctx, {}, self.base / "r24_spoof" / tr.FILL_NAME)
         self.assertEqual(1, b_spoof["skipped"]["receipt_reuse"]["rejected"]["receipt plugin does not match fill"])
         self.assertFalse(any(f["source"] == "SpfC24.esp" for f in b_spoof["files"]))
-        # 8. modops.py parked cache: bad plugins, early link guard before load_json, case-insensitive receipt ignore
         self.solo("TinyTheme24", {"SKSE/Plugins/CommunityShaders/Themes/Dark.json": '{"DisplayName": "Dark Theme"}\n'}, [])
         (self.ctx.profile_dir / "loadorder.txt").write_text("", encoding="utf-8")
         self.learn({"Dark Theme": "深色主題"})
@@ -1038,7 +1010,6 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
             self.assertFalse(g_up["cached"])
             self.assertEqual([modops.CHT_FILL_RECEIPT], [p.name for p in out24.iterdir() if p.name.casefold() == modops.CHT_FILL_RECEIPT])
     def test_round25_r24_adversarial_regressions(self):
-        # 3, 4, 5, 7: GBK 〖〗, mid-word _CP1252_PROSE CJK+lower, Russian ALL-CAPS with Ё, CP950 fullwidth ？？
         for g in ("〖高〗", "〖低〗", "〖剑〗", "〖风〗", "〖马厩〗", "〖边框〗", "〖龙裔〗", "裝mod裡", "說bug誰"):
             raw = g.encode("gbk")
             self.assertEqual((g, True), (tr.decode_text(raw), tr._is_corrupted_string(raw)), g)
@@ -1048,10 +1019,8 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         for ru in ("ВСЁ", "ЕЩЁ", "ЛЁД", "МЁД", "СЧЁТ", "ШЁЛК"): self.assertEqual(ru, tr.decode_text(ru.encode("cp1251")), ru)
         for bad_q in ("鐵劍??".encode("cp950"), "？？？".encode("cp950")):
             self.assertTrue(tr._is_corrupted_string(bad_q), bad_q)
-        # 8: usable_dictionary placeholder parity on synthesized ASCII-punct aliases
         u25, _ = tr.usable_dictionary({'<font face=“$HandwrittenFont”>Hello</font>': '<font face=“$HandwrittenFont”>你好</font>'})
         self.assertNotIn('<font face="$HandwrittenFont">Hello</font>', u25)
-        # 1a: Single-fill with remapped winning WRLD parent depending on source plugin (Child + WinParent)
         def mk_child(wrld_txt, cell_txt, extra_recs=""):
             subs = group("WEAP", record("WEAP", 0x802, [sub("EDID", z("W2")), sub("FULL", z("鐵劍"))])
                          + (record("WEAP", 0x803, [sub("EDID", z("W3")), sub("FULL", z("鋼劍"))]) if extra_recs else b""))
@@ -1070,7 +1039,6 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         self.profile(["ChildEn25", "WinPar25"], ["Child25.esp", "WinPar25.esp"])
         b_ch2 = tr.build_cht_fill(self.ctx, {}, self.base / "r25_ch2" / tr.FILL_NAME)
         self.assertEqual([], b_ch2["files"])
-        # Reverse spoof claiming WinPar25 inside Child25's single fill is rejected
         rp25 = self.mo2 / "mods" / tr.FILL_MOD / tr.SOURCE_RECEIPT_NAME
         rd25 = json.loads(rp25.read_text(encoding="utf-8"))
         rd25["fills"][tr.FILL_NAME]["entries"] = [["WinPar25.esp", "child25.esp", 0x801, "FULL", 0, "Tsukuba Camp", "筑波營地"]]
@@ -1078,7 +1046,6 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         self.profile([tr.FILL_MOD, "ChildEn25", "WinPar25"], ["Child25.esp", "WinPar25.esp", tr.FILL_NAME])
         self.assertEqual(({}, 1), (tr._read_source_receipts(tr.scan_profile(self.ctx), by_fill=False)[0],
                                   tr._read_source_receipts(tr.scan_profile(self.ctx), by_fill=False)[1]["rejected"]["receipt plugin does not match fill"]))
-        # 1b: Single-fill with remapped winning DIAL parent (Base + SourceMod + ParentWinner)
         self.mod("BaseD25", {"BaseD25.esm": plugin_bytes([group("DIAL", record("DIAL", 0x800, [sub("EDID", z("D1")), sub("FULL", z("Topic"))])
                   + group(U32(0x800), record("INFO", 0x801, [sub("EDID", z("I1")), sub("NAM1", z("Old"))]), 7))])})
         def mk_dial_src(txt, extra=False):
@@ -1097,7 +1064,6 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         shutil.copy2(self.base / "r25_dl" / tr.SOURCE_RECEIPT_NAME, self.mo2 / "mods" / tr.FILL_MOD / tr.SOURCE_RECEIPT_NAME)
         self.assertIn(("srcd25.esp", "based25.esm", 0x801, "NAM1", 0), tr._read_source_receipts(tr.scan_profile(self.ctx), by_fill=False)[0])
         self.assertTrue(self.final()["ok"])
-        # 2: GBK CHS-identity re-encoding on localized .strings, localized inline sibling, and remapped winning parent
         self.solo("LocGbk25", {"LocGbk25.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("EDID", z("LG1")), sub("FULL", U32(1))]))], localized=True),
             "Strings/LocGbk25_english.strings": ts.strings_file([(1, "X" * 6)]).replace(b"X" * 6, "筑波劍".encode("gbk")),
             "PeerGbk25.esp": plugin_bytes([group("APPA", record("APPA", 0x800, [sub("EDID", z("PG1")), sub("FULL", z("Alembic")), sub("DESC", U32(1))]))], localized=True),
@@ -1115,7 +1081,6 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         for row in sum25["fill"]["resource_files"]: self.mod(tr.FILL_MOD, {row["relative"]: Path(row["path"]).read_bytes()})
         self.profile([tr.FILL_MOD, "LocGbk25"], ["BaseP25.esm", "DynPar25.esp", "LocGbk25.esp", "PeerGbk25.esp", *(Path(r["path"]).name for r in sum25["fill"]["files"])])
         self.assertTrue(self.final()["ok"])
-        # 6: modops.py intact() & parked cache reject non-.esp / subdirectory / duplicate plugins
         self.solo("TinyTheme25", {"SKSE/Plugins/CommunityShaders/Themes/Dark.json": '{"DisplayName": "Dark Theme"}\n'}, [])
         (self.ctx.profile_dir / "loadorder.txt").write_text("", encoding="utf-8")
         self.learn({"Dark Theme": "深色主題"})
@@ -1139,7 +1104,6 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
             pr25_p.write_text(json.dumps(rec25), encoding="utf-8")
             self.assertFalse(modops.generate_cht_fill(self.ctx)["cached"])
     def test_round26_r25_adversarial_regressions(self):
-        # 4, 5: CP950 0xA8+C0..DF, Cyrillic ALL-CAPS punctuation, and _CP1252_PROSE boundaries
         for s in ("佳績", "例證", "享騎", "佩館", "依斷NPC私點", "實例", "絕佳", "壞bug保", "壞bug富", "壞bug聚", "壞bug鎧"): self.assertEqual(s, tr.decode_text(s.encode("cp950")), s)
         for ru in ("«ИГРА»", "«СЧЁТ»", "ВОДА — СИЛА", "ВНИМАНИЕ…", "ВСЁ", "ШЁЛК", "ВОДА"): self.assertEqual(ru, tr.decode_text(ru.encode("cp1251")), ru)
         for raw, exp in ((b"\xc9LAN", "ÉLAN"), (b"\xc9LITE", "ÉLITE"), (b"\xc9CLAIR", "ÉCLAIR"),
@@ -1150,7 +1114,6 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         t0 = time.monotonic()
         self.assertIsNotNone(tr._CP1252_PROSE.fullmatch(b"Sword " * 170000 + b"\xc9P\xc9E"))
         self.assertLess(time.monotonic() - t0, 5.0)
-        # 1a: Single-fill owner binding survives Run-2 overrides by late mod / Conflict Patch & missing original_winners
         def mk_ch26(wrld_txt, cell_txt, extra=False):
             subs = group("WEAP", record("WEAP", 0x802, [sub("EDID", z("W2")), sub("FULL", z("鐵劍"))])
                          + (record("WEAP", 0x803, [sub("EDID", z("W3")), sub("FULL", z("鋼劍"))]) if extra else b""))
@@ -1185,7 +1148,6 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
             self.assertIn(("child26.esp", "child26.esp", 0x801, "FULL", 0), hits_l)
             self.assertIn(("srcd26.esp", "child26.esp", 0x805, "FULL", 0), hits_l)
             self.assertEqual(1, st_l["rejected"]["receipt plugin does not match fill"])
-        # 1b: Forged cross-plugin merged single-fill rejected (both disjoint & overlapping) & unverified fill fails finalscan
         self.mod("DisjA26", {"DisjA26.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("EDID", z("DA")), sub("FULL", z("Iron Alpha"))]))])})
         self.mod("DisjB26", {"DisjB26.esp": plugin_bytes([group("WEAP", record("WEAP", 0x801, [sub("EDID", z("DB")), sub("FULL", z("Steel Beta"))]))], masters=["DisjA26.esp"])})
         shutil.rmtree(self.mo2 / "mods" / tr.FILL_MOD, ignore_errors=True)
@@ -1217,7 +1179,6 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
             fin_f = self.final()
             self.assertFalse(fin_f["ok"], label)
             self.assertGreaterEqual(fin_f["counts"]["english_left"], 1, label)
-        # 2: Legacy CP950/GBK ?? corruption not laundered into UTF-8, while explicit dictionary entry still passes
         self.mod("CorruptQ26", {"CorruptQ26.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("EDID", z("Q0")), sub("FULL", "鐵劍??".encode("cp950"))])
                             + record("WEAP", 0x801, [sub("EDID", z("Q1")), sub("FULL", "筑波劍??".encode("cp950"))])
                             + record("WEAP", 0x802, [sub("EDID", z("Q2")), sub("FULL", "铁剑??".encode("gbk"))])),
@@ -1246,7 +1207,6 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         fin_q = self.final()
         self.assertFalse(fin_q["ok"])
         self.assertGreaterEqual(fin_q["counts"]["mojibake_left"], 1)
-        # 3: modops.py intact() & parked reject rogue .esp/.esm AND truncated plugins: []
         self.solo("TinyEsp26", {"TinyEsp26.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("EDID", z("E0")), sub("FULL", z("Iron Sword"))]))])}, ["TinyEsp26.esp"])
         (self.ctx.profile_dir / "loadorder.txt").write_text("TinyEsp26.esp\n", encoding="utf-8")
         self.learn({"Iron Sword": "鐵劍"})
@@ -1293,7 +1253,6 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
             check_bad_cache([], "Rogue.esm")
     def test_round27_r26_adversarial_regressions(self):
         from test_finalscan_v140 import define_font, swf, ttf
-        # 5: CP1252 EU/consecutives/guillemets/oeuvres, Cyrillic ALL-CAPS Yo, CP950 short/mixed/2-char, ReDoS
         for raw, exp in (("The ÆGIR Shield".encode("cp1252"), "The ÆGIR Shield"), ("The JÄGER Bow".encode("cp1252"), "The JÄGER Bow"),
             ("The CHÂTEAU".encode("cp1252"), "The CHÂTEAU"), ("The Åse Ring".encode("cp1252"), "The Åse Ring"),
             ("The ÂME".encode("cp1252"), "The ÂME"), ("The ÂGE".encode("cp1252"), "The ÂGE"),
@@ -1308,7 +1267,6 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         for blob in (b"A\xc9" * 250000, b"a\xe9" * 250000): self.assertIsNotNone(tr._CP1252_PROSE.fullmatch(blob))
         for blob in (b"A" + b"\xc9" * 500000, b"a" + b"\xe9" * 500000, b"\xd6\xd0" * 500000): self.assertIsInstance(tr.decode_text(blob), str)
         self.assertLess(time.process_time() - t0, 5.0)
-        # 1a: Unverified fill fail-closed on sc.heal_gaps (Neon P1-1), standalone CELL merge, stripped/mismatched rtypes
         self.mod("ModA27", {"ModA27.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("EDID", z("A0")), sub("FULL", b"Dovahkiin\x92s Sword")])
                                                                        + record("WEAP", 0x801, [sub("EDID", z("A1")), sub("FULL", "铁剑".encode("gbk"))])
                                                                        + record("WEAP", 0x802, [sub("EDID", z("A2")), sub("FULL", "テストÃ©".encode("utf-8"))])
@@ -1344,7 +1302,6 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         self.assertEqual({("basem27.esp", 0x800): 0}, tr._original_fill_sources([syn_base, syn_sub, syn_fill], {("basem27.esp", 0x800): 2, ("basem27.esp", 0x801): 2}))
         syn_fill["record"].pop("rtypes")
         self.assertEqual({("basem27.esp", 0x800): 0}, tr._original_fill_sources([syn_base, syn_sub, syn_fill], {("basem27.esp", 0x800): 2, ("basem27.esp", 0x801): 2}))
-        # 1b: owner_terms drift on installed fill & Conflict Patch holder receipt spoofing
         self.mod("Worship27", {"Worship27.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("EDID", z("WA")), sub("FULL", z("Worship Aedra"))]))])})
         shutil.rmtree(self.mo2 / "mods" / tr.FILL_MOD, ignore_errors=True)
         self.mod(tr.FILL_MOD, {tr.FILL_NAME: plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("EDID", z("WA")), sub("FULL", z("崇拜創世神"))]))], masters=["Worship27.esp"])})
@@ -1359,7 +1316,6 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         self.receipt({cp_fill: {"sha256": modops.sha256(self.mo2 / "mods" / tr.FILL_MOD / cp_fill), "entries": [["BaseW27.esp", "basew27.esp", 0x800, "FULL", 0, "Misty Vale", "迷霧谷"]]}})
         self.profile([tr.FILL_MOD, "BaseW27", tr.CONFLICT_PATCH_MOD], ["BaseW27.esp", f"{tr.CONFLICT_PATCH_MOD}.esp", cp_fill])
         self.assertNotIn(("basew27.esp", 0x800, "FULL", 0), tr._validated_installed_fill_targets(tr.scan_profile(self.ctx), {})["plugin_text"])
-        # 2: _read_source_receipts len(owners) == 1 subset check on independent plugins & named fill
         self.mod("IndA27", {"IndA27.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("EDID", z("IA")), sub("FULL", z("Iron Alpha"))]))])})
         self.mod("IndB27", {"IndB27.esp": plugin_bytes([group("WEAP", record("WEAP", 0x801, [sub("EDID", z("IB")), sub("FULL", z("Steel Beta"))]))])})
         shutil.rmtree(self.mo2 / "mods" / tr.FILL_MOD, ignore_errors=True)
@@ -1374,7 +1330,6 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
             self.profile([tr.FILL_MOD, "IndA27", "IndB27"], ["IndA27.esp", "IndB27.esp", plg_name])
             h_ind, st_ind = tr._read_source_receipts(tr.scan_profile(self.ctx), by_fill=False)
             self.assertEqual(({}, 2), (h_ind, st_ind["rejected"]["receipt plugin does not match fill"]), plg_name)
-        # 3: Localized .strings GBK ?? & localized remapped parent ?? not laundered into UTF-8
         self.mod("LocGbkQ27", {"LocGbkQ27.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("EDID", z("LGQ")), sub("FULL", U32(1))]))], localized=True),
             "Strings/LocGbkQ27_english.strings": ts.strings_file([(1, "X" * 6)]).replace(b"X" * 6, "铁剑??".encode("gbk")),
             "PeerGbkQ27.esp": plugin_bytes([group("APPA", record("APPA", 0x800, [sub("EDID", z("PGQ")), sub("FULL", z("Alembic")), sub("DESC", U32(1))]))], localized=True),
@@ -1389,7 +1344,6 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         self.assertEqual([], b_lq27["resource_files"])
         self.assertEqual([], b_lq27["files"])
         self.assertFalse(self.final()["ok"])
-        # 4: modops.py cache_ok & _owned_receipt strict link guard
         with mock.patch.object(modops, "_is_link", side_effect=lambda p: Path(p).name == modops.CHT_FILL_RECEIPT):
             with self.assertRaises(modops.ModopsError): modops._owned_receipt(self.base, modops.CHT_FILL_RECEIPT, "modops.cht-fill-receipt.v1", tr.FILL_MOD, strict=True)
         self.solo("TinyEsp27", {"TinyEsp27.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("EDID", z("E27")), sub("FULL", z("Iron Sword"))]))])}, ["TinyEsp27.esp"])
@@ -1442,7 +1396,6 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
             check_bad27([tr.FILL_NAME], add_file="sub/Rogue.esp")
             check_bad27([tr.FILL_NAME], add_file="SKSE/Plugins/Rogue.dll")
             check_bad27([tr.FILL_NAME], add_file="ModOps - CHT Fill.bsa")
-        # 6: extract_profile_font_glyphs uses VFS winner per relative .ttf path
         self.mod("FontUi27", {"Interface/fontconfig.txt": 'fontlib "Interface\\UI.swf"\n', "Interface/UI.swf": swf(b"FWS", define_font("A"))})
         self.mod("FontLow27", {"SKSE/Plugins/fonts/A.ttf": ttf(include_f12=False, starts=(0x41, 0xFFFF), ends=(0x42, 0xFFFF))})
         self.mod("FontHigh27", {"SKSE/Plugins/fonts/A.ttf": ttf(include_f12=False, starts=(0x41, 0xFFFF), ends=(0x41, 0xFFFF))})
@@ -1451,7 +1404,6 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         self.assertIn("A", sets27["smf"])
         self.assertNotIn("B", sets27["smf"])
     def test_round28_r27_adversarial_regressions(self):
-        # 1: Neon P1-1 & Carbon P1-1: forged child GRUP must not spoof WRLD/CELL/DIAL ownership
         self.mod("BaseM28", {"BaseM28.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("EDID", z("M0")), sub("FULL", z("Base Edge"))])),
             group("WRLD", record("WRLD", 0x802, [sub("EDID", z("W2")), sub("FULL", z("Base Wild"))])
                   + group(U32(0x802), record("CELL", 0x801, [sub("EDID", z("C1")), sub("FULL", z("Orig Cell")), sub("DATA", b"\x01\0")]), 1))])})
@@ -1478,7 +1430,6 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         self.profile([tr.FILL_MOD, "BaseD28", "SubD28"], ["BaseD28.esp", "SubD28.esp", tr.FILL_NAME])
         self.assertNotIn(("based28.esp", 0x810), tr.scan_profile(self.ctx).fill_source_positions)
         self.assertFalse(self.final()["ok"])
-        # 2: Neon P1-2, P3-1 & Carbon P3-1: cache_ok empty outputs / per-dir exts / source receipt sha256; _owned_receipt _is_link
         shutil.rmtree(self.mo2 / "mods" / tr.FILL_MOD, ignore_errors=True)
         self.solo("TinyEsp28", {"TinyEsp28.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("EDID", z("E28")), sub("FULL", z("Iron Sword"))]))])}, ["TinyEsp28.esp"])
         (self.ctx.profile_dir / "loadorder.txt").write_text("TinyEsp28.esp\n", encoding="utf-8")
@@ -1532,7 +1483,6 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         (lnk_rec := self.base / "lnk.json").write_text('{"schema":"s","mod":"m"}', encoding="utf-8")
         with mock.patch.object(modops, "_is_link", side_effect=lambda p: Path(p) == lnk_rec):
             self.assertEqual({}, modops._owned_receipt(self.base, "lnk.json", "s", "m", strict=False))
-        # 3: Carbon P1-2: Conflict Patch holder spoof & stripped-subrecord / deleted-SID forged fills
         shutil.rmtree(self.mo2 / "mods" / tr.FILL_MOD, ignore_errors=True)
         self.mod("BaseW28", {"BaseW28.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("EDID", z("BW")), sub("FULL", z("Misty Vale"))]))])})
         self.mod(tr.CONFLICT_PATCH_MOD, {f"{tr.CONFLICT_PATCH_MOD}.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("EDID", z("BW")), sub("FULL", z("Misty Vale"))]))], masters=["BaseW28.esp"])})
@@ -1556,7 +1506,6 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         fin_del = self.final([tr.FILL_MOD, "DelLoc28"], ["DelLoc28.esp"])
         self.assertFalse(fin_del["ok"])
         self.assertTrue(any("UNVERIFIED_FILL_OVERRIDE" in p for p in fin_del["gate_problems"]))
-        # 4: Carbon P1-3: owner_terms.missing_forms across inline, .strings, .txt, MCM, SKSE UI
         shutil.rmtree(self.mo2 / "mods" / tr.FILL_MOD, ignore_errors=True)
         self.mod("Owner28", {"Owner28.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("EDID", z("W0")), sub("FULL", z("Worship Aedra"))]))]),
             "LocD28.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("EDID", z("L0")), sub("FULL", U32(1))]))], localized=True),
@@ -1571,7 +1520,6 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         fin_ot28 = self.final([tr.FILL_MOD, "Owner28"], ["Owner28.esp", "LocD28.esp", tr.FILL_NAME])
         self.assertEqual((False, 5), (fin_ot28["ok"], fin_ot28["counts"]["taiwan_unify_left"]))
         self.assertTrue(any("UNVERIFIED_FILL_OVERRIDE" in p for p in fin_ot28["gate_problems"]))
-        # 5: Neon P2-1/P2-2/P3-2, Carbon P2-1/P3-2, Opus P2-1
         for raw, exp in ((b"DON\xb4T TOUCH IT", "DON'T TOUCH IT"), (b"I\xb4M READY", "I'M READY"),
             (b"DON\xb4T SAY IT\xb4S OVER.", "DON'T SAY IT'S OVER."), (b"Don\xb4t say it\xb4s over.", "Don't say it's over."),
             (b"Turn 45\xb0W toward the shrine.", "Turn 45°W toward the shrine."), (b"Temperature dropped to 32\xb0K.", "Temperature dropped to 32°K."),
@@ -1593,7 +1541,6 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         res_amb = self.fill({}, "r28_amb")
         self.assertEqual([], res_amb["files"])
         self.assertGreaterEqual(self.final()["counts"]["mojibake_left"], 2)
-        # 6: Carbon P2-2 & Opus P3-2: localized UTF-8 ??? sibling and non-UTF-16 _english.txt
         self.solo("VigSib28", {
             "Vigilant.esm": plugin_bytes([group("ACTI", record("ACTI", 0x3F2EB4, [sub("EDID", z("VA")), sub("FULL", U32(1)), sub("RNAM", z("Activate"))]))], localized=True),
             "Strings/Vigilant_english.strings": ts.strings_file([(1, "???")]), "Interface/Translations/BadEnc28_english.txt": b"$A\tHello\r\n"}, ["Vigilant.esm"])
@@ -1602,7 +1549,6 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         self.assertEqual([], res_vs["skipped"]["records"])
     def test_round29_r28_adversarial_regressions(self):
         from test_finalscan_v140 import define_font, swf
-        # 1: Carbon P1-1: _validated_installed_fill_targets rejects forged CHT on CP1252/GBK/UTF-8 mojibake & .strings while keeping GBK CHS->CHT identity
         shutil.rmtree(self.mo2 / "mods" / tr.FILL_MOD, ignore_errors=True)
         self.ctx.profile_dir.mkdir(parents=True, exist_ok=True)
         (self.ctx.profile_dir / mt.LEARNED_FILE).write_text('{"entries": {}}', encoding="utf-8")
@@ -1626,7 +1572,6 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
                 + record("WEAP", 0x803, [sub("EDID", z("A3")), sub("FULL", z("筑波劍"))]))], masters=["ModA29.esp"]), "Strings/LocA29_english.strings": ts.strings_file([(1, "龍裔之盾")]),
         })
         self.assertTrue(self.final()["ok"])
-        # 2: Carbon P1-2 + Neon P2-2: GRUP "STAT" smuggling, BOOK->WEAP retyping (in BOOK & in WEAP), duplicate-FormID stripped trailing record
         shutil.rmtree(self.mo2 / "mods" / tr.FILL_MOD, ignore_errors=True)
         self.mod("Fonts29", {"Interface/fontconfig.txt": 'fontlib "Interface\\UI.swf"\nfontlib "Interface\\SkyrimBooks.swf"\n',
             "Interface/UI.swf": swf(b"FWS", define_font("書龍鐵劍盾")), "Interface/SkyrimBooks.swf": swf(b"FWS", define_font("書"))})
@@ -1650,7 +1595,6 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         sc_rt29 = tr.scan_profile(self.ctx)
         self.assertEqual(({}, False), (sc_rt29.fill_source_positions, next(p["record"]["bad_groups"] for p in sc_rt29.parsed if tr._is_generated_fill(p))))
         self.assertTrue(any("UNVERIFIED_FILL_OVERRIDE" in p for p in fs.verify_final_winners(self.ctx, scan=None, allowlist_path=self.base / "none.json")["gate_problems"]))
-        # 3: Neon P1-2 + Opus P1-1 + Carbon P1-3: resource fill empty / $ / key-mismatch / malformed bypasses
         shutil.rmtree(self.mo2 / "mods" / tr.FILL_MOD, ignore_errors=True)
         (self.ctx.profile_dir / mt.LEARNED_FILE).write_text('{"entries": {}}', encoding="utf-8")
         self.mod("ResSrc29", {"MCM/Config/Demo29/config.json": '{"pages": [{"content": [{"text": "Untranslated MCM"}]}]}',
@@ -1665,7 +1609,6 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         fin_res29 = self.final([tr.FILL_MOD, "ResSrc29"], [])
         self.assertFalse(fin_res29["ok"])
         self.assertIn("UNVERIFIED_FILL_OVERRIDE: 9", "\n".join(fin_res29["gate_problems"]))
-        # 4: Neon P1-1 + Opus P1-2 + Carbon P2-1: raw_ambig localized sibling + raw_out + omoj + 2-letter contractions + O(N) repair
         shutil.rmtree(self.mo2 / "mods" / tr.FILL_MOD, ignore_errors=True)
         self.solo("AmbSib29", {
             "AmbSib29.esp": plugin_bytes([group("ACTI", record("ACTI", 0x800, [sub("EDID", z("AS")), sub("FULL", U32(1)), sub("RNAM", z("Activate"))]))], localized=True),
@@ -1689,7 +1632,6 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         self.assertEqual(("A" * 50 + "幅") * 8000, tr.repair_mojibake_text(("A" * 50 + "幅") * 8000))
         self.assertEqual("DON'T " * 20000, tr.repair_mojibake_text("DON幅 " * 20000))
         self.assertLess(time.monotonic() - t_rep0, 1.0)
-        # 5: Neon P1-3 + Carbon P2-2 + P3s (UTF-8 laundering, scan= pass-through, malformed QuickLootIE, case receipt, CP1251/CP950/GBK)
         self.mod("Laun29", {"Laun29.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("EDID", z("L0")), sub("FULL", "鐵劍??".encode("cp950"))])
                                                       + record("WEAP", 0x801, [sub("EDID", z("L1")), sub("FULL", "歡mod".encode("cp950"))]))]),
             "LocLaun29.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("EDID", z("LL0")), sub("FULL", U32(1))])
@@ -1720,7 +1662,6 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         self.assertIn(("a.esp", "a.esp", 0x800, "FULL", 0), tr._read_source_receipts(sc_rc29)[0])
         self.assertEqual(("ЁКАЛ", "例證", "灰刃"), (tr.decode_text("ЁКАЛ".encode("cp1251")), tr.decode_text("例證".encode("cp950")), tr.decode_text("灰刃".encode("gbk"))))
     def test_round30_r29_adversarial_regressions(self):
-        # 1: Neon P1-1 + Carbon P1-1: forged localized=True fill ESP rejected
         self.mod("LocF30", {"LocF30.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("EDID", z("W0")), sub("FULL", z("Iron Sword"))]))])})
         fill_loc = self.mo2 / "mods" / tr.FILL_MOD / tr.FILL_NAME
         self.mod(tr.FILL_MOD, {tr.FILL_NAME: plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("EDID", z("W0")), sub("FULL", U32(999))]))], masters=["LocF30.esp"], localized=True)})
@@ -1732,7 +1673,6 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         fin_lf = self.final()
         self.assertFalse(fin_lf["ok"])
         self.assertTrue(any("UNVERIFIED_FILL_OVERRIDE" in p for p in fin_lf["gate_problems"]))
-        # 2: Neon P1-2: shipped allowlist cannot waive _unv_target on forged skse_ui overwrite
         shutil.rmtree(self.mo2 / "mods" / tr.FILL_MOD, ignore_errors=True)
         self.mod("SkseAl30", {"SKSE/Plugins/CommunityShaders/Themes/Dark30.json": '{"name": "한글"}\n'})
         self.mod(tr.FILL_MOD, {"SKSE/Plugins/CommunityShaders/Themes/Dark30.json": '{"name": "DALC"}\n'})
@@ -1740,7 +1680,6 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         fin_al = fs.verify_final_winners(self.ctx, scan=None, glyphs=None)
         self.assertFalse(fin_al["ok"])
         self.assertIn("UNVERIFIED_FILL_OVERRIDE: 1", "\n".join(fin_al["gate_problems"]))
-        # 3: Neon P1-3 + Carbon P1-2 + Opus P3-2: GMST asset & VMAD modName bypasses vs legit unchanged TrueHUD VMAD
         shutil.rmtree(self.mo2 / "mods" / tr.FILL_MOD, ignore_errors=True)
         self.solo("Vmad30", {"TrueHUD30.esp": plugin_bytes([
                 group("QUST", record("QUST", 0x800, [sub("EDID", z("Q0")), sub("VMAD", vmad("True HUD")), sub("FULL", z("True HUD Quest"))])),
@@ -1762,12 +1701,10 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         fin_vm2 = self.final()
         self.assertFalse(fin_vm2["ok"])
         self.assertTrue(any("UNVERIFIED_FILL_OVERRIDE" in p for p in fin_vm2["gate_problems"]))
-        # 4: Neon P1-4 + Opus P3-3: non-ASCII upper in repair_mojibake_text & linear _MOJI_CJK
         self.assertEqual("AAAA WE尊É", tr.repair_mojibake_text("AAAA WE尊É"))
         t0_mj = time.monotonic()
         self.assertEqual("a" * 100000 + "é", tr.repair_mojibake_text("a" * 100000 + "é"))
         self.assertLess(time.monotonic() - t0_mj, 0.25)
-        # 5: Carbon P1-3: duplicate-key shadowing in translation_txt and mcm_config
         shutil.rmtree(self.mo2 / "mods" / tr.FILL_MOD, ignore_errors=True)
         self.mod("Dup30", {"Interface/Translations/Dup30_english.txt": b"\xff\xfe" + "$D1\tUntranslated\r\n".encode("utf-16-le"),
             "MCM/Config/Dup30/config.json": '{"pages": [{"content": [{"text": "Untranslated"}]}]}'})
@@ -1782,14 +1719,12 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         self.mod("Dup30", {"Interface/Translations/Dup30_english.txt": b"\xff\xfe" + "$D1\tUntranslated\r\n$D1\tUntranslated\r\n".encode("utf-16-le"), "MCM/Config/Dup30/config.json": '{"pages": [{"content": [{"text": "Untranslated"}]}]}'})
         self.mod(tr.FILL_MOD, {"Interface/Translations/Dup30_english.txt": b"\xff\xfe" + "$D1\t啟動\r\n$D1\t啟動\r\n".encode("utf-16-le"), "MCM/Config/Dup30/config.json": '{"pages": [{"content": [{"text": "啟動"}]}]}'})
         self.assertTrue(self.final()["ok"])
-        # 6: Neon P2-1 + Neon P2-2: _CP1252_PAIR & _ambig_cp950
         for keep_cp in ("HUD幅", "DLC幅", "MOD幅", "I幅"):
             raw_cp = keep_cp.encode("cp950")
             self.assertEqual((keep_cp, True), (tr.decode_text(raw_cp), tr._ambig_cp950(raw_cp)), keep_cp)
         self.assertTrue(tr._ambig_cp950(b"It\xb4s " + "歡mod".encode("cp950")))
         for raw_c, exp_c in ((b"DON\xb4T", "DON'T"), (b"don\xb4t", "don't"), (b"Don\xb4t", "Don't"), (b"I\xb4m", "I'm"), (b"I\xb4LL", "I'LL")):
             self.assertEqual(exp_c, tr.decode_text(raw_c), raw_c)
-        # 7: Neon P2-3 + Opus P2-1: skse_ui / tween_json mutating "$OrigKey" -> "$HijackedKey" or ""
         shutil.rmtree(self.mo2 / "mods" / tr.FILL_MOD, ignore_errors=True)
         self.mod("Dol30", {"Interface/Translations/Dol30_english.txt": b"\xff\xfe" + "$OrigKey\t已註冊\r\n$KeepMe\t保留\r\n$TweenKey\t選單\r\n".encode("utf-16-le"),
             "SKSE/Plugins/CommunityShaders/Themes/T30.json": '{"name": "$OrigKey", "displayName": "$KeepMe", "description": "Hello"}\n',
@@ -1802,7 +1737,6 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         self.assertIn("UNVERIFIED_FILL_OVERRIDE: 3", "\n".join(fin_dol["gate_problems"]))
         self.mod(tr.FILL_MOD, {"SKSE/Plugins/CommunityShaders/Themes/T30.json": '{"name": "$OrigKey", "displayName": "$KeepMe", "description": "哈囉"}\n', "Interface/tweenoptions/d30.json": '{"menuName": "$TweenKey", "top": "上"}\n'})
         self.assertTrue(self.final()["ok"])
-        # 8: Carbon P2-1: strict GRUP nesting validation in read_plugin_text(all_groups=True)
         gp = self.base / "grup30.esp"
         gp.write_bytes(plugin_bytes([group(b"DIAL", record("DIAL", 0x800, [sub("EDID", z("D0"))]) + group(U32(0x800), record("INFO", 0x801, []), 7)),
             group(b"CELL", record("CELL", 0x802, []) + group(U32(0x802), group(U32(0x802), record("REFR", 0x803, []), 8), 6))]))
@@ -1811,7 +1745,6 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
             group(b"CELL", group(U32(0x802), group(U32(0x999), record("REFR", 0x803, []), 8), 6))):
             gp.write_bytes(plugin_bytes([bad_body]))
             self.assertTrue(tr.read_plugin_text(gp, all_groups=True)["bad_groups"])
-        # 9: Carbon P2-2: scan=scan_profile on _SOURCE_SIMPLIFIED_HINTS & japanese_left on *_chinese.txt
         shutil.rmtree(self.mo2 / "mods" / tr.FILL_MOD, ignore_errors=True)
         self.solo("Hint30", {"Hint30.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("EDID", z("H0")), sub("FULL", "筑波劍".encode("gbk") + b"\0")]))]),
             "Interface/Translations/Hint30_chinese.txt": b"\xff\xfe" + "$K1\tあいう\r\n".encode("utf-16-le")}, ["Hint30.esp"])
@@ -1823,7 +1756,6 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         self.assertFalse(fin_ja["ok"])
         self.assertGreaterEqual(fin_ja["counts"]["japanese_left"], 1)
         self.assertTrue(any("KANA_LEFT" in p for p in fin_ja["gate_problems"]))
-        # 10 & 11: Carbon P2-3 + Neon P3-1: corrupt resource skips & _decoded_copy skips raw_ambig
         sc_r30 = SimpleNamespace(parsed=[{"name": "Loc30.esp", "record": {"localized": True}}], providers={}, winners={
             "strings/loc30_english.strings": ("M30", SimpleNamespace(name="Loc30_english.strings", read_bytes=lambda: b"BAD")),
             "interface/translations/loc30_english.txt": ("M30", SimpleNamespace(name="Loc30_english.txt", read_bytes=lambda: (_ for _ in ()).throw(OSError("io"))))})
@@ -1833,7 +1765,6 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         self.profile(["AmbCopy30B", "AmbCopy30A"], ["Copy30.esp"])
         cp30 = tr.plugin_copies(tr.scan_profile(self.ctx))["copy30.esp"]
         self.assertEqual({}, tr._decoded_copy(tr.scan_profile(self.ctx), next(c for c in cp30 if c["mod"] == "AmbCopy30B"))["texts"])
-        # 12: Opus P3-1: tampered FILL_MOD Strings/<active_loc>_english.strings (corrupt, dropped SID, extra SID, unverified mutation)
         shutil.rmtree(self.mo2 / "mods" / tr.FILL_MOD, ignore_errors=True)
         self.solo("Str30", {"Str30.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("EDID", z("S0")), sub("FULL", U32(1))]))], localized=True),
             "Strings/Str30_english.strings": ts.strings_file([(1, "Iron Sword"), (2, "Unused Line")])}, ["Str30.esp"])
@@ -1853,7 +1784,6 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
             d, body = b"", b""
             for sid, bval in entries: d, body = d + struct.pack("<II", sid, len(body)), body + (bval if isinstance(bval, bytes) else bval.encode("utf-8")) + b"\0"
             return struct.pack("<II", len(entries), len(body)) + d + body
-        # 1: Opus P1-1 + Neon P1-2 + Neon P3-2: duplicate-key translation_txt & non-fill mcm_config duplicate JSON key
         clear_fill()
         mcm_dup_in = b'{"pages":[{"content":[{"text":"Alpha","text":"Beta"},{"text":"Alpha"}]}]}'
         self.solo("Dup31", {"Interface/Translations/Dup31_english.txt": ("\ufeff$DUP\tFirst\r\n$DUP\tSecond\r\n").encode("utf-16-le"), "MCM/Config/Dup31/config.json": mcm_dup_in,
@@ -1882,7 +1812,6 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         st_mcm = self.final([tr.FILL_MOD, "Dup31"], [])
         self.assertFalse(st_mcm["ok"])
         self.assertTrue(any("UNVERIFIED_FILL_OVERRIDE" in p for p in st_mcm["gate_problems"]))
-        # 2: Neon P1-1 + Fix B: corrupt non-UTF-8 raw bytes vs clean CP950 punct & laundered FILL_MOD
         for raw in (b"\xe4\xb8", b"Test \xe4\xb8", b"\xaa\xbb", b"1\x962 " + "歡mod".encode("cp950"), b"\xe2\x80"): self.assertTrue(tr._raw_untrusted(raw), repr(raw))
         self.assertFalse(tr._raw_untrusted(b"\xa1\x4b\xa1\x4b"))
         clear_fill()
@@ -1904,7 +1833,6 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         self.assertFalse(st_laund["ok"])
         self.assertTrue(any("UNVERIFIED_FILL_OVERRIDE" in p for p in st_laund["gate_problems"]))
         self.assertTrue(any("MOJIBAKE_LEFT" in p for p in st_laund["gate_problems"]))
-        # 3: Opus P2-1 + Neon P1-3 + nested/no-op .pex: Scripts/*.pex pex_notifications
         def mk_pex(strs):
             body = b"".join(struct.pack(">H", len(b := s.encode("utf-8"))) + b for s in strs)
             return tr._PEX_MAGIC + b"\x03\x09\x00\x00" + b"\x00" * 8 + b"\x00\x00" * 3 + struct.pack(">H", len(strs)) + body + b"\x00\x00"
@@ -1926,7 +1854,6 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
             st_p = self.final([tr.FILL_MOD, "Pex31"], [])
             self.assertFalse(st_p["ok"], pfiles.keys())
             self.assertTrue(any("UNVERIFIED_FILL_OVERRIDE" in p for p in st_p["gate_problems"]))
-        # 4: Carbon P1-1 (QUST.VMAD $-key, empty ModName, 2-VMAD shadowing, upstream $MissingUpstreamKey) + Neon P2-3 (orphan DIAL GRUP(7))
         clear_fill()
         q1_esp = plugin_bytes([group("QUST", record("QUST", 0x800, [sub("EDID", z("Q1")), sub("VMAD", vmad(mod_name="$VM_KEY", pages=("General",)))]) +
             record("QUST", 0x802, [sub("EDID", z("Q3")), sub("VMAD", vmad(mod_name="", pages=("General",)))]) +
@@ -1954,7 +1881,6 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
             st_vm_unv = self.final([tr.FILL_MOD, "Vmad31"], ["Vmad31.esp", f_vm_esp])
             self.assertFalse(st_vm_unv["ok"], repr(bad_mn))
             self.assertTrue(any("UNVERIFIED_FILL_OVERRIDE" in p for p in st_vm_unv["gate_problems"]))
-        # 5: Carbon P1-2 (GMST _ASSET_TEXT, DATA before EDID, truncated trailing subrecord, 2 DATA / 0 EDID / 2 EDID) + Fix A streaming WEAP.FULL
         self.assertTrue(tr._gmst_text(b"sMsg", b"foo.esp is cool\0", False, allow_asset=True))
         self.assertTrue(tr._gmst_text(b"sMsg", b"See readme.txt now\0", False, allow_asset=True))
         self.assertFalse(tr._gmst_text(b"sMsg", b"Skyrim.esm\0", False))
@@ -1972,7 +1898,6 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
             ("e2.esp", [sub("EDID", z("sG")), sub("EDID", z("sG")), sub("DATA", z("A"))])):
             (pg := gmst_dir / fn).write_bytes(plugin_bytes([group("GMST", record("GMST", 0x800, subs))]))
             self.assertTrue(tr.read_plugin_text(pg, all_groups=True)["bad_groups"], fn)
-        # 6: Neon P2-1: non-key "$한글" and "$500 Gold" across all 4 surfaces
         self.assertFalse(tr.is_translation_key("$한글"))
         self.assertFalse(tr.is_translation_key("$500 Gold"))
         self.assertTrue(tr.is_translation_key("$VALID_KEY"))
@@ -1984,7 +1909,6 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         self.assertFalse(st21["ok"])
         self.assertGreaterEqual(st21["counts"]["english_left"], 4)
         self.assertGreaterEqual(st21["counts"]["korean_left"], 1)
-        # 7: Neon P2-2: CS Translations zh_tw.json language/locale + duplicate/swapped key hardening
         clear_fill()
         self.solo("CS31", {"SKSE/Plugins/CommunityShaders/Translations/en.json": json.dumps({"language": "English", "locale": "en_US", "greeting": "Good Morning"}).encode("utf-8")}, [])
         d_cs = {"Good Morning": "早安"}
@@ -1997,7 +1921,6 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
             st_cs = self.final()
             self.assertFalse(st_cs["ok"], cs_bad)
             self.assertTrue(any("UNVERIFIED_FILL_OVERRIDE" in p for p in st_cs["gate_problems"]))
-        # 8: Carbon P2-1 (clean non-CJK repair "100%" & inline heal "HUD") + P3 regressions
         self.assertTrue(tr._clean_repaired_text("100%"))
         self.assertTrue(tr._clean_repaired_text("HUD"))
         self.assertFalse(tr._clean_repaired_text("hello"))
@@ -2023,7 +1946,6 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         self.profile(["Heal31", "HealBase31"], ["InlineBase31.esp", "InlineCorrupt31.esp"])
         res_inl = self.fill({"unrelated": "無關"}, "r31_inl_heal", mods=["Heal31", "HealBase31"], plugins=["InlineBase31.esp", "InlineCorrupt31.esp"])
         self.assertTrue(self.final()["ok"])
-        # Opus P3-1 + Neon P3-1 + Carbon P3-1
         for raw_p3, exp_p3 in ((b"<Alias=A>\xb4s sword and <Alias=B>\xb4s shield", "<Alias=A>'s sword and <Alias=B>'s shield"),
             (b"Ale \xb4n Tale and Mead \xb4n Bread", "Ale 'n Tale and Mead 'n Bread"), (b"WE\xb4RE GONE, \xb4CAUSE WE\xb4RE RICH", "WE'RE GONE, 'CAUSE WE'RE RICH")):
             self.assertEqual(exp_p3, tr.decode_text(raw_p3))
@@ -2035,7 +1957,6 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         t1 = time.perf_counter()
         self.assertIsNone(tr._CE_VALUE.fullmatch("</x>" * 10000 + "<"))
         self.assertLess(time.perf_counter() - t1, 0.2)
-        # Neon P3-3: generate_cht_fill rejects a localized=True fill plugin at modops.py:3212
         clear_fill()
         self.solo("FillHdr31", {"FillHdr31.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("EDID", z("FH0")), sub("FULL", z("Iron Sword"))]))])}, ["FillHdr31.esp"])
         (self.ctx.profile_dir / "loadorder.txt").write_text("FillHdr31.esp\n", encoding="utf-8")
@@ -2057,7 +1978,6 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
             return tr._PEX_MAGIC + b"\x03\x09\x00\x00" + b"\x00" * 8 + b"\x00\x00" * 3 + struct.pack(">H", len(strs)) + body + b"\x00\x00"
         def run_fs(scan=None):
             return fs.verify_final_winners(self.ctx, scan=scan, allowlist_path=self.base / "none.json", glyphs=None)
-        # 1: Opus P1-1: truncated trailing UTF-8 sequence in non-UTF-8 raw bytes
         for raw in (b"Iron Sword \xe5\x81", b" - \xe5\xb7\xb2\xe5\x8f\xaf\xe4\xbd\xbf\xe7", b"Test \xe5\x81", b"Test \xe9\xad"):
             self.assertTrue(tr._raw_untrusted(raw), repr(raw))
             self.assertIsNone(tr._repair_string(1, raw, {}, {}, {}))
@@ -2084,7 +2004,6 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         st_tr_laund = run_fs()
         self.assertFalse(st_tr_laund["ok"])
         self.assertTrue(any("UNVERIFIED_FILL_OVERRIDE" in p for p in st_tr_laund["gate_problems"]))
-        # 2: Neon P1-1 + Opus P3-1 + Neon P2-1 + Step 4b: JSON structural hardening across all surfaces
         clear_fill()
         self.solo("NonFillZh32", {"SKSE/Plugins/CommunityShaders/Translations/zh_tw.json": json.dumps({"language": "English", "locale": "en_US", "k": "早安"}).encode("utf-8")}, [])
         self.assertTrue(run_fs()["ok"])
@@ -2129,7 +2048,6 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         self.assertFalse(st_csen["ok"])
         self.assertTrue(any("UNVERIFIED_FILL_OVERRIDE" in p for p in st_csen["gate_problems"]))
         cs_en_tamper.unlink()
-        # 3: Neon P1-2 + Carbon P1-1 + Neon P2-3: VMAD ver 4 valid vs ver 3 / truncated / stripped
         clear_fill()
         v4_ok = vmad(mod_name="$500 Gold", pages=("General",), version=4)
         self.mod("Vmad32", {"Vmad32.esp": plugin_bytes([group("QUST", record("QUST", 0x800, [sub("EDID", z("TH0")), sub("VMAD", v4_ok)]))])})
@@ -2153,7 +2071,6 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         for idx_b, raw_vm in enumerate((vmad(version=3), v4_ok[:10], two_scripts_trunc)):
             (pb := bad_dir / f"b{idx_b}.esp").write_bytes(plugin_bytes([group("QUST", record("QUST", 0x800, [sub("EDID", z("B0")), sub("VMAD", raw_vm)]))]))
             self.assertTrue(tr.read_plugin_text(pb, all_groups=True)["bad_groups"], idx_b)
-        # 4: Neon P1-3 + Carbon P1-2 + Carbon P2-1 + Opus P3-2: uppercase GMST, slash phrases, sub_counts, INFO NAM1 x2
         self.assertTrue(tr._gmst_text(b"SHelloMsg", b"Yes/No/Cancel\0", False))
         self.assertTrue(tr._gmst_text(b"sMsg", b"On\\Off\0", False))
         for asset in (b"Meshes/actors/a.nif\0", b"hud.swf\0", b"C:\\Users\\a.txt\0"): self.assertFalse(tr._gmst_text(b"sPath", asset, False), asset)
@@ -2188,7 +2105,6 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         st_info = run_fs()
         self.assertFalse(st_info["ok"])
         self.assertTrue(any("UNVERIFIED_FILL_OVERRIDE" in p for p in st_info["gate_problems"]))
-        # 5: Neon P1-4 + Carbon P2-3 + Step 4b: FILL_MOD BSA (with/without pex) & orphan PEX scan= guard
         clear_fill()
         self.mod("BsaBase32", {"BsaBase32.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("EDID", z("BB")), sub("FULL", z("鐵劍"))]))])})
         self.mod(tr.FILL_MOD, {"ModOps - CHT Fill.bsa": bsa_file({"scripts/evil.pex": mk_pex(["evil", "한글 해킹"]), "scripts/sub/evil.pex": mk_pex(["subevil", "한글"])})})
@@ -2210,7 +2126,6 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         self.assertFalse(st_loose["ok"])
         self.assertGreaterEqual(st_loose["counts"]["korean_left"], 1)
         self.assertTrue(any("UNVERIFIED_FILL_OVERRIDE" in p for p in st_loose["gate_problems"]))
-        # 6: Carbon P1-3 + Neon P2-2 + Neon P3-2: duplicate tx CHT-then-EN, per-line BOM, owner_term_txt positional isolation
         clear_fill()
         self.solo("DupTx32", {"Interface/Translations/DupTx32_english.txt": "\ufeff$K\t已翻譯\r\n\ufeff$K\tUntranslated Tail\r\n".encode("utf-16-le")}, [])
         sc_dtx = tr.scan_profile(self.ctx)
@@ -2226,12 +2141,10 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         ot_cur = b"\xff\xfe" + "$K\t魔族領主\r\n$K\t魔族平民\r\n".encode("utf-16-le")
         ot_out, _ = tr.owner_term_txt(ot_base, ot_cur)
         self.assertEqual([("$k", "魔神領主"), ("$k", "魔族平民")], tr._translation_txt_pairs(ot_out))
-        # 7: Carbon P2-2 + Opus P3-3: expanded CP1252 apostrophes
         for raw_p, exp_p in ((b"ROCK \xb4N ROLL", "ROCK 'N ROLL"), (b"O\xb4Neill", "O'Neill"), (b"\xb4Tis time", "'Tis time"),
             (b"\xb4Cause of it", "'Cause of it"), (b"Alik\xb4r", "Alik'r"), (b"Rock\xb4n\xb4Roll", "Rock'n'Roll"), (b"ROCK\xb4N\xb4ROLL", "ROCK'N'ROLL")):
             self.assertEqual(exp_p, tr.decode_text(raw_p), raw_p)
             self.assertFalse(tr._raw_untrusted(raw_p, exp_p), raw_p)
-        # 8: Neon P3-1 + Carbon P3-1: _clean_repaired_text & localized WRLD repair to "100%"
         self.assertTrue(tr._clean_repaired_text("100% HUD"))
         self.assertTrue(tr._clean_repaired_text("100°C"))
         self.assertFalse(tr._clean_repaired_text("한글"))
@@ -2257,7 +2170,6 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         self.assertTrue(run_fs()["ok"])
     def test_round33_r32_adversarial_regressions(self):
         import struct, time
-        # 1: ReDoS linear time (<0.2s) & disjoint CP1252 contractions / CP950 protection
         t0 = time.process_time()
         _ = tr.decode_text(b"a\xb4n\xb4a" * 5000 + b"\x80")
         self.assertLess(time.process_time() - t0, 0.2)
@@ -2270,7 +2182,6 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
             (b"Rock \xb4n\xb4 Roll", "Rock 'n' Roll"), (b"Ma\xb4dran", "Ma'dran"), (b"the knights\xb4 honor", "the knights' honor"), (b"DON\xb4T", "DON'T"),
             ("DLC 就".encode("cp950"), "DLC 就"), ("DLC 悲".encode("cp950"), "DLC 悲")):
             self.assertEqual(exp, tr.decode_text(raw), raw)
-        # 2: Non-fill short/suffixed truncated UTF-8 vs legal CP1252 endings
         for bad in ("此工作".encode("utf-8")[:-1], "此工作".encode("utf-8")[:-1] + b"!", b"Test \xe9\xad "): self.assertTrue(tr._is_truncated_utf8(bad), bad)
         for ok_b, exp in ((b"Touch\xe9", "Touché"), (b"Caf\xe9", "Café"), (b"Fu\xdf", "Fuß"), (b"Caf\xe9\x94", 'Café"')):
             self.assertFalse(tr._is_truncated_utf8(ok_b), ok_b)
@@ -2284,7 +2195,6 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         fin_t = self.final()
         self.assertEqual(False, fin_t["ok"])
         self.assertGreaterEqual(fin_t["counts"]["mojibake_left"], 2)
-        # 3: Multi-rank FACT (MNAM/FNAM), multi-part BPTD (BPTN) & empty localized string ID
         shutil.rmtree(self.mo2 / "mods" / tr.FILL_MOD, ignore_errors=True)
         self.solo("Multi33", {"Multi33.esp": plugin_bytes([
                 group("FACT", record("FACT", 0x800, [sub("EDID", z("F0")), sub("MNAM", z("Soldier")), sub("MNAM", z("Officer")), sub("FNAM", z("Dame")), sub("FNAM", z("Lady"))])),
@@ -2302,7 +2212,6 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         self.install(res3, ["Multi33"], ["Multi33.esp", "LocEmpty33.esp"])
         self.assertTrue(self.final()["ok"])
         (self.ctx.profile_dir / mt.LEARNED_FILE).unlink(missing_ok=True)
-        # 4: Rogue FILL_MOD/Rogue.esp & .esl + VMAD (Pages / clear / reverse-inject)
         def mk_vmad(scripts):
             wstr = lambda s: struct.pack("<H", len(b := s.encode("utf-8"))) + b
             out = bytearray(struct.pack("<HHH", 5, 2, len(scripts)))
@@ -2333,7 +2242,6 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         self.profile(["Up33"], ["Up33.esp"])
         res_v_ok = self.fill({"Iron Sword": "鐵劍", "My Quest": "我的任務"}, "r33_vmad_ok", mods=["Up33"], plugins=["Up33.esp"])
         self.assertTrue(self.final()["ok"])
-        # 5: SKSE .ini, (overwrite) CS en.json, MCM UTF-16LE/no-op, 2D list & upstream dups, WH-12 $KEY, corrupt orig_raw
         shutil.rmtree(self.mo2 / "mods" / tr.FILL_MOD, ignore_errors=True)
         shutil.rmtree(self.mo2 / "overwrite", ignore_errors=True)
         self.mod("Ui33", {"SKSE/Plugins/journeyman.ini": b"sTravelPackRemoveMessage=Travel pack removed.\n",
@@ -2352,7 +2260,6 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         self.assertEqual(1, fin_u["counts"]["raw_keys"])
         self.assertTrue("$MISSING_KEY_R33" in fin_u["raw_key_samples"] and "$PRESENT_KEY_R33" not in fin_u["raw_key_samples"])
         self.assertIn("UNVERIFIED_FILL_OVERRIDE", "\n".join(fin_u["gate_problems"]))
-        # Isolated regression checks (INI no-op, MCM no-op, overwrite CS en.json -> zh_TW.json)
         shutil.rmtree(self.mo2 / "overwrite", ignore_errors=True)
         for mod_name, files, ovw in (("IsoJ33", {"SKSE/Plugins/journeyman.ini": "sTravelPackRemoveMessage=\u65c5\u884c\u5305\u5df2\u79fb\u9664\u3002\n".encode("utf-8")}, None),
             ("IsoM33", {"MCM/Config/IsoM33/config.json": '{"pages": [{"content": [{"text": "\u555f\u7528\u529f\u80fd"}]}]}'.encode("utf-8")}, None),
@@ -2371,21 +2278,18 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
             self.assertFalse(fin_iso["ok"], mod_name)
             self.assertIn("UNVERIFIED_FILL_OVERRIDE", "\n".join(fin_iso["gate_problems"]), mod_name)
         shutil.rmtree(self.mo2 / "overwrite", ignore_errors=True)
-        # Direct _check_fill_json / _check_fill_ini edge checks (str inputs, 2-tuple returns)
         ok_2d, leaks_2d = fs._check_fill_json('{"options": [["Keep", "Tamper"]]}', '{"options": [["Keep", "Orig"]]}', lambda k, il: k == "options" if il else False)
         self.assertTrue(not ok_2d and "Tamper" in leaks_2d)
         self.assertEqual((True, []), fs._check_fill_json('{"A": "甲", "A": "乙"}', '{"A": "One", "A": "Two"}', lambda k, il: not il and k == "A", allow_orig_dups=True))
         self.assertEqual((False, ["한글"]), fs._check_fill_json('{"k": "한글"}', '{"k": "Broken', lambda *a: False))
         self.assertEqual((False, ["sBad=Changed"]), fs._check_fill_ini("sBad=Changed\n", "sBad=Orig\n", lambda k, il: k == "sGood"))
         self.assertEqual((True, []), fs._check_fill_ini("sGood=已譯\n", "sGood=Orig\n", lambda k, il: k == "sGood"))
-        # 6: "100% HUD" & "100°C" end-to-end closure
         shutil.rmtree(self.mo2 / "mods" / tr.FILL_MOD, ignore_errors=True)
         self.assertTrue(tr.keep_source_reason("100% HUD") and tr.keep_source_reason("100°C"))
         self.solo("Hud33", {"Hud33.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("EDID", z("H0")), sub("FULL", z("100% HUD"))]) + record("WEAP", 0x801, [sub("EDID", z("H1")), sub("FULL", z("100°C"))]))])},
                   ["Hud33.esp"])
         res_hud = self.fill({}, "r33_hud", mods=["Hud33"], plugins=["Hud33.esp"])
         self.assertTrue(self.final()["ok"])
-        # 7: No-tab owner_term_txt, add_missing_translation_keys inline BOM, dual-source QuickLootIE_english.txt _owner_term_fills
         shutil.rmtree(self.mo2 / "mods" / tr.FILL_MOD, ignore_errors=True)
         self.assertEqual([("$k1", "Hello")], tr._translation_txt_pairs(b"\xff\xfe" + "; no tab comment\r\n\ufeff$K1\tHello\r\n".encode("utf-16-le")))
         ql_pre = b"\xff\xfe" + "; comment\r\n\ufeff$qlie_SortRule_Enchanted\t已附魔\r\n".encode("utf-16-le")
@@ -2408,7 +2312,6 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         self.assertIn(("interface/translations/quicklootie_english.txt", "$k1", 0), res_ql0["validated_targets"]["translation_txt"])
     def test_round34_r33_adversarial_regressions(self):
         import io
-        # 1: Space-containing $KEYs, add_missing_translation_keys leading whitespace, rogue _chinese.txt & non-pair in FILL_MOD
         u16 = lambda s: b"\xff\xfe" + s.encode("utf-16-le")
         self.solo("Space34", {"Interface/Translations/Space34_english.txt": u16("$Item List\tItem List\r\n$Sub Menu\tSub Menu\r\n")}, [])
         d_sp = {"Item List": "物品清單", "Sub Menu": "子選單"}
@@ -2427,7 +2330,6 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         self.mod(tr.FILL_MOD, {"Interface/Translations/BaseTxt34_english.txt": u16("$A\t一\r\nExtraRogueLine\r\n"), "Interface/Translations/Rogue34_chinese.txt": u16("$X\t한글\r\n")})
         fin_rogue = self.final([tr.FILL_MOD, "BaseTxt34"], [])
         self.assertTrue(not fin_rogue["ok"] and fin_rogue["counts"]["korean_left"] >= 1 and any("UNVERIFIED_FILL_OVERRIDE" in p for p in fin_rogue["gate_problems"]))
-        # 2: CP1252/Nordic prose, GBK/truncated-UTF8 parity, keep_source_reason, CHS/JA truncated downgrade
         nordic = ((b"Gungnir of \xd3\xf0inn", "Gungnir of Óðinn"), (b"\xde\xf3r", "Þór"), (b"\xc1sd\xeds", "Ásdís"),
                   (b"The Zo\xeb\xae Inn", "The Zoë® Inn"), (b"CH\xc2T", "CHÂT"), (b"CH\xc2TEAU", "CHÂTEAU"), (b"45\xb0[N]", "45°[N]"),
                   (b"the guards\x92[1]", "the guards'[1]"), (b"ROCK\x92n\x92ROLL", "ROCK'n'ROLL"), (b"twelve o\xb4clock", "twelve o'clock"),
@@ -2449,7 +2351,6 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         self.solo("ChsTrunc34", {"ChsTrunc34.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("EDID", z("W0")), sub("FULL", "测试剑".encode("utf-8")[:5] + b"!\0")]))])}, ["ChsTrunc34.esp"])
         sc_t = tr.scan_profile(self.ctx)
         self.assertTrue(len(sc_t.heal_gaps) >= 1 and sc_t.heal_gaps[0]["corrupted_source"] and sc_t.heal_gaps[0]["class"] == "OTHER")
-        # 3: read_plugin_text nontext_digests/ACHR.VMAD/QUST.VMAD, zero_loc SID 0 -> b"\0", VMAD/DATA/ACHR tamper & orphan .strings
         tail_ok = b"\x02\x00ORIG-TAIL\x00\x01"
         kr_b = "한글".encode("utf-8")
         tail_kr = b"\x02\x00" + struct.pack("<H", len(kr_b)) + kr_b
@@ -2497,7 +2398,6 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
             "Strings/Orphan34_english.strings": ts.strings_file([(1, "Untouched")])})
         fin_achr = self.final([tr.FILL_MOD, "VmRaw34"], ["VmRaw34.esp", tr.FILL_NAME])
         self.assertTrue(not fin_achr["ok"] and fin_achr["counts"]["english_left"] >= 1 and fin_achr["counts"]["korean_left"] >= 1 and any("UNVERIFIED_FILL_OVERRIDE" in p for p in fin_achr["gate_problems"]))
-        # 4: Overwrite Community Shaders zh_TW.json double-skip + CE_TRANSLATION_INI & MCM_UNLOCKED_JSON exemptions
         shutil.rmtree(self.mo2 / "mods" / tr.FILL_MOD, ignore_errors=True)
         shutil.rmtree(self.mo2 / "overwrite", ignore_errors=True)
         self.mod("Cs34", {"SKSE/Plugins/CommunityShaders/translations/en.json": '{"common.a": "Active"}\n'})
@@ -2521,7 +2421,6 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         res_ow = self.fill(d_sp, "r34_ow")
         self.assertEqual([], [r["relative"] for r in res_ow["resource_files"] if "compareequipment" in r["relative"].lower() or "mcm-unlocked" in r["relative"].lower()])
         shutil.rmtree(self.mo2 / "overwrite", ignore_errors=True)
-        # 5: CP1252 "??" end-to-end & _check_fill_ini trailing whitespace parity
         self.assertTrue(tr._raw_q_only(b"What\x92s that??", "What's that??"))
         self.assertFalse(tr._raw_q_only(b"What\x92s \x81??", "What's \x81??"))
         self.solo("Q34", {"Q34.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("EDID", z("W0")), sub("FULL", b"What\x92s that??\0")]))])}, ["Q34.esp"])
@@ -2542,7 +2441,6 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         self.learn(d_ini)
         self.install(self.fill(d_ini, "r34_ini"), ["Ini34"], [])
         self.assertTrue(self.final()["ok"])
-        # 6: 0-record fill ESP, empty MCM fill, non-fill MCM duplicate key
         shutil.rmtree(self.mo2 / "mods" / tr.FILL_MOD, ignore_errors=True)
         self.mod("EmptyEsp34", {"EmptyEsp34.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("EDID", z("W0")), sub("FULL", z("鐵劍"))]))])})
         self.mod(tr.FILL_MOD, {"ModOps - CHT Fill - Empty.esp": plugin_bytes([], masters=["EmptyEsp34.esp"])})
@@ -2560,7 +2458,6 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
     def test_round35_r34_adversarial_regressions(self):
         u16 = lambda s: b"\xff\xfe" + s.encode("utf-16-le")
         raw_sf = lambda rows: struct.pack("<II", len(rows), len(db := b"".join(r[1] + b"\0" for r in rows))) + b"".join(struct.pack("<II", r[0], sum(len(x[1]) + 1 for x in rows[:i])) for i, r in enumerate(rows)) + db
-        # 1: Neon P1-1 ReDoS + Neon P2-2 / Opus P3-2 (0xA9/0xAE Big5 collision) + resource_providers(overwrite)
         t0 = time.monotonic()
         self.assertIsNone(tr._CP1252_PROSE.fullmatch(b"A\xb4n\xb4N\xb4" * 2000 + b"\x81"))
         self.assertLess(time.monotonic() - t0, 0.5)
@@ -2573,7 +2470,6 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         ow_probe.write_bytes(u16("$A\tAlpha\r\n"))
         self.assertIn("interface/translations/ow35_english.txt", tr.resource_providers(self.mo2, []))
         self.reset()
-        # 2: Neon P1-2 + Carbon P1-2 rogue interface/**/*.txt (loose + BSA) in FILL_MOD
         self.mod("BaseR35", {"BaseR35.esp": plugin_bytes([])})
         self.mod(tr.FILL_MOD, {"Interface/Translations/Rogue35.txt": u16("$R1\t한글\r\n"), "Interface/Evil35_japanese.txt": u16("$R2\tあいう\r\n"),
             tr.FILL_NAME: plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("EDID", z("W0")), sub("FULL", z("鐵劍"))]))], masters=["BaseR35.esp"]),
@@ -2581,7 +2477,6 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         fin_r = self.final([tr.FILL_MOD, "BaseR35"], ["BaseR35.esp", tr.FILL_NAME])
         self.assertTrue(not fin_r["ok"] and fin_r["counts"]["korean_left"] >= 2 and fin_r["counts"]["japanese_left"] >= 1 and any("UNVERIFIED_FILL_OVERRIDE" in p for p in fin_r["gate_problems"]))
         self.reset()
-        # 3: Carbon P1-1 translation_txt \u2028 / \x85 handling (4 scenarios)
         self.solo("NlNonFill35", {"Interface/Translations/Zws35_english.txt": u16("$K1\t預設設定\u2028한글\r\n$K2\t預設設定\u2028简体\r\n$K3\t預設設定\u2028あいう\r\n$K4\t\u2028Untranslated English sentence\r\n")}, [])
         fin_nl = self.final()
         self.assertTrue(not fin_nl["ok"] and fin_nl["counts"]["english_left"] >= 1 and fin_nl["counts"]["korean_left"] >= 1 and fin_nl["counts"]["japanese_left"] >= 1 and fin_nl["counts"]["simplified_left"] >= 1)
@@ -2599,7 +2494,6 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         fin_nlt = self.final([tr.FILL_MOD, "NlEn35"], [])
         self.assertTrue(not fin_nlt["ok"] and any("UNVERIFIED_FILL_OVERRIDE" in p for p in fin_nlt["gate_problems"]))
         self.reset()
-        # 4: Neon P1-3 (ver=5 fmt=1 QUST.VMAD) + Neon P2-6 / Carbon P2-4 / Neon P3-1 (duplicate VMAD, 33B tail collision, NUL tail) + Neon P1-4 (parent DIAL.DATA)
         vmad_f1 = struct.pack("<hhH", 5, 1, 0)
         self.solo("Fmt35", {"Fmt35.esp": plugin_bytes([group("QUST", record("QUST", 0x800, [sub("EDID", z("Q0")), sub("FULL", z("Steel Quest")), sub("VMAD", vmad_f1)]))])}, ["Fmt35.esp"])
         d_fmt = {"Steel Quest": "鋼鐵任務"}
@@ -2641,7 +2535,6 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         fin_dl_m = self.final()
         self.assertTrue(not fin_dl_m["ok"] and any("UNVERIFIED_FILL_OVERRIDE" in p for p in fin_dl_m["gate_problems"]))
         self.reset()
-        # 5: Opus P2-1 + Opus P3-1 (CP1252 accented prose/words) + Opus P2-2 + Neon P2-4 (truncated UTF-8) + Neon P2-3 (raw_ambig)
         self.assertEqual(("Talk to Íñigo about the job.", False), (tr.decode_text(b_in := "Talk to Íñigo about the job.".encode("cp1252")), tr._raw_untrusted(b_in, "Talk to Íñigo about the job.")))
         self.assertEqual(("Ask Àvila about the job.", "EN", False), (tr.decode_text(b_av := "Ask Àvila about the job.".encode("cp1252")), tr.classify_source("Ask Àvila about the job."), tr._raw_untrusted(b_av, "Ask Àvila about the job.")))
         for bad_w in ("Õnne", "Ðóri", "Àrbol", "Íñigo"):
@@ -2664,7 +2557,6 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         self.assertEqual(0, len(res_acc["resource_files"]))
         self.install(res_acc, ["Acc35"], ["Acc35.esp", "LocAcc35.esp"])
         self.assert_blocked(mojibake_left=4, english_left=1)
-        # 6: Neon P2-1 + Opus P3-4 ($-values in translation_txt & strict {_} in _TRANSLATION_KEY) + Neon P2-5/Carbon P3-7a/Opus P3-6 keep_source_reason
         self.assertFalse(tr.is_translation_key("$foo{Untranslated English}"))
         self.assertTrue(tr.is_translation_key("$INFO1{$Medium}") and tr.is_translation_key("$INFO1{2}") and tr.is_translation_key("$INFO1{}"))
         self.solo("Dol35", {
@@ -2675,7 +2567,6 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
             self.assertIsNone(tr.keep_source_reason(t_none), t_none)
         for t_keep in ("<img src='a%20b.dds'>HUD", "HUD%s", "II", "IV", "XII", "MCM", "T-51", "100% HUD", "100°C", "-10°C"):
             self.assertIsNotNone(tr.keep_source_reason(t_keep), t_keep)
-        # 7: Neon P2-7 + Carbon P2-3 (CS zh_TW.json cs_from_en & overwrite blocking) + Carbon P2-5 CE_INI + Carbon P2-6 (_raw_q_only in ACTI localized record)
         self.mod("Cs35", {"SKSE/Plugins/CommunityShaders/translations/en.json": '{"language":"English","locale":"en_US","cs.k":"100%"}\n'})
         self.mod(tr.FILL_MOD, {"SKSE/Plugins/CommunityShaders/Translations/zh_TW.json": '{"language":"繁體中文","locale":"zh_TW","cs.k":"100%"}\n'})
         fin_cs = self.final([tr.FILL_MOD, "Cs35"], [])
@@ -2701,7 +2592,6 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
     def test_round36_r35_adversarial_regressions(self):
         u16 = lambda s: b"\xff\xfe" + s.encode("utf-16-le")
         self.reset()
-        # 1: Carbon P0-1 generate_cht_fill with overwrite UI resource + Neon P0-1/Carbon P0-2/Neon P3-1 Junk It font-license .txt
         self.mod("OwBase36", {"OwBase36.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("EDID", z("W0")), sub("FULL", z("Iron Sword"))]))])})
         (ow_ce := self.mo2 / "overwrite" / tr.CE_TRANSLATION_INI).parent.mkdir(parents=True, exist_ok=True)
         ow_ce.write_text("HeavyArmor = 重甲\n", encoding="utf-8")
@@ -2724,7 +2614,6 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         fin_jkt = self.final()
         self.assertTrue(not fin_jkt["ok"] and fin_jkt["counts"]["korean_left"] >= 1 and any("UNVERIFIED_FILL_OVERRIDE" in p for p in fin_jkt["gate_problems"]))
         self.reset()
-        # 2: Opus P1-1 / Neon P1-2 / Carbon P1-1 Big5 0xA9/0xAE + single-char decode + Opus P2-1 ReDoS
         tr._decode_stats()
         t0 = time.perf_counter()
         self.assertTrue(tr._raw_untrusted(b_s80 := b"s" * 80000 + b"\x81", tr.decode_text(b_s80)))
@@ -2748,7 +2637,6 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         fin_b5 = self.final()
         self.assertEqual((True, []), (fin_b5["ok"], fin_b5["gate_problems"]))
         self.reset()
-        # 3: Neon P1-3 / Carbon P1-4 {$English} + Carbon P1-2 non-FILL_MOD non-UTF8 SKSE/Tween/MCM + Carbon P1-5 / Neon P2-4 keep_source_reason
         self.assertFalse(tr.is_translation_key("$INFO1{$Untranslated English sentence}"))
         self.solo("Brk36", {"Interface/Translations/Brk36_english.txt": u16("$INFO1{}\t甲{}\r\n"), "MCM/Config/Brk36/config.json": '{"pages":[{"content":[{"text":"$INFO1{$Untranslated English sentence}"}]}]}'},
                   [])
@@ -2763,7 +2651,6 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
             self.assertIsNone(tr.keep_source_reason(ks_n), ks_n)
         for ks_y in ("[pagebreak] HUD", "100% HUD", "T-51", "CBBE 3BA", "RTX 4090", "DX11"):
             self.assertIsNotNone(tr.keep_source_reason(ks_y), ks_y)
-        # 4: Opus P2-2/P3-1/P3-2 + Neon P1-4/P2-1/P2-2/P2-3 + Carbon P1-3/P2-1/P2-2 + Neon P3-2/Carbon P3-1 + Neon P3-3
         for s_ok in ("Ask Àvila about the job.", "Ask Ànima about the job.", "Ask Ãgua about the job.", "Ask Âme about the job.", "Ask Äpfel about the job.", "Ask Šárka about the job."):
             rb = s_ok.encode("cp1252")
             self.assertEqual((s_ok, False), (tr.decode_text(rb), tr._raw_untrusted(rb, s_ok)), s_ok)
@@ -2810,7 +2697,6 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
     def test_round37_r36_adversarial_regressions(self):
         u16 = lambda s: b"\xff\xfe" + s.encode("utf-16-le")
         self.reset()
-        # 1: Opus P1-1 Big5/GBK overlap (ambiguous Big5 never silently laundered into Fill; tw_phrases CP950 decoded & clean)
         ambig1 = ("郭", "曹", "楓", "暑", "勘", "5 郭", "Quest: 曹")
         tw2 = ("繫結", "蹦極")
         for s in ambig1: self.assertEqual((s, True), (tr.decode_text(b := s.encode("cp950")), tr._raw_untrusted(b, s)), s)
@@ -2832,7 +2718,6 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         fin_tw = self.final()
         self.assertEqual((True, []), (fin_tw["ok"], fin_tw["gate_problems"]))
         self.reset()
-        # 2: Opus P2-1 0xA8 Big5 pairs vs CP1251 Cyrillic
         a8_pairs = ("事例", "依依", "依例", "佳例", "使事", "供佳")
         for w in a8_pairs: self.assertEqual((w, False, False), (tr.decode_text(b := w.encode("cp950")), tr._is_cyr(b), tr._raw_untrusted(b, w)), w)
         self.solo("A8Pair37", {"A8Pair37.esp": plugin_bytes([group("WEAP", b"".join(record("WEAP", 0x800 + i, [sub("EDID", z(f"A{i}")), sub("FULL", w.encode("cp950") + b"\0")]) for i, w in enumerate(a8_pairs)))])},
@@ -2845,7 +2730,6 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         for ru in ("ЁМАЁ", "ЁКАЛ", "ДАЁТ", "АЛЁН"): self.assertEqual((ru, True, True), (tr.decode_text(b := ru.encode("cp1251")), tr._is_cyr(b), tr._raw_untrusted(b, ru)), ru)
         for ru in ("Ёлка", "Всё", "Дракон", "ЁЛКА", "ВОИН", "ВСЕГДА ДАЁТ"):
             self.assertEqual((ru, True, False), (tr.decode_text(b := ru.encode("cp1251")), tr._is_cyr(b), tr._raw_untrusted(b, ru)), ru)
-        # 3: Opus P3-1 mutant killers M16b, M15, M20
         self.assertIsNone(fs._KEY.match("$INFO1{$Untranslated English sentence}"))
         self.assertIsNotNone(fs._KEY.match("$INFO1{$Medium}"))
         self.solo("BadMcmKey37", {"Interface/Translations/BadMcmKey37_english.txt": u16("$K1\t甲\r\n"), "MCM/Config/BadMcmKey37/config.json": b'{"id":"\x92","pages":[{"content":[{"text":"$K1"}]}]}'},
@@ -2853,7 +2737,6 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         self.assert_blocked(mojibake_left=1)
         self.solo("BadIniKey37", {"Interface/Translations/BadIniKey37_english.txt": u16("$K1\t甲\r\n"), "SKSE/Plugins/po3_Tweaks.ini": b"; \x92\nsMsg = $K1\n"}, [])
         self.assert_blocked(mojibake_left=1)
-        # 4: Opus P3-4 \xe7M truncation & Czech/Croatian CP1252 (Straže / DUŠAN)
         self.assertTrue(tr._raw_untrusted(b"\xe7M") and tr._raw_untrusted(b"LOD \xe7M"))
         self.assertEqual(("欸", True), (tr.decode_text(b_ei := "欸".encode("cp950")), tr._raw_untrusted(b_ei)))
         self.solo("E7M37", {"E7M37.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("EDID", z("E0")), sub("FULL", b"LOD \xe7M\0")]))])}, ["E7M37.esp"])
@@ -2864,7 +2747,6 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         for bad_cz in ("Šárka", "Život", "šárka", "život"): self.assertTrue(tr._raw_untrusted(bad_cz.encode("cp1252")), bad_cz)
     def test_round38_r37_adversarial_regressions(self):
         self.reset()
-        # 1: Opus P1-1 ReDoS on \x9a/\x9e in _CP1252_PROSE / _CP1252_PROSE_EXT
         tr._decode_stats()
         cz22 = ("Straže Božena Blažej Miloš Kráš " * 5 + "Šárka.").encode("cp1252")
         t0 = time.process_time()
@@ -2872,7 +2754,6 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         self.assertTrue(tr._raw_untrusted(b_9e := b"a\x9e" * 24 + b"\x81", tr.decode_text(b_9e)))
         self.assertEqual((cz22.decode("cp1252"), False), (tr.decode_text(cz22), tr._raw_untrusted(cz22, cz22.decode("cp1252"))))
         self.assertLess(time.process_time() - t0, 0.2)
-        # 2: Opus P1-2 Big5 2-char dictionary/OpenCC/reduplicated overlaps refused instead of laundered into Fill
         p12_words = ("嫌隙", "扞衛", "團團", "做做")
         for w in p12_words: self.assertTrue(tr._raw_untrusted(w.encode("cp950")), w)
         self.solo("B5P12_38", {"B5P12_38.esp": plugin_bytes([group("WEAP", b"".join(record("WEAP", 0x800 + i, [sub("EDID", z(f"P{i}")), sub("FULL", w.encode("cp950") + b"\0")]) for i, w in enumerate(p12_words)))])},
@@ -2881,7 +2762,6 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         fin_p12 = self.final()
         self.assertTrue(not fin_p12["ok"] and fin_p12["counts"]["mojibake_left"] >= len(p12_words))
         self.reset()
-        # 3: Opus P2-1 Big5->Cyrillic (依戀/還願/舊事/並護/亞臨 clean Big5; 蹦蹦 refused & never laundered as ВЫВЫ)
         ok_cyr = ("依戀", "還願", "舊事", "並護", "亞臨")
         for w in ok_cyr: self.assertEqual((w, False), (tr.decode_text(b := w.encode("cp950")), tr._raw_untrusted(b, w)), w)
         self.solo("B5CyrOk38", {"B5CyrOk38.esp": plugin_bytes([group("WEAP", b"".join(record("WEAP", 0x800 + i, [sub("EDID", z(f"C{i}")), sub("FULL", w.encode("cp950") + b"\0")]) for i, w in enumerate(ok_cyr)))])},
@@ -2895,14 +2775,12 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         self.solo("B5Bong38", {"B5Bong38.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("EDID", z("BG")), sub("FULL", b_bg + b"\0")]))])}, ["B5Bong38.esp"])
         self.assertEqual([], self.fill({}, "r38_bg")["files"])
         self.assert_blocked(mojibake_left=1)
-        # 4: Opus P2-2 GBK 1-char overlap (马/高/龙 refused; 钢剑/铁剑 translated)
         self.solo("Gbk1c38", {"Gbk1c38.esp": plugin_bytes([group("WEAP", b"".join(record("WEAP", 0x800 + i, [sub("EDID", z(f"G{i}")), sub("FULL", w.encode("gbk") + b"\0")]) for i, w in enumerate(("钢剑", "铁剑", "马", "高", "龙"))))])},
                   ["Gbk1c38.esp"])
         res_g1 = self.fill({}, "r38_p22")
         self.assertEqual({("WEAP", 0x800, "FULL", 0): "鋼劍", ("WEAP", 0x801, "FULL", 0): "鐵劍"}, texts(Path(res_g1["files"][0]["path"])))
         self.install(res_g1, ["Gbk1c38"], ["Gbk1c38.esp"])
         self.assert_blocked(mojibake_left=3)
-        # 5: Opus P3-1 (M32) + P3-2 (M35) + P3-4 (媚/繅/乜/鈁/鋂/鑀)
         self.solo("BadTwTrunc38", {"Interface/TweenOptions/menu.json": b'{"menuName":"\xed\x95'}, [])
         self.assert_blocked(mojibake_left=1)
         b_m35 = "행멘".encode("euc-kr")
@@ -2914,7 +2792,6 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         self.assertEqual(("媚", "繅"), (tr.decode_text("媚".encode("cp950")), tr.decode_text("繅".encode("cp950"))))
     def test_round39_r38_adversarial_regressions(self):
         self.reset()
-        # 1: Opus P2-A Russian punctuation (~|{ }@) + МГц + ВОДА~/ЕДА| fail-closed + M55 Big5 guard
         ru_ok = ("Привет~", "Меч|", "Меч{", "Вкл|Выкл", "{Квест}…", "@Меч", "МГц", "МЕЧ|")
         for s in ru_ok: self.assertEqual((s, True, False), (tr.decode_text(b := s.encode("cp1251")), tr._is_cyr(b), tr._raw_untrusted(b, s)), s)
         self.solo("RuPunct39", {"RuPunct39.esp": plugin_bytes([group("WEAP", b"".join(record("WEAP", 0x800 + i, [sub("EDID", z(f"R{i}")), sub("FULL", s.encode("cp1251") + b"\0")]) for i, s in enumerate(ru_ok[:4])))])},
@@ -2927,7 +2804,6 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         for bad_ru in ("ВОДА~", "ЕДА|"): self.assertTrue(tr._raw_untrusted(bad_ru.encode("cp1251")), bad_ru)
         for b5_ok in ("還願", "並護", "亞臨", "亞繼", "亞舉", "來觀"):
             self.assertEqual((b5_ok, False, False), (tr.decode_text(b := b5_ok.encode("cp950")), tr._is_cyr(b), tr._raw_untrusted(b, b5_ok)), b5_ok)
-        # 2: Opus P2-B OpenCC Traditional phrases & reduplicated Big5 pairs never laundered into Fill
         p2b_words = ("票價", "參議", "傑傑", "濛濛", "探獲", "戚族", "挌鬥")
         for w in p2b_words: self.assertTrue(tr._raw_untrusted(w.encode("cp950")), w)
         self.solo("B5P2b39", {"B5P2b39.esp": plugin_bytes([group("WEAP", b"".join(record("WEAP", 0x800 + i, [sub("EDID", z(f"B{i}")), sub("FULL", w.encode("cp950") + b"\0")]) for i, w in enumerate(p2b_words)))])},
@@ -2936,10 +2812,8 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         fin_p2b = self.final()
         self.assertTrue(not fin_p2b["ok"] and fin_p2b["counts"]["mojibake_left"] >= len(p2b_words))
         self.reset()
-        # 3: Opus P3-2 CLEAN_SYM cp1252 parity (宵宵/軒闢) & padded 2-byte Big5+alpha
         for w in ("宵宵", "軒闢", "媚 ", "[媚]", "媚!", "(繅)"): self.assertTrue(tr._raw_untrusted(w.encode("cp950")), w)
         self.assertEqual(("100°C", False), (tr.decode_text(b"100\xb0C"), tr._raw_untrusted(b"100\xb0C", "100°C")))
-        # 4: Opus P3-3 po3_Tweaks.ini comment-only/empty/numeric CP1252 pass vs value CP1252 fail
         for ini_ok in (b"; \x92\nbEnable = 1\n", b"; \x92\nsMsg = \n", b"; \x92\nsMsg = 123\n"):
             self.solo("IniOk39", {"SKSE/Plugins/po3_Tweaks.ini": ini_ok}, [])
             fin_io = self.final()
@@ -2947,13 +2821,11 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
             self.reset()
         self.solo("IniBad39", {"SKSE/Plugins/po3_Tweaks.ini": b"sMsg = \x92\n"}, [])
         self.assert_blocked(mojibake_left=1)
-        # 5: Opus P3-4 M51 & M52 mutant killers
         self.assertEqual(("阱詮", False, False), (tr.decode_text(b_jq := "阱詮".encode("cp950")), tr._is_cyr(b_jq), tr._raw_untrusted(b_jq)))
         self.assertFalse(tr._is_cyr("並詹".encode("cp950")))
         self.assertFalse(tr._raw_q_only(b_mq := "马??".encode("gbk"), tr.decode_text(b_mq)))
     def test_round40_r39_adversarial_regressions(self):
         self.reset()
-        # 1: Opus P2-1 Russian next to [ ] _ ^ \ ` and vowel-bearing 4-byte Russian (ГДЕ|, Вор|) never laundered as CHT
         ru_bad = ("[КИНЖАЛ]", "ГДЕ|", "Вор|", "КИНЖАЛ_", "БУЛАВА^", "ШЛЕМ`", "ПОСОХ\\", "[Лук]", "ГДЕ}", "ГДЕ@")
         for s in ru_bad: self.assertTrue(tr._raw_untrusted(s.encode("cp1251")), s)
         self.solo("RuBad40", {"RuBad40.esp": plugin_bytes([group("WEAP", b"".join(record("WEAP", 0x800 + i, [sub("EDID", z(f"R{i}")), sub("FULL", s.encode("cp1251") + b"\0")]) for i, s in enumerate(ru_bad)))])},
@@ -2964,24 +2836,19 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         self.reset()
         for s in ("Где|", "Вор!", "Меч|", "МГц"):
             self.assertEqual((s, False), (tr.decode_text(b := s.encode("cp1251")), tr._raw_untrusted(b, s)), s)
-        # 2: M58 po3_Tweaks.ini non-UTF-8 values fail even when keep_source_reason would skip them
         for ini_bad in (b"sMsg = 5\xb0C\n", b"; \x92\nsMsg = 5\xb0C\n"):
             self.solo("IniBad40", {"SKSE/Plugins/po3_Tweaks.ini": ini_bad}, [])
             fin_ib = self.final()
             self.assertTrue(not fin_ib["ok"] and fin_ib["counts"]["mojibake_left"] >= 1, ini_bad)
             self.reset()
-        # 3: M60 reduplicated Big5 pair outside cht_bi1 with an attested GBK reading (話話 vs 杠杠) refused, never laundered
         self.assertTrue("話話" not in tr._decode_stats()[6] and "杠杠" in tr._decode_stats()[4] and tr._raw_untrusted(b_hh := "話話".encode("cp950")))
         self.solo("B5Redup40", {"B5Redup40.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("EDID", z("H0")), sub("FULL", b_hh + b"\0")]))])}, ["B5Redup40.esp"])
         self.assertEqual([], self.fill({}, "r40_m60")["files"])
         self.assert_blocked(mojibake_left=1)
-        # 4: P3-3 padded Big5+alpha refused; R41 reverted the R40 UUl rule, so 周锡玮/嵫釐 read as Cyrillic EN (english_left), never silent CHT
         for w, enc in (("周锡玮", "gbk"), ("嵫釐", "cp950")): self.assertEqual("EN", tr.classify_source(tr.decode_text(w.encode(enc))), w)
         for w in ("媚-", "媚#", "媚%", "媚~", "媚|", "媚*", "<繅>"): self.assertTrue(tr._raw_untrusted(w.encode("cp950")), w)
     def test_round41_r40_adversarial_regressions(self):
         self.reset()
-        # 1: Neon P2-1 Russian abbreviation + case ending (GBK/Big5-shaped) refused by Fill; the gate fails closed, never silent CHT/CHS
-        # ДПСу/АПКу GBK readings (南洋/老鼠) carry cht_bi1 bigrams (cp950 parity guard); ГСВа -> 識轉 is held only by its lowercase vowel
         ru_abbr = ("НПСа", "НПСу", "НПСы", "МСМа", "ФПСа", "ПВПа", "ТЭЦа", "СМСа", "ДПСу", "АПКу", "ГСВа")
         for s in (*ru_abbr, "ГДЕ| ГДЕ|"): self.assertTrue(tr._raw_untrusted(s.encode("cp1251")), s)
         self.solo("RuAbbr41", {"RuAbbr41.esp": plugin_bytes([group("WEAP", b"".join(record("WEAP", 0x800 + i, [sub("EDID", z(f"R{i}")), sub("FULL", s.encode("cp1251") + b"\0")]) for i, s in enumerate(ru_abbr)))])},
@@ -2992,14 +2859,11 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         self.reset()
         for s in ("у НПСа", "НПСом", "ПКа", "Меч|"):
             self.assertEqual((s, False), (tr.decode_text(b := s.encode("cp1251")), tr._raw_untrusted(b, s)), s)
-        # 2: Neon P3-1 leading ASCII and several CJK runs keep the cht_bi1 exemption
         for w in ("並護", " 並護", "亞臨", "還願", "還願 還願", "還願, 並護"):
             self.assertEqual((w, False), (tr.decode_text(b := w.encode("cp950")), tr._raw_untrusted(b, w)), w)
-        # 3: Neon P3-2/P3-4 every ASCII delimiter around 2-byte Big5+alpha and prefixed Russian punctuation stay refused
         for w in ("媚+", "媚/", "媚&", "媚=", "媚$", "媚@", "媚\\", "媚^", "媚_", "媚`", "_繅_", "$繅", "@繅"): self.assertTrue(tr._raw_untrusted(w.encode("cp950")), w)
         for s in ("_КИНЖАЛ", "^БУЛАВА", "\\ПОСОХ", "`ШЛЕМ", "[КИНЖАЛ"):
             self.assertTrue(tr._raw_untrusted(s.encode("cp1251")), s)
-        # 4: 媚 1 keeps its cp1252 reading and 周锡玮 reads as Cyrillic; R42 adds padded 繅, and Fill + install still leave the gate failed
         gate = (("媚 1", "cp950"), ("周锡玮", "gbk"), ("繅 1", "cp950"), ("繅1", "cp950"), ("繅\x0b", "cp950"))
         self.solo("Gate41", {"Gate41.esp": plugin_bytes([group("WEAP", b"".join(record("WEAP", 0x800 + i, [sub("EDID", z(f"G{i}")), sub("FULL", s.encode(e) + b"\0")]) for i, (s, e) in enumerate(gate)))])},
                   ["Gate41.esp"])
@@ -3011,7 +2875,6 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         gate = lambda name, items: (self.mod(name, {f"{name}.esp": plugin_bytes([group("WEAP", b"".join(record("WEAP", 0x800 + i, [sub("EDID", z(f"R{i}")), sub("FULL", s.encode(e) + b"\0")]) for i, (s, e) in enumerate(items)))])}),
                                     self.profile([name], [f"{name}.esp"]))
         self.reset()
-        # 1: Neon P2-1 even-byte, Ё-bearing, soft-ending, 5-capital and °/№-adjacent Russian abbreviations fail closed through Fill, install and the gate
         ru = ("ГГов", "ГГам", "ГГах", "ДМов", "ВРом", "ГМом", "ВДВами", "МОДСом", "ЦББЕом", "ЭНБСом", "ПВПшку", "ГГом", "ДМом", "на ГГов", "на МОДСом", "на ЦББЕом", "ГГой", "ГГую",
               "НЁСа", "НЁСу", "МЁДа", "СЁЛа", "НЁСе", "НЁСи", "НЁСо", "НЁСы", "ПВПы", "НПСю", "НПСё", "НПСэ", "НПСь", "РПГю", "ГСВю", "ГУЛАГа", "ЦББЕМа",
               "ДПСу°C", "АПКу°C", "ГСВа°C", "№№ НПСа", "№№ МСМа", "ГЖГЖ 1", "ГКЯп")
@@ -3021,14 +2884,11 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         fin_ru = self.final()
         self.assertTrue(res["files"] == [] and not fin_ru["ok"] and fin_ru["counts"]["mojibake_left"] >= len(ru), fin_ru["counts"])
         self.reset()
-        # real CHT/GBK and real Russian keep trust: boundaries, the cp1251-text check, 3-char runs and both bigram tables matter
         for w, enc in (("並詹", "cp950"), ("藥類", "cp950"), ("還願", "cp950"), ("並護", "cp950"), ("擺譜兒", "cp950"), ("輾轉流傳", "cp950"), ("輾轉到", "cp950"), ("纖纖", "cp950"),
                        ("人民团体", "gbk"), ("修格斯种族", "gbk"), ("七个", "gbk"), ("七种", "gbk"), ("于凌奎", "gbk"), ("了望台", "gbk"), ("МГц", "cp1251"), ("у НПСа", "cp1251"), ("НПСом", "cp1251"), ("ПКа", "cp1251"), ("Меч|", "cp1251")):
             self.assertEqual((w, False), (tr.decode_text(b := w.encode(enc)), tr._raw_untrusted(b, w)), w)
-        # every CJK run must earn the cht_bi1 exemption, and a lone 1-char run never does
         for raw in ("還願 ".encode("cp950") + "ГДЕ|".encode("cp1251"), "還願 ".encode("cp950") + "Г|".encode("cp1251")):
             self.assertTrue(tr._raw_untrusted(raw), raw)
-        # 2: Neon P2-2 lone Big5 char (C0-F9 lead, alpha trail) padded by digits or controls never launders as cp1252; 100°C-style symbol leads keep cp1252
         b5 = [c for hi in range(0xA4, 0xFA) for lo in [*range(0x41, 0x5B), *range(0x61, 0x7B)] if len(c := bytes([hi, lo]).decode("cp950", "ignore")) == 1 and tr._is_cjk(c)]
         silent = [(c, p) for c in b5 for p in (" 1", "1", "\x0b", "\x0c") if (d := tr.decode_text(b := c.encode("cp950") + p.encode())) != c + p and not tr._raw_untrusted(b, d) and tr.classify_source(d) not in ("EN", "ID")]
         self.assertEqual((4368, []), (len(b5), silent))
@@ -3041,7 +2901,6 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         fin_pad = self.final()
         self.assertTrue(res["files"] == [] and not fin_pad["ok"] and fin_pad["counts"]["mojibake_left"] >= len(pads), fin_pad["counts"])
         self.reset()
-        # 3: Neon P3-1 _raw_q_only follows the Cyrillic guard; real CHT/GBK/cp1252 "??" stays exempt
         for s in ("НПСа??", "ДПСу??", "АПКу??", "ГСВа??", "ГДЕ|??"):
             self.assertEqual((True, False), (tr._raw_untrusted(b := s.encode("cp1251")), tr._raw_q_only(b, tr.decode_text(b))), s)
         for w, enc in (("還願??", "cp950"), ("铁剑??", "gbk"), ("What’s that??", "cp1252")): self.assertTrue(tr._raw_q_only(b := w.encode(enc), tr.decode_text(b)), w)
@@ -3049,7 +2908,6 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         gate = lambda name, items: (self.mod(name, {f"{name}.esp": plugin_bytes([group("WEAP", b"".join(record("WEAP", 0x800 + i, [sub("EDID", z(f"R{i}")), sub("FULL", s.encode(e) + b"\0")]) for i, (s, e) in enumerate(items)))])}),
                                     self.profile([name], [f"{name}.esp"]))
         self.reset()
-        # 1: Neon P2-1 soft endings after А..Ж/Ё, non-leading Ё, ё endings and 4-letter endings; P2-2 №№-prefixed and °/№-suffixed even-capital abbreviations
         ru = ("ПВПю", "ПВПё", "ПВПь", "КГБё", "НЁСю", "НЁСэ", "НЁСь", "МЁДю", "СЁЛю", "ЦББЕМю", "ЦББЕМь", "ЦББЕМэ", "ЦББЕМё", "ГУЛАГё", "НЁСшку", "НЁСому", "МЁДшку", "МЁДому",
               "СЁЛшку", "СЁЛого", "ГГём", "ГГёв", "ДМём", "ВРём", "МОДСём", "ЦББЕём", "ЭНБСём", "ГГного", "ДМного", "МОДСного", "ЦББЕного", "АБВГшник", "АБВГками",
               "№№НПСа", "№№ДПСу", "№№АПКу", "№№ГСВа", "№№ГГов", "№№МОДСом", "ЦББЕа°C", "МОДСа°C", "УНПБа°C", "ЦББЕа№", "МОДСа№")
@@ -3061,14 +2919,11 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         self.reset()
         for s in ("ПВПю??", "№№ДПСу??"):
             self.assertEqual((True, False), (tr._raw_untrusted(b := s.encode("cp1251")), tr._raw_q_only(b, tr.decode_text(b))), s)
-        # bigram-attested readings stay refused by the unguarded case-ending rule, and bigram-less CJK readings of other Cyrillic words stay refused
         for s in ("ББбб", "ИЛДому", "Трёх", " Трёх "):
             self.assertTrue(tr._raw_untrusted(s.encode("cp1251")), s)
-        # internal 0xB0/0xB9 GBK bytes and an unpaired « no longer read as Russian; B9-led GBK words and bigram-attested Ё/ё/soft readings keep trust
         for w, enc in (("矮人马铠", "gbk"), ("台湾版", "gbk"), ("台湾话", "gbk"), ("休戚相关", "gbk"), ("心脏瓣", "gbk"), ("修格斯种族", "gbk"), ("迁徙", "gbk"), ("观念", "gbk"), ("鼓舞", "gbk"), ("浪漫", "gbk"),
                        ("修正", "cp950"), ("藥類", "cp950"), ("НПСом", "cp1251"), ("у НПСа", "cp1251"), ("МГц", "cp1251")):
             self.assertEqual((w, False), (tr.decode_text(b := w.encode(enc)), tr._raw_untrusted(b, w)), w)
-        # 2: Neon P2-3 0xFA..0xFF cp1252 pairs keep trust; a digit-padded 0xFA..0xFE GBK char never launders as cp1252
         for w in ("ýr", "út", "þa", "üs", "ÿa", "út.", "ÿa 1"): self.assertEqual((w, False), (tr.decode_text(b := w.encode("cp1252")), tr._raw_untrusted(b, w)), w)
         pads = ("鷗 1", "鸻 1")
         for w in pads: self.assertTrue(tr._raw_untrusted(w.encode("gbk")), w)
@@ -3079,40 +2934,32 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         self.reset()
     def test_round44_r43_adversarial_regressions(self):
         self.reset()
-        # P2-1 №-led any-parity abbreviations, °°/№№ runs, digit-led °, and °/№ Russian that read as CJK; P2-2 per-match bigram support; P2-3 leading/trailing Ё
         ru = ("№ЦББЕа", "№МОДСа", "№УНПБа", "№ДМу", "№ВРу", "№ЦББЕю", "№ЦББЕь", "№ЦББЕё", "Вода 10°C", "Вода 0°C", "СНЕГ 10°C", "ВОДА 10°C", "ЦББЕ 10°C", "№№ Амулет", "№№ ВОДА",
               "№Меч", "Лук°C", "НПСа°°C", "ЦББЕа°°C", "ГСВа№№", "20°ЦББЕа", "20°МОДСа", "АЛВю ГГём", "Иэбз ГГём", "АЛВю ЦББЕём", "Иэбз ЦББЕём",
               "ЁЖом", "ЁЖам", "ЁЖей", "ЁЖов", "АБЁа", "ГГЁа", "ГГЁю", "ГГЁм", "№ХЫо^", "№АПоI")
         raws = [s.encode("cp1251") for s in ru] + ["ГГём ".encode("cp1251") + "浪漫".encode("gbk"), "宎 1".encode("gbk"), "渁".encode("gbk")]
         self.assert_raw_blocked("Ru44", raws)
-        # bigram-attested or unmatched GBK/CHT words keep trust: №-led, Ё-led, odd-run Ё and symbol-final bytes; an unrelated supported word does not lend support to another match
         good = [(w, "gbk") for w in ("观念", "鼓舞", "挂念", "顾念", "矮人马铠", "台湾版", "休戚相关", "迁徙", "浪漫", "中 浪漫", "岩枪", "周台竹", "构鼓相", "剖腹")] + [(w, "cp950") for w in ("並護", "亞臨", "事例", "依依", "事", "亞", "並詹", "察覈", "藥典", "舊制", "薇睥", "凳亞噘")]
         for w, enc in good + [("НПСом", "cp1251"), ("у НПСа", "cp1251")]:
             self.assertEqual((w, False), (tr.decode_text(b := w.encode(enc)), tr._raw_untrusted(b, w)), w)
-        # P3-1 0xFE pairs are never GBK/Big5; P3-2 keeps cp1252 punctuation or a no-break space before one letter, since only the Œ/œ leads are unambiguous
         for w in ("þa 1", "þz 1", "ÿa 1", "Œuvre", "Ask Šárka about it.", "100°C", "Tier\xa0A", "\xa0C", "’s", "—A"):
             self.assertEqual((w.translate(tr._ASCII_PUNCT), False), (tr.decode_text(b := w.encode("cp1252")), tr._raw_untrusted(b)), w)
         self.assertTrue(tr._raw_untrusted("浪漫 妹胳".encode("gbk")))
-        # a long °/№ run is stripped in linear time
         t0 = time.perf_counter()
         tr._cyr_untrusted(b"\xb0\xb9" * 20000 + b"\x81", "")
         self.assertLess(time.perf_counter() - t0, 0.5)
     def test_round45_r44_adversarial_regressions(self):
         self.reset()
-        # P2-1 only a 4-byte read keeps the symbol-final escape; P2-2 trailing °/№ runs win over a lone № and «/» bound them; P2-3 each CJK run needs its own bigram support
         p21 = ("Ветер°", "Зелье°", "Топор°", "Посох°", "Ветер№", "Зелье№", "Топор№", "Вода №№", "Амулет №№", "Свиток №№", "Кольцо №№", "Вода °°", "Вода°°", "Вода№№", "Амулет°°", "Амулет№№", "СНЕГ№№", "ЦББЕ°°", "МОДС°°")
         p22 = ("Вода №°C", "Свиток №°C", "Амулет №°C", "10°№Вода", "10°№Свиток", "10°№Амулет", "«№ЦББЕа»", "«№МОДСа»", "«№ДМу»", "«№Ветер»", "«№Гроза»", "«Лук°»", "«Меч»№")
         p23 = ("Лук°C АЛВю", "Лук°C Иэбз", "Вода 10°C иэиэ", "Вода 10°C Ёмдъ", "СНЕГ 10°C иэиэ", "№№ Амулет Ёмдъ")
         raws = [s.encode("cp1251") for s in p21 + p22 + p23] + [a.encode("cp1251") + w.encode(e) for a, w, e in (("Лук°C ", "浪漫", "gbk"), ("СНЕГ 10°C ", "浪漫", "gbk"), ("ЕЧёт", "纔跟", "cp950"))]
         self.assert_raw_blocked("Ru45", raws)
-        # only the codec that produced txt supplies per-match support: a GBK reading of the same bytes never lends its bigram to a cp950 decode
         for b in ("观念 ".encode("gbk") + "並護".encode("cp950"), "薩捃".encode("cp950")):
             self.assertTrue(tr._raw_untrusted(b), b)
-        # 4-byte symbol-final GBK words, bigram-attested runs and a lone CJK char beside a supported run keep trust
         good = [(w, "gbk") for w in ("岩枪", "览前", "周台竹", "观念", "鼓舞", "矮人马铠", "台湾版", "休戚相关", "中 浪漫", "浪漫")] + [(w, "cp950") for w in ("察覈", "藥典", "並護", "事例")]
         for w, enc in good:
             self.assertEqual((w, False), (tr.decode_text(b := w.encode(enc)), tr._raw_untrusted(b, w)), w)
-        # P3-1 per-match support is a char-boundary set lookup, so long supported or symbol-heavy inputs stay linear
         for unit, enc, size in (("藥典 ", "cp950", 100000), ("观念 ", "gbk", 100000), ("°№", "cp1251", 40000), ("10°№", "cp1251", 40000), ("«№", "cp1251", 40000)):
             s = (unit.encode(enc) * size)[:size]
             t0 = time.process_time()
@@ -3120,17 +2967,14 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
             self.assertLess(time.process_time() - t0, 0.5, unit)
     def test_round46_r45_adversarial_regressions(self):
         self.reset()
-        # P2-1 the 4-byte symbol-final escape needs a GBK/Big5 L1 third byte; P2-2 »-adjacent and mixed °/№ runs and the Cyrillic °С unit are stripped; P2-3 punctuation-mixed Russian is judged after the strip
         p21 = ("Лук°", "Маг°", "Вор°", "Вор№", "Лёд°", "Мёд°", "Сон°", "Мир°", "Нож°", "Бог°", "Дух°", "Дом°", "Два°")
         p22 = ("«Меч»№Вода", "«Лук»№Вода", "«Меч»°Вода", "«№°Вода»", "10°№°Меч", "Вода (°С)", "Урон (°С)", "СНЕГ (°С)", "Амулет (°С)", "Вода °С", "Жара 40°С", "«Лук °С»Меч")
         p23 = ("[Вода] 10°C", "Вода_1 10°C", "[Амулет] 10°C", "[Лук] №№", "Лук_1 °°", "{СНЕГ} 10°C", "[Вода] (°С)")
         raws = [s.encode("cp1251") for s in p21 + p22 + p23]
         self.assert_raw_blocked("Ru46", raws)
-        # 4-byte symbol-final GBK words, »/° GBK byte pairs (话), B0D1 (把/參) not at a word end or after a lead byte, and bigram-attested CHT words keep trust
         good = [(w, "gbk") for w in ("岩枪", "览前", "中 浪漫", "矮人马铠", "台湾版", "休戚相关", "观念", "鼓舞", "台湾话", "电话", "说话", " 把评", "老鼠把")] + [(w, "cp950") for w in ("察覈", "並護", "還願", " 參並")]
         for w, enc in good:
             self.assertEqual((w, False), (tr.decode_text(b := w.encode(enc)), tr._raw_untrusted(b, w)), w)
-        # the widened °/№ strip stays linear on »/°С/№ heavy inputs
         for unit, size in (("»№°", 40000), ("°С", 40000), (" °С", 100000), ("«»№°", 100000), ("»°", 100000), ("10°№", 100000)):
             s = (unit.encode("cp1251") * size)[:size]
             t0 = time.process_time()
@@ -3139,12 +2983,10 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
             self.assertLess(time.process_time() - t0, 0.5, unit)
     def test_round47_r46_adversarial_regressions(self):
         self.reset()
-        # P2-1 the raw string keeps the unguarded punct-only check, the stripped one is judged only without bigram support: Big5/GBK words with ]/@ trail bytes beside 0xB0/0xB9 leads keep trust
         good = [(w, "cp950") for w in ("使館過道", "使魔雷電", "使魔過道", "使館雷電", "使魔到達", "使館到達", "還願過道", "使魔團", "使魔墓", "使館圖", "還願對", "並護實", "還願 參", "並護 對", "[察覈]", "察覈_1")]
         good += [(w, "gbk") for w in ("[骨行者]", "骨行者_1", "[云影]", "[修习]", "[修墓]", "[关了]", "[刮伤]", "[浪漫] 关门", "菅野", "紫砂")]
         for w, enc in good:
             self.assertEqual((w, False), (tr.decode_text(b := w.encode(enc)), tr._raw_untrusted(b, w)), w)
-        # R46 P2-3 stays blocked; P2-2 «/—/–/… bound °/№ and °с/°К/°Ф units; P2-3 the 4-byte symbol-final escape needs a GBK/Big5 L1 first byte
         p46 = ("[Вода] 10°C", "Вода_1 10°C", "[Амулет] 10°C", "[Лук] №№", "Лук_1 °°", "{СНЕГ} 10°C", "[Вода] (°С)")
         p22 = ("Вода «°С»", "«°С» Вода", "СНЕГ «°С»", "Вода («°С»)", "[Вода] «°С»", "Вода °С«тест»", "Жара °С—Лук", "Жара °С–Лук", "Меч—°С", "Вода (°с)", "Вода °с", "Жара (°с)", "СНЕГ (°с)", "Вода (°К)", "Вода (°Ф)", "Жара°«Лук»", "Жара№«Лук»", "Урон°«Лук»", "СНЕГ№«Лук»", "Меч—№Лук", "Меч–№Лук", "Меч…№Лук", "Лук°–Лук", "Лук°—Лук", "Меч…°С", "Меч–°С")
         p23 = ("всё°", "всё№", "моё°", "моё№", "неё°", "неё№", "чьё°", "чьё№", "льё°", "ЯРЛ°", "ЯРЛ№", "ЭРА°", "ЭРА№", "ШАГ°", "ШАГ№", "ШУМ°", "ШУМ№", "ЮГА°", "ЩИТ°")
@@ -3152,15 +2994,12 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         self.assert_raw_blocked("Ru47", raws)
     def test_round48_r47_adversarial_regressions(self):
         self.reset()
-        # P2-1 the 4-byte symbol-final escape needs a GBK L1 third byte too (< 0xD8); P3-2 repeated ° before a °С unit is stripped
         p21 = ("ВАШ°", "НАШ°", "ДУШ°", "ОСЬ°", "КЭШ°", "ТУШ°", "ЛЕЩ°", "ЛЕЩ№", "МОЩ°", "ЕЛЬ°", "КУШ°", "БОЯ°", "ДНЯ°", "ВАШ№", "ДУШ№", "ДНЯ№", "БОЯ№", "ЁРШ°", "ЁРШ№")
         p32 = ("Жара °°С«Лук»", "Вода [°°С]", "Жара °°°С")
         raws = [s.encode("cp1251") for s in p21 + p32]
         self.assert_raw_blocked("Ru48", raws)
-        # GBK L1 words whose second lead is 0xD7 keep trust
         for w in ("下坠", "岩枪", "览前"):
             self.assertEqual((w, False), (tr.decode_text(b := w.encode("gbk")), tr._raw_untrusted(b, w)), w)
-        # the repeated-° strip stays linear, also on one long ° run that fails at its end
         for s in [(u.encode("cp1251") * n)[:n] for u, n in (("°°С", 40000), ("°°С", 100000), (" °°С«", 100000))] + [("Ж" + "°" * 40000 + "Сж").encode("cp1251")]:
             t0 = time.perf_counter()
             tr._CYR_SYM.sub(lambda m: b"\0" * len(m[0]), s)
@@ -3168,15 +3007,12 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
             self.assertLess(time.perf_counter() - t0, 0.5, s[:8])
     def test_round49_r48_adversarial_regressions(self):
         self.reset()
-        # P2-1 a 4-byte symbol-final escape read as CP950 needs Big5 L1 leads on both characters (< 0xC6)
         p21 = ("МОЁ°", "МОЁ№", "НЕЁ°", "НЕЁ№", "ЧЬЁ°", "ЧЬЁ№", "Чьё°", "Чьё№", "ЁЖУ°", "ЁЖУ№", "ЁЛК°", "БАК°", "БАР№", "ДАЙ°", "ДАР№", "ВИН°", "ГУЛ°", "ГУТ°", "ЛИВ°")
         raws = [s.encode("cp1251") for s in p21]
         self.assert_raw_blocked("Ru49", raws)
-        # Big5 L1 pairs whose highest lead is 0xC5 and GBK L1 pairs whose highest lead is 0xD7 keep trust
         for w, enc in (("鷗羅", "cp950"), ("阪酈", "cp950"), ("下坠", "gbk")): self.assertEqual((w, False), (tr.decode_text(b := w.encode(enc)), tr._raw_untrusted(b, w)), w)
     def test_m4_live_profile_regressions(self):
         fill = lambda d, name: (tr.save_dictionary(self.ctx.profile_dir / mt.LEARNED_FILE, d), self.fill(d, name))[1]
-        # B1: a CHT patch-won WRLD another fill borrows as a parent is not re-emitted alone and unchanged by the patch fill
         world, cell = (lambda full: record("WRLD", 0x800, [sub("EDID", z("W0")), sub("FULL", z(full))])), record("CELL", 0x801, [sub("EDID", z("C1"))])
         self.mod("WA", {"WA.esp": plugin_bytes([group("WRLD", world("World") + group(U32(0x800), cell, 1))])})
         self.mod("WX", {"WX.esp": plugin_bytes([group("WRLD", world("World") + group(U32(0x800), cell + group(U32(0x801), group(U32(0x801), record("REFR", 0x01000803, [sub("FULL", z("Marker"))]), 8), 6), 1))], masters=["WA.esp"])})
@@ -3190,7 +3026,6 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         fin = self.final()
         self.assertTrue(fin["ok"], (fin["counts"], fin["gate_problems"]))
         self.reset(overwrite=False)
-        # B2: Shift-JIS smart quotes inside ASCII English prose are trusted as ASCII quotes; kana, kanji, cp1252 mixes and bare quotes are not
         for raw, txt in ((b"I always said \x81eRelease me\x81f, friend.", "I always said 'Release me', friend."), (b"He said \x81gHello there\x81h to me.", 'He said "Hello there" to me.'),
                          (b"near Journeyman\x81fs Nook.", "near Journeyman's Nook.")):
             self.assertEqual((txt, False), (tr.decode_text(raw), tr._raw_untrusted(raw, txt)), raw)
@@ -3204,7 +3039,6 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         self.install(res, ["Sj"], ["Sj.esp"])
         fin = self.final()
         self.assertTrue(fin["ok"] and fin["counts"]["mojibake_left"] == 0, (fin["counts"], fin["gate_problems"]))
-        # B5: an official master string that left an untranslated English block (Update.esm 0x30D2 shape) falls back to the official Chinese text with owner terms
         prose = ("The Daedric Scourge of the Archmage Syrabane is one of the most popular relics of myth and fable. In Tamriel's ancient history, Syrabane saved all of the "
                  "continent by judicious use of his ring and the power it gave him over the forces of magic and the wills of men.")
         part, en = f"<p>魔族災禍</p>[pagebreak]<p>{prose}</p>", f"<p>Daedric Scourge</p>[pagebreak]<p>{prose}</p>"
@@ -3213,21 +3047,17 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         self.assertEqual(exp, tr._repair_string(7, part.encode(), {}, cn_map, en_map))
         self.assertEqual((None, None, None), (tr._repair_string(7, part.encode(), {}, cn_map, en_map, surface="plugin"), tr._repair_string(7, part.encode(), {}, {7: part.encode()}, en_map),
                                               tr._repair_string(7, "<p>魔族災禍</p><p>Daedric Scourge of the Deadlands</p>".encode(), {}, cn_map, en_map)))
-        # P1-1: [pagebreak] tags, scattered proper nouns and one quoted English line never make a completed CHT book look untranslated
         book = "<p>蛆蟲之王 曼尼馬克</p>" + "".join(f"[pagebreak]<p>第{i}頁，死靈法師之王的故事。</p>" for i in range(15))
         quote = "<p>白河環繞的大城就此動工：</p><p>Thus began the building of the Great City, circled by the running of the White River...</p><p>這是古老的傳說。</p>"
         for t in (book + "<p>Mannimarco Arkay</p>", book.replace("[pagebreak]", "[PageBreak]") + "<p>Mannimarco</p>", quote):
             self.assertIsNone(tr._repair_string(9, t.encode(), {}, {9: book.replace("[pagebreak]", "").encode()}, {9: ("<p>King of Worms</p>" + "[pagebreak]<p>Page.</p>" * 15).encode()}), t)
-        # P1-2: the partial-English branch takes the official Chinese text even when the dictionary holds another CHT string for the English source
         self.assertEqual(exp, tr._repair_string(7, part.encode(), {en: "<p>魔神災禍</p>[pagebreak]<p>另一個翻譯版本的內容。</p>"}, cn_map, en_map))
-        # P2-1: an official Chinese entry that is blank, punctuation, digits, ASCII, kana or hangul never overwrites the string
         for bad in (b"   ", b"---", b"12345", b"OK", "テスト".encode(), "테스트".encode()): self.assertIsNone(tr._repair_string(7, part.encode(), {}, {7: bad}, en_map), bad)
         src = ts.strings_file([(7, part), (8, "鐵劍")], "dlstrings")
         data, changed = tr.repair_corrupted_strings(src, "dlstrings", {}, cn_map, en_map)
         info = {"surface": "localized_strings", "relative": "Strings/update_english.dlstrings", "source": "unused", "source_sha256": tr.sha256_bytes(src), "sha256": tr.sha256_bytes(data)}
         with mock.patch.object(tr, "_official_bsa_strings", lambda *a: (cn_map, en_map)):
             self.assertEqual(({7: exp}, {("strings/update_english.dlstrings", 7): (part, exp)}), (changed, tr._validated_resource_targets("strings/update_english.dlstrings", info, data, changed, {}, src, game=self.base)))
-            # P1-2 end to end: build and final verification agree on the official text although the learned dictionary maps the English source elsewhere
             self.reset(overwrite=False)
             self.solo("Upd", {"Update.esm": plugin_bytes([group("BOOK", record("BOOK", 0x800, [sub("EDID", z("B7")), sub("DESC", U32(7))]))], localized=True), "Strings/Update_english.dlstrings": src},
                       ["Update.esm"])
@@ -3238,13 +3068,10 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
             fin = self.final()
             self.assertTrue(fin["ok"] and not fin["gate_problems"] and not any("UNVERIFIED_FILL_OVERRIDE" in p for p in fin["gate_problems"]), (fin["counts"], fin["gate_problems"]))
             self.reset(overwrite=False)
-        # B3/B4: CompareEquipmentNG keyInfo is localised and SkyUI $SKI_INFO1{key} help tokens are allowlisted exactly
         self.assertEqual("(總計 : T, 平均 : A, 最大 : M)", tr._ce_value_target("keyInfo", "(Total : T, Average : A, Max : M)"))
         al = fs.load_allowlist()[0]
         mcm = lambda t: {"surface": "mcm_config", "plugin": "mcm/config/skyui_se/config.json", "text": t}
         self.assertEqual((True, True, False), (fs._allowed(mcm("$SKI_INFO1{Space}"), al) is not None, fs._allowed(mcm("$3D Item"), al) is not None, fs._allowed(mcm("$SKI_INFO1{Press Space now}"), al) is not None))
-
-
 class ZeroLeakCounterexamples(unittest.TestCase):
     def test_inv10_gate_rejects_kana_hangul_big5_moji_order_and_pagebreak(self):
         for zh in ("鐵劍ｱｲｱﾝ", "鐵劍ㇰ", "鐵劍 검", "嚙踝蕭鐵劍"): self.assertIsNotNone(tr.batch_problems("Iron Sword", zh), zh)

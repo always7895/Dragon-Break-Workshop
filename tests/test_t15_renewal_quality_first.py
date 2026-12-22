@@ -225,10 +225,11 @@ class QualityVfsRank(FakeMO2, unittest.TestCase):
 
     def test_detect_updates_covers_every_pinned_core_tool(self):
         import modops
-        rows = [r for r in modops.detect_updates(self.ctx, [], github_lookup=lambda r: "v999") if r["source"] == "tool"]
-        self.assertEqual(["7-Zip", "Pandora", "MO2", "SKSE", "LOOT", "xEdit", "PGPatcher", "FasterNGIO", "BodySlide", "Synthesis"], [r["name"] for r in rows])
-        self.assertTrue(all(r["repo"].count("/") == 1 and r["update"] for r in rows))
-        self.assertEqual({"unknown"}, {r["available"] for r in modops.detect_updates(self.ctx, [], github_lookup=lambda r: {}[r])})
+        nx = lambda m: [{"version": "999.0", "category": "MAIN"}]
+        rows = [r for r in modops.detect_updates(self.ctx, [], github_lookup=lambda r: "v999", nexus_lookup=nx) if r["source"] == "tool"]
+        core = {"7-Zip", "Pandora Behaviour Engine+", "Mod Organizer 2", "SKSE64", "LOOT", "xEdit (SSEEdit64)", "PGPatcher", "FasterNGIO", "BodySlide", "Synthesis", "EasyNPC"}
+        self.assertTrue(core <= {r["name"] for r in rows} and all(r["update"] for r in rows if r["name"] in core))
+        self.assertEqual({"unknown"}, {r["available"] for r in modops.detect_updates(self.ctx, [], github_lookup=lambda r: {}[r], nexus_lookup=lambda m: {}[m])})
 
 
 class LowerResAndOrphans(unittest.TestCase):

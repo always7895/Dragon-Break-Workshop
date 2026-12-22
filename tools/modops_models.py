@@ -1213,7 +1213,7 @@ def systemone_client(*, preferred="piccolo-vl", require_vision=True, settings=No
             ports = [_port(u) for i, u, _ in _s1_nodes() + _systemone_extra(settings) if not require_vision or i != "nemotron-decision"]
             if any(map(probe, ports)): return "ready"
             return "ready" if auto_start and ensure_decision_server("piccolo-vl" if require_vision else "nemotron-decision", port_probe=port_probe, http_get=http_get)["ok"] else "down"
-        def evaluate(self, state, questions, media=None):
+        def evaluate(self, state, questions, media=None, timeout=timeout):
             ask = lambda q, auto=auto_start: decide(state, q, media=media, auto_start=auto, prefer=preferred, timeout=timeout, **kw)["answers"]
             if media and isinstance(questions, dict) and {"screen", "render_defect", "error_text", "action"} <= set(questions):  # CPU: one screen pass first
                 if "screen" not in (ans := ask({"screen": questions["screen"]})): return {}

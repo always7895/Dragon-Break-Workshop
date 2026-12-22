@@ -264,7 +264,7 @@ namespace DragonBreak { internal static class Program {
             return s; }
         internal void Save(string root, string userFile) {
             string localFile = Path.Combine(root, "config", "local-settings.json");
-            var local = JsonStore.ReadForSave(localFile);
+            var local = JsonStore.ReadForSave(localFile, Problem != null);
             if (!String.IsNullOrWhiteSpace(Mo2Root)) local["mo2_root"] = Mo2Root;
             if (!String.IsNullOrWhiteSpace(GameData)) local["game_data"] = GameData;
             if (!String.IsNullOrWhiteSpace(BackupDir)) local["backup_dir"] = BackupDir;
@@ -273,7 +273,7 @@ namespace DragonBreak { internal static class Program {
                               StringComparison.OrdinalIgnoreCase))
                 local["game_root"] = Path.GetDirectoryName(GameData.TrimEnd('\\', '/'));
             local["service_autostart"] = ServiceAutostart; local["language"] = Language;
-            JsonStore.Write(localFile, local); var ui = JsonStore.ReadForSave(userFile);
+            JsonStore.Write(localFile, local); var ui = JsonStore.ReadForSave(userFile, Problem != null);
             ui["profile"] = Profile; ui["language"] = Language; ui["play"] = Play;
             ui["size"] = Size; JsonStore.Write(userFile, ui); } } internal static class JsonStore {
         internal static Dictionary<string, object> Read(string path) {
@@ -290,12 +290,15 @@ namespace DragonBreak { internal static class Program {
             catch (IOException ex) { problem = ex.Message; }
             catch (UnauthorizedAccessException ex) { problem = ex.Message; }
             return new Dictionary<string, object>(); }
-        // The owner is saving over a damaged file: keep a copy of it. A locked file still throws.
-        internal static Dictionary<string, object> ReadForSave(string path) {
-            try { return Read(path); }
-            catch (InvalidDataException) {
+        // Keeps a copy of a damaged file, or of any file (backup) when the values being saved
+        // may be defaults because it could not be read earlier. A locked file still throws.
+        internal static Dictionary<string, object> ReadForSave(string path, bool backup) {
+            Dictionary<string, object> data;
+            try { data = Read(path); }
+            catch (InvalidDataException) { data = new Dictionary<string, object>(); backup = true; }
+            if (backup && File.Exists(path))
                 File.Copy(path, path + ".corrupt-" + DateTime.Now.ToString("yyyyMMdd-HHmmssfff"));
-                return new Dictionary<string, object>(); } }
+            return data; }
         internal static void Write(string path, Dictionary<string, object> data) {
             string folder = Path.GetDirectoryName(path); Directory.CreateDirectory(folder);
             string temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp"; try {
@@ -429,6 +432,7 @@ internal static class SelfTest { internal static int Run() {
                       LauncherForm.MustStopUnreadPipes(false, true) &&
                       !LauncherForm.MustStopUnreadPipes(true, true),
                       "missing async reader requires rollback stop");
+                Check(LauncherForm.ToolArgs("update", "Main", 1000) == "update --profile \"Main\" --apply --include-tools", "update reports tool updates");
                 Check(LauncherForm.ToolArgs("doctor", "Main", 0) == "doctor --profile \"Main\"" && LauncherForm.NextTier(0) == 2000 && LauncherForm.NextTier(1000) == 2000 &&
                       LauncherForm.ToolArgs("tierExpand", "Main", 1500) == "tier-expand --profile \"Main\" --curate-to 2000 --include-tier-upgrades --zero-full-slots --apply" &&
                       LauncherForm.ToolArgs("tierExpand", "Main", 4000) == "tier-expand --profile \"Main\" --curate-to 4000 --include-tier-upgrades --zero-full-slots --apply" &&
@@ -480,6 +484,12 @@ internal static class SelfTest { internal static int Run() {
                       File.ReadAllText(kept[0]) == "{not valid json", "saving keeps a copy of the malformed config");
                 JsonStore.Write(config, new Dictionary<string, object> { {"service", 5} });
                 Check(LauncherSettings.Load(tmp, ui).Problem != null, "invalid service settings do not block the window");
+                JsonStore.Write(config, new Dictionary<string, object> { {"mo2_root", @"D:\Owner\MO2"} });
+                LauncherSettings blocked;
+                using (File.Open(config, FileMode.Open, FileAccess.Read, FileShare.None)) blocked = LauncherSettings.Load(tmp, ui);
+                blocked.Save(tmp, ui); kept = Directory.GetFiles(Path.GetDirectoryName(config), "local-settings.json.corrupt-*");
+                Check(blocked.Problem != null && kept.Length == 2 && Array.Exists(kept, copy => File.ReadAllText(copy).Contains("Owner")),
+                      "defaults from a locked config never replace it without a copy");
                 var outEnd = new System.Threading.ManualResetEventSlim(); var errEnd = new System.Threading.ManualResetEventSlim();
                 // cmd ends at once; its ping child keeps both inherited pipes open for three seconds.
                 using (var held = new Process { StartInfo = new ProcessStartInfo("cmd.exe", "/d /c start /b ping -n 4 127.0.0.1") {

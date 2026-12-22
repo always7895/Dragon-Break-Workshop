@@ -1,4 +1,3 @@
-"""Offline bounded model translation job tests: synthetic text and fake backends."""
 import contextlib, copy, hashlib, io, json, tempfile, time, unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -8,22 +7,17 @@ import modops_model_translate as trans
 import modops_models as models
 import modops_translate as tr
 from _helpers import bsa_file, strings_file
-
 def sha256_hex(raw): return hashlib.sha256(raw).hexdigest()
-
 def fixture_scan(*texts):
     rows = [v if isinstance(v, dict) else {"text": v} for v in texts]
     return SimpleNamespace(gaps=[{"text": r["text"], "class": r.get("class", "EN"), "mod": r.get("mod", "SyntheticMod"),
                                   "surface": "plugin_text", "parsed": 0, "record": "BOOK", "subrecord": "DESC", "plugin": "Dummy.esp"}
                                  for r in rows], parsed=[{"record": {"localized": False}}])
-
 def listing(*, available=True):
     return {"schema": "modops.models.v1", "backends": [{"name": "agy", "status": "AVAILABLE" if available else "UNSAFE_TOOLS",
                           "reason": "SYNTHETIC_VERIFIED" if available else "AGY_CANARY_NOT_VERIFIED", "models": ["gemini-4-argon-high", "gemini-3.8-flash-high"]}],
             "jobs": {"translate": [{"backend": "agy", "model": "gemini-4-argon-high"}, {"backend": "agy", "model": "gemini-3.8-flash-high"}]}}
-
 def _rejections(path): return trans._json(path / trans.REJECT_FILE, {}).get("rejected", [])
-
 class ModelTranslationSmoke(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory(prefix="trans-model-test-")

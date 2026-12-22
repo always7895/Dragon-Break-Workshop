@@ -51,6 +51,7 @@ namespace DragonBreak {
             {"noSnapshot",new[]{"找不到可還原的快照。","No snapshot to restore was found."}},
             {"askOptimize",new[]{"偵測硬體並套用建議的系統與遊戲設定？","Detect the hardware and apply the recommended system and game settings?"}},
             {"settingsReset",new[]{"設定檔無法讀取，目前使用預設值；儲存設定時會先備份損毀的檔案。","Settings are unreadable, so defaults are in use. Saving settings first backs up a damaged file."}},
+            {"settingsRestart",new[]{"設定已儲存；請結束並重新啟動龍破工坊，才能使用自動驗證。","Settings saved. Exit and restart Dragon Break Workshop to use automatic verification."}},
             {"stopped",new[]{"已停止","Stopped"}}, {"empty",new[]{"按「開始遊玩」即可從零安裝到可遊玩","Press Play to install everything and launch the game"}},
             {"rollback",new[]{"強制停止未執行回復；請檢查並還原下列快照：","A forced stop skips rollback. Inspect and restore this snapshot:"}},
             {"stage0",new[]{"規劃","Plan"}}, {"stage1",new[]{"下載","Download"}},
@@ -252,7 +253,8 @@ namespace DragonBreak {
             Result = new LauncherSettings { Profile = name, Mo2Root = mo2.Text.Trim(),
                 GameData = game.Text.Trim(), BackupDir = backup.Text.Trim(),
                 Language = language.SelectedIndex == 1 ? "en" : "zh", Play = selectedSize != 0 && play.Checked,
-                Size = selectedSize, Service = initial.Service, ServiceAutostart = startup.Checked };
+                Size = selectedSize, Service = initial.Service, ServiceAutostart = startup.Checked,
+                Problem = initial.Problem }; // Save then backs up the files
             DialogResult = DialogResult.OK; Close(); } }
     internal sealed partial class LauncherForm : Form {
         [DllImport("dwmapi.dll")] private static extern int DwmSetWindowAttribute(
@@ -346,7 +348,7 @@ namespace DragonBreak {
             menu.Renderer = new ToolStripProfessionalRenderer(new MenuColors());
             Size = new Size(Theme.Px(980), Theme.Px(680)); UpdateLabels(); SetStatus(L.Get("ready", settings.Language));
             refresh.Interval = 100; refresh.Tick += (s, e) => FlushPending(); refresh.Start();
-            if (settings.Problem != null) ShowNotice(L.Get("settingsReset", settings.Language) + " " + settings.Problem);
+            ShowSettingsNotice();
             ServiceChanged(); if (sizeStateError != null) { start.Enabled = false; health.Enabled = false; hardware.Enabled = false;
                 addMods.Enabled = false; tools.Enabled = false;
                 SetStatus("INVALID modops-size.json — Start/Add disabled"); }
@@ -460,7 +462,7 @@ namespace DragonBreak {
         internal static int NextTier(int size) { return Math.Min(10000, Math.Max(2000, size + 500)); }
         internal static string ToolArgs(string key, string profile, int size) { string p = " --profile " + Q(profile);
             if (key == "doctor") return "doctor" + p; if (key == "optimize") return "optimize" + p + " --apply";
-            if (key == "update") return "update" + p + " --apply";
+            if (key == "update") return "update" + p + " --apply" + " --include-tools";
             if (key == "tierExpand") { int target = size >= 2000 ? Math.Min(10000, size) : NextTier(size);  // 2000+ refills its own tier
                 return "tier-expand" + p + " --curate-to " + target + " --include-tier-upgrades --zero-full-slots --apply"; }
             throw new ArgumentException("unknown tool " + key); }
@@ -576,14 +578,15 @@ namespace DragonBreak {
         // Runs on a pool thread. A surviving grandchild can hold the redirected pipes
         // open for ever, so the run ends at most five seconds after its process.
         private void AwaitExit(Process run, ManualResetEventSlim outEnd, ManualResetEventSlim errEnd) {
-            int code = -1; bool ended = false;
+            int code = -1; bool ended = false, held = false;
             try {
-                if (!GoStop.WaitProcessAndStreams(run, outEnd, errEnd, 5000))
-                    AcceptLine("[launcher] output pipes still held after exit; this log may be incomplete");
+                held = !GoStop.WaitProcessAndStreams(run, outEnd, errEnd, 5000);
                 ended = run.HasExited; code = run.ExitCode;
             } catch (Exception) { }
             // Never report a live go as finished; the UI timer tries again.
-            if (!ended) { Interlocked.Exchange(ref exitCallbackFailed, 1); return; }
+            if (!ended) { PostUi(() => { if (child == run) exitCallbackFailed = 1; }); return; }
+            if (reading != run) return; // a stale retry must not touch a newer run
+            if (held) AcceptLine("[launcher] output pipes still held after exit; this log may be incomplete");
             reading = null;
             PostUi(() => { if (child == run) { exitCode = code; refresh.Interval = 15; FlushPending(); } });
         }
