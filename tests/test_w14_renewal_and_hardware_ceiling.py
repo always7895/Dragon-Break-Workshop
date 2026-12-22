@@ -143,3 +143,6 @@ class Renewal(FakeMO2, unittest.TestCase):
         self.assertFalse(size.dir_matches_cand(hijack, cand))
         (hijack / "meta.ini").write_text("[General]\nmodID=9003\nfileID=90030\n", encoding="utf-8")
         self.assertTrue(size.dir_matches_cand(hijack, cand))
+        with mock.patch.object(modops, "nexus_query", side_effect=modops.ModopsError("rate limited")), mock.patch.object(modops, "github_latest", side_effect=modops.ModopsError("rate limited")):
+            modops.write_json(tp := self.mo2 / "modops/tool-updates.json", {"updates": [{"name": "PGPatcher"}]})
+            self.assertEqual((0, ["PGPatcher"]), (self.update(apply=False, renew=True, include_tools=True)[0], [u["name"] for u in modops.load_json(tp)["updates"]]))

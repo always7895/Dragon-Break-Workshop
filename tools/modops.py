@@ -2944,7 +2944,14 @@ def launch(ctx: Context, timeout=180, keep_open=False, *, play_session=False, ke
 def installed_versions(ctx: Context, entries): return {e["name"]: (installed_meta(ctx, e).get("version") or e.get("version", "")) for e in entries}
 def _upload_epoch(f): return int(v) if str(v := f.get("uploaded_timestamp") or f.get("date") or "").isdigit() else 0
 def detect_updates(ctx: Context, entries, *, nexus_lookup=None, github_lookup=None):
-    nexus_lookup, github_lookup, rows, versions = nexus_lookup or nexus_files, github_lookup or github_latest, [], installed_versions(ctx, entries)
+    nexus_lookup, github_lookup, rows, trows, versions = nexus_lookup or nexus_files, github_lookup or github_latest, [], [], installed_versions(ctx, entries)
+    for t in tool_engine.tool_registry_status(ctx):
+        kind, ref, installed = t["source"], t["ref"], {"sevenzip": SEVEN_ZIP["version"], "synthesis": SYNTHESIS_DIR.rpartition("-")[2]}.get(t["id"]) or t["version"] or next((versions[e["name"]] for e in entries if e.get("repo") == t["ref"]), "unknown")
+        trows.append(row := {"name": t["label"], "source": "tool", "repo": ref if kind == "github" else f"{kind}/{ref or t['id']}", "installed": installed, "available": "unknown"})
+        try:
+            latest = github_lookup(ref) if kind == "github" else max((str(f.get("version")) for f in nexus_lookup(ref) if str(f.get("category")).casefold() in ("main", "1")), key=version_key) if kind == "nexus" else "unknown"
+            row.update(available=latest, update=" " not in installed and version_newer(latest, installed))  # "xEdit 4.1.5f" never compares
+        except (ModopsError, KeyError, TypeError, ValueError): pass
     for e in entries:
         kind, found = e.get("kind"), []
         for side in ("github",) * (kind == "github" and bool(e.get("repo"))) + ("nexus",) * bool(e.get("modid") and (kind == "nexus" or kind == "github" and e.get("preferred_source") == "non_nexus_preferred")):
@@ -2961,14 +2968,7 @@ def detect_updates(ctx: Context, entries, *, nexus_lookup=None, github_lookup=No
                 elif version_newer((latest := github_lookup(e["repo"])), versions[e["name"]]): found.append({"name": e["name"], "source": "github", "installed": versions[e["name"]], "available": latest, "tag": latest, "entry": e})
             except (ModopsError, KeyError, TypeError, ValueError) as exc: print(f"[update] {e['name']}: metadata unavailable ({type(exc).__name__})")
         if found: rows.append(found[-1] if len(found) == 2 and version_newer(found[1]["available"], found[0]["available"]) else found[0])
-    for t in tool_engine.tool_registry_status(ctx):
-        kind, ref, installed = t["source"], t["ref"], {"sevenzip": SEVEN_ZIP["version"], "synthesis": SYNTHESIS_DIR.rpartition("-")[2]}.get(t["id"]) or t["version"] or next((versions[e["name"]] for e in entries if e.get("repo") == t["ref"]), "unknown")
-        rows.append(row := {"name": t["label"], "source": "tool", "repo": ref if kind == "github" else f"{kind}/{ref or t['id']}", "installed": installed, "available": "unknown"})
-        try:
-            latest = github_lookup(ref) if kind == "github" else max((str(f.get("version")) for f in nexus_lookup(ref) if str(f.get("category")).casefold() in ("main", "1")), key=version_key) if kind == "nexus" else "unknown"
-            row.update(available=latest, update=" " not in installed and version_newer(latest, installed))  # "xEdit 4.1.5f" never compares
-        except (ModopsError, KeyError, TypeError, ValueError): pass
-    return rows
+    return rows + trows
 def initialize_go_profile_marker(ctx: Context):
     if ctx.dry: return
     marker, ownership = ctx.profile_dir / ".modops-minimal-profile.json", {"schema": "modops.minimal-profile.v1", "profile": ctx.profile}
@@ -5081,7 +5081,10 @@ def prune_installed_archives(ctx, entries, dry_run=False):
 def _update_renewal(ctx, args, rc):  # swap in verified successors, reclaim what they retired
     if not getattr(args, "renew", False): return rc
     import modops_size as size, modops_sources
-    spec = modops_sources.discover_renewal_spec(ctx, discover=not getattr(args, "mirrors_only", False), write=bool(args.apply))
+    try: spec = modops_sources.discover_renewal_spec(ctx, discover=not getattr(args, "mirrors_only", False), write=bool(args.apply))
+    except ModopsError as exc:
+        print(f"[renew] live discovery skipped ({exc}); using local slots")
+        spec = modops_sources.discover_renewal_spec(ctx, discover=False, write=bool(args.apply))
     ups, clicks = {s: r for s, r in spec["plan"].items() if r["decision"] == "UPGRADE_REPLACE"}, spec["owner_click_needed"]
     for sid, r in ups.items():
         names = {c["id"]: c.get("name") for c in spec["slots"][sid]["candidates"]}
@@ -5108,7 +5111,9 @@ def run_update(args):
         if (rows := [{**e, **stamps.get(e["name"].casefold(), {})} for e in raw["entries"]]) != raw["entries"]: _backup_write_catalogue(ctx.catalogue, {**raw, "entries": rows})
     for item in observations: print(f"{item['name']}: {item['installed']} -> {item['available']}{' (new)' if item.get('update', item['source'] != 'tool') else ''}")
     if getattr(args, "include_tools", False):  # tool pins are bumped by hand after review, never auto-applied
-        write_json(ctx.mo2 / "modops" / "tool-updates.json", {"checked": now(), "updates": (tu := [x for x in observations or detect_updates(ctx, []) if x["source"] == "tool" and x.get("update")])})
+        ts = [x for x in observations or detect_updates(ctx, []) if x["source"] == "tool"]
+        if any(x["available"] != "unknown" for x in ts): write_json(ctx.mo2 / "modops" / "tool-updates.json", {"checked": now(), "updates": (tu := [x for x in ts if x.get("update")])})
+        else: tu = []
         print("[update] tool updates available: " + ", ".join(f"{x['name']} {x['installed']} -> {x['available']}" for x in tu) if tu else "[update] all pinned tools up to date")
     changes = [x for x in observations if x["source"] in ("github", "nexus")]
     for m in [m for m in modops_sources.check_mirror_updates(entries) if m["name"] not in {c["name"] for c in changes}]:  # zero Nexus calls; Nexus ids stay the fallback
