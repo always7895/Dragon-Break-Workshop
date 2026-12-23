@@ -5,9 +5,9 @@ from datetime import datetime
 from pathlib import Path
 from modops_gui_run import COMPLETION_DIALOGS, AutogenError, Hooks, check_terrain, guard, install_output, read_state, run_gui_tool, sha256_text, write_state
 from modops_lod import _matches, _os_or, _plugins as _plugin_files, _read_json
-from modops_shared import _err, _unverified, atomic_replace_bytes, hash_file, read_json, read_json_or, run_hidden, write_json, write_profile_text, xedit_skip_developer_message
+from modops_shared import _err, _unverified, atomic_replace_bytes, hash_file, read_json, read_json_or, run_hidden, write_json, write_profile_text
 import modops_hardware, modops_rules, modops_toolpins as toolpins
-from modops_stability import set_grass_lod_mode, write_ini_values
+from modops_stability import prepare_xedit, set_grass_lod_mode, write_ini_values
 from modops_tool_engine import PLUGIN_SUFFIXES, load_tool_registry, manifest, modops as _modops
 REJECTED_STATES, CRLF, LOD_TOOL_ORDER = ("ROLLED_BACK", "REJECTED"), "\r\n", ("texgen", "xlodgen", "dyndolod")
 OUTPUT_RE = re.compile(r"(?i)^(dyndolod output|texgen output|xlodgen .*output|pgpatcher output)")
@@ -334,8 +334,7 @@ def ensure_xlodgen(ctx):
     return exe
 def write_terrain_options(path=None):
     """xLODGen has no switches for terrain LOD: it reads its own section of the settings file it shares with xEdit."""
-    path = Path(path or Path(os.environ.get("LOCALAPPDATA", "")) / "Skyrim Special Edition" / "Plugins.sseviewsettings")
-    xedit_skip_developer_message(path)
+    path = prepare_xedit(path)
     write_ini_values(path, "SSE LOD Options", {k: v for block in manifest("xlodgen")["options"] for k, v in block["values"].items()})
 def grass_lod_plan(ctx, facts=None):
     """The grass LOD tier of this PC, or {}: it needs a complete, enabled grass cache."""

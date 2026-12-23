@@ -3,7 +3,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 from xml.etree import ElementTree
-from fixture import FakeMO2, go_stubs, modops, put, zip_file as _zip
+from fixture import _REAL_BUILD_IDENTITY, FakeMO2, go_stubs, modops, put, zip_file as _zip
 import modops_stability, modops_worldqa
 
 def fake_plain_single_launch(ctx, **_kwargs):
@@ -178,6 +178,8 @@ class InstallSmoke(FakeMO2, unittest.TestCase):
             os.environ.pop("MODOPS_XEDIT_EXE", None)
             self.assertEqual(exe, modops.xedit_executable(self.ctx))
         self.assertRegex(modops.build_identity(), r"^commit ([0-9a-f]{40} (clean|dirty)|unknown)")
+        with mock.patch.object(modops.subprocess, "run", side_effect=lambda cmd, **_: mock.Mock(returncode=int(cmd[0] == "git"), stdout="a" * 40 + "\n")):
+            self.assertEqual("commit " + "a" * 40 + " (installed program)", _REAL_BUILD_IDENTITY())
 
 class ToolsAndGeneratorsSmoke(FakeMO2, unittest.TestCase):
     def test_profile_pandora_pgpatcher_xedit_and_skse(self):

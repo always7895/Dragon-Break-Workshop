@@ -1146,6 +1146,14 @@ GRASS_FADE_KEYS, GRASS_LOD_KEY = rows(_SKYRIM_INI["grass_fade_keys"]), ("GrassCo
 def write_ini_values(path, section, values):
     text, enc, bom = _tune_text(path)
     atomic_replace_bytes(path, bom + _section_values(text, {(section, k): v for k, v in values.items()}).encode(enc), make_parents=True)
+def prepare_xedit(path=None, today=None):
+    """Answer beforehand what xEdit asks at its first start (64-bit version, developer message, tip, update check): nobody is there to click."""
+    path = Path(path or Path(os.environ.get("LOCALAPPDATA", "")) / "Skyrim Special Edition" / "Plugins.sseviewsettings")
+    if not path.is_absolute(): return path
+    for section, values in (("Init", {"FirstStart": 1, "First64Start": 0}), ("Options", {"ShowTip": 0, "NoGitHubCheck": 1, "NoNexusModsCheck": 1}),
+                            ("DeveloperMessage", {"Version": 99999999, "LastShownOn": ((today or dt.date.today()) - dt.date(1899, 12, 30)).days})):
+        _try(lambda: write_ini_values(path, section, values), None, OSError)
+    return path
 def set_grass_lod_mode(ctx, mode):
     """NGIO draws full grass exactly up to where DynDOLOD's grass LOD starts; 0 without grass LOD."""
     path, (section, key) = Path(_grass_consumer(ctx)["target"]), GRASS_LOD_KEY

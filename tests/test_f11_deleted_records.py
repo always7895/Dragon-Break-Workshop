@@ -194,10 +194,16 @@ class QuickAutoCleanAndXeditTests(FakeMO2, unittest.TestCase):
         with mock.patch.dict(os.environ, {"MODOPS_XEDIT_EXE": str(exe)}), mock.patch.object(modops.subprocess, "Popen", side_effect=xedit_clean):
             c3 = modops.clean_official_masters(self.ctx)
         self.assertEqual(("RAN", 3), (c3[0]["status"], len(calls)))
-        from modops_shared import xedit_skip_developer_message
+    def test_a_first_start_of_xedit_asks_nothing(self):
+        """2026-12-24: on settings from the day before, xEdit stood at "You have started the 64bit version" and nobody was there to click."""
+        import configparser
+        from modops_stability import prepare_xedit
         view, day = self.base / "Plugins.sseviewsettings", datetime.date(2026, 11, 30)
-        xedit_skip_developer_message(view, day)
-        self.assertEqual("[DeveloperMessage]\nLastShownOn=46356\n", view.read_text())
-        view.write_text("[frmMain]\nLeft=1\n\n[DeveloperMessage]\nLastShownOn=46261\nVersion=4010506\n\n[Init]\nFirstStart=1\n")
-        xedit_skip_developer_message(view, day)
-        self.assertEqual("[frmMain]\nLeft=1\n\n[DeveloperMessage]\nLastShownOn=46356\nVersion=4010506\n\n[Init]\nFirstStart=1\n", view.read_text())
+        answers = {"init": {"firststart": "1", "first64start": "0"}, "options": {"showtip": "0", "nogithubcheck": "1", "nonexusmodscheck": "1"},
+                   "developermessage": {"version": "99999999", "lastshownon": "46356"}}
+        for before, kept in (("", {}), ("\ufeff[frmMain]\nLeft=1\n\n[DeveloperMessage]\nLastShownOn=46261\nVersion=0\n\n[Init]\nFirst64Start=1\n", {"frmmain": {"left": "1"}})):
+            if before: view.write_text(before, encoding="utf-8")
+            for _ in range(2): prepare_xedit(view, day)
+            parser = configparser.ConfigParser()
+            parser.read_string(view.read_text(encoding="utf-8-sig"))
+            self.assertEqual({**kept, **answers}, {s.casefold(): dict(parser[s]) for s in parser.sections()})

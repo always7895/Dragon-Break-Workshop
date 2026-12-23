@@ -34,6 +34,15 @@ class HostLockTruth(unittest.TestCase):
         with contextlib.redirect_stderr(out), self.assertRaisesRegex(hl.HostLockError, "host lock busy"), hl.held("go", timeout=0.2, poll=0.02): self.fail("must wait")
         self.assertRegex(out.getvalue(), r"\A\[hostlock\] 等待另一個工作結束：ci-suite（最多 \d+ 分鐘）\n\Z")
 
+    def test_a_suite_runs_beside_a_long_go_but_never_beside_the_game(self):
+        """2026-12-24: CI waited behind a go of several hours and would have failed without running one test."""
+        self.path.write_text(json.dumps({**owner_record(), "purpose": "modops go", "token": "t"}), encoding="utf-8")
+        log, run = [], lambda *flags: hl._main(["run", "--timeout", "0", *flags, "ci-suite", "--", "cmd", "/c", "exit 7"])
+        done = lambda cmd, **kw: log.append(kw["creationflags"] & hl.subprocess.BELOW_NORMAL_PRIORITY_CLASS and "low") or mock.Mock(returncode=7)
+        with contextlib.redirect_stderr(io.StringIO()), mock.patch.object(hl.time, "sleep", side_effect=log.append), mock.patch.object(hl.subprocess, "run", side_effect=done), \
+             mock.patch.object(hl, "skyrim_live", side_effect=[True, True, False]): self.assertEqual((3, 7), (run(), run("--beside")))
+        self.assertEqual(([15, 15, "low"], "t"), (log, json.loads(self.path.read_text(encoding="utf-8"))["token"]))
+
 class LaunchFloor(unittest.TestCase):
     def test_every_pc_can_reach_its_own_floor(self):
         for ram, vram in [(189, 32), (32, 16), (64, 24), (16, 8), *((random.Random(i).randint(8, 512), random.Random(-i).randint(4, 96)) for i in range(40))]:

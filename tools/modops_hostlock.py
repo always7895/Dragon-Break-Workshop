@@ -13,6 +13,7 @@ COMFY_BUSY_WAIT_S, COMFY_BUSY_RETRY_S, LLM_RECLAIM_WAIT_S = 6 * 3600, 15, 30
 # SYNCHRONIZE | MUTEX_MODIFY_STATE for SYSTEM, Administrators, NETWORK SERVICE (CI) and interactive users
 MUTEX_ACCESS, MUTEX_SDDL = 0x100001, "D:P(A;;0x100001;;;SY)(A;;0x100001;;;BA)(A;;0x100001;;;NS)(A;;0x100001;;;IU)"
 class HostLockError(RuntimeError): pass
+class HostLockBusy(HostLockError): pass
 def lock_path() -> Path:
     if (override := os.environ.get(LOCK_ENV)): return Path(override)
     if os.name == "nt": return Path(os.environ.get("PUBLIC") or r"C:\Users\Public") / "Skyrim-ModOps" / "host.lock"  # shared by all sessions
@@ -95,7 +96,7 @@ def held(purpose: str, timeout: float = 600, poll: float = 2.0):
         record = read_json_or(path)
         if not told: print(f"[hostlock] 等待另一個工作結束：{(record or {}).get('purpose', '不明')}（最多 {timeout / 60:.0f} 分鐘）", file=sys.stderr, flush=True)
         told = True
-        if time.monotonic() >= deadline: raise HostLockError(f"host lock busy: held by {record} ; {purpose!r} refused")
+        if time.monotonic() >= deadline: raise HostLockBusy(f"host lock busy: held by {record} ; {purpose!r} refused")
         time.sleep(poll)
     try: yield token
     finally:
@@ -261,6 +262,7 @@ def _main(argv: list[str]) -> int:
     (sub := parser.add_subparsers(dest="cmd", required=True)).add_parser("play", help="free the GPU while the owner plays")
     run = sub.add_parser("run")
     run.add_argument("--timeout", type=float, default=600, help="seconds to wait for the lock; goes before the purpose")
+    run.add_argument("--beside", action="store_true", help="after the wait run beside the other job at low priority, but never beside the game")
     run.add_argument("purpose")
     run.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args(argv)
@@ -270,6 +272,9 @@ def _main(argv: list[str]) -> int:
     try:
         with held(args.purpose, timeout=args.timeout) as token: return subprocess.run(cmd, env=dict(os.environ, **{TOKEN_ENV: token}), creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).returncode
     except HostLockError as exc:
+        if args.beside and isinstance(exc, HostLockBusy):  # a go holds the lock for hours, its game only for minutes
+            while skyrim_live(): time.sleep(15)
+            return subprocess.run(cmd, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)).returncode
         print(f"[hostlock] {exc}", file=sys.stderr)
         return 3
 if __name__ == "__main__": raise SystemExit(_main(sys.argv[1:]))

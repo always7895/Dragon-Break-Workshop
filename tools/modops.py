@@ -11,7 +11,7 @@ from modops_shared import (_err, _unverified, active_plugins_list, aside_owner, 
     backup_completion_identity, backup_directory_identity, checked_win32, DesktopLeaseError, direct_backup_manifests,
     enabled_mods, flush_tree, folder_digest, game_launch_env, hash_file, inherited_temp_dir, owner_gone, owner_record, OWNER_SUFFIX,
     pre_prune_barrier_script, process_start, profile_text, read_json, read_json_or, read_modlist_lines, require_desktop_lease,
-    run_pre_prune_barrier, sha256_bytes, sha256_json, terminate_tree, wapi, write_json, write_profile_text as write_text, xedit_skip_developer_message)
+    run_pre_prune_barrier, sha256_bytes, sha256_json, terminate_tree, wapi, write_json, write_profile_text as write_text)
 import modops_tool_engine as tool_engine, modops_toolpins as toolpins
 import modops_conflicts, modops_conflicts as conflicts, modops_lean
 from modops_conflicts import hoisted_plugins, is_master_plugin, ordered_mods, plugin_paths, priority_order, profile_mods, read_plugin_list, read_tes4
@@ -2109,7 +2109,7 @@ def _wait_tool_exit(exe_name, *, timeout=600.0, pids_fn=None, sleep=time.sleep, 
         if absent >= 2 or monotonic() >= end: return absent >= 2  # one empty poll can be a restart gap
         sleep(1.0)
 def run_mo2_generator(ctx: Context, exe: Path, arguments: list[str], label: str, done_file: Path | None = None, *, timeout=1200):
-    if "edit" in Path(exe).stem.casefold(): xedit_skip_developer_message()
+    if "edit" in Path(exe).stem.casefold(): __import__("modops_stability").prepare_xedit()
     cmd = [str(ctx.mo2 / "ModOrganizer.exe"), "-p", ctx.profile, "run", "--arguments", subprocess.list2cmdline(arguments), str(exe)]
     print(f"[generate] {label} via MO2 run")
     require_desktop_lease("mo2_generator_launch")
@@ -2874,12 +2874,13 @@ def patch_entries(ctx: Context, installed):
     _req(len({p["name"].casefold() for p in chosen}) == len(chosen), "duplicate selected patch names")
     return chosen, skipped
 def build_identity():
-    def git(*cmd):
+    def ask(*cmd):
         with contextlib.suppress(OSError, subprocess.SubprocessError):
-            done = subprocess.run(["git", "-C", str(ROOT), *cmd], capture_output=True, text=True, errors="replace", timeout=20, check=False, creationflags=NO_WINDOW)
+            done = subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=20, check=False, creationflags=NO_WINDOW)
             return done.stdout.strip() if done.returncode == 0 else None
-        return None
-    return "commit unknown (no git)" if (head := git("rev-parse", "HEAD")) is None else f"commit {head}{' dirty' if git('status', '--porcelain', '--untracked-files=no') else ' clean'}"
+    git = functools.partial(ask, "git", "-C", str(ROOT))
+    if (head := git("rev-parse", "HEAD")) is None: return f"commit {ask(str(ROOT / 'DragonBreak.exe'), '--version') or 'unknown'} (installed program)"
+    return f"commit {head}{' dirty' if git('status', '--porcelain', '--untracked-files=no') else ' clean'}"
 def xedit_executable(ctx: Context):
     if explicit := pinned_override("xedit"): return explicit
     candidates = [ctx.tools / "xEdit" / "SSEEdit.exe", ctx.mo2 / "tools" / "SSEEdit.exe"]
@@ -5082,7 +5083,7 @@ def enforce_install_budget(ctx, entries):
     full_limit, light_limit = policy["hard_full"] - policy["reserve_full"], policy["light"]
     if chosen_size > effective_verified_max():
         te = tier_expansion_readiness(catalogue, chosen_size, ctx=ctx, evidence=collect_tier_live_evidence(ctx, chosen_size), budget_row=table[-1] if table else None)
-        print(f"[tier-expansion] {chosen_size}: {te['status']}; blockers={te['blockers'] or 'none'}; open_gates={len(te['open_gates'])}")
+        print(f"[size] {chosen_size}: not tested on a PC yet, this run does it; open: {', '.join(te['blockers']) or 'nothing'}")
         _req(not te["missing_dependencies"], f"size {chosen_size}: the list lacks what these mods need: " + "; ".join(te["missing_dependencies"][:5]))  # any size on any PC (owner, 2026-12-24): untested is no reason to refuse, the run tests it
         full_limit, light_limit = min(full_limit, te["caps"]["full"]), min(light_limit, te["caps"]["light"])
     if (row := table[-1] if table else None) is not None and (row["over"] or row["full"] > full_limit or row["light"] > light_limit):

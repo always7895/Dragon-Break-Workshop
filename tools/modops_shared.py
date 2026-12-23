@@ -1,6 +1,6 @@
 """Shared file, process, lease, and MO2 helpers for ModOps tools."""
 from __future__ import annotations
-import ctypes, datetime, functools, hashlib, hmac, ipaddress, json, math, os, re, secrets, shutil, socket, stat, struct, subprocess, sys, tempfile, threading, time
+import ctypes, functools, hashlib, hmac, ipaddress, json, math, os, re, secrets, shutil, socket, stat, struct, subprocess, sys, tempfile, threading, time
 from concurrent.futures import ThreadPoolExecutor
 from ctypes import wintypes
 from contextlib import contextmanager
@@ -374,17 +374,3 @@ def aside_owner(target):
     (target := Path(target), marker := target.with_name(target.name + OWNER_SUFFIX), marker.parent.mkdir(parents=True, exist_ok=True), marker.write_text(json.dumps(owner_record()), encoding='utf-8'))
     try: yield marker
     finally: marker.unlink(missing_ok=True)
-def xedit_skip_developer_message(settings=None, today=None):
-    local = os.environ.get("LOCALAPPDATA", "")
-    if not (settings or local): return
-    (path := Path(settings or Path(local) / 'Skyrim Special Edition' / 'Plugins.sseviewsettings'), serial := ((today or datetime.date.today()) - datetime.date(1899, 12, 30)).days)
-    try: text = path.read_text(encoding="utf-8-sig")
-    except OSError as exc:
-        if not isinstance(exc, FileNotFoundError): return
-        text = ""
-    section = re.search(r"(?ms)^\[DeveloperMessage\][^\[]*", text)
-    if section is None: text = (text.rstrip("\n") + "\n\n" if text.strip() else "") + f"[DeveloperMessage]\nLastShownOn={serial}\n"
-    else:
-        (body := section.group(), new := re.sub('(?m)^LastShownOn=.*$', f'LastShownOn={serial}', body) if 'LastShownOn=' in body else body.replace('[DeveloperMessage]', f'[DeveloperMessage]\nLastShownOn={serial}', 1), text := text[:section.start()] + new + text[section.end():])
-    try: atomic_replace_bytes(path, text.encode("utf-8"), make_parents=True)
-    except OSError: pass

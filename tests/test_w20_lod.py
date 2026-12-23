@@ -15,7 +15,7 @@ class Options(unittest.TestCase):
             for _ in range(2): ag.write_terrain_options(path)
             text, row = path.read_text(encoding="utf-8"), load_tool_registry()["xlodgen"]
             with self.assertRaisesRegex(pins.ToolPinError, "not a pinned build"): pins.require("xlodgen", put(Path(tmp) / row["exe"], b"other build"))
-        self.assertTrue(text.count("[SSE LOD Options]") == 1 and all(s in text for s in ("SimpleRecords=1", "FirstStart=1", "LastShownOn=")))
+        self.assertTrue(text.count("[SSE LOD Options]") == 1 and all(s in text for s in ("SimpleRecords=1", "FirstStart=1", "First64Start = 0")))
         rows = dict(re.findall(r"(?m)^(\w+) ?= ?(.*)$", text.split("[SSE LOD Options]")[1].split("\n[")[0]))
         levelled = {re.sub(r"\d+$", "", k) for k in rows if re.search(r"LOD\d+$", k)}
         self.assertEqual([], [f"{k}{n}" for k in levelled for n in LEVELS if f"{k}{n}" not in rows])
