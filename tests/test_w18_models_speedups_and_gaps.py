@@ -1,5 +1,5 @@
 """W18 regressions: pi isolation, agy canary records, live-game GPU guard, offline speedups and the R1-5 gaps."""
-import contextlib, json, os, sys, types, unittest
+import contextlib, io, json, os, sys, types, unittest
 from pathlib import Path
 from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -73,6 +73,54 @@ class PiIsolation(ModelCase):
         for bad in ("local-text/plain", "plain", "local-text/plain:high", "LOCAL-TEXT/PLAIN", ""):
             res = self.judge("pi", bad)
             self.assertEqual(("UNVERIFIED", "VISION_ATTACHMENT_UNSUPPORTED", []), (res["status"], res["attempts"][0]["reason"], self.calls), bad)
+class HarnessExtensions(ModelCase):
+    STRICT = {"claude-cli": models._CLAUDE_LOCK[:3], "omp": ("--no-extensions", "--no-skills", "--no-rules", "--no-lsp"), "agy": ("--disable-slash-commands",),
+              "harness:pi": ("--no-tools", "--no-extensions", "--no-mcp", "--no-skills", "--no-prompt-templates", "--no-themes", "--offline"), "harness:mine": ("--no-extensions", "--no-mcp", "--no-skills")}
+    KEPT = {"claude-cli": ("--permission-mode", "plan", "--no-session-persistence", "--tools"), "omp": ("--no-tools", "--no-context-files", "--no-pty"), "agy": ("--sandbox", models._AGY_READONLY_SETTINGS),
+            "harness:pi": ("--no-session", "--no-context-files", "--no-approve"), "harness:mine": ("--no-tools",)}
+    def runner(self, args, **kw):
+        if "--agent-dir" in args: return super().runner(args, **kw)
+        overlay = Path(args[args.index("--config") + 1]).read_text("utf-8") if "--config" in args else ""
+        self.calls.append((list(args), overlay))
+        result = {"type": "result", "result": json.dumps(ANSWER)}
+        return {"status": "OK", "stderr": b"", "stdout": json.dumps(result).encode() if "claude.exe" in args[0] else (b'{"type":"tool_execution_start"}\n' * ("mcpServers" not in overlay) + PI_OUT.replace(b'"role"', b'"provider": "openai-codex", "model": "m", "role"')) if overlay else json.dumps(ANSWER).encode()}
+    def test_only_the_owner_setting_unlocks_every_harness(self):
+        self.found.update({n: str(put(self.root / f"bin/{n}.exe")) for n in ("claude", "omp", "agy", "mine")})
+        put(self.agent / "mcp.json", '{"mcpServers": {"x": {"command": "x"}}}'), put(self.agent / "settings.json", '{"packages": ["npm:x"]}')
+        keep = [put(self.agent / f"{d}/keep.txt") for d in ("npm", "git", "extensions", "skills", "pi-web")]
+        for name in ("_agy_verified", "_omp_has_oauth_login"): self.enterContext(mock.patch.object(models, name, return_value=True))
+        mine = {"name": "mine", "executable": "mine", "argv": ["mine", "--no-tools", *self.STRICT["harness:mine"]], "tool_isolation": "documented_no_tools", "context_disabled": True, "supports_vision": True}
+        for value in (None, False, "true", 1, True):
+            put(self.cfg, json.dumps({"models": {"harnesses": [mine], "allow_harness_extensions": value}}))
+            self.assertIs(value is True, models.detect(settings=self.cfg, model_catalog=[], port_probe=lambda p: False)["allow_harness_extensions"])
+            for name, flags in self.STRICT.items():
+                model = {"harness:pi": NANO, "omp": "openai-codex/m"}.get(name, "m")
+                listing = self.listing(name, model)
+                if name == "omp":
+                    put(models._omp_profile_agent() / "mcp.json", '{"mcpServers": {"x": {}}}' if value is True else '{"mcpServers": {}}')
+                    listing["backends"][0]["models"] = [{"id": model, "provider": "openai-codex", "status": "AVAILABLE", "reason": ""}]
+                if name == "harness:mine": listing["backends"][0]["harness_config"] = mine
+                for call in (lambda: models.run("translate", "hi", backend=name, model=model, settings=self.cfg, listing=listing, runner=self.runner), lambda: vision.judge(self.root / "frame.png", "Q?", CHOICES, "yes", settings=self.cfg, listing=listing)):
+                    with self.subTest(name=name, value=value), mock.patch.object(models, "detect", return_value=listing):
+                        self.assertIn((res := call())["status"], ("OK", "PASS"), res)
+                        args, *seen = self.calls.pop()
+                        self.assertEqual(([] if value is True else list(flags), []), ([f for f in flags if f in args], [f for f in self.KEPT[name] if f not in args]))
+                        self.assertFalse(set(models.DANGEROUS_FLAGS) & set(args))
+                        if name == "omp": self.assertEqual(value is not True, "mcpServers: {}" in seen[0])
+                        if name == "harness:pi":  # never auth.json, a key, a !command or a cloud provider
+                            self.assertEqual((value is True, {"local-basalt", "local-text"}), ("--no-builtin-tools" in args, set(seen[0]["providers"])))
+                            self.assertEqual(sorted(["models.json"] + ["mcp.json", "settings.json", "npm", "git", "extensions", "skills", "pi-web"] * (value is True)), seen[1])
+                            self.assertFalse([bad for bad in ("!", "$", "sk-secret") if bad in json.dumps(seen[0])])
+        self.assertTrue(all(p.is_file() for p in keep))  # removing the temp dir never follows a junction
+        self.assertEqual((False, "PROVIDER_MISMATCH"), ((res := self.run_job("pi", "cloud/paid"))["ok"], res["error"]))
+        self.assertEqual("VISION_ATTACHMENT_UNSUPPORTED", self.judge("pi", "local-text/plain")["attempts"][0]["reason"])
+        self.live = True
+        self.assertEqual((GUARD, GUARD, []), (self.run_job("pi")["error"], self.judge("pi")["attempts"][0]["reason"], self.calls))
+    def test_cli_flag_round_trips_and_keeps_other_settings(self):
+        put(self.cfg, '{"mo2": "D:/MO2", "models": {"jobs": {}}}')
+        for flag, want in (("--allow-extensions", True), ("--no-allow-extensions", False)):
+            with contextlib.redirect_stdout(io.StringIO()) as out: self.assertEqual(0, models.main([flag, "--config", str(self.cfg)]))
+            self.assertEqual(({"ok": True, "allow_harness_extensions": want}, {"mo2": "D:/MO2", "models": {"jobs": {}, "allow_harness_extensions": want}}), (json.loads(out.getvalue()), json.loads(self.cfg.read_text("utf-8"))))
 class AgyCanary(ModelCase):
     def record(self, folder, mtime, status="PASS", version="2.0"):
         rec = {**models._AGY_PASS, "status": status, "version": version, "child_processes_observed": 0, "raw_output_sha256": "a" * 64}

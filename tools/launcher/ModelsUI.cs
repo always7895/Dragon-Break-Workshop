@@ -165,6 +165,8 @@ namespace DragonBreak {
         internal static List<string> BuildAutoConnectArgs(bool allowPaid) {
             var a = new List<string> { "--auto-connect" }; if (allowPaid) a.Add("--allow-paid"); return a; }
         // Detected rows name what Python connects for them: built-in/pi -> bare name, other cli:<id> -> harness:<id>, local/cloud -> provider:<id>.
+        internal static List<string> BuildAllowExtensionsArgs(bool allow) {
+            return new List<string> { allow ? "--allow-extensions" : "--no-allow-extensions" }; }
         internal static List<string> BuildUseBackendArgs(string backend) {
             string b = Need(backend, "backend");
             if (b.StartsWith("cli:", StringComparison.Ordinal)) {
@@ -398,6 +400,8 @@ namespace DragonBreak {
             Check(string.Join(" ", BuildRemoveArgs("pi")) == "--remove pi" &&
                   string.Join(" ", BuildSetExecutableArgs("agy", "D:\\a b\\agy.exe")) ==
                   "--set-executable agy --executable D:\\a b\\agy.exe", "remove/set-executable");
+            Check(BuildAllowExtensionsArgs(true)[0] == "--allow-extensions" &&
+                  BuildAllowExtensionsArgs(false)[0] == "--no-allow-extensions", "BuildAllowExtensionsArgs");
             Check(Quote("a\"b\\") == "\"a\\\"b\\\\\"" && Quote("C:\\p q\\") == "\"C:\\p q\\\\\"", "argv quoting");
             Check(CommandLine(BuildRemoveArgs("x")) == "tools/modops.py models \"--remove\" \"x\"", "command line");
             Check(ModelIds(Parse("[\"a\",{\"id\":\"b\"}]")).Count == 2, "model id parsing");
@@ -431,6 +435,7 @@ namespace DragonBreak {
             {"save",new[]{"儲存","Save"}}, {"keyEnv",new[]{"API Key 環境變數名","API key env var"}},
             {"keyValue",new[]{"API Key（不寫入檔案）","API key (never saved to files)"}},
             {"saveEnv",new[]{"寫入 Windows 使用者環境變數（付費門檻依勾選）","Save to Windows user env (paid gate follows the box)"}},
+            {"extensions",new[]{"開放 MCP / Extension / Package","Allow MCP / Extensions / Packages"}},
             {"allowPaid",new[]{"允許付費 API","Allow paid API"}}, {"exe",new[]{"執行檔","Executable"}},
             {"browse",new[]{"瀏覽…","Browse…"}}, {"argv",new[]{"自訂參數 JSON","Custom args JSON"}},
             {"hint",new[]{"說明","Hint"}}, {"busy",new[]{"執行中，請稍候…","Working, please wait…"}},
@@ -477,7 +482,7 @@ namespace DragonBreak {
         private readonly TextBox localName = Box(), localUrl = Box(), cloudName = Box(), cloudUrl = Box(),
             cloudModel = Box(), cloudEnv = Box(), cloudKey = Box(), harnessName = Box(), harnessExe = Box(),
             harnessArgs = Box(), harnessModel = Box();
-        private readonly CheckBox localVision, cloudVision, cloudPaid, harnessVision;
+        private readonly CheckBox localVision, cloudVision, cloudPaid, harnessVision, extensions;
         private readonly FlowLayoutPanel localJobs = JobBoxes(), cloudJobs = JobBoxes(), harnessJobs = JobBoxes();
 
         internal ModelsDialog(LauncherSettings settings, string repoRoot, string language) {
@@ -488,6 +493,7 @@ namespace DragonBreak {
             ShowInTaskbar = false; MinimizeBox = false;
             localVision = Tick(W("vision")); cloudVision = Tick(W("vision"));
             cloudPaid = Tick(W("allowPaid")); harnessVision = Tick(W("vision"));
+            extensions = Tick(W("extensions")); extensions.Click += delegate { ToggleExtensions(); };
             cloudKey.UseSystemPasswordChar = true; cloudKey.AccessibleName = W("keyValue");
 
             list.View = View.Details; list.FullRowSelect = true; list.MultiSelect = false; list.HideSelection = false;
@@ -530,6 +536,7 @@ namespace DragonBreak {
                 modes[i].Click += delegate { ShowPage(index); }; modeBar.Controls.Add(modes[i]); }
             modeBar.Controls.Add(Act(W("refresh"), false, delegate { if (pending[1] == 0) RefreshList(); }));
             modeBar.Controls.Add(Act(W("remove"), false, delegate { RemoveSelected(); }));
+            modeBar.Controls.Add(extensions);
             host.Size = new Size(980, 400); host.Dock = DockStyle.Fill;  // real width before DPI scaling, or narrow cells shrink the buttons for good
             host.BackColor = Look.Background;
             pages[0] = LocalPage(); pages[1] = CloudPage(); pages[2] = HarnessPage();
@@ -662,7 +669,7 @@ namespace DragonBreak {
         // One background job at a time; false when one is already running.
         private bool SetBusy(bool on) {
             if (on && busy) return false;
-            busy = on; UseWaitCursor = on; foreach (var b in actions) b.Enabled = !on;
+            busy = on; UseWaitCursor = on; foreach (var b in actions) b.Enabled = !on; extensions.Enabled = !on;
             if (on) SetBanner(W("busy"), Look.Muted);
             return true; }
         private void ShowScan(string text) {
@@ -691,8 +698,10 @@ namespace DragonBreak {
         private void RefreshList() {
             tickets[2]++;  // an older diagnose must not consume detectPending
             Run(ModelsUI.BuildListArgs(profileDir), 120000, (code, output) => {
-                var rows = ModelsUI.Get(ModelsUI.Parse(output), "backends") as object[];
+                object listing = ModelsUI.Parse(output); var rows = ModelsUI.Get(listing, "backends") as object[];
                 if (code != 0 || rows == null) { SetBanner(output, Look.Failure); return; }
+                object allowed = ModelsUI.Get(listing, "allow_harness_extensions");
+                if (allowed is bool && pending[0] == 0) extensions.Checked = (bool)allowed;  // never undo a click still being saved
                 int available = 0; foreach (object row in rows) if (ModelsUI.Field(row, "status") == "AVAILABLE") available++;
                 lastRows = rows; Render(); ShowScan(string.Format(W("available"), available, rows.Length));
                 Run(ModelsUI.WithProfile(new List<string> { "--diagnose", "--json" }, profileDir), 120000, (dcode, doutput) => {
@@ -767,6 +776,10 @@ namespace DragonBreak {
             if (MessageBox.Show(this, string.Format(W("confirmRemove"), name), W("title"), MessageBoxButtons.YesNo,
                                 MessageBoxIcon.Question) != DialogResult.Yes) return;
             Run(ModelsUI.BuildRemoveArgs(name), 60000, (code, output) => Report(code, output, true)); }
+        private void ToggleExtensions() {
+            Run(ModelsUI.BuildAllowExtensionsArgs(extensions.Checked), 60000, (code, output) => {
+                if (code != 0) extensions.Checked = !extensions.Checked;
+                Report(code, output, true); }); }
         private void Canary() {
             Run(ModelsUI.BuildCanaryArgs(profileDir), 300000, (code, output) => Report(code, output, true)); }
         private void ScanModels() {

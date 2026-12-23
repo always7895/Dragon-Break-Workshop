@@ -69,12 +69,12 @@ def _llm_result(backend, model_name, content, mime, prompt, *, timeout, settings
         copied, text_file = private / ("frame.png" if mime == "image/png" else "frame.jpg"), private / "question.txt"
         copied.write_bytes(content)
         text_file.write_text(prompt, encoding="utf-8", newline="\n")
-        stdin = ""
+        stdin, config = "", models._settings(settings)
         if backend == "claude-cli":
             payload = {"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": prompt}, {"type": "image", "source": {"type": "base64", "media_type": mime, "data": base64.b64encode(content).decode("ascii")}}]}}
             executable = _stable_native_executable("claude", backend=backend, settings=settings)
             args = [executable, "-p", "--model=" + (model_name or "claude-opus-5-5"), "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--tools", "", "--allowedTools", "", "--permission-mode", "plan",
-                    "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}', "--setting-sources", "", "--no-session-persistence", "--settings", '{"disableAllHooks":true,"enabledPlugins":{}}']
+                    "--no-session-persistence", *models._claude_lock(config)]
             stdin = json.dumps(payload, ensure_ascii=False) + "\n"
         elif backend == "agy":
             executable = _stable_native_executable("agy", backend=backend, settings=settings)
@@ -82,15 +82,15 @@ def _llm_result(backend, model_name, content, mime, prompt, *, timeout, settings
             args = [executable, "--settings", models._AGY_READONLY_SETTINGS, "--sandbox", "--disable-slash-commands", "--output-format", "json", "--print-timeout", f"{int(max(1, float(timeout)))}s", "--model", model_name or VISION_AGY_MODEL, "--print=" + agy_prompt]
             if executable and len(subprocess.list2cmdline(args)) > 30000: return {"ok": False, "status": "UNAVAILABLE", "error": "AGY_CMDLINE_TOO_LONG"}
         elif backend == "omp":
-            agent = models._ensure_omp_profile()
+            agent = models._ensure_omp_profile(models._ext(config))
             listing = models.detect(settings=settings, profile_dir=profile_dir)
             rows = next((r.get("models", []) for r in listing["backends"] if r["name"] == "omp"), [])
             selection = next((r for r in rows if r.get("id") == model_name and r.get("status") == "AVAILABLE"), None)
             _must_v(selection is not None, "VISION_OMP_ROUTE_UNVERIFIED")
-            models._omp_model_guard(model_name, selection.get("provider"), models._settings(settings), provider_urls=models._omp_provider_urls(agent / "models.yml"))
+            models._omp_model_guard(model_name, selection.get("provider"), config, provider_urls=models._omp_provider_urls(agent / "models.yml"))
             executable = _stable_native_executable("omp", backend=backend, settings=settings)
             args = [executable, "--profile=modops", "-p", "--mode", "json", "--no-session", "--no-tools", "--no-extensions", "--no-skills", "--no-rules", "--no-context-files", "--no-lsp", "--no-pty",
-                    "--config", str(models._omp_overlay(directory, model_name)), "--model=" + model_name, "--smol=" + model_name, "--slow=" + model_name, "--max-time=" + str(int(timeout)), "@" + str(copied), "@" + str(text_file)]
+                    "--config", str(models._omp_overlay(directory, model_name, models._ext(config))), "--model=" + model_name, "--smol=" + model_name, "--slow=" + model_name, "--max-time=" + str(int(timeout)), "@" + str(copied), "@" + str(text_file)]
         elif backend == "codex-cli":
             executable = _stable_native_executable("codex", backend=backend, settings=settings)
             args, stdin = [executable, "exec", "--sandbox", "read-only", "--skip-git-repo-check", "--image", str(copied), "-"], prompt
@@ -103,10 +103,11 @@ def _llm_result(backend, model_name, content, mime, prompt, *, timeout, settings
             stdin = prompt if harness_config.get("stdin") == "prompt" else ""
         else: return {"ok": False, "status": "UNAVAILABLE", "error": "VISION_ATTACHMENT_UNSUPPORTED"}
         if not executable: return {"ok": False, "status": "UNAVAILABLE", "error": "NO_DIRECT_SAFE_EXECUTABLE"}
+        args = models._open_args(args, config)
         if backend == "pi" or (backend.startswith("harness:") and models._is_pi(exe_name, executable)):
-            if not any(model_name == f"{p}/{m['id']}" and "image" in m["input"] for p, v in models._pi_providers().items() for m in v["models"]): return {"ok": False, "status": "UNAVAILABLE", "error": "VISION_ATTACHMENT_UNSUPPORTED"}
+            if model_name not in models._pi_models("image"): return {"ok": False, "status": "UNAVAILABLE", "error": "VISION_ATTACHMENT_UNSUPPORTED"}
             args.append("@" + str(copied))
-            models._pi_isolate(args, directory, models._settings(settings), backend, model_name)
+            models._pi_isolate(args, directory, config, backend, model_name)
         args[0:1] = list(executable) if isinstance(executable, tuple) else [executable]
         proc_kwargs = {"prompt": stdin, "timeout": timeout, "directory": directory}
         if backend == "agy":
@@ -124,7 +125,7 @@ def _llm_result(backend, model_name, content, mime, prompt, *, timeout, settings
         if result["status"] != "OK" or stdout_failure:
             failure = stdout_failure or models._stderr_failure(result.get("stderr")) or result.get("reason")
             return {"ok": False, "status": "QUOTA_EXHAUSTED" if failure == "QUOTA_EXHAUSTED" else "UNVERIFIED", "error": failure}
-        if backend == "omp": models._verify_omp_route(result["stdout"], model_name, model_name.split("/", 1)[0])
+        if backend == "omp": models._verify_omp_route(result["stdout"], model_name, model_name.split("/", 1)[0], models._ext(config))
         if backend == "claude-cli": return {"ok": True, "answer": _parse_claude_events(result["stdout"])}
         if backend == "agy":
             try:

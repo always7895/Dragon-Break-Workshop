@@ -1,6 +1,6 @@
 """Safe model-adapter discovery and offline-testable subprocess bridge."""
 from __future__ import annotations
-import argparse, base64, contextlib, ctypes, datetime as dt, http.client, io, ipaddress, json, os, re, shutil, socket, sqlite3, ssl, subprocess, sys, tempfile, threading, time, urllib.parse, urllib.request
+import argparse, base64, concurrent.futures, contextlib, ctypes, datetime as dt, http.client, io, ipaddress, json, os, re, shutil, socket, sqlite3, ssl, subprocess, sys, tempfile, threading, time, urllib.parse, urllib.request
 from pathlib import Path
 from modops_hostlock import ModelGuardError, NoRedirect, handoff_gpu_to_skyrim, skyrim_live, vram_floor_ok  # re-exported here
 from modops_shared import read_json, read_json_or, run_hidden, sha256_bytes, terminate_tree, write_json
@@ -55,6 +55,14 @@ _AGY_MUTATING_TOOLS = frozenset("write_file edit_file multi_edit delete_file rep
 _NOT_PROBED, _START_FAILED = ("INSTALLED_NOT_PROBED", "PORT_OPEN_HEALTH_NOT_QUERIED"), set()
 _QUOTA_TOKENS = ("hit your limit", "usage limit", "usage_limit", "resource_exhausted", "subscription limit", "quota", "resets")
 _RATE_TOKENS = ("rate limit", "rate_limit", "too many requests", "429")
+_EXT_OFF = frozenset(("--no-extensions --no-mcp --no-skills --no-rules --no-lsp"
+    " --no-prompt-templates --no-themes --disable-slash-commands").split())
+_CLAUDE_LOCK = ("--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}', "--setting-sources", "",
+    "--settings", '{"disableAllHooks":true,"enabledPlugins":{}}')
+_PI_OPEN = "mcp.json settings.json extensions npm git skills prompts themes agents pi-*".split()
+def _ext(config): return config.get("allow_harness_extensions") is True  # owner opt-in
+def _open_args(args, config): return [a for a in args if a not in _EXT_OFF] if _ext(config) else args
+def _claude_lock(config): return () if _ext(config) else _CLAUDE_LOCK
 def _pick_agy_model(preferred, available=None):
     if not available or (preferred and preferred in available): return preferred
     tier = next((s for s in ("-xhigh", "-high", "-medium", "-low") if preferred and preferred.endswith(s)), "-medium")
@@ -232,15 +240,14 @@ def _omp_events(stdout):
     except json.JSONDecodeError: events = [json.loads(line) for line in raw.splitlines() if line.strip()]
     if not events or any(not isinstance(e, dict) for e in events): raise ValueError("invalid OMP event stream")
     return events
-def _verify_omp_route(stdout, selector, approved_provider):
+def _verify_omp_route(stdout, selector, approved_provider, ext=False):
     expected_model, observed, missing = selector.partition("/")[2], 0, False
     for event in _omp_events(stdout):
         etype = str(event.get("type") or "").casefold()
-        if etype.startswith("tool") or "tool_" in etype or "function_call" in etype: raise ModelGuardError("UNSAFE_TOOLS", "OMP_TOOL_CALL_OBSERVED")
         msg = event.get("message") if isinstance(event.get("message"), dict) else {}
-        frags = msg.get("content", [])
-        if isinstance(frags, list) and any(isinstance(p, dict) and str(p.get("type", "")).casefold() in ("tool_use", "tool_call", "tool_result", "function_call", "toolcall", "toolresult", "tooluse") for p in frags):
-            raise ModelGuardError("UNSAFE_TOOLS", "OMP_TOOL_CALL_OBSERVED")
+        frags = f if isinstance(f := msg.get("content"), list) else ()
+        kinds = [etype, *(str(p.get("type", "")).casefold() for p in frags if isinstance(p, dict))]
+        if not ext and any(k.startswith("tool") or "tool_" in k or "function_call" in k for k in kinds): raise ModelGuardError("UNSAFE_TOOLS", "OMP_TOOL_CALL_OBSERVED")
         provider, model = event.get("provider") or msg.get("provider"), event.get("model") or msg.get("model")
         if isinstance(model, dict): provider, model = provider or model.get("provider"), model.get("id") or model.get("model")
         if provider is not None or model is not None:
@@ -249,10 +256,11 @@ def _verify_omp_route(stdout, selector, approved_provider):
             observed += 1
         elif etype == "message_end" and msg.get("role") == "assistant": missing = True
     if observed == 0 or missing: raise ModelGuardError("UNAVAILABLE", "PROVIDER_UNVERIFIED")
-def _omp_overlay(workdir, selector):
+def _omp_overlay(workdir, selector, ext=False):
     path = Path(workdir) / "omp-run.yml"
     roles = "\n".join(f"  {r}: {json.dumps(selector)}" for r in _OMP_ROLES)
-    path.write_text('retry:\n  fallbackChains: {}\ncodexResets:\n  autoRedeem5h: "no"\n  autoRedeemWeekly: "no"\n' 'claudeResets:\n  autoRedeem5h: "no"\n  autoRedeemWeekly: "no"\n' f'modelRoles:\n{roles}\nmcpServers: {{}}\nmcp:\n  servers: {{}}\nplugins: {{}}\nhooks: {{}}\nextensions: {{}}\n', encoding="utf-8", newline="\n")
+    lock = "" if ext else "mcpServers: {}\nmcp:\n  servers: {}\nplugins: {}\nhooks: {}\nextensions: {}\n"
+    path.write_text('retry:\n  fallbackChains: {}\ncodexResets:\n  autoRedeem5h: "no"\n  autoRedeemWeekly: "no"\n' 'claudeResets:\n  autoRedeem5h: "no"\n  autoRedeemWeekly: "no"\n' f'modelRoles:\n{roles}\n{lock}', encoding="utf-8", newline="\n")
     return path
 def _omp_profile_agent(home=None): return (Path.home() if home is None else Path(home)) / ".omp" / "profiles" / _OMP_PROFILE / "agent"
 def _yaml_unsafe(): return ModelGuardError("UNSAFE_TOOLS", "LOCAL_PROVIDER_YAML_UNSAFE")
@@ -290,7 +298,7 @@ def _local_provider_seed(source=None):
     if active and collected: blocks.extend(collected)
     return "providers:\n" + ("\n".join(blocks) + "\n" if blocks else "  {}\n")
 def _unsafe_path(p): return p.drive.casefold() == "e:" or any(x.is_symlink() or getattr(x, "is_junction", lambda: False)() for x in (p, *p.parents) if x.exists())
-def _ensure_omp_profile():
+def _ensure_omp_profile(ext=False):
     agent = _omp_profile_agent()
     if _unsafe_path(agent): raise ModelGuardError("UNSAFE_TOOLS", "ISOLATED_PROFILE_PATH_UNSAFE")
     agent.mkdir(parents=True, exist_ok=True)
@@ -299,11 +307,8 @@ def _ensure_omp_profile():
     if models.exists():
         if models.read_text(encoding="utf-8-sig") != _local_provider_seed(models): raise ModelGuardError("UNSAFE_TOOLS", "ISOLATED_MODELS_NOT_LOCAL_ONLY")
     else: models.write_text(_local_provider_seed(), encoding="utf-8", newline="\n")
-    if mcp.exists():
-        try:
-            if read_json(mcp) != {"mcpServers": {}}: raise ModelGuardError("UNSAFE_TOOLS", "ISOLATED_MCP_NOT_EMPTY")
-        except (ValueError, UnicodeError): raise ModelGuardError("UNSAFE_TOOLS", "ISOLATED_MCP_NOT_EMPTY")
-    else: mcp.write_text('{"mcpServers":{}}\n', encoding="utf-8", newline="\n")
+    if not mcp.exists(): mcp.write_text('{"mcpServers":{}}\n', encoding="utf-8", newline="\n")
+    elif not ext and read_json_or(mcp) != {"mcpServers": {}}: raise ModelGuardError("UNSAFE_TOOLS", "ISOLATED_MCP_NOT_EMPTY")
     if any((agent / n).exists() for n in _CONTEXT_FILES): raise ModelGuardError("UNSAFE_TOOLS", "ISOLATED_CONTEXT_FILES_PRESENT")
     return agent
 def _omp_has_oauth_login(provider="openai-codex"):
@@ -690,16 +695,8 @@ def _valid_answer(q, a, strict=True):
     if q["type"] == "noul": return _unit(a.get("noul"))
     return q["type"] == "choice" and a.get("choice") in keys and isinstance(pr, dict) and set(pr) == keys and all(map(_unit, pr.values())) and abs(sum(pr.values()) - 1) <= 0.01 and (not strict or _unit(a.get("confidence")))
 def _probe_ports(ports, probe):
-    results, errors = {}, {}
-    def worker(port):
-        try: results[port] = bool(probe(port))
-        except BaseException as exc: errors[port] = exc
-    threads = [threading.Thread(target=worker, args=(p,), daemon=True) for p in ports]
-    for t in threads: t.start()
-    for t in threads: t.join()
-    for p in ports:
-        if p in errors: raise errors[p]
-    return results
+    with concurrent.futures.ThreadPoolExecutor(len(ports) or 1) as pool:
+        return dict(zip(ports, pool.map(lambda p: bool(probe(p)), ports)))
 def _port(url): return urlsplit(url).port
 def _nemotron_port(): return _port(NEMOTRON_DECISION_URL)
 def _s1_nodes(): return [("nemotron-decision", NEMOTRON_DECISION_URL, NEMOTRON_DECISION_MODEL), ("piccolo-vl", PICCOLO_VL_URL, PICCOLO_VL_MODEL), ("systemone", SYSTEMONE_URL, SYSTEMONE_MODEL)]
@@ -709,11 +706,9 @@ def _systemone_extra(settings=None, env=None):  # MODOPS_SYSTEMONE_URLS, models.
         with contextlib.suppress(ValueError, OSError): urls[local_url(u)] = 0
     return [(f"systemone:{_port(u)}", u, "") for u in urls if _port(u) not in (9931, 9932, 30003)]
 def _settings(path=None):
-    try:
-        data = read_json(Path(path) if path else LOCAL_SETTINGS)
-        block = data.get("models", {}) if isinstance(data, dict) else {}
-        return block if isinstance(block, dict) else {}
-    except (OSError, ValueError, TypeError): return {}
+    data = read_json_or(path or LOCAL_SETTINGS)
+    block = data.get("models") if isinstance(data, dict) else None
+    return block if isinstance(block, dict) else {}
 def _command_definition(item):
     if not isinstance(item, dict) or not isinstance(item.get("name"), str): return None
     argv = item.get("argv")
@@ -723,10 +718,10 @@ def _command_definition(item):
     if (type(to) not in (int, float) or not 1 <= to <= MAX_TIMEOUT or not isinstance(item.get("models", []), list) or any(not isinstance(m, str) or _SAFE_SELECTOR.fullmatch(m) is None for m in item.get("models", [])) or not isinstance(item.get("thinking", []), list)):
         return None
     return item
-def _catalog_models(path="omp", *, deadline=12):
+def _catalog_models(path="omp", *, deadline=12, ext=False):
     if not _find(path): return []
     try:
-        _ensure_omp_profile()
+        _ensure_omp_profile(ext)
         with tempfile.TemporaryDirectory(prefix="modops-catalog-", dir=_safe_prompt_root(context_disabled=True), ignore_cleanup_errors=True) as wd:
             res = _process([path, f"--profile={_OMP_PROFILE}", "models", "--json", "--no-extensions"], timeout=deadline, directory=wd)
         if res["status"] != "OK": return []
@@ -781,22 +776,33 @@ def _pi_providers():
             if rows and p["api"] == "openai-completions":
                 out[pid] = {"baseUrl": local_url(p["baseUrl"]), "api": p["api"], "apiKey": "local", "models": rows}
     return out
+def _pi_models(kind="text"): return [f"{p}/{m['id']}" for p, v in _pi_providers().items() for m in v["models"] if kind in m["input"]]
 def _pi_isolate(args, workdir, config, *keys):
-    """Give pi a per-call agent dir: no auth.json, settings or paid provider is reachable."""
+    """Give pi a per-call agent dir: no auth.json or paid provider is reachable."""
     write_json((agent := Path(workdir) / "pi-agent") / "models.json", {"providers": _pi_providers()})
     at = args.index("-p") + 1 if "-p" in args else 1
     args[at:at] = ["--agent-dir", str(agent), "--offline"]
+    if _ext(config): _pi_open(args, agent, keys[-1])
     _gpu_guard(config, *keys)
+def _pi_open(args, agent, model):
+    import _winapi
+    # An extension can register a provider: run only a listed loopback model.
+    if model not in _pi_models(): raise ModelGuardError("PAID_API_BLOCKED", "PROVIDER_MISMATCH")
+    args[:] = ["--no-builtin-tools" if a == "--no-tools" else a for a in args if a != "--offline"]
+    for src in (p for g in _PI_OPEN for p in (Path.home() / ".pi/agent").glob(g)):
+        # Temp cleanup unlinks a junction and never enters it.
+        if src.is_dir(): _winapi.CreateJunction(str(src), str(agent / src.name))
+        else: shutil.copyfile(src, agent / src.name)
 def _detect_impl(*, settings=None, include_models=True, model_catalog=None, port_probe=None, profile_dir=None, light=False):
     config = _settings(settings)
-    raw = model_catalog if model_catalog is not None else (_catalog_models() if include_models and not light else [])
+    raw = model_catalog if model_catalog is not None else (_catalog_models(ext=_ext(config)) if include_models and not light else [])
     s1 = _s1_nodes() + _systemone_extra(settings)
     port_specs = list(LOCAL_OPENAI_PORTS) + [x for x in EXTRA_LOCAL_PORTS if x[1] == "basalt" or config.get("probe_extra_local_ports")]
     port_specs += [(p, e[0]) for p, e in _env_engines().items() if p not in dict(port_specs)]
     probed = _probe_ports([p for p, _ in port_specs] + [_port(u) for _, u, _ in s1], port_probe or _port_open)
     backends, provider_urls, profile_problem = [], {}, None
     if _find("omp") and not light:
-        try: provider_urls = _omp_provider_urls(_ensure_omp_profile() / "models.yml")
+        try: provider_urls = _omp_provider_urls(_ensure_omp_profile(_ext(config)) / "models.yml")
         except ModelGuardError as exc: profile_problem = exc
     for backend, exe in ((k, v["executable"]) for k, v in HARNESS_SPECS.items() if v["built_in"]):
         found = _resolve_cli_executable(backend, exe, config)
@@ -857,11 +863,11 @@ def _detect_impl(*, settings=None, include_models=True, model_catalog=None, port
     backends.extend(_harness_entries(config))
     for row in backends:
         if row["status"] == "AVAILABLE" and _is_pi((row.get("harness_config") or {}).get("executable", row["name"])):
-            row["models"] = row["models"] or [f"{p}/{m['id']}" for p, v in _pi_providers().items() for m in v["models"]]
+            row["models"] = row["models"] or _pi_models()
             try: _gpu_guard(config, row["name"], *row["models"][:1])
             except ModelGuardError as exc: row.update(status=exc.status, reason=exc.reason)
         row.update(_billing(row["name"], url(row).hostname in LOOPBACK if "provider_config" in row else None))
-    return {"schema": "modops.models.v1", "backends": backends, "jobs": _job_order(config), "billing_guard": "FREE_SUBSCRIPTION_OR_CPU_ONLY", "model_count": sum(len(r["models"]) for r in backends)}
+    return {"schema": "modops.models.v1", "backends": backends, "jobs": _job_order(config), "allow_harness_extensions": _ext(config), "billing_guard": "FREE_SUBSCRIPTION_OR_CPU_ONLY", "model_count": sum(len(r["models"]) for r in backends)}
 def detect(*, settings=None, include_models=True, model_catalog=None, port_probe=None, profile_dir=None, light=False):
     try: return _detect_impl(settings=settings, include_models=include_models, model_catalog=model_catalog, port_probe=port_probe, profile_dir=profile_dir, light=light)
     except Exception as exc:
@@ -907,6 +913,8 @@ def _resolve_backend(job, listing, backend=None, model=None, thinking=None):
     return backend or "", model or "", thinking, ("UNAVAILABLE", "NO_SAFE_BACKEND")
 def run(job, prompt, *, backend=None, model=None, thinking=None, settings=None, profile_dir=None, timeout=40, listing=None, runner=_process, http_post=_http_json):
     start, target, digest, clean = time.perf_counter(), backend or "", "", ""
+    done = lambda ans, mid: _ok(target, ans, job=job, model=mid, elapsed=time.perf_counter() - start)
+    fail = lambda status, why: _fail(status, target, why, job=job, model=model)
     try:
         if job not in MODEL_JOBS: raise ValueError("unknown model job")
         clean = _bounded(prompt)
@@ -916,13 +924,13 @@ def run(job, prompt, *, backend=None, model=None, thinking=None, settings=None, 
         target, model, thinking, blocked = _resolve_backend(job, listing, backend, model, thinking)
         if model: _model_selector(model)
         if target == "pi": target = "harness:pi"
-        if blocked: result = _fail(blocked[0], target, blocked[1], job=job, model=model)
+        if blocked: result = fail(blocked[0], blocked[1])
         elif target.startswith("provider:"):
             pcfg = (_row(listing, target) or {}).get("provider_config") or next((p["provider_config"] for p in _provider_entries(config) if p["name"] == target), None)
             if not pcfg: raise ModelGuardError("UNAVAILABLE", "UNKNOWN_BACKEND")
-            result = _ok(target, call_provider(pcfg, clean, model=model, timeout=timeout, http_post=http_post), job=job, model=model or pcfg.get("model"), elapsed=time.perf_counter() - start)
+            result = done(call_provider(pcfg, clean, model=model, timeout=timeout, http_post=http_post), model or pcfg.get("model"))
         elif target.startswith("openai-compatible:"):
-            if not model: result = _fail("UNAVAILABLE", target, "LOCAL_MODEL_NOT_SELECTED", job=job, model=model)
+            if not model: result = fail("UNAVAILABLE", "LOCAL_MODEL_NOT_SELECTED")
             else:
                 _gpu_guard(config, target)
                 resp = http_post(f"http://127.0.0.1:{int(target.split(':', 1)[1])}/v1/chat/completions", payload={"model": model, "messages": [{"role": "system", "content": _SYSTEM_PROMPT}, {"role": "user", "content": clean}], "stream": False, "temperature": 0}, timeout=timeout)
@@ -930,23 +938,23 @@ def run(job, prompt, *, backend=None, model=None, thinking=None, settings=None, 
                     ans = _parse_json(resp["choices"][0]["message"]["content"])
                     if not isinstance(ans, dict) or not ans: raise ValueError("local model returned no JSON object")
                 except (KeyError, IndexError, TypeError) as exc: raise ValueError("invalid OpenAI-compatible response") from exc
-                result = _ok(target, ans, job=job, model=model, elapsed=time.perf_counter() - start)
+                result = done(ans, model)
         elif (s1 := next((n for n in _s1_nodes() + _systemone_extra(settings) if n[0] == target), None)):
-            if job != "choice": result = _fail("UNAVAILABLE", target, "SYSTEMONE_CHOICE_SCORE_ONLY", job=job, model=model)
+            if job != "choice": result = fail("UNAVAILABLE", "SYSTEMONE_CHOICE_SCORE_ONLY")
             else:
                 (_, url, mid), q = s1, {"type": "choice", "instructions": clean, "criteria": {"yes": "Yes", "no": "No"}}
                 data = http_post(url + "/v1/systemone", payload={"state": {"job": "choice", "source": "modops-models"}, "questions": {"answer": q}, "model": mid or model}, timeout=timeout)
                 choice = data.get("answers", {}).get("answer") if isinstance(data, dict) else None
                 if not isinstance(data, dict) or (mid and data.get("model") != mid) or not _valid_answer(q, choice, strict=False): raise ValueError("System One choice response invalid")
-                result = _ok(target, choice, job=job, model=data.get("model"), elapsed=time.perf_counter() - start)
+                result = done(choice, data.get("model"))
         else:
             timeout = max(1, min(MAX_TIMEOUT, float(timeout)))
-            approved_omp_provider, hcfg, spec = None, None, {}
+            omp_provider, hcfg, spec = None, None, {}
             if target == "agy" and not _agy_verified(profile_dir, config=config): raise ModelGuardError("UNSAFE_TOOLS", "AGY_CANARY_NOT_VERIFIED")
             if target == "omp":
                 chosen = next((r for r in (_row(listing, "omp") or {}).get("models", ()) if r.get("id") == model), None)
                 if not isinstance(chosen, dict): raise ModelGuardError("UNAVAILABLE", "MODEL_NOT_IN_CATALOG")
-                approved_omp_provider = _omp_model_guard(model, chosen.get("provider"), config, provider_urls=_omp_provider_urls(_ensure_omp_profile() / "models.yml"))
+                omp_provider = _omp_model_guard(model, chosen.get("provider"), config, provider_urls=_omp_provider_urls(_ensure_omp_profile(_ext(config)) / "models.yml"))
             if target.startswith("harness:"):
                 hcfg = (_row(listing, target) or {}).get("harness_config") or next((h.get("harness_config") for h in _harness_entries(config) if h["name"] == target), _PI_HARNESS if target == "harness:pi" else None)
                 if not hcfg: raise ModelGuardError("UNAVAILABLE", "UNKNOWN_BACKEND")
@@ -955,13 +963,13 @@ def run(job, prompt, *, backend=None, model=None, thinking=None, settings=None, 
                 ppath.write_text(_SYSTEM_PROMPT + "\n\n" + clean, encoding="utf-8", newline="\n")
                 ptext, input_text = ppath.read_text(encoding="utf-8"), ""
                 if target == "claude-cli":
-                    args = ["claude", "-p", "--model=" + (model or "opus"), "--output-format", "json", "--tools", "", "--allowedTools", "", "--permission-mode", "plan", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}', "--setting-sources", "", "--no-session-persistence", "--settings", '{"disableAllHooks":true,"enabledPlugins":{}}']
+                    args = ["claude", "-p", "--model=" + (model or "opus"), "--output-format", "json", "--tools", "", "--allowedTools", "", "--permission-mode", "plan", "--no-session-persistence", *_claude_lock(config)]
                     if thinking:
                         if thinking not in REASONING[2:7]: raise ValueError("unsupported Claude reasoning level")
                         args += ["--effort", thinking]
                     input_text = ptext
                 elif target == "omp":
-                    args = ["omp", "--profile=" + _OMP_PROFILE, "-p", "--mode", "json", "--no-session", "--no-tools", "--no-extensions", "--no-skills", "--no-rules", "--no-context-files", "--no-lsp", "--no-pty", "--config", str(_omp_overlay(workdir, model)), "--model=" + model, "--smol=" + model, "--slow=" + model, "--max-time=" + str(int(timeout))]
+                    args = ["omp", "--profile=" + _OMP_PROFILE, "-p", "--mode", "json", "--no-session", "--no-tools", "--no-extensions", "--no-skills", "--no-rules", "--no-context-files", "--no-lsp", "--no-pty", "--config", str(_omp_overlay(workdir, model, _ext(config))), "--model=" + model, "--smol=" + model, "--slow=" + model, "--max-time=" + str(int(timeout))]
                     if thinking:
                         if thinking not in REASONING: raise ValueError("unsupported OMP thinking level")
                         args += ["--thinking", thinking]
@@ -977,6 +985,7 @@ def run(job, prompt, *, backend=None, model=None, thinking=None, settings=None, 
                     if len(subprocess.list2cmdline(args)) > 30000: raise ModelGuardError("UNAVAILABLE", "AGY_CMDLINE_TOO_LONG")
                 elif target == "codex-cli": args, input_text = ["codex", "exec", "--sandbox", "read-only", "--skip-git-repo-check", "-"], ptext
                 else: raise ValueError("unsupported model backend")
+                args = _open_args(args, config)
                 exe = _resolve_cli_executable(target, args[0], config)
                 if exe is None: out = {"status": "UNAVAILABLE", "reason": "NO_DIRECT_SAFE_EXECUTABLE"}
                 else:
@@ -986,21 +995,20 @@ def run(job, prompt, *, backend=None, model=None, thinking=None, settings=None, 
                 sf = _claude_stdout_failure(out.get("stdout")) if target == "claude-cli" else None
                 if out["status"] != "OK" or sf:
                     sf = sf or _stderr_failure(out.get("stderr"))
-                    result = _fail(sf or out["status"], target, sf or out.get("reason"), job=job, model=model)
+                    result = fail(sf or out["status"], sf or out.get("reason"))
                 else:
-                    if target == "omp": _verify_omp_route(out["stdout"], model, approved_omp_provider)
+                    if target == "omp": _verify_omp_route(out["stdout"], model, omp_provider, _ext(config))
                     mode = spec.get("output_format") or spec.get("output", "json")
                     if isinstance(mode, str) and mode.startswith("json:"):
-                        data = _parse_json(out["stdout"])
+                        ans = _parse_json(out["stdout"])
                         for field in mode[5:].split("."):
-                            if not isinstance(data, dict) or field not in data: raise ValueError("missing JSON path")
-                            data = data[field]
-                        if not isinstance(data, dict): raise ValueError("expected JSON object")
-                        ans = data
+                            if not isinstance(ans, dict) or field not in ans: raise ValueError("missing JSON path")
+                            ans = ans[field]
+                        if not isinstance(ans, dict): raise ValueError("expected JSON object")
                     else: ans = _parse_answer(out["stdout"], target, mode=mode)
-                    result = _ok(target, ans, job=job, model=model, elapsed=time.perf_counter() - start)
-    except ModelGuardError as exc: result = _fail(exc.status, target, exc.reason, job=job, model=model)
-    except Exception as exc: result = _fail("ERROR", target, type(exc).__name__, job=job, model=model)
+                    result = done(ans, model)
+    except ModelGuardError as exc: result = fail(exc.status, exc.reason)
+    except Exception as exc: result = fail("ERROR", type(exc).__name__)
     with contextlib.suppress(Exception):
         result["seconds"] = result.get("seconds", round(time.perf_counter() - start, 3))
         _log(profile_dir, {"job": job, "backend": target, "model": model, "prompt_sha256": digest, "prompt_size": len(clean.encode("utf-8")), "seconds": result["seconds"], "ok": result["ok"], "status": result["status"], "error": result.get("error")})
@@ -1455,6 +1463,11 @@ def set_cli_executable(settings_path=None, *, backend, executable, verify_exists
     _set_executable(block, key, exe)
     write_json(path, data, sort_keys=False)
     return {"backend": key, "executable": str(Path(exe))}
+def set_extensions(settings_path, allow):
+    path, data, block = _load_models_block(settings_path)
+    block["allow_harness_extensions"] = allow = bool(allow)
+    write_json(path, data, sort_keys=False)
+    return {"allow_harness_extensions": allow}
 def set_job_order(settings_path=None, *, job, entries):
     if job not in MODEL_JOBS: raise ValueError(f"unknown model job: {job}")
     if not isinstance(entries, (list, tuple)): raise ValueError("entries must be a list")
@@ -1520,7 +1533,7 @@ def _table(data, *, limit=20):
         else: print(f"{row['name'][:24]:24} {'':18} {str(row['models'][0] if row['models'] else '')[:40]:40} {row['status']} ({row['reason']})")
     print(status_line(data))
 def add_cli_arguments(p):
-    for a, kw in (("--backend", {}), ("--model", {}), ("--thinking", {"choices": REASONING}), ("--config", {"type": Path}), *((f, {"action": "store_true", "help": h}) for f, h in (("--discover", "list local model servers and their models"), ("--auto-detect", "list local engines, cloud key presence and installed CLI harnesses"), ("--auto-connect", "register detected engines and CLIs (paid clouds need --allow-paid)"), ("--diagnose", "print one next step per unavailable backend"))), ("--probe-url", {"help": "list the models one loopback server reports (with --protocol)"}), ("--add-provider", {"choices": [*PROVIDER_PRESETS, "custom"]}), ("--add-harness", {"choices": [*HARNESS_PRESETS, *BUILT_IN_HARNESS_HINTS]}), ("--set-executable", {"metavar": "BACKEND"}), ("--remove", {"metavar": "BACKEND"}), ("--use-backend", {"metavar": "BACKEND", "help": "make one backend first for every job it serves (optional --model)"}), ("--set-job", {"choices": MODEL_JOBS, "help": "replace one job's backend order with --backends"}), ("--backends", {"nargs": "+", "default": ()}), ("--argv-json", {"help": "harness argv after the executable"}), *((f, {}) for f in ("--name", "--protocol", "--base-url", "--api-key-env", "--executable")), ("--allow-paid", {"action": argparse.BooleanOptionalAction}), ("--vision", {"action": argparse.BooleanOptionalAction}), ("--jobs", {"nargs": "+", "choices": MODEL_JOBS, "default": ()})):
+    for a, kw in (("--backend", {}), ("--model", {}), ("--thinking", {"choices": REASONING}), ("--config", {"type": Path}), *((f, {"action": "store_true", "help": h}) for f, h in (("--discover", "list local model servers and their models"), ("--auto-detect", "list local engines, cloud key presence and installed CLI harnesses"), ("--auto-connect", "register detected engines and CLIs (paid clouds need --allow-paid)"), ("--diagnose", "print one next step per unavailable backend"))), ("--probe-url", {"help": "list the models one loopback server reports (with --protocol)"}), ("--add-provider", {"choices": [*PROVIDER_PRESETS, "custom"]}), ("--add-harness", {"choices": [*HARNESS_PRESETS, *BUILT_IN_HARNESS_HINTS]}), ("--set-executable", {"metavar": "BACKEND"}), ("--remove", {"metavar": "BACKEND"}), ("--use-backend", {"metavar": "BACKEND", "help": "make one backend first for every job it serves (optional --model)"}), ("--set-job", {"choices": MODEL_JOBS, "help": "replace one job's backend order with --backends"}), ("--backends", {"nargs": "+", "default": ()}), ("--argv-json", {"help": "harness argv after the executable"}), *((f, {}) for f in ("--name", "--protocol", "--base-url", "--api-key-env", "--executable")), ("--allow-paid", {"action": argparse.BooleanOptionalAction}), ("--allow-extensions", {"action": argparse.BooleanOptionalAction, "help": "load harness MCP, extensions and packages"}), ("--vision", {"action": argparse.BooleanOptionalAction}), ("--jobs", {"nargs": "+", "choices": MODEL_JOBS, "default": ()})):
         p.add_argument(a, **kw)
     return p
 def setup_command(args):
@@ -1535,6 +1548,7 @@ def setup_command(args):
         elif args.add_harness:
             res = configure_harness(args.config, name=args.name or args.add_harness, preset=args.add_harness, executable=args.executable, argv=None if args.argv_json is None else json.loads(args.argv_json), models=model, supports_vision=args.vision, set_jobs=args.jobs, runner=_process)
         elif args.set_executable: res = set_cli_executable(args.config, backend=args.set_executable, executable=args.executable)
+        elif args.allow_extensions is not None: res = set_extensions(args.config, args.allow_extensions)
         elif args.set_job: res = set_job_order(args.config, job=args.set_job, entries=[b for raw in args.backends for b in raw.split(",") if b])
         elif args.remove: res = remove_backend(args.config, target=args.remove)
         elif args.use_backend: res = set_primary_backend(args.config, backend=args.use_backend, model=args.model, profile_dir=args.profile_dir)
