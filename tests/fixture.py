@@ -304,6 +304,8 @@ class FakeRenewal(FakeMO2):
         put(self.mo2 / "mods/OldMod/OldMod.esp", esp)
         self.catalog([self.entry("OldMod", kind="nexus", category="Animation", modid=1111, fileid=2222, plugins=["OldMod.esp"], priority=1)])
         self.sha = modops.sha256(zip_file(self.mo2 / "downloads/NewMod-1.0.zip", {"NewMod.esp": esp}))
+        for name in ("modops_worldqa.mo2_running", "modops.skyrim_running"):
+            self.enterContext(mock.patch(name, return_value=False))
 
     def renew(self, spec, execute=True, **kw):
         import modops_size
