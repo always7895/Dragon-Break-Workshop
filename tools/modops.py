@@ -3896,7 +3896,7 @@ def repair_textures(ctx, rep):
             near = lambda p, need=need: (p.parent.name.casefold() == Path(need).parent.name.casefold()) * 2 + (p.parent.name.casefold() == Path(row["mesh"]).parent.name.casefold())
             found = sorted(known[mod].get(Path(need).name.casefold(), ()), key=near, reverse=True)
             data = found[0].read_bytes() if found and (len(found) == 1 or near(found[0])) else _plain_dds(Path(need).stem.casefold()) if few else None
-            if data and not (target := safe_target(folder, need)).exists():
+            if data and not (target := safe_target(folder, need, source=True)).exists():  # the author's own spelling of the folders
                 atomic_replace_bytes(target, data, make_parents=True)
                 made.add(mod)
                 print(f"[textures] {mod}: {need} " + (f"copied from {found[0].relative_to(folder).as_posix()}" if found else "is in no archive of this mod: plain colour"))

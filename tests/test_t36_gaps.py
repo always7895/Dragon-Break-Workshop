@@ -76,6 +76,30 @@ class LodDetectionAndResourcesTests(FakeLod, unittest.TestCase):
         self.assertIn(f"+{addon.name}", (self.profile / "modlist.txt").read_text(encoding="utf-8"))
 
 class EasyNpcAutomationTests(FakeEasyNpc, unittest.TestCase):
+    def test_a_face_mod_installed_later_counts_and_a_persons_pick_stays(self):
+        """2026-12-24: EasyNPC kept its first guesses of August, so "Children of the Ash" never got a face and the whole output was refused."""
+        line = lambda npc, old, new: f'{{"master":"Skyrim.esm","id":"{npc}","time":"t","field":"FacePlugin","oldValue":"{old}","newValue":"{new}"}}\n'
+        guesses, pick, history, at_start = line("01", "Skyrim.esm", "Skyrim.esm") + line("02", "Skyrim.esm", "Old.esp"), line("01", "Skyrim.esm", "Mine.esp"), self.appdata / "Profile.log", []
+        def run(fail=False):
+            hooks = make_hooks(self.clock)
+            launch = easynpc_launch(self.mo2 / "mods", self.appdata, hooks, self.clock, "2026-11-24 [INF] All tasks completed\n")
+            def started(exe, args):
+                at_start.append(history.read_text(encoding="utf-8") if history.is_file() else "")
+                with history.open("a", encoding="utf-8") as f: f.write(guesses)
+                if fail: raise KeyboardInterrupt
+                return launch(exe, args)
+            hooks.launch = started
+            return self.autogen(hooks)["status"]
+        put(self.profile / "modops-easynpc-auto.json", '{"status": "CURRENT"}')  # written by an older version: its history holds guesses only
+        put(history, guesses)
+        self.assertEqual(("CURRENT", "CURRENT", [""], guesses), (run(), run(), at_start, (self.appdata / "Profile.before-dragonbreak.log").read_text(encoding="utf-8")))
+        with history.open("a", encoding="utf-8") as f: f.write(guesses[:guesses.index("\n") + 1] + pick)
+        with self.assertRaises(KeyboardInterrupt): run(fail=True)  # the power goes while EasyNPC works
+        self.assertEqual((["", pick, pick], "CURRENT"), ((run(), at_start)[1], run()))
+        self.setUp()
+        put(self.appdata / "Profile.log", guesses + pick)  # somebody used EasyNPC before this program came: what was changed stays
+        history, at_start = self.appdata / "Profile.log", []
+        self.assertEqual(("CURRENT", [line("02", "Skyrim.esm", "Old.esp") + pick]), (run(), at_start))
     def test_uia_script_baml_ids_and_fail_closed_logs(self):
         text = uia.SCRIPT.read_text(encoding="utf-8-sig")
         self.assertTrue(all(n in text for n in ("AutomationIdProperty", "NameProperty", "fallbacks", "IsEnabled", "SelectionItemPattern", "Step-TimeoutSeconds", "Find-Windows", "Test-WindowAlive")))

@@ -559,13 +559,20 @@ def _collect_easynpc_output(roots, out_dir: Path, output_mod: str, started_wall:
     shutil.rmtree(out_dir, ignore_errors=True)
     shutil.copytree(src, out_dir)
     return out_dir, src
+def _face_history(app_dir): return _os_or(lambda: (app_dir / "Profile.log").read_text(encoding="utf-8-sig").splitlines(), []) if app_dir else []
+def own_faces(app_dir, state):
+    """The faces a person picked in EasyNPC. The rest of its history are its own guesses from the day it first saw an NPC; kept, they shut out every face mod installed later."""
+    kept = state.get("choices") or {"own": [], "lines": None if state else 0}
+    picked = [] if kept["lines"] is None else [l for l in _face_history(app_dir)[kept["lines"]:] if re.search(r'"oldValue":"([^"]*)","newValue":"(?!\1")', l)]
+    return [*kept["own"], *picked]
 def autogen_easynpc(ctx, spec, hooks: Hooks, *, snapshot, restore, execute=True):
     if not (spec := spec or {}).get("enabled"): return {"status": "DISABLED"}
     mods, state = ctx.mo2 / "mods", read_state(state_path := ctx.profile_dir / "modops-easynpc-auto.json")
     status, output_mod = state.get("status"), resolve_output_mod(mods, spec.get("output_mod", EASYNPC_DEFAULTS["output_mod"]))
     receipt = read_state(mods / output_mod / ".modops-autogen.json")
     good = status == "CURRENT" and (state.get("assessment") or {}).get("complete") is True and state.get("input_fingerprint") == receipt.get("input_fingerprint")
-    fingerprint, why = modops_rules.decide(ctx, "easynpc", receipt.get("input_fingerprint") if good else None, modops_rules.damaged(mods / output_mod, receipt.get("files")), start="RAN" if execute else "DUE")
+    own = own_faces(app_dir := _easynpc_app_dir(spec.get("local_appdata")), state)
+    fingerprint, why = modops_rules.decide(ctx, "easynpc", receipt.get("input_fingerprint") if good else None, modops_rules.damaged(mods / output_mod, receipt.get("files")), start="RAN" if execute else "DUE", choices=own)
     if not why: return {"status": "CURRENT", "fingerprint": fingerprint}
     if fingerprint and state.get("input_fingerprint") == fingerprint and (status in REJECTED_STATES or (status == "FAILED" and modops_rules.BLAMES_INPUTS.search(str(state.get("error"))))):
         return {"status": "REJECTED", "fingerprint": fingerprint, "reason": state.get("reason") or state.get("error"), "disabled": _disable_installed_output(ctx, mods, output_mod)}
@@ -581,7 +588,11 @@ def autogen_easynpc(ctx, spec, hooks: Hooks, *, snapshot, restore, execute=True)
     work, cfg = ctx.mo2 / "modops" / "autogen" / "easynpc", {**EASYNPC_DEFAULTS, **{k: v for k, v in spec.items() if k in EASYNPC_DEFAULTS}}
     shutil.rmtree(work, ignore_errors=True)
     (out := work / "output").mkdir(parents=True, exist_ok=True)
-    started_wall, app_dir = time.time(), _easynpc_app_dir(spec.get("local_appdata"))
+    write_state(state_path, {**state, "choices": {"own": own, "lines": None}})  # None: a run that never ended leaves no choices of a person behind
+    if _face_history(app_dir):
+        if not state.get("choices"): shutil.copy2(app_dir / "Profile.log", app_dir / "Profile.before-dragonbreak.log")
+        atomic_replace_bytes(app_dir / "Profile.log", "".join(l + "\n" for l in own).encode("utf-8"))
+    started_wall = time.time()
     log_resolver = _easynpc_log_resolver(exe.parent, cfg["log"], started_wall, app_dir=app_dir)
     tool = {"label": "easynpc", "exe": str(exe), "args": list(cfg["args"]), "log_path": log_resolver, "idle_wait_seconds": int(spec.get("idle_wait_seconds", 1800)),
             **{k: cfg[k] for k in ("process", "title_regex", "setup_steps", "start_steps", "finish_steps", "success_regex", "failure_regex")},
@@ -614,7 +625,7 @@ def autogen_easynpc(ctx, spec, hooks: Hooks, *, snapshot, restore, execute=True)
         result.update(status="CURRENT", evidence=ev["status"], **inst)
     except AutogenError as exc:
         result.update(_failure(exc), disabled=_disable_installed_output(ctx, mods, output_mod))
-    write_state(state_path, {**result, "input_fingerprint": fingerprint})
+    write_state(state_path, {**result, "input_fingerprint": fingerprint, "choices": {"own": own, "lines": len(_face_history(app_dir))}})
     return result
 def _face_context(ctx, output_mod):
     if not (Path(ctx.profile_dir) / "modlist.txt").is_file(): return None

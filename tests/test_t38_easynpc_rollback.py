@@ -76,7 +76,7 @@ class RollbackTests(FakeMO2, unittest.TestCase):
         es, q = json.loads(self.easy_state.read_text(encoding="utf-8")), json.loads((self.profile / "modops-quarantine.json").read_text(encoding="utf-8"))
         self.assertTrue(({r["mod"] for r in rows}, (self.profile / "modlist.txt").read_text(encoding="utf-8"), es["status"], q["EasyNPC Output"], report["autogen_rollback"], self.ctx._autogen_fresh, modops.rollback_fresh_autogen(self.ctx, report, world)) == ({"EasyNPC Output", "DynDOLOD Output - E115"}, "-EasyNPC Output\n-DynDOLOD Output - E115\n+Lux\n", "ROLLED_BACK", ag.quarantine_digest(self.mo2 / "mods" / "EasyNPC Output"), rows, [], []) and "GAME_HEALTH_FAILED_DURING_LOAD" in es["reason"])
         put(self.mo2 / "tools" / "EasyNPC" / "EasyNPC.exe", b"x")
-        es["input_fingerprint"] = ag.modops_rules.decide(self.ctx, "easynpc", None)[0]
+        es["input_fingerprint"] = ag.modops_rules.decide(self.ctx, "easynpc", None, choices=[])[0]
         self.easy_state.write_text(json.dumps(es), encoding="utf-8")
         hooks = make_hooks(FakeClock())
         hooks.launch = None

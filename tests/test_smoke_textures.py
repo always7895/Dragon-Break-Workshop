@@ -225,7 +225,7 @@ class TextureSmoke(FakeMO2, unittest.TestCase):
                 self.assertEqual(want, texture_qa(self.ctx, [row])["rows"][0]["severity"])
     def test_a_misplaced_texture_is_copied_and_a_rest_of_two_models_turns_plain(self):
         rows = [self.add("Tiger", mesh=f"meshes/cats/m{n}.nif", raw=b"textures\\cats\\fur.dds" if n > 2 else (b"textures\\actors\\Tiger\\tail.dds", b"textures\\lost\\gem.dds\0textures\\lost\\gem_n.dds", b"textures\\cats\\fur.dds")[n]) for n in range(12)][:1]
-        for rel, data in (("textures/cats/fur.dds", b"fur"), ("textures/Stock/Tiger/Tail.dds", b"tiger"), ("textures/Stock/White/Tail.dds", b"white"), (".modops-install.json", b"{}")): self._put("Tiger", rel, data)
+        for rel, data in (("textures/cats/fur.dds", b"fur"), ("textures/Stock/Tiger/Tail.dds", b"tiger"), ("textures/Stock/White/Tail.dds", b"white"), ("textures/ACTORS/eye.dds", b"eye"), (".modops-install.json", b"{}")): self._put("Tiger", rel, data)
         self.profile_files(modlist="+Tiger\n", plugins="")
         before, at = texture_qa(self.ctx, rows), self.mo2 / "mods/Tiger/textures"
         with mock.patch("builtins.print"): self.assertEqual(["Tiger"], modops.repair_textures(self.ctx, before))
