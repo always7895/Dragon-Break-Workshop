@@ -197,7 +197,11 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
         (shot_angle('shout', extra=True), out := verdict(evidence, 'SHOUT_CAST_EVIDENCE_COOLDOWN_OR_STAGGER', 'SHOUT_NOT_CAST_NO_EVIDENCE', cooldown_before=cooldown0, cooldown_after=reply.get('shout_recovery'), cooldown_set=bool(cast_of(reply)), target_staggered=bool(stagger_of(reply)), report_only=True))
         return out if evidence else dict(out, status="UNVERIFIED")
     def weapon_row(command, predicate, reason_ok, reason_bad):
-        (need_dummy(), heal(), reply := equip(command, predicate), ensure_drawn())
+        (need_dummy(), heal(), settle_for_input(), reply := equip(command, predicate))
+        try: ensure_drawn()
+        except RuntimeError as exc:
+            if command != "combat_weapon_unarmed" or str(exc) != "WEAPON_NOT_DRAWN": raise
+            (equip("combat_weapon_1h", flag("right_is_sword")), ensure_drawn(), reply := equip(command, predicate), ensure_drawn())
         samples, after, events0, event, swung = [], reply, 0, False, False
         for attempt in range(3):
             if attempt: (sleep(0.35), ensure_drawn())

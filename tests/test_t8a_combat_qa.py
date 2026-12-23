@@ -663,6 +663,27 @@ class C16DrawRetryAndDwmThrottleTests(unittest.TestCase):
         self.assertEqual([(900, 0), (900, 0)], w.mouses)
         res, w, _ = run(slow_dismount=True)  # late dismount must not re-tap E and re-mount
         self.assertEqual(("PASS", [("E", 120)]), (rows(res)["mount_dismount"]["status"], [k for k in w.keys[w.keys.index(("E", 120)):] if k[0] in "EWS"]))
+    def test_unarmed_wedged_draw_recovers_via_1h_cycle_and_fails_closed(self):
+        for permanent in (False, True):
+            clock = Clock()
+            world = World(clock)
+            orig_req, orig_key, wedged = world.request, world.key, [False]
+            def req(cmd, **kw):
+                if cmd == "combat_weapon_unarmed":
+                    wedged[0] = permanent or (world.calls.count("combat_weapon_unarmed") == 0)
+                    world.s["weapon_drawn"] = False if wedged[0] else True
+                elif cmd == "combat_weapon_1h": wedged[0] = False
+                out = orig_req(cmd, **kw)
+                if wedged[0]: out["weapon_drawn"] = world.s["weapon_drawn"] = False
+                return out
+            def key(*a, **kw):
+                orig_key(*a, **kw)
+                if wedged[0]: world.s["weapon_drawn"] = False
+            world.request, world.key = req, key
+            res = cq.run_combat(world, world, lambda name: {"path": f"{name}.png"}, health_check=lambda: None, window_state=lambda: {"hung": False}, clock=clock.monotonic, sleep=clock.sleep)
+            u = rows(res)["unarmed"]
+            if not permanent: self.assertEqual(("PASS", "PASS", True, True, 2), (res["status"], u["status"], u["right_empty"], u["weapon_drawn"], world.calls.count("combat_weapon_unarmed")))
+            else: self.assertEqual(("UNVERIFIED", "UNVERIFIED", "RuntimeError:WEAPON_NOT_DRAWN"), (res["status"], u["status"], u["reason"]))
         res, w, _ = run(roadside=True, dismount=True)
         self.assertEqual(("FAIL", "DISMOUNT_NOT_OBSERVED"), (rows(res)["mount_dismount"]["status"], rows(res)["mount_dismount"]["reason"]))
         self.assertEqual([("E", 120), ("W", 750), ("E", 360), ("S", 750), ("E", 360), ("W", 850), ("E", 360), ("Space", 150), ("W", 750), ("E", 360), ("E", 360)], [k for k in w.keys if k[0] in ("E", "W", "S", "Space")][-11:])
