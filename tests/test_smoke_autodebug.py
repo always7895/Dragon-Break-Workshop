@@ -5,7 +5,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from fixture import FakeMO2, modops
-import modops_autodebug as ad, modops_compat, modops_plugincheck as pc, modops_stability as st, modops_worldqa as world
+import modops_autodebug as ad, modops_autogen as ag, modops_compat, modops_shared, modops_plugincheck as pc, modops_stability as st, modops_worldqa as world
 
 def sub(tag, data):
     return tag + struct.pack("<H", len(data)) + data
@@ -274,3 +274,43 @@ class DialogDllAttributionSmoke(FakeMO2, unittest.TestCase):
         self.assertEqual(("SCAR AE Support", one), (col["probable_mod"], col["probable_reasons"]))
         for dlls in (["SCAR", "Other.dll"], ["ucrtbase.dll"], ["Ghost"], ["", " "]):
             self.assertEqual("unknown", ad.select_evidence_culprit(self.ctx, {"stack_hits": []}, dialog_dlls=dlls), dlls)
+
+class QuarantineAndBsodSmoke(FakeMO2, unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        self.ctx.profile_dir.mkdir(parents=True, exist_ok=True)
+        self.q = self.ctx.profile_dir / "modops-quarantine.json"
+    def test_quarantine_updates_are_strict_and_durable(self):
+        for bad in (b"{broken", b"[]"):
+            self.q.write_bytes(bad)
+            for call in (lambda: ag.quarantine_outputs(self.ctx, ["A"]), lambda: ag.unquarantine_outputs(self.ctx, ["A"]), lambda: st._quarantine(self.ctx, ["A"])):
+                with self.assertRaises(ValueError): call()
+            self.assertEqual((bad, []), (self.q.read_bytes(), list(self.q.parent.glob("*.corrupt*"))))
+        with mock.patch.object(ag, "read_json", side_effect=PermissionError("locked")), self.assertRaises(PermissionError): ag.update_quarantine_file(self.q, dict.clear)
+        self.q.unlink()
+        with mock.patch.object(modops_shared.os, "fsync", wraps=modops_shared.os.fsync) as sync:
+            self.assertEqual({"A": 1}, ag.update_quarantine_file(self.q, lambda d: d.update(A=1)))
+            self.assertEqual(1, sync.call_count)
+            modops_shared.write_json(self.q.with_name("plain.json"), {})
+            self.assertEqual(1, sync.call_count)
+        ag.unquarantine_outputs(self.ctx, ["a"])
+        self.assertEqual({}, modops.load_json(self.q))
+    def test_rollback_disables_every_output_before_a_failing_quarantine(self):
+        (ml := self.ctx.profile_dir / "modlist.txt").write_text("+Out A\n+Out B\n+Keep\n", encoding="utf-8")
+        self.q.write_text("{broken", encoding="utf-8")
+        self.ctx._autogen_fresh = [{"mod": m, "kind": "lod", "state_path": str(self.base / "s.json"), "fingerprint": "f"} for m in ("Out A", "Out B")]
+        with self.assertRaises(ValueError): ag.rollback_fresh_outputs(self.ctx, "x")
+        self.assertEqual("-Out A\n-Out B\n+Keep\n", ml.read_text(encoding="utf-8"))
+    def test_bsod_preflight_states(self):
+        def check(*outs):
+            left = [SimpleNamespace(returncode=o[0], stdout=o[1], stderr="denied") for o in outs]
+            r = ag.bsod_preflight_warning(runner=lambda *_a, **_k: left.pop(0))
+            self.assertEqual([], left)
+            return r
+        self.assertEqual(("OK", 0), (lambda r: (r["status"], r["count"]))(check((0, "[]"))))
+        self.assertEqual(("OK", 1), (lambda r: (r["status"], r["count"]))(check((0, '["", "X", "", "Y"]'))))
+        for bad in ((1, ""), (0, ""), (0, "null")): self.assertEqual("UNVERIFIED", check(bad)["status"])
+        warn = check((0, '["X", "", "Y", "X", ""]'), (0, '["adgnetworkwfpdrv"]'))
+        self.assertEqual(("WARN", "X", 2, ["adgnetworkwfpdrv"]), tuple(warn[k] for k in ("status", "bucket", "count", "wfp_drivers")))
+        self.assertIn("correlation only", warn["message"])
+        self.assertIn("driver scan UNVERIFIED", check((0, '["X", "X"]'), (1, ""))["message"])

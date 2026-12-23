@@ -12,6 +12,9 @@ KILL_SWINGS, KILL_DAMAGE_SWINGS, DUMMY_ONE_HEALTH_MAX, FACE_SHOTS, KILLMOVE_CAPT
 REPORT_ONLY_ROWS = frozenset(("kill", "mount_dismount", "tdm_lock_on", "face_dummy", "face_alvor", "face_sigrid"))
 FACE_QUESTION = "This is a close-up of a character's face in Skyrim. Does the face skin tone match the neck, with no black or dark face?"
 FACE_CHOICES = {"match": "The face skin tone matches the neck; no black or dark face", "dark": "The face is black, dark, or clearly a different colour from the neck", "unclear": "No face is visible or the image is unreadable"}
+FACE_DETAIL_QUESTION = "Close-up of a character's face in Skyrim. Ignoring skin colour, are the hair, the eyes and the mouth all rendered correctly?"
+FACE_DETAIL_CHOICES = {"ok": "Hair sits on the scalp, both eyes show an iris, and the mouth is intact", "hair": "Hair is missing, floating or spiked outward", "eyes": "An eye is missing, blank, black or out of its socket",
+    "mouth": "The mouth is torn, or teeth poke through the lips", "unclear": "No face is visible or the image is unreadable"}
 TPOSE_QUESTION = "Is the character (rider or fighter) in a natural animation pose, not frozen in a T-pose with both arms straight out to the sides?"
 TPOSE_CHOICES = {"normal": "A natural pose (swinging, shouting, riding or standing)", "t_pose": "A T-pose or A-pose: arms stretched out stiffly, no animation", "unclear": "No character visible or the image is unreadable"}
 PERF_SECONDS_TARGET, PERF_MIN_SECONDS = 45, 35.0
@@ -31,6 +34,7 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
     (started := clock(), result := _unverified('NOT_STARTED', groups=[], budget_s=budget_s, keys=COMBAT_KEYS, frames=[], faces=[]), checked := lambda: _qa_step_guard(sender, started, budget_s, FOCUS_WAIT_S, health_check, window_state, clock, sleep, lambda: CombatBudgetError('COMBAT_ACTION_BUDGET')), verdict := lambda passed, ok, bad, **detail: dict(detail, status='PASS' if passed else 'FAIL', reason=ok if passed else bad))
     def ask(command, *, must_ok=True):
         (checked(), reply := native.request(command, guard=sender.guard), _must_rt(isinstance(reply, dict) and reply.get('ready') is True, 'NATIVE_STATE_UNVERIFIED'), _must_rt(reply.get('protected') is True, 'QA_PROTECTION_LOST'), _must_rt(not must_ok or reply.get('ok') is True, f'NATIVE_{command.upper()}_REFUSED'))
+        if calmed := reply.get("ambient_aggressors"): result["ambient_aggressors"] = calmed
         return reply
     state, quiet = lambda: ask("state"), lambda: r if (r := state()).get("in_combat") is not True else ask("combat_quiet", must_ok=False)
     def until(predicate, timeout, *, command="state", interval=0.15, must_ok=True):
@@ -103,7 +107,7 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
         with pause():
             reply, ok = until(spawn_ready, FACE_LOADED_WAIT_S, command="combat_spawn", interval=0.3, must_ok=False)
             ctx["dummy"] = ok
-            return verdict(ok, "DUMMY_SPAWNED_AI_HELD", "DUMMY_NOT_READY", dummy_distance=reply.get("dummy_distance"), dummy_health=reply.get("dummy_health"))
+            return verdict(ok, "DUMMY_SPAWNED_AI_HELD", "DUMMY_NOT_READY", dummy_distance=reply.get("dummy_distance"), dummy_health=reply.get("dummy_health"), factions_isolated=reply.get("dummy_factions_ok"))
     def shout_arm():
         with pause():  # TeachWord/UnlockWord/EquipShout setup
             for _ in range(3):
@@ -113,6 +117,7 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
         return verdict(ok, "SHOUT_UNLOCKED_AND_EQUIPPED", "SHOUT_NOT_EQUIPPED")
     face_framed = lambda s: (s.get("ok") is True and s.get("face_loaded") is True and s.get("face_camera") is True and s.get("first_person") is True and _num(s.get("face_distance")) and s["face_distance"] <= 160.0)
     def face(name, command):
+        if state().get("mounted") is True: return _unverified("FACE_SKIPPED_MOUNTED", subject=name)  # a mounted teleport freezes the game
         with pause():
             for _ in range(2):
                 reply, ok = until(face_framed, FACE_LOADED_WAIT_S, command=command, interval=0.4, must_ok=False)
@@ -295,8 +300,8 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
         return verdict(bool(mounted and dismounted and gone), "MOUNTED_TRUE_THEN_FALSE_HORSE_REMOVED", "MOUNT_NOT_OBSERVED" if not mounted else ("DISMOUNT_NOT_OBSERVED" if not dismounted else "HORSE_STILL_PRESENT"), mounted=mounted, dismounted=dismounted, horse_removed=gone, screenshot=tpose_path)
     rows = (("spot", at_spot), ("dummy_spawn", dummy_spawn), ("face_dummy", lambda: face("dummy", "face_dummy") if ctx["dummy"] else _unverified("SKIPPED_NO_DUMMY")), ("shout_arm", shout_arm), ("light_attack", light_attack), ("power_attack", power_attack),
         ("tdm_lock_on", tdm_lock_on), ("tk_dodge", tk_dodge), ("shout_cast", shout_cast), ("two_handed", lambda: weapon_row("combat_weapon_2h", lambda s: s.get("right_weapon_type") in WEAPON_TWO_HANDED, "TWO_HANDED_TYPE_AND_ATTACK_STATE", "TWO_HANDED_NO_ATTACK_STATE")),
-        ("unarmed", lambda: weapon_row("combat_weapon_unarmed", flag("right_empty"), "UNARMED_EMPTY_HAND_AND_ATTACK_STATE", "UNARMED_NO_ATTACK_STATE")), ("kill", kill), ("dummy_removed", remove_dummy), ("mount_dismount", mount_dismount),
-        ("face_alvor", lambda: face("alvor", "face_alvor")), ("face_sigrid", lambda: face("sigrid", "face_sigrid")),)
+        ("unarmed", lambda: weapon_row("combat_weapon_unarmed", flag("right_empty"), "UNARMED_EMPTY_HAND_AND_ATTACK_STATE", "UNARMED_NO_ATTACK_STATE")), ("kill", kill), ("dummy_removed", remove_dummy),
+        ("face_alvor", lambda: face("alvor", "face_alvor")), ("face_sigrid", lambda: face("sigrid", "face_sigrid")), ("mount_dismount", mount_dismount),)  # last: only the cleanup follows a failed dismount
     try:
         for name, fn in rows:
             row = {"name": name, "status": "UNVERIFIED", "reason": "NOT_RUN"}
@@ -352,6 +357,7 @@ def judge_face(path, judge, profile_dir=None):
         if (out := _frame_verdict(one, FACE_QUESTION, FACE_CHOICES, "match", judge, profile_dir)).get("status") == "PASS": return out
         first = first or out
     return first or _frame_verdict(None, FACE_QUESTION, FACE_CHOICES, "match", judge, profile_dir)
+def judge_face_detail(path, judge, profile_dir=None): return dict(_frame_verdict(_shots(path)[0], FACE_DETAIL_QUESTION, FACE_DETAIL_CHOICES, "ok", judge, profile_dir), report_only=True)
 def judge_tpose(path, judge, profile_dir=None):
     first = None
     for one in _shots(path):

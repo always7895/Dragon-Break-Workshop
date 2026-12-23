@@ -88,8 +88,9 @@ def atomic_replace_bytes(path: Path, data: bytes, *, make_parents=False, durable
     try:
         (temp.write_bytes(data), os.replace(temp, path))
     finally: temp.unlink(missing_ok=True)
-def write_json(path: Path, obj, *, indent=2, sort_keys=True) -> None:
-    (text := json.dumps(obj, ensure_ascii=False, indent=indent, sort_keys=sort_keys) + '\n', atomic_replace_bytes(path, text.encode('utf-8'), make_parents=True))
+def write_json(path: Path, obj, *, indent=2, sort_keys=True, durable=False) -> None:
+    text = json.dumps(obj, ensure_ascii=False, indent=indent, sort_keys=sort_keys) + "\n"
+    atomic_replace_bytes(path, text.encode("utf-8"), make_parents=True, durable=durable)
 def run_hidden(argv, *, cwd=None, env=None, timeout=None, check=False, text=True, input=None, capture_output=True, stdin=None):
     return subprocess.run(argv, cwd=cwd, env=env, timeout=timeout, check=check, text=text, input=input, capture_output=capture_output, stdin=stdin, creationflags=_NO_WINDOW)
 def terminate_tree(pid: int, *, runner=None, text=False, timeout=None):

@@ -2,6 +2,7 @@
 from __future__ import annotations
 import contextlib, io, json, os, pathlib, re, shutil, sqlite3, subprocess, sys, tempfile, unittest
 from unittest import mock
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import fixture
 import modops_models as models
 FAKE = pathlib.Path(__file__).with_name("fixture_models.py")
@@ -193,6 +194,21 @@ class ModelsSmoke(unittest.TestCase):
             o2 = models._process([sys.executable, "-B", str(FAKE), "--fixture-mode=tree_orphan", "--fixture-child-pid-file=" + str(pf2)], timeout=8, prompt="bounded")
             self.assertEqual("OK", o2["status"])
             self._assert_pid_gone(pf2, "the Job Object leaked a detached owned child")
+    def test_process_removes_its_folder_while_a_grandchild_holds_the_cwd(self):
+        held, pids = self.root / "held", self.root / "pids"
+        held.mkdir(), pids.mkdir()
+        code = ("import subprocess, sys, pathlib; p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], stdin=-3, stdout=-3, stderr=-3); "
+                "pathlib.Path(sys.argv[1]).write_text(str(p.pid))")
+        for i in range(3):
+            out = models._process([sys.executable, "-B", "-c", code, str(pids / str(i))], timeout=20, directory=held, extra_files={"frame.png": b"private"})
+            self.assertEqual(("OK", []), (out["status"], list(held.iterdir())))
+            if os.name == "nt": self._assert_pid_gone(pids / str(i), "grandchild left alive")
+        real, tries = models.shutil.rmtree, []
+        def flaky(path, *a, **kw):
+            tries.append(path)
+            if len(tries) > 2: real(path, *a, **kw)
+        with mock.patch.object(models.shutil, "rmtree", flaky): models._process([sys.executable, "-c", ""], timeout=20, directory=held)
+        self.assertEqual((4, []), (len(tries), list(held.iterdir())))  # three here, then the no-op of TemporaryDirectory
     def test_launcher_unsafe_selectors_env_sanitization_and_bad_settings(self):
         if os.name == "nt" and models._find("claude"):
             binary = models._direct_executable("claude")

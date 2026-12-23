@@ -1,6 +1,7 @@
 """Offline tests for the Whiterun and dungeon in-world visits (modops_visits and the guarded console send)."""
 import json, unittest
 from pathlib import Path
+from unittest import mock
 import fixture  # noqa: F401
 import modops_visits as mv, modops_worldqa as wq, test_save_load_check as _slc
 
@@ -161,7 +162,7 @@ class Stage(unittest.TestCase):
         self.assertFalse(self.run_stage(lambda: self.fail("SkyLink"), sky_ok=False, native_sample=self.sample_fn(self.PASSING)))
         self.assertEqual((["PASS", "PASS"], "native_loaded_world", "native_loaded_world"), ([self.res["visits"][k]["status"] for k in ("whiterun", "dungeon")], self.sent_proof["source"], self.evidence["visits_world_source"]))
         self.assertFalse(self.run_stage(self.sample_fn(self.PASSING)))
-        self.assertEqual((["PASS", "PASS"], "PASS", ["visit-whiterun-before", "visit-dungeon-before"], True), ([self.res["visits"][k]["status"] for k in ("whiterun", "dungeon")], self.res["status"], self.labels, self.sent_proof["verified"]))
+        self.assertEqual((["PASS", "PASS"], "PASS", ["visit-whiterun-before", "visit-dungeon-before", "visit-dungeon-arrival", "visit-dungeon-arrival-2"], True), ([self.res["visits"][k]["status"] for k in ("whiterun", "dungeon")], self.res["status"], self.labels, self.sent_proof["verified"]))
         b1 = wq.NativeSessionBudget(wq.native_step_cost_s("visit") + wq.NATIVE_TAIL_S - 1, clock=lambda: self.t["now"])
         self.assertTrue(self.run_stage(self.sample_fn(self.PASSING), visit_fits=lambda s: b1.fits("visit")))
         self.assertEqual(("UNVERIFIED", "NATIVE_SESSION_BUDGET", [], ["NOT_RUN", "NOT_RUN"]), (self.res["status"], self.res["reason"], self.labels, [self.res["visits"][k]["status"] for k in ("whiterun", "dungeon")]))
@@ -190,7 +191,7 @@ class Stage(unittest.TestCase):
         self.assertEqual(("VISIT_WHITERUN_PRE_STATE_UNVERIFIED", []), (self.res["reason"], self.labels))
         recovered = []
         self.assertFalse(self.run_stage(self.sample_fn(["riverwood"] + self.PASSING), recover=lambda: recovered.append(1) or True, sender_status=["REFUSED_FOREGROUND", "SENT", "SENT"]))
-        self.assertEqual((1, True, 3), (len(recovered), self.res["visits"]["whiterun"]["console"] is not None, len(self.labels)))
+        self.assertEqual((1, True, 5), (len(recovered), self.res["visits"]["whiterun"]["console"] is not None, len(self.labels)))
         self.assertTrue(self.run_stage(self.sample_fn(["riverwood", "loading"]), recover=lambda: True, sender_status="REFUSED_FOREGROUND"))
         self.assertEqual((1, False), (len(self.labels), self.sent_proof["verified"]))
         self.assertTrue(self.run_stage(self.sample_fn(["riverwood"]), recover=lambda: False, sender_status="REFUSED_FOREGROUND"))
@@ -199,13 +200,37 @@ class Stage(unittest.TestCase):
     def test_stuck_coc_resends_once_then_arrives(self):  # Run 1c: coc bleakfallsbarrow01 sat in Whiterun for 115 s
         self.assertFalse(self.run_stage(self.sample_fn(["riverwood", "loading"] + ["whiterun"] * 30 + ["loading"] + ["dungeon"] * 12)))
         dungeon = self.res["visits"]["dungeon"]
-        self.assertEqual(("PASS", "PASS", ["visit-whiterun-before", "visit-dungeon-before", "visit-dungeon-retry-probe", "visit-dungeon-retry-before"], "SENT", False, False),  # the retry keeps the first try's evidence
+        self.assertEqual(("PASS", "PASS", ["visit-whiterun-before", "visit-dungeon-before", "visit-dungeon-retry-probe", "visit-dungeon-retry-before", "visit-dungeon-arrival", "visit-dungeon-arrival-2"], "SENT", False, False),  # the retry keeps the first try's evidence
                          (self.res["visits"]["whiterun"]["status"], dungeon["status"], self.labels, dungeon["coc_retry"]["status"], not dungeon["coc_retry"]["console_probe"]["closed"], "coc_retry" in self.res["visits"]["whiterun"]))
         self.assertGreater(dungeon["arrival_s"], 13.0)
         self.assertTrue(self.run_stage(self.sample_fn(["riverwood", "loading"] + ["whiterun"] * 200)))
         self.assertEqual(("VISIT_DUNGEON_WRONG_CELL", 1, 1, "SENT"), (self.res["reason"], self.labels.count("visit-dungeon-before"), self.labels.count("visit-dungeon-retry-before"), self.res["visits"]["dungeon"]["coc_retry"]["status"]))
         self.assertFalse(self.run_stage(self.sample_fn(self.PASSING)))
-        self.assertEqual((2, False), (len(self.labels), any("coc_retry" in v for v in self.res["visits"].values())))
+        self.assertEqual((4, False), (len(self.labels), any("coc_retry" in v for v in self.res["visits"].values())))
+
+    def test_arrival_lighting_gates_only_pitch_black(self):
+        shot = lambda luma, *warn: {"path": f"{luma}.png", "image": {"mean_luma": luma, "visual_fidelity": {"warnings": list(warn)}}}
+        blank = {"error": "SCREENSHOT_BLANK"}
+        for frames, want in (([shot(2.9), shot(1.0)], ("FAIL", "PITCH_BLACK")), ([blank, blank], ("FAIL", "PITCH_BLACK")), ([shot(3.0)], ("PASS", "LIGHTING_OK")), ([shot(1.0), shot(9.0)], ("PASS", "LIGHTING_OK")),
+                             ([shot(240.0)], ("UNVERIFIED", "HDR_CAPTURE_UNVERIFIED")), ([shot(120.0, "SKY_WHITE_CLIPPED")], ("UNVERIFIED", "HDR_CAPTURE_UNVERIFIED")), ([None, {"error": "capture timed out"}], ("UNVERIFIED", "ARRIVAL_LUMA_MISSING"))):
+            with self.subTest(want=want, frames=frames): self.assertEqual(want, tuple(mv.lighting_report(frames)[k] for k in ("status", "reason")))
+        real = _slc.sample_frame
+        for luma, want in ((1.0, (True, "VISIT_DUNGEON_PITCH_BLACK", "FAIL")), (250.0, (False, "ALIVE", "PASS"))):
+            with mock.patch.object(_slc, "sample_frame", side_effect=lambda l, **kw: shot(luma) if "arrival" in l else real(l, **kw)): stopped = self.run_stage(self.sample_fn(self.PASSING))
+            self.assertEqual(want, (bool(stopped), self.res["reason"], self.res["visits"]["dungeon"]["status"]))
+            self.assertEqual("LIGHTING_OK", self.res["visits"]["whiterun"]["lighting"]["reason"])
+
+    def test_console_captures_stay_fresh(self):  # the kept Whiterun frame must not replace later console captures
+        got = []
+        def send(sender, command, *, capture, visit_world_closed):
+            got.append([capture(l)["path"] for l in ("before", "open")])
+            return {"status": "SENT", "reason": "X", "keys": 5}
+        with mock.patch.object(wq, "send_guarded_console_command", side_effect=send):
+            self.reset_stage()
+            wq.run_visits_stage(self.res, self.evidence, sky_ok=True, sender=object(), capture=lambda l: {"path": l}, wait=lambda s: self.t.update(now=self.t["now"] + s) or False, sample=self.sample_fn(self.PASSING), alive=lambda: True,
+                                crash_probe=lambda: None, finish=self.finish, mark=lambda e: None, since_launch=lambda: 0.0, latest_crash=lambda: None, clock=lambda: self.t["now"])
+        self.assertEqual([["visit-whiterun-before", "visit-whiterun-open"], ["visit-dungeon-before", "visit-dungeon-open"]], got)
+        self.assertEqual(["visit-dungeon-before"], self.res["visits"]["whiterun"]["lighting"]["screenshots"])
 
     def test_retry_never_toggles_a_console_left_open(self):  # Neon P1-1: the retry's Grave closed the open console and the command went into the live world
         self.assertTrue(self.run_stage(self.sample_fn(["riverwood", "loading"] + ["whiterun"] * 200), probe_open=True))

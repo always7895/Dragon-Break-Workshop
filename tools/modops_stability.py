@@ -1239,7 +1239,15 @@ def _grass_modlist_rows(path: Path):
 def _grass_modlist_diff(before, after):
     old, new = set(before or ()), set(after or ())
     parts = [sign + row.decode("utf-8", "replace") for sign, rows in (("added ", [r for r in (after or ()) if r not in old]), ("removed ", [r for r in (before or ()) if r not in new])) for row in rows[:5]]
-    return "; modlist rows " + ", ".join(f"[{p}]" for p in parts) if parts else ""
+    return "; changed mods, modlist rows " + ", ".join(f"[{p}]" for p in parts) if parts else ""
+_GRASS_MOOT = re.compile(r"meshes/(?:actors|armor|clothes|animobjects|loadscreenart)/")  # worn or UI meshes: no static collision
+def _grass_project(inputs):
+    """Inputs that can move grass; older receipts also stored the mod list and worn meshes."""
+    return {k: {f: r for f, r in v.items() if not _GRASS_MOOT.match(f)} if k == "files" else v for k, v in inputs.items() if k != "mods"}
+def _grass_receipt_current(old, fingerprint):
+    if (stored := old.get("input_fingerprint")) == fingerprint: return True
+    inputs = old.get("inputs")
+    return isinstance(inputs, dict) and isinstance(inputs.get("files"), dict) and sha256_json(inputs) == stored and sha256_json(_grass_project(inputs)) == fingerprint
 def _grass_inputs(ctx, config):
     if ctx.game is None or not (ctx.game / "Data").is_dir(): raise ValueError("grass precache requires game Data")
     if missing := next((n for n in ("modlist.txt", "plugins.txt") if not (ctx.profile_dir / n).is_file()), None): raise ValueError(f"grass precache requires profile {missing}")
@@ -1250,6 +1258,7 @@ def _grass_inputs(ctx, config):
         if not root.is_dir() and not owner.startswith("<"): raise ValueError(f"enabled grass input mod is missing: {owner}")
         if not root.is_dir(): continue
         for rel, path in _grass_walk(root):
+            if _GRASS_MOOT.match(rel): continue
             if path.is_symlink(): raise ValueError(f"linked grass input file is not supported: {path}")
             visible[rel] = (owner, path)
     plugins, files, ckeys = {k.rsplit(".", 1)[0] for k in visible if "/" not in k and k.endswith((".esp", ".esm", ".esl"))}, {}, {(s.casefold(), k.casefold()) for s, k, _ in GRASS_POLICY_KEYS}
@@ -1269,7 +1278,7 @@ def _grass_inputs(ctx, config):
     sp, implicit = ctx.profile_dir / "settings.ini", {n.casefold() for n in _modops().implicit_game_plugins(ctx)}
     ini_dir = ctx.profile_dir if re.search(r"(?im)^\s*LocalSettings\s*=\s*(true|1)\s*$", sp.read_text(encoding="utf-8-sig") if sp.is_file() else "") else ctx.ini
     profiles = {f"{lbl}/{n}": _grass_text_sha256(root / n, strip_comments=sc, ini=n.endswith(".ini"), drop=implicit | skipped if n == "plugins.txt" else ()) for lbl, root, names, sc in (("profile", ctx.profile_dir, ("plugins.txt",), True), ("ini", ini_dir, ("Skyrim.ini", "SkyrimCustom.ini"), False), ("game", ctx.game, ("Skyrim.ccc", "Skyrim.ini"), False)) for n in names}
-    data = {"schema": "modops.grass-inputs.v2", "profile": ctx.profile, "hash_max": GRASS_HASH_MAX, "game": str(ctx.game.resolve()), "ini_dir": str(ini_dir.resolve()), "mods": [m.casefold() for m in ordered_mods(ctx.profile_dir) if m.casefold() != "grass cache" and not _grass_skip(m)], "files": files, "profile_files": profiles, "generator": config}
+    data = {"schema": "modops.grass-inputs.v2", "profile": ctx.profile, "hash_max": GRASS_HASH_MAX, "game": str(ctx.game.resolve()), "ini_dir": str(ini_dir.resolve()), "files": files, "profile_files": profiles, "generator": config}
     return sha256_json(data), data, ini_dir
 def _grass_files(root):
     cands, todo = {}, [root := Path(root)]
@@ -1531,7 +1540,7 @@ def grass_precache(ctx, *, execute=False, timeout_seconds=3600):
         receipt = root / ".modops-grass.json"
         try:
             old = _modops().load_json(receipt)
-            if old.get("schema") != "modops.grass-cache.v1" or old.get("status") != "COMPLETE" or old.get("input_fingerprint") != fingerprint: continue
+            if old.get("schema") != "modops.grass-cache.v1" or old.get("status") != "COMPLETE" or not _grass_receipt_current(old, fingerprint): continue
             actual = _grass_completion(root / "Grass", (root / ".modops-grass.log").read_text(encoding="utf-8"), config)
             if actual != old.get("completeness") or _grass_visible(ctx, known=((root, actual["files"]),)) != actual["files"]: continue
             report = {"status": "ALREADY_DONE" if name.casefold() == "grass cache" else "PREGENERATED", "receipt": str(receipt), "cgid_count": len(actual["files"]), "runtime_evidence": "UNVERIFIED"}
@@ -2335,12 +2344,8 @@ def live_soak_probe(ctx, *, minutes=6, qa_save=None):
             guard.close()
             if START_COMMAND: ini_path.unlink(missing_ok=True) if orig_ini is None else ini_path.write_bytes(orig_ini)
 def _quarantine(ctx, mods):
-    qf = ctx.profile_dir / "modops-quarantine.json"
-    quarantine = _modops().load_json(qf) if qf.is_file() else {}
-    if not isinstance(quarantine, dict): raise ValueError("invalid startup-dialog quarantine")
     import modops_autogen
-    for mod in mods: quarantine[mod] = modops_autogen.quarantine_digest(ctx.mo2 / "mods" / mod)
-    _modops().write_json(qf, quarantine)
+    modops_autogen.quarantine_outputs(ctx, mods)
 def triage_missing_crashlog(ctx, launched_at):
     import modops_autodebug
     gf = ctx.profile_dir / "modops-plugincheck.json"

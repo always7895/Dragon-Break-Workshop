@@ -48,7 +48,24 @@ namespace DragonBreak {
     }
 
     internal sealed partial class LauncherForm {
+        private readonly ToolStripMenuItem requeue = new ToolStripMenuItem();
         private void ConfigureVerificationToggle() {
+            requeue.Click += (sender, e) => {
+                try { service.RequeueInterrupted(); }
+                catch (Exception ex) {
+                    MessageBox.Show(this, ex.Message, "Dragon Break Workshop");
+                }
+            };
+            menu.Opening += (sender, e) => {
+                menu.Items.Remove(requeue); // UpdateLabels rebuilds the menu without it
+                if (previewing || service == null || service.Interrupted == null) return;
+                requeue.Text = settings.Language == "en" ? "Requeue interrupted run (INTERRUPTED)" :
+                    "重新排隊中斷的驗證（INTERRUPTED）";
+                requeue.ToolTipText = service.Interrupted;
+                requeue.ForeColor = serviceToggle.ForeColor; requeue.Padding = serviceToggle.Padding;
+                requeue.Enabled = serviceToggle.Enabled && service.Enabled && !service.Running;
+                menu.Items.Insert(menu.Items.IndexOf(serviceToggle) + 1, requeue);
+            };
             serviceToggle.Click += (sender, e) => {
                 if (service == null || previewing) return;
                 try { if (service.Enabled) service.Disable(); else service.Enable(); }
@@ -81,6 +98,7 @@ namespace DragonBreak {
                 if (searchingPython) return; // the Python bootstrap owns the status line
                 if (sizeStateError != null) SetStatus("INVALID modops-size.json — Start/Add disabled");
                 else if (service.Running) SetStatus(service.Status);
+                else if (service.Interrupted != null) SetStatus(service.Interrupted + " · " + service.Status);
                 else if (outcome != null) SetStatus(outcome); // how the last manual run ended
                 else if (!String.IsNullOrWhiteSpace(StartupTask.LastProblem))
                     SetStatus("自動啟動排程狀態未知: " + StartupTask.LastProblem);

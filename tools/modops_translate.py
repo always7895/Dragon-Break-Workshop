@@ -41,6 +41,8 @@ _CJK_SEQ, _cjk_str = re.compile(_CJK_RE.pattern + "+"), (lambda t: "".join(_CJK_
 JA_PLUGIN_MIN_KANA, JA_PLUGIN_SHARE = 5, 0.2
 _IDENT_CHARS = re.compile(r"[A-Za-z0-9_.:\-]+")
 _CAMEL_OR_DIGIT = re.compile(r"[a-z][A-Z]|[A-Za-z][0-9]|[0-9][A-Za-z]")
+# Player-visible item names an author left as CamelCase; other record types and zz-style prefixes stay internal IDs.
+_CAMEL_NAME, _CAMEL_NAME_RECORDS = re.compile(r"[A-Z][A-Za-z]*[a-z][A-Z][A-Za-z]*"), frozenset(("CONT", "DOOR", "FURN", "MISC", "WEAP"))
 _TRANSLATION_FILE = re.compile(r"^interface/(?:translations/)?([^/]+)_(english|chinese)\.txt$")
 _TRANSLATION_KEY = re.compile(r"^\$[A-Za-z_](?:[\x20-\x7a\x7c\x7e]|\{(?:\$[A-Za-z_][A-Za-z0-9_]*|[0-9]+)?\})*$")
 @lru_cache(maxsize=8192)
@@ -75,8 +77,11 @@ def _unify_rules(d):
     keep = "|".join([_TAG.pattern, r"\[pagebreak\]", *map(re.escape, sorted(protect, key=len, reverse=True))])
     def rx(pairs): return (re.compile(f"(?P<keep>{keep})|" + "|".join(map(re.escape, sorted(pairs, key=len, reverse=True)))) if pairs else None), pairs
     tables, prot_rx = {(u, o): rx({**common, **(owner if o else {}), **(ui if u else {})}) for u in (False, True) for o in (False, True)}, re.compile("|".join(map(re.escape, sorted(protect, key=len, reverse=True)))) if protect else None
-    return str.maketrans({"\ufeff": "", **d.get("glyph_normalize", {})}), tables, prot_rx, {}
+    return str.maketrans({"\ufeff": "", **d.get("glyph_normalize", {})}), tables, prot_rx, {}, d.get("ui_key_overrides", {})
 def _unify(): return _config(TAIWAN_UNIFY_PATH, _unify_rules)
+def _ui_override(rel, key):
+    """Reviewed text of one (file, key) whose English word is ambiguous, or None."""
+    return _unify()[4].get(rel.rsplit("/", 1)[-1].casefold(), {}).get(key)
 def _translate_outside_tags(text, glyph):
     if "<" not in text: return text.translate(glyph)
     out, pos = [], 0
@@ -86,7 +91,7 @@ def _translate_outside_tags(text, glyph):
     return "".join([*out, text[pos:].translate(glyph)])
 def taiwan_unify(text, *, surface="plugin", include_owner=True, cfg=None):  # cfg: a hot loop's one snapshot of the rules (no stat per text)
     if not isinstance(text, str) or not _CJK_RE.search(text): return text
-    glyph, tables, _, memo = cfg or _unify()
+    glyph, tables, _, memo, _ = cfg or _unify()
     if (hit := memo.get(key := (text, surface in _UI_SURFACES, bool(include_owner)))) is not None: return hit  # one result per text and rules version
     (rx, pairs), text = tables[key[1:]], _translate_outside_tags(text, glyph)
     seen = {text}
@@ -115,7 +120,7 @@ def _verified_target_pair(source, target, dictionary, *, japanese=False, surface
     if not (isinstance(source, str) and source != target and _clean_cht(target)): return False
     if japanese: return dictionary.get(source) == target
     if surface == "skse_ui" and _skse_ui()["values"].get(source) == target: return True
-    if surface in ("mcm_config", "skse_ui") and classify_source(source) == "ID" and source in dictionary: return dictionary[source] == target or taiwan_unify(dictionary[source], surface=surface) == target
+    if (surface in ("mcm_config", "skse_ui") or (surface == "plugin_text" and _CAMEL_NAME.fullmatch(source))) and classify_source(source) == "ID" and source in dictionary: return dictionary[source] == target or taiwan_unify(dictionary[source], surface=surface) == target
     src_eff = rep if (rep := repair_mojibake_text(source)) != source and not is_mojibake_text(rep) else source
     if classify_source(src_eff) == "CHT" and not has_kana(src_eff) and not is_mojibake_text(src_eff) and surface is not None: return taiwan_unify(src_eff, surface=surface) == target
     if classify_source(src_eff) not in ("EN", "CHS") and not _is_accented_latin(src_eff): return False
@@ -791,7 +796,9 @@ def _rewrite_translation_txt(data, fn, *, check_delims=False, with_occ=False):
             changed[k_cf] = rep
         offset += len(enc)
     return b"".join(parts), changed
-def fill_translation_txt(data, dictionary, *, allow_empty=False): return _rewrite_translation_txt(data, lambda _k, v: _translation_for(v, dictionary, "translation_txt") if (dictionary or allow_empty) else None, check_delims=True)
+def fill_translation_txt(data, dictionary, *, allow_empty=False, name=""):
+    def text(k, v): return _ui_override(name, k) or _translation_for(v, dictionary, "translation_txt")
+    return _rewrite_translation_txt(data, text if dictionary or allow_empty else lambda _k, _v: None, check_delims=True)
 _MCM_TEXT_KEYS = frozenset({"text", "help", "pagedisplayname", "displayname", "label", "title", "description", "tooltip"})
 def _load_json_dups(raw):
     dups = []
@@ -1254,6 +1261,7 @@ def scan_profile(ctx, extra=(), extra_resources=(), *, validated_targets=None, p
             if srel is not None: pair = validated_targets.get("localized_strings", {}).get((srel, val), pair)
             is_ja = (pname.casefold() in ja_plugins or str(origin).casefold() in ja_plugins) and not is_fill
             cls = scan_class(txt, pair, japanese_plugin=is_ja)
+            if cls == "ID" and sub == "FULL" and rtype in _CAMEL_NAME_RECORDS and _CAMEL_NAME.fullmatch(txt): cls = "EN"
             raw_bad, txt_moj = (not is_fill and not isinstance(val, int) and _decode_utf8(val) is None and _is_corrupted_string(val)), (not is_fill and is_mojibake_text(txt))
             moj, clean, edid = txt_moj or raw_bad, last_clean.get(key), (None if is_fill else plugin["record"]["edids"].get(rkey))
             if moj and clean is None and edid and edid.lower().endswith(b"patched"): clean = clean_by_edid.get((rtype, edid[:-7].lower(), sub, n))
@@ -1485,7 +1493,7 @@ def usable_dictionary(entries):
     usable, rejected, ucfg = {}, [], _unify()
     for en, cht in entries.items():
         rsn = ("kana (Japanese) text is not converted" if _KANA.search(en) or _KANA.search(cht) else
-               "key is not plain English or Simplified Chinese text" if classify_source(en) not in ("EN", "CHS") and not _is_accented_latin(en) else
+               "key is not plain English or Simplified Chinese text" if classify_source(en) not in ("EN", "CHS") and not _is_accented_latin(en) and not _CAMEL_NAME.fullmatch(en) else
                "value is not Traditional Chinese" if classify(cht) != "CHT" else "value contains mojibake or corrupted characters" if is_mojibake_text(cht) else "placeholders differ" if _placeholders(en) != _placeholders(cht) else None)
         if rsn: rejected.append({"en": en, "reason": rsn})
         else: usable[en] = taiwan_unify(cht, cfg=ucfg)
@@ -1923,8 +1931,7 @@ def _resource_fills(sc, dictionary):
         if (m := _TRANSLATION_FILE.match(rel)) and m.group(2) == "english":
             try:
                 raw = add_missing_translation_keys(source.read_bytes(), source.name)
-                if not raw.startswith(b"\xff\xfe") or not any(_translation_for(v, dictionary, "translation_txt") is not None for _, v in _translation_txt_pairs(raw)): continue
-                data, changed = fill_translation_txt(raw, dictionary, allow_empty=True)
+                data, changed = fill_translation_txt(raw, dictionary, allow_empty=True, name=rel)
             except (OSError, ValueError): continue
             relative, surface = "Interface/" + ("Translations/" if rel.startswith("interface/translations/") else "") + source.name, "translation_txt"
         elif m := _STRINGS_REL.fullmatch(rel):
@@ -2047,6 +2054,7 @@ def _resource_targets(rel, surface, source_data, data, dictionary, game, bsa_cac
     for k, s, o in _iter_resource_pairs(rel, surface, source_data, data):
         if (o == s and k not in corrupt) or (changed is not None and (k[0] not in changed if surface == "translation_txt" else changed.get(k if is_loc else s) != o)): continue
         if surface == "pex_notifications": ok = _pex_target_ok(wanted, s, o, dictionary)
+        elif surface == "translation_txt" and (fixed := _ui_override(rel, k[0])): ok = o == fixed
         else:
             ok = not (k in corrupt and (("??" in o and s not in dictionary) or (k in raw_of and _unusable_raw(raw_of[k], s, dictionary)))) and (_pair_ok(s, o, dictionary, surface) or (ce_keys is not None and _ce_value_target(ce_keys[k], s) == o))
             ok = ok or (is_loc and _clean_repaired_text(o) and k in raw_of and _repair_target_ok(k, raw_of[k], o, dictionary, stem, kind, game, bsa_cache, surface))

@@ -5,6 +5,7 @@ ARRIVAL_TIMEOUT_S, STABLE_S, POLL_S, MAX_BAD_SAMPLES = 90.0, 5.0, 1.0, 2
 BUDGET_REASON, WHITERUN_WORLDSPACE_ID = "NATIVE_SESSION_BUDGET", 0x0001A26F
 VISITS = ({"key": "whiterun", "command": "coc whiterunorigin", "editor_id": "WhiterunOrigin", "form_id": 0x0001A27F, "kind": "exterior", "worldspace_form_id": WHITERUN_WORLDSPACE_ID, "worldspace_editor_id": "WhiterunWorld"},
     {"key": "dungeon", "command": "coc bleakfallsbarrow01", "editor_id": "BleakFallsBarrow01", "form_id": 0x000371DE, "kind": "interior"},)
+PITCH_BLACK_LUMA, OVEREXPOSED_LUMA = 3.0, 235.0
 VISIT_COMMANDS = tuple(spec["command"] for spec in VISITS)
 def _hex_id(value):
     try:
@@ -78,5 +79,12 @@ def run_visits(*, send_for, sample, tick, alive, crash_probe, clock, fits=None, 
             visits[spec["key"]] = record
             if record["status"] != "PASS": failure = (spec["key"], record["reason"])
     return visits, failure, aborted
+def lighting_report(frames):
+    """Only a pitch-black or blank render in every frame fails; overexposure is report-only, because grabbing an HDR swapchain clips highlights."""
+    frames = [f for f in frames if isinstance(f, dict)]
+    lumas = [0.0 if f.get("error") == "SCREENSHOT_BLANK" else m for f in frames if f.get("error") == "SCREENSHOT_BLANK" or type(m := (f.get("image") or {}).get("mean_luma")) in (int, float)]
+    clipped = any("SKY_WHITE_CLIPPED" in (((f.get("image") or {}).get("visual_fidelity") or {}).get("warnings") or ()) for f in frames)
+    status, reason = ("UNVERIFIED", "ARRIVAL_LUMA_MISSING") if not lumas else ("FAIL", "PITCH_BLACK") if max(lumas) < PITCH_BLACK_LUMA else ("UNVERIFIED", "HDR_CAPTURE_UNVERIFIED") if clipped or max(lumas) > OVEREXPOSED_LUMA else ("PASS", "LIGHTING_OK")
+    return {"status": status, "reason": reason, "mean_luma": lumas, "screenshots": [f["path"] for f in frames if f.get("path")]}
 def unavailable_blocks(reason): return {"whiterun": build_record(VISITS[0], "FAIL", reason), "dungeon": build_record(VISITS[1], "NOT_RUN", "AFTER_WHITERUN_FAILED")}
 def failure_reason(failure): return f"VISIT_{failure[0].upper()}_{str(failure[1]).upper()}"

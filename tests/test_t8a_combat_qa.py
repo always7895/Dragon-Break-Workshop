@@ -427,26 +427,26 @@ class M2PerfPauseMidswingTposeTests(unittest.TestCase):
         self.assertTrue(any(c == "combat_mount" for c, _ in log_h) and not any(p for c, p in log_h if c == "combat_mount"))
         for when in ("enter", "exit"):
             clock, paused, log = Clock(), [False], []
-            box = {"sigrid": False, "after_sigrid": False, "tail_idx": None, "tripped": False}
+            box = {"last_row": False, "after_last": False, "tail_idx": None, "tripped": False}
             world = World(clock)
             orig = world.request
             def req(cmd, _orig=orig, _box=box, _log=log, _paused=paused, **kw):
                 _log.append((cmd, _paused[0]))
-                if cmd == "face_sigrid": _box["sigrid"] = True
+                if cmd == "combat_remove" and any(c == "combat_mount" for c, _ in _log): _box["last_row"] = True  # mount_dismount is the last row
                 return _orig(cmd, **kw)
             world.request = req
             class CleanupErrPause:
                 def __enter__(self, _box=box, _paused=paused, _when=when):
-                    if _box["after_sigrid"] and _when == "enter" and not _box["tripped"]:
+                    if _box["after_last"] and _when == "enter" and not _box["tripped"]:
                         _box["tripped"] = True
                         raise RuntimeError("pause_enter_err")
                     _paused[0] = True
                 def __exit__(self, *exc, _box=box, _paused=paused, _log=log, _when=when):
                     _paused[0] = False
-                    if _box["after_sigrid"] and _when == "exit" and not _box["tripped"]:
+                    if _box["after_last"] and _when == "exit" and not _box["tripped"]:
                         _box["tripped"] = True
                         raise RuntimeError("pause_exit_err")
-                    if _box["sigrid"] and not _box["after_sigrid"]: _box["after_sigrid"], _box["tail_idx"] = True, len(_log)
+                    if _box["last_row"] and not _box["after_last"]: _box["after_last"], _box["tail_idx"] = True, len(_log)
             res_e = cq.run_combat(world, world, capture=lambda l: {"path": l + ".png"}, health_check=lambda: None, window_state=lambda: {"hung": False}, clock=clock.monotonic, sleep=clock.sleep, perf_pause=CleanupErrPause)
             self.assertTrue(box["tripped"] and res_e["status"] == "PASS" and list(res_e["cleanup"]) == list(cleanup_cmds) and all(v is True for v in res_e["cleanup"].values()))
             self.assertEqual([(c, when == "exit") for c in cleanup_cmds], log[box["tail_idx"]:])
@@ -461,6 +461,35 @@ class M2PerfPauseMidswingTposeTests(unittest.TestCase):
             out = cq.judge_tpose(paths, lambda p, *a, **k: (seen.append(p), v[p])[1])
             self.assertEqual((exp, judged), (out["status"], seen), paths)
         self.assertEqual("t_pose", cq.judge_tpose(["unclear", "t_pose", "normal"], lambda p, *a, **k: v[p])["answer"]["choice"])
+    def test_mounted_player_never_gets_a_face_teleport(self):
+        class Rider(World):
+            def request(self, command, **kw):
+                self.s["mounted"] = self.s["mounted"] or "dummy_removed_seen" in self.__dict__
+                if command == "combat_remove": self.dummy_removed_seen = True
+                return super().request(command, **kw)
+        clock = Clock()
+        world = Rider(clock)
+        res = cq.run_combat(world, world, capture=lambda l: {"path": l + ".png"}, health_check=lambda: None, window_state=lambda: {"hung": False}, clock=clock.monotonic, sleep=clock.sleep)
+        for who in ("alvor", "sigrid"): self.assertEqual(("UNVERIFIED", "FACE_SKIPPED_MOUNTED", True), (rows(res)["face_" + who]["status"], rows(res)["face_" + who]["reason"], rows(res)["face_" + who]["elapsed_s"] < 1.0))
+        self.assertTrue(not {"face_alvor", "face_sigrid"} & set(world.calls) and res["groups"][-1]["name"] == "mount_dismount")
+    def test_native_dummy_and_face_contracts(self):
+        cpp = (ROOT / "tools/qa_coc/ModOpsQACoc.cpp").read_text(encoding="utf-8")
+        cut = lambda a, b: cpp[cpp.index(a):cpp.index(b, cpp.index(a))]
+        engage, face, end, quiet, spot = cut("bool EngageDummy(", "bool HealDummy("), cut("bool FrameFace(", "void EndFaceCamera("), cut("void EndFaceCamera(", "std::mutex perfMutex;"), cut('command == "combat_quiet"', "QA_COMBAT_ALREADY_QUIET"), cut('command == "spot"', 'command == "camera_frame"')
+        for needle in ("dummy->RemoveFromFaction(bandits);", "dummy->AddToFaction(enemy, 0);", "kBanditFaction = 0x1BCC0, kPlayerEnemyFaction = 0x1DD0F", "aggressive ? 1.0f : 0.0f", "kAssistance, 0.0f", "kSpeedMult, 0.0f", "dummy->VisitFactions("): self.assertIn(needle, cpp)
+        self.assertNotIn("dummyAiHeld = false", engage)
+        self.assertTrue(face.count("subject->MoveTo(player);") == 1 and face.index("faceMovedFor != subject->GetFormID()") < face.index("subject->MoveTo(player);") and face.index("now <= kFaceKeepDistance") < face.index("SetPosition(") and "faceMovedFor = faceFramedFor = 0;" in end)
+        self.assertIn("CombatAllowed(ui) && !player->IsOnMount() &&\n                 FrameFace(", cpp)
+        self.assertTrue(quiet.index("if (!hostile) return;") < quiet.index("QA_COMBAT_CANDIDATE") and quiet.index("actor != ActorFromHandle(dummyHandle)") < quiet.index("kAggression, 0.0f") < quiet.index("actor->StopCombat();"))
+        self.assertLess(spot.index("QA_SPOT_KEPT"), spot.index("player->SetPosition("))
+    def test_face_detail_check_is_separate_and_report_only(self):
+        seen = []
+        out = cq.judge_face_detail(["a.png", "b.png"], lambda p, q, c, e, profile_dir=None: (seen.append((p, sorted(c), e)), {"status": "FAIL", "answer": {"choice": "hair"}})[1])
+        self.assertEqual(([("a.png", ["eyes", "hair", "mouth", "ok", "unclear"], "ok")], "FAIL", True, ["match", "dark", "unclear"]), (seen, out["status"], out["report_only"], list(cq.FACE_CHOICES)))
+        self.assertEqual([], wq.visual_blocking_defects({"combat_vision": {"facedetail-alvor": out, "facedetail-sigrid": out}}))
+        run_src = inspect.getsource(wq._run)
+        self.assertLess(run_src.rindex("owned_game.close()"), run_src.rindex("_try_or(settle_vision"))  # the game is closed before the last verdicts are awaited
+        self.assertNotIn("\n        settle_vision()\n", run_src)
     def test_run_wiring_pause_reentrant_and_ce2_order(self):
         run_src = inspect.getsource(wq._run)
         stop_idx = run_src.rindex('perf_request("perf_stop")')
@@ -477,7 +506,9 @@ class M2PerfPauseMidswingTposeTests(unittest.TestCase):
             with pause():
                 with pause(): self.assertFalse(now())
             self.assertEqual((exp, running), (sent, now()))
-        self.assertEqual([0.12], drains)  # one DWM drain per real resume, none while perf is off
+        self.assertEqual([], drains)  # the native sampler drops the first 0.4 s after a resume
+        cpp = (ROOT / "tools/qa_coc/ModOpsQACoc.cpp").read_text(encoding="utf-8")
+        self.assertTrue("kPerfResumeSettleMs = 400;" in cpp and "SteadyMs() >= perfDiscardUntilMs.load()" in cpp and cpp.index("perfDiscardUntilMs.store(") < cpp.index("perfActive.store(true);"))
         pause_stop_err, now_stop = scope["make"](lambda cmd: (_ for _ in ()).throw(RuntimeError("stop_err")), True)
         with self.assertRaisesRegex(RuntimeError, "stop_err"):
             with pause_stop_err(): pass

@@ -567,6 +567,10 @@ namespace DragonBreak {
         internal int Runs { get { return runs; } }
         internal bool StoppedByFile { get; private set; }
         internal string SettingsProblem; // why the options are defaults, or null; fixed until restart
+        // Runs a crash or power loss cut short, or null. The owner alone decides to requeue.
+        internal string Interrupted { get { return interrupted; } }
+        private volatile string interrupted;
+        private bool orphansChecked;
         internal event EventHandler Changed;
 
         internal VerificationRunner(ServiceOptions settings, GoGate ownership,
@@ -698,6 +702,8 @@ namespace DragonBreak {
                     (StartupTask.IsElevated() ? ", elevated" : ", standard user") +
                     (JobEscape.Blocked() ? ", in a job that blocks MO2 breakaway" : ""));
                 enabled = true; StoppedByFile = false; stoppedRecorded = false;
+                orphansChecked = false;
+                if (first == LegacyState.Clear) RecoverInterrupted();
                 NoteLegacy(first);
                 if (first == LegacyState.Clear)
                     SetStatus("自動驗證：等待 request");
@@ -706,6 +712,55 @@ namespace DragonBreak {
                 ReleaseQueueLock();
                 SetStatus("自動驗證：服務鎖定或日誌不可用 " + ex.Message);
             }
+        }
+        // Call only while holding service.lock with no active run and no legacy
+        // runner: then a run log without .exit cannot belong to a live run.
+        private void RecoverInterrupted() {
+            if (orphansChecked) return;
+            var found = new List<string>();
+            try {
+                foreach (string log in Directory.GetFiles(options.Queue, "run-*.log")) {
+                    string exit = Path.ChangeExtension(log, ".exit");
+                    if (File.Exists(exit)) continue;
+                    string name = Path.GetFileNameWithoutExtension(log);
+                    NoteInterrupted(name, "exit -1; not relaunched");
+                    File.WriteAllText(exit, "-1\n", Encoding.ASCII);
+                    found.Add(name);
+                }
+                foreach (string claim in Directory.GetFiles(options.Queue, "request.*")) {
+                    string[] parts = Path.GetFileName(claim).Split('.');
+                    int pid;
+                    if (parts.Length != 3 || !Int32.TryParse(parts[1], NumberStyles.None,
+                            CultureInfo.InvariantCulture, out pid) || OwnerAlive(pid)) continue;
+                    if (NoteInterrupted(Path.GetFileName(claim), "claim owner is gone; not requeued"))
+                        found.Add(Path.GetFileName(claim));
+                }
+                orphansChecked = true;
+            } catch (Exception ex) { // the next start or request retries; the ledger check prevents duplicates
+                found.Add("recovery failed: " + ex.Message);
+            }
+            if (found.Count > 0) interrupted = "INTERRUPTED " + String.Join(", ", found.ToArray());
+        }
+        // False when the ledger already names this run or claim.
+        private bool NoteInterrupted(string name, string detail) {
+            string mark = "[runner] INTERRUPTED " + name + " ";
+            if (File.Exists(RunnerLog) && File.ReadAllText(RunnerLog, Encoding.UTF8).Contains(mark)) return false;
+            Append(RunnerLog, mark + detail);
+            return true;
+        }
+        private static bool OwnerAlive(int pid) {
+            try {
+                using (Process owner = Process.GetProcessById(pid))
+                using (Process self = Process.GetCurrentProcess()) // a reboot can give the PID to another program
+                    return String.Equals(owner.ProcessName, self.ProcessName, StringComparison.OrdinalIgnoreCase);
+            } catch (ArgumentException) { return false; }
+            catch (InvalidOperationException) { return false; }
+        }
+        // Owner click only: queue one fresh request, or keep the one already waiting.
+        internal void RequeueInterrupted() {
+            string request = Path.Combine(options.Queue, "request");
+            if (!File.Exists(request)) File.WriteAllText(request, "owner requeue\n", Encoding.ASCII);
+            interrupted = null; ChangedNow();
         }
         internal void Disable() { Command(delegate { DisableCore(false); }, -1); }
         private void DisableCore(bool fromFile) {
@@ -850,6 +905,7 @@ namespace DragonBreak {
             LegacyState legacy = CheckLegacy();
             NoteLegacy(legacy);
             if (legacy != LegacyState.Clear) return;
+            RecoverInterrupted();
             if (!gate.TryClaim("service")) {
                 SetStatus("自動驗證：等待手動執行結束"); return;
             }
@@ -914,6 +970,7 @@ namespace DragonBreak {
                 active.BeginOutputReadLine(); active.BeginErrorReadLine();
                 File.Delete(claimedRequest);
                 claimedRequest = null;
+                interrupted = null; // superseded by this run
                 SetStatus("自動驗證：執行中（第 " + runs + " 次）");
             } catch (Exception ex) {
                 string retainedClaim = null;
@@ -1280,6 +1337,58 @@ namespace DragonBreak {
             Console.WriteLine("[fake-go] finished");
             Console.Out.Flush(); Console.Error.Flush();
             return 7;
+        }
+        private static void CheckInterrupted(string queue, string worktree, Func<ProcessStartInfo> fakeGo) {
+            Directory.CreateDirectory(queue);
+            var settings = new ServiceOptions { Queue = queue, Worktree = worktree, Profile = "Synthetic" };
+            string request = Path.Combine(queue, "request"), ledger = Path.Combine(queue, "runner.log");
+            string orphan = Path.Combine(queue, "run-20261222-002052"), done = Path.Combine(queue, "run-20261221-000000");
+            string dead = Path.Combine(queue, "request.2147483644." + Guid.NewGuid().ToString("N"));
+            string live = Path.Combine(queue, "request." + Process.GetCurrentProcess().Id.ToString(
+                CultureInfo.InvariantCulture) + "." + Guid.NewGuid().ToString("N"));
+            File.WriteAllText(orphan + ".log", "cut short\n");
+            File.WriteAllText(done + ".log", "finished\n"); File.WriteAllText(done + ".exit", "7\n");
+            File.WriteAllText(dead, "dead\n"); File.WriteAllText(live, "live\n");
+            Func<VerificationRunner> create = () => new VerificationRunner(settings, new GoGate(), fakeGo) {
+                LegacyRunning = () => false, LegacyRetrySeconds = 0 };
+            using (new FileStream(Path.Combine(queue, "service.lock"), FileMode.OpenOrCreate,
+                                  FileAccess.ReadWrite, FileShare.None)) {
+                VerificationRunner rival = create(); rival.Enable();
+                Check(!rival.Enabled && rival.Interrupted == null && !File.Exists(orphan + ".exit") &&
+                      !File.Exists(ledger), "a second instance never marks a live run");
+            }
+            VerificationRunner blocked = create(); blocked.LegacyRunning = () => true;
+            blocked.Enable(); blocked.Disable();
+            Check(!File.Exists(orphan + ".exit"), "a legacy runner's live run is never marked");
+            string first = null;
+            for (int start = 0; start < 2; start++) {
+                VerificationRunner service = create(); service.Enable(); service.Poll(); service.Poll();
+                string text = File.ReadAllText(ledger, Encoding.UTF8);
+                Check(service.Enabled && service.Runs == 0 && !service.Running && !File.Exists(request) &&
+                      File.Exists(dead) && File.Exists(live), "interrupted work is never relaunched or requeued");
+                Check(File.ReadAllText(orphan + ".exit") == "-1\n" && File.ReadAllText(done + ".exit") == "7\n",
+                      "only the orphan gets exit -1");
+                Check(text.Split(new[] { "INTERRUPTED" }, StringSplitOptions.None).Length == 3 &&
+                      text.Contains("INTERRUPTED run-20261222-002052 ") &&
+                      text.Contains("INTERRUPTED " + Path.GetFileName(dead) + " "),
+                      "each interruption is recorded once across starts");
+                if (start == 0) first = service.Interrupted;
+                else Check(service.Interrupted == null, "a recorded interruption is not reported again");
+                service.Disable();
+            }
+            Check(first != null && first.Contains("run-20261222-002052") && first.Contains(Path.GetFileName(dead)),
+                  "interruption is visible to the window");
+            File.Delete(orphan + ".exit"); // e.g. .exit was not writable: marked again without a second line
+            VerificationRunner resumed = create(); resumed.Enable();
+            Check(resumed.Interrupted != null && File.Exists(orphan + ".exit") &&
+                  File.ReadAllText(ledger, Encoding.UTF8).Split(new[] { "INTERRUPTED" },
+                      StringSplitOptions.None).Length == 3, "a retried recovery adds no duplicate line");
+            resumed.RequeueInterrupted();
+            Check(resumed.Interrupted == null && File.Exists(request) && resumed.Runs == 0, "owner click queues one request");
+            resumed.Poll();
+            Check(resumed.Runs == 1 && !File.Exists(request), "requeued request runs normally");
+            Until(resumed, () => !resumed.Running);
+            resumed.Disable();
         }
         internal static int Run() {
             string temp = Path.Combine(Path.GetTempPath(), "DragonBreak-service-" +
@@ -1803,7 +1912,8 @@ namespace DragonBreak {
                 Until(ledgerRunner, () => !ledgerRunner.Running);
                 ledgerRunner.Disable();
 
-                Console.WriteLine("SERVICE-SELF-TEST PASS: session end, claimed request status, sharing, nonblocking ledger, OS queue");
+                CheckInterrupted(Path.Combine(temp, "interrupted"), custom.Worktree, fakeGo);
+                Console.WriteLine("SERVICE-SELF-TEST PASS: interrupted runs, session end, claimed request status, sharing, nonblocking ledger, OS queue");
                 return 0;
             }
             catch (Exception ex) {

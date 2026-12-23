@@ -33,6 +33,20 @@ class VerificationServiceSmoke(unittest.TestCase):
                     data = output.read_bytes()
                     self.assertEqual((True, dimensions, True), (data.startswith(b"\x89PNG\r\n\x1a\n"), struct.unpack(">II", data[16:24]), len(data) > 12000))
 
+    def test_interrupted_recovery_contract(self):
+        source = (REPO / "tools" / "launcher" / "Service.cs").read_text(encoding="utf-8")
+        enable = source[source.index("private void EnableCore()"):source.index("private void RecoverInterrupted()")]
+        self.assertLess(enable.index('"service.lock"'), enable.index("if (first == LegacyState.Clear) RecoverInterrupted();"))
+        recover = source[source.index("private void RecoverInterrupted()"):source.index("// Owner click only")]
+        for s in ("[runner] INTERRUPTED ", '"-1\\n"', "OwnerAlive(pid)"):
+            self.assertIn(s, recover)
+        for s in ("File.Move", "File.Delete", "factory(", '"request")'):  # never requeued or relaunched
+            self.assertNotIn(s, recover)
+        self.assertIn("CheckInterrupted(Path.Combine(temp", source)  # behaviour runs in --service-self-test
+        ui = (REPO / "tools" / "launcher" / "ServiceUI.cs").read_text(encoding="utf-8")
+        self.assertEqual(1, ui.count("service.RequeueInterrupted()"))
+        self.assertLess(ui.index("requeue.Click +="), ui.index("service.RequeueInterrupted()"))
+
     def test_settings_example_and_source_gates(self):
         settings = json.loads((REPO / "config" / "local-settings.example.json").read_text(encoding="utf-8"))
         self.assertEqual({"profile": "ModOps-Main", "wait_seconds": 900}, settings["service"])

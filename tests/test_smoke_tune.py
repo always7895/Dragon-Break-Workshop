@@ -488,3 +488,15 @@ class TuneSmoke(FakeMO2, unittest.TestCase):
             self.assertEqual((4.0, 1, want, 7), (got["cs2"]["Grass Optimizations"]["FullDetailPixelSize"], got["cs2"]["Hair Specular"]["EnableSelfShadow"], got["cs"]["Upscaling"]["frameGenerationMode"], got["extra"]), fgm)
         c1.write_text(json.dumps({"winner": {"preset": dict(stale, name="gone")}}), encoding="utf-8")
         self.assertEqual(dict(stale, name="gone"), modops_stability.c1_winner_preset(self.ctx))
+class GrassProjectionSmoke(unittest.TestCase):
+    def test_old_and_new_receipts_compare_on_the_same_projection(self):
+        st, files = modops_stability, {k: {"size": 1} for k in ("a.esp", "a.bsa", "seasons/x.ini", "meshes/landscape/r.nif", "meshes/custom/w.nif", "meshes/dlc01/armor/a.nif")}
+        worn = {f"meshes/{d}/x.nif": {"size": 1} for d in ("actors", "armor", "clothes", "animobjects", "loadscreenart")}
+        old = {"schema": "v2", "mods": ["texture pack"], "files": {**files, **worn}, "generator": {"v": 1}}
+        new = {"schema": "v2", "files": files, "generator": {"v": 1}}
+        fp, receipt = st.sha256_json(new), lambda inputs: {"inputs": inputs, "input_fingerprint": st.sha256_json(inputs)}
+        self.assertEqual(new, st._grass_project(old))
+        self.assertTrue(st._grass_receipt_current(receipt(old), fp) and st._grass_receipt_current(receipt(new), fp))
+        for changed in ({**old, "generator": {"v": 2}}, {**old, "files": {**files, "a.esp": {"size": 2}}}, {**old, "files": {k: v for k, v in files.items() if "landscape" not in k}}):
+            self.assertFalse(st._grass_receipt_current(receipt(changed), fp))
+        self.assertFalse(st._grass_receipt_current({**receipt(old), "input_fingerprint": "forged"}, fp) or st._grass_receipt_current({"input_fingerprint": "x"}, fp))

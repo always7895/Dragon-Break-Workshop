@@ -1,10 +1,10 @@
 """Unattended LOD (TexGen, xLODGen, DynDOLOD), EasyNPC, HIMBO BodySlide and grass steps."""
 from __future__ import annotations
-import os, re, shutil, subprocess, time, xml.etree.ElementTree as ET
+import json, os, re, shutil, subprocess, time, xml.etree.ElementTree as ET
 from pathlib import Path
 from modops_gui_run import COMPLETION_DIALOGS, AutogenError, Hooks, guard, install_output, read_state, run_gui_tool, sha256_text, write_state
 from modops_lod import _matches, _os_or, _plugins as _plugin_files, _read_json
-from modops_shared import _err, _unverified, atomic_replace_bytes, hash_file, read_json_or, sha256_bytes
+from modops_shared import _err, _unverified, atomic_replace_bytes, hash_file, read_json, read_json_or, run_hidden, sha256_bytes, write_json
 import modops_toolpins as toolpins
 from modops_tool_engine import PLUGIN_SUFFIXES, load_tool_registry, manifest, modops as _modops
 REJECTED_STATES, CRLF, LOD_TOOL_ORDER = ("ROLLED_BACK", "REJECTED"), "\r\n", ("texgen", "xlodgen", "dyndolod")
@@ -148,11 +148,48 @@ def disable_output(ctx, mod):
     return bool(_disable_rows(Path(ctx.profile_dir) / "modlist.txt", text, {str(mod).casefold()}))
 def quarantine_digest(folder): return next((hashlib_sha256(r) for name in (".modops-install.json", ".modops-autogen.json") if (r := Path(folder) / name).is_file()), "")
 def hashlib_sha256(path): return hash_file(path)
-def quarantine_outputs(ctx, mods): write_state(path := Path(ctx.profile_dir) / "modops-quarantine.json", {**read_state(path), **{mod: quarantine_digest(Path(ctx.mo2) / "mods" / mod) for mod in mods}})
+def update_quarantine_file(path, mutator):
+    """Edit modops-quarantine.json in place; an unreadable or corrupt file raises, because an empty one would re-enable crashing mods."""
+    try: data = read_json(path)
+    except FileNotFoundError: data = {}
+    if not isinstance(data, dict): raise ValueError(f"quarantine file is not a JSON object: {path}")
+    before = dict(data)
+    mutator(data)
+    if data != before: write_json(path, data, durable=True)
+    return data
+def quarantine_outputs(ctx, mods):
+    digests = {mod: quarantine_digest(Path(ctx.mo2) / "mods" / mod) for mod in mods}
+    update_quarantine_file(Path(ctx.profile_dir) / "modops-quarantine.json", lambda data: data.update(digests))
 def unquarantine_outputs(ctx, mods):
-    data, keys = read_state(path := Path(ctx.profile_dir) / "modops-quarantine.json"), {str(m).casefold() for m in mods}
-    kept = {k: v for k, v in data.items() if str(k).casefold() not in keys}
-    if kept != data: write_state(path, kept)
+    keys = {str(m).casefold() for m in mods}
+    def drop(data):
+        for key in [k for k in data if str(k).casefold() in keys]: del data[key]
+    update_quarantine_file(Path(ctx.profile_dir) / "modops-quarantine.json", drop)
+_BSOD_PS = """$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[Text.Encoding]::UTF8
+try { $e=@(Get-WinEvent -FilterHashtable @{LogName='Application';Id=1001;ProviderName='Windows Error Reporting';StartTime=(Get-Date).AddDays(-%d)}) }
+catch { if ($_.FullyQualifiedErrorId -notlike 'NoMatchingEventsFound*') { throw }; $e=@() }
+$b=@($e | Where-Object { $_.Properties.Count -gt 2 -and $_.Properties[2].Value -eq 'BlueScreen' } | ForEach-Object { [string]$_.Properties[0].Value })
+ConvertTo-Json -Compress -InputObject $b"""
+_WFP_PS = r"""$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[Text.Encoding]::UTF8
+$d=@(Get-CimInstance Win32_SystemDriver -Filter "State='Running'" | ForEach-Object { try {
+$p=$_.PathName -replace '^\\\?\?\\','' -replace '^\\?SystemRoot',$env:SystemRoot
+if ((Get-Item -LiteralPath $p).VersionInfo.CompanyName -notmatch 'Microsoft' -and [IO.File]::ReadAllText($p,[Text.Encoding]::GetEncoding(28591)).IndexOf('fwpkclnt.sys',[StringComparison]::OrdinalIgnoreCase) -ge 0) { [string]$_.Name } } catch {} })
+ConvertTo-Json -Compress -InputObject $d"""
+def _ps_list(script, runner):
+    done = (runner or run_hidden)(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script], timeout=60)
+    if done.returncode: raise OSError(f"PowerShell exit {done.returncode}: {(done.stderr or '').strip()[:200]}")
+    if not isinstance(rows := json.loads(done.stdout), list): raise ValueError("PowerShell returned no list")
+    return [str(r).strip() for r in rows if str(r or "").strip()]  # Windows logs each crash twice, once with a blank bucket
+def bsod_preflight_warning(days=7, *, runner=None):
+    """Report a blue screen bucket that recurs; read-only, and a failed query is UNVERIFIED, never zero events."""
+    try: buckets = _ps_list(_BSOD_PS % int(days), runner)
+    except (OSError, ValueError, TypeError, subprocess.SubprocessError) as exc: return _unverified(_err(exc), message="Windows blue screen history could not be read")
+    top, count = max(((b, buckets.count(b)) for b in dict.fromkeys(buckets)), key=lambda r: r[1], default=(None, 0))
+    if count < 2: return {"status": "OK", "bucket": top, "count": count, "wfp_drivers": [], "message": f"no recurring blue screen in {days} day(s)"}
+    try: drivers, note = _ps_list(_WFP_PS, runner), "no running third-party WFP driver found"
+    except (OSError, ValueError, TypeError, subprocess.SubprocessError) as exc: drivers, note = [], f"driver scan UNVERIFIED: {_err(exc)}"
+    if drivers: note = f"possibly associated third-party WFP network drivers (correlation only, cause not proven): {', '.join(drivers)}"
+    return {"status": "WARN", "bucket": top, "count": count, "wfp_drivers": drivers, "message": f"blue screen {top} occurred {count} times in {days} day(s); {note}"}
 def write_pending_lod(ctx, rows): write_state(Path(ctx.profile_dir) / PENDING_LOD_FILE, {"schema": "modops.autogen-fresh.v1", "rows": [dict(r) for r in rows]})
 def clear_pending_lod(ctx):
     _os_or(lambda: (Path(ctx.profile_dir) / PENDING_LOD_FILE).unlink(missing_ok=True), None)
@@ -172,10 +209,11 @@ def load_pending_lod(ctx):
     return rows
 def rollback_fresh_outputs(ctx, reason, *, keep=()):
     rows, done, kept = list(getattr(ctx, "_autogen_fresh", None) or []), [], {str(m).casefold() for m in (keep or ()) if str(m).strip()}
-    for row in (r for r in rows if str(r["mod"]).casefold() not in kept):
+    bad = [r for r in rows if str(r["mod"]).casefold() not in kept]
+    for row in bad: disable_output(ctx, row["mod"])  # first, so a failed quarantine write still leaves every bad output off
+    if bad: quarantine_outputs(ctx, [r["mod"] for r in bad])
+    for row in bad:
         mod, sp = row["mod"], Path(row["state_path"])
-        quarantine_outputs(ctx, [mod])
-        disable_output(ctx, mod)
         st = read_state(sp)
         write_state(sp, {**st, "status": "ROLLED_BACK", "reason": reason, "input_fingerprint": row.get("fingerprint") or st.get("input_fingerprint")})
         done.append({"mod": mod, "kind": row.get("kind"), "status": "ROLLED_BACK", "reason": reason})
@@ -547,8 +585,9 @@ def _disable_installed_output(ctx, mods, output_mod, *, require_complete=True):
     if not (folder := mods / output_mod).is_dir() or getattr(ctx, "dry", False): return False
     rec = (_read_install_receipt(folder) if require_complete else None) or read_state(folder / ".modops-autogen.json")
     if (not require_complete or (rec.get("assessment") or {}).get("complete") is True) and receipt_files_match(folder, rec): return False
+    disabled = disable_output(ctx, output_mod)
     quarantine_outputs(ctx, [output_mod])
-    return disable_output(ctx, output_mod)
+    return disabled
 def _disable_mismatched_output(ctx, mods, output_mod): return _disable_installed_output(ctx, mods, output_mod, require_complete=False)
 def receipt_files_match(folder, receipt):
     files = receipt.get("files") if isinstance(receipt, dict) else None

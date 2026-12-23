@@ -4,7 +4,8 @@ import json, ntpath, re
 from datetime import datetime
 from pathlib import Path
 from modops_autodebug import section_header
-from modops_shared import _err, read_json, read_json_or
+from types import SimpleNamespace
+from modops_shared import _err, active_plugins_list, read_json, read_json_or
 ALLOWLIST_FILE, MAX_LOG_BYTES, MAX_LISTED = Path(__file__).resolve().parent.parent / "config" / "log-gate-allowlists.json", 16_000_000, 40
 _LEVEL, _BDI_FAIL, _BDI_OTHER, _OAR_BLOCK = re.compile(r"\[(trace|debug|info|warn(?:ing)?|error|critical|fatal|[TDIWECF])\]", re.I), re.compile(r'Fail to Inject a (event|variable) "([^"]+)" to graph "([^"]+)"'), re.compile(r"\[(?:E|C|F|error|critical|fatal)\]|failed!", re.I), re.compile(r"\] Creating replacement animations for ")
 _PATCH_FAILURE = re.compile(r"(?i)(\bMod \"[^\"]+\"|\bpatch\b).*\b(FAILED|missing)\b|\b(FAILED|missing)\b.*\bpatch\b")
@@ -63,11 +64,21 @@ def gate_bdi(text, allow):
         "allowlisted": known, "regressions": regressions[:MAX_LISTED],
         "regression_count": len(regressions), "status": "UNVERIFIED" if bad else "PASS",
         "reason": "BDI_LOG_GATE" if bad else "BDI_BASELINE_ONLY", "blocking": bad}
-def gate_pandora(text, allow, patch_codes=()):
+_JBO_WARN = re.compile(r"^WARN : FNIS Parser > Scan FNIS Animations > JBO in default(?:fe)?male > FAILED\s*$", re.I)
+_JBO_ANIMS = tuple(f"animations\\jbo\\mt_jump{n}.hkx".encode() for n in ("fallback", "fastback", "landback",
+    *(f"land{kind}{side}" for kind in ("highimpact", "impact") for side in ("", "back", "left", "right"))))
+_JBO_HKX = ("Behaviors/0_Master.hkx", "Characters/DefaultMale.hkx", "Characters Female/DefaultFemale.hkx")
+def jbo_verified(output):
+    """All 11 Jump Behavior Overhaul paths are in each generated HKX, so the FNIS folder scan warning is noise."""
+    try: blobs = [(Path(output) / "meshes" / "actors" / "character" / rel).read_bytes().lower() for rel in _JBO_HKX]
+    except OSError: return False
+    return all(name in blob for blob in blobs for name in _JBO_ANIMS)
+def gate_pandora(text, allow, patch_codes=(), output=None):
     rules = [re.compile(i["pattern"]) for i in allow.get("pandora_warn_allowlist") or []]
     warns = [l.rstrip() for l in text.splitlines() if l.startswith(("WARN", "ERROR", "FATAL"))]
     codes = [re.compile(r"\b" + re.escape(str(c)) + r"\b", re.I) for c in patch_codes]
     unlisted, blocking, listed = [], [], 0
+    if output is not None and any(map(_JBO_WARN.match, warns)) and jbo_verified(output): rules.append(_JBO_WARN)
     for line in warns:
         if any(r.search(line) for r in rules):
             listed += 1
@@ -100,7 +111,7 @@ def evaluate(skse_dir, launched_at, *, pandora_log=None, allow=None, patch_codes
     if pandora_log is not None:
         text, prob = read_run_log(pandora_log)
         out["pandora"] = {"status": "REPORTED", "reason": "PANDORA_LOG_" + prob,
-            "blocking": False, "path": str(pandora_log)} if text is None else {**gate_pandora(text, allow, patch_codes),
+            "blocking": False, "path": str(pandora_log)} if text is None else {**gate_pandora(text, allow, patch_codes, Path(pandora_log).parent),
             "path": str(pandora_log)}
         if out["pandora"].get("blocking"): blockers.append(out["pandora"]["reason"])
     else: out["pandora"] = {"status": "N/A", "reason": "no_pandora_output", "blocking": False}
@@ -348,6 +359,35 @@ def evaluate_e4_extended(ctx, launched_at=None):
         text, prob = read_run_log(p := skse / fnm, launched_at)
         out[name] = {**(gate_rule_log(text) if text is not None else {"status": "STALE" if prob == "STALE_LOG" else "ABSENT", "detail": prob, "blocking": False}), "path": str(p)}
     return out
+_RULE_FAIL = re.compile(r"\bfail : |Failed to parse|skipping config|unrecognized", re.I)
+_RULE_PLUGIN = re.compile(r"[^\[\]()|~,\\/:*?\"<>]+?\.es[mpl]\b", re.I)
+def _rule_bucket(line, active):
+    names = {m.strip().lstrip("+-").casefold() for m in _RULE_PLUGIN.findall(line)} - _BASE_ESMS  # a base master beside a failed editor id is not the culprit
+    if not names or not active: return "unattributed"
+    known = lambda n: n in active or (n.startswith("0x") and n.endswith(tuple(active)))  # typo such as 0X826Book Of Shadows.esp
+    return "active_plugin_error" if all(map(known, names)) else "missing_plugin"
+def triage_rule_logs(mo2_root, profile_dir, skse_log_dir):
+    """Split KID, SPID, BOS and SkyPatcher problems by whether the plugin they name is active."""
+    from modops import implicit_game_plugins
+    ini = _try(lambda: (Path(mo2_root) / "ModOrganizer.ini").read_text(encoding="utf-8-sig", errors="replace"), "", OSError)
+    game = re.search(r"(?m)^gamePath=(?:@ByteArray\()?(.+?)\)?\s*$", ini)
+    if active := {p.casefold() for p in active_plugins_list(profile_dir)}:  # no plugins.txt: nothing can be attributed
+        active |= {p.casefold() for p in implicit_game_plugins(SimpleNamespace(game=Path(game[1]) if game else None))}
+    total, logs = dict.fromkeys(("missing_plugin", "active_plugin_error", "unattributed"), 0), {}
+    for name in ("kid", "spid", "bos", "skypatcher"):
+        text, prob = read_run_log(path := Path(skse_log_dir) / E4X_LOGS[name])
+        logs[name] = row = {"status": prob or "READ", "path": str(path), **dict.fromkeys(total, 0), "samples": {}}
+        for line in (text or "").splitlines():
+            if "MergeMapper" in line or not any(rx.search(line) for rx in (_RULE_FAIL, _E4X_BENIGN, _E4X_ERR, _E4X_WARN)): continue
+            bucket = _rule_bucket(re.sub(r"^(?:\[[^\]]*\]\s*){1,3}(?=[^\s\[])", "", line), active)
+            row[bucket], total[bucket] = row[bucket] + 1, total[bucket] + 1
+            if len(kept := row["samples"].setdefault(bucket, [])) < 5: kept.append(line.strip()[:300])
+    return {**total, "logs": logs}
+_JEWELRY = re.compile(r"jewel|necklace|amulet|choker|earring|\brings?\b", re.I)
+def bodyslide_uncovered_rows(mo2_root, uncovered):
+    """A jewelry pack that ships built meshes works without a BodySlide batch, so it is INFO; the rest stay WARN."""
+    built = lambda mod: any(p.suffix.casefold() == ".nif" for p in (Path(mo2_root) / "mods" / mod / "meshes").rglob("*"))
+    return [{"mod": m, "status": "INFO" if _JEWELRY.search(m) and built(m) else "WARN"} for m in uncovered]
 ESS_WARN_MB, SKSE_WARN_MB = 35, 5
 PLUGINS_FULL_MAX, PLUGINS_LIGHT_MAX = 244, 3800
 def _ess_header(path):

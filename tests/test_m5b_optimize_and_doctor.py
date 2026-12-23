@@ -361,6 +361,51 @@ class RuleLogsAndSaves(FakeMO2, unittest.TestCase):
         self.assertEqual(("STALE", "ABSENT"), (stale["skypatcher"]["status"], stale["kid"]["status"]))
         self.ctx.ini = None
         self.assertEqual({"ABSENT"}, {r["status"] for r in lg.evaluate_e4_extended(self.ctx).values()})
+    def test_rule_log_triage_buckets(self):
+        self.profile_files(plugins="*Active.esp\nOff.esp\n")
+        w = lambda key, *rows: (self.skse / lg.E4X_LOGS[key]).write_text("\n".join(rows) + "\n", encoding="utf-8")
+        w("kid", "[1] [2] [I] fine", "[1] [2] [W] \t[ANY][0xD62~Gone Mod.esp] SKIP - (form not found)", "[1] [2] [W] \t[ANY][0x1~Active.esp] SKIP - (form not found)",
+          "[1] [2] [W] \t[ANY][0X826Active.esp] SKIP - (mod not found)", "[1] [2] [E] \tInvalid/missing filters, skipping distribution")
+        w("bos", "[1] [E] \tfail : [0x2D847~Skyrim.esm|0x800~Off.esp] (SWAP formID not found)", "[1] [E] \tfail : [0x1~Skyrim.esm|SomeEditorId] (SWAP formID not found)")
+        w("skypatcher", "[1][info] Gone.esp not found or is not a valid plugin file, skipping config file .\\Data\\SKSE\\Gone.esp.ini.", "[1][error] Failed to dispatch message to MergeMapper")
+        out = lg.triage_rule_logs(self.mo2, self.ctx.profile_dir, self.skse)
+        self.assertEqual((3, 2, 2), tuple(out[k] for k in ("missing_plugin", "active_plugin_error", "unattributed")))
+        self.assertEqual(("LOG_MISSING", 1), (out["logs"]["spid"]["status"], out["logs"]["bos"]["missing_plugin"]))
+        self.profile_files(plugins="")
+        self.assertEqual((0, 0, 7), tuple(lg.triage_rule_logs(self.mo2, self.ctx.profile_dir, self.skse)[k] for k in ("missing_plugin", "active_plugin_error", "unattributed")))
+    def test_jbo_warning_is_benign_only_with_all_paths_in_every_hkx(self):
+        warn, char = "WARN : FNIS Parser > Scan FNIS Animations > JBO in defaultmale > FAILED\n", self.base / "out" / "meshes" / "actors" / "character"
+        self.assertEqual(11, len(lg._JBO_ANIMS))
+        for rel in lg._JBO_HKX:
+            self.assertFalse(lg.jbo_verified(self.base / "out"))
+            (char / rel).parent.mkdir(parents=True, exist_ok=True)
+            (char / rel).write_bytes(b"\0".join(lg._JBO_ANIMS).upper())
+        got = lambda text: lg.gate_pandora(text, {}, output=self.base / "out")["unlisted_count"]
+        self.assertEqual((0, 1), (got(warn), got(warn.replace("JBO", "Other"))))
+        (char / lg._JBO_HKX[1]).write_bytes(b"\0".join(lg._JBO_ANIMS[1:]))
+        self.assertEqual(1, got(warn))
+    def test_uncovered_jewelry_with_built_meshes_is_info(self):
+        for mod in ("HDT Necklaces", "Stringy Body"): (d := self.mo2 / "mods" / mod / "meshes" / "a").mkdir(parents=True), (d / "x.NIF").write_bytes(b"n")
+        rows = lg.bodyslide_uncovered_rows(self.mo2, ["HDT Necklaces", "Stringy Body", "Unbuilt Amulet"])
+        self.assertEqual(["INFO", "WARN", "WARN"], [r["status"] for r in rows])
+    def test_conflict_detail_keeps_only_high_impact_needs_patch(self):
+        import modops_conflict_patch as cp
+        rec = lambda kind, cls: {"label": f"{kind} a.esm:000001", "type": kind, "class": cls, "forwards": 0, "winner": "B.esp", "reasons": [["NEEDS_PATCH", "B_BOTH_CHANGED", "DATA"], ["KEPT", "X", "EDID"]]}
+        cp.write_conflict_detail(self.ctx.profile_dir, [rec("QUST", "NEEDS_PATCH"), rec("NPC_", "KEPT"), rec("WEAP", "NEEDS_PATCH"), rec("RACE", "NEEDS_PATCH")])
+        got = modops.load_json(self.ctx.profile_dir / "modops-conflicts-detail.json")
+        self.assertEqual((2, {"QUST": 1, "RACE": 1}, ["DATA:B_BOTH_CHANGED"]), (got["count"], got["by_type"], got["records"][0]["reasons"]))
+    def test_hardware_report_reads_auto_hdr_for_the_game_exe(self):
+        exe, seen, hdr = self.game / "SkyrimSE.exe", [], {"hdr_active": True}
+        values = {"directxuserglobalsettings": "AutoHDREnable=1;", str(exe).casefold(): "AutoHDREnable=0;"}
+        read = lambda e: seen.append(e) or hw.read_autohdr(e, values=values)
+        for cs, want in ((False, "HDR_PASSTHROUGH"), (True, "CS_HDR")):
+            ctx = SimpleNamespace(game=self.game, profile_dir=self.base, catalogue=self.base / "hw.json", cs_hdr=cs)
+            modops.write_json(ctx.catalogue, {"scale": {}})
+            gpu = {"luid": None, "driver_version": "1", "vendor": "nvidia"}
+            backend = SimpleNamespace(autohdr_enabled=read, system_memory_bytes=lambda: 1)
+            with mock.patch.object(hw, "probe_dxgi_adapters", return_value=[]), mock.patch.object(hw, "select_primary_gpu", return_value=gpu), mock.patch.object(hw, "probe_hdr_display", return_value=hdr), mock.patch.object(hw, "recommend_tiers", return_value={}):
+                self.assertEqual(want, hw.build_hardware_report(ctx, backend=backend, write=False)["auto_hdr"]["status"])
+        self.assertEqual([exe, exe], seen)
     def test_basalt_resume_marker_rules_and_breakaway_fallback(self):
         import modops_hostlock as hl, modops_models as models
         marker, now, start = self.base / "resume-basalt.json", time.time(), mock.Mock()

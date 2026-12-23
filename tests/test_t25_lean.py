@@ -103,6 +103,30 @@ class RunnerAndTempTests(LeanBase, unittest.TestCase):
         for folder in (old.parent, old_m.parent, foreign.parent): os.utime(folder, (time.time() - 3 * DAY,) * 2)
         self.lean()
         self.assertTrue(not old.parent.exists() and not old_m.parent.exists() and new.exists() and foreign.exists() and plain.exists())
+    def test_models_tmp_is_swept_only_without_a_custom_temp_dir(self):
+        local, system = self.base / "local", self.base / "system-temp"
+        root = local / "DragonBreak" / "models-tmp"
+        system.mkdir()
+        def fill():
+            for name, age in (("agy-canary-old", 2), ("modops-prompt-old", 2), ("modops-model-new", 0), ("other-old", 9)):
+                touch(root / name / "prompt.txt")
+                os.utime(root / name, (time.time() - age * DAY,) * 2)
+        fill()
+        old, kept = ["agy-canary-old", "modops-prompt-old"], ["modops-model-new", "other-old"]
+        rows = lambda rep, key: sorted((Path(r["path"]).name, r["rule"]) for r in rep[key])
+        with mock.patch.dict(os.environ, {"LOCALAPPDATA": str(local)}), mock.patch("tempfile.gettempdir", return_value=str(system)):
+            self.lean()
+            self.assertEqual(sorted(old + kept), self.names(root))
+            with mock.patch("modops_lean.shutil.rmtree", side_effect=PermissionError("locked")): rep = self.lean(temp_dir=None)
+            self.assertEqual([(n, "models_temp") for n in old], rows(rep, "failed"))
+            real = os.listdir
+            def denied(path="."):
+                if Path(path) == root: raise PermissionError("denied")
+                return real(path)
+            with mock.patch("os.listdir", denied): rep = self.lean(temp_dir=None)
+            self.assertEqual([("models-tmp", "models_temp")], rows(rep, "failed"))
+            rep = self.lean(temp_dir=None)
+            self.assertEqual((kept, [(n, "models_temp") for n in old], []), (self.names(root), rows(rep, "removed"), rep["failed"]))
 
 class OwnershipAndFailureTests(LeanBase, unittest.TestCase):
     def test_ownership_errors_dry_run_summary_and_empty_mods(self):

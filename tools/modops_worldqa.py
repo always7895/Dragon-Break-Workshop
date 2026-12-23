@@ -29,7 +29,7 @@ PROFILE_INIS, PROFILE_LISTS = ("Skyrim.ini", "SkyrimPrefs.ini"), ("modlist.txt",
 QA_MOD_PREFIX, COC_TOOL = "ModOps QA - ", "modops_qa_coc"
 COC_MOD, COC_DLL, COC_LOG = QA_MOD_PREFIX + "ModOpsQACoc", "SKSE/Plugins/ModOpsQACoc.dll", "ModOpsQACoc.log"
 MAIN_MENU_SETTLE_S, MAIN_MENU_SIGNAL_WAIT_S = 1.0, 20.0
-PERF_RESUME_SETTLE_S = 0.4  # drains PrintWindow/teleport frames before sampling
+PERF_RESUME_SETTLE_S = 0.4  # drains DWM frames before the walk sample
 QA_COC_ROOT = Path(__file__).resolve().parent / "qa_coc"
 QA_COC_SOURCE, QA_COC_BUILT_DLL = QA_COC_ROOT / "ModOpsQACoc.cpp", QA_COC_ROOT / "dist" / "ModOpsQACoc.dll"
 LEGACY_COC_MOD, LEGACY_COC_DLL, LEGACY_COC_INI = QA_MOD_PREFIX + "COC On Load", "SKSE/Plugins/CocOnLoad.dll", "SKSE/Plugins/CocOnLoad.ini"
@@ -767,6 +767,7 @@ def _apply_log_gates(ctx, res, launched_at, finish):
     import modops_loggates
     gates = _try_or(lambda: modops_loggates.evaluate_run(ctx, launched_at), None, Exception, lambda exc: _unverified("LOG_GATES_UNVERIFIED", blockers=["LOG_GATES_UNVERIFIED"], error=_err(exc)))
     _try_or(lambda: modops_loggates.merge_e4(gates, modops_loggates.evaluate_e4(ctx, launched_at)), None, Exception, lambda exc: gates.update(e4_error=_err(exc), e4_unverified=["E4_ERROR"]))
+    if triage := getattr(modops_loggates, "triage_rule_logs", None): gates["rule_triage"] = _try_or(lambda: triage(ctx.mo2, ctx.profile_dir, Path(ctx.ini) / "SKSE"), None, Exception, lambda exc: _unverified("RULE_TRIAGE_ERROR", error=_err(exc)))  # report-only
     res["log_gates"] = gates
     for line in modops_loggates.summary_lines(gates): print(line)
     if gates.get("blockers") and res.get("status") == "PASS": finish(gates["reason"], status="UNVERIFIED")
@@ -810,6 +811,24 @@ def action_runtime_logs(ctx, launched_at, baseline):
         result["components"][component] = row
     result["status"] = "FAIL" if result["errors"] else ("UNVERIFIED" if result["missing"] else "PASS")
     return result
+def classify_exit(code, *, crash=None, hung=False):
+    if crash or (code is not None and (code in (3, 0x80000003) or code >= 0xC0000000) and code != 0xC000013A): return "crash"  # 3: CRT abort, 0xC000013A: Ctrl+C
+    return "hang" if hung else "external_close" if code in (0, 1, 0x40010004, 0xC000013A) else "unknown"  # 1: Task Manager or taskkill
+class ExitWatch:
+    """A process handle opened while the game is alive, so its exit code stays readable after it ends."""
+    def __init__(self, pid):
+        self.k = ctypes.WinDLL("kernel32", use_last_error=True)
+        self.handle = wapi(self.k, "OpenProcess", wintypes.HANDLE, wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)(0x101000, False, pid)  # SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION
+    def report(self, crash, hung):
+        """None while the game runs normally; read it before the automation stops the game itself."""
+        code, wait_fn = wintypes.DWORD(), wapi(self.k, "WaitForSingleObject", wintypes.DWORD, wintypes.HANDLE, wintypes.DWORD)
+        exited = bool(self.handle) and wait_fn(self.handle, 0) == 0
+        value = code.value if exited and wapi(self.k, "GetExitCodeProcess", wintypes.BOOL, wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD))(self.handle, ctypes.byref(code)) else None
+        stuck = not exited and bool(self.handle) and hung()
+        return {"exit_code": value, "exited": exited, "classification": classify_exit(value, crash=crash, hung=stuck)} if exited or stuck or crash or not self.handle else None
+    def close(self):
+        if self.handle: wapi(self.k, "CloseHandle", wintypes.BOOL, wintypes.HANDLE)(self.handle)
+        self.handle = None
 def _skyrim_pid_alive(pid, enumerate_pids):
     if os.name != "nt": return pid in enumerate_pids()
     try:
@@ -1478,12 +1497,15 @@ def run_visits_stage(res, evidence, *, sky_ok, sender, capture, wait, sample, al
         res["visits"] = vm.unavailable_blocks("SKYLINK_UNAVAILABLE")
         return finish("VISIT_SKYLINK_UNAVAILABLE", status="UNVERIFIED")
     source, _, safe = _stage_sampler(sky_ok, sample, native_sample)
-    evidence["visits_world_source"], pending, retries = source, {}, {}
+    evidence["visits_world_source"], pending, retries, frames = source, {}, {}, {}
     def send_for(command, before):
         pending.clear()
         spec = next(s for s in vm.VISITS if s["command"] == command)
         world_closed = {"verified": isinstance(before, dict) and before.get("loaded") is True, "source": source}
-        once = lambda tag="": send_guarded_console_command(sender, command, capture=lambda lbl: capture(f"visit-{spec['key']}{tag}-{lbl}"), visit_world_closed=world_closed)
+        def keep_first(shot):
+            frames.setdefault(spec["key"], shot)
+            return shot
+        once = lambda tag="": send_guarded_console_command(sender, command, capture=lambda lbl: keep_first(capture(f"visit-{spec['key']}{tag}-{lbl}")), visit_world_closed=world_closed)
         if isinstance((outcome := once()), dict) and outcome.get("status") == "REFUSED_FOREGROUND" and outcome.get("keys") == 0 and recover_focus and recover_focus():
             if visit_fits is not None and not visit_fits(spec): return {"status": "REFUSED", "reason": vm.BUDGET_REASON, "keys": 0, "focus_retry": False}
             fresh = safe()
@@ -1503,6 +1525,14 @@ def run_visits_stage(res, evidence, *, sky_ok, sender, capture, wait, sample, al
         return wait(seconds)
     visits, failure, aborted = vm.run_visits(send_for=send_for, sample=safe, tick=tick, alive=alive, crash_probe=crash_probe, clock=clock, fits=visit_fits)
     res["visits"], evidence["visits_stage"] = {k: dict(v, coc_retry=retries[k]) if k in retries else v for k, v in visits.items()}, {"stage_s": round(since_launch(), 1)}
+    if not failure and not aborted:  # the frame before the dungeon command already shows Whiterun
+        res["visits"]["whiterun"]["lighting"] = vm.lighting_report([frames.get("dungeon")])
+        pair = [capture("visit-dungeon-arrival")]  # at most 9.5 s, inside NATIVE_RESERVE_S
+        if wait(SAME_SCENE_GAP_S): return True
+        light = res["visits"]["dungeon"]["lighting"] = vm.lighting_report([*pair, capture("visit-dungeon-arrival-2")])
+        if light["status"] == "FAIL":
+            res["visits"]["dungeon"].update(status="FAIL", reason=light["reason"])
+            failure = ("dungeon", light["reason"])
     mark("visits_end")
     if aborted: return True
     if failure:
@@ -2142,7 +2172,7 @@ def native_session_expiry_restore(lines):
     return proof if all(stamps) and dt.timedelta(0) <= stamps[2] - stamps[0] <= dt.timedelta(seconds=1) else None
 NATIVE_SESSION_S, NATIVE_STATE_WAIT_S, NATIVE_RESERVE_S, NATIVE_MCM_MIN_S = 900.0, 12.0, 20.0, 60.0
 NATIVE_OCCLUSION_RECOVERY_S = 4 * (0.8 + 0.5)
-CAPTURE_TIMEOUT_S, ARRIVAL_CAPTURE_TIMEOUT_S, FOCUS_RETURN_S = 4.0, 10, 8.0
+CAPTURE_TIMEOUT_S, ARRIVAL_CAPTURE_TIMEOUT_S, FOCUS_RETURN_S, SAME_SCENE_GAP_S = 4.0, 10, 8.0, 1.5
 CONSOLE_OPEN_S, CONSOLE_PAUSE_S, CONSOLE_ENTER_S, CONSOLE_CLOSE_S, CONSOLE_KEY_GAP_S = 0.6, 1.5, 1.0, 0.6, 0.04
 LOAD_POLL_OVERSHOOT_S, NATIVE_SESSION_BUDGET = 5.0, "NATIVE_SESSION_BUDGET"
 NATIVE_RESTORE_S = NATIVE_REQUEST_TIMEOUT_S + NATIVE_STATE_WAIT_S
@@ -2607,6 +2637,12 @@ CHARACTER_QUESTIONS = {  # asked on in-world frames only, beside ADVISOR_QUESTIO
     "floating_or_exploded_hair": {"type": "noul", "instructions": "Is a character's hair floating detached above the scalp or splayed horizontally outward like stiff wings?"}}
 CHARACTER_FLAGS, CHARACTER_FLAG_P = {"neck_seam_or_grey_face": "CHARACTER_NECK_SEAM_OR_GREY_FACE", "floating_or_exploded_hair": "HAIR_FLOATING_EXPLODED"}, 0.65
 HEALTH_DEFECTS, DEFECT_REPAIR = {"visual_artifact": "RENDER_ARTIFACT", "english_or_rawkey": "ENGLISH_LEAK"}, {**dict.fromkeys(CHARACTER_FLAGS.values(), "faceforward"), "RENDER_ARTIFACT": "texture_qa", "ENGLISH_LEAK": "cht"}
+HEALTH_PAIRS = {"after-walk": "final", "action-activate": "action-activate-2", "visit-dungeon": "visit-dungeon-2"}  # two frames of one scene
+def mark_transient(health):  # a defect the second frame of the same scene does not show is a glitch: reported, never a PASS
+    for first, second in HEALTH_PAIRS.items():
+        if (health.get(first) or {}).get("status") == "FAIL" and (health.get(second) or {}).get("status") == "PASS":
+            health[first] = dict(health[first], status="TRANSIENT", raw_status="FAIL")
+            print(f"[world] TRANSIENT visual defect in {first}: {health[first].get('choice')} (absent in {second})")
 def judge_face_frames(paths, judge, profile_dir):
     seen, spy = [], lambda path, *a, **kw: seen.append((str(path), v := judge(path, *a, **kw))) or v
     out = __import__("modops_combat_qa").judge_face(paths, spy, profile_dir)
@@ -2941,10 +2977,14 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
                 res["main_menu_qa"] = settle_vision_jobs({"main_menu": vision_jobs.pop("menu")}, deadline)["main_menu"]
                 modops_uiqa.log_english_text("main_menu", res["main_menu_qa"])
             for row, fut in vision_jobs.pop("menu_ui", ()): modops_uiqa.apply_ui_verdict(row, settle_vision_jobs({row["name"]: fut}, deadline)[row["name"]])
-            if not gating_only and (hj := vision_jobs.pop("health", None)): res.setdefault("mod_health", {}).update(settle_vision_jobs(hj, deadline))
+            if not gating_only and (hj := vision_jobs.pop("health", None)):
+                (health := res.setdefault("mod_health", {})).update(settle_vision_jobs(hj, deadline))
+                mark_transient(health)
             if isinstance(res.get("ui_qa"), dict) and res["ui_qa"].get("status") == "DEFERRED": modops_uiqa.finalize_ui_result(res["ui_qa"], mcm_gating=vision_jobs.get("mcm_gating", True))
         finally:
             if not gating_only: (vision_jobs.clear(), pool.shutdown(wait=False, cancel_futures=True))
+    def health_job(key, frame, context="world_hud"):
+        if vision_jobs and (frame or {}).get("path"): vision_jobs.setdefault("health", {})[key] = vision_jobs["pool"].submit(before_native_deadline, vision_jobs["deadline"], functools.partial(modops_uiqa.mod_health_verdict, frame, context=context, judge=bg_judge, profile_dir=ctx.profile_dir))
     def mark(event):
         state["signal"] = event
         evidence.setdefault("timeline", []).append({"t": since(), "event": event})
@@ -3097,6 +3137,7 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
         modops.game_pid_observed(ctx, owned)
         state["pid"] = owned[0]
         if state["pid"] is None: return stop_run("QA_DRIVER_UNVERIFIED", error="no new SkyrimSE.exe PID after launch")
+        if os.name == "nt" and subprocess.Popen is _REAL_POPEN: state["exit_watch"] = _try_or(lambda: ExitWatch(state["pid"]), None, Exception)
         mark("skyrim_started")
         from modops_ime import GameImeGuard
         ime_guard, focus = GameImeGuard(state["pid"]), st.FocusRecovery(state["pid"], mode="verify")
@@ -3278,7 +3319,14 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
         if visual_checks:
             import concurrent.futures, functools, modops_actions_extra, modops_models, modops_uiqa, modops_vision
             from modops_uiqa import camera_group_verdict, ui_verdict
-            res["extra_actions"] = modops_actions_extra.run_extra(ui_sender, native, capture=ui_cap, health_check=check, window_state=win_hung)
+            container = []
+            def extra_cap(label):
+                frame = ui_cap(label)
+                if label == "action-activate":  # the container menu stays open for a second frame
+                    time.sleep(SAME_SCENE_GAP_S)
+                    container[:] = [("action-activate", frame), ("action-activate-2", ui_cap(label + "-2"))]
+                return frame
+            res["extra_actions"] = modops_actions_extra.run_extra(ui_sender, native, capture=extra_cap, health_check=check, window_state=win_hung)
             if res["reason"] is not None or check(): return
             res["face_discoloration_fix"] = combat_qa.face_fix_check(ctx.profile_dir)
             tune_hz, combat_dwm_hz = (read_json_or(ctx.profile_dir / "modops-tune.json", {}).get("hardware") or {}).get("refresh_hz"), []
@@ -3303,8 +3351,7 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
                     except BaseException as exc:
                         body_err = exc
                         raise
-                    finally:
-                        if PERF_RESUME_SETTLE_S > 0: time.sleep(PERF_RESUME_SETTLE_S)
+                    finally:  # the native sampler drops the first 0.4 s after a resume
                         try: perf_request("perf_start")
                         except Exception:
                             if body_err is None: raise
@@ -3341,7 +3388,8 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
                 combat_jobs.update({"tpose-" + lbl: submit(combat_qa.judge_tpose, paths, bg_judge, ctx.profile_dir) for lbl, paths in combat_qa.tpose_frames(combat_res.get("frames")).items()})
                 camera_jobs.update({lbl: vision_pool.submit(camera_group_verdict, cam_groups.get(lbl) or {}, judge=bg_judge, profile_dir=ctx.profile_dir, gating=(lbl == modops_uiqa.CAMERA_GATING_GROUP), time_left=lambda: session_end - time.time()) for lbl in sorted(CAMERA_JUDGED_GROUPS, key=lambda l: l != modops_uiqa.CAMERA_GATING_GROUP)})
                 combat_jobs.update({"face-" + i["subject"]: submit(judge_face_frames, i.get("paths") or i["path"], bg_judge, ctx.profile_dir) for i in (combat_res.get("faces") or [])})
-                vision_jobs.setdefault("health", {}).update({"action-activate": submit(modops_uiqa.mod_health_verdict, {"path": g["screenshot"]}, context="container_loot_hover", judge=bg_judge, profile_dir=ctx.profile_dir) for g in (res.get("extra_actions") or {}).get("groups", ()) if g.get("name") == "activate_door_or_container" and g.get("screenshot")})
+                combat_jobs.update({"facedetail-" + i["subject"]: submit(combat_qa.judge_face_detail, i["path"], bg_judge, ctx.profile_dir) for i in (combat_res.get("faces") or [])})
+                for key, frame in container: health_job(key, frame, "container_loot_hover")
                 evidence["vision_jobs_submitted"] = len(camera_jobs) + len(combat_jobs) + len(menu_jobs) + 1
             vision_jobs.update(pool=vision_pool, deadline=session_end, camera=camera_jobs, combat=combat_jobs, menu=None, menu_ui=menu_jobs, mcm_gating=mcm_gating_flag, submit=submit_pending_vision)
             res["ui_qa"] = ({"status": "SKIPPED_DIAGNOSTIC"} if skip_ui_menus else modops_uiqa.run_ui_checks(ui_sender, native, capture=ui_cap, profile_dir=ctx.profile_dir, health_check=check, judge=judge_frame, phase="menus", deadline_s=menus_deadline - budget.clock(), deferred_checks=menu_vision_queue, **smoke_ui_flags))
@@ -3397,14 +3445,15 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
             res["walk"]["occlusion_recovery"] = recovery
             if recovery.get("foreground_lost"): res["walk"].update(refused=True, status="NOT_FOREGROUND")
             if recovery_failed: return
-        if vision_jobs and (aw := next((s for s in reversed(res["screenshots"]) if s.get("label") == "after-walk" and s.get("path")), None)):
-            vision_jobs.setdefault("health", {})["after-walk"] = vision_jobs["pool"].submit(before_native_deadline, vision_jobs["deadline"], functools.partial(modops_uiqa.mod_health_verdict, aw, judge=bg_judge, profile_dir=ctx.profile_dir))
+        labelled = lambda label: next((s for s in reversed(res["screenshots"]) if s.get("label") == label and s.get("path")), None)
+        health_job("after-walk", labelled("after-walk"))
         skylink_sample("after_walk")
         mark("idle_start")
         sample("idle_start")
         state["phase"] = "idle"
         if wait(idle_seconds): return
         final_world_frame, final_sender_sent = shot("final"), sender.sent
+        health_job("final", final_world_frame)
         sample("final")
         skylink_sample("idle")
         mark("idle_end")
@@ -3515,12 +3564,7 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
                 if budget is not None and budget.skipped: evidence["native_session_budget"] = list(budget.skipped)
                 visits_failed = NATIVE_SESSION_BUDGET not in (res.get("reason"), *res.get("secondary_reasons", ()))
                 return
-        settle_vision()
-        camera_warnings = modops_uiqa.camera_gate(res.get("camera_qa"))[1] if visual_checks else []
-        if visual_checks and (not res.get("camera_qa") or any(_no_backend_verdict(v) for v in res["camera_qa"].values())): camera_warnings.insert(0, _unverified("VISION_BACKEND_UNAVAILABLE", group="camera_coverage"))
-        if camera_warnings:
-            res["camera_warnings"] = camera_warnings
-            print("[world] WARNING: report-only camera verdicts: " + ", ".join(f"{w['group']}={w['status']}" for w in camera_warnings))
+            for key in ("visit-dungeon", "visit-dungeon-2"): health_job(key, labelled(key.replace("dungeon", "dungeon-arrival")), "dungeon_world_hud")
         # Full native restore after the save-check and the MCM pages (T22).
         do_restore = lambda extra=(): _try_or(lambda: native.restore(alive=pid_alive), None, (NativeQAError, OSError, ValueError, *extra), lambda exc: {"status": "UNVERIFIED", "error": str(exc)})
         restored = do_restore()
@@ -3536,7 +3580,9 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
             if (prepared and res["qa_player_restore"]["status"] == "UNVERIFIED" and res["status"] != "CRASH" and res["reason"] not in ("IN_GAME_MESSAGE_BOX", "DESKTOP_LEASE_LOST") and not visits_failed):
                 if res["status"] != "PASS" and res["reason"] not in (None, NATIVE_SESSION_BUDGET): res["secondary_reasons"] = [*res.get("secondary_reasons", []), "QA_PLAYER_RESTORE_UNVERIFIED"]
                 else: finish("QA_PLAYER_RESTORE_UNVERIFIED", status="UNVERIFIED")
-        _try_or(settle_vision, None, Exception, lambda exc: evidence.update(vision_settle_error=_err(exc)))
+        if watch_exit := state.get("exit_watch"):
+            res["process_exit"] = _try_or(lambda: watch_exit.report(res.get("crash") or crash_now(), lambda: win_hung().get("hung") is True), None, Exception)
+            _try_or(watch_exit.close, None, Exception)
         with contextlib.suppress(Exception): vram.stop()
         evidence["focus_incidents"] = list(focus.events) if focus is not None else []
         if advisor is not None: advisor.stop()
@@ -3569,10 +3615,17 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
             if native is not None and (errors := native.cleanup()):
                 evidence["native_cleanup_errors"] = errors
                 if res["status"] != "CRASH": finish("QA_NATIVE_CLEANUP_UNVERIFIED", status="UNVERIFIED")
-        finally:
+        finally:  # the game is closed: judging the last screenshots costs no idle game time
+            _try_or(settle_vision, None, Exception, lambda exc: evidence.update(vision_settle_error=_err(exc)))
             if advisor is not None:
                 advisor.join(ADVISOR_JOIN)
                 res["advisor"] = advisor.evidence()
+        if visual_checks and native_restored:
+            camera_warnings = modops_uiqa.camera_gate(res.get("camera_qa"))[1]
+            if not res.get("camera_qa") or any(_no_backend_verdict(v) for v in res["camera_qa"].values()): camera_warnings.insert(0, _unverified("VISION_BACKEND_UNAVAILABLE", group="camera_coverage"))
+            if camera_warnings:
+                res["camera_warnings"] = camera_warnings
+                print("[world] WARNING: report-only camera verdicts: " + ", ".join(f"{w['group']}={w['status']}" for w in camera_warnings))
         with contextlib.suppress(Exception): _awake.close()
         if blocking := visual_blocking_defects(res, gate_language="profile_size" not in evidence and getattr(ctx, "lang", "zh") != "en"):
             res["blocking_defects"], codes = blocking, ", ".join(f"{b['code']} -> {b['repair']}" for b in blocking)

@@ -623,7 +623,9 @@ class MainMenuSignalAndNativeSurface(unittest.TestCase):
         self.assertEqual(({"path": "menu.png"}, [("sleep", 1.0), "shot"]), (frame, order))
         cpp, src = (ROOT / "tools/qa_coc/ModOpsQACoc.cpp").read_text(encoding="utf-8"), (ROOT / "tools/modops_worldqa.py").read_text(encoding="utf-8")
         hold = int(re.search(r"kMenuSettle = std::chrono::milliseconds\((\d+)\)", cpp).group(1))
-        self.assertTrue("Clock::now() - menuReadyAt < kMenuSettle" in cpp and hold / 1000.0 > wq.MAIN_MENU_SETTLE_S + 0.8 and "time.sleep(3.0)" not in src and "MAIN_MENU_SIGNAL_MISSING" in src and "UnlockWord" not in cpp)
+        self.assertTrue("Clock::now() - menuReadyAt < kMenuSettle" in cpp and hold / 1000.0 > wq.MAIN_MENU_SETTLE_S + 0.8 and "time.sleep(3.0)" not in src and "MAIN_MENU_SIGNAL_MISSING" in src)
+        unlock = cpp[cpp.index('command == "shout"'):cpp.index('command == "equip"')]  # a shout with no unlocked word equips but never fires
+        self.assertTrue(unlock.index("kDragonSouls);") < unlock.index("word->SetPlayerKnows(true);") < unlock.index("player->UnlockWord(word);") < unlock.index("SetActorValue(RE::ActorValue::kDragonSouls, souls)") and '"shout_level":{}' in cpp)
         for cmd in ("shout", "equip", "activate"): self.assertTrue(cmd in wq.NativeQAControl.COMMANDS and f'command == "{cmd}"' in cpp and f'command != "{cmd}"' in cpp)
         for needle in ('"shout_equipped"', '"container_menu_open"', '"shield_worn"', '"activate_issued"', "original.addedShout", "original.addedShield", "qaBookRef",
                        "QAItemCount(player, QAShield()) == original.shieldCount", "player->HasShout(QAShout()) == original.knowsShout", "QA_BOOK_WORLD_PLACED", "QA_BOOK_WORLD_NOT_READY",

@@ -122,8 +122,8 @@ class HarnessExtensions(ModelCase):
             with contextlib.redirect_stdout(io.StringIO()) as out: self.assertEqual(0, models.main([flag, "--config", str(self.cfg)]))
             self.assertEqual(({"ok": True, "allow_harness_extensions": want}, {"mo2": "D:/MO2", "models": {"jobs": {}, "allow_harness_extensions": want}}), (json.loads(out.getvalue()), json.loads(self.cfg.read_text("utf-8"))))
 class AgyCanary(ModelCase):
-    def record(self, folder, mtime, status="PASS", version="2.0"):
-        rec = {**models._AGY_PASS, "status": status, "version": version, "child_processes_observed": 0, "raw_output_sha256": "a" * 64}
+    def record(self, folder, mtime, status="PASS", version="2.0", **extra):
+        rec = {**models._AGY_PASS, "status": status, "version": version, "child_processes_observed": 0, "raw_output_sha256": "a" * 64, **extra}
         os.utime(put(models._agy_canary_file(folder), json.dumps(rec)), ns=(mtime * 10**9,) * 2)
     def test_newest_record_of_this_version_decides(self):
         self.assertFalse(models._agy_verified(self.prof))
@@ -134,6 +134,22 @@ class AgyCanary(ModelCase):
                 self.assertEqual(want, models._agy_verified(self.prof))
         models._agy_canary_file(self.prof).unlink(), self.record(None, 3)
         self.assertTrue(models._agy_verified(self.prof))  # the shared record alone is enough
+    def test_a_record_counts_only_for_its_extension_mode(self):
+        strict, opened = {"extensions": False}, {"extensions": True}
+        verified = lambda: tuple(models._agy_verified(self.prof, config=c) for c in (None, {}, {"allow_harness_extensions": True}))
+        for own, shared, want in (((1, "PASS", {}), (1, "PASS", strict), (True, True, False)), ((2, "PASS", opened), (1, "FAIL", {}), (False, False, True)),
+                                  ((1, "PASS", opened), (2, "FAIL", opened), (False, False, False)), ((5, "PASS", opened), (5, "FAIL", opened), (False, False, False)),
+                                  ((1, "PASS", strict), (9, "FAIL", opened), (True, True, False)), ((1, "PASS", opened), (9, "PASS", strict), (True, True, True))):
+            with self.subTest(own=own, shared=shared):
+                self.record(self.prof, *own[:2], **own[2]), self.record(None, *shared[:2], **shared[2])
+                self.assertEqual(want, verified())
+    def test_the_canary_runs_the_flags_of_the_current_mode_and_records_it(self):
+        for value in (False, "true", True):
+            put(self.cfg, json.dumps({"models": {"allow_harness_extensions": value}}))
+            seen = []
+            rec = models.agy_isolation_canary(self.prof, runner=lambda args, **kw: seen.extend(args) or {"status": "ERROR"}, settings=self.cfg)
+            self.assertEqual((value is True, value is not True, True), (rec["extensions"], "--disable-slash-commands" in seen, "--sandbox" in seen))
+            self.assertEqual(rec, json.loads(models._agy_canary_file(self.prof).read_text("utf-8")))
     def test_only_an_explicit_connect_or_select_runs_the_canary(self):
         self.found["agy"] = agy = str(put(self.root / "bin/agy.exe"))
         connect = lambda: models.auto_connect_detected(self.cfg, port_probe=lambda p: False, env={}, which_fn=lambda n: agy if n == "agy" else None, profile_dir=self.prof)

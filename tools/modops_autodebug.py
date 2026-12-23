@@ -235,7 +235,7 @@ def auto_quarantine_crash_dll(ctx, dx, entries=()):
     """Second fresh crash in one add-on's SKSE DLL: quarantine it (no baseline, ModOps, generator or depended-on mod); the next profile write keeps it off."""
     if not isinstance(dx, dict) or dx.get("stale") or getattr(ctx, "dry", False): return None
     import modops
-    from modops_autogen import quarantine_digest
+    from modops_autogen import quarantine_digest, update_quarantine_file
     dlls = {d for n in (dx.get("faulting"), dx.get("module"), *(dx.get("stack_dlls") or ())) if (d := str(n or "").split("+", 1)[0].replace("/", "\\").rsplit("\\", 1)[-1].strip().casefold()).endswith(".dll") and d not in SYSTEM_DLLS}
     if len(mods := {prov[d] for prov in (_providers(ctx),) for d in dlls if d in prov}) != 1: return None
     culprit, rows, profile = next(iter(mods)), [e for e in entries or () if isinstance(e, dict)], Path(ctx.profile_dir)
@@ -248,8 +248,7 @@ def auto_quarantine_crash_dll(ctx, dx, entries=()):
     skey = f"{culprit}:{digest}"
     write_json(strikes_path, {**strikes, skey: (count := int(strikes.get(skey) or 0) + 1)})
     if count < 2: return None
-    held = data if isinstance(data := read_json_or(q_path := profile / "modops-quarantine.json", {}), dict) else {}
-    write_json(q_path, {**held, culprit: digest})
+    update_quarantine_file(profile / "modops-quarantine.json", lambda held: held.update({culprit: digest}))
     print(f"[crash-self-heal] auto-quarantined repeated crash DLL mod: {culprit}")
     return culprit
 SECTION_RE, REGISTER_LABEL = re.compile(r"^([A-Z][A-Z ]+):\s*$"), re.compile(r"R[A-Z]{2}|R\d{1,2}[DWB]?|[ER]?FLAGS|XMM\d{1,2}|[CDEFGS]S")

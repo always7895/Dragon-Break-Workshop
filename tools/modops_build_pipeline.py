@@ -377,9 +377,10 @@ def sliderset_coverage(ctx, body, *, himbo=None):
         if name.casefold() in enabled_cf and (root := _slider_dir(ctx, name)).is_dir():
             try: groups_found.update(_body_xml_names(root)[1])
             except (ET.ParseError, OSError) as exc: errors.append(f"{name}: {type(exc).__name__}")
+    from modops_loggates import bodyslide_uncovered_rows
     missing_groups, not_enabled = sorted(set(body.get("groups", [])) - groups_found), sorted(n for n in sources if n.casefold() not in enabled_cf)
-    return {"enabled_with_sets": rows, "uncovered": uncovered, "missing_groups": missing_groups,
-        "configured_not_enabled": not_enabled, "errors": errors, "himbo_status": himbo_status,
+    return {"enabled_with_sets": rows, "uncovered": uncovered, "uncovered_rows": bodyslide_uncovered_rows(ctx.mo2, uncovered),
+        "missing_groups": missing_groups, "configured_not_enabled": not_enabled, "errors": errors, "himbo_status": himbo_status,
         "status": "PASS" if not (uncovered or missing_groups or errors or not_enabled) else "UNVERIFIED"}
 MERGE_UNVERIFIED = ("FAILED", "UNVERIFIED", "UNOWNED_OR_TAMPERED_OUTPUT")
 def e5_verdict(coverage, winners, merge_status=None): return "FAIL" if winners["status"] == "FAIL" else ("UNVERIFIED" if coverage["status"] != "PASS" or merge_status in MERGE_UNVERIFIED else "PASS")

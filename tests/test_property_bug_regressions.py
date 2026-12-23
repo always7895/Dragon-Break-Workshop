@@ -1704,6 +1704,38 @@ class W15PexAndQaEvidence(unittest.TestCase):
             for lang in (True, False):
                 want = {c for c, seen in hits.items() if len(seen) > 1 and (lang or c != "ENGLISH_LEAK")}
                 with self.subTest(seed=SEED, i=i, lang=lang): self.assertEqual(want, {b["code"] for b in wq.visual_blocking_defects(res, gate_language=lang)})
+    def test_same_scene_pair_blocks_twice_and_marks_a_one_frame_defect_transient(self):
+        states = ("PASS", "FAIL", "UNVERIFIED")
+        for (first, second), a, b in itertools.product(wq.HEALTH_PAIRS.items(), states, states):
+            health = {first: {"status": a, "choice": "visual_artifact"}, second: {"status": b, "choice": "visual_artifact"}}
+            with self.subTest(pair=first, a=a, b=b), mock.patch("builtins.print"):
+                wq.mark_transient(health)
+                self.assertEqual(("TRANSIENT" if (a, b) == ("FAIL", "PASS") else a, b), (health[first]["status"], health[second]["status"]))
+                self.assertEqual((a, b) == ("FAIL", "FAIL"), bool(wq.visual_blocking_defects({"mod_health": health})))
+    def test_rule_triage_is_report_only_and_optional(self):
+        ctx = SimpleNamespace(mo2=Path("M"), profile_dir=Path("P"), ini=Path("I"))
+        def boom(*_a): raise ValueError("bad log")
+        for fn, want in ((lambda *a: {"missing_plugin": 2, "args": a}, {"missing_plugin": 2, "args": (Path("M"), Path("P"), Path("I/SKSE"))}), (boom, "RULE_TRIAGE_ERROR"), (None, None)):
+            res, finished = {"status": "PASS", "game_closed": True}, []
+            with mock.patch.object(lg, "evaluate_run", return_value={"status": "PASS", "blockers": []}), mock.patch.object(lg, "evaluate_e4", return_value={}), mock.patch.object(lg, "merge_e4"), mock.patch.object(lg, "summary_lines", return_value=[]), mock.patch.object(lg, "triage_rule_logs", fn, create=True):
+                wq._apply_log_gates(ctx, res, 1.0, finished.append)
+            got = res["log_gates"].get("rule_triage")
+            self.assertEqual((want, []), (got["reason"] if fn is boom else got, finished))
+    def test_exit_code_classes(self):
+        for code, kw, want in ((0xC0000005, {}, "crash"), (0xC0000409, {}, "crash"), (0x80000003, {}, "crash"), (3, {}, "crash"), (0, {"crash": {"log": "x"}}, "crash"), (0, {}, "external_close"), (1, {}, "external_close"), (0xC000013A, {}, "external_close"),
+                               (None, {"hung": True}, "hang"), (None, {}, "unknown"), (77, {}, "unknown")):
+            with self.subTest(code=code, kw=kw): self.assertEqual(want, wq.classify_exit(code, **kw))
+    @unittest.skipUnless(os.name == "nt", "Win32 process API")
+    def test_exit_watch_reads_the_real_code_after_the_process_ended(self):
+        for code, want in ((0, "external_close"), (0xC0000005, "crash")):
+            proc = subprocess.Popen([sys.executable, "-B", "-c", f"import sys, ctypes; sys.stdin.read(); ctypes.windll.kernel32.ExitProcess({code})"], stdin=subprocess.PIPE, creationflags=subprocess.CREATE_NO_WINDOW)
+            watch = wq.ExitWatch(proc.pid)
+            try:
+                self.assertEqual((None, "hang"), (watch.report(None, lambda: False), watch.report(None, lambda: True)["classification"]))
+                proc.stdin.close(), proc.wait(20)
+                self.assertEqual({"exit_code": code, "exited": True, "classification": want}, watch.report(None, lambda: self.fail("no window left")))
+            finally: watch.close(), proc.poll() is None and proc.kill()
+            self.assertIsNone(watch.handle)
     def test_post_exit_log_blocks_only_on_the_last_session(self):
         head, bad, ok = "SKSE64 runtime: initialize (version = 1.7.104)\n", "plugin C:\\Data\\SKSE\\Plugins\\{}.dll (00000001 X 00000001) {}\n", "loaded correctly (handle 1)"
         rows = [bad.format("Disabled", reason) for reason in C01SkseLogKeyword.REJECT if "couldn't" not in reason] + ["couldn't load plugin C:\\Data\\SKSE\\Plugins\\X.dll (error 126)\n"]

@@ -170,15 +170,15 @@ class QACocForkOffline(FakeMO2, unittest.TestCase):
         post = "void PostControl()" + src.split("    void PostControl()", 1)[1].split("    void Stop(", 1)[0]
         post_poll = "void PostPoll()\n    {" + src.split("    void PostPoll()\n    {", 1)[1].split("    class MenuSignal", 1)[0]
         harness = ("#include <Windows.h>\nDWORD simulatedTid = 40372;\nDWORD SimulatedThreadId() { return simulatedTid; }\n#define GetCurrentThreadId SimulatedThreadId\n"
-                   "#include <atomic>\n#include <chrono>\n#include <filesystem>\n#include <fstream>\n#include <functional>\n#include <mutex>\n#include <optional>\n#include <string>\n#include <string_view>\n#include <vector>\n"
-                   "using Clock = std::chrono::steady_clock;\nnamespace SKSE { namespace log { template<class... T> void info(const char*, T&&...) {} template<class... T> void error(const char*, T&&...) {} } }\n"
+                   "#include <atomic>\n#include <chrono>\n#include <filesystem>\n#include <fstream>\n#include <functional>\n#include <mutex>\n#include <optional>\n#include <stdexcept>\n#include <string>\n#include <string_view>\n#include <vector>\n"
+                   "using Clock = std::chrono::steady_clock;\nstd::function<void()> onInfo;\nnamespace SKSE { namespace log { template<class... T> void info(const char*, T&&...) { if (onInfo) onInfo(); } template<class... T> void error(const char*, T&&...) {} } }\n"
                    "void Log(const char*) {}\nvoid StopInputTrace() {}\n"
                    "struct Tasks { std::vector<std::function<void()>> queue; void AddUITask(std::function<void()> t) { queue.push_back(std::move(t)); } } tasks;\nTasks* taskInterface = &tasks;\n"
                    "bool controlPending = false; std::uint64_t controlGeneration = 0; std::string controlQueuedId; std::atomic<bool> controlExpired{false};\n"
                    "std::filesystem::path requestPath; std::string lastRequest, pendingRequest, pendingCommand, pendingBody; bool pendingOK = false;\n"
                    "struct ControlResult { std::string id, command, body; bool ok; Clock::time_point seen, queued, run; };\nstd::mutex controlResultMutex; std::optional<ControlResult> completedControl; Clock::time_point pendingRun{};\n"
-                   "std::vector<std::string> processed, published;\nbool PublishControlReply() { lastRequest=pendingRequest; published.push_back(pendingRequest); pendingRequest.clear(); return true; }\n"
-                   "ControlResult BuildControlReply(const std::string& id, const std::string& command, Clock::time_point seen, Clock::time_point queued, Clock::time_point run) { processed.push_back(id); return {id,command,\"{}\",true,seen,queued,run}; }\n"
+                   "std::vector<std::string> processed, published;\nbool PublishControlReply() { { std::ofstream f(requestPath.wstring() + L\".body\"); f << pendingBody; } lastRequest=pendingRequest; published.push_back(pendingRequest); pendingRequest.clear(); return true; }\n"
+                   "ControlResult BuildControlReply(const std::string& id, const std::string& command, Clock::time_point seen, Clock::time_point queued, Clock::time_point run) { processed.push_back(id); if (id[0] == 'd') throw std::runtime_error(\"bad \\\"quote\\\"\"); return {id,command,\"{}\",true,seen,queued,run}; }\n"
                    + post +
                    "int main(int argc, char** argv) { if (argc != 2) return 1; requestPath = argv[1]; const std::string a(32,'a'), b(32,'b'), c(32,'c');\n"
                    "auto write = [](const std::string& id) { std::ofstream f(requestPath); f << id << \" state\\n\"; };\n"
@@ -187,7 +187,12 @@ class QACocForkOffline(FakeMO2, unittest.TestCase):
                    "tasks.queue[0](); if (!processed.empty()) return 4; simulatedTid=63556; tasks.queue[1](); if (processed.size()!=1 || processed[0]!=b) return 5;\n"
                    "PostControl(); if (published.size()!=1 || published[0]!=b) return 6; simulatedTid=45816; write(c); PostControl(); if (tasks.queue.size()!=3) return 7;\n"
                    "tasks.queue[2](); if (processed.size()!=2 || processed[1]!=c || controlPending) return 8; PostControl();\n"
-                   "if (processed.size()!=2 || processed[1]!=c || published.size()!=2 || published[1]!=c) return 12; return 0; }\n")
+                   "if (processed.size()!=2 || processed[1]!=c || published.size()!=2 || published[1]!=c) return 12;\n"
+                   # a reply that completes between the top check and the queue lock is published, never run a second time
+                   "const std::string d(32,'d'), e(32,'e'); write(e); bool fired = false; onInfo = [&] { if (fired) return; fired = true; completedControl = ControlResult{c,\"state\",\"{}\",true,{},{},{}}; }; PostControl(); if (tasks.queue.size()!=3) return 13;\n"
+                   "PostControl(); if (tasks.queue.size()!=4) return 14; tasks.queue[3](); PostControl(); if (published.back()!=e || processed.size()!=3) return 15;\n"
+                   # an exception answers once with ok=false and the same request is never queued again
+                   "write(d); PostControl(); tasks.queue[4](); if (controlPending) return 16; for (int i=0; i<5; ++i) PostControl(); return tasks.queue.size()==5 && processed.size()==4 && published.back()==d ? 0 : 17; }\n")
         msvc, sdk = compiler.parents[3], Path("C:/Program Files (x86)/Windows Kits/10")
         if (sdk / "Lib/10.0.26100.0/um/x64").is_dir():
             env = {**os.environ, "PATH": f"{compiler.parent};{sdk / 'bin/10.0.26100.0/x64'};{os.environ.get('PATH', '')}",
@@ -232,6 +237,8 @@ class QACocForkOffline(FakeMO2, unittest.TestCase):
             self.assertEqual(0, built.returncode, built.stdout + built.stderr)
             for r in runs:
                 self.assertEqual(0, r.returncode, r.stdout + r.stderr)
+        failed = json.loads((self.base / "request.txt.body").read_text(encoding="utf-8"))
+        self.assertEqual(("modops.qa-control.v1", "d" * 32, "state", False, int), (failed["schema"], failed["request_id"], failed["command"], failed["ok"], type(failed["pid"])))
 
     def test_hold_dummy_respawns_stale_dead_dummy(self):
         import modops_combat_qa as cq

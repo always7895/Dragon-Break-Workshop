@@ -10,11 +10,16 @@ TOKEN_ENV, LOCK_ENV = "DBW_HOST_LOCK_TOKEN", "MODOPS_HOST_LOCK"
 LLM_NAMES = frozenset({"abyss", "basalt", "llama-server", "delta-inference", "vllm", "sglang"})
 RAM_MIN_BYTES, VRAM_MIN_MIB = 64 * 1024 ** 3, 24 * 1024
 COMFY_BUSY_WAIT_S, COMFY_BUSY_RETRY_S, LLM_RECLAIM_WAIT_S = 6 * 3600, 300, 30
+# SYNCHRONIZE | MUTEX_MODIFY_STATE for SYSTEM, Administrators, NETWORK SERVICE (CI) and interactive users
+MUTEX_ACCESS, MUTEX_SDDL = 0x100001, "D:P(A;;0x100001;;;SY)(A;;0x100001;;;BA)(A;;0x100001;;;NS)(A;;0x100001;;;IU)"
 class HostLockError(RuntimeError): pass
 def lock_path() -> Path:
     if (override := os.environ.get(LOCK_ENV)): return Path(override)
+    if os.name == "nt": return Path(os.environ.get("PUBLIC") or r"C:\Users\Public") / "Skyrim-ModOps" / "host.lock"  # shared by all sessions
     return Path(os.environ.get("LOCALAPPDATA") or tempfile.gettempdir()) / "Skyrim-ModOps" / "host.lock"
-def basalt_resume_path() -> Path: return lock_path().with_name("resume-basalt.json")
+def basalt_resume_path() -> Path:  # per user: CI in session 0 must never start the user's Basalt
+    if os.environ.get(LOCK_ENV): return lock_path().with_name("resume-basalt.json")
+    return Path(os.environ.get("LOCALAPPDATA") or tempfile.gettempdir()) / "Skyrim-ModOps" / "resume-basalt.json"
 def skyrim_live() -> bool:  # an unreadable process list counts as live: never risk Skyrim's VRAM
     try: return bool(__import__("modops_stability").skyrim_pids())
     except Exception: return True
@@ -37,18 +42,32 @@ def _try_create(path: Path, purpose: str, token: str) -> bool:
     except FileExistsError: return False
     with os.fdopen(fd, "w", encoding="utf-8") as h: json.dump({**owner_record(), "purpose": purpose, "token": token}, h)
     return True
+def _boot_time() -> float:
+    return time.time() - wapi(ctypes.WinDLL("kernel32"), "GetTickCount64", ctypes.c_uint64)() / 1000.0 if os.name == "nt" else 0.0
 def _dead_record(path: Path):
-    try: age = time.time() - path.stat().st_mtime
+    try: mtime = path.stat().st_mtime
     except OSError: return False
-    record = read_json_or(path)
-    return record if (record is None and age > 5) or owner_gone(record) else False
+    record = read_json_or(path)  # a lock older than this boot is dead even if another account reused its PID
+    return record if (record is None and time.time() - mtime > 5) or mtime < _boot_time() - 2.0 or owner_gone(record) else False
+class _SecurityAttributes(ctypes.Structure):
+    _fields_ = [("length", wintypes.DWORD), ("descriptor", wintypes.LPVOID), ("inherit", wintypes.BOOL)]
+def _create_mutex(k32, name: str):
+    a32, sd = ctypes.WinDLL("advapi32", use_last_error=True), wintypes.LPVOID()
+    convert = wapi(a32, "ConvertStringSecurityDescriptorToSecurityDescriptorW", wintypes.BOOL, wintypes.LPCWSTR, wintypes.DWORD, ctypes.POINTER(wintypes.LPVOID), wintypes.LPVOID)
+    if not convert(MUTEX_SDDL, 1, ctypes.byref(sd), None): raise HostLockError(f"host lock guard: SDDL error {ctypes.get_last_error()}")
+    try:
+        sa = _SecurityAttributes(ctypes.sizeof(_SecurityAttributes), sd, False)
+        create = wapi(k32, "CreateMutexExW", wintypes.HANDLE, wintypes.LPVOID, wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD)
+        if not (h := create(ctypes.byref(sa), name, 0, MUTEX_ACCESS)): raise HostLockError(f"host lock guard: CreateMutexExW error {ctypes.get_last_error()}")
+        return h
+    finally: wapi(k32, "LocalFree", wintypes.LPVOID, wintypes.LPVOID)(sd)
 @contextmanager
 def _guard(path: Path):
     if os.name != "nt":  # shortcut: POSIX keeps the rename gap; add fcntl.flock on the lock dir if hosts ever run there
         yield
         return
-    k32, name = ctypes.WinDLL("kernel32", use_last_error=True), "Local\\DBW-HostLock-" + hashlib.sha256(str(path.absolute()).casefold().encode()).hexdigest()[:32]
-    if not (h := wapi(k32, "CreateMutexW", wintypes.HANDLE, wintypes.LPVOID, wintypes.BOOL, wintypes.LPCWSTR)(None, False, name)): raise HostLockError("host lock guard: CreateMutexW failed")
+    k32, name = ctypes.WinDLL("kernel32", use_last_error=True), "Global\\DBW-HostLock-" + hashlib.sha256(str(path.absolute()).casefold().encode()).hexdigest()[:32]
+    h = _create_mutex(k32, name)
     try:
         if wapi(k32, "WaitForSingleObject", wintypes.DWORD, wintypes.HANDLE, wintypes.DWORD)(h, 30_000) not in (0, 0x80): raise HostLockError("host lock guard busy")
         try: yield
@@ -190,13 +209,14 @@ def handoff_gpu_to_skyrim(port, *, vram_usage=None, stage_min=0, http_get=None, 
 def _main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description="Run a command while holding the host lock.")
     run = parser.add_subparsers(dest="cmd", required=True).add_parser("run")
+    run.add_argument("--timeout", type=float, default=600, help="seconds to wait for the lock; goes before the purpose")
     run.add_argument("purpose")
     run.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args(argv)
     cmd = args.command[1:] if args.command[:1] == ["--"] else args.command
     cmd[0] = shutil.which(cmd[0]) or cmd[0]
     try:
-        with held(args.purpose) as token: return subprocess.run(cmd, env=dict(os.environ, **{TOKEN_ENV: token}), creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).returncode
+        with held(args.purpose, timeout=args.timeout) as token: return subprocess.run(cmd, env=dict(os.environ, **{TOKEN_ENV: token}), creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).returncode
     except HostLockError as exc:
         print(f"[hostlock] {exc}", file=sys.stderr)
         return 3

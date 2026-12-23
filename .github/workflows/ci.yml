@@ -13,7 +13,7 @@ jobs:
   smoke:
     if: github.actor != 'dependabot[bot]'
     runs-on: [self-hosted, Windows, X64, skyrim-modops-dev]
-    timeout-minutes: 25
+    timeout-minutes: 55
     steps:
       - name: Check authorized runner
         shell: powershell
@@ -72,7 +72,7 @@ jobs:
           # The host lock starts the suite without a console, so its output goes to a file.
           $log = Join-Path $env:TEMP 'ci-suite.log'
           if (Test-Path -LiteralPath $log) { Remove-Item -LiteralPath $log -Force }
-          python -B .\tools\modops_hostlock.py run ci-suite -- cmd /c "python -B .\tests\run_parallel.py > %TEMP%\ci-suite.log 2>&1"
+          python -B .\tools\modops_hostlock.py run --timeout 1800 ci-suite -- cmd /c "python -B .\tests\run_parallel.py > %TEMP%\ci-suite.log 2>&1"
           $code = $LASTEXITCODE
           Get-Content $log -ErrorAction SilentlyContinue | Select-String -Pattern '^(FAIL|ERROR):|^Ran |^OK|^FAILED' | Select-Object -Last 40
           if ($code -ne 0) { Get-Content $log -Tail 120 -ErrorAction SilentlyContinue; throw 'tests failed' }

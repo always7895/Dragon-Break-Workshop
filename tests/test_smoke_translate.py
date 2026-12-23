@@ -2,7 +2,7 @@ import hashlib, json, shutil, struct, tempfile, unittest
 from pathlib import Path
 from unittest import mock
 from fixture import ROOT, FakeMO2, modops
-import modops_translate as tr
+import modops_finalscan as fs, modops_translate as tr
 from modops_conflicts import iter_subrecords
 from _helpers import U32, bsa_file, group, plugin_bytes, record, strings_file, sub, z
 EN, CHT_TEXT, CHS_TEXT = "Iron Sword", "鐵劍", "铁剑"
@@ -843,6 +843,39 @@ class GapSmoke(_ProfileBase, unittest.TestCase):
         p_un = Path(r_un["files"][0]["path"])
         self.assertEqual((["B.esp"], ["中文.esp"], ["B.esp"], "鋼劍"),
                          ([f["source"] for f in r_un["files"]], [r["plugin"] for r in r_un["skipped"]["records"]], tr.plugin_header(p_un)["masters"], tr.decode_text(tr.read_plugin_text(p_un)["texts"][0][5])))
+    def _final_after_fill(self, dictionary, mods, plugins):
+        res = self.fill(dictionary)
+        self._install_fill(res, mods, plugins)
+        with mock.patch.object(tr, "load_dictionary", lambda _p: dict(dictionary)): return res, fs.verify_final_winners(self.ctx, glyphs=None)
+    def test_ui_key_overrides_pass_fill_and_final_scan(self):
+        rel, cht = "Interface/Translations/skyui_se_english.txt", {"Back": "返回", "Magnitude": "大小", "Mask": "面具"}
+        rows = lambda *v: b"\xff\xfe" + "".join(f"{k}\t{x}\r\n" for k, x in zip(("$Back", "$Backpack", "$MAGNITUDE", "$Mask", "$NAME"), v)).encode("utf-16-le")
+        fixed = ["返回", "背包", "強度", "面具"]
+        for source in (("返回", "返回", "大小", "麵具", "姓名"), ("Back", "Back", "Magnitude", "Mask", "姓名")):
+            self.mod("UI", {rel: rows(*source), "Interface/Translations/other_english.txt": rows(*source)})
+            self.profile(["UI"], [])
+            res, final = self._final_after_fill(cht, ["UI"], [])
+            out = {Path(r["path"]).name: list(tr.parse_translation_txt(Path(r["path"])).values()) for r in res["resource_files"]}
+            self.assertEqual({"skyui_se_english.txt": [*fixed, "姓名"], "other_english.txt": ["返回", "返回", "大小", "面具", "姓名"]}, out)
+            self.assertEqual((True, []), (final["ok"], final["gate_problems"]))
+            fill = self.mo2 / "mods" / tr.FILL_MOD / rel
+            fill.write_bytes(rows("返回", "上一步", "強度", "面具", "姓名"))
+            with mock.patch.object(tr, "load_dictionary", lambda _p: dict(cht)): bad = fs.verify_final_winners(self.ctx, glyphs=None)
+            self.assertTrue(any("UNVERIFIED_FILL_OVERRIDE: 1 " in p for p in bad["gate_problems"]), bad["gate_problems"])
+            shutil.rmtree(self.mo2 / "mods" / tr.FILL_MOD)
+    def test_camel_case_item_names_are_english_and_other_ids_stay(self):
+        items = ("CONT", "DOOR", "FURN", "MISC", "WEAP")
+        ids = (("QUST", "DialogueHassan"), ("ARMO", "NetchSkin"), ("NPC_", "TestActor"), ("MGEF", "FireEffect"), ("CONT", "Test_Chest"), ("CONT", "Chest01"), ("WEAP", "zzEditorID"), ("CONT", "NPC"), ("BOOK", "TestBook"))
+        recs = [(rt, "TestChest") for rt in items] + list(ids)
+        self.mod("Camel", {"Camel.esp": plugin_bytes([group(rt, record(rt, 0x800 + i, [sub("EDID", z(f"Id{i}")), sub("FULL", z(name))])) for i, (rt, name) in enumerate(recs)])})
+        self.profile(["Camel"], ["Camel.esp"])
+        scan = tr.scan_profile(self.ctx)
+        self.assertEqual({(rt, "TestChest", "EN") for rt in items}, {(g["record"], g["text"], g["class"]) for g in scan.gaps if g["text"] != "NPC"})
+        self.assertEqual({x for x in ids if x[1] != "NPC"}, {(r["record"], r["text"]) for r in scan.plugin_nonprose["camel.esp"]})
+        self.assertGreaterEqual(fs.verify_final_winners(self.ctx, glyphs=None, scan=scan)["counts"]["english_left"], len(items))
+        res, final = self._final_after_fill({"TestChest": "測試箱", "NPC": "人物", "DialogueHassan": "哈桑對話"}, ["Camel"], ["Camel.esp"])
+        self.assertEqual({"測試箱", "人物"}, {tr.decode_text(t[5]) for f in res["files"] for t in tr.read_plugin_text(Path(f["path"]))["texts"]})
+        self.assertEqual((0, True, []), (final["counts"]["english_left"], final["ok"], final["gate_problems"]))
     def test_todo_and_cht_pipeline_flows(self):
         self.mod("A", {"A.esp": self.plugin(self.weap(0x800, FULL="Iron Sword"), self.weap(0x801, FULL="Repeated"), self.weap(0x802, FULL="Repeated"), self.weap(0x803, FULL="Poison"))})
         self.mod("B", {"B.esp": self.plugin(self.weap(0x900, FULL="Elsewhere"))})

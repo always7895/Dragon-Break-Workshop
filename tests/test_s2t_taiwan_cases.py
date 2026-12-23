@@ -99,3 +99,13 @@ class S2TTaiwanCaseAudit(FakeMO2, unittest.TestCase):
             with self.subTest(name=name):
                 reason = model_translate.check_answer({"en": src, "terms": []}, out, taiwan=self.taiwan, ambiguous=self.ambiguous)
                 self.assertTrue(isinstance(reason, str) and reason.startswith(pfx), (name, reason))
+
+    def test_noodle_and_behind_misconversions_only_fix_safe_phrases(self):
+        for bad, good in (("龍祭司麵具", "龍祭司面具"), ("至高皇後", "至高皇后"), ("天際的皇後", "天際的皇后"), ("國王和皇後們", "國王和皇后們"), ("孤獨王後", "孤獨王后"), ("母親王後", "母親王后"),
+                          ("新的王後袍", "新的王后袍"), ("獨自麵對巨龍", "獨自面對巨龍"), ("對於麵對死亡", "對於面對死亡"), ("和麵對他", "和面對他"), ("站在我的麵前", "站在我的面前")):
+            for surface in ("plugin", "translation_txt"):
+                self.assertEqual((good, good), (translate.taiwan_unify(bad, surface=surface), translate.taiwan_unify(good, surface=surface)))
+        for text in ("在國王後面", "國王後代", "先王後裔", "女皇後裔", "吃麵對身體好", "湯麵前", "舌頭發乾", "回頭發現"):
+            for surface in ("plugin", "translation_txt"): self.assertEqual(text, translate.taiwan_unify(text, surface=surface))
+        pairs = json.loads(translate.TAIWAN_UNIFY_PATH.read_text(encoding="utf-8"))["common_pairs"]
+        self.assertFalse({"皇後", "王後", "麵對", "麵前", "頭發"} & set(pairs))

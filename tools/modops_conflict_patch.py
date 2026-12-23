@@ -7,7 +7,7 @@ import modops_leveled as lv
 from modops_conflicts import (COMPRESSED, PluginError, decompress_record, iter_records, iter_subrecords,
                               pack_grup, pack_record, pack_subrecord, read_tes4, resolve_formid, stat_sha256)
 from modops_decision_engine import compact_masters, read_record, tes4_bytes as _tes4_bytes
-from modops_shared import read_json
+from modops_shared import read_json, write_json
 MOD_NAME = "ModOps - Conflict Patch"
 OUTPUT_NAME, RECEIPT_SCHEMA = "ModOps - Conflict Patch.esp", "modops.conflict-patch-receipt.v1"
 RECEIPT_NAME = ".modops-generate.json"
@@ -777,8 +777,16 @@ def apply_vmad_fixes(fixes, items, reader, meta, positions, generated, owner_typ
             row["status"], row["reason"] = FIX_SKIPPED, exc.reason if isinstance(exc, Skip) else f"READ_ERROR {type(exc).__name__}: {exc}"
             skipped.append({"record": label, "winner": meta[pk]["name"], "reason": f"VMAD_FIX {row['reason']}"})
     return rows, skipped
-def run(order, visible, generated, tagger, *, meta=None, progress=None, vmad_fixes=None):
+DETAIL_FILE, HIGH_IMPACT_TYPES = "modops-conflicts-detail.json", ("QUST", "NPC_", "PACK", "PERK", "RACE")
+def write_conflict_detail(profile_dir, records):
+    rows = [{"record": r["label"], "winner": r["winner"], "reasons": sorted({f"{sub}:{why}" for cls, why, sub in r["reasons"] if cls == R.NEEDS_PATCH})}
+            for r in records if r["class"] == R.NEEDS_PATCH and r["type"] in HIGH_IMPACT_TYPES]
+    counts = dict(collections.Counter(r["record"][:4] for r in rows))
+    write_json(Path(profile_dir) / DETAIL_FILE, detail := {"schema": "modops.conflicts-detail.v1", "count": len(rows), "by_type": counts, "records": rows})
+    return detail
+def run(order, visible, generated, tagger, *, meta=None, progress=None, vmad_fixes=None, profile_dir=None):
     analysis = analyse(order, visible, generated, tagger, meta=meta, progress=progress)
+    if profile_dir is not None: write_conflict_detail(profile_dir, analysis["records"])
     meta, positions, owner_type = analysis["meta"], analysis["positions"], type_lookup(analysis["meta"])
     for item in meta.values(): item["masters_set"] = frozenset(m.casefold() for m in item["masters"])
     items, skipped, reasons, applied_rows, notes, no_change = [], [], collections.Counter(), collections.Counter(), [], []

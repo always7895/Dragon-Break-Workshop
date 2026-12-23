@@ -212,9 +212,11 @@ def _batched(keys, single, frag, pick, *, key, query_fn, calls, cap, sink=None):
         res = None if single is not None else query_fn("query { " + " ".join(frag(j, k) for j, k in enumerate(chunk)) + " }", {}) or {}
         out.update({key(k): single(k) if res is None else pick(res, j) for j, k in enumerate(chunk)})
     return out
+def _sized(f, k="sizeInBytes"):  # GraphQL sends a string
+    return {**f, k: int(v) if (v := str(f.get(k))).isdecimal() else None}
 def _batch_mod_files(mids, *, query_fn, files_fn, calls, cap, sink=None):
-    return _batched(mids, files_fn and (lambda m: files_fn(m) or []), lambda j, m: f'm{j}:modFiles(modId:"{m}",gameId:1704){{fileId name version category categoryId date}}',
-                    lambda res, j: res.get(f"m{j}") or [], key=lambda m: m, query_fn=query_fn, calls=calls, cap=cap, sink=sink)
+    return _batched(mids, files_fn and (lambda m: files_fn(m) or []), lambda j, m: f'm{j}:modFiles(modId:"{m}",gameId:1704){{fileId name version category categoryId date sizeInBytes}}',
+                    lambda res, j: [_sized(f) for f in res.get(f"m{j}") or []], key=lambda m: m, query_fn=query_fn, calls=calls, cap=cap, sink=sink)
 # top-level value lists are ANDed (live: 0 hits): the extensions go in an OR group
 _ORS = '[{op:OR,fileExtensionExact:[{value:".esp"},{value:".esm"},{value:".esl"},{value:".dll"}]}]'
 def _batch_mod_contents(pairs, *, query_fn, contents_fn, calls, cap, sink=None):  # None: plugin set unknown
@@ -517,7 +519,7 @@ def curate_tier_batch(ctx, target_tier=2000, *, target_count=500, discover=True,
                 cn = str((ch := _pick_main(fm[m], texture_tier) or {}).get("name") or "")
                 if not ch or texture_tier == "4K" and _LOW_4K.search(f"{pool[str(m)]['name']} {cn}") and not re.search(r"(?i)4k|cubemap", cn):
                     pool[str(m)].update(fileid=None, rejected_reason="LOW_RES_FOR_4K" if ch else "NO_MAIN_FILE")
-                else: pool[str(m)].update(fileid=ch["fileId"], file_name=cn, file_version=ch.get("version"))
+                else: pool[str(m)].update(fileid=ch["fileId"], file_name=cn, file_version=ch.get("version"), size_bytes=ch.get("sizeInBytes"))
         picked = [m for m in order if pool[str(m)].get("fileid")] if nx_target > 0 else []
         if not rate_limited:
             need = [] if (rem2 := nx_target - _ready_count()) <= 0 else [(m, pool[str(m)]["fileid"]) for m in picked if "has_contents" not in pool[str(m)]][:max(rem2 * 2, rem2 + 40)]
@@ -572,7 +574,7 @@ def curate_tier_batch(ctx, target_tier=2000, *, target_count=500, discover=True,
         by_cat[r["nexus_category"]] = by_cat.get(r["nexus_category"], 0) + 1
         if not cached and entry["kind"] == "nexus":
             click_rows.append({"modid": mid, "fileid": fid, "name": name, "category": r["nexus_category"],
-                               "url": url, "reason": "CLICK_REQUIRED"})
+                               "size_bytes": r.get("size_bytes"), "url": url, "reason": "CLICK_REQUIRED"})
     grown, grow_ok, grow_err = None, False, None
     if batch_entries:
         try: grown, grow_ok = modops.grow_plan(catalogue, {"entries": batch_entries}, ctx=ctx)[0], True
@@ -667,6 +669,9 @@ def curate_to_tier(ctx, target_tier=4000, *, step_budget=None, max_calls_per_wav
                     atomic_replace_bytes(Path(mo2) / "modops" / f"tier-{t}-batch.json", out.read_bytes(), make_parents=True)
     all_ok = all(w["grow_ok"] for w in ran) and bool(grown or not ran) and not rate_limited
     page = Path(click_output) if click_output else (Path(mo2) / "downloads" / f"modops-nexus-click-{target_tier}.html" if (applied or (apply and all_ok and clicks)) and mo2 else None)
+    if clicks and apply and (applied or all_ok):
+        import modops_owner_click as oc
+        oc.save_optional(ctx.downloads, "expansions", clicks)
     if page: write_click_list_html(page, f"Dragon Break Workshop — Tier {target_tier} Nexus downloads (all waves)", clicks)
     total = lambda k: sum(w.get(k, 0) for w in grown)
     return {"schema": "modops.multiwave-curation.v1", "target_tier": target_tier, "waves": waves,
@@ -678,7 +683,7 @@ def _cand_from_entry(e, cid, *, quality_tier=1, supersedes=(), save_safe=True, p
     esl = not plugs or e.get("light") is True or e.get("esl") is True or all(p.casefold().endswith(".esl") for p in plugs)
     dll = bool(e.get("dlls") or e.get("dll"))
     rts = list(e.get("supported_runtimes") or e.get("runtimes") or (["1.7.104"] if dll else []))
-    extras = {k: e[k] for k in ("modid", "fileid", "repo", "tag", "archive", "sha256", "url", "category", "preferred_source", "catalogue_name")
+    extras = {k: e[k] for k in ("modid", "fileid", "repo", "tag", "archive", "sha256", "url", "category", "preferred_source", "catalogue_name", "size_bytes")
               if e.get(k) is not None}
     if isinstance(e.get("md5"), str) and e["md5"]: extras["md5"] = e["md5"]
     if e.get("folder") and e.get("name") and e["folder"] != e["name"]: extras["catalogue_name"] = e["name"]
@@ -864,7 +869,7 @@ def discover_renewal_spec(ctx, *, discover=False, save_mode="active_save", slots
     if discover:  # resolve successors' fileid and plugins for the download index
         mids = sorted({m for sl in live for kc in sl["known_candidates"] if not match(kc) and type(m := kc.get("modid")) is int and m > 0})
         picks, cm = resolve(mids, cap)
-        info = {m: {"fileid": ch["fileId"], "md5": ch.get("md5")} | ({"plugins": add.manifest_paths(cm[ch["fileId"]])["plugins"]} if cm.get(ch["fileId"]) is not None else {}) for m, ch in picks.items()}
+        info = {m: {"fileid": ch["fileId"], "size_bytes": ch.get("sizeInBytes"), "md5": ch.get("md5")} | ({"plugins": add.manifest_paths(cm[ch["fileId"]])["plugins"]} if cm.get(ch["fileId"]) is not None else {}) for m, ch in picks.items()}
     slots, mk_slot = {}, lambda cur, nx, terms, cat, cands: {"current": cur, "save_locked": save_mode == "active_save",
         "nexus_category": nx, "search_terms": terms, "category": cat, "candidates": cands}
     for sl in live:
@@ -953,7 +958,7 @@ def discover_renewal_spec(ctx, *, discover=False, save_mode="active_save", slots
             pref = resolve_preferred_source({"kind": "nexus", "modid": mid, "fileid": fid}, mirrors=mirrors, github_fn=github_fn) if _mirror_for({"modid": mid}, mirrors) else {}
             auto = {k: pref[k] for k in ("repo", "tag", "archive", "url", "sha256") if pref.get(k)} | {"preferred_source": PREFERRED} if _pin_ok(pref) else {}
             peers.setdefault(sid, []).append({  # advisory: same-category peers prove no supersession
-                "id": f"nx-{mid}", "name": peer_name, "modid": mid, "fileid": fid, "category": slots[sid]["category"], "quality_tier": qt,
+                "id": f"nx-{mid}", "name": peer_name, "modid": mid, "fileid": fid, "size_bytes": ch.get("sizeInBytes"), "category": slots[sid]["category"], "quality_tier": qt,
                 "cht_coverage": 0.0, "esl": esl, "supersedes": [], "known_defects": 0, "full_slots": 0 if esl else len(plugs), "plugins": plugs, "dll": bool(man["dlls"]),
                 "runtimes": ["1.7.104"] if man["dlls"] else [], "save_safe": known and not plugs, "contents_known": known, "md5": ch.get("md5"), "pin_verified": pin or bool(auto), "archive": str(ch.get("name") or ""), "url": _nx_files(mid, fid), **auto})
             if (sid in aged and known and not man["dlls"] and qt - cs[0]["quality_tier"] > 2
@@ -972,8 +977,11 @@ def discover_renewal_spec(ctx, *, discover=False, save_mode="active_save", slots
             c = next((x for x in clean_slots[sid]["candidates"] if x["id"] == rw["id"]), {})
             if (mid := c.get("modid")) or _valid_gh_repo(c.get("repo")):
                 fid, page = c.get("fileid"), f"https://github.com/{c.get('repo')}/releases/latest"
-                clicks.append({"slot": sid, "modid": mid, "fileid": fid, "name": c.get("name") or rw["id"], "url": c.get("url") or (_nx_files(mid, fid) if mid else page),
+                clicks.append({"slot": sid, "modid": mid, "fileid": fid, "size_bytes": c.get("size_bytes"), "name": c.get("name") or rw["id"], "url": c.get("url") or (_nx_files(mid, fid) if mid else page),
                                "reason": f"replaces {rw.get('current')} (tier/score {rw.get('score')})"})
+    if write and (discover or clicks):
+        import modops_owner_click as oc
+        oc.save_optional(ctx.downloads, "renewals", clicks)
     cpath = Path(click_output) if click_output else (mo2 / "modops" / "modops-nexus-click-renew.html" if write and mo2 and clicks else None)
     from modops_sort import CATEGORIES
     cov = {c: {"slots": sorted(s["slot_id"] for s in cfg.get("slots", ()) if s.get("category") == c),

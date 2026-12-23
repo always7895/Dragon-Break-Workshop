@@ -238,13 +238,14 @@ def build_hardware_report(ctx, *, backend=None, write=True):
     disk = getattr(ctx, "mo2", None) or getattr(ctx, "profile_dir", None) or ctx.game  # mods live on the MO2 drive, not the game's
     ram, free = backend.system_memory_bytes(), shutil.disk_usage(disk).free
     hdd = backend.storage_is_hdd(disk) if hasattr(backend, "storage_is_hdd") else None
-    autohdr = backend.autohdr_enabled(getattr(ctx, "game_exe", None)) if hasattr(backend, "autohdr_enabled") else None
+    exe = getattr(ctx, "game_exe", None) or (getattr(ctx, "game", None) and Path(ctx.game, "SkyrimSE.exe"))
+    hdr_row = _auto_hdr_row(ctx, exe, lambda *_: None, display=display, read=getattr(backend, "autohdr_enabled", lambda _: None))
     keep = ("vendor", "vendor_id", "device_id", "description", "vram_bytes", "driver_version", "luid", "upscale_method", "fg_family", "fg_supported", "proxy_conflict")
     gpu = {k: gpu.get(k) for k in keep}
     report = {"schema": HARDWARE_SCHEMA, "fingerprint": hashlib.sha256(json.dumps([gpu, display], sort_keys=True).encode()).hexdigest(), "gpu": gpu,
               "display": display, "system": {"ram_bytes": ram, "nvme_free_bytes": free, "storage_hdd": hdd, "hardware_gpus": sum(a["vendor_id"] in VENDORS for a in adapters)},
               "recommendations": recommend_tiers(gpu, display, ram, free, scale_cfg=scale, storage_hdd=hdd),
-              "auto_hdr": auto_hdr_policy(display, cs_hdr=bool(getattr(ctx, "cs_hdr", False)), autohdr=autohdr)}
+              "auto_hdr": {"status": hdr_row["policy"], "action": hdr_row["action"]}}
     pages = read_json_or(Path(__file__).resolve().parents[1] / "config" / "bootstrap-lock.json", {}).get("driver_pages") or {}
     report["driver"] = {"version": gpu["driver_version"], "url": pages.get(gpu["vendor"])}
     if write: write_json(Path(ctx.profile_dir) / "modops-hardware-report.json", report)  # atomic, makes the profile dir
@@ -368,15 +369,16 @@ def audit_os_optimization(ctx=None, *, runner=None, reg_reader=None, cache_dirs=
     summary = dict(Counter(c.get("status") for c in checks.values()))
     return {"schema": "modops.os-optimize.v1", "checks": checks, "summary": summary, "changes_os": False}
 def _saved_report(ctx): return rep if isinstance(rep := read_json_or(Path(getattr(ctx, "profile_dir", None) or ".") / "modops-hardware-report.json", {}), dict) else {}
-def _auto_hdr_row(ctx, exe, reg):
+def _auto_hdr_row(ctx, exe, reg, *, display=None, read=None):
     try: values = {n.casefold(): v for n in (str(exe), AUTOHDR_GLOBAL) if isinstance(v := reg("HKCU", AUTOHDR_KEY, n), str)}
     except OSError: values = {}
-    display = _saved_report(ctx).get("display")
+    display = display or _saved_report(ctx).get("display")
+    on = read(exe) if read else read_autohdr(exe, values=values)
     # shortcut: no hardware report assumes HDR + CS HDR (SDR + Auto HDR sees CHANGE); run hardware --probe
     if (cs_hdr := getattr(ctx, "cs_hdr", None)) is None:  # what tune() wrote to SettingsUser.json; unknown means CS HDR
         try: cs_hdr = read_json(__import__("modops_stability")._find_config(ctx, "SKSE/Plugins/CommunityShaders/SettingsUser.json"))["HDR Display"]["enableHDR"]
         except (OSError, ValueError, KeyError, TypeError, AttributeError): cs_hdr = True
-    pol = auto_hdr_policy(display if isinstance(display, dict) else {"hdr_active": True}, cs_hdr=bool(cs_hdr), autohdr=(on := read_autohdr(exe, values=values)))
+    pol = auto_hdr_policy(display if isinstance(display, dict) else {"hdr_active": True}, cs_hdr=bool(cs_hdr), autohdr=on)
     status = {"CONFLICT": "CHANGE", "AUTOHDR_UNVERIFIED": "UNKNOWN"}.get(pol["status"], "OPTIMAL")
     return {"current": on, "recommended": False, "status": status, "policy": pol["status"], "action": pol["action"], "exe": str(exe), "value": values.get(str(exe).casefold(), ""), "note": "Settings > Display > Graphics > SkyrimSE.exe > Auto HDR off"}
 def _os_steps(audit, ctx, include_mpo, fix_autohdr=False, reg=None):

@@ -94,7 +94,7 @@ namespace
         RE::FormID shout = 0;
         std::int32_t shieldCount = 0;
         std::int32_t greatswordCount = 0;
-        bool addedGreatsword = false;
+        bool addedGreatsword = false, wordUnlocked = false;
     } original;
     // Native weapon draw: the Flames equip sheathes the hands ~0.3 s later and a simulated R is then ignored.
     Clock::time_point drawUntil{};
@@ -349,12 +349,16 @@ namespace
     constexpr float kDummyDistance = 90.0f;       // melee reach in front of the QA player
     constexpr float kHorseDistance = 200.0f;
     constexpr float kFaceDistance = 90.0f;        // eye-to-face distance of the close-up
+    constexpr float kFaceKeepDistance = 160.0f;   // same limit as the Python face_framed check
     constexpr float kTwoPi = 6.2831853f;
     constexpr RE::FormID kKillMoveRandomGlobal = 0x0005159D;   // KillMoveRandom TESGlobal (Skyrim.esm)
     constexpr RE::FormID kKillMoveGlobal = 0x00100F19;         // KillMove TESGlobal (Skyrim.esm)
     constexpr const char* kTdmLockVariable = "TDM_TargetLock";   // graph variable written by TrueDirectionalMovement
     constexpr const char* kTkDodgingVariable = "bIsDodging";     // graph variable of TK Dodge RE Addon
     RE::ActorHandle dummyHandle, horseHandle, faceRestrainedHandle;
+    constexpr RE::FormID kBanditFaction = 0x1BCC0, kPlayerEnemyFaction = 0x1DD0F;   // WEPlayerEnemy: hostile to the player only
+    bool dummyFactionsOk = false;
+    std::vector<RE::FormID> ambientAggressors;   // non-dummy actors calmed by combat_quiet
     // Last combat_quiet / RestoreEquipment diagnostics, appended to every reply.
     std::int32_t quietAffected = -1, quietCandidates = 0;
     bool quietPlayerStill = false;
@@ -458,7 +462,9 @@ namespace
     void ConfigureActiveDummy(RE::Actor* dummy, bool aggressive) {
         if (!ActorUsable(dummy)) return;
         if (auto* owner = dummy->AsActorValueOwner()) {
-            owner->SetActorValue(RE::ActorValue::kAggression, aggressive ? 2.0f : 0.0f);
+            owner->SetActorValue(RE::ActorValue::kAggression, aggressive ? 1.0f : 0.0f);
+            owner->SetActorValue(RE::ActorValue::kAssistance, 0.0f);
+            owner->SetActorValue(RE::ActorValue::kSpeedMult, 0.0f);   // pinned: it turns and swings but never walks off
             owner->SetActorValue(RE::ActorValue::kConfidence, 4.0f);
             owner->SetActorValue(RE::ActorValue::kAttackDamageMult, 0.0f);
             owner->SetActorValue(RE::ActorValue::kUnarmedDamage, 0.0f);
@@ -578,6 +584,22 @@ namespace
         }
         Log("QA_COMBAT_ACTORS_REMOVED");
     }
+    // Hostile to the player alone: no bandit camp or guard joins the fight.
+    bool IsolateDummyFactions(RE::Actor* dummy) {
+        auto* bandits = RE::TESForm::LookupByID<RE::TESFaction>(kBanditFaction);
+        auto* enemy = RE::TESForm::LookupByID<RE::TESFaction>(kPlayerEnemyFaction);
+        if (!bandits || !enemy) return false;
+        dummy->RemoveFromFaction(bandits);
+        dummy->AddToFaction(enemy, 0);
+        // Base ranks are visited first, then this reference's changes: the last rank seen is the effective one.
+        int banditRank = -1, enemyRank = -1;
+        dummy->VisitFactions([&](RE::TESFaction* faction, std::int8_t rank) {
+            if (faction == bandits) banditRank = rank;
+            if (faction == enemy) enemyRank = rank;
+            return false;
+        });
+        return banditRank < 0 && enemyRank >= 0;
+    }
     bool SpawnDummy(RE::PlayerCharacter* player) {
         auto* base = RE::TESForm::LookupByID<RE::TESBoundObject>(kBanditBase);
         if (!base) return false;
@@ -590,6 +612,8 @@ namespace
             dummyAiHeld = dummyEngaged = dummyFrozenForFace = false;
             dummyStaggerLatched.store(false);
             ConfigureActiveDummy(dummy, false);
+            dummyFactionsOk = IsolateDummyFactions(dummy);
+            Log(dummyFactionsOk ? "QA_COMBAT_DUMMY_FACTIONS_VERIFIED" : "QA_COMBAT_DUMMY_FACTIONS_UNVERIFIED");
             Log("QA_COMBAT_DUMMY_PLACED");
         }
         if (dummySinkFor != dummy->GetFormID() && dummy->AddAnimationGraphEventSink(&dummyGraphSink)) {
@@ -631,7 +655,6 @@ namespace
         dummyFrozenForFace = false;
         ConfigureActiveDummy(dummy, true);
         dummy->EnableAI(true);
-        dummyAiHeld = false;
         dummy->StartCombat(player);
         Log("QA_COMBAT_DUMMY_ENGAGED");
         return true;
@@ -709,18 +732,32 @@ namespace
     }
     float faceDistanceNow = 0.0f;
     bool faceSubjectLoaded = false;
+    RE::FormID faceMovedFor = 0, faceFramedFor = 0;   // cleared by EndFaceCamera
     bool FrameFace(RE::PlayerCharacter* player, int which) {
         auto* subject = FaceSubject(which);
         faceSubjectLoaded = false;
         if (!subject || subject->IsDeleted()) return false;
         if (which != 0 && (subject->IsDisabled() || !subject->Is3DLoaded() ||
                            subject->GetParentCell() != player->GetParentCell())) {
-            subject->MoveTo(player);   // bring the villager to the QA spot; 3D loads on later frames
-            Log("QA_FACE_NPC_MOVED_TO_SPOT");
-            return false;
+            if (faceMovedFor != subject->GetFormID()) {
+                subject->MoveTo(player);   // bring the villager to the QA spot once; 3D loads on later frames
+                faceMovedFor = subject->GetFormID();
+                Log("QA_FACE_NPC_MOVED_TO_SPOT");
+                return false;
+            }
+            if (subject->IsDisabled()) return false;
         }
         if (!subject->Is3DLoaded()) return false;
         faceSubjectLoaded = true;
+        if (faceFramedFor == subject->GetFormID() && faceCameraActive && faceSavedValid) {
+            // Already framed: read back only, so repeated requests never snap the actors again.
+            const float now = player->GetPosition().GetDistance(subject->GetPosition());
+            if (std::isfinite(now) && now <= kFaceKeepDistance) {
+                if (auto* camera = RE::PlayerCamera::GetSingleton(); camera && !camera->IsInFirstPerson()) camera->ForceFirstPerson();
+                faceDistanceNow = now;
+                return true;
+            }
+        }
         if (!faceSavedValid) {
             faceSavedPos = player->GetPosition();
             faceSavedAng = RE::NiPoint3(player->GetAngleX(), player->GetAngleY(), player->GetAngleZ());
@@ -787,6 +824,7 @@ namespace
         player->SetAngle(RE::NiPoint3(0.0f, 0.0f, heading));
         if (auto* camera = RE::PlayerCamera::GetSingleton()) { camera->ForceFirstPerson(); faceCameraActive = true; }
         faceDistanceNow = Finite(player->GetPosition().GetDistance(subject->GetPosition()));
+        faceFramedFor = subject->GetFormID();
         return true;
     }
     void EndFaceCamera(RE::PlayerCharacter* player) {
@@ -820,6 +858,7 @@ namespace
             Log("QA_FACE_DUMMY_AI_RESTORED");
         }
         faceSavedValid = false;
+        faceMovedFor = faceFramedFor = 0;
     }
 
     // Frame-time sampler. BSTimer is the game's main-loop timer: its fields change once per rendered
@@ -828,6 +867,11 @@ namespace
     std::mutex perfMutex;
     std::vector<float> perfIntervalsMs;
     std::atomic<bool> perfActive{ false }, perfThreadStarted{ false };
+    std::atomic<std::int64_t> perfDiscardUntilMs{ 0 };
+    constexpr std::int64_t kPerfResumeSettleMs = 400;   // PrintWindow/teleport frames after a resume are harness cost
+    std::int64_t SteadyMs() {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count();
+    }
     struct PerfStats { std::uint32_t frames = 0; float seconds = 0, medianFps = 0, p1LowFps = 0, avgFps = 0, maxMs = 0; } perfLast;
     constexpr std::size_t kPerfMaxFrames = 200000;
     void PerfThreadMain() {
@@ -848,7 +892,7 @@ namespace
                 previousSignature = signature;
                 LARGE_INTEGER now{};
                 ::QueryPerformanceCounter(&now);
-                if (havePrevious && freq.QuadPart > 0) {
+                if (havePrevious && freq.QuadPart > 0 && SteadyMs() >= perfDiscardUntilMs.load()) {
                     const double ms = 1000.0 * static_cast<double>(now.QuadPart - previous.QuadPart) / static_cast<double>(freq.QuadPart);
                     std::lock_guard<std::mutex> lock(perfMutex);
                     // Intervals under 1 ms are a torn read of one frame (the words are written one by one).
@@ -866,6 +910,7 @@ namespace
             std::thread worker(PerfThreadMain);
             worker.detach();   // ends with the control session or the process
         }
+        if (!perfActive.load()) perfDiscardUntilMs.store(SteadyMs() + kPerfResumeSettleMs);   // before the sampler can see it active
         perfActive.store(true);
         Log("QA_PERF_STARTED");
     }
@@ -1425,12 +1470,23 @@ namespace
                     }
                     original.addedShout = !original.knowsShout && player->HasShout(shout);
                 }
+                // A shout without an unlocked word equips but never fires.
+                if (auto* word = shout->variations[0].word; word && !original.wordUnlocked) {
+                    auto* owner = player->AsActorValueOwner();
+                    const float souls = owner->GetActorValue(RE::ActorValue::kDragonSouls);
+                    word->SetPlayerKnows(true);
+                    player->UnlockWord(word);
+                    if (owner->GetActorValue(RE::ActorValue::kDragonSouls) != souls)
+                        owner->SetActorValue(RE::ActorValue::kDragonSouls, souls);
+                    original.wordUnlocked = true;
+                    Log("QA_SHOUT_WORD_UNLOCKED");
+                }
                 RE::ActorEquipManager::GetSingleton()->EquipShout(player, shout);
                 if (player->HasShout(shout) && player->GetCurrentShout() != shout)
                     SetCurrentShoutDirect(player, shout);  // the field EquipShout itself writes
-                SKSE::log::info("event=QA_SHOUT_DIAG has_shout={} current_is_qa={} added={} tid={}",
+                SKSE::log::info("event=QA_SHOUT_DIAG has_shout={} current_is_qa={} added={} level={} tid={}",
                                 player->HasShout(shout), player->GetCurrentShout() == shout,
-                                original.addedShout, ::GetCurrentThreadId());
+                                original.addedShout, player->GetCurrentShoutLevel(), ::GetCurrentThreadId());
             }
         }
         else if (ready && protectionVerified && command == "equip") {
@@ -1473,8 +1529,9 @@ namespace
         }
         else if (ready && protectionVerified && command == "combat_quiet") {
             // VERIFY-only: the disposable COC world may put the protected player
-            // in combat with a Riverwood spawn before action QA. Do not disable AI,
-            // alter factions or touch actors fighting one another. No arbitrary
+            // in combat with a Riverwood spawn before action QA. Only actors that target
+            // the player are calmed (Aggression 0 + StopCombat, so they do not re-engage);
+            // actors fighting one another are not touched. No arbitrary
             // actor IDs, commands, locations or parameters are accepted.
             ok = original.captured && !original.restoreRequested &&
                  IsQaProtected() && !ui->GameIsPaused();
@@ -1489,12 +1546,12 @@ namespace
                     auto* actor = ActorFromHandle(handle);
                     if (!actor || actor == player) return;
                     const bool hostile = actor->IsInCombat() && actor->IsCombatTarget(player);
+                    ++quietCandidates;
+                    if (!hostile) return;
                     SKSE::log::info("event=QA_COMBAT_CANDIDATE form_id={:08X} name=[{}] distance={:.0f} loaded={} "
                                     "in_combat={} targets_player={} tid={}",
                                     actor->GetFormID(), actor->GetName(), actor->GetDistance(player),
                                     actor->Is3DLoaded(), actor->IsInCombat(), hostile, ::GetCurrentThreadId());
-                    ++quietCandidates;
-                    if (!hostile) return;
                     if (std::find(aggressors.begin(), aggressors.end(), actor) != aggressors.end()) return;
                     if (aggressors.size() < 12) aggressors.push_back(actor);
                     else overflow = true;
@@ -1513,6 +1570,13 @@ namespace
                     for (auto* actor : aggressors) {
                         SKSE::log::info("event=QA_COMBAT_TARGET form_id={:08X} name=[{}] tid={}",
                                         actor->GetFormID(), actor->GetName(), ::GetCurrentThreadId());
+                        if (actor != ActorFromHandle(dummyHandle)) {
+                            if (auto* owner = actor->AsActorValueOwner()) owner->SetActorValue(RE::ActorValue::kAggression, 0.0f);
+                            const auto ref = actor->GetFormID();
+                            if (ambientAggressors.size() < 32 &&
+                                std::find(ambientAggressors.begin(), ambientAggressors.end(), ref) == ambientAggressors.end())
+                                ambientAggressors.push_back(ref);
+                        }
                         actor->StopCombat();  // only an actor targeting the QA player
                     }
                     player->StopCombat();
@@ -1538,7 +1602,11 @@ namespace
                  IsQaProtected() && !ui->GameIsPaused() &&
                  cell && cell->IsExteriorCell() &&
                  std::sqrt(dx * dx + dy * dy) < kSpotMaxSourceDistance;
-            if (ok) {
+            const float turn = std::fabs(std::remainder(player->GetAngleZ() - kSpotYaw, kTwoPi));
+            if (ok && std::sqrt(dx * dx + dy * dy) <= 15.0f && turn <= 0.05f &&
+                std::fabs(player->GetPositionZ() - kSpotZ) <= 200.0f) {
+                Log("QA_SPOT_KEPT");   // already there: no visible snap
+            } else if (ok) {
                 player->SetPosition(RE::NiPoint3(kSpotX, kSpotY, kSpotZ), true);
                 player->SetAngle(RE::NiPoint3(0.0f, 0.0f, kSpotYaw));
                 Log("QA_SPOT_REQUESTED");
@@ -1689,7 +1757,8 @@ namespace
         }
         else if (ready && protectionVerified && (command == "face_dummy" || command == "face_alvor" ||
                                                  command == "face_sigrid")) {
-            ok = CombatAllowed(ui) &&
+            // SetPosition on a mounted player freezes the game: refuse.
+            ok = CombatAllowed(ui) && !player->IsOnMount() &&
                  FrameFace(player, command == "face_dummy" ? 0 : command == "face_alvor" ? 1 : 2);
         }
         else if (ready && protectionVerified && command == "face_end") {
@@ -1773,7 +1842,8 @@ namespace
             zoom.valid, zoom.valid ? zoom.target : 0.0f, zoom.valid ? zoom.current : 0.0f,
             originalZoom.captured,
             los.x, los.y, los.z, los.checked, los.headClear, los.feetClear);
-        std::string full = body;
+        std::string full = body, ambient;
+        for (const auto ref : ambientAggressors) ambient += fmt::format(R"({}"{:08X}")", ambient.empty() ? "" : ",", ref);
         if (!full.empty() && full.back() == '}') {
             full.pop_back();
             full += "," + CombatFields(ready ? player : nullptr, ready) +
@@ -1783,6 +1853,8 @@ namespace
                             VistaWeatherID(), VistaHour()) +
                 fmt::format(R"(,"quiet_affected":{},"quiet_candidates":{},"quiet_player_still_in_combat":{},"restore_failed_terms":{})",
                             quietAffected, quietCandidates, quietPlayerStill, restoreFailedTerms) +
+                fmt::format(R"(,"ambient_aggressors":[{}],"dummy_factions_ok":{},"shout_level":{})", ambient, dummyFactionsOk,
+                            ready && player->GetCurrentShout() ? player->GetCurrentShoutLevel() : -1) +
                 // Visit readback: identity of the loaded cell/worldspace (0 when not ready or interior).
                 fmt::format(R"(,"cell_form_id":{},"cell_exterior":{},"worldspace_form_id":{})",
                             ready ? player->GetParentCell()->GetFormID() : 0u,
@@ -1836,6 +1908,7 @@ namespace
         bool samePending = false;
         {
             std::lock_guard<std::mutex> lock(controlResultMutex);
+            if (completedControl) return;  // finished since the check above: publish it on the next tick, never run it twice
             if (controlPending && controlQueuedId == id) samePending = true;
             else {
                 if (controlPending) superseded = controlQueuedId;
@@ -1882,7 +1955,14 @@ namespace
                 StopInputTrace();
                 SKSE::log::error("event=QA_CONTROL_TASK_FAILED request={} error={} tid={}", id, ex.what(), tid);
                 std::lock_guard<std::mutex> lock(controlResultMutex);
-                if (generation == controlGeneration) controlPending = false;
+                if (generation == controlGeneration) {
+                    // Answer once with a fixed text (never ex.what() inside JSON): the same request must not run again.
+                    completedControl = ControlResult{ id, command,
+                        R"({"schema":"modops.qa-control.v1","pid":)" + std::to_string(::GetCurrentProcessId()) +
+                            R"(,"request_id":")" + id + R"(","command":")" + command +
+                            R"(","ok":false,"ready":false,"error":"NATIVE_TASK_EXCEPTION"})", false, seen, queued, run };
+                    controlPending = false;
+                }
             }
         });
     }

@@ -75,6 +75,69 @@ class HostLockTests(unittest.TestCase):
         self.assertEqual([(True, False), not won], seen)  # exactly one holder, and nobody saw the gap
         self.assertEqual([], list(self.dir.glob("*.stale")))
 
+    def test_default_paths_share_the_lock_but_not_the_basalt_marker(self):
+        self.assertEqual(self.dir / "resume-basalt.json", hl.basalt_resume_path())
+        with mock.patch.dict(os.environ, {"PUBLIC": str(self.dir / "pub"), "LOCALAPPDATA": str(self.dir / "user")}):
+            del os.environ[hl.LOCK_ENV]
+            self.assertEqual(self.dir / ("pub" if os.name == "nt" else "user") / "Skyrim-ModOps" / "host.lock", hl.lock_path())
+            self.assertEqual(self.dir / "user" / "Skyrim-ModOps" / "resume-basalt.json", hl.basalt_resume_path())
+            if os.name == "nt":
+                del os.environ["PUBLIC"]
+                self.assertEqual(Path(r"C:\Users\Public\Skyrim-ModOps\host.lock"), hl.lock_path())
+
+    def test_lock_from_before_this_boot_is_dead_even_when_its_pid_is_in_use(self):
+        record = {**owner_record(), "start": "unknown", "token": "crashed"}  # the PID runs, its start time cannot be compared
+        self.path.write_text(json.dumps(record))
+        self.assertIs(False, hl._dead_record(self.path))
+        now = self.path.stat().st_mtime
+        with mock.patch.object(hl, "_boot_time", return_value=now + 1): self.assertIs(False, hl._dead_record(self.path))
+        with mock.patch.object(hl, "_boot_time", return_value=now + 3):
+            self.assertEqual(record, hl._dead_record(self.path))
+        if os.name == "nt":
+            self.assertLess(hl._boot_time(), now)
+            os.utime(self.path, (hl._boot_time() - 60,) * 2)
+            with hl.held("after-reboot", timeout=2, poll=0.02) as token: self.assertEqual(token, json.loads(self.path.read_text())["token"])
+            self.assertEqual([], list(self.dir.iterdir()))
+
+    @unittest.skipUnless(os.name == "nt", "named mutex guard is Windows-only")
+    def test_global_mutex_opens_twice_with_the_shared_sddl_and_synchronizes(self):
+        import ctypes
+        from ctypes import wintypes
+        k32, name = ctypes.WinDLL("kernel32", use_last_error=True), f"Global\\DBW-HostLock-test-{os.getpid()}"
+        wait = hl.wapi(k32, "WaitForSingleObject", wintypes.DWORD, wintypes.HANDLE, wintypes.DWORD)
+        release, close = (hl.wapi(k32, n, wintypes.BOOL, wintypes.HANDLE) for n in ("ReleaseMutex", "CloseHandle"))
+        self.assertEqual({"0x100001"}, {ace.split(";")[2] for ace in hl.MUTEX_SDDL.split("(")[1:]})
+        first = hl._create_mutex(k32, name)
+        self.addCleanup(close, first)
+        # a second process cannot enter until this one releases
+        child = "import sys, ctypes; sys.path.insert(0, sys.argv[1]); import modops_hostlock as hl; from ctypes import wintypes as w\n" \
+                "k = ctypes.WinDLL('kernel32', use_last_error=True); h = hl._create_mutex(k, sys.argv[2])\n" \
+                "print(hl.wapi(k, 'WaitForSingleObject', w.DWORD, w.HANDLE, w.DWORD)(h, 50))"
+        run = lambda: subprocess.run([sys.executable, "-B", "-c", child, str(Path(hl.__file__).parent), name], capture_output=True, text=True, timeout=60).stdout.strip()
+        self.assertEqual(0, wait(first, 0))
+        try: self.assertEqual("258", run())  # WAIT_TIMEOUT
+        finally: self.assertTrue(release(first))
+        self.assertEqual("0", run())
+
+    @unittest.skipUnless(os.name == "nt", "named mutex guard is Windows-only")
+    def test_guard_is_global_and_fails_closed(self):
+        real, names = hl._create_mutex, []
+        with mock.patch.object(hl, "_create_mutex", side_effect=lambda k, n: names.append(n) or real(k, n)), hl._guard(self.path): pass
+        self.assertRegex(names[0], r"^Global\\DBW-HostLock-[0-9a-f]{32}$")
+        with mock.patch.object(hl, "MUTEX_SDDL", "D:P"), self.assertRaisesRegex(hl.HostLockError, "CreateMutexExW error 5"), hl._guard(self.path):  # a held handle keeps the name alive
+            import ctypes
+            hl._create_mutex(ctypes.WinDLL("kernel32", use_last_error=True), names[0])
+        with mock.patch.object(hl, "MUTEX_SDDL", "bad"), self.assertRaisesRegex(hl.HostLockError, "SDDL error"), hl.held("x", timeout=0):
+            self.fail("no guard, no lock")
+        self.assertFalse(self.path.exists())
+
+    def test_cli_timeout_reaches_held(self):
+        for argv, want in ((["run", "suite", "--", "x"], 600), (["run", "--timeout", "1800", "suite", "--", "x", "--timeout", "5"], 1800)):
+            with self.subTest(argv=argv), mock.patch.object(hl, "held") as held, mock.patch.object(hl.subprocess, "run", return_value=mock.Mock(returncode=7)) as run:
+                self.assertEqual(7, hl._main(argv))
+                held.assert_called_once_with("suite", timeout=want)
+                self.assertEqual(argv[argv.index("--") + 2:], run.call_args.args[0][1:])
+
     def test_llm_servers_and_ram_headroom_guards(self):
         listing = '"abyss.exe","101","Console","1","131,000 K"\n"llama-server.exe","202","Console","1","9 K"\n"Delta-Inference.exe","303","Console","1","4 K"\n"explorer.exe","404","Console","1","1 K"\n'
         self.assertEqual(hl.llm_pids_from_tasklist(listing), [101, 202, 303])

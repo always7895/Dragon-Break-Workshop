@@ -1594,7 +1594,7 @@ def _xedit_status(ctx):
     return dict(XEDIT_NOT_RUN, catalogue_xedit_enabled=data.get("xedit", {}).get("enabled") if isinstance(data, dict) else None)
 KEEP_QA_RUNS, KEEP_SNAPSHOTS, KEEP_SAVES, KEEP_RUNNER, TEMP_MAX_AGE = 3, 5, 5, 20, 86400
 RUN_NAME, RUNNER_FILE = re.compile(r"\d{8}-\d{6}"), re.compile(r"(run-[0-9A-Za-z-]+)\.(log|exit)\Z")
-BACKUP_REF, TEMP_PREFIXES = re.compile(r"(?:snapshot|saves)-\d{8}T\d{6}Z-[0-9a-f]{6}", re.IGNORECASE), ("fresh-bootstrap-", "modops-")
+BACKUP_REF, TEMP_PREFIXES = re.compile(r"(?:snapshot|saves)-\d{8}T\d{6}Z-[0-9a-f]{6}", re.IGNORECASE), ("fresh-bootstrap-", "modops-", "agy-canary-")
 def _inside(path, root): return _attempt(lambda: _real(path).is_relative_to(_real(root)), False, (OSError, ValueError))
 def _measure(path):
     try:
@@ -2239,6 +2239,12 @@ def lean_run(ctx, *, dry=None, now=None, runner_dir="auto", temp_dir=None, prote
     state.kept.update(snapshots=kept.get("snapshot", 0), save_backups=kept.get("saves", 0))
     drop(victims, ctx.backup, "backup")
     drop(temp_victims(temp := Path(temp_dir) if temp_dir else Path(tempfile.gettempdir()), stamp), temp, "temp")
+    if temp_dir is None and (local := os.environ.get("LOCALAPPDATA")):
+        stale = Path(local) / "DragonBreak" / "models-tmp"
+        if stale.is_dir() and not is_link(stale):
+            try: os.listdir(stale)
+            except OSError as exc: state.failed.append({"path": str(stale), "rule": "models_temp", "error": type(exc).__name__})
+            drop(temp_victims(stale, stamp), stale, "models_temp")
     try:
         import modops_overwrite
         cleaned = modops_overwrite.cleanup(ctx, dry_run=dry, now=stamp)

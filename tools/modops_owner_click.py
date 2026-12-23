@@ -1,5 +1,5 @@
 """Offline, read-only owner click inventory for the 1000-tier acquisition plan."""
-import collections, csv, html, json, re
+import collections, csv, html, json, re, time
 from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import quote
@@ -17,7 +17,9 @@ _GROUP_RANK = {k: i for i, (k, _) in enumerate(OWNER_CLICK_GROUPS)}
 _VERIFIED = {}
 _STYLE = '<style>body{font:15px/1.6 system-ui,"Microsoft JhengHei",sans-serif;max-width:1100px;margin:1.5em auto;padding:0 1.2em;color:#1f2328;background:#fafbfc}ol li{margin:.55em 0;padding:.25em .4em;border-radius:6px}ol a:link,ol a:visited,.todo{display:inline-block;background:#0b57d0;color:#fff;border:2px solid #0b57d0;border-radius:6px;padding:2px 10px;text-decoration:none;font-weight:600}ol li.done a:link,ol li.done a:visited,.done{display:inline-block;background:#e6f4ea;color:#3c4043;border:2px solid #81c995;border-radius:6px;padding:2px 10px;text-decoration:line-through;font-weight:500}ol a:hover{filter:brightness(.93)}.unmark{display:none;margin-left:6px}ol li.done .unmark{display:inline-block}#dbw-bar{position:sticky;top:0;background:#fafbfc;padding:.4em 0}</style>'  # :visited looks unclicked: browser history from older pages must not fake a click
 _CLICK_JS = Path(__file__).resolve().parents[1].joinpath("config", "owner-click.js").read_text(encoding="utf-8")
-_COMPAT_KEYS = ("status", "file_check", "patch_check", "needs_pin", "nexus_modid", "file_id", "file_name", "patch_plugins", "patch_for", "trigger_plugin", "url_text")
+_COMPAT_KEYS = ("status", "file_check", "patch_check", "needs_pin", "nexus_modid", "file_id", "file_name", "patch_plugins", "patch_for", "trigger_plugin", "url_text", "size_bytes", "file_version", "file_category", "checked_at")
+OPTIONAL_SECTIONS = ((None, "optional 4K upgrades", "Not needed for this run: the installed texture file stays until the higher file arrives."), ("renewal", "Same-category renewals", "Optional: each file replaces an installed mod after the renewal gates pass."),
+                     ("expansion", "Modlist expansion", "Optional: added by tier curation; go lists a file as required once its tier is selected."))
 def modid_bad(mid): return mid < 1
 def _exact_id(value): return type(value) is int and value > 0
 def _file_url(modid, fileid): return modops.nexus_link({"modid": modid, "fileid": fileid})
@@ -25,6 +27,16 @@ def _page_url(modid): return f"https://www.nexusmods.com/skyrimspecialedition/mo
 def _release_link(entry): return f"https://github.com/{entry['repo']}/releases/tag/{quote(str(entry['tag']), safe='')}"
 def _catalogue_names(entries): return collections.Counter(e["name"] for e in entries)
 def _esc(value): return html.escape(str(value), quote=True)
+def _text(value): return html.escape(html.unescape(str(value)), quote=False)  # Nexus names arrive entity-encoded (CC&#39;s)
+def _meta(e):
+    size = next((v for k in ("size_bytes", "archive_size_bytes") if _exact_id(v := e.get(k))), None)
+    return {"kind": e.get("kind") if e.get("kind") in ("renewal", "expansion") else None, "trigger": e.get("trigger_plugin"), "size_bytes": size, "version": e.get("file_version") or e.get("version"), "category": e.get("file_category") or e.get("category"), "checked_at": e.get("checked_at")}
+def _details(row):
+    meta, notes = row.get("meta") or {}, [r for r in row["reasons"] if r not in ("required", "4K")]
+    pairs = [str(p) for p in [*row["patch_for"], meta.get("trigger")] if p and not any(str(p) in n for n in notes)]
+    size, at = meta.get("size_bytes"), meta.get("checked_at")
+    parts = [*notes, pairs and "pairs with " + ", ".join(pairs), meta.get("version") and f"version {meta['version']}", size and (f"{size / 2**20:,.1f} MB" if size >= 2**20 else f"{size / 1024:,.1f} KB"), meta.get("category"), isinstance(at, (int, float)) and at > 0 and time.strftime("checked %Y-%m-%d %H:%M UTC", time.gmtime(at))]
+    return f" <small>{_text('; '.join(str(p) for p in parts if p))}</small>" if any(parts) else ""
 def _a(url, text): return f'<a href="{_esc(url)}" target="_blank" rel="noopener noreferrer">{_esc(text)}</a>'
 def _identity(entry):
     kind = entry["kind"]
@@ -183,14 +195,15 @@ def compat_download_ok(item):
 def owner_click_plan(*, required=(), optional_4k=(), compat_candidates=(), needs_fomod_pin=(), cache_roots=(), arrived=(), cache_groups=("required", "compat", "4k")):
     rows, url_only, counts, (required, optional_4k, compat_candidates) = {}, {}, collections.Counter(), ([e for e in (s or ()) if isinstance(e, dict) and e.get("enabled") is not False and e.get("profile_disabled") is not True] for s in (required, optional_4k, compat_candidates))
     pin_keys = {(p["modid"], p["fileid"]) for p in needs_fomod_pin if _exact_id(p.get("modid")) and _exact_id(p.get("fileid"))}
-    def add(group, key, mod_name, file_name, reason, patch_for=(), entry=None):
+    def add(group, key, mod_name, file_name, reason, patch_for=(), entry=None, meta=None):
         counts["sources_" + group] += 1
         if (row := rows.get(key)) is None:
-            rows[key] = {"key": key, "modid": key[0], "fileid": key[1], "mod_name": mod_name, "file_name": file_name, "url": _file_url(*key), "reasons": [reason], "groups": {group}, "patch_for": list(patch_for), "entry": entry}
+            rows[key] = {"key": key, "modid": key[0], "fileid": key[1], "mod_name": mod_name, "file_name": file_name, "url": _file_url(*key), "reasons": [reason], "groups": {group}, "patch_for": list(patch_for), "entry": entry, "meta": meta or {}}
             return
         counts["merged_duplicates"] += 1
         if reason not in row["reasons"]: row["reasons"].append(reason)
         row["groups"].add(group)
+        row["meta"] = {**(meta or {}), **{k: v for k, v in row["meta"].items() if v}}
         row["file_name"], row["entry"] = row["file_name"] or file_name, entry if row.get("entry") is None else row["entry"]
         for nm in patch_for:
             if nm not in row["patch_for"]: row["patch_for"].append(nm)
@@ -212,12 +225,13 @@ def owner_click_plan(*, required=(), optional_4k=(), compat_candidates=(), needs
         name, mid = str(entry.get("name") or ""), entry.get("modid")
         if not _exact_id(mid): raise ValueError("Nexus owner download lacks modid: " + name)
         if not _exact_id(entry.get("fileid")): add_url_only("required", mid, name, [], "required (no exact file id)")
-        else: add("required", (mid, entry["fileid"]), name, str(entry.get("archive") or entry.get("file_name") or ""), "required", entry=entry)
+        else: add("required", (mid, entry["fileid"]), name, str(entry.get("archive") or entry.get("file_name") or ""), "required", [entry["patch_for"]] if isinstance(entry.get("patch_for"), str) else entry.get("patch_for") or (), entry=entry, meta=_meta(entry))
     for entry in optional_4k:
         name, mid = str(entry.get("name") or ""), entry.get("modid")
         if not _exact_id(mid): raise ValueError("4K upgrade lacks modid: " + name)
-        if not _exact_id(entry.get("fileid")): add_url_only("4k", mid, name, [], "4K (no exact file id)")
-        else: add("4k", (mid, entry["fileid"]), name, str(entry.get("archive") or ""), "4K")
+        reason = f"{kind}: {entry.get('reason') or 'optional'}" if (kind := (meta := _meta(entry))["kind"]) else "4K"
+        if not _exact_id(entry.get("fileid")): add_url_only("4k", mid, name, [], reason + " (no exact file id)")
+        else: add("4k", (mid, entry["fileid"]), name, str(entry.get("archive") or ""), reason, entry.get("patch_for") or (), meta=meta)
     for item in compat_candidates:
         st = item.get("status")
         if st not in ("PENDING_OWNER_CLICK", "NEEDS_FILE", "MASTERLIST_URL_ONLY"):
@@ -227,7 +241,7 @@ def owner_click_plan(*, required=(), optional_4k=(), compat_candidates=(), needs
         reason = "compatibility patch for " + (", ".join(pfor) if pfor else str(item.get("trigger_plugin") or ""))
         plugs = item.get("patch_plugins") or []
         mname, mid = str(plugs[0]) if plugs else str(item.get("trigger_plugin") or ""), item.get("nexus_modid")
-        if compat_download_ok(item): add("compat", (mid, item["file_id"]), mname, str(item.get("file_name") or ""), reason, pfor)
+        if compat_download_ok(item): add("compat", (mid, item["file_id"]), mname, str(item.get("file_name") or ""), reason, pfor, meta=_meta(item))
         elif _exact_id(mid):
             if st == "PENDING_OWNER_CLICK":
                 reason += f" (file not confirmed: {item.get('file_check') or 'unchecked'}" + (f"/{item['patch_check']})" if item.get("patch_check") else ")")
@@ -238,7 +252,7 @@ def owner_click_plan(*, required=(), optional_4k=(), compat_candidates=(), needs
     for pin in needs_fomod_pin:
         if not (_exact_id(pin.get("modid")) and _exact_id(pin.get("fileid"))): raise ValueError("needs_fomod_pin row lacks exact modid/fileid")
         k = (pin["modid"], pin["fileid"])
-        info[k] = {"modid": pin["modid"], "fileid": pin["fileid"], "name": str(pin.get("name") or ""), "url": _file_url(*k)}
+        info[k] = {"modid": pin["modid"], "fileid": pin["fileid"], "name": str(pin.get("name") or ""), "url": _file_url(*k), "patches": [str(x) for x in pin.get("patches") or ()]}
     for k in list(rows):
         if k in pin_keys and rows[k]["groups"] == {"compat"}:
             rows.pop(k)
@@ -257,10 +271,10 @@ def owner_click_plan(*, required=(), optional_4k=(), compat_candidates=(), needs
     needed_req = len(downloads["required"])
     return {"schema": "dbw.owner-download-page.v1", "groups": downloads, "url_only": sorted(url_only.values(), key=lambda r: (r["name"].casefold(), r["modid"])), "needs_fomod_pin": sorted(info.values(), key=lambda r: (r["name"].casefold(), r["modid"])), "overall": {"total": req_total, "needed": needed_req, "done": req_total - needed_req}, "counts": {"groups": {g: len(downloads[g]) for g, _ in OWNER_CLICK_GROUPS}, "download_rows": sum(len(v) for v in downloads.values()), "url_only_rows": len(url_only), "needs_fomod_pin_info": len(info), "sources": {g: counts["sources_" + g] for g, _ in OWNER_CLICK_GROUPS}, "merged_duplicates": counts["merged_duplicates"], "cached_removed": {g: counts["cached_removed_" + g] for g, _ in OWNER_CLICK_GROUPS},
                        **{k: counts[k] for k in ("fomod_pin_info_only", "non_nexus_skipped", "compat_not_listed", "compat_no_modid", "compat_unconfirmed")}}, "caveats": ["Nexus website downloads are owner-click only; this page performs no HTTP request.", "Rows are removed only when a cached archive matches its index size, SHA256 and MD5.", "A compatibility file is listed only after its archive index showed the patch plugin.", "FOMOD archives without a pinned option set are information only, never a download."]}
-def _item(row, extra=""):
-    attr = f' data-group="{row["group"]}"' if row["group"] != "required" else ""
-    name = html.escape(f"{row['mod_name']} ({row['file_name']})", quote=False)
-    return f'<li{attr}><a href="{_esc(row["url"])}" target="_blank" rel="noopener noreferrer">{name}</a> — click Files / Slow Download{extra} <button class="unmark" type="button">取消標記</button></li>'
+def _item(row):  # modops_add reads required cards back: '<li><a href=' plus 'click Files / Slow Download'; optional cards carry neither
+    attr = f' data-group="{row["group"]}"' + (f' data-kind="{kind}"' if (kind := row["meta"].get("kind")) and row["group"] == "4k" else "") if row["group"] != "required" else ""
+    name, how = _text(f"{row['mod_name']} ({row['file_name']})" if row["file_name"] or not attr else row["mod_name"]), "Files / Slow Download" if attr else "click Files / Slow Download"
+    return f'<li{attr}><a href="{_esc(row["url"])}" target="_blank" rel="noopener noreferrer">{name}</a> — {how}{_details(row)} <button class="unmark" type="button">取消標記</button></li>'
 def render_owner_download_html(plan):
     counts, overall = plan["counts"], plan["overall"]
     out = ['<!doctype html>', '<html lang="en"><meta charset="utf-8">']
@@ -278,16 +292,16 @@ def render_owner_download_html(plan):
             groups.setdefault(cat, []).append(r)
         for cat, rows in groups.items(): out += [f'<h2>{html.escape(cat)} — {len(rows)} needed</h2>', '<ol>'] + [_item(r) for r in rows] + ['</ol>']
     if (compat := plan["groups"]["compat"]):
-        out += [f'<h2>Compatibility patches — {len(compat)} to download</h2>', '<p>Each file was matched to its patch plugin through the Nexus file list and archive index.</p>', '<ol>'] + [_item(r, "; " + _esc("; ".join(r["reasons"]))) for r in compat] + ['</ol>']
-    if (opt := plan["groups"]["4k"]):
-        out += ['<h2>optional 4K upgrades</h2>', '<p>Not needed for this run: the installed texture file stays until the higher file arrives.</p>', '<ol>'] + [_item(r) for r in opt] + ['</ol>']
+        out += [f'<h2>Compatibility patches — {len(compat)} to download</h2>', '<p>Each file was matched to its patch plugin through the Nexus file list and archive index.</p>', '<ol>'] + [_item(r) for r in compat] + ['</ol>']
+    for kind, title, note in OPTIONAL_SECTIONS:
+        if (opt := [r for r in plan["groups"]["4k"] if r["meta"].get("kind") == kind]): out += [f'<h2>{title}</h2>', f'<p>{note}</p>', '<ol>'] + [_item(r) for r in opt] + ['</ol>']
     if plan["url_only"]:
         out += [f'<h2>Plain URL only — {len(plan["url_only"])} without a confirmed file</h2>', '<p>No exact file is confirmed. Choose the file on the mod page yourself; these are plain text, not checked.</p>', '<ul>']
-        out.extend(f'<li>{_esc(r["name"])} — <code>{_esc(r["page_url"])}</code>; {_esc("; ".join(r["reasons"]))}{"".join(" · " + _esc(u) for u in r["url_text"])}</li>' for r in plan["url_only"])
+        out.extend(f'<li>{_text(r["name"])} — <code>{_esc(r["page_url"])}</code>; {_esc("; ".join(r["reasons"]))}{"".join(" · " + _esc(u) for u in r["url_text"])}</li>' for r in plan["url_only"])
         out.append('</ul>')
     if plan["needs_fomod_pin"]:
         out += [f'<h2>Info only: needs FOMOD pin — {len(plan["needs_fomod_pin"])} (not a download)</h2>', '<p>These archives have a FOMOD installer and no pinned option set, so they cannot be installed unattended. Nothing to download yet.</p>', '<ul>']
-        out.extend(f'<li>{_esc(r["name"])} — <code>{_esc(r["url"])}</code></li>' for r in plan["needs_fomod_pin"])
+        out.extend(f'<li>{_text(r["name"])} — <code>{_esc(r["url"])}</code>{"; matched patches: " * bool(r["patches"])}{_text(", ".join(r["patches"]))}</li>' for r in plan["needs_fomod_pin"])
         out.append('</ul>')
     out.extend(f'<p><small>{_esc(n)}</small></p>' for n in plan["caveats"])
     out.append((f'<script id="dbw-click">{_CLICK_JS}</script>\n' if counts["download_rows"] else "") + '</html>')
@@ -317,8 +331,24 @@ def save_state(downloads, **changes):
     try: atomic_replace_bytes(Path(downloads) / OWNER_CLICK_STATE, (json.dumps(state, indent=1, sort_keys=True) + "\n").encode("utf-8"), make_parents=True)
     except OSError: pass
     return state
+def save_optional(downloads, group, rows):  # "renewals" / "expansions"; GitHub-only rows have no Nexus card and stay on their own page
+    return save_state(downloads, **{group: [{**r, "kind": group[:-1], "checked_at": time.time()} for r in rows if _exact_id(r.get("modid"))]})
+def _installed_files(ctx):  # (modid, fileid) of enabled mods: MO2's meta.ini first, else our receipt
+    from modops_vfs_engine import ordered_mods
+    found, mods = set(), Path(ctx.mo2) / "mods"
+    for name in ordered_mods(ctx.profile_dir):
+        try: ini = (mods / name / "meta.ini").read_text(encoding="utf-8-sig", errors="replace")
+        except OSError: ini = ""
+        ids = {**(read_json_or(mods / name / ".modops-install.json", {}) or {}), **{k.lower(): int(v) for k, v in re.findall(r'(?im)^(?:1\\)?(modid|fileid)[ \t]*=[ \t]*"?(\d+)', ini)[::-1] if int(v)}}
+        if type(mid := ids.get("modid")) is int and mid > 0 and type(fid := ids.get("fileid")) is int and fid > 0: found.add((mid, fid))
+    return found
 def write_page_with_state(ctx, required, *, arrived=(), optional=None, compat=None, pins=None):
-    downloads = Path(ctx.downloads)
-    state = save_state(downloads, optional_4k=None if optional is None else list(optional), compat_candidates=compat, needs_fomod_pin=pins)
+    from modops_nexus_api import mo2_handler_matches
+    state = save_state(downloads := Path(ctx.downloads), optional_4k=None if optional is None else list(optional), compat_candidates=compat, needs_fomod_pin=pins)
     roots = [p for p in (getattr(ctx, "download_cache", None), downloads) if p]
-    return modops.nexus_click_page(list(required), downloads / OWNER_CLICK_PAGE, arrived=arrived, optional=state.get("optional_4k") or (), compat_candidates=state.get("compat_candidates") or (), needs_fomod_pin=state.get("needs_fomod_pin") or (), cache_roots=roots, cache_groups=("compat", "4k"))
+    extra, patches = [e for k in ("optional_4k", "renewals", "expansions") for e in state.get(k) or () if isinstance(e, dict)], state.get("compat_candidates") or ()
+    have = _installed_files(ctx) if (extra or patches) and getattr(ctx, "mo2", None) and getattr(ctx, "profile_dir", None) else ()
+    extra, patches = [e for e in extra if (e.get("modid"), e.get("fileid")) not in have], [c for c in patches if (c.get("nexus_modid"), c.get("file_id")) not in have]
+    before, modops._NMM = modops._NMM, modops._NMM or bool(getattr(ctx, "mo2", None)) and mo2_handler_matches(ctx) is True  # every rewrite keeps &nmm=1, not only modops.write_owner_click_page
+    try: return modops.nexus_click_page(list(required), downloads / OWNER_CLICK_PAGE, arrived=arrived, optional=extra, compat_candidates=patches, needs_fomod_pin=state.get("needs_fomod_pin") or (), cache_roots=roots, cache_groups=("compat", "4k"))
+    finally: modops._NMM = before

@@ -447,6 +447,36 @@ def res_fits(tex, old_name, new_text):  # never above the host's tier, nor below
     tier = lambda s: max((int(k or int(px) // 1024) for k, px in _RES.findall(str(s or ""))), default=0)
     cap, cur, nxt = {"1K": 1, "2K": 2, "16K": 16}.get(tex, 8), tier(old_name), tier(new_text)
     return (not nxt or nxt <= cap) and not (cur <= cap and 0 < nxt < cur)
+def same_page_upgrades(entries, files, contents, tier, save_mode="active_save"):
+    """`variants` proposals: same page, same plugins, higher resolution. files and contents read Nexus."""
+    from modops_add import manifest_paths
+    if save_mode not in SAVE_MODES: raise ValueError(f"invalid save_mode: {save_mode}")
+    cap, out = {"1K": 1, "2K": 2, "4K": 4}[tier], []  # a 4K host stops at 4K
+    def parse(row):  # (resolution, remaining name tokens); None without one clear tag
+        tags = _RES.findall(name := str(row.get("name") or ""))
+        words = re.findall(r"[^\W_]+", _RES.sub(" ", name).casefold())
+        return (int(tags[0][0] or int(tags[0][1]) // 1024), words) if len(tags) == 1 else None
+    def plugins(mid, fid):  # None: unknown, refused
+        return {p.casefold() for p in man["plugins"]} if (man := manifest_paths(contents(mid, fid)))["known"] else None
+    for e in entries:
+        mid, fid, variants = e.get("modid"), e.get("fileid"), e.get("variants") or {}
+        if e.get("enabled") is False or not (type(mid) is type(fid) is int and mid > 0): continue
+        main = {f["fileId"]: (*p, f) for f in files(mid) or () if str(f.get("category")).upper() == "MAIN" and (p := parse(f))}
+        if fid not in main: continue
+        res, words, _ = main[fid]
+        higher = [(r, f) for r, w, f in main.values() if res < r <= cap and w == words]
+        best = [f for r, f in higher if r == max(higher, key=lambda t: t[0])[0]]
+        if len(best) != 1 or (old := plugins(mid, fid)) is None or plugins(mid, new := best[0]["fileId"]) != old: continue
+        out.append({"name": e["name"], "modid": mid, "current_fileid": fid, "planned_fileid": new,
+                    "file_name": best[0]["name"], "size_bytes": best[0].get("sizeInBytes"),
+                    "variants": {**variants, f"{res}K": fid, f"{main[new][0]}K": new}})
+    return out
+def classify_unavailable(entry):
+    keys = {str(k): v.get("fileid") if isinstance(v, dict) else v for k, v in (entry.get("variants") or {}).items()}
+    tags = [tuple(_RES.findall(k)) for k in keys]
+    if len(set(keys.values())) < 2: return "SINGLE_FILE"
+    if any(tags): return "CONTENT_CHOICE" if len(set(tags)) < len(tags) else "UNKNOWN_RESOLUTION"
+    return "UNKNOWN_RESOLUTION" if re.search(r"(?i)resolution|quality|sized|performance|\b\d{3,4}\b", " ".join(keys)) else "CONTENT_CHOICE"
 def dir_matches_cand(d, c):  # nx-* peers cannot reuse an existing folder by name alone without matching Nexus id
     if not d.is_dir(): return False
     if not str(c.get("id") or "").startswith("nx-") or type(mid := c.get("modid")) is not int: return True
