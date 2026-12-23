@@ -2157,7 +2157,8 @@ def carry_pgpatcher_settings(ctx: Context, exe: Path):
     if target.is_file():
         saved.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(target, saved)
-LOD_OUTPUT = re.compile(r"(?i)^(dyndolod output|texgen output|xlodgen .*output|pgpatcher output)")
+# What EasyNPC and PGPatcher must not see: what is made after them still belongs to the list of the last run and wins over new mods.
+LOD_OUTPUT = re.compile(r"(?i)^(dyndolod output|texgen output|xlodgen .*output|pgpatcher output|modops - (conflict patch|classic mcm globals|cht fill|face forward))")
 @contextlib.contextmanager
 def lod_outputs_disabled(ctx: Context):
     modlist, plugins = ctx.profile_dir / "modlist.txt", ctx.profile_dir / "plugins.txt"
@@ -2173,7 +2174,7 @@ def lod_outputs_disabled(ctx: Context):
     if hidden and plugins in saved:
         names = {f.name.casefold() for m in hidden for f in (ctx.mo2 / "mods" / m).glob("*.es[pml]")}
         write_text(plugins, "\n".join(l[1:] if l[:1] == "*" and l[1:].casefold() in names else l for l in saved[plugins].decode("utf-8-sig").splitlines()) + "\n")
-    if hidden: print("[generate] LOD outputs hidden for PGPatcher: " + ", ".join(hidden))
+    if hidden: print("[generate] hidden meanwhile: " + ", ".join(hidden))
     try: yield
     finally:
         for path, data in saved.items(): path.write_bytes(data)

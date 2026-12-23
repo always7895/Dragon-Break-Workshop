@@ -84,12 +84,14 @@ class EasyNpcAutomationTests(FakeEasyNpc, unittest.TestCase):
             hooks = make_hooks(self.clock)
             launch = easynpc_launch(self.mo2 / "mods", self.appdata, hooks, self.clock, "2026-11-24 [INF] All tasks completed\n")
             def started(exe, args):
+                self.assertIn("-ModOps - CHT Fill\n", (self.profile / "modlist.txt").read_text(encoding="utf-8"))  # last run's records have last run's faces
                 at_start.append(history.read_text(encoding="utf-8") if history.is_file() else "")
                 with history.open("a", encoding="utf-8") as f: f.write(guesses)
                 if fail: raise KeyboardInterrupt
                 return launch(exe, args)
             hooks.launch = started
             return self.autogen(hooks)["status"]
+        self.profile_files(modlist="+ModOps - CHT Fill\n+Lux\n")
         put(self.profile / "modops-easynpc-auto.json", '{"status": "CURRENT"}')  # written by an older version: its history holds guesses only
         put(history, guesses)
         self.assertEqual(("CURRENT", "CURRENT", [""], guesses), (run(), run(), at_start, (self.appdata / "Profile.before-dragonbreak.log").read_text(encoding="utf-8")))
@@ -97,6 +99,7 @@ class EasyNpcAutomationTests(FakeEasyNpc, unittest.TestCase):
         with self.assertRaises(KeyboardInterrupt): run(fail=True)  # the power goes while EasyNPC works
         self.assertEqual((["", pick, pick], "CURRENT"), ((run(), at_start)[1], run()))
         self.setUp()
+        self.profile_files(modlist="+ModOps - CHT Fill\n+Lux\n")
         put(self.appdata / "Profile.log", guesses + pick)  # somebody used EasyNPC before this program came: what was changed stays
         history, at_start = self.appdata / "Profile.log", []
         self.assertEqual(("CURRENT", [line("02", "Skyrim.esm", "Old.esp") + pick]), (run(), at_start))

@@ -427,7 +427,8 @@ def autogen_lod(ctx, spec, hooks: Hooks, *, snapshot, restore, free_ram_gb=None,
     write_state(state_path, {**state, "status": "RUNNING", "input_fingerprint": fingerprint})
     write_grass_options(Path(paths["texgen"]).parent, bool(grass))
     result = {"status": "RUNNING", "fingerprint": fingerprint, "preset": preset, "tools": (results := {})}
-    installed_snaps, dependents, restamp = [], lod_output_dependents(ctx), {}
+    installed_snaps, dependents, restamp, later = [], lod_output_dependents(ctx), {}, ["ModOps - CHT Fill", "ModOps - Face Forward"]  # made after LOD: over a renewed mod they put records of another kind, which stops TexGen
+    dependents += [p.name for name in later if (mods / name).is_dir() for p in _plugins(mods / name) if p not in dependents]
     try:
         built, skipped = build_lod_tools(ctx, automation, paths, work, preset), {}
         def keep_terrain(why, tried=None):
@@ -454,7 +455,7 @@ def autogen_lod(ctx, spec, hooks: Hooks, *, snapshot, restore, free_ram_gb=None,
             except OSError as exc: print(f"[lod] WARNING: DynDOLOD cache not cleared: {exc}")
             if key == "xlodgen": write_terrain_options()
             if key == "dyndolod" and grass: tool.update(setup_steps=[dict(MODULE_SELECTION)], start_steps=[], grass={"preset": preset, **grass})
-            with LodOutputsHidden(ctx.profile_dir, hidden_outputs([t for t in built if t["key"] not in {**skipped, **results}]), dependents) as hidden:
+            with LodOutputsHidden(ctx.profile_dir, [*hidden_outputs([t for t in built if t["key"] not in {**skipped, **results}]), *later], dependents) as hidden:
                 tool["hidden_outputs"] = list(hidden.hidden)
                 try:
                     try: ev = run_gui_tool(hooks, tool, evidence_path=work / f"{key}-evidence.json")
@@ -599,13 +600,14 @@ def autogen_easynpc(ctx, spec, hooks: Hooks, *, snapshot, restore, execute=True)
             **{k: int(cfg[k]) for k in ("ui_timeout_seconds", "timeout_seconds")}}
     result = {"status": "RUNNING", "fingerprint": fingerprint}
     try:
-        ev, log_text = run_gui_tool(hooks, tool, evidence_path=work / "evidence.json"), hooks.read_text(log_resolver())
+        with _modops().lod_outputs_disabled(ctx):
+            ev, log_text, context = run_gui_tool(hooks, tool, evidence_path=work / "evidence.json"), hooks.read_text(log_resolver()), _face_context(ctx, output_mod)
         if re.search(cfg["failure_regex"], log_text, re.M): raise AutogenError("GENERATION_FAILURE: easynpc: error or fault recorded in log")
         produced, staged_src = _collect_easynpc_output(_easynpc_mod_roots(mods, app_dir), out, output_mod, started_wall)
         if not produced.is_dir() or not any(p.is_file() for p in produced.rglob("*")): raise AutogenError("OUTPUT_EMPTY: easynpc produced no fresh output")
         from modops_easynpc_check import assess_output, malformed_sources
         staged = staged_src is not None and staged_src.is_dir()
-        result["assessment"] = assessment = assess_output(produced, log_text, context=_face_context(ctx, output_mod))
+        result["assessment"] = assessment = assess_output(produced, log_text, context=context)
         write_state(work / "assessment.json", assessment)
         if not assessment["complete"]:
             if staged: shutil.rmtree(staged_src, ignore_errors=True)

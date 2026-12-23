@@ -3,7 +3,7 @@ import contextlib, ctypes, json, re, sys, tempfile, unittest
 from pathlib import Path
 from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from fixture import FakeClock, FakeLod, FakeProc, make_hooks, put  # noqa: E402
+from fixture import FakeClock, FakeLod, FakeProc, make_hooks, modops, put  # noqa: E402
 import modops_autogen as ag, modops_gui_run as gr, modops_toolpins as pins  # noqa: E402
 from modops_tool_engine import load_tool_registry, manifest  # noqa: E402
 LEVELS, KINDS = (4, 8, 16, 32), (("meshes", ".btr"), ("textures", ".dds"), ("textures", "_n.dds"))
@@ -119,6 +119,21 @@ class Chain(FakeLod, unittest.TestCase):
         hooks, spec = self.hooks_for_success(**kw), {"automation": {"enabled": True, "idle_wait_seconds": 0, "worldspaces": ["Tamriel"]}}
         res = ag.autogen_lod(self.ctx, spec, hooks, snapshot=lambda *a, **k: self.base / "snap", restore=self.restores.append)
         return res["status"], [n.split(".")[0] for n in hooks.started], res
+    def test_no_generator_sees_what_is_made_after_it(self):
+        """2026-12-24: TexGen stopped at a record of the last Chinese fill that lies over another kind of record in the renewed mod; EasyNPC and PGPatcher would copy such old records."""
+        later, made = ("ModOps - Conflict Patch", "ModOps - CHT Fill", "ModOps - Face Forward"), ("PGPatcher Output", "TexGen Output")
+        self.tools_installed()
+        for name in (*later, *made): self.add_mod(name, files=[f"{name} - X.esp"])
+        rows, plugins = "".join(f"+{n}\n" for n in (*later, *made, "Lux")), "*Lux.esp\n" + "".join(f"*{n} - X.esp\n" for n in (*later, *made))
+        self.profile_files(modlist=rows, plugins=plugins)
+        shown = lambda: tuple(n for n in (*later, *made) if f"+{n}\n" in (self.profile / "modlist.txt").read_text("utf-8") and f"*{n} - X.esp\n" in (self.profile / "plugins.txt").read_text("utf-8"))
+        hooks, seen = self.hooks_for_success(), []
+        launch, hooks.launch = hooks.launch, lambda exe, args: seen.append(shown()) or launch(exe, args)
+        ag.autogen_lod(self.ctx, {"automation": {"enabled": True, "idle_wait_seconds": 0, "worldspaces": ["Tamriel"]}}, hooks, snapshot=lambda *a, **k: self.base / "snap", restore=self.restores.append)
+        self.assertEqual([("ModOps - Conflict Patch", "PGPatcher Output"), ("ModOps - Conflict Patch", "PGPatcher Output"), ("ModOps - Conflict Patch", "PGPatcher Output")], [tuple(n for n in s if n != "TexGen Output") for s in seen])
+        self.profile_files(modlist=rows, plugins=plugins)
+        with mock.patch("builtins.print"), modops.lod_outputs_disabled(self.ctx): self.assertEqual((), shown())
+        self.assertEqual((*later, *made), shown())
     def test_ground_change_reruns_terrain_and_its_failure_keeps_the_old_terrain(self):
         self.tools_installed(), self.profile_files(modlist="+Ground\n+Lux\n+xLODGen Terrain Output - E113\n", plugins="*Lux.esp\n*xLODGen Terrain Output - E113.esp\n")
         old = self.add_mod("xLODGen Terrain Output - E113", files=["xLODGen Terrain Output - E113.esp"])
