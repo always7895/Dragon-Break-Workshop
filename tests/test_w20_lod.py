@@ -1,5 +1,5 @@
 """W20 LOD: real xLODGen terrain LOD: its options file, its window, its result and when it runs again."""
-import contextlib, json, re, sys, tempfile, unittest
+import contextlib, ctypes, json, re, sys, tempfile, unittest
 from pathlib import Path
 from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -23,7 +23,7 @@ class Options(unittest.TestCase):
 class Window(unittest.TestCase):
     def pick(self, names, worlds):
         ticks, sent, sel, exe = {0}, [], [0], Path("C:/t/xLODGenx64.exe").resolve()
-        kids = {10: ("TCheckListBox", ""), 11: ("TButton", "Cancel"), 12: ("TButton", "&OK")}
+        kids = {10: ("TCheckListBox", ""), 11: ("TButton", "Cancel"), 12: ("TButton", "Generate")}
         class User:
             FindWindowW = IsWindowVisible = IsWindowEnabled = GetWindowThreadProcessId = lambda self, *_: 1
             def EnumChildWindows(self, _, add, __): return all(add(h, 0) for h in kids)
@@ -36,7 +36,7 @@ class Window(unittest.TestCase):
             def PostMessageW(self, h, msg, *_): sent.append((h, msg))
         with mock.patch.object(gr, "wapi", lambda dll, name, *_: getattr(dll, name)): gr.pick_worldspaces(exe, worlds, 0, u=User(), image=lambda _: exe)
         return sorted(ticks), sent
-    def test_every_worldspace_is_ticked_and_ok_pressed_once(self):
+    def test_every_worldspace_is_ticked_and_generate_pressed_once(self):
         names = ['Tamriel "Skyrim" [WRLD:0000003C]', 'AnkarithWorld [WRLD:FE000800]', 'DLC2SolstheimWorld "Solstheim" [WRLD:02000800]']
         for n in (1, 2, 3): self.assertEqual((list(range(n)), [(12, 0xF5)]), self.pick(names[:n], ["Tamriel"]))
         with self.assertRaisesRegex(gr.AutogenError, "not listed: DLC2SolstheimWorld"): self.pick(names[:2], ["Tamriel", "DLC2SolstheimWorld"])
@@ -46,6 +46,26 @@ class Window(unittest.TestCase):
             hooks.read_text = lambda _p, log=log, late=late, n=n: log if next(n) >= late else ""  # the log appears while the tool closes
             tool = {"label": "xlodgen", "exe": "x", "log_path": "l", "worlds": ["Tamriel"], "poll_seconds": 5, **{k: manifest("xlodgen")["defaults"][k] for k in ("success_regex", "failure_regex")}}
             with tempfile.TemporaryDirectory() as tmp, contextlib.nullcontext() if ok else self.assertRaises(gr.AutogenError): self.assertEqual("SUCCESS", gr.run_gui_tool(hooks, tool, evidence_path=Path(tmp) / "e")["status"])
+    def test_a_finished_tool_that_stays_open_is_closed_and_never_costs_the_whole_timeout(self):
+        exe, done = Path("C:/t/xLODGenx64.exe").resolve(), "[00:27] LOD generation done."
+        for text, code, image, closed in ((done, "ascii", exe, 1), (done, "utf-16-le", exe, 1), ("[00:20] Building terrain LOD textures", "ascii", exe, 0), (None, "ascii", exe, 0), (done, "ascii", Path("C:/other.exe"), 0)):
+            sent, raw = [], (text or "").encode(code) + b"\0\0"
+            class User:
+                FindWindowW = IsWindowVisible = GetWindowThreadProcessId = lambda self, *_: 1
+                def EnumChildWindows(self, _, add, __): return add(5, 0)
+                def GetClassNameW(self, h, buf, _): buf.value = "TMemo"
+                def SendMessageTimeoutW(self, h, msg, w, buf, _flags, _ms, out):  # no text at all: the window is busy
+                    if msg == 0xE: out._obj.value = len(raw) // 2  # noqa: B023
+                    else: ctypes.memmove(buf, raw, min(len(raw), 2 * w))  # noqa: B023
+                def PostMessageW(self, h, msg, *_): sent.append((h, msg))  # noqa: B023
+            with mock.patch.object(gr, "wapi", lambda dll, name, *_: getattr(dll, name)): gr.close_finished(exe, u=User(), image=lambda _: image)  # noqa: B023
+            self.assertEqual([(1, 0x10)] * closed, sent)
+        clock, log = FakeClock(), []
+        hooks = make_hooks(clock, proc=(proc := FakeProc(exits_at=1e9, clock=clock)))
+        hooks.finish = lambda _exe: (setattr(proc, "exits_at", 0), log.append("LOD generation done.\n"))
+        hooks.read_text = lambda _p: "".join(log)
+        tool = {"label": "xlodgen", "exe": "x", "log_path": "l", "worlds": ["Tamriel"], "poll_seconds": 5, "timeout_seconds": 14400, **{k: manifest("xlodgen")["defaults"][k] for k in ("success_regex", "failure_regex")}}
+        with tempfile.TemporaryDirectory() as tmp: self.assertEqual(("SUCCESS", True), ((r := gr.run_gui_tool(hooks, tool, evidence_path=Path(tmp) / "e"))["status"], r["seconds"] < 60))
     def test_grass_lod_window_gets_mode_and_density(self):
         exe = Path("C:/t/DynDOLODx64.exe").resolve()
         kids = {1: ("TButton", "High"), 2: ("TCheckBox", "High"), 3: ("TCheckBox", "Grass LOD"), 4: ("TComboBox", ["1", "2", "3"], 9, 1), 5: ("TComboBox", ["100", "50", "5"], 7, 4), 6: ("TComboBox", ["1", "2"], 7, 8), 7: ("TComboBox", ["50"], 7, 1), 8: ("TButton", "OK")}
@@ -83,6 +103,17 @@ class Tiles(unittest.TestCase):
         for bad in (noise((0, 0, 0), 2), noise((250, 0, 250), 2)):
             with self.assertRaisesRegex(gr.AutogenError, "BAD_COLOUR"): self.check(lambda name, bad=bad: bad if ".32." in name else good)
         with self.assertRaisesRegex(gr.AutogenError, "TERRAIN_FLAT"): self.check(lambda _: flat)
+    def test_an_island_in_a_big_sea_is_no_failure(self):  # the numbers of a real run of 2026-12-24: tiles, tiles with detail
+        good, flat = ((60, 58, 50), 40), ((43, 41, 35), 0)
+        for worlds, ok in (({"Tamriel": (1360, 792), "Sols": (3060, 232), "Cairn": (765, 42), "Apo": (85, 0)}, True), ({"Tamriel": (1360, 0), "Sols": (3060, 0)}, False), ({"Tamriel": (1360, 792), "Sols": (3060, 3)}, False), ({"Tamriel": (1360, 300)}, False)):
+            with tempfile.TemporaryDirectory() as tmp:
+                for w, (n, _) in worlds.items():
+                    for i in range(n):
+                        (p := Path(tmp) / f"textures/terrain/{w}/{w}.{LEVELS[i % 4]}.{i}.0.dds").parent.mkdir(parents=True, exist_ok=True)
+                        p.write_bytes(b"")
+                    for level in LEVELS: put(Path(tmp) / f"textures/terrain/{w}/{w}.{level}.0.0_n.dds"), put(Path(tmp) / f"meshes/terrain/{w}/{w}.{level}.0.0.btr")
+                colours = lambda files, _texconv, **_: [good if int(Path(f).name.split(".")[2]) < worlds[Path(f).name.split(".")[0]][1] else flat for f in files]  # noqa: B023
+                with mock.patch.object(gr, "tile_colours", colours), contextlib.nullcontext() if ok else self.assertRaisesRegex(gr.AutogenError, "TERRAIN_FLAT"): gr.check_terrain(tmp, list(worlds), "t")
 class Chain(FakeLod, unittest.TestCase):
     def lod(self, **kw):
         hooks, spec = self.hooks_for_success(**kw), {"automation": {"enabled": True, "idle_wait_seconds": 0, "worldspaces": ["Tamriel"]}}

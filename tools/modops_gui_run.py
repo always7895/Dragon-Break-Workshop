@@ -13,8 +13,8 @@ def default_fetch_json(url, timeout=3):
     return json.loads(modops_net.loopback_get(url, timeout=timeout).decode("utf-8"))
 def _default_read_text(path): return _try(lambda: Path(path).read_text(encoding='utf-8', errors='replace'), '', OSError)
 class Hooks:
-    def __init__(self, *, now=time.monotonic, sleep=time.sleep, fetch_json=default_fetch_json, lease=None, launch=None, uia=None, terminate=None, read_text=None, pick=None):
-        self.now, self.sleep, self.fetch_json = now, sleep, fetch_json
+    def __init__(self, *, now=time.monotonic, sleep=time.sleep, fetch_json=default_fetch_json, lease=None, launch=None, uia=None, terminate=None, read_text=None, pick=None, finish=None):
+        self.now, self.sleep, self.fetch_json, self.finish = now, sleep, fetch_json, finish or (lambda exe: close_finished(exe))
         self.lease, self.launch, self.uia, self.pick = lease or require_desktop_lease, launch, uia, pick or (lambda exe, what, timeout: (set_grass_lod if isinstance(what, dict) else pick_worldspaces)(exe, what, timeout))
         ((lambda __modops_v_19: setattr((self), 'terminate', __modops_v_19))(terminate or (lambda pid: terminate_tree(pid, runner=subprocess.run))), (lambda __modops_v_20: setattr((self), 'read_text', __modops_v_20))(read_text or _default_read_text))
 def comfy_idle(fetch_json, url=COMFY_QUEUE_URL):
@@ -118,12 +118,20 @@ class Form:
         def add(h, _):
             self.call("GetClassNameW", ctypes.c_int, (W.HWND, W.LPWSTR, ctypes.c_int), h, buf := ctypes.create_unicode_buffer(100), 100)
             return self.kids.setdefault(buf.value, []).append(h) or True
+        self.top = form
         self.call("EnumChildWindows", W.BOOL, (W.HWND, proto := ctypes.WINFUNCTYPE(W.BOOL, W.HWND, W.LPARAM), W.LPARAM), form, proto(add), 0)
     def call(self, name, res, args, *values): return wapi(self.u, name, res, *args)(*values)
     def send(self, h, msg, w=0, l=None, name="SendMessageW"): return self.call(name, ctypes.c_ssize_t, (self.W.HWND, self.W.UINT, ctypes.c_size_t, ctypes.c_void_p), h, msg, w, l)
     def text(self, h, msg=0xD, w=300):
         self.send(h, msg, w, buf := ctypes.create_unicode_buffer(300))
         return buf.value
+    def holds(self, h, words):
+        """Does a long text hold these words? Never waits for a busy window; xLODGen's log field answers in ANSI."""
+        def ask(msg, w, buf=None):
+            self.call("SendMessageTimeoutW", ctypes.c_ssize_t, (self.W.HWND, self.W.UINT, ctypes.c_size_t, ctypes.c_void_p, self.W.UINT, self.W.UINT, ctypes.POINTER(ctypes.c_size_t)), h, msg, w, buf, 2, 5000, ctypes.byref(n := ctypes.c_size_t()))
+            return n.value
+        ask(0xD, (size := ask(0xE, 0) + 1), buf := ctypes.create_unicode_buffer(size))
+        return any(words.encode(code) in ctypes.string_at(buf, 2 * size) for code in ("ascii", "utf-16-le"))
     def owner(self, h):
         self.call("GetWindowThreadProcessId", self.W.DWORD, (self.W.HWND, ctypes.POINTER(self.W.DWORD)), h, ctypes.byref(pid := self.W.DWORD()))
         if self.image: return self.image(pid.value)
@@ -135,15 +143,20 @@ class Form:
         return hits[0]
     def click(self, h): self.send(h, 0xF5, name="PostMessageW")
 def pick_worldspaces(exe, worlds, timeout, **api):
-    """Tick every worldspace in xLODGen's options window and press OK. It opens with its first row, Tamriel, ticked."""
+    """Tick every worldspace in xLODGen's options window and press Generate. It opens with its first row, Tamriel, ticked."""
     form, names = Form(exe, "TfrmLODGen", timeout, **api), []
     (box,) = form.kids["TCheckListBox"]
     for i in range(form.send(box, 0x18B)):  # LB_GETCOUNT, LB_GETTEXT, LB_SETCURSEL and a typed space, which toggles the tick
         names.append(form.text(box, 0x189, i))
         if i: form.send(box, 0x186, i), form.send(box, 0x102, 32)
     if absent := [w for w in worlds if not any(n.startswith(w + " ") for n in names)]: raise AutogenError(f"UI_STEP_FAILED: xlodgen: worldspace not listed: {', '.join(absent)}")
-    form.click(form.find("OK"))
+    form.click(form.find("Generate"))
     return names
+def close_finished(exe, **api):
+    """-autoexit does nothing after Generate was pressed (seen 2026-12-24): xLODGen stays open and writes its log only when it closes."""
+    try: form = Form(exe, "TfrmMain", 0, **api)
+    except AutogenError: return
+    if any(form.holds(h, "LOD generation done.") for h in form.kids.get("TMemo", ())): form.send(form.top, 0x10, name="PostMessageW")
 def set_grass_lod(exe, want, timeout, *, sleep=time.sleep, **api):
     """DynDOLOD's advanced window: rules of the preset, grass LOD with its mode and density, OK. Every worldspace is chosen when it opens."""
     form = Form(exe, "TfrmDynDOLODAdvanced", max(timeout, 1800), **api)
@@ -177,8 +190,9 @@ def run_gui_tool(hooks, tool, *, evidence_path):
             if what := tool.get("worlds") or tool.get("grass"): hooks.pick(tool["exe"], what, base["timeout"])
             seen, probe = [], getattr(hooks.uia, "dialog", None)
             dialog = (lambda: (seen.append(t) or t) if (t := _try(lambda: probe(dict(base)), '', Exception)) else '') if callable(probe) else None
-            outcome = wait_for_log(hooks, tool["log_path"], tool.get("success_regex"), tool.get("failure_regex"), deadline, process=proc, poll_seconds=int(tool.get("poll_seconds", 5)), dialog=dialog)
-            if outcome == "EXITED" and tool.get("worlds") and log_confirms_completion(hooks, tool): outcome = "SUCCESS"  # -autoexit: xLODGen writes its log as it closes
+            look = (lambda: (hooks.finish(tool["exe"]), dialog and dialog())[1]) if tool.get("worlds") else dialog
+            outcome = wait_for_log(hooks, tool["log_path"], tool.get("success_regex"), tool.get("failure_regex"), deadline, process=proc, poll_seconds=int(tool.get("poll_seconds", 5)), dialog=look)
+            if outcome == "EXITED" and tool.get("worlds") and log_confirms_completion(hooks, tool): outcome = "SUCCESS"  # xLODGen writes its log as it closes
             evidence["log_outcome"], clicked = outcome, ""
             def answer_completion(text):
                 button = completion_button(tool, text)
@@ -259,5 +273,7 @@ def check_terrain(out, worlds, texconv, *, runner=run_hidden):
     if gaps := [f"{w} LOD{n} {k}" for w in worlds for n in (4, 8, 16, 32) for k in (".btr", ".dds", "_n.dds") if (w.casefold(), n, k) not in have]: raise AutogenError(f"TERRAIN_INCOMPLETE: {len(gaps)} missing, first: {gaps[0]}")
     colours = tile_colours(files := [p for rows in tiles.values() for p in rows], texconv, runner=runner)
     if bad := [p.name for p, ((r, g, b), _) in zip(files, colours) if max(r, g, b) < 3 or min(r, b) > 128 and g < 64]: raise AutogenError(f"TERRAIN_BAD_COLOUR: {len(bad)} black or purple tiles, first: {bad[0]}")
-    if (flat := sum(spread <= 2 for _, spread in colours)) * 3 > len(colours) * 2: raise AutogenError(f"TERRAIN_FLAT: {flat} of {len(colours)} tiles have one colour")  # sea floor and default land are flat; two thirds never are
+    lively = {w: sum(spread > 2 for (_, spread), p in zip(colours, files) if p.parent.name.casefold() == w) for w in tiles}  # sea floor and unused land have one colour: 42 % of a good Tamriel, 94 % of a good Solstheim
+    dull = [w for w, n in lively.items() if len(tiles[w]) >= 400 and n * 50 < len(tiles[w])] or [*lively] * all(n * 3 < len(tiles[w]) for w, n in lively.items())
+    if dull: raise AutogenError("TERRAIN_FLAT: nearly every tile has one colour: " + ", ".join(f"{w} {lively[w]} of {len(tiles[w])} with detail" for w in dull))
     return {w: len(rows) for w, rows in tiles.items()}

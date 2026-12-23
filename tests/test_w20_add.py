@@ -35,6 +35,8 @@ class AddCard(FakeMO2, unittest.TestCase):
         cases = [  # name, paths, page fields, catalogue, verdict kind, words of the answer
             ("Fancy Rocks", None, {}, [], "fits", "可以接著現在的存檔玩"),
             ("Fancy Rocks", None, {}, [self.installed("Rocks", 888)], "have", "Rocks"),
+            ("Bridges", ["Bridges.esp"], {}, [self.installed("Same", 7, plugins=["Bridges.esp"])], "have", "Same"), ("Bridges", ["Bridges.esp"], {}, [self.entry("CHT overlay", kind="translation", plugins=["Bridges.esp"])], "fits", ""),
+            ("Bridges", ["Bridges.esp", "Lights.esp", "Shared.esp"], {}, [self.installed("Resources", 7, plugins=["Shared.esp"])], "fits", ""),
             ("Fancy Rocks", None, {}, [self.installed("Rocks", 888, enabled=False, exclude_reason="PURPLE_MISSING_TEXTURE:4")], "no", "紫色"),
             ("Fancy Rocks", None, {"file": "newer"}, [{**self.installed("Rocks", 888, enabled=False, exclude_reason="PURPLE_MISSING_TEXTURE:4"), "fileid": 5}], "fits", ""),
             ("Fancy Rocks", None, {}, [self.installed("Rocks", 888, enabled=False, exclude_reason="每個檔案都被優先順序較高的模組取代（主要是「Big Rocks」）")], "better", "Big Rocks"),
@@ -86,6 +88,11 @@ class AddCard(FakeMO2, unittest.TestCase):
         self.assertEqual(("replaces", ["Aurora 1.0", "Loud Thunder 1.2", "Quiet Rain"]), (card["kind"], card["replaces"]))
         self.assertIn("頁面寫明", card["zh"][1])
 
+    def test_a_shared_resource_plugin_stays_with_the_mod_that_has_it(self):
+        self.page(888, "Bridges", ["Bridges.esp", "Lights.esp", "Shared.esp"])
+        self.catalog([self.installed("Resources", 7, plugins=["Shared.esp"])])
+        entry = self.check()[1]["rows"][0]["entry"]
+        self.assertEqual((["Bridges.esp", "Lights.esp"], ["Resources"]), (entry["plugins"], entry["requires"]))
     def test_budget_counts_chosen_plugins_and_mods_that_wait(self):
         option = lambda n: f'<plugin name="{n}"><description/><files><file source="{n}/{n}.esp" destination="{n}.esp"/></files><typeDescriptor><type name="{"Recommended" if n == "A" else "Optional"}"/></typeDescriptor></plugin>'
         config = f'<config><moduleName>x</moduleName><installSteps order="Explicit"><installStep name="s"><optionalFileGroups order="Explicit"><group name="g" type="SelectExactlyOne"><plugins order="Explicit">{"".join(map(option, "ABCD"))}</plugins></group></optionalFileGroups></installStep></installSteps></config>'

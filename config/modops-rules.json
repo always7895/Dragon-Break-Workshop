@@ -208,6 +208,21 @@
     "97981:644842": [
       "Step 2 - Mouth Version / Mouth Type / Vanilla",
       "Step3 - Patches - VM / Patches / AI Overhaul"
+    ],
+    "57610:520523": [
+      "Eye Glow Options / Eye Glow / Khajiit Eyes Glow (default)",
+      "Optional NPC Replacers [Default] / Ri'saad Replacer / Cathay Ri'saad",
+      "Optional NPC Replacers [Default] / M'aiq Replacer / Morrowind M'aiq (Default)",
+      "Patches / Patches / AI Overhaul",
+      "Texture Options / Texture Resolution / 4K",
+      "Texture Options / Body Mod Options / CBBE",
+      "Texture Options / Body Mod Options / SoS",
+      "Texture Options / Ohmes-Raht Retexture - Female / Female - CBBE 4k",
+      "Texture Options / Ohmes-Raht Retexture - Male / Male - SOS and HIMBO - 4k"
+    ],
+    "63588:490662": [
+      "Main plugin and resources / Lux Resource Pack / Lux Resource Pack (No ENB light)",
+      "Main plugin and resources / Lux Via Bridges Blended Roads options / Via Bridges for Blended Roads version"
     ]
   },
   "variant_subdir": {

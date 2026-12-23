@@ -230,9 +230,12 @@ def screen_one(url, catalogue, *, nexus=nexus_metadata, github=github_metadata, 
         if prior: _reason(result, f"exclusive {group}: replaces {', '.join(prior)}", "REJECT" if _exclusive_hard(rules, group, modid) else "REVIEW")
         for opp_grp, _, opp in exclusive_conflicts(rules, [*entries, {"name": "", "modid": modid}]):
             if "" in opp: _reason(result, f"exclusive {opp_grp}: incompatible with {', '.join(filter(None, opp))}", "REJECT")
-        existing_plugins = {p.casefold() for e in entries for p in e.get("plugins", []) if isinstance(p, str)}
-        collision = [p for p in manifest["plugins"] if p.casefold() in existing_plugins]
-        if collision: _reason(result, "duplicate plugin " + ", ".join(collision[:4]), "REJECT")
+        owners = {p.casefold(): e["name"] for e in entries for p in e.get("plugins", []) if isinstance(p, str) and e.get("kind") not in ("translation", "generated")}
+        collision = [p for p in manifest["plugins"] if p.casefold() in owners]
+        if 2 * len(collision) < len(manifest["plugins"]):  # a resource plugin that several mods of one author bring: the installed one stays its owner
+            result["entry"]["plugins"] = [p for p in result["entry"]["plugins"] if p not in collision]
+            result["entry"]["requires"] += sorted({owners[p.casefold()] for p in collision})
+        elif collision: _reason(result, "duplicate plugin " + ", ".join(collision[:4]), "REJECT")
         for dep in () if additional_file else info.get("requirements") or []:  # page requirements belong to the page, not to one extra file
             if not isinstance(dep, dict): continue
             depid = requirement_modid(dep)
@@ -613,7 +616,8 @@ def _judge(ctx, catalogue, text, card, plan, *, nexus=nexus_metadata, github=git
     if foreign(row["name"]) and (any(r.startswith("duplicate plugin") for r in reasons) or re.search(r"(?i)translat|traduc|перевод|locali[sz]", f"{row['name']} {info.get('summary')}")): raise Verdict("no", reason("translation page"))
     if twin := next((e["name"] for e in active if not (nx and e.get("modid")) and src._idents(e) & src._idents({"name": row["name"]})), None): raise Verdict("have", "", SAY["have_now"].format(twin))
     if info.get("nexus_category") == "VR" or {"name": "Skyrim VR Required"} in (info.get("tags") or ()) or only_vr(f"{name} {info.get('summary') or ''}"): raise Verdict("no", SAY["vr"])
-    twins = [e for e in view["entries"] if {str(p).casefold() for p in e.get("plugins") or ()} & {p.casefold() for p in (entry or {}).get("plugins") or ()}]
+    mine = {p.casefold() for p in (entry or {}).get("plugins") or ()}
+    twins = [e for e in view["entries"] if e.get("kind") not in ("translation", "generated") and 2 * len(mine & {str(p).casefold() for p in e.get("plugins") or ()}) >= max(1, len(mine))]  # one shared resource plugin of many is no second copy
     if owner := next((e["name"] for e in twins if running(e)), None): raise Verdict("have", "", SAY["same_plugin"].format(owner))
     for old in held if not on else ():
         why, same_file = str(old.get("exclude_reason") or old.get("evicted") or old.get("disabled_reason") or ""), not nx or old.get("fileid") in (None, row["file_id"])
