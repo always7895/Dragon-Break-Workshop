@@ -122,7 +122,7 @@ def _lists(ctx, tool): return Path(ctx.mo2) / "modops" / "tool-inputs" / (re.sub
 def listed(ctx, tool): return k if isinstance(k := read_json_or(_lists(ctx, tool), {}), dict) else {}
 def keep_list(ctx, tool, known, stored, rows):  # the list only explains the next start, so a failed write is no failure
     with contextlib.suppress(OSError):
-        if (fp := digest(rows)) not in known and not getattr(ctx, "dry", False): atomic_replace_bytes(_lists(ctx, tool), json.dumps({**{k: v for k, v in known.items() if k == stored}, fp: rows}, ensure_ascii=False).encode("utf-8", "surrogatepass"), make_parents=True)
+        if (fp := digest(rows)) not in known and not getattr(ctx, "dry", False): atomic_replace_bytes(_lists(ctx, tool), json.dumps({**{k: v for k, v in known.items() if stored in (None, k)}, fp: rows}, ensure_ascii=False).encode("utf-8", "surrogatepass"), make_parents=True)
 def why_changed(known, stored, rows, drop="~none"):
     if not stored: return "no receipt"
     return changed({k: v for k, v in known[stored].items() if not k.startswith(drop)}, rows) if isinstance(known.get(stored), dict) else "receipt from another rule set or toolkit version"

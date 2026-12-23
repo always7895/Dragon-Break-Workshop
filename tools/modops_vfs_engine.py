@@ -652,9 +652,12 @@ class HeadTables:
         todo = list(parts)  # the engine attaches HDPT.HNAM extra parts transitively; the set stops cycles
         while todo: todo.extend(e for e in self.extra_parts(todo.pop()) if e not in parts and not parts.add(e))
         return parts
+    def shapes(self, row):
+        """What its head file must hold: that file names parts by editor ID, so EasyNPC's copy of a part is that part; a part without a model leaves nothing in it."""
+        return {(self.edids.get(p) or p.encode("utf-8")).lower() for p in self.effective_parts(row) if p in self.edids or not self.exists(p)}
 def face_diff(a, b, tables):
     for s in [x for r in (a, b) for x in ([r["rnam"]] if r["rnam"] else []) + [p.decode("utf-8") for t, p in r["face"] if t == b"PNAM"]]: tables._loaded_for(s)
-    diff = ({"RNAM"} if a["rnam"] != b["rnam"] else set()) | ({"PNAM"} if tables.effective_parts(a) != tables.effective_parts(b) else set())
+    diff = ({"RNAM"} if a["rnam"] != b["rnam"] else set()) | ({"PNAM"} if tables.shapes(a) != tables.shapes(b) else set())
     def group(row):
         fields, layers = {}, []
         for tag, payload in row["face"]:
@@ -2329,15 +2332,15 @@ def face_coverage(produced, esp_name, mods_dir, mods_lowest_first, game_data=Non
         for key in sorted(model.out_rows):
             verdict, win, row, plugin, src, geom, diff = model.assess(key, on)
             if on:
-                with_output[key] = (verdict, win, row, diff)
+                with_output[key] = (verdict, win, row, diff, geom)
                 if win is not None and win != model.own: result["overridden_later"] += 1
                 if verdict == "mismatch":
                     if diff & HEAD_FIELDS: result["head_candidates"].append({"edid": row["edid"], "form": f"{key[0]}:{key[1]}", "winner": win, "facegen": f"{plugin} ({'/'.join(geom[:2])})", "fields": sorted(diff)})
                     else: result["tint_only"] += 1
             elif with_output[key][0] == "mismatch" and verdict != "mismatch":
-                _, owin, orow, odiff = with_output[key]
+                _, owin, orow, odiff, ogeom = with_output[key]
                 inherited = odiff == {"TINT"} and owin == model.own and any((rec := r.get(key)) is not None and "TINT" not in face_diff(rec, orow, model.tables) for n, r in model.records.items() if n != model.own)
-                result["inherited_tint" if inherited else "new_mismatches"].append({"edid": orow["edid"], "form": f"{key[0]}:{key[1]}", "winner": owin, "fields": sorted(odiff), "without": verdict})
+                result["inherited_tint" if inherited else "new_mismatches"].append({"edid": orow["edid"], "form": f"{key[0]}:{key[1]}", "winner": owin, "fields": sorted(odiff), "without": verdict, "better_without": owin == model.own and ogeom[0] != "output"})
             counts[verdict] = counts.get(verdict, 0) + 1
         result["on" if on else "off"] = counts
     if (later := [m for m in result["new_mismatches"] if m["winner"] != model.own]):
@@ -2368,6 +2371,32 @@ def assess_output(produced, log_text, esp_name=ESP_NAME, context=None):
         except (OSError, ValueError, struct.error, ImportError) as exc: verdict["problems"].append("FACE_COVERAGE_UNREADABLE: " + type(exc).__name__)
     verdict["complete"] = not verdict["problems"]
     return verdict
+def drop_npcs(esp, keys):
+    """The merged plugin without these NPCs: what the load order gives them was right."""
+    names, start = _npc_header(esp)
+    data, out, gone = Path(esp).read_bytes(), [], 0
+    head, pos = bytearray(data[:start]), start
+    while pos < len(data):
+        end, group = pos + _u32(data, pos + 4), data[pos:pos + _u32(data, pos + 4)]
+        if group[8:12] == b"NPC_":
+            kept, at = [], pos + 24
+            while at < end:
+                form, stop = _u32(data, at + 12), at + 24 + _u32(data, at + 4)
+                if (names[min(form >> 24, len(names) - 1)], f"{form & 0xFFFFFF:08x}") in keys: gone += 1
+                else: kept.append(data[at:stop])
+                at = stop
+            group = pack_grup(b"NPC_", b"".join(kept))
+        out.append(group)
+        pos = end
+    if head[24:28] == b"HEDR": struct.pack_into("<I", head, 34, max(0, _u32(head, 34) - gone))
+    atomic_replace_bytes(esp, bytes(head) + b"".join(out))
+    return gone
+def assess_and_trim(produced, log_text, context):
+    """assess_output; NPCs whose head file fits only without the merged plugin leave it, so one odd race does not cost the faces of all others."""
+    verdict = assess_output(produced, log_text, context=context)
+    if not (worse := {tuple(m["form"].split(":")) for m in (verdict.get("face_coverage") or {}).get("new_mismatches", ()) if m["better_without"]}): return verdict
+    print(f"[autogen] easynpc: {drop_npcs(_named(Path(produced).rglob('*.esp'), ESP_NAME), worse)} NPC(s) look right only without it and were left out")
+    return {**assess_output(produced, log_text, context=context), "left_out": sorted(":".join(k) for k in worse)}
 def compat_summary(report):
     c = report["counts"]
     line = f"[compat] runtime {report['runtime']}: " + ", ".join(f"{k}={c[k]}" for k in ("FITS", "FITS_UNVERIFIED", "DOES_NOT_FIT", "UNVERIFIED_UNREADABLE")) + f"; UNREADABLE paths={report['unreadable_count']}; duplicate DLLs={len(report['duplicates'])}; version drift={sum(bool(m['version_drift']) for m in report['mods'])}"

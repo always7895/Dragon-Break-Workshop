@@ -605,9 +605,9 @@ def autogen_easynpc(ctx, spec, hooks: Hooks, *, snapshot, restore, execute=True)
         if re.search(cfg["failure_regex"], log_text, re.M): raise AutogenError("GENERATION_FAILURE: easynpc: error or fault recorded in log")
         produced, staged_src = _collect_easynpc_output(_easynpc_mod_roots(mods, app_dir), out, output_mod, started_wall)
         if not produced.is_dir() or not any(p.is_file() for p in produced.rglob("*")): raise AutogenError("OUTPUT_EMPTY: easynpc produced no fresh output")
-        from modops_easynpc_check import assess_output, malformed_sources
+        from modops_easynpc_check import assess_and_trim, malformed_sources
         staged = staged_src is not None and staged_src.is_dir()
-        result["assessment"] = assessment = assess_output(produced, log_text, context=context)
+        result["assessment"] = assessment = assess_and_trim(produced, log_text, context)
         write_state(work / "assessment.json", assessment)
         if not assessment["complete"]:
             if staged: shutil.rmtree(staged_src, ignore_errors=True)

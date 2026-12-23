@@ -313,7 +313,7 @@ class FingerprintsFollowOnlyMeaning(FakeMO2, unittest.TestCase):
         grass_v = ["2"]
         ops = {"touch": (lambda: [stamp(p) for p in mods.rglob("*") if p.is_file()], ""), "translation": (lambda: flip("ModOps - CHT Fill/ModOps - CHT Fill.esp"), ""), "land": (lambda: flip("Land/Land.esp"), "lod grass loot"),
                "patch": (lambda: flip("ModOps - Conflict Patch/ModOps - Conflict Patch.esp"), ""), "moved ground": (lambda: put(prof / "modops-conflict-patch.json", json.dumps({"world": {"ground_moved": word(r, 9)}})), "lod grass"), "LOD output": (lambda: flip("DynDOLOD Output/DynDOLOD.esp"), ""), "cleaned": (lambda: flip("ModOps - Cleaned Plugins/Clean.esm"), "lod grass loot"),
-               "tree": (lambda: flip("Land/meshes/tree.nif"), "grass"), "worn": (lambda: flip("Armour/meshes/armor/x.nif"), ""), "patched mesh": (lambda: flip("PGPatcher Output/meshes/big.nif"), "grass"), "disabled mod": (lambda: flip("Off/Off.esp"), ""),
+               "tree": (lambda: flip("Land/meshes/tree.nif"), "grass"), "worn": (lambda: flip("Armour/meshes/armor/x.nif"), ""), "patched mesh": (lambda: flip("PGPatcher Output/meshes/big.nif"), ""), "disabled mod": (lambda: flip("Off/Off.esp"), ""),
                "order": (swap, "lod grass loot"), "fade": (refade, ""), "grass ini": (regrass, "grass"), "ini comment": (lambda: ini(v=grass_v[0], note="; " + word(r) + "\n"), ""),
                "MO2 drops the base rows and keeps an inactive one": (lambda: self.profile_files(plugins="".join(f"*{p}\n" for p in plugins) + "# note\nGhost.esp\n"), "")}
         prints = {"lod": lambda: ag.lod_fingerprint(self.ctx, {}), "grass": lambda: st._grass_inputs(self.ctx, self.GRASS)[0], "loot": lambda: st.loot_reuse(self.ctx)[1]["fingerprint"]}

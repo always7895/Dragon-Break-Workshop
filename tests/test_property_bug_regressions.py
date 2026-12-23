@@ -1442,7 +1442,7 @@ class HeadPartExtrasAndSpawnFlagTests(unittest.TestCase):
         r = rng("hnam")
         for i in range(8):
             P, E1, E2, C1, C2, Q = r.sample(range(0x800, 0xFFFFFF), 6)
-            hd = lambda fid, *h: record("HDPT", fid, [sub("PNAM", struct.pack("<I", r.randrange(5)))] + [sub("HNAM", struct.pack("<I", x)) for x in h])
+            hd = lambda fid, *h: record("HDPT", fid, [sub("EDID", b"P%06x\0" % (fid & 0xFFFFFF)), sub("MODL", b"part.nif\0"), sub("PNAM", struct.pack("<I", r.randrange(5)))] + [sub("HNAM", struct.pack("<I", x)) for x in h])
             ref, row = (lambda f: f"base.esp:{f:06x}"), (lambda *f: {"face": tuple((b"PNAM", f"base.esp:{x:06x}".encode()) for x in f), "rnam": None, "female": False})
             with self.subTest(seed=SEED, i=i), tempfile.TemporaryDirectory() as d:
                 (base := Path(d) / "base.esp").write_bytes(plugin_bytes([group("HDPT", hd(P, E1, 0) + hd(E1, E2) + hd(E2) + hd(C1, C2) + hd(C2, C1) + hd(Q))]))

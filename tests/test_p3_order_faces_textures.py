@@ -47,6 +47,16 @@ class Base(unittest.TestCase):
         self.order.append(name); self.names.append(plugin)
     assess = lambda self, names=None: chk.assess_output(self.out, "", context={"mods_dir": self.mods, "mods_lowest_first": self.order, "game_data": self.game, "plugin_names": list(names if names is not None else self.names), "output_mod": "EasyNPC Output"})
 class FaceModelTests(Base):
+    def test_a_merged_copy_of_a_part_is_that_part_and_an_odd_npc_leaves_the_plugin(self):
+        """2026-12-24: EasyNPC copies a head part to a new form with the same editor ID; 464 NPCs counted as broken for that, and 13 really odd ones cost the other 2,670 their faces."""
+        part, ours = lambda name: [(b"EDID", name + b"\0"), (b"MODL", b"hair.nif\0"), (b"PNAM", u32(3))], lambda *forms: tuple(0x01000000 | f for f in forms)
+        self.skyrim = {NPC: npc(), NPC + 1: npc(edid="Odd")}; self.write_game()
+        write_plugin(self.mods / "Faces/Faces.esp", ["Skyrim.esm"], {b"HDPT": {0x01000850: part(b"HairAsh")}, b"NPC_": {n: npc(0x777, ours(0x850)) for n in (NPC, NPC + 1)}})
+        for rel in (f(form) for form in (NPC, NPC + 1) for f in (lambda x: facegeom("skyrim.esm", x), lambda x: tint("skyrim.esm", x))): fixture.put(self.mods / "Faces" / rel.replace("\\", "/"), b"x")
+        write_plugin(self.out / OUT, ["Skyrim.esm"], {b"HDPT": {0x01000900: part(b"hairash"), 0x01000901: part(b"Beard")}, b"NPC_": {NPC: npc(0x777, ours(0x900)), NPC + 1: npc(0x777, ours(0x900, 0x901))}})
+        with redirect_stdout(io.StringIO()): v = chk.assess_and_trim(self.out, "", {"mods_dir": self.mods, "mods_lowest_first": ["Faces"], "game_data": self.game, "plugin_names": ["Skyrim.esm", "Faces.esp"], "output_mod": "EasyNPC Output"})
+        self.assertEqual((True, ["skyrim.esm:00000801"], {"match": 1}, [("skyrim.esm", "00000800")]), (v["complete"], v["left_out"], v["face_coverage"]["on"], list(chk.npc_records(self.out / OUT))))
+        self.assertEqual({"skyrim.esm:%06x" % HEAD_DEFAULT}, {k for k in chk.HeadTables({"skyrim.esm": self.game / "Skyrim.esm"}).race_defaults("skyrim.esm:%06x" % RACE, False)})  # the rest of the plugin is still readable
     def test_face_model_and_head_tables(self):
         self.output(npc(parts=(HEAD_HAIR, HEAD_DEFAULT))); c1 = self.assess()["face_coverage"]
         self.assertEqual(({"match": 1}, []), (c1["on"], c1["head_candidates"]))

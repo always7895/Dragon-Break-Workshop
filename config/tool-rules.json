@@ -40,7 +40,7 @@
    "types": ["STAT", "TREE", "TXST", "GRAS"],
    "files": "textures/(architecture|landscape|lod|terrain|dungeons|plants)/.*\\.dds$",
    "bsa": true,
-   "ignore": ["DynDOLOD Output*", "TexGen Output*", "xLODGen*Output*", "PGPatcher Output*", "ModOps - CHT Fill*", "ModOps - CHT Lstring Repair*", "ModOps - Conflict Patch*", "ModOps - Face Forward*", "ModOps - Classic MCM Globals*"],
+   "ignore": ["DynDOLOD Output*", "TexGen Output*", "xLODGen*Output*", "PGPatcher Output*", "EasyNPC*", "ModOps - CHT Fill*", "ModOps - CHT Lstring Repair*", "ModOps - Conflict Patch*", "ModOps - Face Forward*", "ModOps - Classic MCM Globals*"],
    "pins": ["texgen"]
   },
   "dyndolod": {
@@ -49,7 +49,7 @@
    "types": ["WRLD", "STAT", "TREE", "ACTI", "MSTT", "FURN", "CONT", "DOOR", "FLOR", "LIGH", "TXST", "LTEX", "GRAS", "MATO"],
    "files": "((meshes|textures)/(lod|dyndolod|terrain)|dyndolod|seasons)/",
    "bsa": true,
-   "ignore": ["DynDOLOD Output*", "TexGen Output*", "xLODGen*Output*", "PGPatcher Output*", "ModOps - CHT Fill*", "ModOps - CHT Lstring Repair*", "ModOps - Conflict Patch*", "ModOps - Face Forward*", "ModOps - Classic MCM Globals*"],
+   "ignore": ["DynDOLOD Output*", "TexGen Output*", "xLODGen*Output*", "PGPatcher Output*", "EasyNPC*", "ModOps - CHT Fill*", "ModOps - CHT Lstring Repair*", "ModOps - Conflict Patch*", "ModOps - Face Forward*", "ModOps - Classic MCM Globals*"],
    "pins": ["dyndolod"],
    "catalogue": ["lod_generation"]
   },
@@ -61,7 +61,7 @@
    "types": ["WRLD", "LTEX", "TXST"],
    "files": "textures/(pbr/)?landscape/.*\\.dds$",
    "bsa": true,
-   "ignore": ["DynDOLOD Output*", "TexGen Output*", "xLODGen*Output*", "PGPatcher Output*", "ModOps - CHT Fill*", "ModOps - CHT Lstring Repair*", "ModOps - Conflict Patch*", "ModOps - Face Forward*", "ModOps - Classic MCM Globals*"],
+   "ignore": ["DynDOLOD Output*", "TexGen Output*", "xLODGen*Output*", "PGPatcher Output*", "EasyNPC*", "ModOps - CHT Fill*", "ModOps - CHT Lstring Repair*", "ModOps - Conflict Patch*", "ModOps - Face Forward*", "ModOps - Classic MCM Globals*"],
    "pins": ["xlodgen"]
   },
   "grass": {
@@ -72,7 +72,7 @@
    "pins": ["fasterngio"],
    "files": "seasons/.*\\.ini$|skse/plugins/(ngio-ng\\.dll|po3_seasonsofskyrim\\.(dll|ini)|po3_tweaks\\.dll)$|[^/]+_ngio\\.ini$|skse/plugins/[^/]+_ngio\\.ini$|meshes/(?!(actors|armor|clothes|animobjects|loadscreenart|weapons)/).*\\.nif$",
    "bsa": true,
-   "ignore": ["DynDOLOD Output*", "TexGen Output*", "xLODGen*Output*", "ModOps - CHT*", "ModOps - Conflict Patch*", "ModOps - Face Forward*"]
+   "ignore": ["DynDOLOD Output*", "TexGen Output*", "xLODGen*Output*", "PGPatcher Output*", "ModOps - CHT*", "ModOps - Conflict Patch*", "ModOps - Face Forward*"]
   },
   "loot": {
    "label": "LOOT",
