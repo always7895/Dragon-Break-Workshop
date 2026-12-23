@@ -274,13 +274,16 @@ CORE_HOOK_DLLS = frozenset((
 ))
 _EXC = re.compile(r'Unhandled exception "([^"]+)" at 0x[0-9A-Fa-f]+ ([\w.-]+\.(?:dll|exe))\+([0-9A-Fa-f]+)', re.I)
 _FRAME = re.compile(r"([\w.-]+\.(?:dll|exe))\+([0-9A-Fa-f]+)", re.I)
+_STACK_HEAD, _SCAN_FRAME = re.compile(r"([A-Z ]*CALL STACK)\b.*:\s*$"), re.compile(r"\s*\[\s*\d+\s*\]\[[S?]\]")
 def parse_crashlogger_log(src):
     text, sections, cur = src.read_text(encoding="utf-8", errors="replace") if isinstance(src, Path) else src, {}, "HEAD"
     for line in text.splitlines():
-        cur = section_header(line) or cur
+        cur = section_header(line) or (m.group(1) if (m := _STACK_HEAD.match(line)) else cur)
         sections.setdefault(cur, []).append(line)
     regs = "\n".join((*sections.get("REGISTERS", ()), *sections.get("POSSIBLE RELEVANT OBJECTS", ())))
-    stack, exc = "\n".join(sections.get("PROBABLE CALL STACK", ())), _EXC.search(text)
+    stack = "\n".join(l for name, rows in sections.items() if name.endswith("CALL STACK") and "RECONSTRUCTED" not in name  # that one is all stack scan
+                      for l in rows if not _SCAN_FRAME.match(l))
+    exc = _EXC.search(text)
     return {"exception": exc and exc.group(1), "module": exc and exc.group(2), "rva": exc and int(exc.group(3), 16),
             "frames": [(m.group(1), int(m.group(2), 16)) for m in _FRAME.finditer(stack)],
             "formids": re.findall(r"FormID:\s*0x([0-9A-Fa-f]{8})", regs), "files": ["".join(q) for q in re.findall(r"File:\s*(?:`([^`]+)`|\"([^\"]+)\"|'([^']+)')", regs)],

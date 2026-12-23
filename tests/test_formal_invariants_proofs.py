@@ -1,15 +1,17 @@
-"""Pillar 4: executable proofs of the project invariants (INV1-INV42)."""
+"""Pillar 4: executable proofs of the project invariants (INV1-INV66)."""
 from __future__ import annotations
-import ast, contextlib, functools, hashlib, io, inspect, itertools, json, os, random, struct, subprocess, sys, tempfile, time, unittest, zipfile
+import ast, contextlib, datetime, functools, hashlib, io, inspect, itertools, json, os, random, shutil, struct, subprocess, sys, tempfile, threading, time, tracemalloc, unittest, zipfile, zlib
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from fixture import ROOT, FakeMO2, FakeRenewal, modops, put
+from fixture import ROOT, FakeClock, FakeMO2, FakeRenewal, modops, put, zip_file
 import modops_audit as audit, modops_autodebug as ad, modops_bashtags as bt, modops_hostlock as hl, modops_lod as lod, modops_nexus_api as nx, modops_size as size
 import modops_sort as sort, modops_stability as st, modops_translate as tr, modops_vfs_engine as vfs
 import modops_build_pipeline as bp, modops_conflict_patch as cp, modops_faceforward as ff, modops_requirements as rq, modops_sources as src, modops_tool_engine as te
+import modops_autogen as ag, modops_models as models, modops_net as net, modops_shared, modops_uiqa as uiqa, test_capstone_go_gates as cap
 import test_m5b_optimize_and_doctor as _os, test_p3_conflict_patch as cpt, test_smoke_compact as sc, test_p3_order_faces_textures as pf, test_property_bug_regressions as _p, test_smoke_translate as ts
 from test_smoke_autodebug import minidump
 from _helpers import group, plugin_bytes, record, sub, z
@@ -961,6 +963,338 @@ class INV42ReceiptStateHashHairMassAndHolisticPrecision(unittest.TestCase):
                     modops.write_json(ctx.profile_dir / "modops-deleted-records.json", {"status": "WARN", "udr": {"by_plugin": udr}})
                     dims = audit.holistic_qa(ctx)["dimensions"]
                     self.assertEqual((want, conflicts), (dims["quests"]["status"], dims["conflicts"]["status"]))
+class INV43ProgressiveGoDefersOnlyBadArchives(unittest.TestCase):
+    def install(self, error):
+        t = _env(self, cap.CapstoneGoGates)
+        acquire, install = t.acquire_with(error)
+        return (*t.go(t.progressive_rows(), acquire=acquire, extra=(install,)), t)
+    def test_real_corrupt_and_encrypted_zips_and_bad_priority_defer(self):
+        with tempfile.TemporaryDirectory() as d:
+            raw = bytearray(zip_file(Path(d) / "ok.zip", {"a.txt": b"x" * 99}).read_bytes())
+            with zipfile.ZipFile(buf := io.BytesIO(), "w", zipfile.ZIP_DEFLATED) as zf: zf.writestr("a.txt", b"x" * 99)
+            broken = bytearray(buf.getvalue())
+            broken[30 + len("a.txt")] = 0xFF  # invalid deflate block type
+            for at in (6, raw.index(b"PK\1\2") + 8): raw[at] |= 1  # encrypted flag, local and central header
+            errors = []
+            for name, data, kind in (("bad", b"not a zip", zipfile.BadZipFile), ("deflate", broken, zlib.error), ("secret", raw, RuntimeError)):
+                with self.assertRaises(kind) as got: modops.extract(put(Path(d) / f"{name}.zip", bytes(data)), Path(d) / name)
+                errors.append(got.exception)
+            put(Path(d) / "x/fomod/ModuleConfig.xml", '<config><moduleName>M</moduleName><requiredInstallFiles><file source="a.esp" priority="high"/></requiredInstallFiles></config>'), put(Path(d) / "x/a.esp")
+            with self.assertRaisesRegex(modops.ModopsError, "priority 'high' is not a number") as got: modops.assemble_fomod(Path(d) / "x", Path(d) / "out", {}, {"name": "Chooser"})
+        for error in (*errors, got.exception):
+            with self.subTest(error=repr(error)):
+                exc, out, t = self.install(error)
+                self.assertIsInstance(exc, cap.Stop, out)
+                self.assertEqual({"Chooser": f"{type(error).__name__}: {error}"}, t.size_doc["deferred_reasons"])
+    def test_a_lost_lease_or_unknown_runtime_error_is_never_swallowed(self):
+        self.assertTrue(issubclass(modops.DesktopLeaseError, RuntimeError))
+        for error in (modops.DesktopLeaseError("lease lost"), modops.DesktopLeaseError("encrypted password"), RuntimeError("engine bug")):
+            with self.subTest(error=repr(error)):
+                exc, out, _ = self.install(error)
+                self.assertEqual((error, False), (exc, "DEFERRED" in out))
+class INV44ToolExitNeedsTwoConsecutiveAbsentPolls(unittest.TestCase):
+    def test_restart_gap_and_unreadable_list_are_not_an_exit(self):
+        for seq, want, polls in (([{1}, set(), {1}, set(), set()], True, 5), ([ValueError("bad list"), set(), ValueError("bad list"), set(), set()], True, 5),
+                                 ([set(), {1}] * 9, False, 11), ([ValueError("bad list")] * 18, False, 11)):  # counterexamples: never two in a row
+            clock, probe = FakeClock(), mock.Mock(side_effect=seq)
+            with self.subTest(seq=seq[:3]): self.assertEqual((want, polls), (modops._wait_tool_exit("x.exe", timeout=10, pids_fn=probe, sleep=clock.sleep, monotonic=clock.now), probe.call_count))
+class INV45PruneDeletesOnlyTheSameCachedBytes(FakeMO2, unittest.TestCase):
+    def test_a_colliding_cache_file_survives(self):
+        for cached, kept in ((b"abc", False), (b"other bytes", True)):
+            (arc := put(self.mo2 / "downloads/A.7z", b"abc")), put(self.mo2 / "mods/A/a.esp")
+            os.utime(arc, (time.time() - 100,) * 2)
+            modops.write_json(self.mo2 / "mods/A/.modops-install.json", {"archive": arc.name, "sha256": modops.sha256(arc)})
+            self.ctx.download_cache = (twin := put(self.base / "cache/A.7z", cached)).parent
+            with self.subTest(cached=cached), mock.patch.object(modops, "requires_install", return_value=False), contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual((["A.7z"], False, kept), (modops.prune_installed_archives(self.ctx, [{"name": "A", "kind": "nexus"}])["deleted"], arc.exists(), twin.exists()))
+class INV46ArchivedReceiptMovesJsonFirst(unittest.TestCase):
+    def test_a_failure_between_the_moves_heals_itself(self):
+        real = os.replace
+        for fails, stuck in ((".orig", "COMPACTED"), (".json", "COMPACTED"), ("reversed", "RECEIPT_CONFLICT")):
+            t, orig = INV40KilledCompactAndFaceForwardRetryAndCellGuard.compact(self)
+            self.assertEqual("COMPACTED", t._run_one()["status"])
+            if fails == "reversed": t.path.write_bytes(t.original), orig.unlink()  # counterexample: .orig gone first
+            else:
+                def move(src, dst):
+                    if str(src).endswith("Pack.esp" + fails): raise PermissionError("locked")
+                    return real(src, dst)
+                with mock.patch.object(os, "replace", move), self.assertRaises(PermissionError): sc.compact.restore_compacted(t.path)
+                self.assertEqual((t.original, True, fails == ".json"), (t.path.read_bytes(), orig.is_file(), orig.with_name("Pack.esp.json").is_file()))
+            with self.subTest(fails=fails): self.assertEqual(stuck, (res := t._run_one()).get("reason", res["status"]))
+class INV47RestoreIsStagedAndHandlesReadOnly(FakeMO2, unittest.TestCase):
+    def live(self): return [self.mo2 / "mods/M/sub/a.txt", self.ini / "Skyrim.ini"]
+    def quiet(self, fn, *args, **kw):
+        with contextlib.redirect_stdout(io.StringIO()): return fn(*args, **kw)
+    def test_read_only_targets_restore_and_a_failed_copy_keeps_the_target(self):
+        for p in self.live(): put(p, b"old")
+        snap = self.quiet(modops.snapshot, self.ctx, mods=["M"])
+        for p in self.live(): put(p, b"new")
+        put(self.mo2 / "mods/M/extra.txt")
+        for name, only in (("copytree", "mods"), ("copy2", "ini")):  # one item at a time
+            with self.subTest(name=name), mock.patch.object(modops.shutil, name, side_effect=OSError(28, "disk full")), self.assertRaises(OSError):
+                self.quiet(modops.restore, snap, keep=lambda rec, *_: rec["root"] != only)
+            self.assertEqual([b"new"] * 2, [p.read_bytes() for p in self.live()])
+        for p in self.live(): p.chmod(0o444)
+        (self.mo2 / "mods/M/sub").chmod(0o555)
+        self.quiet(modops.restore, snap)
+        self.assertEqual([b"old"] * 2, [p.read_bytes() for p in self.live()])
+        self.assertEqual([], [p for p in self.base.rglob("*") if p.name == "extra.txt" or p.name.endswith((".modops-new", ".modops-old"))])
+class INV48AtomicReplaceTempNamesAreUnique(unittest.TestCase):
+    def test_interleaved_writers_never_share_a_temp(self):
+        with tempfile.TemporaryDirectory() as d:
+            path, real, temps = Path(d) / ff.RECEIPT, os.replace, []
+            def interleave(src, dst):
+                temps.append(Path(src).name)
+                if len(temps) == 1: modops.atomic_replace_bytes(path, b"second")  # a second writer between write and replace
+                return real(src, dst)
+            with mock.patch.object(os, "replace", interleave): modops.atomic_replace_bytes(path, b"first")
+            self.assertEqual((b"first", 2, [path]), (path.read_bytes(), len(set(temps)), list(Path(d).iterdir())))
+        for left, want in ((temps, "GENERATED"), (["owner" + temps[0]], "FOREIGN_FOLDER"), ([temps[0] + ".txt"], "FOREIGN_FOLDER")):
+            t = _face(self)
+            for n in left: put(t.mods / ff.MOD / n, b"mine")
+            with self.subTest(left=left): self.assertEqual(want, ff.run(t.load_order(), t.base, t.state)["status"])
+class INV49LockedLedgerIsKeptAndCorruptOneMovesAside(unittest.TestCase):
+    def test_provenance_and_cache_index(self):
+        row = lambda n: {"uid": f"local:{n}", "name": n}
+        def prov(path, n): modops.record_provenance(path, "seen", row(n))
+        def cache(path, n): modops._write_cache_index(path.parent, {**modops.cache_index(path.parent, write=True), n: {"size": 1}})
+        names = {prov: lambda p: {r["name"] for r in modops.provenance_rows(p)}, cache: lambda p: set(modops.cache_index(p.parent))}
+        for write in (prov, cache):
+            with self.subTest(write=write.__name__), tempfile.TemporaryDirectory() as d, contextlib.redirect_stdout(io.StringIO()):
+                write(path := Path(d) / modops.CACHE_INDEX, "a"), write(path, "b")
+                self.assertEqual({"a", "b"}, names[write](path))
+                before = path.read_bytes()
+                with mock.patch.object(modops, "read_json", side_effect=PermissionError("locked")), self.assertRaises(PermissionError): write(path, "c")
+                self.assertEqual((before, [path]), (path.read_bytes(), list(Path(d).iterdir())))
+                for bad in (b'{"rows": [', b"[]"):
+                    path.write_bytes(bad), write(path, "c")
+                    self.assertEqual({"c"}, names[write](path))
+                    self.assertIn(bad, [p.read_bytes() for p in Path(d).glob(path.name + ".corrupt*")])
+                self.assertEqual(2, len(list(Path(d).glob(path.name + ".corrupt*"))))  # the second never replaces the first
+class INV50LockedArchiveIsNeverQuarantined(FakeMO2, unittest.TestCase):
+    def test_only_a_real_mismatch_quarantines(self):
+        sha, row = hashlib.sha256(b"good").hexdigest(), self.entry("A", kind="direct", archive="A.7z", url="https://example.com/A.7z")
+        row["sha256"] = sha
+        for where in ("downloads", "cache"):
+            for error in (PermissionError("locked"), OSError(5, "I/O"), None):  # None: counterexample, readable but wrong bytes
+                path = put((self.mo2 / "downloads" if where == "downloads" else self.base / "cache") / "A.7z", b"wrong")
+                self.ctx.download_cache = self.base / "cache" if where == "cache" else None
+                if where == "cache": modops._write_cache_index(path.parent, {"A.7z": {"sha256": sha, "size": 5}})
+                with self.subTest(where=where, error=error), contextlib.redirect_stdout(io.StringIO()), mock.patch.object(modops, "sha256", side_effect=error, wraps=None if error else modops.sha256):
+                    if where == "cache": self.assertIsNone(modops._verified_cache_archive(self.ctx, "A.7z", sha))
+                    else:
+                        with mock.patch.object(modops, "download_verified", side_effect=modops.ModopsError("offline")), self.assertRaisesRegex(modops.ModopsError, "locked or unreadable" if error else "offline"): modops.acquire(self.ctx, [row], force=True)
+                self.assertEqual((error is not None, error is None), (path.is_file(), (path.parent / modops.QUARANTINE_DIR).is_dir()))
+class INV51BreakerWaitsForTheLongestLimit(unittest.TestCase):
+    def test_retry_after_and_reset_both_bind(self):
+        now, inf = 1_800_000_000, float("inf")
+        for retry, reset, want in ((7200, 3600, 7200), (30, 3600, 3600), (30, None, inf), (None, 3600, 3600), (None, None, inf)):
+            b = nx.Breaker(clock=lambda: now)
+            b.record(429, {"X-RL-Hourly-Remaining": "0", **({"Retry-After": str(retry)} if retry else {}), **({"X-RL-Hourly-Reset": datetime.datetime.fromtimestamp(now + reset, datetime.timezone.utc).isoformat()} if reset else {})})
+            with self.subTest(retry=retry, reset=reset): self.assertEqual(("OPEN_QUOTA", now + want, False), (b.state, b.until, b.allow()))
+        b = nx.Breaker(clock=lambda: now)
+        b.record(429, {"Retry-After": "30"})  # counterexample: quota left, so only Retry-After binds
+        self.assertEqual(now + 30, b.until)
+class INV52InflateNeverPassesItsCap(unittest.TestCase):
+    def test_cap_is_exact_and_a_bomb_stays_small(self):
+        data = random.Random(f"{SEED}:INV52").randbytes(5000)
+        packed, rec = zlib.compress(data), lambda n, body: struct.pack("<I", n) + body
+        self.assertEqual((data, None, None, None), (vfs._inflate(packed, 5000), vfs._inflate(packed, 4999), vfs._inflate(packed[:-1], 5000), vfs._inflate(packed + b"x", 5000)))
+        self.assertEqual(data, vfs.decompress_record(rec(5000, packed), 5000))
+        for body, cap_ in ((rec(5000, packed), 4999), (rec(4999, packed), 5000), (rec(5001, packed), 9999), (rec(5000, packed + b"x"), 5000)):
+            with self.subTest(cap=cap_), self.assertRaises(vfs.PluginError): vfs.decompress_record(body, cap_)
+        bomb = zlib.compress(bytes(32 << 20))
+        tracemalloc.start()
+        self.addCleanup(tracemalloc.stop)
+        self.assertIsNone(vfs._inflate(bomb, 1000))
+        self.assertRaises(vfs.PluginError, vfs.decompress_record, rec(1000, bomb))
+        self.assertLess(tracemalloc.get_traced_memory()[1], 1 << 20)
+class _ProfileSnapshot(unittest.TestCase):
+    def setUp(self):
+        self.d = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.prof, self.ow = self.d / "prof", self.d / "overwrite"
+    def fill(self, tag, names=size.SNAPSHOT_FILES):
+        for n in names: put(self.prof / n, f"{tag}\r\n中文 {n}\n".encode())
+        put(self.ow / "SKSE" / f"{tag}.bin", tag.encode())
+    def state(self): return {p.relative_to(self.d).as_posix(): modops.sha256(p) for root in (self.prof, self.ow) for p in root.rglob("*") if p.is_file()}
+    def snap(self, unit): return Path(size.snapshot_profile(self.prof, self.ow, self.d / "snaps", unit))
+    def restore(self, snap): size.restore_profile_snapshot(snap, self.prof, self.ow)
+class INV53SnapshotManifestMustBeComplete(_ProfileSnapshot):
+    def test_a_wrong_key_set_touches_nothing(self):
+        self.fill("old")
+        old, manifest = self.state(), (snap := self.snap("u")) / "manifest.json"
+        doc = json.loads(manifest.read_text(encoding="utf-8"))
+        shutil.rmtree(self.ow), self.fill("new")
+        new, files = self.state(), doc["files"]
+        for bad in ({}, *({k: v for k, v in files.items() if k != gone} for gone in files), {**files, "extra.txt": None}, {**files, "plugins.txt": "0" * 64}, {**files, "overwrite": None}, None, []):
+            modops.write_json(manifest, {**doc, "files": bad})
+            with self.subTest(bad=bad), self.assertRaisesRegex(RuntimeError, "SNAPSHOT_CORRUPT"): self.restore(snap)
+            self.assertEqual(new, self.state())
+        modops.write_json(manifest, doc), self.restore(snap)  # the intact manifest does restore
+        self.assertEqual(old, self.state())
+class INV54OverwriteIsStagedPastReadOnlyRemnants(_ProfileSnapshot):
+    def test_read_only_remnants_and_a_failed_stage(self):
+        self.fill("old")
+        old, snap = self.state(), self.snap("u")
+        shutil.rmtree(self.ow), self.fill("new")
+        new, stale = self.state(), put(self.d / "overwrite.restore/stale.bin")
+        for p in (stale, self.ow / "SKSE/new.bin", self.prof / "plugins.txt"): p.chmod(0o444)
+        with mock.patch.object(size.shutil, "copytree", side_effect=OSError(28, "disk full")), self.assertRaises(OSError): self.restore(snap)
+        self.assertEqual(new, self.state())  # counterexample: no stage, no live change
+        put(stale).chmod(0o444), self.restore(snap)
+        self.assertEqual((old, False), (self.state(), stale.parent.exists()))
+class INV55SkseDialogNamesEveryDll(unittest.TestCase):
+    def test_spaces_and_uppercase(self):
+        with tempfile.TemporaryDirectory() as d:
+            row = "plugin {} (00000001 Name 00000001) {} (handle 0)\n".format
+            put(Path(d) / "SKSE/skse64.log", row("My Cool Mod.DLL", "disabled, incompatible") + row("plain.dll", "reported as incompatible") + row("Old One.Dll", "must be recompiled") + row("Good Mod.dll", "loaded correctly") + row("notes.txt", "disabled"))
+            ctx = SimpleNamespace(ini=Path(d))
+            self.assertEqual(["My Cool Mod.DLL", "Old One.Dll", "plain.dll"], st._dialog_dlls(ctx, "SKSE Plugin Loader (2.3.1)"))
+            self.assertEqual(["Other Title.dll"], st._dialog_dlls(ctx, "Other Title.dll"))
+class INV56PrereleaseRanksBelowRelease(unittest.TestCase):
+    def test_total_order_chain(self):
+        key = ag._version_key
+        for chain in (("3.0-alpha-60", "3.0-Alpha-177", "3.0-beta-1", "3.0-rc1", "3.0", "3.0.1", "3.1-alpha-1", "3.1"), ("1.0-rc1", "1.0"), ("5.3.2", "5.3.2a", "5.3.2b", "5.3.3"), ("Alpha-60", "Alpha-100")):
+            for i, j in itertools.combinations(range(len(chain)), 2):
+                with self.subTest(low=chain[i], high=chain[j]): self.assertEqual((True, False), (key(chain[i]) < key(chain[j]), key(chain[j]) < key(chain[i])))
+        self.assertEqual((key("3.0-ALPHA-1"), key("1.0"), ()), (key("3.0_alpha.1"), key("", "Tool 1.0"), key("")))
+class INV57MetaCacheAcceptsOnlyLiveAges(unittest.TestCase):
+    def test_age_bounds(self):
+        now = [1000.0]
+        (cache := nx.MetaCache(None, clock=lambda: now[0])).put("k", 60, "v")
+        for age, want in ((-1e6, None), (-0.5, None), (0, "v"), (59.5, "v"), (60, None), (1e6, None)):
+            now[0] = 1000.0 + age
+            with self.subTest(age=age): self.assertEqual(want, cache.get("k"))
+class INV59ReportOnlyNeverPassesAndPluginLinesDedupe(unittest.TestCase):
+    def test_all_report_only_is_unverified(self):
+        parts, verdict = [(k, "?", {"ok": "ok"}, "ok") for k in ("screen", "language")], lambda *a, **k: {"status": "PASS", "reason": "VISION_EXPECTED"}
+        for only, want in (((), "PASS"), (("language",), "PASS"), (("screen", "language"), "UNVERIFIED")):
+            with self.subTest(only=only): self.assertEqual(want, uiqa.two_part_verdict("x.png", parts, judge=verdict, report_only=only)["status"])
+    def test_plugin_lines_are_unique_ignoring_case(self):
+        with tempfile.TemporaryDirectory() as d:
+            put(Path(d) / "plugins.txt", "# note\n*A.esp\na.ESP\nB.esp\n"), put(Path(d) / "loadorder.txt", "A.esp\nb.esp\nB.ESP\n")
+            self.assertEqual(["b.ESP", "New.esp"], modops_shared.enable_plugin_lines(d, ["b.ESP", "New.esp", "NEW.esp", "a.esp"]))
+            self.assertEqual((["# note", "*A.esp", "*B.esp", "*New.esp"], ["A.esp", "b.esp", "New.esp"]), tuple((Path(d) / n).read_text(encoding="utf-8").splitlines() for n in ("plugins.txt", "loadorder.txt")))
+            self.assertEqual([], modops_shared.enable_plugin_lines(d, ["NEW.ESP"]))
+class INV60NoLaunchWithoutASaveBackup(FakeMO2, unittest.TestCase):
+    def test_a_failed_backup_never_starts_mo2(self):
+        class Started(Exception): pass
+        def launch(backup, budget=False):
+            self.ctx._go_launch_budget = modops.GameLaunchBudget() if budget else None
+            with contextlib.ExitStack() as s:
+                for p in (mock.patch.object(modops, "skyrim_running", return_value=False), mock.patch.object(st, "skyrim_pids", return_value=set()), mock.patch.object(modops.modops_worldqa, "prepare_plain_launch_qa", return_value={}),
+                          mock.patch.object(modops, "backup_saves", **backup), contextlib.redirect_stdout(io.StringIO())): s.enter_context(p)
+                popen = s.enter_context(mock.patch.object(modops.subprocess, "Popen", side_effect=Started))
+                try: modops.launch(self.ctx)
+                except (Started, OSError, modops.ModopsError) as exc: return type(exc), popen.call_count
+        put(self.ini / "Saves/a.ess", b"save")
+        for budget in (False, True):
+            with self.subTest(budget=budget):
+                self.assertEqual((OSError, 0), launch({"side_effect": OSError(28, "disk full")}, budget))
+                self.assertEqual((Started, 1), launch({"side_effect": modops.backup_saves}, budget))  # the real backup lets it start
+        self.assertEqual((modops.ModopsError, 0), launch({"return_value": self.base}, True))  # a backup without its manifest
+        self.assertEqual({b"save"}, {p.read_bytes() for p in self.ctx.backup.glob("saves-*/formal/a.ess")})
+        attempt = next(n for n in ast.walk(tree("modops_stability.py")) if isinstance(n, ast.FunctionDef) and n.name == "attempt" and calls(n, "launcher"))
+        guarded = [n for n in ast.walk(attempt) if isinstance(n, ast.Try) and calls(ast.Module(n.body, []), "backup_saves") and n.handlers]
+        self.assertEqual([], guarded)  # soak never catches a failed backup
+class INV61PaidApiNeedsEveryGate(unittest.TestCase):
+    def test_truth_table(self):
+        for glob, allow, opt, secret, https in itertools.product((True, False), (True, False, 1), ("1", "0", "true", None), ("sk", "", None), (True, False)):
+            env = {k: v for k, v in (("MODOPS_ALLOW_PAID_API", opt), ("X_API_KEY", secret)) if v is not None}
+            url, fire = f"http{'s' * https}://api.example.com", glob and allow is True and opt == "1" and secret == "sk" and https
+            call = functools.partial(models.enforce_paid_api_dual_gate, url, allow_paid=allow, api_key_env="X_API_KEY", global_allow_paid=glob, env_map=env)
+            with self.subTest(env=env, glob=glob, allow=allow, https=https):
+                if fire: self.assertEqual((url, False, "X_API_KEY"), call())
+                else: self.assertRaisesRegex(models.ModelGuardError, "PAID_API_BLOCKED|DUAL_GATE", call)
+        self.assertEqual(("http://127.0.0.1:1", True, ""), models.enforce_paid_api_dual_gate("http://127.0.0.1:1", allow_paid=False, api_key_env="", env_map={}))
+class INV62NoWriteEscapesItsRoot(unittest.TestCase):
+    def test_archive_members_and_links(self):
+        with tempfile.TemporaryDirectory() as d:
+            base = Path(d) / "a/b"
+            for i, name in enumerate(("../evil.txt", "x/../../evil.txt", "/evil.txt", "C:/evil.txt", "..\\evil.txt")):
+                with self.subTest(name=name), self.assertRaises(modops.ModopsError): modops.extract(zip_file(Path(d) / f"{i}.zip", {"ok.txt": b"1", name: b"x"}), base / str(i))
+            link = zipfile.ZipInfo("link")
+            link.external_attr = 0o120777 << 16
+            with self.assertRaisesRegex(modops.ModopsError, "link"): modops.extract(zip_file(Path(d) / "l.zip", {link: b"../evil.txt"}), base / "l")
+            (outside := Path(d) / "outside").mkdir(), base.mkdir(parents=True)
+            if os.name == "nt": __import__("_winapi").CreateJunction(str(outside), str(base / "sub"))
+            else: (base / "sub").symlink_to(outside, target_is_directory=True)
+            nested = zip_file(Path(d) / "n.zip", {"sub/evil.txt": b"x"})
+            for out in (base, base / "sub"):
+                with self.subTest(out=out.name), self.assertRaises(modops.ModopsError): modops.extract(nested, out)
+            self.assertEqual(([], []), (list(outside.iterdir()), list(Path(d).rglob("evil.txt"))))
+            modops.extract(nested, base / "plain")  # counterexample: the same member without a link
+            self.assertEqual(b"x", (base / "plain/sub/evil.txt").read_bytes())
+    def test_atomic_replace_swaps_the_link_and_never_writes_through_it(self):
+        with tempfile.TemporaryDirectory() as d:
+            for i, make in enumerate((os.link, os.symlink)):
+                target, link = put(Path(d) / f"t{i}", b"outside"), Path(d) / f"l{i}"
+                try: make(target, link)
+                except OSError: continue  # Windows without the symlink privilege; the hard link always runs
+                modops_shared.atomic_replace_bytes(link, b"inside")
+                self.assertEqual((b"outside", b"inside", False), (target.read_bytes(), link.read_bytes(), link.is_symlink()))
+class INV63HostLockIsExclusive(unittest.TestCase):
+    def test_one_of_six_racing_threads_wins_and_a_second_process_waits(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {hl.LOCK_ENV: str(Path(d) / "host.lock")}):
+            os.environ.pop(hl.TOKEN_ENV, None)
+            start, tried = threading.Barrier(6), threading.Barrier(6)
+            def go(_):
+                start.wait(30)
+                try:
+                    with hl.held("go", timeout=0): return tried.wait(30) >= 0  # held until every rival was judged
+                except hl.HostLockError: return tried.wait(30) < 0
+            for _ in range(10):
+                with ThreadPoolExecutor(6) as pool: self.assertEqual([False] * 5 + [True], sorted(pool.map(go, range(6))))
+            child = "import sys; sys.path.insert(0, sys.argv[1]); import modops_hostlock as hl\ntry:\n with hl.held('ci', timeout=0): print('IN')\nexcept hl.HostLockError: print('BUSY')"
+            run = lambda **env: subprocess.run([sys.executable, "-B", "-c", child, str(TOOLS)], capture_output=True, text=True, timeout=60, env={**os.environ, **env}).stdout.strip()
+            with hl.held("go", timeout=5) as token: self.assertEqual(("BUSY", "BUSY", "IN"), (run(), run(**{hl.TOKEN_ENV: "forged"}), run(**{hl.TOKEN_ENV: token})))
+            self.assertEqual(("IN", False), (run(), hl.lock_path().exists()))
+class INV64PromotedMastersPrecedePlugins(unittest.TestCase):
+    def test_masters_stay_before_the_first_esp(self):
+        r = random.Random(f"{SEED}:INV64")
+        for i in range(60):
+            old = [f"m{k}{r.choice(('.esm', '.esl', '.ESM'))}" for k in range(r.randint(1, 4))] + [f"p{k}.esp" for k in range(r.randint(1, 4))]
+            r.shuffle(new := [f"n{k}{r.choice(('.esm', '.ESL', '.esp'))}" for k in range(r.randint(1, 6))])
+            with self.subTest(i=i, new=new), tempfile.TemporaryDirectory() as d:
+                put(Path(d) / "modlist.txt", "+Old\n+Keep\n"), put(Path(d) / "plugins.txt", "".join(f"*{p}\n" for p in old)), put(Path(d) / "loadorder.txt", "".join(f"{p}\n" for p in old))
+                size._promote_profile_files(d, ["Old"], ["New"], [], new)
+                self.assertEqual("+New\n-Old\n+Keep\n", (Path(d) / "modlist.txt").read_text(encoding="utf-8"))
+                for name in ("plugins.txt", "loadorder.txt"):
+                    rows = [ln.lstrip("*") for ln in (Path(d) / name).read_text(encoding="utf-8").splitlines()]
+                    esp = [p.casefold().endswith(".esp") for p in rows]
+                    self.assertEqual((sorted(esp), old, set(old + new)), (esp, [p for p in rows if p in old], set(rows)))
+        with tempfile.TemporaryDirectory() as d:  # counterexample: a plain append breaks the order
+            put(Path(d) / "loadorder.txt", "a.esm\nb.esp\n"), modops_shared.enable_plugin_lines(d, ["n.esm"])
+            self.assertEqual("a.esm\nb.esp\nn.esm\n", (Path(d) / "loadorder.txt").read_text(encoding="utf-8"))
+class INV65NetworkIsClosedByDefault(unittest.TestCase):
+    def test_gateway_redirects_and_providers(self):
+        hosts, good = ("api.nexusmods.com",), "https://api.nexusmods.com/v1"
+        self.assertEqual("api.nexusmods.com", net.check_url(good, hosts).hostname)
+        hop = lambda url: net.Redirects(hosts).redirect_request(net.urllib.request.Request(good), None, 302, "Found", {}, url)
+        self.assertEqual(good + "/x", hop(good + "/x").full_url)
+        for url, code in (("http://api.nexusmods.com/v1", "HTTPS_REQUIRED"), ("https://evil.com", "HOST_NOT_ALLOWED"), ("https://api.nexusmods.com.evil.com", "HOST_NOT_ALLOWED"), ("https://u@api.nexusmods.com", "USERINFO_REFUSED"),
+                          ("https://8.8.8.8", "RAW_IP_REFUSED"), ("https://api.nexusmods.com:444", "PORT_REFUSED"), ("file:///C:/x", "HTTPS_REQUIRED")):
+            for fn in (lambda u: net.check_url(u, hosts), hop):
+                with self.subTest(url=url), self.assertRaises(net.NetRefused) as got: fn(url)
+                self.assertEqual(code, got.exception.code)
+        self.assertEqual(("http://127.0.0.1:8080/v1", "https://8.8.8.8/v1"), (models.provider_url("http://127.0.0.1:8080/v1/"), models.provider_url("https://8.8.8.8/v1", allow_remote=True)))
+        for url, remote in (("https://8.8.8.8/v1", False), ("http://8.8.8.8/v1", True), ("https://10.0.0.1/v1", True), ("https://169.254.169.254/v1", True), ("https://nas.local/v1", True), ("http://127.0.0.1/v1", True), ("https://k@8.8.8.8/v1", True)):
+            with self.subTest(url=url, remote=remote), self.assertRaises(ValueError): models.provider_url(url, allow_remote=remote)
+class INV66SnapshotRoundTripIsByteExact(_ProfileSnapshot):
+    def test_every_subset_of_files_round_trips(self):
+        for i, names in enumerate(s for n in range(4) for s in itertools.combinations(size.SNAPSHOT_FILES, n)):
+            shutil.rmtree(self.prof, ignore_errors=True), shutil.rmtree(self.ow, ignore_errors=True), self.prof.mkdir()
+            self.fill(f"old{i}", names)
+            if i % 2: shutil.rmtree(self.ow)  # no overwrite at snapshot time
+            old, snap = self.state(), self.snap(f"u{i}")
+            self.fill("new")
+            with self.subTest(names=names):
+                self.assertNotEqual(old, self.state())
+                self.restore(snap)
+                self.assertEqual((old, bool(i % 2)), (self.state(), not self.ow.exists()))
+        put(snap / "plugins.txt", b"tampered")  # counterexample: other bytes are refused
+        self.assertRaisesRegex(RuntimeError, "SNAPSHOT_CORRUPT", self.restore, snap)
+        self.assertEqual(old, self.state())
 
 if __name__ == "__main__":
     unittest.main()

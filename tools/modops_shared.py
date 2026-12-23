@@ -1,6 +1,6 @@
 """Shared file, process, lease, and MO2 helpers for ModOps tools."""
 from __future__ import annotations
-import ctypes, datetime, hashlib, hmac, ipaddress, json, math, os, re, secrets, shutil, socket, stat, struct, subprocess, sys, tempfile, time
+import ctypes, datetime, hashlib, hmac, ipaddress, json, math, os, re, secrets, shutil, socket, stat, struct, subprocess, sys, tempfile, threading, time
 from ctypes import wintypes
 from contextlib import contextmanager
 from pathlib import Path
@@ -84,7 +84,7 @@ def atomic_replace_bytes(path: Path, data: bytes, *, make_parents=False, durable
             temp.unlink(missing_ok=True)
             raise
         return
-    temp = path.with_name(path.name + suffix)
+    temp = path.with_name(f"{path.name}.{os.getpid():x}-{threading.get_ident():x}-{secrets.token_hex(4)}{suffix}")
     try:
         (temp.write_bytes(data), os.replace(temp, path))
     finally: temp.unlink(missing_ok=True)
@@ -112,11 +112,16 @@ def enabled_mods(profile_dir) -> list[str]:
 def active_plugins_list(profile_dir) -> list[str]:
     return [line[1:].strip() for line in _profile_lines(profile_dir, "plugins.txt", ("*",))]
 def enable_plugin_lines(profile_dir, names, drop=()) -> list[str]:
-    key, gone, fresh = lambda ln: ln.lstrip("*").strip().casefold(), {d.casefold() for d in drop}, []
+    key, gone, fresh, want = lambda ln: ln.lstrip("*").strip().casefold(), {d.casefold() for d in drop}, [], {}
+    for n in names: want.setdefault(n.casefold(), n)
     for fn, pfx in (("plugins.txt", "*"), ("loadorder.txt", "")):
         (path := Path(profile_dir) / fn, rows := [ln for ln in (path.read_text(encoding='utf-8-sig').splitlines() if path.is_file() else []) if key(ln) not in gone])
-        on, have = {key(ln) for ln in rows if ln.startswith(pfx) and ln.strip()}, {key(ln) for ln in rows}
-        (new := [n for n in names if n.casefold() not in on], rows := [pfx + ln.lstrip('*') if key(ln) in {n.casefold() for n in new} else ln for ln in rows] + [pfx + n for n in new if n.casefold() not in have], atomic_replace_bytes(path, ('\n'.join(rows) + '\n').encode('utf-8'), make_parents=True), fresh := new if pfx else fresh)
+        on, keep = {key(ln) for ln in rows if ln.startswith(pfx) and ln.strip()}, {}
+        live, new = on | want.keys(), [n for k, n in want.items() if k not in on]
+        rows = [pfx + ln if key(ln) in live and not ln.startswith(pfx) else ln for ln in rows] + [pfx + n for n in new]
+        for i, ln in enumerate(rows): keep.setdefault(key(ln) if key(ln)[:1] not in ("", "#") else i, ln)  # a plugin's first row keeps its place
+        atomic_replace_bytes(path, ("\n".join(keep.values()) + "\n").encode("utf-8"), make_parents=True)
+        if pfx: fresh = new
     return fresh
 def _checked_win32(value):
     if not value: raise ctypes.WinError(ctypes.get_last_error())

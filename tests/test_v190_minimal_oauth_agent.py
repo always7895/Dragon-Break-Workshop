@@ -88,7 +88,7 @@ class SetPrimaryBackendTests(Temp):
         self.assertEqual(["claude-cli", "nemotron-decision", "piccolo-vl", "systemone", "omp"], [e["backend"] for e in jobs["choice"]])
         self.assertEqual(["claude-cli", "agy", "agy"], [e["backend"] for e in jobs["translate"]])
         self.assertEqual("X:/MO2", json.loads(self.cfg.read_text(encoding="utf-8"))["mo2_root"])
-        models.set_primary_backend(self.cfg, backend="agy", model="gemini-4-hydrogen-high")
+        with mock.patch.object(models, "agy_isolation_canary"): models.set_primary_backend(self.cfg, backend="agy", model="gemini-4-hydrogen-high")  # never spawn the real agy
         self.assertEqual([{"backend": "agy", "model": "gemini-4-hydrogen-high"}, {"backend": "claude-cli"}], self.jobs()["screen"][:2])
         self.assertEqual(["agy", "claude-cli"], [e["backend"] for e in models._job_order(json.loads(self.cfg.read_text(encoding="utf-8"))["models"])["vision"][:2]])
     def test_systemone_only_takes_choice(self):
@@ -181,7 +181,7 @@ class LauncherSourceTests(unittest.TestCase):
                     '{"LOCAL_OR_SUBSCRIPTION",new[]{"本機／訂閱","Local / Subscription"}}', '{"PAID_API",new[]{"付費 API","Paid API"}}',
                     '{"use",new[]{"設為預設 Agent","Use Selected"}}', '{"showAll",new[]{"顯示全部","Show All"}}',
                     '{"advanced",new[]{"進階自訂 ▸","Advanced ▸"}}', 'list.Columns.Add(W("billing"), 150);',
-                    "Run(ModelsUI.BuildUseBackendArgs(name), ", "ModelsUI.BillingLabel(ModelsUI.Field(row, \"billing_mode\"), lang)",
+                    "Run(ModelsUI.WithProfile(ModelsUI.BuildUseBackendArgs(name), profileDir), ", "ModelsUI.BillingLabel(ModelsUI.Field(row, \"billing_mode\"), lang)",
                     "row[4] = ModelsUI.BillingLabel(row[4], lang);", 'Field(h, "billing_mode")',
                     "expandedTopHeight = top.Height;", "top.Height = expandedTopHeight;",
                     "modeBar.AutoSize = true; modeBar.AutoSizeMode = AutoSizeMode.GrowAndShrink;"):

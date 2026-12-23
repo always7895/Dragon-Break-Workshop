@@ -551,6 +551,7 @@ def _skse_values(sc, vt):
             if len(out) == shown and not raw_ok_ini: add(surface=bad_s, _raw_corrupt=True)
     return out
 def _record_key(gap): return gap.get("origin"), gap.get("object_id")
+@tr.owner_terms.one_stat_per_run()
 def verify_final_winners(ctx, *, allowlist_path=None, scan=None, language="english", sample_limit=40, simplified_only=None, glyphs=None):
     learned = Path(ctx.profile_dir) / "modops-translate-dictionary.json" if getattr(ctx, "profile_dir", None) else None
     dictionary = learned if learned is not None and learned.is_file() else tr.ROOT / "config/cht-dictionary.json"

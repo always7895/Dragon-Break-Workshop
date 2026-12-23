@@ -50,10 +50,11 @@ def evaluate_visit(spec, before, observations, *, alive, crash=None, console=Non
     return build_record(spec, "PASS", "ARRIVED_STABLE", before=before, arrived=arrived, observations=obs_list, arrival_s=round(start, 1), stable_s=round(span, 1), console=console, when=when)
 def run_visit(spec, *, send, sample, tick, alive, crash_probe, clock, sleep_s=POLL_S, arrival_timeout=ARRIVAL_TIMEOUT_S, stable_s=STABLE_S, when=None):
     before = observe(sample())
-    if before.get("loaded") is not True: return build_record(spec, "FAIL", "PRE_STATE_UNVERIFIED", before=before, crash_log=crash_probe(), when=when), False
+    refused = lambda reason, console=None: (build_record(spec, "FAIL", "NEW_CRASH_LOG" if (crash := crash_probe()) else reason if alive() else "PROCESS_EXIT", before=before, console=console, crash_log=crash, when=when), False)  # a dead game outranks the step
+    if before.get("loaded") is not True: return refused("PRE_STATE_UNVERIFIED")
     console, submitted = send(before), clock()
     if not isinstance(console, dict) or console.get("status") != "SENT":
-        return build_record(spec, "FAIL", "CONSOLE_" + str((console.get("reason") if isinstance(console, dict) else None) or "NOT_SENT"), before=before, console=console, crash_log=crash_probe(), when=when), False
+        return refused("CONSOLE_" + str((console.get("reason") if isinstance(console, dict) else None) or "NOT_SENT"), console)
     observations, arrived_at, aborted = [], None, False
     while True:
         if tick(sleep_s):

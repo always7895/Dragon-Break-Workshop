@@ -23,6 +23,7 @@ def _is_quota_failure(response):
     return response.get("status") == "QUOTA_EXHAUSTED" or "QUOTA_EXHAUSTED" in err.upper() or models._classify_limit_text(err) == "QUOTA_EXHAUSTED"
 def _stable_native_executable(name, *, backend=None, settings=None):
     fresh = models._resolve_cli_executable(backend or name, name, models._settings(settings))
+    if isinstance(fresh, tuple): return fresh  # node + pi-launcher.js, already link-checked by _unwrap_pi_wrapper
     if fresh and (p := Path(fresh)).is_file() and not p.is_symlink():
         st = p.stat()
         _VERIFIED_DIRECT[name] = (str(p), st.st_size, st.st_mtime_ns)
@@ -93,15 +94,20 @@ def _llm_result(backend, model_name, content, mime, prompt, *, timeout, settings
         elif backend == "codex-cli":
             executable = _stable_native_executable("codex", backend=backend, settings=settings)
             args, stdin = [executable, "exec", "--sandbox", "read-only", "--skip-git-repo-check", "--image", str(copied), "-"], prompt
-        elif backend.startswith("harness:") and isinstance(harness_config, dict):
+        elif (backend.startswith("harness:") or backend == "pi") and isinstance(harness_config := harness_config or (models._PI_HARNESS if backend in models._PI_NAMES else None), dict):
             if not harness_config.get("supports_vision"): return {"ok": False, "status": "UNAVAILABLE", "error": "VISION_ATTACHMENT_UNSUPPORTED"}
             exe_name = harness_config["executable"]
             executable = _stable_native_executable(exe_name, backend=backend, settings=settings)
             subs = (("{image}", str(copied)), ("{prompt_file}", str(text_file)), ("{prompt}", prompt), ("{model}", model_name or ""))
-            args = [executable if i == 0 else _apply_subs(a, subs) for i, a in enumerate(harness_config.get("argv", [exe_name]))]
+            args = models._drop_empty_model([executable if i == 0 else _apply_subs(a, subs) for i, a in enumerate(harness_config.get("argv", [exe_name]))])
             stdin = prompt if harness_config.get("stdin") == "prompt" else ""
         else: return {"ok": False, "status": "UNAVAILABLE", "error": "VISION_ATTACHMENT_UNSUPPORTED"}
         if not executable: return {"ok": False, "status": "UNAVAILABLE", "error": "NO_DIRECT_SAFE_EXECUTABLE"}
+        if backend == "pi" or (backend.startswith("harness:") and models._is_pi(exe_name, executable)):
+            if not any(model_name == f"{p}/{m['id']}" and "image" in m["input"] for p, v in models._pi_providers().items() for m in v["models"]): return {"ok": False, "status": "UNAVAILABLE", "error": "VISION_ATTACHMENT_UNSUPPORTED"}
+            args.append("@" + str(copied))
+            models._pi_isolate(args, directory, models._settings(settings), backend, model_name)
+        args[0:1] = list(executable) if isinstance(executable, tuple) else [executable]
         proc_kwargs = {"prompt": stdin, "timeout": timeout, "directory": directory}
         if backend == "agy":
             proc_kwargs["extra_files"] = {copied.name: content}
@@ -126,7 +132,7 @@ def _llm_result(backend, model_name, content, mime, prompt, *, timeout, settings
             except ValueError:
                 doc = json.loads(result["stdout"].decode("utf-8-sig", errors="strict"))
                 return {"ok": True, "answer": _extract_json((doc.get("response") or doc.get("result") or "") if isinstance(doc, dict) else "")}
-        return {"ok": True, "answer": models._parse_answer(result["stdout"], backend)}
+        return {"ok": True, "answer": models._parse_answer(result["stdout"], backend, mode="pi-json" if (harness_config or {}).get("output") == "pi-json" else "json")}
 _REAL_LLM_RESULT = _llm_result
 def _extract_json(text):
     _must_v(isinstance(text, str), "VISION_ANSWER_NOT_TEXT")
@@ -142,9 +148,10 @@ def _parse_claude_events(stdout):
     finals = [ev for ln in stdout.decode("utf-8-sig", errors="strict").splitlines() if ln.strip().startswith("{") and isinstance(ev := _try_or(lambda s=ln.strip(): json.loads(s)), dict) and ev.get("type") == "result"]
     _must_v(len(finals) == 1 and finals[0].get("is_error") is not True, "VISION_CLAUDE_RESULT_UNVERIFIED")
     return _extract_json(finals[0].get("result"))
-def _local_llm(backend, model_name, content, mime, prompt, *, timeout):
+def _local_llm(backend, model_name, content, mime, prompt, *, timeout, settings=None):
     if not model_name: return {"ok": False, "status": "UNAVAILABLE", "error": "VISION_MODEL_UNSELECTED"}
     uri = f"data:{mime};base64,{base64.b64encode(content).decode('ascii')}"
+    models._gpu_guard(models._settings(settings), backend)  # the listing may predate the game
     result = models._http_json(f"http://127.0.0.1:{int(backend.split(':', 1)[1])}/v1/chat/completions", timeout=timeout, payload={"model": model_name, "temperature": 0, "stream": False, "messages": [{"role": "system", "content": models._SYSTEM_PROMPT + " " + INJECTION_GUARD},
             {"role": "user", "content": [{"type": "text", "text": prompt}, {"type": "image_url", "image_url": {"url": uri}}]}]})
     return {"ok": True, "answer": _extract_json(result["choices"][0]["message"]["content"])}
@@ -211,7 +218,7 @@ def judge(image_path, question, choices, expected, *, settings=None, profile_dir
                     response = _systemone((client_factory or _studio_client)(), path, question, choices, **dl)
                 elif backend == "piccolo-vl" or backend.startswith("systemone:"):
                     response = _systemone((client_factory or (lambda: models.systemone_client(preferred=backend, settings=settings, auto_start=True, timeout=left)))(), path, question, choices, **dl)
-                elif backend.startswith("openai-compatible:"): response = _local_llm(backend, model_name, data, mime, prompt, timeout=left)
+                elif backend.startswith("openai-compatible:"): response = _local_llm(backend, model_name, data, mime, prompt, timeout=left, settings=settings)
                 elif backend.startswith("provider:"):
                     pcfg = row.get("provider_config") or {}
                     response = {"ok": True, "answer": models.call_provider(pcfg, prompt, model=model_name or pcfg.get("model"), image_bytes=data, mime=mime, timeout=left, http_post=http_post or models._http_json)}
@@ -240,7 +247,7 @@ def judge(image_path, question, choices, expected, *, settings=None, profile_dir
                     result.update(candidate, elapsed_s=round(time.monotonic() - t_start, 3))
                     return result
                 if best_unverified is None or conf > best_unverified["answer"]["confidence"]: best_unverified = candidate
-            except Exception as exc: attempt(backend, "UNVERIFIED", reason=type(exc).__name__, elapsed_s=round(time.monotonic() - t_try, 3))
+            except Exception as exc: attempt(backend, "UNVERIFIED", reason=exc.reason if isinstance(exc, models.ModelGuardError) else type(exc).__name__, elapsed_s=round(time.monotonic() - t_try, 3))
         if best_unverified is not None: result.update(best_unverified)
         else: result["reason"] = ("VISION_NO_VERIFIED_BACKEND:" + ",".join(f"{x['backend']}={x.get('reason') or x['status']}" for x in result["attempts"]))[:MAX_REASON]
     except Exception as exc: result["reason"] = "VISION_" + type(exc).__name__

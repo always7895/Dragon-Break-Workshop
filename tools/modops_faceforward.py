@@ -160,7 +160,8 @@ def fingerprint(ctx_like, mods_dir, inputs=(), cache=None):
 def owned(folder): return isinstance(r := read_json_or(Path(folder) / RECEIPT), dict) and r.get("schema") == SCHEMA and r.get("mod") == MOD
 def run(ctx_like, mo2, state_path, *, enabled=True):
     folder, state = Path(mo2) / "mods" / MOD, read_json_or(Path(state_path), {})
-    if folder.exists() and not owned(folder) and {p.name for p in folder.iterdir()} - {PLUGIN + ".tmp", RECEIPT + ".modops-tmp"}: return {"status": "FOREIGN_FOLDER", "changed": False}
+    ours = lambda n: n == PLUGIN + ".tmp" or n.startswith(RECEIPT + ".") and n.endswith(".modops-tmp")  # left by a killed run
+    if folder.exists() and not owned(folder) and not all(ours(p.name) for p in folder.iterdir()): return {"status": "FOREIGN_FOLDER", "changed": False}
     if not enabled:
         if (removed := folder.is_dir()): shutil.rmtree(folder)
         return {"status": "DISABLED", "changed": removed}

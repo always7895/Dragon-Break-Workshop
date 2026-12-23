@@ -1,5 +1,5 @@
 """LOOT masterlist reader: Bash Tags, patch messages, conditions and TES4 {{BASH:...}} tags."""
-import re, struct, zlib
+import contextlib, os, re, struct, zlib
 from pathlib import Path
 from modops_conflicts import COMPRESSED, decompress_record, iter_subrecords
 from modops_shared import read_json, sha256_bytes
@@ -365,7 +365,17 @@ def description_version(path): return m.group(1) if (m := _VERSION.search(read_d
 def read_description_tags(path): return parse_bash_tags(read_description(path))
 class DataFileResolver:
     def __init__(self, data_roots, game_root=None): self.data_roots, self.game_root, self._index, self._crc = [Path(r) for r in data_roots], (Path(game_root) if game_root else None), None, {}
-    def _build(self): self._index = {item.relative_to(root).as_posix().casefold(): item for root in self.data_roots if root.is_dir() for item in root.rglob("*") if item.is_file()}
+    def _build(self):
+        self._index, stack = {}, []
+        for root in self.data_roots:
+            if root.is_dir(): stack.append((root, ""))
+            while stack:
+                folder, prefix = stack.pop()
+                with contextlib.suppress(PermissionError), os.scandir(folder) as it:
+                    for entry in it:
+                        rel = prefix + entry.name.casefold()
+                        if entry.is_dir(follow_symlinks=False): stack.append((entry.path, rel + "/"))
+                        elif entry.is_file(): self._index[rel] = Path(entry.path)
     def _resolve(self, path):
         norm = str(path).replace("\\", "/").strip("/")
         if norm.startswith("../"): return None if self.game_root is None else (t if (t := self.game_root / norm[3:]).is_file() else False)

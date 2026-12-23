@@ -26,7 +26,7 @@ def smoke_names(catalogue=None):
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc: _error(f"invalid smoke tier: {exc}")
 def selected_entry(entry, catalogue, size):
     return str(entry.get("name", "")).casefold() in smoke_names() if size == SMOKE else tier_of(entry, size_policy(catalogue)) <= size
-def size_label(size): return "UNVERIFIED" if type(size) is int and size > VERIFIED_MAX else "AUDITED"
+def size_label(size): return "UNVERIFIED" if type(size) is int and size > effective_verified_max() else "AUDITED"
 def parse_size(value):
     if str(value).casefold() == "smoke": return SMOKE
     try: parsed = int(value)
@@ -86,7 +86,7 @@ def describe_go_resize(ctx, catalogue, selected_rows, *, allow_save_loss=False):
             if v is not None: setattr(ctx, k, v)
     older, current = {r["name"].casefold(): r for r in old_rows}, {r["name"].casefold(): r for r in selected_rows}
     enabled, disabled = [r["name"] for k, r in current.items() if k not in older], [r["name"] for k, r in older.items() if k not in current]
-    print(f"[size] explicit resize: {before} -> {after}" + (f" (UNVERIFIED: above the audited {VERIFIED_MAX} tier)" if size_label(after) == "UNVERIFIED" else ""))
+    print(f"[size] explicit resize: {before} -> {after}" + (f" (UNVERIFIED: above the audited {effective_verified_max()} tier)" if size_label(after) == "UNVERIFIED" else ""))
     for n in sorted(enabled, key=str.casefold): print("[size] enable " + n)
     for n in sorted(disabled, key=str.casefold): print("[size] disable " + n)
     if disabled and not allow_save_loss and (lock := resize_save_lock(old_rows, selected_rows, *newest_save_plugin_sets(ctx))): _error(f"size {after} would disable save plugins: {lock.partition(': ')[2] or 'unverified save headers'}; use go --size {after} --allow-save-loss to proceed")
@@ -109,7 +109,7 @@ def sizes_json(catalogue, override=None):
     size = policy["size"] if override is None else _override(override, policy) or "smoke"
     tiers = counts(catalogue)
     status = {"status": st} if (st := tier_status(catalogue)) else {}
-    return {"size": size, "unit": policy["size_unit"], "max": policy["size_max"], "tiers": tiers, "verified_max": VERIFIED_MAX, "unverified": [int(t) for t in tiers if size_label(int(t)) == "UNVERIFIED"], **status}
+    return {"size": size, "unit": policy["size_unit"], "max": policy["size_max"], "tiers": tiers, "verified_max": effective_verified_max(), "unverified": [int(t) for t in tiers if size_label(int(t)) == "UNVERIFIED"], **status}
 def tier_status(catalogue):
     scale = catalogue.get("scale", {}) if isinstance(catalogue, dict) else {}
     raw = scale.get("tier_status", {}) if isinstance(scale, dict) else {}
@@ -326,16 +326,22 @@ def snapshot_profile(profile_dir, overwrite_dir, snap_root, unit_id):
     return str(final)
 def restore_profile_snapshot(snapshot, profile_dir, overwrite_dir):
     snap = Path(snapshot)
-    files = (read_json_or(snap / "manifest.json") or {}).get("files")
-    if not isinstance(files, dict) or any(files.get(n) and hash_file(snap / n) != files[n] for n in SNAPSHOT_FILES) or (files.get("overwrite") and tree_digest(snap / "overwrite") != files["overwrite"]): raise RuntimeError(f"SNAPSHOT_CORRUPT: {snap}")
+    files = doc.get("files") if isinstance(doc := read_json_or(snap / "manifest.json"), dict) else None
+    real = {n: hash_file(snap / n) if (snap / n).is_file() else None for n in SNAPSHOT_FILES}
+    real["overwrite"] = tree_digest(snap / "overwrite") if (snap / "overwrite").is_dir() else None
+    if files != real: raise RuntimeError(f"SNAPSHOT_CORRUPT: {snap}")  # a missing key must never read as "delete it"
+    stage = Path(overwrite_dir).with_name(Path(overwrite_dir).name + ".restore")
+    _rmtree(stage)
+    if real["overwrite"]: shutil.copytree(snap / "overwrite", stage)  # staged before anything live changes
     for name in SNAPSHOT_FILES:
-        dest = Path(profile_dir) / name
-        if files.get(name):
-            shutil.copy2(snap / name, dest.with_name(name + ".restore"))
-            os.replace(dest.with_name(name + ".restore"), dest)
+        dest, tmp = Path(profile_dir) / name, Path(profile_dir) / (name + ".restore")
+        for p in (q for q in (dest, tmp) if q.exists()): p.chmod(0o666)  # Windows never replaces a read-only file
+        if real[name]:
+            shutil.copy2(snap / name, tmp)
+            os.replace(tmp, dest)
         else: dest.unlink(missing_ok=True)
-    shutil.rmtree(overwrite_dir, ignore_errors=True)
-    if files.get("overwrite"): shutil.copytree(snap / "overwrite", overwrite_dir)
+    _rmtree(overwrite_dir)
+    if real["overwrite"]: os.replace(stage, overwrite_dir)
 def _quarantine(state_dir, rec, reason):
     path = Path(state_dir) / QUARANTINE_FILE
     doc = read_json_or(path) if path.exists() else {"schema": QUARANTINE_SCHEMA, "units": []}

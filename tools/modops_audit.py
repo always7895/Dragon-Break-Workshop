@@ -5,7 +5,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 import modops, modops_toolpins as toolpins
 from modops_shared import _err, enabled_mods, hash_file, read_json, read_json_or, run_hidden, sha256_bytes
-from modops_size import SMOKE, VERIFIED_MAX, cumulative_rows, selected_size, size_label, size_policy, tier_budget_table
+from modops_size import SMOKE, VERIFIED_MAX, cumulative_rows, effective_verified_max, selected_size, size_label, size_policy, tier_budget_table
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 SCHEMA = "modops.static-audit.v3"
 ARCHIVE_KINDS = ("nexus", "github", "https", "direct")
@@ -576,9 +576,10 @@ def static_audit(ctx, *, seven_zip=None, inspect_archives=True, presets=None, ne
     if baseline is None:
         baseline = _read_json(modops.ROOT / "config" / "static-audit-baseline.json") or {} if os.path.realpath(ctx.catalogue) == os.path.realpath(modops.ROOT / "config" / "modlist-catalog.json") else {}
     apply_baseline(sections, baseline)
-    higher = [{"size": n, "label": "UNVERIFIED"} for n in range(VERIFIED_MAX + policy["size_unit"], policy["size_max"] + 1, policy["size_unit"])]
+    top = effective_verified_max()
+    higher = [{"size": n, "label": "UNVERIFIED"} for n in range(top + policy["size_unit"], policy["size_max"] + 1, policy["size_unit"])]
     ok, label = all(s["ok"] for s in sections.values()), size_label(size)
-    return {"schema": SCHEMA, "size": "smoke" if size == SMOKE else size, "size_label": label, "verified_max": VERIFIED_MAX, "entries": len(rows), "evidence_mo2": str(ctx.mo2), "owner_local_entries": sum(r.get("kind") in ("local", "translation") for r in rows), "result": ("PASS" if ok else "FAIL") if label != "UNVERIFIED" else ("UNVERIFIED" if ok else "FAIL"), "sections": sections, "higher_tiers": higher}
+    return {"schema": SCHEMA, "size": "smoke" if size == SMOKE else size, "size_label": label, "verified_max": top, "entries": len(rows), "evidence_mo2": str(ctx.mo2), "owner_local_entries": sum(r.get("kind") in ("local", "translation") for r in rows), "result": ("PASS" if ok else "FAIL") if label != "UNVERIFIED" else ("UNVERIFIED" if ok else "FAIL"), "sections": sections, "higher_tiers": higher}
 def print_summary(report):
     s = report["sections"]
     f, slots, m, p, r, d, dll = s["fomod"], s["slots"], s["masters"], s["first_run"], s["requirements"], s["duplicates"], s["dlls"]
@@ -764,18 +765,35 @@ def _mirrors(ctx):
     github = sum(1 for e in cat.get("entries") or () if e.get("kind") == "github")
     return {"direct_mirrors": len(src.load_direct_mirrors()), "native_github": github,
         "global_curated": len(src.load_global_sources().get("curated_entries", ()))}
+def _past(v):  # epoch or ISO; a future time proves nothing
+    with contextlib.suppress(ValueError, TypeError, OSError):
+        t = v if isinstance(v, (int, float)) else dt.datetime.fromisoformat(v or "").timestamp()
+        return t if 0 < t <= time.time() else None
 CLEAN_RESULTS = ("VERIFY_PASS", "BOOT_ONLY_PASS", "PLAY_COMPLETE")
 def _last_clean_run(ctx):
     prof, out = Path(ctx.profile_dir), []
     for name, key, ok in (("verify", "result", CLEAN_RESULTS), ("done", "status", ("DONE",))):
-        if (_read_json(f := prof / f"modops-{name}.json") or {}).get(key) in ok:
+        doc = _read_json(f := prof / f"modops-{name}.json") or {}
+        if t := _past(doc.get("last_clean_verify")): out.append(t)
+        if doc.get(key) in ok:
             with contextlib.suppress(OSError): out.append(f.stat().st_mtime)
     return max(out, default=None)
+def _dll_removed(ctx, dx, log):
+    from modops_autodebug import SYSTEM_DLLS
+    name = str(dx.get("module") or "").replace("/", "\\").rsplit("\\", 1)[-1].casefold()
+    if dx.get("faulting") != "skse_plugin" or name in SYSTEM_DLLS or not enabled_mods(ctx.profile_dir): return False
+    text = Path(log).read_text("utf-8", "replace").casefold()
+    if name not in (text.partition("skse plugins")[2] or name): return False  # injected
+    here = [p for _, r in _vfs_roots(ctx) for p in (r / "SKSE/Plugins").rglob("*.dll")]
+    return name not in {p.name.casefold() for p in here + [*Path(ctx.game).glob("*.dll")]}
 def _latest_crash(ctx):
     import modops_loggates as lg
     from modops_stability import latest_crash
     log = (latest_crash(ctx) or {}).get("log")
-    return lg.diagnose_crash_log(log, since=_last_clean_run(ctx))
+    dx = lg.diagnose_crash_log(log, since=_last_clean_run(ctx))
+    if dx.get("status") == "DIAGNOSED" and not dx.get("stale") and _dll_removed(ctx, dx, log):
+        dx["status"] = "RESOLVED_BY_CHANGE"
+    return dx
 REF_HANDLE_MAX = 800_000
 HOLISTIC_BLOCKERS = ("KNOWN_CTD_DLL_WHEREABOUTS", "SMP_PHYSICS_DLL_MISSING", "SKIN_HEAD_BODY_MISMATCH", "PLAYER_NPC_OVERRIDE")
 def _ready_to_play(rep):
@@ -832,7 +850,6 @@ def _scale_ceiling(ctx, cap, ref, verified):
         "ref_handles_free": free(ref.get("spec_threshold") or REF_HANDLE_MAX, ref.get("spec_count"))}
 def run_doctor(ctx, *, os_audit=None):
     import modops_hardware as hw, modops_loggates as lg, modops_translate as tr, modops_vfs_engine as vfs
-    from modops_size import effective_verified_max
     rd = lambda name: _read_json(Path(ctx.profile_dir) / name) or {}
     cap, ref, done, fs = (rd(f"modops-{n}.json") for n in EVIDENCE)
     counts, fsc = cap.get("counts") or {}, fs.get("counts") or {}

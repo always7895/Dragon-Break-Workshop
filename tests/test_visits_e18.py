@@ -139,9 +139,9 @@ class Stage(unittest.TestCase):
             wq.send_guarded_console_command = orig
 
     def test_native_sample_gates_budgets_and_stage_outcomes(self):
-        self.assertTrue(wq.visits_due(True, False, True, "PASS") and not any(wq.visits_due(*a) for a in ((False, False, True, "PASS"), (True, True, True, "PASS"), (True, False, False, "PASS"), (True, False, True, "UNVERIFIED"))))
+        self.assertTrue(wq.visits_due(True, False, True, True) and not any(wq.visits_due(*a) for a in ((False, False, True, True), (True, True, True, True), (True, False, False, True), (True, False, True, False))))
         src = Path(wq.__file__).read_text(encoding="utf-8")
-        self.assertTrue('visits_failed = res.get("reason") != NATIVE_SESSION_BUDGET' in src and "and not visits_failed" in src[src.index('and res["reason"] not in ("IN_GAME_MESSAGE_BOX"'):][:200])
+        self.assertTrue('visits_failed = NATIVE_SESSION_BUDGET not in (res.get("reason"), *res.get("secondary_reasons", ()))' in src and "and not visits_failed" in src[src.index('and res["reason"] not in ("IN_GAME_MESSAGE_BOX"'):][:200])
         class Native:
             reply = {}
             def request(self, command, timeout=None):

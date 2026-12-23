@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Skyrim SE 1.7.104 / MO2 installer (Python standard library only)."""
 from __future__ import annotations
-import argparse, contextlib, ctypes, datetime as dt, filecmp, fnmatch, hashlib, json, ntpath, os, re, shutil, stat, struct, subprocess, sys, tempfile, time, unicodedata, zipfile, urllib.error, urllib.parse, urllib.request, xml.etree.ElementTree as ET
+import argparse, contextlib, ctypes, datetime as dt, filecmp, fnmatch, hashlib, json, ntpath, os, re, shutil, stat, struct, subprocess, sys, tempfile, time, unicodedata, zipfile, zlib, urllib.error, urllib.parse, urllib.request, xml.etree.ElementTree as ET
 if __name__ == "__main__": sys.modules["modops"] = sys.modules[__name__]  # helpers that import modops share this ModopsError
 from collections import Counter
 from contextlib import contextmanager
@@ -91,7 +91,14 @@ def _json_dict(path: Path) -> dict: return data if isinstance((data := read_json
 _PROV_BATCH, PROVENANCE_FIELDS, PROV_KEYS, REPO_PROVENANCE = [], ("uid", "kind", "modid", "fileid", "repo", "url", "archive", "sha256", "md5", "size_bytes", "version", "status", "name"), (("uid",), ("sha256",), ("md5",), ("modid", "fileid"), ("archive",)), ROOT / "config" / "modlist-provenance.json"
 def prov_uid(r): return f"nexus:skyrimspecialedition:{r.get('modid')}:{r.get('fileid') or 'sha256:' + str(r.get('sha256'))[:16]}" if (k := r.get("kind") or ("github" if r.get("repo") else "nexus" if r.get("modid") and not r.get("url") else "")) == "nexus" else f"github:{r.get('repo')}:{r.get('tag') or ''}/{r.get('archive')}" if k == "github" else f"direct:{r['sha256'][:16]}" if r.get("url") and r.get("sha256") else "local:" + re.sub(r"[^a-z0-9]+", "-", str(r.get("name")).casefold()).strip("-")
 def prov_path(ctx): return getattr(ctx, "provenance", None) or (p if not (m := Path(ctx.mo2) / "modops").is_dir() and (p := Path(getattr(ctx, "profile_dir", m))).is_dir() else m) / "modops-provenance.json"  # runtime ledger: go never dirties the tracked seed
-def provenance_rows(path): return [dict(zip(d.get("fields", []), r)) for r in d.get("rows", []) if isinstance(r, list)] if isinstance(d := read_json_or(path, {}), dict) else []
+def _ledger_for_write(path, key, kind):  # a locked ledger raises, a corrupt one moves aside: never rewritten as empty
+    try: _req(isinstance(data := read_json(path := Path(path)), dict) and isinstance(data.get(key, kind()), kind), "wrong ledger shape")
+    except FileNotFoundError: return {}
+    except (ValueError, ModopsError) as exc:
+        os.replace(path, aside := path.with_name(path.name + ".corrupt" + ("-" + now() if path.with_name(path.name + ".corrupt").exists() else "")))
+        return _log_ret(f"[ledger] WARNING: {path.name} is corrupt ({type(exc).__name__}); kept as {aside.name}", {})
+    return data
+def provenance_rows(path, data=None): return [dict(zip(d.get("fields", []), r)) for r in d.get("rows", []) if isinstance(r, list)] if isinstance(d := read_json_or(path, {}) if data is None else data, dict) else []
 def provenance_index(src):  # repo seed + runtime overlay, indexed per exact key
     idx, by = {}, {}
     for r in (() if isinstance(src, list) else (r for p in (REPO_PROVENANCE, prov_path(src)) for r in provenance_rows(p))): by[k] = {**by.get(k := (r.get("uid"), r.get("name")), {}), **{f: v for f, v in r.items() if v not in (None, "")}}
@@ -104,7 +111,7 @@ def batch_provenance():
 def record_provenance(path, status, *new): return _PROV_BATCH[-1].setdefault(str(path), []).extend({**r, "status": status or r.get("status")} for r in new) if _PROV_BATCH and new else _write_provenance(path, new, status)
 def flush_provenance(): [(_write_provenance(p, rows), _PROV_BATCH[-1].pop(p)) for p, rows in list(_PROV_BATCH[-1].items() if _PROV_BATCH else ())]  # batch stays open; rows leave only once written
 def _write_provenance(path, new, status=None):  # merge by (uid, name); rows stay, so a deleted archive stays identifiable
-    by = {(r["uid"], r.get("name")): r for r in provenance_rows(path)}
+    by = {(r["uid"], r.get("name")): r for r in provenance_rows(path, _ledger_for_write(path, "rows", list) if new else None)}
     for r in new: by[k] = {**by.get(k := (r.get("uid") or prov_uid(r), r.get("name")), {}), **{f: r[f] for f in PROVENANCE_FIELDS if r.get(f) not in (None, "")}, "uid": k[0], "status": status or r.get("status")}
     if new: atomic_replace_bytes(Path(path), ('{"schema":"dbw.provenance.v1","fields":' + json.dumps(PROVENANCE_FIELDS) + ',"rows":[\n' + ",\n".join(json.dumps([r.get(f) for f in PROVENANCE_FIELDS], ensure_ascii=False, separators=(",", ":")) for r in sorted(by.values(), key=lambda r: (r["uid"], str(r["name"])))) + "\n]}\n").encode("utf-8"), make_parents=True)
 def provenance_proves(row, sha, idx): return bool(sha and idx and (not row.get("sha256") or str(row["sha256"]).casefold() == str(sha).casefold()) and (h := resolve_provenance({"sha256": sha, "modid": row.get("modid"), "fileid": row.get("fileid")}, idx)) and str(h.get("sha256") or "").casefold() == str(sha).casefold() and all(str(h.get(k)) == str(row[k]) for k in ("modid", "fileid") if row.get(k)))  # INV13 post-prune proof
@@ -602,6 +609,8 @@ def fomod_file_installed(ctx: Context, rel: str):
 def install_rule_inputs(rules: dict, entry: dict):
     key, pins = f"{entry.get('modid')}:{entry.get('fileid')}", rules.get("fomod_choices", {})
     if (selected := pins.get(key)) is None and type(fb := entry.get("fomod_choice_fileid")) is int: selected = pins.get(f"{entry.get('modid')}:{fb}")
+    if selected is not None and (not isinstance(selected, list) or not all(isinstance(x, str) for x in selected)):
+        raise ModopsError("FOMOD_PIN_INVALID", f"{entry.get('name', key)}: fomod_choices must be list[str]")
     result = {"fomod_choices": list(selected)} if selected is not None else {}
     if (prefs := [{"group": p.get("group"), "option_substring": p["option_substring"]} for p in rules.get("fomod_preferences", []) if fnmatch.fnmatch(entry["name"].lower(), p.get("mod_glob", "").lower()) and p.get("option_substring")]): result["fomod_preferences"] = prefs
     for rule in (rule for rule in ("variant_subdir", "clear_esl_flags") if key in rules.get(rule, {})): result[rule] = rules[rule][key]
@@ -703,8 +712,11 @@ def assemble_fomod(extracted: Path, target: Path, rules: dict, entry: dict, acti
     installed_file = installed_file or active_file
     _req(_fomod_deps(doc.find("moduleDependencies"), flags, active_file, installed_file), f"{entry['name']}: FOMOD moduleDependencies not met")
     sequence, pending = {id(node): index for index, node in enumerate(doc.iter())}, {}
+    def file_priority(node):
+        try: return int(node.get("priority", "0"))
+        except ValueError as exc: raise ModopsError(f"{entry['name']}: FOMOD file priority {node.get('priority')!r} is not a number") from exc
     def queue_files(element):
-        for node in (node for node in (element if element is not None else ()) if node.tag.lower() in ("file", "folder")): pending.setdefault(id(node), (int(node.get("priority", "0")), sequence[id(node)], node))
+        for node in (node for node in (element if element is not None else ()) if node.tag.lower() in ("file", "folder")): pending.setdefault(id(node), (file_priority(node), sequence[id(node)], node))
     def ordered(parent, tag):
         if parent is None: return []
         items, order = parent.findall(tag), parent.get("order", "Ascending")
@@ -1052,6 +1064,7 @@ def install_one(ctx: Context, entry: dict, archive: Path, *, expected_sha256=Non
         esl_clears = apply_declared_esl_flag_clears(staged, ctx.rules, entry)
         if choices: print(f"  {name}: FOMOD " + "; ".join(choices))
         _req(any(p.is_file() for p in staged.rglob("*")), f"{name}: empty install")
+        _req(not _no_game_payload(staged, entry) or not any(p.parent.name.casefold() == "fomod" for p in unpacked.rglob("ModuleConfig.xml")) or (choices and install_rule_inputs(ctx.rules, entry)), f"{name}: FOMOD_CHOICE_UNMAPPED NO_GAME_PAYLOAD")  # a rule that picked it is an answer
         write_json(staged / ".modops-install.json", {
             "name": name, "kind": entry.get("kind"), "modid": entry.get("modid"), "fileid": entry.get("fileid"),
             "version": entry.get("version"), "archive": archive.name, "sha256": digest, "fomod": choices,
@@ -1166,7 +1179,8 @@ def _verified_cache_archive(ctx: Context, filename: str, expected: str):
     try:
         check_hash(path, expected)
         return path
-    except (ModopsError, OSError):
+    except OSError: return None  # locked, not a mismatch
+    except ModopsError:
         row = cache_index(cache).get(path.name)
         if isinstance(row, dict) and row.get("sha256") and not getattr(ctx, "acquire_only", False): _drop_cache_row(cache, path, "SHA256 differs from cache index")
         return None
@@ -1182,7 +1196,7 @@ def scheduled_provider_names(ctx: Context, entries):
                 if any(isinstance(r, dict) and r.get("kind") == "nexus" and (int(r.get("modid", -1)), int(r.get("fileid", -1))) == key and _nexus_cache_intact(cache / Path(fn).name, r) for fn, r in rows.items()): names.add(e["name"].casefold())
             elif kind in ("github", "https", "direct") and e.get("sha256") and _verified_cache_archive(ctx, e["archive"], e["sha256"]): names.add(e["name"].casefold())
     return names
-def cache_index(cache: Path): return dict(rows) if isinstance((rows := _json_dict(cache / CACHE_INDEX).get("archives")), dict) else {}
+def cache_index(cache: Path, write=False): return dict(rows) if isinstance((rows := (_ledger_for_write(cache / CACHE_INDEX, "archives", dict) if write else _json_dict(cache / CACHE_INDEX)).get("archives")), dict) else {}
 def _write_cache_index(cache: Path, rows): write_json(cache / CACHE_INDEX, {"schema": "dbw.archive-cache.v1", "archives": rows})
 def quarantine_file(path: Path, root: Path, reason: str):
     (folder := root / QUARANTINE_DIR).mkdir(parents=True, exist_ok=True)
@@ -1196,9 +1210,9 @@ def quarantine_file(path: Path, root: Path, reason: str):
     write_json(log, rows)
     return _log_ret(f"[cache] quarantined {path.name}: {reason}", target)
 def _drop_cache_row(cache: Path, path: Path, reason: str):
-    try: quarantine_file(path, cache, reason)
+    try: rows, _ = cache_index(cache, write=True), quarantine_file(path, cache, reason)
     except OSError as exc: return _log_ret(f"[cache] WARNING: could not quarantine {path.name}: {type(exc).__name__}")
-    if (rows := cache_index(cache)).pop(path.name, None) is not None: _write_cache_index(cache, rows)
+    if rows.pop(path.name, None) is not None: _write_cache_index(cache, rows)
 def sweep_partial_downloads(ctx: Context, now=None):
     ts, moved = time.time() if now is None else now, []
     for root in filter(None, (ctx.downloads, getattr(ctx, "download_cache", None))):
@@ -1236,7 +1250,7 @@ def retain_in_cache(ctx: Context, entry: dict, archive: Path, digest: str):
             os.replace(temp, target)
         row = {"name": entry["name"], "kind": entry.get("kind"), "size": size, "sha256": digest}
         if nexus: row.update(md5=getattr(ctx, "verified_nexus_md5", {}).get(entry["name"]) or md5(target), modid=int(entry["modid"]), fileid=int(entry["fileid"]))
-        if (rows := cache_index(cache)).get(target.name) != row:
+        if (rows := cache_index(cache, write=True)).get(target.name) != row:
             rows[target.name] = row
             _write_cache_index(cache, rows)
         return _log_ret(f"[cache] kept {target.name} ({method})", target)
@@ -1427,7 +1441,8 @@ def acquire(ctx: Context, entries, *, wait_seconds=None, force=False, on_ready=N
                         check_hash(path, expected)
                         acquired[e["name"]] = path
                         continue
-                    except (ModopsError, OSError):
+                    except OSError as exc: raise ModopsError(f"{path.name}: archive is locked or unreadable ({type(exc).__name__}); kept, retry later") from exc
+                    except ModopsError:
                         if not inventory_only: quarantine_file(path, path.parent, "SHA256 mismatch")
                 if kind == "github":
                     _req(re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", str(repo := e.get("repo") or "")) and str(repo).split("/")[1] not in (".", "..") and re.fullmatch(r"[A-Za-z0-9._+-]+", str(tag := e.get("tag") or "")), f"{e['name']}: invalid GitHub repo/tag")
@@ -1501,12 +1516,26 @@ def restore(snapshot_dir: Path, keep=None):
             else: _req(payload.is_dir() and rec.get("files") == _tree_hashes(payload), f"snapshot payload {i} ({rec['rel']}): SHA256 mismatch or no recorded file hashes; nothing restored")
         items.append((rec, dest, payload))
     items = [i for i in items if keep is None or not keep(*i)]
-    for rec, dest, payload in items:
-        if dest.is_dir(): shutil.rmtree(dest)
-        elif dest.exists(): dest.unlink()
-        if rec["exists"]:
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            (shutil.copytree if rec["directory"] else shutil.copy2)(payload, dest)
+    def discard(path):
+        if path.is_dir(): _rmtree(path)
+        elif path.exists():
+            os.chmod(path, 0o700)
+            path.unlink()
+    for rec, dest, payload in items:  # staged beside the target: a failed copy leaves the old one in place
+        copy, (new, old) = shutil.copytree if rec["directory"] else shutil.copy2, (dest.with_name(dest.name + s) for s in (".modops-new", ".modops-old"))
+        try:
+            (discard(new), discard(old))
+            if rec["exists"]: (dest.parent.mkdir(parents=True, exist_ok=True), copy(payload, new))
+            if rec["directory"] or not rec["exists"] or dest.is_dir(): dest.exists() and _retry_locked(lambda: os.replace(dest, old))
+            elif dest.exists(): os.chmod(dest, 0o700)  # os.replace refuses a read-only target
+            try: rec["exists"] and _retry_locked(lambda: os.replace(new, dest))
+            except OSError:
+                if old.exists(): raise
+                copy(payload, dest)
+        finally:
+            if rec["exists"] and old.exists() and not dest.exists(): os.replace(old, dest)
+            discard(new)
+        discard(old)
         if rec["root"] in ("profile", "ini") and not rec["directory"]:
             for suffix in (modops_worldqa.BACKUP_SUFFIX, modops_worldqa.ABSENT_SUFFIX, modops_worldqa.BACKUP_SUFFIX + ".tmp"): Path(f"{dest}{suffix}").unlink(missing_ok=True)
     return safe_go_failure_notice(f"[restore] {len(items)} paths from {snapshot_dir}", len(items))
@@ -2001,10 +2030,12 @@ def needs_pandora(entries): return any("pandora" in e["name"].lower() for e in e
 def _wait_tool_exit(exe_name, *, timeout=600.0, pids_fn=None, sleep=time.sleep, monotonic=time.monotonic):
     from modops_stability import _tasklist_pids
     probe = pids_fn or (lambda: _tasklist_pids((exe_name,)))
-    end = monotonic() + timeout
-    if not probe(): sleep(1.0)
-    while probe() and monotonic() < end: sleep(1.0)
-    return not probe()
+    end, absent = monotonic() + timeout, 0
+    while True:
+        try: absent = 0 if probe() else absent + 1
+        except (ValueError, subprocess.TimeoutExpired): absent = 0  # unreadable list: unknown, not an exit
+        if absent >= 2 or monotonic() >= end: return absent >= 2  # one empty poll can be a restart gap
+        sleep(1.0)
 def run_mo2_generator(ctx: Context, exe: Path, arguments: list[str], label: str, done_file: Path | None = None, *, timeout=1200, check=True):
     if "edit" in Path(exe).stem.casefold(): xedit_skip_developer_message()
     cmd = [str(ctx.mo2 / "ModOrganizer.exe"), "-p", ctx.profile, "run", "--arguments", subprocess.list2cmdline(arguments), str(exe)]
@@ -2538,11 +2569,13 @@ def _wait_mo2_teardown(mo2_pid=None, mo2_start=None, *, timeout=30.0, processes=
         while (blockers := probe()) and monotonic() < force_end: sleep(0.5)
     return blockers
 RUNTIME_WRITTEN = re.compile(r"shadercache/.*|seasons/serialization\.ini|prismaui/views/.*/report\.html|kreate/presets/default/presetinfo\.ini|alchemyeffectrandomizer/ingredientknowneffects\.json|grass/[^/]+\.cgid|mcm/settings/[^/]+\.ini|storageutildata/[^/]+\.json|skse/plugins/(?:fasterfilecopy_cache|logwatcher/watch|recast/state|wearablelanternsdata)/.*|.*(?:_questcache\.json|\.(?:log|dmp|tmp|bak|pso|vso|cso|decomp|decomp\.lock))")  # overwrite paths the game writes at runtime
+_MO2_UI_SECTIONS = re.compile(rb"^\[(?:Geometry|Widgets|recentDirectories)\][^\n]*(?:\n(?!\[)[^\n]*)*\n?", re.M)  # window state MO2 rewrites on every close
 def run_input_fingerprint(ctx):  # fail-closed input key; None when unreadable
     h, root, files = hashlib.sha256(), Path(__file__).resolve().parents[1], []
     try:
         prof, ow, mo2_ini = Path(ctx.profile_dir), Path(ctx.mo2) / "overwrite", [q for q in [Path(ctx.mo2) / "ModOrganizer.ini"] if q.is_file()]
-        for p in sorted([*root.glob("tools/*.py"), *(q for q in (root / "config").rglob("*") if q.is_file()), *prof.glob("*.txt"), *prof.glob("*.ini"), *mo2_ini]): h.update(f"{p}\0{sha256(p)}\n".encode("utf-8", "surrogatepass"))
+        for p in sorted([*root.glob("tools/*.py"), *(q for q in (root / "config").rglob("*") if q.is_file()), *prof.glob("*.txt"), *prof.glob("*.ini")]): h.update(f"{p}\0{sha256(p)}\n".encode("utf-8", "surrogatepass"))
+        for p in mo2_ini: h.update(f"{p}\0{sha256_bytes(_MO2_UI_SECTIONS.sub(b'', p.read_bytes()))}\n".encode("utf-8", "surrogatepass"))
         files += [f"{q}\0{(st := q.stat()).st_size}\0{st.st_mtime_ns}" for q in sorted(Path(ctx.game).iterdir()) if q.suffix.casefold() in (".exe", ".dll")]
         mods = [ln[1:].strip() for ln in _lines(prof / "modlist.txt") if ln.startswith("+")]
         todo, skip = [str(p) for p in (Path(ctx.game) / "Data", ow, *(Path(ctx.mo2) / "mods" / m for m in mods))], str(ow) + os.sep
@@ -2550,7 +2583,9 @@ def run_input_fingerprint(ctx):  # fail-closed input key; None when unreadable
             with contextlib.suppress(FileNotFoundError), os.scandir(todo.pop()) as it:
                 for e in sorted(it, key=lambda x: x.name, reverse=True):
                     if e.is_dir(follow_symlinks=False): todo.append(e.path)
-                    elif not (e.path.startswith(skip) and RUNTIME_WRITTEN.fullmatch(e.path[len(skip):].replace("\\", "/").casefold())): files.append(f"{e.path}\0{(st := e.stat()).st_size}\0{st.st_mtime_ns}")
+                    elif not (e.path.startswith(skip) and RUNTIME_WRITTEN.fullmatch(e.path[len(skip):].replace("\\", "/").casefold())):
+                        by_content = (st := e.stat()).st_size <= 1 << 20 and e.path.startswith(skip) and e.name.casefold().endswith((".ini", ".json"))  # the game rewrites these unchanged
+                        files.append(f"{e.path}\0{st.st_size}\0{sha256(Path(e.path)) if by_content else st.st_mtime_ns}")
     except (OSError, ValueError, TypeError, AttributeError): return None
     h.update("\n".join(files).encode("utf-8", "surrogatepass"))
     return h.hexdigest()
@@ -4277,7 +4312,9 @@ def _persist_go_report(ctx, error=None):
     report.update(budget.record())
     if (budget.backup is not None) and ((manifest := Path(budget.backup) / "manifest.json").is_file()): report["backup"] = {"path": str(budget.backup), "manifest": str(manifest), "count": load_json(manifest).get("count")}
     if report["result"] == "PRELAUNCH": report["result"] = "FAILED" if error else "INCOMPLETE"
-    write_json(ctx.profile_dir / "modops-verify.json", report)
+    path, clean = ctx.profile_dir / "modops-verify.json", report["result"] in __import__("modops_audit").CLEAN_RESULTS
+    if stamp := dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds") if clean else _json_dict(path).get("last_clean_verify"): report["last_clean_verify"] = stamp
+    write_json(path, report)
 def _announce_final_verify(ctx):
     print("[go] final result: " + str(ctx._go_report.get("result")) + " (verify passed); post-verify LOD, if any, can still add the final verify or a failure")
     with contextlib.suppress(OSError, ValueError): sys.stdout.flush()
@@ -4602,7 +4639,8 @@ def run_go(args):
                 changed = False
                 for name, (cand, payload_archive) in ((name, (cand, payload_archive)) for name, (cand, payload_archive) in list(waiting_arrivals.items()) if all(str(req).casefold() in ready_mods for req in cand.get("requires", ()))):
                     try: install_one(ctx, cand, payload_archive, replace=(ctx.mo2 / "mods" / cand["name"]).is_dir())
-                    except (ModopsError, zipfile.BadZipFile, subprocess.TimeoutExpired, UnicodeError, NotImplementedError) as exc:  # OSError still aborts
+                    except (ModopsError, zipfile.BadZipFile, zlib.error, subprocess.TimeoutExpired, UnicodeError, RuntimeError) as exc:  # OSError still aborts
+                        if isinstance(exc, RuntimeError) and not isinstance(exc, NotImplementedError) and not (type(exc) is RuntimeError and re.search(r"(?i)encrypted|password", str(exc))): raise  # lost lease: abort
                         if not (progressive and not re.search(r"(?i)\bMD5\b|SHA256 mismatch|not enough space|no space left|access is denied", str(exc))): raise
                         deferred[name] = _log_ret(f"[install] {'DEFERRED FOMOD' if isinstance(exc, FomodEscalation) or 'FOMOD' in str(exc) else 'DEFERRED'} {name}: {exc}", _err(exc))
                     else: ready_mods.add(name.casefold()) or installed_arrivals.add(name)
@@ -5116,11 +5154,12 @@ def prune_installed_archives(ctx, entries, dry_run=False):
         if not verified: continue
         if not dry_run:
             require_desktop_lease("prune_delete")
-            try: record_provenance(prov_path(ctx), "archive_pruned", *({**e, **_json_dict(ctx.mo2 / "mods" / e["name"] / ".modops-install.json"), "md5": hash_file(arc, "md5"), "size_bytes": st.st_size} for e in owners))
+            try: digest, _ = hash_file(arc), record_provenance(prov_path(ctx), "archive_pruned", *({**e, **_json_dict(ctx.mo2 / "mods" / e["name"] / ".modops-install.json"), "md5": hash_file(arc, "md5"), "size_bytes": st.st_size} for e in owners))
             except (OSError, ValueError): continue  # INV13 provenance-before-prune: no durable identity, keep the bytes
             arc.unlink()
             arc.with_name(arc.name + ".meta").unlink(missing_ok=True)
-            if getattr(ctx, "download_cache", None): (Path(ctx.download_cache) / arc.name).unlink(missing_ok=True)
+            if getattr(ctx, "download_cache", None) and (cached := Path(ctx.download_cache) / arc.name).is_file():
+                with contextlib.suppress(OSError): hash_file(cached) == digest and cached.unlink()  # same name, other bytes: not ours to delete
         report["count"], report["freed_bytes"] = report["count"] + 1, report["freed_bytes"] + st.st_size
         report["deleted"].append(arc.name)
     if not dry_run: write_json(ctx.profile_dir / "modops-archive-prune.json", report)

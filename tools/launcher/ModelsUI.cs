@@ -738,7 +738,7 @@ namespace DragonBreak {
         private void UseSelected() {
             if (list.SelectedItems.Count == 0) { SetBanner(W("pick"), Look.Failure); return; }
             string name = list.SelectedItems[0].Text;
-            Guarded(delegate { Run(ModelsUI.BuildUseBackendArgs(name), 120000, (code, output) => {
+            Guarded(delegate { Run(ModelsUI.WithProfile(ModelsUI.BuildUseBackendArgs(name), profileDir), 120000, (code, output) => {
                 object parsed = ModelsUI.Parse(output); var jobs = ModelsUI.Get(parsed, "jobs_updated") as object[];
                 if (code != 0 || jobs == null) { Report(code, output, false); return; }
                 SetBanner(string.Format(W("useDone"), ModelsUI.Field(parsed, "backend"),
@@ -747,7 +747,7 @@ namespace DragonBreak {
         private void AutoConnect() {
             bool paid = ModelsUI.UnconfiguredCloudReadyCount(detected) > 0 && MessageBox.Show(this, W("confirmPaid"), W("title"),
                 MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes;
-            Run(ModelsUI.BuildAutoConnectArgs(paid), 180000, (code, output) => {
+            Run(ModelsUI.WithProfile(ModelsUI.BuildAutoConnectArgs(paid), profileDir), 180000, (code, output) => {
                 object parsed = ModelsUI.Parse(output); var done = ModelsUI.Get(parsed, "connected") as object[];
                 if (code != 0 || done == null) { Report(code, output, false); return; }
                 var skipped = ModelsUI.Get(parsed, "skipped") as object[];

@@ -1035,7 +1035,7 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive, windo
         attempt = 0
         while True:
             key("R", until=until)
-            tries, win = 3 if (force_retry or spot_out[0]) else 1, min(NATIVE_REQUEST_TIMEOUT_S, max(3.5, 1 + max(getattr(native, "latencies_s", None) or [0])))
+            tries, win = 3 if (force_retry or spot_out[0]) else 1, 3.5 if row["name"] == "flames" else min(NATIVE_REQUEST_TIMEOUT_S, max(3.5, 1 + max(getattr(native, "latencies_s", None) or [0])))
             try:
                 obs = {"observe_timeout": (min(win, max(0.5, until - clock())) if until is not None else win) if attempt + 1 < tries else timeout}
                 res_s = state(predicate=lambda s: check(s) is want, until=until, criterion=crit, **obs)
@@ -1423,7 +1423,7 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive, windo
         result["within_budget"] = result["elapsed_s"] < ACTION_QA_BUDGET_S
         if not result["within_budget"]: result.update(status="UNVERIFIED", reason="ACTION_TIME_BUDGET")
     return result
-def visits_due(visual_checks, smoke, screenshots, status): return bool(visual_checks and not smoke and screenshots and status == "PASS")
+def visits_due(visual_checks, smoke, screenshots, gated): return bool(visual_checks and not smoke and screenshots and gated)
 # Bare-PC VERIFY: passes when every vision backend is absent and all native gates pass.
 VISION_ABSENT_REASONS = frozenset(("NOT_INSTALLED", "LOCAL_PORT_CLOSED", "LOCAL_CPU_SERVICE_DOWN"))
 def _shot_on_disk(path): return isinstance(path, str) and bool(path) and Path(path).is_file()
@@ -1913,6 +1913,8 @@ def run_save_load_check(ctx, sender, pid, *, health_check, process_alive, window
                 if not snap: snapshot = _qa_history_snapshot(ctx)
             history_checkpoint.update(snapshot)
         result["timings"]["save_s"] = round(clock() - save_started, 2)
+        from modops_newgame import cosave_status
+        if (cosave := result.setdefault("cosave", cosave_status(Path(seen["path"]).parent, QA_SAVE_NAME)))["status"] != "PASS": return stop("FAIL", cosave["reason"])
         if not _save_check_world_frame(before := capture("save-check-before-load")): return stop("FAIL", "PRELOAD_WORLD_FRAME_UNVERIFIED")
         def preload_native_world(): return False if post_load_state is None else _try_or(lambda: qa_native_world_observed(result.setdefault("preload_native_state", post_load_state()), pid), False, (NativeQAError, ForegroundLost, OSError, ValueError), lambda exc: (result.update(preload_native_state={"error": str(exc)}), False)[1])
         save_command = result["commands"]["save"]
@@ -2901,9 +2903,13 @@ def mo2_running():
 def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advisor=None, save_check=False, history_checkpoint=None, visual_checks=False, save_check_cycles=1, skip_ui_menus=False, l3=False, c1=False):
     from modops import skyrim_running
     import modops_combat_qa as combat_qa
-    evidence = res["evidence"]
+    evidence, gate_reasons = res["evidence"], []
     def finish(reason, status=None, **extra):
         status = status or ("CRASH" if reason in CRASH_REASONS else "UNVERIFIED")
+        if gate_reasons:  # visits ran after a failed gate: a crash outranks it, any other reason ranks below it
+            if extra.get("crash"): reason, status = reason if status == "CRASH" else "NEW_CRASH_LOG", "CRASH"
+            res["secondary_reasons"] = list(dict.fromkeys([*res.get("secondary_reasons", ()), gate_reasons.pop() if status == "CRASH" else reason]))
+            if status != "CRASH": return True
         if res["startup"]["status"] != "PASS": res["startup"]["reason"] = reason
         res.update(status=status, crashed=status == "CRASH", verified=status == "PASS", reason=reason, **extra)
         return True
@@ -3330,10 +3336,12 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
             evidence.update(native_session_deadline_t=round(session_end - state["launched"], 1), native_session_end_t=round(budget.end - state["launched"], 1), native_menus_deadline_t=round(menus_deadline - state["launched"], 1))
             camera_jobs, combat_jobs, menu_vision_queue, menu_jobs, mcm_gating_flag = {}, {}, [], [], not smoke
             submit = lambda fn, *a, **kw: vision_pool.submit(before_native_deadline, session_end, functools.partial(fn, *a, **kw))
+            def submit_menu(row, frame, extra, name, ro):
+                menu_jobs.append((row, vision_pool.submit(modops_uiqa._recheck_verdict, frame, extra, lambda f: ui_verdict(f, name, judge=bg_judge, profile_dir=ctx.profile_dir, report_only=ro), time_left=lambda: session_end - time.time(), deadline_reason="JUDGE_UI_BUDGET_EXCEEDED", first_key="first_verdict", distinct_extra=True, null_model=True, next_page=row.get("next_page_screenshot"), report_only=ro)))
             def submit_pending_vision():
                 if "vision_jobs_submitted" in evidence: return
                 vision_jobs["menu"] = submit(ui_verdict, initial_menu_frame, "main_menu", judge=bg_judge, profile_dir=ctx.profile_dir, report_only=smoke_menu_report_only)
-                menu_jobs.extend((row, vision_pool.submit(modops_uiqa._recheck_verdict, frame, extra, lambda f, k=name, r=ro: ui_verdict(f, k, judge=bg_judge, profile_dir=ctx.profile_dir, report_only=r), time_left=lambda: session_end - time.time(), deadline_reason="JUDGE_UI_BUDGET_EXCEEDED", first_key="first_verdict", distinct_extra=True, null_model=True)) for row, frame, extra, name, ro in menu_vision_queue)
+                for item in menu_vision_queue: submit_menu(*item)
                 combat_res = res.get("combat_qa") if isinstance(res.get("combat_qa"), dict) else {}
                 combat_jobs.update({"tpose-" + lbl: submit(combat_qa.judge_tpose, paths, bg_judge, ctx.profile_dir) for lbl, paths in combat_qa.tpose_frames(combat_res.get("frames")).items()})
                 camera_jobs.update({lbl: vision_pool.submit(camera_group_verdict, cam_groups.get(lbl) or {}, judge=bg_judge, profile_dir=ctx.profile_dir, gating=(lbl == modops_uiqa.CAMERA_GATING_GROUP), time_left=lambda: session_end - time.time()) for lbl in sorted(CAMERA_JUDGED_GROUPS, key=lambda l: l != modops_uiqa.CAMERA_GATING_GROUP)})
@@ -3482,11 +3490,12 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
             if budget_skip("mcm_min", extra=native_step_cost_s("visits") + native_step_cost_s("menu_close")): res["mcm_skipped"] = _unverified(NATIVE_SESSION_BUDGET)
             else:
                 state["phase"] = "mcm_ui"
-                mcm_ui = modops_uiqa.run_ui_checks(ui_sender, native, capture=ui_cap, profile_dir=ctx.profile_dir, health_check=check, judge=judge_frame, phase="mcm", deadline_s=budget.deadline_before("visits", "menu_close") - budget.clock(), **smoke_ui_flags)
+                mcm_ui = modops_uiqa.run_ui_checks(ui_sender, native, capture=ui_cap, profile_dir=ctx.profile_dir, health_check=check, judge=judge_frame, phase="mcm", deadline_s=budget.deadline_before("visits", "menu_close") - budget.clock(), deferred_checks=(mcm_queue := []), **smoke_ui_flags)
+                for item in mcm_queue: submit_menu(*item)  # submit_pending_vision already ran
                 res["ui_qa"] = modops_uiqa.merge_ui_results(res["ui_qa"], mcm_ui)
                 if "CLOSE_UNVERIFIED" in mcm_ui.get("reason", ""): return fail_if_live("UI_MENU_CLOSE_UNVERIFIED")
         settle_vision(gating_only=True)
-        if visual_checks and res["status"] == "PASS":
+        if gated := visual_checks and res["status"] == "PASS":
             smoke_ro = [{"name": "main_menu." + str(i.get("part")), "status": i.get("status"), "reason": i.get("reason")} for i in ((res.get("main_menu_qa") or {}).get("report_only") or [])] + list((res.get("ui_qa") or {}).get("report_only") or [])
             smoke_ro = [w for w in smoke_ro if w.get("status") != "PASS"]
             if smoke and smoke_ro:
@@ -3500,18 +3509,21 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
                 else: finish("VISUAL_OR_ACTION_QA_UNVERIFIED", status="UNVERIFIED")
             if res["status"] == "PASS" and not smoke:
                 if gate_reason := combat_qa.world_gate(res): finish(gate_reason, status="UNVERIFIED")
-        if visits_due(visual_checks, smoke, screenshots, res["status"]):
+        if visits_due(visual_checks, smoke, screenshots, gated):  # a failed visual or world gate still gets its visits
             state["phase"] = "visits"
+            if res["status"] != "PASS": gate_reasons.append(res["reason"])
             def visit_recover():
                 if focus is None: return False
                 back = focus.wait(check=check, limit_s=FOCUS_RETURN_S, stamp=since, phase="visits")
                 return back.get("back") is True and not back.get("failure")
             if run_visits_stage(res, evidence, since_launch=since, recover_focus=visit_recover, visit_fits=None if budget is None else (lambda _spec: budget.fits("visit")), **stage_common()):
                 if budget is not None and budget.skipped: evidence["native_session_budget"] = list(budget.skipped)
-                visits_failed = res.get("reason") != NATIVE_SESSION_BUDGET
+                visits_failed = NATIVE_SESSION_BUDGET not in (res.get("reason"), *res.get("secondary_reasons", ()))
                 return
         settle_vision()
-        if visual_checks and res["status"] == "PASS" and (camera_warnings := modops_uiqa.camera_gate(res.get("camera_qa"))[1]):
+        camera_warnings = modops_uiqa.camera_gate(res.get("camera_qa"))[1] if visual_checks else []
+        if visual_checks and (not res.get("camera_qa") or any(_no_backend_verdict(v) for v in res["camera_qa"].values())): camera_warnings.insert(0, _unverified("VISION_BACKEND_UNAVAILABLE", group="camera_coverage"))
+        if camera_warnings:
             res["camera_warnings"] = camera_warnings
             print("[world] WARNING: report-only camera verdicts: " + ", ".join(f"{w['group']}={w['status']}" for w in camera_warnings))
         # Full native restore after the save-check and the MCM pages (T22).

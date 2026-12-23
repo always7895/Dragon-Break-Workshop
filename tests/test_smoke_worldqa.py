@@ -1419,7 +1419,7 @@ class LaneT2LiveQaContractsSmoke(unittest.TestCase):
  def test_vision_budget_downscaling_perf_order_and_killmove(self):
   import inspect, modops_combat_qa as cqa, modops_models as models, modops_uiqa as uiqa, modops_vision as vision
   self.assertEqual((35.0, 50.0, 3.0, 10.0, 960, 450_000), (vision.MODEL_TIMEOUT, vision.VERDICT_BUDGET, vision.MIN_ATTEMPT_S, vision.LATER_RESERVE_S, vision.CAPTURE_MAX_W, vision.CAPTURE_MAX_B))
-  self.assertEqual((4, 8.0, 45, 35.0, 12.0, 2.0, 9.0, 960, 450_000, 0.8, 8.0), (wq.WORLD_SETTLE, wq.SAVE_CHECK_POST_SECONDS, cqa.PERF_SECONDS_TARGET, cqa.PERF_MIN_SECONDS, cqa.PERF_VISTA_SECONDS, cqa.PERF_VISTA_SETTLE_S, cqa.PERF_VISTA_MIN_SECONDS, wq.VISION_MAX_W, wq.VISION_MAX_B, uiqa.MCM_PAGE_FIRST_SETTLE_S, uiqa.HUD_QUIET_MAX_S))
+  self.assertEqual((4, 8.0, 45, 35.0, 12.0, 2.0, 9.0, 960, 450_000, 0.8, 4.0), (wq.WORLD_SETTLE, wq.SAVE_CHECK_POST_SECONDS, cqa.PERF_SECONDS_TARGET, cqa.PERF_MIN_SECONDS, cqa.PERF_VISTA_SECONDS, cqa.PERF_VISTA_SETTLE_S, cqa.PERF_VISTA_MIN_SECONDS, wq.VISION_MAX_W, wq.VISION_MAX_B, uiqa.MCM_PAGE_FIRST_SETTLE_S, uiqa.HUD_QUIET_MAX_S))
   self.assertGreaterEqual(min(vision.MODEL_TIMEOUT, vision.VERDICT_BUDGET - vision.LATER_RESERVE_S), 35.0)
   vision.reset_tripped_backends()
   self.addCleanup(vision.reset_tripped_backends)

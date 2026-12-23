@@ -79,7 +79,8 @@ class Breaker:
         elif status == 429 or low:
             future = [t for p in low if (t := self.limits.get(f"{p}-reset")) and t > now]
             ra = _retry_after(h.get("retry-after"), now)
-            until = float("inf") if (low and len(future) < len(low)) else max(future) if future else (ra if ra and ra > now else float("inf"))
+            waits = future + [ra] if ra and ra > now else future  # the longest wait wins; an unknown reset stays open
+            until = float("inf") if len(future) < len(low) else max(waits, default=float("inf"))
             self.state, self.until = "OPEN_QUOTA", until
         elif status == 0 or status >= 500:
             self.faults += 1
@@ -122,7 +123,7 @@ class MetaCache:
                 self.rows = {k: v for k, v in raw.items() if isinstance(v, list) and len(v) == 3 and all(isinstance(v[i], (int, float)) and not isinstance(v[i], bool) for i in (0, 1))}
     def save(self):
         with contextlib.suppress(OSError): self.path and _write_json(self.path, {"schema": "dragonbreak.nexus-meta.v1", "rows": self.rows})
-    def get(self, key): return row[2] if (row := self.rows.get(key)) and self.clock() - row[0] < row[1] else None
+    def get(self, key): return row[2] if (row := self.rows.get(key)) and 0 <= self.clock() - row[0] < row[1] else None
     def put(self, key, ttl, value):
         self.rows[key] = [self.clock(), ttl, value]
         for k in sorted(self.rows, key=lambda k: self.rows[k][0])[: len(self.rows) - self.cap] if len(self.rows) > self.cap else (): del self.rows[k]

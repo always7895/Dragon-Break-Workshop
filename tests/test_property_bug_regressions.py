@@ -1769,5 +1769,163 @@ class V141Audit3PairedProofs(FakeMO2, unittest.TestCase):
                     mock.patch.object(modops, "_wait_mo2_teardown", side_effect=blockers) as wait, mock.patch.object(st, "stop_owned_skyrim") as stop, contextlib.redirect_stdout(io.StringIO()):
                 modops.go_ap_cycle(self.ctx, cycle=lambda _s, *, close, **_k: close(5) or {"status": "PASS"}, spec={"enabled": True})
                 self.assertEqual((tries, tries), (stop.call_count, wait.call_count))
+def pin_shape_ok(pins):  # config lint: the installer itself never checks shapes; a bare string pin would match letter by letter
+    return isinstance(pins, dict) and all(isinstance(k, str) and re.fullmatch(r"[1-9]\d*:[1-9]\d*", k) and isinstance(v, list) and v
+                                          and all(isinstance(p, str) and p.strip() and all(s.strip() for s in p.split(" / ")) for p in v) for k, v in pins.items())
+def pinned_install(steps, pins):  # steps: [(step, group, options)]; -> (answers or the exception name, installed files)
+    with tempfile.TemporaryDirectory() as d:
+        (tgt := Path(d) / "out").mkdir()
+        q, body = lambda s: html.escape(s, quote=True), ""
+        for i, (step, grp, opts) in enumerate(steps):
+            for j, _ in enumerate(opts): put(Path(d) / f"x/s{i}o{j}/{i}-{j}.txt")
+            plugs = "".join(f'<plugin name="{q(o)}"><files><folder source="s{i}o{j}"/></files><typeDescriptor><type name="Optional"/></typeDescriptor></plugin>' for j, o in enumerate(opts))
+            body += f'<installStep name="{q(step)}"><optionalFileGroups><group name="{q(grp)}" type="SelectExactlyOne"><plugins>{plugs}</plugins></group></optionalFileGroups></installStep>'
+        put(Path(d) / "x/fomod/ModuleConfig.xml", f'<config><installSteps order="Explicit">{body}</installSteps></config>')
+        try: got = modops.assemble_fomod(Path(d) / "x", tgt, {"fomod_choices": pins}, {"name": "Pinned", "modid": 1, "fileid": 2})
+        except modops.FomodEscalation as exc: got = type(exc).__name__
+        return got, sorted(p.name for p in tgt.rglob("*") if p.is_file())
+class W18HistoricalBugProperties(FakeMO2, unittest.TestCase):
+    def test_prop_204a020e_skse_loader_box_names_every_rejected_dll(self):
+        r = rng("204a020e")
+        put(log := self.ini / "SKSE/skse64.log")
+        for i in range(80):
+            rows = [(f"{word(r)}{r.choice(('', ' ', '_'))}{n}.{r.choice(('dll', 'DLL'))}", r.choice(("must be recompiled", "reported as incompatible", "disabled", None))) for n in range(r.randint(0, 6))]
+            put(log, r.choice(("\n", "\r\n")).join(["SKSE64 runtime", *(f"plugin {n} (00000001 {word(r)} 00000001) {why + ' during load' if why else 'loaded correctly (handle 1)'}" for n, why in rows), ""]))
+            with self.subTest(seed=SEED, i=i, rows=rows):
+                self.assertEqual(sorted(n for n, why in rows if why), st._dialog_dlls(self.ctx, r.choice(("SKSE Plugin Loader (2.3.1)", "skse plugin loader"))))
+                self.assertEqual(["Other.dll"], st._dialog_dlls(self.ctx, "Other.dll"))  # a box titled after its DLL never reads the log
+    def test_prop_799d155e_curation_looks_past_a_full_esp_overflow(self):
+        r = rng("799d155e")
+        self.catalog([self.entry("Base", modid=10, fileid=100)])
+        put(slots := self.base / "slots.json", json.dumps({"schema": "modops.renewal-slots.v1", "slots": [], "exclude_patterns": [], "tier_expansion_categories": []}))
+        for i in range(8):
+            target, ready, esps, asked = r.randint(1, 4), r.randint(0, 6), r.randint(125, 170), []  # the old cut kept only the first target + 120 rows
+            row = lambda mid, ext, seen, rank: {"name": f"Nx {mid}", "summary": "SE", "version": "1", "category": "Core", "nexus_category": "Alpha", "rank": rank,
+                                                **({"fileid": mid * 10, "file_name": f"f{mid}.7z", "has_contents": True, "plugins": [f"P{mid}.{ext}"], "dlls": False} if seen else {})}
+            mods = {str(m): row(m, "esp", True, m) for m in range(5000, 5000 + esps)} | {str(m): row(m, "esl", m < 7000 + ready, m) for m in range(7000, 7008)}
+            put(cache := self.base / f"cache{i}.json", json.dumps({"schema": src.CURATE_CACHE, "texture_tier": "4K", "mods": mods, "offsets": {}, "exhausted": []}))
+            rep = src.curate_tier_batch(self.ctx, 2000, target_count=target, max_calls=40, global_first=False, slots_path=slots, cache_path=cache, texture_tier="4K", query_fn=lambda *_a, **_k: {},
+                                        files_fn=lambda mid, **_k: asked.append(mid) or [{"fileId": mid * 10, "name": f"f{mid}.7z", "category": "MAIN", "version": "1", "date": 1700000000}], contents_fn=lambda mid, _f, **_k: [f"P{mid}.esl"])
+            with self.subTest(seed=SEED, i=i, target=target, ready=ready, esps=esps):  # a full cache costs no call
+                self.assertEqual(([7000 + n for n in range(target)], ready >= target, ready >= target), ([e["modid"] for e in rep["entries"]], not asked, rep["api_calls"] == 0))
+    def test_prop_fbac9a7a_capacity_scans_records_of_flag_candidates_only(self):
+        r, real = rng("fbac9a7a"), st.scan_formids
+        for i in range(25):
+            names, want, issues, odd = [], set(), set(), set()
+            for p in [*(self.mo2 / "mods").rglob("*.es?"), *(self.game / "Data").glob("*.es?")]: p.unlink()
+            for n in range(r.randint(1, 6)):
+                name, mod, kind = f"P{n}{r.choice(('.esp', '.esm', '.esl'))}", r.random() < 0.6, r.choice(("ok", "odd", "bad"))
+                data = b"JUNK" * 9 if kind == "bad" else plugin_bytes([record("NPC_", 0x05000800 if kind == "odd" else 0x800, [])])  # odd: no master 5, as a full scan of Skyrim.esm met
+                put((self.mo2 / "mods/M" if mod else self.game / "Data") / name, data), names.append(name)
+                if (cand := mod and name.endswith(".esp")): want.add(name)
+                if kind == "bad": issues.add(name)
+                elif kind == "odd" and cand: odd.add(name)
+            self.profile_files(modlist="+M\n", plugins="".join(f"*{n}\n" for n in names))
+            with self.subTest(seed=SEED, i=i, names=names), mock.patch.object(st, "scan_formids", side_effect=real) as scan:
+                res = st.capacity(self.ctx)
+                self.assertEqual((want, issues, len(names) - len(issues)), ({c.args[0].name for c in scan.call_args_list}, {x["plugin"] for x in res["issues"]}, sum(res["counts"].values())))
+                self.assertEqual((odd, set()), ({c["plugin"] for c in res["candidates"] if c["reason"] == "FORMID_SCAN_FAILED"}, odd & set(res["merge_candidates"])))
+    @unittest.skipUnless(Path(r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe").is_file(), "Framework64 C# 5 compiler unavailable")
+    def test_prop_b8c68350_launcher_preview_is_never_clamped_to_the_desktop(self):
+        r, app, png, log = rng("b8c68350"), self.base / "DragonBreak.exe", self.base / "p.png", self.base / "p.log"
+        call = lambda *a: subprocess.run([str(x) for x in a], cwd=ROOT, capture_output=True, text=True, errors="replace", timeout=120)
+        built = call("powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ROOT / "tools/launcher/build.ps1", "-OutputFile", app, "-NoManifest")
+        self.assertEqual(0, built.returncode, built.stdout + built.stderr)
+        for i, dpi in enumerate((96, 144, r.choice((0, 95, 120, 192)))):
+            put(log, "".join(f"[{r.choice(('plan', 'install', 'soak'))}] {word(r, 200)}\n" for _ in range(r.randint(0, 60)))), png.unlink(missing_ok=True)
+            res = call(app, "--render", png, "--render-dpi", dpi, "--render-log", log)
+            with self.subTest(seed=SEED, i=i, dpi=dpi):
+                if dpi in (96, 144): self.assertEqual((0, (1100 * dpi // 96, 710 * dpi // 96)), (res.returncode, struct.unpack(">II", png.read_bytes()[16:24])), res.stderr)
+                else: self.assertEqual((2, False), (res.returncode, png.exists()))
+        code = re.search(r"class PreviewCapture.*", (ROOT / "tools/launcher/Runtime.cs").read_text(encoding="utf-8"), re.S)[0]  # a large desktop hides the clamp, so pin its cause too
+        self.assertTrue(0 < code.find("form.TopLevel = false") < code.find("SetWindowPos(form.Handle"))
+    def test_prop_a857a1c4_flames_cast_waits_for_a_late_sheathe(self):
+        import test_action_qa as _aq
+        r = rng("a857a1c4")
+        for i in range(12):
+            delay = r.uniform(0.02, 0.39)
+            class LateSheathe(_aq.PollingBridge):
+                at, dropped = None, False
+                def request(self, command, **kw):
+                    if command == "flames": self.at = self.clock.monotonic()
+                    elif not self.dropped and self.at is not None and self.clock.monotonic() - self.at >= delay: self.dropped, self.state["weapon_drawn"] = True, False
+                    return super().request(command, **kw)
+            res, _, bridge = _aq.ActionQAOffline("run_actions").run_actions(bridge_factory=LateSheathe)
+            with self.subTest(seed=SEED, i=i, delay=delay): self.assertEqual(("PASS", True, True), (res["status"], bridge.dropped, next(g for g in res["groups"] if g["name"] == "flames")["during"]["weapon_drawn"]))
+    def test_prop_098a2876_tool_exit_needs_two_empty_polls_in_a_row(self):
+        r = rng("098a2876")
+        for i in range(200):
+            seq = [x for _ in range(r.randint(0, 5)) for x in ([[]] * r.randint(0, 1) + [r.choice(([7], [7, 8], ValueError("unreadable"), subprocess.TimeoutExpired("tasklist", 1)))] * r.randint(1, 3))]
+            clock, timeout, probe = [0.0], r.randint(0, 20), mock.Mock(side_effect=itertools.chain(seq, itertools.repeat([])))
+            got = modops._wait_tool_exit("Pandora.exe", timeout=timeout, pids_fn=probe, sleep=lambda s: clock.__setitem__(0, clock[0] + s), monotonic=lambda: clock[0])
+            with self.subTest(seed=SEED, i=i, seq=seq, timeout=timeout): self.assertEqual((timeout > len(seq), min(len(seq) + 1, timeout)), (got, clock[0]))
+    def test_prop_4dd7cda7_mcm_splash_yields_to_the_next_page_only_on_screen_doubt(self):
+        import test_t20_qa as _t20
+        ui, r = _t20.ui, rng("4dd7cda7")
+        for i in range(60):
+            status, reason = r.choice((("UNVERIFIED", "VISION_LOW_CONFIDENCE"), ("UNVERIFIED", "VISION_NO_VERIFIED_BACKEND"), ("FAIL", "VISION_WRONG_CHOICE")))
+            choice, lang, pane, deferred = r.choice(("other", "loading", "error")), r.random() < 0.7, r.choice(("blank", "list", "option", "still")), r.choice((None, []))
+            page = [0.5 if pane == "blank" else 40.0] * 144
+            (probe := list(page))[r.randint(1, 6) * 16 + (r.choice((2, 3)) if pane == "list" else r.randint(5, 12))] += 0 if pane == "still" else r.uniform(2, 50)
+            (sender := _t20.FakeSender()).native = native = _t20.FakeNative()
+            def judge(path, _prompt, _choices, want, **_k):
+                if want == "mcm_selected": native.mcm_mode = True
+                if "mcm_page" in path and "retry" not in path:
+                    if want == "screen_ok": return {"status": status, "reason": reason, "backend": "fake", "answer": {"choice": choice, "confidence": .7}}
+                    if want == "all_zh" and not lang: return {"status": "FAIL", "reason": "VISION_WRONG_CHOICE", "backend": "fake", "answer": {"choice": "some_english", "confidence": .9}}
+                return {"status": "PASS", "backend": "fake", "answer": {"choice": want, "confidence": .97}}
+            res = ui.run_ui_checks(sender, native, lambda l: {"path": f"fake/{l}.png", "image": {"grid": probe if l == "ui-mcm-page-probe" else page}}, judge=judge, health_check=lambda: False, sleep=lambda _s: None, phase="mcm", deferred_checks=deferred)
+            for row, frame, extra, name, ro in deferred or (): ui.apply_ui_verdict(row, ui._recheck_verdict(frame, extra, lambda f: ui.ui_verdict(f, name, judge=judge), distinct_extra=True, next_page=row.get("next_page_screenshot"), report_only=ro))
+            row, opened = next(c for c in res["checks"] if c["name"] == "mcm_page"), pane in ("blank", "list")
+            doubt = reason == "VISION_LOW_CONFIDENCE" and choice != "error" or status == "FAIL" and choice != "error"
+            with self.subTest(seed=SEED, i=i, reason=reason, choice=choice, lang=lang, pane=pane, deferred=deferred is not None):
+                self.assertEqual(("PASS" if opened and doubt and lang else status if lang else "FAIL", opened, 2 + opened), (row["status"], "next_page_screenshot" in row, sender.keys.count("Enter")))
+    def test_prop_e170ae02_dodge_retries_twice_and_rhaegal_pin_installs(self):
+        import test_t8a_combat_qa as _t8
+        r = rng("e170ae02")
+        for i, refusals in enumerate([0, 1, 2, 3, *(r.randint(0, 6) for _ in range(6))]):
+            class Refusing(_t8.World):
+                left = refusals
+                def request(self, command, **kw):
+                    if command == "combat_dodge" and self.left: self.left, _ = self.left - 1, self.fail.add("dodge_refused_once")
+                    return super().request(command, **kw)
+            with mock.patch.object(_t8, "World", Refusing): res, world, _ = _t8.run()
+            row = _t8.rows(res)["tk_dodge"]
+            with self.subTest(seed=SEED, i=i, refusals=refusals):
+                self.assertEqual((refusals < 3, refusals >= 3, min(refusals + 1, 3)), (row["status"] == "PASS", row["reason"] == "TK_DODGE_EVENT_REFUSED", world.calls.count("combat_dodge")))
+        pins = json.loads((ROOT / "config/modops-rules.json").read_text(encoding="utf-8"))["fomod_choices"]["80285:338780"]
+        steps = [("Choose Your Installation", "Install Base Textures?", opts := r.sample(["Yes", "No", "Later"], 3))]
+        self.assertEqual([(["Install Base Textures? / Yes"], [f"0-{opts.index('Yes')}.txt"]), ("FomodEscalation", [])], [pinned_install(steps, p) for p in ({"1:2": pins}, {})])  # unpinned, the install stops
+    def test_prop_inv46_a_kill_inside_archive_receipt_never_blocks_the_next_compact(self):
+        import test_smoke_compact as _sc
+        r, real = rng("inv46"), os.replace
+        for i, kill_at in enumerate([0, 1, 2, *(r.randint(0, 2) for _ in range(5))]):
+            t, moved = _sc.CompactSmoke("_run_one"), []
+            t.setUp(), self.addCleanup(t.doCleanups)
+            t.path.write_bytes(original := _sc.fixture(compressed=r.random() < 0.5))
+            def killed(a, b):
+                if Path(b).parent.name.startswith("restored-"):
+                    if len(moved) == kill_at: raise KeyboardInterrupt
+                    moved.append(Path(b).suffix)
+                return real(a, b)
+            self.assertEqual("COMPACTED", t._run_one()["status"])
+            with mock.patch.object(vfs.os, "replace", killed), contextlib.suppress(KeyboardInterrupt): _sc.compact.restore_compacted(t.path)
+            with self.subTest(seed=SEED, i=i, kill_at=kill_at):
+                self.assertEqual(([".json", ".orig"][:kill_at], original, "COMPACTED", "RESTORED", original), (moved, t.path.read_bytes(), t._run_one()["status"], _sc.compact.restore_compacted(t.path)["status"], t.path.read_bytes()))
+    def test_prop_fomod_pin_shapes_are_linted_and_only_real_pins_install(self):
+        r, shipped = rng("pins"), json.loads((ROOT / "config/modops-rules.json").read_text(encoding="utf-8"))["fomod_choices"]
+        self.assertTrue(pin_shape_ok(shipped))
+        for i in range(40):
+            key, good = r.choice(sorted(shipped)), r.choice(r.choice(list(shipped.values())))
+            bad = r.choice(({key: good}, {key: None}, {key: []}, {key: {good: 1}}, {key: [good, r.choice((None, 7, "", "  ", [good]))]}, {key: [f"A /  / {word(r)}"]}, {key.replace(":", r.choice(("", "-", "::"))): [good]}, {f"0{key}": [good]}))
+            steps = [(f"Step{n}", f"Group{n}", [f"{word(r)}-{n}{j}" for j in range(r.randint(2, 4))]) for n in range(r.randint(1, 3))]
+            picks, k = [r.randrange(len(o)) for _s, _g, o in steps], r.randrange(len(steps))
+            pins, want = [f"{s} / {g} / {o[p]}" for (s, g, o), p in zip(steps, picks)], [f"{g} / {o[p]}" for (_s, g, o), p in zip(steps, picks)]
+            with self.subTest(seed=SEED, i=i, bad=bad, pins=pins):
+                self.assertFalse(pin_shape_ok({**shipped, **bad}))
+                self.assertEqual((True, want, [f"{n}-{p}.txt" for n, p in enumerate(picks)]), (pin_shape_ok({"1:2": pins}), *pinned_install(steps, {"1:2": pins})))
+                self.assertTrue(all(audit._pin_matches(p, want) for p in pins))
+                pins[k] = r.choice((f"Step{k} /  / {steps[k][2][picks[k]]}", f"Step{k} / Group{k} / absent", ""))
+                self.assertEqual((False, ("FomodEscalation", [])), (audit._pin_matches(pins[k], want), pinned_install(steps, {"1:2": pins})))
 if __name__ == "__main__":
     unittest.main()

@@ -228,7 +228,9 @@ def _is_dyndolod_resources_entry(entry): return entry.get("modid") == DYNDOLOD_R
 def _version_key(version_str, name_str=""):
     text, name = str(version_str or "").strip(), str(name_str or "")
     if not text: text = m[1] if (m := re.search(r"(?i)((?:alpha|beta|rc|v)?\d+(?:[.\-_]\d+)*)$", name.strip())) else name
-    return tuple((1, int(s), "") if s.isdigit() else (0, 0, s.casefold()) for tok in re.split(r"[^A-Za-z0-9]+", text) if tok for s in re.findall(r"\d+|[A-Za-z]+", tok))
+    rank = lambda s: (1, int(s), "") if s.isdigit() else (-1 if s in ("alpha", "beta", "pre", "rc") else 0, 0, s)
+    key = tuple(map(rank, re.findall(r"[0-9]+|[a-z]+", text.casefold())))
+    return key and (*key, (0, -1, ""))  # the end marker ranks 3.0-alpha < 3.0 < 3.0a
 def _match_mod_folders(mods_dir: Path, entries, *, modid=None, name_pred=None):
     versions = {_entry_name(e): _entry_version(e) for e in entries if e.get("name") and ((modid is not None and e.get("modid") == modid) or (name_pred and name_pred(e)))}
     cands = []

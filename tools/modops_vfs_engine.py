@@ -71,8 +71,8 @@ def _lz4_decode(data, expected):
     if len(out) != expected: raise ValueError("BSA expanded size mismatch")
     return bytes(out)
 def _inflate(data, limit):  # None: cut short, longer than limit, or followed by other bytes
-    out = (z := zlib.decompressobj()).decompress(data, limit + 1) + z.flush()
-    return out if z.eof and not z.unused_data and not z.unconsumed_tail else None
+    out = (z := zlib.decompressobj()).decompress(data, limit + 1)  # no flush(): it ignores the limit
+    return out if z.eof and len(out) <= limit and not z.unused_data and not z.unconsumed_tail else None
 MAX_MEMBER, MAX_INDEX = 128 << 20, 1_000_000  # SSE v105 / Oldrim v104 BSA and BA2 readers (offset + packed size bounded by the archive stat size).
 class ArchiveUnverified(ValueError): pass
 class BSAInventory(list):
@@ -326,7 +326,7 @@ def resolve_formid(form_id, masters, own):
 def decompress_record(body, max_size=128 << 20):
     if len(body) < 4: raise PluginError("compressed record lacks declared unpacked size")
     if (declared := _u32(body)) > max_size: raise PluginError(f"unreasonable decompressed record size {declared}")
-    inflated = (z := zlib.decompressobj()).decompress(body[4:], declared + 1) + z.flush()
+    inflated = (z := zlib.decompressobj()).decompress(body[4:], declared + 1)
     if not z.eof or z.unused_data or len(inflated) != declared: raise PluginError(f"compressed record length mismatch declared={declared} actual={len(inflated)}")
     return inflated
 def _record_body(f, pos, end, flags):
@@ -2037,7 +2037,7 @@ def all_dependents(ctx, entries=()):
 def archive_receipt(directory, name):
     (dest := directory / f"restored-{dt.datetime.now(dt.timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')}-{os.urandom(3).hex()}").mkdir(parents=True, exist_ok=False)
     moved = []
-    for sfx in (".orig", ".json"):
+    for sfx in (".json", ".orig"):
         if (src := directory / (name + sfx)).exists():
             os.replace(src, dst := dest / src.name)
             moved.append(str(dst))

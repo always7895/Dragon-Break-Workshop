@@ -77,7 +77,12 @@ def held(purpose: str, timeout: float = 600, poll: float = 2.0):
         time.sleep(poll)
     try: yield token
     finally:
-        if (read_json_or(path) or {}).get("token") == token: path.unlink(missing_ok=True)
+        if (read_json_or(path) or {}).get("token") == token:
+            for _ in range(10):
+                try:
+                    path.unlink(missing_ok=True)
+                    break
+                except PermissionError: time.sleep(0.05)
         if "unittest" not in sys.modules and basalt_resume_path().is_file():
             try: result = resume_llm_servers(timeout=45)
             except Exception as exc: result = {"ok": False, "reason": f"{type(exc).__name__}: {exc}"}

@@ -319,15 +319,16 @@ def baseline_status(ctx, entries):
     rows, installed, selected, results = read_json(ctx.catalogue).get("stability_baseline", []), {n.casefold() for n in ordered_mods(ctx.profile_dir)}, {e["name"].casefold(): e for e in entries}, []
     for item in rows:
         name, status, problem = item["name"], "READY", ""
+        expected = str((selected.get(name.casefold()) or {}).get("version") or item["version"])  # the selected row is what gets installed
         if item["install_kind"] == "root":
             if (missing := [f for f in item.get("root_files", []) if not ctx.game or not (ctx.game / f).is_file()]): status, problem = "MISSING", "game-root files: " + ", ".join(missing)
         elif selected.get(name.casefold()) is None: status, problem = "MISSING", "not an enabled catalogue entry"
         elif not (ctx.mo2 / "mods" / name).is_dir() or name.casefold() not in installed: status, problem = "MISSING", "not an installed/enabled MO2 mod"
         else:
-            seen, expected = _installed_version(ctx.mo2 / "mods" / name), str(item["version"])
+            seen = _installed_version(ctx.mo2 / "mods" / name)
             if seen and seen != expected: status, problem = "VERSION_MISMATCH", f"installed {seen}, required {expected}"
             elif not seen: status, problem = "UNVERIFIED_INSTALLED_VERSION", "no install receipt/meta.ini version"
-        results.append({"name": name, "version": item["version"], "source_page": item["source_page"], "verification": item.get("verification", "UNVERIFIED"), "status": status, "detail": problem})
+        results.append({"name": name, "version": expected, "source_page": item["source_page"], "verification": item.get("verification", "UNVERIFIED"), "status": status, "detail": problem})
     return {"schema": "modops.stability-baseline.v1", "items": results, "ready": not (blockers := [r for r in results if r["status"] == "MISSING"]), "blockers": blockers, "unverified": [r["name"] for r in results if r["verification"] in ("UNVERIFIED", "EXPERIMENTAL") or r["status"] in ("UNVERIFIED_INSTALLED_VERSION", "VERSION_MISMATCH")]}
 _INI_KV_RE = re.compile(r"^([ \t]*)([^=;#\[\s][^=;#\[]*?)([ \t]*=[ \t]*)(.*?)(\r?\n)?$")
 def _section_values(text, settings):
@@ -542,8 +543,10 @@ def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=N
     if trp and refresh: fg = fg_ok
     notes = (["Community Shaders SettingsUser.json not found; upscaling and frame generation skipped"] if not cs else ["Community Shaders Upscaling settings missing or empty; skipped"] if (upscale is None if cs_v2 else not upscale) else []) + (["display refresh unknown; frame limit and Community Shaders upscaling skipped"] if not refresh else ["frame generation disabled below 200 Hz"] if 120 <= refresh < 200 else [])
     if preset.get("fallback"): notes.append("hardware report missing or unusable; medium preset, frame generation off")
-    if refresh and fps is not None and int(fps) > refresh: notes.append(f"requested {fps} fps is above the {refresh} Hz display; capped at {refresh}")
-    frame_limit = None if not refresh else min(int(fps), refresh) if fps is not None else vrr_frame_cap(refresh, fg) if vrr_value is True else refresh // 2 if fg else refresh
+    frame_limit = None if not refresh else vrr_frame_cap(refresh, fg) if vrr_value is True else refresh // 2 if fg else refresh
+    if refresh and fps is not None:
+        frame_limit = min(int(fps), frame_limit if fg else refresh)
+        if int(fps) > frame_limit: notes.append(f"requested {fps} fps is above the {refresh} Hz display{' with frame generation' if fg else ''}; capped at {frame_limit}")
     render = {("Main", "LogLevel"): "message", **_kv("Render", Fullscreen="false", Borderless="true", BorderlessUpscale="false", EnableVSync="true", VSyncPresentInterval="1", EnableTearing="false", SwapEffect="flip_discard", SwapBufferCount="3", MaxFrameLatency="1", FramerateLimitMode="0", UIFramerateLimitMain="60", LoadingScreenFramerateLimit="60"), **{("Render", k): "120" for k in ("UIFramerateLimit", "UIFramerateLimitMap", "UIFramerateLimitInventory")}, **_kv("HAVOK", Enabled="true", DynamicMaxTimeScaling="true", MinimumFramerate="40", PhysicsDamagePatch="true", PerformanceMode="false")}
     if frame_limit: render[("Render", "FramerateLimit")] = str(frame_limit)
     if refresh: render[("Render", "MaximumRefreshRate")] = render[("HAVOK", "MaximumFramerate")] = str(refresh)
@@ -1707,7 +1710,7 @@ def _dialog_dlls(ctx, title):
     if not title.lower().startswith("skse plugin loader"): return [title]
     log = Path(ctx.ini) / "SKSE" / "skse64.log"
     text = log.read_text(encoding="utf-8", errors="replace") if log.is_file() else ""
-    return sorted(set(re.findall(r"(?m)^plugin (\S+\.dll) \(.*\) (?:must be recompiled|reported as incompatible|disabled)", text)))
+    return sorted(set(re.findall(r"(?m)^plugin (.+?\.(?i:dll)) \(.*\) (?:must be recompiled|reported as incompatible|disabled)", text)))
 MENU_TIMEOUT, STALL_PROBE_AT, STALL_SECOND_PROBE_AFTER, START_COMMAND, MENU_SETTLE = 900, 300, 45, None, 3
 def _process_cpu_seconds(pid):
     if os.name != "nt": return None
@@ -1986,9 +1989,9 @@ def _write_minidump(ctx, pid, *, expected_start=None, authorize=None):
         finally: close_h(handle)
     except (DesktopLeaseError, SkyrimOwnershipError): raise
     except Exception as exc: return {"error": f"minidump failed: {exc}"}
-def _thread_dump_files(ctx):
+def _thread_dump_files(ctx, pattern="threaddump-*.log"):
     roots = ([Path(os.environ["MODOPS_CRASH_DIR"])] if os.environ.get("MODOPS_CRASH_DIR") else []) + [Path(ctx.ini) / "SKSE", Path(ctx.mo2) / "overwrite" / "SKSE"]
-    return {p for root in roots if root.is_dir() for p in root.glob("threaddump-*.log") if p.is_file()}
+    return {p for root in roots if root.is_dir() for p in root.glob(pattern) if p.is_file()}
 def _recent_skse_logs(skse_dir, since):
     recent = []
     try:
@@ -2045,7 +2048,8 @@ def _stall_evidence(ctx, since, *, owned=None):
     else: errors.append("no Skyrim PID available for dump capture")
     log = skse_dir / "skse64.log"
     tail = _try(lambda: log.read_text(encoding="utf-8", errors="replace").splitlines()[-4:] if log.stat().st_mtime >= since else [], [], OSError)
-    return {"cpu_seconds_in_10s": cpu, "thread_dump_sent": sent, "thread_dumps": [dump] if dump else [], "thread_dump_error": "; ".join(errors) or None, "minidump": minidump, "skse_tail": tail, "recent_logs": _recent_skse_logs(skse_dir, since)}
+    freezes = _try(lambda: sorted(str(p) for p in _thread_dump_files(ctx, "freezedump-*.log") if p.stat().st_mtime >= since), [], OSError)
+    return {"cpu_seconds_in_10s": cpu, "thread_dump_sent": sent, "thread_dumps": [dump] if dump else [], "freeze_dumps": freezes, "thread_dump_error": "; ".join(errors) or None, "minidump": minidump, "skse_tail": tail, "recent_logs": _recent_skse_logs(skse_dir, since)}
 _SKSE_RESET = ("init complete", "hooked dinput", "Reading translations from ")  # top-level SKSE64 hooks, outside Dispatch_Message
 _SKSE_M, _SKSE_S = re.compile(r"dispatch message \((-?\d+)\)"), re.compile(r"sending message type (-?\d+) to plugin (\d+)")
 def _dispatch8(text):  # (closed, last kDataLoaded handle): SKSE64 stack automaton, factored slots

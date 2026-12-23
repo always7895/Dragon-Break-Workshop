@@ -118,14 +118,8 @@ class UiBudgetAndMenuCloseTests(unittest.TestCase):
 
     def test_navigation_judges_and_rechecks_are_bounded(self):
         res, sender, native, reached, took = self.run_blocked("menus", "skills-nav")
-        step = next(n for n in res["navigation"] if n.get("step") == "skills")
-        self.assertTrue(reached.is_set() and took < 8 and res["status"] == "UNVERIFIED" and not native.blocked and "Enter" not in sender.keys
-                        and (step["verdict"]["reason"], step["choice"]) == ("JUDGE_UI_BUDGET_EXCEEDED", None))
-        s_cut, n_cut = fixture()
-        r_cut = uiqa.run_ui_checks(s_cut, n_cut, capture_stub, health_check=lambda: False, sleep=lambda _: None, phase="menus", deadline_s=1000.0,
-                                   judge=lambda p, q, c, e, **k: {"status": "UNVERIFIED", "reason": "JUDGE_UI_BUDGET_EXCEEDED", "backend": None, "model": None} if "skills-nav" in p else passing(e))
-        st_cut = next(n for n in r_cut["navigation"] if n.get("step") == "skills")
-        self.assertTrue(not st_cut["enter_sent"] and "Enter" not in s_cut.keys and "UI_TIME_BUDGET" in r_cut["reason"] and not n_cut.blocked)
+        tween = next(c for c in res["checks"] if c["name"] == "tween")
+        self.assertTrue(reached.is_set() and took < 8 and res["status"] == "UNVERIFIED" and not native.blocked and tween["verdict"]["reason"] == "JUDGE_UI_BUDGET_EXCEEDED")
         rm, sm, nm, r_m, t_m = self.run_blocked("mcm", "mcm-nav-0")
         self.assertTrue(r_m.is_set() and t_m < 8 and rm["status"] == "UNVERIFIED" and not nm.blocked and "CLOSE_UNVERIFIED" not in rm["reason"])
         self.assertEqual(("JUDGE_UI_BUDGET_EXCEEDED", ["Escape", "Down", "Down", "Down", "Down", "Down", "Escape"], {"MCM_NAVIGATION_UNVERIFIED"}),

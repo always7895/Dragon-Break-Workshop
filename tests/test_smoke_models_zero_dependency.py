@@ -85,7 +85,7 @@ class ZeroDependencyBase(unittest.TestCase):
         self.settings = self.root / "settings.json"
         self.settings.write_text('{"models":{}}', encoding="utf-8")
         ports = closed_ports(6)
-        for p in (mock.patch.dict(os.environ, {"PATH": str(self.bin), "LOCALAPPDATA": str(self.root / "Local"), "OPENAI_API_KEY": "sk-zero-dependency-secret"}), mock.patch.object(models, "LOCAL_OPENAI_PORTS", ((ports[0], "a"), (ports[1], "b"), (ports[2], "c"))), mock.patch.object(models, "SYSTEMONE_URL", f"http://127.0.0.1:{ports[3]}"), mock.patch.object(models, "NEMOTRON_DECISION_URL", f"http://127.0.0.1:{ports[4]}"), mock.patch.object(models, "PICCOLO_VL_URL", f"http://127.0.0.1:{ports[5]}"), mock.patch.object(models, "LOCAL_SETTINGS", self.settings)):
+        for p in (mock.patch.dict(os.environ, {"PATH": str(self.bin), "LOCALAPPDATA": str(self.root / "Local"), "OPENAI_API_KEY": "sk-zero-dependency-secret"}), mock.patch.object(models, "EXTRA_LOCAL_PORTS", ()), mock.patch.object(models, "LOCAL_OPENAI_PORTS", ((ports[0], "a"), (ports[1], "b"), (ports[2], "c"))), mock.patch.object(models, "SYSTEMONE_URL", f"http://127.0.0.1:{ports[3]}"), mock.patch.object(models, "NEMOTRON_DECISION_URL", f"http://127.0.0.1:{ports[4]}"), mock.patch.object(models, "PICCOLO_VL_URL", f"http://127.0.0.1:{ports[5]}"), mock.patch.object(models, "LOCAL_SETTINGS", self.settings)):
             p.start()
             self.addCleanup(p.stop)
         self.down_port = ports[3]

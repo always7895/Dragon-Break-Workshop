@@ -107,7 +107,7 @@ class VisionResilienceTests(unittest.TestCase):
         self.assertIsNone(wq.deterministic_vision_fallback(res, bare, smoke=True))
         src = Path(wq.__file__).read_text(encoding="utf-8")
         self.assertIn('deterministic_vision_fallback(res, getattr(judge_frame, "keywords", {}).get("listing"), smoke=smoke)', src)
-        self.assertLess(src.index('res["vision_mode"] = vision_mode'), src.index("if visits_due(visual_checks, smoke, screenshots, res[\"status\"]):"))
+        self.assertLess(src.index('res["vision_mode"] = vision_mode'), src.index("if visits_due(visual_checks, smoke, screenshots, gated):"))
 
 class McmAndPineCameraTests(unittest.TestCase):
     def test_mcm_low_confidence_navigation(self):

@@ -459,19 +459,28 @@ class SkillsSelection(unittest.TestCase):
     def test_selection_cases(self):
         out = self.run_ui("skills_selected")
         self.assertEqual(("PASS", 1), (out["status"], self.sender.keys.count("Enter")))
-        self.assertIn("ui-skills-nav.png", " ".join(str(r.get("screenshot")) for r in out.get("navigation", [])))
-        self.setUp(); out = self.run_ui("skills_other")
-        self.assertEqual(("UNVERIFIED", 0), (out["status"], self.sender.keys.count("Enter")))
-        self.assertIn("skills", out["missing"])
-        self.assertTrue(any(r["name"] == "skills" and r.get("reason") == "SKILLS_NAVIGATION_UNVERIFIED" for r in out["checks"]))
+        self.assertIn("ui-skills-nav.png", " ".join(str(r.get("screenshot")) for r in out["checks"] if r["name"] == "tween"))
+        self.setUp(); out = self.run_ui("skills_other")  # stats_menu_open decides, the model is never asked
+        self.assertEqual(("PASS", 1), (out["status"], self.sender.keys.count("Enter")))
+        self.setUp(); press, reply, wrong = self.sender.key, self.native.request, {"open": False, "n": 0}
+        def item_menu_first(name, hold_ms=80):
+            if name == "Enter" and not wrong["n"]:
+                wrong.update(open=True, n=1); self.native.tween_open = False; self.sender.keys.append(name); return
+            press(name, hold_ms)
+            if name == "Escape": wrong["open"] = False
+        self.sender.key = item_menu_first
+        self.native.request = lambda cmd, **kw: {**(r := reply(cmd, **kw)), **({"inventory_menu_open": True, "menu_blocked": True} if wrong["open"] and cmd == "state" else {})}
+        out = self.run_ui("skills_selected"); keys = self.sender.keys
+        self.assertEqual(("PASS", ["Enter", "Escape", "Tab", "Up", "Enter"]), (out["status"], keys[(at := keys.index("Enter")):at + 5]))
     def test_second_up_opens_stats_menu_without_enter(self):
         self.setUp(); orig = self.sender.key
         def up_opens(name, hold_ms=80):
+            if name == "Enter": return self.sender.keys.append(name)  # swallowed
             orig(name, hold_ms)
             if name == "Up" and self.sender.keys.count("Up") == 2: self.native.tween_open, self.native.stats_open = False, True
         self.sender.key = up_opens; out = self.run_ui("skills_other")
         skills = next(c for c in out["checks"] if c["name"] == "skills")
-        self.assertEqual(("PASS", 0, 2), (skills["status"], self.sender.keys.count("Enter"), self.sender.keys.count("Up")), skills)
+        self.assertEqual(("PASS", 1, 2), (skills["status"], self.sender.keys.count("Enter"), self.sender.keys.count("Up")), skills)
 class SkillsNativeProof(unittest.TestCase):
     def setUp(self):
         self.sender, self.native = FakeSender(), FakeNative(); self.sender.native = self.native
@@ -760,15 +769,27 @@ class McmPageSignal(unittest.TestCase):
         r1 = ui.run_ui_checks(s1, n1, lambda l: (shots.append(l), {"path": f"fake/{l}.png"})[1], judge=j1, health_check=lambda: False, sleep=lambda s: None)
         steps = [n for n in r1["navigation"] if n.get("step") == "mcm-page-settle"]
         self.assertTrue(len(steps) == 1 and steps[0]["native_signal"] and "ui-mcm_page" in shots)
-        s2, n2, seen = FakeSender(), FakeNative(), []; s2.native = n2
-        def j2(p, pr, ch, ex, **kw):
-            if ex == "mcm_selected": n2.mcm_mode = True
-            if ex == "screen_ok" and "mcm_page" in p:
-                seen.append(p)
-                if len(seen) == 1: return {"status": "FAIL", "answer": {"choice": "other", "confidence": .9}}
-            return {"status": "PASS", "backend": "fake", "answer": {"choice": ex, "confidence": .97}}
-        r2 = ui.run_ui_checks(s2, n2, lambda l: {"path": f"fake/{l}.png"}, judge=j2, health_check=lambda: False, sleep=lambda s: None)
-        self.assertTrue(["PASS"] == [c["status"] for c in r2["checks"] if c["name"] == "mcm_page"] and len(seen) == 2 and any(n.get("step") == "mcm-page-retry" for n in r2["navigation"]))
+        fail = lambda choice, **kw: {"status": "FAIL", "reason": "VISION_WRONG_CHOICE", "answer": {"choice": choice, "confidence": .9}, **kw}
+        low = lambda choice: fail(choice, status="UNVERIFIED", reason="VISION_LOW_CONFIDENCE")
+        page = [40.0] * 144; listed = list(page); listed[16 + 3] = 50.0; option = list(page); option[2 * 16 + 7] = 90.0
+        # (probe grid, screen of A, language of A) -> (status, was B opened); English, glyph or error text on A always wins over a passing B
+        for probe, screen, lang, want in ((listed, fail("other"), None, ("PASS", True)), (listed, fail("loading"), None, ("PASS", True)), (listed, low("other"), None, ("PASS", True)),
+                                          (listed, None, None, ("PASS", True)), (listed, fail("other"), fail("some_english"), ("FAIL", True)), (listed, low("other"), fail("missing"), ("FAIL", True)),
+                                          (listed, None, fail("error_notification"), ("FAIL", True)), (listed, low("other"), low("some_english"), ("UNVERIFIED", True)), (listed, fail("error"), None, ("FAIL", True)),
+                                          (option, fail("other"), None, ("FAIL", False)), (page, fail("other"), None, ("FAIL", False)), (None, fail("other"), None, ("FAIL", False))):
+            for deferred in (None, []):
+                s2, n2 = FakeSender(), FakeNative(); s2.native = n2
+                def j2(p, pr, ch, ex, **kw):
+                    if ex == "mcm_selected": n2.mcm_mode = True
+                    first = "mcm_page" in p and "retry" not in p
+                    return (screen if first and ex == "screen_ok" else lang if first and ex == "all_zh" else None) or {"status": "PASS", "backend": "fake", "answer": {"choice": ex, "confidence": .97}}
+                grid = lambda l: {"image": {"grid": g}} if (g := probe if l == "ui-mcm-page-probe" else page) else {}
+                r2 = ui.run_ui_checks(s2, n2, lambda l: {"path": f"fake/{l}.png", **grid(l)}, judge=j2, health_check=lambda: False, sleep=lambda s: None, phase="mcm", deferred_checks=deferred)
+                if deferred is not None:
+                    self.assertEqual(("DEFERRED", ["mcm_list", "mcm_page"]), (r2["status"], [d[3] for d in deferred]))
+                    for row, frame, extra, name, ro in deferred: ui.apply_ui_verdict(row, ui._recheck_verdict(frame, extra, lambda f: ui.ui_verdict(f, name, judge=j2), distinct_extra=True, next_page=row.get("next_page_screenshot"), report_only=ro))
+                row = next(c for c in r2["checks"] if c["name"] == "mcm_page")
+                self.assertEqual((*want, 2 + want[1]), (row["status"], "next_page_screenshot" in row, s2.keys.count("Enter")), row)
     def test_mcm_blank_right_panel_detection_and_subtab_advance(self):
         blank = [0.1] * 144; populated = list(blank)
         populated[3 * 16 + 7] = 48.5; self.assertTrue(ui._mcm_right_panel_blank({"image": {"grid": blank}}))
@@ -787,7 +808,7 @@ class McmPageSignal(unittest.TestCase):
             if ex == "screen_ok" and "mcm_page" in str(p): mcm_page_judged.append(p)
             return {"status": "PASS", "backend": "fake", "answer": {"choice": ex, "confidence": .97}}
         r3 = ui.run_ui_checks(s3, n3, cap, judge=j3, health_check=lambda: False, sleep=lambda _s: None, phase="mcm")
-        self.assertTrue(r3["status"] == "PASS" and len(mcm_page_judged) == 1 and any(n.get("step") == "mcm-page-subtab" for n in r3["navigation"]))
+        self.assertTrue(r3["status"] == "PASS" and set(mcm_page_judged) == {"fake/ui-mcm_page.png", "fake/ui-mcm_page_retry.png"} and next(n for n in r3["navigation"] if n.get("step") == "mcm-page-retry")["blank"])
 class Sender:
     def __init__(self, owner=False, permanent=False): self.n, self.owner, self.permanent, self._last_injected_tick = 0, owner, permanent, 123
     def guard(self):

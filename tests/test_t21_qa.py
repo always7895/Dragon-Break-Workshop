@@ -66,7 +66,7 @@ class SteeringAndFinalMenu(unittest.TestCase):
         self.assertEqual(("FAIL", "VISION_WRONG_CHOICE"), (fin["status"], fin["reason"]))
         src = Path(ui.__file__).read_text(encoding="utf-8")
         body = src[src.index("def run_ui_checks"):]
-        self.assertEqual((4, 4, 0), (len(re.findall(r"steering\(bounded_judge\(path,.*?(?:_CHOICES|rows),", body, re.S)), body.count("steering(bounded_judge("), body.count("steering(judge(")))
+        self.assertEqual((3, 3, 0), (len(re.findall(r"steering\(bounded_judge\(path,.*?(?:_CHOICES|rows),", body, re.S)), body.count("steering(bounded_judge("), body.count("steering(judge(")))
         self.assertTrue(all(f"steering({f}" not in src for f in ("ui_verdict", "camera_verdict", "world_closed_verdict")) and 'row["status"] = steering' not in body)
 TWEEN_SKILLS = '{\n\t"skseName":"StatsMenu",\n\t"menuName":"SKILLS",\n\t"icon":"skills",\n\t"priority":50,\n\t"category": "top"\n}'
 CATEGORIES = '{\r\n\t"top":"character",\r\n\t"left":"inventory",\r\n\t"right":"journal",\r\n\t"bottom":"world"\r\n}'
@@ -496,7 +496,7 @@ class MenuSplit(_t20_qa.UIFlowOffline):
         self.assertTrue(row.get("extra_screenshot"))
         self.assertTrue(any("recheck" in p for p in seen))
     def test_mcm_page_low_confidence_splash_steps_to_subpage(self):
-        for reason, want_retry, want_status in (("VISION_LOW_CONFIDENCE", True, "PASS"), ("VISION_NO_VERIFIED_BACKEND", False, "UNVERIFIED")):
+        for reason, want_status in (("VISION_LOW_CONFIDENCE", "PASS"), ("VISION_NO_VERIFIED_BACKEND", "UNVERIFIED")):
             seen = []
             def judge(path, prompt, choices, expected, **kw):
                 if expected == "screen_ok" and "mcm_page" in str(path):
@@ -504,8 +504,10 @@ class MenuSplit(_t20_qa.UIFlowOffline):
                     if "retry" not in str(path): return {"status": "UNVERIFIED", "reason": reason, "backend": "fake", "answer": {"choice": "other", "confidence": 0.7}}
                     return verdict(expected, expected, 0.95)
                 return self.judge(path, prompt, choices, expected)
+            grid = lambda lbl: [50.0 if lbl == "ui-mcm-page-probe" and i == 19 else 40.0 for i in range(144)]  # Down moved the page-list highlight
+            self.capture = lambda lbl: {"path": f"fake/{lbl}.png", "image": {"grid": grid(lbl)}}
             row = [c for c in self.run_case(judge=judge)["checks"] if c["name"] == "mcm_page"][-1]
-            self.assertEqual((want_retry, want_status), (any("retry" in p for p in seen), row["status"]), reason)
+            self.assertEqual((True, want_status), (any("retry" in p for p in seen), row["status"]), reason)
 def make_pex(strings):
     head = bytes((0xFA, 0x57, 0xC0, 0xDE, 3, 2, 0, 1)) + b"\0" * 8 + b"".join(struct.pack(">H", len(n)) + n for n in (b"x.psc", b"user", b"pc"))
     return head + struct.pack(">H", len(strings)) + b"".join(struct.pack(">H", len(s)) + s for s in strings) + b"TAILBYTES"
