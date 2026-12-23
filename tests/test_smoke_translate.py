@@ -876,6 +876,12 @@ class GapSmoke(_ProfileBase, unittest.TestCase):
         res, final = self._final_after_fill({"TestChest": "測試箱", "NPC": "人物", "DialogueHassan": "哈桑對話"}, ["Camel"], ["Camel.esp"])
         self.assertEqual({"測試箱", "人物"}, {tr.decode_text(t[5]) for f in res["files"] for t in tr.read_plugin_text(Path(f["path"]))["texts"]})
         self.assertEqual((0, True, []), (final["counts"]["english_left"], final["ok"], final["gate_problems"]))
+        loc = plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("FULL", U32(1))])), group("FURN", record("FURN", 0x801, [sub("FULL", U32(2))]))], localized=True)
+        self.mod("LocCamel", {"LocCamel.esp": loc, "Strings/LocCamel_english.STRINGS": strings_file([(1, "FXdustDropWEP"), (2, "WriteOnTable")])})
+        self.profile(["LocCamel"], ["LocCamel.esp"])
+        lscan = tr.scan_profile(self.ctx)
+        self.assertEqual([], [g for g in lscan.gaps if g["text"] in ("FXdustDropWEP", "WriteOnTable")])
+        self.assertEqual(0, fs.verify_final_winners(self.ctx, glyphs=None, scan=lscan)["counts"]["english_left"])
     def test_todo_and_cht_pipeline_flows(self):
         self.mod("A", {"A.esp": self.plugin(self.weap(0x800, FULL="Iron Sword"), self.weap(0x801, FULL="Repeated"), self.weap(0x802, FULL="Repeated"), self.weap(0x803, FULL="Poison"))})
         self.mod("B", {"B.esp": self.plugin(self.weap(0x900, FULL="Elsewhere"))})

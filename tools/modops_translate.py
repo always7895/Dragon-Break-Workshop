@@ -1261,7 +1261,7 @@ def scan_profile(ctx, extra=(), extra_resources=(), *, validated_targets=None, p
             if srel is not None: pair = validated_targets.get("localized_strings", {}).get((srel, val), pair)
             is_ja = (pname.casefold() in ja_plugins or str(origin).casefold() in ja_plugins) and not is_fill
             cls = scan_class(txt, pair, japanese_plugin=is_ja)
-            if cls == "ID" and sub == "FULL" and rtype in _CAMEL_NAME_RECORDS and _CAMEL_NAME.fullmatch(txt): cls = "EN"
+            if cls == "ID" and sub == "FULL" and not isinstance(val, int) and rtype in _CAMEL_NAME_RECORDS and _CAMEL_NAME.fullmatch(txt): cls = "EN"
             raw_bad, txt_moj = (not is_fill and not isinstance(val, int) and _decode_utf8(val) is None and _is_corrupted_string(val)), (not is_fill and is_mojibake_text(txt))
             moj, clean, edid = txt_moj or raw_bad, last_clean.get(key), (None if is_fill else plugin["record"]["edids"].get(rkey))
             if moj and clean is None and edid and edid.lower().endswith(b"patched"): clean = clean_by_edid.get((rtype, edid[:-7].lower(), sub, n))
