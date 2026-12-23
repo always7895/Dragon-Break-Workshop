@@ -464,7 +464,7 @@ def run_ui_checks(sender, native, capture, *, judge=modops_vision.judge, profile
         if opened_page is None: report_missing("mcm_page", "MCM_PAGE_NOT_REACHED")
         else:
             check_menu("mcm_page", frame=opened_page, wait=True)
-            if checks[-1]["status"] == "FAIL":
+            if checks[-1]["status"] == "FAIL" or (checks[-1]["status"] == "UNVERIFIED" and (checks[-1].get("verdict") or {}).get("reason") == "VISION_LOW_CONFIDENCE"):
                 first = checks.pop()
                 state()
                 tap("Down", wait_s=0.2)

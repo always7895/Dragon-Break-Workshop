@@ -495,6 +495,17 @@ class MenuSplit(_t20_qa.UIFlowOffline):
         row = [c for c in self.run_case(judge=judge)["checks"] if c["name"] == "mcm_page"][-1]
         self.assertTrue(row.get("extra_screenshot"))
         self.assertTrue(any("recheck" in p for p in seen))
+    def test_mcm_page_low_confidence_splash_steps_to_subpage(self):
+        for reason, want_retry, want_status in (("VISION_LOW_CONFIDENCE", True, "PASS"), ("VISION_NO_VERIFIED_BACKEND", False, "UNVERIFIED")):
+            seen = []
+            def judge(path, prompt, choices, expected, **kw):
+                if expected == "screen_ok" and "mcm_page" in str(path):
+                    seen.append(str(path))
+                    if "retry" not in str(path): return {"status": "UNVERIFIED", "reason": reason, "backend": "fake", "answer": {"choice": "other", "confidence": 0.7}}
+                    return verdict(expected, expected, 0.95)
+                return self.judge(path, prompt, choices, expected)
+            row = [c for c in self.run_case(judge=judge)["checks"] if c["name"] == "mcm_page"][-1]
+            self.assertEqual((want_retry, want_status), (any("retry" in p for p in seen), row["status"]), reason)
 def make_pex(strings):
     head = bytes((0xFA, 0x57, 0xC0, 0xDE, 3, 2, 0, 1)) + b"\0" * 8 + b"".join(struct.pack(">H", len(n)) + n for n in (b"x.psc", b"user", b"pc"))
     return head + struct.pack(">H", len(strings)) + b"".join(struct.pack(">H", len(s)) + s for s in strings) + b"TAILBYTES"
