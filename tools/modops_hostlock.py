@@ -262,7 +262,7 @@ def _main(argv: list[str]) -> int:
     (sub := parser.add_subparsers(dest="cmd", required=True)).add_parser("play", help="free the GPU while the owner plays")
     run = sub.add_parser("run")
     run.add_argument("--timeout", type=float, default=600, help="seconds to wait for the lock; goes before the purpose")
-    run.add_argument("--beside", action="store_true", help="after the wait run beside the other job at low priority, but never beside the game")
+    run.add_argument("--beside", action="store_true", help="after the wait run beside the other job, but never beside the game")
     run.add_argument("purpose")
     run.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args(argv)
@@ -274,7 +274,7 @@ def _main(argv: list[str]) -> int:
     except HostLockError as exc:
         if args.beside and isinstance(exc, HostLockBusy):  # a go holds the lock for hours, its game only for minutes
             while skyrim_live(): time.sleep(15)
-            return subprocess.run(cmd, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)).returncode
+            return subprocess.run(cmd, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).returncode  # at low priority the LOD tools starve it
         print(f"[hostlock] {exc}", file=sys.stderr)
         return 3
 if __name__ == "__main__": raise SystemExit(_main(sys.argv[1:]))

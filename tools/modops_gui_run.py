@@ -166,7 +166,7 @@ def set_grass_lod(exe, want, timeout, *, sleep=time.sleep, **api):
     def place(h):
         form.call("GetWindowRect", form.W.BOOL, (form.W.HWND, ctypes.c_void_p), h, ctypes.byref(r := form.W.RECT()))
         return r.top, r.left
-    combos = {h: (place(h), [form.text(h, 0x148, i) for i in range(form.send(h, 0x146))]) for h in form.kids["TComboBox"]}  # CB_GETCOUNT, CB_GETLBTEXT
+    combos = {h: (place(h), [form.text(h, 0x148, i).rstrip("%") for i in range(form.send(h, 0x146))]) for h in form.kids["TComboBox"]}  # CB_GETCOUNT, CB_GETLBTEXT; the density reads "50%"
     mode = next(h for h, (_, items) in combos.items() if items == ["1", "2"])
     density = max((h for h, ((top, left), _) in combos.items() if top == combos[mode][0][0] and left < combos[mode][0][1]), key=lambda h: combos[h][0][1])
     for h, value in ((mode, want["mode"]), (density, want["density"])):  # CB_SETCURSEL, then the notice a click would send

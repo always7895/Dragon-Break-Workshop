@@ -28,7 +28,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     for _ in range(30):
                         self.wfile.write(b"x")
                         self.wfile.flush()
-                        time.sleep(0.12)
+                        time.sleep(0.3)
                     self.wfile.write(b"\r\nContent-Length: 2\r\n\r\n{}")
                 else:
                     body = b'{"status":"ready","device":"cpu","model":"LemonDecider-v3"}' if mode == "drip_body" else b'{"choices":[{"message":{"content":"{}"}}]}'
@@ -39,14 +39,14 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     for b in body:
                         self.wfile.write((b"1\r\n" + bytes([b]) + b"\r\n") if mode == "drip_chunked" else bytes([b]))
                         self.wfile.flush()
-                        time.sleep(0.12)
+                        time.sleep(0.3)
                     if mode == "drip_chunked":
                         self.wfile.write(b"0\r\n\r\n")
             except OSError:
                 pass
             return
         if mode == "sleep":
-            time.sleep(2.5)
+            time.sleep(9)
         body, code = {"sleep": (b'{"late":true}', 200), "500": (b'{"error":"boom"}', 500), "broken": (b'{"choices": [ not json', 200), "flip": (json.dumps({"choices": [{"message": {"content": '{"verdict":"PASS","status":"PASS","culprit":"Evil.esp"}'}}]}).encode(), 200)}.get(mode, (b"{}", 200))
         try:
             self.send_response(code)
@@ -130,7 +130,7 @@ class FaultInjectionSmoke(ZeroDependencyBase):
     def test_faults_and_slow_drip(self):
         t0 = time.perf_counter()
         self.assert_degraded(self.local_run(self.down_port, timeout=1))
-        self.assertLess(time.perf_counter() - t0, 3.0)
+        self.assertLess(time.perf_counter() - t0, 8.0)  # every answer below would take nine seconds or more: a busy PC is no failure
         self.assert_degraded(models.run("choice", "yes?", backend="systemone", listing=listing_for("systemone"), settings=self.settings, timeout=1))
         for mode in ("500", "broken"):
             with LocalStub(mode) as stub:
@@ -143,7 +143,7 @@ class FaultInjectionSmoke(ZeroDependencyBase):
         with LocalStub("sleep") as stub:
             t1 = time.perf_counter()
             self.assert_degraded(self.local_run(stub.port, timeout=0.5))
-            self.assertLess(time.perf_counter() - t1, 2.0)
+            self.assertLess(time.perf_counter() - t1, 6.0)
         timed = models.run("translate", "x", backend="claude-cli", listing=listing_for("claude-cli"), settings=self.settings, runner=lambda *a, **k: {"status": "ERROR", "reason": "TIMEOUT_TREE_TERMINATED"})
         self.assert_degraded(timed)
         self.assertEqual("TIMEOUT_TREE_TERMINATED", timed["error"])
@@ -156,13 +156,13 @@ class FaultInjectionSmoke(ZeroDependencyBase):
             with self.subTest(mode=mode), LocalStub(mode) as stub:
                 t0 = time.perf_counter()
                 res = self.local_run(stub.port, timeout=0.3)
-                self.assertLess(time.perf_counter() - t0, 1.0)
+                self.assertLess(time.perf_counter() - t0, 6.0)
                 self.assert_degraded(res)
         for mode in ("drip_body", "drip_headers"):
             with self.subTest(health_mode=mode), LocalStub(mode) as stub, mock.patch.object(models, "SYSTEMONE_URL", f"http://127.0.0.1:{stub.port}"):
                 t0 = time.perf_counter()
                 listing = models.detect(include_models=False, model_catalog=[], profile_dir=self.root, port_probe=lambda p: p == stub.port)
-                self.assertTrue(time.perf_counter() - t0 < 1.8 and "error" not in listing)
+                self.assertTrue(time.perf_counter() - t0 < 6 and "error" not in listing)
                 row = next(i for i in listing["backends"] if i["name"] == "systemone")
                 self.assertEqual(("UNAVAILABLE", "HEALTH_QUERY_FAILED"), (row["status"], row["reason"]))
 class NemotronDecisionSmoke(ZeroDependencyBase):

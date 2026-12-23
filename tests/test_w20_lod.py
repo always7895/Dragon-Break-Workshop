@@ -41,7 +41,8 @@ class Window(unittest.TestCase):
         for n in (1, 2, 3): self.assertEqual((list(range(n)), [(12, 0xF5)]), self.pick(names[:n], ["Tamriel"]))
         with self.assertRaisesRegex(gr.AutogenError, "not listed: DLC2SolstheimWorld"): self.pick(names[:2], ["Tamriel", "DLC2SolstheimWorld"])
     def test_a_tool_that_closes_itself_succeeds_only_with_its_done_line(self):
-        for late, log, ok in ((1, "LOD generation done.\n", True), (0, "still working\n", False), (0, "LOD generation done.\n<Error processing quad [1]>\n", False)):
+        loader = "[00:10] Background Loader: <Note: [DIAL:00000009] (in [FE1E1895] <Error: Could not be resolved>) was injected into Skyrim.esm>\n"  # cost 52 minutes of finished terrain on 2026-12-24
+        for late, log, ok in ((1, "LOD generation done.\n", True), (1, loader + "LOD generation done.\n", True), (0, "still working\n", False), (0, "LOD generation done.\n<Error processing quad [1]>\n", False)):
             hooks, n = make_hooks(clock := FakeClock(), proc=FakeProc(exits_at=5, clock=clock)), iter(range(99))
             hooks.read_text = lambda _p, log=log, late=late, n=n: log if next(n) >= late else ""  # the log appears while the tool closes
             tool = {"label": "xlodgen", "exe": "x", "log_path": "l", "worlds": ["Tamriel"], "poll_seconds": 5, **{k: manifest("xlodgen")["defaults"][k] for k in ("success_regex", "failure_regex")}}
@@ -68,7 +69,7 @@ class Window(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp: self.assertEqual(("SUCCESS", True), ((r := gr.run_gui_tool(hooks, tool, evidence_path=Path(tmp) / "e"))["status"], r["seconds"] < 60))
     def test_grass_lod_window_gets_mode_and_density(self):
         exe = Path("C:/t/DynDOLODx64.exe").resolve()
-        kids = {1: ("TButton", "High"), 2: ("TCheckBox", "High"), 3: ("TCheckBox", "Grass LOD"), 4: ("TComboBox", ["1", "2", "3"], 9, 1), 5: ("TComboBox", ["100", "50", "5"], 7, 4), 6: ("TComboBox", ["1", "2"], 7, 8), 7: ("TComboBox", ["50"], 7, 1), 8: ("TButton", "OK")}
+        kids = {1: ("TButton", "High"), 2: ("TCheckBox", "High"), 3: ("TCheckBox", "Grass LOD"), 4: ("TComboBox", ["1", "2", "3"], 9, 1), 5: ("TComboBox", ["100%", "50%", "5%"], 7, 4), 6: ("TComboBox", ["1", "2"], 7, 8), 7: ("TComboBox", ["50"], 7, 1), 8: ("TButton", "OK")}
         for ticked, bad in ((0, None), (1, None), (0, "density")):
             sent, picked = [], {}
             class User:
@@ -83,7 +84,7 @@ class Window(unittest.TestCase):
                 def PostMessageW(self, h, *_): sent.append(h)  # noqa: B023
             with mock.patch.object(gr, "wapi", lambda dll, name, *_: getattr(dll, name)), self.assertRaises(gr.AutogenError) if bad else contextlib.nullcontext():
                 gr.set_grass_lod(exe, {"preset": "High", "mode": 2, "density": 33 if bad else 50}, 0, sleep=lambda _: None, u=User(), image=lambda _: exe)
-            self.assertEqual(([1] + [3] * (not ticked) + [8] * (not bad), {6: "2"} if bad else {6: "2", 5: "50"}), (sent, picked))
+            self.assertEqual(([1] + [3] * (not ticked) + [8] * (not bad), {6: "2"} if bad else {6: "2", 5: "50%"}), (sent, picked))
 
 class Tiles(unittest.TestCase):
     def check(self, pixel, drop=None):

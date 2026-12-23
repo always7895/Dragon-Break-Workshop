@@ -20,7 +20,7 @@
     "output_mod": "xLODGen Terrain Output",
     "log": "SSELODGen_log.txt",
     "success_regex": "(?m)^.*LOD generation done\\..*$",
-    "failure_regex": "(?m)^.*(?:<Error|\\bError: |LODGen process error|Error creating textures|Error saving textures|LOD meshes generation error|Fatal: ).*$",
+    "failure_regex": "(?m)^(?!.*Background Loader: ).*(?:<Error|\\bError: |LODGen process error|Error creating textures|Error saving textures|LOD meshes generation error|Fatal: ).*$",
     "timeout_seconds": 14400,
     "ui_timeout_seconds": 1800,
     "exit_wait_seconds": 300
