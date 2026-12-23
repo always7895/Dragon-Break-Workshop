@@ -2244,7 +2244,7 @@ def lean_run(ctx, *, dry=None, now=None, runner_dir="auto", temp_dir=None, prote
         if stale.is_dir() and not is_link(stale):
             try: os.listdir(stale)
             except OSError as exc: state.failed.append({"path": str(stale), "rule": "models_temp", "error": type(exc).__name__})
-            drop(temp_victims(stale, stamp), stale, "models_temp")
+            else: drop(temp_victims(stale, stamp), stale, "models_temp")
     try:
         import modops_overwrite
         cleaned = modops_overwrite.cleanup(ctx, dry_run=dry, now=stamp)
