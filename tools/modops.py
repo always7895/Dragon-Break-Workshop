@@ -1999,6 +1999,13 @@ def write_profile(ctx: Context, entries, *, keep_plugin_order=False):
     print(f"[sort] {len(available)} mods ({len(enabled_names)} active), {len(plugins)} plugins")
     return _log_ret(f"[sort] {len(used)} separators; catalogue categories: " + "; ".join(f"{c}: {cnt}" for c, cnt in category_counts(entries).items()), (available, plugins))
 def needs_pandora(entries): return any("pandora" in e["name"].lower() for e in entries)
+def _wait_tool_exit(exe_name, *, timeout=600.0, pids_fn=None, sleep=time.sleep, monotonic=time.monotonic):
+    from modops_stability import _tasklist_pids
+    probe = pids_fn or (lambda: _tasklist_pids((exe_name,)))
+    end = monotonic() + timeout
+    if not probe(): sleep(1.0)
+    while probe() and monotonic() < end: sleep(1.0)
+    return not probe()
 def run_mo2_generator(ctx: Context, exe: Path, arguments: list[str], label: str, done_file: Path | None = None, *, timeout=1200, check=True):
     if "edit" in Path(exe).stem.casefold(): xedit_skip_developer_message()
     cmd = [str(ctx.mo2 / "ModOrganizer.exe"), "-p", ctx.profile, "run", "--arguments", subprocess.list2cmdline(arguments), str(exe)]
@@ -2018,6 +2025,8 @@ def run_mo2_generator(ctx: Context, exe: Path, arguments: list[str], label: str,
                     if not check: raise
                     raise ModopsError(f"{label} timed out") from None
                 _req(not (rc and check), f"{label} via MO2 failed: {rc}")
+                if real_mo2 and not _wait_tool_exit(Path(exe).name, timeout=timeout):
+                    _req(not check, f"{label} timed out")
                 return rc if not check else None
             deadline, last, stable = time.monotonic() + timeout, None, 0
             while proc.poll() is None:

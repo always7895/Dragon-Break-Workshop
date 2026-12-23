@@ -493,3 +493,14 @@ class HotPathAndFomodSmoke(FakeMO2, unittest.TestCase):
                "</plugins></group></optionalFileGroups></installStep></installSteps></config>")
         for act, inst, name, exp in (({"Y.esp"}, {"Y.esp"}, "Absent", ["Patches / Second"]), (set(), {"X.esp"}, "Disabled", ["Patches / First"])):
             self.assertEqual(exp, run_fomod(xml, {"A": {"first.txt": b"1"}, "B": {"second.txt": b"2"}}, {}, self.entry(name), active_file=lambda r, a=act: r in a, installed_file=lambda r, i=inst: r in i)[0])
+    def test_wait_tool_exit_waits_for_forwarded_mo2_child_and_times_out(self):
+        t = [0.0]
+        def adv(s): t[0] += s
+        seq = iter([[123], [123], [123], []])
+        self.assertTrue(modops._wait_tool_exit("Pandora.exe", timeout=5.0, pids_fn=lambda: next(seq, []), sleep=adv, monotonic=lambda: t[0]))
+        self.assertGreaterEqual(t[0], 2.0)
+        t[0], seq2 = 0.0, iter([[], [456], []])
+        self.assertTrue(modops._wait_tool_exit("Pandora.exe", timeout=5.0, pids_fn=lambda: next(seq2, []), sleep=adv, monotonic=lambda: t[0]))
+        self.assertGreaterEqual(t[0], 2.0)
+        t[0] = 0.0
+        self.assertFalse(modops._wait_tool_exit("Pandora.exe", timeout=2.0, pids_fn=lambda: [999], sleep=adv, monotonic=lambda: t[0]))
