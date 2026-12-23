@@ -90,14 +90,18 @@ class World:
         elif command == "combat_weapon_2h": s.update(right_weapon_type=5 if "2h" not in self.fail else 1, right_is_sword=False, right_empty=False, shield_worn=False)
         elif command == "combat_weapon_unarmed": s.update(right_weapon_type=-1, right_is_sword=False, right_empty=True)
         elif command == "combat_dodge":
-            s["dodge_notify"] = 0 if "dodge_refused" in self.fail else 1
-            ok = s["dodge_notify"] == 1
-            if "dodge_noanim" not in self.fail: s["tk_dodge_events"] += 1
-            if "dodge_stamina" not in self.fail: s["stamina_current"] = 85.0
-            if ok and "dodge_drift" in self.fail:
-                s["pos_x"] -= 117.7
-                s["tk_dodging"] = True
-                self._dodge_ticks = 3
+            if "dodge_refused_once" in self.fail:
+                self.fail.remove("dodge_refused_once")
+                s["dodge_notify"], ok = 0, False
+            else:
+                s["dodge_notify"] = 0 if "dodge_refused" in self.fail else 1
+                ok = s["dodge_notify"] == 1
+                if "dodge_noanim" not in self.fail: s["tk_dodge_events"] += 1
+                if "dodge_stamina" not in self.fail: s["stamina_current"] = 85.0
+                if ok and "dodge_drift" in self.fail:
+                    s["pos_x"] -= 117.7
+                    s["tk_dodging"] = True
+                    self._dodge_ticks = 3
         elif command.startswith("face_") and command != "face_end":
             ok = "face" not in self.fail
             if "face_slip" in self.fail and command == "face_sigrid":
@@ -196,6 +200,8 @@ class CombatGroupTests(unittest.TestCase):
         self.assertTrue(all(r[n]["status"] == "PASS" for n in ("spot", "dummy_spawn", "face_dummy", "shout_arm", "light_attack", "power_attack", "tdm_lock_on", "tk_dodge", "shout_cast", "two_handed", "unarmed", "kill", "dummy_removed", "mount_dismount", "face_alvor", "face_sigrid"))
                         and ([f["subject"] for f in res["faces"]], {f["label"] for f in res["frames"] if f["label"] in ("midswing", "shout", "mounted")}, [c for c in w.calls if c == "combat_remove"][-1]) == (["dummy", "alvor", "sigrid"], {"midswing", "shout", "mounted"}, "combat_remove")
                         and not (w.s["dummy_present"] or w.s["horse_present"]) and w.s["third_person"] and r["tk_dodge"]["stamina_dropped"])
+        res_dr, w_dr, _ = run(dodge_refused_once=True)
+        self.assertEqual(("PASS", 2), (rows(res_dr)["tk_dodge"]["status"], w_dr.calls.count("combat_dodge")))
         for flag, name, reason in (("spot", "spot", "QA_SPOT_UNVERIFIED"), ("light", "light_attack", "LIGHT_ATTACK_NO_HEALTH_DROP"), ("power", "power_attack", "POWER_ATTACK_NO_STAGGER"),
                                   ("lock", "tdm_lock_on", "TDM_LOCK_ON_NOT_OBSERVED"), ("dodge_refused", "tk_dodge", "TK_DODGE_EVENT_REFUSED"), ("dodge_noanim", "tk_dodge", "TK_DODGE_ANIMATION_NOT_OBSERVED"),
                                   ("2h", "two_handed", None), ("no_attack_state", "two_handed", "TWO_HANDED_NO_ATTACK_STATE"), ("kill", "kill", "DUMMY_NOT_DEAD"),

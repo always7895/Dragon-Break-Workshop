@@ -170,17 +170,20 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
                 break
         return verdict(locked, "TDM_LOCK_ON_GRAPH_VARIABLE_TRUE", "TDM_LOCK_ON_NOT_OBSERVED", signal="graph variable TDM_TargetLock on the player", released=released)
     def tk_dodge():
-        before = settle_for_input()
-        stamina0, events0, pos0 = before.get("stamina_current"), before.get("tk_dodge_events") or 0, (before.get("pos_x"), before.get("pos_y"))
-        sent = ask("combat_dodge", must_ok=False)
-        accepted, seen = sent.get("ok") is True and sent.get("dodge_notify") == 1, {"dodging": False, "min_stamina": stamina0, "moved": 0.0}
-        def watch(r):
-            seen["dodging"] = seen["dodging"] or (r.get("tk_dodging") is True)
-            if _num(r.get("stamina_current")): seen["min_stamina"] = min(seen["min_stamina"], r["stamina_current"])
-            if all(_num(v) for v in pos0 + (r.get("pos_x"), r.get("pos_y"))): seen["moved"] = max(seen["moved"], math.hypot(r["pos_x"] - pos0[0], r["pos_y"] - pos0[1]))
-        watch(sent)
-        reply, event = until(lambda s: watch(s) or (s.get("tk_dodge_events") or 0) > events0 or s.get("tk_dodging") is True or seen["dodging"], 2.0)
-        animation, drop = bool(event or seen["dodging"]), bool(_num(stamina0) and _num(seen["min_stamina"]) and seen["min_stamina"] < stamina0 - 0.5)
+        for attempt in range(3):
+            if attempt: (sleep(0.5), ensure_drawn())
+            before = settle_for_input()
+            stamina0, events0, pos0 = before.get("stamina_current"), before.get("tk_dodge_events") or 0, (before.get("pos_x"), before.get("pos_y"))
+            sent = ask("combat_dodge", must_ok=False)
+            accepted, seen = sent.get("ok") is True and sent.get("dodge_notify") == 1, {"dodging": False, "min_stamina": stamina0, "moved": 0.0}
+            def watch(r):
+                seen["dodging"] = seen["dodging"] or (r.get("tk_dodging") is True)
+                if _num(r.get("stamina_current")): seen["min_stamina"] = min(seen["min_stamina"], r["stamina_current"])
+                if all(_num(v) for v in pos0 + (r.get("pos_x"), r.get("pos_y"))): seen["moved"] = max(seen["moved"], math.hypot(r["pos_x"] - pos0[0], r["pos_y"] - pos0[1]))
+            watch(sent)
+            reply, event = until(lambda s: watch(s) or (s.get("tk_dodge_events") or 0) > events0 or s.get("tk_dodging") is True or seen["dodging"], 2.0)
+            animation, drop = bool(event or seen["dodging"]), bool(_num(stamina0) and _num(seen["min_stamina"]) and seen["min_stamina"] < stamina0 - 0.5)
+            if accepted and animation: break
         return verdict(accepted and animation, "TK_DODGE_EVENT_ACCEPTED_AND_ANIMATION", "TK_DODGE_EVENT_REFUSED" if not accepted else "TK_DODGE_ANIMATION_NOT_OBSERVED", event_accepted=accepted, animation_observed=animation, moved_units=round(seen["moved"], 1), graph_events=(reply.get("tk_dodge_events") or 0) - events0, stamina_before=stamina0, stamina_min=seen["min_stamina"], stamina_dropped=drop, last_graph_event=reply.get("last_graph_event"))
     def shout_cast():
         (need_dummy(), _must_rt(state().get('shout_equipped') is True, 'NATIVE_SHOUT_NOT_EQUIPPED'), until(lambda s: s.get('tk_dodging') is not True, 2.5), recenter_spot(), heal(), before := state(), events0 := before.get("dummy_stagger_events") or 0, cooldown0 := before.get("shout_recovery"))
