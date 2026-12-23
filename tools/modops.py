@@ -4206,6 +4206,7 @@ def go_recover(go):
     modops_saves.repair(ctx, go.entries)
     autogen.recover_killed_lod(ctx)
     autogen.load_pending_lod(ctx)
+    autogen.forgive_failures(ctx)
 def go_plan(go):
     ctx, args = go.ctx, go.args
     modops_lean.run(ctx, entries=go.entries)

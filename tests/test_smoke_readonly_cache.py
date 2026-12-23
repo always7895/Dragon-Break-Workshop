@@ -122,7 +122,7 @@ class ProfileIsolationAndFomodSmoke(FakeMO2, unittest.TestCase):
             pass
         def audit_ord(ctx, **kw):
             self.assertEqual(({"schema": "modops.minimal-profile.v1", "profile": ctx.profile}, {".modops-minimal-profile.json"}),
-                             (modops.load_json(ctx.profile_dir / ".modops-minimal-profile.json"), {p.name for p in ctx.profile_dir.iterdir()} - {"modops-lean.json", "modops-timings.json"}))
+                             (modops.load_json(ctx.profile_dir / ".modops-minimal-profile.json"), {p.name for p in ctx.profile_dir.iterdir()} - {"modops-lean.json", "modops-program.json", "modops-timings.json"}))
             sel, rep = real_audit(ctx, **kw)
             self.assertTrue((ctx.profile_dir / "modops-requirements.json").is_file() and not (ctx.profile_dir / "settings.ini").exists())
             events.append("requirements")

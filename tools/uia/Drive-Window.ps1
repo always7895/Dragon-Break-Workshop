@@ -473,6 +473,7 @@ foreach ($step in $spec.steps) {
                 $element = $null
                 $needEnabled = ($op -ne "exists")
                 while ((Get-Date) -lt $stepDeadline) {
+                    if ($step.unless -and @(Find-Windows ([string]$spec.process) "" | Where-Object { [string](Find-StepScope $_ ([string]$step.unless)).Current.Name -match [string]$step.unless }).Count -gt 0) { throw "not needed, the window after it is open" }
                     $candidates = @()
                     if (-not ($step.window -or $step.title_regex) -and (Test-WindowAlive $window)) {
                         $candidates += $window

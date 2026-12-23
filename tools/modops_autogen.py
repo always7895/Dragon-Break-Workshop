@@ -20,7 +20,7 @@ TEXGEN_SUCCESS, LOD_LOG_ERRORS = DEFAULT_TOOLS["texgen"]["success_regex"], manif
 NATIVE_OUTPUT_DIRS = {"texgen": "TexGen_Output", "dyndolod": "DynDOLOD_Output"}
 STAGED_TOOL_DIR, _KEEP_STAGED, PENDING_LOD_FILE = "dyndolod-standalone", (".ini",), "modops-autogen-fresh.json"
 LOD_OUTPUT_PLUGIN_NAMES = ("dyndolod.esp", "dyndolod.esm", "occlusion.esp")
-MODULE_SELECTION = {"op": "click", "id": "btnOK", "name": "OK", "window": "Module Selection", "optional": True, "timeout": 300}
+MODULE_SELECTION = {"op": "click", "id": "btnOK", "name": "OK", "window": "Module Selection", "optional": True, "timeout": 300, "unless": "(TexGen|DynDOLOD) (Options|Wizard)"}
 EASYNPC_DEFAULTS = {**manifest("easynpc")["defaults"], **{k: manifest("easynpc")[k] for k in ("setup_steps", "start_steps", "finish_steps")}}
 BODY_PARTS, BODYSLIDE_TREE_PARTS = ("SliderPresets", "SliderGroups", "SliderSets"), tuple(manifest("bodyslide")["tree_parts"])
 GRASS_READY = ("PASS", "ALREADY_DONE", "PREGENERATED", "CACHE_CLAIMED", "VERIFIED")
@@ -529,6 +529,18 @@ def _drop_plugins(ctx, plugin_names):
         except OSError: continue
         kept = [l for l in lines if l.lstrip("*").strip().casefold() not in plugin_names]
         if kept != lines: atomic_replace_bytes(target, ("\n".join(kept) + "\n").encode("utf-8"))
+def forgive_failures(ctx):
+    """A new version of this program tries again what the old one gave up on for the same inputs: the fault may have been its own."""
+    folder, now = Path(ctx.profile_dir), modops_rules.program()
+    if read_state(folder / "modops-program.json").get("program") == now: return
+    for name, inputs in (("easynpc", "input_fingerprint"), ("lod", "input_fingerprint"), ("grass", "fingerprint")):
+        state = read_state(path := folder / f"modops-{name}-auto.json")
+        terrain = (state.get("tools") or {}).get("xlodgen") if name == "lod" else None
+        if state.get("status") in (*REJECTED_STATES, "FAILED"): state.pop(inputs, None)
+        elif not (terrain or {}).get("tried"): continue
+        if terrain: terrain["tried"] = None
+        write_state(path, state)
+    write_state(folder / "modops-program.json", {"program": now})
 def _easynpc_app_dir(local_appdata=None):
     if local_appdata is None: return (Path(e) / "EasyNPC") if (e := os.environ.get("LOCALAPPDATA")) else None
     base = Path(local_appdata)

@@ -72,6 +72,7 @@ def code_files(names):
         seen[name], text = hash_file(path), path.read_text(encoding="utf-8")
         todo += re.findall(r"(?m)^from (modops\w*)", text) + [m for line in re.findall(r"(?m)^import (.*)", text) for m in re.findall(r"modops\w*", line)]
     return {f"~tools/{n}.py": seen[n] for n in sorted(seen)}
+def program(): return sha256_json([hash_file(p) for p in sorted((ROOT / "tools").glob("*.py"))])
 def inputs(ctx, tool, trees=None, **facts):
     """{input: signature} for one tool. Raises OSError when an input cannot be read: unknown means run. `facts` are inputs only the caller knows."""
     rule, rows = tool if isinstance(tool, dict) else RULES[tool], {}

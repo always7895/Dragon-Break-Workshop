@@ -105,7 +105,8 @@ class EasyNpcAutomationTests(FakeEasyNpc, unittest.TestCase):
         self.assertEqual(("CURRENT", [line("02", "Skyrim.esm", "Old.esp") + pick]), (run(), at_start))
     def test_uia_script_baml_ids_and_fail_closed_logs(self):
         text = uia.SCRIPT.read_text(encoding="utf-8-sig")
-        self.assertTrue(all(n in text for n in ("AutomationIdProperty", "NameProperty", "fallbacks", "IsEnabled", "SelectionItemPattern", "Step-TimeoutSeconds", "Find-Windows", "Test-WindowAlive")))
+        self.assertTrue(all(n in text for n in ("AutomationIdProperty", "NameProperty", "fallbacks", "IsEnabled", "SelectionItemPattern", "Step-TimeoutSeconds", "Find-Windows", "Test-WindowAlive", "$step.unless")))
+        self.assertTrue(all(re.search(ag.MODULE_SELECTION["unless"], title) for title in ("TexGen Options", "DynDOLOD Options", "DynDOLOD Wizard")))  # each stood open for five minutes beside a question that never came
         self.assertIsNone(re.search(r"(?i)\$matches\b", text))
         uia.validate_spec({"process": "EasyNPC", "steps": [{"op": "wait_window"}, {"op": "click", "id": "IgnoreButton", "optional": True, "timeout": 10}, {"op": "click", "id": "BuildButton", "fallbacks": ["Build Anyway"]}]})
         self.assertEqual(([{"op": "close"}], 10), (ag.EASYNPC_DEFAULTS["finish_steps"], ag.EASYNPC_DEFAULTS["setup_steps"][0]["timeout"]))

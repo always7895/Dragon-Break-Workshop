@@ -1,6 +1,7 @@
 """T38: EasyNPC completeness gate, rollback of crashing outputs and the UIA failure tree."""
 import json, sys, tempfile, unittest
 from pathlib import Path
+from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from easynpc_fixture import facegeom, make_bsa, make_plugin  # noqa: E402
 from fixture import FakeClock, FakeEasyNpc, FakeMO2, ROOT, make_hooks, put  # noqa: E402
@@ -38,6 +39,9 @@ class GenerationGateTests(FakeEasyNpc, unittest.TestCase):
         (self.mo2 / "mods" / "Lux" / "Lux2.esp").write_bytes(b"y"), (self.profile / "plugins.txt").write_text("*Lux2.esp\n", encoding="utf-8")
         self.run_easynpc(FAIL_LOG)
         self.assertEqual(2, self.starts)
+        for program, starts in (("one", 3), ("one", 3), ("two", 4)):  # 2026-12-24: the repaired face check never saw the output that the old one had refused
+            with mock.patch.object(ag.modops_rules, "program", return_value=program): ag.forgive_failures(self.ctx)
+            self.assertEqual(("FAILED" if starts > self.starts else "REJECTED", starts), (self.run_easynpc(FAIL_LOG)["status"], self.starts))
         self.setUp()
         old = self.mo2 / "mods" / "EasyNPC Output"
         old.mkdir()
