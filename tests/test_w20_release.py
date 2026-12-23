@@ -128,7 +128,7 @@ class Gates(unittest.TestCase):
             self.assertEqual(1, said.call_count)  # Defender off: said once, not a reason to stop
     def test_privacy(self):
         mail, home = "jane.doe" + "@" + "gmail.com", "C:" + "\\Users\\" + "jdoe\\x"
-        for data, want in ((mail, ["e-mail"]), (home, ["user path"]), ("gh" + "p_" + "a" * 36, ["key"]), ("by JaneDoe99", ["account"]), ("bot@users.noreply.github.com C:/Users/alice/x", [])):
+        for data, want in ((mail, ["e-mail"]), (home, ["user path"]), ("gh" + "p_" + "a" * 36, ["key"]), ("by JaneDoe99", ["account"]), ("bot@users.noreply.github.com C:/Us" + "ers/alice/x", [])):
             for raw in (data.encode(), b"\0\0" + data.encode("utf-16-le")): self.assertEqual(want, privacy.hits("config/x.json", raw, {"janedoe99"}), data)
         with mock.patch.object(privacy, "git", return_value=b"") as git, mock.patch.object(privacy, "scan", return_value={"a": ["key"]}), mock.patch("builtins.print"):
             self.assertEqual(1, privacy.main(["export", str(ROOT / "never-made")]))

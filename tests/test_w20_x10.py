@@ -27,7 +27,7 @@ class SuiteItself(unittest.TestCase):
         for probe in (lambda: st._u32().SendInput, lambda: subprocess.run(["nvidia-smi"]), hl.free_vram_mib):
             with self.subTest(probe=probe), self.assertRaises(HostProbe): probe()
     def test_no_test_can_list_change_or_delete_the_owners_files(self):
-        own, out = Path(self.enterContext(tempfile.TemporaryDirectory())), fixture.OWNER_HOME / "Downloads"
+        own, out = Path(self.enterContext(tempfile.TemporaryDirectory())), next(p for p in (fixture.OWNER_HOME / "Downloads", Path("C:/ProgramData")) if fixture._outside(p, fixture.READ_FOLDERS))  # the home of a service account lies in the readable Windows folder
         put(own / "a", "x").replace(own / "b"), (own / "b").unlink(), (own / "d").mkdir(), shutil.rmtree(own / "d")
         gone, inside = out / "x10-no-such-file.zip", own / "c"
         for name, act in {"list": lambda: os.listdir(out), "glob": lambda: list(out.glob("*")), "write": lambda: gone.write_text(""), "delete": gone.unlink, "folder": gone.mkdir, "tree": lambda: shutil.rmtree(gone),

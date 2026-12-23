@@ -14,7 +14,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 if not sys.pycache_prefix:  # bytecode outside the tree, for this process and its children; run_parallel sets its own
     sys.pycache_prefix = os.environ["PYTHONPYCACHEPREFIX"] = str(Path(tempfile.gettempdir()) / "dbw-pycache")
     compileall.compile_dir(ROOT / "tools", maxlevels=0, quiet=2)
-for _name, _folder in (("MODOPS_LOCAL_SETTINGS", "no-settings.json"), ("MODOPS_BROWSER_DOWNLOADS", "no-downloads")):  # children too: never the owner's folders
+for _name, _folder in (("MODOPS_LOCAL_SETTINGS", "no-settings.json"), ("MODOPS_BROWSER_DOWNLOADS", "no-downloads"), ("MODOPS_HOST_LOCK", f"dbw-lock-{os.getpid()}/host.lock")):  # children too: never the owner's folders
     os.environ.setdefault(_name, str(Path(tempfile.gettempdir()) / "dbw-none" / _folder))
 OWNER_LOCAL, OWNER_HOME = os.environ.get("LOCALAPPDATA"), Path.home()
 os.environ.update(USERPROFILE=str(Path(tempfile.gettempdir()) / "dbw-none/home"), LOCALAPPDATA=str(Path(tempfile.gettempdir()) / "dbw-none/local"), APPDATA=str(Path(tempfile.gettempdir()) / "dbw-none/roaming"))
