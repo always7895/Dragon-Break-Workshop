@@ -624,6 +624,21 @@ class ActionQAOffline(unittest.TestCase):
             r_cnt = sum(1 for i in sfp["input"] if i.get("key") == "R")
             self.assertEqual(exp, (res["status"], sfp.get("weapon_state_at_start"), res.get("failed_group"), r_cnt))
             if exp[0] != "PASS": self.assertEqual("NATIVE_STATE_UNVERIFIED", res["reason"])
+    def test_flames_equip_waits_for_delayed_sheathe_before_cast(self):
+        class DelayedSheatheBridge(PollingBridge):
+            flames_at, dropped = None, False
+            def request(self, command, **kw):
+                if command == "flames": self.flames_at = self.clock.monotonic()
+                elif not self.dropped and self.flames_at is not None and self.clock.monotonic() - self.flames_at >= 0.28:
+                    self.dropped, self.state["weapon_drawn"] = True, False
+                return super().request(command, **kw)
+        for skip, want_drawn in ((None, True), (0.4, False)):
+            def factory(clock, real=helpers.FakeClock.sleep, skip=skip):
+                clock.sleep = lambda s: real(clock, 0 if s == skip else s)
+                return DelayedSheatheBridge(clock)
+            res, _, _ = self.run_actions(bridge_factory=factory)
+            fl = next(g for g in res["groups"] if g["name"] == "flames")
+            self.assertEqual(("PASS", want_drawn), (res["status"], fl["during"]["weapon_drawn"]), skip)
 
 class _ChannelBridge(Bridge):
     def __init__(self, clock, ctx, *, on_respond=None, slow_guard_s=0):

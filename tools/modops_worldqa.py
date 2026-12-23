@@ -1283,9 +1283,8 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive, windo
                                 flames_at[0] = clock()
                             equipped = lambda s: s.get("flames_left") is True and s.get("sword_right") is True
                             current = row["equipment"] = state(predicate=equipped)
-                            if current.get("last_graph_event") == "SBF_ReadyStart":  # each poll reissues the draw
-                                sleep(0.8)
-                                current = state(predicate=equipped)
+                            sleep(0.8 if current.get("last_graph_event") == "SBF_ReadyStart" else 0.4)  # let SBF / 0.3 s EquipSpell sheathe settle
+                            current = state(predicate=equipped)
                             if current.get("weapon_drawn") is False and (current := wait_drawn()).get("weapon_drawn") is False:
                                 stale[0] = False
                                 for retry in (0, 1):  # R is ignored until equip/sheathe settles
