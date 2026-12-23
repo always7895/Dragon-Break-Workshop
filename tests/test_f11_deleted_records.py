@@ -93,8 +93,8 @@ class WinnerAndCacheTests(DeletedRecordsBase):
         self.write("Bad.esp", b"not a plugin")
         self.order("Base.esm", "Bad.esp")
         rep_bad = modops.go_deleted_records_gate(self.ctx)
-        self.assertEqual(("UNVERIFIED", ["Bad.esp"], "NOT_RUN", None, False),
-                         (rep_bad["status"], [u["plugin"] for u in rep_bad["unreadable"]], rep_bad["xedit_check_for_errors"]["status"], modops_fastpath.final_seal(self.ctx, [], 0, done), receipt.exists()))
+        self.assertEqual(("UNVERIFIED", ["Bad.esp"], None, False),
+                         (rep_bad["status"], [u["plugin"] for u in rep_bad["unreadable"]], modops_fastpath.final_seal(self.ctx, [], 0, done), receipt.exists()))
 
     def test_cache_invalidation_and_keying(self):
         self.write("A.esp", plugin(["Base.esm"], refs=record(b"REFR", 0x000900, DELETED)))

@@ -34,10 +34,6 @@ class GrassStallTests(unittest.TestCase):
         self.assertEqual((files, len(stopped)), (["f1.cgid"], 2))
     def test_no_attempt_after_deadline(self):
         with self.assertRaises(subprocess.TimeoutExpired): self.run_it([True, False], timeout=0)
-    def test_no_out_waits_for_deadline(self):
-        proc = mock.Mock(communicate=mock.Mock(return_value=("ok", None)))
-        self.assertEqual(st._grass_wait(proc, None, st.time.monotonic() + 600), "ok")
-        self.assertGreater(proc.communicate.call_args.kwargs["timeout"], st._GRASS_POLL_S)
     def test_gives_up_after_restarts(self):
         with self.assertRaises(st._GrassStall): self.run_it([True] * 6)
 if __name__ == "__main__": unittest.main()

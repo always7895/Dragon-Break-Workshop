@@ -76,7 +76,8 @@ class StaleOutputTests(FakeEasyNpc, unittest.TestCase):
         self.setUp()
         self.run_easynpc("2026-11-27 [INF] All tasks completed\n", masters=MASTERS, forms=(0x100,))
         (self.output / ESP).write_bytes(b"edited by another tool")
-        self.assertEqual(("CURRENT", 1, [f"{ESP} in EasyNPC Output differs from its receipt hash"]), (self.run_easynpc("", masters=MASTERS, forms=(0x100,))["status"], self.starts, conflicts.generator_ownership_problems(self.mo2, conflicts.ordered_mods(self.profile))))
+        self.assertEqual([f"{ESP} in EasyNPC Output differs from its receipt hash"], conflicts.generator_ownership_problems(self.mo2, conflicts.ordered_mods(self.profile)))
+        self.assertEqual(("CURRENT", 2, []), (self.run_easynpc("2026-11-27 [INF] All tasks completed\n", masters=MASTERS, forms=(0x100,))["status"], self.starts, conflicts.generator_ownership_problems(self.mo2, conflicts.ordered_mods(self.profile))))
 def layer(index, color, value, preset):
     return [(b"TINI", bytes([index, 0])), (b"TINC", bytes(color)), (b"TINV", value.to_bytes(4, "little")), (b"TIAS", preset.to_bytes(2, "little", signed=True))]
 class FaceCheckTests(Base):

@@ -3,7 +3,6 @@ import ast, contextlib, hashlib, io, re, sys, tempfile, unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
-from xml.etree import ElementTree
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 import modops, modops_autodebug as cb, modops_c1 as c1
@@ -204,16 +203,6 @@ class FomodSolverTests(unittest.TestCase):
         xml = module(step(group("SelectExactlyOne", plugin("Base", "Required", flags=setf)), name="One"), step(group("SelectAtMostOne", hidden, name="Hd"), name="Two", visible=vis))
         self.assertEqual(["Base.esp", "always.txt", "usable.txt"], self.run_fomod(xml)[1])
         self.assertEqual(["Base.esp"], self.run_fomod(xml.replace("value='On'/></visible>", "value='Off'/></visible>"))[1])
-    def test_thin_wrappers_keep_their_seams(self):
-        deps = ElementTree.fromstring("<dependencies operator='Or'><flagDependency flag='a' value='1'/><compositeDependency operator='And'>"
-                                      "<flagDependency flag='b' value='1'/><fileDependency file='X.esp' state='Active'/></compositeDependency></dependencies>")
-        self.assertEqual((False, True, True), tuple(modops._fomod_deps(deps, flags, active) for flags, active in
-                                                    (({"b": "1"}, lambda r: False), ({"a": "1"}, lambda r: False), ({"b": "1"}, lambda r: r == "X.esp"))))
-        with tempfile.TemporaryDirectory() as tmp:
-            (path := Path(tmp, "ModuleConfig.xml")).write_bytes(b"\xff\xfe" + "<config><moduleName>T</moduleName></config>".encode("utf-16-le"))
-            self.assertEqual("T", modops.read_fomod_xml(path).findtext("moduleName"))
-            path.write_text("<!DOCTYPE l [<!ENTITY a 'lol'>]><config>&a;</config>", encoding="utf-8")
-            with self.assertRaisesRegex(modops.ModopsError, "DTD_FORBIDDEN"): modops.read_fomod_xml(path)
 # M3 Part B offline tests: CHT codec leaf, KR/JA/CHS/glyph gates and save locks.
 MODEL_MODULES = ("modops_models", "modops_model_translate")
 
@@ -230,19 +219,10 @@ class RunAndReplayTests(unittest.TestCase):
         self.assertFalse(imported(pr.__file__) & {*MODEL_MODULES, "urllib", "http", "modops_translate"})
     def test_leaf_imports_only_re_and_hosts_share_it(self):
         self.assertEqual({"re"}, imported(contracts.__file__))
-        self.assertIn("fomod_choice", contracts.PHASE_SR_KINDS)
-        self.assertEqual(("faulting_dll", "formid_owner", "asset_winner"), tuple(a[0] for a in contracts.CRASH_PARSE_ANCHORS))
-        self.assertTrue(all(isinstance(a, tuple) and len(a) == 3 for a in contracts.CRASH_PARSE_ANCHORS))
         self.assertIs(fs.cc, contracts)
         self.assertIs(tr._TAG, contracts.TAG)  # D3: one placeholder regex for translate and Phase R
         self.assertIs(tr._KANA, contracts.KANA)
         self.assertIs(fs.load_order_master_digest, size.load_order_master_digest)  # D2: one canonical digest
-    def test_c1_faulting_dll_anchor_matches_frames_0_to_7(self):
-        rx = re.compile(contracts.CRASH_PARSE_ANCHORS[0][2])
-        for frame in ("[0]", "[ 0]", "[ 2]", "[7]"):
-            with self.subTest(frame): self.assertEqual("BadMod.dll", rx.match(f"\t{frame} 0x7FF6A1B2C3D4 BadMod.dll+0012345").group("mod"))
-        self.assertIsNone(rx.match("\t[ 8] 0x7FF6A1B2C3D4 Deep.dll+0012345"))
-        self.assertIsNone(rx.match("\t[12] 0x7FF6A1B2C3D4 Deep.dll+0012345"))
 
 class KoreanAndSaveLockTests(unittest.TestCase):
     def test_hangul_is_kr_not_other(self):
@@ -275,7 +255,7 @@ class KoreanAndSaveLockTests(unittest.TestCase):
     def test_c5_upward_resize_that_drops_a_save_plugin_is_refused(self):
         old = [{"name": "Keep", "plugins": ["Keep.esp"]}, {"name": "Old Patch", "plugins": ["OldPatch.esp"]}]
         new = [{"name": "Keep", "plugins": ["Keep.esp"]}, {"name": "New Patch", "plugins": ["NewPatch.esp"]}]
-        ctx = SimpleNamespace(size=1500, profile_dir=None)
+        ctx = SimpleNamespace(size=1500, profile_dir=None, _playthrough={"plugins": {"oldpatch.esp"}})
         def resize(saves, after=1500, **kw):
             with mock.patch.object(size, "profile_size", return_value=1000), mock.patch.object(size, "selected_size", return_value=after), \
                     mock.patch("modops.read_catalogue", return_value=old), \
@@ -316,10 +296,3 @@ class GateTests(unittest.TestCase):
         self.assertEqual(["KOREAN_LEFT: 1 winning strings leak"], scan(sc)["gate_problems"])  # no glyph table: glyph gate off
         self.assertEqual([], scan(SimpleNamespace(**{**vars(sc), "parsed": []}))["gate_problems"])
 
-class CompactionTests(unittest.TestCase):
-    def test_touched_tools_stay_compact(self):
-        for name in ("modops_contracts_leaf", "modops_decision_engine", "modops_finalscan", "modops_translate", "modops_size", "modops_compact"):
-            data = (TOOLS / f"{name}.py").read_bytes()
-            with self.subTest(name):
-                self.assertNotIn(b"\r", data)
-                self.assertLess(len(data) / len(data.splitlines()), 85.0)

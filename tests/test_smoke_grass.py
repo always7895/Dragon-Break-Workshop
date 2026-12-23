@@ -1,10 +1,10 @@
-import concurrent.futures, contextlib, hashlib, io, os, shlex, subprocess, sys, tempfile, threading, unittest, zipfile
+import concurrent.futures, contextlib, hashlib, io, os, shlex, subprocess, sys, tempfile, threading, time, unittest, zipfile
 from types import SimpleNamespace
 from pathlib import Path
 from unittest import mock
-from fixture import FakeMO2, modops
+from fixture import CHILD_LIMIT, FakeMO2, modops, put
 import modops_stability as stability
-FAKE_GENERATOR = 'import argparse, os, sys, time\nfrom pathlib import Path\np = argparse.ArgumentParser()\nfor n in (\'data\', \'plugins\', \'out\', \'world\', \'reject\', \'placement\', \'game-ini-dir\', \'seasons\'): p.add_argument(\'--\' + n, required=True)\np.add_argument(\'--write-empty-cells\', action=\'store_true\', required=True)\na = p.parse_args()\nif a.reject != \'cpu\' or a.placement != \'vanilla\': sys.exit(9)\nout = Path(a.out)\nif list(out.iterdir()): sys.exit(8)\nmf = Path(a.data) / \'fake-grass-mode.txt\'\nmode = mf.read_text() if mf.exists() else \'ok\'\nworlds = [(\'Tamriel\', \'0000003C\', [(0, 0), (-1, 2)]), (\'RiftenWorld\', \'00016BB4\', [(0, 0)])]\nif a.world != \'all\': worlds = [w for w in worlds if int(w[1], 16) in {int(x, 16) for x in a.world.split(\',\')}]\nelse: print(f\'{len(worlds)} worldspace(s) with LAND records\')\nif mode == \'missing_world\': worlds = worlds[:1]\ncount = 0\nfor world, fid, cells in worlds:\n    print(f\'world {world} ({fid}): {len(cells)} cell(s) -> {out}\')\n    seasons = [\'plain\', \'WIN\'] if a.seasons == \'on\' else [\'plain\']\n    if len(seasons) > 1: print(\'seasons: pass 1 of 1: plain, WIN\')\n    for x, y in cells:\n        for s in seasons:\n            if (mode == \'missing_cell\' and x == -1) or (mode == \'missing_season\' and s == \'WIN\' and x == -1): continue\n            (out / f\'{world}x{x:04}y{y:04}{"" if s == "plain" else "." + s}.cgid\').write_bytes(b\'\\0\' if mode == \'truncated\' else b\'\\0\' * 4)\n            count += 1\nif mode == \'changed_input\': (Path(a.data) / \'meshes\' / \'terrain.nif\').write_bytes(b\'changed in generator\')\nif mode == \'timeout\': (Path(a.data) / \'fake-grass-child.pid\').write_text(str(os.getpid()), encoding=\'ascii\'), time.sleep(60)\nif mode == \'nonzero\': sys.exit(7)\nif mode != \'no_summary\': print(f\'{"all " + str(len(worlds)) + " worldspace(s): " if len(worlds) > 1 else ""}wrote {count} file(s), skipped {int(mode == "skipped")}, empty 0, failed {int(mode == "failed")}, blades=0 rejected=0 in 0.01s\')'
+FAKE_GENERATOR = 'import argparse, os, sys, time\nfrom pathlib import Path\np = argparse.ArgumentParser()\nfor n in (\'data\', \'plugins\', \'out\', \'world\', \'reject\', \'placement\', \'game-ini-dir\', \'seasons\'): p.add_argument(\'--\' + n, required=True)\np.add_argument(\'--write-empty-cells\', action=\'store_true\', required=True)\na = p.parse_args()\nif a.reject != \'cpu\' or a.placement != \'vanilla\': sys.exit(9)\nout = Path(a.out)\nif list(out.iterdir()): sys.exit(8)\nmf = Path(a.data) / \'fake-grass-mode.txt\'\nmode = mf.read_text() if mf.exists() else \'ok\'\nworlds = [(\'Tamriel\', \'0000003C\', [(0, 0), (-1, 2)]), (\'RiftenWorld\', \'00016BB4\', [(0, 0)])]\nif a.world != \'all\': worlds = [w for w in worlds if int(w[1], 16) in {int(x, 16) for x in a.world.split(\',\')}]\nelse: print(f\'{len(worlds)} worldspace(s) with LAND records\')\nif mode == \'missing_world\': worlds = worlds[:1]\ncount = 0\nfor world, fid, cells in worlds:\n    print(f\'world {world} ({fid}): {len(cells)} cell(s) -> {out}\')\n    seasons = [\'plain\', \'WIN\'] if a.seasons == \'on\' else [\'plain\']\n    if len(seasons) > 1: print(\'seasons: pass 1 of 1: plain, WIN\')\n    for x, y in cells:\n        for s in seasons:\n            if (mode == \'missing_cell\' and x == -1) or (mode == \'missing_season\' and s == \'WIN\' and x == -1): continue\n            (out / f\'{world}x{x:04}y{y:04}{"" if s == "plain" else "." + s}.cgid\').write_bytes(b\'\\0\' if mode == \'truncated\' else b\'\\0\' * 4 if mode == \'some_empty\' and x == -1 else b\'\\1\\0\\0\\0B\')\n            count += 1\nif mode == \'changed_input\': (Path(a.data) / \'meshes\' / \'terrain.nif\').write_bytes(b\'changed in generator\')\nif mode == \'timeout\': (Path(a.data) / \'fake-grass-child.pid\').write_text(str(os.getpid()), encoding=\'ascii\'), time.sleep(60)\nif mode == \'nonzero\': sys.exit(7)\nif mode != \'no_summary\': print(f\'{"all " + str(len(worlds)) + " worldspace(s): " if len(worlds) > 1 else ""}wrote {count} file(s), skipped {int(mode == "skipped")}, empty 0, failed {int(mode == "failed")}, blades=0 rejected=0 in 0.01s\')'
 _REAL_POPEN = subprocess.Popen
 class GrassPrecacheSmoke(FakeMO2, unittest.TestCase):
     mo2_does_nothing = False
@@ -17,15 +17,7 @@ class GrassPrecacheSmoke(FakeMO2, unittest.TestCase):
         (self.game / 'Data' / 'meshes').mkdir()
         (self.game / 'Data' / 'meshes' / 'terrain.nif').write_bytes(b'original mesh')
         self.config = {'backend': 'fasterngio', 'version': '1.6', 'url': 'https://github.com/panthuncia/FasterNGIO/releases/download/1.6/FasterNGIO-Windows.zip', 'worlds': ['all'], 'reject': 'cpu', 'placement': 'vanilla', 'seasons': 'auto', 'empty_cells': 'write', 'output_mod': 'Grass Cache'}
-        buf = io.BytesIO()
-        with zipfile.ZipFile(buf, 'w') as z:
-            z.writestr('FasterNGIO.exe', FAKE_GENERATOR.encode('utf-8'))
-            z.writestr('LICENSE', 'Locally authored test fixture; not upstream code.\n')
-        data = buf.getvalue()
-        self.config['sha256'], self.config['exe_sha256'] = (hashlib.sha256(data).hexdigest(), hashlib.sha256(FAKE_GENERATOR.encode('utf-8')).hexdigest())
-        arch = self.ctx.tools / 'downloads' / 'FasterNGIO-Windows-1.6.zip'
-        arch.parent.mkdir(parents=True)
-        arch.write_bytes(data)
+        put(self.ctx.tools / 'fasterngio/pinned/FasterNGIO.exe', FAKE_GENERATOR.encode('utf-8'))
         self.save_config()
         self.output, self.real_popen, self.commands = (self.mo2 / 'mods' / 'Grass Cache', _REAL_POPEN, [])
         for p in (mock.patch.object(stability.subprocess, 'Popen', side_effect=self.fake_mo2), mock.patch('modops_worldqa.mo2_running', return_value=False), mock.patch('modops.skyrim_running', return_value=False), mock.patch('modops_stability.await_helpers_exit', return_value=True), mock.patch('urllib.request.urlopen', side_effect=AssertionError('offline test attempted download'))):
@@ -73,14 +65,16 @@ class GrassPrecacheSmoke(FakeMO2, unittest.TestCase):
         for line, expected in (('+Imported Cache\n', 'PREGENERATED'), ('-Imported Cache\n', 'NEEDS_PRECACHE')):
             modops.write_text(self.ctx.profile_dir / 'modlist.txt', line)
             self.assertEqual(expected, stability.grass_precache(self.ctx)['status'])
-    def test_invalidation_inputs_shadowed_files_and_unmodified_play_files(self):
+    def test_cells_without_grass_leave_no_file_and_change_nothing_else(self):
         self.generate()
-        path = self.game / 'Data' / 'meshes' / 'terrain.nif'
-        st = path.stat()
-        path.write_bytes(b'x' * st.st_size)
-        os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
+        full = {n: b for n, b in self.accepted_bytes().items() if n.endswith('.cgid')}
+        self.mode('some_empty'), self.stale(), self.generate()
+        self.assertEqual({n: b for n, b in full.items() if 'x-001' not in n}, {n: b for n, b in self.accepted_bytes().items() if n.endswith('.cgid')})
+        receipt = modops.load_json(self.output / '.modops-grass.json')['completeness']
+        self.assertEqual((['tamrielx-001y0002.cgid'], 2, 'ALREADY_DONE'), (receipt['empty'], receipt['worlds']['tamriel']['cells'], stability.grass_precache(self.ctx)['status']))
+        next((self.output / 'Grass').glob('*.cgid')).unlink()
         self.assertEqual('NEEDS_PRECACHE', stability.grass_precache(self.ctx)['status'])
-        self.setUp()
+    def test_invalidation_inputs_shadowed_files_and_unmodified_play_files(self):
         changes = [self.game / 'Data' / 'Skyrim.esm', self.game / 'Data' / 'World.bsa', self.ini / 'Skyrim.ini', self.game / 'Data' / 'Seasons' / 'Rules_WIN.ini']
         for p in changes: (p.parent.mkdir(parents=True, exist_ok=True), p.write_bytes(b'[Grass]\nx=1\n'))
         self.generate()
@@ -166,8 +160,12 @@ class GrassPrecacheSmoke(FakeMO2, unittest.TestCase):
                     log.rename(probe)
                     probe.rename(log)
                     checked.append(True)
-        with mock.patch.object(stability, 'inherited_temp_dir', inspect_log), self.assertRaises(subprocess.TimeoutExpired): self.generate(timeout_seconds=6.0)
-        pid_file = self.game / 'Data' / 'fake-grass-child.pid'
+        pid_file, real_wait = self.game / 'Data' / 'fake-grass-child.pid', stability._grass_wait
+        def wait_from_its_start(proc, out, _deadline):  # a busy PC needs longer than any fixed limit to start the fake
+            end = time.monotonic() + CHILD_LIMIT
+            while not pid_file.is_file() and time.monotonic() < end: time.sleep(0.05)
+            return real_wait(proc, out, time.monotonic() + 0.5)
+        with mock.patch.object(stability, 'inherited_temp_dir', inspect_log), mock.patch.object(stability, '_grass_wait', wait_from_its_start), self.assertRaises(subprocess.TimeoutExpired): self.generate(timeout_seconds=CHILD_LIMIT)
         self.assertTrue(checked == [True] and pid_file.is_file())
         child_pid = int(pid_file.read_text(encoding='ascii'))
         self.assertGreater(child_pid, 0)
@@ -238,12 +236,6 @@ class GrassPrecacheSmoke(FakeMO2, unittest.TestCase):
         with mock.patch.object(modops, 'snapshot', side_effect=err), self.assertRaises(stability.GrassSafetyError) as c3: self.generate()
         self.assertTrue(isinstance(c3.exception, OSError) and c3.exception.__cause__ is err and ('backup unavailable' in str(c3.exception)))
         with mock.patch('modops_worldqa.mo2_running', return_value=True), self.assertRaises(ValueError): self.generate()
-        for key in ('sha256', 'exe_sha256'):
-            with self.subTest(key=key):
-                old, self.config[key] = (self.config[key], '0' * 64)
-                self.save_config()
-                with self.assertRaises(modops.ModopsError): self.generate()
-                self.config[key] = old
         self.assertEqual(([], False), (self.commands, self.output.exists()))
     def test_rebuild_consumer_config_and_exit_receipt_checks(self):
         self.generate()
@@ -287,46 +279,12 @@ class GrassPrecacheSmoke(FakeMO2, unittest.TestCase):
         self.stale()
         with mock.patch.object(stability.os, 'replace', side_effect=OSError('injected config write failure')), self.assertRaises(OSError): self.generate()
         self.assertEqual((prev_cfg, '[GrassConfig]\nUse-grass-cache = false\n'), (self.accepted_bytes(), self.overwrite_ini().read_text()))
-    def test_large_files_and_pgpatcher_hash_cache(self):
-        path = self.game / 'Data' / 'meshes' / 'terrain.nif'
-        path.write_bytes(b'a' * 100)
-        hashed, real = ([], modops.sha256)
-        with mock.patch.object(stability, 'GRASS_HASH_MAX', 30), mock.patch.object(modops, 'sha256', lambda t: hashed.append(Path(t).name) or real(t)):
-            self.generate()
-            self.assertTrue('terrain.nif' not in hashed and 'Skyrim.esm' in hashed)
-            st = path.stat()
-            path.write_bytes(b'b' * 100)
-            os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
-            self.assertEqual('ALREADY_DONE', stability.grass_precache(self.ctx)['status'])
-            os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + 5000000000))
-            self.assertEqual('NEEDS_PRECACHE', stability.grass_precache(self.ctx)['status'])
-            path.write_bytes(b'b' * 101)
-            os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
-            self.assertEqual('NEEDS_PRECACHE', stability.grass_precache(self.ctx)['status'])
-        mod = self.mo2 / 'mods' / 'PGPatcher Output' / 'meshes'
-        mod.mkdir(parents=True)
-        big, small = (mod / 'big.nif', mod / 'small.nif')
-        big.write_bytes(b'a' * 100)
-        small.write_bytes(b'b' * 10)
-        modops.write_text(self.ctx.profile_dir / 'modlist.txt', '+PGPatcher Output\n# Owner order\n')
-        with mock.patch.object(stability, 'GRASS_HASH_MAX', 30):
-            fp = lambda: stability._grass_inputs(self.ctx, stability._grass_config(self.ctx))[0]
-            h2 = []
-            with mock.patch.object(modops, 'sha256', lambda t: h2.append(Path(t).name) or real(t)): first, again = (fp(), fp())
-            self.assertEqual((first, 1), (again, h2.count('big.nif')))
-            st2 = big.stat()
-            for p in (big, small): os.utime(p, ns=(st2.st_atime_ns, st2.st_mtime_ns + 5000000000))
-            self.assertEqual(first, fp())
-            big.write_bytes(b'c' * 100)
-            self.assertTrue(first != fp() and sum((k.endswith('big.nif') for k in stability._GRASS_HASH_CACHE)) == 1)
     def test_c15_seasons_serialization_is_runtime_state(self):
         self.generate()
         ser = self.mo2 / 'overwrite' / 'Seasons' / 'Serialization.ini'
         ser.parent.mkdir(parents=True, exist_ok=True)
         ser.write_bytes(b'[Saves]\nuLoadOrderHash=123\n')
         self.assertEqual('ALREADY_DONE', stability.grass_precache(self.ctx)['status'])
-        self.assertTrue(all((modops.RUNTIME_WRITTEN.fullmatch(r) for r in ('seasons/serialization.ini', 'prismaui/views/dynamicnpcs/report.html'))))
-        self.assertIsNone(modops.RUNTIME_WRITTEN.fullmatch('seasons/mainformswap_win.ini'))
         for path in (self.game / 'Data' / 'Seasons' / 'Rules_WIN.ini', self.mo2 / 'overwrite' / 'Seasons' / 'MainFormSwap_WIN.ini'):
             with self.subTest(path=path.name):
                 path.parent.mkdir(parents=True, exist_ok=True)

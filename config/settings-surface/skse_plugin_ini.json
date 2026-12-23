@@ -24,34 +24,5 @@
       "true"
     ]
   ],
-  "grass_consumer_edit": "[GrassConfig] Use-grass-cache = true in SKSE/Plugins/GrassControl.ini",
-  "grass_config_rel": "skse/plugins/grasscontrol.ini",
-  "grass_skse_files": [
-    "skse/plugins/grasscontrol.ini",
-    "skse/plugins/ngio-ng.dll",
-    "skse/plugins/po3_seasonsofskyrim.dll",
-    "skse/plugins/po3_seasonsofskyrim.ini",
-    "skse/plugins/po3_tweaks.dll"
-  ],
-  "only_worlds": [
-    "GrassConfig",
-    "Only-pregenerate-world-spaces"
-  ],
-  "fallback_keys": [
-    [
-      "GrassConfig",
-      "Use-grass-cache",
-      "false"
-    ],
-    [
-      "GrassConfig",
-      "Only-load-from-cache",
-      "false"
-    ],
-    [
-      "GrassConfig",
-      "Load-from-BSA",
-      "true"
-    ]
-  ]
+  "grass_consumer_edit": "[GrassConfig] Use-grass-cache = true in SKSE/Plugins/GrassControl.ini"
 }

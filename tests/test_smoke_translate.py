@@ -923,7 +923,7 @@ class GapSmoke(_ProfileBase, unittest.TestCase):
                          (lp_res["coverage"]["before"]["CHS"], lp_res["coverage"]["after"]["CHS"], lp_res["todo"]["strings"], lp_res["fill"]["skipped"]["by_reason"],
                           [(e["text"], e["class"]) for m in lp_todo["mods"] for e in m["entries"]], (self.mo2 / "mods/Base/A.esp").read_bytes()))
         npc_plug = "NPC Appearances Local.esp"
-        targets = [(0x0F1A49, "矮人高级炼金术士护手", "矮人高階煉金術士護手", 101, "矮人短稱"), (0x045BE0, "精灵高级炼金术士护手", "精靈高階煉金術士護手", 102, "精靈短稱"), (0x102D63, "翠琉璃高级毁灭护甲", "翠琉璃高階毀滅護甲", 103, "琉璃短稱")]
+        targets = [(0x0F1A49, "矮人高级炼金术士护手", "矮人高階煉金術士護手", 101, "矮人短稱"), (0x045BE0, "精灵高级炼金术士护手", "精靈高階煉金術士護手", 102, "精靈短稱"), (0x102D63, "翠琉璃高级毁灭护甲", "玻璃岩高階毀滅護甲", 103, "琉璃短稱")]
         npc_src = plugin_bytes([group("NPC_", b"".join(record("NPC_", fid, [sub("EDID", z(f"Npc_{i}")), sub("FULL", z(src)), sub("SHRT", U32(sid)), sub("RNAM", U32(0x00000500 + i)),
                                                                              sub("ACBS", bytes((i + 1, 2, 3, 4))), sub("ZZZZ", bytes((9, 8, 7, i)))], compress=True)
                                                        for i, (fid, src, _, sid, _) in enumerate(targets)))], localized=True)
@@ -1068,7 +1068,7 @@ class GapSmoke(_ProfileBase, unittest.TestCase):
         il_out = tr.parse_strings(emitted["Strings/skyrim_english.ilstrings"], "ilstrings")
         st_out = tr.parse_strings(emitted["Strings/skyrim_english.strings"], "strings")
         dg_out = tr.parse_strings(emitted["Strings/dawnguard_english.strings"], "strings")
-        self.assertEqual(("真正的諾德人永不退縮！".encode("utf-8"), "有什麼……可以效勞的？".encode("utf-8"), b"???", "．．．".encode("utf-8"), "黎明守衛".encode("utf-8")),
+        self.assertEqual(("真正的諾德人永不退縮！".encode("utf-8"), "有什麼……可以效勞的？".encode("utf-8"), b"???", "．．．".encode("utf-8"), "暮光守衛".encode("utf-8")),
                          (il_out[0x00021E], il_out[0x0001B9], il_out[0x000999], st_out[0x01050C], dg_out[0x000401]))
         for blob, kind in ((emitted["Strings/skyrim_english.ilstrings"], "ilstrings"), (emitted["Strings/skyrim_english.strings"], "strings"), (emitted["Strings/dawnguard_english.strings"], "strings")):
             for v in tr.parse_strings(blob, kind).values(): self.assertNotIn("\ufffd", v.decode("utf-8"))

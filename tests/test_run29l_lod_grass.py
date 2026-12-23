@@ -1,6 +1,7 @@
 import struct, sys, tempfile, unittest
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+import fixture  # noqa: F401  a quiet PC
 import modops_autogen as ag
 def tes4(flags): return b"TES4" + struct.pack("<II", 0, flags) + b"\0" * 12
 class Run29lTests(unittest.TestCase):
@@ -18,12 +19,4 @@ class Run29lTests(unittest.TestCase):
             self.assertIn("slot 0x2 = 'c.esp'", ag.name_unresolved_formid(ctx, msg.replace("001", "002")))  # Skyrim.ccc cc.esl is implicit slot 0
             self.assertEqual("plain", ag.name_unresolved_formid(ctx, "plain"))
             self.assertEqual(msg.replace("001", "7FF"), ag.name_unresolved_formid(ctx, msg.replace("001", "7FF")))
-    def test_grass_timeout_retries_with_larger_budget(self):
-        with tempfile.TemporaryDirectory() as t:
-            prof = Path(t); ctx = type("C", (), {"profile_dir": prof})()
-            ag.write_state(prof / "modops-grass-auto.json", {"fingerprint": "f", "status": "FAILED", "budget_seconds": 10800})
-            pc = lambda c, execute=False, timeout_seconds=None: {"status": "PASS" if execute else "NEEDS_PRECACHE"}
-            hooks = ag.Hooks(fetch_json=lambda url: {"queue_running": [], "queue_pending": []}, lease=lambda *_: None)
-            run = lambda budget: ag.grass_after_verify(ctx, {"grass_precache": True, "grass_timeout_seconds": budget}, hooks, grass_precache=pc, fingerprint="f")["status"]
-            self.assertEqual(("ALREADY_TRIED", "DONE"), (run(10800), run(28800)))
 if __name__ == "__main__": unittest.main()

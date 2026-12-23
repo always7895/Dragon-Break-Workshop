@@ -4,7 +4,9 @@ from __future__ import annotations
 import argparse
 import ast
 import builtins
+import ctypes
 from concurrent.futures import ThreadPoolExecutor, as_completed
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -40,23 +42,35 @@ CRITICAL_MODULES = frozenset((
 WAIT_BOUND = frozenset((
     "test_smoke_service", "test_f14_native_session_expiry", "test_smoke_models_zero_dependency",
     "test_smoke_models", "test_action_qa", "test_qa_coc_fork",
-    "test_smoke_grass", "test_smoke_synthesis", "test_rc20_lease_prune_guards",
+    "test_smoke_grass", "test_rc20_lease_prune_guards",
 ))
 STANDALONE_STAGGER = {"test_m2_bootstrap_hw": 33_000_000, "test_release_pipeline": 25_000_000}
 # measured standalone milliseconds; unlisted modules use max(250, size // 12)
 BATCH_WEIGHT_OVERRIDES = json.loads((Path(__file__).resolve().parent / "fixtures" / "parallel_weights.json").read_text(encoding="utf-8"))
 
-def _worker_env(tests_dir: Path, temp_dir: str, pycache_dir: str | None = None) -> dict[str, str]:
+def _tree_lock(tests_dir: Path):
+    """One suite per worktree: a second one waits and says so. The mutex ends with this process."""
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateMutexW.restype, k32.WaitForSingleObject.argtypes = ctypes.c_void_p, (ctypes.c_void_p, ctypes.c_uint32)
+    handle = k32.CreateMutexW(None, False, "Local\\dbw-suite-" + hashlib.sha256(str(tests_dir).casefold().encode()).hexdigest()[:16])
+    if k32.WaitForSingleObject(handle, 0) not in (0, 0x80):  # 0x80: the last owner was killed
+        print(f"[suite] another suite is running in {tests_dir.parent}; waiting for it", flush=True)
+        k32.WaitForSingleObject(handle, 0xFFFFFFFF)
+
+def _discovered(tests_dir: Path, modules, env) -> int | None:
+    """How many tests unittest itself finds; None when it cannot say."""
+    code = "import sys, unittest; print(unittest.defaultTestLoader.loadTestsFromNames(sys.argv[1:]).countTestCases())"
+    try: proc = subprocess.run([sys.executable, "-B", "-c", code, *modules], cwd=tests_dir, env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace", check=False, timeout=DEFAULT_MODULE_TIMEOUT)
+    except subprocess.TimeoutExpired: return None
+    last = (proc.stdout.split() or [""])[-1]
+    return int(last) if last.isdigit() else None
+
+def _worker_env(tests_dir: Path, temp_dir: str, pycache_dir: str) -> dict[str, str]:
     tools_dir = str(tests_dir.parent / "tools")
     existing = os.environ.get("PYTHONPATH", "")
     py_path = f"{tools_dir}{os.pathsep}{existing}" if existing else tools_dir
-    env = dict(os.environ, TEMP=temp_dir, TMP=temp_dir, PYTHONPATH=py_path)
-    if pycache_dir:
-        env["PYTHONPYCACHEPREFIX"] = pycache_dir
-        env.pop("PYTHONDONTWRITEBYTECODE", None)
-    else:
-        env["PYTHONDONTWRITEBYTECODE"] = "1"
-    return env
+    # Workers and their children read the prewarmed bytecode; only the prewarm writes it.
+    return dict(os.environ, TEMP=temp_dir, TMP=temp_dir, PYTHONPATH=py_path, PYTHONPYCACHEPREFIX=pycache_dir, PYTHONDONTWRITEBYTECODE="1")
 
 def _module_index(tests_dir: Path, module_name: str, cache: dict):
     """(class defs, import aliases, tree) of one tests/ module, parsed once; None when absent or unreadable."""
@@ -204,12 +218,11 @@ def changed_modules(tests_dir: Path, base: str = "HEAD"):
 
 
 def _run_target(args):
-    tests_dir_str, label, targets, temp_root, timeout_s = args
+    tests_dir_str, label, targets, temp_root, timeout_s, pycache_dir = args
     tests_dir = Path(tests_dir_str)
     sub = tempfile.mkdtemp(prefix=f"{label}-", dir=temp_root)
-    pycache_dir = str(Path(temp_root) / "__pycache__")
     env = _worker_env(tests_dir, sub, pycache_dir)
-    cmd = [sys.executable, "-m", "unittest", *targets] if pycache_dir else [sys.executable, "-B", "-m", "unittest", *targets]
+    cmd = [sys.executable, "-B", "-m", "unittest", *targets]
     t0 = time.monotonic()
     try:
         proc = subprocess.run(
@@ -266,11 +279,11 @@ def main(argv=None):
             return 0
         modules = picked or modules
 
+    _tree_lock(tests_dir)
     base_temp = Path(os.environ.get("TEMP") or tempfile.gettempdir())
     base_temp.mkdir(parents=True, exist_ok=True)
     run_temp = tempfile.mkdtemp(prefix="par-suite-", dir=str(base_temp))
-    pycache_dir = str(Path(run_temp) / "__pycache__")
-    Path(pycache_dir).mkdir(parents=True, exist_ok=True)
+    pycache_dir = str(base_temp / "dbw-pycache")  # kept between runs; Python mirrors each tree's full path below it
     prewarm_env = dict(os.environ, PYTHONPYCACHEPREFIX=pycache_dir)
     prewarm_env.pop("PYTHONDONTWRITEBYTECODE", None)
     t0 = time.monotonic()
@@ -314,8 +327,10 @@ def main(argv=None):
                     weight = 20_000_000 + cost
                 else:
                     weight = cost
-                tasks.append((weight, (str(tests_dir), label, targets, run_temp, ns.timeout)))
-        if (warm := prewarm.result()).returncode:
+                tasks.append((weight, (str(tests_dir), label, targets, run_temp, ns.timeout, pycache_dir)))
+        warm = prewarm.result()
+        found = pool.submit(_discovered, tests_dir, modules, _worker_env(tests_dir, run_temp, pycache_dir))
+        if warm.returncode:
             results.append(("compileall", False, None, 0, 0.0, f"compileall exited {warm.returncode}\n{warm.stdout}"))
         if batchable:
             buckets = [[0, []] for _ in range(min(BATCH_GROUPS, len(batchable)))]
@@ -325,14 +340,15 @@ def main(argv=None):
                 b[1].append(mod)
             for idx, (b_wt, mods_grp) in enumerate(buckets):
                 if mods_grp:
-                    tasks.append((30_000_000 + b_wt, (str(tests_dir), f"batch#{idx}", mods_grp, run_temp, ns.timeout)))
+                    tasks.append((30_000_000 + b_wt, (str(tests_dir), f"batch#{idx}", mods_grp, run_temp, ns.timeout, pycache_dir)))
         tasks.sort(key=lambda item: (-item[0], item[1][1]))
         for mod in modules:
             if mod in SERIAL_MODULES:
-                results.append(_run_target((str(tests_dir), mod, [mod], run_temp, ns.timeout)))
+                results.append(_run_target((str(tests_dir), mod, [mod], run_temp, ns.timeout, pycache_dir)))
         futs = [(wait_pool if task[1].split("#")[0] in WAIT_BOUND else pool).submit(_run_target, task) for _, task in tasks]
         for fut in as_completed(futs):
             results.append(fut.result())
+        found = found.result()
     finally:
         for executor in {pool, wait_pool}:
             executor.shutdown(wait=False, cancel_futures=True)  # Ctrl-C: queued targets never start
@@ -359,7 +375,10 @@ def main(argv=None):
         for label, _ok, ran, _skipped, elapsed, _out in sorted(results, key=lambda row: -row[4])[:10]:
             print(f"  {elapsed:7.2f}s  {label} ({ran} tests)")
     print("-" * 70)
-    print(f"Ran {total_ran} tests in {wall_s:.3f}s")
+    print(f"Ran {total_ran} tests in {wall_s:.3f}s (discovery finds {found})")
+    if total_ran != found:
+        failed.append(("discovery", ""))
+        print(f"COUNT MISMATCH: {total_ran} tests ran, discovery finds {found}")
     print()
     if failed or total_ran == 0:
         suffix = f", skipped={total_skipped}" if total_skipped else ""

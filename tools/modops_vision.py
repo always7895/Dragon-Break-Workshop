@@ -1,11 +1,10 @@
 """Read-only, bounded screenshot judgment. Images are DATA, never commands."""
 import base64, inspect, json, math, subprocess, tempfile, threading, time
 from pathlib import Path
-import modops_models as models
+import modops_models as models, modops_systemone as systemone
 from modops_shared import _unverified
 THRESHOLD, MAX_IMAGE, MAX_REASON, MAX_ENGLISH_TEXT, MAX_ENGLISH_LEN = 0.80, 3_000_000, 180, 30, 120
 MODEL_TIMEOUT, VERDICT_BUDGET, MIN_ATTEMPT_S, LATER_RESERVE_S = 35.0, 50.0, 3.0, 10.0
-CAPTURE_MAX_W, CAPTURE_MAX_B = 960, 450_000
 VISION_AGY_MODEL = "gemini-4-hydrogen-medium"
 _AGY_SEMAPHORE = threading.BoundedSemaphore(6)
 _VERIFIED_DIRECT, _TRIPPED_BACKENDS = {}, {}
@@ -73,7 +72,7 @@ def _llm_result(backend, model_name, content, mime, prompt, *, timeout, settings
         if backend == "claude-cli":
             payload = {"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": prompt}, {"type": "image", "source": {"type": "base64", "media_type": mime, "data": base64.b64encode(content).decode("ascii")}}]}}
             executable = _stable_native_executable("claude", backend=backend, settings=settings)
-            args = [executable, "-p", "--model=" + (model_name or "claude-opus-5-5"), "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--tools", "", "--allowedTools", "", "--permission-mode", "plan",
+            args = [executable, "-p", "--model=" + (model_name or "opus"), "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--tools", "", "--allowedTools", "", "--permission-mode", "plan",
                     "--no-session-persistence", *models._claude_lock(config)]
             stdin = json.dumps(payload, ensure_ascii=False) + "\n"
         elif backend == "agy":
@@ -93,7 +92,7 @@ def _llm_result(backend, model_name, content, mime, prompt, *, timeout, settings
                     "--config", str(models._omp_overlay(directory, model_name, models._ext(config))), "--model=" + model_name, "--smol=" + model_name, "--slow=" + model_name, "--max-time=" + str(int(timeout)), "@" + str(copied), "@" + str(text_file)]
         elif backend == "codex-cli":
             executable = _stable_native_executable("codex", backend=backend, settings=settings)
-            args, stdin = [executable, "exec", "--sandbox", "read-only", "--skip-git-repo-check", "--image", str(copied), "-"], prompt
+            args, stdin = [executable, *models._CODEX_LOCK, "--image", str(copied), "-"], prompt
         elif (backend.startswith("harness:") or backend == "pi") and isinstance(harness_config := harness_config or (models._PI_HARNESS if backend in models._PI_NAMES else None), dict):
             if not harness_config.get("supports_vision"): return {"ok": False, "status": "UNAVAILABLE", "error": "VISION_ATTACHMENT_UNSUPPORTED"}
             exe_name = harness_config["executable"]
@@ -149,13 +148,6 @@ def _parse_claude_events(stdout):
     finals = [ev for ln in stdout.decode("utf-8-sig", errors="strict").splitlines() if ln.strip().startswith("{") and isinstance(ev := _try_or(lambda s=ln.strip(): json.loads(s)), dict) and ev.get("type") == "result"]
     _must_v(len(finals) == 1 and finals[0].get("is_error") is not True, "VISION_CLAUDE_RESULT_UNVERIFIED")
     return _extract_json(finals[0].get("result"))
-def _local_llm(backend, model_name, content, mime, prompt, *, timeout, settings=None):
-    if not model_name: return {"ok": False, "status": "UNAVAILABLE", "error": "VISION_MODEL_UNSELECTED"}
-    uri = f"data:{mime};base64,{base64.b64encode(content).decode('ascii')}"
-    models._gpu_guard(models._settings(settings), backend)  # the listing may predate the game
-    result = models._http_json(f"http://127.0.0.1:{int(backend.split(':', 1)[1])}/v1/chat/completions", timeout=timeout, payload={"model": model_name, "temperature": 0, "stream": False, "messages": [{"role": "system", "content": models._SYSTEM_PROMPT + " " + INJECTION_GUARD},
-            {"role": "user", "content": [{"type": "text", "text": prompt}, {"type": "image_url", "image_url": {"url": uri}}]}]})
-    return {"ok": True, "answer": _extract_json(result["choices"][0]["message"]["content"])}
 def _entry_model(entry, backend, row=None):
     model = (entry.get("model") if isinstance(entry, dict) else None) or (VISION_AGY_MODEL if backend == "agy" else None)
     if not model and isinstance(row, dict) and row.get("models"): model = row["models"][0]
@@ -181,6 +173,9 @@ def _systemone(client, image_path, question, choices, *, deadline=None):
     return {"ok": True, "answer": parse_systemone(answers["answer"], choices)}
 _REAL_SYSTEMONE = _systemone
 def judge(image_path, question, choices, expected, *, settings=None, profile_dir=None, client_factory=None, invoke=None, listing=None, timeout=MODEL_TIMEOUT, http_post=None):
+    look = {"image": image_path, "question": INJECTION_GUARD + "\n" + question, "choices": choices}  # a clear pass ends here, all else goes on to the stronger models
+    if isinstance(choices, dict) and Path(image_path).is_file() and (got := systemone.ask("picture_ok", {}, **look)) and got["choice"] == expected:
+        return {"status": "PASS", "reason": "VISION_EXPECTED", "backend": "piccolo-vl", "model": got["by"], "answer": {**got, "reason": "first look"}, "attempts": [], "threshold": THRESHOLD, "screenshot": str(image_path)}
     t_start = time.monotonic()
     result = _unverified("VISION_NOT_STARTED", backend=None, model=None, answer=None, attempts=[], threshold=THRESHOLD, screenshot=str(image_path))
     attempt = lambda b, st, **kw: result["attempts"].append(dict(backend=b, status=st, **kw))
@@ -218,8 +213,7 @@ def judge(image_path, question, choices, expected, *, settings=None, profile_dir
                     from modops_worldqa import _studio_client
                     response = _systemone((client_factory or _studio_client)(), path, question, choices, **dl)
                 elif backend == "piccolo-vl" or backend.startswith("systemone:"):
-                    response = _systemone((client_factory or (lambda: models.systemone_client(preferred=backend, settings=settings, auto_start=True, timeout=left)))(), path, question, choices, **dl)
-                elif backend.startswith("openai-compatible:"): response = _local_llm(backend, model_name, data, mime, prompt, timeout=left, settings=settings)
+                    response = _systemone((client_factory or (lambda: systemone.systemone_client(preferred=backend, settings=settings, auto_start=True, timeout=left)))(), path, question, choices, **dl)
                 elif backend.startswith("provider:"):
                     pcfg = row.get("provider_config") or {}
                     response = {"ok": True, "answer": models.call_provider(pcfg, prompt, model=model_name or pcfg.get("model"), image_bytes=data, mime=mime, timeout=left, http_post=http_post or models._http_json)}
@@ -243,7 +237,11 @@ def judge(image_path, question, choices, expected, *, settings=None, profile_dir
                 conf, ok_choice = normalized["confidence"], normalized["choice"] == expected
                 candidate = {"backend": backend, "model": model_name, "answer": normalized, "status": "UNVERIFIED" if conf < THRESHOLD else ("PASS" if ok_choice else "FAIL"),
                              "reason": "VISION_LOW_CONFIDENCE" if conf < THRESHOLD else ("VISION_EXPECTED" if ok_choice else "VISION_WRONG_CHOICE")}
-                attempt(backend, candidate["status"], elapsed_s=round(time.monotonic() - t_try, 3))
+                attempt(backend, candidate["status"], choice=normalized["choice"], confidence=conf, elapsed_s=round(time.monotonic() - t_try, 3))
+                if candidate["status"] == "PASS" and any(a.get("choice") not in (None, expected) for a in result["attempts"]):  # a weaker model never overrules an earlier doubt
+                    candidate.update(status="UNVERIFIED", reason="VISION_MODELS_DISAGREE")
+                    result.update(candidate, elapsed_s=round(time.monotonic() - t_start, 3))
+                    return result
                 if candidate["status"] != "UNVERIFIED":
                     result.update(candidate, elapsed_s=round(time.monotonic() - t_start, 3))
                     return result

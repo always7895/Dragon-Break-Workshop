@@ -4,6 +4,7 @@ import unittest
 from pathlib import Path
 
 sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parents[1] / "tools")]
+import fixture  # noqa: F401  a quiet PC
 import modops_uiqa as ui  # noqa: E402
 from test_t20_qa import FakeNative, FakeSender  # noqa: E402
 
@@ -31,7 +32,7 @@ class SmokeUiReportOnlyTests(unittest.TestCase):
 
     def test_default_gating_smoke_report_only_and_worldqa_wiring(self):
         r_def = self.run_ui(Judge(language=FAIL), phase="menus")
-        self.assertTrue(r_def["status"] == "UNVERIFIED" and any(c["status"] == "FAIL" for c in r_def["checks"]) and "report_only" not in r_def)
+        self.assertTrue(r_def["status"] == "UNVERIFIED" and any(c["status"] == "FAIL" for c in r_def["checks"]) and {w["name"] for w in r_def["report_only"]} == ui.MENU_OPTIONAL)  # out of reach of this fake
         v_def = ui.ui_verdict({"path": "m.png"}, "main_menu", judge=Judge(language=FAIL))
         self.assertTrue(v_def["status"] == "FAIL" and "report_only" not in v_def)
         r_mcm = self.run_ui(Judge(mcm_reachable=False), phase="mcm")
@@ -44,7 +45,7 @@ class SmokeUiReportOnlyTests(unittest.TestCase):
             if c.get("verdict") and c["verdict"].get("parts"):
                 self.assertEqual(("PASS", "FAIL", [{"part": "language", "status": "FAIL", "reason": "VISION_WRONG_CHOICE"}]),
                                  (c["status"], c["verdict"]["parts"]["language"]["status"], c["verdict"]["report_only"]))
-        self.assertTrue("inventory.language" in {w["name"] for w in r_sm["report_only"]} and all(w["status"] == "FAIL" for w in r_sm["report_only"]))
+        self.assertTrue("inventory.language" in {w["name"] for w in r_sm["report_only"]} and all(w["status"] == "FAIL" for w in r_sm["report_only"] if w["name"] not in ui.MENU_OPTIONAL))
         r_scr = self.run_ui(Judge(screen=FAIL), phase="menus", **self.FLAGS)
         self.assertTrue(r_scr["status"] == "UNVERIFIED" and any(c["status"] == "FAIL" for c in r_scr["checks"]))
         r_mr = self.run_ui(Judge(mcm_reachable=False), phase="mcm", **self.FLAGS)

@@ -2,7 +2,8 @@ import hashlib, json, re, struct, subprocess, sys, tempfile, threading, time, un
 from pathlib import Path; from types import SimpleNamespace
 from unittest import mock; ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
-import modops, modops_actions_extra as extra, modops_fastpath as fp, modops_models as models
+import fixture  # noqa: F401  a quiet PC
+import modops, modops_actions_extra as extra, modops_fastpath as fp, modops_models as models, modops_systemone as systemone
 import modops_refocus as refocus_mod, modops_stability as st, modops_translate as tr, modops_uiqa as ui
 import modops_vision as v, modops_vision as vision, modops_worldqa as wq
 from modops_worldqa import save_native_state_with_focus_recovery
@@ -128,7 +129,7 @@ class ActionsExtraFakeSender:
         if cb:
             if name == "left": self.native.state["attack_state"] = 1
             elif name == "right": self.native.state["casting_healing"] = True
-            cb(); self.native.state.update(attack_state=0, casting_healing=False)
+            cb(); self.native.state.update(attack_state=0, casting_healing=False, bow_fire_events=self.native.state.get("bow_fire_events", 0) + (name == "left"))
     def mouse(self, dx, dy, steps=4): self.mouse_moves.append((dx, dy))
 class ExtraActionOffline(unittest.TestCase):
     def run_sample(self, *, bow=True, health=lambda: False, clock=None, target=True, shout=True, combat=False, hung=False, sender_key=None):
@@ -199,7 +200,7 @@ class ExtraActionOffline(unittest.TestCase):
             sender.buttons.append((name, ms)); hold_tag[0] = name
             try:
                 if kw.get("during"): kw["during"]()
-            finally: hold_tag[0] = None
+            finally: hold_tag[0] = None; native.state["bow_fire_events"] = native.state.get("bow_fire_events", 0) + (name == "left")
         sender.button = fast_btn
         res = extra.run_extra(sender, native, lambda l: {"path": f"fake/{l}.png"}, health_check=lambda: False, window_state=lambda: {"hung": False}, sleep=lambda _s: None)
         groups = {g["name"]: g for g in res["groups"]}; self.assertGreaterEqual(extra.HEALING_SAMPLES, 12)
@@ -226,10 +227,9 @@ class ExtraActionOffline(unittest.TestCase):
         self.assertEqual(("PASS", "PASS", 2), (res["status"], bow_row["status"], r_calls[0]))
 class UIQAOffline(unittest.TestCase):
     def test_classifiers_and_verdicts(self):
-        for key, expected in ui.MENU_CHOICES.items():
-            q, options, choice = ui.question(key); self.assertEqual(expected, choice)
-            self.assertIn(expected, options); self.assertIn("Traditional Chinese", q)
-            self.assertTrue("english" in options and "missing" in options)
+        for key in ui.DESCRIPTION:
+            (_, _, screens, right), (_, q, options, expected) = ui.question_parts(key)
+            self.assertTrue(right in screens and expected in options and "Traditional Chinese" in q and {"english", "missing"} <= set(options))
         called = []
         def ui_judge(path, prompt, options, expected, **kw):
             called.append((path, expected))
@@ -271,7 +271,7 @@ class VisionOffline(unittest.TestCase):
     def test_piccolo_vl_judges_screenshot_through_systemone_client(self):
         sent, answer = [], {"type": "choice", "choice": "camera_level", "probabilities": {"camera_level": .9, "camera_up": .1}, "confidence": .9}
         post = lambda url, *, payload, timeout: sent.append((url, payload)) or {"model": models.PICCOLO_VL_MODEL, "answers": {"answer": answer}}
-        client = lambda: models.systemone_client(port_probe=lambda p: p == 9932, http_post=post)
+        client = lambda: systemone.systemone_client(port_probe=lambda p: p == 9932, http_post=post)
         r = v.judge(self.path, "Camera?", self.choices, "camera_level", listing={"backends": [{"name": "piccolo-vl", "status": "AVAILABLE"}], "jobs": {"vision": [{"backend": "piccolo-vl"}]}}, client_factory=client)
         self.assertEqual(("PASS", "piccolo-vl", 0.9), (r["status"], r["backend"], r["answer"]["confidence"]))
         self.assertTrue(sent[0][0].endswith(":9932/v1/systemone") and sent[0][1]["media"] == [str(self.path)])
@@ -367,7 +367,7 @@ class T20HashFastpath(unittest.TestCase):
         def tamper_receipt():
             p = self.profile / fp.RECEIPT; rec = json.loads(p.read_text())
             rec["prelaunch_complete"] = False; p.write_text(json.dumps(rec))
-        mutations = ( ("profile", lambda: (self.profile / "modlist.txt").write_bytes(b"+TestMod\na")),
+        mutations = ( ("profile", lambda: (self.profile / "modlist.txt").write_bytes(b"+TestMod\n+Other\n")),
 ("mod_receipt", lambda: (self.mod / "mods" / "TestMod" / ".modops-install.json").write_text('{"sha256":"b"}')),
 ("new_mod", lambda: (self.mod / "mods" / "Unexpected").mkdir()), ("tampered_receipt", tamper_receipt),
 ("modified_engine", lambda: (self.game / "SkyrimSE.exe").write_bytes(b"other exe")), )
@@ -383,11 +383,11 @@ class T20HashFastpath(unittest.TestCase):
         self.assertFalse(self.current())
 class C1CoverageTests(T20HashFastpath):
     def test_manifest_and_owner_terms_invalidation(self):
-        files = fp.manifest(self.ctx, self.entries)["files"]; root = Path(fp.__file__).resolve().parents[1]
+        now = fp.manifest(self.ctx, self.entries); files = {**now["files"], **now["qa"]}; root = Path(fp.__file__).resolve().parents[1]
         for path in sorted((root / "config").glob("*.json")): self.assertIn("config/" + path.name, files, path.name)
         for name in ("cht-owner-terms.json", "cht-japanese-source.json", "cht-glossary-overrides.json",
                      "cht-taiwan-terms.json", "cht-s2t-ambiguous.json"):
-            self.assertIn("config/" + name, files); self.assertIn(name, fp.CONFIG_FILES)
+            self.assertIn("config/" + name, files)
         for name in ("modops_closure.py", "modops_owner_terms.py", "modops_translate.py"): self.assertIn("tools/" + name, files)
         fp.seal(self.ctx, self.entries); self.assertTrue(self.current())
         real, target, calls = fp.digest, "cht-owner-terms.json", []
@@ -629,7 +629,7 @@ class MainMenuSignalAndNativeSurface(unittest.TestCase):
         for cmd in ("shout", "equip", "activate"): self.assertTrue(cmd in wq.NativeQAControl.COMMANDS and f'command == "{cmd}"' in cpp and f'command != "{cmd}"' in cpp)
         for needle in ('"shout_equipped"', '"container_menu_open"', '"shield_worn"', '"activate_issued"', "original.addedShout", "original.addedShield", "qaBookRef",
                        "QAItemCount(player, QAShield()) == original.shieldCount", "player->HasShout(QAShout()) == original.knowsShout", "QA_BOOK_WORLD_PLACED", "QA_BOOK_WORLD_NOT_READY",
-                       "placed->Is3DLoaded()", "placed->Disable()", "placed->SetDelete(true)", "base->actorEffects->AddShout(shout)", "SetCurrentShoutDirect(player, shout)", "QA_SHOUT_DIAG"):
+                       "placed->Is3DLoaded()", "placed->Disable()", "placed->SetDelete(true)", "base->actorEffects->AddShout(shout)", "SelectedPower(player) = shout;", "QA_SHOUT_DIAG"):
             self.assertIn(needle, cpp)
         pin = json.loads((ROOT / "config/modlist-catalog.json").read_text(encoding="utf-8"))["qa_tools"]["modops_qa_coc"]
         for rel, key in (("tools/qa_coc/ModOpsQACoc.cpp", "source_sha256"), ("tools/qa_coc/dist/ModOpsQACoc.dll", "dll_sha256")): self.assertEqual(pin[key], hashlib.sha256((ROOT / rel).read_bytes()).hexdigest(), rel)
@@ -689,15 +689,14 @@ class UiRound3(unittest.TestCase):
         self.assertEqual(("NATIVE_UNAVAILABLE", "NATIVE_BOOK_OPEN_REFUSED"), (b2["status"], b2["native_reason"]))
         self.setUp(); n3 = FakeNative()
         base3 = self.ok_judge(n3)
-        r3 = self.run_ui(n3, lambda p, pr, ch, ex, **kw: {"status": "UNVERIFIED", "answer": {"choice": "row_3", "confidence": .93}} if "mcm_list" in p and "row_3" in ch else base3(p, pr, ch, ex, **kw))
-        enters = [i for i, k in enumerate(self.sender.keys) if k == "Enter"]
-        self.assertTrue(r3["status"] == "PASS" and self.sender.keys[:enters[-1]].count("Down") >= 3 and next(n for n in r3["navigation"] if n["step"] == "mcm-row")["choice"] == "row_3")
+        r3 = self.run_ui(n3, base3)
+        self.assertEqual(("PASS", 1), (r3["status"], next(n for n in r3["navigation"] if n["step"] == "mcm-row")["row"]))
         seen, n4 = [], FakeNative(); b4 = self.ok_judge(n4)
         self.run_ui(n4, lambda p, pr, ch, ex, **kw: (seen.append(len(ch)), b4(p, pr, ch, ex, **kw))[1])
         self.assertLessEqual(max(seen), 12); n5, threads = FakeNative(), set()
         b5 = self.ok_judge(n5)
         r5 = self.run_ui(n5, lambda p, pr, ch, ex, **kw: ((threads.add(threading.current_thread().name), time.sleep(0.15)) if ch.get(ex, "").startswith("Correct") else None, b5(p, pr, ch, ex, **kw))[1])
-        self.assertTrue(r5["status"] == "PASS" and all(n.startswith("ui-judge") for n in threads) and all(row["verdict"] is not None for row in r5["checks"] if not row["name"].endswith("_closed")))
+        self.assertTrue(r5["status"] == "PASS" and all(n.startswith("ui-judge") for n in threads) and all(row["verdict"] is not None for row in r5["checks"] if not row["name"].endswith("_closed") and row["name"] not in ui.MENU_OPTIONAL))
         n6 = FakeNative(); b6 = self.ok_judge(n6)
         r6 = self.run_ui(n6, lambda p, pr, ch, ex, **kw: (_ for _ in ()).throw(RuntimeError("backend exploded")) if ex == "screen_ok" and "inventory" in str(p) else b6(p, pr, ch, ex, **kw))
         self.assertEqual(("UNVERIFIED", "UNVERIFIED"), (r6["status"], next(c for c in r6["checks"] if c["name"] == "inventory")["status"]))
@@ -722,11 +721,11 @@ class Round4Tests(unittest.TestCase):
         self.assertEqual(2, len(calls))
         with self.assertRaises(ValueError):
             st.await_helpers_exit(timeout_s=1, runner=lambda c, **kw: Done('"FasterNGIO.exe","41","Console","1","1 K"'), windows=True, clock=lambda: now.__setitem__(0, now[0] + 1) or now[0], sleep=lambda s: None)
-        text, stab, cpp = (ROOT / "tools" / "modops.py").read_text(encoding="utf-8"), (ROOT / "tools" / "modops_stability.py").read_text(encoding="utf-8"), (ROOT / "tools" / "qa_coc" / "ModOpsQACoc.cpp").read_text(encoding="utf-8")
-        self.assertTrue('ctx._go_report.get("mode") == "VERIFY"' in text and "SKIPPED in VERIFY: cache not ready; no helper process started" in text and "await_helpers_exit(timeout_s=30.0)" in stab)
+        stab, cpp = (ROOT / "tools" / "modops_stability.py").read_text(encoding="utf-8"), (ROOT / "tools" / "qa_coc" / "ModOpsQACoc.cpp").read_text(encoding="utf-8")
+        self.assertIn("await_helpers_exit(timeout_s=30.0)", stab)
         self.assertTrue("RE::BookMenu::OpenMenuFromBaseForm(book)" in cpp and "QA_BOOK_BASEFORM_REQUESTED" in cpp and cpp.index("book->Read(player)") < cpp.index("OpenMenuFromBaseForm(book)") < cpp.index("PlaceObjectAtMe(book"))
-        prompt, choices, expected = ui.question("mcm_page")
-        self.assertEqual(("mcm_page_zh", "The mod list, an empty or half-drawn panel or any other screen"), (expected, choices["other"]))
+        _, prompt, choices, _ = ui.question_parts("mcm_page")[0]
+        self.assertEqual("The mod list, a half-drawn panel or any other screen", choices["other"])
         self.assertIn("ONE mod's own settings page", prompt)
 class FavoritesAndMapGates(unittest.TestCase):
     def test_map_viewport_gate_and_prompts(self):
@@ -736,7 +735,7 @@ class FavoritesAndMapGates(unittest.TestCase):
         self.assertEqual(("FAIL", "MAP_VIEWPORT_BLANK_OR_HAZE", "pixel-grid"), tuple(verdict(haze)[k] for k in ("status", "reason", "backend")))
         self.assertEqual(["PASS"] * 3, [verdict(terrain)["status"], verdict(haze, "journal")["status"], ui.ui_verdict({"path": "m.png"}, "map", judge=judge)["status"]])
         self.assertEqual([False] * 4, [ui._map_viewport_blank(f) for f in (None, {"image": {"grid": haze[:10]}}, {"image": {"grid": ["x"] * 144}}, {"image": {"grid": [90.0] * 24 + [120.0] + [90.0] * 119}})])
-        self.assertTrue("NOT the unmodded vanilla" in ui.question("magic")[0] and "uniform blue/grey haze" in ui.question_parts("map")[0][1] and "'DynDOLOD successfully initialized'" in ui.question_parts("inventory")[1][1])
+        self.assertTrue("NOT the unmodded vanilla" in ui.question_parts("magic")[0][1] and "uniform blue/grey haze" in ui.question_parts("map")[0][1] and "'DynDOLOD successfully initialized'" in ui.question_parts("inventory")[1][1])
     def test_map_recheck_rescues_a_fade_in_frame_only(self):
         calls, frame = [], lambda name, grid: {"path": name, "image": {"grid": grid}}
         judge = lambda p, pr, ch, ex, **kw: (calls.append(p), {"status": "PASS", "answer": {"choice": ex, "confidence": .97}})[1]

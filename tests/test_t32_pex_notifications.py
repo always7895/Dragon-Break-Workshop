@@ -4,6 +4,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
+import fixture  # noqa: F401  a quiet PC
 import modops_translate as tr
 
 def make_pex(strings, variables=(), functions=()):

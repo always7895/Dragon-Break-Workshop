@@ -1,6 +1,5 @@
 from __future__ import annotations
 import hashlib
-import importlib
 import json
 from pathlib import Path
 import tempfile
@@ -12,7 +11,6 @@ import modops_first_run as first_run
 import modops_mcm as mcm
 import modops_owner_terms as owner_terms
 import modops_translate as tr
-import run_parallel as run_par
 def _read_cfg(name: str) -> dict:
     return json.loads((ROOT / "config" / name).read_text(encoding="utf-8"))
 class RequiredCoreModsPrecisionTests(unittest.TestCase):
@@ -49,29 +47,11 @@ class RequiredCoreModsPrecisionTests(unittest.TestCase):
             tampered.write_bytes(bytes([raw[0] ^ 1]) + raw[1:])
             with mock.patch.object(first_run, "DLL", tampered), self.assertRaises(first_run.FirstRunError):
                 first_run.verify_pin()
-    def test_ast_discovery_matches_unittest_loader_parity(self):
-        td = ROOT / "tests"
-        def _walk(suite):
-            for item in suite:
-                if isinstance(item, unittest.TestSuite):
-                    yield from _walk(item)
-                else:
-                    yield item.id()
-        for path in sorted(td.glob("test_*.py")):
-            mod_name = path.stem
-            if mod_name == "test_precision_required_settings":
-                continue
-            shards = run_par._discover_module_targets(td, mod_name, "")
-            if shards == [[mod_name]]:
-                continue
-            flat = [tid for shard in shards for tid in shard]
-            expected = list(_walk(unittest.defaultTestLoader.loadTestsFromModule(importlib.import_module(mod_name))))
-            self.assertEqual((len(expected), set(expected)), (len(flat), set(flat)), mod_name)
 class InGameOnlySettingsPrecisionTests(unittest.TestCase):
     def test_c1_presets_and_first_run_survival_contract(self):
         c1 = _read_cfg("c1-presets.json")
         presets = c1["presets"]
-        self.assertEqual((["ultra", "ultra-gi", "shadows", "high", "medium", "low"], {0}), ([p["name"] for p in presets], {p["cs"]["Upscaling"]["frameGenerationMode"] for p in presets}))  # one group per step, FG off
+        self.assertEqual((["reference", "ultra", "ultra-gi", "shadows", "high", "medium", "low"], {0}), ([p["name"] for p in presets], {p["cs"]["Upscaling"]["frameGenerationMode"] for p in presets}))  # one group per step, FG off
         res_vals = [p["ini"]["SkyrimPrefs.ini"]["Display"]["iShadowMapResolution"] for p in presets]
         dist_vals = [p["ini"]["SkyrimPrefs.ini"]["Display"]["fShadowDistance"] for p in presets]
         lod_vals = [p["ini"]["SkyrimPrefs.ini"]["LOD"]["fLODFadeOutMultObjects"] for p in presets]

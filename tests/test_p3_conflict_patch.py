@@ -38,14 +38,18 @@ class Env(FakeMO2):
   self.mod('ModA', {'A.esp': plugin([lvli(BASE_FORM, a_entries)], a_masters)})
   self.mod('ModB', {'B.esp': plugin([lvli(BASE_FORM, b_entries, **kw)], b_masters)})
 class LeveledListTests(Env, unittest.TestCase):
+ def written(self, plan, order, visible):
+  data, info = cp.build_plugin([('lvl', r) for r in plan], order, visible)
+  out = self.base / 'merge.esp'
+  out.write_bytes(data)
+  cp.validate_plugin(out, info, order, visible)
+  return data, info, lv.read_lists(out)['lists']
  def test_merge_caps_remapping_semantics_and_fingerprints(self):
   sky = [(1, 2304, 1)]
   self.two_mods(sky, sky + [(2, 2305, 1)], sky + [(3, 2306, 2)], chance=25)
   res, order, visible = self.plan(['ModB', 'ModA'], ['A.esp', 'B.esp'])
-  data, info = lv.build_plugin(res['plan'], order, visible)
-  out = self.base / 'merge.esp'
-  out.write_bytes(data)
-  rec = lv.validate_plugin(out, 1, order, visible)['lists']['skyrim.esm', BASE_FORM]
+  _, info, lists = self.written(res['plan'], order, visible)
+  rec = lists['skyrim.esm', BASE_FORM]
   self.assertEqual(((1, 'B.esp', {'A.esp': 1}), [(('skyrim.esm', 2304), 1, 1), (('skyrim.esm', 2305), 2, 1), (('skyrim.esm', 2306), 3, 2)], bytes([25]), ['Skyrim.esm']), ((len(res['plan']), res['plan'][0]['winner'], res['plan'][0]['added_by']), [tuple(e[:3]) for e in rec['entries']], dict(rec['subs'])[b'LVLD'], info['masters']))
   sky2 = [(1, 2304, 1), (1, 2305, 1)]
   self.two_mods(sky2, [(1, 2304, 1), (1, 2306, 1)], sky2 + [(1, 2307, 1)])
@@ -55,25 +59,23 @@ class LeveledListTests(Env, unittest.TestCase):
   sky250 = [(1, 4096 + i, 1) for i in range(250)]
   self.two_mods(sky250, sky250 + [(1, 8192 + i, 1) for i in range(4)], sky250 + [(1, 12288 + i, 1) for i in range(4)])
   over, *_ = self.plan(['ModB', 'ModA'], ['A.esp', 'B.esp'])
-  self.assertTrue((over['plan'], len(over['skipped']), lv.summarize(over)['records'], lv.summarize(over)['skipped']) == ([], 1, 0, 1) and '258 entries' in over['skipped'][0]['reason'])
+  self.assertTrue((over['plan'], len(over['skipped'])) == ([], 1) and '258 entries' in over['skipped'][0]['reason'])
   self.two_mods(sky250, sky250 + [(1, 8192 + i, 1) for i in range(2)], sky250 + [(1, 12288 + i, 1) for i in range(3)])
   exact, o255, v255 = self.plan(['ModB', 'ModA'], ['A.esp', 'B.esp'])
   self.assertEqual(255, len(exact['plan'][0]['entries']))
-  out.write_bytes(lv.build_plugin(exact['plan'], o255, v255)[0])
-  lv.validate_plugin(out, 1, o255, v255)
+  self.assertEqual(1, len(self.written(exact['plan'], o255, v255)[2]))
   self.game_plugin(SKY, plugin([lvli(BASE_FORM, sky)]))
   self.mod('Extra', {'Extra.esp': plugin([lvli(2560, [])], [SKY])})
   self.mod('ModA', {'A.esp': plugin([lvli(BASE_FORM, [(1, 2304, 1), (4, 16779776, 3)])], [SKY, 'Extra.esp'])})
   self.mod('ModB', {'B.esp': plugin([lvli(BASE_FORM, [(1, 2304, 1), (2, 2305, 1)])], [SKY])})
   rm, orm, vrm = self.plan(['ModB', 'ModA', 'Extra'], ['Extra.esp', 'A.esp', 'B.esp'])
-  drm, irm = lv.build_plugin(rm['plan'], orm, vrm)
-  out.write_bytes(drm)
-  self.assertTrue(irm['masters'] == [SKY, 'Extra.esp'] and struct.pack('<HHIHBB', 4, 0, 16779776, 3, 0, 0) in drm[drm.index(b'LVLI'):] and ((('extra.esp', 2560), 4, 3) in [tuple(e[:3]) for e in lv.validate_plugin(out, 1, orm, vrm)['lists']['skyrim.esm', BASE_FORM]['entries']]))
+  drm, irm, lrm = self.written(rm['plan'], orm, vrm)
+  self.assertTrue(irm['masters'] == [SKY, 'Extra.esp'] and struct.pack('<HHIHBB', 4, 0, 16779776, 3, 0, 0) in drm[drm.index(b'LVLI'):] and ((('extra.esp', 2560), 4, 3) in [tuple(e[:3]) for e in lrm['skyrim.esm', BASE_FORM]['entries']]))
   comp = record('LVLI', BASE_FORM, [sub('EDID', z('L')), sub('LVLD', b'\x00'), sub('LLCT', b'\x01'), lvlo(1, 2304)], compress=True)
   self.mod('ModA', {'A.esp': plugin([lvli(BASE_FORM, sky + [(2, 2305, 1)])], [SKY])})
   self.mod('ModB', {'B.esp': plugin_bytes([group('LVLI', comp)], masters=[SKY])})
   rc_p, oc, vc = self.plan(['ModB', 'ModA'], ['A.esp', 'B.esp'])
-  fl_c, fid_c = struct.unpack_from('<II', lv.build_plugin(rc_p['plan'], oc, vc)[0][lv.build_plugin(rc_p['plan'], oc, vc)[0].index(b'GRUP') + 24:], 8)
+  fl_c, fid_c = struct.unpack_from('<II', (drc := self.written(rc_p['plan'], oc, vc)[0])[drc.index(b'GRUP') + 24:], 8)
   self.assertEqual((0, BASE_FORM), (fl_c & 262144, fid_c))
   self.mod('ModB', {'B.esp': plugin([lvli(BASE_FORM, sky)], [SKY, 'A.esp'])})
   self.mod('ModC', {'C.esp': plugin([lvli(BASE_FORM, sky + [(3, 2306, 1)])], [SKY])})
@@ -92,7 +94,7 @@ class LeveledListTests(Env, unittest.TestCase):
   self.mod('ModA', {'A.esp': plugin_bytes([group('LVLI', record('LVLI', BASE_FORM, [sub('EDID', z('L')), sub('LLCT', b' '), lvlo(1, 2304), odd]))], masters=[SKY])})
   self.mod('ModB', {'B.esp': plugin([lvli(BASE_FORM, sky)], [SKY])})
   rp, op, vp = self.plan(['ModB', 'ModA'], ['A.esp', 'B.esp'])
-  self.assertIn(struct.pack('<HHIHBB', 2, 4660, 2305, 1, 86, 120), lv.build_plugin(rp['plan'], op, vp)[0])
+  self.assertIn(struct.pack('<HHIHBB', 2, 4660, 2305, 1, 86, 120), self.written(rp['plan'], op, vp)[0])
   coed = record('LVLI', BASE_FORM, [sub('EDID', z('L')), sub('LLCT', b' '), lvlo(1, 2304), lvlo(2, 2305), sub('COED', struct.pack('<III', 2304, 0, 0))])
   self.mod('ModA', {'A.esp': plugin_bytes([group('LVLI', coed)], masters=[SKY])})
   self.mod('ModB', {'B.esp': plugin([lvli(BASE_FORM, sky + [(3, 2306, 1)])], [SKY])})
@@ -102,11 +104,11 @@ class LeveledListTests(Env, unittest.TestCase):
   self.assertTrue(lv.read_lists(self.mo2 / 'mods/ModA/A.esp')['lists']['skyrim.esm', 2048]['problems'])
   self.two_mods(sky, sky + [(2, 2305, 1)], sky + [(3, 2306, 1)])
   _, ofp, vfp = self.plan(['ModB', 'ModA'], ['A.esp', 'B.esp'])
-  fp1 = lv.fingerprint(ofp, vfp)
+  fp1 = cp.fingerprint(ofp, vfp)
   vfp['a.esp']['path'].write_bytes(vfp['a.esp']['path'].read_bytes().replace(struct.pack('<I', 2305), struct.pack('<I', 2307)))
   cache = {'X:/gone.esp': [1, 2, 'abc']}
-  fp2 = lv.fingerprint(ofp, vfp, cache=cache)
-  self.assertTrue(fp1 != fp2 and (lv.fingerprint(ofp, vfp, cache=cache), 'X:/gone.esp' in cache, len(cache)) == (fp2, False, 3))
+  fp2 = cp.fingerprint(ofp, vfp, cache=cache)
+  self.assertTrue(fp1 != fp2 and (cp.fingerprint(ofp, vfp, cache=cache), 'X:/gone.esp' in cache, len(cache)) == (fp2, False, 3))
   self.two_mods(sky, sky + [(2, 2305, 1)], sky)
   self.mod('Gen', {'ModOps - Face Forward.esp': plugin([lvli(BASE_FORM, sky + [(4, 2309, 1)])], [SKY])})
   rg = self.plan(['Gen', 'ModB', 'ModA'], ['A.esp', 'B.esp', 'ModOps - Face Forward.esp'])[0]
@@ -259,10 +261,10 @@ class Forwarding(T12ConflictPatchEnv, unittest.TestCase):
   parts = cp.decode_sub('WRLD', 'RNAM', payload, [SKY, EXTRA], 'W.esp')
   self.assertTrue((infom['masters'], self.keys(self.read_back(pathm)['skyrim.esm', 2048, b'ARMO'], 'MODL')) == ([SKY, EXTRA], [('extra.esp', 2560)]) and struct.pack('<4sH', b'MODL', 4) + struct.pack('<I', 16779776) in datam and (([p.key for p in parts if isinstance(p, cp.F)], cp.encode_parts(parts, lambda k: {'skyrim.esm': 0, 'extra.esp': 1}[k[0]] << 24 | k[1])) == ([('extra.esp', 2561), ('skyrim.esm', 2304)], payload)))
   with self.assertRaises(cp.Skip): cp.decode_sub('WRLD', 'RNAM', struct.pack('<hhI', 3, -4, 5) + bytes(8), [SKY], 'W.esp')
-  first, old = (cp.rules_digest(), cp.NORMALIZE_ARRAYS)
-  cp.NORMALIZE_ARRAYS = not old
+  first, old = (cp.rules_digest(), cp.SINGLE_SUBS)
+  cp.SINGLE_SUBS = frozenset()
   try: self.assertNotEqual(first, cp.rules_digest())
-  finally: cp.NORMALIZE_ARRAYS = old
+  finally: cp.SINGLE_SUBS = old
   self.assertEqual(first, cp.rules_digest())
   r_val, o_val, v_val = self.three(ag(armo(2048, 'Base', [2304])), ag(armo(2048, 'Base', [2304, 2305])), ag(armo(2048, 'Winner', [2304])), {'a.esp': {'Keywords'}})
   p_val, i_val, d_val = self.written(r_val, o_val, v_val)
@@ -460,14 +462,14 @@ class MigrationFingerprintPluginRenewal(T12ConflictPatchEnv, unittest.TestCase):
   fill.mkdir(parents=True, exist_ok=True)
   (fill / 'ModOps - CHT Fill.esp').write_bytes(b'fill')
   like = {'mods_dir': self.mo2 / 'mods', 'mods_lowest_first': [*mods, tr.FILL_MOD], 'plugin_names': [SKY, 'A.esp', 'B.esp', 'ModOps - CHT Fill.esp', cp.OUTPUT_NAME]}
-  chain = lambda: (tr.conflict_patch_inputs(vis, [SKY, 'A.esp', 'B.esp', cp.OUTPUT_NAME]), ff.fingerprint(like, self.mo2 / 'mods')[0])
+  chain = lambda: (tr.conflict_patch_inputs(vis, [SKY, 'A.esp', 'B.esp', cp.OUTPUT_NAME]), ff.fingerprint(like, self.mo2, self.ctx.profile_dir))
   ca = chain()
   assertRebuilds(False)
   self.assertEqual(ca, chain())
   (self.mo2 / 'mods' / 'ModB' / 'B.esp').write_bytes(t12_conflict_patch_plugin(ag(armo(2048, 'Winner', [2304, 2306]))))
   assertRebuilds()
   cc = chain()
-  self.assertTrue(ca[0] != cc[0] and ca[1] != cc[1])
+  self.assertTrue(ca[0] != cc[0] and ca[1] == cc[1])  # armour is no input of the face tool
   (output / cp.part_name(2)).write_bytes(b'stale')
   assertRebuilds()
   self.assertFalse((output / cp.part_name(2)).exists())
@@ -531,9 +533,9 @@ class Layouts(T12ConflictPatchEnv, unittest.TestCase):
   r_c, _, _ = self.three([group_of('AMMO', [ammo_c('B', 1)])], [group_of('AMMO', [ammo_c('B', 2)])], [group_of('AMMO', [ammo_c('B', 1)])], {})
   self.assertEqual(('NO_WHITELISTED_GROUP:AMMO', 'KEPT'), (r_c['skipped'][0]['reason'], r_c['skipped'][0]['class']))
   self.setUp()
-  base, loser = ([x for x in plain if x[0] != 'DATA'] + [('DATA', struct.pack('<IfH', 10, 1.0, 5), 0)], [x for x in plain if x[0] != 'DATA'] + [('DATA', struct.pack('<IfH', 99, 1.0, 5), 0)])
+  base, loser = ([('DATA', struct.pack('<IfH', n, 1.0, 5), 0)] for n in (10, 99))
   r_d, _, _ = self.three([group_of('WEAP', [make('WEAP', 2048, 'B', base, ('obnd', (0,) * 6))])], [group_of('WEAP', [make('WEAP', 2048, 'B', loser, ('obnd', (0,) * 6))])], [group_of('WEAP', [make('WEAP', 2048, 'B', base, ('obnd', (0,) * 6))])], {'a.esp': {'Stats'}})
-  self.assertEqual(([], []), (r_d['items'], r_d['skipped']))
+  self.assertEqual((loser[0][1], []), (b''.join(dict(r_d['items'][0][1]['subs'])['DATA']), r_d['skipped']))  # one-sided: the whole field moves although its tag covers only parts of it
 class SubrecordKinds(unittest.TestCase):
  MASTERS = [SKY, EXTRA]
  decode = lambda self, rtype, tag, payload, **kw: cp.decode_sub(rtype, tag, payload, self.MASTERS, 'P.esp', **kw)
@@ -727,13 +729,15 @@ class ConflictPatchFinalWinnerTests(FakeMO2, unittest.TestCase):
   for names in (['A.esp', 'ModOps - CHT Fill - A.esp', PATCH_PLUGIN], ['A.esp', PATCH_PLUGIN, 'ModOps - CHT Fill - A.esp']):
    self.write(PATCH_MOD, PATCH_PLUGIN, t12_final_winner_plugin(weap(2048, 'Iron Sword'), masters=['A.esp']))
    like = {'plugin_names': names, 'mods_lowest_first': ['A', PATCH_MOD], 'game_data': None}
-   before, _ = ff.fingerprint(like, mods)
-   self.write(PATCH_MOD, PATCH_PLUGIN, t12_final_winner_plugin(weap(2048, 'Iron Sword'), weap(2049, 'More'), masters=['A.esp']))
-   self.assertNotEqual(before, ff.fingerprint(like, mods)[0])
+   self.profile(f'+{PATCH_MOD}\n+A\n', ''.join(f'*{n}\n' for n in names))
+   before = ff.fingerprint(like, self.mo2, self.ctx.profile_dir)
+   self.write(PATCH_MOD, PATCH_PLUGIN, plugin_bytes([group('NPC_', npc(2048, 'Face'))], masters=['A.esp']))
+   self.assertNotEqual(before, ff.fingerprint(like, self.mo2, self.ctx.profile_dir))
   like_np = {'plugin_names': ['A.esp', 'ModOps - CHT Fill - A.esp', 'Late.esp'], 'mods_lowest_first': ['A', 'Late'], 'game_data': None}
-  b_np, _ = ff.fingerprint(like_np, mods)
+  self.profile('+Late\n+A\n', ''.join(f'*{n}\n' for n in like_np['plugin_names']))
+  b_np = ff.fingerprint(like_np, self.mo2, self.ctx.profile_dir)
   self.write('Late', 'Late.esp', t12_final_winner_plugin(weap(2304, 'x')))
-  self.assertEqual(b_np, ff.fingerprint(like_np, mods)[0])
+  self.assertEqual(b_np, ff.fingerprint(like_np, self.mo2, self.ctx.profile_dir))
  def test_patch_won_parent_borrowed_not_reasserted(self):
   u32 = lambda n: struct.pack('<I', n)
   world, cell = (record('WRLD', 2048, [sub('FULL', z('World'))]), record('CELL', 2049, [sub('FULL', z('Room'))]))
@@ -776,23 +780,16 @@ class BaseDefinition(unittest.TestCase):
   for a, b, kw, exp in (((1,), (1,), {}, 'A'), ((2,), (1,), {}, 'B'), (None, None, {}, 'A'), (None, (1,), {}, 'B'), (1, 2, {'equal': lambda x, y: True}, 'A')): self.assertEqual(exp, R.untagged_kind(a, b, **kw))
 class RuleA(unittest.TestCase):
  def test_resolve_a_cases(self):
-  for name, losers, m, loser, skipped, reason, logged, sup in (('winner_masters', ['b'], masters(d={'base', 'b'}), None, ('b',), 'WINNER_MASTERS_ALL', False, ()), ('skipped_no_block', ['a', 'b'], masters(d={'base', 'b'}), 'a', ('b',), 'SINGLE_LOSER', False, ()), ('last_logged', ['b', 'c'], masters(d={'base'}, b={'base'}, c={'base'}), 'c', (), 'UNRELATED_LAST_IN_LOAD_ORDER', True, ('b',)), ('mastering_loser', ['b', 'c'], masters(d={'base'}, c={'base', 'b'}), 'c', (), 'MASTERING_LOSER_WINS', False, ('b',))):
-   with self.subTest(name=name):
-    res = R.resolve_a('d', losers, m, POS)
-    self.assertEqual((loser, skipped, reason, logged, sup), (res.loser, res.skipped, res.reason, res.logged, res.superseded))
-  res2 = R.resolve_a('d', ['a', 'b', 'c'], masters(d={'base'}, b={'base', 'a'}), POS)
-  self.assertEqual(('c', True, {'a', 'b'}), (res2.loser, res2.logged, set(res2.superseded)))
- def test_rule_a_same_value_candidates_are_not_logged(self):
-  m = masters(d={'base'}, b={'base'}, c={'base'})
-  res = R.resolve_a('d', ['b', 'c'], m, POS, {'b': 'v', 'c': 'v'})
-  self.assertTrue((res.loser, res.logged) == ('c', False) and R.resolve_a('d', ['b', 'c'], m, POS, {'b': 'v', 'c': 'w'}).logged)
+  for name, losers, m, want in (('winner_masters', ['b'], masters(d={'base', 'b'}), None), ('skipped_no_block', ['a', 'b'], masters(d={'base', 'b'}), ('a', 'SINGLE_LOSER')), ('last', ['b', 'c'], masters(d={'base'}), ('c', 'LAST_IN_LOAD_ORDER')),
+                                ('mastering_loser', ['b', 'c'], masters(d={'base'}, c={'base', 'b'}), ('c', 'LAST_IN_LOAD_ORDER'))):
+   with self.subTest(name=name): self.assertEqual(want or (None, 'SINGLE_LOSER'), R.resolve_a('d', losers, m, POS))
 class GroupClassification(unittest.TestCase):
  ROW_TAG, ROW_PLAIN = ({'tagged': True, 'tag_whitelisted': True}, {'tagged': False, 'pure_add': False})
  def classify(self, sub, kind, rows, m=None, rtype='NPC_', **kw): return R.classify_group(rtype, sub, 'd', kind, rows, m or masters(d={'base'}), POS, **kw)
  def test_classification_rules(self):
   row = {'tagged': False, 'pure_add': True}
   out = self.classify('KWDA', 'A', {'b': dict(self.ROW_PLAIN), 'c': dict(self.ROW_PLAIN)}, masters(d={'base'}), rtype='ARMO')
-  self.assertEqual(((R.KEPT, 'WINNER_MASTERS_LOSER'), (R.FORWARD_TAGGED, 'TAG'), (R.NEEDS_PATCH, 'TAG_GROUP_DEFERRED'), (R.FORWARD_A, 'UNRELATED_LAST_IN_LOAD_ORDER'), (R.KEPT, 'SUPERSEDED_BY_OTHER_LOSER'), (R.NEEDS_PATCH, 'A_GROUP_NOT_WHITELISTED'), (R.FORWARD_A, 'B_PURE_ADDITION'), (R.NEEDS_PATCH, 'B_BOTH_CHANGED'), (R.NEEDS_PATCH, 'B_BOTH_CHANGED'), (R.NEEDS_PATCH, 'VMAD_REPORT_ONLY')), (self.classify('KWDA', 'A', {'b': dict(self.ROW_TAG)}, masters(d={'base', 'b'}), rtype='ARMO')['b'], self.classify('KWDA', 'B', {'b': dict(self.ROW_TAG)}, rtype='ARMO')['b'], self.classify('DNAM', 'B', {'b': {'tagged': True, 'tag_whitelisted': False}})['b'], out['c'], out['b'], self.classify('DNAM', 'A', {'b': dict(self.ROW_PLAIN)})['b'], self.classify('KWDA', 'B', {'b': row}, rtype='ARMO')['b'], self.classify('DATA', 'B', {'b': row}, rtype='ARMO', group_whitelisted=True)['b'], self.classify('KWDA', 'B', {'b': dict(self.ROW_PLAIN)}, rtype='ARMO')['b'], self.classify('VMAD', 'A', {'b': dict(self.ROW_PLAIN)}, group_whitelisted=True)['b']))
+  self.assertEqual(((R.KEPT, 'WINNER_MASTERS_LOSER'), (R.FORWARD_TAGGED, 'TAG'), (R.NEEDS_PATCH, 'TAG_GROUP_DEFERRED'), (R.FORWARD_A, 'LAST_IN_LOAD_ORDER'), (R.KEPT, 'SUPERSEDED_BY_OTHER_LOSER'), (R.NEEDS_PATCH, 'A_GROUP_NOT_WHITELISTED'), (R.FORWARD_A, 'B_PURE_ADDITION'), (R.NEEDS_PATCH, 'B_BOTH_CHANGED'), (R.NEEDS_PATCH, 'B_BOTH_CHANGED'), (R.NEEDS_PATCH, 'VMAD_REPORT_ONLY')), (self.classify('KWDA', 'A', {'b': dict(self.ROW_TAG)}, masters(d={'base', 'b'}), rtype='ARMO')['b'], self.classify('KWDA', 'B', {'b': dict(self.ROW_TAG)}, rtype='ARMO')['b'], self.classify('DNAM', 'B', {'b': {'tagged': True, 'tag_whitelisted': False}})['b'], out['c'], out['b'], self.classify('DNAM', 'A', {'b': dict(self.ROW_PLAIN)})['b'], self.classify('KWDA', 'B', {'b': row}, rtype='ARMO')['b'], self.classify('DATA', 'B', {'b': row}, rtype='ARMO', group_whitelisted=True)['b'], self.classify('KWDA', 'B', {'b': dict(self.ROW_PLAIN)}, rtype='ARMO')['b'], self.classify('VMAD', 'A', {'b': dict(self.ROW_PLAIN)}, group_whitelisted=True)['b']))
   for sub in ('FULL', 'DESC'): self.assertEqual((R.KEPT, 'NAMES_TEXT_WITHOUT_TAG'), self.classify(sub, 'A', {'b': dict(self.ROW_PLAIN)}, group_whitelisted=True)['b'])
  def test_whitelist_and_partial_tag_invariants(self):
   for rtype, sub, exp in (('ARMO', 'KWDA', True), ('CELL', 'XCLR', True), ('CELL', 'XCCM', True), ('CELL', 'XCLL', True), ('CELL', 'LTMP', True), ('CELL', 'DATA', False), ('CELL', 'XCLW', False), ('CELL', 'XCWT', False), ('NPC_', 'DNAM', False), ('NPC_', '~FLAGS', False)): self.assertEqual(exp, R.whitelisted(rtype, sub), (rtype, sub))

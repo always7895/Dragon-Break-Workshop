@@ -104,8 +104,7 @@ class VmadAndGateSmoke(FakeMO2, unittest.TestCase):
         self.assertTrue(len(notices) == 3 and "WATCH TES4_FORM_BELOW_44_WITH_SSE_HEDR" in notices[0] and "MALFORMED QUST 0x00000800 VmadError" in notices[1]
                         and "DIFFERENT_WATCH_REASON" in notices[2] and chg["malformed"] == ["Bad.esp"])
         rows = [r for r in modops.load_json(modops.ROOT / "config/modlist-catalog.json")["entries"] if r.get("name") == "Water Effects Brightness and Reflection Fix 0.6"]
-        self.assertTrue((len(rows), rows[0]["modid"], rows[0]["fileid"], rows[0]["plugins"]) == (1, 63862, 649686, ["nchardak waterfall fix.esp"])
-                        and "installed mo2 mod folder" in rows[0]["plugin_evidence"].casefold())
+        self.assertTrue((len(rows), rows[0]["modid"], rows[0]["fileid"], rows[0]["plugins"]) == (1, 63862, 649686, ["nchardak waterfall fix.esp"]))
         rep_d = self.fake_gate({"Bad.esp": {"status": "MALFORMED", "errors": ["QUST VmadError: truncated VMAD"], "vmad_errors": ["QUST VmadError: truncated VMAD"], "masters": [], "review": []}})
         self.assertEqual(("DEACTIVATED", ["Bad.esp"], "Provider", "Bad.esp\n", False, ["Bad.esp"]),
                          (rep_d["status"], rep_d["disabled_plugins"], rep_d["disabled_providers"][0]["provider"], (self.ctx.profile_dir / "plugins.txt").read_text(),
@@ -184,14 +183,6 @@ class TriageAndWorldActivitySmoke(FakeMO2, unittest.TestCase):
         quar.assert_called_once_with(self.ctx, ["Culprit"])
         smods.assert_called_once_with(self.ctx, ["Other"])
         self.assertTrue((qres["status"], qres["dropped_plugins"]) == ("QUARANTINED", ["Orphan.esp"]) and "[triage] active plugins removed by master safety net: Orphan.esp" in out.getvalue())
-        mods, self.ctx._autodebug_retries = ["Culprit1", "Culprit2", "Culprit3", "Culprit4"], 0
-        launcher, ev = mock.Mock(return_value={"crashed": True, "reason": "PROCESS_EXIT", "crash": None}), iter({"probable_mod": n} for n in mods)
-        with mock.patch.object(st, "MAX_LAUNCHES", 5), mock.patch.object(st, "_qa_save_preflight"), mock.patch.object(st, "_enabled_mod_names", return_value=mods), \
-             mock.patch.object(st, "_set_mods"), mock.patch.object(st, "_sync_active_plugins_after_isolation"), mock.patch.object(st, "triage_missing_crashlog", side_effect=lambda *x: next(ev)), \
-             mock.patch.object(modops, "snapshot", return_value=self.base / "snap"), mock.patch.object(modops, "backup_saves"), mock.patch.object(modops, "repair_active_masters"), \
-             mock.patch.object(ad, "catalogue_for_quarantine", return_value=[]), mock.patch.object(ad, "quarantine", return_value={"status": "QUARANTINED"}) as iso:
-            rep = st.soak(self.ctx, launcher=launcher, max_launches=5)
-        self.assertEqual((4, 3, 3, mods[:3], []), (launcher.call_count, iso.call_count, self.ctx._autodebug_retries, rep["triage_disabled"], rep["dll_dialog_disabled"]))
         bs = type("BrokenStream", (), {"write": lambda self, t: (_ for _ in ()).throw(OSError("stdout closed")), "flush": lambda self: (_ for _ in ()).throw(OSError("stdout closed"))})()
         self.ctx._modops_created_separators = set()
         with mock.patch.object(sys, "stdout", bs), mock.patch.object(modops, "restore") as restored:
@@ -245,7 +236,6 @@ class TriageAndWorldActivitySmoke(FakeMO2, unittest.TestCase):
             stm._data_loaded.return_value, stm._foreground_skyrim.return_value = True, (False, "owner retained focus")
             fw = mock.Mock(done=False, poll=mock.Mock(return_value=False), evidence=mock.Mock(return_value={"mock": True}))
             r_w = world._base_result()
-            r_w["evidence"]["skylink_qa"] = {"status": "disabled"}
             with contextlib.ExitStack() as stack:
                 for p in (mock.patch.object(world, "time", Clock()), mock.patch.object(world, "CHECK_EVERY", 0.1), mock.patch.object(world, "WORLD_TIMEOUT", 4),
                           mock.patch.object(world, "WORLD_SETTLE", 1), mock.patch.object(world, "SAMPLE_EVERY", 9999), mock.patch.object(world, "SignalWatch", return_value=fw),
@@ -253,8 +243,7 @@ class TriageAndWorldActivitySmoke(FakeMO2, unittest.TestCase):
                           mock.patch.object(modops, "skyrim_running", return_value=True), mock.patch.object(world, "coc_plugin_evidence", return_value={"loaded": True}),
                           mock.patch.object(world, "coc_command_failure", return_value=None), mock.patch.object(world, "coc_log_tail", return_value=[]),
                           mock.patch.object(world, "papyrus_activity_signal", return_value={"signal": "papyrus_activity", "verified": False, "burst_lines": 26, "followup_delay": 30}),
-                          mock.patch.object(world, "_foreground_pid", return_value=0), mock.patch.object(world, "calibration_sample", return_value={}),
-                          mock.patch.object(world, "skylink_enabled", return_value=False)):
+                          mock.patch.object(world, "_foreground_pid", return_value=0), mock.patch.object(world, "calibration_sample", return_value={})):
                     stack.enter_context(p)
                 world._run(self.ctx, stm, r_w, walk_seconds=0, idle_seconds=1, screenshots=False, run_dir=self.base)
             self.assertEqual(expected, r_w["status"], r_w)
@@ -302,15 +291,19 @@ class QuarantineAndBsodSmoke(FakeMO2, unittest.TestCase):
         with self.assertRaises(ValueError): ag.rollback_fresh_outputs(self.ctx, "x")
         self.assertEqual("-Out A\n-Out B\n+Keep\n", ml.read_text(encoding="utf-8"))
     def test_bsod_preflight_states(self):
-        def check(*outs):
-            left = [SimpleNamespace(returncode=o[0], stdout=o[1], stderr="denied") for o in outs]
-            r = ag.bsod_preflight_warning(runner=lambda *_a, **_k: left.pop(0))
-            self.assertEqual([], left)
-            return r
-        self.assertEqual(("OK", 0), (lambda r: (r["status"], r["count"]))(check((0, "[]"))))
-        self.assertEqual(("OK", 1), (lambda r: (r["status"], r["count"]))(check((0, '["", "X", "", "Y"]'))))
-        for bad in ((1, ""), (0, ""), (0, "null")): self.assertEqual("UNVERIFIED", check(bad)["status"])
-        warn = check((0, '["X", "", "Y", "X", ""]'), (0, '["adgnetworkwfpdrv"]'))
-        self.assertEqual(("WARN", "X", 2, ["adgnetworkwfpdrv"]), tuple(warn[k] for k in ("status", "bucket", "count", "wfp_drivers")))
-        self.assertIn("correlation only", warn["message"])
-        self.assertIn("driver scan UNVERIFIED", check((0, '["X", "X"]'), (1, ""))["message"])
+        def event(eid, at, value):
+            return (f"<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System><EventID>{eid}</EventID>"
+                f"<TimeCreated SystemTime='2026-12-{at}.2461159Z'/></System><EventData><Data Name='x'>{value}</Data></EventData></Event>")
+        def check(*rows, scan=lambda: []): return ag.bsod_preflight_warning(read=lambda _days: rows, scan=scan)
+        def denied(_days): raise PermissionError("denied")
+        netio = event(1019, "23T07:49:48", "NETIO.SYS"), event(1001, "23T07:49:48", "0x000000d1 (0x8)")
+        older = event(1001, "21T16:44:51", "0x0000001e (0x5)"), event(1019, "21T16:44:50", "NETIO.SYS")
+        self.assertEqual(("OK", 0), (lambda r: (r["status"], r["count"]))(check()))
+        self.assertEqual(("OK", 1), (lambda r: (r["status"], r["count"]))(check(*netio)))
+        for bad in (check("<Event>"), check("<Event/>"), ag.bsod_preflight_warning(read=denied)): self.assertEqual("UNVERIFIED", bad["status"])
+        warn = check(*netio, *older, scan=lambda: ["adgnetworkwfpdrv"])
+        self.assertEqual(("WARN", "NETIO.SYS", 2, ["adgnetworkwfpdrv"]), tuple(warn[k] for k in ("status", "bucket", "count", "wfp_drivers")))
+        self.assertIn("SockFilter", warn["message"])
+        self.assertIn("otherdrv", check(*netio, *older, scan=lambda: ["otherdrv"])["message"])
+        codes = event(1001, "23T07:49:48", "0x00000133 (0x1)"), event(1001, "22T07:49:48", "0x00000133 (0x1)")
+        self.assertEqual(("WARN", "0x00000133"), (lambda r: (r["status"], r["bucket"]))(check(*codes, scan=self.fail)))

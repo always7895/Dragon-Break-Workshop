@@ -80,7 +80,6 @@ class MenuStallFlow(unittest.TestCase):
         st._process_cpu_seconds.side_effect = lambda *a: cpu.update(value=cpu["value"] + 4) or float(cpu["value"])
         st.FocusRecovery.return_value = SimpleNamespace(events=[], is_front=lambda: True)
         res = wq._base_result()
-        res["evidence"]["skylink_qa"] = {"status": "disabled"}
         walk = lambda *a, **kw: ((clock.sleep(8), game.__setitem__("walked", True)) if screen == "late_command" else None,
                                   {"seconds": 8.0, "actions": 10, "refused": False, "status": "DONE", "log": [], "interruptions": [], "failure": False})[-1]
         native = mock.Mock(cleanup=mock.Mock(return_value=[]), restore=mock.Mock(return_value={"status": "VERIFIED"}))
@@ -95,7 +94,7 @@ class MenuStallFlow(unittest.TestCase):
                     (wq, "SignalWatch", watch), (wq, "InputSender", Sender), (wq, "NativeQAControl", mock.Mock(return_value=native)),
                     (wq, "run_action_qa", lambda *a, **kw: {"status": "PASS"}), (wq, "protect_qa_player", lambda *a, **kw: {"status": "SENT", "command": "prepare"}),
                     (wq, "coc_plugin_evidence", lambda *a: {"loaded": True}), (wq, "coc_command_failure", lambda *a: next((l for l in coc_lines() if "event=QA_MENU_NOT_READY" in l), None)),
-                    (wq, "skylink_enabled", lambda *a: False), (wq, "_papyrus_marker", lambda *a: (100, 1) if screen == "papyrus_loading" and clock.now >= 30 else None),
+                    (wq, "_papyrus_marker", lambda *a: (100, 1) if screen == "papyrus_loading" and clock.now >= 30 else None),
                     (wq, "_coc_log_lines", coc_lines), (wq, "owned_skyrim_window_hung", lambda *a: {"source": "IsHungAppWindow", "window_found": True, "hung": screen == "hung"}),
                     (wq, "_foreground_pid", lambda: 4242), (wq, "_foreground_hwnd", lambda: 1234), (wq, "_skyrim_hwnd", lambda _p: 1234),
                     (wq, "capture_window", screenshot), (wq, "papyrus_activity_signal", activity), (wq, "walk_phase", walk),
@@ -260,22 +259,9 @@ class PlayCrashSafety(unittest.TestCase):
         mark_dis.assert_called_once_with(self.ctx, ["BadMod"])
         set_mods.assert_called_once_with(self.ctx, ["Other"])
         self.assertTrue(all(s in output.getvalue() for s in (str(snap), "restore --snapshot", "BadMod")))
-        self.ctx._go_report, self.ctx._go_rollback_snapshot = {"mode": "PLAY"}, self.ctx.backup / "snapshot-play"
-        marker = self.ctx.profile_dir / ".modops-minimal-profile.json"
-        marker.write_text("{}", encoding="utf-8")
-        os.utime(marker, (100, 100))
-        save = self.ctx.profile_dir / "saves" / "Played.ess"
-        save.parent.mkdir()
-        save.write_bytes(b"save")
-        os.utime(save, (200, 200))
-        with mock.patch.object(stability, "_quarantine", side_effect=AssertionError("no quarantine")), mock.patch.object(stability, "_set_mods", side_effect=AssertionError("no disable")):
-            res = ad.quarantine(self.ctx, "BadMod", [{"name": "BadMod"}])
-        report = self.ctx.profile_dir / "modops-play-crash-repair.json"
-        self.assertEqual(("REPORT_ONLY", [], True, str(save)), (res["status"], res["auto_disabled"], res["save_protection"]["played_save"], res["save_protection"]["latest_save"]))
-        self.assertTrue(str(self.ctx._go_rollback_snapshot) in res["restore_command"] and "BadMod" in report.read_text(encoding="utf-8"))
     def test_plain_launch_qa_guards_and_go_pass_log(self):
         modlist = self.ctx.profile_dir / "modlist.txt"
-        modlist.write_bytes(f"\ufeff+{wq.COC_MOD}\n+NormalMod\n+{wq.SKYLINK_MOD}\n-Other\n".encode("utf-8"))
+        modlist.write_bytes(f"\ufeff+{wq.COC_MOD}\n+NormalMod\n+{wq.LEGACY_COC_MOD}\n-Other\n".encode("utf-8"))
         qa = self.ctx.mo2 / "mods" / wq.COC_MOD / wq.COC_DLL
         qa.parent.mkdir(parents=True)
         qa.write_bytes(b"fixture only")
@@ -284,8 +270,8 @@ class PlayCrashSafety(unittest.TestCase):
             res = wq.prepare_plain_launch_qa(self.ctx)
         snap.assert_called_once_with(self.ctx)
         text = modlist.read_text(encoding="utf-8-sig")
-        self.assertTrue(modlist.read_bytes().startswith(b"\xef\xbb\xbf") and str(snapshot) in res["restore_command"] and all(s in text for s in ("+NormalMod", "-" + wq.COC_MOD, "-" + wq.SKYLINK_MOD)))
-        self.assertCountEqual([wq.COC_MOD, wq.SKYLINK_MOD], res["disabled"])
+        self.assertTrue(modlist.read_bytes().startswith(b"\xef\xbb\xbf") and str(snapshot) in res["restore_command"] and all(s in text for s in ("+NormalMod", "-" + wq.COC_MOD, "-" + wq.LEGACY_COC_MOD)))
+        self.assertCountEqual([wq.COC_MOD, wq.LEGACY_COC_MOD], res["disabled"])
         modlist.write_text("+NormalMod\n+" + wq.COC_MOD + "\n", encoding="utf-8")
         payload = self.ctx.mo2 / "overwrite" / wq.COC_DLL
         payload.parent.mkdir(parents=True)
@@ -296,7 +282,7 @@ class PlayCrashSafety(unittest.TestCase):
         self.assertEqual(before, modlist.read_bytes())
         with mock.patch.object(wq, "restore_stale_overrides"), mock.patch.object(wq, "prepare_plain_launch_qa", side_effect=modops.ModopsError("QA file found")) as gate, \
              mock.patch.object(modops, "game_save_backup", side_effect=AssertionError("no backup")), mock.patch.object(modops.subprocess, "Popen", side_effect=AssertionError("no launch")), \
-             self.assertRaisesRegex(modops.ModopsError, "QA file found"): modops.launch(self.ctx, keep_open=True, play_session=True)
+             self.assertRaisesRegex(modops.ModopsError, "QA file found"): modops.launch(self.ctx, keep_open=True)
         gate.assert_called_once_with(self.ctx)
         result = {"status": "PASS", "reason": "WORLD_PASS", "startup": {"status": "PASS"}, "profile_restored": True, "game_closed": True, "ime": {"status": "IME_CLOSED"},
                   "evidence": {"coc_resend": {"result": {"status": "SENT"}, "t": 133}}, "attempts": []}

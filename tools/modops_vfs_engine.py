@@ -5,7 +5,7 @@ from collections import Counter, defaultdict
 from contextlib import contextmanager, suppress
 from functools import lru_cache
 from pathlib import Path, PureWindowsPath
-from modops_shared import _err, atomic_replace_bytes, hash_file, inherited_temp_dir, read_json, read_json_or, read_modlist_lines, sha256_bytes, sha256_json, write_json
+from modops_shared import _err, atomic_replace_bytes, hash_file, inherited_temp_dir, profile_text, read_json, read_json_or, read_modlist_lines, sha256_bytes, sha256_json, write_json
 def _shim(name): return __import__(name)  # Late-bound seams: shims own the names tests patch, so the engine resolves them through the shim module at call time.
 def is_link(path): return (p := Path(path)).is_symlink() or getattr(p, "is_junction", lambda: False)()
 def long_path(path):
@@ -386,7 +386,7 @@ def effective_load_order(names, visible=None, cache=None, implicit=BASE_PLUGINS)
     return pinned + masters + others
 def read_plugin_list(path, *, active_only=False):
     if not (path := Path(path)).is_file(): return []
-    return [t.lstrip("*").strip() for line in path.read_text(encoding="utf-8-sig").splitlines() if (t := line.strip()) and not t.startswith("#") and (not active_only or t.startswith("*"))]
+    return [t.lstrip("*").strip() for line in profile_text(path).splitlines() if (t := line.strip()) and not t.startswith("#") and (not active_only or t.startswith("*"))]
 def generator_owners(mods_dir, mods=None, generated=()):
     mods_dir, gen_keys, names = Path(mods_dir), _folded(map(str, generated)), _shim("modops_conflicts").GENERATOR_PLUGIN_NAMES
     if mods is None: mods = _attempt(lambda: [p.name for p in mods_dir.iterdir() if p.is_dir()], [])
@@ -592,17 +592,6 @@ def facegen_keys(root):
     return {(m.group(1), m.group(2)) for p in root.rglob("*") if p.is_file() and (sfx := p.suffix.lower()) in (".bsa", ".nif") for rel in (bsa_paths(p) if sfx == ".bsa" else (p.relative_to(root).as_posix(),)) if (m := FACEGEOM_RE.match(rel.replace("\\", "/").lower()))}
 def _origin_names(tes4, path): return [m.casefold() for m in tes4["masters"]] + [Path(path).name.casefold()]
 def _npc_header(path): return _origin_names(tes4 := _tes4(path), path), tes4["start"]
-def _records(blob):
-    pos = 0
-    while pos + 24 <= len(blob):
-        tag, (length, flags, form) = blob[pos:pos + 4], struct.unpack_from("<III", blob, pos + 4)
-        pos += 24
-        if tag == b"GRUP": continue
-        body, pos = blob[pos:pos + length], pos + length
-        if flags & COMPRESSED:
-            try: body = decompress_record(body)
-            except (ValueError, zlib.error): continue
-        yield tag, form, list(iter_subrecords(body))
 def _masters(path): return _npc_header(path)[0]
 def _read_top(path, labels):
     with _plugin(path) as (f, size, tes4):
@@ -626,7 +615,7 @@ def npc_records(path, wanted=None):
         rows[key] = row
     return rows
 class HeadTables:
-    def __init__(self, plugins, order=()): self.plugins, self.rank, self.race_rank, self.type_rank, self._loaded, self.types, self.defined, self.races, self.extras, self.extra_rank = plugins, {n: i for i, n in enumerate(order)}, {}, {}, set(), {}, set(), {}, {}, {}
+    def __init__(self, plugins, order=()): self.plugins, self.rank, self.race_rank, self.type_rank, self._loaded, self.types, self.defined, self.races, self.extras, self.extra_rank, self.edids = plugins, {n: i for i, n in enumerate(order)}, {}, {}, set(), {}, set(), {}, {}, {}, {}
     def _load(self, origin):
         if origin in self._loaded or (path := self.plugins.get(origin)) is None: return self._loaded.add(origin)
         self._loaded.add(origin)
@@ -636,6 +625,7 @@ class HeadTables:
                 key = _ref(names, form)
                 if tag == b"HDPT":
                     self.defined.add(key)
+                    if (named := dict(subs)).get(b"MODL", b"").strip(b"\0"): self.edids[key] = named.get(b"EDID", b"").rstrip(b"\0")  # a part without a model leaves no shape in the face mesh
                     for sub, payload in subs:
                         if sub == b"PNAM" and len(payload) == 4 and rank >= self.type_rank.get(key, -1): self.types[key], self.type_rank[key] = _u32(payload), rank
                     ex = tuple(_ref(names, f) for sub, payload in subs if sub == b"HNAM" and len(payload) == 4 and (f := _u32(payload)))
@@ -724,7 +714,7 @@ def output_facegen_split(root):
     return loose["geom"], loose["tint"], set().union(*(g for g, _ in bsa)), set().union(*(t for _, t in bsa))
 class FaceModel:
     def __init__(self, mods_dir, mods_lowest_first, game_data, plugin_names=None, esp=None, esp_name=ESP_NAME, produced=None, output_mod=None, wanted=None, implicit=None):
-        implicit, self.own = (BASE_PLUGINS if implicit is None else implicit), esp_name.casefold()
+        implicit, self.own, self.mods_dir = (BASE_PLUGINS if implicit is None else implicit), esp_name.casefold(), Path(mods_dir)
         mods = [m for m in mods_lowest_first if m.casefold() != ((output_mod or "").casefold() if esp is not None else "")]
         self.plugins, self.owner = plugin_files(mods_dir, mods, game_data)
         if esp is not None: self.plugins.pop(self.own, None)
@@ -1064,7 +1054,6 @@ def _texture_info(value):
     comps = path.split("/")
     if len(path) > 512 or len(comps) < 2 or comps[0] != "textures" or any(p in ("", ".", "..") for p in comps) or any(ord(c) < 32 or c == "\ufffd" for c in path): return None
     return path, absolute
-def _normalize_texture(value): return res[0] if (res := _texture_info(value)) is not None else None
 def _source_has(folder, rel, texture):
     mesh = folder / rel
     return _attempt(lambda: mesh.stat().st_size <= MAX_NIF_SIZE and any(i["path"] == texture for i in _shim("modops_textures").texture_slots(mesh.read_bytes())), False, (OSError, ValueError))
@@ -1452,8 +1441,10 @@ def parse_vmad(data):
             else: val(kind)
     return reader.pos
 def _decompress(body): return decompress_record(body, MAX_UNPACKED)
+_VMAD_SEEN = {}
 def vmad_scan_plugin(path):
     path = Path(path)
+    if (seen := _attempt(lambda: (str(path), (st := path.stat()).st_size, st.st_mtime_ns))) in _VMAD_SEEN: return dict(_VMAD_SEEN[seen])
     report = {"plugin": path.name, "path": str(path), "errors": [], "review": [], "watch": [], "records": 0, "form43_records": 0, "tes4_form_version": None, "hedr_version": None, "vmad": 0, "compressed": 0, "masters": [], "vmad_errors": []}
     try:
         size = path.stat().st_size
@@ -1483,7 +1474,9 @@ def vmad_scan_plugin(path):
                         if isinstance(exc, VmadError): report["vmad_errors"].append(detail)
                         if len(report["errors"]) >= 20: break
     except READ_ERRORS as exc: report["errors"].append(f"SCAN_UNREADABLE: {_err(exc)}")
-    return {**report, "status": "MALFORMED" if report["errors"] else "REVIEW" if report["review"] else "WATCH" if report["watch"] else "PASS"}
+    report["status"] = "MALFORMED" if report["errors"] else "REVIEW" if report["review"] else "WATCH" if report["watch"] else "PASS"
+    if seen and not report["errors"]: _VMAD_SEEN[seen] = report  # a failed read is tried again
+    return dict(report)
 def _proven_vmad(result): return result.get("status") == "MALFORMED" and bool(result.get("vmad_errors") or any("VmadError:" in str(m) for m in result.get("errors", ())))
 def _deactivatable(result): return result.get("status") == "MISSING" or _proven_vmad(result)
 def gate(ctx, *, fix=False, scan_one=vmad_scan_plugin, output=True, sleeper=None):
@@ -1526,10 +1519,9 @@ def gate(ctx, *, fix=False, scan_one=vmad_scan_plugin, output=True, sleeper=None
     if report["status"] == "PASS": report["status"] = "REVIEW" if report["review"] or to_disable else "WATCH" if report["watch"] else "PASS"
     save()
     return report
-DR_SCHEMA, DR_REPORT, DR_CACHE, DR_CACHE_SCHEMA = "modops.deleted-records.v1", "modops-deleted-records.json", "modops-deleted-records-cache.json", "modops.deleted-records-cache.v1"
+DR_SCHEMA, DR_REPORT, DR_CACHE, DR_CACHE_SCHEMA = "modops.deleted-records.v1", "modops-deleted-records.json", "modops-deleted-records-cache.json", "modops.deleted-records-cache.v2"
 DELETED_FLAG, NAVMESH, REFERENCES = 0x20, b"NAVM", frozenset((b"REFR", b"ACHR", b"PGRE"))
 WATCHED, LIST_LIMIT, LOAD_ORDERS_KEPT, GATE_OK = REFERENCES | {NAVMESH}, 200, 4, ("PASS", "WARN")
-XEDIT_NOT_RUN = {"status": "NOT_RUN", "reason": "the pinned SSEEdit runs only as a GUI through MO2 run; no headless Check for Errors is available to this gate"}
 OFFICIAL_CLEAN_MASTERS, QAC_ALLOWLIST = BASE_PLUGINS[1:], CONFIG_DIR / "quick-auto-clean.json"
 def qac_allowlist(path=QAC_ALLOWLIST):
     names = _folded(OFFICIAL_CLEAN_MASTERS)
@@ -1541,6 +1533,15 @@ def qac_allowlist(path=QAC_ALLOWLIST):
         if not isinstance(plugin, str) or not plugin.casefold().endswith(PLUGIN_EXTS) or not str(entry.get("reason") or "").strip(): raise ValueError(f"{path.name}: every entry needs a plugin file name and a reason")
         names.add(plugin.casefold())
     return names
+def dirty_plugins(ctx):
+    """Active plugins whose checksum the pinned LOOT masterlist lists as dirty: {"clean": vetted for run_quick_auto_clean, "left": never cleaned here}."""
+    from modops_bashtags import file_crc32, load_masterlist
+    from modops_stability import LOOT_MASTERLIST_PIN
+    masterlist, allowed, out = load_masterlist(Path(ctx.tools) / "loot-data/games/Skyrim Special Edition/masterlist.yaml", LOOT_MASTERLIST_PIN["sha256"]), qac_allowlist(), {"clean": [], "left": []}
+    for name, path, provider in load_order(ctx)[0]:
+        sums = {int(str(d.get("crc", -1)), 0) for e in masterlist.entries_for(name) for d in e.raw.get("dirty") or ()}
+        if sums and file_crc32(path) in sums: out["clean" if provider and name.casefold() in allowed else "left"].append(name)
+    return out
 def _dr_key(origin, object_id): return f"{origin.casefold()}:{object_id:06X}"
 def dr_scan_plugin(path):
     path = Path(path)
@@ -1556,7 +1557,7 @@ def dr_scan_plugin(path):
                 else:
                     unresolved += 1
                     continue
-                if flags & DELETED_FLAG: deleted.append([tag.decode("ascii"), origin, f"{object_id:06X}", f"{form_id:08X}"])
+                if flags & DELETED_FLAG: deleted.append([tag.decode("ascii"), origin, f"{object_id:06X}", f"{form_id:08X}", bool(flags & 0x400)])
     return {"masters": masters, "deleted": deleted, "overrides": overrides, "unresolved": unresolved}
 def evaluate(scans, official=()):
     wanted, last = {_dr_key(row[1], int(row[2], 16)) for _n, _p, scan in scans for row in scan["deleted"]}, {}
@@ -1564,10 +1565,10 @@ def evaluate(scans, official=()):
         last.update((key, index) for key in scan["overrides"] if key in wanted)
         for row in scan["deleted"]: last[_dr_key(row[1], int(row[2], 16))] = index
     navmesh, official = {"winning_deleted": [], "overridden_deleted": [], "official_winning_deleted": []}, _folded(official)
-    udr, unresolved = {"winning": 0, "overridden": 0, "by_plugin": {}, "winning_sample": []}, {}
+    udr, unresolved = {"winning": 0, "overridden": 0, "by_plugin": {}, "winning_sample": [], "winning_persistent": []}, {}
     for index, (name, provider, scan) in enumerate(scans):
         if scan.get("unresolved"): unresolved[name] = scan["unresolved"]
-        for kind, origin, object_id, form_id in scan["deleted"]:
+        for kind, origin, object_id, form_id, persistent in scan["deleted"]:
             winner = last[_dr_key(origin, int(object_id, 16))]
             row = {"plugin": name, "provider": provider, "type": kind, "form_id": form_id, "origin": origin, "object_id": object_id, **({"overridden_by": scans[winner][0]} if winner != index else {})}
             if kind == "NAVM": navmesh["overridden_deleted" if winner != index else "official_winning_deleted" if name.casefold() in official else "winning_deleted"].append(row)
@@ -1575,6 +1576,7 @@ def evaluate(scans, official=()):
             else:
                 udr["winning"], udr["by_plugin"][name] = udr["winning"] + 1, udr["by_plugin"].get(name, 0) + 1
                 if len(udr["winning_sample"]) < LIST_LIMIT: udr["winning_sample"].append(row)
+                if persistent and name.casefold() not in official: udr["winning_persistent"].append(row)  # quests, aliases and enable parents still point at it
     return {"navmesh": navmesh, "udr": udr, "unresolved_form_ids": unresolved}
 def _implicit(ctx): return _attempt(lambda: list(_modops().implicit_game_plugins(ctx)), list(BASE_PLUGINS), (AttributeError, ImportError, OSError, TypeError))
 def load_order(ctx):
@@ -1589,12 +1591,9 @@ def _read_cache(path):
     if not isinstance(data, dict) or data.get("schema") != DR_CACHE_SCHEMA: data = {}
     return {"schema": DR_CACHE_SCHEMA, "stat": dict(data.get("stat") or {}), "plugins": dict(data.get("plugins") or {}), "load_orders": dict(data.get("load_orders") or {})}
 def _write(path, data, indent=None): atomic_replace_bytes(path, (json.dumps(data, ensure_ascii=False, indent=indent, separators=None if indent else (",", ":")) + "\n").encode("utf-8"), make_parents=True)
-def _xedit_status(ctx):
-    data = read_json_or(Path(cat), {}, encoding="utf-8") if (cat := getattr(ctx, "catalogue", None)) else {}
-    return dict(XEDIT_NOT_RUN, catalogue_xedit_enabled=data.get("xedit", {}).get("enabled") if isinstance(data, dict) else None)
-KEEP_QA_RUNS, KEEP_SNAPSHOTS, KEEP_SAVES, KEEP_RUNNER, TEMP_MAX_AGE = 3, 5, 5, 20, 86400
+KEEP_QA_RUNS, KEEP_RUNNER, TEMP_MAX_AGE = 3, 20, 86400
 RUN_NAME, RUNNER_FILE = re.compile(r"\d{8}-\d{6}"), re.compile(r"(run-[0-9A-Za-z-]+)\.(log|exit)\Z")
-BACKUP_REF, TEMP_PREFIXES = re.compile(r"(?:snapshot|saves)-\d{8}T\d{6}Z-[0-9a-f]{6}", re.IGNORECASE), ("fresh-bootstrap-", "modops-", "agy-canary-")
+TEMP_PREFIXES = ("fresh-bootstrap-", "modops-", "agy-canary-", "dbw-", "minimal-smoke-", "par-suite-")
 def _inside(path, root): return _attempt(lambda: _real(path).is_relative_to(_real(root)), False, (OSError, ValueError))
 def _measure(path):
     try:
@@ -1632,25 +1631,34 @@ def qa_run_victims(root, keep=KEEP_QA_RUNS):
     except OSError: return [], []
     protected = set(runs[:keep]) | set(next(([r] for r in runs if qa_pass(r)), ()))
     return [p for p in runs if p not in protected], sorted(protected, key=lambda p: p.name)
-def referenced_backup_names(ctx):
+def _run_backup_names(ctx):  # what this process may still restore
     names = {Path(e).name.casefold() for e in getattr(ctx, "_extra_snapshots", ()) or ()} | {str(k).casefold() for k in getattr(ctx, "_backup_completions", {}) or {}}
     if (b := getattr(ctx, "_go_launch_budget", None)) is not None and getattr(b, "backup", None): names.add(Path(b.backup).name.casefold())
-    for folder in (ctx.profile_dir, ctx.backup, ctx.mo2 / "modops"):
-        for path in _attempt(lambda: [p for p in folder.glob("*.json") if p.is_file() and not is_link(p)], []):
-            with suppress(OSError):
-                if path.stat().st_size <= 4_000_000: names.update(m.group(0).casefold() for m in BACKUP_REF.finditer(path.read_text(encoding="utf-8", errors="ignore")))
     return names
 def _mtime(path): return _attempt(lambda: path.stat().st_mtime, 0)
-def _mtime_ns(path): return _attempt(lambda: path.stat().st_mtime_ns, 0)
-def _backup_key(path): return (path.name.rsplit("-", 1)[0] if "-" in path.name else path.name, max(_mtime_ns(path), _mtime_ns(path / "manifest.json")), path.name)
+def _backup_key(path): return path.name.rsplit("-", 1)[0], max(_mtime(path), _mtime(path / "manifest.json")), path.name
+def _backup_day(path): return _attempt(lambda: dt.datetime.strptime(path.name.split("-")[1][:8], "%Y%m%d").date(), None, (ValueError, IndexError))
+def _whole_snapshot(path): return any(r.get("root") == "profile" for r in m.get("records") or ()) if isinstance(m := read_json_or(path / "manifest.json"), dict) else False
+LAST_GOOD = "last-good.json"
+def snapshots_since_good(ctx):
+    """Whole snapshots after the last DONE run, oldest first: the first one holds the good install as it was before anything changed."""
+    at, made = (read_json_or(Path(ctx.mo2) / "modops" / LAST_GOOD) or {}).get("at") or math.inf, lambda p: _mtime(p / "manifest.json")
+    return sorted((p for p in ctx.backup.glob("snapshot-*") if made(p) >= at and _whole_snapshot(p)), key=made)
+def _whole_saves(path): return any(str(f).casefold().endswith(".ess") for f in m.get("files") or ()) if isinstance(m := read_json_or(path / "manifest.json"), dict) else False
 def backup_victims(ctx):
+    """Keeps the snapshot of the last good install, the newest snapshot with a profile, the newest complete save backup, one save backup per week for a month, and all of this run."""
     victims, kept = [], {}
     if not ctx.backup.is_dir(): return victims, kept
-    referenced = referenced_backup_names(ctx)
-    for prefix, keep in (("snapshot-", KEEP_SNAPSHOTS), ("saves-", KEEP_SAVES)):
-        folders, kname = _newest((p for p in _real_dirs(ctx.backup) if p.name.startswith(prefix)), _backup_key), prefix.rstrip("-")
-        kept[kname] = sum(1 for i, f in enumerate(folders) if i < keep or _low(f) in referenced)
-        victims.extend(f for i, f in enumerate(folders) if i >= keep and _low(f) not in referenced)
+    for kind in ("snapshot", "saves"):
+        folders = _newest((p for p in _real_dirs(ctx.backup) if p.name.startswith(kind + "-")), _backup_key)
+        hold = {f for f in folders if _low(f) in _run_backup_names(ctx) or _mtime(f) >= getattr(ctx, "_go_started", math.inf)}
+        whole = _whole_saves if kind == "saves" else _whole_snapshot
+        hold |= set(next(([f] for f in folders if whole(f)), folders[:1]))
+        if kind == "snapshot" and getattr(ctx, "mo2", None): hold |= set(snapshots_since_good(ctx))  # a later one holds what only a later run replaced
+        weeks = {d.isocalendar()[:2]: f for f in reversed(folders) if kind == "saves" and (d := _backup_day(f)) and (dt.date.today() - d).days < 31 and whole(f)}
+        hold |= set(weeks.values())
+        kept[kind] = len(hold)
+        victims += [f for f in folders if f not in hold]
     return victims, kept
 def runner_victims(runner, keep=KEEP_RUNNER):
     groups = {}
@@ -1761,10 +1769,10 @@ def _catalogue_keep(ctx, entries=None):
         entries = list(entries) if entries is not None else _modops().read_catalogue(ctx)
         return entries, {e["name"].casefold() for e in entries}
     except Exception: return None, None
-def orphan_report(ctx, entries):  # report only: one failure (plan or stat race) empties the whole report
+def orphan_report(ctx, entries, unknown=()):  # report only: one failure (plan or stat race) empties the whole report
     try:
-        v = _modops()._prune_plan(ctx, entries, True)[2] if entries is not None else {}
-        return {"mods": [Path(p).name for p in v.get("mods", ())], "archives": [{"name": Path(p).name, "bytes": Path(p).stat().st_size} for p in v.get("archives", ())]}
+        if entries is None: return {"mods": [], "archives": []}
+        return {"mods": [p.name for p in _modops()._prune_plan(ctx, entries, False)[1]["mods"]], "archives": [{"name": p.name, "bytes": p.stat().st_size} for p in unknown]}
     except Exception: return {"mods": [], "archives": []}
 def default_service_queue(): return Path(local) / "DragonBreak" / "runner" if (local := os.environ.get("LOCALAPPDATA")) else None
 def default_runner(ctx):
@@ -1775,6 +1783,18 @@ def default_runner(ctx):
 OW_QUARANTINE_MOD, OW_RECEIPT, OW_SCHEMA, OW_RETENTION_DAYS = "ModOps - Stale Overwrite (Disabled)", ".modops-overwrite-quarantine.json", "modops.overwrite-quarantine.v1", 30
 OW_USER_CONFIG_EXT = (".ini", ".json", ".toml", ".cfg", ".yaml", ".yml")
 def _is_behavior(low): return low.startswith("meshes/actors/") and "/behaviors/" in low and low.endswith(".hkx")
+def _stale_menu_setting(ctx, path):
+    """Why an overwrite/MCM/Settings file must go: MCM Helper reads it over the value we manage, or no enabled mod has that menu. None keeps it."""
+    import modops_mcm as mcm
+    presets, enabled, mods, menu = mcm._load_presets(None), mcm.enabled_mods(Path(ctx.profile_dir)), ctx.mo2 / "mods", path.stem.casefold()
+    if not any((mods / n / "MCM/Config" / path.stem).is_dir() for n in enabled): return "SETTINGS_OF_NO_INSTALLED_MOD"
+    if mcm.player_choice(ctx, path): return None
+    policy = presets["__policy__"]
+    if menu in _folded(policy["required"]) or menu not in _folded([*presets, *policy["defaults_ok"]]): return None  # required menus are adopted by the MCM step
+    low = lambda file: {(s.casefold(), k.casefold()): _attempt(lambda v=v: float(v), v, ValueError) for s, keys in (mcm._written_pairs(file.read_bytes()) if file else {}).items() for k, v in keys.items()}
+    shipped = next((f for n in enabled if (f := mods / n / "MCM/Settings" / path.name).is_file()), None)
+    managed, mine = {**low(mcm._defaults(mods, enabled, path.stem)[1]), **low(shipped)}, low(path)
+    return "SETTINGS_BEAT_MANAGED_VALUE" if any(managed.get(k, v) != v for k, v in mine.items()) else None
 def scan(ctx, entries):
     overwrite = ctx.mo2 / "overwrite"
     if not overwrite.is_dir() or is_link(overwrite): return []
@@ -1785,6 +1805,7 @@ def scan(ctx, entries):
         low = (rel := path.relative_to(overwrite).as_posix()).casefold()
         if low.startswith("data/"): reason, regen = "NESTED_DATA", False
         elif _is_behavior(low): reason, regen = "STALE_BEHAVIOR", True
+        elif re.fullmatch(r"mcm/settings/[^/]+\.ini", low): reason, regen = _stale_menu_setting(ctx, path), False
         else: reason, regen = (f"SHADOWS_GENERATOR_OUTPUT:{hit.name}", hit in pandora) if (hit := next((g for g in gens if (g / rel).is_file()), None)) else (None, False)
         if reason: rows.append({"path": rel, "reason": reason, "regenerate": regen})
     return rows
@@ -1835,7 +1856,7 @@ def owned_fonts(folder):
         rec = read_json(folder / FONT_RECEIPT)
         if rec.get("schema") != FONT_SCHEMA or rec.get("mod") != FONT_MOD or set(exp := rec.get("outputs", {})) != set(_WANTED.values()): return False
         paths = list(folder.rglob("*"))
-        return all(_plain(p) for p in paths) and exp == {p.relative_to(folder).as_posix(): hash_file(p) for p in paths if p.is_file() and p.name != FONT_RECEIPT}
+        return all(_plain(p) for p in paths) and exp == {p.relative_to(folder).as_posix(): hash_file(p) for p in paths if p.is_file() and p.name not in (FONT_RECEIPT, "meta.ini")}
     except (OSError, ValueError, TypeError, AttributeError): return False
 def ensure_fonts(ctx, snapshot, write_json):
     unavailable = lambda why: ValueError("required CHT fonts unavailable: " + why)
@@ -1936,20 +1957,6 @@ def build_reference_index(ctx, candidates, *, progress_every=5000):
                 for file in folder.rglob("*"): scan_file(folder, file)
             except (OSError, ValueError) as exc: block_unreadable(folder, "FOLDER_WALK_FAILED", exc)
     return {"hits": hits, "saves": _shim("modops_saverefs").collect_save_plugins(ctx, all_profiles=True), "symlink_blocks": symlinks, "path_name_blocks": path_hits, "archive_blocks": archive_blocks, "unreadable_blocks": unreadable_blocks, "scanned_files": count_files, "scanned_archives": count_archives, "candidate_count": len(keys)}
-def scan_loose(folder):  # {casefolded posix rel: Path} of regular files under folder; symlinks, junctions and mount points (0xA0000003, 0xA000000C) are skipped.
-    out, stack = {}, [(Path(folder), "")]
-    while stack:
-        base, prefix = stack.pop()
-        try:
-            with os.scandir(long_path(base)) as it: entries = list(it)
-        except OSError: continue
-        for e in entries:
-            try:
-                if e.is_symlink() or getattr(e.stat(follow_symlinks=False), "st_reparse_tag", 0) in (0xA0000003, 0xA000000C): continue
-            except OSError: continue
-            if e.is_dir(follow_symlinks=False): stack.append((base / e.name, prefix + e.name + "/"))
-            elif e.is_file(follow_symlinks=False): out[(prefix + e.name).casefold()] = base / e.name
-    return out
 PEX_MAGIC = b"\xfa\x57\xc0\xde"
 def pex_string_table(data):
     if data[:4] != PEX_MAGIC: raise ValueError("not a Skyrim .pex")
@@ -1964,7 +1971,7 @@ def pex_string_table(data):
 def pex_strings(data): return [s.decode("cp1252", "replace") for s in pex_string_table(data)[1]]
 _SKIP = re.compile(r"(?:^\.modops|^meta\.ini\Z|\.mohidden\Z)", re.I)
 def _files(root: Path): return {} if not root.is_dir() else {(Path(base) / name).relative_to(root).as_posix().lower(): Path(base) / name for base, _dirs, names in os.walk(root) for name in names if not _SKIP.search(name)}
-def _profile_lines(profile_dir, name): return _attempt(lambda: (Path(profile_dir) / name).read_text(encoding="utf-8-sig", errors="replace"), "").splitlines() if profile_dir is not None else []
+def _profile_lines(profile_dir, name): return _attempt(lambda: profile_text(Path(profile_dir) / name), "").splitlines() if profile_dir is not None else []
 def _ini_archives(profile_dir):
     names = set()
     for key, _, val in (line.partition("=") for ini in ("Skyrim.ini", "SkyrimCustom.ini") for line in _profile_lines(profile_dir, ini)):
@@ -2016,13 +2023,14 @@ def scan_plugins(mo2, game, profile, enabled_mods):
         issues.extend({"plugin": name, "issue": iss, "master": m} for m in rec["masters"] if (iss := "MISSING_MASTER" if (mk := m.casefold()) not in visible else "DISABLED_MASTER" if mk not in order else "MASTER_ORDER" if order[mk] >= order[key] else None))
         for r in rec["records"]: owners[r].append(name)
     return {"issues": issues, "record_conflicts": [{"origin": o, "formid": f"{oid:06X}", "winner": ps[-1], "losers": ps[:-1]} for (o, oid), ps in sorted(owners.items()) if len(ps) >= 2 and (ps.sort(key=lambda x: order.get(x.casefold(), -1)) or True)], "record_counts": counts}
+_ASSET_DIRS = frozenset(("meshes", "textures", "scripts", "interface", "sound", "music", "skse", "seq", "strings"))  # never hold a plugin
 def _walk_plugins(root):  # rglob("*") costs one stat per asset; only plugin names and folders are looked at here
     stack = [root]
     while stack:
         base = stack.pop()
         for e in _attempt(lambda: list(os.scandir(long_path(base))), ()):
             if os.path.splitext(e.name)[1].casefold() in PLUGIN_EXTS and e.is_file(): yield base / e.name
-            elif e.is_dir(follow_symlinks=False): stack.append(base / e.name)
+            elif e.name.casefold() not in _ASSET_DIRS and e.is_dir(follow_symlinks=False): stack.append(base / e.name)
 def all_dependents(ctx, entries=()):
     deps = {}
     for path in (p for name in ("mods", "overwrite") for p in _walk_plugins(Path(ctx.mo2) / name)):
@@ -2087,9 +2095,12 @@ def dr_run(ctx, *, cache_path=None, report_path=None, write=True):
         cache["load_orders"] = {**dict(list(cache["load_orders"].items())[-(LOAD_ORDERS_KEPT - 1):]), order_hash: result}
     current, paths = {f"{n.casefold()}:{d}" for n, _p, _v, d in hashed}, {os.path.realpath(p) for _n, p, _v, _d in hashed}
     cache["plugins"], cache["stat"] = {k: v for k, v in cache["plugins"].items() if k in current}, {p: r for p, r in cache["stat"].items() if p in paths}
-    navmesh, udr = result["navmesh"], result["udr"]
-    status = "FAIL" if navmesh["winning_deleted"] else "UNVERIFIED" if result["unreadable"] or missing else "WARN" if udr["winning"] or navmesh["official_winning_deleted"] else "PASS"
-    report = {"schema": DR_SCHEMA, "status": status, "generated_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"), "load_order_hash": order_hash, "missing": missing, "cache": {"load_order": state, "plugins_scanned": scanned, "plugins_from_cache": reused}, "xedit_check_for_errors": _xedit_status(ctx), "rule": "FAIL: a deleted NAVM wins outside the official game plugins; official ones and winning deleted REFR/ACHR/PGRE are reported (WARN, never a gate); header flag 0x20, no xEdit", **result}
+    vetted, udr = {f"{r['plugin']}|{r['record']}".casefold() for r in read_json_or(QAC_ALLOWLIST, {}).get("vetted_deleted_navmeshes", ())}, result["udr"]
+    navmesh = {**result["navmesh"], "winning_deleted": [], "vetted_winning_deleted": []}
+    for r in result["navmesh"]["winning_deleted"]: navmesh["vetted_winning_deleted" if f"{r['plugin']}|{r['origin']}:{r['object_id']}".casefold() in vetted else "winning_deleted"].append(r)
+    blocking = navmesh["winning_deleted"] + udr["winning_persistent"]
+    status = "FAIL" if blocking else "UNVERIFIED" if result["unreadable"] or missing else "WARN" if udr["winning"] or navmesh["official_winning_deleted"] or navmesh["vetted_winning_deleted"] else "PASS"
+    report = {"schema": DR_SCHEMA, "status": status, "generated_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"), "load_order_hash": order_hash, "missing": missing, "cache": {"load_order": state, "plugins_scanned": scanned, "plugins_from_cache": reused}, "rule": "FAIL: a deleted NAVM (unless vetted in quick-auto-clean.json) or a deleted persistent reference wins outside the official game plugins; other winning deleted records are WARN; header flag 0x20, no xEdit", **result, "navmesh": navmesh, "blocking": blocking}
     if write:
         _write(cache_path, cache)
         write_json(report_path, report, indent=2, sort_keys=False)
@@ -2101,11 +2112,10 @@ def watched(ctx, entries):
     names = set(CONFIG_FILES) | ({p.name for p in config.glob("*.json")} if config.is_dir() else set())
     files = {**{f"config/{name}": p for name in sorted(names) if (p := config / name).is_file()}, **{f"tools/{p.name}": p for p in sorted((root / "tools").glob("*.py"))}, **{f"qa_coc/{name}": p for name in ("ModOpsQACoc.cpp", "dist/ModOpsQACoc.dll") if (p := root / "tools/qa_coc" / name).exists()}, **{f"profile/{name}": p for name in OUTPUT_FILES if (p := ctx.profile_dir / name).exists()}, **({f"state/{p.name}": p for p in sorted(states.glob("*.json"))} if states.is_dir() else {}), **({"engine": exe} if (exe := ctx.game / "SkyrimSE.exe").is_file() else {})}
     from modops_done import _grass_cache_status
-    metadata = {"selected": sorted({e["name"].casefold() for e in entries}), "members": sorted(_low(p) for p in mod_dir.iterdir() if p.is_dir()), "game_runtime": str(ctx.game / "SkyrimSE.exe"), "profile": str(ctx.profile_dir), "grass_cache": _grass_cache_status(ctx)}
+    metadata = {"selected": sorted({e["name"].casefold() for e in entries}), "members": sorted(_low(p) for p in mod_dir.iterdir() if p.is_dir()), "game_runtime": str(ctx.game / "SkyrimSE.exe"), "profile": str(ctx.profile_dir), "grass_cache": _grass_cache_status(ctx)}  # every winning mod file is in the fast path's own install digest
     for e in entries:
         if not (folder := mod_dir / e["name"]).is_dir() or folder.is_symlink(): raise OSError("missing or linked managed mod: " + e["name"])
         if (receipt := folder / ".modops-install.json").is_file(): files["receipt/" + e["name"]] = receipt
-    files.update({f"overlay/{mod}/{p.relative_to(folder).as_posix()}": p for mod in ("ModOps - CHT Fill", "ModOps - MCM Presets") if (folder := mod_dir / mod).is_dir() for p in sorted(folder.rglob("*")) if p.is_file() and p.suffix.lower() not in (".log", ".dmp", ".tmp")})  # = fastpath RUNTIME_EXTS
     return metadata, files
 OVERLAY_MOD = "ModOps - CHT Lstring Repair"
 def cht_owned(name): return "cht" in (f := name.casefold()) or f.startswith(("zz - ", "modops"))
@@ -2141,7 +2151,7 @@ def quarantine(ctx, entries, *, dry_run=False, now=None):
                     result["adopted"].append(row["path"])
                     print(f"[overwrite] moved {row['path']} into {owner.name}")
                     continue
-        else:
+        elif not row["reason"].startswith("SETTINGS_"):
             try:
                 size = source.stat().st_size
                 source.unlink()
@@ -2257,16 +2267,24 @@ def lean_run(ctx, *, dry=None, now=None, runner_dir="auto", temp_dir=None, prote
         from modops_fonts import FONT_MOD
         from modops_translate import FILL_MOD
         keep_all = set(keep_names) | {"skse scripts", FILL_MOD.casefold(), FONT_MOD.casefold(), "modops - cht lstring repair", "modops - face forward", "modops - conflict patch"}
-        for cfg in (_modops()._configured_grass_output(ctx), _modops()._configured_synthesis_output(ctx)):
-            if cfg: keep_all.add(cfg.casefold())
+        if cfg := _modops()._configured_grass_output(ctx): keep_all.add(cfg.casefold())
         drop([p for p in empty_mod_victims(ctx, keep_all) if not p.name.endswith("_separator")], ctx.mo2 / "mods", "empty_mod")
-    orphans = orphan_report(ctx, entries)
+    unknown = []
+    if entries is not None and ctx.downloads.is_dir():
+        m = _modops()
+        with suppress(OSError, ValueError, KeyError, TypeError):
+            spent, unknown = m.archive_victims(ctx, entries)
+            for p in [q for arc in ([a for a, _ in spent] if dry else m.record_spent(ctx, spent)) for q in (arc, arc.with_name(arc.name + ".meta")) if q.is_file()] + m.stale_partials(ctx): drop([p], p.parent, "archive")
+        for root in filter(None, (ctx.downloads, getattr(ctx, "download_cache", None))): drop([p for p in (root / m.QUARANTINE_DIR).glob("*") if p.is_file() and p.name != "quarantine.json" and stamp - _mtime(p) > 7 * 86400], root / m.QUARANTINE_DIR, "quarantine")
+        drop(_newest(ctx.catalogue.parent.glob(ctx.catalogue.name + ".backup-2*"), lambda p: p.name)[3:], ctx.catalogue.parent, "catalogue_backup")
+    orphans = orphan_report(ctx, entries, unknown)
     report = {"schema": LEAN_SCHEMA, "dry_run": dry, "removed_files": state.files, "removed_bytes": state.bytes, "removed": state.removed, "failed": state.failed, "kept": state.kept, "orphans_reported": orphans, "overwrite_quarantine": cleaned}
     if ctx.profile_dir.is_dir() and not dry:
         with suppress(OSError): _modops().write_json(ctx.profile_dir / "modops-lean.json", report)
-    kept_text = ", ".join(f"{k} {v}" for k, v in sorted(state.kept.items())) or "nothing"
-    print(f"[lean] {'would remove' if dry else 'removed'} {state.files} files ({state.bytes / 1048576:.1f} MB); kept {kept_text}")
-    if orphans["mods"] or orphans["archives"]: print(f"[lean] report only: {len(orphans['mods'])} orphan mod folders, {len(orphans['archives'])} unreferenced archives ({sum(a['bytes'] for a in orphans['archives']) / 1048576:.1f} MB)")
+    freed = Counter()
+    for row in state.removed: freed[Path(row["path"]).drive.upper() or "/"] += row["bytes"]
+    print(f"[lean] {'可以釋放' if dry else '已釋放'}空間：" + ("、".join(f"{d} {n / 2**30:.2f} GB" for d, n in sorted(freed.items())) or "沒有多餘的檔案") + (f"（{state.files} 個檔案）" if state.files else "") + (f"；保留 {n / 2**30:.2f} GB 已無法再下載的壓縮檔" if (n := getattr(ctx, "_last_copies", 0)) else ""))
+    if orphans["mods"] or orphans["archives"]: print(f"[lean] 只回報、不刪除：{len(orphans['mods'])} 個來源不明的模組資料夾、{len(orphans['archives'])} 個來源不明的壓縮檔（{sum(a['bytes'] for a in orphans['archives']) / 2**30:.2f} GB）")
     return report
 def face_coverage(produced, esp_name, mods_dir, mods_lowest_first, game_data=None, plugin_names=None, output_mod=None, implicit=None):
     esp = _named(Path(produced).rglob("*.esp"), esp_name)
@@ -2332,7 +2350,7 @@ def _markdown(report):
     return "\n".join(lines) + "\n"
 def dr_summary(report):
     nav = report["navmesh"]
-    return f"[deleted] {report['status']}: winning deleted navmeshes {len(nav['winning_deleted'])} (official {len(nav['official_winning_deleted'])}, overridden {len(nav['overridden_deleted'])}); winning deleted references {report['udr']['winning']} (report only); load-order cache {report['cache']['load_order']}; xEdit Check for Errors {report['xedit_check_for_errors']['status']}"
+    return f"[deleted] {report['status']}: winning deleted navmeshes {len(nav['winning_deleted'])} (official {len(nav['official_winning_deleted'])}, overridden {len(nav['overridden_deleted'])}); winning deleted references {report['udr']['winning']}, persistent {len(report['udr']['winning_persistent'])}; blocking: {', '.join(sorted({r['plugin'] for r in report['blocking']})) or 'none'}; load-order cache {report['cache']['load_order']}"
 def texture_summary(report): return "[textures] purple {purple_count}, degraded {degraded_count}, unreachable {unreachable_count} (report modops-textures.json); {status}; scanned {scanned_meshes} winners".format(**report)
 def purple_gate(report):
     rows = report.get("rows") if isinstance(report, dict) else None

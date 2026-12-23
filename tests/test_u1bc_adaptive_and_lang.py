@@ -6,7 +6,7 @@ from unittest import mock
 from fixture import FakeMO2, modops
 import modops_audit, modops_done as done, modops_hardware as hw, modops_loggates as lg, modops_mcm as mcm, modops_owner_click as owner
 import modops_requirements as req, modops_sources as src, modops_stability as st, modops_translate as tr, modops_vfs_engine as vfs
-import test_e4_log_gates as _e4, test_m2_bootstrap_hw as _m2, test_m5b_optimize_and_doctor as _m5b, test_owner_click_list as _oc
+import test_e4_log_gates as _e4, test_m2_bootstrap_hw as _m2, test_m5b_optimize_and_doctor as _m5b
 import test_u1_master_pipeline_gates as _u1
 
 GIB, REAL_HW_REPORT = 2**30, st.hardware_report  # saved before FakeMO2 patches it
@@ -52,7 +52,7 @@ class HardwareMatrixTests(FakeMO2, unittest.TestCase):  # D1..D5
         rep, res, v = self.tune("intel_igpu_4g")
         self.assertLessEqual(rep["recommendations"]["recommended_max_tier"], 1000)
         self.assertIn("VRAM_BELOW_6GIB", rep["recommendations"]["tier_caps"])
-        self.assertEqual(("1024", "1024", "4000"), (v[("SkyrimPrefs.ini", "Display", "iShadowMapResolution")], v[("Skyrim.ini", "Display", "iShadowMapResolutionPrimary")], v[("SkyrimPrefs.ini", "Display", "fShadowDistance")]))
+        self.assertEqual(("1024", "4000"), (v[("SkyrimPrefs.ini", "Display", "iShadowMapResolution")], v[("SkyrimPrefs.ini", "Display", "fShadowDistance")]))
         self.assertNotIn(("SettingsUser.json", "Upscaling", "upscaleMethod"), v)
         self.assertEqual((2, False), (v[("SettingsUser.json", "Upscaling", "upscaleMethodNoDLSS")], res["frame_generation"]))
 
@@ -74,7 +74,7 @@ class HardwareMatrixTests(FakeMO2, unittest.TestCase):  # D1..D5
     def test_h4_rtx5090_4k240_ultra_dlss_fg_off(self):
         rep, res, v = self.tune("rtx5090_32g")
         self.assertEqual(("4K", None), (rep["recommendations"]["texture_tier"], rep["recommendations"]["recommended_max_tier"]))
-        self.assertEqual(("4096", "4096", "10000", 3, 0), (v[("SkyrimPrefs.ini", "Display", "iShadowMapResolution")], v[("Skyrim.ini", "Display", "iShadowMapResolutionPrimary")], v[("SkyrimPrefs.ini", "Display", "fShadowDistance")], v[("SettingsUser.json", "Upscaling", "upscaleMethod")], v[("SettingsUser.json", "Upscaling", "frameGenerationMode")]))
+        self.assertEqual(("4096", "10000", 3, 0), (v[("SkyrimPrefs.ini", "Display", "iShadowMapResolution")], v[("SkyrimPrefs.ini", "Display", "fShadowDistance")], v[("SettingsUser.json", "Upscaling", "upscaleMethod")], v[("SettingsUser.json", "Upscaling", "frameGenerationMode")]))
         self.assertFalse(res["frame_generation"])  # FG off for every preset
 
     def test_h5_go_hardware_report_written_and_c1_winner_beats_it(self):
@@ -145,14 +145,6 @@ class RenewalHygieneTests(FakeMO2, unittest.TestCase):  # D6..D9, U1c 1.2
         _quiet(modops.detect_updates, self.ctx, [bad], nexus_lookup=lambda _m: [{"fileId": 5, "version": "1.0", "category": "MAIN", "date": "2020-01-01"}], github_lookup=lambda _r: "0")
         self.assertNotIn("file_date_epoch", bad)  # a non-epoch date never breaks the update check
 
-    def test_r5_owner_click_moves_mirrored_nexus_rows_off_the_click_list(self):
-        ns = SimpleNamespace(entry=lambda name, kind, archive="", **f: {"name": name, "kind": kind, "archive": archive, "enabled": True, **f})
-        rows = [ns.entry("MCM Helper", "nexus", "mcm.7z", modid=53000, fileid=1), ns.entry("Plain", "nexus", "p.7z", modid=77, fileid=2), ns.entry("Direct", "nexus", "d.7z", modid=88, fileid=3)]
-        report, summary, blockers = _oc.OwnerClickListSmoke.evidence(ns, rows)
-        mirrors = [{"name": "MCM Helper", "modid": 53000, "kind": "github", "repo": "Exit-9B/MCM-Helper"}, {"name": "Direct", "modid": 88, "kind": "direct", "url": "https://example.org/d.7z"}]
-        with mock.patch.object(src, "all_direct_mirrors", return_value=mirrors): plan = owner.build_inventory(rows, report, summary, blockers, [self.base])
-        got = {k: [(r["name"], r["kind"], r.get("mirror")) for r in v] for k, v in plan["missing"].items()}
-        self.assertEqual({"nexus": [("Plain", "nexus", None)], "github": [("MCM Helper", "mirror", "Exit-9B/MCM-Helper")], "direct": [("Direct", "mirror", "https://example.org/d.7z")]}, got)
 
 
 class LanguageSwitchTests(FakeMO2, unittest.TestCase):  # U1c 2.3
@@ -203,34 +195,32 @@ class LanguageSwitchTests(FakeMO2, unittest.TestCase):  # U1c 2.3
         self.ctx.profile_dir.mkdir(parents=True, exist_ok=True)
         first = run("zh", fill_on=True)
         self.assertEqual(dict.fromkeys(cht, "+"), first)
-        self.assertEqual(dict.fromkeys(cht), run("en"))  # nothing CHT stays listed, so nothing stays enabled
+        self.assertEqual({**dict.fromkeys(cht), cht[0]: "-"}, run("en"))  # nothing CHT stays enabled, and the translation mod is kept for the way back
+        self.assertNotIn(cht[0], [p.name for p in modops._prune_plan(self.ctx, _quiet(modops.read_catalogue, self.ctx), False)[1]["mods"]])
         again = run("zh")
         self.assertEqual(dict(first, **{tr.FILL_MOD: "-"}), again)  # the fill waits for its zh regeneration
         with mock.patch.object(modops, "go_lstring_repair"), mock.patch.object(modops, "generate_cht_fill", return_value="regenerated") as gen, mock.patch.object(modops, "localize_compare_equipment"), mock.patch.object(modops, "go_skypatcher_names"):
             self.assertEqual("regenerated", modops.go_cht_fill(self.ctx))
         gen.assert_called_once()
 
-    def test_l4_en_finalscan_done_and_doctor_pass_on_english_text_only(self):
+    def test_l4_en_finalscan_and_done_pass_on_english_text_only(self):
         counts = {"english_left": 50, "japanese_left": 0, "raw_keys": 0, "translation_file_problems": 0, "mojibake_left": 0, "taiwan_unify_left": 4, "missing_glyphs": 0, "desc_ini_english_left": 9}
         self.ctx.profile_dir.mkdir(parents=True, exist_ok=True)
         scan = lambda c: {"schema": "modops.finalscan.v1", "ok": False, "counts": c}  # noqa: E731
-        with mock.patch.object(modops, "run_input_fingerprint", return_value=None), mock.patch("modops_finalscan.verify_final_winners", side_effect=lambda _c: scan(dict(counts))):
+        with mock.patch("modops_finalscan.verify_final_winners", side_effect=lambda _c: scan(dict(counts))):
             self.assertFalse(_quiet(modops.final_english_report, self.set_lang("zh"))["ok"])
             rep = _quiet(modops.final_english_report, self.set_lang("en"))
             self.assertEqual((True, "en"), (rep["ok"], rep["lang"]))
             self.assertEqual("DONE", done._check_english(done._Run(self.ctx, None, None))["status"])
-            doc = modops_audit.run_doctor(self.ctx, os_audit={"summary": {"OPTIMAL": 9}})
-            self.assertEqual(0, doc["cht"]["english_left"])
-            self.assertNotIn("CHT_ENGLISH_LEFT", doc["ready_to_play"]["blockers"])
-        with mock.patch.object(modops, "run_input_fingerprint", return_value=None), mock.patch("modops_finalscan.verify_final_winners", side_effect=lambda _c: scan(dict(counts, raw_keys=3))):
+        (self.ctx.profile_dir / "modops-finalscan.json").unlink()  # its clean result would be reused: no input changed
+        with mock.patch("modops_finalscan.verify_final_winners", side_effect=lambda _c: scan(dict(counts, raw_keys=3))):
             self.assertFalse(_quiet(modops.final_english_report, self.ctx)["ok"])  # en still fails broken $KEY labels
             self.assertEqual("NOT_DONE", done._check_english(done._Run(self.ctx, None, None))["status"])
-            self.assertIn("CHT_FINALSCAN_FAIL", modops_audit.run_doctor(self.ctx, os_audit={"summary": {"OPTIMAL": 9}})["ready_to_play"]["blockers"])
 
-    def test_l5_add_lang_is_report_language_and_bad_game_lang_refused(self):
+    def test_l5_add_keeps_the_game_language_and_bad_game_lang_refused(self):
         seen = []
         with mock.patch("modops_add.run_add", side_effect=lambda a: seen.append(modops.Context(a).lang) or 0):
-            self.assertEqual(0, modops.main(["add", "--lang", "en", "--profile", "Smoke", "--catalog", str(self.base / "catalog.json"), "--mo2", str(self.mo2)]))
+            self.assertEqual(0, modops.main(["add", "--profile", "Smoke", "--catalog", str(self.base / "catalog.json"), "--mo2", str(self.mo2)]))
         self.assertEqual(["zh"], seen)
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit): modops.main(["go", "--profile", "Smoke", "--lang", "xx"])
 

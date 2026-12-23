@@ -69,7 +69,7 @@ class LadderTests(unittest.TestCase):
 
     def test_demote_on_perf_floor(self):
         d, cfg, applied, w = pathlib.Path(tempfile.mkdtemp()), c1.load_config(), [], {"reason": "PERF_P1_LOW_FPS_BELOW_30", "perf": {"frame_time": {"p1_low_fps": 23.2}}}
-        c1.write_json(d / "modops-c1.json", c1.run_ladder(cfg, run=(ladder := Ladder({"ultra": 75}, {"ultra": 70})).run, apply=ladder.apply, save=lambda r: None, readback=lambda: {"status": "PASS"}))
+        c1.write_json(d / "modops-c1.json", c1.run_ladder(cfg, run=(ladder := Ladder({"reference": 20, "ultra": 75}, {"reference": 20, "ultra": 70})).run, apply=ladder.apply, save=lambda r: None, readback=lambda: {"status": "PASS"}))
         got = [(f["to"], f["fg"]) for f in (c1.demote(d, w, applied.append, cfg) for _ in range(2))] + [c1.demote(d, dict(w, reason="PERF_HITCH_ABOVE_100MS"), applied.append, cfg)]
         self.assertEqual(([("ultra", 1), ("ultra-gi", 0)], None, 2, ("UNVERIFIED", {})), (got[:2], got[2], len(applied), (lambda r: (r["status"], r["vistas"]))(c1.read_json(d / "modops-c1.json"))))
         spiky = lambda **ft: dict(w, perf={"frame_time": {"p1_low_fps": 20.6, **ft}})  # loading spikes under a sustained average > 30 FPS never demote

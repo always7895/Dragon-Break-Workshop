@@ -3,7 +3,7 @@ import hashlib, json, os, subprocess, time, unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest import mock
-from fixture import FakeMO2, ROOT, modops
+from fixture import CHILD_LIMIT, FakeMO2, ROOT, modops
 import modops_stability as stability, modops_worldqa as wq
 
 class QACocForkOffline(FakeMO2, unittest.TestCase):
@@ -35,7 +35,7 @@ class QACocForkOffline(FakeMO2, unittest.TestCase):
                        'TESForm::LookupByID<RE::TESGlobal>(kKillMoveRandomGlobal)', 'TESForm::LookupByID<RE::TESGlobal>(kKillMoveGlobal)',
                        'std::fabs(km->value - 100.0f) < 0.01f', 'RemoveAnimationGraphEventSink(&dummyGraphSink)',
                        'RemoveAnimationGraphEventSink(&playerGraphSink)', 'kPreLoadGame', 'kPostLoadGame', 'QA_COMBAT_DUMMY_REPOSITIONED',
-                       'QA_FACE_DUMMY_AI_FROZEN', 'QA_FACE_DUMMY_AI_RESTORED', 'QA_COMBAT_DUMMY_AI_ACTIVE', 'script->CompileAndRun(nullptr);',
+                       'QA_FACE_SUBJECT_AI_FROZEN', 'QA_FACE_DUMMY_AI_RESTORED', 'QA_COMBAT_DUMMY_AI_ACTIVE', 'script->CompileAndRun(nullptr);',
                        'bool courierQuietActive = false;', 'if (courierQuietActive && command != "restore") QuietCourier(true);',
                        'ui->IsMenuOpen(RE::DialogueMenu::MENU_NAME)', 'handle && topics && topics->IsCurrentSpeaker(handle)',
                        'QA_COURIER_DIALOGUE_CLOSED'):
@@ -73,10 +73,10 @@ class QACocForkOffline(FakeMO2, unittest.TestCase):
         for tok in ("QA_CONTROL_REPLY_MOVE_FAILED", "QA_CONTROL_REPLY_WRITE_FAILED", 'replyPath.wstring() + L"."'): self.assertIn(tok, publish)
         self.assertTrue(publish.index("if (!::MoveFileExW") < publish.index("lastRequest = pendingRequest") and "MOVEFILE_REPLACE_EXISTING" not in publish)
         self.assertTrue("if (id == pendingRequest) { PublishControlReply(); return; }" in poll and "lastRequest = id" not in poll and "pendingBody = completedControl->body" in poll)
-        queued = poll.split("taskInterface->AddUITask(", 1)[1]
+        queued = poll.split("const auto task = [", 1)[1]
         for tok in ("StopInputTrace();", "generation != controlGeneration", "generation == controlGeneration", "lock(controlResultMutex)"): self.assertIn(tok, queued)
         self.assertLess(queued.index("generation != controlGeneration"), queued.index("BuildControlReply("))
-        pre_ui = poll.split("taskInterface->AddUITask(", 1)[0]
+        pre_ui = poll.split("const auto task = [", 1)[0]
         self.assertTrue("RE::" not in pre_ui and "GetSingleton(" not in pre_ui)
         for tok in ("if (controlPending && controlQueuedId == id) samePending = true;", "if (samePending)", "generation = ++controlGeneration", "lock(controlResultMutex)",
                     "QA_CONTROL_REQUEST_SEEN", "QA_CONTROL_TASK_QUEUED", "QA_CONTROL_TASK_RUN", "QA_CONTROL_PENDING", "QA_CONTROL_PENDING_SUPERSEDED", "QA_CONTROL_TASK_SUPERSEDED"):
@@ -172,21 +172,23 @@ class QACocForkOffline(FakeMO2, unittest.TestCase):
         harness = ("#include <Windows.h>\nDWORD simulatedTid = 40372;\nDWORD SimulatedThreadId() { return simulatedTid; }\n#define GetCurrentThreadId SimulatedThreadId\n"
                    "#include <atomic>\n#include <chrono>\n#include <filesystem>\n#include <fstream>\n#include <functional>\n#include <mutex>\n#include <optional>\n#include <stdexcept>\n#include <string>\n#include <string_view>\n#include <vector>\n"
                    "using Clock = std::chrono::steady_clock;\nstd::function<void()> onInfo;\nnamespace SKSE { namespace log { template<class... T> void info(const char*, T&&...) { if (onInfo) onInfo(); } template<class... T> void error(const char*, T&&...) {} } }\n"
-                   "void Log(const char*) {}\nvoid StopInputTrace() {}\n"
-                   "struct Tasks { std::vector<std::function<void()>> queue; void AddUITask(std::function<void()> t) { queue.push_back(std::move(t)); } } tasks;\nTasks* taskInterface = &tasks;\n"
-                   "bool controlPending = false; std::uint64_t controlGeneration = 0; std::string controlQueuedId; std::atomic<bool> controlExpired{false};\n"
+                   "void Log(const char*) {}\nvoid StopInputTrace() {}\nbool paused = false; namespace RE { struct UI { bool GameIsPaused() { return paused; } static UI* GetSingleton() { static UI u; return &u; } }; }\n"
+                   "struct Tasks { std::vector<std::function<void()>> queue; void AddTask(std::function<void()> t) { queue.push_back(std::move(t)); } void AddUITask(std::function<void()> t) { ui.push_back(std::move(t)); } std::vector<std::function<void()>> ui; } tasks;\nTasks* taskInterface = &tasks;\n"
+                   "bool controlPending = false; std::uint64_t controlGeneration = 0, controlClaimed = 0; std::string controlQueuedId; std::atomic<bool> controlExpired{false};\n"
                    "std::filesystem::path requestPath; std::string lastRequest, pendingRequest, pendingCommand, pendingBody; bool pendingOK = false;\n"
                    "struct ControlResult { std::string id, command, body; bool ok; Clock::time_point seen, queued, run; };\nstd::mutex controlResultMutex; std::optional<ControlResult> completedControl; Clock::time_point pendingRun{};\n"
                    "std::vector<std::string> processed, published;\nbool PublishControlReply() { { std::ofstream f(requestPath.wstring() + L\".body\"); f << pendingBody; } lastRequest=pendingRequest; published.push_back(pendingRequest); pendingRequest.clear(); return true; }\n"
-                   "ControlResult BuildControlReply(const std::string& id, const std::string& command, Clock::time_point seen, Clock::time_point queued, Clock::time_point run) { processed.push_back(id); if (id[0] == 'd') throw std::runtime_error(\"bad \\\"quote\\\"\"); return {id,command,\"{}\",true,seen,queued,run}; }\n"
+                   "ControlResult BuildControlReply(const std::string& id, const std::string& command, const std::string&, Clock::time_point seen, Clock::time_point queued, Clock::time_point run) { processed.push_back(id); if (id[0] == 'd') throw std::runtime_error(\"bad \\\"quote\\\"\"); return {id,command,\"{}\",true,seen,queued,run}; }\n"
                    + post +
                    "int main(int argc, char** argv) { if (argc != 2) return 1; requestPath = argv[1]; const std::string a(32,'a'), b(32,'b'), c(32,'c');\n"
                    "auto write = [](const std::string& id) { std::ofstream f(requestPath); f << id << \" state\\n\"; };\n"
                    "write(a); PostControl(); if (tasks.queue.size()!=1 || !processed.empty()) return 2;\n"
+                   # the UI copy stays out of a running world; paused, it answers, and the same request never runs twice
+                   "tasks.ui[0](); if (!processed.empty()) return 20;\n"
                    "write(b); PostControl(); if (tasks.queue.size()!=2 || !processed.empty()) return 3;\n"
                    "tasks.queue[0](); if (!processed.empty()) return 4; simulatedTid=63556; tasks.queue[1](); if (processed.size()!=1 || processed[0]!=b) return 5;\n"
                    "PostControl(); if (published.size()!=1 || published[0]!=b) return 6; simulatedTid=45816; write(c); PostControl(); if (tasks.queue.size()!=3) return 7;\n"
-                   "tasks.queue[2](); if (processed.size()!=2 || processed[1]!=c || controlPending) return 8; PostControl();\n"
+                   "paused=true; tasks.ui[2](); if (processed.size()!=2) return 21; paused=false; tasks.queue[2](); if (processed.size()!=2 || processed[1]!=c || controlPending) return 8; PostControl();\n"
                    "if (processed.size()!=2 || processed[1]!=c || published.size()!=2 || published[1]!=c) return 12;\n"
                    # a reply that completes between the top check and the queue lock is published, never run a second time
                    "const std::string d(32,'d'), e(32,'e'); write(e); bool fired = false; onInfo = [&] { if (fired) return; fired = true; completedControl = ControlResult{c,\"state\",\"{}\",true,{},{},{}}; }; PostControl(); if (tasks.queue.size()!=3) return 13;\n"
@@ -199,20 +201,20 @@ class QACocForkOffline(FakeMO2, unittest.TestCase):
                    "INCLUDE": ";".join(str(p) for p in (msvc / "include", *(sdk / "Include/10.0.26100.0" / s for s in ("ucrt", "shared", "um", "winrt")))),
                    "LIB": ";".join(str(p) for p in (msvc / "lib/x64", sdk / "Lib/10.0.26100.0/ucrt/x64", sdk / "Lib/10.0.26100.0/um/x64"))}
         else:
-            setup = subprocess.run([os.environ["COMSPEC"], "/d", "/c", "call", str(vcvars), "10.0.26100.0", "-vcvars_ver=14.44.35207", ">nul", "&&", "set"], cwd=self.base, capture_output=True, text=True, timeout=120)
+            setup = subprocess.run([os.environ["COMSPEC"], "/d", "/c", "call", str(vcvars), "10.0.26100.0", "-vcvars_ver=14.44.35207", ">nul", "&&", "set"], cwd=self.base, capture_output=True, text=True, timeout=CHILD_LIMIT)
             self.assertEqual(0, setup.returncode, setup.stderr)
             env = dict(os.environ, **{k: v for l in setup.stdout.splitlines() if "=" in l and not l.startswith("=") for k, v in [l.split("=", 1)]})
         jobs = []
-        def compile_and_run(cpp_text, *args, timeout=20):
-            jobs.append((cpp_text, args or ((),), timeout))
-        compile_and_run(harness, (str(self.base / "request.txt"),), timeout=10)
+        def compile_and_run(cpp_text, *args):
+            jobs.append((cpp_text, args or ((),)))
+        compile_and_run(harness, (str(self.base / "request.txt"),))
         survival = "bool PrepareSurvivalPrompt()\n    {" + src.split("    bool PrepareSurvivalPrompt()\n    {", 1)[1].split("    void SubmitOnUI()", 1)[0]
         submit = "void SubmitOnUI()\n    {" + src.split("    void SubmitOnUI()\n    {", 1)[1].split("    void Poll()\n    {", 1)[0]
         poll = "void Poll()\n    {" + src.split("    void Poll()\n    {", 1)[1].split("    void OnMessage(", 1)[0]
         compile_and_run((ROOT / "tests/fixtures/qa_coc_menu_dispatch.cpp").read_text(encoding="utf-8").replace("// NATIVE_FUNCTIONS", "constexpr auto kTimeout = std::chrono::seconds(180);\n" + post_poll + survival + submit + poll),
                         "present", "absent", "enabled", "missing_mode", "missing_data")
         accessor = "RE::ActorState* PlayerState" + src.split("    RE::ActorState* PlayerState", 1)[1].split("    bool RestoreEquipment(", 1)[0]
-        compile_and_run((ROOT / "tests/fixtures/qa_coc_runtime_accessors.cpp").read_text(encoding="utf-8").replace("// NATIVE_FUNCTIONS", accessor), timeout=10)
+        compile_and_run((ROOT / "tests/fixtures/qa_coc_runtime_accessors.cpp").read_text(encoding="utf-8").replace("// NATIVE_FUNCTIONS", accessor))
         self.assertTrue("player->GetActorValue(" not in src and "player->actorState1" not in src)
         for inh in ("IsWeaponDrawn", "IsSprinting", "IsRunning", "IsWalking", "IsSneaking", "IsSwimming", "IsSitting", "IsStaggered", "GetAttackState"):
             self.assertNotIn(f"player->{inh}()", src)
@@ -220,16 +222,16 @@ class QACocForkOffline(FakeMO2, unittest.TestCase):
         compile_and_run((ROOT / "tests/fixtures/qa_coc_input_trace.cpp").read_text(encoding="utf-8").replace("// NATIVE_FUNCTIONS", trace))
         isolated = trace.replace("std::ofstream out(path, std::ios::out | std::ios::trunc);", "BlockingStream out;")
         self.assertNotEqual(isolated, trace)
-        poster = ("void StartClockPoster()\n    {" + src.split("    void StartClockPoster()\n    {", 1)[1].split("    bool PrepareSurvivalPrompt()", 1)[0]).replace("std::chrono::seconds(900)", "std::chrono::milliseconds(120)")
-        compile_and_run((ROOT / "tests/fixtures/qa_coc_trace_expiry.cpp").read_text(encoding="utf-8").replace("// NATIVE_FUNCTIONS", isolated).replace("// POSTER_FUNCTION", poster), timeout=10)
+        poster = ("void StartClockPoster()\n    {" + src.split("    void StartClockPoster()\n    {", 1)[1].split("    bool PrepareSurvivalPrompt()", 1)[0]).replace("std::chrono::seconds(std::clamp(std::atoi(seconds), 900, 14400))", "std::chrono::milliseconds(120)")
+        compile_and_run((ROOT / "tests/fixtures/qa_coc_trace_expiry.cpp").read_text(encoding="utf-8").replace("// NATIVE_FUNCTIONS", isolated).replace("// POSTER_FUNCTION", poster))
         def _run_fx(item):
-            idx, (cpp_text, args_list, timeout) = item
+            idx, (cpp_text, args_list) = item
             fx_dir = self.base / f"fx-{idx}"
             fx_dir.mkdir(parents=True, exist_ok=True)
             src_p, obj_p, exe_p = fx_dir / f"dispatch-{idx}.cpp", fx_dir / f"dispatch-{idx}.obj", fx_dir / f"dispatch-{idx}.exe"
             src_p.write_text(cpp_text, encoding="utf-8")
-            built = subprocess.run([str(compiler), "/nologo", "/std:c++17", "/EHsc", f"/Fo:{obj_p}", f"/Fe:{exe_p}", str(src_p)], cwd=fx_dir, env=env, capture_output=True, text=True, timeout=120)
-            runs = [subprocess.run([str(exe_p), *(a if isinstance(a, tuple) else (a,))], capture_output=True, text=True, timeout=timeout) for a in args_list] if built.returncode == 0 else []
+            built = subprocess.run([str(compiler), "/nologo", "/std:c++20", "/EHsc", f"/Fo:{obj_p}", f"/Fe:{exe_p}", str(src_p)], cwd=fx_dir, env=env, capture_output=True, text=True, timeout=CHILD_LIMIT)
+            runs = [subprocess.run([str(exe_p), *(a if isinstance(a, tuple) else (a,))], capture_output=True, text=True, timeout=CHILD_LIMIT) for a in args_list] if built.returncode == 0 else []
             return built, runs
         with ThreadPoolExecutor(max_workers=3) as pool:
             outcomes = list(pool.map(_run_fx, enumerate(jobs)))

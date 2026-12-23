@@ -9,7 +9,7 @@ $ProgressPreference = 'SilentlyContinue'
 $source = Split-Path -Parent $MyInvocation.MyCommand.Path
 $repo = (Resolve-Path (Join-Path $source '../..')).Path
 $build = if ($BuildRoot) { $BuildRoot } else { Join-Path $repo '_b-first-run' }
-$logPath = Join-Path $repo 'first-run-build.log'
+$logPath = Join-Path $build 'build.log'
 function Assert-File([string]$p) {
     if (-not (Test-Path -LiteralPath $p -PathType Leaf)) { throw "Missing pinned file: $p" }
 }

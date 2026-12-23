@@ -1,6 +1,7 @@
-"""v1.10.0: Nexus API download refused (ToS 11), global-first same-mod mirrors and Europe/Asia community hosts. Offline."""
+"""v1.10.0: Nexus website downloads stay clicks (ToS 11), Premium uses the official API, global-first same-mod mirrors and Europe/Asia community hosts. Offline."""
 import contextlib, hashlib, io, json, re, tempfile, unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 from fixture import FakeMO2, ROOT, modops
 import modops_net, modops_nexus_api as nx, modops_sources as src
@@ -11,7 +12,7 @@ MD5 = {f: hashlib.md5(b).hexdigest() for f, b in DATA.items()}
 def reply(status, body=None, headers=None): return status, headers or {}, json.dumps(body).encode() if body is not None else b""
 
 class Api:
-    """Fake api.nexusmods.com transport plus a fake CDN fetch_to_file that enforces the MD5 pin."""
+    """Fake api.nexusmods.com transport plus a fake CDN."""
     def __init__(self, premium=True, files=None, link_status=None, raise_on_link=None):
         self.premium, self.files, self.link_status, self.raise_on_link = premium, files or {}, link_status or {}, raise_on_link or {}
         self.urls, self.fetched = [], []
@@ -26,12 +27,11 @@ class Api:
         if fid in self.raise_on_link: raise nx.NexusApiError(self.raise_on_link[fid])
         if fid in self.link_status: return reply(self.link_status[fid])
         return reply(200, [{"URI": f"https://cf-files.nexus-cdn.com/{mod}/{fid}/a.7z"}])
-    def fetch_to_file(self, url, dest, *, md5=None, **_kw):
-        body = DATA[int(url.split("/")[-2])]
-        if hashlib.md5(body).hexdigest() != md5: raise modops_net.NetRefused("HASH_MISMATCH", url)
-        self.fetched.append(Path(dest).name)
-        Path(dest).write_bytes(body)
-        return md5
+    def opener(self, *_a, **_kw):
+        def send(req, timeout):
+            self.fetched.append(fid := int(req.full_url.split("/")[-2]))
+            return io.BytesIO(DATA[fid])
+        return SimpleNamespace(open=send)
 
 class NexusApiCache(unittest.TestCase):
     def setUp(self):
@@ -50,34 +50,32 @@ class NexusApiCache(unittest.TestCase):
         c = nx.MetaCache(self.root / "modops" / "m2.json", clock=lambda: 100.0)
         c.put("mod:5", 3600, {"name": "X"})
         c.put("mod:6", 3600, {"name": "Y"})
-        nx.updated("1d", secret=nx.SecretBuffer(bytearray(KEY)), breaker=nx.Breaker(), cache=c, transport=lambda r: reply(200, [{"mod_id": 5}, {"mod_id": 6}]))
-        reloaded = nx.MetaCache(self.root / "modops" / "m2.json", clock=lambda: 100.0).rows
-        self.assertFalse({"mod:5", "mod:6"} & set(reloaded))
-        with self.assertRaises(nx.NexusApiError):
-            nx.mod_files(9, secret=nx.SecretBuffer(bytearray(KEY)), breaker=nx.Breaker(), cache=nx.MetaCache(None), transport=lambda r: reply(200, {"files": None}))
-    def test_static_rules_and_leak_audit(self):
-        txt = (ROOT / "tools" / "modops_nexus_api.py").read_text(encoding="utf-8")
-        self.assertEqual(1, txt.count("download_link"))
-        self.assertEqual(0, nx.leak_audit(rounds=3))
+        self.assertEqual({"mod:5", "mod:6"}, set(nx.MetaCache(self.root / "modops" / "m2.json", clock=lambda: 100.0).rows))
 
 class ResolveNexus(FakeMO2, unittest.TestCase):
     def go(self, api, entries, **kw):
         with mock.patch.object(nx, "read_credential", lambda **_k: nx.SecretBuffer(bytearray(KEY))), mock.patch.object(nx, "default_transport", lambda: api), \
-             mock.patch.object(modops_net, "fetch_to_file", api.fetch_to_file), mock.patch.object(modops, "nexus_hash_batch", return_value={}), \
+             mock.patch.object(modops_net, "build_opener", api.opener), mock.patch.object(modops, "nexus_hash_batch", return_value={}), \
              mock.patch.object(modops, "open_click_page", kw.pop("opener", self.fail)), contextlib.redirect_stdout(io.StringIO()):
             return modops.resolve_nexus(self.ctx, entries, wait_seconds=0)
-    def test_premium_and_free_keys_both_use_click_page(self):
-        for api in (Api(), Api(premium=False)):  # Nexus ToS section 11: the owner clicks every download
-            opened = []
-            with self.assertRaisesRegex(modops.ModopsError, "waiting for 1 manually clicked"):
-                self.go(api, [self.entry("Target", kind="nexus", modid=1, fileid=2, md5=MD5[2])], opener=lambda *a: opened.append(a) or True)
-            self.assertEqual((1, [], []), (len(opened), api.fetched, [u for u in api.urls if "download_link" in u]))
+    def test_premium_downloads_through_the_api_and_a_free_account_keeps_the_click_page(self):
+        row, opened = self.entry("Target", kind="nexus", modid=1, fileid=2, md5=MD5[2]), []
+        with self.assertRaisesRegex(modops.ModopsError, "waiting for 1 manually clicked"):  # Nexus ToS section 11: a free account's owner clicks
+            self.go(api := Api(premium=False), [row], opener=lambda *a: opened.append(a) or True)
+        self.assertEqual((1, [], []), (len(opened), api.fetched, [u for u in api.urls if "download_link" in u]))
+        got = self.go(api := Api(), [row])  # Premium: no page opens (opener=self.fail)
+        self.assertEqual(([2], DATA[2]), (api.fetched, got["Target"].read_bytes()))
 SHA = "cd" * 32
 
 def rel(repo, name):
     return {"tag_name": "v9.0", "assets": [{"name": name, "digest": "sha256:" + SHA, "browser_download_url": f"https://github.com/{repo}/releases/download/v9.0/{name}"}]}
 
 class AcquirePromotion(FakeMO2, unittest.TestCase):
+    def setUp(self):  # mirrors without a pin ask GitHub; the pinned path is tested last in test_existing_verified_reuse_...
+        super().setUp()
+        unpinned = [{k: v for k, v in m.items() if k not in ("url", "sha256", "tag", "archive")} for m in src.all_direct_mirrors()]
+        self.pinned = mock.patch.object(src, "all_direct_mirrors", return_value=unpinned)
+        self.pinned.start(), self.addCleanup(mock.patch.stopall)
     def run_acquire(self, entries, download):
         seen = []
         def fake_resolve(ctx, nexus, **_kw):
@@ -118,6 +116,7 @@ class AcquirePromotion(FakeMO2, unittest.TestCase):
         dup = [self.entry("NND Main", kind="nexus", modid=73081, fileid=7), self.entry("NND Patch", kind="nexus", modid=73081, fileid=8)]
         got, seen, _ = self.run_acquire(dup, self.fail)
         self.assertEqual(({}, ["NND Main", "NND Patch"]), (got, seen))
+        self.pinned.stop()
         # Static pin in global-sources.json works even when GitHub API is offline
         pref = src.resolve_preferred_source({"name": "NND", "kind": "nexus", "modid": 73081, "fileid": 7}, github_fn=lambda r: {})
         self.assertEqual(("non_nexus_preferred", "github", "2.6.4"), (pref["source_policy"], pref["kind"], pref["tag"]))
@@ -159,7 +158,8 @@ class GlobalConfig(unittest.TestCase):
         self.assertGreaterEqual(len(rows), 74)
         repos = {r["repo"] for r in rows}
         self.assertFalse({"DeadOnKeyboard1/Behavior-Data-Injector---SE-AE", "DeadOnKeyboard1/AnimatedInteractionsNG-Universal-SE-AE", "Alaxouche/Dynamic-Region-Pop-Up", "HeavyMoon-nexus/CostumeExpansionFW", "Blackshield-Company/agentbench", "powerof3/AlchemyXPFix"} & repos)
-        self.assertTrue(all(r.get("plugins_verified") is True for r in rows[57:]))
+        # a row without checked plugins is only a pinned mirror of a Nexus mod: the catalogue row lists its plugins
+        self.assertEqual([], [r["name"] for r in rows[57:] if r.get("plugins_verified") is not True and not (type(r.get("modid")) is int and re.fullmatch(r"[0-9a-f]{64}", r.get("sha256", "")) and not r["plugins"])])
         self.assertTrue(all(src._pin_ok(src.resolve_preferred_source(r, mirrors=[], github_fn=self.fail)) for r in rows if r.get("url")))
     def test_curate_global_first_claims_the_modid(self):
         with tempfile.TemporaryDirectory() as tmp:

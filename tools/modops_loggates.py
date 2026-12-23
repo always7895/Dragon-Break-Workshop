@@ -1,11 +1,12 @@
 """Post-launch log gates."""
 from modops_stability import _try
 import json, ntpath, re
+from collections import Counter
 from datetime import datetime
 from pathlib import Path
 from modops_autodebug import section_header
 from types import SimpleNamespace
-from modops_shared import _err, active_plugins_list, read_json, read_json_or
+from modops_shared import _err, active_plugins_list, enabled_mods, read_json, read_json_or
 ALLOWLIST_FILE, MAX_LOG_BYTES, MAX_LISTED = Path(__file__).resolve().parent.parent / "config" / "log-gate-allowlists.json", 16_000_000, 40
 _LEVEL, _BDI_FAIL, _BDI_OTHER, _OAR_BLOCK = re.compile(r"\[(trace|debug|info|warn(?:ing)?|error|critical|fatal|[TDIWECF])\]", re.I), re.compile(r'Fail to Inject a (event|variable) "([^"]+)" to graph "([^"]+)"'), re.compile(r"\[(?:E|C|F|error|critical|fatal)\]|failed!", re.I), re.compile(r"\] Creating replacement animations for ")
 _PATCH_FAILURE = re.compile(r"(?i)(\bMod \"[^\"]+\"|\bpatch\b).*\b(FAILED|missing)\b|\b(FAILED|missing)\b.*\bpatch\b")
@@ -118,7 +119,8 @@ def evaluate(skse_dir, launched_at, *, pandora_log=None, allow=None, patch_codes
     return {**out, "blockers": blockers, "status": "UNVERIFIED" if blockers else "PASS",
         "reason": blockers[0] if blockers else "LOG_GATES_CLEAN"}
 def summary_lines(gates):
-    lines = [f"[world] log gate {n}: {r.get('status')} {r.get('reason')}" + (f" ({r['detail']})" if r.get("detail") else "") for n in ("oar", "bdi", "pandora", "tdm") for r in [gates.get(n) or {}] if r.get("status") not in ("PASS", "N/A", None)]
+    lines = [f"[world] 規則檔的每一條規則都失效：{ini}" for ini in (gates.get("rule_triage") or {}).get("dead_inis") or ()]
+    lines += [f"[world] log gate {n}: {r.get('status')} {r.get('reason')}" + (f" ({r['detail']})" if r.get("detail") else "") for n in ("oar", "bdi", "pandora", "tdm") for r in [gates.get(n) or {}] if r.get("status") not in ("PASS", "N/A", None)]
     return lines + [f"[world] log gate {n}: {r.get('status')} {r.get('reason')}" for n, r in sorted((gates.get("e4") or {}).items()) if isinstance(r, dict) and r.get("status") != "PASS"]
 def enabled_plugin_dlls(ctx):
     from modops_conflicts import profile_mods
@@ -162,6 +164,8 @@ def _papyrus_quest(frames):
 def _papyrus_listed(entry, rules):
     script, quest = _papyrus_script(entry["frames"]), _papyrus_quest(entry["frames"])
     return any(msg.search(entry["message"]) and scope.fullmatch(script) and (owner is None or (quest and owner.fullmatch(quest))) for msg, scope, owner in rules)
+_PAPYRUS_UNBOUND = re.compile(r'Cannot open store for class "([^"]+)", missing file|\bScript (\S+) cannot be bound\b', re.I)
+def _papyrus_signature(entry): return f"{_papyrus_script(entry['frames'])}: " + re.sub(r"\[[^\]]*\]|\([0-9A-F]{8}\)|(?<![A-Za-z])\d+", "#", entry["message"])[:200]
 def gate_papyrus(text, allow=None, since=None):
     rules = [(re.compile(i["pattern"]), re.compile(i["script"], re.I), re.compile(i["quest"], re.I) if i.get("quest") else None) for i in (allow or {}).get("papyrus_stack_allowlist") or [] if i.get("script")]
     if not (entries := _papyrus_entries(text)): return _e4_unverified("PAPYRUS_FORMAT_UNKNOWN")
@@ -170,11 +174,14 @@ def gate_papyrus(text, allow=None, since=None):
     unlisted = [e for e in blocks if not _papyrus_listed(e, rules)]
     fatal = [e for e in unlisted if _PAPYRUS_DUMP_TEXT.search(e["message"]) or _papyrus_qa_or_unattributed(e["frames"])]
     errors = sum(1 for e in entries if e["message"].lower().startswith("error:"))
+    kinds = Counter(_papyrus_signature(e) for e in unlisted if not e["message"].lower().startswith("warning:"))  # a warning only follows its error
     evidence = [f"errors={errors} stack_blocks={len(blocks)} unlisted={len(unlisted)} blocking={len(fatal)}"]
     for e in unlisted[:MAX_LISTED]:
         evidence.append(f"[{e['stamp']}] {e['message']}"[:300])
         evidence.extend(f"    {f}"[:300] for f in e["frames"][:2])
     return {"errors": errors, "stack_blocks": len(blocks), "unlisted_stack_blocks": len(unlisted),
+        "signatures": sorted(kinds), "loudest": list(max(((n, s) for s, n in kinds.items()), default=(0, ""))),
+        "unbound_scripts": sorted({(m[1] or m[2]).casefold() for e in entries if (m := _PAPYRUS_UNBOUND.search(e["message"]))}),
         "blocking_stack_blocks": len(fatal), "evidence": evidence, "status": "FAIL" if fatal else "PASS",
         "reason": "PAPYRUS_STACK_DUMP" if fatal else ("PAPYRUS_UNLISTED_REPORT_ONLY" if unlisted else "PAPYRUS_NO_UNLISTED_STACK"),
         "blocking": bool(fatal)}
@@ -241,7 +248,8 @@ def _skse_plugin_map(log_text):
 def skse_cosave_problems(log_text): return [f"({o} -> {n})\t{name}"[:300] for o, n, name in (_skse_plugin_map(log_text) or [] if log_text else []) if n in _SKSE_MISSING_SLOTS]
 def gate_skse_cosave(text):
     if not text: return _e4_unverified("SKSE_LOG_FORMAT_UNKNOWN")
-    if rejected := [m.strip()[:300] for m in _SKSE_REJECT.findall(text.rpartition("SKSE64 runtime: initialize")[2])]:
+    text = _last_session(text, "SKSE64 runtime: initialize")
+    if rejected := [m.strip()[:300] for m in _SKSE_REJECT.findall(text)]:
         return {"status": "FAIL", "reason": "SKSE_PLUGIN_REJECTED", "blocking": True, "evidence": rejected[:MAX_LISTED]}
     if _skse_plugin_map(text) is None: return _e4_unverified("SKSE_PLUGIN_LIST_NOT_FOUND",
         detail=f"no co-save was loaded in this run ({sum(1 for l in text.splitlines() if l.strip() == 'Saving plugin list:')} co-save(s) written)")
@@ -250,6 +258,10 @@ def gate_skse_cosave(text):
         "problems": len(problems)}
     return {"status": "PASS", "reason": "SKSE_PLUGIN_LIST_CLEAN",
         "blocking": False, "evidence": ["plugin list block present; no plugin maps to a missing slot (provisional)"]}
+_SKSE_INACTIVE = re.compile(r"\b(?:will (?:remain|stay)|remains|stays) (?:disabled|inactive)\b", re.I)
+def gate_skse_inactive(folder, launched_at):
+    rows = [{"log": p.name, "line": line.strip()[:300]} for p in sorted(Path(folder).glob("*.log")) for line in (read_run_log(p, launched_at)[0] or "").splitlines() if _SKSE_INACTIVE.search(line) and _severity(line) not in ("i", "info")]  # info: a fix that is not needed
+    return {"status": "REPORTED" if rows else "PASS", "reason": "SKSE_PLUGIN_INACTIVE" if rows else "SKSE_PLUGINS_ACTIVE", "blocking": False, "path": str(folder), "inactive": rows[:MAX_LISTED]}
 def evaluate_e4(ctx, launched_at, *, allow=None):
     names, out = ("papyrus", "engine_fixes_preload", "community_shaders", "skse_cosave", "cs_cht", "grass_cache"), {}
     try:
@@ -268,7 +280,7 @@ def evaluate_e4(ctx, launched_at, *, allow=None):
         except Exception as exc: row = _e4_unverified(f"{prefix}_ERROR", error=_err(exc))
         out[name] = {**({"runtime_evidence": "UNVERIFIED"} if name == "grass_cache" else {}),
             **row, "path": str(path)}
-    return out
+    return {**out, "skse_inactive": _try(lambda: gate_skse_inactive(ini_skse, launched_at), _e4_unverified("SKSE_INACTIVE_ERROR"), Exception)}
 def merge_e4(gates, e4):
     gates["e4"] = e4
     failed = [n for n, r in sorted(e4.items()) if r.get("status") == "FAIL"]
@@ -343,22 +355,6 @@ E4X_LOGS = {"kid": "po3_KeywordItemDistributor.log", "spid": "po3_SpellPerkItemD
 _E4X_ERR = re.compile(r"\[(?:E|C|(?i:error|critical))\]|\bFAIL\b|\b(?:Error|ERROR)\b|(?i:syntax error)")
 _E4X_WARN = re.compile(r"\[(?:W|(?i:warn(?:ing)?))\]|\bSKIP\b|(?i:not found|doesn't exist|does not exist|(?<!\b0 )\binvalid\b)")
 _E4X_BENIGN = re.compile(r"(?i)Failed to dispatch message to MergeMapper|\bPlugin\b.*\bis not loaded, skipping configs")
-def gate_rule_log(text):
-    errs, warns, benign = [], [], []
-    for line in text.splitlines():
-        if _E4X_BENIGN.search(line): benign.append(line.strip()[:300])
-        elif _E4X_ERR.search(line): errs.append(line.strip()[:300])
-        elif _E4X_WARN.search(line): warns.append(line.strip()[:300])
-    status = "WARN" if errs or warns else "INFO" if benign else "PASS"
-    return {"status": status, "errors": len(errs), "warnings": len(warns), "benign_warnings": len(benign),
-            "samples": (errs + warns + benign)[:5], "blocking": False}
-def evaluate_e4_extended(ctx, launched_at=None):
-    if not getattr(ctx, "ini", None): return {name: {"status": "ABSENT", "detail": "NO_INI_DIR", "blocking": False, "path": None} for name in E4X_LOGS}
-    out, skse = {}, Path(ctx.ini) / "SKSE"
-    for name, fnm in E4X_LOGS.items():
-        text, prob = read_run_log(p := skse / fnm, launched_at)
-        out[name] = {**(gate_rule_log(text) if text is not None else {"status": "STALE" if prob == "STALE_LOG" else "ABSENT", "detail": prob, "blocking": False}), "path": str(p)}
-    return out
 _RULE_FAIL = re.compile(r"\bfail : |Failed to parse|skipping config|unrecognized", re.I)
 _RULE_PLUGIN = re.compile(r"[^\[\]()|~,\\/:*?\"<>]+?\.es[mpl]\b", re.I)
 def _rule_bucket(line, active):
@@ -382,14 +378,17 @@ def triage_rule_logs(mo2_root, profile_dir, skse_log_dir):
             bucket = _rule_bucket(re.sub(r"^(?:\[[^\]]*\]\s*){1,3}(?=[^\s\[])", "", line), active)
             row[bucket], total[bucket] = row[bucket] + 1, total[bucket] + 1
             if len(kept := row["samples"].setdefault(bucket, [])) < 5: kept.append(line.strip()[:300])
-    return {**total, "logs": logs}
+    failed, dead = Counter(re.findall(r"(?m)\[([^\[\]\r\n]+\.ini)\][^\r\n]*\bFAIL\b", read_run_log(Path(skse_log_dir) / E4X_LOGS["spid"])[0] or "")), []
+    for ini, count in sorted(failed.items()):
+        if path := next((p for mod in enabled_mods(profile_dir) if (p := Path(mo2_root) / "mods" / mod / ini).is_file()), None):
+            rules = len(re.findall(r"(?m)^[ \t]*\w+[ \t]*=", path.read_text(encoding="utf-8-sig", errors="replace")))
+            if 0 < rules <= count: dead.append(f"{ini} ({path.parent.name}, {rules}/{rules})")
+    return {**total, "logs": logs, "dead_inis": dead}
 _JEWELRY = re.compile(r"jewel|necklace|amulet|choker|earring|\brings?\b", re.I)
 def bodyslide_uncovered_rows(mo2_root, uncovered):
     """A jewelry pack that ships built meshes works without a BodySlide batch, so it is INFO; the rest stay WARN."""
     built = lambda mod: any(p.suffix.casefold() == ".nif" for p in (Path(mo2_root) / "mods" / mod / "meshes").rglob("*"))
     return [{"mod": m, "status": "INFO" if _JEWELRY.search(m) and built(m) else "WARN"} for m in uncovered]
-ESS_WARN_MB, SKSE_WARN_MB = 35, 5
-PLUGINS_FULL_MAX, PLUGINS_LIGHT_MAX = 244, 3800
 def _ess_header(path):
     from modops_vfs_engine import MAX_HEADER, SAVE_MAGIC, Cursor, SaveFormatError
     with Path(path).open("rb") as f:
@@ -399,30 +398,3 @@ def _ess_header(path):
     ws = lambda: h.take(h.number("<H")).decode("utf-8", "replace")
     version, number, player, level, location = h.number("<I"), h.number("<I"), ws(), h.number("<I"), ws()
     return {"header_size": hsz, "version": version, "save_number": number, "player": player, "level": level, "location": location}
-def inspect_save_health(ctx, *, max_saves=10):
-    from modops_vfs_engine import save_details, save_roots
-    try: roots = save_roots(ctx)
-    except OSError as exc: return {"schema": "modops.save-health.v1", "status": "UNVERIFIED", "error": str(exc), "saves": []}
-    saves = sorted((p for r in roots if r.is_dir() for p in r.glob("*.ess") if p.is_file()), key=_mtime, reverse=True)[:max_saves]
-    rows = []
-    for ess in saves:
-        co, row = ess.with_suffix(".skse"), {"file": str(ess), "ess_mb": 0, "skse_mb": None, "reasons": []}
-        try:
-            row.update(ess_mb=round(ess.stat().st_size / 2**20, 2),
-                skse_mb=round(co.stat().st_size / 2**20, 2) if co.is_file() else None)
-            try: row.update(_ess_header(ess))
-            except ValueError as exc: row["reasons"].append(f"HEADER_CORRUPT: {exc}")
-            if not row["reasons"]:
-                det = save_details(ess)
-                row.update(plugins_full=len(det["full"]), plugins_light=len(det["light"]))
-                if not det["verified"]: row["reasons"].append("BODY_UNVERIFIED")
-                if row["plugins_full"] > PLUGINS_FULL_MAX: row["reasons"].append(f"PLUGINS_FULL_OVER_{PLUGINS_FULL_MAX}")
-                if row["plugins_light"] > PLUGINS_LIGHT_MAX: row["reasons"].append(f"PLUGINS_LIGHT_OVER_{PLUGINS_LIGHT_MAX}")
-        except OSError as exc: row["reasons"].append(f"UNREADABLE: {type(exc).__name__}: {exc}"[:300])
-        if row["ess_mb"] > ESS_WARN_MB: row["reasons"].append(f"ESS_OVER_{ESS_WARN_MB}MB")
-        if (row["skse_mb"] or 0) > SKSE_WARN_MB: row["reasons"].append(f"COSAVE_OVER_{SKSE_WARN_MB}MB")
-        row["status"] = "FAIL" if any(r.startswith("HEADER_CORRUPT") for r in row["reasons"]) else "WARN" if row["reasons"] else "PASS"
-        rows.append(row)
-    status = next((s for s in ("FAIL", "WARN", "PASS") if any(r["status"] == s for r in rows)), "ABSENT")
-    return {"schema": "modops.save-health.v1", "status": status,
-        "thresholds_mb": {"ess": ESS_WARN_MB, "skse": SKSE_WARN_MB}, "saves": rows}

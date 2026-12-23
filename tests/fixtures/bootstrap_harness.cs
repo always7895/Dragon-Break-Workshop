@@ -3,9 +3,10 @@ namespace DragonBreak { internal static class Harness { private static int Main(
     int downloads = 0, probes = 0, unverifiedProbes = 0; bool badExecuted = false;
     try {
         Func<string[]> find = () => args[2] == "installed" ? new[] { "compatible-python.exe", "" } : null;
-        Action<string, string> fetch = (url, file) => { downloads++; File.Copy(args[1], file); };
+        Action<string, string> fetch = (url, file) => { downloads++; if (args[2].StartsWith("cable-pulled") && downloads < 3) throw new System.Net.WebException("offline"); File.Copy(args[1], file); };
         Func<string, bool> probe = exe => { probes++; if (File.ReadAllText(exe) == "tampered") throw new Exception("Unverified executable reached probe"); return args[2] != "probe-fails"; };
-        string[] result = PythonBootstrap.Ensure(args[0], find, fetch, probe, null);
+        PythonBootstrap.RetryMs = 0;
+        string[] result = PythonBootstrap.Ensure(args[0], find, fetch, probe, args[2] == "cable-pulled" ? line => { } : (Action<string>)null);
         if (args[2] == "production-discovery") {
             string managed = result[0], marker = Path.Combine(args[0], "unverified-python-ran.txt");
             File.Copy(args[3], managed, true); Environment.SetEnvironmentVariable("DRAGONBREAK_TEST_MARKER", marker);

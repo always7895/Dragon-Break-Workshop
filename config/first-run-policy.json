@@ -4,8 +4,8 @@
   "plugin": "ModOpsFirstRun",
   "mo2_mod": "ModOps - First Run",
   "runtime": "1.7.104",
-  "source_sha256": "cf90b395666db11a7d0a7b5f2fddf1481d7ab240d0b3678add5557688475f5d8",
-  "dll_sha256": "e66d422a3c9f9f411d6600d8763974dedc1ec4739b51126a6a1a84181994a740",
+  "source_sha256": "39d06c5e0443d41a188713a68567eb2a3c5c624b6b0c651dcb267df5c5eda3fa",
+  "dll_sha256": "2d6c531d3154bf0a08b2f6942c5134eb6834b15ec0aa7975e795f56f47eca2a2",
   "survival": {
     "plugin": "ccQDRSSE001-SurvivalMode.esl",
     "prompted_form": "0x8DF",

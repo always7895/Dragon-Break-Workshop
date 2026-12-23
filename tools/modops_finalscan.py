@@ -561,7 +561,7 @@ def verify_final_winners(ctx, *, allowlist_path=None, scan=None, language="engli
     left, kept, allowed, vt, vt_auto, parsed = [], 0, 0, getattr(sc, "validated_targets", None), False, getattr(sc, "parsed", ())
     fill_archives = [a for a in _attr(sc, "runtime").get("loaded_archives", ()) if isinstance(a, dict) and a.get("mod") == tr.FILL_MOD]
     if vt is None and getattr(ctx, "mo2", None) is not None and (fill_archives or any(p.get("mod") == tr.FILL_MOD for p in parsed) or any(m == tr.FILL_MOD for m, _ in _attr(sc, "winners").values())):
-        merged = tr.merge_dictionary(tr.load_dictionary(dictionary), tr.harvest_dictionary(sc)["entries"])
+        merged = tr.prior_dictionary(sc, tr.load_dictionary(dictionary))[0]
         fill_d = {**tr._id_exact_entries(merged), **tr._usable_fill_dictionary(sc, merged)[0]}
         vt, vt_auto = tr._validated_installed_fill_targets(sc, fill_d), True
     strings, simplified = _winning_strings(sc, vt, (final := _winning_text(sc))), tr.SIMPLIFIED_ONLY if simplified_only is None else frozenset(simplified_only)
@@ -608,7 +608,7 @@ def verify_final_winners(ctx, *, allowlist_path=None, scan=None, language="engli
                 missing.update(gone)
                 glyph_rows.append({"where": w, "missing": "".join(gone)})
     d = tr.desc_ini_report(_attr(sc, "winners"))
-    counts = {"desc_ini_english_left": d["english_left"], "english_left": len(left), "japanese_left": max(len(japanese), leak["japanese_left"]), "korean_left": leak["korean_left"], "simplified_left": leak["simplified_left"], "english_kept_source": kept, "english_allowlisted": allowed, "translation_files": len(files), "translation_file_problems": len(file_problems), "raw_keys": len(raw), "raw_key_uses": sum(map(len, raw.values())), "conflict_patch_records": patch["records"], "conflict_patch_english": len(patch["english"]), "allowlist_problems": len(allow_problems), "missing_glyphs": len(missing), "mojibake_left": len(moji), "taiwan_unify_left": len(drift)}
+    counts = {"retranslate_left": sum(r["count"] for r in tr.rejected_rows(sc)) if _attr(sc, "rejected") else 0, "desc_ini_english_left": d["english_left"], "english_left": len(left), "japanese_left": max(len(japanese), leak["japanese_left"]), "korean_left": leak["korean_left"], "simplified_left": leak["simplified_left"], "english_kept_source": kept, "english_allowlisted": allowed, "translation_files": len(files), "translation_file_problems": len(file_problems), "raw_keys": len(raw), "raw_key_uses": sum(map(len, raw.values())), "conflict_patch_records": patch["records"], "conflict_patch_english": len(patch["english"]), "allowlist_problems": len(allow_problems), "missing_glyphs": len(missing), "mojibake_left": len(moji), "taiwan_unify_left": len(drift)}
     try: script_leak_gate(counts)
     except RuntimeError as exc: gate_problems.append(str(exc))
     if missing: gate_problems.append(f"CHT_GLYPH_MISSING: {len(missing)} glyphs: {''.join(sorted(missing)[:32])}")
@@ -617,18 +617,3 @@ def verify_final_winners(ctx, *, allowlist_path=None, scan=None, language="engli
     def samples(gaps): return [{k: g.get(k, "-") for k in ("mod", "surface", "plugin", "formid", "record", "subrecord", "text", "class")} for g in gaps[:sample_limit]]
     def top(field): return Counter(g[field] for g in left)
     return {"schema": SCHEMA, "profile": ctx.profile, "plugins_scanned": len(sc.parsed), "ok": not (left or japanese or d["english_left"] or file_problems or raw or patch["english"] or allow_problems or gate_problems), "counts": counts, "gate_problems": gate_problems, "by_surface": dict(top("surface")), "top_mods": top("mod").most_common(15), "top_plugins": top("plugin").most_common(15), "samples": samples(left), "japanese_samples": samples(japanese), "conflict_patch": patch, "translation_problems": file_problems, "raw_key_samples": {k: v[:3] for k, v in sorted(raw.items())[:sample_limit]}, "allowlist_problems": allow_problems, "missing_glyph_samples": glyph_rows[:sample_limit], "mojibake_samples": moji[:sample_limit], "taiwan_unify_samples": drift[:sample_limit], "desc_ini": d}
-def main(argv=None):
-    import argparse
-    import modops
-    p = argparse.ArgumentParser(description=__doc__)
-    for n in ("mo2", "game-root", "ini-dir", "backup-dir", "tools-dir", "downloads", "catalog"): p.add_argument(f"--{n}", default=None)
-    for a, kw in (("--profile", {"required": True}), ("--allowlist", {"default": None}), ("--out", {"default": None})): p.add_argument(a, **kw)
-    args = p.parse_args(argv)
-    report = verify_final_winners(modops.Context(args), allowlist_path=args.allowlist)
-    if args.out: Path(args.out).write_text(json.dumps(report, ensure_ascii=False, indent=2, default=list) + "\n", encoding="utf-8", newline="\n")
-    print(json.dumps({"ok": report["ok"], **report["counts"]}, indent=1))
-    return 0 if report["ok"] else 1
-if __name__ == "__main__":
-    import sys
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
-    raise SystemExit(main())

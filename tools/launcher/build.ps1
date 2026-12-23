@@ -9,19 +9,17 @@ $ErrorActionPreference = "Stop"
 $compiler = "C:/Windows/Microsoft.NET/Framework64/v4.0.30319/csc.exe"
 if (-not (Test-Path -LiteralPath $compiler)) { throw "Required .NET C# compiler is missing: $compiler" }
 $repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot "../.."))
-$inputs = @("Program.cs", "UI.cs", "Runtime.cs", "Icon.cs", "Theme.cs", "Controls.cs", "AddMods.cs", "Service.cs", "ServiceUI.cs", "Bootstrap.cs", "ModelsUI.cs") |
+$inputs = @("Program.cs", "UI.cs", "Scene.cs", "Progress.cs", "Runtime.cs", "Service.cs", "Bootstrap.cs") |
     ForEach-Object { Join-Path $PSScriptRoot $_ }
 $manifest = Join-Path $PSScriptRoot "app.manifest"
-$artwork = Join-Path $PSScriptRoot "dragonbreak.png"
-if (-not (Test-Path -LiteralPath $artwork)) { throw "Approved embedded dragon PNG missing" }
-$resource = "/resource:$artwork,DragonBreakMascot"
+$icon = Join-Path $PSScriptRoot "dragonbreak.ico"
+$pictures = @{ emblem = "emblem.png"; background = "background.jpg"; icon = "dragonbreak.ico" }
+$resources = @($pictures.Keys | ForEach-Object { "/resource:$(Join-Path $PSScriptRoot $pictures[$_]),$_" })
 $defaultOutput = -not $OutputFile
 if ($defaultOutput) { $OutputFile = Join-Path $repo "DragonBreak.exe" }
 $OutputFile = [IO.Path]::GetFullPath($OutputFile)
 $targetDir = [IO.Path]::GetDirectoryName($OutputFile)
-# Test/explicit builds are self-contained, including their generated ICO.
 $bin = if ($defaultOutput) { Join-Path $PSScriptRoot "bin" } else { Join-Path $targetDir "bin" }
-$icon = Join-Path $bin "dragonbreak.ico"
 # Releases provide -CommitSha; explicit parameter/environment SHAs must be valid.
 # An unpacked source tree or a reduced-PATH test runner can build without Git.
 if (-not $CommitSha) { $CommitSha = $env:DRAGONBREAK_COMMIT_SHA }
@@ -50,18 +48,19 @@ if (-not (Test-Path -LiteralPath $targetDir)) {
 if (-not (Test-Path -LiteralPath $bin)) {
     New-Item -ItemType Directory -Path $bin -Force | Out-Null
 }
-# Generated outside source control; this is compiled into both build passes.
+# Generated outside source control.
 $buildCommit = Join-Path $bin "BuildCommit.g.cs"
 $buildSource = '[assembly: System.Reflection.AssemblyInformationalVersion("' + $CommitSha + '")]' + "`n" +
     'namespace DragonBreak { internal static class BuildInfo { internal const string CommitSha = "' +
-    $CommitSha + '"; internal static string DisplayName { get { return "Dragon Break Workshop " + (CommitSha.Length == 40 ? CommitSha.Substring(0, 8) : CommitSha); } } } }' + "`n"
+    $CommitSha + '"; } }' + "`n"
 if (-not (Test-Path -LiteralPath $buildCommit) -or
     [IO.File]::ReadAllText($buildCommit) -cne $buildSource) {
     [IO.File]::WriteAllText($buildCommit, $buildSource, (New-Object System.Text.UTF8Encoding($false)))
 }
-if ($IfStale -and (Test-Path -LiteralPath $OutputFile) -and (Test-Path -LiteralPath $icon)) {
+if ($IfStale -and (Test-Path -LiteralPath $OutputFile)) {
     $latest = (Get-Item -LiteralPath $OutputFile).LastWriteTimeUtc
-    $sources = @($inputs) + @($manifest, $artwork, $MyInvocation.MyCommand.Path, $buildCommit)
+    $sources = @($inputs) + @($manifest, $MyInvocation.MyCommand.Path, $buildCommit) +
+        @($pictures.Values | ForEach-Object { Join-Path $PSScriptRoot $_ })
     $stale = @($sources | Where-Object {
         (Get-Item -LiteralPath $_).LastWriteTimeUtc -gt $latest
     }).Count -gt 0
@@ -70,28 +69,9 @@ if ($IfStale -and (Test-Path -LiteralPath $OutputFile) -and (Test-Path -LiteralP
 $refs = @("/reference:System.Windows.Forms.dll", "/reference:System.Drawing.dll",
           "/reference:System.IO.Compression.dll", "/reference:System.IO.Compression.FileSystem.dll",
           "/reference:System.Web.Extensions.dll", "/reference:System.Core.dll",
-          "/reference:System.Management.dll", "/reference:System.Xml.dll")
-# First pass never elevates and never starts go; it only draws a local multi-size ICO.
-$helper = Join-Path $bin "dragonbreak-icon-helper.exe"
-$helperArgs = @("/nologo", "/target:winexe", "/optimize+",
-                "/nowin32manifest", "/out:$helper") + $refs + @($resource) + $inputs + @($buildCommit)
-& $compiler @helperArgs
-if ($LASTEXITCODE -ne 0) { throw "Icon helper compilation failed: $LASTEXITCODE" }
-try {
-    $arguments = '--write-icon "' + $icon + '"'
-    $process = Start-Process -FilePath $helper -ArgumentList $arguments -PassThru -Wait -NoNewWindow
-    if ($process.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $icon)) {
-        throw "Dragon mascot icon generation failed: $($process.ExitCode)"
-    }
-    $bytes = [IO.File]::ReadAllBytes($icon)
-    if ($bytes.Length -lt 200 -or $bytes[0] -ne 0 -or $bytes[2] -ne 1 -or
-        $bytes[4] -ne 6) { throw "Invalid six-size generated icon" }
-}
-finally {
-    if (Test-Path -LiteralPath $helper) { Remove-Item -LiteralPath $helper -Force }
-}
+          "/reference:Microsoft.CSharp.dll")
 $arguments = @("/nologo", "/target:winexe", "/optimize+", "/platform:anycpu",
-               "/out:$OutputFile", "/win32icon:$icon") + $refs + @($resource)
+               "/out:$OutputFile", "/win32icon:$icon") + $refs + $resources
 if ($NoManifest) { $arguments += "/nowin32manifest" }
 else { $arguments += "/win32manifest:$manifest" }
 $arguments += $inputs + @($buildCommit)
@@ -119,6 +99,6 @@ finally {
     if (-not $built -and $old) { Move-Item -LiteralPath $old -Destination $OutputFile -Force }
 }
 & $removeOld
-Write-Output ("BUILT: {0} ({1} bytes, icon: {2} bytes, manifest: {3})" -f
+Write-Output ("BUILT: {0} ({1} bytes, manifest: {2})" -f
     $OutputFile, (Get-Item -LiteralPath $OutputFile).Length,
-    (Get-Item -LiteralPath $icon).Length, (-not $NoManifest))
+    (-not $NoManifest))

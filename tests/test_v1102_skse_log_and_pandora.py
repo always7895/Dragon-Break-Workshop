@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "tools"), str(ROOT / "tests")]
+import fixture  # noqa: F401  a quiet PC
 import modops_pandora as pandora  # noqa: E402
 import modops_vfs_engine as vfs  # noqa: E402
 

@@ -15,13 +15,14 @@ class BodySlideBeforePGPatcher(FakeMO2, unittest.TestCase):
         modops.write_json(self.ctx.catalogue, {"schema": "modops.modlist-catalog.v1", "entries": [],
                           "build_pipeline": {"bodyslide": {"enabled": True, "output_mod": "BodySlide Output"}, "himbo": {"enabled": True}}})
         self.out, self.pg = self.mo2 / "mods" / "BodySlide Output", self.mo2 / "mods" / "PGPatcher Output"
-        self.version, self.himbo_version, self.log = "v1", "h1", []
+        self.built, self.version, self.himbo_version, self.log = "", "v1", "h1", []
 
     def fake_body(self, ctx, config, **kwargs):
         self.log.append("bodyslide")
-        self.out.mkdir(parents=True, exist_ok=True)
+        (self.out / "meshes").mkdir(parents=True, exist_ok=True)
         modops.write_json(self.out / ".modops-bodyslide.json", {"input_fingerprint": self.version})
-        (self.out / "body.nif").write_text(self.version, encoding="utf-8")
+        if self.built != self.version: (self.out / "meshes/body.nif").write_text(self.version, encoding="utf-8")
+        self.built = self.version
         return {"status": "CURRENT", "mesh_count": 1}
 
     def fake_himbo(self, ctx, body, himbo, run_bodyslide=None, runner=None):
@@ -33,7 +34,7 @@ class BodySlideBeforePGPatcher(FakeMO2, unittest.TestCase):
     def fake_pg(self, ctx, exe, args, label, done_file=None):
         self.log.append("pgpatcher")
         self.pg.mkdir(parents=True, exist_ok=True)
-        (self.pg / "body.nif").write_text("pg:" + (self.out / "body.nif").read_text(encoding="utf-8"), encoding="utf-8")
+        (self.pg / "body.nif").write_text("pg:" + (self.out / "meshes/body.nif").read_text(encoding="utf-8"), encoding="utf-8")
         done_file.write_bytes(b"TES4")
 
     def run_generate(self):
@@ -50,13 +51,13 @@ class BodySlideBeforePGPatcher(FakeMO2, unittest.TestCase):
         self.assertEqual((["bodyslide", "himbo", "pgpatcher"], "pg:v1"), (self.log, (self.pg / "body.nif").read_text(encoding="utf-8")))
         self.run_generate()
         self.assertNotIn("pgpatcher", self.log)
+        (self.ctx.profile_dir / "modlist.txt").write_text("+PGPatcher Output\n+BodySlide Output\n", encoding="utf-8")
         self.version = "v2"
         self.run_generate()
         self.assertEqual((["bodyslide", "himbo", "pgpatcher"], "pg:v2"), (self.log, (self.pg / "body.nif").read_text(encoding="utf-8")))
         self.himbo_version = "h2"
         self.run_generate()
-        self.assertIn("pgpatcher", self.log)
-        self.run_generate()
-        self.assertNotIn("pgpatcher", self.log)
+        self.assertNotIn("pgpatcher", self.log)  # rebuilt sliders gave the same meshes: only the receipt follows
+        self.assertEqual("h2", modops.load_json(self.pg / ".modops-generate.json")["body_inputs"][".modops-bodyslide-additions-himbo.json"])
         order = modops_sort.pgpatcher_priority(["BodySlide Output", "PGPatcher Output", "Mod"])
         self.assertLess(order.index("PGPatcher Output"), order.index("BodySlide Output"))

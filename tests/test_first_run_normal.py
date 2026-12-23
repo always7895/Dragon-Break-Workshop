@@ -1,6 +1,6 @@
 """Offline normal GO/PLAY first-run deployment. No game or MO2 is started."""
 import hashlib
-import json
+import inspect, json
 import shutil
 import unittest
 from unittest import mock
@@ -68,8 +68,5 @@ class NormalFirstRunSmoke(FakeMO2, unittest.TestCase):
             self.assertIn(tok, src)
         self.assertTrue(all(u not in src for u in ("SendInput(", "MessageBox(", "ShowMenu(", "WinExec(")))
         msrc = (ROOT / "tools/modops.py").read_text(encoding="utf-8")
-        stage = msrc.split("def run_go(", 1)[1].split("def require_mcm_presets(", 1)[0]
-        self.assertTrue(stage.index("first_run = install_first_run(ctx)") < stage.index("write_profile(ctx,entries)")
-                        < stage.rindex("outcome = run_one_game_stage(ctx, args, entries)"))
-        self.assertTrue("fastpath_current(ctx, entries, requires_install=requires_install)" in stage
-                        and 'touched.append("ModOps - First Run")' in stage and "ModOps - First Run" in msrc.split("def write_profile(", 1)[1])
+        self.assertIn('"ModOps - First Run"]', inspect.getsource(modops.go_snapshot))  # backed up before it is replaced
+        self.assertIn("ModOps - First Run", msrc.split("def write_profile(", 1)[1])

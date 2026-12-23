@@ -1,16 +1,7 @@
-using System;
-using System.Collections.Generic;
-using System.Diagnostics;
-using System.IO;
-using System.IO.Compression;
-using System.Net;
-using System.Runtime.InteropServices;
-using System.Security.Cryptography;
-using System.Text;
-using System.Text.RegularExpressions;
+using System; using System.Collections.Generic; using System.Diagnostics; using System.IO; using System.IO.Compression;
+using System.Net; using System.Runtime.InteropServices; using System.Security.Cryptography; using System.Text;
+using System.Text.RegularExpressions; using System.Threading; using System.Threading.Tasks;
 using System.Web.Script.Serialization;
-using Microsoft.Win32;
-
 namespace DragonBreak {
     // Bytecode goes to LocalAppData, never beside the sources. The managed Python has a ._pth file and
     // ignores PYTHONPYCACHEPREFIX, so its command-line form is used. -B if the folder is unavailable.
@@ -27,8 +18,46 @@ namespace DragonBreak {
               catch (UnauthorizedAccessException) { return "-B "; }
         }
     }
+    // Every Python child of the launcher: no window, UTF-8, both pipes read.
+    internal static class PythonRun {
+        // Windows argv quoting (CommandLineToArgvW rules).
+        internal static string Quote(string value) {
+            var b = new StringBuilder("\""); int slashes = 0;
+            foreach (char c in value) {
+                if (c == '\\') { slashes++; continue; }
+                b.Append('\\', c == '"' ? slashes * 2 + 1 : slashes); slashes = 0; b.Append(c); }
+            return b.Append('\\', slashes * 2).Append('"').ToString(); }
+        // fetch: a run without a person gets a newly pinned Python by itself; never on the window's thread.
+        internal static ProcessStartInfo Command(string root, string arguments) { return Command(root, arguments, false); }
+        internal static ProcessStartInfo Command(string root, string arguments, bool fetch) {
+            string[] python = fetch ? PythonBootstrap.Ensure(root, null) : PythonBootstrap.Find(root);
+            if (python == null) throw new InvalidOperationException("找不到 Python 3 / Python 3 was not found");
+            return Prepare(new ProcessStartInfo(python[0], python[1] + PythonCache.Flag + arguments) { WorkingDirectory = root }); }
+        internal static ProcessStartInfo Prepare(ProcessStartInfo psi) {
+            psi.UseShellExecute = false; psi.CreateNoWindow = true;
+            psi.RedirectStandardOutput = true; psi.RedirectStandardError = true;
+            psi.StandardOutputEncoding = Encoding.UTF8; psi.StandardErrorEncoding = Encoding.UTF8;
+            psi.EnvironmentVariables["PYTHONIOENCODING"] = "utf-8";
+            return psi; }
+        internal static string Capture(ProcessStartInfo psi, int timeoutMs, out int code, out string error) {
+            code = -1;
+            using (Process proc = Process.Start(psi)) {
+                StringBuilder stdout = new StringBuilder(), stderr = new StringBuilder();
+                Task outDone = Drain(proc.StandardOutput, stdout), errDone = Drain(proc.StandardError, stderr);
+                if (!proc.WaitForExit(timeoutMs)) {
+                    try { proc.Kill(); proc.WaitForExit(3000); } catch (InvalidOperationException) { }
+                    error = "timed out after " + (timeoutMs / 1000) + " s"; return ""; }
+                Task.WaitAll(new[] { outDone, errDone }, 3000); code = proc.ExitCode; // a grandchild may hold the pipes open
+                lock (stderr) error = stderr.ToString().Trim();
+                lock (stdout) return stdout.ToString().Trim(); } }
+        // Keeps what already arrived even when the pipe never closes; its own thread, so a held pipe cannot starve the pool.
+        private static Task Drain(StreamReader reader, StringBuilder into) {
+            return Task.Factory.StartNew(delegate { var buffer = new char[4096]; int n;
+                while ((n = reader.Read(buffer, 0, buffer.Length)) > 0) lock (into) into.Append(buffer, 0, n); }, TaskCreationOptions.LongRunning); }
+    }
     // Start may download; finder consumers only reuse a fully verified cache.
     internal static class PythonBootstrap {
+        internal static int RetryMs = 15000; // the test does not wait
         private sealed class Pin {
             internal string Url, Hash, Version, Filename;
             internal string Stem { get {
@@ -36,16 +65,14 @@ namespace DragonBreak {
             } }
             internal string Paths { get { return Stem + ".zip\n.\n../../tools\n"; } }
         }
-
         internal static string[] Ensure(string root, Action<string> progress) {
-            return Ensure(root, FindInstalled, Download, ProbeFile, progress);
+            try { return Ensure(root, FindInstalled, Download, ProbeFile, progress); }
+            catch (UnauthorizedAccessException) { throw new IOException("Windows 不允許寫入 " + root + "。請把整個龍破工坊資料夾移到 C:\\DBW 這類位置再開啟。 / Windows does not allow writing to " + root + ". Move the whole Dragon Break Workshop folder to a place like C:\\DBW and open it again."); }
         }
-
         internal static string[] Ensure(string root, Func<string[]> find,
             Action<string, string> fetch, Func<string, bool> probe, Action<string> progress) {
             return EnsureCore(root, find, fetch, probe, progress, true);
         }
-
         internal static string[] Find(string root) { return Find(root, FindInstalled, ProbeFile); }
         internal static string[] Find(string root, Func<string[]> find, Func<string, bool> probe) {
             try { return EnsureCore(root, find, null, probe, null, false); }
@@ -56,7 +83,6 @@ namespace DragonBreak {
             catch (InvalidDataException) { return null; }
             catch (KeyNotFoundException) { return null; }
         }
-
         private static string[] EnsureCore(string root, Func<string[]> find,
             Action<string, string> fetch, Func<string, bool> probe, Action<string> progress, bool download) {
             string[] installed = find();
@@ -70,12 +96,20 @@ namespace DragonBreak {
             NoLinks(archive); NoLinks(runtime);
             if (!File.Exists(archive) || HashFile(archive) != pin.Hash) {
                 if (!download) throw new InvalidDataException("Verified Python cache unavailable; press Start");
-                if (progress != null) progress("Downloading verified Python " + pin.Version);
+                if (progress != null) progress("[launcher] 正在下載官方 Python " + pin.Version + " / Downloading the official Python " + pin.Version);
                 Directory.CreateDirectory(Path.GetDirectoryName(archive));
                 string temp = archive + "." + Guid.NewGuid().ToString("N") + ".download";
                 try {
-                    fetch(pin.Url, temp);
-                    if (HashFile(temp) != pin.Hash) throw new InvalidDataException("Python SHA-256 mismatch");
+                    for (int tries = 0; ; tries++) {
+                        try { fetch(pin.Url, temp); break; }
+                        catch (WebException ex) {
+                            if (tries == 40 || progress == null) throw new IOException("網路一直連不上，請檢查連線後再按「再試一次」。 / The network stays down. Check the connection, then press “Try again”.", ex);
+                            bool clock = ex.Status == WebExceptionStatus.TrustFailure;
+                            progress(clock ? "[bootstrap] 安全連線失敗，請檢查這台電腦的日期與時間；改好後會自動繼續。 / The secure connection failed. Please check the date and time of this PC; this then continues by itself." : "[bootstrap] 網路中斷，恢復後會自動繼續。 / The network is down. This continues when it is back.");
+                            Thread.Sleep(RetryMs);
+                        }
+                    }
+                    if (HashFile(temp) != pin.Hash) throw new InvalidDataException("Python 下載檔校驗不符，請再試一次 / SHA-256 mismatch");
                     if (File.Exists(archive)) File.Replace(temp, archive, null);
                     else File.Move(temp, archive);
                 } finally { if (File.Exists(temp)) File.Delete(temp); }
@@ -100,10 +134,8 @@ namespace DragonBreak {
             }
             string exe = Path.Combine(runtime, "python.exe");
             if (!probe(exe)) throw new InvalidDataException("Pinned Python did not pass the compatibility probe");
-            if (progress != null) progress("Python " + pin.Version + " ready");
             return new[] { exe, "" };
         }
-
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         private static extern uint GetLongPathName(string path, StringBuilder result, uint size);
         internal static string CanonicalPath(string path) {
@@ -127,9 +159,9 @@ namespace DragonBreak {
                 if (String.Equals(part, ".bootstrap", StringComparison.OrdinalIgnoreCase)) return true;
             return false;
         }
-
         private static Pin ReadPin(string path) {
             NoLinks(path);
+            if (!File.Exists(path)) throw new InvalidDataException("找不到程式的其他檔案。請先把整個壓縮檔解壓縮到資料夾，再開啟 DragonBreak.exe。 / The other files of the program are missing. Unpack the whole zip into a folder, then open DragonBreak.exe.");
             var root = new JavaScriptSerializer().DeserializeObject(File.ReadAllText(path, Encoding.UTF8))
                        as Dictionary<string, object>;
             if (root == null || !root.ContainsKey("schema") ||
@@ -149,7 +181,6 @@ namespace DragonBreak {
                 throw new InvalidDataException("Invalid official Python URL/hash/version pin");
             return pin;
         }
-
         private static string Hash(Stream stream) {
             using (var hash = SHA256.Create()) return BitConverter.ToString(hash.ComputeHash(stream)).Replace("-", "").ToLowerInvariant();
         }
@@ -217,7 +248,6 @@ namespace DragonBreak {
             }
             return true;
         }
-
         private static void Download(string url, string file) {
             ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
             using (var client = new WebClient()) {
@@ -264,24 +294,6 @@ namespace DragonBreak {
                 if (String.IsNullOrWhiteSpace(folder) || folder.IndexOf("WindowsApps", StringComparison.OrdinalIgnoreCase) >= 0) continue;
                 try { result.Add(Path.Combine(folder, "python.exe")); } catch (ArgumentException) { }
             }
-            foreach (RegistryHive hive in new[] { RegistryHive.CurrentUser, RegistryHive.LocalMachine })
-                foreach (RegistryView view in new[] { RegistryView.Registry64, RegistryView.Registry32 }) {
-                    try {
-                        using (var registry = RegistryKey.OpenBaseKey(hive, view))
-                        using (var core = registry.OpenSubKey(@"Software\Python\PythonCore")) {
-                            if (core == null) continue;
-                            foreach (string version in core.GetSubKeyNames())
-                                using (var install = core.OpenSubKey(version + @"\InstallPath")) {
-                                    if (install == null) continue;
-                                    string exe = Convert.ToString(install.GetValue("ExecutablePath"));
-                                    string directory = Convert.ToString(install.GetValue(""));
-                                    if (!String.IsNullOrWhiteSpace(exe)) result.Add(exe);
-                                    else if (!String.IsNullOrWhiteSpace(directory)) result.Add(Path.Combine(directory, "python.exe"));
-                                }
-                        }
-                    } catch (System.Security.SecurityException) { }
-                      catch (UnauthorizedAccessException) { }
-                }
             return result;
         }
     }

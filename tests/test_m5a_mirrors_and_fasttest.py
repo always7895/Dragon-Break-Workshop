@@ -147,32 +147,14 @@ class LiveFingerprintCaches(FakeMO2, unittest.TestCase):
         (self.mo2 / "overwrite").mkdir(exist_ok=True)
 
     def edit_config(self, name):  # repo config is read-only here: an edited file shows up as a new content hash
-        real = modops.sha256
-        (patch := mock.patch.object(modops, "sha256", lambda p: "edited-" + name if Path(p).name == name else real(p))).start()
+        real = modops.modops_rules.hash_file
+        (patch := mock.patch.object(modops.modops_rules, "hash_file", lambda p: "edited-" + name if Path(p).name == name else real(p))).start()
         self.addCleanup(patch.stop)
 
     def changes(self):
-        mod, prof = self.mo2 / "mods" / "ModA", self.ctx.profile_dir
-        return {"plugin": lambda: put(mod / "ModA.esp", b"TES4-changed"), "modlist": lambda: put(prof / "modlist.txt", b"+ModA\n+ModB\n"),
-                "plugins": lambda: put(prof / "plugins.txt", b"*ModA.esp\n*B.esp\n"), "ini": lambda: put(prof / "Skyrim.ini", b"[General]\nsLanguage=CHINESE\n"),
-                "skse_ui": lambda: put(mod / "SKSE" / "Plugins" / "ui.json", b"{}"), "overwrite_plugin": lambda: put(self.mo2 / "overwrite" / "New.esp", b"TES4"),
-                **{rel: (lambda r: lambda: put(self.mo2 / "overwrite" / r, b"{}"))(rel) for rel in ("SKSE/Plugins/ui.json", "MCM/Config/mod/config.json", "SSEDisplayTweaks_Custom.ini")},
-                "mo2_ini": lambda: put(self.mo2 / "ModOrganizer.ini", b"[General]\nprofile_local_inis=false\n"), "game_dll": lambda: put(self.ctx.game / "dxgi.dll", b"MZ"),
-                **{cfg: (lambda n: lambda: self.edit_config(n))(cfg) for cfg in ("cht-dictionary.json", "final-english-allowlist.json", "modlist-catalog.json")}}
-
-    def test_fingerprint_stable_and_ignores_runtime_writes(self):
-        fp = modops.run_input_fingerprint(self.ctx)
-        self.assertRegex(fp, r"^[0-9a-f]{64}$")
-        for rel in ("ShaderCache/ContentStore/00/x.bin", "MCM/Settings/a.ini", "SKSE/Plugins/x.log", "StorageUtilData/x.json"):
-            put(self.mo2 / "overwrite" / rel, "runtime")
-        self.assertEqual(fp, modops.run_input_fingerprint(self.ctx))
-        self.assertIsNone(modops.run_input_fingerprint(SimpleNamespace(profile_dir=self.ctx.profile_dir, game=None, mo2=self.mo2)))
-
-    def test_each_input_change_invalidates(self):
-        for name, change in self.changes().items():
-            before = modops.run_input_fingerprint(self.ctx)
-            change()
-            self.assertNotEqual(before, modops.run_input_fingerprint(self.ctx), name)
+        mod = self.mo2 / "mods" / "ModA"
+        return {"plugin": lambda: put(mod / "ModA.esp", b"TES4-changed"), "skse_ui": lambda: put(mod / "SKSE" / "Plugins" / "ui.json", b"{}"),
+                "overwrite": lambda: put(self.mo2 / "overwrite/MCM/Config/mod/config.json", b"{}"), **{cfg: (lambda n: lambda: self.edit_config(n))(cfg) for cfg in ("cht-dictionary.json", "final-english-allowlist.json")}}
 
     def test_finalscan_cache_hit_and_invalidation(self):
         self.ctx.dry, calls = False, []
@@ -189,6 +171,10 @@ class LiveFingerprintCaches(FakeMO2, unittest.TestCase):
                 change()
                 modops.final_english_report(self.ctx)
                 self.assertEqual(n, len(calls), name)
+            for keep in (lambda: put(self.ctx.game / "dxgi.dll", b"MZ"), lambda: put(self.ctx.profile_dir / "Skyrim.ini", b"[General]\na=1\n"), lambda: put(self.mo2 / "mods/ModA/textures/a.dds", b"x")):
+                keep()
+                modops.final_english_report(self.ctx)
+                self.assertEqual(n, len(calls))  # nothing the scan shows moved
             clean["counts"]["raw_keys"] = 1
             (self.ctx.profile_dir / "modops-finalscan.json").unlink()
             modops.final_english_report(self.ctx)
@@ -198,7 +184,7 @@ class LiveFingerprintCaches(FakeMO2, unittest.TestCase):
     def test_newgame_e3_cache_hit_force_and_invalidation(self):
         self.ctx.dry, self.ctx._go_report = False, {"mode": "VERIFY"}
         ev = self.ctx.profile_dir / "modops-newgame-e3.json"
-        modops.write_json(ev, {"status": "PASS", "cosave": {"status": "PASS"}, "input_fingerprint": modops.run_input_fingerprint(self.ctx)})
+        modops.write_json(ev, {"status": "PASS", "cosave": {"status": "PASS"}, "input_fingerprint": modops.modops_rules.decide(self.ctx, "new_game", None)[0]})
         no_launch = lambda *_a, **_k: self.fail("E3 must not relaunch on an unchanged fingerprint")
         with contextlib.redirect_stdout(io.StringIO()) as out:
             self.assertEqual("PASS", modops.go_ap_cycle(self.ctx, cycle=no_launch, spec={"enabled": True})["status"])
@@ -207,10 +193,10 @@ class LiveFingerprintCaches(FakeMO2, unittest.TestCase):
             self.ctx.force_e3 = True  # forced: the cycle runs again (and here stops at the missing Alternate Perspective)
             self.assertEqual("UNVERIFIED", modops.go_ap_cycle(self.ctx, cycle=no_launch, spec={"enabled": True})["status"])
             self.ctx.force_e3 = False
-            modops.write_json(ev, {"status": "PASS", "input_fingerprint": modops.run_input_fingerprint(self.ctx)})
-            (self.ctx.profile_dir / "plugins.txt").write_text("*ModA.esp\n*Other.esp\n", encoding="utf-8")
+            modops.write_json(ev, {"status": "PASS", "input_fingerprint": modops.modops_rules.decide(self.ctx, "new_game", None)[0]})
+            (self.ctx.profile_dir / "plugins.txt").write_text("*ModA.esp\n*Other.esp\n", encoding="utf-8"), put(self.mo2 / "mods/ModA/Other.esp", b"TES4")
             self.assertEqual("UNVERIFIED", modops.go_ap_cycle(self.ctx, cycle=no_launch, spec={"enabled": True})["status"])
-            modops.write_json(ev, {"status": "FAIL", "input_fingerprint": modops.run_input_fingerprint(self.ctx)})
+            modops.write_json(ev, {"status": "FAIL", "input_fingerprint": modops.modops_rules.decide(self.ctx, "new_game", None)[0]})
             self.assertEqual("UNVERIFIED", modops.go_ap_cycle(self.ctx, cycle=no_launch, spec={"enabled": True})["status"])
 
 
@@ -261,28 +247,6 @@ class ChangedSelection(unittest.TestCase):
             self.assertEqual((None, True), (lambda r: (r[0], why in r[1]))(run_parallel.changed_modules(self.root / "tests")), why)
             self.git("reset", "-q", "--hard")
             self.git("clean", "-qfd")
-
-
-class TexturePassGate(unittest.TestCase):
-    def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp(prefix="m5a-tex-"))
-        self.addCleanup(shutil.rmtree, self.tmp, True)
-        self.ctx, self.entries = SimpleNamespace(mo2=self.tmp, profile_dir=self.tmp / "profiles" / "P", dry=False, _go_report={"tools": {}}), [{"name": "Gen", "kind": "generated"}]
-        for rel, data in (("profiles/P/modlist.txt", "+Gen\n"), ("profiles/P/plugins.txt", "*A.esp\n*B.esp\n"), ("mods/Gen/meshes/a.nif", "nif"), ("mods/Gen/Gen.esp", "TES4")):
-            put(self.tmp / rel, data)
-
-    def unchanged(self, change):
-        mark = modops._go_mark(self.ctx, self.entries)
-        change()
-        return modops._go_unchanged(self.ctx, self.entries, mark, tex=True)
-
-    def test_bsa_order_and_generator_runs_rerun_the_purple_gate(self):
-        plugins = lambda text: lambda: (self.ctx.profile_dir / "plugins.txt").write_text(text, encoding="utf-8")
-        with mock.patch("builtins.print"):
-            same = [self.unchanged(c) for c in (lambda: (self.tmp / "mods" / "Gen" / "Gen.esp").write_text("TES4-rewritten", encoding="utf-8"), plugins("*A.esp\n*B.esp\nC.esp\n"))]
-            moved = [self.unchanged(c) for c in (plugins("*B.esp\n*A.esp\nC.esp\n"), lambda: modops.record_tool(self.ctx, "PGPatcher", "RAN"),
-                                                 lambda: setattr(self.ctx, "_autogen_fresh", [{"mod": "Gen", "kind": "pgpatcher"}]))]
-        self.assertEqual(([True, True], [False, False, False]), (same, moved))  # an ESP rewrite or an inactive row cannot move a texture winner; BSA order and generator runs can
 
 
 class R3P3RenewalFixes(FakeRenewal, unittest.TestCase):

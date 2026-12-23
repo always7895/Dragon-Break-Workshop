@@ -1,6 +1,7 @@
 import sys, tempfile, unittest
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+import fixture  # noqa: F401  a quiet PC
 import modops_owner_click as oc
 
 
@@ -14,7 +15,7 @@ class ClickFilterTests(unittest.TestCase):
         opt = [_e("Active 4K", 12), _e("Mead PBR", 145140, enabled=False)]
         with tempfile.TemporaryDirectory() as tmp:
             page = Path(tmp) / oc.OWNER_CLICK_PAGE
-            plan = oc.write_owner_page(page, required=req, optional_4k=opt, legacy=False)
+            plan = oc.write_owner_page(page, required=req, optional_4k=opt)
             html = page.read_text(encoding="utf-8")
         names = [r["mod_name"] for g in plan["groups"].values() for r in g] + [r["name"] for r in plan["url_only"]]
         self.assertEqual(sorted(names), ["Active 4K", "Active Mod"])
@@ -32,7 +33,7 @@ class ClickFilterTests(unittest.TestCase):
         self.assertFalse(oc.compat_download_ok(compat[2]))
         with tempfile.TemporaryDirectory() as tmp:
             page = Path(tmp) / oc.OWNER_CLICK_PAGE
-            plan = oc.write_owner_page(page, required=[_e("Active Mod", 11)], optional_4k=None, compat_candidates=compat, legacy=False)
+            plan = oc.write_owner_page(page, required=[_e("Active Mod", 11)], optional_4k=None, compat_candidates=compat)
             html = page.read_text(encoding="utf-8")
         names = [r["mod_name"] for g in plan["groups"].values() for r in g] + [r["name"] for r in plan["url_only"]]
         self.assertEqual(sorted(names), ["Active Mod", "P700.esp"])

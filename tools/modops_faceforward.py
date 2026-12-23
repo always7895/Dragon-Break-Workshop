@@ -1,19 +1,18 @@
 """Face Forward: a small generated override that repairs NPC faces whose head parts no longer exist."""
-import hashlib, json, os, shutil, struct
+import os, shutil, struct
 from pathlib import Path
+from types import SimpleNamespace
 import modops_conflict_patch as cp, modops_easynpc_check as chk
-from modops_conflicts import iter_records, iter_subrecords, pack_grup, pack_record, pack_subrecord, read_tes4, stat_sha256
+from modops_conflicts import iter_records, iter_subrecords, pack_grup, pack_record, pack_subrecord as _sub, read_tes4
 from modops_decision_engine import compact_masters, read_record
+from modops_vfs_engine import GAME_FACEGEN_DIRS
 from modops_shared import read_json_or, sha256_bytes, write_json
 MOD, PLUGIN, SCHEMA, RECEIPT, STATE = "ModOps - Face Forward", "ModOps - Face Forward.esp", "modops.face-forward-receipt.v1", ".modops-generate.json", "modops-face-forward.json"
 FACE_TAGS, HEAD_GROUP = frozenset(chk.FACE_SUBS), (b"PNAM", b"HCLF")
 SKIN_GROUP = (b"FTST", b"QNAM", b"NAM9", b"NAMA", b"TINI", b"TINC", b"TINV", b"TIAS", b"TIND")
 SKIN_ANCHORS = frozenset((b"ZNAM", b"GNAM", b"NAM5", b"NAM6", b"NAM7", b"NAM8", b"CSDT", b"CSCR", b"DOFT", b"SOFT", b"DPLT", b"CRIF"))
-FILL_PREFIX, PATCH_PREFIX = "modops - cht fill", "modops - conflict patch"
 # NPC_ subrecords the conflict patch does not lay out: size (None = any) and FormID offsets.
 EXTRA_LAYOUT = {"ATKD": (44, (8, 28)), "ATKE": (None, ()), "CSDT": (4, ()), "CSDI": (4, (0,)), "CSDC": (1, ())}
-def _sha(path, cache=None): return stat_sha256(path, cache)
-def _sub(tag, payload): return pack_subrecord(tag, payload)
 def _localized(path):
     with open(path, "rb") as s: return bool(struct.unpack_from("<I", s.read(24), 8)[0] & 0x80)
 def _raw_npcs(path, keys):
@@ -52,6 +51,12 @@ def _decode(model, names, subs, strings=None):
         else: parts = cp._split(payload, extra[1], names[:-1], names[-1], 0)
         out.append((raw_tag, parts))
     return out
+def _in_mesh(model, key, parts, geom, plugin):
+    """True when a loose face mesh from a mod without its own record of the NPC already holds every head part (with a model) the winner names: the guessed donor would be wrong."""
+    if geom[0] != "loose" or model.owner.get(plugin) == geom[1] or not (shapes := [e for p in parts if (e := model.tables.edids.get(p))]): return False
+    try: mesh = (model.mods_dir / geom[1] / GAME_FACEGEN_DIRS[0][1] / key[0] / f"{key[1]}.nif").read_bytes()
+    except OSError: return False
+    return all(e in mesh for e in shapes)
 def detect(model):
     flagged = []
     for key in sorted({k for rows in model.records.values() for k in rows}):
@@ -60,7 +65,7 @@ def detect(model):
         status, _, _, plugin, src, geom, _ = model.assess(key)
         usable = src is not None and plugin is not None and geom is not None and all(model.tables.exists(p.decode("utf-8")) for t, p in src["face"] if t == b"PNAM")
         if parts and not all(model.tables.exists(p) for p in parts): flagged.append((key, win, plugin if usable else None, row))
-        elif usable and status == "mismatch" and plugin != win and geom[0] != "game": flagged.append((key, win, plugin, row))  # a later plugin clobbered the FaceGen face
+        elif usable and status == "mismatch" and plugin != win and geom[0] != "game" and not _in_mesh(model, key, parts, geom, plugin): flagged.append((key, win, plugin, row))  # a later plugin clobbered the FaceGen face
     return flagged
 def build(model, flagged):
     rows = [(key, win, source) for key, win, source, _ in flagged if source]
@@ -128,35 +133,13 @@ def validate(path, model, kept, flagged_rows):
         except cp.Skip: same = split(orig, False) == split(mine, False) and [n.casefold() for n in m_names[:len(o_names)]] == [n.casefold() for n in o_names]
         if not same: problems.append(f"NON_FACE_CHANGED {key[0]}:{key[1]}")
     return problems
-def fingerprint(ctx_like, mods_dir, inputs=(), cache=None):
-    cache, names = ({} if cache is None else cache), list(ctx_like.get("plugin_names") or ())
-    if (fills := [i for i, n in enumerate(names) if n.casefold().startswith(FILL_PREFIX)]): names = names[:fills[-1] + 1] + [n for n in names[fills[-1] + 1:] if n.casefold().startswith(PATCH_PREFIX)]
-    names = [n for n in names if n.casefold() != PLUGIN.casefold()]
-    kept, rows, paths = {n.casefold() for n in names}, ["remap-2", names], {}
-    for mod in ctx_like["mods_lowest_first"]:
-        if mod.casefold() == MOD.casefold(): continue
-        folder = Path(mods_dir) / mod
-        try: entries = sorted(os.scandir(folder), key=lambda e: e.name)
-        except OSError: continue
-        owns = False
-        for e in entries:
-            if e.is_file() and (low := e.name.casefold()).endswith(chk.PLUGIN_SUFFIXES) and low in kept:
-                rows.append([mod, e.name, (st := e.stat()).st_size, st.st_mtime_ns])
-                paths[low], owns = e.path, True
-        if owns:
-            for e in entries:
-                if e.is_file() and e.name.lower().endswith(".bsa"): rows.append([mod, e.name, (st := e.stat()).st_size, st.st_mtime_ns])
-        if any(e.name.casefold() == "strings" for e in entries): rows += [[mod, t.name, stat_sha256(t, cache)] for n in sorted(inputs) for t in cp.string_files(folder / n)]
-        try: rows.append([mod, "facegeom", (folder / "meshes" / "actors" / "character" / "facegendata" / "facegeom").stat().st_mtime_ns])
-        except OSError: pass
-    if (game := ctx_like.get("game_data")) and Path(game).is_dir():
-        for e in sorted(os.scandir(game), key=lambda x: x.name):
-            if e.is_file() and ((low := e.name.lower()).endswith(".esm") or low.endswith(".bsa")):
-                rows.append([e.name, (st := e.stat()).st_size, st.st_mtime_ns])
-                if low.endswith(".esm"): paths.setdefault(low, e.path)
-    for name in sorted({str(n).casefold() for n in inputs}):
-        if name in paths: rows.append(["sha256", name, stat_sha256(paths[name], cache)])
-    return hashlib.sha256(json.dumps(rows, sort_keys=True).encode("utf-8")).hexdigest(), cache
+def fingerprint(ctx_like, mo2, profile_dir):
+    """What config/tool-rules.json says this tool reads, or None when an input cannot be read (then it runs)."""
+    import modops_rules as rules
+    ctx = SimpleNamespace(mo2=Path(mo2), profile_dir=Path(profile_dir), game=Path(game).parent if (game := ctx_like.get("game_data")) else None)
+    rule = rules.RULES["face_forward"]
+    try: return rules.digest(rules.inputs(ctx, rule))
+    except OSError: return None
 def owned(folder): return isinstance(r := read_json_or(Path(folder) / RECEIPT), dict) and r.get("schema") == SCHEMA and r.get("mod") == MOD
 def run(ctx_like, mo2, state_path, *, enabled=True):
     folder, state = Path(mo2) / "mods" / MOD, read_json_or(Path(state_path), {})
@@ -165,11 +148,9 @@ def run(ctx_like, mo2, state_path, *, enabled=True):
     if not enabled:
         if (removed := folder.is_dir()): shutil.rmtree(folder)
         return {"status": "DISABLED", "changed": removed}
-    cache = dict(state.get("hash_cache") or {})
-    digest, cache = fingerprint(ctx_like, ctx_like["mods_dir"], state.get("inputs") or (), cache)
-    if state.get("fingerprint") == digest and state.get("schema") == SCHEMA and (folder / PLUGIN).is_file() == bool(state.get("npcs")): return {"status": "CURRENT", "changed": False, "npcs": state.get("npcs", [])}
-    (model := (_load_order(ctx_like)), flagged := (detect(model)), used := ({w for _, w, _, _ in flagged} | {s for _, _, s, _ in flagged if s} | {n.casefold() for n in (ctx_like.get("plugin_names") or ()) if n.casefold().startswith(FILL_PREFIX)}), inputs := (sorted(used)))
-    digest, cache = fingerprint(ctx_like, ctx_like["mods_dir"], inputs, cache)
+    digest = fingerprint(ctx_like, mo2, Path(state_path).parent)
+    if digest and state.get("fingerprint") == digest and state.get("schema") == SCHEMA and (folder / PLUGIN).is_file() == bool(state.get("npcs")): return {"status": "CURRENT", "changed": False, "npcs": state.get("npcs", [])}
+    flagged = detect(model := _load_order(ctx_like))
     data, kept, skipped = build(model, flagged)
     (unfixed), (changed) = ([(f"{k[0]}:{k[1]}", "NO_FACEGEN_SOURCE") for k, _, s, _ in flagged if not s] + [(f"{k[0]}:{k[1]}", r) for k, r in skipped]), (False)
     if not kept:
@@ -185,5 +166,5 @@ def run(ctx_like, mo2, state_path, *, enabled=True):
         write_json(folder / RECEIPT, {"schema": SCHEMA, "mod": MOD, "plugins": [PLUGIN], "fingerprint": digest, "npcs": names, "files": {PLUGIN: sha256_bytes(data)}}, indent=1)
         os.replace(temp, folder / PLUGIN)
         result = {"status": "GENERATED", "changed": True, "npcs": names, "unfixed": unfixed}
-    write_json(Path(state_path), {"schema": SCHEMA, "fingerprint": digest, "npcs": result["npcs"], "status": result["status"], "unfixed": unfixed, "inputs": inputs, "hash_cache": cache}, indent=1)
+    write_json(Path(state_path), {"schema": SCHEMA, "fingerprint": digest, "npcs": result["npcs"], "status": result["status"], "unfixed": unfixed}, indent=1)
     return result

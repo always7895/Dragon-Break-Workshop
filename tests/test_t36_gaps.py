@@ -19,24 +19,17 @@ class LodDetectionAndResourcesTests(FakeLod, unittest.TestCase):
         modops.write_json(self.ctx.catalogue, {"schema": "modops.catalog.v1", "entries": entries,
                                                "lod_generation": {"mode": "automated" if automated else "owner-run", "outputs": ["DynDOLOD Output"],
                                                                   "steps": ["step"], "automation": {"enabled": automated, "idle_wait_seconds": 0, "worldspaces": ["Tamriel"]}}})
-    def _run_lod(self, hooks=None, ensure_xedit=None):
+    def _run_lod(self, hooks=None):
         return ag.autogen_lod(self.ctx, self.SPEC, hooks or make_hooks(self.clock), snapshot=lambda ctx, mods=(): self.base / "snap",
-                              restore=lambda s: None, ensure_xedit=ensure_xedit or (lambda ctx: Path("x")))
+                              restore=lambda s: None)
     def test_x64_detection_missing_resources_and_version_ordering(self):
         cat = json.loads((ROOT / "config" / "modlist-catalog.json").read_text(encoding="utf-8"))
         rules = json.loads((ROOT / "config" / "modops-rules.json").read_text(encoding="utf-8"))
         by_name = {e["name"]: e for e in cat["entries"]}
-        self.assertTrue(by_name["DynDOLOD Resources SE 3 Alpha-59"].get("profile_disabled") and by_name["DynDOLOD Resources SE Alpha-60"]["enabled"]
+        self.assertTrue(not (by_name["DynDOLOD Resources SE 3 Alpha-59"]["enabled"] and not by_name["DynDOLOD Resources SE 3 Alpha-59"].get("profile_disabled")) and by_name["DynDOLOD Resources SE Alpha-60"]["enabled"]
                         and not by_name["DynDOLOD Resources SE Alpha-60"].get("profile_disabled") and cat["build_pipeline"]["himbo"]["ksa_only"])
         self.assertEqual("DynDOLOD Resources SE Alpha-60", rules["provided_requirements"]["52897"])
         self.assertTrue(ag._version_key("Alpha-100") > ag._version_key("Alpha-60") and ag._version_key("Alpha-221.1") > ag._version_key("Alpha-220"))
-        for automated, present, absent in ((True, "unattended LOD automation enabled", "no unattended mode (owner-run)"),
-                                           (False, "no unattended mode (owner-run)", "unattended LOD automation enabled")):
-            self._write_catalog([], automated=automated)
-            buf = io.StringIO()
-            with mock.patch("sys.stdout", buf):
-                modops.advise_owner_run(self.ctx, [], [])
-            self.assertTrue(present in buf.getvalue() and absent not in buf.getvalue())
         legacy = self.mo2 / "mods" / "DynDOLOD 3 Standalone Alpha-220" / "DynDOLOD"
         for exe in ("TexGenx64.exe", "DynDOLODx64.exe"):
             _w(legacy / exe, b"x")
@@ -57,8 +50,8 @@ class LodDetectionAndResourcesTests(FakeLod, unittest.TestCase):
         self.assertEqual(("WAITING_FOR_NEXUS_CLICK", True), (waiting["status"], "DynDOLOD Resources SE Alpha-60" in waiting["missing"]))
         _w(self.profile / "modlist.txt", "+Lux\n+DynDOLOD Resources SE Alpha-60\n")
         hooks = self.hooks_for_success()
-        res = self._run_lod(hooks, ensure_xedit=lambda ctx: _w(Path(ctx.tools) / "xEdit" / "SSEEdit64.exe", b"x"))
-        self.assertEqual(("CURRENT", ["TexGenx64.exe", "xLODGen.exe", "DynDOLODx64.exe"]), (res["status"], hooks.started))
+        res = self._run_lod(hooks)
+        self.assertEqual(("CURRENT", ["TexGenx64.exe", "xLODGenx64.exe", "DynDOLODx64.exe"]), (res["status"], hooks.started))
     def test_dyndolod_resources_retire_disable_and_addon_protection(self):
         a60, a59, a58 = [self.mo2 / "mods" / n for n in ("DynDOLOD Resources SE Alpha-60", "DynDOLOD Resources SE 3 Alpha-59", "DynDOLOD Resources SE Alpha-58")]
         a59.mkdir(parents=True)
@@ -195,19 +188,11 @@ class GrassFingerprintTests(FakeMO2, unittest.TestCase):
         self.assertEqual(before, st._grass_inputs(self.ctx, cfg)[0])
         _w(self.ini / "Skyrim.ini", "[General]\nuGridsToLoad=7\n")
         self.assertNotEqual(before, st._grass_inputs(self.ctx, cfg)[0])
-        ini = put(self.ini / "Skyrim.ini", b"[General]\nsLanguage = ENGLISH\n;c\n\n[Grass]\nbAllowLoadGrass=0\n")
-        h_ini = st._grass_text_sha256(ini, ini=True)
-        ini.write_bytes(b"[Grass]\r\nbAllowLoadGrass=0\r\n[General]\r\nsLanguage=ENGLISH\r\n")
-        self.assertEqual(h_ini, st._grass_text_sha256(ini, ini=True))
-        ini.write_bytes(b"[General]\nsLanguage=ENGLISH\n[Grass]\nbAllowLoadGrass=1\n")
-        self.assertNotEqual(h_ini, st._grass_text_sha256(ini, ini=True))
-        ini.write_bytes(b"[General]\nsName=caf\xe9\r\n")
-        h_e9 = st._grass_text_sha256(ini)
-        ini.write_bytes(b"[General]\nsName=caf\xe9\n")
-        self.assertEqual(h_e9, st._grass_text_sha256(ini))
-        ini.write_bytes(b"[General]\nsName=caf\xe8\n")
-        self.assertNotEqual(h_e9, st._grass_text_sha256(ini))
-        self.assertIn("[added +DynDOLOD Output - E115]", st._grass_modlist_diff([b"+ModA"], [b"+ModA", b"+DynDOLOD Output - E115"]))
+        before, _, _ = st._grass_inputs(self.ctx, cfg)
+        _w(self.ini / "Skyrim.ini", "[Grass]\r\n;c\r\nbAllowLoadGrass=0\r\n")
+        off, _, _ = st._grass_inputs(self.ctx, cfg)
+        _w(self.ini / "Skyrim.ini", "[Grass]\nbAllowLoadGrass = 0\nfGrassMaxStartFadeDistance=9\n")
+        self.assertEqual((True, off), (before != off, st._grass_inputs(self.ctx, cfg)[0]))
         orig = (self.profile / "modlist.txt").read_bytes()
         with mock.patch.object(st, "_grass_run_mo2", side_effect=lambda *a: ((self.profile / "modlist.txt").write_bytes(b"+moda\n"), (self.profile / "SkyrimCustom.ini").write_bytes(b"x"))):
             st._grass_run(self.ctx, None, [], 1, self.profile)
@@ -221,18 +206,18 @@ class GrassFingerprintTests(FakeMO2, unittest.TestCase):
         self.assertTrue("SkyrimCustom.ini" in wq.restore_stale_overrides(self.profile) and not (self.profile / "SkyrimCustom.ini").exists())
     def test_grass_precache_normalization_and_changed_inputs(self):
         _w(self.mo2 / "mods" / "NGIO" / "SKSE" / "Plugins" / "GrassControl.ini", "[GrassConfig]\nUse-grass-cache = true\n")
-        fake_tool = lambda ctx, cfg, dest: _w(dest / "FasterNGIO.exe", b"exe")
+        fake_tool = lambda ctx, tid: Path(tid)
         def ok_run(ctx, exe, args, timeout_seconds, run):
             for n, b in (("modlist.txt", b"# This file was automatically generated by Mod Organizer.\r\n+ModA\r\n-ModB\r\n"), ("plugins.txt", b"*Skyrim.esm\r\n*ModA.esp\r\n"), ("loadorder.txt", b"Skyrim.esm\r\nModA.esp\r\n")):
                 (self.profile / n).write_bytes(b)
             _w(Path(args[args.index("--out") + 1]) / "Tamrielx0y0.cgid", b"CGID1234")
             return "1 worldspace(s) with LAND records\nworld Tamriel (0000003C): 1 cell(s) -> ok\nall 1 worldspace(s): wrote 1 file(s), skipped 0, empty 0, failed 0, ok\n"
-        with mock.patch.object(st, "_grass_idle"), mock.patch.object(st, "_grass_tool", side_effect=fake_tool), mock.patch.object(st, "_grass_run", side_effect=ok_run), mock.patch.object(st, "await_helpers_exit"):
+        with mock.patch.object(st, "_grass_idle"), mock.patch.object(modops, "ensure_registry_tool", side_effect=fake_tool), mock.patch.object(st, "_grass_run", side_effect=ok_run), mock.patch.object(st, "await_helpers_exit"):
             res = st.grass_precache(self.ctx, execute=True, timeout_seconds=60)
         self.assertEqual(("PASS", 1), (res["status"], res["cgid_count"]))
         mutate_run = lambda ctx, exe, args, timeout_seconds, run: (_w(self.profile / "modlist.txt", "-ModA\n"), "all 0 worldspace(s): wrote 0 file(s), skipped 0, empty 0, failed 0, ok\n")[-1]
-        with mock.patch.object(st, "_grass_idle"), mock.patch.object(st, "_grass_tool", side_effect=fake_tool), mock.patch.object(st, "_grass_run", side_effect=mutate_run), \
-             mock.patch.object(st, "_grass_completion", return_value={"files": {}}), mock.patch.object(st, "await_helpers_exit"), self.assertRaisesRegex(ValueError, r"changed: .*mods"):
+        with mock.patch.object(st, "_grass_idle"), mock.patch.object(modops, "ensure_registry_tool", side_effect=fake_tool), mock.patch.object(st, "_grass_run", side_effect=mutate_run), \
+             mock.patch.object(st, "_grass_completion", return_value={"files": {}, "empty": []}), mock.patch.object(st, "await_helpers_exit"), self.assertRaisesRegex(ValueError, r"changed during generation; old cache retained .*moda\.esp"):
             st.grass_precache(self.ctx, execute=True, timeout_seconds=60)
 
 class HimboDetectionTests(FakeMO2, unittest.TestCase):
@@ -248,7 +233,7 @@ class HimboDetectionTests(FakeMO2, unittest.TestCase):
         _w(hbs / "SliderSets" / "HIMBO.osp", "<SliderSetInfo><SliderSet name='HIMBO Body - SOS'/></SliderSetInfo>")
         _w(self.ctx.profile_dir / "modlist.txt", "+CBBE\n+HIMBO\n")
         res_na = ag.run_himbo(self.ctx, self.BODY, {"enabled": True, "ksa_only": True, "preset_preferences": ["HIMBO Default"]}, run_bodyslide=lambda *a, **k: self.fail("should not invoke BodySlide"))
-        self.assertTrue(res_na["status"] == "NOT_APPLICABLE" and "no KSA groups" in res_na["reason"])
+        self.assertTrue(res_na["status"] == "NOT_APPLICABLE" and "no KSA or named group" in res_na["reason"])
         wbs = self.mo2 / "mods" / "Winged Hussar" / "CalienteTools" / "BodySlide"
         _w(wbs / "SliderGroups" / "HIMBO KSA - KSWS04.xml", "<SliderGroups><Group name='CBBE 3BA - Welkynar Hussar'/><Group name='CBBE 3BA KSA - Welkynar Hussar'/><Group name='HIMBO KSA - Welkynar Hussar'/></SliderGroups>")
         _w(wbs / "SliderSets" / "HIMBO KSA - KSWS04.osp", "<SliderSetInfo><SliderSet name='HIMBO KSA - Body - Welkynar Hussar'/></SliderSetInfo>")
@@ -259,3 +244,5 @@ class HimboDetectionTests(FakeMO2, unittest.TestCase):
         cfg = seen["config"]
         self.assertEqual(("GENERATED", "HIMBO Default", ["HIMBO KSA - Welkynar Hussar"]), (res["status"], cfg["preset"], cfg["groups"]))
         self.assertLess(cfg["source_mods"].index("HIMBO"), cfg["source_mods"].index("HIMBO Physics Addon"))
+        named = ag.resolve_himbo(self.ctx, self.BODY, {"ksa_only": True, "groups": ["himbo body for sos phys (smp)", "HIMBO Not Installed"], "preset_preferences": ["HIMBO Default"]})
+        self.assertEqual(["HIMBO Body for SOS Phys (SMP)", "HIMBO KSA - Welkynar Hussar"], named["groups"])  # A09 F6: a refit group named in the catalogue builds too

@@ -9,9 +9,9 @@ from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from fixture import ROOT, FakeBodySlide, FakeEasyNpc, FakeMO2, modops
+from fixture import CHILD_LIMIT, ROOT, FakeBodySlide, FakeEasyNpc, FakeMO2, modops
 from _helpers import bsa_file, group, plugin_bytes, record, sub
-import modops_audit as audit, modops_elevate as el, modops_loggates as lg, modops_models as models, modops_nexus_api as nx
+import modops_audit as audit, modops_elevate as el, modops_loggates as lg, modops_models as models, modops_systemone as systemone, modops_nexus_api as nx
 import modops_owner_click as oc, modops_pandora as pd, modops_refocus as rf, modops_shared as shared, modops_sources as src
 import modops_stability as st, modops_vfs_engine as vfs, modops_worldqa as wq, modops_autodebug as ad, modops_c1 as c1, modops_translate as tr
 import modops_combat_qa as cq, modops_sort as sort, modops_add as add, modops_lstring as ls, test_smoke_tune as _tune
@@ -21,20 +21,6 @@ import modops_requirements as rq, test_s1h_idempotence as _idem
 SEED = int(os.environ.get("MODOPS_PROPERTY_SEED", "20261214"))
 def rng(tag): return random.Random(f"{SEED}:{tag}")
 def word(r, n=6, alpha=string.ascii_letters + string.digits): return "".join(r.choice(alpha) for _ in range(r.randint(1, n)))
-
-
-def paid_gate_violation(base_url, allow_paid, global_allow_paid, runtime_opt_in, key_env, env):
-    """None when enforce_paid_api_dual_gate obeys the dual gate for this case, else a description (shared with INV7)."""
-    host = base_url.split("://", 1)[1].split("/", 1)[0].split(":", 1)[0]
-    key_ok = isinstance(key_env, str) and bool(re.fullmatch(r"[A-Z][A-Z0-9_]{2,63}", key_env)) and key_env not in models._ENV_ALLOWED
-    paid = (global_allow_paid is True and allow_paid is True and env.get("MODOPS_ALLOW_PAID_API") == "1" and runtime_opt_in in (None, True)
-            and key_ok and bool(env.get(key_env)))
-    try: _, local, got = models.enforce_paid_api_dual_gate(base_url, allow_paid=allow_paid, api_key_env=key_env, global_allow_paid=global_allow_paid,
-                                                           runtime_opt_in=runtime_opt_in, env_map=env)
-    except models.ModelGuardError: got, local = None, None
-    if host in models.LOOPBACK: want = (key_env, True) if paid else ((None, None) if key_env else ("", True))  # loopback: key only with both gates
-    else: want = (key_env, False) if paid and base_url.startswith("https://") else (None, None)
-    return None if (got, local) == want else f"got {(got, local)!r}, want {want!r}"
 
 
 class C01SkseLogKeyword(unittest.TestCase):
@@ -125,41 +111,6 @@ class C05UncBeforeResolve(unittest.TestCase):
                 with self.subTest(seed=SEED, i=i, val=val), self.assertRaisesRegex(el.ElevationError, "UNSAFE_PATH"): el._clean(val)
 
 
-class C08PaidDualGate(unittest.TestCase):
-    def test_random_gate_combinations_never_leak_the_key(self):
-        r = rng("C08")
-        for i in range(150):
-            case = (r.choice(("https://api.example.com/v1", "http://api.example.com/v1", "http://127.0.0.1:8080/v1", "http://localhost:1/v1")),
-                    r.choice((True, False, None, "true", 1)), r.choice((True, False, None, 1)), r.choice((None, True, False)),
-                    r.choice(("OPENAI_API_KEY", "", None, "path", "PATH", "x-key")),
-                    {k: v for k, v in (("MODOPS_ALLOW_PAID_API", r.choice(("1", "0", "true", None))), ("OPENAI_API_KEY", r.choice(("sk-x", "", None)))) if v is not None})
-            with self.subTest(seed=SEED, i=i, case=case): self.assertIsNone(paid_gate_violation(*case))
-
-
-class C10StaleEvidence(unittest.TestCase):
-    def test_corrupt_empty_null_future_and_old_receipts_are_stale(self):
-        r, now = rng("C10"), time.time()
-        good = {"capacity": {"over_capacity": False}, "refcount": {"spec_count": 10}, "done": {"status": "DONE"}, "finalscan": {"ok": True}}
-        with tempfile.TemporaryDirectory() as d:
-            prof = Path(d)
-            (prof / "plugins.txt").write_text("*A.esp\n", encoding="utf-8")
-            os.utime(prof / "plugins.txt", (now - 1000, now - 1000))
-            for i in range(80):
-                want = []
-                for name, body in good.items():
-                    kind, p = r.choice(("ok", "missing", "empty", "bad", "null", "list", "nullval", "future", "old")), prof / f"modops-{name}.json"
-                    p.unlink(missing_ok=True)
-                    if kind == "missing": want.append(name)
-                    if kind == "missing": continue
-                    text = {"empty": "", "bad": "{bad", "null": "null", "list": "[1]", "nullval": json.dumps({k: None for k in body})}.get(kind, json.dumps(body))
-                    p.write_text(text, encoding="utf-8")
-                    t = {"future": now + 3600, "old": now - 2000}.get(kind, now)
-                    os.utime(p, (t, t))
-                    if kind != "ok": want.append(name)
-                with self.subTest(seed=SEED, i=i): self.assertEqual(sorted(want), sorted(audit._stale_evidence(prof)))
-            self.assertEqual(sorted(good), sorted(audit._stale_evidence(prof / "missing-profile")))
-
-
 class C11OwnerClickFilter(unittest.TestCase):
     def test_none_non_dict_and_disabled_rows_never_crash_or_leak(self):
         r = rng("C11")
@@ -194,9 +145,9 @@ class C13JsonStdoutPurity(unittest.TestCase):
                 print(word(r, 30, string.printable))
                 return res
             out, err = io.StringIO(), io.StringIO()
-            with mock.patch.object(modops, "Context", return_value=SimpleNamespace()), mock.patch.object(lg, "diagnose_crash_log", side_effect=noisy), \
+            with mock.patch.object(modops, "Context", return_value=SimpleNamespace()), mock.patch.object(audit, "run_doctor", side_effect=noisy), \
                  contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-                modops.run_health_command(SimpleNamespace(json=True, command="diagnose-crash", log=Path("crash.log")))
+                modops.run_health_command(SimpleNamespace(json=True, command="doctor"))
             with self.subTest(seed=SEED, i=i): self.assertEqual(res, json.loads(out.getvalue()))
 
 
@@ -222,24 +173,6 @@ class C14C15RenewalPatterns(unittest.TestCase):
             with self.subTest(seed=SEED, i=i, title=title): self.assertFalse(hit(title))
 
 
-class C17PremiumCdnLink(unittest.TestCase):
-    def test_bad_links_are_skipped_and_only_nexus_api_errors_escape(self):
-        r, secret = rng("C17"), nx.SecretBuffer(bytearray(b"k" * 40))
-        good = "https://cf-files.nexus-cdn.com/a.7z"
-        bad = ["https://x.nexus-cdn.com:99999/a.7z", "https://x.nexus-cdn.com:-1/a", "http://cf-files.nexus-cdn.com/a.7z", "https://u:p@cf-files.nexus-cdn.com/a",
-               "https://evil.example/a.7z", "https://nexus-cdn.com.evil/a", "https://x.nexus-cdn.com:8443/a", "https://[::1/a", 7, None]
-        hdr = {"X-RL-Hourly-Remaining": "400", "X-RL-Daily-Remaining": "5000"}
-        for i in range(100):
-            links = [{"URI": u} if r.random() < 0.9 else u for u in r.sample(bad, r.randint(0, len(bad)))]
-            if (valid := r.random() < 0.5): links.insert(r.randint(0, len(links)), {"URI": good})
-            body = json.dumps(links).encode()
-            call = lambda: nx.premium_download_url({"is_premium": True, "fresh": True}, 1, 2, secret=secret, breaker=nx.Breaker(sleep=lambda s: None),
-                                                   transport=lambda req: (200, hdr, body))
-            with self.subTest(seed=SEED, i=i):
-                if valid: self.assertEqual(good, call())
-                else: self.assertRaises(nx.NexusApiError, call)
-
-
 class C18ReservedDeviceNames(unittest.TestCase):
     def test_every_reserved_spelling_is_refused_and_near_misses_pass(self):
         r = rng("C18")
@@ -262,7 +195,7 @@ class C22IniRoundTrip(unittest.TestCase):
             for s in r.sample(secs, r.randint(0, 3)):
                 lines.append(f"[{s}]" + r.choice(("", " ; note")))
                 for _ in range(r.randint(0, 4)):
-                    k, v = "k" + word(r, 3, string.ascii_lowercase), word(r)
+                    k, v = "k" + word(r, 3, string.ascii_lowercase) + r.choice(("", " x")), word(r)
                     lines.append(f"{k} = {v}" + r.choice(("", " ; c")))
                     orig.setdefault((s.casefold(), k), v)
             text = nl.join(lines) + (nl if lines and r.random() < 0.8 else "")
@@ -299,7 +232,7 @@ class C26ClickPageEscaping(unittest.TestCase):
             for i in range(40):
                 rows = [{"modid": r.randint(1, 9999), "fileid": r.randint(1, 9999), "name": r.choice(evil) + word(r), "url": r.choice(evil + ["https://ok.example/a"]),
                          "reason": r.choice(evil), "category": r.choice(evil)} for _ in range(r.randint(1, 6))]
-                src.write_click_list_html(Path(d) / "p.html", r.choice(evil), rows)
+                oc.write_owner_page(Path(d) / "p.html", required=rows[:2], optional_4k=[{**x, "purpose": r.choice(evil), "replaces": r.choice(evil)} for x in rows])
                 page = (Path(d) / "p.html").read_text(encoding="utf-8")
                 with self.subTest(seed=SEED, i=i):
                     self.assertTrue(all(h.startswith("https://") for h in re.findall(r'href="([^"]*)"', page)))
@@ -663,16 +596,16 @@ class Wave22GraphicsPerfTrpClickAndVfsGuardProperties(unittest.TestCase):
         rows = lambda names: [{"name": n, "kind": "nexus", "modid": 100 + i, "fileid": 200 + i, "archive": n + ".7z"} for i, n in enumerate(names)]
         with tempfile.TemporaryDirectory() as d:
             page = Path(d) / oc.OWNER_CLICK_PAGE
-            oc.write_owner_page(page, required=rows(["Alpha", "Beta"]), legacy=False)
+            oc.write_owner_page(page, required=rows(["Alpha", "Beta"]))
             text = page.read_text(encoding="utf-8")
-            for needle in ("ol a:link,ol a:visited,.todo", "dbw-owner-click-v2", "Array.isArray", "S[a.href]===1", 'S["#hide"]'): self.assertIn(needle, text)
+            for needle in (".cards a:link,.cards a:visited{", "dbw-owner-click-v2", "Array.isArray", "S[a.href]===1", 'S["#hide"]'): self.assertIn(needle, text)
             self.assertEqual({(100, 200), (101, 201)}, {(e["modid"], e["fileid"]) for e in add.pending_nexus_click_entries(page)})
-            oc.write_owner_page(page, required=(), legacy=False)
+            oc.write_owner_page(page, required=())
             self.assertTrue("<script" not in (empty := page.read_text(encoding="utf-8")).lower() and 'id="dbw-bar"' not in empty)  # the style names #dbw-bar
         evil = ['<script>alert(1)</script>', '"><a href="javascript:x">', "</script><script src=//e>", "<img src=x onerror=alert(1)>"]
         def render(names, caveats):
             plan = oc.owner_click_plan(required=rows(names))
-            plan["caveats"] = plan["caveats"] + caveats
+            plan["needs_fomod_pin"], plan["url_only"] = ([{"name": c, "modid": 1} for c in caveats] for _ in "ab")
             return oc.render_owner_download_html(plan).lower()
         ok, bad = render(["ok%d" % i for i in range(len(evil))], ["ok"] * len(evil)), render(evil, evil)
         tags = lambda s: len(re.findall(r'<[^<>]*\bhref="', s))  # real href attributes; escaped text may still spell href="
@@ -689,16 +622,12 @@ class Wave22GraphicsPerfTrpClickAndVfsGuardProperties(unittest.TestCase):
                 with self.subTest(name=name): self.assertEqual(want, modops._archive_ext(p))
 
     def test_progressive_size_defers_install_failures_and_fomod_locks_positive_and_counterexamples(self):
-        src = inspect.getsource(modops.run_go)
-        cond = re.search(r"if not (\(progressive and .+\)): raise\n\s+deferred\[name\] = ", src).group(1)
         dup, esc, sha = modops.ModopsError("a.zip: duplicate archive path"), modops.FomodEscalation({"step": "S1", "group_name": "G", "candidates": []}), modops.ModopsError("a.zip: SHA256 mismatch")
-        prog = re.search(r"full_entries, progressive = entries, (.+)", src).group(1)
-        def deferred(size, exc): return eval(cond, {**vars(modops), "progressive": eval(prog, {"ctx": mock.Mock(_size_selected=size)}), "exc": exc})
         single = [dup, esc, modops.FomodEscalation({"step": "Color Mismatch", "group_name": "G", "candidates": []}), modops.ModopsError("archive path case alias or file/directory collision"),
                   modops.ModopsError("Chooser: unrelated install failure"), zipfile.BadZipFile("bad magic")]
         unsafe = [sha, modops.ModopsError("MD5 mismatch"), modops.ModopsError("7-Zip: There is not enough space on the disk"), modops.ModopsError("Access is denied")]
-        for size, exc in itertools.product((1000, 1500, 1501, 2500), single + unsafe):  # the selected size decides, not the row's tier
-            with self.subTest(size=size, exc=str(exc)): self.assertIs(size > 1500 and exc in single, deferred(size, exc))
+        for exc in single + unsafe + [modops.DesktopLeaseError("lost")]:
+            with self.subTest(exc=str(exc)): self.assertIs(exc in single, modops.deferrable_install_error(exc))
         rules = json.loads((ROOT / "config/modops-rules.json").read_text(encoding="utf-8"))["fomod_locks"]
         new = ["153681:731914", "73348:533426", "40257:159813", "86990:369994", "51346:544240", "4752:9860",
                "23026:80502", "38760:152629", "87955:406311", "42033:169701", "68069:285646", "132984:615039"]
@@ -711,7 +640,7 @@ class Wave22GraphicsPerfTrpClickAndVfsGuardProperties(unittest.TestCase):
         self.assertIn("\\bMantella\\b", slots["exclude_patterns"])
         self.assertTrue({"98631", "113445"} <= set(slots["blocked_modids"]))
         pat, cat = re.compile(r"\bMantella\b", re.I), json.loads((ROOT / "config/modlist-catalog.json").read_text(encoding="utf-8"))["entries"]
-        self.assertEqual([], [e["name"] for e in cat if pat.search(e["name"])])
+        self.assertEqual([], [e["name"] for e in cat if e.get("enabled", True) and pat.search(e["name"])])
         self.assertTrue(pat.search("Mantella - Bring NPCs to Life") and not pat.search("Mantellan Crux") and not pat.search("Amantella"))
 
     def test_orphan_rdo_settings_loader_blocked_and_4k_fomod_locks(self):
@@ -930,7 +859,7 @@ class Wave7AgiPropertyRegressions(FakeMO2, unittest.TestCase):
                     put(ctx.profile_dir / "modops-vfs-guard.json", '{"ok": false}')
                     with mock.patch.dict(os.environ, {"MODOPS_NO_MODEL_CONFIG": "1"}):
                         dims = audit.holistic_qa(ctx)["dimensions"]
-                    self.assertEqual((12, "FAIL", "PASS"), (len(dims), dims["patches"]["status"], dims["characters"]["status"]))
+                    self.assertEqual((9, "FAIL", "PASS"), (len(dims), dims["patches"]["status"], dims["characters"]["status"]))
                     with mock.patch.dict(os.environ, {"MODOPS_NO_MODEL_CONFIG": "1"}):  # no load order and no game: unknown, never a FAIL
                         empty = audit.holistic_qa(SimpleNamespace(profile_dir=Path(d) / "empty", mo2=Path(d), game=None))["dimensions"]
                     self.assertEqual("UNKNOWN", empty["characters"]["status"])
@@ -945,11 +874,10 @@ class Wave7AgiPropertyRegressions(FakeMO2, unittest.TestCase):
         with mock.patch.object(ad, "_active_plugin_names", return_value=[]):
             for i in range(40):
                 names, prov, tri, dlg = culprit_world(r, r.randint(2, 5))
-                k, conf, how = r.randrange(len(names)), r.choice((0.75, 0.9, 0.5, 0.74)), r.choice(("ok", "none", "raise"))
-                ans = {"choice": "none" if how == "none" else f"m{k}", "confidence": conf}
-                fn = lambda *a, **kw: 1 / 0 if how == "raise" else {"ok": True, "answers": {"culprit": ans}}
-                with mock.patch.object(ad, "_providers", return_value=prov):
-                    got = ad.select_evidence_culprit(None, tri, dialog_dlls=dlg, decision_fn=fn)
+                k, conf, how = r.randrange(len(names)), r.choice((0.75, 0.9, 0.5, 0.74)), r.choice(("ok", "none", "other"))
+                ans = None if how == "none" or conf < 0.75 else {"choice": names[k] if how == "ok" else "Ambiguous or core engine fault", "confidence": conf, "by": "m"}
+                with mock.patch.object(ad, "_providers", return_value=prov), mock.patch.object(systemone, "ask", return_value=ans):
+                    got = ad.select_evidence_culprit(None, tri, dialog_dlls=dlg)
                 win = how == "ok" and conf >= 0.75 and len(names) > 1
                 with self.subTest(seed=SEED, i=i): self.assertEqual((names[k] if win else "unknown", win), (got, "decision_arbitrated" in tri))
 
@@ -975,7 +903,7 @@ class AblationFailureModeRegressions(unittest.TestCase):
         env = mock.patch.dict(os.environ, {"MODOPS_BROWSER_DOWNLOADS": str(br)})
         (a := br / "a.7z").write_bytes(b"7z\xbc\xaf\x27\x1c alpha")
         sec, digest = nx.SecretBuffer(bytearray(b"k" * 20)), modops.md5(a)
-        with env, limited, mock.patch.object(nx, "read_credential", return_value=sec), mock.patch.object(nx, "md5_search", return_value=[{"modId": 5, "fileId": 6}]) as ms:
+        with env, limited, mock.patch.object(nx, "premium_files", return_value=[]), mock.patch.object(nx, "read_credential", return_value=sec), mock.patch.object(nx, "md5_search", return_value=[{"modId": 5, "fileId": 6}]) as ms:
             self.assertEqual({"M5-6": dl / "a.7z"}, modops.resolve_nexus(ctx, [row(5, 6, "a.7z")], wait_seconds=0, write_page=False))
         self.assertEqual((digest, bytes(20), False), (ms.call_args.args[0], bytes(sec._buf), a.exists()))
         self.assertEqual([[{"modId": 5, "fileId": 6}]], [v["matches"] for v in cache().values()])  # the old browser path is pruned
@@ -985,7 +913,7 @@ class AblationFailureModeRegressions(unittest.TestCase):
         with env, limited, mock.patch.object(nx, "read_credential", return_value=None):
             with self.assertRaisesRegex(modops.ModopsError, "waiting for 1 manually clicked Nexus downloads"): modops.resolve_nexus(ctx, [row(7, 8, "b.7z")], wait_seconds=0, write_page=False)
             self.assertEqual((True, {"md5": modops.md5(b), "matches": None}), (b.exists(), cache()[next(k for k in cache() if k.startswith(str(b)))]))
-            with self.assertRaisesRegex(modops.ModopsError, "rate limited"): modops.resolve_nexus(ctx, [row(7, 8, "b.7z")], wait_seconds=5, write_page=False)
+            with mock.patch.object(modops.time, "sleep"), self.assertRaisesRegex(modops.ModopsError, "waiting for 1 manually"): modops.resolve_nexus(ctx, [row(7, 8, "b.7z")], wait_seconds=0.1, write_page=False)  # keeps polling
         b.unlink()
         (ext := br / "ext.7z").write_bytes(b"7z\xbc\xaf\x27\x1c ext")
         keep, gone = f"{ext}|{(s := ext.stat()).st_size}|{s.st_mtime_ns}", f"{br / 'gone.7z'}|5|1"
@@ -1218,7 +1146,6 @@ class QustAliasActorGuardRegressions(FakeMO2, unittest.TestCase):
         self.assertLess(gate.index("verify_crash_diagnosis(ctx, report, since=launch_ts)"), gate.index("rollback_fresh_autogen(ctx, report, world)"))
 
 
-
 class Wave9HolisticVisualAndPbrInvariants(unittest.TestCase):
     def qa(self, ctx):
         with mock.patch.dict(os.environ, {"MODOPS_NO_MODEL_CONFIG": "1"}): return audit.holistic_qa(ctx)["dimensions"]
@@ -1284,15 +1211,6 @@ class Wave9HolisticVisualAndPbrInvariants(unittest.TestCase):
             with self.subTest(files=files), tempfile.TemporaryDirectory() as d:
                 for rel in (*files, "Readme.txt"): put(Path(d) / rel)
                 self.assertIs(want, modops.github_folder_intact(Path(d), {"sha256": "a" * 64}))
-    def test_bos_subfolder_swap_ini_couples_formid_plugins(self):
-        for rel in ("clutter_SWAP.ini", "BaseObjectSwapper/clutter_SWAP.ini", "baseobjectswapper/clutter_SWAP.ini"):
-            with self.subTest(rel=rel), tempfile.TemporaryDirectory() as d:
-                put(Path(d) / "Mod" / rel, "[Forms]\n0x800~TargetMod.esp|0x801~Other.esp\n")
-                hit = audit._formid_coupled([Path(d) / "Mod"])
-                self.assertEqual(("FORMID_CONFIG_REFERENCE",) * 2, (hit.get("targetmod.esp"), hit.get("other.esp")))
-        with tempfile.TemporaryDirectory() as d:
-            put(Path(d) / "Mod/BaseObjectSwapper/readme.txt", "0x800~TargetMod.esp")
-            self.assertNotIn("targetmod.esp", audit._formid_coupled([Path(d) / "Mod"]))
     def test_vfs_pbr_clobbers_follow_priority_and_skip_generated_output(self):
         with tempfile.TemporaryDirectory() as d:
             ctx, mods = SimpleNamespace(profile_dir=Path(d) / "p", mo2=Path(d), game=None), Path(d) / "mods"
@@ -1325,7 +1243,6 @@ class Wave9HolisticVisualAndPbrInvariants(unittest.TestCase):
         self.assertEqual((1.0, 0.0), (big["black_crush_fraction"], big["sky_clip_fraction"]))
 
 
-
 class TestWaveW9bHolisticAndRenewalArbitration(FakeMO2, unittest.TestCase):
     @staticmethod
     def cand(i, **kw): return {"id": i, "name": i.upper(), "quality_tier": 2, "cht_coverage": 0.0, "esl": True, "supersedes": [], "known_defects": 0, "full_slots": 0,
@@ -1333,11 +1250,7 @@ class TestWaveW9bHolisticAndRenewalArbitration(FakeMO2, unittest.TestCase):
     def slots(self, *cs, locked=False): return {"s": {"current": "cur", "save_locked": locked, "candidates": [self.cand("cur", quality_tier=1), *cs]}}
     def arbitrate(self, slots, answer):
         calls, before = [], json.loads(json.dumps(slots))
-        def fn(state, q):
-            calls.append((state, q))
-            if isinstance(answer, Exception): raise answer
-            return answer
-        src._arbitrate_renewal_ties(slots, decide_fn=fn)
+        with mock.patch.object(systemone, "ask", side_effect=lambda topic, state, choices: calls.append((state, choices)) or answer): src._arbitrate_renewal_ties(slots)
         return calls, before, __import__("modops_size").plan_slot_renewals(slots)["s"]["id"]
     def test_confident_allowlisted_choice_wins_every_tie_without_touching_gates(self):
         r = rng("w9b-ties")
@@ -1345,44 +1258,32 @@ class TestWaveW9bHolisticAndRenewalArbitration(FakeMO2, unittest.TestCase):
             with self.subTest(seed=SEED, it=it):
                 ids = [f"c{word(r, 4, string.ascii_lowercase)}{n}" for n in range(r.randint(2, 6))]
                 slots, win = self.slots(*(self.cand(i, cht_coverage=0.5) for i in r.sample(ids, len(ids)))), r.choice(ids)
-                calls, before, pick = self.arbitrate(slots, {"ok": True, "answers": {"winner": {"choice": win, "confidence": 0.88}}})
+                calls, before, pick = self.arbitrate(slots, {"choice": win})
                 self.assertEqual((1, win), (len(calls), pick))
-                self.assertEqual(set(ids), set(calls[0][1]["winner"]["criteria"]))
+                self.assertEqual(set(ids), set(calls[0][1]))
                 self.assertLess(len(json.dumps(calls[0])), 1200)
                 strip = lambda sl: [{k: v for k, v in c.items() if k != "cht_coverage"} for c in sl["s"]["candidates"]]
                 self.assertEqual(strip(before), strip(slots))  # tier, pin, save_safe and plugins never change
                 self.assertEqual(before["s"]["candidates"][1:], [self.cand(c["id"], cht_coverage=0.5) for c in before["s"]["candidates"][1:]])
-    def test_hallucinated_low_confidence_offline_or_raising_answers_keep_deterministic_order(self):
-        ok = lambda choice, conf=0.88: {"ok": True, "answers": {"winner": {"choice": choice, "confidence": conf}}}
-        for ans in (ok("evil-unpinned"), ok("cur"), ok("low"), ok(["a"]), ok("b", 0.55), ok("b", True), ok("b", "0.9"), ok("b", float("nan")), ok("b", 7),
-                    {"ok": False, "reason": "offline"}, {"ok": True}, None, TimeoutError("timeout")):
+    def test_no_answer_keeps_the_deterministic_order(self):
+        for ans in (None,):
             with self.subTest(ans=repr(ans)):
                 slots = self.slots(self.cand("b"), self.cand("a"), self.cand("low", quality_tier=1), self.cand("evil-unpinned", quality_tier=3, pin_verified=False))
                 calls, before, pick = self.arbitrate(slots, ans)
                 self.assertEqual((1, before, "a"), (len(calls), slots, pick))
-                self.assertEqual({"a", "b"}, set(calls[0][1]["winner"]["criteria"]))
+                self.assertEqual({"a", "b"}, set(calls[0][1]))
     def test_unpinned_or_save_unsafe_candidates_never_enter_the_tie(self):
-        win = {"ok": True, "answers": {"winner": {"choice": "b", "confidence": 0.99}}}
+        win = {"choice": "b"}
         for slots in (self.slots(self.cand("a"), self.cand("b", pin_verified=False)), self.slots(self.cand("a"), self.cand("b", save_safe=False), locked=True),
                       self.slots(self.cand("a"), self.cand("b", known_defects=1)), self.slots(self.cand("a"))):
             with self.subTest(slots=slots):
                 calls, before, _ = self.arbitrate(slots, win)
                 self.assertEqual(([], before), (calls, slots))
-        with mock.patch.dict(os.environ, {"MODOPS_NO_MODEL_CONFIG": "1"}), mock.patch.object(models, "decide") as dec:
-            src._arbitrate_renewal_ties(slots := self.slots(self.cand("a"), self.cand("b")))
-            dec.assert_not_called()
-    def test_discover_renewal_spec_passes_decide_fn_to_the_arbiter(self):
-        self.catalog([])
-        fn = lambda st, q: {"ok": False}
-        with mock.patch.object(src, "_arbitrate_renewal_ties") as arb:
-            src.discover_renewal_spec(self.ctx, slots_path=ROOT / "config" / "renewal-slots.json", decide_fn=fn)
-        self.assertIs(fn, arb.call_args.kwargs["decide_fn"])
 
-    def holistic(self, d, gated=True, decide=None):
+    def holistic(self, d, gated=True):
         env = {"MODOPS_NO_MODEL_CONFIG": "1" if gated else "0"}
         ctx = SimpleNamespace(profile_dir=Path(d) / "p", mo2=Path(d), game=None)
-        with mock.patch.dict(os.environ, env), mock.patch.object(models, "decide", decide or mock.Mock(return_value={"ok": False, "reason": "offline"})), \
-                mock.patch.object(models, "discover_all", return_value={"summary": "none"}):
+        with mock.patch.dict(os.environ, env), mock.patch.object(models, "detect", return_value={"backends": [], "jobs": {}}):
             return audit.holistic_qa(ctx)["dimensions"]
     def test_trp_user_ini_overrides_base_sharpening_including_numeric_true(self):
         with tempfile.TemporaryDirectory() as d:
@@ -1395,17 +1296,13 @@ class TestWaveW9bHolisticAndRenewalArbitration(FakeMO2, unittest.TestCase):
                     (trp / "TheosRenderPipeline.User.ini").unlink(missing_ok=True)
                     if user: put(trp / "TheosRenderPipeline.User.ini", f"[Main]\n{user}\n")
                     self.assertEqual(flagged, "TRP_DOUBLE_SHARPENING" in self.holistic(d)["graphics"]["missing"])
-    def test_worldqa_visual_fidelity_flags_reach_graphics_and_the_decision_state(self):
+    def test_worldqa_visual_fidelity_flags_reach_graphics(self):
         vf = {"flags": ["SKY_WHITE_CLIPPED", "SKY_WHITE_CLIPPED", 3], "sky_clip_fraction": 0.42}
         for doc in ({"evidence": {"frame_metrics": {"visual_fidelity": vf}}}, {"frame_metrics": {"visual_fidelity": vf}}):
             with self.subTest(doc=doc), tempfile.TemporaryDirectory() as d:
                 put(Path(d) / "p/modlist.txt", ""), put(Path(d) / "p/modops-worldqa.json", json.dumps(doc))
-                dec = mock.Mock(return_value={"ok": True, "answers": {"priority_action": {"choice": "ready"}}})
-                g = self.holistic(d, gated=False, decide=dec)["graphics"]
+                g = self.holistic(d, gated=False)["graphics"]
                 self.assertEqual((["SKY_WHITE_CLIPPED"], vf, "WARN"), (g["missing"], g["visual_fidelity"], g["status"]))
-                state = dec.call_args.args[0]
-                self.assertEqual(("WARN", 0, "SKY_WHITE_CLIPPED", 0, 0), (state["graphics"], state["pbr_clobbered"], state["gfx_issues"], state["english_left"], state["retired_dups"]))
-                self.assertLess(len(json.dumps(state)), 1200)
         real = {"warnings": ["SEVERE_HALO_RINGING"], "halo_overshoot_ratio": 0.5}  # live worldqa shape: screenshots[].image.visual_fidelity.warnings
         for doc in ({"screenshots": [{"label": "final", "image": {"visual_fidelity": real}}]}, {"evidence": {"screenshots": [{"label": "final", "image": {"visual_fidelity": real}}]}}):
             with self.subTest(doc=doc), tempfile.TemporaryDirectory() as d:
@@ -1506,14 +1403,16 @@ class V141CharacterFsmpRfrGapRegressions(unittest.TestCase):
             put(Path(d) / "p/modops-world.json", json.dumps({"screenshots": [{"image": {"visual_fidelity": {"warnings": ["SEVERE_HALO_RINGING"]}}}], "advisor": {"summary": {"warnings": ["HAIR_FLOATING_EXPLODED"]}}}))
             dims = v141_stack(d, worldqa={"frame_metrics": {"visual_fidelity": {"flags": ["SKY_WHITE_CLIPPED"]}}})[0]
             self.assertEqual((["SEVERE_HALO_RINGING", "HAIR_FLOATING_EXPLODED"], ["HAIR_FLOATING_EXPLODED"]), (dims["graphics"]["missing"], dims["characters"]["warnings"]))
-    def test_post_lod_migrates_fresh_dyndolod_swap_before_launch_and_readback(self):
+    def test_a_fresh_dyndolod_swap_moves_before_the_launch(self):
         import test_h1_e2e_hooks as h1
         with tempfile.TemporaryDirectory() as d:
             ctx, seen, out = h1.make_ctx(d), [], Path(d) / "mo2/mods/DynDOLOD Output"
             put(out / "DynDOLOD_SWAP.ini", "[Forms]\n"), put(ctx.mo2 / "mods/BOS/SKSE/Plugins/po3_BaseObjectSwapper.dll"), put(ctx.profile_dir / "modlist.txt", "+DynDOLOD Output\n+BOS\n")
             look = lambda ret: lambda *a: (seen.append(((out / "DynDOLOD_SWAP.ini").exists(), (out / "BaseObjectSwapper/DynDOLOD_SWAP.ini").is_file())), ret)[1]
-            with h1.E1FinalVerify._verify_patches(None, stage=mock.patch.object(modops, "run_one_game_stage", look(0)), readback=mock.patch.object(modops, "go_readback_failed", look(False))): modops.post_lod_final_verify(ctx, SimpleNamespace(), [], lambda *a, **k: {})
-            self.assertEqual([(False, True)] * 2, seen)
+            ctx._autogen_fresh = [{"mod": "DynDOLOD Output", "kind": "lod"}]
+            with mock.patch.object(modops, "run_lod_chain", return_value={"status": "CURRENT"}), mock.patch.object(modops, "enable_lod_outputs", return_value=False), mock.patch.object(modops, "lock_lod_order", look(None)):
+                modops.go_lod(SimpleNamespace(ctx=ctx, entries=[], open=[], retexture=False, lod=False))
+            self.assertEqual([(False, True)], seen)
     def test_advisor_asks_character_questions_in_world_and_flags_at_065(self):
         class Client:
             def __init__(s, extra): s.extra, s.asked = extra, []
@@ -1530,7 +1429,7 @@ class V141CharacterFsmpRfrGapRegressions(unittest.TestCase):
                 adv = wq.LiveAdvisor(client := Client(extra))
                 adv.start()
                 self.assertTrue(adv.submit("a.png", {"stage": "walk", "seconds_since_launch": 1.0, "controller_signal": signal}))
-                end = time.monotonic() + 10
+                end = time.monotonic() + CHILD_LIMIT
                 while adv.completed < 1 and time.monotonic() < end: time.sleep(0.005)
                 adv.stop(), adv.join(5)
                 ev = adv.evidence()
@@ -1778,7 +1677,7 @@ class V141Audit3PairedProofs(FakeMO2, unittest.TestCase):
             for p in procs: p.kill(), p.wait(5)
     def test_script_run_shares_one_modops_error(self):
         code = """import modops, sys; print("SHARED", modops.ModopsError is ModopsError)\ndel sys.modules["modops"]; import modops as copy; print("COPY", copy.ModopsError is ModopsError)\n"""
-        res = subprocess.run([sys.executable, "-B", "-i", str(ROOT / "tools/modops.py"), "--help"], input=code, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)  # -i keeps the real __main__ after --help exits
+        res = subprocess.run([sys.executable, "-B", "-i", str(ROOT / "tools/modops.py"), "--help"], input=code, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=CHILD_LIMIT)  # -i keeps the real __main__ after --help exits
         self.assertEqual(["SHARED True", "COPY False"], re.findall(r"(?:SHARED|COPY) \w+", res.stdout), res.stderr[-400:])
     def test_unknown_fileid_prefers_the_enabled_mod_of_the_same_modid(self):
         reg = {"mods": [{"folder": "B", "modid": 1, "fileid": 3, "enabled": False}, {"folder": "A", "modid": 1, "fileid": 2, "enabled": True}]}
@@ -1787,12 +1686,12 @@ class V141Audit3PairedProofs(FakeMO2, unittest.TestCase):
     def test_data_folders_and_elevated_script_path(self):
         self.assertEqual((False, True), ("skypatcher" in modops.DATA_FOLDERS, "dyndolod" in modops.DATA_FOLDERS))
         self.assertEqual((ROOT / "tools" / "bootstrap-elevated.ps1", True), (el.PS1, el.PS1.is_file()))
-    def test_official_masters_are_cleaned_when_conflicts_are_skipped(self):
-        for extra, want in (({}, "clean"), ({"dirty_plugins": ["X.esp"]}, "conflicts")):
+    def test_every_go_cleans_the_official_masters(self):
+        for extra in ({}, {"dirty_plugins": ["X.esp"]}):
             go = _idem.GoIdempotenceTests("go")
             go.setUp(), self.addCleanup(go.doCleanups), self.addCleanup(go.tearDown)
             modops.write_json(go.ctx.catalogue, {**modops.load_json(go.ctx.catalogue), **extra})
-            with self.subTest(want=want), mock.patch.object(modops, "clean_official_masters", side_effect=RuntimeError("clean")), mock.patch.object(modops, "run_conflicts", side_effect=RuntimeError("conflicts")), self.assertRaisesRegex(RuntimeError, f"^{want}$"): go.go()
+            with self.subTest(extra=extra), mock.patch.object(modops, "clean_official_masters", side_effect=RuntimeError("clean")), self.assertRaisesRegex(RuntimeError, "^clean$"): go.go()
     def test_e3_close_retries_only_while_skyrim_survives(self):
         self.profile_files(modlist="", plugins="")
         for blockers, tries in (([["skyrimse.exe"], []], 2), ([["modorganizer.exe"]], 1), ([[]], 1)):
@@ -1859,18 +1758,14 @@ class W18HistoricalBugProperties(FakeMO2, unittest.TestCase):
                 self.assertEqual((odd, set()), ({c["plugin"] for c in res["candidates"] if c["reason"] == "FORMID_SCAN_FAILED"}, odd & set(res["merge_candidates"])))
     @unittest.skipUnless(Path(r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe").is_file(), "Framework64 C# 5 compiler unavailable")
     def test_prop_b8c68350_launcher_preview_is_never_clamped_to_the_desktop(self):
-        r, app, png, log = rng("b8c68350"), self.base / "DragonBreak.exe", self.base / "p.png", self.base / "p.log"
-        call = lambda *a: subprocess.run([str(x) for x in a], cwd=ROOT, capture_output=True, text=True, errors="replace", timeout=120)
+        app, out = self.base / "DragonBreak.exe", self.base / "pictures"
+        call = lambda *a: subprocess.run([str(x) for x in a], cwd=ROOT, capture_output=True, text=True, errors="replace", timeout=CHILD_LIMIT)
         built = call("powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ROOT / "tools/launcher/build.ps1", "-OutputFile", app, "-NoManifest")
         self.assertEqual(0, built.returncode, built.stdout + built.stderr)
-        for i, dpi in enumerate((96, 144, r.choice((0, 95, 120, 192)))):
-            put(log, "".join(f"[{r.choice(('plan', 'install', 'soak'))}] {word(r, 200)}\n" for _ in range(r.randint(0, 60)))), png.unlink(missing_ok=True)
-            res = call(app, "--render", png, "--render-dpi", dpi, "--render-log", log)
-            with self.subTest(seed=SEED, i=i, dpi=dpi):
-                if dpi in (96, 144): self.assertEqual((0, (1100 * dpi // 96, 710 * dpi // 96)), (res.returncode, struct.unpack(">II", png.read_bytes()[16:24])), res.stderr)
-                else: self.assertEqual((2, False), (res.returncode, png.exists()))
+        res = call(app, "--render", out, "192")
+        self.assertEqual((0, (2360, 1440)), (res.returncode, struct.unpack(">II", (out / "run-zh-192.png").read_bytes()[16:24])), res.stderr)
         code = re.search(r"class PreviewCapture.*", (ROOT / "tools/launcher/Runtime.cs").read_text(encoding="utf-8"), re.S)[0]  # a large desktop hides the clamp, so pin its cause too
-        self.assertTrue(0 < code.find("form.TopLevel = false") < code.find("SetWindowPos(form.Handle"))
+        self.assertTrue(0 < code.find("TopLevel = false") < code.find("SetWindowPos(form.Handle"))
     def test_prop_a857a1c4_flames_cast_waits_for_a_late_sheathe(self):
         import test_action_qa as _aq
         r = rng("a857a1c4")
@@ -1944,20 +1839,5 @@ class W18HistoricalBugProperties(FakeMO2, unittest.TestCase):
             with mock.patch.object(vfs.os, "replace", killed), contextlib.suppress(KeyboardInterrupt): _sc.compact.restore_compacted(t.path)
             with self.subTest(seed=SEED, i=i, kill_at=kill_at):
                 self.assertEqual(([".json", ".orig"][:kill_at], original, "COMPACTED", "RESTORED", original), (moved, t.path.read_bytes(), t._run_one()["status"], _sc.compact.restore_compacted(t.path)["status"], t.path.read_bytes()))
-    def test_prop_fomod_pin_shapes_are_linted_and_only_real_pins_install(self):
-        r, shipped = rng("pins"), json.loads((ROOT / "config/modops-rules.json").read_text(encoding="utf-8"))["fomod_choices"]
-        self.assertTrue(pin_shape_ok(shipped))
-        for i in range(40):
-            key, good = r.choice(sorted(shipped)), r.choice(r.choice(list(shipped.values())))
-            bad = r.choice(({key: good}, {key: None}, {key: []}, {key: {good: 1}}, {key: [good, r.choice((None, 7, "", "  ", [good]))]}, {key: [f"A /  / {word(r)}"]}, {key.replace(":", r.choice(("", "-", "::"))): [good]}, {f"0{key}": [good]}))
-            steps = [(f"Step{n}", f"Group{n}", [f"{word(r)}-{n}{j}" for j in range(r.randint(2, 4))]) for n in range(r.randint(1, 3))]
-            picks, k = [r.randrange(len(o)) for _s, _g, o in steps], r.randrange(len(steps))
-            pins, want = [f"{s} / {g} / {o[p]}" for (s, g, o), p in zip(steps, picks)], [f"{g} / {o[p]}" for (_s, g, o), p in zip(steps, picks)]
-            with self.subTest(seed=SEED, i=i, bad=bad, pins=pins):
-                self.assertFalse(pin_shape_ok({**shipped, **bad}))
-                self.assertEqual((True, want, [f"{n}-{p}.txt" for n, p in enumerate(picks)]), (pin_shape_ok({"1:2": pins}), *pinned_install(steps, {"1:2": pins})))
-                self.assertTrue(all(audit._pin_matches(p, want) for p in pins))
-                pins[k] = r.choice((f"Step{k} /  / {steps[k][2][picks[k]]}", f"Step{k} / Group{k} / absent", ""))
-                self.assertEqual((False, ("FomodEscalation", [])), (audit._pin_matches(pins[k], want), pinned_install(steps, {"1:2": pins})))
 if __name__ == "__main__":
     unittest.main()

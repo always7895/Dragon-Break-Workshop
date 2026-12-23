@@ -2,7 +2,7 @@
 import contextlib, io, json, subprocess, tempfile, time, unittest
 from pathlib import Path
 from unittest import mock
-from fixture import FakeMO2, modops, put
+from fixture import CHILD_LIMIT, FakeMO2, modops, put
 import modops_audit as audit, modops_bootstrap as boot, modops_build_pipeline as build, modops_elevate as elevate, modops_hardware as hw, modops_models as models
 import modops_requirements as reqs, modops_stability as st, modops_tool_engine as te, modops_toolpins as pins, modops_uiqa as uiqa, modops_worldqa as wq
 import test_m2_bootstrap_hw as _hw, test_t20_qa as _flow
@@ -22,7 +22,7 @@ class RegistrySecurity(unittest.TestCase):
         with self.subTest(tid=tid, bad=bad), self.assertRaises(ValueError): self.load({tid: bad})
     def test_shipped_registry_stages_and_supersedes(self):
         reg = te.load_tool_registry()
-        self.assertEqual(18, len(reg))
+        self.assertEqual(16, len(reg))
         self.assertEqual((STAGES, STAGES), (list(build.STAGES), list(build.merge_registry_stages(build.STAGES, reg))))
         self.assertEqual(set(STAGES), set(build.topo_order()))
         self.assertEqual({"pandora": [3038, 60033]}, te.registry_supersedes())
@@ -104,7 +104,7 @@ class ZeroToPlay(FakeMO2, unittest.TestCase):
     def test_r5_g10_tool_update_cache_is_tolerant_and_matches_whole_ids(self):
         rows = lambda raw: te.tool_registry_status(self.ctx) if put(self.mo2 / "modops/tool-updates.json", raw) else None
         for raw in (b"[]", b'{"updates":[null,5]}', b'{"updates":"bad"}', b"null", b"\xff\x00{bad"):
-            with self.subTest(raw=raw): self.assertEqual((18, set()), (len(got := rows(raw)), {r["available"] for r in got} - {None}))
+            with self.subTest(raw=raw): self.assertEqual((16, set()), (len(got := rows(raw)), {r["available"] for r in got} - {None}))
         for repo, want in (("nexus/30379", {"skse": "9"}), (30379, {"skse": "9"}), ("nexus/3037", {}), ("nexus/303790", {})):
             with self.subTest(repo=repo): self.assertEqual(want, {r["id"]: r["available"] for r in rows(json.dumps({"updates": [{"name": "x", "repo": repo, "available": "9"}]}).encode()) if r["available"]})
     def test_r6_fomod_none_may_lack_its_folder_but_a_real_option_may_not(self):
@@ -120,10 +120,6 @@ class ZeroToPlay(FakeMO2, unittest.TestCase):
         self.assertEqual((["base.dds"], ["a.dds", "base.dds"]), (install("None"), install("A")))
         with self.assertRaisesRegex(modops.ModopsError, "missing or linked payload 02 B"): install("B")
 class QaResilience(FakeMO2, unittest.TestCase):
-    def test_g9_no_tools_flag_is_matched_whole(self):
-        for out, err, ok in ((b"  --no-tools  off", b"", True), (b"", b"--no-tools\n", True), (b"--no-tools=all", b"", True), (b"--no-tools-x", b"", False), (b"--no-toolset", b"", False), (b"no-tools", b"", False), (b"", b"", False)):
-            run = mock.Mock(return_value={"stdout": out, "stderr": err})
-            with self.subTest(out=out, err=err): self.assertEqual((ok, ["x.exe", "run", "--help"]), (bool(models._lists_no_tools("x.exe", "opencode", run)), run.call_args.args[0]))
     def test_whereabouts_warning_needs_the_enabled_dll(self):
         for mark, dll, warn in (("+", "WHEREABOUTS.DLL", True), ("-", "Whereabouts.dll", False), ("+", "WhereaboutsLite.dll", False), ("+", "whereabouts.dll.disabled", False)):
             mod = f"W{mark}{dll}"
@@ -147,7 +143,7 @@ class QaResilience(FakeMO2, unittest.TestCase):
                 (adv := wq.LiveAdvisor()).start()
                 for n in range(1, len(replies) + 1):
                     self.assertTrue(adv.submit("a.png", {"stage": "walk"}))
-                    end = time.monotonic() + 10
+                    end = time.monotonic() + CHILD_LIMIT
                     while adv.completed < n and time.monotonic() < end: time.sleep(0.002)
                 self.assertEqual((live, live), (adv.running, adv.accepting()))
                 if not live: self.assertFalse(adv.submit("b.png", {"stage": "walk"}))
@@ -163,10 +159,3 @@ class QaResilience(FakeMO2, unittest.TestCase):
         self.assertEqual(["PASS", "WARN"], [patches(**kw)["status"] for kw in ({"disabled": ["Old Patch.esp"]}, {"offenders": ["x.esp"]})])
         (dll := self.mo2 / "mods/Where/SKSE/Plugins/Whereabouts.dll").parent.mkdir(parents=True), dll.write_bytes(b"MZ")
         self.assertEqual(("WARN", ["KNOWN_CTD_DLL_WHEREABOUTS"]), ((got := patches())["status"], got["warnings"]))
-        self.ctx.ini = self.base / "ini"
-        modops.write_json(prof / "modops-capacity.json", {"counts": {"full": 1, "light": 1}, "limit_full": 254, "limit_light": 4096, "over_capacity": False})
-        modops.write_json(prof / "modops-refcount.json", {"spec_count": 1, "spec_threshold": 800000})
-        with contextlib.redirect_stdout(io.StringIO()): lines = audit.doctor_lines(audit.run_doctor(self.ctx, os_audit={"summary": {}}))
-        self.assertEqual((9, True), (len(lines), all(isinstance(x, str) for x in lines)))
-        self.assertRegex(lines[8], r"\n\[doctor\] holistic QA: .*patches WARN")
-        self.assertRegex(lines[8], r"\n\[doctor\] tool registry: \{'PINNED': 15, 'METADATA_ONLY': 3\}")

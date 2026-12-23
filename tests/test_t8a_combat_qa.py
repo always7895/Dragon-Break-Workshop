@@ -107,10 +107,11 @@ class World:
             if "face_slip" in self.fail and command == "face_sigrid":
                 self.slips = getattr(self, "slips", 0) + 1
                 ok = self.slips != 3
-            s.update(face_loaded=ok, face_camera=ok, first_person=ok, third_person=not ok, face_distance=90.0)
+            self.held = getattr(self, "held", s["weapon_drawn"])
+            s.update(face_loaded=ok, face_camera=ok, first_person=ok, third_person=not ok, weapon_drawn=False, face_distance=43.0 if "face_close" in self.fail else 90.0)
             if command == "face_dummy": s["pos_x"] = wq.QA_SPOT["x"] + 90.0 if "face_dummy_small_drift" in self.fail else s["pos_x"] + 300
         elif command == "face_end":
-            s.update(face_camera=False, first_person=False, third_person=True)
+            s.update(face_camera=False, first_person=False, third_person=True, weapon_drawn=self.__dict__.pop("held", s["weapon_drawn"]))
             if not hasattr(self, "face_dummy_end_x"): self.face_dummy_end_x = s["pos_x"]
         elif command == "combat_remove":
             if "roadside" in self.fail and not hasattr(self, "sit_at"): (s.update(in_combat=True, sitting=False), setattr(self, "sit_at", None))  # Run 10 horse entry
@@ -160,7 +161,7 @@ class World:
             if during: during()
             return
         s["attack_state"] = 2 if "no_attack_state" not in self.fail and "events_only" not in self.fail else 0
-        if "no_attack_state" not in self.fail: s["attack_events"] = s.get("attack_events", 0) + 1
+        if "no_attack_state" not in self.fail: s["attack_events"] = s.get("attack_events", 0) + 3  # recorded swings add three or more; a lone one is an attackStop
         if during: during()
         s["attack_state"] = 0
         if ms >= 1000:
@@ -197,8 +198,8 @@ class CombatGroupTests(unittest.TestCase):
         res, w, _ = run()
         r = rows(res)
         self.assertEqual("PASS", res["status"], [(x["name"], x["reason"]) for x in res["groups"]])
-        self.assertTrue(all(r[n]["status"] == "PASS" for n in ("spot", "dummy_spawn", "face_dummy", "shout_arm", "light_attack", "power_attack", "tdm_lock_on", "tk_dodge", "shout_cast", "two_handed", "unarmed", "kill", "dummy_removed", "mount_dismount", "face_alvor", "face_sigrid"))
-                        and ([f["subject"] for f in res["faces"]], {f["label"] for f in res["frames"] if f["label"] in ("midswing", "shout", "mounted")}, [c for c in w.calls if c == "combat_remove"][-1]) == (["dummy", "alvor", "sigrid"], {"midswing", "shout", "mounted"}, "combat_remove")
+        self.assertTrue(all(r[n]["status"] == "PASS" for n in ("spot", "dummy_spawn", "face_dummy", "shout_arm", "light_attack", "power_attack", "tdm_lock_on", "tk_dodge", "shout_cast", "two_handed", "unarmed", "kill", "dummy_removed", "mount_dismount", "face_alvor", "face_sigrid", "face_khajiit"))
+                        and ([f["subject"] for f in res["faces"]], {f["label"] for f in res["frames"] if f["label"] in ("midswing", "shout", "mounted")}, [c for c in w.calls if c == "combat_remove"][-1]) == (["dummy", "alvor", "sigrid", "khajiit"], {"midswing", "shout", "mounted"}, "combat_remove")
                         and not (w.s["dummy_present"] or w.s["horse_present"]) and w.s["third_person"] and r["tk_dodge"]["stamina_dropped"])
         res_dr, w_dr, _ = run(dodge_refused_once=True)
         self.assertEqual(("PASS", 2), (rows(res_dr)["tk_dodge"]["status"], w_dr.calls.count("combat_dodge")))
@@ -226,7 +227,7 @@ class CombatGroupTests(unittest.TestCase):
         rk_hp1, rp = rows(res_hp1)["kill"], rows(run()[0])["power_attack"]
         self.assertTrue(rows(res_d)["kill"]["status"] == "PASS" and sum(r["name"] == "kill" for r in res_d["groups"]) == 1 and w_d.swing_distances and max(w_d.swing_distances) <= cq.DUMMY_MELEE_REACH
                         and (rk_fail["status"], rk_fail["reason"], rk_fail["swings"], rk_fail["attack_states"]) == ("FAIL", "DUMMY_NOT_DEAD", cq.KILL_SWINGS, [2])
-                        and (rk_hp1["status"], rk_hp1["reason"], w_hp1.calls.count("combat_hp1"), res_hp1["status"], rk_hp1["report_only"], res_hp1["rows"]["kill"], len(res_hp1["rows"])) == ("UNVERIFIED", "DUMMY_ONE_HEALTH_UNVERIFIED", 3, "PASS", True, "UNVERIFIED", 16)
+                        and (rk_hp1["status"], rk_hp1["reason"], w_hp1.calls.count("combat_hp1"), res_hp1["status"], rk_hp1["report_only"], res_hp1["rows"]["kill"], len(res_hp1["rows"])) == ("UNVERIFIED", "DUMMY_ONE_HEALTH_UNVERIFIED", 3, "PASS", True, "UNVERIFIED", 17)
                         and rp["status"] == "PASS" and not rp["dummy_staggered"] and rp["health_after"] < rp["health_before"])
         for flag, exp_stag in (("stagger_only", True), ("power", False)):
             r = rows(run(**{flag: True})[0])["power_attack"]
@@ -235,7 +236,7 @@ class CombatGroupTests(unittest.TestCase):
         self.assertEqual(("PASS", 1, wq.QA_SPOT["x"] + 900, "FAIL", "QA_SPOT_REFUSED", True, True), (r_so["status"], len(r_so["spot_misses"]), r_so["spot_misses"][0]["pos_x"], rows(r_sr)["spot"]["status"], rows(r_sr)["spot"]["reason"], r_sr["spot_misses"][0]["refused"], "in_combat" in r_sr["spot_misses"][0]))
         for fail in ({}, {"shout_cd": True}, {"shout_stagger": True}): self.assertEqual("PASS", rows(run(**fail)[0])["shout_cast"]["status"])
         r_sc, _, _ = run(shout_cd=True, shout_stagger=True)
-        self.assertTrue((rows(r_sc)["shout_cast"]["reason"], rows(r_sc)["shout_cast"]["report_only"], rows(r_sc)["shout_arm"]["status"], r_sc["status"]) == ("SHOUT_NOT_CAST_NO_EVIDENCE", True, "PASS", "PASS") and rows(r_sc)["shout_cast"]["status"] != "PASS")
+        self.assertEqual(("SHOUT_NOT_CAST_NO_EVIDENCE", None, "PASS", "UNVERIFIED", "FAIL"), (rows(r_sc)["shout_cast"]["reason"], rows(r_sc)["shout_cast"].get("report_only"), rows(r_sc)["shout_arm"]["status"], r_sc["status"], rows(r_sc)["shout_cast"]["status"]))
         for flag in ("combat", "combat_sticky"):
             res_c, w_c, _ = run(**{flag: True})
             self.assertTrue((rows(res_c)["shout_arm"]["status"], rows(res_c)["shout_cast"]["status"], res_c["status"]) == ("PASS", "PASS", "PASS") and w_c.calls.index("combat_quiet") < w_c.calls.index("shout"))
@@ -331,7 +332,7 @@ class PerfFaceAndWiringTests(unittest.TestCase):
             sent.clear()
             self.assertTrue(check_fn(r_call()))
         src, values = (ROOT / "tools/qa_coc/ModOpsQACoc.cpp").read_text(encoding="utf-8"), iter([1000, 5000, 3000])
-        for needle in ("sky->ForceWeather(weather, true)", "ReleaseWeatherOverride()", "calendar->gameHour->value = 12.0f", '"vista_locked":{}', "Vista(false);"): self.assertIn(needle, src)
+        for needle in ("sky->ForceWeather(weather, true)", "ReleaseWeatherOverride()", "float hour = 12.0f", "calendar->gameHour->value = hour", '"vista_locked":{}', "Vista(false);"): self.assertIn(needle, src)
         vm = cq.VramMonitor(query=lambda: next(values))
         self.assertEqual((1000, 5000, 3000), (vm.take_baseline(), vm.sample(), vm.sample()))
         self.assertTrue((vm.baseline_mib, vm.peak_mib, cq.nvidia_smi_used_mib(run=lambda *a, **k: type("O", (), {"returncode": 0, "stdout": "1200\n31000\n"})())) == (1000, 5000, 31000) and cq.nvidia_smi_used_mib(run=lambda *a, **k: (_ for _ in ()).throw(OSError("no nvidia-smi"))) is None)
@@ -408,7 +409,7 @@ class M2PerfPauseMidswingTposeTests(unittest.TestCase):
         res_m, _, _ = self.combat(mount=True)
         self.assertEqual(([], []), ([f for f in res_m["frames"] if f["label"] == "mounted"], self._last_world.mouses))
         v3 = {"normal": {"status": "PASS", "answer": {"choice": "normal"}}, "unclear": {"status": "FAIL", "reason": "VISION_WRONG_CHOICE", "answer": {"choice": "unclear"}}, "t_pose": {"status": "FAIL", "reason": "VISION_WRONG_CHOICE", "answer": {"choice": "t_pose"}}}
-        self.assertEqual(("PASS", "FAIL", "FAIL"), (cq.judge_tpose(["unclear", "normal", "unclear"], lambda p, *a, **k: v3[p])["status"], cq.judge_tpose(["unclear", "t_pose", "normal"], lambda p, *a, **k: v3[p])["status"], cq.judge_tpose(["unclear", "unclear", "unclear"], lambda p, *a, **k: v3[p])["status"]))
+        self.assertEqual(("PASS", "FAIL", "UNVERIFIED"), (cq.judge_tpose(["unclear", "normal", "unclear"], lambda p, *a, **k: v3[p])["status"], cq.judge_tpose(["unclear", "t_pose", "normal"], lambda p, *a, **k: v3[p])["status"], cq.judge_tpose(["unclear", "unclear", "unclear"], lambda p, *a, **k: v3[p])["status"]))
     def test_perf_pause_heal_respawn_horse_retry_and_cleanup_error_safety(self):
         cleanup_cmds = ("combat_killmove_restore", "face_end", "camera_unframe", "combat_remove", "combat_weapon_1h", "spot")
         for flag in ("stuck", "lingering_kill"):
@@ -455,8 +456,8 @@ class M2PerfPauseMidswingTposeTests(unittest.TestCase):
              "t_pose": {"status": "FAIL", "reason": "VISION_WRONG_CHOICE", "answer": {"choice": "t_pose"}}, "low": {"status": "UNVERIFIED", "reason": "VISION_LOW_CONFIDENCE", "answer": {"choice": "normal"}},
              "low_tpose": {"status": "UNVERIFIED", "reason": "VISION_LOW_CONFIDENCE", "answer": {"choice": "t_pose"}}}
         for paths, exp, judged in ((["normal"], "PASS", ["normal"]), (["unclear", "normal"], "PASS", ["unclear", "normal"]), (["t_pose", "normal"], "FAIL", ["t_pose"]),
-                                   (["unclear", "unclear"], "FAIL", ["unclear", "unclear"]), (["low", "normal"], "PASS", ["low", "normal"]), (["low_tpose", "t_pose"], "FAIL", ["low_tpose", "t_pose"]),
-                                   (["low", "unclear"], "FAIL", ["low", "unclear"]), (["unclear", "low"], "FAIL", ["unclear", "low"]), ("normal", "PASS", ["normal"]), ([], "UNVERIFIED", [])):
+                                   (["unclear", "unclear"], "UNVERIFIED", ["unclear", "unclear"]), (["low", "normal"], "PASS", ["low", "normal"]), (["low_tpose", "t_pose"], "FAIL", ["low_tpose", "t_pose"]),
+                                   (["low", "unclear"], "UNVERIFIED", ["low", "unclear"]), (["unclear", "low"], "UNVERIFIED", ["unclear", "low"]), ("normal", "PASS", ["normal"]), ([], "UNVERIFIED", [])):
             seen = []
             out = cq.judge_tpose(paths, lambda p, *a, **k: (seen.append(p), v[p])[1])
             self.assertEqual((exp, judged), (out["status"], seen), paths)

@@ -1,0 +1,173 @@
+"""config/tool-rules.json says what each tool, generator and expensive pass reads; this module decides when one must start."""
+import contextlib, fnmatch, io, json, os, re, struct, time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from modops_shared import _err, atomic_replace_bytes, active_plugins_list, hash_file, read_json, read_json_or, sha256_bytes, sha256_json, write_json
+from modops_vfs_engine import BASE_PLUGINS, PLUGIN_EXTS, bsa_inventory, ordered_mods, read_tes4
+ROOT, SCHEMA, HASH_MAX, MARKS = Path(__file__).resolve().parents[1], "modops.tool-inputs.v2", 1 << 20, "modops-tool-marks.json"
+TABLE = read_json(ROOT / "config" / "tool-rules.json")
+RULES, TEXT, NEVER, RUNTIME, BLAMES_INPUTS = TABLE["tools"], tuple(TABLE["by_content"]), *(re.compile(TABLE[k]) for k in ("never", "runtime", "blames_inputs"))
+_MO2_UI = re.compile(rb"^\[(?:Geometry|Widgets|recentDirectories|Servers|DialogChoices)\][^\n]*(?:\n(?!\[)[^\n]*)*\n?", re.M)  # window state and download statistics MO2 rewrites on every close
+_PARSED, _SUMS, _POOL = {}, {}, ThreadPoolExecutor(12)
+def _once(kind, path, size, mtime, parse):  # one parse per unchanged file and process; a file written within the last minute may change again in the same clock tick
+    if time.time_ns() - mtime < 60_000_000_000: return parse(path)
+    if (key := (kind, path, size, mtime)) not in _PARSED: _PARSED[key] = parse(path)
+    return _PARSED[key]
+def _tree(root, overwrite):
+    rows, todo = [], [(str(root), "")]
+    while todo:
+        folder, rel = todo.pop()
+        try: entries = os.scandir(folder)
+        except FileNotFoundError: continue
+        with entries:
+            for e in entries:
+                name = rel + e.name.casefold()
+                if e.is_dir(follow_symlinks=False): todo.append((e.path, name + "/"))
+                elif e.is_symlink(): raise OSError(f"linked file or folder cannot be tracked: {e.path}")
+                elif not NEVER.search(name) and not (overwrite and RUNTIME.fullmatch(name)): rows.append((name, e.path, (st := e.stat(follow_symlinks=False)).st_size, st.st_mtime_ns))
+    return rows
+def _owned(owner, patterns): return any(fnmatch.fnmatchcase(owner.casefold(), p.casefold()) for p in patterns)
+def scan(ctx):
+    """[(owner, files)] from the lowest to the highest MO2 priority: the whole install, read afresh."""
+    roots = [("<game>", Path(game) / "Data")] if (game := getattr(ctx, "game", None)) else []
+    roots += [(n, Path(ctx.mo2) / "mods" / n) for n in ordered_mods(ctx.profile_dir) if not _owned(n, TABLE["ignore"])] + [("<overwrite>", Path(ctx.mo2) / "overwrite")]
+    return [(n, rows) for (n, _), rows in zip(roots, _POOL.map(lambda r: _tree(r[1], r[0] == "<overwrite>"), roots))]
+def winners(rule, trees):
+    """{Data path: (path, size, mtime_ns)} of the winning files; a mod in `ignore` never hides the file below it."""
+    wanted, bsa, found = re.compile(rule.get("files", "(?!)")).match, rule.get("bsa"), {}
+    for owner, rows in trees:
+        if not _owned(owner, rule.get("ignore", ())): found.update((r[0], r[1:]) for r in rows if wanted(r[0]) or "/" not in r[0] and (r[0].endswith(PLUGIN_EXTS) or bsa and r[0].endswith(".bsa")))
+    return found
+def _groups(path):
+    data, sums = Path(path).read_bytes(), {}
+    try:
+        head = read_tes4(io.BytesIO(data), len(data))
+        pos = head["start"]
+        while pos < len(data):
+            tag, size, label = struct.unpack_from("<4sI4s", data, pos)
+            if tag != b"GRUP" or size < 24 or pos + size > len(data): raise ValueError("not a top-level group")
+            sums[key] = sums.get(key := label.decode("latin-1"), "") + sha256_bytes(memoryview(data)[pos + 24:pos + size])
+            pos += size
+        return [head["flags"], head["masters"]], sums
+    except (ValueError, struct.error): return [sha256_bytes(data)], None
+def _sums(ctx, files, trees):
+    """Content hashes in the order of `files`: same bytes = same input. Kept on disk by path, size and time, so only new or touched files are read."""
+    if (store := Path(ctx.mo2) / "modops" / "tool-inputs" / "content.json") not in _SUMS: _SUMS[store] = k if isinstance(k := read_json_or(store, {}), dict) else {}
+    known, old = _SUMS[store], time.time_ns() - 60_000_000_000  # a younger file may change again in the same clock tick
+    fresh = [f for f in files if (known.get(f[0]) or [])[:2] != [f[1], f[2]]]
+    sums = dict(zip([f[0] for f in fresh], _POOL.map(lambda f: hash_file(f[0]), fresh)))
+    known.update(settled := {path: [size, mtime, sums[path]] for path, size, mtime in fresh if mtime <= old})
+    if settled and not getattr(ctx, "dry", False):
+        alive = {row[1] for _, rows in trees for row in rows}
+        with contextlib.suppress(OSError): atomic_replace_bytes(store, json.dumps({p: v for p, v in known.items() if p in alive}).encode("utf-8", "surrogatepass"), make_parents=True)
+    return [sums.get(f[0]) or known[f[0]][2] for f in files]
+def _archive_names(path):
+    try: return "\n".join(sorted(r["name"].casefold() for r in bsa_inventory(path)))
+    except (OSError, ValueError, struct.error): return None
+def code_files(names):
+    """The named tools modules plus everything they import at top level."""
+    seen, todo = {}, list(names)
+    for name in todo:
+        if name in seen or not (path := ROOT / "tools" / (name + ".py")).is_file(): continue
+        seen[name], text = hash_file(path), path.read_text(encoding="utf-8")
+        todo += re.findall(r"(?m)^from (modops\w*)", text) + [m for line in re.findall(r"(?m)^import (.*)", text) for m in re.findall(r"modops\w*", line)]
+    return {f"~tools/{n}.py": seen[n] for n in sorted(seen)}
+def inputs(ctx, tool, trees=None, **facts):
+    """{input: signature} for one tool. Raises OSError when an input cannot be read: unknown means run. `facts` are inputs only the caller knows."""
+    rule, rows = tool if isinstance(tool, dict) else RULES[tool], {}
+    if rule.get("types") or rule.get("files"):
+        found, names = winners(rule, trees := trees or scan(ctx)), {}
+        implicit = __import__("modops").implicit_game_plugins(ctx) if getattr(ctx, "game", None) else BASE_PLUGINS
+        wanted = re.compile("(?m)^(?:" + rule.get("files", "(?!)") + ")")
+        active = list(dict.fromkeys(n.casefold() for n in (*implicit, *active_plugins_list(ctx.profile_dir))))
+        for name in active:
+            if name in found and (types := rule.get("types")):
+                head, sums = _once("plugin", *found[name], _groups)
+                if types == ["*"] or sums is None or (hits := [sums[t] for t in types if t in sums]): names[name] = 0
+                else: continue
+                rows[name] = sha256_json([head, sorted(sums.items()) if types == ["*"] and sums else hits if sums else ""])
+        rows["~plugin order"] = sha256_json(list(names))
+        for name, (path, size, mtime) in found.items():
+            if name in rows or name.endswith(PLUGIN_EXTS) and not wanted.match(name): continue
+            if name.endswith(".bsa") and not (rule.get("files") == "." or (inner := _once("bsa", path, size, mtime, _archive_names)) is None or wanted.search(inner)): continue
+            rows[name] = f"{size}:{mtime}"
+        if rule.get("bsa"): rows["~archive order"] = sha256_json([n for n in active if (stem := n.rsplit(".", 1)[0]) + ".bsa" in rows or stem + " - textures.bsa" in rows])  # an archive loads with its plugin
+        read = [n for n in rows if n not in names and n in found and (not rule.get("by_time") or found[n][1] <= HASH_MAX and n.endswith(TEXT))]
+        rows.update(zip(read, _sums(ctx, [found[n] for n in read], trees)))
+    for key, folder in (("root", getattr(ctx, "game", None)), ("profile", ctx.profile_dir), ("config", ROOT / "config")):
+        if not (pattern := rule.get(key)): continue
+        for p in [*(sorted(folder.iterdir()) if (folder := Path(folder)).is_dir() else ()), *[Path(ctx.mo2) / "ModOrganizer.ini"] * (key == "profile")]:
+            if p.is_file() and re.match(pattern, p.name.casefold()): rows[f"~{key}/{p.name.casefold()}"] = sha256_bytes(_MO2_UI.sub(b"", p.read_bytes())) if p.name == "ModOrganizer.ini" else hash_file(p)
+    rows.update(code_files(rule.get("code", ())))
+    if pins := rule.get("pins"): rows.update({f"~pin {n}": sha256_json(__import__("modops_toolpins").TOOL_PINS[n]) for n in pins})
+    for name, (file, *keys) in rule.get("facts", {}).items():  # one value from a receipt in the profile folder
+        value = read_json_or(Path(ctx.profile_dir) / file, {})
+        for k in keys: value = value.get(k) if isinstance(value, dict) else None
+        rows[f"~{name}"] = sha256_json(value)
+    if keys := rule.get("catalogue"): rows.update({f"~catalogue {k}": sha256_json((read_json_or(ctx.catalogue, {}) if getattr(ctx, "catalogue", None) else {}).get(k)) for k in keys})
+    return {**rows, "~rule": sha256_json([SCHEMA, rule]), **{f"~fact {k}": sha256_json(v) for k, v in facts.items()}}
+digest = sha256_json
+def changed(was, now):
+    keys = sorted(k for k in {**was, **now} if was.get(k) != now.get(k))
+    return f"{len(keys)} input(s) changed, first: {keys[0].lstrip('~')}" if keys else ""
+def damaged(folder, files):
+    """The first file of a tool's own output that no longer matches its receipt, or ""."""
+    if not isinstance(files, dict) or not files: return "its receipt lists no files"
+    def bad(rel):
+        try: return hash_file(Path(folder).joinpath(*str(rel).split("/"))) != str(files[rel]).casefold()
+        except OSError: return True
+    files = {rel: d for rel, d in files.items() if not re.match(TABLE["moved_outputs"], rel.casefold())}
+    return next((f"output file missing or changed: {rel}" for rel, hit in zip(files, _POOL.map(bad, files)) if hit), "")
+def _lists(ctx, tool): return Path(ctx.mo2) / "modops" / "tool-inputs" / (re.sub(r"\W+", "-", tool).casefold() + ".json")
+def listed(ctx, tool): return k if isinstance(k := read_json_or(_lists(ctx, tool), {}), dict) else {}
+def keep_list(ctx, tool, known, stored, rows):  # the list only explains the next start, so a failed write is no failure
+    with contextlib.suppress(OSError):
+        if (fp := digest(rows)) not in known and not getattr(ctx, "dry", False): atomic_replace_bytes(_lists(ctx, tool), json.dumps({**{k: v for k, v in known.items() if k == stored}, fp: rows}, ensure_ascii=False).encode("utf-8", "surrogatepass"), make_parents=True)
+def why_changed(known, stored, rows, drop="~none"):
+    if not stored: return "no receipt"
+    return changed({k: v for k, v in known[stored].items() if not k.startswith(drop)}, rows) if isinstance(known.get(stored), dict) else "receipt from another rule set or toolkit version"
+def decide(ctx, tool, stored, output="", *, rule=None, trees=None, start="RAN", **facts):
+    """(fingerprint, reason to start or ""); prints one [tool] line with the first changed input. `stored` is the fingerprint of the tool's last good result, `output` says what is wrong with its own output."""
+    known, label = listed(ctx, tool), RULES.get(tool, {}).get("label", tool)
+    try: fp = digest(rows := inputs(ctx, rule or tool, trees, **facts))
+    except (OSError, ValueError, TypeError, AttributeError) as exc: fp, why = None, "inputs unreadable: " + _err(exc)
+    else:
+        why = output if stored == fp else why_changed(known, stored, rows)
+        keep_list(ctx, tool, known, stored, rows)
+    status, reason = start if why else "CURRENT", why or "inputs and output unchanged"
+    last = ((getattr(ctx, "_go_report", None) or {}).get("tools", {}).get(label) or [{}])[-1]
+    if status == "RAN" or (last.get("decision"), last.get("reason")) != (status, reason): __import__("modops").record_tool(ctx, label, status, reason)
+    return fp, why
+def mark(ctx):
+    """End of the offline stage: record what the tools with their own content hashes have now read, so `pending` answers for them too."""
+    path, marks = Path(ctx.profile_dir) / MARKS, {}
+    path.unlink(missing_ok=True)
+    trees = scan(ctx)
+    for tool in (t for t, rule in RULES.items() if rule.get("receipt", {}).get("file") == MARKS and t not in getattr(ctx, "_tools_failed", ())):
+        marks[tool] = digest(rows := inputs(ctx, tool, trees))
+        keep_list(ctx, tool + "-mark", listed(ctx, tool + "-mark"), None, rows)
+    write_json(path, marks)
+def _at(value, keys):
+    for key in keys: value = value.get(key) if isinstance(value, dict) else None
+    return value
+def pending(ctx):
+    """{tool: reason to start}: which tools would run now, and why; {} = none. One scan, read only; raises when it cannot know."""
+    out, trees, catalogue, enabled = {}, scan(ctx), read_json(ctx.catalogue), ordered_mods(ctx.profile_dir)
+    for tool, rule in RULES.items():
+        if not (at := rule.get("receipt")): continue
+        mods = [n for n in enabled if _owned(n, [at["mod"]])] if "mod" in at else []
+        if not _at(catalogue, at.get("enabled", ())) or "enabled" not in at and "mod" in at and not mods: continue
+        receipt = read_json_or((Path(ctx.mo2) / "mods" / mods[-1] if mods else Path(ctx.profile_dir)) / at["file"], {}) if mods or "mod" not in at else {}
+        stored = receipt.get(at["field"]) if all(receipt.get(k) == v for k, v in at.get("ok", {}).items()) else None
+        rows, (tried, *keys) = inputs(ctx, tool, trees), at.get("failed", [""])
+        failed = _at(read_json_or(Path(ctx.profile_dir) / tried, {}), keys) if tried else None
+        if failed and (failed == digest(rows) or not why_changed(listed(ctx, tool), failed, rows, "~fact ")): continue  # it ran on these very inputs and failed: the report says so, nothing to start
+        if why := why_changed(listed(ctx, tool + "-mark" * (at["file"] == MARKS)), stored, rows, "~fact "): out[tool] = why
+    return out
+def terrain_lod_stale(ctx, trees=None):
+    """"" or how many winning landscape textures were installed after the terrain LOD was built."""
+    trees, rule = trees or scan(ctx), RULES["xlodgen"]
+    if (built := max((row[3] for owner, rows in trees if _owned(owner, [rule["output"]]) for row in rows if row[0].endswith(".dds")), default=None)) is None: return ""
+    ground = {name: max(row[2], os.stat(row[0]).st_ctime_ns) for name, row in winners(rule, trees).items() if "/" in name}  # an archive keeps old file times, so the creation time shows the install
+    newer = sorted(n for n, at in ground.items() if at > built)
+    return f"terrain LOD of {time.strftime('%Y-%m-%d', time.localtime(built / 1e9))} is older than {len(newer)} of {len(ground)} winning landscape textures, first: {newer[0]}" if newer else ""

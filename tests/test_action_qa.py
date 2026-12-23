@@ -23,7 +23,7 @@ class Bridge:
         self.trace.append((command, self.state["pitch"]))
         return dict(self.state)
     def await_state(self, reply, predicate, **kwargs):
-        if not predicate(reply): raise wq.NativeQAError("NATIVE_STATE_UNVERIFIED")
+        if not predicate(reply) and not predicate(reply := dict(self.state)): raise wq.NativeQAError("NATIVE_STATE_UNVERIFIED")  # one more look: standing still takes two
         return reply
 
 class BlockWakesBystanderBridge(Bridge):
@@ -93,6 +93,7 @@ class Sender:
         if during: during()
     def key(self, name, ms=80, *, during=None):
         s = self.bridge.state
+        if name == "Space" and self.fault != "stuck_jump": s["jump_events"] = s.get("jump_events", 0) + 1
         if name == "F":
             s["first_person"] = not s["first_person"]
             s["third_person"] = not s["first_person"]
@@ -817,11 +818,12 @@ class NativeTransportOffline(FakeMO2, unittest.TestCase):
         oar.write_text("old FATAL\n", encoding="utf-8")
         os.utime(oar, (1, 1))
         read_bytes = Path.read_bytes
+        since = time.time() - 1  # one start for every case: a busy PC needs more than a second per case
         for installed in (False, True):
             self._setup_oar(enabled=False, installed=installed, skse_log="SKSE64 runtime: initialize\nloaded correctly\n", coc_log="event=QA_PREPARE_VERIFIED\n")
             for error in (PermissionError("stale OAR denied"), OSError("stale OAR I/O error")):
                 reads = []
-                with mock.patch.object(Path, "read_bytes", lambda path, e=error, r=reads: (r.append(path), (_ for _ in ()).throw(e)) if path == oar else read_bytes(path)): res = wq.action_runtime_logs(self.ctx, time.time() - 1, wq.action_log_baseline(self.ctx))
+                with mock.patch.object(Path, "read_bytes", lambda path, e=error, r=reads: (r.append(path), (_ for _ in ()).throw(e)) if path == oar else read_bytes(path)): res = wq.action_runtime_logs(self.ctx, since, wq.action_log_baseline(self.ctx))
                 row = res["components"]["OpenAnimationReplacer"]
                 self.assertEqual(("PASS", "N/A", "not_enabled", str(error), type(error).__name__, str(oar), [oar], []), (res["status"], row["status"], row["reason"], row["baseline_error"]["error"], row["baseline_error"]["type"], row["baseline_error"]["path"], reads, res["missing"]))
         self.setUp()
@@ -839,27 +841,28 @@ class NativeTransportOffline(FakeMO2, unittest.TestCase):
                 self.assertEqual(("UNVERIFIED", [component], "UNVERIFIED", "required log denied", "required log denied" if stays else "LOG_BASELINE_UNVERIFIED"), (res["status"], res["missing"], row["status"], row["baseline_error"]["error"], row["error"]))
         self.setUp()
         skse = self._setup_oar(skse_log="SKSE64 runtime: initialize\n[E] startup error\n")
+        since = time.time() - 1  # one launch time: a loaded PC may need more than a second for the steps below
         oar = skse / "OpenAnimationReplacer.log"
         warning = "[03:24:08.037] [W] Failed to dispatch message to MergeMapper"
         oar.write_text(warning + "\n[E] startup error\n")
         bl = wq.action_log_baseline(self.ctx)
         with oar.open("a") as s: s.write(warning + "\n")
-        self.assertEqual(("PASS", [warning]), (lambda r: (r["status"], r["components"]["OpenAnimationReplacer"]["warnings"]))(wq.action_runtime_logs(self.ctx, time.time() - 1, bl)))
+        self.assertEqual(("PASS", [warning]), (lambda r: (r["status"], r["components"]["OpenAnimationReplacer"]["warnings"]))(wq.action_runtime_logs(self.ctx, since, bl)))
         with oar.open("a") as s: s.write("[E] action-time failure\n")
-        self.assertEqual("FAIL", wq.action_runtime_logs(self.ctx, time.time() - 1, bl)["status"])
+        self.assertEqual("FAIL", wq.action_runtime_logs(self.ctx, since, bl)["status"])
         with oar.open("a") as s: s.write("[critical] action-time critical event\n")
-        self.assertEqual(("FAIL", 2), (lambda r: (r["status"], len(r["components"]["OpenAnimationReplacer"]["errors"])))(wq.action_runtime_logs(self.ctx, time.time() - 1, bl)))
+        self.assertEqual(("FAIL", 2), (lambda r: (r["status"], len(r["components"]["OpenAnimationReplacer"]["errors"])))(wq.action_runtime_logs(self.ctx, since, bl)))
         oar.write_text("[E] rewritten after baseline\n")
-        self.assertEqual(("UNVERIFIED", "ACTION_LOG_CHANGED_SINCE_BASELINE"), (lambda r: (r["status"], r["components"]["OpenAnimationReplacer"]["error"]))(wq.action_runtime_logs(self.ctx, time.time() - 1, bl)))
+        self.assertEqual(("UNVERIFIED", "ACTION_LOG_CHANGED_SINCE_BASELINE"), (lambda r: (r["status"], r["components"]["OpenAnimationReplacer"]["error"]))(wq.action_runtime_logs(self.ctx, since, bl)))
         for hdr_line, tail1, tail2, exp_st, exp_val in (("[E] old complete error\n[12:00:00.001] [E]", " animation state corrupted\n", None, "FAIL", ["[12:00:00.001] [E] animation state corrupted"]), ("[E] old complete error\n[03:24:08.037] [W]", " Failed to dispatch message to MergeMapper", "\n", "PASS", [warning]),):
             oar.write_text(hdr_line, encoding="utf-8")
             bl = wq.action_log_baseline(self.ctx)
-            if tail2 is None: self.assertEqual("UNVERIFIED", wq.action_runtime_logs(self.ctx, time.time() - 1, bl)["status"])
+            if tail2 is None: self.assertEqual("UNVERIFIED", wq.action_runtime_logs(self.ctx, since, bl)["status"])
             with oar.open("a", encoding="utf-8") as s: s.write(tail1)
             if tail2 is not None:
-                self.assertEqual("UNVERIFIED", wq.action_runtime_logs(self.ctx, time.time() - 1, bl)["status"])
+                self.assertEqual("UNVERIFIED", wq.action_runtime_logs(self.ctx, since, bl)["status"])
                 with oar.open("a", encoding="utf-8") as s: s.write(tail2)
-            r_t = wq.action_runtime_logs(self.ctx, time.time() - 1, bl)
+            r_t = wq.action_runtime_logs(self.ctx, since, bl)
             self.assertEqual((exp_st, exp_val), (r_t["status"], r_t["components"]["OpenAnimationReplacer"]["warnings" if exp_st == "PASS" else "errors"]))
         self.setUp()
         oar = self._setup_oar() / "OpenAnimationReplacer.log"

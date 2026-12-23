@@ -175,12 +175,15 @@ class E3(unittest.TestCase):
         boom = type("Boom", (Sender,), {"send": lambda _s, _p, _k: (_ for _ in ()).throw(RuntimeError("boom"))})()
         r2 = ng.run_ap_cycle({}, saves_dir=self.saves, active=ACTIVE, refs={"menu": ["1"], "trigger": ["2"]}, launch=lambda: 3, close=closed2.append, sender=boom, read_skse_log=lambda: "", sleep=lambda _s: None)
         self.assertEqual(("FAIL", [7], "FAIL", [3]), (r1["status"], closed, r2["status"], closed2))
-    def run_cycle(self, *, skse_after=5, location="Whiterun", gate="ok", touch_owner=False, ap_save=False, hooks=None):
+    def run_cycle(self, *, skse_after=5, location="Whiterun", gate="ok", touch_owner=False, ap_save=False, hooks=None, autosave=5):
         sender, clock, launches, seen = Sender(), [0], [], [0]
         self.owner("owner1.ess")
         def sleep(seconds):
             clock[0] += seconds
             saves = [l for l in sender.typed() if l == "save modopsng"]
+            if autosave is not None and len(launches) == 2 and sender.keys[-2:] == ["t", "enter"] and not (self.saves / "Autosave1_NEW.ess").exists():  # the wait menu: the game writes it once
+                self.owner("Autosave1_NEW.ess")
+                (self.saves / "Autosave1_NEW.skse").write_bytes(b"c" * autosave)
             while seen[0] < len(saves):
                 seen[0] += 1
                 self.ess(location=location, skse=5 if len(launches) < 2 else skse_after)
@@ -202,11 +205,12 @@ class E3(unittest.TestCase):
         self.assertEqual(900, st.MENU_TIMEOUT)
     def test_cycle_outcomes(self):
         r_ap, _ = self.run_cycle(ap_save=True)
-        self.assertEqual(("PASS", ["Save1_X.ess", "Save1_X.skse"], False, True), (r_ap["status"], r_ap["cycle_saves"], (self.saves / "Save1_X.ess").exists() or (self.saves / "Save1_X.skse").exists(), (self.saves / "owner1.ess").exists()))
+        self.assertEqual(("PASS", ["Autosave1_NEW.ess", "Autosave1_NEW.skse", "Save1_X.ess", "Save1_X.skse"], False, True), (r_ap["status"], r_ap["cycle_saves"], (self.saves / "Save1_X.ess").exists() or (self.saves / "Save1_X.skse").exists(), (self.saves / "owner1.ess").exists()))
         r_ok, l_ok = self.run_cycle(hooks=(hooks := []))
-        self.assertEqual(("PASS", 2, True), (r_ok["status"], len(l_ok), r_ok["owner_saves_untouched"]))
+        self.assertEqual(("PASS", 2, True, "Autosave1_NEW"), (r_ok["status"], len(l_ok), r_ok["owner_saves_untouched"], r_ok["autosave"]["save"]))
+        self.assertEqual(["owner1.ess"], sorted(p.name for p in self.saves.iterdir()))  # nothing of the test stays
         self.assertEqual([("reload_menu", ["save modopsng"]), ("after_load", ["load modopsng"])], hooks)
-        for name, kw, exp_status, exp_launches in (("zero_cosave", {"skse_after": 0}, "FAIL", None), ("owner_touch", {"touch_owner": True}, "FAIL", None), ("missing_gate", {"gate": "missing"}, "UNVERIFIED", None), ("never_landed", {"location": "AP Start Cell"}, "UNVERIFIED", 1)):
+        for name, kw, exp_status, exp_launches in (("zero_cosave", {"skse_after": 0}, "FAIL", None), ("owner_touch", {"touch_owner": True}, "FAIL", None), ("missing_gate", {"gate": "missing"}, "UNVERIFIED", None), ("never_landed", {"location": "AP Start Cell"}, "UNVERIFIED", 1), ("no_autosave", {"autosave": None}, "UNVERIFIED", 2), ("broken_autosave", {"autosave": 0}, "FAIL", 2)):
             with self.subTest(name=name):
                 res, launches = self.run_cycle(**kw)
                 self.assertEqual(exp_status, res["status"])
@@ -310,10 +314,11 @@ class TeardownAndRetryTests(unittest.TestCase):
         self.assertEqual("PASS", ev["status"])
         self.assertEqual(3, launch_mock.call_count)
         self.assertIs(ctx._go_launch_budget, verify_budget)
-        self.assertEqual({"launch_attempts": 3, "game_pids": [901, 902], "retries": 1}, ctx._go_report["new_game_e3_launch"])
+        self.assertEqual({"launch_attempts": 3, "game_pids": [901, 902], "retries": 1}, {k: v for k, v in ctx._go_report["new_game_e3_launch"].items() if k != "session_saves"})
         self.assertEqual([("wait", None, None), ("stop", set()), ("wait", 701, 101), ("wait", None, None), ("wait", 702, None), ("stop", set()), ("wait", 703, 103)], close_order)
         self.assertIn(mock.call(3.0), sleep_fn.call_args_list)
         def fail_once_assert(fn, *, crash_val=None, blocked=False):
+            (ctx.profile_dir / "modops-newgame-e3.json").unlink(missing_ok=True)  # a PASS on the same inputs is reused
             wait_calls.clear()
             wait_seq[:] = [[], ["usvfs_proxy_x64.exe"]] if blocked else []
             with mock.patch.object(modops, "_esl_lookup", lambda _c: (lambda _n: False, {"alternateperspective.esp": (ap, "AP")})), mock.patch("modops_newgame.resolve_ap_refs", return_value={"menu": ["1"], "trigger": ["2"], "start_cells": []}), mock.patch.object(modops, "_wait_mo2_teardown", side_effect=fake_wait), mock.patch.object(st, "latest_crash", return_value=crash_val), mock.patch.object(modops, "launch", side_effect=fn) as lm, mock.patch.object(modops.time, "sleep"):
@@ -334,7 +339,7 @@ class TeardownAndRetryTests(unittest.TestCase):
             raise modops.ModopsError("[launch] SkyrimSE.exe not observed; crash: none")
         with mock.patch.object(modops, "_esl_lookup", lambda _c: (lambda _n: False, {"alternateperspective.esp": (ap, "AP")})), mock.patch("modops_newgame.resolve_ap_refs", return_value={"menu": ["1"], "trigger": ["2"], "start_cells": []}), mock.patch.object(modops, "_wait_mo2_teardown", side_effect=fake_wait), mock.patch.object(st, "latest_crash", return_value=None), mock.patch.object(modops, "launch", side_effect=launch_always_missed) as launch_miss, mock.patch.object(modops.time, "sleep"):
             ev_miss = modops.go_ap_cycle(ctx, cycle=two_stage_cycle, spec=cat_spec)
-        self.assertEqual(("FAIL", 2, {"launch_attempts": 2, "game_pids": [], "retries": 1}), (ev_miss["status"], launch_miss.call_count, ctx._go_report["new_game_e3_launch"]))
+        self.assertEqual(("FAIL", 2, {"launch_attempts": 2, "game_pids": [], "retries": 1}), (ev_miss["status"], launch_miss.call_count, {k: v for k, v in ctx._go_report["new_game_e3_launch"].items() if k != "session_saves"}))
         self.assertIn((711, None, 30.0), wait_calls)
         self.assertIn((712, None, 30.0), wait_calls)
         def launch_claim_then_preclaim_fail(c, **_kw):
@@ -346,7 +351,7 @@ class TeardownAndRetryTests(unittest.TestCase):
             raise modops.ModopsError("[launch] SkyrimSE.exe already running; refusing second launch")
         with mock.patch.object(modops, "_esl_lookup", lambda _c: (lambda _n: False, {"alternateperspective.esp": (ap, "AP")})), mock.patch("modops_newgame.resolve_ap_refs", return_value={"menu": ["1"], "trigger": ["2"], "start_cells": []}), mock.patch.object(modops, "_wait_mo2_teardown", side_effect=fake_wait), mock.patch.object(st, "latest_crash", return_value=None), mock.patch.object(modops, "launch", side_effect=launch_claim_then_preclaim_fail) as launch_pre, mock.patch.object(modops.time, "sleep"):
             modops.go_ap_cycle(ctx, cycle=two_stage_cycle, spec=cat_spec)
-        self.assertEqual({"launch_attempts": 1, "game_pids": [], "retries": 1}, ctx._go_report["new_game_e3_launch"])
+        self.assertEqual({"launch_attempts": 1, "game_pids": [], "retries": 1}, {k: v for k, v in ctx._go_report["new_game_e3_launch"].items() if k != "session_saves"})
         events = []
         orig_restore = wq.restore_stale
         def watch_restore(path):
@@ -418,6 +423,7 @@ class TeardownAndRetryTests(unittest.TestCase):
         self.assertTrue(events.index(("launch_call", 1)) < events.index(("stop", set())) < events.index(("drain", 743, 703)) < events.index(("launch_call", 2)) < events.index(("drain", 745, 705)))
         events.clear()
         wait_n = [0]
+        (ctx.profile_dir / "modops-newgame-e3.json").unlink(missing_ok=True)
         def interrupt_wait(mo2_pid=None, mo2_start=None, *, timeout=30.0, **_kw):
             wait_n[0] += 1
             events.append(("drain", mo2_pid, mo2_start, wait_n[0]))
@@ -470,38 +476,3 @@ class TeardownAndRetryTests(unittest.TestCase):
         exited_mo2.kill.assert_not_called()
         ctx._go_launch_budget = modops.GameLaunchBudget()
         ctx._go_launch_budget.backup = b_e3
-        play_mo2 = mock.Mock(pid=4323)
-        play_mo2.poll.return_value = None
-        play_pids = iter([set(), {55}, {55}])
-        owned_mock = mock.Mock(pid=55)
-        owned_mock.launch_identities.return_value = {}
-        guard_mock = mock.Mock()
-        guard_mock.lease_lost = False
-        guard_mock.start.return_value = guard_mock
-        guard_mock.stop.return_value = []
-        guard_mock.evidence.return_value = None
-        ime_mock = mock.Mock(last={"status": "IME_CLOSED"})
-        ime_mock.ensure.return_value = {"status": "IME_CLOSED"}
-        t_play = [0.0]
-        def tick_play():
-            t_play[0] += 31.0
-            return t_play[0]
-        with mock.patch.object(wq, "restore_stale_overrides"), \
-             mock.patch.object(wq, "prepare_plain_launch_qa", return_value={"status": "OK"}), \
-             mock.patch.object(modops, "skyrim_running", return_value=False), \
-             mock.patch.object(st, "skyrim_pids", side_effect=lambda: next(play_pids, {55})), \
-             mock.patch.object(st, "skyrim_dll_dialog", return_value=None), \
-             mock.patch.object(st, "ManagedSkyrimProcess", return_value=owned_mock), \
-             mock.patch.object(st, "_skyrim_hwnd", return_value=55), \
-             mock.patch.object(st, "PlayFocusGuardian", return_value=guard_mock), \
-             mock.patch("modops_ime.GameImeGuard", return_value=ime_mock), \
-             mock.patch.object(modops, "game_save_backup"), \
-             mock.patch.object(modops, "require_desktop_lease", side_effect=lambda b: (_ for _ in ()).throw(modops.DesktopLeaseError("play lease")) if b == "play_observe" else "lease"), \
-             mock.patch.object(modops, "process_start", return_value=9990), \
-             mock.patch.object(modops.subprocess, "Popen", return_value=play_mo2), \
-             mock.patch.object(modops, "terminate_tree") as kill_play, \
-             mock.patch.object(modops.time, "monotonic", side_effect=tick_play), \
-             mock.patch.object(modops.time, "sleep"): self.assertFalse(modops.launch(ctx, timeout=100, keep_open=True, play_session=True))
-        kill_play.assert_not_called()
-        play_mo2.kill.assert_not_called()
-        owned_mock.stop.assert_not_called()

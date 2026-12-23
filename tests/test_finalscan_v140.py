@@ -460,7 +460,7 @@ class ClosureAndReportTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "interface/fontconfig.txt: unreadable"): fs.extract_profile_font_glyphs(tr.scan_profile(ctx))
     def test_final_english_report_prints_new_counts(self):
         with tempfile.TemporaryDirectory() as root, io.StringIO() as out:
-            ctx = types.SimpleNamespace(profile_dir=Path(root), dry=False, profile="P", _go_report={})
+            ctx = types.SimpleNamespace(profile_dir=Path(root), mo2=Path(root), ini=Path(root), game=Path(root), dry=False, profile="P", _go_report={})
             counts = {"english_left": 0, "japanese_left": 0, "raw_keys": 0, "translation_file_problems": 0, "mojibake_left": 1, "taiwan_unify_left": 2, "missing_glyphs": 3}
             with mock.patch("modops_finalscan.verify_final_winners", return_value={"ok": False, "counts": counts}), contextlib.redirect_stdout(out):
                 modops.final_english_report(ctx)

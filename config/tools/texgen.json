@@ -6,7 +6,7 @@
   "mode": "mo2_gui_automated",
   "pin": {
     "label": "TexGen",
-    "version": "DynDOLOD 3 Standalone Alpha-221.1 (3.0.0.221)",
+    "version": "Alpha-221.1",
     "source": "https://www.nexusmods.com/skyrimspecialedition/mods/68518 (DynDOLOD 3 Alpha-221.1)",
     "sha256": {
       "072c9d349e4d5517ad0e3c4edae58abed079f3a01ed7e8906576a77d9e726a67": "TexGenx64.exe 3.0.0.221"

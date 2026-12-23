@@ -1,6 +1,7 @@
 """Shared file, process, lease, and MO2 helpers for ModOps tools."""
 from __future__ import annotations
-import ctypes, datetime, hashlib, hmac, ipaddress, json, math, os, re, secrets, shutil, socket, stat, struct, subprocess, sys, tempfile, threading, time
+import ctypes, datetime, functools, hashlib, hmac, ipaddress, json, math, os, re, secrets, shutil, socket, stat, struct, subprocess, sys, tempfile, threading, time
+from concurrent.futures import ThreadPoolExecutor
 from ctypes import wintypes
 from contextlib import contextmanager
 from pathlib import Path
@@ -71,6 +72,19 @@ def read_json(path: Path, *, encoding="utf-8-sig"):
 def read_json_or(path: Path, default=None, *, encoding="utf-8-sig"):
     try: return read_json(path, encoding=encoding)
     except (OSError, ValueError): return default
+@functools.lru_cache(1)
+def owner_texts(): return read_json(Path(__file__).resolve().parents[1] / "config" / "ready-messages.json")
+def say(part, key, *args):
+    """One sentence for the owner in the chosen language, for code that runs before there is a context."""
+    settings = os.environ.get("MODOPS_LOCAL_SETTINGS") or Path(__file__).resolve().parents[1] / "config" / "local-settings.json"
+    lang = os.environ.get("MODOPS_LANG") or (read_json_or(settings, {}) or {}).get("language")
+    return (owner_texts()["en"] if lang == "en" else owner_texts())[part][key].format(*args)
+def _replace(temp, path):  # a virus scanner may hold either file for a moment
+    for wait in (.05, .1, .2, .4, 0):
+        try: return os.replace(temp, path)
+        except PermissionError:
+            if not wait: raise
+            time.sleep(wait)
 def atomic_replace_bytes(path: Path, data: bytes, *, make_parents=False, durable=False, suffix=".modops-tmp", replace=None) -> None:
     path = Path(path)
     if make_parents: path.parent.mkdir(parents=True, exist_ok=True)
@@ -79,14 +93,14 @@ def atomic_replace_bytes(path: Path, data: bytes, *, make_parents=False, durable
         temp = Path(name)
         try:
             with os.fdopen(fd, "wb") as handle: (handle.write(data), handle.flush(), os.fsync(handle.fileno()))
-            (replace or os.replace)(temp, path)
+            (replace or _replace)(temp, path)
         except BaseException:
             temp.unlink(missing_ok=True)
             raise
         return
     temp = path.with_name(f"{path.name}.{os.getpid():x}-{threading.get_ident():x}-{secrets.token_hex(4)}{suffix}")
     try:
-        (temp.write_bytes(data), os.replace(temp, path))
+        (temp.write_bytes(data), _replace(temp, path))
     finally: temp.unlink(missing_ok=True)
 def write_json(path: Path, obj, *, indent=2, sort_keys=True, durable=False) -> None:
     text = json.dumps(obj, ensure_ascii=False, indent=indent, sort_keys=sort_keys) + "\n"
@@ -103,9 +117,23 @@ def game_launch_env(base_env=None):
     if not any(token.casefold() == "highdpiaware" for token in tokens): tokens.append("HighDpiAware")
     env["__COMPAT_LAYER"] = " ".join(tokens)
     return env
+ANSI = "mbcs" if os.name == "nt" else "utf-8"
+def profile_text(path) -> str:  # MO2 writes plugins.txt in the system code page
+    raw = Path(path).read_bytes()
+    try: return raw.decode("utf-8-sig")
+    except UnicodeDecodeError: return raw.decode(ANSI)
+def write_profile_text(path, text: str) -> None:  # durable: a power cut must never leave a zeroed list
+    try: data = text.encode(ANSI if Path(path).name.casefold() == "plugins.txt" else "utf-8")
+    except UnicodeEncodeError: data = text.encode("utf-8")
+    atomic_replace_bytes(path, data, make_parents=True, durable=True)
+def flush_tree(folder) -> None:  # before the rename that publishes the folder
+    def flush(path):
+        if not os.access(path, os.W_OK): os.chmod(path, 0o666)
+        with open(path, "rb+") as handle: os.fsync(handle.fileno())
+    with ThreadPoolExecutor(16) as pool: list(pool.map(flush, (p for p in Path(folder).rglob("*") if p.is_file())))
 def _profile_lines(profile_dir, filename: str, prefixes: tuple[str, ...]) -> list[str]:
     path = Path(profile_dir) / filename
-    return [line for line in path.read_text(encoding="utf-8-sig").splitlines() if line.startswith(prefixes)] if path.is_file() else []
+    return [line for line in profile_text(path).splitlines() if line.startswith(prefixes)] if path.is_file() else []
 def read_modlist_lines(profile_dir) -> list[str]:
     return _profile_lines(profile_dir, "modlist.txt", ("+", "-"))
 def enabled_mods(profile_dir) -> list[str]:
@@ -116,12 +144,12 @@ def enable_plugin_lines(profile_dir, names, drop=()) -> list[str]:
     key, gone, fresh, want = lambda ln: ln.lstrip("*").strip().casefold(), {d.casefold() for d in drop}, [], {}
     for n in names: want.setdefault(n.casefold(), n)
     for fn, pfx in (("plugins.txt", "*"), ("loadorder.txt", "")):
-        (path := Path(profile_dir) / fn, rows := [ln for ln in (path.read_text(encoding='utf-8-sig').splitlines() if path.is_file() else []) if key(ln) not in gone])
+        (path := Path(profile_dir) / fn, rows := [ln for ln in (profile_text(path).splitlines() if path.is_file() else []) if key(ln) not in gone])
         on, keep = {key(ln) for ln in rows if ln.startswith(pfx) and ln.strip()}, {}
         live, new = on | want.keys(), [n for k, n in want.items() if k not in on]
         rows = [pfx + ln if key(ln) in live and not ln.startswith(pfx) else ln for ln in rows] + [pfx + n for n in new]
         for i, ln in enumerate(rows): keep.setdefault(key(ln) if key(ln)[:1] not in ("", "#") else i, ln)  # a plugin's first row keeps its place
-        atomic_replace_bytes(path, ("\n".join(keep.values()) + "\n").encode("utf-8"), make_parents=True)
+        write_profile_text(path, "\n".join(keep.values()) + "\n")
         if pfx: fresh = new
     return fresh
 def _checked_win32(value):

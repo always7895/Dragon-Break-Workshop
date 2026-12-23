@@ -265,18 +265,13 @@ class DescIniProfile(FakeMO2, unittest.TestCase):
         self.ctx.profile_dir.mkdir(parents=True)
         (self.ctx.profile_dir / "modlist.txt").write_text("+Coins\n", encoding="utf-8")
         (self.ctx.profile_dir / "plugins.txt").write_text("", encoding="utf-8")
-        before = tr.desc_ini_status(self.ctx)
-        self.assertEqual((1, 5, 4, "MQ105Horn"), (before["files"], before["total_entries"], before["english_left"], before["samples"][2]["key"]))
         res = tr.build_cht_fill(self.ctx, DICT, self.base / "out" / tr.FILL_NAME)
         row = next(r for r in res["resource_files"] if r["surface"] == "desc_ini")
         self.assertEqual(("Coins_DESC.ini", 2), (row["relative"], row["strings"]))
         (fill := self.mo2 / "mods" / tr.FILL_MOD).mkdir()
         (fill / "Coins_DESC.ini").write_bytes(Path(row["path"]).read_bytes())
         (self.ctx.profile_dir / "modlist.txt").write_text(f"+{tr.FILL_MOD}\n+Coins\n", encoding="utf-8")
-        after = tr.desc_ini_status(self.ctx)
-        self.assertEqual((1, 2, tr.FILL_MOD), (after["files"], after["english_left"], after["samples"][0]["mod"]))
         (coins / "Folder_DESC.ini").mkdir()  # a folder never counts or crashes
-        self.assertEqual(1, tr.desc_ini_status(self.ctx)["files"])
         fin = __import__("modops_finalscan").verify_final_winners(self.ctx, scan=None, allowlist_path=self.base / "none.json", glyphs=None)
         self.assertEqual((False, 2, 2), (fin["ok"], fin["desc_ini"]["english_left"], fin["counts"]["desc_ini_english_left"]))  # GAP-1: English *_DESC.ini rows fail the final gate
 CRASH_DLL = """Unhandled exception "EXCEPTION_ACCESS_VIOLATION" at 0x7FF8AB12 hdtSMP64.dll+0012A40
@@ -336,31 +331,6 @@ class RuleLogsAndSaves(FakeMO2, unittest.TestCase):
         self.ctx.ini = self.base / "ini"
         self.skse = self.ctx.ini / "SKSE"
         self.skse.mkdir(parents=True)
-    def test_e4_extended_reports_errors_and_never_blocks(self):
-        (self.skse / "po3_KeywordItemDistributor.log").write_text("[08:41:14.882] [1] [I] KID v4\n[08:41:56.756] [1] [W] [ANY][0x802~a.esp] SKIP - (form not found)\n", encoding="utf-8")
-        (self.skse / "po3_SpellPerkItemDistributor.log").write_text("[x] [A_DISTR.ini] [0x800] (B.esp) FAIL - formID doesn't exist\n", encoding="utf-8")
-        (self.skse / "OpenAnimationReplacer.log").write_text("[08:41:15.513] [1] [I] Creating replacement animations for x\n", encoding="utf-8")
-        out = lg.evaluate_e4_extended(self.ctx)
-        self.assertEqual(("WARN", 0, 1), (out["kid"]["status"], out["kid"]["errors"], out["kid"]["warnings"]))
-        self.assertEqual(("WARN", 1), (out["spid"]["status"], out["spid"]["errors"]))
-        self.assertIn("formID doesn't exist", out["spid"]["samples"][0])
-        self.assertEqual(("PASS", "ABSENT"), (out["oar"]["status"], out["bos"]["status"]))
-        self.assertFalse(any(r["blocking"] for r in out.values()))
-    def test_e4_extended_case_counts_stale_and_no_ini(self):
-        (self.skse / "SkyPatcher.log").write_text("[12:00:01] [ERROR] bad filter\n", encoding="utf-8")
-        (self.skse / "SoundRecordDistributor.log").write_text("[12:00:01] [WARNING] odd entry\n", encoding="utf-8")
-        (self.skse / "po3_BaseObjectSwapper.log").write_text("[12:00:01] [I] 0 invalid entries\n[12:00:01] [I] 12 swaps\n", encoding="utf-8")
-        (self.skse / "PayloadInterpreter.log").write_text("[12:00:01] [I] 3 invalid entries\n", encoding="utf-8")
-        out = lg.evaluate_e4_extended(self.ctx)
-        self.assertEqual([("WARN", 1, 0), ("WARN", 0, 1), ("PASS", 0, 0), ("WARN", 0, 1)], [(out[n]["status"], out[n]["errors"], out[n]["warnings"]) for n in ("skypatcher", "srd", "bos", "payload")])
-        for text, want in (("payloadManager.cpp: Error: invalid key. Key should begin with $.", ("WARN", 1, False)), ("[I] mapping loaded for $A\n[I] mapping loaded for $ErrorHandler", ("PASS", 0, False))):
-            (self.skse / "PayloadInterpreter.log").write_text(text + "\n", encoding="utf-8")
-            row = lg.evaluate_e4_extended(self.ctx)["payload"]
-            with self.subTest(text=text): self.assertEqual(want, (row["status"], row["errors"], row["blocking"]))
-        stale = lg.evaluate_e4_extended(self.ctx, launched_at=(self.skse / "SkyPatcher.log").stat().st_mtime + 60)
-        self.assertEqual(("STALE", "ABSENT"), (stale["skypatcher"]["status"], stale["kid"]["status"]))
-        self.ctx.ini = None
-        self.assertEqual({"ABSENT"}, {r["status"] for r in lg.evaluate_e4_extended(self.ctx).values()})
     def test_rule_log_triage_buckets(self):
         self.profile_files(plugins="*Active.esp\nOff.esp\n")
         w = lambda key, *rows: (self.skse / lg.E4X_LOGS[key]).write_text("\n".join(rows) + "\n", encoding="utf-8")
@@ -388,12 +358,6 @@ class RuleLogsAndSaves(FakeMO2, unittest.TestCase):
         for mod in ("HDT Necklaces", "Stringy Body"): (d := self.mo2 / "mods" / mod / "meshes" / "a").mkdir(parents=True), (d / "x.NIF").write_bytes(b"n")
         rows = lg.bodyslide_uncovered_rows(self.mo2, ["HDT Necklaces", "Stringy Body", "Unbuilt Amulet"])
         self.assertEqual(["INFO", "WARN", "WARN"], [r["status"] for r in rows])
-    def test_conflict_detail_keeps_only_high_impact_needs_patch(self):
-        import modops_conflict_patch as cp
-        rec = lambda kind, cls: {"label": f"{kind} a.esm:000001", "type": kind, "class": cls, "forwards": 0, "winner": "B.esp", "reasons": [["NEEDS_PATCH", "B_BOTH_CHANGED", "DATA"], ["KEPT", "X", "EDID"]]}
-        cp.write_conflict_detail(self.ctx.profile_dir, [rec("QUST", "NEEDS_PATCH"), rec("NPC_", "KEPT"), rec("WEAP", "NEEDS_PATCH"), rec("RACE", "NEEDS_PATCH")])
-        got = modops.load_json(self.ctx.profile_dir / "modops-conflicts-detail.json")
-        self.assertEqual((2, {"QUST": 1, "RACE": 1}, ["DATA:B_BOTH_CHANGED"]), (got["count"], got["by_type"], got["records"][0]["reasons"]))
     def test_hardware_report_reads_auto_hdr_for_the_game_exe(self):
         exe, seen, hdr = self.game / "SkyrimSE.exe", [], {"hdr_active": True}
         values = {"directxuserglobalsettings": "AutoHDREnable=1;", str(exe).casefold(): "AutoHDREnable=0;"}
@@ -428,42 +392,6 @@ class RuleLogsAndSaves(FakeMO2, unittest.TestCase):
             models.ensure_executor_server(env={}, port_probe=lambda p: False, timeout=0)
         first, second = (c.kwargs["creationflags"] for c in popen.call_args_list)
         self.assertEqual(getattr(models.subprocess, "CREATE_BREAKAWAY_FROM_JOB", 0), first ^ second)
-    def test_save_health_truncated_non_utf8_oversize_and_unreadable(self):
-        self.ess("big.ess", player=b"Caf\xe9", size=36 * 2**20)
-        (trunc := self.ess("trunc.ess")).write_bytes(trunc.read_bytes()[:20])
-        (self.ctx.profile_dir / "saves" / "folder.ess").mkdir()
-        rows = {Path(r["file"]).name: r for r in lg.inspect_save_health(self.ctx)["saves"]}
-        self.assertEqual({"big.ess", "trunc.ess"}, set(rows))
-        self.assertEqual(("WARN", ["ESS_OVER_35MB"], "Caf\ufffd"), (rows["big.ess"]["status"], rows["big.ess"]["reasons"], rows["big.ess"]["player"]))
-        self.assertEqual("FAIL", rows["trunc.ess"]["status"])
-        self.assertTrue(rows["trunc.ess"]["reasons"][0].startswith("HEADER_CORRUPT"))
-        with mock.patch("modops_vfs_engine.save_details", side_effect=PermissionError(13, "locked")): rep = lg.inspect_save_health(self.ctx)
-        big = next(r for r in rep["saves"] if r["file"].endswith("big.ess"))
-        self.assertEqual(("FAIL", "WARN"), (rep["status"], big["status"]))
-        self.assertTrue(big["reasons"][0].startswith("UNREADABLE: PermissionError"))
-    def ess(self, name, *, player="Prisoner", size=0, magic=b"TESV_SAVEGAME", plugins=("Skyrim.esm",)):
-        ws = lambda s: struct.pack("<H", len(b := s if isinstance(s, bytes) else s.encode("utf-8"))) + b
-        hdr = struct.pack("<II", 12, 7) + ws(player) + struct.pack("<I", 3) + ws("Whiterun") + ws("Day 1") + ws("NordRace") + struct.pack("<HffQIIH", 0, 0.0, 1.0, 0, 1, 1, 1)
-        info = bytes([len(plugins)]) + b"".join(ws(p) for p in plugins) + struct.pack("<H", 0)
-        body = bytes([78]) + struct.pack("<I", len(info)) + info
-        packed = zlib.compress(body)
-        raw = magic + struct.pack("<I", len(hdr)) + hdr + b"\0" * 4 + struct.pack("<II", len(body), len(packed)) + packed
-        (saves := self.ctx.profile_dir / "saves").mkdir(parents=True, exist_ok=True)
-        (saves / name).write_bytes(raw + b"\0" * size)
-        return saves / name
-    def test_save_health_header_bloat_and_corrupt(self):
-        self.assertEqual("ABSENT", lg.inspect_save_health(self.ctx)["status"])
-        good = self.ess("good.ess", plugins=("Skyrim.esm", "Update.esm"))
-        good.with_suffix(".skse").write_bytes(b"\0" * 1024)
-        rep = lg.inspect_save_health(self.ctx)
-        row = rep["saves"][0]
-        self.assertEqual(("PASS", "Prisoner", 7, "Whiterun", 2), (rep["status"], row["player"], row["save_number"], row["location"], row["plugins_full"]))
-        good.with_suffix(".skse").write_bytes(b"\0" * (6 * 2**20))
-        self.assertEqual(["COSAVE_OVER_5MB"], lg.inspect_save_health(self.ctx)["saves"][0]["reasons"])
-        self.ess("bad.ess", magic=b"NOT_A_SAVEGAM")
-        rep = lg.inspect_save_health(self.ctx)
-        self.assertEqual("FAIL", rep["status"])
-        self.assertTrue(next(r for r in rep["saves"] if r["file"].endswith("bad.ess"))["reasons"][0].startswith("HEADER_CORRUPT"))
 class DoctorAndCli(FakeMO2, unittest.TestCase):
     def setUp(self):
         super().setUp()
@@ -474,14 +402,16 @@ class DoctorAndCli(FakeMO2, unittest.TestCase):
                            ("refcount", {"spec_count": 319446, "spec_threshold": 800000, "status": "REPORT"}), ("done", {"status": "DONE", "generated_at": "t"}),
                            ("finalscan", {"ok": True, "counts": {"english_left": 0}})):
             (self.ctx.profile_dir / f"modops-{name}.json").write_text(json.dumps(data), encoding="utf-8")
-    def test_run_doctor_combines_every_view(self):
-        rep = modops_audit.run_doctor(self.ctx, os_audit={"summary": {"OPTIMAL": 9}})
-        self.assertEqual((136, 319446, "DONE", True, "UNPINNED"), (rep["capacity"]["full"], rep["ref_handles"]["spec_count"], rep["cht"]["done"], rep["cht"]["finalscan_ok"], rep["bsarch"]["status"]))
-        self.assertEqual((0, "ABSENT", "ABSENT"), (rep["cht"]["desc_ini"]["files"], rep["save_health"]["status"], rep["crash"]["status"]))
-        self.assertEqual({"ABSENT"}, {r["status"] for r in rep["e4_extended"].values()})
-        self.assertGreaterEqual(rep["mirrors"]["direct_mirrors"], 1)
-        self.assertGreaterEqual(rep["tiers"]["effective_verified_max"], 1000)
-        self.assertEqual(9, len(modops_audit.doctor_lines(rep)))
+    def test_doctor_shows_the_gate_the_done_report_and_the_static_findings(self):
+        (self.ctx.profile_dir / "modops-done.json").write_text(json.dumps({"status": "NOT_DONE", "summary_zh": "第一行\n第二行\n"}), encoding="utf-8")
+        with mock.patch.object(modops_audit, "holistic_qa", return_value={"dimensions": {"patches": {"status": "WARN", "warnings": ["KNOWN_CTD_DLL_WHEREABOUTS"]}, "quests": {"status": "PASS"}}}), \
+                mock.patch("modops_vfs_engine.live_counterexamples", return_value=[{"id": "CE-L3", "problem": "x.ini"}]), mock.patch("modops_ready.gate", return_value={"ready": True, "blockers": [], "checks": []}):
+            lines = modops_audit.doctor_lines(rep := modops_audit.run_doctor(self.ctx))
+        self.assertEqual((False, ["KNOWN_CTD_DLL_WHEREABOUTS"]), (rep["ready_to_play"]["ready"], rep["ready_to_play"]["blockers"]))  # the gate alone said yes
+        self.assertEqual("[doctor] ready to play: NO ['KNOWN_CTD_DLL_WHEREABOUTS']", lines[0])  # the launcher reads this line
+        self.assertEqual(["第一行", "第二行", "patches WARN: KNOWN_CTD_DLL_WHEREABOUTS", "CE-L3 x.ini"], [l.removeprefix("[doctor] ") for l in lines[-4:]])
+        with mock.patch.object(modops_audit, "holistic_qa", side_effect=OSError("disk")), mock.patch("modops_vfs_engine.live_counterexamples", side_effect=OSError("disk")):
+            self.assertIn("[doctor] static checks: OSError: disk", modops_audit.doctor_lines(modops_audit.run_doctor(self.ctx)))
     def cli(self, *argv):
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf): rc = modops.main([*argv, "--mo2", str(self.mo2), "--profile", self.ctx.profile])
@@ -492,11 +422,6 @@ class DoctorAndCli(FakeMO2, unittest.TestCase):
             rc, out = self.cli("optimize")
         self.assertEqual(0, rc)
         self.assertIn("[optimize] change game_mode: 0 -> 1", out)
-        (log := self.base / "crash-9.log").write_text(CRASH_NIF, encoding="utf-8")
-        rc, out = self.cli("diagnose-crash", "--log", str(log))
-        self.assertTrue(rc == 0 and "[diagnose-crash] DIAGNOSED SkyrimSE.exe ['MESH_NIF', 'PLUGIN_RECORD']" in out)
-        with mock.patch.object(lg, "inspect_save_health", return_value={"status": "PASS", "saves": []}) as sh: rc, out = self.cli("save-health")
-        self.assertTrue(rc == 0 and sh.called and "[save-health] PASS: 0 save(s)" in out)
         with mock.patch.object(modops_audit, "run_doctor", return_value={"schema": "modops.doctor.v1"}): rc, out = self.cli("doctor", "--json")
         self.assertEqual((0, "modops.doctor.v1"), (rc, json.loads(out)["schema"]))
         with mock.patch.object(hw, "restore_os_optimization", return_value={"steps": [{"name": "power_plan", "status": "RESTORED"}]}) as ro:
@@ -516,15 +441,6 @@ class DoctorAndCli(FakeMO2, unittest.TestCase):
         with mock.patch.object(hw, "apply_os_optimization", return_value=applied["os"]), mock.patch.object(modops, "_tune_with_runtime", return_value=applied["game"]), mock.patch.object(modops, "require_owned_profile"):
             rc, out = self.cli("optimize", "--apply")
         self.assertEqual((1, True), (rc, "[optimize] mpo: NEEDS_ELEVATION" in out))
-        with mock.patch.object(lg, "inspect_save_health", return_value={"status": "FAIL", "saves": [{"status": "FAIL", "file": "x.ess", "reasons": ["HEADER_CORRUPT: x"]}]}):
-            self.assertEqual(1, self.cli("save-health")[0])
-            rc, out = self.cli("save-health", "--json")
-        self.assertEqual((1, "FAIL"), (rc, json.loads(out)["status"]))
-        (log := self.base / "crash-9.log").write_text(CRASH_NIF, encoding="utf-8")
-        self.assertEqual("DIAGNOSED", json.loads(self.cli("diagnose-crash", "--log", str(log), "--json")[1])["status"])
-    def test_doctor_survives_a_bsarch_crash(self):
-        with mock.patch("modops_build_pipeline.find_bsarch", side_effect=RuntimeError("boom")):
-            self.assertEqual("ERROR", modops_audit.run_doctor(self.ctx, os_audit={})["bsarch"]["status"])
 class NeonP3PinnedDirect(FakeMO2, unittest.TestCase):
     def test_pre_pinned_direct_candidate_without_repo_or_tag(self):
         prof = self.mo2 / "profiles" / "Smoke"

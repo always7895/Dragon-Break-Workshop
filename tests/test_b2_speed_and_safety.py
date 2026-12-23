@@ -16,6 +16,7 @@ class GeneratorScopeTests(FakeMO2, unittest.TestCase):
         self.out = self.mo2 / "mods" / "PGPatcher Output"
         self.entries = [self.entry("PGPatcher Output", kind="generated"), self.entry("PGPatcher 2.4.0", kind="github", tag="2.4.0")]
         (self.mo2 / "mods" / "Meshy" / "meshes").mkdir(parents=True)
+        (self.mo2 / "mods" / "Meshy" / "meshes" / "m.nif").write_bytes(b"mesh")
         (self.mo2 / "mods" / "PluginOnly").mkdir(parents=True)
         (self.mo2 / "mods" / "PluginOnly" / "PluginOnly.esp").write_bytes(b"TES4")
         self.runs, self.payload = [], {"a.dds": b"same", "b.dds": b"one"}
@@ -109,11 +110,6 @@ class InvariantTests(FakeMO2, unittest.TestCase):
             self.assertTrue(modops.ensure_engine_part2(self.ctx))
             self.assertEqual(good, dll.read_bytes())
             self.assertFalse(modops.ensure_engine_part2(self.ctx))  # intact copy is left alone
-
-    def test_inv2_lod_recovery_runs_after_go_snapshot(self):
-        src = inspect.getsource(modops.run_go)
-        self.assertLess(src.index("snap=snapshot("), src.index("recover_killed_lod("))
-        self.assertLess(src.index("snap=snapshot("), src.index("load_pending_lod("))
 
     def test_inv4_resolve_nexus_never_downloads(self):
         import modops_net

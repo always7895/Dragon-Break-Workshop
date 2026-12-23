@@ -1,13 +1,21 @@
-# Connecting AI models
+# AI models
 
-Models are optional: install, update and launch work without one, and model-only steps are skipped with a log line. The **AI Models** badge on the launcher's main window runs the same commands, and `python -B tools/modops.py models --help` lists every engine, provider, harness and flag.
+Nothing has to be set. The toolkit finds the AI programs and local model servers of the PC by itself and uses them for translation, screen checks and small decisions. Without any of them, install, update and play still work; new text keeps its original language.
+
+| Order | What | Found by |
+|---|---|---|
+| 1 | A signed-in subscription: Claude Code, Codex, Antigravity, Copilot CLI, Oh My Pi | the program and its own sign-in status |
+| 2 | A local model, carried by Pi, OpenCode or Claude Code | servers on this PC: Ollama, LM Studio, llama.cpp, vLLM, Jan and others |
+| 3 | The local server itself | the same servers |
+| 4 | A paid model in a program that already holds your key (Codex, Claude Code, OpenCode, Oh My Pi) | the program; at most 20 calls a day |
+
+Translation asks Claude Opus first. Every program is started without tools, extensions or file access. Programs that cannot be locked that way are listed with the reason in `config/model-presets.json` and are not used. The toolkit never signs in, enters a key or calls a paid service directly.
 
 ```powershell
-python -B tools/modops.py models --auto-detect
-python -B tools/modops.py models --auto-connect
-python -B tools/modops.py models --use-backend agy
+python -B tools/modops.py models
+python -B tools/modops.py models --test
+python -B tools/modops.py models --use-backend codex-cli
 python -B tools/modops.py models --diagnose
-python -B tools/modops.py models --agy-canary --profile-dir <MO2 profile path>
 ```
 
-Run the canary once per agy version. Local engines are loopback only and never get an API key. Paid clouds stay `PAID_API_BLOCKED` until `allow_paid` is set, `MODOPS_ALLOW_PAID_API=1` and the key's environment variable exists; `--no-allow-paid` records a provider without that approval.
+`--test` forgets what is remembered and asks every free AI one tiny question. `--use-backend auto` returns to the order above. `--diagnose` prints everything that was found, for support.

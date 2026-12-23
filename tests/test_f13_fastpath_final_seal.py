@@ -4,8 +4,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+import fixture  # noqa: F401  a quiet PC
 import modops_done, modops_fastpath as fp
-DONE_OK = {"rows": [{"id": "generators", "status": "DONE"}, {"id": "refcount", "status": "DONE"}, {"id": "lod", "status": "DONE"}]}
+DONE_OK = {"status": "DONE", "rows": [{"id": "generators", "status": "DONE"}, {"id": "refcount", "status": "DONE"}, {"id": "lod", "status": "DONE"}]}
 class FinalSealTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory(prefix="f13-")
@@ -37,7 +38,7 @@ class FinalSealTests(unittest.TestCase):
         self.report("modops-deleted-records.json", "WARN")
         self.assertEqual(self.receipt, self.final())
     def test_every_blocker_leaves_no_seal_and_removes_the_stale_one(self):
-        cases = { "F2 open row": lambda: {"done": {"rows": [{"id": "generators", "status": "NOT_DONE"}]}}, "no done report": lambda: {"done": None}, "F11 FAIL": lambda: self.report("modops-deleted-records.json", "FAIL") or {}, "F11 UNVERIFIED": lambda: self.report("modops-deleted-records.json", "UNVERIFIED") or {}, "F11 missing": lambda: (self.profile / "modops-deleted-records.json").unlink() or {}, "lod row NOT_DONE": lambda: {"done": {"rows": DONE_OK["rows"][:2] + [{"id": "lod", "status": "NOT_DONE"}]}}, "lod row missing": lambda: {"done": {"rows": DONE_OK["rows"][:2]}}, "VERIFY outcome": lambda: {"outcome": 1}, "VERIFY result": lambda: self.ctx._go_report.update(result="POST_VERIFY_FAILED") or {}, }
+        cases = { "F2 open row": lambda: {"done": {"rows": [{"id": "generators", "status": "NOT_DONE"}]}}, "no done report": lambda: {"done": None}, "F11 FAIL": lambda: self.report("modops-deleted-records.json", "FAIL") or {}, "F11 UNVERIFIED": lambda: self.report("modops-deleted-records.json", "UNVERIFIED") or {}, "F11 missing": lambda: (self.profile / "modops-deleted-records.json").unlink() or {}, "lod row NOT_DONE": lambda: {"done": {"rows": DONE_OK["rows"][:2] + [{"id": "lod", "status": "NOT_DONE"}]}}, "lod row missing": lambda: {"done": {"rows": DONE_OK["rows"][:2]}}, "grass row NOT_DONE": lambda: {"done": {"rows": DONE_OK["rows"] + [{"id": "grass", "status": "NOT_DONE"}]}}, "a second go would start a tool": lambda: {"done": {"rows": DONE_OK["rows"] + [{"id": "second_go", "status": "NOT_DONE"}]}}}
         for name, change in cases.items():
             with self.subTest(name):
                 self.setUp()
@@ -57,33 +58,17 @@ class FinalSealTests(unittest.TestCase):
         self.assertFalse(miss())
         with mock.patch.object(modops_done, "_grass_cache_status", return_value="GENERATED"):
             self.assertTrue(miss())
-    def test_sealed_pass_keeps_valid_prelaunch_receipts_current_for_doctor(self):
-        import os, modops, modops_audit
-        stale, all4, self.ctx.dry = lambda: modops_audit._stale_evidence(self.profile), ["capacity", "refcount", "finalscan", "done"], False
-        def setup(refcount):
-            for n, body in (("capacity", {"over_capacity": False}), ("refcount", refcount), ("finalscan", {"ok": True}), ("done", {"status": "DONE"})):
-                if body is not None: (self.profile / f"modops-{n}.json").write_text(json.dumps(body), encoding="utf-8")
-            later = os.stat(self.profile / "modops-done.json").st_mtime_ns + 5_000_000_000  # World QA / e3_last_step restore rewrites the lists
-            for f, text in (("plugins.txt", "*Test.esp\n"), ("modlist.txt", "+TestMod\n")):
-                (self.profile / f).write_text(text)
-                os.utime(self.profile / f, ns=(later, later))
-            self.assertEqual(all4, sorted(stale(), key=all4.index))
-        setup({"spec_count": 3})
-        self.assertEqual(self.receipt, modops.go_final_seal(self.ctx, self.entries, 0, DONE_OK))
-        self.assertEqual([], stale())
-        later = time.time_ns() + 5_000_000_000  # INV6: a later list edit makes every receipt stale again
-        os.utime(self.profile / "plugins.txt", ns=(later, later))
-        self.assertEqual(all4, sorted(stale(), key=all4.index))
-        self.setUp()
-        self.ctx.dry = False
-        setup({"spec_count": 3})
-        self.assertIsNone(modops.go_final_seal(self.ctx, self.entries, 1, DONE_OK))
-        self.assertEqual(all4, sorted(stale(), key=all4.index))
-        for bad in ({"spec_count": True}, {"spec_count": None}, None):
-            with self.subTest(bad):
-                self.setUp()
-                self.ctx.dry = False
-                setup(bad)
-                self.assertEqual(self.receipt, modops.go_final_seal(self.ctx, self.entries, 0, DONE_OK))
-                self.assertEqual(["refcount"], stale())
-                self.assertEqual(bad is None, not (self.profile / "modops-refcount.json").exists())
+    def test_a_failed_qa_seals_the_offline_part_only_and_every_change_makes_the_install_untested(self):
+        self.final()
+        self.assertEqual("", fp.untested(self.ctx))
+        for args in ({"outcome": 1}, {"done": {**DONE_OK, "status": "NOT_DONE"}}):
+            self.assertEqual(self.receipt, self.final(**args))
+            self.assertTrue(fp.current(self.ctx, self.entries, requires_install=lambda c, e: False) and fp.untested(self.ctx))
+        self.ctx._go_report["result"] = "POST_VERIFY_FAILED"
+        self.assertTrue(self.final() and fp.untested(self.ctx))
+        self.ctx._go_report["result"] = "VERIFY_PASS"
+        for change in (lambda: (self.ctx.mo2 / "mods/TestMod/new.nif").write_bytes(b"x"), lambda: (self.profile / "modlist.txt").write_text("-TestMod\n"), lambda: (self.ctx.game / "SkyrimSE.exe").write_bytes(b"patched")):
+            self.final()
+            self.assertEqual("", fp.untested(self.ctx))
+            change()
+            self.assertNotEqual("", fp.untested(self.ctx))

@@ -1,9 +1,10 @@
 """Offline contract checks for tagged, source-allowlisted Dragon Break releases."""
 import hashlib, json, os, pathlib, re, shutil, subprocess, sys, tempfile, textwrap, unittest, zipfile
 from concurrent.futures import ThreadPoolExecutor
+from fixture import CHILD_LIMIT
 REPO = pathlib.Path(__file__).resolve().parents[1]
 RELEASE, CI = REPO / ".github" / "workflows" / "release.yml", REPO / ".github" / "workflows" / "ci.yml"
-BUILD, PROGRAM, UI = REPO / "tools" / "launcher" / "build.ps1", REPO / "tools" / "launcher" / "Program.cs", REPO / "tools" / "launcher" / "UI.cs"
+BUILD, PROGRAM = REPO / "tools" / "launcher" / "build.ps1", REPO / "tools" / "launcher" / "Program.cs"
 class ReleasePipelineContract(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -27,7 +28,7 @@ class ReleasePipelineContract(unittest.TestCase):
     def test_package_and_verify_policies_first_run_dll_and_gates(self):
         package, verify = self.source_policy("Package allowlisted source files", "relative"), self.source_policy("Verify archive contents and embedded tag SHA", "name")
         self.assertEqual(package[1], verify[1])
-        allowed = ("go.cmd", "README.md", "LICENSE", "LICENSE.txt", "LICENSE-MIT", "tools/modops.py", "tools/launcher/Program.cs", "tools/launcher/build.ps1", "tools/qa_coc/ModOpsQACoc.cpp", "tools/qa_coc/PCH.h", "tools/qa_coc/CMakeLists.txt", "tools/qa_coc/vcpkg.json", "tools/qa_coc/build.ps1", "tools/qa_coc/README.md", "tools/qa_coc/LICENSE", "tools/qa_coc/dist/ModOpsQACoc.dll", "tools/first_run/dist/ModOpsFirstRun.dll", "config/modlist-catalog.json", "config/local-settings.example.json", "docs/MODELS.md")
+        allowed = ("go.cmd", "uninstall.cmd", "README.md", "LICENSE-THIRD-PARTY.md", "docs/CHANGELOG.md", "tools/setup.ps1", "LICENSE", "LICENSE.txt", "LICENSE-MIT", "tools/modops.py", "tools/launcher/Program.cs", "tools/launcher/build.ps1", "tools/qa_coc/ModOpsQACoc.cpp", "tools/qa_coc/PCH.h", "tools/qa_coc/CMakeLists.txt", "tools/qa_coc/vcpkg.json", "tools/qa_coc/build.ps1", "tools/qa_coc/README.md", "tools/qa_coc/LICENSE", "tools/qa_coc/dist/ModOpsQACoc.dll", "tools/first_run/dist/ModOpsFirstRun.dll", "config/modlist-catalog.json", "config/local-settings.example.json", "docs/MODELS.md")
         forbidden = (".pi/HANDOFF.md", "tests/test_release_pipeline.py", "DragonBreak.exe", "config/local-settings.json", "config/local-settings.json.bak", "tools/local-settings.json", "tools/launcher/bin/DragonBreak.exe", "tools/qa_coc/build/CMakeCache.txt", "tools/qa_coc/out/generated.cpp", "tools/qa_coc/dist/other.dll", "tools/qa_coc/dist/ModOpsQACoc.pdb", "tools/first_run/dist/other.dll", "tools/first_run/dist/ModOpsFirstRun.pdb", "tools/first_run/dist/README.md", "tools/first_run/dist/modopsfirstrun.dll", "tools/qa_coc/dist/README.md", "tools/unexpected.dll", "tools/build.pdb", "tools/__pycache__/modops.pyc", "tools/tests/fixture.py", "tools/.pi/task.md", "tools/artifacts/results.json", "config/saves/owner.ess", "docs/saves/owner.skse", "tools/save.ess", "tools/save.skse", "tools/logs/run.json", "tools/crash.log", "tools/save-backups.zip", "tools/backups/manifest.json", "docs/modops-worldqa/run/modops-world.json", "tools/crash.dmp", "tools/archives/mod.7z", "config/downloads/mod.rar", "docs/Data/Dialogue.txt", "docs/Skyrim_English.txt", "docs/Bethesda.txt", "config/Skyrim_English.strings", "tools/Translations/Skyrim.dlstrings", "docs/book.ilstrings", "tools/mods/Generated CHT/ModOps - CHT Fill.esp", "config/generated.esl", "tools/patch.esm", "tools/game.bsa", "tools/game.ba2", "docs/script.pex", "docs/script.psc")
         for pname, pol in (("package", package), ("verify", verify)):
             for p in allowed:
@@ -73,9 +74,9 @@ class ReleasePipelineContract(unittest.TestCase):
         self.assertEqual(1, len(create))
         args, opts = create[0].split(" --verify-tag", 1)
         self.assertEqual("$env:RELEASE_TAG $env:RELEASE_ZIP $env:RELEASE_SHA256", args)
-        for tok in ('--title ("Dragon Break Workshop " + $env:RELEASE_TAG)', '--notes ("Build SHA: " + $env:RELEASE_SHA)', "--generate-notes"):
+        for tok in ('--title ("Dragon Break Workshop " + $env:RELEASE_TAG)', "--notes-file $notes"):
             self.assertIn(tok, opts)
-        self.assertTrue("gh release upload" not in pub and "--notes-file" not in pub)
+        self.assertTrue("gh release upload" not in pub and "--generate-notes" not in pub and "Build SHA: " in pub and "privacy.py scan $env:RELEASE_ZIP" in vs)
         self.assertRegex(self.release, r"(?m)^  push:\s*$")
         self.assertRegex(self.release, r"(?m)^\s+tags: \['v\*'\]$")
         for tok in ("workflow_dispatch:", "inputs.tag", "contents: write", "runs-on: [self-hosted, Windows, X64, skyrim-modops-dev]", "Skyrim-ModOps-Dev-Windows", "secrets.GITHUB_TOKEN", "gh release create", "--verify-tag", "persist-credentials: false", "python -B .\\tests\\run_parallel.py", "PowerShell 5.1 parse and BOM", "Forbidden release content:", "Not on release allowlist:", "Duplicate archive entry:", "Symlink in release source:"):
@@ -92,7 +93,7 @@ class ReleasePipelineContract(unittest.TestCase):
         for txt in ("git rev-parse --verify HEAD", "refs/tags/", "^{commit}", "Checkout is not the tagged commit", "PYTHONPYCACHEPREFIX", "-CommitSha $env:RELEASE_SHA", "DragonBreak.exe", "--version", "WaitForExit(15000)", "ZipFile]::OpenRead", "Get-FileHash", "RELEASE_SHA256"):
             with self.subTest(contract=txt):
                 self.assertIn(txt, self.release)
-        for allowed_tok in ("go.cmd", "README.md", "tools", "config", "docs", "LICENSE", "config/local-settings.example.json"):
+        for allowed_tok in ("(?:go|uninstall)\\.cmd", "README.md", "tools", "config", "docs", "LICENSE", "config/local-settings.example.json"):
             self.assertIn(allowed_tok, self.release)
         for forbidden_tok in ("config/local-settings.json", "__pycache__", "archives?", ".pi", "tests", "esp|esm|esl|bsa|ba2", "Bethesda"):
             with self.subTest(forbidden=forbidden_tok):
@@ -104,7 +105,7 @@ class ReleasePipelineContract(unittest.TestCase):
         self.assertTrue((all(tok in pblock for tok in ("$sourceArchive.Entries", "$entry.Open()", "$sourceStream.CopyTo($destStream)")) and "Get-ChildItem -LiteralPath $source" not in pblock and "$file.FullName" not in pblock) and (all(tok in vblock for tok in ("$tracked.Add($sourceEntry.FullName)", "$tracked.Contains($name)", "$name -cne 'DragonBreak.exe'", "Untracked release content:"))))
     @unittest.skipUnless(shutil.which("git"), "Git unavailable for read-only tree audit")
     def test_current_tag_source_tree_keeps_all_shipped_source_and_licenses(self):
-        tree = subprocess.run(["git", "ls-tree", "-rz", "--name-only", "HEAD"], cwd=REPO, capture_output=True, text=True, timeout=30, check=True).stdout.split("\0")
+        tree = subprocess.run(["git", "ls-tree", "-rz", "--name-only", "HEAD"], cwd=REPO, capture_output=True, text=True, timeout=CHILD_LIMIT, check=True).stdout.split("\0")
         policy = self.source_policy("Package allowlisted source files", "relative")
         shipped = [p for p in tree if p.startswith(("tools/", "config/", "docs/")) or p in ("go.cmd", "README.md") or p.startswith("LICENSE")]
         self.assertTrue(shipped and "tools/qa_coc/dist/ModOpsQACoc.dll" in shipped)
@@ -118,9 +119,9 @@ class ReleasePipelineContract(unittest.TestCase):
         self.assertRegex(param.group(1), r"\[string\]\$CommitSha")
         self.assertTrue(all(tok in self.build for tok in ("DRAGONBREAK_COMMIT_SHA", "git -C $repo rev-parse HEAD", "BuildCommit.g.cs", "AssemblyInformationalVersion", "$inputs + @($buildCommit)")))
         program = PROGRAM.read_text(encoding="utf-8")
-        self.assertTrue('args[0] == "--version"' in program and "Console.WriteLine(BuildInfo.CommitSha)" in program and 'args[0] == "--service-detached"' in program)
-        self.assertLess(program.index('args[0] == "--version"'), program.index('args[0] == "--service"'))
-        self.assertTrue("BuildInfo.DisplayName" in UI.read_text(encoding="utf-8") and 'if not exist "%~dp0.git"' in (REPO / "go.cmd").read_text())
+        self.assertIn('if (only == "--version") { Console.WriteLine(BuildInfo.CommitSha); return 0; }', program)
+        self.assertLess(program.index('only == "--version"'), program.index('has("--service")'))
+        self.assertTrue('if not exist "%~dp0.git"' in (REPO / "go.cmd").read_text())
     @unittest.skipUnless(shutil.which("powershell.exe"), "PowerShell 5.1 unavailable")
     def test_workflow_run_blocks_and_build_ps1_parse(self):
         items = [{"name": name, "script": script} for name, script in self.steps.items()] + [{"name": "build.ps1", "path": str(BUILD)}]
@@ -137,7 +138,7 @@ class ReleasePipelineContract(unittest.TestCase):
                 "}",
                 "ConvertTo-Json -InputObject @($rows) -Compress",
             ]), encoding="utf-8-sig")
-            res = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(ps1), str(spec)], capture_output=True, text=True, timeout=60)
+            res = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(ps1), str(spec)], capture_output=True, text=True, timeout=CHILD_LIMIT)
             self.assertEqual(0, res.returncode, res.stdout + res.stderr)
             errors = {row["name"]: row["error"] for row in json.loads(res.stdout)}
         for item in items:
@@ -164,5 +165,5 @@ class ReleasePipelineContract(unittest.TestCase):
                 self.assertTrue(bad.returncode != 0 and "CommitSha must be a 40-hex commit SHA" in bad.stdout + bad.stderr)
             self.assertEqual(0, valid.returncode, valid.stdout + valid.stderr)
             with ThreadPoolExecutor(max_workers=2) as pool:
-                ver, ver2 = list(pool.map(lambda target: subprocess.run([str(target), "--version"], cwd=REPO, env=limited, capture_output=True, text=True, timeout=30), (exe, exe_explicit)))
+                ver, ver2 = list(pool.map(lambda target: subprocess.run([str(target), "--version"], cwd=REPO, env=limited, capture_output=True, text=True, timeout=CHILD_LIMIT), (exe, exe_explicit)))
             self.assertEqual(((0, "unknown"), (0, explicit)), ((ver.returncode, ver.stdout.strip()), (ver2.returncode, ver2.stdout.strip())))

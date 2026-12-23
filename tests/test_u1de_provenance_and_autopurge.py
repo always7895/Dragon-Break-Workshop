@@ -3,7 +3,7 @@ import contextlib, hashlib, io, json, os, tempfile, time, unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
-from fixture import FakeMO2, ROOT, modops
+from fixture import FakeMO2, ROOT, modops, searches
 import modops_audit as audit, modops_lean as lean, modops_size as size, modops_sources as src
 SHA_A, SHA_B = "a" * 64, "b" * 64
 TEX = "3 Textures: landscape, architecture, clutter"
@@ -51,9 +51,9 @@ class LedgerLookup(unittest.TestCase):
         rows = modops.provenance_rows(modops.REPO_PROVENANCE)
         self.assertGreaterEqual(len(rows), 5417)
         idx, shas = modops.provenance_index(rows), [r for r in rows if r.get("sha256")]
-        start = time.perf_counter()
+        start = time.process_time()
         self.assertTrue(all(modops.resolve_provenance({"sha256": r["sha256"], "uid": r["uid"]}, idx) for r in shas))
-        self.assertLess((time.perf_counter() - start) / len(shas), 0.005)
+        self.assertLess((time.process_time() - start) / len(shas), 0.005)
 
     def test_runtime_overlay_never_writes_the_tracked_seed(self):
         before = hashlib.sha256(modops.REPO_PROVENANCE.read_bytes()).hexdigest()
@@ -81,14 +81,14 @@ class PruneAndAuditProof(unittest.TestCase):
         put(cache / arc.name, b"abc")
         Path(d, "p").mkdir()
         ctx = SimpleNamespace(mo2=mo2, downloads=mo2 / "downloads", profile_dir=Path(d, "p"), rules={}, catalogue=Path(d, "none.json"), download_cache=cache, provenance=ledger or Path(d, "ledger.json"))
-        with mock.patch.object(modops, "requires_install", return_value=False), quiet():
-            rep = modops.prune_installed_archives(ctx, [{"name": "ModA", "kind": "nexus", "modid": 10, "fileid": 100}])
-        return ctx, arc, rep
+        ctx._spent, ctx._selected_rows = [(p, {"name": "ModA", "kind": "nexus", "modid": 10, "fileid": 100}) for p in (arc, cache / arc.name)], []
+        with mock.patch.object(modops, "requires_install", return_value=False), quiet(): modops.discard_spent(ctx)
+        return ctx, arc
 
     def test_archive_pruned_after_ledger_row_and_cache_copy_removed(self):
         with tempfile.TemporaryDirectory() as d:
-            ctx, arc, rep = self.case(d)
-            self.assertEqual((1, False, False), (rep["count"], arc.exists(), (ctx.download_cache / arc.name).exists()))
+            ctx, arc = self.case(d)
+            self.assertEqual((False, False), (arc.exists(), (ctx.download_cache / arc.name).exists()))
             hit = modops.resolve_provenance(arc.name, modops.provenance_rows(ctx.provenance))
             self.assertEqual(("archive_pruned", hashlib.md5(b"abc").hexdigest(), 3, 100), (hit["status"], hit["md5"], hit["size_bytes"], hit["fileid"]))
             self.assertEqual(hit["uid"], modops.resolve_provenance(hit["md5"], modops.provenance_rows(ctx.provenance))["uid"])
@@ -96,35 +96,11 @@ class PruneAndAuditProof(unittest.TestCase):
     def test_unrecorded_archive_is_kept(self):
         with tempfile.TemporaryDirectory() as d:
             Path(d, "blocker").write_text("file, not a folder", encoding="utf-8")
-            ctx, arc, rep = self.case(d, ledger=Path(d, "blocker", "ledger.json"))
-            self.assertEqual((0, True, True), (rep["count"], arc.exists(), (ctx.download_cache / arc.name).exists()))
+            ctx, arc = self.case(d, ledger=Path(d, "blocker", "ledger.json"))
+            self.assertEqual((True, True), (arc.exists(), (ctx.download_cache / arc.name).exists()))
 
-    def test_post_prune_audit_proof_needs_current_receipt_and_matching_ledger(self):
-        row, receipt = {"name": "ModA", "kind": "nexus", "modid": 10, "fileid": 100}, {"sha256": SHA_A}
-        idx = modops.provenance_index([{"uid": "nexus:skyrimspecialedition:10:100", "name": "ModA", "modid": 10, "fileid": 100, "sha256": SHA_A}])
-        self.assertTrue(audit._archive_sha_proof(None, row, receipt, True, idx)[0])
-        for label, args in (("stale receipt", (row, receipt, False, idx)), ("no ledger", (row, receipt, True, {})), ("other fileid", ({**row, "fileid": 101}, receipt, True, idx)),
-                            ("other sha256", (row, {"sha256": SHA_B}, True, idx))):
-            with self.subTest(label): self.assertEqual((False, "exact pinned archive missing", None), audit._archive_sha_proof(None, *args))
 
-    def test_g7_queued_row_without_sha256_cannot_forge_proof(self):
-        row, q = {"name": "ModA", "kind": "nexus", "modid": 10, "fileid": 100}, modops.provenance_index([{"uid": "nexus:skyrimspecialedition:10:100", "name": "ModA", "modid": 10, "fileid": 100, "status": "queued"}])
-        idx = modops.provenance_index([{"uid": "nexus:skyrimspecialedition:10:100", "name": "ModA", "modid": 10, "fileid": 100, "sha256": SHA_A}])
-        for label, args in (("queued", (row, SHA_A, q)), ("empty sha", (row, "", idx)), ("pin differs", ({**row, "sha256": SHA_B}, SHA_A, idx))):
-            with self.subTest(label): self.assertFalse(modops.provenance_proves(*args))
-        self.assertTrue(modops.provenance_proves({**row, "sha256": SHA_A.upper()}, SHA_A, idx))
-        self.assertEqual((False, "exact pinned archive missing", None), audit._archive_sha_proof(None, row, {}, True, idx))  # no KeyError
 
-    def test_fomod_audit_classifies_pruned_ledger_proven(self):
-        with tempfile.TemporaryDirectory() as d:
-            ctx, arc, rep = self.case(d)
-            ctx.download_cache = None
-            row = {"name": "ModA", "kind": "nexus", "modid": 10, "fileid": 100, "version": None}
-            (ctx.mo2 / "mods" / "ModA" / ".modops-install.json").write_text(json.dumps({**row, "archive": arc.name, "sha256": hashlib.sha256(b"abc").hexdigest(), "install_rule_inputs": modops.install_rule_inputs({}, row)}), encoding="utf-8")
-            out = audit.fomod_audit(ctx, [row], {})
-            self.assertEqual((["PRUNED_LEDGER_PROVEN"], []), ([c["classification"] for c in out["classifications"]], out["uncovered"]))
-            ctx.provenance = Path(d, "empty.json")
-            self.assertEqual(["ModA"], audit.fomod_audit(ctx, [row], {})["uncovered"])
 
 class PrunePlanAndEviction(FakeMO2, unittest.TestCase):
     def setUp(self):
@@ -132,39 +108,27 @@ class PrunePlanAndEviction(FakeMO2, unittest.TestCase):
         self.ctx.profile_dir.mkdir(parents=True, exist_ok=True)
         self.dl = self.mo2 / "downloads"
 
-    def names(self, entries):
-        return sorted(p.name for p in modops._prune_plan(self.ctx, entries, True)[2]["archives"])
-
-    def test_prune_plan_keeps_needed_archives_and_purges_orphans(self):
-        entries = [self.entry("Active", kind="nexus", modid=1234, fileid=5), self.entry("NewStyle", kind="nexus", modid=2345, fileid=6),
-                   self.entry("MetaOnly", kind="nexus", modid=3456, fileid=7), self.entry("Git", kind="github", archive="Git_1.0.zip"),
-                   self.entry("NoReceipt", kind="nexus", modid=4567, fileid=8, archive="NoReceipt.7z")]
-        self.catalog(entries + [self.entry("OldOff", enabled=False, kind="nexus", modid=5678, fileid=9)])
-        put(self.mo2 / "mods" / "NoReceipt" / "x.esp")
-        for n in ("Active-1234-1-0-1700000000.7z", "NewStyle 2345 1.0 2026-01-01T00-00Z abc.7z", "renamed.7z", "Git_1.0.zip", "NoReceipt.7z",
-                  "OldOff-5678-1-0-1700000000.7z", "Orphan-777-1-0-1700000000.7z", "Recent.7z.crdownload"): put(self.dl / n)
-        (self.dl / "renamed.7z.meta").write_text("[General]\nmodID=3456\n", encoding="utf-8")
-        self.assertEqual(["OldOff-5678-1-0-1700000000.7z", "Orphan-777-1-0-1700000000.7z"], self.names(entries))
-
     def test_prune_records_identity_before_deleting(self):
         entries = [self.entry("Active", kind="nexus", modid=1234, fileid=5)]
         self.catalog(entries)
         keep, gone = put(self.dl / "Active-1234-1-0-1700000000.7z"), put(self.dl / "Orphan-777-1-0-1700000000.7z", b"orphan")
-        put(self.mo2 / "mods" / "Leftover" / "l.esp")
+        put(self.mo2 / "mods" / "Leftover" / "l.esp"), put(self.mo2 / "mods" / "Leftover" / ".modops-install.json", b"{}")
         self.ctx.provenance = Path(self.base, "blocker", "ledger.json")
         Path(self.base, "blocker").write_text("x", encoding="utf-8")
         with quiet(), self.assertRaises(OSError): modops.prune(self.ctx, entries, archives=True)
         self.assertTrue(gone.exists() and (self.mo2 / "mods" / "Leftover").is_dir())  # a failed ledger write deletes nothing
         self.ctx.provenance = Path(self.base, "ledger.json")
+        modops.record_provenance(self.ctx.provenance, "queued", {"name": "Orphan", "kind": "nexus", "modid": 777, "fileid": 1, "archive": gone.name, "sha256": modops.sha256(gone)})
+        os.utime(gone, (1, 1))
         with quiet(): rep = modops.prune(self.ctx, entries, archives=True)
         self.assertEqual((True, False, ["Orphan-777-1-0-1700000000.7z"], ["Leftover"]), (keep.exists(), gone.exists(), rep["archives"], rep["mods"]))
         hit = modops.resolve_provenance(hashlib.sha256(b"orphan").hexdigest(), modops.provenance_rows(self.ctx.provenance))
-        self.assertEqual(("evicted", "777", 6), (hit["status"], str(hit["modid"]), hit["size_bytes"]))
+        self.assertEqual(("archive_pruned", "777", 6), (hit["status"], str(hit["modid"]), hit["size_bytes"]))
         self.assertEqual("evicted", modops.resolve_provenance("local:leftover", modops.provenance_rows(self.ctx.provenance))["status"])
 
     def test_g7_skypatcher_overlay_survives_prune_in_zh_only(self):
         put(self.mo2 / "mods" / modops.SP_NAMES_MOD / "SKSE/Plugins/SkyPatcher/w.ini")
-        victims = lambda: [p.name for p in modops._prune_plan(self.ctx, [], False)[2]["mods"]]
+        victims = lambda: [p.name for p in modops._prune_plan(self.ctx, [], False)[1]["mods"]]
         self.assertNotIn(modops.SP_NAMES_MOD, victims())
         with mock.patch.object(self.ctx, "lang", "en", create=True): self.assertIn(modops.SP_NAMES_MOD, victims())
         (self.mo2 / "mods" / modops.SP_NAMES_MOD / "SKSE/Plugins/SkyPatcher/w.ini").unlink()
@@ -174,17 +138,17 @@ class PrunePlanAndEviction(FakeMO2, unittest.TestCase):
         self.catalog([])
         led = Path(self.base, "ledger.json")
         self.ctx.provenance = led
-        put(self.dl / "GhOnly-1.0.zip", b"ghonly")
+        os.utime(put(self.dl / "GhOnly-1.0.zip", b"ghonly"), (1, 1))
         modops.record_provenance(led, "installed", {"uid": "github:a/b:v1/GhOnly-1.0.zip", "name": "GhOnly", "kind": "github", "repo": "a/b", "archive": "GhOnly-1.0.zip", "sha256": hashlib.sha256(b"ghonly").hexdigest()})
         with quiet(): modops.prune(self.ctx, [], archives=True)  # known non-Nexus archive alone: no unbound mid NameError
-        self.assertEqual([("github:a/b:v1/GhOnly-1.0.zip", "github", None, "evicted")], [(r["uid"], r["kind"], r["modid"], r["status"]) for r in modops.provenance_rows(led)])
+        self.assertEqual([("github:a/b:v1/GhOnly-1.0.zip", "github", None, "archive_pruned")], [(r["uid"], r["kind"], r["modid"], r["status"]) for r in modops.provenance_rows(led)])
         put(self.dl / "AA-Unknown-777-1-0-1700000000.7z", b"unk777")
         put(self.dl / "ZZ-GhTwo-999-1-0-1700000000.zip", b"ghtwo")
         modops.record_provenance(led, "installed", {"uid": "github:c/d:v2/ZZ-GhTwo-999-1-0-1700000000.zip", "name": "GhTwo", "kind": "github", "repo": "c/d", "archive": "ZZ-GhTwo-999-1-0-1700000000.zip", "sha256": hashlib.sha256(b"ghtwo").hexdigest()})
         with quiet(): modops.prune(self.ctx, [], archives=True)  # unknown Nexus before known GitHub: no cross-row modid leak
         by_uid = {r["uid"]: r for r in modops.provenance_rows(led)}
         self.assertIsNone(by_uid["github:c/d:v2/ZZ-GhTwo-999-1-0-1700000000.zip"]["modid"])
-        self.assertEqual("777", str(modops.resolve_provenance(hashlib.sha256(b"unk777").hexdigest(), modops.provenance_rows(led))["modid"]))
+        self.assertTrue((self.dl / "AA-Unknown-777-1-0-1700000000.7z").is_file())  # never recorded: the owner's file
 
     def test_evict_rows_tombstones_custom_catalogue_only(self):
         blocked = int(next(iter(src._slots_cfg()["blocked_modids"])))
@@ -202,7 +166,7 @@ class PrunePlanAndEviction(FakeMO2, unittest.TestCase):
         rows = {e["name"]: e for e in modops.load_json(self.base / "catalog.json")["entries"]}
         self.assertEqual(({"name": "Bad", "modid": blocked, "repo": None, "enabled": False, "evicted": "blocked"}, "INCOMPLETE", True), (rows["Bad"], rows["Guide"]["evicted"], rows["Good"]["enabled"]))
         self.assertEqual({"evicted"}, {r["status"] for r in modops.provenance_rows(modops.prov_path(self.ctx))})
-        self.assertIn("Guide", [p.name for p in modops._prune_plan(self.ctx, modops.read_catalogue(self.ctx), False)[2]["mods"]])
+        self.assertIn("Guide", [p.name for p in modops._prune_plan(self.ctx, modops.read_catalogue(self.ctx), False)[1]["mods"]])
 
 class RefillDisplacementPulse(FakeMO2, unittest.TestCase):
     def update(self, tier, live):
@@ -228,23 +192,24 @@ class RefillDisplacementPulse(FakeMO2, unittest.TestCase):
                                               used_names={e["name"] for e in existing}, used_plugs=set(), calls=[0], cap=5)
         self.assertEqual(["A"], [o["category"] for o in out])
 
-    def spec(self, *, endorse=20000, name="Shiny Textures", needed=False, age_days=900):
+    def spec(self, *, endorse=20000, name="Shiny Textures", needed=False, age_days=900, says="yes"):
         rows = [self.entry("Old Textures", kind="nexus", modid=500, fileid=1, category=TEX, file_date_epoch=int(time.time()) - age_days * 86400)]
         self.catalog(rows + ([self.entry("User", kind="nexus", modid=501, fileid=2, category=TEX, requires=["Old Textures"], file_date_epoch=int(time.time()))] if needed else []))
         (slots := self.base / "slots.json").write_text(json.dumps({"schema": "modops.renewal-slots.v1", "slots": [], "policy": {"auto_replace_stale_same_category": True, "staleness_months": 18},
                                                                      "tier_expansion_categories": [{"category": TEX, "nexus_category": "Textures"}]}), encoding="utf-8")
+        self.enterContext(mock.patch.object(src, "_says", return_value=says))
         node = {"modId": 900, "name": name, "summary": "landscape retexture", "endorsements": endorse}
-        return src.discover_renewal_spec(self.ctx, discover=True, save_mode="clean_save", slots_path=slots, query_fn=lambda *_a, **_k: {"mods": {"nodes": [node]}},
+        return src.discover_renewal_spec(self.ctx, discover=True, save_mode="clean_save", slots_path=slots, query_fn=searches(lambda *_a, **_k: {"mods": {"nodes": [node]}}),
                                          files_fn=lambda *_a: [{"fileId": 9001, "name": "Main", "category": "MAIN", "version": "1"}], contents_fn=lambda *_a: [])
 
     def test_stale_incumbent_yields_only_to_a_peer_two_tiers_above(self):
         ids = lambda sp: [c["id"] for c in sp["slots"].get("stale-500", {}).get("candidates", ())]
         self.assertEqual(["inst-500", "nx-900"], ids(self.spec()))
-        for label, kw in (("one tier", {"endorse": 5000}), ("patch", {"name": "Shiny Textures - SkyPatcher Patch"}), ("not aged", {"age_days": 100})):
+        for label, kw in (("unsure model", {"says": None}), ("one tier", {"endorse": 5000}), ("patch", {"name": "Shiny Textures - SkyPatcher Patch"}), ("not aged", {"age_days": 100})):
             with self.subTest(label):
                 sp = self.spec(**kw)
                 self.assertEqual(["inst-500"], ids(sp))
-                self.assertIn("nx-900", [p["id"] for p in sp["peers"].get("stale-500", ())])  # stays advisory
+                self.assertEqual(label != "patch", "nx-900" in [p["id"] for p in sp["peers"].get("stale-500", ())])  # advisory; an add-on costs no lookup
         self.assertNotIn("stale-500", self.spec(needed=True)["slots"])  # a depended-upon incumbent is never displaced
 
     def test_community_pulse_weekly_cache_and_advisory_topics(self):

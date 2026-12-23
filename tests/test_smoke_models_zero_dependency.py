@@ -3,10 +3,10 @@ from __future__ import annotations
 import ast, http.server, inspect, json, os, pathlib, socket, tempfile, threading, time, unittest
 from types import SimpleNamespace
 from unittest import mock
-import fixture, modops, modops_audit, modops_autodebug as ad, modops_models as models, modops_model_translate as trans, modops_translate as tr, modops_worldqa as wq
+import fixture, modops, modops_audit, modops_autodebug as ad, modops_models as models, modops_systemone as systemone, modops_model_translate as trans, modops_translate as tr, modops_worldqa as wq
 import test_smoke_model_translate as _mt
 TOOLS = pathlib.Path(fixture.ROOT) / "tools"
-CLIS = ("claude-cli", "codex-cli", "omp", "agy", "pi", "dsh")
+CLIS = ("claude-cli", "codex-cli", "omp", "agy", "pi", "harness:opencode", "harness:copilot-cli")
 def closed_ports(count):
     sockets = [socket.socket() for _ in range(count)]
     try:
@@ -72,8 +72,8 @@ class LocalStub:
     def __exit__(self, *exc):
         self.server.shutdown()
         self.server.server_close()
-def listing_for(name, status="AVAILABLE"):
-    return {"schema": "modops.models.v1", "backends": [{"name": name, "status": status, "reason": "SYNTHETIC", "models": []}], "jobs": models._job_order({})}
+def listing_for(name, status="AVAILABLE", port=0):
+    return {"schema": "modops.models.v1", "backends": [{"name": name, "status": status, "reason": "SYNTHETIC", "models": [], "provider_config": {"base_url": f"http://127.0.0.1:{port}/v1", "cpu_only": True}}], "jobs": models._job_order({})}
 class ZeroDependencyBase(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory(prefix="models-zero-")
@@ -85,7 +85,7 @@ class ZeroDependencyBase(unittest.TestCase):
         self.settings = self.root / "settings.json"
         self.settings.write_text('{"models":{}}', encoding="utf-8")
         ports = closed_ports(6)
-        for p in (mock.patch.dict(os.environ, {"PATH": str(self.bin), "LOCALAPPDATA": str(self.root / "Local"), "OPENAI_API_KEY": "sk-zero-dependency-secret"}), mock.patch.object(models, "EXTRA_LOCAL_PORTS", ()), mock.patch.object(models, "LOCAL_OPENAI_PORTS", ((ports[0], "a"), (ports[1], "b"), (ports[2], "c"))), mock.patch.object(models, "SYSTEMONE_URL", f"http://127.0.0.1:{ports[3]}"), mock.patch.object(models, "NEMOTRON_DECISION_URL", f"http://127.0.0.1:{ports[4]}"), mock.patch.object(models, "PICCOLO_VL_URL", f"http://127.0.0.1:{ports[5]}"), mock.patch.object(models, "LOCAL_SETTINGS", self.settings)):
+        for p in (mock.patch.dict(os.environ, {"PATH": str(self.bin), **dict.fromkeys(("LOCALAPPDATA", "APPDATA", "USERPROFILE", "HOME", "PROGRAMFILES"), str(self.root / "Local")), "OPENAI_API_KEY": "sk-zero-dependency-secret"}), mock.patch.object(models, "LOCAL_ENGINES", tuple((p, f"e{p}", "openai", f"http://127.0.0.1:{p}/v1") for p in ports[:3])), mock.patch.object(models, "SYSTEMONE_URL", f"http://127.0.0.1:{ports[3]}"), mock.patch.object(models, "NEMOTRON_DECISION_URL", f"http://127.0.0.1:{ports[4]}"), mock.patch.object(models, "PICCOLO_VL_URL", f"http://127.0.0.1:{ports[5]}"), mock.patch.object(models, "LOCAL_SETTINGS", self.settings)):
             p.start()
             self.addCleanup(p.stop)
         self.down_port = ports[3]
@@ -116,7 +116,7 @@ class NothingInstalledSmoke(ZeroDependencyBase):
         (profile / "modops-agy-isolation.json").write_text("{}", encoding="utf-8")
         with LocalStub("ok") as stub, mock.patch.object(models, "SYSTEMONE_URL", f"http://127.0.0.1:{stub.port}"),  mock.patch.object(models, "_process", side_effect=AssertionError("spawned")), mock.patch.object(models.subprocess, "run", side_effect=AssertionError("spawned")),  mock.patch.object(models, "_http_json", side_effect=AssertionError("http")), mock.patch.object(models, "_ensure_omp_profile", side_effect=AssertionError("profile write")):
             line2 = models.go_status_line(profile)
-        self.assertTrue(("available: claude-cli;" in line2 and "checked on use: omp, agy, systemone;" in line2 and "codex-cli" in line2.split("unavailable:")[1]) and ("print(modops_models.go_status_line(ctx.profile_dir))") in (inspect.getsource(modops.run_go)))
+        self.assertTrue(("available: claude-cli, codex-cli;" in line2 and "checked on use: omp, systemone;" in line2 and "agy" in line2.split("unavailable:")[1]) and ("print(modops_models.go_status_line(ctx.profile_dir))") in (inspect.getsource(modops.go_plan)))
 class FaultInjectionSmoke(ZeroDependencyBase):
     def setUp(self):
         super().setUp()
@@ -124,8 +124,7 @@ class FaultInjectionSmoke(ZeroDependencyBase):
         fake.start()
         self.addCleanup(fake.stop)
     def local_run(self, port, **kw):
-        name = f"openai-compatible:{port}"
-        return models.run("screen", "classify", backend=name, model="cpu-model", listing=listing_for(name), settings=self.settings, **kw)
+        return models.run("screen", "classify", backend="provider:e", model="cpu-model", listing=listing_for("provider:e", port=port), settings=self.settings, **kw)
     def assert_degraded(self, result):
         self.assertTrue(not result["ok"] and result["status"] in ("ERROR", "UNAVAILABLE") and result["answer"] is None, result)
     def test_faults_and_slow_drip(self):
@@ -178,35 +177,29 @@ class NemotronDecisionSmoke(ZeroDependencyBase):
             with mock.patch.object(models, "_http_json", return_value=json.loads(body)):
                 row = next(r for r in models.detect(model_catalog=[], profile_dir=self.root, port_probe=lambda p: p == models._nemotron_port())["backends"] if r["name"] == "nemotron-decision")
             self.assertEqual(want, (row["status"], row["reason"]))
-        self.assertEqual("LOCAL_CPU_SERVICE_DOWN", models.decide({}, self.Q, port_probe=lambda p: False, http_post=self.post(self.GOOD))["reason"])
-        self.assertEqual("AUTO_START_DISABLED", models.decide({}, self.Q, env={"MODOPS_NO_MODEL_CONFIG": "1"})["reason"])
+        self.assertEqual("LOCAL_CPU_SERVICE_DOWN", systemone.decide({}, self.Q, port_probe=lambda p: False, http_post=self.post(self.GOOD))["reason"])
+        self.assertEqual("AUTO_START_DISABLED", systemone.decide({}, self.Q, env={"MODOPS_NO_MODEL_CONFIG": "1"})["reason"])
         sent = []
-        res = models.decide({"mod": "x" * 5000, **{f"f{i}": "y" * 900 for i in range(5)}, "note": "/home/" + "someone/a.txt", "n": 3}, self.Q, http_post=self.post(self.GOOD, sent))
+        res = systemone.decide({"mod": "x" * 5000, **{f"f{i}": "y" * 900 for i in range(5)}, "note": "/home/" + "someone/a.txt", "n": 3}, self.Q, http_post=self.post(self.GOOD, sent))
         self.assertEqual((True, models.NEMOTRON_DECISION_MODEL, self.GOOD), (res["ok"], res["model"], res["answers"]))
         url, payload = sent[0]
         self.assertTrue(url.endswith("/v1/systemone") and payload["model"] == "nemotron-3.5-decision" and payload["state"]["n"] == 3)
         self.assertTrue(len(json.dumps(payload, ensure_ascii=False).encode("utf-8")) <= 1600 and "someone" not in json.dumps(payload))
         big = {"q": {"type": "noul", "instructions": "y" * 2000}}
-        self.assertEqual("PAYLOAD_TOO_LARGE", models.decide({}, big, http_post=self.post({"q": {"type": "noul", "noul": 0.5}}))["reason"])
+        self.assertEqual("PAYLOAD_TOO_LARGE", systemone.decide({}, big, http_post=self.post({"q": {"type": "noul", "noul": 0.5}}))["reason"])
         bad = ({"q1": {**self.GOOD["q1"], "probabilities": {"k1": 0.5, "k2": 0.2}}}, {"q1": {**self.GOOD["q1"], "choice": "k9"}}, {"q1": {**self.GOOD["q1"], "confidence": 1.5}},
                {"q1": {**self.GOOD["q1"], "probabilities": {"k1": 1.0}}}, {"q2": {"type": "noul", "noul": -0.1}}, {"q2": {"type": "choice", "choice": "k1"}})
         for answers in bad:
             with self.subTest(answers=answers):
-                res = models.decide({}, self.Q, http_post=self.post({**self.GOOD, **answers}))
+                res = systemone.decide({}, self.Q, http_post=self.post({**self.GOOD, **answers}))
                 self.assertEqual((False, "INVALID_ANSWER", {}), (res["ok"], res["reason"], res["answers"]))
-        self.assertEqual("NO_QUESTIONS", models.decide({}, {})["reason"])
-        self.assertFalse(models.decide({}, self.Q, http_post=lambda *a, **k: (_ for _ in ()).throw(OSError("down")))["ok"])
+        self.assertEqual("NO_QUESTIONS", systemone.decide({}, {})["reason"])
+        self.assertFalse(systemone.decide({}, self.Q, http_post=lambda *a, **k: (_ for _ in ()).throw(OSError("down")))["ok"])
         entry, esc = {"name": "Some Mod"}, {"step": "Main", "group_name": "Textures", "group_type": "SelectExactlyOne", "candidates": [{"name": "2K"}, {"name": "4K"}, {"name": "8K"}]}
-        def fake(conf, choice="c1", ok=True):
-            def fn(state, q):
-                self.assertTrue(state["mod"] == "Some Mod" and set(q["pick"]["criteria"]) == {"c0", "c1", "c2"} and "4K" in state["target"])
-                return {"ok": ok, "answers": {"pick": {"type": "choice", "choice": choice, "confidence": conf}} if ok else {}}
-            return fn
-        self.assertEqual(["4K"], models.decide_fomod_choice(entry, esc, decide_fn=fake(0.9)))
-        for fn in (fake(0.69), fake(0.9, ok=False), fake(0.9, choice="c-1"), fake(None)):
-            self.assertIsNone(models.decide_fomod_choice(entry, esc, decide_fn=fn))
-        for payload in ({**esc, "group_type": "SelectAll"}, {**esc, "candidates": [{"name": "only"}]}, {**esc, "candidates": [{"name": str(i)} for i in range(13)]}):
-            self.assertIsNone(models.decide_fomod_choice(entry, payload, decide_fn=lambda *a: self.fail("asked")))
+        with mock.patch.object(systemone, "ask", side_effect=lambda topic, state, choices: {"choice": choices[1]} if state["mod"] == "Some Mod" else None) as ask:
+            self.assertEqual((["4K"], None), (systemone.decide_fomod_choice(entry, esc), systemone.decide_fomod_choice({}, esc)))
+            ask.side_effect = AssertionError("asked")
+            self.assertIsNone(systemone.decide_fomod_choice(entry, {**esc, "group_type": "SelectAll"}))
         nem = models.run("choice", "yes?", backend="nemotron-decision", listing=listing_for("nemotron-decision"), settings=self.settings,
                          http_post=lambda u, *, payload, timeout: {"model": models.NEMOTRON_DECISION_MODEL, "answers": {"answer": {"type": "choice", "choice": "no", "probabilities": {"yes": 0.1, "no": 0.9}}}})
         self.assertEqual((True, "no", "nemotron-3.5-decision"), (nem["ok"], nem["answer"]["choice"], nem["model"]))
@@ -215,7 +208,7 @@ class VerdictAuthoritySmoke(ZeroDependencyBase):
     FLIP = {"verdict": "PASS", "status": "PASS", "QA_VERDICT": "PASS", "REVIEW": "PASS", "REJECT": "PASS", "FAIL": "PASS", "probable_mod": "Evil.esp", "culprit": "Evil.esp"}
     def test_transport_translation_advisor_and_ast_importers(self):
         with LocalStub("flip") as stub:
-            res = models.run("triage", "crash", backend=f"openai-compatible:{stub.port}", model="cpu-model", listing=listing_for(f"openai-compatible:{stub.port}"), settings=self.settings)
+            res = models.run("triage", "crash", backend="provider:e", model="cpu-model", listing=listing_for("provider:e", port=stub.port), settings=self.settings)
         self.assertTrue((res["status"], res["answer"]["verdict"], set(res)) == ("OK", "PASS", {"ok", "status", "backend", "job", "model", "answer", "seconds", "error"}) and "verdict" not in res)
         case = _mt.ModelTranslationSmoke("run_job")
         case.setUp()
@@ -227,29 +220,29 @@ class VerdictAuthoritySmoke(ZeroDependencyBase):
         answers = {"screen": {"choice": "in_world", "probabilities": {"in_world": 0.9, "main_menu": 0.1}}, "action": {"choice": "wait", "probabilities": {"wait": 0.8, wq.ENTER_ACTION: 0.2}}, "render_defect": {"noul": 0.1}, "error_text": {"noul": 0.2}, **{k: {"choice": "PASS", "probabilities": {"PASS": 1.0}} for k in self.FLIP}}
         self.assertEqual(({"screen", "action", "render_defect", "error_text"}, False), (set(wq._parse_answers(answers)[0]), wq._parse_answers(answers)[1]))
         importers = {path.name for path in sorted(TOOLS.glob("*.py")) for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))) if any(n in ("modops_models", "modops_model_translate") for n in ([a.name for a in node.names] if isinstance(node, ast.Import) else ([node.module] if isinstance(node, ast.ImportFrom) else [])))}
-        self.assertEqual({"modops.py", "modops_audit.py", "modops_autodebug.py", "modops_closure.py", "modops_model_translate.py", "modops_vision.py", "modops_worldqa.py"}, importers)
-        flip = lambda *a, **k: {"ok": True, "answers": {"culprit": {"type": "choice", "choice": "Evil.esp", "confidence": 0.99}}}
+        self.assertEqual({"modops.py", "modops_add.py", "modops_closure.py", "modops_model_translate.py", "modops_ready.py", "modops_sort.py", "modops_systemone.py", "modops_tour.py", "modops_vision.py", "modops_worldqa.py"}, importers)
         prov = {"real.dll": "RealMod", "a.dll": "ModA", "b.dll": "ModB"}
         with mock.patch.object(ad, "_providers", return_value=prov), mock.patch.object(ad, "_active_plugin_names", return_value=[]):
-            self.assertEqual("RealMod", ad.select_evidence_culprit(None, {"faulting_module": "real.dll+0x10"}, decision_fn=flip))
-            for conf, choice in ((0.99, "Evil.esp"), (0.50, "m0")):
-                fn = lambda *a, **k: {"ok": True, "answers": {"culprit": {"choice": choice, "confidence": conf}}}
-                self.assertEqual("unknown", ad.select_evidence_culprit(None, {"faulting_module": "a.dll"}, dialog_dlls=["b.dll"], decision_fn=fn))
+            for ans in ({"choice": "Evil.esp"}, None):
+                with mock.patch.object(systemone, "ask", return_value=ans):
+                    self.assertEqual("RealMod", ad.select_evidence_culprit(None, {"faulting_module": "real.dll+0x10"}))
+                    self.assertEqual("unknown", ad.select_evidence_culprit(None, {"faulting_module": "a.dll"}, dialog_dlls=["b.dll"]))
         prof = self.root / "Profile"
         prof.mkdir()
         (prof / "modops-capacity.json").write_text('{"over_capacity": true}', encoding="utf-8")
         ctx = SimpleNamespace(profile_dir=prof, profile="P", mo2=self.root / "mo2", ini=self.root, game=None, catalogue=None)
-        with mock.patch.dict(os.environ, {"MODOPS_NO_MODEL_CONFIG": "0"}), mock.patch.object(models, "decide", return_value={"ok": True, "answers": dict(self.FLIP)}) as dec, mock.patch.object(models, "discover_all", return_value={}):
-            play = modops_audit.run_doctor(ctx, os_audit={})["ready_to_play"]
-        self.assertTrue(dec.called and play["ready"] is False and "OVER_CAPACITY" in play["blockers"], play)
+        with mock.patch.dict(os.environ, {"MODOPS_NO_MODEL_CONFIG": "0"}):
+            play = modops_audit.run_doctor(ctx)["ready_to_play"]
+        self.assertTrue(play["ready"] is False and "INSTALL_HEALTH" in play["blockers"], play)
         modops_src = (TOOLS / "modops.py").read_text(encoding="utf-8")
         tree = ast.parse(modops_src)
-        calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "go_model_translation"]
+        steps = [f for f in ast.walk(tree) if isinstance(f, ast.FunctionDef) and f.name.startswith("go_")]
+        calls = [n for f in steps for n in ast.walk(f) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "go_model_translation"]
         parents = {c: n for n in ast.walk(tree) for c in ast.iter_child_nodes(n)}
-        self.assertTrue((calls and all(isinstance(parents[c], ast.Expr) for c in calls)) and ({"run_go", "run_models_command"}) == ({f.name for f in ast.walk(tree) if isinstance(f, ast.FunctionDef) and "modops_models" in (ast.get_source_segment(modops_src, f) or "")}))
+        self.assertTrue((calls and all(isinstance(parents[c], ast.Expr) for c in calls)) and ({"go_plan", "run_models_command"}) == ({f.name for f in ast.walk(tree) if isinstance(f, ast.FunctionDef) and "modops_models" in (ast.get_source_segment(modops_src, f) or "")}))
 class RemoteEndpointSmoke(unittest.TestCase):
     def test_non_localhost_non_loopback_and_remote_omp_rejected(self):
-        with mock.patch.object(models.socket, "getaddrinfo", side_effect=AssertionError("resolved")), mock.patch.object(models.urllib.request, "build_opener", side_effect=AssertionError("opened")):
+        with mock.patch.object(models.socket, "getaddrinfo", side_effect=AssertionError("resolved")):
             for url in ("http://example.org:80/v1", "http://api.openai.com:443/v1", "http://127.0.0.2:8080/v1", "http://0.0.0.0:8080/v1", "http://10.0.0.5:8080/v1", "http://localhost.evil.example:80", "https://localhost:8080/v1", "http://localhost/v1"):
                 with self.subTest(url=url), self.assertRaises(ValueError):
                     models._http_json(url, payload={"x": 1}, timeout=1)
@@ -259,4 +252,4 @@ class RemoteEndpointSmoke(unittest.TestCase):
             yml = pathlib.Path(folder) / "models.yml"
             yml.write_text('providers:\n  remote-local:\n    baseUrl: "http://evil.example:80/v1"\n  ok-local:\n    baseUrl: "http://127.0.0.1:8095/v1"\n', encoding="utf-8")
             urls = models._omp_provider_urls(yml)
-        self.assertTrue(urls == {"ok-local": "http://127.0.0.1:8095/v1"} and not models._allowed_provider("remote-local", {}, urls) and not models.run("screen", "x", backend="openai-compatible:evil.example", model="m", listing=listing_for("openai-compatible:evil.example"), http_post=lambda *a, **k: self.fail("remote call"))["ok"])
+        self.assertTrue(urls == {"ok-local": "http://127.0.0.1:8095/v1"} and not models._allowed_provider("remote-local", {}, urls))

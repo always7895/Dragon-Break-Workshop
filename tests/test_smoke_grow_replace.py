@@ -46,11 +46,11 @@ class GrowReplacementSmoke(FakeMO2, unittest.TestCase):
             self.assertIn(t, str(c2.exception))
 
     def test_partial_report_and_no_writes_on_invalid_run(self):
-        catalog, batch = self.base / "catalog.json", self.base / "batch.json"
+        catalog, batch = self.ctx.catalogue, self.base / "batch.json"
         catalog.write_text(json.dumps({"entries": [], "scale": {"plugin_budget": {"soft_full": 5, "hard_full": 7, "reserve_full": 1, "light": 2}}}), encoding="utf-8")
         batch.write_text(json.dumps({"entries": [self.candidate("Bad", 1, requires=["Missing"], light=None, plugins=["UnknownA.esp", "UnknownB.esp"])]}), encoding="utf-8")
         before, out = catalog.read_bytes(), io.StringIO()
-        with mock.patch.object(modops, "Context", return_value=None), contextlib.redirect_stdout(out):
+        with mock.patch.object(modops, "Context", return_value=self.ctx), contextlib.redirect_stdout(out):
             with self.assertRaises(modops.ModopsError):
                 modops.run_grow(SimpleNamespace(catalog=str(catalog), add=str(batch), dry_run=True))
         rep = out.getvalue()
@@ -61,7 +61,7 @@ class GrowReplacementSmoke(FakeMO2, unittest.TestCase):
         batch.write_text(json.dumps({"entries": [self.candidate("Bad", 1, requires=["Missing"])]}), encoding="utf-8")
         b_raw = catalog.read_bytes()
         for dry in (True, False):
-            with mock.patch.object(modops, "Context", return_value=None), \
+            with mock.patch.object(modops, "Context", return_value=self.ctx), \
                  mock.patch.object(modops.shutil, "copy2") as bk, mock.patch.object(modops, "write_text") as wr:
                 with self.assertRaises(modops.ModopsError):
                     modops.run_grow(SimpleNamespace(catalog=str(catalog), add=str(batch), dry_run=dry))

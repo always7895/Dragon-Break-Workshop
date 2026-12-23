@@ -4,7 +4,7 @@ from types import SimpleNamespace
 from unittest import mock
 import test_smoke_translate as ts
 from _helpers import U32, bsa_file, group, plugin_bytes, record, sub, z
-import modops, modops_closure as cl, modops_finalscan as fs, modops_model_translate as mt, modops_translate as tr, modops_vfs_engine as vfs
+import modops, modops_finalscan as fs, modops_model_translate as mt, modops_translate as tr, modops_vfs_engine as vfs
 def wstr(text):
     raw = text.encode("utf-8")
     return struct.pack("<H", len(raw)) + raw
@@ -307,10 +307,8 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
                         and "skse/plugins/journeyman.ini" in summary["inputs"]["resources"] and summary["fill"]["surface_strings"].get("skse_ui") == 2)
         self.assertEqual([0], [it["rank"] for b in tr.todo_batches(sc) for it in b if it["en"] in ("My Mod",)])
         self.mod("MCM Mod", {"Interface/Translations/mcm_english.txt": b"\xff\xfe" + "$T1\tHello\r\n".encode("utf-16-le")})
-        cl.export_batches(tr.scan_profile(self.ctx), self.base / "cl-out")
-        rows = [json.loads(ln) for p in sorted((self.base / "cl-out").glob("*.jsonl")) for ln in p.read_text(encoding="utf-8").splitlines()]
-        self.assertEqual(["vmad", "translation_txt"], [r["surface"] for r in rows if r["surface"] in ("vmad", "translation_txt")])
-        self.assertEqual({"MyMCMQuest"}, {r.get("editor_id") for r in rows if r["surface"] == "vmad"})
+        surfaces = {g["surface"]: g["formid"] for g in tr.scan_profile(self.ctx).gaps if g["surface"] in ("vmad", "translation_txt")}
+        self.assertEqual({"vmad", "translation_txt"}, set(surfaces))
         partial = tr.build_cht_fill(self.ctx, {"My Quest": "我的任務"}, self.base / "vmad_bridge" / tr.FILL_NAME, scan=sc)
         self.install(partial, ["MCM Mod"], ["MCM.esp"])
         sc_bridge = tr.scan_profile(self.ctx)
@@ -422,12 +420,12 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         self.assertEqual(set(range(len(sc2.gaps))), res2["filled"])
         self.assertEqual([], res2["skipped"]["gaps"])
     def test_cp1252_prose_linear_time_and_resource_mojibake_without_dict(self):
-        t0 = time.monotonic()
+        t0 = time.process_time()
         self.assertEqual("The naive cafés serve crème. " * 20 + "© 2024", tr.decode_text(b"The naive caf\xe9s serve cr\xe8me. " * 20 + b"\xa9 2024"))
         self.assertIn("\ufffd", tr.decode_text(b"The naive caf\xe9s serve cr\xe8me. " * 20 + b"\x81 2024"))
         self.assertEqual("\u201c" * 40 + "\u00a9", tr.decode_text(b"\x93" * 40 + b"\xa9"))
         self.assertIn("\ufffd", tr.decode_text(b"\x93" * 40 + b"\x81"))
-        self.assertLess(time.monotonic() - t0, 0.5)
+        self.assertLess(time.process_time() - t0, 0.5)
         self.solo("MojiRes", {"Loc.esp": plugin_bytes([group("WEAP", record("WEAP", 0x820, [sub("EDID", z("W1")), sub("FULL", U32(1))]))], localized=True),
             "Strings/Loc_english.strings": ts.strings_file([(1, "Boethiah抯 Pillow Book")]),
             "Interface/Translations/Demo_english.txt": b"\xff\xfe" + "$BOOK\tBoethiah抯 Pillow Book\r\n".encode("utf-16-le"),
@@ -508,9 +506,9 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         p_um = tr.cht_pipeline(self.ctx, self.base / "um_pipe", self.base / "absent.json")
         r_um = fs.verify_final_winners(self.ctx, scan=p_um["scan_after"], glyphs=None)
         self.assertEqual((True, 0, 0), (r_um["ok"], r_um["counts"]["english_left"], r_um["counts"]["mojibake_left"]))
-        t0 = time.monotonic()
+        t0 = time.process_time()
         self.assertIsNone(tr._INI_PAIR.search("a" + " " * 20000 + "\n"))
-        self.assertLess(time.monotonic() - t0, 0.2)
+        self.assertLess(time.process_time() - t0, 0.2)
         self.assertEqual("sTravelPackRemoveMessage=旅行包已移除。  \n", tr.fill_skse_ui(b"sTravelPackRemoveMessage=Travel pack removed.  \n", "skse/plugins/journeyman.ini", {"Travel pack removed.": "旅行包已移除。"})[0].decode("utf-8"))
         self.solo("DeName", {"SKSE/Plugins/CommunityShaders/Themes/Straße.json": b'{"DisplayName":"Dark Theme"}'}, [])
         f_de = tr.build_cht_fill(self.ctx, {"Dark Theme": "深色主題"}, self.base / "de_fill" / tr.FILL_NAME)
@@ -1118,9 +1116,9 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
             (b"Dovahkiin\x92s \xc9P\xc9E", "Dovahkiin's ÉPÉE"), (b"caf\xe9", "café"), (b"\xfcber", "über"),
             (b"r\xe9sum\xe9", "résumé"), (b"\xc0 la carte", "À la carte"), (b"I\xb4m ready", "I'm ready"),
             (b"don\xb4t", "don't"), (b"[\xabhello\xbb]", "[«hello»]"), (b"100\xb0C", "100°C")): self.assertEqual(exp, tr.decode_text(raw), raw)
-        t0 = time.monotonic()
+        t0 = time.process_time()
         self.assertIsNotNone(tr._CP1252_PROSE.fullmatch(b"Sword " * 170000 + b"\xc9P\xc9E"))
-        self.assertLess(time.monotonic() - t0, 5.0)
+        self.assertLess(time.process_time() - t0, 5.0)
         def mk_ch26(wrld_txt, cell_txt, extra=False):
             subs = group("WEAP", record("WEAP", 0x802, [sub("EDID", z("W2")), sub("FULL", z("鐵劍"))])
                          + (record("WEAP", 0x803, [sub("EDID", z("W3")), sub("FULL", z("鋼劍"))]) if extra else b""))
@@ -1528,11 +1526,11 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
             tr.repair_mojibake_text("YOU愉e"), tr.repair_mojibake_text("Don抯 touch")))
         for keep in ("HUD幅", "DLC幅", "MOD幅", "TrueHUD尋", "UI悲", "I悲劇"): self.assertEqual((keep, False), (tr.repair_mojibake_text(keep), tr.is_mojibake_text(keep)), keep)
         self.assertTrue(tr._ambig_cp950("可悲".encode("cp950")))
-        t_rep0 = time.monotonic()
+        t_rep0 = time.process_time()
         self.assertFalse(tr.is_mojibake_text("繁體中文長文本測試" * 18700))
         self.assertEqual(("A" * 50 + "幅") * 8000, tr.repair_mojibake_text(("A" * 50 + "幅") * 8000))
         self.assertEqual("DON'T " * 20000, tr.repair_mojibake_text("DON幅 " * 20000))
-        self.assertLess(time.monotonic() - t_rep0, 1.0)
+        self.assertLess(time.process_time() - t_rep0, 1.0)
         self.mod("Laun29", {"Laun29.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("EDID", z("L0")), sub("FULL", "鐵劍??".encode("cp950"))])
                                                       + record("WEAP", 0x801, [sub("EDID", z("L1")), sub("FULL", "歡mod".encode("cp950"))]))]),
             "LocLaun29.esp": plugin_bytes([weaps((0x800, "LL0", U32(1)), (0x801, "LL1", U32(2)))], localized=True),
@@ -1590,9 +1588,9 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
             "MCM/Config/Spoof30/config.json": '{"modName": "SpoofMod"}'})
         self.assert_refused(self.final(), "UNVERIFIED_FILL_OVERRIDE")
         self.assertEqual("AAAA WE尊É", tr.repair_mojibake_text("AAAA WE尊É"))
-        t0_mj = time.monotonic()
+        t0_mj = time.process_time()
         self.assertEqual("a" * 100000 + "é", tr.repair_mojibake_text("a" * 100000 + "é"))
-        self.assertLess(time.monotonic() - t0_mj, 0.25)
+        self.assertLess(time.process_time() - t0_mj, 0.25)
         shutil.rmtree(self.mo2 / "mods" / tr.FILL_MOD, ignore_errors=True)
         self.mod("Dup30", {"Interface/Translations/Dup30_english.txt": b"\xff\xfe" + "$D1\tUntranslated\r\n".encode("utf-16-le"),
             "MCM/Config/Dup30/config.json": '{"pages": [{"content": [{"text": "Untranslated"}]}]}'})
@@ -1803,12 +1801,12 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
             self.assertEqual(exp_p3, tr.decode_text(raw_p3))
             self.assertFalse(tr._raw_untrusted(raw_p3, exp_p3))
         self.assertEqual("AAAA HUD幅é", tr.repair_mojibake_text("AAAA HUD幅é"))
-        t0 = time.perf_counter()
+        t0 = time.process_time()
         self.assertEqual(("A" * 50 + "幅") * 8000, tr.repair_mojibake_text(("A" * 50 + "幅") * 8000))
-        self.assertLess(time.perf_counter() - t0, 0.5)
-        t1 = time.perf_counter()
+        self.assertLess(time.process_time() - t0, 0.5)
+        t1 = time.process_time()
         self.assertIsNone(tr._CE_VALUE.fullmatch("</x>" * 10000 + "<"))
-        self.assertLess(time.perf_counter() - t1, 0.2)
+        self.assertLess(time.process_time() - t1, 0.2)
         self.reset(overwrite=False)
         self.solo("FillHdr31", {"FillHdr31.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("EDID", z("FH0")), sub("FULL", z("Iron Sword"))]))])}, ["FillHdr31.esp"])
         (self.ctx.profile_dir / "loadorder.txt").write_text("FillHdr31.esp\n", encoding="utf-8")
@@ -2261,9 +2259,9 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
     def test_round35_r34_adversarial_regressions(self):
         u16 = lambda s: b"\xff\xfe" + s.encode("utf-16-le")
         raw_sf = lambda rows: struct.pack("<II", len(rows), len(db := b"".join(r[1] + b"\0" for r in rows))) + b"".join(struct.pack("<II", r[0], sum(len(x[1]) + 1 for x in rows[:i])) for i, r in enumerate(rows)) + db
-        t0 = time.monotonic()
+        t0 = time.process_time()
         self.assertIsNone(tr._CP1252_PROSE.fullmatch(b"A\xb4n\xb4N\xb4" * 2000 + b"\x81"))
-        self.assertLess(time.monotonic() - t0, 0.5)
+        self.assertLess(time.process_time() - t0, 0.5)
         self.assertIsNotNone(tr._CP1252_PROSE.fullmatch(b"A\xb4n\xb4N\xb4B"))
         for b5 in ("HP和MP", "5 套", "A 委", "HP命MP", "5 夏", "A 娘"):
             rb = b5.encode("cp950")
@@ -2404,9 +2402,9 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         self.assert_refused(self.final(), "UNVERIFIED_FILL_OVERRIDE", korean_left=1)
         self.reset()
         tr._decode_stats()
-        t0 = time.perf_counter()
+        t0 = time.process_time()
         self.assertTrue(tr._raw_untrusted(b_s80 := b"s" * 80000 + b"\x81", tr.decode_text(b_s80)))
-        self.assertLess(time.perf_counter() - t0, 1.5)
+        self.assertLess(time.process_time() - t0, 1.5)
         for s16 in ("坤夜奉奇奈宛尚屈居孫宰害徒徑徐恙", "5 夜", "5 屈", "5 害", "HP夜MP", "Night 夜", "夜mod"):
             for ch in (s16 if s16 == "坤夜奉奇奈宛尚屈居孫宰害徒徑徐恙" else (s16,)):
                 rb = ch.encode("cp950")
@@ -2663,9 +2661,9 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         for w in ("þa 1", "þz 1", "ÿa 1", "Œuvre", "Ask Šárka about it.", "100°C", "Tier\xa0A", "\xa0C", "’s", "—A"):
             self.assertEqual((w.translate(tr._ASCII_PUNCT), False), (tr.decode_text(b := w.encode("cp1252")), tr._raw_untrusted(b)), w)
         self.assertTrue(tr._raw_untrusted("浪漫 妹胳".encode("gbk")))
-        t0 = time.perf_counter()
+        t0 = time.process_time()
         tr._cyr_untrusted(b"\xb0\xb9" * 20000 + b"\x81", "")
-        self.assertLess(time.perf_counter() - t0, 0.5)
+        self.assertLess(time.process_time() - t0, 0.5)
     def test_round45_r44_adversarial_regressions(self):
         self.reset()
         p21 = ("Ветер°", "Зелье°", "Топор°", "Посох°", "Ветер№", "Зелье№", "Топор№", "Вода №№", "Амулет №№", "Свиток №№", "Кольцо №№", "Вода °°", "Вода°°", "Вода№№", "Амулет°°", "Амулет№№", "СНЕГ№№", "ЦББЕ°°", "МОДС°°")
@@ -2714,10 +2712,10 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         self.assert_raw_blocked("Ru48", raws)
         for w in ("下坠", "岩枪", "览前"): self.assertEqual((w, False), (tr.decode_text(b := w.encode("gbk")), tr._raw_untrusted(b, w)), w)
         for s in [(u.encode("cp1251") * n)[:n] for u, n in (("°°С", 40000), ("°°С", 100000), (" °°С«", 100000))] + [("Ж" + "°" * 40000 + "Сж").encode("cp1251")]:
-            t0 = time.perf_counter()
+            t0 = time.process_time()
             tr._CYR_SYM.sub(lambda m: b"\0" * len(m[0]), s)
             tr._cyr_untrusted(s, tr.decode_text(s))
-            self.assertLess(time.perf_counter() - t0, 0.5, s[:8])
+            self.assertLess(time.process_time() - t0, 0.5, s[:8])
     def test_round49_r48_adversarial_regressions(self):
         self.reset()
         p21 = ("МОЁ°", "МОЁ№", "НЕЁ°", "НЕЁ№", "ЧЬЁ°", "ЧЬЁ№", "Чьё°", "Чьё№", "ЁЖУ°", "ЁЖУ№", "ЁЛК°", "БАК°", "БАР№", "ДАЙ°", "ДАР№", "ВИН°", "ГУЛ°", "ГУТ°", "ЛИВ°")

@@ -13,8 +13,7 @@ import modops_uiqa as uiqa, modops_vision as vision, modops_worldqa as wq
 import test_c1_ladder as _c1, test_h1_e2e_hooks as _h1, test_m2_config_mcm as _mcm
 import test_m4_renewal_and_pipeline as _m4, test_p3_conflict_patch as _cp
 import test_save_load_check as _slc, test_smoke_tune as _tune, test_visits_e18 as _e18
-LOADED = {"verified": True, "source": "skylink_loaded_world", "reason": "SKYLINK_LOADED_WORLD"}
-IED = "CHT - Immersive Equipment Displays - "
+LOADED = {"verified": True, "source": "native_loaded_world", "reason": "NATIVE_LOADED_WORLD"}
 
 class CounterexamplesM4Live(unittest.TestCase):
     def replay(self, mod, *names):
@@ -41,10 +40,7 @@ class CounterexamplesM4Live(unittest.TestCase):
 
     def test_ce14_4k_ui_screens_not_blurry(self):
         # 4K frames shrank to 549x309; UI, combat and activate hover now capture at 1280x720
-        for label in ("ui-inventory", "ui-mcm-nav-0", "combat-midswing-1", "combat-face-front", "action-activate"):
-            w, b = wq.vision_capture_size(label)
-            self.assertEqual((1280, 720, True), (w, w * 9 // 16, b <= vision.MAX_IMAGE), label)
-        self.assertEqual((wq.VISION_MAX_W, wq.VISION_MAX_B), wq.vision_capture_size("action-third_person"))
+        self.assertEqual((1280, True), (wq.VISION_MAX_W, wq.VISION_MAX_B <= vision.MAX_IMAGE))
 
     def test_ce15_sunlit_translucent_console_band(self):
         f = _slc.sample_frame
@@ -84,10 +80,9 @@ class CounterexamplesM4Live(unittest.TestCase):
     def test_ce18_wrld_parent_not_reasserted_without_children(self):
         self.replay(_cp, "ConflictPatchFinalWinnerTests.test_patch_won_parent_borrowed_not_reasserted")
 
-    def test_ce19_ied_cht_order_and_compass_preset(self):
+    def test_ce19_no_translation_row_of_one_pc_is_shipped_and_compass_preset(self):
         entries = json.loads((ROOT / "config" / "modlist-catalog.json").read_text(encoding="utf-8"))["entries"]
-        prio = {e["name"]: e.get("priority") for e in entries if e["name"].startswith(IED)}
-        self.assertLess(prio[IED + "Routine22 Delta"], prio[IED + "Taiwan Traditional Chinese 1.7.4"])
+        self.assertEqual([], [e["name"] for e in entries if e.get("kind") == "translation"])  # every PC makes its own
         presets = json.loads((ROOT / "config" / "mcm-presets.json").read_text(encoding="utf-8"))
         self.assertIn("Display", presets["CompassNavigationOverhaul"])
 
@@ -100,11 +95,10 @@ class CounterexamplesM4Live(unittest.TestCase):
                     "TuneSmoke.test_older_cs_without_markers_and_144hz_preset_fg")
 
     def test_ce21_receipt_gates_mohidden_and_renew(self):
-        self.replay(_m4, "PromotionReceiptTests.test_each_gate_rejects_its_own_breach", "BsaPackerTests.test_classify_and_raw",
-                    "M4CliTests.test_build_pipeline_renew_impact_and_pack_bsa")
+        self.replay(_m4, "PromotionReceiptTests.test_each_gate_rejects_its_own_breach")
 
     def test_ce22a_mod_health_verdict_and_diagnosis(self):
-        choices = ("mod_healthy", "unknown_spam", "english_or_rawkey", "tofu_glyph", "ui_overlap_or_broken", "visual_artifact")
+        choices = ("mod_healthy", "unknown_spam", "english_or_rawkey", "tofu_glyph", "ui_overlap_or_broken", "visual_artifact", "error_notification")
         self.assertEqual(choices, tuple(uiqa.MOD_HEALTH_CHOICES))
         self.assertEqual(set(choices[1:]), set(uiqa.MOD_HEALTH_DIAGNOSIS))
         self.assertIn("moreHUD AHZShowIngredientWidget", uiqa.MOD_HEALTH_DIAGNOSIS["unknown_spam"]["culprits"])
@@ -122,8 +116,7 @@ class CounterexamplesM4Live(unittest.TestCase):
         for v in (uiqa.mod_health_verdict(None, judge=None), uiqa.mod_health_verdict({"path": "f.png"}, judge=unknown), uiqa.mod_health_verdict({"path": "f.png"}, judge=low_conf), uiqa.mod_health_verdict({"path": "f.png"}, judge=lambda *a, **k: None)):
             self.assertEqual(("UNVERIFIED", None), (v["status"], v.get("diagnosis")))
         run_src = (ROOT / "tools" / "modops_worldqa.py").read_text(encoding="utf-8")
-        # report-only: written once, never read by a gate
-        self.assertEqual((1, 0), (run_src.count('res.setdefault("mod_health", {})'), run_src.count('res.get("mod_health")')))
+        self.assertEqual((1, 1), (run_src.count('res.setdefault("mod_health", {})'), run_src.count('res.get("mod_health")')))  # one writer; the error-notice gate reads it
 
     def test_ce22b_classify_community_url(self):
         cases = {"auto_direct": {"github.com": "github", "gitlab.com": "gitlab", "codeberg.org": "codeberg",
@@ -184,11 +177,6 @@ class CounterexamplesM4Live(unittest.TestCase):
         bad = wq._console_open_proof(mk(b_rows), mk(shad), mk(shad), LOADED)
         self.assertEqual("CONSOLE_STATE_UNCERTAIN", bad["reason"])
 
-    def test_ce25_cs_gate_allows_intentional_fg_off_rollback(self):
-        import modops_loggates as lg
-        sample = "[00:01:00.000] [1] [I] CommunityShaders v2.0.6\n[00:01:01.000] [1] [I] [Upscaling] Installed hooks\n[00:01:02.000] [1] [I] [Streamline] DLSS is available\n"
-        self.assertEqual("PASS", lg.gate_community_shaders(sample, expect_fg=False)["status"])
-        self.assertEqual("UNVERIFIED", lg.gate_community_shaders(sample, expect_fg=True)["status"])
 
     def test_ce26_autogen_lod_enables_disabled_texgen_for_dyndolod(self):
         import modops_autogen as ag

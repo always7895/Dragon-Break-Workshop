@@ -5,22 +5,150 @@
   "phase": "lod_gen",
   "mode": "mo2_gui_automated",
   "pin": {
-    "label": "xLODGen (renamed xEdit)",
-    "version": "xEdit 4.1.5f",
-    "source": "copy of the pinned xEdit 4.1.5f executable",
+    "label": "xLODGen",
+    "version": "132",
+    "source": "https://github.com/sheson/xLODGen/releases/tag/v132 (author sheson; same bytes as the MEGA file of the STEP thread, compared 2026-12-23)",
     "sha256": {
-      "659faddd8dc061a9d2eddd20de925821b87e377284ce179f4538ff78bb2420cd": "xLODGen.exe = SSEEdit64.exe 4.1.5f"
+      "738b2ac42aff3c438ae5706cb33b7e1410e17a3f34da8af9a0c14cef3c270ce4": "xLODGenx64.exe of xLODGen.132.7z"
     },
     "dotnet": null
   },
   "defaults": {
-    "exe": "xLODGen.exe",
-    "process": "xLODGen",
+    "exe": "xLODGenx64.exe",
+    "process": "xLODGenx64",
     "title_regex": "LODGen",
     "output_mod": "xLODGen Terrain Output",
-    "log": "xLODGen_log.txt",
-    "success_regex": "(?m)^.*\\bDone\\b.*$",
-    "failure_regex": "(?mi)^(?:.*\\bfatal\\b.*|(?:\\[[0-9:]+\\]\\s*)?Error: (?!File not found).*)$",
-    "timeout_seconds": 7200
-  }
+    "log": "SSELODGen_log.txt",
+    "success_regex": "(?m)^.*LOD generation done\\..*$",
+    "failure_regex": "(?m)^.*(?:<Error|\\bError: |LODGen process error|Error creating textures|Error saving textures|LOD meshes generation error|Fatal: ).*$",
+    "timeout_seconds": 14400,
+    "ui_timeout_seconds": 1800,
+    "exit_wait_seconds": 300
+  },
+  "options": [
+    {
+      "why": "Terrain only: DynDOLOD makes object, tree and occlusion LOD.",
+      "values": {
+        "ObjectsLOD": 0,
+        "TreesLOD": 0,
+        "TerrainLOD": 1,
+        "Occlusion": 0,
+        "HeightMaps": 0,
+        "Seasons": 0,
+        "Chunk": 0
+      }
+    },
+    {
+      "why": "Everything of the terrain is built: meshes, colour and normals.",
+      "values": {
+        "TerrainBuildMeshes": 1,
+        "TerrainBuildDiffuseTextures": 1,
+        "TerrainBuildNormalTextures": 1
+      }
+    },
+    {
+      "why": "Author: 5 for LOD4, 10 further away (lower is finer).",
+      "values": {
+        "TerrainQualityLOD4": 5,
+        "TerrainQualityLOD8": 10,
+        "TerrainQualityLOD16": 10,
+        "TerrainQualityLOD32": 10
+      }
+    },
+    {
+      "why": "Author: 550 on the map level keeps coast lines above the water; off elsewhere.",
+      "values": {
+        "TerrainWaterDeltaLOD4": 0,
+        "TerrainWaterDeltaLOD8": 0,
+        "TerrainWaterDeltaLOD16": 0,
+        "TerrainWaterDeltaLOD32": 550
+      }
+    },
+    {
+      "why": "Author: no terrain drops at the edge of the loaded cells; hidden quads stay filled.",
+      "values": {
+        "TerrainProtectCellBorders": 1,
+        "TerrainHideQuads": 0,
+        "TerrainMaxVertsLOD4": 32767,
+        "TerrainMaxVertsLOD8": 32767,
+        "TerrainMaxVertsLOD16": 32767,
+        "TerrainMaxVertsLOD32": 32767
+      }
+    },
+    {
+      "why": "4K screen: 1024 on LOD4 and LOD8, 512 further away.",
+      "values": {
+        "TerrainDiffuseSizeLOD4": 1024,
+        "TerrainDiffuseSizeLOD8": 1024,
+        "TerrainDiffuseSizeLOD16": 512,
+        "TerrainDiffuseSizeLOD32": 512,
+        "TerrainNormalSizeLOD4": 1024,
+        "TerrainNormalSizeLOD8": 1024,
+        "TerrainNormalSizeLOD16": 512,
+        "TerrainNormalSizeLOD32": 512
+      }
+    },
+    {
+      "why": "225 is BC7 Quick: author's advice when video memory is no concern. No mipmaps: a tile is never drawn smaller than its size.",
+      "values": {
+        "TerrainDiffuseCompLOD4": 225,
+        "TerrainDiffuseCompLOD8": 225,
+        "TerrainDiffuseCompLOD16": 225,
+        "TerrainDiffuseCompLOD32": 225,
+        "TerrainNormalCompLOD4": 225,
+        "TerrainNormalCompLOD8": 225,
+        "TerrainNormalCompLOD16": 225,
+        "TerrainNormalCompLOD32": 225,
+        "TerrainDiffuseMipMapLOD4": 0,
+        "TerrainDiffuseMipMapLOD8": 0,
+        "TerrainDiffuseMipMapLOD16": 0,
+        "TerrainDiffuseMipMapLOD32": 0,
+        "TerrainNormalMipMapLOD4": 0,
+        "TerrainNormalMipMapLOD8": 0,
+        "TerrainNormalMipMapLOD16": 0,
+        "TerrainNormalMipMapLOD32": 0
+      }
+    },
+    {
+      "why": "Measured 2026-12-23: 28 PBR ground textures come closest to the plain textures of the same name at 0.75 (error 16 of 255; 29 at 1.0). Author: 0.6 to 0.7 for PBR.",
+      "values": {
+        "TerrainGammaLOD4": "0.75",
+        "TerrainGammaLOD8": "0.75",
+        "TerrainGammaLOD16": "0.75",
+        "TerrainGammaLOD32": "0.75"
+      }
+    },
+    {
+      "why": "Author: brightness and contrast stay 0.",
+      "values": {
+        "TerrainBrightnessLOD4": 0,
+        "TerrainBrightnessLOD8": 0,
+        "TerrainBrightnessLOD16": 0,
+        "TerrainBrightnessLOD32": 0,
+        "TerrainContrastLOD4": 0,
+        "TerrainContrastLOD8": 0,
+        "TerrainContrastLOD16": 0,
+        "TerrainContrastLOD32": 0
+      }
+    },
+    {
+      "why": "Author: raise steepness and bake normal maps; baked specular needs a special shader.",
+      "values": {
+        "TerrainNormalRaiseSteepnessLOD4": 1,
+        "TerrainNormalRaiseSteepnessLOD8": 1,
+        "TerrainNormalRaiseSteepnessLOD16": 1,
+        "TerrainNormalRaiseSteepnessLOD32": 1,
+        "TerrainNormalBakeMaps": 1,
+        "TerrainNormalBakeSpecs": 0,
+        "TerrainVertexColorMultiplier": "1.00"
+      }
+    },
+    {
+      "why": "Tiles without any texture layer are one plain texture: small is enough.",
+      "values": {
+        "TerrainDefaultDiffuseSize": 128,
+        "TerrainDefaultNormalSize": 128
+      }
+    }
+  ]
 }

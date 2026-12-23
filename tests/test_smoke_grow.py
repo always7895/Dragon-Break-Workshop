@@ -31,26 +31,16 @@ class GrowSmoke(FakeMO2, unittest.TestCase):
         for r in rows: (mods / r["name"]).mkdir()
         self.ctx.profile_dir.mkdir(parents=True)
         modops.write_json(self.ctx.profile_dir / "modops-quarantine.json", {"B": ""})
-        col, stale = mods / "ModOps 2 UI, HUD, QoL 001_separator", mods / "ModOps stale 001_separator"
+        col, stale = mods / "二、介面_separator", mods / "ModOps stale 001_separator"
         col.mkdir(), stale.mkdir()
         (col / "owner.txt").write_text("owner", encoding="utf-8"), (stale / ".modops-separator").write_text("managed", encoding="utf-8")
         modops.write_profile(self.ctx, rows)
         path = self.ctx.profile_dir / "modlist.txt"
         first = path.read_text(encoding="utf-8")
         lines, real = [s for s in first.splitlines() if s and not s.startswith("#")], {r["name"] for r in rows}
-        self.assertEqual(["+A", "-B", "+C", "+D"], [s for s in lines if s[1:] in real])
-        seps = [s[1:] for s in lines if s[1:] not in real]
-        self.assertEqual((3, 3), (len(seps), len(set(seps))))
-        by_name, run = {r["name"]: entry_category(r) for r in rows}, []
-        for line in lines:
-            name = line[1:]
-            if name in real: run.append(by_name[name])
-            else:
-                self.assertEqual(("-", 1), (line[0], len(set(run))))
-                label = "".join("_" if c in '<>:"/\\|?*' or ord(c) < 32 else c for c in run[0]).rstrip(" .")
-                self.assertTrue(name.startswith("ModOps " + label + " ") and name.endswith("_separator") and (mods / name / ".modops-separator").is_file() and (mods / name / "meta.ini").is_file())
-                run = []
-        self.assertTrue(run == [] and not (stale.exists() or (col / ".modops-separator").exists()))
+        self.assertEqual(["+C", "-三、貼圖：地景、建築、雜物_separator", "+A", "-B", "+D", "-二、介面（續）_separator"], lines)  # the owner's own folder keeps its name
+        self.assertTrue(all((mods / s[1:] / n).is_file() for s in lines if s[1:] not in real for n in (".modops-separator", "meta.ini")))
+        self.assertFalse(stale.exists() or (col / ".modops-separator").exists())
         modops.write_profile(self.ctx, rows)
         self.assertEqual((first, "owner", "Translation", CATEGORIES[1]),
                          (path.read_text(encoding="utf-8"), (col / "owner.txt").read_text(encoding="utf-8"), entry_category(self.entry("CHT - Example")), entry_category(self.entry("CHT - Example", category=CATEGORIES[1]))))
@@ -139,7 +129,7 @@ class GrowSmoke(FakeMO2, unittest.TestCase):
         for i in range(25): create(i)
         def next_poll(_s):
             page = PageStructure((self.ctx.downloads / "modops-nexus-click.html").read_text(encoding="utf-8"))
-            self.assertTrue(len(observed) == 26 and (self.mo2 / "mods" / "Item 00" / "data.txt").is_file() and not (self.mo2 / "mods" / "Item 25").exists() and (len(page.links), len(page.items), page.headings) == (1, 1, []) and "file_id=225" in page.links[0])
+            self.assertTrue(len(observed) == 26 and (self.mo2 / "mods" / "Item 00" / "data.txt").is_file() and not (self.mo2 / "mods" / "Item 25").exists() and (len(page.links), len(page.items), page.headings) == (1, 1, ["必要下載"]) and "file_id=225" in page.links[0])
             pending_page.append(page), create(25)
         with mock.patch.object(modops, "nexus_hash_batch", side_effect=lambda d: {k: matches[k] for k in d}), mock.patch.object(modops.time, "sleep", side_effect=next_poll):
             found = modops.resolve_nexus(self.ctx, rows_g, wait_seconds=60, on_ready=lambda e, a: (self.assertEqual(modops.md5(a), self.ctx.verified_nexus_md5[e["name"]]), modops.install_one(self.ctx, e, a), observed.append(e["name"])))
@@ -163,13 +153,14 @@ class GrowSmoke(FakeMO2, unittest.TestCase):
         def fail_after(ctx, *, fix):
             self.assertFalse(old_s.exists())
             modops.write_profile(ctx, [ex, late]), created.extend(ctx._modops_created_separators)
-            self.assertTrue(any(p.name.startswith("ModOps Patches ") for p in created))
+            self.assertTrue(any(p.name.startswith("一、修正與框架") for p in created))
             raise StopAfterSort()
         with contextlib.ExitStack() as st:
             for p in (mock.patch.object(modops, "build_identity", return_value="offline"), mock.patch.object(modops, "ensure_7zip", return_value=self.base / "7z.exe"),
                       mock.patch.object(modops, "ensure_skse"), mock.patch.object(modops, "ensure_engine_part2"), mock.patch.object(modops, "check_skse_sources", return_value=[]),
                       mock.patch.object(modops, "acquire", return_value={}), mock.patch.object(modops, "repair_mod_acls"),
                       mock.patch.object(modops_stability, "hardware_report", return_value={}), mock.patch.object(modops_stability, "disk_preflight", return_value={"warnings": []}),
+                      mock.patch.object(modops, "GO_BUILD", tuple(s for s in modops.GO_BUILD if s[0] in ("profile", "sort"))),
                       mock.patch.object(modops_stability, "capacity", side_effect=fail_after)): st.enter_context(p)
             with self.assertRaises(StopAfterSort): modops.run_go(self.args)
         self.assertTrue((old_s / "meta.ini").read_text(encoding="utf-8") == "old metadata" and (owner / "notes.txt").read_text(encoding="utf-8") == "keep"

@@ -63,12 +63,12 @@ class Hub(unittest.TestCase):
 class Upgrades(unittest.TestCase):
     def up(self, *names, tier="4K", cats=("MAIN",) * 3, plugins=((), (), ())):
         files = [ROW(i + 1, n, c) for i, (n, c) in enumerate(zip(names, cats))]
-        return [r["variants"] for r in size.same_page_upgrades([{"name": "E", "modid": 1, "fileid": 1}], lambda _m: files, lambda _m, f: None if plugins[f - 1] is None else ["a.dds", *plugins[f - 1]], tier)]
+        return [(r["code"], r["fileid"]) for r in size.repick([{"name": "E", "modid": 1, "fileid": 1}], {1: files}, lambda pairs: {f: plugins[f - 1] for _, f in pairs}, tier)]
     def test_only_a_clean_resolution_step(self):
-        self.assertEqual([{"2K": 1, "4K": 2}], self.up("Rocks 2K", "Rocks 4K", "Rocks 8K"))
+        self.assertEqual([("LOWRES", 2)], self.up("Rocks 2K", "Rocks 4K", "Rocks 8K"))
         for names in (("Ennead 2K Rusted", "Ennead 4K Clean"), ("Rocks 2K", "Rocks PBR 4K"), ("Rocks 2K", "Rocks 4K Deutsch"), ("Rocks 2K", "Rocks 8K"), ("Rocks", "Rocks 4K"), ("Rocks 2K", "Rocks 4K", "Rocks - 4K")): self.assertEqual([], self.up(*names), names)
         two = "Rocks 2K", "Rocks 4K"
-        self.assertEqual([[]] * 4, [self.up(*two, cats=("MAIN", "REMOVED")), self.up(*two, plugins=((), ("a.esp",))), self.up(*two, plugins=((), None)), self.up(*two, tier="2K")])
+        self.assertEqual([[], [], [("LOWRES", 2)], []], [self.up(*two, cats=("MAIN", "REMOVED")), self.up(*two, plugins=((), ("a.esp",))), self.up(*two, plugins=((), None)), self.up(*two, tier="2K")])
         kinds = [size.classify_unavailable({"variants": v}) for v in ({"default": 5}, {"4k_gray": 1, "4k_black": 2}, {"fur": 1, "no_fur": 2}, {"high_resolution": 1, "low_resolution": 2})]
         self.assertEqual(["SINGLE_FILE", "CONTENT_CHOICE", "CONTENT_CHOICE", "UNKNOWN_RESOLUTION"], kinds)
         rows = src._batch_mod_files([1], query_fn=lambda *_: {"m0": [{"fileId": 1, "sizeInBytes": "8888"}, {"fileId": 2, "sizeInBytes": "x"}]}, files_fn=None, calls=[0], cap=1)[1]
@@ -77,7 +77,7 @@ class Upgrades(unittest.TestCase):
 class Page(e8b._Fixtures, unittest.TestCase):
     def test_four_card_kinds_parse_as_required_only(self):
         compat = {"status": "PENDING_OWNER_CLICK", "nexus_modid": 52, "file_id": 72, "file_name": "CC&#39;s Patch", "file_check": "MATCH", "patch_plugins": ["G.esp"], "patch_for": ["Gamma"], "trigger_plugin": "T.esp", "size_bytes": 2**21, "file_version": "1.2", "file_category": "OPTIONAL", "checked_at": 86400}
-        card = lambda mid, **kw: {"name": f"M{mid}", "modid": mid, "fileid": mid * 10, "reason": "replaces Old", **kw}
+        card = lambda mid, **kw: {"name": f"M{mid}", "modid": mid, "fileid": mid * 10, "replaces": "Old", **kw}
         oc.save_optional(self.ctx.downloads, "renewals", [card(60), {"name": "gh", "modid": None, "url": "https://github.com/a/b"}])
         oc.save_optional(self.ctx.downloads, "expansions", [card(61), card(62)])
         (mod := self.ctx.mo2 / "mods" / "Done").mkdir(parents=True)
@@ -89,20 +89,18 @@ class Page(e8b._Fixtures, unittest.TestCase):
                 oc.write_page_with_state(self.ctx, required, optional=[{"name": "Tex 4K", "modid": 53, "fileid": 73, "archive": "t.7z"}], compat=[compat])
                 self.assertEqual([(4000, 1)] * len(required), [(e["modid"], e["fileid"]) for e in add.pending_nexus_click_entries(page)])
                 text = self.page()
-                self.assertEqual(len(required), text.count("click Files / Slow Download"))
-        for part in ('<li data-group="4k"><a', '<li data-group="4k" data-kind="renewal"><a', '<li data-group="4k" data-kind="expansion"><a', '<li data-group="compat"><a', "CC's Patch", "compatibility patch for Gamma; pairs with T.esp; version 1.2; 2.0 MB; OPTIONAL; checked 1970-01-02 00:00 UTC", "replaces Old", "Nothing to click", "optional 4K upgrades"): self.assertIn(part, text)
+                self.assertEqual(len(required), text.count('data-group="required"'))
+        for part in ('<li data-group="4k"><a', '<li data-group="4k" data-kind="renewal"><a', '<li data-group="4k" data-kind="expansion"><a', '<li data-group="compat"><a', "CC's Patch", "用途：〈Gamma〉的補丁", "版本：1.2 ｜ 大小：2.0 MB", "用途：取代〈Old〉", "還要下載 <b>1</b> 個檔案", "<h3>畫質升級", "<h3>更新", "<h3>新增"): self.assertIn(part, text)
         self.assertEqual([], [s for s in ("mods/62?", "github.com", "&amp;#39;", 'data-group="stalled"') if s in text])
     def test_renewal_and_expansion_state(self):
         (slots := self.base / "slots.json").write_text(json.dumps({**src._slots_cfg(), "slots": [{"slot_id": "s", "category": "Core", "known_candidates": [{"id": "a", "modid": 4000}, {"id": "b", "modid": 9100, "fileid": 5, "size_bytes": 7, "quality_tier": 3, "supersedes": ["a"], "save_safe": True}]}]}), encoding="utf-8")
         state = lambda group: [(r["modid"], r["fileid"], r["size_bytes"], r["kind"]) for r in oc.load_state(self.ctx.downloads).get(group, ())]
         for write, want in ((False, []), (True, [(9100, 5, 7, "renewal")])): self.assertEqual((1, want), (len(src.discover_renewal_spec(self.ctx, slots_path=slots, write=write)["owner_click_needed"]), state("renewals")))
         def wave(_ctx, tier, *, output_path, click_output, **_kw):
-            src.write_click_list_html(click_output, "w", [{"modid": 8, "fileid": 9, "size_bytes": 1, "name": "N", "url": "https://x"}, {"modid": None, "name": "gh", "url": "https://github.com/a/b"}])
             output_path.write_text("{}", encoding="utf-8")
-            return {"count": 1, "auto_direct": 0, "grow_ok": True, "grow_error": None, "source_breakdown": {"global_auto_direct": 0}}
+            return {"click_rows": [{"modid": 8, "fileid": 9, "size_bytes": 1, "name": "N", "url": "https://x"}, {"modid": None, "name": "gh", "url": "https://github.com/a/b"}], "count": 1, "auto_direct": 0, "grow_ok": True, "grow_error": None, "source_breakdown": {"global_auto_direct": 0}}
         with mock.patch.object(src, "curate_tier_batch", wave):
             for apply, want in ((False, []), (True, [(8, 9, 1, "expansion")])): self.assertEqual((2, want), (src.curate_to_tier(self.ctx, 2000, step_budget=1, apply=apply)["click_count"], state("expansions")))
-    def test_go_stage_rewrite_keeps_nmm(self):
-        with mock.patch.object(modops_nexus_api, "mo2_handler_matches", return_value=True): self.assertEqual("OK", self.run_stage()["status"])
-        self.assertTrue("file_id=12&amp;nmm=1" in self.page() and not modops._NMM)
+    def test_go_stage_caches_the_hub(self):
+        self.assertEqual("OK", self.run_stage()["status"])
         self.assertIn("777|target.esp|target - other patch.esp", json.loads((self.ctx.profile_dir / cpp.FILE_CACHE).read_text(encoding="utf-8")))

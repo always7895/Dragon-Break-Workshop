@@ -5,6 +5,7 @@
 #include <RE/Skyrim.h>
 #include <SKSE/SKSE.h>
 #include <Windows.h>
+#include <Psapi.h>
 
 #include <algorithm>
 #include <atomic>
@@ -65,7 +66,7 @@ namespace
     const SKSE::TaskInterface* taskInterface = nullptr;
     bool menuSinkInstalled = false;  // accessed only by the game task
     bool controlPending = false;  // protected by controlResultMutex
-    std::uint64_t controlGeneration = 0;
+    std::uint64_t controlGeneration = 0, controlClaimed = 0;
     std::string controlQueuedId;
     std::atomic<bool> controlExpired{ false };
     std::filesystem::path requestPath, replyPath, inputTracePath;
@@ -291,10 +292,9 @@ namespace
     auto* QAShout() { return RE::TESForm::LookupByID<RE::TESShout>(0x13E07); }   // Unrelenting Force
     auto* QAShield() { return RE::TESForm::LookupByID<RE::TESObjectARMO>(0x12EB6); }  // Iron Shield
     auto* Greatsword() { return RE::TESForm::LookupByID<RE::TESObjectWEAP>(0x1359D); }  // IronGreatsword (combat QA two-hander)
-    void SetCurrentShoutDirect(RE::PlayerCharacter* player, RE::TESShout* shout) {
-        auto* process = player->GetActorRuntimeData().currentProcess;
-        if (process && process->high) process->high->currentShout = shout;
-    }
+    // The equipped power. HighProcessData::currentShout only names the shout being cast right now.
+    RE::TESForm*& SelectedPower(RE::PlayerCharacter* player) { return player->GetActorRuntimeData().selectedPower; }
+    RE::FormID SelectedPowerID(RE::PlayerCharacter* player) { return SelectedPower(player) ? SelectedPower(player)->GetFormID() : 0; }
     auto* Slot(bool left) { return RE::TESForm::LookupByID<RE::BGSEquipSlot>(left ? 0x13F43 : 0x13F42); }
     RE::FormID EquippedID(RE::PlayerCharacter* player, bool left) {
         auto* form = player->GetEquippedObject(left);
@@ -346,6 +346,7 @@ namespace
     constexpr RE::FormID kHorseBase = 0x23AB2;    // EncHorseSaddledBrown
     constexpr RE::FormID kAlvorRef = 0x13482;     // AlvorREF (NPC_ 0x13475)
     constexpr RE::FormID kSigridRef = 0x13483;    // SigridREF (NPC_ 0x13476)
+    constexpr RE::FormID kZaynabiRef = 0x74348;   // Zaynabi, a Khajiit woman (persistent caravan reference)
     constexpr float kDummyDistance = 90.0f;       // melee reach in front of the QA player
     constexpr float kHorseDistance = 200.0f;
     constexpr float kFaceDistance = 90.0f;        // eye-to-face distance of the close-up
@@ -355,7 +356,7 @@ namespace
     constexpr RE::FormID kKillMoveGlobal = 0x00100F19;         // KillMove TESGlobal (Skyrim.esm)
     constexpr const char* kTdmLockVariable = "TDM_TargetLock";   // graph variable written by TrueDirectionalMovement
     constexpr const char* kTkDodgingVariable = "bIsDodging";     // graph variable of TK Dodge RE Addon
-    RE::ActorHandle dummyHandle, horseHandle, faceRestrainedHandle;
+    RE::ActorHandle dummyHandle, horseHandle, faceFrozenHandle;
     constexpr RE::FormID kBanditFaction = 0x1BCC0, kPlayerEnemyFaction = 0x1DD0F;   // WEPlayerEnemy: hostile to the player only
     bool dummyFactionsOk = false;
     std::vector<RE::FormID> ambientAggressors;   // non-dummy actors calmed by combat_quiet
@@ -365,14 +366,14 @@ namespace
     std::string restoreFailedTerms = "[]";
     bool dummyAiHeld = false, dummyEngaged = false, dummyFrozenForFace = false, faceCameraActive = false, combatNoTgm = false;
     RE::NiPoint3 faceSavedPos{}, faceSavedAng{};
-    bool faceSavedValid = false;
-    float faceSavedSpeedMult = -1.0f;
+    bool faceSavedValid = false, faceSheathed = false;
+    Clock::time_point faceMovedAt{};
     struct KillMoveState {
         bool active = false, hasRandom = false, hasEnable = false, hasVats = false, vats = false;
         float random = 50.0f, enableVal = 1.0f;
     } killMoveState;
     RE::FormID dummySinkFor = 0;
-    std::atomic<std::uint32_t> tkDodgeEvents{ 0 }, dummyStaggerEvents{ 0 }, attackEvents{ 0 }, powerAttackEvents{ 0 }, killMoveEvents{ 0 };
+    std::atomic<std::uint32_t> tkDodgeEvents{ 0 }, dummyStaggerEvents{ 0 }, attackEvents{ 0 }, powerAttackEvents{ 0 }, killMoveEvents{ 0 }, bowFireEvents{ 0 }, jumpEvents{ 0 };
     std::atomic<std::int64_t> lastAttackEventMs{ -1 }, lastKillMoveStartMs{ -1 };   // steady-clock ms of newest graph events
     std::atomic<bool> dummyStaggerLatched{ false };
     std::mutex lastEventMutex;
@@ -415,6 +416,8 @@ namespace
                     lastKillMoveStartMs.store(std::chrono::duration_cast<std::chrono::milliseconds>(
                         std::chrono::steady_clock::now().time_since_epoch()).count());
                 }
+                if (lower.find("bowfire") != std::string::npos || lower.find("arrowrelease") != std::string::npos) bowFireEvents.fetch_add(1);
+                if (lower == "jumpup") jumpEvents.fetch_add(1);
                 // Action QA attack evidence: swing, hit-frame and stop events (vanilla and BFCO names).
                 if (lower.find("weaponswing") != std::string::npos || lower.find("weaponleftswing") != std::string::npos ||
                     lower.find("hitframe") != std::string::npos || lower.find("attackstop") != std::string::npos ||
@@ -556,21 +559,13 @@ namespace
         }
         handle = RE::ActorHandle();
     }
-    void ReleaseRestrainedFaceActor() {
-        if (auto* restrained = ActorFromHandle(faceRestrainedHandle); ActorUsable(restrained)) {
-            if (auto* st = restrained->AsActorState(); st && st->GetLifeState() == RE::ACTOR_LIFE_STATE::kRestrained)
-                restrained->SetLifeState(RE::ACTOR_LIFE_STATE::kAlive);
-            if (faceSavedSpeedMult >= 0.0f) {
-                if (auto* owner = restrained->AsActorValueOwner())
-                    owner->SetActorValue(RE::ActorValue::kSpeedMult, faceSavedSpeedMult);
-            }
-        }
-        faceSavedSpeedMult = -1.0f;
-        faceRestrainedHandle = RE::ActorHandle();
+    void ReleaseFrozenFaceActor() {
+        if (auto* frozen = ActorFromHandle(faceFrozenHandle); ActorUsable(frozen)) frozen->EnableAI(true);
+        faceFrozenHandle = RE::ActorHandle();
     }
     // Remove the dummy and the horse. A mounted horse is left alone (the caller must dismount first).
     void CleanupCombatActors(RE::PlayerCharacter* player) {
-        ReleaseRestrainedFaceActor();
+        ReleaseFrozenFaceActor();
         RemoveActor(dummyHandle);
         dummyAiHeld = dummyEngaged = dummyFrozenForFace = false;
         if (ActorFromHandle(horseHandle) && player && player->IsOnMount()) {
@@ -722,12 +717,12 @@ namespace
         auto* weapon = form ? form->As<RE::TESObjectWEAP>() : nullptr;
         return weapon ? static_cast<int>(weapon->GetWeaponType()) : -1;
     }
-    // Face close-up: the subject (dummy, Alvor, Sigrid) is brought to the fixed spot ahead of the player when
+    // Face close-up: the subject (dummy, Alvor, Sigrid, Zaynabi) is brought to the fixed spot ahead of the player when
     // it is not already loaded in the player's cell, then the player is moved to kFaceDistance in front of
     // its face, turned to it, and the camera is forced to first person. Returns true only once framed.
     RE::Actor* FaceSubject(int which) {
         if (which == 0) return ActorFromHandle(dummyHandle);
-        auto* ref = RE::TESForm::LookupByID<RE::TESObjectREFR>(which == 1 ? kAlvorRef : kSigridRef);
+        auto* ref = RE::TESForm::LookupByID<RE::TESObjectREFR>(which == 1 ? kAlvorRef : which == 2 ? kSigridRef : kZaynabiRef);
         return ref ? ref->As<RE::Actor>() : nullptr;
     }
     float faceDistanceNow = 0.0f;
@@ -741,14 +736,21 @@ namespace
                            subject->GetParentCell() != player->GetParentCell())) {
             if (faceMovedFor != subject->GetFormID()) {
                 subject->MoveTo(player);   // bring the villager to the QA spot once; 3D loads on later frames
-                faceMovedFor = subject->GetFormID();
+                faceMovedFor = subject->GetFormID(); faceMovedAt = Clock::now();
                 Log("QA_FACE_NPC_MOVED_TO_SPOT");
                 return false;
             }
             if (subject->IsDisabled()) return false;
         }
-        if (!subject->Is3DLoaded()) return false;
+        // Fresh 3D needs a moment of live animation before it is frozen, or the face shot shows a bind pose.
+        if (!subject->Is3DLoaded() || (faceMovedFor == subject->GetFormID() && Clock::now() - faceMovedAt < std::chrono::milliseconds(1500)))
+            return false;
         faceSubjectLoaded = true;
+        if (auto* hands = player->AsActorState(); hands->IsWeaponDrawn()) {   // a raised weapon covers the face
+            if (hands->GetWeaponState() == RE::WEAPON_STATE::kDrawn) player->DrawWeaponMagicHands(false);
+            drawUntil = Clock::time_point{}; faceSheathed = true;
+            return false;
+        }
         if (faceFramedFor == subject->GetFormID() && faceCameraActive && faceSavedValid) {
             // Already framed: read back only, so repeated requests never snap the actors again.
             const float now = player->GetPosition().GetDistance(subject->GetPosition());
@@ -774,11 +776,15 @@ namespace
             subject->SetPosition(faceSavedPos, true);
             subject->SetAngle(RE::NiPoint3(0.0f, 0.0f, eastYaw));
         }
-        if (which == 0 && !dummyFrozenForFace) {
+        if (which == 0 ? !dummyFrozenForFace : faceFrozenHandle != subject->GetHandle()) {
+            // A villager with live AI walks into the camera (90 to 43 units in 0.5 s) and pushes the player.
+            ReleaseFrozenFaceActor();
             subject->EnableAI(false);
-            dummyFrozenForFace = true;
-            Log("QA_FACE_DUMMY_AI_FROZEN");
-        } else if (which != 0) {
+            if (which == 0) dummyFrozenForFace = true;
+            else faceFrozenHandle = subject->GetHandle();
+            Log("QA_FACE_SUBJECT_AI_FROZEN");
+        }
+        if (which != 0) {
             if (auto* pl = RE::ProcessLists::GetSingleton()) {
                 pl->StopCombatAndAlarmOnActor(player, false);
                 pl->StopCombatAndAlarmOnActor(subject, false);
@@ -786,22 +792,8 @@ namespace
             player->StopCombat();
             subject->StopCombat();
             subject->StopAlarmOnActor();
-            subject->StopMoving(1.0f);
-            if (faceRestrainedHandle != subject->GetHandle()) {
-                ReleaseRestrainedFaceActor();
-                if (auto* owner = subject->AsActorValueOwner()) {
-                    const float cur = owner->GetActorValue(RE::ActorValue::kSpeedMult);
-                    faceSavedSpeedMult = (std::isfinite(cur) && cur > 0.0f) ? cur : 100.0f;
-                    owner->SetActorValue(RE::ActorValue::kSpeedMult, 0.0f);
-                } else {
-                    faceSavedSpeedMult = -1.0f;
-                }
-                subject->SetLifeState(RE::ACTOR_LIFE_STATE::kRestrained);
-                faceRestrainedHandle = subject->GetHandle();
-            }
-            const RE::NiPoint3 roadSpot(faceSavedPos.x + std::sin(faceSavedAng.z) * kDummyDistance,
-                                        faceSavedPos.y + std::cos(faceSavedAng.z) * kDummyDistance, faceSavedPos.z);
-            subject->SetPosition(roadSpot, true);
+            subject->SetPosition(RE::NiPoint3(faceSavedPos.x + std::sin(faceSavedAng.z) * kDummyDistance,
+                                              faceSavedPos.y + std::cos(faceSavedAng.z) * kDummyDistance, faceSavedPos.z), true);
             subject->StopMoving(1.0f);
         }
         const auto target = subject->GetPosition();
@@ -827,8 +819,23 @@ namespace
         faceFramedFor = subject->GetFormID();
         return true;
     }
+    // Dialogue QA: bring Sigrid in front of the player, then activate her the way the player does.
+    bool TalkToVillager(RE::PlayerCharacter* player) {
+        auto* npc = FaceSubject(2);
+        if (!ActorUsable(npc)) return false;
+        const float distance = npc->GetPosition().GetDistance(player->GetPosition());
+        if (distance > 250.0f) { npc->MoveTo(player); return false; }
+        if (!npc->Is3DLoaded()) return false;
+        if (distance < 60.0f) { npc->SetPosition(AheadOf(player, kDummyDistance), true); return false; }
+        return npc->ActivateRef(player, 0, nullptr, 1, false);
+    }
     void EndFaceCamera(RE::PlayerCharacter* player) {
-        ReleaseRestrainedFaceActor();
+        ReleaseFrozenFaceActor();
+        if (faceSheathed && player) {
+            player->DrawWeaponMagicHands(true);
+            drawUntil = Clock::now() + std::chrono::seconds(3); drawUntilDrawn = true;
+        }
+        faceSheathed = false;
         if (dummyFrozenForFace && faceSavedValid) {
             if (auto* frozenDummy = ActorFromHandle(dummyHandle); ActorUsable(frozenDummy) && !frozenDummy->IsDead()) {
                 const RE::NiPoint3 staging(faceSavedPos.x + std::sin(faceSavedAng.z) * (kFaceDistance + 120.0f),
@@ -1005,12 +1012,10 @@ namespace
                         base->actorEffects->RemoveShout(QAShout());
                     original.addedShout = false;
                 }
-                const auto* current = player->GetCurrentShout();
-                if ((current ? current->GetFormID() : 0) != original.shout) {
-                    if (original.shout && RE::TESForm::LookupByID<RE::TESShout>(original.shout))
-                        RE::ActorEquipManager::GetSingleton()->EquipShout(player,
-                            RE::TESForm::LookupByID<RE::TESShout>(original.shout));
-                    else SetCurrentShoutDirect(player, nullptr);
+                if (SelectedPowerID(player) != original.shout) {
+                    if (auto* shout = RE::TESForm::LookupByID<RE::TESShout>(original.shout))
+                        RE::ActorEquipManager::GetSingleton()->EquipShout(player, shout);
+                    else SelectedPower(player) = RE::TESForm::LookupByID(original.shout);
                 }
             }
             original.addedBow = original.addedArrows = original.addedBook = original.addedShield = false; bookBaseFormTried = false;
@@ -1037,7 +1042,7 @@ namespace
         term(!CombatActorsPresent(), "combat_actors_present");
         term(!killMoveState.active, "killmove_setting");
         term(!QAShout() || (player->HasShout(QAShout()) == original.knowsShout &&
-                (player->GetCurrentShout() ? player->GetCurrentShout()->GetFormID() : 0) == original.shout), "shout");
+                SelectedPowerID(player) == original.shout), "shout");
         term(PlayerState(player)->IsWeaponDrawn() == original.drawn, "weapon_drawn");
         const bool verified = failed.empty();
         restoreFailedTerms = "[" + failed + "]";
@@ -1088,7 +1093,7 @@ namespace
     }
     // shortcut: locks the weather the sky already shows (the exterior's own region weather), not a named
     // heavy weather; the reply records its FormID and the hour so the sample stays comparable.
-    bool Vista(bool on) {
+    bool Vista(bool on, float hour = 12.0f) {
         auto* sky = RE::Sky::GetSingleton();
         if (!on) {
             if (vistaLocked.exchange(false)) {
@@ -1102,7 +1107,7 @@ namespace
         auto* weather = sky->currentWeather ? sky->currentWeather : sky->defaultWeather;
         if (!weather) return false;
         sky->ForceWeather(weather, true);
-        calendar->gameHour->value = 12.0f;
+        calendar->gameHour->value = hour;
         vistaLocked.store(true);
         Log("QA_VISTA_LOCKED");
         return true;
@@ -1193,7 +1198,7 @@ namespace
         original.bookCount = QAItemCount(player, QABook());
         original.knowsHealing = Healing() && player->HasSpell(Healing());
         original.knowsShout = QAShout() && player->HasShout(QAShout());
-        original.shout = player->GetCurrentShout() ? player->GetCurrentShout()->GetFormID() : 0;
+        original.shout = SelectedPowerID(player);
         original.shieldCount = QAItemCount(player, QAShield());
         original.greatswordCount = QAItemCount(player, Greatsword());
         qaActivateIssued = false;
@@ -1357,7 +1362,154 @@ namespace
             Finite(perf.avgFps), Finite(perf.maxMs));
     }
 
-    ControlResult BuildControlReply(const std::string& id, const std::string& command,
+    // ---- World tour (modops_tour.py): console text, menus by name and a survey of what stands around the player ----
+    std::string surveyFields;
+    std::string JsonText(const char* text) {
+        std::string out;
+        for (const char* c = text ? text : ""; *c && out.size() < 110; ++c)
+            out += *c == '\\' ? '/' : (static_cast<unsigned char>(*c) < 0x20 || *c == '"') ? '_' : *c;
+        // An odd byte of another code page would make the whole reply unreadable.
+        for (auto& c : out) if (static_cast<unsigned char>(c) >= 0x80) c = '_';
+        return out;
+    }
+    std::string RefRow(RE::TESObjectREFR* ref) {
+        auto* base = ref->GetBaseObject();
+        auto* model = base ? base->As<RE::TESModel>() : nullptr;
+        auto* placed = ref->GetFile(-1);
+        auto* form = base ? base->GetFile(-1) : nullptr;
+        return fmt::format(R"(["{:08X}","{}","{}","{}"])", ref->GetFormID(), JsonText(placed ? placed->fileName : ""),
+                           JsonText(form ? form->fileName : ""), JsonText(model ? model->GetModel() : ""));
+    }
+    // "@<base id> text" runs on the nearest loaded reference of that base, plain text on the player.
+    // "menu <name>" shows a menu, "barter" and "train" need a target. Accepted is no proof: Python reads the state back.
+    bool TourCommand(RE::PlayerCharacter* player, std::string text) {
+        RE::TESObjectREFR* target = player;
+        if (text.starts_with('@')) {
+            const auto space = text.find(' ');
+            const auto base = static_cast<RE::FormID>(std::strtoul(text.c_str() + 1, nullptr, 16));
+            if (space == std::string::npos || !base) return false;
+            text.erase(0, space + 1);
+            target = nullptr;
+            float best = 1.0e30f;
+            RE::TES::GetSingleton()->ForEachReferenceInRange(player, 4000.0f, [&](RE::TESObjectREFR* ref) {
+                if (ref && ref != player && !ref->IsDisabled() && !ref->IsDeleted() && ref->Is3DLoaded() &&
+                    ref->GetBaseObject() && ref->GetBaseObject()->GetFormID() == base) {
+                    const float distance = ref->GetPosition().GetDistance(player->GetPosition());
+                    if (distance < best) { best = distance; target = ref; }
+                }
+                return RE::BSContainer::ForEachResult::kContinue;
+            });
+            if (!target) return false;
+        }
+        const auto handle = target->GetHandle();
+        // After this reply is built: a cell change must not pull the player's cell away under the reply's own reads.
+        taskInterface->AddTask([handle, text] {
+            auto ref = handle.get();
+            if (!ref) return;
+            auto* actor = ref->As<RE::Actor>();
+            if (text.starts_with("menu ")) {
+                if (auto* queue = RE::UIMessageQueue::GetSingleton()) queue->AddMessage(text.substr(5), RE::UI_MESSAGE_TYPE::kShow, nullptr);
+            } else if (text == "barter") {
+                if (actor) RE::BarterMenu::OpenMenu(actor);
+            } else if (text == "train") {
+                auto* vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
+                RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor> done;
+                if (vm && actor) vm->DispatchStaticCall("Game", "ShowTrainingMenu", RE::MakeFunctionArguments(static_cast<RE::Actor*>(actor)), done);
+            } else if (auto* script = RE::IFormFactory::Create<RE::Script>()) {
+                script->SetCommand(text);
+                script->CompileAndRun(ref.get());
+                delete script;
+            }
+            SKSE::log::info("event=QA_TOUR_COMMAND_RUN text={} tid={}", text, ::GetCurrentThreadId());
+        });
+        return true;
+    }
+    constexpr std::array kTourMenus{ "Crafting Menu"sv, "BarterMenu"sv, "ContainerMenu"sv, "Lockpicking Menu"sv, "Training Menu"sv,
+        "LevelUp Menu"sv, "RaceSex Menu"sv, "MapMenu"sv, "StatsMenu"sv, "Sleep/Wait Menu"sv, "Journal Menu"sv, "InventoryMenu"sv };
+    void Survey(RE::PlayerCharacter* player) {
+        std::uint32_t refs = 0, actors = 0, unloaded = 0, floating = 0;
+        std::string suspects, seen;
+        int suspectRows = 0, seenRows = 0;
+        auto* tes = RE::TES::GetSingleton();
+        auto* cell = player->GetParentCell();
+        auto* world = cell->GetbhkWorld();
+        tes->ForEachReferenceInRange(player, 5000.0f, [&](RE::TESObjectREFR* ref) {
+            constexpr auto next = RE::BSContainer::ForEachResult::kContinue;
+            auto* base = ref && ref != player && !ref->IsDisabled() && !ref->IsDeleted() ? ref->GetBaseObject() : nullptr;
+            if (!base) return next;
+            ++refs;
+            auto* actor = ref->As<RE::Actor>();
+            if (actor) ++actors;
+            auto* model = base->As<RE::TESModel>();
+            const char* why = nullptr;
+            const bool standing = base->Is(RE::FormType::Container) || base->Is(RE::FormType::Furniture) || (actor && !actor->IsDead());
+            if (!actor && model && model->GetModel() && *model->GetModel() && !base->IsMarker() && !ref->Is3DLoaded() &&
+                ref->GetPosition().GetDistance(player->GetPosition()) < 3000.0f) { ++unloaded; why = "unloaded"; }
+            else if (standing && ref->Is3DLoaded()) {
+                const auto at = ref->GetPosition();
+                float land = 0.0f;
+                const bool outside = cell->IsExteriorCell() && tes->GetLandHeight(at, land);
+                // Only air: no land just below, and a ray from under the object meets nothing for 150 units.
+                if ((!outside || at.z - land > 150.0f) &&
+                    RayClear(world, { at.x, at.y, at.z - 4.0f }, { at.x, at.y, at.z - 154.0f }).value_or(false)) { ++floating; why = "floating"; }
+            }
+            if (why && suspectRows++ < 8) suspects += fmt::format(R"({}["{}",{}])", suspects.empty() ? "" : ",", why, RefRow(ref));
+            return next;
+        });
+        // What the camera really looks at: one ray per field of a 6 x 4 grid.
+        if (auto* camera = RE::PlayerCamera::GetSingleton(); camera && camera->cameraRoot && world) {
+            const auto& turn = camera->cameraRoot->world.rotate.entry;
+            const auto eye = camera->cameraRoot->world.translate;
+            const float scale = RE::bhkWorld::GetWorldScale();
+            std::vector<RE::TESObjectREFR*> known;
+            RE::BSReadLockGuard lock(world->worldLock);
+            for (int i = 0; i < 24; ++i) {
+                const float right = (i % 6 - 2.5f) * 0.30f, up = (1.5f - i / 6) * 0.26f;
+                RE::NiPoint3 way{ turn[0][1] + turn[0][0] * right + turn[0][2] * up, turn[1][1] + turn[1][0] * right + turn[1][2] * up,
+                                  turn[2][1] + turn[2][0] * right + turn[2][2] * up };
+                RE::bhkPickData pick;
+                pick.rayInput.from = RE::hkVector4((eye + way * 60.0f) * scale);
+                pick.rayInput.to = RE::hkVector4((eye + way * 9000.0f) * scale);
+                pick.ray = pick.rayInput.to - pick.rayInput.from;
+                pick.rayInput.filterInfo.SetCollisionLayer(RE::COL_LAYER::kLOS);
+                pick.rayOutput.Reset();
+                if (!world->PickObject(pick) || pick.pickFailed || !pick.rayOutput.HasHit()) continue;
+                auto* ref = RE::TESHavokUtilities::FindCollidableRef(*pick.rayOutput.rootCollidable);
+                if (!ref || ref == player || std::ranges::find(known, ref) != known.end()) continue;
+                known.push_back(ref);
+                seen += fmt::format("{}{}", seenRows++ ? "," : "", RefRow(ref));
+            }
+        }
+        PROCESS_MEMORY_COUNTERS_EX memory{};
+        ::K32GetProcessMemoryInfo(::GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&memory), sizeof(memory));
+        auto* vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
+        std::size_t stacks = 0;
+        if (vm) { RE::BSSpinLockGuard lock(vm->runningStacksLock); stacks = vm->allRunningStacks.size(); }
+        auto* first = cell->GetFile(0);
+        auto* last = cell->GetFile(-1);
+        // Who the player is now, and three settings as the running game holds them (null: the game knows no such setting).
+        auto* race = player->GetRace();
+        auto* actorBase = player->GetActorBase();
+        auto* left = player->GetEquippedObject(true);
+        auto* right = player->GetEquippedObject(false);
+        std::string settings;
+        for (const char* name : { "fMusicUnDuckingSeconds:Audio", "uLargeRefLODGridSize:General", "iMaxDesired:Particles" }) {
+            auto* own = RE::INISettingCollection::GetSingleton();
+            auto* prefs = RE::INIPrefSettingCollection::GetSingleton();
+            auto* setting = own ? own->GetSetting(name) : nullptr;
+            if (!setting && prefs) setting = prefs->GetSetting(name);
+            settings += fmt::format(R"({}"{}":{})", settings.empty() ? "" : ",", name, !setting ? "null" :
+                *name == 'f' ? fmt::format("{}", Finite(setting->GetFloat())) : fmt::format("{}", setting->GetInteger()));
+        }
+        surveyFields = fmt::format(
+            R"(,"survey":{{"refs":{},"actors":{},"unloaded":{},"floating":{},"memory_mb":{},"stacks":{},"overstressed":{},"cell_file":"{}","cell_winner":"{}","race":"{}","female":{},"torch":{},"dual":{},"settings":{{{}}},"suspects":[{}],"seen":[{}]}})",
+            refs, actors, unloaded, floating, memory.PrivateUsage >> 20, stacks, vm && vm->overstressed,
+            JsonText(first ? first->fileName : ""), JsonText(last ? last->fileName : ""), JsonText(race ? race->GetFormEditorID() : ""),
+            actorBase && actorBase->IsFemale(), left && left->Is(RE::FormType::Light), left && right && left->IsWeapon() && right->IsWeapon(),
+            settings, suspects, seen);
+    }
+
+    ControlResult BuildControlReply(const std::string& id, const std::string& command, const std::string& argument,
                                     Clock::time_point seen, Clock::time_point queued, Clock::time_point run) {
         auto* player = RE::PlayerCharacter::GetSingleton();
         auto* ui = RE::UI::GetSingleton();
@@ -1482,10 +1634,9 @@ namespace
                     Log("QA_SHOUT_WORD_UNLOCKED");
                 }
                 RE::ActorEquipManager::GetSingleton()->EquipShout(player, shout);
-                if (player->HasShout(shout) && player->GetCurrentShout() != shout)
-                    SetCurrentShoutDirect(player, shout);  // the field EquipShout itself writes
+                if (player->HasShout(shout) && SelectedPower(player) != shout) SelectedPower(player) = shout;
                 SKSE::log::info("event=QA_SHOUT_DIAG has_shout={} current_is_qa={} added={} level={} tid={}",
-                                player->HasShout(shout), player->GetCurrentShout() == shout,
+                                player->HasShout(shout), SelectedPower(player) == shout,
                                 original.addedShout, player->GetCurrentShoutLevel(), ::GetCurrentThreadId());
             }
         }
@@ -1503,7 +1654,10 @@ namespace
                 Log("QA_SHIELD_EQUIP_REQUESTED");
             }
         }
-        else if (ready && protectionVerified && command == "activate") {
+        else if (ready && protectionVerified && command == "talk") {
+            ok = original.captured && !ui->GameIsPaused() && !player->IsInCombat() && TalkToVillager(player);
+        }
+        else if (ready && protectionVerified && (command == "activate" || command == "craft")) {
             ok = original.captured && !ui->GameIsPaused() && !ui->IsMenuOpen(RE::ContainerMenu::MENU_NAME);
             RE::TESObjectREFR* best = nullptr;
             if (ok) {
@@ -1512,7 +1666,9 @@ namespace
                     if (!ref || ref == player || ref->IsDisabled() || ref->IsDeleted() || !ref->Is3DLoaded())
                         return RE::BSContainer::ForEachResult::kContinue;
                     auto* base = ref->GetBaseObject();
-                    if (!base || !base->As<RE::TESObjectCONT>() || ref->IsLocked() || ref->IsCrimeToActivate())
+                    auto* bench = base && command == "craft" ? base->As<RE::TESFurniture>() : nullptr;
+                    if (!base || !(command == "craft" ? bench && bench->workBenchData.benchType.underlying() != 0 :
+                                                        base->As<RE::TESObjectCONT>() != nullptr) || ref->IsLocked() || ref->IsCrimeToActivate())
                         return RE::BSContainer::ForEachResult::kContinue;
                     const float distance = ref->GetPosition().GetDistance(player->GetPosition());
                     if (distance < bestDistance) { bestDistance = distance; best = ref; }
@@ -1756,10 +1912,10 @@ namespace
             ok = original.captured && !original.restoreRequested && RestoreKillMove(player);
         }
         else if (ready && protectionVerified && (command == "face_dummy" || command == "face_alvor" ||
-                                                 command == "face_sigrid")) {
+                                                 command == "face_sigrid" || command == "face_khajiit")) {
             // SetPosition on a mounted player freezes the game: refuse.
             ok = CombatAllowed(ui) && !player->IsOnMount() &&
-                 FrameFace(player, command == "face_dummy" ? 0 : command == "face_alvor" ? 1 : 2);
+                 FrameFace(player, command == "face_dummy" ? 0 : command == "face_alvor" ? 1 : command == "face_sigrid" ? 2 : 3);
         }
         else if (ready && protectionVerified && command == "face_end") {
             ok = CombatAllowed(ui);
@@ -1779,7 +1935,21 @@ namespace
             { std::lock_guard<std::mutex> lock(perfMutex); perfIntervalsMs.clear(); }
             PerfCompute();
         }
-        else if (ready && (command == "vista_lock" || command == "vista_release")) { ok = Vista(command == "vista_lock"); }
+        else if (ready && (command == "vista_lock" || command == "vista_night" || command == "vista_release")) {
+            ok = Vista(command != "vista_release", command == "vista_night" ? 23.0f : 12.0f);
+        }
+        else if (ready && command == "tour") { ok = protectionVerified && original.captured && TourCommand(player, argument); }
+        else if (ready && command == "survey") { Survey(player); }
+        else if (ready && (command == "camera_first" || command == "camera_third")) {
+            auto* view = RE::PlayerCamera::GetSingleton();
+            ok = view != nullptr;
+            if (ok && command == "camera_first") view->ForceFirstPerson(); else if (ok) view->ForceThirdPerson();
+        }
+        else if (command == "menus_close") {
+            auto* queue = RE::UIMessageQueue::GetSingleton();
+            ok = ui && queue;
+            if (ok) for (const auto name : kTourMenus) if (ui->IsMenuOpen(name)) queue->AddMessage(name, RE::UI_MESSAGE_TYPE::kForceHide, nullptr);
+        }
         if (!ok) StopInputTrace();
         auto* tutorials = TutorialSetting();
         auto* camera = RE::PlayerCamera::GetSingleton();
@@ -1826,14 +1996,14 @@ namespace
             ready && target && target->GetBaseObject() &&
                 (target->GetBaseObject()->As<RE::TESObjectDOOR>() ||
                  target->GetBaseObject()->As<RE::TESObjectCONT>()),
-            ready && player->GetCurrentShout() && player->HasShout(player->GetCurrentShout()),
+            ready && SelectedPower(player) && SelectedPower(player)->As<RE::TESShout>(),
             ui && ui->IsMenuOpen(RE::BookMenu::MENU_NAME),
             ui && ui->IsMenuOpen(RE::InventoryMenu::MENU_NAME),
             ui && ui->IsMenuOpen(RE::MagicMenu::MENU_NAME),
             ui && ui->IsMenuOpen(RE::MapMenu::MENU_NAME),
             ui && ui->IsMenuOpen(RE::StatsMenu::MENU_NAME),
             ui && ui->IsMenuOpen(RE::JournalMenu::MENU_NAME),
-            ready && QAShout() && player->GetCurrentShout() == QAShout() && player->HasShout(QAShout()),
+            ready && QAShout() && SelectedPower(player) == QAShout() && player->HasShout(QAShout()),
             ui && ui->IsMenuOpen(RE::ContainerMenu::MENU_NAME),
             ready && QAShield() && player->GetWornArmor(QAShield()->GetFormID()) != nullptr,
             qaActivateIssued,
@@ -1854,12 +2024,19 @@ namespace
                 fmt::format(R"(,"quiet_affected":{},"quiet_candidates":{},"quiet_player_still_in_combat":{},"restore_failed_terms":{})",
                             quietAffected, quietCandidates, quietPlayerStill, restoreFailedTerms) +
                 fmt::format(R"(,"ambient_aggressors":[{}],"dummy_factions_ok":{},"shout_level":{})", ambient, dummyFactionsOk,
-                            ready && player->GetCurrentShout() ? player->GetCurrentShoutLevel() : -1) +
+                            ready ? player->GetCurrentShoutLevel() : -1) +
+                fmt::format(R"(,"weapon_state":{},"bow_fire_events":{},"jump_events":{},"dialogue_menu_open":{},"crafting_menu_open":{},"wait_menu_open":{})",
+                            ready ? static_cast<int>(PlayerState(player)->GetWeaponState()) : -1, bowFireEvents.load(), jumpEvents.load(),
+                            ui && ui->IsMenuOpen(RE::DialogueMenu::MENU_NAME), ui && ui->IsMenuOpen(RE::CraftingMenu::MENU_NAME),
+                            ui && ui->IsMenuOpen(RE::SleepWaitMenu::MENU_NAME)) +
                 // Visit readback: identity of the loaded cell/worldspace (0 when not ready or interior).
                 fmt::format(R"(,"cell_form_id":{},"cell_exterior":{},"worldspace_form_id":{})",
                             ready ? player->GetParentCell()->GetFormID() : 0u,
                             ready && player->GetParentCell()->IsExteriorCell(),
-                            ready && player->GetWorldspace() ? player->GetWorldspace()->GetFormID() : 0u) + "}";
+                            ready && player->GetWorldspace() ? player->GetWorldspace()->GetFormID() : 0u);
+            std::string open;
+            for (const auto name : kTourMenus) if (ui && ui->IsMenuOpen(name)) open += fmt::format(R"({}"{}")", open.empty() ? "" : ",", name);
+            full += fmt::format(R"(,"open_menus":[{}])", open) + (command == "survey" && ok ? surveyFields : "") + "}";
         }
         return { id, command, full, ok, seen, queued, run };
     }
@@ -1876,8 +2053,11 @@ namespace
         std::error_code ec;
         if (!std::filesystem::is_regular_file(requestPath, ec) || std::filesystem::file_size(requestPath, ec) > 128) return;
         std::string id, command, extra;
-        { std::ifstream input(requestPath); input >> id >> command >> extra; }
-        if (id.size() != 32 || !extra.empty() || id.find_first_not_of("0123456789abcdef") != std::string::npos) return;
+        { std::ifstream input(requestPath); input >> id >> command >> std::ws; std::getline(input, extra); }
+        const bool tourText = command == "tour" && !extra.empty() && std::ranges::all_of(extra, [](unsigned char c) {
+            return std::isalnum(c) || c == ' ' || c == '_' || c == '.' || c == '-' || c == '@' || c == '/';
+        });
+        if (id.size() != 32 || (!tourText && (command == "tour" || !extra.empty())) || id.find_first_not_of("0123456789abcdef") != std::string::npos) return;
         if (command != "prepare" && command != "state" && command != "flames" && command != "draw" &&
             command != "bow" && command != "healing" && command != "book" &&
             command != "open_book" && command != "equipment_restore" && command != "restore" &&
@@ -1890,9 +2070,12 @@ namespace
             command != "combat_mount" && command != "combat_dodge" && command != "combat_weapon_1h" && command != "combat_weapon_2h" &&
             command != "combat_weapon_unarmed" && command != "combat_killmove_prep" && command != "combat_killmove_restore" &&
             command != "face_dummy" && command != "face_alvor" &&
-            command != "face_sigrid" && command != "face_end" && command != "perf_start" &&
+            command != "face_sigrid" && command != "face_khajiit" && command != "face_end" && command != "perf_start" &&
+            command != "talk" && command != "craft" && command != "vista_night" &&
             command != "perf_stop" && command != "perf_sample" && command != "perf_reset" &&
             command != "vista_lock" && command != "vista_release" &&
+            command != "tour" && command != "survey" && command != "menus_close" &&
+            command != "camera_first" && command != "camera_third" &&
             command != "l3_fly_on" && command != "l3_fly_off") return;
         static std::string seenId;
         static Clock::time_point seenAt{};
@@ -1932,20 +2115,22 @@ namespace
         const auto queued = Clock::now();
         SKSE::log::info("event=QA_CONTROL_TASK_QUEUED request={} seen_to_queue_ms={} tid={}", id,
                         std::chrono::duration_cast<std::chrono::milliseconds>(queued-seenAt).count(), ::GetCurrentThreadId());
-        taskInterface->AddUITask([id, command, seen = seenAt, queued, generation] {
+        const auto task = [id, command, extra, seen = seenAt, queued, generation] {
             const auto run = Clock::now();
             const auto tid = ::GetCurrentThreadId();
-            SKSE::log::info("event=QA_CONTROL_TASK_RUN request={} queue_to_run_ms={} tid={}", id,
-                            std::chrono::duration_cast<std::chrono::milliseconds>(run-queued).count(), tid);
             {
                 std::lock_guard<std::mutex> lock(controlResultMutex);
+                if (controlClaimed == generation) return;   // the other queue already ran it
                 if (generation != controlGeneration) {
                     SKSE::log::info("event=QA_CONTROL_TASK_SUPERSEDED request={} tid={}", id, ::GetCurrentThreadId());
                     return;
                 }
+                controlClaimed = generation;
             }
+            SKSE::log::info("event=QA_CONTROL_TASK_RUN request={} queue_to_run_ms={} tid={}", id,
+                            std::chrono::duration_cast<std::chrono::milliseconds>(run-queued).count(), tid);
             try {
-                auto result = BuildControlReply(id, command, seen, queued, run);
+                auto result = BuildControlReply(id, command, extra, seen, queued, run);
                 std::lock_guard<std::mutex> lock(controlResultMutex);
                 if (generation == controlGeneration) {
                     completedControl = std::move(result);
@@ -1964,6 +2149,12 @@ namespace
                     controlPending = false;
                 }
             }
+        };
+        // World edits belong in the main loop's task pool: UI tasks run on render workers beside the simulation.
+        // Only the UI queue is proven to drain while the game is paused or loading, so it answers there.
+        taskInterface->AddTask(task);
+        taskInterface->AddUITask([task] {
+            if (auto* ui = RE::UI::GetSingleton(); ui && ui->GameIsPaused()) task();
         });
     }
 
@@ -2020,7 +2211,9 @@ namespace
         // movie, queue state or game objects: it only posts one SKSE task at
         // a time from outside the main-thread draining callback.
         StartInputTraceWriter();
-        const auto stopAt = Clock::now() + std::chrono::seconds(900);
+        char seconds[8]{};  // the tour is the long run: it asks for a longer session, never a shorter one
+        ::GetEnvironmentVariableA("DBW_QA_S", seconds, sizeof(seconds));
+        const auto stopAt = Clock::now() + std::chrono::seconds(std::clamp(std::atoi(seconds), 900, 14400));
         std::thread poster([stopAt] {
             std::uint32_t pollTick = 0;
             while (Clock::now() < stopAt) {
@@ -2208,7 +2401,7 @@ namespace
             }
             dummyHandle = RE::ActorHandle();
             horseHandle = RE::ActorHandle();
-            faceRestrainedHandle = RE::ActorHandle();
+            faceFrozenHandle = RE::ActorHandle();
             dummyAiHeld = dummyEngaged = dummyFrozenForFace = combatNoTgm = false;
             courierDisabled = false;
             killMoveState = KillMoveState{};
@@ -2267,6 +2460,11 @@ SKSEPluginLoad(const SKSE::LoadInterface* skse)
         .logName = "ModOpsQACoc",
         .logPattern = "[%Y-%m-%d %H:%M:%S.%e] [tid=%t] [%l] %v"
     });
+    char armed[4]{};
+    if (::GetEnvironmentVariableA("DBW_QA", armed, sizeof(armed)) != 1 || armed[0] != '1') {
+        Log("QA_NOT_ARMED");   // a normal game: no listener, no thread, no input
+        return true;
+    }
     Log("QA_PLUGIN_LOADED");
     taskInterface = SKSE::GetTaskInterface();
     if (!taskInterface ||

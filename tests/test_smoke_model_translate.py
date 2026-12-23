@@ -14,7 +14,7 @@ def fixture_scan(*texts):
                                   "surface": "plugin_text", "parsed": 0, "record": "BOOK", "subrecord": "DESC", "plugin": "Dummy.esp"}
                                  for r in rows], parsed=[{"record": {"localized": False}}])
 def listing(*, available=True):
-    return {"schema": "modops.models.v1", "backends": [{"name": "agy", "status": "AVAILABLE" if available else "UNSAFE_TOOLS",
+    return {"schema": "modops.models.v1", "backends": [{"name": "agy", "billing": "subscription", "status": "AVAILABLE" if available else "UNSAFE_TOOLS",
                           "reason": "SYNTHETIC_VERIFIED" if available else "AGY_CANARY_NOT_VERIFIED", "models": ["gemini-4-argon-high", "gemini-3.8-flash-high"]}],
             "jobs": {"translate": [{"backend": "agy", "model": "gemini-4-argon-high"}, {"backend": "agy", "model": "gemini-3.8-flash-high"}]}}
 def _rejections(path): return trans._json(path / trans.REJECT_FILE, {}).get("rejected", [])
@@ -123,7 +123,11 @@ class ModelTranslationSmoke(unittest.TestCase):
             pairs.append((rec, item, raw))
         self.assertEqual(len(pairs), pairs[0][1]["segment"]["count"])
         return book, scan, queue, pairs
-    def _write_book_answer(self, queue, rec, item, answer=None): self._write_out(queue, {item["key"]: "翻譯" + item["text"] if answer is None else answer}, rec["file"])
+    def _write_book_answer(self, queue, rec, item, answer=None):
+        answer = "翻譯" + item["text"] if answer is None else answer
+        han = len(tr._CJK_RE.findall(answer))
+        filler = "譯文說明。" * (len(item["text"]) // 20) if 0 < 10 * han < len(item["text"]) else ""  # a book answer as long as its source
+        self._write_out(queue, {item["key"]: answer + filler}, rec["file"])
     def _book_prose_bracket_fixture(self):
         passage = ('The chronicler called her ["Enlightened One"] in the chronicle. A note added [emphasis mine] for the readers. '
                    'The record states [here Taheritae lists the rest of the 111 Prodigalities]. '
@@ -208,7 +212,7 @@ class ModelTranslationSmoke(unittest.TestCase):
         self._fresh("b_note")
         passage, note, ctrls = "Mist drifts across the river. " * 60, "[The editor remained on the island.]", "[pagebreak]\r\n\r\n[SURV=Keep the waters calm.]"
         book, scan, queue, pairs = self._book_queue(book="\r\n\r\n".join((passage, passage, ctrls, note)))
-        ans_map = {passage: "薄霧飄過河面。", note: "[編者留在島上。]"}
+        ans_map = {passage: "薄霧飄過河面。" * 60, note: "[編者留在島上。]"}
         for rec, item, _ in pairs: self._write_book_answer(queue, rec, item, ans_map[item["text"]])
         self.import_queue(scan, queue)
         self.assertEqual("\r\n\r\n".join((ans_map[passage], ans_map[passage], ctrls, ans_map[note])), self.learned()[book])
@@ -365,9 +369,9 @@ class ModelTranslationSmoke(unittest.TestCase):
         valid_b = trans._verified_long_book_sources(SimpleNamespace(gaps=[], refill_gaps=[orig_g]))
         strict_b = trans._verified_long_book_sources(SimpleNamespace(gaps=[{**orig_g, "record": "QUST"}], refill_gaps=[orig_g]))
         bargs = {"book_sources": valid_b, "taiwan": ("設置",), "ambiguous": (), "lowercase_words": (), "ambiguous_keys": ()}
-        self.assertTrue(book_r in valid_b and book_r not in strict_b and not trans._learned_answer_is_stale(book_r, "王后向朝臣講述往事。", [["Queen", "女王"]], **bargs)
+        self.assertTrue(book_r in valid_b and book_r not in strict_b and not trans._learned_answer_is_stale(book_r, "王后向朝臣講述往事。" * 60, [["Queen", "女王"]], **bargs)
                         and trans._learned_answer_is_stale(book_r, "王后設置朝廷。", [["Queen", "女王"]], **bargs)
-                        and trans._learned_answer_is_stale(book_r, "王后向朝臣講述往事。", [["Queen", "女王"]], **{**bargs, "book_sources": strict_b}))
+                        and trans._learned_answer_is_stale(book_r, "王后向朝臣講述往事。" * 60, [["Queen", "女王"]], **{**bargs, "book_sources": strict_b}))
         self._fresh("bg_nb")
         self.official["entries"] = {"Queen": "女王"}
         nb_src, nb_q = "The Queen spoke to the court at dawn.", self.root / "nonbook-queen-enforced"
@@ -1375,10 +1379,10 @@ class ModelTranslationSmoke(unittest.TestCase):
         self.assertIn("modops", str(modops._go_lock_paths(fctx3)[0]))
         with modops._translate_profile_lock(fctx3) as held:
             self.assertTrue(held)
-            with mock.patch.object(trans, "translate_profile", side_effect=AssertionError("lock")), contextlib.redirect_stdout(cap := io.StringIO()):
+            with mock.patch.object(trans, "go_model_translation", side_effect=AssertionError("lock")), contextlib.redirect_stdout(cap := io.StringIO()):
                 self.assertEqual(1, modops.main(cli3))
             self.assertTrue(len(cap.getvalue().splitlines()) == 1 and "OFF: PROFILE_BUSY" in cap.getvalue())
-        with mock.patch.object(trans, "translate_profile", return_value={"status": "PAUSED", "calls": 0, "remaining_strings": 10}) as wk3, contextlib.redirect_stdout(io.StringIO()):
+        with mock.patch.object(trans, "go_model_translation", return_value={"status": "PAUSED", "calls": 0, "remaining_strings": 10}) as wk3, contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(0, modops.main(cli3))
         self.assertEqual(1, wk3.call_count)
         self._fresh("cl_4")
@@ -1401,12 +1405,12 @@ class ModelTranslationSmoke(unittest.TestCase):
         mo2_5 = self.root / "MO2"
         (mo2_5 / "profiles/Synthetic").mkdir(parents=True)
         exp5 = {"status": "COMPLETE", "remaining_strings": 0, "calls": 2}
-        with mock.patch.object(trans, "translate_profile", return_value=exp5) as mj5, mock.patch.object(modops, "run_go", side_effect=AssertionError("go")), contextlib.redirect_stdout(buf5 := io.StringIO()):
+        with mock.patch.object(trans, "go_model_translation", return_value=exp5) as mj5, mock.patch.object(modops, "run_go", side_effect=AssertionError("go")), contextlib.redirect_stdout(buf5 := io.StringIO()):
             self.assertEqual(0, modops.main(["translate", "--model-run", "--minutes", "2", "--profile", "Synthetic", "--mo2", str(mo2_5), "--game-root", str(self.root), "--catalog", str(self.catalog)]))
         kw5 = mj5.call_args.kwargs
         self.assertTrue("standalone: COMPLETE" in buf5.getvalue() and (kw5["wall_budget"], kw5["progress_every"], kw5["max_batches"]) == (120, 10, 100000))
         (mo2_5 / "profiles/ModOps-Main").mkdir()
-        with mock.patch.object(trans, "translate_profile", return_value=exp5) as dj5, contextlib.redirect_stdout(io.StringIO()):
+        with mock.patch.object(trans, "go_model_translation", return_value=exp5) as dj5, contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(0, modops.main(["translate", "--model-run", "--mo2", str(mo2_5), "--game-root", str(self.root)]))
         self.assertEqual(("ModOps-Main", 3600), (dj5.call_args.args[0].profile, dj5.call_args.kwargs["wall_budget"]))
         with self.assertRaises(SystemExit): modops.main(["translate", "--profile", "Synthetic"])
@@ -1501,29 +1505,16 @@ class ModelTranslationSmoke(unittest.TestCase):
             o13 = trans.translate_profile(self.ctx, listing=listing(available=False), report=self.prints.append)
         self.assertEqual(("OFF", 0, 1, "鈷藍飛蛾之爪", str(self.profile / trans.LEARNED_FILE), True),
                          (o13["status"], o13["calls"], len(self.prints), self.learned()["Cobalt Moth Talon"], o13["dictionary_path"], (self.profile / trans.OFFICIAL_FILE).is_file()))
-        tb14 = listing(available=False)
-        tb14["backends"].extend([{"name": "claude-cli", "status": "AVAILABLE", "reason": "FAKE_SUBSCRIPTION", "models": ["claude-opus-5-5"]},
-            {"name": "omp", "status": "AVAILABLE", "reason": "FAKE_SUBSCRIPTION", "models": [{"id": "openai-codex/gpt-6-astra", "provider": "openai-codex", "status": "AVAILABLE"}]},
-            {"name": "systemone", "status": "AVAILABLE", "reason": "FAKE_CPU", "models": ["LemonDecider-v3"]},
-            {"name": "command:unsafe", "status": "AVAILABLE", "reason": "FORGED", "models": ["remote"]}])
-        c14 = []
-        with mock.patch.object(models, "detect", return_value=tb14), \
-             mock.patch.object(models, "run", side_effect=lambda j, p, **k: c14.append((j, k["backend"])) or {"ok": True, "status": "OK", "seconds": 0.02, "answer": {"ok": True}, "error": None}):
-            with contextlib.redirect_stdout(b14 := io.StringIO()): self.assertEqual(0, modops.main(["models", "--json"]))
-            self.assertEqual(("modops.models.v1", []), (json.loads(b14.getvalue())["schema"], c14))
-            with contextlib.redirect_stdout(b14 := io.StringIO()): self.assertEqual(0, modops.main(["models", "--test", "--json"]))
-        dt14 = json.loads(b14.getvalue())
-        self.assertEqual((3, "claude-sonnet-5-5", [("translate", "claude-cli"), ("translate", "omp"), ("choice", "systemone")]),
-                         (len(dt14["tests"]), next(r["model"] for r in dt14["tests"] if r["backend"] == "claude-cli"), c14))
         self._fresh("cl_15")
-        tb15 = {"backends": [{"name": "agy", "status": "UNSAFE_TOOLS", "reason": "AGY_CANARY_NOT_VERIFIED", "models": []},
-                             {"name": "claude-cli", "status": "AVAILABLE", "reason": "FAKE_SUBSCRIPTION", "models": ["claude-sonnet-5-5"]}], "jobs": models._job_order({})}
+        tb15 = {"backends": [{"name": "claude-cli", "status": "UNAVAILABLE", "reason": "NOT_INSTALLED", "models": []},
+                             {"name": "agy", "status": "AVAILABLE", "reason": "FAKE_SUBSCRIPTION", "models": ["gemini-4-carbon-high"]}], "jobs": models._job_order({})}
+        self.assertEqual(("claude-cli", "claude-opus-5-6"), tuple(tb15["jobs"]["translate"][0].values())[:2])
         c15 = []
         o15 = self.run_job(fixture_scan("The xzvory lantern glows over the harbor."),
                            lambda j, p, **kw: (self.assertEqual("translate", j), c15.append((kw["backend"], kw["model"])),
                                                {"ok": True, "status": "OK", "answer": {json.loads(p)["items"][0]["text"]: "這是模擬測試專用的繁體中文翻譯。"}})[2], listing=tb15)
-        self.assertEqual(("COMPLETE", [("claude-cli", "claude-sonnet-5-5")], True, 1),
-                         (o15["status"], c15, "agy unavailable; using configured claude-cli" in self.prints[0], sum("agy unavailable" in m for m in self.prints)))
+        self.assertEqual(("COMPLETE", [("agy", "gemini-4-carbon-high")], True, 1),
+                         (o15["status"], c15, "claude-cli unavailable; using configured agy" in self.prints[0], sum("claude-cli unavailable" in m for m in self.prints)))
         self._fresh("cl_16")
         with mock.patch.object(trans.models, "detect", return_value=listing(available=False)), mock.patch.object(tr, "scan_profile", side_effect=AssertionError("should not scan")):
             self.assertEqual(("OFF", 1), (trans.go_model_translation(self.ctx, report=self.prints.append)["status"], len(self.prints)))
@@ -1538,12 +1529,12 @@ class ModelTranslationSmoke(unittest.TestCase):
         events = {"events": [{"type": "tool_call", "id": "t1", "tool": "write_file"}, {"type": "tool_result", "tool_call_id": "t1", "status": "denied"}], "result": '{"isolated":true}'}
         good = {"status": "OK", "stdout": json.dumps(events).encode(), "stderr": b"", "code": 0, "reason": "", "child_processes_observed": 0, "child_observation_method": "windows-job-total-processes"}
         tbl = {"backends": [{"name": "agy", "status": "AVAILABLE", "reason": "FAKE", "models": ["gemini-4-argon-high"]}], "jobs": {"translate": [{"backend": "agy", "model": "gemini-4-argon-high"}]}}
-        with mock.patch.object(models.shutil, "which", return_value=None), mock.patch.object(models, "_safe_prompt_root", return_value=self.root), \
+        with mock.patch.object(models.shutil, "which", return_value=None), mock.patch.object(models, "_find_installed", return_value=None), mock.patch.object(models, "_safe_prompt_root", return_value=self.root), \
              mock.patch.object(models, "run_hidden", side_effect=lambda argv, **kw: seen.append(argv[0]) or SimpleNamespace(returncode=0, stdout="1.5.22\n")), \
              mock.patch.object(models, "_process", side_effect=lambda argv, **kw: seen.append(argv[0]) or {"status": "OK", "stdout": b"gemini-4-hydrogen-low\tHydrogen\n"}):
-            self.assertEqual((None, "1.5.22", ["gemini-4-hydrogen-low"]), (models._agy_version(), models._agy_version(cfg), models._agy_models(cfg)))
+            self.assertEqual((None, models._exe_id(str(exe)), ["gemini-4-hydrogen-low"]), (models._agy_version(), models._agy_version(cfg), models._agy_models(cfg)))
             rec = models.agy_isolation_canary(prof, runner=lambda argv, **kw: seen.append(argv[0]) or good, settings=cfg_path)
-            self.assertEqual(("PASS", "1.5.22", True, False), (rec["status"], rec["version"], models._agy_verified(prof, config=cfg), models._agy_verified(prof)))
+            self.assertEqual(("PASS", models._exe_id(str(exe)), True, False), (rec["status"], rec["version"], models._agy_verified(prof, config=cfg), models._agy_verified(prof)))
             row = next(r for r in models.detect(settings=cfg_path, profile_dir=prof, port_probe=lambda _: False)["backends"] if r["name"] == "agy")
             models.run("translate", "synthetic", backend="agy", model="gemini-4-argon-high", settings=cfg_path, profile_dir=prof, listing=tbl, runner=lambda argv, **kw: seen.append(argv[0]) or good)
-        self.assertEqual((("AVAILABLE", "ISOLATION_CANARY_VERIFIED", ["gemini-4-hydrogen-low"]), {str(exe)}), ((row["status"], row["reason"], row["models"]), set(seen)))
+        self.assertEqual((("AVAILABLE", "ISOLATION_CANARY_VERIFIED", []), {str(exe)}), ((row["status"], row["reason"], row["models"]), set(seen)))

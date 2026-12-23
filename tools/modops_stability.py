@@ -28,17 +28,16 @@ from ctypes import wintypes as W
 from ctypes.wintypes import BOOL, DWORD, HANDLE, HWND
 from pathlib import Path
 from modops_shared import (_err, active_plugins_list, atomic_replace_bytes, DesktopLeaseError, game_launch_env,
-    hash_file, inherited_temp_dir, read_json, read_json_or, require_desktop_lease, run_hidden, sha256_bytes,
-    sha256_json, terminate_tree, wapi, write_json)
-import modops_toolpins as toolpins, modops_hardware as _hw
+    hash_file, inherited_temp_dir, read_json, read_json_or, require_desktop_lease, run_hidden,
+    terminate_tree, wapi, write_json)
+import modops_rules, modops_toolpins as toolpins, modops_hardware as _hw
 from modops_conflicts import iter_records, ordered_mods, plugin_paths, profile_mods, read_tes4
 from modops_tool_engine import NO_WINDOW, PLUGIN_SUFFIXES as PLUGIN_LIGHT_SUFFIXES, manifest, modops as _modops, require_idle, rows
 _SKSE_INI, _SKYRIM_INI, _CS_C1 = (manifest(n, "settings-surface") for n in ("skse_plugin_ini", "skyrim_ini", "community_shaders_c1"))
 from modops_hardware import GIB, TUNE_FG_MIN_HZ, build_hardware_report, vrr_frame_cap
 FULL_LIMIT, LIGHT_LIMIT, LIGHT_FLAG, RUNTIME = 254, 4096, 0x200, (1, 7, 104, 0)
-LOOT_PIN = {"repo": "loot/loot", "tag": "0.29.2", "asset": "loot_0.29.2-win64.7z", "sha256": "10685b03a43a77a7644b5c417eb757f6b405425f3c4d9abeaab4faaa967fb6e0", "url": "https://github.com/loot/loot/releases/download/0.29.2/loot_0.29.2-win64.7z",}
-LOOT_MASTERLIST_PIN = {"commit": "86055b8651fe6b17ef10e641172f6a75434a4d60", "pinned": "2026-11-12", "sha256": "143506305430371d0ae8ed9694884a772dc7a7056bf78b0aec8b653f084bae94", "url": "https://raw.githubusercontent.com/loot/skyrimse/86055b8651fe6b17ef10e641172f6a75434a4d60/masterlist.yaml",}
-LOOT_PRELUDE_PIN = {"commit": "3ae09f060500468d937f38bf23ffc40b2c950d13", "sha256": "d766b2d98565c2147bfeedf8df8385aae1c32731fc0b14b1bdb1ee54d1729711", "url": "https://raw.githubusercontent.com/loot/prelude/3ae09f060500468d937f38bf23ffc40b2c950d13/prelude.yaml",}
+LOOT_PIN, LOOT_MASTERLIST_PIN, LOOT_PRELUDE_PIN = toolpins.SOURCES["loot"], *toolpins.LISTS.values()
+LOOT_USERLIST = json.dumps({"plugins": [{"name": "Thaumaturgy.esp", "after": ["Adamant.esp"]}]})  # JSON is YAML; the masterlist has no rule for them
 LOOT_TIMEOUT_SECONDS, LOOT_POLL_SECONDS, LOOT_CANCEL_TEXT, LOOT_SORT_COMPLETE_MARKERS = 1800, 2, "auto-sort has been cancelled", ("Sorting operation complete.",)
 LOOT_INSTALL_CHECK, LOOT_STALL_POLLS = "Checking that the current install is valid", 12  # ~22s of an unchanged log; sorting 4000 plugins buffers spdlog
 _plugin_list = active_plugins_list
@@ -218,7 +217,7 @@ def plugin_light_mismatches(measurement):
     return sorted(diffs, key=lambda r: r["plugin"].casefold())
 def _capacity_generated_provider(ctx, provider):
     root = ctx.mo2 / "mods" / provider
-    return any((root / n).exists() or (root / n).is_symlink() for n in (".modops-synthesis.json", ".modops-cht-fill.json", ".modops-grass.json", ".modops-autogen.json", ".modops-generate.json"))
+    return any((root / n).exists() or (root / n).is_symlink() for n in (".modops-cht-fill.json", ".modops-grass.json", ".modops-autogen.json", ".modops-generate.json"))
 def capacity(ctx, *, fix=False, snapshot_fn=None):
     from modops_compact import all_dependents, CompactSkip
     active, visible = _plugin_list(ctx.profile_dir), plugin_paths(ctx.mo2, ctx.game, ordered_mods(ctx.profile_dir))
@@ -486,6 +485,16 @@ def readback(ctx, presets=None, *, hardware=None):
         diffs += [d for d in __import__("modops_mcm").verify_applied(ctx, presets)["differences"] if d != "no applicable preset to verify"]
     except Exception as exc: return {"status": "UNVERIFIED", "differences": diffs, "error": _err(exc)}
     return {"status": "FAIL" if diffs else "PASS", "differences": diffs}
+def graphics_card(ctx): return [(read_json_or(ctx.profile_dir / "modops-hardware-report.json", {}) or {}).get("gpu", {}).get(k) for k in ("vendor_id", "device_id", "vram_bytes")]
+def c1_stale(ctx):
+    """Why the measured C1 winner no longer describes this render setup, or ""."""  # shortcut: a removed render DLL leaves no trace; store the DLL hashes in the receipt if that ever matters
+    path, bare = ctx.profile_dir / "modops-c1.json", lambda p: {**p, "cs": {**p.get("cs", {}), "Upscaling": {k: v for k, v in ((p.get("cs") or {}).get("Upscaling") or {}).items() if k != "frameGenerationMode"}}}
+    if not isinstance(won := ((read_json_or(path, {}) or {}).get("winner") or {}).get("preset"), dict): return ""
+    if (card := (read_json_or(path, {}) or {}).get("card")) and card != graphics_card(ctx): return "another graphics card or video memory size"
+    now = next((p for p in read_json_or(_modops().ROOT / "config" / "c1-presets.json", {}).get("presets", ()) if p.get("name") == won.get("name")), None)
+    if now is None or bare(now) != bare(won): return f"preset {won.get('name')} changed since the measurement"
+    dlls = [p for n in ("TheosRenderPipeline", "CommunityShaders") if (p := _find_config(ctx, f"SKSE/Plugins/{n}.dll"))]
+    return next((f"{p.name} was installed after the measurement" for p in dlls if max((st := p.stat()).st_mtime, st.st_ctime) > path.stat().st_mtime), "")
 def c1_winner_preset(ctx):
     won = _try(lambda: (read_json(ctx.profile_dir / 'modops-c1.json').get('winner') or {}).get('preset') or {}, {}, (OSError, ValueError, AttributeError))
     presets = _try(lambda: read_json(Path(__file__).resolve().parents[1] / "config" / "c1-presets.json")["presets"], [], (OSError, ValueError, KeyError)) if isinstance(won, dict) and won.get("name") else []
@@ -510,7 +519,7 @@ def _tune_overrides(ctx, fps, vrr):
     return settings, saved
 def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=None, preset=None):
     """Plan or apply game-local settings to the effective MO2 files."""
-    preset = (c1_winner_preset(ctx) or _hw_preset(ctx)) if preset is None else preset
+    measured, preset = preset is not None, (c1_winner_preset(ctx) or _hw_preset(ctx)) if preset is None else preset
     explicit_hw, hardware = hardware is not None, dict(_tune_hardware() if hardware is None else hardware)
     seen = (read_json_or(ctx.profile_dir / "modops-tune.json", {}) or {}).get("hardware") or {}
     if not explicit_hw and {**seen, "vrr": None} == hardware: hardware = seen  # a sleeping display hides VRR: keep the last answer
@@ -539,8 +548,7 @@ def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=N
     cs_v2 = isinstance(cs_data, dict) and (v0 := re.split(r"[-.]", str(cs_data.get("Version") or ""), 1)[0]).isdigit() and int(v0) >= 2
     hdr = hdr_disp.get("hdr_active") if cs_v2 else None
     fg_ok = bool(refresh and refresh >= TUNE_FG_MIN_HZ and _hw.FG_GPU_RE.search(gpu) and not preset.get("fallback"))
-    fg = bool(fg_ok and (upscale is not None if cs_v2 else (upscale and "frameGenerationMode" in upscale)) and ((preset.get("cs") or {}).get("Upscaling") or {}).get("frameGenerationMode", 1) != 0) if refresh else None
-    if trp and refresh: fg = fg_ok
+    fg = bool(fg_ok and (trp or (upscale is not None if cs_v2 else (upscale and "frameGenerationMode" in upscale))) and ((preset.get("cs") or {}).get("Upscaling") or {}).get("frameGenerationMode", 1) != 0) if refresh else None
     notes = (["Community Shaders SettingsUser.json not found; upscaling and frame generation skipped"] if not cs else ["Community Shaders Upscaling settings missing or empty; skipped"] if (upscale is None if cs_v2 else not upscale) else []) + (["display refresh unknown; frame limit and Community Shaders upscaling skipped"] if not refresh else ["frame generation disabled below 200 Hz"] if 120 <= refresh < 200 else [])
     if preset.get("fallback"): notes.append("hardware report missing or unusable; medium preset, frame generation off")
     frame_limit = None if not refresh else vrr_frame_cap(refresh, fg) if vrr_value is True else refresh // 2 if fg else refresh
@@ -556,10 +564,10 @@ def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=N
     else: notes.append("display resolution unknown; existing resolution retained")
     engine_values = {**_kv("Patches", bFormCaching="true", bTreeLodReferenceCaching="true", bINISettingCollection="true", bMaxStdIO="true", iMaxStdIO="8192", iSaveGameMaxSize="128", bRegularQuicksaves="true"), ("Debug", "bDisableTBB"): "false", **{("MemoryManager", k): "true" for k in ("bOverrideMemoryManager", "bOverrideScrapHeap", "bOverrideScaleformAllocator", "bOverrideRenderPassCache", "bOverrideHavokMemorySystem", "bReplaceImports")}}
     ini_set = {"settings.ini": {("General", "LocalSettings"): "true", ("General", "LocalSaves"): "true"},
-        "Skyrim.ini": {**_kv("General", bUseCombinedObjects="1", bAlwaysActive="1", uGridsToLoad="5"), ("General", "uExterior Cell Buffer"): "36", ("Display", "iShadowMapResolutionPrimary"): "4096", ("Decals", "uMaxSkinDecalPerActor"): "100",
+        "Skyrim.ini": {**_kv("General", bAlwaysActive="1", uGridsToLoad="5"), ("General", "uExterior Cell Buffer"): "36", ("Decals", "uMaxSkinDecalPerActor"): "100",
         **_kv("Papyrus", fUpdateBudgetMS="1.2", fExtraTaskletBudgetMS="1.2", fPostLoadUpdateTimeMS="500", bEnableLogging="0", bEnableTrace="0")},
-        "SkyrimPrefs.ini": {("Display", "bFull Screen"): "0", **_kv("Display", iMaxAnisotropy="16", bBorderless="1", iVSyncPresentInterval="0", iShadowMapResolution="4096", fShadowDistance="10000",
-        bDrawLandShadows="1", iReflectionResolutionDivider="1"), ("Particles", "iMaxDesired"): "2000", ("Decals", "uMaxDecals"): "2000", ("Display", "fInteriorShadowDistance"): "3000", ("Display", "bFXAAEnabled"): "0",
+        "SkyrimPrefs.ini": {("Display", "bFull Screen"): "0", **_kv("Display", bBorderless="1", iVSyncPresentInterval="0", iShadowMapResolution="4096", fShadowDistance="10000",
+        bDrawLandShadows="1", iReflectionResolutionDivider="1"), ("Particles", "iMaxDesired"): "2000", ("Decals", "uMaxDecals"): "2000", ("Display", "bFXAAEnabled"): "0",
         **_kv("Display", bUse64bitsHDRRenderTarget="1", bUsePrecipitationOcclusion="1", bEnableImprovedSnow="1", bEnableProjecteUVDiffuseNormals="1", bToggleSparkles="1", bUseTAA="0", bSAOEnable="0", bScreenSpaceReflectionEnabled="0"),
         **_kv("LOD", fLODFadeOutMultObjects="15", fLODFadeOutMultItems="10", fLODFadeOutMultActors="10")}}
     if width and height: ini_set["SkyrimPrefs.ini"].update({("Display", "iSize W"): str(int(width)), ("Display", "iSize H"): str(int(height))})
@@ -646,6 +654,9 @@ def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=N
         files.append({"path": str(cs), "settings": cs_entries, "changed": cs in outputs})
     result = {"schema": "modops.tune.v2", "hardware": hardware, "policy": {"vrr": vrr_value, "vrr_source": vrr_source, "fps_override": int(fps) if fps is not None else None}, "frame_generation": fg, "framerate_limit": frame_limit, "files": files, "changes": changes, "notes": notes, "dry_run": dry_run, "snapshot": None}
     if dry_run: return result
+    if not measured and (why := c1_stale(ctx)):
+        notes.append("C1 measurement is stale: " + why)
+        write_json(c1 := ctx.profile_dir / "modops-c1.json", {**read_json(c1), "status": "UNVERIFIED", "reason": "C1_STALE: " + why})
     receipt = ctx.profile_dir / "modops-tune.json"
     if outputs or not receipt.is_file() or (prev := _modops().load_json(receipt)).get("hardware") != hardware or prev.get("policy") != result["policy"]:
         result["snapshot"] = str(snap := _tune_snapshot(ctx, list(outputs), snapshot_fn))
@@ -803,24 +814,16 @@ def skse_scan(ctx, *, fix=False, snapshot_fn=None, parser=None, exempt_mods=()):
         if (snap := disable_mods(ctx, to_disable, snapshot_fn=snapshot_fn)) is not None: report["snapshot"] = str(snap)
         report["disabled"] = to_disable
     return report
-def ensure_loot(ctx):
-    if (env := toolpins.env_override("loot")): return env
-    root = ctx.tools / "loot"
-    if len(found := list(root.rglob("LOOT.exe")) if root.is_dir() else []) == 1: return toolpins.require("loot", found[0])
-    if not ctx.seven_zip: ctx.seven_zip = _modops().ensure_7zip(ctx)
-    raw = ctx.tools / "downloads" / LOOT_PIN["asset"]
-    _modops().download_verified(LOOT_PIN["url"], raw, LOOT_PIN["sha256"])
-    _modops().extract(raw, root, ctx.seven_zip)
-    if len(matches := list(root.rglob("LOOT.exe"))) != 1: raise ValueError("pinned LOOT archive missing unique LOOT.exe")
-    return toolpins.require("loot", matches[0])
 def ensure_loot_data(ctx, game_path=None, local_path=None):
     if ctx.game is None or not (ctx.game / "SkyrimSE.exe").is_file(): raise ValueError("LOOT requires a configured Skyrim Special Edition game path")
     data = ctx.tools / "loot-data"
-    for pin, rel in ((LOOT_MASTERLIST_PIN, Path("games/Skyrim Special Edition/masterlist.yaml")), (LOOT_PRELUDE_PIN, Path("prelude/prelude.yaml"))):
-        _modops().download_verified(pin["url"], target := data / rel, pin["sha256"])
-        if not target.is_file() or hash_file(target) != pin["sha256"]: raise ValueError(f"LOOT pinned {rel.name}: SHA256 mismatch; refusing launch")
+    for pin in (LOOT_MASTERLIST_PIN, LOOT_PRELUDE_PIN):
+        if (target := data / pin["path"]).is_file() and hash_file(target) != pin["sha256"]: target.unlink()  # the list of an earlier pin
+        _modops().download_verified(pin["url"], target, pin["sha256"])
+        if not target.is_file() or hash_file(target) != pin["sha256"]: raise ValueError(f"LOOT pinned {target.name}: SHA256 mismatch; refusing launch")
     settings = ("\n".join(["enableDebugLogging = true", "enableLootUpdateCheck = false", "game = 'Skyrim Special Edition'", "language = 'en'", f"lastVersion = {json.dumps(LOOT_PIN['tag'])}", f"preludeSource = {json.dumps(LOOT_PRELUDE_PIN['url'])}", "updateMasterlist = false", "useNoSortingChangesDialog = false", "", "[[games]]", "folder = 'Skyrim Special Edition'", "gameId = 'Skyrim Special Edition'", "master = 'Skyrim.esm'", f"masterlistSource = {json.dumps(LOOT_MASTERLIST_PIN['url'])}", "minimumHeaderVersion = 1.7", "name = 'TES V: Skyrim Special Edition'", f"path = {json.dumps(str(game_path or ctx.game), ensure_ascii=False)}",]) + "\n" + (f"local_path = {json.dumps(str(local_path), ensure_ascii=False)}\n" if local_path else "")).encode("utf-8")
-    if not (sf := data / "settings.toml").is_file() or sf.read_bytes() != settings: atomic_replace_bytes(sf, settings, make_parents=True, durable=True)
+    for path, want in ((data / "settings.toml", settings), (data / "games/Skyrim Special Edition/userlist.yaml", LOOT_USERLIST.encode())):
+        if not path.is_file() or path.read_bytes() != want: atomic_replace_bytes(path, want, make_parents=True, durable=True)
     return data
 def _loot_log_evidence(data):
     if not (log := data / "LOOTDebugLog.txt").is_file(): return {"log_tail": [], "log_errors": []}
@@ -1017,39 +1020,17 @@ def _loot_restore_real(real_file, real_before):
         return True
     return False
 LOOT_RECEIPT, LOOT_RECEIPT_SCHEMA, LOOT_RECEIPT_KEEP = "modops-loot-receipt.json", "modops.loot-receipt.v1", 4
-_GAME_ROOT_LOOT_EXTS = frozenset((".exe", ".dll", ".ccc", ".esm", ".esp", ".esl", ".ini", ".bsa"))
-_digest = sha256_json
-def _loot_inputs(ctx):
-    import modops_leveled as lv
-    visible, active, implicit, names = _loot_seed(ctx)
-    cache_file = ctx.profile_dir / "modops-loot-hashes.json"
-    cache = c if isinstance(c := read_json_or(cache_file, {}, encoding="utf-8"), dict) else {}
-    before, rows, used = json.dumps(cache, sort_keys=True), [[n, lv.stat_sha256(visible[n.casefold()]["path"], cache)] for n in [*implicit, *names]], {str(visible[n.casefold()]["path"]) for n in [*implicit, *names]}
-    folders, found, identity = ([ctx.game / "Data/SKSE/Plugins"] if ctx.game else []) + [ctx.mo2 / "mods" / m / "SKSE/Plugins" for m in ordered_mods(ctx.profile_dir)] + [ctx.mo2 / "overwrite/SKSE/Plugins"], ([ctx.game] if ctx.game else []), []
-    for folder in found + folders:
-        if not folder.is_dir(): continue
-        for path in sorted(folder.iterdir()):
-            if not path.is_file() or (path.suffix.lower() not in (_GAME_ROOT_LOOT_EXTS if folder in found else (".dll", ".ini"))): continue
-            if path.suffix.lower() == ".ini":
-                used.add(str(path))
-                identity.append([str(path), lv.stat_sha256(path, cache)])
-            elif (info := _try(path.stat, None, OSError)) is not None: identity.append([str(path), info.st_size, info.st_mtime_ns])
-    for stale in [k for k in cache if k not in used]: del cache[stale]
-    if json.dumps(cache, sort_keys=True) != before: write_json(cache_file, cache)
-    return {"seed": _digest([[n, n.casefold() in active] for n in [*implicit, *names]]), "plugins": _digest(rows), "files": _digest(identity), "pins": _digest([LOOT_PIN["sha256"], LOOT_MASTERLIST_PIN["sha256"], LOOT_PRELUDE_PIN["sha256"], LOOT_RECEIPT_SCHEMA])}, implicit, names
 def _loot_receipt_entries(ctx):
     data = read_json_or(ctx.profile_dir / LOOT_RECEIPT, encoding="utf-8")
     return data["entries"] if isinstance(data, dict) and data.get("schema") == LOOT_RECEIPT_SCHEMA and isinstance(data.get("entries"), dict) else {}
 def loot_reuse(ctx):
     """Reuse the stored PASS when every LOOT input is unchanged."""
-    parts, implicit, names = _loot_inputs(ctx)
-    state = {"fingerprint": _digest(parts), "parts": parts, "names": {n.casefold() for n in names}}
-    entries = _loot_receipt_entries(ctx)
-    entry = entries.get(state["fingerprint"])
-    if not isinstance(entry, dict):
-        last = next(reversed(entries.values()), None) if entries else None
-        old = last.get("parts") if isinstance(last, dict) and isinstance(last.get("parts"), dict) else {}
-        state["reason"] = "changed: " + ", ".join(k for k in parts if parts[k] != old.get(k)) if old else "no receipt"
+    (_, _, implicit, names), entries = _loot_seed(ctx), _loot_receipt_entries(ctx)
+    rows_ = modops_rules.inputs(ctx, "loot", data=[LOOT_MASTERLIST_PIN["sha256"], LOOT_PRELUDE_PIN["sha256"], LOOT_USERLIST, LOOT_RECEIPT_SCHEMA])
+    known, last, state = modops_rules.listed(ctx, "loot"), next(reversed(entries), None), {"fingerprint": modops_rules.digest(rows_), "names": {n.casefold() for n in names}}
+    modops_rules.keep_list(ctx, "loot", known, last, rows_)
+    if not isinstance(entry := entries.get(state["fingerprint"]), dict):
+        state["reason"] = modops_rules.why_changed(known, last, rows_)
         return None, state
     order = entry.get("order")
     if not isinstance(order, list) or not isinstance(entry.get("result"), dict) or len(order) != len(names) or {str(n).casefold() for n in order} != state["names"]:
@@ -1069,12 +1050,12 @@ def loot_remember(ctx, state, result):
         if len(order) != len(state["names"]): return
         entries = _loot_receipt_entries(ctx)
         entries.pop(state["fingerprint"], None)
-        entries[state["fingerprint"]] = {"parts": state["parts"], "order": order, "plugins_sha256": hash_file(profile / "plugins.txt"), "loadorder_sha256": hash_file(profile / "loadorder.txt"), "result": {k: v for k, v in result.items() if k != "reused_receipt"}}
+        entries[state["fingerprint"]] = {"order": order, "plugins_sha256": hash_file(profile / "plugins.txt"), "loadorder_sha256": hash_file(profile / "loadorder.txt"), "result": {k: v for k, v in result.items() if k != "reused_receipt"}}
         write_json(profile / LOOT_RECEIPT, {"schema": LOOT_RECEIPT_SCHEMA, "entries": dict(list(entries.items())[-LOOT_RECEIPT_KEEP:])})
 def loot_sort(ctx, *, exe=None, runner=None, provision=True, order_digest=None, clock=None):
     if exe is None:
         if not provision: return {"status": "UNAVAILABLE", "reason": "LOOT executable not provisioned"}
-        exe = ensure_loot(ctx)
+        exe = _modops().ensure_registry_tool(ctx, "loot")
     root = _loot_view_root(ctx)
     real_file = _loot_real_plugins_file()
     real_before = real_file.read_bytes() if real_file is not None and real_file.is_file() else None
@@ -1131,10 +1112,7 @@ def _loot_sort_in_view(ctx, exe, runner, order_digest, clock, root, real_file, r
 class GrassSafetyError(OSError): """Grass backup or rollback failed; recover manually."""
 def _grass_config(ctx):
     config = _modops().load_json(ctx.catalogue).get("grass_generator", {})
-    if config.get("backend") != "fasterngio" or config.get("version") != "1.6": raise ValueError("grass_generator requires the pinned FasterNGIO 1.6 contract")
-    for key in ("sha256", "exe_sha256"):
-        if not re.fullmatch(r"[0-9a-f]{64}", config.get(key, "")): raise ValueError(f"grass_generator requires {key}")
-    if config.get("url") != "https://github.com/panthuncia/FasterNGIO/releases/download/1.6/FasterNGIO-Windows.zip": raise ValueError("grass_generator requires the qualified GitHub release URL")
+    if config.get("backend") != "fasterngio": raise ValueError("grass_generator requires FasterNGIO")
     if config.get("output_mod") != "Grass Cache" or config.get("reject") != "cpu" or config.get("placement") != "vanilla" or config.get("empty_cells") != "write" or config.get("seasons") not in ("auto", "on", "off"): raise ValueError("grass_generator requires Grass Cache, CPU, vanilla and explicit empty/season policy")
     worlds = config.get("worlds")
     if not isinstance(worlds, list) or not worlds or (worlds != ["all"] and (any(not isinstance(w, str) or not re.fullmatch(r"0x[0-9a-fA-F]{1,8}", w) for w in worlds) or len({int(w, 16) for w in worlds}) != len(worlds))): raise ValueError("grass_generator worlds must be ['all'] or unique hex FormIDs")
@@ -1144,12 +1122,7 @@ def _grass_roots(ctx, *, replacement=None):
     roots.extend((n, ctx.mo2 / "mods" / n) for n in ordered_mods(ctx.profile_dir) if replacement is None or n.casefold() != "grass cache")
     if replacement is not None: roots.append(("Grass Cache", replacement))
     return roots + [("<overwrite>", ctx.mo2 / "overwrite")]
-GRASS_HASH_MAX = 64 * 1024
-GRASS_ALWAYS_HASH, GRASS_TEXT_ONLY = ("pgpatcher output", "easynpc output", "modops - conflict patch"), ("modops - cht", "modops - face forward", "xlodgen", "texgen", "dyndolod")
-def _grass_skip(owner): return owner.casefold().startswith(GRASS_TEXT_ONLY)  # GAP-12: text, face or LOD output never moves GRAS/LAND placement
-_GRASS_HASH_CACHE = {}
-GRASS_CONSUMER, GRASS_POLICY_KEYS, GRASS_CONSUMER_EDIT, _GRASS_CONFIG_REL = tuple(_SKSE_INI["grass_consumer"]), rows(_SKSE_INI["grass_policy_keys"]), _SKSE_INI["grass_consumer_edit"], _SKSE_INI["grass_config_rel"]
-GRASS_FADE, _GRASS_SKSE_FILES = _SKYRIM_INI["grass_fade"], set(_SKSE_INI["grass_skse_files"])
+GRASS_CONSUMER, GRASS_POLICY_KEYS, GRASS_CONSUMER_EDIT, GRASS_FADE = tuple(_SKSE_INI["grass_consumer"]), rows(_SKSE_INI["grass_policy_keys"]), _SKSE_INI["grass_consumer_edit"], _SKYRIM_INI["grass_fade"]
 def _grass_ini_values(text): return {k: v[-1] for k, v in _tune_values(text).items()}
 def _grass_set_flag(text, section, key, value): return _section_values(text, {(section, key): value})
 def _grass_winner(ctx, relative):
@@ -1169,7 +1142,17 @@ def _grass_enable_consumer(ctx, consumer):
     path.parent.mkdir(parents=True, exist_ok=True)
     atomic_replace_bytes(path, bom + _grass_set_flag(text, *GRASS_CONSUMER, "true").encode(enc))
     return path, orig
-GRASS_FADE_KEYS = rows(_SKYRIM_INI["grass_fade_keys"])
+GRASS_FADE_KEYS, GRASS_LOD_KEY = rows(_SKYRIM_INI["grass_fade_keys"]), ("GrassConfig", "DynDOLOD-Grass-Mode")
+def write_ini_values(path, section, values):
+    text, enc, bom = _tune_text(path)
+    atomic_replace_bytes(path, bom + _section_values(text, {(section, k): v for k, v in values.items()}).encode(enc), make_parents=True)
+def set_grass_lod_mode(ctx, mode):
+    """NGIO draws full grass exactly up to where DynDOLOD's grass LOD starts; 0 without grass LOD."""
+    path, (section, key) = Path(_grass_consumer(ctx)["target"]), GRASS_LOD_KEY
+    if not path.is_file(): return
+    if _grass_ini_values(_tune_text(path)[0]).get((section.casefold(), key.casefold())) == str(mode): return
+    _tune_snapshot(ctx, [path], None)
+    write_ini_values(path, section, {key: mode})
 def _grass_apply_fade(ctx, value):
     changed = []
     for name, sec, key in GRASS_FADE_KEYS:
@@ -1189,7 +1172,8 @@ def grass_apply_policy(ctx, status):
         if ctx.game is not None and path.resolve().is_relative_to((ctx.game / "Data").resolve()): return {"applied": False, "reason": "GrassControl.ini lives in game Data"}
         text, enc, bom = _tune_text(path)
         have = _grass_ini_values(text)
-        fade = _grass_apply_fade(ctx, GRASS_FADE if ready else "7000")
+        cached = ready or any(next((Path(root) / "Grass").glob("*.cgid"), None) for _, root in _grass_roots(ctx))  # a stale cache still draws far grass; only no cache at all needs the short fade
+        fade = _grass_apply_fade(ctx, GRASS_FADE if cached else "7000")
         todo = [(s, k, v) for s, k, v in wanted if (have.get((s.casefold(), k.casefold())) or "").casefold() != v]
         if not todo: return {"applied": True, "ready": ready, "changed": [], "fade": fade}
         for s, k, v in todo: text = _grass_set_flag(text, s, k, v)
@@ -1206,80 +1190,18 @@ def _grass_consumer_gate(ctx, execute, report):
         _grass_enable_consumer(ctx, consumer)
         if not (consumer := _grass_consumer(ctx))["enabled"]: raise ValueError(f"could not enable NGIO cache loading ({GRASS_CONSUMER_EDIT})")
     return {**report, "consumer_config": consumer}
-def _grass_walk(root):
-    for folder, dirs, files in os.walk(root, followlinks=False):
-        here = tuple(p.casefold() for p in Path(folder).relative_to(root).parts)
-        keep = {"meshes", "seasons", "skse"} if not here else {"plugins"} if here == ("skse",) else None if here[0] in ("meshes", "seasons") else set()
-        dirs[:] = [d for d in dirs if keep is None or d.casefold() in keep]
-        for name in dirs:
-            if (p := Path(folder) / name).is_symlink() or p.is_junction(): raise ValueError(f"linked grass input directory is not supported: {p}")
-        for name in files:
-            p, parts = Path(folder) / name, here + (name.casefold(),)
-            rel, suf = "/".join(parts), p.suffix.casefold()
-            if (suf in (".esp", ".esm", ".esl", ".bsa", ".ini")) if len(parts) == 1 else (suf == ".nif") if parts[0] == "meshes" else (suf == ".ini" and rel != "seasons/serialization.ini") if parts[0] == "seasons" else (rel in _GRASS_SKSE_FILES or rel.endswith("_ngio.ini")): yield rel, p
-def _grass_text_sha256(path: Path, *, strip_comments: bool = False, ini: bool = False, drop=()):
-    if not path.is_file(): return None
-    raw = path.read_bytes()
-    if ini:
-        text = raw.decode("utf-16" if raw.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8-sig", "replace")
-        fades = {k.casefold() for _, _, k in GRASS_FADE_KEYS}
-        vals = sorted([list(k), v] for k, v in _grass_ini_values(text).items() if (k[0] == "grass" and k[1] not in fades) or k == ("general", "ugridstoload"))
-        return sha256_json(vals) if vals else None
-    if raw.startswith((b"\xff\xfe", b"\xfe\xff")): return sha256_bytes(raw.replace(b"\r\x00\n\x00", b"\n\x00").replace(b"\x00\r\x00\n", b"\x00\n"))
-    raw = raw.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
-    if strip_comments:
-        raw = raw[3:] if raw.startswith(b"\xef\xbb\xbf") else raw
-        lines = [ln.strip().decode("utf-8", "replace").casefold().encode() for ln in raw.split(b"\n") if ln.strip().startswith(b"*") and ln.strip().lstrip(b"*").decode("utf-8", "replace").casefold() not in drop]
-        raw = b"\n".join(lines) + (b"\n" if lines else b"")
-    return sha256_bytes(raw)
-def _grass_modlist_rows(path: Path):
-    if not path.is_file(): return None
-    raw = path.read_bytes().removeprefix(b"\xef\xbb\xbf")
-    return [r for r in (ln.strip() for ln in raw.replace(b"\r\n", b"\n").replace(b"\r", b"\n").split(b"\n")) if r[:1] == b"+" and r[1:].strip().lower() != b"grass cache"]
-def _grass_modlist_diff(before, after):
-    old, new = set(before or ()), set(after or ())
-    parts = [sign + row.decode("utf-8", "replace") for sign, rows in (("added ", [r for r in (after or ()) if r not in old]), ("removed ", [r for r in (before or ()) if r not in new])) for row in rows[:5]]
-    return "; changed mods, modlist rows " + ", ".join(f"[{p}]" for p in parts) if parts else ""
-_GRASS_MOOT = re.compile(r"meshes/(?:actors|armor|clothes|animobjects|loadscreenart)/")  # worn or UI meshes: no static collision
-def _grass_project(inputs):
-    """Inputs that can move grass; older receipts also stored the mod list and worn meshes."""
-    return {k: {f: r for f, r in v.items() if not _GRASS_MOOT.match(f)} if k == "files" else v for k, v in inputs.items() if k != "mods"}
-def _grass_receipt_current(old, fingerprint):
-    if (stored := old.get("input_fingerprint")) == fingerprint: return True
-    inputs = old.get("inputs")
-    return isinstance(inputs, dict) and isinstance(inputs.get("files"), dict) and sha256_json(inputs) == stored and sha256_json(_grass_project(inputs)) == fingerprint
-def _grass_inputs(ctx, config):
+def _grass_inputs(ctx, config, stored=None, start="DUE"):
+    """(fingerprint, reason to build or "", INI folder)"""
     if ctx.game is None or not (ctx.game / "Data").is_dir(): raise ValueError("grass precache requires game Data")
     if missing := next((n for n in ("modlist.txt", "plugins.txt") if not (ctx.profile_dir / n).is_file()), None): raise ValueError(f"grass precache requires profile {missing}")
-    visible, skipped = {}, set()
-    for owner, root in _grass_roots(ctx):
-        if _grass_skip(owner) and root.is_dir(): skipped |= {p.name.casefold() for p in root.glob("*.es[pml]")}
-        if owner.casefold() == "grass cache" or _grass_skip(owner): continue
-        if not root.is_dir() and not owner.startswith("<"): raise ValueError(f"enabled grass input mod is missing: {owner}")
-        if not root.is_dir(): continue
-        for rel, path in _grass_walk(root):
-            if _GRASS_MOOT.match(rel): continue
-            if path.is_symlink(): raise ValueError(f"linked grass input file is not supported: {path}")
-            visible[rel] = (owner, path)
-    plugins, files, ckeys = {k.rsplit(".", 1)[0] for k in visible if "/" not in k and k.endswith((".esp", ".esm", ".esl"))}, {}, {(s.casefold(), k.casefold()) for s, k, _ in GRASS_POLICY_KEYS}
-    for rel, (owner, path) in sorted(visible.items()):
-        if rel == _GRASS_CONFIG_REL:
-            if (settings := sorted([list(k), v] for k, v in _grass_ini_values(_tune_text(path)[0]).items() if k not in ckeys)): files[rel] = {"provider": owner.casefold(), "settings": settings}
-        elif "/" in rel or not rel.endswith(".ini") or rel[:-4] in plugins or rel.endswith("_ngio.ini"):
-            st = path.stat()
-            row = {"provider": owner.casefold(), "size": st.st_size}
-            if st.st_size <= GRASS_HASH_MAX: row["sha256"] = _modops().sha256(path)
-            elif owner.casefold() in GRASS_ALWAYS_HASH:
-                stamp = (st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_ino, st.st_dev)
-                if (cached := _GRASS_HASH_CACHE.get(str(path))) is None or cached[0] != stamp: cached = _GRASS_HASH_CACHE[str(path)] = (stamp, _modops().sha256(path))
-                row["sha256"] = cached[1]
-            else: row["mtime_ns"] = st.st_mtime_ns
-            files[rel] = row
-    sp, implicit = ctx.profile_dir / "settings.ini", {n.casefold() for n in _modops().implicit_game_plugins(ctx)}
-    ini_dir = ctx.profile_dir if re.search(r"(?im)^\s*LocalSettings\s*=\s*(true|1)\s*$", sp.read_text(encoding="utf-8-sig") if sp.is_file() else "") else ctx.ini
-    profiles = {f"{lbl}/{n}": _grass_text_sha256(root / n, strip_comments=sc, ini=n.endswith(".ini"), drop=implicit | skipped if n == "plugins.txt" else ()) for lbl, root, names, sc in (("profile", ctx.profile_dir, ("plugins.txt",), True), ("ini", ini_dir, ("Skyrim.ini", "SkyrimCustom.ini"), False), ("game", ctx.game, ("Skyrim.ccc", "Skyrim.ini"), False)) for n in names}
-    data = {"schema": "modops.grass-inputs.v2", "profile": ctx.profile, "hash_max": GRASS_HASH_MAX, "game": str(ctx.game.resolve()), "ini_dir": str(ini_dir.resolve()), "files": files, "profile_files": profiles, "generator": config}
-    return sha256_json(data), data, ini_dir
+    local = _tune_values(_tune_text(ctx.profile_dir / "settings.ini")[0]).get(("general", "localsettings"), [""])[-1].casefold() in ("true", "1")
+    ini_dir = ctx.profile_dir if local else ctx.ini
+    fades = {k.casefold() for _, _, k in GRASS_FADE_KEYS}
+    policy = {(s.casefold(), k.casefold()) for s, k, *_ in (*GRASS_POLICY_KEYS, GRASS_LOD_KEY)}
+    engine = [sorted([list(k), v] for k, v in _grass_ini_values(_tune_text(p)[0]).items() if k[0] == "grass" and k[1] not in fades or k == ("general", "ugridstoload")) for p in (ini_dir / "Skyrim.ini", ini_dir / "SkyrimCustom.ini", ctx.game / "Skyrim.ini")]
+    control = _grass_winner(ctx, "SKSE/Plugins/GrassControl.ini")
+    settings = sorted([list(k), v] for k, v in _grass_ini_values(_tune_text(control)[0]).items() if k not in policy) if control else []
+    return (*modops_rules.decide(ctx, "grass", stored, start=start, generator=config, engine=engine, settings=settings), ini_dir)
 def _grass_files(root):
     cands, todo = {}, [root := Path(root)]
     if not root.is_dir(): return {}
@@ -1288,7 +1210,7 @@ def _grass_files(root):
         for e in entries:
             if e.is_symlink() or (getattr(e.stat(follow_symlinks=False), "st_file_attributes", 0) & 0x400 and Path(e.path).is_junction()): raise ValueError(f"linked grass cache is not supported: {e.path}")
             if e.is_dir(follow_symlinks=False): todo.append(Path(e.path))
-            elif e.is_file(follow_symlinks=False) and (name := e.name.casefold()).endswith(".cgid") and Path(name).suffix == ".cgid":
+            elif e.is_file(follow_symlinks=False) and (name := e.name.casefold()).endswith(".cgid") and name != ".cgid":
                 if cur != root or name in cands: raise ValueError("grass cache must have unique flat filenames")
                 cands[name] = e.path
     def one(item):
@@ -1299,7 +1221,8 @@ def _grass_files(root):
     from concurrent.futures import ThreadPoolExecutor
     items, step = tuple(cands.items()), (len(cands) + 15) // 16
     with ThreadPoolExecutor(max_workers=16) as pool: return {k: v for b in pool.map(lambda s: [one(x) for x in s], (items[i:i + step] for i in range(0, len(items), step))) for k, v in b}
-def _grass_completion(folder, log, config):
+def _grass_completion(folder, log, config, empty=()):
+    """What the log promises and the folder holds; `empty`: cells without grass whose files were removed."""
     worlds, selected, current, final = {}, None, None, None
     for line in log.splitlines():
         if m := re.search(r"\b(\d+) worldspace\(s\) with LAND records", line): selected = int(m[1])
@@ -1315,7 +1238,7 @@ def _grass_completion(folder, log, config):
     if not worlds or final is None: raise ValueError("grass output lacks world/completion evidence")
     if final[0] != len(worlds) or final[2] or final[4]: raise ValueError("grass run skipped or failed files/worlds")
     if (selected != len(worlds)) if config["worlds"] == ["all"] else ({w["formid"] for w in worlds.values()} != {int(w, 16) for w in config["worlds"]}): raise ValueError("grass run did not complete all requested worlds")
-    outputs, cells, expected = _grass_files(folder), defaultdict(set), 0
+    outputs, cells, expected = {**dict.fromkeys(empty, {"size": 4}), **_grass_files(folder)}, defaultdict(set), 0
     for name in outputs:
         if not (m := re.fullmatch(r"(.+)x(-?\d+)y(-?\d+)(?:\.(win|spr|sum|aut))?\.cgid", name)) or m[1] not in worlds: raise ValueError(f"unexpected grass cache filename: {name}")
         if (coord := (int(m[2]), int(m[3]))) in cells[(key := (m[1], m[4] or "plain"))]: raise ValueError("duplicate grass cell coordinates")
@@ -1330,18 +1253,13 @@ def _grass_completion(folder, log, config):
         if {s for w, s in cells if w == key} - set(seasons): raise ValueError("unexpected grass season files")
         expected += world["cells"] * len(seasons)
     if len(outputs) != expected or final[1] != expected: raise ValueError("grass file count disagrees with world/season coverage")
-    return {"worlds": worlds, "files": outputs, "empty_cells": "write", "coverage_source": "pinned generator world/cell and season-pass log"}
+    full = {n: r for n, r in outputs.items() if r["size"] > 4}
+    bare = sorted(set(outputs) - set(full))
+    return {"worlds": worlds, "files": full, "empty": bare, "empty_cells": "removed", "coverage_source": "pinned generator world/cell and season-pass log"}
 def _grass_visible(ctx, replacement=None, known=()):
     visible, seen = {}, dict(known)  # known: (root, files) already hashed by _grass_completion
     for _, root in _grass_roots(ctx, replacement=replacement): visible.update(seen[root] if root in seen else _grass_files(root / "Grass"))
     return visible
-def _grass_tool(ctx, config, destination):
-    archive = ctx.tools / "downloads" / "FasterNGIO-Windows-1.6.zip"
-    _modops().download_verified(config["url"], archive, config["sha256"])
-    _modops().extract(archive, destination)
-    exe = destination / "FasterNGIO.exe"
-    _modops().check_hash(exe, config["exe_sha256"])
-    return exe
 def _grass_idle(ctx): require_idle("offline grass generation/publication")
 _GRASS_SHIM = 'import subprocess, sys\nlog, status, program = sys.argv[1:4]\ntry:\n    with open(log, "wb") as out: code = subprocess.run([program] + sys.argv[4:], stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT).returncode\nexcept OSError as error:\n    with open(log, "ab") as out: out.write(("shim could not start the program: %s\\n" % error).encode("utf-8", "replace"))\n    code = 127\nwith open(status, "w") as out: out.write(str(code))\n'
 def _toolhelp_processes(*, strict=False):
@@ -1430,10 +1348,6 @@ class ManagedSkyrimProcess:
                 except OSError: continue
                 finally:
                     if handle is not None: self._kernel.CloseHandle(handle)
-    def launch_identities(self): return {"mo2": {"pid": self.mo2.pid, "start_filetime": _process_start_time(self._kernel, int(self.mo2._handle))}, "game": {"pid": self.pid, "start_filetime": _process_start_time(self._kernel, self._handle)} if self._handle is not None else None}
-    def diagnostic_identity(self, pids):
-        if self._handle is None or pids != {self.pid} or self._kernel.WaitForSingleObject(self._handle, 0) != 0x102: raise SkyrimOwnershipError("Owned Skyrim process no longer uniquely available for diagnostics")
-        return self.pid, _process_start_time(self._kernel, self._handle)
     def stop(self):
         if self._handle is None: return
         if self._kernel.WaitForSingleObject(self._handle, 0) == 0x102 and not self._kernel.TerminateProcess(self._handle, 1) and self._kernel.WaitForSingleObject(self._handle, 0) != 0: raise ctypes.WinError(ctypes.get_last_error())
@@ -1531,7 +1445,9 @@ def grass_precache(ctx, *, execute=False, timeout_seconds=3600):
     except OSError as exc: raise GrassSafetyError(f"stale override not restored: {exc}") from exc
     try:
         config = _grass_config(ctx)
-        fingerprint, inputs, ini_dir = _grass_inputs(ctx, config)
+        stored = next((r["input_fingerprint"] for n in reversed(ordered_mods(ctx.profile_dir)) if isinstance(r := read_json_or(ctx.mo2 / "mods" / n / ".modops-grass.json"), dict) and r.get("input_fingerprint")), None)
+        fingerprint, _, ini_dir = _grass_inputs(ctx, config, stored, "RAN" if execute else "DUE")
+        if fingerprint is None: raise OSError("a grass input is unreadable")
     except (OSError, ValueError) as exc:
         if execute: raise ValueError(f"grass precache unavailable: {exc}") from exc
         return {"status": "NEEDS_PRECACHE", "note": str(exc)}
@@ -1540,8 +1456,8 @@ def grass_precache(ctx, *, execute=False, timeout_seconds=3600):
         receipt = root / ".modops-grass.json"
         try:
             old = _modops().load_json(receipt)
-            if old.get("schema") != "modops.grass-cache.v1" or old.get("status") != "COMPLETE" or not _grass_receipt_current(old, fingerprint): continue
-            actual = _grass_completion(root / "Grass", (root / ".modops-grass.log").read_text(encoding="utf-8"), config)
+            if old.get("schema") != "modops.grass-cache.v1" or old.get("status") != "COMPLETE" or old.get("input_fingerprint") != fingerprint: continue
+            actual = _grass_completion(root / "Grass", (root / ".modops-grass.log").read_text(encoding="utf-8"), config, (old.get("completeness") or {}).get("empty", ()))
             if actual != old.get("completeness") or _grass_visible(ctx, known=((root, actual["files"]),)) != actual["files"]: continue
             report = {"status": "ALREADY_DONE" if name.casefold() == "grass cache" else "PREGENERATED", "receipt": str(receipt), "cgid_count": len(actual["files"]), "runtime_evidence": "UNVERIFIED"}
         except (OSError, ValueError, TypeError, KeyError): continue
@@ -1559,21 +1475,20 @@ def grass_precache(ctx, *, execute=False, timeout_seconds=3600):
             out.mkdir(parents=True)
             try: snapshot = _modops().snapshot(ctx, mods=["Grass Cache"])
             except Exception as exc: raise GrassSafetyError(f"grass snapshot failed: {exc}") from exc
-            exe = _grass_tool(ctx, config, run / "tool")
+            exe = _modops().ensure_registry_tool(ctx, "fasterngio")
             args = ["--data", str(ctx.game / "Data"), "--plugins", str(ctx.profile_dir / "plugins.txt"), "--out", str(out), "--world", ",".join(config["worlds"]), "--reject", "cpu", "--placement", "vanilla", "--game-ini-dir", str(ini_dir), "--write-empty-cells", "--seasons", config["seasons"]]
-            rows_before = _grass_modlist_rows(ctx.profile_dir / "modlist.txt")
             log = _grass_run(ctx, exe, args, timeout_seconds, run)
             await_helpers_exit(timeout_s=30.0)
             complete = _grass_completion(out, log, config)
-            after, after_in, _ = _grass_inputs(ctx, config)
-            if after != fingerprint:
-                moved = sorted([k for p in ("files", "profile_files") for k in set(inputs[p]) | set(after_in[p]) if inputs[p].get(k) != after_in[p].get(k)] + [k for k in set(inputs) | set(after_in) if k not in ("files", "profile_files") and inputs.get(k) != after_in.get(k)])
-                raise ValueError("grass inputs changed during generation; old cache retained" + (f" (changed: {', '.join(moved[:5])})" if moved else "") + _grass_modlist_diff(rows_before, _grass_modlist_rows(ctx.profile_dir / "modlist.txt")))
+            # NGIO 2.0.3 Hooks.cpp:628: with Only-load-from-cache a missing cell is an empty cell
+            for name in complete["empty"]: (out / name).unlink()
+            _, moved, _ = _grass_inputs(ctx, config, fingerprint)
+            if moved: raise ValueError(f"grass inputs changed during generation; old cache retained ({moved})")
             _grass_idle(ctx)
             if _grass_visible(ctx, replacement=staged, known=((staged, complete["files"]),)) != complete["files"]: raise ValueError("other enabled/Overwrite caches would pollute the generated cache")
             _modops().write_text(staged / ".modops-grass.log", log)
             consumer = _grass_consumer(ctx)
-            _modops().write_json(staged / ".modops-grass.json", {"schema": "modops.grass-cache.v1", "status": "COMPLETE", "at": dt.datetime.now(dt.timezone.utc).isoformat(), "input_fingerprint": fingerprint, "inputs": inputs, "completeness": complete, "runtime_evidence": "UNVERIFIED", "consumer_config": {"requires": GRASS_CONSUMER_EDIT, "file": consumer["file"], "target": consumer["target"], "previous": consumer["value"], "enabled_by_publication": not consumer["enabled"]}})
+            _modops().write_json(staged / ".modops-grass.json", {"schema": "modops.grass-cache.v1", "status": "COMPLETE", "at": dt.datetime.now(dt.timezone.utc).isoformat(), "input_fingerprint": fingerprint, "completeness": complete, "runtime_evidence": "UNVERIFIED", "consumer_config": {"requires": GRASS_CONSUMER_EDIT, "file": consumer["file"], "target": consumer["target"], "previous": consumer["value"], "enabled_by_publication": not consumer["enabled"]}})
             target, previous, modlist = ctx.mo2 / "mods" / "Grass Cache", run / "previous", ctx.profile_dir / "modlist.txt"
             before, config_undo = modlist.read_bytes(), None
             try:
@@ -1590,7 +1505,6 @@ def grass_precache(ctx, *, execute=False, timeout_seconds=3600):
                 raise
             return {"status": "PASS", "receipt": str(target / ".modops-grass.json"), "cgid_count": len(complete["files"]), "snapshot": str(snapshot), "consumer_config": _grass_consumer(ctx), "runtime_evidence": "UNVERIFIED"}
     finally: lock.unlink()
-MAX_LAUNCHES = 3
 def crash_suspects(text):
     lines = text.splitlines()
     start = next((i for i, l in enumerate(lines) if re.search(r"(?i)probable call stack|call stack", l)), 0)
@@ -1623,11 +1537,6 @@ def _sync_active_plugins_after_isolation(ctx):
     changed = sum(a != b for a, b in zip(lines, output))
     if changed: _modops().write_text(path, "\n".join(output) + "\n")
     return changed
-def _qa_save_preflight(ctx, qa_save):
-    settings = ctx.profile_dir / "settings.ini"
-    contents = settings.read_text(encoding="utf-8-sig") if settings.is_file() else ""
-    if not re.search(r"(?im)^\s*LocalSaves\s*=\s*true\s*$", contents): raise ValueError("soak requires MO2 LocalSaves=true (no formal saves)")
-    return None
 def _tasklist_pids(names, *, runner=None, windows=None):
     if not ((os.name == "nt") if windows is None else windows): return set()
     if (names := tuple(names)) and runner is None and windows is None and getattr(subprocess.run, "__module__", "") == "subprocess":
@@ -1720,7 +1629,7 @@ def _dialog_dlls(ctx, title):
     log = Path(ctx.ini) / "SKSE" / "skse64.log"
     text = log.read_text(encoding="utf-8", errors="replace") if log.is_file() else ""
     return sorted(set(re.findall(r"(?m)^plugin (.+?\.(?i:dll)) \(.*\) (?:must be recompiled|reported as incompatible|disabled)", text)))
-MENU_TIMEOUT, STALL_PROBE_AT, STALL_SECOND_PROBE_AFTER, START_COMMAND, MENU_SETTLE = 900, 300, 45, None, 3
+MENU_TIMEOUT, MENU_SETTLE = 900, 3
 def _process_cpu_seconds(pid):
     if os.name != "nt": return None
     try:
@@ -1848,9 +1757,8 @@ def _foreground_skyrim(pid, *, trace=None, user32=None, allow_alt=False):
 class FocusRecovery:
     """One bounded focus incident at a time, never a focus fight."""
     RETURN_SECONDS, SETTLE_SECONDS, MAX_VERIFY_INCIDENTS = 10.0, 1.0, 3
-    def __init__(self, pid, *, mode="verify", main_hwnd=None, foreground=None, last_input=None, tick_ms=None, activate=None, alive=None, clock=None, sleep=None):
-        if mode not in ("verify", "play"): raise ValueError("focus mode must be verify or play")
-        self.pid, self.mode, self.events, self.disabled, self._recovered_at = int(pid), mode, [], False, None
+    def __init__(self, pid, *, main_hwnd=None, foreground=None, last_input=None, tick_ms=None, activate=None, alive=None, clock=None, sleep=None):
+        self.pid, self.events, self.disabled, self._recovered_at = int(pid), [], False, None
         self._main, self._front, self._input, self._tick = main_hwnd or _skyrim_hwnd, foreground or _foreground_window_info, last_input or _last_input_tick, tick_ms or _tick_ms
         self._activate, self._alive, self._clock, self._sleep = activate or _foreground_skyrim, alive or (lambda p: p in skyrim_pids()), clock or time.monotonic, sleep or time.sleep
     def is_front(self): return bool((target := self._main(self.pid)) and (front := self._front()).get("hwnd") == target and front.get("pid") == self.pid)
@@ -1871,9 +1779,9 @@ class FocusRecovery:
         owner = bool(owner_input_at_loss or age is None or (age <= 2000 and tick0 != injected_tick))
         unsafe = not target or not foreign.get("hwnd") or not foreign.get("pid") or foreign.get("pid") == self.pid or not foreign.get("exe") or not foreign.get("class") or foreign.get("class") == "#32770" or foreign["exe"].casefold() in FOCUS_UNSAFE_EXES
         if (rapidly_lost := self._recovered_at is not None and 0 <= now - self._recovered_at < 2.0): self.disabled = True
-        cooldown, over_limit = self.mode == "play" and self._recovered_at is not None and now - self._recovered_at < 60.0, self.mode == "verify" and len(self.events) >= self.MAX_VERIFY_INCIDENTS
-        can_fix = not (unsafe or owner or self.disabled or cooldown or over_limit)
-        reason = "rapid_reloss" if rapidly_lost else "focus_recovery_disabled" if self.disabled else "owner_input" if owner else "unsafe_foreground" if unsafe else "verify_incident_limit" if over_limit else "play_cooldown" if cooldown else None
+        over_limit = len(self.events) >= self.MAX_VERIFY_INCIDENTS
+        can_fix = not (unsafe or owner or self.disabled or over_limit)
+        reason = "rapid_reloss" if rapidly_lost else "focus_recovery_disabled" if self.disabled else "owner_input" if owner else "unsafe_foreground" if unsafe else "verify_incident_limit" if over_limit else None
         attempted, deadline = False, now + max(0.0, limit_s)
         while clock() < deadline:
             if check and (failure := check()):
@@ -1913,72 +1821,6 @@ class FocusRecovery:
         if event["back_t"] is None and self.is_front() and not failure: event.update(back_t=mark(), action="natural", reason=None)
         elif event["back_t"] is None: event["reason"] = reason or "foreground_timeout"
         return {"back": event["back_t"] is not None, "failure": failure, "event": self._record(event)}
-class PlayFocusGuardian:
-    """Session-bound guardian. T2 must keep go alive until play closes."""
-    def __init__(self, pid, *, recovery=None, pids=None, poll_s=2.0, stamp=None):
-        self.pid, self.recovery = int(pid), recovery or FocusRecovery(pid, mode="play")
-        self._pids, self._poll, self._stamp, self._stop, self._thread, self._status = pids or skyrim_pids, poll_s, stamp or time.monotonic, threading.Event(), None, "NOT_STARTED"
-        self._consecutive_errors, self._error_count, self._errors = 0, 0, []
-    def evidence(self): return {"status": self._status, "consecutive_errors": self._consecutive_errors, "error_count": self._error_count, "errors": list(self._errors), "poll_seconds": self._poll}
-    def run(self):
-        seen_front, loss_active, self._status = False, False, "RUNNING"
-        while not self._stop.is_set():
-            try:
-                require_desktop_lease("play_focus_guardian")
-                if self.pid not in self._pids():
-                    self._status = "GAME_EXITED"
-                    break
-                if self.recovery.is_front():
-                    if loss_active and self.recovery.events and (inc := self.recovery.events[-1]).get("phase") == "play" and inc.get("back_t") is None: inc["back_t"], inc["returned_after_refusal"] = self._stamp(), True
-                    seen_front, loss_active = True, False
-                elif seen_front and not loss_active:
-                    loss_active = True
-                    self.recovery.wait(check=lambda: self.pid not in self._pids(), phase="play", limit_s=FocusRecovery.RETURN_SECONDS, stamp=self._stamp)
-            except DesktopLeaseError:
-                self._status = "STOPPED_LEASE_LOST"
-                break
-            except Exception as exc:
-                self._consecutive_errors, self._error_count, msg = self._consecutive_errors + 1, self._error_count + 1, _err(exc)
-                self._errors = (self._errors + [msg])[-5:]
-                print(f"[play] guardian warning {self._consecutive_errors}/5: {msg}")
-                if self._consecutive_errors >= 5:
-                    self._status = "STOPPED_AFTER_ERRORS"
-                    print("[play] guardian stopped after 5 errors; owner's game left running")
-                    break
-            else: self._consecutive_errors = 0
-            self._stop.wait(self._poll)
-        if self._status == "RUNNING": self._status = "STOPPED_BY_CALLER"
-    def start(self):
-        if self._thread is not None: raise RuntimeError("play guardian already started")
-        self._thread = threading.Thread(target=self.run, name="SkyrimPlayFocus", daemon=True)
-        self._thread.start()
-        return self
-    @property
-    def lease_lost(self): return self._status == "STOPPED_LEASE_LOST"
-    def stop(self):
-        self._stop.set()
-        if self._thread is not None and threading.current_thread() is not self._thread: self._thread.join(timeout=FocusRecovery.RETURN_SECONDS + 2)
-        return list(self.recovery.events)
-def _send_thread_dump_hotkey(pid):
-    if os.name != "nt": return False, "thread dump hotkey requires Windows"
-    try:
-        u = _u32()
-        get_fg, get_pid, keybd = wapi(u, "GetForegroundWindow", HWND), wapi(u, "GetWindowThreadProcessId", DWORD, HWND, ctypes.POINTER(DWORD)), wapi(u, "keybd_event", None, W.BYTE, W.BYTE, DWORD, ctypes.c_size_t)
-        owner, hwnd = DWORD(), get_fg()
-        if not hwnd or not get_pid(hwnd, ctypes.byref(owner)) or owner.value != pid: return False, "Skyrim is not foreground"
-        pressed = []
-        try:
-            for vk in (0x11, 0x10, 0x7B):
-                require_desktop_lease("thread_dump_hotkey")
-                if get_fg() != hwnd or not get_pid(hwnd, ctypes.byref(owner)) or owner.value != pid: return False, "Skyrim is not foreground"
-                keybd(vk, 0, 0, 0)
-                pressed.append(vk)
-                time.sleep(0.05)
-        except DesktopLeaseError: return False, "desktop_lease_lost"
-        finally:
-            for vk in reversed(pressed): keybd(vk, 0, 2, 0)
-        return True, None
-    except Exception as exc: return False, f"thread dump hotkey failed: {exc}"
 def _write_minidump(ctx, pid, *, expected_start=None, authorize=None):
     if os.name != "nt": return {"error": "minidump requires Windows"}
     try:
@@ -2014,51 +1856,6 @@ def _recent_skse_logs(skse_dir, since):
             result.append({"name": path.name, "last_write": dt.datetime.fromtimestamp(mtime, dt.timezone.utc).isoformat(), "size": size, "last_line": last[:200]})
         return result
     except OSError: return []
-def _stall_evidence(ctx, since, *, owned=None):
-    skse_dir, errors = Path(ctx.ini) / "SKSE", []
-    def auth_ident():
-        require_desktop_lease("soak_stall_diagnostics")
-        return owned.diagnostic_identity(skyrim_pids())
-    identity = auth_ident() if owned is not None else None
-    try: pids = [identity[0]] if owned is not None else sorted(skyrim_pids())
-    except Exception as exc: pids, errors = [], errors + [f"process enumeration failed: {exc}"]
-    def recheck():
-        if owned is not None and auth_ident() != identity: raise SkyrimOwnershipError("Skyrim diagnostics target changed")
-    before = {pid: _process_cpu_seconds(pid) for pid in pids}
-    time.sleep(10)
-    recheck()
-    cpu = {str(pid): round(after - before[pid], 2) for pid in pids if before.get(pid) is not None and (after := _process_cpu_seconds(pid)) is not None}
-    errors.extend(f"CPU sample unavailable for PID {pid}" for pid in pids if str(pid) not in cpu)
-    sent, dump, minidump = False, None, None
-    if pids:
-        pid, main = pids[0], _skyrim_hwnd(pids[0])
-        if not (main and _foreground_hwnd() == main and _window_pid(main) == pid): errors.append("D4 focus recovery skipped during stall; not already foreground")
-        else:
-            try:
-                existing, sent_at = _thread_dump_files(ctx), time.time()
-                recheck()
-                sent, error = _send_thread_dump_hotkey(pid)
-                if owned is not None and error == "desktop_lease_lost": raise DesktopLeaseError("Desktop lease lost during stall diagnostics")
-                if error: errors.append(error)
-                if sent:
-                    deadline = time.monotonic() + 20
-                    while not (new := [p for p in _thread_dump_files(ctx) - existing if p.stat().st_mtime > sent_at]):
-                        recheck()
-                        if (rem := deadline - time.monotonic()) <= 0:
-                            errors.append("no new Crash Logger thread dump within 20 seconds")
-                            break
-                        time.sleep(min(1, rem))
-                    else: dump = str(max(new, key=lambda p: p.stat().st_mtime))
-            except (DesktopLeaseError, SkyrimOwnershipError): raise
-            except Exception as exc: errors.append(f"thread dump capture failed: {exc}")
-        if not dump:
-            if owned is not None: recheck()
-            minidump = _write_minidump(ctx, pid) if owned is None else _write_minidump(ctx, pid, expected_start=identity[1], authorize=recheck)
-    else: errors.append("no Skyrim PID available for dump capture")
-    log = skse_dir / "skse64.log"
-    tail = _try(lambda: log.read_text(encoding="utf-8", errors="replace").splitlines()[-4:] if log.stat().st_mtime >= since else [], [], OSError)
-    freezes = _try(lambda: sorted(str(p) for p in _thread_dump_files(ctx, "freezedump-*.log") if p.stat().st_mtime >= since), [], OSError)
-    return {"cpu_seconds_in_10s": cpu, "thread_dump_sent": sent, "thread_dumps": [dump] if dump else [], "freeze_dumps": freezes, "thread_dump_error": "; ".join(errors) or None, "minidump": minidump, "skse_tail": tail, "recent_logs": _recent_skse_logs(skse_dir, since)}
 _SKSE_RESET = ("init complete", "hooked dinput", "Reading translations from ")  # top-level SKSE64 hooks, outside Dispatch_Message
 _SKSE_M, _SKSE_S = re.compile(r"dispatch message \((-?\d+)\)"), re.compile(r"sending message type (-?\d+) to plugin (\d+)")
 def _dispatch8(text):  # (closed, last kDataLoaded handle): SKSE64 stack automaton, factored slots
@@ -2274,156 +2071,9 @@ def _data_loaded_stall(log_text):
     if (r := _dispatch8(log_text))[0] or r[1] is None: return None
     return {"plugin": (m := re.search(rf"^plugin (.+?\.dll) .*\(handle {r[1]}\)\s*$", log_text, re.M | re.I)) and m[1], "handle": int(r[1])}
 class SkyrimOwnershipError(RuntimeError): """A new game process could not be attributed to this launch."""
-def live_soak_probe(ctx, *, minutes=6, qa_save=None):
-    """Launch, wait for the main menu and observe without keyboard input."""
-    from modops import skyrim_running
-    if (orig_pids := skyrim_pids()): return {"crashed": True, "reason": "SKYRIM_ALREADY_RUNNING"}
-    original_logs = latest_crash(ctx)
-    base_mtime, cell = original_logs["mtime"] + 0.0001 if original_logs else time.time(), START_COMMAND.split(" ", 1)[-1] if START_COMMAND else "main menu"
-    ini_path, command = ctx.profile_dir / "Skyrim.ini", [str(ctx.mo2 / "ModOrganizer.exe"), "-p", ctx.profile, "moshortcut://:SKSE"]
-    orig_ini, mo2, owned, guard = ini_path.read_bytes() if ini_path.is_file() else None, None, None, contextlib.ExitStack()
-    def running():
-        if owned is None: return skyrim_running()
-        owned.observe(current := skyrim_pids())
-        if current and current != {owned.pid}: raise SkyrimOwnershipError(f"Unattributed Skyrim PIDs: {sorted(current - {owned.pid})}")
-        return owned.pid in current
-    try:
-        if START_COMMAND:
-            ini_path.parent.mkdir(parents=True, exist_ok=True)
-            ini_path.write_bytes(_section_values(orig_ini.decode("utf-8-sig") if orig_ini is not None else "", {("General", "sStartingConsoleCommand"): START_COMMAND}).encode("utf-8"))
-        launched_at, managed = time.time(), require_desktop_lease("soak_launch") is not None
-        _modops().game_launch_claim(ctx)
-        mo2 = subprocess.Popen(command, cwd=ctx.mo2, env=game_launch_env())
-        guard.enter_context(mo2_dialog_guard(mo2))
-        if managed: owned = ManagedSkyrimProcess(mo2, ctx.game)
-        deadline = time.monotonic() + 90
-        while time.monotonic() < deadline and not running():
-            require_desktop_lease("soak_wait_for_game")
-            time.sleep(0.25 if managed else 2)
-        if not running(): return {"crashed": True, "reason": "GAME_NOT_LAUNCHED", "crash": latest_crash(ctx, after=base_mtime)}
-        at_menu, started, stall, menu_end = None, time.monotonic(), None, time.monotonic() + MENU_TIMEOUT
-        while time.monotonic() < menu_end:
-            next_probe = started + STALL_PROBE_AT + (STALL_SECOND_PROBE_AFTER if stall else 0) if at_menu is None and (stall is None or len(stall["probes"]) < 2) else menu_end
-            time.sleep(max(0, min(2, next_probe - time.monotonic())))
-            require_desktop_lease("soak_menu")
-            if at_menu is None and _data_loaded(ctx, launched_at): at_menu = time.monotonic()
-            if at_menu is None and time.monotonic() >= next_probe and next_probe < menu_end:
-                after_s = round(time.monotonic() - started)
-                probe = _stall_evidence(ctx, launched_at) if owned is None else _stall_evidence(ctx, launched_at, owned=owned)
-                probe["after_seconds"] = after_s
-                stall = {**probe, "probes": [probe]} if stall is None else (stall["probes"].append(probe) or stall)
-                print(f"[soak] no main menu after {after_s} s: cpu {probe['cpu_seconds_in_10s']}, dump sent {probe['thread_dump_sent']}, last {probe['skse_tail'][-1:]}", flush=True)
-            if (dialog := skyrim_dll_dialog()): return _dll_dialog(ctx, dialog)
-            if not running(): return {"crashed": True, "reason": "MAIN_MENU_STALL_EXIT" if (at_menu is None and (stall is not None or time.monotonic() - started >= STALL_PROBE_AT)) else "PROCESS_EXIT", "stage": "loading", "stall": stall, "crash": latest_crash(ctx, after=base_mtime)}
-            if at_menu is not None and time.monotonic() - at_menu >= MENU_SETTLE: break
-        else: return {"crashed": True, "reason": "MAIN_MENU_TIMEOUT", "stall": stall, "crash": latest_crash(ctx, after=base_mtime)}
-        if stall is not None: print(f"[soak] main menu reached after {round(time.monotonic() - started)} s (slow load, not a hang)", flush=True)
-        for _ in range(max(1, (int(minutes * 60) + 4) // 5)):
-            time.sleep(5)
-            require_desktop_lease("soak_observe")
-            if not running(): return {"crashed": True, "reason": "PROCESS_EXIT", "crash": latest_crash(ctx, after=base_mtime)}
-            if (dialog := skyrim_dll_dialog()): return _dll_dialog(ctx, dialog)
-        if (crash := latest_crash(ctx, after=base_mtime)): return {"crashed": True, "reason": "NEW_CRASH_LOG", "crash": crash}
-        require_desktop_lease("soak_result")
-        if owned is not None: owned.diagnostic_identity(skyrim_pids())
-        return {"crashed": False, "process_alive": True, "verified": True, "reason": "ALIVE", "cell": cell}
-    except SkyrimOwnershipError as exc: return {"crashed": True, "reason": "SKYRIM_OWNERSHIP_UNVERIFIED", "error": str(exc)}
-    except DesktopLeaseError as exc: return {"crashed": True, "reason": "DESKTOP_LEASE_LOST", "error": str(exc)}
-    except (OSError, ValueError, UnicodeError) as exc: return {"crashed": True, "reason": "QA_DRIVER_UNVERIFIED", "error": str(exc), "crash": latest_crash(ctx, after=base_mtime)}
-    finally:
-        try:
-            if owned is not None:
-                try: owned.stop()
-                finally: owned.close()
-            elif mo2 is not None and not managed: stop_owned_skyrim(orig_pids)
-        finally:
-            if mo2 is not None and mo2.poll() is None:
-                mo2.terminate()
-                _try(lambda: mo2.wait(timeout=10), None, subprocess.TimeoutExpired)
-                if mo2.poll() is None: mo2.kill()
-            guard.close()
-            if START_COMMAND: ini_path.unlink(missing_ok=True) if orig_ini is None else ini_path.write_bytes(orig_ini)
 def _quarantine(ctx, mods):
     import modops_autogen
     modops_autogen.quarantine_outputs(ctx, mods)
-def triage_missing_crashlog(ctx, launched_at):
-    import modops_autodebug
-    gf = ctx.profile_dir / "modops-plugincheck.json"
-    gate_report = _try(lambda: _modops().load_json(gf) if gf.is_file() else None, None, (OSError, ValueError))
-    return modops_autodebug.collect(ctx, launched_at, gate_report=gate_report)
-def _dll_dialog(ctx, dialog): return {"crashed": True, "reason": "DLL_DIALOG", "dlls": _dialog_dlls(ctx, dialog), "dialog_text": skyrim_dll_dialog_text()}
-def soak(ctx, *, minutes=6, qa_save=None, launcher=None, max_launches=MAX_LAUNCHES):
-    if qa_save is not None: raise ValueError("qa_save is not supported without keyboard input")
-    max_launches = min(max_launches, MAX_LAUNCHES)
-    _qa_save_preflight(ctx, None)
-    enabled, snap = _enabled_mod_names(ctx.profile_dir), _modops().snapshot(ctx)
-    ctx._autodebug_snapshot = snap
-    last_good = ctx.profile_dir / "modops-soak-good.json"
-    good = (read_json_or(last_good, {}, encoding="utf-8") or {}).get("enabled_mods", []) if last_good.is_file() else []
-    cands = [n for n in enabled if n not in good] if good else enabled
-    launcher, plugin_file = launcher or live_soak_probe, ctx.profile_dir / "plugins.txt"
-    orig_plugins = plugin_file.read_text(encoding="utf-8-sig") if plugin_file.is_file() else None
-    launches, trace = 0, []
-    def restore_order(active):
-        _set_mods(ctx, active)
-        if orig_plugins is not None: _modops().write_text(plugin_file, orig_plugins)
-        _sync_active_plugins_after_isolation(ctx)
-        _modops().repair_active_masters(ctx)
-    def attempt(active):
-        nonlocal launches
-        if launches >= max_launches: return {"crashed": True, "reason": "MAX_LAUNCHES"}
-        restore_order(active)
-        _modops().backup_saves(ctx)
-        launched_at, outcome = time.time(), launcher(ctx, minutes=minutes, qa_save=qa_save)
-        if not outcome.get("crashed", True) and outcome.get("verified"): outcome = _try(lambda: (require_desktop_lease("soak_last_good"), outcome)[1], exc=DesktopLeaseError, on_err=lambda e: {"crashed": True, "reason": "DESKTOP_LEASE_LOST", "error": str(e)})
-        if outcome.get("crashed") and not outcome.get("crash") and outcome.get("reason") not in ("DESKTOP_LEASE_LOST", "SKYRIM_OWNERSHIP_UNVERIFIED"): outcome["triage"] = triage_missing_crashlog(ctx, launched_at)
-        launches += 1
-        trace.append({"attempt": launches, "enabled": len(active), "outcome": outcome.get("reason", "UNKNOWN"), "dialog": outcome.get("dlls"), "stall": outcome.get("stall"), "crashed": outcome.get("crashed", True)})
-        return outcome
-    result, dlg_culprits, tri_culprits = None, [], []
-    try:
-        first = attempt(enabled)
-        while first.get("crashed") and first.get("triage", {}).get("probable_mod", "unknown") != "unknown" and launches < max_launches and getattr(ctx, "_autodebug_retries", 0) < 3:
-            import modops_autodebug
-            cand = first["triage"]["probable_mod"]
-            if (iso := modops_autodebug.quarantine(ctx, cand, modops_autodebug.catalogue_for_quarantine(ctx)))["status"] != "QUARANTINED":
-                print(f"[triage] soak isolation refused: {cand} ({iso.get('reason')})")
-                break
-            ctx._autodebug_retries = getattr(ctx, "_autodebug_retries", 0) + 1
-            print(f"[triage] soak retry {ctx._autodebug_retries}/3: {cand}")
-            tri_culprits.append(cand)
-            enabled, cands = [m for m in enabled if m != cand], [m for m in cands if m != cand]
-            first = attempt(enabled)
-        while first.get("reason") == "DLL_DIALOG" and launches < max_launches:
-            owners, alnum = [], lambda t: re.sub(r"[^a-z0-9]", "", t.casefold())
-            for dll in {d.casefold() for d in first.get("dlls", [])}:
-                provs = [m for m in enabled if any(f.name.casefold() == dll for f in (ctx.mo2 / "mods" / m).rglob("*.dll"))]
-                if not provs and not dll.endswith(".dll") and (key := re.sub(r"[^a-z0-9]", "", dll)): provs = [m for m in enabled if any((alnum(m).startswith(key) or key.startswith(alnum(f.stem)) and len(alnum(f.stem)) >= 4) for f in (ctx.mo2 / "mods" / m).rglob("*.dll"))]
-                if provs: owners.append(provs[-1])
-            if not (owners := list(dict.fromkeys(owners))): break
-            import modops_autodebug
-            allowed, cat_q = [], modops_autodebug.catalogue_for_quarantine(ctx)
-            for owner in owners:
-                okay, reason = modops_autodebug.can_quarantine(ctx, owner, cat_q)
-                allowed.append(owner) if okay else print(f"[triage] DLL dialog quarantine refused for {owner}: {reason}")
-            if not allowed or getattr(ctx, "_autodebug_retries", 0) >= 3: break
-            _quarantine(ctx, allowed)
-            print(f"[triage] auto-disabled DLL-dialog provider(s): {', '.join(allowed)}; snapshot: {snap}; restore: {modops_autodebug.restore_command(snap)}")
-            ctx._autodebug_retries = getattr(ctx, "_autodebug_retries", 0) + 1
-            dlg_culprits.extend(allowed)
-            enabled, cands = [n for n in enabled if n not in allowed], [n for n in cands if n not in allowed]
-            first = attempt(enabled)
-        if not first.get("crashed", True) and first.get("process_alive", False):
-            verified = bool(first.get("verified", False))
-            result = {"status": "PASS" if verified else "BOOTED", "culprits": [], "verified": verified}
-            if verified: write_json(last_good, {"enabled_mods": enabled, "date": dt.datetime.now(dt.timezone.utc).isoformat()})
-        elif first.get("reason") in ("MAIN_MENU_TIMEOUT", "MAIN_MENU_STALL_EXIT"): result = {"status": "UNRESOLVED", "culprits": [], "reason": first["reason"], "stall": first.get("stall"), "evidence": first.get("crash") or {}}
-        elif first.get("reason") in ("GAME_NOT_LAUNCHED", "DLL_DIALOG", "QA_DRIVER_UNVERIFIED", "SKYRIM_ALREADY_RUNNING", "DESKTOP_LEASE_LOST", "SKYRIM_OWNERSHIP_UNVERIFIED"): result = {"status": "UNRESOLVED", "culprits": [], "reason": first["reason"], "dialog": first.get("dlls"), "evidence": first.get("crash") or {}}
-        else: result = {"status": "UNRESOLVED", "culprits": [], "reason": first.get("reason", "UNKNOWN"), "suspects": (crash := first.get("crash") or {}).get("suspects") or {}, "candidate_mods": cands, "evidence": crash, "triage": first.get("triage")}
-    finally: restore_order(enabled)
-    report = {"schema": "modops.soak.v1", "status": result["status"] if result else "ERROR", "result": result, "launches": launches, "max_launches": max_launches, "trace": trace, "qa_save": str(qa_save), "snapshot": str(snap), "restore_command": __import__("modops_autodebug").restore_command(snap), "dll_dialog_disabled": dlg_culprits, "triage_disabled": tri_culprits, "start_command": START_COMMAND, "formal_saves_loaded": False, "triage": first.get("triage") if "first" in locals() else None, "automatic_retries": getattr(ctx, "_autodebug_retries", 0)}
-    write_json(ctx.profile_dir / "modops-soak.json", report)
-    return report
 C1_GUARD_PROCESSES = ("skyrimse.exe", "modorganizer.exe", "usvfs_proxy_x64.exe", "usvfs_proxy_x86.exe")
 def running_process_names():
     """Image names of every running process (Toolhelp32 snapshot)."""

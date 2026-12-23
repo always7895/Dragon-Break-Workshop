@@ -47,11 +47,11 @@ class GoFailureKeepsInstalls(unittest.TestCase):
         with contextlib.redirect_stdout(out):
             modops.restore_go_failure(self.ctx, None, self.snap)
         mods = self.mo2 / "mods"
-        self.assertEqual((True, True, False, "1" * 64, "+Old\n", "[a]\nb=1\n"),
+        self.assertEqual((True, True, False, "2" * 64, "+Old\n", "[a]\nb=1\n"),  # a completed upgrade stays too
                          ((mods / "Done" / ".modops-install.json").is_file(), self.state.is_file(), (mods / "Partial").exists(),
                           json.loads((mods / "Replaced" / ".modops-install.json").read_text())["sha256"],
                           (self.profile_dir / "modlist.txt").read_text(encoding="utf-8"), (self.ini / "Skyrim.ini").read_text(encoding="utf-8")))
-        self.assertIn("[restore] kept 1 completed new mod installs (not enabled); next go continues from them", out.getvalue())
+        self.assertIn("[restore] kept 2 completed mod installs; next go continues from them", out.getvalue())
 
     def test_bad_json_NotKept(self):
         (self.mo2 / "mods" / "Done" / ".modops-install.json").write_text("{bad", encoding="utf-8")

@@ -1,99 +1,142 @@
-"""Pinned first-run provisioning before the launcher's normal go command."""
-import configparser, ctypes, html, json, ntpath, os, re, shutil, subprocess, sys, tempfile, time, urllib.parse, uuid, webbrowser
+"""First run: from a new Windows to a provisioned Mod Organizer 2, before the launcher's normal go command."""
+import configparser, ctypes, datetime, html, json, os, re, shutil, subprocess, sys, tempfile, time, urllib.parse, uuid, webbrowser
 from pathlib import Path
 from types import SimpleNamespace
-from modops_shared import _err, atomic_replace_bytes, hash_file, read_json, read_json_or, wapi, write_json
+from modops_shared import _err, atomic_replace_bytes, hash_file, process_start, read_json, read_json_or, owner_texts, say, write_json
 from modops_tool_engine import need
 SUPPORTED_RUNTIME, STEAM_APP_ID = (1, 7, 104), "489830"
 PIN_FILE = Path(__file__).resolve().parents[1] / "config" / "bootstrap-lock.json"
 WINDOWS_MAX_PATH, DEEPEST_INSTALLED_MOD_PATH, DEEPEST_MOD_RELATIVE_PATH = 260, 194, 159
 INSTALL_STAGING_PREFIX = len(".modops-stage-") + 32 + len("\\unpacked\\")
-DOWNLOAD_HOSTS = ("github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com", "www.python.org", "download.visualstudio.microsoft.com", "builds.dotnet.microsoft.com")
-VC_RUNTIME_PAGE = "https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist"
+DOWNLOAD_HOSTS = ("github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com", "www.python.org", "download.visualstudio.microsoft.com", "builds.dotnet.microsoft.com", "download.microsoft.com", "cdn.akamai.steamstatic.com")
 REQUIRED_MASTERS = ("Skyrim.esm", "Update.esm", "Dawnguard.esm", "HearthFires.esm", "Dragonborn.esm")
+VOICES = "Skyrim - Voices_en0.bsa"  # Chinese has no voices of its own; the text of every language is in Skyrim - Interface.bsa whatever Steam is set to
+TEXTS, KEPT_GAME = "Skyrim - Interface.bsa", ("SkyrimSE.exe", "steam_api64.dll", "bink2w64.dll")  # what a game update replaces besides Data
 SKSE_FILES, GAME_INIS = ("skse64_loader.exe", "skse64_1_7_104.dll"), ("Skyrim.ini", "SkyrimPrefs.ini")
-PAGEFILE_MIN_MB, OWNER_WAIT_SECONDS, STATE_SCHEMA = 20480, 3600, "dragonbreak.bootstrap-state.v1"
-PAGEFILE_STEP = f"Press Win+R, run sysdm.cpl, open Advanced > Performance Settings > Advanced > Virtual memory > Change, select the system drive, choose 'System managed size' (or a custom maximum of at least {PAGEFILE_MIN_MB} MB), click Set and OK, then restart Windows."
-DEFENDER_STEP = "Open Windows Security > Virus & threat protection > Manage settings > Exclusions > Add or remove exclusions > Add an exclusion > Folder, and add each folder listed here."
-STEAM_UPDATE_STEP = "In Steam open Library, right-click Skyrim Special Edition > Properties > Updates and set Automatic Updates to 'Only update this game when I launch it'; always start the game from Dragon Break Workshop, never with Steam's Play button. A Steam update past 1.7.104 stops every SKSE plugin and bootstrap refuses to continue until 1.7.104 is restored."
-ONEDRIVE_STEP = "Set ini_dir in config/local-settings.json to an absolute folder outside OneDrive (for example C:\\DBW\\INIs) or turn off OneDrive Documents backup in OneDrive Settings > Sync and backup > Manage backup, and keep portable MO2 (portable.txt) with profile-local INIs and saves enabled (LocalSettings=true, LocalSaves=true / local_ini=true, local_saves=true in profiles/<profile>/settings.ini) so OneDrive cannot lock or overwrite INIs and saves."
-def pagefile_status(entries, ram=None):
-    floor = __import__("modops_elevate").pagefile_target(ram)[1] if ram else PAGEFILE_MIN_MB
-    if entries is None: return "UNVERIFIED", "the pagefile setting could not be read"
-    managed, maximum = False, 0
-    for entry in (str(v).strip() for v in entries if str(v).strip()):
-        parts = entry.split()
-        sizes = [int(v) for v in parts[1:3] if v.isdigit()]
-        if parts[0].startswith("?:") or len(sizes) < 2 or sizes == [0, 0]: managed = True
-        else: maximum += sizes[1]
-    if managed: return "OK", "system-managed pagefile"
-    return ('OK', f'custom pagefile maximum {maximum} MB') if maximum >= floor else ('WARN', f'custom pagefile maximum is {maximum} MB, below {floor} MB') if maximum else ('WARN', 'no pagefile is configured')
-def flags_from_elevate(state, *, pagefile_min_mb=None):
-    ok = lambda name: None if state.get(name, "UNVERIFIED") == "UNVERIFIED" else state[name] in ("COMPLIANT", "SETTLED", "NOT_APPLICABLE")
-    page, floor = ok("pagefile"), PAGEFILE_MIN_MB if pagefile_min_mb is None else pagefile_min_mb
-    return {"long_paths_enabled": ok("long_paths"), "vcredist_ok": ok("vcredist"), "dotnet_desktop_ok": ok("dotnet_desktop"), "pagefile_commit_gb": None if page is None else floor // 1024 if page else 0,
-            "pagefile_warning": __import__("modops_elevate").pagefile_warning(state)}
+OWNER_WAIT_SECONDS, STATE_SCHEMA = 24 * 3600, "dragonbreak.bootstrap-state.v1"
+# Where a person gets what our installer could not put in, for example because another virus scanner replaced Defender.
+INSTALL_PAGES = {"vcredist": "https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist", "directx": "https://www.microsoft.com/download/details.aspx?id=35", "media_pack": "ms-settings:optionalfeatures"}
+STEAM_PAGE, GAME_DIR = "https://store.steampowered.com/about/", Path("steamapps", "common", "Skyrim Special Edition")
+GAME_GIB, FULLY_INSTALLED, PLAIN_PATH = 20, 4, 34  # the game with its download; StateFlags bit; longest project folder that still holds MO2
+SCAN_SKIP = frozenset(("windows", "windows.old", "programdata", "system volume information", "recovery", "appdata", "node_modules", "steamapps", "mods"))
+KEPT_SETTINGS = ("backup_dir", "tools_dir", "downloads_dir", "download_cache_dir", "catalog")  # what an installation needs besides its own folder
+# What the first start through Steam would have written. CHT comes from translated plugin strings: modops_translate refuses sLanguage != ENGLISH.
+SKYRIM_KEYS = (("General", "sLanguage", "ENGLISH"),)
+PREFS_KEYS = (("Interface", "bDialogueSubtitles", "1"), ("Interface", "bGeneralSubtitles", "1"), ("Display", "bFull Screen", "0"), ("Display", "bBorderless", "1"))
+PREFS_SOURCES = ("SkyrimPrefs.ini", "Skyrim/SkyrimPrefs.ini", "Medium.ini", "Skyrim/Medium.ini")
+class BootstrapError(RuntimeError): pass
+def _need(cond, msg): need(cond, msg, BootstrapError)
 def _folded(path): return os.path.normcase(os.path.realpath(str(path))).rstrip("\\/")
 def is_onedrive_path(path): return bool(path) and any((c := p.strip().casefold()) == "onedrive" or c.startswith("onedrive - ") for p in re.split(r"[\\/]+", str(path)) if p.strip())
 def under_any(path, roots):
     target = _folded(path)
     return next((r for r in roots if (b := _folded(r) if r else "") and (target == b or target.startswith(b + os.sep))), None)
-def defender_uncovered(folders, exclusions):
-    plain = [v for v in exclusions if v and not re.search(r"[*?%]", v)]
-    return [f for f in folders if under_any(f, plain) is None]
-def steam_auto_update(manifest_text):
-    state = parse_vdf(manifest_text).get("AppState", {})
-    return str(state.get("AutoUpdateBehavior", "0") if isinstance(state, dict) else "0")
-class BootstrapError(RuntimeError): pass
-def _need(cond, msg): need(cond, msg, BootstrapError)
 def _unsafe_name(name): return name in ("", ".", "..") or bool(re.search(r"[/\\:]", name))
 def _read_text(path): return Path(path).read_text(encoding="utf-8-sig", errors="replace") if os.path.isfile(path) else None
 def _owner_click(pin): return pin.get("owner_click") or (urllib.parse.urlparse(pin["url"]).hostname or "").endswith("nexusmods.com")
-def _check(name, status, detail, step): return {"check": name, "status": status, "detail": detail, "owner_step": None if status == "OK" else step}
 def deepest_mod_path_length(mo2_root): return len(str(Path(mo2_root) / "mods")) + 1 + max(DEEPEST_INSTALLED_MOD_PATH, INSTALL_STAGING_PREFIX + DEEPEST_MOD_RELATIVE_PATH)
 def require_short_install_root(mo2_root):
     deepest, limit = deepest_mod_path_length(mo2_root), WINDOWS_MAX_PATH - 1
-    _need(deepest <= limit, f"Install folder is too long: the deepest mod path under {mo2_root} would be {deepest} characters, over the Windows limit of {limit}. Move the Dragon Break Workshop folder to a short path such as C:\\DBW, or set mo2_root in config/local-settings.json to a folder of at most {len(str(Path(mo2_root))) - (deepest - limit)} characters, then start again. Windows long-path settings are not changed.")
-class OwnerDownloadsRequired(BootstrapError):
-    def __init__(self, page, missing):
-        self.page, self.missing = Path(page), missing
-        super().__init__(f"Download the listed official archives: {page}")
+    _need(deepest <= limit, say("first_run", "path_long", mo2_root, deepest, limit, len(str(Path(mo2_root))) - (deepest - limit)))
 def version_tuple(value): return tuple(int(n) for n in re.findall(r"\d+", str(value)))
-def parse_vdf(text):
-    tokens = [("s", re.sub(r'\\(["\\])', r'\1', m[1])) if m[1] is not None else (m[2], m[2]) for m in re.finditer(r'//[^\n]*|"((?:\\.|[^"\\])*)"|([{}])', text) if m[1] is not None or m[2]]
-    try: return _object(iter(tokens), False)
-    except VdfError as exc: raise BootstrapError(f"Invalid Steam VDF structure: {exc}") from None
-def discover_game(steam_roots, app_id=STEAM_APP_ID):
+def _kinds(exc): return {c.__name__ for e in (exc, getattr(exc, "reason", None)) for c in type(e).__mro__}
+def offline_reason(exc):
+    """Why a download has to wait, or None when waiting cannot help."""
+    names = _kinds(exc)
+    if "SSLCertVerificationError" in names: return say("first_run", "clock", f"{datetime.datetime.now():%Y-%m-%d %H:%M}")
+    if getattr(exc, "code", 500) < 500: return None  # HTTPError: the publisher refused
+    if names & {"URLError", "HTTPException", "ConnectionError", "TimeoutError", "SSLError"}: return say("first_run", "offline")
+    return say("first_run", "scanner") if "PermissionError" in names else None
+class VdfError(ValueError): pass
+_TOKEN = re.compile(r'\s+|//[^\n]*|([{}])|"((?:\\.|[^"\\])*)"|\[\$[^\s{}"]*|([^\s{}"]+)', re.S)  # shortcut: platform conditionals ([$WIN32]) dropped
+_ESCAPES = {"n": "\n", "t": "\t", "\\": "\\", '"': '"'}
+def _tokens(text):
+    pos = 0
+    while pos < len(text):
+        if (m := _TOKEN.match(text, pos)) is None: raise VdfError("unterminated string")
+        pos = m.end()
+        if m[1]: yield m[1], m[1]
+        elif m[2] is not None: yield "s", re.sub(r"\\(.)", lambda e: _ESCAPES.get(e[1], e[0]), m[2], flags=re.S)
+        elif m[3]: yield "s", m[3]
+def _object(it, nested):
+    out = {}
+    for kind, key in it:
+        if kind == "}":
+            if nested: return out
+            raise VdfError("unbalanced '}'")
+        if kind != "s": raise VdfError("expected a key")
+        kind, value = next(it, ("eof", None))
+        if kind not in ("s", "{"): raise VdfError(f"missing value for {key!r}")
+        out[key] = _object(it, True) if kind == "{" else value
+    if nested: raise VdfError("unclosed '{'")
+    return out
+def parse_kv(text): return _object(iter(list(_tokens(text.lstrip("\ufeff")))), False)
+def kv_get(node, key):
+    if not isinstance(node, dict): return None
+    return next((v for k, v in node.items() if k.casefold() == key.casefold()), None)
+def _vdf(path):  # Steam rewrites these files while it runs: a half-written one counts as absent until the next look
+    try: return parse_kv(_read_text(path) or "")
+    except (OSError, VdfError): return {}
+def libraries(kv): return [p for k, v in (kv_get(kv, "libraryfolders") or {}).items() if k.isdigit() and isinstance(p := v if isinstance(v, str) else kv_get(v, "path"), str) and p.strip()]
+def steam_libraries(steam_roots):
     found = []
-    for steam in map(Path, steam_roots):
-        found.append(steam)
-        if (vdf := steam / "steamapps" / "libraryfolders.vdf").is_file(): found.extend(Path(p) for p, _ in libraries(parse_vdf(vdf.read_text(encoding="utf-8-sig"))))
-    for library in dict.fromkeys(found):
-        if not (manifest := library / "steamapps" / f"appmanifest_{app_id}.acf").is_file(): continue
-        state = parse_vdf(manifest.read_text(encoding="utf-8-sig")).get("AppState", {})
-        if str(state.get("appid")) != app_id: continue
-        _need(not _unsafe_name(folder := state.get("installdir", "")), "Unsafe Steam installdir")
-        if ((game := library / "steamapps" / "common" / folder) / "SkyrimSE.exe").is_file(): return game.resolve()
-    raise BootstrapError(f"Steam Skyrim SE app {app_id} was not found")
+    for steam in map(Path, steam_roots): found += [steam, *(Path(p) for d in ("steamapps", "config") for p in libraries(_vdf(steam / d / "libraryfolders.vdf")))]
+    return list(dict.fromkeys(found))
+def _manifest(library): return library / "steamapps" / f"appmanifest_{STEAM_APP_ID}.acf"
+def app_state(library): return state if str(kv_get(state := kv_get(_vdf(_manifest(library)), "AppState"), "appid")) == STEAM_APP_ID else {}
+def game_ready(game):  # a copy outside Steam has no manifest and counts as complete
+    if not (game / "SkyrimSE.exe").is_file(): return False
+    state = app_state(game.parents[2]) if len(game.parents) > 2 else {}
+    return not state or bool(int(str(kv_get(state, "StateFlags") or FULLY_INSTALLED)) & FULLY_INSTALLED)
+def discover_game(steam_roots):
+    for library in steam_libraries(steam_roots):
+        folder = str(kv_get(app_state(library), "installdir") or "")
+        if not _unsafe_name(folder) and game_ready(game := library / "steamapps" / "common" / folder): return game.resolve()
+    return None
+def click_cost(catalogue, size):
+    """(Nexus files, GiB of the downloads whose size is known) of a list; 0 is the small base list."""
+    import modops_size as z
+    small, policy = z.smoke_names(catalogue), z.size_policy(catalogue)
+    rows = [e for e in catalogue["entries"] if e.get("enabled", True) and (z.tier_of(e, policy) <= size if size else e["name"].casefold() in small)]
+    return len({(e.get("modid"), e.get("fileid")) for e in rows if e.get("kind") == "nexus"}), sum(e.get("archive_size_bytes") or 0 for e in rows) / 2 ** 30
+def scan_drives(roots, profile, *, depth=4):
+    """Profiles this toolkit built and complete games on the fixed drives, found by their files, never by folder names. No time limit: half a search would look like "nothing there"."""
+    profiles, games, level = [], [], [Path(r) for r in roots]
+    for _ in range(depth + 1):
+        below = []
+        for folder in level:
+            try: inside = {e.name.casefold(): e for e in os.scandir(folder)}
+            except OSError: continue
+            if "modorganizer.exe" in inside:
+                if all((at := folder / "profiles" / profile).joinpath(n).is_file() for n in ("modops-size.json", "modlist.txt")): profiles.append(at)
+                continue
+            if "steamapps" in inside and app_state(folder) and game_ready(game := folder / GAME_DIR): games.append(game)
+            below += [Path(e.path) for name, e in inside.items() if name not in SCAN_SKIP and name[0] not in "$." and e.is_dir(follow_symlinks=False) and not e.is_junction()]
+        level = below
+    return profiles, games
+def tested_at(profile_dir):  # newest complete test first, then the newest go
+    at = lambda name: p.stat().st_mtime if (p := profile_dir / name).is_file() else 0
+    return (read_json_or(profile_dir / "modops-verify.json", {}) or {}).get("result") == "VERIFY_PASS" and at("modops-verify.json"), at("modops-size.json")
+def set_ini(text, section, key, value):
+    lines, sec, at, end = text.splitlines(), None, None, None
+    for i, line in enumerate(lines):
+        s = line.strip()
+        if s.startswith("[") and s.endswith("]"):
+            sec = s[1:-1].strip().casefold()
+            if sec == section.casefold(): end = i + 1
+        elif sec == section.casefold():
+            end = i + 1 if s else end
+            if s.partition("=")[0].strip().casefold() == key.casefold(): at = i
+    if at is not None: lines[at] = f"{key}={value}"
+    elif end is not None: lines.insert(end, f"{key}={value}")
+    else: lines += ([""] if lines else []) + [f"[{section}]", f"{key}={value}"]
+    return "\r\n".join(lines) + "\r\n"
 def known_folder(folder_id, fallback):
     if os.name != "nt": return Path(fallback)
     guid, value = ctypes.create_string_buffer(uuid.UUID(folder_id).bytes_le), ctypes.c_wchar_p()
     _need(not ctypes.windll.shell32.SHGetKnownFolderPath(ctypes.byref(guid), 0, None, ctypes.byref(value)), "Windows known-folder lookup failed")
     try: return Path(value.value)
     finally: ctypes.windll.ole32.CoTaskMemFree(value)
-def _user32(): return ctypes.WinDLL("user32", use_last_error=True)
-def _interactive_vcredist_session():
-    env = lambda name: os.environ.get(name, "").casefold()
-    if env("DBW_UNATTENDED") in ("1", "yes", "true", "on") or env("CI") not in ("", "0", "false", "no") or sys.stdin is None or os.name != "nt": return False
-    try:
-        if not sys.stdin.isatty(): return False
-        from ctypes import wintypes as W
-        class UOF(ctypes.Structure): _fields_ = [("fInherit", W.BOOL), ("fReserved", W.BOOL), ("dwFlags", W.DWORD)]
-        u = _user32()
-        if not (station := wapi(u, "GetProcessWindowStation", W.HANDLE)()): return False
-        flags, needed = UOF(), W.DWORD()
-        return bool(wapi(u, "GetUserObjectInformationW", W.BOOL, W.HANDLE, ctypes.c_int, ctypes.c_void_p, W.DWORD, ctypes.POINTER(W.DWORD))(station, 1, ctypes.byref(flags), ctypes.sizeof(flags), ctypes.byref(needed)) and (flags.dwFlags & 0x1))
-    except (AttributeError, OSError, TypeError, ValueError): return False
 def _reg_query(hive, key, name, *, wow64=0):
     import winreg
     try:
@@ -102,7 +145,6 @@ def _reg_query(hive, key, name, *, wow64=0):
 def _hklm(key, name, view=0x0100):  # KEY_WOW64_64KEY; 0x0200 reads the 32-bit view
     import winreg
     return _reg_query(winreg.HKEY_LOCAL_MACHINE, key, name, wow64=view)
-def _powershell(*args, timeout): return subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", *args], capture_output=True, text=True, timeout=timeout)
 class NativeOps:
     def steam_roots(self):
         import winreg
@@ -113,81 +155,68 @@ class NativeOps:
     def runtime_version(self, exe): return __import__("modops").file_version(exe)
     def extract(self, archive, destination, seven_zip): __import__("modops").extract(archive, destination, seven_zip)
     def snapshot(self, context, game_files): return __import__("modops").snapshot(context, game_files=game_files)
-    def program_files(self): return [v for v in dict.fromkeys(os.environ.get(n) for n in ("ProgramFiles", "ProgramFiles(x86)", "ProgramW6432")) if v]
     def download(self, url, target, sha256=None):
         import modops_net  # S-1: pinned, proxy-free, redirect-revalidated gateway
         try: modops_net.fetch_to_file(url, str(target), sha256=sha256, hosts=DOWNLOAD_HOSTS, headers={"User-Agent": "DragonBreak-Workshop"}, timeout=120)
         except modops_net.NetRefused as exc: raise BootstrapError(f"download refused: {exc}") from None
-    def seed_first_launch(self, **kw): return seed_first_launch(registry=BethesdaRegistry(), **kw)
-    def fetch_vcredist(self, b):  # fetched before elevation, so one UAC prompt covers the installer too
-        if self.vcredist_installed((pin := b._pin("vcredist"))["version"]): return {}
-        exe, target = b.acquire("vcredist"), b.cache / pin["filename"]
-        if exe != target: atomic_replace_bytes(target, exe.read_bytes(), make_parents=True)
-        return {"vcredist": {"path": str(target), "sha256": pin["sha256"], "filename": pin["filename"]}}
-    def provision_host(self, b):
-        import modops_audio, modops_elevate
-        s, out, low = b.settings, {}, None
-        def attempt(name, fn, arg):  # one failed download must not hide the other host checks
-            try: return fn(arg)
-            except (OSError, RuntimeError, subprocess.SubprocessError) as exc: print(f"[preflight] FAIL {name}: {exc}", flush=True)
+    def pc(self): return __import__("modops_hardware").pc_facts()
+    def smart_app_control(self): return _hklm(r"SYSTEM\CurrentControlSet\Control\CI\Policy", "VerifiedAndReputablePolicyState") == 1  # 1: on, 2: still evaluating
+    def writable(self, folder):
         try:
-            dotnet, installers = attempt("dotnet", ensure_dotnet, b.context), attempt("vcredist", self.fetch_vcredist, b) or {}
-            el = modops_elevate.run(SimpleNamespace(project_root=str(b.project), game_root=s["game_root"], mo2_root=s["mo2_root"], cache_root=s.get("download_cache_dir"), backup_dir=s["backup_dir"], installers=installers,
-                                                     dotnet_desktop_ok=lambda: bool(dotnet), vcredist_ok=lambda: self.vcredist_installed(b._pin("vcredist")["version"])))
-            out["elevation"] = el.get("status")
-            if el.get("reboot_reasons"): print(f"[preflight] Restart Windows to finish: {', '.join(map(str, el['reboot_reasons']))}", flush=True)
-            free = lambda d: shutil.disk_usage(d + "\\").free / 2 ** 30 if os.path.isdir(d + "\\") else None
-            host = preflight(steam_roots=[str(r) for r in self.steam_roots()], mo2_root=s["mo2_root"], tier=s.get("size") if s.get("size") in TIER_GB else 1000, flags=flags_from_elevate(el.get("state") or {}),
-                             read_text=_read_text, is_file=os.path.isfile, file_version=lambda f: self.runtime_version(Path(f)), free_gb=free)
-            out.update(preflight=host["status"], checks=host["checks"], audio=modops_audio.probe_default_audio_format())
-            for c in (c for c in host["checks"] if c["status"] != "PASS"): print(f"[preflight] {c['status']} {c['check']}: {c['detail']}. Owner step: {STEPS[c['check']]}", flush=True)
-            low = next((c["detail"] for c in host["checks"] if (c["check"], c["status"]) == ("space", "FAIL")), None)
-        except (OSError, ValueError, KeyError, TypeError, AttributeError, RuntimeError) as exc: out["error"] = _err(exc)
-        if "error" in out: print(f"[preflight] FAIL host checks: {out['error']}", flush=True)
-        # TIER_GB sizes an empty install: a populated mods folder already holds that space
-        _need(not low or any((Path(s["mo2_root"]) / "mods").glob("*")), f"Not enough disk space: {low}. {STEPS['space']}")
-        return {**out, **({} if modops_elevate.under_test_runner() else self.optimize_host(b))}  # tests never mutate the live OS
-    def optimize_host(self, b):  # first run: hardware report, then snapshot-first OS tuning (per-app Auto-HDR off only under HDR)
+            Path(folder).mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryFile(dir=folder): return True
+        except OSError: return False
+    def steam_user(self):
+        """Signed-in account, 0 when nobody is signed in, None when Steam is not running."""
+        import winreg
+        pid, user = (_reg_query(winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam\ActiveProcess", n) for n in ("pid", "ActiveUser"))
+        return (user or 0) if pid and process_start(pid) is not None else None
+    def start(self, exe): subprocess.Popen([str(exe)], cwd=exe.parent, close_fds=True)
+    def open_uri(self, uri): os.startfile(uri)
+    def attended(self): return __import__("modops_elevate").console_interactive()
+    def set_clipboard(self, text): subprocess.run(["clip.exe"], input=text, text=True, timeout=30, check=True)
+    def provision_host(self, b):
+        """The one UAC prompt: everything that needs rights, downloaded first and only when this PC lacks it."""
+        import modops_elevate as el
+        s = b.settings
+        def installers(plan):
+            out = {}
+            for name in (n for n in el.INSTALLERS if n in plan):
+                pin, target = b._pin(name), b.cache / b._pin(name)["filename"]
+                try: exe = b.acquire(name)
+                except BootstrapError as exc: print(f"[preflight] FAIL {name}: {exc}", flush=True)  # one refused file must not hide the rest
+                else:
+                    if exe != target: atomic_replace_bytes(target, exe.read_bytes(), make_parents=True)
+                    out[name] = {"path": str(target), "sha256": pin["sha256"], "filename": pin["filename"]}
+            return out
+        res = el.run(ask := SimpleNamespace(project_root=str(b.project), game_root=s["game_root"], mo2_root=s["mo2_root"], cache_root=s.get("download_cache_dir"), backup_dir=s["backup_dir"], steam_dir=b.steam_dir(), installers=installers,
+                                     vcredist_ok=lambda: self.vcredist_installed(b._pin("vcredist")["version"])))
+        state, wait = res["state"], res.get("reboot_reasons") or []
+        for name in owner_texts()["steps"]:
+            if state.get(name) in ("MISSING", "SETTLED") and name not in wait and (name, state[name]) != ("defender_exclusions", "SETTLED"): print(f"[preflight] WARN {name}: {say('steps', name)}", flush=True)
+        _need("media_pack" not in wait, say("first_run", "reboot"))
+        lost = [n for n in INSTALL_PAGES if state.get(n) == "MISSING"]
+        _need(not lost or res.get("exit_code") != 22, say("first_run", "components", say("pc", "and").join(lost), res.get("status")))  # 22: nobody said Yes
+        for name in lost: self.open_uri(INSTALL_PAGES[name])
+        host = el.NativeHost(ask)
+        b.wait(lambda: say("first_run", "by_hand", say("pc", "and").join(left)) if (left := [n for n in lost if getattr(host, n)() == "MISSING"]) else None)
+        try: ensure_dotnet(b.context, ops=SimpleNamespace(download=b.download, extract=self.extract))
+        except (OSError, RuntimeError, subprocess.SubprocessError) as exc: print(f"[preflight] FAIL dotnet: {exc}", flush=True)
+        return {"elevation": res.get("status"), "state": state, **({} if el.under_test_runner() else self.optimize_host(b))}  # tests never mutate the live OS
+    def optimize_host(self, b):  # hardware report, then snapshot-first OS tuning (per-app Auto-HDR off only under HDR)
         s, hw = b.settings, __import__("modops_hardware")
         try:
             hctx = SimpleNamespace(catalogue=str(b.project / "config" / "modlist-catalog.json"), profile_dir=str(Path(s["mo2_root"]) / "profiles" / b.profile), game=Path(s["game_root"]), mo2=Path(s["mo2_root"]), proxy_report=None)
             rep = hw.build_hardware_report(hctx, write=True)
             opt = hw.apply_os_optimization(hctx, dry_run=False, fix_autohdr=bool((rep.get("display") or {}).get("hdr_active")))
             gpu, driver, hags = rep.get("gpu") or {}, rep.get("driver") or {}, ((opt.get("audit") or {}).get("checks") or {}).get("hags") or {}
-            print(f"[preflight] GPU driver {driver.get('version') or 'unknown'}; official driver page: {driver.get('url') or 'your GPU vendor'}", flush=True)
-            if gpu.get("fg_supported") and hags.get("status") in ("CHANGE", "UNKNOWN"): print(f"[preflight] WARN hags: off or unset. Owner step: {hags['note']}", flush=True)
+            if driver.get("old"): print("[preflight] WARN driver: " + say("first_run", "driver_old", driver["date"], driver.get("url") or say("first_run", "driver_site")), flush=True)
+            if gpu.get("fg_supported") and hags.get("status") in ("CHANGE", "UNKNOWN"): print(f"[preflight] WARN hags: {say('steps', 'hags')}", flush=True)
             return {"hardware": rep.get("recommendations"), "os_optimization": {"steps": len(opt.get("steps") or ()), "summary": (opt.get("audit") or {}).get("summary")}}
         except Exception as exc: return {"os_optimization": {"error": _err(exc)}}
     def vcredist_installed(self, minimum):
         inst, ver = (_hklm(r"SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64", n) for n in ("Installed", "Version"))
         return inst == 1 and ver is not None and version_tuple(ver) >= version_tuple(minimum)
-    def game_registry_path(self): return val if isinstance(val := BethesdaRegistry().get(), str) and val.strip() else None
-    def ram_mb(self): return getattr(__import__("modops_hardware").memory_status(), "total_phys", 0) >> 20
-    def pagefile_entries(self):
-        val = _hklm(r"SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management", "PagingFiles")
-        return None if val is None else ([val] if isinstance(val, str) else list(val))
-    def defender_exclusions(self):
-        try: checked = _powershell("-Command", "(Get-MpPreference -ErrorAction Stop).ExclusionPath", timeout=60)
-        except (OSError, subprocess.SubprocessError): return None
-        lines = [l.strip() for l in checked.stdout.splitlines() if l.strip()]
-        return None if (checked.returncode or any(l.startswith("N/A") for l in lines)) else lines
-    def verify_microsoft_signature(self, exe): _need(_powershell("-ExecutionPolicy", "Bypass", "-File", str(Path(__file__).with_name("bootstrap-signature.ps1")), "-File", str(exe), timeout=90).returncode == 0, "VC++ runtime signature is not valid Microsoft Corporation")
-    def confirm_vcredist(self, pin):
-        if not _interactive_vcredist_session(): return None
-        u = _user32()
-        u.MessageBoxW.restype = ctypes.c_int
-        return u.MessageBoxW(None, f"The Microsoft Visual C++ 2015-2022 Redistributable (x64), version {pin['version']} or later, is required by SKSE plugins and is missing.\n\nDownload the free official Microsoft installer and run it now? Windows asks for administrator approval.\n\nChoose No to stop; you can install it yourself from {VC_RUNTIME_PAGE} and start again.", "Dragon Break Workshop", 0x50124) == 6
-    def install_vcredist(self, exe):
-        from ctypes import wintypes as W
-        class SI(ctypes.Structure): _fields_ = [("cbSize", W.DWORD), ("fMask", W.ULONG), ("hwnd", W.HWND), ("lpVerb", W.LPCWSTR), ("lpFile", W.LPCWSTR), ("lpParameters", W.LPCWSTR), ("lpDirectory", W.LPCWSTR), ("nShow", ctypes.c_int), ("hInstApp", W.HINSTANCE), ("lpIDList", ctypes.c_void_p), ("lpClass", W.LPCWSTR), ("hkeyClass", W.HKEY), ("dwHotKey", W.DWORD), ("hIcon", W.HANDLE), ("hProcess", W.HANDLE)]
-        info = SI(cbSize=ctypes.sizeof(SI), fMask=0x40, lpVerb="runas", lpFile=str(exe), lpParameters="/install /quiet /norestart", nShow=0)
-        _need(wapi(ctypes.WinDLL("shell32", use_last_error=True), "ShellExecuteExW", W.BOOL, ctypes.POINTER(SI))(ctypes.byref(info)), f"VC++ runtime installation/UAC was cancelled or failed ({ctypes.get_last_error()})")
-        k, code = ctypes.WinDLL("kernel32", use_last_error=True), W.DWORD()
-        try:
-            wapi(k, "WaitForSingleObject", W.DWORD, W.HANDLE, W.DWORD)(info.hProcess, 0xFFFFFFFF)
-            _need(wapi(k, "GetExitCodeProcess", W.BOOL, W.HANDLE, ctypes.POINTER(W.DWORD))(info.hProcess, ctypes.byref(code)), "Cannot verify VC++ installer exit status")
-            return code.value
-        finally: wapi(k, "CloseHandle", W.BOOL, W.HANDLE)(info.hProcess)
     def open_page(self, path, browser=None):
         uri, exe = path.resolve().as_uri(), (Path(str(browser)) if browser else None)
         if exe and exe.is_absolute() and exe.suffix.lower() == ".exe" and exe.is_file():
@@ -214,13 +243,23 @@ def ensure_dotnet(ctx, *, ops=None, pin=None):  # returns DOTNET_ROOT and export
     os.environ["DOTNET_ROOT"] = str(found)
     return found
 class Bootstrap:
-    def __init__(self, project, *, ops=None, pins=None, profile="ModOps-Main"):
+    def __init__(self, project, *, ops=None, pins=None, profile="ModOps-Main", clock=time.monotonic, sleep=time.sleep, wait_seconds=OWNER_WAIT_SECONDS):
         self.project, self.ops = Path(project).resolve(), ops or NativeOps()
         self.pins = pins if pins is not None else read_json(PIN_FILE)
         _need(not _unsafe_name(profile or ""), "Invalid bootstrap profile")
         work = self.project / ".bootstrap"
         self.profile, self.cache, self.state_path, self.staging = profile, work / "downloads", work / "state.json", work / "staging"
+        self.clock, self.sleep, self.wait_seconds, self.best, self.plan, self.asked = clock, sleep, wait_seconds, None, None, None
         self.receipt, self.seven_zip = {"schema": "dragonbreak.bootstrap.v1", "artifacts": [], "snapshots": []}, None
+    def wait(self, status, every=5):
+        """Until status() has nothing more to say. A new sentence is shown once and restarts the limit, so progress never times out."""
+        said, limit = None, 0
+        while (now := status()) is not None:
+            if now != said:
+                said, limit = now, self.clock() + self.wait_seconds
+                print(f"[bootstrap] {now}", flush=True)
+            _need(self.clock() < limit, say("first_run", "too_long", now))
+            self.sleep(every)
     def _pin(self, name):
         pin = self.pins["artifacts"][name]
         parsed = urllib.parse.urlparse(pin["url"])
@@ -236,17 +275,27 @@ class Bootstrap:
             for cand in folder.iterdir():
                 if cand.name.casefold().startswith(prefixes) and self._verified(cand, pin): return cand
         return None
+    def download(self, url, target, sha256=None):
+        """Waits for the network, the clock or the virus scanner and then goes on by itself."""
+        opened = []
+        def status():
+            try: self.ops.download(url, target, sha256=sha256)
+            except Exception as exc:
+                if isinstance(exc, BootstrapError) or (why := offline_reason(exc)) is None: raise
+                if "SSLCertVerificationError" in _kinds(exc) and not opened: opened.append(self.ops.open_uri("ms-settings:dateandtime"))
+                return why
+        self.wait(status, 15)
     def acquire(self, name):
         pin, found = self._pin(name), self.find_archive(name)
+        if not found and _owner_click(pin): found = self.await_clicks([name]) or self.find_archive(name)
         if not found:
-            if _owner_click(pin): raise OwnerDownloadsRequired(self.owner_page([name]), [name])
             host = urllib.parse.urlparse(pin["url"]).hostname or ""
-            _need(host in ("github.com", "www.python.org", "download.visualstudio.microsoft.com"), f"Unapproved official download host: {host}")
+            _need(host in DOWNLOAD_HOSTS, f"Unapproved official download host: {host}")
             _regular(self.cache)
             self.cache.mkdir(parents=True, exist_ok=True)
             tmp = self.cache / f"{pin['filename']}.{uuid.uuid4().hex}.download"
             try:
-                self.ops.download(pin["url"], tmp, sha256=pin["sha256"])
+                self.download(pin["url"], tmp, sha256=pin["sha256"])
                 _need(self._verified(tmp, pin), f"SHA-256 mismatch for {pin['filename']}")
                 os.replace(tmp, found := self.cache / pin["filename"])
             finally: tmp.unlink(missing_ok=True)
@@ -254,75 +303,201 @@ class Bootstrap:
         return found
     def owner_page(self, names):
         rows = [f'<li><a href="{html.escape(pin["url"], quote=True)}">{html.escape(name + " " + pin["version"])}</a><br>{html.escape(pin["filename"])}<br>SHA-256: {pin["sha256"]}</li>' for name in names for pin in (self._pin(name),)]
-        page = Path(self.settings["downloads_dir"]) / "modops-bootstrap-downloads.html"
+        page = Path(self.settings["downloads_dir"]) / "modops-bootstrap-downloads.html"  # DragonBreak.exe opens it by this name
         _regular(page)
-        content = "<!doctype html><meta charset=utf-8><title>Dragon Break Workshop downloads</title><h1>Required official downloads</h1><p>Click the publisher links, sign in if needed, and download the listed versions. Your normal Windows Downloads folder is watched as well as this cache. Files are verified before installation.</p><ul>" + "".join(rows) + "</ul>"
+        page_text = lambda key: say("first_run", "page_" + key)
+        content = f"<!doctype html><html lang={page_text('lang')}><meta charset=utf-8><title>{page_text('title')}</title><h1>{page_text('head')}</h1><p>{page_text('text')}</p><ul>" + "".join(rows) + "</ul>"
         atomic_replace_bytes(page, content.encode("utf-8"), make_parents=True)
         return page
-    def discover(self):
-        sp = self.project / "config" / "local-settings.json"
-        _need(not sp.exists() or _regular(sp), "Unsafe local-settings.json")
-        _need(isinstance(settings := (read_json(sp) if sp.exists() else {}), dict), "local-settings.json must contain an object")
-        game = settings.get("game_root") or (str(Path(settings["game_data"]).parent) if settings.get("game_data") else None)
-        game = Path(game).resolve() if game else discover_game(self.ops.steam_roots())
-        _need(version_tuple(actual := self.ops.runtime_version(game / "SkyrimSE.exe"))[:3] == SUPPORTED_RUNTIME, f"Unsupported Skyrim runtime {actual}; required 1.7.104")
-        self._ini_overridden = "ini_dir" in settings
-        defaults = {"game_root": str(game), "game_data": str(game / "Data"), "mo2_root": str(self.project / "MO2"), "backup_dir": str(self.project / "Backups"), "ini_dir": None if self._ini_overridden else str(Path(self.ops.documents()).resolve() / "My Games" / "Skyrim Special Edition")}
+    def ask_clicks(self, names):
+        """Opens the click page once per start; the launcher button opens it again."""
+        if not (missing := [n for n in names if not self.find_archive(n)]): return
+        page = str(self.owner_page(missing))
+        print(f"[bootstrap] Owner download required: {page}", flush=True)  # DragonBreak.exe reads this line
+        if missing != self.asked: self.ops.open_page(Path(page), os.environ.get("MODOPS_BROWSER") or self.settings.get("browser"))
+        self.save_state(status="WAITING_OWNER_DOWNLOADS", missing=missing, receipt=self.receipt)
+        self.asked = missing
+    def await_clicks(self, names):
+        self.ask_clicks(names)
+        self.wait(lambda: say("first_run", "clicks", ", ".join(left)) if (left := [n for n in names if not self.find_archive(n)]) else None, 1)
+    def packages(self): return [("skse", SKSE_FILES)] + [(p["artifact"], p["files"]) for p in self.pins.get("root_packages", [])]
+    def clicks(self): return [n for n, files in self.packages() if _owner_click(self._pin(n)) and not self._present(files)]
+    def load_settings(self):
+        path = self.project / "config" / "local-settings.json"
+        _need(not path.exists() or _regular(path), "Unsafe local-settings.json")
+        _need(isinstance(settings := (read_json(path) if path.exists() else {}), dict), "local-settings.json must contain an object")
+        return path, settings
+    def await_drives(self):
+        """A folder on a drive that is missing for the moment stays what it is: nothing is chosen, changed or installed until the drive is back."""
+        saved = [Path(v) for k, v in self.load_settings()[1].items() if k in ("mo2_root", "game_root", "game_data", *KEPT_SETTINGS) and isinstance(v, str)]
+        gone = lambda: sorted({p.drive for p in saved if p.drive and not os.path.exists(p.anchor)})
+        self.wait(lambda: say("first_run", "drive_gone", ", ".join(d)) if (d := gone()) else None)
+    def take_over(self):
+        """A new Windows, or a new or moved program folder: goes on with the installation that is already on a fixed drive."""
+        path, settings = self.load_settings()
+        if (mo2 := settings.get("mo2_root")) and Path(mo2).parent.is_dir(): return
+        profiles, games = scan_drives([d["drive"] + "\\" for d in self.ops.pc()["drives"]], self.profile)
+        if games and not discover_game(self.ops.steam_roots()): settings.update(game_root=str(game := max(games, key=lambda g: version_tuple(self.ops.runtime_version(g / "SkyrimSE.exe"))[:3] == SUPPORTED_RUNTIME)), game_data=str(game / "Data"))
+        if profiles:
+            mo2 = (best := max(profiles, key=tested_at)).parents[1]
+            lists = [p for p in (mo2 / "modops").glob("modlist-catalog*.json") if re.fullmatch(r"modlist-catalog(-\d+)?\.json", p.name)]
+            snap = (read_json_or(best / "modops-tune.json", {}) or {}).get("snapshot")  # installations older than this record
+            known = {"catalog": str(max(lists, key=lambda p: p.stat().st_mtime))} if lists else {}
+            known |= ({"backup_dir": str(Path(snap).parent)} if snap else {}) | ((read_json_or(mo2 / "modops" / "bootstrap.json", {}) or {}).get("settings") or {})
+            settings = {k: v for k, v in settings.items() if k not in KEPT_SETTINGS or os.path.exists(str(v))}
+            settings.update({k: v for k, v in known.items() if k in KEPT_SETTINGS and os.path.exists(str(v))}, mo2_root=str(mo2))
+            print("[bootstrap] " + say("first_run", "take_over", mo2), flush=True)
+        if games or profiles: write_json(path, settings, indent=2, sort_keys=False)
+    def check_pc(self):
+        """Refuses, waits or picks the list size before anything is downloaded."""
+        import modops_hardware as hw
+        for waits, uri, text in ((lambda: self.ops.pc()["gpu"] is None, "ms-settings:windowsupdate", say("steps", "driver")), (self.ops.smart_app_control, "windowsdefender://appbrowser", say("steps", "smart_app_control"))):
+            if waits():
+                self.ops.open_uri(uri)
+                self.wait(lambda: text if waits() else None)
+        pc, mo2 = self.ops.pc(), self.load_settings()[1].get("mo2_root")
+        row = next((d for d in pc["drives"] if mo2 and d["drive"] == Path(mo2).drive.upper()), None) or hw.best_drive(pc["drives"])
+        self.best = row if row and row["free_gib"] >= GAME_GIB else hw.best_drive(pc["drives"])  # the game goes to the drive that is judged here
+        judged = row and not any((Path(mo2 or self.project / "MO2") / "mods").glob("*"))  # an installed list already holds its space
+        catalogue = read_json(PIN_FILE.with_name("modlist-catalog.json"))
+        self.plan = hw.plan_pc(pc, scale_cfg=catalogue["scale"], free_gib=row["free_gib"] - (0 if discover_game(self.ops.steam_roots()) else GAME_GIB) if judged else None)
+        _need(not self.plan["refuse"], say("first_run", "nothing_done", self.plan["refuse"]))
+        if not judged: return
+        print(f"[bootstrap] {self.plan['text']}", flush=True)
+        (first, _), (every, gib) = click_cost(catalogue, 0), click_cost(catalogue, self.plan["size"])
+        print("[bootstrap] " + say("first_run", "first_step", first + 1) + (say("first_run", "later", every, f"{gib:.0f}") if self.plan["size"] else ""), flush=True)
+    def home(self):
+        """The unpacked folder, or <largest fast drive>:\\DBW when that folder is elsewhere, long, synced, in the user profile or not writable."""
+        at = self.project
+        plain = str(at).isascii() and len(str(at)) <= PLAIN_PATH and not is_onedrive_path(at) and not under_any(at, [Path.home()]) and self.ops.writable(at)
+        return at if self.best is None or plain and at.drive.upper() == self.best["drive"] else Path(self.best["drive"] + "\\DBW")
+    def discover(self, planned=None):
+        """Binds game and folders; False while no complete game exists. `planned` names the folder Steam will fill."""
+        path, settings = self.load_settings()
+        saved = settings.get("game_root") or (str(Path(settings["game_data"]).parent) if settings.get("game_data") else None)
+        kept = saved and game_ready(Path(saved).resolve())
+        game = Path(saved).resolve() if kept else discover_game(self.ops.steam_roots()) or planned
+        if game is None: return False
+        if not planned: self.ensure_files(game)
+        if not planned and version_tuple(actual := self.ops.runtime_version(game / "SkyrimSE.exe"))[:3] != SUPPORTED_RUNTIME: self.fix_version(game, actual)
+        if not kept: settings.update(game_root=str(game), game_data=str(game / "Data"))
+        home = self.project if "mo2_root" in settings else self.home()
+        defaults = {"game_root": str(game), "game_data": str(game / "Data"), "mo2_root": str(home / "MO2"), "backup_dir": str(home / "Backups"), "ini_dir": settings["ini_dir"] if "ini_dir" in settings else str(Path(self.ops.documents()).resolve() / "My Games" / "Skyrim Special Edition")}
         for k, v in defaults.items(): settings.setdefault(k, v)
         mo2 = Path(settings["mo2_root"]).resolve()
         settings.setdefault("downloads_dir", str(mo2 / "downloads"))
-        for k in (*defaults, "downloads_dir"): _need(isinstance(settings[k], str) and settings[k].strip() and Path(settings[k]).is_absolute(), f"Existing local setting {k} is empty or invalid (must be absolute)")
-        self.refuse_program_files(game, settings)
+        for k in (*defaults, "downloads_dir"): _need(isinstance(settings[k], str) and settings[k].strip() and Path(settings[k]).is_absolute(), say("first_run", "bad_setting", k))
         require_short_install_root(mo2)
+        for folder in (*(() if planned else (game,)), self.project, mo2, Path(settings["downloads_dir"])): _need(self.ops.writable(folder), say("first_run", "not_writable", folder))
         self.settings, self.game = settings, game
-        self.context = SimpleNamespace(game=game, mo2=mo2, ini=Path(settings["ini_dir"]).resolve(), backup=Path(settings["backup_dir"]).resolve(), profile=self.profile, profile_dir=mo2 / "profiles" / self.profile)
-        if not sp.exists() or read_json_or(sp, encoding="utf-8") != settings: write_json(sp, settings, indent=2, sort_keys=False)
-    def tools_dir(self, settings):
-        v = settings.get("tools_dir")
-        return Path(v) if isinstance(v, str) and v.strip() and Path(v).is_absolute() else Path(settings["mo2_root"]).resolve().parent / "ModOps-Tools"
-    def refuse_program_files(self, game, settings):
-        protected = self.ops.program_files()
-        game_step = "In Steam open Settings > Storage, add a library folder outside Program Files (for example D:\\SteamLibrary), select Skyrim Special Edition and choose Move; if config/local-settings.json sets game_root or game_data, update them, then start again."
-        folder_step = "Move the Dragon Break Workshop folder to a short path outside Program Files such as C:\\DBW, or set mo2_root, tools_dir and downloads_dir in config/local-settings.json to folders outside Program Files, then start again."
-        folders = {"Skyrim game": game, "Dragon Break Workshop": self.project, "MO2": Path(settings["mo2_root"]), "Tools": self.tools_dir(settings), "Downloads": Path(settings["downloads_dir"])}
-        for label, path in folders.items():
-            step = game_step if path is game else folder_step
-            _need((root := under_any(path, protected)) is None, f"{label} folder is inside {root}: {path}. Windows protects Program Files with UAC, so MO2, SKSE and the mod tools cannot write there reliably. {step}")
-    def _launched(self): return any((self.context.ini / n).exists() for n in GAME_INIS) or self.ops.game_registry_path()
+        self.context = SimpleNamespace(game=game, mo2=mo2, ini=Path(settings["ini_dir"]).resolve(), backup=Path(settings["backup_dir"]).resolve(), catalogue=Path(__import__("modops").settings_catalog(settings)), profile=self.profile, profile_dir=mo2 / "profiles" / self.profile)
+        if not path.exists() or read_json_or(path, encoding="utf-8") != settings: write_json(path, settings, indent=2, sort_keys=False)
+        return True
+    def steam_dir(self):  # a library that is already there becomes Steam's own folder, so a new Steam knows its games at once
+        return str(self.game.parents[2] if len(self.game.parents) > 2 and self.game.parents[1].name.casefold() == "steamapps" else Path((self.best or {"drive": self.project.drive})["drive"] + "\\Steam"))
+    def steam(self): return next((s for s in map(Path, self.ops.steam_roots()) if (s / "steam.exe").is_file()), None)
+    def add_library(self, steam, library):  # a closed Steam learns a library from its own two lists
+        for path in (steam / d / "libraryfolders.vdf" for d in ("config", "steamapps")):
+            known = libraries(_vdf(path))
+            if library in map(Path, known): continue
+            new = [library] if known else [steam, library]
+            rows = "".join(f'\t"{i}"\n\t{{\n\t\t"path"\t\t{json.dumps(str(p), ensure_ascii=False)}\n\t}}\n' for i, p in enumerate(new, len(known)))
+            text = _read_text(path).rstrip().removesuffix("}") if known else '"libraryfolders"\n{\n'  # the entries Steam wrote stay as they are
+            atomic_replace_bytes(path, f"{text}{rows}}}\n".encode("utf-8"), make_parents=True)
+    def install_game(self):
+        """No game yet: the one permission window comes first, then the game downloads by itself; the owner signs in."""
+        steam, drive = self.steam(), self.best["drive"] if self.best else self.project.drive
+        _need(not self.best or self.best["free_gib"] >= GAME_GIB, self.best and say("pc", "disk_short", f"{self.best['free_gib']:.0f}", GAME_GIB))
+        there = [p for p in steam_libraries([steam]) if under_any(p, [drive + "\\"])] if steam else [Path(drive + "\\Steam")]
+        library = there[0] if there else Path(drive + "\\SteamLibrary")
+        self.discover(planned=library / GAME_DIR)
+        self.receipt["host"] = self.ops.provision_host(self)
+        self.ask_clicks(self.clicks())  # the owner is here now: all clicks first, the long download afterwards
+        idle, opened = 0, set()
+        def once(uri): uri in opened or (opened.add(uri), self.ops.open_uri(uri))
+        def status():
+            nonlocal idle
+            if discover_game(self.ops.steam_roots()): return None
+            if (exe := self.steam()) is None:
+                once(STEAM_PAGE)
+                return say("steps", "steam")
+            idle, user = idle + 1, self.ops.steam_user()
+            if user is None:  # closed: Steam resumes a download that its manifest calls unfinished, without asking
+                if steam: self.add_library(exe, library)
+                if not (acf := _manifest(library)).exists(): atomic_replace_bytes(acf, f'"AppState"\n{{\n\t"appid"\t\t"{STEAM_APP_ID}"\n\t"Universe"\t\t"1"\n\t"StateFlags"\t\t"1026"\n\t"installdir"\t\t"{GAME_DIR.name}"\n\t"AutoUpdateBehavior"\t\t"1"\n\t"UserConfig"\n\t{{\n\t\t"language"\t\t"english"\n\t}}\n}}\n'.encode(), make_parents=True)
+                if idle % 24 == 1: self.ops.start(exe / "steam.exe")
+                return say("first_run", "steam_opens")
+            if not user: return say("first_run", "steam_login")
+            done, total = next(((int(kv_get(s, "BytesDownloaded") or 0), t) for s in map(app_state, steam_libraries([exe])) if (t := int(kv_get(s, "BytesToDownload") or 0))), (0, 0))
+            if total: return say("first_run", "steam_loads", done * 100 // total)
+            if idle > 12: once(f"steam://install/{STEAM_APP_ID}")  # Steam was already open, or ignored the manifest
+            return say("first_run", "steam_waits", drive)
+        self.wait(status)
+        _need(self.discover(), say("steps", "steam"))
+    def fix_version(self, game, actual):
+        """Our own copy needs nobody. Without one, Steam's signed-in client fetches the old files and the owner pastes one line per part."""
+        def aside(name):
+            if (old := game / name).is_file(): atomic_replace_bytes(self.project / ".bootstrap" / "game-before" / actual / name, old.read_bytes(), make_parents=True)
+        if (kept := self.project / ".bootstrap" / "game-1.7.104").joinpath("SkyrimSE.exe").is_file():
+            for p in kept.iterdir():
+                aside(p.name)
+                atomic_replace_bytes(game / p.name, p.read_bytes())
+            return print("[bootstrap] " + say("first_run", "rolled_back", actual), flush=True)
+        library, steam, pins = game.parents[2], self.steam(), self.pins.get("game_depots") or {}
+        have = kv_get(app_state(library), "InstalledDepots")
+        _need(steam and pins and have, say("first_run", "wrong_version", actual, say("steps", "runtime")))
+        _need(self.ops.attended(), say("first_run", "updated", actual))
+        done = self.load_state().get("depots", [])  # parts that an interrupted repair already put in place
+        todo = [(d, p) for d, p in pins.items() if d not in done and str(kv_get(kv_get(have, d), "manifest")) != p["manifest"]] or list(pins.items())
+        for i, (depot, pin) in enumerate(todo, 1):
+            folder, opened = steam / "steamapps" / "content" / f"app_{STEAM_APP_ID}" / f"depot_{depot}", []
+            ready = folder.with_name(folder.name + ".done")
+            def status():
+                if folder.is_dir() and not ready.exists() and sum(p.stat().st_size for p in folder.rglob("*") if p.is_file()) == pin["size"]:
+                    try: folder.rename(ready)  # Windows refuses while Steam still holds one of the files
+                    except OSError: pass
+                if ready.exists(): return None
+                if not opened:
+                    self.ops.set_clipboard(f"download_depot {STEAM_APP_ID} {depot} {pin['manifest']}")
+                    opened.append(self.ops.open_uri("steam://open/console"))
+                return say("first_run", "console", actual, i, len(todo))
+            self.wait(status)
+            files = [p for p in ready.rglob("*") if p.is_file()]
+            for p in files:
+                if p.parent == ready: aside(p.name)
+            for p in files:
+                (dest := game / p.relative_to(ready)).parent.mkdir(parents=True, exist_ok=True)
+                dest.unlink(missing_ok=True)
+                shutil.move(p, dest)
+            shutil.rmtree(ready)
+            self.save_state(depots=(done := [*done, depot]))
+        self.save_state(depots=[])
+        _need(version_tuple(now := self.ops.runtime_version(game / "SkyrimSE.exe"))[:3] == SUPPORTED_RUNTIME, say("first_run", "wrong_version", now, say("steps", "runtime")))
+    def stop_updates(self):
+        """Steam may update the game only when Steam itself starts it; a running Steam would write its own value back."""
+        text = _read_text(path := _manifest(self.game.parents[2])) if len(self.game.parents) > 2 else None
+        if not text or (new := re.sub(r'("AutoUpdateBehavior"\s+)"[02]"', r'\1"1"', text)) == text: return
+        if self.ops.steam_user() is None: atomic_replace_bytes(path, new.encode("utf-8"))
+        else: print(f"[preflight] WARN auto_update: {say('steps', 'auto_update')}", flush=True)
     def _present(self, files): return all(_regular(self.game / n) for n in files)
-    def refuse_unlaunched_game(self):
-        _need(self._launched(), f"Skyrim Special Edition has never been started on this PC: there are no INIs in {self.context.ini} and no Bethesda 'Installed Path' registry entry. Owner step: in Steam set Skyrim Special Edition > Properties > Updates to 'Only update this game when I launch it' (cancel any update Steam starts), start it once (Play), wait for the launcher or main menu, quit, then start again.")
-    def refuse_missing_masters(self):
-        _need(not (missing := [n for n in REQUIRED_MASTERS if not (self.game / "Data" / n).is_file()]), f"Required game masters are missing from {self.game / 'Data'}: {', '.join(missing)}. Skyrim Special Edition always includes Dawnguard, HearthFires and Dragonborn, so the install is damaged or a tool deleted them. Restore them from a backup of this game version, or run Steam > Library > right-click Skyrim Special Edition > Properties > Installed Files > Verify integrity of game files (this downloads Steam's current version: afterwards the game must still report 1.7.104), then start again.")
-    def _onedrive_preflight(self):
-        try: docs = self.ops.documents()
-        except (BootstrapError, OSError): docs = None
-        ini, overridden = self.context.ini, getattr(self, "_ini_overridden", False)
-        ini_od, docs_od = is_onedrive_path(ini), is_onedrive_path(docs)
-        portable = "portable.txt present" if (self.context.mo2 / "portable.txt").is_file() else "portable.txt provisioned by bootstrap"
-        stxt = _read_text(self.context.profile_dir / "settings.ini")
-        local_off = bool(re.search(r"(?im)^\s*(?:LocalSettings|local_ini|LocalSaves|local_saves)\s*=\s*(?:false|0)\s*$", stxt or ""))
-        local_note = "profile-local INIs/saves disabled in settings.ini" if local_off else "profile-local INIs/saves set on profile write" if stxt is None else "profile LocalSettings=true, LocalSaves=true"
-        isolated = overridden and docs is not None and under_any(ini, [docs]) is None and not local_off
-        if ini_od: verdict = "WARN", f"Skyrim INI folder is under OneDrive: {ini} ({portable}; {local_note})"
-        elif docs_od and not isolated: verdict = "WARN", f"Windows Documents resolves to OneDrive ({docs}) without isolated non-OneDrive ini_dir/profile-local settings (ini_dir={ini}) ({portable}; {local_note})"
-        elif docs is None and not overridden: verdict = "UNVERIFIED", f"Windows Documents folder could not be resolved; ini_dir={ini}"
-        else: verdict = "OK", f"Documents is under OneDrive ({docs}), isolated via ini_dir={ini} ({portable}; {local_note})" if docs_od else f"Documents and ini_dir are outside OneDrive ({ini})"
-        return _check("onedrive_documents", *verdict, ONEDRIVE_STEP)
-    def preflight(self):
-        folders = [str(p) for p in dict.fromkeys((self.game, self.context.mo2, self.tools_dir(self.settings), Path(self.settings["downloads_dir"])))]
-        pagefile, exclusions = pagefile_status(self.ops.pagefile_entries(), getattr(self.ops, "ram_mb", int)()), self.ops.defender_exclusions()
-        if exclusions is None: defender = "UNVERIFIED", "Windows Defender exclusions are not readable without administrator rights or Defender is not active; check them yourself: " + "; ".join(folders)
-        elif (uncovered := defender_uncovered(folders, exclusions)): defender = "WARN", "not excluded from scanning: " + "; ".join(uncovered)
-        else: defender = "OK", "all game, MO2, tools and downloads folders are excluded"
-        manifest = self.game.parent.parent / f"appmanifest_{STEAM_APP_ID}.acf"
-        beh = steam_auto_update(manifest.read_text(encoding="utf-8-sig")) if self.game.parent.name.casefold() == "common" and manifest.is_file() else None
-        if beh is None: update = "UNVERIFIED", f"no Steam appmanifest next to {self.game}"
-        else: update = ("OK", "appmanifest AutoUpdateBehavior=1") if beh == "1" else ("WARN", f"appmanifest AutoUpdateBehavior={beh} (Steam updates the game automatically)")
-        rows = [_check("pagefile", *pagefile, PAGEFILE_STEP), _check("defender_exclusions", *defender, DEFENDER_STEP), _check("steam_auto_update", *update, STEAM_UPDATE_STEP), self._onedrive_preflight()]
-        for r in rows: print(f"[preflight] {r['status']} {r['check']}: {r['detail']}." + (f" Owner step: {r['owner_step']}" if r["owner_step"] else ""), flush=True)
-        self.receipt["preflight"] = rows
-        return rows
+    def ensure_files(self, game):
+        """Masters and English voices; Steam fetches what is missing, in English when it was set to a language with other voices."""
+        def missing():
+            gone = [n for n in (*REQUIRED_MASTERS, VOICES, TEXTS) if not (path := game / "Data" / n).is_file()]
+            if TEXTS not in gone:
+                with (game / "Data" / TEXTS).open("rb") as f: gone += [] if b"skyrim_chinese.strings" in f.read(1 << 20).lower() else [TEXTS]
+            return gone
+        state = app_state(library := game.parents[2]) if len(game.parents) > 2 else {}
+        if not (gone := missing()) or not state and not set(gone) & set(REQUIRED_MASTERS): return
+        _need(state, say("first_run", "masters", game / "Data", ", ".join(gone)))
+        foreign, hint = str(kv_get(kv_get(state, "UserConfig"), "language") or "english").casefold() != "english", ""
+        if foreign and self.ops.steam_user() is None:
+            atomic_replace_bytes(acf := _manifest(library), re.sub(r'(?is)("UserConfig"\s*\{[^}]*?"language"\s+)"[^"]*"', r'\1"english"', _read_text(acf)).encode("utf-8"))
+        elif foreign:
+            self.ops.open_uri(f"steam://gameproperties/{STEAM_APP_ID}")
+            hint = say("first_run", "voices_hint")
+        self.ops.open_uri(f"steam://validate/{STEAM_APP_ID}")
+        self.wait(lambda: say("first_run", "missing", say("pc", "and").join(m), hint) if (m := missing()) else None)
     def load_state(self):
         if not self.state_path.exists(): return {}
         _need(_regular(self.state_path), "Unsafe bootstrap state file")
@@ -355,25 +530,18 @@ class Bootstrap:
         _need(bool(snap := self.ops.snapshot(self.context, list(files))), "Bootstrap snapshot was not confirmed")
         self.receipt["snapshots"].append(str(snap))
         return Path(snap)
-    def ensure_runtime(self):
-        if self.ops.vcredist_installed((pin := self._pin("vcredist"))["version"]): return
-        why = "owner action required: no interactive desktop consent is available" if (consent := self.ops.confirm_vcredist(pin)) is None else "installation was declined"
-        if consent is not True: raise BootstrapError(f"Microsoft Visual C++ x64 runtime {pin['version']} or later is missing; {why}. Install the free official package from {VC_RUNTIME_PAGE} (direct download {pin['url']}), then start again.")
-        self.ops.verify_microsoft_signature(exe := self.acquire("vcredist"))
-        _need((res := self.ops.install_vcredist(exe)) != 3010, "VC++ runtime installed; Windows restart is required before continuing")
-        _need(res in (0, 1638) and self.ops.vcredist_installed(pin["version"]), f"VC++ runtime installation could not be verified (exit {res})")
     def ensure_inis(self):
-        copies = []
-        for name, candidates in (("Skyrim.ini", ("Skyrim_Default.ini",)), ("SkyrimPrefs.ini", PREFS_SOURCES)):
-            if (dest := self.context.ini / name).exists(): _need(_regular(dest), f"Unsafe INI path: {dest}")
-            else:
-                _need((source := next((p for p in (self.game / c for c in candidates) if _regular(p)), None)) is not None, f"Game-supplied source for {name} is missing")
-                copies.append((source, dest))
-        if copies:
-            self._snapshot()
-            for src, dest in copies:
-                atomic_replace_bytes(dest, src.read_bytes(), make_parents=True)
-                self.receipt.setdefault("inis", []).append({"source": str(src), "copy": str(dest), "sha256": hash_file(src)})
+        if not (missing := [n for n in GAME_INIS if not _regular(self.context.ini / n)]): return
+        texts = {"Skyrim.ini": _read_text(self.game / "Skyrim_Default.ini"), "SkyrimPrefs.ini": next((t for t in (_read_text(self.game / s) for s in PREFS_SOURCES) if t), None)}
+        for name in missing: _need(texts[name], f"Game-supplied source for {name} is missing")
+        self._snapshot()
+        screen = self.ops.pc()["display"]
+        size = [("Display", k, str(screen[v])) for k, v in (("iSize W", "width"), ("iSize H", "height")) if screen.get(v)]
+        for name in missing:
+            text = texts[name]
+            for section, key, value in SKYRIM_KEYS if name == "Skyrim.ini" else (*PREFS_KEYS, *size): text = set_ini(text, section, key, value)
+            atomic_replace_bytes(self.context.ini / name, text.encode("utf-8"), make_parents=True, durable=True)
+            self.receipt.setdefault("inis", []).append(str(self.context.ini / name))
     def ensure_mo2(self):
         if _regular(self.context.mo2 / "ModOrganizer.exe"): return
         portable = self.context.mo2 / "portable.txt"
@@ -398,11 +566,14 @@ class Bootstrap:
         if ini.exists():
             _need(_regular(ini), "Unsafe ModOrganizer.ini")
             config.read(ini, encoding="utf-8-sig")
-        for s in ("General", "Settings", "customExecutables"): config.has_section(s) or config.add_section(s)
+        for s in ("General", "Settings", "customExecutables", "DialogChoices"): config.has_section(s) or config.add_section(s)
         general = config["General"]
         qt_text = lambda v: (v[11:-1] if v.startswith("@ByteArray(") and v.endswith(")") else v).replace("\\\\", "\\").replace("\\", "/").rstrip("/")
         actual = Path(t).resolve().as_posix() if (t := qt_text(general.get("gamePath", ""))) else ""
-        _need(not actual or actual.casefold() == self.game.as_posix().rstrip("/").casefold(), "Existing MO2 instance is bound to a different game folder")
+        if actual and not Path(actual).is_dir():  # a new Windows: the game now lives in another folder
+            for k, v in config["customExecutables"].items(): config["customExecutables"][k] = re.sub("(?i)^" + re.escape(actual), lambda _: self.game.as_posix(), v.replace("\\\\", "/"))
+            general["gamePath"] = actual = ""
+        _need(not actual or actual.casefold() == self.game.as_posix().rstrip("/").casefold(), say("first_run", "other_game"))
         _need(general.get("gameName") in (None, "", "Skyrim Special Edition"), "Existing MO2 instance manages a different game")
         _need(general.get("game_edition", "") in ("", "Steam"), "Existing MO2 instance uses a conflicting game edition; expected Steam")
         setup = {k: v for k, v in (("game_edition", "Steam"), ("first_start", "false"), ("version", self.pins["artifacts"]["mo2"]["version"])) if not general.get(k, "")}
@@ -419,7 +590,10 @@ class Bootstrap:
         else:
             exes["size"] = str(i := size + 1)
             for k, v in (("title", "SKSE"), ("binary", loader), ("workingDirectory", self.game.as_posix()), ("arguments", ""), ("hide", "false"), ("steamAppID", "")): exes[f"{i}\\{k}"] = v
-        if registered and already_bound and not setup: return
+        # MO2 spawn.cpp confirmStartSteam: "steamQuery/<program>", 16384 = QMessageBox::Yes. With Steam closed it starts Steam instead of asking.
+        steam_answered = (steam := "steamQuery\\" + SKSE_FILES[0]) in config["DialogChoices"]
+        config["DialogChoices"].setdefault(steam, "16384")
+        if registered and already_bound and not setup and steam_answered: return
         snap = self._snapshot()
         if ini.exists(): atomic_replace_bytes(snap / "bootstrap-ModOrganizer.ini", ini.read_bytes())
         from io import StringIO
@@ -447,253 +621,56 @@ class Bootstrap:
         state = self.load_state()
         if state.get("status") != "WAITING_OWNER_DOWNLOADS": return
         prev = state.get("receipt") if isinstance(state.get("receipt"), dict) else {}
-        for k in ("artifacts", "snapshots", "inis"):
-            if (earlier := [x for x in prev.get(k, []) if x not in self.receipt.get(k, [])]): self.receipt[k] = earlier + self.receipt.get(k, [])
-        print(f"[bootstrap] Resuming the run that stopped while waiting for owner downloads ({', '.join(state.get('missing', []))}); completed steps: {', '.join(state.get('completed', [])) or 'none'}", flush=True)
+        self.receipt.update({k: prev[k] for k in ("artifacts", "snapshots", "inis") if isinstance(prev.get(k), list)})
+        print("[bootstrap] " + say("first_run", "resume", ", ".join(state.get("missing", [])), ", ".join(state.get("completed", [])) or say("first_run", "none")), flush=True)
     def prepare(self):
-        self.discover()
-        if not self._launched() and (seed := getattr(self.ops, "seed_first_launch", None)):  # B-1: a bare PC gets INIs + Installed Path seeded
-            self.receipt["first_launch"] = seed(library=str(self.game.parents[min(2, len(self.game.parents) - 1)]), ini_dir=str(self.context.ini), read_text=_read_text, is_file=os.path.isfile)
-        self.refuse_unlaunched_game()
-        self.refuse_missing_masters()
-        print("[bootstrap] Skyrim 1.7.104 detected; provisioning verified prerequisites")
-        if "preflight" not in self.receipt: self.preflight()
-        if "host" not in self.receipt and (host := getattr(self.ops, "provision_host", None)): self.receipt["host"] = host(self)
-        packages = [("skse", SKSE_FILES)] + [(p["artifact"], p["files"]) for p in self.pins.get("root_packages", [])]
-        if (missing := [n for n, files in packages if not self._present(files) and self.find_archive(n) is None]):
-            page, manual = self.owner_page(missing), [n for n in missing if _owner_click(self._pin(n))]
-            for n in missing:
-                if n not in manual: self.acquire(n)
-            if manual: raise OwnerDownloadsRequired(page, manual)
-        for step, fn in (("runtime", self.ensure_runtime), ("inis", self.ensure_inis), ("mo2", self.ensure_mo2)):
+        self.resume_from_state()
+        self.await_drives()
+        self.take_over()
+        self.check_pc()
+        if not self.discover(): self.install_game()
+        self.stop_updates()
+        print("[bootstrap] " + say("first_run", "found_game"), flush=True)
+        if "host" not in self.receipt: self.receipt["host"] = self.ops.provision_host(self)
+        self.await_clicks(self.clicks())
+        for step, fn in (("inis", self.ensure_inis), ("mo2", self.ensure_mo2)):
             fn()
             self._step_done(step)
-        for pkg, files in packages:
+        for pkg, files in self.packages():
             self.install_root_archive(pkg, files)
             self._step_done(pkg)
         self.configure_mo2()
-        self.receipt["status"] = "PROVISIONED"
+        for name in KEPT_GAME:
+            if (src := self.game / name).is_file() and not (copy := self.project / ".bootstrap" / "game-1.7.104" / name).is_file(): atomic_replace_bytes(copy, src.read_bytes(), make_parents=True)
+        self.receipt.update(status="PROVISIONED", settings={k: self.settings[k] for k in KEPT_SETTINGS if k in self.settings})
         atomic_replace_bytes(self.context.mo2 / "modops" / "bootstrap.json", (json.dumps(self.receipt, indent=2) + "\n").encode(), make_parents=True)
         self.save_state(status="PROVISIONED", missing=[], receipt=self.receipt)
         return self.receipt
-def provision(bootstrap, *, clock=time.monotonic, sleep=time.sleep, wait_seconds=OWNER_WAIT_SECONDS):
-    deadline, state = clock() + wait_seconds, bootstrap.load_state()
-    bootstrap.resume_from_state()
-    opened = (state.get("missing") or None, state.get("page")) if state.get("page_opened") else None
-    while True:
-        try: return bootstrap.prepare()
-        except OwnerDownloadsRequired as pending:
-            page = str(pending.page)
-            print(f"[bootstrap] Owner download required: {page}", flush=True)
-            if opened != (pending.missing, page):
-                cfg = os.environ.get("MODOPS_BROWSER") or (getattr(bootstrap, "settings", None) or {}).get("browser")
-                bootstrap.ops.open_page(pending.page, cfg if isinstance(cfg, str) else None)
-                opened = (pending.missing, page)
-            else: print("[bootstrap] The download page was opened by the earlier run; waiting for the files", flush=True)
-            prev = bootstrap.load_state()
-            since = prev.get("waiting_since") if prev.get("status") == "WAITING_OWNER_DOWNLOADS" else None
-            bootstrap.save_state(status="WAITING_OWNER_DOWNLOADS", missing=pending.missing, page=page, page_opened=True, waiting_since=since or time.strftime("%Y-%m-%dT%H:%M:%S%z"), receipt=bootstrap.receipt)
-            while clock() < deadline:
-                if all(bootstrap.find_archive(n) for n in pending.missing): break
-                sleep(1)
-            else: raise BootstrapError(f"Required owner downloads did not arrive within {wait_seconds // 60} minutes: {', '.join(pending.missing)}. Progress is saved in {bootstrap.state_path}. Download the files from {pending.page}, then press Start again: bootstrap resumes at this step and keeps the finished ones.")
-APP_ID, TARGET = STEAM_APP_ID, SUPPORTED_RUNTIME
-# shortcut: 1500 = modops_hardware.SIZE_RULES 220 GiB, +80/500 extrapolated; recalibrate per tier
-TIER_GB = {1000: 150, 1500: 220, 2000: 300, 2500: 380, 3000: 460}
-GAME_DRIVE_GB, PAGEFILE_MIN_GB = 5, 20  # SKSE/root files + logs; = PAGEFILE_MIN_MB 20480
-ORDER = ("steam", "runtime", "auto_update", "space", "long_paths", "pagefile", "vcredist", "dotnet", "controlled_folder_access", "onedrive_kfm")
-AUTO_UPDATE_ON_LAUNCH = "1"  # appmanifest AutoUpdateBehavior: 0 always, 1 only on launch, 2 high
-STEPS = read_json(PIN_FILE.with_name("bootstrap-steps.json"))
-class VdfError(ValueError): pass
-_TOKEN = re.compile(r'\s+|//[^\n]*|([{}])|"((?:\\.|[^"\\])*)"|\[\$[^\s{}"]*|([^\s{}"]+)', re.S)  # shortcut: platform conditionals ([$WIN32]) dropped
-_ESCAPES = {"n": "\n", "t": "\t", "\\": "\\", '"': '"'}
-def _tokens(text):
-    pos = 0
-    while pos < len(text):
-        if (m := _TOKEN.match(text, pos)) is None: raise VdfError("unterminated string")
-        pos = m.end()
-        if m[1]: yield m[1], m[1]
-        elif m[2] is not None: yield "s", re.sub(r"\\(.)", lambda e: _ESCAPES.get(e[1], e[0]), m[2], flags=re.S)
-        elif m[3]: yield "s", m[3]
-def _object(it, nested):
-    out = {}
-    for kind, key in it:
-        if kind == "}":
-            if nested: return out
-            raise VdfError("unbalanced '}'")
-        if kind != "s": raise VdfError("expected a key")
-        kind, value = next(it, ("eof", None))
-        if kind not in ("s", "{"): raise VdfError(f"missing value for {key!r}")
-        out[key] = _object(it, True) if kind == "{" else value
-    if nested: raise VdfError("unclosed '{'")
-    return out
-def parse_kv(text): return _object(iter(list(_tokens(text.lstrip("\ufeff")))), False)
-def kv_get(node, key):
-    if not isinstance(node, dict): return None
-    return next((v for k, v in node.items() if k.casefold() == key.casefold()), None)
-def libraries(kv):
-    out = []
-    for key, val in (kv_get(kv, "libraryfolders") or {}).items():
-        path = val if isinstance(val, str) else kv_get(val, "path")
-        apps = kv_get(val, "apps")
-        if key.isdigit() and isinstance(path, str) and path.strip(): out.append((path, frozenset(apps) if isinstance(apps, dict) else None))
-    return out
-def _manifest_state(library, app_id, read_text):  # (text, AppState or None, installdir); a malformed appmanifest raises VdfError
-    acf = read_text(ntpath.join(library, "steamapps", f"appmanifest_{app_id}.acf"))
-    state = kv_get(parse_kv(acf), "AppState") if acf else None
-    return acf, state, str(kv_get(state, "installdir") or "")
-def discover_skyrim(steam_roots, *, read_text, is_file, app_id=APP_ID, mounted=None, notes=None):
-    notes = [] if notes is None else notes
-    for root in steam_roots:
-        text = read_text(ntpath.join(root, "steamapps", "libraryfolders.vdf"))
-        libs, seen = [(root, None)] + (libraries(parse_kv(text)) if text else []), set()
-        for lib, apps in sorted(libs, key=lambda la: la[1] is None or app_id not in la[1]):
-            if (fold := ntpath.normcase(ntpath.normpath(lib))) in seen: continue
-            seen.add(fold)
-            if mounted and not mounted(_drive(lib)):
-                notes.append(f"library on unmounted drive {_drive(lib)}")
-                continue
-            _, state, folder = _manifest_state(lib, app_id, read_text)
-            if str(kv_get(state, "appid")) != app_id or _unsafe_name(folder): continue
-            if str(kv_get(state, "StateFlags")) != "4":  # 4 = fully installed, no pending update
-                notes.append(f"{lib}: StateFlags {kv_get(state, 'StateFlags')} (not fully installed)")
-                continue
-            game = ntpath.join(lib, "steamapps", "common", folder)
-            if is_file(ntpath.join(game, "SkyrimSE.exe")): return {"steam_root": root, "library": lib, "game_root": game, "auto_update": str(kv_get(state, "AutoUpdateBehavior"))}
-    return None
-def _drive(path): return ntpath.splitdrive(str(path))[0].upper() or "?"
-def _verdict(ok, detail): return ("UNVERIFIED", "not probed") if ok is None else ("PASS" if ok else "FAIL", detail)
-def preflight(*, steam_roots, mo2_root, tier, flags, read_text, is_file, file_version, free_gb, target=TARGET, mounted=None):
-    if tier not in TIER_GB: raise ValueError(f"unknown tier {tier}")
-    rows, notes = {}, []
+    def go_sizes(self):
+        """Sizes to run now: a new PC tests the small base list first, then grows to what it can carry; None keeps the saved size."""
+        saved = (read_json_or(self.context.profile_dir / "modops-size.json", {}) or {}).get("size")
+        if saved is None: self.save_state(grow_to=self.plan["size"])
+        grow = self.load_state().get("grow_to")
+        return ["smoke"] * (saved is None) + [str(grow)] * bool(grow) if saved in (None, "smoke") and grow is not None else [None]
+def repair_game_version(ctx, *, project=PIN_FILE.parents[1], **kw):
+    """For go after Steam updated the game: "" when it is 1.7.104 afterwards, else one Chinese sentence for the owner. Without an owner it never waits."""
+    boot = Bootstrap(project, profile=ctx.profile, **kw)
     try:
-        found = discover_skyrim(steam_roots, read_text=read_text, is_file=is_file, mounted=mounted, notes=notes)
-        why = "; ".join(["Skyrim SE not found"] + notes)
-    except VdfError as exc: found, why = None, f"malformed Steam VDF: {exc}"
-    rows["steam"] = ("PASS", found["game_root"]) if found else ("FAIL", why)
-    if found:
-        ver = file_version(ntpath.join(found["game_root"], "SkyrimSE.exe"))
-        rows["runtime"] = ("UNVERIFIED", "FileVersion unreadable") if not ver else ("PASS" if version_tuple(ver)[:3] == target else "FAIL", f"FileVersion {ver}")
-        rows["auto_update"] = ("PASS" if found["auto_update"] == AUTO_UPDATE_ON_LAUNCH else "FAIL", f"AutoUpdateBehavior {found['auto_update']}")
-    need = {_drive(mo2_root): TIER_GB[tier]}
-    if found: need[_drive(found["game_root"])] = need.get(_drive(found["game_root"]), 0) + GAME_DRIVE_GB
-    short = {d: (free_gb(d), gb) for d, gb in sorted(need.items())}
-    unknown = sorted(d for d, (have, _) in short.items() if have is None)
-    low = [f"{d} {have:.0f}/{gb} GB" for d, (have, gb) in short.items() if have is not None and have < gb]
-    rows["space"] = ("FAIL", "; ".join(low)) if low else (("UNVERIFIED", "unreadable " + ",".join(unknown)) if unknown else ("PASS", str(need)))
-    commit = flags.get("pagefile_commit_gb")
-    for name, ok in (("long_paths", flags.get("long_paths_enabled")), ("pagefile", None if commit is None else commit >= PAGEFILE_MIN_GB),
-                     ("vcredist", flags.get("vcredist_ok")), ("dotnet", flags.get("dotnet_desktop_ok"))):
-        rows[name] = _verdict(ok, "ok" if ok else f"{name} not ready")
-    if flags.get("pagefile_warning"): rows["pagefile"] = ("WARN", flags["pagefile_warning"])
-    cfa = flags.get("controlled_folder_access")  # Get-MpPreference: 0 off, 1 block, 2 audit
-    blocks = cfa == 1 and not flags.get("cfa_apps_allowed")
-    rows["controlled_folder_access"] = _verdict(None if cfa is None else not blocks, "CFA blocks unlisted writers" if blocks else f"CFA mode {cfa}")
-    docs = flags.get("documents_path")
-    synced = [p for p in (docs, mo2_root) if is_onedrive_path(p)]  # B-6: a path component, never a substring (C:\Games\NotOneDrive)
-    rows["onedrive_kfm"] = _verdict(None if docs is None else not synced, "OneDrive: " + ", ".join(synced) if synced else "ok")
-    checks = [{"check": k, "status": rows[k][0], "detail": rows[k][1]} for k in ORDER if k in rows]
-    states = {c["status"] for c in checks}
-    status = "BLOCKED" if "FAIL" in states else "UNVERIFIED" if "UNVERIFIED" in states else "READY"
-    settings = {"game_root": found["game_root"], "game_data": ntpath.join(found["game_root"], "Data")} if found else {}
-    return {"schema": "dbw.host-preflight.v1", "tier": tier, "status": status, "checks": checks, "remediation": [STEPS[c["check"]] for c in checks if c["status"] != "PASS"], "settings": settings}
-FULLY_INSTALLED = 4  # StateFlags bit 2 = StateFullyInstalled
-DEFAULT_RES = (1920, 1080)
-# CHT comes from translated plugin strings: modops_translate refuses sLanguage != ENGLISH.
-SKYRIM_KEYS = (("General", "sLanguage", "ENGLISH"),)
-PREFS_KEYS = (("Interface", "bDialogueSubtitles", "1"), ("Interface", "bGeneralSubtitles", "1"), ("Display", "bFull Screen", "0"), ("Display", "bBorderless", "1"))
-PREFS_SOURCES = ("SkyrimPrefs.ini", "Skyrim\\SkyrimPrefs.ini", "Medium.ini", "Skyrim\\Medium.ini")
-def verify_install(library, *, read_text, is_file):
-    try: acf, state, folder = _manifest_state(library, APP_ID, read_text)
-    except VdfError as exc: return None, f"appmanifest unreadable: {exc}"
-    if not acf: return None, "appmanifest_489830.acf missing"
-    if str(kv_get(state, "appid")) != APP_ID: return None, "appmanifest appid is not 489830"
-    flags = str(kv_get(state, "StateFlags") or "")
-    if not flags.isdigit() or not int(flags) & FULLY_INSTALLED: return None, f"StateFlags {flags or 'absent'} lacks fully-installed bit 4"
-    if _unsafe_name(folder.strip()): return None, f"unsafe installdir {folder!r}"
-    game = ntpath.join(library, "steamapps", "common", folder)
-    if not is_file(ntpath.join(game, "SkyrimSE.exe")): return None, "SkyrimSE.exe missing"
-    return game, None
-def set_ini(text, section, key, value):
-    lines, sec, at, end = text.splitlines(), None, None, None
-    for i, line in enumerate(lines):
-        s = line.strip()
-        if s.startswith("[") and s.endswith("]"):
-            sec = s[1:-1].strip().casefold()
-            if sec == section.casefold(): end = i + 1
-        elif sec == section.casefold():
-            end = i + 1 if s else end
-            if s.partition("=")[0].strip().casefold() == key.casefold(): at = i
-    if at is not None: lines[at] = f"{key}={value}"
-    elif end is not None: lines.insert(end, f"{key}={value}")
-    else: lines += ([""] if lines else []) + [f"[{section}]", f"{key}={value}"]
-    return "\r\n".join(lines) + "\r\n"
-def resolution(hardware):
-    try: w, h = int((hardware or {})["width"]), int((hardware or {})["height"])
-    except (KeyError, TypeError, ValueError): return DEFAULT_RES
-    return (w, h) if 640 <= w <= 16384 and 480 <= h <= 16384 else DEFAULT_RES
-def write_atomic(path, text): atomic_replace_bytes(path, text.encode("utf-8"), make_parents=True, durable=True)
-def is_readonly(path): return os.path.exists(path) and not os.access(path, os.W_OK)
-def onedrive_roots(env=None):
-    env = os.environ if env is None else env
-    return [env[k] for k in ("OneDrive", "OneDriveConsumer", "OneDriveCommercial") if env.get(k)]
-def _under(path, root):
-    p, r = (ntpath.normcase(ntpath.normpath(x)).rstrip("\\") for x in (path, root))
-    return p == r or p.startswith(r + "\\")
-class BethesdaRegistry:
-    KEY, NAME = r"SOFTWARE\Bethesda Softworks\Skyrim Special Edition", "Installed Path"
-    def get(self): return _hklm(self.KEY, self.NAME, 0x0200)
-    def set(self, value):
-        import winreg
-        with winreg.CreateKeyEx(winreg.HKEY_LOCAL_MACHINE, self.KEY, 0, 0x20006 | winreg.KEY_WOW64_32KEY) as key: winreg.SetValueEx(key, self.NAME, 0, winreg.REG_SZ, value)
-def seed_environment(game, *, registry, local_appdata, make_dir=os.makedirs):
-    want, have = game.rstrip("\\") + "\\", registry.get()
-    status = "PRESENT"
-    if not isinstance(have, str) or ntpath.normcase(have.rstrip("\\")) != ntpath.normcase(game.rstrip("\\")):
-        try:
-            registry.set(want)
-            status = "SEEDED" if registry.get() == want else "VERIFY_FAILED"
-        except PermissionError: status = "ELEVATION_REQUIRED"
-    if not local_appdata: return {"registry": status, "appdata": "LOCALAPPDATA_UNSET"}
-    make_dir(ntpath.join(local_appdata, "Skyrim Special Edition"), exist_ok=True)
-    return {"registry": status, "appdata": "ENSURED"}
-def _blocked(verdict, reason): return {"verdict": verdict, "seeded": [], "reason": reason}
-def seed_first_launch(*, library, ini_dir, hardware=None, read_text, is_file, write=write_atomic, profile_dir=None, cloud_roots=None,
-                      readonly=is_readonly, registry=None, local_appdata=None, make_dir=os.makedirs):
-    dirs = {"": ini_dir, **({"profile/": profile_dir} if profile_dir else {})}
-    roots = onedrive_roots() if cloud_roots is None else cloud_roots
-    cloud = [d for d in dirs.values() if any(_under(d, r) for r in roots)]
-    if cloud: return _blocked("BLOCKED_ONEDRIVE", f"INI folder inside OneDrive: {cloud[0]}")
-    targets = {p + n: ntpath.join(d, n) for p, d in dirs.items() for n in GAME_INIS}
-    locked = [t for t, p in targets.items() if is_file(p) and readonly(p)]
-    if locked: return _blocked("BLOCKED_READ_ONLY_INI", "read-only INI: " + ", ".join(locked))
-    missing = [t for t, p in targets.items() if not is_file(p)]
-    local = None
-    if profile_dir:
-        text = (read_text(ntpath.join(profile_dir, "settings.ini")) or "").casefold()
-        local = "localsettings=true" in text.replace(" ", "")
-    if not missing: return {"verdict": "ALREADY_PRESENT", "seeded": [], "reason": None, "local_settings": local}
-    game, why = verify_install(library, read_text=read_text, is_file=is_file)
-    base = read_text(ntpath.join(game, "Skyrim_Default.ini")) if game else None
-    if not base: return _blocked("BLOCKED_UNINSTALLED", why or "Skyrim_Default.ini missing")
-    w, h = resolution(hardware)
-    prefs = next((t for t in (read_text(ntpath.join(game, s)) for s in PREFS_SOURCES) if t), "")
-    texts = {"Skyrim.ini": (base, SKYRIM_KEYS), "SkyrimPrefs.ini": (prefs, PREFS_KEYS + (("Display", "iSize W", str(w)), ("Display", "iSize H", str(h))))}
-    for name in missing:
-        text, keys = texts[ntpath.basename(targets[name])]
-        for section, key, value in keys: text = set_ini(text.lstrip("\ufeff"), section, key, value)
-        write(targets[name], text)
-    env = seed_environment(game, registry=registry or BethesdaRegistry(), make_dir=make_dir, local_appdata=os.environ.get("LOCALAPPDATA") if local_appdata is None else local_appdata)
-    return {"verdict": "SEEDED", "seeded": missing, "game_root": game, "resolution": f"{w}x{h}", "reason": None, "local_settings": local, **env}
+        if version_tuple(actual := boot.ops.runtime_version(ctx.game / "SkyrimSE.exe"))[:3] != SUPPORTED_RUNTIME: boot.fix_version(ctx.game, actual)
+    except (BootstrapError, OSError) as exc: return str(exc)
+    return ""
 def main(argv=None):
     args = list(sys.argv[1:] if argv is None else argv)
     i = args.index("--profile") if "--profile" in args else None
     dangling = i is not None and (i + 1 >= len(args) or args[i + 1].startswith("-"))  # go --profile --size 1000
     if not args or args[0] != "go" or dangling: return print("Use modops_bootstrap.py go --profile <profile> [go options]", file=sys.stderr) or 2
     profile = args[i + 1] if i is not None else "ModOps-Main"
+    if os.name == "nt": ctypes.windll.kernel32.SetThreadExecutionState(0x80000001)  # ES_CONTINUOUS | ES_SYSTEM_REQUIRED until this process ends: no sleep, but the display may turn off
     try:
-        provision(Bootstrap(Path(__file__).resolve().parents[1], profile=profile))
-        return __import__("modops").main(args)
+        (boot := Bootstrap(Path(__file__).resolve().parents[1], profile=profile)).prepare()
+        for size in [None] if "--size" in args else boot.go_sizes():
+            if code := __import__("modops").main(args + (["--size", size] if size else [])): return code
+        return 0
     except (BootstrapError, OSError, ValueError, KeyError) as exc:
         print(f"[bootstrap] {exc}", file=sys.stderr)
         return 2

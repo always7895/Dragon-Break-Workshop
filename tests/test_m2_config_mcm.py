@@ -5,9 +5,9 @@ from types import SimpleNamespace
 from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
+import fixture  # noqa: F401  a quiet PC
 import modops
 import modops_classic_mcm as mcm
-import modops_fastpath as fp
 
 # M2-W3 offline suite: Q2 ESPFE GLOB overrides.
 
@@ -162,31 +162,3 @@ class PapyrusPatchTests(Fixture):
         mcm._commit(mod, {"x.txt": b"x"})
         self.assertEqual({"x.txt": b"x"}, self.snapshot(mod))
         self.assertEqual([mcm.CLASSIC_MOD_NAME], sorted(p.name for p in self.mods.iterdir()))
-
-class ToolManifestTests(unittest.TestCase):
-    def test_manifests_are_unpinned_until_owner_pins(self):
-        for name in ("champollion", "caprica"):
-            spec = json.loads((ROOT / "config" / "tools" / f"{name}.json").read_text(encoding="utf-8"))
-            self.assertEqual("", spec["sha256"])
-            self.assertTrue(all(isinstance(a, str) for a in spec["argv"]) and spec["argv"][0] == "{exe}")
-        self.assertIn("--all-warnings-as-errors", json.loads((ROOT / "config" / "tools" / "caprica.json").read_text(encoding="utf-8"))["argv"])
-
-
-# M2-W3 offline suite: universal 7-surface shadow cleanup, MCM Recorder 1.0.7 dual layout, autorun gates, and config closure.
-
-class ConfigHardeningTests(unittest.TestCase):
-    def test_recorder_dual_layout_watched_by_fastpath(self):
-        with tempfile.TemporaryDirectory(prefix="dbw-m2w3-") as tmp:
-            root = Path(tmp)
-            profile_dir, game_dir, mo2_dir = root / "profile", root / "game", root / "mo2"
-            data_dir = game_dir / "Data"
-            profile_dir.mkdir(parents=True)
-            data_dir.mkdir(parents=True)
-            (mo2_dir / "overwrite").mkdir(parents=True)
-            for rel in ("McmRecorder/ModOps - SkyUI.json", "McmRecorder/ModOps - SkyUI/SkyUI.json"):
-                (dest := data_dir / rel).parent.mkdir(parents=True, exist_ok=True)
-                dest.write_bytes(b"{}")
-            ctx = SimpleNamespace(profile_dir=profile_dir, game=game_dir, mo2=mo2_dir)
-            watched = fp.config_watch(ctx)
-            self.assertIn("watch/data/McmRecorder/ModOps - SkyUI.json", watched)
-            self.assertIn("watch/data/McmRecorder/ModOps - SkyUI/SkyUI.json", watched)

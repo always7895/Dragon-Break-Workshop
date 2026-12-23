@@ -1,7 +1,8 @@
 """T42: camera yaw and recheck for every judged group, repair-aware EasyNPC input, TaskDialog probe."""
-import json, tempfile, unittest
+import contextlib, io, json, tempfile, unittest
 from pathlib import Path
-from fixture import ROOT
+from unittest import mock
+from fixture import ROOT, modops
 import test_t37_regress as _t37
 import modops_autogen as ag, modops_uia as uia, modops_worldqa as wq
 
@@ -33,15 +34,11 @@ class CameraAndEasyNpcT42Tests(unittest.TestCase):
             if g["name"] in wq.CAMERA_JUDGED_GROUPS:
                 self.assertTrue("-recheck" in g["camera_extra_screenshot"]["path"] and "camera_extra_error" not in g, g["name"])
         self.assertEqual(len(res["groups"]) + sum(g["name"] in wq.CAMERA_RECHECK_GROUPS for g in res["groups"]), bridge.calls.count("spot"))
-        with tempfile.TemporaryDirectory() as tmp:
-            ctx = self._ctx(tmp + "/0")
-            self.assertEqual((ag.plugin_fingerprint(ctx, skip=lambda n: False), []), (ag.easynpc_fingerprint(ctx), ag.lstring_repair_rows(ctx)))
-            plain, rep1 = ag.easynpc_fingerprint(self._ctx(tmp + "/a")), ag.easynpc_fingerprint(self._ctx(tmp + "/b", b"1111"))
-            rep2, again = ag.easynpc_fingerprint(self._ctx(tmp + "/c", b"2222")), ag.easynpc_fingerprint(self._ctx(tmp + "/d", b"1111"))
-        self.assertTrue(plain != rep1 and rep1 != rep2 and rep1 == again)
-        marker = '        print("[generate] Pandora, PGPatcher, prebuilt LOD outputs")'
-        before, after = (ROOT / "tools/modops.py").read_text(encoding="utf-8").split(marker)
-        self.assertTrue("go_lstring_repair(ctx)" in before.rsplit("def ", 1)[1] and "generated_changed=generate(ctx,entries)" in after[:80])
+        steps, go = mock.Mock(**{"generate.return_value": False}), mock.Mock(ctx=mock.Mock(profile_dir=Path("none")), entries=[], retexture=False)
+        with contextlib.ExitStack() as stack, contextlib.redirect_stdout(io.StringIO()):
+            for name in ("go_lstring_repair", "generate", "hide_stale_generator_copies", "write_profile", "go_e5_report", "plugin_gate", "repair_active_masters", "_active_set", "go_sort"): stack.enter_context(mock.patch.object(modops, name, getattr(steps, name)))
+            modops.go_generate(go)
+        self.assertEqual(["go_lstring_repair", "generate"], [c[0] for c in steps.mock_calls][:2])  # EasyNPC reads the repaired plugins
         ag_txt = (ROOT / "tools/modops_autogen.py").read_text(encoding="utf-8")
         self.assertTrue("REJECTED_STATES" in ag_txt and '"status": "REJECTED", "fingerprint": fingerprint' in ag_txt)
         rows = json.loads(FIXTURE.read_text(encoding="utf-8"))

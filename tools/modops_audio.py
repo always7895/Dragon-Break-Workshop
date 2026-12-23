@@ -1,5 +1,5 @@
 """WASAPI default render endpoint classifier (W-M2-4 WN-13). Read-only."""
-import ctypes, json, sys, uuid
+import ctypes, uuid
 from ctypes import wintypes as w
 AUDIO_STATES = ("PASS", "WARN_VIRTUAL_OR_RDP", "FAIL_UNSAFE_SAMPLE_RATE", "FAIL_NO_RENDER_ENDPOINT")
 CODES = {"FAIL_UNSAFE_SAMPLE_RATE": "AUDIO_SAMPLE_RATE_ABOVE_48KHZ", "FAIL_NO_RENDER_ENDPOINT": "AUDIO_NO_RENDER_ENDPOINT"}
@@ -46,9 +46,3 @@ def probe_default_audio_format(*, backend=None, live_launch=False):
     state = ("FAIL_NO_RENDER_ENDPOINT" if live_launch else "WARN_VIRTUAL_OR_RDP") if not rate else "FAIL_UNSAFE_SAMPLE_RATE" if rate > 48000 else \
         "WARN_VIRTUAL_OR_RDP" if info.get("remote") or rate not in (44100, 48000) or any(v in name for v in VIRTUAL) else "PASS"
     return {**info, "state": state, "code": CODES.get(state), "reason": info.get("endpoint") or (ENDPOINT_ERRORS.get(info.get("hr")) if not rate else None)}
-def main(argv=None):
-    res = probe_default_audio_format(live_launch="--live-launch" in (sys.argv[1:] if argv is None else argv))
-    return print(json.dumps(res, indent=2)) or (1 if res["state"].startswith("FAIL") else 0)
-
-if __name__ == "__main__":
-    sys.exit(main())

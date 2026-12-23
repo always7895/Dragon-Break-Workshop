@@ -49,20 +49,8 @@ class LodAdvisoryTests(FakeMO2, unittest.TestCase):
         (mods / "xLODGen Terrain Output - E113/meshes").mkdir(parents=True)
         (mods / "Mod A").mkdir()
         return mods
-    def test_lod_status_and_pgpatcher_hiding(self):
-        mods = self.build()
-        for p in mods.rglob("*"):
-            if p.is_file():
-                os.utime(p, (1000, 1000))
-        plug = mods / "Mod A" / "a.esp"
-        plug.write_bytes(b"x")
-        os.utime(plug, (500, 500))
-        enabled = ["Mod A", "DynDOLOD Output - E115", "TexGen Output - E114"]
-        status = modops_lod.lod_status(mods, enabled, self.SPEC)
-        self.assertEqual(("CURRENT", 3), (status["status"], len(status["outputs"])))
-        os.utime(plug, (2000, 2000))
-        status = modops_lod.lod_status(mods, enabled, self.SPEC)
-        self.assertEqual(("STALE", ["Mod A"]), (status["status"], status["newer"]))
+    def test_pgpatcher_hiding(self):
+        self.build()
         profile = self.mo2 / "profiles" / "T29"
         profile.mkdir(parents=True)
         text = "+Mod A\n+DynDOLOD Output - E115\n+TexGen Output - E114\n"
@@ -77,6 +65,3 @@ class LodAdvisoryTests(FakeMO2, unittest.TestCase):
             with modops.lod_outputs_disabled(ctx):
                 raise RuntimeError("boom")
         self.assertEqual(text, (profile / "modlist.txt").read_text(encoding="utf-8"))
-        self.setUp()
-        (self.mo2 / "mods" / "Mod A").mkdir()
-        self.assertEqual("MISSING", modops_lod.lod_status(self.mo2 / "mods", ["Mod A"], self.SPEC)["status"])

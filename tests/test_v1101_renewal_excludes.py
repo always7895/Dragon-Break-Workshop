@@ -3,6 +3,7 @@ import re
 import time
 import unittest
 from pathlib import Path
+import fixture  # noqa: F401  a quiet PC
 
 CFG = Path(__file__).resolve().parents[1] / "config" / "renewal-slots.json"
 

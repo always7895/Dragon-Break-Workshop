@@ -1,8 +1,8 @@
 import argparse, base64, contextlib, copy, datetime as dt, hashlib, json, os, struct, subprocess, tempfile, threading, time, types, unittest, zipfile, zlib
 from pathlib import Path
 from unittest import mock
-from fixture import FakeMO2, modops
-import modops_skylink as skylink, modops_stability as stability, modops_worldqa as wq
+from fixture import FakeMO2, modops, put
+import modops_stability as stability, modops_worldqa as wq
 def frames(rows, tagged=True):
  w, idx = max(len(n) for _, n, _ in rows), len(str(len(rows) - 1))
  return "\n".join(f"\t[{i:>{idx}}]" + (f"[{t}]" if tagged else "") + f" 0x{0x7FF600000000 + i * 0x1111:012X} {n:>{w}}{off}" for i, (t, n, off) in enumerate(rows))
@@ -16,6 +16,7 @@ SCAN_ONLY = "RECONSTRUCTED CALL STACK (STACK SCAN):\n" + frames([(None, "SkyrimS
 DLL_BYTES = b"MZ fake CocOnLoad.dll"
 HEADER_OK = {"status": "HEADER_OK", "compatible": True, "reason": "valid runtime independence declaration", "address_library_independent": True, "signature_independent": False, "exact_runtime_match": False, "runtime_versions": ["0x01000000", "0x01000000"]}
 COMMIT = "7b27b1c44659d5e67e94e733d0800eda02b6ac49"
+REAL_MO2_RUNNING = wq.mo2_running  # the fixture replaces it
 class WorldQaSmoke(FakeMO2, unittest.TestCase):
  def setUp(self):
   super().setUp()
@@ -130,7 +131,7 @@ class QaModSmoke(WorldQaSmoke):
   self.assertTrue(qa in modlist.read_text(encoding="utf-8") and wq.restore_stale_overrides(profile) == ["modlist.txt", "plugins.txt"])
   self.assertEqual((originals, []), ({n: (profile / n).read_bytes() for n in originals}, wq.restore_stale_overrides(profile)))
   wq.ensure_qa_mod(self.ctx)
-  for name in ("Base", "Keep", "Stray"): (self.mo2 / "mods" / name).mkdir()
+  for name in ("Base", "Keep", "Stray"): put(self.mo2 / "mods" / name / ".modops-install.json", b"{}")
   available, _ = modops.write_profile(self.ctx, [self.entry("Base")])
   self.assertTrue(available == ["Base"] and wq.QA_MOD_PREFIX not in modlist.read_text(encoding="utf-8"))
   with mock.patch("builtins.print"): report = modops.prune(self.ctx, [self.entry("Base"), self.entry("Keep")], archives=False)
@@ -354,7 +355,7 @@ class LiveAdvisorSmoke(unittest.TestCase):
   self.assertEqual((4, 4, 4), (accepted, len(c_cap.calls), adv.evidence()["summary"]["calls"]))
  def test_studio_client_ready_or_systemone_fallback(self):
   for state in ("ready", "down", "raise", "missing"):
-   with self.subTest(state=state), tempfile.TemporaryDirectory() as tmp, mock.patch.dict(wq.sys.modules), mock.patch.object(wq.sys, "path", list(wq.sys.path)), mock.patch.object(wq, "studio_root", return_value=Path(tmp)), mock.patch("modops_models.systemone_client", return_value="fallback") as fallback:
+   with self.subTest(state=state), tempfile.TemporaryDirectory() as tmp, mock.patch.dict(wq.sys.modules), mock.patch.object(wq.sys, "path", list(wq.sys.path)), mock.patch.object(wq, "studio_root", return_value=Path(tmp)), mock.patch("modops_systemone.systemone_client", return_value="fallback") as fallback:
     [wq.sys.modules.pop(name, None) for name in ("studio", "studio.systemone")]
     if state != "missing":
      (pkg := Path(tmp, "studio")).mkdir()
@@ -472,7 +473,7 @@ class CaptureFramesSmoke(unittest.TestCase):
   with mock.patch.object(wq.os, "name", "nt"), mock.patch.object(wq, "_thread_dpi_aware"), mock.patch.object(wq, "_skyrim_hwnd", return_value=1), mock.patch.object(wq, "_print_window", return_value=(width, height, rgb)): return wq.capture_window(4242, path, **kw), path
  def test_decimation_limits_and_blank(self):
   rgb = bytes(v for y in range(2) for x in range(4) for v in (x, y, 9))
-  self.assertEqual((2, 1, bytes((0, 0, 9, 2, 0, 9))), wq._decimate(4, 2, rgb, 2))
+  self.assertEqual((2, 1, bytes((1, 1, 9, 3, 1, 9))), wq._decimate(4, 2, rgb, 2))  # block means, not every other pixel
   out_w, out_h, d = wq._decimate(5, 4, bytes(5 * 4 * 3), 2)
   self.assertEqual((2, 2, 12), (out_w, out_h, len(d)))
   out, path = self.capture(rgb, 4, 2, max_width=2)
@@ -539,7 +540,7 @@ class ProbeFlowSmoke(WorldQaSmoke):
   def send_scan(*a):
    calls["scan"].append(a)
    if flip_foreground_on_enter and a == (wq.SCAN["Enter"], False): flip["lost"] = True
-  def make_focus(pid, *, mode="verify"):
+  def make_focus(pid):
    evs, ev = [], lambda: {"lost_t": 0, "back_t": None, "thief_pid": fg_pid(), "thief_exe": "synthetic.exe", "owner_input": True, "action": "refused", "reason": "owner_input"}
    return types.SimpleNamespace(pid=pid, events=evs, is_front=lambda: fg_pid() == pid, wait=lambda **_kw: (evs.append(e := ev()), {"back": False, "failure": None, "event": e})[-1])
   make_ime = lambda pid: (last := {"status": "IME_UNVERIFIED", "pid": pid, "hwnd": None, "error": "FAKE_TEST_ONLY"}, types.SimpleNamespace(last=last, ensure=lambda **_kw: dict(last)))[-1]
@@ -548,7 +549,7 @@ class ProbeFlowSmoke(WorldQaSmoke):
   if native_setup: native_setup(native_mock)
   real_sleep, vclk = time.sleep, [time.monotonic()]
   fake_sleep = (lambda s: vclk.__setitem__(0, vclk[0] + (0.002 if abs(float(s or 0) - 0.25) < 1e-6 else max(float(s or 0), 0.005)))) if advisor_client is None else (lambda s: (real_sleep(0.003), vclk.__setitem__(0, vclk[0] + min(0.002 if abs(float(s or 0) - 0.25) < 1e-6 else max(float(s or 0), 0.02), 0.15))))
-  patches = [mock.patch("modops_worldqa_startup.await_action_startup_quiet", side_effect=lambda **kw: self.startup_gate_calls.append(len(self.protection_calls)) or {"status": "PASS"}), mock.patch("modops_ime.GameImeGuard", ime_guard_factory or make_ime), *[mock.patch.object(modops, k, v) for k, v in (("skyrim_running", lambda: launched["yes"]),)], *[mock.patch.object(stability, k, **kw) for k, kw in (("FocusRecovery", dict(new=make_focus)), ("_skyrim_hwnd", dict(return_value=100)), ("_last_input_tick", dict(return_value=1000)), ("display_awake", dict(side_effect=lambda: contextlib.nullcontext(False))), ("desktop_isolation_status", dict(return_value={"thread_desktop": None, "input_desktop": None, "isolated": False})), ("_foreground_window_info", dict(side_effect=lambda: {"hwnd": 100 if fg_pid() == 4242 else 200, "pid": fg_pid(), "exe": "skyrimse.exe" if fg_pid() == 4242 else "other.exe", "class": "Skyrim" if fg_pid() == 4242 else "Other", "title": "Skyrim Special Edition" if fg_pid() == 4242 else "Other"})), ("skyrim_pids", dict(new=lambda **_k: pids() if launched["yes"] else set())), ("latest_crash", dict(new=lambda _c, after=None: crash if after is not None else None)), ("_data_loaded", dict(side_effect=lambda *a, **k: self.polls_at_data_loaded.append(self.watches[0].polls if self.watches else None) or loaded)), ("MENU_TIMEOUT", dict(new=0.05)), ("MENU_SETTLE", dict(new=0)), ("skyrim_dll_dialog", dict(return_value=dialog)), ("_dialog_dlls", dict(return_value=["Bad.dll"])), ("_foreground_skyrim", dict(side_effect=AssertionError("Skyrim must never be activated"))), ("_send_thread_dump_hotkey", dict(side_effect=AssertionError("no unguarded hotkey"))), ("_stall_evidence", dict(side_effect=AssertionError("stall evidence built in module"))), ("_process_cpu_seconds", dict(return_value=1.5)), ("_write_minidump", dict(new=self.minidump)), ("_thread_dump_files", dict(side_effect=dump_files, return_value=set())), ("stop_owned_skyrim", dict(new=stop or mock.Mock())))], *[mock.patch.object(wq, k, **kw) for k, kw in (("NativeQAControl", dict(return_value=native_mock)), ("run_action_qa", dict(side_effect=lambda *a, **kw: (action_hook() if action_hook else None) or action_result or {"status": "PASS"})), ("protect_qa_player", dict(side_effect=protect)), ("_skyrim_hwnd", dict(return_value=100)), ("_foreground_hwnd", dict(side_effect=lambda: 100 if fg_pid() == 4242 else 200)), ("WORLD_SETTLE", dict(new=settle)), ("WORLD_TIMEOUT", dict(new=0.05)), ("DUMP_WAIT", dict(new=0.05)), ("WORLD_SIGNAL_CALIBRATED", dict(new=calibrated)), ("SignalWatch", dict(new=make_watch)), ("_foreground_pid", dict(side_effect=fg_pid)), ("ensure_qa_mod", dict(side_effect=qa_error, return_value={"mod": wq.COC_MOD, "commit": COMMIT, "header": dict(HEADER_OK)})), ("coc_plugin_evidence", dict(return_value=coc or {"loaded": True, "line": "plugin CocOnLoad.dll (00000001 CocOnLoad 01000010) loaded correctly (handle 7)", "rejected_lines": [], "log": "skse64.log"})), ("coc_log_tail", dict(return_value=["tail line"])), ("mo2_running", dict(return_value=mo2_busy)), ("coc_command_failure", dict(return_value=coc_failure)), ("_send_scan", dict(new=send_scan)), ("_send_mouse", dict(new=lambda *a: calls["mouse"].append(a))))], mock.patch.object(wq.time, "sleep", side_effect=fake_sleep), mock.patch.object(wq.time, "monotonic", side_effect=lambda: vclk[0]), mock.patch.object(wq.subprocess, "Popen", side_effect=start)]
+  patches = [mock.patch("modops_worldqa_startup.await_action_startup_quiet", side_effect=lambda **kw: self.startup_gate_calls.append(len(self.protection_calls)) or {"status": "PASS"}), mock.patch("modops_ime.GameImeGuard", ime_guard_factory or make_ime), *[mock.patch.object(modops, k, v) for k, v in (("skyrim_running", lambda: launched["yes"]),)], *[mock.patch.object(stability, k, **kw) for k, kw in (("FocusRecovery", dict(new=make_focus)), ("_skyrim_hwnd", dict(return_value=100)), ("_last_input_tick", dict(return_value=1000)), ("display_awake", dict(side_effect=lambda: contextlib.nullcontext(False))), ("desktop_isolation_status", dict(return_value={"thread_desktop": None, "input_desktop": None, "isolated": False})), ("_foreground_window_info", dict(side_effect=lambda: {"hwnd": 100 if fg_pid() == 4242 else 200, "pid": fg_pid(), "exe": "skyrimse.exe" if fg_pid() == 4242 else "other.exe", "class": "Skyrim" if fg_pid() == 4242 else "Other", "title": "Skyrim Special Edition" if fg_pid() == 4242 else "Other"})), ("skyrim_pids", dict(new=lambda **_k: pids() if launched["yes"] else set())), ("latest_crash", dict(new=lambda _c, after=None: crash if after is not None else None)), ("_data_loaded", dict(side_effect=lambda *a, **k: self.polls_at_data_loaded.append(self.watches[0].polls if self.watches else None) or loaded)), ("MENU_TIMEOUT", dict(new=0.05)), ("MENU_SETTLE", dict(new=0)), ("skyrim_dll_dialog", dict(return_value=dialog)), ("_dialog_dlls", dict(return_value=["Bad.dll"])), ("_foreground_skyrim", dict(side_effect=AssertionError("Skyrim must never be activated"))), ("_process_cpu_seconds", dict(return_value=1.5)), ("_write_minidump", dict(new=self.minidump)), ("_thread_dump_files", dict(side_effect=dump_files, return_value=set())), ("stop_owned_skyrim", dict(new=stop or mock.Mock())))], *[mock.patch.object(wq, k, **kw) for k, kw in (("NativeQAControl", dict(return_value=native_mock)), ("run_action_qa", dict(side_effect=lambda *a, **kw: (action_hook() if action_hook else None) or action_result or {"status": "PASS"})), ("protect_qa_player", dict(side_effect=protect)), ("_skyrim_hwnd", dict(return_value=100)), ("_foreground_hwnd", dict(side_effect=lambda: 100 if fg_pid() == 4242 else 200)), ("WORLD_SETTLE", dict(new=settle)), ("WORLD_TIMEOUT", dict(new=0.05)), ("DUMP_WAIT", dict(new=0.05)), ("WORLD_SIGNAL_CALIBRATED", dict(new=calibrated)), ("SignalWatch", dict(new=make_watch)), ("_foreground_pid", dict(side_effect=fg_pid)), ("ensure_qa_mod", dict(side_effect=qa_error, return_value={"mod": wq.COC_MOD, "commit": COMMIT, "header": dict(HEADER_OK)})), ("coc_plugin_evidence", dict(return_value=coc or {"loaded": True, "line": "plugin CocOnLoad.dll (00000001 CocOnLoad 01000010) loaded correctly (handle 7)", "rejected_lines": [], "log": "skse64.log"})), ("coc_log_tail", dict(return_value=["tail line"])), ("mo2_running", dict(return_value=mo2_busy)), ("coc_command_failure", dict(return_value=coc_failure)), ("_send_scan", dict(new=send_scan)), ("_send_mouse", dict(new=lambda *a: calls["mouse"].append(a))))], mock.patch.object(wq.time, "sleep", side_effect=fake_sleep), mock.patch.object(wq.time, "monotonic", side_effect=lambda: vclk[0]), mock.patch.object(wq.subprocess, "Popen", side_effect=start)]
   if responsive is not None: patches.append(mock.patch.object(wq, "owned_skyrim_window_hung", return_value=responsive))
   if forbid_win32: patches.append(mock.patch.object(wq.ctypes, "WinDLL", create=True, side_effect=AssertionError("no Win32 call on this path")))
   if walk_hook or before_walk_hook:
@@ -710,13 +711,13 @@ class ProbeFlowSmoke(WorldQaSmoke):
   self.assertEqual(("UNVERIFIED", "MO2_ALREADY_RUNNING", "setup", False, [], {"scan": [], "mouse": []}, True, ["modlist.txt.modops-worldqa", "plugins.txt.modops-worldqa"]), (res["status"], res["reason"], res["stage"], bool(res["verified"] or res["crashed"]), self.launches, calls, f"+{wq.COC_MOD}\n".encode() in (self.ctx.profile_dir / "modlist.txt").read_bytes(), sorted(p.name for p in self.ctx.profile_dir.glob("*.modops-worldqa*"))))
   wq.restore_stale_overrides(self.ctx.profile_dir)
   import modops_stability as _st
-  with mock.patch.object(_st, "_toolhelp_processes", side_effect=OSError("toolhelp")) as th, mock.patch.object(wq.os, "name", "nt"), self.assertRaises(OSError): wq.mo2_running()
+  with mock.patch.object(_st, "_toolhelp_processes", side_effect=OSError("toolhelp")) as th, mock.patch.object(wq.os, "name", "nt"), self.assertRaises(OSError): REAL_MO2_RUNNING()
   th.assert_called_once_with(strict=True)
   with mock.patch.object(wq, "mo2_running", side_effect=OSError("toolhelp")): res = wq.live_world_probe(self.ctx, screenshots=False)
   self.assertEqual(("UNVERIFIED", "QA_DRIVER_UNVERIFIED", "setup", []), (res["status"], res["reason"], res["stage"], list(self.ctx.profile_dir.glob("*.modops-worldqa*"))))
   for tbl, exp in (({4242: (1, "ModOrganizer.exe")}, True), ({100: (1, "explorer.exe")}, False)):
    with mock.patch.object(_st, "_toolhelp_processes", return_value=tbl) as th2, mock.patch.object(wq.os, "name", "nt"):
-    self.assertEqual(exp, wq.mo2_running())
+    self.assertEqual(exp, REAL_MO2_RUNNING())
     th2.assert_called_once_with(strict=True)
   line = "[2026-11-09 10:00:00] [error] console menu not found"
   res, calls = self.check_probe(("UNVERIFIED", "COC_COMMAND_NOT_DELIVERED"), pids=lambda: {4242}, signal=False, coc_failure=line)
@@ -770,40 +771,16 @@ class ProbeFlowSmoke(WorldQaSmoke):
   with mock.patch.object(modops, "backup_saves"), self.assertRaises(KeyboardInterrupt): self.advisor_probe(FakeSystemOne(), report=True, walk_hook=lambda: (_ for _ in ()).throw(KeyboardInterrupt("walk interrupted")))
   saved = json.loads((self.ctx.profile_dir / "modops-world.json").read_text(encoding="utf-8"))
   self.assertEqual(("KeyboardInterrupt: walk interrupted", True), (saved["aborted"], saved["advisor"]["summary"]["available"]))
- def skylink_log(self, *lines):
+ def skse_log(self, *lines):
   log = self.ini / "SKSE" / "skse64.log"
   log.parent.mkdir(parents=True, exist_ok=True)
   log.write_text("SKSE64 runtime: initialize\n" + "\n".join(lines) + "\n", encoding="utf-8")
- skylink_catalogue = lambda self, enabled: modops.write_json(self.base / "catalog.json", {"schema": "modops.modlist-catalog.v1", "entries": [], "qa_tools": {"skylink": {"enabled": enabled}}})
- def test_skylink_in_probe(self):
-  loaded = r"plugin SKSE\Plugins\SkyrimMCPPlugin.dll (01000000 SkyrimMCPPlugin 01000000) loaded correctly (handle 9)"
-  self.skylink_log(loaded)
-  self.assertEqual((True, False), (wq.skse_plugin_loaded(self.ctx, 0, wq.SKYLINK_PLUGIN)["loaded"], wq.skse_plugin_loaded(self.ctx, 0, "coconload.dll")["loaded"]))
-  self.skylink_log(loaded, r"SkyrimMCPPlugin.dll failed to load (error 126)")
-  self.assertFalse(wq.skse_plugin_loaded(self.ctx, 0, wq.SKYLINK_PLUGIN)["loaded"])
-  with mock.patch.object(skylink, "world_state", side_effect=AssertionError("SkyLink is off")) as ws: res, _ = self.run_probe(pids=lambda: {4242})
-  self.assertEqual(({"enabled": False, "plugin": None, "plugin_loaded": False, "samples": []}, 0), (res["evidence"]["skylink"], ws.call_count))
-  read_plugin = wq.skse_plugin_loaded
-  with mock.patch.object(wq, "skse_plugin_loaded", side_effect=lambda c, _s, m: read_plugin(c, 0, m)):
-   self.skylink_catalogue(True)
-   self.skylink_log(loaded)
-   with mock.patch.object(skylink, "world_state", side_effect=AssertionError("refused")) as ws: res, _ = self.run_probe(pids=lambda: {4242})
-   self.assertEqual(("refused", False, 0), (res["evidence"]["skylink_qa"]["status"], res["evidence"]["skylink"]["enabled"], ws.call_count))
-   with mock.patch.object(wq, "ensure_skylink_qa", return_value={"status": "enabled", "mod": wq.SKYLINK_MOD}):
-    reply = {"loaded": True, "position": {"x": 1.5, "y": 2.0, "z": 3.0}, "menus": [], "cell": {"name": "", "formId": "00009713"}, "evidence": {}}
-    with mock.patch.object(skylink, "world_state", return_value=reply) as ws: res, _ = self.run_probe(pids=lambda: {4242})
-    sky = res["evidence"]["skylink"]
-    self.assertEqual((True, True, ["world_signal", "after_walk", "idle"], reply["position"], 3, "UNVERIFIED", "WORLD_UNCALIBRATED"), (sky["enabled"], sky["plugin_loaded"], [s["label"] for s in sky["samples"]], sky["samples"][0]["position"], ws.call_count, res["status"], res["reason"]))
-    with mock.patch.object(skylink, "world_state", side_effect=AttributeError("boom")): samples = self.run_probe(pids=lambda: {4242})[0]["evidence"]["skylink"]["samples"]
-    self.assertEqual((["world_signal", "after_walk", "idle"], {("UNVERIFIED", "sampler raised AttributeError")}), ([s["label"] for s in samples], {(s["status"], s["reason"]) for s in samples}))
-    with mock.patch.object(skylink, "world_state", return_value={"status": "UNVERIFIED", "reason": "menu open", "loaded": False}): res, _ = self.run_probe(pids=lambda: {4242}, calibrated=True)
-    self.assertEqual(("PASS", "ALIVE", 3), (res["status"], res["reason"], len(res["evidence"]["skylink"]["samples"])))
-    self.skylink_log(r"plugin SKSE\Plugins\CocOnLoad.dll (00000001 CocOnLoad 01000010) loaded correctly (handle 7)")
-    with mock.patch.object(skylink, "world_state", side_effect=AssertionError("no DLL")) as ws: sky = self.run_probe(pids=lambda: {4242})[0]["evidence"]["skylink"]
-    self.assertEqual((True, False, [], 0), (sky["enabled"], sky["plugin_loaded"], sky["samples"], ws.call_count))
-  self.skylink_catalogue(False)
-  (self.ctx.profile_dir / "modlist.txt").write_bytes(f"+{wq.SKYLINK_MOD}\n".encode())
-  self.assertTrue(self.run_probe(pids=lambda: {4242})[0]["evidence"]["skylink_profile_warning"])
+ def test_a_plugin_counts_as_loaded_only_when_the_log_never_rejects_it(self):
+  loaded = r"plugin SKSE\Plugins\ModOpsQACoc.dll (01000000 ModOpsQACoc 01000000) loaded correctly (handle 9)"
+  self.skse_log(loaded)
+  self.assertEqual((True, False), (wq.coc_plugin_evidence(self.ctx, 0)["loaded"], wq.skse_plugin_loaded(self.ctx, 0, "coconload.dll")["loaded"]))
+  self.skse_log(loaded, r"ModOpsQACoc.dll failed to load (error 126)")
+  self.assertFalse(wq.coc_plugin_evidence(self.ctx, 0)["loaded"])
  def _visual_run(self, *, camera_verdict, native_setup=None, deadline_s=None, ui_hook=None, session_s=None, save_effect=None, probe_kwargs=None, ui_phases=False, extra_patches=(), run_kwargs=None):
   import modops_actions_extra, modops_models, modops_uiqa
   self.fake_clock = {"now": 1000.0}
@@ -821,17 +798,15 @@ class ProbeFlowSmoke(WorldQaSmoke):
   return self._visual_run(camera_verdict=lambda g, **kw: {"status": "PASS"}, native_setup=setup, ui_hook=ui_hook, session_s=900.0, save_effect=save), events, ui
  def _visits_run(self, *, left_after_menus, console_spends=(25.0, 25.0), mcm_spends=100.0, save_spends=45.0, restore_result=None, walk_spends=0.0, capture_spends=0.0, idle_pause=0.0, occluded=False, probe_kwargs=None):
   import modops_combat_qa, test_visits_e18 as visits_tests
-  self.skylink_catalogue(True)
-  self.skylink_log(r"plugin SKSE\Plugins\SkyrimMCPPlugin.dll (01000000 SkyrimMCPPlugin 01000000) loaded correctly (handle 9)")
-  read_plugin, real_stage = wq.skse_plugin_loaded, wq.run_visits_stage
+  real_stage = wq.run_visits_stage
   events, world, mono, spends = [], {"current": "riverwood", "queue": []}, {"t": 0.0}, iter(console_spends)
-  world_state = lambda pid, timeout=None: (world.__setitem__("current", world["queue"].pop(0)) if world["queue"] else None, visits_tests.Driver.CELLS[world["current"]])[-1]
+  world_state = lambda _native: (world.__setitem__("current", world["queue"].pop(0)) if world["queue"] else None, visits_tests.Driver.CELLS[world["current"]])[-1]
   console = lambda sender, command, *, capture, visit_world_closed: (events.append(("console", command)), self.fake_clock.__setitem__("now", self.fake_clock["now"] + next(spends, 25.0)), world.__setitem__("queue", ["loading", "whiterun" if "whiterun" in command else "dungeon"]), {"status": "SENT", "reason": "COMMAND_SUBMITTED", "keys": 20})[-1]
   stage = lambda *a, **kw: real_stage(*a, **{**kw, "wait": lambda s: (self.fake_clock.__setitem__("now", self.fake_clock["now"] + s), mono.__setitem__("t", mono["t"] + s), False)[-1], "clock": lambda: mono["t"]})
   setup = lambda n: (setattr(n.request, "side_effect", lambda cmd, **kw: events.append(("native", cmd)) or "req"), setattr(n.restore, "side_effect", lambda **kw: events.append(("restore", self.fake_clock["now"])) or restore_result or {"status": "VERIFIED"}))
   save = lambda *a, **kw: (events.append(("save_check", self.fake_clock["now"])), self.fake_clock.__setitem__("now", self.fake_clock["now"] + save_spends), {"status": "PASS", "reason": "OK", "timings": {}, "commands": {}})[-1]
   capture = lambda pid, path, **kw: (self.fake_clock.__setitem__("now", self.fake_clock["now"] + capture_spends + (idle_pause if Path(path).stem == "final" else 0.0)), {"path": str(path), "size": [64, 64], "image": {}})[-1]
-  patches = [mock.patch.object(wq, "ensure_skylink_qa", return_value={"status": "enabled", "mod": wq.SKYLINK_MOD}), mock.patch.object(wq, "skse_plugin_loaded", side_effect=lambda c, _s, m: read_plugin(c, 0, m)), mock.patch.object(skylink, "world_state", side_effect=world_state), mock.patch.object(wq, "send_guarded_console_command", side_effect=console), mock.patch.object(wq, "run_visits_stage", side_effect=stage), mock.patch.object(modops_combat_qa, "world_gate", return_value=None), mock.patch.object(wq, "capture_window", side_effect=capture), mock.patch.object(wq, "after_walk_occluded", return_value=occluded)]
+  patches = [mock.patch.object(wq, "native_world_sample", side_effect=world_state), mock.patch.object(wq, "send_guarded_console_command", side_effect=console), mock.patch.object(wq, "run_visits_stage", side_effect=stage), mock.patch.object(modops_combat_qa, "world_gate", return_value=None), mock.patch.object(wq, "capture_window", side_effect=capture), mock.patch.object(wq, "after_walk_occluded", return_value=occluded)]
   if walk_spends: patches.append(mock.patch.object(wq, "walk_phase", side_effect=lambda s, sec, chk, **kw: (self.fake_clock.__setitem__("now", self.fake_clock["now"] + walk_spends), {"seconds": 6.0, "actions": 3, "refused": False, "failure": None, "status": "DONE", "log": [], "interruptions": []})[-1]))
   return self._visual_run(camera_verdict=lambda g, **kw: {"status": "PASS"}, native_setup=setup, ui_hook=lambda kw: self.fake_clock.__setitem__("now", self.fake_clock["now"] + ((900.0 - left_after_menus) if kw["phase"] == "menus" else mcm_spends)), session_s=900.0, deadline_s=3600.0, save_effect=save, ui_phases=True, extra_patches=patches, probe_kwargs=probe_kwargs, run_kwargs={"screenshots_override": True}), events
  def test_main_menu_capture_retries_until_a_path_arrives(self):
@@ -901,7 +876,7 @@ class ProbeFlowSmoke(WorldQaSmoke):
   release, events = threading.Event(), []
   try:
    begin = time.monotonic()
-   res = self._visual_run(camera_verdict=lambda g, **kw: release.wait(30) or {"status": "PASS"}, native_setup=lambda n: (setattr(n.request, "side_effect", lambda c, **kw: events.append(c) or "req"), setattr(n.restore, "side_effect", lambda **kw: events.append("restore") or {"status": "VERIFIED"})), deadline_s=0.5)
+   with mock.patch.object(wq, "VISION_RESULT_TIMEOUT_S", 0): res = self._visual_run(camera_verdict=lambda g, **kw: release.wait(30) or {"status": "PASS"}, native_setup=lambda n: (setattr(n.request, "side_effect", lambda c, **kw: events.append(c) or "req"), setattr(n.restore, "side_effect", lambda **kw: events.append("restore") or {"status": "VERIFIED"})), deadline_s=0.5)
   finally: release.set()
   self.assertLess(time.monotonic() - begin, 10)
   gating = res["camera_qa"][modops_uiqa.CAMERA_GATING_GROUP]
@@ -930,82 +905,13 @@ class StallEvidenceSmoke(WorldQaSmoke):
    sender = wq.InputSender(4242, foreground_pid=lambda a=ans: a.pop(0) if len(a) > 1 else a[0], send_scan=lambda c, up, s=scans: s.append((c, up)), send_mouse=lambda *a: None, sleep=lambda _: None)
    with mock.patch.object(wq.time, "sleep", lambda _: None), mock.patch.object(wq, "DUMP_WAIT", 0.05), mock.patch.object(stability, "_process_cpu_seconds", return_value=1.0), mock.patch.object(stability, "_thread_dump_files", return_value=set()), mock.patch.object(stability, "_write_minidump", minidump), mock.patch.object(stability, "_recent_skse_logs", return_value=[]): stall = wq.stall_evidence(self.ctx, stability, 4242, 0, sender=sender)
    self.assertEqual((exp_scans, False, intr, has_err, True, 1), (scans, stall["thread_dump_sent"], stall["thread_dump_interrupted"], bool(stall["errors"]), skip_msg in stall["thread_dump_skipped"], minidump.call_count))
-class SkyLinkQaSmoke(WorldQaSmoke):
- def setUp(self):
-  super().setUp()
-  self.dll, self.archive_name = b"fixture SkyrimMCPPlugin bytes", "SkyLink-1.0.0.zip"
-  self.archive = self.ctx.downloads / self.archive_name
-  self.archive.parent.mkdir(parents=True, exist_ok=True)
-  with zipfile.ZipFile(self.archive, "w") as z: z.writestr(wq.SKYLINK_DLL, self.dll)
-  self.skylink_block = {"enabled": True, "kind": "nexus", "modid": 175682, "fileid": 735824, "version": "1.0.0", "archive": self.archive_name, "sha256": hashlib.sha256(self.archive.read_bytes()).hexdigest(), "files": {wq.SKYLINK_DLL: hashlib.sha256(self.dll).hexdigest()}}
-  self.write_catalogue(self.skylink_block)
-  self.installed = self.ctx.mo2 / "mods" / wq.SKYLINK_MOD
-  p = mock.patch.object(stability, "parse_skse_version", return_value=dict(HEADER_OK))
-  p.start()
-  self.addCleanup(p.stop)
- write_catalogue = lambda self, block: modops.write_json(self.base / "catalog.json", {"schema": "modops.modlist-catalog.v1", "entries": [], "qa_tools": {"skylink": block}})
- def test_install_cache_and_pin_cleanup(self):
-  stale = self.installed / "SKSE" / "Plugins" / "Unpinned.dll"
-  stale.parent.mkdir(parents=True)
-  stale.write_bytes(b"stale")
-  res = wq.ensure_skylink_qa(self.ctx)
-  self.assertEqual(("enabled", wq.SKYLINK_MOD, self.dll, {wq.SKYLINK_DLL}, True, self.archive_name), (res["status"], res["mod"], (self.installed / wq.SKYLINK_DLL).read_bytes(), {p.relative_to(self.installed).as_posix() for p in self.installed.rglob("*") if p.is_file()}, wq.SKYLINK_MOD.startswith(wq.QA_MOD_PREFIX), wq.skylink_pinned_archive(self.ctx)))
-  cache = self.base / "shared-archives"
-  cache.mkdir()
-  cached, orig = cache / self.archive_name, self.archive.read_bytes()
-  cached.write_bytes(orig)
-  self.archive.unlink()
-  self.ctx.download_cache = cache
-  with mock.patch.object(modops.shutil, "move", side_effect=AssertionError("no move")), mock.patch.object(modops, "download_verified", side_effect=AssertionError("offline")): res = wq.ensure_skylink_qa(self.ctx)
-  self.assertEqual(("enabled", self.dll, orig, False, [self.archive_name]), (res["status"], (self.installed / wq.SKYLINK_DLL).read_bytes(), cached.read_bytes(), self.archive.exists(), sorted(p.name for p in cache.iterdir())))
-  cached.write_bytes(b"wrong shared-cache archive")
-  self.archive.write_bytes(orig)
-  self.assertEqual(("enabled", b"wrong shared-cache archive"), (wq.ensure_skylink_qa(self.ctx)["status"], cached.read_bytes()))
-  self.archive.unlink()
-  modops.shutil.rmtree(self.installed)
-  res = wq.ensure_skylink_qa(self.ctx)
-  self.assertEqual(("refused", False, True), (res["status"], self.installed.exists(), "archive not in downloads" in res["reason"]))
- def test_refusals_modlist_and_profile_warnings(self):
-  for label, block in (("disabled", {**self.skylink_block, "enabled": False}), ("truthy", {**self.skylink_block, "enabled": "yes"}), ("no_sha", {**self.skylink_block, "sha256": None}), ("no_file_pin", {**self.skylink_block, "files": {wq.SKYLINK_DLL: None}}), ("traversal", {**self.skylink_block, "archive": "../SkyLink.zip"}), ("no_archive", {**self.skylink_block, "archive": None})):
-   with self.subTest(label=label):
-    self.write_catalogue(block)
-    self.assertEqual(("refused", False), (wq.ensure_skylink_qa(self.ctx)["status"], self.installed.exists()))
-  self.assertIsNone(wq.skylink_pinned_archive(self.ctx))
-  (self.base / "catalog.json").unlink()
-  self.assertEqual("refused", wq.ensure_skylink_qa(self.ctx)["status"])
-  self.write_catalogue(self.skylink_block)
-  with mock.patch.object(stability, "parse_skse_version", return_value={**HEADER_OK, "status": "HEADER_BAD", "compatible": False}): self.assertEqual(("refused", False), (wq.ensure_skylink_qa(self.ctx)["status"], self.installed.exists()))
-  orig_zip = self.archive.read_bytes()
-  self.archive.write_bytes(b"tampered")
-  res = wq.ensure_skylink_qa(self.ctx)
-  self.assertEqual(("refused", True), (res["status"], "does not match the pin" in res["reason"]))
-  with zipfile.ZipFile(self.archive, "w") as z: z.writestr(wq.SKYLINK_DLL, b"a different plugin")
-  self.write_catalogue({**self.skylink_block, "sha256": hashlib.sha256(self.archive.read_bytes()).hexdigest()})
-  res = wq.ensure_skylink_qa(self.ctx)
-  self.assertEqual(("refused", False, True), (res["status"], (self.installed / wq.SKYLINK_DLL).exists(), wq.SKYLINK_DLL in res["reason"]))
-  self.archive.write_bytes(orig_zip)
-  path, orig_list = self.ctx.profile_dir / "modlist.txt", f"+Alpha\n+{wq.SKYLINK_MOD}\n".encode()
-  path.write_bytes(orig_list)
-  with wq.QaModList(path, [wq.COC_MOD], disable=(wq.SKYLINK_MOD,)): self.assertTrue(f"-{wq.SKYLINK_MOD}\n".encode() in path.read_bytes() and f"+{wq.SKYLINK_MOD}\n".encode() not in path.read_bytes())
-  self.assertEqual(orig_list, path.read_bytes())
+class QaModListSmoke(WorldQaSmoke):
+ def test_the_list_is_switched_and_restored_byte_for_byte(self):
+  path = self.ctx.profile_dir / "modlist.txt"
   crlf = b"# Mod list\r\n+Alpha\r\n-Beta\r\n+ModOps QA - COC On Load\r\n+Gamma\r\n"
   path.write_bytes(crlf)
-  with wq.QaModList(path, [wq.SKYLINK_MOD, wq.COC_MOD], disable=(wq.LEGACY_COC_MOD,)): self.assertEqual(f"# Mod list\r\n+{wq.SKYLINK_MOD}\r\n+{wq.COC_MOD}\r\n+Alpha\r\n-Beta\r\n-{wq.LEGACY_COC_MOD}\r\n+Gamma\r\n".encode(), path.read_bytes())
+  with wq.QaModList(path, [wq.COC_MOD], disable=(wq.LEGACY_COC_MOD,)): self.assertEqual(f"# Mod list\r\n+{wq.COC_MOD}\r\n+Alpha\r\n-Beta\r\n-{wq.LEGACY_COC_MOD}\r\n+Gamma\r\n".encode(), path.read_bytes())
   self.assertEqual(crlf, path.read_bytes())
-  path.unlink()
-  self.assertEqual([], wq.skylink_profile_warning(self.ctx))
-  path.write_bytes(f"+Alpha\n-{wq.SKYLINK_MOD}\n".encode())
-  self.assertEqual([], wq.skylink_profile_warning(self.ctx))
-  path.write_bytes(orig_list)
-  self.assertTrue(wq.skylink_profile_warning(self.ctx) and path.read_bytes() == orig_list)
-  path.write_bytes(b"+Alpha\n")
-  for loc in (self.ctx.mo2 / "mods" / "Alpha", self.ctx.mo2 / "overwrite", self.ctx.game / "Data"):
-   plug = loc / wq.SKYLINK_DLL
-   plug.parent.mkdir(parents=True, exist_ok=True)
-   plug.write_bytes(b"x")
-   self.assertTrue(wq.skylink_profile_warning(self.ctx))
-   plug.unlink()
-  self.assertEqual([], wq.skylink_profile_warning(self.ctx))
 class WorldQaSmokeRun(WorldQaSmoke):
  def test_world_qa_wrapper_reports_retention_and_aborts(self):
   events = []
@@ -1040,12 +946,12 @@ class WorldQaSmokeRun(WorldQaSmoke):
   ini, modlist = self.ctx.profile_dir / "Skyrim.ini", self.ctx.profile_dir / "modlist.txt"
   modops.write_json(self.ctx.profile_dir / ".modops-minimal-profile.json", {"schema": "modops.minimal-profile.v1", "profile": self.ctx.profile})
   orig, mod_orig, seen = b"[Papyrus]\nbEnableLogging=0\n", b"# h\n+ModA\n", []
-  for cmd, dry, restored in (("tune", True, False), ("tune", False, True), ("soak", False, True), ("capacity", False, True), ("skse-scan", False, True), ("loot", False, True)):
+  for cmd, dry, restored in (("tune", True, False), ("tune", False, True), ("capacity", False, True), ("skse-scan", False, True), ("loot", False, True)):
    ini.write_bytes(orig)
    modlist.write_bytes(mod_orig)
    wq.ProfileIni(ini, {("Papyrus", "bEnableLogging"): "1"}).__enter__()
    wq.QaModList(modlist).__enter__()
-   args = argparse.Namespace(**{**vars(self.args), "command": cmd, "fps": None, "vrr": None, "minutes": 1, "qa_save": None, "fix": True, "no_provision": True, "dry_run": dry})
+   args = argparse.Namespace(**{**vars(self.args), "command": cmd, "fps": None, "vrr": None, "fix": True, "no_provision": True, "dry_run": dry})
    seen.clear()
    with mock.patch.object(stability, {"loot": "loot_sort"}.get(cmd, cmd.replace("-", "_")), lambda *_a, **_k: seen.append((ini.read_bytes(), modlist.read_bytes())) or {"status": "PASS"}), mock.patch("builtins.print"): modops.run_scale_command(args)
    self.assertEqual((1, restored, restored), (len(seen), seen[0][0] == orig, seen[0][1] == mod_orig))
@@ -1100,11 +1006,10 @@ class WorldCalibrationSmoke(WorldQaSmoke):
    st.skyrim_pids.side_effect = lambda: (counts.__setitem__("pid", counts["pid"] + 1), set() if counts["pid"] in (1, last_pid) else {4321})[-1]
    st.latest_crash.side_effect = lambda *a, **k: (counts.__setitem__("crash", counts["crash"] + 1), {"log": "new-crash.log"} if counts["crash"] == last_crash else None)[-1]
    res, watch = wq._base_result(), mock.Mock(done=False, poll=mock.Mock(return_value=False), evidence=mock.Mock(return_value={"mock": True}))
-   res["evidence"]["skylink_qa"] = {"status": "disabled"}
    sig = {"signal": "papyrus_activity", "verified": False, "burst_lines": 26, "followup_delay": 30}
    with contextlib.ExitStack() as stack:
     for attr, val in (("time", fake_time), ("CHECK_EVERY", 0.1), ("WORLD_TIMEOUT", 4), ("WORLD_SETTLE", 1), ("SAMPLE_EVERY", 9999)): stack.enter_context(mock.patch.object(wq, attr, val))
-    for attr, val in (("SignalWatch", watch), ("InputSender", mock.Mock()), ("coc_plugin_evidence", {"loaded": True}), ("coc_command_failure", None), ("coc_log_tail", []), ("papyrus_activity_signal", sig), ("_foreground_pid", 0), ("calibration_sample", {}), ("skylink_enabled", False)): stack.enter_context(mock.patch.object(wq, attr, return_value=val))
+    for attr, val in (("SignalWatch", watch), ("InputSender", mock.Mock()), ("coc_plugin_evidence", {"loaded": True}), ("coc_command_failure", None), ("coc_log_tail", []), ("papyrus_activity_signal", sig), ("_foreground_pid", 0), ("calibration_sample", {})): stack.enter_context(mock.patch.object(wq, attr, return_value=val))
     stack.enter_context(mock.patch.object(wq.subprocess, "Popen", return_value=mock.Mock(poll=mock.Mock(return_value=0))))
     stack.enter_context(mock.patch.object(modops, "skyrim_running", return_value=True))
     wq._run(self.ctx, st, res, walk_seconds=0, idle_seconds=1, screenshots=False, run_dir=self.base, visual_checks=visual)
@@ -1255,7 +1160,7 @@ class WorldCalibrationSmoke(WorldQaSmoke):
   act["native_state"] = rep
   self.assertEqual(("PASS", True), (lambda d: (d["status"], d["checks"]["papyrus_burst_followup"]["passed"]))(wq.evaluate_world_calibration(data)))
 class FocusRecoverySmoke(unittest.TestCase):
- def fixture(self, *, mode="verify"):
+ def fixture(self):
   state = {"front": {"hwnd": 200, "pid": 555, "exe": "windowsterminal.exe", "class": "CASCADIA_HOSTING_WINDOW_CLASS"}, "last": 100, "uptime": 10000, "alive": True, "attempts": 0}
   clock = types.SimpleNamespace(t=0.0, callback=None)
   clock.monotonic = lambda: clock.t
@@ -1265,7 +1170,7 @@ class FocusRecoverySmoke(unittest.TestCase):
    state["attempts"] += 1
    state["front"] = {"hwnd": 100, "pid": 4242, "exe": "skyrimse.exe", "class": "Skyrim"}
    return True, None
-  return stability.FocusRecovery(4242, mode=mode, main_hwnd=lambda _p: 100, foreground=lambda: dict(state["front"]), last_input=lambda: state["last"], tick_ms=lambda: state["uptime"], activate=activate, alive=lambda _p: state["alive"], clock=clock.monotonic, sleep=clock.sleep), state, clock
+  return stability.FocusRecovery(4242, main_hwnd=lambda _p: 100, foreground=lambda: dict(state["front"]), last_input=lambda: state["last"], tick_ms=lambda: state["uptime"], activate=activate, alive=lambda _p: state["alive"], clock=clock.monotonic, sleep=clock.sleep), state, clock
  def test_verify_recovery_refusals_and_limits(self):
   rec, state, clock = self.fixture()
   clock.callback = lambda t: state.update(front={"hwnd": 100, "pid": 4242, "exe": "skyrimse.exe", "class": "Skyrim"}) if t >= .5 else None
@@ -1319,7 +1224,7 @@ class FocusRecoverySmoke(unittest.TestCase):
   rec, state, clock = self.fixture()
   clock.callback = lambda t: state.update(alive=False) if t >= .5 else None
   self.assertEqual(("PROCESS_EXIT", 0), (rec.wait(limit_s=5)["failure"], state["attempts"]))
- def test_low_level_activation_play_guardian_and_hwnd_guard(self):
+ def test_low_level_activation_and_hwnd_guard(self):
   def simulate(*, direct=False, retry=False, interference=None, authorized=True):
    st, user32, trace = {"hwnd": 200, "tick": 100, "calls": 0}, mock.Mock(), {}
    def set_front(hwnd):
@@ -1334,28 +1239,7 @@ class FocusRecoverySmoke(unittest.TestCase):
   for kw, exp in ((dict(direct=True), ((True, None), "none", 1, 0)), (dict(authorized=False), (False, "none", 1, 0)), (dict(retry=True), ((True, None), "alt_tap", 2, [0, 2])), (dict(), (False, "alt_tap", 2, 2)), (dict(interference="foreign_window"), (False, "none", 1, 0)), (dict(interference="physical_input"), (False, "none", 1, 0))):
    out, tr, st, u32 = simulate(**kw)
    self.assertEqual(exp, (out if kw.get("direct") or kw.get("retry") else out[0], tr["activation_input"], st["calls"], [a.args[2] for a in u32.keybd_event.call_args_list] if kw.get("retry") else u32.keybd_event.call_count))
-  rec, state, clock = self.fixture(mode="play")
-  self.assertTrue(rec.wait(limit_s=3)["back"])
-  clock.t += 4
-  state["front"] = {"hwnd": 200, "pid": 555, "exe": "windowsterminal.exe", "class": "terminal"}
-  self.assertEqual(("play_cooldown", 1), (rec.wait(limit_s=2)["event"]["reason"], state["attempts"]))
-  seq = iter([{4242}, set()])
-  g = stability.PlayFocusGuardian(4242, recovery=rec, pids=lambda: next(seq, set()), poll_s=0)
-  g.run()
-  g.stop()
-  self.assertIsNone(g._thread)
-  for return_at, stop_at in ((None, 125), (125, 130)):
-   rec, state, clock = self.fixture(mode="play")
-   game, browser = {"hwnd": 100, "pid": 4242, "exe": "skyrimse.exe", "class": "Skyrim"}, {"hwnd": 200, "pid": 555, "exe": "browser.exe", "class": "Chrome_WidgetWin_1"}
-   state["front"] = game
-   clock.callback = lambda t, ret=return_at, st=state: (st.__setitem__("uptime", 10000 + int(t * 1000)), st.__setitem__("front", game) if (ret and t >= ret) else (st.update(front=browser, last=15000) if t >= 5 else None))
-   g = stability.PlayFocusGuardian(4242, recovery=rec, pids=lambda: {4242}, poll_s=.5)
-   g._stop = types.SimpleNamespace(is_set=lambda lim=stop_at, c=clock: c.t >= lim, wait=lambda iv, c=clock: c.sleep(max(.5, iv)))
-   g.run()
-   inc = rec.events[0]
-   self.assertEqual((0, 1, True, "owner_input", "refused"), (state["attempts"], len(rec.events), inc["owner_input"], inc["reason"], inc["action"]))
-   if return_at: self.assertTrue(inc["back_t"] >= 125 and inc["returned_after_refusal"])
-  rec, state, clock = self.fixture(mode="play")
+  rec, state, clock = self.fixture()
   state["front"] = {"hwnd": 100, "pid": 4242, "exe": "skyrimse.exe", "class": "Skyrim"}
   for idx in range(65):
    clock.t = float(idx)
@@ -1391,21 +1275,12 @@ class PerProcessDpiAndForegroundOwnerTests(WorldQaSmoke):
     stack.enter_context(mock.patch.object(modops.time, "monotonic", side_effect=lambda: (t.__setitem__(0, t[0] + 31.0), t[0])[-1]))
     self.assertTrue(modops.launch(self.ctx, keep_open=False))
    self.assertEqual("HighDpiAware", popen_launch.call_args.kwargs["env"]["__COMPAT_LAYER"])
-   with contextlib.ExitStack() as stack:
-    for tgt, attr, val in ((stability, "skyrim_pids", set()), (modops, "skyrim_running", True), (stability, "skyrim_dll_dialog", None), (stability, "latest_crash", None), (stability, "_data_loaded", True)): stack.enter_context(mock.patch.object(tgt, attr, return_value=val))
-    clk = [0.0]
-    for tgt, attr, kw in ((stability, "stop_owned_skyrim", {}), (stability.time, "sleep", {"side_effect": lambda s: clk.__setitem__(0, clk[0] + max(float(s or 0), 0.1))}), (stability.time, "monotonic", {"side_effect": lambda: (clk.__setitem__(0, clk[0] + 0.1), clk[0])[-1]})): stack.enter_context(mock.patch.object(tgt, attr, **kw))
-    stack.enter_context(mock.patch.object(stability, "MENU_SETTLE", 0))
-    popen_soak = stack.enter_context(mock.patch.object(stability.subprocess, "Popen", return_value=mo2))
-    stability.live_soak_probe(self.ctx, minutes=1)
-   self.assertEqual(("HighDpiAware", False), (popen_soak.call_args.kwargs["env"]["__COMPAT_LAYER"], "__COMPAT_LAYER" in os.environ))
   self.assertIn("title", stability._foreground_window_info() if os.name == "nt" else {"title": None})
   state, owner = {"front": True, "launched": False, "sleeps": 0}, {"hwnd": 777, "pid": 8888, "exe": "powershell.exe", "class": "ConsoleWindowClass", "title": "Windows PowerShell"}
   st = mock.Mock(skyrim_dll_dialog=mock.Mock(return_value=None), latest_crash=mock.Mock(return_value=None), _process_cpu_seconds=mock.Mock(return_value=5.0), MENU_TIMEOUT=5, MENU_SETTLE=0)
   st.skyrim_pids.side_effect, st._data_loaded.side_effect, st._foreground_window_info.return_value = lambda: {4242} if state["launched"] else set(), [False, True], owner
   st.FocusRecovery.return_value = mock.Mock(events=[], is_front=mock.Mock(return_value=False), wait=mock.Mock(return_value={"back": False, "failure": None, "event": {}}))
   res = wq._base_result()
-  res["evidence"]["skylink_qa"] = {"status": "disabled"}
   clk = [1000.0]
   with contextlib.ExitStack() as stack:
    for tgt, attr in ((modops, "game_launch_claim"), (modops, "game_pid_observed")): stack.enter_context(mock.patch.object(tgt, attr))
@@ -1417,9 +1292,9 @@ class PerProcessDpiAndForegroundOwnerTests(WorldQaSmoke):
   self.assertEqual(([True, False], owner), ([r["skyrim"] for r in res["evidence"]["foreground"]], res["evidence"]["foreground"][1]["owner"]))
 class LaneT2LiveQaContractsSmoke(unittest.TestCase):
  def test_vision_budget_downscaling_perf_order_and_killmove(self):
-  import inspect, modops_combat_qa as cqa, modops_models as models, modops_uiqa as uiqa, modops_vision as vision
-  self.assertEqual((35.0, 50.0, 3.0, 10.0, 960, 450_000), (vision.MODEL_TIMEOUT, vision.VERDICT_BUDGET, vision.MIN_ATTEMPT_S, vision.LATER_RESERVE_S, vision.CAPTURE_MAX_W, vision.CAPTURE_MAX_B))
-  self.assertEqual((4, 8.0, 45, 35.0, 12.0, 2.0, 9.0, 960, 450_000, 0.8, 4.0), (wq.WORLD_SETTLE, wq.SAVE_CHECK_POST_SECONDS, cqa.PERF_SECONDS_TARGET, cqa.PERF_MIN_SECONDS, cqa.PERF_VISTA_SECONDS, cqa.PERF_VISTA_SETTLE_S, cqa.PERF_VISTA_MIN_SECONDS, wq.VISION_MAX_W, wq.VISION_MAX_B, uiqa.MCM_PAGE_FIRST_SETTLE_S, uiqa.HUD_QUIET_MAX_S))
+  import inspect, modops_combat_qa as cqa, modops_models as models, modops_systemone as systemone, modops_uiqa as uiqa, modops_vision as vision
+  self.assertEqual((35.0, 50.0, 3.0, 10.0), (vision.MODEL_TIMEOUT, vision.VERDICT_BUDGET, vision.MIN_ATTEMPT_S, vision.LATER_RESERVE_S))
+  self.assertEqual((4, 8.0, 45, 35.0, 12.0, 2.0, 9.0, 1280, 2_500_000, 0.8, 4.0), (wq.WORLD_SETTLE, wq.SAVE_CHECK_POST_SECONDS, cqa.PERF_SECONDS_TARGET, cqa.PERF_MIN_SECONDS, cqa.PERF_VISTA_SECONDS, cqa.PERF_VISTA_SETTLE_S, cqa.PERF_VISTA_MIN_SECONDS, wq.VISION_MAX_W, wq.VISION_MAX_B, uiqa.MCM_PAGE_FIRST_SETTLE_S, uiqa.HUD_QUIET_MAX_S))
   self.assertGreaterEqual(min(vision.MODEL_TIMEOUT, vision.VERDICT_BUDGET - vision.LATER_RESERVE_S), 35.0)
   vision.reset_tripped_backends()
   self.addCleanup(vision.reset_tripped_backends)

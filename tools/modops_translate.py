@@ -64,7 +64,7 @@ def _s2twp_output(text):
         out.extend((s2twp.convert(text[pos:m.start()]), m.group(0)))
         pos = m.end()
     return "".join([*out, s2twp.convert(text[pos:])])
-TAIWAN_UNIFY_PATH, PEX_NOTIFICATIONS_PATH, SKSE_UI_CONFIG_PATH = ROOT / "config/cht-taiwan-unify.json", ROOT / "config/cht-pex-notifications.json", ROOT / "config/cht-skse-ui.json"
+FORCED_WORDS_PATH, TAIWAN_UNIFY_PATH, PEX_NOTIFICATIONS_PATH, SKSE_UI_CONFIG_PATH = ROOT / "config/cht-forced-words.json", ROOT / "config/cht-taiwan-unify.json", ROOT / "config/cht-pex-notifications.json", ROOT / "config/cht-skse-ui.json"
 _RESOURCE_SURFACES = ("translation_txt", "localized_strings", "mcm_config", "skse_ui", "tween_json", "pex_notifications")
 _UI_SURFACES, _CFG_CACHE = frozenset(("translation_txt", "mcm_config", "vmad", "skse_ui", "tween_json")), {}
 def _config(path, build):
@@ -79,9 +79,17 @@ def _unify_rules(d):
     tables, prot_rx = {(u, o): rx({**common, **(owner if o else {}), **(ui if u else {})}) for u in (False, True) for o in (False, True)}, re.compile("|".join(map(re.escape, sorted(protect, key=len, reverse=True)))) if protect else None
     return str.maketrans({"\ufeff": "", **d.get("glyph_normalize", {})}), tables, prot_rx, {}, d.get("ui_key_overrides", {})
 def _unify(): return _config(TAIWAN_UNIFY_PATH, _unify_rules)
-def _ui_override(rel, key):
-    """Reviewed text of one (file, key) whose English word is ambiguous, or None."""
-    return _unify()[4].get(rel.rsplit("/", 1)[-1].casefold(), {}).get(key)
+def _ui_override(rel, key, official=None):
+    """Reviewed text of one (file, key), else the Chinese text the game ships for it, else None."""
+    return _unify()[4].get(rel.rsplit("/", 1)[-1].casefold(), {}).get(key) or (official or {}).get(key)
+def _official_ui(rel, game, cache=None):
+    """{key: text} of the Chinese menu file in the game archive, for the English file of the same name."""
+    if not game or rel.casefold() != "interface/translate_english.txt" or not (bsa := Path(game) / "Data" / "Skyrim - Interface.bsa").is_file(): return {}
+    if ("ui", str(bsa)) not in (cache := {} if cache is None else cache):
+        try: rows = _parse_translation_txt_data(_bsa_resources(bsa)["interface/translate_chinese.txt"].read_bytes())
+        except (KeyError, *_READ_ERRORS): rows = {}
+        cache["ui", str(bsa)] = {k: taiwan_unify(v, surface="translation_txt") for k, v in rows.items() if _clean_cht(v)}
+    return cache["ui", str(bsa)]
 def _translate_outside_tags(text, glyph):
     if "<" not in text: return text.translate(glyph)
     out, pos = [], 0
@@ -102,9 +110,13 @@ def strip_unify_protected(text):
     if not isinstance(text, str) or not _CJK_RE.search(text): return text
     rx = _unify()[2]
     return rx.sub("\0", text) if rx else text
+_EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")  # the dictionary keeps {mail} in place of an address
 def _translation_for(text, dictionary, surface=None):
     # surface=None keeps the raw s2twp/dictionary expectation that target-pair verification relies on.
     if not isinstance(text, str) or _KANA.search(text): return None
+    if "@" in text and text not in dictionary and len(mail := _EMAIL.findall(text)) == 1:
+        hit = _translation_for(_EMAIL.sub("{mail}", text), dictionary, surface)
+        return hit.replace("{mail}", mail[0]) if hit else None
     src = classify_source(text)
     if text in dictionary and (src in ("EN", "CHS") or _is_accented_latin(text)): return dictionary[text] if surface is None else taiwan_unify(dictionary[text], surface=surface)
     if surface is not None and (rep := repair_mojibake_text(text)) != text and not is_mojibake_text(rep):
@@ -796,8 +808,8 @@ def _rewrite_translation_txt(data, fn, *, check_delims=False, with_occ=False):
             changed[k_cf] = rep
         offset += len(enc)
     return b"".join(parts), changed
-def fill_translation_txt(data, dictionary, *, allow_empty=False, name=""):
-    def text(k, v): return _ui_override(name, k) or _translation_for(v, dictionary, "translation_txt")
+def fill_translation_txt(data, dictionary, *, allow_empty=False, name="", official=None):
+    def text(k, v): return _ui_override(name, k, official) or _translation_for(v, dictionary, "translation_txt")
     return _rewrite_translation_txt(data, text if dictionary or allow_empty else lambda _k, _v: None, check_delims=True)
 _MCM_TEXT_KEYS = frozenset({"text", "help", "pagedisplayname", "displayname", "label", "title", "description", "tooltip"})
 def _load_json_dups(raw):
@@ -829,11 +841,12 @@ _PEX_VARIADIC = {23: 3, 24: 2, 25: 3}
 def pex_notification_literals_for(script):
     key = script.casefold()
     return PEX_NOTIFICATIONS.get(key, ()) + tuple(lit for pfx, lits in PEX_NOTIFICATIONS.items() if pfx.endswith("__") and key.startswith(pfx) for lit in lits)
-_PEX_NOTIFY, _PEX_NAME = re.compile(rb"notification|messagebox", re.I), re.compile(r"[\w:$.#\[\]-]*")
+_PEX_MENU = re.compile(r"add(?:header|text|toggle|slider|menu|color|keymap|input)option(st)?|setinfotext|showmessage", re.I)  # SkyUI menu page calls
+_PEX_NOTIFY, _PEX_NAME = re.compile(rb"notification|messagebox|" + _PEX_MENU.pattern.encode(), re.I), re.compile(r"[\w:$.#\[\]-]*")
 _PEX_TAG = re.compile(r"""^['"](?:\s+\w+=['"][^'"<>]*['"]?)*\s*(?:/?>|$)|</?\w[^>]*(?:>|$)""")  # a tag, its cut-off head or its tail
 _PEX_DEBUG = re.compile(r"ERROR:Failed to start zzz\w+|Initiating (?:\w+ Alias|Wuuthrad)|CWFortSiege Stage 100|(?:Done )?Setting Enemy Forts to be cleared of bandits and ready for missions\..*")  # VIGILANT, Zim, USSEP
 def _pex_notify_literals(data):
-    """Literals of a compiled script that reach only Debug.Notification or Debug.MessageBox, directly or through string building."""
+    """Literals of a compiled script that reach only a notification, a message box or a menu page, directly or through string building."""
     if not _PEX_NOTIFY.search(data): return ()
     try: functions, members = _pex_parse(data)
     except (IndexError, ValueError, struct.error): return ()
@@ -849,6 +862,8 @@ def _pex_notify_literals(data):
                     dest, got = args[0][1].casefold(), {x for a in args[1:] for x in texts(a)}
                     if dest.startswith("::temp"): temps[dest] = got
                     else: (used if dest.startswith("::") else held[dest]).update(got)  # ::x_var is a property: other scripts read it
+                elif op == 23 and (page := _PEX_MENU.fullmatch(args[0][1])):  # self, result and a state name are not text
+                    for i, a in enumerate(args[1:]): (used if i < (3 if page[1] else 2) else shown).update(texts(a))
                 else: (shown if op == 25 and args[0][1].casefold() == "debug" and args[1][1].casefold() in ("notification", "messagebox") else used).update(x for a in args for x in texts(a))
     return tuple(sorted(x for x in shown - used if not _PEX_NAME.fullmatch(_PEX_TAG.sub("", x)) and not _PEX_DEBUG.fullmatch(x)))  # shortcut: a single word may double as an identifier; list it in cht-pex-notifications.json once checked
 def pex_literals(script, data): return frozenset() if script.casefold() == "dbbigstringarrayexample" else frozenset((*pex_notification_literals_for(script), *_pex_notify_literals(data)))
@@ -994,10 +1009,6 @@ def desc_ini_report(winners, limit=10):
         files, total = files + 1, total + len(rows)
         left += [{"mod": mod, "file": Path(path).name, "key": r["key"], "text": r["text"]} for r in rows if classify_source(r["text"]) == "EN" and not keep_source_text(r["text"])]
     return {"files": files, "total_entries": total, "english_left": len(left), "unique_english": len({r["text"] for r in left}), "samples": left[:limit]}
-def desc_ini_status(ctx):
-    """desc_ini_report from the profile's winning Data-root *_DESC.ini files alone, without a plugin scan."""
-    from modops_vfs_engine import ordered_mods
-    return desc_ini_report({p.name.casefold(): (m, p) for m, f in _data_folders(ctx.mo2, ordered_mods(ctx.profile_dir), ctx.game) if f.is_dir() for p in f.glob("*_DESC.ini") if p.is_file()})
 def fill_tween_json(data, dictionary):
     text, bom, changed = data.decode("utf-8-sig"), _bom(data), {}
     swap = lambda k, s: changed.setdefault(s, t) if k in ("menuName", "top", "left", "right", "bottom") and (t := _translation_for(s, dictionary, "tween_json")) is not None and t != s else s
@@ -1227,7 +1238,7 @@ def scan_profile(ctx, extra=(), extra_resources=(), *, validated_targets=None, p
         sc.original_winners = {k: pos for pos, p in enumerate(sc.parsed) if p.get("mod") != FILL_MOD for k in _ids(p)}
         sc.fill_record_winners = {k: sc.parsed[pos]["path"] for k, pos in sc.original_winners.items()}
         sc.patch_skip, sc.ja_plugins = conflict_patch_skip(sc.parsed), japanese_plugins(sc.parsed)
-    sc.refill_gaps, sc.gaps, sc.japanese_gaps, sc.heal_gaps, sc.accent_gaps, last_clean, clean_by_edid, ucfg = [], [], [], [], [], {}, {}, _unify()
+    sc.refill_gaps, sc.gaps, sc.japanese_gaps, sc.heal_gaps, sc.accent_gaps, sc.cht_winners, last_clean, clean_by_edid, ucfg = [], [], [], [], [], [], {}, {}, _unify()
     sc.plugin_classes, sc.plugin_nonprose, sc.occurrences = defaultdict(lambda: defaultdict(int)), defaultdict(list), defaultdict(list)
     ja_plugins = sc.ja_plugins
     def source_gap(plugin, pos, origin, oid, rtype, sub, n, val, txt, cls, sfile):
@@ -1280,6 +1291,8 @@ def scan_profile(ctx, extra=(), extra_resources=(), *, validated_targets=None, p
                         last_clean[key] = (ocls, otxt)
                         if edid: clean_by_edid[(rtype, edid.lower(), sub, n)] = (ocls, otxt)
                     if ocls in ("EN", "ID", "CHT"): sc.occurrences[key].append((ocls, otxt))
+            if cls == "CHT" and not is_fill and not isinstance(val, int) and sc.original_winners.get(rkey) == pos:
+                sc.cht_winners.append(source_gap(plugin, pos, *fields, txt, cls, sfile))
             heal = {"corrupted_source": True, "clean": clean, "raw_corrupt": raw_bad, "raw_ambig": raw_amb} if moj else ({"unified": uni} if uni != txt else None)
             if final[rkey] != pos:
                 if spos == pos or (sc.parsed[final[rkey]]["mod"] == FILL_MOD and sc.original_winners.get(rkey) == pos):
@@ -1514,6 +1527,27 @@ def _usable_fill_dictionary(sc, dictionary):
     eu, er = usable_dictionary(owner_terms.apply_table(extra))
     return {**base[0], **eu}, [dict(r) for r in base[1]] + er
 _GLUED_EDID = re.compile(r"^[A-Za-z][A-Za-z0-9_]{3,}(?=[\u4e00-\u9fff])")
+_NUMBER, _PERCENT, _ZH_DIGITS = re.compile(r"\d+(?:[.,]\d+)*"), re.compile(r"(\d+(?:\.\d+)?)\s*[%％]"), "零一二三四五六七八九十"
+def _forced_words():
+    return _config(FORCED_WORDS_PATH, lambda d: {re.compile(k): tuple(re.compile(x, re.I) for x in v) for k, v in (d.get("words") or {}).items()})
+_SHARE_WORD = re.compile(r"half|doubl|twice|tripl|quarter|percent|third|full|complete|\ball\b", re.I)
+def _numbers_differ(src, out):
+    given, shown = ({int(re.sub("[.,]", "", x)) for x in _NUMBER.findall(t)} for t in (src, out))
+    spelled = {_ZH_DIGITS.find(c) for c in out.replace("兩", "二")}
+    if given - shown - spelled and not re.search("[十百千萬]|翻倍", out): return True
+    return bool(set(_PERCENT.findall(out)) - set(_PERCENT.findall(src))) and not _SHARE_WORD.search(src)
+def suspect_pair(en, cht):
+    """Why this Chinese cannot be the translation of this English, or None: impossible length, other numbers, or a menu word forced into a sentence."""
+    src, out = (_GLOSSARY_HIDDEN.sub("<>", t).strip() for t in (en, cht))
+    words, han = re.findall(r"[A-Za-z']+", src), len(_CJK_RE.findall(out))
+    if not words or not han or _CJK_RE.search(src): return None
+    letters = sum(map(len, words))
+    if len(words) >= 6 and han < 0.4 * len(words) or han >= 8 and han > max(4 * len(words) + 4, letters): return "translation length does not fit the source"
+    if len(en) < 1000 and _numbers_differ(src, out): return "translation has other numbers than the source"
+    for rx, (on, unless) in _forced_words().items():
+        if rx.search(out) and on.search(src) and not unless.search(src): return "menu word forced into the translation: " + rx.pattern
+    return None
+def batch_texts(values): return {v for v, n in Counter(values).items() if n >= 50 and len(_CJK_RE.findall(v)) >= 6}  # one long text on 50 sources: a failed batch
 def broken_cht_copy(en, cht): return bool(m := _GLUED_EDID.match(cht)) and m.group(0).casefold() not in en.casefold()
 def harvest_dictionary(sc):
     pairs, stats = defaultdict(lambda: defaultdict(int)), defaultdict(int)
@@ -1547,7 +1581,42 @@ def harvest_dictionary(sc):
                     except (OSError, ValueError): stats["interface_unreadable"] += 1
     for keys in stems.values():
         for items in keys.values(): feed("interface", items)
-    return {"entries": {en: next(iter(o)) for en, o in sorted(pairs.items()) if len(o) == 1}, "conflicts": {en: dict(sorted(o.items(), key=lambda kv: (-kv[1], kv[0]))) for en, o in sorted(pairs.items()) if len(o) > 1}, "sources": dict(sorted(stats.items())), "pairs_total": sum(len(v) for v in pairs.values())}
+    many = batch_texts(v for o in pairs.values() for v in o)
+    suspect = {en: max(o, key=o.get) for en, o in sorted(pairs.items())}
+    good = {en: g for en, o in pairs.items() if (g := {v: n for v, n in o.items() if v not in many and not suspect_pair(en, v)})}
+    return {"entries": {en: next(iter(o)) for en, o in sorted(good.items()) if len(o) == 1}, "suspect": {en: v for en, v in suspect.items() if en not in good}, "conflicts": {en: dict(sorted(o.items(), key=lambda kv: (-kv[1], kv[0]))) for en, o in sorted(good.items()) if len(o) > 1}, "sources": dict(sorted(stats.items())), "pairs_total": sum(len(v) for v in pairs.values())}
+def rejected_winners(sc, many):
+    """Gaps for winning Chinese texts that cannot belong to the English of the same field in another copy: text is that English, winner what is on screen."""
+    hidden, out = {}, []
+    for copy in sorted((c for chain in plugin_copies(sc).values() for c in chain), key=lambda c: c["priority"]):
+        hidden.update((k, t) for k, (cls, t) in _decoded_copy(sc, copy)["texts"].items() if cls == "EN")
+    for g in sc.cht_winners:
+        en = next((t for cls, t in reversed(sc.occurrences.get(_gap_key(g), ())) if cls == "EN"), hidden.get(_gap_key(g)))
+        if en and (g["text"] in many or suspect_pair(en, g["text"])): out.append({**g, "text": en, "class": "EN", "winner": g["text"]})
+    return out
+def prior_dictionary(sc, hand):
+    """(dictionary, harvest) of a scan. A text that belongs to another line stays usable until a better one exists; sc.rejected lists its English for the translator."""
+    harvested, reviewed = harvest_dictionary(sc), read_json_or(ROOT / "config/cht-glossary-overrides.json", {}) or {}
+    official = (read_json_or(off, {}) or {}).get("entries") if (off := _official_file(sc.ctx)) else None
+    trusted = {*load_dictionary(ROOT / "config/cht-dictionary.json"), *(o.get("english") for o in reviewed.get("overrides", ())), *(official or ())}
+    good, merged = harvested["entries"], merge_dictionary(hand, {**harvested["suspect"], **harvested["entries"]})
+    many = batch_texts([*harvested["suspect"].values(), *hand.values()])
+    sc.rejected_gaps, sc.rejected = rejected_winners(sc, many), {}
+    for g in (*sc.gaps, *sc.refill_gaps, *sc.rejected_gaps):
+        if (en := g["text"]) in trusted or en in sc.rejected: continue
+        if (cht := merged.get(en)) is None: sc.rejected.update({en: "winning text belongs to another line"} if "winner" in g else {})
+        elif cht in many or suspect_pair(en, cht):
+            if en in good: merged[en] = good[en]
+            else: sc.rejected[en] = suspect_pair(en, cht) or "one text on many sources"
+    return merged, harvested
+def rejected_rows(sc):
+    """What a translator must redo, in file order: one row per English text that shows a rejected translation."""
+    rows = {}
+    for g in (*sc.gaps, *sc.refill_gaps, *sc.rejected_gaps):
+        if (why := sc.rejected.get(g["text"])) is not None:
+            context = {k: g[k] for k in ("surface", "plugin", "formid", "record", "subrecord")}
+            rows.setdefault(g["text"], {**{k: g[k] for k in ("text", "class", "mod")}, "count": 0, "reason": why, "context": context})["count"] += 1
+    return list(rows.values())
 def harvest_positional(sc):
     found = {}
     if hasattr(sc, "cache"):
@@ -1931,7 +2000,7 @@ def _resource_fills(sc, dictionary):
         if (m := _TRANSLATION_FILE.match(rel)) and m.group(2) == "english":
             try:
                 raw = add_missing_translation_keys(source.read_bytes(), source.name)
-                data, changed = fill_translation_txt(raw, dictionary, allow_empty=True, name=rel)
+                data, changed = fill_translation_txt(raw, dictionary, allow_empty=True, name=rel, official=_official_ui(rel, getattr(sc, "game", None), bsa_cache))
             except (OSError, ValueError): continue
             relative, surface = "Interface/" + ("Translations/" if rel.startswith("interface/translations/") else "") + source.name, "translation_txt"
         elif m := _STRINGS_REL.fullmatch(rel):
@@ -2054,7 +2123,7 @@ def _resource_targets(rel, surface, source_data, data, dictionary, game, bsa_cac
     for k, s, o in _iter_resource_pairs(rel, surface, source_data, data):
         if (o == s and k not in corrupt) or (changed is not None and (k[0] not in changed if surface == "translation_txt" else changed.get(k if is_loc else s) != o)): continue
         if surface == "pex_notifications": ok = _pex_target_ok(wanted, s, o, dictionary)
-        elif surface == "translation_txt" and (fixed := _ui_override(rel, k[0])): ok = o == fixed
+        elif surface == "translation_txt" and (fixed := _ui_override(rel, k[0], _official_ui(rel, game, bsa_cache))): ok = o == fixed
         else:
             ok = not (k in corrupt and (("??" in o and s not in dictionary) or (k in raw_of and _unusable_raw(raw_of[k], s, dictionary)))) and (_pair_ok(s, o, dictionary, surface) or (ce_keys is not None and _ce_value_target(ce_keys[k], s) == o))
             ok = ok or (is_loc and _clean_repaired_text(o) and k in raw_of and _repair_target_ok(k, raw_of[k], o, dictionary, stem, kind, game, bsa_cache, surface))
@@ -2082,6 +2151,7 @@ def _plugin_field_text(sc, plugin, identity, *, original=False, with_corrupt=Fal
         return (txt, _is_corrupted_string(val)) if with_corrupt else txt
     return (None, None, None) if with_raw else ((None, False) if with_corrupt else None)
 def _validated_installed_fill_targets(sc, dictionary):
+    rejected = {_gap_key(g): g["text"] for g in getattr(sc, "rejected_gaps", ())}
     targets, game, bsa_cache = {k: {} for k in ("plugin_text", *_RESOURCE_SURFACES)}, getattr(sc, "game", getattr(getattr(sc, "ctx", None), "game", None)), {}
     if fills := [p for p in sc.parsed if _is_generated_fill(p)]:
         pos_hits, rec_hits, ja_hits = harvest_positional(sc), _read_source_receipts(sc, by_fill=True)[0], read_japanese_source()[0]
@@ -2094,7 +2164,7 @@ def _validated_installed_fill_targets(sc, dictionary):
                 if src is not None and tgt is not None:
                     src_corrupt, cht_ok = orig_raw is not None and _is_corrupted_string(orig_raw), _clean_cht(tgt)
                     src_untrusted = orig_raw is not None and _unusable_raw(orig_raw, src, dictionary)
-                    ok = not ((src_corrupt and "??" in tgt and src not in dictionary) or src_untrusted) and (_pair_ok(src, tgt, dictionary, surf))
+                    ok = not ((src_corrupt and "??" in tgt and src not in dictionary) or src_untrusted) and (_pair_ok(src, tgt, dictionary, surf) or (ident in rejected and _pair_ok(rejected[ident], tgt, dictionary, surf)))
                     if not ok and src_corrupt and _clean_repaired_text(tgt):
                         ok = (_clean_target_ok(heal_clean.get(ident), tgt, dictionary, surf)
                               or (orig_sid is not None and _repair_target_ok(orig_sid, orig_raw, tgt, dictionary, Path(src_p["name"]).stem, strings_kind(rt, sub), game, bsa_cache, "plugin"))
@@ -2124,11 +2194,13 @@ def reuse_problem(en, cht):
     if classify_source(en) not in ("EN", "CHS"): return "source is not English or Simplified Chinese"
     if (en != en.strip() or cht != cht.strip()) and _edge_ws(en) != _edge_ws(cht): return "edge whitespace differs"
     return batch_problems(en, cht) or ("placeholders differ" if _placeholders(en) != _placeholders(cht) else None)
+def _official_file(ctx):
+    cand = getattr(ctx, "official_cache", None) or ((Path(pdir) / "modops-cht-official.json") if (pdir := getattr(ctx, "profile_dir", None)) else None)
+    return Path(cand) if cand and Path(cand).is_file() else None
 _T6A = {}
 def _t6a_problem(ctx, gap, cht):
     try:
-        cand = getattr(ctx, "official_cache", None) or ((Path(pdir) / "modops-cht-official.json") if (pdir := getattr(ctx, "profile_dir", None)) else None)
-        off = Path(cand) if cand and Path(cand).is_file() else None
+        off = _official_file(ctx)
         stamp, uid = (str(off), off.stat().st_mtime_ns if off else None), id(_unify())
         if _T6A.get("official") != stamp or _T6A.get("unify") != uid or "rules" not in _T6A:
             import modops_closure
@@ -2218,6 +2290,8 @@ def build_cht_fill(ctx, dictionary, out_path, scan=None, japanese_source=None):
             candidates[ck] = (candidates[ck][0] if ck in candidates else None, g)
     for g in getattr(sc, "accent_gaps", ()):
         if g["text"] in usable and not (sc.parsed[g["parsed"]]["record"]["localized"] and g.get("string_id") is not None): candidates.setdefault(_gap_key(g), (None, g))
+    for g in getattr(sc, "rejected_gaps", ()):
+        if usable.get(g["text"]) not in (None, taiwan_unify(g["winner"])) and g["text"] not in sc.rejected: candidates[_gap_key(g)] = (None, g)
     ja_skips, ja_emitted, refill_skips, refill_emitted = [], [], [], []
     def add_skip(lst, gap, reason): lst.append({k: gap.get(k) for k in ("mod", "plugin", "formid", "record", "subrecord", "n", "text")} | {"reason": reason})
     owners = generator_owners(Path(mo2) / "mods", generated=_catalogue_generated(ctx)) if (mo2 := getattr(ctx, "mo2", None)) is not None else {}
@@ -2678,9 +2752,12 @@ def stale_english_counts(sc, plugins, *, english_words=()):
     return {"plugins": dict(sorted(rows.items(), key=lambda kv: kv[0].casefold())), "totals": totals, "kept": kept, "left": left, "other": other}
 def _scan_with_prior_fill(ctx, hand_path):
     src_scan = scan_profile(ctx)
-    merged = merge_dictionary(hand := load_dictionary(hand_path), (harvested := harvest_dictionary(src_scan))["entries"])
+    merged, harvested = prior_dictionary(src_scan, hand := load_dictionary(hand_path))
     src_scan.validated_targets = targets = _validated_installed_fill_targets(src_scan, {**_id_exact_entries(merged), **_usable_fill_dictionary(src_scan, merged)[0]})
-    return (scan_profile(ctx, validated_targets=targets, prior=src_scan) if any(targets.values()) else src_scan), hand, harvested, merged
+    if not any(targets.values()): return src_scan, hand, harvested, merged
+    sc = scan_profile(ctx, validated_targets=targets, prior=src_scan)
+    sc.rejected, sc.rejected_gaps = src_scan.rejected, src_scan.rejected_gaps
+    return sc, hand, harvested, merged
 @owner_terms.one_stat_per_run()
 def stale_report(ctx, dictionary_path=None, plugins=None): return stale_english_counts(_scan_with_prior_fill(ctx, Path(dictionary_path) if dictionary_path else (p if (p := ctx.profile_dir / "modops-translate-dictionary.json").is_file() else ROOT / "config/cht-dictionary.json"))[0], stale_plugins(ctx.profile_dir) if plugins is None else plugins)
 def cht_pipeline_inputs(ctx, dictionary_path=None, scan=None, *, excluded_texts=()):
@@ -2689,7 +2766,7 @@ def cht_pipeline_inputs(ctx, dictionary_path=None, scan=None, *, excluded_texts=
     junk_rels = tuple(f"Interface/JunkIt/{n}" for n in (_CHT_FULL_CJK_FONT, "LICENSE.md", "OFL.txt", "ResourceHanRounded-OFL.txt"))
     font_paths = ({p for m in sc.enabled if m != FILL_MOD for r in (font_rels + (junk_rels if m.startswith("Junk It ") else ())) if (p := Path(mo2) / "mods" / m / r).is_file()} | {p for r in font_rels if (p := Path(mo2) / "overwrite" / r).is_file()}) if mo2 is not None else set()
     paths = {it["path"] for it in sc.visible.values()} | {c["path"] for ch in plugin_copies(sc).values() for c in ch} | font_paths | {
-        Path(dictionary_path) if dictionary_path else ROOT / "config/cht-dictionary.json", owner_terms.DEFAULT_PATH, JAPANESE_SOURCE_PATH, TAIWAN_UNIFY_PATH, PEX_NOTIFICATIONS_PATH, SKSE_UI_CONFIG_PATH,
+        Path(dictionary_path) if dictionary_path else ROOT / "config/cht-dictionary.json", owner_terms.DEFAULT_PATH, JAPANESE_SOURCE_PATH, TAIWAN_UNIFY_PATH, FORCED_WORDS_PATH, PEX_NOTIFICATIONS_PATH, SKSE_UI_CONFIG_PATH,
         *(Path(__file__).with_name(f"modops_{n}.py") for n in ("translate", "conflicts", "owner_terms", "closure", "s2twp", "decision_engine", "lstring", "vfs_engine")),
         *(ROOT / f"config/cht-{n}.json" for n in ("glossary-overrides", "taiwan-terms", "s2t-ambiguous")),
         *(p for p in ((Path(game) / "Data" / "Skyrim - Interface.bsa", Path(game) / "Skyrim.ccc") if game else ()) if p.is_file()),}
@@ -2711,6 +2788,9 @@ def cht_pipeline(ctx, out_dir, dictionary_path=None, *, excluded_texts=()):
     inputs, fill = cht_pipeline_inputs(ctx, hand_path, sc, excluded_texts=excluded_texts), build_cht_fill(ctx, merged, out_dir / "fill" / FILL_NAME, scan=sc)
     after = scan_profile(ctx, extra=[(Path(f["path"]).name, f["path"]) for f in fill["files"]], extra_resources=[(f["relative"], f["path"]) for f in fill["resource_files"]], validated_targets=fill["validated_targets"])
     before, now, todo = sc.report["overall"], after.report["overall"], cht_todo(after, dictionary=merged, excluded_texts=excluded_texts)
+    english = desc_ini_report(after.winners, limit=None)["samples"]
+    todo["rejected"] = [*rejected_rows(sc), *({"text": r["text"], "count": 1, "class": "EN", "mod": r["mod"], "reason": "description row is still English",
+        "context": {"surface": "desc_ini", "plugin": r["file"], "formid": "-", "record": "DESC", "subrecord": "INI"}} for r in english)]
     ck = ("CHT", "CHS", "EN", "ID", "OTHER", "JA", "untranslated", "percent_cht")
     summary = {"schema": "modops.cht-fill.v1", "profile": ctx.profile, "fingerprint": sha256_json(inputs), "inputs": inputs,
         "dictionary": {"hand": len(hand), "harvested": len(harvested["entries"]), "merged": len(merged), "conflicts": len(harvested["conflicts"]),
@@ -2719,7 +2799,7 @@ def cht_pipeline(ctx, out_dir, dictionary_path=None, *, excluded_texts=()):
         "fill": {**{k: fill[k] for k in ("files", "records", "strings", "resource_files", "surface_strings", "skipped")}, "load_order": "load the whole fill mod and its plugins last"},
         "coverage": {"before": {k: before[k] for k in ck}, "after": {k: now[k] for k in ck}},
         "japanese_source": {"before": sc.report["japanese_source"]["count"], "after": after.report["japanese_source"]["count"], "mods_after": after.report["japanese_source"]["mods"]},
-        "todo": {"strings": todo["strings"], "unique": todo["unique"], "mods": len(todo["mods"])},
+        "todo": {"strings": todo["strings"], "unique": todo["unique"], "mods": len(todo["mods"]), "rejected": len(todo["rejected"])},
         "fit": {"rows": len(fits), "match": sum(r["fit"] == "MATCH" for r in fits), "stale": sum(r["fit"] == "STALE" for r in fits), "unknown": sum(r["fit"] == "UNKNOWN" for r in fits)},
     }
     del STALE_ERRORS[:]
@@ -2796,7 +2876,8 @@ def strip_skypatcher_english_names(mods_dir, enabled_mods, out_dir):
                 if not new.strip() or ":" not in new.partition("=")[2]: continue  # no directive left
             kept.append(new)
         if n:
-            atomic_replace_bytes(dst, "\n".join(kept).encode("utf-8"), make_parents=True)
+            data = "\n".join(kept).encode("utf-8")
+            if not dst.is_file() or dst.read_bytes() != data: atomic_replace_bytes(dst, data, make_parents=True)
             written.add(dst.relative_to(out_dir).as_posix().casefold())
             rows.append({"rel": rel, "lines": n})
     for old in sorted((out_dir / "SKSE/Plugins/SkyPatcher").rglob("*.ini")):  # source gone, disabled or clean: drop the stale overlay copy

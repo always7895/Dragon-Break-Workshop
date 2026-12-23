@@ -1,13 +1,13 @@
 import unittest, urllib.error, zipfile
 from unittest import mock
-from fixture import FakeMO2, modops
+from fixture import FakeMO2, click_page, modops
 
 class NexusManualAndFileIdSmoke(FakeMO2, unittest.TestCase):
     def test_click_page_md5_fileid_and_wait_page(self):
         row = self.entry("Target", kind="nexus", modid=12345, fileid=67890, archive="old-placeholder.bin")
-        text = modops.nexus_click_page([row], self.base / "click.html").read_text(encoding="utf-8")
-        self.assertTrue("mods/12345?tab=files&amp;file_id=67890" in text and "Slow Download" in text and '<script id="dbw-click">' in text and text.lower().count("<script") == 1)
-        evil = modops.nexus_click_page([self.entry("Evil <script>alert(1)</script>", kind="nexus", modid=12346, fileid=67891, archive="evil.bin")], self.base / "evil.html").read_text(encoding="utf-8")
+        text = click_page([row], self.base / "click.html").read_text(encoding="utf-8")
+        self.assertTrue("mods/12345?tab=files&amp;file_id=67890" in text and "Slow download" in text and '<script id="dbw-click">' in text and text.lower().count("<script") == 1)
+        evil = click_page([self.entry("Evil <script>alert(1)</script>", kind="nexus", modid=12346, fileid=67891, archive="evil.bin")], self.base / "evil.html").read_text(encoding="utf-8")
         self.assertTrue(evil.lower().count("<script") == 1 and "<script>alert" not in evil.lower())
         unk = self.entry("Unknown", kind="nexus", modid=456, fileid=None, file_name="Foo Release", file_version="1.2")
         files = [{"fileId": 890, "name": "Foo Release", "version": "1.2"}, {"fileId": 891, "name": "Other", "version": "1.2"}]
@@ -35,7 +35,7 @@ class CataloguePatchSmoke(FakeMO2, unittest.TestCase):
         (self.mo2 / "mods" / "Mod B").mkdir()
         chosen, skipped = modops.patch_entries(self.ctx, ["Mod A", "Mod B"])
         self.assertEqual((["A+B Patch"], ["Mod A", "Mod B"], []), ([p["name"] for p in chosen], chosen[0]["after"], skipped))
-        self.assertIn("mods/34567?tab=files&amp;file_id=89012", modops.nexus_click_page(chosen, self.base / "click.html").read_text(encoding="utf-8"))
+        self.assertIn("mods/34567?tab=files&amp;file_id=89012", click_page(chosen, self.base / "click.html").read_text(encoding="utf-8"))
         a, b = self.entry("Mod A", priority=0), self.entry("Mod B", priority=1)
         patch = self.entry("A+B Patch", priority=2, kind="direct", archive="patch.zip", url="https://example.org/patch.zip", sha256="f" * 64)
         self.catalog([a, b])

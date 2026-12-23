@@ -3,6 +3,7 @@ import json, struct, sys, tempfile, unittest, zlib
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import fixture  # noqa: F401  a quiet PC
 import modops_autogen as ag, modops_easynpc_check as chk, modops_gui_run as gr, modops_worldqa as wq, test_t35_no_manual as _t35  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -31,11 +32,11 @@ class T39Tests(unittest.TestCase):
     def test_qa_grass_and_staged_tools(self):
         overrides = wq.ini_overrides()
         prefs = overrides["SkyrimPrefs.ini"]
-        self.assertEqual(("0", "0", False, 1), (prefs[("Grass", "bAllowCreateGrass")], prefs[("Grass", "bAllowLoadGrass")], any(k[0] == "Grass" for k in overrides["Skyrim.ini"]), (ROOT / "tools" / "modops_worldqa.py").read_text(encoding="utf-8").count("ini_overrides().items()")))
+        self.assertEqual((False, 1), (any(k[0] == "Grass" for ini in overrides.values() for k in ini), (ROOT / "tools" / "modops_worldqa.py").read_text(encoding="utf-8").count("ini_overrides().items()")))
         with tempfile.TemporaryDirectory() as tmp:
             p, orig = Path(tmp) / "SkyrimPrefs.ini", b"[Grass]\r\nbAllowCreateGrass=1\r\n"
             p.write_bytes(orig)
-            with wq.ProfileIni(p, prefs):
+            with wq.ProfileIni(p, {**prefs, ("Grass", "bAllowCreateGrass"): "0"}):
                 self.assertIn("bAllowCreateGrass = 0", p.read_text(encoding="utf-8"))
             self.assertEqual(orig, p.read_bytes())
             src = Path(tmp) / "mods" / "DynDOLOD Standalone" / "DynDOLOD"

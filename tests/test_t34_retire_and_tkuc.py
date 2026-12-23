@@ -39,9 +39,8 @@ class RetireStaleOwned(FakeMO2, unittest.TestCase):
         self.assertTrue(not (self.mods / "AVG 2.3.6.0").exists() and not (self.mods / "PEPE 2.3.7.0").exists()
                         and (self.mods / "Kept Mod").exists() and (self.mods / "Hand Installed/plugin.dll").exists())
         self.assertEqual(["+Kept Mod", "-Hand Installed"], self.modlist.read_text(encoding="utf-8").splitlines())
-        go = (ROOT / "tools/modops.py").read_text(encoding="utf-8").split("def run_go(", 1)[1]
-        self.assertTrue(go.index("touched.extend(p.name for p in stale_owned)") < go.index("snap=snapshot(ctx,mods=touched")
-                        < go.index("retire_stale_owned_mods(ctx, stale_owned)"))
+        go = __import__("inspect").getsource(modops.go_snapshot)
+        self.assertTrue(go.index("go.touched += [p.name for p in stale]") < go.index("= snapshot(ctx, mods=go.touched") < go.index("retire_stale_owned_mods(ctx, stale)"))
 
 class TkucOnce(unittest.TestCase):
     def build(self, root, builtin_first):

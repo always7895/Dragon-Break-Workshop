@@ -135,7 +135,7 @@ class CompletionDialogTests(unittest.TestCase):
         self.assertEqual((gr.COMPLETION_DIALOGS["texgen"], gr.COMPLETION_DIALOGS["dyndolod"], Path("E:/tools/TexGen_Output"), Path("E:/tools/DynDOLOD_Output"), 300),
                          (tools["texgen"]["completion_dialog"], tools["dyndolod"]["completion_dialog"], tools["texgen"]["native_output_dir"], tools["dyndolod"]["native_output_dir"], tools["dyndolod"]["exit_wait_seconds"]))
         self.assertTrue("xlodgen" not in gr.COMPLETION_DIALOGS and "completion_dialog" not in tools["xlodgen"] and "native_output_dir" not in tools["xlodgen"]
-                        and tools["xlodgen"]["finish_steps"][0]["name"] == "Save and Exit"
+                        and tools["xlodgen"]["args"][-2:] == ["-autoload", "-autoexit"] and tools["xlodgen"]["worlds"] == ag.DEFAULT_WORLDSPACES
                         and isinstance(self.run_tool(tools["xlodgen"], {"log.txt": "working\n"}, probe_text="tool dialog: xLODGen: Something [buttons: OK]")[0], gr.AutogenError))
         lines = ["[09:04] DynDOLOD plugins generated successfully"] + [f"[09:04] LODGenx64Win10.exe generated object LOD for {w} successfully" for w in ag.DEFAULT_WORLDSPACES]
         self.assertEqual(len(lines), len(gr.check_final_log(_t35.make_hooks(_t35.FakeClock(), logs={tools["dyndolod"]["log_path"]: "\n".join(lines) + "\n"}), tools["dyndolod"])))

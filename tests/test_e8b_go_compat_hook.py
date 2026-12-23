@@ -25,6 +25,7 @@ class _Fixtures(FakeMO2):
         self.ctx.size = 1500
         self.ctx.profile_dir.mkdir(parents=True, exist_ok=True)
         self.entries, self.api_calls = [self.target, self.other], []
+        self.enterContext(mock.patch("modops_compat_patches.plan_review"))  # reads Nexus; test_w20_x5 covers it
 
     def report_fn(self, ctx):
         order, visible = list(self.ORDER), {}
@@ -63,7 +64,7 @@ class GoCompatHook(_Fixtures, unittest.TestCase):
         self.assertEqual(("OK", 1, [("files", 777)]), (summ["status"], summ["selected"], self.api_calls))
         patch = next(e for e in modops.load_json(self.ctx.catalogue)["entries"] if e.get("fileid") == 12)
         self.assertEqual((777, ["Other Mod 1.0"], ["Target - Other Patch.esp"]), (patch["modid"], patch["patch_for"], patch["plugins"]))
-        self.assertTrue("mods/777?tab=files&amp;file_id=12" in self.page() and "Overall: 0/1 done; 1 needed." in self.page())
+        self.assertTrue("mods/777?tab=files&amp;file_id=12" in self.page() and "還要下載 <b>1</b> 個檔案" in self.page())
         self.assertEqual("PENDING_OWNER_CLICK", json.loads((self.ctx.profile_dir / "modops-compat-patches.json").read_text(encoding="utf-8"))["candidates"][0]["status"])
         self.api_calls.clear()
         again = self.run_stage()
@@ -75,12 +76,12 @@ class GoCompatHook(_Fixtures, unittest.TestCase):
 
     def test_no_api_key(self):
         s_no = self.run_stage(resolve=lambda r: cpp.resolve_files(r, files=mock.Mock(side_effect=modops.ModopsError("no API key")), contents=lambda _m, f: INDEX.get(f)))
-        self.assertTrue(s_no["status"] == "UNVERIFIED" and "Nexus file list unavailable" in s_no["reason"] and "Plain URL only" in self.page() and "file_id=" not in self.page())
+        self.assertTrue(s_no["status"] == "UNVERIFIED" and "Nexus file list unavailable" in s_no["reason"] and "工具待處理，不用你下載" in self.page() and "file_id=" not in self.page())
 
     def test_name_only_unconfirmed(self):
         s_name = self.run_stage(resolve=lambda r: cpp.resolve_files(r, files=self.files, contents=lambda m, f: None), screen=lambda *a, **k: [])
         self.assertEqual(("OK", "NAME_ONLY"), (s_name["status"], json.loads((self.ctx.profile_dir / "modops-compat-patches.json").read_text(encoding="utf-8"))["candidates"][0]["file_check"]))
-        self.assertTrue("file not confirmed: NAME_ONLY" in self.page() and 'file_id=12"' not in self.page())
+        self.assertTrue("還找不到確定的檔案" in self.page() and 'file_id=12"' not in self.page())
 
     def test_refused_by_add_gate(self):
         s_ref = self.run_stage(apply_fn=mock.Mock(side_effect=modops.ModopsError("selected mods require size 2000; current size 1500")))
@@ -112,8 +113,6 @@ class GoCompatHook(_Fixtures, unittest.TestCase):
         cat["scale"] = {"compat_patches": False}
         modops.write_json(self.ctx.catalogue, cat)
         self.assertEqual({"status": "DISABLED"}, self.run_stage())
-        src = inspect.getsource(modops.run_go)
-        self.assertTrue("go_compat_patches(ctx, entries)" in src and src.index("go_compat_patches(ctx, entries)") < src.index("incoming=acquire(") and src.index("go_compat_patches(ctx, entries)") < src.index("requirements_audit(ctx)"))
         with mock.patch.object(cpp, "go_stage", side_effect=AssertionError("must not run")):
             self.ctx.dry = True
             self.assertEqual("SKIPPED", modops.go_compat_patches(self.ctx, self.entries)["status"])

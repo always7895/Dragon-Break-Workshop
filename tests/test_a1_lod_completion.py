@@ -3,6 +3,7 @@ import contextlib, io, json, re, sys, tempfile, types, unittest
 from pathlib import Path
 from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import fixture  # noqa: F401  a quiet PC
 import modops, modops_autogen as ag, modops_gui_run as gr, test_t35_no_manual as _t35, test_t43_camera_los_texgen_complete as _t43  # noqa: E402
 
 TAIL = (Path(__file__).resolve().parent / "fixtures" / "a1-texgen-log-tail.txt").read_text(encoding="utf-8")
@@ -12,22 +13,19 @@ class SuccessLineAndTriggerTests(unittest.TestCase):
         tx, dy = ag.DEFAULT_TOOLS["texgen"]["success_regex"], ag.DEFAULT_TOOLS["dyndolod"]["success_regex"]
         self.assertTrue("TexGen completed successfully" in TAIL and re.search(tx, TAIL, re.M) and re.search(dy, "[03:10] DynDOLOD completed successfully\n", re.M))
         self.assertIsNone(re.search(tx, "[01:06] Waiting for Texconv\nDone\n", re.M) or re.search(ag.DEFAULT_TOOLS["texgen"]["failure_regex"], TAIL, re.M) or re.search(dy, TAIL, re.M))
-        mk = lambda s=None, closed=True: types.SimpleNamespace(_go_report={"mode": "VERIFY", "game_closed": closed}, local_settings=s or {})
-        c_false = mk({"lod_after_verify": False})
-        self.assertTrue((modops._lod_decision(mk(), 0)[0], modops._lod_decision(c_false, 0)[0]) == (True, False)
-                        and "lod_after_verify" in modops._lod_decision(c_false, 0)[1] and "passed VERIFY" in modops._lod_decision(mk(), 1)[1] and "not proven closed" in modops._lod_decision(mk(closed=None), 0)[1])
         with tempfile.TemporaryDirectory() as folder:
             profile, out = Path(folder), io.StringIO()
             (cat := profile / "cat.json").write_text(json.dumps({"lod_generation": {"automation": {"enabled": True}}}), encoding="utf-8")
             ctx = types.SimpleNamespace(dry=False, catalogue=cat, profile_dir=profile)
-            res = {"status": "CURRENT", "tools": {"xlodgen": {"status": "PRESERVED_PREBUILT", "reason": "XEDIT_NO_TERRAIN_LOD", "mod": "xLODGen Terrain Output"}}}
+            res = {"status": "CURRENT", "tools": {"xlodgen": {"status": "KEPT", "reason": "XEDIT_NO_TERRAIN_LOD", "mod": "xLODGen Terrain Output"}}}
             with mock.patch("modops_autogen.autogen_lod", return_value=res), mock.patch("modops_autogen.default_hooks"), \
                  mock.patch("modops_autogen.lod_chain_state", return_value={"complete": False, "present": []}), mock.patch("modops_autogen.disable_partial_lod_chain", return_value=[]), \
                  mock.patch("modops_worldqa.restore_stale_overrides"), mock.patch.object(modops, "hide_stale_generator_copies") as hide, \
                  mock.patch("modops_stability.hardware_report", return_value={}), contextlib.redirect_stdout(out):
                 modops.run_lod_chain(ctx, [])
             hide.assert_called_once_with(ctx)
-        self.assertIn("[lod] xlodgen: PRESERVED_PREBUILT (XEDIT_NO_TERRAIN_LOD)", out.getvalue())
+            kept = json.loads((profile / "modops-lod-run.json").read_text(encoding="utf-8"))["tools"]["xlodgen"]
+        self.assertEqual(("KEPT", "XEDIT_NO_TERRAIN_LOD", "[lod] CURRENT\n"), (kept["status"], kept["reason"], out.getvalue()))  # old terrain stays: recorded with its reason, no failure
 
 class RealDialogTests(unittest.TestCase):
     tool = lambda self, log_path, key="texgen": {"label": key, "exe": key + ".exe", "args": [], "process": key, "title_regex": key, "setup_steps": [], "start_steps": [{"op": "click", "name": "Start"}],

@@ -2,8 +2,9 @@
 import base64, ctypes, hashlib, json, ntpath, os, re, shutil, subprocess, sys, tempfile, time, uuid
 from pathlib import Path
 from types import SimpleNamespace
-ELEVATED_CHECKS = ("vcredist", "dotnet_desktop", "defender_exclusions", "pagefile", "long_paths", "wer", "bethesda_registry")
-ALLOWED_ACTIONS, INSTALLERS = frozenset(ELEVATED_CHECKS), ("vcredist", "dotnet_desktop")
+ELEVATED_CHECKS = ("steam", "vcredist", "directx", "media_pack", "defender_exclusions", "pagefile", "long_paths", "wer", "bethesda_registry")
+ALLOWED_ACTIONS, INSTALLERS = frozenset(ELEVATED_CHECKS), ("steam", "vcredist", "directx")
+DIRECTX_FILES = ("X3DAudio1_7.dll", "XINPUT1_3.dll", "XAudio2_7.dll")  # SkyrimSE.exe loads them; Steam installs them only on a start from Steam
 STATES = ("COMPLIANT", "MISSING", "NOT_APPLICABLE", "SETTLED", "UNVERIFIED")
 TASK_SCHEMA, RESULT_SCHEMA, ROLLBACK_SCHEMA, RECEIPT_SCHEMA = (f"dragonbreak.elevation-{n}.v1" for n in ("task", "result", "rollback", "receipt"))
 PAGEFILE_MIN_MB, FLOOR_MB, DISK_RESERVE_MB, MAX_ROOTS, WAIT_S, RESULT_CAP, EXIT_TIMEOUT = 20480, 49152, 16384, 3, 1800, 65536, 1460
@@ -43,6 +44,7 @@ Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue
 exit $code
 """
 SAFE_RE = re.compile(r'^[A-Za-z]:\\[^*?%"<>|\r\n]*$')
+STEAM_GAME_RE = re.compile(r"\\steamapps\\common\\[^\\]+$", re.I)
 WER_KEY, DUMPS = r"SOFTWARE\Microsoft\Windows\Windows Error Reporting", r"\LocalDumps\SkyrimSE.exe"
 _LATCH = []
 class ElevationError(RuntimeError):
@@ -65,7 +67,9 @@ def _reg(hive, key, name):
 def check_root(path, *, host=None):
     s, host, home = str(path or ""), host or NativeHost(None), os.environ.get("USERPROFILE") or ""
     sys_users = (os.environ.get("SystemDrive") or (os.environ.get("SystemRoot") or r"C:\Windows")[:2]).rstrip("\\/") + r"\Users"
-    bad = [os.environ.get(k) for k in ("SystemRoot", "ProgramFiles", "ProgramFiles(x86)", "ProgramData", "TEMP", "TMP")]
+    names = ("SystemRoot", "ProgramFiles", "ProgramFiles(x86)", "ProgramData", "TEMP", "TMP")
+    # Steam's own default library is inside Program Files
+    bad = [os.environ.get(k) for k in names if not (STEAM_GAME_RE.search(s) and k.startswith("ProgramFiles"))]
     ok = SAFE_RE.match(s) and len(s) > 3 and os.path.normpath(s) == s and not {".", ".."} & set(s[3:].split("\\"))
     ok = ok and not any(b and (_under(s, b) or _under(b, s)) for b in bad) and not any(h and _under(h, s) for h in (home, os.path.dirname(home), sys_users))
     if not ok or not host.drive_fixed(s) or any(host.is_reparse(p) for p in (Path(s), *Path(s).parents)): raise ElevationError(f"ROOT_REJECTED: {s!r}")
@@ -103,12 +107,11 @@ def visible_window_station():
 def can_elevate():
     if under_test_runner() or os.name != "nt" or _env_on("CI") or _env_on("GITHUB_ACTIONS"): return False
     return str(os.environ.get("DBW_UNATTENDED", "")).casefold() not in ("1", "yes", "true", "on") and visible_window_station()
-def console_interactive(): return bool(sys.stdin and sys.stdin.isatty()) and can_elevate()
+def console_interactive(): return (os.environ.get("DBW_OWNER_CLICK") == "1" or bool(sys.stdin and sys.stdin.isatty())) and can_elevate()  # the launcher has no console
 def vcredist_registry_ok(): return _reg("LOCAL_MACHINE", VC_KEY, "Installed") == 1
-def dotnet_desktop_listed():
-    if not (exe := shutil.which("dotnet")): return None
-    out = subprocess.run([exe, "--list-runtimes"], capture_output=True, text=True, timeout=30, creationflags=NO_WINDOW)
-    return None if out.returncode else any(l.startswith("Microsoft.WindowsDesktop.App ") for l in out.stdout.splitlines())
+def in_system32(*names):
+    root = os.environ.get("SystemRoot") or r"C:\Windows"
+    return all(os.path.isfile(os.path.join(root, "System32", n)) for n in names)
 def dotnet10_root(*portable):  # 10.x only: default rollForward never crosses a major
     rx, exe = r"10\.\d+\.\d+", shutil.which("dotnet")
     out = subprocess.run([exe, "--list-runtimes"], capture_output=True, text=True, timeout=30, creationflags=NO_WINDOW).stdout if exe else ""
@@ -116,15 +119,16 @@ def dotnet10_root(*portable):  # 10.x only: default rollForward never crosses a 
     local = (r for r in map(Path, portable) if (r / "dotnet.exe").is_file() and any(re.fullmatch(rx, p.name) for p in (r / "shared" / "Microsoft.NETCore.App").glob("10.*")))
     return system[0] if system else next(local, None)
 class NativeHost:
-    def __init__(self, bootstrap, *, vcredist_ok=None, dotnet_desktop_ok=None, interactive_hook=None):
+    def __init__(self, bootstrap, *, vcredist_ok=None, interactive_hook=None):
         self.b, self.hook, self._pending_receipt = bootstrap, interactive_hook, None
         self.vc = vcredist_ok or getattr(bootstrap, "vcredist_ok", None) or vcredist_registry_ok
-        self.dn = dotnet_desktop_ok or getattr(bootstrap, "dotnet_desktop_ok", None) or dotnet_desktop_listed
     def drive_fixed(self, s): return ctypes.WinDLL("kernel32").GetDriveTypeW(ctypes.c_wchar_p(s[:3])) == 3
     def is_reparse(self, p): return os.path.lexists(p) and bool(getattr(os.lstat(p), "st_file_attributes", 0) & 0x400)
     def interactive(self): return bool(self.hook()) if self.hook else console_interactive()
     def vcredist(self): return _ok(self.vc())
-    def dotnet_desktop(self): return "UNVERIFIED" if (v := self.dn()) is None else _ok(v)
+    def steam(self): return _ok((v := _reg("LOCAL_MACHINE", r"SOFTWARE\WOW6432Node\Valve\Steam", "InstallPath")) and Path(v, "steam.exe").is_file())
+    def directx(self): return _ok(in_system32(*DIRECTX_FILES))
+    def media_pack(self): return _ok(in_system32("mfplat.dll"))  # missing only on the N editions of Windows
     def defender_exclusions(self):
         cmd = "$s = Get-MpComputerStatus -ErrorAction Stop\n'MODE=' + $s.AMRunningMode + '|' + $s.AntivirusEnabled\n(Get-MpPreference).ExclusionPath"
         env = {k: v for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"}  # a pwsh parent's PS7 path breaks 5.1 modules
@@ -166,7 +170,6 @@ def probe(bootstrap, host=None):
     return {c: s if s in STATES else "UNVERIFIED" for c, s in out.items()}
 def plan_actions(state): return [c for c in ELEVATED_CHECKS if state.get(c) == "MISSING"]
 def prompt_count(plan): return 1 if plan else 0
-def apply_plan(state, outcome): return {**state, **{c: outcome[c] for c in plan_actions(state) if outcome.get(c) in ("COMPLIANT", "SETTLED")}}
 def build_task(bootstrap, plan, host=None):
     host, b = host or NativeHost(bootstrap), bootstrap
     if not plan or not set(plan) <= ALLOWED_ACTIONS: raise ElevationError("TASK_INVALID")
@@ -178,7 +181,7 @@ def build_task(bootstrap, plan, host=None):
         if path.name != pin["filename"] or path.parent != Path(r["project_root"], ".bootstrap", "downloads") or _sha256(path) != pin["sha256"]: raise ElevationError(f"INSTALLER_PIN_MISMATCH: {c}", 21)
         if host.is_reparse(path) or os.stat(path).st_nlink > 1: raise ElevationError(f"INSTALLER_SOURCE_REFUSED: {c}", 21)
         installers.append(dict(check=c, path=str(path), sha256=pin["sha256"], filename=path.name))
-    return {"schema": TASK_SCHEMA, "run_id": run_id, "actions": [c for c in ELEVATED_CHECKS if c in plan], **r, "dump_folder": str(Path(r["backup_dir"], "wer-dumps")), "installers": installers, "settings_sha256": _sha256(Path(r["project_root"], "config", "local-settings.json")),
+    return {"schema": TASK_SCHEMA, "run_id": run_id, "actions": [c for c in ELEVATED_CHECKS if c in plan], **r, "steam_dir": check_root(b.steam_dir, host=host) if "steam" in plan else None, "dump_folder": str(Path(r["backup_dir"], "wer-dumps")), "installers": installers, "settings_sha256": _sha256(Path(r["project_root"], "config", "local-settings.json")),
             "exclusion_roots": [x for x in (r["game_root"], r["mo2_root"], _cache_excluded(r["cache_root"])) if x][:MAX_ROOTS], "pagefile": host.pagefile_plan()[1] if "pagefile" in plan else None}
 def _shell_execute(file, params):
     if _LATCH: raise ElevationError("second UAC prompt refused in this run", 22)
@@ -255,10 +258,6 @@ def elevate_os_optimize(action, *, profile, mo2=None, game_root=None, catalog=No
         if res_path.is_file():
             if isinstance(data := _read_json(res_path), dict) and data.get("schema") == _OS_OPT_SCHEMAS[action]: return code, {**data, "elevated": True}
         return code or 29, {"status": "ELEVATION_FAILED", "exit_code": code or 29}
-def install_single(exe): return _shell_execute(Path(exe), "/install /quiet /norestart")
-def scan_files(paths, *, scanner=None):
-    files = {str(p): "CLEAN" if scanner and scanner(Path(p)) == 0 else "NOT_CLEAN" for p in paths}
-    return {"status": "CLEAN" if scanner and files and set(files.values()) == {"CLEAN"} else "BINARY_SOURCE_REFUSED_D9", "files": files}
 def _finish(bootstrap, receipt):
     path = Path(bootstrap.project_root, ".bootstrap", "elevation-receipt.json")
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -289,6 +288,7 @@ def run(bootstrap, *, host=None, launcher=None):
     if not plan or not host.interactive():
         early = {**rec, "status": "ELEVATION_REQUIRED_NONINTERACTIVE", "exit_code": 22} if plan else {**rec, "status": "ALREADY_COMPLIANT"}
         return _finish(bootstrap, _carry_prior(early, prev))
+    if callable(getattr(bootstrap, "installers", None)): bootstrap.installers = bootstrap.installers(plan)  # downloads only what this PC lacks
     pins = getattr(bootstrap, "installers", None) or {}
     unpinned = [c for c in plan if c in INSTALLERS and c not in pins]
     runnable, skipped = [c for c in plan if c not in unpinned], {c: {"status": "OWNER_PIN_REQUIRED"} for c in unpinned}
@@ -310,7 +310,7 @@ def run(bootstrap, *, host=None, launcher=None):
     finally:
         if pend: host._pending_receipt = None
     for c in runnable:
-        if str(actions[c].get("status")).startswith("APPLIED") and post[c] not in ("COMPLIANT", "SETTLED", "NOT_APPLICABLE"): actions[c]["status"] = "FAILED_POSTCONDITION"
+        if str(actions[c].get("status")).startswith("APPLIED") and c not in reasons and post[c] not in ("COMPLIANT", "SETTLED", "NOT_APPLICABLE"): actions[c]["status"] = "FAILED_POSTCONDITION"
     status = "FAILED_HOST_POLICY" if code == 20 and res.get("reason") == "CONSTRAINED_LANGUAGE" else EXIT_STATUS.get(code, "FAILED")
     if status == "PROVISIONED":
         failed = unpinned or any(str(s.get("status")).startswith("FAILED") for s in actions.values())
@@ -324,14 +324,10 @@ def run(bootstrap, *, host=None, launcher=None):
     return _finish(bootstrap, final)
 def main(argv=None):
     a = sys.argv[1:] if argv is None else list(argv)
-    if not a or a[0] not in ("--check-only", "--apply", "--rollback"): return print("usage: --check-only|--apply|--rollback [project]") or 2
+    if not a or a[0] not in ("--check-only", "--apply"): return print("usage: --check-only|--apply [project]") or 2
     proj = Path(a[1]) if len(a) > 1 else Path(__file__).resolve().parents[1]
     s = json.loads((proj / "config" / "local-settings.json").read_text(encoding="utf-8"))
-    b = SimpleNamespace(project_root=str(proj), game_root=s.get("game_root"), mo2_root=s.get("mo2_root"), cache_root=s.get("download_cache_dir"), backup_dir=s.get("backup_dir"), installers={},
-                        dotnet_desktop_ok=lambda: bool(dotnet10_root(Path(s["mo2_root"], "tools", "dotnet"), Path(__file__).with_name("dotnet"))))
-    if a[0] == "--rollback":
-        rb = Path((_read_json(proj / ".bootstrap" / "elevation-receipt.json") or {}).get("rollback_file") or "")
-        return launch_elevated(PS1, rb.with_name("task.json"), _sha256(rb), rollback=True) if rb.is_file() else 20
+    b = SimpleNamespace(project_root=str(proj), game_root=s.get("game_root"), mo2_root=s.get("mo2_root"), cache_root=s.get("download_cache_dir"), backup_dir=s.get("backup_dir"), installers={})
     print(json.dumps({"state": (state := probe(b)), "plan": (plan := plan_actions(state)), "uac_prompts": prompt_count(plan), "warning": pagefile_warning(state)}, indent=2))
     return run(b)["exit_code"] if a[0] == "--apply" else 0
 if __name__ == "__main__": sys.exit(main())

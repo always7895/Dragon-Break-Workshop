@@ -1,6 +1,6 @@
-"""Fully automatic new game for go --play, plus first-load defaults and classic MCM steps."""
+"""Fully automatic new game for the new-game test, plus first-load defaults and classic MCM steps."""
 from __future__ import annotations
-import json, mmap, re, struct, threading, time
+import json, mmap, re, struct, time
 from pathlib import Path, PurePosixPath
 from modops_shared import _err, _unverified, read_json_or, sha256_bytes
 DEFAULTS_MOD, RECEIPT, SCHEMA = "ModOps - New Game Defaults", ".modops-newgame-defaults.json", "modops.newgame-defaults.v1"
@@ -10,7 +10,8 @@ SCANCODES = {"enter": (0x1C, False), "escape": (0x01, False), "space": (0x39, Fa
              "n": (0x31, False), "e": (0x12, False), "tab": (0x0F, False), "grave": (0x29, False), "period": (0x34, False)}
 for _row, _start in (("qwertyuiop", 0x10), ("asdfghjkl", 0x1E), ("zxcvbnm", 0x2C), ("1234567890", 0x02)):
     for _i, _c in enumerate(_row): SCANCODES.setdefault(_c, (_start + _i, False))
-AP_AUTOSAVE_OFF = {("MAIN", "bSaveOnPause"): "0", ("MAIN", "bSaveOnTravel"): "0", ("MAIN", "bSaveOnWait"): "0", ("MAIN", "bSaveOnRest"): "0", ("SaveGame", "fAutosaveEveryXMins"): "9999"}
+# waiting stays on: prove_autosave needs one real autosave at a known moment
+AP_AUTOSAVE_OFF = {("MAIN", "bSaveOnPause"): "0", ("MAIN", "bSaveOnTravel"): "0", ("MAIN", "bSaveOnWait"): "1", ("MAIN", "bSaveOnRest"): "0", ("SaveGame", "fAutosaveEveryXMins"): "9999"}
 MENU_STEPS = [{"wait": 3}, {"key": "up", "repeat": 10}, {"key": "down", "repeat": "saves_exist"}, {"key": "enter"}, {"wait": 2}, {"key": "enter"}, {"wait": 65}, {"hook": "before_chargen"}, {"key": "r"}, {"wait": 2}, {"key": "left"}, {"wait": 0.5}, {"key": "enter"}, {"wait": 2}, {"key": "p"}, {"wait": 0.5}, {"key": "enter"}, {"wait": 2}, {"key": "left"}, {"wait": 0.5}, {"key": "enter"}, {"wait": 2}, {"hook": "after_chargen"}]
 DEFAULT_STEPS = [dict(s) for s in MENU_STEPS]
 _sha = sha256_bytes
@@ -87,28 +88,6 @@ def _exec_steps(steps, sender, pid, sleep, *, check_key=False, before_key=None, 
                 sender.send(pid, key)
                 if sent is not None: sent.append(key)
                 if step.get("wait_between") and idx + 1 < repeats: sleep(float(step["wait_between"]))
-def drive_new_game(ctx, spec, pid, *, sender, sleep=time.sleep, now=time.monotonic, read_text=None, saves_dir=None, evidence_path=None):
-    (read_text), (evidence, deadline) = (read_text or (lambda p: Path(p).read_text(encoding="utf-8", errors="replace"))), ({"status": "STARTED", "landed": "UNVERIFIED", "sent": []}, now() + int(spec.get("timeout_seconds", 900)))
-    try:
-        _exec_steps(resolve_steps(spec, saves_dir=saves_dir), sender, pid, sleep, check_key=True, before_key=lambda: _must_ng(now() < deadline, "time budget exhausted"), sent=evidence["sent"])
-        evidence["status"] = "SENT"
-        ready = spec.get("ready_log") or {}
-        if ready.get("file") and ready.get("pattern"):
-            pattern = re.compile(ready["pattern"], re.M)
-            while now() < deadline:
-                if pattern.search(read_text(ready["file"])):
-                    evidence["landed"] = "CONFIRMED"
-                    break
-                sleep(5)
-            else: evidence["note"] = "ready log pattern not seen before the time budget"
-    except (NewGameError, OSError) as exc: evidence.update(status="FAILED", error=str(exc))
-    if evidence_path is not None:
-        from modops_worldqa import _try_or
-        _try_or(lambda: Path(evidence_path).write_text(json.dumps(evidence, indent=1, sort_keys=True) + "\n", encoding="utf-8", newline="\n"))
-    return evidence
-def start_in_background(ctx, spec, pid, *, sender, saves_dir, evidence_path):
-    (thread := (threading.Thread(target=drive_new_game, args=(ctx, spec, pid), kwargs={"sender": sender, "saves_dir": saves_dir, "evidence_path": evidence_path}, name="modops-newgame", daemon=True)), thread.start())
-    return thread
 def ini_overrides(): return {"SkyrimPrefs.ini": dict(AP_AUTOSAVE_OFF)}
 def type_text(sender, pid, text, *, sleep=time.sleep, _ks=KeySender.send):
     if type(sender) is KeySender and getattr(sender.send, "__func__", None) is _ks: __import__("modops_worldqa").clear_caps_lock(sleep=sleep, lease=False)  # CapsLock shifts digits too
@@ -230,6 +209,15 @@ def drive_ap(sender, pid, refs, *, choice_keys=("down", "enter"), judge=None, sl
     (sleep(2.5), _in_console(sender, pid, sleep, "player.moveto " + refs["trigger"][0]))
     if callable(on_hook): on_hook("after_moveto", pid)
     sleep(5.0)
+def prove_autosave(sender, pid, saves_dir, *, sleep=time.sleep, slot=SAVE_SLOT, polls=20):
+    start = previous = snapshot_saves(saves_dir)
+    for key in ("t", "enter"): (sender.send(pid, key), sleep(2.0))  # wait menu, wait one hour
+    for _ in range(polls):
+        sleep(1.5)
+        now = snapshot_saves(saves_dir)
+        if (made := [n[:-4] for n in new_cycle_saves(start, now, slot) if n.lower().endswith(".ess")]) and now == previous: return {**cosave_status(saves_dir, made[0]), "save": made[0]}
+        previous = now
+    return _unverified("NO_AUTOSAVE_WRITTEN")
 def _unlink_save_pair(saves: Path, stem: str):
     for suffix in (".ess", ".skse"): (saves / (stem + suffix)).unlink(missing_ok=True)
 def run_ap_cycle(spec, *, saves_dir, active, refs, launch, close, sender, read_skse_log, judge=None, sleep=time.sleep, now=time.monotonic, slot=SAVE_SLOT, on_hook=None):
@@ -259,9 +247,9 @@ def run_ap_cycle(spec, *, saves_dir, active, refs, launch, close, sender, read_s
             (console_load(sender, pid, slot, sleep=sleep), sleep(float(spec.get("load_wait", 45))))
             if callable(on_hook): on_hook("after_load", pid)
             second = prove_landing(sender, pid, saves_dir=saves, active=active, deadline=now() + budget, sleep=sleep, now=now, slot=slot, newer_than_ns=stamp, markers=markers, exact=exact)
-            evidence.update(reload=second, reload_cosave=cosave_status(saves, slot), cosave_log=cosave_log_gate(read_skse_log()))
+            evidence.update(reload=second, reload_cosave=cosave_status(saves, slot), autosave=prove_autosave(sender, pid, saves, sleep=sleep, slot=slot), cosave_log=cosave_log_gate(read_skse_log()))
             shut(pid)
-            statuses = (second["status"], evidence["reload_cosave"]["status"], evidence["cosave_log"]["status"])
+            statuses = (second["status"], evidence["reload_cosave"]["status"], evidence["autosave"]["status"], evidence["cosave_log"]["status"])
             evidence["status"] = "FAIL" if "FAIL" in statuses else ("UNVERIFIED" if "UNVERIFIED" in statuses else "PASS")
     except Exception as exc: evidence.update(status="FAIL", error=_err(exc))
     finally:
@@ -270,6 +258,6 @@ def run_ap_cycle(spec, *, saves_dir, active, refs, launch, close, sender, read_s
     after = snapshot_saves(saves)
     untouched, created = owner_saves_untouched(before, after, slot), new_cycle_saves(before, after, slot)
     evidence.update(owner_saves_untouched=untouched, cycle_saves=created)
-    for name in created: _unlink_save_pair(saves, name.rsplit(".", 1)[0])
+    for name in (*created, slot + ".ess"): _unlink_save_pair(saves, name.rsplit(".", 1)[0])
     if not untouched: evidence["status"] = "FAIL"
     return evidence

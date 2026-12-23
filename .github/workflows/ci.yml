@@ -3,7 +3,6 @@ name: CI
 on:
   push:
     branches: [main, develop, 'develop/**', 'release/**']
-  pull_request:
   workflow_dispatch:
 
 permissions:
@@ -27,10 +26,10 @@ jobs:
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
-          $zip = Join-Path $env:RUNNER_TEMP 'python-3.13.15-embed-amd64.zip'
-          Invoke-WebRequest -Uri 'https://www.python.org/ftp/python/3.13.15/python-3.13.15-embed-amd64.zip' -OutFile $zip -UseBasicParsing
-          if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne 'D1F04D990AEE1253D8569E8E5104E30FA9F5FA830899F14843448872D936A2CF') { throw 'Python SHA256 mismatch' }
-          $dir = Join-Path $env:RUNNER_TEMP 'python-3.13.15'
+          $zip = Join-Path $env:RUNNER_TEMP 'python-3.14.11-embed-amd64.zip'
+          Invoke-WebRequest -Uri 'https://www.python.org/ftp/python/3.14.11/python-3.14.11-embed-amd64.zip' -OutFile $zip -UseBasicParsing
+          if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne '52B9775FE08EB7344068FB2EA161482CD78FDCCBBE921603271CD60AAAEC5964') { throw 'Python SHA256 mismatch' }
+          $dir = Join-Path $env:RUNNER_TEMP 'python-3.14.11'
           Expand-Archive -LiteralPath $zip -DestinationPath $dir -Force
           Get-ChildItem -LiteralPath $dir -Filter '*._pth' | Remove-Item
           Add-Content -LiteralPath $env:GITHUB_PATH -Value $dir

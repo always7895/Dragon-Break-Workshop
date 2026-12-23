@@ -170,6 +170,44 @@
     ],
     "80285:338780": [
       "Choose Your Installation / Install Base Textures? / Yes"
+    ],
+    "30885:811241": [
+      "I'VE READ AND UNDERSTAND"
+    ],
+    "69609:547984": [
+      "Select Your Skeleton / Male Skeleton / None"
+    ],
+    "163969:828031": [
+      "Skyrim AE v1.7.104"
+    ],
+    "125349:788926": [
+      "Texture Resolution / Choose your textures / 4K Atlases ⭐ ",
+      "Seasons of Skyrim Compatibility / Do you use Seasons? / No ⭐",
+      "Dirt cliffs / Do you want dirt cliff grass? / Yes  ⭐",
+      "Tundra / Grass Color / Rustic Tundra⭐",
+      "The Pine / Pine type / Nordic Pine⭐",
+      "The Rift / Rift type / Ferntastic Rift! ⭐",
+      "Rift Leaf Texture / Pick your leaves / Yellow⭐",
+      "The Marsh / Grass Color / Realistic Mix ⭐",
+      "The Reach / Grass Color / Red Mist Reach⭐",
+      "Volcanic Tundra / Grass Type / Volcanic Wasteland ⭐",
+      "Snow grass / Grass color / White snow grass"
+    ],
+    "52641:859937": [
+      "Navigator / AIO or Modular / All-in-one",
+      "Main file and compatibility patches / Main file / .esl"
+    ],
+    "87261:840555": [
+      "Asset Selection / Choose Meshes / Brighter Foam",
+      "Asset Selection / Choose Texture Size / 4k Textures"
+    ],
+    "145336:626640": [
+      "Options / Main Mod / Main Mod with MCM Menu",
+      "Options / Sneak Spell Light Fix / I do NOT want the fix."
+    ],
+    "97981:644842": [
+      "Step 2 - Mouth Version / Mouth Type / Vanilla",
+      "Step3 - Patches - VM / Patches / AI Overhaul"
     ]
   },
   "variant_subdir": {
@@ -288,7 +326,7 @@
     "266": "Unofficial Skyrim Special Edition Patch - USSEP",
     "659": "SMIM SE 2-08",
     "3532": "Frozen Electrocuted Combustion 6.1.3 1.7.99+",
-    "11669": "Mfg Fix NG 1.0.9",
+    "11669": "Mfg Fix NG 1.0.10",
     "17230": "SSE Engine Fixes 7.0.21",
     "18860": "PrivateProfileRedirector 0.6.3rc1",
     "21654": "AI Overhaul SSE 1.9.5",
@@ -331,9 +369,9 @@
     "120460": "Grab And Throw 3.0.0 1.7.99+",
     "120946": "PGPatcher 2.4.0",
     "133232": "Pandora Behaviour Engine v5.0.0-beta",
-    "133568": "Mfg Fix NG 1.0.9",
+    "133568": "Mfg Fix NG 1.0.10",
     "153122": "Dynamic Location Popups 1.0.2 1.7.99+",
-    "163969": "Save and Load Accelerator for SKSE Cosaves 1.3.2 AE1170"
+    "163969": "Save and Load Accelerator for SKSE Cosaves 1.5.2"
   },
   "fomod_plugins": {
     "Lux Orbis - Patch Hub 4.7 Orbis Patches": [
@@ -739,7 +777,7 @@
       "Normal Maps/NormalMaps": {
         "candidates_sha256": "06d03db42c9dfb831c0acfed35e1d8d1073b26d6923c55f6f93933fdd65585a8",
         "choice": [
-          "2K Normal Maps"
+          "4K Normal Maps"
         ]
       }
     },
@@ -887,7 +925,7 @@
       "Size/Texture Sizes": {
         "candidates_sha256": "746fcc48e9edc547d187dc5b00e940950ba26171aab52206af2619d007c61045",
         "choice": [
-          "2K"
+          "4K"
         ]
       },
       "Metal Options/Choose Metal Color": {
@@ -931,7 +969,7 @@
       "Main/Main Installation": {
         "candidates_sha256": "85d26fbeab3c97439616591106241586bb129d6ea4412e7458c0d0bafda0a186",
         "choice": [
-          "2k"
+          "4k"
         ]
       }
     },
@@ -1089,12 +1127,6 @@
         "choice": [
           "XP32/XMPSSE"
         ]
-      },
-      "Select Your Skeleton/Male Skeleton": {
-        "candidates_sha256": "9bfa52abaf5626e59e420a31a2ad5a1d3d7ae89b86f61a9631544d06ec68150b",
-        "choice": [
-          "FK Diverse Racial Skeletons"
-        ]
       }
     },
     "69933:292614": {
@@ -1223,7 +1255,7 @@
       "Step1/Texture Size": {
         "candidates_sha256": "7bcd40927c34818890ce54dbd5c1f89a693aae7c06ca765feaccc0af7f804003",
         "choice": [
-          "1K Textures"
+          "2K Textures"
         ]
       }
     },

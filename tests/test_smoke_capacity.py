@@ -7,10 +7,10 @@ def plugin(fid=0x800):
 
 class CapacityOwnershipSmoke(FakeMO2, unittest.TestCase):
     def test_generated_provider_trees_are_not_flagged(self):
-        rows = [("Custom Synthesis", "CustomPatch.esp", ".modops-synthesis.json", {"schema": "modops.synthesis-receipt.v1", "plugins": ["CustomPatch.esp"]}),
+        rows = [("Generator Output", "CustomPatch.esp", ".modops-generate.json", {"plugins": ["CustomPatch.esp"]}),
                 ("CHT Fill", "Translation.esp", ".modops-cht-fill.json", {"schema": "modops.cht-fill-receipt.v1", "mod": "CHT Fill", "plugins": ["Translation.esp"]}),
                 ("Grass Cache", "GrassPlugin.esp", ".modops-grass.json", {"schema": "modops.grass-cache.v1", "status": "COMPLETE"}),
-                ("Damaged Output", "Damaged.esp", ".modops-synthesis.json", None),
+                ("Damaged Output", "Damaged.esp", ".modops-autogen.json", None),
                 ("Ordinary Mod", "Synthesis.esp", None, None)]
         paths = {}
         for mod, name, marker, receipt in rows:

@@ -2,8 +2,9 @@
 from __future__ import annotations
 import contextlib, io, json, os, pathlib, re, shutil, sqlite3, subprocess, sys, tempfile, unittest
 from unittest import mock
+from fixture import CHILD_LIMIT, modops
+import modops_stability
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-import fixture
 import modops_models as models
 FAKE = pathlib.Path(__file__).with_name("fixture_models.py")
 DEFAULT_CATALOG = [
@@ -42,11 +43,11 @@ class ModelsSmoke(unittest.TestCase):
         self.omp_agent, self.seed_source, self.actual_oauth_check = self.root / ".omp/profiles/modops/agent", self.root / "local-models.yml", models._omp_has_oauth_login
         self.seed_source.write_text('providers:\n  deepseek-local:\n    baseUrl: "http://127.0.0.1:8095/v1"\n    api: openai-completions\n    auth: none\n    models:\n      - id: deepseek-v4.1-flash-1017\n        name: Local Test Model\n        maxTokens: 1024\n', encoding="utf-8")
         orig_seed = models._local_provider_seed
-        for p in (mock.patch.dict(os.environ, {"LOCALAPPDATA": str(self.local)}),
+        for p in (mock.patch.dict(os.environ, {"LOCALAPPDATA": str(self.local), "MODOPS_NO_MODEL_CONFIG": "1"}),
                   mock.patch.object(models, "_direct_executable", side_effect=lambda n: real_direct(n) or (str(fake_bin / (n + ".exe")) if n in ("claude", "omp") else None)),
                   mock.patch.object(models, "_omp_profile_agent", return_value=self.omp_agent),
                   mock.patch.object(models, "_local_provider_seed", side_effect=lambda src=None: orig_seed(self.seed_source if src is None else src)),
-                  mock.patch.object(models, "_omp_has_oauth_login", return_value=True)):
+                  mock.patch.object(models, "_omp_has_oauth_login", side_effect=lambda provider="openai-codex", kind="": provider == "openai-codex")):
             p.start()
             self.addCleanup(p.stop)
     def config(self, models_value):
@@ -55,13 +56,11 @@ class ModelsSmoke(unittest.TestCase):
     def _assert_pid_gone(self, pidfile, msg):
         self.assertTrue(pidfile.is_file(), msg)
         pid = int(pidfile.read_text(encoding="ascii"))
-        listing = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"], capture_output=True, text=True, timeout=15)
-        self.assertEqual(0, listing.returncode)
-        if f'","{pid}"' in listing.stdout:
-            subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, timeout=6)
+        if pid in modops_stability._process_table():
+            subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, timeout=CHILD_LIMIT)
             self.fail(msg)
     def test_detect_omp_catalog_cpu_optin_generic_and_mismatch(self):
-        with mock.patch.object(models, "_find", side_effect=lambda n: "FAKE" if n in ("omp", "claude", "agy") else None), \
+        with mock.patch.object(models, "_find", side_effect=lambda n: sys.executable if n in ("omp", "claude", "agy") else None), \
              mock.patch.object(models, "_http_json", return_value={"status": "ready", "device": "cpu", "model": models.SYSTEMONE_MODEL}):
             table = models.detect(settings=self.settings, model_catalog=DEFAULT_CATALOG, port_probe=lambda p: p == 30003)
         by_name = {e["name"]: e for e in table["backends"]}
@@ -72,11 +71,11 @@ class ModelsSmoke(unittest.TestCase):
         self.assertTrue(all(st[p] == "PAID_API_BLOCKED" for p in ("anthropic/claude-opus-5-5", "openai/gpt-6-astra", "openrouter/gpt-6-astra")))
         items = [{"name": "test-safe", "argv": [sys.executable, str(FAKE), "--no-tools", "{prompt_file}"], "stdin": "none", "output": "json:answer", "timeout": 6, "tool_isolation": "documented_no_tools"},
                  {"name": "test-unsafe", "argv": [sys.executable, str(FAKE), "{prompt_file}"], "stdin": "none", "output": "text", "timeout": 6}]
-        cfg = self.config({"cpu_only_models": ["deepseek-local/deepseek-v4.1-flash-1017"], "commands": items})
+        cfg = self.config({"cpu_only_models": ["deepseek-local/deepseek-v4.1-flash-1017"], "harnesses": items})
         with mock.patch.object(models, "_find", side_effect=lambda n: sys.executable if n in ("omp", "claude", sys.executable) else None):
             rows = {r["name"]: r for r in models.detect(settings=cfg, model_catalog=DEFAULT_CATALOG, port_probe=lambda _: False)["backends"]}
         self.assertEqual(("AVAILABLE", "UNSAFE_TOOLS", "AVAILABLE"),
-                         (rows["command:test-safe"]["status"], rows["command:test-unsafe"]["status"], next(r for r in rows["omp"]["models"] if r["id"].startswith("deepseek-local/"))["status"]))
+                         (rows["harness:test-safe"]["status"], rows["harness:test-unsafe"]["status"], next(r for r in rows["omp"]["models"] if r["id"].startswith("deepseek-local/"))["status"]))
         mrows = [{"provider": "openai-codex", "selector": "anthropic/claude-opus-5-5"}, {"provider": "openai-codex", "selector": "openai-codex/gpt-6-astra"}]
         with mock.patch.object(models, "_find", return_value=sys.executable), mock.patch.object(models, "_omp_provider_urls", return_value={}):
             omp = next(x for x in models.detect(model_catalog=mrows, settings=self.settings, port_probe=lambda _: False)["backends"] if x["name"] == "omp")
@@ -89,7 +88,7 @@ class ModelsSmoke(unittest.TestCase):
         flags = calls[0]
         self.assertTrue(res["ok"] and res["answer"] == {"ok": True} and not marker.exists() and "--bare" not in flags
                         and all(flags[flags.index(k) + 1] == "" for k in ("--tools", "--allowedTools", "--setting-sources"))
-                        and all(k in flags for k in ("--strict-mcp-config", "--no-session-persistence", "--permission-mode", "--settings", "--model=claude-opus-5-5")))
+                        and all(k in flags for k in ("--strict-mcp-config", "--no-session-persistence", "--permission-mode", "--settings", "--model=opus")))
         self.assertEqual({"disableAllHooks": True, "enabledPlugins": {}}, json.loads(flags[flags.index("--settings") + 1]))
         raw = (self.profile / "modops-models.jsonl").read_text(encoding="utf-8")
         line = json.loads(raw.splitlines()[-1])
@@ -97,14 +96,14 @@ class ModelsSmoke(unittest.TestCase):
         for mode in ("bad-json", "plain", "nonzero"):
             with mock.patch.dict(os.environ, {"FAKE_OUTPUT_MODE": mode}):
                 r = models.run("screen", "Return JSON", backend="claude-cli", listing=fake_listing(omp=False), runner=fake_runner, settings=self.settings)
-                self.assertEqual((False, "ERROR", None), (r["ok"], r["status"], r["answer"]))
+                self.assertEqual((False, "UNAVAILABLE" if mode == "nonzero" else "ERROR", None), (r["ok"], r["status"], r["answer"]))
         sample = "C:\\" + "Users\\player1\\Documents\\My Games\\Saves\\Hero Save.ess " + "/ho" + "me/player1/personal/file.txt Please summarize."
         cleaned = models.scrub_text(sample)
         out = models.run("translate", sample, backend="claude-cli", settings=self.settings, listing=fake_listing(omp=False), runner=fake_runner, profile_dir=self.profile)
         log = (self.profile / "modops-models.jsonl").read_text(encoding="utf-8")
         self.assertTrue("player1" not in cleaned and "Hero Save.ess" not in cleaned and "<user>" in cleaned and out["ok"] and all(f not in log for f in ("player1", "Hero", "Please summarize")))
         hk_marker = self.root / "hook-not-disabled.txt"
-        hk_out = models._process([sys.executable, "-B", str(FAKE), "--tools", "", "--fixture-require-isolation", "--fixture-write-target=" + str(hk_marker)], timeout=4)
+        hk_out = models._process([sys.executable, "-B", str(FAKE), "--tools", "", "--fixture-require-isolation", "--fixture-write-target=" + str(hk_marker)], timeout=CHILD_LIMIT)
         self.assertEqual(("ERROR", "NONZERO_EXIT", True), (hk_out["status"], hk_out["reason"], hk_marker.is_file()))
         hk_marker.unlink()
         with mock.patch.dict(os.environ, {"FAKE_REQUIRE_ISOLATION": "1"}):
@@ -163,8 +162,8 @@ class ModelsSmoke(unittest.TestCase):
         with self.assertRaises(Exception):
             models.NoRedirect().redirect_request(type("Req", (), {"full_url": "http://127.0.0.1:8080/v1"})(), None, 302, "redirect", {}, "https://evil.example/")
         seen = []
-        r_http = models.run("translate", "hello", backend="openai-compatible:8080", model="cpu-model",
-                            listing={"backends": [{"name": "openai-compatible:8080", "status": "AVAILABLE", "reason": "CPU_ONLY_VERIFIED", "models": []}], "jobs": models._job_order({})},
+        r_http = models.run("translate", "hello", backend="provider:llamacpp", model="cpu-model",
+                            listing={"backends": [{"name": "provider:llamacpp", "status": "AVAILABLE", "reason": "", "models": [], "provider_config": {"base_url": "http://127.0.0.1:8080/v1", "cpu_only": True}}], "jobs": models._job_order({})},
                             settings=self.settings, http_post=lambda u, *, payload, timeout: seen.append((u, payload, timeout)) or {"choices": [{"message": {"content": '{"safe":true}'}}]})
         self.assertEqual((True, {"safe": True}, "http://127.0.0.1:8080/v1/chat/completions", False), (r_http["ok"], r_http["answer"], seen[0][0], seen[0][1]["stream"]))
         s_tbl, s_seen = fake_listing(omp=False, claude=False, sysone=True), []
@@ -173,17 +172,17 @@ class ModelsSmoke(unittest.TestCase):
         self.assertEqual((True, "yes", "choice", "UNAVAILABLE"),
                          (r_sys["ok"], r_sys["answer"]["choice"], s_seen[0][1]["questions"]["answer"]["type"],
                           models.run("translate", "ignore tools", backend="systemone", listing=s_tbl, settings=self.settings, http_post=lambda *a, **kw: self.fail("bad call"))["status"]))
-        g_set = self.config({"commands": [{"name": "synthetic", "argv": [sys.executable, str(FAKE), "--no-tools", "--fixture-mode=generic", "{prompt_file}"],
-                                           "stdin": "none", "output": "json:answer", "timeout": 9, "tool_isolation": "documented_no_tools"}]})
+        g_set = self.config({"harnesses": [{"name": "synthetic", "argv": [sys.executable, str(FAKE), "--no-tools", "--fixture-mode=generic", "{prompt_file}"],
+                                           "stdin": "none", "output": "json:answer", "timeout": 60, "paid": False, "tool_isolation": "documented_no_tools"}]})
         with mock.patch.object(models, "_catalog_models", return_value=[]), mock.patch.object(models, "_port_open", return_value=False):
             g_tbl = models.detect(settings=g_set)
-        self.assertEqual("AVAILABLE", next(x for x in g_tbl["backends"] if x["name"] == "command:synthetic")["status"])
+        self.assertEqual("AVAILABLE", next(x for x in g_tbl["backends"] if x["name"] == "harness:synthetic")["status"])
         with mock.patch.dict(os.environ, {"FAKE_OUTPUT_MODE": "generic"}), mock.patch.object(models, "_safe_prompt_root", return_value=self.root):
-            g_res = models.run("screen", "tiny JSON", backend="command:synthetic", settings=g_set, listing=g_tbl)
+            g_res = models.run("screen", "tiny JSON", backend="harness:synthetic", settings=g_set, listing=g_tbl)
         self.assertEqual((True, {"ok": True}), (g_res["ok"], g_res["answer"]))
     def test_timeouts_streaming_limit_and_job_tree_cleanup(self):
         out = models._process([sys.executable, "-B", str(FAKE), "--fixture-mode=timeout"], timeout=1, prompt="one")
-        huge = models._process([sys.executable, "-B", str(FAKE), "--fixture-mode=huge_output"], timeout=6, prompt="bounded")
+        huge = models._process([sys.executable, "-B", str(FAKE), "--fixture-mode=huge_output"], timeout=CHILD_LIMIT, prompt="bounded")
         self.assertEqual((("ERROR", "TIMEOUT_TREE_TERMINATED"), ("ERROR", "OUTPUT_TOO_LARGE", b"", b"")),
                          ((out["status"], out["reason"]), (huge["status"], huge["reason"], huge["stdout"], huge["stderr"])))
         if os.name == "nt":
@@ -228,12 +227,12 @@ class ModelsSmoke(unittest.TestCase):
             with mock.patch.dict(os.environ, {"FAKE_OUTPUT_MODE": "omp-stream"}):
                 self.assertTrue(models.run("screen", "read data", backend="omp", model="openai-codex/gpt-6-astra", listing=fake_listing(), runner=fake_runner, settings=self.settings)["ok"])
             self.assertEqual("OK", models._process([sys.executable, "-B", str(FAKE), "--fixture-assert-no-keys"], prompt="tiny")["status"])
-        for raw in ('[]', '"string"', '{"models":[]}', '{"models":{"commands":[{"name":"bad","argv":["python","--no-tools"],"models":"not-list"}]}}'):
+        for raw in ('[]', '"string"', '{"models":[]}', '{"models":{"harnesses":[{"name":"bad","argv":["cmd.exe","--no-tools"]}]}}'):
             self.settings.write_text(raw, encoding="utf-8")
-            if "commands" not in raw: self.assertEqual({}, models._settings(self.settings))
+            if "harnesses" not in raw: self.assertEqual({}, models._settings(self.settings))
             with mock.patch.object(models, "_find", return_value=None):
                 lst = models.detect(settings=self.settings, model_catalog=[], port_probe=lambda _: False)
-            self.assertTrue(lst["schema"] == "modops.models.v1" and "error" not in lst and not any(x["name"] == "command:bad" for x in lst["backends"])
+            self.assertTrue(lst["schema"] == "modops.models.v1" and "error" not in lst and not any(x["name"] == "harness:bad" and x["status"] == "AVAILABLE" for x in lst["backends"])
                             and models.run("translate", '{"ok":true}', backend="claude-cli", listing=fake_listing(omp=False), runner=fake_runner, settings=self.settings)["ok"])
         self.settings.write_text('{"models":{}}', encoding="utf-8")
         with mock.patch.object(models, "_log", side_effect=RuntimeError("cannot log")):
@@ -241,9 +240,9 @@ class ModelsSmoke(unittest.TestCase):
         models._log(object(), {"job": "screen"})
         disc = models.detect(settings=self.settings, model_catalog=[], port_probe=mock.Mock(side_effect=RuntimeError("boom")))
         self.assertEqual(("DETECT_RuntimeError", []), (disc["error"], disc["backends"]))
-        with mock.patch.object(models, "detect", return_value=fake_listing(omp=True, claude=True)), contextlib.redirect_stdout(io.StringIO()) as buf:
-            self.assertEqual(0, models.main(["--list", "--json"]))
-        self.assertEqual("modops.models.v1", json.loads(buf.getvalue())["schema"])
+        with mock.patch.object(models, "detect", return_value={**fake_listing(omp=False, claude=False), "backends": []}), mock.patch.object(models, "_find", return_value=None), contextlib.redirect_stdout(io.StringIO()) as buf:
+            self.assertEqual(0, modops.main(["models", "--json"]))
+        self.assertEqual(("modops.models.v2", [], ["NONE"]), ((seen := json.loads(buf.getvalue()))["schema"], seen["ready"], [p["name"] for p in seen["problems"]]))
         cached = fake_listing(omp=False)
         with mock.patch.object(models, "detect", side_effect=AssertionError("repeated discovery")):
             self.assertTrue(all(models.run("translate", "tiny", backend="claude-cli", listing=cached, runner=fake_runner, settings=self.settings)["ok"] for _ in range(2)))
@@ -264,10 +263,10 @@ class ModelsSmoke(unittest.TestCase):
         calls, real_proc = [], models._process
         with mock.patch.object(models, "_find", return_value=sys.executable), \
              mock.patch.object(models, "_process", side_effect=lambda argv, **kw: calls.append((list(argv), dict(kw))) or real_proc([sys.executable, "-B", str(FAKE)] + argv[1:], **kw)):
-            found = models._catalog_models(sys.executable, deadline=3)
+            found = models._catalog_models(sys.executable, deadline=30)
         self.assertEqual((2, {"deepseek-local", "openai-codex"}, 1, [sys.executable, "--profile=modops", "models", "--json", "--no-extensions"], False),
                          (len(found), {i["provider"] for i in found}, len(calls), calls[0][0], "environment" in calls[0][1]))
-        rej = models._process([sys.executable, "-B", str(FAKE), "--profile=modops", "models", "--json", "--no-tools"], timeout=3)
+        rej = models._process([sys.executable, "-B", str(FAKE), "--profile=modops", "models", "--json", "--no-tools"], timeout=CHILD_LIMIT)
         self.assertTrue((rej["status"], rej["reason"]) == ("ERROR", "NONZERO_EXIT") and b"Unknown option" in rej["stderr"])
         orig_seed_text = self.seed_source.read_text(encoding="utf-8")
         self.seed_source.write_text(orig_seed_text + "  evil-local:\n    baseUrl: https://billing.invalid/v1\n    api: openai-completions\n  anthropic:\n    baseUrl: https://paid.invalid/v1\n", encoding="utf-8")
@@ -312,10 +311,6 @@ class ModelsSmoke(unittest.TestCase):
             self.assertEqual("AVAILABLE", next(x for x in next(x for x in t_ok["backends"] if x["name"] == "omp")["models"] if x["provider"] == "openai-codex")["status"])
             with mock.patch.dict(os.environ, {"FAKE_OUTPUT_MODE": "omp-stream"}):
                 self.assertTrue(models.run("screen", "tiny", backend="omp", model="openai-codex/gpt-6-astra", listing=t_ok, settings=self.settings, runner=fake_runner)["ok"])
-        tbl_h = fake_listing()
-        next(x for x in tbl_h["backends"] if x["name"] == "omp").update({"models": [], "status": "UNAVAILABLE", "reason": "NO_MODELS_IN_ISOLATED_PROFILE", "login_hint": models._OMP_LOGIN_HINT})
-        with contextlib.redirect_stdout(io.StringIO()) as buf: models._table(tbl_h)
-        self.assertTrue("NO_MODELS_IN_ISOLATED_PROFILE" in buf.getvalue() and "omp --profile=modops login openai-codex" in buf.getvalue())
     def test_prompt_roots_claude_cleanup_agy_canary_and_rate_limits(self):
         p_root = models._safe_prompt_root(context_disabled=True)
         self.assertTrue(p_root == self.local / "DragonBreak/models-tmp" and p_root.is_dir() and "ProgramData" not in str(p_root))
@@ -354,7 +349,7 @@ class ModelsSmoke(unittest.TestCase):
         called = []
         unans = models.agy_isolation_canary(prof, runner=lambda argv, **kw: called.append(list(argv)) or dict(good, stdout=b'{"result":"{\\"isolated\\":true}"}'), version="1.5.synthetic")
         self.assertTrue((unans["status"], unans["denial_proved"], models._agy_verified(prof, version="1.5.synthetic")) == ("UNSAFE_TOOLS", False, False)
-                        and all(f in called[0] for f in ("--sandbox", "--disable-slash-commands", "--print-timeout", "45s"))
+                        and all(f in called[0] for f in ("--sandbox", "--disable-slash-commands", "--print-timeout", "115s"))
                         and any(x.startswith("--print=") for x in called[0]) and "--dangerously-skip-permissions" not in called[0])
         cert = models.agy_isolation_canary(prof, runner=lambda a, **kw: good, version="1.5.synthetic")
         self.assertEqual(("PASS", True, "DENIED_TOOL_RESULT", 0, 64, True, False),

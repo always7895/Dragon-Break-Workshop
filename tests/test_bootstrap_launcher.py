@@ -1,6 +1,7 @@
 """Execute the real C# Python bootstrap with fake downloads and probes only."""
 import hashlib, io, json, subprocess, tempfile, unittest, zipfile
 from pathlib import Path
+from fixture import CHILD_LIMIT
 ROOT = Path(__file__).resolve().parents[1]
 CSC = Path(r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe")
 HARNESS = (Path(__file__).parent / "fixtures" / "bootstrap_harness.cs").read_text(encoding="utf-8")
@@ -18,7 +19,7 @@ class LauncherBootstrapOffline(unittest.TestCase):
         cls.harness, cls.marker = d / "BootstrapHarness.exe", d / "Marker.exe"
         for cmd in ([str(CSC), "/nologo", "/target:exe", f"/out:{cls.harness}", "/reference:System.Web.Extensions.dll", "/reference:System.Core.dll", "/reference:System.IO.Compression.dll", "/reference:System.IO.Compression.FileSystem.dll", str(ROOT / "tools/launcher/Bootstrap.cs"), str(src)],
                     [str(CSC), "/nologo", f"/out:{cls.marker}", str(msrc)]):
-            b = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+            b = subprocess.run(cmd, capture_output=True, text=True, timeout=CHILD_LIMIT)
             if b.returncode: raise AssertionError(b.stdout + b.stderr)
 
     def setUp(self):
@@ -48,7 +49,7 @@ class LauncherBootstrapOffline(unittest.TestCase):
         self.lock.write_text(json.dumps(self.pins), encoding="utf-8")
 
     def run_bootstrap(self, mode="normal"):
-        r = subprocess.run([str(self.harness), str(self.project), str(self.archive), mode, str(self.marker)], capture_output=True, text=True, timeout=20)
+        r = subprocess.run([str(self.harness), str(self.project), str(self.archive), mode, str(self.marker)], capture_output=True, text=True, timeout=CHILD_LIMIT)
         self.assertEqual(0, r.returncode, r.stderr)
         return json.loads(r.stdout)
 
@@ -56,6 +57,11 @@ class LauncherBootstrapOffline(unittest.TestCase):
         r1 = self.run_bootstrap()
         self.assertEqual((True, 1, 1, str((self.runtime / "python.exe").resolve()), "python313.zip\n.\n../../tools\n"),
                          (r1["ok"], r1["downloads"], r1["probes"], r1["exe"], (self.runtime / "python313._pth").read_text()))
+        self.setUp()
+        self.assertEqual((False, 1), (lambda r: (r["ok"], r["downloads"]))(self.run_bootstrap("cable-pulled-alone")))  # the automatic check asks again later
+        self.setUp()
+        self.assertEqual((True, 3), (lambda r: (r["ok"], r["downloads"]))(self.run_bootstrap("cable-pulled")))  # goes on when the network is back
+        self.assertIn("Command = (folder, arguments) => PythonRun.Command(folder, arguments, true);", (ROOT / "tools/launcher/Service.cs").read_text(encoding="utf-8-sig"))  # a newly pinned Python needs nobody
         r2 = self.run_bootstrap()
         self.assertEqual((True, 0, 1), (r2["ok"], r2["downloads"], r2["probes"]))
         (self.runtime / "python.exe").write_bytes(b"tampered")
@@ -101,5 +107,7 @@ class LauncherBootstrapOffline(unittest.TestCase):
         self.assertTrue(not rf["ok"] and rf["probes"] == 1 and "compatibility probe" in rf["error"])
         self.setUp()
         self.lock.unlink()
+        self.assertIn("解壓縮", self.run_bootstrap()["error"])  # opened from inside the zip
+        (self.project / ".bootstrap").rmdir() if (self.project / ".bootstrap").exists() else None
         ri = self.run_bootstrap("installed")
         self.assertEqual((True, 0, 0, "compatible-python.exe", False), (ri["ok"], ri["downloads"], ri["probes"], ri["exe"], (self.project / ".bootstrap").exists()))

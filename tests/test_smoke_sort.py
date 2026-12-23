@@ -1,4 +1,4 @@
-import struct, unittest
+import shutil, struct, unittest
 from pathlib import Path
 from fixture import FakeMO2, modops
 from modops_conflicts import ordered_mods, plugin_paths, priority_order, scan_files, scan_plugins
@@ -42,7 +42,7 @@ class SortAndConflictSmoke(FakeMO2, unittest.TestCase):
         (self.mo2 / "mods/SKSE Scripts").mkdir()
         modops.write_profile(self.ctx, [])
         self.assertIn("+SKSE Scripts", (self.ctx.profile_dir / "modlist.txt").read_text(encoding="utf-8"))
-        (self.mo2 / "mods/SKSE Scripts").rmdir()
+        shutil.rmtree(self.mo2 / "mods/SKSE Scripts")  # it has a note for Mod Organizer by now
         for n, m in (("A", []), ("B", []), ("C", []), ("D", ["A.esp"])):
             self.make_mod(n, n + ".esp", tes4(m))
         ents, pfile = [self.entry(n) for n in ("A", "B", "C", "D")], self.ctx.profile_dir / "plugins.txt"

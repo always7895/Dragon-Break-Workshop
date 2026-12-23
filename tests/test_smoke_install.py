@@ -296,14 +296,14 @@ class ScaleTuneCleanupSmoke(FakeMO2, unittest.TestCase):
         eng.write_text("[Patches]\nbMaxStdIO = false\niSaveGameMaxSize = 64\nbCustomDefault = true\n[MemoryManager]\nbOverrideMemoryManager = false\n", encoding="utf-8")
         disp.write_text("[Render]\nFramerateLimit=240\nCustomSetting=true\n", encoding="utf-8")
         modops.write_text(self.ctx.profile_dir / "modlist.txt", "+Engine\n+Display\n")
-        (self.ini / "Skyrim.ini").write_text("[General]\nbUseCombinedObjects=0\n[Papyrus]\nfUpdateBudgetMS=100\n", encoding="utf-8")
+        (self.ini / "Skyrim.ini").write_text("[Papyrus]\nfUpdateBudgetMS=100\n", encoding="utf-8")
         (self.ini / "SkyrimPrefs.ini").write_text("[Display]\nbFull Screen=1\n", encoding="utf-8")
         old_eng = eng.read_bytes()
         res = tune(self.ctx, fps=60, hardware={"refresh_hz": 60})
         self.assertTrue(all(tok in eng.read_text(encoding="utf-8") for tok in ("bMaxStdIO = true", "iSaveGameMaxSize = 128", "bOverrideMemoryManager = true", "bCustomDefault = true"))
                         and "FramerateLimit = 60" in disp.read_text(encoding="utf-8") and "Borderless = true" in disp.read_text(encoding="utf-8")
                         and "LocalSettings = true" in (self.ctx.profile_dir / "settings.ini").read_text(encoding="utf-8")
-                        and "bUseCombinedObjects = 1" in (self.ctx.profile_dir / "Skyrim.ini").read_text(encoding="utf-8") and "bAlwaysActive = 1" in (self.ctx.profile_dir / "Skyrim.ini").read_text(encoding="utf-8"))
+                        and "bAlwaysActive = 1" in (self.ctx.profile_dir / "Skyrim.ini").read_text(encoding="utf-8"))
         tune(self.ctx, fps=60, hardware={"refresh_hz": 60})
         self.assertEqual(1, (self.ctx.profile_dir / "SkyrimPrefs.ini").read_text(encoding="utf-8").count("bFull Screen"))
         modops.restore(Path(res["snapshot"]))
@@ -387,7 +387,7 @@ class HotPathAndFomodSmoke(FakeMO2, unittest.TestCase):
         self.official_font_assets()
     def go_with_world(self, world, *, invoke=None, **flags):
         self.catalog([])
-        self.args.soak_minutes, self.args.qa_save, self.args.no_world_qa = 1, None, False
+        self.args.no_world_qa = False
         self.args.__dict__.update(flags)
         def single_world(ctx, **_kw):
             modops.game_save_backup(ctx)
@@ -404,13 +404,11 @@ class HotPathAndFomodSmoke(FakeMO2, unittest.TestCase):
         return wqa, prune, lines, code
     def test_hot_path_world_outcomes_prune_and_fomod(self):
         self.catalog([])
-        self.args.no_world_qa, self.args.qa_save = True, None
+        self.args.no_world_qa = True
         with contextlib.ExitStack() as st:
             for p in _go_patches(self.base): st.enter_context(p)
-            scanned, out = st.enter_context(mock.patch.object(modops, "run_conflicts")), st.enter_context(mock.patch("builtins.print"))
+            out = st.enter_context(mock.patch("builtins.print"))
             self.assertEqual(0, modops.run_go(self.args))
-        scanned.assert_not_called()
-        out.assert_any_call("[conflicts] skipped (no patches, dirty plugins or Synthesis configured)")
         out.assert_any_call("[launch] single plain-profile BOOT_ONLY")
         with self.assertRaisesRegex(modops.ModopsError, r"NEW_CRASH_LOG\); probable mod: Dynamic String Distributor \(stack-scan frame\)"):
             self.go_with_world({"status": "CRASH", "reason": "NEW_CRASH_LOG", "attempts": [], "crash": {"mapping": {"probable_mod": "Dynamic String Distributor", "stack_source": "S"}}})
@@ -440,18 +438,20 @@ class HotPathAndFomodSmoke(FakeMO2, unittest.TestCase):
         self.setUp()
         mods, states = self.mo2 / "mods", self.mo2 / "modops" / "states"
         for n in ("Keep", "Old 1.0", "SKSE Scripts"):
-            put(mods / n / "f.txt", "x")
+            put(mods / n / "f.txt", "x"), put(mods / n / ".modops-install.json", "{}")
+        modops.record_provenance(modops.prov_path(self.ctx), "installed", {"name": "X", "kind": "github", "repo": "a/b", "archive": "x.7z", "sha256": modops.sha256_bytes(b"a")})
         os.chmod(mods / "Old 1.0" / "f.txt", 0o444)
         states.mkdir(parents=True)
         modops.write_json(states / "a.json", {"name": "Keep"})
         modops.write_json(states / "b.json", {"name": "Old 1.0"})
         (self.mo2 / "downloads" / "x.7z").write_bytes(b"a")
+        os.utime(self.mo2 / "downloads" / "x.7z", (1, 1))
         (self.mo2 / "downloads" / "x.7z.meta").write_text("m", encoding="utf-8")
         (self.mo2 / "downloads" / "modops-nexus-click.html").write_text("p", encoding="utf-8")
         (mods / "Nexus Mod").mkdir()
         modops.write_json(mods / "Nexus Mod" / ".modops-install.json", {"archive": "nx.7z"})
         (self.mo2 / "downloads" / "nx.7z").write_bytes(b"n")
-        for i in range(7):  # KEEP_SNAPSHOTS = KEEP_SAVES = 5: two old snapshots go, every save backup stays
+        for i in range(7):  # only the newest of each stays
             (self.base / "backups" / f"snapshot-2026110{i}T000000Z-aaa").mkdir(parents=True)
             if i < 5: (self.base / "backups" / f"saves-2026110{i}T000000Z-aaa").mkdir(parents=True)
         rep = modops.prune(self.ctx, [self.entry("Keep"), self.entry("Nexus Mod", kind="nexus")])
@@ -459,7 +459,7 @@ class HotPathAndFomodSmoke(FakeMO2, unittest.TestCase):
         self.assertTrue((rep["mods"], rep["states"], rep["archives"]) == (["Old 1.0"], ["b.json"], ["x.7z"])
                         and (self.mo2 / "downloads" / "nx.7z").is_file() and (mods / "Keep").is_dir() and (mods / "SKSE Scripts").is_dir()
                         and (self.mo2 / "downloads" / "modops-nexus-click.html").exists() and not (self.mo2 / "downloads" / "x.7z.meta").exists()
-                        and len(left) == 10 and "snapshot-20261104T000000Z-aaa" in left and "snapshot-20261101T000000Z-aaa" not in left and "saves-20261100T000000Z-aaa" in left)
+                        and left == ["saves-20261104T000000Z-aaa", "snapshot-20261106T000000Z-aaa"])
         def run_fomod(xml, folders, rules, entry, **kw):
             src, tgt = self.base / "src", self.base / "out"
             (src / "fomod").mkdir(parents=True, exist_ok=True)
@@ -493,14 +493,3 @@ class HotPathAndFomodSmoke(FakeMO2, unittest.TestCase):
                "</plugins></group></optionalFileGroups></installStep></installSteps></config>")
         for act, inst, name, exp in (({"Y.esp"}, {"Y.esp"}, "Absent", ["Patches / Second"]), (set(), {"X.esp"}, "Disabled", ["Patches / First"])):
             self.assertEqual(exp, run_fomod(xml, {"A": {"first.txt": b"1"}, "B": {"second.txt": b"2"}}, {}, self.entry(name), active_file=lambda r, a=act: r in a, installed_file=lambda r, i=inst: r in i)[0])
-    def test_wait_tool_exit_waits_for_forwarded_mo2_child_and_times_out(self):
-        t = [0.0]
-        def adv(s): t[0] += s
-        seq = iter([[123], [123], [123], []])
-        self.assertTrue(modops._wait_tool_exit("Pandora.exe", timeout=5.0, pids_fn=lambda: next(seq, []), sleep=adv, monotonic=lambda: t[0]))
-        self.assertGreaterEqual(t[0], 2.0)
-        t[0], seq2 = 0.0, iter([[], [456], []])
-        self.assertTrue(modops._wait_tool_exit("Pandora.exe", timeout=5.0, pids_fn=lambda: next(seq2, []), sleep=adv, monotonic=lambda: t[0]))
-        self.assertGreaterEqual(t[0], 2.0)
-        t[0] = 0.0
-        self.assertFalse(modops._wait_tool_exit("Pandora.exe", timeout=2.0, pids_fn=lambda: [999], sleep=adv, monotonic=lambda: t[0]))

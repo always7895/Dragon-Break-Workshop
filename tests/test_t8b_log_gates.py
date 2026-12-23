@@ -4,6 +4,7 @@ from pathlib import Path
 from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
+import fixture  # noqa: F401  a quiet PC
 import modops_loggates as gates, modops_pandora as pandora, modops_uiqa as ui, modops_vision as vision, modops_worldqa as wq  # noqa: E402
 ALLOW = gates.load_allowlists()
 OAR_OK = ("[20:07:16.079] [1] [I] Creating replacement animations for Actors\\Ambient\\Hare\\...\n"

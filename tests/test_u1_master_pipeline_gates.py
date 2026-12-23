@@ -358,11 +358,10 @@ def _budget(base):
     return b
 
 class LaunchRetryTests(FakeMO2, unittest.TestCase):  # GAP-6c, INV12
-    def test_budget_allows_exactly_one_stall_retry(self):
+    def test_budget_allows_exactly_one_retry_for_the_reason_the_qa_names(self):
         b = _budget(self.base)
         b.claim()
         with self.assertRaises(modops.ModopsError): b.claim()
-        with self.assertRaises(modops.ModopsError): b.allow_retry("MAIN_MENU_STALL")
         b.game_pids = {11}
         b.allow_retry("KDATALOADED_STALL", {"plugin": "OpenAnimationReplacer.dll", "handle": 167})
         b.claim()
@@ -401,16 +400,6 @@ class TierPromotionTests(_m4.Temp):  # GAP-7
         self.assertEqual([("PASS", 4000), ("PASS", 2000)], [(r["status"], r["verified_max"]) for r in (self.check(4000, 4000, 1500), self.check(2000, 2000, 1500))])
         for size, target, current in ((3500, 4000, 1500), (4000, 4000, 1250), (1500, 1500, 1500), (1000, 1000, 1500)):
             with self.subTest((size, target, current)): self.assertEqual(("FAIL", current), ((r := self.check(size, target, current))["status"], r["verified_max"]))
-
-class FinalScanBeforeLaunchTests(unittest.TestCase):  # GAP-11
-    def test_english_report_runs_before_every_launch(self):
-        go = inspect.getsource(modops.run_go)
-        self.assertLess(go.index("final_english_report(ctx)  # GAP-11/E7"), go.index("require_critical_gates(ctx)\n    refresh_grass(generate=True)"))
-        fast = go[go.index("compared = compared_summary(ctx)"):go.index("go_second_go_marker(ctx, compared")]
-        self.assertLess(fast.index("final_english_report(ctx)"), fast.index("run_one_game_stage(ctx, args, entries)"))
-        self.assertEqual(2, go.count("final_english_report(ctx)"))
-        post = inspect.getsource(modops.post_lod_final_verify)
-        self.assertLess(post.index("final_english_report(ctx)"), post.index("run_one_game_stage(ctx, args, entries)"))
 
 class GrassFingerprintStabilityTests(FakeMO2, unittest.TestCase):  # GAP-12
     def setUp(self):

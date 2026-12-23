@@ -6,7 +6,7 @@
   "mode": "mo2_gui_automated",
   "pin": {
     "label": "DynDOLOD",
-    "version": "DynDOLOD 3 Standalone Alpha-221.1 (3.0.0.221)",
+    "version": "Alpha-221.1",
     "source": "https://www.nexusmods.com/skyrimspecialedition/mods/68518 (DynDOLOD 3 Alpha-221.1)",
     "sha256": {
       "9f782200dd22ef5a4ebe329fb7d95c7ce97a04125078bdd6fd5c5ef8e40b4dc6": "DynDOLODx64.exe 3.0.0.221"
@@ -38,5 +38,77 @@
     ],
     "proof_regex": "Save DynDOLOD plugins, save plugins and zip output"
   },
-  "log_errors": "(?m)^.*(?:\\bFatal: |LODGen process error, exit code|LOD generation error: |LOD meshes generation error: |Occlusion generation aborted|Occlusion\\.esp is not the last plugin|Not all textures were converted|Executing Texconv failure|Error: Could not save: |Error: Unable to save file: |LODGen failed to generate object LOD).*$"
+  "log_errors": "(?m)^.*(?:\\bFatal: |LODGen process error, exit code|LOD generation error: |LOD meshes generation error: |Occlusion generation aborted|Occlusion\\.esp is not the last plugin|Not all textures were converted|Executing Texconv failure|Error: Could not save: |Error: Unable to save file: |LODGen failed to generate object LOD).*$",
+  "grass_lod": {
+    "source": "https://dyndolod.info/Help/Grass-LOD and https://dyndolod.info/Mods/Community-Shaders, read 2026-12-23",
+    "files": [
+      {
+        "why": "Billboards for both grass kinds; Community Shaders wants HD ones with ambient 100, direct 0, smoothness 0.",
+        "path": "Presets/DynDOLOD_SSE_TexGen.ini",
+        "section": "TexGen",
+        "on": {
+          "GrassBillboards": 1,
+          "GrassHDBillboards": 1,
+          "GrassHDBillboardsDirect": 0,
+          "GrassHDBillboardsAmbient": 100,
+          "GrassHDBillboardsSmoothness": 0
+        },
+        "off": {
+          "GrassBillboards": 0,
+          "GrassHDBillboards": 0
+        }
+      },
+      {
+        "why": "0 would find Community Shaders' Grass Optimizations and replace grass LOD by its own near-grass models.",
+        "path": "TexGen_SSE.INI",
+        "section": "TexGen",
+        "on": {
+          "CSGrassOptimizations": -1
+        },
+        "off": {
+          "CSGrassOptimizations": 0
+        }
+      },
+      {
+        "why": "Only the advanced window has grass LOD. Billboard 5 with full back light matches the grass lighting of Community Shaders.",
+        "path": "DynDOLOD_SSE.ini",
+        "section": "DynDOLOD",
+        "on": {
+          "Wizard": 0,
+          "CSGrassOptimizations": -1,
+          "ComplexGrassBillboard": 5,
+          "ComplexGrassBacklightMask": 100
+        },
+        "off": {
+          "Wizard": 1,
+          "CSGrassOptimizations": 0,
+          "ComplexGrassBillboard": 4,
+          "ComplexGrassBacklightMask": 0
+        }
+      }
+    ],
+    "tiers": [
+      {
+        "why": "Looks first: full grass up to the large reference distance (11 cells), billboards beyond. HD billboards have twice the triangles, so the manual says 50 % or less.",
+        "min_vram_gib": 20,
+        "min_ram_gib": 64,
+        "mode": 2,
+        "density": 50
+      },
+      {
+        "why": "Manual: mode 1 (full grass in the loaded cells only) is the faster one.",
+        "min_vram_gib": 10,
+        "min_ram_gib": 32,
+        "mode": 1,
+        "density": 50
+      },
+      {
+        "why": "Manual: lower the density for weak cards and little memory.",
+        "min_vram_gib": 6,
+        "min_ram_gib": 16,
+        "mode": 1,
+        "density": 25
+      }
+    ]
+  }
 }

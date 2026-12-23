@@ -55,8 +55,9 @@ class ChtFillGoSmoke(FakeMO2, unittest.TestCase):
                               all(tr.plugin_header(self.output / p)["esl"] for p in first["plugins"])))
             prof = self.read_profile()
             mod_lines = prof["modlist.txt"].decode().splitlines()
-            self.assertEqual((["+" + tr.FILL_MOD, "-ModOps Generated 001_separator"], True, ["*" + p for p in first["plugins"]], first["plugins"]),
+            self.assertEqual((["+" + tr.FILL_MOD, "-自動產生（請勿刪除）_separator"], True, ["*" + p for p in first["plugins"]], first["plugins"]),
                              (mod_lines[:2], modops._separator_managed(self.mo2 / "mods" / mod_lines[1][1:]), prof["plugins.txt"].decode().splitlines()[-2:], prof["loadorder.txt"].decode().splitlines()[-2:]))
+            (self.output / "meta.ini").write_text("[General]\ncomments=x\n", encoding="utf-8")  # MO2 and our notes write it: no reason to build again
             self.assertEqual((True, 1, prof, False, False),
                              (modops.generate_cht_fill(self.ctx)["cached"], pipeline.call_count, self.read_profile(),
                               tr.FILL_MOD in self.receipt()["inputs"]["enabled_low_first"], any(tr.FILL_MOD in p for p in self.receipt()["inputs"]["files"])))
@@ -64,58 +65,25 @@ class ChtFillGoSmoke(FakeMO2, unittest.TestCase):
             self.assertEqual(({self.output / p for p in first["plugins"]}, False), ({Path(r["path"]) for r in rep["fill"]["files"]}, (self.output / "reports").exists()))
     def test_hand_dictionary_sync_and_separators(self):
         import modops_model_translate as mt
-        for auth in (False, True):
-            with self.subTest(auth=auth), mock.patch.object(mt, "sync_hand_dictionary", return_value=None) as sync, mock.patch.object(mt, "go_model_translation", return_value={}) as translate:
-                self.ctx._model_translation_authorized = auth
-                modops.generate_cht_fill(self.ctx)
-                self.assertEqual((0 if auth else 1, 1 if auth else 0), (sync.call_count, translate.call_count))
-                if not auth: sync.assert_called_once_with(self.ctx, self.ctx.profile_dir, self.dictionary)
-        self.ctx._model_translation_authorized = False
+        with mock.patch.object(mt, "sync_hand_dictionary", return_value=None) as sync:
+            modops.generate_cht_fill(self.ctx)
+        sync.assert_called_once_with(self.ctx, self.ctx.profile_dir, self.dictionary)
         with mock.patch.object(mt, "sync_hand_dictionary", side_effect=OSError("locked")):
             self.assertEqual(2, len(modops.generate_cht_fill(self.ctx)["plugins"]))
-        sep = self.mo2 / "mods" / "ModOps Generated 003_separator"
+        sep = self.mo2 / "mods" / "自動產生（請勿刪除）（續 2）_separator"
         sep.mkdir()
         (sep / ".modops-separator").write_text("Skyrim-ModOps separator\n", encoding="utf-8")
         (sep / "meta.ini").write_text("[General]\ncategory=0\n", encoding="utf-8")
-        self.profile("+B\n-ModOps Generated 003_separator\n+A\n", "*A.esp\n*B.esp\n")
+        self.profile("+B\n-自動產生（請勿刪除）（續 2）_separator\n+A\n", "*A.esp\n*B.esp\n")
         modops.generate_cht_fill(self.ctx)
-        self.assertEqual(["+" + tr.FILL_MOD, "+B", "-ModOps Generated 003_separator", "+A"], (self.ctx.profile_dir / "modlist.txt").read_text(encoding="utf-8").splitlines())
+        self.assertEqual(["+" + tr.FILL_MOD, "+B", "-自動產生（請勿刪除）（續 2）_separator", "+A"], (self.ctx.profile_dir / "modlist.txt").read_text(encoding="utf-8").splitlines())
         other_sep = self.mo2 / "mods" / "Other_separator"
-        for s in (self.mo2 / "mods").glob("ModOps Generated *_separator"): modops.shutil.rmtree(s)
+        for s in (self.mo2 / "mods").glob("自動產生*_separator"): modops.shutil.rmtree(s)
         other_sep.mkdir()
         self.profile("+B\n-Other_separator\n+A\n", "*A.esp\n*B.esp\n")
         modops.generate_cht_fill(self.ctx)
-        self.assertEqual((["+" + tr.FILL_MOD, "-ModOps Generated 001_separator", "+B", "-Other_separator", "+A"], True),
+        self.assertEqual((["+" + tr.FILL_MOD, "-自動產生（請勿刪除）_separator", "+B", "-Other_separator", "+A"], True),
                          ((self.ctx.profile_dir / "modlist.txt").read_text(encoding="utf-8").splitlines(), other_sep.is_dir()))
-    def test_synthesis_exclusion_and_ordering(self):
-        import modops_synthesis as synthesis
-        self.mod("Synthesis Output", "Synthesis.esp", "Iron Sword")
-        out = self.mo2 / "mods" / "Synthesis Output"
-        modops.write_json(out / synthesis.RECEIPT, {"schema": "modops.synthesis-receipt.v1", "plugins": ["Synthesis.esp"], "files": synthesis._tree(out, exclude=(synthesis.RECEIPT,))})
-        cfg = {"enabled": True, "output_mod": "Synthesis Output", "outputs": ["Synthesis.esp"], "patchers": {"Example": {}}}
-        modops.write_json(self.ctx.catalogue, {"entries": [], "synthesis": cfg})
-        self.profile("+Synthesis Output\n+B\n+A\n", "*A.esp\n*B.esp\n*Synthesis.esp\n")
-        gen = modops.generate_cht_fill(self.ctx)
-        self.assertEqual((2, False, False, True, True),
-                         (len(gen["plugins"]), "Synthesis.esp" in self.receipt()["inputs"]["active_plugins"], "Synthesis Output" in self.receipt()["inputs"]["enabled_low_first"],
-                          "+Synthesis Output" in self.read_profile()["modlist.txt"].decode(), "*Synthesis.esp" in self.read_profile()["plugins.txt"].decode()))
-        (out / "Synthesis.esp").write_bytes((out / "Synthesis.esp").read_bytes() + b"changed")
-        self.assertTrue(modops.generate_cht_fill(self.ctx)["cached"])
-        res = {"status": "CURRENT", "output_mod": "Synthesis Output", "plugins": ["Synthesis.esp"]}
-        with mock.patch.object(modops, "ensure_synthesis_bundle", return_value={}), mock.patch.object(modops, "run_synthesis", return_value=res):
-            entries, _ = modops.apply_synthesis(self.ctx, [], cfg)
-            for fn in ("plugins.txt", "loadorder.txt"):
-                p = self.ctx.profile_dir / fn
-                rows = p.read_text(encoding="utf-8-sig").splitlines()
-                pr = next(r for r in rows if r.lstrip("*") == "Synthesis.esp")
-                rows.remove(pr)
-                p.write_text("\n".join([pr, *rows]) + "\n", encoding="utf-8")
-            sec = modops.generate_cht_fill(self.ctx)
-            self.assertEqual((True, gen["plugins"]), (sec["cached"], sec["plugins"]))
-            modops.apply_synthesis(self.ctx, entries, cfg)
-        for fn in ("plugins.txt", "loadorder.txt"):
-            rows = [r.lstrip("*") for r in (self.ctx.profile_dir / fn).read_text(encoding="utf-8-sig").splitlines()]
-            self.assertTrue(all(rows.index(pl) < rows.index("Synthesis.esp") for pl in sec["plugins"]))
     def test_invalidation_inputs_prune_and_snapshot(self):
         first = modops.generate_cht_fill(self.ctx)
         for path, content in ((self.mo2 / "mods" / "A" / "Interface" / "Translations" / "A_english.txt", b"$A\tApple\n"),

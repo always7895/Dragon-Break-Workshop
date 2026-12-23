@@ -7,13 +7,15 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+import fixture  # noqa: F401  a quiet PC
+from fixture import CHILD_LIMIT
 
 REPO = Path(__file__).resolve().parents[1]
 
 def listing(folder):
-    """Names and mtimes directly under folder; None when it does not exist."""
+    """Names directly under folder; None when it does not exist. No times: the owner's launcher rewrites its own files there meanwhile."""
     try:
-        return sorted((entry.name, entry.stat().st_mtime_ns) for entry in os.scandir(folder))
+        with fixture.real_host(): return sorted(os.listdir(folder))
     except FileNotFoundError:
         return None
 
@@ -37,9 +39,8 @@ class CleanProfilePlan(unittest.TestCase):
             # Owner-path defaults this machine must not touch; DBW-Cache is the only derived
             # default outside the tree (<drive of MO2>\DBW-Cache) and must stay unwritten by plan.
             watched = [REPO, REPO / "config", REPO / "MO2", drive_root / "DBW-Cache"]
-            local = os.environ.get("LOCALAPPDATA")
-            if local:
-                watched.append(Path(local) / "DragonBreak")
+            if fixture.OWNER_LOCAL:
+                watched.append(Path(fixture.OWNER_LOCAL) / "DragonBreak")
             before = {str(path): listing(path) for path in watched}
             probe = ("import json, sys, argparse; sys.path.insert(0, 'tools'); import modops, modops_lean; "
                      "a = argparse.Namespace(**{k: None for k in ('mo2', 'game_root', 'ini_dir', "
@@ -48,7 +49,7 @@ class CleanProfilePlan(unittest.TestCase):
                      "ini=c.ini, backup=c.backup, tools=c.tools, downloads=c.downloads, "
                      "profile=c.profile_dir, runner=modops_lean.default_runner(c)).items()}))")
             derived = subprocess.run([sys.executable, "-B", "-c", probe], cwd=str(tree), env=env,
-                                     text=True, capture_output=True, timeout=120)
+                                     text=True, capture_output=True, timeout=CHILD_LIMIT)
             self.assertEqual(0, derived.returncode, derived.stderr)
             for key, value in json.loads(derived.stdout.splitlines()[-1]).items():
                 with self.subTest(derived=key):

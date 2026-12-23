@@ -1,4 +1,4 @@
-using System; using System.Collections.Generic; using System.Collections; using System.Diagnostics;
+using System; using System.Collections; using System.Collections.Generic; using System.Diagnostics;
 using System.Drawing; using System.Drawing.Imaging; using System.IO; using System.Runtime.InteropServices;
 using System.Text; using System.Text.RegularExpressions; using System.Web.Script.Serialization;
 using System.Windows.Forms;
@@ -12,543 +12,258 @@ namespace DragonBreak { internal static class Program {
             IntPtr hwnd, uint message, IntPtr wParam, IntPtr lParam);
         internal static readonly uint ActivateMessage =
             RegisterWindowMessage("DragonBreak.Activate.20261110");
-        private static int threadExceptionDialogShown;
-        internal static bool FirstThreadException() {
-            return System.Threading.Interlocked.Exchange(
-                ref threadExceptionDialogShown, 1) == 0;
-        }
-        internal static void ResetThreadExceptionDialog() {
-            System.Threading.Interlocked.Exchange(ref threadExceptionDialogShown, 0);
-        }
         [STAThread]
         private static int Main(string[] args) {
-            // Version is always headless: no settings, mutex, service or game access.
-            if (args.Length == 1 && args[0] == "--version") {
-                Console.WriteLine(BuildInfo.CommitSha); return 0;
+            string only = args.Length == 1 ? args[0] : "";
+            // Headless first: no settings, mutex, service or game access.
+            if (only == "--version") { Console.WriteLine(BuildInfo.CommitSha); return 0; }
+            if (only == "--self-test") return SelfTest.Run();
+            if (args.Length > 0 && Environment.GetEnvironmentVariable("DRAGONBREAK_SELFTEST") == "1") {
+                if (only == "--service-self-test") return ServiceSelfTest.Run();
+                if (args[0] == "--service-fake-child") return ServiceSelfTest.FakeChild(args);
             }
-            // Self-test runs before UI, repo detection, and mutex handling.
-            if (args.Length == 1 && args[0] == "--self-test") return SelfTest.Run();
-            if (args.Length == 1 && Environment.GetEnvironmentVariable("DRAGONBREAK_SELFTEST") == "1") {
-                if (args[0] == "--service-self-test") return ServiceSelfTest.Run();
-                if (args[0] == "--service-fake-child") return ServiceSelfTest.FakeChild();
-            }
-            if (args.Length == 2 && args[0] == "--write-icon")
-            { DragonMascot.WriteIco(args[1]); return 0; }
-            if (args.Length == 2 && args[0] == "--render-icon")
-            { DragonMascot.RenderSheet(args[1]); return 0; }
-            if (args.Length == 2 && args[0] == "--render-icon-strip")
-            { DragonMascot.RenderStrip(args[1]); return 0; }
-            if (args.Length > 0 && args[0] == "--render" &&
-                Array.IndexOf(args, "--render-dpi") >= 0) return ServicePreview.RenderDpi(args);
-            if (args.Length > 0 && args[0] == "--render") return Render(args);
-            bool detached = args.Length == 1 && args[0] == "--service-detached", serviceMode = detached || args.Length == 1 && args[0] == "--service", installMode = args.Length == 1 && args[0] == "--install-service";
-            if (args.Length != 0 && !serviceMode && !installMode) return 2;
-            string root = AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\', '/');
+            // --render <folder> [96|144|192]: every page and state as a picture, without a window.
+            if ((args.Length == 2 || args.Length == 3) && args[0] == "--render") {
+                try { Application.EnableVisualStyles(); Application.SetCompatibleTextRenderingDefault(false); PreviewCapture.Save(args[1], args.Length == 3 ? args[2] : null); Console.WriteLine("RENDERED " + args[1]); return 0; }
+                catch (Exception ex) { Console.Error.WriteLine("RENDER FAILED " + ex); return 1; } }
+            if (Array.Exists(args, a => a != "--service" && a != "--open" && a != "--restarted" && a != "--install-service")) return 2;
+            Func<string, bool> has = name => Array.IndexOf(args, name) >= 0;
+            string root = ServiceOptions.AppRoot;
+            if (!Autostart.Running()) try { Home.Repair(root); Home.Repair(Home.Folder); } catch (Exception ex) { Console.Error.WriteLine("Repair: " + ex.Message); } // locked: the next start tries again
+            string home = has("--install-service") ? null : Home.Move(root, Application.ExecutablePath, Home.Folder, Home.Downloads(), Home.Install);
+            if (home != null) { CleanStart.Target = home; if (CleanStart.Start(String.Join(" ", args))) return 0; }
             if (!File.Exists(Path.Combine(root, "tools", "modops.py"))) {
-                MessageBox.Show("DragonBreak.exe must be beside tools\\modops.py.", "Dragon Break Workshop");
+                MessageBox.Show("請先把下載的 zip 全部解壓縮，再開啟裡面的 DragonBreak.exe。\nUnpack the whole zip first, then open DragonBreak.exe in it.", "龍破工坊");
                 return 2; }
-            if (installMode) return StartupTask.Install(root);
-            if (serviceMode && !JobEscape.CanStartService(detached)) return 2;
-            // The interactive window repairs the logon task in the background (LauncherForm.Shown).
-            if (serviceMode && !detached) StartupTask.PrepareProcess(root, serviceMode);
-            if (serviceMode && !detached && JobEscape.RelaunchUnmanaged()) return 0;
-            bool owner;
-            using (var mutex = new System.Threading.Mutex(true, serviceMode ?
-                    StartupTask.ServiceMutex : @"Local\DragonBreak-Launcher", out owner)) {
-                if (!owner) { if (!serviceMode) PostMessage(new IntPtr(65535), ActivateMessage, IntPtr.Zero, IntPtr.Zero); return 0; }
-                VerificationApplication application = null;
+            if (has("--install-service")) return Autostart.Install(root, Autostart.Link, CleanStart.Start, Autostart.Running);
+            bool service = has("--service"), open = !service || has("--open"), owner;
+            if (CleanStart.Needed(CleanStart.JobBlocksMo2(), CleanStart.IsElevated(), has("--restarted"))) {
+                if (CleanStart.Start(String.Join(" ", args) + " --restarted")) return 0;
+                if (open) MessageBox.Show("請從檔案總管開啟 DragonBreak.exe，不要用瀏覽器或系統管理員身分開啟。\nOpen DragonBreak.exe from File Explorer, not from a browser or as administrator.", "龍破工坊");
+                return 2; }
+            string next = null;
+            using (var mutex = new System.Threading.Mutex(true, Autostart.MutexName, out owner)) {
+                if (!owner) { if (open) PostMessage(new IntPtr(65535), ActivateMessage, IntPtr.Zero, IntPtr.Zero); return 0; }
                 Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+                // A paint or timer fault must not open a dialog on an unattended PC or end a running go.
                 Application.ThreadException += (s, e) => {
-                    // A repeated paint/timer fault must not open nested modal
-                    // dialogs while a go process remains alive.
-                    bool alive = application != null && application.HasActiveOwnedRun;
-                    string message = e.Exception == null ? "unknown UI error" :
-                                     e.Exception.Message;
-                    if (FirstThreadException()) {
-                        try {
-                            MessageBox.Show(alive
-                                ? "Launcher UI failure; go is still running. " + message
-                                : "Launcher UI failure: " + message,
-                                "Dragon Break Workshop", MessageBoxButtons.OK,
-                                MessageBoxIcon.Warning);
-                        }
-                        catch (Exception) { }
-                    } else {
-                        try {
-                            bool shown = false;
-                            foreach (Form form in Application.OpenForms) {
-                                var window = form as LauncherForm;
-                                if (window == null || window.IsDisposed) continue;
-                                window.ReportUiException(message);
-                                shown = true;
-                                break;
-                            }
-                            if (!shown) Console.Error.WriteLine("Launcher UI failure: " + message);
-                        }
-                        catch (Exception) { }
+                    foreach (Form form in Application.OpenForms) {
+                        var window = form as LauncherForm;
+                        if (window != null && !window.IsDisposed) { window.ReportUiException(e.Exception.Message); return; }
                     }
-                    if (!alive) Application.Exit();
-                };
-                AppDomain.CurrentDomain.UnhandledException += (s, e) => {
-                    // The CLR is truly terminating; ProcessExit will close
-                    // its job. Warn with the snapshot before that happens.
-                    try {
-                        if (application != null && application.HasActiveOwnedRun)
-                            MessageBox.Show(
-                                "Unrecoverable launcher error. go may be terminated as " +
-                                "the launcher exits.\n" + application.RollbackWarningText(),
-                                "Dragon Break Workshop", MessageBoxButtons.OK,
-                                MessageBoxIcon.Warning);
-                    } catch (Exception) { }
-                };
-                AppDomain.CurrentDomain.ProcessExit += (s, e) => OwnedJob.Close();
+                    Console.Error.WriteLine("Launcher UI failure: " + e.Exception); };
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
-                try {
-                    // Only the window may fall back to defaults: an unattended service must not guess.
-                    if (serviceMode) ServiceOptions.Read(JsonStore.Read(Path.Combine(root, "config", "local-settings.json")));
-                    application = new VerificationApplication(root, serviceMode);
-                } catch (Exception ex) {
-                    MessageBox.Show("Cannot load verification settings. No settings were changed.\n" +
-                                    ex.Message, "Dragon Break Workshop"); return 3;
-                } Application.Run(application); }
+                var app = new TrayApp(root, service, open);
+                Application.Run(app); next = app.Next;
+            }
+            if (next != null) CleanStart.Start(next); // a newer build is in place, and the mutex is free
             return 0; }
-        private static int Render(string[] args) {
-            if (args.Length != 2 && !(args.Length == 4 && args[2] == "--render-log")) return 2;
-            return RenderPreview(args[1], args.Length == 4 ? args[3] : null, 96); }
-        internal static int RenderPreview(string png, string log, int dpi) {
-            if (!png.EndsWith(".png", StringComparison.OrdinalIgnoreCase)) return 2;
-            string repo = AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\', '/');
-            if (!File.Exists(Path.Combine(repo, "tools", "modops.py"))) repo = Environment.CurrentDirectory;
-            if (!File.Exists(Path.Combine(repo, "tools", "modops.py"))) return 2;
-            try { Application.EnableVisualStyles(); Application.SetCompatibleTextRenderingDefault(false);
-                PreviewCapture.Save(repo, png, log, dpi);
-                Console.WriteLine("RENDERED " + png); return 0; }
-            catch (Exception ex) { Console.Error.WriteLine("RENDER FAILED " + ex); return 1; } } }
-    internal sealed class StageTracker { internal static readonly string[] Names =
-            { "Plan", "Download", "Install", "Sort", "Patch", "Translate", "Test", "Launch" };
-        private static readonly Dictionary<string, int> Tags =
-            new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase) {
-                {"capacity-preflight",0}, {"tools",0}, {"plan",0}, {"disk-preflight",0}, {"acquire",1},
-                {"snapshot",2}, {"install",2}, {"acl",2},
-                {"sort",3}, {"loot",3}, {"conflicts",3}, {"capacity",3},
-                {"generate",4}, {"xedit",4}, {"xedit-check",4}, {"synthesis",4}, {"grass",4},
-                {"cht",5}, {"localize",5}, {"mcm",5}, {"skse",6}, {"skse-scan",6}, {"compat",6},
-                {"soak",6}, {"world",6}, {"worldqa",6}, {"baseline",6}, {"launch",7}, {"prune",7} };
-        private static readonly Regex Prefix = new Regex(@"^\[([A-Za-z0-9-]+)\]\s*");
-        private static readonly Regex Count =
-            new Regex(@"\[plan\]\s+(\d+)\s+selected catalogue entries", RegexOptions.IgnoreCase);
-        private static readonly Regex Installed =
-            new Regex(@"^\[install\]\s+(.+?):\s+SHA256\s+[0-9a-fA-F]{8,}", RegexOptions.IgnoreCase);
-        private static readonly Regex Existing =
-            new Regex(@"^\[install\] existing\s+(.+?)\s*$", RegexOptions.IgnoreCase);
-        private static readonly Regex NexusTotal =
-            new Regex(@"^\[acquire\]\s+(\d+) Nexus files; manual download only");
-        private static readonly Regex NexusProgress =
-            new Regex(@"^\[acquire\] identified (\d+)/(\d+) Nexus archives by MD5");
-        internal readonly int[] State = new int[8]; // pending / active / done / failed
-        internal int Active = -1, Planned = 0, ArchiveTotal = 0, InstalledCount = 0;
-        private readonly HashSet<string> installedNames =
-            new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        private bool acquireComplete;
-        internal int Total { get { return Planned; } }
-        internal int InstallProgress {
-            get {
-                if (Planned <= 0) return 0;
-                // Installation cannot show 100% until its stage truly ends.
-                if (!Failed && State[2] == 2 && Active > 2) return Planned;
-                return Math.Min(InstalledCount, Planned - 1);
-            }
-        }
-        internal bool Booted, Failed, MissingNexus;
-        internal string FailureStage = "";
-        internal void Feed(string line) {
-            if (line == null) return;
-            line = line.TrimStart('\uFEFF');
-            Match m = Prefix.Match(line);
-            string tag = m.Success ? m.Groups[1].Value : "";
-            int next;
-            if (Tags.TryGetValue(tag, out next) && next != Active && (next > 0 || Active < 0) && !Failed) { // late [plan] lines never rewind
-                if (Active >= 0 && State[Active] == 1) State[Active] = 2;
-                Active = next;
-                State[Active] = 1;
-            }
-            // Snapshot precedes acquisition in the real go pipeline.
-            // Only verified N/N acquisition or a later stage can finish it.
-            if (next >= 3 && Active >= 3 && !Failed) {
-                acquireComplete = true;
-                MissingNexus = false;
-            }
-            Match number = Count.Match(line);
-            if (number.Success) int.TryParse(number.Groups[1].Value, out Planned);
-            Match installed = Installed.Match(line);
-            Match existing = Existing.Match(line);
-            if (installed.Success)
-                installedNames.Add(installed.Groups[1].Value.Trim());
-            else if (existing.Success)
-                installedNames.Add(existing.Groups[1].Value.Trim());
-            InstalledCount = installedNames.Count;
-            Match count = NexusTotal.Match(line);
-            if (count.Success) int.TryParse(count.Groups[1].Value, out ArchiveTotal);
-            Match discovered = NexusProgress.Match(line);
-            if (discovered.Success) {
-                int found, expected;
-                if (int.TryParse(discovered.Groups[1].Value, out found) &&
-                    int.TryParse(discovered.Groups[2].Value, out expected)) {
-                    acquireComplete = expected > 0 && found == expected;
-                    MissingNexus = found < expected;
-                }
-            }
-            if (acquireComplete && tag.Equals("install", StringComparison.OrdinalIgnoreCase))
-                MissingNexus = false;
-            if (tag.Equals("launch", StringComparison.OrdinalIgnoreCase) &&
-                line.IndexOf("BOOTED", StringComparison.OrdinalIgnoreCase) >= 0)
-                Booted = true;
-            string lower = line.ToLowerInvariant();
-            if (line.StartsWith("[acquire] opening ", StringComparison.OrdinalIgnoreCase) &&
-                line.IndexOf("modops-nexus-click.html", StringComparison.OrdinalIgnoreCase) >= 0)
-                MissingNexus = true;
-            // Actual error is "ERROR: waiting for ..." and is already
-            // handled by the explicit ERROR: failure branch below.
-            if (line.StartsWith("ERROR:", StringComparison.OrdinalIgnoreCase) ||
-                lower.StartsWith("[go] failure")) Fail();
-        }
-        internal void Fail() {
-            if (Failed) return;
-            Failed = true;
-            FailureStage = Active >= 0 ? Names[Active] : "Plan";
-            if (Active >= 0) State[Active] = 3;
-        }
-        internal void Complete(bool okay) {
-            if (!okay) { Fail(); return; }
-            for (int i = 0; i < State.Length; i++) State[i] = 2;
-        }
-        internal static int StageOf(string tag) {
-            int stage;
-            return Tags.TryGetValue(tag, out stage) ? stage : -1;
-        }
-    } internal sealed class LauncherSettings {
-        internal string Profile = "ModOps-Main"; internal string Mo2Root = Path.Combine(ServiceOptions.AppRoot, "MO2");
-        internal string GameData = ""; internal string BackupDir = ""; internal string Language = "zh";
-        internal string Problem; // why defaults are in use, or null
-        internal bool Play; internal int Size = 1000; internal bool ServiceAutostart = true;
-        internal ServiceOptions Service = new ServiceOptions(); internal static string UserFile {
-            get { return Path.Combine(Environment.GetFolderPath(
-                Environment.SpecialFolder.LocalApplicationData), "DragonBreak", "launcher.json"); } }
+    }
+    // The four choices of the settings page. Paths and tool options are chosen by the toolkit in config/local-settings.json.
+    internal sealed class LauncherSettings {
+        internal string Language = "zh", Mo2Root = Path.Combine(ServiceOptions.AppRoot, "MO2"), BackupDir = "";
+        internal string Problem; // why local-settings.json cannot be used, or null
+        internal int Mods; // 0: automatic
+        internal bool ServiceAutostart = true; internal ServiceOptions Service = new ServiceOptions();
+        internal static string UserFile { get { return Path.Combine(Environment.GetFolderPath(
+            Environment.SpecialFolder.LocalApplicationData), "DragonBreak", "launcher.json"); } }
         private static string Value(Dictionary<string, object> raw, string key, string fallback) {
-            object found; return raw.TryGetValue(key, out found) && found != null ?
-                Convert.ToString(found) : fallback; }
-        internal static LauncherSettings Load(string root, string userFile) { var s = new LauncherSettings();
+            object found; return raw.TryGetValue(key, out found) && found != null && Convert.ToString(found).Trim().Length > 0 ? Convert.ToString(found) : fallback; }
+        internal bool Chosen; // local-settings.json names a language: one switch for window, game, MO2 and reports
+        internal static LauncherSettings Load(string root, string userFile) {
+            var s = new LauncherSettings(); string ignored = null;
             var local = JsonStore.ReadOrDefault(Path.Combine(root, "config", "local-settings.json"), ref s.Problem);
-            var ui = JsonStore.ReadOrDefault(userFile, ref s.Problem);
-            if (ui.Count == 0 && !File.Exists(userFile) &&
-                String.Equals(userFile, UserFile, StringComparison.OrdinalIgnoreCase))
-            {
-                string oldSettings = Path.Combine(Environment.GetFolderPath(
-                    Environment.SpecialFolder.LocalApplicationData), "SkyrimModOps", "launcher.json");
-                if (File.Exists(oldSettings)) ui = JsonStore.ReadOrDefault(oldSettings, ref s.Problem); // read-only migration
-            }
-            try { s.ServiceAutostart = StartupTask.Preferred(local); s.Service = ServiceOptions.Read(local); }
-            catch (InvalidDataException ex) { s.Problem = ex.Message; }
-            catch (ArgumentException ex) { s.Problem = ex.Message; }
-            s.Mo2Root = Value(local, "mo2_root", Path.Combine(root, "MO2"));
-            s.BackupDir = Value(local, "backup_dir", ""); s.GameData = Value(local, "game_data", "");
-            if (String.IsNullOrWhiteSpace(s.GameData)) { string gameRoot = Value(local, "game_root", "");
-                if (!String.IsNullOrWhiteSpace(gameRoot)) s.GameData = Path.Combine(gameRoot, "Data"); }
-            s.Profile = Value(ui, "profile", s.Profile);
-            s.Language = Value(ui, "language", "zh") == "en" ? "en" : "zh"; object play;
-            s.Play = ui.TryGetValue("play", out play) && play is bool && (bool)play;
-            object selected; int size;
-            if (ui.TryGetValue("size", out selected) && int.TryParse(Convert.ToString(selected), out size)
-                && (size == 0 || (size >= 1000 && size <= 10000 && size % 500 == 0))) s.Size = size;
+            s.Chosen = local.ContainsKey("language"); // until someone chooses: the language of Windows
+            s.Language = Value(local, "language", System.Globalization.CultureInfo.CurrentUICulture.TwoLetterISOLanguageName == "zh" ? "zh" : "en") == "en" ? "en" : "zh";
+            try { s.ServiceAutostart = Autostart.Preferred(local); s.Service = ServiceOptions.Read(local); }
+            catch (SystemException ex) { s.Problem = ex.Message; } // not a boolean, a bad path or a bad character
+            s.Mo2Root = Value(local, "mo2_root", Path.Combine(root, "MO2")); s.BackupDir = Value(local, "backup_dir", "");
+            // "mods" is new: the old "size" was written without a choice and must never shrink a list.
+            int mods; if (Int32.TryParse(Value(JsonStore.ReadOrDefault(userFile, ref ignored), "mods", "0"), out mods) && mods >= 1000 && mods <= 10000 && mods % 500 == 0) s.Mods = mods;
             return s; }
+        // Only these keys change; a damaged local-settings.json throws and stays as it is.
         internal void Save(string root, string userFile) {
-            string localFile = Path.Combine(root, "config", "local-settings.json");
-            var local = JsonStore.ReadForSave(localFile, Problem != null);
-            if (!String.IsNullOrWhiteSpace(Mo2Root)) local["mo2_root"] = Mo2Root;
-            if (!String.IsNullOrWhiteSpace(GameData)) local["game_data"] = GameData;
-            if (!String.IsNullOrWhiteSpace(BackupDir)) local["backup_dir"] = BackupDir;
-            if (!String.IsNullOrWhiteSpace(GameData) &&
-                String.Equals(Path.GetFileName(GameData.TrimEnd('\\', '/')), "Data",
-                              StringComparison.OrdinalIgnoreCase))
-                local["game_root"] = Path.GetDirectoryName(GameData.TrimEnd('\\', '/'));
-            local["service_autostart"] = ServiceAutostart; local["language"] = Language;
-            JsonStore.Write(localFile, local); var ui = JsonStore.ReadForSave(userFile, Problem != null);
-            ui["profile"] = Profile; ui["language"] = Language; ui["play"] = Play;
-            ui["size"] = Size; JsonStore.Write(userFile, ui); } } internal static class JsonStore {
+            string localFile = Path.Combine(root, "config", "local-settings.json"), ignored = null;
+            var local = JsonStore.Read(localFile); local["service_autostart"] = ServiceAutostart; local["language"] = Language; JsonStore.Write(localFile, local);
+            var ui = JsonStore.ReadOrDefault(userFile, ref ignored); ui["mods"] = Mods; JsonStore.Write(userFile, ui); } }
+    internal static class JsonStore {
         internal static Dictionary<string, object> Read(string path) {
             if (!File.Exists(path)) return new Dictionary<string, object>();
             string text = File.ReadAllText(path, Encoding.UTF8); // I/O errors are not a damaged file
             try {
-                var data = new JavaScriptSerializer().DeserializeObject(text) as Dictionary<string, object>;
+                var data = new JavaScriptSerializer { MaxJsonLength = Int32.MaxValue }.DeserializeObject(text) as Dictionary<string, object>;
                 if (data == null) throw new InvalidDataException("Root must be a JSON object"); return data; }
             catch (Exception ex) { throw new InvalidDataException("Invalid settings JSON: " + path + ". " + ex.Message, ex); } }
         // Never blocks startup: an unreadable file gives defaults and the reason. The file is not touched.
         internal static Dictionary<string, object> ReadOrDefault(string path, ref string problem) {
-            try { return Read(path); }
-            catch (InvalidDataException ex) { problem = ex.Message; }
-            catch (IOException ex) { problem = ex.Message; }
-            catch (UnauthorizedAccessException ex) { problem = ex.Message; }
-            return new Dictionary<string, object>(); }
-        // Keeps a copy of a damaged file, or of any file (backup) when the values being saved
-        // may be defaults because it could not be read earlier. A locked file still throws.
-        internal static Dictionary<string, object> ReadForSave(string path, bool backup) {
-            Dictionary<string, object> data;
-            try { data = Read(path); }
-            catch (InvalidDataException) { data = new Dictionary<string, object>(); backup = true; }
-            if (backup && File.Exists(path))
-                File.Copy(path, path + ".corrupt-" + DateTime.Now.ToString("yyyyMMdd-HHmmssfff") + "-" + Guid.NewGuid().ToString("N"));
-            return data; }
+            try { return Read(path); } catch (SystemException ex) { problem = ex.Message; return new Dictionary<string, object>(); } }
         internal static void Write(string path, Dictionary<string, object> data) {
             string folder = Path.GetDirectoryName(path); Directory.CreateDirectory(folder);
             string temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp"; try {
                 string payload = new JavaScriptSerializer().Serialize(data).Replace("\r\n", "\n") + "\n";
                 File.WriteAllText(temp, payload, new UTF8Encoding(false));
                 if (File.Exists(path)) File.Replace(temp, path, null); else File.Move(temp, path); }
-            finally { if (File.Exists(temp)) File.Delete(temp); } } } internal static class PythonFinder {
-        internal static string[] Find(string root) { return PythonBootstrap.Find(root); }
-    }     internal sealed class SizeInventory {
-        internal bool Available;
-        internal readonly HashSet<int> Built = new HashSet<int>();
-        internal readonly Dictionary<int,int> Counts = new Dictionary<int,int>();
+            finally { if (File.Exists(temp)) File.Delete(temp); } } }
+    internal sealed class SizeInventory {
+        internal readonly HashSet<int> Built = new HashSet<int>(), Unverified = new HashSet<int>();
+        internal readonly Dictionary<int,int> Counts = new Dictionary<int,int>(); // mods up to and including the size
     }
     internal static class SizeListing {
-        internal static int ProfileSize(LauncherSettings settings) {
-            string state = Path.Combine(settings.Mo2Root ?? "", "profiles",
-                                        settings.Profile, "modops-size.json");
-            if (!File.Exists(state)) return settings.Size;
-            var data = JsonStore.Read(state); object raw;
-            if (!data.TryGetValue("schema", out raw) ||
-                Convert.ToString(raw) != "modops.size.v1" ||
-                !data.TryGetValue("size", out raw))
-                throw new InvalidDataException("Invalid modops-size.json schema: " + state);
-            int size;
-            if (Convert.ToString(raw) == "smoke") return 0;
-            if (!Int32.TryParse(Convert.ToString(raw), out size) ||
-                size < 1000 || size > 10000 || size % 500 != 0)
-                throw new InvalidDataException("Invalid saved profile size: " + state);
-            return size;
-        }
         internal static SizeInventory Read(string root) {
-            var result = new SizeInventory();
-            string[] python = PythonFinder.Find(root);
-            if (python == null) return result;
-            try {
-                var psi = new ProcessStartInfo(python[0],
-                    python[1] + PythonCache.Flag + "tools/modops.py plan --sizes-json");
-                psi.WorkingDirectory = root; psi.UseShellExecute = false;
-                psi.CreateNoWindow = true; psi.RedirectStandardOutput = true;
-                psi.RedirectStandardError = true;
-                using (Process proc = Process.Start(psi)) {
-                    var stdout = proc.StandardOutput.ReadToEndAsync();
-                    var stderr = proc.StandardError.ReadToEndAsync();
-                    if (!proc.WaitForExit(10000)) {
-                        try { proc.Kill(); proc.WaitForExit(3000); }
-                        catch (InvalidOperationException) { }
-                        return result;
-                    }
-                    if (proc.ExitCode != 0) return result;
-                    string output = stdout.Result;
-                    string ignored = stderr.Result;
-                    var parsed = new JavaScriptSerializer().DeserializeObject(output)
-                                  as Dictionary<string,object>;
-                    object tiersObject;
-                    if (parsed == null || !parsed.TryGetValue("tiers", out tiersObject))
-                        return result;
-                    var tiers = tiersObject as Dictionary<string,object>;
-                    if (tiers == null) return result;
-                    foreach (var pair in tiers) {
-                        int size, count;
-                        if (Int32.TryParse(pair.Key, out size) &&
-                            Int32.TryParse(Convert.ToString(pair.Value), out count) &&
-                            size >= 1000 && size <= 10000 && size % 500 == 0 &&
-                            count > 0) {
-                            result.Built.Add(size); result.Counts[size] = count;
-                        }
-                    }
-                    result.Available = true;
-                }
+            int code; string error;
+            try { return Parse(PythonRun.Capture(PythonRun.Command(root, "tools/modops.py plan --sizes-json"), 60000, out code, out error)); }
+            catch (Exception) { return Offline(root); } // no Python yet
+        }
+        internal static SizeInventory Parse(string output) {
+            var result = new SizeInventory(); int most, total = 0;
+            var data = (Dictionary<string, object>)new JavaScriptSerializer().DeserializeObject(output);
+            var tiers = (Dictionary<string, object>)data["tiers"]; object status, state = null;
+            data.TryGetValue("status", out status);
+            var states = status as Dictionary<string, object> ?? new Dictionary<string, object>();
+            Int32.TryParse(Convert.ToString(data["verified_max"]), out most);
+            for (int size = 1000; size <= 10000; size += 500) {
+                string key = size.ToString(); object count;
+                if (!tiers.TryGetValue(key, out count)) continue;
+                total += Convert.ToInt32(count); result.Built.Add(size); result.Counts[size] = total;
+                if (states.TryGetValue(key, out state) ? Convert.ToString(state) != "VERIFIED" : size > most) result.Unverified.Add(size);
             }
-            catch (Exception) { return new SizeInventory(); }
             return result;
         }
-        internal static HashSet<int> Built(string root) { return Read(root).Built; }
+        // The first start downloads Python; until then the tested sizes come from the shipped list.
+        internal static SizeInventory Offline(string root) {
+            var result = new SizeInventory(); object raw;
+            try {
+                JsonStore.Read(Path.Combine(root, "config", "tier-expansion.json")).TryGetValue("verified_tiers", out raw);
+                foreach (object size in raw as object[] ?? new object[0]) result.Built.Add(Convert.ToInt32(size));
+            } catch (Exception) { } // no list: only the saved size can be chosen
+            return result;
+        }
     }
-internal static class SelfTest { internal static int Run() {
-            string tmp = Path.Combine(Path.GetTempPath(), "DragonBreak-test-" +
-                                      Guid.NewGuid().ToString("N")); try { var t = new StageTracker();
-                t.Feed("[capacity-preflight] starting"); Check(t.Active == 0 && t.State[0] == 1, "plan tag");
-                t.Feed("[plan] 1057 selected catalogue entries");
-                Check(t.Planned == 1057 && t.Total == 1057, "planned-entry denominator");
-                t.Feed("[snapshot] snapshot created");
-                t.Feed("[install] import verified arrivals into original MO2/new owned profile");
-                Check(!t.MissingNexus, "snapshot is before acquisition");
-                t.Feed("[unknown] ignore tag");
-                Check(t.Active == 2 && StageTracker.StageOf("unknown") == -1,
-                      "unknown tag keeps install stage");
-                t.Feed("[acquire] 671 Nexus files; manual download only");
-                Check(t.Active == 1 && !t.MissingNexus &&
-                      t.ArchiveTotal == 671 && t.Total == 1057, "Nexus vs plan totals");
-                t.Feed("[acquire] identified 670/671 Nexus archives by MD5");
-                Check(t.MissingNexus, "real missing report");
-                t.Feed("[acquire] opening C:\\\\DBW\\\\MO2\\\\downloads\\\\modops-nexus-click.html; click each file, go continues automatically");
-                Check(t.MissingNexus, "real click-page report");
-                t.Feed("\uFEFF[install] existing Already Installed");
-                Check(t.Active == 2 && t.InstalledCount == 1 && t.MissingNexus,
-                      "install during Nexus wait keeps banner");
-                t.Feed("[install] Test Mod: SHA256 abcdef1234");
-                t.Feed("[install] Test Mod: SHA256 abcdef1234");
-                Check(t.InstalledCount == 2 && t.InstallProgress == 2 &&
-                      t.MissingNexus, "unique installs, no early banner clear");
-                t.Feed("[acquire] identified 671/671 Nexus archives by MD5");
-                Check(!t.MissingNexus, "all Nexus downloads present");
-                t.Feed("[install] existing Other Mod");
-                Check(!t.MissingNexus && t.InstalledCount == 3,
-                      "post-acquire install retains completed banner state");
-                var late = new StageTracker();
-                late.Feed("[plan] 3 selected catalogue entries");
-                late.Feed("[snapshot] saved before acquire");
-                late.Feed("[acquire] identified 1/2 Nexus archives by MD5");
-                late.Feed("[install] Test: SHA256 abcdef1234");
-                Check(late.MissingNexus, "incomplete acquire still blocks after snapshot");
-                late.Feed("[sort] deterministic order");
-                Check(!late.MissingNexus, "later stage proves acquire complete");
-                Check(t.InstallProgress < t.Total, "not 100 percent before sort");
-                t.Feed("[sort] deterministic order"); t.Feed("[plan] late summary"); // must not rewind
-                Check(t.Active == 3 && t.InstallProgress == t.Total && t.State[2] == 2,
-                      "install meter completes only at end of stage");
-                t.Feed("[launch] BOOTED with SKSE");
-                Check(t.Active == 7 && t.Booted, "booted");
-                t.Feed("ERROR: waiting for 1 manually clicked Nexus downloads");
-                Check(t.Failed && t.State[7] == 3 && t.FailureStage == "Launch",
-                      "real ERROR waiting-for line fails, no dead branch");
-                Program.ResetThreadExceptionDialog();
-                Check(Program.FirstThreadException() && !Program.FirstThreadException(),
-                      "repeated UI errors show at most one modal");
-                Program.ResetThreadExceptionDialog();
-                Check(Program.FirstThreadException(), "new run resets modal guard");
-                Check(LauncherForm.MustStopUnreadPipes(false, false) &&
-                      LauncherForm.MustStopUnreadPipes(true, false) &&
-                      LauncherForm.MustStopUnreadPipes(false, true) &&
-                      !LauncherForm.MustStopUnreadPipes(true, true),
-                      "missing async reader requires rollback stop");
-                Check(LauncherForm.ToolArgs("update", "Main", 1000) == "update --profile \"Main\" --apply --include-tools --renew" &&
-                      LauncherForm.ToolLabel("update", "zh") == "更新並替換" && LauncherForm.ToolLabel("update", "en") == "Update & Renew", "update renews and reports tool updates");
-                Check(LauncherForm.ToolArgs("doctor", "Main", 0) == "doctor --profile \"Main\"" && LauncherForm.NextTier(0) == 2000 && LauncherForm.NextTier(1000) == 2000 &&
-                      LauncherForm.ToolArgs("tierExpand", "Main", 1500) == "tier-expand --profile \"Main\" --curate-to 2000 --include-tier-upgrades --zero-full-slots --apply" &&
-                      LauncherForm.ToolArgs("tierExpand", "Main", 4000) == "tier-expand --profile \"Main\" --curate-to 4000 --include-tier-upgrades --zero-full-slots --apply" &&
-                      LauncherForm.ToolArgs("tierExpand", "Main", 20000).Contains(" --curate-to 10000 ") &&
-                      LauncherForm.NextTier(10000) == 10000 && LauncherForm.ToolKeys.Length == 4, "maintenance tool commands");
-                foreach (string key in LauncherForm.ToolKeys) Check(L.Get(key, "zh") != L.Get(key, "en") && L.Get(key, "en") != key, "tool label " + key);
-                Directory.CreateDirectory(Path.Combine(tmp, "config"));
-                string config = Path.Combine(tmp, "config", "local-settings.json");
-                string ui = Path.Combine(tmp, "ui", "launcher.json");
-                JsonStore.Write(config, new Dictionary<string, object> {
-                    {"unknown_key","preserved"}, {"game_root", @"C:\Test\Game"} });
-                var s = LauncherSettings.Load(tmp, ui);
-                Check(s.Profile == "ModOps-Main" && s.Language == "zh" && s.Mo2Root == Path.Combine(tmp, "MO2"), "defaults");
-                s.Profile = "Safe Profile"; s.Mo2Root = @"D:\Test\MO2";
-                s.GameData = @"C:\Test\Game\Data"; s.BackupDir = @"D:\Test\Backups";
-                s.Language = "en"; s.Play = true; s.Size = 1500;
-                s.Save(tmp, ui); var again = LauncherSettings.Load(tmp, ui);
-                Check(again.Size == 1500, "size settings roundtrip");
-                Check(again.Profile == s.Profile && again.Mo2Root == s.Mo2Root &&
-                      again.GameData == s.GameData && again.BackupDir == s.BackupDir &&
-                      again.Language == "en" && again.Play, "settings roundtrip");
-                Check(Convert.ToString(JsonStore.Read(config)["language"]) == "en", "language in local-settings.json");
-                s.Size = 0; s.Save(tmp, ui);
-                Check(LauncherSettings.Load(tmp, ui).Size == 0, "smoke settings roundtrip");
-                var smokeSettings = new LauncherSettings { Mo2Root = Path.Combine(tmp, "mo2"),
-                    Profile = "Smoke", Size = 1000 };
-                string sizeFile = Path.Combine(smokeSettings.Mo2Root, "profiles", "Smoke", "modops-size.json");
-                JsonStore.Write(sizeFile, new Dictionary<string, object> {
-                    {"schema", "modops.size.v1"}, {"size", "smoke"} });
-                Check(SizeListing.ProfileSize(smokeSettings) == 0, "saved smoke profile");
-                Check(new SizeChoice { Value = 0 }.ToString() == "Smoke test", "smoke label");
-                var old = JsonStore.Read(config);
-                Check(Convert.ToString(old["unknown_key"]) == "preserved", "unknown key");
-                Check(Convert.ToString(old["game_root"]) == @"C:\Test\Game", "game root");
-                s.Mo2Root = ""; s.GameData = ""; s.BackupDir = ""; s.Save(tmp, ui);
-                var saved = JsonStore.Read(config);
-                Check(Convert.ToString(saved["mo2_root"]) == @"D:\Test\MO2" &&
-                      Convert.ToString(saved["game_data"]) == @"C:\Test\Game\Data" &&
-                      Convert.ToString(saved["backup_dir"]) == @"D:\Test\Backups", "empty fields preserve keys");
-                byte[] broken = Encoding.UTF8.GetBytes("{not valid json"); File.WriteAllBytes(config, broken);
-                var recovered = LauncherSettings.Load(tmp, ui);
-                Check(recovered.Problem != null && recovered.Mo2Root == Path.Combine(tmp, "MO2") &&
-                      recovered.Profile == "Safe Profile", "malformed config gives defaults and a reason");
-                Check(StructuralComparisons.StructuralEqualityComparer.Equals(
-                    File.ReadAllBytes(config), broken), "malformed config unchanged");
-                recovered.Save(tmp, ui);
-                string[] kept = Directory.GetFiles(Path.GetDirectoryName(config), "local-settings.json.corrupt-*");
-                Check(LauncherSettings.Load(tmp, ui).Problem == null && kept.Length == 1 &&
-                      File.ReadAllText(kept[0]) == "{not valid json", "saving keeps a copy of the malformed config");
-                JsonStore.Write(config, new Dictionary<string, object> { {"service", 5} });
-                Check(LauncherSettings.Load(tmp, ui).Problem != null, "invalid service settings do not block the window");
-                JsonStore.Write(config, new Dictionary<string, object> { {"mo2_root", @"D:\Owner\MO2"} });
-                LauncherSettings blocked;
-                using (File.Open(config, FileMode.Open, FileAccess.Read, FileShare.None)) blocked = LauncherSettings.Load(tmp, ui);
-                blocked.Save(tmp, ui); kept = Directory.GetFiles(Path.GetDirectoryName(config), "local-settings.json.corrupt-*");
-                Check(blocked.Problem != null && kept.Length == 2 && Array.Exists(kept, copy => File.ReadAllText(copy).Contains("Owner")),
-                      "defaults from a locked config never replace it without a copy");
-                var outEnd = new System.Threading.ManualResetEventSlim(); var errEnd = new System.Threading.ManualResetEventSlim();
-                // cmd ends at once; its ping child keeps both inherited pipes open for three seconds.
-                using (var held = new Process { StartInfo = new ProcessStartInfo("cmd.exe", "/d /c start /b ping -n 4 127.0.0.1") {
-                        UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true } }) {
-                    held.OutputDataReceived += (o, d) => { if (d.Data == null) outEnd.Set(); };
-                    held.ErrorDataReceived += (o, d) => { if (d.Data == null) errEnd.Set(); };
-                    held.Start(); held.BeginOutputReadLine(); held.BeginErrorReadLine(); var clock = Stopwatch.StartNew();
-                    Check(!GoStop.WaitProcessAndStreams(held, outEnd, errEnd, 1000) && held.HasExited &&
-                          clock.ElapsedMilliseconds < 2500, "held pipes cannot block the end of a run");
-                }
-                foreach (int dimension in new[] {16, 256})
-                {
-                    using (var mascot = DragonMascot.Render(dimension))
-                    {
-                        var distinct = new HashSet<int>();
-                        for (int y = 0; y < dimension; y++)
-                            for (int x = 0; x < dimension; x++)
-                                distinct.Add(mascot.GetPixel(x, y).ToArgb());
-                        Check(distinct.Count > 3, "dragon icon has at least four colours");
-                    }
-                }
-                Check(!AddModsDialog.IsSafeUrl("--apply") &&
-                      !AddModsDialog.IsSafeUrl("https://x/y\" --apply") &&
-                      AddModsDialog.IsSafeUrl("https://github.com/a/b"),
-                      "untrusted URLs cannot become CLI flags");
-                string slashQuote = AddModsDialog.Quote(@"https://example.com\x\");
-                Check(slashQuote[slashQuote.Length-1] == '"' &&
-                      slashQuote[slashQuote.Length-2] == '\\' &&
-                      slashQuote[slashQuote.Length-3] == '\\',
-                      "Windows trailing-backslash quote");
-                string embeddedQuote = AddModsDialog.Quote("a\\\"b");
-                int embeddedAt = embeddedQuote.IndexOf('"', 1);
-                Check(embeddedAt >= 4 && embeddedQuote[embeddedAt-1] == '\\' &&
-                      embeddedQuote[embeddedAt-2] == '\\' &&
-                      embeddedQuote[embeddedAt-3] == '\\',
-                      "Windows embedded quote with slash-run");
-                using (var window = new LauncherForm(tmp, true)) {
-                    Check(window.MinimumSize.Width >= 880, "WinForms constructor");
-                    Check(ReferenceEquals(Theme.Font(10), Theme.Font(10)), "fonts are cached");
-                    int[] flood = window.PreviewFlood(5000);
-                    Check(flood[0] >= 4700 && flood[1] == 2000 && flood[2] == 0,
-                          "a tick shows at most 300 lines; a closed log keeps 2000 and leaves the text box alone");
-                    string warning = window.PreviewLogWriteFailure();
-                    Check(warning.StartsWith("log file unavailable: synthetic disk full") &&
-                          window.PreviewLogFailureCount == 1,
-                          "log IO failure becomes one banner, not go termination");
-                    window.PreviewLogWriteFailure();
-                    Check(window.PreviewLogFailureCount == 1,
-                          "repeated log IO failures do not duplicate banner");
-                    window.ReportUiException("synthetic recurring paint fault");
-                    Check(window.PreviewNotice.Contains("synthetic recurring paint fault"),
-                          "repeated UI errors update a nonmodal notice");
-                    Check(window.RollbackWarningText().Contains("[snapshot]"),
-                          "fatal/forced rollback has a snapshot hint");
-                } ModelsUI.SelfTest();
-                Console.WriteLine("SELF-TEST PASS: stage parsing, progress, failure, UI and settings");
-                return 0; }
-            catch (Exception ex) { Console.Error.WriteLine("SELF-TEST FAIL: " + ex); return 1; } finally {
-                try { if (Directory.Exists(tmp)) Directory.Delete(tmp, true); } catch (IOException) { } } }
-        private static void Check(bool condition, string label) {
-            if (!condition) throw new InvalidOperationException(label); } } }
+    internal static class SelfTest {
+        private static void Check(bool condition, string label) { if (!condition) throw new InvalidOperationException(label); }
+        internal static int Run() {
+            string temp = Path.Combine(Path.GetTempPath(), "DragonBreak-test-" + Guid.NewGuid().ToString("N"));
+            try {
+                Directory.CreateDirectory(temp); TestProgress(); TestRing(); TestSettings(temp); TestFacts(temp); TestRun(temp); TestVerdict(); TestPages(); TestPresses();
+                Console.WriteLine("SELF-TEST PASS: progress, ring, settings, facts, verdict, pages, contrast"); return 0; }
+            catch (Exception ex) { Console.Error.WriteLine("SELF-TEST FAIL: " + ex); return 1; }
+            finally { try { Directory.Delete(temp, true); } catch (IOException) { } } }
+        private static RunProgress Fed(params string[] lines) { var p = new RunProgress(); foreach (string line in lines) p.Feed(line); return p; }
+        private static void TestProgress() {
+            DateTime now = DateTime.UtcNow; var p = new RunProgress { Clock = () => now };
+            p.Feed("\uFEFF[plan] texture tier 4K"); Check(p.Started && p.Percent == 1 && p.Phase("zh") == "正在規劃", "plan"); p.Feed("[timing] preconditions 0.1s"); p.Feed("[timing] recover 0.1s");
+            p.Feed("[plan] 2756 selected catalogue entries"); p.Feed("[acquire] identified 670/671 Nexus archives by MD5"); Check(p.Planned == 2756 && p.Missing == 1, "one file missing");
+            p.Feed(@"[acquire] opening C:\DBW\MO2\downloads\modops-nexus-click.html; click each file, go continues automatically"); Check(p.DownloadPage.EndsWith("modops-nexus-click.html") && p.Missing == 1, "click page");
+            p.Feed("[acquire] DEFERRED 1 entry(s) pending download/FOMOD"); Check(p.Missing == 0, "a run that goes on without the file waits for nobody");
+            p.Feed("[timing] plan 60.0s"); p.Feed("[timing] decide 1.0s"); float before = 0;
+            for (int i = 0; i < 1268; i++) { p.Feed("[install] Mod " + i + ": SHA256 abcdef1234"); p.Feed("[install] Mod " + i + ": SHA256 abcdef1234"); if (i == 0) now = now.AddMinutes(15.3); Check(p.Percent >= before, "never back"); before = p.Percent; }
+            Check(p.InstalledCount == 1268 && Math.Round(p.Percent) == 46 && p.MinutesLeft == 18, "half of a first installation: " + p.Percent + " " + p.MinutesLeft);
+            p.Feed("[cht] stale translation x"); p.Feed("[lod] y"); Check(p.Phase("en") == "Installing", "a side job is not a new phase");
+            foreach (string step in "install profile settings sort texture_qa generate conflict_patch grass lod lod_patch cht_fill face_forward gates final_scan gpu_wait game quality new_game report".Split(' ')) {
+                p.Feed("[timing] " + step + " 9.0s"); p.Feed("[plan] late"); Check(p.Percent >= before && p.Percent < 100, "never back: " + step); before = p.Percent; if (step == "gpu_wait") Check(p.Phase("zh") == "正在遊戲裡測試", "game test"); }
+            Check(p.Phase("zh") == "正在收尾" && p.Percent == 99, "end"); p.Feed("[build] second list"); p.Feed("[timing] preconditions 0.1s"); Check(p.Percent == 1 && p.InstalledCount == 0, "the bigger list starts the ring again");
+            p = Fed("[plan] 4 selected catalogue entries", "[timing] decide 1.0s", "[install] existing A", "[install] existing B"); Check(p.Percent == 15 && p.MinutesLeft == 0, "a later run spends its time on testing");
+            p = Fed("[bootstrap] Steam 正在下載 Skyrim：42%。可以離開，完成後會自動繼續。"); Check(!p.Started && p.Percent == 42, "download of the game"); p.Feed("[build] commit x"); Check(p.Percent == 1, "then the run itself");
+            p = Fed(@"[bootstrap] Owner download required: C:\D B\modops-bootstrap-downloads.html"); Check(p.Missing == 1 && p.DownloadPage == @"C:\D B\modops-bootstrap-downloads.html", "the SKSE page is a download page too");
+            p.Feed("[bootstrap] 等待你點擊下載：skse（waiting for the files）"); p.Feed("[bootstrap] Steam 正在下載 Skyrim：3%。"); Check(p.Missing == 1, "still waiting while Steam works"); p.Feed("[bootstrap] 已找到 Skyrim 1.7.104"); Check(p.Missing == 0, "bootstrap goes on after the download");
+            foreach (string mark in new[] { "ERROR: world MO2_ALREADY_RUNNING", "SKYRIM_ALREADY_RUNNING", "ERROR: game launch refused: free RAM 1.0 GB", "[hostlock] host lock busy: held by x",
+                    "ERROR: waiting for 1 manually clicked Nexus downloads", "OSError: [WinError 112] x", "GAME_NOT_LAUNCHED" }) {
+                p = Fed(mark); Check(p.Failed == mark.StartsWith("ERROR") && p.Reason("zh")[0] > 127 && p.Reason("en")[0] < 128, "reason for " + mark); }
+            p = Fed("[bootstrap] 第一步：基本清單，免費帳號要點擊約 900 個檔案，測試通過就能玩。", "[bootstrap] 已找到 Skyrim 1.7.104，準備必要元件"); Check(p.Ahead.Contains("900") && p.Told("zh").StartsWith("已找到"), "what lies ahead stays");
+            Check(Fed("[go] 停在「建立遠景 LOD」：磁碟 E: 太慢。已完成的部分都保留，下次會接著做。").Reason("zh") == "磁碟 E: 太慢" && Fed("[go] 停在「x」：KeyError 'a'。").Reason("zh") == "", "the step that stopped");
+            Check(Fed("[x] y").Reason("zh") == "" && Fed("[bootstrap] 磁碟機 E: 太小").Reason("zh") == "磁碟機 E: 太小" && Fed("ERROR: english only").Reason("zh") == "", "only a real reason, only in Chinese"); p = Fed("ERROR: 網路中斷 / The network is down"); Check(p.Reason("zh") == "網路中斷" && p.Reason("en") == "The network is down", "both languages in one line"); }
+        private static void TestRing() {
+            var facts = new Facts { Installed = true, Mods = 2756, Tested = DateTime.Today.AddHours(20.24) };
+            Func<bool> desk = Ring.OnDesktop; Ring.OnDesktop = () => true; Ring r = Ring.Of(null, new Report("READY", "x") { Note = "請開始新遊戲。" }, facts, "zh"); Check(r.Head == "可以玩了" && r.Sub == "從桌面的 Mod Organizer 2 開啟" && r.Small == "請開始新遊戲" && r.Warns, "a warning stands below Ready to play");
+            Ring.OnDesktop = () => false; r = Ring.Of(null, new Report("READY", "x"), facts, "zh"); Ring.OnDesktop = desk; Check(r.Sentence == "可以玩了 開啟 Mod Organizer 2，按「執行」 2,756 個模組・今天 20:14 測試通過" && r.Action == "update", r.Sentence);
+            r = Ring.Of(null, new Report("NEXUS_DOWNLOADS", "還差 12 個 Nexus 下載，點這裡開啟下載頁。"), facts, "zh"); Check(r.Head == "還差 {12} 個下載" && r.Action == "page", r.Head);
+            Check(Ring.Of(null, new Report("", ""), new Facts(), "zh").Action == "start" && Ring.Of(null, new Report("TRIES_USED", "a，b"), facts, "zh").Action == "retry", "first and stuck");
+            r = Ring.Of(null, new Report("OWNER_ACTIVE", "The PC is in use. Testing continues after ten idle minutes."), facts, "en"); Check(r.Head == "The PC is in use" && r.Sub.StartsWith("Testing continues") && r.Action == "now", r.Sentence);
+            Func<bool> power = Ring.OnBattery; try { foreach (bool battery in new[] { true, false }) { Ring.OnBattery = () => battery; r = Ring.Of(null, new Report("OWNER_ACTIVE", "電腦使用中，閒置十分鐘後會自動繼續測試。"), facts, "zh"); Check(r.Action == "now" && r.Small.Contains("電池") == battery, "a laptop is never stuck"); } } finally { Ring.OnBattery = power; }
+            r = Ring.Of(null, new Report("MO2_OPEN", "請關閉 MO2，測試會自動繼續。"), facts, "zh"); Check(r.Head == "請關閉 MO2" && r.Sub == "測試會自動繼續", r.Sentence);
+            var failed = new ToolRun(null, null); failed.Feed("ERROR: MO2_ALREADY_RUNNING"); failed.Finish(1, c => { });
+            Check(Ring.Of(failed, new Report("READY", "x") { At = DateTime.MinValue }, facts, "zh").Action == "retry" && Ring.Of(failed, new Report("READY", "x") { At = DateTime.MaxValue }, facts, "zh").Action == "update", "the newer news wins");
+            foreach (string key in L.Keys) Check(L.Get(key, "en").Length > 0 && !Regex.IsMatch(L.Get(key, "en"), "[\u4e00-\u9fff]"), "English for " + key); }
+        private static void TestSettings(string temp) {
+            string config = Path.Combine(temp, "config", "local-settings.json"), ui = Path.Combine(temp, "ui", "launcher.json");
+            JsonStore.Write(config, new Dictionary<string, object> { {"unknown_key", "preserved"}, {"mo2_root", @"D:\Owner\MO2"} }); JsonStore.Write(ui, new Dictionary<string, object> { {"size", 1500} });
+            var s = LauncherSettings.Load(temp, ui); Check(s.Mods == 0 && !s.Chosen && s.Mo2Root == @"D:\Owner\MO2" && Runner.Go(s) == "go --profile \"ModOps-Main\"", "an old size never shrinks the list");
+            s.Language = "en"; s.Mods = 1500; s.ServiceAutostart = false; s.Save(temp, ui); s = LauncherSettings.Load(temp, ui); var local = JsonStore.Read(config);
+            Check(s.Mods == 1500 && s.Language == "en" && !s.ServiceAutostart && Runner.Go(s).EndsWith(" --size 1500") && (string)local["unknown_key"] == "preserved" && (string)local["language"] == "en", "settings roundtrip");
+            File.WriteAllText(config, "{not valid json"); s = LauncherSettings.Load(temp, ui); bool refused = false; Check(s.Problem != null && s.Mods == 1500, "a damaged file gives a reason");
+            try { s.Save(temp, ui); } catch (InvalidDataException) { refused = true; } Check(refused && File.ReadAllText(config) == "{not valid json", "and is never overwritten");
+            JsonStore.Write(config, new Dictionary<string, object> { {"service", 5} }); Check(LauncherSettings.Load(temp, ui).Problem != null, "invalid service settings do not block the window");
+            var sizes = SizeListing.Parse("{\"tiers\":{\"1000\":1065,\"1500\":1396,\"2000\":61,\"2500\":89},\"verified_max\":1500,\"status\":{\"2000\":\"VERIFIED\"}}");
+            Check(sizes.Counts[2000] == 2522 && !sizes.Unverified.Contains(2000) && sizes.Unverified.Contains(2500) && !sizes.Unverified.Contains(1500) && !sizes.Built.Contains(3000), "real mod counts and the recorded status");
+            JsonStore.Write(Path.Combine(temp, "config", "tier-expansion.json"), new Dictionary<string, object> { {"verified_tiers", new[] {1000, 1500}} });
+            Check(SizeListing.Offline(temp).Built.Contains(1500) && SizeListing.Offline(Path.Combine(temp, "none")).Built.Count == 0, "tested sizes can be chosen without Python"); }
+        private static void TestFacts(string temp) {
+            var s = new LauncherSettings { Mo2Root = Path.Combine(temp, "MO2") }; string profile = Path.Combine(s.Mo2Root, "profiles", "ModOps-Main"), saved = Path.Combine(temp, "ModOps-Backups");
+            Check(!Facts.Read(s).Installed, "nothing installed"); Directory.CreateDirectory(profile);
+            File.WriteAllText(Path.Combine(profile, "plugins.txt"), ""); File.WriteAllText(Path.Combine(profile, "modlist.txt"), "+A\n-B\n+Core_separator\n+C\n");
+            foreach (string name in new[] { "snapshot-20261223T091622Z-aaaaaa|game", "snapshot-20261223T095000Z-bbbbbb|mods", "snapshot-mcm-20261224T080337Z|game" }) { string[] n = name.Split('|');
+                Directory.CreateDirectory(Path.Combine(saved, n[0])); File.WriteAllText(Path.Combine(saved, n[0], "manifest.json"), "{\"records\":[{\"root\": \"" + n[1] + "\"}]}"); }
+            Facts f = Facts.Read(s); Check(f.Installed && f.Mods == 2 && Path.GetFileName(f.Snapshot) == "snapshot-20261223T091622Z-aaaaaa" && f.Saved.Value.ToUniversalTime().Hour == 9, "mods and the state before the last go: " + f.Snapshot);
+            JsonStore.Write(Path.Combine(profile, "modops-saves.json"), new Dictionary<string, object> { {"waiting", new Dictionary<string, object> { {"A", 1}, {"B", 2} }} }); Check(Facts.Read(s).Waiting == 2, "waiting updates");
+            JsonStore.Write(Path.Combine(profile, "modops-add.json"), new Dictionary<string, object> { {"removed", new object[] { new Dictionary<string, object> { {"name", "x"}, {"zh", "「x」已自動移除"} } }} }); Check(Facts.Read(s).Removed == "「x」已自動移除", "a mod that was taken out"); }
+        private static void TestRun(string temp) {
+            // cmd ends at once; its ping child keeps both inherited pipes open for forty seconds.
+            var held = new ToolRun(null, Path.Combine(temp, "logs", "held.log")); int heldCode = 0; var time = Stopwatch.StartNew();
+            held.Start(PythonRun.Prepare(new ProcessStartInfo("cmd.exe", "/d /c start /b ping -n 41 127.0.0.1")), code => heldCode = code + 1);
+            while (!held.Ended && time.ElapsedMilliseconds < 31000) System.Threading.Thread.Sleep(50);
+            Check(held.Ended && heldCode == 1 && time.ElapsedMilliseconds < 30000, "held pipes cannot block the end of a run"); }
+        private static void TestVerdict() {
+            Verdict v = Verdict.Parse("noise\n{\"kind\":\"replaces\",\"verdict\":\"適合，但會取代 B\",\"title\":\"A 1.0\",\"zh\":[\"a\",\"b\"],\"replaces\":[\"B\"],\"disk_mb\":2048,\"minutes\":null,\"token\":\"t\"}");
+            Check(v.Text == "適合，但會取代 B" && Verdict.Parse("{\"kind\":\"no\",\"verdict\":\"Cannot check now: Nexus does not answer\"}").Text.EndsWith("does not answer") && v.Lines.Length == 2 && v.Token == "t" && v.Cost("zh") == "大小 2.0 GB", "verdict");
+            Check(Verdict.Parse("{\"kind\":\"no\",\"token\":null}").Token == null, "nothing to accept");
+            string ai = "{\"zh\":\"AI：自動（Claude、本機 1 個）\",\"ready\":[{\"zh\":\"Claude\",\"kind\":\"harness\"},{\"zh\":\"Ollama\",\"kind\":\"local\"}]}";
+            Check(Python.Line(ai, "zh") == "AI：自動（Claude、本機 1 個）" && Python.Line(ai, "en") == "AI automatic: Claude, 1 local" && Python.Line("x", "zh") == "", "AI line"); }
+        // A held key and a double click never confirm; one click on a value changes nothing; numbers go one step and stop at the ends.
+        private static void TestPresses() {
+            using (LauncherForm form = PreviewCapture.Form("zh", 1)) { DateTime now = DateTime.UtcNow; form.Clock = () => now; var shots = PreviewCapture.Shots("zh"); PreviewCapture.Shot shot = shots.Find(s => s.Name == "run"); PreviewCapture.Pose(form, shot);
+                Action<double> wait = s => now = now.AddSeconds(s); form.Key(Keys.Enter, false); wait(.3); form.Key(Keys.Enter, false); wait(5); for (int i = 0; i < 40; i++) form.Key(Keys.Enter, true); Check(!shot.Run.Stopped, "a held Enter and a double press do not stop a run");
+                form.Key(Keys.Enter, false); Check(shot.Run.Stopped, "a second press does"); PreviewCapture.Pose(form, shots.Find(s => s.Name == "set")); Word mods = form.Words.Find(w => w.Note == "noteMods"); using (var b = new Bitmap(form.Width, form.Height)) form.DrawToBitmap(b, new Rectangle(Point.Empty, form.Size));
+                foreach (int x in new[] { 5, mods.Width / 2, (mods.Arrow + mods.Width) / 2 }) mods.ClickAt(x); form.Key(Keys.Enter, false); mods.ClickAt(mods.Arrow); Check(form.Settings.Mods == 0, "a click on the value, and left of the first position, change nothing");
+                mods.ClickAt(mods.Width - 3); form.Key(Keys.Right, true); form.Key(Keys.Right, false); Check(form.Settings.Mods == 1000, "one step, no wrap at the end"); form.Key(Keys.Left, false); Check(form.Settings.Mods == 0, "back to automatic"); } }
+        // Every page and state: named elements inside the window, no two on top of each other, contrast at least 4.5 to 1.
+        private static void TestPages() {
+            var time = Stopwatch.StartNew(); using (var form = new LauncherForm(ServiceOptions.AppRoot, new Runner(ServiceOptions.AppRoot), false, new LauncherSettings())) Console.Write("picture after " + time.ElapsedMilliseconds + " ms, ");
+            time.Restart(); Print.Warm(); Console.Write("fonts " + time.ElapsedMilliseconds + " ms, "); time.Restart(); using (LauncherForm form = PreviewCapture.Form("zh", 1)) Console.WriteLine("then a page " + time.ElapsedMilliseconds + " ms");
+            using (Icon small = Scene.Icon(16)) using (Icon large = Scene.Icon(32)) Check(small.Width == 16 && large.Width == 32, "icon sizes");
+            foreach (string lang in new[] { "zh", "en" }) using (LauncherForm form = PreviewCapture.Form(lang, 1)) { List<PreviewCapture.Shot> samples = PreviewCapture.Shots(lang), rest = Sentences(lang); foreach (PreviewCapture.Shot shot in samples) {
+                PreviewCapture.Pose(form, shot); string at = shot.Name + " " + lang + ": "; var inside = new Rectangle(Point.Empty, form.ClientSize);
+                using (var bitmap = new Bitmap(form.Width, form.Height)) { form.DrawToBitmap(bitmap, inside); double[] shown = Light(bitmap), picture = Light(form.Scene.Picture);
+                    foreach (Word w in form.Words) {
+                        Check(inside.Contains(w.Bounds) && w.AccessibleRole != AccessibleRole.Default, at + "outside or without a role: " + w.AccessibleName); Check(w.AccessibleName.Length > 0 || w.Place.Height < 5 || w.TabStop == false, at + "no name");
+                        foreach (Word o in form.Words) if (o != w && o.Place.X >= 640 && w.Place.X >= 640) { Rectangle both = Rectangle.Intersect(o.Bounds, w.Bounds); Check(both.Width < 3 || both.Height < 12, at + w.AccessibleName + " covers " + o.AccessibleName); }
+                        if (w.AccessibleName.Length > 0 && w.AccessibleName != "…") Contrast(shown, picture, form.Width, w, at); } }
+                Check(form.Fits && form.FootFits, at + "too much text: " + form.Ring.Sentence); Check(form.ActiveControl != null, at + "no focus"); }
+                PreviewCapture.Pose(form, samples[0]); using (var bitmap = new Bitmap(form.Width, form.Height)) using (Graphics g = Print.Prepare(Graphics.FromImage(bitmap))) foreach (PreviewCapture.Shot shot in rest) {
+                    form.Runner.Said = shot.Said; shot.Said.Note = shot.Note; form.Sync(true); foreach (Word w in form.Words.GetRange(0, 2)) w.Paints(g, false); Check(form.Fits && form.FootFits, shot.Name + " " + lang + ": too much text: " + form.Ring.Sentence); } } }
+        // In a repository: every sentence `due` and the first installation can say, and every warning.
+        private static List<PreviewCapture.Shot> Sentences(string lang) {
+            var all = new List<PreviewCapture.Shot>(); string file = Path.Combine(Environment.CurrentDirectory, "config", "ready-messages.json"); if (!File.Exists(file)) return all;
+            var text = JsonStore.Read(file); if (lang == "en") text = (Dictionary<string, object>)text["en"];
+            foreach (var row in (Dictionary<string, object>)text["due"]) all.Add(new PreviewCapture.Shot { Name = row.Key, Said = new Report(row.Key, Regex.Replace((string)row.Value, @"\{\w*\}", "128")) });
+            foreach (string part in new[] { "first_run", "steps", "saves", "ai" }) foreach (var row in (Dictionary<string, object>)text[part]) { string say = Regex.Replace(Convert.ToString(row.Value), @"\{\w*\}", "128").Trim(); if (!(row.Value is string) || row.Key.StartsWith("page_") || !Regex.IsMatch(say, @"[。.]$")) continue;
+                bool note = part == "saves" || part == "ai"; all.Add(new PreviewCapture.Shot { Name = row.Key, Said = new Report(note ? "READY" : "FIRST_FAILED", say), Note = note ? say : "" }); }
+            return all; }
+        private static readonly double[] Linear = Array.ConvertAll(new byte[256], b => 0.0);
+        // Luminance of every pixel, row by row.
+        private static double[] Light(Bitmap picture) {
+            for (int i = 0; i < 256; i++) { double x = i / 255.0; Linear[i] = x <= .03928 ? x / 12.92 : Math.Pow((x + .055) / 1.055, 2.4); }
+            var data = picture.LockBits(new Rectangle(Point.Empty, picture.Size), System.Drawing.Imaging.ImageLockMode.ReadOnly, System.Drawing.Imaging.PixelFormat.Format32bppRgb); var raw = new byte[data.Stride * data.Height];
+            Marshal.Copy(data.Scan0, raw, 0, raw.Length); picture.UnlockBits(data); var light = new double[raw.Length / 4];
+            for (int i = 0; i < light.Length; i++) light[i] = .0722 * Linear[raw[4 * i]] + .7152 * Linear[raw[4 * i + 1]] + .2126 * Linear[raw[4 * i + 2]];
+            return light; }
+        // In every 24 x 12 tile that holds light text: the strongest text pixel against the mean of the picture behind the tile.
+        private static void Contrast(double[] shown, double[] picture, int width, Word w, string at) {
+            double worst = 99; int tiles = 0;
+            for (int x = w.Left; x + 24 <= w.Right; x += 24) for (int y = w.Top; y + 12 <= w.Bottom; y += 12) {
+                double best = 0, behind = 0; int marked = 0;
+                for (int i = 0; i < 24; i++) for (int j = -6; j < 18; j++) { if (y + j < w.Top || y + j >= w.Bottom) continue; int p = (y + j) * width + x + i; bool text = shown[p] - picture[p] > .08; if (text) best = Math.Max(best, shown[p]); if (j < 0 || j > 11) continue; behind += picture[p]; if (text) marked++; } // a tile may cut a letter
+                if (marked < 14) continue; tiles++; worst = Math.Min(worst, (best + .05) / (behind / 288 + .05)); }
+            Check(tiles > 0 && worst >= 4.5, at + "contrast " + worst.ToString("0.0") + " of " + w.AccessibleName); }
+    }
+}

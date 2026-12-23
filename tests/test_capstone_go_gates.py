@@ -23,12 +23,13 @@ class CapstoneGoGates(FakeMO2, unittest.TestCase):
         def gate(ctx):
             self.calls.append("deleted")
             if deleted: raise modops.ModopsError(deleted)
-        def cap(ctx, *, fix):
-            self.calls.append("capacity")
-            self.size_doc = json.loads((ctx.profile_dir / "modops-size.json").read_text(encoding="utf-8"))  # the failed go's rollback removes it
+        def stop(go):
+            self.calls.append("generate")
+            self.size_doc = json.loads((go.ctx.profile_dir / "modops-size.json").read_text(encoding="utf-8"))  # the failed go's rollback removes it
             raise Stop()
+        build = (*(s for s in modops.GO_BUILD if s[0] in ("profile", "texture_qa")), ("generate", stop))
         with contextlib.ExitStack() as st:
-            for p in (mock.patch.object(modops, 'ensure_7zip', return_value=self.base / '7z.exe'), mock.patch.object(modops, 'ensure_skse'), mock.patch.object(modops, 'ensure_engine_part2'), mock.patch.object(modops, 'check_skse_sources', return_value=[]), mock.patch.object(modops, 'acquire', side_effect=acquire or (lambda *a, **k: {})), mock.patch.object(modops, 'repair_mod_acls'), mock.patch.object(modops, 'run_texture_qa', side_effect=tex), mock.patch.object(modops, 'go_deleted_records_gate', side_effect=gate), mock.patch.object(modops_stability, 'disk_preflight', return_value={'warnings': []}), mock.patch.object(modops_stability, 'capacity', side_effect=cap), mock.patch.object(modops_size, 'VERIFIED_MAX', 0 if progressive else 10 ** 6), *extra, mock.patch('modops_requirements.audit', lambda ctx: (modops.read_catalogue(ctx), {'summary': dict.fromkeys(('satisfied', 'auto_added', 'waiting_for_download', 'blocked'), 0), 'parents': [], 'fallback': True}))):
+            for p in (mock.patch.object(modops, 'ensure_7zip', return_value=self.base / '7z.exe'), mock.patch.object(modops, 'ensure_skse'), mock.patch.object(modops, 'ensure_engine_part2'), mock.patch.object(modops, 'check_skse_sources', return_value=[]), mock.patch.object(modops, 'acquire', side_effect=acquire or (lambda *a, **k: {})), mock.patch.object(modops, 'repair_mod_acls'), mock.patch.object(modops, 'run_texture_qa', side_effect=tex), mock.patch.object(modops, 'go_deleted_records_gate', side_effect=gate), mock.patch.object(modops_stability, 'disk_preflight', return_value={'warnings': []}), mock.patch.object(modops, 'GO_BUILD', build), mock.patch.object(modops_size, 'VERIFIED_MAX', 0 if progressive else 10 ** 6), *extra, mock.patch('modops_requirements.audit', lambda ctx: (modops.read_catalogue(ctx), {'summary': dict.fromkeys(('satisfied', 'auto_added', 'waiting_for_download', 'blocked'), 0), 'parents': [], 'fallback': True}))):
                 st.enter_context(p)
             with contextlib.redirect_stdout(io.StringIO()) as out:
                 try: modops.run_go(self.args)
@@ -59,33 +60,32 @@ class CapstoneGoGates(FakeMO2, unittest.TestCase):
             self.assertIs(warn, modops.go_deleted_records_gate(self.ctx))
         exc, _ = self.go([self.entry("A")], progressive=False)
         self.assertIsInstance(exc, Stop)
-        self.assertEqual(["deleted", "texture", "capacity"], self.calls)
-    def test_purple_gate_fail_stops_before_loot(self):
+        self.assertEqual(["deleted", "texture", "generate"], self.calls)
+    def test_purple_gate_fail_stops_before_the_generators(self):
         exc, _ = self.go([self.entry("A")], progressive=False, texture={"status": "COMPLETE", "purple_gate": "FAIL", "purple_outside_allowlist": 7})
         self.assertIsInstance(exc, modops.ModopsError)
         self.assertIn("purple texture gate FAIL (7 winning meshes", str(exc))
-        self.assertNotIn("capacity", self.calls)
+        self.assertNotIn("generate", self.calls)
     def test_purple_gate_pass_continues(self):
         exc, _ = self.go([self.entry("A")], progressive=False, texture={"status": "COMPLETE", "purple_gate": "PASS"})
         self.assertIsInstance(exc, Stop)
-        self.assertEqual(["deleted", "texture", "capacity"], self.calls)
+        self.assertEqual(["deleted", "texture", "generate"], self.calls)
     def test_purple_gate_defers_pgpatcher_only_until_generate(self):
         pgo = self.entry("PGPatcher Output", kind="generated")
         def run(rows, outside, pg, found):
             self.calls = []
             tex = {"status": "COMPLETE", "purple_gate": "FAIL", "purple_outside_allowlist": outside, "purple_pgpatcher": pg}
-            with mock.patch.object(modops, '_go_mark') as mark:
-                exc, _ = self.go(rows, progressive=False, texture=tex, extra=(mock.patch.object(modops, "find_pgpatcher", return_value=self.base / "PGPatcher.exe" if found else None),))
-            return exc, mark
-        exc, mark = run([self.entry("A"), pgo], 7, 7, True)
+            exc, _ = self.go(rows, progressive=False, texture=tex, extra=(mock.patch.object(modops, "find_pgpatcher", return_value=self.base / "PGPatcher.exe" if found else None),))
+            return exc
+        exc = run([self.entry("A"), pgo], 7, 7, True)
         self.assertIsInstance(exc, Stop)
-        self.assertEqual(["deleted", "texture", "capacity"], self.calls)
-        mark.assert_not_called()  # tex_mark stays None so go_texture_refresh rescans after generate
+        self.assertEqual(["deleted", "texture", "generate"], self.calls)
+
         for name, rows, outside, found in (('mixed', [self.entry('A'), pgo], 51, True), ('no pgpatcher', [self.entry('A'), pgo], 7, False), ('no output', [self.entry('A')], 7, True), ('disabled output', [self.entry('A'), dict(pgo, enabled=False)], 7, True)):
             with self.subTest(name):
-                exc, _ = run(rows, outside, 7, found)
+                exc = run(rows, outside, 7, found)
                 self.assertIsInstance(exc, modops.ModopsError)
-                self.assertNotIn("capacity", self.calls)
+                self.assertNotIn("generate", self.calls)
     def compat(self, rows):
         self.ctx.profile_dir.mkdir(parents=True, exist_ok=True)
         stage = lambda ctx, entries: modops.write_json(ctx.profile_dir / modops_compat_patches.REPORT_NAME, {"rows": rows}) or {"status": "OK"}
@@ -167,8 +167,8 @@ class CapstoneGoGates(FakeMO2, unittest.TestCase):
         self.own_profile()
         rows = [r for r in self.progressive_rows() if r["name"] != "Chooser"]
         self.catalog(rows)
-        since = time.time() + 1000  # the seal postdates the catalogue and rules unless a test touches them
-        receipt = put(self.ctx.profile_dir / modops_fastpath.RECEIPT, json.dumps({"pipeline_started": since} if started else {}))
+        since = time.time() + 1000
+        receipt = put(self.ctx.profile_dir / modops_fastpath.RECEIPT, json.dumps({"schema": modops_fastpath.SCHEMA, "prelaunch_complete": True, "manifest": {"files": {"a": "b"}}, "pipeline_started": since}))
         os.utime(receipt, ((since + 1000,) if started else (since,)) * 2)  # started: sealed long after the go began
         modops.write_json(self.ctx.profile_dir / "modops-size.json", size_doc if size_doc is not None else {"schema": "modops.size.v1", "size": modops_size.selected_size(self.ctx, modops.load_json(self.ctx.catalogue)), "deferred": 3, "deferred_names": ["Unclicked", "Dependent", "Late"]})
         old = put(self.mo2 / "downloads" / "Old.7z", b"7z")
@@ -183,16 +183,12 @@ class CapstoneGoGates(FakeMO2, unittest.TestCase):
         def pandora(entries):
             seen["pipeline"] = sorted(e["name"] for e in entries)
             raise Stop()
-        real_catalog, rules = self.catalog, modops.ROOT / "config" / "modops-rules.json"
-        saved = rules.stat()
+        real_catalog = self.catalog
         def catalog(r):
             real_catalog(r)
-            if touch == "catalogue": os.utime(self.ctx.catalogue, (since + 50,) * 2)
-        try:
-            if touch == "rules": os.utime(rules, (since + 50,) * 2)
-            with mock.patch.object(self, 'catalog', catalog):
-                exc, out = self.go(rows, extra=(mock.patch.object(modops_fastpath, "current", current), mock.patch.object(modops, "needs_pandora", pandora)))
-        finally: os.utime(rules, ns=(saved.st_atime_ns, saved.st_mtime_ns))
+            os.utime(self.ctx.catalogue, (since + (50 if touch == "catalogue" else -50),) * 2)
+        with mock.patch.object(self, 'catalog', catalog):
+            exc, out = self.go(rows, extra=(mock.patch.object(modops_fastpath, "current", current), mock.patch.object(modops, "needs_pandora", pandora)))
         self.assertIsInstance(exc, expect, out)
         return {**seen, "exc": exc}
     def test_second_go_fastpath_skips_last_deferred_rows_when_nothing_arrived(self):
@@ -207,11 +203,8 @@ class CapstoneGoGates(FakeMO2, unittest.TestCase):
     def test_non_dict_size_doc_skips_the_prefilter_without_crashing(self):
         seen = self.fastpath_seen(new_archive=False, size_doc=["Unclicked"], expect=modops.ModopsError)  # truthy non-dict: the size-state validator, not an AttributeError
         self.assertTrue("fastpath" not in seen and "invalid profile size state" in str(seen["exc"]))
-    def test_newer_catalogue_or_rules_invalidate_the_prefilter(self):
-        for touch in ('catalogue', 'rules'):
-            with self.subTest(touch=touch):
-                self.setUp()
-                self.assertEqual(["A", "Dependent", "Late", "Unclicked"], self.fastpath_seen(new_archive=False, touch=touch)["fastpath"])
+    def test_a_list_the_go_wrote_itself_keeps_the_prefilter(self):  # its content is in the seal, its time says nothing
+        self.assertEqual(["A"], self.fastpath_seen(new_archive=False, touch="catalogue")["fastpath"])
     def test_batch_provenance_writes_once_even_on_error(self):
         path, writes, real = self.base / "prov.json", [], modops.atomic_replace_bytes
         rows = [{"kind": "local", "name": f"M{i}", "sha256": f"{i:064x}"} for i in range(3)]

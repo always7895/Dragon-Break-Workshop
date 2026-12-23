@@ -9,6 +9,7 @@ import unittest
 REPO = Path(__file__).resolve().parents[1]
 if str(REPO / "tools") not in sys.path:
     sys.path.insert(0, str(REPO / "tools"))
+import fixture  # noqa: F401  a quiet PC
 import modops_translate as tr  # noqa: E402
 
 NON_CANON = (

@@ -109,7 +109,7 @@ class LodRunTests(unittest.TestCase):
         self.assertEqual(("CURRENT", ["+Lux", "-DynDOLOD Output", "-TexGen Output", "-xLODGen Terrain Output"],
                           ["+Lux", "-DynDOLOD Output", "+TexGen Output", "-xLODGen Terrain Output"],
                           ["+Lux", "-DynDOLOD Output", "+TexGen Output", "+xLODGen Terrain Output"], original, 3),
-                         (result["status"], seen["texgen"], seen["xlodgen"], seen["dyndolod"], (case.profile / "modlist.txt").read_bytes(), len(result["tools"])), result)
+                         (result["status"], seen["texgen"], seen["xlodgenx64"], seen["dyndolod"], (case.profile / "modlist.txt").read_bytes(), len(result["tools"])), result)
         case2 = _lod_case()
         self.addCleanup(case2.doCleanups)
         hooks2 = case2.hooks_for_success()
@@ -173,7 +173,6 @@ class FixTests(unittest.TestCase):
         self.assertTrue("IsModal" in text and "TMessageForm" in text)
         self.assertNotIn('(@($buttons | Where-Object { $_ -match "^&?(Ignore', text.split("$modal -and")[0])
     def test_failed_restore_and_autogen_tolerance(self):
-        import inspect, modops
         with tempfile.TemporaryDirectory() as tmp:
             profile = Path(tmp)
             (profile / "modlist.txt").write_bytes(MODLIST.encode())
@@ -184,6 +183,3 @@ class FixTests(unittest.TestCase):
                 hider.__exit__(None, None, None)
             self.assertTrue("WARNING" in out.getvalue() and "modlist.txt" in out.getvalue() and list(profile.glob("modlist.txt.modops-worldqa*")))
             wq.restore_stale_overrides(profile)
-        src = inspect.getsource(modops.run_autogen)
-        head = src[:src.index("hooks = autogen.default_hooks")]
-        self.assertTrue("except OSError" in head and "restore_stale_overrides" in head)

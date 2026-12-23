@@ -171,18 +171,17 @@ class PropertyInvariantsTest(FakeMO2, unittest.TestCase):
             self.assertEqual((False, "UNSAFE_TOOL_EXECUTED"), models._agy_denial_proof(ev_mix))
             st_mix = (json.dumps({"event": "step_update", "step_update": {"step_type": "tool", "tool_name": tname, "state": "DONE"}}) + "\n" + json.dumps({"event": "result", "result": {"denied_actions": ["command"]}})).encode()
             self.assertEqual((False, "UNSAFE_TOOL_EXECUTED"), models._agy_denial_proof(st_mix))
-        for bad, rem in (("http://example.com/v1", True), ("https://10.0.0.1/v1", True), ("https://169.254.169.254/v1", True), ("https://[fc00::1]/v1", True), ("https://user:pass@api.example.com/v1", True), ("https://api.example.com/v1?x=1", True), ("https://api.example.com/v1/../x", True), ("http://127.0.0.1/v1", False), ("http://127.0.0.2:8080/v1", False)):
-            with self.assertRaises(ValueError): models.provider_url(bad, allow_remote=rem)
-        with self.assertRaises(models.ModelGuardError) as paid: models._provider_auth("https://api.example.com/v1", False, "")
-        self.assertEqual("PAID_API_BLOCKED", paid.exception.status)
+        for bad in ("http://example.com/v1", "https://10.0.0.1/v1", "https://[fc00::1]/v1", "http://user:pass@127.0.0.1:1/v1", "http://127.0.0.1:1/v1?x=1", "https://api.example.com/v1"):
+            with self.assertRaises(ValueError): models.local_url(bad)
         scrubbed = models.scrub_text(r"path C:\Users\alice\Docs\secret.txt; save AutoSave_1.ess")
         self.assertTrue("<user>" in scrubbed and "<save>" in scrubbed and not any(s in scrubbed for s in ("alice", "secret.txt", "AutoSave_1")))
     def test_prop_backup_chronological_order_same_second(self):
+        import modops_vfs_engine
         for trial in range(25):
             bdir = self.base / f"bak_prop_{trial}"
             bdir.mkdir()
             ctx = SimpleNamespace(backup=bdir, profile_dir=self.ctx.profile_dir, mo2=self.mo2)
-            for prefix, keep in (("snapshot", lean.KEEP_SNAPSHOTS), ("saves", lean.KEEP_SAVES)):
+            for prefix, keep in (("snapshot", 5), ("saves", 5)):
                 items = []
                 for idx in range(keep + 3):
                     name = f"{prefix}-20261203T1500{idx // 4:02d}Z-{self.rng.randbytes(3).hex()}"
@@ -193,7 +192,7 @@ class PropertyInvariantsTest(FakeMO2, unittest.TestCase):
                     t = 1700000000.0 + idx * 10.0
                     os.utime(d, (t, t))
                     os.utime(d / "manifest.json", (t, t))
-                    items.append((lean._backup_key(d), d))
+                    items.append((modops_vfs_engine._backup_key(d), d))
                 victims, _ = lean.backup_victims(ctx)
                 vnames = {v.name for v in victims if v.name.startswith(prefix)}
                 kept_items = [k for k, d in items if d.name not in vnames]
@@ -243,27 +242,9 @@ class PropertyInvariantsTest(FakeMO2, unittest.TestCase):
             self.assertEqual(book, mt._join_long_book(sp, sp["segments"]))
         self.assertFalse(mt._book_import_atoms_match("Read [emphasis mine] now.", "閱讀 [pagebreak] 現在。"))
         self.assertFalse(mt._book_import_atoms_match("Keep [SURV=A] now.", "保留 [SURV=B] 現在。"))
-    def test_prop_bootstrap_onedrive_and_pagefile(self):
+    def test_prop_bootstrap_onedrive(self):
         for p, want in ((r"C:\Users\u\OneDrive\Docs", True), (r"C:\Users\u\OneDrive - Org\Docs", True), (r"C:/Users/u/onedrive/Docs", True), (r"C:\Users\u\OneDriveBackup\Docs", False), (r"C:\Users\u\MyOneDrive\Docs", False)):
             self.assertEqual(want, boot.is_onedrive_path(p))
-        for _ in range(50):
-            managed = self.rng.random() < 0.25
-            entries = (["?:\\pagefile.sys"] if managed else [f"{chr(67 + i)}:\\pagefile.sys 1024 {v}" for i, v in enumerate(self.rng.randint(1024, 15000) for _ in range(self.rng.randint(1, 3)))])
-            total = sum(int(e.split()[2]) for e in entries) if not managed else 0
-            st_p, _ = boot.pagefile_status(entries)
-            self.assertEqual("OK" if managed or total >= boot.PAGEFILE_MIN_MB else "WARN", st_p)
-    def test_prop_grass_ini_semantic_invariance_and_modlist_filter(self):
-        p1, p2, p3, mp = self.base / "g1.ini", self.base / "g2.ini", self.base / "g3.ini", self.base / "modlist.txt"
-        for i in range(15):
-            sz, grid = 40 + i, 5 + (i % 3)
-            fade1, fade2 = self.rng.randint(3000, 12000), self.rng.randint(3000, 12000)
-            p1.write_text(f"[Grass]\r\niMinGrassSize={sz}\r\nfGrassStartFadeDistance={fade1}\r\n; comment\r\n[General]\r\nuGridsToLoad={grid}\r\n", encoding="utf-8")
-            p2.write_text(f"[General]\nuGridsToLoad = {grid}\n[Grass]\n# note\nfGrassStartFadeDistance = {fade2}\niMinGrassSize = {sz}\n", encoding="utf-8")
-            p3.write_text(f"[Grass]\niMinGrassSize={sz + 1}\n[General]\nuGridsToLoad={grid}\n", encoding="utf-8")
-            self.assertEqual(st._grass_text_sha256(p1, ini=True), st._grass_text_sha256(p2, ini=True))
-            self.assertNotEqual(st._grass_text_sha256(p1, ini=True), st._grass_text_sha256(p3, ini=True))
-        mp.write_bytes(b"\xef\xbb\xbf+Alpha\r\n-Disabled\r\n+Grass Cache\r\n+Beta\n")
-        self.assertEqual([b"+Alpha", b"+Beta"], st._grass_modlist_rows(mp))
     def test_prop_done_fastpath_vision_monotonicity(self):
         for bad in (None, True, False, float("nan"), float("inf"), float("-inf"), "bad"):
             self.assertIsNone(done_mod._epoch(bad))
@@ -283,7 +264,7 @@ class PropertyInvariantsTest(FakeMO2, unittest.TestCase):
         with mock.patch.object(done_mod, "_critical_checks" if hasattr(done_mod, "_critical_checks") else "_check_verify", side_effect=lambda *a: {"id": "verify", "criterion": "c", "status": done_mod.DONE, "evidence": "e", "reason": "ok"}):
             rep = done_mod.done_report(self.ctx, go_report={"mode": "VERIFY", "result": "VERIFY_FAIL"}, write=False)
             self.assertEqual(done_mod.NOT_DONE, rep["status"])
-        self.assertTrue(fp.final_blockers(self.ctx, 1, {"rows": [{"id": "loot", "status": "DONE"}, {"id": "lod", "status": "DONE"}]}))
+        self.assertTrue(fp.final_blockers(self.ctx, {"rows": [{"id": "loot", "status": "NOT_DONE"}, {"id": "lod", "status": "DONE"}]}))
     def test_prop_uia_ps1_static_invariants(self):
         ps1 = ROOT / "tools" / "uia" / "Drive-Window.ps1"
         raw = ps1.read_bytes()
@@ -292,25 +273,6 @@ class PropertyInvariantsTest(FakeMO2, unittest.TestCase):
         self.assertFalse(any(bad in txt.lower() for bad in ("invoke-expression", "$matches")))
         for sym in ("Find-StepScope", "Find-BlockingDialog", "Send-ButtonClick", "Invoke-ClickWithRetry", "0x00F5"):
             self.assertIn(sym, txt)
-    def test_prop_lod_fingerprint_ignores_post_lod_tail(self):
-        import modops_autogen as ag
-        def build(tag, ff=b"FF01", ff_on=True, base=b"BASE", cht=b"CHT1"):
-            mo2 = self.base / "lodfp" / tag
-            prof = mo2 / "profiles" / "P"
-            prof.mkdir(parents=True)
-            rows = (("Base", "Base.esp", base), ("DynDOLOD Output", "DynDOLOD.esp", b"LOD1"), ("ModOps - CHT Fill - Base", "ModOps - CHT Fill - Base.esp", cht), ("ModOps - Face Forward", "ModOps - Face Forward.esp", ff))
-            for mod, name, data in rows:
-                (mo2 / "mods" / mod).mkdir(parents=True)
-                (mo2 / "mods" / mod / name).write_bytes(data)
-            (prof / "modlist.txt").write_text("".join("+" + r[0] + "\n" for r in reversed(rows)), encoding="utf-8")
-            act = ["*Base.esp", "*DynDOLOD.esp", "*ModOps - CHT Fill - Base.esp", ("*" if ff_on else "") + "ModOps - Face Forward.esp"]
-            (prof / "plugins.txt").write_text("\n".join(act) + "\n", encoding="utf-8")
-            return ag.lod_fingerprint(SimpleNamespace(mo2=mo2, profile_dir=prof), cache={})
-        base = build("b0")
-        for i in range(10):
-            ff, on, cht = self.rng.randbytes(self.rng.randint(1, 48)), self.rng.random() < 0.5, self.rng.randbytes(8)
-            self.assertEqual(base, build(f"t{i}", ff=ff, ff_on=on, cht=cht), i)
-        self.assertNotEqual(base, build("control", base=b"BAS2"))
     def test_prop_lod_lock_preserves_rows_and_syncs_loadorder(self):
         is_m = lambda n: n.lower().endswith(".esm")
         write = lambda path, text: path.write_text(text, encoding="utf-8")
@@ -370,20 +332,21 @@ class PropertyInvariantsTest(FakeMO2, unittest.TestCase):
         locked = SimpleNamespace(GetThreadDesktop=lambda tid: 101, OpenInputDesktop=lambda flags, inherit, access: 0, GetUserObjectInformationW=query, CloseDesktop=lambda h: True)
         res = st.desktop_isolation_status(user32=locked, kernel32=k32)
         self.assertEqual(("Default", None, None), (res["thread_desktop"], res["input_desktop"], res["isolated"]))
-    def test_prop_conflict_patch_lod_input_ignores_modops_tail(self):
+    def test_prop_conflict_patch_input_ignores_modops_tail(self):
         root = self.base / "cpfp"
         root.mkdir()
         paths = {n: root / n for n in ("Base.esp", "DynDOLOD.esp", "ModOps - Face Forward.esp", "ModOps - CHT Fill.esp")}
         for p in paths.values():
             p.write_bytes(b"1111")
         order, vis = list(paths), {n.casefold(): {"path": str(p)} for n, p in paths.items()}
-        before = cp.lod_input_fingerprint(order, vis, cache={})
+        before = cp.fingerprint(order, vis, cache={})
         for _ in range(8):
             paths["ModOps - Face Forward.esp"].write_bytes(self.rng.randbytes(16))
             paths["ModOps - CHT Fill.esp"].write_bytes(self.rng.randbytes(16))
-            self.assertEqual(before, cp.lod_input_fingerprint(order, vis, cache={}))
-        paths["Base.esp"].write_bytes(b"2222")
-        self.assertNotEqual(before, cp.lod_input_fingerprint(order, vis, cache={}))
+            self.assertEqual(before, cp.fingerprint(order, vis, cache={}))
+        for name in ("Base.esp", "DynDOLOD.esp"):  # the patch is built after the LOD, so it reads both
+            paths[name].write_bytes(b"2222")
+            self.assertNotEqual(before, before := cp.fingerprint(order, vis, cache={}))
     def test_prop_lod_profile_capture_and_partial_disable_sync_loadorder(self):
         import modops_autogen as ag
         prof, mo2 = self.base / "i5" / "prof", self.base / "i5" / "mo2"

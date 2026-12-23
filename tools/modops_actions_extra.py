@@ -1,5 +1,5 @@
 import time
-from modops_worldqa import _adjust_camera_pitch,_qa_step_guard
+from modops_worldqa import _adjust_camera_pitch,_qa_step_guard,qa_input_ready
 EXTRA_BUDGET_S,FOCUS_WAIT_S,HEALING_ATTEMPTS,HEALING_SAMPLES= (95,20,3,12)
 def run_extra(sender,native,capture, *,health_check,window_state,clock=time.monotonic,sleep=time.sleep,trace=None):
  started=clock()
@@ -47,21 +47,19 @@ def run_extra(sender,native,capture, *,health_check,window_state,clock=time.mono
    if cur.get('pitch')is not None and cur.get('aim_actor')is False and(cur.get('aim_known')is True):break
    sender.mouse(0, -1500,steps=8)
   else:return verdict(False,'','SAFE_BOW_AIM_UNVERIFIED')
-  observations,exercised= ([],False)
-  def bow_sample():
-   nonlocal exercised
-   for _ in range(8):
-    reading=state()
-    observations.append(reading)
-    if type(reading.get('attack_state'))is int and reading['attack_state'] >0:
-     exercised=True
-     return
-    sleep(0.1)
+  observations,shots= ([],lambda reading:reading.get('bow_fire_events')or 0)
+  def watch(done,polls,pause):
+   for _ in range(polls):
+    observations.append(state())
+    if done(observations[-1]):return True
+    sleep(pause)
+   return False
   try:
-   for attempt in range(2):
-    if attempt:sleep(0.25)
-    sender.button('left',1400,during=bow_sample,first_ms=350)
-    if exercised:break
+   for attempt in range(3):
+    watch(qa_input_ready,20,0.15)  # a press right after the draw cancels the nock
+    fired=shots(observations[-1])
+    sender.button('left',1400,during=lambda:watch(lambda reading:(reading.get('attack_state')or 0) >0,8,0.1),first_ms=350)
+    if exercised:=watch(lambda reading:shots(reading) >fired or reading.get('attack_state')in(11,12,13,14),8,0.12):break  # releasing, released, follow-through
   finally:_adjust_camera_pitch(target,state,lambda step:sender.mouse(0,step,steps=2),err_cls=RuntimeError,bad_target='PITCH_TARGET_UNKNOWN',bad_pitch='PITCH_UNKNOWN',bad_reset='PITCH_NOT_LEVEL')
   screen=view('bow_shot')
   return verdict(bool(exercised and screen),'BOW_STATE_AND_FRAME','NATIVE_BOW_RELEASE_UNVERIFIED',observed=observations,screenshot=screen)

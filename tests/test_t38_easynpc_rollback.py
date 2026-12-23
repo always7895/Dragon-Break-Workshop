@@ -35,7 +35,7 @@ class GenerationGateTests(FakeEasyNpc, unittest.TestCase):
     def test_incomplete_quarantine_complete_assessment_and_derived_exclusions(self):
         res = self.run_easynpc(FAIL_LOG)
         self.assertTrue(res["status"] == "FAILED" and res["error"].startswith("OUTPUT_INCOMPLETE") and not (self.mo2 / "mods" / "EasyNPC Output").exists() and not (self.mo2 / "mods" / "NPC Merge 2026-11-24").exists() and (self.run_easynpc(FAIL_LOG)["status"], self.starts) == ("REJECTED", 1))
-        (self.mo2 / "mods" / "Lux" / "Lux2.esp").write_bytes(b"y")
+        (self.mo2 / "mods" / "Lux" / "Lux2.esp").write_bytes(b"y"), (self.profile / "plugins.txt").write_text("*Lux2.esp\n", encoding="utf-8")
         self.run_easynpc(FAIL_LOG)
         self.assertEqual(2, self.starts)
         self.setUp()
@@ -57,12 +57,6 @@ class GenerationGateTests(FakeEasyNpc, unittest.TestCase):
         sp.write_text(json.dumps(state), encoding="utf-8")
         self.run_easynpc("2026-11-24 [INF] All tasks completed\n")
         self.assertEqual(2, self.starts)
-        self.setUp()
-        before = ag.easynpc_fingerprint(self.ctx)
-        for mod, plugin in (("ModOps - CHT Fill", "ModOps - CHT Fill - NPC Appearances Merged.esp"), ("ModOps - Conflict Patch", "ModOps - Conflict Patch.esp"), ("ModOps - Face Forward", "ModOps - Face Forward.esp")):
-            put(self.mo2 / "mods" / mod / plugin, b"p")
-        (self.profile / "modlist.txt").write_text("+ModOps - CHT Fill\n+ModOps - Face Forward\n+ModOps - Conflict Patch\n+Lux\n", encoding="utf-8")
-        self.assertEqual(before, ag.easynpc_fingerprint(self.ctx))
 class RollbackTests(FakeMO2, unittest.TestCase):
     def setUp(self):
         super().setUp()
@@ -82,7 +76,7 @@ class RollbackTests(FakeMO2, unittest.TestCase):
         es, q = json.loads(self.easy_state.read_text(encoding="utf-8")), json.loads((self.profile / "modops-quarantine.json").read_text(encoding="utf-8"))
         self.assertTrue(({r["mod"] for r in rows}, (self.profile / "modlist.txt").read_text(encoding="utf-8"), es["status"], q["EasyNPC Output"], report["autogen_rollback"], self.ctx._autogen_fresh, modops.rollback_fresh_autogen(self.ctx, report, world)) == ({"EasyNPC Output", "DynDOLOD Output - E115"}, "-EasyNPC Output\n-DynDOLOD Output - E115\n+Lux\n", "ROLLED_BACK", ag.quarantine_digest(self.mo2 / "mods" / "EasyNPC Output"), rows, [], []) and "GAME_HEALTH_FAILED_DURING_LOAD" in es["reason"])
         put(self.mo2 / "tools" / "EasyNPC" / "EasyNPC.exe", b"x")
-        es["input_fingerprint"] = ag.easynpc_fingerprint(self.ctx)
+        es["input_fingerprint"] = ag.modops_rules.decide(self.ctx, "easynpc", None)[0]
         self.easy_state.write_text(json.dumps(es), encoding="utf-8")
         hooks = make_hooks(FakeClock())
         hooks.launch = None

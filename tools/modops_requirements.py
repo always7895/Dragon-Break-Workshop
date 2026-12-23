@@ -347,7 +347,6 @@ def audit(ctx, *, adapter=None, now=None, offline=False, persist=True, cache_onl
             url = f"https://www.nexusmods.com/skyrimspecialedition/mods/{parsed['modid']}" if parsed["kind"] == "nexus" else f"https://github.com/{parsed['repo']}/releases/tag/{parsed['tag']}"
             row = add.screen_one(url, working, ctx=ctx, rules=ctx.rules, file_id=identity["fileid"], nexus=lambda _id: info) if parsed["kind"] == "nexus" else add.screen_one(url, working, ctx=ctx, rules=ctx.rules, github=lambda *_: info)
             if row["verdict"] != "ACCEPT": return None, f"screened {row['verdict']}: " + "; ".join(row.get("blocking") or row.get("reasons") or [])
-            add._verify_offline_selection(row)
             accepted = add._selected_entry(row)
             if accepted["name"] != name: return None, "screened requirement identity drift"
             accepted["requires"] = [r for r in accepted.get("requires", []) if r in stub.get("requires", [])]

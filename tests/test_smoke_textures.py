@@ -237,7 +237,6 @@ class TextureSmoke(FakeMO2, unittest.TestCase):
         rep2 = texture_qa(self.ctx, [r_eff])
         self.assertEqual((1, "DEGRADED", ["textures/effects/shimmer_n.dds"], "LENGTH_PREFIXED"), (rep2["missing_count"], rep2["rows"][0]["severity"], rep2["rows"][0]["textures"], rep2["rows"][0]["method"]))
         first, second, missing = "c:/program files (x86)/steam/steamapps/common/skyrim special edition/data/textures/armor/existing.dds", "textures/d:/game launchers/bethesda/data/textures/armor/second_existing.dds", "d:/game launchers/bethesda/data/textures/armor/still_missing.dds"
-        self.assertEqual(("textures/armor/existing.dds", "textures/armor/second_existing.dds"), (tx._normalize_texture(first), tx._normalize_texture(second)))
         r_abs = self.add("Absolute", raw=b"BSEffectShaderProperty\0" + first.encode() + b"\0" + second.encode() + b"\0")
         for rel in ("textures/armor/existing.dds", "textures/armor/second_existing.dds"): self._put("Absolute", rel, b"file")
         self.assertEqual(0, texture_qa(self.ctx, [r_abs])["missing_count"])

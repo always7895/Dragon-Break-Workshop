@@ -2,7 +2,7 @@
 import contextlib, inspect, io, json, subprocess, sys, unittest
 from pathlib import Path
 from unittest import mock
-from fixture import FakeMO2, modops
+from fixture import CHILD_LIMIT, FakeMO2, modops
 from fixture_ess import make_sse_save
 import modops_compact
 from modops_size import (assign_batch_tiers, assign_tier, commit_go_size, counts, describe_go_resize,
@@ -42,7 +42,7 @@ class SizeUnitsSmoke(FakeMO2, unittest.TestCase):
         self.assertEqual(10000, validate_tier(10000, policy))
         self.catalogue([self.entry("A"), self.entry("B", tier=2000)])
         before = self.ctx.catalogue.read_bytes()
-        proc = subprocess.run([sys.executable, "-B", str(Path(__file__).resolve().parents[1] / "tools" / "modops.py"), "plan", "--sizes-json", "--catalog", str(self.ctx.catalogue)], capture_output=True, text=True, timeout=20)
+        proc = subprocess.run([sys.executable, "-B", str(Path(__file__).resolve().parents[1] / "tools" / "modops.py"), "plan", "--sizes-json", "--catalog", str(self.ctx.catalogue)], capture_output=True, text=True, timeout=CHILD_LIMIT)
         self.assertEqual((0, {"size": 1000, "unit": 500, "max": 10000, "tiers": {"1000": 1, "2000": 1}, "verified_max": 1500, "unverified": [2000]}, before, 1500),
                          (proc.returncode, json.loads(proc.stdout), self.ctx.catalogue.read_bytes(), sizes_json(modops.load_json(self.ctx.catalogue), 1500)["size"]), proc.stderr)
         v2 = self.catalogue([self.entry("A"), self.entry("B", tier=1500)], tier_status={"1500": "UNVERIFIED"})
@@ -94,7 +94,7 @@ class SizeUnitsSmoke(FakeMO2, unittest.TestCase):
     def test_profile_write_prune_and_separator_placement(self):
         val = self.catalogue([self.entry("Current", category="2 UI, HUD, QoL", priority=0), self.entry("Future", category="2 UI, HUD, QoL", tier=1500, priority=1),
                               self.entry("Disabled", enabled=False, category="2 UI, HUD, QoL"), self.entry("BadRuntime", tier=1500, supported_runtimes=["1.5.97"], category="2 UI, HUD, QoL")])
-        for name in ("Current", "Future", "Disabled", "BadRuntime"): (self.mo2 / "mods" / name).mkdir()
+        for name in ("Current", "Future", "Disabled", "BadRuntime"): modops.write_json(self.mo2 / "mods" / name / ".modops-install.json", {})
         self.ctx.command, self.ctx.size = "go", 1000
         self.assertEqual(["Future"], [e["name"] for e in future_size_entries(self.ctx, val)])
         selected = modops.read_catalogue(self.ctx)
@@ -123,15 +123,16 @@ class SizeUnitsSmoke(FakeMO2, unittest.TestCase):
         self.ctx.command, self.ctx.size = "go", 1000
         self.assertEqual((1000, 1500), (selected_size(self.ctx, cat), modops.load_json(state)["size"]))
         selected = modops.read_catalogue(self.ctx)
-        for folder in (self.ini / "Saves", self.ctx.profile_dir / "saves"):
+        (self.ctx.profile_dir / "plugins.txt").write_text("*Some.esp\n*Future.esp\n", encoding="utf-8")  # the set the save was made with
+        for folder in (self.ctx.profile_dir / "saves",):  # tune keeps LocalSaves on
             with self.subTest(folder=str(folder)):
                 folder.mkdir(parents=True, exist_ok=True)
                 f = folder / "Newest.ess"
                 f.write_bytes(make_sse_save(full=["Some.esp"], light=["Future.esp"]))
+                vars(self.ctx).pop("_playthrough", None)  # one answer per run
                 try:
                     with self.assertRaisesRegex(modops.ModopsError, "size 1000 would disable save plugins: future.esp"): describe_go_resize(self.ctx, cat, selected)
                     self.assertEqual((["Future"], 1500), (describe_go_resize(self.ctx, cat, selected, allow_save_loss=True)["disabled"], modops.load_json(state)["size"]))
                 finally: f.unlink()
-        src = inspect.getsource(modops.run_go)
-        self.assertIn("write_profile(ctx,entries)\n        from modops_size import commit_go_size", src)
-        self.assertLess(src.index("commit_go_size(ctx,"), src.index("cap=capacity(ctx,fix=True)"))
+        src = inspect.getsource(modops.go_profile)
+        self.assertLess(src.index("write_profile(ctx, go.entries)"), src.index("commit_go_size(ctx,"))

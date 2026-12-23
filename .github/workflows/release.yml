@@ -42,16 +42,18 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or $sha -cnotmatch '^[0-9a-f]{40}$') { throw 'Cannot resolve tag commit' }
           $head = (& git rev-parse --verify HEAD).Trim().ToLowerInvariant()
           if ($LASTEXITCODE -ne 0 -or $head -cne $sha) { throw 'Checkout is not the tagged commit' }
+          $version = [regex]::Match([IO.File]::ReadAllText("$PWD\tools\modops_selfupdate.py"), 'VERSION, REPO, ROOT = "([^"]+)"').Groups[1].Value
+          if ($tag -cne "v$version") { throw "The tag says $tag, the program says v$version" }
           [IO.File]::AppendAllText($env:GITHUB_ENV, "RELEASE_SHA=$sha`n",
             (New-Object System.Text.UTF8Encoding($false)))
       - name: Provision pinned portable Python
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
-          $zip = Join-Path $env:RUNNER_TEMP 'python-3.13.15-embed-amd64.zip'
-          Invoke-WebRequest -Uri 'https://www.python.org/ftp/python/3.13.15/python-3.13.15-embed-amd64.zip' -OutFile $zip -UseBasicParsing
-          if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne 'D1F04D990AEE1253D8569E8E5104E30FA9F5FA830899F14843448872D936A2CF') { throw 'Python SHA256 mismatch' }
-          $dir = Join-Path $env:RUNNER_TEMP 'python-3.13.15'
+          $zip = Join-Path $env:RUNNER_TEMP 'python-3.14.11-embed-amd64.zip'
+          Invoke-WebRequest -Uri 'https://www.python.org/ftp/python/3.14.11/python-3.14.11-embed-amd64.zip' -OutFile $zip -UseBasicParsing
+          if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne '52B9775FE08EB7344068FB2EA161482CD78FDCCBBE921603271CD60AAAEC5964') { throw 'Python SHA256 mismatch' }
+          $dir = Join-Path $env:RUNNER_TEMP 'python-3.14.11'
           Expand-Archive -LiteralPath $zip -DestinationPath $dir -Force
           Get-ChildItem -LiteralPath $dir -Filter '*._pth' | Remove-Item
           Add-Content -LiteralPath $env:GITHUB_PATH -Value $dir
@@ -142,7 +144,7 @@ jobs:
               if ((($entry.ExternalAttributes -shr 16) -band 0xF000) -eq 0xA000) {
                 throw "Symlink in release source: $relative"
               }
-              if ($relative -cnotmatch '^(go\.cmd|README\.md|LICENSE(?:[.-][^/]+)?|tools/.+|config/.+|docs/.+)$') { continue }
+              if ($relative -cnotmatch '^((?:go|uninstall)\.cmd|README\.md|LICENSE(?:[.-][^/]+)?|tools/.+|config/.+|docs/.+)$') { continue }
               # The deny list is a second filter, even for tracked source.
               if ($relative -match '(^|/)(__pycache__|bin|obj|build|out|artifacts|\.pi|\.git|tests|archives?|downloads?|saves?|logs?|backups?|profiles|overwrite|mods|data|modops-worldqa)(/|$)' -or
                   ($relative -match '(^|/)dist(/|$)' -and $relative -cne 'tools/qa_coc/dist/ModOpsQACoc.dll' -and $relative -cne 'tools/first_run/dist/ModOpsFirstRun.dll') -or
@@ -201,7 +203,7 @@ jobs:
               if ($name -cne 'DragonBreak.exe' -and -not $tracked.Contains($name)) {
                 throw "Untracked release content: $name"
               }
-              if ($name -cnotmatch '^(DragonBreak\.exe|go\.cmd|README\.md|LICENSE(?:[.-][^/]+)?|tools/.+|config/.+|docs/.+)$') {
+              if ($name -cnotmatch '^(DragonBreak\.exe|(?:go|uninstall)\.cmd|README\.md|LICENSE(?:[.-][^/]+)?|tools/.+|config/.+|docs/.+)$') {
                 throw "Not on release allowlist: $name"
               }
               if ($name -cne 'DragonBreak.exe' -and (
@@ -221,6 +223,10 @@ jobs:
           } finally { $zip.Dispose() }
           foreach ($required in @('DragonBreak.exe', 'go.cmd', 'tools/modops.py',
                                   'tools/launcher/build.ps1', 'config/local-settings.example.json', 'README.md',
+                                  'tools/launcher/emblem.png', 'tools/launcher/background.jpg',
+                                  'tools/launcher/dragonbreak.ico', 'docs/window.jpg',
+                                  'uninstall.cmd', 'tools/setup.ps1', 'docs/CHANGELOG.md',
+                                  'LICENSE-THIRD-PARTY.md', 'config/opencc/LICENSE',
                                   'tools/qa_coc/ModOpsQACoc.cpp', 'tools/qa_coc/PCH.h',
                                   'tools/qa_coc/CMakeLists.txt', 'tools/qa_coc/vcpkg.json',
                                   'tools/qa_coc/build.ps1', 'tools/qa_coc/README.md',
@@ -255,6 +261,8 @@ jobs:
           if ($record -cne ($hash + ' *' + [IO.Path]::GetFileName($env:RELEASE_ZIP))) {
             throw 'Zip checksum file mismatch'
           }
+          python -B .\.github\privacy.py scan $env:RELEASE_ZIP
+          if ($LASTEXITCODE -ne 0) { throw 'Private data in the release' }
       - name: Publish GitHub Release
         shell: powershell
         env:
@@ -262,5 +270,10 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           $ErrorActionPreference = 'Stop'
-          & gh release create $env:RELEASE_TAG $env:RELEASE_ZIP $env:RELEASE_SHA256 --verify-tag --title ("Dragon Break Workshop " + $env:RELEASE_TAG) --notes ("Build SHA: " + $env:RELEASE_SHA) --generate-notes
+          # The players' notes: this version's part of the changelog.
+          $part = [regex]::Match([IO.File]::ReadAllText("$PWD\docs\CHANGELOG.md"), '(?ms)^## ' + [regex]::Escape($env:RELEASE_TAG.Substring(1)) + '\b[^\n]*\n(.*?)(?=^## |\z)').Groups[1].Value.Trim()
+          if (-not $part) { throw 'No changelog for this version' }
+          $notes = Join-Path $env:RELEASE_DIR 'notes.md'
+          [IO.File]::WriteAllText($notes, $part + "`n`nBuild SHA: " + $env:RELEASE_SHA + "`n", (New-Object System.Text.UTF8Encoding($false)))
+          & gh release create $env:RELEASE_TAG $env:RELEASE_ZIP $env:RELEASE_SHA256 --verify-tag --title ("Dragon Break Workshop " + $env:RELEASE_TAG) --notes-file $notes
           if ($LASTEXITCODE -ne 0) { throw 'GitHub release creation or upload failed' }

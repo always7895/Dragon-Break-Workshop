@@ -47,13 +47,6 @@ def _read(opener, req, timeout, max_bytes):
     with opener.open(req, timeout=timeout) as resp: data = resp.read(max_bytes + 1)
     if len(data) > max_bytes: raise NetRefused("RESPONSE_TOO_LARGE", str(max_bytes))
     return data
-def fetch(url, *, sha256, hosts, headers=None, opener=None, timeout=TIMEOUT, max_bytes=MAX_BYTES, redirects=MAX_REDIRECTS):
-    pin = require_pin(sha256)
-    check_url(url, hosts)
-    req = urllib.request.Request(url, headers=dict(headers or {}))
-    data = _read(opener or build_opener(hosts, redirects=redirects), req, timeout, max_bytes)
-    if hashlib.sha256(data).hexdigest() != pin: raise NetRefused("HASH_MISMATCH", url)
-    return data
 def loopback_get(url, *, opener=None, timeout=5, max_bytes=1 << 20):
     check_url(url, (), loopback=True)
     op = opener or build_opener((), redirects=0)

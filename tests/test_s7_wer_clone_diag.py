@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+import fixture  # noqa: F401  a quiet PC
 import modops, modops_autodebug, modops_stability, modops_worldqa as wq
 
 def budget(details):
@@ -19,14 +20,15 @@ class WerCloneAndKnobsTests(unittest.TestCase):
         seen = {}
         fake_run = lambda ctx, st, res, **kw: (seen.update(kw), res.update(status=status, reason="ALIVE" if status == "PASS" else "PROCESS_EXIT", verified=status == "PASS", game_closed=True))
         with tempfile.TemporaryDirectory() as tmp:
-            ctx = SimpleNamespace(profile_dir=Path(tmp), local_settings=settings, play=False, command="go")
+            ctx = SimpleNamespace(profile_dir=Path(tmp), ini=Path(tmp), local_settings=settings, play=False, command="go")
             with contextlib.ExitStack() as s:
-                for n, v in (("mo2_running", False), ("restore_stale_overrides", None), ("skylink_profile_warning", None), ("ini_overrides", {}), ("ensure_qa_mod", {}),
-                             ("ensure_skylink_qa", {"status": "off"}), ("_stability", mock.Mock()), ("crash_mod_report", None), ("_qa_history_snapshot", None)):
+                for n, v in (("mo2_running", False), ("restore_stale_overrides", None), ("ini_overrides", {}), ("ensure_qa_mod", {}),
+                             ("_stability", mock.Mock()), ("crash_mod_report", None), ("_qa_history_snapshot", None)):
                     s.enter_context(mock.patch.object(wq, n, return_value=v))
                 s.enter_context(mock.patch.object(wq, "ProfileFile", lambda *a, **k: contextlib.nullcontext()))
                 s.enter_context(mock.patch.object(wq, "QaModList", lambda *a, **k: contextlib.nullcontext()))
                 s.enter_context(mock.patch.object(wq, "_run", fake_run))
+                s.enter_context(mock.patch.object(modops, "game_launch_claim"))  # the real one stops LLM servers
                 s.enter_context(mock.patch.object(modops_autodebug, "collect", return_value={"probable_mod": "unknown"}))
                 out = s.enter_context(mock.patch("builtins.print"))
                 res = wq.live_world_probe(ctx, screenshots=False)

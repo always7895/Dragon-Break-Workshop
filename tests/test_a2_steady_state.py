@@ -32,7 +32,7 @@ class FirstRunSteadyState(FakeMO2, unittest.TestCase):
         self.catalog([self.entry("Kept Mod")])
         self.assertEqual("INSTALLED", first_run.install(self.ctx)["status"])
         put(self.mo2 / "mods" / "Leftover Mod" / "plugin.esp")
-        _, _, victims = modops._prune_plan(self.ctx, [{"name": "Kept Mod", "kind": "nexus"}], False)
+        _, victims = modops._prune_plan(self.ctx, [{"name": "Kept Mod", "kind": "nexus"}], False)
         names = [p.name for p in victims["mods"]]
         self.assertTrue(first_run.MOD_NAME not in names and "Leftover Mod" in names and first_run.install(self.ctx)["status"] == "EXACT")
 class EnvironsPatchSteadyState(FakeMO2, unittest.TestCase):
@@ -43,6 +43,7 @@ class EnvironsPatchSteadyState(FakeMO2, unittest.TestCase):
         self.assertNotIn("Patch Collection", json.dumps(self.ctx.rules.get("keep_disabled", [])))
         row = next(e for e in cat["entries"] if e["name"] == PATCH)
         self.assertEqual(([LUX_ORBIS, LUX], [LUX_ORBIS, LUX]), (self.ctx.rules["fomod_plugins"][PATCH], row["plugins"]))
+        self.ctx.size = 1500
         self.assertTrue(MORTHAL not in json.dumps(self.ctx.rules) and PATCH in [e["name"] for e in modops.read_catalogue(self.ctx)])
         self.assertTrue(set(["Skyrim.esm", "Update.esm", "Dawnguard.esm", "HearthFires.esm", "Dragonborn.esm", "Environs Master Plugin.esp", "Lux - Resources.esp", "Lux Orbis.esp", "Environs - Hroggars House.esp"]) <= EXPECTED_MASTERS)
         self.assertTrue({"Skyrim.esm", "Environs Master Plugin.esp", "Environs - Hroggars House.esp", "Lux.esp"} <= EXPECTED_MASTERS)
@@ -50,7 +51,7 @@ class EnvironsPatchSteadyState(FakeMO2, unittest.TestCase):
         put(folder / LUX)
         put(folder / ".modops-install.json", b"{}")
         selected = [{"name": e["name"], "kind": e.get("kind", "nexus")} for e in modops.read_catalogue(self.ctx)]
-        _, _, victims = modops._prune_plan(self.ctx, selected, False)
+        _, victims = modops._prune_plan(self.ctx, selected, False)
         self.assertTrue(PATCH in [e["name"] for e in selected] and PATCH not in [p.name for p in victims["mods"]] and [p for p in modops.stale_owned_mods(self.ctx, selected) if p.name == PATCH] == [])
 class EnvironsStrayRootPlugin(FakeMO2, unittest.TestCase):
     def setUp(self):

@@ -3,7 +3,7 @@ import collections, datetime, hashlib, json, os, struct, zlib
 from pathlib import Path
 import modops_bashtags as B
 import modops_conflict_rules as R
-import modops_leveled as lv
+import modops_leveled as lv, modops_worldfit as worldfit
 from modops_conflicts import (COMPRESSED, PluginError, decompress_record, iter_records, iter_subrecords,
                               pack_grup, pack_record, pack_subrecord, read_tes4, resolve_formid, stat_sha256)
 from modops_decision_engine import compact_masters, read_record, tes4_bytes as _tes4_bytes
@@ -11,12 +11,11 @@ from modops_shared import read_json, write_json
 MOD_NAME = "ModOps - Conflict Patch"
 OUTPUT_NAME, RECEIPT_SCHEMA = "ModOps - Conflict Patch.esp", "modops.conflict-patch-receipt.v1"
 RECEIPT_NAME = ".modops-generate.json"
-VERSION, MAX_MASTERS, DELETED = 4, 253, 0x20
+VERSION, MAX_MASTERS, DELETED, DISABLED = 7, 253, 0x20, 0x800
 LVL_TYPES, PLAYER = (b"LVLI", b"LVLN", b"LVSP"), ("skyrim.esm", 7, b"NPC_")  # any Player override breaks its FaceGen tint
 SKIP_TYPES = {b"REFR", b"ACHR", b"ACRE", b"PGRE", b"PMIS", b"PARW", b"PBAR", b"PBEA", b"PCON", b"PFLA", b"PHZD", b"NAVM", b"NAVI", b"LAND", b"TES4"}
 RAW_TAGS = {b"EDID", b"FULL", b"DESC", b"MODL", b"MODT", b"MODC", b"MODS", b"ICON", b"MICO", b"VMAD", b"NAM1"}
 RAW_CNAM_TYPES = {b"BOOK", b"INFO", b"QUST", b"MESG", b"DIAL"}
-NORMALIZE_ARRAYS = True
 SET_TAGS = {b"CNTO", b"COED", b"XCLR", b"KWDA", b"SPLO", b"PKID", b"PRKR", b"PRKZ", b"LVLO", b"SNAM"}
 class Skip(Exception):
     def __init__(self, reason):
@@ -35,6 +34,7 @@ _EFFECTS = {"EFID": _fid(), "EFIT": _raw(12), "CTDA": ("ctda",), "CIS1": _raw(),
 _SOUNDS = {"YNAM": _fid(), "ZNAM": _fid()}
 _CNTO = {"COCT": _raw(4), "CNTO": _fid(8, (0,)), "COED": ("coed",)}
 LAYOUT = {
+    "LAND": {"DATA": _raw(4), "VNML": _raw(), "VHGT": _raw(), "VCLR": _raw(), "VTEX": _arr(), "BTXT": _fid(8), "ATXT": _fid(8), "VTXT": _raw()},
     "CELL": {"EDID": _raw(), "FULL": _lstr(), "DATA": _raw(), "XCLC": _raw(12), "XCLL": _raw(), "TVDT": _raw(), "MHDT": _raw(), "LTMP": _fid(), "LNAM": _raw(), "XCLW": _raw(4), "XNAM": _raw(), "XCLR": _arr(), "XLCN": _fid(), "XWCN": _raw(), "XWCS": _raw(), "XWCU": _raw(), "XCWT": _fid(), "XOWN": _fid(), "XRNK": _raw(4), "XGLB": _fid(), "XILL": _fid(), "XWEM": _raw(), "XCCM": _fid(), "XCAS": _fid(), "XEZN": _fid(), "XCMO": _fid(), "XCIM": _fid()},
     "OTFT": {"EDID": _raw(), "INAM": _arr()}, "QUST": {"EDID": _raw(), "VMAD": ("vmad",), "DNAM": _raw(12), "QTGL": _fid(), "NEXT": _raw(0), "ANAM": _raw(4), "ALST": _raw(4), "ALID": _raw(), "FNAM": _raw(4), "ALPC": _fid(), "VTCK": _fid(), "ALED": _raw(0)}, "COBJ": {"EDID": _raw(), **_CNTO, "CTDA": ("ctda",), "CIS1": _raw(), "CIS2": _raw(), "CNAM": _fid(), "BNAM": _fid(), "NAM1": _raw(2)},
     "NPC_": {"EDID": _raw(), "VMAD": ("vmad",), "OBND": _raw(12), "ACBS": _raw(24), "SNAM": _fid(8, (0,)), "INAM": _fid(), "VTCK": _fid(), "TPLT": _fid(), "RNAM": _fid(), "SPCT": _raw(4), "SPLO": _fid(), "WNAM": _fid(), "ANAM": _fid(), "ATKR": _fid(), "SPOR": _fid(), "OCOR": _fid(), "GWOR": _fid(), "ECOR": _fid(), "PRKZ": _raw(4), "PRKR": _fid(8, (0,)), **_CNTO, "AIDT": _raw(20), "PKID": _fid(), **_KEYS, "CNAM": _fid(), "FULL": _lstr(), "SHRT": _lstr(), "DATA": _raw(0), "DNAM": _raw(), "PNAM": _fid(), "HCLF": _fid(), "ZNAM": _fid(), "GNAM": _fid(), "NAM5": _raw(), "NAM6": _raw(4), "NAM7": _raw(4), "NAM8": _raw(4), "CSCR": _fid(), "DOFT": _fid(), "SOFT": _fid(), "DPLT": _fid(), "CRIF": _fid(), "FTST": _fid(), "QNAM": _raw(12), "NAM9": _raw(), "NAMA": _raw(16), "TINI": _raw(2), "TINC": _raw(4), "TINV": _raw(4), "TIAS": _raw(2)},
@@ -44,6 +44,7 @@ LAYOUT = {
 }
 _RULES = read_json(Path(__file__).resolve().parent.parent / "config" / "conflict-patch-rules.json")
 ORDER = {k: v.split() for k, v in _RULES["order"].items()}
+ATOMS = {k: {g.split()[0]: tuple(g.split()) for g in v.split("|")} for k, v in _RULES["one_sided"].items()}  # forwarded whole when only the loser changed them
 def layout(rtype, sub): return LAYOUT.get(rtype, {}).get(sub)
 class F:
     __slots__ = ("key",)
@@ -147,20 +148,20 @@ def _split(payload, offsets, masters, own, _base):
     return parts
 def encode_parts(parts, fid):
     return b"".join(p if isinstance(p, bytes) else struct.pack("<I", fid(p.key) if p.key else 0) for p in parts)
-sub_bytes = pack_subrecord
 def encode_master(name):
     try: return name.encode("cp1252") + b"\0"
     except UnicodeEncodeError: return name.encode("utf-8") + b"\0"  # e.g. a Chinese plugin name
 def origins_of(subs): return {p.key[0] for _t, parts in subs for p in parts if isinstance(p, F) and p.key}
 def scan_plugin(path, own):
-    path, own, recs = Path(path), own.casefold(), {}
+    path, own, recs, refs = Path(path), own.casefold(), {}, {}
     with path.open("rb") as f:
         size = path.stat().st_size
         tes4 = read_tes4(f, size)
         masters = tes4["masters"]
         for pos, kind, flags, fid, end, _d in iter_records(f, size, tes4["start"]):
             if kind not in SKIP_TYPES and fid and (idx := (fid >> 24) & 0xff) <= len(masters): recs[((masters[idx].casefold() if idx < len(masters) else own), fid & 0xffffff, kind)] = (pos, end, flags)
-    return {"masters": masters, "flags": tes4["flags"], "recs": recs}
+            elif kind == b"REFR" and (idx := fid >> 24) < len(masters): refs[masters[idx].casefold(), fid & 0xffffff] = (pos, end, flags)
+    return {"masters": masters, "flags": tes4["flags"], "recs": recs, "refs": refs}
 class Reader:
     def __init__(self, meta, cap=48): self.meta, self.cap, self.files, self.tables = meta, cap, collections.OrderedDict(), {}
     def __enter__(self): return self
@@ -213,24 +214,17 @@ def groups_of(rec):
     grp = {}
     for tag, payload in rec["subs"]:
         if tag == b"XCLC": payload = payload[:9]
-        if NORMALIZE_ARRAYS and (tag in (b"KWDA", b"XCLR") or (tag == b"INAM" and rec["type"] == b"OTFT")) and not len(payload) % 4: payload = b"".join(sorted(payload[i:i + 4] for i in range(0, len(payload), 4)))
+        if (tag in (b"KWDA", b"XCLR") or (tag == b"INAM" and rec["type"] == b"OTFT")) and not len(payload) % 4: payload = b"".join(sorted(payload[i:i + 4] for i in range(0, len(payload), 4)))
         grp.setdefault(tag, []).append((payload, _norm_payload(payload, rec["masters"], rec["own"], tag, rec["type"])))
     for tag in SET_TAGS & set(grp): grp[tag].sort(key=lambda pair: pair[0])
     out = {k.decode("latin-1"): tuple(v) for k, v in grp.items()}
+    for head, atom in ATOMS.get(rec["type"].decode("latin-1"), {}).items():
+        if len(atom) > 1 and (parts := [((t, t), *out.pop(t)) for t in atom if t in out]): out[head] = sum(parts, ())
     out[B.HEADER_FLAGS] = ((None, rec["flags"] & ~COMPRESSED & ~0x00008000),)
     return out
 def same(a, b): return (a is b) if (a is None or b is None) else (len(a) == len(b) and all(x[0] == y[0] or x[1] == y[1] for x, y in zip(a, b)))
-def _view(value): return None if value is None else tuple(p[1] for p in value)
 class FileFacts(B.DataFileResolver):
-    def files(self, path): return super().files(path)
-    def list_dir(self, directory): return super().list_dir(directory)
-    def checksums(self, path): return super().checksums(path)
-    def __init__(self, roots, game_root=None):
-        super().__init__(roots, game_root)
-        self.index = None
-    def _build(self):
-        super()._build()
-        self.index = {k: str(v) for k, v in self._index.items()}
+    index = property(lambda self: self._index)
 class Tagger:
     def __init__(self, order, visible, masterlist=None, facts=None): self.order, self.visible, self.masterlist, self.facts, self.cache, self.ctx = order, visible, masterlist, facts, {}, None
     def _context(self):
@@ -257,9 +251,9 @@ def scan_order(order, visible):
     for name in order:
         if (item := visible.get(key := str(name).casefold())) is not None and key not in meta:
             d = scan_plugin(item["path"], item["name"])
-            meta[key] = {"name": item["name"], "path": str(item["path"]), "masters": d["masters"], "recs": d["recs"], "flags": d["flags"]}
+            meta[key] = {"name": item["name"], "path": str(item["path"]), "masters": d["masters"], "recs": d["recs"], "refs": d["refs"], "flags": d["flags"]}
     return meta
-def analyse(order, visible, generated, tagger, *, meta=None, progress=None):
+def analyse(order, visible, generated, tagger, *, meta=None):
     keys = [str(n).casefold() for n in order if str(n).casefold() in visible]
     meta = scan_order(order, visible) if meta is None else meta
     pos, by, gen_by = {k: i for i, k in enumerate(keys)}, collections.defaultdict(list), collections.defaultdict(list)
@@ -267,15 +261,14 @@ def analyse(order, visible, generated, tagger, *, meta=None, progress=None):
         for rk in meta[pk]["recs"]:
             if rk[0] != pk: (gen_by if pk in generated else by)[rk].append(pk)
     cand, masters = [rk for rk, v in by.items() if len(v) >= 2 and rk != PLAYER], {pk: frozenset(m.casefold() for m in meta[pk]["masters"]) for pk in keys}
-    final, final_reason, row_class, row_reason, plans, errors, records = collections.Counter(), collections.Counter(), collections.Counter(), collections.Counter(), [], [], []
+    final, row_reason, plans, errors, records = collections.Counter(), collections.Counter(), [], [], []
     with Reader(meta) as reader:
-        for n, rk in enumerate(cand):
-            if progress and n % 2000 == 0: progress(n, len(cand))
+        for rk in cand:
             ov, origin, rtype = sorted(by[rk], key=pos.get), rk[0], rk[2].decode()
             label, later_gen = f"{rtype} {origin}:{rk[1]:06X}", [g for g in gen_by.get(rk, []) if pos[g] > pos[ov[-1]] and not g.startswith("modops - ")]
             if (bad := origin not in meta or rk not in meta[origin]["recs"] or origin not in pos) or any(all(o in masters[p] for o in ov if o != p) for p in [ov[-1]] + later_gen):
                 cls, rsn, wn = (R.KEPT, "NO_BASE_IN_DEFINING_MASTER", None) if bad else (R.RESOLVED, "WINNER_OR_LATER_PLUGIN_MASTERS_ALL", meta[ov[-1]]["name"])
-                final[cls], final_reason[(cls, rsn)] = final[cls] + 1, final_reason[(cls, rsn)] + 1
+                final[cls] += 1
                 records.append({"label": label, "type": rtype, "class": cls, "forwards": 0, "winner": wn, "reasons": [[cls, rsn, ""]]})
                 continue
             winner = ov[-1]
@@ -283,9 +276,10 @@ def analyse(order, visible, generated, tagger, *, meta=None, progress=None):
                 cache = {}
                 grp = lambda pk, cache=cache, rk=rk: cache.setdefault(pk, groups_of(reader.record(pk, rk)))
                 holders, per_sub, saw_equal, bases = [origin] + ov, collections.defaultdict(dict), False, {}
-                wg, wbg = grp(winner), grp(R.base_plugin(winner, holders, masters, pos))
-                for loser in ov[:-1]:
-                    bases[loser] = lbase = R.base_plugin(loser, holders, masters, pos)
+                base = lambda pk, holders=holders: R.base_plugin(pk, holders, masters, pos)
+                wg, wbg, known, atoms = grp(winner), grp(base(winner)), [m for m in ov[:-1] if m in masters[winner]], ATOMS.get(rtype, {})
+                for loser in (p for p in ov[:-1] if not meta[p]["recs"][rk][2] & DELETED):
+                    bases[loser] = lbase = base(loser)
                     bg, lg, tag_set = grp(lbase), grp(loser), tagger(loser)
                     for sub in sorted(set(lg) | set(bg)):
                         lv_, bv_, wv_ = lg.get(sub), bg.get(sub), wg.get(sub)
@@ -294,22 +288,54 @@ def analyse(order, visible, generated, tagger, *, meta=None, progress=None):
                         else:
                             cov = B.tags_covering(rtype, sub, tag_set)
                             pure = R.pure_addition({p[1] for p in (lv_ or ())}, {p[1] for p in (bv_ or ())}, {p[1] for p in (wv_ or ())}) if sub.encode() in SET_TAGS else False
-                            per_sub[sub][loser] = {"tagged": bool(cov), "tag_whitelisted": R.whitelisted(rtype, sub, cov) if cov else False, "value": _view(lv_), "pure_add": pure, "cov": tuple(cov)}
+                            per_sub[sub][loser] = {"tagged": bool(cov), "tag_whitelisted": R.whitelisted(rtype, sub, cov) if cov else False, "pure_add": pure, "cov": tuple(cov),
+                                "newer": any(pos[m] > pos[loser] and same(grp(m).get(sub), wv_) and not same(wv_, grp(base(m)).get(sub)) for m in ov[:-1] if m in known or loser in masters[m])}
                 row_classes, forwards, row_here = [], [], []
                 for sub, rows in per_sub.items():
                     kind = R.untagged_kind(wg.get(sub), wbg.get(sub), equal=same)
-                    for loser, (cls, reason) in R.classify_group(rtype, sub, winner, kind, rows, masters, pos, R.whitelisted(rtype, sub)).items():
-                        row_class[cls], row_reason[(cls, reason)] = row_class[cls] + 1, row_reason[(cls, reason)] + 1
+                    for loser, (cls, reason) in R.classify_group(rtype, sub, winner, kind, rows, masters, pos, sub in atoms or R.whitelisted(rtype, sub)).items():
+                        row_reason[f"{cls}|{reason}"] += 1
                         row_classes.append(cls)
                         row_here.append([cls, reason, sub])
                         if cls in (R.FORWARD_TAGGED, R.FORWARD_A): forwards.append({"sub": sub, "loser": loser, "class": cls, "reason": reason, "tags": rows[loser]["cov"], "base": bases[loser]})
                 top, empty = (R.record_class(row_classes), "FROM_ROWS") if row_classes else (R.KEPT, "WINNER_EQUAL_ONLY" if saw_equal else "NO_FIELD_DIFF_ITM_OF_BASE")
-                final[top], final_reason[(top, empty)] = final[top] + 1, final_reason[(top, empty)] + 1
+                final[top] += 1
                 if not row_classes: row_here.append([R.KEPT, empty, ""])
                 records.append({"label": label, "type": rtype, "class": top, "forwards": len(forwards), "winner": meta[winner]["name"], "reasons": row_here})
                 if forwards: plans.append({"rk": rk, "winner": winner, "holders": holders, "later_gen": later_gen, "forwards": forwards, "class": top})
             except (OSError, ValueError, zlib.error, struct.error, KeyError, PluginError) as exc: errors.append(f"{rk}: {type(exc).__name__}: {exc}")
-    return {"conflict_records": len(cand), "classes": dict(final), "classes_sum": (total := sum(final.values())), "invariant_ok": total == len(cand) - len(errors) and not errors, "record_reasons": {f"{k[0]}|{k[1]}": v for k, v in final_reason.items()}, "row_classes": dict(row_class), "row_reasons": {f"{k[0]}|{k[1]}": v for k, v in row_reason.items()}, "plans": plans, "records": records, "errors": errors, "meta": meta, "positions": pos, "masters": masters}
+    return {"conflict_records": len(cand), "classes": dict(final), "classes_sum": (total := sum(final.values())), "invariant_ok": total == len(cand) - len(errors) and not errors, "row_reasons": dict(row_reason), "plans": plans, "records": records, "errors": errors, "meta": meta, "positions": pos, "masters": masters}
+PLAYER_OPPOSITE = (("skyrim.esm", 0x14), 1)  # the enable parent xEdit writes when it undeletes and disables a reference
+def _ref_state(f, pos, end, flags, masters, own):
+    subs = dict(iter_subrecords(read_record(f, pos, end, flags)[1]))
+    parent = subs.get(b"XESP")
+    return bool(flags & DISABLED), parent and (resolve(struct.unpack_from("<I", parent)[0], masters, own), parent[4] & 1), struct.unpack_from("<3f", subs.get(b"DATA", bytes(12)))
+def shown_again(meta, positions, masters, generated):
+    """References one mod hides and a later, unrelated mod shows again: (rows to hide again, count left alone because the winner moved or re-parented them)."""
+    holders, found, origins = collections.defaultdict(list), [], collections.defaultdict(dict)
+    for pk in (k for k in positions if k not in generated):
+        for key in meta[pk]["refs"]: holders[key].append(pk)
+    for key, ov in holders.items():
+        flags = [meta[p]["refs"][key][2] for p in ov]
+        if len(ov) < 2 or flags[-1] & (DISABLED | DELETED) or key[0] not in positions: continue
+        if (at := max((i for i, x in enumerate(flags) if x & DISABLED), default=None)) is None or ov[at] in masters[ov[-1]]: continue
+        found.append((key, ov[at], ov[-1], any(m in masters[ov[-1]] or ov[at] in masters[m] for m in ov[at + 1:-1])))
+        origins[key[0]][key[1]] = None
+    for origin, wanted in origins.items():
+        for f, pos, _k, flags, obj, end in _own_records(meta[origin]["path"]):
+            if obj in wanted: wanted[obj] = _ref_state(f, pos, end, flags, meta[origin]["masters"], origin)
+    def state(pk, key):
+        with open(meta[pk]["path"], "rb") as f: return _ref_state(f, *meta[pk]["refs"][key], meta[pk]["masters"], pk)
+    rows, left = [], 0
+    for key, hider, winner, newer in found:
+        if (was := origins[key[0]][key[1]]) is None or was[0]: continue
+        hid, now = state(hider, key), state(winner, key)
+        if newer or hid[1] not in (None, PLAYER_OPPOSITE) or now[1] != was[1] or max(abs(a - b) for a, b in zip(now[2], was[2])) > 1: left += 1
+        else: rows.append({"reference": f"{meta[key[0]]['name']}:{key[1]:06X}", "hidden_by": meta[hider]["name"], "shown_by": meta[winner]["name"]})
+    return rows, left
+def hidden_ini(rows):
+    """Base Object Swapper text (Data/BaseObjectSwapper/*_SWAP.ini) that starts these references disabled, or ""."""
+    return "[Properties]\n" + "".join("0x{1}~{0}|flags(0x800)\n".format(*r["reference"].rsplit(":", 1)) for r in rows) if rows else ""
 FAMILIES = {"keywords": {"primary": "KWDA", "subs": ("KSIZ", "KWDA"), "bit": 12}, "inventory": {"primary": "CNTO", "subs": ("COCT", "CNTO", "COED"), "bit": 8}, "spells": {"primary": "SPLO", "subs": ("SPCT", "SPLO"), "bit": 3}, "factions": {"primary": "SNAM", "subs": ("SNAM",), "bit": 2}, "packages": {"primary": "PKID", "subs": ("PKID",), "bit": 5}, "outfit": {"primary": "INAM", "subs": ("INAM",), "bit": None}, "regions": {"primary": "XCLR", "subs": ("XCLR",), "bit": None}}
 SINGLE_SUBS = frozenset({"XCIM", "XCAS", "XEZN", "XLCN", "XCMO", "XILL", "XCCM", "LTMP", "XCLL", "OBND"})
 DERIVED_SUBS = frozenset({"KSIZ", "COCT", "COED", "SPCT", "LLCT"})
@@ -318,7 +344,7 @@ def family_of(rtype, sub):
     for name, fam in FAMILIES.items():
         if fam["primary"] == sub and not (name == "outfit" and rtype != "OTFT") and not (name in ("spells", "factions", "packages") and rtype != "NPC_"): return name
     return None
-def forwardable(rtype, sub): return bool(family_of(rtype, sub)) or sub in SINGLE_SUBS
+def forwardable(rtype, sub): return bool(family_of(rtype, sub)) or sub in SINGLE_SUBS or sub in ATOMS.get(rtype, ())
 def _items(name, dsubs):
     items = []
     for tag, parts in dsubs:
@@ -438,7 +464,7 @@ def build_record(plan, reader, meta, owner_type, positions, worlds=None):
     for fw in plan["forwards"]:
         if fw["loser"] in meta[winner]["masters_set"]: raise Skip("WINNER_MASTERS_LOSER")
         if (name := family_of(rtype, sub := fw["sub"])): by_family.setdefault(name, []).append(fw)
-        elif sub in SINGLE_SUBS: by_single.setdefault(sub, []).append(fw)
+        elif forwardable(rtype, sub): by_single.setdefault(sub, []).append(fw)
         elif sub not in DERIVED_SUBS and not sub.startswith("~"): notes.append({"group": f"{rtype}.{sub}", "reason": "UNSUPPORTED_GROUP"})
     for name, fws in by_family.items():
         fam, label = FAMILIES[name], f"{rtype}.{FAMILIES[name]['primary']}"
@@ -460,18 +486,36 @@ def build_record(plan, reader, meta, owner_type, positions, worlds=None):
         else:
             try:
                 fw = max(fws, key=lambda x: positions[x["loser"]])
-                dsubs = _replace_subs(dsubs, rtype, {sub}, _decode_all(reader.record(fw["loser"], rk), owner_type, {sub}))
+                new = _decode_all(reader.record(fw["loser"], rk), owner_type, tags := set(ATOMS.get(rtype, {}).get(sub, (sub,))))
+                if sub == "ACBS" and new[0][1][0][18:20] != next(p for t, p in wrec["subs"] if t == b"ACBS")[18:20]: raise Skip("TEMPLATE_FLAGS_DIFFER")  # they decide which other fields count
+                dsubs = _replace_subs(dsubs, rtype, tags, new)
                 applied.append({"group": f"{rtype}.{sub}", "loser": fw["loser"], "class": fw["class"], "tags": list(fw["tags"])})
-                changed.add(sub)
+                changed |= tags
             except Skip as exc: notes.append({"group": f"{rtype}.{sub}", "reason": exc.reason})
     return _rec_item(rk, rtype, wrec, dsubs, [] if (unchanged := _semantic(rtype, dsubs) == _semantic(rtype, original)) else applied, notes, winner, unchanged, base_pk, sorted(changed), world, grid)
 def record_origins(built):
-    origins = {built["rk"][0]} | origins_of(built["subs"])
+    origins = {built["rk"][0]} | origins_of(built["subs"]) | (record_origins(built["land"]) if built.get("land") else set())
     return origins | record_origins(built["world"]["built"]) if built.get("world") else origins
 def record_data(built, fid):
-    body = b"".join(sub_bytes(tag, encode_parts(parts, fid)) for tag, parts in built["subs"])
+    body = b"".join(pack_subrecord(tag, encode_parts(parts, fid)) for tag, parts in built["subs"])
     form_id = fid(built["rk"][:2])
-    return form_id, pack_record(built["header"], body, form_id)
+    below = _grup(form_id, 6, _grup(form_id, 9, record_data(built["land"], fid)[1])) if built.get("land") else b""
+    return form_id, pack_record(built["header"], body, form_id) + below
+def add_landscape(taken, items, reader, meta, owner_type, positions, generated, worlds, skipped):
+    """Whole LAND records of the mod whose objects stand on them, each below the winning record of its cell."""
+    for key, (pk, pos, end, flags, cell) in taken.items():
+        rk, land = (*cell, b"CELL"), (*key, b"LAND")
+        meta[pk]["recs"][land] = pos, end, flags
+        try:
+            if (item := next((i for k, i in items if k == "rec" and i["rk"] == rk), None)) is None:
+                holders = sorted((p for p in positions if rk in meta[p]["recs"] and not p.startswith("modops - ")), key=positions.get)
+                winner = [p for p in holders if p not in generated][-1]
+                item = build_record({"rk": rk, "winner": winner, "later_gen": holders[holders.index(winner) + 1:], "forwards": []}, reader, meta, owner_type, positions, worlds)
+                items.append(("rec", item))
+            rec = reader.record(pk, land)
+            item.update(land=_rec_item(land, "LAND", rec, _decode_all(rec, owner_type), [], [], pk, False, pk, []), unchanged=False)
+            item["applied"].append({"group": "LAND", "loser": pk, "class": R.FORWARD_A, "tags": []})
+        except Skip as exc: skipped.append({"record": f"LAND {key[0]}:{key[1]:06X}", "winner": meta[pk]["name"], "reason": exc.reason})
 def _lvl_lists(cache, meta, pk): return cache.setdefault(pk, lv.read_lists(meta[pk]["path"]))
 LVL_HEAD, LVL_FORWARD_A = (b"EDID", b"OBND", b"LVLD", b"LVLF", b"LVLG"), frozenset({"EDID", "OBND", "LVLD", "LVLF", "LVLG", "LVLO", "MODL", "MODT", "MODC"})
 def _lvl_err(rec): return "LEVELED_" + rec["problems"][0].replace(" ", "_").upper()[:40]
@@ -485,12 +529,8 @@ def _lvl_apply_forward_a(row, record, fws, lists, positions, key, winner_entries
         if fw["reason"] == "B_PURE_ADDITION":
             if fw["sub"] != "LVLO": raise Skip("LEVELED_FORWARD_" + fw["sub"])
             lrec, brec = _lvl_check(lists(fw["loser"])[key]), _lvl_check(lists(fw["base"])[key])
-            have, base = {ek(e) for e in row["entries"]}, {ek(e) for e in brec["entries"]}
-            for e in lrec["entries"]:
-                if (k := ek(e)) not in have and k not in base:
-                    row["entries"].append(e)
-                    have.add(k)
-                    changed = True
+            base = {ek(e) for e in brec["entries"]}
+            changed |= bool(lv.add_entries(row["entries"], [e for e in lrec["entries"] if ek(e) not in base]))
         elif fw["sub"] not in LVL_FORWARD_A: raise Skip("LEVELED_FORWARD_" + fw["sub"])
         elif fw["sub"] not in groups or positions[fw["loser"]] > positions[groups[fw["sub"]]]: groups[fw["sub"]] = fw["loser"]
     for sub, loser in groups.items():
@@ -533,13 +573,9 @@ def leveled_rows(plans, t11, meta, positions):
                     kept = [e for e in row["entries"] if e[0] not in (set(base_by) - {e[0] for e in lrec["entries"]})]
                     changed, row["entries"] = changed | (len(kept) != len(row["entries"])), kept
                 if "Relev" in tags:
-                    have = {e[0] for e in row["entries"]}
+                    changed |= bool(lv.add_entries(row["entries"], [e for e in lrec["entries"] if e[0] not in base_by], key=lambda e: e[0]))
                     for e in lrec["entries"]:
-                        if e[0] not in base_by and e[0] not in have:
-                            row["entries"].append(e)
-                            have.add(e[0])
-                            changed = True
-                        elif e[0] in base_by and (e[1], e[2]) != base_by[e[0]]: row["entries"], changed = [(e if x[0] == e[0] else x) for x in row["entries"]], True
+                        if e[0] in base_by and (e[1], e[2]) != base_by[e[0]]: row["entries"], changed = [(e if x[0] == e[0] else x) for x in row["entries"]], True
                     for tag in (b"LVLD", b"LVLF", b"LVLG"):
                         if (new := next((p for t, p in lrec["subs"] if t == tag), None)) is not None and new != next((p for t, p in brec["subs"] if t == tag), None) and any(t == tag for t, _ in record["subs"]):
                             if tag == b"LVLG": record["lvlg"] = lrec["lvlg"]
@@ -582,9 +618,10 @@ def build_plugin(items, order, visible, number=1):
         if kind == "rec" and item.get("world"): cells[item["world"]["key"]].append((tuple(item["grid"]), record_data(item, fid)[1]))
         else: by_type[item["type"]].append(record_data(item, fid) if kind == "rec" else lv.row_record(item, fid))
     content = b"".join(_cell_group(by_type[rt]) if rt == "CELL" else _grup(rt.encode(), 0, b"".join(d for _f, d in sorted(by_type[rt]))) for rt in sorted(by_type)) + (_world_group(worlds, cells, fid) if worlds else b"")
-    tes4 = _tes4_bytes([encode_master(visible[k]["name"]) for k in masters], records := len(items) + len(worlds), description=b"ModOps conflict patch\0")
-    keys = sorted((i["rk"] if k == "rec" else i["key"])[:2] for k, i in items) + sorted(b["rk"][:2] for b in worlds.values())
-    sources = {i["rk"]: {"plugin": i["source"], "changed": i["changed"]} for k, i in items if k == "rec"}
+    lands = [i["land"] for k, i in items if k == "rec" and i.get("land")]
+    tes4 = _tes4_bytes([encode_master(visible[k]["name"]) for k in masters], records := len(items) + len(worlds) + len(lands), description=b"ModOps conflict patch\0")
+    keys = sorted((i["rk"] if k == "rec" else i["key"])[:2] for k, i in items) + sorted(b["rk"][:2] for b in (*worlds.values(), *lands))
+    sources = {i["rk"]: {"plugin": i["source"], "changed": i["changed"]} for i in (*(i for k, i in items if k == "rec"), *lands)}
     sources.update({(w := i["world"]["built"])["rk"]: {"plugin": w["source"], "changed": w["changed"]} for k, i in items if k == "rec" and i.get("world")})
     return tes4 + content, {"name": part_name(number), "records": records, "masters": [visible[k]["name"] for k in masters], "keys": sorted(keys), "sources": sources}
 def partition(items, order, visible):
@@ -624,6 +661,8 @@ def _expect_groups(kind, form_id, raw, chain, world_ids):
             want = [(0, b"WRLD"), (1, struct.pack("<I", world_ids[-1])), (4, b), (5, s)]
         else: raise ValueError("conflict patch: exterior cell without a grid or a world")
         if chain != want: raise ValueError(f"conflict patch: CELL {form_id:08X} is in the wrong group")
+    elif kind == b"LAND":
+        if [g for g, _label_ in chain] != [0, 1, 4, 5, 6, 9] or chain[4][1] != chain[5][1]: raise ValueError(f"conflict patch: LAND {form_id:08X} is not below its cell")
     elif chain != [(0, kind)]: raise ValueError(f"conflict patch: {kind.decode()} record in the wrong group")
 def validate_plugin(path, expected, order, visible, owner_type=None, meta=None):
     tes4, present = lv.validate_light_header(path := Path(path), expected["records"], order, "conflict patch")
@@ -641,7 +680,7 @@ def validate_plugin(path, expected, order, visible, owner_type=None, meta=None):
             if kind in LVL_TYPES: continue
             rtype = kind.decode()
             parts = [(t.decode("latin-1"), decode_sub(rtype, t.decode("latin-1"), p, tes4["masters"], path.name, owner_type)) for t, p in iter_subrecords(raw[24:])]
-            if b"".join(sub_bytes(t, encode_parts(p, fid)) for t, p in parts) != raw[24:]: raise ValueError(f"conflict patch record {rtype} {form_id:08X} is not byte-identical on re-parse")
+            if b"".join(pack_subrecord(t, encode_parts(p, fid)) for t, p in parts) != raw[24:]: raise ValueError(f"conflict patch record {rtype} {form_id:08X} is not byte-identical on re-parse")
             if sources:
                 if (src := sources.get(key[:2] + (kind,))) is None: raise ValueError(f"conflict patch record {rtype} {form_id:08X} has no recorded source")
                 srec, skip = reader.record(src["plugin"], key[:2] + (kind,)), set(src["changed"])
@@ -777,16 +816,8 @@ def apply_vmad_fixes(fixes, items, reader, meta, positions, generated, owner_typ
             row["status"], row["reason"] = FIX_SKIPPED, exc.reason if isinstance(exc, Skip) else f"READ_ERROR {type(exc).__name__}: {exc}"
             skipped.append({"record": label, "winner": meta[pk]["name"], "reason": f"VMAD_FIX {row['reason']}"})
     return rows, skipped
-DETAIL_FILE, HIGH_IMPACT_TYPES = "modops-conflicts-detail.json", ("QUST", "NPC_", "PACK", "PERK", "RACE")
-def write_conflict_detail(profile_dir, records):
-    rows = [{"record": r["label"], "winner": r["winner"], "reasons": sorted({f"{sub}:{why}" for cls, why, sub in r["reasons"] if cls == R.NEEDS_PATCH})}
-            for r in records if r["class"] == R.NEEDS_PATCH and r["type"] in HIGH_IMPACT_TYPES]
-    counts = dict(collections.Counter(r["record"][:4] for r in rows))
-    write_json(Path(profile_dir) / DETAIL_FILE, detail := {"schema": "modops.conflicts-detail.v1", "count": len(rows), "by_type": counts, "records": rows})
-    return detail
-def run(order, visible, generated, tagger, *, meta=None, progress=None, vmad_fixes=None, profile_dir=None):
-    analysis = analyse(order, visible, generated, tagger, meta=meta, progress=progress)
-    if profile_dir is not None: write_conflict_detail(profile_dir, analysis["records"])
+def run(order, visible, generated, tagger, *, meta=None, vmad_fixes=None):
+    analysis = analyse(order, visible, generated, tagger, meta=meta)
     meta, positions, owner_type = analysis["meta"], analysis["positions"], type_lookup(analysis["meta"])
     for item in meta.values(): item["masters_set"] = frozenset(m.casefold() for m in item["masters"])
     items, skipped, reasons, applied_rows, notes, no_change = [], [], collections.Counter(), collections.Counter(), [], []
@@ -812,6 +843,9 @@ def run(order, visible, generated, tagger, *, meta=None, progress=None, vmad_fix
                 continue
             items.append(("rec", built))
             for row in built["applied"]: applied_rows[row["class"]] += 1
+        taken, hide, world = worldfit.check(meta, [p for p in positions if p not in generated and not p.startswith("modops - ")], analysis["masters"])
+        add_landscape(taken, items, reader, meta, owner_type, positions, generated, worlds, skipped)
+        applied_rows[R.FORWARD_A] += len(taken)
         fix_rows, fix_skipped = apply_vmad_fixes(load_vmad_fixes() if vmad_fixes is None else vmad_fixes, items, reader, meta, positions, generated, owner_type)
     skipped.extend(fix_skipped)
     for row in fix_rows:
@@ -823,30 +857,32 @@ def run(order, visible, generated, tagger, *, meta=None, progress=None, vmad_fix
     items.extend(("lvl", row) for row in lvl)
     parts, dropped = partition(items, order, visible)
     skipped.extend(dropped)
-    return {"analysis": analysis, "items": items, "parts": parts, "skipped": skipped, "skip_reasons": dict(reasons), "no_change": [r for r in no_change if not any(x["status"] == FIX_APPLIED and x["record"] == r for x in fix_rows)], "group_notes": notes, "applied_rows": dict(applied_rows), "vmad_fixes": fix_rows, "leveled": {"t11_records": len(t11["plan"]), "t11_entries": sum(r["added"] for r in t11["plan"]), "records": len(lvl), "tag_driven_records": lvl_tagged, "entries": sum(len(r["entries"]) for r in lvl)}, "t11": t11}
+    hidden, shown = shown_again(meta, positions, analysis["masters"], generated)
+    return {"analysis": analysis, "items": items, "parts": parts, "skipped": skipped, "skip_reasons": dict(reasons), "no_change": [r for r in no_change if not any(x["status"] == FIX_APPLIED and x["record"] == r for x in fix_rows)], "group_notes": notes, "world": world, "hidden": hidden + hide, "shown_again": shown, "applied_rows": dict(applied_rows), "vmad_fixes": fix_rows, "leveled": {"t11_records": len(t11["plan"]), "t11_entries": sum(r["added"] for r in t11["plan"]), "records": len(lvl), "tag_driven_records": lvl_tagged, "entries": sum(len(r["entries"]) for r in lvl)}, "t11": t11}
 def summarize(result):
     a = result["analysis"]
     by_type, by_class = collections.Counter(i["type"] for _k, i in result["items"]), collections.Counter(r["class"] for k, i in result["items"] if k == "rec" for r in i["applied"])
     reasons = collections.Counter(s["reason"].split(" ")[0] if not s["reason"].startswith("UNKNOWN_LAYOUT") else s["reason"] for s in result["skipped"])
-    return {"conflict_records": a["conflict_records"], "classes": a["classes"], "classes_sum": a["classes_sum"], "invariant_ok": a["invariant_ok"], "written": len(result["items"]), "written_by_type": dict(by_type), "forwarded_rows_applied": dict(by_class), "leveled": result["leveled"], "plugins": len(result["parts"]), "skipped": len(result["skipped"]), "skip_reasons": dict(reasons.most_common(40)), "skipped_rows": result["skipped"][:50], "group_notes": collections.Counter(n["reason"] for n in result["group_notes"]).most_common(20), "errors": a["errors"][:20]}
+    open_rows = [{why for cls, why, _s in r["reasons"] if cls == R.NEEDS_PATCH} for r in a["records"]]
+    unpatched = {"one_sided": sum("A_GROUP_NOT_WHITELISTED" in w for w in open_rows), "both_changed": sum(bool(w) and "A_GROUP_NOT_WHITELISTED" not in w for w in open_rows), "references_shown_again": result.get("shown_again", 0)}
+    return {"unpatched": unpatched, "world": result.get("world"), "references_hidden_again": len(result.get("hidden", ())), "conflict_records": a["conflict_records"], "classes": a["classes"], "classes_sum": a["classes_sum"], "invariant_ok": a["invariant_ok"], "written": len(result["items"]), "written_by_type": dict(by_type), "forwarded_rows_applied": dict(by_class), "leveled": result["leveled"], "plugins": len(result["parts"]), "skipped": len(result["skipped"]), "skip_reasons": dict(reasons.most_common(40)), "errors": a["errors"][:20]}
 def rules_digest():
-    blob = json.dumps({"version": VERSION, "leveled": lv.VERSION, "whitelist": R.WHITELIST_TAGS, "facts": B.TAG_FACTS, "layout": LAYOUT, "order": ORDER, "normalize": NORMALIZE_ARRAYS, "sorted": SORTED_ARRAYS, "families": FAMILIES, "singles": SINGLE_SUBS, "ctda": CTDA_FUNCTIONS, "vats": VATS_FORMID_PARAMS, "lvl_forward_a": LVL_FORWARD_A, "vmad_fixes": load_vmad_fixes()}, sort_keys=True, default=lambda o: sorted(o) if isinstance(o, (set, frozenset)) else str(o))
+    blob = json.dumps({"version": VERSION, "leveled": lv.VERSION, "whitelist": R.WHITELIST_TAGS, "facts": B.TAG_FACTS, "layout": LAYOUT, "order": ORDER, "sorted": SORTED_ARRAYS, "families": FAMILIES, "singles": SINGLE_SUBS, "one_sided": ATOMS, "ctda": CTDA_FUNCTIONS, "vats": VATS_FORMID_PARAMS, "lvl_forward_a": LVL_FORWARD_A, "vmad_fixes": load_vmad_fixes()}, sort_keys=True, default=lambda o: sorted(o) if isinstance(o, (set, frozenset)) else str(o))
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 def string_files(plugin_path):
     plugin, stem = Path(plugin_path), Path(plugin_path).stem.casefold() + "_"
     try: return sorted(f for folder in plugin.parent.iterdir() if folder.name.casefold() == "strings" and folder.is_dir() for f in folder.iterdir() if f.stem.casefold().startswith(stem) and f.suffix.casefold() in (".strings", ".dlstrings", ".ilstrings"))
     except OSError: return []
-LOD_OUTPUT_PLUGINS, MASTERLIST_STALE_DAYS = frozenset(("dyndolod.esp", "dyndolod.esm", "occlusion.esp")), 180
-def lod_input_fingerprint(order, visible, masterlist_sha=None, switch=True, cache=None, exclusions=None, tags=None): return fingerprint(order, visible, masterlist_sha, switch, cache, skip_names=LOD_OUTPUT_PLUGINS, exclusions=exclusions, tags=tags)
+MASTERLIST_STALE_DAYS = 180
 def masterlist_pin_info(pin, today=None):
     info = {"commit": pin.get("commit"), "sha256": pin.get("sha256"), "pinned": pin.get("pinned"), "age_days": None, "stale": False}
     try: info["age_days"], info["stale"] = (days := ((today or datetime.date.today()) - datetime.date.fromisoformat(str(pin.get("pinned")))).days), days > MASTERLIST_STALE_DAYS
     except ValueError: pass
     return info
-def fingerprint(order, visible, masterlist_sha=None, switch=True, cache=None, skip_names=(), exclusions=None, tags=None):
+def fingerprint(order, visible, masterlist_sha=None, switch=True, cache=None, exclusions=None, tags=None):
     rows, used, tag_rows = [], set(), []
     for name in order:
-        if (item := visible.get(key := str(name).casefold())) is None or key.startswith("modops - ") or key in skip_names: continue
+        if (item := visible.get(key := str(name).casefold())) is None or key.startswith("modops - "): continue
         used.add(str(item["path"]))
         rows.append([name, stat_sha256(item["path"], cache)])
         if tags is not None: tag_rows.append([key, sorted(tags(key))])

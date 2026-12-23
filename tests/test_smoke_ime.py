@@ -1,16 +1,13 @@
 """T1 window-local IME only: all Win32 calls are fake and no game launches."""
 import pathlib, sys, unittest
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "tools"))
+import fixture  # noqa: F401  a quiet PC
 import modops_ime as ime
 
 class Backend:
     def __init__(self):
-        self.owners, self.context, self.open, self.set_ok, self.release_ok, self.default, self.timeout, self.calls = {100: 4242, 200: 4242}, 300, True, True, True, None, False, []
+        self.owners, self.open, self.default, self.timeout, self.calls = {100: 4242, 200: 4242, 300: 4242}, True, 300, False, []
     pid_of = lambda self, hwnd: (self.calls.append(("pid", hwnd)), self.owners.get(hwnd))[1]
-    get_context = lambda self, hwnd: (self.calls.append(("get_context", hwnd)), self.context)[1]
-    get_open = lambda self, ctx: (self.calls.append(("get_open", ctx)), self.open)[1]
-    set_closed = lambda self, ctx: (self.calls.append(("set_closed", ctx)), setattr(self, "open", False) if self.set_ok else None, self.set_ok)[2]
-    release = lambda self, hwnd, ctx: (self.calls.append(("release", hwnd, ctx)), self.release_ok)[1]
     default_ime_hwnd = lambda self, hwnd: (self.calls.append(("default", hwnd)), self.default)[1]
     def message(self, hwnd, command, value=0, timeout_ms=300):
         self.calls.append(("timeout_message", hwnd, command, timeout_ms))
@@ -23,13 +20,9 @@ class Backend:
 class ImeSmoke(unittest.TestCase):
     run_close = lambda self, backend=None, *, hwnd=100, main=100, pid=4242: (ime.close_window_ime(pid, hwnd, backend=(b := backend or Backend()), main_hwnd=lambda _p: main), b)
 
-    def test_imm32_ownership_and_default_ime_cases(self):
+    def test_ownership_and_default_ime_cases(self):
         out, b = self.run_close()
-        self.assertTrue((out["status"], out["method"], out["before"], out["after"]) == ("IME_CLOSED", "IMM32", True, False)
-                        and ("release", 100, 300) in b.calls and ("default", 100) not in b.calls and all(c[0] != "timeout_message" for c in b.calls))
-        b2 = Backend()
-        b2.open = False
-        self.assertTrue(self.run_close(b2)[0]["status"] == "IME_CLOSED" and ("set_closed", 300) not in b2.calls)
+        self.assertEqual(("IME_CLOSED", "WM_IME_CONTROL_TIMEOUT", True, False), (out["status"], out["method"], out["before"], out["after"]))
         for pid, hwnd in ((0, 100), (4242, None), (-1, 100)):
             bt = Backend()
             ot, _ = self.run_close(bt, hwnd=hwnd, pid=pid)
@@ -38,37 +31,28 @@ class ImeSmoke(unittest.TestCase):
             bf = Backend()
             bf.owners = owners
             of, _ = self.run_close(bf, main=main)
-            self.assertTrue(of["error"] == "NOT_OWNED_MAIN_HWND" and not any(c[0] == "get_context" for c in bf.calls))
-        for attr, val, exp_err in (("set_ok", False, None), ("release_ok", False, "IMM32_RELEASE_FAILED"), ("context", None, "NO_IMM_CONTEXT")):
-            be = Backend()
-            setattr(be, attr, val)
-            oe, _ = self.run_close(be)
-            self.assertEqual("IME_UNVERIFIED", oe["status"])
-            if exp_err: self.assertEqual(exp_err, oe["error"])
-        ba = Backend()
-        ba.set_closed = lambda _c: (_ for _ in ()).throw(OSError("IMM32 unavailable"))
-        oa, _ = self.run_close(ba)
-        self.assertTrue(oa["status"] == "IME_UNVERIFIED" and "OSError" in oa["error"] and not any(c[0] in ("SetKeyboardLayout", "registry", "language") for c in ba.calls))
+            self.assertTrue(of["error"] == "NOT_OWNED_MAIN_HWND" and not any(c[0] == "timeout_message" for c in bf.calls))
+        bn = Backend()
+        bn.default = None
+        self.assertEqual("NO_OWNED_IME_WINDOW", self.run_close(bn)[0]["error"])
         b1 = Backend()
-        b1.context, b1.default = None, 200
         o1, _ = self.run_close(b1)
         self.assertTrue((o1["status"], o1["method"]) == ("IME_CLOSED", "WM_IME_CONTROL_TIMEOUT") and all(c[-1] <= 300 for c in b1.calls if c[0] == "timeout_message"))
         b2 = Backend()
-        b2.context, b2.default, b2.open = None, 200, False
+        b2.open = False
         o2, _ = self.run_close(b2)
         self.assertEqual(("IME_CLOSED", False, False, False, [5, 5]), (o2["status"], o2["before"], o2["after"], o2["changed"], [c[2] for c in b2.calls if c[0] == "timeout_message"]))
         for unreadable, still_open in ((True, False), (False, True)):
             with self.subTest(unreadable=unreadable, still_open=still_open):
                 b3 = Backend()
-                b3.context, b3.default = None, 200
                 b3.message = lambda h, cmd, val=0, timeout_ms=300, u=unreadable, so=still_open: None if (u and cmd == 5) else (1 if cmd == 6 or so else 0)
                 o3, _ = self.run_close(b3)
                 self.assertTrue(o3["status"] == "IME_UNVERIFIED" and o3["error"] is not None)
         b4 = Backend()
-        b4.context, b4.default, b4.owners[200] = None, 200, 9999
+        b4.owners[300] = 9999
         self.assertTrue(self.run_close(b4)[0]["status"] == "IME_UNVERIFIED" and not any(c[0] == "timeout_message" for c in b4.calls))
         b5 = Backend()
-        b5.context, b5.default, b5.timeout = None, 200, True
+        b5.timeout = True
         o5, _ = self.run_close(b5)
         self.assertTrue(o5["status"] == "IME_UNVERIFIED" and "TimeoutError" in o5["error"])
 
@@ -93,7 +77,6 @@ class ImeSmoke(unittest.TestCase):
         st2["hwnd"], b2.open = 200, True
         self.assertEqual(("IME_CLOSED", 200, b_enum + 1), (g2.ensure(hwnd=200)["status"], g2.last["hwnd"], st2["enumerations"]))
         b3 = Backend()
-        b3.context, b3.default = None, 200
         orig_m, fails = b3.message, {"n": 1}
         b3.message = lambda *a, **kw: (fails.__setitem__("n", 0), (_ for _ in ()).throw(TimeoutError("main game message pump loading"))) if fails["n"] else orig_m(*a, **kw)
         g3 = ime.GameImeGuard(4242, backend=b3, main_hwnd=lambda _p: 100)
@@ -110,8 +93,7 @@ class ImeSmoke(unittest.TestCase):
         self.assertEqual(b4_calls, len(b3.calls))
         for foreign in (False, True):
             b4 = Backend()
-            b4.context, b4.default = None, 200
-            if foreign: b4.owners[200] = 9999
+            if foreign: b4.owners[300] = 9999
             else: b4.timeout = True
             g4 = ime.GameImeGuard(4242, backend=b4, main_hwnd=lambda _p: 100)
             for ph in ("loading", "menu_settled", "arrival"):

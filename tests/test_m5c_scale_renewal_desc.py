@@ -218,68 +218,6 @@ def pex(*strings):
     w = lambda t: struct.pack(">H", len(t)) + t.encode()
     return b"\xfa\x57\xc0\xde" + b"\0" * 12 + w("a.psc") + w("u") + w("m") + struct.pack(">H", len(strings)) + b"".join(map(w, strings))
 
-class CompactEslAudit(FakeMO2, unittest.TestCase):
-    def setUp(self):
-        super().setUp()
-        from _helpers import bsa_file
-        (prof := self.ctx.profile_dir).mkdir(parents=True)
-        coupled = ("Voice", "Seq", "Face", "BsaVoice", "Spid", "Pex")
-        plugins = {"Direct.esp": esp([0x01000800, 0x01000FFF]), "Compact.esp": esp([0x01012345]), "Cell.esp": esp([0x01000900], kind="CELL"),
-                   "Big.esp": esp(range(0x01001000, 0x01001000 + 2049)), "Master.esp": esp([0x01020000]), "Dependent.esp": esp([0x02000800], masters=("Skyrim.esm", "Master.esp")),
-                   "Light.esp": esp([0x01050000], flags=0x200), "Base.esm": esp([0x01060000]), "ccBGSSSE025-AdvDSGS.esp": esp([0x01070000]), "CCOR.esp": esp([0x01000801]),
-                   "V171.esp": esp([0x01000001, 0x010007FF], hedr=1.71), "Big171.esp": esp(range(0x01000001, 0x01000001 + 4095), hedr=1.71),
-                   "NoMaster.esp": esp([0x00000000, 0x00000800], masters=()), "Collide.esp": esp([0x01000800, 0x02000800]), "Patch.esp": esp([0x01090000]),
-                   **{f"{n}.esp": esp([0x01080000 + i]) for i, n in enumerate(coupled)}}
-        for name, data in plugins.items():
-            (d := self.mo2 / "mods" / name[:-4]).mkdir()
-            (d / name).write_bytes(data)
-        (self.mo2 / "mods" / "Assets" / "sound" / "voice" / "Voice.esp").mkdir(parents=True)  # assets in another mod, the overwrite and Data
-        (self.mo2 / "overwrite" / "seq").mkdir(parents=True)
-        (self.mo2 / "overwrite" / "seq" / "Seq.seq").write_bytes(b"x")
-        (fg := self.game / "Data" / "meshes" / "actors" / "character" / "facegendata" / "facegeom" / "Face.esp").mkdir(parents=True)
-        (fg / "00000D62.nif").write_bytes(b"x")
-        (self.mo2 / "mods" / "Assets" / "BsaVoice.bsa").write_bytes(bsa_file({"sound/voice/bsavoice.esp/maleguard/a.fuz": b"x"}))
-        (self.game / "Data" / "Spid_DISTR.ini").write_text("Spell = 0x801~Spid.esp|NONE\n", encoding="utf-8")
-        (scripts := self.mo2 / "mods" / "Assets" / "scripts").mkdir()
-        (scripts / "q.pex").write_bytes(pex("GetFormFromFile", "Pex.esp"))
-        (scripts / "broken.pex").write_bytes(b"not a pex")
-        (self.mo2 / "mods" / "Garbage").mkdir()
-        (self.mo2 / "mods" / "Garbage" / "Garbage.esp").write_bytes(b"NOPE")
-        (self.mo2 / "mods" / "Inactive" ).mkdir()
-        (self.mo2 / "mods" / "Inactive" / "Needs.esp").write_bytes(esp([0x02000000], masters=("Skyrim.esm", "Patch.esp")))  # installed but unticked
-        self.active = list(plugins)
-        (prof / "modlist.txt").write_text("".join(f"+{n[:-4]}\n" for n in plugins) + "+Assets\n+Garbage\n+Inactive\n", encoding="utf-8")
-        self.tick()
-    def tick(self, extra=()): (self.ctx.profile_dir / "plugins.txt").write_text("".join(f"*{n}\n" for n in [*self.active, *extra]), encoding="utf-8")
-    def test_verdicts_counts_and_read_only(self):
-        before = {p: p.stat().st_mtime_ns for p in self.base.rglob("*")}
-        rep = modops_audit.audit_esl_compact_candidates(self.ctx)
-        self.assertEqual((19, 5, 3, 8), (rep["full_active"], rep["direct_esl_safe"], rep["compactable_esl"], rep["potential_slots_freed"]))
-        # 1.71 opens 0x001-0xFFF (4095 records); a master-less FormID 0 and a 12-bit collision need compaction; CCOR is no Creation Club plugin
-        self.assertEqual((["Direct.esp", "Dependent.esp", "CCOR.esp", "V171.esp", "Big171.esp"], ["Compact.esp", "NoMaster.esp", "Collide.esp"]), (rep["direct"], rep["compactable"]))
-        self.assertEqual({"Cell.esp": "NEW_CELL_OR_WRLD", "Big.esp": "RECORD_COUNT_OVER_2048", "Master.esp": "IS_MASTER_FOR_OTHERS", "Patch.esp": "IS_MASTER_FOR_OTHERS",
-                          "ccBGSSSE025-AdvDSGS.esp": "CREATION_CLUB", "Voice.esp": "HAS_VOICE_OR_SEQ", "Seq.esp": "HAS_VOICE_OR_SEQ", "Face.esp": "HAS_FACEGEN",
-                          "BsaVoice.esp": "HAS_VOICE_OR_SEQ", "Spid.esp": "FORMID_CONFIG_REFERENCE", "Pex.esp": "SCRIPT_OR_SKSE_REFERENCE"},
-                         {r["plugin"]: r["ineligible_reason"] for r in rep["ineligible_rows"]})
-        big = {r["plugin"]: r for r in rep["ineligible_rows"]}["Big.esp"]
-        self.assertEqual((2049, True), (big["new_records"], big["new_records_capped"]))
-        self.assertEqual([], rep["errors"])
-        self.assertEqual(before, {p: p.stat().st_mtime_ns for p in self.base.rglob("*")})
-        with contextlib.redirect_stdout(buf := io.StringIO()):
-            rc = modops.main(["compact-esl", "--json", "--mo2", str(self.mo2), "--profile", "Smoke", "--catalog", str(self.base / "catalog.json"), "--game-root", str(self.game)])
-        self.assertEqual((0, 8), (rc, json.loads(buf.getvalue())["potential_slots_freed"]))
-    def test_unreadable_plugins_fail_closed(self):
-        import zlib, modops_vfs_engine as vfs
-        real = vfs.iter_records
-        def walk(f, size, pos, **kw):
-            if f.name.endswith("Compact.esp"): raise zlib.error("bad deflate")
-            if f.name.endswith("Collide.esp"): raise struct.error("short")
-            return real(f, size, pos, **kw)
-        self.tick(["Garbage.esp"])
-        with mock.patch.object(vfs, "iter_records", walk): rep = modops_audit.audit_esl_compact_candidates(self.ctx)
-        self.assertEqual(["Collide.esp", "Compact.esp", "Garbage.esp"], sorted(e["plugin"] for e in rep["errors"]))
-        self.assertEqual(([], "DEPENDENCY_SCAN_INCOMPLETE"), (rep["compactable"], {r["plugin"]: r.get("ineligible_reason") for r in rep["ineligible_rows"]}["NoMaster.esp"]))
-        self.assertIn("V171.esp", rep["direct"])  # flagging without renumbering needs no dependency proof
 LIVE_DESC = Path(r"E:\Modding\Skyrim\MO2")
 
 class DescIniDictionary(unittest.TestCase):

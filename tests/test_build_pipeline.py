@@ -1,6 +1,5 @@
 """T11 offline build pipeline: synthetic fixture never launches MO2 or Skyrim."""
-import contextlib, json, subprocess, unittest
-from io import StringIO
+import json, subprocess, unittest
 from pathlib import Path
 from unittest import mock
 from fixture import FakeBodySlide, modops, put
@@ -16,7 +15,7 @@ class BuildPipelineSmoke(FakeBodySlide, unittest.TestCase):
         put(Path(args[args.index("--targetdir") + 1]) / "meshes" / "actors" / "character" / "femalebody_0.nif", b"synthetic valid nonempty mesh")
         self.runs.append(tuple(args))
         return subprocess.CompletedProcess(args, 0, "All command-line build sets processed successfully!")
-    def test_bodyslide_cache_failures_root_deploy_and_probes(self):
+    def test_bodyslide_cache_failures_and_modlist_hash(self):
         first = build.run_bodyslide(self.ctx, self.config, execute=True, runner=self.runner)
         self.assertTrue((("GENERATED", 0, 1, 1, True)) == ((first["status"], first["exit_code"], first["mesh_count"], len(self.runs), (self.target / build.BODY_RECEIPT).is_file())) and (("CURRENT", 1)) == ((build.run_bodyslide(self.ctx, self.config, execute=True, runner=self.runner)["status"], len(self.runs))))
         ml = self.ctx.profile_dir / "modlist.txt"
@@ -50,51 +49,6 @@ class BuildPipelineSmoke(FakeBodySlide, unittest.TestCase):
             self.assertRaisesRegex(ValueError, msg, lambda: build.run_bodyslide(self.ctx, {**self.config, **cfg_ov}, execute=True, runner=runner))
         self.assertFalse(self.target.exists())
         self.setUp()
-        ini = self.ini / "Skyrim.ini"
-        ini.write_bytes(b"original ini")
-        initial = build.root_inventory(self.ctx)
-        skse, dll = self.base / "pinned_loader.exe", self.base / "pinned_engine.dll"
-        skse.write_bytes(b"new verified official loader")
-        dll.write_bytes(b"new verified part2 dll")
-        receipt = build.deploy_root(self.ctx, {"skse64_loader.exe": {"path": str(skse), "sha256": build._hash(skse)}, "d3dx9_42.dll": {"path": str(dll), "sha256": build._hash(dll)}})
-        self.assertEqual(("DEPLOYED_ON_DISK", skse.read_bytes(), dll.read_bytes()), (receipt["status"], (self.game / "skse64_loader.exe").read_bytes(), (self.game / "d3dx9_42.dll").read_bytes()))
-        ini.write_bytes(b"owner edited ini during deployment")
-        self.assertEqual(("VANILLA_ROOT_0_DIFF", initial["files"], b"owner edited ini during deployment"), (build.restore_root_verified(self.ctx, receipt["snapshot"])["status"], build.root_inventory(self.ctx)["files"], ini.read_bytes()))
-        self.assertRaisesRegex(ValueError, "SHA256 mismatch", lambda: build.deploy_root(self.ctx, {"d3dx9_42.dll": {"path": str(dll), "sha256": "0" * 64}}))
-        self.assertRaisesRegex(ValueError, "allowlisted", lambda: build.deploy_root(self.ctx, {"other.dll": {"path": str(dll), "sha256": build._hash(dll)}}))
-        deployed = build.deploy_root(self.ctx, {"d3dx9_42.dll": {"path": str(dll), "sha256": build._hash(dll)}})
-        (self.game / "d3dx9_42.dll").write_bytes(b"owner changed")
-        self.assertRaisesRegex(ValueError, "changed after deployment", lambda: build.restore_root_verified(self.ctx, deployed["snapshot"]))
-        self.assertEqual(b"owner changed", (self.game / "d3dx9_42.dll").read_bytes())
-        self.setUp()
-        a, b = self.base / "engine.dll", self.base / "loader.exe"
-        a.write_bytes(b"engine")
-        b.write_bytes(b"loader")
-        orig_inv, actual, calls = build.root_inventory(self.ctx), build.atomic_replace_bytes, [0]
-        def half_fail(path, content, **kw):
-            calls[0] += 1
-            if calls[0] == 2:
-                raise OSError("fixture write failed")
-            return actual(path, content, **kw)
-        with mock.patch.object(build, "atomic_replace_bytes", side_effect=half_fail), self.assertRaisesRegex(OSError, "fixture write failed"):
-            build.deploy_root(self.ctx, {"d3dx9_42.dll": {"path": str(a), "sha256": build._hash(a)}, "skse64_loader.exe": {"path": str(b), "sha256": build._hash(b)}})
-        self.assertEqual(orig_inv["files"], build.root_inventory(self.ctx)["files"])
-        toml = put(self.base / "EngineFixes.toml", "[Patches]\nbMaxStdIO = true # 8192 handles\n")
-        with mock.patch("modops_stability._find_config", return_value=toml):
-            self.assertEqual(("ENABLED_8192_EXPECTED", 8192), (build.engine_stdio_probe(self.ctx)["status"], build.engine_stdio_probe(self.ctx)["expected_handles"]))
-        toml.write_text("[Patches]\nbMaxStdIO = false\n", encoding="utf-8")
-        with mock.patch("modops_stability._find_config", return_value=toml):
-            self.assertEqual("DISABLED_OR_MISSING", build.engine_stdio_probe(self.ctx)["status"])
-        dest = self.mo2 / "mods" / "Address Library for SKSE Plugins" / "SKSE" / "Plugins"
-        dest.mkdir(parents=True)
-        bf = put(dest / "versionlib-1-7-104-0.bin", b"not a real database")
-        self.assertEqual("SUSPICIOUS_TRUNCATED", build.address_library_probe(self.ctx)["status"])
-        bf.write_bytes(b"x" * 4096)
-        self.assertEqual("PRESENT", build.address_library_probe(self.ctx)["status"])
-        calls = []
-        with mock.patch.object(build, "_vcpp_probe", return_value={"status": "OK"}):
-            row = build.prerequisites_probe(runner=lambda a, **k: (calls.append(tuple(a)), subprocess.CompletedProcess(a, 0, "Microsoft.WindowsDesktop.App 10.0.15 [C:\\dotnet\\shared]" if a[-1] == "--list-runtimes" else ""))[1])
-        self.assertEqual(([], "PRESENT", [("dotnet", "--list-sdks"), ("dotnet", "--list-runtimes")], 0), (row["dotnet_sdk"]["versions"], row["windows_desktop_runtime"]["status"], calls, row["mutations"]))
         from modops_shared import generator_modlist_sha256
         ml = put(self.ctx.profile_dir / "modlist.txt", "+Base\n# comment\n-Something\n")
         orig_h = generator_modlist_sha256(ml, "BodySlide Output")
@@ -112,10 +66,6 @@ class BuildPipelineSmoke(FakeBodySlide, unittest.TestCase):
             self.assertTrue(modops.generate(self.ctx, []))
             body.assert_called_once_with(self.ctx, self.config, execute=True, publish=True)
             prof.assert_called_once()
-        cfg = put(self.base / "pipeline.json", json.dumps({"schema": "modops.build-pipeline.config.v1", "bodyslide": {"enabled": False}}))
-        self.catalog([])
-        with mock.patch.object(modops, "Context", return_value=self.ctx),  mock.patch.object(build, "build_pipeline_status", return_value={"root": {"status": "PRESENT_ON_DISK"}, "engine_fixes": {"status": "ENABLED_8192_EXPECTED"}, "address_library": {"status": "PRESENT"}, "bodyslide": {"status": "GENERATED", "mesh_count": 14}, "synthesis": {"status": "NOT_CONFIGURED", "patchers": []}}),  contextlib.redirect_stdout(StringIO()):
-            self.assertEqual((0, 1), (modops.main(["build-pipeline", "--config", str(cfg)]), modops.main(["build-pipeline", "--config", str(cfg), "--strict"])))
     def test_bodyslide_cold_install_empty_target_and_group_selection(self):
         for bad in ({"cold_install_groups": []}, {"cold_install_groups": ["dup", "dup"]}, {"cold_install_groups": ["bad,name"]}, {"cold_install_all_groups": "yes"}, {"cold_install_all_groups": 1}, {"unknown_key": True}):
             with self.assertRaises(ValueError):

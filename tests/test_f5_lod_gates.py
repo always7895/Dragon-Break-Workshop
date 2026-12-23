@@ -42,8 +42,8 @@ class LodToolsPlacementAndReportTests(unittest.TestCase):
             ev = lambda: json.loads(ev_path.read_text(encoding="utf-8"))
             for t in tools.values():
                 gr.check_switches(t)
-            with self.assertRaisesRegex(gr.AutogenError, "UNSUPPORTED_SWITCH: texgen: -autoexit"):
-                run_tool(dict(tools["texgen"], args=tools["texgen"]["args"] + ["-autoexit"]), TEXGEN_TAIL)
+            with self.assertRaisesRegex(gr.AutogenError, "UNSUPPORTED_SWITCH: texgen: -tes5"):
+                run_tool(dict(tools["texgen"], args=tools["texgen"]["args"] + ["-tes5"]), TEXGEN_TAIL)
             self.assertEqual("FAILED", ev()["status"])
             for arg in ("-o:C:\\Out", '-o:"C:\\Out\\"', "-tes5", "-p:C:\\plugins"):
                 with self.assertRaises(gr.AutogenError):
@@ -82,7 +82,7 @@ class LodToolsPlacementAndReportTests(unittest.TestCase):
             self.assertEqual((["Skyrim.esm", "DynDOLOD.esp", "Occlusion.esp", "Needs.esp", "After.esp"], []), (p_dep, lod.placement_problems(p_dep, is_master, masters_of=m_fn)))
             m6 = lod.place_lod_plugins(["Skyrim.esm", "M6.esp", "DynDOLOD.esm", "DynDOLOD.esp"], is_master, masters_of=lambda n: ["DynDOLOD.esm"] if n == "M6.esp" else [])
             self.assertLess(m6.index("DynDOLOD.esm"), m6.index("M6.esp"))
-            self.assertTrue("masters_of" in inspect.getsource(modops.lock_lod_order) and "masters_of" in inspect.getsource(modops._post_lod_gates) and "place_lod_plugins" in inspect.getsource(modops.write_profile))
+            self.assertTrue("masters_of" in inspect.getsource(modops.lock_lod_order) and "masters_of" in inspect.getsource(modops.go_lod_gate) and "place_lod_plugins" in inspect.getsource(modops.write_profile))
             prof = root / "prof"
             prof.mkdir()
             (prof / "plugins.txt").write_text("\n".join(["*Skyrim.esm", "*DynDOLOD.esm", "*A.esp", "*DynDOLOD.esp", "*Occlusion.esp", "*ModOps - CHT Fill - Dyn.esp", "Inactive.esp", "*Late.esp", "*ModOps - Conflict Patch.esp"]) + "\n", encoding="utf-8")
@@ -136,19 +136,15 @@ class LodToolsPlacementAndReportTests(unittest.TestCase):
             r_ok = ag.grass_after_verify(c0, {"grass_precache": True}, hooks,
                                          grass_precache=lambda c, execute=False, timeout_seconds=None: calls.append(execute) or {"status": "PASS" if execute else "NEEDS_CONSUMER_CONFIG"}, fingerprint="fp")
             self.assertEqual(("DONE", "NEEDS_CONSUMER_CONFIG", [False, True], None), (r_ok["status"], r_ok["retry_of_done"], calls, modops.lod_grass_failure(None, r_ok)))
-            failing = lambda c, execute=False, timeout_seconds=None: (_ for _ in ()).throw(OSError("no cache")) if execute else {"status": "NEEDS_PRECACHE"}
+            failing = lambda c, execute=False, timeout_seconds=None: (_ for _ in ()).throw(ValueError("FasterNGIO exited 1")) if execute else {"status": "NEEDS_PRECACHE"}
             (c0.profile_dir / "modops-grass-auto.json").write_text(json.dumps({"status": "DONE", "fingerprint": "fp"}))
             failed = ag.grass_after_verify(c0, {"grass_precache": True}, hooks, grass_precache=failing, fingerprint="fp")
             self.assertEqual((("FAILED", "GRASS_FAILED"), {"status": "ALREADY_TRIED", "previous": "FAILED"}),
                              ((failed["status"], modops.lod_grass_failure(None, failed)), ag.grass_after_verify(c0, {"grass_precache": True}, hooks, grass_precache=failing, fingerprint="fp")))
-        mk_c = lambda: SimpleNamespace(_go_report={"mode": "VERIFY", "result": "VERIFY_PASS"})
-        c1, c2, gcalls = mk_c(), mk_c(), []
-        self.assertEqual((1, "GRASS_FAILED"), (modops.finish_after_lod(c1, None, [], 0, {"status": "CURRENT"}, {"status": "ALREADY_TRIED", "previous": "FAILED"}, None), c1._go_report["post_verify_failure"]))
-        with mock.patch.object(modops, "_post_lod_gates", lambda c, f: gcalls.append("gates") or (_ for _ in ()).throw(modops.ModopsError("post-LOD gate FAIL: REFS_OVER_LIMIT"))):
-            self.assertEqual(1, modops.finish_after_lod(c2, None, [], 0, {"status": "CURRENT"}, None, None))
-        with mock.patch.object(modops, "_post_lod_gates", lambda c, f: gcalls.append("ok")):
-            self.assertEqual((0, 0), (modops.finish_after_lod(mk_c(), None, [], 0, {"status": "CURRENT"}, None, None), modops.finish_after_lod(mk_c(), None, [], 0, {"status": "DISABLED"}, None, None)))
-        self.assertEqual((["gates", "ok"], "POST_LOD_GATE", "POST_VERIFY_FAILED"), (gcalls, c2._go_report["post_verify_failure"], c2._go_report["result"]))
+        for result, current, opened in (({"status": "CURRENT"}, True, []), ({"status": "DISABLED"}, False, []), ({"status": "FAILED", "error": "x"}, False, ["LOD_FAILED"]), ({"status": "SKIPPED", "error": "boom"}, False, ["LOD_SKIPPED"])):
+            go = SimpleNamespace(ctx=SimpleNamespace(), entries=[], open=[], retexture=False, lod=False)
+            with mock.patch.object(modops, "run_lod_chain", return_value=result), mock.patch.object(ag, "lod_chain_state", return_value={"present": []}), mock.patch.object(modops, "enable_lod_outputs", return_value=False), mock.patch.object(modops, "lock_lod_order"): modops.go_lod(go)
+            self.assertEqual((current, opened), (go.lod, go.open))  # a failed LOD run leaves the go open, the rest continues
 
 def _plugin(masters=(), master_flag=False):
     body = b"HEDR" + struct.pack("<HfII", 12, 1.71, 0, 0x800) + b"".join(b"MAST" + struct.pack("<H", len(m) + 1) + m.encode("ascii") + b"\0DATA" + struct.pack("<H", 8) + bytes(8) for m in masters)
@@ -184,10 +180,8 @@ class LootThenLockGo(FakeMO2, unittest.TestCase):
                       mock.patch.object(modops, "repair_mod_acls"), mock.patch.object(modops, "ensure_7zip", return_value=self.base / "7za.exe"),
                       mock.patch.object(modops, "ensure_skse"), mock.patch.object(modops, "ensure_engine_part2"),
                       mock.patch.object(modops, "check_skse_sources", return_value=[]), mock.patch.object(modops, "acquire", return_value={}),
-                      mock.patch.object(modops, "run_conflicts", side_effect=lambda ctx, entries, **kw: (entries, {})),
                       mock.patch.object(modops, "generate", return_value=False), mock.patch.object(modops, "localize"),
                       mock.patch.object(modops, "go_cht_fill", return_value={}), mock.patch.object(modops, "go_conflict_patch"),
-                      mock.patch.object(modops, "run_xedit_checks", return_value={"status": "NO_TARGETS", "targets": [], "disabled": []}),
                       mock.patch.object(modops, "repair_active_masters", return_value=[]), mock.patch.object(modops, "run_one_game_stage", return_value=0),
                       mock.patch.object(modops, "prune"), mock.patch.object(modops_mcm, "apply", return_value={"blockers": []}),
                       mock.patch.object(modops_compat, "compat", return_value={}), mock.patch.object(modops_compat, "summary", return_value="compat"),
@@ -195,7 +189,6 @@ class LootThenLockGo(FakeMO2, unittest.TestCase):
                       mock.patch.object(stability, "capacity", return_value={"over_capacity": False}), mock.patch.object(stability, "tune", return_value={}),
                       mock.patch.object(stability, "skse_scan", return_value={}), mock.patch.object(stability, "grass_precache", return_value={"status": "SKIPPED"}),
                       mock.patch.object(stability, "baseline_status", return_value={"ready": True, "blockers": [], "unverified": []}),
-                      mock.patch.object(stability, "soak", return_value={"status": "PASS"}),
                       mock.patch.object(modops, "go_loot", side_effect=lambda ctx, s: self.write_order(self.LOOT_ORDER) or {"status": "PASS"}),
                       mock.patch.object(modops, "lock_lod_order", side_effect=lambda ctx: (seen.setdefault("before", self.order()), res := real_lock(ctx), seen.setdefault("after", self.order()), res)[1]),
                       mock.patch.object(modops, "require_valid_load_order", side_effect=lambda ctx: validated.append(self.order()) or real_val(ctx))):
@@ -203,11 +196,3 @@ class LootThenLockGo(FakeMO2, unittest.TestCase):
             self.assertEqual(0, modops.run_go(self.args))
         self.assertEqual((self.LOOT_ORDER, self.WANT, self.WANT), (seen["before"], seen["after"], self.order()))
         self.assertTrue(validated and all(o.index("DynDOLOD.esp") < o.index("ModOps - CHT Fill - Dyn.esp") and o.index("Occlusion.esp") < o.index("ModOps - Conflict Patch.esp") for o in validated))
-        text = Path(modops.__file__).read_text(encoding="utf-8")
-        for call in ("loot=go_loot(ctx,loot_sort)", "result=loot_sort(ctx,provision=not args.no_provision)"):
-            at = 0
-            while (at := text.find(call, at)) >= 0:
-                self.assertTrue(text[at + len(call):].lstrip().splitlines()[0].startswith("lock_lod_order(ctx)"))
-                at += len(call)
-        # three after LOOT, one after post-LOD enables fresh LOD outputs in place
-        self.assertEqual((4, 1), (text.count("lock_lod_order(ctx)") - text.count("def lock_lod_order(ctx)"), text.count("enable_lod_outputs(ctx, ctx._lod_pending_rows, entries)\n        lock_lod_order(ctx)")))

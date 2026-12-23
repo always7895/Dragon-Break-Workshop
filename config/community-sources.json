@@ -37,7 +37,7 @@
       "sha256_required": true,
       "tofu_classes": [],
       "gates": ["owner_pinned_sha256", "winverifytrust_if_signed", "source_tree_sha256_toolkit_dll", "mpcmdrun_scan"],
-      "sources": ["MO2 2.5.2", "7zr", "Python 3.13.15", "SKSE 2.3.1", "EF Part 2", "xEdit", "DynDOLOD", "TexGen", "xLODGen", "BodySlide", "Pandora", "PGPatcher", "FasterNGIO", "Synthesis", "Champollion", "Caprica", "ModOps*.dll"],
+      "sources": ["MO2 2.5.2", "7zr", "Python 3.14.11", "SKSE 2.3.1", "EF Part 2", "xEdit", "DynDOLOD", "TexGen", "xLODGen", "BodySlide", "Pandora", "PGPatcher", "FasterNGIO", "ModOps*.dll"],
       "hosts": []
     },
     {

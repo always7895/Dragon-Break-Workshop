@@ -1,9 +1,8 @@
 """Review-owned add-by-URL fixes: no network, no launcher or game."""
-import contextlib, copy, io, unittest
+import copy, unittest
 from pathlib import Path
-from types import SimpleNamespace
 from unittest import mock
-from fixture import FakeMO2, modops
+from fixture import FakeMO2, click_page, modops
 import modops_add as add
 
 class AddReviewSmoke(FakeMO2, unittest.TestCase):
@@ -28,14 +27,6 @@ class AddReviewSmoke(FakeMO2, unittest.TestCase):
         for url in ("https://github.com/../..", "https://github.com/a/../releases/tag/v1", "https://github.com/a/b/releases/tag/..",
                     self.url + "?file_id=1&file_id=2", "--apply", 'https://github.com/a/b\\" --apply'):
             self.assertEqual("UNSUPPORTED_SOURCE", add.parse_url(url)["verdict"])
-        args = SimpleNamespace(urls=[self.url, self.url], file_id=990, apply=False, from_report=None, select=[], lang="en", include_review=False)
-        with mock.patch.object(modops, "Context", return_value=self.ctx):
-            with self.assertRaisesRegex(modops.ModopsError, "--file-id requires exactly one URL"):
-                add.run_add(args)
-            args.apply, args.urls = True, ["--apply"]
-            with self.assertRaisesRegex(modops.ModopsError, "option-like positional URLs"):
-                add.run_add(args)
-        self.assertEqual([], modops.load_json(self.ctx.catalogue)["entries"])
         rules = modops.load_json(Path(__file__).resolve().parents[1] / "config/modops-rules.json")
         cat = {"entries": [self.entry("Azurite Weathers III", modid=0), self.entry("Community Shaders", modid=86492), self.entry("XP32 Maximum Skeleton", modid=1988)]}
         self.assertEqual(("weather", "enb-cs"), (add._exclusive(cat, rules, 998, name="New Weathers Overhaul")[0], add._exclusive(cat, rules, 999, name="Photorealistic ENB")[0]))
@@ -52,34 +43,24 @@ class AddReviewSmoke(FakeMO2, unittest.TestCase):
         for fname, exp in (("Supports SE 1.5.97 and AE 1.6.1170+", "ACCEPT"), ("SE 1.5.97 only and AE 1.6.1170+", "REVIEW"), ("For personal use only", "REVIEW")):
             self.assertEqual(exp, self.screen(dataset=self.info(contents=["SKSE/Plugins/Foo.dll"], files=[{"fileId": 990, "name": fname, "category": "MAIN", "version": "1.2"}]))["verdict"])
         self.assertFalse(add.BAD_RUNTIME.search("For personal use only"))
-        tr_row = {"modId": 891, "fileId": 991, "name": "Traditional Chinese for Base Asset", "version": "1.1", "contents": ["Translate.esp"], "files": [{"fileId": 991, "name": "Translate.esp", "version": "1.1"}]}
-        row = self.screen(dataset=self.info(translations=[tr_row]))
-        trans = row["translation_row"]
-        self.assertTrue((trans["verdict"], trans["file_id"], trans["tier"]) == ("REVIEW", 991, 1000) and bool(trans["files"]))
-        self.assertEqual([add.selection_key(row), add.selection_key(trans)], [r["selection_key"] for r in add.screened_rows([row])])
-        tr_row["version"] = "1.2"
-        self.assertEqual("ACCEPT", self.screen(dataset=self.info(translations=[tr_row]))["translation_row"]["verdict"])
-        tr_row["name"] = "Mandarin for Base Asset"
-        self.assertIsNone(self.screen(dataset=self.info(translations=[tr_row]))["translation_row"])
         rcap = {"reasons": [f"minor-{n}" for n in range(5)], "verdict": "REVIEW"}
         add._reason(rcap, "capacity exceeded and this is the reason", "REJECT")
         self.assertTrue(rcap["verdict"] == "REJECT" and len(rcap["reasons"]) == 5 and "capacity exceeded" in rcap["reasons"][-1])
         vis2 = add.screened_rows(add.screen_urls([self.url + "?file_id=990"], modops.load_json(self.ctx.catalogue), ctx=self.ctx,
-                                                 nexus=lambda _: self.info(translations=[{"modId": 891, "fileId": 991, "name": "Traditional Chinese", "version": "1.2", "contents": ["Textures/trans.dds"]}])))
-        parent, t2 = next(r for r in vis2 if r["entry"]["modid"] == 888), next(r for r in vis2 if r["entry"]["modid"] == 891)
-        self.assertEqual((self.url, parent["selection_key"]), (parent["url"], t2["parent_key"]))
+                                                 nexus=lambda _: self.info()))
+        self.assertEqual([self.url], [r["url"] for r in vis2])
 
     def test_dependencies_waivers_and_tier_checks(self):
-        base = self.info(requirements=[{"modId": 889}], translations=[{"modId": 891, "fileId": 991, "version": "1.2", "name": "Traditional Chinese", "contents": ["Textures/CHT.dds"]}])
+        base = self.info(requirements=[{"modId": 889}])
         child = self.info(name="Dependency", contents=["Meshes/dep.nif"], files=[{"fileId": 992, "category": "MAIN", "name": "Dependency v1", "version": "1.2"}])
         cat = modops.load_json(self.ctx.catalogue)
         rows = [add.screen_one(self.url, cat, ctx=self.ctx, nexus=lambda m: {888: base, 889: child}[m])]
-        doc = add.make_report(self.ctx, rows)
-        self.assertEqual(["mod", "mod", "translation"], [r["kind"] for r in doc["screened"]])
+        visible = add.screened_rows(rows)
+        self.assertEqual(["mod", "mod"], [r["kind"] for r in visible])
         with self.assertRaisesRegex(modops.ModopsError, "dependency"):
             add.apply_selected(self.ctx, cat, rows, selected_keys=[add.selection_key(rows[0])])
         self.assertEqual([], modops.load_json(self.ctx.catalogue)["entries"])
-        applied = add.apply_selected(self.ctx, cat, rows, selected_keys=[r["selection_key"] for r in doc["screened"] if r["kind"] != "translation"])
+        applied = add.apply_selected(self.ctx, cat, rows, selected_keys=[r["selection_key"] for r in visible])
         self.assertEqual((2, {888, 889}), (len(applied["applied"]), {r["modid"] for r in modops.load_json(self.ctx.catalogue)["entries"]}))
         self.catalog([])
         cat = modops.load_json(self.ctx.catalogue)
@@ -87,12 +68,8 @@ class AddReviewSmoke(FakeMO2, unittest.TestCase):
         c_man = self.info(name="Mandatory framework", contents=None, files=[{"fileId": 992, "category": "MAIN", "name": "Mandatory framework", "version": "1.2"}])
         rec = add.screen_one(self.url, cat, ctx=self.ctx, nexus=lambda m: {888: p_many, 889: c_man}[m])
         self.assertTrue((rec["verdict"], rec["requires_modids"], len(rec["reasons"])) == ("REVIEW", [889], 5) and "required Nexus mod 889 not accepted" in rec["blocking"])
-        doc2 = add.make_report(self.ctx, [rec])
-        rpath, rrow = self.ctx.profile_dir / "modops-add-report.json", next(i for i in doc2["screened"] if i.get("file_id") == 990)
         with self.assertRaisesRegex(modops.ModopsError, "required Nexus dependency modid"):
-            add.apply_from_report(self.ctx, cat, rpath, [rrow["selection_key"]], include_review=True, report_sha256=doc2["screened_sha256"])
-        out = add.apply_from_report(self.ctx, cat, rpath, [rrow["selection_key"]], include_review=True, allow_missing_requirements=[889, 888], report_sha256=doc2["screened_sha256"])
-        self.assertTrue(len(out["applied"]) == 1 and "owner waived requirement 889" in modops.load_json(self.ctx.catalogue)["entries"][0]["why"])
+            add.apply_selected(self.ctx, cat, [rec], include_review=True, selected_keys=[add.selection_key(rec)])
         self.catalog([self.entry("Installed framework", modid=889)])
         cat_ok = modops.load_json(self.ctx.catalogue)
         r_ok = add.screen_one(self.url, cat_ok, ctx=self.ctx, nexus=lambda _: self.info(requirements=[{"modId": 889}]))
@@ -104,78 +81,23 @@ class AddReviewSmoke(FakeMO2, unittest.TestCase):
                             and "required Nexus mod 889 is in the catalogue but " + reason in r_sub["blocking"])
             with self.assertRaisesRegex(modops.ModopsError, "required Nexus dependency"):
                 add.apply_selected(self.ctx, c_sub, [r_sub], include_review=True, selected_keys=[add.selection_key(r_sub)])
-            self.assertEqual(1, len(add.apply_selected(self.ctx, c_sub, [r_sub], include_review=True, selected_keys=[add.selection_key(r_sub)], allow_missing_requirements=[889])["applied"]))
         self.catalog([])
         c_unk, r_unk = modops.load_json(self.ctx.catalogue), self.screen(dataset=self.info(requirements_unverified=True))
         self.assertIn("requirements metadata unavailable; cannot prove masters", r_unk["blocking"])
-        with self.assertRaisesRegex(modops.ModopsError, "allow-missing-requirement"):
+        with self.assertRaisesRegex(modops.ModopsError, "requirements metadata unavailable"):
             add.apply_selected(self.ctx, c_unk, [r_unk], include_review=True, selected_keys=[add.selection_key(r_unk)])
-        self.assertEqual(1, len(add.apply_selected(self.ctx, c_unk, [r_unk], include_review=True, selected_keys=[add.selection_key(r_unk)], allow_missing_requirements=[888])["applied"]))
-        self.assertIn("owner waived unknown requirements", modops.load_json(self.ctx.catalogue)["entries"][0]["why"])
 
-    def test_report_hash_binding_tamper_guards_and_sanitization(self):
-        self.catalog([])
-        cat, buf = modops.load_json(self.ctx.catalogue), io.StringIO()
-        with contextlib.redirect_stdout(buf):
-            doc = add.make_report(self.ctx, [self.screen()])
-        sha, path, key = doc["screened_sha256"], self.ctx.profile_dir / "modops-add-report.json", doc["screened"][0]["selection_key"]
-        self.assertTrue(len(sha) == 64 and sha in buf.getvalue())
-        with mock.patch.object(modops, "Context", return_value=self.ctx), self.assertRaisesRegex(modops.ModopsError, "--report-sha256"):
-            add.run_add(SimpleNamespace(urls=[], file_id=None, apply=True, from_report=path, select=[key], include_review=False, report_sha256=None, allow_missing_requirement=[], lang="en"))
-        with self.assertRaisesRegex(modops.ModopsError, "--report-sha256"):
-            add.apply_from_report(self.ctx, cat, path, [key])
-        for field in ("verdict", "name", "extra", "source"):
-            tampered = copy.deepcopy(doc)
-            r = tampered["screened"][0]
-            if field == "verdict":
-                r["verdict"] = "REVIEW"
-            elif field == "name":
-                r["entry"]["name"] = "Renamed malicious mod"
-            elif field == "extra":
-                r["entry"]["install"] = "run hidden program"
-            else:
-                r["url"] = "https://www.nexusmods.com/skyrimspecialedition/mods/999"
-                r["selection_key"], r["entry"]["modid"], r["entry"]["sources"] = r["url"] + "#990", 999, [r["url"], r["url"] + "?tab=files&file_id=990"]
-            modops.write_json(path, tampered)
-            with self.assertRaises(modops.ModopsError):
-                add.apply_from_report(self.ctx, cat, path, [r["selection_key"]], include_review=True, report_sha256=sha)
-        rehashed = copy.deepcopy(doc)
-        rehashed["screened"][0]["name"] = "Locally rewritten"
-        rehashed["screened_sha256"] = add._screened_sha256(rehashed["screened"])
-        modops.write_json(path, rehashed)
-        with self.assertRaisesRegex(modops.ModopsError, "SHA256 changed"):
-            add.apply_from_report(self.ctx, cat, path, [key], report_sha256=sha)
-        modops.write_json(path, doc)
-        with self.assertRaisesRegex(modops.ModopsError, "SHA256"):
-            add.apply_from_report(self.ctx, cat, path, [key], report_sha256="0" * 64)
-        with mock.patch.object(add, "nexus_metadata", side_effect=AssertionError("no metadata")):
-            self.assertEqual(1, len(add.apply_from_report(self.ctx, cat, path, [key], report_sha256=sha)["applied"]))
-        with self.assertRaisesRegex(modops.ModopsError, "catalogue changed"):
-            add.apply_from_report(self.ctx, modops.load_json(self.ctx.catalogue), path, [key], report_sha256=sha)
-        self.catalog([])
-        cat, doc_rev = modops.load_json(self.ctx.catalogue), add.make_report(self.ctx, [self.screen(dataset=self.info(contents=None))])
-        k_rev = doc_rev["screened"][0]["selection_key"]
-        with self.assertRaisesRegex(modops.ModopsError, "include-review"):
-            add.apply_from_report(self.ctx, cat, path, [k_rev], report_sha256=doc_rev["screened_sha256"])
-        t_fid = modops.load_json(path)
-        t_fid["screened"][0]["file_id"] = 992
-        modops.write_json(path, t_fid)
-        with self.assertRaisesRegex(modops.ModopsError, "file ID"):
-            add.apply_from_report(self.ctx, cat, path, [k_rev], include_review=True, report_sha256=doc_rev["screened_sha256"])
+    def test_apply_refuses_rows_that_no_longer_match_their_evidence(self):
+        cat, k = modops.load_json(self.ctx.catalogue), add.selection_key
+        rev = self.screen(dataset=self.info(contents=None))
+        with self.assertRaisesRegex(modops.ModopsError, "include-review"): add.apply_selected(self.ctx, cat, [rev], selected_keys=[k(rev)])
         leg = self.screen(dataset=self.info(contents=["SKSE/Plugins/Legacy.dll"], files=[{"fileId": 990, "category": "MAIN", "name": "SE 1.5.97 only", "version": "1.2"}]))
         self.assertEqual("REJECT", leg["verdict"])
-        chg = copy.deepcopy(add.make_report(self.ctx, [leg]))
-        chg["screened"][0]["verdict"] = "ACCEPT"
-        chg["screened_sha256"] = add._screened_sha256(chg["screened"])
-        modops.write_json(path, chg)
-        with self.assertRaisesRegex(modops.ModopsError, "legacy-only DLL"):
-            add.apply_from_report(self.ctx, cat, path, [chg["screened"][0]["selection_key"]], report_sha256=chg["screened_sha256"])
-        mod_p = copy.deepcopy(add.make_report(self.ctx, [self.screen()]))
-        mod_p["screened"][0]["entry"]["plugins"] = []
-        mod_p["screened_sha256"] = add._screened_sha256(mod_p["screened"])
-        modops.write_json(path, mod_p)
-        with self.assertRaisesRegex(modops.ModopsError, "selected plugin list"):
-            add.apply_from_report(self.ctx, cat, path, [mod_p["screened"][0]["selection_key"]], report_sha256=mod_p["screened_sha256"])
+        for change, reason in ((lambda r: r.update(file_id=992), "file ID|no longer exists"), (lambda r: r["entry"].update(modid=999), "source identity changed")):
+            row = copy.deepcopy(self.screen())
+            change(row)
+            with self.assertRaisesRegex(modops.ModopsError, reason): add.apply_selected(self.ctx, cat, [row], selected_keys=[k(row)])
+        with self.assertRaisesRegex(modops.ModopsError, "not eligible"): add.apply_selected(self.ctx, cat, [leg], include_review=True, selected_keys=[k(leg)])
         cand = copy.deepcopy(self.screen())
         cand["entry"]["install"] = "untrusted control"
         self.assertEqual(1, len(add.apply_selected(self.ctx, cat, [cand])["applied"]))
@@ -205,34 +127,32 @@ class AddReviewSmoke(FakeMO2, unittest.TestCase):
         self.assertTrue(r_a4["verdict"] == "REJECT" and "plugin count unknown; budget assumes 1 full" in r_a4["blocking"] and "full 245/244" in " ".join(r_a4["reasons"]))
         calls, base_d = [], self.info(requirements=[{"modId": 889}], contents=["A.esp"])
         dep_d = self.info(name="Support", contents=["B.esp"], files=[{"fileId": 992, "category": "MAIN", "name": "Support", "version": "1.2"}])
-        with mock.patch.object(modops, "grow_plan", wraps=modops.grow_plan) as grown:
+        with mock.patch.object(modops, "grow_plan", side_effect=AssertionError("the plan is made when rows are applied")):
             r_u = add.screen_urls([self.url, self.url], cat, ctx=self.ctx, nexus=lambda m: calls.append(m) or {888: base_d, 889: dep_d}[m])
-        self.assertEqual(([888, 889], 1, 1), (calls, grown.call_count, len(r_u)))
+        self.assertEqual(([888, 889], 1), (calls, len(r_u)))
         seen = []
         fetch = lambda m: seen.append(m) or {888: self.info(), 889: self.info(name="Unrelated", contents=["Textures/example.dds"], files=[{"fileId": 992, "category": "MAIN", "name": "Unrelated", "version": "1.2"}])}[m]
         r_dup = add.screen_urls([self.url, self.url + "?file_id=990"], cat, ctx=self.ctx, nexus=fetch)
         self.assertEqual((1, [888], self.url + "#990"), (len(r_dup), seen, add.selection_key(r_dup[0])))
-        with mock.patch.object(modops, "grow_plan", side_effect=modops.ModopsError("duplicate Nexus modid/fileid 888:990")):
-            r_err = add.screen_urls([self.url, "https://www.nexusmods.com/skyrimspecialedition/mods/889"], cat, ctx=self.ctx, nexus=fetch)
-        self.assertTrue([r["verdict"] for r in r_err] == ["REVIEW", "ACCEPT"] and "duplicate Nexus" in r_err[0]["reasons"][-1] and "duplicate Nexus" not in " ".join(r_err[1]["reasons"]))
         page = self.ctx.downloads / "modops-nexus-click.html"
         page.parent.mkdir(parents=True, exist_ok=True)
-        modops.nexus_click_page([{"name": "Earlier pending", "modid": 777, "fileid": 666}], page)
+        click_page([{"name": n, "modid": m, "fileid": 666} for n, m in (("Earlier pending", 777), ("No longer wanted", 778))], page)
+        cat = self.catalog([self.entry("Earlier pending", kind="nexus", modid=777, fileid=666), self.entry("No longer wanted", kind="nexus", modid=778, fileid=666, enabled=False)]) or modops.load_json(self.ctx.catalogue)
         ptxt = Path(add.apply_selected(self.ctx, cat, [self.screen()])["manual_page"]).read_text(encoding="utf-8")
-        self.assertTrue("Earlier pending" in ptxt and "Base Asset" in ptxt)
+        self.assertEqual((True, True, False), tuple(n in ptxt for n in ("Earlier pending", "Base Asset", "No longer wanted")))  # the catalogue decides what is still wanted
         orig = modops.load_json(Path(__file__).resolve().parents[1] / "config/modlist-catalog.json")
-        self.assertEqual((1582, 1073), (len(orig["entries"]), sum(e.get("tier", 1000) == 1000 for e in orig["entries"])))
+        self.assertGreaterEqual(sum(e.get("enabled", True) and e.get("tier", 1000) == 1000 for e in orig["entries"]), 1000)
+        orig["scale"]["plugin_budget"] = {"soft_full": 20, "hard_full": 30, "reserve_full": 10, "light": 3800}  # a list that is full
         modops.write_catalogue(self.ctx.catalogue, orig)
         self.ctx.size = 1000
         new = add.screen_one("https://www.nexusmods.com/skyrimspecialedition/mods/999997", orig, ctx=self.ctx, nexus=lambda _: self.info(contents=["Textures/option.dds"]))
-        self.assertTrue((new["entry"]["tier"], new["verdict"], len(modops.load_json(self.ctx.catalogue)["entries"])) == (1000, "REJECT", 1582) and "capacity exceeded at selected size 1000" in " ".join(new["reasons"]))
+        self.assertTrue((new["entry"]["tier"], new["verdict"], len(modops.load_json(self.ctx.catalogue)["entries"])) == (1000, "REJECT", len(orig["entries"])) and "capacity exceeded at selected size 1000" in " ".join(new["reasons"]))
         queries = []
         def fake_nq(q, _v):
             queries.append(q)
             if "modRequirements" in q:
                 self.assertTrue("dlcRequirements{gameExpansion{name}}" in q and "dlcName" not in q)
-                return {"mod": {"modRequirements": {"nexusRequirements": {"nodes": []}, "dlcRequirements": [{"gameExpansion": {"name": "Dawnguard"}}, {"gameExpansion": {"name": "Dragonborn"}}]}}}
-            return {"mod": {"translations": []}} if "translations" in q else {"mod": {"name": "Synthetic", "adultContent": False}}
+                return {"mod": {"name": "Synthetic", "adultContent": False, "tags": [{"name": "Translation"}], "modRequirements": {"nexusRequirements": {"nodes": []}, "dlcRequirements": [{"gameExpansion": {"name": "Dawnguard"}}, {"gameExpansion": {"name": "Dragonborn"}}]}}}
         with mock.patch.object(modops, "nexus_files", return_value=[]), mock.patch.object(modops, "nexus_query", side_effect=fake_nq):
             meta = add.nexus_metadata(888)
-        self.assertTrue([r["name"] for r in meta["requirements"]] == ["Dawnguard", "Dragonborn"] and all(r["externalRequirement"] for r in meta["requirements"]) and not meta.get("requirements_unverified") and len(queries) == 3)
+        self.assertTrue([r["name"] for r in meta["requirements"]] == ["Dawnguard", "Dragonborn"] and all(r["externalRequirement"] for r in meta["requirements"]) and not meta.get("requirements_unverified") and len(queries) == 1 and add.foreign_page(meta))

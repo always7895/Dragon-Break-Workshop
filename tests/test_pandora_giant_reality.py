@@ -1,6 +1,7 @@
 import json, sys, tempfile, unittest
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+import fixture  # noqa: F401  a quiet PC
 import modops_pandora as pandora
 CATALOGUE = Path(__file__).resolve().parents[1] / "config" / "modlist-catalog.json"
 LIVE_ACTIVE = ["bfco", "colis", "evfmgo", "giant", "nemesis", "patckf", "tdmh", "tdmlen", "tdmv", "xpmse"]

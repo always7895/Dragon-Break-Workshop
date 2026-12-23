@@ -1,5 +1,59 @@
 {
   "schema": "modops.quick-auto-clean-allowlist.v1",
-  "note": "xEdit Quick Auto Clean runs only on dirty plugins listed here or on the official DLC masters (Update, Dawnguard, HearthFires, Dragonborn), and only when an MO2 mod with an install receipt provides the plugin. Each entry: {\"plugin\": \"Name.esp\", \"reason\": \"why cleaning is vetted\"}.",
-  "plugins": []
+  "note": "xEdit Quick Auto Clean runs only on dirty plugins listed here or on the official DLC masters (Update, Dawnguard, HearthFires, Dragonborn), and only when an MO2 mod with an install receipt provides the plugin. Each entry: {\"plugin\": \"Name.esp\", \"reason\": \"why cleaning is vetted\"}. Dirty is decided by file checksum against the pinned LOOT masterlist (dirty_plugins); a dirty plugin that is not listed is left alone, and refused says why for the known ones. vetted_deleted_navmeshes: a winning deleted navmesh that does not fail the deleted-records gate because the same plugin replaces it and no other navmesh links to it.",
+  "plugins": [
+    {
+      "plugin": "Portals of Skyrim.esl",
+      "reason": "LOOT: 8 identical records, 0 deleted. All are unchanged cells or references; no plugin depends on it."
+    },
+    {
+      "plugin": "Prometheus_No_snow_Under_the_roof.esp",
+      "reason": "LOOT: 59 identical, 5 deleted references. Its unchanged cells hide edits of USSEP and nine other mods in about 57 cells; no deleted navmesh."
+    },
+    {
+      "plugin": "DungeonsRevisited.esp",
+      "reason": "LOOT: 2 identical, 0 deleted. An unchanged cell hides a Lux Orbis edit."
+    },
+    {
+      "plugin": "My Home Is Your Home.esp",
+      "reason": "LOOT: 5 identical, 0 deleted. An unchanged cell hides another mod's edit; no plugin depends on it."
+    },
+    {
+      "plugin": "Falskaar.esm",
+      "reason": "LOOT: 3 identical, 0 deleted. Only override records go, so the plugins that depend on it keep every FormID."
+    },
+    {
+      "plugin": "Dwarfsphere.esp",
+      "reason": "LOOT: 50 identical, 0 deleted. Its unchanged cells hide edits of USSEP, Lux Orbis and Northern Roads."
+    },
+    {
+      "plugin": "Inigo.esp",
+      "reason": "LOOT: 34 identical, 0 deleted. Its unchanged cells hide 10 USSEP edits."
+    }
+  ],
+  "refused": [
+    {
+      "plugin": "ccBGSSSE001-Fish.esm",
+      "reason": "Creation Club file in the game folder: Steam owns and restores it."
+    },
+    {
+      "plugin": "ccQDRSSE001-SurvivalMode.esl",
+      "reason": "Creation Club file in the game folder: Steam owns and restores it."
+    },
+    {
+      "plugin": "ccBGSSSE025-AdvDSGS.esm",
+      "reason": "Creation Club file in the game folder: Steam owns and restores it."
+    },
+    {
+      "plugin": "Icfur Exist PBR landscapes.esp",
+      "reason": "Its 2 identical records are MATO materials kept on purpose: removing them lets Octos Mountains recolour the PBR landscape."
+    }
+  ],
+  "vetted_deleted_navmeshes": [
+    {
+      "plugin": "DSQuestPack.esp",
+      "record": "Skyrim.esm:0E88D3",
+      "reason": "The plugin deletes it and adds its own navmesh (457 triangles) in the same Tamriel cell 14,-6; it also rewrites all four neighbours, and none of them links to the deleted one."
+    }
+  ]
 }

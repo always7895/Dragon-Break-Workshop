@@ -4,12 +4,12 @@ import argparse, ctypes, csv, hashlib, io, json, os, re, secrets, shutil, subpro
 from contextlib import contextmanager, suppress
 from ctypes import wintypes
 from pathlib import Path
-from modops_hardware import query_dxgi_vram_usage
-from modops_shared import owner_gone, owner_record, read_json_or, run_hidden, terminate_tree, wapi, write_json
+from modops_hardware import memory_status, query_dxgi_vram_usage
+from modops_shared import owner_gone, owner_record, process_start, read_json_or, run_hidden, terminate_tree, wapi, write_json
 TOKEN_ENV, LOCK_ENV = "DBW_HOST_LOCK_TOKEN", "MODOPS_HOST_LOCK"
 LLM_NAMES = frozenset({"abyss", "basalt", "llama-server", "delta-inference", "vllm", "sglang"})
 RAM_MIN_BYTES, VRAM_MIN_MIB = 64 * 1024 ** 3, 24 * 1024
-COMFY_BUSY_WAIT_S, COMFY_BUSY_RETRY_S, LLM_RECLAIM_WAIT_S = 6 * 3600, 300, 30
+COMFY_BUSY_WAIT_S, COMFY_BUSY_RETRY_S, LLM_RECLAIM_WAIT_S = 6 * 3600, 15, 30
 # SYNCHRONIZE | MUTEX_MODIFY_STATE for SYSTEM, Administrators, NETWORK SERVICE (CI) and interactive users
 MUTEX_ACCESS, MUTEX_SDDL = 0x100001, "D:P(A;;0x100001;;;SY)(A;;0x100001;;;BA)(A;;0x100001;;;NS)(A;;0x100001;;;IU)"
 class HostLockError(RuntimeError): pass
@@ -48,6 +48,7 @@ def _dead_record(path: Path):
     try: mtime = path.stat().st_mtime
     except OSError: return False
     record = read_json_or(path)  # a lock older than this boot is dead even if another account reused its PID
+    if isinstance(record, dict) and type(start := record.get("start")) is int and process_start(record.get("pid")) == start: return False  # alive, whatever the clock says
     return record if (record is None and time.time() - mtime > 5) or mtime < _boot_time() - 2.0 or owner_gone(record) else False
 class _SecurityAttributes(ctypes.Structure):
     _fields_ = [("length", wintypes.DWORD), ("descriptor", wintypes.LPVOID), ("inherit", wintypes.BOOL)]
@@ -79,7 +80,7 @@ def held(purpose: str, timeout: float = 600, poll: float = 2.0):
     if inherited and (read_json_or(path) or {}).get("token") == inherited:
         yield inherited
         return
-    token, deadline = secrets.token_hex(16), time.monotonic() + timeout
+    token, deadline, told = secrets.token_hex(16), time.monotonic() + timeout, False
     while True:
         with _guard(path):  # every creator and taker holds the guard, so path cannot be recreated in the rename gap
             if _try_create(path, purpose, token): break
@@ -92,6 +93,8 @@ def held(purpose: str, timeout: float = 600, poll: float = 2.0):
                     with suppress(OSError): os.rename(grave, path)  # only a pre-guard process can still race here
                 continue
         record = read_json_or(path)
+        if not told: print(f"[hostlock] 等待另一個工作結束：{(record or {}).get('purpose', '不明')}（最多 {timeout / 60:.0f} 分鐘）", file=sys.stderr, flush=True)
+        told = True
         if time.monotonic() >= deadline: raise HostLockError(f"host lock busy: held by {record} ; {purpose!r} refused")
         time.sleep(poll)
     try: yield token
@@ -122,57 +125,103 @@ def _cpu_only_llm_pids(pids) -> set[int]:  # 0-VRAM CPU System One servers among
     try: out = run_hidden(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", query], timeout=30).stdout or ""
     except Exception: return set()
     return {int(f[0]) for f in (line.split(None, 1) for line in out.splitlines()) if len(f) == 2 and f[0].isdigit() and CPU_LLM.search(f[1])}
-def stop_llm_servers() -> list[int]:
+_REAL = (terminate_tree, run_hidden, subprocess.run)
+def _under_test() -> bool: return "unittest" in sys.modules and (terminate_tree, run_hidden, subprocess.run) == _REAL  # a test that replaces none of them never stops a real program
+def stop_llm_servers(*, spare_refusing=False) -> list[int]:
+    if _under_test(): return []
     listing = _tasklist_csv()
     pids = llm_pids_from_tasklist(listing)
     keep = _cpu_only_llm_pids(pids)  # GPU servers go before Skyrim; CPU-only System One servers keep running
-    if any(len(r) >= 2 and r[0].rsplit(".", 1)[0].casefold() == "abyss" and r[1].isdigit() for r in csv.reader(io.StringIO(listing))):
-        stop_abyss()
+    if (abyss := {int(r[1]) for r in csv.reader(io.StringIO(listing)) if len(r) >= 2 and r[0].rsplit(".", 1)[0].casefold() == "abyss" and r[1].isdigit()}):
+        if not (answer := stop_abyss() or "stopped").startswith("stopped") and spare_refusing: keep |= abyss
         remaining = llm_pids_from_tasklist(_tasklist_csv())
     else: remaining = pids
+    if spare_refusing: keep |= {*remaining} - {*_basalt_pids(listing)}  # the owner plays: end only what resume_llm_servers starts again
     for pid in (p for p in remaining if p not in keep): terminate_tree(pid, timeout=30)
     if (basalt := [p for p in _basalt_pids(listing) if p not in keep]): write_json(basalt_resume_path(), {"stopped_at": time.time(), "pids": basalt})  # none stopped: keep a pending marker
     return [p for p in pids if p not in keep]
-class _MemoryStatus(ctypes.Structure):
-    _fields_ = [("length", wintypes.DWORD), ("load", wintypes.DWORD), ("total_phys", ctypes.c_uint64), ("avail_phys", ctypes.c_uint64), ("total_page", ctypes.c_uint64), ("avail_page", ctypes.c_uint64), ("total_virtual", ctypes.c_uint64), ("avail_virtual", ctypes.c_uint64), ("avail_extended", ctypes.c_uint64)]
-def free_ram_bytes() -> int:
-    status = _MemoryStatus(length=ctypes.sizeof(_MemoryStatus))
-    if not ctypes.WinDLL("kernel32").GlobalMemoryStatusEx(ctypes.byref(status)): raise HostLockError("cannot read RAM: GlobalMemoryStatusEx failed")
-    return status.avail_phys
-def free_vram_mib() -> int:
-    try: return max(int(l) for l in run_hidden(["nvidia-smi", "--query-gpu=memory.free", "--format=csv,noheader,nounits"], timeout=30, check=True).stdout.split())
-    except (OSError, subprocess.SubprocessError, ValueError) as exc: raise HostLockError(f"cannot read VRAM via nvidia-smi: {exc}") from None
-def _stop_studio_service(service: str) -> str | None:
+def _ram(field) -> int:
+    if not (status := memory_status()): raise HostLockError("cannot read RAM: GlobalMemoryStatusEx failed")
+    return getattr(status, field)
+def free_ram_bytes() -> int: return _ram("q0")  # ullAvailPhys
+def _vram_mib(field, index) -> int:
+    try: return max(int(l) for l in run_hidden(["nvidia-smi", "--query-gpu=memory." + field, "--format=csv,noheader,nounits"], timeout=30, check=True).stdout.split())
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        if (dxgi := query_dxgi_vram_usage()) is None: raise HostLockError(f"cannot read VRAM via nvidia-smi or DXGI: {exc}") from None
+        return dxgi[index] >> 20  # AMD and Intel
+def free_vram_mib() -> int: return _vram_mib("free", 0)
+def launch_floor(ram=None, vram=None) -> tuple[int, int]:  # what must be free: 64/24 GB, or the share of a smaller PC a launch can really get
+    return min(RAM_MIN_BYTES, (_ram("total_phys") if ram is None else ram) // 2), min(VRAM_MIN_MIB, (_vram_mib("total", 1) if vram is None else vram) * 3 // 4)
+IDLE_S, MIN_FREE = 600, 20 << 30
+def hold(processes, disk, growing=False):
+    """(reason, detail) why no heavy job may start by itself now, cheapest first; ("", "") when it may. processes: {pid: (parent, exe)}."""
+    import modops_hardware as hw, modops_stability as st
+    pids = lambda exe: [pid for pid, (_, name) in processes.items() if name.casefold() == exe]
+    if pids("skyrimse.exe"): return "GAME_RUNNING", ""
+    if pids("modorganizer.exe"): return "MO2_OPEN", ""
+    if any(hw.session_of(p) == hw.session_of(os.getpid()) for p in pids("logonui.exe")): return "SCREEN_LOCKED", ""
+    if hw.on_battery(): return "ON_BATTERY", ""
+    if (last := st._last_input_tick()) is not None and (st._tick_ms() - last) % (1 << 32) < IDLE_S * 1000 or hw.gamepad_used(): return "OWNER_ACTIVE", ""
+    if hw.screen_taken(): return "FULL_SCREEN", ""
+    if lock_path().is_file() and _dead_record(lock_path()) is False: return "HOST_BUSY", ""
+    if growing: return "DOWNLOADING", ""
+    if (free := shutil.disk_usage(disk).free) < MIN_FREE: return "DISK_SHORT", free >> 30
+    if free_vram_mib() >= launch_floor()[1]: return "", ""
+    servers = {pid for pid, (_, name) in processes.items() if name.casefold().rsplit(".", 1)[0] in LLM_NAMES}
+    return ("", "") if servers - _cpu_only_llm_pids(servers) else ("GPU_BUSY", "")  # go stops AI servers on the GPU itself
+def _stop_studio_service(service: str, action="stop") -> str | None:
+    if _under_test(): return None
     path = Path(os.environ.get("MODOPS_LOCAL_SETTINGS") or Path(__file__).resolve().parents[1] / "config" / "local-settings.json")
     settings = read_json_or(path)
     root, python = (settings or {}).get("studio_root"), (settings or {}).get("studio_python")
     if not (isinstance(root, str) and root.strip() and isinstance(python, str) and python.strip()): return None
-    try: rc = run_hidden([python, "-X", "utf8", "-m", "studio.services", "stop", service], cwd=root, text=False, timeout=120).returncode
-    except (OSError, subprocess.SubprocessError) as exc: return f"{service} stop failed: {exc}"
-    return f"stopped {service}" if rc == 0 else f"{service} stop exit {rc}"
+    try: rc = run_hidden([python, "-X", "utf8", "-m", "studio.services", action, service], cwd=root, text=False, timeout=120).returncode
+    except (OSError, subprocess.SubprocessError) as exc: return f"{service} {action} failed: {exc}"
+    return f"{'stopped' if action == 'stop' else 'started'} {service}" if rc == 0 else f"{service} {action} exit {rc}"
 def stop_comfy() -> str | None: return _stop_studio_service("comfy")
 def stop_abyss() -> str | None: return _stop_studio_service("abyss")
 def guard_game_launch() -> None:
-    stopped = stop_llm_servers()
+    stopped, (need_ram, need_vram) = stop_llm_servers(), launch_floor()
     ram, vram = free_ram_bytes(), free_vram_mib()
-    if stopped and (ram < RAM_MIN_BYTES or vram < VRAM_MIN_MIB) and LLM_RECLAIM_WAIT_S > 0:
+    if stopped and (ram < need_ram or vram < need_vram) and LLM_RECLAIM_WAIT_S > 0:
         deadline = time.monotonic() + LLM_RECLAIM_WAIT_S
-        while (ram < RAM_MIN_BYTES or vram < VRAM_MIN_MIB) and time.monotonic() < deadline:
+        while (ram < need_ram or vram < need_vram) and time.monotonic() < deadline:
             time.sleep(2)
             ram, vram = free_ram_bytes(), free_vram_mib()
     comfy = None
-    if vram < VRAM_MIN_MIB:
+    if vram < need_vram:
         comfy = stop_comfy()
-        for _ in range(COMFY_BUSY_WAIT_S // COMFY_BUSY_RETRY_S):
+        for attempt in range(COMFY_BUSY_WAIT_S // COMFY_BUSY_RETRY_S):
             if not (comfy or "").startswith("comfy stop exit"): break
-            print(f"[hostlock] ComfyUI busy (production); retry in {COMFY_BUSY_RETRY_S} s", flush=True)
+            if not attempt: print(f"[hostlock] 顯示卡正由 ComfyUI 生產使用，每 {COMFY_BUSY_RETRY_S} 秒再試一次（最多 {COMFY_BUSY_WAIT_S // 3600} 小時）", flush=True)
             time.sleep(COMFY_BUSY_RETRY_S)
             comfy = stop_comfy()
         deadline = time.monotonic() + 30
-        while comfy and not comfy.startswith("comfy stop exit") and vram < VRAM_MIN_MIB and time.monotonic() < deadline:
+        while comfy and not comfy.startswith("comfy stop exit") and vram < need_vram and time.monotonic() < deadline:
             time.sleep(2)
             vram = free_vram_mib()
-    if ram < RAM_MIN_BYTES or vram < VRAM_MIN_MIB: raise HostLockError(f"game launch refused: free RAM {ram / 1024 ** 3:.1f} GB (need 64), free VRAM {vram / 1024:.1f} GB (need 24); stopped LLM pids {stopped}" + (f"; {comfy}" if comfy else ""))
+    if ram < need_ram or vram < need_vram: raise HostLockError(f"game launch refused: free RAM {ram / 1024 ** 3:.1f} GB (need {need_ram / 1024 ** 3:.0f}), free VRAM {vram / 1024:.1f} GB (need {need_vram / 1024:.0f}); stopped LLM pids {stopped}" + (f"; {comfy}" if comfy else ""))
+def comfy_online() -> bool:
+    try: return bool(_loopback_json("http://127.0.0.1:8188/system_stats"))
+    except (OSError, ValueError, ModelGuardError): return False
+def guard_play(poll=15) -> int:
+    """The owner plays from MO2: free the GPU of what we can start again, name the other programs in gpu-kept.json for the owner, and give it back afterwards."""
+    busy, comfy = True, False
+    while skyrim_live():
+        holder = read_json_or(lock_path()) if lock_path().is_file() and _dead_record(lock_path()) is False else None
+        if holder and str(holder.get("purpose")).startswith("modops go"): return 0  # that game belongs to a go; a suite or CI must not keep the GPU from the owner
+        if busy:
+            comfy = comfy or comfy_online()
+            stop_llm_servers(spare_refusing=True)
+            with suppress(ModelGuardError, OSError, ValueError): handoff_gpu_to_skyrim(11434)
+            busy = (stop_comfy() or "").startswith("comfy stop exit")
+            kept = llm_pids_from_tasklist(listing := _tasklist_csv())
+            kept = {str(p) for p in {*kept} - _cpu_only_llm_pids(kept)}
+            write_json(lock_path().with_name("gpu-kept.json"), {"at": time.time(), "names": sorted({row[0] for row in csv.reader(io.StringIO(listing)) if row[1] in kept})})
+        time.sleep(poll)
+    resume_llm_servers(max_age_s=7 * 86400)
+    if comfy and not busy: _stop_studio_service("comfy", "start")
+    return 0
 GIB, PROBE_TIMEOUT_S = 1 << 30, 0.8
 HANDOFF_TIMEOUT_S, HANDOFF_POLL_S = 6.0, 0.25  # bounded 5-8 s wait for Ollama to free VRAM
 class ModelGuardError(Exception):
@@ -187,6 +236,7 @@ def _loopback_json(url, payload=None):  # literal 127.0.0.1 only (names can rebi
     req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json", "Accept": "application/json", "Connection": "close"})
     with urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect).open(req, timeout=PROBE_TIMEOUT_S) as resp: return json.loads(resp.read(1 << 20))
 def evict_ollama(port, resident, *, http_post=None):  # keep_alive 0 frees VRAM before a GPU stage
+    if http_post is None and _under_test(): return
     for name in resident: (http_post or _loopback_json)(f"http://127.0.0.1:{int(port)}/api/generate", {"model": name, "keep_alive": 0})
 def vram_floor_ok(free, total, stage_min): return free >= stage_min + max(2 * GIB, int(0.15 * total))
 def handoff_gpu_to_skyrim(port, *, vram_usage=None, stage_min=0, http_get=None, http_post=None, timeout_s=HANDOFF_TIMEOUT_S, clock=time.monotonic, sleep=time.sleep):
@@ -208,11 +258,13 @@ def handoff_gpu_to_skyrim(port, *, vram_usage=None, stage_min=0, http_get=None, 
         sleep(HANDOFF_POLL_S)
 def _main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description="Run a command while holding the host lock.")
-    run = parser.add_subparsers(dest="cmd", required=True).add_parser("run")
+    (sub := parser.add_subparsers(dest="cmd", required=True)).add_parser("play", help="free the GPU while the owner plays")
+    run = sub.add_parser("run")
     run.add_argument("--timeout", type=float, default=600, help="seconds to wait for the lock; goes before the purpose")
     run.add_argument("purpose")
     run.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args(argv)
+    if args.cmd == "play": return guard_play()
     cmd = args.command[1:] if args.command[:1] == ["--"] else args.command
     cmd[0] = shutil.which(cmd[0]) or cmd[0]
     try:

@@ -57,55 +57,16 @@ class CriticalGateExit(unittest.TestCase):
                 report = self.h.run_report(self.easynpc(status, **extra))
                 row = next(r for r in report["rows"] if r["id"] == "generators")
                 self.assertEqual(("DONE", [], 0, True), (row["status"], modops_done.critical_open(report), modops.critical_outcome(report, 0), "警告" in report["summary_zh"]))
-                self.assertTrue(status in row["warning"] and ("change the plugin set" if status == "REJECTED" else "install EasyNPC") in row["warning"])
+                self.assertTrue(status in row["warning"] and ("外掛組合改變" if status == "REJECTED" else "安裝 EasyNPC") in row["warning"])
         for status, extra in (("FAILED", {"error": "OUTPUT_INCOMPLETE: easynpc"}), ("RUNNING", {}), ("NEEDS_GENERATION", {}), ("SURPRISE", {})):
             with self.subTest(status=status), self.assertRaises(modops.ModopsError):
                 self.prelaunch(self.easynpc(status, **extra))
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             self.prelaunch(self.easynpc("REJECTED", reason="ROLLED_BACK: crash"))
-        self.assertTrue("[critical] WARN generators: EasyNPC REJECTED: ROLLED_BACK: crash;" in out.getvalue() and "change the plugin set" in out.getvalue())
+        self.assertTrue("[critical] WARN generators: EasyNPC REJECTED: ROLLED_BACK: crash;" in out.getvalue() and "外掛組合改變" in out.getvalue())
 
-    def test_purple_refresh_post_lod_refcount_dry_and_ordering(self):
-        for after, blocked in (("PASS", False), ("FAIL", True)):
-            with self.subTest(after=after):
-                self.h.write_profile({"modops-textures.json": {"purple_gate": "FAIL"}})
-                with mock.patch.object(modops, "run_texture_qa", lambda c, e, *, changed_mods=(): (self.h.write_profile({"modops-textures.json": {"purple_gate": after}}), {"purple_gate": after})[-1]), \
-                     mock.patch.object(modops_done, "_cs_dry_run", return_value=e9.CS_OK), mock.patch.object(modops_done, "REPO_ROOT", self.h.allow_root):
-                    modops.go_texture_refresh(self.ctx, [{"name": "PGPatcher Output", "kind": "generated"}])
-                    if blocked:
-                        with self.assertRaises(modops.ModopsError):
-                            modops.require_critical_gates(self.ctx)
-                    else:
-                        modops.require_critical_gates(self.ctx)
-        seen = []
-        with mock.patch.object(modops, "run_texture_qa", lambda c, e, *, changed_mods=(): seen.append(list(changed_mods))):
-            modops.go_texture_refresh(self.ctx, [{"name": "PGPatcher Output", "kind": "generated"}, {"name": "Plain", "kind": "nexus"}])
-            self.ctx.dry = True
-            modops.go_texture_refresh(self.ctx, [])
-        self.assertEqual(([["PGPatcher Output", "ModOps - Conflict Patch", "ModOps - CHT Fill"]], []), (seen, modops.critical_gate_failures(self.ctx)))
-        self.ctx.dry = False
-        calls = []
-        lod_patches = lambda: [mock.patch.object(modops, "_lod_order_inputs", lambda c: (lambda n: False, [], lambda n: [])),
-                               mock.patch.object(modops, "_esl_lookup", lambda c: (lambda n: False, {})),
-                               mock.patch("modops_autogen.lod_fingerprint", lambda c: "fp"),
-                               mock.patch("modops_lod.post_lod_report", lambda *a, **k: {"status": "PASS", "problems": [], "fingerprint": "fp"})]
-        with contextlib.ExitStack() as st:
-            for p in lod_patches() + [mock.patch.object(modops, "require_valid_load_order", lambda c: calls.append("order")),
-                                      mock.patch.object(modops, "require_generator_ownership", lambda c: calls.append("owner")),
-                                      mock.patch.object(modops, "go_refcount_report", lambda c: calls.append("refs")),
-                                      mock.patch.object(modops, "require_critical_gates", lambda c: calls.append("gates"))]:
-                st.enter_context(p)
-            modops._post_lod_gates(self.ctx, lambda c, fix: {"over_capacity": False})
-        self.assertEqual(["order", "owner", "refs", "gates"], calls)
-        with contextlib.ExitStack() as st:
-            for p in lod_patches() + [mock.patch.object(modops, "require_valid_load_order", lambda c: None),
-                                      mock.patch.object(modops, "require_generator_ownership", side_effect=modops.ModopsError("generator ownership: stray output"))]:
-                st.enter_context(p)
-            with self.assertRaises(modops.ModopsError):
-                modops._post_lod_gates(self.ctx, lambda c, fix: {"over_capacity": False})
-        gates = modops.load_json(self.ctx.profile_dir / modops_lod.GATES_FILE)
-        self.assertEqual(("FAIL", True), (gates["status"], any("stray output" in p for p in gates["problems"])))
+    def test_refcount_error_and_dry_run(self):
         self.h.write_profile()
         with mock.patch("modops_refcount.count_refs", side_effect=ValueError("bad plugin header")):
             rep = modops.go_refcount_report(self.ctx)
@@ -113,12 +74,8 @@ class CriticalGateExit(unittest.TestCase):
         with mock.patch.object(modops_done, "_cs_dry_run", return_value=e9.CS_OK), mock.patch.object(modops_done, "REPO_ROOT", self.h.allow_root):
             row = next(r for r in modops_done.critical_rows(self.ctx, go_started=None) if r["id"] == "refcount")
         self.assertEqual(("NOT_DONE", True), (row["status"], "bad plugin header" in row["reason"]))
-        src, post, post_fv = inspect.getsource(modops.run_go), inspect.getsource(modops._post_lod_gates), inspect.getsource(modops.post_lod_final_verify)
-        gate, refresh = src.index("    require_critical_gates(ctx)\n    refresh_grass"), src.index("    go_texture_refresh(ctx, entries, unchanged=_go_unchanged(ctx, entries, tex_mark, tex=True))")
-        self.assertTrue("run_one_game_stage(ctx, args, entries)" in src[gate:] and "not open_gates" in src)
-        self.assertTrue(post.index("require_valid_load_order") < post.index("require_generator_ownership") < post.index("go_refcount_report") < post.index("require_critical_gates"))
-        self.assertTrue(max(src.index("generated_changed=generate(ctx,entries)"), src.index("entries, synthesis_result = apply_synthesis")) < refresh < gate)
-        self.assertTrue(post_fv.index("go_face_forward(ctx, entries)") < post_fv.rindex("go_texture_refresh(ctx, entries)") < post_fv.rindex("_post_lod_gates(ctx, capacity_fn)"))
+        self.ctx.dry = True
+        self.assertEqual([], modops.critical_gate_failures(self.ctx))
 
 class GoPathWithGatesEnabled(s1h.GoIdempotenceTests):
     test_second_go_on_current_install_changes_nothing = None
@@ -150,13 +107,14 @@ class GoPathWithGatesEnabled(s1h.GoIdempotenceTests):
         code, _ = self.go_with(self.real_gates(self.OPEN) + [mock.patch.object(modops, "run_one_game_stage", stage)])
         self.assertTrue(isinstance(code, modops.ModopsError) and "critical gate FAIL, game not launched" in str(code) and "purple NOT_DONE" in str(code))
         stage.assert_not_called()
-        self.assertEqual(0, self.go_with([mock.patch("modops_fastpath.final_blockers", lambda *a: [])])[0])
+        sealed = [mock.patch("modops_fastpath.final_blockers", lambda *a: [])]
+        self.assertEqual(0, self.go_with(sealed)[0])
         code2, out2 = self.go_with(self.real_gates(self.OPEN) + [mock.patch.object(modops, "run_one_game_stage", stage)])
         self.assertTrue("[fastpath] critical gate open (purple): full prelaunch pipeline required" in out2 and "SHA-256 receipt current" not in out2 and isinstance(code2, modops.ModopsError))
         stage.assert_not_called()
         code3, out3 = self.go_with(self.real_gates([]) + [mock.patch.object(modops, "go_done_report", lambda *a, **k: {"rows": list(self.OPEN)})])
         self.assertEqual((True, 1, False), ("SHA-256 receipt current" in out3, code3, (self.ctx.profile_dir / modops_fastpath.RECEIPT).exists()))
-        self.assertEqual(0, self.go_with([mock.patch("modops_fastpath.final_blockers", lambda *a: [])])[0])
+        self.assertEqual(0, self.go_with(sealed)[0])
         readback, failed = mock.Mock(return_value={"status": "FAIL", "differences": ["x"]}), mock.Mock()
         code4, out4 = self.go_with(self.real_gates([]) + [mock.patch.object(modops, "run_one_game_stage", mock.Mock(return_value=0)),
                                                           mock.patch.object(modops, "go_readback", readback), mock.patch.object(modops, "post_verify_failed", failed)])

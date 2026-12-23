@@ -1,11 +1,13 @@
-import ast, base64, contextlib, ctypes, datetime, hashlib, http.server, io, json, os, pickle, random, re
-import socket, sys, tempfile, threading, unittest, urllib.error, urllib.parse, urllib.request
+import ast, base64, contextlib, ctypes, datetime, hashlib, http.server, io, json, os, pickle, random
+import socket, sys, tempfile, threading, traceback, unittest, urllib.error, urllib.parse, urllib.request
 from pathlib import Path; from types import SimpleNamespace
+CDN_SUFFIXES = (".nexus-cdn.com",)
 from unittest import mock; ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
-import modops, modops_audit as nc, modops_bootstrap as boot, modops_elevate as el, modops_fastpath
+import fixture  # noqa: F401  a quiet PC
+import modops, modops_audit as nc, modops_elevate as el, modops_fastpath
 import modops_hostlock as hl, modops_models as models, modops_net as net
-import modops_nexus_api as nx, modops_owner_click, modops_sources as src_gate, test_fresh_bootstrap as fresh
+import modops_nexus_api as nx, modops_sources as src_gate
 CLOSURE = nc.load_closure(ROOT / "config" / "network-closure.json")
 def tmpdir():
     return tempfile.TemporaryDirectory()
@@ -138,17 +140,13 @@ class NetImportGateTests(unittest.TestCase):
             self.assertTrue(nc.remediate(r, CLOSURE))
             self.assertIn("gateway_transport(modops_net)", CLOSURE["remediation"][f"{r['file']}#{r.get('call') or r['module']}"])
         self.assertIn("return gateway_transport(modops_net)", src)
-    def test_manifest_documents_the_eight_sites_and_skylink_pin(self):
+    def test_manifest_documents_the_open_sites(self):
         plan = CLOSURE["remediation"]
         for key in ("tools/modops.py#Request", "tools/modops_bootstrap.py#Request",
-"tools/modops_gui_run.py#urlopen", "config/tools/caprica.json#/sha256",
-"config/tools/champollion.json#/sha256", "tools/modops_models.py#HTTPSConnection",
-"tools/modops_models.py#HTTPConnection", "tools/modops_synthesis_install.py#Request",
-"config/modlist-catalog.json#/qa_tools/skylink/sha256",
+"tools/modops_gui_run.py#urlopen",
+"tools/modops_models.py#HTTPConnection",
 "NET_IMPORT_OUTSIDE_GATEWAY", "NET_SHELL_OUTSIDE_GATEWAY"):
             self.assertTrue(plan.get(key), key)
-        self.assertIn("UNPINNED_ARTIFACT_BLOCKED",
-                      plan["config/modlist-catalog.json#/qa_tools/skylink/sha256"])
 class RepoClosure(unittest.TestCase):
     def test_repo_has_no_undocumented_open_row(self):
         rep = nc.verify(ROOT / "tools", ROOT / "config")
@@ -157,8 +155,7 @@ class RepoClosure(unittest.TestCase):
         self.assertEqual([], [r for r in rep["call_sites"] + rep["net_imports"] if r["file"] == "tools/modops_net.py"])
         self.assertEqual([], [r for r in rep["net_imports"] if r["status"] == "NET_SHELL_OUTSIDE_GATEWAY"])
         self.assertFalse([r for r in rep["open_pins"] if r["file"] == "config/network-closure.json"])
-        self.assertEqual({"config/tools/caprica.json", "config/tools/champollion.json"},
-                         {r["file"] for r in rep["open_pins"] if r["status"] == "PENDING_OWNER_PIN"})
+        self.assertEqual([], [r["file"] for r in rep["open_pins"] if r["status"] == "PENDING_OWNER_PIN"])
     def test_audit_source_never_matches_its_own_shell_pattern(self):
         text = (ROOT / "tools" / "modops_audit.py").read_text(encoding="utf-8")
         self.assertEqual([], nc.net_imports("tools/modops_audit.py", ast.parse(text)))
@@ -231,15 +228,6 @@ class Requests(unittest.TestCase):
         calls = []
         self.assertRaises(nx.NexusApiError, nx._get, "x.json", self.secret, breaker=quiet(), transport=transport(calls, 401))
         self.assertEqual(({}, KEY.encode()), (calls[0].unredirected_hdrs, calls[0].seen["Apikey"]))
-    def test_validate_keeps_only_flags(self):
-        calls, tmp = [], tempfile.mkdtemp()
-        body = json.dumps({"key": KEY, "email": "me@example.com", "name": "me", "user_id": 7, "is_premium": False}).encode()
-        cache = nx.MetaCache(Path(tmp, "nexus-meta.json"))
-        acct = nx.validate(self.secret, breaker=quiet(), cache=cache, transport=transport(calls, body=body))
-        self.assertEqual({"is_premium", "is_supporter", "validated_at", "fresh"}, set(acct))
-        disk = Path(tmp, "nexus-meta.json").read_text(encoding="utf-8")
-        for leak in (KEY, "me@example.com"):
-            self.assertNotIn(leak, disk + repr(acct))
     def test_breaker_fuzz_never_calls_while_open(self):
         rng = random.Random(20261204)
         for _ in range(250):
@@ -273,21 +261,6 @@ class Requests(unittest.TestCase):
         with self.assertRaises(nx.NexusApiError) as cm:
             nx._get("x.json", self.secret, breaker=br, transport=transport(calls))
         self.assertEqual(("CALL_CAP", 60), (cm.exception.code, len(calls)))
-    def test_premium_links_have_their_own_budget(self):
-        br, calls, acct = quiet(), [], {"is_premium": True, "fresh": True}
-        links, ok = json.dumps([{"URI": "https://cf-files.nexus-cdn.com/a.7z"}]).encode(), {"X-RL-Hourly-Remaining": "400", "X-RL-Daily-Remaining": "5000"}
-        for i in range(150):  # a 1500-mod Premium cold install must not stop at 59 archives
-            nx.premium_download_url(acct, 1, i, secret=self.secret, breaker=br, transport=transport(calls, body=links, headers=ok))
-        self.assertEqual((150, 0, "CLOSED"), (br.links, br.calls, br.state))
-        for _ in range(nx.MAX_KEYED_CALLS):
-            nx._get("x.json", self.secret, breaker=br, transport=transport(calls))
-        self.assertRaises(nx.NexusApiError, nx._get, "x.json", self.secret, breaker=br, transport=transport(calls))
-        self.assertEqual(nx.MAX_KEYED_CALLS, br.calls)
-        low = {"X-RL-Hourly-Remaining": str(nx.HOURLY_FLOOR), "X-RL-Daily-Remaining": "5000"}
-        nx.premium_download_url(acct, 1, 2, secret=self.secret, breaker=br, transport=transport(calls, body=links, headers=low))
-        with self.assertRaises(nx.NexusApiError) as cm:
-            nx.premium_download_url(acct, 1, 3, secret=self.secret, breaker=br, transport=transport(calls, body=links, headers=ok))
-        self.assertEqual(("OPEN_QUOTA", 151), (cm.exception.code, br.links))
     def test_5xx_retried_once_then_fault_breaker(self):
         br, calls = quiet(), []
         self.assertRaises(nx.NexusApiError, nx._get, "x.json", self.secret, breaker=br, transport=transport(calls, 503))
@@ -295,67 +268,18 @@ class Requests(unittest.TestCase):
         self.assertRaises(nx.NexusApiError, nx._get, "x.json", self.secret, breaker=br, transport=transport(calls, 503))
         self.assertEqual("OPEN_FAULT", br.state)
         self.assertIsNone(nx._get("x.json", self.secret, breaker=quiet(), transport=transport([], 404)))
-class PremiumGate(unittest.TestCase):
-    def setUp(self):
-        self.secret = nx.SecretBuffer(bytearray(KEY.encode()))
-    def test_free_cached_or_absent_never_calls(self):
-        calls = []
-        for acct in ({}, {"is_premium": False, "fresh": True}, {"is_premium": True}, {"is_premium": True, "fresh": False}, {"is_premium": 1, "fresh": True}):
-            with self.assertRaises(nx.NexusPolicyError):
-                nx.premium_download_url(acct, 1, 2, secret=self.secret, transport=transport(calls))
-        self.assertEqual([], calls)
-    def test_premium_link_host_allowlist(self):
-        calls, acct = [], {"is_premium": True, "fresh": True}
-        links = json.dumps([{"URI": "http://cf-files.nexus-cdn.com/a.7z"}, {"URI": "https://x.nexus-cdn.com:99999/"}, {"URI": "https://cf-files.nexus-cdn.com/a.7z?md5=x"}]).encode()
-        url = nx.premium_download_url(acct, 266, 99, secret=self.secret, transport=transport(calls, body=links))
-        self.assertEqual("https://cf-files.nexus-cdn.com/a.7z?md5=x", url); self.assertEqual(1, len(calls))
-        self.assertTrue(calls[0].full_url.endswith("/mods/266/files/99/download_link.json"))
-        evil = json.dumps([{"URI": "https://evil.example/a.7z"}]).encode()
-        self.assertRaises(nx.NexusApiError, nx.premium_download_url, acct, 1, 2, secret=self.secret, transport=transport([], body=evil))
-    def test_account_modes(self):
-        body = lambda p: json.dumps({"is_premium": p}).encode()
-        self.assertEqual("NONE", nx.account_mode_for(None)["tier"])
-        self.assertEqual(("CLICK_PAGE", "FREE"), tuple(nx.account_mode_for(self.secret, breaker=quiet(), transport=transport([], body=body(False)))[k] for k in ("route", "tier")))
-        self.assertEqual(("PREMIUM_API", "PREMIUM"), tuple(nx.account_mode_for(self.secret, breaker=quiet(), transport=transport([], body=body(True)))[k] for k in ("route", "tier")))
-        self.assertEqual("NONE", nx.account_mode_for(self.secret, breaker=quiet(), transport=transport([], 429))["tier"])
 class CacheAndHandoff(unittest.TestCase):
     def test_cache_first_ttls_and_invalidation(self):
         clock, calls, secret = [0.0], [], nx.SecretBuffer(bytearray(KEY.encode()))
         cache = nx.MetaCache(None, clock=lambda: clock[0])
         kw = dict(secret=secret, breaker=quiet(), cache=cache)
-        info = json.dumps({"files": [{"file_id": 7, "file_name": "SkyUI.7z"}]}).encode()
-        self.assertEqual("SkyUI.7z", nx.mod_files(12604, transport=transport(calls, body=info), **kw)["7"]["file_name"])
-        self.assertEqual("SkyUI.7z", nx.mod_files(12604, transport=transport(calls, body=info), **kw)["7"]["file_name"])
+        for _ in range(2): self.assertEqual([], nx.md5_search("0" * 32, transport=transport(calls, 404), **kw))
         self.assertEqual(1, len(calls))
-        self.assertEqual([], nx.md5_search("0" * 32, transport=transport(calls, 404), **kw))
         self.assertEqual(3600, cache.rows["md5:" + "0" * 32][1])
         hit = json.dumps([{"mod": {"mod_id": 5}, "file_details": {"file_id": 9}}]).encode()
         self.assertEqual([{"modId": 5, "fileId": 9}], nx.md5_search("1" * 32, transport=transport(calls, body=hit), **kw))
         self.assertEqual(604800, cache.rows["md5:" + "1" * 32][1])
-        self.assertEqual([12604], nx.updated("1w", transport=transport(calls, body=b'[{"mod_id": 12604}]'), **kw))
-        self.assertNotIn("files:12604", cache.rows)
         self.assertRaises(ValueError, nx.md5_search, "../../x", **kw)
-        self.assertRaises(ValueError, nx.updated, "1y", **kw)
-    def test_mo2_handler_matches(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            mo2, dl, exe = root / "MO2", root / "MO2" / "downloads", root / "MO2" / "nxmhandler.exe"
-            dl.mkdir(parents=True); exe.write_bytes(b"MZ")
-            ini = lambda games, target: (mo2 / "nxmhandler.ini").write_text(f'[handlers]\nsize=1\n1\\games="{games}"\n1\\executable={str(target).replace(chr(92), chr(92) * 2)}\n', encoding="utf-8")
-            (mo2 / "ModOrganizer.ini").write_text(f"[Settings]\ndownload_directory={dl.as_posix()}\n", encoding="utf-8")
-            ctx = SimpleNamespace(mo2=mo2, downloads=dl); ini("skyrimse,skyrim", mo2 / "ModOrganizer.exe")
-            self.assertTrue(nx.mo2_handler_matches(ctx, assoc=lambda: str(exe)))
-            self.assertFalse(nx.mo2_handler_matches(ctx, assoc=lambda: str(root / "other.exe")))
-            self.assertFalse(nx.mo2_handler_matches(SimpleNamespace(mo2=mo2, downloads=root / "elsewhere"), assoc=lambda: str(exe)))
-            ini("skyrim", mo2 / "ModOrganizer.exe")
-            self.assertFalse(nx.mo2_handler_matches(ctx, assoc=lambda: str(exe)))
-            ini("skyrimse", root / "Other" / "ModOrganizer.exe")
-            self.assertFalse(nx.mo2_handler_matches(ctx, assoc=lambda: str(exe)))
-            self.assertFalse(nx.mo2_handler_matches(ctx, assoc=lambda: None))
-            ini("skyrimse", mo2 / "ModOrganizer.exe")
-            for name in ("nxmhandler.ini", "ModOrganizer.ini"):  # Qt and Notepad may write a UTF-8 BOM
-                (mo2 / name).write_bytes(b"\xef\xbb\xbf" + (mo2 / name).read_bytes())
-            self.assertTrue(nx.mo2_handler_matches(ctx, assoc=lambda: str(exe)))
 class LeakAndStatic(unittest.TestCase):
     def test_controller_u2_block(self):
         rng = random.Random(20261204)
@@ -365,20 +289,11 @@ class LeakAndStatic(unittest.TestCase):
             secret, buf = nx.SecretBuffer(bytearray(raw.encode())), io.StringIO()
             for code in (401, 403, 429, 503):
                 with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
-                    res = nx.account_mode_for(secret, breaker=quiet(), transport=transport([], urllib.error.HTTPError("u", code, "x", {}, None)))
-                self.assertEqual("CLICK_PAGE", res["route"])
-                text = buf.getvalue() + repr(res) + repr(secret) + str(secret)
+                    with self.assertRaises(nx.NexusApiError) as cm: nx._get("x.json", secret, breaker=quiet(), transport=transport([], urllib.error.HTTPError("u", code, "x", {}, None)))
+                text = buf.getvalue() + "".join(traceback.format_exception(cm.exception)) + repr(secret) + str(secret)
                 self.assertFalse(any(f in text for f in forms), code)
-    def test_leak_audit_cli(self):
-        with contextlib.redirect_stdout(io.StringIO()) as out:
-            self.assertEqual(0, nx.main(["--leak-audit"]))
-        self.assertEqual("matches=0", out.getvalue().strip())
     def test_archive_cache_m3_rules(self):
         txt = (TOOLS / "modops_nexus_api.py").read_text(encoding="utf-8")
-        gate = [n for n in ast.walk(ast.parse(txt)) if isinstance(n, ast.FunctionDef) and n.name == "premium_download_url"]
-        hits = [i for i, l in enumerate(txt.splitlines(), 1) if "download_link" in l]
-        self.assertTrue(len(gate) == 1 and len(hits) == 1 and gate[0].lineno <= hits[0] <= gate[0].end_lineno, hits)
-        self.assertRegex(ast.unparse(gate[0].body[0]), r"is_premium.*is not True")
         self.assertNotRegex(txt, r"CredWriteW|CredDeleteW|os\.environ\[[^]]*\]\s*=")
         self.assertNotRegex(txt, r"nxm://|files/\d+/download")
 class FakeClock:
@@ -477,7 +392,7 @@ class GatewayOpener(unittest.TestCase):
         for url in ("https://api.nexusmods.com/v1/y.json", "https://cf-files.nexus-cdn.com/a.7z"):
             self.assertRaises(net.NetRefused, hop.redirect_request, self.req(), None, 302, "Found", {}, url)
     def test_suffix_hop_strips_auth_and_revalidates(self):
-        h = net.Redirects({nx.API_HOST}, 5, nx.CDN_SUFFIXES)
+        h = net.Redirects({nx.API_HOST}, 5, CDN_SUFFIXES)
         new = h.redirect_request(self.req(), None, 302, "Found", {}, "https://CF-Files.Nexus-CDN.com/a.7z")
         self.assertEqual([], [k for hdrs in (new.headers, new.unredirected_hdrs) for k in hdrs if k.casefold() in net.AUTH_HEADERS])
         self.assertEqual("Bearer t", h.redirect_request(self.req(), None, 302, "Found", {}, "https://api.nexusmods.com/v1/y").headers["Authorization"])
@@ -506,7 +421,7 @@ class FetchToFile(unittest.TestCase):
         self.enterContext(mock.patch.object(net, "CHUNK", 4096))
     def fetch(self, url="https://cf-files.nexus-cdn.com/a.7z", body=None, **kw):
         op, dest = StreamOpener(self.body if body is None else body), self.dir / "a.7z"
-        kw.setdefault("hosts", ()); kw.setdefault("host_suffixes", nx.CDN_SUFFIXES)
+        kw.setdefault("hosts", ()); kw.setdefault("host_suffixes", CDN_SUFFIXES)
         return net.fetch_to_file(url, dest, opener=op, **kw), op, dest
     def test_md5_and_sha256_stream_in_chunks(self):
         for kw in ({"md5": hashlib.md5(self.body).hexdigest().upper()}, {"sha256": hashlib.sha256(self.body).hexdigest()}):
@@ -532,7 +447,7 @@ class FetchToFile(unittest.TestCase):
                               ("http://cf-files.nexus-cdn.com/a", {"md5": md5}, "HTTPS_REQUIRED")):
             op = StreamOpener(self.body)
             with self.assertRaises(net.NetRefused, msg=url) as cm:
-                net.fetch_to_file(url, self.dir / "a.7z", opener=op, **{"hosts": (), "host_suffixes": nx.CDN_SUFFIXES, **kw})
+                net.fetch_to_file(url, self.dir / "a.7z", opener=op, **{"hosts": (), "host_suffixes": CDN_SUFFIXES, **kw})
             self.assertEqual((code, []), (cm.exception.code, op.urls), url)
     def test_hosts_casefold_and_json(self):
         self.assertEqual("github.com", net.check_url("https://github.com/x", ("GitHub.com",)).hostname)
@@ -545,36 +460,13 @@ class ReExports(unittest.TestCase):
     def test_hostlock_owns_and_models_reexports(self):
         for name in ("handoff_gpu_to_skyrim", "vram_floor_ok", "ModelGuardError", "NoRedirect"):
             self.assertIs(getattr(hl, name), getattr(models, name), name)
-        self.assertTrue(hasattr(models.socket, "getaddrinfo") and hasattr(models.urllib.request, "build_opener"))
-class PaidApiGateTests(unittest.TestCase):
-    ENV = {"MODOPS_ALLOW_PAID_API": "1", "ACME_API_KEY": "sk-secret-123"}
-    def gate(self, url="https://api.acme.test/v1", **kw):
-        return models.enforce_paid_api_dual_gate(url, **{"allow_paid": True, "api_key_env": "ACME_API_KEY", "global_allow_paid": True, "env_map": dict(self.ENV), **kw})
+        self.assertTrue(hasattr(models.socket, "getaddrinfo"))
+class ModelCallTests(unittest.TestCase):
     def blocked(self, reason, fn, *a, **kw):
         with self.assertRaises(models.ModelGuardError) as cm:
             fn(*a, **kw)
         self.assertEqual(reason, cm.exception.reason)
-        self.assertNotIn("sk-secret", f"{cm.exception} {cm.exception.status}"); return cm.exception
-    def test_vector1_both_gates_required(self):
-        self.assertEqual(("https://api.acme.test/v1", False, "ACME_API_KEY"), self.gate())
-        for kw in ({"global_allow_paid": False}, {"allow_paid": False}, {"allow_paid": 1}, {"env_map": {"ACME_API_KEY": "k"}},
-                   {"env_map": {"MODOPS_ALLOW_PAID_API": "1"}}, {"env_map": dict(self.ENV, ACME_API_KEY="")},
-                   {"api_key_env": "PATH", "env_map": dict(self.ENV, PATH="x")}, {"api_key_env": "acme_key"},
-                   {"runtime_opt_in": False}, {"api_key_env": None}):
-            with self.subTest(kw):
-                self.assertEqual("PAID_API_BLOCKED", self.blocked("PAID_API_DUAL_GATE_BLOCKED", self.gate, **kw).status)
-        self.blocked("PAID_API_DUAL_GATE_BLOCKED", self.gate, "http://api.acme.test/v1")
-        self.assertNotIn("sk-secret", repr(self.gate()))
-    def test_vector2_loopback_key_egress(self):
-        for host in ("127.0.0.1:11434", "localhost:8000", "[::1]:8000"):
-            url = f"http://{host}/v1"
-            with self.subTest(host):
-                self.blocked("LOOPBACK_API_KEY_EGRESS_BLOCKED", self.gate, url, global_allow_paid=False)
-                self.assertEqual((url, True, ""), self.gate(url, api_key_env=""))
-                self.assertEqual((url, True, "ACME_API_KEY"), self.gate(url))
-        hdrs = models.safe_request_headers({"Authorization": "Bearer sk-secret", "x-api-key": "k", "X-Goog-Api-Key": "g"}, "127.0.0.1:11434")
-        self.assertFalse({"authorization", "x-api-key", "x-goog-api-key"} & {k.casefold() for k in hdrs})
-        self.assertIn("Authorization", models.safe_request_headers({"Authorization": "Bearer x"}, "h", keep_auth=True))
+        return cm.exception
     def test_live_game_refuses_local_gpu_providers_even_from_a_stale_listing(self):
         config = {"providers": [{"id": n, "protocol": "ollama", "base_url": "http://127.0.0.1:11434", "models": ["m"]} for n in ("gpu", "cpu")], "cpu_only_models": ["provider:cpu"]}
         post = mock.Mock(return_value={"message": {"content": '{"ok": true}'}})
@@ -585,36 +477,6 @@ class PaidApiGateTests(unittest.TestCase):
             self.blocked("GPU_RESERVED_CPU_ONLY_UNVERIFIED", models.call_provider, stale[0]["provider_config"], "x", http_post=post)
             post.assert_not_called()
             self.assertEqual({"ok": True}, models.call_provider(stale[1]["provider_config"], "x", http_post=post))
-    def test_provider_auth_keeps_ssrf_checks_and_positional_contract(self):
-        self.assertEqual("PAID_API_BLOCKED", self.blocked("PAID_API_PROVIDER_NO_OWNER_APPROVAL", models._provider_auth, "https://api.example.com/v1", False, "").status)
-        for bad in ("https://169.254.169.254/v1", "https://10.0.0.1/v1", "http://api.acme.test/v1", "https://u:p@api.acme.test/v1", "http://127.0.0.2:8080/v1"):
-            with self.subTest(bad), self.assertRaises(ValueError):
-                models._provider_auth(bad, True, "ACME_API_KEY", global_allow_paid=True)
-        with mock.patch.dict(os.environ, self.ENV):
-            self.blocked("PAID_API_DUAL_GATE_BLOCKED", models._provider_auth, "https://api.acme.test/v1", True, "ACME_API_KEY")
-            self.blocked("LOOPBACK_API_KEY_EGRESS_BLOCKED", models._provider_auth, "http://127.0.0.1:11434", False, "ACME_API_KEY")
-            self.assertEqual(("https://api.acme.test/v1", False, "sk-secret-123"), models._provider_auth("https://api.acme.test/v1", True, "ACME_API_KEY", global_allow_paid=True))
-            self.assertEqual(("http://127.0.0.1:11434", True, ""), models._provider_auth("http://127.0.0.1:11434"))
-    def test_call_provider_sends_key_only_through_both_gates(self):
-        entry, calls = {"protocol": "openai", "base_url": "https://api.acme.test/v1", "model": "m", "allow_paid": True, "api_key_env": "ACME_API_KEY"}, []
-        post = lambda url, **kw: calls.append(kw["headers"]) or {"choices": [{"message": {"content": '{"ok": true}'}}]}  # noqa: E731
-        with mock.patch.dict(os.environ, self.ENV):
-            self.blocked("PAID_API_DUAL_GATE_BLOCKED", models.call_provider, entry, "x", http_post=post)
-            self.assertEqual([], calls)
-            self.assertEqual({"ok": True}, models.call_provider({**entry, "global_allow_paid": True}, "x", http_post=post))
-        self.assertEqual("Bearer sk-secret-123", calls[-1]["Authorization"])
-        rows = models._provider_entries({"allow_paid": True, "providers": [dict(entry, id="acme")]})
-        self.assertTrue(rows[0]["provider_config"]["global_allow_paid"])
-    def test_vector3_header_smuggling_blocked_in_http_json(self):
-        for hdrs in ({"Host": "evil"}, {"host": "evil"}, {"Transfer-Encoding": "chunked"}, {"CONTENT-LENGTH": "0"}, {"Connection": "keep-alive"},
-                     {"X-A": "1", "x-a": "2"}, {"X-A": "1\r\nHost: evil"}, {"Proxy-Authorization": "x"}, {"Upgrade": "h2c"}):
-            with self.subTest(hdrs):
-                self.blocked("HEADER_SMUGGLING_BLOCKED", models.safe_request_headers, hdrs, "api.test")
-                with mock.patch.object(models.http.client, "HTTPConnection", side_effect=AssertionError("connected")):
-                    self.blocked("HEADER_SMUGGLING_BLOCKED", models._http_json, f"http://127.0.0.1:{closed_port()}/v1", payload={}, headers=hdrs, timeout=1)
-        got = models.safe_request_headers({"content-type": "text/plain", "Accept": "*/*", "X-Trace": "1"}, "api.test:443")
-        self.assertEqual(["X-Trace", "Host", "Content-Type", "Accept", "Connection"], list(got))
-        self.assertEqual("application/json", got["Content-Type"])
     def test_vector4_harness_needs_isolation_and_a_real_no_tools_flag(self):
         unsafe, ok = ("UNSAFE_TOOLS", "TOOLS_NOT_DISABLED"), {"tool_isolation": "documented_no_tools"}
         self.assertEqual(unsafe, models.harness_tools_disabled({"allow_custom_harness": True}, ["agent", "--no-tools"]))
@@ -741,28 +603,11 @@ class HandoffTests(unittest.TestCase):
         self.assertTrue(hl.vram_floor_ok(4 * GIB, 8 * GIB, 2 * GIB))
         self.assertFalse(hl.vram_floor_ok(4 * GIB - 1, 8 * GIB, 2 * GIB))
 class NexusHandoffLinkTests(unittest.TestCase):
-    def test_nmm_only_inside_a_click_page_whose_handler_is_this_mo2(self):
-        row, seen = {"modid": 52, "fileid": 72}, []
-        plain = "https://www.nexusmods.com/skyrimspecialedition/mods/52?tab=files&file_id=72"
-        self.assertEqual(plain, modops.nexus_link(row))
-        write = lambda ctx, entries, **kw: seen.append(modops.nexus_link(row))
-        for matches, want in ((False, plain), (True, plain + "&nmm=1")):
-            with mock.patch.object(nx, "mo2_handler_matches", return_value=matches), mock.patch.object(modops_owner_click, "write_page_with_state", side_effect=write):
-                modops.write_owner_click_page(SimpleNamespace(), [])
-            self.assertEqual(want, seen[-1])
-            self.assertEqual(plain, modops.nexus_link(row))  # reset once the page is written
-class FastpathRuntimeCacheTests(unittest.TestCase):
-    def test_skse_quest_caches_written_in_game_never_reach_the_seal(self):
+    def test_no_page_hands_the_click_to_mo2(self):  # an MO2 the browser started sits in the browser's job and cannot start SKSE
         with tempfile.TemporaryDirectory() as tmp:
-            base = Path(tmp)
-            ctx = SimpleNamespace(profile_dir=base / "profile", game=base / "game", mo2=base / "mo2")
-            plugins = ctx.mo2 / "overwrite" / "SKSE" / "Plugins"; plugins.mkdir(parents=True)
-            ctx.profile_dir.mkdir()
-            for name in ("SmartTalk_QuestCache.json", "Other_questcache.JSON", "Kept.json", "x.log"): (plugins / name).write_text("{}", encoding="utf-8")
-            before = {k for k in modops_fastpath.config_watch(ctx) if k.startswith("watch/overwrite/")}
-            self.assertEqual({"watch/overwrite/SKSE/Plugins/Kept.json"}, before)
-            (plugins / "SmartTalk_QuestCache.json").write_text('{"rewritten": true}', encoding="utf-8")  # a crash mid-run leaves it changed
-            self.assertEqual(before, {k for k in modops_fastpath.config_watch(ctx) if k.startswith("watch/overwrite/")})
+            page = Path(modops.write_owner_click_page(SimpleNamespace(downloads=Path(tmp)), [{"name": "A", "kind": "nexus", "modid": 52, "fileid": 72, "archive": "a.7z"}])).read_text(encoding="utf-8")
+        self.assertTrue("mods/52?tab=files&amp;file_id=72" in page and "nmm" not in page)
+class FastpathRuntimeCacheTests(unittest.TestCase):
     def test_run29c_skse_runtime_caches_skip_fastpath_and_run_fingerprint(self):
         runtime = ("FasterFileCopy_cache/Skyrim - Textures0.bsa.decomp", "FasterFileCopy_cache/Skyrim - Textures0.bsa.decomp.lock", "FasterFileCopy_cache/warm_priority.txt",
                    "LogWatcher/Watch/WatchReport.csv", "Recast/State/applied.bin", "Recast/State/patch-cache.bin", "WearableLanternsData/startup_test_file.json", "SmartTalk_QuestCache.json")
@@ -774,39 +619,15 @@ class FastpathRuntimeCacheTests(unittest.TestCase):
             for d in (ctx.profile_dir, ctx.game / "Data", plugins): d.mkdir(parents=True)
             (ctx.profile_dir / "modlist.txt").write_text("", encoding="utf-8")
             for rel in runtime + kept: (plugins / rel).parent.mkdir(parents=True, exist_ok=True) or (plugins / rel).write_text("{}", encoding="utf-8")
-            watch = lambda: {k for k in modops_fastpath.config_watch(ctx) if k.startswith("watch/overwrite/")}
-            self.assertEqual({"watch/overwrite/SKSE/Plugins/" + r for r in kept}, before := watch())
-            fp = modops.run_input_fingerprint(ctx); self.assertIsNotNone(fp)
+            fp = modops_fastpath.install_digests(ctx)
             for rel in runtime: (plugins / rel).write_text('{"rewritten in game": true}', encoding="utf-8")
             (plugins / "FasterFileCopy_cache/Skyrim - Meshes0.bsa.decomp").write_bytes(b"new cache")
-            self.assertEqual((before, fp), (watch(), modops.run_input_fingerprint(ctx)))
+            self.assertEqual(fp, modops_fastpath.install_digests(ctx))
             for rel in kept:
                 with self.subTest(rel):
                     (plugins / rel).write_text('{"changed": ' + str(len(rel)) + "}", encoding="utf-8")
-                    self.assertNotEqual(fp, (fp := modops.run_input_fingerprint(ctx)))
-class BarePcAndHostHookTests(unittest.TestCase):
-    def setUp(self): fresh.FreshBootstrapOffline.setUp(self)
-    seed_skse = fresh.FreshBootstrapOffline.seed_skse
-    def test_unlaunched_game_is_seeded_then_host_hook_recorded(self):
-        calls = []
-        def seed(**kw):
-            calls.append(kw)
-            for n in ("Skyrim.ini", "SkyrimPrefs.ini"): (Path(kw["ini_dir"]) / n).parent.mkdir(parents=True, exist_ok=True) or (Path(kw["ini_dir"]) / n).write_text("[General]\n", encoding="utf-8")
-            return {"verdict": "SEEDED"}
-        self.ops.registry_path, self.ops.seed_first_launch, self.ops.provision_host = None, seed, lambda b: {"elevation": "ALREADY_COMPLIANT", "seen": b.game == self.game.resolve()}
-        with contextlib.redirect_stdout(io.StringIO()): rec = boot.Bootstrap(self.project, ops=self.ops, pins=self.pins, profile="Smoke").prepare()
-        self.assertEqual((1, str(self.library.resolve()), "PROVISIONED"), (len(calls), calls[0]["library"], rec["status"]))
-        self.assertEqual(({"verdict": "SEEDED"}, {"elevation": "ALREADY_COMPLIANT", "seen": True}), (rec["first_launch"], rec["host"]))
-    def test_blocked_seed_keeps_the_owner_refusal(self):
-        self.ops.registry_path, self.ops.seed_first_launch = None, lambda **kw: {"verdict": "BLOCKED_UNINSTALLED"}
-        with self.assertRaisesRegex(boot.BootstrapError, "never been started"): boot.Bootstrap(self.project, ops=self.ops, pins=self.pins, profile="Smoke").prepare()
+                    self.assertNotEqual(fp, (fp := modops_fastpath.install_digests(ctx)))
 class HostChecksTests(unittest.TestCase):
-    def test_onedrive_is_a_path_component_not_a_substring(self):
-        def kfm(docs):
-            out = boot.preflight(steam_roots=[], mo2_root=r"C:\Games\NotOneDrive\MO2", tier=1000, flags={"documents_path": docs}, read_text={}.get,
-                                 is_file=lambda p: False, file_version=lambda e: None, free_gb=lambda d: 999)
-            return next(c["status"] for c in out["checks"] if c["check"] == "onedrive_kfm")
-        self.assertEqual(("PASS", "FAIL"), (kfm(r"C:\Games\NotOneDrive\Docs"), kfm(r"C:\Users\p\OneDrive\Documents")))
     def test_cache_root_excluded_only_with_its_index(self):
         with tempfile.TemporaryDirectory() as tmp:
             self.assertIsNone(el._cache_excluded(tmp))

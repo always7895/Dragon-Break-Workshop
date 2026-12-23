@@ -62,7 +62,7 @@ class PlanHardwareSmoke(FakeMO2, unittest.TestCase):
                 defaults.parent.mkdir(parents=True, exist_ok=True)
                 real_presets = modops.load_json(modops.ROOT / "config" / "mcm-presets.json")
                 defaults.write_text("\n".join(f"[{sec}]\n" + "\n".join(f"{k}={1 if k == 'bIsEnabledInFirstPerson' else v}" for k, v in pairs.items()) + "\n" for sec, pairs in real_presets["BetterThirdPersonSelection"].items()), encoding="utf-8")
-                self.args.soak_minutes, self.args.qa_save, self.args.no_world_review = 1, None, True
+                self.args.no_world_review = True
                 real_apply, observed = modops_mcm.apply, {}
                 def apply(mo2, profile_dir, presets, dry_run=False, *, snapshot_dir=None):
                     lines = (profile_dir / "modlist.txt").read_text(encoding="utf-8").splitlines()

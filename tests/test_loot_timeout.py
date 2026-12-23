@@ -49,14 +49,15 @@ class LootTimeoutRegression(FakeMO2, unittest.TestCase):
             data = stability.ensure_loot_data(self.ctx)
             first_bytes = (data / "settings.toml").read_bytes()
             s = tomllib.loads(first_bytes.decode("utf-8"))
-            self.assertEqual((1, self.ctx.tools / "loot-data", True, False, False, False, stability.LOOT_PIN["tag"], str(self.game), master_pin["url"], prelude_pin["url"], 2,
-                              (data, first_bytes, 1)),
+            self.assertEqual((2, self.ctx.tools / "loot-data", True, False, False, False, stability.LOOT_PIN["tag"], str(self.game), master_pin["url"], prelude_pin["url"], 2,
+                              (data, first_bytes, 2)),
                              (rewrites.call_count, data, s["enableDebugLogging"], s["updateMasterlist"], s["enableLootUpdateCheck"], s["useNoSortingChangesDialog"],
                               s["lastVersion"], s["games"][0]["path"], s["games"][0]["masterlistSource"], s["preludeSource"], dl.call_count,
                               (stability.ensure_loot_data(self.ctx), (data / "settings.toml").read_bytes(), rewrites.call_count)))
+            self.assertEqual(stability.LOOT_USERLIST, (data / "games/Skyrim Special Edition/userlist.yaml").read_text(encoding="utf-8"))
             (data / "games/Skyrim Special Edition/masterlist.yaml").write_bytes(b"tampered pin")
-            with self.assertRaisesRegex(ValueError, "SHA256 mismatch"):
-                stability.ensure_loot_data(self.ctx)
+            stability.ensure_loot_data(self.ctx)  # a list of an earlier pin, or a damaged one, is fetched again
+            self.assertEqual(payloads[master_pin["url"]], (data / master_pin["path"]).read_bytes())
         with mock.patch.object(stability, "LOOT_MASTERLIST_PIN", master_pin), mock.patch.object(stability, "LOOT_PRELUDE_PIN", prelude_pin), \
              mock.patch.object(modops, "download_verified", side_effect=lambda u, t, _: (t.parent.mkdir(parents=True, exist_ok=True), t.write_bytes(b"wrong" if u == master_pin["url"] else payloads[u]), t)[2]), \
              mock.patch.object(stability.subprocess, "Popen") as spawn:

@@ -2,6 +2,16 @@
  "note": "Baselines for the world QA log gates (modops_loggates). Each entry carries a reason; a line outside the list is reported, and only the named gates can make the world UNVERIFIED.",
  "papyrus_stack_allowlist": [
   {
+   "pattern": "File \"fiss\\.esp\" does not exist or is not currently loaded",
+   "script": "fissfactory",
+   "reason": "FISS probe (logs of 2026-12-23): SkyUI menus ask for the optional FISS mod whenever QA opens their page"
+  },
+  {
+   "pattern": "Cannot call Play\\(\\) on a None object|Attempting to stop an invalid sound instance|Assigning None to a non-object variable",
+   "script": "FXBirdFleeSCRIPT",
+   "reason": "Bird flock without a flee sound (log of 2026-12-23): appears only when that cell loads, so it would look new at random"
+  },
+  {
    "pattern": "File \"[^\"]*\" does not exist or is not currently loaded",
    "script": "JR_ModChecker",
    "reason": "Lucien 1.7.2 probe (row 1): soft-dependency check for optional followers and CC content via GetFormFromFile"

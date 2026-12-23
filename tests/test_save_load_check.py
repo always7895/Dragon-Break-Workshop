@@ -588,11 +588,11 @@ class GoSaveCheckSettingOffline(FakeMO2, unittest.TestCase):  # Exercise the rea
   with mock.patch.object(modops, "read_catalogue", return_value=[]), mock.patch.object(modops, "build_identity", return_value="offline"), mock.patch.object(modops, "_go_save_check_enabled", side_effect=lambda a, s: (seen.append(v := resolve(a, s)), v)[1]), redirect_stdout(out), redirect_stderr(err): code = modops.main(argv)
   return code, seen, out.getvalue(), err.getvalue()
  def test_go_save_check_settings(self):
-  for setting, flags, exp_seen, inc, exc in ((True, (), [True], ("[save-check] enabled by local-settings", "DRY-RUN"), ()), (self.ABSENT, (), [False], (), ("[save-check] enabled",)), (False, (), [False], (), ("[save-check] enabled",)), (True, ("--no-save-check",), [False], (), ("[save-check] enabled", "[save-check] ignored")), (True, ("--play",), [False], ("[save-check] ignored outside VERIFY",), ("[save-check] enabled",)), (True, ("--no-world-qa",), [False], ("[save-check] ignored outside VERIFY",), ()), (True, ("--save-check",), [True], ("[save-check] enabled by --save-check",), ("[save-check] enabled by local-settings",)),):
+  for setting, flags, exp_seen, inc, exc in ((True, (), [True], ("[save-check] enabled by local-settings", "DRY-RUN"), ()), (self.ABSENT, (), [False], (), ("[save-check] enabled",)), (False, (), [False], (), ("[save-check] enabled",)), (True, ("--no-save-check",), [False], (), ("[save-check] enabled", "[save-check] ignored")), (True, ("--no-world-qa",), [False], ("[save-check] ignored outside VERIFY",), ()), (True, ("--save-check",), [True], ("[save-check] enabled by --save-check",), ("[save-check] enabled by local-settings",)),):
    with self.subTest(setting=setting, flags=flags):
     code, seen, out, err = self.dry_go(setting, flags=flags)
     self.assertTrue((code, seen, err) == (0, exp_seen, "") and all(s in out for s in inc) and all(s not in out for s in exc))
-    if flags in (("--play",), ("--no-world-qa",)): self.assertEqual(1, out.count("[save-check] ignored outside VERIFY"))
+    if flags == ("--no-world-qa",): self.assertEqual(1, out.count("[save-check] ignored outside VERIFY"))
   for bad in ("true", 1, None, {}):
    with self.subTest(bad_value=bad):
     code, seen, out, err = self.dry_go(bad)

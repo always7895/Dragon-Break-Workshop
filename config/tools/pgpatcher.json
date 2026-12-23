@@ -7,10 +7,9 @@
   "pin": {
     "label": "PGPatcher",
     "version": "2.6.0",
-    "source": "https://github.com/hakasapl/PGPatcher/releases/tag/2.6.0 (PGPatcher-2.6.0.zip, catalogue SHA-256 8a9d964db4b2358adb4506e51367d71c9ab760aede6a37f64aab20cdbaea8ed3); 2.4.0 is also accepted",
+    "source": "https://github.com/hakasapl/PGPatcher/releases/tag/2.6.0 (PGPatcher-2.6.0.zip)",
     "env": "MODOPS_PGPATCHER_EXE",
     "sha256": {
-      "d4f48ea66c1b278d152690ff1c2a0ebc22d8f44d686f3dafd686a2d3fead4fdc": "PGPatcher.exe 2.4.0",
       "5e2b859650a4b09ea1dc7605576b1c0deb6feba6642b37be8a77586a9423fb37": "PGPatcher.exe 2.6.0"
     },
     "dotnet": {

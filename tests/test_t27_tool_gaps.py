@@ -97,21 +97,7 @@ class RegistryCatalogueAndLodTests(FakeMO2, unittest.TestCase):
         by = {e["name"]: e for e in CATALOG["entries"]}
         self.assertEqual(["SKSE/Plugins/SkyPatcher/leveledList/Darenii Integration/Necrotic Integration.ini"], modops.normalized_exclusions(by["Natural Darenii Spells Integration - SkyPatcher 1.01"]))
         for name, (mod, fid) in {"TK Dodge RE - Script Free v0.55-rc3": (56956, 402680), "Dylbill's Papyrus Functions DbMiscFunctions 10.16": (65410, 835780)}.items():
-            self.assertEqual((mod, fid, False), (by[name]["modid"], by[name]["fileid"], "tier" in by[name]))
+            self.assertEqual((mod, fid), (by[name]["modid"], by[name]["fileid"]))
         self.assertTrue("Dylbill's Papyrus Functions DbMiscFunctions 10.16" in by["Dynamic Crafting Animations 1.2.2"]["requires"]
                         and all(n in by for r in CATALOG["runtime_unsupported"] for n in r["dependants"])
                         and by["EasyNPC Output"]["generation_policy"]["mode"] == "automated" and CATALOG["lod_generation"]["mode"] == "automated" and CATALOG["lod_generation"]["steps"])
-        mods, spec = self.mo2 / "mods", {"outputs": ["DynDOLOD Output"], "steps": ["a"], "mode": "owner-run"}
-        (mods / "Mod A").mkdir()
-        plug = mods / "Mod A" / "a.esp"
-        plug.write_bytes(b"x")
-        self.assertEqual("MISSING", modops_lod.lod_status(mods, ["Mod A"], spec)["status"])
-        (mods / "DynDOLOD Output").mkdir()
-        out = mods / "DynDOLOD Output" / "DynDOLOD.esp"
-        out.write_bytes(b"x")
-        os.utime(out, (1000, 1000))
-        os.utime(plug, (2000, 2000))
-        st = modops_lod.lod_status(mods, ["Mod A", "DynDOLOD Output"], spec)
-        self.assertEqual(("STALE", ["Mod A"]), (st["status"], st["newer"]))
-        os.utime(plug, (500, 500))
-        self.assertEqual("CURRENT", modops_lod.lod_status(mods, ["Mod A"], spec)["status"])

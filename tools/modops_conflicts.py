@@ -38,7 +38,7 @@ def scan_files(mods, ordered, expected_winners=None):
             for e in items:
                 if e.is_symlink(): continue
                 if e.is_dir(): stack.append((e.path, f"{prefix}{e.name}/"))
-                elif e.is_file() and (rel := f"{prefix}{e.name}") not in (".modops-install.json", ".modops-generate.json"): seen[rel.casefold()].append((name, rel))
+                elif e.is_file() and (rel := f"{prefix}{e.name}") not in (".modops-install.json", ".modops-generate.json", "meta.ini"): seen[rel.casefold()].append((name, rel))
     conflicts = []
     for key, owners in sorted(seen.items()):
         if len(distinct := list(dict.fromkeys(n for n, _ in owners))) < 2: continue

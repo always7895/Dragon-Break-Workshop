@@ -1,21 +1,11 @@
-"""M4: renewal quarantine and best-in-slot scoring (modops_size), impact graph and BSA packing (modops_build_pipeline), CLI wiring."""
-import json, os, random, shutil, struct, tempfile, unittest, zipfile
+"""M4: renewal quarantine and best-in-slot scoring (modops_size), impact graph (modops_build_pipeline)."""
+import json, os, shutil, struct, tempfile, unittest, zipfile
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 import fixture  # noqa: F401
 import modops, modops_build_pipeline as bp, modops_size as R
 GIB, SHA = 1 << 30, "ab" * 32
-tool = lambda seed="1", version=1: {"tool_binary_sha256": seed * 64, "cli_args_hash": "c" * 64, "engine_schema_version": version}
-TOOLS = {stage: tool() for stage in bp.STAGES}
-csd = lambda mods, tools=None: bp.plan_incremental_tools(None, mods, tools=TOOLS if tools is None else tools, prev_tools={})["next_digests"]
-pit = lambda prev, deltas, force=(), tools=None, prev_tools=None: bp.plan_incremental_tools(prev, deltas, force, tools=tools or TOOLS,
-        prev_tools=TOOLS if prev_tools is None else prev_tools)
-base_digests = lambda: csd({"Base": [{"path": "base.esm", "hash": "0", "records": ["QUST"]}]})
-plan = lambda *entries, prev=None, force=(): pit(base_digests() if prev is None else prev, {"Mod": [dict(e) for e in entries]}, force)
-f = lambda path, h="1", records=None: {"path": path, "hash": h, "records": records}
-GENERATORS = {"loot", "conflict_patch", "compat_patch", "easynpc", "bodyslide", "pandora", "pgpatcher", "grass_cache", "texgen", "dyndolod",
-              "cht_translate", "classic_mcm", "bsa_pack"}
 
 class ImpactGraphTests(unittest.TestCase):
     def test_topo_order_and_validation(self):
@@ -24,84 +14,12 @@ class ImpactGraphTests(unittest.TestCase):
         self.assertTrue(all(order.index(d) < order.index(s) for s, (deps, _) in bp.STAGES.items() for d in deps))
         for bad, msg in (({"a": (("b",), ()), "b": (("a",), ())}, "cycle"), ({"a": (("zz",), ())}, "unknown")):
             with self.assertRaisesRegex(ValueError, msg): bp.topo_order(bad)
-    def test_changes_run_only_their_stages(self):
-        r = plan(f("Textures\\Armor\\Iron\\cuirass.dds"))
-        self.assertEqual((["texture_qa", "bsa_pack", "shader_prewarm"], "changed:texture_dds"), (r["run"], r["reasons"]["texture_qa"]))
-        self.assertLessEqual({"loot", "easynpc", "pandora", "grass_cache", "dyndolod", "cht_translate", "skse_audit"}, set(r["skip"]))
-        self.assertEqual(["skse_audit", "shader_prewarm"], plan(dict(f("SKSE/Plugins/po3_Tweaks.dll"), format="pe64"))["run"])
-        self.assertLessEqual(GENERATORS, set(plan(dict(f("SKSE/Plugins/po3_Tweaks.dll"), format="pe64"))["skip"]))
-        oar = plan(f("meshes/actors/character/animations/OpenAnimationReplacer/x/a.hkx"))
-        self.assertTrue({"compat_patch", "bsa_pack"} <= set(oar["run"])
-                        and {"pandora", "texgen", "dyndolod", "easynpc", "loot"} <= set(oar["skip"]))
-        gp = plan(f("Gameplay.esp", records=["QUST", "WEAP", "PERK"]))
-        self.assertTrue({"loot", "conflict_patch", "compat_patch", "cht_translate", "classic_mcm"} <= set(gp["run"])
-                        and {"pandora", "bodyslide", "pgpatcher", "grass_cache", "texgen", "dyndolod", "easynpc"} <= set(gp["skip"]))
-        self.assertTrue({"grass_cache", "texgen", "dyndolod", "loot"} <= set(plan(f("Towns.esp", records=["WRLD", "REFR"]))["run"]))
-        npc = plan(f("Npcs.esp", records=["NPC_"]))
-        self.assertTrue({"easynpc", "texture_qa"} <= set(npc["run"]) and {"pandora", "dyndolod"} <= set(npc["skip"]))
-        self.assertEqual({"plugin", "world_exterior", "npc_visual"}, bp.classify_entry(f("Unknown.esp")))
-        self.assertEqual(sorted(bp.STAGES), sorted(plan(f("Mystery - Textures.bsa"))["run"]))
-        self.assertEqual(["pgpatcher", "texture_qa", "bsa_pack", "shader_prewarm"], plan(f("textures/rock_p.dds"))["run"])
-    def test_prior_digest_states_and_force(self):
-        prev = base_digests()
-        del prev["texgen"]
-        r = pit(prev, {})
-        self.assertEqual(("no_prior_digest", ["texgen", "dyndolod", "bsa_pack", "shader_prewarm"], "upstream:texgen"),
-                         (r["reasons"]["texgen"], r["run"], r["reasons"]["dyndolod"]))
-        for bad in ("XYZ", 12, "A" * 64, None):
-            r = pit(dict(base_digests(), pandora=bad), {})
-            self.assertTrue("pandora" in r["run"] and r["next_digests"]["pandora"] != bad and len(r["next_digests"]["pandora"]) == 64)
-        self.assertEqual([16] * 3, [len(pit(p, {})["run"]) for p in (None, [], "corrupt")])
-        same = pit(prev := base_digests(), {})
-        self.assertEqual(([], prev, {"unchanged"}), (same["run"], same["next_digests"], set(same["reasons"].values())))
-        forced = plan(force=("texgen",))
-        self.assertEqual((["texgen", "dyndolod", "bsa_pack", "shader_prewarm"], "forced"), (forced["run"], forced["reasons"]["texgen"]))
-        with self.assertRaisesRegex(ValueError, "unknown force"): plan(force=("nope",))
-        delta = {"M": [f("t/a.dds")]}
-        self.assertNotEqual(pit(base_digests(), delta)["next_digests"]["texture_qa"],
-                            pit(dict(base_digests(), texture_qa="1" * 64), delta)["next_digests"]["texture_qa"])
-    def test_digests_deterministic_and_transitive(self):
-        entries = [f("a.dds", "1"), f("b.esp", "2", ["QUST"]), f("x/lod/c.nif", "3")]
-        mods = {"M1": entries, "M2": [f("SKSE/Plugins/d.dll", "4")]}
-        self.assertEqual(pit(base_digests(), mods), pit(base_digests(), {"M2": mods["M2"], "M1": random.Random(7).sample(entries, 3)}))
-        self.assertNotEqual(pit(base_digests(), mods)["next_digests"]["texture_qa"],
-                            pit(base_digests(), {"M1": [f("a.dds", "9")]})["next_digests"]["texture_qa"])
-        base = {"M": [f("w.esp", "1", ["QUST"]), f("t/armor.dds", "1")]}
-        d0, d1, d2 = csd(base), csd({"M": [base["M"][0], f("t/armor.dds", "2")]}), csd({"M": base["M"] + [f("Land.esp", "1", ["LAND"])]})
-        self.assertEqual({"texture_qa", "bsa_pack", "shader_prewarm"}, {s for s in d0 if d0[s] != d1[s]})
-        self.assertTrue(d0["texgen"] != d2["texgen"] and d0["dyndolod"] != d2["dyndolod"] and d0["pandora"] == d2["pandora"])
-    def test_classifier_tags_and_hardening(self):
-        cases = {"textures/stone_p.dds": "parallax_pbr", "textures/pbr/x.dds": "parallax_pbr", "textures/lod/rock.dds": "lod_asset", "meshes/x_lod_0.nif": "lod_asset",
-                 "interface/translations/a_chinese.txt": "strings_cht", "Scripts/FooMCMScript.pex": "classic_mcm", "scripts/quest.pex": "plugin",
-                 "meshes/actors/character/behaviors/0_master.hkx": "behavior_graph", "CalienteTools/BodySlide/SliderSets/a.osp": "bodyslide",
-                 "meshes/actors/character/facegendata/facegeom/a.esp/0001.nif": "npc_visual", "SKSE/Plugins/EngineFixes.toml": "config_surface",
-                 "meshes/armor/iron.nif": "parallax_pbr", "data.weird": "unknown_binary"}
-        for path, tag in cases.items(): self.assertEqual({tag}, bp.classify_entry({"path": path}), path)
-        for doc in ("fomod/ModuleConfig.xml", "README.txt", "docs/shot.png"): self.assertEqual(set(), bp.classify_entry({"path": doc}), doc)
-        self.assertTrue({"parallax_pbr", "texture_dds"} <= bp.classify_entry(f("T.esp", records=["TXST"]))
-                        and "lod_asset" in bp.classify_entry(f("C.esp", records=["CELL"])))
-        for path, tags in (("MyMod_DISTR.ini", {"plugin", "npc_visual"}), ("Statics_SWAP.ini", {"plugin", "world_exterior"}), ("Keys_KID.ini", {"plugin"}),
-                           ("meshes/actors/character/animations/OpenAnimationReplacer/x/config.json", {"oar_dar_anim"})):
-            self.assertEqual(tags, bp.classify_entry({"path": path}), path)
-        self.assertIn("grass_cache", plan(f("Statics_SWAP.ini"))["run"])
-        for entry in (f("SKSE/Plugins/x.dll"), dict(f("SKSE/Plugins/x.dll"), format="pe32"),
-                      dict(f("Old.esp", records=["QUST"]), format="tes4-0.94"), f("d3d11.dll")):
-            self.assertEqual({"unknown_binary"}, bp.classify_entry(entry), entry)
-        bsa = {"path": "Armor - Textures.bsa", "hash": "1", "bsa_files": [{"path": "textures\\armor\\a.dds", "hash": "x"}]}
-        self.assertEqual((["texture_qa", "bsa_pack", "shader_prewarm"], {"unknown_binary"}),
-                         (plan(bsa)["run"], bp.classify_entry(dict(bsa, bsa_files=[]))))
-        moved = csd({"M": [dict(bsa, bsa_files=[{"path": "textures/armor/a.dds", "hash": "y"}])]})
-        self.assertTrue(csd({"M": [bsa]})["texture_qa"] != moved["texture_qa"] and csd({"M": [bsa]})["pandora"] == moved["pandora"])
-    def test_tool_key_is_part_of_every_node(self):
-        r = pit(base_digests(), {}, prev_tools=dict(TOOLS, texgen=tool("2")))
-        self.assertEqual((["texgen", "dyndolod", "bsa_pack", "shader_prewarm"], "tool_changed", "tool_changed"),
-                         (r["run"], r["reasons"]["texgen"], pit(base_digests(), {}, prev_tools={})["reasons"]["loot"]))
-        for changed in (tool("1", 2), dict(tool(), cli_args_hash="d" * 64)): self.assertNotEqual(csd({}, dict(TOOLS, loot=changed))["loot"],
-                csd({})["loot"])
-        for bad in ({}, dict(TOOLS, loot=tool("z")), dict(TOOLS, loot=tool("1", 0)),
-                    dict(TOOLS, loot=dict(tool(), engine_schema_version="1"))):
-            with self.assertRaisesRegex(ValueError, "TOOL_IDENTITY_INVALID"): csd({}, bad)
-            with self.assertRaisesRegex(ValueError, "TOOL_IDENTITY_INVALID"): pit(base_digests(), {}, tools=bad or {"x": 1})
+    def test_renewal_impact_answers_from_the_rule_table(self):
+        run = lambda *paths: set(bp.plan_incremental_tools(None, {"M": [{"path": p, "hash": "1"} for p in paths]})["run"])
+        self.assertEqual({"pgpatcher"}, run("Textures\\Armor\\Iron\\cuirass.dds"))
+        self.assertEqual(set(), run("README.txt", "meshes/actors/character/animations/OpenAnimationReplacer/x/a.hkx"))
+        self.assertEqual({"loot", "new_game"}, run("SKSE/Plugins/Other.dll"))
+        self.assertTrue({"loot", "easynpc", "dyndolod", "grass"} <= run("Unknown.esp") and not {"pandora", "bodyslide"} & run("Unknown.esp"))
 cand = lambda cid, **kw: dict({"id": cid, "pin_verified": True, "quality_tier": 1, "save_safe": True}, **kw)
 decide = lambda current, *cands, **slot: R.plan_slot_renewals({"s": dict({"current": current, "candidates": list(cands)}, **slot)})["s"]
 def pex(*strings):
@@ -206,17 +124,12 @@ class RenewalQuarantineTests(Temp):
                          (R.validate_waves(waves), R.validate_waves(waves + [unit(unit_id="u7", wave_index=7)])))
         self.assertEqual(["DUPLICATE_UNIT:u1", "DUPLICATE_WAVE:2000:3"],
                          R.validate_waves(waves + [unit(unit_id="u1", wave_index=2, tier=2500), unit(unit_id="z", wave_index=3)]))
-    def test_content_addressed_store_refuses_links_hardlinks_and_ads(self):
+    def test_tree_digest_refuses_links_and_hardlinks(self):
         src = self.mkdir("mod", "mesh")
         (src / "sub").mkdir()
         (src / "sub" / "a.dds").write_bytes(b"DDS ")
-        digest = R.store_put(store := self.tmp / "mods_store", src)
-        self.assertEqual((digest, digest, [digest]), (R.tree_digest(src), R.store_put(store, src), [p.name for p in store.iterdir()]))
-        (store / digest / "f.txt").write_text("tampered", encoding="utf-8")
-        with self.assertRaisesRegex(ValueError, "STORE_DIGEST_MISMATCH"): R.store_put(store, src)
         os.link(src / "f.txt", self.tmp / "outside.txt")
         with self.assertRaisesRegex(ValueError, "STORE_HARDLINK_REFUSED"): R.tree_digest(src)
-        with self.assertRaisesRegex(ValueError, "STORE_ADS_REFUSED"): R.store_put(store, str(src) + ":Zone.Identifier")
         (self.tmp / "outside.txt").unlink()
         try: os.symlink(src / "f.txt", src / "link.txt")
         except OSError: return
@@ -355,10 +268,8 @@ def receipts():  # shaped like the live ModOps-Main receipts: nested counts, fac
             "modops-readback.json": {"status": "PASS", "differences": [], "runtime_settings": {"status": "PASS"}},
             "modops-world.json": {"schema": "modops.worldqa.v5", "status": "PASS", "crashed": False,
                                   "save_check": {"status": "PASS"}},
-            "modops-second-go.json": {"schema": "modops.second-go.v1", "status": "PASS", "outcome": 0,
-                                      "rebuilt": []},
             "modops-size.json": {"schema": "modops.size.v1", "size": 2000}}
-L3 = {"schema": "modops.l3.v1", "status": "PASS", "crash": False, "cell_asserts": 8, "reloads": 8, "grid_changes": 6}
+WORLD = {"schema": "modops.worldqa.v5", "status": "PASS", "crashed": False, "save_check": {"status": "PASS"}}
 GATED = [name for _, name, _ in R.RECEIPT_GATES]
 
 class PromotionReceiptTests(Temp):
@@ -382,7 +293,7 @@ class PromotionReceiptTests(Temp):
                          (self.check(receipts(), current=1250)["failed"], self.check(receipts(), sha="AB" * 32)["failed"][0]))
         stamped = [self.check(receipts(), **kw) for kw in ({"size": 1500}, {"catalogue_sha256": "cd" * 32},
                                                            {"size": 2000, "catalogue_sha256": SHA})]
-        self.assertEqual([(1500, 8), (1500, 8), (2000, 0)],
+        self.assertEqual([(1500, 7), (1500, 7), (2000, 0)],
                          [(r["verified_max"], len(r["failed"])) for r in stamped])  # a stamp, where present, must match
         for name in GATED:
             res = self.check({**receipts(), name: None})
@@ -409,8 +320,8 @@ class PromotionReceiptTests(Temp):
                  ("done", "modops-done.json", "rows", [{"id": "lod", "status": "NOT_DONE"}]), ("done", "modops-finalscan.json", "ok", False),
                  ("readback", "modops-readback.json", "differences", [{"key": "x"}]), ("readback", "modops-readback.json", "status", "FAIL"),
                  ("world", "modops-world.json", "save_check.status", "FAIL"), ("world", "modops-world.json", "crashed", True),
-                 ("world", "modops-world.json", "status", "UNVERIFIED"), ("world", "modops-world.json", "l3", dict(L3, cell_asserts=7)),
-                 ("second-go", "modops-second-go.json", "outcome", 1), ("second-go", "modops-second-go.json", "rebuilt", ["dyndolod"]),
+                 ("world", "modops-world.json", "status", "UNVERIFIED"), ("world", "modops-world.json", "save_check", {"status": "FAIL"}),
+                 ("done", "modops-done.json", "rows", [{"id": "second_go", "status": "NOT_DONE"}]),
                  ("c1", "modops-c1.json", "status", "FAIL"), ("c1", "modops-c1.json", "status", "UNVERIFIED"))
         for gate, name, path, value in cases: self.assertEqual([f"modops-{gate}.json"], self.failed(put(name, path, value)), (name, path))
         self.assertEqual(["modops-c1.json"], self.failed(put("modops-c1.json", "vistas.riften.p1_low_fps", 29.9)))
@@ -420,133 +331,8 @@ class PromotionReceiptTests(Temp):
                                            "over_capacity": False, "reference_handles": 700_000},
                   "modops-plugincheck.json": {"status": "PASS", "unresolved_formids": 0, "deleted_records": "GATE_OK"},
                   "modops-verify.json": dict(receipts()["modops-verify.json"], schema="modops.verify.v2"),
-                  "modops-readback.json": {"status": "PASS", "unexpected_overwrite": []}, "modops-world.json": L3}
+                  "modops-readback.json": {"status": "PASS", "unexpected_overwrite": []}, "modops-world.json": WORLD}
         self.assertEqual([], self.failed(lambda d: d.update({**legacy, "modops-refcount.json": None, "modops-deleted-records.json": None})))
-        self.assertEqual([], self.failed(put("modops-world.json", "l3", L3)))  # worldqa.v5 with a passing nested L3 block
 
-class BsaPackerTests(unittest.TestCase):
-    def test_classify_and_raw(self):
-        cases = {"SKSE/Plugins/x.dll": "loose", "textures/a/b.dds": "textures", "Meshes/x.nif": "main", "scripts/a.pex": "main", "sound/fx/a.wav": "main", "seq/a.seq": "main",
-                 "meshes/actors/character/animations/OpenAnimationReplacer/a/config.json": "loose", "meshes/actors/character/animations/a.hkx": "loose", "meshes/x.tri": "loose",
-                 "meshes/a/DynamicAnimationReplacer/_c/1/_conditions.txt": "loose", "meshes/b.nif.mohidden": "loose", "textures/c.dds.mohidden": "loose", "Nemesis_Engine/a.txt": "loose", "calientetools/a.nif": "loose", "Mod.esp": "loose",
-                 "a.bsa": "loose", "readme.txt": "loose", "textures\\b.dds": "textures", "MCM/Settings/x.ini": "loose", "a_DISTR.ini": "loose",
-                 "meshes/actors/character/facegendata/facegeom/a.esp/1.nif": "loose", "meshes/mcm/a.nif": "main", "textures/shaders/a.dds": "textures", "meshes/pandora.nif": "main"}
-        for rel, kind in cases.items(): self.assertEqual(kind, bp.classify(rel), rel)
-        self.assertEqual(([True] * 5, False),
-                         ([bp.needs_raw("x" + e) for e in (".xwm", ".wav", ".strings", ".DLSTRINGS", ".fuz")], bp.needs_raw("a.nif")))
-    def test_bin_pack_and_dummy(self):
-        files = [(f"m/{i}.nif", s) for i, s in enumerate([70, 50, 40, 30, 20, 10])]
-        packed = bp.bin_pack(files, cap=300)
-        self.assertEqual((packed, 3, sorted(dict(files)), 6),
-                         (bp.bin_pack(list(reversed(files)), cap=300), len(packed), sorted(f for c in packed for f in c),
-                          len(bp.bin_pack(files, cap=150))))
-        self.assertTrue(all(sum(dict(files)[f] + bp.PER_FILE + len(f) for f in c) <= 300 for c in packed))
-        self.assertTrue(bp.BSA_CAP == int(1.90 * GIB) < 2 * GIB and len(bp.bin_pack([("textures/a.dds",
-                                                                                      bp.BSA_CAP - bp.PER_FILE - len("textures/a.dds"))])) == 1)
-        with self.assertRaises(ValueError): bp.bin_pack([("textures/huge.dds", bp.BSA_CAP)])
-        data = bp.esl_dummy("DBW")
-        self.assertEqual(((b"TES4", len(data) - 24, 0x200, 0, 44), b"HEDR", (12, 1.71, 0, 0x800), b"CNAM\x04\x00DBW\x00"),
-                         (struct.unpack_from("<4sIIIIHH", data)[:4] + (struct.unpack_from("<4sIIIIHH", data)[5],), data[24:28], (lambda t: (t[0], round(t[1], 2), t[2], t[3]))(struct.unpack_from("<HfiI", data, 28)), data[42:]))
-    def test_plan_mod(self):
-        pm = lambda files, light=0, lower=(), name="M": bp.plan_mod(files, mod_name=name, current_light_count=light, lower_loose=lower)
-        p = pm([("Mod.esp", 1), ("textures/a.dds", 10), ("meshes/a.nif", 5), ("SKSE/Plugins/x.dll", 3), ("sound/voice/mod.esp/n/a.fuz", 1)],
-               name="Folder")
-        self.assertEqual(("PLANNED", [("Mod - Textures.bsa", True), ("Mod.bsa", False)], [], ["Mod.esp", "SKSE/Plugins/x.dll"]),
-                         (p["status"], [(a["name"], a["compress"]) for a in p["archives"]], p["dummies"], p["loose"]))
-        p = pm([(f"textures/t{i}.dds", int(1.5 * GIB)) for i in range(3)] + [("meshes/a.nif", 1)], name="Pack")
-        self.assertEqual((["Pack - Textures.bsa", "Pack - Pack1 - Textures.bsa", "Pack - Pack2 - Textures.bsa", "Pack.bsa"],
-                          ["Pack.esp", "Pack - Pack1.esp", "Pack - Pack2.esp"]), ([a["name"] for a in p["archives"]], p["dummies"]))
-        self.assertEqual(["PLANNED", "LIGHT_LIMIT_EXCEEDED", "NAME_COLLISION", "NOTHING_TO_PACK", "FILE_TOO_LARGE"], [pm([("textures/a.dds", 1)], 3799)["status"], pm([("textures/a.dds", 1)], 3800)["status"],
-                         pm([("M.esp", 1), ("M.bsa", 1), ("meshes/a.nif", 1)])["status"], pm([("M.esp", 1), ("skse/a.dll", 1)])["status"], pm([("textures/huge.dds", 3 * GIB)])["status"]])
-        p = pm([("textures/a.dds", 1), ("meshes/a.nif", 1), ("meshes/b.nif", 1)],
-               lower=["MESHES\\A.NIF", "meshes/b.nif.mohidden"])  # a lower mod's loose copy keeps this winner loose
-        self.assertEqual((["meshes/a.nif"], ["meshes/b.nif", "textures/a.dds"], True),
-                         (p["winner_kept_loose"], sorted(f for a in p["archives"] for f in a["files"]), "meshes/a.nif" in p["loose"]))
-    def pack(self, files, drop=None, fail=None, pin_error=None, lower=(), raw=True, del_fail=None):
-        log, state, modes = [], {}, {}
-        archives = {a["name"]: a["files"] for a in bp.plan_mod(list(files.items()), mod_name="M", current_light_count=0,
-                                                               lower_loose=lower)["archives"]}
-        def packer(packer, mod_dir, name, members, *, compress):
-            log.append(f"pack {name}")
-            modes[name] = compress
-            if fail: raise fail
-            return name
-        def require():
-            if pin_error: raise pin_error
-            return "C:/tools/bsarch.exe"
-        def delete(d, rel):
-            log.append(f"delete {rel}")
-            if del_fail: raise del_fail
-        inventory = lambda path: [{"name": n.replace("/", "\\").upper(),
-                                   "compressed": not (raw and bp.needs_raw(n))} for n in archives[path] if n != drop]
-        res = bp.plan_and_pack("C:/MO2/mods/M", mod_name="M", current_light_count=0, lower_loose=lower, list_files=lambda d: list(files.items()), require_packer=require,
-                               snapshot=lambda d: log.append("snapshot") or "snap-1", run_packer=packer, bsa_inventory=inventory, write_bytes=lambda d, n, b: log.append(f"write {n}"),
-                               delete_file=delete, restore=lambda t: state.update(restored=t))
-        return res, log, state.get("restored"), modes
-    def test_plan_and_pack(self):
-        files = {"textures/a.dds": 10, "meshes/a.nif": 5, "skse/x.dll": 1}
-        res, log, restored, _ = self.pack(files)
-        self.assertEqual(("PACKED",
-                          ["snapshot", "pack M - Textures.bsa", "pack M.bsa", "write M.esp", "delete textures/a.dds",
-                           "delete meshes/a.nif"], None), (res["status"], log, restored))
-        res, log, restored, _ = self.pack(files, drop="meshes/a.nif")
-        self.assertEqual(("ROUNDTRIP_MISMATCH", "snap-1", []),
-                         (res["status"], restored, [e for e in log if e.startswith(("delete", "write"))]))
-        self.assertEqual(("PACKER_UNVERIFIED", []),
-                         (lambda r: (r[0]["status"], r[1]))(self.pack(files, pin_error=RuntimeError("SHA-256 not pinned"))))
-        res, log, restored, _ = self.pack(files, fail=OSError("disk full"))
-        self.assertTrue((res["status"], restored) == ("PACK_FAILED", "snap-1") and "disk full" in res["reason"])
-        res, log, restored, _ = self.pack(files, del_fail=PermissionError("locked"))
-        self.assertTrue((res["status"], restored) == ("PACK_FAILED",
-                                                      "snap-1") and "locked" in res["reason"])  # a failed delete restores the snapshot
-        files = {"meshes/a.nif": 1, "meshes/b.nif": 1, "sound/a.wav": 1}
-        res, log, _, compress = self.pack(files, lower=["meshes/a.nif"])
-        self.assertEqual(("PACKED", False, {"M.bsa": False}), (res["status"], "delete meshes/a.nif" in log, compress))
-        self.assertEqual(("ROUNDTRIP_MISMATCH", ["sound/a.wav"]),
-                         (lambda r: (r["status"],
-                                     bp.roundtrip_gaps({"files": ["sound/a.wav"]},
-                                                       [{"name": "SOUND\\A.WAV", "compressed": True}])))(self.pack(files, raw=False)[0]))
 
-class M4CliTests(unittest.TestCase):
-    def test_build_pipeline_renew_impact_and_pack_bsa(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            mo2, prof = Path(tmp) / "MO2", Path(tmp) / "MO2" / "profiles" / "P"
-            for rel in ("mods/Low/meshes/a.nif", "mods/Big/textures/t.dds", "mods/Big/meshes/a.nif", "mods/Big/Big.esp"):
-                (p := mo2 / rel).parent.mkdir(parents=True, exist_ok=True)
-                p.write_bytes(b"x")
-            prof.mkdir(parents=True)
-            (prof / "modlist.txt").write_text("+Big\n+Low\n", encoding="utf-8")
-            (prof / "plugins.txt").write_text("*Skyrim.esm\n*Old.esp\n*Big.esp\n", encoding="utf-8")
-            slots = {"slots": {"s": {"current": "old",
-                                     "candidates": [cand("old", plugins=["Old.esp"]), cand("new", quality_tier=3, plugins=["New.esp"])],
-                                     "save_locked": False}}}
-            (spec := Path(tmp) / "renew.json").write_text(json.dumps(slots), encoding="utf-8")
-            (imp := Path(tmp) / "impact.json").write_text(json.dumps({"prev_digests": base_digests(), "mod_deltas": {"M": [f("t/a.dds")]},
-                                                                      "tools": TOOLS, "prev_tools": TOOLS}), encoding="utf-8")
-            ctx = SimpleNamespace(mo2=mo2, profile_dir=prof)
-            renew = lambda: (lambda r: (r["save"], r["save_lock"]["status"], r["save_lock"]["missing"]))(bp.m4_report(ctx,
-                    renew=spec)["renew"])
-            self.assertEqual((None, "PASS", []), renew())  # no save in this profile: nothing is locked, no other saves are read
-            (saves := prof / "saves").mkdir()
-            for i, name in enumerate(("old.ess", "new.ess", "new.ess.bak")):
-                (saves / name).write_bytes(b"not a save")
-                os.utime(saves / name, ns=(i * 10**9, i * 10**9))
-            self.assertEqual(("new.ess", "SAVE_PLUGIN_LIST_UNVERIFIED", None), renew())  # an unparsable newest save fails closed
-            seen, masters = [], {"verified": True, "full": ["Skyrim.esm", "Old.esp", "Gone.esp"], "light": []}
-            with mock.patch("modops_vfs_engine.save_details", side_effect=lambda p: seen.append(p.name) or masters):
-                out = bp.m4_report(ctx, renew=spec, impact=imp, pack_bsa="Big")
-            self.assertEqual(("UPGRADE_REPLACE", "QUARANTINED_SAVE_LOCK", ["Old.esp"], ["new.ess"], ["Gone.esp"]),
-                             (out["renew"]["plan"]["s"]["decision"], out["renew"]["save_lock"]["status"], out["renew"]["save_lock"]["missing"], seen,
-                              out["renew"]["stale_masters"]))  # a master already gone from the load order is not this plan's lock
-            self.assertEqual(sorted(["old.ess", "new.ess", "new.ess.bak"]), sorted(x.name for x in saves.iterdir()))
-            self.assertEqual((["texture_qa", "bsa_pack", "shader_prewarm"], "PLANNED", ["meshes/a.nif"], ["Big - Textures.bsa"]),
-                             (out["impact"]["run"], out["pack_bsa"]["status"], out["pack_bsa"]["winner_kept_loose"], [a["name"] for a in out["pack_bsa"]["archives"]]))
-            with self.assertRaisesRegex(ValueError, "not an enabled mod folder"): bp.m4_report(ctx, pack_bsa="Nope")
-            with mock.patch("modops_build_pipeline.m4_report", return_value={"ok": 1}) as rep, mock.patch("builtins.print"):
-                self.assertEqual(0, modops.main(["build-pipeline", "--mo2", str(mo2), "--profile", "P", "--impact", str(imp)]))
-            self.assertEqual(str(imp), rep.call_args.kwargs["impact"])
-            for extra in (["--execute"], ["--strict"], ["--root-manifest", "m.json"], ["--root-restore", "r.json"]):
-                with mock.patch("builtins.print") as said:
-                    self.assertEqual(1, modops.main(["build-pipeline", "--mo2", str(mo2), "--profile", "P", "--renew", str(spec), *extra]))
-                self.assertIn("read-only reports", str(said.call_args), extra)
 if __name__ == "__main__": unittest.main()

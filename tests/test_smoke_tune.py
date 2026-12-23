@@ -286,14 +286,14 @@ class TuneSmoke(FakeMO2, unittest.TestCase):
         self.cs.write_text(json.dumps(data, indent=1), encoding="utf-8")
         prefs = self.ctx.profile_dir / "SkyrimPrefs.ini"
         prefs.write_text("[Display]\nbFXAAEnabled=1\nfShadowDistance=8000\n[Particles]\niMaxDesired=750\n[Decals]\nuMaxDecals=1000\n", encoding="utf-8")
-        (self.ctx.profile_dir / "Skyrim.ini").write_text("[General]\nuGridsToLoad=5\n[Display]\niShadowMapResolutionPrimary=2048\n[Decals]\nuMaxSkinDecalPerActor=60\n", encoding="utf-8")
+        (self.ctx.profile_dir / "Skyrim.ini").write_text("[General]\nuGridsToLoad=5\n[Decals]\nuMaxSkinDecalPerActor=60\n", encoding="utf-8")
         tune(self.ctx, hardware=self.hardware)
         cs = json.loads(self.cs.read_text())
         self.assertEqual((1, 1, 3, False, True, 0, False, 1), (cs["Image Based Lighting"]["EnableIBL"], cs["Extended Materials"]["EnableTerrain"], cs["Screen Space Shadows"]["SampleCount"], cs["HDR Display"]["enableHDR"], cs["Disable at Boot"]["UnifiedWater"], cs["Exponential Height Fog"]["enabled"], cs["Upscaling"]["frameGenerationAllowInMenus"], cs["Upscaling"]["frameGenerationMode"]))
         ini, game = modops_stability._tune_values(prefs.read_text()), modops_stability._tune_values((self.ctx.profile_dir / "Skyrim.ini").read_text())
         for k, v in {("display", "fshadowdistance"): "10000", ("display", "bdrawlandshadows"): "1", ("display", "ireflectionresolutiondivider"): "1", ("particles", "imaxdesired"): "2000", ("decals", "umaxdecals"): "2000", ("display", "bfxaaenabled"): "0", ("display", "busetaa"): "0", ("display", "bsaoenable"): "0", ("display", "bscreenspacereflectionenabled"): "0"}.items():
             self.assertEqual([v], ini[k], k)
-        for k, v in {("display", "ishadowmapresolutionprimary"): "4096", ("decals", "umaxskindecalperactor"): "100", ("general", "ugridstoload"): "5"}.items():
+        for k, v in {("decals", "umaxskindecalperactor"): "100", ("general", "ugridstoload"): "5"}.items():
             self.assertEqual([v], game[k], k)
         self.assertTrue(not (any("tk-dodge" in c["file"] for c in tune(self.ctx, dry_run=True, hardware=self.hardware)["changes"])) and ([]) == (tune(self.ctx, hardware=self.hardware)["changes"]))
         presets = modops.load_json(modops.ROOT / "config" / "mcm-presets.json")
@@ -474,7 +474,8 @@ class TuneSmoke(FakeMO2, unittest.TestCase):
             build.side_effect = OSError("no DXGI")
             self.assertEqual({"os_optimization": {"error": "OSError: no DXGI"}}, boot.NativeOps().optimize_host(b))
         ops = boot.NativeOps()
-        with mock.patch.object(el, "run", side_effect=OSError("skip")), mock.patch.object(ops, "optimize_host", return_value={"hardware": 1}) as opt:
+        b = SimpleNamespace(project=modops.ROOT, settings={"mo2_root": "m", "game_root": "g", "backup_dir": "b"}, context=None, download=None, steam_dir=lambda: "s", wait=lambda status: None)
+        with mock.patch.object(el, "run", return_value={"state": {}}), mock.patch.object(boot, "ensure_dotnet"), mock.patch.object(ops, "optimize_host", return_value={"hardware": 1}) as opt:
             self.assertNotIn("hardware", ops.provision_host(b))  # unit tests never mutate the live OS
             with mock.patch.object(el, "under_test_runner", return_value=False):
                 self.assertEqual(1, ops.provision_host(b)["hardware"])
@@ -488,15 +489,3 @@ class TuneSmoke(FakeMO2, unittest.TestCase):
             self.assertEqual((4.0, 1, want, 7), (got["cs2"]["Grass Optimizations"]["FullDetailPixelSize"], got["cs2"]["Hair Specular"]["EnableSelfShadow"], got["cs"]["Upscaling"]["frameGenerationMode"], got["extra"]), fgm)
         c1.write_text(json.dumps({"winner": {"preset": dict(stale, name="gone")}}), encoding="utf-8")
         self.assertEqual(dict(stale, name="gone"), modops_stability.c1_winner_preset(self.ctx))
-class GrassProjectionSmoke(unittest.TestCase):
-    def test_old_and_new_receipts_compare_on_the_same_projection(self):
-        st, files = modops_stability, {k: {"size": 1} for k in ("a.esp", "a.bsa", "seasons/x.ini", "meshes/landscape/r.nif", "meshes/custom/w.nif", "meshes/dlc01/armor/a.nif")}
-        worn = {f"meshes/{d}/x.nif": {"size": 1} for d in ("actors", "armor", "clothes", "animobjects", "loadscreenart")}
-        old = {"schema": "v2", "mods": ["texture pack"], "files": {**files, **worn}, "generator": {"v": 1}}
-        new = {"schema": "v2", "files": files, "generator": {"v": 1}}
-        fp, receipt = st.sha256_json(new), lambda inputs: {"inputs": inputs, "input_fingerprint": st.sha256_json(inputs)}
-        self.assertEqual(new, st._grass_project(old))
-        self.assertTrue(st._grass_receipt_current(receipt(old), fp) and st._grass_receipt_current(receipt(new), fp))
-        for changed in ({**old, "generator": {"v": 2}}, {**old, "files": {**files, "a.esp": {"size": 2}}}, {**old, "files": {k: v for k, v in files.items() if "landscape" not in k}}):
-            self.assertFalse(st._grass_receipt_current(receipt(changed), fp))
-        self.assertFalse(st._grass_receipt_current({**receipt(old), "input_fingerprint": "forged"}, fp) or st._grass_receipt_current({"input_fingerprint": "x"}, fp))

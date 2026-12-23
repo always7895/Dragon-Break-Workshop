@@ -1,6 +1,5 @@
 """In-world visits for the done report: Whiterun (exterior) and Bleak Falls Barrow (dungeon interior)."""
 import datetime as _dt
-SCHEMA = "modops.visits.v1"
 ARRIVAL_TIMEOUT_S, STABLE_S, POLL_S, MAX_BAD_SAMPLES = 90.0, 5.0, 1.0, 2
 BUDGET_REASON, WHITERUN_WORLDSPACE_ID = "NATIVE_SESSION_BUDGET", 0x0001A26F
 VISITS = ({"key": "whiterun", "command": "coc whiterunorigin", "editor_id": "WhiterunOrigin", "form_id": 0x0001A27F, "kind": "exterior", "worldspace_form_id": WHITERUN_WORLDSPACE_ID, "worldspace_editor_id": "WhiterunWorld"},
@@ -13,7 +12,7 @@ def _hex_id(value):
     except ValueError: return None
 def observe(sample):
     if not isinstance(sample, dict) or sample.get("loaded") is not True or not isinstance(sample.get("cell"), dict):
-        return {"loaded": False, "reason": str((sample if isinstance(sample, dict) else {}).get("reason") or "SKYLINK_UNAVAILABLE")[:200]}
+        return {"loaded": False, "reason": str((sample if isinstance(sample, dict) else {}).get("reason") or "WORLD_STATE_UNAVAILABLE")[:200]}
     cell = sample["cell"]
     return {"loaded": True, "cell_form_id": _hex_id(cell.get("formId")), "cell_name": cell.get("name"), "exterior": cell.get("isExterior") is True, "worldspace": cell.get("worldspace"), "worldspace_form_id": _hex_id(cell.get("worldspaceFormId")),
             "position": sample.get("position") if isinstance(sample.get("position"), dict) else None}
@@ -86,5 +85,4 @@ def lighting_report(frames):
     clipped = any("SKY_WHITE_CLIPPED" in (((f.get("image") or {}).get("visual_fidelity") or {}).get("warnings") or ()) for f in frames)
     status, reason = ("UNVERIFIED", "ARRIVAL_LUMA_MISSING") if not lumas else ("FAIL", "PITCH_BLACK") if max(lumas) < PITCH_BLACK_LUMA else ("UNVERIFIED", "HDR_CAPTURE_UNVERIFIED") if clipped or max(lumas) > OVEREXPOSED_LUMA else ("PASS", "LIGHTING_OK")
     return {"status": status, "reason": reason, "mean_luma": lumas, "screenshots": [f["path"] for f in frames if f.get("path")]}
-def unavailable_blocks(reason): return {"whiterun": build_record(VISITS[0], "FAIL", reason), "dungeon": build_record(VISITS[1], "NOT_RUN", "AFTER_WHITERUN_FAILED")}
 def failure_reason(failure): return f"VISIT_{failure[0].upper()}_{str(failure[1]).upper()}"

@@ -10,7 +10,7 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from fixture import FakeMO2, FakeRenewal, ROOT, put, zip_file
+from fixture import FakeMO2, FakeRenewal, ROOT, put, searches, zip_file
 from _helpers import bsa_file, group, plugin_bytes, record, sub
 
 import modops
@@ -27,91 +27,10 @@ GATES = ("ref_handles_lt_800k", "xedit_masters_dll_audit", "papyrus_zero_dumps",
 def _write_archive(path, files): return modops.sha256(zip_file(path, files))
 
 def _write_clean_receipts(prof_dir, tier_size, ref_handles=100000):
-    files = { "modops-size.json": {"schema": "modops.size.v1", "size": tier_size}, "modops-refcount.json": {"spec_count": ref_handles, "status": "PASS"}, "modops-plugincheck.json": { "schema": "modops.plugincheck.v1", "status": "PASS", "active": 5, "malformed": [], "blocked": [], "disabled": [], "disabled_plugins": [], }, "modops-deleted-records.json": { "schema": "modops.deleted-records.v1", "status": "PASS", "missing": [], "unreadable": [], "unresolved_form_ids": {}, "navmesh": {"winning_deleted": []}, }, "modops-skse-scan.json": { "schema": "modops.skse-scan.v1", "incompatible": [], "unreadable": [], "unreadable_count": 0, "counts": {"UNVERIFIED_UNREADABLE": 0}, }, "modops-world.json": { "schema": "modops.worldqa.v5", "status": "PASS", "crashed": False, "save_check": {"status": "PASS"}, "visits": {"whiterun": {"status": "PASS"}, "dungeon": {"status": "PASS"}}, "log_gates": {"status": "PASS", "e4": {"papyrus": {"status": "PASS", "unlisted_stack_blocks": 0}}}, "perf": {"status": "PASS", "vram": {"delta_mib": 4096}, "frame_time": {"p1_low_fps": 72.0}}, "ui_qa": {"status": "PASS"}, }, "modops-capacity.json": { "schema": "modops.capacity.v1", "over_capacity": False, "provisional": 0, "counts": {"full": 5, "light": 0}, }, "modops-verify.json": { "schema": "modops.verify.v2", "result": "VERIFY_PASS", "launch_attempts": 1, "game_closed": True, "profile_restored": True, "crash": None, "final_english": "PASS", "log_gates": {"e4": {"papyrus": {"status": "PASS", "unlisted_stack_blocks": 0}}}, }, "modops-c1.json": { "schema": "modops.c1.v1", "status": "PASS", "fg_rollback": True, "selected_fg": False, "vistas": { "whiterun": {"median_fps": 95.0, "p1_low_fps": 72.0}, "riften": {"median_fps": 96.0, "p1_low_fps": 65.0}, "windhelm": {"median_fps": 105.0, "p1_low_fps": 78.0}, }, }, "modops-readback.json": { "schema": "modops.settings-audit.v1", "status": "PASS", "differences": [], }, "modops-finalscan.json": { "schema": "modops.finalscan.v1", "ok": True, "counts": {"english_left": 0, "japanese_left": 0, "mojibake_left": 0, "raw_keys": 0}, }, "modops-done.json": {"schema": "modops.done.v1", "status": "DONE", "rows": []}, "modops-second-go.json": { "schema": "modops.second-go.v1", "status": "PASS", "outcome": 0, "rebuilt": [], }, }
+    files = { "modops-size.json": {"schema": "modops.size.v1", "size": tier_size}, "modops-refcount.json": {"spec_count": ref_handles, "status": "PASS"}, "modops-plugincheck.json": { "schema": "modops.plugincheck.v1", "status": "PASS", "active": 5, "malformed": [], "blocked": [], "disabled": [], "disabled_plugins": [], }, "modops-deleted-records.json": { "schema": "modops.deleted-records.v1", "status": "PASS", "missing": [], "unreadable": [], "unresolved_form_ids": {}, "navmesh": {"winning_deleted": []}, }, "modops-skse-scan.json": { "schema": "modops.skse-scan.v1", "incompatible": [], "unreadable": [], "unreadable_count": 0, "counts": {"UNVERIFIED_UNREADABLE": 0}, }, "modops-world.json": { "schema": "modops.worldqa.v5", "status": "PASS", "crashed": False, "save_check": {"status": "PASS"}, "visits": {"whiterun": {"status": "PASS"}, "dungeon": {"status": "PASS"}}, "log_gates": {"status": "PASS", "e4": {"papyrus": {"status": "PASS", "unlisted_stack_blocks": 0}}}, "perf": {"status": "PASS", "vram": {"delta_mib": 4096}, "frame_time": {"p1_low_fps": 72.0}}, "ui_qa": {"status": "PASS"}, }, "modops-capacity.json": { "schema": "modops.capacity.v1", "over_capacity": False, "provisional": 0, "counts": {"full": 5, "light": 0}, }, "modops-verify.json": { "schema": "modops.verify.v2", "result": "VERIFY_PASS", "launch_attempts": 1, "game_closed": True, "profile_restored": True, "crash": None, "final_english": "PASS", "log_gates": {"e4": {"papyrus": {"status": "PASS", "unlisted_stack_blocks": 0}}}, }, "modops-c1.json": { "schema": "modops.c1.v1", "status": "PASS", "fg_rollback": True, "selected_fg": False, "vistas": { "whiterun": {"median_fps": 95.0, "p1_low_fps": 72.0}, "riften": {"median_fps": 96.0, "p1_low_fps": 65.0}, "windhelm": {"median_fps": 105.0, "p1_low_fps": 78.0}, }, }, "modops-readback.json": { "schema": "modops.settings-audit.v1", "status": "PASS", "differences": [], }, "modops-finalscan.json": { "schema": "modops.finalscan.v1", "ok": True, "counts": {"english_left": 0, "japanese_left": 0, "mojibake_left": 0, "raw_keys": 0}, }, "modops-done.json": {"schema": "modops.done.v1", "status": "DONE", "rows": []}, }
     for name, obj in files.items(): modops.write_json(prof_dir / name, obj)
 
-class TestBsarchPinAndPackBsa(unittest.TestCase):
-    def test_bsarch_pin_definition_and_mismatch_rejected(self):
-        pin = toolpins.TOOL_PINS["bsarch"]
-        self.assertIn(BSARCH_SHA256, pin["sha256"])
-        self.assertEqual(pin["env"], "MODOPS_BSARCH_EXE")
-        with tempfile.TemporaryDirectory() as tmp:
-            bad = put(Path(tmp) / "BSArch64.exe", b"tampered-binary")
-            with self.assertRaises(toolpins.ToolPinError): toolpins.require("bsarch", bad)
-            with self.assertRaises(toolpins.ToolPinError): toolpins.env_override("bsarch", {"MODOPS_BSARCH_EXE": str(bad)})
-        if LIVE_BSARCH.is_file():
-            ov = toolpins.env_override("bsarch", {"MODOPS_BSARCH_EXE": str(LIVE_BSARCH)})
-            self.assertEqual(ov, LIVE_BSARCH)
 
-    @unittest.skipUnless(LIVE_BSARCH.is_file(), "live BSArch64.exe not installed")
-    def test_live_bsarch_pin_and_compressed_uncompressed_roundtrip(self):
-        pinned = toolpins.require("bsarch", LIVE_BSARCH)
-        self.assertEqual(pinned, LIVE_BSARCH)
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            mod_dir = root / "SampleMod"
-            (mod_dir / "textures").mkdir(parents=True)
-            (mod_dir / "sound" / "voice").mkdir(parents=True)
-            dds = b"DDS " + (b"TEXDATA_" * 64)
-            wav = b"RIFF" + (b"AUDIODATA" * 40)
-            (mod_dir / "textures" / "a.dds").write_bytes(dds)
-            (mod_dir / "sound" / "voice" / "b.wav").write_bytes(wav)
-            comp_bsa = bp.run_bsarch_pack(LIVE_BSARCH, mod_dir, "SampleMod - Textures.bsa", ["textures/a.dds"], compress=True)
-            inv_comp = bp.bsa_inventory_pack(comp_bsa)
-            self.assertEqual(len(inv_comp), 1)
-            self.assertTrue(inv_comp[0]["compressed"])
-            self.assertEqual(bp.roundtrip_gaps({"files": ["textures/a.dds"]}, inv_comp), [])
-            raw_bsa = bp.run_bsarch_pack(LIVE_BSARCH, mod_dir, "SampleMod.bsa", ["sound/voice/b.wav"], compress=False)
-            inv_raw = bp.bsa_inventory_pack(raw_bsa)
-            self.assertEqual(len(inv_raw), 1)
-            self.assertFalse(inv_raw[0]["compressed"])
-            self.assertEqual(bp.roundtrip_gaps({"files": ["sound/voice/b.wav"]}, inv_raw), [])
-
-class TestExecutePackBsaWorkflow(FakeMO2, unittest.TestCase):
-    def setUp(self):
-        super().setUp()
-        self.prof = self.mo2 / "profiles" / "Smoke"
-        self.profile_files(modlist="+PackMe\n+Pandora Output\n", plugins="*Skyrim.esm\n", loadorder="Skyrim.esm\n")
-        modops.write_json(self.prof / "modops-capacity.json", {"counts": {"light": 10}})
-        self.fake_bsarch = put(self.base / "tools" / "BSArch64.exe", b"fake-bsarch")
-        self.catalog([self.entry("PackMe", category="Visuals")])
-        self.mod_dir = self.mo2 / "mods" / "PackMe"
-        (self.mod_dir / "sound" / "fx").mkdir(parents=True, exist_ok=True)
-        self.wav_bytes = b"RIFF0000WAVE" * 8
-        (self.mod_dir / "sound" / "fx" / "hit.wav").write_bytes(self.wav_bytes)
-        put(self.mo2 / "mods" / "Pandora Output" / "meshes" / "out.nif", b"nifdata")
-
-    def _runner(self, cmd, **kw):
-        self.kw = kw
-        stage, out_bsa = Path(cmd[2]), Path(cmd[3])
-        out_bsa.write_bytes(bsa_file({p.relative_to(stage).as_posix(): p.read_bytes() for p in stage.rglob("*") if p.is_file()}, compressed=("-z" in cmd), embedded=True))
-        return mock.Mock(returncode=0, stdout="ok")
-
-    def test_pack_bsa_dry_run_auto_and_live_execute_with_dummy(self):
-        with mock.patch.object(bp, "_idle", lambda: None):
-            dry = bp.execute_pack_bsa(self.ctx, auto=True, min_loose=1, execute=False, packer_finder=lambda _c: self.fake_bsarch)
-            self.assertEqual(dry["schema"], "modops.pack-bsa.v1")
-            self.assertFalse(dry["executed"])
-            self.assertEqual([r["mod"] for r in dry["results"]], ["PackMe"])
-            self.assertTrue((self.mod_dir / "sound" / "fx" / "hit.wav").is_file())
-            res = bp.execute_pack_bsa(self.ctx, "PackMe", execute=True, runner=self._runner, packer_finder=lambda _c: self.fake_bsarch)
-            row = res["results"][0]
-            self.assertEqual(row["status"], "PACKED")
-            self.assertTrue((self.mod_dir / "PackMe.bsa").is_file())
-            self.assertFalse((self.mod_dir / "sound" / "fx" / "hit.wav").exists())
-            self.assertFalse((self.mod_dir / "sound").exists())
-            self.assertTrue(row["dummies_activated"])
-            plugins_txt = (self.prof / "plugins.txt").read_text(encoding="utf-8")
-            for dum in row["dummies_activated"]: self.assertIn(f"*{dum}", plugins_txt)
-
-    def test_pack_bsa_roundtrip_mismatch_restores_loose_file(self):
-        def bad_runner(cmd, **_kw):
-            out_bsa = Path(cmd[3])
-            out_bsa.write_bytes(bsa_file({"other/empty.txt": b"x"}, compressed=False, embedded=True))
-            return mock.Mock(returncode=0, stdout="bad")
-        with mock.patch.object(bp, "_idle", lambda: None): res = bp.execute_pack_bsa(self.ctx, "PackMe", execute=True, runner=bad_runner, packer_finder=lambda _c: self.fake_bsarch)
-        self.assertNotEqual(res["results"][0]["status"], "PACKED")
-        self.assertTrue((self.mod_dir / "sound" / "fx" / "hit.wav").is_file())
 
 class TestTierLiveEvidenceAndPromotion(FakeMO2, unittest.TestCase):
     def setUp(self):
@@ -191,7 +110,6 @@ class TestCurateTierBatch(FakeMO2, unittest.TestCase):
         self.assertTrue(all("VR" not in e["name"] for e in rep["entries"]))
         self.assertTrue(out_json.is_file())
         self.assertTrue(out_html.is_file())
-        self.assertTrue(out_html.with_suffix(".json").is_file())
         cat_after = json.loads((self.base / "catalog.json").read_text(encoding="utf-8"))
         self.assertEqual(len(cat_after["entries"]), 6)
 
@@ -240,7 +158,7 @@ class TestDiscoverySoftRefsAndRenewal(FakeRenewal, unittest.TestCase):
         (self.prof / "modlist.txt").write_text("+Dynamic Animation Replacer\n", encoding="utf-8")
         slots = ROOT / "config" / "renewal-slots.json"
         click_html = self.base / "renew-click.html"
-        spec = sources.discover_renewal_spec( self.ctx, discover=True, save_mode="clean_save", slots_path=slots, max_calls=15, click_output=click_html, query_fn=lambda *_a, **_kw: {"mods": {"nodes": [{"modId": 99001, "name": "Better Animator", "summary": "SKSE 1.6.1170 plugin", "endorsements": 15000}]}}, files_fn=lambda mid, **_kw: [{"fileId": 88001, "name": "BetterAnim.7z", "category": "MAIN", "date": 1700000000}], contents_fn=lambda _mid, _fid, **_kw: ["SKSE/Plugins/BetterAnim.dll"], github_fn=lambda repo: {"tag_name": "v2.5.1", "assets": [{"name": "OAR.7z", "browser_download_url": "https://example.invalid/OAR.7z", "digest": "sha256:" + "a" * 64}]}, )
+        spec = sources.discover_renewal_spec( self.ctx, discover=True, save_mode="clean_save", slots_path=slots, max_calls=15, click_output=click_html, query_fn=searches(lambda *_a, **_kw: {"mods": {"nodes": [{"modId": 99001, "name": "Better Animator", "summary": "SKSE 1.6.1170 plugin", "endorsements": 15000}]}}), files_fn=lambda mid, **_kw: [{"fileId": 88001, "name": "BetterAnim.7z", "category": "MAIN", "date": 1700000000}], contents_fn=lambda _mid, _fid, **_kw: ["SKSE/Plugins/BetterAnim.dll"], github_fn=lambda repo: {"tag_name": "v2.5.1", "assets": [{"name": "OAR.7z", "browser_download_url": "https://example.invalid/OAR.7z", "digest": "sha256:" + "a" * 64}]}, )
         self.assertEqual(spec["schema"], "modops.renewal-spec.v1")
         self.assertIn("animation-replacer", spec["slots"])
         self.assertEqual(spec["plan"]["animation-replacer"]["decision"], "BLOCKED_UNVERIFIED_SOURCE")
@@ -252,7 +170,7 @@ class TestDiscoverySoftRefsAndRenewal(FakeRenewal, unittest.TestCase):
     def test_discovered_addon_peer_never_replaces_installed_framework(self):
         self.catalog([self.entry("SkyUI", kind="nexus", category="UI", modid=12604, fileid=1, plugins=["SkyUI_SE.esp"], priority=1)])
         (self.prof / "modlist.txt").write_text("+SkyUI\n", encoding="utf-8")
-        spec = sources.discover_renewal_spec( self.ctx, discover=True, save_mode="clean_save", slots_path=ROOT / "config" / "renewal-slots.json", max_calls=15, click_output=self.base / "renew-click.html", query_fn=lambda *_a, **_kw: {"mods": {"nodes": [{"modId": 106418, "name": "SkyUI SE - Difficulty Persistence Fix", "summary": "SKSE plugin", "endorsements": 15000}]}}, files_fn=lambda mid, **_kw: [{"fileId": 449662, "name": "Fix.7z", "category": "MAIN", "date": 1700000000}], contents_fn=lambda _mid, _fid, **_kw: ["SKSE/Plugins/DifficultyFix.dll"], )
+        spec = sources.discover_renewal_spec( self.ctx, discover=True, save_mode="clean_save", slots_path=ROOT / "config" / "renewal-slots.json", max_calls=15, click_output=self.base / "renew-click.html", query_fn=searches(lambda *_a, **_kw: {"mods": {"nodes": [{"modId": 106418, "name": "SkyUI SE - Difficulty Persistence Fix", "summary": "SKSE plugin", "endorsements": 15000}]}}), files_fn=lambda mid, **_kw: [{"fileId": 449662, "name": "Fix.7z", "category": "MAIN", "date": 1700000000}], contents_fn=lambda _mid, _fid, **_kw: ["SKSE/Plugins/DifficultyFix.dll"], )
         self.assertEqual(spec["plan"]["ui-base"]["decision"], "KEEP_CURRENT")
         self.assertEqual(spec["owner_click_needed"], [])
         self.assertEqual([p["id"] for p in spec["peers"]["ui-base"]], ["nx-106418"])
@@ -263,12 +181,12 @@ class TestDiscoverySoftRefsAndRenewal(FakeRenewal, unittest.TestCase):
         new_esp = plugin_bytes([group("DIAL", b"")])
         sha = _write_archive(new_arc, {"NewMod.esp": new_esp})
         spec = _renew_spec(archive="NewMod-1.0.zip", sha256=sha)
-        state_dir, snap_root, store_root = self.base / "state", self.base / "snaps", self.base / "store"
-        dry = size.execute_renewal(self.ctx, spec, save_mode="clean_save", execute=False, state_dir=state_dir, snap_root=snap_root, store_root=store_root)
+        state_dir, snap_root = self.base / "state", self.base / "snaps"
+        dry = size.execute_renewal(self.ctx, spec, save_mode="clean_save", execute=False, state_dir=state_dir, snap_root=snap_root)
         self.assertEqual(dry["schema"], "modops.renew-exec.v1")
         self.assertFalse(dry["executed"])
         self.assertFalse((self.mo2 / "mods" / "NewMod").exists())
-        live = size.execute_renewal(self.ctx, spec, save_mode="clean_save", execute=True, state_dir=state_dir, snap_root=snap_root, store_root=store_root)
+        live = size.execute_renewal(self.ctx, spec, save_mode="clean_save", execute=True, state_dir=state_dir, snap_root=snap_root)
         self.assertTrue(live["executed"])
         self.assertEqual(live["results"][0]["status"], "PROMOTED")
         self.assertTrue((self.mo2 / "mods" / "NewMod" / "NewMod.esp").is_file())
@@ -296,13 +214,13 @@ class TestDiscoverySoftRefsAndRenewal(FakeRenewal, unittest.TestCase):
         new_arc = self.mo2 / "downloads" / "NewModFail-1.0.zip"
         sha = _write_archive(new_arc, {"NewMod.esp": plugin_bytes([group("DIAL", b"")])})
         spec = {**_renew_spec(archive="NewModFail-1.0.zip", sha256=sha), "soft_refs": {"oldmod.esp": ["OtherMod/cfg.ini"]}}
-        state_dir, snap_root, store_root = self.base / "st2", self.base / "sn2", self.base / "sr2"
-        res = size.execute_renewal(self.ctx, spec, save_mode="clean_save", execute=True, state_dir=state_dir, snap_root=snap_root, store_root=store_root)
+        state_dir, snap_root = self.base / "st2", self.base / "sn2"
+        res = size.execute_renewal(self.ctx, spec, save_mode="clean_save", execute=True, state_dir=state_dir, snap_root=snap_root)
         self.assertEqual(res["plan"]["combat-slot"]["decision"], "SUPERSESSION_ORPHANED_PATCHES")
         self.assertEqual(res["results"], [])
         self.assertFalse((self.mo2 / "mods" / "NewMod").exists())
         spec_inv = {**spec, "soft_refs": {}}
-        res2 = size.execute_renewal(self.ctx, spec_inv, save_mode="active_save", execute=True, state_dir=self.base / "st3", snap_root=self.base / "sn3", store_root=self.base / "sr3")
+        res2 = size.execute_renewal(self.ctx, spec_inv, save_mode="active_save", execute=True, state_dir=self.base / "st3", snap_root=self.base / "sn3")
         self.assertEqual(res2["plan"]["combat-slot"]["decision"], "RENEWAL_REQUIRES_NEW_GAME")
         self.assertEqual(res2["results"], [])
         self.assertFalse((self.mo2 / "mods" / "NewMod").exists())
@@ -312,7 +230,7 @@ class TestDiscoverySoftRefsAndRenewal(FakeRenewal, unittest.TestCase):
         inv_sha = _write_archive(inv_arc, {"OldMod.esp": plugin_bytes([group("DIAL", b"")])})
         old_c, new_c = spec["slots"]["combat-slot"]["candidates"]
         spec_r6 = {"soft_refs": {}, "slots": {"combat-slot": {"current": "old", "candidates": [ {**old_c, "plugins": []}, {**new_c, "plugins": [], "archive": "NewModInv-1.0.zip", "sha256": inv_sha}, ]}}}
-        res3 = size.execute_renewal(self.ctx, spec_r6, save_mode="active_save", execute=True, state_dir=self.base / "st4", snap_root=self.base / "sn4", store_root=self.base / "sr4")
+        res3 = size.execute_renewal(self.ctx, spec_r6, save_mode="active_save", execute=True, state_dir=self.base / "st4", snap_root=self.base / "sn4")
         self.assertEqual(res3["plan"]["combat-slot"]["decision"], "UPGRADE_REPLACE")
         self.assertEqual(res3["results"][0]["status"], "QUARANTINED")
         self.assertEqual(res3["results"][0]["reason"], "PLUGIN_INVARIANCE_BLOCKED_ACTIVE_SAVE")
@@ -331,13 +249,7 @@ class TestCliAndReadOnlyGuards(FakeMO2, unittest.TestCase):
     def _ctx_args(self):
         return [*self.cli_args(), "--tools-dir", str(self.base / "tools")]
 
-    def test_build_pipeline_stays_read_only_and_new_cli_commands_run(self):
-        rc_ro = modops.main(["build-pipeline", *self._ctx_args(), "--pack-bsa", "ModA", "--execute"])
-        self.assertNotEqual(rc_ro, 0)
-        rc_bp = modops.main(["build-pipeline", *self._ctx_args(), "--pack-bsa", "ModA"])
-        self.assertEqual(rc_bp, 0)
-        rc_pack = modops.main(["pack-bsa", *self._ctx_args(), "--mod", "ModA"])
-        self.assertEqual(rc_pack, 0)
+    def test_new_cli_commands_run(self):
         _write_clean_receipts(self.prof, 1500)
         rc_tier = modops.main(["tier-expand", *self._ctx_args(), "--size", "1500"])
         self.assertEqual(rc_tier, 0)
@@ -366,11 +278,10 @@ class TestV141ReviewFixes(FakeRenewal, unittest.TestCase):
         self.assertFalse((self.base / "fresh-state").exists())
     def test_unverified_save_fails_closed_on_execute(self):
         (self.prof / "saves" / "corrupt.ess").write_bytes(b"not a save")
-        rep = self.renew(_renew_spec(archive="NewMod-1.0.zip", sha256=self.sha))
-        self.assertEqual(rep["blocked"], "SAVE_PLUGIN_LIST_UNVERIFIED")
-        self.assertFalse(rep["executed"])
+        rep = self.renew(_renew_spec(archive="NewMod-1.0.zip", sha256=self.sha), save_mode=None)  # nobody said that a new game is fine
+        self.assertEqual(("active_save", "RENEWAL_REQUIRES_NEW_GAME", []), (rep["save_mode"], rep["plan"]["combat-slot"]["decision"], rep["results"]))
+        modops.main(["renew", *self.cli_args(), "--spec", str(self._spec_file()), "--execute"])
         self.assertFalse((self.mo2 / "mods" / "NewMod").exists())
-        self.assertNotEqual(modops.main(["renew", *self.cli_args(), "--spec", str(self._spec_file()), "--save-mode", "clean_save", "--execute"]), 0)
     def _spec_file(self):
         modops.write_json(path := self.base / "spec.json", _renew_spec(archive="NewMod-1.0.zip", sha256=self.sha))
         return path
@@ -417,7 +328,7 @@ class TestV141ReviewFixes(FakeRenewal, unittest.TestCase):
         self.assertEqual(spec["plan"]["animation-replacer"]["decision"], "UPGRADE_REPLACE")
         self.assertFalse((self.mo2 / "modops").exists())  # dry discovery writes no default click page
         oar.pop("archive")  # the .meta modID/fileID index alone must hand R0 the archive
-        run = lambda n: size.execute_renewal(self.ctx, spec, save_mode="clean_save", execute=True, state_dir=self.state / n, snap_root=self.base / f"snaps{n}", store_root=self.base / "store")
+        run = lambda n: size.execute_renewal(self.ctx, spec, save_mode="clean_save", execute=True, state_dir=self.state / n, snap_root=self.base / f"snaps{n}")
         self.assertEqual([r["status"] for r in run("a")["results"]], ["QUARANTINED"])  # INV3: no sha256/md5 pin, no install
         self.assertFalse((self.mo2 / "mods" / "Open Animation Replacer").exists())
         oar["md5"] = hashlib.md5(arc.read_bytes()).hexdigest()  # the Nexus files.json md5 pin
@@ -479,10 +390,6 @@ class TestV141ReviewFixes(FakeRenewal, unittest.TestCase):
         (self.prof / "plugins.txt").write_text("*Skyrim.esm\n*OldMod.esp\nFoo.esp\n", encoding="utf-8")
         size._promote_profile_files(self.prof, ["OldMod"], ["Foo"], ["OldMod.esp"], ["Foo.esp"])
         self.assertEqual((self.prof / "plugins.txt").read_text(encoding="utf-8").split(), ["*Skyrim.esm", "*Foo.esp"])
-        (self.prof / "plugins.txt").write_text("*Skyrim.esm\nPack - Main.esp\n", encoding="utf-8")
-        self.assertEqual(bp._activate_dummies(self.prof, ["Pack - Main.esp"]), ["Pack - Main.esp"])
-        self.assertEqual((self.prof / "plugins.txt").read_text(encoding="utf-8").split("\n")[1], "*Pack - Main.esp")
-        self.assertEqual(bp._activate_dummies(self.prof, ["Pack - Main.esp"]), [])
     def test_github_single_asset_without_digest_hands_archive_to_r0(self):
         self.catalog([self.entry("Nemesis Unlimited Behavior Engine", kind="nexus", modid=60033, fileid=1, plugins=["FNIS.esp"], priority=1)])
         (self.prof / "modlist.txt").write_text("+Nemesis Unlimited Behavior Engine\n", encoding="utf-8")
@@ -506,15 +413,10 @@ class TestV141ReviewFixes(FakeRenewal, unittest.TestCase):
     def test_reserved_names_and_read_only_cleanup(self):
         for bad in ("CON", "nul.esp", "COM1.7z", "lpt9"): self.assertFalse(size._bare(bad), bad)
         self.assertTrue(size._bare("CONSOLE.esp"))
-        with self.assertRaisesRegex(Exception, "unsafe BSA name"): bp.run_bsarch_pack(self.base / "BSArch64.exe", self.mo2 / "mods" / "OldMod", "AUX.bsa", [], compress=False)
         ro = put(self.base / "ro" / "sub" / "f.txt", b"x")
         os.chmod(ro, 0o444)
         size._rmtree(self.base / "ro")
         self.assertFalse((self.base / "ro").exists())
-        ro2 = put(self.mo2 / "mods" / "OldMod" / "a" / "b.txt", b"x")
-        os.chmod(ro2, 0o444)
-        bp._delete_and_prune(self.mo2 / "mods" / "OldMod", "a/b.txt")
-        self.assertFalse((self.mo2 / "mods" / "OldMod" / "a").exists())
 class TestV141EvidenceAndCliFixes(FakeMO2, unittest.TestCase):
     def setUp(self):
         super().setUp()
@@ -564,11 +466,7 @@ class TestV141EvidenceAndCliFixes(FakeMO2, unittest.TestCase):
         for extra in (["tier-expand", "--curate", "--execute"], ["tier-expand", "--promote", "--apply"], ["tier-expand", "--apply"], ["tier-expand", "--promote", "--execute", "--evidence", str(ev)], ["renew", "--spec", str(ev), "--discover"]):
             with self.subTest(extra=extra): self.assertNotEqual(modops.main([extra[0], *self.cli_args(), *extra[1:]]), 0)
         with mock.patch.object(sources, "curate_tier_batch", lambda *a, **kw: {"applied": False}): self.assertEqual(modops.main(["tier-expand", *self.cli_args(), "--curate", "--apply"]), 1)
-    def test_click_sidecar_and_dry_curate_write_nothing_by_default(self):
-        out = self.base / "c.json"
-        sources.write_click_list_html(out, "t", [])
-        self.assertTrue(out.with_name("c.sidecar.json").is_file())
-        self.assertNotIn(b"<!doctype", out.with_name("c.sidecar.json").read_bytes())
+    def test_dry_curate_writes_nothing_by_default(self):
         rep = sources.curate_tier_batch(self.ctx, 2000, target_count=1, discover=False, query_fn=lambda *a, **k: {}, slots_path=ROOT / "config" / "renewal-slots.json")
         self.assertIsNone(rep["batch_file"])
         self.assertFalse((self.mo2 / "modops").exists())
@@ -581,27 +479,6 @@ class TestV141EvidenceAndCliFixes(FakeMO2, unittest.TestCase):
         _write_clean_receipts(self.prof, 2000)
         modops.write_json(self.prof / "modops-done.json", {"schema": "modops.done.v1", "status": "RUNNING", "rows": []})
         self.assertEqual(set(self._gates(size.collect_tier_live_evidence(self.ctx, 2000, policy_path=self.policy)).values()), {"OPEN"})
-class TestV141PackFixes(TestExecutePackBsaWorkflow):
-    def test_activation_failure_restores_loose_files(self):
-        with mock.patch.object(bp, "_idle", lambda: None), mock.patch.object(bp, "_activate_dummies", side_effect=OSError("plugins.txt locked")):
-            row = bp.execute_pack_bsa(self.ctx, "PackMe", execute=True, runner=self._runner, packer_finder=lambda _c: self.fake_bsarch)["results"][0]
-        self.assertEqual(row["status"], "ACTIVATE_FAILED")
-        self.assertEqual((self.mod_dir / "sound" / "fx" / "hit.wav").read_bytes(), self.wav_bytes)
-        self.assertEqual((self.kw["encoding"], self.kw["errors"]), ("utf-8", "replace"))
-    def test_bsarch_refuses_unsafe_archive_name(self):
-        for bad in ("..\\x.bsa", "a/b.bsa", "x.bsa.", "c:x.bsa"):
-            with self.subTest(bad=bad), self.assertRaises(Exception): bp.run_bsarch_pack(self.fake_bsarch, self.mod_dir, bad, ["sound/fx/hit.wav"], compress=False, runner=self._runner)
-    def test_packing_invalidates_pre_pack_receipts_and_counts_espfe(self):
-        (self.prof / "modops-capacity.json").unlink()
-        (fe := self.mo2 / "mods" / "PackMe" / "Fe.esp").write_bytes(_esl(plugin_bytes([])))
-        (self.prof / "plugins.txt").write_text("*Skyrim.esm\n*Fe.esp\n", encoding="utf-8")
-        modops.write_json(sp := self.prof / "modops-size.json", {"schema": "modops.size.v1", "size": 1500})
-        os.utime(sp, (old := sp.stat().st_mtime - 3600, old))
-        with mock.patch.object(bp, "_idle", lambda: None): rep = bp.execute_pack_bsa(self.ctx, "PackMe", execute=True, runner=self._runner, packer_finder=lambda _c: self.fake_bsarch)
-        self.assertEqual(rep["results"][0]["status"], "PACKED")
-        self.assertEqual(rep["light_count"], 1 + len(rep["results"][0]["dummies_activated"]))
-        self.assertGreater(sp.stat().st_mtime, old + 1800)
-        self.assertTrue(fe.is_file())
 class TierMemo(unittest.TestCase):
     def test_tier_memo_scans_once_per_table_and_restores(self):
         import modops_stability as st

@@ -1,10 +1,9 @@
-"""Offline build steps: BodySlide, root receipts, prerequisite probes, the go impact graph and BSA packing."""
+"""Offline build steps: BodySlide, root receipts, prerequisite probes, the stage order and BSA packing."""
 from modops_stability import _swap_dir, _try
 import fnmatch, json, os, re, shutil, struct, subprocess, tempfile, xml.etree.ElementTree as ET
 from pathlib import Path
 from modops_shared import _err, active_plugins_list, atomic_replace_bytes, enable_plugin_lines, hash_file as _hash, read_json_or, sha256_json as _digest
 from modops_size import _bare, _cf, _esl_header, _linked
-ROOT_NAMES = ("skse64_loader.exe", "skse64_1_7_104.dll", "d3dx9_42.dll")
 BODY_RECEIPT, BODY_LOG, BODY_ADDITIONS = ".modops-bodyslide.json", ".modops-bodyslide.log", ".modops-bodyslide-additions.json"
 from modops_tool_engine import load_tool_registry, manifest, modops as _modops, need as _need, require_idle
 BODY_PARTS = tuple(manifest("bodyslide")["tree_parts"])
@@ -24,116 +23,6 @@ def _safe_tree(root):
             files[folded] = (rel, p)
     return {k: files[k] for k in sorted(files)}
 def _idle(): require_idle("offline build or game-root deployment")
-def root_inventory(ctx, names=ROOT_NAMES):
-    if ctx.game is None or not ctx.game.is_dir(): return {"status": "NO_GAME_ROOT", "files": {}}
-    results = {}
-    for name in names:
-        _need(name in ROOT_NAMES, "unapproved game-root target")
-        _need(not (path := ctx.game / name).exists() or _plain(path), f"linked/irregular game-root file: {path}")
-        results[name] = {"exists": True, "sha256": _hash(path), "size": path.stat().st_size} if path.is_file() else {"exists": False, "sha256": None, "size": 0}
-    return {"status": "PRESENT_ON_DISK" if all(i["exists"] for i in results.values()) else "INCOMPLETE", "runtime_loaded": "UNVERIFIED", "files": results}
-def _restore_snapshot_roots_only(ctx, snapshot_dir, names):
-    snap = Path(snapshot_dir)
-    manifest = _modops().load_json(snap / "manifest.json")
-    _need(manifest.get("schema") == "modops.minimal-snapshot.v1" and Path(manifest["roots"]["game"]).resolve() == ctx.game.resolve() and isinstance(manifest.get("records"), list), "root deployment snapshot game binding mismatch")
-    _need((wanted := set(names)) and wanted <= set(ROOT_NAMES), "unapproved root restoration names")
-    payloads = {}
-    for index, row in enumerate(manifest["records"]):
-        if row.get("root") != "game": continue
-        _need((name := row.get("rel")) in wanted and name not in payloads and not row.get("directory"), "snapshot contains unexpected game-root records")
-        payload = snap / "payload" / str(index)
-        if row.get("exists"):
-            _need(_plain(payload) and isinstance(row.get("sha256"), str) and _hash(payload) == row["sha256"], f"snapshot root payload hash mismatch: {name}")
-            payloads[name] = payload.read_bytes()
-        else: payloads[name] = None
-    _need(set(payloads) == wanted, "snapshot is missing one or more game-root files")
-    for name in sorted(wanted):
-        _need(not (dest := ctx.game / name).exists() or _plain(dest), f"unsafe root destination during rollback: {dest}")
-        if (before := payloads[name]) is None: dest.unlink(missing_ok=True)
-        else: atomic_replace_bytes(dest, before)
-    return len(payloads)
-def deploy_root(ctx, sources):
-    _need(isinstance(sources, dict) and sources and set(sources) <= set(ROOT_NAMES), "root deployment needs a nonempty allowlisted file mapping")
-    _need(ctx.game is not None and ctx.game.is_dir(), "game root is missing")
-    _idle()
-    observed = {}
-    for name, spec in sources.items():
-        _need(isinstance(spec, dict) and set(spec) == {"path", "sha256"}, f"invalid root file specification: {name}")
-        path, pin = Path(spec["path"]), spec["sha256"]
-        _need(path.is_absolute() and _plain(path) and re.fullmatch(r"[0-9a-f]{64}", str(pin)), f"untrusted or unpinned root source: {name}")
-        _need(not path.resolve().is_relative_to(ctx.game.resolve()), "root deployment source must not be inside game root")
-        _need(_hash(path) == pin, f"root source SHA256 mismatch: {name}")
-        observed[name] = path
-    names = sorted(observed)
-    before = root_inventory(ctx, names)
-    snap = _modops().snapshot(ctx, game_files=names, include_profile=False)
-    receipt_path = Path(snap) / "root-deployment.json"
-    receipt = {"schema": "modops.root-deployment.v1", "game": str(ctx.game.resolve()), "before": before, "after": None, "sources": {n: {"sha256": sources[n]["sha256"]} for n in names}}
-    _modops().write_json(receipt_path, receipt)
-    try:
-        for name, path in observed.items():
-            _need(_hash(path) == sources[name]["sha256"], f"source changed since preflight: {name}")
-            atomic_replace_bytes(ctx.game / name, path.read_bytes())
-        after = root_inventory(ctx, names)
-        for name in names: _need(after["files"][name]["sha256"] == sources[name]["sha256"], f"root verification failed after deploying {name}")
-        _modops().write_json(receipt_path, {**receipt, "after": after})
-    except BaseException as error:
-        try:
-            _restore_snapshot_roots_only(ctx, snap, names)
-            _need(root_inventory(ctx, names)["files"] == before["files"], "root restore did not achieve 0-diff", RuntimeError)
-        except BaseException as restore_error: raise RuntimeError(f"root deployment failed ({error}); RESTORE FAILED ({restore_error})") from restore_error
-        raise
-    return {"status": "DEPLOYED_ON_DISK", "runtime_loaded": "UNVERIFIED", "snapshot": str(snap), "receipt": str(receipt_path), "files": after["files"]}
-def restore_root_verified(ctx, snapshot_dir):
-    path = Path(snapshot_dir)
-    _need(path.is_dir() and path.resolve().is_relative_to(ctx.backup.resolve()), "root restore snapshot must live under configured backup root")
-    receipt = _modops().load_json(path / "root-deployment.json")
-    _need(receipt.get("schema") == "modops.root-deployment.v1" and receipt.get("game") == str(ctx.game.resolve()) and isinstance(receipt.get("before"), dict) and isinstance(receipt.get("after"), dict), "missing/mismatched deployment receipt")
-    _need((names := list(receipt["sources"])) and set(names) <= set(ROOT_NAMES), "unapproved root restoration targets")
-    _idle()
-    _need(root_inventory(ctx, names)["files"] == receipt["after"]["files"], "root changed after deployment; refusing blind restoration")
-    _restore_snapshot_roots_only(ctx, path, names)
-    _need(root_inventory(ctx, names)["files"] == receipt["before"]["files"], "root restoration is not 0-diff", RuntimeError)
-    return {"status": "VANILLA_ROOT_0_DIFF", "restored": names, "snapshot": str(path), "runtime_loaded": "UNVERIFIED"}
-def engine_stdio_probe(ctx):
-    from modops_stability import _find_config
-    path = _find_config(ctx, "SKSE/Plugins/EngineFixes.toml")
-    if path is None or not _plain(path): return {"status": "MISSING", "expected_handles": 8192, "setting": "Patches.bMaxStdIO"}
-    section, value = None, None
-    for line in path.read_text(encoding="utf-8-sig", errors="replace").splitlines():
-        row = line.split("#", 1)[0].strip()
-        if row.startswith("[") and row.endswith("]"): section = row[1:-1].strip().casefold()
-        elif section == "patches" and (m := re.fullmatch(r"(?i)bMaxStdIO\s*=\s*(true|false)", row)):
-            if value is not None: return {"status": "DUPLICATE", "file": str(path), "setting": "Patches.bMaxStdIO"}
-            value = m[1].lower()
-    return {"status": "ENABLED_8192_EXPECTED" if value == "true" else "DISABLED_OR_MISSING", "file": str(path), "sha256": _hash(path),
-        "setting": "Patches.bMaxStdIO", "value": value, "expected_handles": 8192, "runtime_confirmed": False}
-def address_library_probe(ctx, mod_name="Address Library for SKSE Plugins"):
-    root, expected = ctx.mo2 / "mods" / _modops().simple_name(mod_name), "versionlib-1-7-104-0.bin"
-    if not root.is_dir() or root.is_symlink(): return {"status": "MISSING_MOD", "expected": expected}
-    matches = list(root.rglob(expected))
-    if len(matches) != 1 or not _plain(matches[0]): return {"status": "MISSING_OR_AMBIGUOUS", "expected": expected, "matches": len(matches)}
-    path, size = matches[0], matches[0].stat().st_size
-    return {"status": "PRESENT" if size >= 1024 else "SUSPICIOUS_TRUNCATED", "expected": expected, "file": str(path), "size": size, "sha256": _hash(path)}
-def _dotnet_list(arg, runner=subprocess.run):
-    try: outcome = runner(["dotnet", arg], capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=8, check=False)
-    except (OSError, subprocess.TimeoutExpired) as exc: return {"status": "UNAVAILABLE", "reason": type(exc).__name__, "versions": []}
-    return {"status": "OK" if outcome.returncode == 0 else "ERROR", "exit_code": outcome.returncode, "versions": [ln.strip() for ln in outcome.stdout.splitlines() if ln.strip()]}
-def _vcpp_probe():
-    if os.name != "nt": return {"status": "NOT_WINDOWS"}
-    from modops_bootstrap import _hklm
-    found = []
-    for arch in ("x64", "x86"):
-        installed, version = (_hklm(rf"SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\{arch}", n) for n in ("Installed", "Version"))
-        known = installed is not None and version is not None
-        found.append({"architecture": arch, "installed": known and installed == 1, "version": str(version) if known else None})
-    return {"status": "OK" if all(p["installed"] for p in found) else "INCOMPLETE", "runtimes": found}
-def prerequisites_probe(*, runner=subprocess.run):
-    sdks, runtimes = _dotnet_list("--list-sdks", runner=runner), _dotnet_list("--list-runtimes", runner=runner)
-    desktop = [row for row in runtimes["versions"] if row.startswith("Microsoft.WindowsDesktop.App ")]
-    return {"dotnet_sdk": sdks, "dotnet_runtimes": runtimes,
-        "windows_desktop_runtime": {"status": "PRESENT" if desktop else "ABSENT", "versions": desktop},
-        "vcpp_redist": _vcpp_probe(), "mutations": 0}
 def _valid_groups(groups): return isinstance(groups, list) and bool(groups) and len(set(groups)) == len(groups) and not any(not isinstance(i, str) or not i or any(c in i for c in "\n\r;,|") for i in groups)
 def _body_config(config):
     if not isinstance(config, dict) or not config.get("enabled", False): return None
@@ -153,7 +42,7 @@ def _body_config(config):
 def _body_files(ctx, config):
     tool = _slider_dir(ctx, config["tool_mod"])
     exe = tool / "BodySlide.exe"
-    _need(_plain(exe) and _hash(exe) == config["tool_sha256"], "BodySlide.exe is missing or differs from its pinned SHA256")
+    _need(_plain(exe) and _hash(exe) in (config["tool_sha256"], *_modops().toolpins.TOOL_PINS["bodyslide"]["sha256"]), "BodySlide.exe is missing or differs from its pinned SHA256")
     _need("bodyslide.exe" in (tool_files := _safe_tree(tool)), "BodySlide tool tree has no executable")
     data, manifest = {}, {"tool": {rel: _hash(p) for rel, p in tool_files.values()}, "sources": {}, "config": config}
     for mod in config["source_mods"]:
@@ -388,16 +277,7 @@ def e5_report(ctx, body, *, himbo=None, merge_status=None, skeleton_allowed=SKEL
     from modops_conflicts import ordered_mods
     coverage, winners = sliderset_coverage(ctx, body, himbo=himbo), loose_winner_check(ctx.mo2, ordered_mods(ctx.profile_dir), skeleton_allowed=skeleton_allowed)
     return {"schema": "modops.e5-build-winners.v1", "coverage": coverage, "winners": winners, "merge_status": merge_status, "status": e5_verdict(coverage, winners, merge_status)}
-def build_pipeline_status(ctx, config, *, execute=False, publish=True, evidence_path=None):
-    config = config if isinstance(config, dict) else {}
-    synthesis = _modops().load_json(ctx.catalogue).get("synthesis", {}) if ctx.catalogue.is_file() else {}
-    patchers = sorted(synthesis.get("patchers", {})) if isinstance(synthesis, dict) else []
-    return {"schema": "modops.build-pipeline.v1", "root": root_inventory(ctx), "address_library": address_library_probe(ctx),
-        "engine_fixes": engine_stdio_probe(ctx), "prerequisites": prerequisites_probe(),
-        "bodyslide": run_bodyslide(ctx, config.get("bodyslide"), execute=execute, publish=publish, evidence_path=evidence_path),
-        "synthesis": {"status": "LOCKED_READY" if _modops()._synthesis_configured(synthesis) else "NOT_CONFIGURED", "patchers": patchers},
-        "grass": {"status": "SEPARATE_OFFLINE_GATE", "command": "grass --execute", "runtime_loaded": "UNVERIFIED"}}
-# Impact graph: rerun only the go stages a mod change can affect; unknown content reruns every stage.
+# Order of the go stages; what each tool reads is in config/tool-rules.json.
 TAGS = ("plugin", "world_exterior", "npc_visual", "behavior_graph", "oar_dar_anim", "bodyslide", "parallax_pbr", "texture_dds", "lod_asset", "skse_dll",
         "config_surface", "strings_cht", "classic_mcm", "unknown_binary")
 STAGES = {  # stage -> (upstream stages, impact tags); in topological order
@@ -407,19 +287,7 @@ STAGES = {  # stage -> (upstream stages, impact tags); in topological order
     "cht_translate": (("conflict_patch",), ("plugin", "strings_cht")), "classic_mcm": (("loot",), ("plugin", "classic_mcm")),
     "texture_qa": (("easynpc", "bodyslide", "pgpatcher"), ("texture_dds", "parallax_pbr")), "bsa_pack": (("texture_qa", "dyndolod", "pandora"), ("texture_dds", "lod_asset", "oar_dar_anim")),
     "shader_prewarm": (("bsa_pack",), ("parallax_pbr", "skse_dll", "config_surface")), "skse_audit": ((), ("skse_dll", "config_surface"))}
-WORLD_SIGS, NPC_SIGS = {"WRLD", "LAND", "LTEX", "GRAS", "TREE", "STAT", "SCOL", "MSTT", "CELL_EXT"}, {"NPC_", "HDPT", "RACE", "ARMA", "TXST"}
-PBR_RE, LOD_RE = re.compile(r"(_p|_rmaos|_cnr)\.dds$|^textures/pbr/.*\.dds$"), re.compile(r"(^|/)(lod|lodsettings|terrain|dyndolod)/|_lod(_\d)?\.(nif|dds)$")
-DOC_EXTS, HEX64, TOOL_KEYS = (".md", ".png", ".jpg", ".jpeg", ".url", ".html", ".pdf", ".docx"), re.compile(r"[0-9a-f]{64}"), ("tool_binary_sha256", "cli_args_hash", "engine_schema_version")
-ARCHIVE_EXTS, PLUGIN_EXTS, PLUGIN_FORMATS, DLL_FORMATS = (".bsa",), (".esp", ".esm", ".esl"), {"tes4-1.7", "tes4-1.71"}, {"pe64"}
-RECORD_EDGES = {"TXST": {"parallax_pbr", "texture_dds"}, "CELL": {"world_exterior", "lod_asset"},
-    "WRLD": {"world_exterior", "lod_asset"}}
-SKSE_DYNAMIC = ((re.compile(r"_distr\.ini$"), {"plugin", "npc_visual"}), (re.compile(r"_swap\.ini$"), {"plugin", "world_exterior"}),  # SPID, Base Object Swapper
-                (re.compile(r"_kid\.ini$"), {"plugin"}), (re.compile(r"openanimationreplacer/.*\.json$"), {"oar_dar_anim"}))  # Keyword Item Distributor, OAR
-PATH_RULES = SKSE_DYNAMIC + tuple((re.compile(rule), {tag}) for rule, tag in (  # first match wins
-    (r"(openanimationreplacer|dynamicanimationreplacer)/", "oar_dar_anim"), (r"/facegendata/", "npc_visual"), (r"^calientetools/bodyslide/", "bodyslide"),
-    (r"\.hkx$|^(pandora|nemesis)_engine/|fnis_.*_list\.txt$", "behavior_graph"), (r"^skse/plugins/.*\.dll$", "skse_dll"), (r"^(interface/translations|strings)/", "strings_cht"),
-    (r"(mcm|config)[^/]*\.pex$", "classic_mcm"), (r"\.(pex|psc|seq)$", "plugin"), (r"\.(ini|toml|json|yaml)$", "config_surface"),
-    (LOD_RE, "lod_asset"), (PBR_RE, "parallax_pbr"), (r"\.dds$", "texture_dds"), (r"\.(nif|tri)$", "parallax_pbr")))
+ARCHIVE_EXTS, PLUGIN_EXTS = (".bsa",), (".esp", ".esm", ".esl")
 def norm(rel): return str(rel).replace("\\", "/").strip("/").casefold()
 def topo_order(stages=None):
     stages = STAGES if stages is None else stages
@@ -436,231 +304,14 @@ def merge_registry_stages(stages, reg):
     out = {s: (tuple(dict.fromkeys((*deps, *(t for t, dag in dags.items() if s in dag.get("before", ()))))), tags) for s, (deps, tags) in out.items()}
     return {s: out[s] for s in topo_order(out)} if dags else stages
 STAGES = merge_registry_stages(STAGES, load_tool_registry())
-def classify_entry(entry):
-    name = (path := norm(entry["path"])).rsplit("/", 1)[-1]
-    ext = "." + name.rsplit(".", 1)[-1] if "." in name else ""
-    if path.startswith("fomod/") or ext in DOC_EXTS or name.startswith("readme"): return frozenset()
-    if ext in ARCHIVE_EXTS: return frozenset().union(*map(classify_entry, table)) if (table := entry.get("bsa_files")) and isinstance(table, list) else frozenset({"unknown_binary"})
-    if ext in PLUGIN_EXTS:
-        if entry.get("format", "tes4-1.71") not in PLUGIN_FORMATS: return frozenset({"unknown_binary"})
-        if (records := entry.get("records")) is None: return frozenset({"plugin", "world_exterior", "npc_visual"})
-        sigs = {str(r).upper() for r in records}
-        return frozenset({"plugin"} | ({"world_exterior"} if sigs & WORLD_SIGS else set()) | ({"npc_visual"} if sigs & NPC_SIGS else set()) | set().union(*(RECORD_EDGES.get(s, set()) for s in sigs)))
-    if ext == ".dll" and entry.get("format") not in DLL_FORMATS: return frozenset({"unknown_binary"})
-    return next((frozenset(tags) for rule, tags in PATH_RULES if rule.search(path)), frozenset({"unknown_binary"}))
-def _content(entry):  # covers its bytes and internal file table
-    return entry.get("hash") if not isinstance(table := entry.get("bsa_files"), list) else _digest([entry.get("hash"), sorted((norm(f["path"]), f.get("hash")) for f in table)])
-def _leaves(mods, manifest=()):
-    out = {s: [] for s in STAGES}
-    def route(row, tags):
-        for stage, (_, reads) in STAGES.items():
-            if "unknown_binary" in tags or tags & set(reads): out[stage].append(row)
-    for mod in sorted(mods):
-        for entry in mods[mod]: route((str(mod), norm(entry["path"]), _content(entry), sorted(tags := classify_entry(entry))), tags)
-    for row in manifest: route(["vfs", *row], classify_entry({"path": row[0]}))
-    return {s: sorted(rows, key=json.dumps) for s, rows in out.items()}
-def _tool_key(tools, stage):
-    spec = tools.get(stage) if isinstance(tools, dict) else None
-    ok = isinstance(spec, dict) and all(HEX64.fullmatch(str(spec.get(k))) for k in TOOL_KEYS[:2]) and type(spec.get(TOOL_KEYS[2])) is int and spec[TOOL_KEYS[2]] >= 1
-    return [spec[k] for k in TOOL_KEYS] if ok else None
-def _tools_or_fail(tools):
-    if (bad := [s for s in STAGES if _tool_key(tools, s) is None]): raise ValueError(f"TOOL_IDENTITY_INVALID: {bad}")
-def _why(stage, old, rows, ups, force, tool_moved):
-    if stage in force: return "forced"
-    if old is None: return "no_prior_digest"
-    if not (isinstance(old, str) and HEX64.fullmatch(old)): return "corrupt_prior_digest"
-    if tool_moved: return "tool_changed"
-    if rows: return "changed:" + ",".join(sorted({t for row in rows for t in row[3]}))
-    return "upstream:" + ",".join(ups) if ups else None
-def plan_incremental_tools(prev_digests, mod_deltas, force_stages=(), *, tools, prev_tools):
-    if (unknown := set(force_stages) - set(STAGES)): raise ValueError(f"unknown force stages: {sorted(unknown)}")
-    _tools_or_fail(tools)
-    prev = prev_digests if isinstance(prev_digests, dict) else {}
-    leaves, run, skip, reasons, nxt = _leaves(mod_deltas or {}), [], [], {}, {}
-    for stage in topo_order():
-        deps, old, key = STAGES[stage][0], prev.get(stage), _tool_key(tools, stage)
-        why = _why(stage, old, leaves[stage], [d for d in deps if d in run], force_stages, key != _tool_key(prev_tools, stage))
-        reasons[stage] = why or "unchanged"
-        (skip if why is None else run).append(stage)
-        prior = "" if why in ("no_prior_digest", "corrupt_prior_digest") else old
-        nxt[stage] = old if why is None else _digest([stage, prior, leaves[stage], [nxt[d] for d in deps], key])
-    return {"run": run, "skip": skip, "reasons": reasons, "next_digests": nxt}
+def plan_incremental_tools(_prev_digests, mod_deltas, **_identity):
+    """The tools of config/tool-rules.json that read one of these new or changed files; a plugin or archive counts for every tool that reads any."""
+    from modops_rules import RULES
+    paths = [norm(row["path"]) for rows in (mod_deltas or {}).values() for row in rows]
+    def reads(rule, path):
+        if "/" not in path and path.endswith(ARCHIVE_EXTS + PLUGIN_EXTS): return bool(rule.get("bsa" if path.endswith(ARCHIVE_EXTS) else "types"))
+        return bool(rule.get("files")) and re.match(rule["files"], path) is not None
+    return {"run": [tool for tool, rule in RULES.items() if tool != "install" and any(reads(rule, p) for p in paths)]}
 # BSA packing: ESL dummy plugins for extra chunks; loose copies are deleted only after a bsa_inventory round trip.
 # A file a lower-priority mod holds loose stays loose (loose beats archived).
-BSA_CAP, LIGHT_MAX = 1_900 * 2**30 // 1_000, 3800  # 1.90 GiB: margin under the 2 GiB SSE archive limit
-PER_FILE = 64  # shortcut: record+name overhead estimate; use the packer's real size if a chunk nears BSA_CAP
 # Read from disk by SKSE plugins, engines or MO2 tools, never archived; matched against "/" + the normalised path.
-LOOSE_GLOBS = ("/skse/*", "/netscriptframework/*", "/nemesis_engine/*", "/pandora/*", "/pandora_behaviour_engine/*", "/calientetools/*", "/mcm/*", "/mcmrecorder/*",
-               "/shaders/*", "*/openanimationreplacer/*", "*/dynamicanimationreplacer/*", "/meshes/actors/character/facegendata/*", "/textures/actors/character/facegendata/*",
-               "*_distr.ini", "*_swap.ini", "*_kid.ini", "*.dll", "*.exe", "*.ini", "*.toml", "*.json", "*.esp", "*.esm", "*.esl", "*.tri", "*.hkx", "*.bsa", "*.mohidden")
-UNCOMPRESSED_EXT, PACK_DIRS = (".fuz", ".xwm", ".wav", ".strings", ".dlstrings", ".ilstrings"), ("meshes/", "scripts/", "interface/", "sound/", "music/", "strings/", "seq/")
-def classify(rel):
-    p = norm(rel)
-    if any(fnmatch.fnmatchcase("/" + p, g) for g in LOOSE_GLOBS): return "loose"
-    return "textures" if p.startswith("textures/") else "main" if p.startswith(PACK_DIRS) else "loose"
-def needs_raw(rel): return norm(rel).endswith(UNCOMPRESSED_EXT)  # the engine reads audio and strings only uncompressed
-def bin_pack(files, cap=BSA_CAP):
-    bins = []
-    for rel, size in sorted(files, key=lambda f: (-f[1], norm(f[0]))):
-        if (cost := size + PER_FILE + len(rel)) > cap: raise ValueError(f"{rel}: {size} bytes cannot fit a 1.90 GiB archive")
-        if (target := next((b for b in bins if b["bytes"] + cost <= cap), None)) is None: bins.append(target := {"bytes": 0, "files": []})
-        target["bytes"] += cost
-        target["files"].append(rel)
-    return [sorted(b["files"], key=norm) for b in bins]
-def esl_dummy(author="Dragon Break Workshop"):
-    cnam = author.encode("ascii") + b"\0"
-    data = b"HEDR" + struct.pack("<HfiI", 12, 1.71, 0, 0x800) + b"CNAM" + struct.pack("<H", len(cnam)) + cnam
-    return b"TES4" + struct.pack("<IIIIHH", len(data), 0x200, 0, 0, 44, 0) + data
-def plan_mod(files, *, mod_name, current_light_count, lower_loose):
-    plugins = sorted((r for r, _ in files if "/" not in norm(r) and norm(r).endswith(PLUGIN_EXTS)), key=norm)
-    base, lower, groups, kept = plugins[0].rsplit(".", 1)[0] if plugins else mod_name, {norm(r) for r in lower_loose}, {"textures": [], "main": [], "loose": []}, []
-    for rel, size in files:
-        if (kind := classify(rel)) != "loose" and norm(rel) in lower:
-            kind = "loose"
-            kept.append(rel)
-        groups[kind].append((rel, size))
-    plan = {"status": "NOTHING_TO_PACK", "base": base, "archives": [], "dummies": [],
-        "loose": sorted((r for r, _ in groups.pop("loose")), key=norm),
-        "winner_kept_loose": sorted(kept, key=norm)}
-    try: chunks = {k: bin_pack(v) for k, v in groups.items()}
-    except ValueError as exc: return {**plan, "status": "FILE_TOO_LARGE", "reason": str(exc)}
-    for kind, suffix in (("textures", " - Textures.bsa"), ("main", ".bsa")):
-        for i, chunk in enumerate(chunks[kind]):
-            stem = base if i == 0 else f"{base} - Pack{i}"
-            plan["archives"].append({"name": stem + suffix, "files": chunk, "stem": stem, "compress": not any(map(needs_raw, chunk))})
-    plan["dummies"] = [s + ".esp" for s in sorted({a["stem"] for a in plan["archives"]}, key=norm) if s != base or not plugins]
-    if not plan["archives"]: return plan
-    taken = {norm(r) for r, _ in files}
-    if (clash := [n for n in [a["name"] for a in plan["archives"]] + plan["dummies"] if norm(n) in taken]): return {**plan, "status": "NAME_COLLISION", "reason": ", ".join(clash)}
-    if current_light_count + len(plan["dummies"]) > LIGHT_MAX:
-        return {**plan, "status": "LIGHT_LIMIT_EXCEEDED", "reason": f"{current_light_count} + {len(plan['dummies'])} > {LIGHT_MAX}"}
-    return {**plan, "status": "PLANNED"}
-def roundtrip_gaps(arch, rows):
-    got = {norm(row["name"]): row for row in rows}
-    return sorted([norm(f) for f in arch["files"] if norm(f) not in got] + [norm(f) for f in arch["files"] if norm(f) in got and needs_raw(f) and got[norm(f)].get("compressed") is not False])
-def plan_and_pack(mod_dir, *, mod_name, current_light_count, lower_loose, list_files,
-    require_packer, snapshot, run_packer, bsa_inventory, write_bytes, delete_file, restore):
-    if (plan := plan_mod(list_files(mod_dir), mod_name=mod_name, lower_loose=lower_loose,
-        current_light_count=current_light_count))["status"] != "PLANNED": return plan
-    try: packer = require_packer()
-    except Exception as exc: return {**plan, "status": "PACKER_UNVERIFIED", "reason": str(exc)}
-    token = snapshot(mod_dir)
-    try:
-        for arch in plan["archives"]:
-            if (gaps := roundtrip_gaps(arch, bsa_inventory(run_packer(packer, mod_dir, arch["name"], arch["files"], compress=arch["compress"])))):
-                restore(token)
-                return {**plan, "status": "ROUNDTRIP_MISMATCH", "reason": f"{arch['name']} lacks {len(gaps)}: {gaps[:5]}"}
-        for name in plan["dummies"]: write_bytes(mod_dir, name, esl_dummy())
-        for rel in (rel for arch in plan["archives"] for rel in arch["files"]): delete_file(mod_dir, rel)
-    except Exception as exc:
-        restore(token)
-        return {**plan, "status": "PACK_FAILED", "reason": _err(exc)}
-    return {**plan, "status": "PACKED", "snapshot": token}
-def find_bsarch(ctx, *, environ=None):
-    import modops_toolpins as tp
-    if (ov := tp.env_override("bsarch", environ)) is not None: return ov
-    roots = [Path(ctx.tools)] if getattr(ctx, "tools", None) else []
-    cands = [r / "xEdit-4.1.5f" / "BSArch64.exe" for r in (*roots, Path(ctx.mo2) / "tools")]
-    return tp.require("bsarch", next((p for p in cands if p.exists()), cands[0]))
-def bsa_inventory_pack(path):
-    from modops_vfs_engine import bsa_inventory
-    return [{**r, "compressed": bool(r["flags"] & 4) ^ bool(r["length"] & 0x40000000)} for r in bsa_inventory(path)]
-def run_bsarch_pack(packer, mod_dir, archive_name, members, *, compress, runner=subprocess.run, timeout=1800):
-    root = Path(mod_dir)
-    _need(_plain_dir(root), f"mod folder must be plain: {root}")
-    _need(_bare(archive_name), f"unsafe BSA name: {archive_name!r}")
-    dest = (root := root.resolve()) / archive_name
-    with tempfile.TemporaryDirectory(prefix="bsarch-stage-", dir=root.parent, ignore_cleanup_errors=True) as tmp:
-        stage, out_dir = Path(tmp) / "stage", Path(tmp) / "out"
-        stage.mkdir(), out_dir.mkdir()
-        out_bsa = out_dir / archive_name
-        for rel in members:
-            src, dst = _at(root, rel), _at(stage, rel)
-            _need(_plain(src) and src.resolve().is_relative_to(root), f"unsafe BSA source: {rel}")
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(src, dst)
-        cmd = [str(packer), "pack", str(stage), str(out_bsa), "-sse", "-mt"] + (["-z"] if compress else [])
-        res = _run_logged(cmd, runner, timeout, encoding="utf-8", errors="replace")
-        _need(res.returncode == 0 and out_bsa.is_file() and out_bsa.stat().st_size > 0, f"BSArch64 pack {archive_name} failed (rc={res.returncode}): {(res.stdout or '')[:200]}")
-        def put():
-            if dest.exists(): os.chmod(dest, 0o666)  # read-only files, AV scan locks
-            os.replace(out_bsa, dest)
-        _modops()._retry_locked(put)
-    return dest
-def _delete_and_prune(mod_dir, rel):
-    root, target = Path(mod_dir).resolve(), _at(Path(mod_dir), rel)
-    _need(_plain(target) and target.resolve().is_relative_to(root), f"unsafe loose file removal: {rel}")
-    _modops()._retry_locked(lambda: (os.chmod(target, 0o666), target.unlink()))  # read-only flag, AV scan lock
-    cur = target.parent
-    while cur.resolve() != root:
-        try: cur.rmdir()
-        except OSError: break
-        cur = cur.parent
-def _activate_dummies(profile_dir, dummies): return enable_plugin_lines(profile_dir, dummies) if dummies else []
-GENERATED_MODS = re.compile(r"modops - .*|.*_separator|(bodyslide|pandora|pgpatcher|easynpc|dyndolod|texgen|xlodgen terrain) output([ _-].*)?|grass cache([ _-].*)?", re.S)
-def execute_pack_bsa(ctx, mod_name=None, *, auto=False, min_loose=500, execute=False, runner=subprocess.run, packer_finder=None):
-    from modops_vfs_engine import ordered_mods, plugin_paths, scan_loose
-    _need(bool(mod_name) != bool(auto), "specify either mod_name or auto=True")
-    order, cap, mods = ordered_mods(ctx.profile_dir), read_json_or(Path(ctx.profile_dir) / "modops-capacity.json") or {}, Path(ctx.mo2) / "mods"
-    if (light := (cap.get("counts") or {}).get("light")) is not None: light = int(light)
-    else:
-        vis = plugin_paths(Path(ctx.mo2), Path(ctx.game) if getattr(ctx, "game", None) else None, order)
-        light = sum(p.casefold().endswith(".esl") or _esl_header((vis.get(p.casefold()) or {}).get("path", "")) for p in active_plugins_list(ctx.profile_dir))
-    finder = packer_finder or find_bsarch
-    try: pinfo = {"packer_status": "PINNED", "packer": str(finder(ctx))}
-    except Exception as exc: pinfo = {"packer_status": "UNVERIFIED", "packer_error": str(exc)}
-    scanned = {}
-    def mod_files(name):
-        if name not in scanned: scanned[name] = [(p.relative_to(mods / name).as_posix(), p.stat().st_size) for p in scan_loose(mods / name).values()] if _plain_dir(mods / name) else []
-        return scanned[name]
-    if mod_name:
-        _need(mod_name in order and _plain_dir(mods / mod_name), f"not an enabled mod folder in the profile: {mod_name}")
-        targets = [mod_name]
-    else:
-        ranked = sorted((-sum(classify(rel) != "loose" for rel, _ in mod_files(m)), m.casefold(), m) for m in order if not GENERATED_MODS.fullmatch(m.casefold()))
-        targets = [m for n, _, m in ranked if -n >= min_loose]
-    if execute: _idle()
-    results = []
-    for name in targets:
-        mdir, lower, files = mods / name, [rel for m in order[:order.index(name)] for rel, _ in mod_files(m)], mod_files(name)
-        if not execute: rep = plan_mod(files, mod_name=name, current_light_count=light, lower_loose=lower)
-        else:
-            rep = plan_and_pack(mdir, mod_name=name, current_light_count=light, lower_loose=lower, list_files=lambda _d, fl=files: fl,
-                require_packer=lambda: finder(ctx), snapshot=lambda _d, nm=name: str(_modops().snapshot(ctx, mods=[nm])),
-                run_packer=lambda p, d, n, m, *, compress: run_bsarch_pack(p, d, n, m, compress=compress, runner=runner), bsa_inventory=bsa_inventory_pack,
-                write_bytes=lambda d, n, b: atomic_replace_bytes(Path(d) / n, b), delete_file=_delete_and_prune, restore=lambda tok: _modops().restore(Path(tok)))
-            if rep.get("status") == "PACKED":
-                try: rep["dummies_activated"] = _activate_dummies(ctx.profile_dir, rep.get("dummies", []))
-                except OSError as exc:  # without the dummy plugin the BSA never loads
-                    _modops().restore(Path(rep["snapshot"]))
-                    rep = {**rep, "status": "ACTIVATE_FAILED", "reason": _err(exc)}
-                light += len(rep.get("dummies_activated") or [])
-        results.append({"mod": name, **rep})
-    if any(r.get("status") == "PACKED" for r in results) and (sp := Path(ctx.profile_dir) / "modops-size.json").is_file():
-        os.utime(sp)  # QA receipts from before the pack no longer back a tier promotion
-    return {"schema": "modops.pack-bsa.v1", "executed": execute, **pinfo, "light_count": light, "results": results}
-def m4_report(ctx, *, renew=None, impact=None, pack_bsa=None):
-    import modops_size as size
-    from modops_vfs_engine import ordered_mods, scan_loose
-    out, load = {}, lambda p: _modops().load_json(Path(p))
-    if renew:
-        spec, plugins = load(renew), active_plugins_list(ctx.profile_dir)
-        now = _cf(plugins)
-        plan = size.plan_slot_renewals(spec["slots"], soft_refs=spec.get("soft_refs"))
-        for slot, row in ((s, r) for s, r in plan.items() if r["decision"] == "UPGRADE_REPLACE"):
-            cands = {c["id"]: c for c in spec["slots"][slot]["candidates"]}
-            gone = _cf(cands.get(row["current"], {}).get("plugins", ()))
-            plugins = [p for p in plugins if p.casefold() not in gone] + list(cands[row["id"]].get("plugins", ()))
-        save, masters = size.newest_save(ctx.profile_dir)
-        out["renew"] = {"plan": plan, "save": save, "stale_masters": [m for m in masters or () if m.casefold() not in now],  # gone before this plan
-            "save_lock": size.save_lock_check(masters and [m for m in masters if m.casefold() in now], plugins)}
-    if impact:
-        s = load(impact)
-        out["impact"] = plan_incremental_tools(s.get("prev_digests"), s.get("mod_deltas"), s.get("force_stages", ()), tools=s.get("tools"), prev_tools=s.get("prev_tools"))
-    if pack_bsa:  # read-only plan report
-        order, mod = ordered_mods(ctx.profile_dir), ctx.mo2 / "mods" / pack_bsa
-        _need(pack_bsa in order and mod.is_dir(), f"not an enabled mod folder in the profile: {pack_bsa}")
-        light = ((read_json_or(ctx.profile_dir / "modops-capacity.json") or {}).get("counts") or {}).get("light") or 0  # shortcut: last capacity receipt; run capacity first
-        lower = [k for m in order[:order.index(pack_bsa)] for k in scan_loose(ctx.mo2 / "mods" / m)]
-        out["pack_bsa"] = plan_mod([(p.relative_to(mod).as_posix(), p.stat().st_size) for p in scan_loose(mod).values()], mod_name=pack_bsa, current_light_count=int(light), lower_loose=lower)
-    return out

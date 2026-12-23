@@ -53,7 +53,7 @@ class AcquireOnlySmoke(FakeMO2, unittest.TestCase):
         self.assertEqual((3, 0, before_game, [], True), (code, arguments["wait_seconds"], self.file_snapshot(self.game), list((self.mo2 / "mods").iterdir()), (self.ctx.profile_dir / ".modops-minimal-profile.json").is_file()))
         for s in ("[acquire-only] FOUND entry=Found Nexus archive=found.zip source=downloads", "path=" + str(archive), "[acquire-only] MISSING 303:404 file=missing.zip", "entry=Missing Nexus", "[acquire-only] found 1, missing 1; exit 3"):
             self.assertIn(s, output)
-        for s in ("mods/303?tab=files&amp;file_id=404", "arrived (MD5 verified)", "click Files / Slow Download"):
+        for s in ("mods/303?tab=files&amp;file_id=404", "還要下載 <b>1</b> 個檔案", 'data-group="required"'):
             self.assertIn(s, page)
 
     def test_all_nexus_verified_cache_and_downloads_exit_0(self):
@@ -66,7 +66,7 @@ class AcquireOnlySmoke(FakeMO2, unittest.TestCase):
         page = (self.ctx.downloads / "modops-nexus-click.html").read_text(encoding="utf-8")
         self.assertEqual((0, before_cache, False, True), (code, self.file_snapshot(cache), (self.ctx.downloads / "cached.zip").exists(), (self.ctx.profile_dir / ".modops-minimal-profile.json").is_file()))
         self.assertTrue(all(s in output for s in ("source=cache path=" + str(cached), "source=downloads path=" + str(downloaded), "[acquire-only] found 2, missing 0; exit 0")))
-        self.assertTrue("2 archive(s) arrived (MD5 verified)" in page and "<li>" not in page and "Slow Download</" not in page)
+        self.assertTrue("目前沒有需要你下載的檔案。" in page and "<li" not in page)
 
     def test_browser_download_not_moved_and_renamed_nexus_claimed(self):
         row = self.row("Browser Only", 501, 502, "browser.zip")
@@ -129,7 +129,7 @@ class AcquireOnlySmoke(FakeMO2, unittest.TestCase):
         self.assertEqual((0, before, False), (code, self.file_snapshot(folder), (self.ctx.downloads / "modops-nexus-click.html").exists()))
         self.assertTrue("inspecting 0 required archive(s)" in output and "found 0, missing 0; exit 0" in output)
         with mock.patch.object(modops, "run_go", side_effect=AssertionError("go must not run")) as run:
-            for option in ("--dry-run", "--play", "--compact"):
+            for option in ("--dry-run", "--compact"):
                 with self.subTest(option=option), contextlib.redirect_stderr(io.StringIO()) as errors, self.assertRaises(SystemExit) as raised:
                     modops.main(self.cli(option))
                 self.assertEqual((2, True), (raised.exception.code, "--acquire-only cannot be combined" in errors.getvalue()))

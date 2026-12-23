@@ -83,7 +83,7 @@ class GuardedConsole(unittest.TestCase):
     setUp, capture, closed_world_reference = _slc.SaveLoadOffline.setUp, _slc.SaveLoadOffline.capture, _slc.SaveLoadOffline.closed_world_reference
 
     def send(self, command, **kw):
-        kw.setdefault("visit_world_closed", {"verified": True, "source": "skylink_loaded_world"})
+        kw.setdefault("visit_world_closed", {"verified": True})
         return wq.send_guarded_console_command(self.sender, command, capture=self.capture, epoch=self.clock.epoch, clock=self.clock.monotonic, sleep=self.clock.sleep, **kw)
 
     def test_console_commands_allowlist_and_world_proof(self):
@@ -91,7 +91,7 @@ class GuardedConsole(unittest.TestCase):
             self.assertTrue(all(("Space" if ch == " " else ch.upper()) in wq.SCAN for ch in cmd))
             self.sender.commands.clear()
             out = self.send(cmd)
-            self.assertEqual(("SENT", [cmd], "load_auto_close_verify_after_world", "SKYLINK_LOADED_WORLD"), (out["status"], self.sender.commands, out["close_strategy"], out["before_world_proof"]["reason"]))
+            self.assertEqual(("SENT", [cmd], "load_auto_close_verify_after_world", "NATIVE_LOADED_WORLD"), (out["status"], self.sender.commands, out["close_strategy"], out["before_world_proof"]["reason"]))
             self.sender.in_console = False
         self.assertEqual("Enter", self.sender.keys[-1])
         self.sender.sent = 0
@@ -119,7 +119,7 @@ class Stage(unittest.TestCase):
         steps, last = list(script), {"k": "riverwood"}
         return lambda: (last.__setitem__("k", steps.pop(0)) if steps else None, Driver.CELLS[last["k"]])[-1]
 
-    def run_stage(self, sample, *, sky_ok=True, crash=None, alive=True, recover=None, sender_status="SENT", visit_fits=None, native_sample=None, probe_open=False, unverify=(), panel=None):
+    def run_stage(self, sample, *, crash=None, alive=True, recover=None, sender_status="SENT", visit_fits=None, probe_open=False, unverify=(), panel=None):
         self.reset_stage()
         calls, (before, opened, probe) = {"n": 0}, panel or (_slc.sample_frame("b"), _slc.sample_frame("o", console=True), _slc.sample_frame("retry-probe", console=probe_open))
         def fake_send(sender, command, *, capture, visit_world_closed):
@@ -132,10 +132,10 @@ class Stage(unittest.TestCase):
         orig = wq.send_guarded_console_command
         wq.send_guarded_console_command = fake_send
         try:
-            return wq.run_visits_stage(self.res, self.evidence, sky_ok=sky_ok, sender=object(), capture=lambda l: self.labels.append(l) or (probe if l.endswith("retry-probe") else _slc.sample_frame(l)),
+            return wq.run_visits_stage(self.res, self.evidence, sender=object(), capture=lambda l: self.labels.append(l) or (probe if l.endswith("retry-probe") else _slc.sample_frame(l)),
                                        wait=lambda s: self.t.update(now=self.t["now"] + s) or False, sample=sample, alive=lambda: alive, crash_probe=lambda: crash,
                                        finish=self.finish, mark=lambda e: None, since_launch=lambda: self.t["now"], latest_crash=lambda: {"log": crash} if crash else None,
-                                       recover_focus=recover, clock=lambda: self.t["now"], visit_fits=visit_fits, native_sample=native_sample)
+                                       recover_focus=recover, clock=lambda: self.t["now"], visit_fits=visit_fits)
         finally:
             wq.send_guarded_console_command = orig
 
@@ -159,8 +159,6 @@ class Stage(unittest.TestCase):
         self.assertEqual("NATIVE_NOT_READY", wq.native_world_sample(nat)["reason"])
         nat.reply = wq.NativeQAError("NATIVE_REPLY_TIMEOUT")
         self.assertFalse(wq.native_world_sample(nat)["loaded"])
-        self.assertFalse(self.run_stage(lambda: self.fail("SkyLink"), sky_ok=False, native_sample=self.sample_fn(self.PASSING)))
-        self.assertEqual((["PASS", "PASS"], "native_loaded_world", "native_loaded_world"), ([self.res["visits"][k]["status"] for k in ("whiterun", "dungeon")], self.sent_proof["source"], self.evidence["visits_world_source"]))
         self.assertFalse(self.run_stage(self.sample_fn(self.PASSING)))
         self.assertEqual((["PASS", "PASS"], "PASS", ["visit-whiterun-before", "visit-dungeon-before", "visit-dungeon-arrival", "visit-dungeon-arrival-2"], True), ([self.res["visits"][k]["status"] for k in ("whiterun", "dungeon")], self.res["status"], self.labels, self.sent_proof["verified"]))
         b1 = wq.NativeSessionBudget(wq.native_step_cost_s("visit") + wq.NATIVE_TAIL_S - 1, clock=lambda: self.t["now"])
@@ -185,8 +183,6 @@ class Stage(unittest.TestCase):
         self.assertEqual(("CRASH", "NEW_CRASH_LOG", "C:/c/crash-1.log"), (self.res["status"], self.res["reason"], self.res["visits"]["whiterun"]["crash_log"]))
         self.assertTrue(self.run_stage(self.sample_fn(["riverwood", "loading"]), alive=False))
         self.assertEqual(("CRASH", "PROCESS_EXIT"), (self.res["status"], self.res["reason"]))
-        self.assertTrue(self.run_stage(self.sample_fn([]), sky_ok=False))
-        self.assertEqual(("VISIT_SKYLINK_UNAVAILABLE", ("FAIL", "NOT_RUN")), (self.res["reason"], (self.res["visits"]["whiterun"]["status"], self.res["visits"]["dungeon"]["status"])))
         self.assertTrue(self.run_stage(self.sample_fn(["loading"] * 3)))
         self.assertEqual(("VISIT_WHITERUN_PRE_STATE_UNVERIFIED", []), (self.res["reason"], self.labels))
         recovered = []
@@ -227,7 +223,7 @@ class Stage(unittest.TestCase):
             return {"status": "SENT", "reason": "X", "keys": 5}
         with mock.patch.object(wq, "send_guarded_console_command", side_effect=send):
             self.reset_stage()
-            wq.run_visits_stage(self.res, self.evidence, sky_ok=True, sender=object(), capture=lambda l: {"path": l}, wait=lambda s: self.t.update(now=self.t["now"] + s) or False, sample=self.sample_fn(self.PASSING), alive=lambda: True,
+            wq.run_visits_stage(self.res, self.evidence, sender=object(), capture=lambda l: {"path": l}, wait=lambda s: self.t.update(now=self.t["now"] + s) or False, sample=self.sample_fn(self.PASSING), alive=lambda: True,
                                 crash_probe=lambda: None, finish=self.finish, mark=lambda e: None, since_launch=lambda: 0.0, latest_crash=lambda: None, clock=lambda: self.t["now"])
         self.assertEqual([["visit-whiterun-before", "visit-whiterun-open"], ["visit-dungeon-before", "visit-dungeon-open"]], got)
         self.assertEqual(["visit-dungeon-before"], self.res["visits"]["whiterun"]["lighting"]["screenshots"])
@@ -236,7 +232,7 @@ class Stage(unittest.TestCase):
         self.assertTrue(self.run_stage(self.sample_fn(["riverwood", "loading"] + ["whiterun"] * 200), probe_open=True))
         retry = self.res["visits"]["dungeon"]["coc_retry"]
         self.assertEqual(("REFUSED", "CONSOLE_LEFT_OPEN", 0, True, ["visit-whiterun-before", "visit-dungeon-before", "visit-dungeon-retry-probe"]), (retry["status"], retry["reason"], retry["keys"], not retry["console_probe"]["closed"], self.labels))
-        f, loaded = _slc.sample_frame, {"verified": True, "source": "skylink_loaded_world", "reason": "SKYLINK_LOADED_WORLD"}
+        f, loaded = _slc.sample_frame, {"verified": True, "source": "native_loaded_world", "reason": "NATIVE_LOADED_WORLD"}
         night = lambda l, c: f(l, console=c, night=True, gray_panel=True)
         proofs = [wq._console_open_proof(a, b, b, loaded) for a, b in ((f("b", console=True), f("a")), (night("b", False), night("o", True)), (f("b"), f("o", console=True)))]
         self.assertEqual([("brightening", "CONSOLE_STATE_UNCERTAIN"), ("brightening", "OPEN_PROOF"), ("darkening", "OPEN_PROOF")], [(p["direction"], p["reason"]) for p in proofs])
@@ -246,7 +242,7 @@ class Stage(unittest.TestCase):
         self.assertEqual(("darkening", "OPEN_PROOF", False), (lambda q: (q["direction"], q["reason"], wq._postload_console_panel_proof(mic)["panel_detected"]))(wq._console_open_proof(f("b"), mic, mic, loaded)))
 
     def test_mixed_shift_without_panel_is_not_open_proof(self):  # R3 P3: a checkerboard shift nets to "mixed" yet exceeds the threshold
-        f, loaded = _slc.sample_frame, {"verified": True, "source": "skylink_loaded_world", "reason": "SKYLINK_LOADED_WORLD"}
+        f, loaded = _slc.sample_frame, {"verified": True, "source": "native_loaded_world", "reason": "NATIVE_LOADED_WORLD"}
         mixed = _slc._mod_grid(f("m"), lambda i, v: v + 10.0 if i % 2 else v - 10.0)
         p = wq._console_open_proof(f("b"), mixed, mixed, loaded)
         self.assertEqual(("mixed", "CONSOLE_STATE_UNCERTAIN", True), (p["direction"], p["reason"], p["grid_delta"] > p["threshold"]))

@@ -12,18 +12,6 @@ def _os_or(fn, default):
 def _plugins(folder): return _os_or(lambda: [p for p in folder.iterdir() if p.is_file() and p.suffix.casefold() in PLUGIN_SUFFIXES], [])
 def _matches(name, base): return (low := name.casefold()) == (base := base.casefold()) or low.startswith(base + " - ")
 def _read_json(path): return raw if isinstance(raw := read_json_or(Path(path), {}), dict) else {}
-def _stamp(folder):
-    if stamps := [p.stat().st_mtime for p in _plugins(folder)]: return stamps
-    return [max(files)] if (files := _os_or(lambda: [p.stat().st_mtime for p in folder.rglob("*") if p.is_file()], [])) else []
-def lod_status(mods_dir, enabled_mods, spec):
-    spec = spec or {}
-    bases = [str(n) for n in spec.get("outputs", [])]
-    present = sorted(n for n in _os_or(lambda: [p.name for p in mods_dir.iterdir() if p.is_dir()], []) if any(_matches(n, b) for b in bases))
-    skip, stamps = {n.casefold() for n in present + bases}, [t for name in present for t in _stamp(mods_dir / name)]
-    result = {"mode": spec.get("mode", "owner-run"), "outputs": present, "newer": [], "steps": list(spec.get("steps", []))}
-    if not present or not stamps: return dict(result, status="MISSING")
-    result["newer"] = [m for m in enabled_mods if m.casefold() not in skip and any(p.stat().st_mtime > min(stamps) for p in _plugins(mods_dir / m))]
-    return dict(result, status="STALE" if result["newer"] else "CURRENT")
 def place_lod_plugins(names, is_master, tail=(), masters_of=None):
     names, extra = list(names), {str(n).casefold() for n in tail}
     found = {n.casefold(): n for n in names if n.casefold() in LOD_PLUGIN_KEYS}

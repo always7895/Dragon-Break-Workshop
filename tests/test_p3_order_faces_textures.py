@@ -107,7 +107,10 @@ class FaceForwardTests(Base):
         write_plugin(self.mods / "Patch" / "Patch.esp", ["Skyrim.esm", "Gone.esp"], {b"NPC_": {NPC: self.subs([0x01000800], [(b"SPLO", u32(0x02000800))])}})
         write_plugin(self.mods / "Fill" / "Fill.esp", ["Skyrim.esm", "Gone.esp", "Patch.esp"], {b"NPC_": {NPC: self.subs([0x01000800], [(b"SPLO", u32(0x03000800)), (b"FULL", "吸血鬼".encode("utf-8") + b"\x00")])}})
         self.order, self.names, self.state = ["Patch", "Fill"], ["Skyrim.esm", "Patch.esp", "Fill.esp"], self.base / "state.json"
-    load_order = lambda self: {"mods_dir": self.mods, "mods_lowest_first": self.order, "game_data": self.game, "plugin_names": self.names}
+    def load_order(self):
+        (self.base / "modlist.txt").write_text("".join(f"+{m}\n" for m in reversed(self.order)), encoding="utf-8")
+        (self.base / "plugins.txt").write_text("".join(f"*{n}\n" for n in self.names), encoding="utf-8")
+        return {"mods_dir": self.mods, "mods_lowest_first": self.order, "game_data": self.game, "plugin_names": self.names}
     def test_detect_copy_rerun_and_canonical_order(self):
         self.assertEqual([(("skyrim.esm", "00000800"), "fill.esp", "skyrim.esm")], [(k, w, s) for k, w, s, _ in ff.detect(ff._load_order(self.load_order()))])
         res = ff.run(self.load_order(), self.base, self.state)
@@ -117,7 +120,7 @@ class FaceForwardTests(Base):
         mine, theirs = ff._raw_npcs(plugin, {("skyrim.esm", "00000800")})[("skyrim.esm", "00000800")][1], ff._raw_npcs(self.mods / "Fill" / "Fill.esp", {("skyrim.esm", "00000800")})[("skyrim.esm", "00000800")][1]
         keep = lambda subs: [(t, p) for t, p in subs if t not in ff.FACE_TAGS]
         self.assertTrue(keep(theirs) == keep(mine) and (b"FULL", "吸血鬼".encode("utf-8") + b"\x00") in mine and [p for t, p in chk.npc_records(plugin)[("skyrim.esm", "00000800")]["face"] if t == b"PNAM"] == [b"skyrim.esm:%06x" % HEAD_HAIR]
-                        and ff.hashlib.sha256(data).hexdigest() == ff.json.loads((folder / ff.RECEIPT).read_text(encoding="utf-8"))["files"][ff.PLUGIN])
+                        and hashlib.sha256(data).hexdigest() == json.loads((folder / ff.RECEIPT).read_text(encoding="utf-8"))["files"][ff.PLUGIN])
         self.assertEqual("CURRENT", ff.run(self.load_order(), self.base, self.state)["status"])
         (self.mods / "Patch" / "Patch.esp").write_bytes((self.mods / "Patch" / "Patch.esp").read_bytes() + b"\x00")
         self.assertNotEqual("CURRENT", ff.run(self.load_order(), self.base, self.state)["status"])
@@ -175,7 +178,7 @@ class FaceForwardProfileTests(FakeMO2, unittest.TestCase):
         finally: ff.run = orig
         self.assertEqual(["*ZZ-Base.esp", ff.PLUGIN, "*AA-Fill.esp"], (self.ctx.profile_dir / "plugins.txt").read_text(encoding="utf-8").splitlines())
     def test_current_status_repairs_only_out_of_order_profile(self):
-        import modops_synthesis as synthesis; folder = self.mo2 / "mods" / ff.MOD
+        folder = self.mo2 / "mods" / ff.MOD
         current = {"status": "CURRENT", "changed": False, "npcs": ["skyrim.esm:00000800"]}
         modops.write_profile(self.ctx, self.entries)
         with mock.patch.object(ff, "run", return_value=current), mock.patch.object(modops, "write_profile", wraps=modops.write_profile) as wp:
@@ -199,17 +202,6 @@ class FaceForwardProfileTests(FakeMO2, unittest.TestCase):
             self.assertEqual(0, wp.call_count)
             self.rows("modlist.txt", ["-" + ff.MOD, "+" + ff.MOD, "+" + tr.FILL_MOD, "+Provider"])
             modops.go_face_forward(self.ctx, self.entries); self.assertEqual(0, wp.call_count)
-            synth_out = self.mo2 / "mods" / "Synthesis Output"; synth_out.mkdir()
-            (synth_out / "Synthesis.esp").write_bytes(real_tes4())
-            modops.write_json(synth_out / synthesis.RECEIPT, {"schema": "modops.synthesis-receipt.v1", "plugins": ["Synthesis.esp"], "files": synthesis._tree(synth_out, exclude=(synthesis.RECEIPT,))})
-            modops.write_json(self.ctx.catalogue, {"entries": [], "synthesis": {"enabled": True, "output_mod": "Synthesis Output", "outputs": ["Synthesis.esp"], "patchers": {"Example": {}}}})
-            self.rows("modlist.txt", ["+" + ff.MOD, "+" + tr.FILL_MOD, "+Synthesis Output", "+Provider"])
-            self.rows("plugins.txt", ["*ZZ-Base.esp", "*AA-Fill.esp", "*Synthesis.esp", "*" + ff.PLUGIN])
-            self.rows("loadorder.txt", ["ZZ-Base.esp", "AA-Fill.esp", "Synthesis.esp", ff.PLUGIN])
-            modops.go_face_forward(self.ctx, self.entries); self.assertEqual(1, wp.call_count)
-            for fn, star in (("plugins.txt", "*"), ("loadorder.txt", "")):
-                rows = (self.ctx.profile_dir / fn).read_text(encoding="utf-8").splitlines()
-                self.assertEqual([star + "ZZ-Base.esp", star + "AA-Fill.esp", star + ff.PLUGIN, star + "Synthesis.esp"], rows[-4:])
             wp.reset_mock(); modops.go_face_forward(self.ctx, self.entries)
             self.assertEqual(0, wp.call_count); (folder / ff.PLUGIN).write_bytes(tes4(["ZZ-Base.esp"]))
             modops.write_json(self.ctx.catalogue, {"entries": []}); (self.mo2 / "mods" / "Extra").mkdir()
@@ -255,28 +247,24 @@ class FillViewTests(_fill.ChtFillGoSmoke):
                         and "*" + ff.PLUGIN in (profile / "plugins.txt").read_text(encoding="utf-8")
                         and ff.PLUGIN not in self.receipt()["inputs"]["active_plugins"] and modops.repair_active_masters(self.ctx) == [])
     def test_fill_tail_order_with_header_face_forward_and_synthesis(self):
-        import modops_synthesis as synthesis; first = modops.generate_cht_fill(self.ctx)
+        first = modops.generate_cht_fill(self.ctx)
         folder = self.mo2 / "mods" / ff.MOD; folder.mkdir()
         (folder / ff.PLUGIN).write_bytes(plugin_bytes([group("WEAP", record("WEAP", 0x800, [tsub("FULL", z("Iron Sword"))]))], masters=("A.esp", first["plugins"][0])))
         modops.write_json(folder / ff.RECEIPT, {"schema": ff.SCHEMA, "mod": ff.MOD, "plugins": [ff.PLUGIN]})
-        self.mod("Synthesis Output", "Synthesis.esp", "Iron Sword")
-        synth_out = self.mo2 / "mods" / "Synthesis Output"
-        modops.write_json(synth_out / synthesis.RECEIPT, {"schema": "modops.synthesis-receipt.v1", "plugins": ["Synthesis.esp"], "files": synthesis._tree(synth_out, exclude=(synthesis.RECEIPT,))})
-        modops.write_json(self.ctx.catalogue, {"entries": [], "synthesis": {"enabled": True, "output_mod": "Synthesis Output", "outputs": ["Synthesis.esp"], "patchers": {"Example": {}}}})
         profile = self.ctx.profile_dir
-        sep = next(p.name for p in (self.mo2 / "mods").glob("ModOps Generated *_separator"))
+        sep = next(p.name for p in (self.mo2 / "mods").glob("自動產生*_separator"))
         def scramble(fill_plugins):
-            self.profile(f"\n# Generated by Dragon Break Workshop\n+{tr.FILL_MOD}\n+{ff.MOD}\n+{ff.MOD}\n-{sep}\n+Synthesis Output\n+B\n+A\n",
-                         "\n".join(["*A.esp", "*B.esp", "*Synthesis.esp", "*" + ff.PLUGIN, *("*" + p for p in fill_plugins)]) + "\n")
-            (profile / "loadorder.txt").write_text("\n".join(["A.esp", "B.esp", "Synthesis.esp", ff.PLUGIN, *fill_plugins]) + "\n", encoding="utf-8")
+            self.profile(f"\n# Generated by Dragon Break Workshop\n+{tr.FILL_MOD}\n+{ff.MOD}\n+{ff.MOD}\n-{sep}\n+B\n+A\n",
+                         "\n".join(["*A.esp", "*B.esp", "*" + ff.PLUGIN, *("*" + p for p in fill_plugins)]) + "\n")
+            (profile / "loadorder.txt").write_text("\n".join(["A.esp", "B.esp", ff.PLUGIN, *fill_plugins]) + "\n", encoding="utf-8")
         def assert_order(fill_plugins):
             mods = (profile / "modlist.txt").read_text(encoding="utf-8").splitlines()
             self.assertEqual(["", "# Generated by Dragon Break Workshop", "+" + ff.MOD, "+" + tr.FILL_MOD], mods[:4])
             self.assertEqual(1, mods.count("+" + ff.MOD))
             for fn in ("plugins.txt", "loadorder.txt"):
                 rows = [r.lstrip("*") for r in (profile / fn).read_text(encoding="utf-8").splitlines() if r.strip()]
-                ff_pos, synth_pos = rows.index(ff.PLUGIN), rows.index("Synthesis.esp")
-                self.assertTrue(all(rows.index(pl) < ff_pos for pl in fill_plugins) and ff_pos < synth_pos, fn)
+                ff_pos = rows.index(ff.PLUGIN)
+                self.assertTrue(all(rows.index(pl) < ff_pos for pl in fill_plugins), fn)
             self.assertEqual([], modops.repair_active_masters(self.ctx))
         scramble(first["plugins"]); cached = modops.generate_cht_fill(self.ctx)
         self.assertTrue(cached["cached"]); assert_order(cached["plugins"])
@@ -503,7 +491,7 @@ class CatalogueAndOrder(unittest.TestCase):
                           ["TexGen Output - E114", "xLODGen Terrain Output - E113", "PGPatcher Output", "Alpha", "EasyNPC Output Backup", "DynDOLOD Output Old"]),
                          (len(cozy["exclude_files"]), len(modops.normalized_exclusions(cozy)), set(modops.normalized_exclusions(kagouti)), modops.normalized_exclusions(v68), got, pgpatcher_priority(["A", "B"]), pgpatcher_priority(got),
                           pgpatcher_priority(["Alpha", "EasyNPC Output Backup", "TexGen Output - E114", "xLODGen Terrain Output - E113", "DynDOLOD Output Old", "PGPatcher Output"])))
-        self.assertTrue("cozy campfires 1.0" not in mods and not any("torch permanent" in m for m in mods) and mead["enabled"] is False and mead["keep_installed"] is True and mead["disabled_reason"] and not any(k[0].startswith("xocco3") for k in allowed) and allowed[key].startswith("unverified, vanilla placement"))
+        self.assertTrue("cozy campfires 1.0" not in mods and not any("torch permanent" in m for m in mods) and mead["enabled"] is False and mead["keep_installed"] is True and (mead.get("disabled_reason") or mead["exclude_reason"]) and not any(k[0].startswith("xocco3") for k in allowed) and allowed[key].startswith("unverified, vanilla placement"))
 class LocalExclusionAndProfile(FakeMO2, unittest.TestCase):
     def test_local_exclude_files_and_non_local(self):
         mod, nexus = self.mo2 / "mods" / "Local Torch", self.mo2 / "mods" / "Nexus Mod" / "meshes"
@@ -526,15 +514,14 @@ class LocalExclusionAndProfile(FakeMO2, unittest.TestCase):
         self.assertLess(rows.index("DynDOLOD Output - E115"), rows.index("PGPatcher Output"))
         for other in ("Alpha", "Beta", "Gamma"): self.assertLess(rows.index("PGPatcher Output"), rows.index(other))
 class LocalHidden(FakeMO2, unittest.TestCase):
-    def test_existing_mohidden_and_fingerprint_listing(self):
+    def test_existing_mohidden(self):
         folder = self.mo2 / "mods" / "Local Torch" / "meshes"; folder.mkdir(parents=True)
         row = {"name": "Local Torch", "kind": "local", "enabled": True, "exclude_files": ["meshes/torch.nif"]}
-        self.assertEqual([], modops.hidden_local_files(self.ctx, [row]))
         (folder / "torch.nif").write_bytes(b"new"); (folder / "torch.nif.mohidden").write_bytes(b"old")
         out = io.StringIO()
         with mock.patch.object(modops, "snapshot") as snap, redirect_stdout(out): hidden = modops.hide_excluded_local_files(self.ctx, [row])
-        self.assertEqual(([str(folder / "torch.nif")], {folder / "torch.nif", folder / "torch.nif.mohidden"}, b"new", ["Local Torch/meshes/torch.nif"]),
-                         (hidden, set(snap.call_args.kwargs["mod_files"]), (folder / "torch.nif.mohidden").read_bytes(), modops.hidden_local_files(self.ctx, [row])))
+        self.assertEqual(([str(folder / "torch.nif")], {folder / "torch.nif", folder / "torch.nif.mohidden"}, b"new"),
+                         (hidden, set(snap.call_args.kwargs["mod_files"]), (folder / "torch.nif.mohidden").read_bytes()))
         self.assertTrue(not (folder / "torch.nif").exists() and "snapshotted, then replaced" in out.getvalue())
 class PgpatcherRerunAndLean(_lean.LeanBase, unittest.TestCase):
     def test_signature_and_lean_safety(self):
@@ -589,11 +576,6 @@ class TextureTierGo(FakeMO2, unittest.TestCase):
         self.catalog(self.entries + [self.entry("Stale Mod", kind="nexus", modid=8, fileid=999, variants={"2K": 200, "4K": 300})])
         rows_s, out_s = self.run_tier(self.facts(32, 2160))
         self.assertTrue((next(r for r in rows_s if r["name"] == "Stale Mod")["fileid"], self.ctx._texture_stale) == (999, ["Stale Mod"]) and "1 stale_variant_map" in out_s)
-        t2_path = Path("D:/t/dbw-plan/wt-P3-T2/config/modlist-catalog.json")
-        if t2_path.is_file():
-            self.ctx._texture_tier = "4K"
-            changes, _ = modops.apply_texture_variants(self.ctx, json.loads(t2_path.read_text(encoding="utf-8"))["entries"])
-            self.assertEqual((["Faultier's PBR Armors and Clothes - 4K Main"], 55), (self.ctx._texture_stale, len(changes)))
     def test_install_decisions_optional_4k_and_reinstall_markers(self):
         self.run_tier(self.facts(12, 1080))
         tex = next(r for r in modops.read_catalogue(self.ctx) if r["name"] == "Tex Mod")
@@ -612,9 +594,9 @@ class TextureTierGo(FakeMO2, unittest.TestCase):
         self.assertEqual((200, "two.7z", 0, True, [("Tex Mod", 300)]),
                          (t_keep["fileid"], t_keep["archive"], probe.call_args.kwargs["wait_seconds"], probe.call_args.kwargs["inventory_only"], [(o["name"], o["fileid"]) for o in self.ctx._texture_optional]))
         page = self.base / "click.html"
-        modops.nexus_click_page([t_keep], page, optional=self.ctx._texture_optional)
+        fixture.click_page([t_keep], page, optional=self.ctx._texture_optional)
         pt = page.read_text(encoding="utf-8")
-        self.assertTrue("optional 4K upgrades" in pt and "file_id=300" in pt); self.setUp()
+        self.assertTrue("<h3>畫質升級" in pt and "file_id=300" in pt); self.setUp()
         self.installed(200)
         with mock.patch.object(modops, "resolve_nexus", return_value={"Tex Mod": self.base / "a.7z"}):
             rows_up, _ = self.run_tier(self.facts(32, 2160))

@@ -114,8 +114,7 @@ class MultiWave(FakeCuration, unittest.TestCase):
         self.assertEqual(([3, 1, 0], [3, 3, 3]), ([w["global_auto_direct"] for w in rep["waves"]], [w["count"] for w in rep["waves"]]))
         self.assertEqual((9, 4, 4, 5, False, True), (rep["total_curated"], rep["total_auto_direct"], rep["global_auto_direct"],
                                                      rep["click_count"], rep["applied"], rep["all_grow_ok"]))
-        side = json.loads(page.with_suffix(".json").read_text(encoding="utf-8"))
-        self.assertEqual(5, len({(r["modid"], r["fileid"]) for r in side["rows"]}))
+        self.assertEqual((5, 5), (len({(r["modid"], r["fileid"]) for r in rep["click_rows"]}), page.read_text(encoding="utf-8").count("Slow download") and page.read_text(encoding="utf-8").count('data-kind="expansion"')))
         self.assertEqual({"path": str(page), "count": 5}, rep["click_page"])
         self.assertEqual(before, self.ctx.catalogue.read_bytes())
         self.assertEqual([], list(self.ctx.mo2.rglob("modops-nexus-click-*")))
@@ -125,8 +124,8 @@ class MultiWave(FakeCuration, unittest.TestCase):
         names = [e["name"] for e in json.loads(self.ctx.catalogue.read_text(encoding="utf-8"))["entries"]]
         self.assertEqual(7, len(names))
         self.assertEqual(1, len(list(self.ctx.catalogue.parent.glob(self.ctx.catalogue.name + ".backup-*"))))
-        self.assertEqual(str(self.ctx.mo2 / "downloads" / "modops-nexus-click-2500.html"), rep["click_page"]["path"])
-        self.assertEqual(2, len(json.loads((self.ctx.mo2 / "downloads" / "modops-nexus-click-2500.json").read_text(encoding="utf-8"))["rows"]))
+        self.assertEqual(str(self.ctx.downloads / "modops-nexus-click.html"), rep["click_page"]["path"])  # the one owner page
+        self.assertEqual(2, len(json.loads((self.ctx.downloads / ".modops-owner-click-state.json").read_text(encoding="utf-8"))["expansions"]))
     def test_invalid_target_tiers(self):
         for bad in (1500, 2250, 10500, "3000", None):
             with self.subTest(tier=bad), self.assertRaises(ValueError):
@@ -135,35 +134,32 @@ class MultiWave(FakeCuration, unittest.TestCase):
         self.catalog([self.entry("BaseMod", modid=10, fileid=100), self.entry("Tex", kind="nexus", modid=77, fileid=1, variants={"2K": 1, "4K": 99})])
         def fake_batch(ctx, tier, *, click_output, **_kw):
             rows = [{"modid": 5, "fileid": 50, "name": "Shared"}, {"modid": 77, "fileid": 99, "name": "Tex 4K"}, {"modid": 6 + tier, "fileid": 1, "name": "Own"}]
-            src.write_click_list_html(click_output, "w", rows)
-            return tier_batch(1, 1, 3, 1)
+            return {**tier_batch(1, 1, 3, 1), "click_rows": rows}
         page = self.base / "all.html"
         with mock.patch.object(src, "curate_tier_batch", fake_batch):
             rep = src.curate_to_tier(self.ctx, 2500, click_output=page, include_4k_upgrades=True)
-        rows = json.loads(page.with_suffix(".json").read_text(encoding="utf-8"))["rows"]
+        rows = rep["click_rows"]
         self.assertEqual([(5, 50), (77, 99), (2006, 1), (2506, 1)], [(r["modid"], r["fileid"]) for r in rows])
         self.assertEqual((4, 2, 2), (rep["click_count"], rep["total_curated"], rep["global_auto_direct"]))
         rep = src.curate_to_tier(self.ctx, 2000, click_output=page, include_4k_upgrades=True, global_sources_path=self.gsrc,
                                  step_budget=1, max_calls_per_wave=5, github_fn=github_release, query_fn=self.query, slots_path=self.slots)
-        rows = json.loads(page.with_suffix(".json").read_text(encoding="utf-8"))["rows"]
+        rows = rep["click_rows"]
         self.assertEqual([("4K_TEXTURE_UPGRADE", 77, 99)], [(r["reason"], r["modid"], r["fileid"]) for r in rows])
     def test_failed_wave_does_not_leak_clicks_totals_or_batch_files(self):
         page = self.base / "fail_wave.html"
         def fake_batch(ctx, tier, *, output_path, click_output, **_kw):
             Path(output_path).write_text(json.dumps({"tier": tier}), encoding="utf-8")
-            src.write_click_list_html(click_output, "w", [{"modid": tier, "fileid": 1, "name": f"M{tier}"}])
-            return tier_batch(500, 20, 1, 15) if tier == 2000 else tier_batch(120, 10, 1, 5, "CAP")
+            return {**(tier_batch(500, 20, 1, 15) if tier == 2000 else tier_batch(120, 10, 1, 5, "CAP")), "click_rows": [{"modid": tier, "fileid": 1, "name": f"M{tier}"}]}
         with mock.patch.object(src, "curate_tier_batch", fake_batch):
             rep = src.curate_to_tier(self.ctx, 2500, click_output=page, apply=True)
         self.assertEqual((500, 20, 15, 1, True, False), (rep["total_curated"], rep["total_auto_direct"],
                                                          rep["global_auto_direct"], rep["click_count"], rep["applied"], rep["all_grow_ok"]))
         self.assertTrue((self.ctx.mo2 / "modops" / "tier-2000-batch.json").is_file())
         self.assertFalse((self.ctx.mo2 / "modops" / "tier-2500-batch.json").exists())
-        rows = json.loads(page.with_suffix(".json").read_text(encoding="utf-8"))["rows"]
+        rows = rep["click_rows"]
         self.assertEqual([2000], [r["modid"] for r in rows])
-        existing_page = put(self.ctx.mo2 / "downloads" / "modops-nexus-click-2500.html", "KEEP_ME")
+        existing_page = put(self.ctx.downloads / "modops-nexus-click.html", "KEEP_ME")
         def fail_first(ctx, tier, *, output_path, click_output, **_kw):
-            src.write_click_list_html(click_output, "w", [])
             return tier_batch(error="ERR")
         with mock.patch.object(src, "curate_tier_batch", fail_first):
             rep0 = src.curate_to_tier(self.ctx, 2500, apply=True)
@@ -174,7 +170,6 @@ class MultiWave(FakeCuration, unittest.TestCase):
         seen = []
         def fake_batch(ctx, tier, *, target_count, output_path, click_output, **_kw):
             seen.append((tier, target_count))
-            src.write_click_list_html(click_output, "w", [])
             return tier_batch(error="STOP")
         with mock.patch.object(src, "curate_tier_batch", fake_batch):
             src.curate_to_tier(self.ctx, 2500)

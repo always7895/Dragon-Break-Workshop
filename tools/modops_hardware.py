@@ -1,10 +1,10 @@
 """DXGI 1.6 hardware probe: GPU, HDR output, texture tier and upscaler plan."""
-import ctypes, hashlib, itertools, json, os, re, shutil, subprocess, sys, time, uuid
+import ctypes, datetime, hashlib, itertools, json, os, re, shutil, subprocess, sys, time, uuid
 from collections import Counter
 from ctypes import wintypes as w
 from pathlib import Path
 from types import SimpleNamespace
-from modops_shared import read_json, read_json_or, run_hidden, write_json
+from modops_shared import read_json, read_json_or, run_hidden, say, write_json
 HARDWARE_SCHEMA, GIB = "modops.hardware-report.v2", 2**30
 # DXGI_ADAPTER_FLAG3_SOFTWARE is 0x2 (0x4 is ACG_COMPATIBLE and is set on real GPUs).
 SOFTWARE_VENDOR, FLAG3_SOFTWARE, HDR10_COLOR_SPACE, HIGH_PERFORMANCE = 0x1414, 0x2, 12, 2
@@ -24,12 +24,13 @@ D3D12_RAYTRACING_TIER_1_0 = 10
 UW_4K_PIXELS, UW_4K_VRAM_GIB = 4_950_000, 20
 # (reason, cap): lowest applicable cap wins; each sits below the size tier that needs the missing resource.
 TIER_CAPS = {"RAM_16GIB_OR_LESS": 2000, "HDD_STORAGE": 2500, "VRAM_BELOW_8GIB": 2000, "VRAM_BELOW_6GIB": 1000}
+# What a PC gets: the first size whose RAM, graphics memory and free disk (GiB, installed) all fit; 0 is the small base list.
+SIZE_LADDER = ((1500, 32, 10, 220), (1000, 16, 6, 150), (0, 8, 0, 45))  # shortcut: ends at the largest live-verified size; add a row when a larger one passes
+MIN_WINDOWS_BUILD = 17763  # Windows 10 1809: Qt 6 in MO2 needs it
 ERROR_INSUFFICIENT_BUFFER, CCD_ATTEMPTS = 122, 4
 AUTOHDR_KEY, AUTOHDR_GLOBAL = r"Software\Microsoft\DirectX\UserGpuPreferences", "DirectXUserGlobalSettings"
 # (min ratio, aspect, fov_world, fov_1st, safe_zone_x); None keeps the game default FOV.
 ASPECTS = ((3.00, "32:9", 105.0, 95.0, 0.25), (2.05, "21:9", 95.0, 90.0, 0.125), (1.68, "16:9", None, None, 0.0), (1.55, "16:10", None, None, 0.0))
-# (size tier, min RAM GiB, min VRAM GiB, min free disk GiB), first match wins; disk matches modops_bootstrap.TIER_GB.
-SIZE_RULES = ((1500, 30, 10, 220), (1000, 16, 6, 150))
 IID_FACTORY6 = "{c1b6694f-ff09-44a9-b03c-77900a0a1d17}"
 IID_ADAPTER4 = "{3c8d99d1-4fbf-4181-a82c-af66bf7bd24e}"
 IID_OUTPUT6 = "{068346e8-aaec-4b84-add7-137f513f77a1}"
@@ -57,6 +58,22 @@ def memory_status():
     return ms if _api("kernel32", "GlobalMemoryStatusEx", w.BOOL, ctypes.POINTER(MEMORY_STATUS))(ctypes.byref(ms)) else None
 def has_battery():  # BatteryFlag 128: none; 255 (unknown) counts
     try: return bool(_api("kernel32", "GetSystemPowerStatus", w.BOOL, ctypes.c_void_p)(s := (w.DWORD * 3)())) and s[0] >> 8 & 0xFF != 128
+    except (AttributeError, OSError): return False
+def session_of(pid):
+    ctypes.windll.kernel32.ProcessIdToSessionId(pid, ctypes.byref(found := w.DWORD()))
+    return found.value
+def screen_taken():  # a full-screen program, a full-screen game or a presentation
+    ctypes.windll.shell32.SHQueryUserNotificationState(ctypes.byref(state := ctypes.c_int()))
+    return state.value in (2, 3, 4)
+def gamepad_used():
+    """A button, trigger or stick is held within one second: Windows does not count a gamepad as input."""
+    pad = (ctypes.c_uint8 * 16)()  # XINPUT_STATE: packet, buttons, two triggers, four sticks
+    here = lambda i: not ctypes.windll.xinput1_4.XInputGetState(i, pad)
+    held = lambda: any(pad[4:6]) or max(pad[6:8]) > 60 or any(abs(int.from_bytes(bytes(pad[k:k + 2]), "little", signed=True)) > 12000 for k in (8, 10, 12, 14))
+    pads = [i for i in range(4) if here(i)]  # an empty slot is slow to ask: once
+    return any(here(i) and held() or time.sleep(0.1) for _ in range(10) for i in pads)
+def on_battery():
+    try: return bool(_api("kernel32", "GetSystemPowerStatus", w.BOOL, ctypes.c_void_p)(s := (w.DWORD * 3)())) and s[0] & 0xFF == 0  # ACLineStatus
     except (AttributeError, OSError): return False
 def nvapi_vrr():
     """VRR possible and requested on the primary display; None: unknown (AMD/Intel, asleep)."""
@@ -120,16 +137,26 @@ class DxgiDisplayBackend:
         return {"width": pw or (d.rect.right - d.rect.left), "height": ph or (d.rect.bottom - d.rect.top), "refresh_hz": hz, "color_space": d.color_space,
                 "max_luminance": round(d.max_lum, 1), "sdr_white_raw": white, "device": d.name}
     def system_memory_bytes(self): return getattr(memory_status(), "total_phys", 0)
-    def storage_is_hdd(self, path):
+    def _storage(self, path, prop):  # raw answer of IOCTL_STORAGE_QUERY_PROPERTY
         drive = os.path.splitdrive(os.path.abspath(path))[0]
         create = _api("kernel32", "CreateFileW", w.HANDLE, w.LPCWSTR, w.DWORD, w.DWORD, ctypes.c_void_p, w.DWORD, w.DWORD, w.HANDLE)
         handle = create("\\\\.\\" + drive, 0, 3, None, 3, 0, None) if drive else None
-        if handle in (None, w.HANDLE(-1).value): return None
+        if handle in (None, w.HANDLE(-1).value): return b""
         ioctl = _api("kernel32", "DeviceIoControl", w.BOOL, w.HANDLE, w.DWORD, ctypes.c_void_p, w.DWORD, ctypes.c_void_p, w.DWORD, ctypes.POINTER(w.DWORD), ctypes.c_void_p)
-        query, out, n = (w.DWORD * 3)(7, 0, 0), (w.DWORD * 3)(), w.DWORD()  # StorageDeviceSeekPenaltyProperty
-        try: ok = ioctl(handle, 0x2D1400, query, 12, out, 12, ctypes.byref(n), None)
+        query, out, n = (w.DWORD * 3)(prop, 0, 0), ctypes.create_string_buffer(1024), w.DWORD()
+        try: ok = ioctl(handle, 0x2D1400, query, 12, out, 1024, ctypes.byref(n), None)
         finally: _api("kernel32", "CloseHandle", w.BOOL, w.HANDLE)(handle)
-        return bool(out[2] & 0xFF) if ok and n.value >= 9 else None
+        return out.raw[:n.value] if ok else b""
+    def storage_is_hdd(self, path): return bool(raw[8]) if len(raw := self._storage(path, 7)) >= 9 else None  # StorageDeviceSeekPenaltyProperty
+    def drives(self):
+        """Internal NTFS drives: a USB disk is never chosen, and MO2 needs NTFS."""
+        rows, fs = [], ctypes.create_unicode_buffer(32)
+        volume = _api("kernel32", "GetVolumeInformationW", w.BOOL, w.LPCWSTR, *[ctypes.c_void_p] * 5, w.LPWSTR, w.DWORD)
+        for root in (f"{c}:\\" for c in "CDEFGHIJKLMNOPQRSTUVWXYZAB"):
+            if _api("kernel32", "GetDriveTypeW", w.UINT, w.LPCWSTR)(root) != 3 or not volume(root, *[None] * 5, fs, 32): continue
+            if fs.value == "NTFS" and self._storage(root, 0)[28:29] != b"\x07":  # BusTypeUsb
+                rows.append({"drive": root[:2], "free_gib": shutil.disk_usage(root).free / GIB, "hdd": self.storage_is_hdd(root)})
+        return rows
     def autohdr_enabled(self, game_exe=None): return read_autohdr(game_exe)
 _AUTOHDR_TOKEN_RE = re.compile(r"(?:^|;)\s*AutoHDREnable=(\d+)\s*(?=;|\Z)", re.I)
 _AUTOHDR_EXE_RE = re.compile(r"^[A-Za-z]:\\(?:[^<>:\"/\\|?*\x00-\x1f]+\\)*skyrimse\.exe\Z", re.I)
@@ -220,16 +247,62 @@ def probe_hdr_display(adapter_luid=None, *, backend=None):
             "hdr_supported": hdr or (raw.get("max_luminance") or 0) >= 400, "hdr_active": hdr,
             "sdr_white_nits": round(white / 1000.0 * 80.0, 1) if white else (203.0 if hdr else 80.0),
             "peak_nits": (raw.get("max_luminance") or 1000.0) if hdr else 80.0}
-def recommend_tiers(gpu_info, display_info, ram_bytes, nvme_free_bytes, *, scale_cfg, storage_hdd=None):
+def recommend_tiers(gpu_info, display_info, ram_bytes, *, scale_cfg, storage_hdd=None):
     tiers, vram = scale_cfg["texture_tiers"], vram_gib(gpu_info["vram_bytes"])
     height, pixels = display_info.get("height") or 0, (display_info.get("width") or 0) * (display_info.get("height") or 0)
     tall = lambda t: height >= tiers[t].get("min_display_height", 0) or t == "4K" and pixels >= UW_4K_PIXELS and vram >= UW_4K_VRAM_GIB
     fits = lambda t: vram >= tiers[t]["min_vram_gib"] and tall(t)
     texture = "4K" if fits("4K") else "2K" if fits("2K") else "1K"
-    size = next((s for s, ram, v, disk in SIZE_RULES if ram_bytes >= ram * GIB and vram >= v and nvme_free_bytes >= disk * GIB), "smoke")
     caps = [r for r, hit in (("RAM_16GIB_OR_LESS", ram_bytes <= 16 * GIB), ("HDD_STORAGE", storage_hdd is True), ("VRAM_BELOW_8GIB", vram < LOW_VRAM_GIB), ("VRAM_BELOW_6GIB", vram < 6)) if hit]
-    return {"size_tier": size, "texture_tier": texture, "needs_low_vram_pass": texture == "1K" and vram <= scale_cfg.get("low_vram_gib", LOW_VRAM_GIB),
+    return {"texture_tier": texture, "needs_low_vram_pass": texture == "1K" and vram <= scale_cfg.get("low_vram_gib", LOW_VRAM_GIB),
             "recommended_max_tier": min((TIER_CAPS[r] for r in caps), default=None), "tier_caps": caps}
+def graphics_preset(vram, display):  # a start value until C1 has measured; beyond 4K the pixels eat the graphics memory
+    fit = vram * min(1, 3840 * 2160 / max(1, (display.get("width") or 0) * (display.get("height") or 0)))
+    steps = (("ultra", 16), ("ultra-gi", 12), ("high", 8), ("medium", 6), ("low", 0))
+    return next(name for name, need in steps if fit >= need)
+def pc_facts(*, backend=None):
+    """Everything plan_pc needs; gpu is None while Windows has no graphics driver."""
+    b = backend or DxgiDisplayBackend()
+    try: gpu = select_primary_gpu(probe_dxgi_adapters(backend=b))
+    except HardwareError: gpu = None
+    native = _reg_read("HKLM", r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment", "PROCESSOR_ARCHITECTURE")  # an emulated x64 process sees AMD64
+    return {"ram_gib": b.system_memory_bytes() / GIB, "gpu": gpu,
+            "display": probe_hdr_display(gpu["luid"], backend=b) if gpu else {}, "drives": b.drives(),
+            "build": sys.getwindowsversion().build, "arm64": native == "ARM64", "on_battery": on_battery(), "audio": __import__("modops_audio").probe_default_audio_format()["code"]}
+def best_drive(drives, need=SIZE_LADDER[0][3]): return max(drives, key=lambda d: (d["free_gib"] >= need, d["hdd"] is not True, d["free_gib"]), default=None)
+def plan_pc(pc, *, scale_cfg, free_gib=None):
+    """List size, textures and start preset for this PC, or `refuse` with the reason; free_gib overrides the best drive (None: do not judge the disk)."""
+    ram, vram, build = pc["ram_gib"], vram_gib(pc["gpu"]["vram_bytes"]), pc["build"]
+    # 0.85: firmware and integrated graphics keep a share of the RAM
+    size = next((n for n, r, v, d in SIZE_LADDER if ram >= r * 0.85 and vram >= v and (free_gib is None or free_gib >= d)), None)
+    if pc["arm64"]: return {"refuse": say("pc", "arm")}
+    if build < MIN_WINDOWS_BUILD: return {"refuse": say("pc", "windows", build)}
+    if size is None:
+        _, least, _, disk = SIZE_LADDER[-1]
+        if ram < least * 0.85: return {"refuse": say("pc", "ram_short", f"{ram:.0f}", least)}
+        return {"refuse": say("pc", "disk_short", f"{free_gib:.0f}", disk)}
+    rec = recommend_tiers(pc["gpu"], pc["display"], ram * GIB, scale_cfg=scale_cfg)
+    _, r, v, d = SIZE_LADDER[max(0, next(i for i, row in enumerate(SIZE_LADDER) if row[0] == size) - 1)]  # the next larger list: what this PC lacks for it
+    lacks = [text for text, short in (
+        (say("pc", "ram", r), ram < r * 0.85),
+        (say("pc", "vram", v), vram < v),
+        (say("pc", "disk", d), free_gib is not None and free_gib < d)) if short]
+    name = say("pc", "list", size) if size else say("pc", "basic")
+    text = say("pc", "plan", f"{ram:.0f}", say("pc", "vram", vram) if vram else say("pc", "no_card"), name, rec["texture_tier"])
+    if lacks: text += say("pc", "larger", say("pc", "and").join(lacks))
+    if pc["on_battery"]: text += say("pc", "battery")
+    if pc.get("audio") == "AUDIO_SAMPLE_RATE_ABOVE_48KHZ": text += say("pc", "audio")  # XAudio2 dies at the start
+    return {"refuse": None, "size": size, "disk_gib": next(row[3] for row in SIZE_LADDER if row[0] == size),
+            "texture_tier": rec["texture_tier"], "preset": graphics_preset(vram, pc["display"]), "text": text + say("pc", "end")}
+def driver_age(version, *, today=None):
+    """Date of the installed driver and whether it is more than a year old; {} when Windows does not say."""
+    key = r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}"
+    try:
+        subs = (f"{key}\\{i:04d}" for i in range(16))
+        found = next(d for sub in subs if _reg_read("HKLM", sub, "DriverVersion") == version and (d := _reg_read("HKLM", sub, "DriverDate")))
+    except (ImportError, OSError, StopIteration): return {}
+    month, day, year = map(int, found.split("-"))
+    return {"date": f"{year}-{month:02d}-{day:02d}", "old": ((today or datetime.date.today()) - datetime.date(year, month, day)).days > 365}
 def build_hardware_report(ctx, *, backend=None, write=True):
     backend = backend or DxgiDisplayBackend()
     gpu = select_primary_gpu(adapters := probe_dxgi_adapters(backend=backend), proxy_report=getattr(ctx, "proxy_report", None))
@@ -244,10 +317,11 @@ def build_hardware_report(ctx, *, backend=None, write=True):
     gpu = {k: gpu.get(k) for k in keep}
     report = {"schema": HARDWARE_SCHEMA, "fingerprint": hashlib.sha256(json.dumps([gpu, display], sort_keys=True).encode()).hexdigest(), "gpu": gpu,
               "display": display, "system": {"ram_bytes": ram, "nvme_free_bytes": free, "storage_hdd": hdd, "hardware_gpus": sum(a["vendor_id"] in VENDORS for a in adapters)},
-              "recommendations": recommend_tiers(gpu, display, ram, free, scale_cfg=scale, storage_hdd=hdd),
+              "recommendations": {**recommend_tiers(gpu, display, ram, scale_cfg=scale, storage_hdd=hdd),
+                                  "graphics_preset": graphics_preset(vram_gib(gpu["vram_bytes"] or 0), display)},
               "auto_hdr": {"status": hdr_row["policy"], "action": hdr_row["action"]}}
     pages = read_json_or(Path(__file__).resolve().parents[1] / "config" / "bootstrap-lock.json", {}).get("driver_pages") or {}
-    report["driver"] = {"version": gpu["driver_version"], "url": pages.get(gpu["vendor"])}
+    report["driver"] = {"version": gpu["driver_version"], "url": pages.get(gpu["vendor"]), **driver_age(gpu["driver_version"])}
     if write: write_json(Path(ctx.profile_dir) / "modops-hardware-report.json", report)  # atomic, makes the profile dir
     return report
 # Out-of-game optimizer: read-only audit, snapshot-first apply, restore from that snapshot.
@@ -459,14 +533,3 @@ def restore_os_optimization(backup_path, *, runner=None, reg_writer=None):
     plan = _revert_plan(backup_path, run)
     steps = [{"name": s["name"], **_os_step(s, run, reg_writer or _reg_write, revert=True)} for s in plan]
     return {"schema": "modops.os-optimize-restore.v1", "backup": str(backup_path), "steps": steps}
-def main(argv=None):
-    a = list(sys.argv[1:] if argv is None else argv)
-    opt = lambda flag, default=None: a[a.index(flag) + 1] if flag in a[:-1] else default
-    if "--probe" not in a: return print(main.__doc__) or 2
-    cat = opt("--catalogue", str(Path(__file__).resolve().parents[1] / "config" / "modlist-catalog.json"))
-    ctx = SimpleNamespace(catalogue=cat, profile_dir=opt("--profile-dir", "."), game=None, proxy_report=None)
-    try: report = build_hardware_report(ctx, write="--profile-dir" in a)
-    except (HardwareError, OSError, KeyError, ValueError) as e: return print(f"hardware probe failed: {e}", file=sys.stderr) or 1
-    print(json.dumps(report, indent=2, sort_keys=True) if "--json" in a else f"{report['gpu']['description']} {report['display']['width']}x{report['display']['height']}@{report['display']['refresh_hz']} {report['recommendations']} driver {report['driver']}")
-    return 0
-if __name__ == "__main__": sys.exit(main())

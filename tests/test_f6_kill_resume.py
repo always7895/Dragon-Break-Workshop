@@ -6,7 +6,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 import modops, modops_gui_run, modops_shared, modops_translate as tr
-from fixture import FakeMO2
+from fixture import CHILD_LIMIT, FakeMO2
 CHILD = (Path(__file__).parent / "fixtures" / "kill_resume_child.py").read_text(encoding="utf-8")
 def quiet(fn, *a, **kw):
     with contextlib.redirect_stdout(io.StringIO()): return fn(*a, **kw)
@@ -22,7 +22,7 @@ class KilledGo(FakeMO2, unittest.TestCase):
         spec.update(kill=kill, tools=str(ROOT / "tools"), args=dict(vars(self.args)))
         temp = self.mo2.parent / "child-temp"
         temp.mkdir(exist_ok=True)
-        res = subprocess.run([sys.executable, "-B", "-c", CHILD, json.dumps(spec)], capture_output=True, text=True, timeout=120, env=dict(os.environ, TEMP=str(temp), TMP=str(temp)))
+        res = subprocess.run([sys.executable, "-B", "-c", CHILD, json.dumps(spec)], capture_output=True, text=True, timeout=CHILD_LIMIT, env=dict(os.environ, TEMP=str(temp), TMP=str(temp)))
         self.assertEqual(9, res.returncode, res.stdout + res.stderr)
     def nexus(self, name, payload):
         row = self.entry(name, kind="nexus", modid=abs(hash(name)) % 9999 + 1, fileid=7, archive=f"{name}.zip", plugins=[f"{name}.esp"])

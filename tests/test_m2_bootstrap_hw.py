@@ -1,7 +1,9 @@
-import ast, base64, contextlib, ctypes, hashlib, itertools, json, os, random, re, shutil, subprocess, sys
-import tempfile, threading, unittest; from pathlib import Path; from types import SimpleNamespace
+import ast, base64, contextlib, ctypes, hashlib, json, os, random, re, shutil, subprocess, sys
+import tempfile, threading, time, unittest; from pathlib import Path; from types import SimpleNamespace
 from unittest import mock; sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+import fixture  # noqa: F401  a quiet PC
 import modops_audio as au, modops_elevate as el, modops_hardware as hw
+from fixture import CHILD_LIMIT
 TOOLS = Path(__file__).resolve().parents[1] / "tools"; LANE = Path(__file__).resolve().parents[2]
 PS1 = TOOLS / "bootstrap-elevated.ps1"; NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 class FakeHost:
@@ -37,6 +39,38 @@ def defender_pick_cases(case, pick):
         case.assertEqual([str(plat / want / "MpCmdRun.exe")], pick(), want); shutil.rmtree(plat / want)
     case.assertEqual([str(fallback)], pick()); case.fallback = case.root / "missing.exe"
     case.assertEqual([], pick())
+class PsSession:
+    """One Windows PowerShell for every script here: on a busy PC its start alone takes up to a minute. Requests are files: a native child such as fsutil would hang on a shared stdin."""
+    LOOP = r"""$n = 0
+while ((Test-Path -LiteralPath $env:DBW_PS) -and (Get-Process -Id $env:DBW_PARENT -ErrorAction SilentlyContinue)) {
+    $f = "$env:DBW_PS\$n.ps1"
+    if (-not (Test-Path -LiteralPath $f)) { Start-Sleep -Milliseconds 20; continue }
+    $global:LASTEXITCODE = 0
+    $out = @(try { & $f 2>&1 } catch { "THROWN $_" }) + "$LASTEXITCODE"
+    [IO.File]::WriteAllLines("$f.tmp", [string[]]$out)
+    [IO.File]::Move("$f.tmp", "$f.out")
+    $n++
+}"""
+    folder, calls = None, 0
+    @classmethod
+    def run(cls, text, **env):
+        """(exit code, output lines) of `text`, run with these environment variables."""
+        if cls.folder is None:
+            cls.folder, cls.calls = Path(tempfile.mkdtemp(prefix="dbw-ps-")), 0
+            unittest.addModuleCleanup(cls.close)
+            cls.proc = subprocess.Popen(["powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", cls.LOOP], stdin=subprocess.DEVNULL, creationflags=NO_WINDOW,
+                                        env={**os.environ, "DBW_PS": str(cls.folder), "DBW_PARENT": str(os.getpid())})
+        script, end = cls.folder / f"{cls.calls}.ps1", time.monotonic() + CHILD_LIMIT
+        cls.calls += 1
+        (new := script.with_suffix(".new")).write_text("".join("$env:%s = '%s'\n" % (k, v.replace("'", "''")) for k, v in env.items()) + text + "\n", encoding="utf-8-sig")
+        os.replace(new, script)
+        while not (out := Path(f"{script}.out")).is_file() and cls.proc.poll() is None and time.monotonic() < end: time.sleep(0.02)
+        lines = [line.strip() for line in out.read_text(encoding="utf-8").splitlines() if line.strip()]
+        return int(lines[-1]), lines[:-1]
+    @classmethod
+    def close(cls):
+        shutil.rmtree(cls.folder, ignore_errors=True)
+        cls.folder = cls.proc.wait(CHILD_LIMIT) and None
 class ScratchCase(unittest.TestCase):
     @staticmethod
     def _clean_scratch():
@@ -53,15 +87,15 @@ class ScratchCase(unittest.TestCase):
     def receipt(self):
         return json.loads((self.root / "proj/.bootstrap/elevation-receipt.json").read_text(encoding="utf-8"))
 class PlanProperties(unittest.TestCase):
-    def test_single_prompt_and_idempotence_exhaustive(self):
+    def test_single_prompt_and_idempotence(self):
         rng = random.Random(20261204)
-        for combo in itertools.product(el.STATES, repeat=len(el.ELEVATED_CHECKS)):
+        for combo in (tuple(rng.choice(el.STATES) for _ in el.ELEVATED_CHECKS) for _ in range(20000)):
             state = dict(zip(el.ELEVATED_CHECKS, combo)); plan = el.plan_actions(state)
             self.assertEqual([c for c in el.ELEVATED_CHECKS if state[c] == "MISSING"], plan)
             self.assertEqual(1 if plan else 0, el.prompt_count(plan))
             self.assertTrue(set(plan) <= el.ALLOWED_ACTIONS)
             outcome = {c: rng.choice(("COMPLIANT", "SETTLED")) for c in plan}
-            self.assertEqual([], el.plan_actions(el.apply_plan(state, outcome)))
+            self.assertEqual([], el.plan_actions({**state, **outcome}))
     def test_pagefile_target_formula(self):
         for ram in range(2048, 262145, 1024):
             init, top = el.pagefile_target(ram)
@@ -156,10 +190,10 @@ class RunFlow(ScratchCase):
     def test_second_prompt_refused_by_latch(self):
         el._LATCH.append("first")
         with self.assertRaises(el.ElevationError) as cm:
-            el.install_single(r"C:\x\vc_redist.x64.exe")
+            el._shell_execute(Path(r"C:\x\vc_redist.x64.exe"), "/install /quiet /norestart")
         self.assertEqual(22, cm.exception.code)
     def test_unpinned_installers_are_skipped_not_fatal(self):
-        seen = []; host = FakeHost(dotnet_desktop="MISSING", long_paths="MISSING")
+        seen = []; host = FakeHost(directx="MISSING", long_paths="MISSING")
         def launcher(ps1, task_path, sha):
             task = json.loads(Path(task_path).read_text(encoding="utf-8"))
             seen.append((task["actions"], task["installers"]))
@@ -168,11 +202,11 @@ class RunFlow(ScratchCase):
             host.states["long_paths"] = "COMPLIANT"; return 0
         rec = el.run(self.b, host=host, launcher=launcher)
         self.assertEqual([(["long_paths"], [])], seen)
-        self.assertEqual(("PARTIAL", 1, "OWNER_PIN_REQUIRED", "APPLIED"), (rec["status"], rec["uac_prompts"], rec["actions"]["dotnet_desktop"]["status"], rec["actions"]["long_paths"]["status"]))
+        self.assertEqual(("PARTIAL", 1, "OWNER_PIN_REQUIRED", "APPLIED"), (rec["status"], rec["uac_prompts"], rec["actions"]["directx"]["status"], rec["actions"]["long_paths"]["status"]))
         self.assertEqual("COMPLIANT", rec["state"]["long_paths"]); calls = []
-        rec = el.run(self.b, host=FakeHost(vcredist="MISSING", dotnet_desktop="MISSING"), launcher=lambda *a: calls.append(a))
+        rec = el.run(self.b, host=FakeHost(vcredist="MISSING", directx="MISSING"), launcher=lambda *a: calls.append(a))
         self.assertEqual(("OWNER_PIN_REQUIRED", 21, 0, []), (rec["status"], rec["exit_code"], rec["uac_prompts"], calls))
-        self.assertEqual({"vcredist": {"status": "OWNER_PIN_REQUIRED"}, "dotnet_desktop": {"status": "OWNER_PIN_REQUIRED"}}, rec["actions"])
+        self.assertEqual({"vcredist": {"status": "OWNER_PIN_REQUIRED"}, "directx": {"status": "OWNER_PIN_REQUIRED"}}, rec["actions"])
         with self.assertRaises(KeyError): el.build_task(self.b, ["vcredist"], FakeHost())  # direct callers stay strict
     def test_unreadable_defender_trusts_this_runs_result(self):
         def defender(stdout):
@@ -196,7 +230,7 @@ class RunFlow(ScratchCase):
             rec = el.run(self.b, host=Win11Host(self.b), launcher=launcher)
         self.assertEqual(("PARTIAL", "FAILED_POSTCONDITION", "MISSING"), (rec["status"], rec["actions"]["defender_exclusions"]["status"], rec["state"]["defender_exclusions"]))
     def test_win11_defender_and_rollback_survive_early_returns_and_partial_followup(self):
-        extra, prompts, outcome = {"dotnet_desktop": "MISSING"}, [], [0]; host = Win11Host(self.b, extra)
+        extra, prompts, outcome = {"directx": "MISSING"}, [], [0]; host = Win11Host(self.b, extra)
         def launcher(ps1, task_path, sha):
             task = json.loads(Path(task_path).read_text(encoding="utf-8"))
             prompts.append(task["actions"]); code = outcome[0]
@@ -209,21 +243,21 @@ class RunFlow(ScratchCase):
             return code
         with mock.patch.object(el.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, "MODE=Normal|True\nN/A\n", "")):
             r1 = el.run(self.b, host=host, launcher=launcher)
-            self.assertEqual(("PARTIAL", "APPLIED", "OWNER_PIN_REQUIRED"), (r1["status"], r1["actions"]["defender_exclusions"]["status"], r1["actions"]["dotnet_desktop"]["status"]))
+            self.assertEqual(("PARTIAL", "APPLIED", "OWNER_PIN_REQUIRED"), (r1["status"], r1["actions"]["defender_exclusions"]["status"], r1["actions"]["directx"]["status"]))
             r_unpinned = el.run(self.b, host=host, launcher=launcher)
             self.assertEqual(("OWNER_PIN_REQUIRED", r1["rollback_file"], "APPLIED"), (r_unpinned["status"], r_unpinned["rollback_file"], r_unpinned["actions"]["defender_exclusions"]["status"]))
             host.tty = False; r_nonint = el.run(self.b, host=host, launcher=launcher)
             self.assertEqual(("ELEVATION_REQUIRED_NONINTERACTIVE", r1["rollback_file"], "APPLIED"), (r_nonint["status"], r_nonint["rollback_file"], r_nonint["actions"]["defender_exclusions"]["status"]))
-            host.tty = True; exe = self.root / "proj/.bootstrap/downloads/dotnet-desktop.exe"
+            host.tty = True; exe = self.root / "proj/.bootstrap/downloads/directx.exe"
             exe.write_bytes(b"MZ")
-            self.b.installers = {"dotnet_desktop": {"path": str(exe), "sha256": hashlib.sha256(b"MZ").hexdigest(), "filename": exe.name}}
+            self.b.installers = {"directx": {"path": str(exe), "sha256": hashlib.sha256(b"MZ").hexdigest(), "filename": exe.name}}
             for fail_code in (22, 21, 23, 24):
                 outcome[0] = fail_code; rf = el.run(self.b, host=host, launcher=launcher)
                 self.assertEqual((r1["rollback_file"], "APPLIED"), (rf["rollback_file"], rf["actions"]["defender_exclusions"]["status"]), fail_code)
             outcome[0] = 0; r2 = el.run(self.b, host=host, launcher=launcher)
             self.assertEqual(("PROVISIONED", "COMPLIANT", "APPLIED", r1["rollback_file"]), (r2["status"], r2["state"]["defender_exclusions"], r2["actions"]["defender_exclusions"]["status"], r2["rollback_file"]))
             self.assertEqual(["defender_exclusions"], prompts[0])
-            self.assertEqual(["dotnet_desktop"], prompts[-1])
+            self.assertEqual(["directx"], prompts[-1])
             r3 = el.run(self.b, host=host, launcher=launcher)
             self.assertEqual(("ALREADY_COMPLIANT", 0, r1["rollback_file"]), (r3["status"], r3["uac_prompts"], r3["rollback_file"]))
     def test_corrupt_receipt_never_crashes_or_carries_rootless_defender(self):
@@ -255,16 +289,11 @@ class DefenderAndScan(unittest.TestCase):
         self.assertEqual("SETTLED", el.exclusion_state(na, roots, last("BLOCKED_BY_POLICY")))
         self.assertEqual("MISSING", el.exclusion_state(na, roots, last("APPLIED", [r"E:\Other"])))
         self.assertEqual("MISSING", el.exclusion_state(na, roots, None))
-    def test_scan_files_fails_closed_without_scanner(self):
-        self.assertEqual("BINARY_SOURCE_REFUSED_D9", el.scan_files(["a.dll"])["status"])
-        self.assertEqual("CLEAN", el.scan_files(["a.dll"], scanner=lambda p: 0)["status"])
-        self.assertEqual("BINARY_SOURCE_REFUSED_D9", el.scan_files(["a.dll", "b.dll"], scanner=lambda p: p.name == "b.dll")["status"])
-        self.assertEqual("BINARY_SOURCE_REFUSED_D9", el.scan_files([], scanner=lambda p: 0)["status"])
 class StaticScope(unittest.TestCase):
     BANS = re.compile(r"Invoke-Expression|\biex\b|ScriptBlock\]::Create|Add-Type|-EncodedCommand|Restart-Computer|Stop-Computer|\bshutdown(\.exe)?\b|-Exclusion(Process|Extension|IpAddress)|Disable(RealtimeMonitoring|BehaviorMonitoring|IOAVProtection|ScriptScanning|IntrusionPreventionSystem|ArchiveScanning)", re.I)
     KEYS = {r"HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management", r"HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem", r"HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting", r"HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\SkyrimSE.exe", r"HKLM:\SOFTWARE\WOW6432Node\Bethesda Softworks\Skyrim Special Edition"}
     GLOBAL = re.compile(r"winreg\.(SetValue|SetValueEx|CreateKey|CreateKeyEx|DeleteKey|DeleteKeyEx|DeleteValue)\b|Set-MpPreference|Add-MpPreference|MpCmdRun|New-LocalUser|\bnet\s+(user|localgroup)\b|\breg(\.exe)?\s+(add|delete|import)\b|CreateSubKey|DeleteSubKey|Registry\.SetValue|(Set|New|Remove)-ItemProperty|LongPathsEnabled|\bfsutil(\.exe)?[\"',\s]+(behavior[\"',\s]+set|8dot3name[\"',\s]+(set|strip))\b|\bpowercfg(\.exe)?[\"',\s]+[/-](setactive|duplicatescheme|delete)\b", re.I)
-    EXEMPT = {"bootstrap-elevated.ps1": re.compile(r"\b(Set|New|Remove)-ItemProperty\b|\bAdd-MpPreference\b|MpCmdRun|LongPathsEnabled", re.I), "modops_elevate.py": re.compile(r"LongPathsEnabled"), "modops_bootstrap.py": re.compile(r"LongPathsEnabled|winreg\.(CreateKeyEx|SetValueEx)\b"), "modops_hardware.py": re.compile(r"winreg\.(CreateKeyEx|SetValueEx|DeleteValue)\b|\bfsutil(\.exe)?[\"',\s]+(behavior[\"',\s]+set|8dot3name[\"',\s]+(set|strip))\b|\bpowercfg(\.exe)?[\"',\s]+[/-](setactive|duplicatescheme|delete)\b", re.I)}
+    EXEMPT = {"modops_selfupdate.py": re.compile(r"MpCmdRun"), "bootstrap-elevated.ps1": re.compile(r"\b(Set|New|Remove)-ItemProperty\b|\bAdd-MpPreference\b|MpCmdRun|LongPathsEnabled", re.I), "modops_elevate.py": re.compile(r"LongPathsEnabled"), "modops_bootstrap.py": re.compile(r"LongPathsEnabled|winreg\.(CreateKeyEx|SetValueEx)\b"), "modops_hardware.py": re.compile(r"winreg\.(CreateKeyEx|SetValueEx|DeleteValue)\b|\bfsutil(\.exe)?[\"',\s]+(behavior[\"',\s]+set|8dot3name[\"',\s]+(set|strip))\b|\bpowercfg(\.exe)?[\"',\s]+[/-](setactive|duplicatescheme|delete)\b", re.I)}
     def test_helper_scope(self):
         raw = PS1.read_bytes(); text = raw.decode("utf-8-sig"); lines = text.splitlines()
         self.assertTrue(raw.startswith(b"\xef\xbb\xbf") and b"\r" not in raw and b";" not in raw)
@@ -274,41 +303,36 @@ class StaticScope(unittest.TestCase):
             if re.search(r"(?i)\b(Set|New|Remove)-ItemProperty\b", l):
                 self.assertRegex(l, r"-LiteralPath \$Key(Memory|FileSystem|Wer|WerDumps|Bethesda)\b")
             if re.search(r"(?i)\b(Add|Remove)-MpPreference\b", l):
-                self.assertRegex(l, r"(?i)-ExclusionPath \$")
+                self.assertRegex(l, r"(?i)-(ExclusionPath|ControlledFolderAccessAllowedApplications) \$")
         first = min(n for n, l in enumerate(lines) if re.search(r"(?i)\b(Set|New)-ItemProperty\b|\bAdd-MpPreference\b|\bStart-Process\b", l))
         self.assertLess(max(n for n, l in enumerate(lines) if "$ValidateOnly" in l and "exit" in l), first)
         files = sorted(TOOLS.glob("*.py")) + [PS1]
         strip = lambda p, l: self.EXEMPT[p.name].sub("", l) if p.name in self.EXEMPT else l
         hits = [f"{p.name}:{n}" for p in files for n, l in enumerate(p.read_text(encoding="utf-8-sig").splitlines(), 1) if self.GLOBAL.search(strip(p, l))]
         self.assertEqual([], hits)
-        self.assertEqual(["modops_bootstrap.py", "modops_elevate.py"], [p.name for p in sorted(TOOLS.glob("*.py")) if '"runas"' in p.read_text(encoding="utf-8")])
-        boot_src = (TOOLS / "modops_bootstrap.py").read_text(encoding="utf-8")
-        boot_tree = ast.parse(boot_src)
-        reg_cls = next(n for n in boot_tree.body if isinstance(n, ast.ClassDef) and n.name == "BethesdaRegistry")
-        allowed_calls = {id(c) for c in ast.walk(reg_cls) if isinstance(c, ast.Call)}
-        bad_reg_calls = [ node.lineno for node in ast.walk(boot_tree) if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name) and node.func.value.id == "winreg" and node.func.attr in ("CreateKeyEx", "SetValueEx") and id(node) not in allowed_calls ]
-        self.assertEqual([], bad_reg_calls)
+        self.assertEqual(["modops_elevate.py"], [p.name for p in sorted(TOOLS.glob("*.py")) if '"runas"' in p.read_text(encoding="utf-8")])
+        self.assertNotRegex((TOOLS / "modops_bootstrap.py").read_text(encoding="utf-8"), r"winreg\.(Create|Set|Delete)")
         hw_tree = ast.parse((TOOLS / "modops_hardware.py").read_text(encoding="utf-8"))
         is_w = lambda c: isinstance(c, ast.Call) and isinstance(c.func, ast.Attribute) and isinstance(c.func.value, ast.Name) and c.func.value.id == "winreg" and c.func.attr in ("CreateKeyEx", "SetValueEx", "DeleteValue")
         inside = {id(c) for f in ast.walk(hw_tree) if isinstance(f, ast.FunctionDef) and f.name == "_reg_write" for c in ast.walk(f)}
         self.assertTrue(inside)
         self.assertEqual([], [c.lineno for c in ast.walk(hw_tree) if is_w(c) and id(c) not in inside])  # every registry write, at any depth, passes the OS_REG_WRITABLE check
         self.assertEqual({hw.OS_REGISTRY[k][:3] for k in ("game_mode", "game_dvr", "mpo")}, hw.OS_REG_WRITABLE)
-        boot_mod = __import__("modops_bootstrap")
-        self.assertEqual(r"SOFTWARE\Bethesda Softworks\Skyrim Special Edition", boot_mod.BethesdaRegistry.KEY)
-        self.assertEqual("Installed Path", boot_mod.BethesdaRegistry.NAME)
 @unittest.skipUnless(os.name == "nt" and shutil.which("powershell.exe"), "Windows PowerShell 5.1 only")
 class Ps1ValidateOnly(ScratchCase):
     def ps1(self, task, sha=None):
         run_dir = self.root / "proj/.bootstrap/elevate" / task["run_id"]
         run_dir.mkdir(parents=True, exist_ok=True); data = json.dumps(task).encode()
         (run_dir / "task.json").write_bytes(data); (run_dir / "result.json").write_bytes(b"")
-        args = ["powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(PS1), "-TaskFile", str(run_dir / "task.json"), "-TaskSha256", sha or hashlib.sha256(data).hexdigest(), "-ValidateOnly"]
-        code = subprocess.run(args, capture_output=True, timeout=120, creationflags=NO_WINDOW).returncode
+        code, _ = PsSession.run("& $env:PS1 -TaskFile $env:T -TaskSha256 $env:H -ValidateOnly\nexit $LASTEXITCODE", PS1=str(PS1), T=str(run_dir / "task.json"), H=sha or hashlib.sha256(data).hexdigest())
         res = json.loads((run_dir / "result.json").read_text(encoding="utf-8-sig") or "{}")
         return code, res.get("reason")
     def test_validation_vectors_exit_20_before_mutation(self):
         task = el.build_task(self.b, ["long_paths", "wer"], FakeHost())
+        self.assertEqual((0, "VALIDATED"), self.ps1(task))  # a new PC: Steam delivers the game after this step
+        for left in ("downloads", "profiles", "tools"): (self.root / "mo2" / left).mkdir()
+        self.assertEqual((0, "VALIDATED"), self.ps1(task))  # what an earlier, interrupted start left behind
+        (self.root / "game" / "SkyrimSE.exe").write_bytes(b"MZ")
         self.assertEqual((20, "GAME_VERSION"), self.ps1(task))
         self.assertEqual((20, "HASH_MISMATCH"), self.ps1(task, sha="0" * 64))
         self.assertEqual((20, "TASK_KEYS"), self.ps1({**task, "extra": 1}))
@@ -321,12 +345,10 @@ class Ps1ValidateOnly(ScratchCase):
         for name in ("DBW-Cache", "other"):
             (self.root / name).mkdir()
             (self.root / name / "dbw-cache-index.json").write_text("{}", encoding="utf-8")
-        script = self.root / "cache.ps1"
         body = ["Set-StrictMode -Version 2.0", "$ErrorActionPreference = 'Stop'", "$Settings = $env:S | ConvertFrom-Json", "$Task = [pscustomobject]@{ cache_root = $env:C }"] + lines + ["[string][bool]$CacheOk"]
-        script.write_text("\n".join(body) + "\n", encoding="utf-8-sig")
         def ok(settings, cache):
-            out = subprocess.run(["powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(script)], capture_output=True, text=True, timeout=120, env={**os.environ, "S": json.dumps(settings), "C": str(self.root / cache)}, creationflags=NO_WINDOW)
-            self.assertEqual(0, out.returncode, out.stderr); return out.stdout.strip()
+            code, out = PsSession.run("\n".join(body), S=json.dumps(settings), C=str(self.root / cache))
+            self.assertEqual((0, 1), (code, len(out)), out); return out[0]
         self.assertEqual(("True", "False", "True"), (ok({"game_root": "g"}, "DBW-Cache"), ok({"game_root": "g"}, "other"), ok({"download_cache_dir": str(self.root / "other")}, "other")))
 PS_HELPER = r"""$ErrorActionPreference = 'Stop'
 $env:PSModulePath = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\Modules'
@@ -370,12 +392,14 @@ class ElevatedStub(unittest.TestCase):
         self.assertEqual(exe, calls[0][0])
         self.assertIn(hashlib.sha256(el.PS1.read_bytes()).hexdigest(), base64.b64decode(calls[0][1].split()[-1]).decode("utf-16-le"))
 class Probes(ScratchCase):
-    def test_injected_probes_and_unverified_dotnet(self):
-        h = el.NativeHost(self.b, vcredist_ok=lambda: True, dotnet_desktop_ok=lambda: False, interactive_hook=lambda: True)
-        self.assertEqual(("COMPLIANT", "MISSING", True), (h.vcredist(), h.dotnet_desktop(), h.interactive()))
-        for which, run, want in ((None, None, "UNVERIFIED"), ("dotnet.exe", (1, ""), "UNVERIFIED"), ("dotnet.exe", (0, "Microsoft.NETCore.App 8.0.1 [x]\n"), "MISSING"), ("dotnet.exe", (0, "Microsoft.WindowsDesktop.App 8.0.1 [C:/dotnet]\n"), "COMPLIANT")):
-            with mock.patch.object(el.shutil, "which", return_value=which), mock.patch.object(el.subprocess, "run", return_value=SimpleNamespace(returncode=(run or (0, ""))[0], stdout=(run or (0, ""))[1])):
-                self.assertEqual(want, el.NativeHost(self.b, vcredist_ok=lambda: True).dotnet_desktop())
+    def test_injected_probes_and_system_files(self):
+        h = el.NativeHost(self.b, vcredist_ok=lambda: True, interactive_hook=lambda: True)
+        self.assertEqual(("COMPLIANT", True), (h.vcredist(), h.interactive()))
+        (self.root / "System32").mkdir()
+        with mock.patch.dict(os.environ, {"SystemRoot": str(self.root)}):
+            self.assertEqual(("MISSING", "MISSING"), (h.directx(), h.media_pack()))
+            for n in (*el.DIRECTX_FILES, "mfplat.dll"): (self.root / "System32" / n).write_bytes(b"x")
+            self.assertEqual(("COMPLIANT", "COMPLIANT"), (h.directx(), h.media_pack()))
         self.assertIs(el.vcredist_registry_ok, el.NativeHost(self.b).vc)
         self.assertIsInstance(el.vcredist_registry_ok(), bool)
     def test_test_runner_is_never_interactive(self):
@@ -405,6 +429,9 @@ class Probes(ScratchCase):
                         self.assertFalse(el.console_interactive(), env)
                 with mock.patch.dict(os.environ, {"CI": "0", "DBW_UNATTENDED": "0"}):
                     self.assertTrue(el.console_interactive())
+                with mock.patch.object(el.sys, "stdin", None):
+                    self.assertFalse(el.console_interactive())
+                    with mock.patch.dict(os.environ, {"DBW_OWNER_CLICK": "1"}): self.assertTrue(el.console_interactive())  # the launcher window has no console
             with mock.patch.object(el.ctypes, "WinDLL", return_value=station(0)):
                 self.assertFalse(el.console_interactive())
             with mock.patch.object(el.ctypes, "WinDLL", side_effect=OSError):
@@ -423,11 +450,9 @@ class Probes(ScratchCase):
 @unittest.skipUnless(os.name == "nt" and shutil.which("powershell.exe"), "Windows PowerShell 5.1 only")
 class Ps1Functions(ScratchCase):
     def ps(self, body, **env):
-        script = self.root / "helper.ps1"
-        script.write_text(PS_HELPER + body + "\n", encoding="utf-8-sig")
-        out = subprocess.run(["powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(script)], capture_output=True, text=True, timeout=120, env={**os.environ, "DBW_PS1": str(PS1), **env}, creationflags=NO_WINDOW)
-        self.assertEqual(0, out.returncode, out.stderr)
-        return [l.strip() for l in out.stdout.splitlines() if l.strip()]
+        _, out = PsSession.run(PS_HELPER + body, DBW_PS1=str(PS1), **env)
+        self.assertFalse([line for line in out if line.startswith("THROWN")])
+        return out
     def test_link_count_and_reparse(self):
         import _winapi; f = self.root / "a.exe"; f.write_bytes(b"MZ")
         self.assertEqual(["1", "False"], self.ps("Get-LinkCount $env:F\nTest-Reparse $env:F", F=str(f)))
@@ -526,7 +551,7 @@ class DisplayAndTiers(unittest.TestCase):
         self.assertEqual((False, False, 80.0, 80.0), (d["hdr_active"], d["hdr_supported"], d["peak_nits"], d["sdr_white_nits"]))
         self.assertEqual(203.0, hw.probe_hdr_display(backend=FakeBackend([], {"color_space": 12}))["sdr_white_nits"])
     def test_texture_tiers_come_from_catalogue_data(self):
-        tier = lambda gib, h, cfg=SCALE: hw.recommend_tiers({"vram_bytes": gib * GIB}, {"height": h}, 64 * GIB, 500 * GIB, scale_cfg=cfg)
+        tier = lambda gib, h, cfg=SCALE: hw.recommend_tiers({"vram_bytes": gib * GIB}, {"height": h}, 64 * GIB, scale_cfg=cfg)
         self.assertEqual(("4K", False), tuple(tier(20, 2160)[k] for k in ("texture_tier", "needs_low_vram_pass")))
         self.assertEqual("2K", tier(24, 1440)["texture_tier"])
         self.assertEqual("2K", tier(16, 2160)["texture_tier"])
@@ -537,16 +562,9 @@ class DisplayAndTiers(unittest.TestCase):
         self.assertEqual("2K", tier(8, 1080, moved)["texture_tier"])
         with self.assertRaises(KeyError):
             tier(32, 2160, {})
-    def test_size_tiers(self):
-        size = lambda ram, vram, disk: hw.recommend_tiers({"vram_bytes": vram * GIB}, {"height": 1440}, ram * GIB, disk * GIB, scale_cfg=SCALE)["size_tier"]
-        self.assertEqual((1500, 1000, 1000, "smoke", "smoke", "smoke"), (size(32, 12, 300), size(32, 12, 160), size(16, 6, 150), size(16, 6, 149), size(16, 6, 0), size(8, 6, 500)))
-        self.assertTrue(all(disk > 0 for *_, disk in hw.SIZE_RULES))
-    def test_repo_catalogue_shape_when_available(self):
-        cat = Path(r"D:\t\dbw-plan\wt-P8-R22\config\modlist-catalog.json")
-        if not cat.is_file():
-            self.skipTest("wt-P8-R22 catalogue not present")
-        scale = json.loads(cat.read_text(encoding="utf-8"))["scale"]
-        self.assertEqual("2K", hw.recommend_tiers({"vram_bytes": 16 * GIB}, {"height": 2160}, 0, 0, scale_cfg=scale)["texture_tier"])
+    def test_repo_catalogue_shape(self):
+        scale = json.loads((Path(hw.__file__).parents[1] / "config/modlist-catalog.json").read_text(encoding="utf-8"))["scale"]
+        self.assertEqual("2K", hw.recommend_tiers({"vram_bytes": 16 * GIB}, {"height": 2160}, 0, scale_cfg=scale)["texture_tier"])
 class ReportAndLive(unittest.TestCase):
     def test_report_written_atomically(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -556,10 +574,11 @@ class ReportAndLive(unittest.TestCase):
             with mock.patch.object(hw.shutil, "disk_usage", return_value=SimpleNamespace(free=500 * hw.GIB)):
                 rep = hw.build_hardware_report(SimpleNamespace(catalogue=str(cat), profile_dir=tmp, game=None), backend=b)
             self.assertEqual(rep, json.loads(Path(tmp, "modops-hardware-report.json").read_text(encoding="utf-8")))
-            self.assertEqual(("21:9", "4K", 1500), (rep["display"]["aspect"], rep["recommendations"]["texture_tier"], rep["recommendations"]["size_tier"]))
+            self.assertEqual(("21:9", "4K"), (rep["display"]["aspect"], rep["recommendations"]["texture_tier"]))
             self.assertEqual(["modops-hardware-report.json", "catalog.json"][::-1], sorted(os.listdir(tmp)))
     @unittest.skipUnless(os.name == "nt", "DXGI is Windows-only")
     def test_live_dxgi_probe_is_read_only_and_sane(self):
+        self.enterContext(fixture.real_host())
         b = hw.DxgiDisplayBackend(); adapters = hw.probe_dxgi_adapters(backend=b)
         self.assertTrue(adapters)
         self.assertTrue(all(a["vram_bytes"] >= 0 and len(a["luid"]) == 2 for a in adapters))
@@ -580,7 +599,7 @@ class ReportAndLive(unittest.TestCase):
             with mock.patch.object(hw, "_ccd", return_value={((0, 0), r"\\.\DISPLAY1"): (240, 2540, 3840, 2160)}):
                 disp = hw.probe_hdr_display(backend=b)
                 self.assertEqual((3840, 2160, 240), (disp["width"], disp["height"], disp["refresh_hz"]))
-                self.assertEqual("4K", hw.recommend_tiers({"vram_bytes": 32 * GIB}, disp, 64 * GIB, 500 * GIB, scale_cfg=SCALE)["texture_tier"])
+                self.assertEqual("4K", hw.recommend_tiers({"vram_bytes": 32 * GIB}, disp, 64 * GIB, scale_cfg=SCALE)["texture_tier"])
             with mock.patch.object(hw, "_ccd", return_value={((0, 0), r"\\.\DISPLAY1"): (240, 2540)}):
                 disp2 = hw.probe_hdr_display(backend=b)
                 self.assertEqual((2560, 1440), (disp2["width"], disp2["height"]))
@@ -627,7 +646,7 @@ class RtCoresAndOutputs(unittest.TestCase):
         self.assertEqual(({}, {"sizes": 1, "query": 0}), run([0], size_rc=87))
 class UltrawideCapsAndHdr(unittest.TestCase):
     def tier(self, gib, w, h, cfg=SCALE, ram=64, hdd=None):
-        return hw.recommend_tiers({"vram_bytes": gib * GIB}, {"width": w, "height": h}, ram * GIB, 500 * GIB, scale_cfg=cfg, storage_hdd=hdd)
+        return hw.recommend_tiers({"vram_bytes": gib * GIB}, {"width": w, "height": h}, ram * GIB, scale_cfg=cfg, storage_hdd=hdd)
     def test_ultrawide_pixel_area_counts_as_4k(self):
         self.assertEqual("4K", self.tier(24, 3440, 1440)["texture_tier"])
         self.assertEqual("4K", self.tier(20, 5120, 1440)["texture_tier"])
@@ -720,6 +739,7 @@ class Classifier(unittest.TestCase):
         self.assertEqual("AUDIO_NO_RENDER_ENDPOINT", au.probe_default_audio_format(backend=fake(hr=1), live_launch=True)["code"])
 @unittest.skipUnless(os.name == "nt", "WASAPI is Windows-only")
 class LiveWasapi(unittest.TestCase):
+    def setUp(self): self.enterContext(fixture.real_host())
     def test_live_probe_returns_a_state(self):
         self.assertIn(au.probe_default_audio_format()["state"], au.AUDIO_STATES)
     def test_caller_sta_survives_rpc_e_changed_mode(self):

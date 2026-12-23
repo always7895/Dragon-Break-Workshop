@@ -3,7 +3,7 @@ import json, os, shutil, subprocess, sys, tempfile, unittest
 from pathlib import Path
 from unittest import mock
 
-from fixture import modops  # noqa: F401
+from fixture import CHILD_LIMIT, modops  # noqa: F401
 import modops_hostlock as hl
 from modops_shared import owner_record
 
@@ -16,6 +16,9 @@ class HostLockTests(unittest.TestCase):
         p.start()
         self.addCleanup(p.stop)
         os.environ.pop(hl.TOKEN_ENV, None)
+        floor = mock.patch.object(hl, "launch_floor", return_value=(hl.RAM_MIN_BYTES, hl.VRAM_MIN_MIB))  # the PC running the tests must not decide
+        floor.start()
+        self.addCleanup(floor.stop)
 
     def test_lock_holders_and_child_inheritance(self):
         self.path.write_text(json.dumps({**owner_record(), "purpose": "other", "token": "t1"}))
@@ -113,7 +116,7 @@ class HostLockTests(unittest.TestCase):
         child = "import sys, ctypes; sys.path.insert(0, sys.argv[1]); import modops_hostlock as hl; from ctypes import wintypes as w\n" \
                 "k = ctypes.WinDLL('kernel32', use_last_error=True); h = hl._create_mutex(k, sys.argv[2])\n" \
                 "print(hl.wapi(k, 'WaitForSingleObject', w.DWORD, w.HANDLE, w.DWORD)(h, 50))"
-        run = lambda: subprocess.run([sys.executable, "-B", "-c", child, str(Path(hl.__file__).parent), name], capture_output=True, text=True, timeout=60).stdout.strip()
+        run = lambda: subprocess.run([sys.executable, "-B", "-c", child, str(Path(hl.__file__).parent), name], capture_output=True, text=True, timeout=CHILD_LIMIT).stdout.strip()
         self.assertEqual(0, wait(first, 0))
         try: self.assertEqual("258", run())  # WAIT_TIMEOUT
         finally: self.assertTrue(release(first))
@@ -153,12 +156,12 @@ class HostLockTests(unittest.TestCase):
         self.assertEqual(ram.call_count, 2)
         sleep.assert_called_once_with(2)
         abyss_row, llama_row = '"abyss.exe","101","Console","1","131,000 K"\n', '"llama-server.exe","202","Console","1","9 K"\n'
-        with mock.patch.object(hl, "_tasklist_csv", side_effect=[abyss_row, ""]), \
+        with mock.patch.object(hl, "_tasklist_csv", side_effect=[abyss_row, ""]), mock.patch.object(hl, "_cpu_only_llm_pids", return_value=set()), \
              mock.patch.object(hl, "stop_abyss", return_value="stopped abyss") as sa, mock.patch.object(hl, "terminate_tree") as tm:
             self.assertEqual(hl.stop_llm_servers(), [101])
         sa.assert_called_once()
         tm.assert_not_called()
-        with mock.patch.object(hl, "_tasklist_csv", side_effect=[abyss_row + llama_row, llama_row]), \
+        with mock.patch.object(hl, "_tasklist_csv", side_effect=[abyss_row + llama_row, llama_row]), mock.patch.object(hl, "_cpu_only_llm_pids", return_value=set()), \
              mock.patch.object(hl, "stop_abyss", return_value="stopped abyss") as sa2, mock.patch.object(hl, "terminate_tree") as tm2:
             self.assertEqual(hl.stop_llm_servers(), [101, 202])
         import modops_stability as _st
@@ -185,18 +188,6 @@ class HostLockTests(unittest.TestCase):
         import modops_stability as st
         for kw, want in (({"return_value": {7}}, True), ({"return_value": set()}, False), ({"side_effect": ValueError("no list")}, True)):
             with self.subTest(kw=kw), mock.patch.object(st, "skyrim_pids", **kw): self.assertIs(want, hl.skyrim_live())
-
-    def test_soak_claims_gpu_and_ram_before_popen(self):
-        from types import SimpleNamespace
-        import modops_stability as st
-        ctx = SimpleNamespace(mo2=self.dir, profile="P", profile_dir=self.dir, game=self.dir)
-        with mock.patch.object(st, "skyrim_pids", return_value=set()), mock.patch.object(st, "latest_crash", return_value=None), \
-                mock.patch.object(st, "require_desktop_lease", return_value=None), mock.patch.object(st, "START_COMMAND", ""), \
-                mock.patch.object(st, "stop_owned_skyrim"), mock.patch.object(st.subprocess, "Popen") as popen, \
-                mock.patch.object(modops, "game_launch_claim", side_effect=modops.ModopsError("need 24")) as claim:
-            self.assertRaisesRegex(modops.ModopsError, "need 24", st.live_soak_probe, ctx)
-        claim.assert_called_once_with(ctx)
-        popen.assert_not_called()
 
     def test_comfy_vram_reclaim_retry_and_missing_settings(self):
         settings = self.dir / "local-settings.json"

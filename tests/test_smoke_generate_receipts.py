@@ -6,7 +6,8 @@ class GeneratorReceiptsSmoke(FakeMO2, unittest.TestCase):
         self.setUp()
         self.ctx.profile_dir.mkdir(exist_ok=True)
         modlist = put(self.ctx.profile_dir / "modlist.txt", "+First\n+Second\n-Disabled\n")
-        for name in ("First", "Second", "Disabled"): (self.mo2 / "mods" / name / "meshes").mkdir(parents=True, exist_ok=True)  # generators only key on mods that ship their inputs
+        for i, name in enumerate(("First", "Second", "Disabled")):  # one shared file per generator, plus one only the disabled mod ships
+            for rel in ("meshes/a.hkx", "meshes/a.nif", *(("meshes/b.hkx", "meshes/b.nif") if i == 2 else ())): put(self.mo2 / "mods" / name / rel, b"x" * (i + 1))
         exe = put(self.base / (tool + ".exe"), b"tool version one")
         if tool == "Pandora":
             self.ctx.pandora = exe
@@ -33,7 +34,7 @@ class GeneratorReceiptsSmoke(FakeMO2, unittest.TestCase):
                 modops.write_json(receipt, data)
             elif change == "version":
                 if tool == "Pandora":
-                    with mock.patch.object(modops, "PANDORA_TAG", "changed"):
+                    with mock.patch.dict(modops.toolpins.TOOL_PINS["pandora"], version="changed"):
                         self.assertTrue(modops.generate(self.ctx, entries))
                     self.assertEqual(2, run.call_count)
                     return
@@ -49,7 +50,7 @@ class GeneratorReceiptsSmoke(FakeMO2, unittest.TestCase):
     def test_missing_pgpatcher_behavior(self):
         self.ctx.profile_dir.mkdir()
         modlist = put(self.ctx.profile_dir / "modlist.txt", "+First\n+Second\n")
-        for name in ("First", "Second"): (self.mo2 / "mods" / name / "textures").mkdir(parents=True, exist_ok=True)
+        for name in ("First", "Second"): put(self.mo2 / "mods" / name / "textures/a.dds", name.encode())
         exe = put(self.base / "PGPatcher.exe", b"generator")
         entries = [self.entry("PGPatcher Output", kind="generated"), self.entry("PGPatcher 2.4.0", kind="github", tag="2.4.0")]
         output = self.mo2 / "mods" / "PGPatcher Output"

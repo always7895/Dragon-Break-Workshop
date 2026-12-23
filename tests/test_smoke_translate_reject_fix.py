@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
+import fixture  # noqa: F401  a quiet PC
 import modops_translate as tr
 import modops_model_translate as mt
 class KeptSourceValidationSmoke(unittest.TestCase):

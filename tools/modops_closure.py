@@ -1,125 +1,26 @@
-"""English closure (T6a): export the English left in the final load order, import translations."""
-import argparse, json, re, struct, sys
+"""Terminology rules (T6a) of one translation: glossary terms, official names, owner terms and leftover English."""
+import re
 from collections import Counter, defaultdict
 from pathlib import Path
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import modops_owner_terms as owner_terms  # noqa: E402
-import modops_translate as tr  # noqa: E402
-from modops_conflicts import iter_records, iter_subrecords, read_tes4  # noqa: E402
-from modops_shared import atomic_replace_bytes, read_json, read_json_or, sha256_bytes
-SCHEMA = "modops.closure.v1"
-DEFAULT_CHUNK = 500
-DEFAULT_DICTIONARY = ROOT / "config" / "cht-dictionary.json"
-MAX_ALSO = 5
+import modops_owner_terms as owner_terms, modops_translate as tr
 _BRACKET = re.compile(r"\[[^\]\r\n]*\]")
-MAINLAND_EXTRA = ("插件", "信息", "質量", "默認", "激活", "用戶", "登錄", "網絡", "鼠標", "屏幕", "文件夾", "服務器", "硬盤", "打印", "軟件", "硬件", "視頻", "音頻", "調試")
+MAINLAND_EXTRA = (
+    "插件", "信息", "質量", "默認", "激活", "用戶", "登錄", "網絡", "鼠標", "屏幕", "文件夾", "服務器", "硬盤", "打印", "軟件", "硬件", "視頻", "音頻", "調試")
 _INTERJECTIONS = frozenset(("hello", "greetings", "welcome", "well", "yes", "no", "please", "thanks", "sorry", "listen", "look", "come", "go", "stop", "wait", "help"))
 _WORDS = re.compile(r"[A-Za-z](?:[A-Za-z']*[A-Za-z])?")
 _EDGE = re.compile(r"\A(\s*).*?(\s*)\Z", re.S)
 _TABLE_ROW = re.compile(r"^\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|\s*$")
 _CJK = re.compile("[一-鿿]")
 LABEL_FIELDS = ("FULL", "ITXT")
-VERB_STARTS = frozenset(("Explore Retrieve Return Talk Find Speak Defeat Kill Collect Deliver Bring Visit Go Enter Travel Meet Ask Read Obtain Complete Investigate Escort Clear Destroy Steal Learn Take Use Open Get Search Follow Report Protect Rescue Help Check Fight Join Seek Convince Persuade Examine Discover Reach Stop Choose Wait Start Give Cast Accept Activate Pick Optional").split())
+VERB_STARTS = frozenset((
+    "Explore Retrieve Return Talk Find Speak Defeat Kill Collect Deliver Bring Visit "
+    "Go Enter Travel Meet Ask Read Obtain Complete Investigate Escort Clear Destroy Steal Learn Take Use Open Get Search Follow Report Protect Rescue Help Check Fight Join Seek Convince Persuade Examine Discover Reach Stop Choose Wait Start Give Cast Accept Activate Pick Optional").split())
 _AEDRA, _DAEDRA = ("伊德拉", "聖靈", "創世神", "阿埃德拉", "眾神", "諸神"), ("迪德拉", "魔神", "魔族", "魔侯", "外來神", "魔裔", "達德拉")
-ALT_FORMS = {"Tamriel": ("泰姆瑞爾",), "Dwemer": ("鍛莫", "矮人"), "The Rift": ("裂谷",), "Bosmer": ("木精靈", "波茲莫"), "Dunmer": ("丹莫", "暗精靈"), "Altmer": ("傲爾特莫", "高等精靈"), "Orsimer": ("歐瑞斯莫", "獸人"), "Aedra": _AEDRA, "Aedric": _AEDRA, "Daedra": _DAEDRA, "Daedric": _DAEDRA, "Shrine of Mehrunes Dagon": ("神殿", "祭壇"), "Whiterun": ("白漫",), "Solitude": ("獨孤城",), "Dragonborn": ("龍裔",), "Skyrim": ("天際",)}
+ALT_FORMS = {"Tamriel": ("泰姆瑞爾",), "Dwemer": ("鍛莫", "矮人"), "The Rift": ("裂谷",),
+    "Bosmer": ("木精靈", "波茲莫"), "Dunmer": ("丹莫", "暗精靈"), "Altmer": ("傲爾特莫", "高等精靈"), "Orsimer": ("歐瑞斯莫", "獸人"),
+    "Aedra": _AEDRA, "Aedric": _AEDRA, "Daedra": _DAEDRA, "Daedric": _DAEDRA,
+    "Shrine of Mehrunes Dagon": ("神殿", "祭壇"), "Whiterun": ("白漫",), "Solitude": ("獨孤城",), "Dragonborn": ("龍裔",), "Skyrim": ("天際",)}
 _QUOTED = re.compile(r"[（(「『\"“][^）)」』\"”]*[）)」』\"”]")
-_ZH_NAME = re.compile(r"chinese|traditional|\bcht\b|cht[ _-]|[ _-]cht|taiwan|\bzh\b|\btw\b|\btc\b|繁|中文|漢化|汉化|正體|正体|國語", re.I)
-SEARCH_ALIASES = {"Alternate Start": ("Live Another Life",), "OBIS SE": ("Organized Bandits",), "The Notice Board SE": ("Notice Board",), "Lore Weapon Expansion SE": ("Lore Weapon Expansion",), "VIGILANT SE": ("Vigilant",), "Wet and Cold SE": ("Wet and Cold",), "Zim's Immersive Artifacts": ("Immersive Artifacts",), "Even Better Quest Objectives SE": ("Better Quest Objectives",), "New Beginnings": ("Live Another Life Extension",)}
-def text_id(text): return sha256_bytes(text.encode("utf-8"))[:12]
-def mod_slug(mod): return f"{re.sub(r'[^A-Za-z0-9]+', '-', mod).strip('-')[:48] or 'mod'}-{sha256_bytes(mod.encode('utf-8'))[:6]}".lower()
-def remaining_gaps(sc, *, english_words=()):
-    for gap in sc.gaps:
-        if gap["class"] in ("EN", "CHS") and not (gap["surface"] == "translation_txt" and gap["text"].startswith("$")) and not tr.keep_source_reason(gap["text"], english_words=english_words):
-            yield gap
-def _edid_map(sc):
-    out = {}
-    for p in getattr(sc, "parsed", ()):
-        for k, raw in p["record"].get("edids", {}).items(): out.setdefault(k, raw.decode("utf-8", "replace") if isinstance(raw, bytes) else str(raw))
-    return out
-def _fid(origins, value):
-    idx = (value >> 24) & 0xFF
-    return (origins[idx], value & 0xFFFFFF) if idx < len(origins) else None
-def _zstring(raw): return raw.split(b"\0", 1)[0].decode("utf-8", "replace")
-def _first_three(values): return ", ".join(list(dict.fromkeys(v for v in values if v))[:3]) or None
-def dialogue_context(path, sc=None):
-    out, edids, path = {}, (_edid_map(sc) if sc is not None else {}), Path(path)
-    def label(key): return None if key is None else f"{key[0]}:{key[1]:06X}" + (f" {edids[key]}" if edids.get(key) else "")
-    def handler(mm, size):
-        header = read_tes4(mm, size)
-        origins, dial = tr._origins(header["masters"], path), {}
-        def linked(raw): return label(_fid(origins, struct.unpack("<I", raw)[0])) if len(raw) == 4 else None
-        for pos, kind, flags, form_id, end, dial_pos in iter_records(mm, size, header["start"], top=frozenset((b"DIAL",))):
-            if kind not in (b"DIAL", b"INFO") or not form_id: continue
-            try: body = tr._record_body(mm, pos, end, flags)
-            except (ValueError, struct.error): continue
-            subs, conds = {}, []
-            for name, payload in iter_subrecords(body):
-                subs.setdefault(name, payload)
-                if name == b"CTDA" and len(payload) >= 20: conds.append(payload)
-            if kind == b"DIAL":
-                full = subs.get(b"FULL", b"")
-                dial[pos] = {"topic": _zstring(subs.get(b"EDID", b"")), "topic_text": _zstring(full) if len(full) != 4 else "", "quest": linked(subs.get(b"QNAM", b""))}
-                continue
-            speakers, voices, aliases = [linked(subs.get(b"ANAM", b""))], [], []
-            for p in conds:
-                fn, param = struct.unpack_from("<H", p, 8)[0], p[12:16]
-                if fn == 72: speakers.append(linked(param))
-                elif fn == 426: voices.append(linked(param))
-                elif fn == 566: aliases.append(str(struct.unpack("<I", param)[0]))
-            ctx = {**dial.get(dial_pos, {}), "speaker": _first_three(speakers), "voice_type": _first_three(voices), "quest_alias": _first_three(aliases)}
-            if (key := _fid(origins, form_id)): out[key] = {k: v for k, v in ctx.items() if v}
-    try: tr._open_plugin(path, handler)
-    except (OSError, ValueError, struct.error, tr.PluginError, tr.zlib.error): pass
-    return out
-def collect_items(sc, *, english_words=(), known=None):
-    known, edids, by_text, contexts, items = known or {}, _edid_map(sc), {}, {}, []
-    for gap in remaining_gaps(sc, english_words=english_words): by_text.setdefault(gap["text"], []).append(gap)
-    for text, gaps in by_text.items():
-        counts = Counter(g["mod"] for g in gaps)
-        mod = sorted(counts, key=lambda m: (-counts[m], m.casefold()))[0]
-        first = next(g for g in gaps if g["mod"] == mod)
-        item = {"id": text_id(text), "mod": mod, **{k: first[k] for k in ("surface", "plugin", "record", "formid", "class")}, "field": first["subrecord"], "en": text, "count": len(gaps)}
-        if text in known: item["has_entry"], item["known_cht"] = True, known[text]
-        if first["surface"] in ("plugin_text", "vmad"):
-            key = (first.get("origin"), first.get("object_id"))
-            if edids.get(key): item["editor_id"] = edids[key]
-            if first["record"] == "INFO" and (parsed := first.get("parsed")) is not None:
-                if parsed not in contexts: contexts[parsed] = dialogue_context(sc.parsed[parsed]["path"], sc)
-                if (info := contexts[parsed].get(key)): item["context"] = info
-        else: item["editor_id"] = str(first["formid"])
-        others = [f"{g['plugin']}|{g['formid']}|{g['record']}.{g['subrecord']}" for g in gaps if g is not first and g["mod"] == mod][:MAX_ALSO]
-        if others: item["also"] = others
-        if (other_mods := sorted(m for m in counts if m != mod)): item["shared_with"] = other_mods
-        items.append(item)
-    return items
-def _line(row): return json.dumps(row, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-def _write_text(path, text): Path(path).write_text(text, encoding="utf-8", newline="\n")
-def _write_rows(path, rows): _write_text(path, "".join(_line(r) + "\n" for r in rows))
-def _write_report(path, data): _write_text(path, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
-def export_batches(sc, out_dir, *, chunk=DEFAULT_CHUNK, english_words=(), known=None, skip_known=False):
-    out = Path(out_dir)
-    out.mkdir(parents=True, exist_ok=True)
-    items = collect_items(sc, english_words=english_words, known=known)
-    flagged = [i for i in items if i.get("has_entry")]
-    if skip_known: items = [i for i in items if not i.get("has_entry")]
-    by_mod = defaultdict(list)
-    for item in items: by_mod[item["mod"]].append(item)
-    rank, mods, written = {"plugin_text": 0, "vmad": 0, "translation_txt": 1, "mcm_config": 2}, [], set()
-    for mod in sorted(by_mod, key=lambda m: (-len(by_mod[m]), m.casefold())):
-        rows = sorted(by_mod[mod], key=lambda i: (rank.get(i["surface"], 9), i["plugin"].casefold(), i["record"], i["formid"], i["field"], i["en"]))
-        files = []
-        for start in range(0, len(rows), chunk):
-            name, batch = f"{mod_slug(mod)}-{start // chunk + 1:03d}.jsonl", rows[start:start + chunk]
-            _write_rows(out / name, batch)
-            written.add(name)
-            files.append({"file": name, "lines": len(batch)})
-        mods.append({"mod": mod, "unique": len(rows), "strings": sum(r["count"] for r in rows), "batches": len(files), "files": files})
-    for stale in out.glob("*.jsonl"):
-        if stale.name not in written: stale.unlink()
-    manifest = {"schema": SCHEMA, "profile": sc.ctx.profile if hasattr(sc, "ctx") else None, "chunk": chunk, "mods": mods, "skipped_known": len(flagged) if skip_known else 0, "flagged_known": 0 if skip_known else len(flagged), "totals": {"mods": len(mods), "unique": len(items), "strings": sum(i["count"] for i in items), "batches": sum(m["batches"] for m in mods)}}
-    _write_report(out / "manifest.json", manifest)
-    return manifest
 def glossary_table_terms(path):
     terms = {}
     try: text = Path(path).read_text(encoding="utf-8-sig")
@@ -263,133 +164,3 @@ class Rules:
         if exact == cht: return reason
         prob = reason or self._term_problem(en, cht, surf) or self._name_problem(en, cht, surf) or self._english_left(en, cht)
         return prob or ("non-unified Taiwan terminology or glyph" if tr.taiwan_unify(cht, surface=surf, include_owner=False) != cht else None)
-def _read_jsonl(path):
-    rows = []
-    for num, raw in enumerate(Path(path).read_text(encoding="utf-8-sig").splitlines(), 1):
-        if not raw.strip(): continue
-        try: row = json.loads(raw)
-        except ValueError as exc: row = {"_error": f"line {num}: invalid JSON ({exc})"}
-        rows.append({**(row if isinstance(row, dict) else {"_error": f"line {num}: not an object"}), "_line": num})
-    return rows
-def import_files(paths, *, dictionary_path=DEFAULT_DICTIONARY, rules=None, reject_dir=None, dry_run=False):
-    rules, dictionary_path = rules or Rules(), Path(dictionary_path)
-    data = read_json_or(dictionary_path, None) or {"schema": "modops.cht-dictionary.v1", "entries": {}}
-    entries, pending = dict(data.get("entries", {})), {}
-    summary = {"files": 0, "lines": 0, "accepted": 0, "added": 0, "unchanged": 0, "kept_existing": 0, "todo": 0, "rejected": 0, "source_chinese": 0, "reasons": Counter(), "per_file": []}
-    for path in map(Path, paths):
-        rejected, stats = [], Counter()
-        def reject(reason, **detail): rejected.append({"id": text_id(en), "line": line, "en": en, "reason": reason, **detail})
-        for row in _read_jsonl(path):
-            summary["lines"] += 1
-            line, en, cht = row["_line"], row.get("en"), row.get("cht")
-            if "_error" in row: rejected.append({"line": line, "reason": row["_error"]})
-            elif not isinstance(en, str) or not en: rejected.append({"line": line, "reason": "missing en"})
-            elif tr.classify_source(en) == "CHS": stats["source_chinese"] += 1
-            elif row.get("id") not in (None, text_id(en)): reject("id does not match en")
-            elif cht in (None, ""): stats["todo"] += 1
-            else:
-                if isinstance(cht, str) and cht.strip(): cht = en[:len(en) - len(en.lstrip())] + cht.strip() + en[len(en.rstrip()):]
-                if (reason := rules.problem(row, cht)): reject(reason, cht=cht)
-                elif pending.get(en, cht) != cht: reject("another line of this import gives a different value", cht=cht)
-                else:
-                    pending[en] = cht
-                    stats["accepted"] += 1
-        for item in rejected: summary["reasons"][item["reason"].split(":")[0]] += 1
-        if reject_dir is not None and not dry_run:
-            target = Path(reject_dir) / f"{path.stem}.rejected.jsonl"
-            if rejected:
-                Path(reject_dir).mkdir(parents=True, exist_ok=True)
-                _write_rows(target, rejected)
-            elif target.exists(): target.unlink()
-        summary["files"] += 1
-        stats["rejected"] = len(rejected)
-        for k in ("accepted", "todo", "source_chinese", "rejected"): summary[k] += stats[k]
-        summary["per_file"].append({"file": path.name, **{k: stats[k] for k in ("accepted", "todo", "rejected")}})
-    for en, cht in pending.items():
-        if en not in entries:
-            entries[en] = cht
-            summary["added"] += 1
-        else: summary["unchanged" if entries[en] == cht else "kept_existing"] += 1
-    if summary["added"] and not dry_run:
-        data["entries"] = dict(sorted(entries.items()))
-        data.setdefault("schema", "modops.cht-dictionary.v1")
-        atomic_replace_bytes(dictionary_path, (json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
-    summary["reasons"] = dict(summary["reasons"])
-    return summary
-def known_values(dictionary_path=DEFAULT_DICTIONARY):
-    import modops_model_translate as mt
-    return tr.usable_dictionary({**tr.load_dictionary(dictionary_path), **mt._overrides()})[0]
-def status(batch_dir, dictionary_path=DEFAULT_DICTIONARY):
-    entries, per_mod = tr.load_dictionary(dictionary_path), {}
-    for path in sorted(Path(batch_dir).glob("*.jsonl")):
-        for row in _read_jsonl(path):
-            if "en" in row: per_mod.setdefault(row.get("mod", path.stem), []).append(row["en"] in entries)
-    done, total = sum(map(sum, per_mod.values())), sum(map(len, per_mod.values()))
-    return {"done": done, "total": total, "todo": total - done, "per_mod": {m: {"done": sum(hits), "total": len(hits)} for m, hits in sorted(per_mod.items())}}
-def search_key(mod_name, version=""):
-    name = mod_name[:-len(version)].rstrip() if version and mod_name.endswith(version) else mod_name
-    return name.split(" - ")[0].strip() or name
-def find_cht_mods(names, catalogue_path=None, *, query=None, files=None, pages=3, page_size=100):
-    import modops
-    query, files = query or modops.nexus_query, files or modops.nexus_files
-    entries = read_json(Path(catalogue_path) if catalogue_path else ROOT / "config" / "modlist-catalog.json").get("entries", [])
-    by_name, known = {e.get("name"): e for e in entries}, {}
-    for e in entries:
-        for mid in [e.get("modid"), *(e.get("nexus_alias_modids") or [])]:
-            if isinstance(mid, int) and mid: known.setdefault(mid, e.get("name"))
-    gql = "query($f:ModsFilter,$o:Int,$c:Int){mods(filter:$f,offset:$o,count:$c){totalCount nodes{modId name}}}"
-    rows = []
-    for name in names:
-        entry = by_name.get(name) or {}
-        key, seen, found, total = search_key(name, str(entry.get("version") or "")), set(), [], 0
-        for text in (key, *SEARCH_ALIASES.get(key, ())):
-            for page in range(pages):
-                block = (query(gql, {"o": page * page_size, "c": page_size, "f": {"name": [{"value": text, "op": "WILDCARD"}], "gameDomainName": [{"value": "skyrimspecialedition"}]}}).get("mods") or {})
-                if page == 0: total += block.get("totalCount") or 0
-                nodes = block.get("nodes") or []
-                for node in nodes:
-                    mid, title = node.get("modId"), str(node.get("name") or "")
-                    if mid not in seen and _ZH_NAME.search(title):
-                        seen.add(mid)
-                        found.append({"modid": mid, "name": title})
-                if len(nodes) < page_size: break
-        for item in found:
-            item["in_catalogue"] = known.get(item["modid"])
-            try: item["files"] = [{"fileid": f.get("fileId"), "name": f.get("name"), "version": f.get("version"), "category": f.get("category")} for f in files(item["modid"])]
-            except Exception as exc: item["files"], item["files_error"] = [], type(exc).__name__
-        rows.append({"mod": name, "search": key, "base_modid": entry.get("modid"), "nexus_matches": total, "candidates": found})
-    return rows
-def main(argv=None):
-    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    sub = p.add_subparsers(dest="cmd", required=True)
-    exp = sub.add_parser("export", help="write JSONL work files for the English left")
-    for n in ("mo2", "game-root", "ini-dir", "backup-dir", "tools-dir", "downloads", "catalog"): exp.add_argument(f"--{n}")
-    imp = sub.add_parser("import", help="validate translated JSONL and merge into the dictionary")
-    cht = sub.add_parser("cht-mods", help="Nexus Traditional Chinese translation mods of the top mods")
-    stat = sub.add_parser("status", help="how many exported lines already have an entry")
-    required, flag, dictionary = {"required": True}, {"action": "store_true"}, ("--dictionary", {"default": str(DEFAULT_DICTIONARY)})
-    for parser, options in ((exp, (("--profile", required), ("--out", required), ("--chunk", {"type": int, "default": DEFAULT_CHUNK}), ("--mark-known", flag), ("--skip-known", flag))),
-                            (imp, (("files", {"nargs": "+"}), dictionary, ("--official-cache", {}), ("--glossary", {}), ("--reject-dir", {}), ("--dry-run", flag))),
-                            (cht, (("batch_dir", {}), ("--top", {"type": int, "default": 20}), ("--out", required))), (stat, (("batch_dir", {}), dictionary))):
-        for name, kw in options: parser.add_argument(name, **kw)
-    args = p.parse_args(argv)
-    if args.cmd == "export":
-        import modops
-        sc = tr.scan_profile(modops.Context(args))
-        m = export_batches(sc, args.out, chunk=args.chunk, known=known_values() if args.mark_known or args.skip_known else None, skip_known=args.skip_known)
-        print(json.dumps(m["totals"], indent=1))
-        return 0
-    if args.cmd == "import":
-        s = import_files(args.files, dictionary_path=args.dictionary, rules=Rules(official_cache=args.official_cache, glossary_md=args.glossary), reject_dir=args.reject_dir or str(Path(args.files[0]).resolve().parent / "rejected"), dry_run=args.dry_run)
-        print(json.dumps({k: v for k, v in s.items() if k != "per_file"}, ensure_ascii=False, indent=1))
-        return 0 if not s["rejected"] else 2
-    if args.cmd == "cht-mods":
-        top = sorted(read_json(Path(args.batch_dir) / "manifest.json")["mods"], key=lambda m: (-m["strings"], m["mod"]))[:args.top]
-        rows = find_cht_mods([m["mod"] for m in top])
-        for row, mod in zip(rows, top): row["strings"] = mod["strings"]
-        _write_report(args.out, rows)
-        print(json.dumps([{"mod": r["mod"], "candidates": len(r["candidates"])} for r in rows], ensure_ascii=False, indent=1))
-        return 0
-    print(json.dumps(status(args.batch_dir, args.dictionary), ensure_ascii=False, indent=1))
-    return 0
-if __name__ == "__main__": raise SystemExit(main())

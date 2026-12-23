@@ -3,13 +3,11 @@ import os, struct
 from pathlib import Path
 from modops_shared import atomic_replace_bytes, read_json_or, sha256_bytes as digest, write_json
 from modops_stability import eligibility, scan_formids
-from modops_vfs_engine import (MAX_RECORD, PLUGIN_EXTS, CompactSkip, all_dependents, allocation, archive_receipt, archive_reference, hedr_version, ordered_mods,
-    prefer_pluginless_variant, restore_compacted, transform, validate_rewrite, verify_no_high_own_formids)
-PLUGIN_SUFFIXES = set(PLUGIN_EXTS)
+from modops_vfs_engine import MAX_RECORD, CompactSkip, all_dependents, allocation, archive_receipt, archive_reference, hedr_version, ordered_mods, prefer_pluginless_variant, restore_compacted, transform, validate_rewrite, verify_no_high_own_formids
 def external_blocker(ctx, path, provider, active_mods=None):
     target = path.name.casefold()
     if not path.parent.is_dir(): return "NO_PROVIDER"
-    if provider.casefold() == "generated" or any((path.parent / m).exists() or (path.parent / m).is_symlink() for m in (".modops-synthesis.json", ".modops-cht-fill.json", ".modops-generate.json", ".modops-grass.json", ".modops-autogen.json")): return "GENERATED_OUTPUT"
+    if provider.casefold() == "generated" or any((path.parent / m).exists() or (path.parent / m).is_symlink() for m in (".modops-cht-fill.json", ".modops-generate.json", ".modops-grass.json", ".modops-autogen.json")): return "GENERATED_OUTPUT"
     active_mods = ordered_mods(ctx.profile_dir) if active_mods is None else active_mods
     folders = [Path(ctx.mo2) / "mods" / provider] + [Path(ctx.mo2) / "mods" / m for m in active_mods if m.casefold() != provider.casefold()] + [Path(ctx.mo2) / "overwrite"] + ([Path(ctx.game) / "Data"] if getattr(ctx, "game", None) else [])
     excluded = {".esp", ".esm", ".esl", ".dds", ".nif", ".tri", ".wav", ".xwm", ".fuz", ".lip", ".bik", ".hkx", ".png"}

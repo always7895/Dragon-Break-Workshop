@@ -46,7 +46,7 @@ def validate_tool_entry(tid, entry):
     need(not entry["enabled"] or _ok(shas := _pin(entry)[1], [_HEX]) and shas, f"{where}: enabled without a valid SHA-256 pin")
     return entry
 def load_tool_registry(path=None):
-    doc = read_json(path or ROOT / "config" / "tool-registry.json")
+    doc = read_json(path) if path else manifest("tool-registry", "")
     need(_ok(doc, {"schema!": r"modops\.tool-registry\.v1", "tools!": dict}), "tool registry: invalid schema or top-level keys")
     return {tid: validate_tool_entry(tid, entry) for tid, entry in doc["tools"].items()}
 def render_tool_argv(entry, *, output, data, profile):

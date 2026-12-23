@@ -6,7 +6,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_action_qa as _aq, test_t20_qa as _flow, test_t35_no_manual as _t35, test_t37_regress as _t37  # noqa: E402
-from fixture import XEDIT_NO_TERRAIN, put  # noqa: E402
+from fixture import put  # noqa: E402
 import modops_autogen as ag, modops_gui_run as gr, modops_models as models, modops_uiqa as ui, modops_vision as vision, modops_worldqa as wq  # noqa: E402
 
 class VisionResilienceTests(unittest.TestCase):
@@ -107,34 +107,9 @@ class VisionResilienceTests(unittest.TestCase):
         self.assertIsNone(wq.deterministic_vision_fallback(res, bare, smoke=True))
         src = Path(wq.__file__).read_text(encoding="utf-8")
         self.assertIn('deterministic_vision_fallback(res, getattr(judge_frame, "keywords", {}).get("listing"), smoke=smoke)', src)
-        self.assertLess(src.index('res["vision_mode"] = vision_mode'), src.index("if visits_due(visual_checks, smoke, screenshots, gated):"))
+        self.assertLess(src.index("res.update(vision_mode=vision_mode)"), src.index("if visits_due(visual_checks, smoke, screenshots, gated):"))
 
 class McmAndPineCameraTests(unittest.TestCase):
-    def test_mcm_low_confidence_navigation(self):
-        sender, native, attempts = _flow.FakeSender(), _flow.FakeNative(), {"n": 0}
-        sender.native = native
-        def judge(path, prompt, choices, expected, **kw):
-            if expected == "mcm_selected":
-                native.mcm_mode = True
-            if "mcm-mod-select-" in path:
-                attempts["n"] += 1
-                return {"status": "UNVERIFIED", "reason": "VISION_LOW_CONFIDENCE", "answer": {"choice": "mod_unselected", "confidence": 0.7853}} if attempts["n"] == 1 else {"status": "PASS", "reason": "VISION_EXPECTED", "answer": {"choice": "mod_selected", "confidence": 0.92}}
-            return {"status": "PASS", "backend": "fake", "answer": {"choice": expected, "confidence": 0.95}}
-        res = ui.run_ui_checks(sender, native, lambda l: {"path": f"fake/{l}.png"}, judge=judge, health_check=lambda: False, phase="mcm", sleep=lambda _: None)
-        self.assertTrue((res["status"], attempts["n"], sender.keys.count("Enter")) == ("PASS", 2, 2) and sender.keys.count("Down") >= 1)
-        for raw_choice in ("error", "wrong"):
-            s, n, att = _flow.FakeSender(), _flow.FakeNative(), {"n": 0}
-            s.native = n
-            def j_err(path, prompt, choices, expected, raw_choice=raw_choice, n=n, att=att, **kw):
-                if expected == "mcm_selected":
-                    n.mcm_mode = True
-                if "mcm-mod-select-" in path:
-                    att["n"] += 1
-                    return {"status": "UNVERIFIED", "reason": "VISION_LOW_CONFIDENCE", "answer": {"choice": raw_choice, "confidence": 0.55}}
-                return {"status": "PASS", "backend": "fake", "answer": {"choice": expected, "confidence": 0.95}}
-            r = ui.run_ui_checks(s, n, lambda l: {"path": f"fake/{l}.png"}, judge=j_err, health_check=lambda: False, phase="mcm", sleep=lambda _: None)
-            self.assertEqual(("UNVERIFIED", 1, 1), (r["status"], att["n"], s.keys.count("Enter")))
-
     def test_combat_pocket_is_flagged_report_only_and_never_turns_the_player(self):
         class PocketBridge(_t37.ZoomBridge):
             turns = 0
@@ -168,49 +143,44 @@ class LodAutogenT44Tests(unittest.TestCase):
         self.addCleanup(self.case.doCleanups)
 
     def run_lod(self, hooks):
-        return ag.autogen_lod(self.case.ctx, self.case.SPEC, hooks, snapshot=self.case.snapshot, restore=self.case.restores.append, ensure_xedit=XEDIT_NO_TERRAIN, free_ram_gb=64)
+        with mock.patch.object(ag, "ensure_xlodgen", side_effect=OSError("offline")): return self.case.run_lod(hooks, free_ram_gb=64)
 
-    def test_xlodgen_capability_preservation_and_incomplete_chain(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            for fn, raw, exp in (("SSEEdit.exe", b"hdr TfrmLODGen cbObjectsLOD cbTreesLOD end", False), ("xLODGen.exe", b"hdr TfrmLODGen cbObjectsLOD cbTerrain end", True), ("stub.exe", b"xedit", True)):
-                (Path(tmp) / fn).write_bytes(raw)
-                self.assertEqual(exp, ag.xlodgen_supports_terrain(Path(tmp) / fn))
+    def test_terrain_is_kept_when_xlodgen_cannot_be_fetched(self):
         self.case.tools_installed()
         (self.case.profile / "modlist.txt").write_text("+Lux\n+xLODGen Terrain Output - E113\n+DynDOLOD Output\n", encoding="utf-8")
         prebuilt, hooks, seen = self.case.add_mod("xLODGen Terrain Output - E113", files=["terrain/tamriel.btr"]), self.case.hooks_for_success(), {}
         inner = hooks.launch
         hooks.launch = lambda exe, args: seen.__setitem__(Path(exe).stem.lower(), (self.case.profile / "modlist.txt").read_text(encoding="utf-8").splitlines()) or inner(exe, args)
         res = self.run_lod(hooks)
-        self.assertEqual(("CURRENT", ["TexGen.exe", "DynDOLOD.exe"], {"status": "PRESERVED_PREBUILT", "reason": "XEDIT_NO_TERRAIN_LOD", "mod": "xLODGen Terrain Output - E113"}),
-                         (res["status"], hooks.started, res["tools"]["xlodgen"]))
+        self.assertEqual(("CURRENT", ["TexGen.exe", "DynDOLOD.exe"], ("KEPT", "xLODGen Terrain Output - E113")),
+                         (res["status"], hooks.started, tuple(res["tools"]["xlodgen"][k] for k in ("status", "mod"))))
         self.assertTrue((prebuilt / "terrain/tamriel.btr").is_file() and "+xLODGen Terrain Output - E113" in seen["texgen"] and "+xLODGen Terrain Output - E113" in seen["dyndolod"])
         hooks2 = self.case.hooks_for_success()
         res2 = self.run_lod(hooks2)
         self.assertEqual(("CURRENT", []), (res2["status"], hooks2.started))
 
-    def test_no_terrain_support_keeps_texgen_and_dyndolod(self):
+    def test_no_xlodgen_and_no_old_terrain_keeps_texgen_and_dyndolod(self):
         self.case.tools_installed()
         (self.case.profile / "modlist.txt").write_text("+Lux\n+DynDOLOD Output\n", encoding="utf-8")
-        for i in range(2):
+        for _ in range(2):
             r = self.run_lod(self.case.hooks_for_success())
             self.assertEqual(("CURRENT", False), (r["status"], "rolled_back" in r))
             self.assertTrue(all((self.case.mo2 / "mods" / b).is_dir() for b in ("TexGen Output", "DynDOLOD Output")))
-            if i == 0:
-                self.assertIn("XLODGEN_TERRAIN_UNSUPPORTED", r["reason"])
+            self.assertIn("拿不到 xLODGen", r["reason"])
 
     def test_per_tool_reuse_ui_steps_and_dialogs(self):
         self.case.tools_installed()
         (self.case.profile / "modlist.txt").write_text("+Lux\n+TexGen Output - E114\n+DynDOLOD Output\n", encoding="utf-8")
-        fp, tex_mod = ag.lod_fingerprint(self.case.ctx), self.case.add_mod("TexGen Output - E114", files=["textures/lod.dds"])
-        (tex_mod / ".modops-autogen.json").write_text(json.dumps({"schema": "modops.lod-auto.v1", "input_fingerprint": fp, "tool": "texgen", "preset": "High", "files": {"textures/lod.dds": "abc"}}), encoding="utf-8")
+        own, tex_mod = ag.modops_rules.decide(self.case.ctx, "texgen", None)[0], self.case.add_mod("TexGen Output - E114", files=["textures/lod.dds"])
+        (tex_mod / ".modops-autogen.json").write_text(json.dumps({"schema": "modops.lod-auto.v1", "input_fingerprint": "older chain", "tool_inputs": own, "tool": "texgen", "preset": "High", "files": {"textures/lod.dds": ag.hash_file(tex_mod / "textures/lod.dds")}}), encoding="utf-8")
         hooks, seen = self.case.hooks_for_success(), {}
         inner = hooks.launch
         hooks.launch = lambda exe, args: seen.__setitem__(Path(exe).stem.lower(), (self.case.profile / "modlist.txt").read_text(encoding="utf-8").splitlines()) or inner(exe, args)
         res = self.case.run_lod(hooks, free_ram_gb=64)
-        self.assertTrue((res["status"], hooks.started, res["tools"]["texgen"]) == ("CURRENT", ["xLODGen.exe", "DynDOLOD.exe"], {"evidence": "REUSED_CURRENT", "mod": "TexGen Output - E114", "reused": True})
+        self.assertTrue((res["status"], hooks.started, res["tools"]["texgen"]) == ("CURRENT", ["xLODGenx64.exe", "DynDOLOD.exe"], {"evidence": "REUSED_CURRENT", "mod": "TexGen Output - E114", "reused": True})
                         and "+TexGen Output - E114" in seen["dyndolod"])
-        flow = ag.ui_steps("xlodgen", "High", ["Tamriel", "DLC2SolstheimWorld"])
-        self.assertEqual(("Module Selection", "LODGen Options", 1800, 10, "Generate", "Save and Exit"),
+        flow = ag.ui_steps("dyndolod", "High", ["Tamriel", "DLC2SolstheimWorld"])
+        self.assertEqual(("Module Selection", "DynDOLOD Wizard", 1800, 10, "High", "Save and Exit"),
                          (flow["setup_steps"][0]["window"], flow["setup_steps"][1]["window"], flow["setup_steps"][1]["timeout"], flow["setup_steps"][2]["timeout"], flow["start_steps"][0]["name"], flow["finish_steps"][0]["name"]))
         tool = {"completion_dialog": gr.COMPLETION_DIALOGS["dyndolod"]}
         for txt, want in (("tool dialog: DynDOLOD: Save DynDOLOD plugins, save plugins and zip output, exit DynDOLOD without saving, check the log? [buttons: Save and Exit, Save, Zip and Exit, Exit DynDOLOD, Check log, Restart]", "Save and Exit"),

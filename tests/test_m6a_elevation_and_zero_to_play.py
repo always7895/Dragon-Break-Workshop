@@ -4,6 +4,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+import fixture  # noqa: F401  a quiet PC
 import modops_bootstrap as bs, modops_elevate as el, modops_hardware as hw
 RESULT = "os-optimize-result.json"
 GAME = Path("E:/Games/Skyrim Special Edition")
@@ -231,12 +232,16 @@ class BootstrapCli(unittest.TestCase):
                  mock.patch("builtins.print"):
                 self.assertEqual(1, modops.main(["optimize", "--profile", "Main", "--mo2", str(p), "--elevate", "--os-only", "--json"]))
     def test_dangling_profile_flag_stops_before_provisioning(self):
-        with mock.patch.object(bs, "provision", side_effect=AssertionError("provisioned")), mock.patch("sys.stderr"):
+        with mock.patch.object(bs, "Bootstrap", side_effect=AssertionError("provisioned")), mock.patch("sys.stderr"):
             self.assertEqual(2, bs.main(["go", "--profile"]))
             self.assertEqual(2, bs.main(["go", "--profile", "--size", "1000"]))
             self.assertEqual(2, bs.main(["update"]))
             self.assertEqual(2, bs.main([]))
-        with mock.patch.object(bs, "provision"), mock.patch.object(bs, "Bootstrap") as boot, mock.patch.dict(sys.modules, {"modops": SimpleNamespace(main=lambda a: 0)}):
+        with mock.patch.object(bs, "Bootstrap") as boot, mock.patch.dict(sys.modules, {"modops": SimpleNamespace(main=lambda a: 0)}):
             self.assertEqual(0, bs.main(["go", "--profile", "Main", "--size", "1000"]))
-        self.assertEqual("Main", boot.call_args.kwargs["profile"])
+            boot.return_value.go_sizes.return_value = ["smoke", "1500"]
+            seen = []
+            sys.modules["modops"].main = lambda a: seen.append(a) or 0
+            self.assertEqual(0, bs.main(["go", "--profile", "Main"]))
+        self.assertEqual(("Main", [["go", "--profile", "Main", "--size", n] for n in ("smoke", "1500")]), (boot.call_args.kwargs["profile"], seen))
 if __name__ == "__main__": unittest.main()

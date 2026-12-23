@@ -2,7 +2,7 @@
 import contextlib, copy, datetime as dt, http.client, json, re, struct, time, unittest, urllib.error
 from pathlib import Path
 from unittest import mock
-from fixture import FakeMO2, modops
+from fixture import FakeMO2, click_page, modops
 import modops_requirements as requirements
 from modops_sources import NexusGithubAdapter
 import modops_stability as stability
@@ -60,7 +60,7 @@ class RequirementsSmoke(FakeMO2, unittest.TestCase):
         with mock.patch.object(modops, "nexus_query", side_effect=side_effect), mock.patch.object(modops, "_nexus_next_call", 0.0):
             return requirements.audit(self.ctx, adapter=NexusGithubAdapter(), **kw)
     def go_stack(self, stack, **overrides):
-        defaults = { (modops.Context, "validate_live"): {}, (modops, "require_owned_profile"): {}, (modops, "require_job_breakaway"): {}, (modops, "file_version"): {"return_value": modops.RUNTIME}, (modops, "ensure_7zip"): {"return_value": self.base / "7za.exe"}, (modops, "ensure_skse"): {}, (modops, "ensure_engine_part2"): {}, (modops, "check_skse_sources"): {"return_value": []}, (modops, "repair_mod_acls"): {}, (modops, "snapshot"): {"return_value": self.base / "snapshot"}, (modops, "restore_go_failure"): {}, (stability, "hardware_report"): {"return_value": {}}, (stability, "disk_preflight"): {"return_value": {"warnings": []}}, (modops_worldqa, "skylink_profile_warning"): {"return_value": []}}
+        defaults = { (modops.Context, "validate_live"): {}, (modops, "require_owned_profile"): {}, (modops, "require_job_breakaway"): {}, (modops, "file_version"): {"return_value": modops.RUNTIME}, (modops, "ensure_7zip"): {"return_value": self.base / "7za.exe"}, (modops, "ensure_skse"): {}, (modops, "ensure_engine_part2"): {}, (modops, "check_skse_sources"): {"return_value": []}, (modops, "repair_mod_acls"): {}, (modops, "snapshot"): {"return_value": self.base / "snapshot"}, (modops, "restore_go_failure"): {}, (stability, "hardware_report"): {"return_value": {}}, (stability, "disk_preflight"): {"return_value": {"warnings": []}}}
         for k, kw in defaults.items():
             if k[1] not in overrides: stack.enter_context(mock.patch.object(k[0], k[1], **kw))
         for p in overrides.values(): stack.enter_context(p)
@@ -73,7 +73,7 @@ class RequirementsSmoke(FakeMO2, unittest.TestCase):
         parent, dep = next(r for r in rows if r["name"] == "Parent"), next(r for r in rows if r.get("modid") == 889)
         self.assertTrue((([dep["name"]], "auto-added requirement of Parent", ["Parent"], {888, 889})) == ((parent["requires"], dep["why"], dep["auto_requirement_of"], {r["modid"] for r in self.entries()})) and (report.get("catalogue_backup") and Path(report["catalogue_backup"]).is_file()))
         page = self.ctx.downloads / "modops-nexus-click.html"
-        with mock.patch.object(modops, "resolve_nexus", side_effect=lambda _c, reqs, **_k: (self.assertEqual([889], [i["modid"] for i in reqs]), modops.nexus_click_page(reqs, page), {})[2]):
+        with mock.patch.object(modops, "resolve_nexus", side_effect=lambda _c, reqs, **_k: (self.assertEqual([889], [i["modid"] for i in reqs]), click_page(reqs, page), {})[2]):
             modops.acquire(self.ctx, [dep], wait_seconds=0)
         self.assertIn("mods/889?tab=files", page.read_text(encoding="utf-8"))
         self.setUp()
@@ -503,7 +503,7 @@ class RequirementsSmoke(FakeMO2, unittest.TestCase):
         (self.ctx.downloads / "requirement-889.zip").write_bytes(b"fake Nexus archive")
         run2 = once()
         page_txt = page.read_text(encoding="utf-8")
-        self.assertTrue([n for n, _ in installs] == ["Requirement 889"] and (self.mo2 / "mods" / missing["name"]).is_dir() and original == (ml.read_bytes(), pl.read_bytes()) and "Protected Framework" in reports[-1] and "mods/889?tab=files" not in page_txt and "Overall: 1/1 done; 0 needed" in page_txt and "waiting for 0 new requirement(s)" in run2)
+        self.assertTrue([n for n, _ in installs] == ["Requirement 889"] and (self.mo2 / "mods" / missing["name"]).is_dir() and original == (ml.read_bytes(), pl.read_bytes()) and "Protected Framework" in reports[-1] and "mods/889?tab=files" not in page_txt and "目前沒有需要你下載的檔案。" in page_txt and "waiting for 0 new requirement(s)" in run2)
         once()
         self.assertTrue((self.mo2 / "mods" / missing["name"]).is_dir() and len(reports) >= 3)
     def test_dry_run_protection_flags_and_shared_master_providers(self):
@@ -592,7 +592,7 @@ class RequirementsSmoke(FakeMO2, unittest.TestCase):
             self.go_stack(stack, install_one=mock.patch.object(modops, "install_one", side_effect=install), payload=mock.patch.object(modops, "payload_report", side_effect=lambda c, o, installed=(): (labels.extend(installed), [])[1]), write_profile=mock.patch.object(modops, "write_profile", side_effect=RuntimeError("reached")), watch=mock.patch.object(modops, "_nexus_watch_files", side_effect=lambda c: list(c.downloads.iterdir())), hashes=mock.patch.object(modops, "nexus_hash_batch", side_effect=lambda hs: {k: [{"modId": 889, "fileId": 991}] for k in hs}), audit=mock.patch.object(requirements, "audit", return_value=(entries, report)), masters=mock.patch.object(requirements, "audit_installed_masters", return_value=entries))
             with mock.patch("builtins.print") as logger, self.assertRaises(RuntimeError): modops.run_go(self.args)
         page = (self.ctx.downloads / "modops-nexus-click.html").read_text(encoding="utf-8")
-        self.assertTrue((installs, labels) == (["Requirement 889"], ["Requirement 889"]) and "waiting for 1 new requirement(s): Requirement 890" in str(logger.call_args_list) and "mods/889?tab=files" not in page and "Overall: 1/2 done; 1 needed" in page and "mods/890?tab=files" in page)
+        self.assertTrue((installs, labels) == (["Requirement 889"], ["Requirement 889"]) and "waiting for 1 new requirement(s): Requirement 890" in str(logger.call_args_list) and "mods/889?tab=files" not in page and "還要下載 <b>1</b> 個檔案" in page and "mods/890?tab=files" in page)
     def test_p1_to_p4_resolution_cycles_aliases_and_dry_run(self):
         node, adapter = self.node(889, "Framework"), NexusGithubAdapter()
         self.assertTrue(adapter.resolve(node)["modid"] == 889 and all(adapter.resolve(dict(node, modId=b)) is None for b in ("0", "-1", "3.4", "", " 889 ", "１２３", False)))

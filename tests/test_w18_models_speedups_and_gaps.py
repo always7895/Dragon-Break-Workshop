@@ -4,9 +4,9 @@ from pathlib import Path
 from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixture import FakeMO2, ModelSettings, modops, put, zip_file
-import modops_audit as audit, modops_bashtags as bashtags, modops_loggates as lg, modops_models as models, modops_stability as st, modops_uiqa as ui, modops_vision as vision, modops_worldqa as wq
+import modops_audit as audit, modops_bashtags as bashtags, modops_loggates as lg, modops_models as models, modops_ready, modops_stability as st, modops_uiqa as ui, modops_vision as vision, modops_worldqa as wq
 import test_save_load_check as _slc, test_smoke_tune as _tune, test_smoke_worldqa as _wqs
-NANO, BASALT, GUARD = "local-basalt/mistral-5-nano-uncensored", "openai-compatible:8001", "GPU_RESERVED_CPU_ONLY_UNVERIFIED"
+NANO, BASALT, GUARD = "local-basalt/mistral-5-nano-uncensored", "provider:basalt", "GPU_RESERVED_CPU_ONLY_UNVERIFIED"
 CHOICES, ANSWER = {"yes": "Yes", "no": "No"}, {"choice": "yes", "confidence": 0.95, "reason": "seen"}
 PNG, CHAT = b"\x89PNG\r\n\x1a\n" + b"\0" * 200, {"choices": [{"message": {"content": json.dumps(ANSWER)}}]}
 PI_OUT = json.dumps({"type": "message_end", "message": {"role": "assistant", "content": [{"type": "text", "text": json.dumps(ANSWER)}]}}).encode()
@@ -34,7 +34,7 @@ class ModelCase(ModelSettings, unittest.TestCase):
         if payload is None: return {"data": [{"id": "mistral-5-nano-uncensored"}]}
         return self.calls.append(url) or CHAT
     def row(self, name, **kw): return next(r for r in models.detect(settings=self.cfg, model_catalog=[], port_probe=lambda p: p == 8001, profile_dir=self.prof, **kw)["backends"] if r["name"] == name)
-    def listing(self, name, model): return {"jobs": {"vision": [{"backend": name, "model": model}]}, "backends": [{"name": name, "status": "AVAILABLE", "reason": "STALE", "models": [model]}]}  # taken before the game started
+    def listing(self, name, model): return {"jobs": {"vision": [{"backend": name, "model": model}]}, "backends": [{"name": name, "status": "AVAILABLE", "reason": "STALE", "models": [model], "provider_config": {"base_url": "http://127.0.0.1:8001/v1", "models": [model], "cpu_only": name in models._settings(self.cfg).get("cpu_only_models", ())}}]}  # taken before the game started
     def run_job(self, name, model=NANO): return models.run("translate", "hi", backend=name, settings=self.cfg, listing=self.listing(name, model), runner=self.runner, http_post=self.http)
     def judge(self, name, model=NANO): return vision.judge(self.root / "frame.png", "Q?", CHOICES, "yes", settings=self.cfg, listing=self.listing(name, model))
 class PiIsolation(ModelCase):
@@ -56,11 +56,10 @@ class PiIsolation(ModelCase):
     def test_bare_pi_is_detected_and_blocked_while_the_game_runs(self):
         row = self.row("pi")
         self.assertEqual(("AVAILABLE", "DOCUMENTED_NO_TOOLS", NANO), (row["status"], row["reason"], row["models"][0]))
-        models.configure_harness(self.cfg, name="pi", preset="pi", verify_exists=False)
         self.live = True
         for name in ("pi", "harness:pi"):
             with self.subTest(name), mock.patch.object(models, "_find", lambda n: "pi.exe" if n == "pi" else None):
-                self.assertEqual(("UNAVAILABLE", GUARD), ((row := self.row(name))["status"], row["reason"]))
+                self.assertEqual(("UNAVAILABLE", GUARD), ((row := self.row("pi"))["status"], row["reason"]))
                 self.assertEqual((False, GUARD), ((res := self.run_job(name))["ok"], res["error"]))
                 self.assertEqual([(name, GUARD)], [(a["backend"], a["reason"]) for a in self.judge(name)["attempts"]])
         self.assertEqual([], self.calls)
@@ -92,7 +91,7 @@ class HarnessExtensions(ModelCase):
         mine = {"name": "mine", "executable": "mine", "argv": ["mine", "--no-tools", *self.STRICT["harness:mine"]], "tool_isolation": "documented_no_tools", "context_disabled": True, "supports_vision": True}
         for value in (None, False, "true", 1, True):
             put(self.cfg, json.dumps({"models": {"harnesses": [mine], "allow_harness_extensions": value}}))
-            self.assertIs(value is True, models.detect(settings=self.cfg, model_catalog=[], port_probe=lambda p: False)["allow_harness_extensions"])
+            self.assertIs(value is True, models.detect(settings=self.cfg, include_models=False, port_probe=lambda p: False)["allow_harness_extensions"])
             for name, flags in self.STRICT.items():
                 model = {"harness:pi": NANO, "omp": "openai-codex/m"}.get(name, "m")
                 listing = self.listing(name, model)
@@ -116,11 +115,6 @@ class HarnessExtensions(ModelCase):
         self.assertEqual("VISION_ATTACHMENT_UNSUPPORTED", self.judge("pi", "local-text/plain")["attempts"][0]["reason"])
         self.live = True
         self.assertEqual((GUARD, GUARD, []), (self.run_job("pi")["error"], self.judge("pi")["attempts"][0]["reason"], self.calls))
-    def test_cli_flag_round_trips_and_keeps_other_settings(self):
-        put(self.cfg, '{"mo2": "D:/MO2", "models": {"jobs": {}}}')
-        for flag, want in (("--allow-extensions", True), ("--no-allow-extensions", False)):
-            with contextlib.redirect_stdout(io.StringIO()) as out: self.assertEqual(0, models.main([flag, "--config", str(self.cfg)]))
-            self.assertEqual(({"ok": True, "allow_harness_extensions": want}, {"mo2": "D:/MO2", "models": {"jobs": {}, "allow_harness_extensions": want}}), (json.loads(out.getvalue()), json.loads(self.cfg.read_text("utf-8"))))
 class AgyCanary(ModelCase):
     def record(self, folder, mtime, status="PASS", version="2.0", **extra):
         rec = {**models._AGY_PASS, "status": status, "version": version, "child_processes_observed": 0, "raw_output_sha256": "a" * 64, **extra}
@@ -150,18 +144,6 @@ class AgyCanary(ModelCase):
             rec = models.agy_isolation_canary(self.prof, runner=lambda args, **kw: seen.extend(args) or {"status": "ERROR"}, settings=self.cfg)
             self.assertEqual((value is True, value is not True, True), (rec["extensions"], "--disable-slash-commands" in seen, "--sandbox" in seen))
             self.assertEqual(rec, json.loads(models._agy_canary_file(self.prof).read_text("utf-8")))
-    def test_only_an_explicit_connect_or_select_runs_the_canary(self):
-        self.found["agy"] = agy = str(put(self.root / "bin/agy.exe"))
-        connect = lambda: models.auto_connect_detected(self.cfg, port_probe=lambda p: False, env={}, which_fn=lambda n: agy if n == "agy" else None, profile_dir=self.prof)
-        select = lambda: models.set_primary_backend(self.cfg, backend="agy", profile_dir=self.prof)
-        with mock.patch.object(models, "agy_isolation_canary") as canary, mock.patch.object(models, "_direct_executable", lambda n: n):
-            for version, runs in (("1.0", 1), ("2.0", 0)):
-                self.record(self.prof, 1, version=version)
-                for light in (False, True): self.row("agy", light=light)
-                canary.assert_not_called()
-                for act in (connect, select):
-                    with self.subTest(version=version, act=act):
-                        self.assertEqual(runs, (act(), canary.call_count, canary.reset_mock())[1])
 class BasaltLiveGuard(ModelCase):
     def test_port_8001_is_free_offline_and_reserved_in_game(self):
         self.assertEqual(("AVAILABLE", ["mistral-5-nano-uncensored"]), (self.row(BASALT)["status"], self.row(BASALT)["models"]))
@@ -170,7 +152,7 @@ class BasaltLiveGuard(ModelCase):
         self.assertEqual(("UNAVAILABLE", GUARD), (self.row(BASALT)["status"], self.row(BASALT)["reason"]))
         self.assertEqual((GUARD, GUARD, []), (self.run_job(BASALT, "m")["error"], self.judge(BASALT, "m")["attempts"][0]["reason"], self.calls))  # stale listing, no POST
         put(self.cfg, json.dumps({"models": {"cpu_only_models": [BASALT]}}))
-        self.assertEqual(("AVAILABLE", "CPU_ONLY_VERIFIED"), (self.row(BASALT)["status"], self.row(BASALT)["reason"]))
+        self.assertEqual(("AVAILABLE", "LOCAL_ENDPOINT_CONFIGURED"), (self.row(BASALT)["status"], self.row(BASALT)["reason"]))
         self.assertEqual((True, "PASS", 2), (self.run_job(BASALT, "m")["ok"], self.judge(BASALT, "m")["status"], len(self.calls)))
 class SpeedupsAndGates(FakeMO2, unittest.TestCase):
     def setUp(self):
@@ -181,7 +163,7 @@ class SpeedupsAndGates(FakeMO2, unittest.TestCase):
     def test_run_fingerprint_ignores_window_state_and_mtime_only_changes(self):
         ini, over = self.mo2 / "ModOrganizer.ini", put(self.mo2 / "overwrite/SKSE/Plugins/a.ini", "x=1")
         text = "[General]\r\ngameName=Skyrim\r\n[Geometry]\r\nw=1\r\n[Widgets]\r\nv=1\r\n[PluginPersistance]\r\np=1\r\n[Settings]\r\ns=1\r\n"
-        fp = lambda data=text: (put(ini, data, newline=""), modops.run_input_fingerprint(self.ctx))[1]
+        fp = lambda data=text: (put(ini, data, newline=""), modops.modops_rules.decide(self.ctx, "install", None)[0])[1]
         self.assertIsNotNone(base := fp())
         self.assertEqual(base, fp(text.replace("w=1", "w=2\r\nextra=3").replace("v=1", "v=9")))
         for old, new in (("gameName=Skyrim", "gameName=Other"), ("p=1", "p=0"), ("s=1", "s=2")): self.assertNotEqual(base, fp(text.replace(old, new)), old)
@@ -207,16 +189,14 @@ class SpeedupsAndGates(FakeMO2, unittest.TestCase):
             arc, row = zip_file(self.base / f"{name}.zip", {"fomod/ModuleConfig.xml": xml, f"In/{inner}": b"x"}), {"name": name, "kind": "direct", "modid": 1, "fileid": 2}
             with self.subTest(name), (contextlib.nullcontext() if ok else self.assertRaisesRegex(modops.ModopsError, "FOMOD_CHOICE_UNMAPPED")): modops.install_one(self.ctx, row, arc)
             self.assertEqual(ok, (self.mo2 / "mods" / name).exists())
-    def test_probable_frames_and_freeze_dumps(self):
+    def test_probable_frames_and_thread_dumps(self):
         rows = [("P", "Cool.dll", "+0001234"), ("S", "Noise.dll", "+0000010"), ("P", "SkyrimSE.exe", "+0D2B8D8"), ("P", "Third.dll", "+000AAAA")]
         stack = "CALL STACK ([P]robable / [S]tack scan):\n" + _wqs.frames(rows) + "\nRECONSTRUCTED CALL STACK (STACK SCAN):\n" + _wqs.frames([(None, "Ghost.dll", "+0000020")], tagged=False)
         log = put(self.ini / "SKSE/crash-1.log", _wqs.crash_log(stack))
         self.assertEqual([("Cool.dll", 0x1234), ("SkyrimSE.exe", 0xD2B8D8), ("Third.dll", 0xAAAA)], lg.parse_crashlogger_log(log)["frames"])
         self.assertEqual((["cool.dll+1234", "third.dll+AAAA"], False), ((dx := lg.diagnose_crash_log(log))["top_frames"], "stack_dlls" in dx))  # stack_dlls would feed the auto-quarantine
-        freeze, dump, old = (put(self.ini / f"SKSE/{n}.log") for n in ("freezedump-1", "threaddump-1", "freezedump-0"))
-        os.utime(old, (5, 5))
-        with mock.patch.object(st, "skyrim_pids", return_value=set()), mock.patch.object(st.time, "sleep"):
-            self.assertEqual(([str(freeze)], {dump}), (st._stall_evidence(self.ctx, 100)["freeze_dumps"], st._thread_dump_files(self.ctx)))
+        dump = [put(self.ini / f"SKSE/{n}.log") for n in ("freezedump-1", "threaddump-1")][1]
+        self.assertEqual({dump}, st._thread_dump_files(self.ctx))
     def test_last_clean_verify_survives_failed_reports(self):
         self.ctx._go_launch_budget, out = types.SimpleNamespace(record=dict, backup=None), []
         for result in ("FAILED", "VERIFY_PASS", "FAILED", "INCOMPLETE"):
@@ -229,11 +209,10 @@ class SpeedupsAndGates(FakeMO2, unittest.TestCase):
         dll = put(self.mo2 / "mods/Core/SKSE/Plugins/Cool.dll")
         def status(module, listed="Cool.dll"):
             put(self.ini / "SKSE/crash-1.log", f'Unhandled exception "EXCEPTION_ACCESS_VIOLATION" at 0x7FF8AB12 {module}+0012A40\nSKSE PLUGINS:\n\t{listed} v1.0\n')
-            rep = {**dict.fromkeys(("capacity", "ref_handles", "cht", "save_health"), {}), "crash": audit._latest_crash(self.ctx)}
-            return rep["crash"]["status"], audit._ready_to_play(rep)["blockers"]
-        self.assertEqual(("DIAGNOSED", ["FRESH_CRASH"]), status("Cool.dll"))  # still installed
+            return audit._latest_crash(self.ctx)["status"], [b for b in modops_ready.gate(self.ctx)["blockers"] if b == "INSTALL_HEALTH"]
+        self.assertEqual(("DIAGNOSED", ["INSTALL_HEALTH"]), status("Cool.dll"))  # still installed
         self.assertEqual(("RESOLVED_BY_CHANGE", []), (dll.unlink(), status("Cool.dll"))[1])
-        self.assertEqual([("DIAGNOSED", ["FRESH_CRASH"])] * 2, [status("SkyrimSE.exe", "SkyrimSE.exe"), status("Cool.dll", "Other.dll")])  # game code, injected DLL
+        self.assertEqual([("DIAGNOSED", ["INSTALL_HEALTH"])] * 2, [status("SkyrimSE.exe", "SkyrimSE.exe"), status("Cool.dll", "Other.dll")])  # game code, injected DLL
     def test_baseline_reads_the_selected_catalogue_version(self):
         modops.write_json(self.ctx.catalogue, {"stability_baseline": [{"name": "Core", "version": "1", "source_page": "https://example.org/", "verification": "VERIFIED", "install_kind": "mod"}]})
         for selected, installed, want in (({"version": "2"}, "2", ("READY", "2")), ({"version": "2"}, "1", ("VERSION_MISMATCH", "2")), ({}, "1", ("READY", "1"))):
@@ -248,7 +227,7 @@ class SpeedupsAndGates(FakeMO2, unittest.TestCase):
             with self.subTest(fg=fg, fps=fps): self.assertEqual((bool(fg), want), (res["frame_generation"], res["framerate_limit"]))
 class WorldQaGaps(unittest.TestCase):
     def world(self, *extra, camera=None, visits=True):
-        t = _wqs.ProbeFlowSmoke("test_skylink_in_probe")
+        t = _wqs.ProbeFlowSmoke("test_a_plugin_counts_as_loaded_only_when_the_log_never_rejects_it")
         t.setUp(), self.addCleanup(t.doCleanups)
         if not visits: return t._visual_run(camera_verdict=lambda g, **kw: camera)
         real = t._visual_run

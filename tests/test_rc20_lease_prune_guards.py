@@ -7,8 +7,8 @@ from types import SimpleNamespace
 from unittest import mock
 TOOLS_DIR = Path(__file__).resolve().parents[1] / "tools"
 if str(TOOLS_DIR) not in sys.path: sys.path.insert(0, str(TOOLS_DIR))
-import modops, modops_shared, modops_stability, modops_synthesis, modops_worldqa
-from fixture import FakeMO2
+from fixture import CHILD_LIMIT, FakeMO2
+import modops, modops_shared, modops_stability, modops_worldqa
 
 class _LiveLoopbackLease:
     """In-process TCP HMAC responder matching desktop_lease.DesktopLease wire protocol."""
@@ -78,7 +78,7 @@ class LeaseGuardTests(unittest.TestCase):
     @unittest.skipUnless(os.name == "nt", "Windows account folders")
     def test_rehearsal_profile_redirection_preserves_the_physical_session_fence(self):
         code = "import json, sys; sys.path.insert(0, sys.argv[1]); from modops_shared import _desktop_fence_path; print(json.dumps(str(_desktop_fence_path(1))))"
-        fence = lambda env: Path(json.loads(subprocess.check_output([sys.executable, "-B", "-I", "-c", code, str(TOOLS_DIR)], env=env, encoding="utf-8", timeout=10)))
+        fence = lambda env: Path(json.loads(subprocess.check_output([sys.executable, "-B", "-I", "-c", code, str(TOOLS_DIR)], env=env, encoding="utf-8", timeout=CHILD_LIMIT)))
         original = fence(os.environ)
         with tempfile.TemporaryDirectory() as directory:
             local = Path(directory) / "sandbox-user" / "AppData" / "Local"
@@ -131,15 +131,18 @@ class LeaseGuardTests(unittest.TestCase):
 
 class PrePruneBarrierTests(unittest.TestCase):
     def setUp(self):  # these trees prove barrier mechanics on two snapshot victims, not the retention count (INV11 covers that)
-        import modops_vfs_engine
-        self.enterContext(mock.patch.object(modops_vfs_engine, "KEEP_SNAPSHOTS", 3))
+        import modops_lean
+        self.enterContext(mock.patch.object(modops_lean, "backup_victims", lambda ctx: (sorted(p for p in ctx.backup.iterdir() if p.name.startswith("snapshot-"))[:2], {})))
     def _build_prune_tree(self, root: Path):
         mo2 = root / "mo2"
         profile_dir, mods, states, downloads, backup = mo2 / "profiles" / "ModOps-Main", mo2 / "mods", mo2 / "modops" / "states", mo2 / "downloads", root / "backups"
         for d in (profile_dir, mods, states, downloads, backup, mods / "KeepMod", mods / "ExtraMod"): d.mkdir(parents=True, exist_ok=True)
         (states / "keep.json").write_text(json.dumps({"name": "KeepMod"}), encoding="utf-8")
         (states / "extra.json").write_text(json.dumps({"name": "ExtraMod"}), encoding="utf-8")
+        (mods / "ExtraMod" / ".modops-install.json").write_text("{}", encoding="utf-8")
         (downloads / "extra.zip").write_bytes(b"zipdata")
+        modops.record_provenance(mo2 / "modops" / "modops-provenance.json", "installed", {"name": "Extra", "kind": "github", "repo": "a/b", "archive": "extra.zip", "sha256": hashlib.sha256(b"zipdata").hexdigest()})
+        os.utime(downloads / "extra.zip", (time.time() - 100,) * 2)
         (downloads / "extra.zip.meta").write_text("meta", encoding="utf-8")
         for i in range(1, 6):
             for prefix in ("snapshot-", "saves-"):
@@ -337,7 +340,6 @@ class LaunchInputAndFocusLeaseTests(unittest.TestCase):
                     self.assertFalse(claim.called or popen.called)
                 with mock.patch.object(modops, "game_launch_claim") as claim2, mock.patch.object(modops_stability, "skyrim_pids", side_effect=[set(), set(), {98}]), mock.patch.object(modops_stability, "stop_owned_skyrim") as stop, mock.patch.object(modops_worldqa, "await_go_skyrim_close") as close, mock.patch.object(modops_stability, "latest_crash", return_value=None), mock.patch("subprocess.Popen") as popen2:
                     ctx._go_launch_budget = mock.Mock()
-                    self.assertEqual("DESKTOP_LEASE_LOST", modops_stability.live_soak_probe(ctx)["reason"])
                     with self.assertRaises(modops_shared.DesktopLeaseError): modops_stability._grass_run(ctx, root / "grass.exe", [], 10, root)
                     res = modops_worldqa._base_result()
                     modops_worldqa._run(ctx, modops_stability, res, walk_seconds=1, idle_seconds=1, screenshots=False, run_dir=root)
@@ -357,7 +359,7 @@ class LaunchInputAndFocusLeaseTests(unittest.TestCase):
         front[0] = 99
         with mock.patch.object(modops_worldqa, "require_desktop_lease", side_effect=[{}, modops_shared.DesktopLeaseError("lost")]), self.assertRaises(modops_shared.DesktopLeaseError): s2.chord(["W", "A"], 100)
         self.assertEqual([(modops_worldqa.SCAN["W"], False), (modops_worldqa.SCAN["W"], True)], sent)
-    def test_loot_synthesis_stall_and_focus_recovery_lease_refusals(self):
+    def test_loot_and_focus_recovery_lease_refusals(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "modops").mkdir()
@@ -366,31 +368,6 @@ class LaunchInputAndFocusLeaseTests(unittest.TestCase):
                 with mock.patch.object(modops_stability, "ensure_loot_data", return_value=root), self.assertRaisesRegex(modops_shared.DesktopLeaseError, "loot_launch"):
                     modops.go_loot(ctx, lambda c: modops_stability.loot_sort(c, exe=root / "LOOT.exe", runner=runner, order_digest=lambda p: ""))
                 runner.assert_not_called()
-                with mock.patch.object(modops_synthesis.subprocess, "Popen") as launch, self.assertRaisesRegex(modops_shared.DesktopLeaseError, "synthesis_mo2_launch"):
-                    modops_synthesis._execute(ctx, root / "Synthesis.exe", [], {}, 1, root / "test.log")
-                launch.assert_not_called()
-        fake_user32 = mock.Mock(GetForegroundWindow=mock.Mock(return_value=199), GetWindowThreadProcessId=mock.Mock(side_effect=lambda hwnd, out: setattr(out._obj, "value", 99) or 1))
-        with mock.patch("ctypes.WinDLL", return_value=fake_user32), mock.patch.object(modops_stability, "require_desktop_lease", side_effect=[{}, modops_shared.DesktopLeaseError("revoked")]), mock.patch("time.sleep"):
-            self.assertEqual((False, "desktop_lease_lost"), modops_stability._send_thread_dump_hotkey(99))
-        self.assertEqual([mock.call(0x11, 0, 0, 0), mock.call(0x11, 0, 2, 0)], fake_user32.keybd_event.call_args_list)
-        with tempfile.TemporaryDirectory() as tmp:
-            ctx, owned = SimpleNamespace(ini=Path(tmp), backup=Path(tmp), mo2=Path(tmp)), mock.Mock()
-            owned.diagnostic_identity.side_effect = lambda pids: (303, 1000) if pids == {303} else (_ for _ in ()).throw(modops_stability.SkyrimOwnershipError("foreign process"))
-            with ExitStack() as stack:
-                lease, pids, dump, hotkey = (stack.enter_context(mock.patch.object(modops_stability, n)) for n in ("require_desktop_lease", "skyrim_pids", "_write_minidump", "_send_thread_dump_hotkey"))
-                _patch_many(stack, [(modops_stability, attr, {"return_value": val}) for attr, val in (("_process_cpu_seconds", 1), ("_skyrim_hwnd", 44), ("_foreground_hwnd", 44), ("_window_pid", 303))])
-                stack.enter_context(mock.patch("time.sleep"))
-                pids.side_effect = [{303}, {101, 303}]
-                with self.assertRaisesRegex(modops_stability.SkyrimOwnershipError, "foreign process"): modops_stability._stall_evidence(ctx, 0, owned=owned)
-                self.assertFalse(dump.called or hotkey.called)
-                pids.side_effect, pids.return_value, hotkey.return_value = None, {303}, (False, "desktop_lease_lost")
-                with self.assertRaisesRegex(modops_shared.DesktopLeaseError, "during stall diagnostics"): modops_stability._stall_evidence(ctx, 0, owned=owned)
-                hotkey.assert_called_once_with(303)
-                dump.assert_not_called()
-                hotkey.reset_mock()
-                lease.side_effect = [{}, modops_shared.DesktopLeaseError("revoked during CPU sample")]
-                with self.assertRaisesRegex(modops_shared.DesktopLeaseError, "revoked during CPU sample"): modops_stability._stall_evidence(ctx, 0, owned=owned)
-                self.assertFalse(hotkey.called or dump.called)
         st = mock.Mock()
         st.skyrim_pids.return_value = {99}
         with mock.patch.object(modops, "game_pid_observed"): r = modops_worldqa.await_go_skyrim_close(SimpleNamespace(), st, set(), launched_pid=98, timeout_s=0, managed=True)
@@ -404,12 +381,19 @@ class LaunchInputAndFocusLeaseTests(unittest.TestCase):
             rec = modops_stability.FocusRecovery(99, main_hwnd=lambda p: 123, foreground=lambda: {"hwnd": 456, "pid": 88, "title": "other"}, last_input=lambda: 10, tick_ms=lambda: 100,
                                                 activate=mock.Mock(side_effect=AssertionError("activate must not run")), alive=lambda p: True, clock=lambda: 1.0, sleep=lambda s: None)
             self.assertFalse(rec.wait(check=lambda: True)["back"])
-            fake_rec = SimpleNamespace(is_front=mock.Mock(return_value=False), events=[], wait=mock.Mock())
-            guardian = modops_stability.PlayFocusGuardian(99, recovery=fake_rec, pids=lambda: {99}, poll_s=0.01)
-            guardian.run()
-            self.assertTrue(guardian._status == "STOPPED_LEASE_LOST" and not fake_rec.wait.called)
-            with mock.patch("ctypes.WinDLL", return_value=u32):
-                self.assertTrue(modops_stability._send_thread_dump_hotkey(99) == (False, "desktop_lease_lost") and not u32.keybd_event.called)
+    def test_a_changed_window_or_a_lost_lease_stops_before_the_next_input(self):
+        for windows, leases, want, shown in (([123, 124], [{}], "owned main Skyrim HWND changed; refusing activation", 0), ([123] * 9, [{}, modops_shared.DesktopLeaseError("lost")], "desktop_lease_lost", 1)):
+            u32 = mock.Mock(SwitchToThisWindow=None)
+            with ExitStack() as stack:
+                _patch_many(stack, [(modops_stability, "_skyrim_hwnd", {"side_effect": windows}), (modops_stability, "_window_pid", {"return_value": 99}), (modops_stability, "_foreground_hwnd", {"return_value": 456}), (modops_stability, "_last_input_tick", {"return_value": 10}),
+                                    (modops_stability, "require_desktop_lease", {"side_effect": leases}), (modops_stability, "wapi", {})])
+                self.assertEqual((False, want), modops_stability._foreground_skyrim(99, user32=u32, allow_alt=True))
+            self.assertEqual((shown, 0), (u32.ShowWindow.call_count, u32.keybd_event.call_count))
+    def test_no_dump_of_a_process_that_took_over_the_number(self):
+        calls = {"OpenProcess": mock.Mock(return_value=1), "CloseHandle": mock.Mock(), "MiniDumpWriteDump": mock.Mock(return_value=1)}
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(modops_stability, "wapi", side_effect=lambda _dll, name, *_a: calls[name]), mock.patch.object(modops_stability, "_process_start_time", return_value=6), mock.patch.object(modops_stability, "_windows_process_api"):
+            with self.assertRaises(modops_stability.SkyrimOwnershipError): modops_stability._write_minidump(SimpleNamespace(backup=tmp), 99, expected_start=5, authorize=mock.Mock())
+        self.assertEqual((1, 0), (calls["CloseHandle"].call_count, calls["MiniDumpWriteDump"].call_count))
     def test_worldqa_finally_cleans_up_when_native_restore_hits_lease_loss(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -420,10 +404,10 @@ class LaunchInputAndFocusLeaseTests(unittest.TestCase):
             with ExitStack() as stack:
                 stop_game = stack.enter_context(mock.patch.object(modops_stability, "stop_owned_skyrim"))
                 _patch_many(stack, (
-                    (modops_stability, "skyrim_pids", {"side_effect": lambda: next(pids_seq, {99})}), (modops, "skyrim_running", {"return_value": True}), (modops, "game_launch_claim", {}), (modops, "game_pid_observed", {}),
+                    (modops_stability, "skyrim_pids", {"side_effect": lambda: next(pids_seq, {99})}), (modops, "skyrim_running", {"return_value": True}), (modops, "game_launch_claim", {}), (modops, "game_pid_observed", {}), (modops_worldqa, "mo2_running", {"return_value": False}),
                     (modops_stability, "latest_crash", {"return_value": None}), (modops_stability, "skyrim_dll_dialog", {"return_value": None}), (modops_stability, "_data_loaded", {"return_value": True}),
                     (modops_stability, "MENU_SETTLE", 0), (modops_worldqa, "WORLD_SETTLE", 0), (modops_worldqa, "SignalWatch", {"return_value": fake_watch}), (modops_worldqa, "coc_plugin_evidence", {"return_value": {"loaded": True, "line": "ok"}}),
-                    (modops_worldqa, "skylink_enabled", {"return_value": False}), (modops_worldqa, "capture_window", {"return_value": {"path": str(root / "shot.png")}}), (modops_worldqa, "NativeQAControl", {"return_value": fake_native}),
+                    (modops_worldqa, "capture_window", {"return_value": {"path": str(root / "shot.png")}}), (modops_worldqa, "NativeQAControl", {"return_value": fake_native}),
                     (modops_worldqa, "protect_qa_player", {"side_effect": modops_shared.DesktopLeaseError("DESKTOP_LEASE_LOST:prepare")}), (modops_worldqa, "await_go_skyrim_close", {"return_value": {"game_closed": True, "polls": 1, "wait_seconds": 0.0, "late_game_pids": []}}),
                 ))
                 for p in (mock.patch("modops_ime.GameImeGuard", return_value=mock.Mock(last={"status": "IME_CLOSED"})), mock.patch("subprocess.Popen", return_value=fake_mo2), mock.patch("time.sleep", return_value=None)): stack.enter_context(p)
@@ -448,7 +432,7 @@ class ManagedSkyrimProcessTests(unittest.TestCase):
                     self.assertIsNone(game.pid)
                     img.return_value = (game_dir / "SkyrimSE.exe").resolve()
                     game.observe({30})
-                    self.assertEqual((30, {"pid": 30, "start_filetime": 3}, True), (game.pid, game.launch_identities()["game"], game._watch_stop.is_set()))
+                    self.assertEqual((30, True), (game.pid, game._watch_stop.is_set()))
                 else:
                     game.observe({30})
                     self.assertTrue(game.pid is None and mock.call(0x101001, False, 30) not in kernel.OpenProcess.call_args_list)
@@ -459,79 +443,6 @@ class ManagedSkyrimProcessTests(unittest.TestCase):
         self.assertCountEqual(k1.CloseHandle.call_args_list, [mock.call(200), mock.call(300), mock.call(301), mock.call(301)])
         k2 = self._run_lineage({100: (1, 0), 200: (2, 0), 300: (5, 0)}, Path.cwd(), False)
         self.assertCountEqual(k2.CloseHandle.call_args_list, [mock.call(300), mock.call(200)])
-
-class ManagedSessionResultTests(FakeMO2, unittest.TestCase):
-    def test_play_lease_loss_receipts_track_pending_boot_and_delivered_game(self):
-        for phase in ("waiting_for_pid", "guardian_in_boot", "after_handoff", "guardian_during_detach"):
-            with self.subTest(phase=phase): self._check_play_lease_loss(phase)
-    def _check_play_lease_loss(self, phase):
-        self.ctx._go_report, self.ctx._go_launch_budget = {"mode": "PLAY", "result": None, "ime": {}, "prune": {}}, modops.GameLaunchBudget()
-        self.ctx._go_launch_budget.backup = modops.backup_saves(self.ctx)
-        guardian = mock.Mock(lease_lost=(phase == "guardian_in_boot"))
-        guardian.start.return_value, guardian.evidence.return_value = guardian, {"status": "STOPPED_LEASE_LOST"}
-        owned, identities = mock.Mock(pid=99), {"mo2": {"pid": 201, "start_filetime": 1201}, "game": (None if phase == "waiting_for_pid" else {"pid": 99, "start_filetime": 1202})}
-        owned.launch_identities.side_effect = lambda: (self.assertFalse(owned.close.called, "capture recovery identity before releasing process handle"), identities)[1]
-        ime, frames, t, post_boot, errors = mock.Mock(last={"status": "IME_CLOSED"}), iter((set(), {99}, {99}, {99})), iter(range(0, 800, 31)), False, 0
-        def require_lease(where):
-            nonlocal post_boot
-            if phase == "waiting_for_pid" and where == "modops_wait_for_game": raise modops_shared.DesktopLeaseError("expired after MO2 dispatch")
-            if where == "play_observe":
-                post_boot = True
-                if phase == "after_handoff": guardian.lease_lost = True
-            return {}
-        def game_pids():
-            nonlocal errors
-            if phase == "guardian_during_detach" and post_boot:
-                errors += 1
-                if errors == 5: guardian.lease_lost = True
-                raise OSError("synthetic process enumeration failure")
-            return next(frames, {99})
-        with ExitStack() as stack:
-            _patch_many(stack, (
-                (modops, "require_desktop_lease", {"side_effect": require_lease}), (modops, "game_save_backup", {}), (modops, "skyrim_running", {"return_value": False}),
-                (modops_stability, "skyrim_pids", {"side_effect": game_pids}), (modops_stability, "skyrim_dll_dialog", {"return_value": None}), (modops_stability, "latest_crash", {"return_value": None}),
-                (modops_stability, "ManagedSkyrimProcess", {"return_value": owned}), (modops_stability, "PlayFocusGuardian", {"return_value": guardian}),
-                (modops_worldqa, "restore_stale_overrides", {}), (modops_worldqa, "prepare_plain_launch_qa", {"return_value": {}}), (time, "monotonic", {"side_effect": lambda: next(t)}), (time, "sleep", {}),
-            ))
-            popen = stack.enter_context(mock.patch("subprocess.Popen"))
-            stack.enter_context(mock.patch("modops_ime.GameImeGuard", return_value=ime))
-            code = modops.run_one_game_stage(self.ctx, SimpleNamespace(launch_timeout=180), [])
-        report, handed_off = self.ctx._go_report, phase in ("after_handoff", "guardian_during_detach")
-        self.assertTrue((1, "PLAY_UNVERIFIED", "DETACHED_LEASE_LOST", {"handoff_delivered": handed_off, "requires_drain": True, **identities}, "PASS" if handed_off else "UNVERIFIED", handed_off) ==
-                        (code, report["result"], report["play_supervision"]["status"], report["play_supervision"]["recovery"], report["plain_profile_boot"], ime.ensure.called)
-                        and not owned.stop.called and not popen.return_value.terminate.called)
-    def test_soak_exited_and_last_good_unchanged_on_lease_loss(self):
-        self.ctx.profile_dir.mkdir(exist_ok=True)
-        sampled, final, game = False, False, mock.Mock(pid=99)
-        def require_lease(where):
-            nonlocal final
-            if where == "soak_result": final = True
-            return {}
-        def pids():
-            nonlocal sampled
-            if not sampled:
-                sampled = True
-                return set()
-            return set() if final else {99}
-        game.diagnostic_identity.side_effect = lambda cur: (99, 1202) if cur == {99} else (_ for _ in ()).throw(modops_stability.SkyrimOwnershipError("Fixture game exited"))
-        with ExitStack() as stack:
-            _patch_many(stack, ((modops_stability, "skyrim_pids", {"side_effect": pids}), (modops_stability, "require_desktop_lease", {"side_effect": require_lease}),
-                                (modops_stability, "ManagedSkyrimProcess", {"return_value": game}), (modops_stability, "latest_crash", {"return_value": None}),
-                                (modops_stability, "skyrim_dll_dialog", {"return_value": None}), (modops_stability, "_data_loaded", {"return_value": True}),
-                                (modops_stability, "MENU_SETTLE", 0), (subprocess, "Popen", {}), (time, "sleep", {})))
-            res = modops_stability.live_soak_probe(self.ctx, minutes=0)
-        game.diagnostic_identity.assert_called_once_with(set())
-        self.assertEqual(("SKYRIM_OWNERSHIP_UNVERIFIED", False), (res["reason"], res.get("verified", False)))
-        profile = self.ctx.profile_dir
-        modops.write_text(profile / "settings.ini", "LocalSaves=true\n")
-        (self.mo2 / "mods" / "TestMod").mkdir()
-        modops.write_text(profile / "modlist.txt", "+TestMod\n")
-        last_good = profile / "modops-soak-good.json"
-        last_good.write_bytes(b'{"enabled_mods":[]}')
-        launcher = mock.Mock(return_value={"crashed": False, "process_alive": True, "verified": True})
-        with mock.patch.object(modops_stability, "require_desktop_lease", side_effect=modops_shared.DesktopLeaseError("revoked")), mock.patch.object(modops_stability, "triage_missing_crashlog") as triage:
-            r2 = modops_stability.soak(self.ctx, minutes=1, launcher=launcher)
-        self.assertTrue(("UNRESOLVED", "DESKTOP_LEASE_LOST", r2, b'{"enabled_mods":[]}') == (r2["status"], r2["result"]["reason"], modops.load_json(profile / "modops-soak.json"), last_good.read_bytes()) and launcher.called and not triage.called)
 
 class LauncherBuildSmokeTests(unittest.TestCase):
     def test_launcher_compiles_with_csharp5_and_reports_commit_sha(self):
@@ -544,22 +455,3 @@ class LauncherBuildSmokeTests(unittest.TestCase):
             self.assertEqual(build.returncode, 0, msg=build.stderr + "\n" + build.stdout)
             ver = subprocess.run([str(exe), "--version"], capture_output=True, text=True, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             self.assertEqual(ver.stdout.strip(), sha)
-            queue, ps_script = tmp_dir / "queue", tmp_dir / "check_service.ps1"
-            queue.mkdir()
-            req = queue / "request"
-            req.write_text("probe", encoding="utf-8")
-            ps_script.write_text(
-                "param([string]$Exe, [string]$Queue, [string]$Repo)\n$ErrorActionPreference = 'Stop'\n$asm = [Reflection.Assembly]::LoadFrom($Exe)\n"
-                "$flags = [Reflection.BindingFlags]'Instance,NonPublic,Public'\n$opt = [Activator]::CreateInstance($asm.GetType('DragonBreak.ServiceOptions', $true), $true)\n"
-                "$opt.GetType().GetField('Queue', $flags).SetValue($opt, $Queue)\n$opt.GetType().GetField('Worktree', $flags).SetValue($opt, $Repo)\n"
-                "$gate = [Activator]::CreateInstance($asm.GetType('DragonBreak.GoGate', $true), $true)\n$rType = $asm.GetType('DragonBreak.VerificationRunner', $true)\n"
-                "$runner = $rType.GetConstructors($flags)[0].Invoke(@($opt, $gate, $null))\n$rType.GetMethod('Enable', $flags).Invoke($runner, @())\n"
-                "$rType.GetMethod('Poll', $flags).Invoke($runner, @($true))\n"
-                "if ($rType.GetProperty('Enabled', $flags).GetValue($runner, $null)) { throw 'Runner stayed Enabled on revoked lease' }\n"
-                "if (-not $rType.GetProperty('StoppedByFile', $flags).GetValue($runner, $null)) { throw 'Runner did not set StoppedByFile' }\n"
-                "if ($null -ne $asm.GetType('DragonBreak.GoGate', $true).GetProperty('Holder', $flags).GetValue($gate, $null)) { throw 'Gate holder leaked' }\n",
-                encoding="utf-8", newline="\n")
-            svc = ps(ps_script, "-Exe", str(exe), "-Queue", str(queue), "-Repo", str(TOOLS_DIR.parent), env=_clear_dbw_env() | {"DBW_LEASE_RUN_ID": "revoked"})
-            self.assertTrue(svc.returncode == 0 and req.is_file(), msg=svc.stderr + "\n" + svc.stdout)
-            log_text = (queue / "runner.log").read_text(encoding="utf-8-sig")
-            self.assertTrue("[runner] stopped" in log_text and "[runner] run " not in log_text)

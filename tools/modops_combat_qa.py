@@ -9,7 +9,7 @@ COMBAT_KEYS = {"tdm_lock_on": {"button": "middle", "mouse_code": 258, "source": 
     "activate": {"key": "E", "dik": 18, "source": "vanilla Activate control (dismounts)"}, "ready_weapon": {"key": "R", "dik": 19, "source": "vanilla Ready Weapon control"},}
 WEAPON_TWO_HANDED, DUMMY_REACH, DUMMY_MELEE_REACH = (5, 6), (60.0, 320.0), 150.0
 KILL_SWINGS, KILL_DAMAGE_SWINGS, DUMMY_ONE_HEALTH_MAX, FACE_SHOTS, KILLMOVE_CAPTURE_DELAY_S = 5, 4, 1.5, 1, 0.45
-REPORT_ONLY_ROWS = frozenset(("kill", "mount_dismount", "tdm_lock_on", "face_dummy", "face_alvor", "face_sigrid"))
+REPORT_ONLY_ROWS = frozenset(("kill", "mount_dismount", "tdm_lock_on", "face_dummy", "face_alvor", "face_sigrid", "face_khajiit"))
 FACE_QUESTION = "This is a close-up of a character's face in Skyrim. Does the face skin tone match the neck, with no black or dark face?"
 FACE_CHOICES = {"match": "The face skin tone matches the neck; no black or dark face", "dark": "The face is black, dark, or clearly a different colour from the neck", "unclear": "No face is visible or the image is unreadable"}
 FACE_DETAIL_QUESTION = "Close-up of a character's face in Skyrim. Ignoring skin colour, are the hair, the eyes and the mouth all rendered correctly?"
@@ -17,6 +17,8 @@ FACE_DETAIL_CHOICES = {"ok": "Hair sits on the scalp, both eyes show an iris, an
     "mouth": "The mouth is torn, or teeth poke through the lips", "unclear": "No face is visible or the image is unreadable"}
 TPOSE_QUESTION = "Is the character (rider or fighter) in a natural animation pose, not frozen in a T-pose with both arms straight out to the sides?"
 TPOSE_CHOICES = {"normal": "A natural pose (swinging, shouting, riding or standing)", "t_pose": "A T-pose or A-pose: arms stretched out stiffly, no animation", "unclear": "No character visible or the image is unreadable"}
+POSES = {"mounted": ("This is a rider on a horse. Does the rider sit astride, one leg on each side of the horse, in a natural pose? If you cannot see where the legs hang, choose unclear.", {**TPOSE_CHOICES, "normal": "Astride: one leg on each side, natural pose", "side_saddle": "Side-saddle: both legs on the same side, or the rider sits sideways"}),
+    "mounting": ("A player is getting on a horse. Is the movement natural?", {**TPOSE_CHOICES, "normal": "Climbing on or just seated, natural pose", "broken_mount": "The body floats, stands inside the horse or lies across it"})}
 PERF_SECONDS_TARGET, PERF_MIN_SECONDS = 45, 35.0
 PERF_MEDIAN_FPS_MIN, PERF_P1_LOW_FPS_MIN = 30.0, 30.0
 PERF_FG_MEDIAN_FPS_MIN, PERF_FG_P1_LOW_FPS_MIN = 30.0, 30.0
@@ -59,6 +61,7 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
         for _ in range(2 if c is True else 0):
             if (sleep(0.4), c := quiet().get("in_combat"))[1] is False: break
         if c is False and ask("draw", must_ok=False).get("ok") is True and (drawn := until(flag("weapon_drawn"), 2.5))[1]: return drawn[0]
+        result.setdefault("draw_stuck", []).append({k: v for k, v in state().items() if k in ("weapon_state", "attack_state", "staggered", "in_combat")})
         raise RuntimeError("WEAPON_NOT_DRAWN")
     def equip(command, predicate):
         with pause():  # AddItem/EquipItem weapon NIF and texture loads are QA setup
@@ -115,7 +118,7 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
                 reply, ok = until(flag("shout_equipped"), 4.0, command="shout", must_ok=False)
                 if ok or reply.get("in_combat") is not True: break
         return verdict(ok, "SHOUT_UNLOCKED_AND_EQUIPPED", "SHOUT_NOT_EQUIPPED")
-    face_framed = lambda s: (s.get("ok") is True and s.get("face_loaded") is True and s.get("face_camera") is True and s.get("first_person") is True and _num(s.get("face_distance")) and s["face_distance"] <= 160.0)
+    face_framed = lambda s: (s.get("ok") is True and s.get("face_loaded") is True and s.get("face_camera") is True and s.get("first_person") is True and s.get("weapon_drawn") is False and _num(s.get("face_distance")) and 60.0 <= s["face_distance"] <= 160.0)
     def face(name, command):
         if state().get("mounted") is True: return _unverified("FACE_SKIPPED_MOUNTED", subject=name)  # a mounted teleport freezes the game
         with pause():
@@ -129,7 +132,7 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
                 if shot and not face_framed(ask(command, must_ok=False)): break
                 paths.append(frame("face-" + name + ("" if not shot else f"-{shot + 1}")))
             path, after = paths[0] if paths else None, ask(command, must_ok=False) if ok else reply
-            (still := bool(ok and after.get('ok') is True and _num(after.get('face_distance')) and (after['face_distance'] <= 160.0)), ask('face_end'), _must_rt(until(flag("third_person"), 3.0)[1], 'FACE_CAMERA_NOT_RESTORED'), ask('camera_frame', must_ok=False))
+            (still := bool(ok and face_framed(after)), ask('face_end'), _must_rt(until(flag("third_person"), 3.0)[1], 'FACE_CAMERA_NOT_RESTORED'), ask('camera_frame', must_ok=False))
             if passed := bool(ok and still and path): result["faces"].append({"subject": name, "path": path, "paths": [p for p in paths if p]})
             return verdict(passed, "FACE_FRAMED_SCREENSHOT", "FACE_NOT_FRAMED", subject=name, face_distance=reply.get("face_distance"), screenshot=path)
     def hurt(s, health0): return bool(_num(s.get("dummy_health")) and s["dummy_health"] < health0 - 0.01)
@@ -193,9 +196,9 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
     def shout_cast():
         (need_dummy(), _must_rt(state().get('shout_equipped') is True, 'NATIVE_SHOUT_NOT_EQUIPPED'), until(lambda s: s.get('tk_dodging') is not True, 2.5), recenter_spot(), heal(), before := state(), events0 := before.get("dummy_stagger_events") or 0, cooldown0 := before.get("shout_recovery"))
         (cast_of := lambda s: _num(s.get('shout_recovery')) and s['shout_recovery'] > 0.0, stagger_of := lambda s: bool(s.get('dummy_staggered') is True or s.get('dummy_ragdoll') is True or s.get('dummy_stagger_latched') is True or ((s.get('dummy_stagger_events') or 0) > events0)))
-        reply, evidence = engage(1, lambda: sender.key(COMBAT_KEYS["shout"]["key"], 1200, during=lambda: (state(), shot_angle("shout"))), lambda s: cast_of(s) or stagger_of(s), 1.5)
-        (shot_angle('shout', extra=True), out := verdict(evidence, 'SHOUT_CAST_EVIDENCE_COOLDOWN_OR_STAGGER', 'SHOUT_NOT_CAST_NO_EVIDENCE', cooldown_before=cooldown0, cooldown_after=reply.get('shout_recovery'), cooldown_set=bool(cast_of(reply)), target_staggered=bool(stagger_of(reply)), report_only=True))
-        return out if evidence else dict(out, status="UNVERIFIED")
+        reply, evidence = engage(3, lambda: sender.key(COMBAT_KEYS["shout"]["key"], 1200, during=lambda: (state(), shot_angle("shout"))), lambda s: cast_of(s) or stagger_of(s), 1.5)
+        (shot_angle('shout', extra=True), out := verdict(evidence, 'SHOUT_CAST_EVIDENCE_COOLDOWN_OR_STAGGER', 'SHOUT_NOT_CAST_NO_EVIDENCE', cooldown_before=cooldown0, cooldown_after=reply.get('shout_recovery'), cooldown_set=bool(cast_of(reply)), target_staggered=bool(stagger_of(reply))))
+        return out
     def weapon_row(command, predicate, reason_ok, reason_bad):
         (need_dummy(), heal(), settle_for_input(), reply := equip(command, predicate))
         try: ensure_drawn()
@@ -207,7 +210,7 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
             if attempt: (sleep(0.35), ensure_drawn())
             (events0 := settle_for_input().get('attack_events') or 0, cur := swing(), samples.extend(cur))
             after, event = until(lambda s: (s.get("attack_events") or 0) > events0, 1.5)
-            if swung := bool(event) or any(type(v) is int and v > 0 for v in cur): break
+            if swung := any(type(v) is int and v > 0 for v in cur) or (after.get("attack_events") or 0) - events0 >= 2: break  # one lone event is an attackStop
         return verdict(swung, reason_ok, reason_bad, weapon_type=reply.get("right_weapon_type"), attack_states=samples, right_empty=after.get("right_empty"), weapon_drawn=after.get("weapon_drawn"), attack_event_seen=bool(event), attack_events=(events0, after.get("attack_events") or 0))
     def kill():
         (need_dummy(), equip('combat_weapon_1h', flag("right_is_sword")), ensure_drawn(), heal(), prep := ask('combat_killmove_prep'))
@@ -281,7 +284,7 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
                 if placement: (ask('combat_remove'), until(flag("horse_present", False), 4.0))
                 ask("combat_horse")
                 if not until(lambda s: s.get("horse_present") is True and s.get("horse_loaded") is True, FACE_LOADED_WAIT_S, command="combat_horse", interval=0.3)[1]: return _unverified("HORSE_NOT_LOADED")
-            mounted = any(((r := ask("combat_mount", must_ok=False)).get("ok") is True and until(flag("mounted"), 3.0)[1]) or (r.get("ok") is not True and (sleep(0.3), False)[1]) for _ in range(3 if placement else 2))
+            mounted = any(((r := ask("combat_mount", must_ok=False)).get("ok") is True and (sleep(0.6), frame("mounting"), until(flag("mounted"), 3.0))[2][1]) or (r.get("ok") is not True and (sleep(0.3), False)[1]) for _ in range(3 if placement else 2))
             if mounted: break
         tpose_path = None
         if mounted:
@@ -305,7 +308,7 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
     rows = (("spot", at_spot), ("dummy_spawn", dummy_spawn), ("face_dummy", lambda: face("dummy", "face_dummy") if ctx["dummy"] else _unverified("SKIPPED_NO_DUMMY")), ("shout_arm", shout_arm), ("light_attack", light_attack), ("power_attack", power_attack),
         ("tdm_lock_on", tdm_lock_on), ("tk_dodge", tk_dodge), ("shout_cast", shout_cast), ("two_handed", lambda: weapon_row("combat_weapon_2h", lambda s: s.get("right_weapon_type") in WEAPON_TWO_HANDED, "TWO_HANDED_TYPE_AND_ATTACK_STATE", "TWO_HANDED_NO_ATTACK_STATE")),
         ("unarmed", lambda: weapon_row("combat_weapon_unarmed", flag("right_empty"), "UNARMED_EMPTY_HAND_AND_ATTACK_STATE", "UNARMED_NO_ATTACK_STATE")), ("kill", kill), ("dummy_removed", remove_dummy),
-        ("face_alvor", lambda: face("alvor", "face_alvor")), ("face_sigrid", lambda: face("sigrid", "face_sigrid")), ("mount_dismount", mount_dismount),)  # last: only the cleanup follows a failed dismount
+        ("face_alvor", lambda: face("alvor", "face_alvor")), ("face_sigrid", lambda: face("sigrid", "face_sigrid")), ("face_khajiit", lambda: face("khajiit", "face_khajiit")), ("mount_dismount", mount_dismount),)  # last: only the cleanup follows a failed dismount
     try:
         for name, fn in rows:
             row = {"name": name, "status": "UNVERIFIED", "reason": "NOT_RUN"}
@@ -326,6 +329,7 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
                     fatal = str(exc) in FATAL_REASONS
                     break
             row["elapsed_s"] = round(clock() - t0, 3)
+            if stuck := result.pop("draw_stuck", None): row.update(draw_stuck=stuck, draw_recovered=row["status"] == "PASS")
             if fatal: raise _CombatStop
             if name in REPORT_ONLY_ROWS: row["report_only"] = True
     except _CombatStop: pass
@@ -348,32 +352,36 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
         result["rows"] = {r["name"]: r["status"] for r in result["groups"]}
         if not result["groups"]: result.update(_unverified("NOT_STARTED"))
         elif failed: result.update(_unverified(f"COMBAT_ROW_{failed[0]['name'].upper()}_{failed[0].get('reason')}"))
-        else: result.update(status="PASS", reason="ALL_COMBAT_ROWS_NATIVE_PASS")
+        else:
+            open_rows = [r["name"] for r in result["groups"] if r["status"] != "PASS"]
+            result.update(status="PASS", reason="COMBAT_PASS_EXCEPT_REPORT_ONLY_" + "_".join(open_rows).upper() if open_rows else "ALL_COMBAT_ROWS_NATIVE_PASS")
     return result
 def _frame_verdict(path, question, choices, expected, judge, profile_dir):
     if not path: return _unverified("SCREENSHOT_MISSING")
     out = _try_or(lambda: judge(path, question, choices, expected, profile_dir=profile_dir), None, Exception, lambda exc: _unverified("JUDGE_" + type(exc).__name__))
     return out if isinstance(out, dict) else _unverified("JUDGE_BAD_RESULT")
 def _shots(path): return path if isinstance(path, (list, tuple)) else [path]
+def _clear_verdict(*args):  # an unclear picture proves nothing
+    out = _frame_verdict(*args)
+    return dict(out, status="UNVERIFIED", reason="NOT_IN_VIEW") if (out.get("answer") or {}).get("choice") == "unclear" else out
 def judge_face(path, judge, profile_dir=None):
     first = None
     for one in _shots(path):
-        if (out := _frame_verdict(one, FACE_QUESTION, FACE_CHOICES, "match", judge, profile_dir)).get("status") == "PASS": return out
+        if (out := _clear_verdict(one, FACE_QUESTION, FACE_CHOICES, "match", judge, profile_dir)).get("status") == "PASS": return out
         first = first or out
     return first or _frame_verdict(None, FACE_QUESTION, FACE_CHOICES, "match", judge, profile_dir)
-def judge_face_detail(path, judge, profile_dir=None): return dict(_frame_verdict(_shots(path)[0], FACE_DETAIL_QUESTION, FACE_DETAIL_CHOICES, "ok", judge, profile_dir), report_only=True)
-def judge_tpose(path, judge, profile_dir=None):
-    first = None
-    for one in _shots(path):
-        out = _frame_verdict(one, TPOSE_QUESTION, TPOSE_CHOICES, "normal", judge, profile_dir)
-        status, choice = out.get("status"), (out.get("answer") or {}).get("choice")
-        if status != "UNVERIFIED" and choice != "unclear": return out
-        if first is None or (first.get("status") != "FAIL" and status == "FAIL"): first = out
-    return first or _frame_verdict(None, TPOSE_QUESTION, TPOSE_CHOICES, "normal", judge, profile_dir)
+def judge_face_detail(path, judge, profile_dir=None): return dict(_clear_verdict(_shots(path)[0], FACE_DETAIL_QUESTION, FACE_DETAIL_CHOICES, "ok", judge, profile_dir), report_only=True)
+def judge_tpose(path, judge, profile_dir=None, label=""):
+    """The first clear verdict; a rider is judged from every side and one bad frame decides."""
+    outs, ask = [], (*POSES.get(label, (TPOSE_QUESTION, TPOSE_CHOICES)), "normal", judge, profile_dir)
+    for one in _shots(path) or [None]:
+        outs.append(_clear_verdict(one, *ask))
+        if label != "mounted" and outs[-1].get("status") != "UNVERIFIED": break
+    return min(outs, key=lambda out: ("FAIL", "PASS").index(out["status"]) if out.get("status") in ("FAIL", "PASS") else 2)
 def tpose_frames(frames):
     groups = {}
     for i in frames or []:
-        if i.get("label") in ("midswing", "shout", "mounted"): groups.setdefault(i["label"], []).append(i["path"])
+        if i.get("label") in ("midswing", "shout", "mounting", "mounted"): groups.setdefault(i["label"], []).append(i["path"])
     return {k: v if len(v) > 1 else v[0] for k, v in groups.items()}
 def face_fix_check(profile_dir):
     scan = read_json_or(Path(profile_dir) / "modops-skse-scan.json", encoding="utf-8")
@@ -468,5 +476,5 @@ def world_gate(res, *, combat_vision=None):
     elif perf.get("status") != "PASS": reasons.append(str(perf.get("reason") or "PERF_MISSING"))
     if not isinstance(fix, dict) or fix.get("status") != "PASS": reasons.append("FACE_FIX_" + str((fix or {}).get("reason") or "MISSING"))
     vision = combat_vision if isinstance(combat_vision, dict) else res.get("combat_vision") or {}
-    reasons += ["COMBAT_T_POSE_DETECTED_" + k[6:].upper() for k, v in vision.items() if k.startswith("tpose-") and (v or {}).get("status") == "FAIL"]
+    reasons += [f"COMBAT_{((v.get('answer') or {}).get('choice') or 't_pose').upper()}_DETECTED_{k[6:].upper()}" for k, v in vision.items() if k.startswith("tpose-") and (v or {}).get("status") == "FAIL"]
     return ";".join(reasons) or None

@@ -4,8 +4,8 @@ from pathlib import Path
 from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
-import modops, modops_autogen, modops_stability, modops_toolpins as toolpins, modops_xedit
-LIVE_TOOLS, LIVE_MO2 = Path("E:/Modding/Skyrim/ModOps-Tools"), Path("E:/Modding/Skyrim/MO2")
+import fixture  # noqa: F401  a quiet PC
+import modops, modops_autogen, modops_toolpins as toolpins, modops_xedit
 digest = lambda data: hashlib.sha256(data).hexdigest()
 class Base(unittest.TestCase):
     def setUp(self):
@@ -26,55 +26,46 @@ class Base(unittest.TestCase):
         (mo2 / "mods").mkdir(parents=True, exist_ok=True)
         return argparse.Namespace(mo2=mo2, tools=self.base / "tools", seven_zip=None, pandora=None)
 class WrongHashAndOverrides(Base):
-    def test_wrong_hashes_fallbacks_and_xlodgen(self):
+    def test_wrong_hashes_and_fallbacks(self):
         ctx = self.ctx()
         self.tool("MO2/mods/PGPatcher 2.4.0/PGPatcher/PGPatcher.exe", b"tampered build")
-        with self.assertRaises(modops.ModopsError) as caught: modops.find_pgpatcher(ctx)
-        self.assertTrue(all(s in str(caught.exception) for s in ("not a pinned build", "PGPatcher 2.6.0", "github.com/hakasapl/PGPatcher")))
+        offline = mock.patch.object(modops, "download_verified", side_effect=modops.ModopsError("offline"))
+        with offline as fetch, self.assertRaisesRegex(modops.ModopsError, "offline"): modops.find_pgpatcher(ctx)  # never the tampered one: the pinned release is fetched
+        self.assertIn("hakasapl/PGPatcher/releases/download/2.6.0/", fetch.call_args.args[0])
         self.tool("MO2/mods/PGPatcher 2.5.0/PGPatcher/PGPatcher.exe", b"unknown newer build")
         good = self.tool("MO2/mods/PGPatcher 2.4.0/PGPatcher/PGPatcher.exe", b"pinned build")
         for rel in ("dotnetlib/hostfxr.dll", "dotnetlib/coreclr.dll"): self.tool("MO2/mods/PGPatcher 2.4.0/PGPatcher/" + rel, b"dll")
         self.tool("MO2/mods/PGPatcher 2.4.0/PGPatcher/dotnetlib/PGMutagen.runtimeconfig.json", json.dumps({"runtimeOptions": {"includedFrameworks": [{"name": "Microsoft.NETCore.App", "version": "8.0.33"}]}}).encode())
         self.pin("pgpatcher", b"pinned build")
         self.assertEqual(good, modops.find_pgpatcher(ctx))
-        self.tool(f"tools/pandora/{modops.PANDORA_TAG}/Pandora Behaviour Engine+.exe", b"swapped")
-        with mock.patch.object(modops, "github_asset", side_effect=AssertionError("no download")), self.assertRaisesRegex(modops.ModopsError, "v5.0.0-beta"): modops.ensure_pandora(ctx)
+        self.tool("tools/pandora/v5.0.0-beta/Pandora Behaviour Engine+.exe", b"swapped")
+        with offline, self.assertRaisesRegex(modops.ModopsError, "offline"): modops.ensure_pandora(ctx)
         for name, rel, data, pat in (("texgen", "DynDOLOD/TexGenx64.exe", b"other TexGen", "Alpha-221"), ("easynpc", "EasyNPC/EasyNPC.exe", b"other EasyNPC", "EasyNPC 0.9.6")):
             with self.assertRaisesRegex(toolpins.ToolPinError, pat): toolpins.require(name, self.tool(rel, data))
-        xedit = self.tool("tools/xEdit-4.1.5f/SSEEdit64.exe", b"pinned xedit")
-        self.tool("tools/xlodgen/xLODGen.exe", b"tampered xed")
-        self.pin("xlodgen", b"pinned xedit")
-        self.assertEqual(b"pinned xedit", modops_autogen.prepare_xlodgen(ctx, lambda _c: xedit).read_bytes())
     def test_7zip_selection_and_env_overrides(self):
-        ctx, pf = self.ctx(), self.base / "pf"
+        ctx, src = self.ctx(), toolpins.SOURCES["sevenzip"]
         self.tool("pf/7-Zip/7z.exe", b"old 7-Zip")
-        self.pin("7zip", b"pinned 7za")
-        with mock.patch.dict(os.environ, {"ProgramFiles": str(pf)}) as env, mock.patch.object(modops.shutil, "which", return_value=None), mock.patch.object(modops, "download_verified", side_effect=lambda u, a, s: self.assertEqual(modops.SEVEN_ZIP["sha256"], s)), mock.patch.object(modops.subprocess, "run", side_effect=lambda cmd, **k: self.tool("tools/7zip/x64/7za.exe", b"pinned 7za") and mock.Mock(returncode=0)), mock.patch("builtins.print") as pr:
-            env.pop("MODOPS_7Z", None)
-            self.assertEqual(self.base / "tools/7zip/x64/7za.exe", modops.ensure_7zip(ctx))
-        line = " ".join(str(c.args[0]) for c in pr.call_args_list)
-        self.assertTrue(all(s in line for s in (f"local 7-Zip {pf / '7-Zip' / '7z.exe'} (SHA-256 {digest(b'old 7-Zip')}) is unpinned", f"using the pinned 7-Zip {modops.SEVEN_ZIP['version']} archive", modops.SEVEN_ZIP["sha256"])))
-        (self.base / "tools/7zip/x64/7za.exe").unlink()
-        self.tool("tools/7zip/7za.exe", b"old 7za")
-        pinned = self.tool("pf/7-Zip/7z.exe", b"pinned 7z")
         self.pin("7zip", b"pinned 7z")
-        with mock.patch.dict(os.environ, {"ProgramFiles": str(pf)}) as env, mock.patch.object(modops.shutil, "which", return_value=None), mock.patch.object(modops, "download_verified", side_effect=AssertionError("no download")), mock.patch("builtins.print") as pr:
+        fetched = self.base / "tools/7zip" / src["sha256"][:12] / "7z.exe"
+        with mock.patch.dict(os.environ, {"ProgramFiles": str(self.base / "pf")}) as env, mock.patch.object(modops.shutil, "which", return_value=None):
             env.pop("MODOPS_7Z", None)
-            self.assertEqual(pinned, modops.ensure_7zip(ctx))
-        pr.assert_called_once()
-        self.assertTrue(f"{self.base / 'tools/7zip/7za.exe'} (SHA-256 {digest(b'old 7za')}) is unpinned" in pr.call_args.args[0] and f"using the pinned 7-Zip {pinned}" in pr.call_args.args[0])
+            with mock.patch.object(modops, "download_verified", side_effect=lambda url, path, digest: self.assertEqual(src["sha256"], digest) or path), mock.patch.object(modops.subprocess, "run", side_effect=lambda cmd, **k: self.tool(fetched, b"pinned 7z") and mock.Mock(returncode=0)):
+                self.assertEqual((fetched, fetched), (modops.ensure_7zip(ctx), ctx.seven_zip))
+            fetched.unlink()
+            pinned = self.tool("pf/7-Zip/7z.exe", b"pinned 7z")
+            with mock.patch.object(modops, "download_verified", side_effect=AssertionError("no download")): self.assertEqual(pinned, modops.ensure_7zip(ctx))
         exe = self.tool("elsewhere/tool.exe", b"not a pinned tool")
-        for var, name in (("MODOPS_7Z", "7zip"), ("MODOPS_PANDORA_EXE", "pandora"), ("MODOPS_PGPATCHER_EXE", "pgpatcher"), ("MODOPS_LOOT_EXE", "loot"), ("MODOPS_XEDIT_EXE", "xedit"), ("MODOPS_BSARCH_EXE", "bsarch")):
+        for var, name in (("MODOPS_7Z", "7zip"), ("MODOPS_PANDORA_EXE", "pandora"), ("MODOPS_PGPATCHER_EXE", "pgpatcher"), ("MODOPS_LOOT_EXE", "loot"), ("MODOPS_XEDIT_EXE", "xedit")):
             with mock.patch.dict(os.environ, {var: str(exe)}), self.assertRaises(toolpins.ToolPinError) as caught: toolpins.env_override(name)
             self.assertTrue(var + " override" in str(caught.exception) and toolpins.TOOL_PINS[name]["version"] in str(caught.exception))
         self.tool("MO2/mods/PGPatcher 2.4.0/PGPatcher/PGPatcher.exe", b"pinned build")
         self.pin("pgpatcher", b"pinned build")
-        for call, var, err in ((modops.ensure_7zip, "MODOPS_7Z", modops.ModopsError), (modops.ensure_pandora, "MODOPS_PANDORA_EXE", modops.ModopsError), (modops.find_pgpatcher, "MODOPS_PGPATCHER_EXE", modops.ModopsError), (modops.xedit_executable, "MODOPS_XEDIT_EXE", modops.ModopsError), (modops_stability.ensure_loot, "MODOPS_LOOT_EXE", ValueError)):
+        for call, var, err in ((modops.ensure_7zip, "MODOPS_7Z", modops.ModopsError), (modops.ensure_pandora, "MODOPS_PANDORA_EXE", modops.ModopsError), (modops.find_pgpatcher, "MODOPS_PGPATCHER_EXE", modops.ModopsError), (modops.xedit_executable, "MODOPS_XEDIT_EXE", modops.ModopsError), (lambda c: modops.ensure_registry_tool(c, "loot"), "MODOPS_LOOT_EXE", modops.ModopsError)):
             with mock.patch.dict(os.environ, {var: str(exe)}), self.assertRaisesRegex(err, "not a pinned build"): call(ctx)
         with mock.patch.dict(os.environ, {"MODOPS_PGPATCHER_EXE": str(self.base / "absent.exe")}), self.assertRaisesRegex(modops.ModopsError, "is not a file"): modops.find_pgpatcher(ctx)
         loot = self.tool("elsewhere/LOOT.exe", b"pinned loot")
         self.pin("loot", b"pinned loot")
-        with mock.patch.dict(os.environ, {"MODOPS_LOOT_EXE": str(loot)}): self.assertEqual(loot, modops_stability.ensure_loot(ctx))
+        with mock.patch.dict(os.environ, {"MODOPS_LOOT_EXE": str(loot)}): self.assertEqual(loot, modops.ensure_registry_tool(ctx, "loot"))
         repo_rules = ROOT / "config" / "modops-rules.json"
         for path, refused in ((self.tool("rules.json", b"{}"), True), (self.base / "absent.json", True), (self.tool("copy.json", repo_rules.read_bytes()), False)):
             if refused:
@@ -108,10 +99,10 @@ class MissingDotnetAndTable(Base):
         for name, rel, pat in (("pgpatcher", "PGPatcher/PGPatcher.exe", "dotnetlib/hostfxr.dll"), ("easynpc", "EasyNPC/EasyNPC.exe", "coreclr.dll")):
             with self.assertRaisesRegex(toolpins.ToolPinError, pat): toolpins.check_dotnet(name, self.tool(rel, b"x"))
         ctx, data = self.ctx(), b"pinned pandora"
-        p_exe = self.tool(f"tools/pandora/{modops.PANDORA_TAG}/Pandora Behaviour Engine+.exe", data)
+        p_exe = self.tool("tools/pandora/v5.0.0-beta/Pandora Behaviour Engine+.exe", data)
         p_exe.with_name("Pandora Behaviour Engine+.runtimeconfig.json").write_text(json.dumps({"runtimeOptions": {"framework": {"name": "Microsoft.NETCore.App", "version": "10.0.0"}}}))
         self.pin("pandora", data)
-        with mock.patch.dict(os.environ, self.dotnet(root="empty-dotnet")), self.assertRaisesRegex(modops.ModopsError, "dotnet.microsoft.com/download/dotnet/10.0"): modops.ensure_pandora(ctx)
+        with mock.patch.dict(os.environ, self.dotnet(root="empty-dotnet")), mock.patch("modops_bootstrap.ensure_dotnet"), self.assertRaisesRegex(modops.ModopsError, "dotnet.microsoft.com/download/dotnet/10.0"): modops.ensure_pandora(ctx)
         exe, custom, env = self.pandora(), self.base / "custom-dotnet", {"ProgramFiles": str(self.base / "no-pf")}
         (custom / "shared" / "Microsoft.NETCore.App" / "10.0.2").mkdir(parents=True)
         with self.assertRaises(toolpins.ToolPinError): toolpins.check_dotnet("pandora", exe, environ=env)
@@ -133,16 +124,8 @@ class MissingDotnetAndTable(Base):
         self.assertEqual("11.0.0-preview.10.1", toolpins.check_dotnet("pandora", self.pandora(version="11.0.0-preview.2"), environ=self.dotnet("11.0.0-preview.10.1", "11.0.0-preview.1"))["frameworks"][0]["found"])
         self.assertTrue(toolpins._version_key("10.0.0-rc.2") < toolpins._version_key("10.0.0-rc.10") < toolpins._version_key("10.0.0"))
         cat = json.loads((ROOT / "config" / "modlist-catalog.json").read_text(encoding="utf-8"))
-        for key, sha in (("xedit", modops_xedit.PIN["exe_sha256"]), ("xlodgen", modops_xedit.PIN["exe_sha256"]), ("fasterngio", cat["grass_generator"]["exe_sha256"]), ("bodyslide", cat["build_pipeline"]["bodyslide"]["tool_sha256"])): self.assertIn(sha, toolpins.TOOL_PINS[key]["sha256"])
-        for tool, name in (("pgpatcher", "PGPatcher 2.4.0"), ("crashlogger", "Crash Logger 1.27.0")):  # entry names stay; only the pins move
+        for key, sha in (("xedit", modops_xedit.PIN["exe_sha256"]), ("fasterngio", cat["grass_generator"]["exe_sha256"]), ("bodyslide", cat["build_pipeline"]["bodyslide"]["tool_sha256"])): self.assertIn(sha, toolpins.TOOL_PINS[key]["sha256"])
+        for tool, name in (("pgpatcher", "PGPatcher 2.4.0"),):  # entry names stay; only the pins move
             src, e = toolpins.load_tool_registry()[tool]["source"], next(e for e in cat["entries"] if e["name"] == name)
             self.assertEqual((src["repo"], src["tag"], src["asset"], src["sha256"]), (e["repo"], e["tag"], e["archive"], e["sha256"]))
             self.assertEqual((f"https://github.com/{e['repo']}/releases/download/{e['tag']}/{e['archive']}", e["tag"].lstrip("v")), (e["url"], e["version"]))
-@unittest.skipUnless(LIVE_TOOLS.is_dir() and LIVE_MO2.is_dir(), "live ModOps-Tools not present")
-class LiveToolSet(unittest.TestCase):
-    LIVE = {"pandora": LIVE_TOOLS / "pandora/v5.0.0-beta/Pandora Behaviour Engine+.exe", "loot": LIVE_TOOLS / "loot/loot_0.29.2-0-g0402143_0.29.2/LOOT.exe", "xedit": LIVE_TOOLS / "xEdit-4.1.5f/SSEEdit64.exe", "xlodgen": LIVE_TOOLS / "xlodgen/xLODGen.exe", "bsarch": LIVE_TOOLS / "xEdit-4.1.5f/BSArch64.exe", "texgen": LIVE_MO2 / "mods/DynDOLOD 3 Standalone Alpha-221.1/DynDOLOD/TexGenx64.exe", "dyndolod": LIVE_MO2 / "mods/DynDOLOD 3 Standalone Alpha-221.1/DynDOLOD/DynDOLODx64.exe", "pgpatcher": LIVE_MO2 / "mods/PGPatcher 2.4.0/PGPatcher/PGPatcher.exe", "easynpc": LIVE_MO2 / "tools/EasyNPC-0.9.6/EasyNPC.exe", "bodyslide": LIVE_MO2 / "mods/BodySlide and Outfit Studio 6.1.0/CalienteTools/BodySlide/BodySlide.exe", "7zip": Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "7-Zip/7z.exe"}
-    def test_live_tools_pass(self):
-        for name, exe in self.LIVE.items():
-            with self.subTest(tool=name):
-                toolpins.require(name, exe)
-                toolpins.check_dotnet(name, exe)

@@ -13,13 +13,14 @@ def archive_bytes(files):
 class FakeOps:
     def __init__(self, case):
         self.case, self.events, self.runtime = case, [], "1.7.104.0"
-        self.vc_installed, self.signature_valid, self.snapshot_fails, self.installer_exit, self.vc_consent = False, True, False, 0, True
-        self.program_roots = [case.base / "Program Files", case.base / "Program Files (x86)"]
-        self.registry_path, self.paging_files, self.exclusions = str(case.game), ["?:\\pagefile.sys"], [str(case.base)]
-    def program_files(self): return [str(p) for p in self.program_roots]
-    def game_registry_path(self): return self.registry_path
-    def pagefile_entries(self): return self.paging_files
-    def defender_exclusions(self): return self.exclusions
+        self.snapshot_fails, self.locked, self.user = False, [], None
+    def pc(self): return {"ram_gib": 64, "gpu": {"vram_bytes": 24 << 30}, "display": {"width": 2560, "height": 1440}, "drives": [], "build": 26100, "arm64": False, "on_battery": False}
+    def smart_app_control(self): return False
+    def writable(self, folder): return not boot.under_any(folder, self.locked)
+    def steam_user(self): return self.user
+    def attended(self): return True
+    def open_uri(self, uri): self.events.append(("uri", uri))
+    def provision_host(self, b): return (self.events.append(("host", b.steam_dir())), {"elevation": "PROVISIONED"})[1]
     def open_page(self, path, browser=None): self.events.append(("open_page", str(path)))
     def steam_roots(self): return [self.case.steam]
     def documents(self): return self.case.base / "Redirected Documents"
@@ -38,16 +39,6 @@ class FakeOps:
         if self.snapshot_fails:
             raise OSError("snapshot refused")
         return modops.snapshot(ctx, game_files=files)
-    def vcredist_installed(self, minimum): return self.vc_installed
-    def confirm_vcredist(self, pin): return (self.events.append(("consent", pin["version"])), self.vc_consent)[1]
-    def verify_microsoft_signature(self, exe):
-        self.events.append(("signature", str(exe)))
-        if not self.signature_valid:
-            raise boot.BootstrapError("invalid Microsoft signature")
-    def install_vcredist(self, exe):
-        self.events.append(("installer", str(exe)))
-        self.vc_installed = True
-        return self.installer_exit
 class FreshBootstrapOffline(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory(prefix="fresh-bootstrap-")
@@ -61,9 +52,10 @@ class FreshBootstrapOffline(unittest.TestCase):
         for fn, body in (("SkyrimSE.exe", b"synthetic game resource fixture"), ("Skyrim_Default.ini", b"[General]\nSyntheticDefault=1\n"), ("Medium.ini", b"[Display]\nSyntheticPreset=1\n")):
             (self.game / fn).write_bytes(body)
         (self.steam / "steamapps" / "libraryfolders.vdf").write_text( f'"libraryfolders" {{ "0" {{ "path" {json.dumps(str(self.steam))} }} "1" {{ "path" {json.dumps(str(self.library))} "apps" {{ "489830" "1" }} }} }}', encoding="utf-8")
-        for master in boot.REQUIRED_MASTERS:
+        for master in (*boot.REQUIRED_MASTERS, boot.VOICES):
             (self.game / "Data" / master).write_bytes(b"TES4 synthetic master")
         (self.library / "steamapps" / "appmanifest_489830.acf").write_text('"AppState" { "appid" "489830" "installdir" "Skyrim Special Edition" }', encoding="utf-8")
+        (self.game / "Data" / boot.TEXTS).write_bytes(b"BSA strings\0skyrim_chinese.strings")
         self.owner_downloads = self.base / "Owner Downloads"
         self.owner_downloads.mkdir()
         self.payloads, self.pins = {}, {"schema": "dragonbreak.bootstrap-lock.v1", "artifacts": {}, "root_packages": [{"artifact": "engine_part2", "files": ["d3dx9_42.dll", "tbb.dll", "tbbmalloc.dll"]}]}
@@ -100,9 +92,11 @@ class FreshBootstrapOffline(unittest.TestCase):
         for rel, exp in (("skse64_loader.exe", b"synthetic loader"), ("skse64_1_7_104.dll", b"synthetic SKSE DLL"), ("Data/Scripts/BootstrapFake.pex", b"synthetic script"), ("d3dx9_42.dll", b"preloader")):
             self.assertEqual(exp, (self.game / rel).read_bytes())
         docs = Path(settings["ini_dir"])
-        self.assertTrue((self.game / "tbb.dll").is_file() and (self.game / "tbbmalloc.dll").is_file() and self.ops.vc_installed and (self.game / "Skyrim_Default.ini").read_bytes() == (docs / "Skyrim.ini").read_bytes() and (self.game / "Medium.ini").read_bytes() == (docs / "SkyrimPrefs.ini").read_bytes() and owner.read_bytes() == b"owner save")
+        seeded = [(docs / n).read_text(encoding="utf-8") for n in ("Skyrim.ini", "SkyrimPrefs.ini")]
+        self.assertTrue(all(s in seeded[0] for s in ("SyntheticDefault=1", "sLanguage=ENGLISH")) and all(s in seeded[1] for s in ("SyntheticPreset=1", "iSize W=2560", "iSize H=1440", "bBorderless=1")))
+        self.assertTrue((self.game / "tbb.dll").is_file() and (self.game / "tbbmalloc.dll").is_file() and owner.read_bytes() == b"owner save")
         actions = [e[0] for e in self.ops.events]
-        self.assertLess(actions.index("signature"), actions.index("installer"))
+        self.assertLess(actions.index("host"), actions.index("extract"))  # rights first, then everything else
         roots = [json.loads((Path(p) / "manifest.json").read_text()) for p in result["snapshots"]]
         for rel in ("skse64_loader.exe", "d3dx9_42.dll"):
             self.assertTrue(any(any(r["root"] == "game" and r["rel"] == rel for r in s["records"]) for s in roots))
@@ -111,7 +105,7 @@ class FreshBootstrapOffline(unittest.TestCase):
         self.assertFalse(any(e[0] in ("download", "extract", "snapshot", "installer") for e in self.ops.events))
         self.setUp()
         self.ops.runtime = "1.6.1170.0"
-        self.assertRaisesRegex(boot.BootstrapError, "required 1.7.104", lambda: self.bootstrap().prepare())
+        self.assertRaisesRegex(boot.BootstrapError, "需要 1.7.104", lambda: self.bootstrap().prepare())
         self.assertTrue(not (self.project / "config" / "local-settings.json").exists() and [e[0] for e in self.ops.events] == ["version"] and not (self.game / "skse64_loader.exe").exists())
         self.setUp()
         sp = self.project / "config" / "local-settings.json"
@@ -134,10 +128,12 @@ class FreshBootstrapOffline(unittest.TestCase):
         self.assertEqual(orig, sp.read_text())
         self.setUp()
         (self.owner_downloads / self.pins["artifacts"]["skse"]["filename"]).unlink()
-        with self.assertRaises(boot.OwnerDownloadsRequired) as refused:
-            self.bootstrap().prepare()
-        txt = refused.exception.page.read_text()
-        self.assertTrue("nexusmods.com" in txt and "engine_part2" in txt and self.pins["artifacts"]["skse"]["sha256"] in txt and "MODOPS_SKSE_ARCHIVE" not in txt and "MODOPS_ENGINE_PART2" not in txt and not any(e[0] == "download" and "nexusmods.com" in e[1] for e in self.ops.events))
+        clock = iter(range(0, 99))
+        with self.assertRaisesRegex(boot.BootstrapError, "再按「再試一次」，會從這一步接續"):
+            boot.Bootstrap(self.project, ops=self.ops, pins=self.pins, profile="Smoke", clock=lambda: next(clock), sleep=lambda s: None, wait_seconds=3).prepare()
+        page = next(e[1] for e in self.ops.events if e[0] == "open_page")
+        txt = Path(page).read_text(encoding="utf-8")
+        self.assertTrue("nexusmods.com" in txt and self.pins["artifacts"]["skse"]["sha256"] in txt and not any(e[0] == "download" and "nexusmods.com" in e[1] for e in self.ops.events))
         self.setUp()
         inst = self.bootstrap()
         inst.discover()
@@ -149,13 +145,6 @@ class FreshBootstrapOffline(unittest.TestCase):
         self.ops.snapshot_fails = True
         self.assertRaisesRegex(OSError, "snapshot refused", lambda: inst.install_root_archive("skse", ["skse64_loader.exe", "skse64_1_7_104.dll"]))
         self.assertEqual((b"owner old loader", False), (loader.read_bytes(), (self.game / "skse64_1_7_104.dll").exists()))
-        self.ops.signature_valid = False
-        self.assertRaisesRegex(boot.BootstrapError, "signature", lambda: inst.ensure_runtime())
-        self.assertFalse(any(e[0] == "installer" for e in self.ops.events))
-        self.ops.signature_valid = True
-        for code, msg in ((1603, "1603"), (3010, "restart")):
-            self.ops.vc_installed, self.ops.installer_exit = False, code
-            self.assertRaisesRegex(boot.BootstrapError, msg, lambda: inst.ensure_runtime())
     def test_mo2_ini_repair_isolated_copy_portable_and_pins(self):
         inst = self.bootstrap()
         inst.discover()
@@ -168,7 +157,7 @@ class FreshBootstrapOffline(unittest.TestCase):
         mo2.mkdir()
         (mo2 / "ModOrganizer.exe").write_bytes(b"owner MO2")
         skse_bin = (self.game / "skse64_loader.exe").as_posix()
-        orig = f"[General]\ngameName=Skyrim Special Edition\ngamePath=@ByteArray({self.game.as_posix()})\ngame_edition=Steam\nfirst_start=false\nversion=2.5.2\n[customExecutables]\nsize=1\n1\\title=SKSE\n1\\binary={skse_bin}\n"
+        orig = f"[General]\ngameName=Skyrim Special Edition\ngamePath=@ByteArray({self.game.as_posix()})\ngame_edition=Steam\nfirst_start=false\nversion=2.5.2\n[customExecutables]\nsize=1\n1\\title=SKSE\n1\\binary={skse_bin}\n[DialogChoices]\nsteamQuery\\skse64_loader.exe=65536\n"  # the owner answered No once: kept
         f = mo2 / "ModOrganizer.ini"
         f.write_text(orig)
         inst.ensure_mo2()
@@ -177,6 +166,7 @@ class FreshBootstrapOffline(unittest.TestCase):
         f.write_text(f"[General]\ngameName=\ngamePath=@ByteArray()\nselected_profile=\ngame_edition=\nfirst_start=\nversion=\n[customExecutables]\nsize=1\n1\\title=SKSE\n1\\binary={skse_bin}\n")
         inst.configure_mo2()
         ini = self._ini(f)
+        self.assertEqual("16384", ini["DialogChoices"]["steamQuery\\skse64_loader.exe"])  # QMessageBox::Yes: MO2 starts Steam without asking
         self.assertEqual((self.game.resolve(), "Smoke", "1", "Steam", "false", self.pins["artifacts"]["mo2"]["version"]), (Path(ini["General"]["gamePath"]).resolve(), ini["General"]["selected_profile"], ini["customExecutables"]["size"], ini["General"]["game_edition"], ini["General"]["first_start"], ini["General"]["version"]))
         orig_bytes = f"[General]\ngameName=Skyrim Special Edition\ngamePath={self.game.as_posix()}\nfirst_start=false\nversion=2.5.1\n[customExecutables]\nsize=1\n1\\title=SKSE\n1\\binary={skse_bin}\n".replace("\n", "\r\n").encode("utf-8")
         f.write_bytes(orig_bytes)
@@ -201,7 +191,7 @@ class FreshBootstrapOffline(unittest.TestCase):
         self.setUp()
         copied = self.base / "Isolated Steam Copy"
         copied.mkdir()
-        shutil.copyfile(self.game / "SkyrimSE.exe", copied / "SkyrimSE.exe")
+        shutil.copytree(self.game, copied, dirs_exist_ok=True)
         cfg = self.project / "config"
         cfg.mkdir()
         (cfg / "local-settings.json").write_text(json.dumps({"game_root": str(copied)}))
@@ -231,42 +221,10 @@ class FreshBootstrapOffline(unittest.TestCase):
         (self.steam / "steamapps" / "libraryfolders.vdf").write_text(f'"LibraryFolders" {{ "1" {json.dumps(str(self.library))} }}')
         self.assertEqual(self.game.resolve(), boot.discover_game([self.steam]).resolve())
         (self.library / "steamapps" / "appmanifest_489830.acf").write_text('"AppState" { "appid" "489830" "installdir" "../escape" }')
-        self.assertRaisesRegex(boot.BootstrapError, "Unsafe", lambda: boot.discover_game([self.steam]))
+        self.assertIsNone(boot.discover_game([self.steam]))
         pins = json.loads(boot.PIN_FILE.read_text())
         self.assertEqual(("489830", "489830"), (boot.STEAM_APP_ID, pins["steam_app_id"]))
-        for name in ("python", "mo2", "skse", "engine_part2", "sevenzip", "vcredist"):
+        for name in ("python", "mo2", "skse", "engine_part2", "sevenzip", "vcredist", "directx", "steam"):
             self.assertTrue(bool(__import__("re").match(r"^[0-9a-f]{64}$", pins["artifacts"][name]["sha256"])) and pins["artifacts"][name]["url"].startswith("https://"))
         rel = (ROOT / ".github/workflows/release.yml").read_text()
         self.assertTrue(pins["artifacts"]["python"]["url"] in rel and pins["artifacts"]["python"]["sha256"].upper() in rel and pins["artifacts"]["skse"]["owner_click"])
-    def test_onedrive_documents_isolation_preflight(self):
-        for p, exp in ((None, False), ("", False), (r"C:\Users\Owner\Documents", False), (r"C:\Users\Owner\OneDriveTemp", False), (r"C:\Temp\onedrive-smoke-1\Docs", False), (r"C:\Users\Owner\OneDrive\Documents", True), ("C:/Users/Owner/onedrive/Documents/My Games", True), (r"C:\Users\Owner\OneDrive - Personal\Documents", True), (Path(r"D:\Users\Owner\OneDrive - Contoso Corp\Documents"), True)):
-            self.assertIs(exp, boot.is_onedrive_path(p), p)
-        row = lambda rows: next(r for r in rows if r["check"] == "onedrive_documents")
-        inst = self.bootstrap()
-        inst.discover()
-        r_ok = row(inst.preflight())
-        self.assertEqual(("OK", None), (r_ok["status"], r_ok["owner_step"]))
-        od_docs = self.base / "OneDrive" / "Documents"
-        with mock.patch.object(self.ops, "documents", return_value=od_docs):
-            self.setUp()
-            with mock.patch.object(self.ops, "documents", return_value=od_docs):
-                rec = self.bootstrap().prepare()
-                r_warn = row(rec["preflight"])
-                self.assertEqual(("PROVISIONED", "WARN"), (rec["status"], r_warn["status"]))
-                self.assertTrue(all(tok in r_warn["owner_step"] for tok in ("ini_dir", "local-settings.json", "portable.txt", "local_ini=true", "local_saves=true")))
-                iso = self.base / "Isolated INIs"
-                (self.project / "config" / "local-settings.json").write_text(json.dumps({"game_root": str(self.game), "ini_dir": str(iso)}), encoding="utf-8")
-                inst_iso = self.bootstrap()
-                inst_iso.discover()
-                r_iso = row(inst_iso.preflight())
-                self.assertEqual(("OK", None), (r_iso["status"], r_iso["owner_step"]))
-                inst_iso.context.profile_dir.mkdir(parents=True, exist_ok=True)
-                (inst_iso.context.profile_dir / "settings.ini").write_text("[General]\nlocal_ini=false\nlocal_saves=true\n", encoding="utf-8")
-                self.assertEqual("WARN", row(inst_iso.preflight())["status"])
-        self.setUp()
-        od_ini = self.base / "OneDrive - Personal" / "SkyrimINIs"
-        (self.project / "config").mkdir()
-        (self.project / "config" / "local-settings.json").write_text(json.dumps({"game_root": str(self.game), "ini_dir": str(od_ini)}), encoding="utf-8")
-        inst_od_ini = self.bootstrap()
-        inst_od_ini.discover()
-        self.assertEqual("WARN", row(inst_od_ini.preflight())["status"])

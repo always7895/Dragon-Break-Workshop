@@ -10,7 +10,6 @@ from modops_shared import (atomic_replace_bytes, enabled_mods as _shared_enabled
 from modops_tool_engine import manifest, need
 MOD_NAME, RECEIPT, SCHEMA, OVERWRITE_ADOPTION_CAP, OVERWRITE_SNAPSHOT_SCHEMA, AUDIT_FILE, AUDIT_SCHEMA = (manifest("mcm_helper_settings", "settings-surface")[k] for k in ("mod_name", "receipt", "receipt_schema", "overwrite_adoption_cap", "overwrite_snapshot_schema", "audit_file", "audit_schema"))
 CONFIG_DIR = Path(__file__).resolve().parent.parent / "config"
-BUNDLED_SCHEMAS = CONFIG_DIR / "mcm-bundled-schemas.json"
 PRESET_ID = re.compile(r"[A-Za-z0-9_ .-]+")
 class MCMPresetError(Exception): pass
 _sha256 = sha256_bytes
@@ -44,6 +43,8 @@ def _policy(presets):
     for pid, names in owners.items(): _need(pid in known and isinstance(names, list) and names and not any(not isinstance(n, str) or not n.strip() for n in names), f"invalid intentional owner for {pid}")
     _need(isinstance(ok, dict) and not any(not isinstance(p, str) or p in known or not isinstance(w, str) or not w.strip() for p, w in ok.items()), "invalid __policy__.defaults_ok")
     return set(req), owners
+def _active(pairs, has):  # {"when": file, "value": v} holds only next to the mod that ships that file
+    return {k: v["value"] if isinstance(v, dict) else v for k, v in pairs.items() if not isinstance(v, dict) or has(v["when"])}
 def _validate(presets):
     _need(isinstance(presets, dict), "presets must be an object keyed by MCM id")
     _policy(presets)
@@ -52,23 +53,10 @@ def _validate(presets):
         _need(bool(PRESET_ID.fullmatch(pid)) and isinstance(sections, dict), f"invalid MCM id or sections for {pid!r}")
         for section, pairs in sections.items():
             _need(isinstance(pairs, dict), f"{pid}.{section}: keys must be an object")
-            for value in pairs.values(): _render(value)
-def _hits(roots, parts): return ((owner, hit) for owner, root in roots if (hit := _find(root, parts)) is not None and hit.is_file())
+            for value in _active(pairs, bool).values(): _render(value)
+def _hits(roots, parts): return ((owner, hit) for owner, root in roots if root.joinpath(*parts).is_file() and (hit := _find(root, parts)) is not None)
 def _defaults(mods_dir: Path, enabled, pid):
     return next(_hits(((name, mods_dir / name) for name in enabled), ("MCM", "Config", pid, "settings.ini")), (None, None))
-def _bundled_defaults(pid, sections):
-    if pid != "BetterThirdPersonSelection": return None
-    try: data = read_json(BUNDLED_SCHEMAS)
-    except (OSError, ValueError) as exc: raise MCMPresetError("missing or invalid bundled BTPS MCM schema") from exc
-    _need(data.get("schema") == "modops.mcm-bundled-schema.v1", "unrecognized bundled BTPS MCM schema")
-    _need(isinstance(layout := data.get("presets", {}).get(pid), dict), "bundled BTPS MCM defaults missing")
-    lines = []
-    for section, pairs in sections.items():
-        allowed = layout.get(section)
-        _need(isinstance(allowed, list) and not (set(pairs) - set(allowed)), f"bundled BTPS MCM schema drift: {section}")
-        _need(len(set(allowed)) == len(allowed), f"bundled BTPS MCM duplicated keys: {section}")
-        lines.extend(["", f"[{section}]", *(f"{k}={_render(v)}" for k, v in pairs.items())])
-    return ("\n".join(lines) + "\n").encode("utf-8")
 def _provider(mo2: Path, mods_dir: Path, enabled, pid):
     return next(_hits((("overwrite", mo2 / "overwrite"), *((name, mods_dir / name) for name in enabled)), ("MCM", "Settings", f"{pid}.ini")), (None, None))
 def _index(parser: configparser.ConfigParser): return {s.casefold(): (s, {k.casefold(): k for k in parser.options(s)}) for s in parser.sections()}
@@ -179,12 +167,9 @@ def _merge_owner_edits(applied, current, before):
     return pairs, baseline, kept
 def _resolve_defaults(mods_dir: Path, enabled, pid, sections, *, raise_on_bad_ini=False):
     source_mod, defaults = _defaults(mods_dir, enabled, pid)
-    if defaults is None:
-        btps = pid == "BetterThirdPersonSelection" and any(_find(mods_dir / n, ("BetterThirdPersonSelection.esp",)) for n in enabled)
-        raw = _bundled_defaults(pid, sections) if btps else None
-        if raw is None: return None, None, None, ("no installed MCM provider or BTPS plugin" if not btps else "no bundled MCM schema")
-        source = f"bundled:config/mcm-bundled-schemas.json#{pid}"
-    else: raw, source = defaults.read_bytes(), f"mods/{source_mod}/MCM/Config/{pid}/settings.ini"
+    sections = {s: _active(kvs, lambda rel: any((mods_dir / n / rel).is_file() for n in enabled)) for s, kvs in sections.items()}
+    if defaults is None: return None, None, None, "no installed MCM provider"
+    raw, source = defaults.read_bytes(), f"mods/{source_mod}/MCM/Config/{pid}/settings.ini"
     try: index = _index(_ini_parser(raw))
     except configparser.Error as exc:
         if raise_on_bad_ini: raise MCMPresetError(f"{pid}: unreadable defaults: {exc}") from exc
@@ -242,7 +227,8 @@ def apply(mo2_dir, profile_dir, presets, dry_run=False, *, snapshot_dir=None):
         if applied is None: continue
         rel = f"MCM/Settings/{pid}.ini"
         if entry["outcome"] == "OVERWRITE_DRIFT":
-            if pid in required:
+            if _dict(read_json_or(Path(profile_dir) / "modops-player-menus.json", {})).get(f"{pid}.ini".casefold()) is True: entry["outcome"] = "INTENTIONAL_OWNER"
+            elif pid in required:
                 updates, written = _resolve_required_overwrite(mo2, folder, everything, pid, entry, applied, snapshot_dir, dry_run)
                 if "status" in updates: entry.pop("reason", None)
                 entry.update(updates)
@@ -303,6 +289,19 @@ def _load_presets(presets=None):
     _validate(presets)
     return presets
 def _same_value(expected: str, actual: str) -> bool: return True if actual == expected else _try(lambda: float(expected) == float(actual), False, (TypeError, ValueError))
+def player_choice(ctx, path, ours=False):
+    """The owner saved this overwrite menu file: it is not, by hash, what our own last game session left. It wins from then on."""
+    store, name, now = Path(ctx.profile_dir) / "modops-player-menus.json", path.name.casefold(), _sha256(path.read_bytes())
+    seen = dict.fromkeys(old, True) if isinstance(old := read_json_or(store, {}), list) else _dict(old)  # {name: hash our session left, or true: the owner's}; older lists hold only the owner's
+    if seen.get(name) not in (True, now):
+        seen[name] = now if ours else True
+        if not getattr(ctx, "dry", False): write_json(store, dict(sorted(seen.items())))
+    return seen[name] is True
+def note_menus(ctx, ended=False):
+    """Around each game session of ours: what changed before it is the owner's, what changed during it is ours."""
+    if (began := getattr(ctx, "_menus_noted", False)) or not ended:
+        for p in (Path(ctx.mo2) / "overwrite/MCM/Settings").glob("*.ini"): _try(lambda p=p: player_choice(ctx, p, began), None, (OSError, ValueError))
+        ctx._menus_noted = not ended
 def verify_applied(ctx, presets=None):
     presets, mo2, everything, mine = _load_presets(presets), Path(ctx.mo2), enabled_mods(Path(ctx.profile_dir)), MOD_NAME.casefold()
     mods_dir, enabled = mo2 / "mods", [n for n in everything if n.casefold() != mine]
@@ -326,7 +325,7 @@ def verify_applied(ctx, presets=None):
             differ(": no valid preset keys" if not applied else f": no MCM/Settings/{pid}.ini provider")
             continue
         found = {"preset": pid, "provider": provider, "path": str(path)}
-        if provider.casefold() != mine and provider.casefold() in {str(n).casefold() for n in intentional_owners.get(pid, ())}:
+        if provider.casefold() != mine and provider.casefold() in {str(n).casefold() for n in intentional_owners.get(pid, ())} or provider == "overwrite" and player_choice(ctx, path):
             result["intentional_owner"].append(found)
             continue
         try: actual = _written_pairs(path.read_bytes())
@@ -345,7 +344,6 @@ def verify_applied(ctx, presets=None):
 RUNTIME_PRESETS_FILE = CONFIG_DIR / "runtime-settings-presets.json"
 HOTKEYS_FILE = RUNTIME_PRESETS_FILE.with_name("hotkey-defaults-v2.json")
 def _probe_hw(ctx, cpu_cores, ram_gb, cs_cfg):
-    """Installed RAM and physical cores: the same answer on every run, unlike free RAM."""
     cores = int(cpu_cores if cpu_cores is not None else _try(_stab._physical_cores) or os.cpu_count() or 4)
     ram = round(ram_gb if ram_gb is not None else _try(lambda: _stab._hw.memory_status().total_phys / _stab.GIB) or 8)
     threads = max(int(cs_cfg.get("min_threads", 2)), min(cores - 2, ram // 2, int(cs_cfg.get("max_threads", 12))))
@@ -367,22 +365,42 @@ def _repair_controlmap(text, reserved):
         lines[i] = "".join(cols)
         repaired.add(cols[0])
     return "".join(lines), len(repaired)
-def _ehs_pairs(vals):
-    cur = (vals.get(("whitelist", "swhitelist")) or [""])[0]  # an empty or absent list is left alone
-    missing = [k for k in ("59", "60", "61", "62") if k not in re.findall(r"\d+", cur)]
-    return {("WHITELIST", "sWhitelist"): re.sub(r'("?)$', "," + ",".join(missing) + r"\1", cur, count=1)} if cur.strip('"') and missing else {}
-def _wheel_pairs(vals): return {("MainWheel.Debug", k): "false" for k in ("Verbose", "LogInput") if any(v.casefold() == "true" for v in vals.get(("mainwheel.debug", k.casefold()), ()))}
 def _ini_drift(path, values, pairs): return [f"{path} [{s}] {k}: expected {v!r}, got {got!r}" for (s, k), v in pairs.items() if (got := values.get((s.casefold(), k.casefold()), [])) != [v]]
-def _overlay_wins(roots, rivals):
-    names, mine = [owner.casefold() for owner, _ in roots], MOD_NAME.casefold()
-    return mine in names and all(names.index(mine) < names.index(r) for r in rivals)
+def _overlay_wins(roots, rivals): return (mine := MOD_NAME.casefold()) in (names := [o.casefold() for o, _ in roots]) and all(names.index(mine) < names.index(r) for r in rivals)
+def _entries(folder): return _try(lambda: list(os.scandir(folder)), [], OSError)
+def _plugin_inis(prof, tops, overlay_root, managed):
+    """Tuned Skyrim.ini keys that an active plugin's own INI sets otherwise. SkyrimPrefs.ini keys are safe: the game reads plugin INIs into INISettingCollection only."""
+    managed, out, values = dict(managed), {}, lambda p: _stab._tune_values(_stab._tune_text(Path(p))[0])
+    for f in (read_json_or(prof / "modops-tune.json", {}) or {}).get("files", ()):
+        if Path(f["path"]).name.casefold() in ("skyrim.ini", "skyrimcustom.ini"): managed.update({(r["section"], r["key"]): str(r["new"]) for r in f["settings"]})
+    others = [top for owner, top in tops.items() if owner.casefold() != MOD_NAME.casefold()]
+    for e in filter(None, (next((top[n] for top in others if n in top), None) for n in (Path(p).stem.casefold() + ".ini" for p in _stab.active_plugins_list(prof)))):
+        theirs, copy = values(e.path), values(overlay_root / e.name)
+        for (s, k), v in managed.items():
+            if (got := theirs.get(sk := (s.casefold(), k.casefold()))) and not _same_value(v, got[-1]): out.setdefault(e.name, {}).setdefault(s, {})[k] = [v, *got, *copy.get(sk, ())]
+    return out
+def key_problems(ctx):
+    """Keys in the winning INI, TOML, JSON and MCM files that the registry does not list, and gameplay keys shared by two features."""
+    mo2, known, seen, found = Path(ctx.mo2), (reg := read_json(HOTKEYS_FILE))["sources"], set(), {}
+    for base, root in ((b, r) for b in ("MCM/Settings", "MCM/Config", "SKSE/Plugins") for r in (mo2 / "overwrite", *(mo2 / "mods" / n for n in enabled_mods(Path(ctx.profile_dir))))):  # saved menu values come before their defaults
+        for e in (*(top := _entries(root / base)), *(x for d in top if d.is_dir() for x in _entries(d.path))):
+            rel = Path(e.path).relative_to(root).as_posix().casefold()
+            if not rel.endswith((".ini", ".toml", ".json")) or rel in seen or seen.add(rel) or e.stat().st_size > 200_000: continue
+            text, name = _stab._tune_text(Path(e.path))[0], re.sub(r"^(?:skse/plugins/|(mcm/)(?:settings|config)/)(.+?)(?:/settings\.ini)?$", r"\1\2", rel).removesuffix(".ini" if base == "MCM/Settings" else "")
+            rows = {("", k.casefold()): [v] for k, v in re.findall(r'"([^"]+)"\s*:\s*"?(\w+)', text)} if rel.endswith(".json") else _stab._tune_values(text)
+            for (sec, k), v in rows.items():
+                if re.search("key|toggle|button|bind|dik", f"{sec}.{k}") and (m := re.fullmatch(r"(?i)(F)?(0x[0-9a-f]{1,2}|[1-9]\d{0,2})", v[-1].strip('"'))) and (n := int(m[2], 0)) > (0 if m[1] else 1):
+                    found.setdefault(f"{name}|{sec}.{k}", n if not m[1] else n + (58 if n < 11 else 76))
+    users = {n: sorted({known[s] for s in found if found[s] == n and known.get(s)} | {f for f, keys in reg["fixed"].items() if n in keys}) for n in set(found.values()) if n < 256}
+    return [f"{s} = {n}: not in the key registry" for s, n in sorted(found.items()) if n < 256 and s not in known] + [f"key {n} is shared by {', '.join(u)}" for n, u in sorted(users.items()) if len(u) > 1]
 def _load_or_none(path): return _try(lambda: read_json(path), None, (OSError, ValueError))
 def _plan_runtime_settings(ctx, *, cpu_cores=None, ram_gb=None):
     cfg, mo2, prof, mine = read_json(RUNTIME_PRESETS_FILE), Path(ctx.mo2), Path(ctx.profile_dir), MOD_NAME.casefold()
     roots, overlay_root = [("overwrite", mo2 / "overwrite")] + [(n, mo2 / "mods" / n) for n in enabled_mods(prof)], mo2 / "mods" / MOD_NAME
     cs_cfg, oar_cfg, ini_cfg = cfg["community_shaders"], cfg["oar"], cfg["ini"]
     hw, writes, diffs, warnings, blocked = _probe_hw(ctx, cpu_cores, ram_gb, cs_cfg), {}, [], [], []
-    def found(rel): return _find_all_rel(roots, rel)
+    tops = {name: {e.name.casefold(): e for e in _entries(root)} for name, root in roots}
+    def found(rel): return _find_all_rel([r for r in roots if Path(rel).parts[0].casefold() in tops[r[0]]], rel)
     def plan_ini(path, tuned, pairs):
         text, enc, bom = tuned
         if drift := _ini_drift(path, _stab._tune_values(text), pairs):
@@ -397,6 +415,7 @@ def _plan_runtime_settings(ctx, *, cpu_cores=None, ram_gb=None):
             pairs = {**pairs, "Language": "en"} if sec == "General" and "Language" in pairs and getattr(ctx, "lang", "zh") == "en" else pairs  # CS ships Translations/en.json
             blk = cs_data.setdefault(sec, {})
             for k, v in pairs.items():
+                if isinstance(v, list): v = v[0] if blk.get(k) in (None, *v) else blk[k]
                 if blk.get(k) != v or type(blk.get(k)) is not type(v):
                     cs_changes.append(f"{sec}.{k}: {blk.get(k)!r} -> {v!r}")
                     blk[k] = v
@@ -433,15 +452,27 @@ def _plan_runtime_settings(ctx, *, cpu_cores=None, ram_gb=None):
     dyn_havok = dt_vals.get((hg["section"].casefold(), hg["key"].casefold()), [""])[-1].casefold() == "true"
     ini_audit, ctx_ini = {"havok_dynamic_scaling": dyn_havok, "static_fmaxtime_written": False, "files": {}}, getattr(ctx, "ini", None)
     for fn in ("SkyrimPrefs.ini", "Skyrim.ini"):
-        target, pairs = prof / fn, {(s, k): str(v) for s, kvs in ini_cfg.get(fn, {}).items() for k, v in kvs.items()}
+        target, pairs = prof / fn, {(s, k): str(v) for s, kvs in ini_cfg.get(fn, {}).items() for k, v in _active(kvs, found).items()}
         tuned = _stab._tune_text(target if target.is_file() else (Path(ctx_ini) / fn if ctx_ini and (Path(ctx_ini) / fn).is_file() else target))
         if fn == "Skyrim.ini" and dyn_havok:
             for fs, fk in hg["forbidden_skyrim_ini_keys"]: pairs.pop((fs, fk), None)
         ini_audit["files"][fn] = {"path": str(target), "status": plan_ini(target, tuned, pairs), "keys": {f"{s}.{k}": v for (s, k), v in pairs.items()}}
-    for rel, plan in (("SKSE/Plugins/ExtendedHotkeySystem.ini", _ehs_pairs), ("SKSE/Plugins/wheeler/wheelBehavior.ini", _wheel_pairs)):
-        for _, path in found(rel)[:1]:
-            tuned = _stab._tune_text(path)
-            plan_ini(path, tuned, plan(_stab._tune_values(tuned[0])))
+    plugin_inis = _plugin_inis(prof, tops, overlay_root, {(s, k): str(v) for s, kvs in ini_cfg.get("Skyrim.ini", {}).items() for k, v in _active(kvs, found).items()})
+    for p in overlay_root.glob("*.ini"):
+        if p.name.casefold() not in map(str.casefold, plugin_inis): diffs, writes[p] = [*diffs, f"{p}: stale copy of a plugin INI"], None
+    for rel, secs in {**cfg.get("ini_overlays", {}), **plugin_inis}.items():  # our copy of the winning mod INI; an overwrite copy beats every mod, so it is edited in place
+        if not (hits := [h for h in found(rel) if h[0].casefold() != mine]): continue
+        (owner, src), over = hits[0], hits[0][0] == "overwrite"
+        path = src if over else overlay_root / rel
+        (text, enc, bom), tuned = _stab._tune_text(src), _stab._tune_text(path)
+        theirs, now = _stab._tune_values(text), _stab._tune_values(tuned[0])
+        pairs = {(s, k): v[0] for s, kvs in secs.items() for k, v in _active(kvs, found).items()  # v: [ours, author's, our earlier values]; another value is the owner's
+                 if (cur := now.get((s.casefold(), k.casefold()))) is None or any(_same_value(o, cur[-1]) for o in v[1:])}
+        if not over and set(theirs) - set(now):
+            diffs.append(f"{path}: no full copy of {owner} {rel}")
+            writes[path] = bom + _stab._section_values(text, {**{sk: v[-1] for sk, v in now.items() if theirs.get(sk, v)[-1] != v[-1]}, **pairs}).encode(enc)
+        else: plan_ini(path, tuned, pairs)
+        if not over and not _overlay_wins(roots, [owner.casefold()]): diffs.append(f"{path}: overlay does not win the VFS over {owner}")
     cm_rel, cm_audit = "Interface/Controls/PC/controlmap.txt", {"status": "NOT_APPLICABLE", "reason": "no controlmap.txt provider"}
     target = overlay_root / cm_rel
     if (cm_hits := [h for h in found(cm_rel) if h[0].casefold() not in (mine, "overwrite")]):
@@ -517,14 +548,27 @@ def _plan_runtime_settings(ctx, *, cpu_cores=None, ram_gb=None):
                 writes[jf] = _json_bytes(data, ensure_ascii=False)
                 migrated(jf, "RuntimeFileResolver legacy root _SWAP.ini target")
     bos_audit = {"status": ("DRIFT" if bos_migrated else "OK") if bos_dll else "NOT_APPLICABLE", "migrated_count": len(bos_migrated)}
-    buckets = {"GLOB": [], "JSON": [], "MCM Recorder": []}
-    for row in cfg["classic_papyrus_mcms"]: buckets[row["bucket"]].append(row["mod"])
     tier_a = [{"path": r["path"], "owner": hits[0][0] if hits else None, "shadows": [o for o, _ in hits[1:]]} for r in cfg["tier_a_skse_configs"] for hits in (found(r["path"]),)]
     ow_shadows = sorted(p.stem for p in ow_mcm.iterdir() if p.is_file() and p.suffix.casefold() == ".ini") if (ow_mcm := _find(mo2 / "overwrite", ("MCM", "Settings"))) and ow_mcm.is_dir() else []
-    return {"schema": AUDIT_SCHEMA, "hardware": hw, "community_shaders": cs_audit, "oar": oar_audit, "ini": ini_audit, "controlmap": cm_audit, "bos_swap_configs": bos_audit, "fsmp": fs_audit, "classic_papyrus_mcms": {"total": len(cfg["classic_papyrus_mcms"]), "buckets": buckets}, "tier_a_skse_configs": tier_a, "overwrite_mcm_shadows": ow_shadows, "warnings": warnings, "blocked": blocked}, writes, diffs
+    return {"schema": AUDIT_SCHEMA, "hardware": hw, "community_shaders": cs_audit, "oar": oar_audit, "ini": ini_audit, "controlmap": cm_audit, "bos_swap_configs": bos_audit, "fsmp": fs_audit, "classic_papyrus_mcms": {"total": len(cfg["classic_papyrus_mcms"])}, "tier_a_skse_configs": tier_a, "overwrite_mcm_shadows": ow_shadows, "warnings": warnings, "blocked": blocked}, writes, diffs
+def undecided_menus(ctx, presets=None):
+    """[mod: menu] of every enabled menu with no preset, defaults_ok reason or classic_papyrus_mcms decision."""
+    tr, presets, left = __import__("modops_translate"), _load_presets(presets), []
+    done = {n.casefold() for n in (*presets, *presets["__policy__"]["defaults_ok"], *(r["script"] for r in read_json(RUNTIME_PRESETS_FILE)["classic_papyrus_mcms"]))}
+    for mod in enabled_mods(Path(ctx.profile_dir)):  # highest priority first: only the winning copy of a script counts
+        root = Path(ctx.mo2) / "mods" / mod
+        left.extend(f"{mod}: {p.parent.name}" for p in root.glob("MCM/Config/*/settings.ini") if p.parent.name.casefold() not in done)
+        packed = [r for bsa in root.glob("*.bsa") for r in _try(lambda b=bsa: tr._bsa_resources(b, scripts=True), {}, (OSError, ValueError)).values()]
+        for p in (*root.glob("Scripts/*.pex"), *packed):
+            if p.name.casefold() in done or not p.name.casefold().endswith(".pex") or not re.search("mcm|menu|config", p.name, re.I): continue
+            done.add(p.name.casefold())
+            raw = _try(p.read_bytes, b"", (OSError, ValueError)).lower()
+            if b"ski_configbase" in raw and b"onpagereset" in raw and b"mcm_configbase" not in raw: left.append(f"{mod}: {p.name}")
+    return left
 def apply_runtime_settings(ctx, *, dry_run=False, cpu_cores=None, ram_gb=None):
     audit, writes, _ = _plan_runtime_settings(ctx, cpu_cores=cpu_cores, ram_gb=ram_gb)
-    snap = None
+    snap, audit["undecided_menus"], audit["key_problems"] = None, undecided_menus(ctx), key_problems(ctx)
+    for problem in (*(f"no settings decision for {n}" for n in audit["undecided_menus"]), *audit["key_problems"]): print(f"[mcm] WARNING: {problem}")
     if writes and not dry_run:
         if all(getattr(ctx, a, None) for a in ("backup", "ini", "profile")): snap = str(_stab._tune_snapshot(ctx, list(writes), None))
         try:

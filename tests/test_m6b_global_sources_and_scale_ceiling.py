@@ -30,8 +30,7 @@ class ShippedConfigs(unittest.TestCase):
         doc = src.load_global_sources()
         pats = [re.compile(p, re.I) for p in doc['non_mod_exclude_patterns']]
         cat = [e for e in json.loads((CFG / 'modlist-catalog.json').read_text(encoding='utf-8-sig'))['entries'] if isinstance(e, dict)]
-        taken = {str(e['repo']).casefold() for e in cat if e.get('repo')} | {m['repo'].casefold() for m in src.load_direct_mirrors()}
-        names = {src._nk(e.get('name')) for e in cat}
+        taken = {m['repo'].casefold() for m in src.load_direct_mirrors()}  # a candidate that is in the list already is skipped by the curation
         rows = doc['curated_entries']
         self.assertGreaterEqual(len(rows), 25)
         self.assertEqual(len(rows), len({r['repo'].casefold() for r in rows}))
@@ -39,7 +38,6 @@ class ShippedConfigs(unittest.TestCase):
             self.assertEqual(('github', 'github'), (r['kind'], r['platform']), r)
             self.assertTrue(src._valid_gh_repo(r['repo']) and src._rx(r.get('asset_regex')) is not None, r)
             self.assertNotIn(r['repo'].casefold(), taken, r)
-            self.assertNotIn(src._nk(r['name']), names, r)
             self.assertFalse(any((p.search(f"{r['name']} {r['repo']}") for p in pats)), r)
             self.assertNotIn('nexusmods', json.dumps(r).casefold())
         self.assertTrue(all((re.fullmatch('[A-Za-z0-9-]{1,39}', a) for a in doc['trusted_github_authors'])))
@@ -68,12 +66,6 @@ class PreferredSource(unittest.TestCase):
         trav = self.rps({'name': 'R', 'kind': 'github', 'repo': 'o/r'}, github_fn=lambda r: rel(r, name='..\\x.zip'))
         self.assertEqual('nexus_fallback', trav['source_policy'])
         self.assertEqual('nexus_fallback', self.rps({'name': 'R', 'kind': 'github', 'repo': 'o/../r'}, github_fn=self.fail)['source_policy'])
-    def test_huggingface_needs_immutable_commit_and_safe_path(self):
-        info = lambda rf, sha='a' * 40: lambda u: {'sha': sha, 'siblings': [{'rfilename': rf, 'lfs': {'oid': SHA}}]}
-        ok = self.rps({'name': 'H', 'kind': 'huggingface', 'repo': 'org/model'}, http_json=info('pkg/Mod-1.0.zip'))
-        self.assertEqual(('direct', 'huggingface', SHA), (ok['kind'], ok['platform'], ok['sha256']))
-        self.assertIn('/resolve/' + 'a' * 40 + '/pkg/Mod-1.0.zip', ok['url'])
-        for bad in (info('../evil.zip'), info('/abs.zip'), info('Mod.zip', sha='main'), lambda u: ['not', 'a', 'dict']): self.assertEqual('nexus_fallback', self.rps({'name': 'H', 'kind': 'huggingface', 'repo': 'org/model'}, http_json=bad)['source_policy'])
     def test_forge_and_global_direct_pins(self):
         for kind, url in (('gitlab', 'https://gitlab.com/g/p/-/releases/v1/downloads/Mod.zip'), ('codeberg', 'https://codeberg.org/o/p/releases/download/v1/Mod.7z'), ('direct', 'https://www.moddb.com/downloads/mirror/1/Mod.zip'), ('direct', 'https://downloads.sourceforge.net/project/p/Mod.7z')):
             got = self.rps({'name': 'F', 'kind': kind, 'url': url, 'sha256': SHA.upper(), 'tag': '1.0'}, github_fn=self.fail)
@@ -94,12 +86,6 @@ class PreferredSource(unittest.TestCase):
         for url in ('https://github.com/o/r/archive/refs/heads/main.zip', 'https://codeload.github.com/o/r/zip/main', 'https://raw.githubusercontent.com/o/r/main/r.zip'):
             got = self.rps({**pinned, 'url': url}, github_fn=lambda r: {})
             self.assertEqual(('nexus_fallback', 'NO_SINGLE_RELEASE_ARCHIVE'), (got['source_policy'], got['reason']), url)
-    def test_huggingface_regex_checked_first_and_json_accept(self):
-        import modops
-        bad = self.rps({'name': 'H', 'kind': 'huggingface', 'repo': 'org/m', 'asset_regex': '(['}, http_json=self.fail)
-        self.assertEqual('BAD_ASSET_REGEX', bad['reason'])
-        with mock.patch.object(modops, 'request_json', return_value={}) as rj: src._hf_latest('org/m')
-        self.assertEqual(({'Accept': 'application/json'}, ('huggingface.co',)), (rj.call_args.kwargs['headers'], rj.call_args.kwargs['hosts']))
     def test_nexus_urls_and_unpinned_sources_never_auto(self):
         nexus = {'name': 'N', 'kind': 'direct', 'url': 'https://www.nexusmods.com/skyrimspecialedition/mods/1', 'sha256': SHA}
         self.assertEqual('nexus_fallback', self.rps(nexus, github_fn=self.fail)['source_policy'])
@@ -205,8 +191,7 @@ class GlobalFirstCurate(FakeMO2, unittest.TestCase):
             doc['entries'] += [self.entry(f'New{base + i}', modid=20000 + base + i, fileid=1, tier=tier) for i in range(n)]
             Path(ctx.catalogue).write_text(json.dumps(doc), encoding='utf-8')
             Path(output_path).write_text('{}', encoding='utf-8')
-            src.write_click_list_html(click_output, 'w', [])
-            return {'count': n, 'auto_direct': n, 'click_count': 0, 'grow_ok': True, 'grow_error': None, 'api_calls': 0, 'call_budget': 'OK', 'source_breakdown': {'global_auto_direct': n}}
+            return {'count': n, 'auto_direct': n, 'click_count': 0, 'click_rows': [], 'grow_ok': True, 'grow_error': None, 'api_calls': 0, 'call_budget': 'OK', 'source_breakdown': {'global_auto_direct': n}}
         with mock.patch.object(src, 'curate_tier_batch', fake_batch): rep = src.curate_to_tier(self.ctx, 4000, apply=True)
         self.assertEqual([(3500, 400, 300), (3500, 100, 100), (4000, 500, 300), (4000, 200, 200)], seen)
         self.assertEqual(({'1000': 3100, '3500': 400, '4000': 500}, 900, True), (size.counts(json.loads(self.ctx.catalogue.read_text(encoding='utf-8'))), rep['total_curated'], rep['applied']))
@@ -229,11 +214,6 @@ class MirrorUpdates(unittest.TestCase):
         e = {'name': 'Mirrored', 'kind': 'direct', 'modid': 5, 'version': 'v1.0.0', 'url': url, 'sha256': SHA, 'repo': 'o/mirrored'}
         obs = src.check_mirror_updates([e], mirrors=self.MIR, github_fn=lambda r: rel(r, tag='v1.3.0'))
         self.assertEqual([('github', 'v1.3.0')], [(o['source'], o['available']) for o in obs])
-        info = lambda u: {'sha': 'b' * 40, 'siblings': [{'rfilename': 'Mod.zip', 'lfs': {'oid': SHA}}]}
-        hf = {'name': 'H', 'kind': 'direct', 'platform': 'huggingface', 'repo': 'org/m', 'version': 'a' * 12, 'sha256': SHA, 'url': 'https://huggingface.co/org/m/resolve/' + 'a' * 40 + '/Mod.zip'}
-        obs = src.check_mirror_updates([hf], mirrors=[], github_fn=self.fail, http_json=info)
-        self.assertEqual([('direct', 'b' * 12)], [(o['source'], o['available']) for o in obs])
-        self.assertEqual([], src.check_mirror_updates([{**hf, 'version': 'b' * 12}], mirrors=[], github_fn=self.fail, http_json=info))
     def test_never_downgrades_or_takes_unpinned(self):
         e = {'name': 'Mirrored', 'kind': 'nexus', 'modid': 5, 'version': '1.2.0'}
         for fn in (lambda r: rel(r, tag='v1.2.0'), lambda r: rel(r, tag='v1.1.9'), lambda r: rel(r, tag='v9.0', digest=''), lambda r: {}): self.assertEqual([], src.check_mirror_updates([e], mirrors=self.MIR, github_fn=fn))
@@ -298,20 +278,6 @@ class ScaleCeiling(unittest.TestCase):
         self.write('modops-hardware-report.json', {'recommendations': {'recommended_max_tier': 2000}})
         rep = self.report(cat={'scale': {'size': 1000}, 'entries': []})
         self.assertEqual((1500, 2000, 2000, 'hardware'), tuple((rep[k] for k in ('current_tier', 'next_tier', 'safe_auto_max_tier', 'binding_limit'))))
-    def test_direct_mirror_keeps_asset_regex_and_repo_type_on_prefer_fresh(self):
-        import modops_sources as src
-        sha = 'a' * 64
-        rev = 'b' * 40
-        entry = {'name': 'HF Pack', 'kind': 'direct', 'platform': 'huggingface', 'modid': 77777, 'repo': 'old/repo', 'version': 'oldtag123456', 'url': f"https://huggingface.co/datasets/old/repo/resolve/{'0' * 40}/Pack-AE.7z", 'sha256': '1' * 64}
-        mirrors = [{'modid': 77777, 'kind': 'huggingface', 'repo': 'new/repo', 'repo_type': 'datasets', 'asset_regex': 'Pack-AE\\.7z'}]
-        seen = []
-        def fake_hf(url, **_kw):
-            seen.append(url)
-            return {'sha': rev, 'siblings': [{'rfilename': 'Pack-SE.7z', 'lfs': {'oid': sha}}, {'rfilename': 'Pack-AE.7z', 'lfs': {'oid': sha}}]}
-        ups = src.check_mirror_updates([entry], mirrors=mirrors, http_json=fake_hf)
-        self.assertEqual(1, len(ups))
-        self.assertIn('/api/datasets/new/repo', seen[0])
-        self.assertEqual(('direct', rev[:12], 'Pack-AE.7z'), (ups[0]['source'], ups[0]['available'], ups[0]['mirror']['archive']))
     def test_global_first_entries_include_grow_plan_file_fields(self):
         import modops, modops_sources as src
         sha = 'c' * 64

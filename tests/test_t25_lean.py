@@ -1,5 +1,5 @@
 """T25 offline start-of-run redundancy check: retention, protection, fallback, ownership."""
-import json, os, sys, time, unittest
+import datetime, json, os, sys, time, unittest
 from pathlib import Path
 from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -55,12 +55,15 @@ class BackupTests(LeanBase, unittest.TestCase):
     def test_backup_retention_protection_and_prune_plan(self):
         snaps, saves = self.make("snapshot", 8), self.make("saves", 8)
         rep = self.lean()
-        self.assertEqual(([False] * 3 + [True] * 5, [False] * 3 + [True] * 5, 5, 5), ([p.exists() for p in snaps], [p.exists() for p in saves], rep["kept"]["snapshots"], rep["kept"]["save_backups"]))
+        self.assertEqual(([False] * 7 + [True], [False] * 7 + [True], 1, 1), ([p.exists() for p in snaps], [p.exists() for p in saves], rep["kept"]["snapshots"], rep["kept"]["save_backups"]))
         self.setUp()
-        snaps = self.make("snapshot", 8)
-        (self.ctx.profile_dir / "modops-tune.json").write_text(json.dumps({"snapshot": str(snaps[0])}), encoding="utf-8")
+        day, whole = lambda n: (datetime.date.today() - datetime.timedelta(n)).strftime("%Y%m%d"), {"records": [{"root": "profile"}]}
+        for name, doc in (("20261101", whole), ("20261102", whole), ("20261103", {"records": [{"root": "mods"}]})): touch(self.ctx.backup / f"snapshot-{name}T000000Z-aaaaaa" / "manifest.json", json.dumps(doc).encode())
+        for n in range(60): touch(self.ctx.backup / f"saves-{day(n)}T000000Z-aaaaaa" / "manifest.json", b'{"files": ["a.ess"]}')
         self.lean()
-        self.assertTrue(snaps[0].exists() and not snaps[1].exists())
+        left = self.names(self.ctx.backup)
+        weeks = {(datetime.date.today() - datetime.timedelta(n)).isocalendar()[:2]: n for n in range(30, -1, -1)}
+        self.assertEqual(sorted([f"saves-{day(n)}T000000Z-aaaaaa" for n in weeks.values()] + ["snapshot-20261102T000000Z-aaaaaa"]), left)  # the newest with a profile; the last save of each week
         self.setUp()
         saves = self.make("saves", 8)
         self.ctx._go_launch_budget = mock.Mock(backup=saves[0])
@@ -81,7 +84,7 @@ class BackupTests(LeanBase, unittest.TestCase):
         self.setUp()
         self.make("saves", 7)
         import modops
-        self.assertEqual(2, len(modops._prune_plan(self.ctx, [], True)[2]["backups"]))
+        self.assertEqual(6, len(modops._prune_plan(self.ctx, [], True)[1]["backups"]))
 
 class RunnerAndTempTests(LeanBase, unittest.TestCase):
     def test_runner_and_temp_retention(self):
@@ -143,11 +146,11 @@ class OwnershipAndFailureTests(LeanBase, unittest.TestCase):
         self.setUp()
         for i in range(6): touch(self.ctx.backup / f"saves-20261101T00000{i}Z-aaaaaa" / "m.json")
         r_dry = self.lean(dry=True)
-        self.assertEqual((6, 1, False), (len(self.names(self.ctx.backup)), r_dry["removed_files"], (self.ctx.profile_dir / "modops-lean.json").exists()))
+        self.assertEqual((6, 5, False), (len(self.names(self.ctx.backup)), r_dry["removed_files"], (self.ctx.profile_dir / "modops-lean.json").exists()))
         touch(self.ctx.backup / "saves-20261101T000006Z-aaaaaa" / "m.json", b"y" * 10)
         with mock.patch("builtins.print") as pr: self.lean()
         line, data = [c.args[0] for c in pr.call_args_list if c.args][0], json.loads((self.ctx.profile_dir / "modops-lean.json").read_text(encoding="utf-8"))
-        self.assertTrue(line.startswith("[lean] removed 2 files (") and "kept " in line and data["schema"] == modops_lean.SCHEMA and data["removed_files"] == 2)
+        self.assertTrue(line.startswith("[lean] 已釋放空間：") and "6 個檔案" in line and data["schema"] == modops_lean.SCHEMA and data["removed_files"] == 6)
         mods = self.mo2 / "mods"
         for n in ("Empty Orphan", "Catalogued Empty", "Has File", "Block_separator"): (mods / n).mkdir()
         touch(mods / "Has File" / "meta.ini")
@@ -206,5 +209,5 @@ class WiringTests(LeanBase, unittest.TestCase):
         rep = self.lean()
         self.assertTrue(arch.exists() and (self.mo2 / "mods" / "Unknown Mod" / "a.esp").exists() and rep["orphans_reported"]["archives"] == [{"name": "Old Mod-1.0.zip", "bytes": 2048}] and "Unknown Mod" in rep["orphans_reported"]["mods"])
         text = (Path(modops_lean.__file__).parent / "modops.py").read_text(encoding="utf-8")
-        go, upd = text[text.index("def run_go("):], text[text.index("def run_update("):]
-        self.assertTrue(go.index("modops_lean.run(") < go.index("_go_verify_record(args)\n    ctx._go_report_writable") and upd.index("modops_lean.run(") < upd.index("detect_updates(ctx"))
+        go, upd = text[text.index("def go_plan("):], text[text.index("def run_update("):]
+        self.assertTrue(go.index("modops_lean.run(") < go.index("go_texture_tier(") and upd.index("modops_lean.run(") < upd.index("detect_updates(ctx"))

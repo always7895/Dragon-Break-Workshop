@@ -1,33 +1,57 @@
+<p align="center"><img src="tools/launcher/emblem.png" width="260" alt="A broken dragon ring"></p>
+
 # Dragon Break Workshop
 
-Prepares a portable Mod Organizer 2 (MO2) installation and profile for Steam Skyrim Special Edition **1.7.104** on Windows, with Traditional Chinese (Taiwan) localization. Live-verified tiers: 1000, 1500. Every new installation or profile must earn its own `VERIFY_PASS`.
+Installs, sorts, patches, translates (Traditional Chinese, Taiwan) and tests a mod list for Steam Skyrim Special Edition **1.7.104** in a portable Mod Organizer 2 (MO2). Live-verified tiers: 1000, 1500.
 
-## Install and start
+![The window: the ring shows the state, three words are the menu](docs/window.jpg)
 
-1. **Game:** install Steam Skyrim SE 1.7.104 (with all three DLC masters) in a library outside `Program Files` and set Steam Automatic Updates to *Only update this game when I launch it*. If the game has never run on this PC, start it once from Steam to the main menu, then quit. Afterwards always start through Dragon Break Workshop.
-2. **Folder:** extract the release to a short plain folder (at most 34 characters, for example `C:\DBW`) outside OneDrive and `Program Files`, with no symlinks or junctions. If `Documents` is redirected into OneDrive, set `ini_dir` in `config/local-settings.json` to a folder outside it; `config/local-settings.example.json` lists every optional key.
-3. **Start:** double-click `DragonBreak.exe`, or run `go.cmd` in a source checkout. In **Settings** choose the profile (`ModOps-Main`) and size (`Smoke test`, or any built tier from 1000 to 10000), then click **Play**.
-   - **Verify** (default, `--play` unchecked) runs one SKSE startup with in-world QA and closes the game. Only completed checks produce `VERIFY_PASS`.
-   - `--play` checked keeps the game open after the final check. It is not VERIFY.
-4. **Owner actions:** approve the UAC prompt; it installs the Visual C++ x64 Redistributable and applies the pagefile size and Defender exclusions where needed. Python, 7-Zip, MO2, Engine Fixes and portable .NET 10.0.16 are provisioned for you. Sign in to Nexus (free account), solve any CAPTCHA and click the links on `modops-bootstrap-downloads.html` (SKSE) and `modops-nexus-click.html` (mods). The toolkit never automates Nexus clicks and resumes once archives pass hash checks.
+## Every day
 
-Without the launcher: `python -B tools/modops.py go --profile ModOps-Main --size 1500` (add `--dry-run` to preview).
+1. When the tray message asks for downloads, open the page and click the listed files.
+2. Wait for the tray message that the game can be played from MO2.
+3. Open MO2 and run **SKSE**.
 
-## Unattended verification
+Everything between is automatic. The service starts with Windows, checks every five minutes, installs new files, tests the game while the PC is idle and repeats a run that a restart cut short. Close MO2 when you stop playing: a test needs it closed. While you play, the service unloads local AI models from the graphics card; it never kills a program that refuses.
 
-`DragonBreak.exe --service` consumes one `request` file at a time in `service.queue` (default `%LOCALAPPDATA%\DragonBreak\runner`), writes `run-<stamp>.log`, `run-<stamp>.exit` and `runner.log`, and honors a `stop` file. `DragonBreak.exe --install-service` registers the logon task.
+## First installation
 
-## Recovery
+1. **Open `DragonBreak.exe`** in the downloaded zip. It moves to its own folder in your user profile and puts a shortcut on the desktop and in the Start menu; the download can go afterwards. If Windows shows a blue warning, choose *More info*, then *Run anyway*: the program is not signed.
+2. **Start:** click **Install and test** (安裝並測試). Before anything is downloaded, the program says which list and texture size this PC gets, or why the PC cannot run it.
+3. **Answer three things while you are there:** *Yes* in the one Windows permission window, your sign-in in the Steam window, and the listed files on the Nexus page (a free account is enough). A small base list, about 12 files, is installed and tested first, so you can play the same evening; the list then grows in the background with every file you click. Steam, the game, the Windows components, folders, page file and graphics settings are handled for you.
 
-Profile, INI, mod and game-root files are snapshotted under `<backup_dir>/snapshot-*/` before installing; saves are copied to `<backup_dir>/saves-*/` before every launch. Restore a snapshot (not the save backup) with:
+| List | RAM | Graphics memory | Free disk |
+|---|---|---|---|
+| 1500 | 32 GB | 10 GB | 220 GB |
+| 1000 | 16 GB | 6 GB | 150 GB |
+| Small base list | 8 GB | any DirectX 11 card | 45 GB |
+
+Add 20 GB when the game is not installed yet. Windows 10 (1809 or newer) or 11 on an Intel or AMD processor; Mod Organizer 2 cannot start Skyrim on ARM. Mods go to the largest fast internal drive. You must own Skyrim Special Edition on Steam. If Steam delivers a version other than 1.7.104, the program opens the Steam console and you paste one prepared line per part.
+
+The toolkit never clicks a Nexus download itself; the site forbids that. Every file is checked against its hash before it is installed.
+
+## Updates and removal
+
+A newer release installs itself while nothing runs. Its hash is checked, it must start before the old one is replaced, and the old one comes back when the new window does not appear. Your settings stay in place, and your mod list is kept beside Mod Organizer 2, where no update writes. The program looks once a day, while you are away. Without network or access to the release page nothing happens.
+
+To remove the program, end it from its tray icon and double-click `uninstall.cmd` in `%LOCALAPPDATA%\Programs\DragonBreak`. It first lists what goes: the program, its settings, its shortcuts and its changes to Windows (Defender exclusions, page file, power plan). Windows asks for permission once at most; without it nothing is removed. Mod Organizer 2, mods, backups and saves stay.
+
+Licences: [LICENSE-THIRD-PARTY.md](LICENSE-THIRD-PARTY.md). What changed: [更新紀錄](docs/CHANGELOG.md).
+
+## Command line
 
 ```powershell
+python -B tools/modops.py go --profile ModOps-Main --size 1500
 python -B tools/modops.py restore --snapshot "D:\path\to\snapshot-folder"
 ```
 
+`go --dry-run` only prints the plan. A run that proves the game ends with `VERIFY_PASS`. `restore` puts back the profile, INI, mod and game files from `<backup_dir>/snapshot-*/`; saves are copied to `<backup_dir>/saves-*/` before every launch and are not touched by it.
+
+`DragonBreak.exe --install-service` adds the Startup shortcut and starts the service; it does nothing but say so when `service_autostart` is `false`. `DragonBreak.exe --service` runs it by hand. It reads a `request` file in `service.queue` (default `%LOCALAPPDATA%\DragonBreak\runner`), writes `run-<stamp>.log`, `run-<stamp>.exit` and `runner.log` there, and ends when it finds a `stop` file. All settings: `config/local-settings.example.json`.
+
 ## Controls
 
-Rebind any of these in the mod's MCM. Defaults: `config/hotkey-defaults.json`.
+Change these in the mod's MCM or, for the last seven, in its INI file.
 
 | Feature | Key | Scan code |
 |---|---|---|
@@ -40,15 +64,21 @@ Rebind any of these in the mod's MCM. Defaults: `config/hotkey-defaults.json`.
 | True Directional Movement: lock behind target | Numpad 8 | 72 |
 | BFCO: power attack | Numpad 1 | 79 |
 | BFCO: combo power attack | Numpad 3 | 81 |
+| TK Dodge RE: dodge | G | 34 |
+| Wheeler: open wheel | H | 35 |
+| Wheeler: edit hints | U | 22 |
+| Swift Potion: health | Numpad 7 | 71 |
+| Swift Potion: stamina | Numpad - | 74 |
+| No Follower Attack Collision: toggle | Home | 199 |
+| Toggle Compass Hotkey | K | 37 |
+| Wheeler: ammo wheel | B | 48 |
+| Dialogue More NPC Info, in dialogue | L | 38 |
 
-Mod defaults left alone: TDM lock-on (middle mouse), Compare Equipment (V), JunkIt (M, N, B), Animation Replacer UI (Shift+O), Immersive Equipment Displays (Backspace). G stays free for TK Dodge.
+Unchanged mod defaults: Swift Potion magicka (Numpad .), TDM lock-on (middle mouse), Compare Equipment (V), JunkIt (M, N, B), Animation Replacer UI (Shift+O), Immersive Equipment Displays (Backspace).
 
 ## Limits
 
-- Larger tiers than those listed above are `UNVERIFIED`. Full tiers still need owner-supplied local and translation archives on an unseeded PC.
-- If another window takes focus during VERIFY, the run tries to regain it up to 3 times, then stops as `UNVERIFIED`. It never fights your own input, so leave the desktop idle.
-- RaceMenu has no verified 1.7.104 build, so its morphs stay inert.
+- Sizes that the size list marks as untested have no live proof yet.
+- If another window takes the focus during a test, the run tries to get it back three times and then stops as `UNVERIFIED`.
 
-## Docs
-
-[AI models](docs/MODELS.md) and [scaling to 4,000 mods](docs/SCALE-4000-GUIDE.md). Tests: `python -B tests/run_parallel.py`.
+More: [AI models](docs/MODELS.md), [scaling to 4,000 mods](docs/SCALE-4000-GUIDE.md). Tests: `python -B tests/run_parallel.py`.

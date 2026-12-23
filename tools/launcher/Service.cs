@@ -1,17 +1,14 @@
-using System;
-using System.Collections.Generic;
-using System.ComponentModel;
-using System.Diagnostics;
-using System.Drawing;
-using System.Globalization;
-using System.IO;
-using System.Text;
-using System.Threading;
-using System.Management;
-using System.Xml;
+using System; using System.Collections.Generic; using System.Diagnostics; using System.Globalization; using System.IO;
+using System.IO.Compression; using System.Linq; using System.Runtime.InteropServices; using System.Security.Principal;
+using System.Text; using System.Text.RegularExpressions; using System.Threading; using System.Web.Script.Serialization;
 using System.Windows.Forms;
-
 namespace DragonBreak {
+    // The newest answer of `modops.py due`, or what kept it from answering (DBW_ reasons).
+    internal sealed class Report {
+        internal readonly string Reason, Zh; internal string Note = ""; internal bool Run; // Note: the warning below "Ready to play"
+        internal DateTime At = DateTime.UtcNow;
+        internal Report(string reason, string zh) { Reason = reason; Zh = zh; }
+    }
     internal sealed class ServiceOptions {
         // Machine-derived defaults: queue under %LOCALAPPDATA%\DragonBreak, worktree = DragonBreak.exe's folder.
         internal static string AppRoot { get { return AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\', '/'); } }
@@ -20,7 +17,6 @@ namespace DragonBreak {
         internal string Queue = DefaultQueue, Worktree = AppRoot;
         internal string Profile = "ModOps-Main";
         internal int WaitSeconds = 900;
-
         internal static ServiceOptions Read(Dictionary<string, object> local) {
             var options = new ServiceOptions();
             object raw;
@@ -31,1899 +27,718 @@ namespace DragonBreak {
             if (data.TryGetValue("worktree", out raw)) options.Worktree = ReadPath(raw, "worktree");
             if (data.TryGetValue("profile", out raw)) {
                 options.Profile = raw as string;
-                if (String.IsNullOrWhiteSpace(options.Profile) ||
-                    options.Profile.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 ||
-                    options.Profile.Contains("\\") || options.Profile.Contains("/") ||
-                    options.Profile == "." || options.Profile == "..")
+                if (String.IsNullOrWhiteSpace(options.Profile) || options.Profile == "." || options.Profile == ".." ||
+                    options.Profile.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
                     throw new InvalidDataException("local-settings.service.profile is invalid");
             }
-            if (data.TryGetValue("wait_seconds", out raw)) {
-                if (raw == null || !Int32.TryParse(Convert.ToString(raw), out options.WaitSeconds) ||
-                    options.WaitSeconds < 0 || options.WaitSeconds > 86400)
-                    throw new InvalidDataException("local-settings.service.wait_seconds must be 0..86400");
-            }
+            if (data.TryGetValue("wait_seconds", out raw) &&
+                (!Int32.TryParse(Convert.ToString(raw), out options.WaitSeconds) ||
+                 options.WaitSeconds < 0 || options.WaitSeconds > 86400))
+                throw new InvalidDataException("local-settings.service.wait_seconds must be 0..86400");
             return options;
         }
         private static string ReadPath(object raw, string name) {
             string value = raw as string;
-            if (String.IsNullOrWhiteSpace(value) || !Path.IsPathRooted(value) ||
-                value.IndexOfAny(Path.GetInvalidPathChars()) >= 0)
+            if (String.IsNullOrWhiteSpace(value) || value.IndexOfAny(Path.GetInvalidPathChars()) >= 0 || !Path.IsPathRooted(value))
                 throw new InvalidDataException("local-settings.service." + name + " must be an absolute path");
             return Path.GetFullPath(value);
         }
     }
 
-    // The manual UI and background verifier use a single ownership token.
-    internal sealed class GoGate {
-        private readonly object sync = new object();
-        private string holder;
-        internal string Holder { get { lock (sync) return holder; } }
-        internal bool TryClaim(string owner) {
-            lock (sync) {
-                if (holder != null) return false;
-                holder = owner; return true;
-            }
-        }
-        internal void Release(string owner) {
-            lock (sync) {
-                if (holder != owner)
-                    throw new InvalidOperationException("go ownership mismatch: " + owner);
-                holder = null;
-            }
-        }
-    }
-
-    // Task Scheduler runs its actions inside a Windows job that forbids
-    // breakaway, and MO2 starts every tool with CREATE_BREAKAWAY_FROM_JOB.
-    // A scheduler-started service therefore restarts itself through the
-    // shell (Explorer, the signed-in user's own token, no job) and exits.
-    internal static class JobEscape {
-        [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
+    // MO2 starts every tool with CREATE_BREAKAWAY_FROM_JOB, and an elevated MO2 would own the
+    // game and the saves. A copy started by a browser, a scheduler or an elevated shell therefore
+    // hands itself to Explorer: the signed-in user's own token, no foreign job.
+    internal static class CleanStart {
+        [DllImport("kernel32.dll", SetLastError = true)]
         private static extern bool IsProcessInJob(IntPtr process, IntPtr job, out bool result);
-        [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
-        private static extern bool QueryInformationJobObject(IntPtr job, int infoClass,
-            byte[] info, int length, IntPtr returned);
-        [System.Runtime.InteropServices.DllImport("kernel32.dll")]
-        private static extern IntPtr GetCurrentProcess();
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool QueryInformationJobObject(IntPtr job, int infoClass, byte[] info, int length, IntPtr returned);
+        [DllImport("kernel32.dll")] private static extern IntPtr GetCurrentProcess();
         // Same test as modops.require_job_breakaway: the innermost job must
         // allow JOB_OBJECT_LIMIT_BREAKAWAY_OK (0x800).
-        internal static bool Blocked() {
+        internal static bool JobBlocksMo2() {
             bool inJob;
-            if (!IsProcessInJob(GetCurrentProcess(), IntPtr.Zero, out inJob) || !inJob)
-                return false;
+            if (!IsProcessInJob(GetCurrentProcess(), IntPtr.Zero, out inJob) || !inJob) return false;
             var info = new byte[144]; // JOBOBJECT_EXTENDED_LIMIT_INFORMATION (x64)
-            if (!QueryInformationJobObject(IntPtr.Zero, 9, info, info.Length, IntPtr.Zero))
-                return false;
-            return (BitConverter.ToInt32(info, 16) & 0x800) == 0;
+            return QueryInformationJobObject(IntPtr.Zero, 9, info, info.Length, IntPtr.Zero) &&
+                (BitConverter.ToInt32(info, 16) & 0x800) == 0;
         }
-        internal static bool CanStartService(bool detached) {
-            // Explorer does not inherit the managed lease environment.
-            if (!VerificationRunner.DesktopLeaseConfigured() || (!detached && !Blocked())) return true;
-            Console.Error.WriteLine("Managed verification service cannot use Explorer handoff.");
-            return false;
+        internal static bool IsElevated() {
+            using (var user = WindowsIdentity.GetCurrent())
+                return new WindowsPrincipal(user).IsInRole(WindowsBuiltInRole.Administrator);
         }
-        internal static bool RelaunchUnmanaged() {
-            return !VerificationRunner.DesktopLeaseConfigured()
-                && Relaunch(Blocked, ShellStart, Thread.Sleep, StartupTask.ServiceIsRunning);
-        }
-        internal static bool Relaunch(Func<bool> blocked, Action<string, string> start,
-                                      Action<int> sleep, Func<bool> running) {
-            if (!blocked()) return false;
-            if (running()) return true; // a service already runs; this copy is a duplicate
-            // At logon Explorer may not be ready yet; retry for up to a minute.
-            // A started shell handoff counts only once the detached copy holds
-            // the service mutex: a spawned explorer.exe proves nothing.
-            for (int attempt = 0; attempt < 12; attempt++) {
-                try { start(Application.ExecutablePath, "--service-detached"); }
-                catch (Exception) { sleep(5000); continue; }
-                for (int wait = 0; wait < 30; wait++) {
-                    if (running()) return true;
-                    sleep(500);
-                }
-            }
-            return false; // keep running in place; go then reports the job problem clearly
-        }
-        private static void ShellStart(string exe, string arguments) {
-            // Shell.Application runs in-process (still inside the job). A
-            // shortcut opened by explorer.exe is started by the shell instead,
-            // in a job that allows breakaway (verified from a scheduler task).
-            int session = Process.GetCurrentProcess().SessionId;
-            if (!Array.Exists(Process.GetProcessesByName("explorer"), p => p.SessionId == session))
-                throw new IOException("Explorer is not running in this session yet");
-            string folder = Path.Combine(Environment.GetFolderPath(
-                Environment.SpecialFolder.LocalApplicationData), "DragonBreak");
-            Directory.CreateDirectory(folder);
-            string link = Path.Combine(folder, "verification-service.lnk");
-            Type type = Type.GetTypeFromProgID("WScript.Shell", true);
-            object shell = Activator.CreateInstance(type), shortcut = null;
+        // Once only: with UAC switched off Explorer itself is elevated.
+        internal static bool Needed(bool blocked, bool elevated, bool restarted) { return (blocked || elevated) && !restarted; }
+        internal static string Target = Application.ExecutablePath; // the exe that every shortcut opens
+        internal static bool Start(string arguments) {
+            // explorer.exe takes no arguments for the program it opens; a shortcut carries them.
+            string link = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                                       "DragonBreak", "verification-service.lnk");
             try {
-                const System.Reflection.BindingFlags call = System.Reflection.BindingFlags.InvokeMethod;
-                const System.Reflection.BindingFlags set = System.Reflection.BindingFlags.SetProperty;
-                shortcut = type.InvokeMember("CreateShortcut", call, null, shell, new object[] { link });
-                Type st = shortcut.GetType();
-                st.InvokeMember("TargetPath", set, null, shortcut, new object[] { exe });
-                st.InvokeMember("Arguments", set, null, shortcut, new object[] { arguments });
-                st.InvokeMember("WorkingDirectory", set, null, shortcut,
-                                new object[] { Path.GetDirectoryName(exe) });
-                st.InvokeMember("WindowStyle", set, null, shortcut, new object[] { 7 });
-                st.InvokeMember("Save", call, null, shortcut, null);
-            } finally {
-                if (shortcut != null) System.Runtime.InteropServices.Marshal.ReleaseComObject(shortcut);
-                System.Runtime.InteropServices.Marshal.ReleaseComObject(shell);
-            }
-            var psi = new ProcessStartInfo("explorer.exe", "\"" + link + "\"");
-            psi.UseShellExecute = false;
-            using (Process.Start(psi)) { }
+                int session = Process.GetCurrentProcess().SessionId;
+                if (!Array.Exists(Process.GetProcessesByName("explorer"), p => p.SessionId == session)) return false;
+                WriteLink(link, Target, arguments);
+                using (Process.Start(new ProcessStartInfo("explorer.exe", "\"" + link + "\"") { UseShellExecute = false })) { }
+                return true;
+            } catch (Exception) { return false; }
+        }
+        internal static void WriteLink(string path, string target, string arguments) {
+            Directory.CreateDirectory(Path.GetDirectoryName(path));
+            dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell", true));
+            dynamic link = shell.CreateShortcut(path);
+            link.TargetPath = target; link.Arguments = arguments;
+            link.WorkingDirectory = Path.GetDirectoryName(target);
+            link.Save();
         }
     }
 
-    // Scheduler calls are isolated behind an injected delegate. The only
-    // production call sites are in Program's startup and the settings
-    // opt-out. Test/self-test entry points never invoke schtasks.exe.
-    internal static class StartupTask {
-        internal const string Name = "DragonBreak Verification Service";
-        internal const string ServiceMutex = @"Local\DragonBreak-Verification-Service";
-        private const string Ns = "http://schemas.microsoft.com/windows/2004/02/mit/task";
-        internal static volatile string LastProblem = "";
-        // Startup repair and an owner opt-out must not interleave their schtasks calls.
-        private static readonly object taskSync = new object();
+    // The program lives in one folder of its user. A copy opened in Downloads, on a stick or in the preview of a zip moves there first.
+    internal static class Home {
+        internal static string Folder { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "DragonBreak"); } }
+        // The exe that goes on instead of this one, or null: this one stays.
+        internal static string Move(string root, string exe, string home, IEnumerable<string> downloads, Func<string, bool> install) {
+            string there = Path.Combine(home, "DragonBreak.exe"), git = Path.Combine(root, ".git"), unpacked = null;
+            if (String.Equals(root, home, StringComparison.OrdinalIgnoreCase) || File.Exists(git) || Directory.Exists(git)) return null;
+            if (new[] { "DragonBreak.exe", @"tools\modops.py", @"config\modlist-catalog.json" }.All(part => File.Exists(Path.Combine(home, part)))) return there; // it renews itself
+            try { // Explorer's preview unpacks only the exe: find the zip that holds the same one
+                if (!File.Exists(Path.Combine(root, "tools", "setup.ps1"))) root = unpacked = Unpack(exe, downloads);
+                return root != null && install(root) && File.Exists(there) ? there : null;
+            } catch (Exception ex) { Console.Error.WriteLine("Fixed folder: " + ex.Message); return null; }
+            finally { try { if (unpacked != null) Directory.Delete(unpacked, true); } catch (IOException) { } } }
+        // A power cut in the middle of an update (modops_selfupdate.swap): the old version comes back. The exe goes last, so with it the new one is whole.
+        internal static void Repair(string home) {
+            string work = Path.Combine(home, ".update"), mark = Path.Combine(work, "swapping"), exe = "DragonBreak.exe"; if (!File.Exists(mark)) return;
+            if (!File.Exists(Path.Combine(home, exe)) || !File.Exists(Path.Combine(work, "old", exe)))
+                foreach (string old in Directory.GetFileSystemEntries(Path.Combine(work, "old"))) {
+                    string name = Path.GetFileName(old), here = Path.Combine(home, name);
+                    if (File.Exists(here) || Directory.Exists(here)) Directory.Move(here, Path.Combine(work, "new", name)); // moves files too
+                    Directory.Move(old, here); }
+            File.Delete(mark); }
+        private static string Unpack(string exe, IEnumerable<string> folders) {
+            byte[] self = File.ReadAllBytes(exe); string to = Path.Combine(Path.GetTempPath(), "DragonBreak-" + Guid.NewGuid().ToString("N"));
+            foreach (string folder in folders) if (Directory.Exists(folder)) foreach (string zip in Directory.GetFiles(folder, "Dragon*.zip")) try {
+                using (ZipArchive archive = ZipFile.OpenRead(zip)) using (var copy = new MemoryStream()) {
+                    ZipArchiveEntry entry = archive.GetEntry("DragonBreak.exe"); if (entry == null || entry.Length != self.Length) continue;
+                    using (Stream packed = entry.Open()) packed.CopyTo(copy);
+                    if (copy.ToArray().SequenceEqual(self)) { archive.ExtractToDirectory(to); return to; } }
+            } catch (InvalidDataException) { } catch (IOException) { } // half a download, or one still being written
+            return null; }
+        internal static IEnumerable<string> Downloads() {
+            dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("Shell.Application", true)); // also a moved Downloads folder
+            foreach (string name in new[] { "shell:Downloads", "shell:Desktop", "shell:Personal" }) yield return (string)shell.NameSpace(name).Self.Path; }
+        internal static bool Install(string from) {
+            using (Process setup = Process.Start(new ProcessStartInfo("powershell.exe", "-NoProfile -ExecutionPolicy Bypass -File \"" + Path.Combine(from, "tools", "setup.ps1") + "\" -Apply") {
+                UseShellExecute = false, CreateNoWindow = true })) return setup.WaitForExit(300000) && setup.ExitCode == 0; }
+    }
+    // Where the owner plays: one desktop shortcut to Mod Organizer 2, written once. Who deletes it does not want it.
+    internal static class Mo2Link {
+        internal static string Link { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "Mod Organizer 2.lnk"); } }
+        internal static void Put(string mo2Root, string link, string userFile) {
+            string exe = Path.Combine(mo2Root, "ModOrganizer.exe"), problem = null; var ui = JsonStore.ReadOrDefault(userFile, ref problem);
+            if (problem != null || ui.ContainsKey("mo2_shortcut") || !File.Exists(exe)) return;
+            if (!File.Exists(link)) CleanStart.WriteLink(link, exe, "");
+            ui["mo2_shortcut"] = true; JsonStore.Write(userFile, ui);
+        }
+    }
 
-        internal sealed class Reply {
-            internal int Code; internal string Output;
-            internal Reply(int code, string output) { Code = code; Output = output ?? ""; }
-        }
-        internal enum TaskState { Missing, Matched, Mismatch, Unknown }
-        internal sealed class Inspection {
-            internal readonly TaskState State;
-            internal readonly string Problem;
-            internal Inspection(TaskState state, string problem) {
-                State = state; Problem = problem ?? "";
-            }
-        }
+    // A shortcut in the owner's Startup folder: Explorer opens it at sign-in, as the normal user.
+    internal static class Autostart {
+        internal const string MutexName = @"Local\DragonBreak-Launcher";
+        internal static string Link { get { return Path.Combine(Environment.GetFolderPath(
+            Environment.SpecialFolder.Startup), "Dragon Break Workshop.lnk"); } }
         internal static bool Preferred(Dictionary<string, object> local) {
             object value;
             if (!local.TryGetValue("service_autostart", out value)) return true;
-            if (!(value is bool))
-                throw new InvalidDataException("local-settings.service_autostart must be boolean");
+            if (!(value is bool)) throw new InvalidDataException("local-settings.service_autostart must be boolean");
             return (bool)value;
         }
-        internal static bool IsElevated() {
+        internal static void Set(bool on, string link) {
+            if (on) CleanStart.WriteLink(link, CleanStart.Target, "--service");
+            else if (File.Exists(link)) File.Delete(link);
+        }
+        // Up to v1.10 a scheduled task did this job; without it an opt-out stays an opt-out.
+        internal static void RemoveOldTask() {
+            using (Process.Start(new ProcessStartInfo("schtasks.exe", "/Delete /TN \"DragonBreak Verification Service\" /F") {
+                UseShellExecute = false, CreateNoWindow = true })) { }
+        }
+        internal static bool Running() {
+            Mutex held;
+            if (!Mutex.TryOpenExisting(MutexName, out held)) return false;
+            held.Dispose(); return true;
+        }
+        // `DragonBreak.exe --install-service`: headless, no elevation.
+        internal static int Install(string root, string link, Func<string, bool> start, Func<bool> running) {
+            string problem = "";
             try {
-                using (var current = System.Security.Principal.WindowsIdentity.GetCurrent())
-                    return new System.Security.Principal.WindowsPrincipal(current).IsInRole(
-                        System.Security.Principal.WindowsBuiltInRole.Administrator);
-            } catch (Exception) { return false; }
+                bool on = Preferred(JsonStore.Read(Path.Combine(root, "config", "local-settings.json")));
+                Set(on, link);
+                if (!on) { Console.WriteLine("SERVICE-INSTALL SKIPPED: service_autostart=false"); return 1; }
+                if (!running() && !start("--service")) problem = "Explorer could not start the service";
+                for (int wait = 0; wait < 60 && problem.Length == 0 && !running(); wait++) Thread.Sleep(250);
+                if (problem.Length == 0 && !running()) problem = "the service did not start";
+            } catch (Exception ex) { problem = ex.Message; }
+            Console.WriteLine(problem.Length == 0 ? "SERVICE-INSTALL OK" : "SERVICE-INSTALL PROBLEM: " + problem);
+            return problem.Length == 0 ? 0 : 1;
         }
-        internal static string CurrentUser {
-            get { return Environment.UserDomainName + @"\" + Environment.UserName; }
+    }
+
+    // One go, update or restore: its process, kill-on-close job, log file and how far it is.
+    internal sealed class ToolRun {
+        internal readonly string Tool, LogPath; // Tool null: go
+        internal readonly RunProgress Stages = new RunProgress();
+        internal readonly Stopwatch Clock = new Stopwatch();
+        internal volatile bool Stopped;
+        internal volatile string Problem, LastLine = "";
+        internal DateTime At = DateTime.MinValue; // when it ended
+        private readonly object sync = new object();
+        private readonly ManualResetEventSlim outEnd = new ManualResetEventSlim(), errEnd = new ManualResetEventSlim();
+        private StreamWriter log;
+        private Process process;
+        private volatile object exitCode; // boxed int once the run has ended
+        internal bool Ended { get { return exitCode != null; } }
+        internal bool Succeeded { get { object code = exitCode; return code != null && (int)code == 0 && !Stopped && !Stages.Failed; } }
+        internal ToolRun(string tool, string logPath) {
+            Tool = tool; LogPath = logPath;
+            if (logPath != null) WriteLog(delegate {
+                Directory.CreateDirectory(Path.GetDirectoryName(logPath));
+                log = new StreamWriter(new FileStream(logPath, FileMode.CreateNew, FileAccess.Write, FileShare.ReadWrite),
+                                       new UTF8Encoding(true)) { AutoFlush = true, NewLine = "\n" };
+            });
         }
-        internal static string[] QueryArgs() {
-            return new[] { "/Query", "/TN", Name, "/XML" };
+        // Logging is auxiliary: a full disk or a locked file ends the log, never the run.
+        internal void WriteLog(Action write) {
+            try { write(); } catch (SystemException ex) { // I/O or access rights
+                Problem = ex.Message; StreamWriter bad = log; log = null;
+                try { if (bad != null) bad.Dispose(); } catch (IOException) { } }
         }
-        internal static string[] RegisterArgs(string xmlPath) {
-            if (String.IsNullOrWhiteSpace(xmlPath) || !Path.IsPathRooted(xmlPath))
-                throw new ArgumentException("absolute temporary task XML path required");
-            return new[] { "/Create", "/XML", xmlPath, "/TN", Name, "/F" };
+        internal void Feed(string line) {
+            lock (sync) {
+                if (Ended) return; // a surviving grandchild may still write
+                WriteLog(delegate { if (log != null) log.WriteLine(line); }); Stages.Feed(line); LastLine = line; }
         }
-        internal static string[] DeleteArgs() {
-            return new[] { "/Delete", "/TN", Name, "/F" };
-        }
-        internal static string[] RunArgs() {
-            return new[] { "/Run", "/TN", Name };
-        }
-        private static XmlElement Add(XmlDocument doc, XmlNode parent,
-                                      string tag, string value = null) {
-            XmlElement node = doc.CreateElement(tag, Ns);
-            if (value != null) node.InnerText = value;
-            parent.AppendChild(node);
-            return node;
-        }
-        internal static string TaskXml(string exe, string user) {
-            if (String.IsNullOrWhiteSpace(user) || !Path.IsPathRooted(exe))
-                throw new ArgumentException("absolute executable and current user required");
-            string command = Path.GetFullPath(exe);
-            var xml = new XmlDocument();
-            // schtasks /XML accepts only UTF-16 files; declaration and bytes must match.
-            xml.AppendChild(xml.CreateXmlDeclaration("1.0", "UTF-16", null));
-            XmlElement task = Add(xml, xml, "Task");
-            task.SetAttribute("version", "1.4");
-            Add(xml, Add(xml, task, "RegistrationInfo"), "Description",
-                "Dragon Break Workshop verification service at user logon");
-            XmlElement trigger = Add(xml, Add(xml, task, "Triggers"), "LogonTrigger");
-            Add(xml, trigger, "Enabled", "true");
-            Add(xml, trigger, "UserId", user);
-            XmlElement principal = Add(xml, Add(xml, task, "Principals"), "Principal");
-            principal.SetAttribute("id", "Author");
-            Add(xml, principal, "UserId", user);
-            Add(xml, principal, "LogonType", "InteractiveToken");
-            // go needs no elevation (MO2, game and saves are user-writable),
-            // so the task never becomes a silent elevation path.
-            Add(xml, principal, "RunLevel", "LeastPrivilege");
-            XmlElement settings = Add(xml, task, "Settings");
-            Add(xml, settings, "MultipleInstancesPolicy", "IgnoreNew");
-            Add(xml, settings, "DisallowStartIfOnBatteries", "false");
-            Add(xml, settings, "StopIfGoingOnBatteries", "false");
-            Add(xml, settings, "AllowStartOnDemand", "true");
-            Add(xml, settings, "Enabled", "true");
-            Add(xml, settings, "ExecutionTimeLimit", "PT0S");
-            XmlElement restart = Add(xml, settings, "RestartOnFailure");
-            Add(xml, restart, "Interval", "PT1M");
-            Add(xml, restart, "Count", "3");
-            XmlElement actions = Add(xml, task, "Actions");
-            actions.SetAttribute("Context", "Author");
-            XmlElement execute = Add(xml, actions, "Exec");
-            // Command and Arguments are distinct XML elements. No shell
-            // parsing is involved; a path containing spaces is preserved.
-            Add(xml, execute, "Command", command);
-            Add(xml, execute, "Arguments", "--service");
-            Add(xml, execute, "WorkingDirectory", Path.GetDirectoryName(command));
-            return xml.OuterXml;
-        }
-        private static string ReadTag(XmlDocument xml, string name) {
-            XmlNodeList nodes = xml.GetElementsByTagName(name, "*");
-            return nodes.Count == 1 ? nodes[0].InnerText.Trim() : null;
-        }
-        private static bool EqualPath(string actual, string expected) {
-            if (String.IsNullOrWhiteSpace(actual)) return false;
-            // schtasks export can wrap the path; never interpret it via cmd.exe.
-            string normalized = actual.Trim().Trim('"');
-            if (!Path.IsPathRooted(normalized)) return false;
-            return String.Equals(Path.GetFullPath(normalized),
-                                 Path.GetFullPath(expected), StringComparison.OrdinalIgnoreCase);
-        }
-        private static bool SameAccount(string actual, string account) {
-            if (String.Equals(actual, account, StringComparison.OrdinalIgnoreCase))
-                return true;
-            // Task Scheduler normalizes account names into SIDs when exporting
-            // an existing task. They still identify the same signed-in owner.
-            if (!String.Equals(account, CurrentUser, StringComparison.OrdinalIgnoreCase))
-                return false;
+        internal void Start(ProcessStartInfo psi, Action<int> ended) {
+            process = new Process { StartInfo = psi };
+            process.OutputDataReceived += (s, d) => { if (d.Data == null) outEnd.Set(); else Feed(d.Data); };
+            process.ErrorDataReceived += (s, d) => { if (d.Data == null) errEnd.Set(); else Feed(d.Data); };
+            process.Start();
+            OwnedJob job = null;
             try {
-                using (var identity = System.Security.Principal.WindowsIdentity.GetCurrent())
-                    return identity.User != null &&
-                        String.Equals(actual, identity.User.Value,
-                                      StringComparison.OrdinalIgnoreCase);
-            } catch (Exception) { return false; }
-        }
-        internal static Inspection InspectDetail(Func<string[], Reply> run,
-                                                   string exe, string user) {
-            Reply reply;
-            try { reply = run(QueryArgs()); }
-            catch (Exception ex) {
-                return new Inspection(TaskState.Unknown, "schtasks query failed: " + ex.Message);
+                job = new OwnedJob(process); // never a go that would outlive a crashed launcher
+                process.BeginOutputReadLine(); process.BeginErrorReadLine();
+            } catch {
+                try { process.Kill(); } catch (InvalidOperationException) { }
+                if (job != null) job.Dispose();
+                throw;
             }
-            if (reply == null)
-                return new Inspection(TaskState.Unknown, "schtasks query returned no response");
-            if (reply.Code != 0) {
-                string message = reply.Output.ToLowerInvariant();
-                if (message.Contains("cannot find") || message.Contains("not found") ||
-                    message.Contains("找不到") || message.Contains("不存在"))
-                    return new Inspection(TaskState.Missing, "");
-                return new Inspection(TaskState.Unknown,
-                    "schtasks query error (" + reply.Code + "): " + reply.Output.Trim());
-            }
-            try {
-                var xml = new XmlDocument();
-                xml.XmlResolver = null;
-                xml.LoadXml(reply.Output);
-                if (xml.GetElementsByTagName("LogonTrigger", "*").Count != 1 ||
-                    !EqualPath(ReadTag(xml, "Command"), exe) ||
-                    !EqualPath(ReadTag(xml, "WorkingDirectory"), Path.GetDirectoryName(exe)) ||
-                    ReadTag(xml, "Arguments") != "--service" ||
-                    ReadTag(xml, "ExecutionTimeLimit") != "PT0S" ||
-                    // Task Scheduler omits a default RunLevel (LeastPrivilege) on export.
-                    (ReadTag(xml, "RunLevel") ?? "LeastPrivilege") != "LeastPrivilege" ||
-                    ReadTag(xml, "MultipleInstancesPolicy") != "IgnoreNew" ||
-                    ReadTag(xml, "DisallowStartIfOnBatteries") != "false" ||
-                    ReadTag(xml, "StopIfGoingOnBatteries") != "false" ||
-                    ReadTag(xml, "Interval") != "PT1M" ||
-                    ReadTag(xml, "Count") != "3" ||
-                    ReadTag(xml, "LogonType") != "InteractiveToken" ||
-                    xml.GetElementsByTagName("UserId", "*").Count != 2)
-                    return new Inspection(TaskState.Mismatch, "task configuration differs");
-                XmlNodeList ids = xml.GetElementsByTagName("UserId", "*");
-                if (!SameAccount(ids[0].InnerText, user) ||
-                    !SameAccount(ids[1].InnerText, user))
-                    return new Inspection(TaskState.Mismatch, "task owner differs");
-                return new Inspection(TaskState.Matched, "");
-            } catch (XmlException ex) {
-                return new Inspection(TaskState.Unknown,
-                    "schtasks returned invalid XML: " + ex.Message);
-            } catch (Exception ex) {
-                return new Inspection(TaskState.Unknown,
-                    "schtasks inspection failed: " + ex.Message);
-            }
+            Clock.Start();
+            new Thread(delegate() {
+                process.WaitForExit(Int32.MaxValue); // the parameterless form also waits for pipes a grandchild may hold
+                if (!outEnd.Wait(5000) || !errEnd.Wait(5000))
+                    Feed("[launcher] output pipes still held after exit; this log may be incomplete");
+                Finish(process.ExitCode, ended);
+                job.Dispose(); process.Dispose();
+            }) { IsBackground = true }.Start();
         }
-        internal static TaskState Inspect(Func<string[], Reply> run, string exe) {
-            return InspectDetail(run, exe, CurrentUser).State;
+        internal void Finish(int code, Action<int> ended) {
+            Clock.Stop();
+            lock (sync) WriteLog(delegate { if (log != null) { log.WriteLine("[launcher] exit=" + code); log.Dispose(); log = null; } });
+            At = DateTime.UtcNow;
+            try { ended(code); } finally { exitCode = code; }
         }
-        internal static void Register(string exe, string user, Func<string[], Reply> run) {
-            string temporary = Path.Combine(Path.GetTempPath(), "dragonbreak-task-" +
-                                           Guid.NewGuid().ToString("N") + ".xml");
-            try {
-                File.WriteAllText(temporary, TaskXml(exe, user), Encoding.Unicode);
-                Reply reply = run(RegisterArgs(temporary));
-                if (reply == null || reply.Code != 0)
-                    throw new IOException("Task Scheduler registration failed: " +
-                        (reply == null ? "no response" : reply.Output.Trim()));
-            } finally {
-                if (File.Exists(temporary)) File.Delete(temporary);
-            }
-        }
-        internal static Inspection Ensure(bool preferred, bool elevated, string exe,
-                                          string user, Func<string[], Reply> run) {
-            if (!preferred) return new Inspection(TaskState.Missing, "");
-            // A LeastPrivilege task for the signed-in user needs no elevation;
-            // `elevated` is kept only for the status text of older callers.
-            Inspection before = InspectDetail(run, exe, user);
-            if (before.State == TaskState.Unknown || before.State == TaskState.Matched)
-                return before;
-            try { Register(exe, user, run); }
-            catch (Exception ex) { return new Inspection(TaskState.Unknown, ex.Message); }
-            Inspection after = InspectDetail(run, exe, user);
-            return after.State == TaskState.Matched ? after :
-                new Inspection(TaskState.Unknown, "Task Scheduler registration unverified: " +
-                    (after.Problem.Length > 0 ? after.Problem : after.State.ToString()));
-        }
-        internal static void Set(bool register, string executable,
-                                 Func<string[], Reply> run) {
-            Inspection before = InspectDetail(run, executable, CurrentUser);
-            if (before.State == TaskState.Unknown)
-                throw new IOException("Task Scheduler state unknown; no changes made: " +
-                                      before.Problem);
-            if (register) {
-                if (before.State != TaskState.Matched)
-                    Register(executable, CurrentUser, run);
-            } else if (before.State != TaskState.Missing) {
-                Reply reply = run(DeleteArgs());
-                if (reply == null || reply.Code != 0)
-                    throw new IOException("Task Scheduler could not remove task: " +
-                        (reply == null ? "no response" : reply.Output.Trim()));
-            }
-            Inspection after = InspectDetail(run, executable, CurrentUser);
-            if (register ? after.State != TaskState.Matched :
-                           after.State != TaskState.Missing)
-                throw new IOException("Task Scheduler could not verify owner preference: " +
-                                      (after.Problem.Length > 0 ? after.Problem :
-                                       after.State.ToString()));
-        }
-        internal static string EnsureRunning(bool preferred, TaskState task,
-                                             Func<bool> serviceHeld,
-                                             Func<string[], Reply> run) {
-            if (!preferred || task != TaskState.Matched || serviceHeld()) return "";
-            try {
-                Reply reply = run(RunArgs());
-                if (reply == null || reply.Code != 0)
-                    return "schtasks /Run failed: " +
-                        (reply == null ? "no response" : reply.Output.Trim());
-            } catch (Exception ex) { return "schtasks /Run failed: " + ex.Message; }
-            return "";
-        }
-        internal static void PrepareProcess(string root, bool serviceMode) {
-            // Every UI/service start repairs a missing or moved task.
-            // The UI then starts it only when no service process owns its mutex.
-            lock (taskSync) try {
-                bool enabled = Preferred(JsonStore.Read(
-                    Path.Combine(root, "config", "local-settings.json")));
-                Inspection task = Ensure(enabled, IsElevated(),
-                    Application.ExecutablePath, CurrentUser, Run);
-                LastProblem = task.Problem;
-                if (!serviceMode) {
-                    string issue = EnsureRunning(enabled, task.State,
-                                                 ServiceIsRunning, Run);
-                    if (issue.Length > 0) LastProblem = issue;
-                }
-            } catch (Exception ex) {
-                LastProblem = "Verification task: " + ex.Message;
-            }
-        }
-        // GUI wrappers: onDone runs on a pool thread (marshal it yourself); null means success.
-        internal static void PrepareProcessAsync(string root, bool serviceMode, Action<Exception> onDone) {
-            RunAsync(delegate {
-                PrepareProcess(root, serviceMode);
-                if (LastProblem.Length > 0) throw new IOException(LastProblem);
-            }, onDone);
-        }
-        // Changes only the logon task; the caller still saves local-settings (under root) itself.
-        internal static void ApplyAutostartAsync(string root, bool enabled, Action<Exception> onDone) {
-            RunAsync(delegate {
-                lock (taskSync) try {
-                    Set(enabled, Application.ExecutablePath, Run);
-                    LastProblem = "";
-                } catch (Exception ex) { LastProblem = ex.Message; throw; }
-            }, onDone);
-        }
-        private static void RunAsync(Action work, Action<Exception> onDone) {
+        // taskkill also reaches MO2 and the game, which break away from the job.
+        internal void Stop() {
+            Stopped = true;
+            Process running = process;
+            if (running == null) return; // still looking for Python; Start then never begins
             ThreadPool.QueueUserWorkItem(delegate {
-                Exception problem = null;
-                try { work(); } catch (Exception ex) { problem = ex; }
-                try { if (onDone != null) onDone(problem); }
-                catch (InvalidOperationException) { } // window closed meanwhile (includes ObjectDisposedException)
+                try {
+                    using (Process killer = Process.Start(new ProcessStartInfo("taskkill", "/PID " + running.Id + " /T /F") {
+                            CreateNoWindow = true, UseShellExecute = false })) killer.WaitForExit(25000);
+                    if (!running.WaitForExit(25000)) Problem = "the run has not verifiably stopped";
+                } catch (InvalidOperationException) { } // already gone
             });
         }
-        // `DragonBreak.exe --install-service`: headless, no elevation. Registers or
-        // repairs the logon task and starts the service unless the owner opted out.
-        internal static int Install(string root) {
-            PrepareProcess(root, false);
-            Console.WriteLine(LastProblem.Length == 0 ? "SERVICE-INSTALL OK" :
-                              "SERVICE-INSTALL PROBLEM: " + LastProblem);
-            return LastProblem.Length == 0 ? 0 : 1;
-        }
-        internal static bool ServiceIsRunning() {
-            // The service holds this mutex throughout its message pump. A UI
-            // process only probes it and never creates a service instance.
-            try {
-                using (var mutex = new Mutex(false, ServiceMutex)) {
-                    bool acquired = false;
-                    try { acquired = mutex.WaitOne(0); }
-                    catch (AbandonedMutexException) { acquired = true; }
-                    if (acquired) mutex.ReleaseMutex();
-                    return !acquired;
-                }
-            } catch (Exception) { return true; } // fail closed: no duplicate /Run
-        }
-        internal static string EncodeArgs(string[] args) {
-            var values = new List<string>();
-            foreach (string arg in args) values.Add(AddModsDialog.Quote(arg));
-            return String.Join(" ", values.ToArray());
-        }
-        internal static Reply Run(string[] args) {
-            var psi = new ProcessStartInfo("schtasks.exe", EncodeArgs(args));
-            psi.UseShellExecute = false; psi.CreateNoWindow = true;
-            psi.RedirectStandardOutput = true; psi.RedirectStandardError = true;
-            using (var process = Process.Start(psi)) {
-                var stdout = process.StandardOutput.ReadToEndAsync();
-                var stderr = process.StandardError.ReadToEndAsync();
-                if (!process.WaitForExit(15000)) {
-                    try { process.Kill(); } catch (InvalidOperationException) { }
-                    throw new IOException("schtasks timed out");
-                }
-                return new Reply(process.ExitCode, stdout.Result + stderr.Result);
-            }
-        }
-        internal static bool? Registered(Func<string[], Reply> run) {
-            Reply reply = run(QueryArgs());
-            if (reply.Code == 0) return true;
-            string output = reply.Output.ToLowerInvariant();
-            if (output.Contains("cannot find") || output.Contains("not found") ||
-                output.Contains("找不到") || output.Contains("不存在"))
-                return false;
-            return null;
-        }
     }
 
-    // The same taskkill /PID /T /F path used by the manual UI: never add a
-    // second force-kill mechanism. The UI warns about unrolled-back snapshots.
-    internal static class GoStop {
-        internal static bool StopTree(Process process) {
-            try {
-                if (process.HasExited) return true;
-                var psi = new ProcessStartInfo("taskkill",
-                    "/PID " + process.Id + " /T /F") {
-                    CreateNoWindow = true, UseShellExecute = false,
-                    RedirectStandardOutput = true, RedirectStandardError = true
-                };
-                using (Process killer = Process.Start(psi)) {
-                    if (!killer.WaitForExit(25000)) killer.Kill();
-                }
-                return process.WaitForExit(25000);
-            }
-            catch (InvalidOperationException) {
-                try { return process.HasExited; } catch { return false; }
-            }
-            catch (Exception) { return false; }
-        }
-        // The parameterless WaitForExit() also waits for stdout/stderr EOF, which never
-        // comes while a surviving grandchild holds the inherited pipes. The callers'
-        // data handlers set the events on the null (EOF) line. One shared time budget;
-        // false: still running, or the captured output may be incomplete.
-        internal static bool WaitProcessAndStreams(Process proc, ManualResetEventSlim outDone,
-                ManualResetEventSlim errDone, int streamTimeoutMs) {
-            Stopwatch clock = Stopwatch.StartNew();
-            Func<int> left = () => (int)Math.Max(0, streamTimeoutMs - clock.ElapsedMilliseconds);
-            return proc.WaitForExit(streamTimeoutMs) && outDone.Wait(left()) && errDone.Wait(left());
-        }
-    }
-
-    internal sealed class VerificationRunner {
-        private readonly ServiceOptions options;
-        private readonly GoGate gate;
-        private readonly Func<ProcessStartInfo> factory;
-        private readonly object outputLock = new object();
-        private readonly object appendLock = new object();
-        private readonly Queue<Action> jobs = new Queue<Action>(); // also the lock for draining
-        private bool draining;
-        private Action<Action> post; // null: every call is synchronous (self-test)
-        private Func<bool> mayClaim;
-        private volatile bool enabled;
-        private int wanted; // +1 enable, -1 disable still queued; 0 settled
-        private ManualResetEventSlim outDone, errDone;
-        private Process active;
-        private StreamWriter output;
+    // One go at a time, asked for by the owner, by a `request` file or by `modops.py due`.
+    internal sealed class Runner {
+        internal Func<string, string, ProcessStartInfo> Command = (folder, arguments) => PythonRun.Command(folder, arguments, true); // the self-test starts a fake child
+        internal Func<bool> GameRunning = delegate { return Process.GetProcessesByName("SkyrimSE").Length > 0; };
+        internal Func<double> IdleSeconds = delegate {
+            var last = new uint[] { 8, 0 }; return GetLastInputInfo(last) ? unchecked((uint)Environment.TickCount - last[1]) / 1000.0 : 0; };
+        [DllImport("user32.dll")] private static extern bool GetLastInputInfo([In, Out] uint[] info);
+        internal int DueSeconds = 300, SettleSeconds = 30;
+        private readonly string root;
+        private readonly object sync = new object();
+        private ServiceOptions options = new ServiceOptions(); private LauncherSettings settings = new LauncherSettings();
         private FileStream queueLock;
-        private string logFile, exitFile, claimedRequest;
-        private int runs, completedCode;
-        private bool stoppedRecorded, ledgerPending, exitWritten;
-        private bool forcedByOwner, logWriteFailed, shutdownNoted;
-        private bool logBannerNoted;
-        private string logUnavailableReason;
-        private DateTime nextLedgerRetryUtc = DateTime.MinValue;
-        internal int LedgerRetryMilliseconds = 750;
-        internal enum LegacyState { Clear, Running, Unverified }
-        internal Func<bool> LegacyRunning; // optional synthetic test override
-        internal Func<LegacyState> LegacyCheck;
-        internal Action<string> BeforeClaim;
-        private bool legacyDeferred;
-        private DateTime nextLegacyCheck = DateTime.MinValue;
-        internal int LegacyRetrySeconds = 5; // fake-test override; production five seconds
-        internal Action<string, string> AppendFault;
-        internal Action<string> ExitFault;
-        internal Action<string> ChildLineFault;
-        // Worker mode answers with the owner's newest request at once; the
-        // worker settles it, so a click never waits for WMI, Python or a lease.
-        internal bool Enabled { get { int want = wanted; return want == 0 ? enabled : want > 0; } }
-        internal bool Running { get { return active != null || ledgerPending; } }
-        internal string Status { get; private set; }
-        internal int Runs { get { return runs; } }
-        internal bool StoppedByFile { get; private set; }
-        internal string SettingsProblem; // why the options are defaults, or null; fixed until restart
-        // Runs a crash or power loss cut short, or null. The owner alone decides to requeue.
-        internal string Interrupted { get { return interrupted; } }
-        private volatile string interrupted;
-        private bool orphansChecked;
-        internal event EventHandler Changed;
-
-        internal VerificationRunner(ServiceOptions settings, GoGate ownership,
-                                    Func<ProcessStartInfo> processFactory = null) {
-            options = settings; gate = ownership;
-            factory = processFactory ?? RealCommand;
-            LegacyCheck = DetectLegacyRunner;
-            Status = "自動驗證未啟動";
-        }
-        private void ChangedNow() {
-            Action raise = () => { if (Changed != null) Changed(this, EventArgs.Empty); };
-            if (post != null) post(raise); else raise();
-        }
-        // GUI mode: Enable, Disable and polls run one at a time, in order, on a
-        // pool thread; toUi marshals the Changed event back to the window thread.
-        internal void StartWorker(Action<Action> toUi) { post = toUi; }
-        internal bool Busy { get { lock (jobs) return draining; } }
-        internal void PollAsync(Func<bool> allowConsume) {
-            if (Busy) return; // a slow poll is never queued twice
-            mayClaim = allowConsume;
-            Submit(delegate { Poll(allowConsume()); });
-        }
-        private void Command(Action work, int want) {
-            if (post == null) { work(); return; }
-            wanted = want;
-            Submit(delegate {
-                try { work(); }
-                finally { Interlocked.CompareExchange(ref wanted, 0, want); ChangedNow(); }
-            });
-        }
-        private void Submit(Action work) {
-            lock (jobs) {
-                jobs.Enqueue(work);
-                if (draining) return;
-                draining = true;
-            }
-            ThreadPool.QueueUserWorkItem(delegate { Drain(); });
-        }
-        private void Drain() {
-            while (true) {
-                Action work;
-                lock (jobs) {
-                    if (jobs.Count == 0) { draining = false; Monitor.PulseAll(jobs); return; }
-                    work = jobs.Dequeue();
-                }
-                try { work(); } catch (Exception ex) { ReportPollFault(ex); }
-            }
-        }
-        private void WaitIdle(int milliseconds) {
-            Stopwatch clock = Stopwatch.StartNew();
-            lock (jobs)
-                while (draining && clock.ElapsedMilliseconds < milliseconds)
-                    Monitor.Wait(jobs, (int)Math.Max(1, milliseconds - clock.ElapsedMilliseconds));
-        }
-        private void SetStatus(string value) {
-            if (Status == value) return;
-            Status = value; ChangedNow();
-        }
-        private ProcessStartInfo RealCommand() {
-            if (!File.Exists(Path.Combine(options.Worktree, "tools", "modops.py")))
-                throw new IOException("verification worktree lacks tools/modops.py");
-            string[] python = PythonFinder.Find(options.Worktree);
-            if (python == null) throw new IOException("Python 3 unavailable for verification service");
-            var psi = new ProcessStartInfo(python[0], python[1] + PythonCache.Flag +
-                "-u tools\\modops.py go --profile " +
-                AddModsDialog.Quote(options.Profile) +
-                " --wait-seconds " + options.WaitSeconds.ToString(CultureInfo.InvariantCulture));
-            psi.WorkingDirectory = options.Worktree;
-            return psi;
-        }
-        private string RunnerLog { get { return Path.Combine(options.Queue, "runner.log"); } }
-        private static LegacyState DetectLegacyRunner() {
-            // Unknown WMI state blocks consumption, but is distinguishable
-            // from a confirmed legacy go-runner.ps1 process.
-            try {
-                using (var query = new ManagementObjectSearcher(
-                    "SELECT CommandLine FROM Win32_Process WHERE Name='powershell.exe' OR Name='pwsh.exe'")) {
-                    query.Options.Timeout = TimeSpan.FromSeconds(5); // a hung WMI must not hold up Stop or Exit
-                    using (var rows = query.Get())
-                        foreach (ManagementObject row in rows) {
-                            string cmd = Convert.ToString(row["CommandLine"]) ?? "";
-                            if (cmd.IndexOf("go-runner.ps1", StringComparison.OrdinalIgnoreCase) >= 0)
-                                return LegacyState.Running;
-                        }
-                }
-                return LegacyState.Clear;
-            } catch (Exception) { return LegacyState.Unverified; }
-        }
-        private LegacyState CheckLegacy() {
-            try {
-                return LegacyRunning != null ?
-                    (LegacyRunning() ? LegacyState.Running : LegacyState.Clear) :
-                    LegacyCheck != null ? LegacyCheck() : LegacyState.Unverified;
-            } catch (Exception) { return LegacyState.Unverified; }
-        }
-        private void NoteLegacy(LegacyState state) {
-            legacyDeferred = state != LegacyState.Clear;
-            nextLegacyCheck = DateTime.UtcNow.AddSeconds(LegacyRetrySeconds);
-            if (state == LegacyState.Running)
-                SetStatus("舊 runner 仍在執行");
-            else if (state == LegacyState.Unverified)
-                SetStatus("WMI 檢查失敗，暫停驗證");
-        }
-        private void Append(string file, string line) {
-            // A single nonblocking attempt per poll. The next one-second tick
-            // retries after a sharing violation. The lock keeps the worker and
-            // a session-end marker from overwriting each other's line.
-            if (AppendFault != null) AppendFault(file, line);
-            lock (appendLock)
-            using (var stream = new FileStream(file, FileMode.Append,
-                    FileAccess.Write, FileShare.ReadWrite))
-            using (var writer = new StreamWriter(stream, new UTF8Encoding(true))) {
-                writer.NewLine = "\n"; writer.WriteLine(line);
-            }
-        }
-        private void ReleaseQueueLock() {
-            FileStream held = queueLock; queueLock = null;
-            if (held != null) held.Dispose();
-        }
-        internal void Enable() { Command(EnableCore, 1); }
-        private void EnableCore() {
-            if (enabled || Running) return;
+        private DateTime nextDue = DateTime.MinValue;
+        private int busy, runs;
+        private bool gameSeen;
+        private DateTime nextRenewal = DateTime.MinValue; private volatile bool renewing; // the program's own update, once a day
+        internal bool Asked { get { return asked && !paused; } }
+        private volatile bool asked, updated; // one check although automatic runs are off; start what an update left to do
+        private volatile ToolRun current;
+        private volatile bool enabled, paused;
+        internal volatile bool WindowsEnding; // a run cut short by Windows stays unrecorded, so the next start repeats it
+        internal volatile Report Said = new Report("", "");
+        internal volatile bool GameLive; // a game is on screen: the window stands still
+        internal Func<bool> Installed; // before the first installation there is nothing to ask Python
+        internal string Notice { get { return Said.Zh; } }
+        internal ToolRun Current { get { return current; } set { current = value; } }
+        internal bool Running { get { ToolRun run = current; return run != null && !run.Ended; } }
+        internal bool Enabled { get { return enabled; } }
+        internal bool WantsDownload { get { return Said.Reason == "NEXUS_DOWNLOADS"; } } // `due` waits for a Nexus click
+        internal Runner(string repository) { root = repository; Installed = () => File.Exists(Path.Combine(LauncherSettings.Load(root, LauncherSettings.UserFile).Mo2Root, "profiles", options.Profile, "plugins.txt")); }
+        private Report Own(string reason, string key) { return new Report(reason, L.Get(key, settings.Language)); }
+        // Work that waits for time alone: worth keeping the PC awake.
+        internal static bool Holds(string reason) { return reason == "DBW_RESUME" || reason == "OWNER_ACTIVE" || reason == "DOWNLOADING" || reason == "HOST_BUSY"; }
+        internal bool Awake { get { return enabled && !paused && !Running && !GameLive && Holds(Said.Reason); } }
+        // A changed setting: ask `due` now instead of in five minutes.
+        internal void Look() { nextDue = DateTime.MinValue; asked = true; }
+        // The arguments of a go; without a number the profile or, the first time, the hardware decides.
+        internal static string Go(LauncherSettings s) { return "go --profile " + PythonRun.Quote(s.Service.Profile) + (s.Mods > 0 ? " --size " + s.Mods : ""); }
+        private string InQueue(string name) { return Path.Combine(options.Queue, name); }
+        internal void Configure(LauncherSettings chosen, bool service) {
+            Release();
+            settings = chosen; options = settings.Service;
+            if (settings.Problem != null) { Said = Own("DBW_SETTINGS", "dbwSettings"); return; }
+            Recall();
+            if (!service && !settings.ServiceAutostart) return;
             try {
                 Directory.CreateDirectory(options.Queue);
-                queueLock = new FileStream(Path.Combine(options.Queue, "service.lock"),
-                    FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
-                LegacyState first = CheckLegacy(); // one check on Enable
-                Append(RunnerLog, "[runner] started " + DateTime.Now +
-                    (StartupTask.IsElevated() ? ", elevated" : ", standard user") +
-                    (JobEscape.Blocked() ? ", in a job that blocks MO2 breakaway" : ""));
-                enabled = true; StoppedByFile = false; stoppedRecorded = false;
-                orphansChecked = false;
-                if (first == LegacyState.Clear) RecoverInterrupted();
-                NoteLegacy(first);
-                if (first == LegacyState.Clear)
-                    SetStatus("自動驗證：等待 request");
+                queueLock = new FileStream(InQueue("service.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+                Append("[runner] started " + DateTime.Now + (CleanStart.IsElevated() ? ", elevated" : ", standard user") +
+                       (CleanStart.JobBlocksMo2() ? ", in a job that blocks MO2 breakaway" : ""));
+                Recover();
+                enabled = true;
             } catch (Exception ex) {
-                enabled = false;
-                ReleaseQueueLock();
-                SetStatus("自動驗證：服務鎖定或日誌不可用 " + ex.Message);
+                Release();
+                Console.Error.WriteLine("Automatic runs: " + ex.Message);
+                Said = Own("DBW_SERVICE", "dbwService");
             }
         }
-        // Call only while holding service.lock with no active run and no legacy
-        // runner: then a run log without .exit cannot belong to a live run.
-        private void RecoverInterrupted() {
-            if (orphansChecked) return;
-            var found = new List<string>();
+        internal void Release() {
+            if (queueLock == null) return;
+            enabled = false;
+            try { Append("[runner] stopped " + DateTime.Now); } catch (Exception) { }
+            queueLock.Dispose(); queueLock = null;
+        }
+        // The last answer, shown at once the next time the window opens.
+        internal string Ai { get { return ai; } set { ai = value; Remember(); } }
+        private volatile string ai = "";
+        private string Memory { get { return InQueue("last.json"); } }
+        private string unsaved = "", newest = ""; private List<string> known = new List<string>(); // unsaved: the failed save backup, until one works
+        // The sentences after "Ready to play" are warnings: a failed backup stands first, else the one that came last.
+        private Report Warn(Report now) {
+            var notes = new List<string>(Regex.Split(now.Zh.Trim(), @"(?<=。)(?!存檔裡用到它)|(?<=\.) +(?!Your save uses|Close it|Until then|Translation cont|Please make)(?=[A-Z\d])").Where(n => n.Trim().Length > 0).Skip(1));
+            newest = notes.FindLast(n => !known.Contains(n)) ?? (notes.Contains(newest) ? newest : notes.LastOrDefault() ?? "");
+            known = notes; now.Note = unsaved.Length > 0 ? unsaved : newest; return now;
+        }
+        private void Recall() {
             try {
-                foreach (string log in Directory.GetFiles(options.Queue, "run-*.log")) {
-                    string exit = Path.ChangeExtension(log, ".exit");
-                    if (File.Exists(exit)) continue;
-                    string name = Path.GetFileNameWithoutExtension(log);
-                    NoteInterrupted(name, "exit -1; not relaunched");
-                    File.WriteAllText(exit, "-1\n", Encoding.ASCII);
-                    found.Add(name);
-                }
-                foreach (string claim in Directory.GetFiles(options.Queue, "request.*")) {
-                    string[] parts = Path.GetFileName(claim).Split('.');
-                    int pid;
-                    if (parts.Length != 3 || !Int32.TryParse(parts[1], NumberStyles.None,
-                            CultureInfo.InvariantCulture, out pid) || OwnerAlive(pid)) continue;
-                    if (NoteInterrupted(Path.GetFileName(claim), "claim owner is gone; not requeued"))
-                        found.Add(Path.GetFileName(claim));
-                }
-                orphansChecked = true;
-            } catch (Exception ex) { // the next start or request retries; the ledger check prevents duplicates
-                found.Add("recovery failed: " + ex.Message);
-            }
-            if (found.Count > 0) interrupted = "INTERRUPTED " + String.Join(", ", found.ToArray());
+                var data = JsonStore.Read(Memory); object reason, zh, line;
+                if (data.TryGetValue("reason", out reason) && data.TryGetValue("zh", out zh) && Said.Reason.Length == 0) Said = new Report((string)reason, (string)zh) { At = File.GetLastWriteTimeUtc(Memory) };
+                if (data.TryGetValue("ai", out line)) ai = Convert.ToString(line);
+                if (data.TryGetValue("unsaved", out line)) unsaved = Convert.ToString(line);
+                if (Said.Reason == "READY") Warn(Said);
+            } catch (Exception) { } // only a memory
+            asked = Said.Reason.Length == 0;
         }
-        // False when the ledger already names this run or claim.
-        private bool NoteInterrupted(string name, string detail) {
-            string mark = "[runner] INTERRUPTED " + name + " ";
-            if (File.Exists(RunnerLog) && File.ReadAllText(RunnerLog, Encoding.UTF8).Contains(mark)) return false;
-            Append(RunnerLog, mark + detail);
+        private void Remember() {
+            Report now = Said; if (now.Reason.StartsWith("DBW_", StringComparison.Ordinal)) return;
+            try { JsonStore.Write(Memory, new Dictionary<string, object> { {"reason", now.Reason}, {"zh", now.Zh}, {"ai", ai}, {"unsaved", unsaved} }); } catch (Exception) { }
+        }
+        private void Append(string line) {
+            for (int attempt = 0; ; attempt++) {
+                try { File.AppendAllText(InQueue("runner.log"), line + "\n", new UTF8Encoding(true)); return; }
+                catch (IOException) { if (attempt == 4) throw; }
+                Thread.Sleep(200); // a reader holds the file for a moment
+            }
+        }
+        // Call only while holding service.lock: then a run log without .exit belongs to a run that a
+        // reboot or a crash cut short. It is queued again, but not twice in a row.
+        private void Recover() {
+            string[] logs = Directory.GetFiles(options.Queue, "run-*.log");
+            Array.Sort(logs, StringComparer.OrdinalIgnoreCase);
+            bool again = false;
+            for (int i = 0; i < logs.Length; i++) {
+                string exit = Path.ChangeExtension(logs[i], ".exit");
+                if (File.Exists(exit)) { again = false; continue; }
+                string before = i == 0 ? "" : Path.ChangeExtension(logs[i - 1], ".exit");
+                again = i == 0 || File.ReadAllText(before).Trim() != "-1";
+                Append("[runner] INTERRUPTED " + Path.GetFileNameWithoutExtension(logs[i]) + " exit -1");
+                File.WriteAllText(exit, "-1\n", Encoding.ASCII);
+            }
+            if (again && !File.Exists(InQueue("request"))) File.WriteAllText(InQueue("request"), "INTERRUPTED\n", Encoding.ASCII);
+        }
+        // Ticks come from the window thread; the work never runs there.
+        internal void Tick() {
+            if (Interlocked.CompareExchange(ref busy, 1, 0) != 0) return;
+            ThreadPool.QueueUserWorkItem(delegate {
+                try { Poll(); }
+                catch (Exception ex) { Console.Error.WriteLine("Automatic check: " + ex.Message); Said = Own("DBW_CHECK", "dbwCheck"); }
+                finally { busy = 0; }
+            });
+        }
+        internal void Poll() {
+            GameLive = GameRunning();
+            if (Running || !enabled && !asked) return;
+            if (GameLive) {
+                if (!gameSeen) { gameSeen = true; Background("tools/modops_hostlock.py play", null); }
+                return; // no check and no notice while the owner plays
+            }
+            if (gameSeen) { // the owner stopped playing: back up the saves and read the crash log
+                gameSeen = false; Report played = Ask("after-play"); if (played != null) { unsaved = played.Reason == "BACKUP_FAILED" ? played.Zh : ""; Remember(); }
+                if (played != null && played.Zh.Length > 0) { Said = played; nextDue = DateTime.UtcNow.AddSeconds(60); return; } }
+            if (enabled && File.Exists(InQueue("stop"))) { Release(); return; }
+            if (renewing) return; // no run begins on files that are being replaced
+            string request = InQueue("request");
+            // A run that a restart cut short waits for `due` like every other: nobody wants a test seconds after sign-in.
+            bool resume = enabled && File.Exists(request) && File.ReadAllText(request).Trim() == "INTERRUPTED";
+            if (enabled && !resume && File.Exists(request)) {
+                File.Delete(request);
+                Start(null, "tools/modops_bootstrap.py " + Go(settings) + " --wait-seconds " + options.WaitSeconds.ToString(CultureInfo.InvariantCulture), false);
+                return;
+            }
+            if (paused || DateTime.UtcNow < nextDue) return;
+            nextDue = DateTime.UtcNow.AddSeconds(DueSeconds); bool owner = updated; asked = updated = false;
+            if (!Installed()) { // `due` has no answer yet: a first installation goes on when the PC is idle
+                ToolRun last = current; bool lost = last != null && last.Tool == null && !last.Succeeded && !last.Stopped;
+                if (!resume && lost && Said.Reason != "FIRST_FAILED") { // the reason stays, also after a restart, until the next start
+                    string why = last.Stages.Reason(settings.Language); Said = new Report("FIRST_FAILED", why.Length > 0 ? why : L.Get("noReason", settings.Language)) { At = last.At }; Remember(); }
+                if (!resume) { if (Said.Reason != "FIRST_FAILED") Said = new Report("NOT_INSTALLED", ""); return; }
+                if (IdleSeconds() >= 600) File.WriteAllText(request, "NOT_INSTALLED\n", Encoding.ASCII); else { Said = Own("DBW_RESUME", "dbwResume"); nextDue = DateTime.UtcNow.AddSeconds(30); }
+                return; }
+            Report answer = Ask("due");
+            if (answer == null) { Said = Own("DBW_CHECK", "dbwCheck"); return; }
+            Said = answer.Reason == "READY" ? Warn(answer) : answer; Remember();
+            if (resume && answer.Reason == "READY") File.Delete(request);
+            if (answer.Reason == "TOUR" && enabled && !paused) { Start("tour", "tools/modops.py tour --profile " + PythonRun.Quote(options.Profile), false); return; }
+            if (!answer.Run && enabled && !resume && DateTime.UtcNow >= nextRenewal && IdleSeconds() >= 600) {
+                nextRenewal = DateTime.UtcNow.AddHours(24); renewing = true; Background("tools/modops_selfupdate.py", delegate { renewing = false; }); } // TrayApp.NewBuild restarts
+            if (!answer.Run || Running || paused) return;
+            if (owner) Start(null, "tools/modops_bootstrap.py " + Go(settings), true);
+            else if (enabled) File.WriteAllText(request, answer.Reason + "\n", Encoding.ASCII);
+        }
+        private Report Ask(string question) {
+            int code; string error;
+            var answer = Answer(PythonRun.Capture(Command(options.Worktree, "tools/modops.py " + question + " --profile " + PythonRun.Quote(options.Profile) + (question == "due" && settings.Mods > 0 ? " --size " + settings.Mods : "")), 120000, out code, out error));
+            if (answer != null && Convert.ToString(answer["reason"]) == "CHECK_ERROR") return Own("CHECK_ERROR", "dbwCheck"); // the settings may be what it could not read
+            return answer == null ? null : new Report(Convert.ToString(answer["reason"]), Convert.ToString(answer["zh"])) { Run = Convert.ToString(answer["action"]) == "RUN" };
+        }
+        // The last JSON line of `due`: action RUN, WAIT or READY, a reason id and one sentence for the owner.
+        internal static Dictionary<string, object> Answer(string output) {
+            string[] lines = output.Trim().Split('\n');
+            try {
+                var data = new JavaScriptSerializer().DeserializeObject(lines[lines.Length - 1]) as Dictionary<string, object>;
+                return data != null && data.ContainsKey("action") && data.ContainsKey("reason") && data.ContainsKey("zh") ? data : null;
+            } catch (ArgumentException) { return null; } catch (InvalidOperationException) { return null; }
+        }
+        // While the owner plays from MO2, `play` frees the GPU as QA does before a launch. No time limit and no job: an update outlives this program.
+        private void Background(string script, Action done) {
+            var psi = Command(options.Worktree, script);
+            new Thread(delegate() {
+                int code; string error;
+                try { PythonRun.Capture(psi, Int32.MaxValue, out code, out error); } catch (Exception) { }
+                if (done != null) done();
+            }) { IsBackground = true }.Start();
+        }
+        internal bool Start(string tool, string arguments, bool manual) {
+            ToolRun run; string exit = null;
+            lock (sync) {
+                if (Running) return false;
+                string stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss-fff"), log = tool == null ?
+                    InQueue("run-" + stamp + ".log") : Path.Combine(root, "logs", tool + "-" + stamp + ".log");
+                current = run = new ToolRun(tool, log);
+                if (tool == null) { exit = Path.ChangeExtension(log, ".exit"); runs++; }
+            }
+            if (manual) paused = false;
+            if (tool == null && Said.Reason == "FIRST_FAILED") { Said = new Report("NOT_INSTALLED", ""); Remember(); }
+            Action<int> ended = delegate(int code) {
+                nextDue = DateTime.UtcNow.AddSeconds(SettleSeconds); asked = true; updated = tool == "update" && code == 0 && !run.Stopped;
+                if (exit == null || WindowsEnding) return;
+                try {
+                    File.WriteAllText(exit, code.ToString(CultureInfo.InvariantCulture) + "\n", Encoding.ASCII);
+                    Append("[runner] run " + runs + " exit " + code + (run.Stopped ? " stopped by owner" : ""));
+                } catch (IOException ex) { run.Problem = ex.Message; }
+            };
+            ThreadPool.QueueUserWorkItem(delegate {
+                try {
+                    if (exit != null) Append("[runner] run " + runs + " -> " + run.LogPath);
+                    if (manual) PythonBootstrap.Ensure(root, line => { if (run.Stopped) throw new OperationCanceledException("已停止 / stopped"); run.Feed(line); }); // may download the pinned Python
+                    ProcessStartInfo psi = Command(manual ? root : options.Worktree, "-u " + arguments);
+                    if (manual) psi.EnvironmentVariables["DBW_OWNER_CLICK"] = "1"; // someone is here to answer UAC
+                    if (run.Stopped) throw new OperationCanceledException("已停止 / stopped");
+                    run.Start(psi, ended);
+                } catch (Exception ex) { run.Feed("ERROR: " + ex.Message); run.Finish(-1, ended); }
+            });
             return true;
         }
-        private static bool OwnerAlive(int pid) {
-            try {
-                using (Process owner = Process.GetProcessById(pid))
-                using (Process self = Process.GetCurrentProcess()) // a reboot can give the PID to another program
-                    return String.Equals(owner.ProcessName, self.ProcessName, StringComparison.OrdinalIgnoreCase);
-            } catch (ArgumentException) { return false; }
-            catch (InvalidOperationException) { return false; }
-        }
-        // Owner click only: queue one fresh request, or keep the one already waiting.
-        internal void RequeueInterrupted() {
-            string request = Path.Combine(options.Queue, "request");
-            if (!File.Exists(request)) File.WriteAllText(request, "owner requeue\n", Encoding.ASCII);
-            interrupted = null; ChangedNow();
-        }
-        internal void Disable() { Command(delegate { DisableCore(false); }, -1); }
-        private void DisableCore(bool fromFile) {
-            if (!enabled) return;
-            enabled = false;
-            if (fromFile) StoppedByFile = true;
-            if (!Running) { RecordStopped(); ReleaseQueueLock(); }
-            SetStatus(!Running ? "自動驗證：已停止" : "自動驗證：執行完本次後停止");
-        }
-        private void RecordStopped() {
-            if (stoppedRecorded) return;
-            try {
-                Append(RunnerLog, "[runner] stopped " + DateTime.Now);
-                stoppedRecorded = true;
-            } catch (Exception) { SetStatus("自動驗證：停止日誌待重試"); }
-        }
-        private static string Stamp() { return DateTime.Now.ToString("yyyyMMdd-HHmmss"); }
-        internal static bool DesktopLeaseConfigured() {
-            string[] keys = new[] {
-                "DBW_LEASE_STATE_PATH",
-                "DBW_LEASE_RUN_ID",
-                "DBW_LEASE_ATTEMPT_ID",
-                "DBW_LEASE_SESSION_ID",
-                "DBW_LEASE_FENCE_PATH",
-                "DBW_LEASE_HOLDER_PID",
-                "DBW_LEASE_START_FILETIME"
-            };
-            foreach (string present in Environment.GetEnvironmentVariables().Keys) {
-                if (Array.Exists(keys, key => String.Equals(key, present, StringComparison.OrdinalIgnoreCase)))
-                    return true;
-            }
-            return false;
-        }
-        internal static bool VerifyDesktopLease(string pythonExe, string pyArgs, string toolsDir, out string error) {
-            error = null;
-            if (!DesktopLeaseConfigured()) return true;
-            if (String.IsNullOrEmpty(pythonExe) || String.IsNullOrEmpty(toolsDir)) {
-                error = "python executable or tools directory missing for lease check";
-                return false;
-            }
-            string pyPrefix = (pyArgs != null && pyArgs.StartsWith("-3 ", StringComparison.Ordinal)) ? "-3 " : "";
-            var check = new ProcessStartInfo(
-                pythonExe,
-                pyPrefix + "-B -c \"import sys; sys.path.insert(0, sys.argv[1]); import modops_shared; lease=modops_shared.require_desktop_lease('service_claim'); sys.exit(2) if lease is None else print('DBW_LEASE_VERIFIED')\" "
-                    + AddModsDialog.Quote(toolsDir));
-            check.UseShellExecute = false;
-            check.CreateNoWindow = true;
-            check.RedirectStandardOutput = true;
-            check.RedirectStandardError = true;
-            check.StandardOutputEncoding = Encoding.UTF8;
-            check.StandardErrorEncoding = Encoding.UTF8;
-            var output = new StringBuilder();
-            var errBuf = new StringBuilder();
-            var errSync = new object();
-            var outEnd = new ManualResetEventSlim(); var errEnd = new ManualResetEventSlim();
-            try {
-                using (var proc = new Process { StartInfo = check }) {
-                    proc.OutputDataReceived += (s, d) => {
-                        if (d.Data != null) {
-                            lock (errSync) output.AppendLine(d.Data);
-                        } else outEnd.Set();
-                    };
-                    proc.ErrorDataReceived += (s, d) => {
-                        if (d.Data != null) {
-                            lock (errSync) errBuf.AppendLine(d.Data);
-                        } else errEnd.Set();
-                    };
-                    if (!proc.Start()) {
-                        error = "desktop lease helper did not start";
-                        return false;
-                    }
-                    proc.BeginOutputReadLine();
-                    proc.BeginErrorReadLine();
-                    if (!proc.WaitForExit(5000)) {
-                        try { if (!proc.HasExited) proc.Kill(); } catch (Exception) { }
-                        error = "desktop lease check timed out";
-                        return false;
-                    }
-                    GoStop.WaitProcessAndStreams(proc, outEnd, errEnd, 5000); // missing output fails the check below
-                    if (proc.ExitCode != 0) {
-                        string msg;
-                        lock (errSync) msg = errBuf.ToString().Trim();
-                        error = String.IsNullOrEmpty(msg) ? ("exit " + proc.ExitCode.ToString(CultureInfo.InvariantCulture)) : msg;
-                        return false;
-                    }
-                    lock (errSync) {
-                        if (output.ToString().Trim() != "DBW_LEASE_VERIFIED") {
-                            error = "desktop lease helper did not verify a lease";
-                            return false;
-                        }
-                    }
-                    return true;
-                }
-            } catch (Exception ex) {
-                error = ex.Message;
-                return false;
-            }
-        }
-        private string UniqueStamp() {
-            string stamp = Stamp(), candidate = stamp; int duplicate = 0;
-            while (File.Exists(Path.Combine(options.Queue, "run-" + candidate + ".log")) ||
-                   File.Exists(Path.Combine(options.Queue, "run-" + candidate + ".exit"))) {
-                duplicate++; candidate = stamp + "-" + duplicate.ToString("D2");
-            }
-            return candidate;
-        }
-        internal void Poll(bool allowConsume = true) {
-            if (logUnavailableReason != null && !logBannerNoted) {
-                logBannerNoted = true;
-                SetStatus("log file unavailable: " + logUnavailableReason);
-            }
-            if (ledgerPending) {
-                if (DateTime.UtcNow < nextLedgerRetryUtc) return;
-                FlushCompletion();
-                if (ledgerPending) return;
-            }
-            if (active != null) {
-                bool exited;
-                try { exited = active.HasExited; }
-                catch (InvalidOperationException) { exited = true; }
-                if (exited) Finish();
-                if (Running) return;
-            }
-            if (!enabled) {
-                if (!stoppedRecorded && queueLock != null) RecordStopped();
-                return;
-            }
-            if (!allowConsume || queueLock == null) return;
-            if (File.Exists(Path.Combine(options.Queue, "stop"))) {
-                DisableCore(true); return;
-            }
-            string request = Path.Combine(options.Queue, "request");
-            if (!File.Exists(request)) {
-                if (!legacyDeferred)
-                    SetStatus(gate.Holder == "manual" ?
-                        "自動驗證：等待手動執行結束" : "自動驗證：等待 request");
-                return;
-            }
-            // WMI is never queried during an idle tick. When a request is
-            // pending behind a legacy runner, recheck at most every five seconds.
-            if (legacyDeferred && DateTime.UtcNow < nextLegacyCheck) return;
-            LegacyState legacy = CheckLegacy();
-            NoteLegacy(legacy);
-            if (legacy != LegacyState.Clear) return;
-            RecoverInterrupted();
-            if (!gate.TryClaim("service")) {
-                SetStatus("自動驗證：等待手動執行結束"); return;
-            }
-            string reservedLog = null;
-            bool ledgerStarted = false, claimSucceeded = false;
-            try {
-                var psi = factory(); // fails before consuming request
-                string leaseError;
-                if (!VerifyDesktopLease(psi.FileName, psi.Arguments, Path.Combine(options.Worktree, "tools"), out leaseError)) {
-                    DisableCore(true);
-                    SetStatus("自動驗證：租約已失效");
-                    return;
-                }
-                psi.UseShellExecute = false; psi.CreateNoWindow = true;
-                psi.RedirectStandardOutput = true; psi.RedirectStandardError = true;
-                psi.StandardOutputEncoding = Encoding.UTF8;
-                psi.StandardErrorEncoding = Encoding.UTF8;
-                psi.EnvironmentVariables["PYTHONIOENCODING"] = "utf-8";
-                psi.EnvironmentVariables["PYTHONUNBUFFERED"] = "1";
-                // The checks above can take seconds: honour a stop, an exit or an
-                // open confirmation that arrived meanwhile. The request stays queued.
-                if (wanted < 0 || (mayClaim != null && !mayClaim())) return;
-                // Claim first: losing a race with the old runner must never
-                // produce a synthetic run N -> / exit -1 controller record.
-                claimedRequest = Path.Combine(options.Queue,
-                    "request." + Process.GetCurrentProcess().Id.ToString(
-                        CultureInfo.InvariantCulture) + "." + Guid.NewGuid().ToString("N"));
-                if (BeforeClaim != null) BeforeClaim(request); // synthetic race only
-                File.Move(request, claimedRequest);
-                claimSucceeded = true;
-                string stamp = UniqueStamp();
-                reservedLog = Path.Combine(options.Queue, "run-" + stamp + ".log");
-                string completed = Path.Combine(options.Queue, "run-" + stamp + ".exit");
-                using (var reserved = new FileStream(reservedLog, FileMode.CreateNew,
-                                                      FileAccess.Write, FileShare.Read)) { }
-                int nextRun = runs + 1;
-                Append(RunnerLog, "[runner] run " + nextRun + " -> " + reservedLog);
-                runs = nextRun; logFile = reservedLog; exitFile = completed;
-                ledgerStarted = true;
-                output = new StreamWriter(
-                    new FileStream(reservedLog, FileMode.Append, FileAccess.Write,
-                                   FileShare.ReadWrite), new UTF8Encoding(true)) {
-                    AutoFlush = true, NewLine = "\n" };
-                active = new Process { StartInfo = psi };
-                var outEnd = new ManualResetEventSlim(); var errEnd = new ManualResetEventSlim();
-                outDone = outEnd; errDone = errEnd;
-                // A surviving grandchild may write late: never into the next run's log.
-                active.OutputDataReceived += (sender, data) => {
-                    if (data.Data == null) outEnd.Set();
-                    else if (sender == active) WriteChildLine(data.Data);
-                };
-                active.ErrorDataReceived += (sender, data) => {
-                    if (data.Data == null) errEnd.Set();
-                    else if (sender == active) WriteChildLine(data.Data);
-                };
-                active.Start();
-                try { OwnedJob.Assign(active); }
-                catch {
-                    try { if (!active.HasExited) active.Kill(); } catch (Exception) { }
-                    throw; // refuse an unowned process
-                }
-                active.BeginOutputReadLine(); active.BeginErrorReadLine();
-                File.Delete(claimedRequest);
-                claimedRequest = null;
-                interrupted = null; // superseded by this run
-                SetStatus("自動驗證：執行中（第 " + runs + " 次）");
-            } catch (Exception ex) {
-                string retainedClaim = null;
-                bool restoreFailed = false;
-                try {
-                    if (active != null) {
-                        try { if (!active.HasExited) active.Kill(); } catch (Exception) { }
-                        active.Dispose(); active = null;
-                    }
-                    OwnedJob.Close();
-                    lock (outputLock) {
-                        if (output != null) { output.Dispose(); output = null; }
-                    }
-                    if (claimedRequest != null && File.Exists(claimedRequest)) {
-                        if (!File.Exists(request)) File.Move(claimedRequest, request);
-                        else {
-                            // Another controller request arrived meanwhile:
-                            // retain this claim and stop instead of losing it.
-                            enabled = false;
-                            retainedClaim = claimedRequest;
-                        }
-                    }
-                    if (!ledgerStarted && reservedLog != null &&
-                        File.Exists(reservedLog)) File.Delete(reservedLog);
-                } catch (Exception) {
-                    enabled = false; // never consume while claim recovery is uncertain
-                    restoreFailed = true;
-                    if (claimedRequest != null && File.Exists(claimedRequest))
-                        retainedClaim = claimedRequest;
-                } finally {
-                    if (ledgerStarted) {
-                        completedCode = -1; exitWritten = false; ledgerPending = true;
-                        FlushCompletion();
-                    } else {
-                        logFile = null; exitFile = null;
-                        if (!enabled) { RecordStopped(); ReleaseQueueLock(); }
-                    }
-                    claimedRequest = null;
-                    if (retainedClaim != null)
-                        SetStatus("自動驗證：已停止；保留請求 " +
-                            Path.GetFileName(retainedClaim) +
-                            "（需手動重新排隊）；原因：" + ex.Message);
-                    else if (restoreFailed)
-                        SetStatus("自動驗證：已停止；請求還原狀態不明：" + ex.Message);
-                    else if (!claimSucceeded && File.Exists(request))
-                        SetStatus("自動驗證：啟動未完成 " + ex.GetType().Name +
-                                  ": " + ex.Message + "；request 仍在佇列");
-                    else if (!claimSucceeded)
-                        SetStatus("自動驗證：request 已由其他程序取得");
-                    else
-                        SetStatus("自動驗證：啟動未完成 " + ex.Message);
-                }
-            } finally {
-                // Never hold the UI's go token after a failed start.
-                if (active == null && gate.Holder == "service")
-                    gate.Release("service");
-            }
-        }
-        private bool forcedNoted, snapshotNoted, logFailureNoted;
-        private void WriteChildLine(string line) {
-            if (line == null) return;
-            lock (outputLock) {
-                if (output != null) {
-                    try {
-                        if (ChildLineFault != null) ChildLineFault(line);
-                        output.WriteLine(line);
-                    }
-                    catch (IOException error) {
-                        logWriteFailed = true;
-                        logUnavailableReason = error.Message;
-                        // Logging is auxiliary. A broken disk or sharing
-                        // violation must NEVER close the kill-on-close Job.
-                        StreamWriter failed = output;
-                        output = null;
-                        try { failed.Dispose(); }
-                        catch (IOException) { }
-                        catch (ObjectDisposedException) { }
-                    }
-                }
-            }
-        }
-        private void Finish() {
-            int code = -1;
-            Process finished = active;
-            try {
-                if (!GoStop.WaitProcessAndStreams(finished, outDone, errDone, 5000))
-                    WriteChildLine("[runner] output pipes still held after exit; this log may be incomplete");
-                code = finished.ExitCode;
-            }
-            catch (Exception) { }
-            finally {
-                try {
-                    lock (outputLock) {
-                        if (output != null) { output.Dispose(); output = null; }
-                    }
-                } catch (Exception) { logWriteFailed = true; }
-                try { finished.Dispose(); } catch (Exception) { }
-                // Pending before inactive: Running never reads false in between.
-                completedCode = code; exitWritten = false; ledgerPending = true;
-                nextLedgerRetryUtc = DateTime.MinValue;
-                active = null;
-                OwnedJob.Close();
-                if (gate.Holder == "service") gate.Release("service");
-            }
-            FlushCompletion();
-        }
-        private void FlushCompletion() {
-            if (!ledgerPending) return;
-            try {
-                if (!exitWritten) {
-                    if (ExitFault != null) ExitFault(exitFile);
-                    File.WriteAllText(exitFile,
-                        completedCode.ToString(CultureInfo.InvariantCulture) + "\n",
-                        Encoding.ASCII);
-                    Append(RunnerLog, "[runner] run " + runs + " exit " +
-                        completedCode.ToString(CultureInfo.InvariantCulture));
-                    exitWritten = true;
-                }
-                if (logWriteFailed && !logFailureNoted) {
-                    Append(RunnerLog, "[runner] run " + runs + " log write failed");
-                    logFailureNoted = true;
-                }
-                if (forcedByOwner && !forcedNoted) {
-                    Append(RunnerLog, "[runner] run " + runs + " stopped by owner (forced)");
-                    forcedNoted = true;
-                }
-                if (forcedByOwner && !snapshotNoted) {
-                    Append(RunnerLog, "[runner] snapshot restore hint: inspect [snapshot] in " +
-                        logFile + "; restore before a new go");
-                    snapshotNoted = true;
-                }
-                ledgerPending = false;
-                logFile = null; exitFile = null;
-                forcedByOwner = false;
-                logWriteFailed = false;
-                logUnavailableReason = null;
-                logBannerNoted = false;
-                forcedNoted = false;
-                snapshotNoted = false;
-                logFailureNoted = false;
-                if (!enabled) {
-                    RecordStopped(); ReleaseQueueLock();
-                    SetStatus("自動驗證：已停止");
-                } else SetStatus("自動驗證：本次結束 " + completedCode);
-            } catch (Exception) {
-                // One attempt per tick; retry after a delay instead of a
-                // Thread.Sleep loop on the WinForms UI message pump.
-                nextLedgerRetryUtc = DateTime.UtcNow.AddMilliseconds(
-                    LedgerRetryMilliseconds);
-                SetStatus("自動驗證：已結束，退出日誌待重試");
-            }
-        }
-        internal void StopActiveForExit() {
-            Process current = active;
-            if (current == null || forcedByOwner) return;
-            forcedByOwner = true;
-            ThreadPool.QueueUserWorkItem(delegate { GoStop.StopTree(current); });
-        }
-        private void NoteSessionEnd(string cause) {
-            if (shutdownNoted) return;
-            shutdownNoted = true;
-            if (active != null || ledgerPending) {
-                try {
-                    Append(RunnerLog, "[runner] run " + runs +
-                        " interrupted by " + cause);
-                } catch (Exception) { }
-            }
-            Disable();
-            WaitIdle(1500); // Windows waits for this handler: stay under two seconds
-        }
-        internal void NoteWindowsShutdown() {
-            NoteSessionEnd("Windows shutdown");
-        }
-        internal void NoteTaskManagerClose() {
-            NoteSessionEnd("Task Manager");
-        }
-        internal void ReportPollFault(Exception error) {
-            try { SetStatus("自動驗證：輪詢錯誤 " + error.GetType().Name); }
-            catch (Exception) { }
-        }
+        internal void Update(LauncherSettings s) { Start("update", "tools/modops.py update --profile " + PythonRun.Quote(s.Service.Profile) + " --apply --include-tools --renew", true); }
+        // The owner's stop also holds the automatic runs until the next manual start or launcher start.
+        internal void Stop() { paused = true; ToolRun run = current; if (run != null && !run.Ended) run.Stop(); }
     }
 
-    // Keeps a message pump alive even when --service never shows a main window.
-    internal sealed class VerificationApplication : ApplicationContext {
+    // The tray icon and message pump; the window is created when opened and dropped when closed.
+    internal sealed class TrayApp : ApplicationContext {
         private readonly string root;
-        private readonly bool serviceMode;
-        private readonly GoGate gate = new GoGate();
-        private readonly VerificationRunner runner;
+        private readonly bool service;
+        private readonly Runner runner;
         private readonly NotifyIcon tray;
-        private readonly System.Windows.Forms.Timer timer;
-        private readonly ActivationWindow activation;
+        private readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer { Interval = 2000 };
+        private readonly Receiver receiver;
+        private readonly DateTime build = File.GetLastWriteTimeUtc(Application.ExecutablePath);
         private LauncherForm window;
-        private volatile bool exiting, systemClosing, confirming; // read by the runner's worker
-        internal bool HasActiveOwnedRun {
-            get {
-                return runner != null && runner.Running ||
-                    window != null && !window.IsDisposed && window.ManualRunning;
-            }
-        }
-        internal string RollbackWarningText() {
-            if (window != null && !window.IsDisposed)
-                return window.RollbackWarningText();
-            return L.Get("rollback", "zh") + "\n" +
-                "(see the [snapshot] line in the verification run log)";
-        }
-
-        internal VerificationApplication(string repo, bool startAsService) {
-            root = repo; serviceMode = startAsService;
+        private string waiting = ""; private DateTime since; private bool linked;
+        private string told; private DateTime spoke; private readonly DateTime started = DateTime.UtcNow; // the last message must stay readable
+        private bool leaving;
+        internal string Next; // arguments that start a newer build, or null
+        internal TrayApp(string repo, bool asService, bool open) {
+            root = repo; service = asService; runner = new Runner(root);
             var settings = LauncherSettings.Load(root, LauncherSettings.UserFile);
-            // An unattended service must not run on default paths.
-            if (startAsService && settings.Problem != null) throw new InvalidDataException(settings.Problem);
-            runner = new VerificationRunner(settings.Service, gate) { SettingsProblem = settings.Problem };
-            var ui = new WindowsFormsSynchronizationContext();
-            runner.StartWorker(work => {
-                try { ui.Post(delegate { work(); }, null); }
-                catch (InvalidOperationException) { } // message loop already gone
-            });
-            runner.Changed += (sender, e) => {
-                if (window != null && !window.IsDisposed) window.ServiceChanged();
-                tray.Text = runner.Running ? "Dragon Break Workshop - verification running" :
-                            runner.Enabled ? "Dragon Break Workshop - watching" :
-                            "Dragon Break Workshop";
-            };
-            var menu = new ContextMenuStrip();
-            menu.Items.Add("開啟 / Open", null, (s,e) => OpenWindow());
-            menu.Items.Add("停止服務 / Stop service", null, (s,e) => runner.Disable());
-            menu.Items.Add("強制停止本次驗證 / Force stop run", null, (s,e) => RequestForcedStop());
-            menu.Items.Add("結束 / Exit", null, (s,e) => RequestExit());
-            tray = new NotifyIcon { Icon = DragonMascot.CreateIcon(),
-                Text = "Dragon Break Workshop", Visible = true, ContextMenuStrip = menu };
-            tray.DoubleClick += (s,e) => OpenWindow();
-            activation = new ActivationWindow(this);
-            timer = new System.Windows.Forms.Timer { Interval = 1000 };
-            timer.Tick += (s, e) => {
-                if ((exiting || (serviceMode && runner.StoppedByFile && window == null)) &&
-                    !runner.Running && !runner.Busy) { Shutdown(); return; }
-                runner.PollAsync(() => !exiting && !systemClosing && !confirming);
-            };
+            var menu = new ContextMenuStrip { ShowImageMargin = false };
+            menu.Items.Add("open", null, (s, e) => OpenWindow()); menu.Items.Add("exit", null, (s, e) => RequestExit());
+            menu.Opening += (s, e) => { menu.Items[0].Text = L.Get("open", Language); menu.Items[1].Text = L.Get("exit", Language); };
+            tray = new NotifyIcon { Icon = Scene.Icon(SystemInformation.SmallIconSize.Width), Text = L.Get("name", Language), Visible = true, ContextMenuStrip = menu };
+            tray.MouseClick += (s, e) => { if (e.Button == MouseButtons.Left) OpenWindow(); };
+            tray.BalloonTipClicked += (s, e) => { if (!(runner.Running ? runner.Current.Stages.Missing > 0 : runner.WantsDownload) || !DownloadPage.Open(root, null)) OpenWindow(); };
+            receiver = new Receiver(this); ThreadPool.QueueUserWorkItem(delegate { Print.Warm(); });
+            runner.Configure(settings, service);
+            try { if (settings.Problem == null && !settings.Chosen) settings.Save(root, LauncherSettings.UserFile); } catch (Exception) { } // Python reads the same switch
+            try { if (settings.Problem == null && settings.ServiceAutostart) Autostart.Set(true, Autostart.Link); } // repairs a moved exe
+            catch (Exception ex) { Console.Error.WriteLine("Startup shortcut: " + ex.Message); }
+            RegisterApplicationRestart("--service", 12); // after a crash or hang Windows starts the service again; after a reboot the shortcut does
+            timer.Tick += (s, e) => Tick();
             timer.Start();
-            if (startAsService) runner.Enable();
-            else OpenWindow();
+            if (open) OpenWindow();
         }
-        internal static bool ActualSessionEnd(int msg, IntPtr wParam) {
-            return msg == 0x0016 && wParam != IntPtr.Zero;
+        private string Language { get { return LauncherSettings.Load(root, LauncherSettings.UserFile).Language; } }
+        [DllImport("kernel32.dll")] private static extern uint SetThreadExecutionState(uint flags);
+        private uint awake;
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] private static extern int RegisterApplicationRestart(string arguments, int flags);
+        // On mains power the PC and its screen stay awake while work waits for the owner to leave; on battery never.
+        private void StayAwake() {
+            uint want = !runner.Awake || Ring.OnBattery() ? 0x80000000 : runner.Said.Reason != "DOWNLOADING" && runner.Said.Reason != "HOST_BUSY" ? 0x80000003 : 0x80000001;
+            if (want != awake) SetThreadExecutionState(awake = want);
         }
-        private sealed class ActivationWindow : NativeWindow {
-            private readonly VerificationApplication owner;
-            internal ActivationWindow(VerificationApplication app) {
-                owner = app; CreateHandle(new CreateParams { Caption = "DragonBreakActivation" });
+        private void Tick() {
+            // Asked to exit, or nothing left to do or say (window closed and opted out, or a `stop` file).
+            if (!runner.Running && (leaving || window == null && !runner.Enabled && !runner.Asked && DateTime.UtcNow - spoke > TimeSpan.FromSeconds(60))) { Leave(); return; }
+            if (!runner.Running && NewBuild()) {
+                Next = (service || window == null ? "--service " : "") + (window == null ? "" : "--open");
+                Leave(); return;
             }
+            if (leaving) { if (!runner.Current.Stopped) runner.Stop(); return; }
+            runner.Tick(); StayAwake();
+            if (window != null) window.Sync(false);
+            string lang = Language, text = Ring.Of(runner.Current, runner.Said, new Facts { Installed = true }, lang).Sentence;
+            tray.Text = text.Length > 63 ? text.Substring(0, 62) + "…" : text; // NotifyIcon's limit
+            Report said = runner.Said; ToolRun run = runner.Current;
+            if (runner.Running) { // every finished run is news again; a run that needs the owner says so once
+                string wait = !run.Stages.Asks ? "" : run.Stages.Missing > 0 ? "clicks" : run.Stages.Told(lang); told = "";
+                if (wait != waiting) { waiting = wait; since = DateTime.UtcNow; }
+                else if (wait.Length > 0 && since != DateTime.MaxValue && DateTime.UtcNow - since > TimeSpan.FromSeconds(20)) { since = DateTime.MaxValue; if (window == null || !window.ContainsFocus) tray.ShowBalloonTip(10000, L.Get("name", lang), text, ToolTipIcon.Info); }
+                return; }
+            if (run != null && run.At > said.At) return; // not asked again yet
+            if (said.Reason == "READY" && !linked) { linked = true; try { Mo2Link.Put(LauncherSettings.Load(root, LauncherSettings.UserFile).Mo2Root, Mo2Link.Link, LauncherSettings.UserFile); } catch (Exception ex) { Console.Error.WriteLine("Desktop shortcut: " + ex.Message); } }
+            if (said.Zh == told) return;
+            bool first = told == null; told = said.Zh; // what the last session already said is not news
+            if (told.Length > 0 && !(first && said.At < started)) { spoke = DateTime.UtcNow; tray.ShowBalloonTip(10000, L.Get("name", lang), told, said.Reason == "BACKUP_FAILED" || said.Reason == "FIRST_FAILED" ? ToolTipIcon.Warning : ToolTipIcon.Info); }
+        }
+        // build.ps1 renames a running exe and writes the new one beside it.
+        private bool NewBuild() {
+            DateTime now = File.GetLastWriteTimeUtc(Application.ExecutablePath);
+            return File.Exists(Application.ExecutablePath) && now != build && DateTime.UtcNow - now > TimeSpan.FromSeconds(10);
+        }
+        private void OpenWindow() {
+            if (window == null) {
+                window = new LauncherForm(root, runner, service, null);
+                window.FormClosed += (s, e) => { window = null; };
+            }
+            window.Show();
+            if (window.WindowState == FormWindowState.Minimized) window.WindowState = FormWindowState.Normal;
+            window.Activate();
+        }
+        // No question: a run that is cut short here stays unrecorded, so the next start repeats it.
+        private void RequestExit() {
+            runner.WindowsEnding = true;
+            leaving = true; runner.Stop(); runner.Release();
+            if (window != null) window.Close(); // the timer leaves once the run has ended
+        }
+        private void Leave() {
+            timer.Dispose(); runner.Release(); tray.Visible = false; tray.Dispose();
+            if (window != null) window.Dispose();
+            receiver.DestroyHandle(); ExitThread();
+        }
+        private sealed class Receiver : NativeWindow {
+            private readonly TrayApp owner;
+            internal Receiver(TrayApp app) { owner = app; CreateHandle(new CreateParams { Caption = "DragonBreakActivation" }); }
             protected override void WndProc(ref Message message) {
-                // WM_QUERYENDSESSION must not disable the runner: another app
-                // can veto shutdown, and ENDSESSION(FALSE) cancels it.
-                if (message.Msg == 0x0011) {
-                    message.Result = new IntPtr(1);
-                    return;
-                }
-                if (VerificationApplication.ActualSessionEnd(
-                        message.Msg, message.WParam)) {
-                    owner.systemClosing = true;
-                    owner.runner.NoteWindowsShutdown();
-                }
                 if (message.Msg == Program.ActivateMessage) { owner.OpenWindow(); return; }
+                // WM_QUERYENDSESSION, then WM_ENDSESSION with FALSE when another program refused.
+                if (message.Msg == 0x0011) owner.runner.WindowsEnding = true;
+                if (message.Msg == 0x0016) owner.runner.WindowsEnding = message.WParam != IntPtr.Zero;
                 base.WndProc(ref message);
             }
         }
-        private void OpenWindow() {
-            if (window == null || window.IsDisposed) {
-                window = new LauncherForm(root, false, runner, gate, serviceMode);
-                window.FormClosing += (sender, e) => {
-                    if (e.CloseReason == CloseReason.WindowsShutDown) {
-                        // WM_ENDSESSION(TRUE) on ActivationWindow is the sole
-                        // authority; FormClosing may run during a query.
-                        return;
-                    }
-                    if (e.CloseReason == CloseReason.TaskManagerClosing) {
-                        systemClosing = true; runner.NoteTaskManagerClose(); return;
-                    }
-                    if (e.Cancel || exiting) return;
-                    if (serviceMode || runner.Enabled || runner.Running) {
-                        e.Cancel = true; window.Hide(); window.ShowInTaskbar = false;
-                    }
-                };
-                window.FormClosed += (sender, e) => {
-                    window = null;
-                    if (systemClosing || (!runner.Enabled && !runner.Running)) {
-                        exiting = true; Shutdown(); // the timer finishes this if the worker is busy
-                    }
-                };
-            }
-            window.ShowInTaskbar = true; window.Show();
-            if (window.WindowState == FormWindowState.Minimized)
-                window.WindowState = FormWindowState.Normal;
-            window.Activate();
-        }
-        private bool Confirm(string message, MessageBoxIcon icon) {
-            // Nested modal message loops can tick the UI timer. No new request
-            // may be claimed until the owner answers Yes or No.
-            if (confirming) return false;
-            confirming = true;
-            try {
-                return MessageBox.Show(message, "Dragon Break Workshop",
-                    MessageBoxButtons.YesNo, icon) == DialogResult.Yes;
-            } finally { confirming = false; }
-        }
-        private void RequestForcedStop() {
-            // An owner can escalate after choosing graceful Exit while a run
-            // remains active. This menu item stays available until completion.
-            if (!runner.Running || confirming) return;
-            if (!Confirm("強制停止會直接終止 go 程序樹。仍要強制停止？\n" +
-                         RollbackWarningText(),
-                         MessageBoxIcon.Warning)) return;
-            exiting = true;
-            runner.Disable();
-            runner.StopActiveForExit();
-        }
-        private void RequestExit() {
-            if (exiting || confirming) return;
-            if (runner.Running) {
-                if (!Confirm("驗證執行中。結束於本次執行完成後，不會強制終止 go。確定？",
-                             MessageBoxIcon.Information)) return;
-                exiting = true; runner.Disable(); return;
-            }
-            if (window != null && window.ManualRunning) {
-                confirming = true;
-                try {
-                    if (window.RequestManualExit()) {
-                        runner.Disable(); exiting = true;
-                    }
-                } finally { confirming = false; }
-                return;
-            }
-            exiting = true; runner.Disable(); Shutdown();
-        }
-        private void Shutdown() {
-            if (!systemClosing && (runner.Running || runner.Busy ||
-                                   (window != null && window.ManualRunning))) return;
-            timer.Stop(); tray.Visible = false; tray.Dispose();
-            if (window != null) { window.Dispose(); window = null; }
-            activation.DestroyHandle(); timer.Dispose(); ExitThread();
-        }
     }
 
-    // Test-only entry points operate solely on TEMP and a fake child of the
-    // manifest-free test executable. No scheduler, Python, MO2 or game starts.
+    // Works only in TEMP with a fake child of this executable: no Python, MO2, game, Startup folder or Explorer.
     internal static class ServiceSelfTest {
-        private static void Check(bool condition, string label) {
-            if (!condition) throw new InvalidOperationException(label);
+        private static void Check(bool condition, string label) { if (!condition) throw new InvalidOperationException(label); }
+        private static void Until(Func<bool> ready, string label) {
+            for (int i = 0; i < 300; i++) { if (ready()) return; Thread.Sleep(50); }
+            throw new TimeoutException(label);
         }
-        private static void Until(VerificationRunner runner, Func<bool> ready) {
-            DateTime deadline = DateTime.UtcNow.AddSeconds(12);
-            while (DateTime.UtcNow < deadline) {
-                runner.Poll();
-                if (ready()) return;
-                Thread.Sleep(60);
-            }
-            throw new TimeoutException("service test condition");
-        }
-        internal static int FakeChild() {
-            Console.WriteLine("[fake-go] started");
-            Console.Out.Flush();
-            Thread.Sleep(950);
-            Console.Error.WriteLine("[fake-go] synthetic stderr");
+        // Acts as `due` (prints due.json), as the play guard, or as a go that ends with 7.
+        internal static int FakeChild(string[] args) {
+            string line = String.Join(" ", args);
+            if (line.Contains(" due ")) { Console.WriteLine("noise\n" + File.ReadAllText("due.json")); return 0; }
+            if (line.Contains(" after-play ")) { Console.WriteLine("{\"action\":\"WAIT\",\"reason\":\"PLAYED\",\"zh\":\"\u5df2\u5099\u4efd\"}"); return 0; }
+            if (line.Contains("modops_selfupdate.py")) { File.AppendAllText("renew.txt", "x"); return 0; }
+            if (line.Contains("modops_hostlock.py play")) { File.AppendAllText("play.txt", "x"); return 0; }
+            Console.WriteLine("[fake-go] " + line); Console.Error.WriteLine("ERROR: MO2_ALREADY_RUNNING");
+            Thread.Sleep(line.Contains("Slow") ? 20000 : 300);
             Console.WriteLine("[fake-go] finished");
-            Console.Out.Flush(); Console.Error.Flush();
             return 7;
         }
-        private static void CheckInterrupted(string queue, string worktree, Func<ProcessStartInfo> fakeGo) {
-            Directory.CreateDirectory(queue);
-            var settings = new ServiceOptions { Queue = queue, Worktree = worktree, Profile = "Synthetic" };
-            string request = Path.Combine(queue, "request"), ledger = Path.Combine(queue, "runner.log");
-            string orphan = Path.Combine(queue, "run-20261222-002052"), done = Path.Combine(queue, "run-20261221-000000");
-            string dead = Path.Combine(queue, "request.2147483644." + Guid.NewGuid().ToString("N"));
-            string live = Path.Combine(queue, "request." + Process.GetCurrentProcess().Id.ToString(
-                CultureInfo.InvariantCulture) + "." + Guid.NewGuid().ToString("N"));
-            File.WriteAllText(orphan + ".log", "cut short\n");
-            File.WriteAllText(done + ".log", "finished\n"); File.WriteAllText(done + ".exit", "7\n");
-            File.WriteAllText(dead, "dead\n"); File.WriteAllText(live, "live\n");
-            Func<VerificationRunner> create = () => new VerificationRunner(settings, new GoGate(), fakeGo) {
-                LegacyRunning = () => false, LegacyRetrySeconds = 0 };
-            using (new FileStream(Path.Combine(queue, "service.lock"), FileMode.OpenOrCreate,
-                                  FileAccess.ReadWrite, FileShare.None)) {
-                VerificationRunner rival = create(); rival.Enable();
-                Check(!rival.Enabled && rival.Interrupted == null && !File.Exists(orphan + ".exit") &&
-                      !File.Exists(ledger), "a second instance never marks a live run");
-            }
-            VerificationRunner blocked = create(); blocked.LegacyRunning = () => true;
-            blocked.Enable(); blocked.Disable();
-            Check(!File.Exists(orphan + ".exit"), "a legacy runner's live run is never marked");
-            string first = null;
-            for (int start = 0; start < 2; start++) {
-                VerificationRunner service = create(); service.Enable(); service.Poll(); service.Poll();
-                string text = File.ReadAllText(ledger, Encoding.UTF8);
-                Check(service.Enabled && service.Runs == 0 && !service.Running && !File.Exists(request) &&
-                      File.Exists(dead) && File.Exists(live), "interrupted work is never relaunched or requeued");
-                Check(File.ReadAllText(orphan + ".exit") == "-1\n" && File.ReadAllText(done + ".exit") == "7\n",
-                      "only the orphan gets exit -1");
-                Check(text.Split(new[] { "INTERRUPTED" }, StringSplitOptions.None).Length == 3 &&
-                      text.Contains("INTERRUPTED run-20261222-002052 ") &&
-                      text.Contains("INTERRUPTED " + Path.GetFileName(dead) + " "),
-                      "each interruption is recorded once across starts");
-                if (start == 0) first = service.Interrupted;
-                else Check(service.Interrupted == null, "a recorded interruption is not reported again");
-                service.Disable();
-            }
-            Check(first != null && first.Contains("run-20261222-002052") && first.Contains(Path.GetFileName(dead)),
-                  "interruption is visible to the window");
-            File.Delete(orphan + ".exit"); // e.g. .exit was not writable: marked again without a second line
-            VerificationRunner resumed = create(); resumed.Enable();
-            Check(resumed.Interrupted != null && File.Exists(orphan + ".exit") &&
-                  File.ReadAllText(ledger, Encoding.UTF8).Split(new[] { "INTERRUPTED" },
-                      StringSplitOptions.None).Length == 3, "a retried recovery adds no duplicate line");
-            resumed.RequeueInterrupted();
-            Check(resumed.Interrupted == null && File.Exists(request) && resumed.Runs == 0, "owner click queues one request");
-            resumed.Poll();
-            Check(resumed.Runs == 1 && !File.Exists(request), "requeued request runs normally");
-            Until(resumed, () => !resumed.Running);
-            resumed.Disable();
+        private static string Text(string file) {
+            using (var reader = new StreamReader(new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))) return reader.ReadToEnd();
         }
         internal static int Run() {
-            string temp = Path.Combine(Path.GetTempPath(), "DragonBreak-service-" +
-                                       Guid.NewGuid().ToString("N"));
+            string temp = Path.Combine(Path.GetTempPath(), "DragonBreak-service-" + Guid.NewGuid().ToString("N"));
             try {
-                Check(!VerificationApplication.ActualSessionEnd(0x0011, new IntPtr(1)) &&
-                      !VerificationApplication.ActualSessionEnd(0x0016, IntPtr.Zero) &&
-                      VerificationApplication.ActualSessionEnd(0x0016, new IntPtr(1)),
-                      "only accepted WM_ENDSESSION disables service; query/cancel do not");
-                var defaults = ServiceOptions.Read(new Dictionary<string, object>());
-                Check(defaults.Queue == ServiceOptions.DefaultQueue &&
-                      defaults.Queue.StartsWith(Environment.GetFolderPath(
-                          Environment.SpecialFolder.LocalApplicationData), StringComparison.OrdinalIgnoreCase) &&
-                      defaults.Worktree == AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\', '/') &&
-                      defaults.Profile == "ModOps-Main" && defaults.WaitSeconds == 900,
-                      "service default settings");
-                var custom = ServiceOptions.Read(new Dictionary<string, object> {
-                    {"service", new Dictionary<string, object> {
-                        {"queue", Path.Combine(temp, "queue")},
-                        {"worktree", Path.Combine(temp, "worktree")},
-                        {"profile", "Synthetic"}, {"wait_seconds", 3} }} });
-                Check(custom.Profile == "Synthetic" && custom.WaitSeconds == 3,
-                      "service settings override");
-                string fakeRoot = Path.Combine(temp, "settings");
-                string fakeUi = Path.Combine(temp, "launcher-settings.json");
-                var preference = new LauncherSettings { ServiceAutostart = false };
-                preference.Save(fakeRoot, fakeUi);
-                Check(!StartupTask.Preferred(JsonStore.Read(Path.Combine(
-                      fakeRoot, "config", "local-settings.json"))) &&
-                      !LauncherSettings.Load(fakeRoot, fakeUi).ServiceAutostart,
-                      "owner opt-out persists false in local-settings.json");
-                preference.ServiceAutostart = true;
-                preference.Save(fakeRoot, fakeUi);
-                Check(LauncherSettings.Load(fakeRoot, fakeUi).ServiceAutostart,
-                      "owner opt-in persists true");
-                try {
-                    ServiceOptions.Read(new Dictionary<string, object> {
-                        {"service", new Dictionary<string, object> {{"wait_seconds", -3}}} });
-                    throw new Exception("accepted invalid wait_seconds");
-                } catch (InvalidDataException) { }
-
-                // Every scheduler operation is injected. No real Task Scheduler,
-                // queue, runner or game is contacted by this self-test.
-                string exe = @"C:\Program Files\Dragon Break\DragonBreak.exe";
-                string movedExe = @"C:\Moved Dragon Break\DragonBreak.exe";
-                string account = @"LAB\Owner";
-                string expected = StartupTask.TaskXml(exe, account);
-                var doc = new XmlDocument();
-                doc.XmlResolver = null; doc.LoadXml(expected);
-                Check(doc.GetElementsByTagName("LogonTrigger", "*").Count == 1 &&
-                      doc.GetElementsByTagName("ExecutionTimeLimit", "*")[0].InnerText == "PT0S" &&
-                      doc.GetElementsByTagName("RunLevel", "*")[0].InnerText == "LeastPrivilege" &&
-                      doc.GetElementsByTagName("MultipleInstancesPolicy", "*")[0].InnerText == "IgnoreNew" &&
-                      doc.GetElementsByTagName("DisallowStartIfOnBatteries", "*")[0].InnerText == "false" &&
-                      doc.GetElementsByTagName("StopIfGoingOnBatteries", "*")[0].InnerText == "false" &&
-                      doc.GetElementsByTagName("Interval", "*")[0].InnerText == "PT1M" &&
-                      doc.GetElementsByTagName("Count", "*")[0].InnerText == "3" &&
-                      doc.GetElementsByTagName("LogonType", "*")[0].InnerText == "InteractiveToken" &&
-                      doc.GetElementsByTagName("Command", "*")[0].InnerText == exe &&
-                      doc.GetElementsByTagName("Arguments", "*")[0].InnerText == "--service" &&
-                      doc.GetElementsByTagName("WorkingDirectory", "*")[0].InnerText ==
-                          Path.GetDirectoryName(exe), "full logon task XML policy and path with spaces");
-                string sampleXml = Path.Combine(Path.GetTempPath(), "task with spaces.xml");
-                string[] argsCreate = StartupTask.RegisterArgs(sampleXml);
-                Check(argsCreate[0] == "/Create" && Array.IndexOf(argsCreate, "/XML") >= 0 &&
-                      Array.IndexOf(argsCreate, "/F") >= 0 &&
-                      StartupTask.EncodeArgs(argsCreate).Contains("\"" + sampleXml + "\""),
-                      "XML registration uses quoted absolute temp file");
-                Check(StartupTask.Preferred(new Dictionary<string, object>()) &&
-                      !StartupTask.Preferred(new Dictionary<string, object> {
-                          {"service_autostart", false}}), "default-on and explicit opt-out");
-                var started = new List<string>(); int sleeps = 0;
-                Check(!JobEscape.Relaunch(() => false, (e, a) => started.Add(a), ms => sleeps++,
-                                          () => false) &&
-                      started.Count == 0, "no scheduler job: service stays in place");
-                Check(JobEscape.Relaunch(() => true, (e, a) => started.Add(a), ms => sleeps++,
-                                         () => started.Count > 0) &&
-                      started.Count == 1 && started[0] == "--service-detached" && sleeps == 0,
-                      "scheduler job: one detached relaunch through the shell");
-                started.Clear();
-                Check(JobEscape.Relaunch(() => true, (e, a) => started.Add(a), ms => sleeps++,
-                                         () => true) && started.Count == 0,
-                      "service already running: no second relaunch");
-                sleeps = 0;
-                Check(!JobEscape.Relaunch(() => true, (e, a) => { throw new IOException("no shell"); },
-                                          ms => sleeps++, () => false) && sleeps == 12,
-                      "shell unavailable: bounded retries, then keep running");
-                started.Clear(); sleeps = 0;
-                Check(!JobEscape.Relaunch(() => true, (e, a) => started.Add(a), ms => sleeps++,
-                                          () => false) && started.Count == 12 && sleeps == 360,
-                      "handoff that never takes the mutex: retried, then keep running");
-                try {
-                    StartupTask.Preferred(new Dictionary<string, object> {
-                        {"service_autostart", "false"}});
-                    throw new Exception("accepted non-boolean opt-out");
-                } catch (InvalidDataException) { }
-                var commands = new List<string[]>();
-                string installedXml = null, lastTempXml = null;
-                Func<string[], StartupTask.Reply> fakeScheduler = args => {
-                    commands.Add(args);
-                    if (args[0] == "/Query")
-                        return installedXml == null ?
-                            new StartupTask.Reply(1, "ERROR: The system cannot find the file specified.") :
-                            new StartupTask.Reply(0, installedXml);
-                    if (args[0] == "/Create") {
-                        int at = Array.IndexOf(args, "/XML");
-                        Check(at >= 0 && at + 1 < args.Length && File.Exists(args[at + 1]),
-                              "registration XML exists only during fake runner call");
-                        lastTempXml = args[at + 1];
-                        byte[] raw = File.ReadAllBytes(lastTempXml);
-                        Check(raw.Length > 2 && raw[0] == 0xFF && raw[1] == 0xFE,
-                              "task XML is UTF-16 as schtasks /XML requires");
-                        // Like a real export: the default RunLevel element is omitted.
-                        installedXml = File.ReadAllText(lastTempXml, Encoding.Unicode)
-                            .Replace("<RunLevel>LeastPrivilege</RunLevel>", "");
-                    }
-                    if (args[0] == "/Delete") installedXml = null;
-                    return new StartupTask.Reply(0, "SUCCESS");
-                };
-                Check(commands.Count == 0, "no scheduler calls on preference parse");
-                StartupTask.Inspection first = StartupTask.Ensure(
-                    true, true, exe, account, fakeScheduler);
-                Check(first.State == StartupTask.TaskState.Matched &&
-                      commands.Count == 3 && commands[0][0] == "/Query" &&
-                      commands[1][0] == "/Create" && commands[2][0] == "/Query" &&
-                      !File.Exists(lastTempXml), "first start registers and removes XML");
-                int beforeMatched = commands.Count;
-                Check(StartupTask.Ensure(true, true, exe, account, fakeScheduler).State ==
-                      StartupTask.TaskState.Matched &&
-                      commands.Count == beforeMatched + 1 &&
-                      commands[beforeMatched][0] == "/Query",
-                      "matched startup is read-only");
-                Check(StartupTask.Ensure(true, true, movedExe, account, fakeScheduler).State ==
-                      StartupTask.TaskState.Matched &&
-                      commands[beforeMatched + 2][0] == "/Create" &&
-                      installedXml.Contains(movedExe) && !File.Exists(lastTempXml),
-                      "moved executable repairs task from new XML");
-                int beforeRunning = commands.Count;
-                Check(StartupTask.EnsureRunning(true, StartupTask.TaskState.Matched,
-                      () => true, fakeScheduler) == "" &&
-                      commands.Count == beforeRunning,
-                      "held service mutex suppresses task /Run");
-                Check(StartupTask.EnsureRunning(true, StartupTask.TaskState.Matched,
-                      () => false, fakeScheduler) == "" &&
-                      commands.Count == beforeRunning + 1 &&
-                      commands[beforeRunning][0] == "/Run" &&
-                      commands[beforeRunning][2] == StartupTask.Name,
-                      "UI start with no service launches via task once");
-                Check(StartupTask.EnsureRunning(false, StartupTask.TaskState.Matched,
-                      () => false, fakeScheduler) == "" &&
-                      commands.Count == beforeRunning + 1,
-                      "owner opt-out suppresses /Run");
-                StartupTask.Set(false, movedExe, fakeScheduler);
-                Check(installedXml == null &&
-                      StartupTask.InspectDetail(fakeScheduler, movedExe, account).State ==
-                      StartupTask.TaskState.Missing, "owner opt-out deletes task");
-                int beforeDisabled = commands.Count;
-                Check(StartupTask.Ensure(false, true, movedExe, account, fakeScheduler).State ==
-                      StartupTask.TaskState.Missing && commands.Count == beforeDisabled,
-                      "opted-out future starts do not register or query");
-                int unknownCalls = 0;
-                Func<string[], StartupTask.Reply> denied = args => {
-                    unknownCalls++;
-                    return new StartupTask.Reply(5, "Access is denied by synthetic policy");
-                };
-                Check(StartupTask.Ensure(true, true, exe, account, denied).State ==
-                      StartupTask.TaskState.Unknown && unknownCalls == 1,
-                      "unknown query never creates or deletes");
-                try {
-                    StartupTask.Set(false, exe, denied);
-                    throw new Exception("unknown scheduler state was deleted");
-                } catch (IOException) { }
-                Check(unknownCalls == 2, "unknown opt-out queried only, never deleted");
-                string failedTemp = null;
-                Func<string[], StartupTask.Reply> failedCreate = args => {
-                    if (args[0] == "/Create") {
-                        int at = Array.IndexOf(args, "/XML");
-                        failedTemp = args[at + 1];
-                        Check(File.Exists(failedTemp), "failed registration temporary XML visible");
-                        return new StartupTask.Reply(1, "synthetic registration denied");
-                    }
-                    return new StartupTask.Reply(1, "ERROR: The system cannot find the file specified.");
-                };
-                Check(StartupTask.Ensure(true, true, exe, account, failedCreate).State ==
-                      StartupTask.TaskState.Unknown &&
-                      failedTemp != null && !File.Exists(failedTemp),
-                      "registration failure removes temporary XML");
-
-                Directory.CreateDirectory(custom.Worktree);
-                var gate = new GoGate();
-                Func<ProcessStartInfo> fakeGo = () =>
-                    new ProcessStartInfo(Application.ExecutablePath, "--service-fake-child") {
-                        WorkingDirectory = custom.Worktree
-                    };
-                var service = new VerificationRunner(custom, gate, fakeGo);
-                service.LegacyRunning = () => false; // NEVER query real processes in tests
-                service.LegacyRetrySeconds = 0;
-                service.Enable();
-                var rival = new VerificationRunner(custom, new GoGate(), fakeGo);
-                rival.LegacyRunning = () => false;
-                rival.Enable();
-                Check(!rival.Enabled && rival.Status.Contains("鎖定"),
-                      "one exclusive queue lock across service instances");
-                string request = Path.Combine(custom.Queue, "request");
-                string stop = Path.Combine(custom.Queue, "stop");
-                Check(gate.TryClaim("manual"), "manual obtains shared gate");
-                File.WriteAllText(request, "first\n");
-                service.Poll();
-                Check(File.Exists(request) && !service.Running && service.Runs == 0 &&
-                      gate.Holder == "manual", "queued request waits for manual run");
-                gate.Release("manual");
-                service.LegacyRunning = () => true;
-                service.Poll();
-                Check(File.Exists(request) && service.Runs == 0 &&
-                      service.Status.Contains("舊 runner 仍在執行"),
-                      "fake legacy runner blocks consumption");
-                service.LegacyRunning = () => false;
-                service.Poll();
-                Check(!File.Exists(request) && service.Running && service.Runs == 1 &&
-                      gate.Holder == "service", "request consumed by owned go");
-                Check(!gate.TryClaim("manual"), "manual run refuses while service go active");
-                File.WriteAllText(request, "second\n");
-                service.Poll();
-                Check(service.Runs == 1 && File.Exists(request),
-                      "second request stays queued while first go runs");
-                Until(service, () => service.Runs == 2);
-                Check(service.Running && gate.Holder == "service",
-                      "second run starts only after first exits");
-                File.WriteAllText(stop, "controller stop\n");
-                Until(service, () => !service.Running && !service.Enabled);
-                Check(service.StoppedByFile && File.Exists(stop), "stop signal retained");
-                Check(gate.Holder == null && service.Runs == 2, "run gate released");
-                string ledger = File.ReadAllText(Path.Combine(custom.Queue, "runner.log"),
-                                                 Encoding.UTF8);
-                Check(ledger.Contains("[runner] run 1 -> ") &&
-                      ledger.Contains("[runner] run 2 -> ") &&
-                      ledger.Contains("[runner] run 1 exit 7") &&
-                      ledger.Contains("[runner] run 2 exit 7") &&
-                      ledger.Contains("[runner] stopped "), "controller log format");
-                string[] logs = Directory.GetFiles(custom.Queue, "run-*.log");
-                string[] exits = Directory.GetFiles(custom.Queue, "run-*.exit");
-                Check(logs.Length == 2 && exits.Length == 2, "per-run log and exit files");
-                foreach (string path in logs)
-                    Check(File.ReadAllText(path, Encoding.UTF8).Contains("[fake-go] finished"),
-                          "fake go output captured");
-                foreach (string path in exits)
-                    Check(File.ReadAllText(path, Encoding.ASCII).Trim() == "7",
-                          "ASCII exit file");
-                File.WriteAllText(request, "third\n"); service.Poll();
-                Check(File.Exists(request) && service.Runs == 2,
-                      "stopped verifier never consumes requests");
-
-                var retrySettings = new ServiceOptions {
-                    Queue = Path.Combine(temp, "retry-queue"),
-                    Worktree = custom.Worktree, Profile = "Synthetic", WaitSeconds = 3 };
-                var retryGate = new GoGate();
-                var retry = new VerificationRunner(retrySettings, retryGate, fakeGo);
-                retry.LegacyRunning = () => false;
-                retry.Enable();
-                string queued = Path.Combine(retrySettings.Queue, "request");
-                File.WriteAllText(queued, "retry\n");
-                retry.AppendFault = (file, line) => {
-                    if (line.Contains(" -> ")) throw new IOException("synthetic ledger lock");
-                };
-                retry.Poll();
-                Check(File.Exists(queued) && retryGate.Holder == null &&
-                      !retry.Running && retry.Enabled && retry.Runs == 0,
-                      "failed start ledger keeps request and releases gate");
-                retry.AppendFault = null;
-                retry.Poll();
-                Check(!File.Exists(queued) && retry.Running && retry.Runs == 1,
-                      "recovered start consumes exactly once");
-                retry.ExitFault = file => { throw new IOException("synthetic exit disk fault"); };
-                Until(retry, () => retry.Status.Contains("待重試"));
-                Check(retry.Running && retryGate.Holder == null,
-                      "finished child holds pending ledger but not go gate");
-                retry.ExitFault = null;
-                Until(retry, () => !retry.Running);
-                string retryLedger = File.ReadAllText(
-                    Path.Combine(retrySettings.Queue, "runner.log"), Encoding.UTF8);
-                Check(retryLedger.Contains("[runner] run 1 exit 7"),
-                      "exit line eventually written after transient failure");
-                retry.Disable();
-
-                var forcedSettings = new ServiceOptions {
-                    Queue = Path.Combine(temp, "force-queue"),
-                    Worktree = custom.Worktree, Profile = "Synthetic" };
-                var forced = new VerificationRunner(forcedSettings, new GoGate(), fakeGo);
-                forced.LegacyRunning = () => false;
-                forced.Enable();
-                File.WriteAllText(Path.Combine(forcedSettings.Queue, "request"), "force\n");
-                forced.Poll();
-                forced.Disable(); // graceful Exit was chosen; force is still available
-                forced.StopActiveForExit();
-                Until(forced, () => !forced.Running);
-                string forcedLedger = File.ReadAllText(
-                    Path.Combine(forcedSettings.Queue, "runner.log"), Encoding.UTF8);
-                Check(forcedLedger.Contains(" stopped by owner (forced)") &&
-                      forcedLedger.Contains("snapshot restore hint") &&
-                      forcedLedger.Contains("run-") &&
-                      forcedLedger.Contains(".log; restore before a new go"),
-                      "forced run has real per-run log filename and restore hint");
-                forced.Disable();
-
-                var logSettings = new ServiceOptions {
-                    Queue = Path.Combine(temp, "log-queue"),
-                    Worktree = custom.Worktree, Profile = "Synthetic" };
-                var broken = new VerificationRunner(logSettings, new GoGate(), fakeGo);
-                broken.LegacyRunning = () => false;
-                broken.ChildLineFault = line => {
-                    throw new IOException("synthetic child log write fault");
-                };
-                broken.Enable();
-                File.WriteAllText(Path.Combine(logSettings.Queue, "request"), "log\n");
-                broken.Poll();
-                Until(broken, () => !broken.Running);
-                string badLedger = File.ReadAllText(
-                    Path.Combine(logSettings.Queue, "runner.log"), Encoding.UTF8);
-                Check(badLedger.Contains(" log write failed"),
-                      "child output failure explicitly logged");
-                string[] logFaultExits = Directory.GetFiles(
-                    logSettings.Queue, "run-*.exit");
-                Check(logFaultExits.Length == 1 &&
-                      File.ReadAllText(logFaultExits[0], Encoding.ASCII).Trim() == "7",
-                      "a service logfile IOException must not kill the owned child");
-                broken.Disable();
-
-                var shutdownSettings = new ServiceOptions {
-                    Queue = Path.Combine(temp, "shutdown-queue"),
-                    Worktree = custom.Worktree, Profile = "Synthetic" };
-                var shutdown = new VerificationRunner(shutdownSettings, new GoGate(), fakeGo);
-                shutdown.LegacyRunning = () => false;
-                shutdown.Enable();
-                File.WriteAllText(Path.Combine(shutdownSettings.Queue, "request"), "shutdown\n");
-                shutdown.Poll();
-                shutdown.NoteWindowsShutdown();
-                Until(shutdown, () => !shutdown.Running);
-                string shutdownLedger = File.ReadAllText(
-                    Path.Combine(shutdownSettings.Queue, "runner.log"), Encoding.UTF8);
-                Check(shutdownLedger.Contains("interrupted by Windows shutdown"),
-                      "shutdown marker retained without consuming new requests");
-
-                var claimSettings = new ServiceOptions {
-                    Queue = Path.Combine(temp, "unique-claim"),
-                    Worktree = custom.Worktree, Profile = "Synthetic" };
-                var claimGate = new GoGate();
-                var claimRunner = new VerificationRunner(claimSettings, claimGate, fakeGo);
-                claimRunner.LegacyRunning = () => false;
-                claimRunner.Enable();
-                string stale = Path.Combine(claimSettings.Queue, "request." +
-                    Process.GetCurrentProcess().Id.ToString(CultureInfo.InvariantCulture));
-                File.WriteAllText(stale, "old abandoned claim\n");
-                string uniqueRequest = Path.Combine(claimSettings.Queue, "request");
-                File.WriteAllText(uniqueRequest, "real controller request\n");
-                claimRunner.Poll();
-                Check(claimRunner.Runs == 1 && claimRunner.Running &&
-                      File.Exists(stale) && !File.Exists(uniqueRequest),
-                      "pre-existing request.pid never blocks unique claim");
-                Until(claimRunner, () => !claimRunner.Running);
-                claimRunner.Disable();
-
-                var lostSettings = new ServiceOptions {
-                    Queue = Path.Combine(temp, "lost-race"),
-                    Worktree = custom.Worktree, Profile = "Synthetic" };
-                var lostGate = new GoGate();
-                var lost = new VerificationRunner(lostSettings, lostGate, fakeGo);
-                int wmiChecks = 0;
-                lost.LegacyRunning = () => { wmiChecks++; return false; };
-                lost.Enable();
-                int initialWmiChecks = wmiChecks;
-                lost.Poll(); lost.Poll();
-                Check(wmiChecks == initialWmiChecks, "idle ticks never query WMI");
-                string vanished = Path.Combine(lostSettings.Queue, "request");
-                File.WriteAllText(vanished, "claimed by other runner\n");
-                lost.BeforeClaim = file => File.Delete(file); // deterministic race
-                lost.Poll();
-                lost.Poll();
-                string noRunLedger = File.ReadAllText(
-                    Path.Combine(lostSettings.Queue, "runner.log"), Encoding.UTF8);
-                Check(lost.Runs == 0 && !lost.Running && lostGate.Holder == null &&
-                      !noRunLedger.Contains("[runner] run 1 ->") &&
-                      !noRunLedger.Contains("exit -1") &&
-                      Directory.GetFiles(lostSettings.Queue, "run-*.log").Length == 0,
-                      "lost request race records no phantom runs or exit ledger");
-                lost.BeforeClaim = null;
-                File.WriteAllText(vanished, "fresh request\n");
-                lost.Poll();
-                Check(lost.Runs == 1 && lost.Running &&
-                      Directory.GetFiles(lostSettings.Queue, "run-*.log").Length == 1,
-                      "subsequent valid request completes a unique claim");
-                Until(lost, () => !lost.Running);
-                lost.Disable();
-
-                var legacySettings = new ServiceOptions {
-                    Queue = Path.Combine(temp, "legacy-retry"),
-                    Worktree = custom.Worktree, Profile = "Synthetic" };
-                var legacy = new VerificationRunner(legacySettings, new GoGate(), fakeGo);
-                int legacyChecks = 0;
-                legacy.LegacyRetrySeconds = 0;
-                legacy.LegacyCheck = () => ++legacyChecks == 1 ?
-                    VerificationRunner.LegacyState.Unverified :
-                    VerificationRunner.LegacyState.Clear;
-                legacy.Enable();
-                Check(legacy.Enabled && legacy.Status.Contains("WMI 檢查失敗"),
-                      "WMI failure defers service without misleading legacy-alive label");
-                legacy.Poll();
-                Check(legacyChecks == 1, "deferred idle does not poll WMI repeatedly");
-                File.WriteAllText(Path.Combine(legacySettings.Queue, "request"),
-                                  "retry after WMI recovery\n");
-                legacy.Poll();
-                Check(legacyChecks == 2 && legacy.Running && legacy.Runs == 1,
-                      "WMI unverified state retries when request exists");
-                Until(legacy, () => !legacy.Running);
-                legacy.Disable();
-
-                var taskmgrSettings = new ServiceOptions {
-                    Queue = Path.Combine(temp, "task-manager"),
-                    Worktree = custom.Worktree, Profile = "Synthetic" };
-                var taskmgr = new VerificationRunner(taskmgrSettings, new GoGate(), fakeGo);
-                taskmgr.LegacyRunning = () => false;
-                taskmgr.Enable();
-                File.WriteAllText(Path.Combine(taskmgrSettings.Queue, "request"),
-                                  "task manager close\n");
-                taskmgr.Poll();
-                taskmgr.NoteTaskManagerClose();
-                Until(taskmgr, () => !taskmgr.Running);
-                string taskLedger = File.ReadAllText(
-                    Path.Combine(taskmgrSettings.Queue, "runner.log"), Encoding.UTF8);
-                Check(taskLedger.Contains(" interrupted by Task Manager") &&
-                      !taskLedger.Contains("interrupted by Windows shutdown"),
-                      "Task Manager cause has a distinct ledger marker");
-
-                var holdSettings = new ServiceOptions {
-                    Queue = Path.Combine(temp, "retained-claim"),
-                    Worktree = custom.Worktree, Profile = "Synthetic" };
-                var hold = new VerificationRunner(holdSettings, new GoGate(), fakeGo);
-                hold.LegacyRunning = () => false;
-                hold.Enable();
-                string holdRequest = Path.Combine(holdSettings.Queue, "request");
-                File.WriteAllText(holdRequest, "old controller request\n");
-                hold.AppendFault = (file, line) => {
-                    if (line.Contains(" -> ")) {
-                        File.WriteAllText(holdRequest, "new controller request\n");
-                        throw new IOException("synthetic locked ledger");
-                    }
-                };
-                hold.Poll();
-                string[] retained = Array.FindAll(
-                    Directory.GetFiles(holdSettings.Queue, "request.*"),
-                    file => !String.Equals(Path.GetFileName(file), "request",
-                                           StringComparison.OrdinalIgnoreCase));
-                Check(!hold.Enabled && retained.Length == 1 &&
-                      hold.Status.Contains("已停止") &&
-                      hold.Status.Contains(Path.GetFileName(retained[0])) &&
-                      hold.Status.Contains("手動重新排隊") &&
-                      File.Exists(holdRequest),
-                      "retained claim name and stopped status; enabled=" +
-                      hold.Enabled + " count=" + retained.Length +
-                      " status=" + hold.Status + " files=" +
-                      String.Join(",", retained));
-
-                var failureSettings = new ServiceOptions {
-                    Queue = Path.Combine(temp, "factory-failure"),
-                    Worktree = custom.Worktree, Profile = "Synthetic" };
-                var failure = new VerificationRunner(failureSettings, new GoGate(),
-                    () => { throw new IOException("synthetic factory error"); });
-                failure.LegacyRunning = () => false;
-                failure.Enable();
-                string failureRequest = Path.Combine(failureSettings.Queue, "request");
-                File.WriteAllText(failureRequest, "factory request\n");
-                failure.Poll();
-                Check(File.Exists(failureRequest) &&
-                      failure.Status.Contains("synthetic factory error") &&
-                      failure.Status.Contains("request 仍在佇列") &&
-                      !failure.Status.Contains("已由其他程序取得"),
-                      "factory error keeps request with precise cause");
-                failure.Disable();
-
-                var sharingSettings = new ServiceOptions {
-                    Queue = Path.Combine(temp, "sharing-failure"),
-                    Worktree = custom.Worktree, Profile = "Synthetic" };
-                var sharing = new VerificationRunner(sharingSettings, new GoGate(), fakeGo);
-                sharing.LegacyRunning = () => false;
-                sharing.Enable();
-                string sharingRequest = Path.Combine(sharingSettings.Queue, "request");
-                File.WriteAllText(sharingRequest, "sharing request\n");
-                FileStream exclusive = null;
-                sharing.BeforeClaim = file => {
-                    exclusive = new FileStream(file, FileMode.Open,
-                                               FileAccess.Read, FileShare.None);
-                };
-                try { sharing.Poll(); }
-                finally { if (exclusive != null) exclusive.Dispose(); }
-                Check(File.Exists(sharingRequest) &&
-                      sharing.Status.Contains("request 仍在佇列") &&
-                      !sharing.Status.Contains("已由其他程序取得"),
-                      "sharing violation reports actual retained request");
-                sharing.Disable();
-
-                var ledgerSettings = new ServiceOptions {
-                    Queue = Path.Combine(temp, "nonblocking-ledger"),
-                    Worktree = custom.Worktree, Profile = "Synthetic" };
-                var ledgerRunner = new VerificationRunner(ledgerSettings, new GoGate(), fakeGo);
-                ledgerRunner.LegacyRunning = () => false;
-                ledgerRunner.Enable();
-                string ledgerRequest = Path.Combine(ledgerSettings.Queue, "request");
-                File.WriteAllText(ledgerRequest, "ledger request\n");
-                ledgerRunner.AppendFault = (file, line) => {
-                    if (line.Contains(" -> "))
-                        throw new IOException("synthetic ledger sharing violation");
-                };
-                Stopwatch stopwatch = Stopwatch.StartNew();
-                ledgerRunner.Poll();
-                stopwatch.Stop();
-                Check(stopwatch.ElapsedMilliseconds < 450 &&
-                      File.Exists(ledgerRequest) && !ledgerRunner.Running,
-                      "one ledger attempt per tick, no 2s UI blocking loop");
-                ledgerRunner.AppendFault = null;
-                ledgerRunner.Poll();
-                Check(ledgerRunner.Running, "ledger recovers after external lock is lifted");
-                Until(ledgerRunner, () => !ledgerRunner.Running);
-                ledgerRunner.Disable();
-
-                CheckInterrupted(Path.Combine(temp, "interrupted"), custom.Worktree, fakeGo);
-                Console.WriteLine("SERVICE-SELF-TEST PASS: interrupted runs, session end, claimed request status, sharing, nonblocking ledger, OS queue");
+                Directory.CreateDirectory(temp);
+                TestSettings(temp); TestAutostart(temp); TestHome(temp); TestRunner(temp);
+                Console.WriteLine("SERVICE-SELF-TEST PASS: settings, autostart, fixed folder, own update, due checks, queue, interrupted runs, stop, play guard");
                 return 0;
             }
-            catch (Exception ex) {
-                Console.Error.WriteLine("SERVICE-SELF-TEST FAIL: " + ex);
-                return 1;
+            catch (Exception ex) { Console.Error.WriteLine("SERVICE-SELF-TEST FAIL: " + ex); return 1; }
+            finally { try { Directory.Delete(temp, true); } catch (IOException) { } }
+        }
+        private static void TestSettings(string temp) {
+            var defaults = ServiceOptions.Read(new Dictionary<string, object>());
+            Check(defaults.Queue == ServiceOptions.DefaultQueue && defaults.Worktree == ServiceOptions.AppRoot &&
+                  defaults.Profile == "ModOps-Main" && defaults.WaitSeconds == 900, "service default settings");
+            foreach (var bad in new[] { new KeyValuePair<string, object>("wait_seconds", -3), new KeyValuePair<string, object>("wait_seconds", null),
+                    new KeyValuePair<string, object>("profile", @"a\b"), new KeyValuePair<string, object>("profile", ".."),
+                    new KeyValuePair<string, object>("queue", "relative") }) {
+                bool refused = false;
+                try { ServiceOptions.Read(new Dictionary<string, object> { {"service", new Dictionary<string, object> { {bad.Key, bad.Value} }} }); }
+                catch (InvalidDataException) { refused = true; }
+                Check(refused, "invalid service setting " + bad.Key + "=" + bad.Value);
             }
-            finally {
-                try { if (Directory.Exists(temp)) Directory.Delete(temp, true); }
-                catch (IOException) { }
+            string ui = Path.Combine(temp, "launcher.json");
+            foreach (bool on in new[] { false, true }) {
+                new LauncherSettings { ServiceAutostart = on }.Save(temp, ui);
+                Check(LauncherSettings.Load(temp, ui).ServiceAutostart == on, "autostart choice persists");
             }
+            foreach (string good in new[] { "{\"action\":\"WAIT\",\"reason\":\"a\",\"zh\":\"b\"}", "x\r\n{\"action\":\"RUN\",\"reason\":\"a\",\"zh\":\"b\"}\r\n" })
+                Check(Runner.Answer(good) != null, "due answer");
+            foreach (string bad in new[] { "", "no json", "[1]", "{\"action\":\"RUN\"}", "{\"action\":" }) Check(Runner.Answer(bad) == null, "not a due answer: " + bad);
+        }
+        private static void TestAutostart(string temp) {
+            Check(!CleanStart.Needed(false, false, false) && CleanStart.Needed(true, false, false) && CleanStart.Needed(false, true, false) &&
+                  !CleanStart.Needed(true, true, true), "a foreign job or an elevated shell is left exactly once");
+            string link = Path.Combine(temp, "Startup", "x.lnk"), config = Path.Combine(temp, "config", "local-settings.json");
+            var started = new List<string>(); bool up = false;
+            Func<string, bool> start = delegate(string a) { started.Add(a); up = true; return true; };
+            JsonStore.Write(config, new Dictionary<string, object> { {"service_autostart", true} });
+            Check(Autostart.Install(temp, link, start, () => up) == 0 && File.Exists(link) && String.Join("|", started) == "--service", "install writes the shortcut and starts the service");
+            Check(Autostart.Install(temp, link, start, () => up) == 0 && started.Count == 1, "a running service is not started twice");
+            Check(Autostart.Install(temp, link, a => false, () => false) == 1, "a service that did not start is a problem");
+            JsonStore.Write(config, new Dictionary<string, object> { {"service_autostart", false} });
+            Check(Autostart.Install(temp, link, start, () => true) == 1 && !File.Exists(link) && started.Count == 1, "opted out: nothing installed, and it says so");
+            string mo2 = Path.Combine(temp, "Mo2"), desk = Path.Combine(temp, "Desk", "m.lnk"), ui = Path.Combine(temp, "desk.json"); Mo2Link.Put(mo2, desk, ui); Check(!File.Exists(ui), "no shortcut to nothing");
+            Directory.CreateDirectory(mo2); File.WriteAllText(Path.Combine(mo2, "ModOrganizer.exe"), ""); Mo2Link.Put(mo2, desk, ui); Check(File.Exists(desk), "a desktop shortcut to Mod Organizer 2"); File.Delete(desk); Mo2Link.Put(mo2, desk, ui); Check(!File.Exists(desk), "never again once it was deleted");
+        }
+        private static void TestHome(string temp) {
+            string home = Path.Combine(temp, "home"), there = Path.Combine(home, "DragonBreak.exe"), open = Path.Combine(temp, "open"), preview = Path.Combine(temp, "preview"), loads = Path.Combine(temp, "loads"), from = null;
+            foreach (string folder in new[] { preview, loads, Path.Combine(open, "tools") }) Directory.CreateDirectory(folder);
+            foreach (string file in new[] { Path.Combine(preview, "DragonBreak.exe"), Path.Combine(open, "DragonBreak.exe"), Path.Combine(open, "tools", "setup.ps1"), Path.Combine(loads, "Dragon-half.zip") }) File.WriteAllText(file, "mine");
+            Func<string, bool> install = f => { from = f; Check(File.Exists(Path.Combine(f, "tools", "setup.ps1")), "a whole program"); foreach (string part in new[] { @"tools\modops.py", @"config\modlist-catalog.json", "DragonBreak.exe" }) { Directory.CreateDirectory(Path.GetDirectoryName(Path.Combine(home, part))); File.WriteAllText(Path.Combine(home, part), "mine"); } return true; };
+            Func<string, string> move = root => Home.Move(root, Path.Combine(root, "DragonBreak.exe"), home, new[] { Path.Combine(temp, "none"), loads }, install);
+            Check(move(home) == null && move(open) == there && from == open, "Downloads: moves once"); from = null; Check(move(open) == there && from == null, "then the installed one opens");
+            Directory.Delete(Path.Combine(home, "tools"), true); Check(move(open) == there && from == open && File.Exists(Path.Combine(home, "tools", "modops.py")), "an exe without its tools is not a program");
+            string[] parts = { "go.cmd", "tools", "config", "DragonBreak.exe" }; for (int cut = 0; cut <= 2 * parts.Length; cut++) { // the power fails after each rename
+                string cold = Path.Combine(temp, "cut" + cut), work = Path.Combine(cold, ".update"); Directory.CreateDirectory(Path.Combine(work, "old")); Directory.CreateDirectory(Path.Combine(work, "new")); File.WriteAllText(Path.Combine(work, "swapping"), "");
+                foreach (string part in parts) foreach (string side in new[] { cold, Path.Combine(work, "new") }) { string at = Path.Combine(side, part); if (part.Contains(".")) File.WriteAllText(at, side == cold ? "old" : "new"); else { Directory.CreateDirectory(at); File.WriteAllText(Path.Combine(at, "x"), side == cold ? "old" : "new"); } }
+                for (int i = 0; i < cut; i++) Directory.Move(Path.Combine(i % 2 == 0 ? cold : Path.Combine(work, "new"), parts[i / 2]), Path.Combine(i % 2 == 0 ? Path.Combine(work, "old") : cold, parts[i / 2]));
+                Home.Repair(cold); Check(parts.All(part => File.ReadAllText(Path.Combine(cold, part.Contains(".") ? part : part + "\\x")) == (cut < 2 * parts.Length ? "old" : "new")) && !File.Exists(Path.Combine(work, "swapping")), "whole again after a power cut at rename " + cut); }
+            Directory.Delete(home, true); Check(move(preview) == null && !Directory.Exists(home), "a zip that cannot be found changes nothing"); ZipFile.CreateFromDirectory(open, Path.Combine(loads, "DragonBreak-Workshop-v2.0.0.zip"));
+            Check(move(preview) == there && !Directory.Exists(from), "zip preview: the whole zip moves and leaves no copy behind"); Directory.Delete(home, true); File.WriteAllText(Path.Combine(open, ".git"), "");
+            Check(move(open) == null && Home.Move(preview, Path.Combine(preview, "DragonBreak.exe"), home, new[] { loads }, f => false) == null, "a development tree stays; so does a copy whose setup failed"); }
+        private static void TestRunner(string temp) {
+            var settings = new LauncherSettings { Service = new ServiceOptions { Queue = Path.Combine(temp, "queue"), Worktree = temp } };
+            string queue = settings.Service.Queue, request = Path.Combine(queue, "request"), ledger = Path.Combine(queue, "runner.log"),
+                   due = Path.Combine(temp, "due.json");
+            Func<int> logs = () => Directory.GetFiles(queue, "run-*.log").Length;
+            bool playing = false; double away = 0; string renewed = Path.Combine(temp, "renew.txt");
+            Func<Runner> create = () => new Runner(temp) { SettleSeconds = 0, GameRunning = () => playing, IdleSeconds = () => away,
+                Installed = () => true, Command = (folder, arguments) => PythonRun.Prepare(new ProcessStartInfo(Application.ExecutablePath, "--service-fake-child " + arguments) { WorkingDirectory = folder }) };
+            Runner first = create(); settings.ServiceAutostart = false; first.Configure(settings, false);
+            Check(!first.Enabled, "opted out: the window alone starts nothing by itself");
+            first.Configure(settings, true);
+            Runner rival = create(); rival.Configure(settings, true);
+            Check(first.Enabled && !rival.Enabled && rival.Notice.Length > 0, "one queue owner");
+            File.WriteAllText(due, "{\"action\":\"WAIT\",\"reason\":\"NEXUS_DOWNLOADS\",\"zh\":\"\\u9084\\u5dee 1\"}");
+            first.Poll();
+            Check(first.Notice == "還差 1" && !File.Exists(request) && first.WantsDownload, "WAIT only tells the owner");
+            File.WriteAllText(due, "{\"action\":\"RUN\",\"reason\":\"CATALOGUE_CHANGED\",\"zh\":\"x\"}");
+            first.Poll();
+            Check(!File.Exists(request), "no second check before its time");
+            first.DueSeconds = 0; first.Configure(settings, true); // a saved setting keeps the runner alive
+            System.Reflection.FieldInfo next = typeof(Runner).GetField("nextDue", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+            next.SetValue(first, DateTime.MinValue); first.Poll();
+            Check(File.ReadAllText(request) == "CATALOGUE_CHANGED\n" && !first.WantsDownload && logs() == 0, "RUN queues one go");
+            first.Poll();
+            Check(first.Running && !File.Exists(request) && !first.Start("update", "x", true), "the request is used once; one run at a time");
+            Until(() => !first.Running, "go ends");
+            ToolRun run = first.Current;
+            string exit = Path.ChangeExtension(run.LogPath, ".exit");
+            Check(!run.Succeeded && File.ReadAllText(exit) == "7\n" && Text(run.LogPath).Contains("go --profile ModOps-Main --wait-seconds 900") &&
+                  Text(run.LogPath).Contains("[fake-go] finished") && run.Stages.Reason("zh").Contains("Mod Organizer 2"), "log, exit code and a reason in Chinese");
+            Check(Text(ledger).Contains("[runner] run 1 -> " + run.LogPath) && Text(ledger).Contains("[runner] run 1 exit 7"), "controller log format");
+            File.WriteAllText(due, "{\"action\":\"TOUR\",\"reason\":\"TOUR\",\"zh\":\"x\"}"); next.SetValue(first, DateTime.MinValue); first.Poll(); Until(() => !first.Running, "tour ends");
+            Check(first.Current.Tool == "tour" && Text(first.Current.LogPath).Contains("tour --profile ModOps-Main") && !File.Exists(request) && logs() == 1, "TOUR starts the world tour, not a go");
+            playing = true; first.Poll(); first.Poll();
+            Until(() => File.Exists(Path.Combine(temp, "play.txt")), "play guard");
+            Check(File.ReadAllText(Path.Combine(temp, "play.txt")) == "x" && !File.Exists(request) && !first.Running, "a game outside go frees the GPU once and starts nothing");
+            playing = false; first.Poll(); Check(first.Said.Reason == "PLAYED" && first.Notice == "已備份" && !first.Running, "after playing: saves are backed up and it is said");
+            File.WriteAllText(due, "{\"action\":\"READY\",\"reason\":\"READY\",\"zh\":\"x\"}"); next.SetValue(first, DateTime.MinValue); first.Poll(); Check(!File.Exists(renewed), "no own update while someone uses the PC");
+            away = 900; next.SetValue(first, DateTime.MinValue); first.Poll(); Until(() => File.Exists(renewed), "own update"); for (int i = 0; i < 3; i++) { Thread.Sleep(300); next.SetValue(first, DateTime.MinValue); first.Poll(); }
+            Check(File.ReadAllText(renewed) == "x" && first.Said.Reason == "READY" && !first.Running, "the program renews itself once a day"); away = 0;
+            Action<string> say = zh => { File.WriteAllText(due, "{\"action\":\"READY\",\"reason\":\"READY\",\"zh\":\"" + zh + "\"}"); next.SetValue(first, DateTime.MinValue); first.Poll(); };
+            say("可以玩。磁碟快滿。"); Check(first.Said.Note == "磁碟快滿。", "a warning stays with READY"); say("可以玩。請開新遊戲。磁碟快滿。"); Check(first.Said.Note == "請開新遊戲。", "the newest one shows"); say("Ready. Drive C: is full. Please make room."); Check(first.Said.Note == "Drive C: is full. Please make room.", "in English too");
+            typeof(Runner).GetField("unsaved", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance).SetValue(first, "備份失敗。"); say("可以玩。磁碟快滿。"); Check(first.Said.Note == "備份失敗。", "a failed backup stands before all"); say("可以玩。");
+            first.Installed = () => false; File.WriteAllText(request, "x"); first.Poll(); Until(() => !first.Running, "a first installation fails"); for (int i = 0; i < 3; i++) { next.SetValue(first, DateTime.MinValue); first.Poll(); }
+            Check(first.Said.Reason == "FIRST_FAILED" && first.Notice.Contains("Mod Organizer 2") && Ring.Of(first.Current, first.Said, new Facts(), "zh").Action == "retry", "its reason stays"); File.WriteAllText(request, "x"); first.Poll(); Check(first.Said.Reason == "NOT_INSTALLED", "until the next start"); Until(() => !first.Running, "second try"); first.Installed = () => true;
+            Check(Runner.Holds("OWNER_ACTIVE") && !Runner.Holds("GPU_BUSY") && !Runner.Holds("READY"), "awake only for work that time alone releases");
+            settings.Service.Profile = "Slow"; File.WriteAllText(request, "x"); first.Poll(); // a broken log never ends the run
+            Until(() => first.Current.LastLine.Length > 0, "slow go starts");
+            first.Current.WriteLog(delegate { throw new IOException("synthetic disk full"); });
+            Check(first.Running && first.Current.Problem.Contains("synthetic disk full"), "a log failure is shown and the run goes on");
+            first.Stop(); Until(() => !first.Running, "stop");
+            Check(!first.Current.Succeeded && Text(ledger).Contains("stopped by owner"), "the owner's stop is recorded");
+            next.SetValue(first, DateTime.MinValue); first.Poll();
+            Check(!File.Exists(request), "stopped means stopped until the owner starts again");
+            File.WriteAllText(request, "x"); first.Poll(); first.WindowsEnding = true; first.Current.Stop();
+            Until(() => !first.Running, "Windows ends the run"); first.Release();
+            settings.Service.Profile = "ModOps-Main";
+            Runner second = create(); second.Configure(settings, true);
+            Check(File.ReadAllText(request) == "INTERRUPTED\n" && Text(ledger).Contains("[runner] INTERRUPTED run-"), "an interrupted run is queued again");
+            next.SetValue(second, DateTime.MinValue); File.WriteAllText(due, "{\"action\":\"WAIT\",\"reason\":\"OWNER_ACTIVE\",\"zh\":\"x\"}"); second.Poll();
+            Check(!second.Running && File.Exists(request) && second.Awake, "but not while the owner uses the PC");
+            second.Installed = () => false; double idle = 5; second.IdleSeconds = () => idle; next.SetValue(second, DateTime.MinValue); second.Poll(); second.Poll();
+            Check(!second.Running && second.Said.Reason == "DBW_RESUME", "nor a first installation"); idle = 900; next.SetValue(second, DateTime.MinValue); second.Poll();
+            Check(File.ReadAllText(request) == "NOT_INSTALLED\n", "which goes on when the PC is idle"); File.WriteAllText(request, "INTERRUPTED\n"); second.Installed = () => true;
+            File.WriteAllText(due, "{\"action\":\"RUN\",\"reason\":\"DONE_ROWS\",\"zh\":\"x\"}"); next.SetValue(second, DateTime.MinValue); second.Poll(); Check(!second.Running && File.ReadAllText(request) == "DONE_ROWS\n", "`due` lets it go on");
+            second.Poll(); Check(second.Running, "resumed"); second.WindowsEnding = true; second.Current.Stop(); Until(() => !second.Running, "cut short again"); second.Release();
+            Runner third = create(); third.Configure(settings, true);
+            Check(!File.Exists(request) && third.Enabled, "but not twice in a row");
+            File.WriteAllText(Path.Combine(queue, "stop"), "x"); File.WriteAllText(request, "x"); third.Poll();
+            Check(!third.Enabled && File.Exists(request) && File.Exists(Path.Combine(queue, "stop")), "a stop file ends the service and stays");
         }
     }
 }

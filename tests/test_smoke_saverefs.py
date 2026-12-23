@@ -77,11 +77,6 @@ class SaveRefsSmoke(unittest.TestCase):
                 rd.assert_called_once()
             save.write_bytes(b"TESV_SAVEGAME corrupt")
             self.assertTrue(sr.collect_save_plugins(c2)[1] and sr.save_blocker(c2, "NotPresent.esp", owner_override=True) == "SAVE_PLUGIN_LIST_UNVERIFIED")
-        directory = Path.home() / "Documents/My Games/Skyrim Special Edition/Saves"
-        files = sorted(directory.glob("*.ess")) if directory.is_dir() else []
-        if files:
-            r = save_details(files[0])
-            self.assertTrue(r["verified"] and len(r["full"]) <= 255 and len(r["light"]) <= 4096)
 
     def test_scopes_permissions_links_junctions_and_progress(self):
         with tempfile.TemporaryDirectory() as temp:

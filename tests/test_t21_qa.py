@@ -6,6 +6,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 HERE = ROOT / "tests"
 sys.path.insert(0, str(ROOT / "tools"))
+import fixture
 import modops, modops_actions_extra as extra, modops_ime as ime, modops_models as models
 import modops_refocus as refocus_mod, modops_shared as shared, modops_stability as stability
 import modops_translate as tr, modops_uiqa as ui, modops_vision as vision, modops_worldqa as wq
@@ -26,7 +27,7 @@ class LateCastSender:
             self.presses += 1
             self.first_ms.append(kw.get("first_ms"))
             self.native.state["casting_healing"] = self.presses >= self.succeed_on
-        elif name == "left": self.native.state["attack_state"] = 1
+        elif name == "left": self.native.state.update(attack_state=1, bow_fire_events=self.native.state.get("bow_fire_events", 0) + 1)
         if kw.get("during"): kw["during"]()
         self.native.state.update(casting_healing=False, attack_state=0)
 def run(sender_factory):
@@ -66,7 +67,7 @@ class SteeringAndFinalMenu(unittest.TestCase):
         self.assertEqual(("FAIL", "VISION_WRONG_CHOICE"), (fin["status"], fin["reason"]))
         src = Path(ui.__file__).read_text(encoding="utf-8")
         body = src[src.index("def run_ui_checks"):]
-        self.assertEqual((3, 3, 0), (len(re.findall(r"steering\(bounded_judge\(path,.*?(?:_CHOICES|rows),", body, re.S)), body.count("steering(bounded_judge("), body.count("steering(judge(")))
+        self.assertEqual((1, 1, 0), (len(re.findall(r"steering\(bounded_judge\(path,.*?(?:_CHOICES|rows),", body, re.S)), body.count("steering(bounded_judge("), body.count("steering(judge(")))
         self.assertTrue(all(f"steering({f}" not in src for f in ("ui_verdict", "camera_verdict", "world_closed_verdict")) and 'row["status"] = steering' not in body)
 TWEEN_SKILLS = '{\n\t"skseName":"StatsMenu",\n\t"menuName":"SKILLS",\n\t"icon":"skills",\n\t"priority":50,\n\t"category": "top"\n}'
 CATEGORIES = '{\r\n\t"top":"character",\r\n\t"left":"inventory",\r\n\t"right":"journal",\r\n\t"bottom":"world"\r\n}'
@@ -131,8 +132,8 @@ class TabMenuAndCameraJudge(unittest.TestCase):
         t3 = next(c for c in r3["checks"] if c["name"] == "tween")
         self.assertTrue((t3["status"], t3["reason"]) == ("UNVERIFIED", "TWEEN_MENU_NOT_OPEN_NATIVE") and r3["status"] != "PASS")
         for kind in ("inventory", "magic", "favorites", "map", "skills", "journal", "tween"):
-            pr, ch, ex = ui.question(kind)
-            self.assertTrue("EVERY visible menu label" in pr and "some_english" in ch and "english" in ch and ex == ui.MENU_CHOICES[kind])
+            _, pr, ch, ex = ui.question_parts(kind)[1]
+            self.assertTrue("EVERY visible UI label" in pr and "some_english" in ch and "english" in ch and ex == "all_zh")
         for choice, exp_st, key, needle in (("below", "FAIL", "behind_level", "below"), ("no", "FAIL", "yes", "no"), ("whole_level", "PASS", None, None)):
             sc = {}
             out = ui.camera_verdict({"path": "x.png"}, judge=lambda p, pr, ch, ex, **kw: (sc.__setitem__(ex, dict(prompt=pr, choices=ch)), {"status": "PASS" if (choice if choice in ch else ex) == ex else "FAIL", "answer": {"choice": choice if choice in ch else ex, "confidence": .95}})[1])
@@ -191,8 +192,8 @@ class StartupCombatRecovery(unittest.TestCase):
         self.assertEqual(3, inspect.signature(await_action_startup_quiet).parameters["max_combat_recoveries"].default)
 class McmCombatAndAtlasTests(unittest.TestCase):
     def test_mcm_mixed_language_and_combat_pending_and_atlas(self):
-        prompt, choices, expected = ui.question("mcm_page")
-        self.assertTrue(all(s in prompt for s in ("EVERY", "even ONE", "mixed Chinese-English")) and "some_english" in choices and expected == "mcm_page_zh")
+        _, prompt, choices, expected = ui.question_parts("mcm_page")[1]
+        self.assertTrue(all(s in prompt for s in ("EVERY", "even ONE", "mixed Chinese-English")) and "some_english" in choices and expected == "all_zh")
         def mixed_judge(path, pr, ch, ex, profile_dir=None):
             if ex != "all_zh": return {"status": "PASS", "backend": "fixture", "answer": {"choice": ex, "confidence": 0.99}}
             self.assertTrue("even ONE" in pr and "some_english" in ch)
@@ -354,7 +355,7 @@ class ImeTimeout(unittest.TestCase):
         self.assertEqual("IME_UNVERIFIED", out["status"])
         self.assertIn("IME_UNVERIFIED is visual QA evidence, not a VERIFY_PASS veto", (ROOT / "tools" / "modops.py").read_text(encoding="utf-8"))
 SPAWN = {"run", "Popen", "check_output", "check_call", "call"}
-PRE_GAME_ONLY = {"modops_bootstrap.py", "modops_build_pipeline.py", "modops_synthesis.py", "modops_synthesis_install.py"}
+PRE_GAME_ONLY = {"modops_bootstrap.py", "modops_build_pipeline.py"}
 SUBPROCESS_KWARGS = {"capture_output", "text", "check", "stdout", "stderr", "stdin"}
 def spawn_call(node):
     fn = node.func
@@ -376,9 +377,10 @@ class NoConsoleWindowScan(unittest.TestCase):
                     if any(k.arg == "cwd" and ast.unparse(k.value) == "ctx.mo2" for k in node.keywords) or any(k.arg == "creationflags" for k in node.keywords):
                         continue
                     fn = owner.get(id(node))
+                    if fn is not None and any(a.arg == getattr(node.func, "id", "") and ast.unparse(d) == "run_hidden" for a, d in zip(fn.args.kwonlyargs, fn.args.kw_defaults) if d): continue  # run_hidden never opens a window
                     if any(k.arg is None for k in node.keywords) and fn is not None and "creationflags" in ast.get_source_segment(src, fn): continue
                     missing.append(f"{path.name}:{node.lineno}")
-        self.assertTrue(seen > 20 and missing == [])
+        self.assertGreater(seen, 20), self.assertEqual([], missing)
         calls = []
         shared.terminate_tree(5, runner=lambda args, **kw: calls.append(kw))
         self.assertEqual(getattr(shared.subprocess, "CREATE_NO_WINDOW", 0), calls[0]["creationflags"])
@@ -389,7 +391,7 @@ class NoConsoleWindowScan(unittest.TestCase):
             txt = svc[st:st + 900]
             if not (txt.startswith('new ProcessStartInfo("explorer.exe"') or "service-fake-child" in txt or "go --profile" in txt[:200]):
                 self.assertIn("CreateNoWindow", txt)
-        self.assertIn("psi.UseShellExecute = false; psi.CreateNoWindow = true;", svc)
+        self.assertIn("psi.UseShellExecute = false; psi.CreateNoWindow = true;", (ROOT / "tools/launcher/Bootstrap.cs").read_text(encoding="utf-8"))
 class ThiefOwnerAndFocusRerun(unittest.TestCase):
     TABLE = {4: (0, "system"), 100: (4, "svchost.exe"), 200: (100, "windowsterminal.exe"), 201: (200, "openconsole.exe"), 202: (201, "python.exe"), 203: (202, "tasklist.exe"), 300: (4, "unrelated.exe")}
     def test_thief_ancestry_and_refocus_events(self):
@@ -402,7 +404,7 @@ class ThiefOwnerAndFocusRerun(unittest.TestCase):
         self.assertEqual(("wt.exe -d D:/x", "python.exe job.py", [200, 201, 202, 203]), (live["cmdline"], live["children"][1]["cmdline"], clines.call_args[0][0]))
         self.assertIsNone(stability.process_ancestry(999, table=self.TABLE)["ppid"])
         if os.name == "nt":
-            me = stability.process_ancestry(os.getpid())
+            with fixture.real_host(): me = stability.process_ancestry(os.getpid())
             self.assertTrue(me["pid"] == os.getpid() and isinstance(me["ppid"], int) and me["exe"].endswith(".exe"))
         class Stab(_t20_qa.FakeStability):
             def process_ancestry(self, pid): return stability.process_ancestry(pid, table=ThiefOwnerAndFocusRerun.TABLE)
@@ -643,7 +645,7 @@ class Round10And11Tests(unittest.TestCase):
             self.assertFalse(modops.cht_fill_enabled(ml))
             (ml / "modlist.txt").write_text("+ModOps - CHT Fill\n", encoding="utf-8")
             self.assertTrue(modops.cht_fill_enabled(ml))
-            with mock.patch.object(Path, "read_text", side_effect=PermissionError("denied")), self.assertRaisesRegex(modops.ModopsError, "CHT_FILL_RECEIPT_INVALID"):
+            with mock.patch.object(Path, "read_bytes", side_effect=PermissionError("denied")), self.assertRaisesRegex(modops.ModopsError, "CHT_FILL_RECEIPT_INVALID"):
                 modops.cht_fill_enabled(ml)
             (ml / "modlist.txt").write_bytes(b"\xff\xfe\x00bad\x80")
             with self.assertRaises(modops.ModopsError): modops.cht_fill_enabled(ml)

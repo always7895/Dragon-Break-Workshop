@@ -146,7 +146,7 @@ class CompatPatchesTests(Base):
         self.assertEqual((12, "Target - Other Patch", "MATCH", "PENDING_OWNER_CLICK", url, [url], [777], 1),
                          (item["file_id"], item["file_name"], item["file_check"], item["status"], item["nexus_url"], cpp.add_urls(rep), calls, rep["counts"]["candidates_by_status"]["PENDING_OWNER_CLICK"]))
         _, rep_url = candidates(["Target.esp", "Other4.esp"])
-        only = cpp.url_only(rep_url)
+        only = [dict(c) for c in rep_url["candidates"] if c["status"] == "MASTERLIST_URL_ONLY"]
         cpp.resolve_files(rep_url, files=lambda _m: self.FILES, contents=self.contents)
         self.assertEqual((["https://www.nexusmods.com/skyrimspecialedition/mods/999/"], 999, "MASTERLIST_URL_ONLY", []),
                          (only[0]["url_text"], only[0]["nexus_modid"], [c for c in rep_url["candidates"] if c["nexus_modid"] == 999][0]["status"], cpp.add_urls(rep_url)))
@@ -164,34 +164,29 @@ class CompatPatchesTests(Base):
         seen = {}
         results = cpp.screen_candidates(rep_sc, self.CATALOGUE, screen=lambda urls, cat, **kw: (seen.update(urls=urls, kw=kw), [{"url": urls[0], "verdict": "ACCEPT", "file_id": 12,
                                         "manifest": {"known": True, "plugins": ["Target - Other Patch.esp"]}, "entry": {"name": "Other Patch", "kind": "nexus", "modid": 777, "fileid": 12, "archive": "Other Patch-777-1.zip"}}])[1])
-        entries = cpp.click_entries(rep_sc, results)
-        page = self.base / "click.html"
-        self.assertTrue(seen["kw"]["additional_file"] and len(seen["urls"]) == 1 and ([(e["name"], e["modid"], e["fileid"]) for e in entries], entries[0]["patch_for"], page) == ([("Other Patch", 777, 12)], ["Target Mod 1.0"], cpp.write_click_page(entries, page)))
-        for tok in ("mods/777", "file_id=12", "never initiates a Nexus website download"): self.assertIn(tok, page.read_text(encoding="utf-8"))
-        cpp.write_click_page([{"name": "More", "kind": "nexus", "modid": 12, "fileid": 3, "archive": "m.zip"}], page)
-        self.assertTrue("mods/777" in page.read_text(encoding="utf-8") and "mods/12" in page.read_text(encoding="utf-8"))
-        calls2, p2 = [], self.base / "page.html"
+        entries = [r["entry"] for r in cpp.prepare_rows(rep_sc, results)]
+        self.assertTrue(seen["kw"]["additional_file"] and len(seen["urls"]) == 1 and ([(e["name"], e["modid"], e["fileid"]) for e in entries], entries[0]["patch_for"]) == ([("Other Patch", 777, 12)], ["Target Mod 1.0"]))
+        calls2 = []
         out = cpp.publish_candidates(object(), self.CATALOGUE, rep_sc, [{"url": "https://www.nexusmods.com/skyrimspecialedition/mods/777?file_id=55", "verdict": "ACCEPT", "file_id": 55, "tier": 1500, "entry": {"name": "Other Patch", "kind": "nexus", "modid": 777, "fileid": 55, "archive": "o.zip"}}],
-                                     apply_fn=lambda _c, _cat, _r, **kw: (calls2.append(kw), {"applied": ["Other Patch"]})[1], page=p2)
-        self.assertEqual((1, True, 1, str(p2), True), (len(calls2), calls2[0]["include_review"], len(calls2[0]["selected_keys"]), out["page"], p2.is_file()))
+                                     apply_fn=lambda _c, _cat, _r, **kw: (calls2.append(kw), {"applied": ["Other Patch"]})[1])
+        self.assertEqual((1, True, 1, ["Other Patch"]), (len(calls2), calls2[0]["include_review"], len(calls2[0]["selected_keys"]), out["applied"]["applied"]))
         mk = lambda plugins, known=True: {"url": "https://www.nexusmods.com/skyrimspecialedition/mods/777?file_id=55", "verdict": "ACCEPT", "file_id": 55, "manifest": {"known": known, "plugins": plugins}, "entry": {"name": "Other Patch", "kind": "nexus", "modid": 777, "fileid": 55, "archive": "o.zip"}}
         _, rep_pc = candidates(["Target.esp", "Other.esp"])
         good = cpp.prepare_rows(rep_pc, [mk(["Target - Other Patch.esp"])])[0]
-        self.assertTrue((good["patch_check"], good["entry"]["patch_for"], cpp.prepare_rows(rep_pc, [mk(["Something Else.esp"])])[0]["patch_check"], cpp.prepare_rows(rep_pc, [mk([], known=False)])[0]["patch_check"],
-                         cpp.click_entries(rep_pc, [mk(["Something Else.esp"])]), len(cpp.click_entries(rep_pc, [mk([], known=False)]))) == ("MATCH", ["Target Mod 1.0"], "MISMATCH", "UNVERIFIED", [], 1)
+        self.assertTrue((good["patch_check"], good["entry"]["patch_for"], cpp.prepare_rows(rep_pc, [mk(["Something Else.esp"])])[0]["patch_check"], cpp.prepare_rows(rep_pc, [mk([], known=False)])[0]["patch_check"]) == ("MATCH", ["Target Mod 1.0"], "MISMATCH", "UNVERIFIED")
                         and "patch_for" not in mk([])["entry"])
         app_seen = []
-        out_bad = cpp.publish_candidates(object(), self.CATALOGUE, rep_pc, [mk(["Something Else.esp"])], apply_fn=lambda _c, _cat, r, **kw: app_seen.append((r, kw)), page=self.base / "x.html")
+        out_bad = cpp.publish_candidates(object(), self.CATALOGUE, rep_pc, [mk(["Something Else.esp"])], apply_fn=lambda _c, _cat, r, **kw: app_seen.append((r, kw)))
         self.assertEqual(([], [], 777, ["Target - Other Patch.esp"]), (app_seen, out_bad["selected"], out_bad["mismatches"][0]["modid"], out_bad["mismatches"][0]["wanted"]))
         out_ok = cpp.publish_candidates(object(), self.CATALOGUE, rep_pc, [mk(["Target - Other Patch.esp"])], apply_fn=lambda _c, _cat, r, **kw: app_seen.append((r, kw)))
         self.assertEqual((["Target Mod 1.0"], []), (app_seen[0][0][0]["entry"]["patch_for"], out_ok["mismatches"]))
         fomod = {"url": "https://www.nexusmods.com/skyrimspecialedition/mods/777?file_id=55", "verdict": "REVIEW", "file_id": 55, "manifest": {"known": True, "plugins": ["Target - Other Patch.esp"], "fomod": True}, "entry": {"name": "Other Patch", "kind": "nexus", "modid": 777, "fileid": 55, "archive": "o.zip"}}
         ctx_cls, c2 = type("Ctx", (), {"rules": {}}), []
-        out_f1 = cpp.publish_candidates(ctx_cls(), self.CATALOGUE, rep_sc, [fomod], apply_fn=lambda *a, **k: c2.append(k), page=self.base / "p.html")
-        self.assertEqual(([], [], None, [(777, 55)]), (c2, out_f1["selected"], out_f1["page"], [(i["modid"], i["fileid"]) for i in out_f1["needs_fomod_pin"]]))
+        out_f1 = cpp.publish_candidates(ctx_cls(), self.CATALOGUE, rep_sc, [fomod], apply_fn=lambda *a, **k: c2.append(k))
+        self.assertEqual(([], [], [(777, 55)]), (c2, out_f1["selected"], [(i["modid"], i["fileid"]) for i in out_f1["needs_fomod_pin"]]))
         ctx_cls.rules = {"fomod_choices": {"777:55": {"option": 1}}}
-        out_f2 = cpp.publish_candidates(ctx_cls(), self.CATALOGUE, rep_sc, [fomod], apply_fn=lambda *a, **k: c2.append(k), page=self.base / "p.html")
-        self.assertEqual((1, [], []), (len(c2), out_f2["needs_fomod_pin"], cpp.click_entries(rep_sc, [{"url": "u", "verdict": "NEEDS_CHOICE", "entry": None}, {"url": "v", "verdict": "REJECT", "entry": {"modid": 1, "fileid": 2, "name": "x"}}])))
+        out_f2 = cpp.publish_candidates(ctx_cls(), self.CATALOGUE, rep_sc, [fomod], apply_fn=lambda *a, **k: c2.append(k))
+        self.assertEqual((1, []), (len(c2), out_f2["needs_fomod_pin"]))
         a, b = self.report(["Target.esp", "Other.esp"]), self.report(["Target.esp", "Other.esp"])
         path = cpp.write_report(self.base / "profile", a)
         loaded = json.loads(path.read_text(encoding="utf-8"))
@@ -219,15 +214,11 @@ class AdditionalFile(FakeMO2, unittest.TestCase):
         self.assertIn(self.screen(200, ["Data/Apothecary - Rare Curios Patch.esp"])["verdict"], ("ALREADY_INSTALLED", "UPDATE_AVAILABLE"))
         row = self.screen(200, ["Data/Apothecary - Rare Curios Patch.esp"], additional_file=True)
         e = row["entry"]
-        self.assertEqual(("ACCEPT", (52130, 200), True, True, ["Apothecary - Rare Curios Patch.esp"], None),
-                         (row["verdict"], (e["modid"], e["fileid"]), e["name"] != "Apothecary 1.3.9", "Rare Curios Patch" in e["name"], e["plugins"], row["translation_row"]))
+        self.assertEqual(("ACCEPT", (52130, 200), True, True, ["Apothecary - Rare Curios Patch.esp"]),
+                         (row["verdict"], (e["modid"], e["fileid"]), e["name"] != "Apothecary 1.3.9", "Rare Curios Patch" in e["name"], e["plugins"]))
         self.assertEqual("ALREADY_INSTALLED", self.screen(100, ["Data/Apothecary.esp"], additional_file=True)["verdict"])
         dup = self.screen(200, ["Data/Apothecary.esp"], additional_file=True)
         self.assertEqual(("REJECT", True), (dup["verdict"], "duplicate plugin" in " ".join(dup["reasons"])))
-        bad = self.screen(200, ["Data/Apothecary - Rare Curios Patch.esp"], additional_file=True)
-        bad["url"] = URL
-        with self.assertRaisesRegex(modops.ModopsError, "duplicate or already installed"):
-            add.apply_selected(self.ctx, self.catalogue, [bad], selected_keys=[add.selection_key(bad)])
         row["url"], row["entry"]["patch_for"] = URL, ["Apothecary 1.3.9"]
         res = add.apply_selected(self.ctx, self.catalogue, [row], selected_keys=[add.selection_key(row)])
         entries = modops.load_json(self.ctx.catalogue)["entries"]
@@ -235,6 +226,8 @@ class AdditionalFile(FakeMO2, unittest.TestCase):
                          (len(res["applied"]), sorted((x["modid"], x["fileid"]) for x in entries if x["modid"] == 52130),
                           next(x for x in entries if x.get("fileid") == 200)["patch_for"], len({x["name"].casefold() for x in entries}),
                           "file_id=200" in (self.ctx.downloads / "modops-nexus-click.html").read_text(encoding="utf-8")))
+        with self.assertRaisesRegex(modops.ModopsError, "duplicate Nexus modid/fileid"):  # another file of the page is welcome, the same one is not
+            add.apply_selected(self.ctx, modops.load_json(self.ctx.catalogue), [row], selected_keys=[add.selection_key(row)])
     def test_two_patch_files_and_update_isolation(self):
         files = self.FILES + [{"fileId": 300, "category": "OPTIONAL", "name": "Apothecary - Wyrmstooth Patch", "version": "1.0"}]
         rows = []
@@ -277,7 +270,8 @@ class RealCatalogue(unittest.TestCase):
         self.assertIn("BetterQuestObjectives-AlternateStartPatch.esp", self.rows[EBQO]["disabled_plugins"])
         for name in (LAL, NB):
             r = self.rows[name]
-            self.assertTrue(r["enabled"] is False and r["keep_installed"] is True and "inc" in r["disabled_reason"] and "Alternate Perspective" in r["disabled_reason"])
+            why = r.get("disabled_reason") or r["exclude_reason"]
+            self.assertTrue(r["enabled"] is False and r["keep_installed"] is True and "inc" in why and "Alternate Perspective" in why)
         off = {LAL.casefold(), NB.casefold()}
         for row in self.catalog["entries"]:
             if row.get("enabled", True):
@@ -331,7 +325,7 @@ class GoPlanAndRequirements(FakeMO2, unittest.TestCase):
         (self.ctx.profile_dir / "plugins.txt").write_text(f"*Base.esp\n*{LAL_PLUGINS[0]}\n*Needs LAL.esp\n", encoding="utf-8")
         sel = modops.read_catalogue(self.ctx)
         self.assertEqual(["Base"], [e["name"] for e in sel])
-        self.assertNotIn(LAL, [p.name for p in modops._prune_plan(self.ctx, sel, False)[2]["mods"]])
+        self.assertNotIn(LAL, [p.name for p in modops._prune_plan(self.ctx, sel, False)[1]["mods"]])
         self.assertEqual([], [p for p in modops.stale_owned_mods(self.ctx, sel) if p.name == LAL])
         modops.write_profile(self.ctx, sel)
         ml = (self.ctx.profile_dir / "modlist.txt").read_text(encoding="utf-8").splitlines()
@@ -341,12 +335,7 @@ class GoPlanAndRequirements(FakeMO2, unittest.TestCase):
         shutil.rmtree(self.mo2 / "mods" / LAL)
         self.catalogue([self.entry("Base"), self.entry("Gone", enabled=False)])
         (self.mo2 / "mods/Gone").mkdir()
-        self.assertEqual(["Gone"], [p.name for p in modops._prune_plan(self.ctx, modops.read_catalogue(self.ctx), False)[2]["mods"]])
-        txt = (ROOT / "tools/modops.py").read_text(encoding="utf-8")
-        go = txt[txt.index("def run_go("):]
-        snap = go.index("snap=snapshot(ctx,mods=touched")
-        self.assertTrue(snap < go.index("write_profile(ctx,entries)") and snap < go.index("retire_stale_owned_mods(ctx, stale_owned)"))
-        self.assertIn("include_profile=True", txt[txt.index("def snapshot("):][:120])
+        self.assertEqual(["Gone"], [p.name for p in modops._prune_plan(self.ctx, modops.read_catalogue(self.ctx), False)[1]["mods"]])
         self.plugin_file("Active Mod", "Active.esp", text="Iron Sword")
         self.plugin_file("Disabled Start", LAL_PLUGINS[0], text="Start Sword")
         self.plugin_file("Other Mod", "Other.esp", text="Steel Sword")
@@ -380,11 +369,10 @@ class GoPlanAndRequirements(FakeMO2, unittest.TestCase):
         row = add.screen_one("https://www.nexusmods.com/skyrimspecialedition/mods/4939", cat, ctx=self.ctx, nexus=lambda _: info, rules=self.rules)
         self.assertEqual("REJECT", row["verdict"])
         self.assertTrue("alternate-start" in " ".join(row["reasons"]) and AP in " ".join(row["reasons"]))
-        self.assertEqual((("alternate-start", [AP]), (None, [])),
-                         (add.hard_opposite(self.rules, cat["entries"], 4939), add.hard_opposite(self.rules, cat["entries"], 50307)))
+        self.assertEqual([], add.exclusive_conflicts(self.rules, [*cat["entries"], {"name": "", "modid": 50307}]))
         self.ctx.catalogue = ROOT / "config/modlist-catalog.json"
         for name in (NB, LAL):
             (self.mo2 / "mods" / name).mkdir(parents=True, exist_ok=True)
             (self.mo2 / "mods" / name / ".modops-install.json").write_text("{}", encoding="utf-8")
-        self.assertEqual(([], []), ([p.name for p in modops._prune_plan(self.ctx, [], False)[2]["mods"] if p.name in (NB, LAL)],
+        self.assertEqual(([], []), ([p.name for p in modops._prune_plan(self.ctx, [], False)[1]["mods"] if p.name in (NB, LAL)],
                                     [p.name for p in modops.stale_owned_mods(self.ctx, []) if p.name in (NB, LAL)]))

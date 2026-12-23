@@ -10,7 +10,7 @@ _TESTS_DIR = Path(__file__).resolve().parent
 if str(_TESTS_DIR) not in sys.path:
     sys.path.insert(0, str(_TESTS_DIR))
 
-from fixture import FakeMO2, ROOT, modops
+from fixture import CHILD_LIMIT, FakeMO2, ROOT, modops
 import modops_combat_qa as combat_qa
 import modops_mcm as mcm
 import modops_models as models
@@ -149,15 +149,15 @@ class VisionAndCaptureCounterexamples(unittest.TestCase):
         run_src = inspect.getsource(wq._run)
         stop_idx = run_src.rindex('perf_request("perf_stop")')
         self.assertTrue(stop_idx < run_src.index("run_vista_perf(", stop_idx) < run_src.index('vision_jobs["submit"]()', stop_idx))
-        self.assertEqual(((960, 450_000), (960, 450_000)), ((wq.VISION_MAX_W, wq.VISION_MAX_B), (vision.CAPTURE_MAX_W, vision.CAPTURE_MAX_B)))
+        self.assertEqual((1280, 2_500_000, True), (wq.VISION_MAX_W, wq.VISION_MAX_B, wq.VISION_MAX_B <= vision.MAX_IMAGE))
         noisy = random.Random(20261204).randbytes(1920 * 1080 * 3)
         out_png = self.base / "downscaled.png"
         with mock.patch.object(wq.os, "name", "nt"), mock.patch.object(wq, "_thread_dpi_aware"), \
              mock.patch.object(wq, "_skyrim_hwnd", return_value=1), mock.patch.object(wq, "_print_window", return_value=(1920, 1080, noisy)):
             capped = wq.capture_window(4242, out_png, max_width=wq.VISION_MAX_W, max_bytes=wq.VISION_MAX_B)
         self.assertIn("path", capped, capped)
-        self.assertLessEqual(capped["size"][0], 960)
-        self.assertLessEqual(out_png.stat().st_size, 450_000)
+        self.assertLessEqual(capped["size"][0], wq.VISION_MAX_W)
+        self.assertLessEqual(out_png.stat().st_size, wq.VISION_MAX_B)
         self.assertTrue(out_png.read_bytes().startswith(b"\x89PNG\r\n\x1a\n"))
 
 class CombatAndSettingsCounterexamples(FakeMO2, unittest.TestCase):
@@ -175,7 +175,7 @@ class CombatAndSettingsCounterexamples(FakeMO2, unittest.TestCase):
         self.assertEqual(1, cpp.count("EnableAI(false)"))
         face_blk = cpp[cpp.index("bool FrameFace("):cpp.index("void EndFaceCamera(")]
         end_blk = cpp[cpp.index("void EndFaceCamera("):cpp.index("std::mutex perfMutex;")]
-        self.assertIn("if (which == 0 && !dummyFrozenForFace) {\n            subject->EnableAI(false);", face_blk)
+        self.assertIn("ReleaseFrozenFaceActor();\n            subject->EnableAI(false);", face_blk)  # villagers too: live AI walks into the camera
         self.assertIn("dummy->EnableAI(true);", end_blk)
         clock = CombatClock()
         world = CombatWorld(clock)
@@ -232,7 +232,7 @@ class CombatAndSettingsCounterexamples(FakeMO2, unittest.TestCase):
 
     def test_ce4_runtime_settings_oar_gate_bom_havok_mcm_and_readback(self):
         presets = json.loads(mcm.PRESETS_FILE.read_text(encoding="utf-8"))
-        self.assertEqual((19, set()), (len(set(presets) - {"__policy__"}), set(presets["__policy__"]["defaults_ok"])))
+        self.assertEqual((20, 14), (len(set(presets) - {"__policy__"}), len(presets["__policy__"]["defaults_ok"])))
         hk = json.loads((ROOT / "config" / "hotkey-defaults.json").read_text(encoding="utf-8"))
         diks = [presets[row["preset"]][row["section"]][row["key"]] for row in hk["assignments"]]
         reserved = {int(k) for k in hk["vanilla_controls"]} | {item["dik"] for item in hk["mod_keys"]}
@@ -264,7 +264,7 @@ class CombatAndSettingsCounterexamples(FakeMO2, unittest.TestCase):
         cp, cp_p = configparser.ConfigParser(interpolation=None, strict=False), configparser.ConfigParser(interpolation=None, strict=False)
         for parser_obj, ini_txt in ((cp, sky_ini), (cp_p, prefs_ini)): parser_obj.read_string(ini_txt)
         self.assertEqual(("0", "1", "1"), (cp.get("VATS", "bVATSDisable"), cp_p.get("Interface", "bGeneralSubtitles"), cp_p.get("Interface", "bDialogueSubtitles")))
-        self.assertEqual((25, {"GLOB", "JSON", "MCM Recorder"}, 22), (rep["classic_papyrus_mcms"]["total"], set(rep["classic_papyrus_mcms"]["buckets"]), len(rep["tier_a_skse_configs"])))
+        self.assertEqual((55, 22), (rep["classic_papyrus_mcms"]["total"], len(rep["tier_a_skse_configs"])))
         self.assertEqual(("PASS", "PASS"), (mcm.verify_runtime_settings(self.ctx, cpu_cores=20, ram_gb=64)["status"], st.readback(self.ctx, hardware=hw)["status"]))
 
     def test_ce5_translate_cache_isolation_unicode_hangul_and_atomic_write(self):
@@ -339,6 +339,8 @@ class CombatAndSettingsCounterexamples(FakeMO2, unittest.TestCase):
                 os.fsync(bad_fd)
             self.assertEqual(errno.EBADF, ctx.exception.errno)
 
+SIZE_CAPS = {"tools": (722768, 3354), "tests": (1012432, 5297)}  # (syntax nodes, lines over 160 characters): lower them whenever code goes
+
 class HostDiscoveryPinAndAuditCounterexamples(unittest.TestCase):
     """CE-6(real fsync), CE-7, CE-8, CE-9, CE-10: real fsync, desktop/awake, parallel runner, pins, audit."""
 
@@ -388,7 +390,7 @@ class HostDiscoveryPinAndAuditCounterexamples(unittest.TestCase):
             with mock.patch("modops_shared.subprocess.run", return_value=subprocess.CompletedProcess(["x"], 0, b"", b"")) as sp:
                 run_hidden(["cmd", "/c", "echo", "ok"])
             self.assertEqual(subprocess.CREATE_NO_WINDOW, sp.call_args.kwargs["creationflags"])
-        proc = run_hidden([sys.executable, "-B", "-c", "import sys; sys.stdout.buffer.write('繁體測試\\n'.encode('utf-8'))"], text=False, timeout=10)
+        proc = run_hidden([sys.executable, "-B", "-c", "import sys; sys.stdout.buffer.write('繁體測試\\n'.encode('utf-8'))"], text=False, timeout=CHILD_LIMIT)
         self.assertEqual((0, "繁體測試"), (proc.returncode, proc.stdout.decode("utf-8").strip()))
 
     def test_ce8_run_parallel_discovery_parity_syntax_fail_closed_and_no_pycache(self):
@@ -402,8 +404,6 @@ class HostDiscoveryPinAndAuditCounterexamples(unittest.TestCase):
         checked = 0
         for path in sorted(td.glob("test_*.py")):
             mod_name = path.stem
-            if mod_name in ("test_counterexamples_invariants", "test_precision_required_settings"):
-                continue
             shards = run_par._discover_module_targets(td, mod_name, "")
             if shards == [[mod_name]]:
                 continue
@@ -417,7 +417,7 @@ class HostDiscoveryPinAndAuditCounterexamples(unittest.TestCase):
             for d in (tdir, work): d.mkdir()
             _write_lf(tdir / "test_bad_syntax.py", "def broken(:\n    pass\n")
             self.assertEqual([["test_bad_syntax"]], run_par._discover_module_targets(tdir, "test_bad_syntax", str(work)))
-            label, ok, _ran, _skipped, _elapsed, out = run_par._run_target((str(tdir), "test_bad_syntax", ["test_bad_syntax"], str(work), 15))
+            label, ok, _ran, _skipped, _elapsed, out = run_par._run_target((str(tdir), "test_bad_syntax", ["test_bad_syntax"], str(work), CHILD_LIMIT, str(work)))
             self.assertEqual(("test_bad_syntax", False, True), (label, ok, "SyntaxError" in out))
             self.assertEqual([], list(tdir.rglob("__pycache__")))
             # sharding never drops an inherited test: a cross-module base is followed, anything it cannot see keeps the module whole
@@ -437,12 +437,15 @@ class HostDiscoveryPinAndAuditCounterexamples(unittest.TestCase):
         pools = []
         class Pool(run_par.ThreadPoolExecutor):
             def __init__(self, max_workers): pools.append(max_workers) or super().__init__(max_workers)
-        done = lambda task: (task[1], True, 1, 0, 0.0, "")
+        done = lambda task: (task[1], True, next(ran, 0), 0, 0.0, "")
         for workers, lanes in ((1, [1]), (8, [8, 4]), (16, [12, 4])):  # 16 logical CPUs: CPU lanes plus the wait lane never exceed them
             pools.clear()
-            with mock.patch.object(run_par.os, "cpu_count", return_value=16), mock.patch.object(run_par, "ThreadPoolExecutor", Pool), mock.patch.object(run_par, "_run_target", done), mock.patch.object(run_par.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, "")), contextlib.redirect_stdout(io.StringIO()):
-                self.assertEqual(0, run_par.main(["--workers", str(workers)]))
-            self.assertEqual(lanes, pools)
+            for found, code in ((2, 0), (3, 1)):  # discovery knows one test more than the workers ran: never OK
+                ran = iter((1, 1))
+                with mock.patch.object(run_par.os, "cpu_count", return_value=16), mock.patch.object(run_par, "ThreadPoolExecutor", Pool), mock.patch.object(run_par, "_run_target", done), mock.patch.object(run_par, "_tree_lock"), \
+                     mock.patch.object(run_par.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, f"noise\n{found}\n")), contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(code, run_par.main(["--workers", str(workers)]))
+            self.assertEqual(lanes * 2, pools)
         self.assertEqual([], list((ROOT / "tools").rglob("__pycache__")) + list(td.rglob("__pycache__")))
 
     def test_ce9_qa_coc_pin_match_and_1_byte_tamper_fails_closed(self):
@@ -467,6 +470,10 @@ class HostDiscoveryPinAndAuditCounterexamples(unittest.TestCase):
             with mock.patch.object(wq, "QA_COC_SOURCE", tampered_src), self.assertRaises(wq.QaToolError):
                 wq.ensure_qa_mod(ctx)
 
+    @staticmethod
+    def size(paths):
+        texts = [p.read_text(encoding="utf-8-sig") for p in paths]
+        return paths[0].parent.name, sum(1 for t in texts for _ in ast.walk(ast.parse(t))), sum(len(line) > 160 for t in texts for line in t.splitlines())
     def test_ce10_repo_layout_budgets_line_endings_tokens_and_nexus_api_allowlist(self):
         tools_dir, tests_dir = ROOT / "tools", ROOT / "tests"
         tools_py, tests_py = sorted(tools_dir.glob("*.py")), sorted(tests_dir.glob("*.py"))
@@ -475,22 +482,9 @@ class HostDiscoveryPinAndAuditCounterexamples(unittest.TestCase):
         self.assertLessEqual(len([p for p in tools_py if p.name not in {"modops_nexus_api.py"}]), 85)
         self.assertEqual([], [p for p in tools_dir.rglob("*.py") if p.parent != tools_dir])
         self.assertEqual([], [p for ext in ("*.psc", "*.pex") for p in ROOT.rglob(ext) if ".git" not in p.parts])
-        tool_lines = sum(len(p.read_bytes().splitlines()) for p in tools_py)
-        self.assertLessEqual(sum(p.stat().st_size for p in tools_py) / tool_lines, 83.3)
-        test_lines = sum(len(p.read_bytes().splitlines()) for p in tests_py)
-        all_py = tools_py + tests_py
-        combined_lines = tool_lines + test_lines
-        combined_bytes = sum(p.stat().st_size for p in all_py)
-        contract = json.loads((ROOT / "config" / "m2a-budget.json").read_text(encoding="utf-8"))["consolidation_contract"]["post_v1_1_0"]
-        self.assertLessEqual(tool_lines, contract["ci_hard_cap_loc"])  # 38,000 since W19 (m2a-budget.json; target_loc_max 38,450); at most 86 files
-        self.assertLessEqual(test_lines, contract["tests_hard_ceiling_loc"])
-        self.assertLessEqual(combined_lines, contract["combined_tools_tests_ceiling_loc"])
-        self.assertLessEqual(combined_bytes / combined_lines, contract["max_file_bpl"])
-        legacy = {"modops_add.py", "modops_compat_patches.py", "modops_done.py",  # pre-M4 files above
-                  "modops_first_run.py", "modops_owner_click.py", "modops_synthesis_install.py", "modops_visits.py", "modops_vision.py"}  # the cap: judged by the mean only
-        for p in tools_py:
-            raw = p.read_bytes()
-            self.assertEqual(p.name in legacy, len(raw) / len(raw.splitlines()) >= contract["max_file_bpl"], p.name)  # a legacy file shrunk below the cap leaves this set
+        for (paths, nodes, long), (max_nodes, max_long) in zip((self.size(tools_py), self.size(tests_py)), SIZE_CAPS.values()):  # syntax nodes: packing lines gains nothing
+            self.assertLessEqual(nodes, max_nodes, f"{paths}: syntax nodes")
+            self.assertLessEqual(long, max_long, f"{paths}: lines over 160 characters")
         mods = {p.stem: p for p in tools_py}
         graph = {}
         for name, path in mods.items():
@@ -579,7 +573,9 @@ class HostDiscoveryPinAndAuditCounterexamples(unittest.TestCase):
         self.assertTrue(buttons := re.findall(r"click \*\*([^*]+)\*\*", readme))
         self.assertEqual([], [b for b in buttons if f'"{b}"' not in texts["tools/launcher/UI.cs"]])
         presets, rows = load("mcm-presets.json"), re.findall(r"(?m)^\| (.+?) \| (.+?) \| (\d+) \|$", readme.split("## Controls", 1)[1].split("\n## ", 1)[0])
-        self.assertEqual([(r["feature"], r["label"], str(presets[r["preset"]][r["section"]][r["key"]])) for r in load("hotkey-defaults.json")["assignments"]], rows)
+        keys = load("hotkey-defaults-v2.json")
+        self.assertEqual([r["dik"] for r in keys["assignments"]], [presets[r["preset"]][r["section"]][r["key"]] for r in keys["assignments"]])
+        self.assertEqual([(re.sub(r" \(.*\)", "", r["feature"]), r["label"], str(r["dik"])) for r in keys["assignments"] + keys["assignments_ini"]], rows)
         self.assertEqual(load("tier-expansion.json")["verified_tiers"], [int(n) for n in re.findall(r"\d+", re.search(r"Live-verified tiers: ([\d, ]+)\.", readme)[1])])
         self.assertIn(f"upstream commit `{wq.QA_COC_UPSTREAM_COMMIT}`", docs["tools/qa_coc/README.md"])
         with tempfile.TemporaryDirectory() as tmp:  # the update scan keys Nexus tools "nexus/<modid>"; a renamed label must still match

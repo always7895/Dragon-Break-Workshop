@@ -38,7 +38,7 @@ class Config(unittest.TestCase):
             r = rows[repo]
             self.assertEqual(("github", "github", plugs, True, bool(plugs) or None),
                              (r["kind"], r["platform"], r["plugins"], r["plugins_verified"], r.get("esl")), repo)
-        others = (ROOT / "config" / "modlist-catalog.json").read_text(encoding="utf-8") + (ROOT / "config" / "direct-mirrors.json").read_text(encoding="utf-8")
+        others = (ROOT / "config" / "direct-mirrors.json").read_text(encoding="utf-8")
         self.assertEqual([], [r for r in NEW if r.casefold() in others.casefold()])
         self.assertEqual(len(rows), len({r["name"].casefold() for r in rows.values()}))
 
@@ -119,14 +119,12 @@ class Curation(FakeCuration, unittest.TestCase):
         seen = []
         def fake_batch(ctx, tier, *, click_output, texture_tier, zero_full_slots, **_kw):
             seen.append((texture_tier, zero_full_slots))
-            src.write_click_list_html(click_output, "w", [])
-            return tier_batch(1, 1, 0, 1)
+            return {**tier_batch(1, 1, 0, 1), "click_rows": []}
         page = self.base / "up.html"
         def run(target=2000, **kw):
             with mock.patch.object(src, "curate_tier_batch", fake_batch):
                 rep = src.curate_to_tier(self.ctx, target, click_output=page, include_tier_upgrades=True, **kw)
-            rows = json.loads(page.with_suffix(".json").read_text(encoding="utf-8"))["rows"]
-            return rep, [(r["reason"], r["fileid"]) for r in rows]
+            return rep, [(r["reason"], r["fileid"]) for r in rep["click_rows"]]
         rep, rows = run()
         self.assertEqual((None, [("2K_TEXTURE_UPGRADE", 12)], None), (rep["texture_tier"], rows, rep["hardware_advisory"]))
         for tier, fid in (("1K", 11), ("4K", 14)):
@@ -143,21 +141,6 @@ class Curation(FakeCuration, unittest.TestCase):
         self.assertEqual(("1K", None), (run(2500)[0]["texture_tier"], run(2500)[0]["hardware_advisory"]))
         with self.assertRaises(ValueError):
             src.curate_to_tier(self.ctx, 2000, texture_tier="8K")
-
-    def test_click_page_is_interactive_offline_and_sidecar_exact(self):
-        page = self.base / "click.html"
-        rows = [{"modid": 1, "fileid": 2, "name": "A&B", "category": "</script><b>", "reason": "CLICK_REQUIRED"},
-                {"modid": 3, "fileid": 4, "name": "C", "category": "Quests"}]
-        src.write_click_list_html(page, "T", rows)
-        text = page.read_text(encoding="utf-8")
-        self.assertTrue(text.startswith("<!doctype html>") and "<ol>\n<li><a href=" in text and "localStorage" in text and 'id="hide"' in text)
-        self.assertIn('<li><a href="https://www.nexusmods.com/skyrimspecialedition/mods/1?tab=files&amp;file_id=2" target="_blank" '
-                      'rel="noopener noreferrer">A&amp;B</a> (CLICK_REQUIRED)</li>', text)
-        self.assertEqual((1, 1), (text.count("</script>"), text.count("<script")))
-        self.assertFalse(any(s in text for s in ("<script src", "window.open", "http://", "fetch(")))
-        self.assertEqual({"title": "T", "count": 2, "rows": rows}, json.loads(page.with_suffix(".json").read_text(encoding="utf-8")))
-        src.write_click_list_html(page, "T", [])
-        self.assertNotIn("<script", page.read_text(encoding="utf-8"))
 
     def test_cli_flags_mutex_and_forwarding(self):
         base = expand_args(curate=True)
@@ -238,14 +221,6 @@ class Curation(FakeCuration, unittest.TestCase):
         ]}), encoding="utf-8")
         rg = src.curate_tier_batch(self.ctx, 2000, target_count=1, discover=False, zero_full_slots=True, global_sources_path=gpath, slots_path=self.slots, github_fn=github_release, inspect_plugins_fn=lambda _r, _p: ["A.esp", "UnexpectedFull.esp"])
         self.assertEqual(0, rg["count"])
-        # P2-1: javascript: URI stripped to safe Nexus https:// URL; safe Object.create(null) + auxclick
-        xss_page = self.base / "xss.html"
-        src.write_click_list_html(xss_page, "XSS", [{"modid": 42, "fileid": 99, "name": "Bad", "url": "javascript:alert(1)"}])
-        htxt = xss_page.read_text(encoding="utf-8")
-        self.assertNotIn("javascript:", htxt)
-        self.assertIn("https://www.nexusmods.com/skyrimspecialedition/mods/42?tab=files&amp;file_id=99", htxt)
-        self.assertIn("Object.create(null)", htxt)
-        self.assertIn("auxclick", htxt)
         # P2-2 & P2-3: --plan-ceiling + --include-4k/--texture-tier conflicts
         base = expand_args(plan_ceiling=True, texture_tier="1K")
         with mock.patch.object(modops, "Context", return_value=self.ctx), self.assertRaises(modops.ModopsError):

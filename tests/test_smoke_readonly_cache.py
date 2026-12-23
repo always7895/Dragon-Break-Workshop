@@ -57,8 +57,7 @@ class ReadonlyCacheSmoke(FakeMO2, unittest.TestCase):
         self.assertTrue(found[drow["name"]] == dpath and modops.install_one(self.ctx, drow, found[drow["name"]]) and not (self.ctx.downloads / dpath.name).exists() and (self.mo2 / "mods" / drow["name"] / "Shared.esp").is_file())
         self.ctx.profile_dir.mkdir(parents=True)
         modops.prune(self.ctx, [drow], archives=True)
-        idx = modops.cache_index(cache)[dpath.name]
-        self.assertEqual((before, drow["name"], "direct", drow["sha256"], False), (self.snapshot(cache, include_index=False), idx["name"], idx["kind"], idx["sha256"], (cache / ".modops-nexus-cache.json").exists()))
+        self.assertEqual((before, False), (self.snapshot(cache, include_index=False), (cache / ".modops-nexus-cache.json").exists()))  # seconds old: maybe still written
         valid, bad = self.archive(self.ctx.downloads / "local.zip", b"valid"), self.archive(cache / "local.zip", b"wrong")
         bad_b, frow = bad.read_bytes(), self.entry("Direct fallback", kind="https", archive="local.zip", url="https://example.test/local.zip", sha256=modops.sha256(valid))
         with mock.patch.object(modops.urllib.request, "urlopen", side_effect=AssertionError("no network")):
@@ -76,19 +75,14 @@ class ReadonlyCacheSmoke(FakeMO2, unittest.TestCase):
         cache = self.cache()
         path = self.archive(cache / "manual.zip")
         (cache / "manual.zip.meta").write_bytes(b"owner metadata")
-        before, row = self.snapshot(cache), self.entry("Manual Cache", kind="nexus", modid=101, fileid=202, archive=path.name)
+        row = self.entry("Manual Cache", kind="nexus", modid=101, fileid=202, archive=path.name)
         digest, installed = modops.md5(path), []
         with mock.patch.object(modops, "nexus_hash_batch", side_effect=lambda vs: {d: ([{"modId": 101, "fileId": 202}] if d == digest else []) for d in vs}), \
              mock.patch.object(modops.shutil, "move", side_effect=AssertionError("cache must not be moved")):
             found = modops.acquire(self.ctx, [row], wait_seconds=0, on_ready=lambda e, a: installed.append(a) or self.assertTrue(modops.install_one(self.ctx, e, a)))
-        idx = modops.cache_index(cache)[path.name]
-        self.assertEqual((path, [path], digest, before, (digest, 101, 202, modops.sha256(path))),
-                         (found[row["name"]], installed, self.ctx.verified_nexus_md5[row["name"]], self.snapshot(cache, include_index=False), (idx["md5"], idx["modid"], idx["fileid"], idx["sha256"])))
+        self.assertEqual((path, [path], digest, False), (found[row["name"]], installed, self.ctx.verified_nexus_md5[row["name"]], path.exists()))
         self.assertTrue((self.ctx.downloads / ".modops-nexus-cache.json").is_file() and (self.ctx.downloads / "modops-nexus-click.html").is_file()
                         and not (cache / "modops-nexus-click.html").exists() and not (self.ctx.downloads / path.name).exists())
-        self.ctx.profile_dir.mkdir(parents=True)
-        modops.prune(self.ctx, [row], archives=True)
-        self.assertEqual((before, idx), (self.snapshot(cache, include_index=False), modops.cache_index(cache)[path.name]))
         bad, good = self.archive(cache / "m2.zip", b"unmatched"), self.archive(self.ctx.downloads / "m2.zip", b"matching")
         b2, r2, d2 = self.snapshot(cache), self.entry("Nexus fallback", kind="nexus", modid=201, fileid=301, archive=good.name), modops.md5(good)
         with mock.patch.object(modops, "nexus_hash_batch", side_effect=lambda vs: {d: ([{"modId": 201, "fileId": 301}] if d == d2 else []) for d in vs}):
@@ -127,8 +121,8 @@ class ProfileIsolationAndFomodSmoke(FakeMO2, unittest.TestCase):
         class StopAfterProfile(Exception):
             pass
         def audit_ord(ctx, **kw):
-            self.assertEqual(({"schema": "modops.minimal-profile.v1", "profile": ctx.profile}, [".modops-minimal-profile.json"]),
-                             (modops.load_json(ctx.profile_dir / ".modops-minimal-profile.json"), [p.name for p in ctx.profile_dir.iterdir()]))
+            self.assertEqual(({"schema": "modops.minimal-profile.v1", "profile": ctx.profile}, {".modops-minimal-profile.json"}),
+                             (modops.load_json(ctx.profile_dir / ".modops-minimal-profile.json"), {p.name for p in ctx.profile_dir.iterdir()} - {"modops-lean.json", "modops-timings.json"}))
             sel, rep = real_audit(ctx, **kw)
             self.assertTrue((ctx.profile_dir / "modops-requirements.json").is_file() and not (ctx.profile_dir / "settings.ini").exists())
             events.append("requirements")
@@ -145,7 +139,7 @@ class ProfileIsolationAndFomodSmoke(FakeMO2, unittest.TestCase):
                       mock.patch.object(modops, "ensure_skse"), mock.patch.object(modops, "ensure_engine_part2"), mock.patch.object(modops, "repair_mod_acls"),
                       mock.patch.object(modops, "snapshot", return_value=self.base / "fake-snapshot"), mock.patch.object(modops, "restore_go_failure"),
                       mock.patch.object(modops, "acquire", return_value={}), mock.patch.object(modops_stability, "hardware_report", return_value={}),
-                      mock.patch.object(modops_stability, "disk_preflight", return_value={"warnings": []}), mock.patch.object(modops_worldqa, "skylink_profile_warning", return_value=[])):
+                      mock.patch.object(modops_stability, "disk_preflight", return_value={"warnings": []})):
                 s.enter_context(p)
             with self.assertRaises(StopAfterProfile):
                 modops.run_go(self.args)

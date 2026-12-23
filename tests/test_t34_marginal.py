@@ -5,6 +5,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "tools"), str(ROOT / "tests")]
+import fixture  # noqa: F401  a quiet PC
 import modops_uiqa as uiqa  # noqa: E402
 from test_t20_qa import FakeNative, FakeSender  # noqa: E402
 

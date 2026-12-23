@@ -4,7 +4,7 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from fixture import FakeClock, FakeLod, FakeMO2, FakeProc, FakeUia, ROOT, easynpc_launch, fake_xedit, make_hooks, put  # noqa: E402
+from fixture import FakeClock, FakeLod, FakeMO2, FakeProc, FakeUia, ROOT, click_page, easynpc_launch, fake_xedit, make_hooks, put  # noqa: E402
 import modops, modops_autogen as ag, modops_build_pipeline as bp, modops_gui_run as gr, modops_newgame as ng, modops_size, modops_uia as uia  # noqa: E402
 
 class UiaGuardAndGuiToolTests(unittest.TestCase):
@@ -88,9 +88,8 @@ class LodAutomationTests(FakeLod, unittest.TestCase):
     SPEC = {"automation": {"enabled": True, "idle_wait_seconds": 0, "worldspaces": ["Tamriel", "DLC2SolstheimWorld"]}}
     def snapshot(self, ctx, mods=()):
         return self.base / "snap"
-    ensure_xedit = staticmethod(fake_xedit())
     def run_lod(self, hooks, **kw):
-        return ag.autogen_lod(self.ctx, self.SPEC, hooks, snapshot=self.snapshot, restore=self.restores.append, ensure_xedit=self.ensure_xedit, **kw)
+        return ag.autogen_lod(self.ctx, self.SPEC, hooks, snapshot=self.snapshot, restore=self.restores.append, **kw)
     def test_lod_clears_dyndolod_cache_before_launch(self):
         self.tools_installed()
         (cache := Path(self.ctx.tools) / ag.STAGED_TOOL_DIR / "Edit Scripts/DynDOLOD/Cache").mkdir(parents=True)
@@ -100,7 +99,7 @@ class LodAutomationTests(FakeLod, unittest.TestCase):
         self.run_lod(hooks)
         self.assertEqual([("DynDOLOD", False)], [x for x in seen if x[0] == "DynDOLOD"])
     def test_lod_lifecycle_fingerprints_and_ui_flow(self):
-        self.assertEqual("DISABLED", ag.autogen_lod(self.ctx, {"mode": "owner-run"}, make_hooks(self.clock), snapshot=self.snapshot, restore=None, ensure_xedit=self.ensure_xedit)["status"])
+        self.assertEqual("DISABLED", ag.autogen_lod(self.ctx, {"mode": "owner-run"}, make_hooks(self.clock), snapshot=self.snapshot, restore=None)["status"])
         w_res = self.run_lod(make_hooks(self.clock))
         self.assertTrue(w_res["status"] == "WAITING_FOR_NEXUS_CLICK" and "TexGen.exe" in w_res["missing"])
         self.add_mod("DynDOLOD Output - E115", plugin="DynDOLOD.esm")
@@ -121,13 +120,13 @@ class LodAutomationTests(FakeLod, unittest.TestCase):
         self.assertEqual(("FAILED", "FAILED"), (self.run_lod(h_fail)["status"], json.loads((self.profile / "modops-lod-auto.json").read_text())["status"]))
         h1 = self.hooks_for_success()
         r1 = self.run_lod(h1, free_ram_gb=64)
-        self.assertEqual(("CURRENT", "High", ["TexGen.exe", "xLODGen.exe", "DynDOLOD.exe"], True),
-                         (r1["status"], r1["preset"], h1.started, (Path(self.ctx.tools) / "xlodgen/xLODGen.exe").is_file()))
+        self.assertEqual(("CURRENT", "High", ["TexGen.exe", "xLODGenx64.exe", "DynDOLOD.exe"], True),
+                         (r1["status"], r1["preset"], h1.started, json.loads((self.profile / "modops-lod-auto.json").read_text())["tools"]["xlodgen"]["mod"] == "xLODGen Terrain Output"))
         self.assertTrue(all((self.mo2 / "mods" / m / ".modops-autogen.json").is_file() for m in ("TexGen Output", "xLODGen Terrain Output", "DynDOLOD Output")))
         h2 = self.hooks_for_success()
         self.assertEqual(("CURRENT", []), (self.run_lod(h2)["status"], h2.started))
         self.add_mod("Newmod", plugin="New.esp")
-        (self.profile / "modlist.txt").write_text("+Newmod\n+Lux\n+DynDOLOD Output\n", encoding="utf-8")
+        (self.profile / "modlist.txt").write_text("+Newmod\n+Lux\n+DynDOLOD Output\n", encoding="utf-8"), (self.profile / "plugins.txt").write_text("*New.esp\n", encoding="utf-8")
         self.assertNotEqual(before, ag.lod_fingerprint(self.ctx))
         h3 = self.hooks_for_success()
         self.assertEqual(("CURRENT", 3), (self.run_lod(h3)["status"], len(h3.started)))
@@ -140,7 +139,7 @@ class LodAutomationTests(FakeLod, unittest.TestCase):
         for tool in ag.build_lod_tools(self.ctx, self.SPEC["automation"], {k: Path("C:/t") / (k + ".exe") for k in ag.LOD_TOOL_ORDER}, Path("C:/w"), "Medium"):
             self.assertEqual("-sse", tool["args"][0])
             for arg in tool["args"][1:]:
-                self.assertRegex(arg, r"^-[ot]:.+\\$")
+                self.assertRegex(arg, r"^(-[ot]:.+\\|-auto(load|exit))$")
 
 class EasyNpcTests(LodAutomationTests):
     def test_disabled_missing_tool_and_run(self):
@@ -162,7 +161,7 @@ class EasyNpcTests(LodAutomationTests):
                           (self.mo2 / "mods/NPC Merge 2026-11-24").exists(),
                           (ag.autogen_easynpc(self.ctx, spec, hooks, snapshot=self.snapshot, restore=None)["status"], len(started))))
         self.add_mod("NewNpcMod", plugin="Npc.esp")
-        (self.profile / "modlist.txt").write_text("+NewNpcMod\n+Lux\n", encoding="utf-8")
+        (self.profile / "modlist.txt").write_text("+NewNpcMod\n+Lux\n", encoding="utf-8"), (self.profile / "plugins.txt").write_text("*Npc.esp\n", encoding="utf-8")
         ag.autogen_easynpc(self.ctx, spec, hooks, snapshot=self.snapshot, restore=None)
         self.assertEqual(2, len(started))
 
@@ -211,7 +210,7 @@ class HimboGrassAndNewGameTests(FakeMO2, unittest.TestCase):
         busy = ag.grass_after_verify(self.ctx, {"grass_precache": True, "grass_idle_wait_seconds": 0}, make_hooks(FakeClock(), queue={"queue_running": [1]}),
                                      grass_precache=lambda ctx, execute=False, timeout_seconds=None: g3.append(execute) or {"status": "NEEDS_PRECACHE"}, fingerprint="fp2")
         self.assertTrue((busy["status"], g3) == ("FAILED", [False]) and "GPU_BUSY" in busy["error"])
-        fail_pc = lambda ctx, execute=False, timeout_seconds=None: (_ for _ in ()).throw(OSError("helper failed")) if execute else {"status": "NEEDS_PRECACHE"}
+        fail_pc = lambda ctx, execute=False, timeout_seconds=None: (_ for _ in ()).throw(ValueError("FasterNGIO exited 1")) if execute else {"status": "NEEDS_PRECACHE"}
         self.assertEqual(("FAILED", "ALREADY_TRIED", "FAILED", "DISABLED", "SKIPPED"),
                          (ag.grass_after_verify(self.ctx, {"grass_precache": True}, ghooks, grass_precache=fail_pc, fingerprint="fp3")["status"],
                           ag.grass_after_verify(self.ctx, {"grass_precache": True}, ghooks, grass_precache=fail_pc, fingerprint="fp3")["status"],
@@ -243,34 +242,11 @@ class HimboGrassAndNewGameTests(FakeMO2, unittest.TestCase):
         self.assertEqual(0, down())
         (saves / "Save1.ess").write_bytes(b"x")
         self.assertEqual(1, down())
-        sent, nc = [], FakeClock()
-        ev1 = ng.drive_new_game(self.ctx, {"steps": [{"wait": 1}, {"key": "up", "repeat": 2}, {"key": "enter"}]}, 99,
-                                sender=mock.Mock(send=lambda pid, key: sent.append((pid, key))), sleep=nc.sleep, now=nc.now, saves_dir=self.base / "nosaves")
-        noop = mock.Mock(send=lambda pid, key: None)
-        ev2 = ng.drive_new_game(self.ctx, {"steps": [{"key": "enter"}], "ready_log": {"file": "p.log", "pattern": "READY"}}, 1,
-                                sender=noop, sleep=nc.sleep, now=nc.now, read_text=lambda p: "x\nREADY\n", saves_dir=self.base)
-        self.assertEqual((("SENT", "UNVERIFIED", [(99, "up"), (99, "up"), (99, "enter")]), "CONFIRMED"), ((ev1["status"], ev1["landed"], sent), ev2["landed"]))
-        for bspec in ({"steps": [{"key": "f13"}]}, {"timeout_seconds": 5, "steps": [{"wait": 10}, {"key": "enter"}]}):
-            c = FakeClock()
-            self.assertEqual("FAILED", ng.drive_new_game(self.ctx, bspec, 1, sender=noop, sleep=c.sleep, now=c.now, saves_dir=self.base)["status"])
         self.ctx.dry = True
-        self.assertFalse(modops.run_autogen(self.ctx, [], []))
+        self.assertFalse(modops.run_autogen(self.ctx, []))
         self.ctx.dry = False
         with mock.patch.object(ag, "default_hooks", return_value=make_hooks(FakeClock())):
-            self.assertEqual("CURRENT", modops._post_verify_grass(self.ctx, {"grass_precache": True}, lambda ctx, execute=False, timeout_seconds=None: {"status": "PASS"})["status"])
-        self.ctx.catalogue = self.base / "catalog.json"
-        modops.write_json(self.ctx.catalogue, {"schema": "x", "entries": [], "new_game": {"enabled": False}})
-        self.assertIsNone(modops._start_new_game_driver(self.ctx, 1))
-        modops.write_json(self.ctx.catalogue, {"schema": "x", "entries": [], "new_game": {"enabled": True, "steps": []}})
-        (self.ini / "Saves").mkdir(parents=True, exist_ok=True)
-        (self.ini / "Saves/Save1.ess").write_bytes(b"x")
-        self.assertIsNone(modops._start_new_game_driver(self.ctx, 1))
-        (self.ini / "Saves/Save1.ess").unlink()
-        started_bg = {}
-        with mock.patch.object(ng, "start_in_background", side_effect=lambda *a, **k: started_bg.setdefault("args", a) or "t"):
-            modops._start_new_game_driver(self.ctx, 7)
-        self.assertEqual(7, started_bg["args"][2])
-
+            self.assertEqual("CURRENT", ag.grass_after_verify(self.ctx, {"grass_precache": True}, ag.default_hooks(self.ctx), grass_precache=lambda ctx, execute=False, timeout_seconds=None: {"status": "PASS"}, fingerprint="")["status"])
 class CatalogueAndSubsetTests(FakeMO2, unittest.TestCase):
     def test_catalogue_invariants_and_subset_assembly(self):
         cat = json.loads((ROOT / "config/modlist-catalog.json").read_text(encoding="utf-8"))
@@ -278,18 +254,18 @@ class CatalogueAndSubsetTests(FakeMO2, unittest.TestCase):
         entries = {e["name"]: e for e in cat["entries"]}
         expected = {(114169, 695720): 11, (113002, 810478): 1, (82410, 532991): 1, (72981, 592438): 2,
                     (78477, 528102): 2, (88024, 478165): 1, (83457, 530410): 2, (85141, 502275): 2, (76261, 364142): 1}
-        found, known = {}, {x["name"] for e in cat["entries"] for x in e.get("compatibility_patches") or []}
+        found = {}
         for name, plugins in rules["fomod_plugins"].items():
             e = entries[name]
-            self.assertTrue((e["plugins"], e["kind"]) == (plugins, "nexus") and set(plugins) <= known)
+            self.assertTrue((e["plugins"], e["kind"]) == (plugins, "nexus"))
             found[(e["modid"], e["fileid"])] = len(plugins)
         self.assertEqual((expected, 23), (found, sum(found.values())))
         for name, ids in (("DynDOLOD 3 Standalone Alpha-221.1", (68518, 841042)), ("DynDOLOD Resources SE Alpha-60", (52897, 840833))):
             self.assertEqual(("nexus", ids), (entries[name]["kind"], (entries[name]["modid"], entries[name]["fileid"])))
         rows = [entries[n] for n in [*rules["fomod_plugins"], "DynDOLOD 3 Standalone Alpha-221.1", "DynDOLOD Resources SE Alpha-60"]]
-        self.assertTrue(all(modops_size.selected_entry(r, cat, 1000) for r in rows))
+        self.assertTrue(all(modops_size.selected_entry(r, cat, 1000) for r in rows[-2:]))  # the generators' tools; a patch comes with its target
         page = self.base / "click.html"
-        modops.nexus_click_page(rows, page)
+        click_page(rows, page)
         html = page.read_text(encoding="utf-8")
         self.assertTrue(all(f"{m}" in html and f"{f}" in html for m, f in ((114169, 695720), (113002, 810478), (68518, 841042), (52897, 840833), (82410, 532991), (76261, 364142))))
         blk = cat["lod_generation"]

@@ -108,7 +108,7 @@ class CliAndHostGaps(FakeMO2, unittest.TestCase):
         with contextlib.redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit) as caught: modops.main(["tune", "--profile", "P", "--c1", "--dry-run"])
         self.assertEqual((2, True), (caught.exception.code, "exclusive" in err.getvalue()))
     def test_only_read_only_commands_skip_the_host_lock(self):
-        for line, want in (("go --help", True), ("plan --sizes-json", True), ("models --list", True), ("go", False), ("plan", False), ("models --test", False), ("models --list --test", False)):
+        for line, want in (("go --help", True), ("plan --sizes-json", True), ("models --json", True), ("models --test", True), ("go", False), ("plan", False)):
             with self.subTest(line=line): self.assertIs(want, modops._skip_hostlock(["modops.py", *line.split()]))
     def test_go_resumes_basalt_only_once_skyrim_is_gone(self):
         env = {k: v for k, v in os.environ.items() if k not in ("MODOPS_NO_MODEL_CONFIG", "MODOPS_AUTO_RESUME_BASALT", hl.TOKEN_ENV)}
@@ -135,24 +135,6 @@ class CliAndHostGaps(FakeMO2, unittest.TestCase):
                 with self.subTest(stamp=stamp):
                     for _ in range(2): hl.resume_llm_servers(env={}, starter=start)
                     self.assertEqual((calls, False), (start.call_count, marker.exists()))
-    def test_soak_claims_the_game_launch_before_popen(self):
-        ctx = SimpleNamespace(mo2=self.base, profile="P", profile_dir=self.base, game=self.base)
-        with mock.patch.multiple(st, skyrim_pids=lambda *a, **k: set(), latest_crash=lambda *a, **k: None, require_desktop_lease=lambda *a: None, START_COMMAND="", stop_owned_skyrim=mock.DEFAULT), \
-                mock.patch.object(st.subprocess, "Popen") as popen, mock.patch.object(modops, "game_launch_claim", side_effect=modops.ModopsError("need 24")) as claim:
-            self.assertRaisesRegex(modops.ModopsError, "need 24", st.live_soak_probe, ctx)
-        claim.assert_called_once_with(ctx)
-        popen.assert_not_called()
-    def test_decision_models_are_tested_with_choice(self):
-        for name, job in (("nemotron-decision", "choice"), ("piccolo-vl", "choice"), ("claude-cli", "translate")):
-            listing = {"backends": [{"name": name, "status": "AVAILABLE", "models": ["m"]}], "jobs": {}}
-            with self.subTest(name=name), mock.patch.object(models, "detect", return_value=listing), mock.patch.object(models, "run", return_value={"status": "OK"}) as run, contextlib.redirect_stdout(io.StringIO()):
-                self.assertEqual(0, modops.run_models_command(argparse.Namespace(models_argv=["--test"])))
-                self.assertEqual(job, run.call_args.args[0])
-    def test_unsafe_tools_backends_are_refused_as_primary(self):
-        cfg = put(self.base / "settings.json", "{}")
-        for bad in ("codex-cli", "dsh"):
-            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "UNSAFE_TOOLS"): models.set_primary_backend(cfg, backend=bad)
-        self.assertEqual("{}", cfg.read_text(encoding="utf-8"))
     def pex_literals(self, *texts, script="W16Unlisted"):
         names = [b"Debug", b"Notification", b"::nonevar", b"fn", *(t.encode() for t in texts)]
         return set(tr.pex_literals(script, _pex.make_pex(names, functions=[(3, [(25, [(1, 0), (1, 1), (1, 2), (3, 1), (2, i)]) for i in range(4, len(names))])])))

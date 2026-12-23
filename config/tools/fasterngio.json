@@ -13,11 +13,12 @@
     },
     "dotnet": null
   },
-  "runtime": {
-    "budget_seconds": 7200,
-    "max_restarts": 12,
-    "stall_seconds": 600,
-    "poll_seconds": 15,
-    "no_progress_exits": 2
-  }
+  "trial": [
+    {
+      "argv": [
+        "--help"
+      ],
+      "says": "(?=[\\s\\S]*--data\\b)(?=[\\s\\S]*--plugins\\b)(?=[\\s\\S]*--out\\b)(?=[\\s\\S]*--world\\b)(?=[\\s\\S]*--reject\\b)(?=[\\s\\S]*--placement\\b)(?=[\\s\\S]*--game-ini-dir\\b)(?=[\\s\\S]*--seasons\\b)(?=[\\s\\S]*--write-empty-cells\\b)"
+    }
+  ]
 }

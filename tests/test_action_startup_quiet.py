@@ -3,6 +3,7 @@ import ast, sys, unittest
 from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
+import fixture  # noqa: F401  a quiet PC
 from modops_worldqa_startup import await_action_startup_quiet
 class _Clock:
     def __init__(self): self.t = 0.0

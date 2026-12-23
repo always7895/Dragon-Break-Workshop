@@ -2,7 +2,7 @@
 import json, os, unittest
 from types import SimpleNamespace
 from unittest import mock
-from fixture import FakeMO2, modops
+from fixture import FakeMO2, modops, put
 import modops_done, modops_stability as stability, test_smoke_textures as textures_fixture
 
 decisions = lambda ctx, tool: [r["decision"] for r in ctx._go_report.get("tools", {}).get(tool, [])]
@@ -48,7 +48,7 @@ class LootReceiptTests(FakeMO2, unittest.TestCase):
         self.reset_profile()
         (self.mo2 / "mods" / "High" / "C.esl").write_bytes(b"regenerated")
         self.go()
-        self.assertEqual((2, "changed: plugins"), (self.runs, self.ctx._go_report["tools"]["LOOT"][-1]["reason"]))
+        self.assertEqual((2, "1 input(s) changed, first: c.esl"), (self.runs, self.ctx._go_report["tools"]["LOOT"][-1]["reason"]))
         (self.profile / "plugins.txt").write_text(self.SEED_PLUGINS.replace("B.esp", "*B.esp"), encoding="utf-8")
         self.go()
         (self.mo2 / "mods" / "High" / "New.esp").write_bytes(b"new")
@@ -63,7 +63,7 @@ class LootReceiptTests(FakeMO2, unittest.TestCase):
         self.reset_profile()
         (self.game / "skse64_1_7_104.dll").write_bytes(b"updated SKSE")
         self.go()
-        self.assertEqual("changed: files", self.ctx._go_report["tools"]["LOOT"][-1]["reason"])
+        self.assertEqual("1 input(s) changed, first: root/skse64_1_7_104.dll", self.ctx._go_report["tools"]["LOOT"][-1]["reason"])
         before_runs = self.runs
         for broken in ("{not json", json.dumps({"schema": "other", "entries": {}}), json.dumps({"schema": stability.LOOT_RECEIPT_SCHEMA, "entries": {"x": 1}}), None):
             self.reset_profile()
@@ -101,7 +101,7 @@ class LootReceiptTests(FakeMO2, unittest.TestCase):
         if st2.st_mtime_ns == st.st_mtime_ns + 5_000_000_000:
             os.utime(ini_p, ns=(st2.st_atime_ns, st2.st_mtime_ns + 1_000_000_000))
         self.go()
-        self.assertEqual((2, "changed: files"), (self.runs, self.ctx._go_report["tools"]["LOOT"][-1]["reason"]))
+        self.assertEqual((2, "1 input(s) changed, first: skse/plugins/compareequipmentng.ini"), (self.runs, self.ctx._go_report["tools"]["LOOT"][-1]["reason"]))
 
 class GeneratorAndOtherSmartToolsTests(FakeMO2, unittest.TestCase):
     def setUp(self):
@@ -144,7 +144,7 @@ class GeneratorAndOtherSmartToolsTests(FakeMO2, unittest.TestCase):
         self.assertEqual((["Pandora"], ["RAN", "CURRENT"]), (self.runs, decisions(self.ctx, "Pandora")))
         (self.pandora_out / "meshes" / "a.hkx").write_bytes(b"edited")
         self.generate(p_ent)
-        self.assertEqual((["RAN", "CURRENT", "RAN"], "changed: output_sha256"), (decisions(self.ctx, "Pandora"), self.ctx._go_report["tools"]["Pandora"][-1]["reason"]))
+        self.assertEqual((["RAN", "CURRENT", "RAN"], "output files changed"), (decisions(self.ctx, "Pandora"), self.ctx._go_report["tools"]["Pandora"][-1]["reason"]))
         (self.pandora_out / "meshes" / "a.hkx").unlink()
         self.generate(p_ent)
         self.generate(p_ent)
@@ -154,6 +154,7 @@ class GeneratorAndOtherSmartToolsTests(FakeMO2, unittest.TestCase):
         self.generate(pg_ent, body={"b": "1"})
         self.assertEqual(["PGPatcher"], self.runs)
         self.broken = True
+        self.exe.write_bytes(b"a newer PGPatcher")
         with self.assertRaises(modops.ModopsError):
             self.generate(pg_ent, body={"b": "2"})
         self.broken = False
@@ -161,7 +162,7 @@ class GeneratorAndOtherSmartToolsTests(FakeMO2, unittest.TestCase):
         self.runs.pop()
         self.ctx._go_report["tools"]["PGPatcher"].pop()
         self.generate(pg_ent, body={"b": "2"})
-        self.assertEqual((2, "changed: body_inputs"), (len(self.runs), self.ctx._go_report["tools"]["PGPatcher"][-1]["reason"]))
+        self.assertEqual((2, "1 input(s) changed, first: fact exe_sha256"), (len(self.runs), self.ctx._go_report["tools"]["PGPatcher"][-1]["reason"]))
         for mut in (lambda: (self.pg_out / "textures" / "a.dds").write_bytes(b"1234567"), lambda: (self.pg_out / "PGPatcher.esp").write_bytes(b"edited plugin"), lambda: (self.pg_out / "textures" / "a.dds").unlink()):
             mut()
             self.generate(pg_ent, body={"b": "2"})
@@ -177,7 +178,7 @@ class GeneratorAndOtherSmartToolsTests(FakeMO2, unittest.TestCase):
         (self.ctx.profile_dir / "modlist.txt").write_text("+ModOps - Face Forward\n+ModOps - CHT Fill\n+ModOps - Conflict Patch\n-ModOps Generated 001_separator\n+DynDOLOD Output - E115\n+TexGen Output - E114\n+xLODGen Terrain Output - E113\n+Grass Cache\n+First\n+Second\n", encoding="utf-8")
         self.generate(both, body={"b": "1"})
         self.assertEqual((["Pandora", "PGPatcher"], ["RAN", "CURRENT"], ["RAN", "CURRENT"]), (self.runs, decisions(self.ctx, "Pandora"), decisions(self.ctx, "PGPatcher")))
-        (self.mo2 / "mods" / "RealThird" / "meshes").mkdir(parents=True)  # a mod that ships generator inputs
+        for rel in ("a.hkx", "a.nif"): put(self.mo2 / "mods/RealThird/meshes" / rel, b"x")  # a mod that ships generator inputs
         (self.ctx.profile_dir / "modlist.txt").write_text("+First\n+Second\n+RealThird\n", encoding="utf-8")
         self.generate(both, body={"b": "1"})
         self.assertEqual(4, len(self.runs))
@@ -203,4 +204,4 @@ class GeneratorAndOtherSmartToolsTests(FakeMO2, unittest.TestCase):
         modops.record_tool(self.ctx, "LOOT", "CURRENT", "plugins, order, game files and pins unchanged")
         shown = modops_done._shown(self.ctx, self.ctx._go_report)
         self.assertEqual("CURRENT", shown["tool_decisions"]["LOOT"][0]["decision"])
-        self.assertIn("LOOT CURRENT", modops_done._summary_zh([], modops_done.DONE, {**shown, "pagefile": {}, "tier_status": {"1500": "x"}}))
+        self.assertIn("LOOT 略過", modops_done._summary_zh([], modops_done.DONE, {**shown, "pagefile": {}, "tier_status": {"1500": "x"}}))

@@ -43,7 +43,7 @@ class EasyNpcHangTests(FakeEasyNpc, unittest.TestCase):
         self.clock = FakeClock()
         self.ctx.catalogue.write_text(json.dumps({"easynpc_generation": self.SPEC}), encoding="utf-8")
         with mock.patch.object(ag, "default_hooks", return_value=self.hooks("")), mock.patch("builtins.print"):
-            self.assertFalse(modops.run_autogen(self.ctx, [], []))
+            self.assertFalse(modops.run_autogen(self.ctx, []))
         rep = json.loads((self.profile / "modops-autogen.json").read_text(encoding="utf-8"))
         self.assertTrue(rep["easynpc"]["status"] == "FAILED" and rep["easynpc"]["error"].startswith("GENERATION_TIMEOUT")
                         and "error" not in rep and self.clock.t <= self.SPEC["timeout_seconds"] + 5)

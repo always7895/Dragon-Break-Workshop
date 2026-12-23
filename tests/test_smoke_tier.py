@@ -3,6 +3,7 @@ import contextlib, io, json, os, subprocess, sys, tempfile, unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
+from fixture import CHILD_LIMIT
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
@@ -14,7 +15,7 @@ class SmokeTierTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.profile = Path(self.tmp.name) / "profile"
         self.ctx = SimpleNamespace(catalogue=ROOT / "config" / "modlist-catalog.json", profile_dir=self.profile,
-                                   mo2=Path(self.tmp.name) / "mo2", rules={}, size=0, command="go")
+                                   mo2=Path(self.tmp.name) / "mo2", rules={}, game=None, size=0, command="go")
         self.catalogue = modops.load_json(self.ctx.catalogue)
 
     def test_smoke_catalogue_budget_save_check_and_resize(self):
@@ -55,6 +56,7 @@ class SmokeTierTests(unittest.TestCase):
         self.assertEqual(0, modops_size.selected_size(self.ctx, self.catalogue))
         self.ctx.size = 0
         modops.write_json(self.profile / "modops-size.json", {"schema": "modops.size.v1", "size": 1000})
+        self.ctx._playthrough = {"plugins": set(), "key": ["Save1.ess", 1]}  # somebody plays
         out_p = next(p for e in self.catalogue["entries"] if e.get("enabled", True) and e.get("tier", 1000) <= 1000 and e["name"] not in names for p in e.get("plugins", []) if isinstance(p, str))
         with patch("modops_saverefs.newest_save_plugin_sets", return_value=({out_p.casefold()}, False)), contextlib.redirect_stdout(io.StringIO()), self.assertRaisesRegex(modops.ModopsError, "disable save plugins"):
             modops_size.describe_go_resize(self.ctx, self.catalogue, rows)
@@ -67,15 +69,15 @@ class SmokeTierTests(unittest.TestCase):
 
     def test_1000_selection_cli_guards_and_verify_gate(self):
         self.ctx.size = 1000
-        self.assertEqual((1072, 1000, 0, 1500, "smoke"), (len(modops.read_catalogue(self.ctx)), modops_size.selected_size(self.ctx, self.catalogue), modops_size.parse_size("smoke"), modops_size.parse_size("1500"), modops_size.sizes_json(self.catalogue, 0)["size"]))
+        self.assertEqual((1000, 1000, 0, 1500, "smoke"), (len(modops.read_catalogue(self.ctx)), modops_size.selected_size(self.ctx, self.catalogue), modops_size.parse_size("smoke"), modops_size.parse_size("1500"), modops_size.sizes_json(self.catalogue, 0)["size"]))
         with self.assertRaises(ValueError):
             modops_size.parse_size("0")
         with patch.object(modops_size, "SMOKE_FILE", Path(self.tmp.name) / "missing.json"):
-            self.assertEqual(1072, len(modops.read_catalogue(self.ctx)))
+            self.assertEqual(1000, len(modops.read_catalogue(self.ctx)))
         base = [sys.executable, "-B", str(ROOT / "tools" / "modops.py"), "go", "--profile", "Smoke", "--mo2", self.tmp.name, "--size", "smoke", "--dry-run"]
-        res = subprocess.run(base, capture_output=True, text=True, timeout=60)
+        res = subprocess.run(base, capture_output=True, text=True, timeout=CHILD_LIMIT)
         self.assertTrue(res.returncode == 0 and "DRY-RUN: 14 enabled entries" in res.stdout and "[save-check] enabled by smoke" in res.stdout, res.stderr)
-        ref = subprocess.run(base + ["--no-world-qa"], capture_output=True, text=True, timeout=60)
+        ref = subprocess.run(base + ["--no-world-qa"], capture_output=True, text=True, timeout=CHILD_LIMIT)
         self.assertTrue(ref.returncode != 0 and "smoke requires world QA" in ref.stdout + ref.stderr)
         profile = Path(self.tmp.name) / "profiles" / "Smoke"
         profile.mkdir(parents=True, exist_ok=True)
@@ -84,9 +86,9 @@ class SmokeTierTests(unittest.TestCase):
         base2 = [sys.executable, "-B", str(ROOT / "tools" / "modops.py"), "go", "--profile", "Smoke", "--mo2", self.tmp.name, "--dry-run", "--no-save-check"]
         for sel in (("--size", "smoke"), ()):
             with self.subTest(selection=sel):
-                r = subprocess.run(base2 + list(sel), env=env, capture_output=True, text=True, timeout=60)
+                r = subprocess.run(base2 + list(sel), env=env, capture_output=True, text=True, timeout=CHILD_LIMIT)
                 self.assertTrue(r.returncode != 0 and "smoke requires save-check" in r.stderr and "DRY-RUN" not in r.stdout)
-        norm = subprocess.run(base2 + ["--size", "1000"], env=env, capture_output=True, text=True, timeout=60)
+        norm = subprocess.run(base2 + ["--size", "1000"], env=env, capture_output=True, text=True, timeout=CHILD_LIMIT)
         self.assertTrue(norm.returncode == 0 and "DRY-RUN" in norm.stdout and "[save-check] enabled" not in norm.stdout, norm.stderr)
         args = SimpleNamespace(_smoke=True, save_check=False, play=False, no_world_qa=False)
         for st in (None, "FAIL", "UNVERIFIED", "PASS"):

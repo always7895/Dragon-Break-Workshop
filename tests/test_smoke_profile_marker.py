@@ -13,7 +13,7 @@ class GoProfileMarkerSmoke(FakeMO2, unittest.TestCase):
         self.assertFalse(self.ctx.profile_dir.exists())
         self.args.acquire_only, calls = True, []
         def audit(ctx):
-            self.assertEqual((self.OWNED, [self.marker().name]), (modops.load_json(self.marker()), [e.name for e in ctx.profile_dir.iterdir()]))
+            self.assertEqual((self.OWNED, {self.marker().name}), (modops.load_json(self.marker()), {e.name for e in ctx.profile_dir.iterdir()} - {"modops-lean.json"}))
             calls.append("marker-before-audit")
             modops.write_json(ctx.profile_dir / self.LEFTOVERS[0], {"status": "audited"})
             modops.write_json(ctx.profile_dir / self.LEFTOVERS[1], {"cache": True})
@@ -23,7 +23,7 @@ class GoProfileMarkerSmoke(FakeMO2, unittest.TestCase):
             self.assertEqual(0, modops.run_go(self.args))
         inv.assert_called_once()
         self.assertEqual((["marker-before-audit"], self.OWNED, set(self.LEFTOVERS) | {self.marker().name}, False),
-                         (calls, modops.load_json(self.marker()), {e.name for e in self.ctx.profile_dir.iterdir()}, (self.ctx.profile_dir / "modlist.txt").exists()))
+                         (calls, modops.load_json(self.marker()), {e.name for e in self.ctx.profile_dir.iterdir()} - {"modops-lean.json"}, (self.ctx.profile_dir / "modlist.txt").exists()))
 
     def test_audit_then_failure_allows_second_go_without_deleting_profile(self):
         self.catalog([])

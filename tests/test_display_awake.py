@@ -8,6 +8,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 
+import fixture  # noqa: F401  a quiet PC
 import modops_stability as st
 
 def _fake_k32(*, first=0x80000000, fail=False):

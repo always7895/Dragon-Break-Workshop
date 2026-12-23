@@ -118,19 +118,7 @@ def vmad_script_names(p):  # scripts a VMAD attaches (quest scripts missing from
                 elif kind in fix or kind in arr: num("", fix[kind] if kind in fix else arr[kind] * num("<I"))
                 else: return names
     return names
-def _arbitrate(triage, cands, decision_fn):  # fail-safe: below 0.75 confidence or on any error the culprit stays unknown
-    try:
-        import modops_models as mm
-        decision_fn = decision_fn or (lambda st, q: mm.decide(st, q, auto_start=False, timeout=3.0))
-        if not callable(fn := decision_fn): return
-        state = {k: str(triage.get(k) or "")[:300] for k in ("faulting_module", "rip")} | {"reasons": json.dumps(triage["probable_reasons"])[:400], "papyrus": " | ".join(map(str, (triage.get("papyrus_tail") or [])[:2]))[:300]}
-        crit = {f"m{i}": m for i, m in enumerate(cands)} | {"none": "Ambiguous or core engine fault"}
-        res = fn(state, {"culprit": {"type": "choice", "instructions": "Which mod most likely caused this Skyrim crash?", "criteria": crit}})
-        ans = (res.get("answers") or {}).get("culprit") or {} if res.get("ok") else {}
-        if (key := ans.get("choice")) in crit and key != "none" and mm._unit(conf := ans.get("confidence")) and conf >= 0.75:
-            triage["probable_mod"], triage["decision_arbitrated"] = crit[key], {"mod": crit[key], "confidence": round(conf, 4)}
-    except Exception: pass  # model trouble never changes the deterministic verdict
-def select_evidence_culprit(ctx, triage, *, gate_report=None, crash_mapping=None, dialog_dlls=(), decision_fn=None):
+def select_evidence_culprit(ctx, triage, *, gate_report=None, crash_mapping=None, dialog_dlls=()):
     reasons, providers = [], _providers(ctx)
     triage["ignored_modules"] = [m for m in triage.get("stack_hits", []) if (d := m.split("+", 1)[0].casefold()) in SYSTEM_DLLS or d.startswith(("api-ms-", "ext-ms-"))]
     fault = (triage.get("faulting_module") or "").split("+", 1)[0].casefold()
@@ -147,8 +135,10 @@ def select_evidence_culprit(ctx, triage, *, gate_report=None, crash_mapping=None
     names = {n for _, n in reasons}
     triage["probable_mod"] = next(iter(names)) if len(names) == 1 else "unknown"
     triage["probable_reasons"] = [{"type": t, "mod": m} for t, m in reasons]
-    if len(names) > 1 and (decision_fn is not None or os.environ.get("MODOPS_NO_MODEL_CONFIG") != "1"):
-        _arbitrate(triage, sorted(names)[:8], decision_fn)
+    if len(names) > 1:  # below the threshold the culprit stays unknown
+        state = {k: triage.get(k) for k in ("faulting_module", "rip")} | {"reasons": json.dumps(triage["probable_reasons"]), "papyrus": " | ".join(map(str, (triage.get("papyrus_tail") or [])[:2]))}
+        got = __import__("modops_systemone").ask("crash_culprit", state, choices=[*sorted(names)[:8], "Ambiguous or core engine fault"])
+        if got and got["choice"] in names: triage["probable_mod"], triage["decision_arbitrated"] = got["choice"], {"mod": got["choice"], "confidence": got["confidence"], "by": got["by"]}
     return triage["probable_mod"]
 def collect(ctx, launched_at, *, dump_root=None, runner=subprocess.run, gate_report=None, crash_mapping=None, event_reader=None, dump_finder=None, dump_reader=None, papyrus_reader=None, skse_reader=None, dialog_dlls=()):
     out = {"schema": "modops.triage.v1", "after": launched_at, "dump": None, "event": None, "papyrus_tail": [], "skse_logs": [], "probable_mod": "unknown", "stack_hits": [], "ignored_modules": []}
@@ -199,23 +189,9 @@ def can_quarantine(ctx, culprit, entries):
     if any(culprit.casefold() in {str(x).casefold() for x in e.get("requires", [])} for e in entries if e is not match and e.get("enabled", True)): return False, "REQUIRED_BY_ENABLED_MOD"
     depends, detail = _active_plugin_masters(ctx, culprit, match)
     return (False, detail) if depends else (True, "EVIDENCE_SINGLE_MOD")
-def played_save_evidence(ctx):
-    profile, marker = Path(ctx.profile_dir), Path(ctx.profile_dir) / ".modops-minimal-profile.json"
-    try: installed = marker.stat().st_mtime
-    except OSError: installed = None
-    try: newer = sorted((p for p in (profile / "saves").rglob("*") if p.is_file() and p.suffix.casefold() == ".ess" and (installed is None or p.stat().st_mtime > installed)), key=lambda p: p.stat().st_mtime, reverse=True)
-    except OSError: newer = []
-    return {"played_save": bool(newer), "latest_save": str(newer[0]) if newer else None, "install_marker": str(marker) if installed is not None else None, "install_epoch": installed}
 def restore_command(snapshot): return f'python -B "{Path(__file__).with_name("modops.py")}" restore --snapshot "{snapshot}"' if snapshot else None
-def play_crash_advice(ctx, culprit, *, snapshot=None, triage=None):
-    import modops
-    report = {"schema": "modops.play-crash-repair.v1", "status": "REPORT_ONLY", "probable_mod": culprit if culprit and culprit != "unknown" else "unknown", "auto_disabled": [], "save_protection": played_save_evidence(ctx), "snapshot": str(snapshot) if snapshot else None, "restore_command": restore_command(snapshot), "triage": triage, "advice": "Review crash evidence and restore the snapshot before manually changing plugins; do not remove a master from a played save."}
-    modops.write_json(Path(ctx.profile_dir) / "modops-play-crash-repair.json", report)
-    print(f"[play] crash probable mod: {report['probable_mod']}; NO plugin auto-disabled; restore: {report['restore_command'] or 'no snapshot available'}")
-    return report
 def quarantine(ctx, culprit, entries):
     import modops, modops_stability as st
-    if (getattr(ctx, "_go_report", None) or {}).get("mode", getattr(ctx, "_launch_mode", "VERIFY")) != "VERIFY": return play_crash_advice(ctx, culprit, snapshot=getattr(ctx, "_go_rollback_snapshot", None))
     okay, reason = can_quarantine(ctx, culprit, entries)
     if not okay: return {"status": "REFUSED", "reason": reason, "mod": culprit}
     if culprit not in (enabled := st._enabled_mod_names(ctx.profile_dir)): return {"status": "ALREADY_DISABLED", "mod": culprit}

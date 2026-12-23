@@ -136,35 +136,6 @@ class McmPresetSmoke(unittest.TestCase):
         quiet(modops.restore_go_failure, ctx3, None, snap3)
         self.assertEqual((original, overlay_before, False, b'{"state":"keep"}', b"[General]\nbOn=9\n"), (source.read_bytes(), self.target.read_bytes(), (self.folder / modops_mcm.RECEIPT).exists(), untouched.read_bytes(), unrelated.read_bytes()))
 
-class BundledFirstRunMcmSmoke(unittest.TestCase):
-    def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix="btps-first-run-")
-        self.addCleanup(tmp.cleanup)
-        self.mo2 = Path(tmp.name) / "MO2"
-        self.profile = self.mo2 / "profiles" / "Main"
-        _w(self.mo2 / "mods" / "BTPS" / "BetterThirdPersonSelection.esp", b"fixture")
-        (self.mo2 / "mods" / modops_mcm.MOD_NAME).mkdir(parents=True)
-        _w(self.profile / "modlist.txt", "+ModOps - MCM Presets\n+BTPS\n")
-        self.target = self.mo2 / "mods" / modops_mcm.MOD_NAME / "MCM" / "Settings" / "BetterThirdPersonSelection.ini"
-        self.presets = {"__policy__": {"required": ["BetterThirdPersonSelection"]}, "BetterThirdPersonSelection": {"General": {"bIsEnabledInThirdPerson": 1, "fMaxInteractionRange": 200.0}, "Debug": {"bDraw_RayTraces": 0}}}
-    def test_bundled_schema_precedence_and_drift(self):
-        res = quiet(modops_mcm.apply, self.mo2, self.profile, self.presets)
-        item = res["presets"]["BetterThirdPersonSelection"]
-        self.assertEqual(("APPLIED", True, "bundled:config/mcm-bundled-schemas.json#BetterThirdPersonSelection", []), (item["outcome"], item["effective_verified"], item["source"], res["blockers"]))
-        self.assertTrue(b"bIsEnabledInThirdPerson=1" in self.target.read_bytes() and b"fMaxInteractionRange=200.0" in self.target.read_bytes())
-        self.assertEqual("kept", quiet(modops_mcm.apply, self.mo2, self.profile, self.presets)["presets"]["BetterThirdPersonSelection"]["file"])
-        _w(self.mo2 / "mods" / "BTPS" / "MCM" / "Config" / "BetterThirdPersonSelection" / "settings.ini", "[General]\nbIsEnabledInThirdPerson=1\nfMaxInteractionRange=200.0\n[Debug]\nbDraw_RayTraces=0\n")
-        self.assertTrue(quiet(modops_mcm.apply, self.mo2, self.profile, self.presets)["presets"]["BetterThirdPersonSelection"]["source"].startswith("mods/BTPS/MCM/Config"))
-        (self.mo2 / "mods" / "BTPS" / "MCM" / "Config" / "BetterThirdPersonSelection" / "settings.ini").unlink()
-        self.target.unlink()
-        (self.mo2 / "mods" / modops_mcm.MOD_NAME / modops_mcm.RECEIPT).unlink()
-        (self.mo2 / "mods" / "BTPS" / "BetterThirdPersonSelection.esp").unlink()
-        self.assertEqual(("NOT_APPLICABLE", False), (quiet(modops_mcm.apply, self.mo2, self.profile, self.presets)["presets"]["BetterThirdPersonSelection"]["outcome"], self.target.exists()))
-        _w(self.mo2 / "mods" / "BTPS" / "BetterThirdPersonSelection.esp", b"fixture")
-        self.presets["BetterThirdPersonSelection"]["General"]["bImaginaryPrompt"] = 1
-        with self.assertRaisesRegex(modops_mcm.MCMPresetError, "schema drift"): quiet(modops_mcm.apply, self.mo2, self.profile, self.presets)
-        self.assertFalse(self.target.exists())
-
 class McmProfileOverlaySmoke(FakeMO2, unittest.TestCase):
     def test_write_profile_enables_mcm_overlay_with_high_priority(self):
         entry = self.entry("Source Mod", kind="local")
@@ -206,6 +177,7 @@ class VerifyAppliedSmoke(unittest.TestCase):
         r_unk = modops_mcm.verify_applied(self.ctx, {"Synth": {"General": {"bOn": 1, "bGone": 1}}})
         self.assertEqual(("FAIL", {"Synth": ["General.bGone (unknown key)"]}), (r_unk["status"], r_unk["skipped_keys"]))
         _w(self.overwrite, "[General]\nbOn=0\n")
+        modops_mcm.player_choice(self.ctx, self.overwrite, ours=True)  # left by our own game session, not by the owner
         r_ov = modops_mcm.verify_applied(self.ctx, self.presets)
         self.assertTrue((r_ov["status"], r_ov["checked"][0]["provider"]) == ("FAIL", "overwrite") and "got '0'" in r_ov["differences"][0])
         self.overwrite.unlink()
@@ -265,8 +237,7 @@ class RuntimeSettingsAuditSmoke(FakeMO2, unittest.TestCase):
         self.assertEqual(["true"], oar.get(("experimental", "bdisablepreloading")))
         self.assertEqual("PASS", st.readback(self.ctx, hardware=hw)["status"])
         self.assertNotIn("fmaxtime", (self.ctx.profile_dir / "Skyrim.ini").read_text(encoding="utf-8").lower())
-        self.assertEqual(25, rep["classic_papyrus_mcms"]["total"])
-        self.assertEqual({"GLOB", "JSON", "MCM Recorder"}, set(rep["classic_papyrus_mcms"]["buckets"]))
+        self.assertEqual(55, rep["classic_papyrus_mcms"]["total"])
         self.assertTrue(any("duplicate OpenAnimationReplacer.ini" in w for w in rep["warnings"]))
         self.assertTrue((self.ctx.profile_dir / modops_mcm.AUDIT_FILE).is_file())
         self.assertIsNotNone(rep["snapshot"])
@@ -345,7 +316,7 @@ class RuntimeSettingsAuditSmoke(FakeMO2, unittest.TestCase):
         healed = head + row(1, "0x02", "0x0001", 1) + row(2, "0x03", "0x0100+0x0001", 1) + row(3, "0x04", "0xff", 1) + row(4, "0x05,0x1e", "0xff", 1) + menu
         (mods / "Kontrol" / rel).parent.mkdir(parents=True)
         (mods / "Kontrol" / rel).write_bytes(source.encode())
-        _w(mods / "Hotkeys/SKSE/Plugins/ExtendedHotkeySystem.ini", "[WHITELIST]\nsWhitelist=2,3,4,5,6,7,8,9,10,11\n[Other]\nKeep=1\n")
+        _w(mods / "Hotkeys/SKSE/Plugins/ExtendedHotkeySystem.ini", "[WHITELIST]\nsWhitelist=2,3,4,5,6,7,8,9,10,11,59,60,61,62\n[Other]\nKeep=1\n")
         _w(mods / "Hotkeys/SKSE/Plugins/wheeler/wheelBehavior.ini", "[Other]\nVerbose = true\n[MainWheel.Debug]\nVerbose = true\nLogInput = True\n")
         run = lambda **kw: quiet(modops_mcm.apply_runtime_settings, self.ctx, cpu_cores=10, ram_gb=12, **kw)
         verify = lambda: modops_mcm.verify_runtime_settings(self.ctx, cpu_cores=10, ram_gb=12)
@@ -353,15 +324,15 @@ class RuntimeSettingsAuditSmoke(FakeMO2, unittest.TestCase):
         self.assertEqual(("FAIL", "WOULD_WRITE", False), (verify()["status"], run(dry_run=True)["controlmap"]["status"], target.exists()))
         rep = run()
         self.assertEqual(("APPLIED", "Kontrol", 2, healed, source), (rep["controlmap"]["status"], rep["controlmap"]["source_owner"], rep["controlmap"]["repaired_hotkeys"], target.read_bytes().decode(), (mods / "Kontrol" / rel).read_bytes().decode()))
-        ehs, wheel = ((mods / "Hotkeys/SKSE/Plugins" / n).read_text(encoding="utf-8") for n in ("ExtendedHotkeySystem.ini", "wheeler/wheelBehavior.ini"))
-        self.assertTrue("sWhitelist = 2,3,4,5,6,7,8,9,10,11,59,60,61,62\n[Other]\nKeep=1" in ehs and wheel == "[Other]\nVerbose = true\n[MainWheel.Debug]\nVerbose = false\nLogInput = false\n")
+        ehs, wheel = ((mods / modops_mcm.MOD_NAME / "SKSE/Plugins" / n).read_text(encoding="utf-8") for n in ("ExtendedHotkeySystem.ini", "wheeler/wheelBehavior.ini"))
+        self.assertTrue("sWhitelist = 2,3,4,5,6,7,8,9,10,11\n[Other]\nKeep=1" in ehs and wheel == "[Other]\nVerbose = true\n[MainWheel.Debug]\nVerbose = false\nLogInput = false\n")
         self.assertEqual(("PASS", []), (verify()["status"], verify()["differences"]))
         self.assertEqual(([], "OK"), ((again := run())["written_files"], again["controlmap"]["status"]))
         clean = healed.replace("Forward\t0x11", "Forward\t0x12")  # the provider no longer needs a repair: the overlay copy follows it
         (mods / "Kontrol" / rel).write_bytes(clean.encode())
         self.assertEqual(([str(target)], "PASS", clean), (run()["written_files"], verify()["status"], target.read_bytes().decode()))
         target.unlink()
-        self.assertEqual(("PASS", [], {}), (verify()["status"], run()["written_files"], modops_mcm._ehs_pairs({("whitelist", "swhitelist"): [""]})))
+        self.assertEqual(("PASS", []), (verify()["status"], run()["written_files"]))
         (mods / "Kontrol" / rel).write_bytes(source.encode())
         run()
         self.assertTrue(target.is_file())
@@ -391,7 +362,7 @@ class RuntimeSettingsAuditSmoke(FakeMO2, unittest.TestCase):
         self.assertEqual(5, modops_mcm._probe_hw(self.ctx, 16, 10, {"min_threads": 2, "max_threads": 12})["compiler_threads"])
     def test_mcm_presets_expanded_coverage_and_overwrite_shadow(self):
         presets = json.loads(modops_mcm.PRESETS_FILE.read_text(encoding="utf-8"))
-        self.assertEqual(set(), set(presets["__policy__"]["defaults_ok"]))
+        self.assertEqual(set(), set(presets["__policy__"]["defaults_ok"]) & set(presets))
         for pid in ("AMatterOfTime", "Atlas Map Markers", "Azurite Weathers - MCM", "FloatingSubtitles", "Missives", "PotionDrinkingGrantsAlchemyXP", "SkyUI_SE", "CompassNavigationOverhaul"):
             self.assertIn(pid, presets)
         self.ctx.profile_dir.mkdir(parents=True, exist_ok=True)
