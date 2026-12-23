@@ -482,11 +482,11 @@ class HostDiscoveryPinAndAuditCounterexamples(unittest.TestCase):
         combined_lines = tool_lines + test_lines
         combined_bytes = sum(p.stat().st_size for p in all_py)
         contract = json.loads((ROOT / "config" / "m2a-budget.json").read_text(encoding="utf-8"))["consolidation_contract"]["post_v1_1_0"]
-        self.assertLessEqual(tool_lines, contract["ci_hard_cap_loc"])  # 37,600 since v1.5.0 M5-B (optimize, crash/save/doctor views); 86 files
+        self.assertLessEqual(tool_lines, contract["ci_hard_cap_loc"])  # 38,000 since W19 (m2a-budget.json; target_loc_max 38,450); at most 86 files
         self.assertLessEqual(test_lines, contract["tests_hard_ceiling_loc"])
         self.assertLessEqual(combined_lines, contract["combined_tools_tests_ceiling_loc"])
         self.assertLessEqual(combined_bytes / combined_lines, contract["max_file_bpl"])
-        legacy = {"modops_add.py", "modops_compat_patches.py", "modops_conflict_patch.py", "modops_done.py",  # pre-M4 files above
+        legacy = {"modops_add.py", "modops_compat_patches.py", "modops_done.py",  # pre-M4 files above
                   "modops_first_run.py", "modops_owner_click.py", "modops_synthesis_install.py", "modops_visits.py", "modops_vision.py"}  # the cap: judged by the mean only
         for p in tools_py:
             raw = p.read_bytes()

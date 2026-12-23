@@ -2601,12 +2601,7 @@ ADVISOR_ENTER_STAGES = ("world_settle", "walk", "idle")
 ADVISOR_MAX_WIDTH, ADVISOR_MAX_BYTES, ADVISOR_FLAG_P, ADVISOR_TIMEOUT_S = 448, 16 * 1024 * 1024, 0.6, 115.0
 ADVISOR_FLAG_SCREENS, ADVISOR_IN_WORLD = ("message_box", "black_or_frozen", "other_window"), ("world_signal", "walk_start", "walk_end", "idle_end")
 ENTER_ACTION = "press_enter_to_dismiss_message"
-ADVISOR_QUESTIONS = {"screen": {"type": "choice", "instructions": "Which screen does this screenshot of the Skyrim window show?", "criteria": {"main_menu": "The Skyrim main menu.", "loading_screen": "A loading screen (artwork or a model with tips or a progress bar).",
-                            "in_world": "The 3D game world seen from the player's view.", "message_box": "A message box or dialog with a message and a button such as OK.", "console_open": "The in-game console is open.", "black_or_frozen": "An all-black or frozen blank frame.",
-                            "other_window": "A window that is not the Skyrim game screen."}},
-    "render_defect": {"type": "noul", "instructions": "Are visible rendering defects shown, such as purple or missing textures, stretched or exploded meshes, or T-posed or floating actors?"},
-    "error_text": {"type": "noul", "instructions": "Is an error, warning or missing-requirement message visible on the screen?"}, "action": {"type": "choice", "instructions": "What should an operator do next with this screen?",
-               "criteria": {"none": "Nothing: no input is needed.", "wait": "Wait: a load or transition is in progress.", ENTER_ACTION: "A message box is visible and pressing Enter dismisses it."}},}
+ADVISOR_QUESTIONS = read_json(Path(__file__).resolve().parents[1] / "config" / "advisor-questions.json")
 CHARACTER_QUESTIONS = {  # asked on in-world frames only, beside ADVISOR_QUESTIONS
     "neck_seam_or_grey_face": {"type": "noul", "instructions": "Does a character show a sharp grey or dark discolored head or neck seam mismatched against the body skin?"},
     "floating_or_exploded_hair": {"type": "noul", "instructions": "Is a character's hair floating detached above the scalp or splayed horizontally outward like stiff wings?"}}

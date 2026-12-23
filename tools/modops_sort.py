@@ -60,13 +60,7 @@ def _promotion_proof(base, translation):
         return None
     except (OSError, ValueError, struct.error, zlib.error) as exc: return f"binary safety proof failed: {type(exc).__name__}: {exc}"
 CATEGORIES = ("Core", "1 Fixes, engine and SKSE frameworks", "2 UI, HUD, QoL", "3 Textures: landscape, architecture, clutter", "4 Lighting, weather, water, sky", "5 Flora, trees, grass", "6 NPC and creature appearance, AI, behaviour", "7 Animation, combat, movement (OAR/BFCO-compatible)", "8 Gameplay: perks, magic, economy, survival, alchemy, smithing", "9 Quests, new lands, dungeons, followers", "10 Audio, music, immersion", "11 Armour, weapons, items (distributed by SPID/KID)", "Translation", "Generated", "Patches")
-_CATEGORY_RULES = ((1, r"\b(?:skse|address library|engine fixes|bug fix(?:es)?|sse fixes|scrambled bugs|powerofthree.s tweaks|papyrus extender|library|framework)\b"), (2, r"\b(?:skyui|nordic ui|truehud|skyhud|hud|user interface|interface|quickloot|compass|map markers|widescreen|menu|widget)\b"),
-    (4, r"\b(?:weather|lighting|light sources|water|skies|sky mesh|clouds|community shaders|enb light)\b"), (5, r"\b(?:flora|trees?|grass|forests?|plants?|flowers?)\b"),
-    (6, r"\b(?:npcs?|follower appearance|facegen|facial|hairdos|hair|brows|eyes of beauty|skin|creatures?|animals?|beasts?|body replacer|cbbe|himbo)\b"), (7, r"\b(?:animat(?:ions?|or)|behaviou?r|pandora|bfco|combat|dodge|movement|precision|attack|payload interpreter)\b"),
-    (8, r"\b(?:perks?|magic|spells?|alchem(?:y|ist)|smithing|survival|economy|standing stone|race overhaul|adamant|mysticism|apothecary|aetherius|encounter zone)\b"), (9, r"\b(?:quests?|dungeons?|followers?|new lands|forgotten city|missives|headhunter|encounters|dialogue)\b"),
-    (10, r"\b(?:audio|sounds?|music|immersive sounds|jingles)\b"), (11, r"\b(?:armou?r|weapons?|swords?|shields?|bows?|arrows?|equipment|artifacts?|artificer|spid|kid)\b"),
-    (3, r"\b(?:textures?|meshes?|landscape|architecture|clutter|parallax|rustic|high poly|retexture|reworked|4k|2k)\b"))
-_COMPILED_CATEGORY_RULES = tuple((CATEGORIES[i], re.compile(p, re.I)) for i, p in _CATEGORY_RULES)
+_COMPILED_CATEGORY_RULES = tuple((CATEGORIES[i], re.compile(p, re.I)) for i, p in read_json(Path(__file__).resolve().parents[1] / "config" / "sort-categories.json"))
 _CATEGORY_ALIASES = {k: cat for cat in CATEGORIES for k in (cat.casefold(), re.sub(r"^\d+\s+", "", cat).casefold())}
 def entry_category(entry):
     if (override := entry.get("category")) is not None:

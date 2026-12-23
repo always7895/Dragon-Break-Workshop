@@ -1,0 +1,13 @@
+[
+ [1, "\\b(?:skse|address library|engine fixes|bug fix(?:es)?|sse fixes|scrambled bugs|powerofthree.s tweaks|papyrus extender|library|framework)\\b"],
+ [2, "\\b(?:skyui|nordic ui|truehud|skyhud|hud|user interface|interface|quickloot|compass|map markers|widescreen|menu|widget)\\b"],
+ [4, "\\b(?:weather|lighting|light sources|water|skies|sky mesh|clouds|community shaders|enb light)\\b"],
+ [5, "\\b(?:flora|trees?|grass|forests?|plants?|flowers?)\\b"],
+ [6, "\\b(?:npcs?|follower appearance|facegen|facial|hairdos|hair|brows|eyes of beauty|skin|creatures?|animals?|beasts?|body replacer|cbbe|himbo)\\b"],
+ [7, "\\b(?:animat(?:ions?|or)|behaviou?r|pandora|bfco|combat|dodge|movement|precision|attack|payload interpreter)\\b"],
+ [8, "\\b(?:perks?|magic|spells?|alchem(?:y|ist)|smithing|survival|economy|standing stone|race overhaul|adamant|mysticism|apothecary|aetherius|encounter zone)\\b"],
+ [9, "\\b(?:quests?|dungeons?|followers?|new lands|forgotten city|missives|headhunter|encounters|dialogue)\\b"],
+ [10, "\\b(?:audio|sounds?|music|immersive sounds|jingles)\\b"],
+ [11, "\\b(?:armou?r|weapons?|swords?|shields?|bows?|arrows?|equipment|artifacts?|artificer|spid|kid)\\b"],
+ [3, "\\b(?:textures?|meshes?|landscape|architecture|clutter|parallax|rustic|high poly|retexture|reworked|4k|2k)\\b"]
+]

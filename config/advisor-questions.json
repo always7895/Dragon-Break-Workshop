@@ -1,0 +1,32 @@
+{
+ "screen": {
+  "type": "choice",
+  "instructions": "Which screen does this screenshot of the Skyrim window show?",
+  "criteria": {
+   "main_menu": "The Skyrim main menu.",
+   "loading_screen": "A loading screen (artwork or a model with tips or a progress bar).",
+   "in_world": "The 3D game world seen from the player's view.",
+   "message_box": "A message box or dialog with a message and a button such as OK.",
+   "console_open": "The in-game console is open.",
+   "black_or_frozen": "An all-black or frozen blank frame.",
+   "other_window": "A window that is not the Skyrim game screen."
+  }
+ },
+ "render_defect": {
+  "type": "noul",
+  "instructions": "Are visible rendering defects shown, such as purple or missing textures, stretched or exploded meshes, or T-posed or floating actors?"
+ },
+ "error_text": {
+  "type": "noul",
+  "instructions": "Is an error, warning or missing-requirement message visible on the screen?"
+ },
+ "action": {
+  "type": "choice",
+  "instructions": "What should an operator do next with this screen?",
+  "criteria": {
+   "none": "Nothing: no input is needed.",
+   "wait": "Wait: a load or transition is in progress.",
+   "press_enter_to_dismiss_message": "A message box is visible and pressing Enter dismisses it."
+  }
+ }
+}

@@ -20,6 +20,9 @@ def raw_strings(entries):
 def mk_pex(strs):
     body = b"".join(struct.pack(">H", len(b := s.encode("utf-8"))) + b for s in strs)
     return tr._PEX_MAGIC + b"\x03\x09\x00\x00" + b"\x00" * 8 + b"\x00\x00" * 3 + struct.pack(">H", len(strs)) + body + b"\x00\x00"
+def weaps(*rows):
+    """WEAP group of (FormID, EDID, FULL) records; a bytes FULL is stored raw, text is zero-terminated."""
+    return group("WEAP", b"".join(record("WEAP", fid, [sub("EDID", z(edid)), sub("FULL", full if isinstance(full, bytes) else z(full))]) for fid, edid, full in rows))
 def texts(path): return {(t[2], t[1], t[3], t[4]): tr.decode_text(t[5]) for t in tr.read_plugin_text(path)["texts"] if not isinstance(t[5], int)}
 class PureEngine(unittest.TestCase):
     def test_decode_repair_and_classify(self):
@@ -403,10 +406,8 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         self.assertEqual({"Steel Sword": "鋼劍"}, bad_u)
         self.assertEqual({"Iron Sword": "value contains mojibake or corrupted characters", "Boethiah's Pillow Book": "value contains mojibake or corrupted characters"},
                          {r["en"]: r["reason"] for r in bad_rej})
-        self.mod("CorruptCopy", {"Copy.esp": plugin_bytes([group("WEAP", record("WEAP", 0x810, [sub("EDID", z("W1")), sub("FULL", z("鐵劍\ufffd"))])
-                                                                 + record("WEAP", 0x811, [sub("EDID", z("W2")), sub("FULL", z("Boethiah抯 Pillow Book"))]))])})
-        self.mod("CleanWin", {"Copy.esp": plugin_bytes([group("WEAP", record("WEAP", 0x810, [sub("EDID", z("W1")), sub("FULL", z("Iron Sword"))])
-                                                              + record("WEAP", 0x811, [sub("EDID", z("W2")), sub("FULL", z("Boethiah's Pillow Book"))]))])})
+        self.mod("CorruptCopy", {"Copy.esp": plugin_bytes([weaps((0x810, "W1", "鐵劍\ufffd"), (0x811, "W2", "Boethiah抯 Pillow Book"))])})
+        self.mod("CleanWin", {"Copy.esp": plugin_bytes([weaps((0x810, "W1", "Iron Sword"), (0x811, "W2", "Boethiah's Pillow Book"))])})
         self.mod("WaitRes", {"Interface/Translations/Demo_english.txt": b"\xff\xfe" + "$WAIT\tWait\u686aone\r\n".encode("utf-16-le"),
                              "MCM/Config/Demo/config.json": json.dumps({"pages": [{"content": [{"text": "Wait\u686aone"}]}]}).encode("utf-8")})
         self.profile(["CleanWin", "CorruptCopy", "WaitRes"], ["Copy.esp"])
@@ -600,13 +601,10 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
             self.assertEqual((True, fixed), (tr.is_mojibake_text(bad), tr.repair_mojibake_text(bad)), bad)
         for benign in ("前廳", "Quest: 前", "Skyrim就", "Skyrim與", "Mod就", "SkyUI帽", "TrueHUD尋", "RaceMenu儲", "NPC鐵劍", "DLC區", "Lv鐵"):
             self.assertEqual((False, benign), (tr.is_mojibake_text(benign), tr.repair_mojibake_text(benign)), benign)
-        self.mod("M", {"M.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("EDID", z("W1")), sub("FULL", U32(1))])
-                                               + record("WEAP", 0x801, [sub("EDID", z("W2")), sub("FULL", U32(2))])
-                                               + record("WEAP", 0x802, [sub("EDID", z("W3")), sub("FULL", U32(3))]))], localized=True),
+        self.mod("M", {"M.esp": plugin_bytes([weaps((0x800, "W1", U32(1)), (0x801, "W2", U32(2)), (0x802, "W3", U32(3)))], localized=True),
             "Strings/M_english.strings": ts.strings_file([(1, "XXXX"), (2, "YYYYY"), (3, "ZZZ")]).replace(b"XXXX", b"\xc9p\xe9e").replace(b"YYYYY", b"caf\xe9s").replace(b"ZZZ", b"1\x962"),
         })
-        self.mod("MInline", {"MInline.esp": plugin_bytes([group("WEAP", record("WEAP", 0x810, [sub("EDID", z("I1")), sub("FULL", b"\xc9p\xe9e\0")])
-                                                                       + record("WEAP", 0x811, [sub("EDID", z("I2")), sub("FULL", b"1\x962\0")]))])})
+        self.mod("MInline", {"MInline.esp": plugin_bytes([weaps((0x810, "I1", b"\xc9p\xe9e\0"), (0x811, "I2", b"1\x962\0"))])})
         mods, plugins = ["MInline", "M"], ["M.esp", "MInline.esp"]
         self.profile(mods, plugins)
         pre = fs.verify_final_winners(self.ctx, glyphs=None)
@@ -656,12 +654,10 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         self.install(res5, mods5, plugins5)
         fs5 = fs.verify_final_winners(self.ctx, glyphs=None)
         self.assertEqual((True, 0), (fs5["ok"], fs5["counts"]["mojibake_left"]))
-        self.solo("InlineRawEn", {"InlineRawEn.esp": plugin_bytes([group("WEAP", record("WEAP", 0x810, [sub("EDID", z("E1")), sub("FULL", b"Boethiah\x92s Pillow Book\0")])
-                        + record("WEAP", 0x811, [sub("EDID", z("E2")), sub("FULL", b"caf\xe9s\0")]))])}, ["InlineRawEn.esp"])
+        self.solo("InlineRawEn", {"InlineRawEn.esp": plugin_bytes([weaps((0x810, "E1", b"Boethiah\x92s Pillow Book\0"), (0x811, "E2", b"caf\xe9s\0"))])}, ["InlineRawEn.esp"])
         res_empty = self.fill({}, "r15_en_empty")
         self.assertEqual("Boethiah's Pillow Book", texts(Path(res_empty["files"][0]["path"]))[("WEAP", 0x810, "FULL", 0)])
-        self.mod("InlineRawEnCht", {"InlineRawEn.esp": plugin_bytes([group("WEAP", record("WEAP", 0x810, [sub("EDID", z("E1")), sub("FULL", z("波伊西亞的枕邊書"))])
-                        + record("WEAP", 0x811, [sub("EDID", z("E2")), sub("FULL", z("cafés"))]))])})
+        self.mod("InlineRawEnCht", {"InlineRawEn.esp": plugin_bytes([weaps((0x810, "E1", "波伊西亞的枕邊書"), (0x811, "E2", "cafés"))])})
         self.profile(["InlineRawEn", "InlineRawEnCht"], ["InlineRawEn.esp"])
         res_pos = self.fill({"cafés": "筑波咖啡"}, "r15_en_pos")
         self.assertEqual("波伊西亞的枕邊書", texts(Path(res_pos["files"][0]["path"]))[("WEAP", 0x810, "FULL", 0)])
@@ -704,10 +700,7 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         self.mod("HealPref", {"BaseH.esp": plugin_bytes([group("WEAP", record("WEAP", 0x810, [sub("EDID", z("H1")), sub("FULL", z("Old Name"))]))])})
         self.mod("HealOver", {"OverH.esp": plugin_bytes([group("WEAP", record("WEAP", 0x810, [sub("EDID", z("H1")), sub("FULL", z("Boethiah抯 Pillow"))]))], masters=["BaseH.esp"])})
         self.mod("AccentMod", {"Accent.esp": plugin_bytes([group("WEAP", record("WEAP", 0x820, [sub("EDID", z("A1")), sub("FULL", z("cafés"))]) + record("WEAP", 0x821, [sub("EDID", z("A2")), sub("FULL", z("Épée"))]))])})
-        self.mod("GbkInline", {"GbkInline.esp": plugin_bytes([group("WEAP", record("WEAP", 0x830, [sub("EDID", z("G1")), sub("FULL", "默认配置".encode("gbk") + b"\0")])
-                                                                         + record("WEAP", 0x831, [sub("EDID", z("G2")), sub("FULL", "筑波劍".encode("utf-8") + b"\0")])
-                                                                         + record("WEAP", 0x833, [sub("EDID", z("G4")), sub("FULL", "尸鬼".encode("gbk") + b"\0")])
-                                                                         + record("WEAP", 0x832, [sub("EDID", z("G3")), sub("FULL", b"RejectPos\x92s Item\0")]))]),
+        self.mod("GbkInline", {"GbkInline.esp": plugin_bytes([weaps((0x830, "G1", "默认配置".encode("gbk") + b"\0"), (0x831, "G2", "筑波劍".encode("utf-8") + b"\0"), (0x833, "G4", "尸鬼".encode("gbk") + b"\0"), (0x832, "G3", b"RejectPos\x92s Item\0"))]),
                                 "GbkInlineCht.esp": plugin_bytes([group("WEAP", record("WEAP", 0x832, [sub("EDID", z("G3")), sub("FULL", z("拒絕翻譯"))]))])})
         mods = ["GbkInline", "AccentMod", "HealOver", "HealPref", "LocQust", "TrueHUDMod"]
         plgs = ["TrueHUD.esl", "LocQust.esp", "BaseH.esp", "OverH.esp", "Accent.esp", "GbkInline.esp"]
@@ -725,9 +718,7 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         by16_r2 = {Path(f["path"]).name: texts(Path(f["path"])) for f in res_empty["files"]}
         self.assertEqual("預設配置", by16_r2["ModOps - CHT Fill - GbkInline.esp"][("WEAP", 0x830, "FULL", 0)])
         self.mod("RejectPosCht", {"GbkInline.esp": plugin_bytes([group("WEAP", record("WEAP", 0x832, [sub("EDID", z("G3")), sub("FULL", z("無關翻譯"))]))])})
-        self.mod("GbkInline", {"GbkInline.esp": plugin_bytes([group("WEAP", record("WEAP", 0x830, [sub("EDID", z("G1")), sub("FULL", "默认配置".encode("gbk") + b"\0")])
-                                                              + record("WEAP", 0x831, [sub("EDID", z("G2")), sub("FULL", z("Iron Sword"))])
-                                                              + record("WEAP", 0x832, [sub("EDID", z("G3")), sub("FULL", b"RejectPos\x92s Item\0")]))])})
+        self.mod("GbkInline", {"GbkInline.esp": plugin_bytes([weaps((0x830, "G1", "默认配置".encode("gbk") + b"\0"), (0x831, "G2", "Iron Sword"), (0x832, "G3", b"RejectPos\x92s Item\0"))])})
         self.profile(["GbkInline", "RejectPosCht", "AccentMod", "TrueHUDMod", "LocQust"], ["TrueHUD.esl", "LocQust.esp", "Accent.esp", "GbkInline.esp"])
         with mock.patch.object(tr, "reuse_problem", side_effect=lambda en, _c: "forced" if "RejectPos" in en else None):
             r_rej = tr.build_cht_fill(self.ctx, {"Iron Sword": "筑波之劍", "True HUD Quest": "真實任務", "Loc Quest": "本地任務", "cafés": "咖啡館", "Boethiah's Pillow": "波伊西亞之枕", "Boethiah's Pillow Book": "波伊西亞之書"}, self.base / "r16_rej" / tr.FILL_NAME)
@@ -834,10 +825,8 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
             self.assertEqual(ru, tr.decode_text(ru.encode("cp1251")), ru)
         for c950 in ("可悲", "令人悲傷", "HP 可悲", "參數", "敏捷", "僅 AO", "魔法值。"): self.assertEqual(c950, tr.decode_text(c950.encode("cp950")), c950)
         for raw, exp in ((b"I\xb4d", "I'd"), (b"don\xb4t", "don't"), (b"he\xb4s", "he's"), (b"I\xb4m", "I'm")): self.assertEqual(exp, tr.decode_text(raw), raw)
-        self.mod("PosBase", {"PosBase.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("EDID", z("P1")), sub("FULL", z("Tsukuba Edge"))])
-                        + record("WEAP", 0x801, [sub("EDID", z("P2")), sub("FULL", z("Tsukuba Edge"))]))])})
-        self.mod("PosCht", {"PosBase.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("EDID", z("P1")), sub("FULL", z("築波利刃"))])
-                        + record("WEAP", 0x801, [sub("EDID", z("P2")), sub("FULL", z("築波鋒刃"))]))])})
+        self.mod("PosBase", {"PosBase.esp": plugin_bytes([weaps((0x800, "P1", "Tsukuba Edge"), (0x801, "P2", "Tsukuba Edge"))])})
+        self.mod("PosCht", {"PosBase.esp": plugin_bytes([weaps((0x800, "P1", "築波利刃"), (0x801, "P2", "築波鋒刃"))])})
         ja_src = "ソリチュードの筑波刃"
         self.mod("JaShip", {"JaShip.esp": plugin_bytes([group("WEAP", record("WEAP", 0x810, [sub("EDID", z("J1")), sub("FULL", z(ja_src))]))])})
         self.mod("OwnerRes", {"Interface/Translations/OwnerRes_english.txt": b"\xff\xfe" + "$k1\tBanish Daedra\r\n".encode("utf-16-le")})
@@ -986,8 +975,7 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         self.assertTrue(tr._validated_pair("筑波劍", ("筑波劍", "筑波劍")))
         rep24 = self.final()
         self.assertEqual((True, 0, 0), (rep24["ok"], rep24["counts"]["english_left"], rep24["counts"]["simplified_left"]))
-        self.mod("SpfBase24", {"SpfBase24.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("EDID", z("S1")), sub("FULL", z("Alpha Edge"))])
-                        + record("WEAP", 0x801, [sub("EDID", z("S2")), sub("FULL", z("Beta Edge"))]))])})
+        self.mod("SpfBase24", {"SpfBase24.esp": plugin_bytes([weaps((0x800, "S1", "Alpha Edge"), (0x801, "S2", "Beta Edge"))])})
         self.mod("SpfC24", {"SpfC24.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("EDID", z("S1")), sub("FULL", z("Alpha Edge"))]))], masters=["SpfBase24.esp"])})
         self.mod("SpfA24", {"SpfA24.esp": plugin_bytes([group("WEAP", record("WEAP", 0x801, [sub("EDID", z("S2")), sub("FULL", z("Delta Edge"))]))
         ], masters=["SpfBase24.esp", "SpfC24.esp"])})
@@ -1179,8 +1167,7 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         sc_dj = tr.scan_profile(self.ctx)
         self.assertEqual({}, sc_dj.fill_source_positions)
         self.assertEqual(({}, 2), (tr._read_source_receipts(sc_dj, by_fill=False)[0], tr._read_source_receipts(sc_dj, by_fill=False)[1]["rejected"]["receipt plugin does not match fill"]))
-        self.mod("BaseM26", {"BaseM26.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("EDID", z("M0")), sub("FULL", z("Base Alpha"))])
-                        + record("WEAP", 0x801, [sub("EDID", z("M1")), sub("FULL", z("Base Beta"))]))])})
+        self.mod("BaseM26", {"BaseM26.esp": plugin_bytes([weaps((0x800, "M0", "Base Alpha"), (0x801, "M1", "Base Beta"))])})
         self.mod("SubM26", {"SubM26.esp": plugin_bytes([group("WEAP", record("WEAP", 0x801, [sub("EDID", z("M1")), sub("FULL", z("Silver Edge"))]))], masters=["BaseM26.esp"])})
         shutil.rmtree(self.mo2 / "mods" / tr.FILL_MOD, ignore_errors=True)
         for forged_m1, label in (("鍛造冒充", "fake_cht"), ("Forged English", "fake_en")):
@@ -1264,11 +1251,7 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
                                                                        + record("WEAP", 0x802, [sub("EDID", z("A2")), sub("FULL", "テストÃ©".encode("utf-8"))])
                                                                        + record("WEAP", 0x803, [sub("EDID", z("A3")), sub("FULL", "鐵劍??".encode("cp950"))]))])})
         self.mod("ModB27", {"ModB27.esp": plugin_bytes([group("WEAP", record("WEAP", 0x804, [sub("EDID", z("B4")), sub("FULL", z("鐵盾"))]))])})
-        self.mod(tr.FILL_MOD, {tr.FILL_NAME: plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("EDID", z("A0")), sub("FULL", z("假譯零"))])
-                                                                  + record("WEAP", 0x801, [sub("EDID", z("A1")), sub("FULL", z("假譯一"))])
-                                                                  + record("WEAP", 0x802, [sub("EDID", z("A2")), sub("FULL", z("假譯二"))])
-                                                                  + record("WEAP", 0x803, [sub("EDID", z("A3")), sub("FULL", z("假譯三"))])
-                                                                  + record("WEAP", 0x01000804, [sub("EDID", z("B4")), sub("FULL", z("假譯四"))]))], masters=["ModA27.esp", "ModB27.esp"])})
+        self.mod(tr.FILL_MOD, {tr.FILL_NAME: plugin_bytes([weaps((0x800, "A0", "假譯零"), (0x801, "A1", "假譯一"), (0x802, "A2", "假譯二"), (0x803, "A3", "假譯三"), (0x01000804, "B4", "假譯四"))], masters=["ModA27.esp", "ModB27.esp"])})
         self.assert_refused(self.final([tr.FILL_MOD, "ModA27", "ModB27"], ["ModA27.esp", "ModB27.esp", tr.FILL_NAME]), "UNVERIFIED_FILL_OVERRIDE", english_left=2, japanese_left=1, mojibake_left=1)
         self.mod("BaseM27", {"BaseM27.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("EDID", z("M0")), sub("FULL", z("Base Edge"))])),
                                                            group("WRLD", record("WRLD", 0x802, [sub("EDID", z("W2")), sub("FULL", z("Base Wild"))])
@@ -1470,8 +1453,7 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
             self.assertEqual(s, tr.decode_text(s.encode("cp950")), s)
             self.assertEqual(s, tr.decode_text(s.encode("gbk")), s)
         self.reset(overwrite=False)
-        self.solo("Ambig28", {"Ambig28.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("EDID", z("A0")), sub("FULL", "歡mod".encode("cp950") + b"\0")])
-                                                                         + record("WEAP", 0x801, [sub("EDID", z("A1")), sub("FULL", "礦mod".encode("cp950") + b"\0")]))])}, ["Ambig28.esp"])
+        self.solo("Ambig28", {"Ambig28.esp": plugin_bytes([weaps((0x800, "A0", "歡mod".encode("cp950") + b"\0"), (0x801, "A1", "礦mod".encode("cp950") + b"\0"))])}, ["Ambig28.esp"])
         res_amb = self.fill({}, "r28_amb")
         self.assertEqual([], res_amb["files"])
         self.assertGreaterEqual(self.final()["counts"]["mojibake_left"], 2)
@@ -1486,29 +1468,21 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         shutil.rmtree(self.mo2 / "mods" / tr.FILL_MOD, ignore_errors=True)
         self.ctx.profile_dir.mkdir(parents=True, exist_ok=True)
         (self.ctx.profile_dir / mt.LEARNED_FILE).write_text('{"entries": {}}', encoding="utf-8")
-        self.mod("ModA29", {"ModA29.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("EDID", z("A0")), sub("FULL", b"Dovahkiin\x92s Sword\0")])
-                + record("WEAP", 0x801, [sub("EDID", z("A1")), sub("FULL", "铁剑".encode("gbk") + b"\0")])
-                + record("WEAP", 0x802, [sub("EDID", z("A2")), sub("FULL", "Don抯 touch".encode("utf-8") + b"\0")])
-                + record("WEAP", 0x803, [sub("EDID", z("A3")), sub("FULL", "筑波劍".encode("gbk") + b"\0")]))]),
+        self.mod("ModA29", {"ModA29.esp": plugin_bytes([weaps((0x800, "A0", b"Dovahkiin\x92s Sword\0"), (0x801, "A1", "铁剑".encode("gbk") + b"\0"), (0x802, "A2", "Don抯 touch".encode("utf-8") + b"\0"), (0x803, "A3", "筑波劍".encode("gbk") + b"\0"))]),
             "LocA29.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("EDID", z("L0")), sub("FULL", U32(1))]))], localized=True),
             "Strings/LocA29_english.strings": ts.strings_file([(1, "X" * 18)]).replace(b"X" * 18, b"Dovahkiin\x92s Shield")})
-        self.mod(tr.FILL_MOD, {tr.FILL_NAME: plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("EDID", z("A0")), sub("FULL", z("完全偽造零"))])
-                + record("WEAP", 0x801, [sub("EDID", z("A1")), sub("FULL", z("完全偽造一"))]) + record("WEAP", 0x802, [sub("EDID", z("A2")), sub("FULL", z("完全偽造二"))])
-                + record("WEAP", 0x803, [sub("EDID", z("A3")), sub("FULL", z("筑波劍"))]))], masters=["ModA29.esp"]),
+        self.mod(tr.FILL_MOD, {tr.FILL_NAME: plugin_bytes([weaps((0x800, "A0", "完全偽造零"), (0x801, "A1", "完全偽造一"), (0x802, "A2", "完全偽造二"), (0x803, "A3", "筑波劍"))], masters=["ModA29.esp"]),
             "Strings/LocA29_english.strings": ts.strings_file([(1, "完全偽造盾")])})
         self.assert_refused(self.final([tr.FILL_MOD, "ModA29"], ["ModA29.esp", "LocA29.esp", tr.FILL_NAME]), "UNVERIFIED_FILL_OVERRIDE: 4")
         self.assertIn(("moda29.esp", 0x803, "FULL", 0), tr._validated_installed_fill_targets(tr.scan_profile(self.ctx), {})["plugin_text"])
         self.learn({"Dovahkiin's Sword": "龍裔之劍", "Don's touch": "別碰", "Dovahkiin's Shield": "龍裔之盾"})
-        self.mod(tr.FILL_MOD, {tr.FILL_NAME: plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("EDID", z("A0")), sub("FULL", z("龍裔之劍"))])
-                + record("WEAP", 0x801, [sub("EDID", z("A1")), sub("FULL", z("鐵劍"))]) + record("WEAP", 0x802, [sub("EDID", z("A2")), sub("FULL", z("別碰"))])
-                + record("WEAP", 0x803, [sub("EDID", z("A3")), sub("FULL", z("筑波劍"))]))], masters=["ModA29.esp"]), "Strings/LocA29_english.strings": ts.strings_file([(1, "龍裔之盾")]),
+        self.mod(tr.FILL_MOD, {tr.FILL_NAME: plugin_bytes([weaps((0x800, "A0", "龍裔之劍"), (0x801, "A1", "鐵劍"), (0x802, "A2", "別碰"), (0x803, "A3", "筑波劍"))], masters=["ModA29.esp"]), "Strings/LocA29_english.strings": ts.strings_file([(1, "龍裔之盾")]),
         })
         self.assertTrue(self.final()["ok"])
         shutil.rmtree(self.mo2 / "mods" / tr.FILL_MOD, ignore_errors=True)
         self.mod("Fonts29", {"Interface/fontconfig.txt": 'fontlib "Interface\\UI.swf"\nfontlib "Interface\\SkyrimBooks.swf"\n',
             "Interface/UI.swf": swf(b"FWS", define_font("書龍鐵劍盾")), "Interface/SkyrimBooks.swf": swf(b"FWS", define_font("書"))})
-        self.mod("Base29", {"Base29.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("EDID", z("W0")), sub("FULL", z("鐵劍"))])
-                        + record("WEAP", 0x801, [sub("EDID", z("W1")), sub("FULL", z("Iron Shield"))])),
+        self.mod("Base29", {"Base29.esp": plugin_bytes([weaps((0x800, "W0", "鐵劍"), (0x801, "W1", "Iron Shield")),
             group("BOOK", record("BOOK", 0x802, [sub("EDID", z("B2")), sub("FULL", z("Book")), sub("DESC", z("龍"))]))])})
         self.mod(tr.FILL_MOD, {tr.FILL_NAME: plugin_bytes([
             group("WEAP", record("WEAP", 0x801, [sub("EDID", z("W1")), sub("FULL", z("鐵盾"))]) + record("WEAP", 0x801, [sub("EDID", z("W1"))])),
@@ -1561,11 +1535,9 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         self.assertLess(time.monotonic() - t_rep0, 1.0)
         self.mod("Laun29", {"Laun29.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("EDID", z("L0")), sub("FULL", "鐵劍??".encode("cp950"))])
                                                       + record("WEAP", 0x801, [sub("EDID", z("L1")), sub("FULL", "歡mod".encode("cp950"))]))]),
-            "LocLaun29.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("EDID", z("LL0")), sub("FULL", U32(1))])
-                                                       + record("WEAP", 0x801, [sub("EDID", z("LL1")), sub("FULL", U32(2))]))], localized=True),
+            "LocLaun29.esp": plugin_bytes([weaps((0x800, "LL0", U32(1)), (0x801, "LL1", U32(2)))], localized=True),
             "Strings/LocLaun29_english.strings": ts.strings_file([(1, "X" * 6), (2, "YYY")]).replace(b"X" * 6, "鐵劍??".encode("cp950")).replace(b"YYY", b"1\x962")})
-        self.mod(tr.FILL_MOD, {tr.FILL_NAME: plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("EDID", z("L0")), sub("FULL", z("鐵劍??"))])
-                                                      + record("WEAP", 0x801, [sub("EDID", z("L1")), sub("FULL", z("Åwmod"))]))], masters=["Laun29.esp"]),
+        self.mod(tr.FILL_MOD, {tr.FILL_NAME: plugin_bytes([weaps((0x800, "L0", "鐵劍??"), (0x801, "L1", "Åwmod"))], masters=["Laun29.esp"]),
             "Strings/LocLaun29_english.strings": ts.strings_file([(1, "鐵劍??"), (2, "1\u20132")])})
         fin_l29 = self.final([tr.FILL_MOD, "Laun29"], ["Laun29.esp", "LocLaun29.esp", tr.FILL_NAME])
         self.assertFalse(fin_l29["ok"])
@@ -1715,17 +1687,14 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         for raw in (b"\xe4\xb8", b"Test \xe4\xb8", b"\xaa\xbb", b"1\x962 " + "歡mod".encode("cp950"), b"\xe2\x80"): self.assertTrue(tr._raw_untrusted(raw), repr(raw))
         self.assertFalse(tr._raw_untrusted(b"\xa1\x4b\xa1\x4b"))
         self.reset(overwrite=False)
-        self.solo("Raw31", {"Raw31.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("EDID", z("RW0")), sub("FULL", b"Test \xe4\xb8\0")]) +
-                record("WEAP", 0x801, [sub("EDID", z("RW1")), sub("FULL", z("Iron Sword"))]))]),
+        self.solo("Raw31", {"Raw31.esp": plugin_bytes([weaps((0x800, "RW0", b"Test \xe4\xb8\0"), (0x801, "RW1", "Iron Sword"))]),
             "RawLoc31.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("EDID", z("RL0")), sub("FULL", U32(1))]))], localized=True),
             "Strings/RawLoc31_english.strings": raw_strings([(1, b"\xaa\xbb")])}, ["Raw31.esp", "RawLoc31.esp"])
         self.assert_refused(self.final(), mojibake_left=2)
         res_raw = self.fill({"Iron Sword": "鐵劍"}, "r31_raw_launder", mods=["Raw31"], plugins=["Raw31.esp", "RawLoc31.esp"])
         fill_esp = Path(res_raw["files"][0]["path"]).name
         self.learn({"Iron Sword": "鐵劍"})
-        self.mod(tr.FILL_MOD, {fill_esp: plugin_bytes([group("WEAP",
-                record("WEAP", 0x800, [sub("EDID", z("RW0")), sub("FULL", tr.decode_text(b"Test \xe4\xb8").encode("utf-8") + b"\0")]) +
-                record("WEAP", 0x801, [sub("EDID", z("RW1")), sub("FULL", "鐵劍".encode("utf-8") + b"\0")]))], masters=["Raw31.esp"]),
+        self.mod(tr.FILL_MOD, {fill_esp: plugin_bytes([weaps((0x800, "RW0", tr.decode_text(b"Test \xe4\xb8").encode("utf-8") + b"\0"), (0x801, "RW1", "鐵劍".encode("utf-8") + b"\0"))], masters=["Raw31.esp"]),
             "Strings/RawLoc31_english.strings": raw_strings([(1, tr.decode_text(b"\xaa\xbb").encode("utf-8"))])})
         self.assert_refused(self.final([tr.FILL_MOD, "Raw31"], ["Raw31.esp", "RawLoc31.esp", fill_esp]), "UNVERIFIED_FILL_OVERRIDE", "MOJIBAKE_LEFT")
         self.reset(overwrite=False)
@@ -1858,8 +1827,7 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         self.assertFalse(tr._raw_untrusted("鐵劍".encode("utf-8")))
         self.assertFalse(tr._raw_untrusted("鐵劍".encode("cp950")))
         self.reset(overwrite=False)
-        self.solo("Trunc32", {"Trunc32.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("EDID", z("TR0")), sub("FULL", b"Iron Sword \xe5\x81\0")]) +
-                record("WEAP", 0x801, [sub("EDID", z("TR1")), sub("FULL", z("Steel Sword"))]))]),
+        self.solo("Trunc32", {"Trunc32.esp": plugin_bytes([weaps((0x800, "TR0", b"Iron Sword \xe5\x81\0"), (0x801, "TR1", "Steel Sword"))]),
             "TruncLoc32.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("EDID", z("TL0")), sub("FULL", U32(1))]))], localized=True),
             "Strings/TruncLoc32_english.strings": raw_strings([(1, b"Test \xe9\xad")])}, ["Trunc32.esp", "TruncLoc32.esp"])
         self.assert_refused(run_fs(), mojibake_left=2)
@@ -1869,8 +1837,7 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         f_tr_esp = Path(b_tr["files"][0]["path"]).name
         self.learn({"Steel Sword": "鋼劍"})
         self.mod(tr.FILL_MOD, {
-            f_tr_esp: plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("EDID", z("TR0")), sub("FULL", tr.decode_text(b"Iron Sword \xe5\x81").encode("utf-8") + b"\0")])
-                                                 + record("WEAP", 0x801, [sub("EDID", z("TR1")), sub("FULL", "鋼劍".encode("utf-8") + b"\0")]))], masters=["Trunc32.esp"]),
+            f_tr_esp: plugin_bytes([weaps((0x800, "TR0", tr.decode_text(b"Iron Sword \xe5\x81").encode("utf-8") + b"\0"), (0x801, "TR1", "鋼劍".encode("utf-8") + b"\0"))], masters=["Trunc32.esp"]),
             "Strings/TruncLoc32_english.strings": ts.strings_file([(1, "Test 欖")])})
         self.profile([tr.FILL_MOD, "Trunc32"], ["Trunc32.esp", "TruncLoc32.esp", f_tr_esp])
         self.assert_refused(run_fs(), "UNVERIFIED_FILL_OVERRIDE")
@@ -2038,8 +2005,7 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
             self.assertNotIn("\ufffd", tr.decode_text(ok_b), ok_b)
             self.assertEqual(exp, tr.decode_text(ok_b), ok_b)
         shutil.rmtree(self.mo2 / "mods" / tr.FILL_MOD, ignore_errors=True)
-        self.solo("Trunc33", {"Trunc33.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("EDID", z("T0")), sub("FULL", "此工作".encode("utf-8")[:-1] + b"\0")])
-            + record("WEAP", 0x801, [sub("EDID", z("T1")), sub("FULL", "測試".encode("utf-8")[:-1] + b"!\0")]))])}, ["Trunc33.esp"])
+        self.solo("Trunc33", {"Trunc33.esp": plugin_bytes([weaps((0x800, "T0", "此工作".encode("utf-8")[:-1] + b"\0"), (0x801, "T1", "測試".encode("utf-8")[:-1] + b"!\0"))])}, ["Trunc33.esp"])
         sc_t = tr.scan_profile(self.ctx)
         self.assertEqual(0, sc_t.report["overall"]["CHT"])
         fin_t = self.final()
@@ -2048,8 +2014,7 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         shutil.rmtree(self.mo2 / "mods" / tr.FILL_MOD, ignore_errors=True)
         self.solo("Multi33", {"Multi33.esp": plugin_bytes([
                 group("FACT", record("FACT", 0x800, [sub("EDID", z("F0")), sub("MNAM", z("Soldier")), sub("MNAM", z("Officer")), sub("FNAM", z("Dame")), sub("FNAM", z("Lady"))])),
-                group("BPTD", record("BPTD", 0x801, [sub("EDID", z("B0")), sub("BPTN", z("Head")), sub("BPTN", z("Torso"))]))]), "LocEmpty33.esp": plugin_bytes([group("WEAP",
-                record("WEAP", 0x802, [sub("EDID", z("LE0")), sub("FULL", U32(0))]) + record("WEAP", 0x803, [sub("EDID", z("LE1")), sub("FULL", U32(1))]))], localized=True),
+                group("BPTD", record("BPTD", 0x801, [sub("EDID", z("B0")), sub("BPTN", z("Head")), sub("BPTN", z("Torso"))]))]), "LocEmpty33.esp": plugin_bytes([weaps((0x802, "LE0", U32(0)), (0x803, "LE1", U32(1)))], localized=True),
             "Strings/LocEmpty33_english.strings": ts.strings_file([(1, "Shield")])}, ["Multi33.esp", "LocEmpty33.esp"])
         d3 = {"Soldier": "士兵", "Officer": "軍官", "Dame": "女士", "Lady": "夫人", "Head": "頭部", "Torso": "軀幹", "Shield": "盾牌"}
         res3 = self.fill(d3, "r33_multi")
@@ -2375,12 +2340,8 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
             self.assertTrue(tr._is_truncated_utf8(tb) and tr._raw_untrusted(tb, tr.decode_text(tb)), tb)
         self.assertTrue(tr._raw_untrusted("精靈血".encode("utf-8")[:2]))
         self.solo("Acc35", {
-            "Acc35.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("EDID", z("W0")), sub("FULL", "Talk to Íñigo about the job.".encode("cp1252") + b"\0")])
-                                             + record("WEAP", 0x801, [sub("EDID", z("W1")), sub("FULL", "Õnne".encode("cp1252") + b"\0")])
-                                             + record("WEAP", 0x802, [sub("EDID", z("W2")), sub("FULL", "精靈血".encode("utf-8")[:2] + b"\0")])
-                                             + record("WEAP", 0x803, [sub("EDID", z("W3")), sub("FULL", b"Hello world, I\xb1\xaf be going now.\0")]))], localized=False),
-            "LocAcc35.esp": plugin_bytes([group("WEAP", record("WEAP", 0x810, [sub("EDID", z("WL1")), sub("FULL", U32(1))])
-                                               + record("WEAP", 0x811, [sub("EDID", z("WL2")), sub("FULL", U32(2))]))], localized=True),
+            "Acc35.esp": plugin_bytes([weaps((0x800, "W0", "Talk to Íñigo about the job.".encode("cp1252") + b"\0"), (0x801, "W1", "Õnne".encode("cp1252") + b"\0"), (0x802, "W2", "精靈血".encode("utf-8")[:2] + b"\0"), (0x803, "W3", b"Hello world, I\xb1\xaf be going now.\0"))], localized=False),
+            "LocAcc35.esp": plugin_bytes([weaps((0x810, "WL1", U32(1)), (0x811, "WL2", U32(2)))], localized=True),
             "Strings/LocAcc35_english.strings": raw_sf([(1, "Õnne".encode("cp1252")), (2, "精靈血".encode("utf-8")[:2])])}, ["Acc35.esp", "LocAcc35.esp"])
         res_acc = self.fill({}, "r35_acc")
         emitted_acc = texts(Path(res_acc["files"][0]["path"])) if res_acc["files"] else {}
@@ -2454,10 +2415,7 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         self.assertTrue(tr._raw_untrusted("杰".encode("cp950")))
         self.assertTrue(tr._raw_untrusted("[ALPHA 版]".encode("gbk")))
         self.assertEqual(("中mod", False), (tr.decode_text(zm := "中mod".encode("gbk")), tr._raw_untrusted(zm)))
-        self.solo("B5P1", {"B5P1.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("EDID", z("W0")), sub("FULL", "5 夜".encode("cp950") + b"\0")])
-                                                         + record("WEAP", 0x801, [sub("EDID", z("W1")), sub("FULL", "5 害".encode("cp950") + b"\0")])
-                                                         + record("WEAP", 0x802, [sub("EDID", z("W2")), sub("FULL", "Night 夜".encode("cp950") + b"\0")])
-                                                         + record("WEAP", 0x803, [sub("EDID", z("W3")), sub("FULL", "Iron Sword".encode("ascii") + b"\0")]))])}, ["B5P1.esp"])
+        self.solo("B5P1", {"B5P1.esp": plugin_bytes([weaps((0x800, "W0", "5 夜".encode("cp950") + b"\0"), (0x801, "W1", "5 害".encode("cp950") + b"\0"), (0x802, "W2", "Night 夜".encode("cp950") + b"\0"), (0x803, "W3", "Iron Sword".encode("ascii") + b"\0"))])}, ["B5P1.esp"])
         d_b5 = {"Iron Sword": "鐵劍"}
         res_b5 = self.fill(d_b5, "r36_b5", learn=True)
         self.assertEqual({("WEAP", 0x803, "FULL", 0): "鐵劍"}, texts(Path(res_b5["files"][0]["path"])))
@@ -2534,8 +2492,7 @@ class ProfileEngine(ts._ProfileBase, unittest.TestCase):
         self.solo("B5Cc37", {"B5Cc37.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("EDID", z("C0")), sub("FULL", b_cc + b"\0")]))])}, ["B5Cc37.esp"])
         self.assertEqual([], (res_cc := self.fill({}, "r37_cc"))["files"])
         self.assert_blocked(mojibake_left=1)
-        self.solo("TwOk37", {"TwOk37.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("EDID", z("T0")), sub("FULL", "繫結".encode("cp950") + b"\0")])
-                                                                       + record("WEAP", 0x801, [sub("EDID", z("T1")), sub("FULL", "蹦極".encode("cp950") + b"\0")]))])}, ["TwOk37.esp"])
+        self.solo("TwOk37", {"TwOk37.esp": plugin_bytes([weaps((0x800, "T0", "繫結".encode("cp950") + b"\0"), (0x801, "T1", "蹦極".encode("cp950") + b"\0"))])}, ["TwOk37.esp"])
         self.assertEqual([], (res_tw := self.fill({}, "r37_tw"))["files"])
         self.install(res_tw, ["TwOk37"], ["TwOk37.esp"])
         self.assert_clean()
