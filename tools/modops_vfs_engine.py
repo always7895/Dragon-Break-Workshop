@@ -625,7 +625,6 @@ def npc_records(path, wanted=None):
         row["face"], row["templated"] = tuple(row["face"]), row["templated"] and template
         rows[key] = row
     return rows
-def npc_face_records(path): return {k: v["face"] for k, v in npc_records(path).items()}
 class HeadTables:
     def __init__(self, plugins, order=()): self.plugins, self.rank, self.race_rank, self.type_rank, self._loaded, self.types, self.defined, self.races, self.extras, self.extra_rank = plugins, {n: i for i, n in enumerate(order)}, {}, {}, set(), {}, set(), {}, {}, {}
     def _load(self, origin):
@@ -690,7 +689,6 @@ def _scan_bsa(path):
         if (m := FACEGEOM_RE.match(rel)): geom.add((m.group(1), m.group(2)))
         elif (m := FACETINT_RE.match(rel)): tint.add((m.group(1), m.group(2)))
     return geom, tint
-def output_facegen(root): return (lambda g, t, gb, tb: (g | gb, t | tb))(*output_facegen_split(root))
 def _owns(archive_name, stem): return (n := archive_name.lower()) == stem + ".bsa" or n.startswith(stem + " - ")
 def _plugin_names(folder): return [e.name for e in _entries(folder, PLUGIN_EXTS)]
 def _mods_with_plugins(mods_dir, mods):
@@ -1303,9 +1301,7 @@ def texture_qa(ctx, entries, *, budget_seconds=None, changed_mods=(), progress_e
     result["elapsed_seconds"] = round(now() - start_time, 3)
     return result
 FORMS_IN_GROUP_LABEL, MAX_RECORD = frozenset((1, 6, 7, 8, 9, 10)), 128 << 20  # Reversible ESL FormID compaction core (supported TES4 layouts only).
-TEXT_SUFFIXES = frozenset((".ini", ".json", ".toml", ".txt", ".yaml", ".yml", ".xml", ".psc"))
 LAYOUTS = {b"FLST": {b"EDID": "O", b"FULL": "O", b"LNAM": "P"}, b"KYWD": {b"EDID": "O", b"CNAM": "O", b"TNAM": "O"}, b"STAT": {b"EDID": "O", b"OBND": "O", b"MODL": "O", b"MODT": "O", b"MODS": "U", b"WNAM": "P"}, b"MISC": {b"EDID": "O", b"FULL": "O", b"OBND": "O", b"MODL": "O", b"DATA": "O", b"KSIZ": "O", b"KWDA": "A", b"CNAM": "P"}, b"REFR": {b"EDID": "O", b"NAME": "P", b"DATA": "O", b"XSCL": "O", b"XOWN": "P", b"XESP": "E", b"XLCM": "O", b"XMRK": "O"}, b"CELL": {b"EDID": "O", b"FULL": "O", b"DATA": "O", b"XCLW": "O", b"XOWN": "P", b"XCCM": "P", b"LTMP": "P", b"XCLR": "A"}}
-SUPPORTED_RECORDS = tuple(k.decode("ascii") for k in LAYOUTS)
 class CompactSkip(ValueError):
     def __init__(self, reason, detail=""): return (setattr(self, "reason", reason), setattr(self, "detail", detail), super().__init__(reason + (": " + detail if detail else "")))[2]
 def hedr_version(path): return _tes4(path)["version"] or 0

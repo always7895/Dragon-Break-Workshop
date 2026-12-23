@@ -503,18 +503,7 @@ TIER_GB = {1000: 150, 1500: 220, 2000: 300, 2500: 380, 3000: 460}
 GAME_DRIVE_GB, PAGEFILE_MIN_GB = 5, 20  # SKSE/root files + logs; = PAGEFILE_MIN_MB 20480
 ORDER = ("steam", "runtime", "auto_update", "space", "long_paths", "pagefile", "vcredist", "dotnet", "controlled_folder_access", "onedrive_kfm")
 AUTO_UPDATE_ON_LAUNCH = "1"  # appmanifest AutoUpdateBehavior: 0 always, 1 only on launch, 2 high
-STEPS = {
-    "steam": "Install Steam and Skyrim Special Edition (app 489830), start it once, then rerun.",
-    "runtime": "Restore runtime 1.7.104 (Steam depot or downgrade patcher); keep auto-update on 'only on launch'.",
-    "auto_update": "Steam > Skyrim SE > Properties > Updates: 'Only update this game when I launch it', so 1.7.104 is never patched behind the toolkit.",
-    "controlled_folder_access": "Allow SkyrimSE.exe, skse64_loader.exe and ModOrganizer.exe in Defender Controlled Folder Access, or the saves cannot be written.",
-    "onedrive_kfm": "Move Documents (and mo2_root) out of OneDrive Known Folder Move; synced saves and INIs lock and roll back.",
-    "space": "Free disk space on the listed drives or set mo2_root to a larger drive.",
-    "long_paths": "Accept the one UAC prompt: modops_elevate sets LongPathsEnabled=1.",
-    "pagefile": "Accept the UAC prompt: modops_elevate raises RAM + pagefile to 48 GB (free disk first).",
-    "vcredist": "Accept the VC++ 2015-2022 x64 install offered by bootstrap.ensure_runtime.",
-    "dotnet": "Rerun online: bootstrap installs portable .NET 10 without UAC; or install it from https://dotnet.microsoft.com/download/dotnet/10.0.",
-}
+STEPS = read_json(PIN_FILE.with_name("bootstrap-steps.json"))
 class VdfError(ValueError): pass
 _TOKEN = re.compile(r'\s+|//[^\n]*|([{}])|"((?:\\.|[^"\\])*)"|\[\$[^\s{}"]*|([^\s{}"]+)', re.S)  # shortcut: platform conditionals ([$WIN32]) dropped
 _ESCAPES = {"n": "\n", "t": "\t", "\\": "\\", '"': '"'}

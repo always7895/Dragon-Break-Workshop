@@ -18,30 +18,7 @@ class TempCase(unittest.TestCase):
         d.mkdir(parents=True)
         (d / "f.txt").write_text(payload, encoding="utf-8")
         return d
-LOG = """Skyrim SSE v1.6.1170
-CrashLoggerSSE v1-17-0-0
-
-Unhandled exception "EXCEPTION_ACCESS_VIOLATION" at 0x7FF71C6CB3A9 {fault}\tmov rcx, [rax+0x08]
-
-SYSTEM SPECS:
-\tOS: Windows 11
-
-PROBABLE CALL STACK:
-\t[ 0] 0x7FF71C6CB3A9 SkyrimSE.exe+012B3A9
-\t[ 1] 0x7FFA1B2C1234 EngineFixes.dll+0012345
-\t[ 2] 0x7FFA1B2C9999 po3_Tweaks.dll+0001111
-\t[ 3] 0x7FFA1B2CAAAA CommunityShaders.dll+0002222
-\t[ 4] 0x7FFA1B2CBBBB usvfs_x64.dll+0003333
-{extra}
-REGISTERS:
-\tRAX 0x1EB4A1C2340      (TESObjectREFR*)
-\t\tFormID: 0x0A013BBF
-\t\tFile: "{plugin}"
-\tRBX 0x1EB4A1C9999      (char*) "meshes\\\\armor\\\\bad\\\\cuirass.nif"
-
-MODULES:
-\tBadMod.dll 0x7FFA1B2D0000
-"""
+LOG = (Path(__file__).parent / "fixtures" / "swap_preflight_crash.log").read_text(encoding="utf-8")
 def log(fault="SkyrimSE.exe+012B3A9", extra="", plugin="Skyrim.esm"):
     return LOG.format(fault=fault, extra=extra, plugin=plugin)
 class CrashTriageTests(unittest.TestCase):

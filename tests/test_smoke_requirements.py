@@ -133,7 +133,7 @@ class RequirementsSmoke(FakeMO2, unittest.TestCase):
         self.catalog([self.parent()])
         rows, report = requirements.audit(self.ctx, adapter=adapter)
         gh_row = next(r for r in rows if r.get("kind") == "github")
-        self.assertEqual((1, "b" * 64, "AUTO", "CLICK", None), (report["summary"]["auto_added"], gh_row["sha256"], adapter.acquire_plan(gh_row)["mode"], adapter.acquire_plan({"kind": "nexus", "modid": 888})["mode"], adapter.resolve({"externalRequirement": True, "url": "https://modpub.net/p/123"})))
+        self.assertEqual((1, "b" * 64, None), (report["summary"]["auto_added"], gh_row["sha256"], adapter.resolve({"externalRequirement": True, "url": "https://modpub.net/p/123"})))
     def test_post_download_masters_and_cache_expiry(self):
         rows, report = self.aud_cat([self.parent(plugins=["Parent.esp"]), self.entry("Child", requires=["Parent"], plugins=[])], {888: self.info(888)})
         self.assertEqual(2, len(rows))

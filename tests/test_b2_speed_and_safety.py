@@ -116,12 +116,11 @@ class InvariantTests(FakeMO2, unittest.TestCase):
         self.assertLess(src.index("snap=snapshot("), src.index("load_pending_lod("))
 
     def test_inv4_resolve_nexus_never_downloads(self):
-        import modops_nexus_api
+        import modops_net
         row = self.entry("Manual", kind="nexus", modid=200, fileid=300, archive="manual.7z")
-        with mock.patch.object(modops_nexus_api, "auto_download_pending", side_effect=AssertionError("automatic Nexus download")), \
+        with mock.patch.object(modops_net, "fetch_to_file", side_effect=AssertionError("automatic Nexus download")), \
              mock.patch.object(modops, "nexus_hash_batch", return_value={}), self.assertRaisesRegex(modops.ModopsError, "manually clicked"):
             modops.resolve_nexus(self.ctx, [row], wait_seconds=0)
-        self.assertNotIn("auto_download_pending", inspect.getsource(modops))
 
 
 

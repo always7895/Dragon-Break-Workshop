@@ -1,7 +1,5 @@
 """In-world visits for the done report: Whiterun (exterior) and Bleak Falls Barrow (dungeon interior)."""
 import datetime as _dt
-import json as _json
-from modops_shared import atomic_replace_bytes, read_json
 SCHEMA = "modops.visits.v1"
 ARRIVAL_TIMEOUT_S, STABLE_S, POLL_S, MAX_BAD_SAMPLES = 90.0, 5.0, 1.0, 2
 BUDGET_REASON, WHITERUN_WORLDSPACE_ID = "NATIVE_SESSION_BUDGET", 0x0001A26F
@@ -81,8 +79,3 @@ def run_visits(*, send_for, sample, tick, alive, crash_probe, clock, fits=None, 
     return visits, failure, aborted
 def unavailable_blocks(reason): return {"whiterun": build_record(VISITS[0], "FAIL", reason), "dungeon": build_record(VISITS[1], "NOT_RUN", "AFTER_WHITERUN_FAILED")}
 def failure_reason(failure): return f"VISIT_{failure[0].upper()}_{str(failure[1]).upper()}"
-def write_visits(world_path, visits):
-    world = read_json(world_path)
-    world["visits"] = visits
-    atomic_replace_bytes(world_path, (_json.dumps(world, indent=1, ensure_ascii=False, default=str) + "\n").encode("utf-8"), suffix=".tmp")
-    return world

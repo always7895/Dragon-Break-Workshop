@@ -16,6 +16,15 @@ class FakeHost:
     def is_reparse(self, p): return str(p) in self.reparse
     def interactive(self): return self.tty
     def pagefile_plan(self): return self.states["pagefile"], [r"C:\pagefile.sys 16384 32768"]
+class Win11Host(el.NativeHost):
+    def __init__(self, bootstrap, extra=None):
+        super().__init__(bootstrap); self.extra, self.tty = {} if extra is None else extra, True
+    def __getattribute__(self, name):
+        if name in el.ELEVATED_CHECKS and name != "defender_exclusions":
+            extra = object.__getattribute__(self, "extra")
+            return lambda: extra.get(name, "COMPLIANT")
+        return object.__getattribute__(self, name)
+    def interactive(self): return self.tty
 def defender_pick_cases(case, pick):
     import _winapi
     case.plat, case.fallback = plat, fallback = case.root / "Platform", case.root / "Windows Defender" / "MpCmdRun.exe"
@@ -166,15 +175,6 @@ class RunFlow(ScratchCase):
         self.assertEqual({"vcredist": {"status": "OWNER_PIN_REQUIRED"}, "dotnet_desktop": {"status": "OWNER_PIN_REQUIRED"}}, rec["actions"])
         with self.assertRaises(KeyError): el.build_task(self.b, ["vcredist"], FakeHost())  # direct callers stay strict
     def test_unreadable_defender_trusts_this_runs_result(self):
-        class Win11Host(el.NativeHost):
-            def __init__(self, bootstrap, extra=None):
-                super().__init__(bootstrap); self.extra = extra or {}
-            def __getattribute__(self, name):
-                if name in el.ELEVATED_CHECKS and name != "defender_exclusions":
-                    extra = object.__getattribute__(self, "extra")
-                    return lambda: extra.get(name, "COMPLIANT")
-                return object.__getattribute__(self, name)
-            def interactive(self): return True
         def defender(stdout):
             return mock.patch.object(el.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, stdout, ""))
         def launcher(ps1, task_path, sha):
@@ -196,15 +196,6 @@ class RunFlow(ScratchCase):
             rec = el.run(self.b, host=Win11Host(self.b), launcher=launcher)
         self.assertEqual(("PARTIAL", "FAILED_POSTCONDITION", "MISSING"), (rec["status"], rec["actions"]["defender_exclusions"]["status"], rec["state"]["defender_exclusions"]))
     def test_win11_defender_and_rollback_survive_early_returns_and_partial_followup(self):
-        class Win11Host(el.NativeHost):
-            def __init__(self, bootstrap, extra):
-                super().__init__(bootstrap); self.extra, self.tty = extra, True
-            def __getattribute__(self, name):
-                if name in el.ELEVATED_CHECKS and name != "defender_exclusions":
-                    extra = object.__getattribute__(self, "extra")
-                    return lambda: extra.get(name, "COMPLIANT")
-                return object.__getattribute__(self, name)
-            def interactive(self): return self.tty
         extra, prompts, outcome = {"dotnet_desktop": "MISSING"}, [], [0]; host = Win11Host(self.b, extra)
         def launcher(ps1, task_path, sha):
             task = json.loads(Path(task_path).read_text(encoding="utf-8"))

@@ -5,7 +5,7 @@ from types import SimpleNamespace
 from unittest import mock
 from fixture import FakeMO2, modops
 import modops_textures as tx
-from modops_textures import summary, texture_qa, texture_slots, texture_strings
+from modops_textures import summary, texture_qa, texture_slots
 
 def fake_bsa(folder, members):
     """Minimal validated SSE v105 BSA with named member rows; content not extracted."""
@@ -56,7 +56,7 @@ class TextureSmoke(FakeMO2, unittest.TestCase):
         self._put("Sopa", "textures/clutter/have.DDS")
         self._put("Sopa", "textures/pbr/normal.dds")
         r = texture_qa(self.ctx, [row])
-        self.assertEqual((1, 0, ["textures/clutter/gone_n.dds"], ["textures/clutter/gone_n.dds"]), (r["missing_count"], r["unverified_count"], r["rows"][0]["textures"], list(texture_strings(length_prefixed(b"textures\\clutter\\Gone_n.dds")))))
+        self.assertEqual((1, 0, ["textures/clutter/gone_n.dds"], ["textures/clutter/gone_n.dds"]), (r["missing_count"], r["unverified_count"], r["rows"][0]["textures"], sorted({s["path"] for s in texture_slots(length_prefixed(b"textures\\clutter\\Gone_n.dds"))})))
         hi, low = self.add("Higher", raw=b"textures\\clutter\\Source.dds\0"), self.entry("Lower")
         self._put("Lower", "textures/clutter/SOURCE.dds", b"texture")
         (self.ctx.profile_dir / "modlist.txt").write_text("+Higher\n+Lower\n", encoding="utf-8")

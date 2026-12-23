@@ -16,7 +16,7 @@ OWNER_CLICK_GROUPS = (("required", "Required for go"), ("compat", "Compatibility
 _GROUP_RANK = {k: i for i, (k, _) in enumerate(OWNER_CLICK_GROUPS)}
 _VERIFIED = {}
 _STYLE = '<style>body{font:15px/1.6 system-ui,"Microsoft JhengHei",sans-serif;max-width:1100px;margin:1.5em auto;padding:0 1.2em;color:#1f2328;background:#fafbfc}ol li{margin:.55em 0;padding:.25em .4em;border-radius:6px}ol a:link,ol a:visited,.todo{display:inline-block;background:#0b57d0;color:#fff;border:2px solid #0b57d0;border-radius:6px;padding:2px 10px;text-decoration:none;font-weight:600}ol li.done a:link,ol li.done a:visited,.done{display:inline-block;background:#e6f4ea;color:#3c4043;border:2px solid #81c995;border-radius:6px;padding:2px 10px;text-decoration:line-through;font-weight:500}ol a:hover{filter:brightness(.93)}.unmark{display:none;margin-left:6px}ol li.done .unmark{display:inline-block}#dbw-bar{position:sticky;top:0;background:#fafbfc;padding:.4em 0}</style>'  # :visited looks unclicked: browser history from older pages must not fake a click
-_CLICK_JS = '(function(){var K="dbw-owner-click-v2",S={},g=function(x){return document.getElementById(x)},L=[].slice.call(document.querySelectorAll("ol li"));try{var v=JSON.parse(localStorage.getItem(K)||"{}");if(v&&typeof v==="object"&&!Array.isArray(v))S=v}catch(e){}g("dbw-hide").checked=S["#hide"]===1;function upd(){var n=0,h=g("dbw-hide").checked,q=g("dbw-q").value.toLowerCase();L.forEach(function(li){var a=li.querySelector("a"),on=!!(a&&S[a.href]===1);li.classList.toggle("done",on);n+=on?1:0;li.style.display=(h&&on)||(q&&li.textContent.toLowerCase().indexOf(q)<0)?"none":""});g("dbw-prog").textContent="本輪已點選 "+n+" / "+L.length}function mark(a,on){if(on)S[a.href]=1;else delete S[a.href];try{localStorage.setItem(K,JSON.stringify(S))}catch(e){}upd()}L.forEach(function(li){var a=li.querySelector("a"),b=li.querySelector(".unmark");if(!a)return;a.addEventListener("click",function(){mark(a,true)});a.addEventListener("auxclick",function(e){if(e.button===1)mark(a,true)});if(b)b.addEventListener("click",function(){mark(a,false)})});g("dbw-reset").addEventListener("click",function(){S={};try{localStorage.removeItem(K)}catch(e){}upd()});g("dbw-hide").addEventListener("change",function(){if(g("dbw-hide").checked)S["#hide"]=1;else delete S["#hide"];try{localStorage.setItem(K,JSON.stringify(S))}catch(e){}upd()});g("dbw-q").addEventListener("input",upd);upd()})()'
+_CLICK_JS = Path(__file__).resolve().parents[1].joinpath("config", "owner-click.js").read_text(encoding="utf-8")
 _COMPAT_KEYS = ("status", "file_check", "patch_check", "needs_pin", "nexus_modid", "file_id", "file_name", "patch_plugins", "patch_for", "trigger_plugin", "url_text")
 def modid_bad(mid): return mid < 1
 def _exact_id(value): return type(value) is int and value > 0
@@ -307,8 +307,6 @@ def write_owner_page(page, *, required=(), optional_4k=(), compat_candidates=(),
                 atomic_replace_bytes(stub, _legacy_redirect(OWNER_CLICK_PAGE).encode("utf-8"), make_parents=True)
                 plan["legacy"].append(str(stub))
     return plan
-def write_owner_download_page(downloads_dir, *, write_legacy=True, **sources):
-    return write_owner_page(Path(downloads_dir) / OWNER_CLICK_PAGE, legacy=bool(write_legacy), **sources)
 def load_state(downloads):
     data = read_json_or(Path(downloads) / OWNER_CLICK_STATE, {})
     return data if isinstance(data, dict) else {}

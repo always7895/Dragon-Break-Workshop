@@ -208,7 +208,6 @@ def _shape_files(b):
     if not isinstance(b, dict) or not isinstance(files := b.get("files", []), list): raise NexusApiError("BAD_JSON", "files")
     if any(not isinstance(f, dict) or f.get("file_id") is None for f in files): raise NexusApiError("BAD_JSON", "files")
     return {str(f["file_id"]): {k: f.get(k) for k in ("file_name", "version", "category_id", "size_kb", "md5")} for f in files}
-def mod_info(mod_id, **kw): return _cached(f"mod:{int(mod_id)}", 21600, f"games/{GAME}/mods/{int(mod_id)}.json", lambda b: {k: (b or {}).get(k) for k in ("name", "version", "available", "status")}, **kw)
 def mod_files(mod_id, **kw): return _cached(f"files:{int(mod_id)}", 21600, f"games/{GAME}/mods/{int(mod_id)}/files.json", _shape_files, **kw)
 def md5_search(md5, **kw):
     if not re.fullmatch(r"[0-9a-f]{32}", md5): raise ValueError("md5 must be 32 lowercase hex characters")
@@ -228,13 +227,6 @@ def premium_download_url(account, mod_id, file_id, *, secret, breaker=None, tran
         except ValueError: continue  # a bad port raises here too: try the next link
         if u.scheme == "https" and port in (None, 443) and not u.username and not u.password and (u.hostname or "").endswith(CDN_SUFFIXES): return u.geturl()
     raise NexusApiError("CDN_HOST_REFUSED")
-def download_premium_archive(account, mod_id, file_id, dest, *, secret, md5=None, sha256=None, breaker=None, transport=None):
-    import modops_net
-    url = premium_download_url(account, mod_id, file_id, secret=secret, breaker=breaker, transport=transport)
-    try: return modops_net.fetch_to_file(url, dest, hosts=(), host_suffixes=CDN_SUFFIXES, redirects=0, md5=md5, sha256=sha256)
-    except modops_net.NetRefused as e: raise NexusApiError(f"NET_{e.code}") from None
-def auto_download_pending(ctx, pending, resolved, record_ready, **_kw):
-    return {"disabled": True, "reason": "NEXUS_TOS_OWNER_ONLY", "route": "CLICK_PAGE", "downloaded": 0}
 def account_mode_for(secret, *, handoff=False, breaker=None, cache=None, transport=None):
     if secret is None: return {"route": "CLICK_PAGE", "handoff": handoff, "tier": "NONE"}
     try: acct = validate(secret, breaker=breaker or Breaker(), cache=cache or MetaCache(None), transport=transport)

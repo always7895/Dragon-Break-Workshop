@@ -63,14 +63,14 @@ class OwnerDownloadPageTests(unittest.TestCase):
 
     def test_write_atomic_legacy_validation_and_compat_confirmation(self):
         opt = [{"name": "Beta 4K", "modid": 53, "fileid": 73, "archive": "beta-4k.7z"}]
-        plan = owner.write_owner_download_page(self.downloads, required=[_nexus("Alpha", 50, 70, "a.7z")], optional_4k=opt, cache_roots=[self.cache])
+        plan = owner.write_owner_page(self.downloads / owner.OWNER_CLICK_PAGE, required=[_nexus("Alpha", 50, 70, "a.7z")], optional_4k=opt, cache_roots=[self.cache], legacy=True)
         page = self.downloads / "modops-nexus-click.html"
         text, stub = page.read_text(encoding="utf-8"), (self.downloads / "modops-nexus-click-4k.html").read_text(encoding="utf-8")
         self.assertEqual((str(page), {"modops-nexus-click-4k.html", "modops-nexus-click-4k-part2.html"}, [], {(50, 70)}),
                          (plan["page"], {Path(p).name for p in plan["legacy"]}, [p for p in self.downloads.iterdir() if p.name.endswith(".modops-tmp")], {(e["modid"], e["fileid"]) for e in modops_add.pending_nexus_click_entries(page)}))
         self.assertTrue("Overall: 0/1 done; 1 needed." in text and "optional 4K upgrades" in text and "Compatibility patches" not in text and '<li data-group="4k">' in text and 'content="0; url=modops-nexus-click.html"' in stub and "click Files" not in stub)
         (self.downloads / "modops-nexus-click-4k.html").write_text("old", encoding="utf-8")
-        p2 = owner.write_owner_download_page(self.downloads, required=[_nexus("A", 1, 2, "a.7z")], cache_roots=[], write_legacy=False)
+        p2 = owner.write_owner_page(self.downloads / owner.OWNER_CLICK_PAGE, required=[_nexus("A", 1, 2, "a.7z")], cache_roots=[], legacy=False)
         self.assertEqual(([], "old"), (p2["legacy"], (self.downloads / "modops-nexus-click-4k.html").read_text(encoding="utf-8")))
         for kw, pat in (({"required": [{"name": "X", "kind": "nexus", "modid": None, "fileid": 3}]}, "lacks modid"), ({"needs_fomod_pin": [{"modid": 1, "fileid": None, "name": "Z"}]}, "exact modid/fileid")):
             with self.assertRaisesRegex(ValueError, pat): owner.owner_click_plan(cache_roots=[], **kw)
@@ -100,7 +100,7 @@ class OwnerDownloadPageTests(unittest.TestCase):
         opt = [{"name": "Beta 4K", "modid": 53, "fileid": 73, "archive": "beta-4k.7z"}]
         direct = self.downloads / "direct.html"
         modops.nexus_click_page([_nexus("Alpha", 50, 70, "a.7z")], direct, optional=opt)
-        built = owner.write_owner_download_page(self.downloads, required=[_nexus("Alpha", 50, 70, "a.7z")], optional_4k=opt, write_legacy=False)
+        built = owner.write_owner_page(self.downloads / owner.OWNER_CLICK_PAGE, required=[_nexus("Alpha", 50, 70, "a.7z")], optional_4k=opt, legacy=False)
         self.assertEqual((direct.read_text(encoding="utf-8"), "modops-nexus-click.html"), ((self.downloads / "modops-nexus-click.html").read_text(encoding="utf-8"), Path(built["page"]).name))
         class Ctx:
             downloads, download_cache = self.downloads, None

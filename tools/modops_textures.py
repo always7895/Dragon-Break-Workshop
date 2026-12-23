@@ -3,4 +3,3 @@ from modops_vfs_engine import (TEXTURE_CACHE_SCHEMA as CACHE_SCHEMA, PARSER_VERS
     PGPATCHER_RERUN_TOKEN, _allowed_texture_references, _facegen_not_loaded, _normalize_texture,
     bsa_inventory, gate_line, pgpatcher_purple_signature, purple_gate, texture_qa, texture_slots,
     texture_summary as summary)
-def texture_strings(raw): return sorted({r["path"] for r in texture_slots(raw)})

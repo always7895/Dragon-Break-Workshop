@@ -97,16 +97,14 @@ class INV3HashBeforeInstall(unittest.TestCase):
 
 
 class INV4NoAutomatedNexusDownload(unittest.TestCase):
-    def test_no_tool_calls_a_nexus_download_and_the_entry_point_refuses_offline(self):
+    def test_no_tool_calls_a_nexus_download_and_no_entry_point_exists(self):
         used = {name: sorted(ast.unparse(c.func) for c in calls(t, "auto_download_pending", "download_premium_archive", "premium_download_url")) for name, t in all_trees()}
-        # only the API module calls premium_download_url: from download_premium_archive (itself never called) and leak_audit with a non-Premium {}
-        self.assertEqual({"modops_nexus_api.py": ["premium_download_url", "premium_download_url"]}, {k: v for k, v in used.items() if v})
+        # only leak_audit calls premium_download_url, with a non-Premium {}; no download entry point is defined
+        self.assertEqual({"modops_nexus_api.py": ["premium_download_url"]}, {k: v for k, v in used.items() if v})
         users = {f.name: calls(f, "premium_download_url") for f in tree("modops_nexus_api.py").body if isinstance(f, ast.FunctionDef) and calls(f, "premium_download_url")}
-        self.assertEqual({"download_premium_archive", "leak_audit"}, set(users))
+        self.assertEqual({"leak_audit"}, set(users))
         self.assertEqual("{}", ast.unparse(users["leak_audit"][0].args[0]))
-        with mock.patch("socket.socket", side_effect=AssertionError("network used")), mock.patch("urllib.request.urlopen", side_effect=AssertionError("network used")):
-            got = nx.auto_download_pending(SimpleNamespace(), [{"modid": 1, "fileid": 2}], {}, lambda *a: None, secret="k")
-        self.assertEqual({"disabled": True, "reason": "NEXUS_TOS_OWNER_ONLY", "route": "CLICK_PAGE", "downloaded": 0}, got)
+        self.assertEqual([], [(n, f.name) for n, t in all_trees() for f in ast.walk(t) if isinstance(f, ast.FunctionDef) and f.name in ("auto_download_pending", "download_premium_archive")])
 
 
 class INV5CapacityOrderIdempotency(unittest.TestCase):
@@ -780,7 +778,7 @@ class INV34FaceForwardBijectiveRemap253CapAndUnicodeMasters(unittest.TestCase):
             pf.write_plugin(t.mods / f"P{k}/P{k}.esp", ["Skyrim.esm", *(g.encode().decode("latin-1") for g in ghosts[n])], {b"NPC_": {n: t.subs([0x01000999], [(b"SPLO", pf.u32((j + 1) << 24 | 0xA00 + j)) for j in range(count)])}})
         res, out = ff.run(t.load_order(), t.base, t.state), t.mods / ff.MOD / ff.PLUGIN
         self.assertEqual(("GENERATED", ["skyrim.esm:00000800", "skyrim.esm:00000802"], [("skyrim.esm:00000801", "MORE_THAN_253_MASTERS")]), (res["status"], res["npcs"], [tuple(u) for u in res["unfixed"]]))
-        self.assertTrue(len(masters := ff._header(out)[0]) == len(set(masters)) <= 253 and "中文臉.esp".encode() + b"\0" in out.read_bytes())
+        self.assertTrue(len(masters := ff.read_tes4(io.BytesIO(raw := out.read_bytes()), len(raw))["masters"]) == len(set(masters)) <= 253 and "中文臉.esp".encode() + b"\0" in raw)
         for n in (0x800, 0x802):
             _head, subs, names = ff._raw_npcs(out, {key := ("skyrim.esm", f"{n:08x}")})[key]
             self.assertEqual([(g, 0xA00 + j) for j, g in enumerate(ghosts[n])], [(names[v >> 24], v & 0xFFFFFF) for tag, p in subs if tag == b"SPLO" for v in struct.unpack("<I", p)])

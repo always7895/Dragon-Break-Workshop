@@ -418,7 +418,7 @@ def verify_tier_promotion_receipts(profile_dir, target_tier, *, verified_max, ca
         failed += [] if good else [f"{pid}:{name}"]
     return {"status": "FAIL" if failed else "PASS", "failed": failed, "verified_max": verified_max if failed else target_tier}
 RUNTIME, PRE_WAVE_INVALIDATE = "1.7.104", ("pandora_output", "oar_cache", "community_shaders_cache")
-PLUGIN_NAME, FLOOR_FPS = re.compile(rb"[\w .'()+&!-]{1,120}\.es[mpl]\b", re.I), 30.0
+PLUGIN_NAME = re.compile(rb"[\w .'()+&!-]{1,120}\.es[mpl]\b", re.I)
 # points: quality tier 0..3, CHT coverage 0..1, ESL, supersedes current, per defect, per full (non-ESL) plugin slot
 W_QUALITY, W_CHT, W_ESL, W_SUPERSEDE, W_DEFECT, W_SLOT = 20, 20, 10, 25, -15, -3
 def gate(cand, runtime=RUNTIME):
@@ -505,12 +505,6 @@ def plan_slot_renewals(slots, runtime=RUNTIME, soft_refs=None):
             held[name] |= keys(slot, pick["id"])
             plan[name]["invalidate_before_wave"] = list(PRE_WAVE_INVALIDATE)
     return plan
-def frame_cap_guard(caps, fg, floor_fps=FLOOR_FPS):
-    from modops_hardware import vrr_frame_cap
-    caps, hz = caps or {}, (caps or {}).get("refresh_hz")
-    active = [k for k in ("driver_cap", "display_tweaks_cap") if caps.get(k)]
-    over = fg and caps.get("display_tweaks_cap") and not (_num(hz) and hz > 1 and caps["display_tweaks_cap"] <= vrr_frame_cap(int(hz), True))
-    return ["FRAME_CAP_STACKED"] * (len(active) > 1) + ["FRAME_CAP_ABOVE_FG_HALF_REFRESH"] * bool(over) + ["FRAME_CAP_BELOW_FLOOR"] * any(caps[k] < floor_fps for k in active)
 def _tier_policy(policy_path=None):
     return d if isinstance(d := read_json_or(Path(policy_path or TIER_EXPANSION_FILE)), dict) else {}
 def effective_verified_max(policy_path=None):

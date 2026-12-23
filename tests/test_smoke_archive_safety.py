@@ -117,7 +117,7 @@ class ArchiveSafetySmoke(unittest.TestCase):
             modops._copy_payloads([(src2 / "a", self.out / "Payload/a"), (src2 / "b", self.out / "Payload/b")], self.out)
         self.assertEqual(([], b"a"), (list(outside.iterdir()), (self.root / "saved/a").read_bytes()))
         (src2 / "link").symlink_to(src2 / "a")
-        self.assertRaises(modops.ModopsError, modops.copy_payload, src2, self.root / "link-out")
+        self.assertRaises(modops.ModopsError, modops._copy_payloads, [(src2, self.root / "link-out")], self.root)
         self.assertFalse((self.root / "link-out").exists())
 
     def test_fomod_mappings_windows_paths_and_seven_zip(self):

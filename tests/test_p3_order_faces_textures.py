@@ -113,7 +113,7 @@ class FaceForwardTests(Base):
         res = ff.run(self.load_order(), self.base, self.state)
         self.assertEqual(("GENERATED", ["skyrim.esm:00000800"]), (res["status"], res["npcs"]))
         folder, plugin = self.mods / ff.MOD, self.mods / ff.MOD / ff.PLUGIN; data = plugin.read_bytes()
-        self.assertTrue(struct.unpack_from("<I", data, 8)[0] & 0x200 and ff.owned(folder) and ff._header(plugin)[0] == ["Skyrim.esm", "Gone.esp", "Patch.esp", "Fill.esp"])
+        self.assertTrue(struct.unpack_from("<I", data, 8)[0] & 0x200 and ff.owned(folder) and ff.read_tes4(io.BytesIO(data), len(data))["masters"] == ["Skyrim.esm", "Gone.esp", "Patch.esp", "Fill.esp"])
         mine, theirs = ff._raw_npcs(plugin, {("skyrim.esm", "00000800")})[("skyrim.esm", "00000800")][1], ff._raw_npcs(self.mods / "Fill" / "Fill.esp", {("skyrim.esm", "00000800")})[("skyrim.esm", "00000800")][1]
         keep = lambda subs: [(t, p) for t, p in subs if t not in ff.FACE_TAGS]
         self.assertTrue(keep(theirs) == keep(mine) and (b"FULL", "吸血鬼".encode("utf-8") + b"\x00") in mine and [p for t, p in chk.npc_records(plugin)[("skyrim.esm", "00000800")]["face"] if t == b"PNAM"] == [b"skyrim.esm:%06x" % HEAD_HAIR]

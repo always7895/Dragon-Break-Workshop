@@ -312,17 +312,6 @@ class PremiumGate(unittest.TestCase):
         self.assertTrue(calls[0].full_url.endswith("/mods/266/files/99/download_link.json"))
         evil = json.dumps([{"URI": "https://evil.example/a.7z"}]).encode()
         self.assertRaises(nx.NexusApiError, nx.premium_download_url, acct, 1, 2, secret=self.secret, transport=transport([], body=evil))
-    def test_download_premium_archive_streams_through_gateway(self):
-        acct, links = {"is_premium": True, "fresh": True}, json.dumps([{"URI": "https://cf-files.nexus-cdn.com/a.7z"}]).encode()
-        with mock.patch.object(net, "fetch_to_file", return_value="ab" * 16) as fetch:
-            got = nx.download_premium_archive(acct, 266, 99, "C:/dl/a.7z", md5="ab" * 16, secret=self.secret, transport=transport([], body=links))
-        self.assertEqual("ab" * 16, got)
-        fetch.assert_called_once_with("https://cf-files.nexus-cdn.com/a.7z", "C:/dl/a.7z", hosts=(), host_suffixes=nx.CDN_SUFFIXES, redirects=0, md5="ab" * 16, sha256=None)
-        with mock.patch.object(net, "fetch_to_file", side_effect=net.NetRefused("HASH_MISMATCH", "u")):
-            with self.assertRaises(nx.NexusApiError) as cm:
-                nx.download_premium_archive(acct, 1, 2, "x", md5="0" * 32, secret=self.secret, transport=transport([], body=links))
-        self.assertEqual("NET_HASH_MISMATCH", cm.exception.code)
-        self.assertRaises(nx.NexusPolicyError, nx.download_premium_archive, {}, 1, 2, "x", md5="0" * 32, secret=self.secret)
     def test_account_modes(self):
         body = lambda p: json.dumps({"is_premium": p}).encode()
         self.assertEqual("NONE", nx.account_mode_for(None)["tier"])
@@ -334,9 +323,9 @@ class CacheAndHandoff(unittest.TestCase):
         clock, calls, secret = [0.0], [], nx.SecretBuffer(bytearray(KEY.encode()))
         cache = nx.MetaCache(None, clock=lambda: clock[0])
         kw = dict(secret=secret, breaker=quiet(), cache=cache)
-        info = json.dumps({"name": "SkyUI", "version": "5.2", "available": True, "status": "published", "uploader": "x"}).encode()
-        self.assertEqual("SkyUI", nx.mod_info(12604, transport=transport(calls, body=info), **kw)["name"])
-        self.assertEqual("SkyUI", nx.mod_info(12604, transport=transport(calls, body=info), **kw)["name"])
+        info = json.dumps({"files": [{"file_id": 7, "file_name": "SkyUI.7z"}]}).encode()
+        self.assertEqual("SkyUI.7z", nx.mod_files(12604, transport=transport(calls, body=info), **kw)["7"]["file_name"])
+        self.assertEqual("SkyUI.7z", nx.mod_files(12604, transport=transport(calls, body=info), **kw)["7"]["file_name"])
         self.assertEqual(1, len(calls))
         self.assertEqual([], nx.md5_search("0" * 32, transport=transport(calls, 404), **kw))
         self.assertEqual(3600, cache.rows["md5:" + "0" * 32][1])
@@ -344,7 +333,7 @@ class CacheAndHandoff(unittest.TestCase):
         self.assertEqual([{"modId": 5, "fileId": 9}], nx.md5_search("1" * 32, transport=transport(calls, body=hit), **kw))
         self.assertEqual(604800, cache.rows["md5:" + "1" * 32][1])
         self.assertEqual([12604], nx.updated("1w", transport=transport(calls, body=b'[{"mod_id": 12604}]'), **kw))
-        self.assertNotIn("mod:12604", cache.rows)
+        self.assertNotIn("files:12604", cache.rows)
         self.assertRaises(ValueError, nx.md5_search, "../../x", **kw)
         self.assertRaises(ValueError, nx.updated, "1y", **kw)
     def test_mo2_handler_matches(self):
@@ -545,15 +534,10 @@ class FetchToFile(unittest.TestCase):
             with self.assertRaises(net.NetRefused, msg=url) as cm:
                 net.fetch_to_file(url, self.dir / "a.7z", opener=op, **{"hosts": (), "host_suffixes": nx.CDN_SUFFIXES, **kw})
             self.assertEqual((code, []), (cm.exception.code, op.urls), url)
-    def test_hosts_casefold_json_and_loopback_post(self):
+    def test_hosts_casefold_and_json(self):
         self.assertEqual("github.com", net.check_url("https://github.com/x", ("GitHub.com",)).hostname)
         self.assertEqual({"a": 1}, net.fetch_json("https://api.github.com/x", hosts=("api.github.com",), opener=StreamOpener(b'{"a": 1}')))
         self.assertRaises(net.NetRefused, net.fetch_json, "https://evil.example/x", hosts=("api.github.com",), opener=StreamOpener(b"{}"))
-        op = StreamOpener(b"ok")
-        op.open = lambda req, timeout: op.urls.append((req.get_method(), req.data)) or op.resp
-        self.assertEqual(b"ok", net.loopback_post("http://127.0.0.1:8188/prompt", b"{}", opener=op))
-        self.assertEqual([("POST", b"{}")], op.urls)
-        self.assertRaises(net.NetRefused, net.loopback_post, "http://evil.example:80/", b"", opener=op)
 GIB = hl.GIB
 def closed_port():
     s = socket.socket(); s.bind(("127.0.0.1", 0)); port = s.getsockname()[1]; s.close(); return port

@@ -83,7 +83,3 @@ def fetch_json(url, *, hosts, headers=None, data=None, opener=None, timeout=TIME
     check_url(url, hosts)
     req = urllib.request.Request(url, data=data, headers=dict(headers or {}))
     return json.loads(_read(opener or build_opener(hosts, redirects=redirects), req, timeout, max_bytes))
-def loopback_post(url, data, *, headers=None, opener=None, timeout=5, max_bytes=1 << 20):
-    check_url(url, (), loopback=True)
-    req = urllib.request.Request(url, data=data, headers=dict(headers or {}), method="POST")
-    return _read(opener or build_opener((), redirects=0), req, timeout, max_bytes)

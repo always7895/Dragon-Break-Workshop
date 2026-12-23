@@ -86,15 +86,6 @@ class NexusGithubAdapter:
         if isinstance(url, str) and url: return self.identify(url)
         mid = requirement_modid(requirement)
         return self.identify(f"https://www.nexusmods.com/skyrimspecialedition/mods/{mid}") if mid is not None and not requirement.get("externalRequirement") else None
-    def acquire_plan(self, item):
-        kind = item.get("kind")
-        if kind == "nexus": return {"mode": "CLICK", "url": add.parse_url(f"https://www.nexusmods.com/skyrimspecialedition/mods/{item['modid']}")["canonical"]}
-        if kind == "github":
-            src = item.get("entry") if "entry" in item else item
-            try: add._selected_entry({"entry": src, "url": f"https://github.com/{src.get('repo', '')}/releases/tag/{src.get('tag', '')}"})
-            except Exception: return {"mode": "NONE", "reason": "GitHub publisher SHA256 or asset unverified"}
-            return {"mode": "AUTO", "url": src["url"], "sha256": src["sha256"]}
-        return {"mode": "NONE", "reason": "unsupported provider"}
 RENEWAL_SLOTS_FILE, TIER_1_CALL_CAP = COMMUNITY_SOURCES.with_name("renewal-slots.json"), 60
 def _bad_rt(txt, name=None): return bool(add.BAD_RUNTIME.search(txt) and not add.OK_RUNTIME.search(txt if name is None else name))
 def _nx_files(mid, fid=None): return f"https://www.nexusmods.com/skyrimspecialedition/mods/{mid}?tab=files" + (f"&file_id={fid}" if fid else "")

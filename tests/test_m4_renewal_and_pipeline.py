@@ -153,16 +153,6 @@ class RenewalScorerTests(unittest.TestCase):
                           decide("old", cand("old"), cand("new", quality_tier=3, plugins=["N.esl"]))["decision"]])
         self.assertNotIn("invalidate_before_wave", decide("old", old, new))
 
-class HostTuningAndC1Tests(unittest.TestCase):
-    def test_frame_cap_guard(self):
-        over = "FRAME_CAP_ABOVE_FG_HALF_REFRESH"
-        cases = (({"driver_cap": 117, "display_tweaks_cap": 117}, False, ["FRAME_CAP_STACKED"]), ({"display_tweaks_cap": 117}, True, [over]),
-                 ({"driver_cap": 25}, False, ["FRAME_CAP_BELOW_FLOOR"]), ({"driver_cap": 117}, True, []), (None, True, []),
-                 ({"display_tweaks_cap": 117, "refresh_hz": 240}, True, []), ({"display_tweaks_cap": 118, "refresh_hz": 240}, True, [over]),
-                 ({"display_tweaks_cap": 117, "refresh_hz": 144}, True, [over]), ({"display_tweaks_cap": 235, "refresh_hz": 240}, False, []))
-        for caps, fg, want in cases: self.assertEqual(want, R.frame_cap_guard(caps, fg),
-                                                      (caps, fg))  # 240 Hz VRR: tune() writes 117 with FG
-
 def unit(**over): return dict({"schema": R.RENEWAL_SCHEMA, "unit_id": "visuals-w1", "tier": 2000, "wave_index": 1,
                                "replaces_mods": ["Old Mod"], "adds_entries": [{"name": "New Mod"}], "save_safe": True,
                                "rollback_snapshot_required": True}, **over)

@@ -1,5 +1,5 @@
 """v1.10.0: Nexus API download refused (ToS 11), global-first same-mod mirrors and Europe/Asia community hosts. Offline."""
-import contextlib, hashlib, io, json, re, tempfile, types, unittest
+import contextlib, hashlib, io, json, re, tempfile, unittest
 from pathlib import Path
 from unittest import mock
 from fixture import FakeMO2, ROOT, modops
@@ -33,23 +33,11 @@ class Api:
         Path(dest).write_bytes(body)
         return md5
 
-class AutoDownload(unittest.TestCase):
+class NexusApiCache(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
-        (dl := self.root / "downloads").mkdir()
-        self.ctx, self.secret, self.ready = types.SimpleNamespace(mo2=self.root, downloads=dl), nx.SecretBuffer(bytearray(KEY)), []
-    def run_api(self, api, pending, **kw):
-        out = io.StringIO()
-        with mock.patch.object(nx, "read_credential", lambda **_k: self.secret), mock.patch.object(modops_net, "fetch_to_file", api.fetch_to_file), contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
-            res = nx.auto_download_pending(self.ctx, pending, {}, lambda k, p, d: self.ready.append((k, p.name, d)), transport=api, **kw)
-        return res, out.getvalue()
-    def test_premium_key_is_refused_by_tos(self):
-        api = Api(files={3: {4: "Four.7z"}})
-        res, out = self.run_api(api, {(1, 2): [{"md5": MD5[2], "archive": "Two.7z"}], (3, 4): [{}]})
-        self.assertEqual((True, "NEXUS_TOS_OWNER_ONLY", "CLICK_PAGE", 0), (res["disabled"], res["reason"], res["route"], res["downloaded"]))
-        self.assertEqual(([], [], [], ""), (api.urls, api.fetched, self.ready, out))  # no key read, no API call, no file
     def test_breaker_daily_floor_and_meta_cache(self):
         br = nx.Breaker(clock=lambda: 1000.0, sleep=lambda s: None, max_pause=90)
         br.record(200, {"X-RL-Daily-Remaining": "0", "X-RL-Daily-Reset": "1970-01-01T06:00:00+00:00",
@@ -83,7 +71,7 @@ class ResolveNexus(FakeMO2, unittest.TestCase):
             opened = []
             with self.assertRaisesRegex(modops.ModopsError, "waiting for 1 manually clicked"):
                 self.go(api, [self.entry("Target", kind="nexus", modid=1, fileid=2, md5=MD5[2])], opener=lambda *a: opened.append(a) or True)
-            self.assertEqual((1, []), (len(opened), api.fetched))
+            self.assertEqual((1, [], []), (len(opened), api.fetched, [u for u in api.urls if "download_link" in u]))
 SHA = "cd" * 32
 
 def rel(repo, name):

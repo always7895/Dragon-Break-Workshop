@@ -7,7 +7,7 @@ from unittest import mock
 import fixture  # noqa: F401
 from fixture_ess import make_sse_save
 import modops_saverefs as sr
-from modops_saverefs import collect_save_plugins, newest_save_plugin_sets, parse_ess_plugins, save_blocker, save_details
+from modops_saverefs import collect_save_plugins, newest_save_plugin_sets, save_blocker, save_details
 
 class SaveRefsSmoke(unittest.TestCase):
     def test_ess_formats_malformed_cache_and_invalidation(self):
@@ -16,17 +16,17 @@ class SaveRefsSmoke(unittest.TestCase):
             path, zpath = folder / "synthetic.ess", folder / "zlib.ess"
             path.write_bytes(make_sse_save(full=["Skyrim.esm", "Test Full.esp"], light=["(sgc) Stagger On Hit.esl", "Expansion.esl"]))
             zpath.write_bytes(make_sse_save(full=["Full.esp"], light=["Light.esl"], compression=1))
-            info, zres, (names, ver) = save_details(path), save_details(zpath), parse_ess_plugins(path)
+            info, zres = save_details(path), save_details(zpath)
             self.assertEqual(((True, 2, 2, 12, 78, 2), (True, 1)),
                              ((info["verified"], len(info["full"]), len(info["light"]), info["version"], info["form_version"], info["compression"]),
                               (zres["verified"], len(zres["light"]))))
-            self.assertTrue(ver and len(names) == 4 and "(sgc) Stagger On Hit.esl" in names)
+            self.assertIn("(sgc) Stagger On Hit.esl", info["light"])
             good = make_sse_save(full=["Target.esp"], light=["L.esl"])
             for i, raw in enumerate((good[:-8], good[:22], make_sse_save(full=["Target.esp"], bad_plugin_size=True),
                                      make_sse_save(full=["Target.esp"], compression=3), make_sse_save(full=["Target.esp"], version=13))):
                 f = folder / f"corrupt-{i}.ess"
                 f.write_bytes(raw)
-                self.assertEqual((False, ([], False)), (save_details(f)["verified"], parse_ess_plugins(f)))
+                self.assertEqual((False, [], []), tuple(save_details(f)[k] for k in ("verified", "full", "light")))
             ini, profile = folder / "r1/ini", folder / "r1/profile"
             for sd in (ini / "Saves", profile / "saves"):
                 sd.mkdir(parents=True)

@@ -14,9 +14,6 @@ FILL_PREFIX, PATCH_PREFIX = "modops - cht fill", "modops - conflict patch"
 EXTRA_LAYOUT = {"ATKD": (44, (8, 28)), "ATKE": (None, ()), "CSDT": (4, ()), "CSDI": (4, (0,)), "CSDC": (1, ())}
 def _sha(path, cache=None): return stat_sha256(path, cache)
 def _sub(tag, payload): return pack_subrecord(tag, payload)
-def _header(path):
-    with (p := Path(path)).open("rb") as s: tes4 = read_tes4(s, p.stat().st_size)
-    return tes4["masters"], tes4["start"]
 def _localized(path):
     with open(path, "rb") as s: return bool(struct.unpack_from("<I", s.read(24), 8)[0] & 0x80)
 def _raw_npcs(path, keys):

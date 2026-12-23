@@ -1,5 +1,5 @@
 """Offline tests for the Whiterun and dungeon in-world visits (modops_visits and the guarded console send)."""
-import json, tempfile, unittest
+import json, unittest
 from pathlib import Path
 import fixture  # noqa: F401
 import modops_visits as mv, modops_worldqa as wq, test_save_load_check as _slc
@@ -60,13 +60,9 @@ class Driver(unittest.TestCase):
         sent = []
         visits, failure, aborted = mv.run_visits(send_for=lambda c, b: sent.append(c) or dict(SENT), sample=sample, tick=tick, alive=lambda: True, crash_probe=lambda: None, clock=lambda: clock["t"], when="NOW")
         self.assertEqual((None, False, ["coc whiterunorigin", "coc bleakfallsbarrow01"], ["PASS", "PASS"]), (failure, aborted, sent, [visits["whiterun"]["status"], visits["dungeon"]["status"]]))
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "modops-world.json"
-            path.write_text(json.dumps({"status": "PASS", "reason": "ALIVE"}), encoding="utf-8")
-            world = mv.write_visits(path, visits)
-            on_disk = json.loads(path.read_text(encoding="utf-8"))
-            self.assertEqual((world, "PASS", False), (on_disk, on_disk["status"], Path(str(path) + ".tmp").exists()))
-            self.assertTrue(all(on_disk["visits"][k]["status"] == "PASS" and on_disk["visits"][k]["crash_log"] is None and on_disk["visits"][k]["time"] and on_disk["visits"][k]["cell"]["cell_form_id"] for k in ("whiterun", "dungeon")))
+        on_disk = json.loads(json.dumps(visits))
+        self.assertEqual(visits, on_disk)
+        self.assertTrue(all(on_disk[k]["status"] == "PASS" and on_disk[k]["crash_log"] is None and on_disk[k]["time"] and on_disk[k]["cell"]["cell_form_id"] for k in ("whiterun", "dungeon")))
         clock, sample, tick = self.make(["riverwood"] + ["loading"] * 200)
         visits, failure, _ = mv.run_visits(send_for=lambda c, b: dict(SENT), sample=sample, tick=tick, alive=lambda: True, crash_probe=lambda: None, clock=lambda: clock["t"], arrival_timeout=5.0)
         self.assertEqual((("whiterun", "LOADING_NOT_FINISHED"), "NOT_RUN", "VISIT_WHITERUN_LOADING_NOT_FINISHED"), (failure, visits["dungeon"]["status"], mv.failure_reason(failure)))

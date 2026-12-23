@@ -554,7 +554,6 @@ def _copy_payloads(mappings, base):
         else:
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(item, dest)
-def copy_payload(src: Path, dst: Path): _copy_payloads([(src, dst)], dst.parent)
 def normalize_root(extracted: Path):
     cur = extracted
     for _ in range(3):

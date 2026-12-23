@@ -121,6 +121,23 @@ class Sender:
         self.action((dx, dy), 100)
         self.bridge.state["pitch"] = max(self.bridge.pitch_floor, min(1.5, self.bridge.state["pitch"] + dy * self.bridge.pitch_per_pixel))
 
+def drop_hold(sender, name, ms, during):
+    """Send a held button, then lose its native state."""
+    try: sender.action(name, ms, during)
+    finally: sender.bridge.state.update(attack_state=0, blocking=False, casting_flames=False)
+def swallow_first_r(orig_key, armed, count):
+    """A Sender.key that counts R once armed[0] is set and swallows the first one."""
+    def key_hook(sender, name, ms=80, *, during=None):
+        if name == "R" and armed[0]:
+            count[0] += 1
+            if count[0] == 1:
+                sender.sent += 1
+                sender.events.append("R")
+                sender.clock.sleep(ms / 1000.0)
+                return
+        return orig_key(sender, name, ms, during=during)
+    return key_hook
+
 class ActionQAOffline(unittest.TestCase):
     @unittest.skipUnless(os.name == "nt", "Windows process handle semantics")
     def test_fast_pid_probe_and_fallback_preserve_identity_and_exit_checks(self):
@@ -394,9 +411,7 @@ class ActionQAOffline(unittest.TestCase):
         def drop_first_block(sender, name, ms, *, during=None):
             if name == "right" and sender.bridge.state["left_empty"] and not dropped[0]:
                 dropped[0] = True
-                try: sender.action(name, ms, during)
-                finally: sender.bridge.state.update(attack_state=0, blocking=False, casting_flames=False)
-                return
+                return drop_hold(sender, name, ms, during)
             return orig_button(sender, name, ms, during=during)
         with mock.patch.object(Sender, "button", drop_first_block): res, _, _ = self.run_actions(bridge_factory=PollingBridge)
         blk = next(g for g in res["groups"] if g["name"] == "block")
@@ -420,9 +435,7 @@ class ActionQAOffline(unittest.TestCase):
         def btn_hook(sender, name, ms, *, during=None):
             if name == "left": armed[0] += 1
             if name == "left" and ms == 1400 and r_seen[:2] != [False, True]:
-                try: sender.action(name, ms, during)
-                finally: sender.bridge.state.update(attack_state=0, blocking=False, casting_flames=False)
-                return
+                return drop_hold(sender, name, ms, during)
             return orig_btn(sender, name, ms, during=during)
         with mock.patch.object(Sender, "button", btn_hook), mock.patch.object(Sender, "key", key_hook): res, _, _ = self.run_actions(bridge_factory=OutageBridge)
         pa = next(g for g in res["groups"] if g["name"] == "power_attack")
@@ -440,15 +453,7 @@ class ActionQAOffline(unittest.TestCase):
                     if self.clock.monotonic() < self._outage_end: rep["ready_weapon_input_enabled"] = False
                     else: outage_done[0] = True
                 return rep
-        def key_hook(sender, name, ms=80, *, during=None):
-            if name == "R" and outage_done[0]:
-                sheathe_r[0] += 1
-                if sheathe_r[0] == 1:
-                    sender.sent += 1
-                    sender.events.append("R")
-                    sender.clock.sleep(ms / 1000.0)
-                    return
-            return orig_key(sender, name, ms, during=during)
+        key_hook = swallow_first_r(orig_key, outage_done, sheathe_r)
         orig_run = wq.run_action_qa
         with mock.patch.object(Sender, "key", key_hook), mock.patch.object(wq, "run_action_qa", lambda *a, **k: orig_run(*a, **{**k, "place_spot": True})): res, _, _ = self.run_actions(bridge_factory=SheatheOutageBridge)
         sfp = next(g for g in res["groups"] if g["name"] == "sheathe_first_person")
@@ -466,19 +471,9 @@ class ActionQAOffline(unittest.TestCase):
         def btn_hook(sender, name, ms, *, during=None):
             if name == "right" and sender.bridge.state["left_empty"] and not hasattr(sender.bridge, "_outage_end"):
                 sender.bridge._outage_end = sender.clock.monotonic() + 9.0
-                try: sender.action(name, ms, during)
-                finally: sender.bridge.state.update(attack_state=0, blocking=False, casting_flames=False)
-                return
+                return drop_hold(sender, name, ms, during)
             return orig_btn(sender, name, ms, during=during)
-        def key_hook(sender, name, ms=80, *, during=None):
-            if name == "R" and outage_done[0]:
-                r_cnt[0] += 1
-                if r_cnt[0] == 1:
-                    sender.sent += 1
-                    sender.events.append("R")
-                    sender.clock.sleep(ms / 1000.0)
-                    return
-            return orig_key(sender, name, ms, during=during)
+        key_hook = swallow_first_r(orig_key, outage_done, r_cnt)
         with mock.patch.object(Sender, "button", btn_hook), mock.patch.object(Sender, "key", key_hook): res, _, _ = self.run_actions(bridge_factory=BlockOutageBridge)
         blk = next(g for g in res["groups"] if g["name"] == "block")
         self.assertEqual(("PASS", True, 4), (res["status"], outage_done[0], r_cnt[0]))
@@ -500,9 +495,7 @@ class ActionQAOffline(unittest.TestCase):
                 return rep
         def btn_require_drawn(sender, name, ms, *, during=None):
             if name == "right" and sender.bridge.state["flames_left"] and not sender.bridge.state["weapon_drawn"]:
-                try: sender.action(name, ms, during)
-                finally: sender.bridge.state.update(attack_state=0, blocking=False, casting_flames=False)
-                return
+                return drop_hold(sender, name, ms, during)
             return orig_btn(sender, name, ms, during=during)
         for drop_r, outage_in_block, exp in ((1, False, ("PASS", True, ["R", "R", "right"])), (0, True, ("PASS", True, ["R", "right"])), (3, False, ("PASS", True, ["R", "R", "R", "R", "right"])), (9, False, ("UNVERIFIED", "flames", ["R"] * 6))):
             seen_r = [0]
@@ -575,10 +568,10 @@ class ActionQAOffline(unittest.TestCase):
         self.addCleanup(case.doCleanups)
         res = case._fresh(setup=lambda: setattr(case.sender, "close_blocked", True))
         self.assertEqual(("SAVE_INPUT_CONSOLE_LEFT_OPEN", False), (res["reason"], "save-check-save-console-closed-recheck" in case.frames))  # really open: no second chance
-    def test_sheathe_first_person_retries_r_after_sheathed_start(self):
+    def check_sheathe_retries(self, bridge, start, cases):
+        """R ignored drop_sheathe times on the first sheathe: a bounded retry passes, more fails closed."""
         orig_key = Sender.key
-        SheathedEnd = type("SheathedEnd", (PollingBridge,), {"request": lambda self, cmd, **kw: (rep := PollingBridge.request(self, cmd, **kw), self.state.__setitem__("weapon_drawn", False) if rep["casting_flames"] else None, rep)[2]})
-        for drop_sheathe, exp in ((1, ("PASS", "sheathed", None, 3)), (9, ("UNVERIFIED", "sheathed", "sheathe_first_person", 4))):
+        for drop_sheathe, exp in cases:
             dropped = [0]
             def key_hook(sender, name, ms=80, *, during=None, ds=drop_sheathe, dr=dropped):
                 if name == "R" and sender.bridge.state["flames_left"] and sender.bridge.state["weapon_drawn"]:
@@ -587,11 +580,14 @@ class ActionQAOffline(unittest.TestCase):
                         sender.action(name, ms, during)
                         return
                 return orig_key(sender, name, ms, during=during)
-            with mock.patch.object(Sender, "key", key_hook): res, _, _ = self.run_actions(bridge_factory=lambda c: SheathedEnd(c))
+            with mock.patch.object(Sender, "key", key_hook): res, _, _ = self.run_actions(bridge_factory=bridge)
             sfp = next(g for g in res["groups"] if g["name"] == "sheathe_first_person")
             r_cnt = sum(1 for i in sfp["input"] if i.get("key") == "R")
-            self.assertEqual(exp, (res["status"], sfp.get("weapon_state_at_start"), res.get("failed_group"), r_cnt))
+            self.assertEqual((exp[0], start, *exp[1:]), (res["status"], sfp.get("weapon_state_at_start"), res.get("failed_group"), r_cnt))
             if exp[0] != "PASS": self.assertEqual("NATIVE_STATE_UNVERIFIED", res["reason"])
+    def test_sheathe_first_person_retries_r_after_sheathed_start(self):
+        SheathedEnd = type("SheathedEnd", (PollingBridge,), {"request": lambda self, cmd, **kw: (rep := PollingBridge.request(self, cmd, **kw), self.state.__setitem__("weapon_drawn", False) if rep["casting_flames"] else None, rep)[2]})
+        self.check_sheathe_retries(SheathedEnd, "sheathed", ((1, ("PASS", None, 3)), (9, ("UNVERIFIED", "sheathe_first_person", 4))))
     def test_sheathe_settle_pause_gates_the_native_draw(self):
         class SettleBridge(PollingBridge):  # a draw sent within 0.59 s of the last poll is swallowed and R stays dead
             last_poll, lost = 0.0, False
@@ -609,21 +605,7 @@ class ActionQAOffline(unittest.TestCase):
             res, _, br = self.run_actions(bridge_factory=factory)
             self.assertEqual((*exp, skip is not None), (res["status"], res.get("failed_group"), br.lost), skip)
     def test_sheathe_first_person_retries_r_after_drawn_flames_end(self):
-        orig_key = Sender.key
-        for drop_sheathe, exp in ((1, ("PASS", None, None, 2)), (9, ("UNVERIFIED", None, "sheathe_first_person", 3))):
-            dropped = [0]
-            def key_hook(sender, name, ms=80, *, during=None, ds=drop_sheathe, dr=dropped):
-                if name == "R" and sender.bridge.state["flames_left"] and sender.bridge.state["weapon_drawn"]:
-                    dr[0] += 1
-                    if dr[0] <= ds:
-                        sender.action(name, ms, during)
-                        return
-                return orig_key(sender, name, ms, during=during)
-            with mock.patch.object(Sender, "key", key_hook): res, _, _ = self.run_actions(bridge_factory=lambda c: PollingBridge(c))
-            sfp = next(g for g in res["groups"] if g["name"] == "sheathe_first_person")
-            r_cnt = sum(1 for i in sfp["input"] if i.get("key") == "R")
-            self.assertEqual(exp, (res["status"], sfp.get("weapon_state_at_start"), res.get("failed_group"), r_cnt))
-            if exp[0] != "PASS": self.assertEqual("NATIVE_STATE_UNVERIFIED", res["reason"])
+        self.check_sheathe_retries(PollingBridge, None, ((1, ("PASS", None, 2)), (9, ("UNVERIFIED", "sheathe_first_person", 3))))
     def test_flames_equip_waits_for_delayed_sheathe_before_cast(self):
         class DelayedSheatheBridge(PollingBridge):
             flames_at, dropped = None, False

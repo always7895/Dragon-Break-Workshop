@@ -288,13 +288,7 @@ def parse_crashlogger_log(src):
 TOP_N_FRAMES = 5
 def _base(module): return ntpath.basename(str(module or "")).lower()
 def _top_frames(frames): return [(_base(m), r) for m, r in frames if _base(m) not in CORE_HOOK_DLLS][:TOP_N_FRAMES]
-CRASH_HINTS = (
-    ("MISSING_MASTER", r"(?i)missing masters?\b|masters? (?:file )?not (?:found|loaded)", "a plugin's master is missing or out of order: rerun modops.py go (masters gate) or reinstall the master's mod"),
-    ("SKELETON_PHYSICS", r"(?i)hdtSMP64\.dll|\bFSMP\b|skeleton(?:_female)?\.nif|\bXPMSE", "skeleton or HDT-SMP/FSMP physics: let XPMSSE win and use the FSMP build for 1.7.104"),
-    ("GPU_VRAM_D3D11", r"(?i)DXGI_ERROR_DEVICE_REMOVED|E_OUTOFMEMORY|\bd3d11\.dll\+|nvwgf2umx\.dll|nvldumdx\.dll|amdxx64\.dll", "GPU, VRAM or D3D11 fault: lower the texture tier or C1 preset, update the driver, close VRAM-heavy apps"),
-    ("MESH_NIF", r"(?i)\.nif\b", "a mesh (.nif) is near the crash: reinstall or disable the mod that supplies it, then check it in NifSkope"),
-    ("ANIMATION_HKX", r"(?i)\.hkx\b", "an animation (.hkx) is near the crash: rerun Pandora and check the animation mod"),
-    ("TEXTURE_DDS", r"(?i)\.dds\b", "a texture (.dds) is near the crash: check the file is a valid BC-compressed DDS"))
+CRASH_HINTS = tuple(map(tuple, read_json(ALLOWLIST_FILE.with_name("crash-hints.json"))))
 _CRASH_PLUGIN = re.compile(r"([\"'`])((?:(?!\1)[^\r\n])+?\.es[mpl])\1", re.I)
 _CRASH_ASSET = re.compile(r"([\"'`])((?:(?!\1)[^\r\n])+?\.(?:nif|dds|hkx))\1", re.I)
 _CRASH_FORMID = re.compile(r"\[0x([0-9A-Fa-f]{8})\]|FormID:\s*0x([0-9A-Fa-f]{8})")
