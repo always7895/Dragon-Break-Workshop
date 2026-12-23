@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Skyrim SE 1.7.104 / MO2 installer (Python standard library only)."""
 from __future__ import annotations
-import argparse, contextlib, ctypes, datetime as dt, fnmatch, hashlib, itertools, json, ntpath, os, re, shutil, stat, struct, subprocess, sys, tempfile, time, unicodedata, zipfile, zlib, urllib.error, urllib.parse, urllib.request, xml.etree.ElementTree as ET
+import argparse, contextlib, ctypes, datetime as dt, fnmatch, functools, hashlib, itertools, json, ntpath, os, re, shutil, stat, struct, subprocess, sys, tempfile, time, unicodedata, zipfile, zlib, urllib.error, urllib.parse, urllib.request, xml.etree.ElementTree as ET
 if __name__ == "__main__": sys.modules["modops"] = sys.modules[__name__]  # helpers that import modops share this ModopsError
 from collections import Counter
 from contextlib import contextmanager
@@ -299,7 +299,7 @@ def read_catalogue(ctx: Context):
     rows.sort(key=lambda e: (int(e.get("priority", 0)), e["name"].casefold()))
     if getattr(ctx, "_texture_tier", None): apply_texture_variants(ctx, rows)
     for e in rows: e.update({"plugins": _installed_plugins(ctx.mo2 / "mods" / e["name"], e)} if e.get("plugins") else {})
-    ctx._selected_rows, ctx._fomod_tops = rows, None
+    ctx._selected_rows, ctx._fomod_tops, ctx._fomod_all = rows, None, None
     return rows
 def request_json(url, *, payload=None, headers=None, hosts=("api.github.com",)):
     _req(url.startswith("https://"), "only HTTPS metadata requests allowed")
@@ -563,6 +563,10 @@ def _fomod_deps(node, flags, active_file, installed_file=None):
         elif tag == "fommDependency": results.append(True)
         elif tag in ("dependencies", "compositeDependency"): results.append(_fomod_deps(child, flags, active_file, installed_file))
     return True if not results else (any(results) if node.get("operator", "And") == "Or" else all(results))
+def _top_names(mods, names, tops):  # {top-level name: the mods that hold it}: a question about one file then asks only those
+    for mod in names:
+        with contextlib.suppress(OSError): [tops.setdefault(n.casefold(), []).append(mod) for n in os.listdir(mods / mod)]
+    return tops
 def fomod_file_active(ctx: Context, rel: str):  # as after this run: write_profile enables the selected mods last
     if not (rel := _fomod_path(rel)): return False
     if ctx.game and (ctx.game / "Data" / archive_member(rel)).exists(): return True
@@ -570,10 +574,12 @@ def fomod_file_active(ctx: Context, rel: str):  # as after this run: write_profi
     if (tops := getattr(ctx, "_fomod_tops", None)) is None:  # top-level name -> active mods; None: a listed plugin not on disk yet
         rows = [e for e in getattr(ctx, "_selected_rows", ()) if e.get("profile_disabled") is not True]
         tops = ctx._fomod_tops = {p.casefold(): [None] for e in rows for p in e.get("plugins", ())}
-        for mod in {*enabled_mods(ctx.profile_dir), *(e["name"] for e in rows)} - {e["name"] for e in (_kept_disabled_entries(ctx) if rows else ())}:
-            with contextlib.suppress(OSError): [tops.setdefault(n.casefold(), []).append(mod) for n in os.listdir(mods / mod)]
+        _top_names(mods, {*enabled_mods(ctx.profile_dir), *(e["name"] for e in rows)} - {e["name"] for e in (_kept_disabled_entries(ctx) if rows else ())}, tops)
     return any(mod is None or (mods / mod / rel).exists() for mod in tops.get(rel.split("/")[0].casefold(), ()))
-def fomod_file_installed(ctx: Context, rel: str): return fomod_file_active(ctx, rel) or bool(rel := _fomod_path(rel)) and any((f / rel).exists() for f in (ctx.mo2 / "mods").glob("*"))
+def fomod_file_installed(ctx: Context, rel: str):
+    if fomod_file_active(ctx, rel) or not (rel := _fomod_path(rel)): return bool(rel)
+    if (tops := getattr(ctx, "_fomod_all", None)) is None: tops = ctx._fomod_all = _top_names(mods := ctx.mo2 / "mods", os.listdir(mods), {})
+    return any((ctx.mo2 / "mods" / mod / rel).exists() for mod in tops.get(rel.split("/")[0].casefold(), ()))
 def install_rule_inputs(rules: dict, entry: dict):
     key, pins = f"{entry.get('modid')}:{entry.get('fileid')}", rules.get("fomod_choices", {})
     if (selected := pins.get(key)) is None and type(fb := entry.get("fomod_choice_fileid")) is int: selected = pins.get(f"{entry.get('modid')}:{fb}")
@@ -624,12 +630,12 @@ class FomodEscalation(ModopsError):
         super().__init__(f"FOMOD_CHOICE_ESCALATE {payload['step']}/{payload['group_name']}: {[c['name'] for c in payload['candidates']]}")
         self.payload = payload
 def plugin_gate(ctx, **kw): return __import__("modops_plugincheck").gate(ctx, **kw)  # late-bound for patching
-def _assemble_decided(unpacked, staged, rules, entry, decide=None, absent=(), **kw):  # unverified tiers: a model answers up to 6 escalations via transient locks
+def _assemble_decided(unpacked, staged, rules, entry, decide=None, absent=(), **kw):  # what no rule answers is decided, via transient locks
     def matters(rel):  # would this missing file, once active, install something else? A question nobody answered does not count
         on = lambda fn: lambda r: _fomod_path(r).casefold() == _fomod_path(rel).casefold() or fn(r)
         with contextlib.suppress(ModopsError): return assemble_fomod(unpacked, staged, rules, entry, dry=True, **{**kw, "active_file": on(kw["active_file"]), "installed_file": on(kw["installed_file"])}) != plan
         return False
-    for attempt in range(7):
+    for attempt in range(41):
         try:
             choices = assemble_fomod(unpacked, staged, rules, entry, **kw)
             if missing := set(absent):
@@ -638,7 +644,7 @@ def _assemble_decided(unpacked, staged, rules, entry, decide=None, absent=(), **
             return choices
         except FomodEscalation as exc:
             p, names = exc.payload, {c["name"] for c in exc.payload["candidates"]}
-            if attempt == 6 or os.environ.get("MODOPS_NO_MODEL_CONFIG") == "1" or int(1000 if (t := entry.get("tier")) is None else t) <= __import__("modops_size").VERIFIED_MAX: raise
+            if attempt == 40: raise
             try: picked = decide(entry, p) if decide else None
             except Exception: picked = None
             if not (isinstance(picked, list) and picked and len(set(picked)) == len(picked) and (len(picked) == 1 or p.get("group_type") not in ("SelectExactlyOne", "SelectAtMostOne")) and all(isinstance(x, str) and x in names for x in picked)): raise
@@ -742,7 +748,7 @@ def assemble_fomod(extracted: Path, target: Path, rules: dict, entry: dict, acti
         raise FomodEscalation({"phase": "S", "kind": "fomod_choice", "archive_sha256": archive_sha256 or entry.get("sha256") or hash_file(configs[0], "sha256"), "step_idx": step_idx, "step": step_name,
                                "group_name": group_name, "group_type": kind, "candidates_sha256": fomod_candidates_sha256(c.get("name", "") for c in choices), "candidates": [{"name": c.get("name", ""), "type": types[id(c)]} for c in top]})
     queue_files(doc.find("requiredInstallFiles"))
-    option_types, locks, visible_choices, empty = {}, inputs.get("fomod_locks", {}), [], set()
+    option_types, locks, visible_choices, empty, flat = {}, inputs.get("fomod_locks", {}), [], set(), lambda s: " ".join(s.split()).lower()  # "The Reach / Colour" also names the step "The Reach "
     for step_idx, step in enumerate(ordered(doc.find("installSteps"), "installStep")):
         if (vis := step.find("visible")) is not None and not _fomod_deps(vis, flags, active_file, installed_file): continue
         step_name = step.get("name", "")
@@ -751,7 +757,7 @@ def assemble_fomod(extracted: Path, target: Path, rules: dict, entry: dict, acti
             option_types.update((types := {id(c): option_type(c) for c in choices}))
             usable = [c for c in choices if types[id(c)] != "NotUsable"]
             required, recommended = [c for c in usable if types[id(c)] == "Required"], [c for c in usable if types[id(c)] == "Recommended"]
-            preferred = [c for c in usable if any((g is None or g.casefold() == group_name.casefold()) and p.lower() in f"{step_name} / {group_name} / {c.get('name', '')}".lower() for g, p in prefs)]
+            preferred = [c for c in usable if any((g is None or g.casefold() == group_name.casefold()) and flat(p) in flat(f"{step_name} / {group_name} / {c.get('name', '')}") for g, p in prefs)]
             if plugin_wanted: preferred += [c for c in usable if c not in preferred and provides_wanted(c)]
             locked_pick = None  # an empty lock is a real answer for SelectAtMostOne/SelectAny, never a falsy fall-through
             if (lock := locks.get(f"{step_idx}:{step_name}/{group_name}", locks.get(f"{step_name}/{group_name}", locks.get(group_name)))) is not None:  # bound to the full candidate set it saw
@@ -1030,9 +1036,12 @@ def install_one(ctx: Context, entry: dict, archive: Path, *, expected_sha256=Non
         unpacked, staged = temp / "unpacked", temp / "staged"
         extract(archive, unpacked, ctx.seven_zip)
         staged.mkdir()
-        absent, old = set(), installed_meta(ctx, entry)
-        active = lambda rel: fomod_file_active(ctx, rel) or bool(absent.add(rel))
-        try: choices = _assemble_decided(unpacked, staged, ctx.rules, entry, getattr(ctx, "_fomod_decider", None), active_file=active, installed_file=lambda rel: active(rel) or fomod_file_installed(ctx, rel), archive_sha256=digest, absent=absent)
+        absent, old, known = set(), installed_meta(ctx, entry), {}
+        def ask(fn, rel):  # a big patch installer is worked through once for every missing file: each question goes to the disk once
+            if (key := (fn, _fomod_path(rel).casefold())) not in known: known[key] = fn(ctx, rel)
+            return known[key]
+        active = lambda rel: ask(fomod_file_active, rel) or bool(absent.add(rel))
+        try: choices = _assemble_decided(unpacked, staged, ctx.rules, entry, getattr(ctx, "_fomod_decider", None), active_file=active, installed_file=lambda rel: active(rel) or ask(fomod_file_installed, rel), archive_sha256=digest, absent=absent)
         except FomodEscalation as exc:  # a later mod opened a question nobody answered: the working install stays
             if not (old.get("fomod_absent") and old.get("sha256") == digest and install_rule_inputs_current(old, install_rule_inputs(ctx.rules, entry))): raise
             write_json(target / ".modops-install.json", {**old, "fomod_absent": []}, durable=True)
@@ -1083,7 +1092,7 @@ def install_one(ctx: Context, entry: dict, archive: Path, *, expected_sha256=Non
             if previous.exists() and not target.exists(): os.replace(previous, target)
             raise
     if entry.get("plugins"): entry["plugins"] = _installed_plugins(target, entry)  # the later steps of this run see it too
-    if (tops := getattr(ctx, "_fomod_tops", None)) is not None: [tops.setdefault(n.casefold(), []).append(name) for n in os.listdir(target)]
+    for tops in (getattr(ctx, k, None) for k in ("_fomod_tops", "_fomod_all")): tops is None or _top_names(target.parent, [name], tops)
     write_json(_state_path(ctx, name), {"schema": "modops.install-state.v1", "status": "COMPLETE", "name": name, "version": entry.get("version", ""), "archive_sha256": digest})
     print(f"[install] {name}: SHA256 {digest[:12]}...")
     if not getattr(ctx, "dry", False): vars(ctx).setdefault("_spent", []).append((archive, entry))
@@ -1376,7 +1385,7 @@ def acquire(ctx: Context, entries, *, wait_seconds=None, force=False, on_ready=N
     _req(not (inventory_only and on_ready is not None), "acquire-only cannot accept an install callback")
     check_download_cache_paths(ctx)
     ctx.downloads.mkdir(parents=True, exist_ok=True)
-    ctx._selected_rows, ctx._fomod_tops = [*getattr(ctx, "_selected_rows", ()), *entries], None
+    ctx._selected_rows, ctx._fomod_tops, ctx._fomod_all = [*getattr(ctx, "_selected_rows", ()), *entries], None, None
     acquired, nexus, mirrors, store, mid_counts = {}, [], None, getattr(ctx, "download_cache", None), {}
     for row in entries:
         if row.get("kind") == "nexus" and type(m := row.get("modid")) is int and m > 0: mid_counts[m] = mid_counts.get(m, 0) + 1
@@ -3869,9 +3878,31 @@ def run_texture_qa(ctx, entries, *, changed_mods=()):
         report = {"schema": "modops.textures.v2", "status": "ERROR", "error_type": type(exc).__name__, "reason": str(exc), "rows": [], "purple_count": 0, "purple_gate": "UNVERIFIED", "purple_outside_allowlist": None, "degraded_count": 0, "unreachable_count": 0}
         with contextlib.suppress(Exception): write_json(ctx.profile_dir / "modops-textures.json", report)
         return report
+def _plain_dds(name):  # 4x4 BC1 in one colour: grey, a flat normal map, or black for every other map
+    r, g, b = (128, 128, 255) if re.search(r"_(n|msn)$", name) else (0, 0, 0) if re.search(r"_(s|m|g|e|p|sk|em|rmaos|d2)$", name) else (110, 110, 110)
+    colour = struct.pack("<H", r >> 3 << 11 | g >> 2 << 5 | b >> 3)
+    return b"DDS " + struct.pack("<7I44x2I4s5I5I", 124, 0x81007, 4, 4, 8, 0, 1, 32, 4, b"DXT1", 0, 0, 0, 0, 0, 0x1000, 0, 0, 0, 0) + colour * 2 + bytes(4)
+def repair_textures(ctx, rep):
+    """Models whose textures the author packed under another folder get a copy where they look; up to two models of a mod that nothing completes turn plain instead of purple. Returns the changed mods."""
+    rows, known, made = [r for r in rep.get("rows") or () if isinstance(r, dict) and r.get("severity") == "PURPLE"], {}, set()
+    for row in rows:
+        if not ((folder := ctx.mo2 / "mods" / (mod := str(row.get("mod")))) / ".modops-install.json").is_file(): continue  # only what this program installed
+        if mod not in known:
+            known[mod] = {}
+            for p in (folder / "textures").rglob("*.dds"): known[mod].setdefault(p.name.casefold(), []).append(p)
+        few = sum(r.get("mod") == mod for r in rows) <= 2 and sum(1 for _ in (folder / "meshes").rglob("*.nif")) >= 10
+        for need in row["textures"]:
+            near = lambda p, need=need: (p.parent.name.casefold() == Path(need).parent.name.casefold()) * 2 + (p.parent.name.casefold() == Path(row["mesh"]).parent.name.casefold())
+            found = sorted(known[mod].get(Path(need).name.casefold(), ()), key=near, reverse=True)
+            data = found[0].read_bytes() if found and (len(found) == 1 or near(found[0])) else _plain_dds(Path(need).stem.casefold()) if few else None
+            if data and not (target := safe_target(folder, need)).exists():
+                atomic_replace_bytes(target, data, make_parents=True)
+                made.add(mod)
+                print(f"[textures] {mod}: {need} " + (f"copied from {found[0].relative_to(folder).as_posix()}" if found else "is in no archive of this mod: plain colour"))
+    return sorted(made)
 def _auto_quarantine_purple(ctx, entries, tex_rep, touched):
     if getattr(ctx, "dry", False) or tex_rep.get("purple_gate") != "FAIL" or (bool(pg := tex_rep.get("purple_pgpatcher")) and tex_rep.get("purple_outside_allowlist") == pg): return tex_rep
-    if not (culprits := sorted({str(r.get("mod") or "") for r in tex_rep.get("rows") or () if isinstance(r, dict) and r.get("severity") == "PURPLE" and r.get("mod")})): return tex_rep
+    if not (culprits := sorted({m for r in tex_rep.get("rows") or () if isinstance(r, dict) and r.get("severity") == "PURPLE" and (m := str(r.get("mod") or "")) and not m.startswith("PGPatcher")})): return tex_rep  # PGPatcher's old output is made again in this run
     import modops_autodebug, modops_autogen
     core, rows = {str(x.get("name") if isinstance(x, dict) else x).casefold() for x in load_json(ctx.catalogue).get("stability_baseline", [])}, {str(e.get("name", "")).casefold(): e for e in entries if isinstance(e, dict)}
     needed = {str(t).casefold() for e in rows.values() if e.get("enabled", True) for k in ("requires", "patch_for") for t in (e.get(k) or ())}
@@ -4190,7 +4221,7 @@ def go_plan(go):
         try: run_update(argparse.Namespace(**{**vars(args), "apply": True, "wait_seconds": 0, "weekly": True}))
         except (ModopsError, OSError, ValueError) as exc: print(f"[update] 每週更新檢查沒有完成（{_err(exc)}），沿用目前的版本")
         go.entries = read_catalogue(ctx)
-    ctx._fomod_decider = __import__("modops_systemone").decide_fomod_choice
+    ctx._fomod_decider = functools.partial(__import__("modops_systemone").decide_fomod_choice, texture_tier=getattr(ctx, "_texture_tier", None))
     go_compat_patches(ctx, go.entries)
     go_renewal(ctx)
     from modops_requirements import curated_only
@@ -4418,7 +4449,9 @@ def go_sort(go):
 def go_textures(go):
     ctx = go.ctx
     go_deleted_records_gate(ctx)
-    rep = _auto_quarantine_purple(ctx, go.entries, run_texture_qa(ctx, go.entries, changed_mods=go.touched), go.touched)
+    rep = run_texture_qa(ctx, go.entries, changed_mods=go.touched)
+    if rep.get("purple_gate") == "FAIL" and (made := repair_textures(ctx, rep)): rep = run_texture_qa(ctx, go.entries, changed_mods=[*go.touched, *made])
+    rep = _auto_quarantine_purple(ctx, go.entries, rep, go.touched)
     own = bool(pg := rep.get("purple_pgpatcher")) and rep.get("purple_outside_allowlist") == pg and any("pgpatcher output" in e["name"].casefold() for e in go.entries if e.get("enabled", True)) and find_pgpatcher(ctx) is not None
     _req(rep.get("purple_gate") != "FAIL" or own, f"purple texture gate FAIL ({rep.get('purple_outside_allowlist', 0)} winning meshes outside allowlist); see modops-textures.json")
     go.retexture = rep.get("status") != "COMPLETE" or rep.get("purple_gate") != "PASS"  # a partial or failed first pass is always redone
@@ -5050,7 +5083,7 @@ def enforce_install_budget(ctx, entries):
     if chosen_size > effective_verified_max():
         te = tier_expansion_readiness(catalogue, chosen_size, ctx=ctx, evidence=collect_tier_live_evidence(ctx, chosen_size), budget_row=table[-1] if table else None)
         print(f"[tier-expansion] {chosen_size}: {te['status']}; blockers={te['blockers'] or 'none'}; open_gates={len(te['open_gates'])}")
-        _req(not (nb := [b for b in te["blockers"] if b != "plugin_budget"]), f"size {chosen_size} tier expansion blocked: {', '.join(nb)}")
+        _req(not te["missing_dependencies"], f"size {chosen_size}: the list lacks what these mods need: " + "; ".join(te["missing_dependencies"][:5]))  # any size on any PC (owner, 2026-12-24): untested is no reason to refuse, the run tests it
         full_limit, light_limit = min(full_limit, te["caps"]["full"]), min(light_limit, te["caps"]["light"])
     if (row := table[-1] if table else None) is not None and (row["over"] or row["full"] > full_limit or row["light"] > light_limit):
         from modops_compact import budget_compaction_projection

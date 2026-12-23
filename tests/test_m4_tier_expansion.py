@@ -15,7 +15,7 @@ PASS = {g: "PASS" for g in GATES}
 
 def entry(name, tier=1000, plugins=(), light=None, **kw): return {"name": name, "tier": tier, "plugins": list(plugins), "light": light, **kw}
 
-def cat(rows, **scale): return {"entries": rows, "scale": {"size": 1000, "size_unit": 500, "size_base": 1000, "size_max": 10000, **scale}}
+def cat(rows, **scale): return {"entries": rows, "scale": {"size": 1000, "size_unit": 500, "size_base": 1000, "size_max": 5000, **scale}}
 
 def ready_rows(extra=()):
     return [entry("A", plugins=["A.esp"], light=False), entry("B", 1500, ["B.esp"], light=True),
@@ -30,7 +30,7 @@ class TierExpansionReadiness(unittest.TestCase):
         path.write_text(raw if raw is not None else json.dumps({**json.loads(TIER_EXPANSION_FILE.read_text(encoding="utf-8")), **over}), encoding="utf-8")
         return path
     def test_shipped_policy_matches_m4_phase_d(self):
-        self.assertEqual({"schema": "modops.tier-expansion.v1", "verified_tiers": [1000, 1500], "staged_targets": list(range(2000, 10001, 500)), "max_tier_step": 500,
+        self.assertEqual({"schema": "modops.tier-expansion.v1", "verified_tiers": [1000, 1500], "staged_targets": list(range(2000, 5001, 500)), "max_tier_step": 500,
                           "max_ref_handles": 800000, "max_full_plugins": 244, "max_light_plugins": 3800, "esl_bias_min_pct": 90.0, "required_live_gates": GATES},
                          json.loads(TIER_EXPANSION_FILE.read_text(encoding="utf-8")))
         self.assertEqual(1500, VERIFIED_MAX)
@@ -85,7 +85,9 @@ class TierExpansionReadiness(unittest.TestCase):
         try:
             (fake.base / "cat.json").write_text(json.dumps(cat(rows_3k)), encoding="utf-8")
             fake.ctx.catalogue, fake.ctx.size = fake.base / "cat.json", 2500
-            with self.assertRaisesRegex(modops.ModopsError, "size 2500 tier expansion blocked: staging"): modops.enforce_install_budget(fake.ctx, [])
+            modops.enforce_install_budget(fake.ctx, [])  # a size nobody tested on this PC is no reason to refuse it: the run tests it
+            (fake.base / "cat.json").write_text(json.dumps(cat([*rows_3k, {**rows_3k[-1], "name": "Lonely", "tier": 1500, "requires": ["Not in the list"]}])), encoding="utf-8")
+            with self.assertRaisesRegex(modops.ModopsError, "size 2500: the list lacks what these mods need: Lonely -> Not in the list"): modops.enforce_install_budget(fake.ctx, [])
         finally:
             fake.tearDown()
             fake.doCleanups()
@@ -102,7 +104,7 @@ class TierExpansionReadiness(unittest.TestCase):
         for path in bad:
             with self.subTest(path=path.name), self.assertRaisesRegex(modops.ModopsError, "invalid tier expansion policy"):
                 tier_expansion_readiness(cat(ready_rows()), 2000, policy_path=path)
-        for target in (2250, 999, 10500, "2000", True):
+        for target in (2250, 999, 5500, "2000", True):
             with self.subTest(target=target), self.assertRaisesRegex(modops.ModopsError, "target_tier"): tier_expansion_readiness(cat(ready_rows()), target)
         for bad_ev in (["PASS"], "", 0, False):
             with self.subTest(bad_ev=bad_ev), self.assertRaisesRegex(modops.ModopsError, "evidence must be an object"):

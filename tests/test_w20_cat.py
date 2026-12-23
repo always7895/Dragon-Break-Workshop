@@ -41,6 +41,11 @@ class TwoFiles(unittest.TestCase):
                     else: self.assertTrue(name.startswith("M009"))
 
 class CatalogueOnThisPC(FakeMO2, unittest.TestCase):
+    def test_every_size_of_the_shipped_list_installs_on_a_pc_that_tested_none(self):
+        self.ctx.catalogue = cat.REPO
+        for size in (1000, 1500, 2000, 2500, 3000, 4000, 5000):
+            self.ctx.size = size
+            with self.subTest(size=size), contextlib.redirect_stdout(io.StringIO()): modops.enforce_install_budget(self.ctx, modops.read_catalogue(self.ctx))
     def test_changes_live_beside_mo2_and_the_shipped_file_is_never_written(self):
         (self.mo2 / "ModOrganizer.exe").write_bytes(b"x")
         repo, settings = self.base / "shipped.json", {"mo2_root": str(self.mo2)}

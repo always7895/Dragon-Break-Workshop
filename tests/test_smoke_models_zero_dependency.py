@@ -195,10 +195,14 @@ class NemotronDecisionSmoke(ZeroDependencyBase):
                 self.assertEqual((False, "INVALID_ANSWER", {}), (res["ok"], res["reason"], res["answers"]))
         self.assertEqual("NO_QUESTIONS", systemone.decide({}, {})["reason"])
         self.assertFalse(systemone.decide({}, self.Q, http_post=lambda *a, **k: (_ for _ in ()).throw(OSError("down")))["ok"])
-        entry, esc = {"name": "Some Mod"}, {"step": "Main", "group_name": "Textures", "group_type": "SelectExactlyOne", "candidates": [{"name": "2K"}, {"name": "4K"}, {"name": "8K"}]}
+        entry, esc = {"name": "Some Mod"}, {"step": "Main", "group_name": "Textures", "group_type": "SelectExactlyOne", "candidates": [{"name": "Red"}, {"name": "Green"}, {"name": "Blue"}]}
         with mock.patch.object(systemone, "ask", side_effect=lambda topic, state, choices: {"choice": choices[1]} if state["mod"] == "Some Mod" else None) as ask:
-            self.assertEqual((["4K"], None), (systemone.decide_fomod_choice(entry, esc), systemone.decide_fomod_choice({}, esc)))
+            self.assertEqual((["Green"], ["Red"]), (systemone.decide_fomod_choice(entry, esc), systemone.decide_fomod_choice({}, esc)))  # nobody answers: the first, as every mod manager ticks it
+            self.assertEqual(["None"], systemone.decide_fomod_choice({}, {**esc, "candidates": [{"name": n} for n in ("Freed Prisoner", "None")]}))
             ask.side_effect = AssertionError("asked")
+            for names, tier, want in ((("All Green ", "Red Mist Reach⭐"), "4K", "Red Mist Reach⭐"), (("1K", "2K (Default)", "4K"), "4K", "2K (Default)"), (("8K", "4K", "2K"), "4K", "4K"), (("8K", "4K", "2K"), "2K", "2K"), (("8K", "4K"), "1K", "4K"),
+                                      (("4x", "2x", "1x"), None, "4x"), (("Skyrim VR", "Skyrim SE"), "4K", "Skyrim SE"), (("ENB Light", "No ENB Light"), "4K", "No ENB Light")):
+                self.assertEqual([want], systemone.decide_fomod_choice(entry, {**esc, "candidates": [{"name": n} for n in names]}, tier), names)
             self.assertIsNone(systemone.decide_fomod_choice(entry, {**esc, "group_type": "SelectAll"}))
         nem = models.run("choice", "yes?", backend="nemotron-decision", listing=listing_for("nemotron-decision"), settings=self.settings,
                          http_post=lambda u, *, payload, timeout: {"model": models.NEMOTRON_DECISION_MODEL, "answers": {"answer": {"type": "choice", "choice": "no", "probabilities": {"yes": 0.1, "no": 0.9}}}})

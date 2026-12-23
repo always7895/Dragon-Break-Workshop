@@ -65,8 +65,12 @@ while ((Test-Path -LiteralPath $env:DBW_PS) -and (Get-Process -Id $env:DBW_PAREN
         (new := script.with_suffix(".new")).write_text("".join("$env:%s = '%s'\n" % (k, v.replace("'", "''")) for k, v in env.items()) + text + "\n", encoding="utf-8-sig")
         os.replace(new, script)
         while not (out := Path(f"{script}.out")).is_file() and cls.proc.poll() is None and time.monotonic() < end: time.sleep(0.02)
-        lines = [line.strip() for line in out.read_text(encoding="utf-8").splitlines() if line.strip()]
-        return int(lines[-1]), lines[:-1]
+        while True:
+            try: lines = [line.strip() for line in out.read_text(encoding="utf-8").splitlines() if line.strip()]
+            except PermissionError:  # the virus scanner holds a new file for a moment
+                if time.monotonic() >= end: raise
+                time.sleep(0.05)
+            else: return int(lines[-1]), lines[:-1]
     @classmethod
     def close(cls):
         shutil.rmtree(cls.folder, ignore_errors=True)

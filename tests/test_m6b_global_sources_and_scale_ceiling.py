@@ -17,11 +17,11 @@ def rel(repo, tag='v1.2.0', name=None, digest='sha256:' + SHA):
     name = name or f"{repo.split('/')[1]}-1.2.zip"
     return {'tag_name': tag, 'assets': [{'name': name, 'digest': digest, 'browser_download_url': f'https://github.com/{repo}/releases/download/{tag}/{name}'}]}
 class ShippedConfigs(unittest.TestCase):
-    def test_tier_expansion_stages_every_500_up_to_10000(self):
+    def test_tier_expansion_stages_every_500_up_to_5000(self):
         raw = (CFG / 'tier-expansion.json').read_bytes()
         doc = json.loads(raw)
         self.assertNotIn(b'\r', raw)
-        self.assertEqual(list(range(2000, 10001, 500)), doc['staged_targets'])
+        self.assertEqual(list(range(2000, 5001, 500)), doc['staged_targets'])
         self.assertEqual(([1000, 1500], 500, 800000, 244, 3800, 90.0, 6), (doc['verified_tiers'], doc['max_tier_step'], doc['max_ref_handles'], doc['max_full_plugins'], doc['max_light_plugins'], doc['esl_bias_min_pct'], len(doc['required_live_gates'])))
         self.assertEqual(1500, size.VERIFIED_MAX)
     def test_global_sources_clean_pinned_kinds_and_no_catalogue_duplicates(self):
@@ -168,8 +168,8 @@ class GlobalFirstCurate(FakeMO2, unittest.TestCase):
         self.assertEqual(['auth'], self.listed)
         self.assertIn('author:auth' + time.strftime(':%G-%V'), json.loads(cache.read_text(encoding='utf-8'))['global_mods'])
     def test_any_500_tier_up_to_size_max(self):
-        for tier in (2000, 3500, 10000): self.assertEqual(tier, self.run_curate(tier=tier, target_count=1)['target_tier'])
-        for tier in (1500, 2250, 10500, '3000', True):
+        for tier in (2000, 3500, 5000): self.assertEqual(tier, self.run_curate(tier=tier, target_count=1)['target_tier'])
+        for tier in (1500, 2250, 5500, '3000', True):
             with self.assertRaisesRegex(ValueError, 'target_tier'): self.run_curate(tier=tier)
         self.assertEqual([], self.nexus)
     def test_locally_cached_nexus_archive_ranks_before_click_candidates(self):
@@ -236,7 +236,7 @@ class ScaleCeiling(unittest.TestCase):
         self.assertEqual(4, rep['steps_left']['full_plugins'])
         pol = self.prof / 'policy.json'
         pol.write_text(json.dumps({'esl_bias_min_pct': 100.0}), encoding='utf-8')
-        self.assertEqual((10000, 'size_max'), (lambda r: (r['safe_auto_max_tier'], r['binding_limit']))(self.report(policy_path=pol)))
+        self.assertEqual((5000, 'size_max'), (lambda r: (r['safe_auto_max_tier'], r['binding_limit']))(self.report(policy_path=pol)))
         small = self.report(cat={'scale': {'size': 1000, 'size_max': 3000}, 'entries': []}, policy_path=pol)
         self.assertEqual(3000, small['safe_auto_max_tier'])
     def test_tight_ref_handles(self):
@@ -284,7 +284,7 @@ class ScaleCeiling(unittest.TestCase):
         gcfg = self.prof / 'global.json'
         gcfg.write_text(json.dumps({'schema': 'modops.global-sources.v1', 'curated_entries': [{'name': 'Global Tool', 'kind': 'github', 'platform': 'github', 'repo': 'author/tool', 'category': '1 Fixes, engine and SKSE frameworks', 'plugins': [], 'plugins_verified': True}]}), encoding='utf-8')
         rel = {'tag_name': 'v2.0.0', 'assets': [{'name': 'Tool-2.0.7z', 'browser_download_url': 'https://github.com/author/tool/releases/download/v2.0.0/Tool-2.0.7z', 'digest': f'sha256:{sha}'}]}
-        cat = {'scale': {'size': 1000, 'size_unit': 500, 'size_min': 1000, 'size_max': 10000}, 'entries': []}
+        cat = {'scale': {'size': 1000, 'size_unit': 500, 'size_min': 1000, 'size_max': 5000}, 'entries': []}
         (self.prof / 'cat.json').write_text(json.dumps(cat), encoding='utf-8')
         (self.prof / 'rules.json').write_text('{}', encoding='utf-8')
         ctx = SimpleNamespace(catalogue=self.prof / 'cat.json', profile_dir=self.prof, mo2=self.prof, game=None, rules={}, downloads=self.prof)

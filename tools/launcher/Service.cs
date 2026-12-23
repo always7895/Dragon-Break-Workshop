@@ -588,7 +588,7 @@ namespace DragonBreak {
     internal static class ServiceSelfTest {
         private static void Check(bool condition, string label) { if (!condition) throw new InvalidOperationException(label); }
         private static void Until(Func<bool> ready, string label) {
-            for (int i = 0; i < 300; i++) { if (ready()) return; Thread.Sleep(50); }
+            for (int i = 0; i < 1200; i++) { if (ready()) return; Thread.Sleep(50); } // a busy PC needs half a minute to end a process
             throw new TimeoutException(label);
         }
         // Acts as `due` (prints due.json), as the play guard, or as a go that ends with 7.

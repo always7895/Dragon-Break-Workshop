@@ -299,7 +299,7 @@ class GoPlanAndRequirements(FakeMO2, unittest.TestCase):
         self.catalog(rows)
         modops.write_catalogue(self.ctx.catalogue, {
             "schema": "modops.modlist-catalog.v1", "entries": rows,
-            "scale": {"size": 1000, "size_unit": 500, "size_base": 1000, "size_max": 10000,
+            "scale": {"size": 1000, "size_unit": 500, "size_base": 1000, "size_max": 5000,
                       "plugin_budget": {"soft_full": 200, "hard_full": 254, "reserve_full": 10, "light": 3800}}})
     def plugin_file(self, mod, name, masters=(), text=None):
         path = self.mo2 / "mods" / mod / name

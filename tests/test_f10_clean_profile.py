@@ -34,7 +34,7 @@ class CleanProfilePlan(unittest.TestCase):
             env = {key: value for key, value in os.environ.items() if not key.startswith("MODOPS_")}
             env.update(USERPROFILE=str(home["home"]), HOME=str(home["home"]),
                        LOCALAPPDATA=str(home["local"]), APPDATA=str(home["roaming"]),
-                       TEMP=str(home["temp"]), TMP=str(home["temp"]), PYTHONDONTWRITEBYTECODE="1")
+                       TEMP=str(home["temp"]), TMP=str(home["temp"]), PYTHONDONTWRITEBYTECODE="1", MODOPS_HOST_LOCK=str(tree / "host.lock"))  # never waits for the owner's running job
             drive_root = Path(Path(temp).resolve().drive + "\\") if os.name == "nt" else Path("/")
             # Owner-path defaults this machine must not touch; DBW-Cache is the only derived
             # default outside the tree (<drive of MO2>\DBW-Cache) and must stay unwritten by plan.

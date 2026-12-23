@@ -179,8 +179,18 @@ def systemone_client(*, preferred="piccolo-vl", require_vision=True, settings=No
                     ans["action"] = {**_fuse(a, arb["answers"]["action"]), "arbiter_model": arb["model"]}
             return ans
     return Client()
-def decide_fomod_choice(entry, payload):  # [option] of one FOMOD group no rule answers
+MARKED, NOTHING = re.compile(r"(?i)⭐|★|\bdefault\b|\brecommended\b"), re.compile(r"(?i)\s*(none|no|nothing|without|not installed)\b")
+def _by_setup(names, tier):
+    """What this setup decides alone: no VR file, no ENB, textures as large as the graphics card carries."""
+    left = [n for n in names if not re.search(r"\bVR\b", n)] or names
+    calm, sizes = [n for n in left if re.search(r"(?i)\b(no|non|without)\b.{0,8}\benb\b", n)], {n: int(m[1]) for n in left if (m := re.search(r"(?i)(?<![\d.])(1|2|4|8|16)\s?[kx]\b", n))}
+    if len(sizes) == len(left) > 1: return max((n for n in left if sizes[n] <= tier), key=sizes.get, default=min(left, key=sizes.get))
+    return calm[0] if len(calm) == 1 else left[0] if len(left) == 1 else None
+def decide_fomod_choice(entry, payload, texture_tier="4K"):
+    """[option] of one FOMOD group no rule answers, and always one: the option its author marks, else what the setup decides, else what the models choose, else "None", else the first, which every mod manager ticks."""
     names = [c["name"] for c in payload.get("candidates", ()) if isinstance(c, dict) and c.get("name")]
-    if payload.get("group_type") not in ("SelectExactlyOne", "SelectAtMostOne", "SelectAtLeastOne"): return None
-    state = {"mod": entry.get("name", ""), "step": payload.get("step", ""), "group": payload.get("group_name", ""), "setup": "Skyrim SE 1.7.104, 4K, PBR, Community Shaders"}
-    return [got["choice"]] if (got := ask("fomod_option", state, choices=names)) else None
+    if not names or payload.get("group_type") not in ("SelectExactlyOne", "SelectAtMostOne", "SelectAtLeastOne"): return None
+    if len(marked := [n for n in names if MARKED.search(n)]) == 1: return marked
+    if fits := _by_setup(names, int((texture_tier or "4K")[:-1])): return [fits]
+    state = {"mod": entry.get("name", ""), "step": payload.get("step", ""), "group": payload.get("group_name", ""), "setup": f"Skyrim SE 1.7.104, {texture_tier or '4K'} textures, PBR, Community Shaders, no ENB, CBBE 3BA and HIMBO bodies"}
+    return [got["choice"]] if (got := ask("fomod_option", state, choices=names)) else [next(filter(NOTHING.match, names), names[0])]

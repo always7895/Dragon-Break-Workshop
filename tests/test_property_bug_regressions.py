@@ -1700,6 +1700,10 @@ class V141Audit3PairedProofs(FakeMO2, unittest.TestCase):
                     mock.patch.object(modops, "_wait_mo2_teardown", side_effect=blockers) as wait, mock.patch.object(st, "stop_owned_skyrim") as stop, contextlib.redirect_stdout(io.StringIO()):
                 modops.go_ap_cycle(self.ctx, cycle=lambda _s, *, close, **_k: close(5) or {"status": "PASS"}, spec={"enabled": True})
                 self.assertEqual((tries, tries), (stop.call_count, wait.call_count))
+class FomodNames(unittest.TestCase):
+    def test_stray_spaces_in_an_authors_names_never_lose_a_pin(self):
+        steps = [("The Reach ", "Grass  Color", ["Red", "All Green ", "Dead"])]
+        for pin in ("The Reach / Grass Color / All Green", "The Reach  / Grass  Color / All Green "): self.assertEqual((["Grass  Color / All Green "], ["0-1.txt"]), pinned_install(steps, {"1:2": [pin]}))
 def pin_shape_ok(pins):  # config lint: the installer itself never checks shapes; a bare string pin would match letter by letter
     return isinstance(pins, dict) and all(isinstance(k, str) and re.fullmatch(r"[1-9]\d*:[1-9]\d*", k) and isinstance(v, list) and v
                                           and all(isinstance(p, str) and p.strip() and all(s.strip() for s in p.split(" / ")) for p in v) for k, v in pins.items())

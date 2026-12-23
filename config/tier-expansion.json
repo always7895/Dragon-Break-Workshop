@@ -1,7 +1,7 @@
 {
   "schema": "modops.tier-expansion.v1",
   "verified_tiers": [1000, 1500],
-  "staged_targets": [2000, 2500, 3000, 3500, 4000, 4500, 5000, 5500, 6000, 6500, 7000, 7500, 8000, 8500, 9000, 9500, 10000],
+  "staged_targets": [2000, 2500, 3000, 3500, 4000, 4500, 5000],
   "max_tier_step": 500,
   "max_ref_handles": 800000,
   "max_full_plugins": 244,

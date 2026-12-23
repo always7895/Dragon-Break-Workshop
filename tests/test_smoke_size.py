@@ -11,7 +11,7 @@ from modops_size import (assign_batch_tiers, assign_tier, commit_go_size, counts
 class SizeUnitsSmoke(FakeMO2, unittest.TestCase):
     def catalogue(self, rows, **scale):
         value = {"schema": "modops.modlist-catalog.v1", "entries": rows,
-                 "scale": {"size": 1000, "size_unit": 500, "size_base": 1000, "size_max": 10000,
+                 "scale": {"size": 1000, "size_unit": 500, "size_base": 1000, "size_max": 5000,
                            "plugin_budget": {"soft_full": 200, "hard_full": 254, "reserve_full": 10, "light": 3800}, **scale}}
         self.catalog(rows)
         modops.write_catalogue(self.ctx.catalogue, value)
@@ -34,16 +34,16 @@ class SizeUnitsSmoke(FakeMO2, unittest.TestCase):
         self.assertEqual((before, "1000", 3800), (modops.load_json(self.ctx.catalogue)["entries"], next(iter(counts(val))), modops.plugin_budget_policy(val)["light"]))
 
     def test_size_policy_cli_and_tier_status(self):
-        for scale in ({"size": 999}, {"size": 1250}, {"size": 10500}, {"size_max": 10500}, {"size_unit": 1000}, {"size": True}, {"size_max": 9501}):
+        for scale in ({"size": 999}, {"size": 1250}, {"size_max": 500}, {"size_unit": 1000}, {"size": True}, {"size_max": 9501}):
             with self.subTest(scale=scale), self.assertRaises(modops.ModopsError): size_policy({"scale": dict({"size": 1000}, **scale)})
         policy = size_policy({"scale": {"size": 1000}})
-        for value in (999, 1250, 10500, True):
+        for value in (999, 1250, 5500, True):
             with self.subTest(value=value), self.assertRaises(modops.ModopsError): validate_tier(value, policy)
-        self.assertEqual(10000, validate_tier(10000, policy))
+        self.assertEqual((5000, 5000, 5000), (validate_tier(5000, policy), *(size_policy({"scale": {"size": 10000, "size_max": 10000}})[k] for k in ("size", "size_max"))))  # a list of an older version
         self.catalogue([self.entry("A"), self.entry("B", tier=2000)])
         before = self.ctx.catalogue.read_bytes()
         proc = subprocess.run([sys.executable, "-B", str(Path(__file__).resolve().parents[1] / "tools" / "modops.py"), "plan", "--sizes-json", "--catalog", str(self.ctx.catalogue)], capture_output=True, text=True, timeout=CHILD_LIMIT)
-        self.assertEqual((0, {"size": 1000, "unit": 500, "max": 10000, "tiers": {"1000": 1, "2000": 1}, "verified_max": 1500, "unverified": [2000]}, before, 1500),
+        self.assertEqual((0, {"size": 1000, "unit": 500, "max": 5000, "tiers": {"1000": 1, "2000": 1}, "verified_max": 1500, "unverified": [2000]}, before, 1500),
                          (proc.returncode, json.loads(proc.stdout), self.ctx.catalogue.read_bytes(), sizes_json(modops.load_json(self.ctx.catalogue), 1500)["size"]), proc.stderr)
         v2 = self.catalogue([self.entry("A"), self.entry("B", tier=1500)], tier_status={"1500": "UNVERIFIED"})
         self.assertEqual({"1500": "UNVERIFIED"}, sizes_json(v2)["status"])
@@ -55,10 +55,10 @@ class SizeUnitsSmoke(FakeMO2, unittest.TestCase):
 
     def test_grow_tiers_batch_and_topological_order(self):
         policy, existing = size_policy({"scale": {}}), [self.entry(f"E{i:04d}") for i in range(1057)]
-        self.assertEqual((1500, 1500, 2000, 7500, 5000), (assign_tier(existing, [], {"name": "First"}, {}, policy),
+        self.assertEqual((1500, 1500, 2000, 4500, 5000), (assign_tier(existing, [], {"name": "First"}, {}, policy),
                          assign_tier(existing, [self.entry(f"N{i}", tier=1500) for i in range(442)], {"name": "Continue"}, {}, policy),
                          assign_tier(existing, [self.entry(f"N{i}", tier=1500) for i in range(443)], {"name": "NextUnit"}, {}, policy),
-                         assign_tier(existing, [], {"name": "User", "tier": 7500}, {}, policy), assign_tier(existing, [], {"name": "Batch"}, {"tier": 5000}, policy)))
+                         assign_tier(existing, [], {"name": "User", "tier": 4500}, {}, policy), assign_tier(existing, [], {"name": "Batch"}, {"tier": 5000}, policy)))
         self.catalogue([self.entry("Base", category="2 UI, HUD, QoL")])
         out, adds, _, _ = modops.grow_plan(modops.load_json(self.ctx.catalogue), {"entries": [self.candidate("Candidate")]}, ctx=self.ctx)
         self.assertEqual((1000, 2), (adds[0]["tier"], len(out["entries"])))

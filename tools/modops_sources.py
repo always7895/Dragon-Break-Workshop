@@ -49,7 +49,7 @@ class NexusGithubAdapter:
         if not modids or len(modids) > self.requirements_batch_size or any(type(m) is not int or m < 1 for m in modids): raise ValueError("invalid requirement batch")
         if self._nexus is not None: return {m: self.metadata({"kind": "nexus", "modid": m}) for m in modids}
         import modops
-        frags = [f'r{i}:mod(modId:"{m}",gameId:1704){{modRequirements{{nexusRequirements(count:40){{nodes{{modId modName url externalRequirement}}}}dlcRequirements{{gameExpansion{{name}}}}}}}}' for i, m in enumerate(modids)]
+        frags = [f'r{i}:mod(modId:"{m}",gameId:1704){{modRequirements{{nexusRequirements(count:40){{nodes{{modId modName url notes externalRequirement}}}}dlcRequirements{{gameExpansion{{name}}}}}}}}' for i, m in enumerate(modids)]
         try: res = modops.nexus_query("query { " + " ".join(frags) + " }", {})
         except modops.ModopsError as exc:
             if "never downloading from website" in str(exc).casefold(): raise RequirementsSchemaError("Nexus GraphQL validation errors") from exc
@@ -62,7 +62,7 @@ class NexusGithubAdapter:
             nexus, dlc = data.get("nexusRequirements") if isinstance(data, dict) else None, data.get("dlcRequirements") if isinstance(data, dict) else None
             nodes, dlc_list = nexus.get("nodes") if isinstance(nexus, dict) else None, dlc if isinstance(dlc, list) else None
             if not isinstance(nodes, list) or dlc_list is None: mapped[mid] = {"requirements_unverified": True, "requirements": []}
-            else: mapped[mid] = {"requirements": nodes + add.dlc_rows(dlc_list)}
+            else: mapped[mid] = {"requirements": [n for n in nodes if not re.search(add.JUDGE["optional"], str((n or {}).get("notes") or ""))] + add.dlc_rows(dlc_list)}  # "only for the patch" is no requirement
         return mapped
     def identify(self, url):
         parsed = add.parse_url(url)

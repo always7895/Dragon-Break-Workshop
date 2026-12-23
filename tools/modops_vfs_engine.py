@@ -1103,6 +1103,35 @@ def _unreachable(mesh, enabled_plugins):
     if (m := re.search(r"(?:^|/)creationclub/([^/]+)/", rel)):
         if not any(p.casefold().startswith(m.group(1) if m.group(1).startswith("cc") else "cc" + m.group(1)) for p in enabled_plugins): return "CREATION_CLUB_NOT_ACTIVE"
     return None
+NO_MODELS, _DOT_NIF = frozenset((b"CELL", b"WRLD", b"DIAL", b"QUST", b"NPC_", b"NAVI", b"PACK", b"SCEN", b"SPEL", b"PERK", b"FLST", b"KYWD", b"GLOB")), re.compile(rb"(?i)\.nif")
+def _model_key(name): return re.sub(r"_[01]\.nif$", ".nif", re.sub(r"[\\/]+", "/", name).lower().split("meshes/", 1)[-1].lstrip("/"))  # both weights of a body part count as one
+def named_models(plugins, configs=()):
+    """Every model that an active plugin or an SKSE setting names; of grass only what some ground carries. None: a plugin was unreadable, or there is none, so nothing is proven."""
+    found, grass, sown = set(), [], set()
+    def collect(data, stop=rb"\x00", into=found.add):
+        for m in _DOT_NIF.finditer(data): into(_model_key(re.split(stop, data[max(0, m.start() - 260):m.start()])[-1].decode("cp1252", "replace") + ".nif"))
+    try:
+        for path in plugins:
+            with _plugin(path) as (f, size, head), mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as data:
+                pos, names = head["start"], [*map(str.casefold, head["masters"]), Path(path).name.casefold()]
+                form = lambda fid: (names[min(fid >> 24, len(names) - 1)], fid & 0xFFFFFF)
+                while pos + 24 <= size:
+                    tag, count, label = struct.unpack_from("<4sI4s", data, pos)
+                    if tag != b"GRUP" or count < 24: raise PluginError(f"no group at offset {pos}")
+                    end, at, plain = pos + count, pos + 24, label not in (b"GRAS", b"LTEX")
+                    if plain and label not in NO_MODELS: collect(data[at:end])
+                    while label not in NO_MODELS and at + 24 <= end:
+                        _, n, flags, fid = struct.unpack_from("<4sIII", data, at)
+                        body = zlib.decompress(data[at + 28:at + 24 + n]) if flags & 0x40000 else b"" if plain else data[at + 24:at + 24 + n]
+                        if plain: collect(body)
+                        elif label == b"GRAS": collect(body, into=lambda key, fid=form(fid): grass.append((fid, key)))
+                        else: sown.update(form(_u32(ref)) for _, ref in iter_subrecords(body, wanted={b"GNAM"}))
+                        at += 24 + n
+                    pos = end
+    except (OSError, ValueError, struct.error, zlib.error): return None
+    for path in configs:
+        with suppress(OSError): collect(Path(path).read_bytes(), rb"[\x00-\x1f\"'=|,:;<>*?]")
+    return found | {key for fid, key in grass if fid in sown} if plugins else None
 def _facegen_not_loaded(mesh, owner_dir, memo):
     if not (m := FACEGEOM_FOLDER_RE.match(_slash_key(mesh))): return None
     if (mkey := (str(owner_dir), plugin := m.group(1))) not in memo:
@@ -1168,13 +1197,15 @@ def texture_qa(ctx, entries, *, budget_seconds=None, changed_mods=(), progress_e
         return result
     mod_root = Path(ctx.mo2) / "mods"
     sources = [("GAME_DATA", Path(ctx.game) / "Data")] + [(n, mod_root / n) for n in reversed(order)] + [("OVERWRITE", Path(ctx.mo2) / "overwrite")]
-    loose, vanilla, winners, source_meshes, archives, uncertain = {}, set(), {}, {}, [], []
+    loose, vanilla, winners, source_meshes, archives, uncertain, plugin_files, configs, named = {}, set(), {}, {}, [], [], {}, {}, []
     for label, folder in sources:
         if now() >= deadline: return timeout_result()
         items, errs, timed_out = _walk_files(folder, clock=now, deadline=deadline)
         uncertain.extend(errs)
         for rel, file in items:
             if rel.endswith((".bsa", ".ba2")): archives.append((label, file))
+            if rel.endswith((".esp", ".esm", ".esl")) and "/" not in rel and (label == "GAME_DATA" or rel in enabled_plugins): plugin_files[rel] = file
+            if rel.startswith("skse/plugins/") and rel.endswith((".json", ".ini", ".toml", ".yaml")): configs[rel] = file
             if rel.endswith((".dds", ".nif")):
                 loose[rel] = label
                 if label == "GAME_DATA": vanilla.add(rel)
@@ -1266,6 +1297,9 @@ def texture_qa(ctx, entries, *, budget_seconds=None, changed_mods=(), progress_e
         unreach = _unreachable(mesh, enabled_plugins) or _facegen_not_loaded(mesh, mod_root / owner, face_ids)
         if not unreach and generated_owner(owner) and not (is_van or mesh in ext_archive_resources or any(s.casefold() != owner.casefold() and not generated_owner(s) for s in ochain)):
             if not any(folder_of(i["path"]) in ext_tex_folders for i in missing): unreach = "GENERATED_REFIT_ORPHAN"
+        if not unreach and not is_van and "/facegendata/" not in mesh:  # a library brings models for many mods; what nobody places is never drawn
+            if not named: named.append(named_models(plugin_files.values(), configs.values()))
+            if named[0] is not None and _model_key(mesh) not in named[0]: unreach = "NO_PLUGIN_NAMES_IT"
         diffuse = any(i["slot"] == 0 if i["slot"] is not None else _is_diffuse(i["path"]) for i in missing)
         sev = "UNREACHABLE" if unreach else "PURPLE" if diffuse else "DEGRADED"
         extra = {"texture_details": missing, "method": "NISTRING" if any(i["method"] == "NISTRING" for i in missing) else "LENGTH_PREFIXED"}

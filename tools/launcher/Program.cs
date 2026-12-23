@@ -80,7 +80,7 @@ namespace DragonBreak { internal static class Program {
             catch (SystemException ex) { s.Problem = ex.Message; } // not a boolean, a bad path or a bad character
             s.Mo2Root = Value(local, "mo2_root", Path.Combine(root, "MO2")); s.BackupDir = Value(local, "backup_dir", "");
             // "mods" is new: the old "size" was written without a choice and must never shrink a list.
-            int mods; if (Int32.TryParse(Value(JsonStore.ReadOrDefault(userFile, ref ignored), "mods", "0"), out mods) && mods >= 1000 && mods <= 10000 && mods % 500 == 0) s.Mods = mods;
+            int mods; if (Int32.TryParse(Value(JsonStore.ReadOrDefault(userFile, ref ignored), "mods", "0"), out mods) && mods >= 1000 && mods <= SizeListing.Most && mods % 500 == 0) s.Mods = mods;
             return s; }
         // Only these keys change; a damaged local-settings.json throws and stays as it is.
         internal void Save(string root, string userFile) {
@@ -110,6 +110,7 @@ namespace DragonBreak { internal static class Program {
         internal readonly Dictionary<int,int> Counts = new Dictionary<int,int>(); // mods up to and including the size
     }
     internal static class SizeListing {
+        internal const int Most = 5000;
         internal static SizeInventory Read(string root) {
             int code; string error;
             try { return Parse(PythonRun.Capture(PythonRun.Command(root, "tools/modops.py plan --sizes-json"), 60000, out code, out error)); }
@@ -122,7 +123,7 @@ namespace DragonBreak { internal static class Program {
             data.TryGetValue("status", out status);
             var states = status as Dictionary<string, object> ?? new Dictionary<string, object>();
             Int32.TryParse(Convert.ToString(data["verified_max"]), out most);
-            for (int size = 1000; size <= 10000; size += 500) {
+            for (int size = 1000; size <= Most; size += 500) {
                 string key = size.ToString(); object count;
                 if (!tiers.TryGetValue(key, out count)) continue;
                 total += Convert.ToInt32(count); result.Built.Add(size); result.Counts[size] = total;
@@ -130,12 +131,15 @@ namespace DragonBreak { internal static class Program {
             }
             return result;
         }
-        // The first start downloads Python; until then the tested sizes come from the shipped list.
+        // The first start downloads Python; until then the sizes come from the shipped list itself. Every size can be chosen on every PC.
         internal static SizeInventory Offline(string root) {
-            var result = new SizeInventory(); object raw;
+            var result = new SizeInventory(); var counts = new SortedDictionary<int, int>(); object value; int most = 0, total = 0;
             try {
-                JsonStore.Read(Path.Combine(root, "config", "tier-expansion.json")).TryGetValue("verified_tiers", out raw);
-                foreach (object size in raw as object[] ?? new object[0]) result.Built.Add(Convert.ToInt32(size));
+                foreach (object size in (object[])JsonStore.Read(Path.Combine(root, "config", "tier-expansion.json"))["verified_tiers"]) most = Math.Max(most, Convert.ToInt32(size));
+                foreach (Dictionary<string, object> row in (object[])JsonStore.Read(Path.Combine(root, "config", "modlist-catalog.json"))["entries"]) {
+                    if (row.TryGetValue("enabled", out value) && Equals(value, false)) continue;
+                    int size = row.TryGetValue("tier", out value) ? Convert.ToInt32(value) : 1000, count; counts.TryGetValue(size, out count); counts[size] = count + 1; }
+                foreach (var pair in counts) { result.Built.Add(pair.Key); result.Counts[pair.Key] = total += pair.Value; if (pair.Key > most) result.Unverified.Add(pair.Key); }
             } catch (Exception) { } // no list: only the saved size can be chosen
             return result;
         }
@@ -197,7 +201,8 @@ namespace DragonBreak { internal static class Program {
             var sizes = SizeListing.Parse("{\"tiers\":{\"1000\":1065,\"1500\":1396,\"2000\":61,\"2500\":89},\"verified_max\":1500,\"status\":{\"2000\":\"VERIFIED\"}}");
             Check(sizes.Counts[2000] == 2522 && !sizes.Unverified.Contains(2000) && sizes.Unverified.Contains(2500) && !sizes.Unverified.Contains(1500) && !sizes.Built.Contains(3000), "real mod counts and the recorded status");
             JsonStore.Write(Path.Combine(temp, "config", "tier-expansion.json"), new Dictionary<string, object> { {"verified_tiers", new[] {1000, 1500}} });
-            Check(SizeListing.Offline(temp).Built.Contains(1500) && SizeListing.Offline(Path.Combine(temp, "none")).Built.Count == 0, "tested sizes can be chosen without Python"); }
+            File.WriteAllText(Path.Combine(temp, "config", "modlist-catalog.json"), "{\"entries\":[{\"name\":\"a\"},{\"tier\":1500},{\"tier\":3000},{\"tier\":3000,\"enabled\":false}]}");
+            sizes = SizeListing.Offline(temp); Check(sizes.Built.Count == 3 && sizes.Counts[3000] == 3 && sizes.Unverified.Contains(3000) && !sizes.Unverified.Contains(1500) && SizeListing.Offline(Path.Combine(temp, "none")).Built.Count == 0, "every size of the list can be chosen without Python"); }
         private static void TestFacts(string temp) {
             var s = new LauncherSettings { Mo2Root = Path.Combine(temp, "MO2") }; string profile = Path.Combine(s.Mo2Root, "profiles", "ModOps-Main"), saved = Path.Combine(temp, "ModOps-Backups");
             Check(!Facts.Read(s).Installed, "nothing installed"); Directory.CreateDirectory(profile);

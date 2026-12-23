@@ -208,6 +208,31 @@ class TextureSmoke(FakeMO2, unittest.TestCase):
         self.assertTrue(not (folder / "meshes/clutter/bucket01.nif").exists() and not modops.requires_install(self.ctx, row))
         row["exclude_files"] = ["meshes/clutter/bucket02b.nif"]
         self.assertTrue(modops.requires_install(self.ctx, row))
+    def test_a_model_that_no_plugin_places_is_unused_and_a_placed_one_is_purple(self):
+        from _helpers import group, plugin_bytes, record, sub, z
+        model = lambda name, packed=False: record("STAT", 0x800, [sub("EDID", z("G")), sub("MODL", z(name))], compress=packed)
+        grass = lambda sown: [group("GRAS", record("GRAS", 0x800, [sub("MODL", z("lib\\fern_1.nif"))])), group("LTEX", record("LTEX", 0x801, [sub("GNAM", struct.pack("<I", 0x800 + sown))]))]
+        shapes = {"placed": ([group("STAT", model("Lib\\Fern_1.NIF"))], None, "PURPLE"), "packed": ([group("STAT", model("lib\\fern_1.nif", True))], None, "PURPLE"), "with folder": ([group("STAT", record("STAT", 0x800, [sub("MODL", z("meshes\\lib\\fern_0.nif"))]))], None, "PURPLE"),
+                  "setting": ([group("STAT", model("other.nif"))], b'{"model": "lib\\\\fern_1.nif"}', "PURPLE"), "unused": ([group("STAT", model("other.nif"))], b"{}", "UNREACHABLE"), "unreadable plugin": (None, None, "PURPLE"),
+                  "grass on some ground": (grass(0), None, "PURPLE"), "grass that no ground carries": (grass(9), None, "UNREACHABLE")}
+        for name, (groups, setting, want) in shapes.items():
+            with self.subTest(name=name):
+                self.setUp()
+                row = {**self.add("Library", mesh="meshes/lib/fern_1.nif", raw=b"textures\\lib\\fern.dds"), "plugins": ["Grass.esp"]}
+                self._put("Library", "Grass.esp", b"TES4" if groups is None else plugin_bytes(groups))
+                if setting is not None: self._put("Library", "SKSE/Plugins/x.json", setting)
+                self.profile_files(modlist="+Library\n", plugins="*Grass.esp\n")
+                self.assertEqual(want, texture_qa(self.ctx, [row])["rows"][0]["severity"])
+    def test_a_misplaced_texture_is_copied_and_a_rest_of_two_models_turns_plain(self):
+        rows = [self.add("Tiger", mesh=f"meshes/cats/m{n}.nif", raw=b"textures\\cats\\fur.dds" if n > 2 else (b"textures\\actors\\Tiger\\tail.dds", b"textures\\lost\\gem.dds\0textures\\lost\\gem_n.dds", b"textures\\cats\\fur.dds")[n]) for n in range(12)][:1]
+        for rel, data in (("textures/cats/fur.dds", b"fur"), ("textures/Stock/Tiger/Tail.dds", b"tiger"), ("textures/Stock/White/Tail.dds", b"white"), (".modops-install.json", b"{}")): self._put("Tiger", rel, data)
+        self.profile_files(modlist="+Tiger\n", plugins="")
+        before, at = texture_qa(self.ctx, rows), self.mo2 / "mods/Tiger/textures"
+        with mock.patch("builtins.print"): self.assertEqual(["Tiger"], modops.repair_textures(self.ctx, before))
+        self.assertEqual((2, 0, b"tiger", b"DDS "), (before["purple_count"], texture_qa(self.ctx, rows)["purple_count"], (at / "actors/Tiger/tail.dds").read_bytes(), (at / "lost/gem.dds").read_bytes()[:4]))
+        self.assertEqual([], modops.repair_textures(self.ctx, before))  # nothing is written twice
+        many = {"rows": [{"severity": "PURPLE", "mod": m, "mesh": f"meshes/x{n}.nif", "textures": [f"textures/gone/{n}.dds"]} for n in range(3) for m in ("Tiger", "By hand")]}
+        self.assertEqual([], modops.repair_textures(self.ctx, many))  # three models: the mod is broken; and a mod this program did not install is never touched
     def test_bsa_packed_refit_is_an_orphan_only_when_its_archive_is_generated(self):
         for packer, want in (("BodySlide Output", ("UNREACHABLE", "GENERATED_REFIT_ORPHAN")), ("Real Armour", ("PURPLE", None))):
             with self.subTest(packer=packer):

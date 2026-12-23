@@ -180,6 +180,10 @@ class FomodSeesTheModsOfThisRun(FakeMO2, unittest.TestCase):
                 self.assertEqual(["A"] if names in ("AB", "ACB") and not listed else [], again)  # B came later and nothing named its plugin
                 self.assertEqual([], self.go(self.rows(names, listed), [patch_step("B.esp")]))
                 self.assertEqual("B" in names, (self.mo2 / "mods/A/patch.esp").is_file())
+    def test_a_big_patch_installer_asks_the_disk_once_per_file(self):
+        asked, real = [], modops.fomod_file_active
+        with mock.patch.object(modops, "fomod_file_active", side_effect=lambda ctx, rel: asked.append(rel) or real(ctx, rel)): self.go(self.rows("A"), [patch_step(f"P{n}.esp") for n in range(40)])
+        self.assertLessEqual(len(asked), 4 * 40)  # it was 40 times 40, each over every mod folder: an installer with 200 patches took an hour
     def test_a_new_question_keeps_the_working_install(self):
         self.go(self.rows("A"), steps := [patch_step("B.esp"), question_step("B.esp")])
         self.assertEqual([], self.go(self.rows("AB")[::-1], steps))

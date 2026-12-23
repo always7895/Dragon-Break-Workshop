@@ -223,6 +223,18 @@
     "63588:490662": [
       "Main plugin and resources / Lux Resource Pack / Lux Resource Pack (No ENB light)",
       "Main plugin and resources / Lux Via Bridges Blended Roads options / Via Bridges for Blended Roads version"
+    ],
+    "69900:402884": [
+      "Installation / Select Version / Appearance Only",
+      "Installation / Facegen / Skyrim SE",
+      "Installation / Facetints / 2K"
+    ],
+    "29817:316576": [
+      "Arctic Add-ons / ENB Light Compatibility / No ENB Light",
+      "Arctic Textures Resolution / Resolution Options / 4x",
+      "Arctic Frost Color / Color Options / Realistic Hue",
+      "Arctic Icicles Size / Size Options / x1",
+      "Arctic Optional Plugin / Plugin Option / Frost Meshes Patch (ESL-Tagged)"
     ]
   },
   "variant_subdir": {

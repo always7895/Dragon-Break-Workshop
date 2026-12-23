@@ -1,4 +1,4 @@
-"""Modlist sizes: 1,000 baseline, 500-mod increments, at most 10,000."""
+"""Modlist sizes: 1,000 baseline, 500-mod increments, at most 5,000: near there the plugin slots of the engine and the disk of most PCs end."""
 import datetime as dt, hashlib, html, io, json, math, os, re, shutil, stat, struct, subprocess, tempfile, time, zipfile
 from urllib.parse import urlsplit
 from collections import Counter
@@ -6,7 +6,7 @@ from functools import lru_cache
 from pathlib import Path
 from modops_shared import atomic_replace_bytes, enable_plugin_lines, hash_file, read_json, read_json_or, write_json
 SMOKE = 0
-VERIFIED_MAX = 1500
+VERIFIED_MAX, SIZE_MAX = 1500, 5000
 SMOKE_FILE = Path(__file__).resolve().parents[1] / "config" / "smoke-tier.json"
 TIER_STATES = ("VERIFIED", "UNVERIFIED")
 def _cf(names): return {n.casefold() for n in names}
@@ -39,11 +39,12 @@ def _error(message):
 def size_policy(catalogue):
     scale = catalogue.get("scale", {}) if isinstance(catalogue, dict) else {}
     if not isinstance(scale, dict): _error("catalogue scale must be an object")
-    policy = {k: scale.get(k, d) for k, d in (("size_unit", 500), ("size_base", 1000), ("size_max", 10000), ("size", 1000))}
+    policy = {k: scale.get(k, d) for k, d in (("size_unit", 500), ("size_base", 1000), ("size_max", SIZE_MAX), ("size", 1000))}
     for f, v in policy.items():
         if type(v) is not int: _error(f"scale.{f} must be an integer")
     unit, base, maximum, size = policy.values()
-    if unit != 500 or base != 1000 or maximum > 10000 or maximum < base or (maximum - base) % unit: _error("scale size policy requires base 1000, unit 500, maximum <= 10000")
+    if unit != 500 or base != 1000 or maximum < base or (maximum - base) % unit: _error("scale size policy requires base 1000, unit 500 and a maximum on that ladder")
+    policy.update(size_max=(maximum := min(maximum, SIZE_MAX)), size=(size := min(size, maximum)))  # lists of older versions went up to 10,000
     if not base <= size <= maximum or (size - base) % unit: _error(f"scale.size must be a multiple of {unit} between {base} and {maximum}")
     return policy
 def validate_tier(tier, policy, *, label="tier"):
