@@ -2,13 +2,14 @@
 from __future__ import annotations
 import json, os, re, struct, time
 from collections import Counter, defaultdict
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 from types import SimpleNamespace
 import modops_archive_refs as archives, modops_models as models, modops_owner_terms as owner_terms, modops_s2twp as s2twp, modops_translate as tr
 from modops_shared import hash_file, read_json_or, sha256_bytes
 SCHEMA = "modops.translate-model.v1"
-DEFAULT_BATCH_LIMIT, DEFAULT_BATCH_SIZE = 20, 40
-MAX_SOURCE_CHARS, BATCH_TIMEOUT, GO_WALL_BUDGET, MAX_PROMPT = 3000, 110, 240, 12000
+DEFAULT_BATCH_LIMIT, DEFAULT_BATCH_SIZE, PARALLEL = 400, 40, 6  # a list with 60 new mods leaves about 2,700 texts: all of them in one go
+MAX_SOURCE_CHARS, BATCH_TIMEOUT, GO_WALL_BUDGET, MAX_PROMPT = 3000, 110, 1800, 12000
 OFFICIAL_FILE, LEARNED_FILE = "modops-cht-official.json", "modops-translate-dictionary.json"
 STATE_FILE, REJECT_FILE = "modops-translate-state.json", "modops-translate-model-rejected.json"
 CANDIDATE_FILE, QUEUE_SCHEMA = "modops-cht-glossary-candidates.json", "modops.translate-queue.v1"
@@ -797,7 +798,7 @@ def import_translation_answers(ctx, directory, *, scan=None, official_loader=Non
         _save_rejections(profile, rej_rows, plan)
         if summary["accepted"]: _propose_recurring(plan["scan"], learned, ctx.profile_dir)
     return _print_import_summary(summary, report)
-def translate_profile(ctx, *, state_dir=None, settings=None, scan=None, listing=None, runner=None, official_loader=None, max_batches=None, wall_budget=GO_WALL_BUDGET, progress_every=0, report=print):
+def translate_profile(ctx, *, state_dir=None, settings=None, scan=None, listing=None, runner=None, official_loader=None, max_batches=None, wall_budget=GO_WALL_BUDGET, progress_every=25, workers=None, report=print):
     profile = Path(state_dir) if state_dir is not None else Path(ctx.profile_dir)
     target = _safe_output(profile / LEARNED_FILE)
     limit = _dict(_dict(_json(ctx.catalogue, {})).get("scale")).get("translate_batches_per_run", DEFAULT_BATCH_LIMIT) if max_batches is None else max_batches
@@ -814,45 +815,50 @@ def translate_profile(ctx, *, state_dir=None, settings=None, scan=None, listing=
     learned, stale, completed, rules_id = plan["learned"], plan["stale"], plan["completed"], plan["rules_id"]
     rej = [{"en": r["en"], "reason": "SKIPPED_TWO_REJECTED_RUNS", "rejected_runs": 2} for r in plan["deferred"]] + [{"en": en, "reason": "OVERSIZED_MODEL_INPUT"} for en in plan["skipped_large"]]
     calls = ok_b = resumed = att = ok_s = b_fails = 0
-    breaker, end_at = None, time.monotonic() + max(0.0, float(wall_budget))
+    inv, queue, breaker, end_at = runner or models.run, [], None, time.monotonic() + max(0.0, float(wall_budget))
     for batch in plan["batches"]:
-        keys = [r["en"] for r in batch]
-        if (bid := _digest([rules_id, keys])) in completed and all(k in learned and k not in stale for k in keys):
-            resumed += 1
-            continue
-        if att >= limit: break
-        if end_at - time.monotonic() < 1: breaker = "WALL_BUDGET"
-        else:
-            att += 1
-            inv, saw = runner or models.run, [False]
-            def monitored(*a, **kw):
-                if isinstance((resp := inv(*a, **kw)), dict) and resp.get("ok"): saw[0] = True
-                return resp
-            acc, probs, used, stop = _translate_batch(batch, choices=choices, deadline=min(end_at, time.monotonic() + BATCH_TIMEOUT), runner=monitored, settings=settings, listing=sel, profile=profile, fixed=plan["fixed"], **_check_options(plan))
-            calls += used
-            if acc:
-                m = tr.merge_batch([r for r in batch if r["en"] in acc], acc, {k: v for k, v in plan["dictionary"].items() if k not in acc})
-                if m["problems"] or m["added"] != len(acc):
-                    probs.update(dict.fromkeys(acc, "MERGE_BATCH_REJECTED"))
-                    acc = {}
+        bid = _digest([rules_id, keys := [r["en"] for r in batch]])
+        if bid in completed and all(k in learned and k not in stale for k in keys): resumed += 1
+        else: queue.append((bid, batch))
+    def ask(batch):
+        saw = [False]
+        def monitored(*a, **kw):
+            if isinstance((resp := inv(*a, **kw)), dict) and resp.get("ok"): saw[0] = True
+            return resp
+        return saw, _translate_batch(batch, choices=choices, deadline=min(end_at, time.monotonic() + BATCH_TIMEOUT), runner=monitored, settings=settings, listing=sel, profile=profile, fixed=plan["fixed"], **_check_options(plan))
+    workers, running = workers or (1 if runner else PARALLEL), {}
+    with ThreadPoolExecutor(workers) as pool:
+        while running or queue and att < limit and not breaker:
+            while queue and att < limit and not breaker and len(running) < workers:
+                if end_at - time.monotonic() < 1: breaker = "WALL_BUDGET"
                 else:
-                    _accept(plan, acc)
-                    completed[bid] = _completion(rules_id, sorted(acc))
-                    _persist_plan(plan)
-                    ok_b += 1
-                    ok_s += len(acc)
-            failed = {k: rsn for k, rsn in probs.items() if k not in acc}
-            rej.extend({"batch_sha256": bid, "en": k, "reason": rsn} for k, rsn in failed.items())
-            if saw[0]:
-                for k, rsn in failed.items():
-                    if k in keys and _is_validation_rejection(rsn): _record_strike(plan["rejection_runs"], k, rsn, rules_id, plan["enforced_index"])
-                _persist_plan(plan, save_dict=False)
-            b_fails = 0 if (acc or saw[0] or used == 0) else b_fails + 1
-            breaker = "WALL_BUDGET" if stop == "TIMEOUT" and end_at - time.monotonic() < 1 else (stop or ("BACKEND_FAILING" if b_fails >= 2 else None))
-            if progress_every and att % progress_every == 0: report(f"[models-translate] progress: {att} batches, {ok_s} strings accepted")
-        if breaker:
-            report(f"[models-translate] STOP: {breaker}; resume next run")
-            break
+                    att, item = att + 1, queue.pop(0)
+                    running[pool.submit(ask, item[1])] = item
+            for job in list(wait(running, return_when=FIRST_COMPLETED).done) if running else ():
+                bid, batch = running.pop(job)
+                saw, (acc, probs, used, stop) = job.result()
+                calls += used
+                if acc:
+                    m = tr.merge_batch([r for r in batch if r["en"] in acc], acc, {k: v for k, v in plan["dictionary"].items() if k not in acc})
+                    if m["problems"] or m["added"] != len(acc):
+                        probs.update(dict.fromkeys(acc, "MERGE_BATCH_REJECTED"))
+                        acc = {}
+                    else:
+                        _accept(plan, acc)
+                        completed[bid] = _completion(rules_id, sorted(acc))
+                        _persist_plan(plan)
+                        ok_b += 1
+                        ok_s += len(acc)
+                keys, failed = [r["en"] for r in batch], {k: rsn for k, rsn in probs.items() if k not in acc}
+                rej.extend({"batch_sha256": bid, "en": k, "reason": rsn} for k, rsn in failed.items())
+                if saw[0]:
+                    for k, rsn in failed.items():
+                        if k in keys and _is_validation_rejection(rsn): _record_strike(plan["rejection_runs"], k, rsn, rules_id, plan["enforced_index"])
+                    _persist_plan(plan, save_dict=False)
+                b_fails = 0 if (acc or saw[0] or used == 0) else b_fails + 1
+                breaker = breaker or ("WALL_BUDGET" if stop == "TIMEOUT" and end_at - time.monotonic() < 1 else (stop or ("BACKEND_FAILING" if b_fails >= 2 else None)))
+                if progress_every and ok_b and ok_b % progress_every == 0 and acc: report(f"[models-translate] progress: {ok_b} of {att + len(queue)} batches, {ok_s} strings accepted")
+    if breaker: report(f"[models-translate] STOP: {breaker}; resume next run")
     prop = _propose_recurring(plan["scan"], learned, profile)
     _save_rejections(profile, rej, plan)
     rem = sum(1 for r in plan["todo"] if r["en"] not in learned or r["en"] in stale) + len(plan["skipped_large"])

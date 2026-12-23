@@ -1,4 +1,4 @@
-import contextlib, copy, hashlib, io, json, tempfile, time, unittest
+import contextlib, copy, hashlib, io, json, tempfile, threading, time, unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -1311,7 +1311,15 @@ class ModelTranslationSmoke(unittest.TestCase):
                                lambda j, p, **k: {"ok": True, "answer": {i["text"]: f"模擬控制面板 {i['text'].split('display ')[1].split(' is')[0]} 可以使用。" for i in json.loads(p)["items"]}},
                                max_batches=11, progress_every=10)
         cur14 = self.state()
-        self.assertEqual((11, True, False, 11), (o14["accepted_strings"], any("progress: 10 batches" in l for l in self.prints), "old-hash" in cur14["completed"], len(cur14["completed"])))
+        self.assertEqual((11, True, False, 11), (o14["accepted_strings"], any("progress: 10 of 11 batches" in l for l in self.prints), "old-hash" in cur14["completed"], len(cur14["completed"])))
+        self._fresh("lr_parallel")  # 2026-12-24: one call after the other, 240 s in all, left 2,536 texts of the new mods in English
+        together, text = threading.Barrier(3, timeout=20), "Synthetic control panel display {} is available."
+        def slow(j, p, **k):
+            together.wait()  # passes only when three calls run at once
+            n = json.loads(p)["items"][0]["text"].split("display ")[1].split(" is")[0]
+            return {"ok": True, "answer": {text.format(n): f"模擬控制面板 {n} 可以使用。"}}
+        with mock.patch.object(trans, "DEFAULT_BATCH_SIZE", 1): several = self.run_job(fixture_scan(*map(text.format, range(6))), slow, max_batches=6, workers=3)
+        self.assertEqual((6, 6, 6, "模擬控制面板 5 可以使用。"), (several["accepted_strings"], several["accepted_batches"], len(self.state()["completed"]), self.learned()[text.format(5)]))
         self._fresh("lr_15")
         for inv in ({"ok": False, "status": "ERROR", "error": "ValueError"}, {"ok": True, "answer": {"You have %d items": "你有 %s 個物品"}}, {"ok": True, "answer": {"Unexpected": "意外"}}):
             (self.profile / trans.LEARNED_FILE).unlink(missing_ok=True)
