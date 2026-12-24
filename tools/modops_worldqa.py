@@ -2045,6 +2045,8 @@ class ModIndex:
 def map_crash_to_mods(ctx, text):
     parsed, index = parse_crash_log(text), ModIndex(ctx)
     modules, plugins = {d: index.winner(d) for d in parsed["stack_modules"]}, {p: index.winner(p) for p in parsed["plugins"]}
+    fault = re.search(r"(?m)^Unhandled exception\b.* at 0x[0-9A-Fa-f]+ ([^+\r\n]+\.dll)\+", text)  # the log can end before its call stack; the failing instruction itself still names its DLL
+    if fault and (mod := index.winner(fault[1].strip())): return {"probable_mod": mod, "via": f"fault:{fault[1].strip()}", "stack_source": "P", "modules": modules, "plugins": plugins, "formids": parsed["formids"]}
     probable, via, source = next(((m, f"dll:{d}", parsed["stack_sources"][d]) for d, m in modules.items() if m), (None, None, None))
     if probable is None: probable, via = next(((plugins[e["plugin"]], f"formid:{e['formid']}:{e['plugin']}") for e in parsed["formids"] if e["plugin"] and plugins.get(e["plugin"])), (None, None))
     if probable is None: probable, via = next(((m, f"plugin:{p}") for p, m in plugins.items() if m), (None, None))

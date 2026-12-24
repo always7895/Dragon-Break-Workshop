@@ -224,6 +224,8 @@ class CrashMappingSmoke(WorldQaSmoke):
   self.assertEqual(["ModE"] * 3, [idx.winner(n) for n in ("Third.dll", "Tool.exe", "quest mod.ESP")])
   mf = wq.map_crash_to_mods(self.ctx, CRASH_LOG.replace("Cool.dll", "ntdll.dll").replace("Third.dll", "ucrtbase.dll").replace("Other.dll", "msvcp140.dll"))
   self.assertEqual(("ModB", "formid:0A001234:Patch.esp"), (mf["probable_mod"], mf["via"]))
+  cut = lambda module: wq.map_crash_to_mods(self.ctx, f'CrashLoggerSSE v1-29-3-0\nUnhandled exception "EXCEPTION_ACCESS_VIOLATION" at 0x7FFE2C264C60 {module}+00B4C60\tcmp qword ptr [rdx+0x18], 0x0F\nException Flags: 0')
+  self.assertEqual([("ModA", "fault:Cool.dll", "P"), (None, None, None), (None, None, None)], [(m["probable_mod"], m["via"], m["stack_source"]) for m in map(cut, ("Cool.dll", "SkyrimSE.exe", "ntdll.dll"))])  # 2026-12-24: the game was gone before the logger wrote its stack
   extra = self.mo2 / "overwrite" / "SKSE" / "Plugins" / "Third.dll"
   extra.parent.mkdir(parents=True)
   extra.write_bytes(b"x")
