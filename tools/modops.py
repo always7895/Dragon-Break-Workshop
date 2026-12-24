@@ -4081,6 +4081,7 @@ def run_one_game_stage(ctx, args, entries):
     print(f"[verify] one game: kDataLoaded -> COC Riverwood -> walk {modops_worldqa.WALK_SECONDS} s -> stability {modops_worldqa.IDLE_SECONDS} s, full UI+camera QA, then Whiterun and dungeon visits")
     launch_ts = time.time()
     world = modops_worldqa.world_qa(ctx, review=review, save_check=(check_requested := bool(getattr(args, "save_check", False) or getattr(args, "_smoke", False))), visual_checks=True)
+    note_first_start(ctx, world)
     if check_requested:
         report["save_check"] = (save := world.get("save_check") or _unverified("NO_SAVE_CHECK_EVIDENCE"))
         print(f"[save-check] PASS (save {save.get('size', 0) / (1024 * 1024):.1f} MB, reload {save.get('timings', {}).get('reload_s', 0):g} s)") if save.get("status") == "PASS" else print(f"[save-check] {save.get('status', 'UNVERIFIED')} ({save.get('reason', 'NO_SAVE_CHECK_EVIDENCE')})")
@@ -4159,7 +4160,7 @@ def _timing(ctx, stage):
         if getattr(ctx, "_go_report_writable", True):
             with contextlib.suppress(OSError): write_json(ctx.profile_dir / "modops-timings.json", rows)
     ctx._timings = (stage, now_t, rows)
-GO_WAIT, CRASH_RELAUNCHES = 3, 5  # exit 3, as for a busy host lock: nothing was started, try again later
+FIRST_START, GO_WAIT, CRASH_RELAUNCHES = "modops-first-start.json", 3, 5  # exit 3, as for a busy host lock: nothing was started, try again later
 def go_start(args):
     require_pinned_rules(ctx := Context(args))
     ctx._go_started = time.time()
@@ -4582,17 +4583,22 @@ def beside_the_test(ctx):
         ctx._go_launch_budget = budget
         if evidence is not None: atomic_replace_bytes(world, evidence)
         else: world.unlink(missing_ok=True)
+def list_key(ctx):
+    """The mods and plugins of the list, without the outputs that come and go between the steps."""
+    mine, mods = lambda n: n.startswith("ModOps - ") or LOD_OUTPUT.match(n), autogen.enabled_mods(ctx.profile_dir)
+    made = {p.name.casefold() for n in mods if mine(n) for p in (ctx.mo2 / "mods" / n).glob("*.es[pml]")}
+    return sha256_json([[n for n in mods if not mine(n)], [p for p in active_plugins_list(ctx.profile_dir) if p.casefold() not in made and not p.startswith("ModOps - ")]])
+def note_first_start(ctx, world):
+    if (world.get("evidence") or {}).get("data_loaded"): write_json(ctx.profile_dir / FIRST_START, {"list": list_key(ctx), "at": time.time()})
 def go_first_start(go):
     """A changed list meets the game before the long steps: grass and LOD read the season file the game writes then, and a mod that crashes the start shows before they are made for nothing."""
-    ctx, seen, last = go.ctx, go.ctx.profile_dir / "modops-first-start.json", _json_dict(go.ctx.profile_dir / "modops-world.json")
-    if ctx._go_report["mode"] != "VERIFY": return
-    state = __import__("modops_audit").receipt_state_hash(ctx.mo2, ctx.profile)
-    if state in (_json_dict(seen).get("state_hash"), last.get("state_hash") if (last.get("evidence") or {}).get("data_loaded") else "") or not {"grass", "texgen", "dyndolod"} & modops_rules.pending(ctx).keys(): return
+    ctx = go.ctx
+    if ctx._go_report["mode"] != "VERIFY" or _json_dict(ctx.profile_dir / FIRST_START).get("list") == list_key(ctx) or not {"grass", "texgen", "dyndolod"} & modops_rules.pending(ctx).keys(): return
     print("[first-start] 模組清單有變：先開一次遊戲到主選單，再做草地和遠景")
     since = time.time()
     with beside_the_test(ctx): res = modops_worldqa.world_qa(ctx, menu_only=True)
     print(f"[first-start] {res.get('reason')}")
-    if res.get("reason") == "MENU_REACHED": write_json(seen, {"state_hash": state, "at": since})
+    note_first_start(ctx, res)
     if res.get("status") != "CRASH": return
     name_crash(ctx, ctx._go_report, res, since)
     if go_again(go): return 1

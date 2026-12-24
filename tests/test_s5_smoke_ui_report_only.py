@@ -30,6 +30,14 @@ class SmokeUiReportOnlyTests(unittest.TestCase):
         sender.native = judge.native = native
         return ui.run_ui_checks(sender, native, lambda l: {"path": "x/" + l + ".png"}, judge=judge, health_check=lambda: False, sleep=lambda s: None, phase=phase, **flags)
 
+    def test_a_menu_whose_picture_was_refused_is_opened_once_more(self):
+        first = self.run_ui(Judge(), phase="menus")
+        next(c for c in first["checks"] if c["name"] == "inventory").update(status="FAIL")  # a message lay over it
+        self.assertEqual("UNVERIFIED", ui.finalize_ui_result(dict(first), mcm_gating=False)["status"])
+        second = self.run_ui(Judge(), phase="mcm", again=["inventory", "map"])
+        self.assertEqual(["inventory", "inventory_closed", "map", "map_closed"], [c["name"] for c in second["checks"]][:4])
+        self.assertEqual("PASS", ui.finalize_ui_result(ui.merge_ui_results(first, second))["status"])
+
     def test_default_gating_smoke_report_only_and_worldqa_wiring(self):
         r_def = self.run_ui(Judge(language=FAIL), phase="menus")
         self.assertTrue(r_def["status"] == "UNVERIFIED" and any(c["status"] == "FAIL" for c in r_def["checks"]) and {w["name"] for w in r_def["report_only"]} == ui.MENU_OPTIONAL)  # out of reach of this fake

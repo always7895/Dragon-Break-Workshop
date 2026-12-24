@@ -54,7 +54,7 @@ class GoFlow(FakeMO2, unittest.TestCase):
     def first_start(self, ctx, *, menu_only):
         self.events.append("FIRST")
         modops.write_json(ctx.profile_dir / "modops-world.json", {"status": "UNVERIFIED"})
-        return {"status": "CRASH", "reason": "NEW_CRASH_LOG", "off": self.start_crash.pop(0)} if self.start_crash else {"status": "UNVERIFIED", "reason": "MENU_REACHED"}
+        return {"status": "CRASH", "reason": "NEW_CRASH_LOG", "off": self.start_crash.pop(0)} if self.start_crash else {"status": "UNVERIFIED", "reason": "MENU_REACHED", "evidence": {"data_loaded": True}}
     def due(self, ctx): return {n: "x" for n in ("grass", "dyndolod") if self.receipts.get(n) != rules.digest(rules.inputs(ctx, n))}
     def done(self, ctx, *, pipeline_started=None):
         ctx._done_written, ok, left = True, ctx._go_report.get("result") == "VERIFY_PASS", " ".join(ctx._go_report.get("open_steps") or ()).casefold()
@@ -165,7 +165,9 @@ class GoFlow(FakeMO2, unittest.TestCase):
         self.assertFalse(world.exists())  # not the evidence of a test
         self.assertEqual((0, []), self.go()[:2])
         put(world, b"the last test")
-        (self.ctx.profile_dir / "modops-first-start.json").unlink()
+        self.receipts.pop("grass"), (self.ctx.profile_dir / fastpath.RECEIPT).unlink()
+        self.assertNotIn("FIRST", self.go()[1])  # the same list has met the game
+        (self.ctx.profile_dir / modops.FIRST_START).unlink()
         self.receipts.pop("grass"), (self.ctx.profile_dir / fastpath.RECEIPT).unlink()
         self.start_crash = [[]]  # nobody is named: the game test decides
         code, events, out = self.go()

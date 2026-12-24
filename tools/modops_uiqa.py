@@ -167,6 +167,7 @@ def merge_ui_results(first, second):
     else: merged.update(status="UNVERIFIED", reason=(second if s1 in ("DEFERRED", *ok) else first).get("reason", "UI_SCREEN_OR_NATIVE_UNVERIFIED"))
     if ro := joined("report_only"): merged["report_only"] = ro
     return merged
+DIRECT = {"inventory": "I", "magic": "P", "map": "M", "journal": "J"}  # menus one key opens
 def wait_hud_quiet(capture, guard, *, clock=time.monotonic, sleep=time.sleep, max_s=HUD_QUIET_MAX_S, poll_s=HUD_QUIET_POLL_S):
     begin, quiet, polls = clock(), 0, 0
     report = lambda status, **extra: {"status": status, "polls": polls, "waited_s": round(clock() - begin, 2), **extra}
@@ -214,7 +215,8 @@ def finalize_ui_result(result, *, mcm_gating=True):
     else: result.update(status="UNVERIFIED", reason="UI_SCREEN_OR_NATIVE_UNVERIFIED", missing=sorted(required - checked))
     return result
 def run_ui_checks(sender, native, capture, *, judge=modops_vision.judge, profile_dir=None, health_check=None,
-                  phase="all", clock=time.monotonic, sleep=time.sleep, language_gating=True, mcm_gating=True, deadline_s=None, deferred_checks=None):
+                  phase="all", clock=time.monotonic, sleep=time.sleep, language_gating=True, mcm_gating=True, deadline_s=None, deferred_checks=None, again=()):
+    """again: menus whose first picture was refused; a message of the moment that lay over it is gone by now."""
     _must(phase in ("all", "menus", "mcm"), "phase must be all, menus or mcm", ValueError)
     call_start, hud_wait = clock(), wait_hud_quiet(capture, sender.guard, clock=clock, sleep=sleep) if phase in ("all", "menus") else None
     start = clock()
@@ -296,10 +298,10 @@ def run_ui_checks(sender, native, capture, *, judge=modops_vision.judge, profile
     def check_and_close(name, key="Escape"):
         check_menu(name)
         must_close(name, key)
-    def direct(name, key):
+    def direct(name):
         state(blocked=False)
         for polls in (20, 14):
-            tap(key)
+            tap(DIRECT[name])
             if poll_flag(MENU_FLAG[name], polls) or is_open(): break
         sleep(0.45 if name == "map" else 0.15)  # the 3D map camera zooms in after the menu flag is set
         if name == "map": state(timeout=MAP_SHADER_TIMEOUT_S)  # the first world-map open compiles LOD shaders (49 s seen live)
@@ -452,16 +454,17 @@ def run_ui_checks(sender, native, capture, *, judge=modops_vision.judge, profile
         must_close("mcm")
     try:
         if phase in ("all", "menus"):
-            direct("inventory", "I")
+            direct("inventory")
             open_skills()
-            direct("magic", "P")
+            direct("magic")
             open_favorites()
-            direct("map", "M")
-            direct("journal", "J")
+            direct("map")
+            direct("journal")
             open_book()
             open_optional("wait", lambda: (tap("T"), True)[1])
             open_optional("dialogue", native_start("talk"), "Tab")
             open_crafting()
+        for name in again: direct(name)
         if phase in ("all", "mcm"): route_mcm()
         settle_all()
         if deferred_checks and all(r["status"] == "PASS" for r in checks if r["name"].endswith("_closed")): result.update(status="DEFERRED", reason="UI_VISION_DEFERRED")
