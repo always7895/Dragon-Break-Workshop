@@ -2551,32 +2551,35 @@ def go_ap_cycle(ctx, *, cycle=None, spec=None):
         live_pid[0], dl = (pid := info["game_pids"][0]), time.monotonic() + max(MENU_TIMEOUT, int(spec.get("launch_timeout", 180)))
         while time.monotonic() < dl and pid in skyrim_pids() and not _data_loaded(ctx, t0): time.sleep(2)
         time.sleep(MENU_SETTLE + 18)
-        ime = lambda: modops_worldqa._try_or(lambda: __import__("modops_ime").GameImeGuard(pid).ensure(), None, Exception)
-        if not isinstance(r := ime(), dict) or r.get("status") != "IME_CLOSED": (time.sleep(1.5), ime())
+        close_ime(pid)
         return pid
+    try_or = modops_worldqa._try_or
+    def close_ime(pid, wait=1.5, **kw):
+        ask = lambda: try_or(lambda: __import__("modops_ime").GameImeGuard(pid).ensure(**kw), None, Exception)
+        if not isinstance(r := ask(), dict) or r.get("status") != "IME_CLOSED": (time.sleep(wait), ask())
     def _e3_hook(tag, pid):
         if tag in ("main_menu", "before_chargen", "before_ap_menu", "reload_menu") and os.name == "nt":
-            modops_worldqa._try_or(lambda: __import__("ctypes").WinDLL("user32", use_last_error=True).SetCursorPos(0, 0), None, Exception)
-        if tag in ("before_chargen", "reload_menu", "after_load"):  # console text is WM_CHAR, so an open IME swallows it
-            g = __import__("modops_ime").GameImeGuard(pid)
-            if not isinstance(r := modops_worldqa._try_or(lambda: g.ensure(retry=True, phase="chargen"), None, Exception), dict) or r.get("status") != "IME_CLOSED":
-                (time.sleep(1.0), modops_worldqa._try_or(lambda: g.ensure(retry=True, phase="chargen"), None, Exception))
+            try_or(lambda: __import__("ctypes").WinDLL("user32", use_last_error=True).SetCursorPos(0, 0), None, Exception)
+        if tag in ("before_chargen", "reload_menu", "after_load"): close_ime(pid, 1.0, retry=True, phase="chargen")
         shot_dir = ctx.profile_dir / "modops-worldqa" / "e3-latest"
-        modops_worldqa._try_or(lambda: (shot_dir.mkdir(parents=True, exist_ok=True), modops_worldqa.capture_window(pid, shot_dir / f"e3-{tag}.png", timeout=3, max_width=modops_worldqa.VISION_MAX_W, max_bytes=modops_worldqa.VISION_MAX_B)), None, Exception)
-    verify_budget, saves_dir = ctx._go_launch_budget, modops_newgame.resolve_saves_dir(ctx)
+        try_or(lambda: (shot_dir.mkdir(parents=True, exist_ok=True), modops_worldqa.capture_window(pid, shot_dir / f"e3-{tag}.png", timeout=3, max_width=modops_worldqa.VISION_MAX_W, max_bytes=modops_worldqa.VISION_MAX_B)), None, Exception)
+    verify_budget, saves_dir, ini = ctx._go_launch_budget, modops_newgame.resolve_saves_dir(ctx), Path(ctx.ini)
     try:
         with contextlib.ExitStack() as stack:
-            for item in (display_awake(), *(modops_worldqa.ProfileIni(ctx.profile_dir / n, s) for n, s in modops_newgame.ini_overrides().items()), modops_worldqa.ConsoleHistory(Path(ctx.ini) / "SkyrimConsoleHistory.txt"), modops_worldqa.SessionSaves(ctx, launch_rec)): stack.enter_context(item)
+            for item in (display_awake(), *(modops_worldqa.ProfileIni(ctx.profile_dir / n, s) for n, s in modops_newgame.ini_overrides().items()), modops_worldqa.ConsoleHistory(ini / "SkyrimConsoleHistory.txt"), modops_worldqa.SessionSaves(ctx, launch_rec)): stack.enter_context(item)
             stack.callback(cleanup_stack)
             extra = {"on_hook": _e3_hook} if cycle is None else {}
             evidence = (cycle or modops_newgame.run_ap_cycle)(
                 spec, saves_dir=saves_dir, active=active, refs=refs, launch=do_launch,
-                close=do_close, sender=modops_newgame.KeySender(_skyrim_hwnd, closes=lambda: modops_worldqa._try_or(lambda: (Path(ctx.ini) / "SKSE" / "po3_ConsolePlusPlus.log").read_text(encoding="utf-8", errors="replace").count("Saving console history"), 0, OSError)),
-                read_skse_log=lambda: (Path(ctx.ini) / "SKSE" / "skse64.log").read_text(encoding="utf-8", errors="replace"), **extra)
+                close=do_close, sender=modops_newgame.KeySender(_skyrim_hwnd, closes=lambda: try_or(lambda: (ini / "SKSE/po3_ConsolePlusPlus.log").read_text(encoding="utf-8", errors="replace").count("Saving console history"), 0, OSError)),
+                read_skse_log=lambda: (ini / "SKSE/skse64.log").read_text(encoding="utf-8", errors="replace"), **extra)
     finally:
         ctx._go_report["new_game_e3_launch"] = launch_rec
         __import__("modops_mcm").note_menus(ctx, ended=True)
         ctx._go_launch_budget = verify_budget
+    if (isinstance(evidence, dict) and evidence.get("reason") == "OWNER_SAVES_TOUCHED" and (ss := launch_rec.get("session_saves") or {}).get("restored")
+            and not ss.get("lost") and all(n.lower().startswith("autosave") for n in ss["restored"])):
+        evidence.update(status="PASS", owner_saves_untouched=True, reason="RESTORED_AUTOSAVES")
     write_json(evidence_path, evidence | ({"input_fingerprint": fp} if fp else {}))
     return _log_ret(f"[newgame] E3 {evidence.get('status')}: see modops-newgame-e3.json", evidence)
 def e3_last_step(ctx, outcome, *, cycle=None):

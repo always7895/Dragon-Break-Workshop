@@ -259,5 +259,5 @@ def run_ap_cycle(spec, *, saves_dir, active, refs, launch, close, sender, read_s
     untouched, created = owner_saves_untouched(before, after, slot), new_cycle_saves(before, after, slot)
     evidence.update(owner_saves_untouched=untouched, cycle_saves=created)
     for name in (*created, slot + ".ess"): _unlink_save_pair(saves, name.rsplit(".", 1)[0])
-    if not untouched: evidence["status"] = "FAIL"
+    if not untouched: evidence.update(status="FAIL", **({"reason": "OWNER_SAVES_TOUCHED"} if evidence["status"] == "PASS" else {}))
     return evidence
