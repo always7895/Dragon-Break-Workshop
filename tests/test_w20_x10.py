@@ -1,5 +1,5 @@
 """W2-X10: the test suite itself, the rollback and gate lines A13 found untested, and the hidden probes of T1 (restore) and T2 (verdicts)."""
-import ast, contextlib, io, json, os, random, shutil, subprocess, sys, tempfile, unittest
+import ast, contextlib, io, json, os, random, re, shutil, subprocess, sys, tempfile, threading, unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -26,6 +26,17 @@ class SuiteItself(unittest.TestCase):
         self.assertEqual((0, 64 * 2**30), (st._u32().GetForegroundWindow(), hl._ram("total_phys")))
         for probe in (lambda: st._u32().SendInput, lambda: subprocess.run(["nvidia-smi"]), hl.free_vram_mib):
             with self.subTest(probe=probe), self.assertRaises(HostProbe): probe()
+    def test_a_thread_that_looks_at_the_programs_opens_the_pc_for_no_other(self):
+        inside, done, table = threading.Event(), threading.Event(), {4: (1, "ModOrganizer.exe"), os.getpid(): (1, "python.exe")}
+        def slow(*, strict=False):
+            if threading.current_thread() is other: inside.set(), done.wait(20)
+            return dict(table)
+        other = threading.Thread(target=lambda: st._toolhelp_processes(strict=True))
+        with mock.patch.object(fixture, "_real_processes", slow):
+            other.start()
+            try: self.assertEqual((True, {os.getpid()}, False), (inside.wait(20), set(st._toolhelp_processes(strict=True)), wq.mo2_running()))
+            finally: done.set(), other.join()
+            with fixture.real_host(): self.assertTrue(wq.mo2_running())  # opened on purpose it shows everything
     def test_no_test_can_list_change_or_delete_the_owners_files(self):
         own, out = Path(self.enterContext(tempfile.TemporaryDirectory())), next(p for p in (fixture.OWNER_HOME / "Downloads", Path("C:/ProgramData")) if fixture._outside(p, fixture.READ_FOLDERS))  # the home of a service account lies in the readable Windows folder
         put(own / "a", "x").replace(own / "b"), (own / "b").unlink(), (own / "d").mkdir(), shutil.rmtree(own / "d")
@@ -49,6 +60,10 @@ class SuiteItself(unittest.TestCase):
         short = [f"{m}:{n.lineno}" for m, t in trees.items() for n in ast.walk(t) if isinstance(n, ast.Call) and ast.unparse(n.func) in ("subprocess.run", "subprocess.check_output", "run_hidden")
                  for k in n.keywords if k.arg == "timeout" and isinstance(k.value, ast.Constant) and k.value.value < CHILD_LIMIT]
         self.assertEqual([], short)
+    def test_a_test_file_without_tests_is_a_mistake(self):
+        empty = lambda text: not re.search(r"(?m)^[ ]+def test\w*\(", text)  # it would pass in silence: one wrong replacement cut 18 tests away
+        self.assertEqual((True, False), (empty("import os\nFOREIGN = 1\n"), empty("class A:\n    def test_a(self): pass\n")))
+        self.assertEqual([], [p.name for p in Path(__file__).parent.glob("test_*.py") if empty(p.read_text(encoding="utf-8"))])
     def test_a_second_suite_in_one_tree_says_that_it_waits(self):
         code = "import sys, pathlib, run_parallel as r; r._tree_lock(pathlib.Path(sys.argv[1])); print('IN', flush=True); sys.stdin.read()"
         start = lambda tree: self.enterContext(subprocess.Popen([sys.executable, "-B", "-c", code, tree], cwd=Path(__file__).parent, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True))

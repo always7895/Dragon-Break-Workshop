@@ -4177,7 +4177,7 @@ def _timing(ctx, stage):
         if getattr(ctx, "_go_report_writable", True):
             with contextlib.suppress(OSError): write_json(ctx.profile_dir / "modops-timings.json", rows)
     ctx._timings = (stage, now_t, rows)
-FIRST_START, GO_WAIT, CRASH_RELAUNCHES = "modops-first-start.json", 3, 5  # exit 3, as for a busy host lock: nothing was started, try again later
+EVIDENCE_ASIDE, FIRST_START, GO_WAIT, CRASH_RELAUNCHES = "modops-world-aside.bin", "modops-first-start.json", 3, 5  # exit 3, as for a busy host lock: nothing was started, try again later
 def go_start(args):
     require_pinned_rules(ctx := Context(args))
     ctx._go_started = time.time()
@@ -4216,6 +4216,7 @@ def go_recover(go):
     initialize_go_profile_marker(ctx)  # first of all: it puts a profile back whose restore was cut
     require_owned_profile(ctx)
     recover_interrupted_go(ctx)
+    evidence_back(ctx)
     ctx._go_report_writable = not ctx.acquire_only
     if ctx.acquire_only: return
     import modops_saves
@@ -4598,12 +4599,19 @@ def go_again(go):
 def beside_the_test(ctx):
     """A game start of its own: launch budget and evidence of the game test stay as they are."""
     world = ctx.profile_dir / "modops-world.json"
-    budget, evidence, ctx._go_launch_budget = ctx._go_launch_budget, world.read_bytes() if world.is_file() else None, None
+    atomic_replace_bytes(ctx.profile_dir / EVIDENCE_ASIDE, b"+" + world.read_bytes() if world.is_file() else b"")
+    budget, ctx._go_launch_budget = ctx._go_launch_budget, None
     try: yield
     finally:
         ctx._go_launch_budget = budget
-        if evidence is not None: atomic_replace_bytes(world, evidence)
-        else: world.unlink(missing_ok=True)
+        evidence_back(ctx)
+def evidence_back(ctx):
+    """On disk, so the next go finds it after a kill in the middle."""
+    world, aside = ctx.profile_dir / "modops-world.json", ctx.profile_dir / EVIDENCE_ASIDE
+    if not aside.is_file(): return
+    if data := aside.read_bytes(): atomic_replace_bytes(world, data[1:])
+    else: world.unlink(missing_ok=True)
+    aside.unlink()
 def list_key(ctx):
     """The mods and plugins of the list, without the outputs that come and go between the steps."""
     mine, mods = lambda n: n.startswith("ModOps - ") or LOD_OUTPUT.match(n), autogen.enabled_mods(ctx.profile_dir)

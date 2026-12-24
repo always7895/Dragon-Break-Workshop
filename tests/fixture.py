@@ -1,7 +1,7 @@
 """Synthetic TEMP-only MO2 test context. Never uses the owner's installation."""
 from pathlib import Path
 import argparse, compileall, contextlib, ctypes, shutil, winreg
-import json, re
+import json, re, threading
 import os
 import sys
 import tempfile
@@ -30,7 +30,7 @@ NEVER = {"SendInput", "keybd_event", "mouse_event", "SetForegroundWindow", "SetC
 os.environ.setdefault("MODOPS_NO_MODEL_CONFIG", "1")  # no test looks for the AIs of this PC by accident
 MODEL_PORTS = {int(m) for m in re.findall(r"\b(?:127\.0\.0\.1:|\"?port\"?: *|: )(\d{4,5})\b", (ROOT / "config/model-presets.json").read_text(encoding="utf-8"))} | {9931, 9932, 8095, 11434, 19931}
 HOST_PROGRAMS = re.compile(r"(?i)\b(nvidia-smi|tasklist|wmic|schtasks)\b|Get-CimInstance")
-_host_open, _real_processes, _real_symbol = [], modops_stability._toolhelp_processes, ctypes.CDLL.__getattr__
+_host_open, _asking, _real_processes, _real_symbol = [], threading.local(), modops_stability._toolhelp_processes, ctypes.CDLL.__getattr__
 
 @contextlib.contextmanager
 def real_host():
@@ -43,7 +43,7 @@ class _Quiet:
     def __call__(self, *_args): return self.answer
 
 def _symbol(dll, name):
-    if _host_open or name not in QUIET_ANSWERS and name not in NEVER: return _real_symbol(dll, name)
+    if _host_open or getattr(_asking, "processes", False) or name not in QUIET_ANSWERS and name not in NEVER: return _real_symbol(dll, name)
     if name in NEVER: raise HostProbe(name)
     return _Quiet(QUIET_ANSWERS[name])
 
@@ -71,7 +71,9 @@ def _host_guard(event, args):
 
 def _own_processes(*, strict=False):
     """This test's own process tree: the owner's MO2, game and model servers are never seen."""
-    with real_host(): table = _real_processes(strict=strict)
+    _asking.processes = True  # for this thread alone: real_host() would show the owner's MO2 to every other one meanwhile
+    try: table = _real_processes(strict=strict)
+    finally: _asking.processes = False
     own, grown = {os.getpid()}, True
     while grown: own |= (grown := {pid for pid, (parent, _) in table.items() if parent in own} - own)
     return table if _host_open else {pid: row for pid, row in table.items() if pid in own}
