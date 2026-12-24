@@ -451,16 +451,18 @@ def _plan_runtime_settings(ctx, *, cpu_cores=None, ram_gb=None):
     for rel in hg["display_tweaks_files"]:
         if (hits := found(rel)): dt_vals.update(_stab._tune_values(_stab._tune_text(hits[0][1])[0]))
     dyn_havok = dt_vals.get((hg["section"].casefold(), hg["key"].casefold()), [""])[-1].casefold() == "true"
-    ini_audit, ctx_ini = {"havok_dynamic_scaling": dyn_havok, "static_fmaxtime_written": False, "files": {}}, getattr(ctx, "ini", None)
+    ini_audit, ctx_ini, sky_raw = {"havok_dynamic_scaling": dyn_havok, "static_fmaxtime_written": False, "files": {}}, getattr(ctx, "ini", None), {}
     for fn in ("SkyrimPrefs.ini", "Skyrim.ini"):
         target, pairs = prof / fn, {(s, k): str(v) for s, kvs in ini_cfg.get(fn, {}).items() for k, v in _active(kvs, found).items()}
         tuned = _stab._tune_text(target if target.is_file() else (Path(ctx_ini) / fn if ctx_ini and (Path(ctx_ini) / fn).is_file() else target))
-        if fn == "Skyrim.ini" and dyn_havok:
-            for fs, fk in hg["forbidden_skyrim_ini_keys"]: pairs.pop((fs, fk), None)
+        if fn == "Skyrim.ini":
+            sky_raw = dict(pairs)
+            if dyn_havok:
+                for fs, fk in hg["forbidden_skyrim_ini_keys"]: pairs.pop((fs, fk), None)
         ini_audit["files"][fn] = {"path": str(target), "status": plan_ini(target, tuned, pairs), "keys": {f"{s}.{k}": v for (s, k), v in pairs.items()}}
-    plugin_inis = _plugin_inis(prof, tops, overlay_root, {(s, k): str(v) for s, kvs in ini_cfg.get("Skyrim.ini", {}).items() for k, v in _active(kvs, found).items()})
+    plugin_inis = _plugin_inis(prof, tops, overlay_root, sky_raw)
     for p in overlay_root.glob("*.ini"):
-        if p.name.casefold() not in map(str.casefold, plugin_inis): diffs, writes[p] = [*diffs, f"{p}: stale copy of a plugin INI"], None
+        if p.name.casefold() not in ("meta.ini", *map(str.casefold, plugin_inis)): diffs, writes[p] = [*diffs, f"{p}: stale copy of a plugin INI"], None
     for rel, secs in {**cfg.get("ini_overlays", {}), **plugin_inis}.items():  # our copy of the winning mod INI; an overwrite copy beats every mod, so it is edited in place
         if not (hits := [h for h in found(rel) if h[0].casefold() != mine]): continue
         (owner, src), over = hits[0], hits[0][0] == "overwrite"
