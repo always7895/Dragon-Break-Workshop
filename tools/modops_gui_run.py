@@ -142,13 +142,16 @@ class Form:
         if not (hits := [h for h in self.kids.get(cls, ()) if self.text(h).replace("&", "") == caption]) or not self.call("IsWindowEnabled", self.W.BOOL, (self.W.HWND,), hits[0]): raise AutogenError(f"UI_STEP_FAILED: {caption} is not offered")
         return hits[0]
     def click(self, h): self.send(h, 0xF5, name="PostMessageW")
-def pick_worldspaces(exe, worlds, timeout, **api):
-    """Tick every worldspace in xLODGen's options window and press Generate. It opens with its first row, Tamriel, ticked."""
-    form, names = Form(exe, "TfrmLODGen", timeout, **api), []
-    (box,) = form.kids["TCheckListBox"]
+def tick_worldspaces(form, first):
+    """Names of all worldspaces of the window; those from row `first` on get their tick."""
+    (box,), names = form.kids["TCheckListBox"], []
     for i in range(form.send(box, 0x18B)):  # LB_GETCOUNT, LB_GETTEXT, LB_SETCURSEL and a typed space, which toggles the tick
         names.append(form.text(box, 0x189, i))
-        if i: form.send(box, 0x186, i), form.send(box, 0x102, 32)
+        if i >= first: form.send(box, 0x186, i), form.send(box, 0x102, 32)
+    return names
+def pick_worldspaces(exe, worlds, timeout, **api):
+    """Tick every worldspace in xLODGen's options window and press Generate. It opens with its first row, Tamriel, ticked."""
+    names = tick_worldspaces(form := Form(exe, "TfrmLODGen", timeout, **api), 1)
     if absent := [w for w in worlds if not any(n.startswith(w + " ") for n in names)]: raise AutogenError(f"UI_STEP_FAILED: xlodgen: worldspace not listed: {', '.join(absent)}")
     form.click(form.find("Generate"))
     return names
@@ -158,10 +161,11 @@ def close_finished(exe, **api):
     except AutogenError: return
     if any(form.holds(h, "LOD generation done.") for h in form.kids.get("TMemo", ())): form.send(form.top, 0x10, name="PostMessageW")
 def set_grass_lod(exe, want, timeout, *, sleep=time.sleep, **api):
-    """DynDOLOD's advanced window: rules of the preset, grass LOD with its mode and density, OK. Every worldspace is chosen when it opens."""
+    """DynDOLOD's advanced window: every worldspace, rules of the preset, grass LOD with its mode and density, OK."""
     form = Form(exe, "TfrmDynDOLODAdvanced", max(timeout, 1800), **api)
     form.click(form.find(want["preset"]))
     sleep(5)  # the posted click starts first; the next sent message then waits until the rules are loaded
+    tick_worldspaces(form, 0)
     if form.send(box := form.find("Grass LOD", "TCheckBox"), 0xF0) != 1: form.click(box)
     def place(h):
         form.call("GetWindowRect", form.W.BOOL, (form.W.HWND, ctypes.c_void_p), h, ctypes.byref(r := form.W.RECT()))

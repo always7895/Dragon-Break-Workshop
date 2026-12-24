@@ -69,22 +69,24 @@ class Window(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp: self.assertEqual(("SUCCESS", True), ((r := gr.run_gui_tool(hooks, tool, evidence_path=Path(tmp) / "e"))["status"], r["seconds"] < 60))
     def test_grass_lod_window_gets_mode_and_density(self):
         exe = Path("C:/t/DynDOLODx64.exe").resolve()
-        kids = {1: ("TButton", "High"), 2: ("TCheckBox", "High"), 3: ("TCheckBox", "Grass LOD"), 4: ("TComboBox", ["1", "2", "3"], 9, 1), 5: ("TComboBox", ["100%", "50%", "5%"], 7, 4), 6: ("TComboBox", ["1", "2"], 7, 8), 7: ("TComboBox", ["50"], 7, 1), 8: ("TButton", "OK")}
+        kids = {1: ("TButton", "High"), 2: ("TCheckBox", "High"), 3: ("TCheckBox", "Grass LOD"), 4: ("TComboBox", ["1", "2", "3"], 9, 1), 5: ("TComboBox", ["100%", "50%", "5%"], 7, 4), 6: ("TComboBox", ["1", "2"], 7, 8), 7: ("TComboBox", ["50"], 7, 1), 8: ("TButton", "OK"), 9: ("TCheckListBox", ["Tamriel", "Falskaar"], 0, 0)}
         for ticked, bad in ((0, None), (1, None), (0, "density")):
-            sent, picked = [], {}
+            sent, picked, ticks, row = [], {}, set(), [0]
             class User:
                 FindWindowW = IsWindowVisible = IsWindowEnabled = GetWindowThreadProcessId = GetParent = GetDlgCtrlID = lambda self, *_: 1
                 def EnumChildWindows(self, _, add, __): return all(add(h, 0) for h in kids)
                 def GetClassNameW(self, h, buf, _): buf.value = kids[h][0]
                 def GetWindowRect(self, h, ref): ref._obj.top, ref._obj.left = kids[h][2:]
                 def SendMessageW(self, h, msg, w, l):
-                    if msg in (0xD, 0x148): l.value = kids[h][1] if msg == 0xD else kids[h][1][w]
+                    if msg in (0xD, 0x148, 0x189): l.value = kids[h][1] if msg == 0xD else kids[h][1][w]
+                    if msg == 0x186: row[0] = w  # noqa: B023
+                    if msg == 0x102: ticks.symmetric_difference_update({row[0]})  # noqa: B023
                     if msg == 0x14E: picked[h] = kids[h][1][w]  # noqa: B023
-                    return {0xF0: ticked, 0x146: len(kids[h][1]) if h in kids else 0}.get(msg, 0)  # noqa: B023
+                    return {0xF0: ticked, 0x146: len(kids[h][1]) if h in kids else 0, 0x18B: 2}.get(msg, 0)  # noqa: B023
                 def PostMessageW(self, h, *_): sent.append(h)  # noqa: B023
             with mock.patch.object(gr, "wapi", lambda dll, name, *_: getattr(dll, name)), self.assertRaises(gr.AutogenError) if bad else contextlib.nullcontext():
                 gr.set_grass_lod(exe, {"preset": "High", "mode": 2, "density": 33 if bad else 50}, 0, sleep=lambda _: None, u=User(), image=lambda _: exe)
-            self.assertEqual(([1] + [3] * (not ticked) + [8] * (not bad), {6: "2"} if bad else {6: "2", 5: "50%"}), (sent, picked))
+            self.assertEqual(([1] + [3] * (not ticked) + [8] * (not bad), {6: "2"} if bad else {6: "2", 5: "50%"}, {0, 1}), (sent, picked, ticks))  # nothing is ticked when it opens: "Select at least one worldspace"
 
 class Tiles(unittest.TestCase):
     def check(self, pixel, drop=None):

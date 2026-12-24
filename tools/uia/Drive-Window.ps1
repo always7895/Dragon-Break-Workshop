@@ -480,7 +480,7 @@ foreach ($step in $spec.steps) {
                     }
                     $top = @(Find-Windows ([string]$spec.process) $stepTitle)
                     foreach ($w in $top) { $candidates += $w }
-                    if ($candidates.Count -eq 0 -and $stepTitle) {
+                    if ($candidates.Count -eq 0 -and $stepTitle -and -not $step.unless) {
                         $allTop = @(Find-Windows ([string]$spec.process) "")
                         foreach ($w in $allTop) { $candidates += $w }
                     }
