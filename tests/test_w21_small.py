@@ -77,14 +77,17 @@ class Small(unittest.TestCase):
                 self.assertEqual((works, False), (wq.taskbar_front(st, 7, sleep=lambda s: None), console.called))
     def test_a_launcher_that_leaves_a_server_behind_does_not_hold_the_caller(self):
         import subprocess, time, modops_systemone as s1
-        launcher = self.root / "launch.py"
-        launcher.write_text("import subprocess, sys\nsubprocess.Popen([sys.executable, '-c', 'import time; time.sleep(4)'])\n", encoding="utf-8")
-        def took(run):
-            start = time.monotonic()
-            run([sys.executable, str(launcher)])
-            return time.monotonic() - start
-        piped = lambda argv: subprocess.run(argv, capture_output=True)  # the old way waits for the server
-        self.assertTrue(took(lambda argv: s1._start(argv, 20)) < 3 < took(piped))
+        put(self.root / "server.py", "import pathlib, sys, time\nbox, end = pathlib.Path(sys.argv[1]), time.monotonic() + float(sys.argv[2])\nwhile time.monotonic() < end and not (box / 'stop').exists(): time.sleep(.05)\n(box / 'ended').touch()\n")
+        put(self.root / "launch.py", "import pathlib, subprocess, sys\nsubprocess.Popen([sys.executable, str(pathlib.Path(__file__).with_name('server.py')), *sys.argv[1:]])\n")
+        def ended_first(name, life, run):  # no clock: did the server end before the caller went on?
+            (box := self.root / name).mkdir()
+            run([sys.executable, str(self.root / "launch.py"), str(box), str(life)])
+            first = (box / "ended").exists()
+            (box / "stop").touch()
+            while not (box / "ended").exists(): time.sleep(.05)
+            return first
+        self.assertFalse(ended_first("detached", 90, lambda argv: s1._start(argv, 60)))
+        self.assertTrue(ended_first("piped", 1, lambda argv: subprocess.run(argv, capture_output=True)))  # the old way waits for the server
     def test_a_line_of_another_sentence_is_refused_and_a_right_one_kept(self):
         import hashlib, json, modops_translate as tr
         self.addCleanup(tr.know_official, {})
