@@ -468,14 +468,16 @@ def _queue_plan(ctx, profile, *, scan=None, official_loader=None, live=False):
     deferred = [r for r in todo if rej_runs.get(_digest(r["en"]), {}).get("runs", 0) >= 2]
     def_keys = {r["en"] for r in deferred}
     act_todo = [r for r in todo if r["en"] not in def_keys]
-    batches = _bounded_batches(act_todo)
+    books = {par: (row, split) for row, par, split, _ in _iter_book_splits(act_todo)} if live else {}  # a long book goes out in paragraphs, as texts of their own, and is put together when all are back
+    pieces = {p: {**row, "en": p, "terms": tr.glossary_hits(p, fresh_idx)} for row, split in books.values() for p in split["segments"] if p not in fresh and rej_runs.get(_digest(p), {}).get("runs", 0) < 2}
+    batches = _bounded_batches([*act_todo, *pieces.values()])
     included, book_parents = {r["en"] for b in batches for r in b}, set()
     if not live:
         b_batches, book_parents = _book_segment_batches(act_todo, index=fixed_idx)
         batches.extend(b_batches)
     return {"scan": sc, "harvested": harvested, "hand": hand, "overrides": overrides, "official": official, "official_entries": off_eff, "ambiguous": amb_u, "learned": learned, "taiwan": taiwan, "s2t": s2t,
             "lowercase_words": lw, "ambiguous_keys": amb_keys, "enforced_terms": enf_terms, "enforced_forms": enf_forms, "enforced_index": fresh_idx, "learned_supported": supported, "support_evidence": sup_ev,
-            "fixed": fixed, "stale": stale, "dictionary": dictionary, "todo": todo, "batches": batches, "rules_id": rules_id, "completed": completed, "rejection_runs": rej_runs, "state": state, "state_path": state_path, "deferred": deferred, "skipped_large": sorted({r["en"] for r in act_todo} - included - book_parents)}
+            "fixed": fixed, "stale": stale, "dictionary": dictionary, "todo": todo, "batches": batches, "rules_id": rules_id, "completed": completed, "rejection_runs": rej_runs, "state": state, "state_path": state_path, "deferred": deferred, "books": books, "skipped_large": sorted({r["en"] for r in act_todo} - included - book_parents)}
 def _persist_plan(plan, *, save_dict=True, receipts=None):
     if save_dict:
         plan["dictionary"] = {**plan["harvested"], **_authority_tables(plan["official_entries"], plan["hand"], plan["overrides"], plan["learned"])}
@@ -859,6 +861,16 @@ def translate_profile(ctx, *, state_dir=None, settings=None, scan=None, listing=
                 breaker = breaker or ("WALL_BUDGET" if stop == "TIMEOUT" and end_at - time.monotonic() < 1 else (stop or ("BACKEND_FAILING" if b_fails >= 2 else None)))
                 if progress_every and ok_b and ok_b % progress_every == 0 and acc: report(f"[models-translate] progress: {ok_b} of {att + len(queue)} batches, {ok_s} strings accepted")
     if breaker: report(f"[models-translate] STOP: {breaker}; resume next run")
+    for par, (row, split) in plan["books"].items():
+        if not all(parts := [learned.get(p) or plan["dictionary"].get(p) for p in split["segments"]]): continue
+        why = _book_answer_check(row, whole := _join_long_book(split, parts), plan, exact=plan["fixed"].get(par))[0] or ("" if _book_import_atoms_match(par, whole) else "BOOK_TAGS_CHANGED")
+        rej = [r for r in rej if r["en"] != par] + [{"en": par, "reason": why}] * bool(why)
+        if why: continue
+        _accept(plan, {par: whole})
+        completed[_digest([rules_id, [par]])] = _completion(rules_id, [par])
+        plan["skipped_large"].remove(par)
+        ok_s += 1
+    if plan["books"]: _persist_plan(plan)
     prop = _propose_recurring(plan["scan"], learned, profile)
     _save_rejections(profile, rej, plan)
     rem = sum(1 for r in plan["todo"] if r["en"] not in learned or r["en"] in stale) + len(plan["skipped_large"])

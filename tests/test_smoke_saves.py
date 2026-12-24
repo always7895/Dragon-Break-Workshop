@@ -66,7 +66,7 @@ class CrashIsolationSmoke(FakeMO2, unittest.TestCase):
         self.assertEqual({"Bad": modops.sha256(receipt)}, modops.load_json(q_file))
         with mock.patch("builtins.print") as printed:
             modops.write_profile(self.ctx, entries)
-        printed.assert_any_call("[quarantine] keeping Bad disabled (startup dialog)")
+        printed.assert_any_call("[quarantine] keeping Bad disabled (an earlier start named it; a new version is tried again)")
         ml = (self.ctx.profile_dir / "modlist.txt").read_text(encoding="utf-8")
         self.assertTrue("-Bad\n" in ml and "+Good\n" in ml)
         receipt.write_bytes(b'{"version":"updated"}')

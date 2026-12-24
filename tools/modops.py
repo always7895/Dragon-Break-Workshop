@@ -2006,7 +2006,7 @@ def write_profile(ctx: Context, entries, *, keep_plugin_order=False):
     for name in (name for name in available if name in quarantine):
         if quarantine[name] == _autogen.quarantine_digest(ctx.mo2 / "mods" / name):
             disabled.add(name)
-            print(f"[quarantine] keeping {name} disabled (startup dialog)")
+            print(f"[quarantine] keeping {name} disabled (an earlier start named it; a new version is tried again)")
         else:
             del quarantine[name]
             changed = True

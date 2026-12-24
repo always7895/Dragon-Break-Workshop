@@ -1,4 +1,4 @@
-import contextlib, copy, hashlib, io, json, tempfile, threading, time, unittest
+import contextlib, copy, hashlib, io, json, re, tempfile, threading, time, unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -187,6 +187,28 @@ class ModelTranslationSmoke(unittest.TestCase):
         for sep in ("[pagebreak]", "\r\n\r\n"): self.assertEqual(book.count(sep), "".join(split["joiners"]).count(sep))
         for term in ("<Alias=Player>", "%s", "$GOLD", "{0}", "[note]"): self.assertEqual(book.count(term), "".join(split["segments"]).count(term))
         with self.assertRaises(ValueError): trans._split_long_book("Text <" + "long" * 1000 + "> tail.", limit=64)
+    def test_a_long_book_goes_to_the_model_in_paragraphs_and_comes_back_whole(self):
+        lines = [f"The {word} chapter tells how the miller walked to the river, spoke with the ferryman and came home at dusk. " * 9 for word in ("first", "second", "third", "fourth", "last")]
+        book = '<p align="center">\r\n' + "\r\n\r\n".join(lines) + "\r\n</p>\r\n[pagebreak]\r\nThe end of the tale."
+        self.assertGreater(len(book), trans.MAX_SOURCE_CHARS)
+        asked, refuse = [], ["\r\nThe end of the tale."]
+        def model(job, prompt, **_):
+            items = [it["text"] for it in json.loads(prompt)["items"]]
+            asked.extend(items)
+            return {"ok": True, "answer": {s: s if s in refuse else re.sub(r"The [^.<>]*\.", "磨坊主人走到河邊，和擺渡人說話，黃昏時回家。", s) for s in items}}
+        self._fresh("live-book")
+        first = self.run_job(fixture_scan(book), model)
+        self.assertTrue(asked and all(len(s) <= trans.MAX_SOURCE_CHARS for s in asked))
+        self.assertNotIn(book, self.learned())  # one paragraph is missing: the book waits, its other paragraphs are kept
+        sent, refuse[:] = len(asked), []
+        second = self.run_job(fixture_scan(book), model)
+        self.assertIn(book, self.learned(), _rejections(self.profile))
+        whole = self.learned()[book]
+        self.assertEqual({"\r\nThe end of the tale."}, set(asked[sent:]))  # only what was missing is asked again
+        tags = lambda text: re.findall(r"<[^>]*>|\[pagebreak\]|\r\n", text)
+        self.assertEqual(("PARTIAL", "COMPLETE", [], tags(book)), (first["status"], second["status"], _rejections(self.profile), tags(whole)))
+        self.assertFalse(re.search("chapter|miller", whole))
+        self.assertEqual(0, self.run_job(fixture_scan(book), model)["calls"])
     def test_book_signed_imports_mutations_and_atomicity(self):
         self._fresh("b_inj")
         for label, substitute in (("extra-pagebreak", "[pagebreak]"), ("duplicate-surv", "[SURV=Swim unharmed in freezing cold water.]"),
