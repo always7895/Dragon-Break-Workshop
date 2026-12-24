@@ -582,9 +582,10 @@ def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=N
         if _find_config(ctx, "SKSE/Plugins/" + dll) or _find_config(ctx, "SKSE/Plugins/" + rel):
             t = _find_config(ctx, "SKSE/Plugins/" + rel) or ctx.mo2 / "overwrite/SKSE/Plugins" / rel
             if sec or ("", k.casefold()) in _tune_values(_tune_text(t)[0]): updates[t][(sec, k)] = v
+    # VSync 1 is off: with it NVIDIA's presenter froze the game for good when a window opened over it while G-Sync was on; the frame limit below the refresh rate prevents tearing
     inis = (_find_config(ctx, tp + ".ini") or trp.with_suffix(".ini"), _find_config(ctx, tp + ".User.ini")) if trp else ()
     for t in filter(None, inis):
-        updates[t].update({("FrameGeneration", "Enabled"): str(fg is not False).lower(), ("FrameGeneration", "Provider"): "0", ("SourceDLSSG", "ReflexMode"): "2",
+        updates[t].update({("FrameGeneration", "Enabled"): str(fg is not False).lower(), ("FrameGeneration", "Provider"): "0", ("FrameGeneration", "VSync"): "1", ("SourceDLSSG", "ReflexMode"): "2",
             ("Settings", "UpscaleType"): "3", ("Settings", "Sharpening"): "false", ("Settings", "Sharpness"): "0.0",
             ("SourceDLSSG", "NeuralRenderingEnabled"): "true", ("Experimental", "NeuralRenderingRuntimePath"): "Automatic",
             ("Hotkeys", "ToggleOverlay"): "0x79", ("Overlay", "Language"): "zh-TW" if getattr(ctx, "lang", "zh") != "en" and _find_config(ctx, tp + "/Lang/zh-TW.ini") else "en"})  # F10, not CS End

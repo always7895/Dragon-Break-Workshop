@@ -2883,7 +2883,7 @@ def mo2_running():
     if os.name != "nt": return False
     from modops_stability import _toolhelp_processes
     return any(exe.casefold() == "modorganizer.exe" for _, exe in _toolhelp_processes(strict=True).values())
-def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advisor=None, save_check=False, history_checkpoint=None, visual_checks=False, save_check_cycles=1, skip_ui_menus=False, c1=False, tour=None, menu_only=False, leave_qa=lambda: None):
+def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advisor=None, save_check=False, history_checkpoint=None, visual_checks=False, save_check_cycles=1, skip_ui_menus=False, c1=False, tour=None, menu_only=False, focus_only=0, leave_qa=lambda: None):
     from modops import skyrim_running
     import modops_combat_qa as combat_qa
     evidence, gate_reasons = res["evidence"], []
@@ -3257,6 +3257,9 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
         native, prepared = native or NativeQAControl(ctx, state["pid"], launched_at=state["launched"]), True
         protection = res["qa_player_protection"] = protect_qa_player(ui_sender, arrival, protected_capture, native=native)
         if protection["status"] != "SENT": return fail_if_live("QA_PLAYER_PROTECTION_UNVERIFIED", status="UNVERIFIED")
+        if focus_only:
+            res["focus_qa"] = focus_qa(native, state["pid"], st, check=check, cycles=focus_only)
+            return stop_run(res["focus_qa"]["reason"])
         from modops_worldqa_startup import await_action_startup_quiet
         last_invalid, papyrus_startup_stamp = {}, (lambda: (m[1], m[0]) if (m := _papyrus_marker(ctx, state["launched"])) else None)
         def ready_for_action_qa(reply):
@@ -3511,6 +3514,10 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
                 return
             health_job("visit-whiterun", labelled("visit-dungeon-save-check-coc-console-before"), "city_world_hud")
             for key in ("visit-dungeon", "visit-dungeon-2"): health_job(key, labelled(key.replace("dungeon", "dungeon-arrival")), "dungeon_world_hud")
+        if visual_checks and screenshots and not smoke:
+            state["phase"] = "focus"
+            res["focus_qa"] = focus_qa(native, state["pid"], st, check=check)
+            if res["focus_qa"]["status"] == "FAIL": return fail_if_live(res["focus_qa"]["reason"])
         # Full native restore after the save-check and the MCM pages (T22).
         do_restore = lambda extra=(): _try_or(lambda: native.restore(alive=pid_alive), None, (NativeQAError, OSError, ValueError, *extra), lambda exc: {"status": "UNVERIFIED", "error": str(exc)})
         restored = do_restore()
@@ -3525,7 +3532,8 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
             if isinstance(getattr(native, "receipts", None), list): evidence["qa_native_control"] = list(native.receipts)
             if prepared and res["status"] != "CRASH" and native.reply_timeouts and pid_alive() and _try_or(lambda: native.request("state", timeout=10.0), None, (NativeQAError, DesktopLeaseError, OSError, ValueError)) is None and pid_alive():
                 evidence["freeze"] = _try_or(lambda: stall_evidence(ctx, st, state["pid"], state["launched"]), None, DRIVER_ERRORS)  # the plugin's own thread still answers, the game's does not
-                finish("GAME_FROZEN")
+                culprit = _try_or(lambda: freeze_culprit(ctx, evidence["freeze"]), None, Exception)
+                finish("GAME_FROZEN", **({"status": "CRASH", "dlls": [culprit[0]], "frozen_mod": culprit[1]} if culprit else {}))
             if (prepared and res["qa_player_restore"]["status"] == "UNVERIFIED" and res["status"] != "CRASH" and res["reason"] not in ("IN_GAME_MESSAGE_BOX", "DESKTOP_LEASE_LOST") and not visits_failed):
                 if res["status"] != "PASS" and res["reason"] not in (None, NATIVE_SESSION_BUDGET): res["secondary_reasons"] = [*res.get("secondary_reasons", []), "QA_PLAYER_RESTORE_UNVERIFIED"]
                 else: finish("QA_PLAYER_RESTORE_UNVERIFIED", status="UNVERIFIED")
@@ -3588,7 +3596,7 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
         if notices: print("[world] 遊戲畫面出現錯誤訊息：" + " | ".join(notices))
         if notices and res["status"] == "PASS": finish("ERROR_NOTICE_ON_SCREEN", status="UNVERIFIED", error=" | ".join(notices))
         _apply_log_gates(ctx, res, state["launched"], finish)
-def live_world_probe(ctx, *, walk_seconds=WALK_SECONDS, idle_seconds=IDLE_SECONDS, screenshots=True, review=False, advisor_client=None, holder=None, save_check=False, visual_checks=False, c1=False, tour=None, menu_only=False):
+def live_world_probe(ctx, *, walk_seconds=WALK_SECONDS, idle_seconds=IDLE_SECONDS, screenshots=True, review=False, advisor_client=None, holder=None, save_check=False, visual_checks=False, c1=False, tour=None, menu_only=False, focus_only=0):
     import modops, modops_audit
     try: cycles, skip_menus = diagnostic_knobs(ctx)
     except ValueError as exc: return dict(_base_result(), reason="QA_DIAGNOSTIC_SETTING_INVALID", stage="setup", error=str(exc))
@@ -3626,7 +3634,7 @@ def live_world_probe(ctx, *, walk_seconds=WALK_SECONDS, idle_seconds=IDLE_SECOND
                     res.update(reason="QA_SAVE_HISTORY_UNVERIFIED", stage="setup", error=str(exc))
                     return res
                 observed_history, launch_before_run = {}, time.time()
-                _run(ctx, st, res, walk_seconds=walk_seconds, idle_seconds=idle_seconds, screenshots=screenshots, run_dir=run_dir, advisor=LiveAdvisor(advisor_client) if review and screenshots else None, save_check=save_check, history_checkpoint=observed_history if save_check else None, visual_checks=visual_checks, save_check_cycles=cycles, skip_ui_menus=skip_menus, leave_qa=leave_qa, c1=c1, tour=tour, menu_only=menu_only)
+                _run(ctx, st, res, walk_seconds=walk_seconds, idle_seconds=idle_seconds, screenshots=screenshots, run_dir=run_dir, advisor=LiveAdvisor(advisor_client) if review and screenshots else None, save_check=save_check, history_checkpoint=observed_history if save_check else None, visual_checks=visual_checks, save_check_cycles=cycles, skip_ui_menus=skip_menus, leave_qa=leave_qa, c1=c1, tour=tour, menu_only=menu_only, focus_only=focus_only)
                 if history is not None:
                     cmd = res.get("save_check_history_command") or res.get("save_check", {}).get("commands", {}).get("save") or {}
                     try: res["evidence"]["save_history"] = _restore_qa_history(history, observed_history, game_closed=res["game_closed"], save_command=cmd, run_dir=run_dir)
@@ -3640,7 +3648,7 @@ def live_world_probe(ctx, *, walk_seconds=WALK_SECONDS, idle_seconds=IDLE_SECOND
                     import modops_autodebug
                     start = res.get("evidence", {}).get("launched_at")
                     res["triage"] = modops_autodebug.collect(ctx, dt.datetime.fromisoformat(start).timestamp() if start else launch_before_run, crash_mapping=res.get("crash"), **({"dialog_dlls": res["dlls"]} if res.get("dlls") else {}))
-                    res["probable_mod"] = res["triage"]["probable_mod"]
+                    res["probable_mod"] = res.get("frozen_mod") or res["triage"]["probable_mod"]
     finally:
         res["profile_restored"] = res["profile_restored"] or _try_or(restored, False, OSError, lambda exc: res["evidence"].update(restore_verification_error=str(exc)) or False)  # proven when the game closed; later writes are the owner's
         if res["status"] == "PASS" and res["evidence"].get("session_saves", {}).get("lost"): res.update(status="UNVERIFIED", reason="OWNER_SAVE_NOT_RESTORED", verified=False)
@@ -3667,6 +3675,29 @@ def seen_defects(res):
     rows = [(f"{key}.{name}", row) for key in ("camera_qa", "combat_vision", "mod_health") for name, row in (res.get(key) or {}).items()] + [(key, res.get(key)) for key in ("main_menu_qa", "perf")]
     rows += [("ui_qa." + str(c.get("name")), c) for c in (res.get("ui_qa") or {}).get("checks") or ()] + [("combat_qa." + g["name"], g) for g in (res.get("combat_qa") or {}).get("groups") or () if not TOOL_FLAKES.fullmatch(f"COMBAT_QA_COMBAT_ROW_{g['name'].upper()}_{g.get('reason')}")]
     return [name for name, row in rows if (row or {}).get("status") == "FAIL"] + [str(b) for b in (res.get("log_gates") or {}).get("blockers") or ()] + list(res.get("screen_notices") or ()) + [b["code"] for b in res.get("blocking_defects") or ()] + ["game_" + c for c in ("hang", "crash") if (res.get("process_exit") or {}).get("classification") == c]
+def freeze_culprit(ctx, freeze):
+    """(DLL, mod) of the one plugin whose log ends with an error of the moment the game froze, or None."""
+    import modops_autodebug
+    owners = modops_autodebug._providers(ctx)
+    named = {(dll, owners[dll]) for row in (freeze or {}).get("recent_logs") or () if re.search(r"(?i)\[(?:e|error|critical|fatal)\]", str(row.get("last_line"))) and (dll := Path(row["name"]).stem.casefold() + ".dll") in owners}
+    return named.pop() if len(named) == 1 else None
+def console_front(st, pid, sleep=time.sleep):
+    """A console window opens over the game and takes the focus for a second, as the one of a scheduled task does."""
+    subprocess.Popen(["cmd", "/c", "ping -n 2 127.0.0.1 >nul"], creationflags=subprocess.CREATE_NEW_CONSOLE)
+    return any(st._window_pid(st._foreground_hwnd()) != pid or sleep(0.1) for _ in range(30))
+def focus_qa(native, pid, st, *, check, cycles=6, away_s=(0.5, 0.1, 2.0), back_s=1.5, steal=console_front, sleep=time.sleep):
+    """Another window takes the focus and gives it back: a frame generation mod once never showed a picture again after half a second."""
+    moved = 0
+    for n in range(cycles):
+        if failure := check(): return _unverified("GAME_HEALTH", failure=str(failure), cycle=n)
+        took = steal(st, pid)
+        sleep(away_s[n % len(away_s)])
+        back, _ = st._foreground_skyrim(pid, allow_alt=True)
+        sleep(back_s)
+        try: native.request("state", timeout=12.0)
+        except (NativeQAError, OSError, ValueError) as exc: return {"status": "FAIL", "reason": "FOCUS_LOSS_FREEZES_THE_GAME", "error": str(exc), "cycle": n + 1}
+        moved += took and back
+    return {"status": "PASS", "reason": "FOCUS_LOSS_SURVIVED", "cycles": moved} if moved else _unverified("FOCUS_NOT_MOVED")
 def relaunch_reason(res):
     """The QA tool failed, not the game: no crash, no visual or world defect, game closed."""
     reasons, stall = [str(res.get("reason")), *res.get("secondary_reasons", ())], res.get("reason") == "KDATALOADED_STALL" and res.get("keys_sent") == 0
